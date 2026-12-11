@@ -9,6 +9,7 @@ import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
+import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
@@ -1895,7 +1896,7 @@ export struct ListenTabPage {
                     ownerFace: tr.artistFace,
                     duration: tr.durationSec
                   };
-                  this.stack.pushPathByName('player', p);
+                  pushFreshPlayerRoute(this.stack, p);
                 }
               })
           }

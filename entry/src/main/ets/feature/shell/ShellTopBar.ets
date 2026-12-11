@@ -1,4 +1,5 @@
 import { BREAKPOINT_MD_END, resolveEffectiveDynLayout, resolvePagePad } from '../../common/Adaptive';
+import { pushFreshStoryRoute } from '../../common/NavRouteHelper';
 import {
   FloatingBarSpec,
   FloatingTextPill,
@@ -394,7 +395,7 @@ export struct ShellTopBar {
     }
     if (route === 'story') {
       const param: StoryRouteParam = {};
-      this.stack.pushPathByName('story', param);
+      pushFreshStoryRoute(this.stack, param);
       return;
     }
     this.stack.pushPathByName(route, null);

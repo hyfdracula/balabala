@@ -1,3 +1,4 @@
+import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import { PlayerRouteParam, VideoCardItem } from '../../common/Types';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
@@ -43,5 +44,5 @@ export function pushVideoFromCard(stack: NavPathStack, item: VideoCardItem, play
     argueMsg: item.argueMsg,
     argueLink: item.argueLink
   };
-  stack.pushPathByName('player', p);
+  pushFreshPlayerRoute(stack, p);
 }

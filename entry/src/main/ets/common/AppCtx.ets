@@ -174,4 +174,28 @@ export class AppCtx {
       return false;
     }
   }
+
+  /** 跳转系统设置 -> 指定应用信息页（便于检查/配置「打开受支持的链接」与默认打开方式） */
+  static async openSystemAppSettings(targetBundle?: string): Promise<boolean> {
+    if (AppCtx.abilityCtx === null) {
+      return false;
+    }
+    const pkg: string = (targetBundle !== undefined && targetBundle.trim() !== '')
+      ? targetBundle.trim()
+      : AppCtx.bundleName();
+    const want: Want = {
+      bundleName: 'com.huawei.hmos.settings',
+      abilityName: 'com.huawei.hmos.settings.MainAbility',
+      uri: 'application_info_entry',
+      parameters: {
+        pushParams: pkg
+      }
+    };
+    try {
+      await AppCtx.abilityCtx.startAbility(want);
+      return true;
+    } catch (_e) {
+      return false;
+    }
+  }
 }

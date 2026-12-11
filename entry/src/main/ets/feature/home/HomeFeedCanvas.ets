@@ -11,6 +11,7 @@ import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
+import { pushFreshPlayerRoute, pushFreshStoryRoute } from '../../common/NavRouteHelper';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
@@ -1335,14 +1336,23 @@ export struct HomeFeedCanvas {
       clearTimeout(this.deferredPushTimer);
       this.deferredPushTimer = -1;
     }
+    const doPush = (): void => {
+      if (route === 'player') {
+        pushFreshPlayerRoute(this.stack, param as PlayerRouteParam);
+      } else if (route === 'story') {
+        pushFreshStoryRoute(this.stack, param as StoryRouteParam);
+      } else {
+        this.stack.pushPathByName(route, param);
+      }
+    };
     const flushed: boolean = HeroTransition.flushActiveNavTransition();
     if (flushed) {
       this.deferredPushTimer = setTimeout(() => {
         this.deferredPushTimer = -1;
-        this.stack.pushPathByName(route, param);
+        doPush();
       }, 24);
     } else {
-      this.stack.pushPathByName(route, param);
+      doPush();
     }
   }
 

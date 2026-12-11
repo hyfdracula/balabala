@@ -427,6 +427,7 @@ export interface AppSettings extends DockCustomSnapshot {
   centerSwipeFullscreen: string; // 'up_enter' | 'down_enter_up_exit' | 'down_enter' | 'off'
   swipeFullscreenOnRelease: boolean; // PiliNara 松手触发全屏切换（拉回取消）
   centerPlayBtn: boolean;
+  centerPlayBtnMinimal: boolean; // 暂停中央播放图标去外圈仅保留三角（默认关闭，保留圆形/玻璃底圈）
   hiddenBottomProgress: boolean;
   hidePlayerProgressBar: boolean; // 隐藏播放进度条（含底部常驻细进度线与控制栏进度条，仍支持横滑调进度）
   portraitFsProgressPos: string; // 'bottom' | 'safe'（竖屏全屏隐藏控条时细进度线位置：贴紧最底边 / 避让底部安全区）
@@ -741,6 +742,7 @@ export function defaultAppSettings(): AppSettings {
     centerSwipeFullscreen: 'up_enter',
     swipeFullscreenOnRelease: true,
     centerPlayBtn: true,
+    centerPlayBtnMinimal: false,
     hiddenBottomProgress: true,
     hidePlayerProgressBar: false,
     portraitFsProgressPos: 'bottom',
@@ -1396,6 +1398,7 @@ export class PrefsStore {
         out.centerSwipeFullscreen = mergeStr('centerSwipeFullscreen', def.centerSwipeFullscreen);
         out.swipeFullscreenOnRelease = mergeBool('swipeFullscreenOnRelease', def.swipeFullscreenOnRelease);
         out.centerPlayBtn = mergeBool('centerPlayBtn', def.centerPlayBtn);
+        out.centerPlayBtnMinimal = mergeBool('centerPlayBtnMinimal', def.centerPlayBtnMinimal);
         out.hiddenBottomProgress = mergeBool('hiddenBottomProgress', def.hiddenBottomProgress);
         out.hidePlayerProgressBar = mergeBool('hidePlayerProgressBar', def.hidePlayerProgressBar);
         const rawPortraitFsProgPos: string = mergeStr('portraitFsProgressPos', def.portraitFsProgressPos);
@@ -2065,6 +2068,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('danmakuComposeImmersive', cfg.danmakuComposeImmersive);
     AppStorage.setOrCreate('playerBottomDualColumn', cfg.playerBottomDualColumn);
     AppStorage.setOrCreate('centerPlayBtn', cfg.centerPlayBtn);
+    AppStorage.setOrCreate('centerPlayBtnMinimal', cfg.centerPlayBtnMinimal);
     AppStorage.setOrCreate('doubleTapSilentPause', cfg.doubleTapSilentPause);
     AppStorage.setOrCreate('hiddenBottomProgress', cfg.hiddenBottomProgress);
     AppStorage.setOrCreate('hidePlayerProgressBar', cfg.hidePlayerProgressBar);

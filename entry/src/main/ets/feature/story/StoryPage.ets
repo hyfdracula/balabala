@@ -29,6 +29,7 @@ import { InAppPipManager } from '../../common/InAppPip';
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
+import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import { CommentTimestampBar, EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { SafeArea } from '../../common/SafeArea';
 import { SmartGrip } from '../../common/SmartGrip';
@@ -128,6 +129,7 @@ export struct StoryPage {
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
   @StorageLink('storyTwoFingerImmersive') storyTwoFingerImmersive: boolean = PrefsStore.settings().storyTwoFingerImmersive;
   @StorageLink('storyHideImmersiveBtn') storyHideImmersiveBtn: boolean = PrefsStore.settings().storyHideImmersiveBtn;
+  @StorageLink('centerPlayBtnMinimal') centerPlayBtnMinimal: boolean = PrefsStore.settings().centerPlayBtnMinimal;
   @StorageLink('authRefreshTick') @Watch('onAuthRefresh') authRefreshTick: number = 0;
 
   @State private items: VideoCardItem[] = [];
@@ -4693,7 +4695,7 @@ export struct StoryPage {
       argueMsg: this.slideArgueMsg(it, this.itemMetaRev) !== '' ? this.slideArgueMsg(it, this.itemMetaRev) : undefined,
       argueLink: it.argueLink
     };
-    this.stack.pushPathByName('player', p);
+    pushFreshPlayerRoute(this.stack, p);
   }
 
   private submitStoryDanmaku(): void {
@@ -5035,23 +5037,39 @@ export struct StoryPage {
   /** 竖屏互动栏原生沉浸光感 TabBar 容器（置于暗色主题作用域内激活 API 26 硬件 ImmersiveMaterial 实时折射映射，确保浅色系统模式下在暗画面上图标依然明亮清晰，亮画面下自动反色） */
   @Builder
   storyCenterPlayOrb(inScope: boolean) {
-    Stack({ alignContent: Alignment.Center }) {
-      SymbolGlyph($r('sys.symbol.play_fill'))
-        .fontSize(38)
-        .fontColor([Mat.videoCtrlIcon(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF')])
+    if (this.centerPlayBtnMinimal) {
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph($r('sys.symbol.play_fill'))
+          .fontSize(48)
+          .fontColor(['#F2FFFFFF'])
+          .shadow({ radius: 10, color: '#8C000000', offsetX: 0, offsetY: 2 })
+      }
+      .width(72)
+      .height(72)
+      .backgroundColor(Color.Transparent)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.88 })
+      .onClick(() => {
+        this.resumeCurrentPlayback();
+      })
+    } else {
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph($r('sys.symbol.play_fill'))
+          .fontSize(38)
+          .fontColor([Mat.videoCtrlIcon(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF')])
+      }
+      .width(72)
+      .height(72)
+      .borderRadius(36)
+      .backgroundColor(Mat.videoCtrlBg(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#66000000'))
+      .backgroundEffect(Mat.videoCtrlEffect(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
+      .border(Mat.videoCtrlBorder(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, { width: 1, color: '#33FFFFFF' }))
+      .shadow(Mat.videoCtrlShadow(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
+      .systemMaterial(Mat.videoCtrl(this.isStoryControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.90 })
+      .onClick(() => {
+        this.resumeCurrentPlayback();
+      })
     }
-    .width(72)
-    .height(72)
-    .borderRadius(36)
-    .backgroundColor(Mat.videoCtrlBg(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#66000000'))
-    .backgroundEffect(Mat.videoCtrlEffect(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
-    .border(Mat.videoCtrlBorder(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, { width: 1, color: '#33FFFFFF' }))
-    .shadow(Mat.videoCtrlShadow(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
-    .systemMaterial(Mat.videoCtrl(this.isStoryControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
-    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.90 })
-    .onClick(() => {
-      this.resumeCurrentPlayback();
-    })
   }
 
   @Builder
@@ -7528,7 +7546,7 @@ export struct StoryPage {
 
                 // 暂停大播放按钮（跟随画面中心挂载并绑定点击，避免全屏 HitTestMode.None 外层+默认命中子容器阻断底层点击，点按 0ms 立即续播）
                 if (idx === this.currentIndex && !this.isPlaying && !this.isBuffering && this.playError === '') {
-                  if (this.useNativeStoryCtrlGlass()) {
+                  if (!this.centerPlayBtnMinimal && this.useNativeStoryCtrlGlass()) {
                     WithTheme({ colorMode: ThemeColorMode.DARK }) {
                       Tabs({ barPosition: BarPosition.End }) {
                         TabContent() {

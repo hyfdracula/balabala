@@ -14,6 +14,7 @@ import {
   TopGradientBlurBackdrop
 } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
+import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
@@ -481,7 +482,7 @@ export struct FavoritesPage {
                             seasonId: item.aid,
                             epId: 0
                           };
-                          this.stack.pushPathByName('player', p);
+                          pushFreshPlayerRoute(this.stack, p);
                         }
                       })
                     }

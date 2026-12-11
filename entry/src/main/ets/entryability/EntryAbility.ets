@@ -2,6 +2,7 @@ import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want 
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { App, window } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { systemShare } from '@kit.ShareKit';
 import { Adaptive } from '../common/Adaptive';
 import { AppCtx } from '../common/AppCtx';
 import {
@@ -194,51 +195,22 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate('incomingLinkReq', JSON.stringify(payload));
   }
 
-  /** 支持系统/浏览器链接直达 B 站视频/番剧/直播/空间/短链与跨设备应用接续恢复 */
-  private handleIncomingLink(want: Want): void {
-    // 1. 优先恢复跨设备接续播放
-    if (want.parameters !== undefined) {
-      const cBvid: Object | undefined = want.parameters['balabala_continue_bvid'];
-      if (typeof cBvid === 'string' && cBvid !== '') {
-        const cMs: number = Number(want.parameters['balabala_continue_ms'] ?? 0);
-        const cCid: number = Number(want.parameters['balabala_continue_cid'] ?? 0);
-        const seq: number = ++this.incomingLinkSeq;
-        const contLink: ParsedBiliLink = {
-          kind: 'video',
-          bvid: cBvid,
-          aid: bvToAv(cBvid),
-          cid: Number.isFinite(cCid) && cCid > 0 ? Math.floor(cCid) : 0,
-          pageIndex: 0,
-          startMs: Number.isFinite(cMs) && cMs > 0 ? Math.floor(cMs) : 0,
-          seasonId: 0,
-          epId: 0,
-          roomId: 0,
-          mid: 0,
-          articleId: '',
-          shortUrl: '',
-          sourceUri: 'continue://' + cBvid
-        };
-        this.dispatchParsedIncomingLink(contLink, seq);
-        return;
-      }
-    }
-
-    // 2. 外部哔哩哔哩链接（受「用 BalaBala 打开哔哩哔哩链接」开关控制）
-    const uri: string = extractIncomingUriFromWant(want);
-    if (uri === '') {
+  private processIncomingUri(uri: string, action: string, bypassToggle: boolean = false): void {
+    const trimmed: string = uri.trim();
+    if (trimmed === '') {
       return;
     }
-    const cleanForLog: string = uri.length > 180 ? (uri.substring(0, 180) + '...') : uri;
-    hilog.info(0x0000, TAG, 'handleIncomingLink action=%{public}s uri=%{public}s', want.action ?? '', cleanForLog);
-    DiagLog.record('LINK', 'recv action=' + (want.action ?? '') + ' uri=' + cleanForLog);
+    const cleanForLog: string = trimmed.length > 180 ? (trimmed.substring(0, 180) + '...') : trimmed;
+    hilog.info(0x0000, TAG, 'handleIncomingLink action=%{public}s uri=%{public}s', action, cleanForLog);
+    DiagLog.record('LINK', 'recv action=' + action + ' uri=' + cleanForLog);
 
-    if (!PrefsStore.settings().openBiliLinks) {
+    if (!bypassToggle && !PrefsStore.settings().openBiliLinks) {
       hilog.info(0x0000, TAG, 'handleIncomingLink skipped: openBiliLinks disabled');
       return;
     }
 
     const seq: number = ++this.incomingLinkSeq;
-    const parsed: ParsedBiliLink | null = parseBiliLink(uri);
+    const parsed: ParsedBiliLink | null = parseBiliLink(trimmed);
     if (parsed === null) {
       hilog.warn(0x0000, TAG, 'handleIncomingLink unrecognized uri=%{public}s', cleanForLog);
       DiagLog.record('LINK', 'unrecognized uri=' + cleanForLog);
@@ -268,6 +240,72 @@ export default class EntryAbility extends UIAbility {
     }
 
     this.dispatchParsedIncomingLink(parsed, seq);
+  }
+
+  private tryHandleSystemShareWant(want: Want): void {
+    try {
+      systemShare.getSharedData(want).then((data: systemShare.SharedData) => {
+        const records: Array<systemShare.SharedRecord> = data.getRecords();
+        for (let i = 0; i < records.length; i++) {
+          const rec: systemShare.SharedRecord = records[i];
+          const candidates: Array<string | undefined> = [rec.content, rec.uri, rec.title, rec.description];
+          for (let j = 0; j < candidates.length; j++) {
+            const c: string | undefined = candidates[j];
+            if (typeof c === 'string' && c.trim() !== '' && parseBiliLink(c) !== null) {
+              this.processIncomingUri(c, want.action ?? 'ohos.want.action.sendData', true);
+              return;
+            }
+          }
+        }
+        DiagLog.record('LINK', 'share records without bili link count=' + String(records.length));
+      }).catch((_err: BusinessError) => {
+      });
+    } catch (_e) {
+    }
+  }
+
+  /** 支持系统/浏览器/QQ 链接直达 B 站视频/番剧/直播/空间/短链、系统分享接收与跨设备应用接续恢复 */
+  private handleIncomingLink(want: Want): void {
+    // 1. 优先恢复跨设备接续播放
+    if (want.parameters !== undefined) {
+      const cBvid: Object | undefined = want.parameters['balabala_continue_bvid'];
+      if (typeof cBvid === 'string' && cBvid !== '') {
+        const cMs: number = Number(want.parameters['balabala_continue_ms'] ?? 0);
+        const cCid: number = Number(want.parameters['balabala_continue_cid'] ?? 0);
+        const seq: number = ++this.incomingLinkSeq;
+        const contLink: ParsedBiliLink = {
+          kind: 'video',
+          bvid: cBvid,
+          aid: bvToAv(cBvid),
+          cid: Number.isFinite(cCid) && cCid > 0 ? Math.floor(cCid) : 0,
+          pageIndex: 0,
+          startMs: Number.isFinite(cMs) && cMs > 0 ? Math.floor(cMs) : 0,
+          seasonId: 0,
+          epId: 0,
+          roomId: 0,
+          mid: 0,
+          articleId: '',
+          shortUrl: '',
+          sourceUri: 'continue://' + cBvid
+        };
+        this.dispatchParsedIncomingLink(contLink, seq);
+        return;
+      }
+    }
+
+    // 2. 外部哔哩哔哩链接（受「用 BalaBala 打开哔哩哔哩链接」开关控制；用户主动系统分享始终响应）
+    const action: string = want.action ?? '';
+    const isShareAction: boolean = action === 'ohos.want.action.sendData';
+    const uri: string = extractIncomingUriFromWant(want);
+    if (uri !== '') {
+      this.processIncomingUri(uri, action, isShareAction);
+      return;
+    }
+
+    // 3. 系统分享面板传入的超链接 / 文本（如 QQ / 微信 / 浏览器点击「系统分享 -> BalaBala」）
+    if (isShareAction) {
+      this.tryHandleSystemShareWant(want);
+    }
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {

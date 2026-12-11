@@ -47,6 +47,11 @@ import {
 } from '../../common/KeyboardShortcuts';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
+import {
+  playerRouteSignature,
+  pushFreshStoryRoute,
+  replaceFreshStoryRoute
+} from '../../common/NavRouteHelper';
 import { SafeArea, DeviceGravityOrient } from '../../common/SafeArea';
 import { ShareHelper } from '../../common/ShareHelper';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
@@ -240,7 +245,7 @@ import { IDLE_SHEET_OPTS, FlyerTransform, playerComputeFlyerTransform, playerSca
 @Component
 export struct PlayerPage {
   @Consume('stack') stack: NavPathStack;
-  @Prop param: PlayerRouteParam = {
+  @Prop @Watch('onParamPropChange') param: PlayerRouteParam = {
     bvid: '', aid: 0, cid: 0, title: '', cover: '',
     ownerName: '', ownerMid: 0, ownerFace: '', duration: 0
   };
@@ -261,6 +266,7 @@ export struct PlayerPage {
   @StorageLink('danmakuComposeImmersive') danmakuComposeImmersive: boolean = PrefsStore.settings().danmakuComposeImmersive;
   @StorageLink('playerBottomDualColumn') @Watch('onBottomDualColumnChange') playerBottomDualColumn: boolean = PrefsStore.settings().playerBottomDualColumn;
   @StorageLink('centerPlayBtn') centerPlayBtn: boolean = PrefsStore.settings().centerPlayBtn;
+  @StorageLink('centerPlayBtnMinimal') centerPlayBtnMinimal: boolean = PrefsStore.settings().centerPlayBtnMinimal;
   @StorageLink('doubleTapSilentPause') doubleTapSilentPause: boolean = PrefsStore.settings().doubleTapSilentPause;
   @StorageLink('hiddenBottomProgress') hiddenBottomProgress: boolean = PrefsStore.settings().hiddenBottomProgress;
   @StorageLink('hidePlayerProgressBar') hidePlayerProgressBar: boolean = PrefsStore.settings().hidePlayerProgressBar;
@@ -369,6 +375,9 @@ export struct PlayerPage {
   @State private isOrientationTransitioning: boolean = false;
 
   private navDestId: string = '';
+  private navDestCtx: NavDestinationContext | null = null;
+  private boundRouteSig: string = '';
+  private boundRouteToken: number = 0;
   private panelNavStack: NavPathStack = new NavPathStack();
   private heroSource: HeroSourceSnapshot | null = null;
   private heroHandlerObj: HeroPlayerHandler | null = null;
@@ -1665,6 +1674,8 @@ export struct PlayerPage {
   aboutToAppear(): void {
     this.pageActive = true;
     this.pageDisposed = false;
+    this.boundRouteSig = playerRouteSignature(this.param);
+    this.boundRouteToken = this.param.routeToken !== undefined ? this.param.routeToken : 0;
     this.enteringPip = false;
     this.openingInAppPip = false;
     this.adoptedFromInAppPip = false;
@@ -2149,6 +2160,7 @@ export struct PlayerPage {
     this.unregisterPlayerShortcuts();
     this.pageActive = false;
     this.pageDisposed = true;
+    this.navDestCtx = null;
     AiCommentGuard.invalidateScope(this.aiMainScopeKey);
     AiCommentGuard.invalidateScope(this.aiSubScopeKey);
     this.clearHeroTimers();
@@ -3186,10 +3198,223 @@ export struct PlayerPage {
         // 保持透明退场态直至 NavDestination 销毁，避免退场末帧闪回全屏
         this.heroPageOpacity = 0;
         this.heroFlyOpacity = 0;
+        // 立即释放被延迟的状态栏反色/旋转作用域/Hero 注册，避免系统缓存未立即 aboutToDisappear 时状态栏文字发白或残留旧转场句柄
+        this.cleanupDeferredHeroPopSideEffects();
       }
     };
     this.heroHandlerObj = handler;
     return handler;
+  }
+
+  private cleanupDeferredHeroPopSideEffects(): void {
+    this.releaseHeroPopSnap();
+    if (!this.popCommitted) {
+      return;
+    }
+    if (this.navDestId !== '' || this.heroHandlerObj !== null) {
+      HeroTransition.unregisterPlayer(this.navDestId, this.heroHandlerObj);
+    }
+    SafeArea.stopGravityRotationWatch(this.playerOrientToken);
+    SafeArea.leavePlayerOrientationScope(this.playerOrientToken);
+    if (!SafeArea.isPlayerOrientationManaged()) {
+      HomeRcmdCache.onPlayerRouteExited();
+    }
+    if (this.isFullscreen) {
+      void SafeArea.setFullscreenPlayer(false, false, false, true);
+    } else {
+      void SafeArea.releasePlayerPortraitLock();
+    }
+    SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
+    SafeArea.leaveWideGamut(this.wideGamutToken);
+    SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
+  }
+
+  private onParamPropChange(): void {
+    if (this.pageDisposed) {
+      return;
+    }
+    this.reconcileReusedRouteParam(this.param);
+  }
+
+  private resolveCurrentNavRouteParam(): PlayerRouteParam | null {
+    try {
+      if (this.navDestCtx !== null && this.navDestCtx.pathInfo !== undefined &&
+        this.navDestCtx.pathInfo.param !== undefined && this.navDestCtx.pathInfo.param !== null) {
+        return this.navDestCtx.pathInfo.param as PlayerRouteParam;
+      }
+    } catch (_e) {
+    }
+    if (this.ownStackIndex >= 0) {
+      try {
+        const raw: Object | undefined = this.stack.getParamByIndex(this.ownStackIndex) as Object | undefined;
+        if (raw !== undefined && raw !== null) {
+          return raw as PlayerRouteParam;
+        }
+      } catch (_e2) {
+      }
+    }
+    return null;
+  }
+
+  private checkRouteParamMismatchOnShow(): boolean {
+    const latest: PlayerRouteParam | null = this.resolveCurrentNavRouteParam();
+    if (latest === null) {
+      return false;
+    }
+    return this.reconcileReusedRouteParam(latest);
+  }
+
+  /**
+   * 兜底防护：若鸿蒙 Navigation 在极端场景下复用了已退栈/缓存的旧 PlayerPage 实例并注入新路由参数，
+   * 立即清空旧视频/番剧/直播会话与 Hero 残留态，按新参数重新初始化并加载目标内容。
+   */
+  private reconcileReusedRouteParam(incoming: PlayerRouteParam | null | undefined): boolean {
+    if (incoming === null || incoming === undefined || this.pageDisposed) {
+      return false;
+    }
+    const nextSig: string = playerRouteSignature(incoming);
+    if (nextSig === '') {
+      return false;
+    }
+    const nextTok: number = incoming.routeToken !== undefined ? incoming.routeToken : 0;
+    if (nextTok > 0 && nextTok === this.boundRouteToken) {
+      return false;
+    }
+    if (nextTok === 0 && nextSig === this.boundRouteSig) {
+      return false;
+    }
+    this.boundRouteSig = nextSig;
+    this.boundRouteToken = nextTok;
+    this.param = incoming;
+    this.resetHeroExitState();
+    this.heroPushStarted = false;
+    this.heroSource = null;
+    this.switchedInPlace = false;
+    this.videoHistoryStack = [];
+    this.videoHistoryDepth = 0;
+    this.switchingVideoSession = false;
+    this.restoredRelatedBvid = '';
+    this.suppressStoryAutoRedirect = false;
+    this.userOverrodeAspectInVideo = false;
+    this.pageActive = true;
+    this.appBackgrounded = false;
+    this.enteringPip = false;
+    this.openingInAppPip = false;
+    this.adoptedFromInAppPip = false;
+    this.resumeOnNavReturn = false;
+    this.reopenSubSheetOnReturn = false;
+    this.videoCollapsed = false;
+    this.videoCollapsedKeepWhilePlaying = false;
+    this.audioOnlyMode = false;
+    this.clearPendingSecondaryLoads();
+    this.resetPreviewShotState(true);
+    AiCommentGuard.invalidateScope(this.aiMainScopeKey);
+    AiCommentGuard.invalidateScope(this.aiSubScopeKey);
+    if (this.liveWs !== null) {
+      this.liveWs.disconnect();
+      this.liveWs = null;
+    }
+    this.clearLiveDanmakuBatch();
+    if (this.avCtrl === null || this.avCtrl.isDisposed()) {
+      this.avCtrl = new AvPlayerController(this.buildPlayerCallbacks());
+      if (incoming.isLive !== true) {
+        this.avCtrl.setLooping(this.playLoopMode === 'single');
+        if (this.playbackSpeed !== 1.0) {
+          this.avCtrl.setSpeed(this.playbackSpeed);
+        }
+      }
+      void this.avCtrl.ensureCreated();
+      this.bindAvPipStateListener();
+    } else {
+      this.avCtrl.silenceAndPauseNow(false);
+    }
+
+    const cfg: AppSettings = PrefsStore.settings();
+    this.currentBvid = incoming.bvid !== ''
+      ? incoming.bvid
+      : (incoming.aid > 0 ? avToBv(incoming.aid) : '');
+    this.currentAid = incoming.aid > 0 ? Math.floor(incoming.aid) : bvToAv(this.currentBvid);
+    this.currentCid = incoming.cid;
+    this.currentEpId = incoming.epId !== undefined ? incoming.epId : 0;
+    this.durationMs = incoming.duration > 0 ? incoming.duration * 1000 : 0;
+    this.hasPlayerDuration = false;
+    this.currentMs = 0;
+    this.latestTimeUpdateMs = 0;
+    this.lastHeartbeatSec = 0;
+    this.dmHitBridge.setTimeMs(0);
+    this.danmakuSeekRev += 1;
+    this.firstFrameReady = false;
+    this.isPlaying = false;
+    this.isBuffering = true;
+    this.playError = '';
+    this.controlsVisible = true;
+    this.silentPausedByDoubleTap = false;
+    this.detail = null;
+    this.related = [];
+    this.streamBundle = null;
+    this.liked = false;
+    this.coined = false;
+    this.faved = false;
+    this.likePending = false;
+    this.coinPending = false;
+    this.triplePending = false;
+    this.descExpanded = cfg.defaultExpandDesc;
+    this.prefetchedBvid = '';
+    this.prefetchedCid = 0;
+    this.prefetchedDetailTask = null;
+    this.prefetchedStreamTask = null;
+    this.prefetchedMp4Task = null;
+    this.prefetchedBangumiEntry = null;
+    this.prefetchedBangumiTask = null;
+    if (incoming.playlist !== undefined && incoming.playlist.length > 0) {
+      this.playlistItems = incoming.playlist.slice();
+      this.playlistIdx = incoming.playlistIndex !== undefined ? incoming.playlistIndex : 0;
+    } else {
+      this.playlistItems = [];
+      this.playlistIdx = 0;
+    }
+    if (incoming.commentJump !== undefined) {
+      this.pendingCommentJump = incoming.commentJump;
+      this.highlightMainRpid = incoming.commentJump.rootId !== ''
+        ? incoming.commentJump.rootId
+        : incoming.commentJump.targetRpid;
+    } else {
+      this.pendingCommentJump = null;
+      this.highlightMainRpid = '';
+      this.highlightSubRpid = '';
+    }
+    this.panelTabs = buildPlayerPanelTabs(cfg, incoming.isBangumi === true);
+    this.syncCommentTabLabel();
+    if (incoming.videoWidth !== undefined && incoming.videoWidth > 0 &&
+      incoming.videoHeight !== undefined && incoming.videoHeight > 0) {
+      this.videoW = incoming.videoWidth;
+      this.videoH = incoming.videoHeight;
+    } else {
+      this.videoW = 16;
+      this.videoH = 9;
+    }
+    this.aspectMode = this.resolveDefaultAspectMode(this.isPortraitVideo());
+    this.scrollIntroToTop();
+    this.scheduleAutoHideControls();
+    DiagLog.record('NAV', 'player_reuse_rebind bv=' + this.currentBvid + ' tok=' + String(nextTok));
+
+    if (incoming.isBangumi === true && ((incoming.seasonId ?? 0) > 0 || (incoming.epId ?? 0) > 0)) {
+      void this.loadBangumiSession(incoming.seasonId ?? 0, incoming.epId ?? 0);
+    } else if (incoming.isLive === true && (incoming.roomId ?? 0) > 0) {
+      this.liveAnchorMid = incoming.ownerMid > 0 ? Math.floor(incoming.ownerMid) : 0;
+      this.liveAnchorName = incoming.ownerName;
+      this.liveAnchorFace = incoming.ownerFace;
+      this.liveRoomTitle = incoming.title;
+      this.liveRoomCover = incoming.cover;
+      this.liveAreaName = '';
+      if (this.liveAnchorMid > 0) {
+        this.requestOwnerCardStats(this.liveAnchorMid);
+      }
+      void this.startLivePlayback(incoming.roomId!, false, false);
+    } else if (this.currentBvid !== '') {
+      void this.loadVideoSession(this.currentBvid, this.currentCid, this.currentAid);
+    }
+    return true;
   }
 
   private registerHeroHandlers(destId: string): void {
@@ -4930,7 +5155,7 @@ export struct PlayerPage {
       this.avCtrl.silenceAndPauseNow(false);
     }
     const sp: StoryRouteParam = { initialItems: [card], startIndex: 0 };
-    this.stack.pushPathByName('story', sp);
+    pushFreshStoryRoute(this.stack, sp);
   }
 
   private triggerStackDoubleSeek(side: string, seekSec: number): void {
@@ -9394,7 +9619,7 @@ export struct PlayerPage {
             await oldCtrl.release();
           }
           const sp: StoryRouteParam = { initialItems: [singleCard], startIndex: 0 };
-          this.stack.replacePathByName('story', sp);
+          replaceFreshStoryRoute(this.stack, sp);
           return;
         }
       }
@@ -15187,25 +15412,43 @@ export struct PlayerPage {
 
   @Builder
   playerCenterPlayOrb(inScope: boolean) {
-    Stack({ alignContent: Alignment.Center }) {
-      SymbolGlyph($r('sys.symbol.play_fill'))
-        .fontSize(30)
-        .maxFontScale(1.15)
-        .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#F2FFFFFF')])
+    if (this.centerPlayBtnMinimal) {
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph($r('sys.symbol.play_fill'))
+          .fontSize(42)
+          .maxFontScale(1.15)
+          .fontColor(['#F2FFFFFF'])
+          .shadow({ radius: 10, color: '#8C000000', offsetX: 0, offsetY: 2 })
+      }
+      .width(62)
+      .height(62)
+      .backgroundColor(Color.Transparent)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.88 })
+      .onClick(() => {
+        Haptics.tap();
+        this.handleUserPlayPause(true);
+      })
+    } else {
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph($r('sys.symbol.play_fill'))
+          .fontSize(30)
+          .maxFontScale(1.15)
+          .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#F2FFFFFF')])
+      }
+      .width(62)
+      .height(62)
+      .borderRadius(31)
+      .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#73000000'))
+      .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
+      .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, { width: 1, color: '#40FFFFFF' }))
+      .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
+      .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.90 })
+      .onClick(() => {
+        Haptics.tap();
+        this.handleUserPlayPause(true);
+      })
     }
-    .width(62)
-    .height(62)
-    .borderRadius(31)
-    .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#73000000'))
-    .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-    .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, { width: 1, color: '#40FFFFFF' }))
-    .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-    .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
-    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.90 })
-    .onClick(() => {
-      Haptics.tap();
-      this.handleUserPlayPause(true);
-    })
   }
 
   @Builder
@@ -19320,9 +19563,9 @@ export struct PlayerPage {
             .backgroundColor('#BF000000')
           }
 
-          // 暂停时的中央大播放按钮（受「手势操控 / 中央播放按钮」及「双击暂停不呼出控制栏」控制；听视频模式隐藏以免遮挡专辑封面）
+          // 暂停时的中央大播放按钮（受「手势操控 / 中央播放按钮 / 仅保留三角」及「双击暂停不呼出控制栏」控制；听视频模式隐藏以免遮挡专辑封面）
           if (this.shouldShowCenterPlayOrb()) {
-            if (this.useNativeVideoCtrlGlass()) {
+            if (!this.centerPlayBtnMinimal && this.useNativeVideoCtrlGlass()) {
               WithTheme({ colorMode: ThemeColorMode.DARK }) {
                 Tabs({ barPosition: BarPosition.End }) {
                   TabContent() {
@@ -21305,6 +21548,7 @@ export struct PlayerPage {
     )
     .backgroundColor(this.heroActive ? Color.Transparent : (this.isFullscreen ? '#000000' : Tokens.bg))
     .onReady((ctx: NavDestinationContext) => {
+      this.navDestCtx = ctx;
       const sz: number = this.stack.size();
       this.ownStackIndex = sz > 0 ? sz - 1 : -1;
       this.navStackDepth = sz > 0 ? sz : 1;
@@ -21314,10 +21558,19 @@ export struct PlayerPage {
         this.navDestId = destId;
         this.registerHeroHandlers(destId);
       }
+      if (ctx.pathInfo !== undefined && ctx.pathInfo.param !== undefined && ctx.pathInfo.param !== null) {
+        this.reconcileReusedRouteParam(ctx.pathInfo.param as PlayerRouteParam);
+      }
+    })
+    .onNewParam((incoming: Object) => {
+      if (incoming !== undefined && incoming !== null) {
+        this.reconcileReusedRouteParam(incoming as PlayerRouteParam);
+      }
     })
     .onWillShow(() => {
       this.willHideNavPending = false;
       this.willDisappearPending = false;
+      this.checkRouteParamMismatchOnShow();
     })
     .onWillHide(() => {
       this.willHideNavPending = true;
@@ -21350,7 +21603,8 @@ export struct PlayerPage {
         return;
       }
       this.initialOnShownCompleted = true;
-      if (this.heroPopFrozen || this.exitingToMiniWindow || this.heroPopTargetPip || this.popCommitted) {
+      const reboundOnShow: boolean = this.checkRouteParamMismatchOnShow();
+      if (!reboundOnShow && (this.heroPopFrozen || this.exitingToMiniWindow || this.heroPopTargetPip || this.popCommitted)) {
         this.resetHeroExitState();
       }
       if (InAppPipManager.isActive()) {

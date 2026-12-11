@@ -116,7 +116,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
       { id: 'webdav', title: 'WebDAV 云同步与配置备份', subtitle: '坚果云 / Alist 云端同步与 JSON 规则导入导出' },
       { id: 'mine_modules', title: '我的页显示设置', subtitle: '底部模块与排序、稍后再看预览、消息中心入口与大会员徽标' },
       { id: 'incognito', title: '无痕观看模式', subtitle: '不记录本机历史，不上报云端播放进度' },
-      { id: 'open_bili_links', title: '用 BalaBala 打开哔哩哔哩链接' },
+      { id: 'open_bili_links', title: '用 BalaBala 打开哔哩哔哩链接', subtitle: 'QQ / 浏览器 / 系统分享唤起与默认打开引导' },
       { id: 'wifi_download', title: '仅 Wi-Fi 下载' },
       { id: 'cache_quality', title: '默认缓存清晰度' },
       { id: 'quick_fav', title: '点按快速收藏至默认收藏夹' },
@@ -439,6 +439,17 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     simpleId: 'gesture'
   },
   {
+    id: 'sr_center_play_minimal',
+    title: '中央播放按钮仅保留三角（去掉玻璃/圆形外圈）',
+    subtitle: '播放与手势 → 手势操控 → 滑动与进度',
+    keywords: '中央播放按钮 中央暂停 中央暂停图标 暂停图标 三角 仅保留三角 去外圈 去掉外圈 去掉圆圈 去掉玻璃 玻璃外圈 液态玻璃 极简 播放页',
+    group: '播放与手势',
+    route: 'settings_gesture',
+    anchorId: 'slide',
+    basic: true,
+    simpleId: 'gesture'
+  },
+  {
     id: 'sr_speed_lock_gesture',
     title: '锁定倍速按钮自动隐藏 / 上滑或下滑取消倍速锁定',
     subtitle: '播放与手势 → 手势操控 → 长按与缩放',
@@ -654,13 +665,23 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_links_fav',
-    title: '打开哔哩哔哩链接与点按快速收藏',
-    subtitle: '同步与通用',
-    keywords: '链接 打开链接 哔哩哔哩 唤起 快速收藏 默认收藏夹 收藏',
+    title: '用 BalaBala 打开哔哩哔哩链接（QQ / 浏览器 / 系统分享唤起引导与粘贴直达）',
+    subtitle: '同步与通用 → 用 BalaBala 打开哔哩哔哩链接',
+    keywords: 'QQ qq 链接 跳转 唤起 打开链接 哔哩哔哩 默认打开 b23.tv bilibili.com Deep Linking App Linking 系统分享 剪贴板 粘贴直达 外部链接',
+    group: '同步与通用',
+    route: '__link_guide__',
+    basic: true,
+    simpleId: 'open_bili_links'
+  },
+  {
+    id: 'sr_quick_fav',
+    title: '点按快速收藏至默认收藏夹',
+    subtitle: '同步与通用 → 点按快速收藏至默认收藏夹',
+    keywords: '快速收藏 默认收藏夹 收藏 点按收藏',
     group: '同步与通用',
     route: '__general_group__',
     basic: true,
-    simpleId: 'open_bili_links'
+    simpleId: 'quick_fav'
   },
   {
     id: 'sr_exit_confirm',

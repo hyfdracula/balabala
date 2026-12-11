@@ -7,6 +7,7 @@ import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { VividSpinIcon } from '../../common/MotionWidgets';
+import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
@@ -502,7 +503,7 @@ export struct MineTabPage {
       videoWidth: item.width,
       videoHeight: item.height
     };
-    this.stack.pushPathByName('player', p);
+    pushFreshPlayerRoute(this.stack, p);
   }
 
   private openBangumi(item: VideoCardItem): void {
@@ -523,7 +524,7 @@ export struct MineTabPage {
       seasonId: item.aid,
       epId: 0
     };
-    this.stack.pushPathByName('player', p);
+    pushFreshPlayerRoute(this.stack, p);
   }
 
   private openOfflineItem(item: OfflineCacheItem): void {
@@ -538,7 +539,7 @@ export struct MineTabPage {
       ownerFace: '',
       duration: item.durationSec
     };
-    this.stack.pushPathByName('player', p);
+    pushFreshPlayerRoute(this.stack, p);
   }
 
   private openNoteVideo(note: VideoNoteItem): void {
@@ -554,7 +555,7 @@ export struct MineTabPage {
       duration: 0,
       startMs: note.timestampSec > 0 ? Math.round(note.timestampSec * 1000) : undefined
     };
-    this.stack.pushPathByName('player', p);
+    pushFreshPlayerRoute(this.stack, p);
   }
 
   private openFolder(folder: FavFolderItem): void {
@@ -761,7 +762,7 @@ export struct MineTabPage {
                           playlist: this.watchLaterItems, playlistIndex: idx,
                           videoWidth: v.width, videoHeight: v.height
                         };
-                        this.stack.pushPathByName('player', p);
+                        pushFreshPlayerRoute(this.stack, p);
                       }
                     });
                   })
@@ -794,7 +795,7 @@ export struct MineTabPage {
                   playlist: this.watchLaterItems, playlistIndex: idx,
                   videoWidth: item.width, videoHeight: item.height
                 };
-                this.stack.pushPathByName('player', p);
+                pushFreshPlayerRoute(this.stack, p);
               })
             }, (item: VideoCardItem) => 'wl_' + item.id + '_' + item.progressSec)
           }

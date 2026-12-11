@@ -17,6 +17,7 @@ import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '..
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
+import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
@@ -997,7 +998,7 @@ export struct DynamicTabPage {
       isLive: true,
       roomId: roomId
     };
-    this.stack.pushPathByName('player', p);
+    pushFreshPlayerRoute(this.stack, p);
   }
 
   private async loadFeed(reset: boolean): Promise<void> {
@@ -1173,7 +1174,7 @@ export struct DynamicTabPage {
       duration: 0,
       geoId: 'dyn_v_' + bvid
     };
-    this.stack.pushPathByName('player', p);
+    pushFreshPlayerRoute(this.stack, p);
   }
 
   private openBigImage(url: string, geoId: string): void {

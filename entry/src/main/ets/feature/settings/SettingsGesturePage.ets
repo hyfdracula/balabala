@@ -457,6 +457,14 @@ export struct SettingsGesturePage {
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.centerPlayBtn = v; }); }
               })
               SettingsDivider()
+              SettingsToggleRow({
+                title: '中央播放按钮仅保留三角',
+                subtitle: '关闭时保留圆形底圈/玻璃外圈（默认），开启后去掉外圈仅显示播放三角图标',
+                isOn: this.cfg.centerPlayBtnMinimal,
+                disabled: !this.cfg.centerPlayBtn,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.centerPlayBtnMinimal = v; }); }
+              })
+              SettingsDivider()
               SettingsLinkRow({
                 title: '播放进度条显示与贴底位置',
                 subtitle: '底部细进度条、完全隐藏进度条及竖屏全屏安全区位置已统一收归「播放设置」',

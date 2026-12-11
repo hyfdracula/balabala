@@ -3,6 +3,7 @@ import { PlayPreloadCache } from '../core/player/PlayPreloadCache';
 import { IncomingLinkPayload, ParsedBiliLink, parseBiliLink } from './BiliLinkParser';
 import { Haptics } from './Haptics';
 import { HeroTransition } from './HeroTransition';
+import { pushFreshPlayerRoute } from './NavRouteHelper';
 import { Toast } from './Toast';
 import {
   ArticleDetailRouteParam,
@@ -140,7 +141,7 @@ export class BiliLinkNavigator {
         startMs: safeStart > 0 ? safeStart : undefined,
         pageIndex: safePage > 1 ? safePage : undefined
       };
-      opts.stack.pushPathByName('player', p);
+      pushFreshPlayerRoute(opts.stack, p);
       return;
     }
 
@@ -172,7 +173,7 @@ export class BiliLinkNavigator {
         seasonId: safeSid > 0 ? safeSid : undefined,
         epId: safeEp > 0 ? safeEp : undefined
       };
-      opts.stack.pushPathByName('player', p);
+      pushFreshPlayerRoute(opts.stack, p);
       return;
     }
 
@@ -196,7 +197,7 @@ export class BiliLinkNavigator {
         isLive: true,
         roomId: rid
       };
-      opts.stack.pushPathByName('player', p);
+      pushFreshPlayerRoute(opts.stack, p);
       return;
     }
 

@@ -14,6 +14,7 @@ import { HeroPlayerHandler, HeroRectVp, HeroSearchSnapshot, HeroTransition } fro
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
+import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
@@ -698,7 +699,7 @@ export struct SearchPage {
         bvid: bv[0], aid: 0, cid: 0, title: bv[0], cover: '',
         ownerName: '', ownerMid: 0, ownerFace: '', duration: 0
       };
-      this.stack.pushPathByName('player', p);
+      pushFreshPlayerRoute(this.stack, p);
       return true;
     }
     const av = clean.match(/(?:^|\/)av(\d+)/i);
@@ -713,7 +714,7 @@ export struct SearchPage {
           bvid: convertedBv, aid: aidNum, cid: 0, title: 'av' + aidNum, cover: '',
           ownerName: '', ownerMid: 0, ownerFace: '', duration: 0
         };
-        this.stack.pushPathByName('player', p);
+        pushFreshPlayerRoute(this.stack, p);
         return true;
       }
     }
@@ -728,7 +729,7 @@ export struct SearchPage {
           ownerName: '', ownerMid: 0, ownerFace: '', duration: 0,
           isLive: true, roomId: rid
         };
-        this.stack.pushPathByName('player', p);
+        pushFreshPlayerRoute(this.stack, p);
         return true;
       }
     }
@@ -744,7 +745,7 @@ export struct SearchPage {
           ownerName: '', ownerMid: 0, ownerFace: '', duration: 0,
           isBangumi: true, seasonId: sid
         };
-        this.stack.pushPathByName('player', p);
+        pushFreshPlayerRoute(this.stack, p);
         return true;
       }
     }
@@ -760,7 +761,7 @@ export struct SearchPage {
           ownerName: '', ownerMid: 0, ownerFace: '', duration: 0,
           isBangumi: true, epId: eid
         };
-        this.stack.pushPathByName('player', p);
+        pushFreshPlayerRoute(this.stack, p);
         return true;
       }
     }
@@ -919,7 +920,7 @@ export struct SearchPage {
       videoWidth: item.width,
       videoHeight: item.height
     };
-    this.stack.pushPathByName('player', param);
+    pushFreshPlayerRoute(this.stack, param);
   }
 
   private openBangumi(b: BangumiCardItem, coverNodeId: string = ''): void {
@@ -947,7 +948,7 @@ export struct SearchPage {
       seasonId: b.seasonId,
       epId: b.epId
     };
-    this.stack.pushPathByName('player', p);
+    pushFreshPlayerRoute(this.stack, p);
   }
 
   private openUp(mid: number, name: string, face: string): void {

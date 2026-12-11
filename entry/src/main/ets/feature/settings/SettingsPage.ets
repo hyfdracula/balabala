@@ -1,5 +1,9 @@
+import { pasteboard } from '@kit.BasicServicesKit';
 import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
+import { AppCtx } from '../../common/AppCtx';
 import { AppIconCatalog } from '../../common/AppIconCatalog';
+import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
+import { parseBiliLink } from '../../common/BiliLinkParser';
 import { FloatingBarSpec } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
@@ -75,6 +79,7 @@ export struct SettingsPage {
   @State private searchQuery: string = '';
   @State private cacheSheetOpen: boolean = false;
   @State private aboutSheetOpen: boolean = false;
+  @State private linkGuideSheetOpen: boolean = false;
   @State private entered: boolean = true;
 
   private wave: BloomWaveTracker = new BloomWaveTracker();
@@ -232,6 +237,7 @@ export struct SettingsPage {
     }
     this.cacheSheetOpen = false;
     this.aboutSheetOpen = false;
+    this.linkGuideSheetOpen = false;
     this.getUIContext().animateTo(Motion.readingOpts(), () => {
       this.simpleSettingsMode = v;
     });
@@ -299,6 +305,9 @@ export struct SettingsPage {
       this.scrollToSelfY(this.generalGroupY, 960);
     } else if (it.route === '__about__') {
       this.aboutSheetOpen = true;
+    } else if (it.route === '__link_guide__') {
+      this.scrollToSelfY(this.generalGroupY, 960);
+      this.linkGuideSheetOpen = true;
     } else if (it.route === '__simple_mode__') {
       if (this.scrollTimer >= 0) {
         clearTimeout(this.scrollTimer);
@@ -326,6 +335,163 @@ export struct SettingsPage {
         this.cacheSheetOpen = false;
       }
     })
+  }
+
+  private async openClipboardBiliLink(result: PasteButtonOnClickResult): Promise<void> {
+    if (result !== PasteButtonOnClickResult.SUCCESS) {
+      Toast.info('未能读取剪贴板，请重试');
+      return;
+    }
+    try {
+      const board: pasteboard.SystemPasteboard = pasteboard.getSystemPasteboard();
+      const data: pasteboard.PasteData = await board.getData();
+      const primaryText: string = (data.getPrimaryText() ?? '').trim();
+      const primaryUri: string = (data.getPrimaryUri() ?? '').trim();
+      let candidate: string = '';
+      if (primaryText !== '' && parseBiliLink(primaryText) !== null) {
+        candidate = primaryText;
+      } else if (primaryUri !== '' && parseBiliLink(primaryUri) !== null) {
+        candidate = primaryUri;
+      } else {
+        candidate = primaryText !== '' ? primaryText : primaryUri;
+      }
+      if (candidate === '') {
+        Toast.info('剪贴板为空，请先复制 B 站链接或分享文案');
+        return;
+      }
+      if (parseBiliLink(candidate) === null) {
+        Toast.info('未在剪贴板中识别到 B 站链接（支持 BV/av/b23.tv/bilibili.com）');
+        return;
+      }
+      this.linkGuideSheetOpen = false;
+      Haptics.success();
+      void BiliLinkNavigator.open({
+        stack: this.stack,
+        rawUrl: candidate
+      });
+    } catch (_e) {
+      Toast.err('读取剪贴板失败，请重试');
+    }
+  }
+
+  @Builder
+  linkGuideStepRow(num: string, title: string, desc: string) {
+    Row({ space: 10 }) {
+      Text(num)
+        .fontSize(11.5)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(Tokens.accentInk)
+        .width(22)
+        .height(22)
+        .textAlign(TextAlign.Center)
+        .borderRadius(11)
+        .backgroundColor(Tokens.accent)
+      Column({ space: 2 }) {
+        Text(title)
+          .fontSize(Tokens.fsFoot)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.fg)
+          .width('100%')
+        Text(desc)
+          .fontSize(Tokens.fsCaption)
+          .fontColor(Tokens.dim)
+          .lineHeight(17)
+          .width('100%')
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Top)
+  }
+
+  @Builder
+  linkGuideSheet() {
+    Column({ space: 12 }) {
+      Text('QQ 与外部 B 站链接唤起引导')
+        .fontSize(Tokens.fsSection)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(Tokens.fg)
+        .width('100%')
+
+      Text('BalaBala 已注册 bilibili://、bili://、b23.tv 与 bilibili.com 网页链接（Deep Linking）以及鸿蒙系统分享接收通道。由于 App Linking 域名校验需由 B 站官方服务器托管，从 QQ 跳转时可按以下方式直达：')
+        .fontSize(Tokens.fsCaption)
+        .fontColor(Tokens.dim)
+        .lineHeight(18)
+        .width('100%')
+
+      Column({ space: 10 }) {
+        this.linkGuideStepRow(
+          '1',
+          'QQ 内点开 B 站卡片 / 链接',
+          '在 QQ 内置浏览器右上角点「···」选择「浏览器打开」或「系统分享」→ 选择「BalaBala」即可直达对应视频/番剧/动态。'
+        )
+        this.linkGuideStepRow(
+          '2',
+          '若已安装官方哔哩哔哩被拦截',
+          '前往系统「设置 → 应用和元服务 → 哔哩哔哩 → 默认打开」关闭其默认打开支持的链接，系统弹窗即可选择 BalaBala。'
+        )
+        this.linkGuideStepRow(
+          '3',
+          '复制链接或整段 QQ 分享文案直达',
+          '在 QQ 复制链接或含 b23.tv / BV 号的分享文本后，点下方「粘贴」按钮即可一键解析并打开。'
+        )
+      }
+      .width('100%')
+      .padding({ left: 12, right: 12, top: 12, bottom: 12 })
+      .borderRadius(Tokens.rCard)
+      .backgroundColor(Tokens.surface2)
+
+      Row({ space: 10 }) {
+        Row({ space: 6 }) {
+          SymbolGlyph($r('sys.symbol.gearshape'))
+            .fontSize(15)
+            .fontColor([Tokens.fg])
+          Text('前往系统应用设置')
+            .fontSize(Tokens.fsFoot)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.fg)
+            .maxLines(1)
+        }
+        .height(40)
+        .layoutWeight(1)
+        .justifyContent(FlexAlign.Center)
+        .borderRadius(Tokens.rPill)
+        .backgroundColor(Tokens.surface2)
+        .border({ width: 0.75, color: Tokens.line })
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+        .onClick(() => {
+          Haptics.tap();
+          void AppCtx.openSystemAppSettings().then((ok: boolean) => {
+            if (!ok) {
+              Toast.info('请在系统「设置 → 应用和元服务」中调整默认打开');
+            }
+          });
+        })
+
+        PasteButton({
+          icon: PasteIconStyle.LINES,
+          text: PasteDescription.PASTE,
+          buttonType: ButtonType.Capsule
+        })
+          .height(40)
+          .iconSize(15)
+          .fontSize(13.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.accentInk)
+          .iconColor(Tokens.accentInk)
+          .backgroundColor(Tokens.accent)
+          .textIconSpace(6)
+          .padding({ left: 18, right: 18, top: 8, bottom: 8 })
+          .onClick((_event: ClickEvent, result: PasteButtonOnClickResult) => {
+            void this.openClipboardBiliLink(result);
+          })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+    }
+    .width('100%')
+    .padding({ left: 20, right: 20, top: 8, bottom: 28 })
   }
 
   @Builder
@@ -949,12 +1115,17 @@ export struct SettingsPage {
                     if (this.anyRowVis(['webdav', 'mine_modules', 'incognito'])) {
                       SettingsDivider()
                     }
-                    SettingsToggleRow({
+                    SettingsSplitToggleRow({
                       icon: $r('sys.symbol.link'),
                       title: '用 BalaBala 打开哔哩哔哩链接',
+                      subtitle: '支持 QQ / 浏览器 / 系统分享唤起 · 点击查看跳转引导与粘贴直达',
                       isOn: this.cfg.openBiliLinks,
+                      onTap: () => {
+                        this.linkGuideSheetOpen = true;
+                      },
                       onChanged: (v: boolean) => {
                         this.save((c: AppSettings) => { c.openBiliLinks = v; });
+                        Toast.info(v ? '已开启外部 B 站链接自动跳转' : '已关闭外部链接自动跳转（点击此项仍可查看引导）');
                       }
                     })
                   }
@@ -1174,6 +1345,13 @@ export struct SettingsPage {
           .height(0)
           .bindSheet($$this.aboutSheetOpen, this.aboutSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
             this.aboutSheetOpen = false;
+          }))
+
+        Row()
+          .width(0)
+          .height(0)
+          .bindSheet($$this.linkGuideSheetOpen, this.linkGuideSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.linkGuideSheetOpen = false;
           }))
       }
       .width('100%')

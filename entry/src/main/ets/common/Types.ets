@@ -42,11 +42,13 @@ export interface PlayerRouteParam {
   isChargeOnly?: boolean;
   initialTab?: string;
   commentJump?: CommentJumpTarget;
+  routeToken?: number;
 }
 
 export interface StoryRouteParam {
   initialItems?: VideoCardItem[];
   startIndex?: number;
+  routeToken?: number;
 }
 
 export interface ActiveContinuePayload {

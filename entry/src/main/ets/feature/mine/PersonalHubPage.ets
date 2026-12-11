@@ -1,6 +1,7 @@
 import { fileIo, picker } from '@kit.CoreFileKit';
 import { resolveListColumns, resolvePagePad } from '../../common/Adaptive';
 import { AppCtx } from '../../common/AppCtx';
+import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import {
   EmptyStateView,
   FloatingBarSpec,
@@ -657,7 +658,7 @@ export struct PersonalHubPage {
       ownerFace: '',
       duration: 0
     };
-    this.stack.pushPathByName('player', p);
+    pushFreshPlayerRoute(this.stack, p);
   }
 
   private sweepOn(): boolean {

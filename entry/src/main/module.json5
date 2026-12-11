@@ -82,55 +82,21 @@
                 "scheme": "bilibili"
               },
               {
-                "scheme": "https",
-                "host": "www.bilibili.com",
-                "pathStartWith": "/video/"
+                "scheme": "bili"
               },
               {
-                "scheme": "http",
-                "host": "www.bilibili.com",
-                "pathStartWith": "/video/"
-              },
-              {
-                "scheme": "https",
-                "host": "www.bilibili.com",
-                "pathStartWith": "/s/video/"
-              },
-              {
-                "scheme": "https",
-                "host": "www.bilibili.com",
-                "pathStartWith": "/bangumi/play/"
-              },
-              {
-                "scheme": "https",
-                "host": "www.bilibili.com",
-                "pathStartWith": "/read/"
-              },
-              {
-                "scheme": "https",
-                "host": "www.bilibili.com",
-                "pathStartWith": "/opus/"
-              },
-              {
-                "scheme": "https",
-                "host": "m.bilibili.com",
-                "pathStartWith": "/video/"
-              },
-              {
-                "scheme": "http",
-                "host": "m.bilibili.com",
-                "pathStartWith": "/video/"
-              },
-              {
-                "scheme": "https",
-                "host": "m.bilibili.com",
-                "pathStartWith": "/bangumi/play/"
-              },
-              {
-                "scheme": "https",
-                "host": "m.bilibili.com",
-                "pathStartWith": "/space/"
-              },
+                "scheme": "balabala"
+              }
+            ]
+          },
+          {
+            "entities": [
+              "entity.system.browsable"
+            ],
+            "actions": [
+              "ohos.want.action.viewData"
+            ],
+            "uris": [
               {
                 "scheme": "https",
                 "host": "b23.tv"
@@ -144,12 +110,157 @@
                 "host": "b22.top"
               },
               {
+                "scheme": "http",
+                "host": "b22.top"
+              },
+              {
                 "scheme": "https",
+                "host": "acg.tv"
+              },
+              {
+                "scheme": "http",
+                "host": "acg.tv"
+              },
+              {
+                "scheme": "https",
+                "host": "www.bilibili.com",
+                "pathStartWith": "video/"
+              },
+              {
+                "scheme": "http",
+                "host": "www.bilibili.com",
+                "pathStartWith": "video/"
+              },
+              {
+                "scheme": "https",
+                "host": "www.bilibili.com",
+                "pathStartWith": "s/video/"
+              },
+              {
+                "scheme": "http",
+                "host": "www.bilibili.com",
+                "pathStartWith": "s/video/"
+              },
+              {
+                "scheme": "https",
+                "host": "www.bilibili.com",
+                "pathStartWith": "bangumi/play/"
+              },
+              {
+                "scheme": "http",
+                "host": "www.bilibili.com",
+                "pathStartWith": "bangumi/play/"
+              },
+              {
+                "scheme": "https",
+                "host": "www.bilibili.com",
+                "pathStartWith": "read/"
+              },
+              {
+                "scheme": "https",
+                "host": "www.bilibili.com",
+                "pathStartWith": "opus/"
+              },
+              {
+                "scheme": "https",
+                "host": "www.bilibili.com",
+                "pathStartWith": "dynamic/"
+              },
+              {
+                "scheme": "https",
+                "host": "www.bilibili.com",
+                "pathStartWith": "h5/upower/"
+              },
+              {
+                "scheme": "https",
+                "host": "bilibili.com",
+                "pathStartWith": "video/"
+              },
+              {
+                "scheme": "https",
+                "host": "bilibili.com",
+                "pathStartWith": "bangumi/play/"
+              },
+              {
+                "scheme": "https",
+                "host": "m.bilibili.com",
+                "pathStartWith": "video/"
+              },
+              {
+                "scheme": "http",
+                "host": "m.bilibili.com",
+                "pathStartWith": "video/"
+              },
+              {
+                "scheme": "https",
+                "host": "m.bilibili.com",
+                "pathStartWith": "bangumi/play/"
+              },
+              {
+                "scheme": "https",
+                "host": "m.bilibili.com",
+                "pathStartWith": "space/"
+              },
+              {
+                "scheme": "https",
+                "host": "m.bilibili.com",
+                "pathStartWith": "dynamic/"
+              },
+              {
+                "scheme": "https",
+                "host": "m.bilibili.com",
+                "pathStartWith": "opus/"
+              },
+              {
+                "scheme": "https",
+                "host": "m.bilibili.com",
+                "pathStartWith": "h5/upower/"
+              },
+              {
+                "scheme": "https",
+                "host": "live.bilibili.com"
+              },
+              {
+                "scheme": "http",
                 "host": "live.bilibili.com"
               },
               {
                 "scheme": "https",
                 "host": "space.bilibili.com"
+              },
+              {
+                "scheme": "http",
+                "host": "space.bilibili.com"
+              },
+              {
+                "scheme": "https",
+                "host": "t.bilibili.com"
+              },
+              {
+                "scheme": "http",
+                "host": "t.bilibili.com"
+              }
+            ]
+          },
+          {
+            "actions": [
+              "ohos.want.action.sendData"
+            ],
+            "uris": [
+              {
+                "scheme": "file",
+                "utd": "general.hyperlink",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "file",
+                "utd": "general.plain-text",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "file",
+                "utd": "general.text",
+                "maxFileSupported": 1
               }
             ]
           }

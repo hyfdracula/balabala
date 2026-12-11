@@ -32,6 +32,15 @@ const WRAPPER_QUERY_KEYS: string[] = [
   'uri',
   'link',
   'jump_url',
+  'jumpurl',
+  'pfurl',
+  'rawurl',
+  'share_url',
+  'origin_url',
+  'source_url',
+  'targeturl',
+  'open_url',
+  'fallback_url',
   'redirect',
   'h5_url',
   'dest',
@@ -201,8 +210,26 @@ function isShortBiliHost(uri: string): boolean {
   return /^(?:https?:\/\/)?(?:b23\.tv|b22\.top|acg\.tv)\//i.test(uri.trim());
 }
 
+function normalizeCustomScheme(raw: string): string {
+  if (/^bili:\/\//i.test(raw)) {
+    return 'bilibili://' + raw.substring(7);
+  }
+  if (/^balabala:\/\//i.test(raw)) {
+    return 'bilibili://' + raw.substring(11);
+  }
+  return raw;
+}
+
+function extractEmbeddedUrlCandidate(raw: string): string {
+  const m: RegExpMatchArray | null = raw.match(/(?:https?|bilibili|bili|balabala):\/\/[^\s"'<>，。；！？、】）]+/i);
+  if (m !== null && m.length > 0) {
+    return m[0].replace(/[),.;!?]+$/, '');
+  }
+  return '';
+}
+
 /**
- * 解析外部唤起链接（华为浏览器、系统分享、bilibili:// Scheme、b23.tv 短链、H5 唤醒参数等）。
+ * 解析外部唤起链接（QQ/微信分享文案、华为浏览器、系统分享、bilibili:///bili:///balabala:// Scheme、b23.tv 短链、H5 唤醒参数等）。
  */
 export function parseBiliLink(rawInput: string, depth: number = 0): ParsedBiliLink | null {
   if (depth > 4) {
@@ -215,6 +242,17 @@ export function parseBiliLink(rawInput: string, depth: number = 0): ParsedBiliLi
   if (clean.startsWith('//')) {
     clean = 'https:' + clean;
   }
+  // 兼容 QQ / 社交分享带中文标题前缀或换行的富文案（如「【标题】 https://b23.tv/xxx」）
+  if (!/^(?:https?|bilibili|bili|balabala):\/\//i.test(clean)) {
+    const embedded: string = extractEmbeddedUrlCandidate(clean);
+    if (embedded !== '' && embedded !== clean) {
+      const nestedEmbedded: ParsedBiliLink | null = parseBiliLink(embedded, depth + 1);
+      if (nestedEmbedded !== null) {
+        return nestedEmbedded;
+      }
+    }
+  }
+  clean = normalizeCustomScheme(clean);
 
   const params: Record<string, string> = parseQueryParams(clean);
   const mods: number[] = extractVideoModifiers(clean, params);
@@ -502,6 +540,8 @@ export function parseBiliLink(rawInput: string, depth: number = 0): ParsedBiliLi
 function looksLikeBiliLink(s: string): boolean {
   const low: string = s.toLowerCase();
   return low.indexOf('bilibili://') >= 0 ||
+    low.indexOf('bili://') >= 0 ||
+    low.indexOf('balabala://') >= 0 ||
     low.indexOf('bilibili.com') >= 0 ||
     low.indexOf('b23.tv') >= 0 ||
     low.indexOf('b22.top') >= 0 ||

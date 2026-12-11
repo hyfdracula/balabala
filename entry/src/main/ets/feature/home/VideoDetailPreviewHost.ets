@@ -6,6 +6,7 @@ import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
+import { pushFreshPlayerRoute, pushFreshStoryRoute } from '../../common/NavRouteHelper';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
@@ -320,7 +321,7 @@ export struct VideoDetailPreviewModal {
         argueLink: target.argueLink,
         isChargeOnly: target.isChargeOnly
       };
-      this.stack.pushPathByName('player', p);
+      pushFreshPlayerRoute(this.stack, p);
     });
   }
 
@@ -358,7 +359,7 @@ export struct VideoDetailPreviewModal {
     const target: VideoCardItem = this.item;
     this.dismissAnimated(() => {
       const sp: StoryRouteParam = { initialItems: [target], startIndex: 0 };
-      this.stack.pushPathByName('story', sp);
+      pushFreshStoryRoute(this.stack, sp);
     });
   }
 

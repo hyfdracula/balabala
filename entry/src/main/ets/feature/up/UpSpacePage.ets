@@ -13,6 +13,7 @@ import {
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
+import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { RichEmoteText } from '../../common/RichEmoteText';
 import { SafeArea } from '../../common/SafeArea';
@@ -997,7 +998,7 @@ export struct UpSpacePage {
       playlist: playlist,
       playlistIndex: playlistIndex
     };
-    this.stack.pushPathByName('player', p);
+    pushFreshPlayerRoute(this.stack, p);
   }
 
   private openArticleDetail(a: UpArticleItem): void {
@@ -1096,7 +1097,7 @@ export struct UpSpacePage {
       ownerFace: upFace,
       duration: 0
     };
-    this.stack.pushPathByName('player', p);
+    pushFreshPlayerRoute(this.stack, p);
   }
 
   private openDynLive(roomId: number, title: string, cover: string, upName: string, upMid: number, upFace: string): void {
@@ -1117,7 +1118,7 @@ export struct UpSpacePage {
       isLive: true,
       roomId: roomId
     };
-    this.stack.pushPathByName('player', p);
+    pushFreshPlayerRoute(this.stack, p);
   }
 
   private async loadVideos(reset: boolean): Promise<void> {
@@ -1319,7 +1320,7 @@ export struct UpSpacePage {
       isLive: true,
       roomId: rid
     };
-    this.stack.pushPathByName('player', p);
+    pushFreshPlayerRoute(this.stack, p);
   }
 
   private titlePillMaxW(): number {

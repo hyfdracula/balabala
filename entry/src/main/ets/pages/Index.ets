@@ -22,6 +22,7 @@ import { InAppPipManager, InAppPipOverlay } from '../common/InAppPip';
 import { KeyboardShortcuts } from '../common/KeyboardShortcuts';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../common/Mat';
 import { Motion, MOTION_VIVID } from '../common/Motion';
+import { pushFreshPlayerRoute } from '../common/NavRouteHelper';
 import { SafeArea } from '../common/SafeArea';
 import { SmartGrip } from '../common/SmartGrip';
 import { applyTheme, bumpThemeRevNow, markThemeTransition, resolveDark, THEME_AUTO } from '../common/Theme';
@@ -1173,10 +1174,10 @@ struct Index {
       this.stack.pop(false);
       this.incomingPushTimer = setTimeout(() => {
         this.incomingPushTimer = -1;
-        this.stack.pushPathByName('player', p);
+        pushFreshPlayerRoute(this.stack, p);
       }, 32);
     } else {
-      this.stack.pushPathByName('player', p);
+      pushFreshPlayerRoute(this.stack, p);
     }
   }
 
@@ -2552,7 +2553,7 @@ struct Index {
         if (p.isLive !== true && p.bvid !== '') {
           PlayPreloadCache.warmVideo(p.bvid, p.cid);
         }
-        this.stack.pushPathByName('player', p);
+        pushFreshPlayerRoute(this.stack, p);
       },
       onOpenUpSpace: (up: UpSpaceRouteParam) => {
         this.stack.pushPathByName('up_space', up);
@@ -2753,7 +2754,7 @@ struct Index {
               PlayPreloadCache.warmVideo(p.bvid, p.cid);
             }
           }
-          this.stack.pushPathByName('player', p);
+          pushFreshPlayerRoute(this.stack, p);
         }
       })
 

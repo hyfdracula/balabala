@@ -1,6 +1,7 @@
 import { resolveListColumns, resolvePagePad } from '../../common/Adaptive';
 import { AppCtx } from '../../common/AppCtx';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
+import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import {
   EmptyStateView,
   FloatingBarSpec,
@@ -959,7 +960,7 @@ export struct MessagesPage {
         initialTab: res.commentJump !== null ? 'comments' : undefined,
         commentJump: res.commentJump !== null ? res.commentJump : undefined
       };
-      this.stack.pushPathByName('player', bp);
+      pushFreshPlayerRoute(this.stack, bp);
       return true;
     }
     if (res.route === 'player') {
@@ -980,7 +981,7 @@ export struct MessagesPage {
         initialTab: res.commentJump !== null ? 'comments' : undefined,
         commentJump: res.commentJump !== null ? res.commentJump : undefined
       };
-      this.stack.pushPathByName('player', vp);
+      pushFreshPlayerRoute(this.stack, vp);
       return true;
     }
     if (res.route === 'article') {
@@ -1824,7 +1825,7 @@ export struct MessagesPage {
       ownerFace: '',
       duration: 0
     };
-    this.stack.pushPathByName('player', p);
+    pushFreshPlayerRoute(this.stack, p);
   }
 
   private sortSessions(items: WhisperSessionItem[]): WhisperSessionItem[] {

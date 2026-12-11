@@ -5,6 +5,7 @@ import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
 import { ENTER_ANIM_GLOW, Motion, MOTION_VIVID } from '../../common/Motion';
+import { pushFreshStoryRoute } from '../../common/NavRouteHelper';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { StoryRouteParam, UpSpaceRouteParam, VideoCardItem } from '../../common/Types';
@@ -491,7 +492,7 @@ export struct VideoCardView {
           this.menuActionRow($r('sys.symbol.play_circle_fill'), '竖屏沉浸连刷', Tokens.fg, () => {
             this.menuOpen = false;
             const sp: StoryRouteParam = { initialItems: [this.item], startIndex: 0 };
-            this.stack.pushPathByName('story', sp);
+            pushFreshStoryRoute(this.stack, sp);
           })
           this.menuActionRow($r('sys.symbol.link'), '复制视频链接', Tokens.fg, () => {
             this.menuOpen = false;

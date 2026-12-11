@@ -14,6 +14,7 @@ import { HeroTransition } from '../../common/HeroTransition';
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
+import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { SafeArea } from '../../common/SafeArea';
 import { SmartGrip } from '../../common/SmartGrip';
@@ -587,7 +588,7 @@ export struct DynamicDetailPage {
       duration: 0,
       geoId: 'dynd_v_' + bvid
     };
-    this.stack.pushPathByName('player', p);
+    pushFreshPlayerRoute(this.stack, p);
   }
 
   private openLiveRoom(roomId: number, title: string, cover: string, upName: string, upMid: number, upFace: string): void {
@@ -609,7 +610,7 @@ export struct DynamicDetailPage {
       isLive: true,
       roomId: roomId
     };
-    this.stack.pushPathByName('player', p);
+    pushFreshPlayerRoute(this.stack, p);
   }
 
   private toggleDynLike(): void {
