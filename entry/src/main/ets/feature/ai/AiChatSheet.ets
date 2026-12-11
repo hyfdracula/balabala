@@ -60,8 +60,20 @@ export struct AiSubtitleChatView {
   @Prop title: string = '';
   @Prop desc: string = '';
   @Prop subtitleCues: SubtitleCue[] = [];
+  @Prop transcriptSource: string = '';
+  @Prop hasOfficialSubtitleTracks: boolean = false;
+  @Prop asrAvailable: boolean = false;
+  @Prop asrEnabled: boolean = false;
+  @Prop asrKeyMissing: boolean = false;
+  @Prop subtitleAllowedForAi: boolean = true;
+  @Prop asrLoading: boolean = false;
+  @Prop asrStatusHint: string = '';
+  @Prop bottomInset: number = 0;
+  @Prop contentTopPad: number = 0;
+  @Prop isPanelImmersive: boolean = false;
   onSeekSec: (sec: number) => void = () => {};
   onOpenSettings: () => void = () => {};
+  onPrepareTranscript: () => Promise<SubtitleCue[]> = async () => [];
 
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -70,14 +82,26 @@ export struct AiSubtitleChatView {
   @State private messages: AiChatMessage[] = [];
   @State private draft: string = '';
   @State private streaming: boolean = false;
+  @State private preparingTranscript: boolean = false;
   @State private streamContent: string = '';
   @State private streamReasoning: string = '';
   @State private expandedReasonIds: string[] = [];
   @State private thinkingEffort: string = PrefsStore.settings().aiThinkingEffort;
   @State private presets: string[] = PrefsStore.settings().aiPromptPresets.slice();
 
+  private chatScroller: Scroller = new Scroller();
+  private autoFollowBottom: boolean = true;
+  private scrollTimer: number = -1;
+
   aboutToAppear(): void {
     this.loadForVideo();
+  }
+
+  aboutToDisappear(): void {
+    if (this.scrollTimer >= 0) {
+      clearTimeout(this.scrollTimer);
+      this.scrollTimer = -1;
+    }
   }
 
   private onVideoChanged(): void {
@@ -92,6 +116,76 @@ export struct AiSubtitleChatView {
     this.streamContent = '';
     this.streamReasoning = '';
     this.streaming = false;
+    this.preparingTranscript = false;
+    this.autoFollowBottom = true;
+  }
+
+  private scheduleScrollToBottom(force: boolean = false): void {
+    if (!force && !this.autoFollowBottom) {
+      return;
+    }
+    if (this.scrollTimer >= 0) {
+      clearTimeout(this.scrollTimer);
+    }
+    this.scrollTimer = setTimeout(() => {
+      this.scrollTimer = -1;
+      try {
+        this.chatScroller.scrollEdge(Edge.Bottom);
+      } catch (_e) {
+      }
+    }, 36);
+  }
+
+  private transcriptStatusLabel(): string {
+    if (this.subtitleCues.length > 0) {
+      if (this.transcriptSource === 'asr') {
+        return '已载入语音转写（' + this.subtitleCues.length + ' 段）';
+      }
+      return '已载入 ' + this.subtitleCues.length + ' 条字幕';
+    }
+    if (this.asrLoading || this.preparingTranscript) {
+      return this.asrStatusHint !== '' ? this.asrStatusHint : '正在获取字幕 / 语音转写...';
+    }
+    if (this.hasOfficialSubtitleTracks && this.subtitleAllowedForAi) {
+      return '已检测到官方字幕（提问时自动读取）';
+    }
+    if (this.asrAvailable) {
+      return '无官方字幕 · 提问时自动语音转写';
+    }
+    if (this.asrEnabled && this.subtitleAllowedForAi && this.asrKeyMissing) {
+      return '已开语音转写 · 请补全转写 API Key';
+    }
+    if (this.asrEnabled && !this.subtitleAllowedForAi) {
+      return '画面字幕已关（设置可开未开字幕转写）';
+    }
+    return '无官方字幕（基于标题简介问答）';
+  }
+
+  private isStatusHighlighted(): boolean {
+    return this.subtitleCues.length > 0 ||
+      this.asrLoading ||
+      this.preparingTranscript ||
+      this.asrAvailable ||
+      (this.hasOfficialSubtitleTracks && this.subtitleAllowedForAi);
+  }
+
+  private async triggerManualTranscript(): Promise<void> {
+    if (this.streaming || this.preparingTranscript || this.asrLoading) {
+      return;
+    }
+    Haptics.tap();
+    this.preparingTranscript = true;
+    const cues: SubtitleCue[] = await this.onPrepareTranscript();
+    this.preparingTranscript = false;
+    if (cues.length > 0) {
+      Haptics.success();
+      const isAsr: boolean = this.transcriptSource === 'asr' || (!this.hasOfficialSubtitleTracks && this.asrAvailable);
+      Toast.ok(isAsr
+        ? ('已完成语音转写（' + cues.length + ' 段），可直接提问')
+        : ('已载入 ' + cues.length + ' 条字幕'));
+    } else {
+      Toast.info('未能获取字幕或语音转写结果，可继续基于标题简介提问');
+    }
   }
 
   private isReasoningExpanded(id: string): boolean {
@@ -130,7 +224,7 @@ export struct AiSubtitleChatView {
 
   private async sendMessage(rawText: string): Promise<void> {
     const text: string = rawText.trim();
-    if (text === '' || this.streaming) {
+    if (text === '' || this.streaming || this.preparingTranscript) {
       return;
     }
     const cfg: AppSettings = PrefsStore.settings();
@@ -140,6 +234,7 @@ export struct AiSubtitleChatView {
       return;
     }
 
+    const reqBvid: string = this.bvid;
     Haptics.confirm();
     const userMsg: AiChatMessage = {
       id: 'u_' + Date.now(),
@@ -153,19 +248,47 @@ export struct AiSubtitleChatView {
     this.streaming = true;
     this.streamContent = '';
     this.streamReasoning = '';
+    this.autoFollowBottom = true;
+    this.scheduleScrollToBottom(true);
+
+    let cuesForChat: SubtitleCue[] = this.subtitleCues;
+    if (cuesForChat.length === 0 && this.subtitleAllowedForAi && (this.hasOfficialSubtitleTracks || this.asrAvailable)) {
+      this.preparingTranscript = true;
+      const prepared: SubtitleCue[] = await this.onPrepareTranscript();
+      this.preparingTranscript = false;
+      if (this.bvid !== reqBvid) {
+        this.streaming = false;
+        return;
+      }
+      if (prepared.length > 0) {
+        cuesForChat = prepared;
+      }
+    }
+
+    const resolvedSource: string = this.transcriptSource !== ''
+      ? this.transcriptSource
+      : (!this.hasOfficialSubtitleTracks && this.asrAvailable ? 'asr' : 'official');
 
     const res: AiChatReplyResult = await AiClientApi.streamSubtitleChat(
       cfg,
       this.title,
       this.desc,
-      this.subtitleCues,
+      cuesForChat,
       nextHist,
       (cNow: string, rNow: string) => {
+        if (this.bvid !== reqBvid) {
+          return;
+        }
         this.streamContent = cNow;
         this.streamReasoning = rNow;
-      }
+        this.scheduleScrollToBottom(false);
+      },
+      resolvedSource
     );
 
+    if (this.bvid !== reqBvid) {
+      return;
+    }
     this.streaming = false;
     if (res.ok) {
       const botMsg: AiChatMessage = {
@@ -178,6 +301,7 @@ export struct AiSubtitleChatView {
       this.messages = nextHist.concat([botMsg]);
       PrefsStore.saveAiChatHistory(this.bvid, this.messages);
       Haptics.success();
+      this.scheduleScrollToBottom(false);
     } else {
       Toast.err(res.error !== '' ? res.error : 'AI 回复失败');
     }
@@ -186,220 +310,283 @@ export struct AiSubtitleChatView {
   }
 
   build() {
-    Column({ space: 10 }) {
-      // 顶部状态条（字幕状态 + 思考强度 + 清空记录）
-      Row({ space: 6 }) {
-        Text(this.subtitleCues.length > 0
-          ? ('已载入 ' + this.subtitleCues.length + ' 条字幕')
-          : '无官方字幕（基于标题简介问答）')
-          .fontSize(11)
-          .fontColor(this.subtitleCues.length > 0 ? Tokens.accent : Tokens.dim2)
-          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(this.subtitleCues.length > 0 ? Tokens.accentSoft : Tokens.surface2)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1)
-
-        Text(effortLabel(this.thinkingEffort))
-          .fontSize(11)
-          .fontColor(Tokens.dim)
-          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.surface2)
-          .onClick(() => { this.cycleThinkingEffort(); })
-
-        if (this.messages.length > 0) {
-          Text('清空')
-            .fontSize(11)
-            .fontColor(Tokens.err)
-            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.surface2)
-            .onClick(() => { this.clearHistory(); })
-        }
-      }
-      .width('100%')
-
-      // Prompt 预设快捷问法
-      if (this.messages.length === 0 && !this.streaming) {
-        Column({ space: 6 }) {
-          Text('试试直接提问')
-            .fontSize(11.5)
-            .fontColor(Tokens.dim2)
-            .width('100%')
-          ForEach(this.presets, (pr: string, idx: number) => {
-            Row({ space: 8 }) {
-              SymbolGlyph($r('sys.symbol.wand_and_stars'))
-                .fontSize(13)
-                .fontColor([Tokens.accent])
-              Text(pr)
-                .fontSize(Tokens.fsFoot)
-                .fontColor(Tokens.fg)
-                .layoutWeight(1)
-            }
-            .width('100%')
-            .padding({ left: 12, right: 12, top: 9, bottom: 9 })
-            .borderRadius(Tokens.rMd)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
-            .onClick(() => { void this.sendMessage(pr); })
-          }, (pr: string, idx: number) => 'pr_' + idx)
-        }
-        .width('100%')
-      }
-
-      // 历史对话气泡列表
-      ForEach(this.messages, (m: AiChatMessage) => {
-        Column({ space: 6 }) {
-          Row() {
-            Text(m.role === 'user' ? '你' : 'AI 伴读助手')
+    Column() {
+      // 可独立上下滚动的对话区（修复长回答无法下滑查看并被底部截断的问题）
+      Scroll(this.chatScroller) {
+        Column({ space: 10 }) {
+          // 顶部状态条（字幕 / 语音转写状态 + 手动转写 + 思考强度 + 清空记录）
+          Row({ space: 6 }) {
+            Text(this.transcriptStatusLabel())
               .fontSize(11)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(m.role === 'user' ? Tokens.accent : Tokens.dim2)
-            Blank()
-            Text('复制')
-              .fontSize(10.5)
-              .fontColor(Tokens.dim2)
+              .fontColor(this.isStatusHighlighted() ? Tokens.accent : Tokens.dim2)
+              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.isStatusHighlighted() ? Tokens.accentSoft : Tokens.surface2)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
               .onClick(() => {
-                if (Format.copyText(m.content)) {
-                  Haptics.soft();
-                  Toast.ok('已复制内容');
+                if (this.subtitleCues.length === 0 && this.asrEnabled && (this.asrKeyMissing || !this.subtitleAllowedForAi)) {
+                  Haptics.tap();
+                  this.onOpenSettings();
                 }
               })
+
+            if (this.subtitleCues.length === 0 && !this.asrLoading && !this.preparingTranscript && this.asrAvailable) {
+              Text('语音转写')
+                .fontSize(11)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.accent)
+                .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Tokens.accentSoft)
+                .onClick(() => { void this.triggerManualTranscript(); })
+            }
+
+            Text(effortLabel(this.thinkingEffort))
+              .fontSize(11)
+              .fontColor(Tokens.dim)
+              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.surface2)
+              .onClick(() => { this.cycleThinkingEffort(); })
+
+            if (this.messages.length > 0) {
+              Text('清空')
+                .fontSize(11)
+                .fontColor(Tokens.err)
+                .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Tokens.surface2)
+                .onClick(() => { this.clearHistory(); })
+            }
           }
           .width('100%')
 
-          // 可折叠思考过程块（PiliNara Reasoning Block）
-          if (m.reasoning !== undefined && m.reasoning !== '') {
-            Column({ space: 4 }) {
-              Row({ space: 6 }) {
-                Text(this.isReasoningExpanded(m.id) ? '收起思考过程' : '查看思考过程')
+          // Prompt 预设快捷问法
+          if (this.messages.length === 0 && !this.streaming) {
+            Column({ space: 6 }) {
+              Text('试试直接提问')
+                .fontSize(11.5)
+                .fontColor(Tokens.dim2)
+                .width('100%')
+              ForEach(this.presets, (pr: string, idx: number) => {
+                Row({ space: 8 }) {
+                  SymbolGlyph($r('sys.symbol.wand_and_stars'))
+                    .fontSize(13)
+                    .fontColor([Tokens.accent])
+                  Text(pr)
+                    .fontSize(Tokens.fsFoot)
+                    .fontColor(Tokens.fg)
+                    .layoutWeight(1)
+                }
+                .width('100%')
+                .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+                .borderRadius(Tokens.rMd)
+                .backgroundColor(Mat.cardBg(this.hdsOn))
+                .border(Mat.cardBorder(this.hdsOn))
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+                .onClick(() => { void this.sendMessage(pr); })
+              }, (pr: string, idx: number) => 'pr_' + idx)
+            }
+            .width('100%')
+          }
+
+          // 历史对话气泡列表
+          ForEach(this.messages, (m: AiChatMessage) => {
+            Column({ space: 6 }) {
+              Row() {
+                Text(m.role === 'user' ? '你' : 'AI 伴读助手')
                   .fontSize(11)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.accent)
-                Text('（' + m.reasoning.length + ' 字）')
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(m.role === 'user' ? Tokens.accent : Tokens.dim2)
+                Blank()
+                Text('复制')
                   .fontSize(10.5)
                   .fontColor(Tokens.dim2)
+                  .onClick(() => {
+                    if (Format.copyText(m.content)) {
+                      Haptics.soft();
+                      Toast.ok('已复制内容');
+                    }
+                  })
               }
               .width('100%')
-              .onClick(() => { this.toggleReasoning(m.id); })
 
-              if (this.isReasoningExpanded(m.id)) {
-                Text(m.reasoning)
-                  .fontSize(12)
+              // 可折叠思考过程块（PiliNara Reasoning Block）
+              if (m.reasoning !== undefined && m.reasoning !== '') {
+                Column({ space: 4 }) {
+                  Row({ space: 6 }) {
+                    Text(this.isReasoningExpanded(m.id) ? '收起思考过程' : '查看思考过程')
+                      .fontSize(11)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.accent)
+                    Text('（' + m.reasoning.length + ' 字）')
+                      .fontSize(10.5)
+                      .fontColor(Tokens.dim2)
+                  }
+                  .width('100%')
+                  .onClick(() => { this.toggleReasoning(m.id); })
+
+                  if (this.isReasoningExpanded(m.id)) {
+                    Text(m.reasoning)
+                      .fontSize(12)
+                      .fontColor(Tokens.dim2)
+                      .lineHeight(18)
+                      .width('100%')
+                  }
+                }
+                .width('100%')
+                .padding(9)
+                .borderRadius(Tokens.rSm)
+                .backgroundColor(Tokens.surface2)
+              }
+
+              Text(m.content)
+                .fontSize(Tokens.fsBody)
+                .fontColor(Tokens.fg)
+                .lineHeight(21)
+                .width('100%')
+                .copyOption(CopyOptions.LocalDevice)
+
+              // 回复中提取的可点击 [mm:ss] 时间戳空降胶囊
+              if (m.role === 'assistant' && extractAllTimestamps(m.content).length > 0) {
+                Flex({ wrap: FlexWrap.Wrap }) {
+                  ForEach(extractAllTimestamps(m.content), (chip: TimeJumpChip) => {
+                    Text('空降 ' + chip.label)
+                      .fontSize(11)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.accent)
+                      .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(Tokens.accentSoft)
+                      .margin({ right: 6, top: 4 })
+                      .onClick(() => {
+                        Haptics.tick();
+                        this.onSeekSec(chip.sec);
+                        Toast.info('已跳转至 ' + chip.label);
+                      })
+                  }, (chip: TimeJumpChip) => m.id + '_ts_' + chip.sec)
+                }
+                .width('100%')
+              }
+            }
+            .width('100%')
+            .padding(12)
+            .borderRadius(Tokens.rCard)
+            .backgroundColor(m.role === 'user' ? Tokens.accentTintCard : Mat.cardBg(this.hdsOn))
+            .border(m.role === 'user' ? { width: 1, color: Tokens.accentTintBorder } : Mat.cardBorder(this.hdsOn))
+            .alignItems(HorizontalAlign.Start)
+          }, (m: AiChatMessage) => m.id)
+
+          // 实时流式输出 / 语音转写中的气泡
+          if (this.streaming || this.preparingTranscript) {
+            Column({ space: 6 }) {
+              Row({ space: 6 }) {
+                LoadingProgress().width(14).height(14).color(Tokens.accent)
+                Text(this.preparingTranscript
+                  ? (this.asrStatusHint !== '' ? this.asrStatusHint : '正在获取视频字幕 / 语音转写...')
+                  : (this.streamContent === '' && this.streamReasoning !== '' ? 'AI 正在深度思考...' : 'AI 正在回复...'))
+                  .fontSize(11)
+                  .fontColor(Tokens.accent)
+                  .layoutWeight(1)
+                  .maxLines(2)
+              }
+              .width('100%')
+              if (this.streamReasoning !== '') {
+                Text(this.streamReasoning)
+                  .fontSize(11.5)
                   .fontColor(Tokens.dim2)
-                  .lineHeight(18)
+                  .lineHeight(17)
+                  .maxLines(5)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .width('100%')
+                  .padding(8)
+                  .borderRadius(Tokens.rSm)
+                  .backgroundColor(Tokens.surface2)
+              }
+              if (this.streamContent !== '') {
+                Text(this.streamContent)
+                  .fontSize(Tokens.fsBody)
+                  .fontColor(Tokens.fg)
+                  .lineHeight(21)
                   .width('100%')
               }
             }
             .width('100%')
-            .padding(9)
-            .borderRadius(Tokens.rSm)
-            .backgroundColor(Tokens.surface2)
+            .padding(12)
+            .borderRadius(Tokens.rCard)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
+            .alignItems(HorizontalAlign.Start)
           }
 
-          Text(m.content)
-            .fontSize(Tokens.fsBody)
-            .fontColor(Tokens.fg)
-            .lineHeight(21)
-            .width('100%')
-            .copyOption(CopyOptions.LocalDevice)
-
-          // 回复中提取的可点击 [mm:ss] 时间戳空降胶囊
-          if (m.role === 'assistant' && extractAllTimestamps(m.content).length > 0) {
-            Flex({ wrap: FlexWrap.Wrap }) {
-              ForEach(extractAllTimestamps(m.content), (chip: TimeJumpChip) => {
-                Text('空降 ' + chip.label)
-                  .fontSize(11)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.accent)
-                  .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.accentSoft)
-                  .margin({ right: 6, top: 4 })
-                  .onClick(() => {
-                    Haptics.tick();
-                    this.onSeekSec(chip.sec);
-                    Toast.info('已跳转至 ' + chip.label);
-                  })
-              }, (chip: TimeJumpChip) => m.id + '_ts_' + chip.sec)
-            }
-            .width('100%')
-          }
+          Blank().height(8)
         }
         .width('100%')
-        .padding(12)
-        .borderRadius(Tokens.rCard)
-        .backgroundColor(m.role === 'user' ? Tokens.accentTintCard : Mat.cardBg(this.hdsOn))
-        .border(m.role === 'user' ? { width: 1, color: Tokens.accentTintBorder } : Mat.cardBorder(this.hdsOn))
-        .alignItems(HorizontalAlign.Start)
-      }, (m: AiChatMessage) => m.id)
-
-      // 实时流式输出中的气泡
-      if (this.streaming) {
-        Column({ space: 6 }) {
-          Row({ space: 6 }) {
-            LoadingProgress().width(14).height(14).color(Tokens.accent)
-            Text(this.streamContent === '' && this.streamReasoning !== '' ? 'AI 正在深度思考...' : 'AI 正在回复...')
-              .fontSize(11)
-              .fontColor(Tokens.accent)
-          }
-          if (this.streamReasoning !== '') {
-            Text(this.streamReasoning)
-              .fontSize(11.5)
-              .fontColor(Tokens.dim2)
-              .lineHeight(17)
-              .maxLines(5)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .width('100%')
-              .padding(8)
-              .borderRadius(Tokens.rSm)
-              .backgroundColor(Tokens.surface2)
-          }
-          if (this.streamContent !== '') {
-            Text(this.streamContent)
-              .fontSize(Tokens.fsBody)
-              .fontColor(Tokens.fg)
-              .lineHeight(21)
-              .width('100%')
-          }
-        }
-        .width('100%')
-        .padding(12)
-        .borderRadius(Tokens.rCard)
-        .backgroundColor(Mat.cardBg(this.hdsOn))
-        .border(Mat.cardBorder(this.hdsOn))
-        .alignItems(HorizontalAlign.Start)
+        .padding({
+          left: Tokens.pagePad,
+          right: Tokens.pagePad,
+          top: this.isPanelImmersive ? this.contentTopPad : 6,
+          bottom: 8
+        })
       }
+      .layoutWeight(1)
+      .width('100%')
+      .align(Alignment.Top)
+      .scrollBar(BarState.Auto)
+      .edgeEffect(EdgeEffect.Spring)
+      .onWillScroll((_xOffset: number, yOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource) => {
+        if (scrollSource === ScrollSource.DRAG && yOffset < -2) {
+          this.autoFollowBottom = false;
+        }
+      })
+      .onScrollEdge((side: Edge) => {
+        if (side === Edge.Bottom) {
+          this.autoFollowBottom = true;
+        }
+      })
 
-      // 底部多轮对话输入栏
-      Row({ space: 8 }) {
-        TextInput({ text: this.draft, placeholder: '针对本视频内容向 AI 提问...' })
-          .layoutWeight(1)
-          .height(40)
-          .fontSize(Tokens.fsFoot)
-          .fontColor(Tokens.fg)
-          .placeholderColor(Tokens.dim2)
-          .backgroundColor(Tokens.surface2)
-          .borderRadius(Tokens.rPill)
-          .padding({ left: 14, right: 14 })
-          .onChange((v: string) => { this.draft = v; })
-          .onSubmit(() => { void this.sendMessage(this.draft); })
+      // 固定底部多轮对话输入栏（始终可见，不随长回答被顶出屏幕）
+      Column() {
+        Row()
+          .width('100%')
+          .height(0.5)
+          .backgroundColor(Tokens.lineSoft)
+        Row({ space: 8 }) {
+          TextInput({ text: this.draft, placeholder: '针对本视频内容向 AI 提问...' })
+            .layoutWeight(1)
+            .height(40)
+            .fontSize(Tokens.fsFoot)
+            .fontColor(Tokens.fg)
+            .placeholderColor(Tokens.dim2)
+            .backgroundColor(Tokens.surface2)
+            .borderRadius(Tokens.rPill)
+            .padding({ left: 14, right: 14 })
+            .onChange((v: string) => { this.draft = v; })
+            .onSubmit(() => { void this.sendMessage(this.draft); })
 
-        Text(this.streaming ? '...' : '发送')
-          .fontSize(Tokens.fsFoot)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(Tokens.accentInk)
-          .padding({ left: 16, right: 16, top: 10, bottom: 10 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(this.streaming ? Tokens.dim2 : Tokens.accent)
-          .onClick(() => { void this.sendMessage(this.draft); })
+          Text(this.streaming || this.preparingTranscript ? '...' : '发送')
+            .fontSize(Tokens.fsFoot)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Tokens.accentInk)
+            .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(this.streaming || this.preparingTranscript ? Tokens.dim2 : Tokens.accent)
+            .onClick(() => { void this.sendMessage(this.draft); })
+        }
+        .width('100%')
+        .padding({
+          left: Tokens.pagePad,
+          right: Tokens.pagePad,
+          top: 8,
+          bottom: Math.max(10, this.bottomInset + 6)
+        })
       }
       .width('100%')
-      .padding({ top: 4 })
+      .backgroundColor(Tokens.bg)
     }
     .width('100%')
+    .height('100%')
   }
 }

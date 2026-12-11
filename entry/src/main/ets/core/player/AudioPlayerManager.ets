@@ -1160,14 +1160,8 @@ export class AudioPlayerManager {
       this.bumpMetaRev();
 
       if (v2.subtitles.length > 0) {
-        let bestSub = v2.subtitles[0];
-        for (let i = 0; i < v2.subtitles.length; i++) {
-          const lan: string = v2.subtitles[i].lan.toLowerCase();
-          if (lan.indexOf('zh') >= 0) {
-            bestSub = v2.subtitles[i];
-            break;
-          }
-        }
+        const zhIdx: number = BiliVideoApi.pickChineseSubtitleIndex(v2.subtitles);
+        const bestSub = zhIdx >= 0 ? v2.subtitles[zhIdx] : v2.subtitles[0];
         const cues: SubtitleCue[] = await BiliVideoApi.fetchSubtitleCuesByUrl(bestSub.url);
         if (seq !== this.loadSeq) {
           return;

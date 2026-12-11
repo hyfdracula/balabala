@@ -532,9 +532,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_asr_model',
-    title: '语音转写模型（无官方字幕视频语音转文字兜底）',
+    title: '语音转写模型（无官方字幕视频转写 / 未开启画面字幕仍供 AI 使用）',
     subtitle: 'AI 与效率 → AI 总结与语音转写 → 语音转写兜底',
-    keywords: '转写 转写模型 语音 语音转文字 ASR Whisper SenseVoice 字幕 兜底',
+    keywords: '转写 转写模型 语音 语音转文字 ASR Whisper SenseVoice 字幕 兜底 未开启字幕 关闭字幕 内嵌字幕 重叠 AI问答',
     group: 'AI 与效率',
     route: 'settings_ai',
     anchorId: 'asr_section',

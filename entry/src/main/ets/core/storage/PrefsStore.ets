@@ -488,6 +488,7 @@ export interface AppSettings extends DockCustomSnapshot {
   aiModel: string;
   aiApiKey: string;
   asrEnabled: boolean;
+  asrAlwaysForAi: boolean; // 未开启画面 CC/AI 字幕时，AI 总结与字幕问答仍自动读取官方字幕或调用语音转写
   asrProvider: string; // 'siliconflow' | 'openai' | 'bailian' | 'custom'
   asrBaseUrl: string;
   asrModel: string;
@@ -541,7 +542,7 @@ export interface AppSettings extends DockCustomSnapshot {
 
   // 字幕、双语样式、播放循环与 AI 问答（对齐 PiliNara）
   subtitleOn: boolean;
-  subtitlePref: string; // 'zh' | 'first' | 'manual'
+  subtitlePref: string; // 'zh' | 'zh_fallback' | 'first' | 'manual'
   subtitleFontSize: number;
   secondarySubFontSize: number;
   secondarySubOpacity: number;
@@ -779,6 +780,7 @@ export function defaultAppSettings(): AppSettings {
     aiModel: 'deepseek-chat',
     aiApiKey: '',
     asrEnabled: false,
+    asrAlwaysForAi: true,
     asrProvider: 'siliconflow',
     asrBaseUrl: 'https://api.siliconflow.cn/v1',
     asrModel: 'FunAudioLLM/SenseVoiceSmall',
@@ -1978,6 +1980,7 @@ export class PrefsStore {
         out.aiModel = mergeStr('aiModel', def.aiModel);
         out.aiApiKey = mergeStr('aiApiKey', def.aiApiKey);
         out.asrEnabled = mergeBool('asrEnabled', def.asrEnabled);
+        out.asrAlwaysForAi = mergeBool('asrAlwaysForAi', def.asrAlwaysForAi);
         out.asrProvider = mergeStr('asrProvider', def.asrProvider);
         out.asrBaseUrl = mergeStr('asrBaseUrl', def.asrBaseUrl);
         out.asrModel = mergeStr('asrModel', def.asrModel);

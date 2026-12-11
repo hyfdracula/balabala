@@ -72,7 +72,8 @@ const HIGH_ENERGY_OPTS: PickOption[] = [
 ];
 
 const SUB_PREF_OPTS: PickOption[] = [
-  { id: 'zh', label: '优先中文（默认）', desc: '存在中文 CC / AI 字幕轨时优先自动挂载' },
+  { id: 'zh', label: '优先中文（默认）', desc: '仅自动挂载中文 CC / AI 字幕，无中文轨时不自动显示外语字幕' },
+  { id: 'zh_fallback', label: '优先中文，无中文时回退首轨', desc: '存在中文轨时优先挂载中文，无中文轨时自动挂载接口首条外语字幕' },
   { id: 'first', label: '自动加载首轨', desc: '不限语言，自动挂载接口返回的首条字幕' },
   { id: 'manual', label: '仅手动开启', desc: '进入视频不自动拉取字幕，需在工具箱内手动选择' }
 ];

@@ -1,8 +1,9 @@
 import { rcp } from '@kit.RemoteCommunicationKit';
 import { util } from '@kit.ArkTS';
-import { AiChatMessage, AiOutlinePart, AiSummaryItem, SubtitleCue } from '../../common/Types';
-import { BILI_API_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
+import { AiChatMessage, AiOutlinePart, AiSummaryItem, SubtitleCue, SubtitleTrackMeta } from '../../common/Types';
+import { BILI_API_BASE, BILI_REFERER, BILI_WEB_UA, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
 import { AppSettings } from '../storage/PrefsStore';
+import { BiliVideoApi } from './BiliVideoApi';
 
 export interface AiProviderPreset {
   id: string;
@@ -94,6 +95,23 @@ export interface AiChatReplyResult {
   error: string;
 }
 
+export interface AsrTranscribeResult {
+  ok: boolean;
+  cues: SubtitleCue[];
+  error: string;
+  truncated?: boolean;
+}
+
+interface AsrUploadAttempt {
+  ok: boolean;
+  cues: SubtitleCue[];
+  error: string;
+  truncated?: boolean;
+  statusCode: number;
+}
+
+const MAX_ASR_AUDIO_BYTES: number = 18 * 1024 * 1024;
+
 interface ChatMessagePayload {
   role: string;
   content: string;
@@ -136,6 +154,63 @@ function normalizeEndpoint(base: string, suffix: string): string {
   return clean + '/v1' + suffix;
 }
 
+function extractUrlHost(raw: string): string {
+  const clean: string = raw.trim().toLowerCase();
+  const m: RegExpExecArray | null = /^https?:\/\/([^\/:?#]+)/.exec(clean);
+  return m !== null && m[1] !== undefined ? m[1] : '';
+}
+
+function stripAsrSpecialTags(raw: string): string {
+  return raw.replace(/<\|[^|>]+\|>/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function splitPlainTranscriptToCues(rawText: string, durationSec: number): SubtitleCue[] {
+  const cleaned: string = stripAsrSpecialTags(rawText);
+  if (cleaned === '') {
+    return [];
+  }
+  const pieces: string[] = [];
+  let buf: string = '';
+  for (let i = 0; i < cleaned.length; i++) {
+    const ch: string = cleaned.charAt(i);
+    buf += ch;
+    const isBreak: boolean = ch === '。' || ch === '！' || ch === '？' || ch === '!' || ch === '?' || ch === '\n';
+    const isSoftBreak: boolean = (ch === '，' || ch === ',' || ch === '；' || ch === ';') && buf.length >= 42;
+    if ((isBreak && buf.trim().length >= 8) || isSoftBreak || buf.length >= 85) {
+      const s: string = buf.trim();
+      if (s !== '') {
+        pieces.push(s);
+      }
+      buf = '';
+    }
+  }
+  if (buf.trim() !== '') {
+    pieces.push(buf.trim());
+  }
+  if (pieces.length === 0) {
+    return [];
+  }
+  const totalSec: number = durationSec > 0 ? durationSec : Math.max(10, pieces.length * 4);
+  let totalChars: number = 0;
+  for (let i = 0; i < pieces.length; i++) {
+    totalChars += Math.max(1, pieces[i].length);
+  }
+  const cues: SubtitleCue[] = [];
+  let cursorSec: number = 0;
+  for (let i = 0; i < pieces.length; i++) {
+    const span: number = (Math.max(1, pieces[i].length) / totalChars) * totalSec;
+    const fromSec: number = cursorSec;
+    const toSec: number = Math.min(totalSec, cursorSec + Math.max(0.5, span));
+    cues.push({
+      fromSec: Math.round(fromSec * 10) / 10,
+      toSec: Math.round(toSec * 10) / 10,
+      content: pieces[i]
+    });
+    cursorSec = toSec;
+  }
+  return cues;
+}
+
 function formatSecLabel(sec: number): string {
   const s: number = Math.max(0, Math.floor(sec));
   const m: number = Math.floor(s / 60);
@@ -151,7 +226,30 @@ function formatSecLabel(sec: number): string {
  * 3) 支持连通性测试与语音转写模型兜底配置。
  */
 export class AiClientApi {
-  /** 拉取 B 站视频自带 CC / AI 字幕时间轴 */
+  /** 获取有效的语音转写 API Key（留空且与 AI 总结同源服务商时自动复用 aiApiKey） */
+  static effectiveAsrApiKey(cfg: AppSettings): string {
+    const own: string = cfg.asrApiKey.trim();
+    if (own !== '') {
+      return own;
+    }
+    const asrHost: string = extractUrlHost(cfg.asrBaseUrl);
+    const aiHost: string = extractUrlHost(cfg.aiBaseUrl);
+    if (asrHost !== '' && asrHost === aiHost && cfg.aiApiKey.trim() !== '') {
+      return cfg.aiApiKey.trim();
+    }
+    return '';
+  }
+
+  /** 检查用户是否已完整配置并开启无字幕语音转写 */
+  static hasAsrConfig(cfg: AppSettings): boolean {
+    if (!cfg.asrEnabled) {
+      return false;
+    }
+    const ep: string = normalizeEndpoint(cfg.asrBaseUrl, '/audio/transcriptions');
+    return ep !== '' && cfg.asrModel.trim() !== '' && AiClientApi.effectiveAsrApiKey(cfg) !== '';
+  }
+
+  /** 拉取 B 站视频自带 CC / AI 字幕时间轴（严格按中文优先级排序，无中文时回退首条可用轨道） */
   static async fetchBiliSubtitles(bvid: string, cid: number): Promise<SubtitleCue[]> {
     if (bvid === '' || cid <= 0) {
       return [];
@@ -169,51 +267,259 @@ export class AiClientApi {
     if (!Array.isArray(subs) || subs.length === 0) {
       return [];
     }
-    let pickedUrl: string = '';
+    const tracks: SubtitleTrackMeta[] = [];
     for (let i = 0; i < subs.length; i++) {
       const item: Record<string, Object> | null = asObj(subs[i] as Object);
       if (item === null) {
         continue;
       }
-      const lan: string = asStr(item['lan']);
-      const u: string = asStr(item['subtitle_url']);
+      let u: string = asStr(item['subtitle_url']);
+      if (u.startsWith('//')) {
+        u = 'https:' + u;
+      }
       if (u !== '') {
-        if (pickedUrl === '' || lan.indexOf('zh') >= 0) {
-          pickedUrl = u;
-          if (lan.indexOf('zh') >= 0) {
-            break;
-          }
-        }
-      }
-    }
-    if (pickedUrl === '') {
-      return [];
-    }
-    const fullUrl: string = pickedUrl.startsWith('//') ? ('https:' + pickedUrl) : pickedUrl;
-    const subRes: HttpJsonResult = await BiliHttp.getJson(fullUrl);
-    if (subRes.raw === null) {
-      return [];
-    }
-    const body = subRes.raw['body'];
-    if (!Array.isArray(body)) {
-      return [];
-    }
-    const cues: SubtitleCue[] = [];
-    for (let i = 0; i < body.length; i++) {
-      const line: Record<string, Object> | null = asObj(body[i] as Object);
-      if (line === null) {
-        continue;
-      }
-      const content: string = asStr(line['content']).trim();
-      if (content !== '') {
-        cues.push({
-          fromSec: Number(line['from'] ?? 0),
-          toSec: Number(line['to'] ?? 0),
-          content: content
+        tracks.push({
+          id: asStr(item['id_str'] ?? item['id']),
+          lan: asStr(item['lan']),
+          lanDoc: asStr(item['lan_doc']) !== '' ? asStr(item['lan_doc']) : asStr(item['lan']),
+          url: u
         });
       }
     }
-    return cues;
+    if (tracks.length === 0) {
+      return [];
+    }
+    const zhIdx: number = BiliVideoApi.pickChineseSubtitleIndex(tracks);
+    const pickedUrl: string = zhIdx >= 0 ? tracks[zhIdx].url : tracks[0].url;
+    if (pickedUrl === '') {
+      return [];
+    }
+    return await BiliVideoApi.fetchSubtitleCuesByUrl(pickedUrl);
+  }
+
+  /**
+   * 下载视频音频轨并调用用户配置的兼容 OpenAI `/audio/transcriptions` 语音转写服务：
+   * - 支持硅基流动 SenseVoiceSmall、OpenAI Whisper、阿里云百炼及自定义兼容接口；
+   * - 超长音频自动通过 Range 限制在安全上传体积（18MB）内，避免内存与服务端限额溢出；
+   * - 若服务端不支持 response_format=verbose_json（HTTP 400/422），自动退化为标准 multipart 重试。
+   */
+  static async transcribeVideoAudio(
+    cfg: AppSettings,
+    audioUrls: string[],
+    durationSec: number,
+    onStage?: (hint: string) => void
+  ): Promise<AsrTranscribeResult> {
+    if (!cfg.asrEnabled) {
+      return { ok: false, cues: [], error: '未开启语音转写' };
+    }
+    const endpoint: string = normalizeEndpoint(cfg.asrBaseUrl, '/audio/transcriptions');
+    const model: string = cfg.asrModel.trim();
+    const apiKey: string = AiClientApi.effectiveAsrApiKey(cfg);
+    if (endpoint === '' || model === '' || apiKey === '') {
+      return { ok: false, cues: [], error: '请先在「设置 / AI 总结」补全语音转写地址、模型与 API Key' };
+    }
+    if (audioUrls.length === 0) {
+      return { ok: false, cues: [], error: '暂未获取到视频音频流，请稍后重试' };
+    }
+
+    if (onStage !== undefined) {
+      onStage('暂无官方字幕，正在拉取音频流准备转写...');
+    }
+
+    let audioBytes: Uint8Array | null = null;
+    let truncated: boolean = false;
+    let downloadSess: rcp.Session | null = null;
+    try {
+      downloadSess = rcp.createSession({
+        requestConfiguration: {
+          transfer: {
+            timeout: { connectMs: 12000, transferMs: 60000 },
+            autoRedirect: true,
+            maxAutoRedirects: 6
+          }
+        }
+      });
+      for (let i = 0; i < audioUrls.length; i++) {
+        const u: string = audioUrls[i].trim();
+        if (u === '') {
+          continue;
+        }
+        try {
+          const reqHdrs: rcp.RequestHeaders = {
+            'user-agent': BILI_WEB_UA,
+            'referer': BILI_REFERER,
+            'accept': '*/*',
+            'range': 'bytes=0-' + String(MAX_ASR_AUDIO_BYTES - 1)
+          };
+          const req: rcp.Request = new rcp.Request(u, 'GET', reqHdrs);
+          const resp: rcp.Response = await downloadSess.fetch(req);
+          if ((resp.statusCode === 200 || resp.statusCode === 206) && resp.body !== undefined && resp.body.byteLength > 0) {
+            if (resp.body.byteLength > MAX_ASR_AUDIO_BYTES) {
+              audioBytes = new Uint8Array(resp.body.slice(0, MAX_ASR_AUDIO_BYTES));
+              truncated = true;
+            } else {
+              audioBytes = new Uint8Array(resp.body);
+              const crObj: Object | undefined = resp.headers !== undefined ? resp.headers['content-range'] : undefined;
+              const crStr: string = typeof crObj === 'string' ? crObj : '';
+              const slashIdx: number = crStr.indexOf('/');
+              if (slashIdx >= 0) {
+                const totalNum: number = Number(crStr.substring(slashIdx + 1).trim());
+                if (Number.isFinite(totalNum) && totalNum > audioBytes.byteLength) {
+                  truncated = true;
+                }
+              }
+            }
+            break;
+          }
+        } catch (_e) {
+        }
+      }
+    } catch (_outerErr) {
+    } finally {
+      if (downloadSess !== null) {
+        try {
+          downloadSess.close();
+        } catch (_e) {
+        }
+      }
+    }
+
+    if (audioBytes === null || audioBytes.byteLength === 0) {
+      return { ok: false, cues: [], error: '音频流下载失败，无法执行语音转写' };
+    }
+
+    if (onStage !== undefined) {
+      const mbStr: string = (audioBytes.byteLength / (1024 * 1024)).toFixed(1);
+      onStage('正在调用语音转写模型识别（' + mbStr + ' MB）...');
+    }
+
+    const lowModel: string = model.toLowerCase();
+    const lowBase: string = cfg.asrBaseUrl.trim().toLowerCase();
+    const preferVerboseJson: boolean =
+      cfg.asrProvider === 'openai' ||
+      (lowModel.indexOf('whisper') >= 0 && lowBase.indexOf('siliconflow') < 0);
+
+    const runUpload = async (withVerbose: boolean): Promise<AsrUploadAttempt> => {
+      const boundary: string = '----BalaBalaAsrBoundary' + String(Date.now());
+      const enc: util.TextEncoder = new util.TextEncoder();
+      const chunks: Uint8Array[] = [];
+      const addField = (k: string, v: string): void => {
+        chunks.push(enc.encodeInto('--' + boundary + '\r\nContent-Disposition: form-data; name="' + k + '"\r\n\r\n' + v + '\r\n'));
+      };
+      addField('model', model);
+      if (withVerbose) {
+        addField('response_format', 'verbose_json');
+      }
+      chunks.push(enc.encodeInto(
+        '--' + boundary + '\r\nContent-Disposition: form-data; name="file"; filename="audio.m4a"\r\nContent-Type: audio/mp4\r\n\r\n'
+      ));
+      chunks.push(audioBytes as Uint8Array);
+      chunks.push(enc.encodeInto('\r\n--' + boundary + '--\r\n'));
+
+      let totalLen: number = 0;
+      for (let i = 0; i < chunks.length; i++) {
+        totalLen += chunks[i].byteLength;
+      }
+      const mergedBuf: ArrayBuffer = new ArrayBuffer(totalLen);
+      const mergedView: Uint8Array = new Uint8Array(mergedBuf);
+      let offset: number = 0;
+      for (let i = 0; i < chunks.length; i++) {
+        mergedView.set(chunks[i], offset);
+        offset += chunks[i].byteLength;
+      }
+
+      let asrSess: rcp.Session | null = null;
+      try {
+        asrSess = rcp.createSession({
+          requestConfiguration: {
+            transfer: { timeout: { connectMs: 12000, transferMs: 120000 } }
+          }
+        });
+        const req: rcp.Request = new rcp.Request(
+          endpoint,
+          'POST',
+          {
+            'content-type': 'multipart/form-data; boundary=' + boundary,
+            'authorization': 'Bearer ' + apiKey,
+            'accept': 'application/json, text/plain, */*'
+          },
+          mergedBuf
+        );
+        const resp: rcp.Response = await asrSess.fetch(req);
+        const rawText: string = resp.toString() ?? '';
+        if (resp.statusCode < 200 || resp.statusCode >= 300) {
+          return {
+            ok: false,
+            cues: [],
+            error: '转写接口 HTTP ' + String(resp.statusCode) + (rawText.trim() !== '' ? ('：' + rawText.trim().substring(0, 90)) : ''),
+            statusCode: resp.statusCode
+          };
+        }
+        const trimmed: string = rawText.trim();
+        if (trimmed === '') {
+          return { ok: false, cues: [], error: '语音转写返回为空', statusCode: resp.statusCode };
+        }
+        const cues: SubtitleCue[] = [];
+        try {
+          const parsed = JSON.parse(trimmed) as Record<string, Object>;
+          const segs = parsed['segments'];
+          if (Array.isArray(segs) && segs.length > 0) {
+            for (let i = 0; i < segs.length; i++) {
+              const so: Record<string, Object> | null = asObj(segs[i] as Object);
+              if (so === null) {
+                continue;
+              }
+              const t: string = stripAsrSpecialTags(asStr(so['text']));
+              if (t !== '') {
+                const st: number = Number(so['start'] ?? 0);
+                const ed: number = Number(so['end'] ?? st);
+                cues.push({
+                  fromSec: Number.isFinite(st) ? Math.max(0, st) : 0,
+                  toSec: Number.isFinite(ed) ? Math.max(st, ed) : Math.max(0, st),
+                  content: t
+                });
+              }
+            }
+          }
+          if (cues.length === 0) {
+            const plainText: string = asStr(parsed['text']);
+            const splitCues: SubtitleCue[] = splitPlainTranscriptToCues(plainText, durationSec);
+            for (let i = 0; i < splitCues.length; i++) {
+              cues.push(splitCues[i]);
+            }
+          }
+        } catch (_e) {
+          const splitCues: SubtitleCue[] = splitPlainTranscriptToCues(trimmed, durationSec);
+          for (let i = 0; i < splitCues.length; i++) {
+            cues.push(splitCues[i]);
+          }
+        }
+        if (cues.length === 0) {
+          return { ok: false, cues: [], error: '语音转写未识别到有效语音内容', statusCode: resp.statusCode };
+        }
+        return { ok: true, cues: cues, error: '', truncated: truncated, statusCode: resp.statusCode };
+      } catch (e) {
+        return { ok: false, cues: [], error: '语音转写请求失败：' + String(e), statusCode: 0 };
+      } finally {
+        if (asrSess !== null) {
+          try {
+            asrSess.close();
+          } catch (_e) {
+          }
+        }
+      }
+    };
+
+    let attempt: AsrUploadAttempt = await runUpload(preferVerboseJson);
+    if (!attempt.ok && preferVerboseJson && (attempt.statusCode === 400 || attempt.statusCode === 422)) {
+      attempt = await runUpload(false);
+    }
+    return {
+      ok: attempt.ok,
+      cues: attempt.cues,
+      error: attempt.error,
+      truncated: attempt.truncated
+    };
   }
 
   /** 将字幕数组压缩为带时间戳的精炼文稿（控制 Token 消耗与速度） */
@@ -239,7 +545,8 @@ export class AiClientApi {
     title: string,
     desc: string,
     cover: string,
-    cues: SubtitleCue[]
+    cues: SubtitleCue[],
+    transcriptSource: string = 'official'
   ): Promise<AiSummaryItem | null> {
     const endpoint: string = normalizeEndpoint(cfg.aiBaseUrl, '/chat/completions');
     const apiKey: string = cfg.aiApiKey.trim();
@@ -251,12 +558,13 @@ export class AiClientApi {
     const transcript: string = cues.length > 0
       ? AiClientApi.formatSubtitlesPrompt(cues)
       : ('（该视频暂无官方字幕，请根据标题与简介整理核心要点）\n简介：' + desc);
+    const sourceLabel: string = transcriptSource === 'asr' ? '语音转写文稿' : '字幕与内容';
 
     const sysMsg: string =
       '你是高效的中文视频总结助手。请仅输出严格合法的 JSON（不要 Markdown 代码块包裹），结构为：' +
       '{"summary":"一句话总结(40~90字)","outline":[{"title":"章节标题","timestamp":秒数整数,"points":["要点1","要点2"]}]}。' +
-      '章节数量控制在 3~6 个，timestamp 取字幕对应秒数整数。';
-    const userMsg: string = '视频标题：' + title + '\n\n字幕与内容：\n' + transcript;
+      '章节数量控制在 3~6 个，timestamp 取文稿对应秒数整数。';
+    const userMsg: string = '视频标题：' + title + '\n\n' + sourceLabel + '：\n' + transcript;
 
     const payload: ChatCompletionRequest = {
       model: model,
@@ -432,7 +740,8 @@ export class AiClientApi {
     desc: string,
     cues: SubtitleCue[],
     history: AiChatMessage[],
-    onDelta: (contentSoFar: string, reasoningSoFar: string) => void
+    onDelta: (contentSoFar: string, reasoningSoFar: string) => void,
+    transcriptSource: string = 'official'
   ): Promise<AiChatReplyResult> {
     const endpoint: string = normalizeEndpoint(cfg.aiBaseUrl, '/chat/completions');
     const apiKey: string = cfg.aiApiKey.trim();
@@ -449,12 +758,13 @@ export class AiClientApi {
     const transcript: string = cues.length > 0
       ? AiClientApi.formatSubtitlesPrompt(cues, 12000)
       : '';
+    const sourceKindLabel: string = transcriptSource === 'asr' ? '语音转写文稿' : '字幕文稿';
     const sysPrompt: string = transcript !== ''
-      ? ('你是 B 站视频伴读助手。下面是用户正在观看的视频标题与带时间戳的字幕文稿，请紧扣视频内容回答问题，' +
+      ? ('你是 B 站视频伴读助手。下面是用户正在观看的视频标题与带时间戳的' + sourceKindLabel + '，请紧扣视频内容回答问题，' +
         '引用具体画面或观点时请在句中标注 `[mm:ss]` 时间戳方便用户点击跳转。\n\n视频标题：' + title +
         (desc !== '' ? ('\n视频简介：' + desc.substring(0, 400)) : '') +
-        '\n\n字幕文稿：\n' + transcript)
-      : ('你是 B 站视频伴读助手。该视频暂无官方 CC/AI 字幕，请礼貌说明并基于视频标题与简介尽可能帮助用户。\n\n视频标题：' +
+        '\n\n' + sourceKindLabel + '：\n' + transcript)
+      : ('你是 B 站视频伴读助手。该视频暂无可用的字幕或语音转写文稿，请礼貌说明并基于视频标题与简介尽可能帮助用户。\n\n视频标题：' +
         title + (desc !== '' ? ('\n视频简介：' + desc.substring(0, 600)) : ''));
 
     const msgs: ChatMessagePayload[] = [{ role: 'system', content: sysPrompt }];

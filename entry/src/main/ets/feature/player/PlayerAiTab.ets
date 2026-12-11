@@ -33,6 +33,14 @@ export struct PlayerAiTabView {
   @Prop videoTitle: string = '';
   @Prop videoDesc: string = '';
   @Prop subtitleCues: SubtitleCue[] = [];
+  @Prop aiTranscriptSource: string = '';
+  @Prop hasOfficialSubtitleTracks: boolean = false;
+  @Prop asrAvailable: boolean = false;
+  @Prop asrEnabled: boolean = false;
+  @Prop asrKeyMissing: boolean = false;
+  @Prop subtitleAllowedForAi: boolean = true;
+  @Prop asrLoading: boolean = false;
+  @Prop asrStatusHint: string = '';
 
   onSelectSubMode: (id: string) => void = () => {};
   onLoadAiSummary: () => void = () => {};
@@ -40,6 +48,7 @@ export struct PlayerAiTabView {
   onSeekSecFromChat: (sec: number) => void = () => {};
   onSeekSecFromOutline: (sec: number) => void = () => {};
   onOpenAiSettings: () => void = () => {};
+  onPrepareTranscript: () => Promise<SubtitleCue[]> = async () => [];
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -92,16 +101,29 @@ export struct PlayerAiTabView {
           title: this.videoTitle,
           desc: this.videoDesc,
           subtitleCues: this.subtitleCues,
+          transcriptSource: this.aiTranscriptSource,
+          hasOfficialSubtitleTracks: this.hasOfficialSubtitleTracks,
+          asrAvailable: this.asrAvailable,
+          asrEnabled: this.asrEnabled,
+          asrKeyMissing: this.asrKeyMissing,
+          subtitleAllowedForAi: this.subtitleAllowedForAi,
+          asrLoading: this.asrLoading,
+          asrStatusHint: this.asrStatusHint,
+          bottomInset: this.bottomInset,
+          contentTopPad: this.contentTopPad,
+          isPanelImmersive: this.isPanelImmersive,
           onSeekSec: (sec: number) => {
             this.onSeekSecFromChat(sec);
           },
           onOpenSettings: () => {
             this.onOpenAiSettings();
+          },
+          onPrepareTranscript: async (): Promise<SubtitleCue[]> => {
+            return await this.onPrepareTranscript();
           }
         })
           .layoutWeight(1)
           .width('100%')
-          .padding({ top: this.isPanelImmersive ? this.contentTopPad : 0 })
       } else {
         Scroll() {
           Column({ space: 12 }) {
@@ -347,12 +369,22 @@ export struct PlayerAiTabView {
                     .width(6)
                     .height(6)
                     .borderRadius(3)
-                    .backgroundColor(this.subtitleCues.length > 0 ? Tokens.ok : Tokens.dim2)
+                    .backgroundColor((this.subtitleCues.length > 0 || this.asrAvailable || (this.hasOfficialSubtitleTracks && this.subtitleAllowedForAi))
+                      ? Tokens.ok
+                      : Tokens.dim2)
                   Text(this.subtitleCues.length > 0
-                    ? ('已就绪 ' + this.subtitleCues.length + ' 条字幕')
-                    : '生成时按需读取官方总结或字幕')
+                    ? (this.aiTranscriptSource === 'asr'
+                      ? ('已就绪 ' + this.subtitleCues.length + ' 段语音转写文稿')
+                      : ('已就绪 ' + this.subtitleCues.length + ' 条字幕'))
+                    : (this.hasOfficialSubtitleTracks && this.subtitleAllowedForAi
+                      ? '已检测到官方字幕，生成时自动读取'
+                      : (this.asrAvailable
+                        ? '已启用语音转写兜底，无官方字幕时自动转写'
+                        : '生成时按需读取官方总结或字幕')))
                     .fontSize(Tokens.fsCaption)
-                    .fontColor(this.subtitleCues.length > 0 ? Tokens.ok : Tokens.dim2)
+                    .fontColor((this.subtitleCues.length > 0 || this.asrAvailable || (this.hasOfficialSubtitleTracks && this.subtitleAllowedForAi))
+                      ? Tokens.ok
+                      : Tokens.dim2)
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                     .layoutWeight(1)
@@ -418,6 +450,7 @@ export struct PlayerAiTabView {
         .layoutWeight(1)
         .align(Alignment.Top)
         .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
       }
     }
     .width('100%')

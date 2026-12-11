@@ -72,10 +72,11 @@ import {
   VideoPagePart,
   VideoSeasonEpisode,
   VideoShotInfo,
+  VideoStreamTrack,
   VideoViewPoint,
   WhisperSessionItem
 } from '../../common/Types';
-import { AiClientApi } from '../../core/api/AiClientApi';
+import { AiClientApi, AsrTranscribeResult } from '../../core/api/AiClientApi';
 import { BiliUserApi, FavFoldersResult, LiveRoomBrief, OwnerCardStats, RepostVideoResult } from '../../core/api/BiliUserApi';
 import { BiliVideoApi, CommentDialogPage, CommentFetchMeta, CommentThreadResult, DealFavoriteResult, isDolbyVisionQuality, isHdrQuality, liveQualityLabelOf, PlayerV2Meta, qualityBadgeText, qualityLabelOf, resolveCommentDialogId } from '../../core/api/BiliVideoApi';
 import {
@@ -501,6 +502,15 @@ export struct PlayerPage {
   @State private activeSubtitleText: string = '';
   @State private activeSecondarySubText: string = '';
   @State private aiSubMode: string = 'summary'; // 'summary' | 'chat'
+  @State private aiContextCues: SubtitleCue[] = [];
+  @State private aiContextSource: string = ''; // '' | 'official' | 'asr'
+  @State private aiAsrLoading: boolean = false;
+  @State private aiAsrHint: string = '';
+  @State private aiAsrError: string = '';
+  private aiTranscriptTaskKey: string = '';
+  private aiTranscriptInFlight: Promise<SubtitleCue[]> | null = null;
+  private userPickedSubtitleManually: boolean = false;
+  private lastSubtitlePref: string = PrefsStore.settings().subtitlePref;
   // 直播间实时 WebSocket 弹幕 / SC / 粉丝牌状态（对齐 PiliNara）
   @State private liveDanmakus: LiveDanmakuMsg[] = [];
   @State private liveSuperChats: LiveSuperChatMsg[] = [];
@@ -1598,6 +1608,7 @@ export struct PlayerPage {
     this.descExpanded = cfg.defaultExpandDesc;
     this.commentSortMode = cfg.defaultCommentSort === 2 ? 2 : 3;
     this.subtitleOn = cfg.subtitleOn;
+    this.lastSubtitlePref = cfg.subtitlePref;
     this.subtitleFontSize = cfg.subtitleFontSize;
     this.secondarySubFontSize = cfg.secondarySubFontSize;
     this.secondarySubOpacity = cfg.secondarySubOpacity;
@@ -5148,6 +5159,30 @@ export struct PlayerPage {
     if (cfg.aiSummaryOn && this.aiError.indexOf('已在设置中关闭') >= 0) {
       this.aiError = '';
     }
+    this.subtitleFontSize = cfg.subtitleFontSize;
+    this.secondarySubFontSize = cfg.secondarySubFontSize;
+    this.secondarySubOpacity = cfg.secondarySubOpacity;
+    this.subtitleSpacing = cfg.subtitleSpacing;
+    const subOnChanged: boolean = this.subtitleOn !== cfg.subtitleOn;
+    const subPrefChanged: boolean = this.lastSubtitlePref !== cfg.subtitlePref;
+    if (subPrefChanged) {
+      this.lastSubtitlePref = cfg.subtitlePref;
+    }
+    if (subOnChanged) {
+      this.subtitleOn = cfg.subtitleOn;
+      if (!this.subtitleOn) {
+        this.activeSubIdx = -1;
+        this.secondarySubIdx = -1;
+        this.subtitleCues = [];
+        this.secondarySubtitleCues = [];
+        this.activeSubtitleText = '';
+        this.activeSecondarySubText = '';
+      } else if (this.subtitleTracks.length > 0 && this.activeSubIdx < 0) {
+        this.applyAutoSubtitlePreference(this.subtitleTracks, this.currentCid);
+      }
+    } else if (subPrefChanged && !this.userPickedSubtitleManually && this.subtitleOn && this.subtitleTracks.length > 0) {
+      this.applyAutoSubtitlePreference(this.subtitleTracks, this.currentCid);
+    }
     this.autoRotateMode = resolveAutoRotateMode(cfg);
     this.autoRotateLargeScreenFs = cfg.autoRotateLargeScreenFullscreen;
     this.autoRotateReturnComments = cfg.autoRotateReturnComments;
@@ -5636,7 +5671,70 @@ export struct PlayerPage {
     }
   }
 
+  private resetSubtitleAndAiContext(): void {
+    this.subtitleTracks = [];
+    this.activeSubIdx = -1;
+    this.secondarySubIdx = -1;
+    this.subtitleCues = [];
+    this.secondarySubtitleCues = [];
+    this.activeSubtitleText = '';
+    this.activeSecondarySubText = '';
+    this.userPickedSubtitleManually = false;
+    this.aiContextCues = [];
+    this.aiContextSource = '';
+    this.aiAsrLoading = false;
+    this.aiAsrHint = '';
+    this.aiAsrError = '';
+    this.aiTranscriptTaskKey = '';
+    this.aiTranscriptInFlight = null;
+  }
+
+  private applyAutoSubtitlePreference(tracks: SubtitleTrackMeta[], cid: number): void {
+    const subPref: string = PrefsStore.settings().subtitlePref;
+    const pickIdx: number = (this.subtitleOn && subPref !== 'manual')
+      ? BiliVideoApi.pickAutoSubtitleIndex(tracks, subPref)
+      : -1;
+    if (pickIdx >= 0 && pickIdx < tracks.length) {
+      this.activeSubIdx = pickIdx;
+      void BiliVideoApi.fetchSubtitleCuesByUrl(tracks[pickIdx].url).then((cues: SubtitleCue[]) => {
+        if (cid === this.currentCid && this.activeSubIdx === pickIdx) {
+          this.subtitleCues = cues;
+          this.syncSubtitleAtMs(this.currentMs);
+          if (this.aiContextCues.length === 0 && cues.length > 0) {
+            this.aiContextCues = cues;
+            this.aiContextSource = 'official';
+          }
+        }
+      });
+    } else {
+      this.activeSubIdx = -1;
+      this.secondarySubIdx = -1;
+      this.subtitleCues = [];
+      this.secondarySubtitleCues = [];
+      this.activeSubtitleText = '';
+      this.activeSecondarySubText = '';
+    }
+  }
+
+  private async preloadOfficialAiSubtitleIfAllowed(tracks: SubtitleTrackMeta[], cid: number): Promise<void> {
+    if (tracks.length === 0 || cid <= 0 || this.aiContextCues.length > 0) {
+      return;
+    }
+    const cfg: AppSettings = PrefsStore.settings();
+    if (!cfg.aiSummaryOn || (!this.subtitleOn && !cfg.asrAlwaysForAi)) {
+      return;
+    }
+    const zhIdx: number = BiliVideoApi.pickChineseSubtitleIndex(tracks);
+    const pickIdx: number = zhIdx >= 0 ? zhIdx : 0;
+    const cues: SubtitleCue[] = await BiliVideoApi.fetchSubtitleCuesByUrl(tracks[pickIdx].url);
+    if (!this.pageDisposed && cid === this.currentCid && cues.length > 0 && this.aiContextCues.length === 0) {
+      this.aiContextCues = cues;
+      this.aiContextSource = 'official';
+    }
+  }
+
   private async selectSubtitleTrack(idx: number): Promise<void> {
+    this.userPickedSubtitleManually = true;
     if (idx < 0 || idx >= this.subtitleTracks.length) {
       this.subtitleOn = false;
       this.activeSubIdx = -1;
@@ -5651,6 +5749,7 @@ export struct PlayerPage {
       Toast.info('已关闭字幕');
       return;
     }
+    const reqCid: number = this.currentCid;
     this.subtitleOn = true;
     this.activeSubIdx = idx;
     const cfg: AppSettings = PrefsStore.settings();
@@ -5658,8 +5757,15 @@ export struct PlayerPage {
     PrefsStore.saveSettings(cfg);
     const track: SubtitleTrackMeta = this.subtitleTracks[idx];
     const cues: SubtitleCue[] = await BiliVideoApi.fetchSubtitleCuesByUrl(track.url);
+    if (this.pageDisposed || reqCid !== this.currentCid || this.activeSubIdx !== idx) {
+      return;
+    }
     this.subtitleCues = cues;
     this.syncSubtitleAtMs(this.currentMs);
+    if (this.aiContextCues.length === 0 && cues.length > 0) {
+      this.aiContextCues = cues;
+      this.aiContextSource = 'official';
+    }
     Toast.ok('主字幕：' + track.lanDoc);
   }
 
@@ -7396,9 +7502,7 @@ export struct PlayerPage {
     this.dmHitBridge.setItems([]);
     this.loadedDmSegments.clear();
     this.resetDanmakuLikeCache();
-    this.subtitleTracks = [];
-    this.subtitleCues = [];
-    this.activeSubtitleText = '';
+    this.resetSubtitleAndAiContext();
     this.viewPoints = [];
     this.hasOfficialViewPoints = false;
     this.chapterRatios = [];
@@ -7601,24 +7705,9 @@ export struct PlayerPage {
         this.avCtrl.seekTo(cloudPosMs);
         Toast.info('已同步上次进度 ' + Format.durationMs(cloudPosMs));
       }
-      const subPref: string = PrefsStore.settings().subtitlePref;
-      if (this.subtitleOn && subPref !== 'manual' && meta.subtitles.length > 0) {
-        let pickIdx: number = 0;
-        if (subPref === 'zh') {
-          for (let i = 0; i < meta.subtitles.length; i++) {
-            if (meta.subtitles[i].lan.indexOf('zh') >= 0) {
-              pickIdx = i;
-              break;
-            }
-          }
-        }
-        this.activeSubIdx = pickIdx;
-        void BiliVideoApi.fetchSubtitleCuesByUrl(meta.subtitles[pickIdx].url).then((cues: SubtitleCue[]) => {
-          if (cid === this.currentCid) {
-            this.subtitleCues = cues;
-            this.syncSubtitleAtMs(this.currentMs);
-          }
-        });
+      this.applyAutoSubtitlePreference(meta.subtitles, cid);
+      if (this.aiSubMode === 'chat' && this.aiContextCues.length === 0 && meta.subtitles.length > 0) {
+        void this.preloadOfficialAiSubtitleIfAllowed(meta.subtitles, cid);
       }
     });
   }
@@ -8290,13 +8379,7 @@ export struct PlayerPage {
     this.sponsorDraftEndSec = -1;
     this.sponsorSubmitting = false;
     this.sponsorVotingUuid = '';
-    this.subtitleTracks = [];
-    this.activeSubIdx = -1;
-    this.secondarySubIdx = -1;
-    this.subtitleCues = [];
-    this.secondarySubtitleCues = [];
-    this.activeSubtitleText = '';
-    this.activeSecondarySubText = '';
+    this.resetSubtitleAndAiContext();
     this.pickedDanmaku = null;
     this.speedLockedBySlide = false;
     this.longPressLockArmed = false;
@@ -10838,6 +10921,219 @@ export struct PlayerPage {
     return PrefsStore.settings().aiModel.trim();
   }
 
+  private isSubtitleAllowedForAi(): boolean {
+    if (this.subtitleOn) {
+      return true;
+    }
+    return this.settingsRev >= 0 && PrefsStore.settings().asrAlwaysForAi;
+  }
+
+  private isAsrEnabled(): boolean {
+    if (this.settingsRev < 0) {
+      return false;
+    }
+    const cfg: AppSettings = PrefsStore.settings();
+    return cfg.aiSummaryOn && cfg.asrEnabled;
+  }
+
+  private isAsrKeyMissing(): boolean {
+    if (this.settingsRev < 0) {
+      return false;
+    }
+    const cfg: AppSettings = PrefsStore.settings();
+    return cfg.aiSummaryOn && cfg.asrEnabled && AiClientApi.effectiveAsrApiKey(cfg) === '';
+  }
+
+  private isAsrAvailableForAi(): boolean {
+    if (this.settingsRev < 0) {
+      return false;
+    }
+    const cfg: AppSettings = PrefsStore.settings();
+    return cfg.aiSummaryOn && AiClientApi.hasAsrConfig(cfg) && (this.subtitleOn || cfg.asrAlwaysForAi);
+  }
+
+  private effectiveAiSubtitleCues(): SubtitleCue[] {
+    if (this.aiContextCues.length > 0) {
+      return this.aiContextCues;
+    }
+    if (this.subtitleOn && this.subtitleCues.length > 0) {
+      return this.subtitleCues;
+    }
+    return [];
+  }
+
+  private switchAiSubMode(id: string): void {
+    this.aiSubMode = id;
+    if (id === 'chat' && this.aiContextCues.length === 0 && this.subtitleTracks.length > 0) {
+      void this.preloadOfficialAiSubtitleIfAllowed(this.subtitleTracks, this.currentCid);
+    }
+  }
+
+  private pickAsrAudioUrls(stream: PlayStreamBundle | null): string[] {
+    if (stream === null || stream.dashAudios.length === 0) {
+      return [];
+    }
+    const standardTracks: VideoStreamTrack[] = [];
+    const fallbackTracks: VideoStreamTrack[] = [];
+    for (let i = 0; i < stream.dashAudios.length; i++) {
+      const tr: VideoStreamTrack = stream.dashAudios[i];
+      const codecsLow: string = tr.codecs.toLowerCase();
+      const isSpecial: boolean = tr.id === 30250 || tr.id === 30251 ||
+        codecsLow.indexOf('ec-3') >= 0 || codecsLow.indexOf('flac') >= 0;
+      if (!isSpecial) {
+        standardTracks.push(tr);
+      } else {
+        fallbackTracks.push(tr);
+      }
+    }
+    const pool: VideoStreamTrack[] = standardTracks.length > 0 ? standardTracks : fallbackTracks;
+    pool.sort((a: VideoStreamTrack, b: VideoStreamTrack) => {
+      const ba: number = a.bandwidth > 0 ? a.bandwidth : 99999999;
+      const bb: number = b.bandwidth > 0 ? b.bandwidth : 99999999;
+      return ba - bb;
+    });
+    const urls: string[] = [];
+    for (let i = 0; i < pool.length; i++) {
+      const tr: VideoStreamTrack = pool[i];
+      if (tr.baseUrl !== '' && urls.indexOf(tr.baseUrl) < 0) {
+        urls.push(tr.baseUrl);
+      }
+      for (let j = 0; j < tr.backupUrls.length; j++) {
+        const bu: string = tr.backupUrls[j];
+        if (bu !== '' && urls.indexOf(bu) < 0) {
+          urls.push(bu);
+        }
+      }
+    }
+    return urls;
+  }
+
+  /**
+   * 统一获取供 AI 总结与 AI 字幕问答使用的视频文稿（与画面是否显示字幕解耦）：
+   * 1) 优先复用当前视频已缓存的字幕/转写文稿；
+   * 2) 当画面字幕已关闭但开启了「未开启画面字幕时仍供 AI 使用」时，仍后台静默读取官方 CC/AI 字幕；
+   * 3) 若视频无官方字幕且开启了「无字幕语音转写」，自动拉取低码率音频流调用转写模型生成时间轴文稿。
+   */
+  private async resolveAiTranscriptCues(
+    reqBvid: string,
+    reqCid: number,
+    reqSession: number,
+    onHint?: (hint: string) => void
+  ): Promise<SubtitleCue[]> {
+    const taskKey: string = reqBvid + '_' + String(reqCid);
+    if (this.aiContextCues.length > 0 && reqCid === this.currentCid && reqBvid === this.currentBvid) {
+      return this.aiContextCues;
+    }
+    if (this.aiTranscriptInFlight !== null && this.aiTranscriptTaskKey === taskKey) {
+      return await this.aiTranscriptInFlight;
+    }
+
+    const runner = async (): Promise<SubtitleCue[]> => {
+      const cfg: AppSettings = PrefsStore.settings();
+      const canUseHidden: boolean = this.subtitleOn || cfg.asrAlwaysForAi;
+      if (!canUseHidden) {
+        return [];
+      }
+      const isStale = (): boolean =>
+        this.pageDisposed || reqSession !== this.videoSessionSeq || reqCid !== this.currentCid || reqBvid !== this.currentBvid;
+
+      if (this.subtitleOn && this.subtitleCues.length > 0) {
+        this.aiContextCues = this.subtitleCues;
+        this.aiContextSource = 'official';
+        return this.subtitleCues;
+      }
+
+      // 1) 静默拉取官方 CC / AI 字幕（不开启画面字幕渲染，避免与视频内嵌字幕重叠）
+      let officialCues: SubtitleCue[] = [];
+      if (this.subtitleTracks.length > 0) {
+        const zhIdx: number = BiliVideoApi.pickChineseSubtitleIndex(this.subtitleTracks);
+        const pickIdx: number = zhIdx >= 0 ? zhIdx : 0;
+        officialCues = await BiliVideoApi.fetchSubtitleCuesByUrl(this.subtitleTracks[pickIdx].url);
+      } else {
+        officialCues = await AiClientApi.fetchBiliSubtitles(reqBvid, reqCid);
+      }
+      if (isStale()) {
+        return [];
+      }
+      if (officialCues.length > 0) {
+        this.aiContextCues = officialCues;
+        this.aiContextSource = 'official';
+        return officialCues;
+      }
+
+      // 2) 无官方字幕时，按用户配置调用无字幕语音转写兜底
+      if (!cfg.aiSummaryOn || !AiClientApi.hasAsrConfig(cfg)) {
+        return [];
+      }
+      this.aiAsrLoading = true;
+      this.aiAsrError = '';
+      this.aiAsrHint = '暂无官方字幕，正在准备音频流...';
+      if (onHint !== undefined) {
+        onHint(this.aiAsrHint);
+      }
+
+      try {
+        let audioUrls: string[] = this.pickAsrAudioUrls(this.streamBundle);
+        if (audioUrls.length === 0 && reqCid > 0) {
+          const isBgm: boolean = (this.detail !== null && this.detail.isBangumi === true) || this.param.isBangumi === true;
+          const fetchedBundle: PlayStreamBundle | null = (isBgm && this.currentEpId > 0)
+            ? await BiliVideoApi.fetchBangumiPlayUrl(this.currentEpId, reqCid, 32)
+            : await BiliVideoApi.fetchPlayUrl(reqBvid, reqCid, 32);
+          if (isStale()) {
+            return [];
+          }
+          audioUrls = this.pickAsrAudioUrls(fetchedBundle);
+        }
+        const durSec: number = this.durationMs > 0
+          ? Math.round(this.durationMs / 1000)
+          : (this.detail !== null && this.detail.duration > 0 ? this.detail.duration : 0);
+        const asrRes: AsrTranscribeResult = await AiClientApi.transcribeVideoAudio(
+          cfg,
+          audioUrls,
+          durSec,
+          (stageHint: string) => {
+            if (!isStale()) {
+              this.aiAsrHint = stageHint;
+              if (onHint !== undefined) {
+                onHint(stageHint);
+              }
+            }
+          }
+        );
+        if (isStale()) {
+          return [];
+        }
+        if (asrRes.ok && asrRes.cues.length > 0) {
+          this.aiContextCues = asrRes.cues;
+          this.aiContextSource = 'asr';
+          this.aiAsrError = '';
+          return asrRes.cues;
+        }
+        this.aiAsrError = asrRes.error;
+        if (asrRes.error !== '') {
+          DiagLog.record('AI', 'ASR fallback failed bvid=' + reqBvid + ' err=' + asrRes.error);
+        }
+        return [];
+      } finally {
+        if (!isStale()) {
+          this.aiAsrLoading = false;
+          this.aiAsrHint = '';
+        }
+      }
+    };
+
+    this.aiTranscriptTaskKey = taskKey;
+    const task: Promise<SubtitleCue[]> = runner();
+    this.aiTranscriptInFlight = task;
+    try {
+      return await task;
+    } finally {
+      if (this.aiTranscriptInFlight === task) {
+        this.aiTranscriptInFlight = null;
+      }
+    }
+  }
+
   private maybeAutoLoadAiSummary(): void {
     if (this.aiSubMode !== 'summary' || this.aiSummary !== null || this.aiLoading || this.aiError !== '' || this.currentBvid === '') {
       return;
@@ -10879,26 +11175,56 @@ export struct PlayerPage {
       this.pageDisposed || reqSession !== this.videoSessionSeq || reqBvid !== this.currentBvid || reqId !== this.aiSummaryReqSeq;
 
     if (forceCustom && hasCustomApi) {
-      // 用户主动点击「改用 API」：跳过官方总结，直接调用自配模型
-      this.aiLoadingHint = '正在调用自定义模型生成总结...';
-      const cues: SubtitleCue[] = await AiClientApi.fetchBiliSubtitles(reqBvid, reqCid);
+      // 用户主动点击「改用 API」：跳过官方总结，直接调用自配模型（支持无官方字幕语音转写兜底）
+      this.aiLoadingHint = '正在读取字幕或语音转写文稿...';
+      const cues: SubtitleCue[] = await this.resolveAiTranscriptCues(reqBvid, reqCid, reqSession, (h: string) => {
+        if (!isStale()) {
+          this.aiLoadingHint = h;
+        }
+      });
       if (!isStale()) {
-        res = await AiClientApi.generateCustomSummary(cfg, reqBvid, title, desc, cover, cues);
+        this.aiLoadingHint = this.aiContextSource === 'asr'
+          ? '语音转写完成，正在调用自定义模型生成总结...'
+          : '正在调用自定义模型生成总结...';
+        res = await AiClientApi.generateCustomSummary(
+          cfg,
+          reqBvid,
+          title,
+          desc,
+          cover,
+          cues,
+          this.aiContextSource !== '' ? this.aiContextSource : 'official'
+        );
         if (res === null) {
           customFailed = true;
         }
       }
     } else if (cfg.aiPreferOfficial || !hasCustomApi) {
-      // 默认策略：有 B 站官方 AI 总结时免费直取官方，无官方总结时再调用自定义模型 API
+      // 默认策略：有 B 站官方 AI 总结时免费直取官方，无官方总结时再调用自定义模型 API（含无字幕语音转写兜底）
       this.aiLoadingHint = '正在获取 B 站官方 AI 总结...';
       res = await BiliVideoApi.fetchBiliAiSummary(reqBvid, reqCid, upMid, title, cover);
       if (res === null && !isStale()) {
         officialMiss = true;
         if (hasCustomApi) {
-          this.aiLoadingHint = '暂无官方总结，正在调用自定义 API 生成...';
-          const cues: SubtitleCue[] = await AiClientApi.fetchBiliSubtitles(reqBvid, reqCid);
+          this.aiLoadingHint = '暂无官方总结，正在获取字幕或语音转写...';
+          const cues: SubtitleCue[] = await this.resolveAiTranscriptCues(reqBvid, reqCid, reqSession, (h: string) => {
+            if (!isStale()) {
+              this.aiLoadingHint = h;
+            }
+          });
           if (!isStale()) {
-            res = await AiClientApi.generateCustomSummary(cfg, reqBvid, title, desc, cover, cues);
+            this.aiLoadingHint = this.aiContextSource === 'asr'
+              ? '语音转写完成，正在调用自定义 API 生成总结...'
+              : '暂无官方总结，正在调用自定义 API 生成...';
+            res = await AiClientApi.generateCustomSummary(
+              cfg,
+              reqBvid,
+              title,
+              desc,
+              cover,
+              cues,
+              this.aiContextSource !== '' ? this.aiContextSource : 'official'
+            );
             if (res === null) {
               customFailed = true;
             }
@@ -10906,11 +11232,26 @@ export struct PlayerPage {
         }
       }
     } else {
-      // 用户关闭「优先使用 B 站官方总结」：优先调用自配模型，失败再回退 B 站官方总结
-      this.aiLoadingHint = '正在调用自定义模型生成总结...';
-      const cues: SubtitleCue[] = await AiClientApi.fetchBiliSubtitles(reqBvid, reqCid);
+      // 用户关闭「优先使用 B 站官方总结」：优先调用自配模型（含语音转写兜底），失败再回退 B 站官方总结
+      this.aiLoadingHint = '正在读取字幕或语音转写文稿...';
+      const cues: SubtitleCue[] = await this.resolveAiTranscriptCues(reqBvid, reqCid, reqSession, (h: string) => {
+        if (!isStale()) {
+          this.aiLoadingHint = h;
+        }
+      });
       if (!isStale()) {
-        res = await AiClientApi.generateCustomSummary(cfg, reqBvid, title, desc, cover, cues);
+        this.aiLoadingHint = this.aiContextSource === 'asr'
+          ? '语音转写完成，正在调用自定义模型生成总结...'
+          : '正在调用自定义模型生成总结...';
+        res = await AiClientApi.generateCustomSummary(
+          cfg,
+          reqBvid,
+          title,
+          desc,
+          cover,
+          cues,
+          this.aiContextSource !== '' ? this.aiContextSource : 'official'
+        );
         if (res === null && !isStale()) {
           customFailed = true;
           this.aiLoadingHint = '自定义模型未返回，正在尝试 B 站官方总结...';
@@ -15763,7 +16104,7 @@ export struct PlayerPage {
                 inMaterialScope: true,
                 sizePreset: 'compact',
                 onSelect: (id: string) => {
-                  this.aiSubMode = id;
+                  this.switchAiSubMode(id);
                 }
               })
 
@@ -16223,9 +16564,17 @@ export struct PlayerPage {
       currentBvid: this.currentBvid,
       videoTitle: this.detail !== null ? this.detail.title : this.param.title,
       videoDesc: this.detail !== null ? this.detail.desc : '',
-      subtitleCues: this.subtitleCues,
+      subtitleCues: this.effectiveAiSubtitleCues(),
+      aiTranscriptSource: this.aiContextSource,
+      hasOfficialSubtitleTracks: this.subtitleTracks.length > 0,
+      asrAvailable: this.isAsrAvailableForAi(),
+      asrEnabled: this.isAsrEnabled(),
+      asrKeyMissing: this.isAsrKeyMissing(),
+      subtitleAllowedForAi: this.isSubtitleAllowedForAi(),
+      asrLoading: this.aiAsrLoading,
+      asrStatusHint: this.aiAsrHint,
       onSelectSubMode: (id: string) => {
-        this.aiSubMode = id;
+        this.switchAiSubMode(id);
       },
       onLoadAiSummary: () => {
         void this.loadAiSummary(false);
@@ -16243,6 +16592,9 @@ export struct PlayerPage {
       },
       onOpenAiSettings: () => {
         this.stack.pushPathByName('settings_ai', null);
+      },
+      onPrepareTranscript: async (): Promise<SubtitleCue[]> => {
+        return await this.resolveAiTranscriptCues(this.currentBvid, this.currentCid, this.videoSessionSeq);
       }
     })
   }

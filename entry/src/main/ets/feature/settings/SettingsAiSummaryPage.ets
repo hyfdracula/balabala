@@ -622,11 +622,23 @@ export struct SettingsAiSummaryPage {
               SettingsToggleRow({
                 title: '启用无字幕语音转写',
                 subtitle: this.cfg.aiSummaryOn
-                  ? '当视频没有官方 CC/AI 字幕时，调用转写模型识别语音后交给 AI 总结'
+                  ? '当视频没有官方 CC/AI 字幕时，调用转写模型识别语音后交给 AI 总结与字幕问答'
                   : '需先开启上方「启用 AI 总结」总开关',
                 isOn: this.cfg.aiSummaryOn && this.cfg.asrEnabled,
                 disabled: !this.cfg.aiSummaryOn,
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.asrEnabled = v; }); }
+              })
+
+              SettingsDivider()
+
+              SettingsToggleRow({
+                title: '未开启画面字幕时仍供 AI 使用',
+                subtitle: this.cfg.aiSummaryOn
+                  ? '播放页关闭 CC/AI 字幕（避免与视频内嵌字幕重叠）时，AI 总结与字幕问答仍自动读取官方字幕或调用语音转写'
+                  : '需先开启上方「启用 AI 总结」总开关',
+                isOn: this.cfg.aiSummaryOn && this.cfg.asrAlwaysForAi,
+                disabled: !this.cfg.aiSummaryOn,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.asrAlwaysForAi = v; }); }
               })
 
               SettingsDivider()

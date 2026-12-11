@@ -3530,7 +3530,12 @@ export class BiliVideoApi {
     const lastPlayCid: number = asNum(d['last_play_cid']);
     const opts: Record<string, Object> | null = asObj(d['options']);
     const is360Opt: boolean = opts !== null && (opts['is_360'] === true || asNum(opts['is_360']) === 1);
-    DiagLog.record('PLAYER', 'v2 meta bvid=' + bvid + ' cid=' + String(cid) + ' subs=' + String(subs.length) + ' vps=' + String(vps.length));
+    const subLans: string[] = [];
+    for (let i = 0; i < subs.length; i++) {
+      subLans.push(subs[i].lan + '(' + subs[i].lanDoc + ')');
+    }
+    DiagLog.record('PLAYER', 'v2 meta bvid=' + bvid + ' cid=' + String(cid) + ' subs=' + String(subs.length) +
+      (subLans.length > 0 ? ('[' + subLans.join(',') + ']') : '') + ' vps=' + String(vps.length));
     return {
       subtitles: subs,
       viewPoints: vps,
@@ -3538,6 +3543,95 @@ export class BiliVideoApi {
       lastPlayCid: lastPlayCid > 0 ? lastPlayCid : 0,
       is360: is360Opt
     };
+  }
+
+  /** 计算单条字幕轨的中文语言匹配优先级（0 表示非中文轨，分值越高越优先：人工简体 > 人工繁体 > AI 简体 > AI 繁体） */
+  static chineseSubtitlePriority(track: SubtitleTrackMeta): number {
+    const lan: string = track.lan.trim().toLowerCase();
+    const doc: string = track.lanDoc.trim().toLowerCase();
+    const isAi: boolean = lan.startsWith('ai-') || doc.indexOf('自动') >= 0 || doc.indexOf('ai') >= 0;
+    const isForeignLan: boolean =
+      lan === 'ja' || lan === 'jp' || lan.startsWith('ja-') || lan.startsWith('ai-ja') ||
+      lan === 'en' || lan.startsWith('en-') || lan.startsWith('ai-en') ||
+      lan === 'ko' || lan.startsWith('ko-') || lan.startsWith('ai-ko') ||
+      lan === 'fr' || lan.startsWith('fr-') || lan.startsWith('ai-fr') ||
+      lan === 'de' || lan.startsWith('de-') || lan.startsWith('ai-de') ||
+      lan === 'es' || lan.startsWith('es-') || lan.startsWith('ai-es') ||
+      lan === 'ru' || lan.startsWith('ru-') || lan.startsWith('ai-ru');
+    if (isForeignLan) {
+      return 0;
+    }
+    const isZhLan: boolean =
+      lan === 'zh' || lan === 'chs' || lan === 'cht' || lan === 'chi' ||
+      lan.startsWith('zh-') || lan.startsWith('zh_') ||
+      lan === 'ai-zh' || lan.startsWith('ai-zh-') || lan.startsWith('ai-zh_') ||
+      lan.indexOf('-zh') >= 0 || lan.indexOf('_zh') >= 0;
+    const isZhDoc: boolean =
+      doc.indexOf('中文') >= 0 || doc.indexOf('简体') >= 0 || doc.indexOf('簡體') >= 0 ||
+      doc.indexOf('繁体') >= 0 || doc.indexOf('繁體') >= 0 ||
+      doc.indexOf('国语') >= 0 || doc.indexOf('國語') >= 0 ||
+      doc.indexOf('汉语') >= 0 || doc.indexOf('漢語') >= 0 ||
+      doc.indexOf('中英') >= 0;
+    if (!isZhLan && !isZhDoc) {
+      return 0;
+    }
+    const isHant: boolean =
+      lan.indexOf('hant') >= 0 || lan.indexOf('hk') >= 0 || lan.indexOf('tw') >= 0 || lan === 'cht' ||
+      doc.indexOf('繁体') >= 0 || doc.indexOf('繁體') >= 0 || doc.indexOf('香港') >= 0 || doc.indexOf('台湾') >= 0 || doc.indexOf('台灣') >= 0;
+    const isHans: boolean =
+      lan.indexOf('hans') >= 0 || lan.indexOf('zh-cn') >= 0 || lan === 'zh' || lan === 'chs' || lan === 'ai-zh' ||
+      doc.indexOf('简体') >= 0 || doc.indexOf('簡體') >= 0 || doc.indexOf('中国') >= 0;
+    if (!isAi) {
+      if (isHans && !isHant) {
+        return 100;
+      }
+      if (isHant) {
+        return 85;
+      }
+      return 90;
+    }
+    if (isHans && !isHant) {
+      return 70;
+    }
+    if (isHant) {
+      return 60;
+    }
+    return 65;
+  }
+
+  /** 在字幕轨道列表中挑选优先级最高的中文字幕轨索引，不存在中文轨时返回 -1 */
+  static pickChineseSubtitleIndex(tracks: SubtitleTrackMeta[]): number {
+    let bestIdx: number = -1;
+    let bestScore: number = 0;
+    for (let i = 0; i < tracks.length; i++) {
+      const score: number = BiliVideoApi.chineseSubtitlePriority(tracks[i]);
+      if (score > bestScore) {
+        bestScore = score;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  }
+
+  /**
+   * 按用户设置的自动字幕选择偏好挑选应自动挂载的主字幕轨索引（返回 -1 表示不自动挂载）：
+   * - 'manual'：永不自动挂载
+   * - 'first'：自动挂载接口返回的首条轨道
+   * - 'zh_fallback'：优先中文轨，无中文轨时回退首轨
+   * - 'zh'（默认）：优先中文轨，无中文轨时不自动挂载日语/英语等外语轨，避免中文视频误挂外语主字幕
+   */
+  static pickAutoSubtitleIndex(tracks: SubtitleTrackMeta[], pref: string): number {
+    if (tracks.length === 0 || pref === 'manual') {
+      return -1;
+    }
+    if (pref === 'first') {
+      return 0;
+    }
+    const zhIdx: number = BiliVideoApi.pickChineseSubtitleIndex(tracks);
+    if (pref === 'zh_fallback') {
+      return zhIdx >= 0 ? zhIdx : 0;
+    }
+    return zhIdx;
   }
 
   /** 当视频未配置官方 view_points 时，严格解析简介中的逐行时间戳章节（如 00:00 开场 / 03:20 实测）作为兜底分段 */

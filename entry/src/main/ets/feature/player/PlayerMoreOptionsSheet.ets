@@ -516,11 +516,11 @@ export struct PlayerMoreOptionsSheetView {
           Flex({ wrap: FlexWrap.Wrap }) {
             Text('关闭字幕')
               .fontSize(Tokens.fsCaption)
-              .fontColor(!this.subtitleOn ? Tokens.accentInk : Tokens.fg)
+              .fontColor((!this.subtitleOn || this.activeSubIdx < 0) ? Tokens.accentInk : Tokens.fg)
               .padding({ left: 12, right: 12, top: 7, bottom: 7 })
               .margin({ right: 8, bottom: 8 })
               .borderRadius(Tokens.rPill)
-              .backgroundColor(!this.subtitleOn ? Tokens.accent : Tokens.surface2)
+              .backgroundColor((!this.subtitleOn || this.activeSubIdx < 0) ? Tokens.accent : Tokens.surface2)
               .onClick(() => {
                 this.onSelectSubtitleTrack(-1);
               })
@@ -538,7 +538,7 @@ export struct PlayerMoreOptionsSheetView {
             }, (tr: SubtitleTrackMeta, tIdx: number) => 'sub1_' + tr.id + '_' + tr.lan + '_' + (this.subtitleOn && this.activeSubIdx === tIdx ? '1' : '0'))
           }.width('100%')
 
-          if (this.subtitleTracks.length > 1 && this.subtitleOn) {
+          if (this.subtitleTracks.length > 1 && this.subtitleOn && this.activeSubIdx >= 0) {
             Text('副字幕轨（双语同屏对照）').fontSize(11.5).fontColor(Tokens.dim).width('100%')
             Flex({ wrap: FlexWrap.Wrap }) {
               Text('关闭副轨')
