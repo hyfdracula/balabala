@@ -1,8 +1,24 @@
 {
   "modelVersion": "5.0.0",
   "dependencies": {},
-  "execution": {},
+  "execution": {
+    "optimizationStrategy": "performance",
+    "incremental": true,
+    "parallel": true,
+    "typeCheck": false
+  },
   "logging": {},
   "debugging": {},
-  "nodeOptions": {}
+  "nodeOptions": {
+    "maxOldSpaceSize": 8192,
+    "maxSemiSpaceSize": 128
+  },
+  "properties": {
+    "hvigor.incremental.optimization": true,
+    "hvigor.task.schedule.optimization": true,
+    "ohos.rollupCache.useSourceHash": true,
+    "ohos.rollupCache.usePathPlaceholder": true,
+    "ohos.uiTransform.Optimization": true,
+    "ohos.rollup.transform.useUnifiedAst": true
+  }
 }
