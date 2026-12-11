@@ -1,8 +1,17 @@
 import { resolvePagePad } from './Adaptive';
 import { Haptics } from './Haptics';
-import { GLASS_STRENGTH_DEFAULT, Mat, normalizeGlassStrength } from './Mat';
+import {
+  GLASS_STRENGTH_DEFAULT,
+  Mat,
+  TOP_BAR_MASK_DEFAULT,
+  TopBarMaskStyle,
+  normalizeGlassStrength,
+  normalizeTopBarMaskStyle
+} from './Mat';
 import { Motion, MOTION_VIVID } from './Motion';
 import { Tokens } from './Tokens';
+
+export { TopBarMaskStyle, TOP_BAR_MASK_DEFAULT, normalizeTopBarMaskStyle } from './Mat';
 
 /**
  * 全站悬浮顶栏几何与导航配置单一真源：
@@ -188,19 +197,209 @@ export class FloatingBarSpec {
       policy: BlurStyleActivePolicy.ALWAYS_ACTIVE
     };
   }
+
+  /** 样式 2（纯色平滑渐隐）：零模糊 4 段背景色平滑渐隐（兼容浅色 / 深色 / AMOLED 纯黑） */
+  static topMaskPureGradientColors(
+    themeDark: boolean,
+    pureBlackDark: boolean
+  ): Array<[ResourceColor, number]> {
+    if (themeDark) {
+      if (pureBlackDark) {
+        return [['#F0000000', 0.0], ['#BA000000', 0.44], ['#4D000000', 0.76], ['#00000000', 1.0]];
+      }
+      return [['#EB0B0D12', 0.0], ['#B50B0D12', 0.44], ['#470B0D12', 0.76], ['#000B0D12', 1.0]];
+    }
+    return [['#ECF4F6F9', 0.0], ['#B8F4F6F9', 0.44], ['#4DF4F6F9', 0.76], ['#00F4F6F9', 1.0]];
+  }
+
+  /** 样式 3（浓雾玻璃遮罩）：高度覆盖胶囊下方 +6vp */
+  static denseFogMaskHeightVp(totalHeightVp: number): number {
+    return Math.max(42, totalHeightVp + 6);
+  }
+
+  /** 样式 3（浓雾玻璃遮罩）：状态栏带单层强柔焦高度 */
+  static denseFogBlurHeightVp(topInset: number, doubleRow: boolean, totalHeightVp: number): number {
+    const isMulti: boolean = doubleRow || totalHeightVp > topInset + FloatingBarSpec.SINGLE_H + 16;
+    const base: number = topInset + (isMulti ? 38 : 16);
+    return Math.min(totalHeightVp, Math.max(topInset + 14, base));
+  }
+
+  /** 样式 3（浓雾玻璃遮罩）：4 段浓渐变色标（参考 d71974d，强遮挡高可读） */
+  static denseFogGradientColors(
+    themeDark: boolean,
+    pureBlackDark: boolean
+  ): Array<[ResourceColor, number]> {
+    if (themeDark) {
+      if (pureBlackDark) {
+        return [['#F5000000', 0.0], ['#D9000000', 0.44], ['#6E000000', 0.76], ['#00000000', 1.0]];
+      }
+      return [['#F20B0D12', 0.0], ['#D40B0D12', 0.44], ['#660B0D12', 0.76], ['#000B0D12', 1.0]];
+    }
+    return [['#F2F4F6F9', 0.0], ['#D6F4F6F9', 0.44], ['#6BF4F6F9', 0.76], ['#00F4F6F9', 1.0]];
+  }
+
+  /** 样式 3（浓雾玻璃遮罩）：状态栏单层较强柔焦（默认 80% 强度精确还原 soft 14 / exquisite 22、sat 1.12、#5C/#66） */
+  static denseFogBlurEffect(
+    hdsOn: boolean,
+    themeDark: boolean,
+    pureBlackDark: boolean,
+    quality: string = '',
+    strength: number = GLASS_STRENGTH_DEFAULT
+  ): BackgroundEffectOptions | undefined {
+    if (!hdsOn || quality === 'smooth') {
+      return undefined;
+    }
+    const t: number = normalizeGlassStrength(strength) / 100;
+    const baseRadius: number = quality === 'soft' ? 14 : 22;
+    const radius: number = Math.max(8, Math.round(baseRadius + (0.8 - t) * 4));
+    const baseAlpha: number = themeDark ? 0x5C : 0x66;
+    const alpha: number = Math.max(0x38, Math.min(0x88, Math.round(baseAlpha + (0.8 - t) * 0x1A)));
+    const rgb: string = themeDark ? (pureBlackDark ? '000000' : '0B0D12') : 'F4F6F9';
+    const saturation: number = Number(Math.max(1.04, 1.12 - (0.8 - t) * 0.08).toFixed(2));
+    return {
+      radius: radius,
+      saturation: saturation,
+      brightness: themeDark ? 0.94 : 1.03,
+      color: '#' + FloatingBarSpec.hexAlpha(alpha) + rgb,
+      adaptiveColor: AdaptiveColor.DEFAULT,
+      policy: BlurStyleActivePolicy.ALWAYS_ACTIVE
+    };
+  }
+
+  /** 样式 4（紧凑单层柔焦）：总高严格收紧止步于胶囊底边，不压下方卡片 */
+  static compactMaskHeightVp(topInset: number, doubleRow: boolean, totalHeightVp: number): number {
+    if (doubleRow && totalHeightVp <= topInset + FloatingBarSpec.DOUBLE_H + 2) {
+      return topInset + 90;
+    }
+    if (!doubleRow && totalHeightVp <= topInset + FloatingBarSpec.SINGLE_H + 2) {
+      return topInset + 52;
+    }
+    return Math.max(topInset + 52, totalHeightVp - 10);
+  }
+
+  /** 样式 4（紧凑单层柔焦）：状态栏窄带柔焦高度（参考 23b2918） */
+  static compactBlurHeightVp(topInset: number): number {
+    return Math.max(24, topInset + 4);
+  }
+
+  /** 样式 4（紧凑单层柔焦）：4 段中度渐变色标（参考 23b2918） */
+  static compactGradientColors(
+    themeDark: boolean,
+    pureBlackDark: boolean
+  ): Array<[ResourceColor, number]> {
+    if (themeDark) {
+      if (pureBlackDark) {
+        return [['#E6000000', 0.0], ['#B8000000', 0.46], ['#4D000000', 0.78], ['#00000000', 1.0]];
+      }
+      return [['#E60B0D12', 0.0], ['#B30B0D12', 0.46], ['#470B0D12', 0.78], ['#000B0D12', 1.0]];
+    }
+    return [['#EBF4F6F9', 0.0], ['#B8F4F6F9', 0.46], ['#4DF4F6F9', 0.78], ['#00F4F6F9', 1.0]];
+  }
+
+  /** 样式 4（紧凑单层柔焦）：状态栏窄带轻柔焦（默认 80% 强度精确还原 soft 12 / exquisite 18、sat 1.08、#47/#52） */
+  static compactBlurEffect(
+    hdsOn: boolean,
+    themeDark: boolean,
+    pureBlackDark: boolean,
+    quality: string = '',
+    strength: number = GLASS_STRENGTH_DEFAULT
+  ): BackgroundEffectOptions | undefined {
+    if (!hdsOn || quality === 'smooth') {
+      return undefined;
+    }
+    const t: number = normalizeGlassStrength(strength) / 100;
+    const baseRadius: number = quality === 'soft' ? 12 : 18;
+    const radius: number = Math.max(8, Math.round(baseRadius + (0.8 - t) * 4));
+    const baseAlpha: number = themeDark ? 0x47 : 0x52;
+    const alpha: number = Math.max(0x28, Math.min(0x78, Math.round(baseAlpha + (0.8 - t) * 0x16)));
+    const rgb: string = themeDark ? (pureBlackDark ? '000000' : '0B0D12') : 'F4F6F9';
+    const saturation: number = Number(Math.max(1.02, 1.08 - (0.8 - t) * 0.06).toFixed(2));
+    return {
+      radius: radius,
+      saturation: saturation,
+      brightness: themeDark ? 0.95 : 1.02,
+      color: '#' + FloatingBarSpec.hexAlpha(alpha) + rgb,
+      adaptiveColor: AdaptiveColor.DEFAULT,
+      policy: BlurStyleActivePolicy.ALWAYS_ACTIVE
+    };
+  }
+
+  /** 样式 6（滚动吸顶磨砂）：对齐内容起始线高度，底边细线绝不压盖下方首卡 */
+  static stickyMaskHeightVp(topInset: number, doubleRow: boolean, totalHeightVp: number): number {
+    if (doubleRow && totalHeightVp <= topInset + FloatingBarSpec.DOUBLE_H + 2) {
+      return FloatingBarSpec.contentTopPad(topInset, true);
+    }
+    if (!doubleRow && totalHeightVp <= topInset + FloatingBarSpec.SINGLE_H + 2) {
+      return FloatingBarSpec.contentTopPad(topInset, false);
+    }
+    return Math.max(FloatingBarSpec.contentTopPad(topInset, false), totalHeightVp - 6);
+  }
+
+  /** 样式 6（滚动吸顶磨砂）：全宽高密度磨砂玻璃（参考 9ad6ce8 Mat.headerScrollGlass） */
+  static stickyFrostedBlurEffect(
+    hdsOn: boolean,
+    themeDark: boolean,
+    pureBlackDark: boolean,
+    quality: string = '',
+    strength: number = GLASS_STRENGTH_DEFAULT
+  ): BackgroundEffectOptions | undefined {
+    if (!hdsOn || quality === 'smooth') {
+      return undefined;
+    }
+    const isSoft: boolean = quality === 'soft';
+    const t: number = normalizeGlassStrength(strength) / 100;
+    const baseRadius: number = isSoft ? 22 : 34;
+    const radius: number = Math.max(14, Math.round(baseRadius + (0.8 - t) * 6));
+    const baseAlpha: number = themeDark ? (pureBlackDark ? 0xD9 : 0xCC) : 0xDC;
+    const alpha: number = Math.max(0xA6, Math.min(0xF0, Math.round(baseAlpha + (0.8 - t) * 0x1A)));
+    const rgb: string = themeDark ? (pureBlackDark ? '000000' : '0B0D12') : 'F4F6F9';
+    const baseSat: number = isSoft ? 1.12 : (themeDark ? 1.35 : 1.25);
+    const saturation: number = Number(Math.max(1.05, baseSat - (0.8 - t) * 0.10).toFixed(2));
+    return {
+      radius: radius,
+      saturation: saturation,
+      brightness: themeDark ? 0.92 : 1.02,
+      color: '#' + FloatingBarSpec.hexAlpha(alpha) + rgb,
+      adaptiveColor: AdaptiveColor.DEFAULT,
+      policy: BlurStyleActivePolicy.ALWAYS_ACTIVE
+    };
+  }
+
+  /** 样式 6（滚动吸顶磨砂）：实色皮肤/流畅档/旋转降级时的主题背景实色 */
+  static stickySolidBgColor(themeDark: boolean, pureBlackDark: boolean): string {
+    if (themeDark) {
+      return pureBlackDark ? '#000000' : '#0B0D12';
+    }
+    return '#F4F6F9';
+  }
+
+  /** 样式 6（滚动吸顶磨砂）：底部 0.5vp 细分隔线色（与 Tokens.lineSoft 一致且严格响应主题切换） */
+  static stickyLineSoftColor(themeDark: boolean, pureBlackDark: boolean): string {
+    if (themeDark) {
+      return pureBlackDark ? '#151922' : '#1B202B';
+    }
+    return '#EDF0F5';
+  }
 }
 
 /**
- * 全站统一顶层渐进式羽化模糊背景（对标华为音乐 / HDS 沉浸光感渐变模糊）：
- * - 通过 OFFSCREEN + DST_IN 线性渐隐蒙版对实时背景模糊本身做垂直羽化，彻底消除硬切横线；
- * - 双层渐进模糊（上层深柔焦核心带 + 全高通透柔焦层）配合低不透明度多段大气渐变，底层色彩通透漫射而不泛实白；
- * - 完整兼容浅色 / 深色 / AMOLED 纯黑、经典实色皮肤与精美/轻柔/流畅三档材质，全区域 HitTestMode.None 透传交互。
+ * 全站统一顶部栏遮罩背景（由 topBarMaskStyle 驱动 6 种样式）：
+ * - none: 零遮罩全透明；
+ * - gradient: 零模糊 4 段纯色平滑渐隐；
+ * - dense_fog: 覆盖胶囊 +6vp 浓雾玻璃遮罩；
+ * - compact_glass: 紧贴胶囊底边紧凑单层柔焦；
+ * - feathered: 双层渐进羽化模糊（OFFSCREEN + DST_IN 离屏渐隐 + 5 段轻渐变，完整保留现行实现）；
+ * - sticky_frosted: 顶部透明，滚动吸顶后平滑过渡为全宽高密度磨砂实栏 + 0.5vp 底边线；
+ * - 完整兼容浅色 / 深色 / AMOLED 纯黑、沉浸光感与经典实色皮肤、精美/轻柔/流畅材质档与全局光感强度，全区域 HitTestMode.None 透传交互。
  */
 @Component
 export struct TopGradientBlurBackdrop {
   @Prop maskHeightVp: number = 96;
   @Prop topInset: number = 40;
+  @Prop doubleRow: boolean = false;
   @Prop immersive: boolean = false;
+  @Prop forceFeathered: boolean = false;
+  @Prop stickyScrolled: boolean = true;
 
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
@@ -208,6 +407,18 @@ export struct TopGradientBlurBackdrop {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
   @StorageLink('windowRotating') windowRotating: boolean = false;
+  @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
+
+  private effectiveStyle(): TopBarMaskStyle {
+    if (this.immersive) {
+      return 'feathered';
+    }
+    const s: TopBarMaskStyle = normalizeTopBarMaskStyle(this.topBarMaskStyle);
+    if (s === 'none' && this.forceFeathered) {
+      return 'feathered';
+    }
+    return s;
+  }
 
   private outerBlurEffect(): BackgroundEffectOptions | undefined {
     return FloatingBarSpec.topMaskBlurEffect(
@@ -221,64 +432,174 @@ export struct TopGradientBlurBackdrop {
     );
   }
 
+  private denseFogBlur(): BackgroundEffectOptions | undefined {
+    return FloatingBarSpec.denseFogBlurEffect(
+      this.hdsOn, this.themeDark, this.pureBlackDark, this.materialQuality, this.glassStrength
+    );
+  }
+
+  private compactBlur(): BackgroundEffectOptions | undefined {
+    return FloatingBarSpec.compactBlurEffect(
+      this.hdsOn, this.themeDark, this.pureBlackDark, this.materialQuality, this.glassStrength
+    );
+  }
+
+  private stickyBlur(): BackgroundEffectOptions | undefined {
+    return FloatingBarSpec.stickyFrostedBlurEffect(
+      this.hdsOn, this.themeDark, this.pureBlackDark, this.materialQuality, this.glassStrength
+    );
+  }
+
   private safeHeight(): number {
     return Math.max(36, this.maskHeightVp);
   }
 
+  private resolvedBackdropHeight(): number {
+    const s: TopBarMaskStyle = this.effectiveStyle();
+    if (s === 'none') {
+      return 0;
+    }
+    if (s === 'dense_fog') {
+      return FloatingBarSpec.denseFogMaskHeightVp(this.safeHeight());
+    }
+    if (s === 'compact_glass') {
+      return FloatingBarSpec.compactMaskHeightVp(this.topInset, this.doubleRow, this.safeHeight());
+    }
+    if (s === 'sticky_frosted') {
+      return FloatingBarSpec.stickyMaskHeightVp(this.topInset, this.doubleRow, this.safeHeight());
+    }
+    return this.safeHeight();
+  }
+
   build() {
     Stack({ alignContent: Alignment.Top }) {
-      // 第一层：全高通透柔焦玻璃（经 OFFSCREEN + DST_IN 垂直羽化至完全透明，无任何底部硬边）
-      if (this.outerBlurEffect() !== undefined) {
-        Stack() {
-          Column()
+      if (this.effectiveStyle() === 'gradient') {
+        // 样式 2：纯色平滑渐隐（零模糊省电）
+        Row()
+          .width('100%')
+          .height('100%')
+          .linearGradient({
+            direction: GradientDirection.Bottom,
+            colors: FloatingBarSpec.topMaskPureGradientColors(this.themeDark, this.pureBlackDark)
+          })
+          .hitTestBehavior(HitTestMode.None)
+      } else if (this.effectiveStyle() === 'dense_fog') {
+        // 样式 3：浓雾玻璃遮罩（状态栏单层强柔焦 + 4 段浓渐变，覆盖胶囊下方 +6vp）
+        if (!this.windowRotating && this.denseFogBlur() !== undefined) {
+          Row()
             .width('100%')
-            .height('100%')
-            .linearGradient({
-              direction: GradientDirection.Bottom,
-              colors: FloatingBarSpec.topMaskOuterFadeStops(this.immersive)
-            })
-            .blendMode(BlendMode.DST_IN)
+            .height(FloatingBarSpec.denseFogBlurHeightVp(this.topInset, this.doubleRow, this.resolvedBackdropHeight()))
+            .backgroundEffect(this.denseFogBlur())
+            .hitTestBehavior(HitTestMode.None)
         }
-        .width('100%')
-        .height('100%')
-        .backgroundEffect(this.outerBlurEffect())
-        .blendMode(BlendMode.SRC_OVER, BlendApplyType.OFFSCREEN)
-        .hitTestBehavior(HitTestMode.None)
-      }
-
-      // 第二层：状态栏上沿深柔焦核心带（强柔焦向胶囊中段平滑衰减，构筑由深至浅的光学景深层次；旋转动画期暂缓双层离屏模糊重分配）
-      if (!this.windowRotating && this.coreBlurEffect() !== undefined) {
-        Stack() {
-          Column()
+        Row()
+          .width('100%')
+          .height('100%')
+          .linearGradient({
+            direction: GradientDirection.Bottom,
+            colors: FloatingBarSpec.denseFogGradientColors(this.themeDark, this.pureBlackDark)
+          })
+          .hitTestBehavior(HitTestMode.None)
+      } else if (this.effectiveStyle() === 'compact_glass') {
+        // 样式 4：紧凑单层柔焦玻璃（严格止步于胶囊底边，状态栏窄带轻柔焦 + 中度渐变）
+        if (!this.windowRotating && this.compactBlur() !== undefined) {
+          Row()
             .width('100%')
-            .height('100%')
-            .linearGradient({
-              direction: GradientDirection.Bottom,
-              colors: FloatingBarSpec.topMaskCoreFadeStops()
-            })
-            .blendMode(BlendMode.DST_IN)
+            .height(FloatingBarSpec.compactBlurHeightVp(this.topInset))
+            .backgroundEffect(this.compactBlur())
+            .hitTestBehavior(HitTestMode.None)
         }
-        .width('100%')
-        .height(FloatingBarSpec.topMaskCoreBlurHeightVp(this.topInset, this.safeHeight(), this.immersive))
-        .backgroundEffect(this.coreBlurEffect())
-        .blendMode(BlendMode.SRC_OVER, BlendApplyType.OFFSCREEN)
-        .hitTestBehavior(HitTestMode.None)
-      }
+        Row()
+          .width('100%')
+          .height('100%')
+          .linearGradient({
+            direction: GradientDirection.Bottom,
+            colors: FloatingBarSpec.compactGradientColors(this.themeDark, this.pureBlackDark)
+          })
+          .hitTestBehavior(HitTestMode.None)
+      } else if (this.effectiveStyle() === 'sticky_frosted') {
+        // 样式 6：滚动吸顶磨砂实栏（顶部透明，上滑平滑浮出全宽磨砂玻璃/主题实色 + 0.5vp 底边线）
+        if (this.stickyScrolled) {
+          if (!this.windowRotating && this.stickyBlur() !== undefined) {
+            Row()
+              .width('100%')
+              .height('100%')
+              .backgroundColor(Color.Transparent)
+              .backgroundEffect(this.stickyBlur())
+              .border({
+                width: { bottom: 0.5 },
+                color: FloatingBarSpec.stickyLineSoftColor(this.themeDark, this.pureBlackDark)
+              })
+              .transition(TransitionEffect.OPACITY.animation({ duration: 200, curve: Motion.std }))
+              .hitTestBehavior(HitTestMode.None)
+          } else {
+            Row()
+              .width('100%')
+              .height('100%')
+              .backgroundColor(FloatingBarSpec.stickySolidBgColor(this.themeDark, this.pureBlackDark))
+              .border({
+                width: { bottom: 0.5 },
+                color: FloatingBarSpec.stickyLineSoftColor(this.themeDark, this.pureBlackDark)
+              })
+              .transition(TransitionEffect.OPACITY.animation({ duration: 200, curve: Motion.std }))
+              .hitTestBehavior(HitTestMode.None)
+          }
+        }
+      } else if (this.effectiveStyle() === 'feathered') {
+        // 样式 5：双层渐进羽化模糊（完整保留现行 8fc6c8c + 650a658 全部实现）
+        // 第一层：全高通透柔焦玻璃（经 OFFSCREEN + DST_IN 垂直羽化至完全透明，无任何底部硬边）
+        if (this.outerBlurEffect() !== undefined) {
+          Stack() {
+            Column()
+              .width('100%')
+              .height('100%')
+              .linearGradient({
+                direction: GradientDirection.Bottom,
+                colors: FloatingBarSpec.topMaskOuterFadeStops(this.immersive)
+              })
+              .blendMode(BlendMode.DST_IN)
+          }
+          .width('100%')
+          .height('100%')
+          .backgroundEffect(this.outerBlurEffect())
+          .blendMode(BlendMode.SRC_OVER, BlendApplyType.OFFSCREEN)
+          .hitTestBehavior(HitTestMode.None)
+        }
 
-      // 第三层：低浓度通透大气渐变色罩（逐步降低不透明度至全透明，保证状态栏读数清晰同时底层色彩自然透出）
-      Row()
-        .width('100%')
-        .height('100%')
-        .linearGradient({
-          direction: GradientDirection.Bottom,
-          colors: FloatingBarSpec.topMaskGradientColors(
-            this.themeDark, this.pureBlackDark, this.outerBlurEffect() !== undefined, this.immersive
-          )
-        })
-        .hitTestBehavior(HitTestMode.None)
+        // 第二层：状态栏上沿深柔焦核心带（强柔焦向胶囊中段平滑衰减，构筑由深至浅的光学景深层次；旋转动画期暂缓双层离屏模糊重分配）
+        if (!this.windowRotating && this.coreBlurEffect() !== undefined) {
+          Stack() {
+            Column()
+              .width('100%')
+              .height('100%')
+              .linearGradient({
+                direction: GradientDirection.Bottom,
+                colors: FloatingBarSpec.topMaskCoreFadeStops()
+              })
+              .blendMode(BlendMode.DST_IN)
+          }
+          .width('100%')
+          .height(FloatingBarSpec.topMaskCoreBlurHeightVp(this.topInset, this.safeHeight(), this.immersive))
+          .backgroundEffect(this.coreBlurEffect())
+          .blendMode(BlendMode.SRC_OVER, BlendApplyType.OFFSCREEN)
+          .hitTestBehavior(HitTestMode.None)
+        }
+
+        // 第三层：低浓度通透大气渐变色罩（逐步降低不透明度至全透明，保证状态栏读数清晰同时底层色彩自然透出）
+        Row()
+          .width('100%')
+          .height('100%')
+          .linearGradient({
+            direction: GradientDirection.Bottom,
+            colors: FloatingBarSpec.topMaskGradientColors(
+              this.themeDark, this.pureBlackDark, this.outerBlurEffect() !== undefined, this.immersive
+            )
+          })
+          .hitTestBehavior(HitTestMode.None)
+      }
     }
     .width('100%')
-    .height(this.safeHeight())
+    .height(this.resolvedBackdropHeight())
     .hitTestBehavior(HitTestMode.None)
   }
 }
@@ -550,7 +871,7 @@ export struct FloatingTextPill {
 export struct SubPageHeader {
   @Prop title: string = '';
   @Prop subtitle: string = '';
-  @Prop scrolled: boolean = false;
+  @Prop scrolled: boolean = true;
   @Prop rightSymbol: Resource | undefined = undefined;
   @Prop rightLabel: string = '';
   @Prop rightLeadingSymbol: Resource | undefined = undefined;
@@ -565,7 +886,7 @@ export struct SubPageHeader {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
   @StorageLink('windowRotating') windowRotating: boolean = false;
-  @StorageLink('topBarGlassMask') topBarGlassMask: boolean = false;
+  @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
 
   @State private hdrEntered: boolean = true;
@@ -604,11 +925,13 @@ export struct SubPageHeader {
 
   build() {
     Stack({ alignContent: Alignment.Top }) {
-      if (this.topBarGlassMask) {
+      if (this.topBarMaskStyle !== 'none') {
         TopGradientBlurBackdrop({
           maskHeightVp: FloatingBarSpec.topMaskHeightVp(this.topInset, false),
           topInset: this.topInset,
-          immersive: false
+          doubleRow: false,
+          immersive: false,
+          stickyScrolled: this.scrolled
         })
           .zIndex(0)
       }

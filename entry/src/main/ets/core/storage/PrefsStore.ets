@@ -35,7 +35,14 @@ import {
   normalizeDockStoryPos
 } from '../../common/DockConfig';
 import { Haptics } from '../../common/Haptics';
-import { DOCK_GLASS_STRENGTH_DEFAULT, normalizeDockGlassStrength } from '../../common/Mat';
+import {
+  DOCK_GLASS_STRENGTH_DEFAULT,
+  TOP_BAR_MASK_DEFAULT,
+  TopBarMaskStyle,
+  isValidTopBarMaskStyle,
+  normalizeDockGlassStrength,
+  normalizeTopBarMaskStyle
+} from '../../common/Mat';
 import { MOTION_CLASSIC, MOTION_VIVID, Motion } from '../../common/Motion';
 import { THEME_AUTO } from '../../common/Theme';
 import {
@@ -47,6 +54,8 @@ import {
   migrateLegacySponsorServer,
   normalizeSponsorServer
 } from '../api/SponsorBlockApi';
+
+export { TopBarMaskStyle, TOP_BAR_MASK_DEFAULT, normalizeTopBarMaskStyle } from '../../common/Mat';
 
 const STORE_NAME: string = 'balabala_cfg';
 const AUTH_STORE_NAME: string = 'balabala_auth';
@@ -287,7 +296,8 @@ export interface AppSettings extends DockCustomSnapshot {
   keepOldRcmdOnRefresh: boolean; // 下拉刷新保留上次首页推荐
   tapCurrentTabRefresh: boolean; // 重复点击当前底栏回顶并刷新
   darkCoverDim: boolean; // 深色模式封面压暗护眼
-  topBarGlassMask: boolean; // 顶部栏目渐变玻璃遮罩（可选，默认关闭）
+  topBarMaskStyle: TopBarMaskStyle; // 顶部栏遮罩样式（none / gradient / dense_fog / compact_glass / feathered / sticky_frosted）
+  topBarGlassMask: boolean; // 兼容派生字段：topBarMaskStyle !== 'none'
   topBarGlassMaskMigratedV2: boolean; // 一次性确保旧版本遗留值回落为默认关闭
   upSpaceImmersive: boolean; // 用户主页与账号主页光感效果，强度与全局统一（默认关闭，开启增加渲染功耗）
   playerPanelImmersive: boolean; // 播放页信息区按钮与右下发布键沉浸光感实时反射（可选，默认关闭，开启增加额外功耗）
@@ -594,6 +604,7 @@ export function defaultAppSettings(): AppSettings {
     keepOldRcmdOnRefresh: false,
     tapCurrentTabRefresh: false,
     darkCoverDim: false,
+    topBarMaskStyle: TOP_BAR_MASK_DEFAULT,
     topBarGlassMask: false,
     topBarGlassMaskMigratedV2: true,
     upSpaceImmersive: false,
@@ -1553,6 +1564,15 @@ export class PrefsStore {
           out.topBarGlassMask = false;
           out.topBarGlassMaskMigratedV2 = true;
         }
+        const rawMaskStyle: Object | undefined = parsed['topBarMaskStyle'];
+        if (typeof rawMaskStyle === 'string' && isValidTopBarMaskStyle(rawMaskStyle)) {
+          out.topBarMaskStyle = normalizeTopBarMaskStyle(rawMaskStyle);
+          out.topBarGlassMask = out.topBarMaskStyle !== 'none';
+          out.topBarGlassMaskMigratedV2 = true;
+        } else {
+          out.topBarMaskStyle = out.topBarGlassMask ? 'feathered' : TOP_BAR_MASK_DEFAULT;
+          out.topBarGlassMask = out.topBarMaskStyle !== 'none';
+        }
         out.upSpaceImmersive = mergeBool('upSpaceImmersive', def.upSpaceImmersive);
         out.playerPanelImmersive = mergeBool('playerPanelImmersive', def.playerPanelImmersive);
         out.playerControlsImmersive = mergeBool('playerControlsImmersive', def.playerControlsImmersive);
@@ -2196,6 +2216,9 @@ export class PrefsStore {
       next.fullscreenClockMode = 'off';
     }
     next.itemEnterAnim = Motion.normalizeItemEnterAnim(next.itemEnterAnim);
+    next.topBarMaskStyle = normalizeTopBarMaskStyle(next.topBarMaskStyle);
+    next.topBarGlassMask = next.topBarMaskStyle !== 'none';
+    next.topBarGlassMaskMigratedV2 = true;
     next.sponsorBlockServer = normalizeSponsorServer(next.sponsorBlockServer);
     next.sponsorUserId = next.sponsorUserId.trim();
     SponsorBlockApi.setServerUrl(next.sponsorBlockServer);
@@ -2274,7 +2297,9 @@ export class PrefsStore {
     AppStorage.setOrCreate('showAiContentLabel', cfg.showAiContentLabel);
     AppStorage.setOrCreate('pureBlackDark', cfg.pureBlackDark);
     AppStorage.setOrCreate('darkCoverDim', cfg.darkCoverDim);
-    AppStorage.setOrCreate('topBarGlassMask', cfg.topBarGlassMask);
+    const resolvedMaskStyle: TopBarMaskStyle = normalizeTopBarMaskStyle(cfg.topBarMaskStyle);
+    AppStorage.setOrCreate('topBarMaskStyle', resolvedMaskStyle);
+    AppStorage.setOrCreate('topBarGlassMask', resolvedMaskStyle !== 'none');
     AppStorage.setOrCreate('upSpaceImmersive', cfg.upSpaceImmersive);
     AppStorage.setOrCreate('playerPanelImmersive', cfg.playerPanelImmersive);
     AppStorage.setOrCreate('playerControlsImmersive', cfg.playerControlsImmersive);

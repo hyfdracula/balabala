@@ -1,5 +1,13 @@
 import { resolveListColumns, resolvePagePad } from '../../common/Adaptive';
-import { EmptyStateView, FloatingBarSpec, FloatingTextPill, GlassSymbolButton, TopGradientBlurBackdrop } from '../../common/Chrome';
+import {
+  EmptyStateView,
+  FloatingBarSpec,
+  FloatingTextPill,
+  GlassSymbolButton,
+  TOP_BAR_MASK_DEFAULT,
+  TopBarMaskStyle,
+  TopGradientBlurBackdrop
+} from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroPlayerHandler, HeroRectVp, HeroSearchSnapshot, HeroTransition } from '../../common/HeroTransition';
@@ -71,7 +79,7 @@ export struct SearchPage {
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
-  @StorageLink('topBarGlassMask') topBarGlassMask: boolean = false;
+  @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
   @StorageLink('hideSearchDiscover') @Watch('onSearchDisplayPrefChange') hideDiscover: boolean = false;
   @StorageLink('hideSearchHot') @Watch('onSearchDisplayPrefChange') hideHot: boolean = false;
   @StorageLink('themeBg') themeBg: string = Tokens.bg;
@@ -1606,10 +1614,11 @@ export struct SearchPage {
   @Builder
   pageTopBar() {
     Stack({ alignContent: Alignment.Top }) {
-      if (this.isResultImmersiveActive() || this.topBarGlassMask) {
+      if (this.isResultImmersiveActive() || this.topBarMaskStyle !== 'none') {
         TopGradientBlurBackdrop({
           maskHeightVp: this.searchTitleH(),
           topInset: this.topInset,
+          doubleRow: this.searched && this.activeTab === 'video',
           immersive: this.isResultImmersiveActive()
         })
           .zIndex(0)

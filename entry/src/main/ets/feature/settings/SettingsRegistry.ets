@@ -74,7 +74,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
     title: '外观与显示',
     items: [
       { id: 'appearance', title: '外观设置', subtitle: '主题、主题色、字体与界面缩放、条目展示、顶栏底栏与触感' },
-      { id: 'advanced_visual', title: '高级视觉与光感', subtitle: '光感皮肤、顶部羽化模糊、搜索与播放页光感、动效（功耗相关）' },
+      { id: 'advanced_visual', title: '高级视觉与光感', subtitle: '光感皮肤、顶部栏遮罩样式、搜索与播放页光感、动效（功耗相关）' },
       { id: 'app_icon', title: '应用图标', subtitle: '精选预设与 50 款样式配色自由定制' }
     ]
   },
@@ -250,9 +250,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_topbar_blur',
-    title: '顶部栏羽化模糊遮罩、搜索结果页与主页光感',
+    title: '顶部栏遮罩样式（6 选 1）、搜索结果页与主页光感',
     subtitle: '外观与显示 → 高级视觉与光感 → 顶栏与二级界面羽化模糊',
-    keywords: '顶部栏 顶栏 羽化 羽化模糊 模糊 渐变模糊 渐变玻璃 玻璃遮罩 遮罩 搜索结果页 沉浸效果 搜索 二级界面 用户主页 账号主页 UP主主页 个人空间 实时反射 光感 功耗',
+    keywords: '顶部栏 顶栏 顶部遮罩 顶部遮罩样式 顶部栏遮罩 遮罩样式 遮罩 无遮罩 纯色渐隐 渐隐 省电 浓雾玻璃 浓雾 紧凑柔焦 紧凑单层柔焦 渐进羽化 双层渐进羽化 羽化 羽化模糊 模糊 渐变模糊 渐变玻璃 玻璃遮罩 吸顶磨砂 滚动吸顶磨砂 防穿帮 搜索结果页 沉浸效果 搜索 二级界面 用户主页 账号主页 UP主主页 个人空间 实时反射 光感 功耗',
     group: '外观与显示',
     route: 'settings_advanced_visual',
     anchorId: 'blur',

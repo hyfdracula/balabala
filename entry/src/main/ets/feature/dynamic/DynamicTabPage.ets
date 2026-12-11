@@ -40,7 +40,7 @@ import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
-import { setDockHidden, setTopBarHidden, TopBarScrollTracker } from '../shell/ShellTopBar';
+import { setDockHidden, setShellTabScrolled, setTopBarHidden, TopBarScrollTracker } from '../shell/ShellTopBar';
 import { DynBucketEntry, DynamicFeedCard, DynamicLayoutCalc, DynMasonryLayout } from './DynamicCardView';
 
 interface DynFeedCacheEntry {
@@ -2612,6 +2612,7 @@ export struct DynamicTabPage {
             if (isSc !== this.scrolled) {
               this.scrolled = isSc;
             }
+            setShellTabScrolled('1', isSc);
             const autoHideActive: boolean = this.shellTab === 1 && (this.topBarAutoHide || this.dockAutoHide);
             if (autoHideActive) {
               if (this.items.length === 0) {
@@ -2646,6 +2647,7 @@ export struct DynamicTabPage {
           })
           .onScrollStop(() => {
             const y: number = this.scroller.currentOffset().yOffset;
+            setShellTabScrolled('1', y > 10);
             this.topBarTracker.resetAccum();
             if (this.shellTab === 1 && y <= 20) {
               setTopBarHidden(false);
@@ -2657,6 +2659,7 @@ export struct DynamicTabPage {
               this.topBarTracker.reset(0);
               setTopBarHidden(false);
               setDockHidden(false);
+              setShellTabScrolled('1', false);
               return;
             }
             if (edge === Edge.Bottom && this.hasMore && !this.loading && !this.loadingMore && this.items.length > 0) {
@@ -2669,6 +2672,7 @@ export struct DynamicTabPage {
           this.topBarTracker.reset(0);
           setTopBarHidden(false);
           setDockHidden(false);
+          setShellTabScrolled('1', false);
           void this.refreshPortalAndFeed();
         })
         .width('100%')

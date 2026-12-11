@@ -24,7 +24,7 @@ import { BiliUserApi, FavFolderPageResult } from '../../core/api/BiliUserApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { AudioPlayerManager } from '../../core/player/AudioPlayerManager';
 import { PrefsStore } from '../../core/storage/PrefsStore';
-import { setDockHidden, setTopBarHidden, TopBarScrollTracker } from '../shell/ShellTopBar';
+import { setDockHidden, setShellTabScrolled, setTopBarHidden, TopBarScrollTracker } from '../shell/ShellTopBar';
 
 interface ListenPartitionOpt {
   rid: number;
@@ -2007,6 +2007,7 @@ export struct ListenTabPage {
           try {
             const off = this.mainScroller.currentOffset();
             const y: number = off.yOffset;
+            setShellTabScrolled('3', y > 12);
             if (this.shellTab === 3 && (this.topBarAutoHide || this.dockAutoHide)) {
               const act: number = this.topTracker.onScroll(y, this.scrollViewportH, this.scrollContentH, scrollState);
               if (act > 0) {
@@ -2033,6 +2034,7 @@ export struct ListenTabPage {
         .onScrollStop(() => {
           try {
             const y: number = this.mainScroller.currentOffset().yOffset;
+            setShellTabScrolled('3', y > 12);
             this.topTracker.resetAccum();
             if (this.shellTab === 3 && y <= 20) {
               setTopBarHidden(false);
@@ -2046,6 +2048,7 @@ export struct ListenTabPage {
             this.topTracker.reset(0);
             setTopBarHidden(false);
             setDockHidden(false);
+            setShellTabScrolled('3', false);
           }
         })
       }
@@ -2055,6 +2058,7 @@ export struct ListenTabPage {
         this.topTracker.reset(0);
         setTopBarHidden(false);
         setDockHidden(false);
+        setShellTabScrolled('3', false);
         this.ensureActiveSubLoaded(true);
         setTimeout(() => {
           this.musicRefreshing = false;

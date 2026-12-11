@@ -9,9 +9,15 @@ import {
   GLASS_STRENGTH_PRESETS,
   GlassStrengthPreset,
   Mat,
+  TOP_BAR_MASK_DEFAULT,
+  TOP_BAR_MASK_STYLES,
+  TopBarMaskStyle,
+  TopBarMaskStyleMeta,
   glassStrengthSummary,
   glassStrengthTierLabel,
-  normalizeGlassStrength
+  isTopBarMaskPowerHeavy,
+  normalizeGlassStrength,
+  topBarMaskStyleMeta
 } from '../../common/Mat';
 import {
   BloomWaveTracker,
@@ -65,7 +71,7 @@ const MATERIAL_OPTIONS: PickOption[] = [
 
 export function countPowerVisualSwitches(cfg: AppSettings): number {
   let n: number = 0;
-  if (cfg.topBarGlassMask) {
+  if (isTopBarMaskPowerHeavy(cfg.topBarMaskStyle)) {
     n += 1;
   }
   if (cfg.searchResultImmersive) {
@@ -112,7 +118,7 @@ export struct SettingsAdvancedVisualPage {
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
 
   @State private cfg: AppSettings = PrefsStore.settings();
-  @State private activeSheet: string = ''; // '' | 'material' | 'dockGlass' | 'anim'
+  @State private activeSheet: string = ''; // '' | 'material' | 'dockGlass' | 'anim' | 'topMask'
   @State private sheetOpen: boolean = false;
   @State private dockGlowSlider: number = GLASS_STRENGTH_DEFAULT;
   @State private motionPopupOpen: boolean = false;
@@ -304,6 +310,7 @@ export struct SettingsAdvancedVisualPage {
   private applyPowerSavingVisuals(): void {
     Haptics.confirm();
     this.save((c: AppSettings) => {
+      c.topBarMaskStyle = TOP_BAR_MASK_DEFAULT;
       c.topBarGlassMask = false;
       c.topBarGlassMaskMigratedV2 = true;
       c.searchResultImmersive = false;
@@ -311,7 +318,40 @@ export struct SettingsAdvancedVisualPage {
       c.playerControlsImmersive = false;
       c.playerPanelImmersive = false;
     });
-    Toast.ok('已关闭全部可选高耗光感与羽化模糊项（保留基础皮肤）');
+    Toast.ok('已关闭全部可选高耗光感与顶部栏模糊遮罩（保留基础皮肤）');
+  }
+
+  private currentTopMaskMeta(): TopBarMaskStyleMeta {
+    return topBarMaskStyleMeta(this.cfg.topBarMaskStyle);
+  }
+
+  private topMaskRowSubtitle(): string {
+    const meta: TopBarMaskStyleMeta = this.currentTopMaskMeta();
+    const base: string = meta.powerTag + ' · ' + meta.desc;
+    if (!this.dockGlowActive() && meta.isPowerHeavy) {
+      return base + '（当前实色/流畅档仅显示渐变或实栏）';
+    }
+    return base;
+  }
+
+  private topMaskPowerFg(tone: 'low' | 'mid' | 'high'): string {
+    if (tone === 'low') {
+      return Tokens.ok;
+    }
+    if (tone === 'high') {
+      return Tokens.warn;
+    }
+    return Tokens.dim;
+  }
+
+  private topMaskPowerBg(tone: 'low' | 'mid' | 'high'): string {
+    if (tone === 'low') {
+      return this.themeDark ? '#243DDC97' : '#1A12B76A';
+    }
+    if (tone === 'high') {
+      return this.themeDark ? '#26F5B83D' : '#1EE59500';
+    }
+    return this.themeDark ? '#26A0A9B8' : '#1A61666D';
   }
 
   @Builder
@@ -405,6 +445,90 @@ export struct SettingsAdvancedVisualPage {
           Toast.info(id === ENTER_ANIM_OFF ? '已关闭条目入场动效' : ('已切换为「' + this.optionLabel(ANIM_OPTIONS, id) + '」条目入场动效'));
         }
       })
+    } else if (this.activeSheet === 'topMask') {
+      Column({ space: 10 }) {
+        Column({ space: 3 }) {
+          Text('顶部栏遮罩样式')
+            .fontSize(Tokens.fsSection)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Tokens.fg)
+          Text('6 种风格切换即时生效，全站顶栏、播放页信息区与二级页统一适配深浅色及纯黑模式')
+            .fontSize(11.5)
+            .lineHeight(16)
+            .fontColor(Tokens.dim2)
+        }
+        .width('100%')
+        .padding({ left: 4, bottom: 2 })
+        .alignItems(HorizontalAlign.Start)
+
+        Scroll() {
+          Column({ space: 8 }) {
+            ForEach(TOP_BAR_MASK_STYLES, (opt: TopBarMaskStyleMeta) => {
+              Row({ space: 10 }) {
+                Column({ space: 4 }) {
+                  Row({ space: 6 }) {
+                    Text(opt.label)
+                      .fontSize(Tokens.fsBody)
+                      .fontWeight(this.cfg.topBarMaskStyle === opt.id ? FontWeight.Bold : FontWeight.Medium)
+                      .fontColor(this.cfg.topBarMaskStyle === opt.id ? Tokens.accent : Tokens.fg)
+                    Text(opt.powerTag)
+                      .fontSize(10.5)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.topMaskPowerFg(opt.powerTone))
+                      .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(this.topMaskPowerBg(opt.powerTone))
+                  }
+                  .alignItems(VerticalAlign.Center)
+
+                  Text(opt.desc)
+                    .fontSize(11.5)
+                    .lineHeight(16)
+                    .fontColor(Tokens.dim2)
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+
+                if (this.cfg.topBarMaskStyle === opt.id) {
+                  SymbolGlyph($r('sys.symbol.checkmark'))
+                    .fontSize(17)
+                    .fontColor([Tokens.accent])
+                    .symbolEffect(Motion.bounceEffect(EffectDirection.UP), true)
+                }
+              }
+              .width('100%')
+              .padding({ left: 14, right: 14, top: 11, bottom: 11 })
+              .borderRadius(Tokens.rMd)
+              .backgroundColor(this.cfg.topBarMaskStyle === opt.id ? Tokens.accentSoft : Tokens.surface2)
+              .border({
+                width: this.cfg.topBarMaskStyle === opt.id ? 1 : 0,
+                color: this.cfg.topBarMaskStyle === opt.id ? Tokens.accent : Color.Transparent
+              })
+              .alignItems(VerticalAlign.Center)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+              .onClick(() => {
+                Haptics.tick();
+                const picked: TopBarMaskStyle = opt.id;
+                this.save((c: AppSettings) => {
+                  c.topBarMaskStyle = picked;
+                  c.topBarGlassMask = picked !== 'none';
+                  c.topBarGlassMaskMigratedV2 = true;
+                });
+                this.sheetOpen = false;
+                Toast.ok('顶部栏遮罩已切换为「' + opt.label + '」');
+              })
+            }, (opt: TopBarMaskStyleMeta) => 'tbm_' + opt.id + '_' + (this.cfg.topBarMaskStyle === opt.id ? '1' : '0'))
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .constraintSize({ maxHeight: 540 })
+        .align(Alignment.Top)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+      }
+      .width('100%')
+      .padding({ left: 20, right: 20, top: 8, bottom: 26 })
     } else {
       Scroll() {
         Column({ space: 14 }) {
@@ -759,8 +883,8 @@ export struct SettingsAdvancedVisualPage {
                   .fontSize(Tokens.fsFoot)
                   .fontWeight(FontWeight.Bold)
                   .fontColor(Tokens.fg)
-                Text('本页集中管理实时液态玻璃折射、顶部羽化模糊与高帧动效等影响功耗的视觉特性，当前已开 ' +
-                  countPowerVisualSwitches(this.cfg) + ' / 5 项可选进阶光感。')
+                Text('本页集中管理实时液态玻璃折射、顶部栏遮罩与高帧动效等影响功耗的视觉特性，当前已开 ' +
+                  countPowerVisualSwitches(this.cfg) + ' / 5 项高耗模糊与光感。')
                   .fontSize(11.5)
                   .lineHeight(16.5)
                   .fontColor(Tokens.dim2)
@@ -876,20 +1000,15 @@ export struct SettingsAdvancedVisualPage {
               .onAreaChange((_o: Area, n: Area) => { this.wave.record('av_g_blur', n); })
 
             Column() {
-              SettingsToggleRow({
+              SettingsLinkRow({
                 icon: $r('sys.symbol.rectangle_stack'),
-                title: '顶部栏羽化模糊遮罩',
-                subtitle: '在首页、动态、我的、播放页信息区及收藏/追番影视/稍后再看/历史/缓存等二级界面顶部叠加渐进羽化模糊（默认关闭，开启增加离屏模糊功耗）',
-                isOn: this.cfg.topBarGlassMask,
+                title: '顶部栏遮罩样式',
+                subtitle: this.topMaskRowSubtitle(),
+                valueText: this.currentTopMaskMeta().shortLabel,
+                showArrow: true,
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('av_c_blur', 260),
-                onChanged: (v: boolean) => {
-                  this.save((c: AppSettings) => {
-                    c.topBarGlassMask = v;
-                    c.topBarGlassMaskMigratedV2 = true;
-                  });
-                  Toast.ok(v ? '已开启顶部栏羽化模糊遮罩' : '已关闭顶部栏羽化模糊遮罩');
-                }
+                onTap: () => { this.openSheet('topMask'); }
               })
               SettingsDivider()
               SettingsToggleRow({

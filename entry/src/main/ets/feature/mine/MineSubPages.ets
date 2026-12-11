@@ -13,6 +13,8 @@ import {
   FloatingTitlePill,
   GlassSymbolButton,
   SubPageHeader,
+  TOP_BAR_MASK_DEFAULT,
+  TopBarMaskStyle,
   TopGradientBlurBackdrop
 } from '../../common/Chrome';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
@@ -134,7 +136,7 @@ export struct WatchLaterPage {
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
-  @StorageLink('topBarGlassMask') topBarGlassMask: boolean = false;
+  @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
 
   @State private items: VideoCardItem[] = [];
@@ -248,10 +250,11 @@ export struct WatchLaterPage {
   @Builder
   pageTopBar() {
     Stack({ alignContent: Alignment.Top }) {
-      if (this.topBarGlassMask) {
+      if (this.topBarMaskStyle !== 'none') {
         TopGradientBlurBackdrop({
           maskHeightVp: this.watchLaterTitleH(),
           topInset: this.topInset,
+          doubleRow: this.hasWatchLaterControls(),
           immersive: false
         })
           .zIndex(0)
@@ -523,7 +526,7 @@ export struct HistoryPage {
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
-  @StorageLink('topBarGlassMask') topBarGlassMask: boolean = false;
+  @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('audioActive') audioActive: boolean = false;
   @StorageLink('audioPlayerSheetOpen') audioPlayerSheetOpen: boolean = false;
@@ -1518,10 +1521,11 @@ export struct HistoryPage {
   @Builder
   pageTopBar() {
     Stack({ alignContent: Alignment.Top }) {
-      if (this.topBarGlassMask) {
+      if (this.topBarMaskStyle !== 'none') {
         TopGradientBlurBackdrop({
           maskHeightVp: this.historyTitleH(),
           topInset: this.topInset,
+          doubleRow: this.historyTitleH() > this.topInset + FloatingBarSpec.SINGLE_H + 16,
           immersive: false
         })
           .zIndex(0)
@@ -1836,7 +1840,7 @@ export struct FavoritesPage {
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
-  @StorageLink('topBarGlassMask') topBarGlassMask: boolean = false;
+  @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
 
   @State private activeTab: string = 'folder';
@@ -1985,10 +1989,11 @@ export struct FavoritesPage {
   @Builder
   pageTopBar() {
     Stack({ alignContent: Alignment.Top }) {
-      if (this.topBarGlassMask) {
+      if (this.topBarMaskStyle !== 'none') {
         TopGradientBlurBackdrop({
           maskHeightVp: this.favTitleH(),
           topInset: this.topInset,
+          doubleRow: true,
           immersive: false
         })
           .zIndex(0)
@@ -2332,7 +2337,7 @@ export struct FavDetailPage {
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
-  @StorageLink('topBarGlassMask') topBarGlassMask: boolean = false;
+  @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('audioActive') audioActive: boolean = false;
   @StorageLink('audioPlayerSheetOpen') audioPlayerSheetOpen: boolean = false;
@@ -2704,10 +2709,11 @@ export struct FavDetailPage {
   @Builder
   pageTopBar() {
     Stack({ alignContent: Alignment.Top }) {
-      if (this.topBarGlassMask) {
+      if (this.topBarMaskStyle !== 'none') {
         TopGradientBlurBackdrop({
           maskHeightVp: this.favDetailTitleH(),
           topInset: this.topInset,
+          doubleRow: true,
           immersive: false
         })
           .zIndex(0)
@@ -3289,7 +3295,7 @@ export struct MessagesPage {
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
-  @StorageLink('topBarGlassMask') topBarGlassMask: boolean = false;
+  @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
   @StorageLink('msgUnreadWhisper') unreadWhisper: number = 0;
@@ -6020,10 +6026,11 @@ export struct MessagesPage {
   @Builder
   pageTopBar() {
     Stack({ alignContent: Alignment.Top }) {
-      if (this.topBarGlassMask) {
+      if (this.topBarMaskStyle !== 'none') {
         TopGradientBlurBackdrop({
           maskHeightVp: this.msgTitleH(),
           topInset: this.topInset,
+          doubleRow: true,
           immersive: false
         })
           .zIndex(0)
@@ -6384,7 +6391,7 @@ export struct PersonalHubPage {
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
-  @StorageLink('topBarGlassMask') topBarGlassMask: boolean = false;
+  @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('mineAssetsTick') @Watch('onOfflineSyncTick') mineAssetsTick: number = 0;
   @StorageLink('offlineQueueTick') @Watch('onOfflineSyncTick') offlineQueueTick: number = 0;
@@ -7379,10 +7386,11 @@ export struct PersonalHubPage {
   @Builder
   offlineTopBar() {
     Stack({ alignContent: Alignment.Top }) {
-      if (this.topBarGlassMask) {
+      if (this.topBarMaskStyle !== 'none') {
         TopGradientBlurBackdrop({
           maskHeightVp: this.offlineTitleH(),
           topInset: this.topInset,
+          doubleRow: this.offlineTitleH() > this.topInset + FloatingBarSpec.SINGLE_H + 16,
           immersive: false
         })
           .zIndex(0)

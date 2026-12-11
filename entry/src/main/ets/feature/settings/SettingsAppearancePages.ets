@@ -1363,7 +1363,7 @@ export struct SettingsAppearancePage {
                 SettingsLinkRow({
                   icon: $r('sys.symbol.sun_max'),
                   title: '高级视觉与光感',
-                  subtitle: '统一管理沉浸光感皮肤、材质档位、顶部羽化模糊、搜索与播放页光感及动效转场',
+                  subtitle: '统一管理沉浸光感皮肤、材质档位、顶部遮罩样式、搜索与播放页光感及动效转场',
                   valueText: summarizeAdvancedVisual(this.cfg, this.hdsOn),
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_motion', 180),

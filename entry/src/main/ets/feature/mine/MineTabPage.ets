@@ -31,6 +31,7 @@ import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCoverMoreButton } from '../home/VideoCardView';
 import { VideoDetailPreview } from '../home/VideoDetailPreviewHost';
+import { setShellTabScrolled } from '../shell/ShellTopBar';
 
 /**
  * 旗舰重构「我的」页（完全落地一屏高频直达设计）：
@@ -2326,10 +2327,13 @@ export struct MineTabPage {
           if (isSc !== this.scrolled) {
             this.scrolled = isSc;
           }
+          setShellTabScrolled('2', isSc);
         })
       }
       .onRefreshing(() => {
         Haptics.soft();
+        this.scrolled = false;
+        setShellTabScrolled('2', false);
         void this.reloadAll();
       })
       .width('100%')

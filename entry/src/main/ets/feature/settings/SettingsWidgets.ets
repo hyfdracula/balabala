@@ -1,5 +1,12 @@
 import { resolvePagePad } from '../../common/Adaptive';
-import { FloatingBarSpec, FloatingTitlePill, GlassSymbolButton, TopGradientBlurBackdrop } from '../../common/Chrome';
+import {
+  FloatingBarSpec,
+  FloatingTitlePill,
+  GlassSymbolButton,
+  TOP_BAR_MASK_DEFAULT,
+  TopBarMaskStyle,
+  TopGradientBlurBackdrop
+} from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
@@ -21,6 +28,7 @@ export interface PickOption {
 export struct SettingsHeader {
   @Prop title: string = '';
   @Prop topInset: number = 40;
+  @Prop scrolled: boolean = true;
   @Prop showSearch: boolean = false;
   @Prop searchOpen: boolean = false;
   @Prop searchQuery: string = '';
@@ -37,7 +45,7 @@ export struct SettingsHeader {
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
-  @StorageLink('topBarGlassMask') topBarGlassMask: boolean = false;
+  @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
   @StorageLink('accentRev') accentRev: number = 0;
 
   @State private hdrEntered: boolean = true;
@@ -74,11 +82,13 @@ export struct SettingsHeader {
 
   build() {
     Stack({ alignContent: Alignment.Top }) {
-      if (this.topBarGlassMask) {
+      if (this.topBarMaskStyle !== 'none') {
         TopGradientBlurBackdrop({
           maskHeightVp: FloatingBarSpec.topMaskHeightVp(this.topInset, false),
           topInset: this.topInset,
-          immersive: false
+          doubleRow: false,
+          immersive: false,
+          stickyScrolled: this.scrolled
         })
           .zIndex(0)
       }

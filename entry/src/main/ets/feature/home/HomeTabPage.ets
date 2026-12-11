@@ -22,7 +22,7 @@ import { LocalMpdServer } from '../../core/player/DashMpdBuilder';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
-import { setDockHidden, setTopBarHidden, TopBarScrollTracker } from '../shell/ShellTopBar';
+import { setDockHidden, setShellTabScrolled, setTopBarHidden, TopBarScrollTracker } from '../shell/ShellTopBar';
 import {
   applyVideoNotInterested,
   CardRect,
@@ -249,6 +249,7 @@ struct HomeFeedCanvas {
   private onActiveChange(): void {
     if (this.isActive) {
       this.topBarTracker.reset(this.lastScrollY);
+      setShellTabScrolled('0:' + this.tabId, this.lastScrollY > 12);
       if (this.pendingViewportSync || this.feedWinWidthVp !== this.upstreamWinWidthVp || this.feedWidthVp !== this.upstreamFeedWidthVp) {
         this.syncViewportFromUpstream();
       }
@@ -292,6 +293,7 @@ struct HomeFeedCanvas {
       this.topBarTracker.reset(0);
       setTopBarHidden(false);
       setDockHidden(false);
+      setShellTabScrolled('0:' + this.tabId, false);
       this.scroller.scrollTo({
         xOffset: 0,
         yOffset: 0,
@@ -1939,6 +1941,7 @@ struct HomeFeedCanvas {
       })
       .onDidScroll((_xOffset: number, _yOffset: number, scrollState: ScrollState) => {
         const y: number = this.scroller.currentOffset().yOffset;
+        setShellTabScrolled('0:' + this.tabId, y > 12);
         const dy: number = y - this.lastScrollY;
         if (this.isActive) {
           HomeRcmdCache.setScrollActive(scrollState !== ScrollState.Idle);
@@ -1994,6 +1997,7 @@ struct HomeFeedCanvas {
       .onScrollStop(() => {
         const y: number = this.scroller.currentOffset().yOffset;
         this.lastScrollY = y;
+        setShellTabScrolled('0:' + this.tabId, y > 12);
         HomeRcmdCache.setScrollActive(false);
         this.topBarTracker.resetAccum();
         if (this.isActive && this.shellTab === 0 && y <= 20) {
@@ -2010,6 +2014,7 @@ struct HomeFeedCanvas {
           this.topBarTracker.reset(0);
           setTopBarHidden(false);
           setDockHidden(false);
+          setShellTabScrolled('0:' + this.tabId, false);
           return;
         }
         const hasData: boolean = this.tabId === 'bangumi' ? this.bangumis.length > 0 : this.items.length > 0;
@@ -2023,6 +2028,7 @@ struct HomeFeedCanvas {
       this.topBarTracker.reset(0);
       setTopBarHidden(false);
       setDockHidden(false);
+      setShellTabScrolled('0:' + this.tabId, false);
       void this.loadChannel(true, true);
     })
     .width('100%')

@@ -5,6 +5,8 @@ import {
   FloatingBarSpec,
   FloatingTitlePill,
   GlassSymbolButton,
+  TOP_BAR_MASK_DEFAULT,
+  TopBarMaskStyle,
   TopGradientBlurBackdrop
 } from '../../common/Chrome';
 import { Format } from '../../common/Format';
@@ -81,7 +83,7 @@ export struct UpSpacePage {
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
-  @StorageLink('topBarGlassMask') topBarGlassMask: boolean = false;
+  @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
   @StorageLink('upSpaceImmersive') @Watch('onSpaceImmersiveToggle') upSpaceImmersive: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
@@ -96,6 +98,7 @@ export struct UpSpacePage {
   @State private profileCardH: number = 0;
   @State private mainTabBarH: number = 47;
   @State private mainTabsDocked: boolean = false;
+  @State private topBarScrolled: boolean = false;
   @State private profileScrollOpacity: number = 1;
 
   // 顶部搜索状态（移至右上角悬浮区）
@@ -1533,11 +1536,14 @@ export struct UpSpacePage {
   @Builder
   pageTopBar() {
     Stack({ alignContent: Alignment.Top }) {
-      if (this.isSpaceImmersiveActive() || this.topBarGlassMask) {
+      if (this.isSpaceImmersiveActive() || this.topBarMaskStyle !== 'none') {
         TopGradientBlurBackdrop({
           maskHeightVp: this.upSpaceTitleH(),
           topInset: this.topInset,
-          immersive: false
+          doubleRow: this.isSpaceImmersiveActive() && this.mainTabsDocked,
+          immersive: false,
+          forceFeathered: this.isSpaceImmersiveActive(),
+          stickyScrolled: this.topBarScrolled || this.mainTabsDocked
         })
           .zIndex(0)
       }
@@ -3765,6 +3771,10 @@ export struct UpSpacePage {
           const nextOp: number = y <= fadeStart ? 1 : Math.max(0, 1 - (y - fadeStart) / fadeSpan);
           if (Math.abs(nextOp - this.profileScrollOpacity) > 0.02) {
             this.profileScrollOpacity = nextOp;
+          }
+          const nextScrolled: boolean = y > 12;
+          if (nextScrolled !== this.topBarScrolled) {
+            this.topBarScrolled = nextScrolled;
           }
           this.syncDockedState(y);
         })

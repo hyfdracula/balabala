@@ -1,5 +1,13 @@
 import { BREAKPOINT_MD_END, resolveEffectiveDynLayout, resolvePagePad } from '../../common/Adaptive';
-import { FloatingBarSpec, FloatingTextPill, FloatingTitlePill, GlassSymbolButton, TopGradientBlurBackdrop } from '../../common/Chrome';
+import {
+  FloatingBarSpec,
+  FloatingTextPill,
+  FloatingTitlePill,
+  GlassSymbolButton,
+  TOP_BAR_MASK_DEFAULT,
+  TopBarMaskStyle,
+  TopGradientBlurBackdrop
+} from '../../common/Chrome';
 import {
   DOCK_SEARCH_POS_DEFAULT,
   hasMineTabInDock,
@@ -83,6 +91,36 @@ export function setDockHidden(hidden: boolean): void {
   if (cur !== hidden) {
     AppStorage.setOrCreate('dockHidden', hidden);
   }
+}
+
+const shellScrollFlags: Map<string, boolean> = new Map<string, boolean>();
+let activeShellScrollKey: string = '0:rcmd';
+
+function applyActiveShellScrollKey(key: string): void {
+  activeShellScrollKey = key;
+  const scrolled: boolean = shellScrollFlags.get(key) === true;
+  if (AppStorage.get<boolean>('shellTopBarScrolled') !== scrolled) {
+    AppStorage.setOrCreate('shellTopBarScrolled', scrolled);
+  }
+}
+
+export function setShellTabScrolled(tabKey: string, scrolled: boolean): void {
+  const prev: boolean = shellScrollFlags.get(tabKey) === true;
+  if (prev !== scrolled) {
+    shellScrollFlags.set(tabKey, scrolled);
+  }
+  if (tabKey === activeShellScrollKey) {
+    if (AppStorage.get<boolean>('shellTopBarScrolled') !== scrolled) {
+      AppStorage.setOrCreate('shellTopBarScrolled', scrolled);
+    }
+  }
+}
+
+export function syncActiveShellScrollKey(shellTab: number, homeActiveTab: string = 'rcmd'): void {
+  const key: string = shellTab === 0
+    ? ('0:' + (homeActiveTab !== '' ? homeActiveTab : 'rcmd'))
+    : String(shellTab);
+  applyActiveShellScrollKey(key);
 }
 
 /**
@@ -189,7 +227,8 @@ export struct ShellTopBar {
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
-  @StorageLink('topBarGlassMask') topBarGlassMask: boolean = false;
+  @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
+  @StorageLink('shellTopBarScrolled') shellTopBarScrolled: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('topBarWidth') topBarWidth: string = 'standard';
@@ -201,7 +240,7 @@ export struct ShellTopBar {
   @StorageLink('shellTab') @Watch('onTabSwitch') shellTab: number = 0;
 
   // 首页状态同步
-  @StorageLink('homeActiveTab') homeActiveTab: string = 'rcmd';
+  @StorageLink('homeActiveTab') @Watch('onHomeTabSwitch') homeActiveTab: string = 'rcmd';
   @StorageLink('homeTabDragProgress') homeTabDragProgress: number = -1;
   @StorageLink('homeHotSub') homeHotSub: string = 'popular';
   @StorageLink('homeBangumiType') homeBangumiType: number = 1;
@@ -239,6 +278,7 @@ export struct ShellTopBar {
   private readonly topSearchNodeId: string = HeroTransition.allocId('top_search');
 
   aboutToAppear(): void {
+    syncActiveShellScrollKey(this.shellTab, this.homeActiveTab);
     this.triggerSweep();
   }
 
@@ -302,7 +342,14 @@ export struct ShellTopBar {
   private onTabSwitch(): void {
     setTopBarHidden(false);
     setDockHidden(false);
+    syncActiveShellScrollKey(this.shellTab, this.homeActiveTab);
     this.triggerSweep();
+  }
+
+  private onHomeTabSwitch(): void {
+    if (this.shellTab === 0) {
+      syncActiveShellScrollKey(0, this.homeActiveTab);
+    }
   }
 
   private triggerSweep(): void {
@@ -1029,11 +1076,13 @@ export struct ShellTopBar {
 
   build() {
     Stack({ alignContent: Alignment.Top }) {
-      if (this.topBarGlassMask) {
+      if (this.topBarMaskStyle !== 'none') {
         TopGradientBlurBackdrop({
           maskHeightVp: FloatingBarSpec.topMaskHeightVp(this.topInset, this.hasActiveSubRow()),
           topInset: this.topInset,
-          immersive: false
+          doubleRow: this.hasActiveSubRow(),
+          immersive: false,
+          stickyScrolled: this.shellTopBarScrolled
         })
           .zIndex(0)
           .animation(null)

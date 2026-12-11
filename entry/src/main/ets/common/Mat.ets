@@ -80,6 +80,114 @@ export function dockGlassStrengthSummary(raw: number): string {
   return glassStrengthSummary(raw);
 }
 
+/** 顶部栏遮罩 6 种可选样式 */
+export type TopBarMaskStyle =
+  'none' | 'gradient' | 'dense_fog' | 'compact_glass' | 'feathered' | 'sticky_frosted';
+
+export const TOP_BAR_MASK_DEFAULT: TopBarMaskStyle = 'none';
+
+export interface TopBarMaskStyleMeta {
+  id: TopBarMaskStyle;
+  label: string;
+  shortLabel: string;
+  powerTag: string;
+  powerTone: 'low' | 'mid' | 'high';
+  isPowerHeavy: boolean;
+  desc: string;
+}
+
+export const TOP_BAR_MASK_STYLES: TopBarMaskStyleMeta[] = [
+  {
+    id: 'none',
+    label: '完全无遮罩',
+    shortLabel: '无遮罩',
+    powerTag: '零功耗',
+    powerTone: 'low',
+    isPowerHeavy: false,
+    desc: '全透明零渐变零模糊，列表内容全屏穿透至状态栏背后（默认）'
+  },
+  {
+    id: 'gradient',
+    label: '纯色平滑渐隐',
+    shortLabel: '纯色渐隐',
+    powerTag: '零模糊省电',
+    powerTone: 'low',
+    isPowerHeavy: false,
+    desc: '不叠加高斯模糊，仅用 4 段背景色平滑渐隐压住顶部杂色，极低功耗'
+  },
+  {
+    id: 'dense_fog',
+    label: '浓雾玻璃遮罩',
+    shortLabel: '浓雾玻璃',
+    powerTag: '中功耗',
+    powerTone: 'mid',
+    isPowerHeavy: true,
+    desc: '覆盖胶囊下方 +6vp，状态栏单层强柔焦配 4 段浓渐变，强遮挡最易读'
+  },
+  {
+    id: 'compact_glass',
+    label: '紧凑单层柔焦',
+    shortLabel: '紧凑柔焦',
+    powerTag: '中低功耗',
+    powerTone: 'mid',
+    isPowerHeavy: true,
+    desc: '总高紧贴胶囊底边不压下方卡片，状态栏窄带轻柔焦配中度渐变，均衡利落'
+  },
+  {
+    id: 'feathered',
+    label: '双层渐进羽化',
+    shortLabel: '双层羽化',
+    powerTag: '较高功耗',
+    powerTone: 'high',
+    isPowerHeavy: true,
+    desc: '外层通透柔焦 + 上沿深柔焦离屏羽化渐隐 + 5 段轻渐变，通透光感层次'
+  },
+  {
+    id: 'sticky_frosted',
+    label: '滚动吸顶磨砂',
+    shortLabel: '吸顶磨砂',
+    powerTag: '按需磨砂',
+    powerTone: 'mid',
+    isPowerHeavy: true,
+    desc: '主页面顶部静止透明，上滑平滑浮出全宽磨砂玻璃与 0.5vp 底边线，经典防穿帮'
+  }
+];
+
+export function isValidTopBarMaskStyle(raw: string): boolean {
+  return raw === 'none' ||
+    raw === 'gradient' ||
+    raw === 'dense_fog' ||
+    raw === 'compact_glass' ||
+    raw === 'feathered' ||
+    raw === 'sticky_frosted';
+}
+
+export function normalizeTopBarMaskStyle(raw: string | undefined): TopBarMaskStyle {
+  if (raw === 'gradient' || raw === 'dense_fog' || raw === 'compact_glass' ||
+    raw === 'feathered' || raw === 'sticky_frosted') {
+    return raw;
+  }
+  return 'none';
+}
+
+export function topBarMaskStyleMeta(raw: string | undefined): TopBarMaskStyleMeta {
+  const id: TopBarMaskStyle = normalizeTopBarMaskStyle(raw);
+  for (let i = 0; i < TOP_BAR_MASK_STYLES.length; i++) {
+    if (TOP_BAR_MASK_STYLES[i].id === id) {
+      return TOP_BAR_MASK_STYLES[i];
+    }
+  }
+  return TOP_BAR_MASK_STYLES[0];
+}
+
+export function topBarMaskShortLabel(raw: string | undefined): string {
+  return topBarMaskStyleMeta(raw).shortLabel;
+}
+
+export function isTopBarMaskPowerHeavy(raw: string | undefined): boolean {
+  return topBarMaskStyleMeta(raw).isPowerHeavy;
+}
+
 /**
  * 双皮肤液态玻璃材质引擎（移植自 Agent Mobile）：
  * - hdsOn = true ：沉浸光感 · 液态玻璃（原生 API 26 ImmersiveMaterial + Rosen 实时玻璃模糊）

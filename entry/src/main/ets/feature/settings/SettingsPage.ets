@@ -577,7 +577,7 @@ export struct SettingsPage {
                     SettingsLinkRow({
                       icon: $r('sys.symbol.sun_max'),
                       title: '高级视觉与光感',
-                      subtitle: '光感皮肤、材质档位、顶部羽化模糊、搜索与播放页光感、动效（功耗相关）',
+                      subtitle: '光感皮肤、材质档位、顶部遮罩样式、搜索与播放页光感、动效（功耗相关）',
                       valueText: summarizeAdvancedVisual(this.cfg, this.hdsOn),
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_appear', 36),
