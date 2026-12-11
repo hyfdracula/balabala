@@ -6,7 +6,7 @@ import { Adaptive, BREAKPOINT_SM_END, isCompactHeight, isCompactWidth, isSquareO
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { ParsedBiliLink } from '../../common/BiliLinkParser';
 import { ChargeContentLabel } from '../../common/ChargeContentLabel';
-import { FloatingBarSpec } from '../../common/Chrome';
+import { FloatingBarSpec, TopGradientBlurBackdrop } from '../../common/Chrome';
 import { DiagLog } from '../../common/DiagLog';
 import { AppCtx } from '../../common/AppCtx';
 import { pickAndUploadCommentPics } from '../../common/CommentPicHelper';
@@ -223,6 +223,7 @@ export struct PlayerPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
+  @StorageLink('topBarGlassMask') topBarGlassMask: boolean = PrefsStore.settings().topBarGlassMask;
   @StorageLink('playerPanelImmersive') playerPanelImmersive: boolean = false;
   @StorageLink('playerControlsImmersive') playerControlsImmersive: boolean = PrefsStore.settings().playerControlsImmersive;
   @StorageLink('playerBottomDualColumn') @Watch('onBottomDualColumnChange') playerBottomDualColumn: boolean = PrefsStore.settings().playerBottomDualColumn;
@@ -3199,6 +3200,13 @@ export struct PlayerPage {
   }
 
   private tryDowngradeQualityOnStutter(): void {
+    if (isDolbyVisionQuality(this.currentQuality)) {
+      if (this.currentBvid !== '') {
+        Toast.info('检测到连续卡顿，已自动降至 ' + qualityLabelOf(120));
+        void this.switchQuality(120);
+      }
+      return;
+    }
     const ladder: number[] = SafeArea.isDisplayDolbyVisionSupported()
       ? [127, 126, 125, 120, 116, 112, 80, 64, 32, 16]
       : [127, 125, 120, 116, 112, 80, 64, 32, 16];
@@ -10727,9 +10735,9 @@ export struct PlayerPage {
     }
   }
 
-  private resolveFullscreenTargetQuality(rawQn: number, cfg: AppSettings): number {
+  private resolveFullscreenTargetQuality(rawQn: number, _cfg: AppSettings): number {
     if (isDolbyVisionQuality(rawQn) && !SafeArea.isDisplayDolbyVisionSupported()) {
-      return (cfg.hdrPlayEnabled && SafeArea.isDisplayHdrSupported()) ? 125 : 120;
+      return 120;
     }
     return rawQn;
   }
@@ -16389,6 +16397,18 @@ export struct PlayerPage {
     return topPad + 54;
   }
 
+  /**
+   * 播放页信息区顶部渐进羽化模糊遮罩高度（受「高级视觉与光感 → 顶部栏羽化模糊遮罩」控制）：
+   * - 顶栏悬浮可见时：完整覆盖视频下沿至悬浮胶囊底部的空隙与羽化收尾带，消除文字从胶囊上方硬切露头；
+   * - 评论区下滑隐藏悬浮顶栏时：收缩为贴近视频底边的柔和羽化过渡带，避免评论文字直接硬撞视频底边。
+   */
+  private playerPanelTopMaskHeight(): number {
+    if (this.isPlayerPanelHeaderHidden()) {
+      return this.isWideSplitLayout() ? (this.topInset + 36) : 40;
+    }
+    return this.playerPanelHeaderHeight() + 2;
+  }
+
   private playerPanelContentTopPadFor(tabId: string): number {
     if (!this.isPlayerPanelImmersiveActive()) {
       return tabId === 'comments' ? 8 : 10;
@@ -16411,7 +16431,7 @@ export struct PlayerPage {
   @Builder
   playerPanelFloatingHeader() {
     Stack({ alignContent: Alignment.Top }) {
-      if (this.isWideSplitLayout() && !this.themeDark) {
+      if (this.isWideSplitLayout() && !this.themeDark && !this.topBarGlassMask) {
         Row()
           .width('100%')
           .height(this.topInset)
@@ -20100,11 +20120,23 @@ export struct PlayerPage {
           if (this.isPlayerPanelImmersiveActive()) {
             Stack({ alignContent: this.isFabAnchoredLeft() ? Alignment.BottomStart : Alignment.BottomEnd }) {
               Navigation(this.panelNavStack) {
-                if (this.isBottomDualColumnPanel()) {
-                  this.playerDualBottomContent(true)
-                } else {
-                  this.playerPanelSwiper(true)
+                Stack({ alignContent: Alignment.Top }) {
+                  if (this.isBottomDualColumnPanel()) {
+                    this.playerDualBottomContent(true)
+                  } else {
+                    this.playerPanelSwiper(true)
+                  }
+                  if (this.topBarGlassMask) {
+                    TopGradientBlurBackdrop({
+                      maskHeightVp: this.playerPanelTopMaskHeight(),
+                      topInset: this.isWideSplitLayout() ? this.topInset : 0,
+                      immersive: false
+                    })
+                      .zIndex(2)
+                  }
                 }
+                .width('100%')
+                .height('100%')
               }
               .mode(NavigationMode.Stack)
               .title(

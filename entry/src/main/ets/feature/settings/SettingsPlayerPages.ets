@@ -34,7 +34,7 @@ const DEFAULT_PANEL_TAB_IDS: string[] = ['comments', 'ai'];
 
 const WIFI_QN_OPTS: PickOption[] = [
   { id: '127', label: '8K 超高清', desc: '超高分辨率（需大会员与高规格硬解）' },
-  { id: '126', label: '杜比视界', desc: '杜比视界高动态画质（不支持时自动降级 HDR/4K）' },
+  { id: '126', label: '杜比视界', desc: '杜比视界高动态画质（不支持时自动降级 4K SDR）' },
   { id: '125', label: 'HDR 真彩', desc: '10bit 高动态范围广色域（需大会员与 HDR 屏幕）' },
   { id: '120', label: '4K', desc: '超高清（需登录与大会员支持）' },
   { id: '116', label: '1080P60', desc: '高帧率流畅画质' },
@@ -46,7 +46,7 @@ const WIFI_QN_OPTS: PickOption[] = [
 
 const CELL_QN_OPTS: PickOption[] = [
   { id: '127', label: '8K 超高清', desc: '超高分辨率（需大会员与高规格硬解，耗流量较高）' },
-  { id: '126', label: '杜比视界', desc: '杜比视界高动态画质（不支持时自动降级 HDR/4K）' },
+  { id: '126', label: '杜比视界', desc: '杜比视界高动态画质（不支持时自动降级 4K SDR）' },
   { id: '125', label: 'HDR 真彩', desc: '10bit 高动态范围广色域（需大会员与 HDR 屏幕）' },
   { id: '120', label: '4K', desc: '超高清（需登录与大会员支持）' },
   { id: '116', label: '1080P60', desc: '高帧率流畅画质' },
@@ -87,7 +87,7 @@ const ASPECT_MODE_OPTS: PickOption[] = [
 const FULLSCREEN_QN_OPTS: PickOption[] = [
   { id: '0', label: '跟随默认画质', desc: '横屏全屏时保持与竖屏相同的清晰度' },
   { id: '127', label: '8K 超高清', desc: '进入全屏自动切至 8K 超高清' },
-  { id: '126', label: '杜比视界', desc: '进入全屏自动切至杜比视界（不支持时自动降级 HDR/4K）' },
+  { id: '126', label: '杜比视界', desc: '进入全屏自动切至杜比视界（不支持时自动降级 4K SDR）' },
   { id: '125', label: 'HDR 真彩', desc: '进入全屏自动切至 HDR 真彩' },
   { id: '120', label: '4K', desc: '进入全屏自动切至 4K 超清' },
   { id: '116', label: '1080P60', desc: '进入全屏自动切至 1080P 60帧' },
@@ -1694,8 +1694,8 @@ export struct SettingsPlayerPage {
                 SettingsToggleRow({
                   title: 'HDR 高动态范围播放（含 HDR Vivid）',
                   subtitle: SafeArea.getSupportedHdrFormatLabels().length > 0
-                    ? ('原生 AVPlayer 内核支持 HDR Vivid / HDR10 / HLG；当前屏幕支持 ' + SafeArea.getSupportedHdrFormatLabels().join(' / ') + '，Wi-Fi 4K 及以上优先 HDR 真彩并开启广色域与峰值提亮（杜比视界自动降级）')
-                    : '原生 AVPlayer 内核支持 HDR Vivid / HDR10 / HLG；当前屏幕未检测到硬件 HDR，开启时仍可手动选择 HDR 真彩并由系统映射为 SDR（杜比视界自动降级）',
+                    ? ('原生 AVPlayer 内核支持 HDR Vivid / HDR10 / HLG；当前屏幕支持 ' + SafeArea.getSupportedHdrFormatLabels().join(' / ') + '，Wi-Fi 4K 及以上优先 HDR 真彩并开启广色域与峰值提亮（杜比视界自动降级 4K SDR）')
+                    : '原生 AVPlayer 内核支持 HDR Vivid / HDR10 / HLG；当前屏幕未检测到硬件 HDR，开启时仍可手动选择 HDR 真彩并由系统映射为 SDR（杜比视界自动降级 4K SDR）',
                   isOn: this.cfg.hdrPlayEnabled,
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.hdrPlayEnabled = v; }); }
                 })

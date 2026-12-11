@@ -94,6 +94,30 @@ export interface AiChatReplyResult {
   content: string;
   reasoning: string;
   error: string;
+  truncated?: boolean;
+  extractedFromReasoning?: boolean;
+  retried?: boolean;
+}
+
+interface ThinkSplitResult {
+  content: string;
+  reasoning: string;
+}
+
+interface ChatPassResult {
+  ok: boolean;
+  statusCode: number;
+  content: string;
+  reasoning: string;
+  finishReason: string;
+  error: string;
+}
+
+interface SummaryPassResult {
+  content: string;
+  reasoning: string;
+  finishReason: string;
+  statusCode: number;
 }
 
 export interface AsrTranscribeResult {
@@ -139,6 +163,116 @@ function asStr(v: Object | undefined | null, fallback: string = ''): string {
     return v;
   }
   return fallback;
+}
+
+function extractReasoningField(obj: Record<string, Object> | null): string {
+  if (obj === null) {
+    return '';
+  }
+  const fields: string[] = ['reasoning_content', 'reasoning', 'thought', 'reasoning_text'];
+  for (let i = 0; i < fields.length; i++) {
+    const val: string = asStr(obj[fields[i]]);
+    if (val !== '') {
+      return val;
+    }
+  }
+  return '';
+}
+
+function splitInlineThinkTags(rawContent: string, allowUnclosed: boolean): ThinkSplitResult {
+  let content: string = rawContent;
+  let extractedReasoning: string = '';
+  const openTags: string[] = ['<think>', '<thinking>', '<thought>'];
+  const closeTags: string[] = ['</think>', '</thinking>', '</thought>'];
+  for (let t = 0; t < openTags.length; t++) {
+    const openTag: string = openTags[t];
+    const closeTag: string = closeTags[t];
+    let guard: number = 0;
+    while (guard < 8) {
+      guard++;
+      const openIdx: number = content.indexOf(openTag);
+      if (openIdx < 0) {
+        break;
+      }
+      const closeIdx: number = content.indexOf(closeTag, openIdx + openTag.length);
+      if (closeIdx > openIdx) {
+        const thinkPart: string = content.substring(openIdx + openTag.length, closeIdx).trim();
+        const before: string = content.substring(0, openIdx);
+        const after: string = content.substring(closeIdx + closeTag.length);
+        if (thinkPart !== '') {
+          extractedReasoning = extractedReasoning !== '' ? (extractedReasoning + '\n' + thinkPart) : thinkPart;
+        }
+        content = (before + after).trimStart();
+      } else if (allowUnclosed) {
+        const thinkPart: string = content.substring(openIdx + openTag.length).trim();
+        const before: string = content.substring(0, openIdx).trim();
+        if (thinkPart !== '') {
+          extractedReasoning = extractedReasoning !== '' ? (extractedReasoning + '\n' + thinkPart) : thinkPart;
+        }
+        content = before;
+        break;
+      } else {
+        break;
+      }
+    }
+  }
+  return { content: content, reasoning: extractedReasoning };
+}
+
+/**
+ * 兜底正文提取：当推理模型重试后仍仅输出思考过程（正文为空）时，
+ * 尝试从思考过程中提取明确的最终结论段或结构化时间轴要点；若纯为未完成的草稿则返回空串交由 UI 展开原文并引导重试。
+ */
+function extractAnswerFromReasoning(rawReasoning: string): string {
+  const text: string = rawReasoning.trim();
+  if (text.length < 30) {
+    return '';
+  }
+  const markers: string[] = [
+    '最终回答：', '最终回答:', '最终答案：', '最终答案:', '最终回复：', '最终回复:',
+    '最终输出：', '最终输出:', '正文如下：', '正文如下:', '回答如下：', '回答如下:',
+    '总结如下：', '总结如下:', '整理如下：', '整理如下:', '最终总结：', '最终总结:',
+    'Final Answer:', 'Final Answer：', 'Answer:'
+  ];
+  let bestPos: number = -1;
+  let bestLen: number = 0;
+  for (let i = 0; i < markers.length; i++) {
+    const pos: number = text.lastIndexOf(markers[i]);
+    if (pos > bestPos) {
+      bestPos = pos;
+      bestLen = markers[i].length;
+    }
+  }
+  if (bestPos >= 0) {
+    const tail: string = text.substring(bestPos + bestLen).trim();
+    if (tail.length >= 20) {
+      return tail;
+    }
+  }
+
+  // 若思考过程末尾包含连续的时间戳要点行（如 [01:23] ... 或 - 01:23 ...），提炼为可直接阅读和跳转的正文
+  const lines: string[] = text.split('\n');
+  const tsLines: string[] = [];
+  const tsRe: RegExp = /(?:^|\s|[-*•\d.、）)])(?:\[|【)?(?:\d{1,2}[:：])?\d{1,2}[:：]\d{2}(?:\]|】)?/;
+  for (let i = 0; i < lines.length; i++) {
+    const ln: string = lines[i].trim();
+    if (ln.length >= 8 && tsRe.test(ln)) {
+      tsLines.push(ln);
+    }
+  }
+  if (tsLines.length >= 3) {
+    const picked: string[] = tsLines.length > 16 ? tsLines.slice(tsLines.length - 16) : tsLines;
+    return picked.join('\n');
+  }
+  return '';
+}
+
+function isLegacyOrFallbackPlaceholder(m: AiChatMessage): boolean {
+  if (m.reasoningFallback === true) {
+    return true;
+  }
+  const c: string = m.content.trim();
+  return c === '' || c === '（模型仅输出了思考过程，未返回正文）';
 }
 
 function normalizeEndpoint(base: string, suffix: string): string {
@@ -539,6 +673,68 @@ export class AiClientApi {
     return lines.join('\n');
   }
 
+  private static async executeSummaryOnce(
+    endpoint: string,
+    apiKey: string,
+    payload: ChatCompletionRequest
+  ): Promise<SummaryPassResult | null> {
+    let sess: rcp.Session | null = null;
+    try {
+      sess = rcp.createSession({
+        requestConfiguration: {
+          transfer: { timeout: { connectMs: 12000, transferMs: 90000 } }
+        }
+      });
+      const req: rcp.Request = new rcp.Request(
+        endpoint,
+        'POST',
+        {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer ' + apiKey
+        },
+        JSON.stringify(payload)
+      );
+      const resp: rcp.Response = await sess.fetch(req);
+      const rawText: string = resp.toString() ?? '';
+      if (resp.statusCode < 200 || resp.statusCode >= 300 || rawText === '') {
+        return { content: '', reasoning: '', finishReason: '', statusCode: resp.statusCode };
+      }
+      const root = JSON.parse(rawText) as Record<string, Object>;
+      const choices = root['choices'];
+      if (!Array.isArray(choices) || choices.length === 0) {
+        return { content: '', reasoning: '', finishReason: '', statusCode: resp.statusCode };
+      }
+      const first: Record<string, Object> | null = asObj(choices[0] as Object);
+      const finishReason: string = first !== null ? asStr(first['finish_reason']) : '';
+      const msg: Record<string, Object> | null = first !== null ? asObj(first['message']) : null;
+      const rawContent: string = msg !== null ? asStr(msg['content']) : '';
+      let reasoning: string = extractReasoningField(msg).trim();
+      const split: ThinkSplitResult = splitInlineThinkTags(rawContent, true);
+      if (split.reasoning !== '') {
+        reasoning = reasoning !== '' ? (reasoning + '\n' + split.reasoning) : split.reasoning;
+      }
+      let content: string = split.content.trim();
+      if (content.startsWith('```')) {
+        content = content.replace(/^```[a-zA-Z]*\s*/, '').replace(/\s*```$/, '').trim();
+      }
+      return {
+        content: content,
+        reasoning: reasoning,
+        finishReason: finishReason,
+        statusCode: resp.statusCode
+      };
+    } catch (_e) {
+      return null;
+    } finally {
+      if (sess !== null) {
+        try {
+          sess.close();
+        } catch (_ce) {
+        }
+      }
+    }
+  }
+
   /** 调用用户配置的 OpenAI 兼容模型生成结构化总结 */
   static async generateCustomSummary(
     cfg: AppSettings,
@@ -574,63 +770,87 @@ export class AiClientApi {
         { role: 'user', content: userMsg }
       ],
       temperature: 0.3,
-      max_tokens: 1400
+      max_tokens: 4096
     };
+    if (cfg.aiThinkingEffort !== '' && cfg.aiThinkingEffort !== 'auto') {
+      payload.reasoning_effort = cfg.aiThinkingEffort;
+    }
 
-    try {
-      const sess: rcp.Session = rcp.createSession({
-        requestConfiguration: {
-          transfer: { timeout: { connectMs: 10000, transferMs: 45000 } }
-        }
-      });
-      const req: rcp.Request = new rcp.Request(
-        endpoint,
-        'POST',
-        {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer ' + apiKey
-        },
-        JSON.stringify(payload)
-      );
-      const resp: rcp.Response = await sess.fetch(req);
-      const rawText: string = resp.toString() ?? '';
-      sess.close();
-      if (resp.statusCode < 200 || resp.statusCode >= 300 || rawText === '') {
-        return null;
-      }
-      const root = JSON.parse(rawText) as Record<string, Object>;
-      const choices = root['choices'];
-      if (!Array.isArray(choices) || choices.length === 0) {
-        return null;
-      }
-      const first: Record<string, Object> | null = asObj(choices[0] as Object);
-      const msg: Record<string, Object> | null = first !== null ? asObj(first['message']) : null;
-      let content: string = msg !== null ? asStr(msg['content']).trim() : '';
-      if (content === '') {
-        return null;
-      }
-      // 去除模型可能附带的 ```json 包裹或 <think> 思考段
-      content = content.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
-      if (content.startsWith('```')) {
-        content = content.replace(/^```[a-zA-Z]*\s*/, '').replace(/\s*```$/, '').trim();
-      }
-      const parsed: AiSummaryItem | null = AiClientApi.parseAiJson(content, bvid, title, cover);
-      if (parsed !== null) {
-        return parsed;
-      }
-      // 兜底：若模型返回纯文本而非 JSON，也优雅展示出来
-      return {
-        bvid: bvid,
-        title: title,
-        cover: cover,
-        summary: content.substring(0, 600),
-        outline: [],
-        updatedAt: Date.now(),
-        source: 'custom'
-      };
-    } catch (_e) {
+    let pass: SummaryPassResult | null = await AiClientApi.executeSummaryOnce(endpoint, apiKey, payload);
+    if (pass === null) {
       return null;
     }
+    let content: string = pass.content;
+    let reasoning: string = pass.reasoning;
+
+    // 兜底：若推理模型仅输出了思考过程导致正文为空，先尝试直接从思考过程提取 JSON，否则精简思考自动重试一次
+    if (content === '' && reasoning !== '') {
+      const fromThoughtJson: AiSummaryItem | null = AiClientApi.parseAiJson(reasoning, bvid, title, cover);
+      if (fromThoughtJson !== null) {
+        return fromThoughtJson;
+      }
+      const retryPayload: ChatCompletionRequest = {
+        model: model,
+        messages: [
+          {
+            role: 'system',
+            content: sysMsg + '\n重要：请大幅精简内部思考过程，确保直接输出最终 JSON 正文，切勿仅输出思考过程。'
+          },
+          { role: 'user', content: userMsg }
+        ],
+        temperature: 0.2,
+        max_tokens: 4096
+      };
+      if (cfg.aiThinkingEffort !== '' && cfg.aiThinkingEffort !== 'auto') {
+        retryPayload.reasoning_effort = 'low';
+      }
+      const retryPass: SummaryPassResult | null = await AiClientApi.executeSummaryOnce(endpoint, apiKey, retryPayload);
+      if (retryPass !== null) {
+        if (retryPass.content !== '') {
+          content = retryPass.content;
+        }
+        if (retryPass.reasoning !== '' && reasoning === '') {
+          reasoning = retryPass.reasoning;
+        }
+      }
+    }
+
+    if (content === '') {
+      if (reasoning !== '') {
+        const fromThoughtJson: AiSummaryItem | null = AiClientApi.parseAiJson(reasoning, bvid, title, cover);
+        if (fromThoughtJson !== null) {
+          return fromThoughtJson;
+        }
+        const extracted: string = extractAnswerFromReasoning(reasoning);
+        if (extracted !== '') {
+          return {
+            bvid: bvid,
+            title: title,
+            cover: cover,
+            summary: extracted.substring(0, 600),
+            outline: [],
+            updatedAt: Date.now(),
+            source: 'custom'
+          };
+        }
+      }
+      return null;
+    }
+
+    const parsed: AiSummaryItem | null = AiClientApi.parseAiJson(content, bvid, title, cover);
+    if (parsed !== null) {
+      return parsed;
+    }
+    // 兜底：若模型返回纯文本而非 JSON，也优雅展示出来
+    return {
+      bvid: bvid,
+      title: title,
+      cover: cover,
+      summary: content.substring(0, 600),
+      outline: [],
+      updatedAt: Date.now(),
+      source: 'custom'
+    };
   }
 
   private static parseAiJson(raw: string, bvid: string, title: string, cover: string): AiSummaryItem | null {
@@ -761,11 +981,181 @@ export class AiClientApi {
     }
   }
 
+  private static async executeSubtitleChatOnce(
+    endpoint: string,
+    apiKey: string,
+    payload: ChatCompletionRequest,
+    onDelta: (contentSoFar: string, reasoningSoFar: string) => void
+  ): Promise<ChatPassResult> {
+    let contentAcc: string = '';
+    let reasoningAcc: string = '';
+    let finishReason: string = '';
+    let sseBuf: string = '';
+    let receivedSse: boolean = false;
+    const decoder: util.TextDecoder = util.TextDecoder.create('utf-8');
+
+    const extractThinkInline = (allowUnclosed: boolean): void => {
+      const split: ThinkSplitResult = splitInlineThinkTags(contentAcc, allowUnclosed);
+      if (split.reasoning !== '') {
+        reasoningAcc = reasoningAcc !== '' ? (reasoningAcc + '\n' + split.reasoning) : split.reasoning;
+      }
+      contentAcc = split.content;
+    };
+
+    const consumeSseLines = (chunkText: string): void => {
+      sseBuf += chunkText;
+      let nl: number = sseBuf.indexOf('\n');
+      while (nl >= 0) {
+        const line: string = sseBuf.substring(0, nl).trim();
+        sseBuf = sseBuf.substring(nl + 1);
+        if (line.startsWith('data:')) {
+          const dataStr: string = line.substring(5).trim();
+          if (dataStr !== '' && dataStr !== '[DONE]') {
+            receivedSse = true;
+            try {
+              const obj = JSON.parse(dataStr) as Record<string, Object>;
+              const choices = obj['choices'];
+              if (Array.isArray(choices) && choices.length > 0) {
+                const c0: Record<string, Object> | null = asObj(choices[0] as Object);
+                if (c0 !== null) {
+                  const fr: string = asStr(c0['finish_reason']);
+                  if (fr !== '') {
+                    finishReason = fr;
+                  }
+                }
+                const delta: Record<string, Object> | null = c0 !== null ? asObj(c0['delta']) : null;
+                if (delta !== null) {
+                  const rPiece: string = extractReasoningField(delta);
+                  const cPiece: string = asStr(delta['content']);
+                  if (rPiece !== '') {
+                    reasoningAcc += rPiece;
+                  }
+                  if (cPiece !== '') {
+                    contentAcc += cPiece;
+                    extractThinkInline(false);
+                  }
+                  if (rPiece !== '' || cPiece !== '') {
+                    onDelta(contentAcc, reasoningAcc);
+                  }
+                }
+              }
+            } catch (_e) {
+            }
+          }
+        }
+        nl = sseBuf.indexOf('\n');
+      }
+    };
+
+    let sess: rcp.Session | null = null;
+    try {
+      sess = rcp.createSession({
+        requestConfiguration: {
+          transfer: { timeout: { connectMs: 12000, transferMs: 120000 } },
+          tracing: {
+            httpEventsHandler: {
+              onDataReceive: (incoming: ArrayBuffer): number => {
+                if (incoming.byteLength > 0) {
+                  const txt: string = decoder.decodeToString(new Uint8Array(incoming), { stream: true });
+                  consumeSseLines(txt);
+                }
+                return incoming.byteLength;
+              }
+            }
+          }
+        }
+      });
+      const req: rcp.Request = new rcp.Request(
+        endpoint,
+        'POST',
+        {
+          'Content-Type': 'application/json',
+          'Accept': 'text/event-stream, application/json',
+          'Authorization': 'Bearer ' + apiKey
+        },
+        JSON.stringify(payload)
+      );
+      const resp: rcp.Response = await sess.fetch(req);
+      const tailDecoded: string = decoder.decodeToString(new Uint8Array(0), { stream: false });
+      if (tailDecoded !== '') {
+        consumeSseLines(tailDecoded);
+      }
+      if (sseBuf.trim() !== '') {
+        consumeSseLines('\n');
+      }
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        const errBody: string = resp.toString() ?? '';
+        return {
+          ok: false,
+          statusCode: resp.statusCode,
+          content: '',
+          reasoning: '',
+          finishReason: finishReason,
+          error: 'HTTP ' + resp.statusCode + (errBody !== '' ? ('：' + errBody.substring(0, 100)) : '')
+        };
+      }
+      if (!receivedSse) {
+        const rawText: string = resp.toString() ?? '';
+        if (rawText.indexOf('data:') >= 0) {
+          consumeSseLines(rawText + '\n');
+        } else if (rawText.trim() !== '') {
+          try {
+            const root = JSON.parse(rawText) as Record<string, Object>;
+            const choices = root['choices'];
+            if (Array.isArray(choices) && choices.length > 0) {
+              const first: Record<string, Object> | null = asObj(choices[0] as Object);
+              if (first !== null) {
+                const fr: string = asStr(first['finish_reason']);
+                if (fr !== '') {
+                  finishReason = fr;
+                }
+              }
+              const msg: Record<string, Object> | null = first !== null ? asObj(first['message']) : null;
+              if (msg !== null) {
+                reasoningAcc = extractReasoningField(msg).trim();
+                contentAcc = asStr(msg['content']).trim();
+                extractThinkInline(true);
+                onDelta(contentAcc, reasoningAcc);
+              }
+            }
+          } catch (_e) {
+          }
+        }
+      }
+      extractThinkInline(true);
+      return {
+        ok: true,
+        statusCode: resp.statusCode,
+        content: contentAcc.trim(),
+        reasoning: reasoningAcc.trim(),
+        finishReason: finishReason,
+        error: ''
+      };
+    } catch (e) {
+      extractThinkInline(true);
+      return {
+        ok: false,
+        statusCode: 0,
+        content: contentAcc.trim(),
+        reasoning: reasoningAcc.trim(),
+        finishReason: finishReason,
+        error: '请求异常：' + String(e)
+      };
+    } finally {
+      if (sess !== null) {
+        try {
+          sess.close();
+        } catch (_e) {
+        }
+      }
+    }
+  }
+
   /**
    * PiliNara AI 字幕多轮流式对话引擎：
    * - 将视频标题、简介与带时间戳的 CC/AI 字幕注入 system 上下文（无字幕时自动提示并基于标题简介作答）；
-   * - 通过 rcp HTTP SSE 流式实时回调正文与思考过程（兼容 DeepSeek R1 `reasoning_content` 与 `<think>` 标签）；
-   * - 支持 reasoning_effort 思考深度调节，非流式接口自动兼容解析。
+   * - 通过 rcp HTTP SSE 流式实时回调正文与思考过程（兼容 DeepSeek R1 `reasoning_content`/`reasoning` 与 `<think>` 标签）；
+   * - 提升推理模型默认输出上限至 4096 Token，若首次仅返回思考过程而正文为空，自动精简思考重试一次并支持从思考过程兜底提取正文。
    */
   static async streamSubtitleChat(
     cfg: AppSettings,
@@ -774,7 +1164,8 @@ export class AiClientApi {
     cues: SubtitleCue[],
     history: AiChatMessage[],
     onDelta: (contentSoFar: string, reasoningSoFar: string) => void,
-    transcriptSource: string = 'official'
+    transcriptSource: string = 'official',
+    onStatus?: (hint: string) => void
   ): Promise<AiChatReplyResult> {
     const endpoint: string = normalizeEndpoint(cfg.aiBaseUrl, '/chat/completions');
     const apiKey: string = cfg.aiApiKey.trim();
@@ -804,6 +1195,9 @@ export class AiClientApi {
     const startIdx: number = Math.max(0, history.length - 12);
     for (let i = startIdx; i < history.length; i++) {
       const m: AiChatMessage = history[i];
+      if (m.role === 'assistant' && isLegacyOrFallbackPlaceholder(m)) {
+        continue;
+      }
       if (m.content.trim() !== '') {
         msgs.push({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content });
       }
@@ -813,147 +1207,108 @@ export class AiClientApi {
       model: model,
       messages: msgs,
       temperature: 0.4,
-      max_tokens: 1800,
+      max_tokens: 4096,
       stream: true
     };
     if (cfg.aiThinkingEffort !== '' && cfg.aiThinkingEffort !== 'auto') {
       payload.reasoning_effort = cfg.aiThinkingEffort;
     }
 
-    let contentAcc: string = '';
-    let reasoningAcc: string = '';
-    let sseBuf: string = '';
-    let receivedSse: boolean = false;
-    const decoder: util.TextDecoder = util.TextDecoder.create('utf-8');
+    const firstPass: ChatPassResult = await AiClientApi.executeSubtitleChatOnce(endpoint, apiKey, payload, onDelta);
+    if (!firstPass.ok) {
+      return {
+        ok: false,
+        content: firstPass.content,
+        reasoning: firstPass.reasoning,
+        error: firstPass.error,
+        truncated: firstPass.finishReason === 'length'
+      };
+    }
+    if (firstPass.content !== '') {
+      return {
+        ok: true,
+        content: firstPass.content,
+        reasoning: firstPass.reasoning,
+        error: '',
+        truncated: firstPass.finishReason === 'length'
+      };
+    }
+    if (firstPass.reasoning === '') {
+      return { ok: false, content: '', reasoning: '', error: '模型返回为空，请检查模型名称与额度' };
+    }
 
-    const extractThinkInline = (): void => {
-      const openIdx: number = contentAcc.indexOf('<think>');
-      if (openIdx >= 0) {
-        const closeIdx: number = contentAcc.indexOf('</think>');
-        if (closeIdx > openIdx) {
-          const thinkPart: string = contentAcc.substring(openIdx + 7, closeIdx).trim();
-          const before: string = contentAcc.substring(0, openIdx);
-          const after: string = contentAcc.substring(closeIdx + 8);
-          if (thinkPart !== '') {
-            reasoningAcc = reasoningAcc !== '' ? (reasoningAcc + '\n' + thinkPart) : thinkPart;
-          }
-          contentAcc = (before + after).trimStart();
-        }
-      }
-    };
-
-    const consumeSseLines = (chunkText: string): void => {
-      sseBuf += chunkText;
-      let nl: number = sseBuf.indexOf('\n');
-      while (nl >= 0) {
-        const line: string = sseBuf.substring(0, nl).trim();
-        sseBuf = sseBuf.substring(nl + 1);
-        if (line.startsWith('data:')) {
-          const dataStr: string = line.substring(5).trim();
-          if (dataStr !== '' && dataStr !== '[DONE]') {
-            receivedSse = true;
-            try {
-              const obj = JSON.parse(dataStr) as Record<string, Object>;
-              const choices = obj['choices'];
-              if (Array.isArray(choices) && choices.length > 0) {
-                const c0: Record<string, Object> | null = asObj(choices[0] as Object);
-                const delta: Record<string, Object> | null = c0 !== null ? asObj(c0['delta']) : null;
-                if (delta !== null) {
-                  const rPiece: string = asStr(delta['reasoning_content']);
-                  const cPiece: string = asStr(delta['content']);
-                  if (rPiece !== '') {
-                    reasoningAcc += rPiece;
-                  }
-                  if (cPiece !== '') {
-                    contentAcc += cPiece;
-                    extractThinkInline();
-                  }
-                  if (rPiece !== '' || cPiece !== '') {
-                    onDelta(contentAcc, reasoningAcc);
-                  }
-                }
-              }
-            } catch (_e) {
-            }
-          }
-        }
-        nl = sseBuf.indexOf('\n');
-      }
-    };
-
-    let sess: rcp.Session | null = null;
-    try {
-      sess = rcp.createSession({
-        requestConfiguration: {
-          transfer: { timeout: { connectMs: 12000, transferMs: 65000 } },
-          tracing: {
-            httpEventsHandler: {
-              onDataReceive: (incoming: ArrayBuffer): number => {
-                if (incoming.byteLength > 0) {
-                  const txt: string = decoder.decodeToString(new Uint8Array(incoming));
-                  consumeSseLines(txt);
-                }
-                return incoming.byteLength;
-              }
-            }
-          }
-        }
-      });
-      const req: rcp.Request = new rcp.Request(
-        endpoint,
-        'POST',
-        {
-          'Content-Type': 'application/json',
-          'Accept': 'text/event-stream, application/json',
-          'Authorization': 'Bearer ' + apiKey
-        },
-        JSON.stringify(payload)
-      );
-      const resp: rcp.Response = await sess.fetch(req);
-      if (resp.statusCode < 200 || resp.statusCode >= 300) {
-        const errBody: string = resp.toString() ?? '';
-        return {
-          ok: false,
-          content: '',
-          reasoning: '',
-          error: 'HTTP ' + resp.statusCode + (errBody !== '' ? ('：' + errBody.substring(0, 100)) : '')
-        };
-      }
-      if (!receivedSse) {
-        const rawText: string = resp.toString() ?? '';
-        if (rawText.indexOf('data:') >= 0) {
-          consumeSseLines(rawText + '\n');
-        } else if (rawText.trim() !== '') {
-          try {
-            const root = JSON.parse(rawText) as Record<string, Object>;
-            const choices = root['choices'];
-            if (Array.isArray(choices) && choices.length > 0) {
-              const first: Record<string, Object> | null = asObj(choices[0] as Object);
-              const msg: Record<string, Object> | null = first !== null ? asObj(first['message']) : null;
-              if (msg !== null) {
-                reasoningAcc = asStr(msg['reasoning_content']).trim();
-                contentAcc = asStr(msg['content']).trim();
-                extractThinkInline();
-                onDelta(contentAcc, reasoningAcc);
-              }
-            }
-          } catch (_e) {
-          }
-        }
-      }
-      if (contentAcc.trim() === '' && reasoningAcc.trim() === '') {
-        return { ok: false, content: '', reasoning: '', error: '模型返回为空，请检查模型名称与额度' };
-      }
-      return { ok: true, content: contentAcc.trim(), reasoning: reasoningAcc.trim(), error: '' };
-    } catch (e) {
-      return { ok: false, content: contentAcc, reasoning: reasoningAcc, error: '请求异常：' + String(e) };
-    } finally {
-      if (sess !== null) {
-        try {
-          sess.close();
-        } catch (_e) {
-        }
+    // 兜底重试：首次仅输出了思考过程而正文为空（常见于推理模型思考耗尽输出上限或未切出正文），
+    // 自动追加精简思考约束并重试一次，确保尽可能返回完整正文。
+    if (onStatus !== undefined) {
+      onStatus('模型仅输出思考过程，正在自动重试获取正文...');
+    }
+    const retryMsgs: ChatMessagePayload[] = [];
+    for (let i = 0; i < msgs.length; i++) {
+      if (i === 0) {
+        retryMsgs.push({
+          role: 'system',
+          content: msgs[0].content + '\n\n【重要输出要求】请大幅精简内部思考过程，务必在思考结束后输出清晰完整的最终正文回答，不要只输出思考过程。'
+        });
+      } else {
+        retryMsgs.push(msgs[i]);
       }
     }
+    const retryPayload: ChatCompletionRequest = {
+      model: model,
+      messages: retryMsgs,
+      temperature: 0.35,
+      max_tokens: firstPass.finishReason === 'length' ? 6144 : 4096,
+      stream: true
+    };
+    if (cfg.aiThinkingEffort !== '' && cfg.aiThinkingEffort !== 'auto') {
+      retryPayload.reasoning_effort = 'low';
+    }
+
+    const secondPass: ChatPassResult = await AiClientApi.executeSubtitleChatOnce(
+      endpoint,
+      apiKey,
+      retryPayload,
+      (cNow: string, rNow: string) => {
+        onDelta(cNow, rNow !== '' ? rNow : firstPass.reasoning);
+      }
+    );
+
+    if (secondPass.ok && secondPass.content !== '') {
+      return {
+        ok: true,
+        content: secondPass.content,
+        reasoning: secondPass.reasoning !== '' ? secondPass.reasoning : firstPass.reasoning,
+        error: '',
+        truncated: secondPass.finishReason === 'length',
+        retried: true
+      };
+    }
+
+    // 若自动重试仍仅返回思考过程（或服务端不支持更大 max_tokens），尝试从较完整的思考过程提取最终正文
+    const bestReasoning: string = secondPass.reasoning.length > firstPass.reasoning.length
+      ? secondPass.reasoning
+      : firstPass.reasoning;
+    const wasTruncated: boolean = firstPass.finishReason === 'length' || secondPass.finishReason === 'length';
+    const extracted: string = extractAnswerFromReasoning(bestReasoning);
+    if (extracted !== '') {
+      return {
+        ok: true,
+        content: extracted,
+        reasoning: bestReasoning,
+        error: '',
+        truncated: wasTruncated,
+        extractedFromReasoning: true,
+        retried: true
+      };
+    }
+    return {
+      ok: true,
+      content: '',
+      reasoning: bestReasoning,
+      error: '',
+      truncated: wasTruncated,
+      extractedFromReasoning: false,
+      retried: true
+    };
   }
 }

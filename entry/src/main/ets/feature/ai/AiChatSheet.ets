@@ -86,6 +86,7 @@ export struct AiSubtitleChatView {
   @State private preparingTranscript: boolean = false;
   @State private streamContent: string = '';
   @State private streamReasoning: string = '';
+  @State private streamStatusHint: string = '';
   @State private expandedReasonIds: string[] = [];
   @State private thinkingEffort: string = PrefsStore.settings().aiThinkingEffort;
   @State private presets: string[] = PrefsStore.settings().aiPromptPresets.slice();
@@ -116,6 +117,7 @@ export struct AiSubtitleChatView {
     this.messages = PrefsStore.loadAiChatHistory(this.bvid);
     this.streamContent = '';
     this.streamReasoning = '';
+    this.streamStatusHint = '';
     this.streaming = false;
     this.preparingTranscript = false;
     this.autoFollowBottom = true;
@@ -223,11 +225,7 @@ export struct AiSubtitleChatView {
     Toast.ok('已清空本视频 AI 对话记录');
   }
 
-  private async sendMessage(rawText: string): Promise<void> {
-    const text: string = rawText.trim();
-    if (text === '' || this.streaming || this.preparingTranscript) {
-      return;
-    }
+  private async runChatWithHistory(baseHist: AiChatMessage[]): Promise<void> {
     const cfg: AppSettings = PrefsStore.settings();
     if (cfg.aiApiKey.trim() === '' || cfg.aiBaseUrl.trim() === '' || cfg.aiModel.trim() === '') {
       Toast.info('请先在「设置 / AI 总结」填入 API Key 与模型');
@@ -236,19 +234,11 @@ export struct AiSubtitleChatView {
     }
 
     const reqBvid: string = this.bvid;
-    Haptics.confirm();
-    const userMsg: AiChatMessage = {
-      id: 'u_' + Date.now(),
-      role: 'user',
-      content: text,
-      createdAt: Date.now()
-    };
-    const nextHist: AiChatMessage[] = this.messages.concat([userMsg]);
-    this.messages = nextHist;
-    this.draft = '';
+    this.messages = baseHist;
     this.streaming = true;
     this.streamContent = '';
     this.streamReasoning = '';
+    this.streamStatusHint = '';
     this.autoFollowBottom = true;
     this.scheduleScrollToBottom(true);
 
@@ -256,11 +246,10 @@ export struct AiSubtitleChatView {
     if (cuesForChat.length === 0 && this.subtitleAllowedForAi && (this.hasOfficialSubtitleTracks || this.asrAvailable)) {
       this.preparingTranscript = true;
       const prepared: SubtitleCue[] = await this.onPrepareTranscript();
-      this.preparingTranscript = false;
       if (this.bvid !== reqBvid) {
-        this.streaming = false;
         return;
       }
+      this.preparingTranscript = false;
       if (prepared.length > 0) {
         cuesForChat = prepared;
       }
@@ -275,7 +264,7 @@ export struct AiSubtitleChatView {
       this.title,
       this.desc,
       cuesForChat,
-      nextHist,
+      baseHist,
       (cNow: string, rNow: string) => {
         if (this.bvid !== reqBvid) {
           return;
@@ -284,30 +273,109 @@ export struct AiSubtitleChatView {
         this.streamReasoning = rNow;
         this.scheduleScrollToBottom(false);
       },
-      resolvedSource
+      resolvedSource,
+      (hint: string) => {
+        if (this.bvid !== reqBvid) {
+          return;
+        }
+        this.streamStatusHint = hint;
+        this.scheduleScrollToBottom(false);
+      }
     );
 
     if (this.bvid !== reqBvid) {
       return;
     }
     this.streaming = false;
+    this.streamStatusHint = '';
     if (res.ok) {
+      const hasBody: boolean = res.content.trim() !== '';
+      const botId: string = 'a_' + Date.now();
+      const fallbackMsg: string = res.truncated === true
+        ? '模型思考过程较长，已达本次输出上限，未能生成最终正文。已自动展开思考过程供参考，可点击下方「重新生成」或切换思考强度（如低思考 / 深度思考）后重试。'
+        : '模型仅返回了思考过程，未能生成最终正文。已自动展开思考过程供参考，可点击下方「重新生成」或切换思考强度后重试。';
       const botMsg: AiChatMessage = {
-        id: 'a_' + Date.now(),
+        id: botId,
         role: 'assistant',
-        content: res.content !== '' ? res.content : '（模型仅输出了思考过程，未返回正文）',
+        content: hasBody ? res.content : fallbackMsg,
         reasoning: res.reasoning !== '' ? res.reasoning : undefined,
+        reasoningFallback: hasBody ? undefined : true,
+        extractedFromReasoning: res.extractedFromReasoning === true ? true : undefined,
         createdAt: Date.now()
       };
-      this.messages = nextHist.concat([botMsg]);
+      this.messages = baseHist.concat([botMsg]);
+      if (!hasBody && res.reasoning !== '' && this.expandedReasonIds.indexOf(botId) < 0) {
+        this.expandedReasonIds = this.expandedReasonIds.concat([botId]);
+      }
       PrefsStore.saveAiChatHistory(this.bvid, this.messages);
-      Haptics.success();
+      if (hasBody) {
+        Haptics.success();
+      } else {
+        Haptics.warn();
+      }
       this.scheduleScrollToBottom(false);
     } else {
       Toast.err(res.error !== '' ? res.error : 'AI 回复失败');
     }
     this.streamContent = '';
     this.streamReasoning = '';
+  }
+
+  private async sendMessage(rawText: string): Promise<void> {
+    const text: string = rawText.trim();
+    if (text === '' || this.streaming || this.preparingTranscript) {
+      return;
+    }
+    const cfg: AppSettings = PrefsStore.settings();
+    if (cfg.aiApiKey.trim() === '' || cfg.aiBaseUrl.trim() === '' || cfg.aiModel.trim() === '') {
+      Toast.info('请先在「设置 / AI 总结」填入 API Key 与模型');
+      this.onOpenSettings();
+      return;
+    }
+
+    Haptics.confirm();
+    const userMsg: AiChatMessage = {
+      id: 'u_' + Date.now(),
+      role: 'user',
+      content: text,
+      createdAt: Date.now()
+    };
+    const nextHist: AiChatMessage[] = this.messages.concat([userMsg]);
+    this.draft = '';
+    await this.runChatWithHistory(nextHist);
+  }
+
+  private async retryAssistantMessage(msgId: string): Promise<void> {
+    if (this.streaming || this.preparingTranscript) {
+      return;
+    }
+    let idx: number = -1;
+    for (let i = 0; i < this.messages.length; i++) {
+      if (this.messages[i].id === msgId) {
+        idx = i;
+        break;
+      }
+    }
+    if (idx < 0) {
+      return;
+    }
+    let userIdx: number = -1;
+    for (let i = idx - 1; i >= 0; i--) {
+      if (this.messages[i].role === 'user') {
+        userIdx = i;
+        break;
+      }
+    }
+    if (userIdx < 0) {
+      return;
+    }
+    Haptics.confirm();
+    const trimmed: AiChatMessage[] = this.messages.slice(0, userIdx + 1);
+    await this.runChatWithHistory(trimmed);
+  }
+
+  private isFallbackMessage(m: AiChatMessage): boolean {
+    return m.reasoningFallback === true || m.content.trim() === '（模型仅输出了思考过程，未返回正文）';
   }
 
   build() {
@@ -401,14 +469,26 @@ export struct AiSubtitleChatView {
                   .fontSize(11)
                   .fontWeight(FontWeight.Bold)
                   .fontColor(m.role === 'user' ? Tokens.accent : Tokens.dim2)
+                if (m.extractedFromReasoning === true) {
+                  Text('思考过程提取')
+                    .fontSize(10)
+                    .fontColor(Tokens.accent)
+                    .padding({ left: 6, right: 6, top: 1, bottom: 1 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(Tokens.accentSoft)
+                    .margin({ left: 6 })
+                }
                 Blank()
-                Text('复制')
+                Text(this.isFallbackMessage(m) && m.reasoning !== undefined && m.reasoning !== '' ? '复制思考' : '复制')
                   .fontSize(10.5)
                   .fontColor(Tokens.dim2)
                   .onClick(() => {
-                    if (Format.copyText(m.content)) {
+                    const copySrc: string = (this.isFallbackMessage(m) && m.reasoning !== undefined && m.reasoning !== '')
+                      ? m.reasoning
+                      : m.content;
+                    if (Format.copyText(copySrc)) {
                       Haptics.soft();
-                      Toast.ok('已复制内容');
+                      Toast.ok(this.isFallbackMessage(m) ? '已复制思考过程' : '已复制内容');
                     }
                   })
               }
@@ -447,7 +527,7 @@ export struct AiSubtitleChatView {
                 .backgroundColor(Tokens.surface2)
               }
 
-              if (m.role === 'assistant') {
+              if (m.role === 'assistant' && !this.isFallbackMessage(m)) {
                 MarkdownTextView({
                   content: m.content,
                   fontSize: Tokens.fsBody,
@@ -462,15 +542,40 @@ export struct AiSubtitleChatView {
                   .width('100%')
               } else {
                 Text(m.content)
-                  .fontSize(Tokens.fsBody)
-                  .fontColor(Tokens.fg)
-                  .lineHeight(21)
+                  .fontSize(this.isFallbackMessage(m) ? Tokens.fsFoot : Tokens.fsBody)
+                  .fontColor(this.isFallbackMessage(m) ? Tokens.dim : Tokens.fg)
+                  .lineHeight(this.isFallbackMessage(m) ? 19 : 21)
                   .width('100%')
                   .copyOption(CopyOptions.LocalDevice)
               }
 
+              if (m.role === 'assistant' && this.isFallbackMessage(m)) {
+                Row({ space: 8 }) {
+                  Text('重新生成')
+                    .fontSize(11.5)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.accentInk)
+                    .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(Tokens.accent)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                    .onClick(() => { void this.retryAssistantMessage(m.id); })
+
+                  Text('切换思考强度（' + effortLabel(this.thinkingEffort) + '）')
+                    .fontSize(11.5)
+                    .fontColor(Tokens.fg)
+                    .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(Tokens.surface2)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                    .onClick(() => { this.cycleThinkingEffort(); })
+                }
+                .width('100%')
+                .padding({ top: 2 })
+              }
+
               // 回复中提取的可点击 [mm:ss] 时间戳空降胶囊
-              if (m.role === 'assistant' && extractAllTimestamps(m.content).length > 0) {
+              if (m.role === 'assistant' && !this.isFallbackMessage(m) && extractAllTimestamps(m.content).length > 0) {
                 Flex({ wrap: FlexWrap.Wrap }) {
                   ForEach(extractAllTimestamps(m.content), (chip: TimeJumpChip) => {
                     Text('空降 ' + chip.label)
@@ -506,7 +611,9 @@ export struct AiSubtitleChatView {
                 LoadingProgress().width(14).height(14).color(Tokens.accent)
                 Text(this.preparingTranscript
                   ? (this.asrStatusHint !== '' ? this.asrStatusHint : '正在获取视频字幕 / 语音转写...')
-                  : (this.streamContent === '' && this.streamReasoning !== '' ? 'AI 正在深度思考...' : 'AI 正在回复...'))
+                  : (this.streamStatusHint !== ''
+                    ? this.streamStatusHint
+                    : (this.streamContent === '' && this.streamReasoning !== '' ? 'AI 正在深度思考...' : 'AI 正在回复...')))
                   .fontSize(11)
                   .fontColor(Tokens.accent)
                   .layoutWeight(1)

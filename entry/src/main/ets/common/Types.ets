@@ -523,6 +523,8 @@ export interface AiChatMessage {
   role: string; // 'user' | 'assistant'
   content: string;
   reasoning?: string;
+  reasoningFallback?: boolean;
+  extractedFromReasoning?: boolean;
   createdAt: number;
 }
 

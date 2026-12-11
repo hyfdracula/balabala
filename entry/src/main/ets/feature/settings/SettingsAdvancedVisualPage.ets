@@ -879,7 +879,7 @@ export struct SettingsAdvancedVisualPage {
               SettingsToggleRow({
                 icon: $r('sys.symbol.rectangle_stack'),
                 title: '顶部栏羽化模糊遮罩',
-                subtitle: '在首页、动态、我的及收藏/追番影视/稍后再看/历史/缓存等二级界面顶部叠加渐进羽化模糊（默认关闭，开启增加离屏模糊功耗）',
+                subtitle: '在首页、动态、我的、播放页信息区及收藏/追番影视/稍后再看/历史/缓存等二级界面顶部叠加渐进羽化模糊（默认关闭，开启增加离屏模糊功耗）',
                 isOn: this.cfg.topBarGlassMask,
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('av_c_blur', 260),
