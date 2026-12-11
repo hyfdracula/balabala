@@ -1801,14 +1801,11 @@ export struct VideoCardView {
         parts.push(Format.count(this.item.viewCount) + '人气');
       }
     } else {
-      if (this.item.viewCount > 0) {
-        parts.push(Format.count(this.item.viewCount) + '播放');
+      if (this.item.pubdate > 0) {
+        parts.push(Format.relativeTime(this.item.pubdate));
       }
       if (this.item.danmakuCount > 0) {
         parts.push(Format.count(this.item.danmakuCount) + '弹幕');
-      }
-      if (this.item.pubdate > 0) {
-        parts.push(Format.relativeTime(this.item.pubdate));
       }
     }
     return parts.join(' · ');

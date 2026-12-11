@@ -232,7 +232,7 @@ function parseStandardVideo(
     duration: typeof raw['duration'] === 'string'
       ? parseDurationText(raw['duration'] as string)
       : asNum(raw['duration']),
-    pubdate: asNum(raw['pubdate'] ?? raw['senddate']),
+    pubdate: asNum(raw['pubdate']) || asNum(raw['senddate']),
     tname: asStr(raw['tname']),
     badgeText: badge,
     isLive: false,
