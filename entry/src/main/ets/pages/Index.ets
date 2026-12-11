@@ -37,6 +37,7 @@ import {
   SearchRouteParam,
   StoryRouteParam,
   UpSpaceRouteParam,
+  WebRouteParam,
   WhisperChatRouteParam
 } from '../common/Types';
 import { PlayPreloadCache } from '../core/player/PlayPreloadCache';
@@ -96,6 +97,7 @@ import { AudioPlayerPage } from '../feature/listen/AudioPlayerPage';
 import { VideoDetailPreview, VideoDetailPreviewModal } from '../feature/home/VideoDetailPreviewHost';
 import { StoryPage } from '../feature/story/StoryPage';
 import { UpSpacePage } from '../feature/up/UpSpacePage';
+import { BiliWebPage } from '../feature/web/BiliWebPage';
 
 interface BigImgNaturalSize {
   width: number;
@@ -1282,6 +1284,20 @@ struct Index {
         item: BiliLinkNavigator.buildSeedDynamic(link.dynamicId ?? '', '')
       };
       this.stack.pushPathByName('dynamic_detail', dynParam);
+    } else if (link.kind === 'upower_qa' || link.kind === 'upower') {
+      const targetUrl: string = (link.webUrl !== undefined && link.webUrl !== '') ? link.webUrl : link.sourceUri;
+      if (targetUrl !== '') {
+        const qaTitle: string = link.kind === 'upower_qa'
+          ? ((link.qaId !== undefined && link.qaId !== '') ? '充电专属问答详情' : '充电专属问答')
+          : '充电专属';
+        const webParam: WebRouteParam = {
+          url: targetUrl,
+          title: qaTitle,
+          upMid: link.mid > 0 ? Math.floor(link.mid) : undefined,
+          qaId: (link.qaId !== undefined && link.qaId !== '') ? link.qaId : undefined
+        };
+        this.stack.pushPathByName('web_view', webParam);
+      }
     }
   }
 
@@ -2520,6 +2536,8 @@ struct Index {
       ArticleDetailPage({ param: param as ArticleDetailRouteParam })
     } else if (name === 'whisper_chat') {
       WhisperChatPage({ param: param as WhisperChatRouteParam })
+    } else if (name === 'web_view') {
+      BiliWebPage({ param: param as WebRouteParam })
     }
   }
 

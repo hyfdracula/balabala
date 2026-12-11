@@ -63,6 +63,9 @@ export struct RichEmoteText {
     if (kind === 'article' || kind === 'opus' || kind === 'dynamic') {
       return $r('sys.symbol.doc_plaintext');
     }
+    if (kind === 'upower_qa' || kind === 'upower') {
+      return $r('sys.symbol.bolt_fill');
+    }
     return $r('sys.symbol.link');
   }
 

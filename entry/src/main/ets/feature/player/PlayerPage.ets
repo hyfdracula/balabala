@@ -16998,6 +16998,7 @@ export struct PlayerPage {
           : (this.param.isChargeOnly === true || (this.currentBvid !== '' && ChargeContentLabel.getCachedVideoCharge(this.currentBvid)))
       ),
       isChargePreview: this.detail !== null && this.detail.bvid === this.currentBvid && this.detail.isChargePreview === true,
+      isChargeQa: this.detail !== null && this.detail.bvid === this.currentBvid && this.detail.isChargeQa === true,
       descExpanded: this.descExpanded,
       viewCount: this.detail !== null ? this.detail.viewCount : 0,
       danmakuCount: this.detail !== null ? this.detail.danmakuCount : 0,
@@ -17056,6 +17057,16 @@ export struct PlayerPage {
           rawUrl: url,
           titleHint: '内容说明'
         });
+      },
+      onOpenChargeQa: () => {
+        const mid: number = this.detail !== null ? this.detail.ownerMid : this.param.ownerMid;
+        if (mid > 0) {
+          void BiliLinkNavigator.open({
+            stack: this.stack,
+            rawUrl: 'https://www.bilibili.com/h5/upower/qa-list?mid=' + String(mid) + '&navhide=1&from=united.player-video-detail.0.0',
+            titleHint: '充电专属问答'
+          });
+        }
       },
       onToggleDescExpanded: () => {
         Haptics.tick();

@@ -97,6 +97,7 @@ export struct PlayerIntroTabView {
   @Prop isAigc: boolean = false;
   @Prop isChargeOnly: boolean = false;
   @Prop isChargePreview: boolean = false;
+  @Prop isChargeQa: boolean = false;
   @Prop descExpanded: boolean = false;
   @Prop viewCount: number = 0;
   @Prop danmakuCount: number = 0;
@@ -140,6 +141,7 @@ export struct PlayerIntroTabView {
   onToggleOwnerFollow: () => void = () => {};
   onOpenDanmakuList: () => void = () => {};
   onOpenNoticeLink: (url: string) => void = () => {};
+  onOpenChargeQa: () => void = () => {};
   onToggleDescExpanded: () => void = () => {};
   onStartTripleCharge: () => void = () => {};
   onStopTripleCharge: () => void = () => {};
@@ -349,6 +351,34 @@ export struct PlayerIntroTabView {
                       toastHint: this.isChargePreview
                         ? '充电专属视频 · 未充电账号当前仅支持试看片段'
                         : '该视频为 UP 主充电专属内容'
+                    })
+                  }
+                  if (this.isChargeQa && this.ownerMid > 0) {
+                    Row({ space: 2 }) {
+                      Text('专属问答')
+                        .fontSize(this.isCompactSplit ? 9 : 10)
+                        .maxFontScale(1.15)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(ChargeContentLabel.inlineInk(this.themeDark))
+                        .maxLines(1)
+                      SymbolGlyph($r('sys.symbol.chevron_right'))
+                        .fontSize(this.isCompactSplit ? 8.5 : 9.5)
+                        .fontColor([ChargeContentLabel.inlineInk(this.themeDark)])
+                    }
+                    .padding({
+                      left: this.isCompactSplit ? 5 : 7,
+                      right: this.isCompactSplit ? 4 : 5.5,
+                      top: 2,
+                      bottom: 2
+                    })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(ChargeContentLabel.inlineBg(this.themeDark))
+                    .alignItems(VerticalAlign.Center)
+                    .flexShrink(0)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                    .onClick(() => {
+                      Haptics.tap();
+                      this.onOpenChargeQa();
                     })
                   }
                   if (this.pubdate > 0) {

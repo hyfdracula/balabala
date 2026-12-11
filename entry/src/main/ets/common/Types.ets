@@ -205,6 +205,14 @@ export interface DynamicReserveInfo {
   fetchedAt: number;
 }
 
+export interface DynamicQaJumpInfo {
+  url: string;
+  title: string;
+  subtitle?: string;
+  mid?: number;
+  qaId?: string;
+}
+
 export interface DynamicFeedItem {
   id: string;
   type: string;
@@ -246,13 +254,15 @@ export interface DynamicFeedItem {
   contentNotice?: string;
   contentNoticeLink?: string;
   isAigc?: boolean;
+  jumpLinks?: CommentJumpLink[];
+  upowerQa?: DynamicQaJumpInfo;
 }
 
 export interface CommentJumpLink {
   key: string;
   title: string;
   url: string;
-  kind: string; // 'video' | 'bangumi' | 'live' | 'space' | 'article' | 'opus' | 'dynamic' | 'shortlink'
+  kind: string; // 'video' | 'bangumi' | 'live' | 'space' | 'article' | 'opus' | 'dynamic' | 'upower_qa' | 'upower' | 'shortlink'
 }
 
 export interface CommentItem {
@@ -408,6 +418,7 @@ export interface VideoDetailModel {
   isAigc?: boolean;
   isChargeOnly?: boolean;
   isChargePreview?: boolean;
+  isChargeQa?: boolean;
 }
 
 export interface VideoStreamTrack {
@@ -732,6 +743,13 @@ export interface ArticleDetailRouteParam {
   authorName?: string;
   authorMid?: number;
   commentJump?: CommentJumpTarget;
+}
+
+export interface WebRouteParam {
+  url: string;
+  title?: string;
+  upMid?: number;
+  qaId?: string;
 }
 
 export interface FollowGroupItem {

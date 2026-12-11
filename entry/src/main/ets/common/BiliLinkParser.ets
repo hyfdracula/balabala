@@ -2,7 +2,7 @@ import { Want } from '@kit.AbilityKit';
 import { avToBv, bvToAv } from '../core/net/Md5';
 
 export interface ParsedBiliLink {
-  kind: string; // 'video' | 'bangumi' | 'live' | 'space' | 'article' | 'opus' | 'dynamic' | 'shortlink'
+  kind: string; // 'video' | 'bangumi' | 'live' | 'space' | 'article' | 'opus' | 'dynamic' | 'upower_qa' | 'upower' | 'shortlink'
   bvid: string;
   aid: number;
   cid: number;
@@ -14,6 +14,8 @@ export interface ParsedBiliLink {
   mid: number;
   articleId: string;
   dynamicId?: string;
+  webUrl?: string;
+  qaId?: string;
   shortUrl: string;
   sourceUri: string;
 }
@@ -35,7 +37,9 @@ const WRAPPER_QUERY_KEYS: string[] = [
   'dest',
   'awaken_url',
   'target_url',
-  'from_url'
+  'from_url',
+  '-btarget',
+  'schema'
 ];
 
 function safeDecode(raw: string): string {
@@ -159,6 +163,8 @@ function makeEmptyLink(kind: string, sourceUri: string): ParsedBiliLink {
     mid: 0,
     articleId: '',
     dynamicId: '',
+    webUrl: '',
+    qaId: '',
     shortUrl: '',
     sourceUri: sourceUri
   };
@@ -380,6 +386,57 @@ export function parseBiliLink(rawInput: string, depth: number = 0): ParsedBiliLi
   if (dynMatch !== null && dynMatch.length > 1) {
     const out: ParsedBiliLink = makeEmptyLink('dynamic', clean);
     out.dynamicId = dynMatch[1];
+    return out;
+  }
+
+  // 6.5 充电专属问答（/h5/upower/qa-list|qa-detail|qa-publish|qa-set、/charge/h5/qa-*、member 端问答管理页）及充电专属主页
+  const upowerQaMatch: RegExpMatchArray | null =
+    basePath.match(/(?:^|\/)(?:h5\/upower|charge\/h5)\/(qa-list|qa-detail|qa-publish|qa-set)(?:\/|$)/i) ??
+    basePath.match(/member\.bilibili\.com\/mall\/upower-manage\/qa\/(list|detail)(?:\/|$)/i);
+  if (upowerQaMatch !== null && lowerBase.indexOf('bilibili.com') >= 0) {
+    const qaMid: number = parsePositiveInt(
+      params['mid'] !== undefined ? safeDecode(params['mid'])
+        : (params['up_mid'] !== undefined ? safeDecode(params['up_mid']) : undefined)
+    );
+    const rawQaId: string = params['qa_id'] !== undefined ? safeDecode(params['qa_id']).trim()
+      : (params['id'] !== undefined ? safeDecode(params['id']).trim() : '');
+    const safeQaId: string = /^\d+$/.test(rawQaId) ? rawQaId : '';
+    let normalizedUrl: string = clean;
+    if (/^http:\/\//i.test(normalizedUrl)) {
+      normalizedUrl = 'https://' + normalizedUrl.substring(7);
+    } else if (!/^https?:\/\//i.test(normalizedUrl)) {
+      normalizedUrl = 'https://' + normalizedUrl;
+    }
+    const qaKindPath: string = upowerQaMatch.length > 1 ? upowerQaMatch[1].toLowerCase() : '';
+    if (lowerBase.indexOf('member.bilibili.com/mall/upower-manage/qa') >= 0) {
+      if (qaKindPath === 'detail' && safeQaId !== '') {
+        normalizedUrl = 'https://www.bilibili.com/h5/upower/qa-detail?qa_id=' + safeQaId + '&navhide=1';
+      } else if (qaMid > 0) {
+        normalizedUrl = 'https://www.bilibili.com/h5/upower/qa-list?mid=' + String(qaMid) + '&navhide=1';
+      }
+    }
+    const out: ParsedBiliLink = makeEmptyLink('upower_qa', clean);
+    out.mid = qaMid;
+    out.qaId = safeQaId;
+    out.webUrl = normalizedUrl;
+    return out;
+  }
+  const upowerPageMatch: RegExpMatchArray | null =
+    basePath.match(/(?:^|\/)(?:h5\/upower|charge\/h5)\/(?:index|rights|detail)(?:\/|$)/i);
+  if (upowerPageMatch !== null && lowerBase.indexOf('bilibili.com') >= 0) {
+    const upMid: number = parsePositiveInt(
+      params['mid'] !== undefined ? safeDecode(params['mid'])
+        : (params['up_mid'] !== undefined ? safeDecode(params['up_mid']) : undefined)
+    );
+    let normalizedUrl: string = clean;
+    if (/^http:\/\//i.test(normalizedUrl)) {
+      normalizedUrl = 'https://' + normalizedUrl.substring(7);
+    } else if (!/^https?:\/\//i.test(normalizedUrl)) {
+      normalizedUrl = 'https://' + normalizedUrl;
+    }
+    const out: ParsedBiliLink = makeEmptyLink('upower', clean);
+    out.mid = upMid;
+    out.webUrl = normalizedUrl;
     return out;
   }
 

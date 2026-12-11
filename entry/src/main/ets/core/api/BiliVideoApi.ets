@@ -707,6 +707,9 @@ export class BiliVideoApi {
     const detailBvid: string = asStr(d['bvid']);
     const isChargeVideo: boolean = ChargeContentLabel.detectFromRaw(d);
     const isChargePreview: boolean = isChargeVideo && d['is_upower_preview'] === true && d['is_upower_play'] !== true;
+    const isChargeQa: boolean = isChargeVideo && (
+      d['is_upower_exclusive_with_qa'] === true || asNum(d['is_upower_exclusive_with_qa']) === 1
+    );
     if (detailBvid !== '') {
       ChargeContentLabel.rememberDefinitiveVideoCharge(detailBvid, isChargeVideo);
     }
@@ -879,7 +882,8 @@ export class BiliVideoApi {
       argueLink: noticeInfo.link !== '' ? noticeInfo.link : undefined,
       isAigc: isAigcVideo ? true : undefined,
       isChargeOnly: isChargeVideo ? true : undefined,
-      isChargePreview: isChargePreview ? true : undefined
+      isChargePreview: isChargePreview ? true : undefined,
+      isChargeQa: isChargeQa ? true : undefined
     };
   }
 

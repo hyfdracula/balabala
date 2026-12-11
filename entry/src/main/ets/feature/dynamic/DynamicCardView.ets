@@ -8,12 +8,13 @@ import { Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { RichEmoteText } from '../../common/RichEmoteText';
 import { Tokens } from '../../common/Tokens';
-import { DynamicFeedItem, VideoCardItem } from '../../common/Types';
+import { CommentJumpLink, DynamicFeedItem, DynamicQaJumpInfo, VideoCardItem } from '../../common/Types';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCoverMoreButton } from '../home/VideoCardView';
 import { VideoDetailPreview } from '../home/VideoDetailPreviewHost';
+import { DynamicUpowerQaCard } from './DynamicQaCard';
 import { DynamicReserveCard } from './DynamicReserveCard';
 
 export interface DynBucketEntry {
@@ -90,6 +91,7 @@ export class DynamicLayoutCalc {
     if (effectiveLayout === 'list') {
       const resInfo = item.reserve !== undefined ? item.reserve : item.origReserve;
       const resH: number = resInfo !== undefined ? (resInfo.desc3 !== '' ? 78 : 60) : 0;
+      const qaH: number = (item.upowerQa !== undefined || (item.origItem !== undefined && item.origItem.upowerQa !== undefined)) ? 48 : 0;
       const origImgsLen: number = item.origItem !== undefined ? item.origItem.images.length : 0;
       const hasOrigLive: boolean = item.origVideoBvid === '' && item.origItem !== undefined && (item.origItem.liveRoomId ?? 0) > 0;
       const hasThumb: boolean = (item.videoBvid !== '' && item.videoCover !== '')
@@ -99,12 +101,12 @@ export class DynamicLayoutCalc {
         || hasOrigLive
         || origImgsLen > 0;
       if (hasThumb) {
-        return 146 + resH;
+        return 146 + resH + qaH;
       }
       const charsPerLine: number = Math.max(12, Math.floor(innerW / 14));
       const textLines: number = item.text !== '' ? Math.min(3, Math.max(1, Math.ceil(item.text.length / charsPerLine))) : 0;
       const origH: number = (item.origAuthorName !== '' || item.origText !== '') ? 54 : 0;
-      return 66 + textLines * 19 + origH + resH;
+      return 66 + textLines * 19 + origH + resH + qaH;
     }
 
     if (effectiveLayout === 'large') {
@@ -129,6 +131,9 @@ export class DynamicLayoutCalc {
       }
       if (item.reserve !== undefined) {
         h += item.reserve.desc3 !== '' ? 88 : 68;
+      }
+      if (item.upowerQa !== undefined) {
+        h += 62;
       }
       const origImgsLenL: number = item.origItem !== undefined ? item.origItem.images.length : 0;
       const hasOrigLiveL: boolean = item.origVideoBvid === '' && item.origItem !== undefined && (item.origItem.liveRoomId ?? 0) > 0;
@@ -200,6 +205,9 @@ export class DynamicLayoutCalc {
       } else {
         h += item.reserve.desc3 !== '' ? 84 : 66;
       }
+    }
+    if (item.upowerQa !== undefined) {
+      h += isDense ? 40 : (isCompact ? 48 : 58);
     }
     const origImgsLenG: number = item.origItem !== undefined ? item.origItem.images.length : 0;
     const hasOrigLiveG: boolean = item.origVideoBvid === '' && item.origItem !== undefined && (item.origItem.liveRoomId ?? 0) > 0;
@@ -305,6 +313,7 @@ export struct DynamicFeedCard {
   onOpenVideo: (bvid: string, aid: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => void = () => {};
   onOpenLive: (roomId: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => void = () => {};
   onOpenImage: (url: string, geoId: string) => void = () => {};
+  onOpenLink: (link: CommentJumpLink) => void = () => {};
   onToggleLike: (item: DynamicFeedItem, idx: number) => void = () => {};
   onOpenRepost: (item: DynamicFeedItem) => void = () => {};
   onDelete: (item: DynamicFeedItem) => void = () => {};
@@ -326,6 +335,28 @@ export struct DynamicFeedCard {
 
   private readonly heroPrefix: string = HeroTransition.allocId('dyn');
   private lastVideoLongPressAt: number = 0;
+  private lastInlineLinkTapAt: number = 0;
+
+  private triggerInlineLink(link: CommentJumpLink): void {
+    if (this.isSwipeClickBlocked()) {
+      return;
+    }
+    this.lastInlineLinkTapAt = Date.now();
+    this.onOpenLink(link);
+  }
+
+  private triggerQaJump(qa: DynamicQaJumpInfo): void {
+    if (this.isSwipeClickBlocked() || qa.url === '') {
+      return;
+    }
+    this.lastInlineLinkTapAt = Date.now();
+    this.onOpenLink({
+      key: qa.url,
+      title: qa.title !== '' ? qa.title : '充电专属问答',
+      url: qa.url,
+      kind: 'upower_qa'
+    });
+  }
 
   private curItem(): DynamicFeedItem {
     const _rev: number = this.dynItemRev;
@@ -380,6 +411,9 @@ export struct DynamicFeedCard {
   }
 
   private openOrigDetailOrSelf(item: DynamicFeedItem): void {
+    if ((Date.now() - this.lastInlineLinkTapAt) < 280) {
+      return;
+    }
     if (this.canOpenOrigDetail(item) && item.origItem !== undefined) {
       this.onOpenDetail(item.origItem, false);
       return;
@@ -503,6 +537,9 @@ export struct DynamicFeedCard {
     }
     if (item.reserve !== undefined) {
       return item.reserve.desc3 !== '' ? '预约抽奖' : '预约';
+    }
+    if (item.upowerQa !== undefined) {
+      return '问答';
     }
     if (item.images.length > 0) {
       return '图文';
@@ -986,7 +1023,12 @@ export struct DynamicFeedCard {
                 fontSizeVal: 13.5,
                 fontColorVal: Tokens.fg,
                 lineHeightVal: 18.5,
-                maxLinesVal: 3
+                maxLinesVal: 3,
+                enableLinks: true,
+                jumpLinks: item.jumpLinks ?? [],
+                onLinkClick: (link: CommentJumpLink) => {
+                  this.triggerInlineLink(link);
+                }
               })
             } else if (this.listPrimaryTitle(item, this.listMediaKind(item)) !== '') {
               Text(this.listPrimaryTitle(item, this.listMediaKind(item)))
@@ -1037,7 +1079,12 @@ export struct DynamicFeedCard {
             fontSizeVal: 13.5,
             fontColorVal: Tokens.fg,
             lineHeightVal: 19,
-            maxLinesVal: 3
+            maxLinesVal: 3,
+            enableLinks: true,
+            jumpLinks: item.jumpLinks ?? [],
+            onLinkClick: (link: CommentJumpLink) => {
+              this.triggerInlineLink(link);
+            }
           })
         }
         if (item.origAuthorName !== '' || item.origText !== '' || item.origReserve !== undefined || item.origItem !== undefined) {
@@ -1095,6 +1142,17 @@ export struct DynamicFeedCard {
                 onOpenLive: this.onOpenLive
               })
             }
+            if (item.origItem !== undefined && item.origItem.upowerQa !== undefined) {
+              DynamicUpowerQaCard({
+                qa: item.origItem.upowerQa,
+                compact: true,
+                inRepost: true,
+                authorName: item.origAuthorName !== '' ? item.origAuthorName : item.authorName,
+                onOpen: (qa: DynamicQaJumpInfo) => {
+                  this.triggerQaJump(qa);
+                }
+              })
+            }
           }
           .width('100%')
           .padding(8)
@@ -1129,6 +1187,17 @@ export struct DynamicFeedCard {
           authorFace: '',
           onOpenVideo: this.onOpenVideo,
           onOpenLive: this.onOpenLive
+        })
+      }
+
+      if (item.upowerQa !== undefined) {
+        DynamicUpowerQaCard({
+          qa: item.upowerQa,
+          compact: true,
+          authorName: item.authorName,
+          onOpen: (qa: DynamicQaJumpInfo) => {
+            this.triggerQaJump(qa);
+          }
         })
       }
 
@@ -1205,7 +1274,12 @@ export struct DynamicFeedCard {
           fontSizeVal: dense ? 11.5 : (compact ? 12.5 : (isLarge ? Tokens.fsBody : 13.5)),
           fontColorVal: Tokens.fg,
           lineHeightVal: dense ? 16 : (compact ? 18 : (isLarge ? 21 : 19.5)),
-          maxLinesVal: dense ? 2 : (compact ? 3 : (isLarge ? 6 : 4))
+          maxLinesVal: dense ? 2 : (compact ? 3 : (isLarge ? 6 : 4)),
+          enableLinks: true,
+          jumpLinks: item.jumpLinks ?? [],
+          onLinkClick: (link: CommentJumpLink) => {
+            this.triggerInlineLink(link);
+          }
         })
       }
 
@@ -1628,6 +1702,19 @@ export struct DynamicFeedCard {
           authorFace: item.authorFace,
           onOpenVideo: this.onOpenVideo,
           onOpenLive: this.onOpenLive
+        })
+      }
+
+      // 充电专属问答快捷跳转卡片
+      if (item.upowerQa !== undefined) {
+        DynamicUpowerQaCard({
+          qa: item.upowerQa,
+          compact: compact,
+          dense: dense,
+          authorName: item.authorName,
+          onOpen: (qa: DynamicQaJumpInfo) => {
+            this.triggerQaJump(qa);
+          }
         })
       }
 
@@ -2066,6 +2153,18 @@ export struct DynamicFeedCard {
               onOpenLive: this.onOpenLive
             })
           }
+          if (item.origItem !== undefined && item.origItem.upowerQa !== undefined) {
+            DynamicUpowerQaCard({
+              qa: item.origItem.upowerQa,
+              compact: compact,
+              dense: dense,
+              inRepost: true,
+              authorName: item.origAuthorName !== '' ? item.origAuthorName : item.authorName,
+              onOpen: (qa: DynamicQaJumpInfo) => {
+                this.triggerQaJump(qa);
+              }
+            })
+          }
         }
         .width('100%')
         .padding(dense ? 6 : (compact ? 8 : 10))
@@ -2106,6 +2205,9 @@ export struct DynamicFeedCard {
     .shadow(Mat.cardShadow(this.hdsOn))
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: this.layoutMode === 'large' ? 0.985 : 0.975 })
     .onClick(() => {
+      if ((Date.now() - this.lastInlineLinkTapAt) < 280) {
+        return;
+      }
       this.onOpenDetail(this.curItem(), false);
     })
   }

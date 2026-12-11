@@ -9,7 +9,8 @@ import {
   DynamicDetailRouteParam,
   DynamicFeedItem,
   PlayerRouteParam,
-  UpSpaceRouteParam
+  UpSpaceRouteParam,
+  WebRouteParam
 } from './Types';
 
 export interface InAppLinkOpenOptions {
@@ -225,6 +226,24 @@ export class BiliLinkNavigator {
         item: BiliLinkNavigator.buildSeedDynamic(dynId, titleHint)
       };
       opts.stack.pushPathByName('dynamic_detail', dp);
+      return;
+    }
+
+    if (parsed.kind === 'upower_qa' || parsed.kind === 'upower') {
+      const targetUrl: string = (parsed.webUrl !== undefined && parsed.webUrl !== '') ? parsed.webUrl : cleanUrl;
+      const defaultTitle: string = parsed.kind === 'upower_qa'
+        ? ((parsed.qaId !== undefined && parsed.qaId !== '') ? '充电专属问答详情' : '充电专属问答')
+        : '充电专属';
+      const resolvedTitle: string = (titleHint !== '' && titleHint !== '网页链接' && !/^https?:\/\//i.test(titleHint))
+        ? titleHint
+        : defaultTitle;
+      const webParam: WebRouteParam = {
+        url: targetUrl,
+        title: resolvedTitle,
+        upMid: parsed.mid > 0 ? Math.floor(parsed.mid) : undefined,
+        qaId: (parsed.qaId !== undefined && parsed.qaId !== '') ? parsed.qaId : undefined
+      };
+      opts.stack.pushPathByName('web_view', webParam);
       return;
     }
 

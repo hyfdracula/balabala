@@ -1235,7 +1235,9 @@ export struct DynamicTabPage {
             origItem: cur.origItem,
             contentNotice: cur.contentNotice,
             contentNoticeLink: cur.contentNoticeLink,
-            isAigc: cur.isAigc
+            isAigc: cur.isAigc,
+            jumpLinks: cur.jumpLinks,
+            upowerQa: cur.upowerQa
           };
           cloned[idx] = updated;
           this.items = cloned;
@@ -2009,6 +2011,16 @@ export struct DynamicTabPage {
             },
             onOpenImage: (url: string, geoId: string) => {
               this.openBigImage(url, geoId);
+            },
+            onOpenLink: (link: CommentJumpLink) => {
+              if (this.isSwipeClickBlocked()) {
+                return;
+              }
+              void BiliLinkNavigator.open({
+                stack: this.stack,
+                rawUrl: link.url !== '' ? link.url : link.key,
+                titleHint: link.title
+              });
             },
             onToggleLike: (d: DynamicFeedItem, idx: number) => {
               this.toggleLike(d, idx);

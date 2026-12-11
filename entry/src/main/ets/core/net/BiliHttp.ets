@@ -19,6 +19,11 @@ const WBI_MIXIN_TAB: number[] = [
   27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13
 ];
 
+export interface HttpCookieEntry {
+  name: string;
+  value: string;
+}
+
 export interface HttpJsonResult {
   ok: boolean;
   statusCode: number;
@@ -335,6 +340,18 @@ export class BiliHttp {
       }
     });
     return parts.join('; ');
+  }
+
+  static cookieEntries(): HttpCookieEntry[] {
+    BiliHttp.initCookies();
+    const out: HttpCookieEntry[] = [];
+    BiliHttp.cookies.forEach((v: string, k: string) => {
+      if (k !== '' && !BiliHttp.isInvalidOrDeletedCookie(k, v)) {
+        const outV: string = k === 'SESSDATA' ? v.replace(/,/g, '%2C') : v;
+        out.push({ name: k, value: outV });
+      }
+    });
+    return out;
   }
 
   static setCookiePair(name: string, value: string): void {

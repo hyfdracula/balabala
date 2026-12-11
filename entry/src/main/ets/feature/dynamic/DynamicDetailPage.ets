@@ -27,6 +27,7 @@ import {
   CommentJumpTarget,
   DynamicDetailRouteParam,
   DynamicFeedItem,
+  DynamicQaJumpInfo,
   PlayerRouteParam,
   UpSpaceRouteParam,
   UploadedDynPic,
@@ -41,6 +42,7 @@ import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCoverMoreButton } from '../home/VideoCardView';
 import { VideoDetailPreview } from '../home/VideoDetailPreviewHost';
+import { DynamicUpowerQaCard } from './DynamicQaCard';
 import { DynamicReserveCard } from './DynamicReserveCard';
 
 /**
@@ -348,7 +350,9 @@ export struct DynamicDetailPage {
           contentNoticeLink: (full.contentNoticeLink !== undefined && full.contentNoticeLink !== '')
             ? full.contentNoticeLink
             : prev.contentNoticeLink,
-          isAigc: (full.isAigc === true || prev.isAigc === true) ? true : undefined
+          isAigc: (full.isAigc === true || prev.isAigc === true) ? true : undefined,
+          jumpLinks: (full.jumpLinks !== undefined && full.jumpLinks.length > 0) ? full.jumpLinks : prev.jumpLinks,
+          upowerQa: full.upowerQa !== undefined ? full.upowerQa : prev.upowerQa
         };
       }
     }
@@ -532,6 +536,9 @@ export struct DynamicDetailPage {
   }
 
   private openOrigDynamic(): void {
+    if ((Date.now() - this.lastCommentLinkTapAt) < 280) {
+      return;
+    }
     const orig: DynamicFeedItem | null = this.origTarget();
     if (orig === null || orig.id === '' || orig.id === '0' || orig.type === 'DYNAMIC_TYPE_NONE') {
       return;
@@ -655,7 +662,9 @@ export struct DynamicDetailPage {
           origItem: cur.origItem,
           contentNotice: cur.contentNotice,
           contentNoticeLink: cur.contentNoticeLink,
-          isAigc: cur.isAigc
+          isAigc: cur.isAigc,
+          jumpLinks: cur.jumpLinks,
+          upowerQa: cur.upowerQa
         };
       } else {
         Toast.err('点赞操作失败');
@@ -1797,6 +1806,7 @@ export struct DynamicDetailPage {
                     fontColorVal: Tokens.fg,
                     lineHeightVal: 23,
                     enableLinks: true,
+                    jumpLinks: this.dyn.jumpLinks ?? [],
                     onLinkClick: (link: CommentJumpLink) => {
                       this.openCommentLink(link, false);
                     }
@@ -2079,6 +2089,23 @@ export struct DynamicDetailPage {
                   })
                 }
 
+                // 充电专属问答快捷跳转卡片
+                if (this.dyn.upowerQa !== undefined) {
+                  DynamicUpowerQaCard({
+                    qa: this.dyn.upowerQa,
+                    isDetail: true,
+                    authorName: this.dyn.authorName,
+                    onOpen: (qa: DynamicQaJumpInfo) => {
+                      this.openCommentLink({
+                        key: qa.url,
+                        title: qa.title !== '' ? qa.title : '充电专属问答',
+                        url: qa.url,
+                        kind: 'upower_qa'
+                      }, false);
+                    }
+                  })
+                }
+
                 // 转发原动态完整展示（支持点击发布者进主页、点击引用卡片直达原动态详情）
                 if (this.dyn.origAuthorName !== '' || this.dyn.origVideoTitle !== '' || this.dyn.origText !== '' ||
                   this.dyn.origReserve !== undefined || this.dyn.origItem !== undefined) {
@@ -2122,6 +2149,7 @@ export struct DynamicDetailPage {
                         fontColorVal: Tokens.dim,
                         lineHeightVal: 20,
                         enableLinks: true,
+                        jumpLinks: this.dyn.origItem !== undefined ? (this.dyn.origItem.jumpLinks ?? []) : [],
                         onLinkClick: (link: CommentJumpLink) => {
                           this.openCommentLink(link, false);
                         }
@@ -2279,6 +2307,22 @@ export struct DynamicDetailPage {
                         },
                         onOpenLive: (roomId: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => {
                           this.openLiveRoom(roomId, title, cover, upName, upMid, upFace);
+                        }
+                      })
+                    }
+                    if (this.dyn.origItem !== undefined && this.dyn.origItem.upowerQa !== undefined) {
+                      DynamicUpowerQaCard({
+                        qa: this.dyn.origItem.upowerQa,
+                        isDetail: true,
+                        inRepost: true,
+                        authorName: this.dyn.origAuthorName !== '' ? this.dyn.origAuthorName : this.dyn.authorName,
+                        onOpen: (qa: DynamicQaJumpInfo) => {
+                          this.openCommentLink({
+                            key: qa.url,
+                            title: qa.title !== '' ? qa.title : '充电专属问答',
+                            url: qa.url,
+                            kind: 'upower_qa'
+                          }, false);
                         }
                       })
                     }

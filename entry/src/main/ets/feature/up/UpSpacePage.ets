@@ -1,4 +1,5 @@
 import { resolveListColumns, resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
+import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { ChargeContentLabel, ChargeCoverBadge, ChargeInlineBadge } from '../../common/ChargeContentLabel';
 import {
   EmptyStateView,
@@ -13,14 +14,17 @@ import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
+import { RichEmoteText } from '../../common/RichEmoteText';
 import { SafeArea } from '../../common/SafeArea';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
   ArticleDetailRouteParam,
+  CommentJumpLink,
   DynamicDetailRouteParam,
   DynamicFeedItem,
+  DynamicQaJumpInfo,
   PlayerRouteParam,
   RelationsRouteParam,
   UpSpaceRouteParam,
@@ -41,6 +45,7 @@ import { BiliHttp } from '../../core/net/BiliHttp';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCardView } from '../home/VideoCardView';
+import { DynamicUpowerQaCard } from '../dynamic/DynamicQaCard';
 import { DynamicReserveCard } from '../dynamic/DynamicReserveCard';
 
 const UP_MAIN_TABS: SegmentOption[] = [
@@ -168,6 +173,7 @@ export struct UpSpacePage {
 
   private dynOffset: string = '';
   private dynLoadedOnce: boolean = false;
+  private lastDynLinkTapAt: number = 0;
 
   private articlePageNum: number = 1;
   private articleOpusOffset: string = '';
@@ -1007,7 +1013,31 @@ export struct UpSpacePage {
     this.stack.pushPathByName('article_detail', ap);
   }
 
+  private openDynLink(link: CommentJumpLink): void {
+    this.lastDynLinkTapAt = Date.now();
+    void BiliLinkNavigator.open({
+      stack: this.stack,
+      rawUrl: link.url !== '' ? link.url : link.key,
+      titleHint: link.title
+    });
+  }
+
+  private openDynQa(qa: DynamicQaJumpInfo): void {
+    if (qa.url === '') {
+      return;
+    }
+    this.lastDynLinkTapAt = Date.now();
+    void BiliLinkNavigator.open({
+      stack: this.stack,
+      rawUrl: qa.url,
+      titleHint: qa.title !== '' ? qa.title : '充电专属问答'
+    });
+  }
+
   private openDynamicDetail(d: DynamicFeedItem): void {
+    if ((Date.now() - this.lastDynLinkTapAt) < 280) {
+      return;
+    }
     Haptics.tap();
     if (d.type === 'DYNAMIC_TYPE_ARTICLE' && d.id !== '') {
       const ap: ArticleDetailRouteParam = {
@@ -2294,13 +2324,18 @@ export struct UpSpacePage {
                 .width('100%')
 
                 if (d.text !== '') {
-                  Text(d.text)
-                    .fontSize(Tokens.fsBody)
-                    .fontColor(Tokens.fg)
-                    .lineHeight(20)
-                    .maxLines(4)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    .width('100%')
+                  RichEmoteText({
+                    content: d.text,
+                    fontSizeVal: Tokens.fsBody,
+                    fontColorVal: Tokens.fg,
+                    lineHeightVal: 20,
+                    maxLinesVal: 4,
+                    enableLinks: true,
+                    jumpLinks: d.jumpLinks ?? [],
+                    onLinkClick: (link: CommentJumpLink) => {
+                      this.openDynLink(link);
+                    }
+                  })
                 }
 
                 if (d.videoCover !== '' && d.videoTitle !== '') {
@@ -2563,6 +2598,26 @@ export struct UpSpacePage {
                     },
                     onOpenLive: (roomId: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => {
                       this.openDynLive(roomId, title, cover, upName, upMid, upFace);
+                    }
+                  })
+                }
+
+                if (d.upowerQa !== undefined) {
+                  DynamicUpowerQaCard({
+                    qa: d.upowerQa,
+                    compact: false,
+                    authorName: d.authorName !== '' ? d.authorName : this.param.name,
+                    onOpen: (qa: DynamicQaJumpInfo) => {
+                      this.openDynQa(qa);
+                    }
+                  })
+                } else if (d.origItem !== undefined && d.origItem.upowerQa !== undefined) {
+                  DynamicUpowerQaCard({
+                    qa: d.origItem.upowerQa,
+                    compact: true,
+                    authorName: d.origAuthorName !== '' ? d.origAuthorName : this.param.name,
+                    onOpen: (qa: DynamicQaJumpInfo) => {
+                      this.openDynQa(qa);
                     }
                   })
                 }

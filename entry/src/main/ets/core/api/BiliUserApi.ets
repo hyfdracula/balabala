@@ -1,11 +1,14 @@
 import { fileIo } from '@kit.CoreFileKit';
 import { AiContentLabel, ContentNoticeInfo } from '../../common/AiContentLabel';
+import { ParsedBiliLink, parseBiliLink } from '../../common/BiliLinkParser';
 import { ChargeContentLabel } from '../../common/ChargeContentLabel';
 import { DiagLog } from '../../common/DiagLog';
 import { Format } from '../../common/Format';
 import {
+  CommentJumpLink,
   DynamicFeedItem,
   DynamicLiveUpItem,
+  DynamicQaJumpInfo,
   DynamicReserveInfo,
   DynamicUpItem,
   FansMedalItem,
@@ -432,6 +435,150 @@ function parseReserveAdditional(
   return undefined;
 }
 
+function normalizeDynJumpUrl(raw: string): string {
+  let s: string = raw.trim();
+  if (s === '') {
+    return '';
+  }
+  if (s.startsWith('//')) {
+    s = 'https:' + s;
+  } else if (/^http:\/\//i.test(s)) {
+    s = 'https://' + s.substring(7);
+  }
+  return s;
+}
+
+function buildQaJumpFromUrl(
+  rawUrl: string,
+  titleHint: string,
+  subtitleHint: string,
+  fallbackMid: number
+): DynamicQaJumpInfo | undefined {
+  const norm: string = normalizeDynJumpUrl(rawUrl);
+  if (norm === '') {
+    return undefined;
+  }
+  const parsed: ParsedBiliLink | null = parseBiliLink(norm);
+  if (parsed === null || parsed.kind !== 'upower_qa') {
+    return undefined;
+  }
+  const finalUrl: string = (parsed.webUrl !== undefined && parsed.webUrl !== '') ? parsed.webUrl : norm;
+  const cleanTitle: string = titleHint.trim();
+  const useDefaultTitle: boolean = cleanTitle === '' || cleanTitle === '网页链接' || /^https?:\/\//i.test(cleanTitle);
+  const title: string = useDefaultTitle
+    ? ((parsed.qaId !== undefined && parsed.qaId !== '') ? '充电专属问答详情' : '充电专属问答')
+    : cleanTitle;
+  const midVal: number = parsed.mid > 0 ? parsed.mid : (fallbackMid > 0 ? fallbackMid : 0);
+  return {
+    url: finalUrl,
+    title: title,
+    subtitle: subtitleHint.trim() !== '' ? subtitleHint.trim() : undefined,
+    mid: midVal > 0 ? midVal : undefined,
+    qaId: (parsed.qaId !== undefined && parsed.qaId !== '') ? parsed.qaId : undefined
+  };
+}
+
+function extractRichTextJumpLinks(rawNodes: Object | undefined, out: CommentJumpLink[]): void {
+  if (!Array.isArray(rawNodes) || rawNodes.length === 0) {
+    return;
+  }
+  for (let i = 0; i < rawNodes.length; i++) {
+    const node: Record<string, Object> | null = asObj(rawNodes[i] as Object);
+    if (node === null) {
+      continue;
+    }
+    const rawJump: string = normalizeDynJumpUrl(asStr(node['jump_url']));
+    if (rawJump === '') {
+      continue;
+    }
+    const parsed: ParsedBiliLink | null = parseBiliLink(rawJump);
+    if (parsed === null) {
+      continue;
+    }
+    const origText: string = asStr(node['orig_text']).trim();
+    const nodeText: string = asStr(node['text']).trim();
+    const key: string = origText !== '' ? origText : nodeText;
+    if (key === '') {
+      continue;
+    }
+    let dup: boolean = false;
+    for (let j = 0; j < out.length; j++) {
+      if (out[j].key === key) {
+        dup = true;
+        break;
+      }
+    }
+    if (dup) {
+      continue;
+    }
+    const isGenericLabel: boolean = nodeText === '' || nodeText === '网页链接' || /^https?:\/\//i.test(nodeText);
+    let title: string = nodeText !== '' ? nodeText : key;
+    if (parsed.kind === 'upower_qa' && isGenericLabel) {
+      title = (parsed.qaId !== undefined && parsed.qaId !== '') ? '充电专属问答详情' : '充电专属问答';
+    } else if (parsed.kind === 'upower' && isGenericLabel) {
+      title = '充电专属';
+    }
+    out.push({
+      key: key,
+      title: title,
+      url: (parsed.webUrl !== undefined && parsed.webUrl !== '') ? parsed.webUrl : rawJump,
+      kind: parsed.kind
+    });
+  }
+}
+
+function extractUpowerQaFromCardObj(
+  obj: Record<string, Object> | null,
+  authorMid: number
+): DynamicQaJumpInfo | undefined {
+  if (obj === null) {
+    return undefined;
+  }
+  const btnObj: Record<string, Object> | null = asObj(obj['button']);
+  const checkObj: Record<string, Object> | null = btnObj !== null ? asObj(btnObj['check']) : null;
+  const titleHint: string = asStr(obj['title']).trim() !== ''
+    ? asStr(obj['title']).trim()
+    : asStr(obj['head_text']).trim();
+  const subHint: string = asStr(obj['desc1']).trim() !== ''
+    ? asStr(obj['desc1']).trim()
+    : (asStr(obj['desc']).trim() !== '' ? asStr(obj['desc']).trim() : asStr(obj['hint_message']).trim());
+  const urlCandidates: string[] = [
+    asStr(obj['jump_url']),
+    asStr(obj['url']),
+    btnObj !== null ? asStr(btnObj['jump_url']) : '',
+    checkObj !== null ? asStr(checkObj['jump_url']) : ''
+  ];
+  for (let i = 0; i < urlCandidates.length; i++) {
+    const hit: DynamicQaJumpInfo | undefined = buildQaJumpFromUrl(urlCandidates[i], titleHint, subHint, authorMid);
+    if (hit !== undefined) {
+      return hit;
+    }
+  }
+  const rawQaId: string = asStr(obj['qa_id']).trim();
+  if (/^\d+$/.test(rawQaId) && Number(rawQaId) > 0) {
+    return {
+      url: 'https://www.bilibili.com/h5/upower/qa-detail?qa_id=' + rawQaId + '&navhide=1&prePage=dynamic',
+      title: titleHint !== '' ? titleHint : '充电专属问答详情',
+      subtitle: subHint !== '' ? subHint : undefined,
+      mid: authorMid > 0 ? authorMid : undefined,
+      qaId: rawQaId
+    };
+  }
+  return undefined;
+}
+
+function extractUpowerQaFromText(text: string, authorMid: number): DynamicQaJumpInfo | undefined {
+  if (text === '') {
+    return undefined;
+  }
+  const urlRe: RegExp = /(?:https?:\/\/)?(?:(?:www|m|member)\.)?bilibili\.com\/(?:(?:h5\/upower|charge\/h5)\/qa-[a-z-]+|mall\/upower-manage\/qa\/(?:list|detail))[^\s\u4e00-\u9fff<>'"`()[\]{}，。！？；：、（）【】《》]*/i;
+  const m: RegExpMatchArray | null = text.match(urlRe);
+  if (m !== null && m.length > 0) {
+    return buildQaJumpFromUrl(m[0], '', '', authorMid);
+  }
+  return undefined;
+}
+
 function parseDynamicItem(raw: Record<string, Object>, depth: number = 0): DynamicFeedItem | null {
   const idStr: string = asStr(raw['id_str']);
   const id: string = idStr !== '' ? idStr : asStr(raw['id']);
@@ -449,6 +596,10 @@ function parseDynamicItem(raw: Record<string, Object>, depth: number = 0): Dynam
 
   let text: string = '';
   const images: string[] = [];
+  const jumpLinks: CommentJumpLink[] = [];
+  let upowerQa: DynamicQaJumpInfo | undefined = undefined;
+  const authorMidVal: number = author !== null ? asNum(author['mid']) : 0;
+  const pubActionVal: string = author !== null ? asStr(author['pub_action']) : '';
   let videoBvid: string = '';
   let videoAid: number = 0;
   let videoTitle: string = '';
@@ -467,6 +618,7 @@ function parseDynamicItem(raw: Record<string, Object>, depth: number = 0): Dynam
     if (desc !== null) {
       text = asStr(desc['text']);
       BiliEmoteApi.registerFromRichNodes(desc['rich_text_nodes']);
+      extractRichTextJumpLinks(desc['rich_text_nodes'], jumpLinks);
     }
     const major: Record<string, Object> | null = asObj(dyn['major']);
     if (major !== null) {
@@ -546,6 +698,7 @@ function parseDynamicItem(raw: Record<string, Object>, depth: number = 0): Dynam
         const summary: Record<string, Object> | null = asObj(opus['summary']);
         if (summary !== null) {
           BiliEmoteApi.registerFromRichNodes(summary['rich_text_nodes']);
+          extractRichTextJumpLinks(summary['rich_text_nodes'], jumpLinks);
           if (text === '') {
             text = asStr(summary['text']);
           }
@@ -656,6 +809,12 @@ function parseDynamicItem(raw: Record<string, Object>, depth: number = 0): Dynam
         isGoods = true;
       }
       reserveInfo = parseReserveAdditional(additional, id);
+      if (upowerQa === undefined) {
+        upowerQa = extractUpowerQaFromCardObj(asObj(additional['qa']), authorMidVal) ??
+          extractUpowerQaFromCardObj(asObj(additional['upower_qa']), authorMidVal) ??
+          extractUpowerQaFromCardObj(asObj(additional['upower_common']), authorMidVal) ??
+          extractUpowerQaFromCardObj(asObj(additional['common']), authorMidVal);
+      }
     }
     const major: Record<string, Object> | null = asObj(dyn['major']);
     if (major !== null) {
@@ -666,6 +825,13 @@ function parseDynamicItem(raw: Record<string, Object>, depth: number = 0): Dynam
         asObj(major['blocked']) !== null
       ) {
         isChargeOnly = true;
+      }
+      if (upowerQa === undefined) {
+        upowerQa = extractUpowerQaFromCardObj(asObj(major['qa']), authorMidVal) ??
+          extractUpowerQaFromCardObj(asObj(major['upower_qa']), authorMidVal) ??
+          extractUpowerQaFromCardObj(asObj(major['upower_common']), authorMidVal) ??
+          extractUpowerQaFromCardObj(asObj(major['blocked']), authorMidVal) ??
+          extractUpowerQaFromCardObj(asObj(major['common']), authorMidVal);
       }
       const arc: Record<string, Object> | null = asObj(major['archive']);
       if (arc !== null) {
@@ -725,14 +891,36 @@ function parseDynamicItem(raw: Record<string, Object>, depth: number = 0): Dynam
   const cmtObj: Record<string, Object> | null = stat !== null ? asObj(stat['comment']) : null;
   const fwdObj: Record<string, Object> | null = stat !== null ? asObj(stat['forward']) : null;
 
+  if (upowerQa === undefined) {
+    for (let i = 0; i < jumpLinks.length; i++) {
+      if (jumpLinks[i].kind === 'upower_qa') {
+        upowerQa = buildQaJumpFromUrl(jumpLinks[i].url, jumpLinks[i].title, '', authorMidVal);
+        if (upowerQa !== undefined) {
+          break;
+        }
+      }
+    }
+  }
+  if (upowerQa === undefined) {
+    upowerQa = extractUpowerQaFromText(text, authorMidVal);
+  }
+  if (upowerQa === undefined && isChargeOnly && authorMidVal > 0 &&
+    (pubActionVal.indexOf('提问') >= 0 || pubActionVal.indexOf('问答') >= 0 || text.indexOf('充电专属问答') >= 0)) {
+    upowerQa = {
+      url: 'https://www.bilibili.com/h5/upower/qa-list?mid=' + String(authorMidVal) + '&navhide=1&prePage=dynamic',
+      title: '充电专属问答',
+      mid: authorMidVal
+    };
+  }
+
   return {
     id: id,
     type: asStr(raw['type']),
-    authorMid: author !== null ? asNum(author['mid']) : 0,
+    authorMid: authorMidVal,
     authorName: author !== null ? asStr(author['name']) : '',
     authorFace: author !== null ? Format.imgUrl(asStr(author['face']), 120) : '',
     pubTime: author !== null ? asStr(author['pub_time']) : '',
-    pubAction: author !== null ? asStr(author['pub_action']) : '',
+    pubAction: pubActionVal,
     text: text,
     images: images,
     videoBvid: videoBvid,
@@ -765,7 +953,9 @@ function parseDynamicItem(raw: Record<string, Object>, depth: number = 0): Dynam
     origItem: origItem,
     contentNotice: contentNotice !== '' ? contentNotice : undefined,
     contentNoticeLink: contentNoticeLink !== '' ? contentNoticeLink : undefined,
-    isAigc: isAigc ? true : undefined
+    isAigc: isAigc ? true : undefined,
+    jumpLinks: jumpLinks.length > 0 ? jumpLinks : undefined,
+    upowerQa: upowerQa
   };
 }
 
@@ -1416,7 +1606,7 @@ export class BiliUserApi {
     const params: Record<string, string> = {
       'host_mid': String(hostMid),
       'timezone_offset': '-480',
-      'features': 'itemOpusStyle,opusBigCover,forwardListHidden,cardsEnhance,eva3CardOpus,eva3CardVideo',
+      'features': DYN_FEED_FEATURES,
       'web_location': '333.999'
     };
     if (offset !== '') {
@@ -1492,6 +1682,8 @@ export class BiliUserApi {
         }
         const statObj: Record<string, Object> | null = asObj(obj['stat']);
         const authObj: Record<string, Object> | null = asObj(obj['author']);
+        const opContent: string = asStr(obj['content']);
+        const opQa: DynamicQaJumpInfo | undefined = extractUpowerQaFromText(opContent, hostMid);
         opOut.push({
           id: oid,
           type: 'DYNAMIC_TYPE_OPUS',
@@ -1502,7 +1694,7 @@ export class BiliUserApi {
             : fallbackAuthorFace,
           pubTime: asStr(obj['pub_time']),
           pubAction: '发布了动态',
-          text: asStr(obj['content']),
+          text: opContent,
           images: imgs,
           videoBvid: '',
           videoAid: 0,
@@ -1520,7 +1712,9 @@ export class BiliUserApi {
           origText: '',
           origVideoBvid: '',
           origVideoTitle: '',
-          origVideoCover: ''
+          origVideoCover: '',
+          isChargeOnly: opQa !== undefined ? true : undefined,
+          upowerQa: opQa
         });
       }
     }
@@ -1540,7 +1734,7 @@ export class BiliUserApi {
     const params: Record<string, string> = {
       'id': dynId,
       'timezone_offset': '-480',
-      'features': 'itemOpusStyle,opusBigCover,cardsEnhance,eva3CardOpus,eva3CardVideo'
+      'features': DYN_FEED_FEATURES
     };
     const hdr: Record<string, string> = { 'referer': 'https://t.bilibili.com/' + dynId };
     let res: HttpJsonResult = await BiliHttp.getJson(

@@ -104,8 +104,11 @@ export function isBiliSiteUrlOrId(raw: string): boolean {
       return pathPart.length > 1 && !isCommercialShortPath(pathPart);
     }
     if (host === 'bilibili.com' || host.endsWith('.bilibili.com')) {
+      if (host === 'member.bilibili.com') {
+        return pathPart.toLowerCase().indexOf('/mall/upower-manage/qa') >= 0;
+      }
       if (host === 'search.bilibili.com' || host === 'mall.bilibili.com' ||
-        host === 'show.bilibili.com' || host === 'member.bilibili.com' ||
+        host === 'show.bilibili.com' ||
         host === 'account.bilibili.com') {
         return false;
       }
@@ -118,7 +121,7 @@ export function isBiliSiteUrlOrId(raw: string): boolean {
     const pathPart: string = slashIdx >= 0 ? s.substring(slashIdx) : '';
     return pathPart.length > 1 && !isCommercialShortPath(pathPart);
   }
-  if (/^(?:(?:www|m|space|live|t|bangumi)\.)?bilibili\.com\/\S+/i.test(s)) {
+  if (/^(?:(?:www|m|space|live|t|bangumi|member)\.)?bilibili\.com\/\S+/i.test(s)) {
     return true;
   }
   if (/^BV1[0-9A-Za-z]{9}$/.test(s)) {
@@ -250,7 +253,7 @@ export function extractCommentJumpMeta(contentObj: Record<string, Object> | null
     }
 
     const apiTitle: string = entry !== null ? asStr(entry['title']).trim() : '';
-    const title: string = apiTitle !== '' ? apiTitle : cleanKey;
+    const title: string = friendlyLinkTitle(apiTitle, cleanKey, chosenParsed);
     const item: CommentJumpLink = {
       key: cleanKey,
       title: title,
@@ -308,6 +311,23 @@ function buildLocalLinkLookup(jumpLinks: CommentJumpLink[]): Map<string, Comment
   return map;
 }
 
+function friendlyLinkTitle(rawTitle: string, fallbackKey: string, parsed: ParsedBiliLink): string {
+  const cleanTitle: string = rawTitle.trim();
+  const isGenericOrRawUrl: boolean = cleanTitle === '' || cleanTitle === '网页链接' ||
+    /^https?:\/\//i.test(cleanTitle) || /^(?:www|m|member)\.bilibili\.com\//i.test(cleanTitle);
+  if (parsed.kind === 'upower_qa' && isGenericOrRawUrl) {
+    const lowUrl: string = (parsed.webUrl ?? parsed.sourceUri).toLowerCase();
+    if ((parsed.qaId !== undefined && parsed.qaId !== '') || lowUrl.indexOf('qa-detail') >= 0) {
+      return '充电专属问答详情';
+    }
+    return '充电专属问答';
+  }
+  if (parsed.kind === 'upower' && isGenericOrRawUrl) {
+    return '充电专属';
+  }
+  return cleanTitle !== '' ? cleanTitle : fallbackKey;
+}
+
 function resolveLinkMeta(rawMatch: string, localMap: Map<string, CommentJumpLink>): CommentJumpLink | null {
   const exact: CommentJumpLink | undefined = localMap.get(rawMatch);
   if (exact !== undefined) {
@@ -333,8 +353,8 @@ function resolveLinkMeta(rawMatch: string, localMap: Map<string, CommentJumpLink
   }
   return {
     key: rawMatch,
-    title: rawMatch,
-    url: rawMatch,
+    title: friendlyLinkTitle('', rawMatch, parsed),
+    url: parsed.webUrl !== undefined && parsed.webUrl !== '' ? parsed.webUrl : rawMatch,
     kind: parsed.kind
   };
 }
@@ -455,7 +475,7 @@ function scanPlainTextLinks(
   }
 
   // 2. B 站显式 URL / 协议 / 裸域名链接扫描
-  const urlRe: RegExp = /(?:https?:\/\/(?:(?:[0-9A-Za-z-]+\.)*bilibili\.com|b23\.tv|b22\.top|acg\.tv)\/[^\s\u4e00-\u9fff<>'"`()[\]{}，。！？；：、（）【】《》]+|bilibili:\/\/[^\s\u4e00-\u9fff<>'"`()[\]{}，。！？；：、（）【】《》]+|(?:(?:www|m|space|live|t|bangumi)\.)?bilibili\.com\/[^\s\u4e00-\u9fff<>'"`()[\]{}，。！？；：、（）【】《》]+|(?:b23\.tv|b22\.top|acg\.tv)\/[0-9A-Za-z._~/?#&=%+-]+)/gi;
+  const urlRe: RegExp = /(?:https?:\/\/(?:(?:[0-9A-Za-z-]+\.)*bilibili\.com|b23\.tv|b22\.top|acg\.tv)\/[^\s\u4e00-\u9fff<>'"`()[\]{}，。！？；：、（）【】《》]+|bilibili:\/\/[^\s\u4e00-\u9fff<>'"`()[\]{}，。！？；：、（）【】《》]+|(?:(?:www|m|space|live|t|bangumi|member)\.)?bilibili\.com\/[^\s\u4e00-\u9fff<>'"`()[\]{}，。！？；：、（）【】《》]+|(?:b23\.tv|b22\.top|acg\.tv)\/[0-9A-Za-z._~/?#&=%+-]+)/gi;
   let m: RegExpExecArray | null = urlRe.exec(plainText);
   while (m !== null) {
     const cleaned: string = stripTrailingPunctuation(m[0]);
