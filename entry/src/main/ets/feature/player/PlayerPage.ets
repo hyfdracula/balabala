@@ -15452,10 +15452,16 @@ export struct PlayerPage {
         SymbolGlyph(this.isPlaying ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
           .fontSize(this.ctrlBotPlayIcon())
           .maxFontScale(1.15)
-          .fontColor(['#FFFFFF'])
+          .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF', this.glassStrength)])
       }
       .width(this.ctrlBotPlaySize())
       .height(this.ctrlBotPlaySize())
+      .borderRadius(this.ctrlBotPlaySize() / 2)
+      .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#00000000'))
+      .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, this.glassStrength))
+      .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, undefined, this.glassStrength))
+      .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
+      .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality, this.glassStrength))
       .flexShrink(0)
       .onClick(() => {
         Haptics.tap();
@@ -15565,12 +15571,17 @@ export struct PlayerPage {
           : $r('sys.symbol.arrow_up_left_and_arrow_down_right'))
           .fontSize(this.ctrlBotFsIcon())
           .maxFontScale(1.15)
-          .fontColor(['#FFFFFF'])
+          .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF', this.glassStrength)])
       }
       .id('player_fs_toggle_btn_live')
       .width(this.ctrlBotFsSize())
       .height(this.ctrlBotFsSize())
       .borderRadius(this.ctrlBotFsSize() / 2)
+      .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#00000000'))
+      .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, this.glassStrength))
+      .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, undefined, this.glassStrength))
+      .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
+      .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality, this.glassStrength))
       .flexShrink(0)
       .onClick(() => {
         this.toggleFullscreen();

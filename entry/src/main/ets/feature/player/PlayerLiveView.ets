@@ -1,9 +1,10 @@
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
-import { Mat } from '../../common/Mat';
+import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { Tokens } from '../../common/Tokens';
 import { LiveDanmakuMsg, LiveSuperChatMsg } from '../../common/Types';
+import { PrefsStore } from '../../core/storage/PrefsStore';
 import {
   DANMAKU_SEND_COLORS,
   DanmakuSendColor,
@@ -20,6 +21,88 @@ export struct PlayerLiveSuperChatBanner {
   @Prop bgColor: string = '';
 
   onDismiss: () => void = () => {};
+
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('materialQuality') materialQuality: string = 'exquisite';
+  @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
+  @StorageLink('playerControlsImmersive') playerControlsImmersive: boolean = PrefsStore.settings().playerControlsImmersive;
+
+  private isLiveCtrlImmersiveActive(): boolean {
+    return this.glassStrength >= 0 && this.playerControlsImmersive && this.hdsOn && this.materialQuality !== 'smooth';
+  }
+
+  private useNativeLiveCtrlGlass(): boolean {
+    return this.isLiveCtrlImmersiveActive() && Mat.useNativeGlass(this.hdsOn, true, this.materialQuality);
+  }
+
+  @Builder
+  dismissBtnInner(inScope: boolean) {
+    Stack({ alignContent: Alignment.Center }) {
+      SymbolGlyph($r('sys.symbol.xmark'))
+        .fontSize(11)
+        .fontColor([Mat.videoCtrlSubIcon(
+          this.isLiveCtrlImmersiveActive(),
+          inScope,
+          this.materialQuality,
+          '#CCFFFFFF',
+          this.glassStrength
+        )])
+    }
+    .width(22)
+    .height(22)
+    .borderRadius(11)
+    .backgroundColor(Mat.videoCtrlBg(
+      this.isLiveCtrlImmersiveActive(),
+      inScope,
+      this.materialQuality,
+      '#33000000'
+    ))
+    .backgroundEffect(Mat.videoCtrlEffect(
+      this.isLiveCtrlImmersiveActive(),
+      inScope,
+      this.materialQuality,
+      this.glassStrength
+    ))
+    .border(Mat.videoCtrlBorder(
+      this.isLiveCtrlImmersiveActive(),
+      inScope,
+      this.materialQuality,
+      undefined,
+      this.glassStrength
+    ))
+    .shadow(Mat.videoCtrlShadow(
+      this.isLiveCtrlImmersiveActive(),
+      inScope,
+      this.materialQuality
+    ))
+    .systemMaterial(Mat.videoCtrl(
+      this.isLiveCtrlImmersiveActive(),
+      true,
+      inScope,
+      this.themeDark,
+      this.materialQuality,
+      this.glassStrength
+    ))
+    .onClick(() => {
+      Haptics.soft();
+      this.onDismiss();
+    })
+  }
+
+  @Builder
+  dismissBtnTabBar() {
+    WithTheme({ colorMode: ThemeColorMode.DARK }) {
+      Stack({ alignContent: Alignment.Center }) {
+        this.dismissBtnInner(true)
+      }
+      .width('100%')
+      .height('100%')
+      .clip(false)
+      .backgroundColor(Color.Transparent)
+      .hitTestBehavior(HitTestMode.Transparent)
+    }
+  }
 
   build() {
     Row({ space: 8 }) {
@@ -51,19 +134,35 @@ export struct PlayerLiveSuperChatBanner {
       .constraintSize({ maxWidth: 230 })
       .alignItems(HorizontalAlign.Start)
 
-      Stack({ alignContent: Alignment.Center }) {
-        SymbolGlyph($r('sys.symbol.xmark'))
-          .fontSize(11)
-          .fontColor(['#CCFFFFFF'])
+      if (this.useNativeLiveCtrlGlass()) {
+        WithTheme({ colorMode: ThemeColorMode.DARK }) {
+          Tabs({ barPosition: BarPosition.End }) {
+            TabContent() {
+              Column()
+                .width('100%')
+                .height('100%')
+                .backgroundColor(Color.Transparent)
+                .hitTestBehavior(HitTestMode.None)
+            }
+            .tabBar(this.dismissBtnTabBar())
+          }
+          .vertical(false)
+          .scrollable(false)
+          .barOverlap(true)
+          .barBackgroundColor(Color.Transparent)
+          .barBackgroundBlurStyle(BlurStyle.NONE)
+          .barWidth('100%')
+          .barHeight('100%')
+          .divider(null)
+          .width(28)
+          .height(28)
+          .clip(false)
+          .backgroundColor(Color.Transparent)
+          .hitTestBehavior(HitTestMode.Transparent)
+        }
+      } else {
+        this.dismissBtnInner(false)
       }
-      .width(22)
-      .height(22)
-      .borderRadius(11)
-      .backgroundColor('#33000000')
-      .onClick(() => {
-        Haptics.soft();
-        this.onDismiss();
-      })
     }
     .padding({ left: 10, right: 8, top: 6, bottom: 6 })
     .borderRadius(Tokens.rMd)

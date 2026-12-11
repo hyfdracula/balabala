@@ -1,4 +1,5 @@
 import { Haptics } from '../../common/Haptics';
+import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
 import { SafeArea } from '../../common/SafeArea';
 import { Tokens } from '../../common/Tokens';
@@ -54,7 +55,17 @@ export struct PlayerFsFloatingPanel {
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('materialQuality') materialQuality: string = 'exquisite';
+  @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('accentRev') accentRev: number = 0;
+
+  private isGlassActive(): boolean {
+    return this.glassStrength >= 0 && this.hdsOn && this.materialQuality !== 'smooth';
+  }
+
+  private useNativePanelGlass(): boolean {
+    return this.isGlassActive() && Mat.useNativeGlass(this.hdsOn, true, this.materialQuality);
+  }
 
   private panelWidth(): number {
     const raw: number = this.panelKind === 'speed' ? 172 : 216;
@@ -65,6 +76,31 @@ export struct PlayerFsFloatingPanel {
     const topReserve: number = Math.max(12, this.topSafePad + 8);
     const botReserve: number = Math.max(54, this.bottomOffset + 8);
     return Math.max(144, Math.min(332, this.stageH - topReserve - botReserve));
+  }
+
+  private estimatedContentHeight(): number {
+    if (this.panelKind === 'speed') {
+      const n: number = Math.max(1, SPEED_LIST.length);
+      return n * 45 + Math.max(0, n - 1) * 0.5 + 8;
+    }
+    if (this.panelKind === 'quality') {
+      const n: number = this.isLive
+        ? Math.max(1, this.liveOptions.length)
+        : (this.acceptQuality.length > 0 ? this.acceptQuality.length : 4);
+      return n * 46 + Math.max(0, n - 1) * 0.5 + 8;
+    }
+    if (this.subtitleTracks.length === 0) {
+      return 100;
+    }
+    let h: number = 45 + this.subtitleTracks.length * 45.5 + 8;
+    if (this.subtitleTracks.length > 1 && this.subtitleOn) {
+      h += 28 + 42 + Math.max(0, this.subtitleTracks.length - 1) * 42.5;
+    }
+    return h;
+  }
+
+  private panelResolvedHeight(): number {
+    return Math.min(this.panelMaxHeight(), Math.max(96, Math.ceil(this.estimatedContentHeight())));
   }
 
   private resolvedLeftX(): number {
@@ -84,42 +120,46 @@ export struct PlayerFsFloatingPanel {
     return Math.max(minX, Math.min(maxX, Math.round(desired)));
   }
 
-  private panelBgColor(): ResourceColor {
-    if (!this.hdsOn) {
+  private panelBgColor(inScope: boolean): ResourceColor {
+    if (inScope && this.useNativePanelGlass()) {
+      return Color.Transparent;
+    }
+    if (!this.isGlassActive()) {
       return this.themeDark ? '#F2171C28' : '#F5FFFFFF';
     }
     return Color.Transparent;
   }
 
-  private panelBlurEffect(): BackgroundEffectOptions | undefined {
-    if (!this.hdsOn) {
+  private panelBlurEffect(inScope: boolean): BackgroundEffectOptions | undefined {
+    if ((inScope && this.useNativePanelGlass()) || !this.isGlassActive()) {
       return undefined;
     }
-    const opts: BackgroundEffectOptions = {
-      radius: 30,
-      saturation: this.themeDark ? 1.25 : 1.38,
-      brightness: this.themeDark ? 0.94 : 1.06,
-      color: this.themeDark ? '#CC161B26' : '#C2F7F8FA',
-      adaptiveColor: AdaptiveColor.DEFAULT,
-      policy: BlurStyleActivePolicy.ALWAYS_ACTIVE
-    };
-    return opts;
+    return Mat.glassEffect(true, true, this.themeDark, this.materialQuality, this.glassStrength);
   }
 
-  private panelBorder(): BorderOptions {
-    if (!this.hdsOn) {
-      return { width: 1, color: this.themeDark ? '#2BFFFFFF' : '#1F000000' };
+  private panelBorder(inScope: boolean): BorderOptions {
+    if (inScope && this.useNativePanelGlass()) {
+      const none: BorderOptions = { width: 0, color: Color.Transparent };
+      return none;
     }
-    return { width: 1, color: this.themeDark ? '#38FFFFFF' : '#D9FFFFFF' };
+    if (!this.isGlassActive()) {
+      const solid: BorderOptions = { width: 1, color: this.themeDark ? '#2BFFFFFF' : '#1F000000' };
+      return solid;
+    }
+    return Mat.glassRimBorder(true, this.themeDark, this.glassStrength);
   }
 
-  private panelShadow(): ShadowOptions {
-    return {
+  private panelShadow(inScope: boolean): ShadowOptions | undefined {
+    if (inScope && this.useNativePanelGlass()) {
+      return undefined;
+    }
+    const s: ShadowOptions = {
       radius: 26,
       color: this.themeDark ? '#66000000' : '#3A000000',
       offsetX: 0,
       offsetY: 8
     };
+    return s;
   }
 
   private itemFg(active: boolean): ResourceColor {
@@ -509,6 +549,50 @@ export struct PlayerFsFloatingPanel {
     .padding({ top: 4, bottom: 4 })
   }
 
+  @Builder
+  panelScrollInner(inScope: boolean) {
+    Scroll() {
+      Column() {
+        if (this.panelKind === 'speed') {
+          this.speedRows()
+        } else if (this.panelKind === 'quality') {
+          this.qualityRows()
+        } else if (this.panelKind === 'subtitle') {
+          this.subtitleRows()
+        }
+      }
+      .width('100%')
+    }
+    .id('player_fs_floating_panel')
+    .width(inScope ? '100%' : this.panelWidth())
+    .height(inScope ? '100%' : undefined)
+    .constraintSize({ maxHeight: this.panelMaxHeight() })
+    .scrollBar(BarState.Auto)
+    .edgeEffect(EdgeEffect.Spring)
+    .borderRadius(22)
+    .clip(true)
+    .backgroundColor(this.panelBgColor(inScope))
+    .backgroundEffect(this.panelBlurEffect(inScope))
+    .border(this.panelBorder(inScope))
+    .shadow(this.panelShadow(inScope))
+    .systemMaterial(inScope && this.useNativePanelGlass()
+      ? Mat.sheetMaterial(true, this.themeDark, this.materialQuality, true, this.glassStrength)
+      : Mat.empty())
+  }
+
+  @Builder
+  panelScrollTabBar() {
+    WithTheme({ colorMode: this.themeDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT }) {
+      Stack({ alignContent: Alignment.Center }) {
+        this.panelScrollInner(true)
+      }
+      .width('100%')
+      .height('100%')
+      .clip(false)
+      .backgroundColor(Color.Transparent)
+    }
+  }
+
   build() {
     Stack({ alignContent: Alignment.BottomStart }) {
       // 点击空白区域即刻收起面板
@@ -520,38 +604,56 @@ export struct PlayerFsFloatingPanel {
           this.onDismiss();
         })
 
-      Scroll() {
-        Column() {
-          if (this.panelKind === 'speed') {
-            this.speedRows()
-          } else if (this.panelKind === 'quality') {
-            this.qualityRows()
-          } else if (this.panelKind === 'subtitle') {
-            this.subtitleRows()
+      if (this.useNativePanelGlass()) {
+        WithTheme({ colorMode: this.themeDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT }) {
+          Tabs({ barPosition: BarPosition.End }) {
+            TabContent() {
+              Column()
+                .width('100%')
+                .height('100%')
+                .backgroundColor(Color.Transparent)
+                .hitTestBehavior(HitTestMode.None)
+            }
+            .tabBar(this.panelScrollTabBar())
           }
+          .vertical(false)
+          .scrollable(false)
+          .barOverlap(true)
+          .barBackgroundColor(Color.Transparent)
+          .barBackgroundBlurStyle(BlurStyle.NONE)
+          .barWidth('100%')
+          .barHeight('100%')
+          .divider(null)
+          .width(this.panelWidth())
+          .height(this.panelResolvedHeight())
+          .clip(false)
+          .backgroundColor(Color.Transparent)
+          .margin({
+            left: this.resolvedLeftX(),
+            bottom: Math.max(54, this.bottomOffset)
+          })
+          .transition(
+            TransitionEffect.OPACITY
+              .combine(TransitionEffect.scale({ x: 0.94, y: 0.94 }))
+              .combine(TransitionEffect.translate({ y: 10 }))
+              .animation({ curve: Motion.springSnappy })
+          )
         }
-        .width('100%')
+      } else {
+        Column() {
+          this.panelScrollInner(false)
+        }
+        .margin({
+          left: this.resolvedLeftX(),
+          bottom: Math.max(54, this.bottomOffset)
+        })
+        .transition(
+          TransitionEffect.OPACITY
+            .combine(TransitionEffect.scale({ x: 0.94, y: 0.94 }))
+            .combine(TransitionEffect.translate({ y: 10 }))
+            .animation({ curve: Motion.springSnappy })
+        )
       }
-      .width(this.panelWidth())
-      .constraintSize({ maxHeight: this.panelMaxHeight() })
-      .scrollBar(BarState.Auto)
-      .edgeEffect(EdgeEffect.Spring)
-      .borderRadius(22)
-      .clip(true)
-      .backgroundColor(this.panelBgColor())
-      .backgroundEffect(this.panelBlurEffect())
-      .border(this.panelBorder())
-      .shadow(this.panelShadow())
-      .margin({
-        left: this.resolvedLeftX(),
-        bottom: Math.max(54, this.bottomOffset)
-      })
-      .transition(
-        TransitionEffect.OPACITY
-          .combine(TransitionEffect.scale({ x: 0.94, y: 0.94 }))
-          .combine(TransitionEffect.translate({ y: 10 }))
-          .animation({ curve: Motion.springSnappy })
-      )
     }
     .width('100%')
     .height('100%')

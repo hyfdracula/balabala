@@ -20,6 +20,7 @@ import { BigImageOpenSnapshot, HeroPlayerHandler, HeroRectVp, HeroTransition } f
 import { ImageSaveHelper, ImageSaveResult } from '../common/ImageSaveHelper';
 import { InAppPipManager, InAppPipOverlay } from '../common/InAppPip';
 import { KeyboardShortcuts } from '../common/KeyboardShortcuts';
+import { GLASS_STRENGTH_DEFAULT, Mat } from '../common/Mat';
 import { Motion, MOTION_VIVID } from '../common/Motion';
 import { SafeArea } from '../common/SafeArea';
 import { SmartGrip } from '../common/SmartGrip';
@@ -114,6 +115,9 @@ struct Index {
   @StorageLink('themeBg') themeBg: string = Tokens.bg;
   @StorageLink('playerFullscreenActive') playerFullscreenActive: boolean = false;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('materialQuality') materialQuality: string = 'exquisite';
+  @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeRev') themeRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('topInset') topInset: number = 40;
@@ -1489,6 +1493,606 @@ struct Index {
     }
   }
 
+  private isBigImgGlassActive(): boolean {
+    return this.glassStrength >= 0 && this.hdsOn && this.materialQuality !== 'smooth';
+  }
+
+  private useNativeBigImgGlass(): boolean {
+    return this.isBigImgGlassActive() && Mat.useNativeGlass(this.hdsOn, true, this.materialQuality);
+  }
+
+  private bigImgSaveBtnBg(inScope: boolean): ResourceColor {
+    if (!this.isBigImgGlassActive()) {
+      return '#E6242936';
+    }
+    if (Mat.floatingUsesColorInvert(true, inScope, this.materialQuality, this.glassStrength)) {
+      return '#1E141A26';
+    }
+    return '#52141A26';
+  }
+
+  private bigImgBottomHostHeight(): number {
+    let h: number = 40;
+    if (this.bigImgQualityMenuOpen && this.canSwitchCurBigImgQuality()) {
+      h += 10 + 44;
+    }
+    if (this.savingBigImg || this.bigImgLoadingHd) {
+      h += 10 + 34;
+    }
+    if (this.bigImgUrls.length > 1 && this.bigImgUrls.length <= 9) {
+      h += 10 + 20;
+    }
+    return h + 24;
+  }
+
+  @Builder
+  bigImgTopBarInner(inScope: boolean) {
+    Stack({ alignContent: Alignment.Center }) {
+      // 多图顶部页码指示胶囊（居中，与关闭钮同一基准线）
+      if (this.bigImgUrls.length > 1) {
+        Text((this.bigImgDisplayIndex + 1) + ' / ' + this.bigImgUrls.length)
+          .id('big_img_page_pill')
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Mat.videoCtrlFg(
+            this.isBigImgGlassActive(),
+            inScope,
+            this.materialQuality,
+            '#FFFFFF',
+            this.glassStrength
+          ))
+          .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Mat.videoCtrlBg(
+            this.isBigImgGlassActive(),
+            inScope,
+            this.materialQuality,
+            '#73000000'
+          ))
+          .backgroundEffect(Mat.videoCtrlEffect(
+            this.isBigImgGlassActive(),
+            inScope,
+            this.materialQuality,
+            this.glassStrength
+          ))
+          .border(Mat.videoCtrlBorder(
+            this.isBigImgGlassActive(),
+            inScope,
+            this.materialQuality,
+            { width: 0.5, color: '#33FFFFFF' },
+            this.glassStrength
+          ))
+          .shadow(Mat.videoCtrlShadow(
+            this.isBigImgGlassActive(),
+            inScope,
+            this.materialQuality
+          ))
+          .systemMaterial(Mat.videoCtrl(
+            this.isBigImgGlassActive(),
+            false,
+            inScope,
+            this.themeDark,
+            this.materialQuality,
+            this.glassStrength
+          ))
+          .hitTestBehavior(HitTestMode.None)
+      }
+
+      Row() {
+        // 放大倍率提示胶囊（左上角，仅放大时显现，点击一键还原 1.0x）
+        if (this.bigImgCurScale > 1.02) {
+          Row({ space: 4 }) {
+            SymbolGlyph($r('sys.symbol.magnifyingglass'))
+              .fontSize(12)
+              .fontColor([Mat.videoCtrlSubIcon(
+                this.isBigImgGlassActive(),
+                inScope,
+                this.materialQuality,
+                '#CCFFFFFF',
+                this.glassStrength
+              )])
+            Text(this.bigImgCurScale.toFixed(1) + '×')
+              .fontSize(12.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Mat.videoCtrlFg(
+                this.isBigImgGlassActive(),
+                inScope,
+                this.materialQuality,
+                '#FFFFFF',
+                this.glassStrength
+              ))
+          }
+          .id('big_img_zoom_pill')
+          .height(36)
+          .padding({ left: 12, right: 12 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Mat.videoCtrlBg(
+            this.isBigImgGlassActive(),
+            inScope,
+            this.materialQuality,
+            '#73000000'
+          ))
+          .backgroundEffect(Mat.videoCtrlEffect(
+            this.isBigImgGlassActive(),
+            inScope,
+            this.materialQuality,
+            this.glassStrength
+          ))
+          .border(Mat.videoCtrlBorder(
+            this.isBigImgGlassActive(),
+            inScope,
+            this.materialQuality,
+            { width: 0.5, color: '#33FFFFFF' },
+            this.glassStrength
+          ))
+          .shadow(Mat.videoCtrlShadow(
+            this.isBigImgGlassActive(),
+            inScope,
+            this.materialQuality
+          ))
+          .systemMaterial(Mat.videoCtrl(
+            this.isBigImgGlassActive(),
+            true,
+            inScope,
+            this.themeDark,
+            this.materialQuality,
+            this.glassStrength
+          ))
+          .alignItems(VerticalAlign.Center)
+          .onClick(() => {
+            Haptics.tick();
+            this.bigImgZoomResetSeq += 1;
+          })
+        }
+
+        Blank()
+
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.xmark'))
+            .fontSize(17)
+            .fontColor([Mat.videoCtrlIcon(
+              this.isBigImgGlassActive(),
+              inScope,
+              this.materialQuality,
+              '#FFFFFF',
+              this.glassStrength
+            )])
+        }
+        .id('big_img_close_btn')
+        .accessibilityText('关闭大图预览')
+        .width(36)
+        .height(36)
+        .borderRadius(18)
+        .backgroundColor(Mat.videoCtrlBg(
+          this.isBigImgGlassActive(),
+          inScope,
+          this.materialQuality,
+          '#73000000'
+        ))
+        .backgroundEffect(Mat.videoCtrlEffect(
+          this.isBigImgGlassActive(),
+          inScope,
+          this.materialQuality,
+          this.glassStrength
+        ))
+        .border(Mat.videoCtrlBorder(
+          this.isBigImgGlassActive(),
+          inScope,
+          this.materialQuality,
+          { width: 0.5, color: '#33FFFFFF' },
+          this.glassStrength
+        ))
+        .shadow(Mat.videoCtrlShadow(
+          this.isBigImgGlassActive(),
+          inScope,
+          this.materialQuality
+        ))
+        .systemMaterial(Mat.videoCtrl(
+          this.isBigImgGlassActive(),
+          true,
+          inScope,
+          this.themeDark,
+          this.materialQuality,
+          this.glassStrength
+        ))
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+        .onClick(() => {
+          this.closeBigImg();
+        })
+      }
+      .width('100%')
+      .height(36)
+      .padding({ left: 16, right: 16 })
+      .alignItems(VerticalAlign.Center)
+      .hitTestBehavior(HitTestMode.Transparent)
+    }
+    .width('100%')
+    .height(36)
+    .padding({ top: 0, bottom: 0 })
+    .hitTestBehavior(HitTestMode.Transparent)
+  }
+
+  @Builder
+  bigImgTopBarTabBar() {
+    WithTheme({ colorMode: ThemeColorMode.DARK }) {
+      Column() {
+        this.bigImgTopBarInner(true)
+      }
+      .width('100%')
+      .height('100%')
+      .justifyContent(FlexAlign.Center)
+      .clip(false)
+      .backgroundColor(Color.Transparent)
+      .hitTestBehavior(HitTestMode.Transparent)
+    }
+  }
+
+  @Builder
+  bigImgBottomBarInner(inScope: boolean) {
+    Column({ space: 10 }) {
+      if (this.bigImgUrls.length > 1 && this.bigImgUrls.length <= 9) {
+        Row({ space: 6 }) {
+          ForEach(this.bigImgUrls, (_imgUrl: string, dotIdx: number) => {
+            Row()
+              .width(this.bigImgDisplayIndex === dotIdx ? 16 : 6)
+              .height(6)
+              .borderRadius(3)
+              .backgroundColor(this.bigImgDisplayIndex === dotIdx
+                ? (Mat.floatingUsesColorInvert(this.isBigImgGlassActive(), inScope, this.materialQuality, this.glassStrength)
+                  ? Tokens.accent
+                  : '#FFFFFF')
+                : (Mat.floatingUsesColorInvert(this.isBigImgGlassActive(), inScope, this.materialQuality, this.glassStrength)
+                  ? '#8C95A6'
+                  : '#66FFFFFF'))
+              .animation(Motion.flagshipSnappy())
+          }, (_imgUrl: string, dotIdx: number) => 'dot_' + this.bigImgSessionId + '_' + dotIdx)
+        }
+        .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+        .borderRadius(Tokens.rPill)
+        .backgroundColor(Mat.videoCtrlBg(
+          this.isBigImgGlassActive(),
+          inScope,
+          this.materialQuality,
+          '#52000000'
+        ))
+        .backgroundEffect(Mat.videoCtrlEffect(
+          this.isBigImgGlassActive(),
+          inScope,
+          this.materialQuality,
+          this.glassStrength
+        ))
+        .border(Mat.videoCtrlBorder(
+          this.isBigImgGlassActive(),
+          inScope,
+          this.materialQuality,
+          undefined,
+          this.glassStrength
+        ))
+        .shadow(Mat.videoCtrlShadow(
+          this.isBigImgGlassActive(),
+          inScope,
+          this.materialQuality
+        ))
+        .systemMaterial(Mat.videoCtrl(
+          this.isBigImgGlassActive(),
+          false,
+          inScope,
+          this.themeDark,
+          this.materialQuality,
+          this.glassStrength
+        ))
+        .hitTestBehavior(HitTestMode.None)
+      }
+
+      if (this.savingBigImg || this.bigImgLoadingHd) {
+        Row({ space: 6 }) {
+          LoadingProgress()
+            .width(14)
+            .height(14)
+            .color(Mat.floatingUsesColorInvert(this.isBigImgGlassActive(), inScope, this.materialQuality, this.glassStrength)
+              ? Tokens.accent
+              : '#FFFFFF')
+          Text(this.savingBigImg ? '正在保存原图...' : this.bigImgLoadingHintText())
+            .fontSize(12.5)
+            .fontColor(Mat.videoCtrlFg(
+              this.isBigImgGlassActive(),
+              inScope,
+              this.materialQuality,
+              '#FFFFFF',
+              this.glassStrength
+            ))
+        }
+        .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+        .borderRadius(Tokens.rPill)
+        .backgroundColor(Mat.videoCtrlBg(
+          this.isBigImgGlassActive(),
+          inScope,
+          this.materialQuality,
+          '#B3000000'
+        ))
+        .backgroundEffect(Mat.videoCtrlEffect(
+          this.isBigImgGlassActive(),
+          inScope,
+          this.materialQuality,
+          this.glassStrength
+        ))
+        .border(Mat.videoCtrlBorder(
+          this.isBigImgGlassActive(),
+          inScope,
+          this.materialQuality,
+          undefined,
+          this.glassStrength
+        ))
+        .shadow(Mat.videoCtrlShadow(
+          this.isBigImgGlassActive(),
+          inScope,
+          this.materialQuality
+        ))
+        .systemMaterial(Mat.videoCtrl(
+          this.isBigImgGlassActive(),
+          false,
+          inScope,
+          this.themeDark,
+          this.materialQuality,
+          this.glassStrength
+        ))
+        .hitTestBehavior(HitTestMode.None)
+      }
+
+      if (this.bigImgQualityMenuOpen && this.canSwitchCurBigImgQuality()) {
+        Row({ space: 4 }) {
+          ForEach(
+            this.isCurBigImgGif() ? ['std', 'orig'] : ['std', 'hd', 'orig'],
+            (q: string) => {
+              Row({ space: 4 }) {
+                if ((q === 'orig' && (this.bigImgQuality === 'orig' || (this.bigImgQuality === 'hd' && this.isCurBigImgGif()))) ||
+                  (q !== 'orig' && this.bigImgQuality === q)) {
+                  SymbolGlyph($r('sys.symbol.checkmark'))
+                    .fontSize(11)
+                    .fontColor(['#FFFFFF'])
+                }
+                Text(q === 'std' ? '省流' : (q === 'hd' ? '高清' : '原图'))
+                  .fontSize(13)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(
+                    ((q === 'orig' && (this.bigImgQuality === 'orig' || (this.bigImgQuality === 'hd' && this.isCurBigImgGif()))) ||
+                      (q !== 'orig' && this.bigImgQuality === q))
+                      ? '#FFFFFF'
+                      : Mat.videoCtrlFg(
+                        this.isBigImgGlassActive(),
+                        inScope,
+                        this.materialQuality,
+                        '#FFFFFF',
+                        this.glassStrength
+                      )
+                  )
+              }
+              .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(
+                ((q === 'orig' && (this.bigImgQuality === 'orig' || (this.bigImgQuality === 'hd' && this.isCurBigImgGif()))) ||
+                  (q !== 'orig' && this.bigImgQuality === q))
+                  ? Tokens.accent
+                  : Color.Transparent
+              )
+              .onClick(() => {
+                this.selectBigImgQuality(q);
+              })
+            },
+            (q: string) => 'biq_' + q
+          )
+        }
+        .id('big_img_quality_menu')
+        .padding(4)
+        .borderRadius(Tokens.rPill)
+        .backgroundColor(Mat.videoCtrlBg(
+          this.isBigImgGlassActive(),
+          inScope,
+          this.materialQuality,
+          '#E61E222D'
+        ))
+        .backgroundEffect(Mat.videoCtrlEffect(
+          this.isBigImgGlassActive(),
+          inScope,
+          this.materialQuality,
+          this.glassStrength
+        ))
+        .border(Mat.videoCtrlBorder(
+          this.isBigImgGlassActive(),
+          inScope,
+          this.materialQuality,
+          { width: 0.5, color: '#4DFFFFFF' },
+          this.glassStrength
+        ))
+        .shadow(Mat.videoCtrlShadow(
+          this.isBigImgGlassActive(),
+          inScope,
+          this.materialQuality
+        ))
+        .systemMaterial(Mat.videoCtrl(
+          this.isBigImgGlassActive(),
+          true,
+          inScope,
+          this.themeDark,
+          this.materialQuality,
+          this.glassStrength
+        ))
+        .transition(Motion.pillFloatTransition())
+      }
+
+      Row({ space: 10 }) {
+        if (this.canSwitchCurBigImgQuality()) {
+          Row({ space: 5 }) {
+            SymbolGlyph($r('sys.symbol.picture_on_square'))
+              .fontSize(15)
+              .fontColor([Mat.videoCtrlIcon(
+                this.isBigImgGlassActive(),
+                inScope,
+                this.materialQuality,
+                '#FFFFFF',
+                this.glassStrength
+              )])
+            Text(this.bigImgQualityLabel(this.bigImgQuality))
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Mat.videoCtrlFg(
+                this.isBigImgGlassActive(),
+                inScope,
+                this.materialQuality,
+                '#FFFFFF',
+                this.glassStrength
+              ))
+            SymbolGlyph(this.bigImgQualityMenuOpen ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_up'))
+              .fontSize(11)
+              .fontColor([Mat.videoCtrlSubIcon(
+                this.isBigImgGlassActive(),
+                inScope,
+                this.materialQuality,
+                '#B3FFFFFF',
+                this.glassStrength
+              )])
+          }
+          .id('big_img_quality_btn')
+          .height(40)
+          .padding({ left: 15, right: 13 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Mat.videoCtrlBg(
+            this.isBigImgGlassActive(),
+            inScope,
+            this.materialQuality,
+            '#E6242936'
+          ))
+          .backgroundEffect(Mat.videoCtrlEffect(
+            this.isBigImgGlassActive(),
+            inScope,
+            this.materialQuality,
+            this.glassStrength
+          ))
+          .border(this.bigImgQualityMenuOpen
+            ? { width: 1, color: Tokens.accent }
+            : Mat.videoCtrlBorder(
+              this.isBigImgGlassActive(),
+              inScope,
+              this.materialQuality,
+              { width: 1, color: '#4DFFFFFF' },
+              this.glassStrength
+            ))
+          .shadow(Mat.videoCtrlShadow(
+            this.isBigImgGlassActive(),
+            inScope,
+            this.materialQuality
+          ))
+          .systemMaterial(Mat.videoCtrl(
+            this.isBigImgGlassActive(),
+            true,
+            inScope,
+            this.themeDark,
+            this.materialQuality,
+            this.glassStrength
+          ))
+          .alignItems(VerticalAlign.Center)
+          .onClick(() => {
+            Haptics.tick();
+            this.bigImgQualityMenuOpen = !this.bigImgQualityMenuOpen;
+          })
+        }
+
+        Stack({ alignContent: Alignment.Center }) {
+          SaveButton({
+            icon: SaveIconStyle.FULL_FILLED,
+            text: SaveDescription.SAVE_IMAGE,
+            buttonType: ButtonType.Capsule
+          })
+            .height(40)
+            .iconSize(16)
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Mat.videoCtrlFg(
+              this.isBigImgGlassActive(),
+              inScope,
+              this.materialQuality,
+              '#FFFFFF',
+              this.glassStrength
+            ))
+            .iconColor(Mat.videoCtrlIcon(
+              this.isBigImgGlassActive(),
+              inScope,
+              this.materialQuality,
+              '#FFFFFF',
+              this.glassStrength
+            ))
+            .backgroundColor(this.bigImgSaveBtnBg(inScope))
+            .borderWidth(this.isBigImgGlassActive() ? 0 : 1)
+            .borderStyle(BorderStyle.Solid)
+            .borderColor('#4DFFFFFF')
+            .textIconSpace(6)
+            .padding({ left: 18, right: 20, top: 8, bottom: 8 })
+            .userCancelEvent(true)
+            .enabled(!this.savingBigImg)
+            .onClick((_event: ClickEvent, result: SaveButtonOnClickResult, error?: BusinessError<void>) => {
+              this.bigImgQualityMenuOpen = false;
+              void this.onSaveBigImgClick(result, error);
+            })
+        }
+        .id('big_img_save_wrap')
+        .height(40)
+        .borderRadius(Tokens.rPill)
+        .backgroundColor(Mat.videoCtrlBg(
+          this.isBigImgGlassActive(),
+          inScope,
+          this.materialQuality,
+          '#00000000'
+        ))
+        .backgroundEffect(Mat.videoCtrlEffect(
+          this.isBigImgGlassActive(),
+          inScope,
+          this.materialQuality,
+          this.glassStrength
+        ))
+        .border(Mat.videoCtrlBorder(
+          this.isBigImgGlassActive(),
+          inScope,
+          this.materialQuality,
+          undefined,
+          this.glassStrength
+        ))
+        .shadow(Mat.videoCtrlShadow(
+          this.isBigImgGlassActive(),
+          inScope,
+          this.materialQuality
+        ))
+        .systemMaterial(Mat.videoCtrl(
+          this.isBigImgGlassActive(),
+          true,
+          inScope,
+          this.themeDark,
+          this.materialQuality,
+          this.glassStrength
+        ))
+      }
+      .alignItems(VerticalAlign.Center)
+    }
+    .width('100%')
+    .padding({ top: 12, bottom: 12 })
+    .alignItems(HorizontalAlign.Center)
+    .hitTestBehavior(HitTestMode.Transparent)
+  }
+
+  @Builder
+  bigImgBottomBarTabBar() {
+    WithTheme({ colorMode: ThemeColorMode.DARK }) {
+      Column() {
+        this.bigImgBottomBarInner(true)
+      }
+      .width('100%')
+      .height('100%')
+      .justifyContent(FlexAlign.End)
+      .clip(false)
+      .backgroundColor(Color.Transparent)
+      .hitTestBehavior(HitTestMode.Transparent)
+    }
+  }
+
   @Builder
   bigImgViewerCover() {
     Stack({ alignContent: Alignment.TopStart }) {
@@ -1674,201 +2278,84 @@ struct Index {
         })
       }
 
-      // 放大倍率提示胶囊（左上角，仅放大时显现，点击一键还原 1.0x）
-      if (this.bigImgCurScale > 1.02) {
-        Row({ space: 4 }) {
-          SymbolGlyph($r('sys.symbol.magnifyingglass'))
-            .fontSize(12)
-            .fontColor(['#CCFFFFFF'])
-          Text(this.bigImgCurScale.toFixed(1) + '×')
-            .fontSize(12.5)
-            .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
+      // 顶部悬浮操作栏（放大倍率复位 / 多图页码 / 关闭圆钮，沉浸光感皮肤接入原生 Mat.videoCtrl）
+      Column() {
+        if (this.useNativeBigImgGlass()) {
+          WithTheme({ colorMode: ThemeColorMode.DARK }) {
+            Tabs({ barPosition: BarPosition.End }) {
+              TabContent() {
+                Column()
+                  .width('100%')
+                  .height('100%')
+                  .backgroundColor(Color.Transparent)
+                  .hitTestBehavior(HitTestMode.None)
+              }
+              .tabBar(this.bigImgTopBarTabBar())
+            }
+            .vertical(false)
+            .scrollable(false)
+            .barOverlap(true)
+            .barBackgroundColor(Color.Transparent)
+            .barBackgroundBlurStyle(BlurStyle.NONE)
+            .barWidth('100%')
+            .barHeight('100%')
+            .divider(null)
+            .width('100%')
+            .height(56)
+            .clip(false)
+            .backgroundColor(Color.Transparent)
+            .hitTestBehavior(HitTestMode.Transparent)
+          }
+        } else {
+          Column() {
+            this.bigImgTopBarInner(false)
+          }
+          .width('100%')
+          .padding({ top: 10, bottom: 10 })
+          .hitTestBehavior(HitTestMode.Transparent)
         }
-        .height(36)
-        .padding({ left: 12, right: 12 })
-        .borderRadius(Tokens.rPill)
-        .backgroundColor('#73000000')
-        .border({ width: 0.5, color: '#33FFFFFF' })
-        .alignItems(VerticalAlign.Center)
-        .position({ left: 16, top: this.topInset + 10 })
-        .opacity(this.effectiveBigImgChromeOpacity())
-        .animation({ duration: 160, curve: Motion.std })
-        .hitTestBehavior(this.bigImgChromeHidden ? HitTestMode.None : HitTestMode.Default)
-        .onClick(() => {
-          Haptics.tick();
-          this.bigImgZoomResetSeq += 1;
-        })
       }
-
-      // 多图顶部页码指示胶囊（与关闭按钮同一水平基准线，避让状态栏/挖孔）
-      if (this.bigImgUrls.length > 1) {
-        Row() {
-          Text((this.bigImgDisplayIndex + 1) + ' / ' + this.bigImgUrls.length)
-            .fontSize(13)
-            .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
-            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor('#73000000')
-            .border({ width: 0.5, color: '#33FFFFFF' })
-        }
-        .width('100%')
-        .height(36)
-        .justifyContent(FlexAlign.Center)
-        .alignItems(VerticalAlign.Center)
-        .position({ left: 0, right: 0, top: this.topInset + 10 })
-        .opacity(this.effectiveBigImgChromeOpacity())
-        .animation({ duration: 160, curve: Motion.std })
-        .hitTestBehavior(HitTestMode.None)
-      }
-
-      Stack({ alignContent: Alignment.Center }) {
-        SymbolGlyph($r('sys.symbol.xmark'))
-          .fontSize(17)
-          .fontColor(['#FFFFFF'])
-      }
-      .width(36)
-      .height(36)
-      .borderRadius(18)
-      .backgroundColor('#73000000')
-      .border({ width: 0.5, color: '#33FFFFFF' })
-      .position({ right: 16, top: this.topInset + 10 })
+      .width('100%')
+      .position({ left: 0, right: 0, top: this.topInset })
       .opacity(this.effectiveBigImgChromeOpacity())
       .animation({ duration: 160, curve: Motion.std })
-      .hitTestBehavior(this.bigImgChromeHidden ? HitTestMode.None : HitTestMode.Default)
-      .onClick(() => {
-        this.closeBigImg();
-      })
+      .hitTestBehavior(this.bigImgChromeHidden ? HitTestMode.None : HitTestMode.Transparent)
 
-      Column({ space: 10 }) {
-        if (this.bigImgUrls.length > 1 && this.bigImgUrls.length <= 9) {
-          Row({ space: 6 }) {
-            ForEach(this.bigImgUrls, (_imgUrl: string, dotIdx: number) => {
-              Row()
-                .width(this.bigImgDisplayIndex === dotIdx ? 16 : 6)
-                .height(6)
-                .borderRadius(3)
-                .backgroundColor(this.bigImgDisplayIndex === dotIdx ? '#FFFFFF' : '#66FFFFFF')
-                .animation(Motion.flagshipSnappy())
-            }, (_imgUrl: string, dotIdx: number) => 'dot_' + this.bigImgSessionId + '_' + dotIdx)
-          }
-          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor('#52000000')
-          .hitTestBehavior(HitTestMode.None)
-        }
-
-        if (this.savingBigImg || this.bigImgLoadingHd) {
-          Row({ space: 6 }) {
-            LoadingProgress()
-              .width(14)
-              .height(14)
-              .color('#FFFFFF')
-            Text(this.savingBigImg ? '正在保存原图...' : this.bigImgLoadingHintText())
-              .fontSize(12.5)
-              .fontColor('#FFFFFF')
-          }
-          .padding({ left: 14, right: 14, top: 7, bottom: 7 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor('#B3000000')
-          .hitTestBehavior(HitTestMode.None)
-        }
-
-        if (this.bigImgQualityMenuOpen && this.canSwitchCurBigImgQuality()) {
-          Row({ space: 4 }) {
-            ForEach(
-              this.isCurBigImgGif() ? ['std', 'orig'] : ['std', 'hd', 'orig'],
-              (q: string) => {
-                Row({ space: 4 }) {
-                  if ((q === 'orig' && (this.bigImgQuality === 'orig' || (this.bigImgQuality === 'hd' && this.isCurBigImgGif()))) ||
-                    (q !== 'orig' && this.bigImgQuality === q)) {
-                    SymbolGlyph($r('sys.symbol.checkmark'))
-                      .fontSize(11)
-                      .fontColor(['#FFFFFF'])
-                  }
-                  Text(q === 'std' ? '省流' : (q === 'hd' ? '高清' : '原图'))
-                    .fontSize(13)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor('#FFFFFF')
-                }
-                .padding({ left: 14, right: 14, top: 7, bottom: 7 })
-                .borderRadius(Tokens.rPill)
-                .backgroundColor(
-                  ((q === 'orig' && (this.bigImgQuality === 'orig' || (this.bigImgQuality === 'hd' && this.isCurBigImgGif()))) ||
-                    (q !== 'orig' && this.bigImgQuality === q))
-                    ? Tokens.accent
-                    : Color.Transparent
-                )
-                .onClick(() => {
-                  this.selectBigImgQuality(q);
-                })
-              },
-              (q: string) => 'biq_' + q
-            )
-          }
-          .padding(4)
-          .borderRadius(Tokens.rPill)
-          .backgroundColor('#E61E222D')
-          .border({ width: 0.5, color: '#4DFFFFFF' })
-          .transition(Motion.pillFloatTransition())
-        }
-
-        Row({ space: 10 }) {
-          if (this.canSwitchCurBigImgQuality()) {
-            Row({ space: 5 }) {
-              SymbolGlyph($r('sys.symbol.picture_on_square'))
-                .fontSize(15)
-                .fontColor(['#FFFFFF'])
-              Text(this.bigImgQualityLabel(this.bigImgQuality))
-                .fontSize(14)
-                .fontWeight(FontWeight.Medium)
-                .fontColor('#FFFFFF')
-              SymbolGlyph(this.bigImgQualityMenuOpen ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_up'))
-                .fontSize(11)
-                .fontColor(['#B3FFFFFF'])
+      // 底部悬浮操作栏（指示点 / 加载提示 / 清晰度切换 / 保存图片，沉浸光感皮肤接入原生 Mat.videoCtrl）
+      Column() {
+        if (this.useNativeBigImgGlass()) {
+          WithTheme({ colorMode: ThemeColorMode.DARK }) {
+            Tabs({ barPosition: BarPosition.End }) {
+              TabContent() {
+                Column()
+                  .width('100%')
+                  .height('100%')
+                  .backgroundColor(Color.Transparent)
+                  .hitTestBehavior(HitTestMode.None)
+              }
+              .tabBar(this.bigImgBottomBarTabBar())
             }
-            .height(40)
-            .padding({ left: 15, right: 13 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor('#E6242936')
-            .border({ width: 1, color: this.bigImgQualityMenuOpen ? Tokens.accent : '#4DFFFFFF' })
-            .alignItems(VerticalAlign.Center)
-            .onClick(() => {
-              Haptics.tick();
-              this.bigImgQualityMenuOpen = !this.bigImgQualityMenuOpen;
-            })
+            .vertical(false)
+            .scrollable(false)
+            .barOverlap(true)
+            .barBackgroundColor(Color.Transparent)
+            .barBackgroundBlurStyle(BlurStyle.NONE)
+            .barWidth('100%')
+            .barHeight('100%')
+            .divider(null)
+            .width('100%')
+            .height(this.bigImgBottomHostHeight())
+            .clip(false)
+            .backgroundColor(Color.Transparent)
+            .hitTestBehavior(HitTestMode.Transparent)
           }
-
-          SaveButton({
-            icon: SaveIconStyle.FULL_FILLED,
-            text: SaveDescription.SAVE_IMAGE,
-            buttonType: ButtonType.Capsule
-          })
-            .height(40)
-            .iconSize(16)
-            .fontSize(14)
-            .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
-            .iconColor('#FFFFFF')
-            .backgroundColor('#E6242936')
-            .borderWidth(1)
-            .borderStyle(BorderStyle.Solid)
-            .borderColor('#4DFFFFFF')
-            .textIconSpace(6)
-            .padding({ left: 18, right: 20, top: 8, bottom: 8 })
-            .userCancelEvent(true)
-            .enabled(!this.savingBigImg)
-            .onClick((_event: ClickEvent, result: SaveButtonOnClickResult, error?: BusinessError<void>) => {
-              this.bigImgQualityMenuOpen = false;
-              void this.onSaveBigImgClick(result, error);
-            })
+        } else {
+          this.bigImgBottomBarInner(false)
         }
-        .alignItems(VerticalAlign.Center)
       }
       .width('100%')
       .alignItems(HorizontalAlign.Center)
-      .position({ left: 0, right: 0, bottom: Math.max(24, this.bottomInset + 18) })
+      .position({ left: 0, right: 0, bottom: Math.max(12, this.bottomInset + 6) })
       .opacity(this.effectiveBigImgChromeOpacity())
       .animation({ duration: 160, curve: Motion.std })
       .hitTestBehavior(this.bigImgChromeHidden ? HitTestMode.None : HitTestMode.Transparent)

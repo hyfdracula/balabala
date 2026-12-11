@@ -1,5 +1,6 @@
 import { Haptics } from './Haptics';
 import { HeroRectVp } from './HeroTransition';
+import { GLASS_STRENGTH_DEFAULT, Mat } from './Mat';
 import { Motion } from './Motion';
 import { SafeArea } from './SafeArea';
 import { Toast } from './Toast';
@@ -281,6 +282,11 @@ export struct InAppPipOverlay {
   @StorageLink('bottomInset') @Watch('onViewportChanged') bottomInset: number = 20;
   @StorageLink('winWidthVp') @Watch('onViewportChanged') winWidthVp: number = 412;
   @StorageLink('winHeightVp') @Watch('onViewportChanged') winHeightVp: number = 915;
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('materialQuality') materialQuality: string = 'exquisite';
+  @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
+  @StorageLink('playerControlsImmersive') playerControlsImmersive: boolean = PrefsStore.settings().playerControlsImmersive;
 
   @State private posX: number = 180;
   @State private posY: number = 560;
@@ -883,6 +889,293 @@ export struct InAppPipOverlay {
     }
   }
 
+  private isPipCtrlImmersiveActive(): boolean {
+    return this.glassStrength >= 0 && this.playerControlsImmersive && this.hdsOn && this.materialQuality !== 'smooth';
+  }
+
+  private useNativePipCtrlGlass(): boolean {
+    return this.isPipCtrlImmersiveActive() && Mat.useNativeGlass(this.hdsOn, true, this.materialQuality);
+  }
+
+  private handlePipClose(): void {
+    Haptics.soft();
+    const saveMs: number = this.avCtrl !== null
+      ? Math.max(this.currentMs, this.avCtrl.getCurrentPosMs())
+      : this.currentMs;
+    if (this.payload !== undefined && this.payload.isLive !== true && this.payload.bvid !== '' &&
+      saveMs > 2000 && !PrefsStore.settings().incognitoMode) {
+      PrefsStore.saveProgressSec(this.payload.bvid, saveMs / 1000);
+      AppStorage.setOrCreate('mineAssetsTick', Date.now());
+      void BiliVideoApi.reportHeartbeat(this.payload.bvid, this.payload.cid, saveMs / 1000);
+    }
+    this.clearHideTimer();
+    void this.releasePlayer(true);
+    InAppPipManager.close();
+  }
+
+  @Builder
+  pipTopBarInner(inScope: boolean) {
+    Row({ space: 4 }) {
+      Text(this.payload !== undefined && this.payload.isLive === true
+        ? '直播小窗'
+        : (this.payload !== undefined ? this.payload.title : ''))
+        .fontSize(10)
+        .fontColor('#E6FFFFFF')
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+
+      if (this.payload !== undefined && this.payload.isLive === true) {
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+            .fontSize(12)
+            .fontColor([Mat.videoCtrlIcon(
+              this.isPipCtrlImmersiveActive(),
+              inScope,
+              this.materialQuality,
+              '#FFFFFF',
+              this.glassStrength
+            )])
+        }
+        .id('pip_refresh_btn')
+        .width(22)
+        .height(22)
+        .borderRadius(11)
+        .backgroundColor(Mat.videoCtrlBg(
+          this.isPipCtrlImmersiveActive(),
+          inScope,
+          this.materialQuality,
+          '#73000000'
+        ))
+        .backgroundEffect(Mat.videoCtrlEffect(
+          this.isPipCtrlImmersiveActive(),
+          inScope,
+          this.materialQuality,
+          this.glassStrength
+        ))
+        .border(Mat.videoCtrlBorder(
+          this.isPipCtrlImmersiveActive(),
+          inScope,
+          this.materialQuality,
+          undefined,
+          this.glassStrength
+        ))
+        .shadow(Mat.videoCtrlShadow(
+          this.isPipCtrlImmersiveActive(),
+          inScope,
+          this.materialQuality
+        ))
+        .systemMaterial(Mat.videoCtrl(
+          this.isPipCtrlImmersiveActive(),
+          true,
+          inScope,
+          this.themeDark,
+          this.materialQuality,
+          this.glassStrength
+        ))
+        .onClick(() => {
+          if (this.payload !== undefined) {
+            Haptics.tick();
+            void this.startPlayback(this.payload, false);
+          }
+        })
+      }
+
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph($r('sys.symbol.arrow_up_left_and_arrow_down_right'))
+          .fontSize(12)
+          .fontColor([Mat.videoCtrlIcon(
+            this.isPipCtrlImmersiveActive(),
+            inScope,
+            this.materialQuality,
+            '#FFFFFF',
+            this.glassStrength
+          )])
+      }
+      .id('pip_expand_btn')
+      .width(22)
+      .height(22)
+      .borderRadius(11)
+      .backgroundColor(Mat.videoCtrlBg(
+        this.isPipCtrlImmersiveActive(),
+        inScope,
+        this.materialQuality,
+        '#73000000'
+      ))
+      .backgroundEffect(Mat.videoCtrlEffect(
+        this.isPipCtrlImmersiveActive(),
+        inScope,
+        this.materialQuality,
+        this.glassStrength
+      ))
+      .border(Mat.videoCtrlBorder(
+        this.isPipCtrlImmersiveActive(),
+        inScope,
+        this.materialQuality,
+        undefined,
+        this.glassStrength
+      ))
+      .shadow(Mat.videoCtrlShadow(
+        this.isPipCtrlImmersiveActive(),
+        inScope,
+        this.materialQuality
+      ))
+      .systemMaterial(Mat.videoCtrl(
+        this.isPipCtrlImmersiveActive(),
+        true,
+        inScope,
+        this.themeDark,
+        this.materialQuality,
+        this.glassStrength
+      ))
+      .onClick(() => {
+        void this.handleExpand();
+      })
+
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph($r('sys.symbol.xmark'))
+          .fontSize(12)
+          .fontColor([Mat.videoCtrlIcon(
+            this.isPipCtrlImmersiveActive(),
+            inScope,
+            this.materialQuality,
+            '#FFFFFF',
+            this.glassStrength
+          )])
+      }
+      .id('pip_close_btn')
+      .width(22)
+      .height(22)
+      .borderRadius(11)
+      .backgroundColor(Mat.videoCtrlBg(
+        this.isPipCtrlImmersiveActive(),
+        inScope,
+        this.materialQuality,
+        '#73000000'
+      ))
+      .backgroundEffect(Mat.videoCtrlEffect(
+        this.isPipCtrlImmersiveActive(),
+        inScope,
+        this.materialQuality,
+        this.glassStrength
+      ))
+      .border(Mat.videoCtrlBorder(
+        this.isPipCtrlImmersiveActive(),
+        inScope,
+        this.materialQuality,
+        undefined,
+        this.glassStrength
+      ))
+      .shadow(Mat.videoCtrlShadow(
+        this.isPipCtrlImmersiveActive(),
+        inScope,
+        this.materialQuality
+      ))
+      .systemMaterial(Mat.videoCtrl(
+        this.isPipCtrlImmersiveActive(),
+        true,
+        inScope,
+        this.themeDark,
+        this.materialQuality,
+        this.glassStrength
+      ))
+      .onClick(() => {
+        this.handlePipClose();
+      })
+    }
+    .width('100%')
+    .padding({ left: 8, right: 6, top: 6, bottom: inScope ? 6 : 0 })
+    .alignItems(VerticalAlign.Center)
+    .hitTestBehavior(HitTestMode.Transparent)
+  }
+
+  @Builder
+  pipTopBarTabBar() {
+    WithTheme({ colorMode: ThemeColorMode.DARK }) {
+      Row() {
+        this.pipTopBarInner(true)
+      }
+      .width('100%')
+      .height('100%')
+      .alignItems(VerticalAlign.Center)
+      .clip(false)
+      .backgroundColor(Color.Transparent)
+      .hitTestBehavior(HitTestMode.Transparent)
+    }
+  }
+
+  @Builder
+  pipCenterPlayInner(inScope: boolean) {
+    Stack({ alignContent: Alignment.Center }) {
+      SymbolGlyph(this.isPlaying ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
+        .fontSize(18)
+        .fontColor([Mat.videoCtrlIcon(
+          this.isPipCtrlImmersiveActive(),
+          inScope,
+          this.materialQuality,
+          '#FFFFFF',
+          this.glassStrength
+        )])
+    }
+    .id('pip_play_pause_btn')
+    .width(34)
+    .height(34)
+    .borderRadius(17)
+    .backgroundColor(Mat.videoCtrlBg(
+      this.isPipCtrlImmersiveActive(),
+      inScope,
+      this.materialQuality,
+      '#80000000'
+    ))
+    .backgroundEffect(Mat.videoCtrlEffect(
+      this.isPipCtrlImmersiveActive(),
+      inScope,
+      this.materialQuality,
+      this.glassStrength
+    ))
+    .border(Mat.videoCtrlBorder(
+      this.isPipCtrlImmersiveActive(),
+      inScope,
+      this.materialQuality,
+      undefined,
+      this.glassStrength
+    ))
+    .shadow(Mat.videoCtrlShadow(
+      this.isPipCtrlImmersiveActive(),
+      inScope,
+      this.materialQuality
+    ))
+    .systemMaterial(Mat.videoCtrl(
+      this.isPipCtrlImmersiveActive(),
+      true,
+      inScope,
+      this.themeDark,
+      this.materialQuality,
+      this.glassStrength
+    ))
+    .onClick(() => {
+      Haptics.tap();
+      if (this.avCtrl !== null) {
+        this.avCtrl.togglePlayPause();
+      }
+      this.scheduleHideControls();
+    })
+  }
+
+  @Builder
+  pipCenterPlayTabBar() {
+    WithTheme({ colorMode: ThemeColorMode.DARK }) {
+      Stack({ alignContent: Alignment.Center }) {
+        this.pipCenterPlayInner(true)
+      }
+      .width('100%')
+      .height('100%')
+      .clip(false)
+      .backgroundColor(Color.Transparent)
+      .hitTestBehavior(HitTestMode.Transparent)
+    }
+  }
+
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
       if (this.payload !== undefined) {
@@ -927,92 +1220,68 @@ export struct InAppPipOverlay {
         if (this.controlsShown && !this.systemPipActive) {
           Column() {
             // 顶部栏：展开全屏 / 直播刷新 / 关闭
-            Row({ space: 4 }) {
-              Text(this.payload.isLive === true ? '直播小窗' : this.payload.title)
-                .fontSize(10)
-                .fontColor('#E6FFFFFF')
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .layoutWeight(1)
-
-              if (this.payload.isLive === true) {
-                Stack({ alignContent: Alignment.Center }) {
-                  SymbolGlyph($r('sys.symbol.arrow_clockwise'))
-                    .fontSize(12)
-                    .fontColor(['#FFFFFF'])
-                }
-                .width(22)
-                .height(22)
-                .borderRadius(11)
-                .backgroundColor('#73000000')
-                .onClick(() => {
-                  if (this.payload !== undefined) {
-                    Haptics.tick();
-                    void this.startPlayback(this.payload, false);
+            if (this.useNativePipCtrlGlass()) {
+              WithTheme({ colorMode: ThemeColorMode.DARK }) {
+                Tabs({ barPosition: BarPosition.End }) {
+                  TabContent() {
+                    Column()
+                      .width('100%')
+                      .height('100%')
+                      .backgroundColor(Color.Transparent)
+                      .hitTestBehavior(HitTestMode.None)
                   }
-                })
-              }
-
-              Stack({ alignContent: Alignment.Center }) {
-                SymbolGlyph($r('sys.symbol.arrow_up_left_and_arrow_down_right'))
-                  .fontSize(12)
-                  .fontColor(['#FFFFFF'])
-              }
-              .width(22)
-              .height(22)
-              .borderRadius(11)
-              .backgroundColor('#73000000')
-              .onClick(() => {
-                void this.handleExpand();
-              })
-
-              Stack({ alignContent: Alignment.Center }) {
-                SymbolGlyph($r('sys.symbol.xmark'))
-                  .fontSize(12)
-                  .fontColor(['#FFFFFF'])
-              }
-              .width(22)
-              .height(22)
-              .borderRadius(11)
-              .backgroundColor('#73000000')
-              .onClick(() => {
-                Haptics.soft();
-                const saveMs: number = this.avCtrl !== null
-                  ? Math.max(this.currentMs, this.avCtrl.getCurrentPosMs())
-                  : this.currentMs;
-                if (this.payload !== undefined && this.payload.isLive !== true && this.payload.bvid !== '' &&
-                  saveMs > 2000 && !PrefsStore.settings().incognitoMode) {
-                  PrefsStore.saveProgressSec(this.payload.bvid, saveMs / 1000);
-                  AppStorage.setOrCreate('mineAssetsTick', Date.now());
-                  void BiliVideoApi.reportHeartbeat(this.payload.bvid, this.payload.cid, saveMs / 1000);
+                  .tabBar(this.pipTopBarTabBar())
                 }
-                this.clearHideTimer();
-                void this.releasePlayer(true);
-                InAppPipManager.close();
-              })
+                .vertical(false)
+                .scrollable(false)
+                .barOverlap(true)
+                .barBackgroundColor(Color.Transparent)
+                .barBackgroundBlurStyle(BlurStyle.NONE)
+                .barWidth('100%')
+                .barHeight('100%')
+                .divider(null)
+                .width('100%')
+                .height(34)
+                .clip(false)
+                .backgroundColor(Color.Transparent)
+                .hitTestBehavior(HitTestMode.Transparent)
+              }
+            } else {
+              this.pipTopBarInner(false)
             }
-            .width('100%')
-            .padding({ left: 8, right: 6, top: 6 })
 
             Blank()
 
             // 中央播放/暂停键
-            Stack({ alignContent: Alignment.Center }) {
-              SymbolGlyph(this.isPlaying ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
-                .fontSize(18)
-                .fontColor(['#FFFFFF'])
-            }
-            .width(34)
-            .height(34)
-            .borderRadius(17)
-            .backgroundColor('#80000000')
-            .onClick(() => {
-              Haptics.tap();
-              if (this.avCtrl !== null) {
-                this.avCtrl.togglePlayPause();
+            if (this.useNativePipCtrlGlass()) {
+              WithTheme({ colorMode: ThemeColorMode.DARK }) {
+                Tabs({ barPosition: BarPosition.End }) {
+                  TabContent() {
+                    Column()
+                      .width('100%')
+                      .height('100%')
+                      .backgroundColor(Color.Transparent)
+                      .hitTestBehavior(HitTestMode.None)
+                  }
+                  .tabBar(this.pipCenterPlayTabBar())
+                }
+                .vertical(false)
+                .scrollable(false)
+                .barOverlap(true)
+                .barBackgroundColor(Color.Transparent)
+                .barBackgroundBlurStyle(BlurStyle.NONE)
+                .barWidth('100%')
+                .barHeight('100%')
+                .divider(null)
+                .width(46)
+                .height(46)
+                .clip(false)
+                .backgroundColor(Color.Transparent)
+                .hitTestBehavior(HitTestMode.Transparent)
               }
-              this.scheduleHideControls();
-            })
+            } else {
+              this.pipCenterPlayInner(false)
+            }
 
             Blank()
 
@@ -1031,7 +1300,7 @@ export struct InAppPipOverlay {
           }
           .width('100%')
           .height('100%')
-          .backgroundColor('#33000000')
+          .backgroundColor(this.isPipCtrlImmersiveActive() ? '#24000000' : '#33000000')
           .opacity(this.heroControlsOpacity)
         }
       }
