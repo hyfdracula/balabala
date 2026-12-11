@@ -1,4 +1,5 @@
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
+import { Format } from './Format';
 import { Haptics } from './Haptics';
 import { HeroTransition } from './HeroTransition';
 import { Toast } from './Toast';
@@ -86,6 +87,7 @@ export struct CommentPicStrip {
                 .height(60)
                 .borderRadius(8)
                 .objectFit(ImageFit.Cover)
+                .orientation(Format.imageOrientation(pic.imgSrc))
                 .backgroundColor(Tokens.surface2)
                 .draggable(false)
               Stack({ alignContent: Alignment.Center }) {
@@ -244,6 +246,7 @@ export struct CommentImageStrip {
               .height(this.thumbSize)
               .borderRadius(8)
               .objectFit(ImageFit.Cover)
+              .orientation(Format.imageOrientation(imgUrl))
               .backgroundColor(Tokens.surface2)
               .draggable(false)
               .onClick(() => {

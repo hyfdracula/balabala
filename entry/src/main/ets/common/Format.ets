@@ -169,6 +169,33 @@ export class Format {
     return orig.substring(0, endIdx).toLowerCase().endsWith('.gif');
   }
 
+  /**
+   * 静态位图启用 EXIF 自动方向校正（避免手机竖拍原图点开旋转 90°）；
+   * GIF 与 SVG 不支持 orientation 旋转属性，保持默认 UP。
+   */
+  static imageOrientation(raw: string): ImageRotateOrientation {
+    if (raw === '' || Format.isGifImg(raw)) {
+      return ImageRotateOrientation.UP;
+    }
+    const orig: string = Format.origImgUrl(raw);
+    if (orig === '') {
+      return ImageRotateOrientation.AUTO;
+    }
+    const qIdx: number = orig.indexOf('?');
+    const hIdx: number = orig.indexOf('#');
+    let endIdx: number = orig.length;
+    if (qIdx >= 0 && qIdx < endIdx) {
+      endIdx = qIdx;
+    }
+    if (hIdx >= 0 && hIdx < endIdx) {
+      endIdx = hIdx;
+    }
+    if (orig.substring(0, endIdx).toLowerCase().endsWith('.svg')) {
+      return ImageRotateOrientation.UP;
+    }
+    return ImageRotateOrientation.AUTO;
+  }
+
   /** 判断大图查看器是否支持对该链接切换清晰度 */
   static canSwitchBigImgQuality(raw: string): boolean {
     if (!Format.isBiliBfsImg(raw)) {

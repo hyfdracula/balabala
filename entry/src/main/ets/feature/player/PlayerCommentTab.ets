@@ -754,7 +754,6 @@ export struct PlayerCommentTabView {
                 .border(this.highlightMainRpid !== '' && c.rpid === this.highlightMainRpid
                   ? { width: 1.2, color: Tokens.accent }
                   : Mat.cardBorder(this.hdsOn))
-                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
                 .onClick(() => {
                   this.onTapCommentCard(c);
                 })

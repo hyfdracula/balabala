@@ -1647,6 +1647,7 @@ struct Index {
             .width('100%')
             .height('100%')
             .objectFit(ImageFit.Cover)
+            .orientation(Format.imageOrientation(this.viewerImgUrl))
             .draggable(false)
             .syncLoad(this.bigImgClosing)
             .onComplete((ev) => {

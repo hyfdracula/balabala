@@ -2,6 +2,7 @@ import { curves } from '@kit.ArkUI';
 import { Format } from './Format';
 import { Haptics } from './Haptics';
 import { HeroRectVp, HeroTransition } from './HeroTransition';
+import { ImageExifOrientation } from './ImageExifOrientation';
 import { Motion } from './Motion';
 
 const ZOOM_MIN: number = 1.0;
@@ -50,6 +51,8 @@ export struct BigImageZoomPane {
   @State private panX: number = 0;
   @State private panY: number = 0;
   @State private resolvedUrl: string = '';
+  @State private resolvedOrient: ImageRotateOrientation = ImageRotateOrientation.UP;
+  @State private orientReady: boolean = true;
   @State private hdLoaded: boolean = false;
   @State private fallbackLevel: number = 0;
 
@@ -170,7 +173,35 @@ export struct BigImageZoomPane {
     const nextUrl: string = this.resolveTargetUrl();
     this.resolvedUrl = nextUrl;
 
-    if (nextUrl === '' || nextUrl === this.thumbUrl) {
+    if (nextUrl === '') {
+      this.resolvedOrient = ImageRotateOrientation.UP;
+      this.orientReady = true;
+      this.hdLoaded = true;
+      this.notifyLoadingState(false);
+      return;
+    }
+
+    const needsExif: boolean = ImageExifOrientation.needsProbe(nextUrl);
+    const cachedOrient: ImageRotateOrientation | undefined = needsExif
+      ? ImageExifOrientation.getCached(nextUrl)
+      : ImageRotateOrientation.UP;
+
+    if (cachedOrient !== undefined) {
+      this.resolvedOrient = cachedOrient;
+      this.orientReady = true;
+    } else {
+      this.resolvedOrient = ImageRotateOrientation.UP;
+      this.orientReady = false;
+      void ImageExifOrientation.resolve(nextUrl).then((orient: ImageRotateOrientation) => {
+        if (this.disposed || seq !== this.loadSeq || this.resolvedUrl !== nextUrl) {
+          return;
+        }
+        this.resolvedOrient = orient;
+        this.orientReady = true;
+      });
+    }
+
+    if (nextUrl === this.thumbUrl) {
       this.hdLoaded = true;
       this.notifyLoadingState(false);
       return;
@@ -349,16 +380,31 @@ export struct BigImageZoomPane {
     this.reportPanState(true);
   }
 
-  private handleMainComplete(w: number, h: number, status: number | undefined, urlSnapshot: string): void {
+  private handleMainComplete(
+    w: number,
+    h: number,
+    contentW: number,
+    contentH: number,
+    status: number | undefined,
+    urlSnapshot: string
+  ): void {
     this.deferRun(() => {
       if (urlSnapshot !== this.resolvedUrl) {
         return;
       }
-      if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
-        const sizeChanged: boolean = this.natW !== w || this.natH !== h;
-        this.natW = w;
-        this.natH = h;
-        this.onDecodedSize(this.slideIndex, w, h);
+      const hasDrawnSize: boolean = Number.isFinite(contentW) && Number.isFinite(contentH) && contentW > 0 && contentH > 0;
+      // 优先采用已按 EXIF 旋正后的实际绘制尺寸；若仅拿到原始解码尺寸且存在 90°/270° 旋转，同步交换宽高比
+      const useRawFallback: boolean = !hasDrawnSize && (status !== 0 || this.natW <= 0 || this.natH <= 0);
+      const swapped: boolean = ImageExifOrientation.swapsAxes(this.resolvedOrient);
+      const rawW: number = swapped ? h : w;
+      const rawH: number = swapped ? w : h;
+      const effW: number = hasDrawnSize ? contentW : (useRawFallback ? rawW : 0);
+      const effH: number = hasDrawnSize ? contentH : (useRawFallback ? rawH : 0);
+      if (Number.isFinite(effW) && Number.isFinite(effH) && effW > 0 && effH > 0) {
+        const sizeChanged: boolean = this.natW !== effW || this.natH !== effH;
+        this.natW = effW;
+        this.natH = effH;
+        this.onDecodedSize(this.slideIndex, effW, effH);
         if (sizeChanged && (this.zoomScale > ZOOM_ACTIVE_EPS || this.panX !== 0 || this.panY !== 0)) {
           this.onViewportResize();
         }
@@ -652,33 +698,39 @@ export struct BigImageZoomPane {
               .width('100%')
               .height('100%')
               .objectFit(ImageFit.Contain)
+              .orientation(Format.imageOrientation(this.thumbUrl))
               .interpolation(ImageInterpolation.High)
               .draggable(false)
               .onComplete((ev) => {
-                if (ev !== undefined && ev.width > 0 && ev.height > 0) {
-                  this.handleThumbComplete(ev.width, ev.height);
+                if (ev !== undefined) {
+                  const effW: number = (ev.contentWidth > 0 && ev.contentHeight > 0) ? ev.contentWidth : ev.width;
+                  const effH: number = (ev.contentWidth > 0 && ev.contentHeight > 0) ? ev.contentHeight : ev.height;
+                  if (effW > 0 && effH > 0) {
+                    this.handleThumbComplete(effW, effH);
+                  }
                 }
               })
           }
 
-          if (this.resolvedUrl !== '') {
+          if (this.resolvedUrl !== '' && this.orientReady) {
             ForEach([this.resolvedUrl], (imgSrc: string) => {
               Image(imgSrc)
                 .width('100%')
                 .height('100%')
                 .objectFit(ImageFit.Contain)
+                .orientation(this.resolvedOrient)
                 .autoResize(false)
                 .interpolation(ImageInterpolation.High)
                 .draggable(false)
                 .onComplete((ev) => {
                   if (ev !== undefined) {
-                    this.handleMainComplete(ev.width, ev.height, ev.loadingStatus, imgSrc);
+                    this.handleMainComplete(ev.width, ev.height, ev.contentWidth, ev.contentHeight, ev.loadingStatus, imgSrc);
                   }
                 })
                 .onError(() => {
                   this.handleMainError(imgSrc);
                 })
-            }, (imgSrc: string) => imgSrc)
+            }, (imgSrc: string) => imgSrc + '|' + String(this.resolvedOrient))
           }
         }
         .width('100%')

@@ -6862,7 +6862,6 @@ export struct StoryPage {
                 .width('100%')
                 .padding({ left: 16, right: 16, top: 2, bottom: 2 })
                 .alignItems(VerticalAlign.Top)
-                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
                 .onClick(() => {
                   if ((Date.now() - this.lastCommentLinkTapAt) < 280) {
                     return;

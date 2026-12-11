@@ -1944,7 +1944,6 @@ export struct ArticleDetailPage {
                       ? { width: 1.2, color: Tokens.accent }
                       : Mat.cardBorder(this.hdsOn))
                     .alignItems(VerticalAlign.Top)
-                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
                     .onClick(() => {
                       if ((Date.now() - this.lastCommentLinkTapAt) < 280) {
                         return;

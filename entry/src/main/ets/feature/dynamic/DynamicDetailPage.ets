@@ -2257,7 +2257,8 @@ export struct DynamicDetailPage {
                   .borderRadius(Tokens.rMd)
                   .backgroundColor(Tokens.surface2)
                   .alignItems(HorizontalAlign.Start)
-                  .clickEffect(this.canOpenOrigDetail() ? { level: ClickEffectLevel.LIGHT, scale: 0.985 } : null)
+                  .clickEffect(this.canOpenOrigDetail() && !this.isLongCommentText(this.dyn.origText)
+                    ? { level: ClickEffectLevel.LIGHT, scale: 0.985 } : null)
                   .onClick(() => {
                     this.openOrigDynamic();
                   })
@@ -2624,7 +2625,6 @@ export struct DynamicDetailPage {
                     .border(this.highlightMainRpid !== '' && c.rpid === this.highlightMainRpid
                       ? { width: 1.2, color: Tokens.accent }
                       : Mat.cardBorder(this.hdsOn))
-                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
                     .onClick(() => {
                       if ((Date.now() - this.lastCommentLinkTapAt) < 280) {
                         return;
