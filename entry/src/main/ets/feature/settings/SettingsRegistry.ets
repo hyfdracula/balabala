@@ -205,9 +205,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_dock_custom',
-    title: '导航栏自定义（搜索上移顶栏 / 右手单手靠右 / 全部按键排序显隐）',
+    title: '导航栏自定义（自由拖拽画布 / 任意功能入口 / 圆钮胶囊编组）',
     subtitle: '外观与显示 → 外观设置 → 顶栏与底栏 → 导航栏自定义',
-    keywords: '导航栏 自定义 搜索 搜索框 顶部搜索 搜索放上面 搜索上移 单手 单手操作 右手 左手 靠右 靠左 底部导航栏 底栏 按键 排序 隐藏 互换 位置 浮岛',
+    keywords: '导航栏 自定义 拖拽 画布 自由 排序 编组 圆钮 胶囊 仅图标 极简 弹性间隔 空白 历史 收藏 稍后再看 追番 缓存 消息 设置 搜索 顶部搜索 单手 靠右 靠左 底部导航栏 底栏 按键 隐藏 互换 位置 浮岛',
     group: '外观与显示',
     route: 'settings_dock_custom',
     anchorId: 'dock_custom',

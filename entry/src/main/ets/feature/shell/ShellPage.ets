@@ -2,14 +2,27 @@ import { CommonModifier, curves } from '@kit.ArkUI';
 import { BREAKPOINT_SM_END, isCompactWidth, resolvePagePad } from '../../common/Adaptive';
 import {
   DOCK_ALIGN_DEFAULT,
+  DOCK_LABEL_MODE_DEFAULT,
+  DOCK_LABEL_MODE_ICON_ONLY,
+  DOCK_MAX_CAPSULE_ITEMS,
   DOCK_SEARCH_POS_DEFAULT,
   DOCK_STORY_POS_DEFAULT,
+  countDockBottomOrbs,
+  countDockSpacers,
   dockButtonLabel,
+  dockItemRouteName,
+  dockItemSymbol,
+  dockItemTitle,
+  dockOrbItemId,
   dockTabIdToIndex,
-  normalizeDockCapsuleItems,
+  hasDockSpacer,
+  isDockOrbToken,
+  isDockPrimaryId,
+  isDockSpacerToken,
+  isDockValidItemId,
   parseDockKeyList,
+  resolveEffectiveBottomSlotsV2,
   resolveEffectiveDockAlign,
-  resolveEffectiveDockSlots,
   resolveFirstVisiblePrimaryTab,
   resolveVisiblePrimaryTabIndices
 } from '../../common/DockConfig';
@@ -33,6 +46,123 @@ const DOCK_SWAP_STORY_SPRING: ICurve = curves.springMotion(0.48, 0.80);
 const DOCK_SWAP_CAPSULE_SPRING: ICurve = curves.springMotion(0.50, 0.84);
 const DOCK_SWAP_CLASSIC_SPRING: ICurve = curves.springMotion(0.36, 0.86);
 const DOCK_SWAP_ICON_SPRING: ICurve = curves.springMotion(0.36, 0.72);
+
+/**
+ * 自定义独立悬浮圆钮：
+ * 每个独立圆钮拥有专属 Tabs(BarPosition.End) + CommonModifier 作用域，
+ * 完整启用 API 26 原生 ImmersiveMaterial 液态玻璃折射，兼容经典实色与深浅色。
+ */
+@Component
+struct CustomDockOrb {
+  @Prop itemId: string = 'search';
+  @Prop active: boolean = false;
+  @Prop orbSize: number = 58;
+  @Prop unreadCount: number = 0;
+  @Prop heroNodeId: string = '';
+  onTap: () => void = () => {};
+
+  @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('materialQuality') materialQuality: string = 'exquisite';
+  @StorageLink('dockGlassStrength') dockGlassStrength: number = DOCK_GLASS_STRENGTH_DEFAULT;
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+
+  private readonly barModifier: CommonModifier = new CommonModifier().clip(false);
+
+  private iconSizeVp(): number {
+    if (this.orbSize <= 46) {
+      return 18;
+    }
+    if (this.orbSize <= 52) {
+      return 19;
+    }
+    return this.itemId === 'story' ? 22 : 21;
+  }
+
+  private badgeText(): string {
+    return this.unreadCount > 99 ? '99+' : String(this.unreadCount);
+  }
+
+  @Builder
+  orbSurface() {
+    Stack({ alignContent: Alignment.Center }) {
+      if (this.active) {
+        Row()
+          .width(this.orbSize - 10)
+          .height(this.orbSize - 10)
+          .borderRadius((this.orbSize - 10) / 2)
+          .backgroundColor(this.accentRev >= 0 ? Tokens.accentSoft : Tokens.accentSoft)
+      }
+      SymbolGlyph(dockItemSymbol(this.itemId, this.active))
+        .fontSize(this.iconSizeVp())
+        .maxFontScale(1.15)
+        .fontColor([
+          (this.active || this.itemId === 'story')
+            ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+            : Mat.dockIcon(this.themeDark, this.hdsOn, this.materialQuality, this.dockGlassStrength)
+        ])
+    }
+    .id(this.heroNodeId !== '' ? this.heroNodeId : ('dock_orb_' + this.itemId))
+    .width('100%')
+    .height('100%')
+    .borderRadius(this.orbSize / 2)
+    .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+    .backgroundEffect(Mat.dockEffect(this.hdsOn, true, this.themeDark, this.materialQuality, this.dockGlassStrength))
+    .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.dockGlassStrength))
+    .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+    .systemMaterial(Mat.dockCapsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.dockGlassStrength))
+    .accessibilityText(dockItemTitle(this.itemId))
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+    .onClick(() => {
+      this.onTap();
+    })
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.TopEnd }) {
+      Tabs({ barPosition: BarPosition.End, barModifier: this.barModifier }) {
+        TabContent() {
+          Column()
+            .width('100%')
+            .height('100%')
+            .backgroundColor(Color.Transparent)
+            .hitTestBehavior(HitTestMode.None)
+        }
+        .tabBar(this.orbSurface())
+      }
+      .vertical(false)
+      .scrollable(false)
+      .barOverlap(true)
+      .barBackgroundColor(Color.Transparent)
+      .barBackgroundBlurStyle(BlurStyle.NONE)
+      .barWidth('100%')
+      .barHeight('100%')
+      .divider(null)
+      .width('100%')
+      .height('100%')
+      .clip(false)
+      .expandSafeArea([], [])
+      .backgroundColor(Color.Transparent)
+
+      if (this.itemId === 'message' && this.unreadCount > 0) {
+        Text(this.badgeText())
+          .fontSize(9)
+          .maxFontScale(1.1)
+          .fontWeight(FontWeight.Bold)
+          .fontColor('#FFFFFF')
+          .padding({ left: 4.5, right: 4.5, top: 1, bottom: 1 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor('#EF4444')
+          .offset({ x: 2, y: -2 })
+          .hitTestBehavior(HitTestMode.None)
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .clip(false)
+    .backgroundColor(Color.Transparent)
+  }
+}
 
 /**
  * 主外壳（首页 / 动态 / 我的 + 独立悬浮圆形搜索键 + 可选 Story 竖屏连刷入口）：
@@ -64,10 +194,14 @@ export struct ShellPage {
   @StorageLink('dockBarAlign') @Watch('onDockSlotsChanged') dockBarAlign: string = DOCK_ALIGN_DEFAULT;
   @StorageLink('dockCapsuleItemsKey') @Watch('onDockConfigChanged') dockCapsuleItemsKey: string = 'home,dynamic,listen,mine';
   @StorageLink('dockSlotOrderKey') @Watch('onDockSlotsChanged') dockSlotOrderKey: string = 'capsule,story,search';
+  @StorageLink('dockBottomSlotsKey') @Watch('onDockConfigChanged') dockBottomSlotsKey: string = 'capsule,orb:search';
+  @StorageLink('dockTopItemsKey') @Watch('onDockConfigChanged') dockTopItemsKey: string = '';
+  @StorageLink('dockLabelMode') dockLabelMode: string = DOCK_LABEL_MODE_DEFAULT;
   @StorageLink('dockCustomSmartGrip') @Watch('onDockSlotsChanged') dockCustomSmartGrip: boolean = false;
   @StorageLink('storyEntryOn') @Watch('onDockSlotsChanged') storyEntryOn: boolean = false;
   @StorageLink('swapSearchStoryBtn') @Watch('onDockSlotsChanged') swapSearchStoryBtn: boolean = false;
   @StorageLink('listenEntryOn') @Watch('onListenEntryChanged') listenEntryOn: boolean = true;
+  @StorageLink('mineUnreadMsg') mineUnreadMsg: number = 0;
   @StorageLink('audioPlaying') audioPlaying: boolean = false;
   @StorageLink('smartGripOn') @Watch('onDockSlotsChanged') smartGripOn: boolean = false;
   @StorageLink('smartGripSide') @Watch('onDockSlotsChanged') smartGripSide: string = 'right';
@@ -115,7 +249,7 @@ export struct ShellPage {
   aboutToAppear(): void {
     AudioPlayerManager.shared().initFromStorage();
     const visibleTabs: number[] = resolveVisiblePrimaryTabIndices(
-      this.dockCustomOn, this.dockCapsuleItemsKey, this.listenEntryOn
+      this.dockCustomOn, this.dockCapsuleItemsKey, this.listenEntryOn, this.dockBottomSlotsKey, this.dockTopItemsKey
     );
     const saved: number | undefined = AppStorage.get<number>('shellTab');
     if (saved !== undefined && visibleTabs.indexOf(saved) >= 0) {
@@ -124,7 +258,9 @@ export struct ShellPage {
       const defTabRaw: number = PrefsStore.settings().defaultStartTab;
       const defTab: number = visibleTabs.indexOf(defTabRaw) >= 0
         ? defTabRaw
-        : resolveFirstVisiblePrimaryTab(this.dockCustomOn, this.dockCapsuleItemsKey, this.listenEntryOn);
+        : resolveFirstVisiblePrimaryTab(
+          this.dockCustomOn, this.dockCapsuleItemsKey, this.listenEntryOn, this.dockBottomSlotsKey, this.dockTopItemsKey
+        );
       this.tabIdx = defTab;
       AppStorage.setOrCreate('shellTab', defTab);
     }
@@ -134,7 +270,7 @@ export struct ShellPage {
 
   private ensureCurrentTabVisible(): void {
     const visibleTabs: number[] = resolveVisiblePrimaryTabIndices(
-      this.dockCustomOn, this.dockCapsuleItemsKey, this.listenEntryOn
+      this.dockCustomOn, this.dockCapsuleItemsKey, this.listenEntryOn, this.dockBottomSlotsKey, this.dockTopItemsKey
     );
     if (visibleTabs.indexOf(this.tabIdx) < 0) {
       const fallback: number = visibleTabs.length > 0 ? visibleTabs[0] : 0;
@@ -335,7 +471,7 @@ export struct ShellPage {
 
   private onExternalShellTab(): void {
     const visibleTabs: number[] = resolveVisiblePrimaryTabIndices(
-      this.dockCustomOn, this.dockCapsuleItemsKey, this.listenEntryOn
+      this.dockCustomOn, this.dockCapsuleItemsKey, this.listenEntryOn, this.dockBottomSlotsKey, this.dockTopItemsKey
     );
     if (visibleTabs.indexOf(this.externalShellTab) >= 0 && this.externalShellTab !== this.tabIdx) {
       this.tabIdx = this.externalShellTab;
@@ -363,30 +499,67 @@ export struct ShellPage {
   }
 
   private dockGap(): number {
-    return this.isCompactViewport() ? 8 : 10;
+    const base: number = this.isCompactViewport() ? 8 : 10;
+    if (!this.dockCustomOn) {
+      return base;
+    }
+    const slots: string[] = this.customBottomSlots();
+    const islandCount: number = (this.hasCustomCapsule() ? 1 : 0) + countDockBottomOrbs(slots);
+    const winW: number = this.dockViewportWidth();
+    if (islandCount >= 4 && winW < 430) {
+      return 6;
+    }
+    if (islandCount >= 3 && winW < 380) {
+      return 7;
+    }
+    return base;
   }
 
   private dockBottomMargin(): number {
     return this.isCompactViewport() ? Math.max(6, this.bottomInset + 4) : (this.bottomInset + 10);
   }
 
-  private customCapsuleItems(): string[] {
-    return normalizeDockCapsuleItems(
-      parseDockKeyList(this.dockCapsuleItemsKey),
-      this.dockSearchPos,
-      this.dockStoryPos
-    );
+  private shouldHideCapsuleLabel(): boolean {
+    if (this.dockWidth === 'mini') {
+      return true;
+    }
+    return this.dockCustomOn && this.dockLabelMode === DOCK_LABEL_MODE_ICON_ONLY;
   }
 
-  private customVisibleSlots(): string[] {
-    return resolveEffectiveDockSlots(
-      this.dockSlotOrderKey,
-      this.dockSearchPos,
-      this.dockStoryPos,
+  private customCapsuleItems(): string[] {
+    const raw: string[] = parseDockKeyList(this.dockCapsuleItemsKey);
+    const out: string[] = [];
+    for (let i = 0; i < raw.length; i++) {
+      if (isDockValidItemId(raw[i]) && out.indexOf(raw[i]) < 0 && out.length < DOCK_MAX_CAPSULE_ITEMS) {
+        out.push(raw[i]);
+      }
+    }
+    return out;
+  }
+
+  private customBottomSlots(): string[] {
+    return resolveEffectiveBottomSlotsV2(
+      this.dockBottomSlotsKey,
+      this.dockCapsuleItemsKey,
       this.smartGripOn,
       this.smartGripSide,
       this.dockCustomSmartGrip
     );
+  }
+
+  private hasCustomCapsule(): boolean {
+    return this.customBottomSlots().indexOf('capsule') >= 0 && this.customCapsuleItems().length > 0;
+  }
+
+  private customOrbSlotTokens(): string[] {
+    const slots: string[] = this.customBottomSlots();
+    const out: string[] = [];
+    for (let i = 0; i < slots.length; i++) {
+      if (isDockOrbToken(slots[i])) {
+        out.push(slots[i]);
+      }
+    }
+    return out;
   }
 
   private effectiveDockAlign(): string {
@@ -409,7 +582,7 @@ export struct ShellPage {
 
   private resolvedDockSlots(): string[] {
     if (this.dockCustomOn) {
-      return this.customVisibleSlots();
+      return this.customBottomSlots();
     }
     if (SmartGrip.isLeft(this.smartGripOn, this.smartGripSide)) {
       if (this.storyEntryOn) {
@@ -430,12 +603,23 @@ export struct ShellPage {
     return ['capsule', 'search'];
   }
 
+  private resolvedVisualDockSlots(): string[] {
+    const raw: string[] = this.resolvedDockSlots();
+    const out: string[] = [];
+    for (let i = 0; i < raw.length; i++) {
+      if (!isDockSpacerToken(raw[i])) {
+        out.push(raw[i]);
+      }
+    }
+    return out;
+  }
+
   private hasDockSlot(slotId: string): boolean {
     return this.resolvedDockSlots().indexOf(slotId) >= 0;
   }
 
   private dockSlotOrderOf(slotId: string): number {
-    const idx: number = this.resolvedDockSlots().indexOf(slotId);
+    const idx: number = this.resolvedVisualDockSlots().indexOf(slotId);
     return idx >= 0 ? idx : 0;
   }
 
@@ -479,6 +663,45 @@ export struct ShellPage {
     const capW: number = this.resolvedCapsuleWidth();
     const orbW: number = this.orbSize();
 
+    // 自定义模式且包含弹性 spacer：按 spacer 均分剩余宽度，支持任意编组与非对称留白
+    if (this.dockCustomOn && hasDockSpacer(slots)) {
+      const sidePad: number = resolvePagePad(winW);
+      const containerW: number = winW >= BREAKPOINT_SM_END ? Math.min(winW, 680) : winW;
+      const containerLeft: number = (winW - containerW) * 0.5;
+      const innerLeft: number = containerLeft + sidePad;
+      const innerRight: number = containerLeft + containerW - sidePad;
+      const innerW: number = Math.max(0, innerRight - innerLeft);
+      let fixedW: number = 0;
+      const spCount: number = Math.max(1, countDockSpacers(slots));
+      for (let i = 0; i < slots.length; i++) {
+        const s: string = slots[i];
+        if (isDockSpacerToken(s)) {
+          continue;
+        }
+        if (i > 0 && !isDockSpacerToken(slots[i - 1])) {
+          fixedW += gap;
+        }
+        fixedW += s === 'capsule' ? capW : orbW;
+      }
+      const spacerW: number = Math.max(4, (innerW - fixedW) / spCount);
+      let cursor: number = innerLeft;
+      for (let i = 0; i < slots.length; i++) {
+        const s: string = slots[i];
+        if (isDockSpacerToken(s)) {
+          cursor += spacerW;
+          continue;
+        }
+        if (i > 0 && !isDockSpacerToken(slots[i - 1])) {
+          cursor += gap;
+        }
+        if (i === idx) {
+          return cursor;
+        }
+        cursor += s === 'capsule' ? capW : orbW;
+      }
+      return innerLeft;
+    }
+
     const widths: number[] = [];
     let totalContentW: number = 0;
     for (let i = 0; i < slots.length; i++) {
@@ -503,6 +726,7 @@ export struct ShellPage {
     const containerLeft: number = (winW - containerW) * 0.5;
     const innerLeft: number = containerLeft + sidePad;
     const innerRight: number = containerLeft + containerW - sidePad;
+    const innerW: number = Math.max(0, innerRight - innerLeft);
 
     if (align === 'left') {
       let cursor: number = innerLeft;
@@ -530,30 +754,44 @@ export struct ShellPage {
       if (idx === 0) {
         return innerLeft;
       }
-      const rightGroupW: number = widths[1] + gap + widths[2];
-      const rightStart: number = Math.max(innerLeft + widths[0] + gap, innerRight - rightGroupW);
-      return idx === 1 ? rightStart : (rightStart + widths[1] + gap);
-    }
-    if (slots[2] === 'capsule') {
-      if (idx === 0) {
-        return innerLeft;
+      let rightGroupW: number = 0;
+      for (let i = 1; i < slots.length; i++) {
+        rightGroupW += widths[i];
+        if (i > 1) {
+          rightGroupW += gap;
+        }
       }
-      if (idx === 1) {
-        return innerLeft + widths[0] + gap;
+      let rightCursor: number = Math.max(innerLeft + widths[0] + gap, innerRight - rightGroupW);
+      for (let i = 1; i < idx; i++) {
+        rightCursor += widths[i] + gap;
       }
-      return Math.max(innerLeft + widths[0] + gap + widths[1] + gap, innerRight - widths[2]);
+      return rightCursor;
     }
-    const leftEdge: number = innerLeft;
-    const rightX: number = Math.max(leftEdge + widths[0] + gap + widths[1] + gap, innerRight - widths[2]);
-    if (idx === 0) {
-      return leftEdge;
+    if (slots[slots.length - 1] === 'capsule') {
+      if (idx === slots.length - 1) {
+        let leftGroupW: number = 0;
+        for (let i = 0; i < slots.length - 1; i++) {
+          leftGroupW += widths[i] + gap;
+        }
+        return Math.max(innerLeft + leftGroupW, innerRight - widths[idx]);
+      }
+      let cursor: number = innerLeft;
+      for (let i = 0; i < idx; i++) {
+        cursor += widths[i] + gap;
+      }
+      return cursor;
     }
-    if (idx === 2) {
-      return rightX;
+
+    let sumW: number = 0;
+    for (let i = 0; i < widths.length; i++) {
+      sumW += widths[i];
     }
-    const midStart: number = leftEdge + widths[0];
-    const midSpan: number = rightX - midStart;
-    return midStart + Math.max(gap, (midSpan - widths[1]) * 0.5);
+    const splitStep: number = Math.max(gap, (innerW - sumW) / Math.max(1, slots.length - 1));
+    let cursor: number = innerLeft;
+    for (let i = 0; i < idx; i++) {
+      cursor += widths[i] + splitStep;
+    }
+    return cursor;
   }
 
   private resolvedCapsuleWidth(): number {
@@ -587,34 +825,78 @@ export struct ShellPage {
 
     const items: string[] = this.customCapsuleItems();
     const count: number = Math.max(1, items.length);
-    const slots: string[] = this.customVisibleSlots();
-    const orbCount: number = Math.max(0, slots.length - 1);
+    const slots: string[] = this.customBottomSlots();
+    const orbCount: number = countDockBottomOrbs(slots);
+    const spCount: number = countDockSpacers(slots);
+    const iconOnly: boolean = this.shouldHideCapsuleLabel();
     let perTab: number;
-    if (this.dockWidth === 'standard') {
-      perTab = count >= 5 ? 64 : 70;
+    if (iconOnly) {
+      if (this.dockWidth === 'standard') {
+        perTab = count >= 5 ? 48 : 54;
+      } else if (this.dockWidth === 'compact') {
+        perTab = count >= 5 ? 44 : 48;
+      } else if (this.dockWidth === 'mini') {
+        perTab = 42;
+      } else {
+        perTab = winW >= BREAKPOINT_SM_END ? 54 : (orbCount >= 2 ? 44 : (count >= 5 ? 46 : 50));
+      }
+    } else if (this.dockWidth === 'standard') {
+      perTab = count >= 6 ? 54 : (count >= 5 ? 60 : 70);
     } else if (this.dockWidth === 'compact') {
-      perTab = count >= 5 ? 56 : 60;
+      perTab = count >= 6 ? 48 : (count >= 5 ? 54 : 60);
     } else if (this.dockWidth === 'mini') {
-      perTab = count >= 5 ? 48 : 52;
+      perTab = 46;
     } else {
       if (winW >= BREAKPOINT_SM_END) {
-        perTab = orbCount >= 2 ? 64 : 72;
+        perTab = orbCount >= 2 ? 62 : 72;
       } else if (winW < 370) {
-        perTab = orbCount >= 2 ? 54 : (count >= 5 ? 56 : 62);
+        perTab = orbCount >= 2 ? 48 : (count >= 5 ? 52 : 60);
       } else {
-        perTab = orbCount >= 2 ? 58 : (count >= 5 ? 60 : 68);
+        perTab = orbCount >= 2 ? 52 : (count >= 6 ? 52 : (count >= 5 ? 56 : 66));
       }
     }
-    const maxTarget: number = winW >= BREAKPOINT_SM_END ? 420 : 356;
-    const desired: number = Math.min(maxTarget, Math.max(84, count * perTab + 14));
+    const maxTarget: number = winW >= BREAKPOINT_SM_END ? 440 : 356;
+    const minCapW: number = Math.max(this.orbSize(), count === 1 ? 64 : 84);
+    const desired: number = Math.min(maxTarget, Math.max(minCapW, count * perTab + 12));
     const align: string = this.effectiveDockAlign();
-    const sidePad: number = align === 'center' ? 12 : resolvePagePad(winW);
-    const maxAvail: number = Math.max(84, Math.floor(winW - sidePad * 2 - orbCount * this.orbSize() - orbCount * this.dockGap()));
+    const hasSp: boolean = spCount > 0;
+    const sidePad: number = (hasSp || align !== 'center') ? resolvePagePad(winW) : 12;
+    const islandCount: number = 1 + orbCount;
+    const gapReserve: number = Math.max(0, islandCount - 1) * this.dockGap() + spCount * 6;
+    const maxAvail: number = Math.max(54, Math.floor(winW - sidePad * 2 - orbCount * this.orbSize() - gapReserve));
     return Math.min(desired, maxAvail);
   }
 
   private orbSize(): number {
-    return (this.dockWidth === 'mini' || this.isCompactViewport()) ? 50 : 58;
+    const base: number = (this.dockWidth === 'mini' || this.isCompactViewport()) ? 50 : 58;
+    if (!this.dockCustomOn) {
+      return base;
+    }
+    const slots: string[] = this.customBottomSlots();
+    const orbCount: number = countDockBottomOrbs(slots);
+    const hasCap: boolean = this.hasCustomCapsule();
+    const capCount: number = hasCap ? this.customCapsuleItems().length : 0;
+    const islandCount: number = (hasCap ? 1 : 0) + orbCount;
+    if (orbCount === 0) {
+      return base;
+    }
+    const winW: number = this.dockViewportWidth();
+    const hasSp: boolean = hasDockSpacer(slots);
+    const align: string = this.effectiveDockAlign();
+    const sidePad: number = (hasSp || align !== 'center') ? resolvePagePad(winW) : 12;
+    const availW: number = Math.max(200, Math.floor(winW - sidePad * 2));
+    const gap: number = this.dockGap();
+    const iconOnly: boolean = this.shouldHideCapsuleLabel();
+    const minCapW: number = hasCap ? (capCount * (iconOnly ? 38 : 44) + 10) : 0;
+    const needed: number = orbCount * base + minCapW + Math.max(0, islandCount - 1) * gap;
+    if (needed > availW) {
+      const orbBudget: number = availW - minCapW - Math.max(0, islandCount - 1) * gap;
+      return Math.max(44, Math.min(base, Math.floor(orbBudget / orbCount)));
+    }
+    if (orbCount >= 3 && winW < 400) {
+      return Math.min(base, 50);
+    }
+    return base;
   }
 
   private tabSymbol(i: number, active: boolean): Resource {
@@ -683,6 +965,34 @@ export struct ShellPage {
     this.openStoryFromNode(this.storyOrbNodeId, this.orbSize() / 2);
   }
 
+  private triggerDockItem(id: string, sourceNodeId: string): void {
+    if (isDockPrimaryId(id)) {
+      this.switchTab(dockTabIdToIndex(id));
+      return;
+    }
+    if (id === 'search') {
+      this.openSearchFromNode(sourceNodeId, this.orbSize() / 2);
+      return;
+    }
+    if (id === 'story') {
+      this.openStoryFromNode(sourceNodeId, this.orbSize() / 2);
+      return;
+    }
+    const route: string = dockItemRouteName(id);
+    if (route === '') {
+      return;
+    }
+    try {
+      const names: string[] = this.stack.getAllPathName();
+      if (names.length > 0 && names[names.length - 1] === route) {
+        return;
+      }
+    } catch (_e) {
+    }
+    Haptics.tap();
+    this.pushAfterCleanNav(route, null);
+  }
+
   private isDockCollapsed(): boolean {
     return (this.tabIdx === 0 || this.tabIdx === 1 || this.tabIdx === 3) && this.dockAutoHide && this.dockHidden;
   }
@@ -690,7 +1000,7 @@ export struct ShellPage {
   /** 方向感知阶梯延时：隐藏时右侧浮岛先退，恢复时左侧浮岛先回 */
   private dockPartAnim(orderFromLeft: number): AnimateParam {
     const hiding: boolean = this.isDockCollapsed();
-    const totalParts: number = Math.max(1, this.resolvedDockSlots().length);
+    const totalParts: number = Math.max(1, this.resolvedVisualDockSlots().length);
     const maxRank: number = Math.max(0, totalParts - 1);
     const rank: number = hiding ? Math.max(0, maxRank - orderFromLeft) : orderFromLeft;
     return Motion.oneByOneAnim(rank, this.motionMode, 34, 8);
@@ -700,23 +1010,39 @@ export struct ShellPage {
     if (this.isCompactViewport()) {
       return 9.5;
     }
+    if (this.dockCustomOn && this.customCapsuleItems().length >= 6) {
+      return 9;
+    }
     if (this.dockCustomOn && this.customCapsuleItems().length >= 5) {
       return 9.5;
     }
     return 10.5;
   }
 
+  private dockTabIconFontSize(): number {
+    if (this.shouldHideCapsuleLabel()) {
+      return this.isCompactViewport() ? 20 : 22;
+    }
+    if (this.dockWidth === 'mini' || this.isCompactViewport()) {
+      return 19;
+    }
+    if (this.dockCustomOn && this.customCapsuleItems().length >= 5) {
+      return 19;
+    }
+    return 21;
+  }
+
   @Builder
   dockTabButton(i: number, label: string) {
     Column({ space: (this.dockWidth === 'mini' || this.isCompactViewport()) ? 1 : 3 }) {
       SymbolGlyph(this.tabSymbol(i, this.tabIdx === i))
-        .fontSize((this.dockWidth === 'mini' || this.isCompactViewport()) ? 19 : 21)
+        .fontSize(this.dockTabIconFontSize())
         .maxFontScale(1.15)
         .fontColor([this.tabIdx === i
           ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
           : Mat.dockTabIcon(this.themeDark, this.hdsOn, this.materialQuality, this.dockGlassStrength)])
         .symbolEffect(Motion.replaceEffect(), this.tabSwitchTick)
-      if (this.dockWidth !== 'mini') {
+      if (!this.shouldHideCapsuleLabel()) {
         Text(label)
           .fontSize(this.dockTabLabelFontSize())
           .maxFontScale(1.15)
@@ -735,6 +1061,7 @@ export struct ShellPage {
       : Color.Transparent)
     .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Center)
+    .accessibilityText(label)
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
     .onClick(() => {
       this.switchTab(i);
@@ -743,36 +1070,51 @@ export struct ShellPage {
 
   @Builder
   dockActionTabButton(id: string) {
-    Column({ space: (this.dockWidth === 'mini' || this.isCompactViewport()) ? 1 : 3 }) {
-      SymbolGlyph(id === 'story' ? $r('sys.symbol.play_circle_fill') : $r('sys.symbol.magnifyingglass'))
-        .fontSize((this.dockWidth === 'mini' || this.isCompactViewport()) ? 19 : 21)
-        .maxFontScale(1.15)
-        .fontColor([id === 'story'
-          ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-          : Mat.dockTabIcon(this.themeDark, this.hdsOn, this.materialQuality, this.dockGlassStrength)])
-      if (this.dockWidth !== 'mini') {
-        Text(dockButtonLabel(id))
-          .fontSize(this.dockTabLabelFontSize())
+    Stack({ alignContent: Alignment.TopEnd }) {
+      Column({ space: (this.dockWidth === 'mini' || this.isCompactViewport()) ? 1 : 3 }) {
+        SymbolGlyph(dockItemSymbol(id, false))
+          .fontSize(this.dockTabIconFontSize())
           .maxFontScale(1.15)
-          .maxLines(1)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(Mat.dockTabFg(this.themeDark, this.hdsOn, this.materialQuality, this.dockGlassStrength))
+          .fontColor([id === 'story'
+            ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+            : Mat.dockTabIcon(this.themeDark, this.hdsOn, this.materialQuality, this.dockGlassStrength)])
+        if (!this.shouldHideCapsuleLabel()) {
+          Text(dockButtonLabel(id))
+            .fontSize(this.dockTabLabelFontSize())
+            .maxFontScale(1.15)
+            .maxLines(1)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Mat.dockTabFg(this.themeDark, this.hdsOn, this.materialQuality, this.dockGlassStrength))
+        }
+      }
+      .width('100%')
+      .height('100%')
+      .justifyContent(FlexAlign.Center)
+      .alignItems(HorizontalAlign.Center)
+
+      if (id === 'message' && this.mineUnreadMsg > 0) {
+        Text(this.mineUnreadMsg > 99 ? '99+' : String(this.mineUnreadMsg))
+          .fontSize(8.5)
+          .maxFontScale(1.1)
+          .fontWeight(FontWeight.Bold)
+          .fontColor('#FFFFFF')
+          .padding({ left: 4, right: 4, top: 0.5, bottom: 0.5 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor('#EF4444')
+          .margin({ top: 3, right: 4 })
+          .hitTestBehavior(HitTestMode.None)
       }
     }
-    .id(id === 'story' ? this.storyTabNodeId : this.searchTabNodeId)
+    .id(id === 'story' ? this.storyTabNodeId : (id === 'search' ? this.searchTabNodeId : ('dock_tab_' + id)))
     .layoutWeight(1)
     .height('100%')
     .borderRadius(Tokens.rPill)
     .backgroundColor(Color.Transparent)
-    .justifyContent(FlexAlign.Center)
-    .alignItems(HorizontalAlign.Center)
+    .accessibilityText(dockItemTitle(id))
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
     .onClick(() => {
-      if (id === 'story') {
-        this.openStoryFromNode(this.storyTabNodeId, this.orbSize() / 2);
-      } else {
-        this.openSearchFromNode(this.searchTabNodeId, this.orbSize() / 2);
-      }
+      const nodeId: string = id === 'story' ? this.storyTabNodeId : (id === 'search' ? this.searchTabNodeId : '');
+      this.triggerDockItem(id, nodeId);
     })
   }
 
@@ -788,10 +1130,10 @@ export struct ShellPage {
         this.dockTabButton(2, '我的')
       } else {
         ForEach(this.customCapsuleItems(), (id: string) => {
-          if (id === 'search' || id === 'story') {
-            this.dockActionTabButton(id)
-          } else {
+          if (isDockPrimaryId(id)) {
             this.dockTabButton(dockTabIdToIndex(id), dockButtonLabel(id))
+          } else {
+            this.dockActionTabButton(id)
           }
         }, (id: string) => 'cap_' + id)
       }
@@ -984,16 +1326,54 @@ export struct ShellPage {
     .enabled(!this.isDockCollapsed())
   }
 
-  /** 底部悬浮液态玻璃导航栏浮岛层：单树常驻定位（零销毁重建），左右手切换时搜索/Story 圆钮与主胶囊以弹簧错层交叉滑行互换，空白边距与间隙 100% 透传底层滑动 */
+  /** 底部悬浮液态玻璃导航栏浮岛层：单树常驻定位（零销毁重建），默认模式保持零改动，自定义模式支持任意胶囊/圆钮/弹性间隔自由编排 */
   @Builder
   floatingDockBar() {
     Stack({ alignContent: Alignment.TopStart }) {
-      this.dockMainCapsule()
-      if (this.hasDockSlot('story')) {
-        this.storyOrb()
-      }
-      if (this.hasDockSlot('search')) {
-        this.searchOrb()
+      if (!this.dockCustomOn) {
+        this.dockMainCapsule()
+        if (this.hasDockSlot('story')) {
+          this.storyOrb()
+        }
+        if (this.hasDockSlot('search')) {
+          this.searchOrb()
+        }
+      } else {
+        if (this.hasCustomCapsule()) {
+          this.dockMainCapsule()
+        }
+        ForEach(this.customOrbSlotTokens(), (slotToken: string) => {
+          Stack() {
+            CustomDockOrb({
+              itemId: dockOrbItemId(slotToken),
+              active: isDockPrimaryId(dockOrbItemId(slotToken)) && dockTabIdToIndex(dockOrbItemId(slotToken)) === this.tabIdx,
+              orbSize: this.orbSize(),
+              unreadCount: dockOrbItemId(slotToken) === 'message' ? this.mineUnreadMsg : 0,
+              heroNodeId: dockOrbItemId(slotToken) === 'search'
+                ? this.searchOrbNodeId
+                : (dockOrbItemId(slotToken) === 'story' ? this.storyOrbNodeId : ''),
+              onTap: () => {
+                const itemId: string = dockOrbItemId(slotToken);
+                const nodeId: string = itemId === 'search'
+                  ? this.searchOrbNodeId
+                  : (itemId === 'story' ? this.storyOrbNodeId : '');
+                this.triggerDockItem(itemId, nodeId);
+              }
+            })
+          }
+          .clip(false)
+          .backgroundColor(Color.Transparent)
+          .translate({ y: this.isDockCollapsed() ? 112 : 0 })
+          .opacity(this.isDockCollapsed() ? 0 : 1)
+          .animation(this.windowRotating ? null : this.dockPartAnim(this.dockSlotOrderOf(slotToken)))
+          .width(this.orbSize())
+          .height(this.orbSize())
+          .position({ x: this.dockSlotLeftVp(slotToken), y: 0 })
+          .animation(this.shouldAnimateDockPosition() ? this.dockSwapAnim(dockOrbItemId(slotToken)) : null)
+          .zIndex(2)
+          .hitTestBehavior(this.isDockCollapsed() ? HitTestMode.BLOCK_DESCENDANTS : HitTestMode.Default)
+          .enabled(!this.isDockCollapsed())
+        }, (slotToken: string) => slotToken)
       }
     }
     .width('100%')

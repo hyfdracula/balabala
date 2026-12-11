@@ -10,13 +10,19 @@ import {
 } from '../../common/Chrome';
 import {
   DOCK_SEARCH_POS_DEFAULT,
-  hasMineTabInDock,
-  shouldShowTopSearch
+  dockItemRouteName,
+  dockItemSymbol,
+  dockItemTitle,
+  dockTabIdToIndex,
+  isDockPrimaryId,
+  needsFallbackTopSettings,
+  resolveCustomTopBarItems
 } from '../../common/DockConfig';
 import { HeroTransition } from '../../common/HeroTransition';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Tokens } from '../../common/Tokens';
+import { StoryRouteParam } from '../../common/Types';
 
 const HOME_TABS: SegmentOption[] = [
   { id: 'rcmd', label: '推荐' },
@@ -237,6 +243,8 @@ export struct ShellTopBar {
   @StorageLink('dockCustomOn') dockCustomOn: boolean = false;
   @StorageLink('dockSearchPos') dockSearchPos: string = DOCK_SEARCH_POS_DEFAULT;
   @StorageLink('dockCapsuleItemsKey') dockCapsuleItemsKey: string = 'home,dynamic,listen,mine';
+  @StorageLink('dockBottomSlotsKey') dockBottomSlotsKey: string = 'capsule,orb:search';
+  @StorageLink('dockTopItemsKey') dockTopItemsKey: string = '';
   @StorageLink('shellTab') @Watch('onTabSwitch') shellTab: number = 0;
 
   // 首页状态同步
@@ -293,12 +301,41 @@ export struct ShellTopBar {
     }
   }
 
-  private showTopSearch(): boolean {
-    return shouldShowTopSearch(this.dockCustomOn, this.dockSearchPos);
+  private needFallbackSettings(): boolean {
+    return needsFallbackTopSettings(
+      this.dockCustomOn,
+      this.dockCapsuleItemsKey,
+      this.dockBottomSlotsKey,
+      this.dockTopItemsKey
+    );
   }
 
-  private needFallbackSettings(): boolean {
-    return this.dockCustomOn && !hasMineTabInDock(this.dockCustomOn, this.dockCapsuleItemsKey);
+  private topBarCustomItemsForTab(tab: number): string[] {
+    if (!this.dockCustomOn) {
+      return [];
+    }
+    const raw: string[] = resolveCustomTopBarItems(this.dockCustomOn, this.dockTopItemsKey, this.dockSearchPos);
+    const out: string[] = [];
+    const mineNativeMsgVisible: boolean = !this.hideMessageEntry && (!this.simpleSettingsMode || this.simpleMineShowMessage);
+    for (let i = 0; i < raw.length; i++) {
+      const id: string = raw[i];
+      if (tab === 2 && id === 'settings') {
+        continue;
+      }
+      if (tab === 2 && id === 'message' && mineNativeMsgVisible) {
+        continue;
+      }
+      if (tab === 3 && id === 'search') {
+        continue;
+      }
+      if (out.indexOf(id) < 0) {
+        out.push(id);
+      }
+    }
+    if (tab !== 2 && this.needFallbackSettings() && out.indexOf('settings') < 0) {
+      out.push('settings');
+    }
+    return out;
   }
 
   private openTopSearch(btnSize: number): void {
@@ -328,15 +365,71 @@ export struct ShellTopBar {
     }
   }
 
-  private openTopSettings(): void {
+  private openTopAction(id: string, btnSize: number): void {
+    if (isDockPrimaryId(id)) {
+      const targetIdx: number = dockTabIdToIndex(id);
+      if (targetIdx === this.shellTab) {
+        AppStorage.setOrCreate('tabReselectTick', targetIdx + '|' + Date.now());
+      } else if (targetIdx >= 0) {
+        this.shellTab = targetIdx;
+        setTopBarHidden(false);
+        setDockHidden(false);
+      }
+      return;
+    }
+    if (id === 'search') {
+      this.openTopSearch(btnSize);
+      return;
+    }
+    const route: string = dockItemRouteName(id);
+    if (route === '') {
+      return;
+    }
     try {
       const names: string[] = this.stack.getAllPathName();
-      if (names.length > 0 && names[names.length - 1] === 'settings') {
+      if (names.length > 0 && names[names.length - 1] === route) {
         return;
       }
     } catch (_e) {
     }
-    this.stack.pushPathByName('settings', null);
+    if (route === 'story') {
+      const param: StoryRouteParam = {};
+      this.stack.pushPathByName('story', param);
+      return;
+    }
+    this.stack.pushPathByName(route, null);
+  }
+
+  @Builder
+  customTopBarActions(items: string[], btnSize: number, iconSize: number) {
+    ForEach(items, (id: string) => {
+      if (id === 'search') {
+        Row() {
+          GlassSymbolButton({
+            symbol: $r('sys.symbol.magnifyingglass'),
+            label: '搜索',
+            btnSize: btnSize,
+            iconSize: iconSize,
+            onTap: () => {
+              this.openTopSearch(btnSize);
+            }
+          })
+        }
+        .id(this.topSearchNodeId)
+      } else {
+        GlassSymbolButton({
+          symbol: dockItemSymbol(id, isDockPrimaryId(id) && dockTabIdToIndex(id) === this.shellTab),
+          label: dockItemTitle(id),
+          btnSize: btnSize,
+          iconSize: iconSize,
+          badgeCount: id === 'message' ? this.mineUnreadMsg : 0,
+          accentTint: id === 'story' || (isDockPrimaryId(id) && dockTabIdToIndex(id) === this.shellTab),
+          onTap: () => {
+            this.openTopAction(id, btnSize);
+          }
+        })
+      }
+    }, (id: string) => 'top_custom_' + id)
   }
 
   private onTabSwitch(): void {
@@ -418,10 +511,13 @@ export struct ShellTopBar {
 
   private homeTopBtnSize(): number {
     const mode: string = this.normalizedTopBarWidth();
+    const extraBtns: number = this.topBarCustomItemsForTab(0).length;
+    if (extraBtns >= 3 && this.winWidthVp < 420) {
+      return 34;
+    }
     if (mode === 'mini') {
       return 36;
     }
-    const extraBtns: number = (this.showTopSearch() ? 1 : 0) + (this.needFallbackSettings() ? 1 : 0);
     if (extraBtns >= 2 && this.winWidthVp < 395) {
       return 36;
     }
@@ -436,6 +532,9 @@ export struct ShellTopBar {
 
   private homeTopIconSize(): number {
     const sz: number = this.homeTopBtnSize();
+    if (sz <= 34) {
+      return 15;
+    }
     if (sz <= 36) {
       return 16;
     }
@@ -446,9 +545,12 @@ export struct ShellTopBar {
   }
 
   private homeTopBtnGap(): number {
-    const extraBtns: number = (this.showTopSearch() ? 1 : 0) + (this.needFallbackSettings() ? 1 : 0);
+    const extraBtns: number = this.topBarCustomItemsForTab(0).length;
     if (extraBtns === 0) {
       return 10;
+    }
+    if (extraBtns >= 3 && this.winWidthVp < 420) {
+      return 5;
     }
     return this.winWidthVp < 380 ? 6 : 8;
   }
@@ -456,11 +558,11 @@ export struct ShellTopBar {
   private homeTopCapsuleWidth(): number {
     const pad: number = resolvePagePad(this.winWidthVp);
     const btnSize: number = this.homeTopBtnSize();
-    const extraBtns: number = (this.showTopSearch() ? 1 : 0) + (this.needFallbackSettings() ? 1 : 0);
+    const extraBtns: number = this.topBarCustomItemsForTab(0).length;
     const totalBtns: number = 1 + extraBtns;
     const gap: number = this.homeTopBtnGap();
     const rightReserve: number = totalBtns * btnSize + totalBtns * gap;
-    const avail: number = Math.max(150, Math.floor(this.winWidthVp - pad * 2 - rightReserve));
+    const avail: number = Math.max(138, Math.floor(this.winWidthVp - pad * 2 - rightReserve));
     const mode: string = this.normalizedTopBarWidth();
     if (mode === 'fill') {
       return this.winWidthVp >= BREAKPOINT_MD_END ? Math.min(avail, 680) : avail;
@@ -476,7 +578,7 @@ export struct ShellTopBar {
 
   private homeTopSizePreset(): string {
     const mode: string = this.normalizedTopBarWidth();
-    if (this.showTopSearch() || this.needFallbackSettings()) {
+    if (this.topBarCustomItemsForTab(0).length > 0) {
       const w: number = this.homeTopCapsuleWidth();
       if (w < 194) {
         return 'mini';
@@ -491,9 +593,10 @@ export struct ShellTopBar {
   private listenTopCapsuleWidth(): number {
     const pad: number = resolvePagePad(this.winWidthVp);
     const btnSize: number = this.homeTopBtnSize();
-    const rightBtns: number = 1 + (this.audioActive ? 1 : 0) + (this.needFallbackSettings() ? 1 : 0);
-    const gap: number = 8;
-    const avail: number = Math.max(150, Math.floor(this.winWidthVp - pad * 2 - rightBtns * btnSize - rightBtns * gap));
+    const extraBtns: number = this.topBarCustomItemsForTab(3).length;
+    const rightBtns: number = 1 + (this.audioActive ? 1 : 0) + extraBtns;
+    const gap: number = extraBtns >= 2 ? 6 : 8;
+    const avail: number = Math.max(138, Math.floor(this.winWidthVp - pad * 2 - rightBtns * btnSize - rightBtns * gap));
     const mode: string = this.normalizedTopBarWidth();
     if (mode === 'fill') {
       return this.winWidthVp >= BREAKPOINT_MD_END ? Math.min(avail, 680) : avail;
@@ -508,7 +611,10 @@ export struct ShellTopBar {
   }
 
   private dynTopBtnSize(): number {
-    const extraBtns: number = (this.showTopSearch() ? 1 : 0) + (this.needFallbackSettings() ? 1 : 0);
+    const extraBtns: number = this.topBarCustomItemsForTab(1).length;
+    if (extraBtns >= 3 && this.winWidthVp < 420) {
+      return 34;
+    }
     if (this.winWidthVp < 390 && extraBtns > 0 && this.dynLoggedIn && this.dynSelectedMid === 0) {
       return 34;
     }
@@ -527,6 +633,9 @@ export struct ShellTopBar {
 
   private dynTopIconSize(): number {
     const sz: number = this.dynTopBtnSize();
+    if (sz <= 34) {
+      return 15;
+    }
     if (sz <= 36) {
       return 16;
     }
@@ -537,7 +646,10 @@ export struct ShellTopBar {
   }
 
   private dynTopGap(): number {
-    const extraBtns: number = (this.showTopSearch() ? 1 : 0) + (this.needFallbackSettings() ? 1 : 0);
+    const extraBtns: number = this.topBarCustomItemsForTab(1).length;
+    if (extraBtns >= 2 && this.winWidthVp < 420) {
+      return 5;
+    }
     if (extraBtns > 0 && this.winWidthVp < 400) {
       return 5;
     }
@@ -545,15 +657,27 @@ export struct ShellTopBar {
   }
 
   private dynTitleMaxWidth(): number {
-    const extraBtns: number = (this.showTopSearch() ? 1 : 0) + (this.needFallbackSettings() ? 1 : 0);
+    const extraBtns: number = this.topBarCustomItemsForTab(1).length;
     const extraW: number = extraBtns * (this.dynTopBtnSize() + this.dynTopGap());
     if (this.dynSelectedMid > 0) {
-      return Math.max(84, Math.min(210, this.winWidthVp - Tokens.pagePad * 2 - 172 - extraW));
+      return Math.max(76, Math.min(210, this.winWidthVp - Tokens.pagePad * 2 - 172 - extraW));
     }
     if (extraBtns > 0 && this.dynLoggedIn && this.winWidthVp < 420) {
-      return 74;
+      return extraBtns >= 2 ? 66 : 74;
     }
     return this.winWidthVp < 360 ? 86 : 120;
+  }
+
+  private mineTopBtnSize(): number {
+    const extraBtns: number = this.topBarCustomItemsForTab(2).length;
+    if (extraBtns >= 2 && this.winWidthVp < 400) {
+      return 36;
+    }
+    return 40;
+  }
+
+  private mineTopIconSize(): number {
+    return this.mineTopBtnSize() <= 36 ? 17 : 19;
   }
 
   private triggerDynLayoutCycle(): void {
@@ -568,25 +692,29 @@ export struct ShellTopBar {
   homeTopBar() {
     Column({ space: 8 }) {
       Row() {
-        // 左侧悬浮液态玻璃频道分段胶囊（支持铺满/标准/紧凑/迷你四档宽度，及跟手横滑实时联动滑块）
-        SlidingSegment({
-          options: HOME_TABS,
-          selected: this.homeActiveTab,
-          dragProgress: this.homeTabDragProgress,
-          compact: true,
-          floatingGlass: true,
-          capsuleWidth: this.homeTopCapsuleWidth(),
-          equalWidth: true,
-          sizePreset: this.homeTopSizePreset(),
-          onSelect: (id: string) => {
-            this.homeActiveTab = id;
-          }
-        })
+        // 左侧悬浮液态玻璃频道分段胶囊（支持铺满/标准/紧凑/迷你四档宽度，窄屏且顶栏扩展多钮时自动横滑防挤压）
+        Row() {
+          SlidingSegment({
+            options: HOME_TABS,
+            selected: this.homeActiveTab,
+            dragProgress: this.homeTabDragProgress,
+            compact: true,
+            floatingGlass: true,
+            scrollable: this.homeTopCapsuleWidth() < 182,
+            capsuleWidth: this.homeTopCapsuleWidth(),
+            equalWidth: this.homeTopCapsuleWidth() >= 182,
+            sizePreset: this.homeTopSizePreset(),
+            onSelect: (id: string) => {
+              this.homeActiveTab = id;
+            }
+          })
+        }
+        .constraintSize({ maxWidth: this.homeTopCapsuleWidth() })
 
         Blank(0)
           .hitTestBehavior(HitTestMode.None)
 
-        // 右上角独立悬浮操作组（切列按钮 + 可选顶栏全局搜索 + 隐藏「我的」时的兜底设置按钮）
+        // 右上角独立悬浮操作组（切列按钮 + 顶栏自定义扩展入口 + 隐藏「我的」时的兜底设置按钮）
         Row({ space: this.homeTopBtnGap() }) {
           Stack({ alignContent: Alignment.Center }) {
             if (this.homeActiveTab !== 'bangumi') {
@@ -615,31 +743,8 @@ export struct ShellTopBar {
           .height(this.homeTopBtnSize())
           .hitTestBehavior(HitTestMode.Transparent)
 
-          if (this.showTopSearch()) {
-            Row() {
-              GlassSymbolButton({
-                symbol: $r('sys.symbol.magnifyingglass'),
-                label: '搜索',
-                btnSize: this.homeTopBtnSize(),
-                iconSize: this.homeTopIconSize(),
-                onTap: () => {
-                  this.openTopSearch(this.homeTopBtnSize());
-                }
-              })
-            }
-            .id(this.topSearchNodeId)
-          }
-
-          if (this.needFallbackSettings()) {
-            GlassSymbolButton({
-              symbol: $r('sys.symbol.gearshape'),
-              label: '设置',
-              btnSize: this.homeTopBtnSize(),
-              iconSize: this.homeTopIconSize(),
-              onTap: () => {
-                this.openTopSettings();
-              }
-            })
+          if (this.topBarCustomItemsForTab(0).length > 0) {
+            this.customTopBarActions(this.topBarCustomItemsForTab(0), this.homeTopBtnSize(), this.homeTopIconSize())
           }
         }
         .margin({ left: this.homeTopBtnGap() })
@@ -797,30 +902,8 @@ export struct ShellTopBar {
               this.triggerDynLayoutCycle();
             }
           })
-          if (this.showTopSearch()) {
-            Row() {
-              GlassSymbolButton({
-                symbol: $r('sys.symbol.magnifyingglass'),
-                label: '搜索',
-                btnSize: this.dynTopBtnSize(),
-                iconSize: this.dynTopIconSize(),
-                onTap: () => {
-                  this.openTopSearch(this.dynTopBtnSize());
-                }
-              })
-            }
-            .id(this.topSearchNodeId)
-          }
-          if (this.needFallbackSettings()) {
-            GlassSymbolButton({
-              symbol: $r('sys.symbol.gearshape'),
-              label: '设置',
-              btnSize: this.dynTopBtnSize(),
-              iconSize: this.dynTopIconSize(),
-              onTap: () => {
-                this.openTopSettings();
-              }
-            })
+          if (this.topBarCustomItemsForTab(1).length > 0) {
+            this.customTopBarActions(this.topBarCustomItemsForTab(1), this.dynTopBtnSize(), this.dynTopIconSize())
           }
         }
         .alignItems(VerticalAlign.Center)
@@ -850,60 +933,14 @@ export struct ShellTopBar {
               this.triggerDynLayoutCycle();
             }
           })
-          if (this.showTopSearch()) {
-            Row() {
-              GlassSymbolButton({
-                symbol: $r('sys.symbol.magnifyingglass'),
-                label: '搜索',
-                btnSize: this.dynTopBtnSize(),
-                iconSize: this.dynTopIconSize(),
-                onTap: () => {
-                  this.openTopSearch(this.dynTopBtnSize());
-                }
-              })
-            }
-            .id(this.topSearchNodeId)
-          }
-          if (this.needFallbackSettings()) {
-            GlassSymbolButton({
-              symbol: $r('sys.symbol.gearshape'),
-              label: '设置',
-              btnSize: this.dynTopBtnSize(),
-              iconSize: this.dynTopIconSize(),
-              onTap: () => {
-                this.openTopSettings();
-              }
-            })
+          if (this.topBarCustomItemsForTab(1).length > 0) {
+            this.customTopBarActions(this.topBarCustomItemsForTab(1), this.dynTopBtnSize(), this.dynTopIconSize())
           }
         }
         .alignItems(VerticalAlign.Center)
-      } else if (this.showTopSearch() || this.needFallbackSettings()) {
+      } else if (this.topBarCustomItemsForTab(1).length > 0) {
         Row({ space: this.dynTopGap() }) {
-          if (this.showTopSearch()) {
-            Row() {
-              GlassSymbolButton({
-                symbol: $r('sys.symbol.magnifyingglass'),
-                label: '搜索',
-                btnSize: this.dynTopBtnSize(),
-                iconSize: this.dynTopIconSize(),
-                onTap: () => {
-                  this.openTopSearch(this.dynTopBtnSize());
-                }
-              })
-            }
-            .id(this.topSearchNodeId)
-          }
-          if (this.needFallbackSettings()) {
-            GlassSymbolButton({
-              symbol: $r('sys.symbol.gearshape'),
-              label: '设置',
-              btnSize: this.dynTopBtnSize(),
-              iconSize: this.dynTopIconSize(),
-              onTap: () => {
-                this.openTopSettings();
-              }
-            })
-          }
+          this.customTopBarActions(this.topBarCustomItemsForTab(1), this.dynTopBtnSize(), this.dynTopIconSize())
         }
         .alignItems(VerticalAlign.Center)
       }
@@ -937,19 +974,11 @@ export struct ShellTopBar {
       Blank()
         .hitTestBehavior(HitTestMode.None)
 
-      if (this.showTopSearch()) {
-        Row() {
-          GlassSymbolButton({
-            symbol: $r('sys.symbol.magnifyingglass'),
-            label: '搜索',
-            btnSize: 40,
-            iconSize: 19,
-            onTap: () => {
-              this.openTopSearch(40);
-            }
-          })
+      if (this.topBarCustomItemsForTab(2).length > 0) {
+        Row({ space: this.topBarCustomItemsForTab(2).length >= 2 ? 6 : 8 }) {
+          this.customTopBarActions(this.topBarCustomItemsForTab(2), this.mineTopBtnSize(), this.mineTopIconSize())
         }
-        .id(this.topSearchNodeId)
+        .alignItems(VerticalAlign.Center)
         .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
         .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_RIGHT_INNER_DELAY, this.motionMode) : null)
         .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_RIGHT_INNER_X : 0 })
@@ -961,8 +990,8 @@ export struct ShellTopBar {
           GlassSymbolButton({
             symbol: $r('sys.symbol.bell'),
             label: '消息中心',
-            btnSize: 40,
-            iconSize: 19,
+            btnSize: this.mineTopBtnSize(),
+            iconSize: this.mineTopIconSize(),
             badgeCount: this.mineUnreadMsg,
             onTap: () => {
               this.stack.pushPathByName('messages', null);
@@ -979,8 +1008,8 @@ export struct ShellTopBar {
         GlassSymbolButton({
           symbol: $r('sys.symbol.gearshape'),
           label: '设置',
-          btnSize: 40,
-          iconSize: 19,
+          btnSize: this.mineTopBtnSize(),
+          iconSize: this.mineTopIconSize(),
           onTap: () => {
             this.stack.pushPathByName('settings', null);
           }
@@ -999,23 +1028,27 @@ export struct ShellTopBar {
   @Builder
   listenTopBar() {
     Row({ space: 10 }) {
-      SlidingSegment({
-        options: LISTEN_SUB_TABS,
-        selected: this.listenActiveSub,
-        compact: true,
-        floatingGlass: true,
-        capsuleWidth: this.listenTopCapsuleWidth(),
-        equalWidth: true,
-        sizePreset: this.normalizedTopBarWidth(),
-        onSelect: (id: string) => {
-          this.listenActiveSub = id;
-        }
-      })
+      Row() {
+        SlidingSegment({
+          options: LISTEN_SUB_TABS,
+          selected: this.listenActiveSub,
+          compact: true,
+          floatingGlass: true,
+          scrollable: this.listenTopCapsuleWidth() < 176,
+          capsuleWidth: this.listenTopCapsuleWidth(),
+          equalWidth: this.listenTopCapsuleWidth() >= 176,
+          sizePreset: this.listenTopCapsuleWidth() < 194 ? 'mini' : this.normalizedTopBarWidth(),
+          onSelect: (id: string) => {
+            this.listenActiveSub = id;
+          }
+        })
+      }
+      .constraintSize({ maxWidth: this.listenTopCapsuleWidth() })
 
       Blank(0)
         .hitTestBehavior(HitTestMode.None)
 
-      Row({ space: 8 }) {
+      Row({ space: this.topBarCustomItemsForTab(3).length >= 2 ? 6 : 8 }) {
         if (this.audioActive) {
           GlassSymbolButton({
             symbol: this.audioPlaying ? $r('sys.symbol.music_fill') : $r('sys.symbol.headphones'),
@@ -1036,16 +1069,8 @@ export struct ShellTopBar {
             AppStorage.setOrCreate('listenSearchFocusTick', Date.now());
           }
         })
-        if (this.needFallbackSettings()) {
-          GlassSymbolButton({
-            symbol: $r('sys.symbol.gearshape'),
-            label: '设置',
-            btnSize: this.homeTopBtnSize(),
-            iconSize: this.homeTopIconSize(),
-            onTap: () => {
-              this.openTopSettings();
-            }
-          })
+        if (this.topBarCustomItemsForTab(3).length > 0) {
+          this.customTopBarActions(this.topBarCustomItemsForTab(3), this.homeTopBtnSize(), this.homeTopIconSize())
         }
       }
       .alignItems(VerticalAlign.Center)

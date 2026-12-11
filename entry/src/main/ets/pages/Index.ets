@@ -139,6 +139,8 @@ struct Index {
   @StorageLink('listenEntryOn') listenEntryOn: boolean = true;
   @StorageLink('dockCustomOn') dockCustomOn: boolean = false;
   @StorageLink('dockCapsuleItemsKey') dockCapsuleItemsKey: string = 'home,dynamic,listen,mine';
+  @StorageLink('dockBottomSlotsKey') dockBottomSlotsKey: string = 'capsule,orb:search';
+  @StorageLink('dockTopItemsKey') dockTopItemsKey: string = '';
   @StorageLink('videoPreviewOpenTick') @Watch('onVideoPreviewOpenTick') videoPreviewOpenTick: number = 0;
   @StorageLink('videoPreviewCloseTick') @Watch('onVideoPreviewCloseTick') videoPreviewCloseTick: number = 0;
 
@@ -353,7 +355,7 @@ struct Index {
       return false;
     }
     const homeFallback: number = resolveFirstVisiblePrimaryTab(
-      this.dockCustomOn, this.dockCapsuleItemsKey, this.listenEntryOn
+      this.dockCustomOn, this.dockCapsuleItemsKey, this.listenEntryOn, this.dockBottomSlotsKey, this.dockTopItemsKey
     );
     const curTab: number = AppStorage.get<number>('shellTab') ?? homeFallback;
     // 动态页查看单个 UP 主动态时（含左右滑动切换进入），按返回直接回到总动态页（全部动态）
@@ -398,7 +400,7 @@ struct Index {
       return;
     }
     const homeFallback: number = resolveFirstVisiblePrimaryTab(
-      this.dockCustomOn, this.dockCapsuleItemsKey, this.listenEntryOn
+      this.dockCustomOn, this.dockCapsuleItemsKey, this.listenEntryOn, this.dockBottomSlotsKey, this.dockTopItemsKey
     );
     const curTab: number = AppStorage.get<number>('shellTab') ?? homeFallback;
     const dynMid: number = AppStorage.get<number>('dynSelectedMid') ?? 0;
@@ -2850,13 +2852,17 @@ struct Index {
       this.handleShortcutSettings();
     })
     .keyboardShortcut('1', [ModifierKey.CTRL], () => {
-      const vis: number[] = resolveVisiblePrimaryTabIndices(this.dockCustomOn, this.dockCapsuleItemsKey, this.listenEntryOn);
+      const vis: number[] = resolveVisiblePrimaryTabIndices(
+        this.dockCustomOn, this.dockCapsuleItemsKey, this.listenEntryOn, this.dockBottomSlotsKey, this.dockTopItemsKey
+      );
       if (vis.length > 0) {
         this.handleShortcutTab(this.dockCustomOn ? vis[0] : 0);
       }
     })
     .keyboardShortcut('2', [ModifierKey.CTRL], () => {
-      const vis: number[] = resolveVisiblePrimaryTabIndices(this.dockCustomOn, this.dockCapsuleItemsKey, this.listenEntryOn);
+      const vis: number[] = resolveVisiblePrimaryTabIndices(
+        this.dockCustomOn, this.dockCapsuleItemsKey, this.listenEntryOn, this.dockBottomSlotsKey, this.dockTopItemsKey
+      );
       if (this.dockCustomOn) {
         if (vis.length > 1) {
           this.handleShortcutTab(vis[1]);
@@ -2866,7 +2872,9 @@ struct Index {
       }
     })
     .keyboardShortcut('3', [ModifierKey.CTRL], () => {
-      const vis: number[] = resolveVisiblePrimaryTabIndices(this.dockCustomOn, this.dockCapsuleItemsKey, this.listenEntryOn);
+      const vis: number[] = resolveVisiblePrimaryTabIndices(
+        this.dockCustomOn, this.dockCapsuleItemsKey, this.listenEntryOn, this.dockBottomSlotsKey, this.dockTopItemsKey
+      );
       if (this.dockCustomOn) {
         if (vis.length > 2) {
           this.handleShortcutTab(vis[2]);
@@ -2876,7 +2884,9 @@ struct Index {
       }
     })
     .keyboardShortcut('4', [ModifierKey.CTRL], () => {
-      const vis: number[] = resolveVisiblePrimaryTabIndices(this.dockCustomOn, this.dockCapsuleItemsKey, this.listenEntryOn);
+      const vis: number[] = resolveVisiblePrimaryTabIndices(
+        this.dockCustomOn, this.dockCapsuleItemsKey, this.listenEntryOn, this.dockBottomSlotsKey, this.dockTopItemsKey
+      );
       if (this.dockCustomOn) {
         if (vis.length > 3) {
           this.handleShortcutTab(vis[3]);

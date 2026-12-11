@@ -22,14 +22,23 @@ import {
   normalizeUiScale
 } from '../../common/DisplayScale';
 import {
+  DEFAULT_DOCK_BOTTOM_SLOTS,
   DEFAULT_DOCK_CAPSULE_ITEMS,
   DEFAULT_DOCK_SLOT_ORDER,
+  DEFAULT_DOCK_TOP_ITEMS,
   DOCK_ALIGN_DEFAULT,
+  DOCK_CUSTOM_VERSION_CURRENT,
+  DOCK_LABEL_MODE_DEFAULT,
   DOCK_SEARCH_POS_DEFAULT,
   DOCK_STORY_POS_DEFAULT,
   DockCustomSnapshot,
+  NormalizedDockLayout,
+  isDockItemPlacedAnywhere,
+  migrateLegacyDockToV2,
   normalizeDockBarAlign,
   normalizeDockCapsuleItems,
+  normalizeDockLabelMode,
+  normalizeDockLayoutV2,
   normalizeDockSearchPos,
   normalizeDockSlotOrder,
   normalizeDockStoryPos
@@ -286,8 +295,12 @@ export interface AppSettings extends DockCustomSnapshot {
   dockStoryPos: string; // 'hidden' | 'dock_orb' | 'dock_tab'
   dockBarAlign: string; // 'center' | 'right' | 'left' | 'split'
   dockCapsuleItems: string[]; // 主导航胶囊内按键显隐与从左到右顺序
-  dockSlotOrder: string[]; // 底栏浮岛（capsule / story / search）从左到右顺序
+  dockSlotOrder: string[]; // 旧版底栏浮岛（capsule / story / search）顺序（向后兼容派生）
   dockCustomSmartGrip: boolean; // 自定义导航栏启用时是否随智感握姿左右镜像
+  dockCustomVersion: number; // 0=旧版，2=高自由度自由槽位编排模型
+  dockBottomSlots: string[]; // 底栏自由槽位序列（capsule / orb:<id> / spacer:<n>）
+  dockTopItems: string[]; // 顶栏自定义扩展槽位序列（最多 3 项）
+  dockLabelMode: string; // 主胶囊按键显示模式：'icon_text' | 'icon_only'
   defaultStartTab: number; // 0 首页 | 1 动态 | 2 我的（对齐 PiliNara）
   defaultHomeTab: string; // 'rcmd' | 'hot' | 'bangumi' | 'rank' | 'live'
   upSpaceDefaultTab: string; // 'videos' | 'dynamics'
@@ -596,6 +609,10 @@ export function defaultAppSettings(): AppSettings {
     dockCapsuleItems: DEFAULT_DOCK_CAPSULE_ITEMS.slice(),
     dockSlotOrder: DEFAULT_DOCK_SLOT_ORDER.slice(),
     dockCustomSmartGrip: false,
+    dockCustomVersion: DOCK_CUSTOM_VERSION_CURRENT,
+    dockBottomSlots: DEFAULT_DOCK_BOTTOM_SLOTS.slice(),
+    dockTopItems: DEFAULT_DOCK_TOP_ITEMS.slice(),
+    dockLabelMode: DOCK_LABEL_MODE_DEFAULT,
     defaultStartTab: 0,
     defaultHomeTab: 'rcmd',
     upSpaceDefaultTab: 'videos',
@@ -1769,17 +1786,12 @@ export class PrefsStore {
           ? normalizeDockBarAlign(mergeStr('dockBarAlign', def.dockBarAlign))
           : (out.dockLayout === 'split' ? 'split' : 'center');
         const rawDockCapsule = parsed['dockCapsuleItems'];
-        if (Array.isArray(rawDockCapsule)) {
-          const capIds: string[] = [];
-          for (let i = 0; i < rawDockCapsule.length; i++) {
-            capIds.push(String(rawDockCapsule[i] ?? ''));
+        const rawCapIds: string[] = [];
+        const hasRawCapArr: boolean = Array.isArray(rawDockCapsule);
+        if (hasRawCapArr) {
+          for (let i = 0; i < (rawDockCapsule as Object[]).length; i++) {
+            rawCapIds.push(String((rawDockCapsule as Object[])[i] ?? ''));
           }
-          out.dockCapsuleItems = normalizeDockCapsuleItems(capIds, out.dockSearchPos, out.dockStoryPos);
-        } else {
-          const initCaps: string[] = out.listenEntryOn
-            ? ['home', 'dynamic', 'listen', 'mine']
-            : ['home', 'dynamic', 'mine'];
-          out.dockCapsuleItems = normalizeDockCapsuleItems(initCaps, out.dockSearchPos, out.dockStoryPos);
         }
         const rawDockSlots = parsed['dockSlotOrder'];
         if (Array.isArray(rawDockSlots)) {
@@ -1794,9 +1806,56 @@ export class PrefsStore {
             : DEFAULT_DOCK_SLOT_ORDER.slice();
         }
         out.dockCustomSmartGrip = mergeBool('dockCustomSmartGrip', def.dockCustomSmartGrip);
+
+        const savedDockVer: number = Math.floor(mergeNum('dockCustomVersion', 0));
+        const rawBottomSlots = parsed['dockBottomSlots'];
+        const rawTopItems = parsed['dockTopItems'];
+        let dockNorm: NormalizedDockLayout;
+        if (savedDockVer >= DOCK_CUSTOM_VERSION_CURRENT && Array.isArray(rawBottomSlots)) {
+          const bSlots: string[] = [];
+          for (let i = 0; i < rawBottomSlots.length; i++) {
+            bSlots.push(String(rawBottomSlots[i] ?? ''));
+          }
+          const tItems: string[] = [];
+          if (Array.isArray(rawTopItems)) {
+            for (let i = 0; i < rawTopItems.length; i++) {
+              tItems.push(String(rawTopItems[i] ?? ''));
+            }
+          }
+          const capSource: string[] = hasRawCapArr
+            ? rawCapIds
+            : (out.listenEntryOn ? ['home', 'dynamic', 'listen', 'mine'] : ['home', 'dynamic', 'mine']);
+          dockNorm = normalizeDockLayoutV2(
+            capSource,
+            bSlots,
+            tItems,
+            normalizeDockLabelMode(mergeStr('dockLabelMode', def.dockLabelMode)),
+            out.dockBarAlign
+          );
+        } else {
+          const legacyCaps: string[] = hasRawCapArr
+            ? rawCapIds
+            : (out.listenEntryOn ? ['home', 'dynamic', 'listen', 'mine'] : ['home', 'dynamic', 'mine']);
+          dockNorm = migrateLegacyDockToV2(
+            legacyCaps,
+            out.dockSlotOrder,
+            out.dockSearchPos,
+            out.dockStoryPos,
+            out.dockBarAlign
+          );
+        }
+        out.dockCustomVersion = DOCK_CUSTOM_VERSION_CURRENT;
+        out.dockCapsuleItems = dockNorm.capsuleItems;
+        out.dockBottomSlots = dockNorm.bottomSlots;
+        out.dockTopItems = dockNorm.topItems;
+        out.dockLabelMode = dockNorm.labelMode;
+        out.dockBarAlign = dockNorm.barAlign;
+        out.dockSearchPos = dockNorm.searchPos;
+        out.dockStoryPos = dockNorm.storyPos;
+        out.dockSlotOrder = dockNorm.slotOrder;
         if (out.dockCustomOn) {
-          out.listenEntryOn = out.dockCapsuleItems.indexOf('listen') >= 0;
-          out.storyEntryOn = out.dockStoryPos !== 'hidden';
+          out.listenEntryOn = isDockItemPlacedAnywhere('listen', out.dockCapsuleItems, out.dockBottomSlots, out.dockTopItems);
+          out.storyEntryOn = isDockItemPlacedAnywhere('story', out.dockCapsuleItems, out.dockBottomSlots, out.dockTopItems);
         }
         out.audioQualityPref = Math.max(0, Math.floor(mergeNum('audioQualityPref', def.audioQualityPref)));
         // 统一「竖屏视频直进 Story 沉浸刷」与「Story 视频自动竖屏连刷」为单一配置源 storyAutoVertical，
@@ -2188,14 +2247,33 @@ export class PrefsStore {
   static saveSettings(next: AppSettings): void {
     next.hdsOn = next.materialQuality !== 'smooth';
     next.dockGlassStrength = normalizeDockGlassStrength(next.dockGlassStrength);
-    next.dockSearchPos = normalizeDockSearchPos(next.dockSearchPos);
-    next.dockStoryPos = normalizeDockStoryPos(next.dockStoryPos);
-    next.dockBarAlign = normalizeDockBarAlign(next.dockBarAlign);
-    next.dockCapsuleItems = normalizeDockCapsuleItems(next.dockCapsuleItems, next.dockSearchPos, next.dockStoryPos);
-    next.dockSlotOrder = normalizeDockSlotOrder(next.dockSlotOrder);
+    const dockNorm: NormalizedDockLayout = next.dockCustomVersion >= DOCK_CUSTOM_VERSION_CURRENT
+      ? normalizeDockLayoutV2(
+        next.dockCapsuleItems,
+        next.dockBottomSlots,
+        next.dockTopItems,
+        next.dockLabelMode,
+        next.dockBarAlign
+      )
+      : migrateLegacyDockToV2(
+        next.dockCapsuleItems,
+        next.dockSlotOrder,
+        next.dockSearchPos,
+        next.dockStoryPos,
+        next.dockBarAlign
+      );
+    next.dockCustomVersion = DOCK_CUSTOM_VERSION_CURRENT;
+    next.dockCapsuleItems = dockNorm.capsuleItems;
+    next.dockBottomSlots = dockNorm.bottomSlots;
+    next.dockTopItems = dockNorm.topItems;
+    next.dockLabelMode = dockNorm.labelMode;
+    next.dockBarAlign = dockNorm.barAlign;
+    next.dockSearchPos = dockNorm.searchPos;
+    next.dockStoryPos = dockNorm.storyPos;
+    next.dockSlotOrder = dockNorm.slotOrder;
     if (next.dockCustomOn) {
-      next.listenEntryOn = next.dockCapsuleItems.indexOf('listen') >= 0;
-      next.storyEntryOn = next.dockStoryPos !== 'hidden';
+      next.listenEntryOn = isDockItemPlacedAnywhere('listen', next.dockCapsuleItems, next.dockBottomSlots, next.dockTopItems);
+      next.storyEntryOn = isDockItemPlacedAnywhere('story', next.dockCapsuleItems, next.dockBottomSlots, next.dockTopItems);
       if (next.dockBarAlign === 'center' || next.dockBarAlign === 'split') {
         next.dockLayout = next.dockBarAlign;
       }
@@ -2268,15 +2346,22 @@ export class PrefsStore {
     AppStorage.setOrCreate('dockWidth', cfg.dockWidth);
     AppStorage.setOrCreate('dockLayout', cfg.dockLayout);
     AppStorage.setOrCreate('dockAutoHide', cfg.dockAutoHide);
-    AppStorage.setOrCreate('dockCustomOn', cfg.dockCustomOn);
-    AppStorage.setOrCreate('dockSearchPos', normalizeDockSearchPos(cfg.dockSearchPos));
-    AppStorage.setOrCreate('dockStoryPos', normalizeDockStoryPos(cfg.dockStoryPos));
-    AppStorage.setOrCreate('dockBarAlign', normalizeDockBarAlign(cfg.dockBarAlign));
-    AppStorage.setOrCreate(
-      'dockCapsuleItemsKey',
-      normalizeDockCapsuleItems(cfg.dockCapsuleItems, cfg.dockSearchPos, cfg.dockStoryPos).join(',')
+    const dockNorm: NormalizedDockLayout = normalizeDockLayoutV2(
+      cfg.dockCapsuleItems,
+      cfg.dockBottomSlots,
+      cfg.dockTopItems,
+      cfg.dockLabelMode,
+      cfg.dockBarAlign
     );
-    AppStorage.setOrCreate('dockSlotOrderKey', normalizeDockSlotOrder(cfg.dockSlotOrder).join(','));
+    AppStorage.setOrCreate('dockCustomOn', cfg.dockCustomOn);
+    AppStorage.setOrCreate('dockSearchPos', dockNorm.searchPos);
+    AppStorage.setOrCreate('dockStoryPos', dockNorm.storyPos);
+    AppStorage.setOrCreate('dockBarAlign', dockNorm.barAlign);
+    AppStorage.setOrCreate('dockCapsuleItemsKey', dockNorm.capsuleItems.join(','));
+    AppStorage.setOrCreate('dockSlotOrderKey', dockNorm.slotOrder.join(','));
+    AppStorage.setOrCreate('dockBottomSlotsKey', dockNorm.bottomSlots.join(','));
+    AppStorage.setOrCreate('dockTopItemsKey', dockNorm.topItems.join(','));
+    AppStorage.setOrCreate('dockLabelMode', dockNorm.labelMode);
     AppStorage.setOrCreate('dockCustomSmartGrip', cfg.dockCustomSmartGrip);
     if (!cfg.dockAutoHide) {
       AppStorage.setOrCreate('dockHidden', false);

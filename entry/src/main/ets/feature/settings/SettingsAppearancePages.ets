@@ -1456,7 +1456,7 @@ export struct SettingsAppearancePage {
                 Column() {
                   SettingsLinkRow({
                     title: '导航栏自定义',
-                    subtitle: '自定义搜索位置（顶栏/底栏）、单手靠右与全部按键顺序显隐',
+                    subtitle: '可视化自由拖拽画布、任意增删功能入口、圆钮/胶囊自由拆合与仅图标极简态',
                     valueText: summarizeDockCustom(this.cfg),
                     onTap: () => {
                       this.stack.pushPathByName('settings_dock_custom', null);

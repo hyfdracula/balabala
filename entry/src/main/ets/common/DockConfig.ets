@@ -1,13 +1,77 @@
+export const DOCK_CUSTOM_VERSION_CURRENT: number = 2;
+
 export const DOCK_PRIMARY_IDS: string[] = ['home', 'dynamic', 'listen', 'mine'];
-export const DOCK_ALL_CAPSULE_IDS: string[] = ['home', 'dynamic', 'listen', 'mine', 'search', 'story'];
+export const DOCK_ACTION_IDS: string[] = [
+  'search',
+  'story',
+  'history',
+  'watch_later',
+  'fav',
+  'bangumi',
+  'cache',
+  'message',
+  'settings'
+];
+export const DOCK_ALL_ITEM_IDS: string[] = [
+  'home',
+  'dynamic',
+  'listen',
+  'mine',
+  'search',
+  'story',
+  'history',
+  'watch_later',
+  'fav',
+  'bangumi',
+  'cache',
+  'message',
+  'settings'
+];
+export const DOCK_ALL_CAPSULE_IDS: string[] = DOCK_ALL_ITEM_IDS;
 export const DOCK_ALL_SLOT_IDS: string[] = ['capsule', 'story', 'search'];
 
 export const DOCK_SEARCH_POS_DEFAULT: string = 'dock_orb';
 export const DOCK_STORY_POS_DEFAULT: string = 'hidden';
 export const DOCK_ALIGN_DEFAULT: string = 'center';
+export const DOCK_LABEL_MODE_DEFAULT: string = 'icon_text';
+export const DOCK_LABEL_MODE_ICON_ONLY: string = 'icon_only';
 
 export const DEFAULT_DOCK_CAPSULE_ITEMS: string[] = ['home', 'dynamic', 'listen', 'mine'];
 export const DEFAULT_DOCK_SLOT_ORDER: string[] = ['capsule', 'story', 'search'];
+export const DEFAULT_DOCK_BOTTOM_SLOTS: string[] = ['capsule', 'orb:search'];
+export const DEFAULT_DOCK_TOP_ITEMS: string[] = [];
+
+export const DOCK_MAX_CAPSULE_ITEMS: number = 6;
+export const DOCK_MAX_BOTTOM_ORBS: number = 4;
+export const DOCK_MAX_BOTTOM_ORBS_NO_CAPSULE: number = 5;
+export const DOCK_MAX_BOTTOM_TOTAL_ITEMS: number = 7;
+export const DOCK_MAX_SPACERS: number = 2;
+export const DOCK_MAX_TOP_ITEMS: number = 3;
+
+export interface DockItemMeta {
+  id: string;
+  label: string;
+  title: string;
+  desc: string;
+  category: string; // 'primary' | 'action'
+  accentOrb: boolean;
+}
+
+export const DOCK_ITEM_CATALOG: DockItemMeta[] = [
+  { id: 'home', label: '首页', title: '首页', desc: '推荐、热门、番剧、排行与直播', category: 'primary', accentOrb: false },
+  { id: 'dynamic', label: '动态', title: '动态', desc: '关注 UP 主最新动态与专栏', category: 'primary', accentOrb: false },
+  { id: 'listen', label: '听', title: '听', desc: '独立音频空间与歌单连播', category: 'primary', accentOrb: false },
+  { id: 'mine', label: '我的', title: '我的', desc: '个人中心、收藏与设置入口', category: 'primary', accentOrb: false },
+  { id: 'search', label: '搜索', title: '搜索', desc: '全局搜索视频、番剧与 UP 主', category: 'action', accentOrb: false },
+  { id: 'story', label: '连刷', title: '竖屏连刷', desc: 'Story 竖屏沉浸短视频流', category: 'action', accentOrb: true },
+  { id: 'history', label: '历史', title: '观看历史', desc: '观看记录与本地断点续播', category: 'action', accentOrb: false },
+  { id: 'watch_later', label: '稍后', title: '稍后再看', desc: '稍后再看待播视频队列', category: 'action', accentOrb: false },
+  { id: 'fav', label: '收藏', title: '我的收藏', desc: '收藏夹与订阅合集管理', category: 'action', accentOrb: false },
+  { id: 'bangumi', label: '追番', title: '追番影视', desc: '我的追番、国创与影视追剧', category: 'action', accentOrb: false },
+  { id: 'cache', label: '缓存', title: '离线缓存', desc: '已下载视频与离线播放管理', category: 'action', accentOrb: false },
+  { id: 'message', label: '消息', title: '消息中心', desc: '回复、私信、@ 与系统通知', category: 'action', accentOrb: false },
+  { id: 'settings', label: '设置', title: '设置', desc: '直达应用设置与个性化配置', category: 'action', accentOrb: false }
+];
 
 export interface DockCustomSnapshot {
   dockCustomOn: boolean;
@@ -17,10 +81,55 @@ export interface DockCustomSnapshot {
   dockCapsuleItems: string[];
   dockSlotOrder: string[];
   dockCustomSmartGrip: boolean;
+  dockCustomVersion: number;
+  dockBottomSlots: string[];
+  dockTopItems: string[];
+  dockLabelMode: string;
+}
+
+export interface NormalizedDockLayout {
+  capsuleItems: string[];
+  bottomSlots: string[];
+  topItems: string[];
+  labelMode: string;
+  barAlign: string;
+  searchPos: string;
+  storyPos: string;
+  slotOrder: string[];
 }
 
 export function isDockPrimaryId(id: string): boolean {
   return id === 'home' || id === 'dynamic' || id === 'listen' || id === 'mine';
+}
+
+export function isDockValidItemId(id: string): boolean {
+  return DOCK_ALL_ITEM_IDS.indexOf(id) >= 0;
+}
+
+export function isDockOrbToken(token: string): boolean {
+  return token.startsWith('orb:') && isDockValidItemId(token.substring(4));
+}
+
+export function dockOrbItemId(token: string): string {
+  return isDockOrbToken(token) ? token.substring(4) : '';
+}
+
+export function makeDockOrbToken(itemId: string): string {
+  return 'orb:' + itemId;
+}
+
+export function isDockSpacerToken(token: string): boolean {
+  return token === 'spacer' || token.startsWith('spacer:');
+}
+
+export function allocateSpacerToken(slots: string[]): string {
+  for (let n = 1; n <= DOCK_MAX_SPACERS + 4; n++) {
+    const candidate: string = 'spacer:' + String(n);
+    if (slots.indexOf(candidate) < 0) {
+      return candidate;
+    }
+  }
+  return 'spacer:' + String(Date.now());
 }
 
 export function normalizeDockSearchPos(raw: string): string {
@@ -44,6 +153,13 @@ export function normalizeDockBarAlign(raw: string): string {
   return DOCK_ALIGN_DEFAULT;
 }
 
+export function normalizeDockLabelMode(raw: string): string {
+  if (raw === DOCK_LABEL_MODE_ICON_ONLY) {
+    return DOCK_LABEL_MODE_ICON_ONLY;
+  }
+  return DOCK_LABEL_MODE_DEFAULT;
+}
+
 export function normalizeDockSlotOrder(raw: string[]): string[] {
   const out: string[] = [];
   for (let i = 0; i < raw.length; i++) {
@@ -61,6 +177,7 @@ export function normalizeDockSlotOrder(raw: string[]): string[] {
   return out;
 }
 
+/** 仅用于旧版单字段迁移与兼容：清洗胶囊按键列表 */
 export function normalizeDockCapsuleItems(
   raw: string[],
   searchPos: string,
@@ -73,13 +190,16 @@ export function normalizeDockCapsuleItems(
 
   for (let i = 0; i < raw.length; i++) {
     const id: string = String(raw[i] ?? '').trim();
-    if (DOCK_ALL_CAPSULE_IDS.indexOf(id) < 0 || out.indexOf(id) >= 0) {
+    if (!isDockValidItemId(id) || out.indexOf(id) >= 0) {
       continue;
     }
     if (id === 'search' && cleanSearch !== 'dock_tab') {
       continue;
     }
     if (id === 'story' && cleanStory !== 'dock_tab') {
+      continue;
+    }
+    if (out.length >= DOCK_MAX_CAPSULE_ITEMS) {
       continue;
     }
     out.push(id);
@@ -91,13 +211,220 @@ export function normalizeDockCapsuleItems(
   if (primaryCount === 0) {
     out.unshift('home');
   }
-  if (cleanSearch === 'dock_tab' && out.indexOf('search') < 0) {
+  if (cleanSearch === 'dock_tab' && out.indexOf('search') < 0 && out.length < DOCK_MAX_CAPSULE_ITEMS) {
     out.push('search');
   }
-  if (cleanStory === 'dock_tab' && out.indexOf('story') < 0) {
+  if (cleanStory === 'dock_tab' && out.indexOf('story') < 0 && out.length < DOCK_MAX_CAPSULE_ITEMS) {
     out.push('story');
   }
   return out;
+}
+
+export function buildDefaultDockBottomSlots(storyEntryOn: boolean, swapSearchStoryBtn: boolean): string[] {
+  if (storyEntryOn) {
+    return swapSearchStoryBtn
+      ? ['capsule', 'orb:search', 'orb:story']
+      : ['capsule', 'orb:story', 'orb:search'];
+  }
+  return ['capsule', 'orb:search'];
+}
+
+/** 旧版 v1 配置无损迁移至 v2 自由槽位模型 */
+export function migrateLegacyDockToV2(
+  legacyCapsule: string[],
+  legacySlotOrder: string[],
+  legacySearchPos: string,
+  legacyStoryPos: string,
+  legacyAlign: string
+): NormalizedDockLayout {
+  const cleanSearch: string = normalizeDockSearchPos(legacySearchPos);
+  const cleanStory: string = normalizeDockStoryPos(legacyStoryPos);
+  const cleanAlign: string = normalizeDockBarAlign(legacyAlign);
+  const capsuleItems: string[] = normalizeDockCapsuleItems(legacyCapsule, cleanSearch, cleanStory);
+  const oldSlots: string[] = normalizeDockSlotOrder(legacySlotOrder);
+  const bottomSlots: string[] = [];
+  for (let i = 0; i < oldSlots.length; i++) {
+    const s: string = oldSlots[i];
+    if (s === 'capsule') {
+      if (capsuleItems.length > 0) {
+        bottomSlots.push('capsule');
+      }
+    } else if (s === 'search') {
+      if (cleanSearch === 'dock_orb' || cleanSearch === 'both') {
+        bottomSlots.push('orb:search');
+      }
+    } else if (s === 'story') {
+      if (cleanStory === 'dock_orb') {
+        bottomSlots.push('orb:story');
+      }
+    }
+  }
+  const topItems: string[] = [];
+  if (cleanSearch === 'top_bar' || cleanSearch === 'both') {
+    topItems.push('search');
+  }
+  return normalizeDockLayoutV2(capsuleItems, bottomSlots, topItems, DOCK_LABEL_MODE_DEFAULT, cleanAlign);
+}
+
+/** 统一规范化 v2 高自由度导航栏配置，并执行防死锁与容量上限兜底 */
+export function normalizeDockLayoutV2(
+  rawCapsuleItems: string[],
+  rawBottomSlots: string[],
+  rawTopItems: string[],
+  rawLabelMode: string,
+  rawBarAlign: string
+): NormalizedDockLayout {
+  const labelMode: string = normalizeDockLabelMode(rawLabelMode);
+  const barAlign: string = normalizeDockBarAlign(rawBarAlign);
+
+  // 1. 清洗顶栏自定义扩展项（去重、上限 DOCK_MAX_TOP_ITEMS）
+  const topItems: string[] = [];
+  for (let i = 0; i < rawTopItems.length; i++) {
+    const id: string = String(rawTopItems[i] ?? '').trim();
+    if (isDockValidItemId(id) && topItems.indexOf(id) < 0 && topItems.length < DOCK_MAX_TOP_ITEMS) {
+      topItems.push(id);
+    }
+  }
+
+  // 2. 清洗胶囊项（去重、上限 DOCK_MAX_CAPSULE_ITEMS）
+  const capsuleItems: string[] = [];
+  for (let i = 0; i < rawCapsuleItems.length; i++) {
+    const id: string = String(rawCapsuleItems[i] ?? '').trim();
+    if (isDockValidItemId(id) && capsuleItems.indexOf(id) < 0 && capsuleItems.length < DOCK_MAX_CAPSULE_ITEMS) {
+      capsuleItems.push(id);
+    }
+  }
+
+  // 3. 清洗底栏槽位（capsule 最多 1 个、独立圆钮不与胶囊重复、合并相邻 spacer 且上限 DOCK_MAX_SPACERS）
+  const bottomUsedIds: string[] = capsuleItems.slice();
+  const bottomSlots: string[] = [];
+  let hasCapsuleSlot: boolean = false;
+  let orbCount: number = 0;
+  let spacerCount: number = 0;
+  const maxOrbs: number = capsuleItems.length > 0 ? DOCK_MAX_BOTTOM_ORBS : DOCK_MAX_BOTTOM_ORBS_NO_CAPSULE;
+
+  for (let i = 0; i < rawBottomSlots.length; i++) {
+    const token: string = String(rawBottomSlots[i] ?? '').trim();
+    if (token === 'capsule') {
+      if (!hasCapsuleSlot && capsuleItems.length > 0) {
+        hasCapsuleSlot = true;
+        bottomSlots.push('capsule');
+      }
+      continue;
+    }
+    if (isDockOrbToken(token)) {
+      const id: string = dockOrbItemId(token);
+      if (bottomUsedIds.indexOf(id) >= 0) {
+        continue;
+      }
+      if (orbCount >= maxOrbs) {
+        continue;
+      }
+      if (capsuleItems.length + orbCount >= DOCK_MAX_BOTTOM_TOTAL_ITEMS) {
+        continue;
+      }
+      bottomUsedIds.push(id);
+      orbCount += 1;
+      bottomSlots.push(makeDockOrbToken(id));
+      continue;
+    }
+    if (isDockSpacerToken(token)) {
+      if (spacerCount >= DOCK_MAX_SPACERS) {
+        continue;
+      }
+      if (bottomSlots.length > 0 && isDockSpacerToken(bottomSlots[bottomSlots.length - 1])) {
+        continue;
+      }
+      const stableToken: string = (token.startsWith('spacer:') && bottomSlots.indexOf(token) < 0)
+        ? token
+        : allocateSpacerToken(bottomSlots);
+      spacerCount += 1;
+      bottomSlots.push(stableToken);
+    }
+  }
+
+  // 如果胶囊里本来有项但底栏槽位漏了 capsule，自动补入首位
+  if (capsuleItems.length > 0 && !hasCapsuleSlot) {
+    bottomSlots.unshift('capsule');
+    hasCapsuleSlot = true;
+  }
+
+  // 若底栏没有任何可视按钮（仅有 spacer），清空孤立 spacer
+  const hasAnyBottomIsland: boolean = hasCapsuleSlot || orbCount > 0;
+  if (!hasAnyBottomIsland) {
+    bottomSlots.length = 0;
+  }
+
+  // 4. 防死锁兜底：全局（底栏胶囊 + 底栏圆钮 + 顶栏）至少保留 1 个核心主 Tab
+  let primaryCount: number = 0;
+  for (let i = 0; i < capsuleItems.length; i++) {
+    if (isDockPrimaryId(capsuleItems[i])) {
+      primaryCount += 1;
+    }
+  }
+  for (let i = 0; i < bottomSlots.length; i++) {
+    if (isDockOrbToken(bottomSlots[i]) && isDockPrimaryId(dockOrbItemId(bottomSlots[i]))) {
+      primaryCount += 1;
+    }
+  }
+  for (let i = 0; i < topItems.length; i++) {
+    if (isDockPrimaryId(topItems[i])) {
+      primaryCount += 1;
+    }
+  }
+  if (primaryCount === 0) {
+    if (capsuleItems.length < DOCK_MAX_CAPSULE_ITEMS) {
+      capsuleItems.unshift('home');
+    } else {
+      capsuleItems[0] = 'home';
+    }
+    if (bottomSlots.indexOf('capsule') < 0) {
+      bottomSlots.unshift('capsule');
+    }
+  }
+
+  // 5. 派生兼容旧字段（保证旧接口与摘要/转场签名完全一致）
+  const searchInTop: boolean = topItems.indexOf('search') >= 0;
+  const searchInOrb: boolean = bottomSlots.indexOf('orb:search') >= 0;
+  const searchInCap: boolean = capsuleItems.indexOf('search') >= 0;
+  let searchPos: string = 'hidden';
+  if (searchInTop && searchInOrb) {
+    searchPos = 'both';
+  } else if (searchInTop) {
+    searchPos = 'top_bar';
+  } else if (searchInOrb) {
+    searchPos = 'dock_orb';
+  } else if (searchInCap) {
+    searchPos = 'dock_tab';
+  }
+
+  const storyInOrb: boolean = bottomSlots.indexOf('orb:story') >= 0;
+  const storyInCap: boolean = capsuleItems.indexOf('story') >= 0;
+  const storyPos: string = storyInOrb ? 'dock_orb' : (storyInCap ? 'dock_tab' : 'hidden');
+
+  const derivedOrder: string[] = [];
+  for (let i = 0; i < bottomSlots.length; i++) {
+    const t: string = bottomSlots[i];
+    if (t === 'capsule' && derivedOrder.indexOf('capsule') < 0) {
+      derivedOrder.push('capsule');
+    } else if (t === 'orb:search' && derivedOrder.indexOf('search') < 0) {
+      derivedOrder.push('search');
+    } else if (t === 'orb:story' && derivedOrder.indexOf('story') < 0) {
+      derivedOrder.push('story');
+    }
+  }
+  const slotOrder: string[] = normalizeDockSlotOrder(derivedOrder);
+
+  return {
+    capsuleItems: capsuleItems,
+    bottomSlots: bottomSlots,
+    topItems: topItems,
+    labelMode: labelMode,
+    barAlign: barAlign,
+    searchPos: searchPos,
+    storyPos: storyPos,
+    slotOrder: slotOrder
+  };
 }
 
 export function dockTabIdToIndex(id: string): number {
@@ -132,39 +459,121 @@ export function dockIndexToTabId(idx: number): string {
   return 'home';
 }
 
-export function dockButtonLabel(id: string): string {
-  if (id === 'home') {
-    return '首页';
+export function dockItemMetaOf(id: string): DockItemMeta | undefined {
+  for (let i = 0; i < DOCK_ITEM_CATALOG.length; i++) {
+    if (DOCK_ITEM_CATALOG[i].id === id) {
+      return DOCK_ITEM_CATALOG[i];
+    }
   }
-  if (id === 'dynamic') {
-    return '动态';
-  }
-  if (id === 'listen') {
-    return '听';
-  }
-  if (id === 'mine') {
-    return '我的';
-  }
-  if (id === 'search') {
-    return '搜索';
-  }
-  if (id === 'story') {
-    return '连刷';
-  }
-  return id;
+  return undefined;
 }
 
-export function dockSlotLabel(id: string): string {
-  if (id === 'capsule') {
-    return '主导航胶囊';
+export function dockButtonLabel(id: string): string {
+  const m: DockItemMeta | undefined = dockItemMetaOf(id);
+  return m !== undefined ? m.label : id;
+}
+
+export function dockItemTitle(id: string): string {
+  const m: DockItemMeta | undefined = dockItemMetaOf(id);
+  return m !== undefined ? m.title : id;
+}
+
+export function dockItemDesc(id: string): string {
+  const m: DockItemMeta | undefined = dockItemMetaOf(id);
+  return m !== undefined ? m.desc : '';
+}
+
+export function dockItemSymbol(id: string, active: boolean = false): Resource {
+  if (id === 'home') {
+    return active ? $r('sys.symbol.house_fill') : $r('sys.symbol.house');
+  }
+  if (id === 'dynamic') {
+    return active ? $r('sys.symbol.bolt_fill') : $r('sys.symbol.bolt');
+  }
+  if (id === 'listen') {
+    return active ? $r('sys.symbol.headphones_fill') : $r('sys.symbol.headphones');
+  }
+  if (id === 'mine') {
+    return active ? $r('sys.symbol.person_fill') : $r('sys.symbol.person');
   }
   if (id === 'search') {
-    return '搜索圆钮';
+    return $r('sys.symbol.magnifyingglass');
   }
   if (id === 'story') {
+    return $r('sys.symbol.play_circle_fill');
+  }
+  if (id === 'history') {
+    return active ? $r('sys.symbol.clock_fill') : $r('sys.symbol.clock');
+  }
+  if (id === 'watch_later') {
+    return $r('sys.symbol.play_square');
+  }
+  if (id === 'fav') {
+    return active ? $r('sys.symbol.star_fill') : $r('sys.symbol.star');
+  }
+  if (id === 'bangumi') {
+    return active ? $r('sys.symbol.TV_tv_fill') : $r('sys.symbol.TV_tv');
+  }
+  if (id === 'cache') {
+    return $r('sys.symbol.arrow_down_circle');
+  }
+  if (id === 'message') {
+    return $r('sys.symbol.bell');
+  }
+  if (id === 'settings') {
+    return $r('sys.symbol.gearshape');
+  }
+  return $r('sys.symbol.square_grid_2x2');
+}
+
+export function dockItemRouteName(id: string): string {
+  if (id === 'search') {
+    return 'search';
+  }
+  if (id === 'story') {
+    return 'story';
+  }
+  if (id === 'history') {
+    return 'history';
+  }
+  if (id === 'watch_later') {
+    return 'watch_later';
+  }
+  if (id === 'fav') {
+    return 'favorites';
+  }
+  if (id === 'bangumi') {
+    return 'favorites_bangumi';
+  }
+  if (id === 'cache') {
+    return 'hub_offline';
+  }
+  if (id === 'message') {
+    return 'messages';
+  }
+  if (id === 'settings') {
+    return 'settings';
+  }
+  return '';
+}
+
+export function dockSlotLabel(token: string): string {
+  if (token === 'capsule') {
+    return '主导航胶囊';
+  }
+  if (isDockSpacerToken(token)) {
+    return '弹性空白间隔';
+  }
+  if (isDockOrbToken(token)) {
+    return dockItemTitle(dockOrbItemId(token)) + '圆钮';
+  }
+  if (token === 'search') {
+    return '搜索圆钮';
+  }
+  if (token === 'story') {
     return 'Story 圆钮';
   }
-  return id;
+  return token;
 }
 
 export function parseDockKeyList(key: string): string[] {
@@ -182,18 +591,126 @@ export function parseDockKeyList(key: string): string[] {
   return out;
 }
 
+export function countPlacedPrimaryTabs(
+  capsuleItems: string[],
+  bottomSlots: string[],
+  topItems: string[]
+): number {
+  const seen: string[] = [];
+  if (bottomSlots.indexOf('capsule') >= 0) {
+    for (let i = 0; i < capsuleItems.length; i++) {
+      const id: string = capsuleItems[i];
+      if (isDockPrimaryId(id) && seen.indexOf(id) < 0) {
+        seen.push(id);
+      }
+    }
+  }
+  for (let i = 0; i < bottomSlots.length; i++) {
+    if (isDockOrbToken(bottomSlots[i])) {
+      const id: string = dockOrbItemId(bottomSlots[i]);
+      if (isDockPrimaryId(id) && seen.indexOf(id) < 0) {
+        seen.push(id);
+      }
+    }
+  }
+  for (let i = 0; i < topItems.length; i++) {
+    const id: string = topItems[i];
+    if (isDockPrimaryId(id) && seen.indexOf(id) < 0) {
+      seen.push(id);
+    }
+  }
+  return seen.length;
+}
+
+export function isDockItemPlacedAnywhere(
+  itemId: string,
+  capsuleItems: string[],
+  bottomSlots: string[],
+  topItems: string[]
+): boolean {
+  if (bottomSlots.indexOf('capsule') >= 0 && capsuleItems.indexOf(itemId) >= 0) {
+    return true;
+  }
+  if (bottomSlots.indexOf(makeDockOrbToken(itemId)) >= 0) {
+    return true;
+  }
+  if (topItems.indexOf(itemId) >= 0) {
+    return true;
+  }
+  return false;
+}
+
+export function hasDockSpacer(bottomSlots: string[]): boolean {
+  for (let i = 0; i < bottomSlots.length; i++) {
+    if (isDockSpacerToken(bottomSlots[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function countDockSpacers(bottomSlots: string[]): number {
+  let n: number = 0;
+  for (let i = 0; i < bottomSlots.length; i++) {
+    if (isDockSpacerToken(bottomSlots[i])) {
+      n += 1;
+    }
+  }
+  return n;
+}
+
+export function countDockBottomOrbs(bottomSlots: string[]): number {
+  let n: number = 0;
+  for (let i = 0; i < bottomSlots.length; i++) {
+    if (isDockOrbToken(bottomSlots[i])) {
+      n += 1;
+    }
+  }
+  return n;
+}
+
 export function resolveVisiblePrimaryTabIndices(
   dockCustomOn: boolean,
   dockCapsuleItemsKey: string,
-  listenEntryOn: boolean
+  listenEntryOn: boolean,
+  dockBottomSlotsKey: string = '',
+  dockTopItemsKey: string = ''
 ): number[] {
   if (!dockCustomOn) {
     return listenEntryOn ? [0, 1, 3, 2] : [0, 1, 2];
   }
-  const ids: string[] = parseDockKeyList(dockCapsuleItemsKey);
+  const caps: string[] = parseDockKeyList(dockCapsuleItemsKey);
+  const slots: string[] = parseDockKeyList(dockBottomSlotsKey);
+  const tops: string[] = parseDockKeyList(dockTopItemsKey);
   const out: number[] = [];
-  for (let i = 0; i < ids.length; i++) {
-    const idx: number = dockTabIdToIndex(ids[i]);
+
+  if (slots.length > 0) {
+    for (let i = 0; i < slots.length; i++) {
+      const t: string = slots[i];
+      if (t === 'capsule') {
+        for (let j = 0; j < caps.length; j++) {
+          const idx: number = dockTabIdToIndex(caps[j]);
+          if (idx >= 0 && out.indexOf(idx) < 0) {
+            out.push(idx);
+          }
+        }
+      } else if (isDockOrbToken(t)) {
+        const idx: number = dockTabIdToIndex(dockOrbItemId(t));
+        if (idx >= 0 && out.indexOf(idx) < 0) {
+          out.push(idx);
+        }
+      }
+    }
+  } else {
+    for (let i = 0; i < caps.length; i++) {
+      const idx: number = dockTabIdToIndex(caps[i]);
+      if (idx >= 0 && out.indexOf(idx) < 0) {
+        out.push(idx);
+      }
+    }
+  }
+  for (let i = 0; i < tops.length; i++) {
+    const idx: number = dockTabIdToIndex(tops[i]);
     if (idx >= 0 && out.indexOf(idx) < 0) {
       out.push(idx);
     }
@@ -207,21 +724,86 @@ export function resolveVisiblePrimaryTabIndices(
 export function resolveFirstVisiblePrimaryTab(
   dockCustomOn: boolean,
   dockCapsuleItemsKey: string,
-  listenEntryOn: boolean
+  listenEntryOn: boolean,
+  dockBottomSlotsKey: string = '',
+  dockTopItemsKey: string = ''
 ): number {
-  const list: number[] = resolveVisiblePrimaryTabIndices(dockCustomOn, dockCapsuleItemsKey, listenEntryOn);
+  const list: number[] = resolveVisiblePrimaryTabIndices(
+    dockCustomOn, dockCapsuleItemsKey, listenEntryOn, dockBottomSlotsKey, dockTopItemsKey
+  );
   return list.length > 0 ? list[0] : 0;
 }
 
-export function hasMineTabInDock(dockCustomOn: boolean, dockCapsuleItemsKey: string): boolean {
+export function hasMineTabInDock(
+  dockCustomOn: boolean,
+  dockCapsuleItemsKey: string,
+  dockBottomSlotsKey: string = '',
+  dockTopItemsKey: string = ''
+): boolean {
   if (!dockCustomOn) {
     return true;
   }
-  return parseDockKeyList(dockCapsuleItemsKey).indexOf('mine') >= 0;
+  const caps: string[] = parseDockKeyList(dockCapsuleItemsKey);
+  const slots: string[] = parseDockKeyList(dockBottomSlotsKey);
+  const tops: string[] = parseDockKeyList(dockTopItemsKey);
+  if (slots.length > 0) {
+    return isDockItemPlacedAnywhere('mine', caps, slots, tops);
+  }
+  return caps.indexOf('mine') >= 0 || tops.indexOf('mine') >= 0;
 }
 
-export function shouldShowTopSearch(dockCustomOn: boolean, dockSearchPos: string): boolean {
-  return dockCustomOn && (dockSearchPos === 'top_bar' || dockSearchPos === 'both');
+/** 防死锁：用户移除了「我的」且未在底栏/顶栏任何位置放置「设置」入口时，顶栏自动保留兜底设置圆钮 */
+export function needsFallbackTopSettings(
+  dockCustomOn: boolean,
+  dockCapsuleItemsKey: string,
+  dockBottomSlotsKey: string,
+  dockTopItemsKey: string
+): boolean {
+  if (!dockCustomOn) {
+    return false;
+  }
+  const caps: string[] = parseDockKeyList(dockCapsuleItemsKey);
+  const slots: string[] = parseDockKeyList(dockBottomSlotsKey);
+  const tops: string[] = parseDockKeyList(dockTopItemsKey);
+  const hasMine: boolean = slots.length > 0
+    ? isDockItemPlacedAnywhere('mine', caps, slots, tops)
+    : (caps.indexOf('mine') >= 0 || tops.indexOf('mine') >= 0);
+  if (hasMine) {
+    return false;
+  }
+  const hasSettings: boolean = slots.length > 0
+    ? isDockItemPlacedAnywhere('settings', caps, slots, tops)
+    : (caps.indexOf('settings') >= 0 || tops.indexOf('settings') >= 0);
+  return !hasSettings;
+}
+
+export function resolveCustomTopBarItems(
+  dockCustomOn: boolean,
+  dockTopItemsKey: string,
+  dockSearchPos: string
+): string[] {
+  if (!dockCustomOn) {
+    return [];
+  }
+  const parsed: string[] = parseDockKeyList(dockTopItemsKey);
+  const out: string[] = [];
+  for (let i = 0; i < parsed.length; i++) {
+    if (isDockValidItemId(parsed[i]) && out.indexOf(parsed[i]) < 0 && out.length < DOCK_MAX_TOP_ITEMS) {
+      out.push(parsed[i]);
+    }
+  }
+  if (out.length === 0 && (dockSearchPos === 'top_bar' || dockSearchPos === 'both')) {
+    out.push('search');
+  }
+  return out;
+}
+
+export function shouldShowTopSearch(dockCustomOn: boolean, dockSearchPos: string, dockTopItemsKey: string = ''): boolean {
+  if (!dockCustomOn) {
+    return false;
+  }
+  const tops: string[] = resolveCustomTopBarItems(dockCustomOn, dockTopItemsKey, dockSearchPos);
+  return tops.indexOf('search') >= 0;
 }
 
 export function shouldShowDockSearchOrb(dockCustomOn: boolean, dockSearchPos: string): boolean {
@@ -265,6 +847,39 @@ export function resolveEffectiveDockAlign(
   return base;
 }
 
+export function resolveEffectiveBottomSlotsV2(
+  dockBottomSlotsKey: string,
+  dockCapsuleItemsKey: string,
+  smartGripOn: boolean,
+  smartGripSide: string,
+  dockCustomSmartGrip: boolean
+): string[] {
+  const rawSlots: string[] = parseDockKeyList(dockBottomSlotsKey);
+  const caps: string[] = parseDockKeyList(dockCapsuleItemsKey);
+  const out: string[] = [];
+  for (let i = 0; i < rawSlots.length; i++) {
+    const t: string = rawSlots[i];
+    if (t === 'capsule') {
+      if (caps.length > 0 && out.indexOf('capsule') < 0) {
+        out.push('capsule');
+      }
+    } else if (isDockOrbToken(t) && out.indexOf(t) < 0) {
+      out.push(t);
+    } else if (isDockSpacerToken(t)) {
+      if (out.length === 0 || !isDockSpacerToken(out[out.length - 1])) {
+        out.push(t);
+      }
+    }
+  }
+  if (out.length === 0 && caps.length > 0) {
+    out.push('capsule');
+  }
+  if (dockCustomSmartGrip && smartGripOn && smartGripSide === 'left') {
+    return out.slice().reverse();
+  }
+  return out;
+}
+
 export function resolveEffectiveDockSlots(
   dockSlotOrderKey: string,
   dockSearchPos: string,
@@ -300,15 +915,34 @@ export function detectDockPresetId(cfg: DockCustomSnapshot): string {
   if (!cfg.dockCustomOn) {
     return 'default';
   }
-  const slots: string[] = normalizeDockSlotOrder(cfg.dockSlotOrder);
-  if (cfg.dockSearchPos === 'dock_orb' && cfg.dockBarAlign === 'split' &&
-    slots.indexOf('search') < slots.indexOf('capsule')) {
+  const hasExtraTop: boolean = cfg.dockTopItems.length > 1 ||
+    (cfg.dockTopItems.length === 1 && cfg.dockTopItems[0] !== 'search');
+  if (hasExtraTop || hasDockSpacer(cfg.dockBottomSlots) || cfg.dockLabelMode === DOCK_LABEL_MODE_ICON_ONLY) {
+    return 'custom';
+  }
+  for (let i = 0; i < cfg.dockCapsuleItems.length; i++) {
+    if (!isDockPrimaryId(cfg.dockCapsuleItems[i])) {
+      return 'custom';
+    }
+  }
+  for (let i = 0; i < cfg.dockBottomSlots.length; i++) {
+    const t: string = cfg.dockBottomSlots[i];
+    if (isDockOrbToken(t) && t !== 'orb:search' && t !== 'orb:story') {
+      return 'custom';
+    }
+  }
+  const capIdx: number = cfg.dockBottomSlots.indexOf('capsule');
+  const searchOrbIdx: number = cfg.dockBottomSlots.indexOf('orb:search');
+  if (cfg.dockTopItems.length === 0 && searchOrbIdx >= 0 && capIdx >= 0 &&
+    searchOrbIdx < capIdx && cfg.dockBarAlign === 'split') {
     return 'right_hand';
   }
-  if (cfg.dockSearchPos === 'top_bar' && cfg.dockBarAlign === 'center') {
+  if (cfg.dockTopItems.length === 1 && cfg.dockTopItems[0] === 'search' &&
+    searchOrbIdx < 0 && capIdx >= 0 && cfg.dockBarAlign === 'center') {
     return 'top_search';
   }
-  if (cfg.dockSearchPos === 'top_bar' && cfg.dockBarAlign === 'right') {
+  if (cfg.dockTopItems.length === 1 && cfg.dockTopItems[0] === 'search' &&
+    searchOrbIdx < 0 && capIdx >= 0 && cfg.dockBarAlign === 'right') {
     return 'right_top_search';
   }
   return 'custom';
@@ -328,25 +962,20 @@ export function summarizeDockCustom(cfg: DockCustomSnapshot): string {
   if (preset === 'right_top_search') {
     return '顶搜 · 靠右';
   }
+  const capCount: number = cfg.dockBottomSlots.indexOf('capsule') >= 0 ? cfg.dockCapsuleItems.length : 0;
+  const orbCount: number = countDockBottomOrbs(cfg.dockBottomSlots);
+  const topCount: number = cfg.dockTopItems.length;
+  const bottomTotal: number = capCount + orbCount;
   const parts: string[] = [];
-  if (cfg.dockSearchPos === 'top_bar') {
-    parts.push('顶栏搜索');
-  } else if (cfg.dockSearchPos === 'both') {
-    parts.push('双搜索');
-  } else if (cfg.dockSearchPos === 'dock_tab') {
-    parts.push('搜索入栏');
-  } else if (cfg.dockSearchPos === 'hidden') {
-    parts.push('藏搜索');
+  if (cfg.dockLabelMode === DOCK_LABEL_MODE_ICON_ONLY) {
+    parts.push('仅图标');
   }
-  if (cfg.dockBarAlign === 'right') {
-    parts.push('靠右');
-  } else if (cfg.dockBarAlign === 'left') {
-    parts.push('靠左');
-  } else if (cfg.dockBarAlign === 'split') {
-    parts.push('分开');
+  parts.push('底' + String(bottomTotal) + '项');
+  if (topCount > 0) {
+    parts.push('顶' + String(topCount) + '项');
   }
-  if (parts.length === 0) {
-    return '已自定义 · ' + cfg.dockCapsuleItems.length + ' 键';
+  if (hasDockSpacer(cfg.dockBottomSlots)) {
+    parts.push('含间隔');
   }
   return parts.join(' · ');
 }
