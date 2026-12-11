@@ -465,10 +465,16 @@ export interface AiSummaryItem {
   source?: string; // 'official' | 'custom'
 }
 
+export interface AiOutlinePoint {
+  content: string;
+  timestamp?: number;
+}
+
 export interface AiOutlinePart {
   title: string;
   timestamp: number;
   points: string[];
+  pointItems?: AiOutlinePoint[];
 }
 
 export interface VideoNoteItem {

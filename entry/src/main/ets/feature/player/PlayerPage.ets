@@ -181,6 +181,7 @@ import { PlayerLivePanelView, PlayerLiveSuperChatBanner } from './PlayerLiveView
 import { PlayerCommentTabView } from './PlayerCommentTab';
 import { PlayerIntroTabView, PlayerRelatedTabView } from './PlayerIntroTab';
 import { PlayerAiTabView } from './PlayerAiTab';
+import { formatSpeedBadgeText, PlayerFsFloatingPanel } from './PlayerFsFloatingPanel';
 
 const IDLE_SHEET_OPTS: SheetOptions = {
   preferType: SheetType.BOTTOM,
@@ -478,7 +479,11 @@ export struct PlayerPage {
   @State private dmSendFontSize: number = 25;
   @State private pickedDanmaku: DanmakuItem | null = null;
   @State private speedLockedBySlide: boolean = false;
+  @State private speedLockPillVisible: boolean = false;
   @State private longPressLockArmed: boolean = false;
+  @State private longPressEnteredFromLocked: boolean = false;
+  @State private longPressUnlockArmed: boolean = false;
+  @State private longPressDragOffsetY: number = 0;
   @State private seekCancelArmed: boolean = false;
   @State private dblSeekSide: string = ''; // 'left' | 'right' | ''
   @State private dblSeekAccumSec: number = 0;
@@ -650,6 +655,7 @@ export struct PlayerPage {
 
   @State private qualitySheetOpen: boolean = false;
   @State private speedSheetOpen: boolean = false;
+  @State private fsFloatingPanel: string = ''; // '' | 'speed' | 'quality' | 'subtitle'
   @State private dmSheetOpen: boolean = false;
   @State private dmSettingsSheetOpen: boolean = false;
   @State private dmListSheetOpen: boolean = false;
@@ -812,6 +818,10 @@ export struct PlayerPage {
   private longPressStartY: number = 0;
   private longPressBaseSpeedIdx: number = 4;
   private longPressCurrentSpeedIdx: number = 4;
+  private speedLockPillHideTimer: number = -1;
+  private fsQualityAnchorX: number = 0;
+  private fsSpeedAnchorX: number = 0;
+  private fsSubtitleAnchorX: number = 0;
   private lastUiTimeSyncTs: number = 0;
   private dblSeekResetTimer: number = -1;
   private fsSwipeAlreadyTriggered: boolean = false;
@@ -2116,6 +2126,7 @@ export struct PlayerPage {
       clearTimeout(this.pickedDmHideTimer);
       this.pickedDmHideTimer = -1;
     }
+    this.clearSpeedLockPillHideTimer();
     if (this.dblSeekResetTimer >= 0) {
       clearTimeout(this.dblSeekResetTimer);
       this.dblSeekResetTimer = -1;
@@ -3487,14 +3498,28 @@ export struct PlayerPage {
       this.volPanelMounted = false;
     }
     if (this.longPressBoosting) {
+      const keepLocked: boolean = this.isSwipeUnlockActiveInLongPress();
       this.longPressBoosting = false;
       this.longPressLockArmed = false;
-      this.speedLockedBySlide = false;
-      this.playbackSpeed = this.speedBeforeBoost;
-      this.dmHitBridge.setPlaybackSpeed(this.speedBeforeBoost);
-      if (this.avCtrl !== null) {
-        this.avCtrl.setLongPressBoostActive(false);
-        this.avCtrl.setSpeed(this.speedBeforeBoost);
+      this.longPressUnlockArmed = false;
+      this.longPressEnteredFromLocked = false;
+      this.longPressDragOffsetY = 0;
+      if (keepLocked) {
+        this.speedLockedBySlide = true;
+        this.speedLockPillVisible = !PrefsStore.settings().speedLockPillAutoHide;
+        if (this.avCtrl !== null) {
+          this.avCtrl.setLongPressBoostActive(false);
+        }
+      } else {
+        this.clearSpeedLockPillHideTimer();
+        this.speedLockedBySlide = false;
+        this.speedLockPillVisible = false;
+        this.playbackSpeed = this.speedBeforeBoost;
+        this.dmHitBridge.setPlaybackSpeed(this.speedBeforeBoost);
+        if (this.avCtrl !== null) {
+          this.avCtrl.setLongPressBoostActive(false);
+          this.avCtrl.setSpeed(this.speedBeforeBoost);
+        }
       }
       const liveMs: number = this.dmHitBridge.getTimeMs();
       if (liveMs > 0 && !this.isDraggingSlider) {
@@ -4071,7 +4096,8 @@ export struct PlayerPage {
   }
 
   private hasAnySheetOpen(): boolean {
-    return this.qualitySheetOpen ||
+    return this.fsFloatingPanel !== '' ||
+      this.qualitySheetOpen ||
       this.speedSheetOpen ||
       this.noteSheetOpen ||
       this.dmSheetOpen ||
@@ -4090,6 +4116,11 @@ export struct PlayerPage {
   }
 
   private closeTopOpenSheet(): boolean {
+    if (this.fsFloatingPanel !== '') {
+      this.fsFloatingPanel = '';
+      this.scheduleAutoHideControls();
+      return true;
+    }
     if (this.shareSheetOpen) {
       this.shareSheetOpen = false;
       return true;
@@ -4368,6 +4399,77 @@ export struct PlayerPage {
 
   private showQualityPillInBottomBar(): boolean {
     return this.isCleanTitleBarMode() && (this.stageW >= 460 || !this.canSwitchEpisodeList());
+  }
+
+  private showSubtitlePillInBottomBar(): boolean {
+    return this.isCleanTitleBarMode() && this.param.isLive !== true &&
+      (this.stageW >= 500 || !this.canSwitchEpisodeList());
+  }
+
+  private canShowFsFloatingPanel(): boolean {
+    return this.isFullscreen || (this.isWideSplitLayout() && this.stageH >= 300);
+  }
+
+  private openQualityControl(): void {
+    Haptics.tap();
+    if (this.canShowFsFloatingPanel()) {
+      this.fsFloatingPanel = this.fsFloatingPanel === 'quality' ? '' : 'quality';
+      if (this.fsFloatingPanel !== '') {
+        this.clearHideTimer();
+      } else {
+        this.scheduleAutoHideControls();
+      }
+      return;
+    }
+    this.qualitySheetOpen = true;
+  }
+
+  private openSpeedControl(): void {
+    Haptics.tap();
+    if (this.canShowFsFloatingPanel()) {
+      this.fsFloatingPanel = this.fsFloatingPanel === 'speed' ? '' : 'speed';
+      if (this.fsFloatingPanel !== '') {
+        this.clearHideTimer();
+      } else {
+        this.scheduleAutoHideControls();
+      }
+      return;
+    }
+    this.speedSheetOpen = true;
+  }
+
+  private openSubtitleControl(): void {
+    Haptics.tap();
+    if (this.canShowFsFloatingPanel()) {
+      this.fsFloatingPanel = this.fsFloatingPanel === 'subtitle' ? '' : 'subtitle';
+      if (this.fsFloatingPanel !== '') {
+        this.clearHideTimer();
+      } else {
+        this.scheduleAutoHideControls();
+      }
+      return;
+    }
+    this.moreSheetOpen = true;
+  }
+
+  private fsFloatingPanelAnchorX(): number {
+    if (this.fsFloatingPanel === 'quality') {
+      return this.fsQualityAnchorX;
+    }
+    if (this.fsFloatingPanel === 'speed') {
+      return this.fsSpeedAnchorX;
+    }
+    if (this.fsFloatingPanel === 'subtitle') {
+      return this.fsSubtitleAnchorX;
+    }
+    return 0;
+  }
+
+  private fsFloatingPanelBottomOffset(): number {
+    const padBot: number = (this.isPortraitFullscreen() || this.isWideSplitLayout())
+      ? (this.bottomInset + 10)
+      : (this.isLandscapeFullscreen() ? 14 : 8);
+    return padBot + Math.max(this.ctrlBotPlaySize(), this.ctrlBotFsSize()) + 8;
   }
 
   private toggleDanmakuQuick(): void {
@@ -5485,9 +5587,48 @@ export struct PlayerPage {
     return Math.min(392, avail);
   }
 
+  private clearSpeedLockPillHideTimer(): void {
+    if (this.speedLockPillHideTimer >= 0) {
+      clearTimeout(this.speedLockPillHideTimer);
+      this.speedLockPillHideTimer = -1;
+    }
+  }
+
+  private scheduleSpeedLockPillAutoHide(): void {
+    this.clearSpeedLockPillHideTimer();
+    this.speedLockPillVisible = true;
+    if (PrefsStore.settings().speedLockPillAutoHide) {
+      this.speedLockPillHideTimer = setTimeout(() => {
+        this.speedLockPillHideTimer = -1;
+        this.speedLockPillVisible = false;
+      }, 900);
+    }
+  }
+
+  private isSpeedLockedPillShowing(): boolean {
+    if (!this.speedLockedBySlide) {
+      return false;
+    }
+    if (this.settingsRev >= 0 && PrefsStore.settings().speedLockPillAutoHide) {
+      return this.speedLockPillVisible;
+    }
+    return true;
+  }
+
+  private speedLockUnlockModeNow(): string {
+    const mode: string = this.settingsRev >= 0 ? PrefsStore.settings().speedLockUnlockMode : 'long_press';
+    return (mode === 'slide_up' || mode === 'slide_down') ? mode : 'long_press';
+  }
+
+  private isSwipeUnlockActiveInLongPress(): boolean {
+    return this.longPressEnteredFromLocked &&
+      PrefsStore.settings().longPressSlideUpLock &&
+      this.speedLockUnlockModeNow() !== 'long_press';
+  }
+
   private pickedDanmakuTopY(): number {
     const baseTop: number = this.topOverlaySafePad();
-    if (this.controlsVisible || this.speedLockedBySlide) {
+    if (this.controlsVisible || this.isSpeedLockedPillShowing()) {
       return baseTop + (this.isLandscapeFullscreen() ? 56 : 46);
     }
     if (this.isVideoZoomed() && !this.isLandscapeFullscreen() && PrefsStore.settings().pinchZoomMode === 'piliplus') {
@@ -8381,8 +8522,14 @@ export struct PlayerPage {
     this.sponsorVotingUuid = '';
     this.resetSubtitleAndAiContext();
     this.pickedDanmaku = null;
+    this.fsFloatingPanel = '';
+    this.clearSpeedLockPillHideTimer();
     this.speedLockedBySlide = false;
+    this.speedLockPillVisible = false;
     this.longPressLockArmed = false;
+    this.longPressEnteredFromLocked = false;
+    this.longPressUnlockArmed = false;
+    this.longPressDragOffsetY = 0;
     this.resetTransientGestureState();
     this.resetVideoZoom(false);
     this.viewPoints = [];
@@ -9915,7 +10062,12 @@ export struct PlayerPage {
 
   private applySpeed(sp: number): void {
     this.speedSheetOpen = false;
+    this.clearSpeedLockPillHideTimer();
     this.speedLockedBySlide = false;
+    this.speedLockPillVisible = false;
+    this.longPressEnteredFromLocked = false;
+    this.longPressUnlockArmed = false;
+    this.longPressDragOffsetY = 0;
     this.speedBeforeBoost = sp;
     this.playbackSpeed = sp;
     this.dmHitBridge.setPlaybackSpeed(sp);
@@ -10504,6 +10656,7 @@ export struct PlayerPage {
   }
 
   private toggleScreenLock(): void {
+    this.fsFloatingPanel = '';
     Haptics.toggle(!this.screenLocked);
     this.screenLocked = !this.screenLocked;
     const cfg: AppSettings = PrefsStore.settings();
@@ -10527,6 +10680,7 @@ export struct PlayerPage {
     landscapeInverted: boolean = false
   ): void {
     this.clearPendingFullscreenTimers();
+    this.fsFloatingPanel = '';
     if (this.isFullscreen === targetFullscreen) {
       return;
     }
@@ -10731,6 +10885,11 @@ export struct PlayerPage {
       AppStorage.setOrCreate('bigImgCloseReq', Date.now());
       return;
     }
+    if (this.fsFloatingPanel !== '') {
+      this.fsFloatingPanel = '';
+      this.scheduleAutoHideControls();
+      return;
+    }
     if (this.isFullscreen) {
       this.toggleFullscreen();
       return;
@@ -10768,6 +10927,11 @@ export struct PlayerPage {
     const openImg: string | undefined = AppStorage.get<string>('bigImg');
     if (openImg !== undefined && openImg !== '') {
       AppStorage.setOrCreate('bigImgCloseReq', Date.now());
+      return;
+    }
+    if (this.fsFloatingPanel !== '') {
+      this.fsFloatingPanel = '';
+      this.scheduleAutoHideControls();
       return;
     }
     if (this.isFullscreen) {
@@ -11183,6 +11347,9 @@ export struct PlayerPage {
         }
       });
       if (!isStale()) {
+        if (this.aiContextCues.length === 0 && cues.length > 0) {
+          this.aiContextCues = cues;
+        }
         this.aiLoadingHint = this.aiContextSource === 'asr'
           ? '语音转写完成，正在调用自定义模型生成总结...'
           : '正在调用自定义模型生成总结...';
@@ -11213,6 +11380,9 @@ export struct PlayerPage {
             }
           });
           if (!isStale()) {
+            if (this.aiContextCues.length === 0 && cues.length > 0) {
+              this.aiContextCues = cues;
+            }
             this.aiLoadingHint = this.aiContextSource === 'asr'
               ? '语音转写完成，正在调用自定义 API 生成总结...'
               : '暂无官方总结，正在调用自定义 API 生成...';
@@ -11240,6 +11410,9 @@ export struct PlayerPage {
         }
       });
       if (!isStale()) {
+        if (this.aiContextCues.length === 0 && cues.length > 0) {
+          this.aiContextCues = cues;
+        }
         this.aiLoadingHint = this.aiContextSource === 'asr'
           ? '语音转写完成，正在调用自定义模型生成总结...'
           : '正在调用自定义模型生成总结...';
@@ -14238,8 +14411,8 @@ export struct PlayerPage {
               .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
               .flexShrink(0)
               .onClick(() => {
-                Haptics.tap();
-                this.qualitySheetOpen = true;
+                this.fsQualityAnchorX = 0;
+                this.openQualityControl();
               })
           }
         } else {
@@ -14288,11 +14461,11 @@ export struct PlayerPage {
               .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
               .flexShrink(0)
               .onClick(() => {
-                Haptics.tap();
-                this.qualitySheetOpen = true;
+                this.fsQualityAnchorX = 0;
+                this.openQualityControl();
               })
 
-            Text(this.playbackSpeed + 'x')
+            Text(formatSpeedBadgeText(this.playbackSpeed))
               .fontSize(this.ctrlTopPillFont())
               .fontWeight(this.isFullscreen ? FontWeight.Medium : FontWeight.Normal)
               .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
@@ -14311,8 +14484,8 @@ export struct PlayerPage {
               .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
               .flexShrink(0)
               .onClick(() => {
-                Haptics.tap();
-                this.speedSheetOpen = true;
+                this.fsSpeedAnchorX = 0;
+                this.openSpeedControl();
               })
 
             if (this.showWideFullscreenPills() && !this.vrModeActive) {
@@ -14710,10 +14883,50 @@ export struct PlayerPage {
       }
 
       if (this.isCleanTitleBarMode() && this.param.isLive !== true) {
-        Text(Math.abs(this.playbackSpeed - 1.0) < 0.01 ? '倍速' : (this.playbackSpeed + 'x'))
+        if (this.showQualityPillInBottomBar()) {
+          Text(this.audioOnlyMode ? '音频' : qualityBadgeText(this.currentQuality))
+            .id('player_fs_quality_btn')
+            .fontSize(this.ctrlBotPillFont())
+            .fontWeight(this.isHdrActive || this.fsFloatingPanel === 'quality' ? FontWeight.Bold : FontWeight.Medium)
+            .fontColor(this.isHdrActive
+              ? '#FFD666'
+              : (this.fsFloatingPanel === 'quality'
+                ? Tokens.accent
+                : Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')))
+            .maxLines(1)
+            .padding({
+              left: this.stageW >= 660 ? this.ctrlBotPillPadH() : 9,
+              right: this.stageW >= 660 ? this.ctrlBotPillPadH() : 9,
+              top: this.ctrlBotPillPadV(),
+              bottom: this.ctrlBotPillPadV()
+            })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#66000000'))
+            .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
+            .border(this.fsFloatingPanel === 'quality'
+              ? { width: 0.8, color: Tokens.accent }
+              : Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
+            .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
+            .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+            .flexShrink(0)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.93 })
+            .onAreaChange((_o: Area, n: Area) => {
+              const x: number = Number(n.position.x);
+              const w: number = Number(n.width);
+              if (Number.isFinite(x) && Number.isFinite(w) && w > 0) {
+                this.fsQualityAnchorX = this.controlsBottomHorizontalPad(true) + x + w / 2;
+              }
+            })
+            .onClick(() => {
+              this.openQualityControl();
+            })
+        }
+
+        Text(formatSpeedBadgeText(this.playbackSpeed))
+          .id('player_fs_speed_btn')
           .fontSize(this.ctrlBotPillFont())
-          .fontWeight(FontWeight.Medium)
-          .fontColor(Math.abs(this.playbackSpeed - 1.0) > 0.01
+          .fontWeight(Math.abs(this.playbackSpeed - 1.0) > 0.01 || this.fsFloatingPanel === 'speed' ? FontWeight.Bold : FontWeight.Medium)
+          .fontColor((Math.abs(this.playbackSpeed - 1.0) > 0.01 || this.fsFloatingPanel === 'speed')
             ? Tokens.accent
             : Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
           .maxLines(1)
@@ -14726,23 +14939,39 @@ export struct PlayerPage {
           .borderRadius(Tokens.rPill)
           .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#66000000'))
           .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-          .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
+          .border(this.fsFloatingPanel === 'speed'
+            ? { width: 0.8, color: Tokens.accent }
+            : Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
           .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
           .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
           .flexShrink(0)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.93 })
+          .onAreaChange((_o: Area, n: Area) => {
+            const x: number = Number(n.position.x);
+            const w: number = Number(n.width);
+            if (Number.isFinite(x) && Number.isFinite(w) && w > 0) {
+              this.fsSpeedAnchorX = this.controlsBottomHorizontalPad(true) + x + w / 2;
+            }
+          })
           .onClick(() => {
-            Haptics.tap();
-            this.speedSheetOpen = true;
+            this.openSpeedControl();
           })
 
-        if (this.showQualityPillInBottomBar()) {
-          Text(this.audioOnlyMode ? '音频' : qualityBadgeText(this.currentQuality))
+        if (this.showSubtitlePillInBottomBar()) {
+          Text('字幕')
+            .id('player_fs_subtitle_btn')
             .fontSize(this.ctrlBotPillFont())
-            .fontWeight(this.isHdrActive ? FontWeight.Bold : FontWeight.Medium)
-            .fontColor(this.isHdrActive
-              ? '#FFD666'
-              : Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
+            .fontWeight((this.subtitleOn && this.subtitleTracks.length > 0) || this.fsFloatingPanel === 'subtitle'
+              ? FontWeight.Bold
+              : FontWeight.Medium)
+            .fontColor((this.fsFloatingPanel === 'subtitle' || (this.subtitleOn && this.subtitleTracks.length > 0))
+              ? Tokens.accent
+              : Mat.videoCtrlFg(
+                this.isPlayerControlsImmersiveActive(),
+                inScope,
+                this.materialQuality,
+                this.subtitleTracks.length > 0 ? '#FFFFFF' : '#CCFFFFFF'
+              ))
             .maxLines(1)
             .padding({
               left: this.stageW >= 660 ? this.ctrlBotPillPadH() : 9,
@@ -14753,14 +14982,22 @@ export struct PlayerPage {
             .borderRadius(Tokens.rPill)
             .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#66000000'))
             .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-            .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
+            .border(this.fsFloatingPanel === 'subtitle'
+              ? { width: 0.8, color: Tokens.accent }
+              : Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
             .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
             .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
             .flexShrink(0)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.93 })
+            .onAreaChange((_o: Area, n: Area) => {
+              const x: number = Number(n.position.x);
+              const w: number = Number(n.width);
+              if (Number.isFinite(x) && Number.isFinite(w) && w > 0) {
+                this.fsSubtitleAnchorX = this.controlsBottomHorizontalPad(true) + x + w / 2;
+              }
+            })
             .onClick(() => {
-              Haptics.tap();
-              this.qualitySheetOpen = true;
+              this.openSubtitleControl();
             })
         }
       }
@@ -14882,20 +15119,30 @@ export struct PlayerPage {
       if (this.isCleanTitleBarMode()) {
         Text(this.liveQualityBadgeText())
           .fontSize(this.ctrlBotPillFont())
-          .fontWeight(FontWeight.Medium)
-          .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
+          .fontWeight(this.fsFloatingPanel === 'quality' ? FontWeight.Bold : FontWeight.Medium)
+          .fontColor(this.fsFloatingPanel === 'quality'
+            ? Tokens.accent
+            : Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
           .maxLines(1)
           .padding({ left: this.ctrlBotPillPadH(), right: this.ctrlBotPillPadH(), top: this.ctrlBotPillPadV(), bottom: this.ctrlBotPillPadV() })
           .borderRadius(Tokens.rPill)
           .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#66000000'))
           .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-          .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
+          .border(this.fsFloatingPanel === 'quality'
+            ? { width: 0.8, color: Tokens.accent }
+            : Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
           .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
           .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
           .flexShrink(0)
+          .onAreaChange((_o: Area, n: Area) => {
+            const x: number = Number(n.position.x);
+            const w: number = Number(n.width);
+            if (Number.isFinite(x) && Number.isFinite(w) && w > 0) {
+              this.fsQualityAnchorX = this.controlsBottomHorizontalPad(true) + x + w / 2;
+            }
+          })
           .onClick(() => {
-            Haptics.tap();
-            this.qualitySheetOpen = true;
+            this.openQualityControl();
           })
       }
 
@@ -14981,12 +15228,20 @@ export struct PlayerPage {
   playerLongPressSpeedInner(inScope: boolean) {
     Column({ space: 5 }) {
       Row({ space: 6 }) {
-        SymbolGlyph($r('sys.symbol.forward_end_fill'))
+        SymbolGlyph(this.isSwipeUnlockActiveInLongPress()
+          ? (this.longPressUnlockArmed ? $r('sys.symbol.lock_open') : $r('sys.symbol.lock_fill'))
+          : $r('sys.symbol.forward_end_fill'))
           .fontSize(14)
-          .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
-        Text(this.longPressLockArmed
-          ? ('松手锁定 ' + this.playbackSpeed + 'x')
-          : (this.playbackSpeed + 'x'))
+          .fontColor([this.longPressUnlockArmed || this.longPressLockArmed
+            ? Tokens.accent
+            : Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
+        Text(this.isSwipeUnlockActiveInLongPress()
+          ? (this.longPressUnlockArmed
+            ? ('松手恢复 ' + this.speedBeforeBoost + 'x')
+            : ('已锁定 ' + this.playbackSpeed + 'x'))
+          : (this.longPressLockArmed
+            ? ('松手锁定 ' + this.playbackSpeed + 'x')
+            : (this.playbackSpeed + 'x')))
           .fontSize(Tokens.fsCaption)
           .fontWeight(FontWeight.Medium)
           .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
@@ -15005,14 +15260,23 @@ export struct PlayerPage {
       }
       if (PrefsStore.settings().longPressSlideUpLock) {
         Row({ space: 4 }) {
-          SymbolGlyph($r('sys.symbol.chevron_up'))
+          SymbolGlyph((this.isSwipeUnlockActiveInLongPress() && this.speedLockUnlockModeNow() === 'slide_down')
+            ? $r('sys.symbol.chevron_down')
+            : $r('sys.symbol.chevron_up'))
             .fontSize(11)
-            .fontColor([this.longPressLockArmed
+            .fontColor([(this.longPressLockArmed || this.longPressUnlockArmed)
               ? Tokens.accent
               : Mat.videoCtrlSubIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#CCFFFFFF')])
-          Text(this.longPressLockArmed ? '已触发锁定区' : (PrefsStore.settings().longPressSlideSpeed ? '左右调速 · 上滑锁定' : '上滑锁定'))
+          Text(this.isSwipeUnlockActiveInLongPress()
+            ? (this.longPressUnlockArmed
+              ? '已触发解锁区'
+              : ((PrefsStore.settings().longPressSlideSpeed ? '左右调速 · ' : '')
+                + (this.speedLockUnlockModeNow() === 'slide_down' ? '下滑取消锁定' : '上滑取消锁定')))
+            : (this.longPressLockArmed
+              ? '已触发锁定区'
+              : (PrefsStore.settings().longPressSlideSpeed ? '左右调速 · 上滑锁定' : '上滑锁定')))
             .fontSize(10.5)
-            .fontColor(this.longPressLockArmed
+            .fontColor((this.longPressLockArmed || this.longPressUnlockArmed)
               ? Tokens.accent
               : Mat.videoCtrlSubFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#CCFFFFFF'))
         }
@@ -15024,14 +15288,20 @@ export struct PlayerPage {
       this.isPlayerControlsImmersiveActive(),
       inScope,
       this.materialQuality,
-      this.longPressLockArmed ? '#CC111827' : '#B8000000'
+      (this.longPressLockArmed || this.longPressUnlockArmed) ? '#CC111827' : '#B8000000'
     ))
     .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-    .border(this.longPressLockArmed
+    .border((this.longPressLockArmed || this.longPressUnlockArmed)
       ? { width: 1, color: Tokens.accent }
       : Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, { width: 0.5, color: '#33FFFFFF' }))
     .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
     .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), false, inScope, this.themeDark, this.materialQuality))
+    .translate({ y: this.longPressDragOffsetY })
+    .scale({
+      x: (this.longPressLockArmed || this.longPressUnlockArmed) ? 1.03 : 1.0,
+      y: (this.longPressLockArmed || this.longPressUnlockArmed) ? 1.03 : 1.0
+    })
+    .animation({ duration: 150, curve: Curve.EaseOut })
     .alignItems(HorizontalAlign.Center)
   }
 
@@ -15069,7 +15339,9 @@ export struct PlayerPage {
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
     .onClick(() => {
       Haptics.soft();
+      this.clearSpeedLockPillHideTimer();
       this.speedLockedBySlide = false;
+      this.speedLockPillVisible = false;
       this.playbackSpeed = this.speedBeforeBoost;
       this.dmHitBridge.setPlaybackSpeed(this.speedBeforeBoost);
       if (this.avCtrl !== null) {
@@ -16567,6 +16839,7 @@ export struct PlayerPage {
       subtitleCues: this.effectiveAiSubtitleCues(),
       aiTranscriptSource: this.aiContextSource,
       hasOfficialSubtitleTracks: this.subtitleTracks.length > 0,
+      subtitleTrackCount: this.subtitleTracks.length,
       asrAvailable: this.isAsrAvailableForAi(),
       asrEnabled: this.isAsrEnabled(),
       asrKeyMissing: this.isAsrKeyMissing(),
@@ -16589,6 +16862,23 @@ export struct PlayerPage {
       onSeekSecFromOutline: (sec: number) => {
         this.seekAndSync(sec * 1000);
         Toast.info('已跳转至 ' + Format.duration(sec));
+      },
+      onLoadSubtitlesForAi: () => {
+        if (this.effectiveAiSubtitleCues().length === 0 && this.subtitleTracks.length > 0) {
+          const zhIdx: number = BiliVideoApi.pickChineseSubtitleIndex(this.subtitleTracks);
+          const pickIdx: number = zhIdx >= 0 ? zhIdx : 0;
+          const reqSession: number = this.videoSessionSeq;
+          void BiliVideoApi.fetchSubtitleCuesByUrl(this.subtitleTracks[pickIdx].url).then((cues: SubtitleCue[]) => {
+            if (!this.pageDisposed && reqSession === this.videoSessionSeq && cues.length > 0) {
+              this.aiContextCues = cues;
+              this.aiContextSource = 'official';
+              if (this.subtitleOn && this.subtitleCues.length === 0) {
+                this.subtitleCues = cues;
+                this.syncSubtitleAtMs(this.currentMs);
+              }
+            }
+          });
+        }
       },
       onOpenAiSettings: () => {
         this.stack.pushPathByName('settings_ai', null);
@@ -17138,10 +17428,24 @@ export struct PlayerPage {
                 if (this.longPressBoosting) {
                   const cfg: AppSettings = PrefsStore.settings();
                   if (cfg.longPressSlideUpLock) {
-                    const armed: boolean = (this.longPressStartY - y) >= 44;
-                    if (armed !== this.longPressLockArmed) {
-                      this.longPressLockArmed = armed;
-                      Haptics.tick();
+                    const dy: number = y - this.longPressStartY;
+                    if (this.isSwipeUnlockActiveInLongPress()) {
+                      const isDown: boolean = this.speedLockUnlockModeNow() === 'slide_down';
+                      const armed: boolean = isDown ? (dy >= 44) : ((-dy) >= 44);
+                      this.longPressDragOffsetY = isDown
+                        ? Math.max(0, Math.min(12, dy * 0.2))
+                        : Math.min(0, Math.max(-12, dy * 0.2));
+                      if (armed !== this.longPressUnlockArmed) {
+                        this.longPressUnlockArmed = armed;
+                        Haptics.tick();
+                      }
+                    } else {
+                      const armed: boolean = (-dy) >= 44;
+                      this.longPressDragOffsetY = Math.min(0, Math.max(-12, dy * 0.2));
+                      if (armed !== this.longPressLockArmed) {
+                        this.longPressLockArmed = armed;
+                        Haptics.tick();
+                      }
                     }
                   }
                   if (cfg.longPressSlideSpeed) {
@@ -17282,16 +17586,24 @@ export struct PlayerPage {
                       }
                       Haptics.long();
                       // 若当前已处于「上滑锁定倍速」状态，保留最初锁前原速，绝不被锁定倍速覆盖
-                      if (!this.speedLockedBySlide) {
+                      const wasLocked: boolean = this.speedLockedBySlide;
+                      if (!wasLocked) {
                         this.speedBeforeBoost = this.playbackSpeed;
                       }
                       // 长按真正生效瞬间以当前指尖位置重新锚定，避免 300~500ms 蓄力期间轻微滚动立刻误切倍速
                       this.longPressStartX = this.lastTouchX;
                       this.longPressStartY = this.lastTouchY;
                       this.longPressBoosting = true;
+                      this.longPressEnteredFromLocked = wasLocked;
                       this.longPressLockArmed = false;
+                      this.longPressUnlockArmed = false;
+                      this.longPressDragOffsetY = 0;
+                      this.clearSpeedLockPillHideTimer();
+                      this.speedLockPillVisible = false;
                       this.speedLockedBySlide = false;
-                      const startSp: number = this.playbackSpeed > this.speedBeforeBoost ? this.playbackSpeed : cfg.longPressSpeed;
+                      const startSp: number = wasLocked
+                        ? this.playbackSpeed
+                        : (this.playbackSpeed > this.speedBeforeBoost ? this.playbackSpeed : cfg.longPressSpeed);
                       let baseIdx: number = 4;
                       let bestDiff: number = 99;
                       for (let i = 0; i < LONG_SLIDE_SPEEDS.length; i++) {
@@ -17312,18 +17624,42 @@ export struct PlayerPage {
                     })
                     .onActionEnd(() => {
                       if (this.longPressBoosting) {
+                        const swipeUnlockMode: boolean = this.isSwipeUnlockActiveInLongPress();
+                        const unlockNow: boolean = this.longPressUnlockArmed;
                         const lockNow: boolean = this.longPressLockArmed && PrefsStore.settings().longPressSlideUpLock;
                         this.longPressBoosting = false;
                         this.longPressLockArmed = false;
+                        this.longPressUnlockArmed = false;
+                        this.longPressEnteredFromLocked = false;
+                        this.longPressDragOffsetY = 0;
                         if (this.avCtrl !== null) {
                           this.avCtrl.setLongPressBoostActive(false);
                         }
-                        if (lockNow) {
+                        if (swipeUnlockMode) {
+                          if (unlockNow) {
+                            this.clearSpeedLockPillHideTimer();
+                            this.speedLockedBySlide = false;
+                            this.speedLockPillVisible = false;
+                            this.playbackSpeed = this.speedBeforeBoost;
+                            this.dmHitBridge.setPlaybackSpeed(this.speedBeforeBoost);
+                            if (this.avCtrl !== null) {
+                              this.avCtrl.setSpeed(this.speedBeforeBoost);
+                            }
+                            Haptics.soft();
+                            Toast.info('已取消倍速锁定，恢复 ' + this.speedBeforeBoost + 'x');
+                          } else {
+                            this.speedLockedBySlide = true;
+                            this.scheduleSpeedLockPillAutoHide();
+                          }
+                        } else if (lockNow) {
                           this.speedLockedBySlide = true;
+                          this.scheduleSpeedLockPillAutoHide();
                           Haptics.success();
                           Toast.ok('已锁定 ' + this.playbackSpeed + 'x 倍速');
                         } else {
+                          this.clearSpeedLockPillHideTimer();
                           this.speedLockedBySlide = false;
+                          this.speedLockPillVisible = false;
                           this.playbackSpeed = this.speedBeforeBoost;
                           this.dmHitBridge.setPlaybackSpeed(this.speedBeforeBoost);
                           if (this.avCtrl !== null) {
@@ -17338,14 +17674,28 @@ export struct PlayerPage {
                     })
                     .onActionCancel(() => {
                       if (this.longPressBoosting) {
+                        const keepLocked: boolean = this.isSwipeUnlockActiveInLongPress();
                         this.longPressBoosting = false;
                         this.longPressLockArmed = false;
-                        this.speedLockedBySlide = false;
-                        this.playbackSpeed = this.speedBeforeBoost;
-                        this.dmHitBridge.setPlaybackSpeed(this.speedBeforeBoost);
-                        if (this.avCtrl !== null) {
-                          this.avCtrl.setLongPressBoostActive(false);
-                          this.avCtrl.setSpeed(this.speedBeforeBoost);
+                        this.longPressUnlockArmed = false;
+                        this.longPressEnteredFromLocked = false;
+                        this.longPressDragOffsetY = 0;
+                        if (keepLocked) {
+                          this.speedLockedBySlide = true;
+                          this.speedLockPillVisible = !PrefsStore.settings().speedLockPillAutoHide;
+                          if (this.avCtrl !== null) {
+                            this.avCtrl.setLongPressBoostActive(false);
+                          }
+                        } else {
+                          this.clearSpeedLockPillHideTimer();
+                          this.speedLockedBySlide = false;
+                          this.speedLockPillVisible = false;
+                          this.playbackSpeed = this.speedBeforeBoost;
+                          this.dmHitBridge.setPlaybackSpeed(this.speedBeforeBoost);
+                          if (this.avCtrl !== null) {
+                            this.avCtrl.setLongPressBoostActive(false);
+                            this.avCtrl.setSpeed(this.speedBeforeBoost);
+                          }
                         }
                         const liveMs: number = this.dmHitBridge.getTimeMs();
                         if (liveMs > 0 && !this.isDraggingSlider) {
@@ -17894,7 +18244,7 @@ export struct PlayerPage {
             .alignItems(HorizontalAlign.Center)
             .position({ x: 0, y: 0 })
             .hitTestBehavior(HitTestMode.None)
-          } else if (this.speedLockedBySlide) {
+          } else if (this.isSpeedLockedPillShowing()) {
             Column() {
               if (this.useNativeVideoCtrlGlass()) {
                 WithTheme({ colorMode: ThemeColorMode.DARK }) {
@@ -17930,6 +18280,7 @@ export struct PlayerPage {
             .padding({ top: this.topOverlaySafePad() + 8 })
             .alignItems(HorizontalAlign.Center)
             .position({ x: 0, y: 0 })
+            .transition(Motion.pillFloatTransition())
             .hitTestBehavior(HitTestMode.Transparent)
           }
 
@@ -18882,6 +19233,56 @@ export struct PlayerPage {
             .hitTestBehavior(HitTestMode.Transparent)
           }
 
+          // 全屏/宽屏磨砂玻璃悬浮控制面板（倍速 / 分辨率 / 字幕，锚定底栏对应按钮正上方）
+          if (this.fsFloatingPanel !== '' && this.canShowFsFloatingPanel() && !this.screenLocked && !this.isVideoCollapsedActive()) {
+            PlayerFsFloatingPanel({
+              panelKind: this.fsFloatingPanel,
+              stageW: this.effectiveStageW(),
+              stageH: this.effectiveStageH(),
+              topSafePad: this.topOverlaySafePad(),
+              bottomOffset: this.fsFloatingPanelBottomOffset(),
+              anchorCenterX: this.fsFloatingPanelAnchorX(),
+              isLive: this.param.isLive === true,
+              liveOptions: this.liveQualityOptions(),
+              currentLiveQn: this.currentLiveQn,
+              acceptQuality: this.streamBundle !== null && this.streamBundle.acceptQuality.length > 0
+                ? this.streamBundle.acceptQuality
+                : [80, 64, 32, 16],
+              currentQuality: this.currentQuality,
+              hasDashVideos: this.streamBundle !== null && this.streamBundle.dashVideos.length > 0,
+              playbackSpeed: this.playbackSpeed,
+              subtitleTracks: this.subtitleTracks,
+              subtitleOn: this.subtitleOn,
+              activeSubIdx: this.activeSubIdx,
+              secondarySubIdx: this.secondarySubIdx,
+              hasTrackForQnFn: (qn: number): boolean => this.hasTrackForQuality(qn),
+              onSelectSpeed: (sp: number) => {
+                this.applySpeed(sp);
+              },
+              onSelectLiveQn: (qn: number) => {
+                void this.switchLiveQuality(qn);
+              },
+              onSelectVodQn: (qn: number) => {
+                void this.switchQuality(qn);
+              },
+              onSelectSubtitleTrack: (idx: number) => {
+                void this.selectSubtitleTrack(idx);
+              },
+              onSelectSecondarySubtitleTrack: (idx: number) => {
+                void this.selectSecondarySubtitleTrack(idx);
+              },
+              onOpenSubtitleSettings: () => {
+                this.dmSettingsSheetOpen = true;
+              },
+              onDismiss: () => {
+                this.fsFloatingPanel = '';
+                this.scheduleAutoHideControls();
+              }
+            })
+              .width('100%')
+              .height('100%')
+          }
+
           // 双指缩放一键复位胶囊（支持缩小与放大双向复位；PiliPlus 模式常驻，自由模式随控制栏显隐）
           if (this.isVideoZoomed() && !this.screenLocked && !this.audioOnlyMode && !this.isPinching &&
             !this.longPressBoosting && (PrefsStore.settings().pinchZoomMode === 'piliplus' || this.controlsVisible)) {
@@ -18918,7 +19319,7 @@ export struct PlayerPage {
             }
             .width('100%')
             .justifyContent(FlexAlign.Center)
-            .position({ x: 0, y: this.topOverlaySafePad() + ((this.controlsVisible || this.speedLockedBySlide) ? (this.isFullscreen ? 62 : 46) : 8) })
+            .position({ x: 0, y: this.topOverlaySafePad() + ((this.controlsVisible || this.isSpeedLockedPillShowing()) ? (this.isFullscreen ? 62 : 46) : 8) })
             .hitTestBehavior(HitTestMode.Transparent)
           }
 

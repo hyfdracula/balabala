@@ -1,12 +1,95 @@
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import { extractFirstTimestampSec, MarkdownTextView, stripLeadingTimestamp } from '../../common/MarkdownText';
 import { Mat } from '../../common/Mat';
 import { AiFlowGlow } from '../../common/MotionWidgets';
 import { SlidingSegment } from '../../common/SlidingSegment';
 import { Tokens } from '../../common/Tokens';
-import { AiOutlinePart, SubtitleCue } from '../../common/Types';
+import { AiOutlinePart, AiOutlinePoint, SubtitleCue } from '../../common/Types';
 import { AiSubtitleChatView } from '../ai/AiChatSheet';
 import { AI_SUB_TABS } from './PlayerModels';
+
+interface ResolvedOutlinePoint {
+  text: string;
+  timestamp: number; // >= 0 表示该要点有独立可跳转时间戳
+  subtitleSnippet: string; // 若匹配到对应字幕原文，用于核对/提示
+}
+
+function findMatchingCueInWindow(
+  cues: SubtitleCue[],
+  pointText: string,
+  winStartSec: number,
+  winEndSec: number
+): SubtitleCue | null {
+  if (cues.length === 0 || pointText.trim().length < 4) {
+    return null;
+  }
+  const cleanPt: string = pointText.replace(/[\s，。！？、：；“”"'（）()\[\]【】\-—·,.!?:;]/g, '');
+  if (cleanPt.length < 4) {
+    return null;
+  }
+  const grams: string[] = [];
+  for (let i = 0; i <= cleanPt.length - 2 && grams.length < 24; i++) {
+    grams.push(cleanPt.substring(i, i + 2));
+  }
+  let bestCue: SubtitleCue | null = null;
+  let bestScore: number = 0;
+  for (let i = 0; i < cues.length; i++) {
+    const c: SubtitleCue = cues[i];
+    if (c.fromSec < winStartSec - 3) {
+      continue;
+    }
+    if (winEndSec > winStartSec && c.fromSec > winEndSec + 3) {
+      break;
+    }
+    const line: string = c.content;
+    if (line.length < 2) {
+      continue;
+    }
+    let hits: number = 0;
+    for (let g = 0; g < grams.length; g++) {
+      if (line.indexOf(grams[g]) >= 0) {
+        hits += 1;
+      }
+    }
+    if (hits > bestScore) {
+      bestScore = hits;
+      bestCue = c;
+    }
+  }
+  return bestScore >= 2 ? bestCue : null;
+}
+
+function findNearestCueAtSec(cues: SubtitleCue[], sec: number): string {
+  if (cues.length === 0 || sec < 0) {
+    return '';
+  }
+  let lo: number = 0;
+  let hi: number = cues.length - 1;
+  let bestIdx: number = -1;
+  let bestDist: number = 999999;
+  while (lo <= hi) {
+    const mid: number = (lo + hi) >>> 1;
+    const c: SubtitleCue = cues[mid];
+    if (sec >= c.fromSec && sec <= c.toSec) {
+      return c.content;
+    }
+    const d: number = Math.min(Math.abs(sec - c.fromSec), Math.abs(sec - c.toSec));
+    if (d < bestDist) {
+      bestDist = d;
+      bestIdx = mid;
+    }
+    if (sec < c.fromSec) {
+      hi = mid - 1;
+    } else {
+      lo = mid + 1;
+    }
+  }
+  if (bestIdx >= 0 && bestDist <= 6) {
+    return cues[bestIdx].content;
+  }
+  return '';
+}
 
 /** 播放页 AI 总结与字幕多轮问答 Tab */
 @Component
@@ -35,6 +118,7 @@ export struct PlayerAiTabView {
   @Prop subtitleCues: SubtitleCue[] = [];
   @Prop aiTranscriptSource: string = '';
   @Prop hasOfficialSubtitleTracks: boolean = false;
+  @Prop subtitleTrackCount: number = 0;
   @Prop asrAvailable: boolean = false;
   @Prop asrEnabled: boolean = false;
   @Prop asrKeyMissing: boolean = false;
@@ -47,12 +131,82 @@ export struct PlayerAiTabView {
   onUseCustomAiSummary: () => void = () => {};
   onSeekSecFromChat: (sec: number) => void = () => {};
   onSeekSecFromOutline: (sec: number) => void = () => {};
+  onLoadSubtitlesForAi: () => void = () => {};
   onOpenAiSettings: () => void = () => {};
   onPrepareTranscript: () => Promise<SubtitleCue[]> = async () => [];
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
+
+  @State private subtitleTimelineExpanded: boolean = false;
+  @State private subtitleVisibleLimit: number = 60;
+
+  private resolvePointsForPart(part: AiOutlinePart, partIdx: number): ResolvedOutlinePoint[] {
+    const out: ResolvedOutlinePoint[] = [];
+    const nextStart: number = (partIdx + 1 < this.aiSummaryOutline.length)
+      ? this.aiSummaryOutline[partIdx + 1].timestamp
+      : -1;
+    if (part.pointItems !== undefined && part.pointItems.length > 0) {
+      for (let i = 0; i < part.pointItems.length; i++) {
+        const item: AiOutlinePoint = part.pointItems[i];
+        let ts: number = (item.timestamp !== undefined && Number.isFinite(item.timestamp) && item.timestamp >= 0)
+          ? Math.floor(item.timestamp)
+          : -1;
+        let text: string = item.content.trim();
+        if (ts < 0) {
+          const inlineTs: number = extractFirstTimestampSec(text);
+          if (inlineTs >= 0) {
+            ts = inlineTs;
+            text = stripLeadingTimestamp(text);
+          }
+        }
+        let snippet: string = '';
+        if (ts >= 0) {
+          snippet = findNearestCueAtSec(this.subtitleCues, ts);
+        } else if (this.subtitleCues.length > 0) {
+          const matched: SubtitleCue | null = findMatchingCueInWindow(this.subtitleCues, text, part.timestamp, nextStart);
+          if (matched !== null) {
+            ts = Math.max(0, Math.floor(matched.fromSec));
+            snippet = matched.content;
+          }
+        }
+        if (text !== '') {
+          out.push({ text: text, timestamp: ts, subtitleSnippet: snippet });
+        }
+      }
+      return out;
+    }
+    for (let i = 0; i < part.points.length; i++) {
+      let text: string = part.points[i].trim();
+      if (text === '') {
+        continue;
+      }
+      let ts: number = extractFirstTimestampSec(text);
+      if (ts >= 0) {
+        text = stripLeadingTimestamp(text);
+      }
+      let snippet: string = '';
+      if (ts >= 0) {
+        snippet = findNearestCueAtSec(this.subtitleCues, ts);
+      } else if (this.subtitleCues.length > 0) {
+        const matched: SubtitleCue | null = findMatchingCueInWindow(this.subtitleCues, text, part.timestamp, nextStart);
+        if (matched !== null) {
+          ts = Math.max(0, Math.floor(matched.fromSec));
+          snippet = matched.content;
+        }
+      }
+      out.push({ text: text, timestamp: ts, subtitleSnippet: snippet });
+    }
+    return out;
+  }
+
+  private visibleSubtitleCues(): SubtitleCue[] {
+    if (this.subtitleCues.length <= this.subtitleVisibleLimit) {
+      return this.subtitleCues;
+    }
+    return this.subtitleCues.slice(0, this.subtitleVisibleLimit);
+  }
 
   private aiSourceSummaryLabel(): string {
     const model: string = this.aiModelName.trim() !== '' ? this.aiModelName.trim() : '自定义模型';
@@ -183,10 +337,18 @@ export struct PlayerAiTabView {
                 }
                 .width('100%')
                 .alignItems(VerticalAlign.Center)
-                Text(this.aiSummaryText)
-                  .fontSize(Tokens.fsBody)
-                  .fontColor(Tokens.fg)
-                  .lineHeight(22)
+                MarkdownTextView({
+                  content: this.aiSummaryText,
+                  fontSize: Tokens.fsBody,
+                  lineHeight: 22,
+                  textColor: Tokens.fg,
+                  enableTimestamps: true,
+                  copyable: true,
+                  onTimestampClick: (sec: number) => {
+                    this.onSeekSecFromOutline(sec);
+                  }
+                })
+                  .width('100%')
               }
               .width('100%')
               .padding(14)
@@ -196,7 +358,7 @@ export struct PlayerAiTabView {
               .alignItems(HorizontalAlign.Start)
 
               ForEach(this.aiSummaryOutline, (part: AiOutlinePart, idx: number) => {
-                Column({ space: 6 }) {
+                Column({ space: 8 }) {
                   Row({ space: 8 }) {
                     Text(Format.duration(part.timestamp))
                       .fontSize(11.5)
@@ -205,6 +367,7 @@ export struct PlayerAiTabView {
                       .padding({ left: 8, right: 8, top: 3, bottom: 3 })
                       .borderRadius(Tokens.rPill)
                       .backgroundColor(Tokens.accentSoft)
+                      .flexShrink(0)
                     Text(part.title)
                       .fontSize(Tokens.fsBody)
                       .fontWeight(FontWeight.Bold)
@@ -212,24 +375,70 @@ export struct PlayerAiTabView {
                       .layoutWeight(1)
                   }
                   .width('100%')
+                  .alignItems(VerticalAlign.Center)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+                  .onClick(() => {
+                    Haptics.tick();
+                    this.onSeekSecFromOutline(part.timestamp);
+                  })
 
-                  ForEach(part.points, (pt: string, pi: number) => {
-                    Row({ space: 7 }) {
-                      Row()
-                        .width(4)
-                        .height(4)
-                        .borderRadius(2)
-                        .backgroundColor(Tokens.accent)
-                        .margin({ top: 8 })
-                      Text(pt)
-                        .fontSize(Tokens.fsFoot)
-                        .fontColor(Tokens.dim)
-                        .lineHeight(20)
-                        .layoutWeight(1)
+                  ForEach(this.resolvePointsForPart(part, idx), (pt: ResolvedOutlinePoint, pi: number) => {
+                    Row({ space: 8 }) {
+                      if (pt.timestamp >= 0) {
+                        Text(Format.duration(pt.timestamp))
+                          .fontSize(11)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(Tokens.accent)
+                          .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
+                          .borderRadius(Tokens.rSm)
+                          .backgroundColor(Tokens.accentSoft)
+                          .margin({ top: 1 })
+                          .flexShrink(0)
+                      } else {
+                        Row()
+                          .width(4.5)
+                          .height(4.5)
+                          .borderRadius(2.25)
+                          .backgroundColor(Tokens.accent)
+                          .margin({ top: 8, left: 3, right: 3 })
+                          .flexShrink(0)
+                      }
+                      Column({ space: 3 }) {
+                        MarkdownTextView({
+                          content: pt.text,
+                          fontSize: Tokens.fsFoot,
+                          lineHeight: 20,
+                          textColor: Tokens.dim,
+                          enableTimestamps: true,
+                          copyable: false,
+                          onTimestampClick: (sec: number) => {
+                            this.onSeekSecFromOutline(sec);
+                          }
+                        })
+                          .width('100%')
+                        if (pt.subtitleSnippet !== '' && pt.subtitleSnippet !== pt.text) {
+                          Text('「' + pt.subtitleSnippet + '」')
+                            .fontSize(11)
+                            .fontColor(Tokens.dim2)
+                            .maxLines(1)
+                            .textOverflow({ overflow: TextOverflow.Ellipsis })
+                            .width('100%')
+                        }
+                      }
+                      .layoutWeight(1)
+                      .alignItems(HorizontalAlign.Start)
                     }
                     .width('100%')
+                    .padding({ left: 4, right: 4, top: 4, bottom: 4 })
+                    .borderRadius(Tokens.rSm)
                     .alignItems(VerticalAlign.Top)
-                  }, (_pt: string, pi: number) => idx + '_' + pi)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+                    .onClick(() => {
+                      Haptics.tick();
+                      const seekSec: number = pt.timestamp >= 0 ? pt.timestamp : part.timestamp;
+                      this.onSeekSecFromOutline(seekSec);
+                    })
+                  }, (pt: ResolvedOutlinePoint, pi: number) => idx + '_' + pi + '_' + pt.timestamp + '_' + pt.text.length)
                 }
                 .width('100%')
                 .padding(14)
@@ -237,12 +446,7 @@ export struct PlayerAiTabView {
                 .backgroundColor(Mat.cardBg(this.hdsOn))
                 .border(Mat.cardBorder(this.hdsOn))
                 .alignItems(HorizontalAlign.Start)
-                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
-                .onClick(() => {
-                  Haptics.tick();
-                  this.onSeekSecFromOutline(part.timestamp);
-                })
-              }, (part: AiOutlinePart, idx: number) => part.title + '_' + idx)
+              }, (part: AiOutlinePart, idx: number) => part.title + '_' + idx + '_' + this.subtitleCues.length)
             } else if (!this.aiSummaryEnabled) {
               Column({ space: 12 }) {
                 Row({ space: 10 }) {
@@ -442,6 +646,100 @@ export struct PlayerAiTabView {
               .border(Mat.cardBorder(this.hdsOn))
               .alignItems(HorizontalAlign.Start)
             }
+            // 可折叠原文静音/CC 字幕时间节点列表（点击任意字幕行直接空降视频位置，便于核对原文）
+            if (this.subtitleCues.length > 0 || this.subtitleTrackCount > 0) {
+              Column({ space: 8 }) {
+                Row({ space: 8 }) {
+                  SymbolGlyph($r('sys.symbol.list_bullet'))
+                    .fontSize(15)
+                    .fontColor([Tokens.accent])
+                  Text('字幕时间节点')
+                    .fontSize(Tokens.fsFoot)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(Tokens.fg)
+                  Text(this.subtitleCues.length > 0
+                    ? ('共 ' + this.subtitleCues.length + ' 条 · 点击跳转')
+                    : ('发现 ' + this.subtitleTrackCount + ' 条字幕轨 · 点击加载'))
+                    .fontSize(11)
+                    .fontColor(Tokens.dim2)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .layoutWeight(1)
+                  SymbolGlyph(this.subtitleTimelineExpanded ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
+                    .fontSize(13)
+                    .fontColor([Tokens.dim2])
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
+                .onClick(() => {
+                  Haptics.tick();
+                  if (this.subtitleCues.length === 0 && this.subtitleTrackCount > 0) {
+                    this.subtitleTimelineExpanded = true;
+                    this.onLoadSubtitlesForAi();
+                  } else {
+                    this.subtitleTimelineExpanded = !this.subtitleTimelineExpanded;
+                  }
+                })
+
+                if (this.subtitleTimelineExpanded && this.subtitleCues.length > 0) {
+                  Column({ space: 4 }) {
+                    ForEach(this.visibleSubtitleCues(), (cue: SubtitleCue, cIdx: number) => {
+                      Row({ space: 8 }) {
+                        Text(Format.duration(Math.max(0, Math.floor(cue.fromSec))))
+                          .fontSize(11)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(Tokens.accent)
+                          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                          .borderRadius(Tokens.rSm)
+                          .backgroundColor(Tokens.accentSoft)
+                          .flexShrink(0)
+                        Text(cue.content)
+                          .fontSize(Tokens.fsFoot)
+                          .fontColor(Tokens.dim)
+                          .lineHeight(19)
+                          .layoutWeight(1)
+                      }
+                      .width('100%')
+                      .padding({ left: 4, right: 4, top: 4, bottom: 4 })
+                      .borderRadius(Tokens.rSm)
+                      .alignItems(VerticalAlign.Top)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+                      .onClick(() => {
+                        Haptics.tick();
+                        this.onSeekSecFromOutline(Math.max(0, Math.floor(cue.fromSec)));
+                      })
+                    }, (cue: SubtitleCue, cIdx: number) => 'subcue_' + cIdx + '_' + Math.floor(cue.fromSec))
+
+                    if (this.subtitleCues.length > this.subtitleVisibleLimit) {
+                      Row() {
+                        Text('展开更多字幕（剩余 ' + (this.subtitleCues.length - this.subtitleVisibleLimit) + ' 条）')
+                          .fontSize(11.5)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(Tokens.accent)
+                          .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                          .borderRadius(Tokens.rPill)
+                          .backgroundColor(Tokens.accentSoft)
+                          .onClick(() => {
+                            Haptics.tick();
+                            this.subtitleVisibleLimit += 80;
+                          })
+                      }
+                      .width('100%')
+                      .justifyContent(FlexAlign.Center)
+                      .padding({ top: 4 })
+                    }
+                  }
+                  .width('100%')
+                }
+              }
+              .width('100%')
+              .padding(14)
+              .borderRadius(Tokens.rCard)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(Mat.cardBorder(this.hdsOn))
+              .alignItems(HorizontalAlign.Start)
+            }
+
             Blank().height(this.bottomInset + 24)
           }
           .width('100%')

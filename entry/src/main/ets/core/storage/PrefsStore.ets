@@ -363,6 +363,8 @@ export interface AppSettings extends DockCustomSnapshot {
   speedResetPerVideo: boolean; // 切视频重置为 1.0x
   fullscreenRightLock: boolean; // 全屏右侧也显示锁屏钮
   longPressSlideUpLock: boolean; // 长按倍速上滑锁定（PiliNara speed_lock_arrows）
+  speedLockPillAutoHide: boolean; // 锁定倍速后顶部「锁定 x · 恢复」按钮 1 秒内自动隐藏（默认关闭保持常驻）
+  speedLockUnlockMode: string; // 'long_press' | 'slide_up' | 'slide_down'（锁定倍速后的取消手势，默认保持原长按取消）
   sponsorSeekAutoSkip: boolean; // 手动拖动落入空降片段时自动跳过
 
   // 手势操控
@@ -664,6 +666,8 @@ export function defaultAppSettings(): AppSettings {
     speedResetPerVideo: true,
     fullscreenRightLock: false,
     longPressSlideUpLock: true,
+    speedLockPillAutoHide: false,
+    speedLockUnlockMode: 'long_press',
     sponsorSeekAutoSkip: true,
 
     gesturePreset: 'bili',
@@ -1656,6 +1660,11 @@ export class PrefsStore {
         out.speedResetPerVideo = mergeBool('speedResetPerVideo', def.speedResetPerVideo);
         out.fullscreenRightLock = mergeBool('fullscreenRightLock', def.fullscreenRightLock);
         out.longPressSlideUpLock = mergeBool('longPressSlideUpLock', def.longPressSlideUpLock);
+        out.speedLockPillAutoHide = mergeBool('speedLockPillAutoHide', def.speedLockPillAutoHide);
+        const rawSpeedUnlock: string = mergeStr('speedLockUnlockMode', def.speedLockUnlockMode);
+        out.speedLockUnlockMode = (rawSpeedUnlock === 'slide_up' || rawSpeedUnlock === 'slide_down')
+          ? rawSpeedUnlock
+          : 'long_press';
         out.sponsorSeekAutoSkip = mergeBool('sponsorSeekAutoSkip', def.sponsorSeekAutoSkip);
 
         out.gesturePreset = mergeStr('gesturePreset', def.gesturePreset);
@@ -2170,6 +2179,9 @@ export class PrefsStore {
     next.autoStoryForPortraitVideo = next.storyAutoVertical;
     if (!next.storyTwoFingerImmersive) {
       next.storyHideImmersiveBtn = false;
+    }
+    if (next.speedLockUnlockMode !== 'slide_up' && next.speedLockUnlockMode !== 'slide_down') {
+      next.speedLockUnlockMode = 'long_press';
     }
     next.itemEnterAnim = Motion.normalizeItemEnterAnim(next.itemEnterAnim);
     next.sponsorBlockServer = normalizeSponsorServer(next.sponsorBlockServer);

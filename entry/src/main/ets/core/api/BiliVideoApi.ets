@@ -6,6 +6,7 @@ import { Format } from '../../common/Format';
 import {
   AccountProfile,
   AiOutlinePart,
+  AiOutlinePoint,
   AiSummaryItem,
   CommentItem,
   LivePlayInfo,
@@ -1888,6 +1889,7 @@ export class BiliVideoApi {
           continue;
         }
         const pts: string[] = [];
+        const ptItems: AiOutlinePoint[] = [];
         const rawPts = part['part_outline'];
         if (Array.isArray(rawPts)) {
           for (let j = 0; j < rawPts.length; j++) {
@@ -1896,6 +1898,12 @@ export class BiliVideoApi {
               const txt: string = asStr(pObj['content']).trim();
               if (txt !== '') {
                 pts.push(txt);
+                const hasRawTs: boolean = pObj['timestamp'] !== undefined && pObj['timestamp'] !== null;
+                const ptTs: number = hasRawTs ? Math.max(0, Math.floor(asNum(pObj['timestamp'], -1))) : -1;
+                const ptItem: AiOutlinePoint = ptTs >= 0
+                  ? { content: txt, timestamp: ptTs }
+                  : { content: txt };
+                ptItems.push(ptItem);
               }
             }
           }
@@ -1903,7 +1911,8 @@ export class BiliVideoApi {
         outline.push({
           title: asStr(part['title']),
           timestamp: asNum(part['timestamp']),
-          points: pts
+          points: pts,
+          pointItems: ptItems
         });
       }
     }

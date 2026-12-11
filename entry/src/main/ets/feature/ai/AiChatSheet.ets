@@ -1,5 +1,6 @@
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import { MarkdownTextView } from '../../common/MarkdownText';
 import { Mat } from '../../common/Mat';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
@@ -392,7 +393,7 @@ export struct AiSubtitleChatView {
             .width('100%')
           }
 
-          // 历史对话气泡列表
+          // 历史对话气泡列表（AI 回复采用原生 Markdown 渲染，杜绝原始 ** / - 语法残留）
           ForEach(this.messages, (m: AiChatMessage) => {
             Column({ space: 6 }) {
               Row() {
@@ -429,10 +430,14 @@ export struct AiSubtitleChatView {
                   .onClick(() => { this.toggleReasoning(m.id); })
 
                   if (this.isReasoningExpanded(m.id)) {
-                    Text(m.reasoning)
-                      .fontSize(12)
-                      .fontColor(Tokens.dim2)
-                      .lineHeight(18)
+                    MarkdownTextView({
+                      content: m.reasoning,
+                      fontSize: 12,
+                      lineHeight: 18,
+                      textColor: Tokens.dim2,
+                      enableTimestamps: false,
+                      copyable: true
+                    })
                       .width('100%')
                   }
                 }
@@ -442,12 +447,27 @@ export struct AiSubtitleChatView {
                 .backgroundColor(Tokens.surface2)
               }
 
-              Text(m.content)
-                .fontSize(Tokens.fsBody)
-                .fontColor(Tokens.fg)
-                .lineHeight(21)
-                .width('100%')
-                .copyOption(CopyOptions.LocalDevice)
+              if (m.role === 'assistant') {
+                MarkdownTextView({
+                  content: m.content,
+                  fontSize: Tokens.fsBody,
+                  lineHeight: 22,
+                  textColor: Tokens.fg,
+                  enableTimestamps: true,
+                  copyable: true,
+                  onTimestampClick: (sec: number) => {
+                    this.onSeekSec(sec);
+                  }
+                })
+                  .width('100%')
+              } else {
+                Text(m.content)
+                  .fontSize(Tokens.fsBody)
+                  .fontColor(Tokens.fg)
+                  .lineHeight(21)
+                  .width('100%')
+                  .copyOption(CopyOptions.LocalDevice)
+              }
 
               // 回复中提取的可点击 [mm:ss] 时间戳空降胶囊
               if (m.role === 'assistant' && extractAllTimestamps(m.content).length > 0) {
@@ -479,7 +499,7 @@ export struct AiSubtitleChatView {
             .alignItems(HorizontalAlign.Start)
           }, (m: AiChatMessage) => m.id)
 
-          // 实时流式输出 / 语音转写中的气泡
+          // 实时流式输出 / 语音转写中的气泡（流式实时 Markdown 渲染）
           if (this.streaming || this.preparingTranscript) {
             Column({ space: 6 }) {
               Row({ space: 6 }) {
@@ -506,10 +526,17 @@ export struct AiSubtitleChatView {
                   .backgroundColor(Tokens.surface2)
               }
               if (this.streamContent !== '') {
-                Text(this.streamContent)
-                  .fontSize(Tokens.fsBody)
-                  .fontColor(Tokens.fg)
-                  .lineHeight(21)
+                MarkdownTextView({
+                  content: this.streamContent,
+                  fontSize: Tokens.fsBody,
+                  lineHeight: 22,
+                  textColor: Tokens.fg,
+                  enableTimestamps: true,
+                  copyable: false,
+                  onTimestampClick: (sec: number) => {
+                    this.onSeekSec(sec);
+                  }
+                })
                   .width('100%')
               }
             }

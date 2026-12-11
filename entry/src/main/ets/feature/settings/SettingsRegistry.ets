@@ -428,6 +428,17 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     simpleId: 'gesture'
   },
   {
+    id: 'sr_speed_lock_gesture',
+    title: '锁定倍速按钮自动隐藏 / 上滑或下滑取消倍速锁定',
+    subtitle: '播放与手势 → 手势操控 → 长按与缩放',
+    keywords: '长按 倍速 锁定 倍速锁定 上滑锁定 锁定按钮 自动隐藏 自动消失 1秒 恢复 上滑取消 下滑取消 取消锁定 手势',
+    group: '播放与手势',
+    route: 'settings_gesture',
+    anchorId: 'long_zoom',
+    basic: true,
+    simpleId: 'gesture'
+  },
+  {
     id: 'sr_story_two_finger_immersive',
     title: 'Story 双指长按切换纯净沉浸（保留原按钮 / 可选隐藏顶部按钮）',
     subtitle: '播放与手势 → 手势操控 → Story 竖屏连刷',

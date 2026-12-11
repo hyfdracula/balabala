@@ -1,6 +1,7 @@
 import { rcp } from '@kit.RemoteCommunicationKit';
 import { util } from '@kit.ArkTS';
-import { AiChatMessage, AiOutlinePart, AiSummaryItem, SubtitleCue, SubtitleTrackMeta } from '../../common/Types';
+import { AiChatMessage, AiOutlinePart, AiOutlinePoint, AiSummaryItem, SubtitleCue, SubtitleTrackMeta } from '../../common/Types';
+import { extractFirstTimestampSec, parseTimestampToSec } from '../../common/MarkdownText';
 import { BILI_API_BASE, BILI_REFERER, BILI_WEB_UA, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
 import { AppSettings } from '../storage/PrefsStore';
 import { BiliVideoApi } from './BiliVideoApi';
@@ -562,8 +563,8 @@ export class AiClientApi {
 
     const sysMsg: string =
       '你是高效的中文视频总结助手。请仅输出严格合法的 JSON（不要 Markdown 代码块包裹），结构为：' +
-      '{"summary":"一句话总结(40~90字)","outline":[{"title":"章节标题","timestamp":秒数整数,"points":["要点1","要点2"]}]}。' +
-      '章节数量控制在 3~6 个，timestamp 取文稿对应秒数整数。';
+      '{"summary":"一句话总结(40~90字)","outline":[{"title":"章节标题","timestamp":秒数整数,"points":[{"timestamp":秒数整数,"content":"要点1"},{"timestamp":秒数整数,"content":"要点2"}]}]}。' +
+      '章节数量控制在 3~6 个，每个章节与每条要点的 timestamp 均取文稿对应秒数整数（无字幕或文稿则按进度合理估算）。';
     const userMsg: string = '视频标题：' + title + '\n\n' + sourceLabel + '：\n' + transcript;
 
     const payload: ChatCompletionRequest = {
@@ -650,19 +651,51 @@ export class AiClientApi {
             continue;
           }
           const pts: string[] = [];
+          const ptItems: AiOutlinePoint[] = [];
           const rawPts = p['points'];
           if (Array.isArray(rawPts)) {
             for (let j = 0; j < rawPts.length; j++) {
-              const s: string = String(rawPts[j] ?? '').trim();
-              if (s !== '') {
-                pts.push(s);
+              const itemRaw: Object = rawPts[j] as Object;
+              const pObj: Record<string, Object> | null = asObj(itemRaw);
+              if (pObj !== null) {
+                const txt: string = (asStr(pObj['content']) || asStr(pObj['text']) || asStr(pObj['title'])).trim();
+                if (txt !== '') {
+                  pts.push(txt);
+                  const rawTsObj: Object | undefined = pObj['timestamp'] ?? pObj['time'] ?? pObj['sec'];
+                  let ptSec: number = -1;
+                  if (typeof rawTsObj === 'number' && Number.isFinite(rawTsObj) && rawTsObj >= 0) {
+                    ptSec = Math.floor(rawTsObj);
+                  } else if (typeof rawTsObj === 'string') {
+                    ptSec = parseTimestampToSec(rawTsObj);
+                  }
+                  if (ptSec < 0) {
+                    ptSec = extractFirstTimestampSec(txt);
+                  }
+                  ptItems.push(ptSec >= 0 ? { content: txt, timestamp: ptSec } : { content: txt });
+                }
+              } else {
+                const s: string = String(itemRaw ?? '').trim();
+                if (s !== '') {
+                  pts.push(s);
+                  const ptSec: number = extractFirstTimestampSec(s);
+                  ptItems.push(ptSec >= 0 ? { content: s, timestamp: ptSec } : { content: s });
+                }
               }
             }
           }
+          const partTsRaw: Object | undefined = p['timestamp'];
+          let partSec: number = 0;
+          if (typeof partTsRaw === 'number' && Number.isFinite(partTsRaw) && partTsRaw >= 0) {
+            partSec = Math.floor(partTsRaw);
+          } else if (typeof partTsRaw === 'string') {
+            const parsedPartSec: number = parseTimestampToSec(partTsRaw);
+            partSec = parsedPartSec >= 0 ? parsedPartSec : 0;
+          }
           outline.push({
             title: asStr(p['title'], '要点 ' + (i + 1)),
-            timestamp: Math.max(0, Math.floor(Number(p['timestamp'] ?? 0))),
-            points: pts
+            timestamp: partSec,
+            points: pts,
+            pointItems: ptItems
           });
         }
       }

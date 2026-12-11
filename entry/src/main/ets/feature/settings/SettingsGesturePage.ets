@@ -84,6 +84,12 @@ const PINCH_MODE_OPTS: PickOption[] = [
   { id: 'piliplus', label: 'PiliPlus（还原按钮）', desc: '缩小或放大画面后支持单指平移，并在屏幕常驻显示一键「还原」胶囊按钮' }
 ];
 
+const SPEED_LOCK_UNLOCK_OPTS: PickOption[] = [
+  { id: 'long_press', label: '长按松手取消（默认）', desc: '保留原有交互：锁定倍速后再次长按松手即可恢复原倍速，上滑可重新锁定' },
+  { id: 'slide_up', label: '长按上滑取消锁定', desc: '与上滑锁速逻辑动效一致：锁定倍速后长按上滑松手恢复原倍速，仅长按左右滑仍保持锁定' },
+  { id: 'slide_down', label: '长按下滑取消锁定', desc: '与上滑锁速对称的反向动效：锁定倍速后长按下滑松手恢复原倍速，仅长按左右滑仍保持锁定' }
+];
+
 function optLabel(opts: PickOption[], id: string): string {
   for (let i = 0; i < opts.length; i++) {
     if (opts[i].id === id) {
@@ -283,6 +289,16 @@ export struct SettingsGesturePage {
         selectedId: String(this.cfg.longPressDelayMs),
         onPick: (id: string) => {
           this.save((c: AppSettings) => { c.longPressDelayMs = Number(id); });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'speedLockUnlock') {
+      OptionSheetContent({
+        title: '倍速锁定取消方式',
+        options: SPEED_LOCK_UNLOCK_OPTS,
+        selectedId: this.cfg.speedLockUnlockMode,
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.speedLockUnlockMode = id; }, false);
           this.sheetOpen = false;
         }
       })
@@ -491,6 +507,23 @@ export struct SettingsGesturePage {
               })
               SettingsDivider()
               SettingsToggleRow({
+                title: '锁定倍速按钮 1 秒后自动隐藏',
+                subtitle: '默认锁定后常驻顶部「锁定 x · 恢复」按钮；开启后约 0.9 秒自动隐藏按钮，减少画面遮挡',
+                isOn: this.cfg.speedLockPillAutoHide,
+                disabled: !this.cfg.longPressBoostOn || !this.cfg.longPressSlideUpLock,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.speedLockPillAutoHide = v; }, false); }
+              })
+              SettingsDivider()
+              SettingsLinkRow({
+                title: '倍速锁定取消方式',
+                subtitle: '可选原长按松手取消，或动效一致的长按上滑/下滑取消锁定',
+                valueText: optLabel(SPEED_LOCK_UNLOCK_OPTS, this.cfg.speedLockUnlockMode),
+                showArrow: false,
+                disabled: !this.cfg.longPressBoostOn || !this.cfg.longPressSlideUpLock,
+                onTap: () => { this.openSheet('speedLockUnlock'); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
                 title: '长按左右滑动实时调速',
                 subtitle: '长按加速不松手左右滑动，在 0.5x ~ 3.0x 间丝滑切换并带触感刻度',
                 isOn: this.cfg.longPressSlideSpeed,
@@ -611,7 +644,13 @@ export struct SettingsGesturePage {
                 + (this.cfg.centerSwipeFullscreen !== 'off' && this.cfg.swipeFullscreenOnRelease ? '（松手触发）' : '')).fontSize(12).fontColor(Tokens.dim)
               Text('长按画面：' + (this.cfg.longPressBoostOn
                 ? (this.cfg.longPressSpeed + 'x · ' + (this.cfg.longPressDelayMs / 1000).toFixed(2).replace(/0$/, '') + ' 秒'
-                  + (this.cfg.longPressSlideUpLock ? ' · 上滑锁定' : '')
+                  + (this.cfg.longPressSlideUpLock
+                    ? (' · 上滑锁定'
+                      + (this.cfg.speedLockPillAutoHide ? '（1 秒后隐藏提示）' : '（常驻恢复按钮）')
+                      + (this.cfg.speedLockUnlockMode === 'slide_up'
+                        ? ' · 上滑取消'
+                        : (this.cfg.speedLockUnlockMode === 'slide_down' ? ' · 下滑取消' : ' · 长按取消')))
+                    : '')
                   + (this.cfg.longPressSlideSpeed ? ' · 左右调速' : ''))
                 : '已关闭')).fontSize(12).fontColor(Tokens.dim)
               Text('双指捏合：' + (this.cfg.pinchZoomOn ? '0.25x~4x 缩放画面（缩小/放大各 4 倍，缩放后单指拖动平移，退出全屏自动复位）' : '已关闭')).fontSize(12).fontColor(Tokens.dim)
