@@ -332,6 +332,7 @@ export interface AppSettings extends DockCustomSnapshot {
   upSpaceImmersive: boolean; // 用户主页与账号主页光感效果，强度与全局统一（默认关闭，开启增加渲染功耗）
   playerPanelImmersive: boolean; // 播放页信息区按钮与右下发布键沉浸光感实时反射（可选，默认关闭，开启增加额外功耗）
   playerControlsImmersive: boolean; // 播放界面控制按钮（播放页 & Story 竖屏连刷）沉浸光感（默认关闭即原始黑色模糊，开启增加额外功耗）
+  danmakuComposeImmersive: boolean; // 发弹幕界面（视频与直播 / 竖屏连刷）玻璃材质效果，强度与全局光感统一（默认关闭，开启增加额外功耗）
   haptics: boolean;
   likeHaptics: boolean;
   tripleHoldHaptics: boolean;
@@ -647,6 +648,7 @@ export function defaultAppSettings(): AppSettings {
     upSpaceImmersive: false,
     playerPanelImmersive: false,
     playerControlsImmersive: false,
+    danmakuComposeImmersive: false,
     haptics: true,
     likeHaptics: true,
     tripleHoldHaptics: true,
@@ -1251,6 +1253,7 @@ export class PrefsStore {
         out.upSpaceImmersive = mergeBool('upSpaceImmersive', def.upSpaceImmersive);
         out.playerPanelImmersive = mergeBool('playerPanelImmersive', def.playerPanelImmersive);
         out.playerControlsImmersive = mergeBool('playerControlsImmersive', def.playerControlsImmersive);
+        out.danmakuComposeImmersive = mergeBool('danmakuComposeImmersive', def.danmakuComposeImmersive);
         out.haptics = mergeBool('haptics', def.haptics);
         out.likeHaptics = mergeBool('likeHaptics', def.likeHaptics);
         out.tripleHoldHaptics = mergeBool('tripleHoldHaptics', def.tripleHoldHaptics);
@@ -2055,6 +2058,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('upSpaceImmersive', cfg.upSpaceImmersive);
     AppStorage.setOrCreate('playerPanelImmersive', cfg.playerPanelImmersive);
     AppStorage.setOrCreate('playerControlsImmersive', cfg.playerControlsImmersive);
+    AppStorage.setOrCreate('danmakuComposeImmersive', cfg.danmakuComposeImmersive);
     AppStorage.setOrCreate('playerBottomDualColumn', cfg.playerBottomDualColumn);
     AppStorage.setOrCreate('centerPlayBtn', cfg.centerPlayBtn);
     AppStorage.setOrCreate('doubleTapSilentPause', cfg.doubleTapSilentPause);

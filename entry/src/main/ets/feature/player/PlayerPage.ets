@@ -257,6 +257,7 @@ export struct PlayerPage {
   @StorageLink('topBarGlassMask') topBarGlassMask: boolean = PrefsStore.settings().topBarGlassMask;
   @StorageLink('playerPanelImmersive') playerPanelImmersive: boolean = false;
   @StorageLink('playerControlsImmersive') playerControlsImmersive: boolean = PrefsStore.settings().playerControlsImmersive;
+  @StorageLink('danmakuComposeImmersive') danmakuComposeImmersive: boolean = PrefsStore.settings().danmakuComposeImmersive;
   @StorageLink('playerBottomDualColumn') @Watch('onBottomDualColumnChange') playerBottomDualColumn: boolean = PrefsStore.settings().playerBottomDualColumn;
   @StorageLink('centerPlayBtn') centerPlayBtn: boolean = PrefsStore.settings().centerPlayBtn;
   @StorageLink('doubleTapSilentPause') doubleTapSilentPause: boolean = PrefsStore.settings().doubleTapSilentPause;
@@ -13983,11 +13984,24 @@ export struct PlayerPage {
     return opts;
   }
 
-  /** 短输入表单类弹窗（发射弹幕 / 笔记 / 评论输入 / 收藏 / 粉丝牌 / 下载）：统一底部展开，与手机端一致 */
+  /** 短输入表单类弹窗（笔记 / 评论输入 / 收藏 / 粉丝牌 / 下载）：统一底部展开，与手机端一致 */
   private modalFitSheetOpts(onDisappear: () => void): SheetOptions {
     const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, onDisappear, false, true, this.isFullscreen);
     opts.preferType = SheetType.BOTTOM;
     return opts;
+  }
+
+  /** 发弹幕界面（视频与直播）半模态配置：支持「高级视觉与光感」独立玻璃材质开关与输入法避让 */
+  private dmComposeSheetOpts(onDisappear: () => void): SheetOptions {
+    const glassActive: boolean = this.glassStrength >= 0 && this.danmakuComposeImmersive && this.hdsOn && this.materialQuality !== 'smooth';
+    // 横屏矮视口（<=460vp）隐藏顶部 dragBar 腾出垂直空间，确保输入法弹起时标题栏与输入框完整可见不裁切
+    const showDragBar: boolean = !(this.isFullscreen && this.sheetViewportHeightVp() <= 460);
+    // 显式读取 themeDark / materialQuality / glassStrength 以确保 ArkUI 状态变更时同步刷新材质
+    const _darkDep: boolean = this.themeDark;
+    if (_darkDep && !glassActive) {
+      return Mat.danmakuComposeSheetOpts(false, this.hdsOn, onDisappear, this.isFullscreen, showDragBar, this.glassStrength);
+    }
+    return Mat.danmakuComposeSheetOpts(glassActive, this.hdsOn, onDisappear, this.isFullscreen, showDragBar, this.glassStrength);
   }
 
   /** 长列表固定顶底栏面板（楼中楼评论 / 合集选集）：全屏横屏右侧全高抽屉，其余统一底部展开 */
@@ -20749,7 +20763,7 @@ export struct PlayerPage {
         }
         if (this.dmSheetOpen || (this.mountedSheetsMask & 8) !== 0) {
           Row().width(0).height(0)
-            .bindSheet($$this.dmSheetOpen, this.dmComposeSheet(), this.cachedSheetOpts('dm', this.dmSheetOpen, () => this.modalFitSheetOpts(() => {
+            .bindSheet($$this.dmSheetOpen, this.dmComposeSheet(), this.cachedSheetOpts('dm', this.dmSheetOpen, () => this.dmComposeSheetOpts(() => {
               this.dmSheetOpen = false;
             })))
             .onAppear(() => {

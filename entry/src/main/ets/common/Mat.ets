@@ -204,6 +204,8 @@ export class Mat {
   private static overlayCache: uiMaterial.Material | undefined = undefined;
   private static sheetCache: uiMaterial.Material | undefined = undefined;
   private static thickCache: uiMaterial.Material | undefined = undefined;
+  private static dmComposeCache: uiMaterial.Material | undefined = undefined;
+  private static dmComposeOverVideoCache: uiMaterial.Material | undefined = undefined;
   private static cachedQuality: string = '';
   private static cachedDark: boolean = false;
   private static cachedGlassStrength: number = -1;
@@ -223,6 +225,8 @@ export class Mat {
     Mat.overlayCache = undefined;
     Mat.sheetCache = undefined;
     Mat.thickCache = undefined;
+    Mat.dmComposeCache = undefined;
+    Mat.dmComposeOverVideoCache = undefined;
     Mat.cachedQuality = '';
     Mat.cachedGlassStrength = -1;
   }
@@ -263,6 +267,8 @@ export class Mat {
       Mat.overlayCache = undefined;
       Mat.sheetCache = undefined;
       Mat.thickCache = undefined;
+      Mat.dmComposeCache = undefined;
+      Mat.dmComposeOverVideoCache = undefined;
       Mat.cachedQuality = q;
       Mat.cachedDark = dark;
       Mat.cachedGlassStrength = s;
@@ -980,6 +986,70 @@ export class Mat {
     return Mat.sheetCache as uiMaterial.Material;
   }
 
+  /** 发弹幕界面专属沉浸液态玻璃材质：相比普通半模态拥有更高通透折射感，同时通过深浅色校色薄纱保证视频/直播画面与文字双重可读性 */
+  static danmakuComposeMaterial(
+    glass: boolean,
+    dark: boolean = Tokens.isDark,
+    quality: string = '',
+    overVideo: boolean = false,
+    strength?: number
+  ): uiMaterial.Material {
+    if (!Mat.useNativeGlass(glass, true, quality)) {
+      return uiMaterial.Material.empty;
+    }
+    const q: string = Mat.syncCache(dark, quality, strength);
+    const cached: uiMaterial.Material | undefined = overVideo ? Mat.dmComposeOverVideoCache : Mat.dmComposeCache;
+    if (cached !== undefined) {
+      return cached;
+    }
+    const s: number = Mat.resolveGlassStrength(strength);
+    const t: number = s / 100;
+    const isSoft: boolean = q === 'soft';
+    const lowCompute: boolean = Mat.isLowComputeLevel();
+    let style: uiMaterial.ImmersiveStyle;
+    if (lowCompute) {
+      style = uiMaterial.ImmersiveStyle.REGULAR;
+    } else if (s >= 70 && !isSoft) {
+      style = uiMaterial.ImmersiveStyle.THIN;
+    } else if (s >= 30) {
+      style = uiMaterial.ImmersiveStyle.REGULAR;
+    } else {
+      style = uiMaterial.ImmersiveStyle.THICK;
+    }
+    let alpha: number;
+    if (lowCompute) {
+      alpha = dark
+        ? (0xDC - t * (0xDC - 0xB8))
+        : (0xE2 - t * (0xE2 - 0xC2));
+    } else if (dark) {
+      const baseMax: number = overVideo ? 0xC0 : 0xB5;
+      const baseMin: number = overVideo ? 0x59 : 0x4D;
+      alpha = Math.min(0xDC, (baseMax - t * (baseMax - baseMin)) + (isSoft ? 0x0C : 0));
+    } else {
+      const baseMax: number = overVideo ? 0xC4 : 0xBA;
+      const baseMin: number = overVideo ? 0x5E : 0x52;
+      alpha = Math.min(0xE0, (baseMax - t * (baseMax - baseMin)) + (isSoft ? 0x0C : 0));
+    }
+    const tintRgb: string = dark ? '121722' : (lowCompute ? 'F6F8FC' : 'FFFFFF');
+    const lightAlpha: number = dark
+      ? (0x4D + t * (0xA6 - 0x4D))
+      : (0x99 + t * (0xFF - 0x99));
+    const built: uiMaterial.Material = Mat.make(
+      style,
+      '#' + Mat.hexAlpha(alpha) + tintRgb,
+      false,
+      true,
+      '#' + Mat.hexAlpha(lightAlpha) + 'FFFFFF',
+      false
+    );
+    if (overVideo) {
+      Mat.dmComposeOverVideoCache = built;
+    } else {
+      Mat.dmComposeCache = built;
+    }
+    return built;
+  }
+
   /** 悬浮胶囊/圆钮主文字色：高强度原生光感开启自动反色时返回系统反色资源，低强度磨砂/实色下固定高对比主题纯色 */
   static floatingFg(
     glass: boolean,
@@ -1443,6 +1513,73 @@ export class Mat {
       systemMaterial: native ? Mat.sheetMaterial(true, Tokens.isDark, '', overVideo, s) : uiMaterial.Material.empty,
       onDisappear: onDisappear
     };
+    if (winW >= BREAKPOINT_SM_END) {
+      opts.width = Math.min(600, Math.max(420, Math.round(winW - 48)));
+    }
+    return opts;
+  }
+
+  /** 发弹幕界面（视频/直播/竖屏连刷）专属半模态配置：开启「发弹幕界面玻璃材质」时启用通透液态玻璃与输入法联动避让 */
+  static danmakuComposeSheetOpts(
+    glassOn: boolean,
+    hdsOn: boolean,
+    onDisappear?: () => void,
+    overVideo: boolean = false,
+    dragBar: boolean = true,
+    strength?: number
+  ): SheetOptions {
+    const smoothOff: boolean = Mat.resolveQuality('') === 'smooth';
+    if (!glassOn || !hdsOn || smoothOff) {
+      const fallbackOpts: SheetOptions = Mat.sheetOpts(hdsOn, SheetSize.FIT_CONTENT, onDisappear, false, dragBar, overVideo, strength);
+      fallbackOpts.preferType = SheetType.BOTTOM;
+      fallbackOpts.keyboardAvoidMode = SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE;
+      return fallbackOpts;
+    }
+    const native: boolean = Mat.useNativeGlass(true, true);
+    const s: number = Mat.resolveGlassStrength(strength);
+    const t: number = s / 100;
+    const winW: number = AppStorage.get<number>('playerWinWidthVp') ?? AppStorage.get<number>('winWidthVp') ?? 390;
+    const maskClr: ResourceColor = Tokens.isDark
+      ? '#24000000'
+      : (overVideo ? '#1A000000' : '#120F172A');
+    let opts: SheetOptions;
+    if (native) {
+      // 遵循 API 26 官方规范：原生 systemMaterial 生效时不叠加冲突的 backgroundColor / border，避免压暗或遮蔽液态玻璃折射
+      opts = {
+        height: SheetSize.FIT_CONTENT,
+        preferType: SheetType.BOTTOM,
+        dragBar: dragBar,
+        showClose: false,
+        enableOutsideInteractive: false,
+        blurStyle: BlurStyle.NONE,
+        maskColor: maskClr,
+        keyboardAvoidMode: SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE,
+        systemMaterial: Mat.danmakuComposeMaterial(true, Tokens.isDark, '', overVideo, s),
+        onDisappear: onDisappear
+      };
+    } else {
+      const bgAlpha: number = Tokens.isDark
+        ? Math.round((overVideo ? 0xC2 : 0xB8) - t * ((overVideo ? 0xC2 : 0xB8) - (overVideo ? 0x6B : 0x5E)))
+        : Math.round((overVideo ? 0xC8 : 0xBE) - t * ((overVideo ? 0xC8 : 0xBE) - (overVideo ? 0x78 : 0x6B)));
+      const fallbackGlassBg: ResourceColor = '#' + Mat.hexAlpha(bgAlpha) + (Tokens.isDark ? '121722' : 'FFFFFF');
+      opts = {
+        height: SheetSize.FIT_CONTENT,
+        preferType: SheetType.BOTTOM,
+        dragBar: dragBar,
+        showClose: false,
+        enableOutsideInteractive: false,
+        backgroundColor: fallbackGlassBg,
+        blurStyle: s >= 65
+          ? BlurStyle.COMPONENT_THIN
+          : (s >= 30 ? BlurStyle.COMPONENT_REGULAR : BlurStyle.COMPONENT_THICK),
+        maskColor: maskClr,
+        borderWidth: 1,
+        borderColor: Mat.glassRimBorder(true, Tokens.isDark, s).color,
+        keyboardAvoidMode: SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE,
+        systemMaterial: uiMaterial.Material.empty,
+        onDisappear: onDisappear
+      };
+    }
     if (winW >= BREAKPOINT_SM_END) {
       opts.width = Math.min(600, Math.max(420, Math.round(winW - 48)));
     }

@@ -261,9 +261,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_player_glass',
-    title: '播放画面控制按钮样式与播放页信息区光感',
+    title: '播放画面控制按钮、信息区与发弹幕界面光感',
     subtitle: '外观与显示 → 高级视觉与光感 → 播放界面光感',
-    keywords: '播放 播放页 播放界面 播放画面 按钮 控制按钮 黑色模糊 原始黑色模糊 光感 光感按钮 沉浸光感 竖屏 Story 信息区 实时反射 发布按钮 功耗',
+    keywords: '播放 播放页 播放界面 播放画面 按钮 控制按钮 黑色模糊 原始黑色模糊 光感 光感按钮 沉浸光感 竖屏 Story 信息区 实时反射 发布按钮 发弹幕 发射弹幕 直播弹幕 弹幕界面 玻璃材质 毛玻璃 功耗',
     group: '外观与显示',
     route: 'settings_advanced_visual',
     anchorId: 'player_glass',

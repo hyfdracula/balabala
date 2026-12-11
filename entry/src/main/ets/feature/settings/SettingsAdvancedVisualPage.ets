@@ -86,6 +86,9 @@ export function countPowerVisualSwitches(cfg: AppSettings): number {
   if (cfg.playerPanelImmersive) {
     n += 1;
   }
+  if (cfg.danmakuComposeImmersive) {
+    n += 1;
+  }
   return n;
 }
 
@@ -317,6 +320,7 @@ export struct SettingsAdvancedVisualPage {
       c.upSpaceImmersive = false;
       c.playerControlsImmersive = false;
       c.playerPanelImmersive = false;
+      c.danmakuComposeImmersive = false;
     });
     Toast.ok('已关闭全部可选高耗光感与顶部栏模糊遮罩（保留基础皮肤）');
   }
@@ -884,7 +888,7 @@ export struct SettingsAdvancedVisualPage {
                   .fontWeight(FontWeight.Bold)
                   .fontColor(Tokens.fg)
                 Text('本页集中管理实时液态玻璃折射、顶部栏遮罩与高帧动效等影响功耗的视觉特性，当前已开 ' +
-                  countPowerVisualSwitches(this.cfg) + ' / 5 项高耗模糊与光感。')
+                  countPowerVisualSwitches(this.cfg) + ' / 6 项高耗模糊与光感。')
                   .fontSize(11.5)
                   .lineHeight(16.5)
                   .fontColor(Tokens.dim2)
@@ -1111,6 +1115,30 @@ export struct SettingsAdvancedVisualPage {
                     }
                   } else {
                     Toast.ok('已关闭播放页信息区沉浸光感');
+                  }
+                }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                icon: $r('sys.symbol.message_fill'),
+                title: '发弹幕界面玻璃材质',
+                subtitle: !this.dockGlowActive()
+                  ? '当前为经典实色皮肤，切回「沉浸光感」且非流畅档后生效（强度与全局光感统一）'
+                  : '为视频与直播发弹幕界面（含竖屏连刷弹幕面板）适配通透液态玻璃材质与文字可读性增强，强度与全局光感统一（默认关闭，开启增加渲染功耗）',
+                isOn: this.cfg.danmakuComposeImmersive,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('av_c_player', 420),
+                onChanged: (v: boolean) => {
+                  Mat.invalidate();
+                  this.save((c: AppSettings) => { c.danmakuComposeImmersive = v; });
+                  if (v) {
+                    if (!this.dockGlowActive()) {
+                      Toast.info('已开启发弹幕界面玻璃材质（需切换沉浸光感皮肤且非流畅档生效）');
+                    } else {
+                      Toast.info('已开启发弹幕界面玻璃材质（强度与全局统一）');
+                    }
+                  } else {
+                    Toast.ok('已关闭发弹幕界面玻璃材质');
                   }
                 }
               })

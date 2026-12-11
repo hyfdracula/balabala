@@ -1,13 +1,14 @@
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
-import { Mat } from '../../common/Mat';
+import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { DanmakuItem } from '../../common/Types';
 import { DANMAKU_SEND_COLORS, DanmakuSendColor } from '../../core/danmaku/DanmakuSettingsPanel';
+import { PrefsStore } from '../../core/storage/PrefsStore';
 import { dmDotColor } from './PlayerModels';
 
-/** 播放页发射弹幕浮层（支持直播 / 点播弹幕位置、字号、色板与快捷跳转列表/设置） */
+/** 播放页发射弹幕浮层（支持直播 / 点播弹幕位置、字号、色板与快捷跳转列表/设置，并支持高级视觉与光感玻璃材质适配） */
 @Component
 export struct PlayerDanmakuComposeSheetView {
   @Prop isLive: boolean = false;
@@ -28,23 +29,143 @@ export struct PlayerDanmakuComposeSheetView {
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('materialQuality') materialQuality: string = 'exquisite';
+  @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
+  @StorageLink('danmakuComposeImmersive') danmakuComposeImmersive: boolean = PrefsStore.settings().danmakuComposeImmersive;
+  @StorageLink('playerWinHeightVp') winHeightVp: number = 844;
+
+  private isGlassActive(): boolean {
+    return this.glassStrength >= 0 && this.danmakuComposeImmersive && this.hdsOn && this.materialQuality !== 'smooth';
+  }
+
+  private isCompactHeight(): boolean {
+    return this.winHeightVp > 100 && this.winHeightVp <= 460;
+  }
+
+  private titleFg(): ResourceColor {
+    if (this.isGlassActive()) {
+      return this.themeDark ? '#F5F7FA' : '#12151C';
+    }
+    return Tokens.fg;
+  }
+
+  private chipFg(selected: boolean): ResourceColor {
+    if (selected) {
+      return Tokens.accentInk;
+    }
+    if (this.isGlassActive()) {
+      return this.themeDark ? '#F0F3F8' : '#181B22';
+    }
+    return Tokens.fg;
+  }
+
+  private chipBg(selected: boolean): ResourceColor {
+    if (selected) {
+      return Tokens.accent;
+    }
+    if (this.isGlassActive()) {
+      return this.themeDark ? '#540F141F' : '#85FFFFFF';
+    }
+    return Tokens.surface2;
+  }
+
+  private chipBorder(selected: boolean): BorderOptions {
+    if (!this.isGlassActive() || selected) {
+      const none: BorderOptions = { width: 0, color: Color.Transparent };
+      return none;
+    }
+    const rim: BorderOptions = {
+      width: 0.6,
+      color: this.themeDark ? '#38FFFFFF' : '#240F172A'
+    };
+    return rim;
+  }
+
+  private accentChipBg(): ResourceColor {
+    if (this.isGlassActive()) {
+      return this.themeDark ? '#59121722' : '#A8FFFFFF';
+    }
+    return Tokens.accentSoft;
+  }
+
+  private accentChipBorder(): BorderOptions {
+    if (!this.isGlassActive()) {
+      const none: BorderOptions = { width: 0, color: Color.Transparent };
+      return none;
+    }
+    const rim: BorderOptions = {
+      width: 0.7,
+      color: Tokens.accent
+    };
+    return rim;
+  }
+
+  private inputBg(): ResourceColor {
+    if (this.isGlassActive()) {
+      return this.themeDark ? '#660D121C' : '#96FFFFFF';
+    }
+    return Tokens.surface2;
+  }
+
+  private inputBorder(): BorderOptions {
+    if (!this.isGlassActive()) {
+      const none: BorderOptions = { width: 0, color: Color.Transparent };
+      return none;
+    }
+    const rim: BorderOptions = {
+      width: 0.8,
+      color: this.themeDark ? '#42FFFFFF' : '#2B0F172A'
+    };
+    return rim;
+  }
+
+  private inputFg(): ResourceColor {
+    if (this.isGlassActive()) {
+      return this.themeDark ? '#F5F7FA' : '#12151C';
+    }
+    return Tokens.fg;
+  }
+
+  private inputPlaceholderFg(): ResourceColor {
+    if (this.isGlassActive()) {
+      return this.themeDark ? '#B0BAC9' : '#4B5260';
+    }
+    return Tokens.dim2;
+  }
+
+  private colorDotBorder(selected: boolean): BorderOptions {
+    if (selected) {
+      const active: BorderOptions = { width: 2.2, color: Tokens.accent };
+      return active;
+    }
+    const idle: BorderOptions = {
+      width: this.isGlassActive() ? 0.9 : 0.8,
+      color: this.isGlassActive()
+        ? (this.themeDark ? '#70FFFFFF' : '#380F172A')
+        : Tokens.line
+    };
+    return idle;
+  }
 
   build() {
-    Column({ space: 10 }) {
+    Column({ space: this.isCompactHeight() ? 7 : 10 }) {
       Row({ space: 8 }) {
         Text(this.isLive ? '发送直播弹幕' : '发射弹幕')
           .fontSize(Tokens.fsSection)
           .fontWeight(FontWeight.Bold)
-          .fontColor(Tokens.fg)
+          .fontColor(this.titleFg())
         Blank()
         if (!this.isLive) {
           Text('弹幕列表')
             .fontSize(11.5)
             .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.fg)
+            .fontColor(this.chipFg(false))
             .padding({ left: 10, right: 10, top: 5, bottom: 5 })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.surface2)
+            .backgroundColor(this.chipBg(false))
+            .border(this.chipBorder(false))
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
             .onClick(() => {
               this.onOpenList();
             })
@@ -55,7 +176,9 @@ export struct PlayerDanmakuComposeSheetView {
           .fontColor(Tokens.accent)
           .padding({ left: 10, right: 10, top: 5, bottom: 5 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.accentSoft)
+          .backgroundColor(this.accentChipBg())
+          .border(this.accentChipBorder())
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
           .onClick(() => {
             this.onOpenSettings();
           })
@@ -72,44 +195,54 @@ export struct PlayerDanmakuComposeSheetView {
         Text('滚动')
           .fontSize(11.5)
           .fontWeight(this.dmSendMode === 1 ? FontWeight.Bold : FontWeight.Normal)
-          .fontColor(this.dmSendMode === 1 ? Tokens.accentInk : Tokens.fg)
+          .fontColor(this.chipFg(this.dmSendMode === 1))
           .padding({ left: 10, right: 10, top: 5, bottom: 5 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(this.dmSendMode === 1 ? Tokens.accent : Tokens.surface2)
+          .backgroundColor(this.chipBg(this.dmSendMode === 1))
+          .border(this.chipBorder(this.dmSendMode === 1))
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
           .onClick(() => { Haptics.tick(); this.onSelectMode(1); })
         Text('顶部')
           .fontSize(11.5)
           .fontWeight(this.dmSendMode === 5 ? FontWeight.Bold : FontWeight.Normal)
-          .fontColor(this.dmSendMode === 5 ? Tokens.accentInk : Tokens.fg)
+          .fontColor(this.chipFg(this.dmSendMode === 5))
           .padding({ left: 10, right: 10, top: 5, bottom: 5 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(this.dmSendMode === 5 ? Tokens.accent : Tokens.surface2)
+          .backgroundColor(this.chipBg(this.dmSendMode === 5))
+          .border(this.chipBorder(this.dmSendMode === 5))
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
           .onClick(() => { Haptics.tick(); this.onSelectMode(5); })
         if (!this.isLive) {
           Text('底部')
             .fontSize(11.5)
             .fontWeight(this.dmSendMode === 4 ? FontWeight.Bold : FontWeight.Normal)
-            .fontColor(this.dmSendMode === 4 ? Tokens.accentInk : Tokens.fg)
+            .fontColor(this.chipFg(this.dmSendMode === 4))
             .padding({ left: 10, right: 10, top: 5, bottom: 5 })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(this.dmSendMode === 4 ? Tokens.accent : Tokens.surface2)
+            .backgroundColor(this.chipBg(this.dmSendMode === 4))
+            .border(this.chipBorder(this.dmSendMode === 4))
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
             .onClick(() => { Haptics.tick(); this.onSelectMode(4); })
           Blank()
           Text('小字')
             .fontSize(11.5)
             .fontWeight(this.dmSendFontSize === 18 ? FontWeight.Bold : FontWeight.Normal)
-            .fontColor(this.dmSendFontSize === 18 ? Tokens.accentInk : Tokens.fg)
+            .fontColor(this.chipFg(this.dmSendFontSize === 18))
             .padding({ left: 10, right: 10, top: 5, bottom: 5 })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(this.dmSendFontSize === 18 ? Tokens.accent : Tokens.surface2)
+            .backgroundColor(this.chipBg(this.dmSendFontSize === 18))
+            .border(this.chipBorder(this.dmSendFontSize === 18))
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
             .onClick(() => { Haptics.tick(); this.onSelectFontSize(18); })
           Text('标准')
             .fontSize(11.5)
             .fontWeight(this.dmSendFontSize === 25 ? FontWeight.Bold : FontWeight.Normal)
-            .fontColor(this.dmSendFontSize === 25 ? Tokens.accentInk : Tokens.fg)
+            .fontColor(this.chipFg(this.dmSendFontSize === 25))
             .padding({ left: 10, right: 10, top: 5, bottom: 5 })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(this.dmSendFontSize === 25 ? Tokens.accent : Tokens.surface2)
+            .backgroundColor(this.chipBg(this.dmSendFontSize === 25))
+            .border(this.chipBorder(this.dmSendFontSize === 25))
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
             .onClick(() => { Haptics.tick(); this.onSelectFontSize(25); })
         }
       }
@@ -123,10 +256,7 @@ export struct PlayerDanmakuComposeSheetView {
               .height(22)
               .borderRadius(11)
               .backgroundColor(clr.hex)
-              .border({
-                width: this.dmSendColorDec === clr.dec ? 2 : 0.8,
-                color: this.dmSendColorDec === clr.dec ? Tokens.accent : Tokens.line
-              })
+              .border(this.colorDotBorder(this.dmSendColorDec === clr.dec))
           }
           .width(26)
           .height(26)
@@ -135,7 +265,7 @@ export struct PlayerDanmakuComposeSheetView {
             Haptics.tick();
             this.onSelectColor(clr.dec);
           })
-        }, (clr: DanmakuSendColor) => 'dmc_' + clr.dec + '_' + (this.dmSendColorDec === clr.dec ? '1' : '0'))
+        }, (clr: DanmakuSendColor) => 'dmc_' + clr.dec + '_' + (this.dmSendColorDec === clr.dec ? '1' : '0') + '_' + (this.isGlassActive() ? 'g1' : 'g0') + '_' + (this.themeDark ? 'd' : 'l'))
       }
       .width('100%')
       .justifyContent(FlexAlign.SpaceBetween)
@@ -146,11 +276,12 @@ export struct PlayerDanmakuComposeSheetView {
           placeholder: this.isLive ? '发条实时直播弹幕互动...' : '发条友善的弹幕见证当下...'
         })
           .layoutWeight(1)
-          .height(40)
+          .height(this.isCompactHeight() ? 36 : 40)
           .fontSize(Tokens.fsBody)
-          .fontColor(Tokens.fg)
-          .placeholderColor(Tokens.dim2)
-          .backgroundColor(Tokens.surface2)
+          .fontColor(this.inputFg())
+          .placeholderColor(this.inputPlaceholderFg())
+          .backgroundColor(this.inputBg())
+          .border(this.inputBorder())
           .borderRadius(Tokens.rPill)
           .padding({ left: 14, right: 14 })
           .onChange((v: string) => {
@@ -163,9 +294,10 @@ export struct PlayerDanmakuComposeSheetView {
           .fontSize(Tokens.fsFoot)
           .fontWeight(FontWeight.Medium)
           .fontColor(Tokens.accentInk)
-          .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+          .padding({ left: 16, right: 16, top: this.isCompactHeight() ? 8 : 10, bottom: this.isCompactHeight() ? 8 : 10 })
           .borderRadius(Tokens.rPill)
           .backgroundColor(Tokens.accent)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
           .onClick(() => {
             this.onSend();
           })
@@ -173,7 +305,12 @@ export struct PlayerDanmakuComposeSheetView {
       .width('100%')
     }
     .width('100%')
-    .padding({ left: 18, right: 18, top: 8, bottom: 24 })
+    .padding({
+      left: 18,
+      right: 18,
+      top: this.isCompactHeight() ? 10 : 8,
+      bottom: this.isCompactHeight() ? 12 : 24
+    })
   }
 }
 

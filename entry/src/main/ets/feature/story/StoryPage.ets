@@ -114,6 +114,7 @@ export struct StoryPage {
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('playerControlsImmersive') playerControlsImmersive: boolean = PrefsStore.settings().playerControlsImmersive;
+  @StorageLink('danmakuComposeImmersive') danmakuComposeImmersive: boolean = PrefsStore.settings().danmakuComposeImmersive;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('smartGripOn') smartGripOn: boolean = false;
   @StorageLink('smartGripSide') smartGripSide: string = 'right';
@@ -2681,6 +2682,22 @@ export struct StoryPage {
     this.dmBlockedHashes = cfg.danmakuBlockedHashes.slice();
   }
 
+  private isStoryDmComposeGlassActive(): boolean {
+    return this.glassStrength >= 0 && this.danmakuComposeImmersive && this.hdsOn && this.materialQuality !== 'smooth';
+  }
+
+  private storyDmComposeSheetOpts(onDisappear: () => void): SheetOptions {
+    const _darkDep: boolean = this.themeDark;
+    const glassOn: boolean = this.isStoryDmComposeGlassActive();
+    if (_darkDep && !glassOn) {
+      return this.storyToolSheetOpts(onDisappear, false);
+    }
+    if (!glassOn) {
+      return this.storyToolSheetOpts(onDisappear, false);
+    }
+    return Mat.danmakuComposeSheetOpts(true, this.hdsOn, onDisappear, true, false, this.glassStrength);
+  }
+
   private storyToolSheetOpts(onDisappear: () => void, scrollablePanel: boolean = false): SheetOptions {
     const w: number = this.winWidthVp > 100 ? this.winWidthVp : 390;
     const h: number = this.winHeightVp > 100 ? this.winHeightVp : 844;
@@ -4708,7 +4725,7 @@ export struct StoryPage {
         Text('发一条弹幕')
           .fontSize(Tokens.fsSection)
           .fontWeight(FontWeight.Bold)
-          .fontColor(Tokens.fg)
+          .fontColor(this.isStoryDmComposeGlassActive() ? (this.themeDark ? '#F5F7FA' : '#12151C') : Tokens.fg)
         Blank()
         Text('样式设置')
           .fontSize(11.5)
@@ -4716,7 +4733,9 @@ export struct StoryPage {
           .fontColor(Tokens.accent)
           .padding({ left: 10, right: 10, top: 5, bottom: 5 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.accentSoft)
+          .backgroundColor(this.isStoryDmComposeGlassActive() ? (this.themeDark ? '#59121722' : '#A8FFFFFF') : Tokens.accentSoft)
+          .border(this.isStoryDmComposeGlassActive() ? { width: 0.7, color: Tokens.accent } : { width: 0, color: Color.Transparent })
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
           .onClick(() => {
             Haptics.tap();
             this.dmComposeOpen = false;
@@ -4730,18 +4749,34 @@ export struct StoryPage {
         Text('滚动')
           .fontSize(11.5)
           .fontWeight(this.dmSendMode === 1 ? FontWeight.Bold : FontWeight.Normal)
-          .fontColor(this.dmSendMode === 1 ? Tokens.accentInk : Tokens.fg)
+          .fontColor(this.dmSendMode === 1
+            ? Tokens.accentInk
+            : (this.isStoryDmComposeGlassActive() ? (this.themeDark ? '#F0F3F8' : '#181B22') : Tokens.fg))
           .padding({ left: 10, right: 10, top: 5, bottom: 5 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(this.dmSendMode === 1 ? Tokens.accent : Tokens.surface2)
+          .backgroundColor(this.dmSendMode === 1
+            ? Tokens.accent
+            : (this.isStoryDmComposeGlassActive() ? (this.themeDark ? '#540F141F' : '#85FFFFFF') : Tokens.surface2))
+          .border((this.isStoryDmComposeGlassActive() && this.dmSendMode !== 1)
+            ? { width: 0.6, color: this.themeDark ? '#38FFFFFF' : '#240F172A' }
+            : { width: 0, color: Color.Transparent })
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
           .onClick(() => { Haptics.tick(); this.dmSendMode = 1; })
         Text('顶部')
           .fontSize(11.5)
           .fontWeight(this.dmSendMode === 5 ? FontWeight.Bold : FontWeight.Normal)
-          .fontColor(this.dmSendMode === 5 ? Tokens.accentInk : Tokens.fg)
+          .fontColor(this.dmSendMode === 5
+            ? Tokens.accentInk
+            : (this.isStoryDmComposeGlassActive() ? (this.themeDark ? '#F0F3F8' : '#181B22') : Tokens.fg))
           .padding({ left: 10, right: 10, top: 5, bottom: 5 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(this.dmSendMode === 5 ? Tokens.accent : Tokens.surface2)
+          .backgroundColor(this.dmSendMode === 5
+            ? Tokens.accent
+            : (this.isStoryDmComposeGlassActive() ? (this.themeDark ? '#540F141F' : '#85FFFFFF') : Tokens.surface2))
+          .border((this.isStoryDmComposeGlassActive() && this.dmSendMode !== 5)
+            ? { width: 0.6, color: this.themeDark ? '#38FFFFFF' : '#240F172A' }
+            : { width: 0, color: Color.Transparent })
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
           .onClick(() => { Haptics.tick(); this.dmSendMode = 5; })
       }
       .width('100%')
@@ -4754,14 +4789,16 @@ export struct StoryPage {
             .borderRadius(11)
             .backgroundColor(clr.hex)
             .border({
-              width: this.dmSendColorDec === clr.dec ? 2 : 0.8,
-              color: this.dmSendColorDec === clr.dec ? Tokens.accent : Tokens.line
+              width: this.dmSendColorDec === clr.dec ? 2.2 : (this.isStoryDmComposeGlassActive() ? 0.9 : 0.8),
+              color: this.dmSendColorDec === clr.dec
+                ? Tokens.accent
+                : (this.isStoryDmComposeGlassActive() ? (this.themeDark ? '#70FFFFFF' : '#380F172A') : Tokens.line)
             })
             .onClick(() => {
               Haptics.tick();
               this.dmSendColorDec = clr.dec;
             })
-        }, (clr: DanmakuSendColor) => 'sdmc_' + clr.dec)
+        }, (clr: DanmakuSendColor) => 'sdmc_' + clr.dec + '_' + (this.dmSendColorDec === clr.dec ? '1' : '0') + '_' + (this.isStoryDmComposeGlassActive() ? 'g1' : 'g0'))
       }
       .width('100%')
       .justifyContent(FlexAlign.SpaceBetween)
@@ -4771,9 +4808,12 @@ export struct StoryPage {
           .layoutWeight(1)
           .height(40)
           .fontSize(Tokens.fsBody)
-          .fontColor(Tokens.fg)
-          .placeholderColor(Tokens.dim2)
-          .backgroundColor(Tokens.surface2)
+          .fontColor(this.isStoryDmComposeGlassActive() ? (this.themeDark ? '#F5F7FA' : '#12151C') : Tokens.fg)
+          .placeholderColor(this.isStoryDmComposeGlassActive() ? (this.themeDark ? '#B0BAC9' : '#4B5260') : Tokens.dim2)
+          .backgroundColor(this.isStoryDmComposeGlassActive() ? (this.themeDark ? '#660D121C' : '#96FFFFFF') : Tokens.surface2)
+          .border(this.isStoryDmComposeGlassActive()
+            ? { width: 0.8, color: this.themeDark ? '#42FFFFFF' : '#2B0F172A' }
+            : { width: 0, color: Color.Transparent })
           .borderRadius(Tokens.rPill)
           .padding({ left: 14, right: 14 })
           .onChange((v: string) => { this.dmDraft = v; })
@@ -4785,13 +4825,14 @@ export struct StoryPage {
           .padding({ left: 16, right: 16, top: 10, bottom: 10 })
           .borderRadius(Tokens.rPill)
           .backgroundColor(Tokens.accent)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
           .onClick(() => { this.submitStoryDanmaku(); })
       }
       .width('100%')
     }
     .width('100%')
     .padding({ left: 16, right: 16, top: 14, bottom: 24 })
-    .backgroundColor(Tokens.bg)
+    .backgroundColor(this.isStoryDmComposeGlassActive() ? Color.Transparent : Tokens.bg)
   }
 
   @Builder
@@ -7976,7 +8017,7 @@ export struct StoryPage {
             this.qualitySheetOpen = false;
           }, false, true, true))
         Row().width(0).height(0)
-          .bindSheet($$this.dmComposeOpen, this.storyDanmakuSheet(), this.storyToolSheetOpts(() => {
+          .bindSheet($$this.dmComposeOpen, this.storyDanmakuSheet(), this.storyDmComposeSheetOpts(() => {
             this.dmComposeOpen = false;
           }))
         Row().width(0).height(0)

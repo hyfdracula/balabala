@@ -1953,12 +1953,16 @@ export struct SettingsPlayerPage {
                 SettingsDivider()
                 SettingsLinkRow({
                   title: '播放页光感与高级视觉',
-                  subtitle: '播放画面控制按钮样式（黑色模糊 / 光感）与信息区沉浸光感已统一收纳至「高级视觉与光感」',
-                  valueText: (this.cfg.playerControlsImmersive && this.cfg.playerPanelImmersive)
-                    ? '画面+信息区光感'
-                    : (this.cfg.playerControlsImmersive
-                      ? '画面按钮光感'
-                      : (this.cfg.playerPanelImmersive ? '信息区光感' : '原始黑色模糊')),
+                  subtitle: '播放画面控制按钮样式、信息区沉浸光感与发弹幕界面玻璃材质已统一收纳至「高级视觉与光感」',
+                  valueText: (this.cfg.playerControlsImmersive && this.cfg.playerPanelImmersive && this.cfg.danmakuComposeImmersive)
+                    ? '播放区光感全开'
+                    : ((this.cfg.playerControlsImmersive ? 1 : 0) + (this.cfg.playerPanelImmersive ? 1 : 0) + (this.cfg.danmakuComposeImmersive ? 1 : 0) > 1
+                      ? ('已开 ' + ((this.cfg.playerControlsImmersive ? 1 : 0) + (this.cfg.playerPanelImmersive ? 1 : 0) + (this.cfg.danmakuComposeImmersive ? 1 : 0)) + ' 项光感')
+                      : (this.cfg.playerControlsImmersive
+                        ? '画面按钮光感'
+                        : (this.cfg.playerPanelImmersive
+                          ? '信息区光感'
+                          : (this.cfg.danmakuComposeImmersive ? '发弹幕玻璃' : '原始黑色模糊')))),
                   onTap: () => {
                     this.stack.pushPathByName('settings_advanced_visual', null);
                   }
