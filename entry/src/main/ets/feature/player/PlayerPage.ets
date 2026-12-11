@@ -926,6 +926,11 @@ export struct PlayerPage {
   private resumeOnNavReturn: boolean = false;
   private reopenSubSheetOnReturn: boolean = false;
   private reopenSubSheetTimer: number = -1;
+  private subSheetDismissing: boolean = false;
+  private subSheetSessionGen: number = 0;
+  private pendingSubReplyComment: CommentItem | null = null;
+  private subSheetDismissFallbackTimer: number = -1;
+  private subSheetReopenPendingTimer: number = -1;
   private fsClockTimer: number = -1;
   private fsBatterySubscriber: commonEventManager.CommonEventSubscriber | null = null;
   private fsNetConn: connection.NetConnection | null = null;
@@ -957,6 +962,65 @@ export struct PlayerPage {
       clearTimeout(this.reopenSubSheetTimer);
       this.reopenSubSheetTimer = -1;
     }
+  }
+
+  private clearSubSheetDismissFallbackTimer(): void {
+    if (this.subSheetDismissFallbackTimer >= 0) {
+      clearTimeout(this.subSheetDismissFallbackTimer);
+      this.subSheetDismissFallbackTimer = -1;
+    }
+  }
+
+  private clearSubSheetReopenPendingTimer(): void {
+    if (this.subSheetReopenPendingTimer >= 0) {
+      clearTimeout(this.subSheetReopenPendingTimer);
+      this.subSheetReopenPendingTimer = -1;
+    }
+  }
+
+  private beginSubSheetDismiss(): void {
+    this.subSheetDismissing = true;
+    this.clearSubSheetDismissFallbackTimer();
+    const expectedGen: number = this.subSheetSessionGen;
+    this.subSheetDismissFallbackTimer = setTimeout(() => {
+      this.subSheetDismissFallbackTimer = -1;
+      if (this.pageDisposed || expectedGen !== this.subSheetSessionGen) {
+        return;
+      }
+      if (this.subSheetDismissing) {
+        this.subSheetDismissing = false;
+        this.flushPendingSubReplyOpen();
+      }
+    }, 850);
+  }
+
+  private closeSubReplySheet(clearDialog: boolean = true): void {
+    this.pendingSubReplyComment = null;
+    this.clearSubSheetReopenPendingTimer();
+    if (this.subSheetOpen) {
+      this.beginSubSheetDismiss();
+      this.subSheetOpen = false;
+    }
+    this.subEmoteOpen = false;
+    if (clearDialog) {
+      this.resetSubDialogState();
+    }
+  }
+
+  private flushPendingSubReplyOpen(): void {
+    const queued: CommentItem | null = this.pendingSubReplyComment;
+    this.pendingSubReplyComment = null;
+    if (queued === null || this.pageDisposed || !this.pageActive || this.popCommitted || this.isFullscreen) {
+      return;
+    }
+    this.clearSubSheetReopenPendingTimer();
+    this.subSheetReopenPendingTimer = setTimeout(() => {
+      this.subSheetReopenPendingTimer = -1;
+      if (!this.pageDisposed && this.pageActive && !this.popCommitted && !this.isFullscreen &&
+        !this.subSheetOpen && !this.subSheetDismissing) {
+        this.openSubReplies(queued);
+      }
+    }, 24);
   }
 
   private canBackgroundPlay(): boolean {
@@ -2179,6 +2243,10 @@ export struct PlayerPage {
     this.clearPlayerBottomFabTimers();
     this.clearOrientationTransitionTimer();
     this.clearReopenSubSheetTimer();
+    this.clearSubSheetDismissFallbackTimer();
+    this.clearSubSheetReopenPendingTimer();
+    this.pendingSubReplyComment = null;
+    this.subSheetDismissing = false;
     this.resumeOnNavReturn = false;
     this.reopenSubSheetOnReturn = false;
     this.releaseHeroPopSnap();
@@ -4186,6 +4254,7 @@ export struct PlayerPage {
       !this.isWideSplitLayout() &&
       !this.heroActive &&
       !this.heroPushRunning &&
+      !(this.subSheetOpen && !this.subSheetDismissing) &&
       this.param.isLive !== true &&
       commentsVisible &&
       this.isVideoIdleForCommentCollapse();
@@ -4434,8 +4503,7 @@ export struct PlayerPage {
         return true;
       }
       this.reopenSubSheetOnReturn = false;
-      this.subSheetOpen = false;
-      this.resetSubDialogState();
+      this.closeSubReplySheet(true);
       return true;
     }
     if (this.moreSheetOpen) {
@@ -5953,8 +6021,8 @@ export struct PlayerPage {
       (this.comments.length === 0 && (this.commentFilteredOutCount > 0 || this.commentLoadError !== ''));
     if (shouldReload && targetOid !== '') {
       void this.loadVideoComments(targetOid, this.commentSortMode, this.videoSessionSeq);
-      if (this.subSheetOpen && this.subRoot !== null) {
-        this.openSubReplies(this.subRoot);
+      if (this.subSheetOpen && !this.subSheetDismissing && this.subRoot !== null) {
+        this.openSubReplies(this.subRoot, true);
       }
       return;
     }
@@ -7182,6 +7250,11 @@ export struct PlayerPage {
     this.commentsLoading = startLoading;
     this.expandedCommentIds = [];
     this.unfoldedAiCommentIds = [];
+    this.pendingSubReplyComment = null;
+    this.clearSubSheetDismissFallbackTimer();
+    this.clearSubSheetReopenPendingTimer();
+    this.subSheetDismissing = false;
+    this.subSheetSessionGen++;
     this.subSheetOpen = false;
     this.reopenSubSheetOnReturn = false;
     this.clearReopenSubSheetTimer();
@@ -7456,6 +7529,13 @@ export struct PlayerPage {
     }
     this.subReplyTarget = (matchedSub !== null && jump.autoReply !== false) ? matchedSub : null;
     AvatarCache.prefetchComments([rootItem].concat(thread.replies), 24);
+    this.pendingSubReplyComment = null;
+    this.clearSubSheetDismissFallbackTimer();
+    this.clearSubSheetReopenPendingTimer();
+    this.subSheetDismissing = false;
+    if (!this.subSheetOpen) {
+      this.subSheetSessionGen++;
+    }
     this.subSheetOpen = true;
     if (matchedIdx >= 0) {
       const targetListIdx: number = matchedIdx + 1; // 0 号位为楼主原评论卡片
@@ -10774,8 +10854,8 @@ export struct PlayerPage {
       isPlayerOrStoryTop: true,
       onBeforeNavigate: () => {
         if (closeSubSheet) {
-          this.reopenSubSheetOnReturn = this.subSheetOpen && this.subRoot !== null;
-          this.subSheetOpen = false;
+          this.reopenSubSheetOnReturn = this.subSheetOpen && !this.subSheetDismissing && this.subRoot !== null;
+          this.closeSubReplySheet(false);
         }
       },
       onInPlaceVideo: (parsed: ParsedBiliLink, titleHint: string): boolean => {
@@ -11664,11 +11744,9 @@ export struct PlayerPage {
       this.videoCollapsed = false;
       this.videoCollapsedKeepWhilePlaying = false;
     }
-    if (targetFullscreen && this.subSheetOpen) {
+    if (targetFullscreen && (this.subSheetOpen || this.pendingSubReplyComment !== null)) {
       this.reopenSubSheetOnReturn = false;
-      this.subSheetOpen = false;
-      this.subEmoteOpen = false;
-      this.resetSubDialogState();
+      this.closeSubReplySheet(true);
     }
     this.panelSwiperInitIdx = this.panelTabIndexOf(this.activeTab);
     this.dualRightSwiperInitIdx = this.dualRightTabIndexOf(this.effectiveDualRightTab());
@@ -11871,6 +11949,11 @@ export struct PlayerPage {
       return;
     }
     if (this.subSheetOpen && this.closeTopOpenSheet()) {
+      return;
+    }
+    if (this.subSheetDismissing && this.pendingSubReplyComment !== null) {
+      this.pendingSubReplyComment = null;
+      this.clearSubSheetReopenPendingTimer();
       return;
     }
     if (this.popVideoHistory()) {
@@ -13762,11 +13845,11 @@ export struct PlayerPage {
             this.commentServerTotal = Math.max(0, this.commentServerTotal - 1);
           }
           if (this.subRoot !== null && this.subRoot.rpid === c.rpid) {
-            this.subSheetOpen = false;
+            this.reopenSubSheetOnReturn = false;
+            this.closeSubReplySheet(true);
             this.subRoot = null;
             this.subReplies = [];
             this.subReplyTarget = null;
-            this.resetSubDialogState();
           }
           Haptics.success();
           Toast.ok('已删除评论');
@@ -13811,8 +13894,19 @@ export struct PlayerPage {
     }, true);
   }
 
-  private openSubReplies(c: CommentItem): void {
+  private openSubReplies(c: CommentItem, forceReload: boolean = false): void {
+    if (this.subSheetDismissing) {
+      Haptics.tap();
+      this.pendingSubReplyComment = c;
+      return;
+    }
+    if (!forceReload && this.subSheetOpen && this.subRoot !== null && this.subRoot.rpid === c.rpid &&
+      !this.subDialogOpen && !this.subForceShowRoot) {
+      return;
+    }
     Haptics.tap();
+    this.pendingSubReplyComment = null;
+    this.clearSubSheetReopenPendingTimer();
     this.resetSubDialogState();
     this.reopenSubSheetOnReturn = false;
     this.subForceShowRoot = false;
@@ -13829,6 +13923,9 @@ export struct PlayerPage {
     this.subHasMore = true;
     this.subLoadingMore = false;
     this.subLoading = true;
+    if (!this.subSheetOpen) {
+      this.subSheetSessionGen++;
+    }
     this.subSheetOpen = true;
     AiCommentGuard.invalidateScope(this.aiSubScopeKey);
     const targetRpid: string = c.rpid;
@@ -14510,9 +14607,7 @@ export struct PlayerPage {
       isAiFoldedFn: (c: CommentItem, key: string): boolean => this.isAiFolded(c, key),
       onClose: () => {
         this.reopenSubSheetOnReturn = false;
-        this.subSheetOpen = false;
-        this.subEmoteOpen = false;
-        this.resetSubDialogState();
+        this.closeSubReplySheet(true);
       },
       onUnfoldAi: (key: string) => {
         this.unfoldAiComment(key);
@@ -14523,8 +14618,8 @@ export struct PlayerPage {
       onOpenUpSpace: (c: CommentItem) => {
         if (c.mid > 0) {
           Haptics.tap();
-          this.reopenSubSheetOnReturn = this.subSheetOpen && this.subRoot !== null;
-          this.subSheetOpen = false;
+          this.reopenSubSheetOnReturn = this.subSheetOpen && !this.subSheetDismissing && this.subRoot !== null;
+          this.closeSubReplySheet(false);
           const up: UpSpaceRouteParam = { mid: c.mid, name: c.uname, face: c.avatar };
           this.stack.pushPathByName('up_space', up);
         }
@@ -14750,12 +14845,19 @@ export struct PlayerPage {
    * - 查看对话态侧滑/返回键优先退回楼中楼列表，而非直接关闭整个抽屉。
    */
   private subReplySheetOpts(): SheetOptions {
+    const sessionGen: number = this.subSheetSessionGen;
     const onDisappear = (): void => {
+      if (sessionGen !== this.subSheetSessionGen) {
+        return;
+      }
+      this.clearSubSheetDismissFallbackTimer();
+      this.subSheetDismissing = false;
       this.subSheetOpen = false;
       this.subEmoteOpen = false;
       if (!this.reopenSubSheetOnReturn) {
         this.resetSubDialogState();
       }
+      this.flushPendingSubReplyOpen();
     };
     const w: number = this.sheetViewportWidthVp();
     const h: number = this.sheetViewportHeightVp();
@@ -14782,6 +14884,12 @@ export struct PlayerPage {
     } else {
       opts = this.listSheetOpts(onDisappear, 0.74);
     }
+    opts.onWillDisappear = (): void => {
+      // 仅写非 @State 标记（遵循 ArkUI 文档禁止在 onWillDisappear 中修改状态变量）
+      if (sessionGen === this.subSheetSessionGen && !this.subSheetDismissing) {
+        this.beginSubSheetDismiss();
+      }
+    };
     opts.onWillDismiss = (action: DismissSheetAction) => {
       const isBackGesture: boolean = action.reason === DismissReason.PRESS_BACK || action.reason === DismissReason.SLIDE;
       if (isBackGesture && this.subEmoteOpen) {
@@ -14794,7 +14902,11 @@ export struct PlayerPage {
         this.resetSubDialogState();
         return;
       }
+      // 在退场动画开始瞬间同步锁存关闭态与 isShow=false，避免 enableOutsideInteractive 期间
+      // 折叠视频/状态刷新重求 bindSheet(true, newOpts) 导致已退场弹窗被二次拉起闪屏
+      this.beginSubSheetDismiss();
       action.dismiss();
+      this.subSheetOpen = false;
     };
     return opts;
   }
@@ -21523,7 +21635,7 @@ export struct PlayerPage {
         }
         if (this.subSheetOpen || (this.mountedSheetsMask & 32) !== 0) {
           Row().width(0).height(0)
-            .bindSheet($$this.subSheetOpen, this.subReplySheet(), this.cachedSheetOpts('sub', this.subSheetOpen, () => this.subReplySheetOpts()))
+            .bindSheet($$this.subSheetOpen, this.subReplySheet(), this.cachedSheetOpts('sub', this.subSheetOpen && !this.subSheetDismissing, () => this.subReplySheetOpts()))
             .onAppear(() => {
               this.mountedSheetsMask |= 32;
             })
@@ -21783,6 +21895,13 @@ export struct PlayerPage {
         this.reopenSubSheetTimer = setTimeout(() => {
           this.reopenSubSheetTimer = -1;
           if (!this.pageDisposed && this.pageActive && !this.popCommitted && this.subRoot !== null) {
+            this.pendingSubReplyComment = null;
+            this.clearSubSheetDismissFallbackTimer();
+            this.clearSubSheetReopenPendingTimer();
+            this.subSheetDismissing = false;
+            if (!this.subSheetOpen) {
+              this.subSheetSessionGen++;
+            }
             this.subSheetOpen = true;
           }
         }, 80);
