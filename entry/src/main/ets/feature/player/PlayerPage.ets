@@ -220,6 +220,7 @@ import {
   computeFavDiff,
   FavSelectionDiff,
   mergeFavFolderCovers,
+  PlayerCoinSheetView,
   PlayerDownloadSheetView,
   PlayerEpisodeListSheetView,
   PlayerFansMedalSheetView,
@@ -499,6 +500,7 @@ export struct PlayerPage {
   ];
   @State @Watch('onPlayerBottomFabDepsChange') private dualRightTab: string = 'comments';
   @State private tripleCharging: boolean = false;
+  @State private coinCharging: boolean = false;
   @State private cachingOffline: boolean = false;
   @StorageLink('offlineCacheBusy') private offlineCacheBusy: boolean = false;
 
@@ -651,11 +653,15 @@ export struct PlayerPage {
   @State private descExpanded: boolean = false;
   @State private liked: boolean = false;
   @State private coined: boolean = false;
+  @State private coinedCount: number = 0;
+  @State private coinCountDelta: number = 0;
   @State private faved: boolean = false;
   private likePending: boolean = false;
   private likeReqSeq: number = 0;
   private coinPending: boolean = false;
   private coinReqSeq: number = 0;
+  private coinHoldInterval: number = -1;
+  private coinHoldCompleteTimer: number = -1;
   private triplePending: boolean = false;
   private tripleReqSeq: number = 0;
   private relationSyncSeq: number = 0;
@@ -730,6 +736,7 @@ export struct PlayerPage {
 
   @State private qualitySheetOpen: boolean = false;
   @State private speedSheetOpen: boolean = false;
+  @State private coinSheetOpen: boolean = false;
   @State private subtitleSheetOpen: boolean = false;
   private subtitleSheetInitialTab: string = 'tracks';
   @State private fsFloatingPanel: string = ''; // '' | 'speed' | 'quality' | 'subtitle'
@@ -2298,6 +2305,7 @@ export struct PlayerPage {
     this.clearVrFovHudTimer();
     this.vrCtrl.detach();
     this.stopTripleCharge();
+    this.stopCoinCharge();
     this.releaseSystemVolume();
     if (this.castUnsub !== null) {
       this.castUnsub();
@@ -2682,11 +2690,9 @@ export struct PlayerPage {
    * - 当底层播放器无源或已失效导致 play() 返回 false 时，自动重载当前视频/番剧/直播会话恢复播放。
    */
   private handleUserPlayPause(forcePlay: boolean = false, silentPause: boolean = false): void {
-    if (this.avCtrl === null) {
-      return;
-    }
     const wantPlay: boolean = forcePlay || !this.isPlaying;
     if (wantPlay) {
+      const ctrl: AvPlayerController = this.ensureLiveAvCtrl();
       this.silentPausedByDoubleTap = false;
       if (this.videoCollapsed) {
         this.setVideoCollapsed(false, true);
@@ -2694,7 +2700,7 @@ export struct PlayerPage {
       this.pageActive = true;
       this.appBackgrounded = false;
       this.playError = '';
-      const ok: boolean = this.avCtrl.play();
+      const ok: boolean = ctrl.play();
       if (!ok) {
         if (this.param.isLive === true && this.param.roomId !== undefined) {
           void this.startLivePlayback(this.param.roomId, true, false);
@@ -2705,6 +2711,9 @@ export struct PlayerPage {
         }
       }
     } else {
+      if (this.avCtrl === null) {
+        return;
+      }
       this.silentPausedByDoubleTap = silentPause;
       this.avCtrl.pause();
     }
@@ -3263,7 +3272,7 @@ export struct PlayerPage {
           done();
         }
       },
-      onPopEnded: (): void => {
+      onPopEnded: (ok?: boolean): void => {
         if (this.heroPopDoneFn !== null) {
           HeroTransition.endNavTransition(this.heroPopDoneFn);
           this.heroPopDoneFn = null;
@@ -3272,15 +3281,68 @@ export struct PlayerPage {
         if (this.heroPopTargetPip) {
           InAppPipManager.revealFromHero();
         }
+        // 若自定义退场被系统取消或新 push 打断且当前页仍在栈顶，恢复可见态避免白黑卡死
+        if (ok === false && this.isStillTopDestination() && !this.pageDisposed) {
+          this.resetHeroExitState();
+          return;
+        }
         // 保持透明退场态直至 NavDestination 销毁，避免退场末帧闪回全屏
         this.heroPageOpacity = 0;
         this.heroFlyOpacity = 0;
-        // 立即释放被延迟的状态栏反色/旋转作用域/Hero 注册，避免系统缓存未立即 aboutToDisappear 时状态栏文字发白或残留旧转场句柄
+        // 立即释放被延迟的状态栏反色/旋转作用域/Hero 注册与底层播放器，避免系统缓存未立即 aboutToDisappear 时后台流持续占用或二次重入卡死
         this.cleanupDeferredHeroPopSideEffects();
       }
     };
     this.heroHandlerObj = handler;
     return handler;
+  }
+
+  private queryLiveSurfaceId(): string {
+    let liveSid: string = this.vrModeActive ? this.vrVideoSurfaceId : this.surfaceId;
+    if (!this.vrModeActive) {
+      try {
+        const queried: string = this.xController.getXComponentSurfaceId();
+        if (queried !== '') {
+          liveSid = queried;
+          this.surfaceId = queried;
+        }
+      } catch (_se) {
+      }
+    }
+    return liveSid;
+  }
+
+  /** 确保底层 AvPlayerController 处于可用态且已绑定最新 XComponent Surface（彻底杜绝复用页/取消退场后 avCtrl.disposed 卡死黑屏） */
+  private ensureLiveAvCtrl(): AvPlayerController {
+    if (this.avCtrl !== null && !this.avCtrl.isDisposed()) {
+      const liveSidNow: string = this.queryLiveSurfaceId();
+      if (liveSidNow !== '') {
+        this.avCtrl.updateSurface(liveSidNow);
+      }
+      return this.avCtrl;
+    }
+    if (this.avCtrl !== null) {
+      const deadCtrl: AvPlayerController = this.avCtrl;
+      this.avCtrl = null;
+      deadCtrl.setPipStateListener(null);
+      void deadCtrl.release();
+    }
+    const fresh: AvPlayerController = new AvPlayerController(this.buildPlayerCallbacks());
+    if (this.param.isLive !== true) {
+      fresh.setLooping(this.playLoopMode === 'single');
+      if (this.playbackSpeed !== 1.0) {
+        fresh.setSpeed(this.playbackSpeed);
+      }
+    }
+    this.avCtrl = fresh;
+    const liveSid: string = this.queryLiveSurfaceId();
+    if (liveSid !== '') {
+      void fresh.init(liveSid);
+    } else {
+      void fresh.ensureCreated();
+    }
+    this.bindAvPipStateListener();
+    return fresh;
   }
 
   private cleanupDeferredHeroPopSideEffects(): void {
@@ -3290,6 +3352,14 @@ export struct PlayerPage {
     }
     if (this.navDestId !== '' || this.heroHandlerObj !== null) {
       HeroTransition.unregisterPlayer(this.navDestId, this.heroHandlerObj);
+    }
+    // 非画中画退场落定后立即释放底层播放器与后台长时任务，防止系统缓存 NavDestination 延迟 aboutToDisappear 导致分片下载/后台保活泄漏
+    if (!this.exitingToMiniWindow && !this.heroPopTargetPip && this.avCtrl !== null) {
+      const ctrlToRelease: AvPlayerController = this.avCtrl;
+      this.avCtrl = null;
+      ctrlToRelease.setPipStateListener(null);
+      ctrlToRelease.silenceAndPauseNow(true);
+      void ctrlToRelease.release();
     }
     SafeArea.stopGravityRotationWatch(this.playerOrientToken);
     SafeArea.leavePlayerOrientationScope(this.playerOrientToken);
@@ -3314,23 +3384,54 @@ export struct PlayerPage {
   }
 
   private resolveCurrentNavRouteParam(): PlayerRouteParam | null {
+    const candidates: PlayerRouteParam[] = [];
+    // 1. 优先读取实时栈顶 'player' 路由参数：鸿蒙 Navigation 复用旧 NavDestination 时 navDestCtx.pathInfo 可能尚未同步刷新
+    try {
+      const names: string[] = this.stack.getAllPathName();
+      if (names.length > 0) {
+        const topIdx: number = names.length - 1;
+        if (names[topIdx] === 'player') {
+          this.ownStackIndex = topIdx;
+          const topRaw: Object | undefined = this.stack.getParamByIndex(topIdx) as Object | undefined;
+          if (topRaw !== undefined && topRaw !== null) {
+            candidates.push(topRaw as PlayerRouteParam);
+          }
+        }
+      }
+    } catch (_te) {
+    }
+    // 2. NavDestinationContext 携带的最新 pathInfo.param
     try {
       if (this.navDestCtx !== null && this.navDestCtx.pathInfo !== undefined &&
         this.navDestCtx.pathInfo.param !== undefined && this.navDestCtx.pathInfo.param !== null) {
-        return this.navDestCtx.pathInfo.param as PlayerRouteParam;
+        candidates.push(this.navDestCtx.pathInfo.param as PlayerRouteParam);
       }
     } catch (_e) {
     }
+    // 3. 按当前索引兜底回查
     if (this.ownStackIndex >= 0) {
       try {
         const raw: Object | undefined = this.stack.getParamByIndex(this.ownStackIndex) as Object | undefined;
         if (raw !== undefined && raw !== null) {
-          return raw as PlayerRouteParam;
+          candidates.push(raw as PlayerRouteParam);
         }
       } catch (_e2) {
       }
     }
-    return null;
+    if (candidates.length === 0) {
+      return null;
+    }
+    let best: PlayerRouteParam = candidates[0];
+    let bestTok: number = best.routeToken !== undefined ? best.routeToken : 0;
+    for (let i = 1; i < candidates.length; i++) {
+      const cand: PlayerRouteParam = candidates[i];
+      const tok: number = cand.routeToken !== undefined ? cand.routeToken : 0;
+      if (tok > bestTok) {
+        best = cand;
+        bestTok = tok;
+      }
+    }
+    return best;
   }
 
   private checkRouteParamMismatchOnShow(): boolean {
@@ -3343,7 +3444,7 @@ export struct PlayerPage {
 
   /**
    * 兜底防护：若鸿蒙 Navigation 在极端场景下复用了已退栈/缓存的旧 PlayerPage 实例并注入新路由参数，
-   * 立即清空旧视频/番剧/直播会话与 Hero 残留态，按新参数重新初始化并加载目标内容。
+   * 立即清空旧视频/番剧/直播会话与 Hero 残留态，按新参数重新初始化、重绑 XComponent Surface 并加载目标内容。
    */
   private reconcileReusedRouteParam(incoming: PlayerRouteParam | null | undefined): boolean {
     if (incoming === null || incoming === undefined || this.pageDisposed) {
@@ -3363,9 +3464,15 @@ export struct PlayerPage {
     this.boundRouteSig = nextSig;
     this.boundRouteToken = nextTok;
     this.param = incoming;
+    this.stopTripleCharge();
+    this.stopCoinCharge();
+    this.coinSheetOpen = false;
     this.resetHeroExitState();
     this.heroPushStarted = false;
     this.heroSource = null;
+    if (this.navDestId !== '') {
+      this.registerHeroHandlers(this.navDestId);
+    }
     this.switchedInPlace = false;
     this.videoHistoryStack = [];
     this.videoHistoryDepth = 0;
@@ -3393,17 +3500,13 @@ export struct PlayerPage {
     }
     this.clearLiveDanmakuBatch();
     if (this.avCtrl === null || this.avCtrl.isDisposed()) {
-      this.avCtrl = new AvPlayerController(this.buildPlayerCallbacks());
-      if (incoming.isLive !== true) {
-        this.avCtrl.setLooping(this.playLoopMode === 'single');
-        if (this.playbackSpeed !== 1.0) {
-          this.avCtrl.setSpeed(this.playbackSpeed);
-        }
-      }
-      void this.avCtrl.ensureCreated();
-      this.bindAvPipStateListener();
+      this.ensureLiveAvCtrl();
     } else {
       this.avCtrl.silenceAndPauseNow(false);
+      const liveSidRebind: string = this.queryLiveSurfaceId();
+      if (liveSidRebind !== '') {
+        this.avCtrl.updateSurface(liveSidRebind);
+      }
     }
 
     const cfg: AppSettings = PrefsStore.settings();
@@ -3419,6 +3522,8 @@ export struct PlayerPage {
     this.latestTimeUpdateMs = 0;
     this.lastHeartbeatSec = 0;
     this.dmHitBridge.setTimeMs(0);
+    this.dmHitBridge.setItems([]);
+    this.danmakus = [];
     this.danmakuSeekRev += 1;
     this.firstFrameReady = false;
     this.isPlaying = false;
@@ -3431,10 +3536,24 @@ export struct PlayerPage {
     this.streamBundle = null;
     this.liked = false;
     this.coined = false;
+    this.coinedCount = 0;
+    this.coinCountDelta = 0;
     this.faved = false;
     this.likePending = false;
     this.coinPending = false;
     this.triplePending = false;
+    this.likeCount = 0;
+    this.shareCount = 0;
+    this.onlineTotal = '';
+    this.videoTags = [];
+    this.viewPoints = [];
+    this.hasOfficialViewPoints = false;
+    this.chapterRatios = [];
+    this.activeChapterIdx = -1;
+    this.ownerFollowed = false;
+    this.clearOwnerCardStats();
+    this.resetCommentStateForSwitch(true);
+    this.resetSubtitleAndAiContext();
     this.descExpanded = cfg.defaultExpandDesc;
     this.prefetchedBvid = '';
     this.prefetchedCid = 0;
@@ -3450,6 +3569,7 @@ export struct PlayerPage {
       this.playlistItems = [];
       this.playlistIdx = 0;
     }
+    const hasCommentJump: boolean = incoming.commentJump !== undefined;
     if (incoming.commentJump !== undefined) {
       this.pendingCommentJump = incoming.commentJump;
       this.highlightMainRpid = incoming.commentJump.rootId !== ''
@@ -3462,6 +3582,23 @@ export struct PlayerPage {
     }
     this.panelTabs = buildPlayerPanelTabs(cfg, incoming.isBangumi === true);
     this.syncCommentTabLabel();
+    let initialTab: string = hasCommentJump
+      ? 'comments'
+      : ((incoming.initialTab !== undefined && incoming.initialTab !== '') ? incoming.initialTab : cfg.defaultVideoTab);
+    let foundInitial: boolean = false;
+    for (let i = 0; i < this.panelTabs.length; i++) {
+      if (this.panelTabs[i].id === initialTab) {
+        foundInitial = true;
+        break;
+      }
+    }
+    this.activeTab = foundInitial ? initialTab : 'intro';
+    const nextTabIdx: number = this.panelTabIndexOf(this.activeTab);
+    this.panelSwiperInitIdx = nextTabIdx;
+    try {
+      this.panelSwiperCtrl.changeIndex(nextTabIdx, false);
+    } catch (_swErr) {
+    }
     if (incoming.videoWidth !== undefined && incoming.videoWidth > 0 &&
       incoming.videoHeight !== undefined && incoming.videoHeight > 0) {
       this.videoW = incoming.videoWidth;
@@ -3673,6 +3810,63 @@ export struct PlayerPage {
     if (this.tripleHoldCompleteTimer >= 0) {
       clearTimeout(this.tripleHoldCompleteTimer);
       this.tripleHoldCompleteTimer = -1;
+    }
+  }
+
+  private maxCoinAllowedForCurrentVideo(): number {
+    return (this.detail !== null && this.detail.copyright === 2) ? 1 : 2;
+  }
+
+  private openCoinSheet(): void {
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('登录后即可投币');
+      return;
+    }
+    if (this.param.isLive === true) {
+      return;
+    }
+    Haptics.tap();
+    this.coinSheetOpen = true;
+  }
+
+  private startCoinCharge(): void {
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('登录后即可投币');
+      return;
+    }
+    if (this.coinPending || this.triplePending || this.param.isLive === true) {
+      return;
+    }
+    const maxAllowed: number = this.maxCoinAllowedForCurrentVideo();
+    if (this.coinedCount >= maxAllowed) {
+      Haptics.soft();
+      Toast.info('该视频已投满硬币啦');
+      return;
+    }
+    this.stopCoinCharge();
+    this.coinCharging = true;
+    Haptics.tick();
+    this.coinHoldInterval = setInterval(() => {
+      if (this.coinCharging) {
+        Haptics.tick();
+      }
+    }, 130);
+    this.coinHoldCompleteTimer = setTimeout(() => {
+      this.stopCoinCharge();
+      Haptics.long();
+      this.handleCoin(1, true);
+    }, 550);
+  }
+
+  private stopCoinCharge(): void {
+    this.coinCharging = false;
+    if (this.coinHoldInterval >= 0) {
+      clearInterval(this.coinHoldInterval);
+      this.coinHoldInterval = -1;
+    }
+    if (this.coinHoldCompleteTimer >= 0) {
+      clearTimeout(this.coinHoldCompleteTimer);
+      this.coinHoldCompleteTimer = -1;
     }
   }
 
@@ -4448,6 +4642,7 @@ export struct PlayerPage {
     return this.fsFloatingPanel !== '' ||
       this.qualitySheetOpen ||
       this.speedSheetOpen ||
+      this.coinSheetOpen ||
       this.subtitleSheetOpen ||
       this.noteSheetOpen ||
       this.dmSheetOpen ||
@@ -4525,6 +4720,10 @@ export struct PlayerPage {
     }
     if (this.speedSheetOpen) {
       this.speedSheetOpen = false;
+      return true;
+    }
+    if (this.coinSheetOpen) {
+      this.coinSheetOpen = false;
       return true;
     }
     if (this.subtitleSheetOpen) {
@@ -7186,10 +7385,14 @@ export struct PlayerPage {
     }
     this.liked = false;
     this.coined = false;
+    this.coinedCount = 0;
+    this.coinCountDelta = 0;
     this.faved = false;
     this.likePending = false;
     this.coinPending = false;
     this.triplePending = false;
+    this.stopCoinCharge();
+    this.coinSheetOpen = false;
     void this.loadVideoSession(ep.bvid, ep.cid, ep.aid, true, forceAutoPlay);
   }
 
@@ -8410,6 +8613,9 @@ export struct PlayerPage {
     this.silentPausedByDoubleTap = false;
     const adoptingLive: boolean = this.adoptedFromInAppPip;
     this.adoptedFromInAppPip = false;
+    if (!adoptingLive) {
+      this.ensureLiveAvCtrl();
+    }
     this.clearPendingSecondaryLoads();
     this.resetVrForVideoSwitch();
     if (!adoptingLive) {
@@ -8636,6 +8842,8 @@ export struct PlayerPage {
     if (!BiliHttp.hasLoginCookie()) {
       this.liked = false;
       this.coined = false;
+      this.coinedCount = 0;
+      this.coinCountDelta = 0;
       this.faved = false;
       this.bangumiFollowed = false;
       this.bangumiFollowServerSyncedSid = 0;
@@ -8695,6 +8903,7 @@ export struct PlayerPage {
         this.liked = rel.like;
       }
       if (!this.coinPending && !this.triplePending) {
+        this.coinedCount = Math.max(0, rel.coin);
         this.coined = rel.coin > 0;
       }
       if (!this.favSubmitting && !this.triplePending) {
@@ -8893,6 +9102,9 @@ export struct PlayerPage {
     const sessionSeq: number = ++this.videoSessionSeq;
     const adoptingLive: boolean = this.adoptedFromInAppPip && !forceRebuild;
     this.adoptedFromInAppPip = false;
+    if (!adoptingLive) {
+      this.ensureLiveAvCtrl();
+    }
     if (!adoptingLive) {
       this.isBuffering = true;
       this.firstFrameReady = false;
@@ -9417,6 +9629,9 @@ export struct PlayerPage {
     const isVideoChanged: boolean = prevBvid !== '' && bvid !== prevBvid;
     const adoptingLive: boolean = this.adoptedFromInAppPip && !isVideoChanged;
     this.adoptedFromInAppPip = false;
+    if (!adoptingLive) {
+      this.ensureLiveAvCtrl();
+    }
     this.suppressCloudResume = forceStartZero || overrideResumeMs >= 0;
     const sessionSeq: number = ++this.videoSessionSeq;
     this.silentPausedByDoubleTap = false;
@@ -10676,10 +10891,14 @@ export struct PlayerPage {
     }
     this.liked = false;
     this.coined = false;
+    this.coinedCount = 0;
+    this.coinCountDelta = 0;
     this.faved = false;
     this.likePending = false;
     this.coinPending = false;
     this.triplePending = false;
+    this.stopCoinCharge();
+    this.coinSheetOpen = false;
     this.descExpanded = PrefsStore.settings().defaultExpandDesc;
     this.detail = buildStubDetailForHistory(entry);
     this.likeCount = entry.detailSnapshot !== null ? entry.detailSnapshot.likeCount : entry.likeCount;
@@ -10763,10 +10982,14 @@ export struct PlayerPage {
     this.aspectMode = this.resolveDefaultAspectMode(this.isPortraitVideo());
     this.liked = false;
     this.coined = false;
+    this.coinedCount = 0;
+    this.coinCountDelta = 0;
     this.faved = false;
     this.likePending = false;
     this.coinPending = false;
     this.triplePending = false;
+    this.stopCoinCharge();
+    this.coinSheetOpen = false;
     this.bangumiFollowed = false;
     this.bangumiFollowedSeasonId = safeSid;
     this.bangumiFollowTouched = false;
@@ -10966,10 +11189,14 @@ export struct PlayerPage {
     this.aspectMode = this.resolveDefaultAspectMode(this.isPortraitVideo());
     this.liked = false;
     this.coined = false;
+    this.coinedCount = 0;
+    this.coinCountDelta = 0;
     this.faved = false;
     this.likePending = false;
     this.coinPending = false;
     this.triplePending = false;
+    this.stopCoinCharge();
+    this.coinSheetOpen = false;
     this.descExpanded = PrefsStore.settings().defaultExpandDesc;
     this.currentEpId = 0;
     this.detail = buildStubDetailForCard(item, targetBvid);
@@ -11243,6 +11470,7 @@ export struct PlayerPage {
       this.downloadSheetOpen ||
       this.qualitySheetOpen ||
       this.speedSheetOpen ||
+      this.coinSheetOpen ||
       this.subtitleSheetOpen ||
       this.episodeSheetOpen ||
       this.favSheetOpen ||
@@ -13341,7 +13569,8 @@ export struct PlayerPage {
     });
   }
 
-  private handleCoin(): void {
+  private handleCoin(multiply: number = 1, selectLike: boolean = true): void {
+    this.coinSheetOpen = false;
     if (!BiliHttp.hasLoginCookie()) {
       Toast.info('登录后即可投币');
       return;
@@ -13349,22 +13578,40 @@ export struct PlayerPage {
     if (this.coinPending || this.triplePending) {
       return;
     }
+    const maxAllowed: number = this.maxCoinAllowedForCurrentVideo();
+    const remaining: number = Math.max(0, maxAllowed - this.coinedCount);
+    if (remaining <= 0) {
+      Toast.info('该视频已投满硬币啦');
+      return;
+    }
+    const finalCount: number = Math.min(remaining, multiply >= 2 ? 2 : 1);
     const targetBvid: string = this.currentBvid;
     const targetAid: number = this.currentAid > 0 ? this.currentAid : (this.detail !== null ? this.detail.aid : 0);
     const sessionSeq: number = this.videoSessionSeq;
     this.coinPending = true;
     const reqSeq: number = ++this.coinReqSeq;
     Haptics.confirm();
-    void BiliVideoApi.coinVideoDetailed(targetBvid, 1, targetAid).then((res: VideoActionResult) => {
+    void BiliVideoApi.coinVideoDetailed(targetBvid, finalCount, targetAid, selectLike).then((res: VideoActionResult) => {
       if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || targetBvid !== this.currentBvid) {
         return;
       }
       if (res.ok) {
         this.coined = true;
-        this.liked = true;
+        this.coinedCount = Math.min(maxAllowed, this.coinedCount + finalCount);
+        this.coinCountDelta += finalCount;
+        if (selectLike) {
+          if (!this.liked) {
+            this.liked = true;
+            this.likeCount = Math.max(0, this.likeCount + 1);
+          }
+        }
         Haptics.success();
-        Toast.ok('投币 +1 成功');
+        Toast.ok('投币 +' + String(finalCount) + ' 成功');
       } else {
+        if (res.code === 34005) {
+          this.coined = true;
+          this.coinedCount = maxAllowed;
+        }
         Toast.err(res.message !== '' ? res.message : '投币失败（可能已投满）');
       }
     }).finally(() => {
@@ -13394,8 +13641,14 @@ export struct PlayerPage {
       }
       if (res.ok) {
         const wasLiked: boolean = this.liked;
+        const maxAllowed: number = this.maxCoinAllowedForCurrentVideo();
+        const addedCoins: number = Math.max(0, maxAllowed - this.coinedCount);
         this.liked = true;
         this.coined = true;
+        this.coinedCount = Math.max(this.coinedCount, maxAllowed);
+        if (addedCoins > 0) {
+          this.coinCountDelta += addedCoins;
+        }
         this.faved = true;
         if (!wasLiked) {
           this.likeCount = Math.max(0, this.likeCount + 1);
@@ -14288,6 +14541,19 @@ export struct PlayerPage {
       playbackSpeed: this.playbackSpeed,
       onSelectSpeed: (sp: number) => {
         this.applySpeed(sp);
+      }
+    })
+  }
+
+  @Builder
+  coinSheet() {
+    PlayerCoinSheetView({
+      coinedCount: this.coinedCount,
+      maxCoinAllowed: this.maxCoinAllowedForCurrentVideo(),
+      coinPending: this.coinPending,
+      alreadyLiked: this.liked,
+      onConfirmCoin: (count: number, selectLike: boolean) => {
+        this.handleCoin(count, selectLike);
       }
     })
   }
@@ -18191,10 +18457,12 @@ export struct PlayerPage {
       pubdate: this.detail !== null ? this.detail.pubdate : 0,
       liked: this.liked,
       coined: this.coined,
+      coinedCount: this.coinedCount,
+      coinCharging: this.coinCharging,
       faved: this.faved,
       tripleCharging: this.tripleCharging,
       likeCount: this.likeCount,
-      coinCount: this.detail !== null ? this.detail.coinCount : 0,
+      coinCount: (this.detail !== null ? this.detail.coinCount : 0) + this.coinCountDelta,
       favoriteCount: this.detail !== null ? this.detail.favoriteCount : 0,
       shareCount: this.shareCount,
       currentBvid: this.currentBvid,
@@ -18269,8 +18537,14 @@ export struct PlayerPage {
       onLike: () => {
         this.handleLike();
       },
-      onCoin: () => {
-        this.handleCoin();
+      onOpenCoinSheet: () => {
+        this.openCoinSheet();
+      },
+      onStartCoinCharge: () => {
+        this.startCoinCharge();
+      },
+      onStopCoinCharge: () => {
+        this.stopCoinCharge();
       },
       onOpenFavSheet: () => {
         this.openFavSheet(false);
@@ -21749,6 +22023,15 @@ export struct PlayerPage {
             onExportSubtitles: (fmt: 'srt' | 'vtt') => { this.exportSubtitles(fmt); }
           }).onAppear(() => { this.mountedSheetsMask |= 65536; })
         }
+        if (this.coinSheetOpen || (this.mountedSheetsMask & 131072) !== 0) {
+          Row().width(0).height(0)
+            .bindSheet($$this.coinSheetOpen, this.coinSheet(), this.cachedSheetOpts('coin', this.coinSheetOpen, () => this.compactSheetOpts(() => {
+              this.coinSheetOpen = false;
+            }, '给 UP 主投币')))
+            .onAppear(() => {
+              this.mountedSheetsMask |= 131072;
+            })
+        }
       }
       .id('balabala_player_key_host')
       .width('100%')
@@ -21837,6 +22120,22 @@ export struct PlayerPage {
       const reboundOnShow: boolean = this.checkRouteParamMismatchOnShow();
       if (!reboundOnShow && (this.heroPopFrozen || this.exitingToMiniWindow || this.heroPopTargetPip || this.popCommitted)) {
         this.resetHeroExitState();
+      }
+      if (!reboundOnShow && !this.pageDisposed && !this.popCommitted && (this.avCtrl === null || this.avCtrl.isDisposed())) {
+        // 兜底：若系统复用旧实例或取消退场导致 avCtrl 已被释放/置 disposed，立即重建控制器并绑定最新 Surface 重载当前内容，彻底杜绝二次重进黑屏卡死
+        this.resetHeroExitState();
+        if (this.navDestId !== '') {
+          this.registerHeroHandlers(this.navDestId);
+        }
+        this.ensureLiveAvCtrl();
+        DiagLog.record('NAV', 'player_onShown_revive bv=' + this.currentBvid);
+        if (this.param.isBangumi === true && ((this.param.seasonId ?? 0) > 0 || (this.param.epId ?? 0) > 0)) {
+          void this.loadBangumiSession(this.param.seasonId ?? 0, this.currentEpId > 0 ? this.currentEpId : (this.param.epId ?? 0));
+        } else if (this.param.isLive === true && (this.param.roomId ?? 0) > 0) {
+          void this.startLivePlayback(this.param.roomId!, false, false);
+        } else if (this.currentBvid !== '') {
+          void this.loadVideoSession(this.currentBvid, this.currentCid, this.currentAid);
+        }
       }
       if (InAppPipManager.isActive()) {
         InAppPipManager.close();
@@ -21998,7 +22297,7 @@ export struct PlayerPage {
           this.vrCtrl.setPaused(true);
         }
         SafeArea.leaveWideGamut(this.wideGamutToken);
-        if (!this.enteringPip && this.avCtrl !== null) {
+        if (!this.enteringPip && this.avCtrl !== null && AvPlayerController.isActiveOrSessionOwner(this.avCtrl)) {
           if (this.canBackgroundPlay() || this.castState.protocol !== 'none') {
             this.avCtrl.prepareForBackgroundPlay();
           } else {

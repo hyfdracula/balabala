@@ -423,6 +423,7 @@ export interface VideoDetailModel {
   isChargeOnly?: boolean;
   isChargePreview?: boolean;
   isChargeQa?: boolean;
+  copyright?: number;
 }
 
 export interface VideoStreamTrack {

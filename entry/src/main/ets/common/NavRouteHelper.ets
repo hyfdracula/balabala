@@ -1,3 +1,4 @@
+import { HeroTransition } from './HeroTransition';
 import { PlayerRouteParam, StoryRouteParam } from './Types';
 
 let nextRouteTokenSeq: number = 0;
@@ -29,10 +30,14 @@ export function playerRouteSignature(p: PlayerRouteParam | null | undefined): st
 
 /**
  * 强制以 LaunchMode.NEW_INSTANCE 压入播放页：
- * 规避鸿蒙 Navigation 在默认 STANDARD 模式下复用刚退栈/缓存的同名 'player' NavDestination，
- * 杜绝退出视频后点击下一个视频仍进入上一个视频的问题。
+ * - 若上一次退场自定义转场仍在途，先温和收敛避免新旧转场叠帧触发系统复用或丢回调；
+ * - 规避鸿蒙 Navigation 在默认 STANDARD 模式下复用刚退栈/缓存的同名 'player' NavDestination，
+ *   杜绝退出视频后点击下一个视频仍进入上一个视频的问题。
  */
 export function pushFreshPlayerRoute(stack: NavPathStack, param: PlayerRouteParam, animated: boolean = true): void {
+  if (HeroTransition.isPopInFlight()) {
+    HeroTransition.flushActiveNavTransition();
+  }
   param.routeToken = allocateRouteToken();
   const info: NavPathInfo = new NavPathInfo('player', param);
   const opts: NavigationOptions = {
@@ -44,6 +49,9 @@ export function pushFreshPlayerRoute(stack: NavPathStack, param: PlayerRoutePara
 
 /** 强制以 LaunchMode.NEW_INSTANCE 压入 Story 竖屏连刷页 */
 export function pushFreshStoryRoute(stack: NavPathStack, param: StoryRouteParam, animated: boolean = true): void {
+  if (HeroTransition.isPopInFlight()) {
+    HeroTransition.flushActiveNavTransition();
+  }
   param.routeToken = allocateRouteToken();
   const info: NavPathInfo = new NavPathInfo('story', param);
   const opts: NavigationOptions = {

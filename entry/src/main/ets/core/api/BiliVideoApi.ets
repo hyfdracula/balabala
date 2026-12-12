@@ -915,7 +915,8 @@ export class BiliVideoApi {
       isAigc: isAigcVideo ? true : undefined,
       isChargeOnly: isChargeVideo ? true : undefined,
       isChargePreview: isChargePreview ? true : undefined,
-      isChargeQa: isChargeQa ? true : undefined
+      isChargeQa: isChargeQa ? true : undefined,
+      copyright: asNum(d['copyright']) > 0 ? asNum(d['copyright']) : undefined
     };
   }
 
@@ -1996,8 +1997,13 @@ export class BiliVideoApi {
     return res.ok;
   }
 
-  /** 视频投币（补齐 buvid3/Origin/Referer 并透出精准分码提示） */
-  static async coinVideoDetailed(bvid: string, multiply: number = 1, aid: number = 0): Promise<VideoActionResult> {
+  /** 视频投币（补齐 buvid3/Origin/Referer 并透出精准分码提示，支持 1/2 币与是否同时点赞） */
+  static async coinVideoDetailed(
+    bvid: string,
+    multiply: number = 1,
+    aid: number = 0,
+    selectLike: boolean = true
+  ): Promise<VideoActionResult> {
     if (!BiliHttp.hasLoginCookie()) {
       return { ok: false, code: -101, message: '请先登录 B 站账号后再投币' };
     }
@@ -2010,10 +2016,11 @@ export class BiliVideoApi {
     if (cleanBv === '' && cleanAid <= 0) {
       return { ok: false, code: -400, message: '未能解析视频 ID，暂无法投币' };
     }
+    const safeMultiply: number = multiply >= 2 ? 2 : 1;
     await BiliHttp.ensureBuvid();
     const form: Record<string, string> = {
-      'multiply': String(multiply),
-      'select_like': '1',
+      'multiply': String(safeMultiply),
+      'select_like': selectLike ? '1' : '0',
       'csrf': csrf
     };
     if (cleanBv !== '') {

@@ -1,4 +1,5 @@
 import { Format } from '../../common/Format';
+import { Haptics } from '../../common/Haptics';
 import { SafeArea } from '../../common/SafeArea';
 import { Tokens } from '../../common/Tokens';
 import { FansMedalItem, FavFolderItem, LiveQualityOption } from '../../common/Types';
@@ -725,5 +726,198 @@ export struct PlayerFansMedalSheetView {
     }
     .width('100%')
     .padding({ left: 18, right: 18, top: 8, bottom: 26 })
+  }
+}
+
+/** 播放页投币数量选择面板（支持 1 币 / 2 币与同时点赞选项，防小窗/紧凑布局误触直接扣币） */
+@Component
+export struct PlayerCoinSheetView {
+  @Prop @Watch('syncSelectedCoinQuota') coinedCount: number = 0;
+  @Prop @Watch('syncSelectedCoinQuota') maxCoinAllowed: number = 2;
+  @Prop coinPending: boolean = false;
+  @Prop alreadyLiked: boolean = false;
+  onConfirmCoin: (count: number, selectLike: boolean) => void = () => {};
+
+  @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+
+  @State private selectedCoins: number = 1;
+  @State private selectLike: boolean = true;
+
+  aboutToAppear(): void {
+    const rem: number = this.remainingCoins();
+    this.selectedCoins = rem >= 2 ? 2 : 1;
+    this.selectLike = true;
+  }
+
+  private syncSelectedCoinQuota(): void {
+    const rem: number = this.remainingCoins();
+    if (rem < 2 && this.selectedCoins > 1) {
+      this.selectedCoins = 1;
+    }
+  }
+
+  private remainingCoins(): number {
+    const cap: number = this.maxCoinAllowed >= 2 ? 2 : 1;
+    return Math.max(0, cap - Math.max(0, this.coinedCount));
+  }
+
+  private isTwoCoinsAvailable(): boolean {
+    return this.remainingCoins() >= 2;
+  }
+
+  @Builder
+  coinOptionCard(amount: number, subtitle: string, enabled: boolean) {
+    Column({ space: 8 }) {
+      Row({ space: 4 }) {
+        SymbolGlyph($r('sys.symbol.coins_circle'))
+          .fontSize(24)
+          .fontColor([enabled
+            ? (this.selectedCoins === amount ? Tokens.accent : Tokens.fg)
+            : Tokens.dim2])
+        if (amount === 2) {
+          SymbolGlyph($r('sys.symbol.coins_circle'))
+            .fontSize(24)
+            .fontColor([enabled
+              ? (this.selectedCoins === amount ? Tokens.accent : Tokens.fg)
+              : Tokens.dim2])
+        }
+      }
+      .justifyContent(FlexAlign.Center)
+
+      Text('投 ' + String(amount) + ' 个币')
+        .fontSize(Tokens.fsBody)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(enabled
+          ? (this.selectedCoins === amount ? Tokens.accent : Tokens.fg)
+          : Tokens.dim2)
+        .maxLines(1)
+
+      Text(subtitle)
+        .fontSize(11)
+        .fontColor(enabled ? Tokens.dim : Tokens.dim2)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
+    .layoutWeight(1)
+    .padding({ left: 12, right: 12, top: 16, bottom: 14 })
+    .borderRadius(Tokens.rCard)
+    .backgroundColor(enabled && this.selectedCoins === amount ? Tokens.accentSoft : Tokens.surface2)
+    .border({
+      width: enabled && this.selectedCoins === amount ? 1.5 : 0.8,
+      color: enabled && this.selectedCoins === amount ? Tokens.accent : Tokens.line
+    })
+    .opacity(enabled ? 1 : 0.5)
+    .clickEffect(enabled ? { level: ClickEffectLevel.LIGHT, scale: 0.96 } : undefined)
+    .onClick(() => {
+      if (!enabled) {
+        return;
+      }
+      Haptics.tick();
+      this.selectedCoins = amount;
+    })
+  }
+
+  build() {
+    Column({ space: 14 }) {
+      Row({ space: 8 }) {
+        Text(this.remainingCoins() <= 0
+          ? ('已投满 ' + String(Math.max(1, this.coinedCount)) + ' 枚硬币')
+          : (this.coinedCount > 0
+            ? ('已投 ' + String(this.coinedCount) + ' 币，还可再投 ' + String(this.remainingCoins()) + ' 币')
+            : (this.maxCoinAllowed >= 2 ? '原创视频最多可投 2 枚硬币' : '转载视频最多可投 1 枚硬币')))
+          .fontSize(Tokens.fsCaption)
+          .fontColor(Tokens.dim)
+          .layoutWeight(1)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .width('100%')
+
+      if (this.remainingCoins() > 0) {
+        Row({ space: 12 }) {
+          this.coinOptionCard(1, '给 UP 主加个油', true)
+          this.coinOptionCard(
+            2,
+            this.isTwoCoinsAvailable()
+              ? '强烈推荐给更多人'
+              : (this.coinedCount > 0 ? '剩余额度 1 币' : '转载上限 1 币'),
+            this.isTwoCoinsAvailable()
+          )
+        }
+        .width('100%')
+
+        Row({ space: 8 }) {
+          Stack({ alignContent: Alignment.Center }) {
+            if (this.selectLike) {
+              SymbolGlyph($r('sys.symbol.checkmark'))
+                .fontSize(12)
+                .fontColor([Tokens.accentInk])
+            }
+          }
+          .width(18)
+          .height(18)
+          .borderRadius(5)
+          .backgroundColor(this.selectLike ? Tokens.accent : Color.Transparent)
+          .border({ width: 1.2, color: this.selectLike ? Tokens.accent : Tokens.dim2 })
+
+          Text(this.alreadyLiked ? '保持点赞状态' : '投币时同时点赞')
+            .fontSize(Tokens.fsFoot)
+            .fontColor(Tokens.fg)
+          Blank()
+          Text('长按投币按钮可直投 1 币')
+            .fontSize(11)
+            .fontColor(Tokens.dim2)
+        }
+        .width('100%')
+        .padding({ left: 4, right: 4, top: 2, bottom: 2 })
+        .onClick(() => {
+          Haptics.tick();
+          this.selectLike = !this.selectLike;
+        })
+
+        Row() {
+          Text(this.coinPending
+            ? '投币中...'
+            : ('确认投 ' + String(this.isTwoCoinsAvailable() ? this.selectedCoins : 1) + ' 枚硬币'))
+            .fontSize(Tokens.fsBody)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.accentInk)
+            .textAlign(TextAlign.Center)
+            .width('100%')
+        }
+        .width('100%')
+        .height(44)
+        .borderRadius(Tokens.rPill)
+        .backgroundColor(Tokens.accent)
+        .opacity(this.coinPending ? 0.65 : 1)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+        .onClick(() => {
+          if (this.coinPending) {
+            return;
+          }
+          const finalCount: number = this.isTwoCoinsAvailable() ? this.selectedCoins : 1;
+          this.onConfirmCoin(finalCount, this.selectLike);
+        })
+      } else {
+        Row({ space: 8 }) {
+          SymbolGlyph($r('sys.symbol.checkmark_circle_fill'))
+            .fontSize(20)
+            .fontColor([Tokens.accent])
+          Text('感谢支持！该视频已达到投币上限')
+            .fontSize(Tokens.fsFoot)
+            .fontColor(Tokens.fg)
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.Center)
+        .padding({ top: 14, bottom: 14 })
+        .borderRadius(Tokens.rCard)
+        .backgroundColor(Tokens.surface2)
+      }
+    }
+    .width('100%')
+    .height('auto')
+    .padding({ left: 18, right: 18, top: 6, bottom: Math.max(24, this.bottomInset + 14) })
   }
 }

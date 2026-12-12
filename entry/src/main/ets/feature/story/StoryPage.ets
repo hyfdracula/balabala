@@ -1207,10 +1207,19 @@ export struct StoryPage {
         if (this.activeSlotId !== itemId || !this.pageActive) {
           return;
         }
-        this.reportActiveStoryHeartbeat(true);
         const slot: StoryPlayerSlot | undefined = this.slots.get(itemId);
+        if (slot !== undefined && !slot.wantPlay) {
+          return;
+        }
+        this.reportActiveStoryHeartbeat(true);
         if (this.currentIndex + 1 < this.items.length) {
-          this.swiperCtrl.showNext();
+          const nextIdx: number = this.currentIndex + 1;
+          if (this.appBackgrounded) {
+            this.swiperCtrl.changeIndex(nextIdx, false);
+            this.activateSlide(nextIdx, false);
+          } else {
+            this.swiperCtrl.showNext();
+          }
         } else if (slot !== undefined) {
           slot.ctrl.seekTo(0);
           slot.ctrl.play();
@@ -8308,7 +8317,7 @@ export struct StoryPage {
             slot.loadState = 'paused';
           }
         });
-        if (active !== null) {
+        if (active !== null && AvPlayerController.isActiveOrSessionOwner(active.ctrl)) {
           const bgCfg: AppSettings = PrefsStore.settings();
           if (bgCfg.bgPlay) {
             active.ctrl.prepareForBackgroundPlay();

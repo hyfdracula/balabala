@@ -2771,8 +2771,8 @@ struct Index {
               transition: (proxy: NavigationTransitionProxy) => {
                 handler.runPop(proxy);
               },
-              onTransitionEnd: (_ok: boolean) => {
-                handler.onPopEnded();
+              onTransitionEnd: (ok: boolean) => {
+                handler.onPopEnded(ok);
               }
             };
             return anim;

@@ -41,7 +41,7 @@ export interface HeroPlayerHandler {
   onPushEnded: () => void;
   canPop: () => boolean;
   runPop: (proxy: NavigationTransitionProxy) => void;
-  onPopEnded: () => void;
+  onPopEnded: (ok?: boolean) => void;
 }
 
 /** 底部搜索圆钮跳转搜索页时捕获的源按钮快照 */

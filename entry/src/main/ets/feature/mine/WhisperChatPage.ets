@@ -6,6 +6,7 @@ import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
+import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
@@ -230,7 +231,8 @@ export struct WhisperChatPage {
         ownerFace: !isMine ? this.param.face : '',
         duration: card.durationSec ?? 0
       };
-      this.stack.pushPathByName('player', p);
+      HeroTransition.clearPendingPlayerSource();
+      pushFreshPlayerRoute(this.stack, p);
       return;
     }
     if (card.url !== '') {

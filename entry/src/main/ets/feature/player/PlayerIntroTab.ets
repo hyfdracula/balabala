@@ -105,6 +105,8 @@ export struct PlayerIntroTabView {
 
   @Prop liked: boolean = false;
   @Prop coined: boolean = false;
+  @Prop coinedCount: number = 0;
+  @Prop coinCharging: boolean = false;
   @Prop faved: boolean = false;
   @Prop tripleCharging: boolean = false;
   @Prop likeCount: number = 0;
@@ -146,7 +148,9 @@ export struct PlayerIntroTabView {
   onStartTripleCharge: () => void = () => {};
   onStopTripleCharge: () => void = () => {};
   onLike: () => void = () => {};
-  onCoin: () => void = () => {};
+  onOpenCoinSheet: () => void = () => {};
+  onStartCoinCharge: () => void = () => {};
+  onStopCoinCharge: () => void = () => {};
   onOpenFavSheet: () => void = () => {};
   onLongPressFavSheet: () => void = () => {};
   onTriple: () => void = () => {};
@@ -169,6 +173,7 @@ export struct PlayerIntroTabView {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
   private lastLikeLongPressAt: number = 0;
+  private lastCoinLongPressAt: number = 0;
   private lastFavLongPressAt: number = 0;
 
   private relatedSource: RelatedRowDataSource = new RelatedRowDataSource('intro_rel_');
@@ -490,21 +495,45 @@ export struct PlayerIntroTabView {
               SymbolGlyph($r('sys.symbol.coins_circle'))
                 .fontSize(21)
                 .maxFontScale(1.15)
-                .fontColor([this.coined ? Tokens.accent : Tokens.fg])
-              Text(this.coined ? '已投币' : (this.coinCount > 0 ? Format.count(this.coinCount) : '投币'))
+                .fontColor([(this.coined || this.coinCharging) ? Tokens.accent : Tokens.fg])
+                .symbolEffect(Motion.replaceEffect(), this.coined ? 1 : 0)
+              Text(this.coinCharging
+                ? '长按投币...'
+                : (this.coined
+                  ? (this.coinedCount >= 2 ? '已投2币' : '已投币')
+                  : (this.coinCount > 0 ? Format.count(this.coinCount) : '投币')))
                 .fontSize(11)
                 .maxFontScale(1.15)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .fontColor(this.coined ? Tokens.accent : Tokens.dim)
+                .fontColor((this.coined || this.coinCharging) ? Tokens.accent : Tokens.dim)
             }
             .layoutWeight(1)
             .constraintSize({ minWidth: 0 })
             .padding({ left: 2, right: 2, top: 8, bottom: 8 })
             .borderRadius(Tokens.rMd)
+            .backgroundColor(this.coinCharging ? Tokens.accentSoft : Color.Transparent)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .gesture(
+              LongPressGesture({ repeat: false, duration: 350 })
+                .onAction(() => {
+                  this.lastCoinLongPressAt = Date.now();
+                  this.onStartCoinCharge();
+                })
+                .onActionEnd(() => {
+                  this.lastCoinLongPressAt = Date.now();
+                  this.onStopCoinCharge();
+                })
+                .onActionCancel(() => {
+                  this.lastCoinLongPressAt = Date.now();
+                  this.onStopCoinCharge();
+                })
+            )
             .onClick(() => {
-              this.onCoin();
+              if (this.coinCharging || Date.now() - this.lastCoinLongPressAt < 450) {
+                return;
+              }
+              this.onOpenCoinSheet();
             })
 
             Column({ space: 4 }) {

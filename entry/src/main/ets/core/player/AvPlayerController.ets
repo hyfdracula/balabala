@@ -405,6 +405,17 @@ export class AvPlayerController {
     }, delayMs);
   }
 
+  /** 判断指定控制器是否仍为当前活跃或 AVSession 持有者（防止失活页退后台误干扰其他活跃音频引擎） */
+  static isActiveOrSessionOwner(ctrl: AvPlayerController | null): boolean {
+    if (ctrl === null || ctrl.disposed) {
+      return false;
+    }
+    if (AvPlayerController.activeOwner === ctrl) {
+      return true;
+    }
+    return AvPlayerController.activeOwner === null && AvPlayerController.sharedSessionOwner === ctrl;
+  }
+
   static isAppInBackground(): boolean {
     return AvPlayerController.appInBackground;
   }
@@ -702,6 +713,11 @@ export class AvPlayerController {
   // 播中卡加载 / 拖进度卡死自愈状态（保留当前源上下文、实时进度、seekDone 追踪与防死循环节流）
   private lastKnownPosMs: number = 0;
   private lastPosWallTs: number = 0;
+  private userPausedAtTs: number = 0;
+  private pausedPosSnapshotMs: number = -1;
+  private resumeGuardUntilTs: number = 0;
+  private resumeAnchorPosMs: number = -1;
+  private resumeStartedTs: number = 0;
   private lastTimeUpdateMs: number = -1;
   private lastAdvancePosMs: number = -1;
   private lastProgressAdvanceTs: number = 0;
@@ -1475,6 +1491,11 @@ export class AvPlayerController {
     const resumeMs: number = this.liveStreamMode ? 0 : Math.max(0, Math.floor(targetMs));
     this.lastKnownPosMs = resumeMs;
     this.lastPosWallTs = now;
+    this.userPausedAtTs = 0;
+    this.pausedPosSnapshotMs = -1;
+    this.resumeGuardUntilTs = 0;
+    this.resumeAnchorPosMs = -1;
+    this.resumeStartedTs = 0;
     const hadUpstreamErr: boolean = !this.liveStreamMode && this.currentDashMode === 'proxy' &&
       this.activeDashSid > 0 &&
       LocalMpdServer.shared().hasSessionUpstreamError(this.activeDashSid);
@@ -1512,7 +1533,9 @@ export class AvPlayerController {
       }
 
       const shouldRefreshFromApi: boolean = this.callbacks.onRefreshStream !== undefined &&
-        (this.liveStreamMode || hadUpstreamErr || this.midRecoveryCount >= 2 || this.activeSourceBundle === null);
+        (this.liveStreamMode || hadUpstreamErr || this.midRecoveryCount >= 2 ||
+          (this.pureAudioStream && reason.indexOf('premature') >= 0 && this.midRecoveryCount >= 1) ||
+          this.activeSourceBundle === null);
       if (shouldRefreshFromApi && this.callbacks.onRefreshStream !== undefined) {
         let refreshed: boolean = false;
         try {
@@ -2186,6 +2209,9 @@ export class AvPlayerController {
     const prev: AvPlayerController | null = AvPlayerController.activeOwner;
     if (prev !== null && prev !== this) {
       prev.silenceAndPauseNow(false);
+      if (AvPlayerController.sharedSessionOwner === prev) {
+        AvPlayerController.sharedSessionOwner = this.avSessionEnabled ? this : null;
+      }
     }
     AvPlayerController.activeOwner = this;
   }
@@ -2242,6 +2268,11 @@ export class AvPlayerController {
     this.bgInterruptedByAudioFocus = false;
     this.needsForegroundRecover = false;
     this.needsRebuildOnPlay = false;
+    this.userPausedAtTs = 0;
+    this.pausedPosSnapshotMs = -1;
+    this.resumeGuardUntilTs = 0;
+    this.resumeAnchorPosMs = -1;
+    this.resumeStartedTs = 0;
     this.loadGen += 1;
     this.attemptGen += 1;
     this.sourceGen = 0;
@@ -2301,6 +2332,11 @@ export class AvPlayerController {
     this.wasPlayingBeforeBg = false;
     this.pausedForBgDisabled = false;
     this.userPausedIntent = true;
+    this.userPausedAtTs = Date.now();
+    this.pausedPosSnapshotMs = -1;
+    this.resumeGuardUntilTs = 0;
+    this.resumeAnchorPosMs = -1;
+    this.resumeStartedTs = 0;
     const wasOwner: boolean = AvPlayerController.activeOwner === this;
     if (stopping) {
       this.disposed = true;
@@ -2953,6 +2989,17 @@ export class AvPlayerController {
       ? Math.max(this.lastKnownPosMs, this.seekTargetMs)
       : this.lastKnownPosMs;
 
+    // 情况 0：锁屏/播控中心暂停后刚点恢复播放（resumeGuard 保护窗内），严禁因暂停期间连接断开触发的假 EOF 误切下一集
+    const nowTs: number = Date.now();
+    if (this.resumeAnchorPosMs >= 0 && this.resumeAnchorPosMs < endThresholdMs && nowTs <= this.resumeGuardUntilTs) {
+      const elapsedSinceResume: number = this.resumeStartedTs > 0 ? Math.max(0, nowTs - this.resumeStartedTs) : 0;
+      const speedBoundResume: number = Math.max(1.0, this.currentSpeed) * 1.25;
+      const maxPosFromResume: number = this.resumeAnchorPosMs + elapsedSinceResume * speedBoundResume + 3500;
+      if (maxPosFromResume < endThresholdMs) {
+        return Math.max(0, this.resumeAnchorPosMs);
+      }
+    }
+
     // 情况 1：AVPlayer 自身汇报的当前进度明显早于片尾阈值
     if (nativeCur >= 0 && nativeCur < endThresholdMs) {
       const bestPos: number = (knownPos >= 0 && knownPos < endThresholdMs)
@@ -2962,8 +3009,8 @@ export class AvPlayerController {
     }
 
     // 情况 2：部分网络断流时底层会在进入 completed 瞬间将 currentTime 贴齐总时长，校验距上次有效进度的真实流逝时间是否可能抵达片尾
-    if (this.firstFrameEmitted && knownPos >= 0 && knownPos < endThresholdMs && this.lastPosWallTs > 0) {
-      const elapsedWallMs: number = Math.max(0, Date.now() - this.lastPosWallTs);
+    if ((this.firstFrameEmitted || knownPos > 0) && knownPos >= 0 && knownPos < endThresholdMs && this.lastPosWallTs > 0) {
+      const elapsedWallMs: number = Math.max(0, nowTs - this.lastPosWallTs);
       const speedBound: number = Math.max(1.0, this.currentSpeed) * 1.25;
       const projectedMaxPosMs: number = knownPos + elapsedWallMs * speedBound + 3500;
       if (projectedMaxPosMs < endThresholdMs) {
@@ -3028,16 +3075,31 @@ export class AvPlayerController {
         if (this.recoveringMidPlayback) {
           return;
         }
+        // 用户处于主动暂停态（如锁屏暂停期间后台断流）收到 completed 时，严禁误触发 onCompleted 跳到下一视频，保留原位断点待用户点播放重建续播
+        if (!this.liveStreamMode && this.userPausedIntent) {
+          const holdPos: number = this.pausedPosSnapshotMs >= 0 ? this.pausedPosSnapshotMs : this.getBestResumePosMs();
+          this.clearStartupWatchdog();
+          this.resetBufferingTracking();
+          this.callbacks.onBuffering(false);
+          this.needsRebuildOnPlay = true;
+          this.currentState = 'paused';
+          this.callbacks.onStateChange('paused');
+          this.syncPipPlaybackStatus(false);
+          void this.syncAvSessionState(false, holdPos);
+          DiagLog.record('PLAYER', 'ignore completed while userPaused pos=' + String(holdPos) + 'ms -> hold current');
+          return;
+        }
         const prematurePosMs: number = this.evaluatePrematureCompleted(av);
         if (prematurePosMs >= 0) {
           const totalDurMs: number = this.resolveTotalDurationMs(av);
           const remMs: number = Math.max(0, totalDurMs - prematurePosMs);
+          const inResumeGuard: boolean = this.resumeAnchorPosMs >= 0 && Date.now() <= this.resumeGuardUntilTs;
           const hadUpstreamErr: boolean = this.currentDashMode === 'proxy' &&
             this.activeDashSid > 0 &&
             LocalMpdServer.shared().hasSessionUpstreamError(this.activeDashSid);
           const wasBufferingRecently: boolean = this.isBufferingNow ||
             (this.lastBufferingEndTs > 0 && (Date.now() - this.lastBufferingEndTs) < 6000);
-          if (!this.userPausedIntent && this.hasRecoverableSource() && this.prematureCompletedCount < 3) {
+          if (!this.userPausedIntent && this.hasRecoverableSource() && (this.prematureCompletedCount < 3 || inResumeGuard)) {
             this.prematureCompletedCount += 1;
             this.lastPrematureCompletedPosMs = prematurePosMs;
             this.clearStartupWatchdog();
@@ -3048,16 +3110,22 @@ export class AvPlayerController {
               'premature completed #' + String(this.prematureCompletedCount) +
                 ' pos=' + String(prematurePosMs) + '/' + String(totalDurMs) +
                 'ms upErr=' + (hadUpstreamErr ? '1' : '0') +
-                ' buf=' + (wasBufferingRecently ? '1' : '0')
+                ' buf=' + (wasBufferingRecently ? '1' : '0') +
+                ' resumeGuard=' + (inResumeGuard ? '1' : '0')
             );
             this.isBufferingNow = true;
             this.bufferingStartTs = Date.now();
             this.bufferingProgressBaseMs = prematurePosMs;
             this.callbacks.onBuffering(true);
-            void this.recoverPlaybackAt(prematurePosMs, 'premature-completed-eof', true, false);
+            void this.recoverPlaybackAt(
+              prematurePosMs,
+              inResumeGuard ? 'bg-resume-premature-eof' : 'premature-completed-eof',
+              true,
+              inResumeGuard
+            );
             return;
           }
-          if (hadUpstreamErr || wasBufferingRecently || remMs > Math.max(15000, Math.floor(totalDurMs * 0.15))) {
+          if (inResumeGuard || hadUpstreamErr || wasBufferingRecently || remMs > Math.max(15000, Math.floor(totalDurMs * 0.15))) {
             this.clearStartupWatchdog();
             this.resetBufferingTracking();
             this.callbacks.onBuffering(false);
@@ -3331,6 +3399,28 @@ export class AvPlayerController {
         this.markFirstFrameRendered(this.loadGen);
       }
       const now: number = Date.now();
+      // 拦截断流 EOF 瞬间无 seek 情况下进度条突然贴齐片尾的异常跳变，保护 evaluatePrematureCompleted 保留真实断点
+      if (!this.liveStreamMode && !this.seekPending) {
+        const totalDurForJump: number = this.resolveTotalDurationMs(av);
+        if (totalDurForJump > 8000) {
+          const endTolJump: number = Math.min(8000, Math.max(4000, Math.floor(totalDurForJump * 0.02)));
+          const endThrJump: number = Math.max(0, totalDurForJump - endTolJump);
+          const refPos: number = (this.resumeAnchorPosMs >= 0 && now <= this.resumeGuardUntilTs)
+            ? Math.min(this.lastKnownPosMs >= 0 ? this.lastKnownPosMs : this.resumeAnchorPosMs, this.resumeAnchorPosMs)
+            : this.lastKnownPosMs;
+          if (refPos >= 0 && refPos < endThrJump && timeMs >= endThrJump) {
+            const refTs: number = (this.resumeStartedTs > 0 && now <= this.resumeGuardUntilTs)
+              ? this.resumeStartedTs
+              : this.lastPosWallTs;
+            const elapsedTickMs: number = refTs > 0 ? Math.max(0, now - refTs) : 0;
+            const maxReachableMs: number = refPos + elapsedTickMs * Math.max(1.0, this.currentSpeed) * 1.35 + 6000;
+            if (timeMs > maxReachableMs) {
+              DiagLog.record('PLAYER', 'ignore eof timeUpdate jump ' + String(refPos) + '->' + String(Math.floor(timeMs)) + '/' + String(totalDurForJump));
+              return;
+            }
+          }
+        }
+      }
       this.lastKnownPosMs = Math.max(0, Math.floor(timeMs));
       this.lastPosWallTs = now;
       this.lastTimeUpdateMs = timeMs;
@@ -3344,6 +3434,8 @@ export class AvPlayerController {
       } else if ((timeMs - this.lastAdvancePosMs) >= 120) {
         this.lastAdvancePosMs = timeMs;
         this.lastProgressAdvanceTs = now;
+        this.userPausedAtTs = 0;
+        this.pausedPosSnapshotMs = -1;
         this.clearResumeVerifyWatchdog();
         if (this.bgAutoRecoverCount > 0 && !AvPlayerController.appInBackground) {
           this.bgAutoRecoverCount = 0;
@@ -4077,6 +4169,11 @@ export class AvPlayerController {
     this.resetBufferingTracking();
     this.lastKnownPosMs = Math.max(0, Math.floor(startMs));
     this.lastPosWallTs = Date.now();
+    this.userPausedAtTs = 0;
+    this.pausedPosSnapshotMs = -1;
+    this.resumeGuardUntilTs = 0;
+    this.resumeAnchorPosMs = -1;
+    this.resumeStartedTs = 0;
     this.lastTimeUpdateMs = -1;
     this.lastAdvancePosMs = -1;
     this.lastProgressAdvanceTs = 0;
@@ -4915,6 +5012,11 @@ export class AvPlayerController {
     this.livePausedAtTs = 0;
     this.lastKnownPosMs = Math.max(0, Math.floor(startMs));
     this.lastPosWallTs = Date.now();
+    this.userPausedAtTs = 0;
+    this.pausedPosSnapshotMs = -1;
+    this.resumeGuardUntilTs = 0;
+    this.resumeAnchorPosMs = -1;
+    this.resumeStartedTs = 0;
     this.lastTimeUpdateMs = -1;
     this.lastAdvancePosMs = -1;
     this.lastProgressAdvanceTs = 0;
@@ -5000,7 +5102,14 @@ export class AvPlayerController {
     this.pausedByAudioInterrupt = false;
     this.needsForegroundRecover = false;
     this.pausedForBgDisabled = false;
+    const nowPauseTs: number = Date.now();
     this.userPausedIntent = true;
+    this.userPausedAtTs = nowPauseTs;
+    const snapPos: number = this.getBestResumePosMs();
+    if (snapPos >= 0) {
+      this.pausedPosSnapshotMs = snapPos;
+    }
+    this.lastPosWallTs = nowPauseTs;
     if (this.player === null) {
       return;
     }
@@ -5021,6 +5130,9 @@ export class AvPlayerController {
     if (this.disposed) {
       return false;
     }
+    const nowPlayTs: number = Date.now();
+    const pausedSnapPos: number = this.pausedPosSnapshotMs;
+    const wasUserPaused: boolean = this.userPausedIntent || this.userPausedAtTs > 0;
     this.pausedByAudioInterrupt = false;
     this.bgInterruptedByAudioFocus = false;
     this.needsForegroundRecover = false;
@@ -5029,6 +5141,14 @@ export class AvPlayerController {
     this.bgAutoRecoverCount = 0;
     this.awaitingInitialSeekPlay = false;
     this.clearInitialSeekTimer();
+    // 每次恢复播放立即刷新墙钟锚点，杜绝锁屏/暂停等待时长计入 evaluatePrematureCompleted 的流逝时间导致假完播跳下一视频
+    this.lastPosWallTs = nowPlayTs;
+    if (wasUserPaused && !this.liveStreamMode) {
+      const anchorPos: number = pausedSnapPos >= 0 ? pausedSnapPos : this.getBestResumePosMs();
+      this.resumeAnchorPosMs = Math.max(0, anchorPos);
+      this.resumeStartedTs = nowPlayTs;
+      this.resumeGuardUntilTs = nowPlayTs + 8000;
+    }
     // 若上一轮后台自愈卡死超过 6 秒，用户手动点播放时强制解卡并允许立即重建续播
     if (this.recoveringMidPlayback && this.recoverStartedTs > 0 && (Date.now() - this.recoverStartedTs) >= 6000) {
       DiagLog.record('PLAYER', 'play() broke stale mid-recovery >6s');
@@ -5103,6 +5223,17 @@ export class AvPlayerController {
         this.livePausedAtTs = 0;
         void this.recoverPlaybackAt(0, 'live-resume-refresh', true, true);
         return true;
+      }
+      // 点播若在暂停期间底层意外滑入 completed 且暂停前远未播完，禁止从 0 重播或触发下一集，直接在暂停断点原位重建续播
+      if (!this.liveStreamMode && st === 'completed' && this.hasRecoverableSource()) {
+        const totalDurResume: number = this.resolveTotalDurationMs(av);
+        const endTolResume: number = Math.min(8000, Math.max(4000, Math.floor(totalDurResume * 0.02)));
+        const targetResume: number = pausedSnapPos >= 0 ? pausedSnapPos : this.lastKnownPosMs;
+        if (totalDurResume > 6000 && targetResume >= 0 && targetResume < totalDurResume - endTolResume) {
+          DiagLog.record('PLAYER', 'play() from paused-completed pos=' + String(targetResume) + '/' + String(totalDurResume) + ' -> recover');
+          void this.recoverPlaybackAt(targetResume, 'play-after-paused-eof', true, true);
+          return true;
+        }
       }
       this.autoPlayNextPrepare = true;
       this.claimAudioFocus();
@@ -5854,15 +5985,46 @@ export class AvPlayerController {
     if (this.disposed) {
       return;
     }
-    DiagLog.record('AVS', 'cmd play bg=' + (AvPlayerController.appInBackground ? '1' : '0'));
+    const nowCmdTs: number = Date.now();
+    const pausedDurMs: number = this.userPausedAtTs > 0 ? Math.max(0, nowCmdTs - this.userPausedAtTs) : 0;
+    const anchorPos: number = this.pausedPosSnapshotMs >= 0 ? this.pausedPosSnapshotMs : this.getBestResumePosMs();
+    DiagLog.record('AVS', 'cmd play bg=' + (AvPlayerController.appInBackground ? '1' : '0') +
+      ' pauseMs=' + String(pausedDurMs) + ' pos=' + String(anchorPos));
     this.userPausedIntent = false;
     this.bgAutoRecoverCount = 0;
-    // 锁屏/播控中心继续播放或焦点恢复时，先同步后台播放模式并确保长时任务已就绪，再调用 AVPlayer.play()
+    this.lastPosWallTs = nowCmdTs;
+    if (!this.liveStreamMode) {
+      this.resumeAnchorPosMs = Math.max(0, anchorPos);
+      this.resumeStartedTs = nowCmdTs;
+      this.resumeGuardUntilTs = nowCmdTs + 8000;
+    }
+    // 锁屏/播控中心继续播放或焦点恢复时，先同步后台播放模式并确保长时任务与本机代理健康就绪，再调用 AVPlayer.play()
     if (AvPlayerController.appInBackground || this.canPlayInBackground()) {
       await this.ensureAvSession();
       await AvPlayerController.acquireBackgroundTask(true);
     }
+    if (this.disposed) {
+      return;
+    }
+    if (this.currentDashMode === 'proxy') {
+      await LocalMpdServer.shared().checkHealthNow();
+      if (this.disposed) {
+        return;
+      }
+      const proxyDeadNow: boolean = this.activeDashSid > 0 && !LocalMpdServer.shared().isSessionAlive(this.activeDashSid);
+      if (proxyDeadNow || (AvPlayerController.appInBackground && pausedDurMs >= 15000)) {
+        LocalMpdServer.shared().recycleMediaSession();
+        if (proxyDeadNow) {
+          this.needsRebuildOnPlay = true;
+        }
+      }
+    }
     if (!this.disposed) {
+      this.lastPosWallTs = Date.now();
+      if (!this.liveStreamMode) {
+        this.resumeStartedTs = this.lastPosWallTs;
+        this.resumeGuardUntilTs = this.lastPosWallTs + 8000;
+      }
       this.play();
     }
   }
