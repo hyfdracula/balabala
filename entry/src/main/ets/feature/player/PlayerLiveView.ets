@@ -1,6 +1,7 @@
 import { CommonModifier } from '@kit.ArkUI';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { Tokens } from '../../common/Tokens';
@@ -250,6 +251,11 @@ export struct PlayerLivePanelView {
 
   @State private liveInputBarMeasuredH: number = 0;
   private readonly liveInputBarModifier: CommonModifier = new CommonModifier().clip(false);
+  private readonly liveInputFocusToken: string = KeyboardShortcuts.allocId('live_chat_input');
+
+  aboutToDisappear(): void {
+    KeyboardShortcuts.setTextInputFocused(this.liveInputFocusToken, false);
+  }
 
   private isLiveComposeGlassActive(): boolean {
     return this.glassStrength >= 0 && this.danmakuComposeImmersive && this.hdsOn && this.materialQuality !== 'smooth';
@@ -567,6 +573,12 @@ export struct PlayerLivePanelView {
           .padding({ left: 12, right: 12 })
           .onChange((v: string) => {
             this.onDraftChange(v);
+          })
+          .onFocus(() => {
+            KeyboardShortcuts.setTextInputFocused(this.liveInputFocusToken, true);
+          })
+          .onBlur(() => {
+            KeyboardShortcuts.setTextInputFocused(this.liveInputFocusToken, false);
           })
           .onSubmit(() => {
             this.onSendDanmaku();

@@ -2,6 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { fileIo, fileUri } from '@kit.CoreFileKit';
 import { AppCtx } from '../../common/AppCtx';
 import { DiagLog } from '../../common/DiagLog';
+import { Motion } from '../../common/Motion';
 import { VideoCardItem } from '../../common/Types';
 import { BiliFeedApi, FeedResult } from '../api/BiliFeedApi';
 import { HomeFilterEngine } from '../filter/HomeFilterEngine';
@@ -167,6 +168,8 @@ export class HomeRcmdCache {
   private static refillDeferredByScroll: boolean = false;
   private static persistDeferredByPlayer: boolean = false;
   private static refillDeferredByPlayer: boolean = false;
+  private static persistDeferredByMotion: boolean = false;
+  private static refillDeferredByMotion: boolean = false;
   private static userScrolling: boolean = false;
   private static scrollIdleTimer: number = -1;
 
@@ -215,6 +218,35 @@ export class HomeRcmdCache {
     return AppStorage.get<boolean>('playerRouteActive') === true;
   }
 
+  private static isAnimationPriorityBusy(): boolean {
+    return Motion.isTransitionPriorityActive();
+  }
+
+  private static onTransitionPriorityIdle(): void {
+    if (HomeRcmdCache.isAnimationPriorityBusy()) {
+      return;
+    }
+    if (HomeRcmdCache.persistDeferredByMotion) {
+      HomeRcmdCache.persistDeferredByMotion = false;
+      HomeRcmdCache.schedulePersistAndPrune();
+    }
+    if (HomeRcmdCache.refillDeferredByMotion) {
+      HomeRcmdCache.refillDeferredByMotion = false;
+      HomeRcmdCache.scheduleRefill(HomeRcmdCache.refillPageSize);
+    }
+  }
+
+  /** 若当前正处于一镜到底/全屏/界面切屏等高优先级动画窗口，短暂让出主线程直到动画收敛 */
+  private static async yieldIfAnimationBusy(expectedGen: number): Promise<void> {
+    let tries: number = 0;
+    while (tries < 14 && expectedGen === HomeRcmdCache.generation && HomeRcmdCache.isAnimationPriorityBusy()) {
+      tries += 1;
+      await new Promise<void>((resolve: () => void) => {
+        setTimeout(() => { resolve(); }, 60);
+      });
+    }
+  }
+
   /** 离开视频播放页后恢复被暂缓的首页预缓存池补齐与索引落盘 */
   static onPlayerRouteExited(): void {
     if (HomeRcmdCache.isPlayerRouteActive()) {
@@ -236,6 +268,9 @@ export class HomeRcmdCache {
       HomeRcmdCache.hookRegistered = true;
       NetUtil.registerCacheClearHook(() => {
         HomeRcmdCache.clearAll();
+      });
+      Motion.registerTransitionIdleHook(() => {
+        HomeRcmdCache.onTransitionPriorityIdle();
       });
     }
     HomeRcmdCache.scanDiskFiles();
@@ -398,6 +433,10 @@ export class HomeRcmdCache {
       HomeRcmdCache.persistDeferredByPlayer = true;
       return;
     }
+    if (HomeRcmdCache.isAnimationPriorityBusy()) {
+      HomeRcmdCache.persistDeferredByMotion = true;
+      return;
+    }
     if (HomeRcmdCache.persistPending) {
       return;
     }
@@ -414,6 +453,10 @@ export class HomeRcmdCache {
       }
       if (HomeRcmdCache.isPlayerRouteActive()) {
         HomeRcmdCache.persistDeferredByPlayer = true;
+        return;
+      }
+      if (HomeRcmdCache.isAnimationPriorityBusy()) {
+        HomeRcmdCache.persistDeferredByMotion = true;
         return;
       }
       void HomeRcmdCache.pruneOrphanCoverFilesAsync(gen).then(() => {
@@ -917,6 +960,12 @@ export class HomeRcmdCache {
     for (let w = 0; w < workerCount; w++) {
       workers.push((async (): Promise<void> => {
         while (cursor < unique.length && expectedGen === HomeRcmdCache.generation) {
+          if (HomeRcmdCache.isAnimationPriorityBusy()) {
+            await HomeRcmdCache.yieldIfAnimationBusy(expectedGen);
+            if (expectedGen !== HomeRcmdCache.generation) {
+              break;
+            }
+          }
           const idx: number = cursor;
           cursor += 1;
           const ok: boolean = await HomeRcmdCache.downloadCoverToDisk(unique[idx], expectedGen);
@@ -1153,6 +1202,10 @@ export class HomeRcmdCache {
         HomeRcmdCache.refillDeferredByPlayer = true;
         return;
       }
+      if (HomeRcmdCache.isAnimationPriorityBusy()) {
+        HomeRcmdCache.refillDeferredByMotion = true;
+        return;
+      }
       void HomeRcmdCache.runRefillLoop();
     }, delay);
   }
@@ -1198,6 +1251,10 @@ export class HomeRcmdCache {
           }
           if (HomeRcmdCache.isPlayerRouteActive()) {
             HomeRcmdCache.refillDeferredByPlayer = true;
+            break;
+          }
+          if (HomeRcmdCache.isAnimationPriorityBusy()) {
+            HomeRcmdCache.refillDeferredByMotion = true;
             break;
           }
           attempts += 1;
@@ -1290,6 +1347,15 @@ export class HomeRcmdCache {
             items: finalSetItems
           });
           HomeRcmdCache.pendingRefillItems = [];
+          await HomeRcmdCache.yieldIfAnimationBusy(myGen);
+          if (myGen !== HomeRcmdCache.generation) {
+            break;
+          }
+          if (HomeRcmdCache.isPlayerRouteActive()) {
+            HomeRcmdCache.persistDeferredByPlayer = true;
+            HomeRcmdCache.refillDeferredByPlayer = true;
+            break;
+          }
           await HomeRcmdCache.pruneOrphanCoverFilesAsync(myGen);
           await HomeRcmdCache.persistIndexAsync(myGen);
           DiagLog.record(

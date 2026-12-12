@@ -20,6 +20,9 @@ import {
   topBarMaskStyleMeta
 } from '../../common/Mat';
 import {
+  ANIM_SPEED_BALANCED,
+  ANIM_SPEED_ELEGANT,
+  ANIM_SPEED_FAST,
   BloomWaveTracker,
   ENTER_ANIM_OFF,
   Motion,
@@ -44,6 +47,12 @@ import {
 const MOTION_OPTIONS: PickOption[] = [
   { id: MOTION_VIVID, label: '灵动', desc: '空间瀑布绽放、180° 图标旋正、顶栏横扫与光效（默认）' },
   { id: MOTION_CLASSIC, label: '经典', desc: '保留统一弹簧、数字翻滚、一镜到底与触感，更简洁克制' }
+];
+
+const ANIM_SPEED_OPTIONS: PickOption[] = [
+  { id: ANIM_SPEED_ELEGANT, label: '优雅', desc: '舒展非线性变速，充分呈现一镜到底与界面切入切出的细腻层次' },
+  { id: ANIM_SPEED_BALANCED, label: '均衡', desc: '默认推荐：细腻顺滑与跟手响应黄金平衡' },
+  { id: ANIM_SPEED_FAST, label: '快速', desc: '干脆利落，极速转场切换零拖沓' }
 ];
 
 const SKIN_OPTIONS: PickOption[] = [
@@ -125,6 +134,7 @@ export struct SettingsAdvancedVisualPage {
   @State private sheetOpen: boolean = false;
   @State private dockGlowSlider: number = GLASS_STRENGTH_DEFAULT;
   @State private motionPopupOpen: boolean = false;
+  @State private animSpeedPopupOpen: boolean = false;
   @State private skinPopupOpen: boolean = false;
   @State private playerCtrlPopupOpen: boolean = false;
   @State private entered: boolean = true;
@@ -417,6 +427,22 @@ export struct SettingsAdvancedVisualPage {
           c.reduceMotion = normalized === MOTION_CLASSIC;
         });
         Toast.ok(normalized === MOTION_VIVID ? '已切换至「灵动」交互动效' : '已切换至「经典」交互动效');
+      }
+    })
+  }
+
+  @Builder
+  animSpeedPopupBuilder() {
+    AnchorPopupOptions({
+      options: ANIM_SPEED_OPTIONS,
+      selectedId: Motion.normalizeAnimSpeed(this.cfg.animationSpeed),
+      onPick: (id: string) => {
+        this.animSpeedPopupOpen = false;
+        const normalized: string = Motion.normalizeAnimSpeed(id);
+        this.save((c: AppSettings) => {
+          c.animationSpeed = normalized;
+        });
+        Toast.ok('动画速度已切换为「' + Motion.animSpeedLabel(normalized) + '」');
       }
     })
   }
@@ -1181,6 +1207,29 @@ export struct SettingsAdvancedVisualPage {
                     Placement.BottomRight,
                     { x: -12, y: 2 },
                     (visible: boolean) => { this.motionPopupOpen = visible; },
+                    18,
+                    Motion.popupMenuTransition(this.motionMode, true)
+                  )
+                )
+              SettingsDivider()
+              SettingsLinkRow({
+                icon: $r('sys.symbol.slider_horizontal_2'),
+                title: '动画速度',
+                subtitle: '统一调节一镜到底、全屏切屏与各界面切入切出的非线性变速节奏（优雅 / 均衡 / 快速）',
+                valueText: Motion.animSpeedLabel(this.cfg.animationSpeed),
+                showArrow: false,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('av_c_motion', 560),
+                onTap: () => { this.animSpeedPopupOpen = true; }
+              })
+                .bindPopup(
+                  this.animSpeedPopupOpen,
+                  Mat.popupOpts(
+                    this.hdsOn,
+                    () => { this.animSpeedPopupBuilder(); },
+                    Placement.BottomRight,
+                    { x: -12, y: 2 },
+                    (visible: boolean) => { this.animSpeedPopupOpen = visible; },
                     18,
                     Motion.popupMenuTransition(this.motionMode, true)
                   )

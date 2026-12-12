@@ -1,12 +1,18 @@
 /**
- * PC / 2in1 外接键盘快捷键协调器：
- * - 以 LIFO 栈维护当前栈顶活跃页面的返回、播放控制、搜索聚焦与刷新处理器；
- * - 配合根页面 `Index.ets` 的 `.keyboardShortcut(...)` 全局热键，无需额外焦点即可随时触发 Esc / Alt+← 返回、
- *   Ctrl+K/F 搜索、Ctrl+, 设置、Ctrl+1/2/3 切栏、F11 全屏、F5/Ctrl+R 刷新；
- * - 配合播放页等页面的 `.onKeyEvent(...)`（Stage 3，输入法之后派发）安全承载 Space / ← / → / F / M / D 等单键操作，
- *   避免误拦截输入框打字。
+ * 平板 / PC / 2in1 外接键盘快捷键协调器：
+ * - 以 LIFO 栈维护当前栈顶活跃页面的返回、播放控制、按键事件兜底、搜索聚焦与刷新处理器；
+ * - 统一追踪页面内联输入框聚焦态（kbdTextInputFocused）与播放页无弹窗可响应态（kbdPlayerShortcutReady），
+ *   配合根页面 `Index.ets` 的条件挂载 `.keyboardShortcut(...)` 与根级 `.onKeyEvent(...)` 兜底，
+ *   确保平板触控进入播放页、全屏切屏或收起控制栏后，← / → / ↑ / ↓ / Space / F / M / D / J / K / L / [ / ] / , / . 等键始终零失焦响应，
+ *   且在评论、发弹幕、AI 问答、直播聊天、搜索等任何输入框打字时绝不抢占按键。
  */
 
+export const KEY_MEDIA_PLAY_PAUSE: number = 10;
+export const KEY_MEDIA_STOP: number = 11;
+export const KEY_MEDIA_NEXT: number = 12;
+export const KEY_MEDIA_PREVIOUS: number = 13;
+export const KEY_MEDIA_REWIND: number = 14;
+export const KEY_MEDIA_FAST_FORWARD: number = 15;
 export const KEY_DPAD_UP: number = 2012;
 export const KEY_DPAD_DOWN: number = 2013;
 export const KEY_DPAD_LEFT: number = 2014;
@@ -17,10 +23,18 @@ export const KEY_J: number = 2026;
 export const KEY_K: number = 2027;
 export const KEY_L: number = 2028;
 export const KEY_M: number = 2029;
+export const KEY_COMMA: number = 2043;
+export const KEY_PERIOD: number = 2044;
 export const KEY_SPACE: number = 2050;
+export const KEY_ENTER: number = 2054;
+export const KEY_MINUS: number = 2057;
+export const KEY_EQUALS: number = 2058;
 export const KEY_LEFT_BRACKET: number = 2059;
 export const KEY_RIGHT_BRACKET: number = 2060;
+export const KEY_PLUS: number = 2066;
 export const KEY_ESCAPE: number = 2070;
+export const KEY_MEDIA_PLAY: number = 2085;
+export const KEY_MEDIA_PAUSE: number = 2086;
 
 interface BoolHandlerEntry {
   id: string;
@@ -30,6 +44,11 @@ interface BoolHandlerEntry {
 interface ActionHandlerEntry {
   id: string;
   fn: (action: string) => boolean;
+}
+
+interface KeyEventHandlerEntry {
+  id: string;
+  fn: (ev: KeyEvent) => boolean;
 }
 
 export function hasModifierKey(ev: KeyEvent): boolean {
@@ -50,13 +69,41 @@ export function hasModifierKey(ev: KeyEvent): boolean {
 export class KeyboardShortcuts {
   private static backHandlers: BoolHandlerEntry[] = [];
   private static playerHandlers: ActionHandlerEntry[] = [];
+  private static keyEventHandlers: KeyEventHandlerEntry[] = [];
   private static searchFocusHandlers: BoolHandlerEntry[] = [];
   private static refreshHandlers: BoolHandlerEntry[] = [];
+  private static focusedInputTokens: Set<string> = new Set<string>();
   private static seq: number = 0;
 
   static allocId(prefix: string): string {
     KeyboardShortcuts.seq += 1;
     return prefix + '_' + String(KeyboardShortcuts.seq);
+  }
+
+  /** 标记内联输入框获焦/失焦，输入文字期间自动暂停无修饰键全局方向键与单键播放控制 */
+  static setTextInputFocused(token: string, focused: boolean): void {
+    const clean: string = token !== '' ? token : 'default_input';
+    if (focused) {
+      KeyboardShortcuts.focusedInputTokens.add(clean);
+    } else {
+      KeyboardShortcuts.focusedInputTokens.delete(clean);
+    }
+    const active: boolean = KeyboardShortcuts.focusedInputTokens.size > 0;
+    if (AppStorage.get<boolean>('kbdTextInputFocused') !== active) {
+      AppStorage.setOrCreate('kbdTextInputFocused', active);
+    }
+  }
+
+  static isTextInputFocused(): boolean {
+    return KeyboardShortcuts.focusedInputTokens.size > 0 ||
+      AppStorage.get<boolean>('kbdTextInputFocused') === true;
+  }
+
+  /** 同步播放页当前是否允许接收无修饰键方向键快捷控制（活跃且无半模态弹窗） */
+  static setPlayerFunctionShortcutReady(ready: boolean): void {
+    if (AppStorage.get<boolean>('kbdPlayerShortcutReady') !== ready) {
+      AppStorage.setOrCreate('kbdPlayerShortcutReady', ready);
+    }
   }
 
   private static pushBool(list: BoolHandlerEntry[], id: string, fn: () => boolean): void {
@@ -130,6 +177,38 @@ export class KeyboardShortcuts {
     const top: ActionHandlerEntry = KeyboardShortcuts.playerHandlers[KeyboardShortcuts.playerHandlers.length - 1];
     try {
       return top.fn(action);
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  static registerKeyEventHandler(id: string, fn: (ev: KeyEvent) => boolean): void {
+    if (id === '') {
+      return;
+    }
+    for (let i = KeyboardShortcuts.keyEventHandlers.length - 1; i >= 0; i--) {
+      if (KeyboardShortcuts.keyEventHandlers[i].id === id) {
+        KeyboardShortcuts.keyEventHandlers.splice(i, 1);
+      }
+    }
+    KeyboardShortcuts.keyEventHandlers.push({ id: id, fn: fn });
+  }
+
+  static unregisterKeyEventHandler(id: string): void {
+    for (let i = KeyboardShortcuts.keyEventHandlers.length - 1; i >= 0; i--) {
+      if (KeyboardShortcuts.keyEventHandlers[i].id === id) {
+        KeyboardShortcuts.keyEventHandlers.splice(i, 1);
+      }
+    }
+  }
+
+  static dispatchKeyEvent(ev: KeyEvent): boolean {
+    if (KeyboardShortcuts.keyEventHandlers.length === 0 || KeyboardShortcuts.isTextInputFocused()) {
+      return false;
+    }
+    const top: KeyEventHandlerEntry = KeyboardShortcuts.keyEventHandlers[KeyboardShortcuts.keyEventHandlers.length - 1];
+    try {
+      return top.fn(ev);
     } catch (_e) {
       return false;
     }

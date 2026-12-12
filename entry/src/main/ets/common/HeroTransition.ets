@@ -1,6 +1,7 @@
 import { componentUtils, curves, UIContext } from '@kit.ArkUI';
 import { AppCtx } from './AppCtx';
 import { DiagLog } from './DiagLog';
+import { ANIM_SPEED_ELEGANT, ANIM_SPEED_FAST, Motion } from './Motion';
 import { PrefsStore } from '../core/storage/PrefsStore';
 
 /** 窗口坐标系下的组件矩形（单位：vp） */
@@ -99,29 +100,131 @@ export class HeroTransition {
   private static activeNavFinish: (() => void) | null = null;
   private static activeNavKind: string = '';
 
-  /** 卡片展开至播放页的舒展弹簧（快启稳落，临界阻尼在 ~420ms 内彻底收敛，避免超长尾帧阻塞连续开关） */
+  /** 卡片展开至播放页的舒展弹簧（临界阻尼，无明显过冲） */
   static readonly openSpring: ICurve = curves.interpolatingSpring(0, 1, 460, 43);
-  /** 播放页一镜到底确定性收敛曲线（300ms 准时完成，避免弹簧长尾帧拖延 Surface 挂载与详情提交） */
-  static readonly playerOpenCurve: ICurve = curves.cubicBezierCurve(0.20, 0.90, 0.28, 1.0);
-  /** 播放页内切换推荐视频与返回上一视频的轻盈流畅曲线 */
-  static readonly switchCurve: ICurve = curves.cubicBezierCurve(0.22, 0.90, 0.30, 1.0);
-  /** 搜索/Story 圆钮弹出并平滑扩充至全屏的轻快弹簧（临界阻尼，无明显过冲） */
-  static readonly searchOpenSpring: ICurve = curves.interpolatingSpring(0, 1, 440, 42);
-  /** 播放页 / 搜索页 / Story / 大图归位至源元素的柔和沉稳曲线（退场更从容、落位自然） */
-  static readonly closeCurve: ICurve = curves.cubicBezierCurve(0.24, 0.88, 0.30, 1.0);
-  /** 大图展开的轻盈弹簧 */
+  /** 播放页一镜到底非线性变速进场曲线（前段柔和提速、中段灵动推进、末段细腻缓停落位） */
+  static readonly playerOpenCurve: ICurve = curves.cubicBezierCurve(0.18, 0.96, 0.24, 1.0);
+  static readonly playerOpenCurveElegant: ICurve = curves.cubicBezierCurve(0.16, 0.97, 0.22, 1.0);
+  static readonly playerOpenCurveFast: ICurve = curves.cubicBezierCurve(0.20, 0.95, 0.28, 1.0);
+  /** 播放页内切换推荐视频与返回上一视频的非线性轻盈曲线 */
+  static readonly switchCurve: ICurve = curves.cubicBezierCurve(0.19, 0.95, 0.26, 1.0);
+  static readonly switchCurveElegant: ICurve = curves.cubicBezierCurve(0.17, 0.96, 0.23, 1.0);
+  static readonly switchCurveFast: ICurve = curves.cubicBezierCurve(0.22, 0.93, 0.30, 1.0);
+  /** 搜索/Story 圆钮弹出并平滑扩充至全屏的三档非线性变速物理弹簧（临界阻尼零晃动） */
+  static readonly searchOpenSpring: ICurve = curves.interpolatingSpring(0, 1, 420, 41);
+  static readonly searchOpenSpringElegant: ICurve = curves.interpolatingSpring(0, 1, 285, 34);
+  static readonly searchOpenSpringFast: ICurve = curves.interpolatingSpring(0, 1, 640, 51);
+  /** 播放页 / 搜索页 / Story / 大图归位至源元素的非线性沉稳收敛曲线 */
+  static readonly closeCurve: ICurve = curves.cubicBezierCurve(0.22, 0.94, 0.28, 1.0);
+  static readonly closeCurveElegant: ICurve = curves.cubicBezierCurve(0.20, 0.95, 0.25, 1.0);
+  static readonly closeCurveFast: ICurve = curves.cubicBezierCurve(0.25, 0.92, 0.32, 1.0);
+  /** 大图展开的三档物理弹簧 */
   static readonly imageOpenSpring: ICurve = curves.interpolatingSpring(0, 1, 380, 39);
+  static readonly imageOpenSpringElegant: ICurve = curves.interpolatingSpring(0, 1, 260, 32);
+  static readonly imageOpenSpringFast: ICurve = curves.interpolatingSpring(0, 1, 560, 48);
+  /** 视频全屏切入/切出专用非线性变速曲线（顺滑舒展、零突兀停顿） */
+  static readonly fullscreenCurve: ICurve = curves.cubicBezierCurve(0.20, 0.94, 0.26, 1.0);
+  static readonly fullscreenCurveElegant: ICurve = curves.cubicBezierCurve(0.18, 0.96, 0.23, 1.0);
+  static readonly fullscreenCurveFast: ICurve = curves.cubicBezierCurve(0.24, 0.92, 0.30, 1.0);
 
-  /** 登记当前在途的 Navigation 自定义转场收尾句柄，防止连续快速开关时新旧转场重叠导致系统丢弃回调 */
+  static playerOpenCurveFor(speed?: string): ICurve {
+    const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    if (s === ANIM_SPEED_ELEGANT) {
+      return HeroTransition.playerOpenCurveElegant;
+    }
+    if (s === ANIM_SPEED_FAST) {
+      return HeroTransition.playerOpenCurveFast;
+    }
+    return HeroTransition.playerOpenCurve;
+  }
+
+  static playerOpenDuration(speed?: string): number {
+    return Motion.scaleDuration(315, speed, 210);
+  }
+
+  static playerCloseCurveFor(speed?: string): ICurve {
+    const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    if (s === ANIM_SPEED_ELEGANT) {
+      return HeroTransition.closeCurveElegant;
+    }
+    if (s === ANIM_SPEED_FAST) {
+      return HeroTransition.closeCurveFast;
+    }
+    return HeroTransition.closeCurve;
+  }
+
+  static playerCloseDuration(toPip: boolean = false, speed?: string): number {
+    return Motion.scaleDuration(toPip ? 265 : 280, speed, 185);
+  }
+
+  static switchCurveFor(speed?: string): ICurve {
+    const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    if (s === ANIM_SPEED_ELEGANT) {
+      return HeroTransition.switchCurveElegant;
+    }
+    if (s === ANIM_SPEED_FAST) {
+      return HeroTransition.switchCurveFast;
+    }
+    return HeroTransition.switchCurve;
+  }
+
+  static switchDuration(hasFlyer: boolean, speed?: string): number {
+    return Motion.scaleDuration(hasFlyer ? 275 : 235, speed, 165);
+  }
+
+  static searchOpenSpringFor(speed?: string): ICurve {
+    const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    if (s === ANIM_SPEED_ELEGANT) {
+      return HeroTransition.searchOpenSpringElegant;
+    }
+    if (s === ANIM_SPEED_FAST) {
+      return HeroTransition.searchOpenSpringFast;
+    }
+    return HeroTransition.searchOpenSpring;
+  }
+
+  static searchCloseDuration(speed?: string): number {
+    return Motion.scaleDuration(280, speed, 190);
+  }
+
+  static imageOpenSpringFor(speed?: string): ICurve {
+    const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    if (s === ANIM_SPEED_ELEGANT) {
+      return HeroTransition.imageOpenSpringElegant;
+    }
+    if (s === ANIM_SPEED_FAST) {
+      return HeroTransition.imageOpenSpringFast;
+    }
+    return HeroTransition.imageOpenSpring;
+  }
+
+  static fullscreenCurveFor(speed?: string): ICurve {
+    const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    if (s === ANIM_SPEED_ELEGANT) {
+      return HeroTransition.fullscreenCurveElegant;
+    }
+    if (s === ANIM_SPEED_FAST) {
+      return HeroTransition.fullscreenCurveFast;
+    }
+    return HeroTransition.fullscreenCurve;
+  }
+
+  static fullscreenDuration(speed?: string): number {
+    return Motion.scaleDuration(265, speed, 180);
+  }
+
+  /** 登记当前在途的 Navigation 自定义转场收尾句柄，同时升格全局动画优先级防止后台预缓存抢占帧时间 */
   static beginNavTransition(kind: string, finishFn: () => void): void {
     HeroTransition.activeNavKind = kind;
     HeroTransition.activeNavFinish = finishFn;
+    Motion.beginTransitionPriority('hero_nav', Motion.scaleDuration(780, undefined, 480));
   }
 
   static endNavTransition(finishFn: () => void): void {
     if (HeroTransition.activeNavFinish === finishFn) {
       HeroTransition.activeNavFinish = null;
       HeroTransition.activeNavKind = '';
+      Motion.endTransitionPriority('hero_nav');
     }
   }
 
@@ -141,6 +244,7 @@ export class HeroTransition {
     }
     HeroTransition.activeNavFinish = null;
     HeroTransition.activeNavKind = '';
+    Motion.endTransitionPriority('hero_nav');
     try {
       fn();
     } catch (_e) {

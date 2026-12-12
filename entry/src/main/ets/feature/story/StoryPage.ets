@@ -3346,11 +3346,12 @@ export struct StoryPage {
         this.heroFallbackTimer = setTimeout(() => {
           this.heroFallbackTimer = -1;
           done();
-        }, 720);
+        }, Motion.scaleDuration(740, undefined, 480));
 
         try {
           this.getUIContext().animateTo({
-            curve: HeroTransition.searchOpenSpring,
+            curve: HeroTransition.searchOpenSpringFor(),
+            expectedFrameRateRange: Motion.highPriorityFrameRate(),
             onFinish: () => {
               done();
             }
@@ -3361,16 +3362,21 @@ export struct StoryPage {
             this.heroBoxH = winH;
             this.heroRadius = 0;
           });
-          this.getUIContext().animateTo({ duration: 180, curve: Motion.std }, () => {
+          this.getUIContext().animateTo({
+            duration: Motion.scaleDuration(175, undefined, 110),
+            curve: Motion.smoothDecel,
+            expectedFrameRateRange: Motion.highPriorityFrameRate()
+          }, () => {
             this.heroScrimAlpha = 0.45;
-          });
-          this.getUIContext().animateTo({ duration: 100, curve: Motion.std }, () => {
             this.heroOrbIconOpacity = 0;
-          });
-          this.getUIContext().animateTo({ duration: 210, curve: Motion.std }, () => {
             this.heroRimOpacity = 0;
           });
-          this.getUIContext().animateTo({ duration: 220, delay: 65, curve: Motion.std }, () => {
+          this.getUIContext().animateTo({
+            duration: Motion.scaleDuration(220, undefined, 135),
+            delay: Motion.scaleDelay(65),
+            curve: Motion.smoothDecel,
+            expectedFrameRateRange: Motion.highPriorityFrameRate()
+          }, () => {
             this.heroContentOpacity = 1;
             this.heroContentScale = 1;
           });
@@ -3444,15 +3450,18 @@ export struct StoryPage {
         this.heroOrbIconOpacity = 0;
         this.heroActive = true;
 
+        const closeDurMs: number = Motion.scaleDuration(295, undefined, 195);
+        const tailDurMs: number = Math.max(50, Math.round(closeDurMs * 0.24));
         this.heroFallbackTimer = setTimeout(() => {
           this.heroFallbackTimer = -1;
           done();
-        }, 460);
+        }, closeDurMs + 180);
 
         try {
           this.getUIContext().animateTo({
-            duration: 300,
-            curve: HeroTransition.closeCurve,
+            duration: closeDurMs,
+            curve: HeroTransition.playerCloseCurveFor(),
+            expectedFrameRateRange: Motion.highPriorityFrameRate(),
             onFinish: () => {
               done();
             }
@@ -3462,21 +3471,31 @@ export struct StoryPage {
             this.heroBoxW = targetRect.width;
             this.heroBoxH = targetRect.height;
             this.heroRadius = targetRadius;
+            this.heroScrimAlpha = 0;
           });
-          this.getUIContext().animateTo({ duration: 110, curve: Motion.std }, () => {
+          this.getUIContext().animateTo({
+            duration: Math.max(80, Math.round(closeDurMs * 0.38)),
+            curve: Motion.smoothDecel,
+            expectedFrameRateRange: Motion.highPriorityFrameRate()
+          }, () => {
             this.heroContentOpacity = 0;
             this.heroContentScale = 0.9;
           });
-          this.getUIContext().animateTo({ duration: 120, delay: 80, curve: Motion.std }, () => {
+          this.getUIContext().animateTo({
+            duration: Math.max(95, Math.round(closeDurMs * 0.46)),
+            delay: Math.max(35, Math.round(closeDurMs * 0.22)),
+            curve: Motion.std,
+            expectedFrameRateRange: Motion.highPriorityFrameRate()
+          }, () => {
             this.heroOrbIconOpacity = 1;
-          });
-          this.getUIContext().animateTo({ duration: 160, delay: 50, curve: Motion.std }, () => {
             this.heroRimOpacity = 1;
           });
-          this.getUIContext().animateTo({ duration: 220, curve: Motion.std }, () => {
-            this.heroScrimAlpha = 0;
-          });
-          this.getUIContext().animateTo({ duration: 70, delay: 230, curve: Motion.std }, () => {
+          this.getUIContext().animateTo({
+            duration: tailDurMs,
+            delay: Math.max(0, closeDurMs - tailDurMs),
+            curve: Motion.std,
+            expectedFrameRateRange: Motion.highPriorityFrameRate()
+          }, () => {
             this.heroShellOpacity = 0;
           });
         } catch (_e) {

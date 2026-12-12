@@ -5,7 +5,8 @@ import { Mat } from '../../common/Mat';
 import { AiFlowGlow } from '../../common/MotionWidgets';
 import { SlidingSegment } from '../../common/SlidingSegment';
 import { Tokens } from '../../common/Tokens';
-import { AiOutlinePart, AiOutlinePoint, SubtitleCue } from '../../common/Types';
+import { AiOutlinePart, AiOutlinePoint, AiSummaryItem, SubtitleCue } from '../../common/Types';
+import { looksLikeAiSummaryJson, parseAiSummaryPayload } from '../../core/api/AiSummaryParser';
 import { AiSubtitleChatView } from '../ai/AiChatSheet';
 import { AI_SUB_TABS } from './PlayerModels';
 
@@ -13,6 +14,11 @@ interface ResolvedOutlinePoint {
   text: string;
   timestamp: number; // >= 0 表示该要点有独立可跳转时间戳
   subtitleSnippet: string; // 若匹配到对应字幕原文，用于核对/提示
+}
+
+interface EffectiveSummaryView {
+  text: string;
+  outline: AiOutlinePart[];
 }
 
 function findMatchingCueInWindow(
@@ -144,10 +150,43 @@ export struct PlayerAiTabView {
   @State private subtitleTimelineExpanded: boolean = false;
   @State private subtitleVisibleLimit: number = 60;
 
-  private resolvePointsForPart(part: AiOutlinePart, partIdx: number): ResolvedOutlinePoint[] {
+  private cachedRawSummary: string = '';
+  private cachedRawOutlineLen: number = -1;
+  private cachedResolvedView: EffectiveSummaryView = { text: '', outline: [] };
+
+  private effectiveSummaryView(): EffectiveSummaryView {
+    if (this.cachedRawSummary === this.aiSummaryText && this.cachedRawOutlineLen === this.aiSummaryOutline.length) {
+      return this.cachedResolvedView;
+    }
+    this.cachedRawSummary = this.aiSummaryText;
+    this.cachedRawOutlineLen = this.aiSummaryOutline.length;
+    if (this.aiSummaryOutline.length === 0 && looksLikeAiSummaryJson(this.aiSummaryText)) {
+      const recovered: AiSummaryItem | null = parseAiSummaryPayload(
+        this.aiSummaryText,
+        this.currentBvid,
+        this.videoTitle,
+        '',
+        this.aiSummarySource === 'official' ? 'official' : 'custom'
+      );
+      if (recovered !== null) {
+        this.cachedResolvedView = {
+          text: recovered.summary,
+          outline: recovered.outline
+        };
+        return this.cachedResolvedView;
+      }
+    }
+    this.cachedResolvedView = {
+      text: this.aiSummaryText,
+      outline: this.aiSummaryOutline
+    };
+    return this.cachedResolvedView;
+  }
+
+  private resolvePointsForPart(part: AiOutlinePart, partIdx: number, allOutline: AiOutlinePart[]): ResolvedOutlinePoint[] {
     const out: ResolvedOutlinePoint[] = [];
-    const nextStart: number = (partIdx + 1 < this.aiSummaryOutline.length)
-      ? this.aiSummaryOutline[partIdx + 1].timestamp
+    const nextStart: number = (partIdx + 1 < allOutline.length)
+      ? allOutline[partIdx + 1].timestamp
       : -1;
     if (part.pointItems !== undefined && part.pointItems.length > 0) {
       for (let i = 0; i < part.pointItems.length; i++) {
@@ -344,7 +383,7 @@ export struct PlayerAiTabView {
                 .width('100%')
                 .alignItems(VerticalAlign.Center)
                 MarkdownTextView({
-                  content: this.aiSummaryText,
+                  content: this.effectiveSummaryView().text,
                   fontSize: Tokens.fsBody,
                   lineHeight: 22,
                   textColor: Tokens.fg,
@@ -363,7 +402,7 @@ export struct PlayerAiTabView {
               .border({ width: 1, color: Tokens.accentTintBorder })
               .alignItems(HorizontalAlign.Start)
 
-              ForEach(this.aiSummaryOutline, (part: AiOutlinePart, idx: number) => {
+              ForEach(this.effectiveSummaryView().outline, (part: AiOutlinePart, idx: number) => {
                 Column({ space: 8 }) {
                   Row({ space: 8 }) {
                     Text(Format.duration(part.timestamp))
@@ -388,7 +427,7 @@ export struct PlayerAiTabView {
                     this.onSeekSecFromOutline(part.timestamp);
                   })
 
-                  ForEach(this.resolvePointsForPart(part, idx), (pt: ResolvedOutlinePoint, pi: number) => {
+                  ForEach(this.resolvePointsForPart(part, idx, this.effectiveSummaryView().outline), (pt: ResolvedOutlinePoint, pi: number) => {
                     Row({ space: 8 }) {
                       if (pt.timestamp >= 0) {
                         Text(Format.duration(pt.timestamp))

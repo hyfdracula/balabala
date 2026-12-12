@@ -21,6 +21,7 @@ import {
   normalizeFontScale,
   normalizeUiScale
 } from '../../common/DisplayScale';
+import { normalizeAiSummaryItem } from '../api/AiSummaryParser';
 import {
   DEFAULT_DOCK_BOTTOM_SLOTS,
   DEFAULT_DOCK_CAPSULE_ITEMS,
@@ -52,7 +53,7 @@ import {
   normalizeDockGlassStrength,
   normalizeTopBarMaskStyle
 } from '../../common/Mat';
-import { MOTION_CLASSIC, MOTION_VIVID, Motion } from '../../common/Motion';
+import { ANIM_SPEED_BALANCED, MOTION_CLASSIC, MOTION_VIVID, Motion } from '../../common/Motion';
 import { THEME_AUTO } from '../../common/Theme';
 import {
   DEFAULT_SPONSOR_SERVER,
@@ -300,6 +301,7 @@ export interface AppSettings extends DockCustomSnapshot {
   materialQuality: string; // 'exquisite' | 'soft' | 'smooth'
   dockGlassStrength: number; // 0~100 全局沉浸光感强度（兼容沿用 dockGlassStrength 键名；默认 80，≥60 开启随底色自动变深反色，<60 切换固定高对比磨砂）
   motionMode: string; // 'vivid' | 'classic'
+  animationSpeed: string; // 'elegant' | 'balanced' | 'fast'（优雅 / 均衡 / 快速）
   longTakeTransitionOn: boolean; // 一镜到底共享元素转场（视频卡片进播放页 / 搜索键弹出搜索页 / 图片全屏查看，关闭则保留原默认转场）
   itemEnterAnim: string; // 'scale' | 'glow' | 'float' | 'off'
   homeLayout: string; // 'list' | 'grid2' | 'grid3' | 'large'
@@ -630,6 +632,7 @@ export function defaultAppSettings(): AppSettings {
     materialQuality: 'exquisite',
     dockGlassStrength: DOCK_GLASS_STRENGTH_DEFAULT,
     motionMode: MOTION_VIVID,
+    animationSpeed: ANIM_SPEED_BALANCED,
     longTakeTransitionOn: true,
     itemEnterAnim: 'scale',
     homeLayout: 'grid2',
@@ -1255,6 +1258,7 @@ export class PrefsStore {
         out.reduceMotion = mergeBool('reduceMotion', def.reduceMotion);
         out.motionMode = out.reduceMotion ? MOTION_CLASSIC : mergeStr('motionMode', def.motionMode);
         out.reduceMotion = out.motionMode === MOTION_CLASSIC;
+        out.animationSpeed = Motion.normalizeAnimSpeed(mergeStr('animationSpeed', def.animationSpeed));
         out.longTakeTransitionOn = mergeBool('longTakeTransitionOn', def.longTakeTransitionOn);
         out.itemEnterAnim = Motion.normalizeItemEnterAnim(mergeStr('itemEnterAnim', def.itemEnterAnim));
         out.homeLayout = mergeStr('homeLayout', def.homeLayout);
@@ -2012,6 +2016,7 @@ export class PrefsStore {
     next.homeColumns = next.homeLayout === 'grid3' ? 3 : (next.homeLayout === 'grid2' ? 2 : 1);
     next.defaultQuality = next.wifiQuality;
     next.reduceMotion = next.motionMode === MOTION_CLASSIC;
+    next.animationSpeed = Motion.normalizeAnimSpeed(next.animationSpeed);
     next.autoStoryForPortraitVideo = next.storyAutoVertical;
     if (!next.storyTwoFingerImmersive) {
       next.storyHideImmersiveBtn = false;
@@ -2097,6 +2102,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('materialQuality', cfg.materialQuality);
     AppStorage.setOrCreate('dockGlassStrength', normalizeDockGlassStrength(cfg.dockGlassStrength));
     AppStorage.setOrCreate('motionMode', cfg.motionMode);
+    AppStorage.setOrCreate('animationSpeed', Motion.normalizeAnimSpeed(cfg.animationSpeed));
     AppStorage.setOrCreate('longTakeTransitionOn', cfg.longTakeTransitionOn);
     AppStorage.setOrCreate('itemEnterAnim', Motion.normalizeItemEnterAnim(cfg.itemEnterAnim));
     AppStorage.setOrCreate('homeLayout', cfg.homeLayout);
@@ -3171,17 +3177,34 @@ export class PrefsStore {
     }
     try {
       const arr = JSON.parse(raw) as AiSummaryItem[];
-      return Array.isArray(arr) ? arr : [];
+      if (!Array.isArray(arr)) {
+        return [];
+      }
+      const normalized: AiSummaryItem[] = [];
+      let healed: boolean = false;
+      for (let i = 0; i < arr.length; i++) {
+        const cur: AiSummaryItem = arr[i];
+        const fixed: AiSummaryItem = normalizeAiSummaryItem(cur);
+        if (fixed !== cur) {
+          healed = true;
+        }
+        normalized.push(fixed);
+      }
+      if (healed) {
+        PrefsStore.putStr('ai_summaries', JSON.stringify(normalized));
+      }
+      return normalized;
     } catch (_e) {
       return [];
     }
   }
 
   static saveAiSummary(item: AiSummaryItem): AiSummaryItem[] {
+    const safeItem: AiSummaryItem = normalizeAiSummaryItem(item);
     const list: AiSummaryItem[] = PrefsStore.loadAiSummaries();
-    const next: AiSummaryItem[] = [item];
+    const next: AiSummaryItem[] = [safeItem];
     for (let i = 0; i < list.length && next.length < 60; i++) {
-      if (list[i].bvid !== item.bvid) {
+      if (list[i].bvid !== safeItem.bvid) {
         next.push(list[i]);
       }
     }

@@ -12,6 +12,7 @@ export class StorageKeys {
   static readonly HDS_ON: string = 'hdsOn';
   static readonly MATERIAL_QUALITY: string = 'materialQuality';
   static readonly MOTION_MODE: string = 'motionMode';
+  static readonly ANIMATION_SPEED: string = 'animationSpeed';
   static readonly ITEM_ENTER_ANIM: string = 'itemEnterAnim';
   static readonly DOCK_GLASS_STRENGTH: string = 'dockGlassStrength';
   static readonly TOP_BAR_MASK_STYLE: string = 'topBarMaskStyle';

@@ -2,10 +2,10 @@ import { fileIo } from '@kit.CoreFileKit';
 import { rcp } from '@kit.RemoteCommunicationKit';
 import { util } from '@kit.ArkTS';
 import { AppCtx } from '../../common/AppCtx';
-import { AiChatMessage, AiOutlinePart, AiOutlinePoint, AiSummaryItem, SubtitleCue, SubtitleTrackMeta } from '../../common/Types';
-import { extractFirstTimestampSec, parseTimestampToSec } from '../../common/MarkdownText';
+import { AiChatMessage, AiSummaryItem, SubtitleCue, SubtitleTrackMeta } from '../../common/Types';
 import { BILI_API_BASE, BILI_REFERER, BILI_WEB_UA, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
 import { AppSettings } from '../storage/PrefsStore';
+import { looksLikeAiSummaryJson, parseAiSummaryPayload } from './AiSummaryParser';
 import { BiliVideoApi } from './BiliVideoApi';
 
 export interface AiProviderPreset {
@@ -897,6 +897,11 @@ export class AiClientApi {
       let content: string = split.content.trim();
       if (content.startsWith('```')) {
         content = content.replace(/^```[a-zA-Z]*\s*/, '').replace(/\s*```$/, '').trim();
+      } else {
+        const fenceMatch: RegExpMatchArray | null = content.match(/```(?:json|JSON)?\s*([\s\S]*?)```/);
+        if (fenceMatch !== null && fenceMatch[1] !== undefined && fenceMatch[1].indexOf('{') >= 0) {
+          content = fenceMatch[1].trim();
+        }
       }
       return {
         content: content,
@@ -939,7 +944,7 @@ export class AiClientApi {
     const sourceLabel: string = transcriptSource === 'asr' ? '语音转写文稿' : '字幕与内容';
 
     const sysMsg: string =
-      '你是高效的中文视频总结助手。请仅输出严格合法的 JSON（不要 Markdown 代码块包裹），结构为：' +
+      '你是高效的中文视频总结助手。请仅输出严格合法的单行 JSON（不要 Markdown 代码块包裹，字符串值内不要出现真实换行，正文引号请用中文「」而不要用未转义英文双引号），结构为：' +
       '{"summary":"一句话总结(40~90字)","outline":[{"title":"章节标题","timestamp":秒数整数,"points":[{"timestamp":秒数整数,"content":"要点1"},{"timestamp":秒数整数,"content":"要点2"}]}]}。' +
       '章节数量控制在 3~6 个，每个章节与每条要点的 timestamp 均取文稿对应秒数整数（无字幕或文稿则按进度合理估算）。';
     const userMsg: string = '视频标题：' + title + '\n\n' + sourceLabel + '：\n' + transcript;
@@ -1022,6 +1027,10 @@ export class AiClientApi {
     if (parsed !== null) {
       return parsed;
     }
+    // 兜底：若仍疑似残缺 JSON 文本但无法解析出任何可读摘要，避免把原始 JSON 代码直接裸露到前端
+    if (looksLikeAiSummaryJson(content)) {
+      return null;
+    }
     // 兜底：若模型返回纯文本而非 JSON，也优雅展示出来
     return {
       bvid: bvid,
@@ -1035,86 +1044,7 @@ export class AiClientApi {
   }
 
   private static parseAiJson(raw: string, bvid: string, title: string, cover: string): AiSummaryItem | null {
-    try {
-      const startIdx: number = raw.indexOf('{');
-      const endIdx: number = raw.lastIndexOf('}');
-      if (startIdx < 0 || endIdx <= startIdx) {
-        return null;
-      }
-      const obj = JSON.parse(raw.substring(startIdx, endIdx + 1)) as Record<string, Object>;
-      const summary: string = asStr(obj['summary']).trim();
-      const outline: AiOutlinePart[] = [];
-      const rawOutline = obj['outline'];
-      if (Array.isArray(rawOutline)) {
-        for (let i = 0; i < rawOutline.length; i++) {
-          const p: Record<string, Object> | null = asObj(rawOutline[i] as Object);
-          if (p === null) {
-            continue;
-          }
-          const pts: string[] = [];
-          const ptItems: AiOutlinePoint[] = [];
-          const rawPts = p['points'];
-          if (Array.isArray(rawPts)) {
-            for (let j = 0; j < rawPts.length; j++) {
-              const itemRaw: Object = rawPts[j] as Object;
-              const pObj: Record<string, Object> | null = asObj(itemRaw);
-              if (pObj !== null) {
-                const txt: string = (asStr(pObj['content']) || asStr(pObj['text']) || asStr(pObj['title'])).trim();
-                if (txt !== '') {
-                  pts.push(txt);
-                  const rawTsObj: Object | undefined = pObj['timestamp'] ?? pObj['time'] ?? pObj['sec'];
-                  let ptSec: number = -1;
-                  if (typeof rawTsObj === 'number' && Number.isFinite(rawTsObj) && rawTsObj >= 0) {
-                    ptSec = Math.floor(rawTsObj);
-                  } else if (typeof rawTsObj === 'string') {
-                    ptSec = parseTimestampToSec(rawTsObj);
-                  }
-                  if (ptSec < 0) {
-                    ptSec = extractFirstTimestampSec(txt);
-                  }
-                  ptItems.push(ptSec >= 0 ? { content: txt, timestamp: ptSec } : { content: txt });
-                }
-              } else {
-                const s: string = String(itemRaw ?? '').trim();
-                if (s !== '') {
-                  pts.push(s);
-                  const ptSec: number = extractFirstTimestampSec(s);
-                  ptItems.push(ptSec >= 0 ? { content: s, timestamp: ptSec } : { content: s });
-                }
-              }
-            }
-          }
-          const partTsRaw: Object | undefined = p['timestamp'];
-          let partSec: number = 0;
-          if (typeof partTsRaw === 'number' && Number.isFinite(partTsRaw) && partTsRaw >= 0) {
-            partSec = Math.floor(partTsRaw);
-          } else if (typeof partTsRaw === 'string') {
-            const parsedPartSec: number = parseTimestampToSec(partTsRaw);
-            partSec = parsedPartSec >= 0 ? parsedPartSec : 0;
-          }
-          outline.push({
-            title: asStr(p['title'], '要点 ' + (i + 1)),
-            timestamp: partSec,
-            points: pts,
-            pointItems: ptItems
-          });
-        }
-      }
-      if (summary === '' && outline.length === 0) {
-        return null;
-      }
-      return {
-        bvid: bvid,
-        title: title,
-        cover: cover,
-        summary: summary !== '' ? summary : '已完成本视频 AI 章节提炼',
-        outline: outline,
-        updatedAt: Date.now(),
-        source: 'custom'
-      };
-    } catch (_e) {
-      return null;
-    }
+    return parseAiSummaryPayload(raw, bvid, title, cover, 'custom');
   }
 
   /** 测试用户配置的模型接口与 API Key 连通性 */

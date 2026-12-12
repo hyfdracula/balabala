@@ -888,20 +888,33 @@ struct Index {
           ? HeroTransition.computeImageTargetRect(this.bigImgNatW, this.bigImgNatH, winW, winH)
           : initTarget;
         try {
-          this.getUIContext().animateTo({ curve: HeroTransition.imageOpenSpring }, () => {
+          Motion.beginTransitionPriority('big_img', Motion.scaleDuration(420, undefined, 260));
+          this.getUIContext().animateTo({
+            curve: HeroTransition.imageOpenSpringFor(),
+            expectedFrameRateRange: Motion.highPriorityFrameRate()
+          }, () => {
             this.bigImgBoxX = finalTarget.left;
             this.bigImgBoxY = finalTarget.top;
             this.bigImgBoxW = finalTarget.width;
             this.bigImgBoxH = finalTarget.height;
             this.bigImgBoxRadius = 0;
           });
-          this.getUIContext().animateTo({ duration: 220, curve: Motion.std }, () => {
+          this.getUIContext().animateTo({
+            duration: Motion.scaleDuration(220, undefined, 140),
+            curve: Motion.smoothDecel,
+            expectedFrameRateRange: Motion.highPriorityFrameRate()
+          }, () => {
             this.bigImgBgOpacity = 1;
           });
-          this.getUIContext().animateTo({ duration: 200, delay: 90, curve: Motion.std }, () => {
+          this.getUIContext().animateTo({
+            duration: Motion.scaleDuration(200, undefined, 120),
+            delay: Motion.scaleDelay(85),
+            curve: Motion.std
+          }, () => {
             this.bigImgChromeOpacity = 1;
           });
         } catch (_e) {
+          Motion.endTransitionPriority('big_img');
           this.bigImgBoxX = finalTarget.left;
           this.bigImgBoxY = finalTarget.top;
           this.bigImgBoxW = finalTarget.width;
@@ -910,7 +923,7 @@ struct Index {
           this.bigImgBgOpacity = 1;
           this.bigImgChromeOpacity = 1;
         }
-        this.scheduleHeroToContentHandoff(seq, 290);
+        this.scheduleHeroToContentHandoff(seq, Motion.scaleDuration(290, undefined, 195));
       }, 16);
     } else {
       this.bigImgBoxX = 0;
@@ -929,7 +942,11 @@ struct Index {
           return;
         }
         try {
-          this.getUIContext().animateTo({ duration: 210, curve: Motion.std }, () => {
+          this.getUIContext().animateTo({
+            duration: Motion.scaleDuration(210, undefined, 130),
+            curve: Motion.smoothDecel,
+            expectedFrameRateRange: Motion.highPriorityFrameRate()
+          }, () => {
             this.bigImgBgOpacity = 1;
             this.bigImgChromeOpacity = 1;
             this.bigImgFadeScale = 1;
@@ -969,7 +986,10 @@ struct Index {
       const winH: number = this.winHeightVp > 100 ? this.winHeightVp : HeroTransition.currentWinH();
       const target: HeroRectVp = HeroTransition.computeImageTargetRect(natW, natH, winW, winH);
       try {
-        this.getUIContext().animateTo({ curve: HeroTransition.imageOpenSpring }, () => {
+        this.getUIContext().animateTo({
+          curve: HeroTransition.imageOpenSpringFor(),
+          expectedFrameRateRange: Motion.highPriorityFrameRate()
+        }, () => {
           this.bigImgBoxX = target.left;
           this.bigImgBoxY = target.top;
           this.bigImgBoxW = target.width;
@@ -992,6 +1012,7 @@ struct Index {
     if (seq !== this.bigImgAnimSeq) {
       return;
     }
+    Motion.endTransitionPriority('big_img');
     this.clearBigImgTimers();
     this.bigImgClosing = false;
     this.bigImgDragging = false;
@@ -1367,10 +1388,13 @@ struct Index {
       return;
     }
     this.bigImgContentVisible = false;
+    const closeDur: number = Motion.scaleDuration(250, undefined, 170);
+    Motion.beginTransitionPriority('big_img', closeDur + 120);
     try {
       this.getUIContext().animateTo({
-        duration: 245,
-        curve: HeroTransition.closeCurve,
+        duration: closeDur,
+        curve: HeroTransition.playerCloseCurveFor(),
+        expectedFrameRateRange: Motion.highPriorityFrameRate(),
         onFinish: () => {
           this.finalizeBigImgClosed(seq);
         }
@@ -1383,8 +1407,6 @@ struct Index {
         this.bigImgDragX = 0;
         this.bigImgDragY = 0;
         this.bigImgDragScale = 1;
-      });
-      this.getUIContext().animateTo({ duration: 190, curve: Motion.std }, () => {
         this.bigImgBgOpacity = 0;
         this.bigImgChromeOpacity = 0;
       });
@@ -1422,7 +1444,7 @@ struct Index {
     // 兜底定时器，确保即使切后台打断 animateTo 也能安全关闭模态层
     this.scheduleBigImgTimer(() => {
       this.finalizeBigImgClosed(seq);
-    }, 390);
+    }, Motion.scaleDuration(400, undefined, 280));
 
     if (canHeroClose && retRect !== null && this.bigImgSource !== null) {
       const retRadius: number = this.bigImgSource.radiusVp;
@@ -1451,8 +1473,9 @@ struct Index {
     } else {
       try {
         this.getUIContext().animateTo({
-          duration: 185,
-          curve: Motion.std,
+          duration: Motion.scaleDuration(185, undefined, 120),
+          curve: Motion.smoothDecel,
+          expectedFrameRateRange: Motion.highPriorityFrameRate(),
           onFinish: () => {
             this.finalizeBigImgClosed(seq);
           }
@@ -2991,21 +3014,26 @@ struct Index {
             }
           }
         })
-      // 大图查看器左右方向键切图锚点（仅在多图大图打开时启用，避免抢占常规输入框方向键）
-      Row()
-        .width(0)
-        .height(0)
-        .enabled(this.bigImgOpen && this.bigImgUrls.length > 1)
-        .keyboardShortcut(FunctionKey.DPAD_LEFT, [], () => {
-          this.handleBigImgStep(-1);
-        })
-        .keyboardShortcut(FunctionKey.DPAD_RIGHT, [], () => {
-          this.handleBigImgStep(1);
-        })
+      // 大图查看器左右方向键切图锚点（仅在多图大图打开时动态挂载，避免在浅层节点拦截播放页方向键与常规输入框方向键）
+      if (this.bigImgOpen && this.bigImgUrls.length > 1) {
+        Row()
+          .width(0)
+          .height(0)
+          .hitTestBehavior(HitTestMode.None)
+          .keyboardShortcut(FunctionKey.DPAD_LEFT, [], () => {
+            this.handleBigImgStep(-1);
+          })
+          .keyboardShortcut(FunctionKey.DPAD_RIGHT, [], () => {
+            this.handleBigImgStep(1);
+          })
+      }
     }
     .id('balabala_theme_root')
     .width('100%')
     .height('100%')
+    .onKeyEvent((ev: KeyEvent): boolean => {
+      return KeyboardShortcuts.dispatchKeyEvent(ev);
+    })
     .backgroundColor(this.playerFullscreenActive ? '#000000' : this.themeBg)
     .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM, SafeAreaEdge.START, SafeAreaEdge.END])
     .keyboardShortcut(FunctionKey.ESC, [], () => {

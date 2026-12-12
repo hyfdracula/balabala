@@ -273,9 +273,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_motion_anim',
-    title: '交互动效、条目入场动效与一镜到底转场',
+    title: '交互动效、动画速度（优雅 / 均衡 / 快速）与一镜到底转场',
     subtitle: '外观与显示 → 高级视觉与光感 → 动效与转场',
-    keywords: '交互动效 动效 减弱动态效果 灵动 经典 条目入场动效 入场动效 缩放展开 微亮落位 上浮 首页动效 一镜到底 转场 共享元素',
+    keywords: '交互动效 动效 动画速度 速度 优雅 均衡 快速 非线性 变速 减弱动态效果 灵动 经典 条目入场动效 入场动效 缩放展开 微亮落位 上浮 首页动效 一镜到底 转场 共享元素 全屏动画 流畅 掉帧',
     group: '外观与显示',
     route: 'settings_advanced_visual',
     anchorId: 'motion',

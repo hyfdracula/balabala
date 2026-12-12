@@ -210,6 +210,11 @@ export struct ShellPage {
 
   @State private tabIdx: number = 0;
   @State private tabSwitchTick: number = -1;
+  @State private tabContentOpacity: number = 1;
+  @State private tabContentShiftX: number = 0;
+  @State private tabContentScale: number = 1;
+  @State private tabAnimSeq: number = 0;
+  private tabAnimTimer: number = -1;
   @State private dockHostWidthVp: number = 0;
   @State private dockLayoutReady: boolean = false;
   @State private dockSwapElevated: boolean = false;
@@ -242,6 +247,11 @@ export struct ShellPage {
     if (this.dockReadyTimer >= 0) {
       clearTimeout(this.dockReadyTimer);
       this.dockReadyTimer = -1;
+    }
+    if (this.tabAnimTimer >= 0) {
+      clearTimeout(this.tabAnimTimer);
+      this.tabAnimTimer = -1;
+      Motion.endTransitionPriority('shell_tab');
     }
     this.clearDockSwapTimers();
   }
@@ -469,12 +479,73 @@ export struct ShellPage {
     this.ensureCurrentTabVisible();
   }
 
+  private animateTabTransition(prevIdx: number, nextIdx: number): void {
+    if (this.tabAnimTimer >= 0) {
+      clearTimeout(this.tabAnimTimer);
+      this.tabAnimTimer = -1;
+    }
+    if (PrefsStore.settings().reduceMotion || this.windowRotating) {
+      this.tabContentOpacity = 1;
+      this.tabContentShiftX = 0;
+      this.tabContentScale = 1;
+      return;
+    }
+    const visualOrder = (idx: number): number => {
+      if (idx === 0) { return 0; }
+      if (idx === 1) { return 1; }
+      if (idx === 3) { return 2; }
+      return 3;
+    };
+    const dir: number = visualOrder(nextIdx) >= visualOrder(prevIdx) ? 1 : -1;
+    const seq: number = ++this.tabAnimSeq;
+    const animOpts: AnimateParam = Motion.tabSwitchAnim();
+    const durMs: number = animOpts.duration !== undefined ? animOpts.duration : 220;
+    Motion.beginTransitionPriority('shell_tab', durMs + 60);
+    try {
+      this.getUIContext().animateToImmediately({ duration: 0 }, () => {
+        this.tabContentOpacity = 0.01;
+        this.tabContentShiftX = dir * 14;
+        this.tabContentScale = 0.988;
+      });
+      this.getUIContext().animateTo({
+        duration: durMs,
+        curve: animOpts.curve,
+        expectedFrameRateRange: Motion.highPriorityFrameRate(),
+        onFinish: () => {
+          if (seq === this.tabAnimSeq) {
+            Motion.endTransitionPriority('shell_tab');
+          }
+        }
+      }, () => {
+        this.tabContentOpacity = 1;
+        this.tabContentShiftX = 0;
+        this.tabContentScale = 1;
+      });
+    } catch (_e) {
+      this.tabContentOpacity = 1;
+      this.tabContentShiftX = 0;
+      this.tabContentScale = 1;
+      Motion.endTransitionPriority('shell_tab');
+    }
+    this.tabAnimTimer = setTimeout(() => {
+      this.tabAnimTimer = -1;
+      if (seq === this.tabAnimSeq) {
+        this.tabContentOpacity = 1;
+        this.tabContentShiftX = 0;
+        this.tabContentScale = 1;
+        Motion.endTransitionPriority('shell_tab');
+      }
+    }, durMs + 80);
+  }
+
   private onExternalShellTab(): void {
     const visibleTabs: number[] = resolveVisiblePrimaryTabIndices(
       this.dockCustomOn, this.dockCapsuleItemsKey, this.listenEntryOn, this.dockBottomSlotsKey, this.dockTopItemsKey
     );
     if (visibleTabs.indexOf(this.externalShellTab) >= 0 && this.externalShellTab !== this.tabIdx) {
+      const prev: number = this.tabIdx;
       this.tabIdx = this.externalShellTab;
+      this.animateTabTransition(prev, this.externalShellTab);
       setDockHidden(false);
       setTopBarHidden(false);
     }
@@ -487,8 +558,10 @@ export struct ShellPage {
       return;
     }
     Haptics.tap();
+    const prev: number = this.tabIdx;
     this.tabIdx = i;
     this.tabSwitchTick = this.tabSwitchTick < 0 ? 1 : (this.tabSwitchTick + 1);
+    this.animateTabTransition(prev, i);
     AppStorage.setOrCreate('shellTab', i);
     setDockHidden(false);
     setTopBarHidden(false);
@@ -1429,6 +1502,9 @@ export struct ShellPage {
       }
       .width('100%')
       .height('100%')
+      .opacity(this.tabContentOpacity)
+      .translate({ x: this.tabContentShiftX })
+      .scale({ x: this.tabContentScale, y: this.tabContentScale })
 
       // 独立悬浮底栏浮岛层
       this.floatingDockBar()

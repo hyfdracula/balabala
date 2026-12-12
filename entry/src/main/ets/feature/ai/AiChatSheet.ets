@@ -1,5 +1,6 @@
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { MarkdownTextView } from '../../common/MarkdownText';
 import { Mat } from '../../common/Mat';
 import { Toast } from '../../common/Toast';
@@ -96,12 +97,14 @@ export struct AiSubtitleChatView {
   private chatScroller: Scroller = new Scroller();
   private autoFollowBottom: boolean = true;
   private scrollTimer: number = -1;
+  private readonly inputFocusToken: string = KeyboardShortcuts.allocId('ai_chat_input');
 
   aboutToAppear(): void {
     this.loadForVideo();
   }
 
   aboutToDisappear(): void {
+    KeyboardShortcuts.setTextInputFocused(this.inputFocusToken, false);
     if (this.scrollTimer >= 0) {
       clearTimeout(this.scrollTimer);
       this.scrollTimer = -1;
@@ -699,6 +702,8 @@ export struct AiSubtitleChatView {
             .borderRadius(Tokens.rPill)
             .padding({ left: 14, right: 14 })
             .onChange((v: string) => { this.draft = v; })
+            .onFocus(() => { KeyboardShortcuts.setTextInputFocused(this.inputFocusToken, true); })
+            .onBlur(() => { KeyboardShortcuts.setTextInputFocused(this.inputFocusToken, false); })
             .onSubmit(() => { void this.sendMessage(this.draft); })
 
           Text(this.streaming || this.preparingTranscript ? '...' : '发送')

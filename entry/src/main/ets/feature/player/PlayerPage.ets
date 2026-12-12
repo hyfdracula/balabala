@@ -1,3 +1,4 @@
+import { LengthMetrics } from '@kit.ArkUI';
 import { audio, AVVolumePanel } from '@kit.AudioKit';
 import { avSession } from '@kit.AVSessionKit';
 import { BusinessError, commonEventManager } from '@kit.BasicServicesKit';
@@ -30,17 +31,29 @@ import {
 import { InAppPipHandoff, InAppPipManager } from '../../common/InAppPip';
 import {
   hasModifierKey,
+  KEY_COMMA,
   KEY_D,
   KEY_DPAD_DOWN,
   KEY_DPAD_LEFT,
   KEY_DPAD_RIGHT,
   KEY_DPAD_UP,
+  KEY_EQUALS,
   KEY_F,
   KEY_J,
   KEY_K,
   KEY_L,
   KEY_LEFT_BRACKET,
   KEY_M,
+  KEY_MEDIA_FAST_FORWARD,
+  KEY_MEDIA_NEXT,
+  KEY_MEDIA_PAUSE,
+  KEY_MEDIA_PLAY,
+  KEY_MEDIA_PLAY_PAUSE,
+  KEY_MEDIA_PREVIOUS,
+  KEY_MEDIA_REWIND,
+  KEY_MINUS,
+  KEY_PERIOD,
+  KEY_PLUS,
   KEY_RIGHT_BRACKET,
   KEY_SPACE,
   KeyboardShortcuts
@@ -298,6 +311,8 @@ export struct PlayerPage {
   @StorageLink('dafeiyuStatsTick') dafeiyuStatsTick: number = 0;
   @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
   @StorageLink('authRefreshTick') @Watch('onAuthRefresh') authRefreshTick: number = 0;
+  @StorageLink('bigImg') bigImg: string = '';
+  @StorageLink('kbdTextInputFocused') kbdTextInputFocused: boolean = false;
 
   // 播放状态
   @State private currentBvid: string = '';
@@ -376,6 +391,7 @@ export struct PlayerPage {
   @State private switchPanelTx: number = 0;
   @State private switchPanelTy: number = 0;
   @State private switchPanelOpacity: number = 1;
+  @State private panelFsOpacity: number = 1;
   @State private mountedSheetsMask: number = 0;
   @State private isOrientationTransitioning: boolean = false;
 
@@ -401,7 +417,11 @@ export struct PlayerPage {
   private heroPipRevealTimer: number = -1;
   private heroDeferredPopTimer: number = -1;
   private heroPostSettleTimer: number = -1;
+  private heroPostStage1Timer: number = -1;
+  private heroPostStage2Timer: number = -1;
+  private heroPostStage3Timer: number = -1;
   private heroPanelPreloadTimer: number = -1;
+  private postFsFlushTimer: number = -1;
   private heroPopSnapSeq: number = 0;
   private secondaryDeferredForHero: boolean = false;
   private pendingDetailAfterHero: VideoDetailModel | null = null;
@@ -827,6 +847,11 @@ export struct PlayerPage {
   private lastCommentLinkTapAt: number = 0;
   private lastCommentLongPressAt: number = 0;
   private readonly shortcutId: string = KeyboardShortcuts.allocId('player');
+  private readonly keyAnchorId: string = KeyboardShortcuts.allocId('player_key_anchor');
+  private lastHandledKeyTs: number = -1;
+  private lastHandledKeyCode: number = -1;
+  private lastHandledKeyAt: number = 0;
+  private keyFocusTimer: number = -1;
   private commentListScroller: Scroller = new Scroller();
   private videoCollapseChangedAt: number = 0;
   private commentCollapseDragAccum: number = 0;
@@ -1125,7 +1150,7 @@ export struct PlayerPage {
   }
 
   private isTransitionAnimationBusy(): boolean {
-    return this.heroPushRunning || this.inPlaceSwitchRunning || this.isFullscreenTransitionBusy();
+    return (this.heroActive && !this.popCommitted) || this.heroPushRunning || this.inPlaceSwitchRunning || this.isFullscreenTransitionBusy();
   }
 
   private ensureDeferredPlayerServices(): void {
@@ -1258,7 +1283,11 @@ export struct PlayerPage {
     }
     if (animateStage && willExpandCollapsed) {
       try {
-        this.getUIContext().animateTo({ duration: 220, curve: Curve.FastOutSlowIn }, applyRight);
+        this.getUIContext().animateTo({
+          duration: Motion.scaleDuration(220, undefined, 140),
+          curve: HeroTransition.switchCurveFor(),
+          expectedFrameRateRange: Motion.highPriorityFrameRate()
+        }, applyRight);
         return;
       } catch (_e) {
       }
@@ -1341,7 +1370,11 @@ export struct PlayerPage {
     };
     if (animateStage && willExpandCollapsed) {
       try {
-        this.getUIContext().animateTo({ duration: 220, curve: Curve.FastOutSlowIn }, applyTab);
+        this.getUIContext().animateTo({
+          duration: Motion.scaleDuration(220, undefined, 140),
+          curve: HeroTransition.switchCurveFor(),
+          expectedFrameRateRange: Motion.highPriorityFrameRate()
+        }, applyTab);
         return;
       } catch (_e) {
       }
@@ -1881,6 +1914,7 @@ export struct PlayerPage {
     } else {
       this.infoPanelMounted = true;
     }
+    this.panelFsOpacity = this.isFullscreen ? 0 : 1;
     this.stageW = this.effectiveStageW();
     this.stageH = this.effectiveStageH();
     this.panelWinW = this.winWidthVp > 100 ? this.winWidthVp : 390;
@@ -2362,6 +2396,18 @@ export struct PlayerPage {
       clearTimeout(this.heroPostSettleTimer);
       this.heroPostSettleTimer = -1;
     }
+    if (this.heroPostStage1Timer >= 0) {
+      clearTimeout(this.heroPostStage1Timer);
+      this.heroPostStage1Timer = -1;
+    }
+    if (this.heroPostStage2Timer >= 0) {
+      clearTimeout(this.heroPostStage2Timer);
+      this.heroPostStage2Timer = -1;
+    }
+    if (this.heroPostStage3Timer >= 0) {
+      clearTimeout(this.heroPostStage3Timer);
+      this.heroPostStage3Timer = -1;
+    }
     if (this.heroPanelPreloadTimer >= 0) {
       clearTimeout(this.heroPanelPreloadTimer);
       this.heroPanelPreloadTimer = -1;
@@ -2387,6 +2433,7 @@ export struct PlayerPage {
   private resetInPlaceSwitchAnim(): void {
     this.inPlaceSwitchSeq += 1;
     this.clearInPlaceSwitchTimer();
+    Motion.endTransitionPriority('player_switch');
     this.inPlaceSwitchRunning = false;
     this.switchFlyActive = false;
     this.switchFlyCover = '';
@@ -2476,11 +2523,14 @@ export struct PlayerPage {
       HeroTransition.isEnabled();
 
     this.inPlaceSwitchRunning = true;
-    const durMs: number = canFlyCover ? 260 : 230;
+    const durMs: number = HeroTransition.switchDuration(canFlyCover);
+    const switchCurve: ICurve = HeroTransition.switchCurveFor();
+    Motion.beginTransitionPriority('player_switch', durMs + 140);
     this.inPlaceSwitchTimer = setTimeout(() => {
       this.inPlaceSwitchTimer = -1;
+      Motion.endTransitionPriority('player_switch');
       this.finishInPlaceSwitchAnim(seq);
-    }, durMs + 90);
+    }, durMs + 110);
 
     if (canFlyCover && snap !== null) {
       const winW: number = this.rootBoxW > 100 ? this.rootBoxW : (this.winWidthVp > 100 ? this.winWidthVp : snap.winW);
@@ -2513,8 +2563,10 @@ export struct PlayerPage {
       try {
         this.getUIContext().animateTo({
           duration: durMs,
-          curve: HeroTransition.switchCurve,
+          curve: switchCurve,
+          expectedFrameRateRange: Motion.highPriorityFrameRate(),
           onFinish: () => {
+            Motion.endTransitionPriority('player_switch');
             this.finishInPlaceSwitchAnim(seq);
           }
         }, () => {
@@ -2529,6 +2581,7 @@ export struct PlayerPage {
           this.switchPanelOpacity = 1;
         });
       } catch (_e) {
+        Motion.endTransitionPriority('player_switch');
         this.finishInPlaceSwitchAnim(seq);
       }
       return;
@@ -2551,8 +2604,10 @@ export struct PlayerPage {
     try {
       this.getUIContext().animateTo({
         duration: durMs,
-        curve: HeroTransition.switchCurve,
+        curve: switchCurve,
+        expectedFrameRateRange: Motion.highPriorityFrameRate(),
         onFinish: () => {
+          Motion.endTransitionPriority('player_switch');
           this.finishInPlaceSwitchAnim(seq);
         }
       }, () => {
@@ -2565,6 +2620,7 @@ export struct PlayerPage {
         this.switchPanelOpacity = 1;
       });
     } catch (_e) {
+      Motion.endTransitionPriority('player_switch');
       this.finishInPlaceSwitchAnim(seq);
     }
   }
@@ -2575,12 +2631,14 @@ export struct PlayerPage {
       return;
     }
     const seq: number = this.inPlaceSwitchSeq;
-    const durMs: number = 240;
+    const durMs: number = HeroTransition.switchDuration(false);
     this.inPlaceSwitchRunning = true;
+    Motion.beginTransitionPriority('player_switch', durMs + 140);
     this.inPlaceSwitchTimer = setTimeout(() => {
       this.inPlaceSwitchTimer = -1;
+      Motion.endTransitionPriority('player_switch');
       this.finishInPlaceSwitchAnim(seq);
-    }, durMs + 90);
+    }, durMs + 110);
 
     this.flushStartFrame(() => {
       if (prevCover !== '' && !this.audioOnlyMode) {
@@ -2599,8 +2657,10 @@ export struct PlayerPage {
     try {
       this.getUIContext().animateTo({
         duration: durMs,
-        curve: HeroTransition.closeCurve,
+        curve: HeroTransition.playerCloseCurveFor(),
+        expectedFrameRateRange: Motion.highPriorityFrameRate(),
         onFinish: () => {
+          Motion.endTransitionPriority('player_switch');
           this.finishInPlaceSwitchAnim(seq);
         }
       }, () => {
@@ -2613,6 +2673,7 @@ export struct PlayerPage {
         this.switchPanelOpacity = 1;
       });
     } catch (_e) {
+      Motion.endTransitionPriority('player_switch');
       this.finishInPlaceSwitchAnim(seq);
     }
   }
@@ -2844,36 +2905,20 @@ export struct PlayerPage {
     this.heroPopFrozen = true;
   }
 
+  /**
+   * 4 阶段分帧错峰提交转场后挂起的内容与系统 IPC，彻底避免转场落地瞬间单帧爆发式重建/解析导致掉帧：
+   * - Stage 0（落地首帧）：仅同步轻量进度、HDR 广色域与键盘叶焦点；
+   * - Stage 1（+32ms）：提交视频详情头（标题/UP 主/互动数）；
+   * - Stage 2（+86ms）：挂载弹幕画布、提交相关推荐与首段弹幕合并；
+   * - Stage 3（+150ms）：释放次要请求（评论/AI/空降）、挂载副面板预热与系统旋转/重力/PiP IPC。
+   */
   private flushPostHeroDeferredWork(): void {
     if (this.pageDisposed || !this.pageActive || this.heroActive || this.isTransitionAnimationBusy()) {
       return;
     }
-    if (!this.heroDanmakuMounted) {
-      this.heroDanmakuMounted = true;
-    }
-    if (!this.heroPanelPreloadReady && this.heroPanelPreloadTimer < 0) {
-      this.heroPanelPreloadTimer = setTimeout(() => {
-        this.heroPanelPreloadTimer = -1;
-        if (!this.pageDisposed && !this.popCommitted) {
-          this.heroPanelPreloadReady = true;
-        }
-      }, 110);
-    }
-    if (this.deferredPostPushShownSync) {
-      this.deferredPostPushShownSync = false;
-      const cfgSync: AppSettings = PrefsStore.settings();
-      if (!this.isFullscreen) {
-        void SafeArea.syncPlayerAutoRotatePolicy(cfgSync.autoRotatePlayer, this.isFullscreen, this.isPortraitVideo());
-      }
-      this.syncGravitySensorWatch();
-      this.syncAutoSystemPiP();
-      if (!this.hasAnySheetOpen()) {
-        try {
-          this.getUIContext().getFocusController().requestFocus('balabala_player_key_host');
-        } catch (_fe) {
-        }
-      }
-    }
+    const canProceed = (): boolean => !this.pageDisposed && this.pageActive && !this.popCommitted && !this.heroActive && !this.isTransitionAnimationBusy();
+
+    // Stage 0：轻量瞬时同步（<1ms）
     if (!this.isDraggingSlider && this.latestTimeUpdateMs > 0 && this.latestTimeUpdateMs !== this.currentMs) {
       this.currentMs = this.latestTimeUpdateMs;
     }
@@ -2883,47 +2928,100 @@ export struct PlayerPage {
         SafeArea.enterWideGamut(this.wideGamutToken);
       }
     }
-    const deferredDetail: VideoDetailModel | null = this.pendingDetailAfterHero;
-    const deferredCid: number = this.pendingDetailCidAfterHero;
-    const deferredSeq: number = this.pendingDetailSeqAfterHero;
-    this.pendingDetailAfterHero = null;
-    this.pendingDetailCidAfterHero = 0;
-    this.pendingDetailSeqAfterHero = 0;
-    if (deferredDetail !== null && deferredSeq === this.videoSessionSeq &&
-      (deferredDetail.bvid === this.currentBvid ||
-        (deferredDetail.aid > 0 && deferredDetail.aid === this.currentAid))) {
-      this.applyLoadedDetail(deferredDetail, deferredCid);
+    this.ensurePlayerKeyFocus();
+
+    // Stage 1：独立一帧提交视频详情头，避免与 Surface 挂载挤在同一帧
+    if (this.heroPostStage1Timer >= 0) {
+      clearTimeout(this.heroPostStage1Timer);
+      this.heroPostStage1Timer = -1;
     }
-    const deferredRelated: VideoCardItem[] | null = this.pendingRelatedAfterTransition;
-    const deferredRelBvid: string = this.pendingRelatedBvidAfterTransition;
-    const deferredRelSeq: number = this.pendingRelatedSeqAfterTransition;
-    this.pendingRelatedAfterTransition = null;
-    this.pendingRelatedBvidAfterTransition = '';
-    this.pendingRelatedSeqAfterTransition = 0;
-    if (deferredRelated !== null && deferredRelSeq === this.videoSessionSeq && deferredRelBvid === this.currentBvid) {
-      this.related = deferredRelated;
-      if (deferredRelated.length > 0 && !this.isFullscreen) {
-        this.triggerRelatedEnterAnim(72);
+    this.heroPostStage1Timer = setTimeout(() => {
+      this.heroPostStage1Timer = -1;
+      if (!canProceed()) {
+        return;
       }
+      const deferredDetail: VideoDetailModel | null = this.pendingDetailAfterHero;
+      const deferredCid: number = this.pendingDetailCidAfterHero;
+      const deferredSeq: number = this.pendingDetailSeqAfterHero;
+      this.pendingDetailAfterHero = null;
+      this.pendingDetailCidAfterHero = 0;
+      this.pendingDetailSeqAfterHero = 0;
+      if (deferredDetail !== null && deferredSeq === this.videoSessionSeq &&
+        (deferredDetail.bvid === this.currentBvid ||
+          (deferredDetail.aid > 0 && deferredDetail.aid === this.currentAid))) {
+        this.applyLoadedDetail(deferredDetail, deferredCid);
+      }
+    }, 32);
+
+    // Stage 2：错峰挂载弹幕画布、相关推荐卡片与首段弹幕归并
+    if (this.heroPostStage2Timer >= 0) {
+      clearTimeout(this.heroPostStage2Timer);
+      this.heroPostStage2Timer = -1;
     }
-    const deferredDm: DanmakuItem[] | null = this.pendingDanmakuSegAfterTransition;
-    const deferredDmCid: number = this.pendingDanmakuCidAfterTransition;
-    this.pendingDanmakuSegAfterTransition = null;
-    this.pendingDanmakuCidAfterTransition = 0;
-    if (deferredDm !== null && deferredDm.length > 0 && deferredDmCid === this.currentCid) {
-      const merged: DanmakuItem[] = this.mergeDanmakuItems(this.danmakus, deferredDm);
-      this.danmakus = merged;
-      this.dmHitBridge.setItems(merged);
-      this.tryBuildLocalHighEnergy();
+    this.heroPostStage2Timer = setTimeout(() => {
+      this.heroPostStage2Timer = -1;
+      if (!canProceed()) {
+        return;
+      }
+      if (!this.heroDanmakuMounted) {
+        this.heroDanmakuMounted = true;
+      }
+      const deferredRelated: VideoCardItem[] | null = this.pendingRelatedAfterTransition;
+      const deferredRelBvid: string = this.pendingRelatedBvidAfterTransition;
+      const deferredRelSeq: number = this.pendingRelatedSeqAfterTransition;
+      this.pendingRelatedAfterTransition = null;
+      this.pendingRelatedBvidAfterTransition = '';
+      this.pendingRelatedSeqAfterTransition = 0;
+      if (deferredRelated !== null && deferredRelSeq === this.videoSessionSeq && deferredRelBvid === this.currentBvid) {
+        this.related = deferredRelated;
+        if (deferredRelated.length > 0 && !this.isFullscreen) {
+          this.triggerRelatedEnterAnim(72);
+        }
+      }
+      const deferredDm: DanmakuItem[] | null = this.pendingDanmakuSegAfterTransition;
+      const deferredDmCid: number = this.pendingDanmakuCidAfterTransition;
+      this.pendingDanmakuSegAfterTransition = null;
+      this.pendingDanmakuCidAfterTransition = 0;
+      if (deferredDm !== null && deferredDm.length > 0 && deferredDmCid === this.currentCid) {
+        const merged: DanmakuItem[] = this.mergeDanmakuItems(this.danmakus, deferredDm);
+        this.danmakus = merged;
+        this.dmHitBridge.setItems(merged);
+        this.tryBuildLocalHighEnergy();
+      }
+    }, 86);
+
+    // Stage 3：错峰挂载非首屏副面板、释放次要请求与窗口/传感器/PiP 系统 IPC
+    if (this.heroPostStage3Timer >= 0) {
+      clearTimeout(this.heroPostStage3Timer);
+      this.heroPostStage3Timer = -1;
     }
-    if (this.secondaryDeferredForHero) {
-      this.secondaryDeferredForHero = false;
-      this.flushPendingSecondaryLoads();
-    }
-    if (this.deferredPipSyncAfterTransition) {
-      this.deferredPipSyncAfterTransition = false;
-      this.syncAutoSystemPiP();
-    }
+    this.heroPostStage3Timer = setTimeout(() => {
+      this.heroPostStage3Timer = -1;
+      if (!canProceed()) {
+        return;
+      }
+      if (!this.heroPanelPreloadReady) {
+        this.heroPanelPreloadReady = true;
+      }
+      if (this.secondaryDeferredForHero) {
+        this.secondaryDeferredForHero = false;
+        this.flushPendingSecondaryLoads();
+      }
+      if (this.deferredPostPushShownSync) {
+        this.deferredPostPushShownSync = false;
+        const cfgSync: AppSettings = PrefsStore.settings();
+        if (!this.isFullscreen) {
+          void SafeArea.syncPlayerAutoRotatePolicy(cfgSync.autoRotatePlayer, this.isFullscreen, this.isPortraitVideo());
+        }
+        this.syncGravitySensorWatch();
+        this.syncAutoSystemPiP();
+        this.ensurePlayerKeyFocus();
+      }
+      if (this.deferredPipSyncAfterTransition) {
+        this.deferredPipSyncAfterTransition = false;
+        this.syncAutoSystemPiP();
+      }
+    }, 150);
   }
 
   private stageCoverFit(): ImageFit {
@@ -3088,17 +3186,20 @@ export struct PlayerPage {
         this.heroPushDoneFn = done;
         HeroTransition.beginNavTransition('push', done);
 
-        const pushDurMs: number = 300;
+        const pushDurMs: number = HeroTransition.playerOpenDuration();
+        const pageRevealDurMs: number = Math.max(150, Math.round(pushDurMs * 0.78));
+        const pageRevealDelayMs: number = Math.max(20, Math.round(pushDurMs * 0.12));
         this.heroFallbackTimer = setTimeout(() => {
           this.heroFallbackTimer = -1;
           done();
-        }, 520);
+        }, pushDurMs + 240);
 
         try {
-          // 合并为 2 组纯 GPU 属性动画（零布局宽高重排，300ms 准时收敛）
+          // 合并为 2 组 120Hz 高优先级纯 GPU 非线性变速动画（零布局宽高重排，优雅/均衡/快速三档同步变速）
           this.getUIContext().animateTo({
             duration: pushDurMs,
-            curve: HeroTransition.playerOpenCurve,
+            curve: HeroTransition.playerOpenCurveFor(),
+            expectedFrameRateRange: Motion.highPriorityFrameRate(),
             onFinish: () => {
               done();
             }
@@ -3111,9 +3212,10 @@ export struct PlayerPage {
             this.heroScrimAlpha = this.themeDark ? 0.40 : 0.24;
           });
           this.getUIContext().animateTo({
-            duration: 230,
-            delay: 40,
-            curve: Motion.std
+            duration: pageRevealDurMs,
+            delay: pageRevealDelayMs,
+            curve: Motion.smoothDecel,
+            expectedFrameRateRange: Motion.highPriorityFrameRate()
           }, () => {
             this.heroPageOpacity = 1;
             this.heroPageScale = 1;
@@ -3226,24 +3328,27 @@ export struct PlayerPage {
           this.heroActive = true;
         });
 
-        const closeDurMs: number = toPip ? 270 : 280;
+        const closeDurMs: number = HeroTransition.playerCloseDuration(toPip);
+        const pageExitDurMs: number = Math.max(90, Math.round(closeDurMs * 0.48));
+        const flyTailDurMs: number = Math.max(45, Math.round(closeDurMs * 0.20));
         this.heroFallbackTimer = setTimeout(() => {
           this.heroFallbackTimer = -1;
           done();
-        }, 440);
+        }, closeDurMs + 180);
 
         if (toPip) {
           this.heroPipRevealTimer = setTimeout(() => {
             this.heroPipRevealTimer = -1;
             InAppPipManager.revealFromHero();
-          }, 220);
+          }, Math.max(140, closeDurMs - 55));
         }
 
         try {
-          // 纯 GPU 归位（仅驱动独立封面图层 scale/translate 与主体层淡出，零布局重排与零 FBO 切换）
+          // 120Hz 高优先级纯 GPU 非线性变速归位（驱动独立封面图层 scale/translate 与主体层淡出，零布局重排）
           this.getUIContext().animateTo({
             duration: closeDurMs,
-            curve: HeroTransition.closeCurve,
+            curve: HeroTransition.playerCloseCurveFor(),
+            expectedFrameRateRange: Motion.highPriorityFrameRate(),
             onFinish: () => {
               done();
             }
@@ -3255,16 +3360,21 @@ export struct PlayerPage {
             this.heroFlyRadius = endTf.radius;
             this.heroScrimAlpha = 0;
           });
-          this.getUIContext().animateTo({ duration: 130, curve: Motion.std }, () => {
+          this.getUIContext().animateTo({
+            duration: pageExitDurMs,
+            curve: Motion.smoothDecel,
+            expectedFrameRateRange: Motion.highPriorityFrameRate()
+          }, () => {
             this.heroPageOpacity = 0;
             this.heroPageTy = 18;
             this.heroPageScale = 0.97;
             this.heroOverlayOpacity = 0;
           });
           this.getUIContext().animateTo({
-            duration: 55,
-            delay: closeDurMs - 55,
-            curve: Motion.std
+            duration: flyTailDurMs,
+            delay: Math.max(0, closeDurMs - flyTailDurMs),
+            curve: Motion.std,
+            expectedFrameRateRange: Motion.highPriorityFrameRate()
           }, () => {
             this.heroFlyOpacity = 0;
           });
@@ -3467,6 +3577,7 @@ export struct PlayerPage {
     this.stopTripleCharge();
     this.stopCoinCharge();
     this.coinSheetOpen = false;
+    this.panelFsOpacity = this.isFullscreen ? 0 : 1;
     this.resetHeroExitState();
     this.heroPushStarted = false;
     this.heroSource = null;
@@ -4491,7 +4602,11 @@ export struct PlayerPage {
     };
     if (animate) {
       try {
-        this.getUIContext().animateTo({ duration: 240, curve: Curve.FastOutSlowIn }, apply);
+        this.getUIContext().animateTo({
+          duration: Motion.scaleDuration(240, undefined, 150),
+          curve: HeroTransition.switchCurveFor(),
+          expectedFrameRateRange: Motion.highPriorityFrameRate()
+        }, apply);
         return;
       } catch (_e) {
       }
@@ -4794,6 +4909,75 @@ export struct PlayerPage {
     Toast.info(this.danmakuOn ? '已开启弹幕' : '已关闭弹幕');
   }
 
+  private clearKeyFocusTimer(): void {
+    if (this.keyFocusTimer >= 0) {
+      clearTimeout(this.keyFocusTimer);
+      this.keyFocusTimer = -1;
+    }
+  }
+
+  private ensurePlayerKeyFocus(delayMs: number = 0): void {
+    if (this.pageDisposed || !this.pageActive || this.hasAnySheetOpen() || KeyboardShortcuts.isTextInputFocused()) {
+      return;
+    }
+    const doFocus = (): void => {
+      if (this.pageDisposed || !this.pageActive || this.hasAnySheetOpen() || KeyboardShortcuts.isTextInputFocused()) {
+        return;
+      }
+      try {
+        this.getUIContext().getFocusController().requestFocus(this.keyAnchorId);
+      } catch (_fe) {
+        try {
+          this.getUIContext().getFocusController().requestFocus('balabala_player_key_host');
+        } catch (_fe2) {
+        }
+      }
+    };
+    if (delayMs > 0) {
+      this.clearKeyFocusTimer();
+      this.keyFocusTimer = setTimeout(() => {
+        this.keyFocusTimer = -1;
+        doFocus();
+      }, delayMs);
+    } else {
+      doFocus();
+    }
+  }
+
+  private stepKeyboardSpeed(delta: number): void {
+    if (this.param.isLive === true) {
+      return;
+    }
+    const presets: number[] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0];
+    let bestIdx: number = 2;
+    let bestDiff: number = 999;
+    for (let i = 0; i < presets.length; i++) {
+      const d: number = Math.abs(presets[i] - this.playbackSpeed);
+      if (d < bestDiff) {
+        bestDiff = d;
+        bestIdx = i;
+      }
+    }
+    const nextIdx: number = Math.max(0, Math.min(presets.length - 1, bestIdx + delta));
+    const targetSp: number = presets[nextIdx];
+    if (Math.abs(targetSp - this.playbackSpeed) > 0.01) {
+      this.applySpeed(targetSp);
+    } else {
+      Toast.info('倍速 ' + targetSp + 'x');
+    }
+  }
+
+  private seekByKeyboard(deltaMs: number): boolean {
+    if (this.param.isLive === true || this.durationMs <= 0) {
+      return false;
+    }
+    const target: number = Math.max(0, Math.min(this.durationMs, this.currentMs + deltaMs));
+    this.seekAndSync(target, true);
+    const secLabel: number = Math.round(Math.abs(deltaMs) / 1000);
+    Toast.info((deltaMs >= 0 ? '前进 ' : '后退 ') + secLabel + ' 秒 · ' + Format.durationMs(target));
+    return true;
+  }
+
   private handlePlayerShortcutAction(action: string): boolean {
     if (!this.pageActive || this.pageDisposed) {
       return false;
@@ -4817,6 +5001,20 @@ export struct PlayerPage {
       this.toggleKeyboardDanmaku();
       return true;
     }
+    if (action === 'seek_back') {
+      return this.seekByKeyboard(-5000);
+    }
+    if (action === 'seek_forward') {
+      return this.seekByKeyboard(5000);
+    }
+    if (action === 'vol_up') {
+      this.adjustKeyboardVolume(0.1);
+      return true;
+    }
+    if (action === 'vol_down') {
+      this.adjustKeyboardVolume(-0.1);
+      return true;
+    }
     if (action === 'play_pause') {
       if (this.isVideoCollapsedActive()) {
         this.resumeOrStartFromCollapsedBar();
@@ -4830,6 +5028,18 @@ export struct PlayerPage {
       }
       return true;
     }
+    if (action === 'play') {
+      if (!this.isPlaying) {
+        return this.handlePlayerShortcutAction('play_pause');
+      }
+      return true;
+    }
+    if (action === 'pause') {
+      if (this.isPlaying) {
+        return this.handlePlayerShortcutAction('play_pause');
+      }
+      return true;
+    }
     return false;
   }
 
@@ -4840,55 +5050,89 @@ export struct PlayerPage {
     if (hasModifierKey(ev)) {
       return false;
     }
+    if (KeyboardShortcuts.isTextInputFocused()) {
+      return false;
+    }
     const openImg: string | undefined = AppStorage.get<string>('bigImg');
     if ((openImg !== undefined && openImg !== '') || this.hasAnySheetOpen()) {
       return false;
     }
+    // 防止事件从叶锚点 -> 播放页宿主 -> 根容器多级冒泡时重复触发
+    const nowMs: number = Date.now();
+    const evTs: number = typeof ev.timestamp === 'number' ? ev.timestamp : -1;
+    if (evTs > 0 && evTs === this.lastHandledKeyTs && ev.keyCode === this.lastHandledKeyCode) {
+      return true;
+    }
+    if (evTs <= 0 && ev.keyCode === this.lastHandledKeyCode && (nowMs - this.lastHandledKeyAt) < 28) {
+      return true;
+    }
+    const markHandled = (): boolean => {
+      this.lastHandledKeyTs = evTs;
+      this.lastHandledKeyCode = ev.keyCode;
+      this.lastHandledKeyAt = nowMs;
+      if (ev.stopPropagation !== undefined) {
+        try {
+          ev.stopPropagation();
+        } catch (_se) {
+        }
+      }
+      return true;
+    };
+
     const code: number = ev.keyCode;
-    if (code === KEY_SPACE || code === KEY_K) {
-      return this.handlePlayerShortcutAction('play_pause');
+    if (code === KEY_SPACE || code === KEY_K || code === KEY_MEDIA_PLAY_PAUSE) {
+      return this.handlePlayerShortcutAction('play_pause') ? markHandled() : false;
+    }
+    if (code === KEY_MEDIA_PLAY) {
+      return this.handlePlayerShortcutAction('play') ? markHandled() : false;
+    }
+    if (code === KEY_MEDIA_PAUSE) {
+      return this.handlePlayerShortcutAction('pause') ? markHandled() : false;
     }
     if (code === KEY_F) {
-      return this.handlePlayerShortcutAction('fullscreen');
+      return this.handlePlayerShortcutAction('fullscreen') ? markHandled() : false;
     }
     if (code === KEY_M) {
-      return this.handlePlayerShortcutAction('mute');
+      return this.handlePlayerShortcutAction('mute') ? markHandled() : false;
     }
     if (code === KEY_D) {
-      return this.handlePlayerShortcutAction('danmaku');
+      return this.handlePlayerShortcutAction('danmaku') ? markHandled() : false;
     }
     if (this.screenLocked) {
-      return false;
+      Toast.info('请先点击左侧锁屏图标解锁');
+      return markHandled();
     }
-    if ((code === KEY_DPAD_LEFT || code === KEY_J) && this.param.isLive !== true && this.durationMs > 0) {
-      const stepMs: number = code === KEY_J ? 10000 : 5000;
-      const target: number = Math.max(0, this.currentMs - stepMs);
-      this.seekAndSync(target, true);
-      Toast.info('后退 ' + (stepMs / 1000) + ' 秒 · ' + Format.durationMs(target));
-      return true;
+    if (code === KEY_DPAD_LEFT || code === KEY_J || code === KEY_MEDIA_REWIND) {
+      const stepMs: number = code === KEY_J ? -10000 : -5000;
+      return this.seekByKeyboard(stepMs) ? markHandled() : false;
     }
-    if ((code === KEY_DPAD_RIGHT || code === KEY_L) && this.param.isLive !== true && this.durationMs > 0) {
+    if (code === KEY_DPAD_RIGHT || code === KEY_L || code === KEY_MEDIA_FAST_FORWARD) {
       const stepMs: number = code === KEY_L ? 10000 : 5000;
-      const target: number = Math.min(this.durationMs, this.currentMs + stepMs);
-      this.seekAndSync(target, true);
-      Toast.info('前进 ' + (stepMs / 1000) + ' 秒 · ' + Format.durationMs(target));
-      return true;
+      return this.seekByKeyboard(stepMs) ? markHandled() : false;
     }
-    if (code === KEY_DPAD_UP && this.isFullscreen) {
+    if ((code === KEY_DPAD_UP && this.isFullscreen) || code === KEY_EQUALS || code === KEY_PLUS) {
       this.adjustKeyboardVolume(0.1);
-      return true;
+      return markHandled();
     }
-    if (code === KEY_DPAD_DOWN && this.isFullscreen) {
+    if ((code === KEY_DPAD_DOWN && this.isFullscreen) || code === KEY_MINUS) {
       this.adjustKeyboardVolume(-0.1);
-      return true;
+      return markHandled();
     }
-    if (code === KEY_LEFT_BRACKET && this.hasPrevPartOrEp()) {
+    if (code === KEY_COMMA && this.param.isLive !== true) {
+      this.stepKeyboardSpeed(-1);
+      return markHandled();
+    }
+    if (code === KEY_PERIOD && this.param.isLive !== true) {
+      this.stepKeyboardSpeed(1);
+      return markHandled();
+    }
+    if ((code === KEY_LEFT_BRACKET || code === KEY_MEDIA_PREVIOUS) && this.hasPrevPartOrEp()) {
       this.switchPrevPartOrEp();
-      return true;
+      return markHandled();
     }
-    if (code === KEY_RIGHT_BRACKET && this.hasNextPartOrEp()) {
+    if ((code === KEY_RIGHT_BRACKET || code === KEY_MEDIA_NEXT) && this.hasNextPartOrEp()) {
       this.switchNextPartOrEp();
-      return true;
+      return markHandled();
     }
     return false;
   }
@@ -4897,6 +5141,7 @@ export struct PlayerPage {
     KeyboardShortcuts.registerBackHandler(this.shortcutId, (): boolean => {
       if (this.closeTopOpenSheet()) {
         Haptics.soft();
+        this.ensurePlayerKeyFocus(60);
         return true;
       }
       if (this.screenLocked) {
@@ -4908,6 +5153,9 @@ export struct PlayerPage {
     });
     KeyboardShortcuts.registerPlayerActionHandler(this.shortcutId, (action: string): boolean => {
       return this.handlePlayerShortcutAction(action);
+    });
+    KeyboardShortcuts.registerKeyEventHandler(this.shortcutId, (ev: KeyEvent): boolean => {
+      return this.handlePlayerKeyEvent(ev);
     });
     KeyboardShortcuts.registerRefreshHandler(this.shortcutId, (): boolean => {
       const commentsVisible: boolean = this.isBottomDualColumnPanel()
@@ -4923,8 +5171,10 @@ export struct PlayerPage {
   }
 
   private unregisterPlayerShortcuts(): void {
+    this.clearKeyFocusTimer();
     KeyboardShortcuts.unregisterBackHandler(this.shortcutId);
     KeyboardShortcuts.unregisterPlayerActionHandler(this.shortcutId);
+    KeyboardShortcuts.unregisterKeyEventHandler(this.shortcutId);
     KeyboardShortcuts.unregisterRefreshHandler(this.shortcutId);
   }
 
@@ -5280,6 +5530,7 @@ export struct PlayerPage {
     if (this.isFullscreen) {
       this.isFullscreen = false;
       this.infoPanelMounted = true;
+      this.panelFsOpacity = 1;
       void SafeArea.setFullscreenPlayer(false, false, false, true);
     }
     this.stack.pushPathByName('up_space', upParam);
@@ -6115,6 +6366,7 @@ export struct PlayerPage {
     this.syncKeepScreenOnState(false);
     this.syncPlayerBottomFabState(false);
     this.syncFsClockTimer(true);
+    this.ensurePlayerKeyFocus(80);
   }
 
   private syncPanelViewportIfVisible(): void {
@@ -6769,6 +7021,7 @@ export struct PlayerPage {
     if (this.isFullscreen) {
       this.isFullscreen = false;
       this.infoPanelMounted = true;
+      this.panelFsOpacity = 1;
       void SafeArea.setFullscreenPlayer(false, false, false, true);
     }
     this.stack.pushPathByName('settings_ai', makeSettingsAnchorParam('asr_section'));
@@ -8405,6 +8658,7 @@ export struct PlayerPage {
     if (this.controlsVisible) {
       this.scheduleAutoHideControls();
     }
+    this.ensurePlayerKeyFocus();
   }
 
   private clearVrFovHudTimer(): void {
@@ -10526,6 +10780,7 @@ export struct PlayerPage {
         if (this.isFullscreen) {
           this.isFullscreen = false;
           this.infoPanelMounted = true;
+          this.panelFsOpacity = 1;
           void SafeArea.setFullscreenPlayer(false, false, false, true);
         }
         this.stack.pushPathByName('settings_sponsor', null);
@@ -11641,10 +11896,39 @@ export struct PlayerPage {
 
   private clearOrientationTransitionTimer(): void {
     this.isOrientationTransitioning = false;
+    Motion.endTransitionPriority('player_fs');
     if (this.orientationSettleTimer >= 0) {
       clearTimeout(this.orientationSettleTimer);
       this.orientationSettleTimer = -1;
     }
+  }
+
+  private clearPostFsFlushTimer(): void {
+    if (this.postFsFlushTimer >= 0) {
+      clearTimeout(this.postFsFlushTimer);
+      this.postFsFlushTimer = -1;
+    }
+  }
+
+  private schedulePostFullscreenFlush(delayMs: number): void {
+    this.clearPostFsFlushTimer();
+    this.postFsFlushTimer = setTimeout(() => {
+      this.postFsFlushTimer = -1;
+      if (this.pageDisposed || !this.pageActive || this.isFullscreen || this.isTransitionAnimationBusy()) {
+        return;
+      }
+      if ((this.activeTab === 'comments' || this.isBottomDualColumnPanel()) && this.pendingSecondaryLoad !== null) {
+        this.flushPendingSecondaryLoads();
+      }
+      if (this.param.isLive === true) {
+        if (this.liveDanmakuBatch.length > 0) {
+          this.flushLiveDanmakuBatch();
+        } else if (this.liveChatAutoScroll && this.liveDanmakus.length > 0) {
+          this.scheduleLiveChatScrollToBottom(false, true);
+        }
+      }
+      this.ensurePlayerKeyFocus();
+    }, Math.max(60, delayMs));
   }
 
   private onWindowRotatingChange(): void {
@@ -11652,7 +11936,7 @@ export struct PlayerPage {
       return;
     }
     if (this.windowRotating) {
-      // 在 WINDOW_WILL_ROTATE 首帧即刻冻结弹幕画布与 10Hz 进度刷新，杜绝首帧与系统旋转争抢主线程
+      // 在 WINDOW_WILL_ROTATE 首帧即刻冻结弹幕画布与 10Hz 进度刷新，升格动画优先级杜绝与系统旋转争抢主线程
       this.beginOrientationTransition(480);
       return;
     }
@@ -11672,6 +11956,7 @@ export struct PlayerPage {
 
   private beginOrientationTransition(durationMs: number = 380): void {
     this.isOrientationTransitioning = true;
+    Motion.beginTransitionPriority('player_fs', durationMs + 160);
     if (this.orientationSettleTimer >= 0) {
       clearTimeout(this.orientationSettleTimer);
       this.orientationSettleTimer = -1;
@@ -11679,6 +11964,7 @@ export struct PlayerPage {
     this.orientationSettleTimer = setTimeout(() => {
       this.orientationSettleTimer = -1;
       this.isOrientationTransitioning = false;
+      Motion.endTransitionPriority('player_fs');
       if (!this.pageDisposed) {
         const nextW: number = this.effectiveStageW();
         const nextH: number = this.effectiveStageH();
@@ -11717,6 +12003,7 @@ export struct PlayerPage {
     this.clearPendingEnterFullscreen();
     this.clearPendingExitFullscreen();
     this.clearFsControlsRevealTimer();
+    this.clearPostFsFlushTimer();
     if (this.deferredFsQualityTimer >= 0) {
       clearTimeout(this.deferredFsQualityTimer);
       this.deferredFsQualityTimer = -1;
@@ -11755,6 +12042,7 @@ export struct PlayerPage {
     const cfg: AppSettings = PrefsStore.settings();
     this.resetTransientGestureState();
     this.dismissPickedDanmaku();
+    this.panelFsOpacity = 0;
     this.isFullscreen = true;
     this.stageW = this.effectiveStageW();
     this.stageH = this.effectiveStageH();
@@ -11790,6 +12078,7 @@ export struct PlayerPage {
     this.panelSwiperInitIdx = this.panelTabIndexOf(this.activeTab);
     this.dualRightSwiperInitIdx = this.dualRightTabIndexOf(this.effectiveDualRightTab());
     this.infoPanelMounted = true;
+    this.panelFsOpacity = 0;
     this.isFullscreen = false;
     this.screenLocked = false;
     this.syncPanelViewportIfVisible();
@@ -11798,16 +12087,20 @@ export struct PlayerPage {
     this.syncKeepScreenOnState(true);
     this.syncDualColumnLayoutState();
     this.resetVideoZoom(false);
-    if ((this.activeTab === 'comments' || this.isBottomDualColumnPanel()) && this.pendingSecondaryLoad !== null) {
-      this.flushPendingSecondaryLoads();
+    // 旋转切出全屏时以 120Hz 非线性柔缓淡入下方信息区，并将次要网络/弹幕刷新错峰延后至旋转收束后，消除切出丢帧
+    try {
+      this.getUIContext().animateTo({
+        duration: Motion.scaleDuration(210, undefined, 130),
+        delay: deferControlsMs > 0 ? 45 : 0,
+        curve: HeroTransition.fullscreenCurveFor(),
+        expectedFrameRateRange: Motion.highPriorityFrameRate()
+      }, () => {
+        this.panelFsOpacity = 1;
+      });
+    } catch (_pe) {
+      this.panelFsOpacity = 1;
     }
-    if (this.param.isLive === true) {
-      if (this.liveDanmakuBatch.length > 0) {
-        this.flushLiveDanmakuBatch();
-      } else if (this.liveChatAutoScroll && this.liveDanmakus.length > 0) {
-        this.scheduleLiveChatScrollToBottom(false, true);
-      }
-    }
+    this.schedulePostFullscreenFlush(deferControlsMs > 0 ? Math.max(240, deferControlsMs + 40) : 220);
     if (this.portraitQualityBeforeFs > 0 && this.portraitQualityBeforeFs !== this.currentQuality && this.param.isLive !== true && this.currentBvid !== '') {
       const restoreQn: number = this.portraitQualityBeforeFs;
       this.portraitQualityBeforeFs = 0;
@@ -12028,12 +12321,17 @@ export struct PlayerPage {
       return;
     }
 
-    this.beginOrientationTransition(300);
+    const fsAnimDur: number = HeroTransition.fullscreenDuration();
+    this.beginOrientationTransition(fsAnimDur + 70);
+    if (!targetFullscreen && !fromRotation && !cfg.reduceMotion) {
+      this.panelFsOpacity = 0;
+    }
     const commitLayout = (): void => {
       if (!targetFullscreen) {
         this.infoPanelMounted = true;
       }
       this.isFullscreen = targetFullscreen;
+      this.panelFsOpacity = targetFullscreen ? 0 : 1;
       if (!targetFullscreen) {
         this.syncPanelViewportIfVisible();
       }
@@ -12042,7 +12340,11 @@ export struct PlayerPage {
     };
     if (!fromRotation && !cfg.reduceMotion) {
       try {
-        this.getUIContext().animateTo({ duration: 260, curve: Motion.std }, commitLayout);
+        this.getUIContext().animateTo({
+          duration: fsAnimDur,
+          curve: HeroTransition.fullscreenCurveFor(),
+          expectedFrameRateRange: Motion.highPriorityFrameRate()
+        }, commitLayout);
       } catch (_ae) {
         commitLayout();
       }
@@ -12061,16 +12363,8 @@ export struct PlayerPage {
       if (fromRotation && cfg.autoRotateReturnComments && this.param.isLive !== true && this.hasPanelTab('comments')) {
         this.selectPanelTab('comments', false);
       }
-      if ((this.activeTab === 'comments' || this.isBottomDualColumnPanel()) && this.pendingSecondaryLoad !== null) {
-        this.flushPendingSecondaryLoads();
-      }
-      if (this.param.isLive === true) {
-        if (this.liveDanmakuBatch.length > 0) {
-          this.flushLiveDanmakuBatch();
-        } else if (this.liveChatAutoScroll && this.liveDanmakus.length > 0) {
-          this.scheduleLiveChatScrollToBottom(false, true);
-        }
-      }
+      // 错峰至全屏过渡动画完全落定后再释放次要请求与直播弹幕批量刷新，消除切出瞬间丢帧
+      this.schedulePostFullscreenFlush(fsAnimDur + 40);
       if (this.portraitQualityBeforeFs > 0 && this.portraitQualityBeforeFs !== this.currentQuality && this.param.isLive !== true && this.currentBvid !== '') {
         const restoreQn: number = this.portraitQualityBeforeFs;
         this.portraitQualityBeforeFs = 0;
@@ -13104,6 +13398,7 @@ export struct PlayerPage {
     if (this.isFullscreen) {
       this.isFullscreen = false;
       this.infoPanelMounted = true;
+      this.panelFsOpacity = 1;
       void SafeArea.setFullscreenPlayer(false, false, false, true);
     }
     const routeParam: OfflineHubRouteParam = {
@@ -13515,6 +13810,7 @@ export struct PlayerPage {
         if (this.isFullscreen) {
           this.isFullscreen = false;
           this.infoPanelMounted = true;
+          this.panelFsOpacity = 1;
           void SafeArea.setFullscreenPlayer(false, false, false, true);
         }
         this.stack.pushPathByName('login', null);
@@ -15498,6 +15794,7 @@ export struct PlayerPage {
         if (this.isFullscreen) {
           this.isFullscreen = false;
           this.infoPanelMounted = true;
+          this.panelFsOpacity = 1;
           void SafeArea.setFullscreenPlayer(false, false, false, true);
         }
         this.stack.pushPathByName('settings_dafeiyu', null);
@@ -21788,7 +22085,7 @@ export struct PlayerPage {
             .width('100%')
             .height(this.isWideSplitLayout() ? '100%' : undefined)
             .border({ width: { left: this.isWideSplitLayout() ? 0.5 : 0 }, color: Tokens.lineSoft })
-            .opacity(this.switchPanelOpacity)
+            .opacity(this.switchPanelOpacity * this.panelFsOpacity)
             .translate({ x: this.switchPanelTx, y: this.switchPanelTy })
             .visibility(this.isFullscreen ? Visibility.None : Visibility.Visible)
           }
@@ -21806,8 +22103,9 @@ export struct PlayerPage {
         .scale({ x: this.heroPageScale, y: this.heroPageScale })
         .translate({ y: this.heroPageTy })
         .opacity(this.heroActive ? this.heroPageOpacity : 1)
+        .renderGroup(this.heroActive)
 
-        // 一镜到底纯 GPU 独立共享封面飞行层（尺寸固定，仅驱动 GPU scale/translate/opacity，彻底消除逐帧布局重排）
+        // 一镜到底纯 GPU 独立共享封面飞行层（尺寸固定 + 飞行期 renderGroup 单次离屏合批，彻底消除逐帧重绘与布局重排）
         if (this.heroFlyActive) {
           Stack({ alignContent: Alignment.Center }) {
             if (this.heroPopTargetPip && this.heroPopSnap !== null) {
@@ -21832,6 +22130,7 @@ export struct PlayerPage {
           .scale({ x: this.heroFlyScaleX, y: this.heroFlyScaleY, centerX: 0, centerY: 0 })
           .translate({ x: this.heroFlyTx, y: this.heroFlyTy })
           .opacity(this.heroFlyOpacity)
+          .renderGroup(true)
           .hitTestBehavior(HitTestMode.None)
         }
 
@@ -22032,12 +22331,50 @@ export struct PlayerPage {
               this.mountedSheetsMask |= 131072;
             })
         }
+        // 专用零视觉侵入叶节点键盘焦点锚点（避免容器焦点被子级 onClick/Swiper/Slider 吞噬或触控后失焦）
+        Text('')
+          .id(this.keyAnchorId)
+          .width(1)
+          .height(1)
+          .opacity(0)
+          .focusable(true)
+          .defaultFocus(true)
+          .focusBox({ strokeWidth: LengthMetrics.vp(0) })
+          .hitTestBehavior(HitTestMode.None)
+          .onKeyEvent((ev: KeyEvent): boolean => {
+            return this.handlePlayerKeyEvent(ev);
+          })
+
+        // 无焦点依赖的平板/外接键盘方向键快捷控制锚点（有弹窗、大图查看或内联输入框获焦时自动卸载，零干扰打字与切图）
+        if (this.pageActive && !this.hasAnySheetOpen() && !this.kbdTextInputFocused && this.bigImg === '') {
+          Row()
+            .width(0)
+            .height(0)
+            .hitTestBehavior(HitTestMode.None)
+            .keyboardShortcut(FunctionKey.DPAD_LEFT, [], () => {
+              this.handlePlayerShortcutAction('seek_back');
+            })
+            .keyboardShortcut(FunctionKey.DPAD_RIGHT, [], () => {
+              this.handlePlayerShortcutAction('seek_forward');
+            })
+        }
+        if (this.pageActive && this.isFullscreen && !this.hasAnySheetOpen() && !this.kbdTextInputFocused && this.bigImg === '') {
+          Row()
+            .width(0)
+            .height(0)
+            .hitTestBehavior(HitTestMode.None)
+            .keyboardShortcut(FunctionKey.DPAD_UP, [], () => {
+              this.handlePlayerShortcutAction('vol_up');
+            })
+            .keyboardShortcut(FunctionKey.DPAD_DOWN, [], () => {
+              this.handlePlayerShortcutAction('vol_down');
+            })
+        }
       }
       .id('balabala_player_key_host')
       .width('100%')
       .height('100%')
       .focusable(true)
-      .defaultFocus(true)
       .onKeyEvent((ev: KeyEvent): boolean => {
         return this.handlePlayerKeyEvent(ev);
       })
@@ -22106,12 +22443,16 @@ export struct PlayerPage {
       this.pageActive = true;
       this.enteringPip = false;
       this.openingInAppPip = false;
+      if (!this.isFullscreen && this.panelFsOpacity < 1) {
+        this.panelFsOpacity = 1;
+      }
       this.resetTransientGestureState();
       if (!this.initialOnShownCompleted && this.heroPushSurfaceDeferred) {
         // 首次一镜到底进场时 aboutToAppear 已完成同源初始化，跳过冗余的窗口/偏好/焦点同步 IPC，落定后再错峰补齐
         this.initialOnShownCompleted = true;
         this.deferredPostPushShownSync = true;
         this.registerPlayerShortcuts();
+        this.ensurePlayerKeyFocus(60);
         this.ensureAutoHideArmedIfNeeded();
         this.syncFsClockTimer(true);
         return;
@@ -22262,10 +22603,7 @@ export struct PlayerPage {
       this.syncAutoSystemPiP();
       this.registerPlayerShortcuts();
       if (!this.hasAnySheetOpen() && !restoringSubSheet) {
-        try {
-          this.getUIContext().getFocusController().requestFocus('balabala_player_key_host');
-        } catch (_fe) {
-        }
+        this.ensurePlayerKeyFocus(40);
       }
       this.ensureAutoHideArmedIfNeeded();
       this.syncFsClockTimer(true);

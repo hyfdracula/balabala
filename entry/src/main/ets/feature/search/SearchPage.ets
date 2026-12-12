@@ -394,11 +394,13 @@ export struct SearchPage {
         this.heroFallbackTimer = setTimeout(() => {
           this.heroFallbackTimer = -1;
           done();
-        }, 720);
+        }, Motion.scaleDuration(740, undefined, 480));
 
         try {
+          // 合并同相动画闭包并申请 120Hz 高优先级帧率，显著降低转场丢帧率
           this.getUIContext().animateTo({
-            curve: HeroTransition.searchOpenSpring,
+            curve: HeroTransition.searchOpenSpringFor(),
+            expectedFrameRateRange: Motion.highPriorityFrameRate(),
             onFinish: () => {
               done();
             }
@@ -409,20 +411,23 @@ export struct SearchPage {
             this.heroBoxH = winH;
             this.heroRadius = 0;
           });
-          this.getUIContext().animateTo({ duration: 180, curve: Motion.std }, () => {
+          this.getUIContext().animateTo({
+            duration: Motion.scaleDuration(175, undefined, 110),
+            curve: Motion.smoothDecel,
+            expectedFrameRateRange: Motion.highPriorityFrameRate()
+          }, () => {
             this.heroScrimAlpha = this.themeDark ? 0.42 : 0.22;
-          });
-          this.getUIContext().animateTo({ duration: 100, curve: Motion.std }, () => {
             this.heroOrbIconOpacity = 0;
-          });
-          this.getUIContext().animateTo({ duration: 210, curve: Motion.std }, () => {
             this.heroRimOpacity = 0;
           });
-          this.getUIContext().animateTo({ duration: 205, delay: 65, curve: Motion.std }, () => {
+          this.getUIContext().animateTo({
+            duration: Motion.scaleDuration(210, undefined, 130),
+            delay: Motion.scaleDelay(70),
+            curve: Motion.smoothDecel,
+            expectedFrameRateRange: Motion.highPriorityFrameRate()
+          }, () => {
             this.heroContentOpacity = 1;
             this.heroContentScale = 1;
-          });
-          this.getUIContext().animateTo({ duration: 195, delay: 110, curve: Motion.std }, () => {
             this.heroTopBarOpacity = 1;
             this.heroTopBarTy = 0;
             this.heroTopBarScale = 1;
@@ -503,15 +508,19 @@ export struct SearchPage {
         this.heroTopBarScale = 1;
         this.heroActive = true;
 
+        const closeDurMs: number = HeroTransition.searchCloseDuration();
+        const tailDurMs: number = Math.max(48, Math.round(closeDurMs * 0.24));
         this.heroFallbackTimer = setTimeout(() => {
           this.heroFallbackTimer = -1;
           done();
-        }, 420);
+        }, closeDurMs + 180);
 
         try {
+          // 合并退场闭包 + 120Hz 高优先级非线性变速收敛
           this.getUIContext().animateTo({
-            duration: 275,
-            curve: HeroTransition.closeCurve,
+            duration: closeDurMs,
+            curve: HeroTransition.playerCloseCurveFor(),
+            expectedFrameRateRange: Motion.highPriorityFrameRate(),
             onFinish: () => {
               done();
             }
@@ -521,24 +530,34 @@ export struct SearchPage {
             this.heroBoxW = targetRect.width;
             this.heroBoxH = targetRect.height;
             this.heroRadius = targetRadius;
+            this.heroScrimAlpha = 0;
           });
-          this.getUIContext().animateTo({ duration: 90, curve: Motion.std }, () => {
+          this.getUIContext().animateTo({
+            duration: Math.max(70, Math.round(closeDurMs * 0.36)),
+            curve: Motion.smoothDecel,
+            expectedFrameRateRange: Motion.highPriorityFrameRate()
+          }, () => {
             this.heroContentOpacity = 0;
             this.heroContentScale = 0.92;
             this.heroTopBarOpacity = 0;
             this.heroTopBarTy = 16;
             this.heroTopBarScale = 0.95;
           });
-          this.getUIContext().animateTo({ duration: 115, delay: 75, curve: Motion.std }, () => {
+          this.getUIContext().animateTo({
+            duration: Math.max(95, Math.round(closeDurMs * 0.46)),
+            delay: Math.max(35, Math.round(closeDurMs * 0.22)),
+            curve: Motion.std,
+            expectedFrameRateRange: Motion.highPriorityFrameRate()
+          }, () => {
             this.heroOrbIconOpacity = 1;
-          });
-          this.getUIContext().animateTo({ duration: 150, delay: 50, curve: Motion.std }, () => {
             this.heroRimOpacity = 1;
           });
-          this.getUIContext().animateTo({ duration: 210, curve: Motion.std }, () => {
-            this.heroScrimAlpha = 0;
-          });
-          this.getUIContext().animateTo({ duration: 65, delay: 210, curve: Motion.std }, () => {
+          this.getUIContext().animateTo({
+            duration: tailDurMs,
+            delay: Math.max(0, closeDurMs - tailDurMs),
+            curve: Motion.std,
+            expectedFrameRateRange: Motion.highPriorityFrameRate()
+          }, () => {
             this.heroShellOpacity = 0;
           });
         } catch (_e) {
