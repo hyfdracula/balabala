@@ -2881,6 +2881,13 @@ export struct StoryPage {
       opts.radius = { topLeft: r, topRight: r, bottomLeft: bottomR, bottomRight: bottomR };
       opts.keyboardAvoidMode = SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE;
     }
+    const isSideSheet: boolean = opts.preferType === SheetType.SIDE;
+    opts.onWillSpringBackWhenDismiss = (springBackAction: SpringBackAction) => {
+      // Story 评论/楼中楼半模态下滑关闭不会被 onWillDismiss 拦截，取消默认回弹避免松手抽搐
+      if (isSideSheet && (this.subRoot !== null || this.commentEmoteOpen)) {
+        springBackAction.springBack();
+      }
+    };
     opts.onWillDismiss = (action: DismissSheetAction) => {
       const isBackGesture: boolean = action.reason === DismissReason.PRESS_BACK || action.reason === DismissReason.SLIDE;
       if (isBackGesture && this.subRoot !== null) {

@@ -15480,6 +15480,14 @@ export struct PlayerPage {
     } else {
       opts = this.listSheetOpts(onDisappear, 0.74);
     }
+    const isSideSheet: boolean = opts.preferType === SheetType.SIDE;
+    opts.onWillSpringBackWhenDismiss = (springBackAction: SpringBackAction) => {
+      // 注册 onWillDismiss 时系统默认在交互关闭松手前先回弹归位再触发 dismiss，导致下滑关闭瞬间向上抽搐；
+      // 仅侧边抽屉处于表情栏/查看对话态（侧滑会被 onWillDismiss 拦截不关闭）时调用 springBack 归位
+      if (isSideSheet && (this.subEmoteOpen || this.subDialogOpen)) {
+        springBackAction.springBack();
+      }
+    };
     opts.onWillDisappear = (): void => {
       // 仅写非 @State 标记（遵循 ArkUI 文档禁止在 onWillDisappear 中修改状态变量）
       if (sessionGen === this.subSheetSessionGen && !this.subSheetDismissing) {
