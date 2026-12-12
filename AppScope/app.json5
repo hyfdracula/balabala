@@ -1,6 +1,6 @@
 {
   "app": {
-    "bundleName": "com.balabala.harmony",
+    "bundleName": "com.balabala.app",
     "bundleType": "app",
     "vendor": "balabala",
     "versionCode": 1070100,
