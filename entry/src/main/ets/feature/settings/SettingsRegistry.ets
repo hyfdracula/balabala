@@ -542,6 +542,17 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     simpleId: 'home_feed'
   },
   {
+    id: 'sr_audio_mini_right',
+    title: '听视频播控改用右侧迷你悬浮球（避免双导航栏）',
+    subtitle: '首页与动态 → 首页与推荐 → 首页交互与底部入口',
+    keywords: '听 听视频 音频 独立听 迷你 mini 悬浮 悬浮球 悬浮条 播控 播放控件 右侧 侧边 双导航栏 导航栏 底栏 展开 收起 拖动',
+    group: '首页与动态',
+    route: 'settings_home_feed',
+    anchorId: 'entries',
+    basic: true,
+    simpleId: 'home_feed'
+  },
+  {
     id: 'sr_dyn_comment',
     title: '动态与评论（UP 列表 / 左右滑直接切换 / 带货充电过滤 / 排序折叠 / 回车发送 / 通用豁免）',
     subtitle: '首页与动态 → 动态与评论',

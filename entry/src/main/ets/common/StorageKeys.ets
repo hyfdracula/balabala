@@ -65,6 +65,8 @@ export class StorageKeys {
   static readonly AUDIO_QUALITY_LABEL: string = 'audioQualityLabel';
   static readonly AUDIO_SLEEP_MODE: string = 'audioSleepMode';
   static readonly AUDIO_SLEEP_REMAIN_SEC: string = 'audioSleepRemainSec';
+  static readonly AUDIO_MINI_RIGHT_MODE: string = 'audioMiniRightMode';
+  static readonly AUDIO_MINI_RIGHT_Y_RATIO: string = 'audioMiniRightYRatio';
 
   // ===================== 消息未读与评论/AI 过滤偏好 =====================
   static readonly MINE_UNREAD_MSG: string = 'mineUnreadMsg';

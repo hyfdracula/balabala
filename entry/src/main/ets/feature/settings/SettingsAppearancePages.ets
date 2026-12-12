@@ -1513,6 +1513,18 @@ export struct SettingsAppearancePage {
                     }
                   })
                   SettingsDivider()
+                  SettingsToggleRow({
+                    title: '听视频播控改用右侧迷你悬浮球',
+                    subtitle: '开启后将音频悬浮播控收起至右侧边缘，点击展开或上下拖动调位，避免与底栏叠成双导航栏（默认保留底部条）',
+                    isOn: this.cfg.audioMiniRightMode,
+                    onChanged: (v: boolean) => {
+                      this.save((c: AppSettings) => {
+                        c.audioMiniRightMode = v;
+                      });
+                      Toast.ok(v ? '已切换为右侧迷你悬浮播控' : '已恢复底部悬浮播控条');
+                    }
+                  })
+                  SettingsDivider()
                   SettingsLinkRow({
                     title: '默认启动页',
                     subtitle: '冷启动应用时默认进入的底栏页签',

@@ -96,6 +96,7 @@ export struct UpSpacePage {
   @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
   @StorageLink('audioActive') audioActive: boolean = false;
   @StorageLink('audioPlayerSheetOpen') audioPlayerSheetOpen: boolean = false;
+  @StorageLink('audioMiniRightMode') audioMiniRightMode: boolean = false;
 
   @State private info: UpSpaceInfo | null = null;
   @State private mainTab: string = 'video';
@@ -347,7 +348,7 @@ export struct UpSpacePage {
   }
 
   private tabBottomSafeHeight(): number {
-    return (this.audioActive && !this.audioPlayerSheetOpen) ? (this.bottomInset + 96) : (this.bottomInset + 28);
+    return (this.audioActive && !this.audioPlayerSheetOpen && !this.audioMiniRightMode) ? (this.bottomInset + 96) : (this.bottomInset + 28);
   }
 
   private maybeAutoLoadTab(tab: string): void {

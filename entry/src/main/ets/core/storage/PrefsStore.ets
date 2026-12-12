@@ -54,6 +54,7 @@ import {
   normalizeTopBarMaskStyle
 } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, MOTION_CLASSIC, MOTION_VIVID, Motion } from '../../common/Motion';
+import { StorageKeys } from '../../common/StorageKeys';
 import { THEME_AUTO } from '../../common/Theme';
 import {
   DEFAULT_SPONSOR_SERVER,
@@ -465,6 +466,8 @@ export interface AppSettings extends DockCustomSnapshot {
   storyEntryOn: boolean;
   swapSearchStoryBtn: boolean;
   listenEntryOn: boolean; // 底栏独立「听」音频入口（融合 BiliMusic 纯音频体验）
+  audioMiniRightMode: boolean; // 独立听/听视频悬浮播控改用右侧迷你悬浮球（默认关闭保留底部条）
+  audioMiniRightYRatio: number; // 右侧迷你悬浮球纵向位置比例（0..1，从底部安全区起算）
   audioQualityPref: number; // 0 跟随默认音质 | 30251 Hi-Res | 30250 杜比 | 30280 192K | 30232 132K | 30216 64K
   autoStoryForPortraitVideo: boolean; // 兼容旧字段（已与 storyAutoVertical 合并同步）
   storyDanmakuOn: boolean; // Story 竖屏连刷弹幕开关
@@ -791,6 +794,8 @@ export function defaultAppSettings(): AppSettings {
     storyEntryOn: false,
     swapSearchStoryBtn: false,
     listenEntryOn: true,
+    audioMiniRightMode: false,
+    audioMiniRightYRatio: 0.12,
     audioQualityPref: 0,
     autoStoryForPortraitVideo: true,
     storyDanmakuOn: false,
@@ -1491,6 +1496,11 @@ export class PrefsStore {
         out.storyEntryOn = mergeBool('storyEntryOn', def.storyEntryOn);
         out.swapSearchStoryBtn = mergeBool('swapSearchStoryBtn', def.swapSearchStoryBtn);
         out.listenEntryOn = mergeBool('listenEntryOn', def.listenEntryOn);
+        out.audioMiniRightMode = mergeBool('audioMiniRightMode', def.audioMiniRightMode);
+        const rawAudioMiniY: number = mergeNum('audioMiniRightYRatio', def.audioMiniRightYRatio);
+        out.audioMiniRightYRatio = Number.isFinite(rawAudioMiniY)
+          ? Math.max(0, Math.min(1, rawAudioMiniY))
+          : def.audioMiniRightYRatio;
         out.dockCustomOn = mergeBool('dockCustomOn', def.dockCustomOn);
         out.dockSearchPos = normalizeDockSearchPos(mergeStr('dockSearchPos', def.dockSearchPos));
         const hasDockStoryPos: boolean = typeof parsed['dockStoryPos'] === 'string';
@@ -2068,6 +2078,9 @@ export class PrefsStore {
     next.topBarGlassMaskMigratedV2 = true;
     next.sponsorBlockServer = normalizeSponsorServer(next.sponsorBlockServer);
     next.sponsorUserId = next.sponsorUserId.trim();
+    next.audioMiniRightYRatio = Number.isFinite(next.audioMiniRightYRatio)
+      ? Math.max(0, Math.min(1, Math.round(next.audioMiniRightYRatio * 1000) / 1000))
+      : 0.12;
     SponsorBlockApi.setServerUrl(next.sponsorBlockServer);
     const serialized: string = JSON.stringify(next);
     // 生成全新对象引用，确保所有页面 `@State cfg = PrefsStore.settings()` 严格触发 ArkUI 状态刷新
@@ -2090,6 +2103,16 @@ export class PrefsStore {
     }
     s.commentEnterToSend = sendOnEnter;
     PrefsStore.saveSettings(s);
+  }
+
+  static saveAudioMiniRightYRatio(ratio: number): void {
+    const safe: number = Number.isFinite(ratio) ? Math.max(0, Math.min(1, ratio)) : 0.12;
+    const rounded: number = Math.round(safe * 1000) / 1000;
+    const s: AppSettings = PrefsStore.cachedSettings;
+    s.audioMiniRightYRatio = rounded;
+    AppStorage.setOrCreate(StorageKeys.AUDIO_MINI_RIGHT_Y_RATIO, rounded);
+    PrefsStore.putStr(SETTINGS_JSON_KEY, JSON.stringify(s));
+    PrefsStore.flushPrefSync();
   }
 
   /** 将全部影响全局 UI 的设置实时广播至 AppStorage，免重启秒生效 */
@@ -2139,6 +2162,8 @@ export class PrefsStore {
     AppStorage.setOrCreate('storyEntryOn', cfg.storyEntryOn);
     AppStorage.setOrCreate('swapSearchStoryBtn', cfg.swapSearchStoryBtn);
     AppStorage.setOrCreate('listenEntryOn', cfg.listenEntryOn);
+    AppStorage.setOrCreate(StorageKeys.AUDIO_MINI_RIGHT_MODE, cfg.audioMiniRightMode);
+    AppStorage.setOrCreate(StorageKeys.AUDIO_MINI_RIGHT_Y_RATIO, cfg.audioMiniRightYRatio);
     AppStorage.setOrCreate('audioQualityPref', cfg.audioQualityPref);
     AppStorage.setOrCreate('immersiveCoverOn', cfg.immersiveCoverOn);
     AppStorage.setOrCreate('immersiveCoverAutoPlay', cfg.immersiveCoverAutoPlay);

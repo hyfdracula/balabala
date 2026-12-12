@@ -61,6 +61,7 @@ export struct HistoryPage {
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('audioActive') audioActive: boolean = false;
   @StorageLink('audioPlayerSheetOpen') audioPlayerSheetOpen: boolean = false;
+  @StorageLink('audioMiniRightMode') audioMiniRightMode: boolean = false;
 
   @State private allItems: VideoCardItem[] = [];
   @State private archiveItems: VideoCardItem[] = [];
@@ -891,7 +892,7 @@ export struct HistoryPage {
     .width('100%')
     .justifyContent(FlexAlign.Center)
     .alignItems(VerticalAlign.Center)
-    .padding({ top: 10, bottom: (this.audioActive && !this.audioPlayerSheetOpen) ? (this.bottomInset + 96) : (this.bottomInset + 20) })
+    .padding({ top: 10, bottom: (this.audioActive && !this.audioPlayerSheetOpen && !this.audioMiniRightMode) ? (this.bottomInset + 96) : (this.bottomInset + 20) })
   }
 
   @Builder

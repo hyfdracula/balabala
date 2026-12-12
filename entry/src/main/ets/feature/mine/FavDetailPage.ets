@@ -45,6 +45,7 @@ export struct FavDetailPage {
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('audioActive') audioActive: boolean = false;
   @StorageLink('audioPlayerSheetOpen') audioPlayerSheetOpen: boolean = false;
+  @StorageLink('audioMiniRightMode') audioMiniRightMode: boolean = false;
 
   @State private folderTitle: string = '';
   @State private items: VideoCardItem[] = [];
@@ -389,7 +390,7 @@ export struct FavDetailPage {
     .width('100%')
     .justifyContent(FlexAlign.Center)
     .alignItems(VerticalAlign.Center)
-    .padding({ top: 10, bottom: (this.audioActive && !this.audioPlayerSheetOpen) ? (this.bottomInset + 96) : (this.bottomInset + 20) })
+    .padding({ top: 10, bottom: (this.audioActive && !this.audioPlayerSheetOpen && !this.audioMiniRightMode) ? (this.bottomInset + 96) : (this.bottomInset + 20) })
   }
 
   private sweepOn(): boolean {

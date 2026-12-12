@@ -74,6 +74,7 @@ export struct ListenTabPage {
   @StorageLink('listenSearchFocusTick') @Watch('onSearchTrigger') listenSearchFocusTick: number = 0;
 
   @StorageLink('audioActive') audioActive: boolean = false;
+  @StorageLink('audioMiniRightMode') audioMiniRightMode: boolean = false;
   @StorageLink('audioPlaying') audioPlaying: boolean = false;
   @StorageLink('audioTrackKey') audioTrackKey: string = '';
   @StorageLink('audioTitle') audioTitle: string = '';
@@ -446,7 +447,7 @@ export struct ListenTabPage {
   }
 
   private bottomSafePadding(): number {
-    return Tokens.dockReserve + this.bottomInset + (this.audioActive ? 74 : 18);
+    return Tokens.dockReserve + this.bottomInset + ((this.audioActive && !this.audioMiniRightMode) ? 74 : 18);
   }
 
   private sleepPillText(): string {

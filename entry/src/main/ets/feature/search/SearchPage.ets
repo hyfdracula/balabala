@@ -91,6 +91,7 @@ export struct SearchPage {
   @StorageLink('winHeightVp') winHeightVp: number = 844;
   @StorageLink('audioActive') audioActive: boolean = false;
   @StorageLink('audioPlayerSheetOpen') audioPlayerSheetOpen: boolean = false;
+  @StorageLink('audioMiniRightMode') audioMiniRightMode: boolean = false;
 
   @State private query: string = '';
   @State private activeTab: string = 'video';
@@ -1135,7 +1136,7 @@ export struct SearchPage {
   }
 
   private searchListBottomPad(): number {
-    return (this.audioActive && !this.audioPlayerSheetOpen) ? (this.bottomInset + 92) : (this.bottomInset + 20);
+    return (this.audioActive && !this.audioPlayerSheetOpen && !this.audioMiniRightMode) ? (this.bottomInset + 92) : (this.bottomInset + 20);
   }
 
   private shouldShowFeaturedBangumis(): boolean {
