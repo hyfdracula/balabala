@@ -32,6 +32,7 @@ export class SafeArea {
   private static postRotateOrientTimer: number = -1;
   private static lastPersistedTop: number = -1;
   private static lastPersistedBot: number = -1;
+  private static lastPersistedSysBar: number = -1;
   private static barApplied: boolean = false;
   private static appliedBarDark: boolean = false;
   private static appliedBarBg: string = '';
@@ -64,6 +65,7 @@ export class SafeArea {
   private static persistInsetsTimer: number = -1;
   private static pendingPersistTop: number = -1;
   private static pendingPersistBot: number = -1;
+  private static pendingPersistSysBar: number = -1;
   private static settledInsetsTimer1: number = -1;
   private static settledInsetsTimer2: number = -1;
   private static bottomLeftCornerVp: number = 0;
@@ -542,8 +544,14 @@ export class SafeArea {
       const p: preferences.Preferences = preferences.getPreferencesSync(ctx, { name: INSET_PREF_STORE });
       const topRaw: number = Number(p.getSync('lastTopInset', '0') as string);
       const botRaw: number = Number(p.getSync('lastBottomInset', '0') as string);
+      const sysBarRaw: number = Number(p.getSync('lastSysStatusBar', '0') as string);
       if (Number.isFinite(topRaw) && topRaw >= 20 && topRaw <= 76) {
         AppStorage.setOrCreate('topInset', Math.ceil(topRaw));
+      }
+      if (Number.isFinite(sysBarRaw) && sysBarRaw >= 24 && sysBarRaw <= 56) {
+        AppStorage.setOrCreate('sysStatusBarVp', Math.ceil(sysBarRaw));
+      } else if (Number.isFinite(topRaw) && topRaw >= 20 && topRaw <= 76) {
+        AppStorage.setOrCreate('sysStatusBarVp', Math.min(54, Math.max(24, Math.ceil(topRaw))));
       }
       if (Number.isFinite(botRaw) && botRaw >= 8 && botRaw <= 60) {
         AppStorage.setOrCreate('bottomInset', Math.ceil(botRaw));
@@ -552,21 +560,23 @@ export class SafeArea {
     }
   }
 
-  private static persistInsets(topVp: number, bottomVp: number): void {
-    if ((SafeArea.lastPersistedTop === topVp && SafeArea.lastPersistedBot === bottomVp) ||
-      (SafeArea.pendingPersistTop === topVp && SafeArea.pendingPersistBot === bottomVp)) {
+  private static persistInsets(topVp: number, bottomVp: number, sysBarVp: number): void {
+    if ((SafeArea.lastPersistedTop === topVp && SafeArea.lastPersistedBot === bottomVp && SafeArea.lastPersistedSysBar === sysBarVp) ||
+      (SafeArea.pendingPersistTop === topVp && SafeArea.pendingPersistBot === bottomVp && SafeArea.pendingPersistSysBar === sysBarVp)) {
       return;
     }
     SafeArea.pendingPersistTop = topVp;
     SafeArea.pendingPersistBot = bottomVp;
+    SafeArea.pendingPersistSysBar = sysBarVp;
     SafeArea.clearPersistInsetsTimer();
     // 延后落盘，避免横竖屏旋转帧在主线程同步调用 preferences.getPreferencesSync / putSync / flush 导致掉帧
     SafeArea.persistInsetsTimer = setTimeout(() => {
       SafeArea.persistInsetsTimer = -1;
       const saveTop: number = SafeArea.pendingPersistTop;
       const saveBot: number = SafeArea.pendingPersistBot;
+      const saveSysBar: number = SafeArea.pendingPersistSysBar;
       if ((saveTop <= 0 && saveBot <= 0) ||
-        (SafeArea.lastPersistedTop === saveTop && SafeArea.lastPersistedBot === saveBot)) {
+        (SafeArea.lastPersistedTop === saveTop && SafeArea.lastPersistedBot === saveBot && SafeArea.lastPersistedSysBar === saveSysBar)) {
         return;
       }
       try {
@@ -577,13 +587,19 @@ export class SafeArea {
         const p: preferences.Preferences = preferences.getPreferencesSync(ctx, { name: INSET_PREF_STORE });
         const prevTop: string = p.getSync('lastTopInset', '') as string;
         const prevBot: string = p.getSync('lastBottomInset', '') as string;
+        const prevSysBar: string = p.getSync('lastSysStatusBar', '') as string;
         const nextTop: string = String(saveTop);
         const nextBot: string = String(saveBot);
+        const nextSysBar: string = String(saveSysBar);
         SafeArea.lastPersistedTop = saveTop;
         SafeArea.lastPersistedBot = saveBot;
-        if (prevTop !== nextTop || prevBot !== nextBot) {
+        SafeArea.lastPersistedSysBar = saveSysBar;
+        if (prevTop !== nextTop || prevBot !== nextBot || prevSysBar !== nextSysBar) {
           p.putSync('lastTopInset', nextTop);
           p.putSync('lastBottomInset', nextBot);
+          if (saveSysBar >= 24 && saveSysBar <= 56) {
+            p.putSync('lastSysStatusBar', nextSysBar);
+          }
           void p.flush();
         }
       } catch (_e) {
@@ -810,6 +826,13 @@ export class SafeArea {
       : 40;
     const topVp: number = rawTop <= 0 ? safePrevTop : Math.min(76, Math.max(20, Math.ceil(rawTop)));
 
+    const rawSysBar: number = SafeArea.toVp(win, sysTop);
+    const prevSysBar: number | undefined = AppStorage.get<number>('sysStatusBarVp');
+    const safePrevSysBar: number = prevSysBar !== undefined && Number.isFinite(prevSysBar) && prevSysBar >= 24 && prevSysBar <= 56
+      ? Math.ceil(prevSysBar)
+      : Math.min(54, Math.max(24, topVp));
+    const sysBarVp: number = rawSysBar <= 0 ? safePrevSysBar : Math.min(56, Math.max(24, Math.ceil(rawSysBar)));
+
     const sysBot: number = SafeArea.bottomPxOf(win, window.AvoidAreaType.TYPE_SYSTEM);
     const navBot: number = SafeArea.bottomPxOf(win, window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
     const rawBot: number = SafeArea.toVp(win, Math.max(sysBot, navBot));
@@ -822,12 +845,15 @@ export class SafeArea {
     if (prevTop !== topVp) {
       AppStorage.setOrCreate('topInset', topVp);
     }
+    if (prevSysBar !== sysBarVp) {
+      AppStorage.setOrCreate('sysStatusBarVp', sysBarVp);
+    }
     if (prevBot !== botVp) {
       AppStorage.setOrCreate('bottomInset', botVp);
     }
     SafeArea.refreshScreenCorners(win, botVp);
     if ((rawTop > 0 || rawBot > 0) && !SafeArea.shouldHideSystemBars() && !SafeArea.rotationInProgress) {
-      SafeArea.persistInsets(topVp, botVp);
+      SafeArea.persistInsets(topVp, botVp, sysBarVp);
     }
   }
 

@@ -94,6 +94,9 @@ export interface PlayerCallbacks {
 export class AvPlayerController {
   // 全局单活音视频播放互斥锁：任意新视频起播时瞬间静音并暂停旧实例，彻底杜绝双视频同时发声
   private static activeOwner: AvPlayerController | null = null;
+  // 进程级单活自动画中画控制器跟踪：确保同一时刻至多 1 个 PiPController 处于 autoStart 登记态，避免多实例残留或重复 setAutoStartEnabled(true) 触发 WMS 脱钩
+  private static activeAutoPipCtrl: PiPWindow.PiPController | null = null;
+  private static activeAutoPipOwner: AvPlayerController | null = null;
   // 进程唯一 AVSession 单例与串行操作链：跨页/小窗/Story 切槽复用同一会话，避免异步 destroy/create 竞态失败或残留死句柄
   private static sessionOpChain: Promise<void> = Promise.resolve();
   private static sharedSession: avSession.AVSession | null = null;
@@ -420,6 +423,71 @@ export class AvPlayerController {
     return AvPlayerController.appInBackground;
   }
 
+  private static clearActiveAutoPipRef(ctrl: PiPWindow.PiPController | null, owner?: AvPlayerController): void {
+    if ((ctrl !== null && AvPlayerController.activeAutoPipCtrl === ctrl) ||
+      (owner !== undefined && AvPlayerController.activeAutoPipOwner === owner)) {
+      AvPlayerController.activeAutoPipCtrl = null;
+      AvPlayerController.activeAutoPipOwner = null;
+    }
+  }
+
+  /** 切后台/窗口失焦瞬间兜底：若当前无正在播放的视频或已关闭自动画中画开关，同步强制解除系统自动画中画登记 */
+  static disarmAutoPiPIfNotPlaying(): void {
+    const ctrl: PiPWindow.PiPController | null = AvPlayerController.activeAutoPipCtrl;
+    const owner: AvPlayerController | null = AvPlayerController.activeAutoPipOwner;
+    if (owner !== null && owner.pipActive) {
+      return;
+    }
+    const keepArmed: boolean = owner !== null &&
+      !owner.disposed &&
+      !owner.userPausedIntent &&
+      !owner.audioOnlyActive &&
+      owner.pipAutoStartDesired &&
+      owner.pipAutoStartArmed &&
+      owner.pipCtrl === ctrl &&
+      owner.getState() === 'playing' &&
+      PrefsStore.settings().autoSystemPipOnBackground;
+    if (keepArmed) {
+      return;
+    }
+    if (owner !== null) {
+      owner.pipAutoStartDesired = false;
+      owner.pipAutoStartArmed = false;
+      owner.clearPipFallbackPauseTimer();
+    }
+    if (ctrl !== null) {
+      AvPlayerController.activeAutoPipCtrl = null;
+      AvPlayerController.activeAutoPipOwner = null;
+      try {
+        ctrl.setAutoStartEnabled(false);
+      } catch (_e) {
+      }
+    }
+  }
+
+  /** 关闭自动画中画设置或 Ability 销毁时，同步解除进程内残留的自动画中画登记 */
+  static disarmAnyAutoPiPNow(): void {
+    const owner: AvPlayerController | null = AvPlayerController.activeAutoPipOwner;
+    const ctrl: PiPWindow.PiPController | null = AvPlayerController.activeAutoPipCtrl;
+    AvPlayerController.activeAutoPipCtrl = null;
+    AvPlayerController.activeAutoPipOwner = null;
+    if (owner !== null) {
+      owner.pipAutoStartDesired = false;
+      owner.pipAutoStartArmed = false;
+      owner.clearPipFallbackPauseTimer();
+    }
+    if (ctrl !== null) {
+      try {
+        ctrl.setAutoStartEnabled(false);
+      } catch (_e) {
+      }
+    }
+    const active: AvPlayerController | null = AvPlayerController.activeOwner;
+    if (active !== null && active !== owner) {
+      active.disarmAutoPiPNow(true);
+    }
+  }
+
   /** 当前活跃播放器是否已就绪自动系统画中画或正处于画中画状态（供退后台/手势过渡瞬间启停纯黑遮幕） */
   static isActiveAutoPiPArmed(): boolean {
     const owner: AvPlayerController | null = AvPlayerController.activeOwner;
@@ -481,6 +549,7 @@ export class AvPlayerController {
     AvPlayerController.appInBackground = inBg;
     const owner: AvPlayerController | null = AvPlayerController.activeOwner;
     if (inBg) {
+      AvPlayerController.disarmAutoPiPIfNotPlaying();
       if (wasInBg) {
         return;
       }
@@ -506,6 +575,7 @@ export class AvPlayerController {
 
   /** Ability 销毁时注销长时任务监听、释放进程级 AVSession 并清理残留任务 */
   static teardownBackgroundTasks(): void {
+    AvPlayerController.disarmAnyAutoPiPNow();
     AvPlayerController.clearBgTaskStopTimer();
     if (AvPlayerController.bgTaskListenersBound) {
       AvPlayerController.bgTaskListenersBound = false;
@@ -1950,6 +2020,9 @@ export class AvPlayerController {
     this.pausedByAudioInterrupt = false;
     this.needsForegroundRecover = false;
     this.pausedForBgDisabled = this.wasPlayingBeforeBg;
+    if (!this.pipActive) {
+      this.disarmAutoPiPNow();
+    }
     if (AvPlayerController.sharedSession !== null && this.avSessionEnabled) {
       void this.syncAvSessionBackgroundMode();
     }
@@ -2259,6 +2332,9 @@ export class AvPlayerController {
    * - 供竖屏连刷快速切条或手动重试在发起网络请求前调用，彻底阻断旧视频异步 prepare/error 污染新视频。
    */
   abortCurrentLoad(): void {
+    if (!this.pipActive) {
+      this.disarmAutoPiPNow();
+    }
     this.clearUpgradeTimer();
     this.clearStartupWatchdog();
     this.resetBufferingTracking();
@@ -2319,6 +2395,9 @@ export class AvPlayerController {
    * - keepVideoFrame=true 时用 pause() 代替 stop()，在 0ms 静音停播的同时保留硬件 Surface 末帧，避免退场转场闪黑。
    */
   silenceAndPauseNow(stopping: boolean = false, keepVideoFrame: boolean = false, deferBgRelease: boolean = false): void {
+    if (!this.pipActive || stopping) {
+      this.disarmAutoPiPNow(stopping);
+    }
     this.clearUpgradeTimer();
     this.clearStartupWatchdog();
     this.resetBufferingTracking();
@@ -3141,6 +3220,9 @@ export class AvPlayerController {
             return;
           }
         }
+      }
+      if (state !== 'playing' && !this.pipActive) {
+        this.disarmAutoPiPNow();
       }
       this.callbacks.onStateChange(state);
       if (state === 'playing' || state === 'paused' || state === 'completed' || state === 'stopped') {
@@ -5110,6 +5192,9 @@ export class AvPlayerController {
       this.pausedPosSnapshotMs = snapPos;
     }
     this.lastPosWallTs = nowPauseTs;
+    if (!this.pipActive) {
+      this.disarmAutoPiPNow();
+    }
     if (this.player === null) {
       return;
     }
@@ -6248,6 +6333,7 @@ export class AvPlayerController {
   }
 
   private detachPipControllerListeners(ctrl: PiPWindow.PiPController): void {
+    AvPlayerController.clearActiveAutoPipRef(ctrl, this);
     try {
       ctrl.setAutoStartEnabled(false);
     } catch (_ae) {
@@ -6347,6 +6433,9 @@ export class AvPlayerController {
             this.pipRestoring = false;
             this.pipActive = false;
             DiagLog.record('PLAYER', 'PiP ended state=' + String(state) + ' reason=' + rText);
+            if (this.userPausedIntent || this.getState() !== 'playing') {
+              this.disarmAutoPiPNow(true);
+            }
             if (AvPlayerController.appInBackground && !wasRestoring && state === PiPWindow.PiPState.STOPPED) {
               // 用户在后台主动关闭/拖删画中画浮窗时暂停播放（含显式关闭与 pre-6.1 非还原停止）
               const explicitClose: boolean = rText === 'panelActionDelete' || rText === 'dragDelete';
@@ -6403,7 +6492,7 @@ export class AvPlayerController {
   }
 
   syncPipPlaybackStatus(playing: boolean): void {
-    if (this.pipCtrl === null || this.disposed) {
+    if (this.pipCtrl === null || this.disposed || !this.pipActive) {
       return;
     }
     try {
@@ -6412,6 +6501,38 @@ export class AvPlayerController {
         playing ? PiPWindow.PiPControlStatus.PLAY : PiPWindow.PiPControlStatus.PAUSE
       );
     } catch (_e) {
+    }
+  }
+
+  /** 同步 0ms 解除当前播放器的退后台自动画中画登记，消除 pause()/退栈 异步窗口导致的桌面残留模糊画中画 */
+  disarmAutoPiPNow(force: boolean = false): void {
+    const wasArmed: boolean = this.pipAutoStartArmed ||
+      (this.pipCtrl !== null && AvPlayerController.activeAutoPipCtrl === this.pipCtrl) ||
+      AvPlayerController.activeAutoPipOwner === this;
+    this.pipAutoStartDesired = false;
+    this.pipAutoStartArmed = false;
+    this.clearPipFallbackPauseTimer();
+    if (this.pipInitPromise !== null) {
+      this.pipEpoch += 1;
+    }
+    if (this.pipCtrl !== null) {
+      if (force || wasArmed) {
+        try {
+          this.pipCtrl.setAutoStartEnabled(false);
+        } catch (_e) {
+        }
+      }
+      AvPlayerController.clearActiveAutoPipRef(this.pipCtrl, this);
+    } else if (AvPlayerController.activeAutoPipOwner === this) {
+      const staleCtrl: PiPWindow.PiPController | null = AvPlayerController.activeAutoPipCtrl;
+      AvPlayerController.activeAutoPipCtrl = null;
+      AvPlayerController.activeAutoPipOwner = null;
+      if (staleCtrl !== null) {
+        try {
+          staleCtrl.setAutoStartEnabled(false);
+        } catch (_se) {
+        }
+      }
     }
   }
 
@@ -6431,42 +6552,73 @@ export class AvPlayerController {
     xController: XComponentController | null,
     navigationId: string
   ): Promise<boolean> {
-    this.pipAutoStartDesired = enabled;
     if (!enabled) {
-      this.pipAutoStartArmed = false;
-      this.clearPipFallbackPauseTimer();
-      if (this.pipCtrl !== null) {
-        try {
-          this.pipCtrl.setAutoStartEnabled(false);
-        } catch (_e) {
-        }
-      }
+      this.disarmAutoPiPNow(true);
       return true;
     }
-    if (this.disposed || xController === null || this.audioOnlyActive) {
-      this.pipAutoStartArmed = false;
+    const isPlayingNow: boolean = !this.userPausedIntent && this.getState() === 'playing';
+    if (this.disposed || xController === null || this.audioOnlyActive || !isPlayingNow) {
+      this.disarmAutoPiPNow();
       return false;
     }
+    this.pipAutoStartDesired = true;
+    // 幂等去重：HarmonyOS WMSPiP 对同一 controller 重复调用 setAutoStartEnabled(true) 会引发 DetachAutoStartController 脱钩
+    if (this.pipAutoStartArmed &&
+      this.pipCtrl !== null &&
+      this.pipComponentController === xController &&
+      this.pipNavigationId === navigationId &&
+      AvPlayerController.activeAutoPipCtrl === this.pipCtrl &&
+      AvPlayerController.activeAutoPipOwner === this) {
+      return true;
+    }
     const ctrl: PiPWindow.PiPController | null = await this.ensurePipController(xController, navigationId);
-    if (ctrl === null || this.disposed || !this.pipAutoStartDesired || this.audioOnlyActive || this.pipCtrl !== ctrl) {
+    const stillPlaying: boolean = !this.userPausedIntent && this.getState() === 'playing';
+    if (ctrl === null || this.disposed || !this.pipAutoStartDesired || this.audioOnlyActive || this.pipCtrl !== ctrl || !stillPlaying) {
+      this.pipAutoStartDesired = false;
       this.pipAutoStartArmed = false;
       if (ctrl !== null) {
         try {
           ctrl.setAutoStartEnabled(false);
         } catch (_e) {
         }
+        AvPlayerController.clearActiveAutoPipRef(ctrl, this);
       }
       return false;
+    }
+    if (this.pipAutoStartArmed &&
+      AvPlayerController.activeAutoPipCtrl === ctrl &&
+      AvPlayerController.activeAutoPipOwner === this) {
+      return true;
+    }
+    const prevCtrl: PiPWindow.PiPController | null = AvPlayerController.activeAutoPipCtrl;
+    const prevOwner: AvPlayerController | null = AvPlayerController.activeAutoPipOwner;
+    if (prevCtrl !== null && prevCtrl !== ctrl) {
+      AvPlayerController.activeAutoPipCtrl = null;
+      AvPlayerController.activeAutoPipOwner = null;
+      if (prevOwner !== null && prevOwner !== this) {
+        prevOwner.pipAutoStartDesired = false;
+        prevOwner.pipAutoStartArmed = false;
+        prevOwner.clearPipFallbackPauseTimer();
+      }
+      try {
+        prevCtrl.setAutoStartEnabled(false);
+      } catch (_pe) {
+      }
     }
     try {
       ctrl.setAutoStartEnabled(true);
       this.pipAutoStartArmed = true;
-      this.syncPipPlaybackStatus(this.getState() === 'playing');
+      AvPlayerController.activeAutoPipCtrl = ctrl;
+      AvPlayerController.activeAutoPipOwner = this;
+      if (this.pipActive) {
+        this.syncPipPlaybackStatus(true);
+      }
       return true;
     } catch (e) {
       const be: BusinessError = e as BusinessError;
       DiagLog.record('PLAYER', 'setAutoStartEnabled failed code=' + String(be.code ?? '') + ' msg=' + String(be.message ?? e));
       this.pipAutoStartArmed = false;
+      AvPlayerController.clearActiveAutoPipRef(ctrl, this);
       return false;
     }
   }
@@ -6484,9 +6636,20 @@ export class AvPlayerController {
       this.pipNavigationId = '';
       this.detachPipControllerListeners(ctrl);
     } else if (this.pipCtrl !== null) {
+      AvPlayerController.clearActiveAutoPipRef(this.pipCtrl, this);
       try {
         this.pipCtrl.setAutoStartEnabled(false);
       } catch (_e) {
+      }
+    } else if (AvPlayerController.activeAutoPipOwner === this) {
+      const staleCtrl: PiPWindow.PiPController | null = AvPlayerController.activeAutoPipCtrl;
+      AvPlayerController.activeAutoPipCtrl = null;
+      AvPlayerController.activeAutoPipOwner = null;
+      if (staleCtrl !== null) {
+        try {
+          staleCtrl.setAutoStartEnabled(false);
+        } catch (_se) {
+        }
       }
     }
   }

@@ -320,6 +320,8 @@ export default class EntryAbility extends UIAbility {
     this.windowStageRef = windowStage;
     const stageCb = (ev: window.WindowStageEventType): void => {
       if (ev === window.WindowStageEventType.INACTIVE || ev === window.WindowStageEventType.PAUSED) {
+        // 失焦/上滑返回桌面瞬间同步校验播放态，若非播放中则立刻解除自动系统画中画，杜绝暂停后桌面短暂弹出模糊浮窗
+        AvPlayerController.disarmAutoPiPIfNotPlaying();
         // 失焦/上滑多任务瞬间提前就绪 AVSession 后台模式与 AUDIO_PLAYBACK 长时任务，抢在系统后台管控前完成报备
         AvPlayerController.prewarmBackgroundIfAllowed();
       } else if (ev === window.WindowStageEventType.HIDDEN) {

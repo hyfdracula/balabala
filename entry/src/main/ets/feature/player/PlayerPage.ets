@@ -268,6 +268,7 @@ export struct PlayerPage {
   };
 
   @StorageLink('topInset') topInset: number = 40;
+  @StorageLink('sysStatusBarVp') sysStatusBarVp: number = 0;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('playerWinWidthVp') winWidthVp: number = Adaptive.currentWidthVp();
   @StorageLink('playerWinHeightVp') winHeightVp: number = Adaptive.currentHeightVp();
@@ -1616,6 +1617,7 @@ export struct PlayerPage {
       onStateChange: (st: string) => {
         if (this.switchingVideoSession && st !== 'playing') {
           this.isPlaying = false;
+          this.syncAutoSystemPiP();
           return;
         }
         this.isPlaying = st === 'playing';
@@ -1700,6 +1702,7 @@ export struct PlayerPage {
         this.silentPausedByDoubleTap = false;
         this.controlsVisible = true;
         this.syncKeepScreenOnState(false);
+        this.syncAutoSystemPiP();
         // 直播流严禁执行单集循环 seek(0)，偶发断流 EOS 自动拉最新线路重连（最多 2 次）
         if (this.param.isLive === true) {
           if (this.isPlaybackPermitted() && this.liveEosReconnectCount < 2) {
@@ -3459,6 +3462,9 @@ export struct PlayerPage {
     this.releaseHeroPopSnap();
     if (!this.popCommitted) {
       return;
+    }
+    if (this.avCtrl !== null) {
+      void this.avCtrl.teardownStandbyPiP();
     }
     if (this.navDestId !== '' || this.heroHandlerObj !== null) {
       HeroTransition.unregisterPlayer(this.navDestId, this.heroHandlerObj);
@@ -5646,6 +5652,24 @@ export struct PlayerPage {
     return (this.isPortraitFullscreen() || this.isWideSplitLayout()) ? this.topInset : 0;
   }
 
+  /** 横屏全屏顶部控制栏避让系统下拉状态栏（SCBStatusBar 覆盖在窗口顶部且不触发 avoidAreaChange，需预留状态栏高度避免返回/更多按钮被拦截无响应） */
+  private landscapeFsTopBarSafePad(): number {
+    if (!this.isLandscapeFullscreen() || SafeArea.isCurrentMultiWindow()) {
+      return 0;
+    }
+    const rawStatus: number = this.sysStatusBarVp > 0 ? this.sysStatusBarVp : this.topInset;
+    const clampedStatus: number = Math.max(34, Math.min(54, Math.ceil(rawStatus)));
+    return clampedStatus + 4;
+  }
+
+  private topControlsBarPadTop(): number {
+    if (this.isLandscapeFullscreen()) {
+      const statusPad: number = this.landscapeFsTopBarSafePad();
+      return statusPad > 0 ? statusPad : 10;
+    }
+    return this.topOverlaySafePad() + 4;
+  }
+
   private audioOnlyCoverSize(): number {
     if (this.isFullscreen) {
       return this.stageH < 340 ? 108 : 140;
@@ -6324,6 +6348,7 @@ export struct PlayerPage {
       progressSec: 0
     };
     if (this.avCtrl !== null) {
+      void this.avCtrl.teardownStandbyPiP();
       this.avCtrl.silenceAndPauseNow(true);
     }
     void AudioPlayerManager.shared().handoffFromVideoPlayer(
@@ -6763,8 +6788,11 @@ export struct PlayerPage {
   }
 
   private pickedDanmakuTopY(): number {
+    if (this.controlsVisible) {
+      return this.topControlsBarPadTop() + (this.isLandscapeFullscreen() ? 50 : 46);
+    }
     const baseTop: number = this.topOverlaySafePad();
-    if (this.controlsVisible || this.isSpeedLockedPillShowing()) {
+    if (this.isSpeedLockedPillShowing()) {
       return baseTop + (this.isLandscapeFullscreen() ? 56 : 46);
     }
     if (this.isVideoZoomed() && !this.isLandscapeFullscreen() && PrefsStore.settings().pinchZoomMode === 'piliplus') {
@@ -12492,7 +12520,7 @@ export struct PlayerPage {
     this.popCommitted = true;
     this.pageActive = false;
     SafeArea.stopGravityRotationWatch(this.playerOrientToken);
-    if (this.avCtrl !== null && !this.canHeroPopToCard()) {
+    if (this.avCtrl !== null) {
       void this.avCtrl.teardownStandbyPiP();
     }
     this.commitPopWithHeroPrep(hadPushInFlight, () => {
@@ -12536,6 +12564,9 @@ export struct PlayerPage {
     this.videoHistoryDepth = 0;
     this.popCommitted = true;
     this.pageActive = false;
+    if (this.avCtrl !== null) {
+      void this.avCtrl.teardownStandbyPiP();
+    }
     if (needClearStack || prevShellTab !== 0) {
       this.switchedInPlace = true;
     }
@@ -12605,6 +12636,9 @@ export struct PlayerPage {
     cfg.autoSystemPipOnBackground = !cfg.autoSystemPipOnBackground;
     this.autoSystemPipEnabled = cfg.autoSystemPipOnBackground;
     PrefsStore.saveSettings(cfg);
+    if (!cfg.autoSystemPipOnBackground) {
+      AvPlayerController.disarmAnyAutoPiPNow();
+    }
     this.syncAutoSystemPiP();
     Toast.info(cfg.autoSystemPipOnBackground
       ? '已开启退后台自动系统画中画（需系统智慧多窗允许）'
@@ -15894,7 +15928,7 @@ export struct PlayerPage {
   }
 
   private playerTopCtrlHostHeight(): number {
-    const padTop: number = this.topOverlaySafePad() + (this.isLandscapeFullscreen() ? 10 : 4);
+    const padTop: number = this.topControlsBarPadTop();
     const padBot: number = this.isFullscreen ? 14 : 10;
     const row1H: number = Math.max(this.ctrlTopBackSize(), this.ctrlTopActionSize()) + 4;
     const hasOnlineRow: boolean = (this.shouldShowOnlineWatching() && !this.showOnlinePillInlineInTopBar() && this.pickedDanmaku === null) ||
@@ -16814,7 +16848,7 @@ export struct PlayerPage {
     .padding({
       left: this.isLandscapeFullscreen() ? 22 : 10,
       right: this.isLandscapeFullscreen() ? 22 : 10,
-      top: this.topOverlaySafePad() + (this.isLandscapeFullscreen() ? 10 : 4),
+      top: this.topControlsBarPadTop(),
       bottom: this.isFullscreen ? 14 : 10
     })
     .hitTestBehavior(HitTestMode.Transparent)
@@ -20460,7 +20494,7 @@ export struct PlayerPage {
               }
             }
             .width('100%')
-            .padding({ top: this.topOverlaySafePad() + 8 })
+            .padding({ top: this.controlsVisible ? (this.topControlsBarPadTop() + 4) : (this.topOverlaySafePad() + 8) })
             .alignItems(HorizontalAlign.Center)
             .position({ x: 0, y: 0 })
             .hitTestBehavior(HitTestMode.None)
@@ -20497,7 +20531,7 @@ export struct PlayerPage {
               }
             }
             .width('100%')
-            .padding({ top: this.topOverlaySafePad() + 8 })
+            .padding({ top: this.controlsVisible ? (this.topControlsBarPadTop() + 4) : (this.isLandscapeFullscreen() ? this.topControlsBarPadTop() : (this.topOverlaySafePad() + 8)) })
             .alignItems(HorizontalAlign.Center)
             .position({ x: 0, y: 0 })
             .transition(Motion.pillFloatTransition())
@@ -21480,7 +21514,7 @@ export struct PlayerPage {
               panelKind: this.fsFloatingPanel,
               stageW: this.effectiveStageW(),
               stageH: this.effectiveStageH(),
-              topSafePad: this.topOverlaySafePad(),
+              topSafePad: this.isLandscapeFullscreen() ? this.topControlsBarPadTop() : this.topOverlaySafePad(),
               bottomOffset: this.fsFloatingPanelBottomOffset(),
               anchorCenterX: this.fsFloatingPanelAnchorX(),
               isLive: this.param.isLive === true,
@@ -21571,7 +21605,7 @@ export struct PlayerPage {
             }
             .width('100%')
             .justifyContent(FlexAlign.Center)
-            .position({ x: 0, y: this.topOverlaySafePad() + ((this.controlsVisible || this.isSpeedLockedPillShowing()) ? (this.isFullscreen ? 62 : 46) : 8) })
+            .position({ x: 0, y: (this.controlsVisible ? this.topControlsBarPadTop() : this.topOverlaySafePad()) + ((this.controlsVisible || this.isSpeedLockedPillShowing()) ? (this.isFullscreen ? 52 : 46) : 8) })
             .hitTestBehavior(HitTestMode.Transparent)
           }
 
@@ -22714,6 +22748,9 @@ export struct PlayerPage {
       }
       this.popCommitted = true;
       this.pageActive = false;
+      if (this.avCtrl !== null) {
+        void this.avCtrl.teardownStandbyPiP();
+      }
       const willHeroCard: boolean = this.canHeroPopToCard();
       if (willHeroCard || hadPushInFlight) {
         this.commitPopWithHeroPrep(hadPushInFlight, () => {

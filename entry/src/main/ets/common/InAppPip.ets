@@ -624,6 +624,7 @@ export struct InAppPipOverlay {
         }
         this.isPlaying = false;
         this.controlsShown = true;
+        this.syncAutoSystemPiP();
       },
       onError: () => {
         if (seq !== this.playSeq) {

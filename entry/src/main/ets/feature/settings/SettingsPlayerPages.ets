@@ -1677,6 +1677,9 @@ export struct SettingsPlayerPage {
                 isOn: this.cfg.autoSystemPipOnBackground,
                 onChanged: (v: boolean) => {
                   this.save((c: AppSettings) => { c.autoSystemPipOnBackground = v; });
+                  if (!v) {
+                    AvPlayerController.disarmAnyAutoPiPNow();
+                  }
                 }
               })
               SettingsDivider()
