@@ -20,6 +20,8 @@ import { BigImageOpenSnapshot, HeroPlayerHandler, HeroRectVp, HeroTransition } f
 import { ImageSaveHelper, ImageSaveResult } from '../common/ImageSaveHelper';
 import { InAppPipManager, InAppPipOverlay } from '../common/InAppPip';
 import { KeyboardShortcuts } from '../common/KeyboardShortcuts';
+import { LegalDocKind } from '../common/LegalDocs';
+import { LegalSheet } from '../common/LegalSheet';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../common/Mat';
 import { Motion, MOTION_VIVID } from '../common/Motion';
 import { pushFreshPlayerRoute } from '../common/NavRouteHelper';
@@ -41,7 +43,9 @@ import {
   WebRouteParam,
   WhisperChatRouteParam
 } from '../common/Types';
+import { BiliHttp } from '../core/net/BiliHttp';
 import { PlayPreloadCache } from '../core/player/PlayPreloadCache';
+import { HomeRcmdCache } from '../core/storage/HomeRcmdCache';
 import { AppSettings, PrefsStore } from '../core/storage/PrefsStore';
 import { ArticleDetailPage } from '../feature/article/ArticleDetailPage';
 import { DynamicDetailPage } from '../feature/dynamic/DynamicDetailPage';
@@ -148,6 +152,9 @@ struct Index {
   @StorageLink('videoPreviewCloseTick') @Watch('onVideoPreviewCloseTick') videoPreviewCloseTick: number = 0;
 
   @State private themeMode: string = THEME_AUTO;
+  @State private privacyAccepted: boolean = PrefsStore.isPrivacyAccepted();
+  @State private legalKind: LegalDocKind = 'privacy';
+  @State private legalSheetOpen: boolean = false;
   @State private videoPreviewOpen: boolean = false;
   @State private themeVeilOn: boolean = false;
   @State private themeVeilOpacity: number = 0;
@@ -227,7 +234,10 @@ struct Index {
   aboutToAppear(): void {
     const cfg = PrefsStore.settings();
     this.themeMode = cfg.themeMode;
-    SmartGrip.init(cfg.smartGripOn);
+    this.privacyAccepted = PrefsStore.isPrivacyAccepted();
+    if (this.privacyAccepted) {
+      SmartGrip.init(cfg.smartGripOn);
+    }
     this.syncNavRouteState();
     try {
       this.stack.setInterception({
@@ -341,6 +351,13 @@ struct Index {
   }
 
   onBackPress(): boolean {
+    if (!this.privacyAccepted) {
+      if (this.legalSheetOpen) {
+        this.legalSheetOpen = false;
+        return true;
+      }
+      return false;
+    }
     if (this.bigImgOpen || this.bigImg !== '') {
       this.closeBigImg();
       return true;
@@ -2576,9 +2593,136 @@ struct Index {
     return (this.shellTab === 0 || this.shellTab === 1 || this.shellTab === 3) && this.topBarAutoHide && this.topBarHidden;
   }
 
+  private acceptPrivacy(): void {
+    Haptics.success();
+    PrefsStore.setPrivacyAccepted(true);
+    this.privacyAccepted = true;
+    const cfg: AppSettings = PrefsStore.settings();
+    SmartGrip.init(cfg.smartGripOn);
+    void BiliHttp.ensureBuvid();
+    void BiliHttp.getWbiMixinKey(false);
+    HomeRcmdCache.scheduleRefillIfLow();
+  }
+
+  @Builder
+  legalDocSheet() {
+    LegalSheet({
+      kind: this.legalKind,
+      onClose: () => {
+        this.legalSheetOpen = false;
+      }
+    })
+  }
+
+  @Builder
+  privacyGateView() {
+    Stack({ alignContent: Alignment.Center }) {
+      Column() {
+        Column({ space: 14 }) {
+          Image($r('app.media.layered_image'))
+            .width(64)
+            .height(64)
+            .borderRadius(16)
+            .border({ width: 0.5, color: Tokens.line })
+          Text('欢迎使用 BalaBala')
+            .fontSize(21)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Tokens.fg)
+          Text('BalaBala 是一款开源的 HarmonyOS 原生第三方视频浏览客户端。在您同意本隐私政策前，应用不会发起任何网络请求，也不会采集设备或个人信息。')
+            .fontSize(Tokens.fsBody)
+            .fontColor(Tokens.dim)
+            .lineHeight(21)
+            .textAlign(TextAlign.Start)
+            .width('100%')
+          Text('您的登录凭据、偏好设置、过滤规则与离线缓存仅保存在本机应用沙箱内；网络访问、网络状态、后台音频、触感振动与可选握姿/方向感应均仅在同意后按需使用。')
+            .fontSize(Tokens.fsCaption)
+            .fontColor(Tokens.dim2)
+            .lineHeight(19)
+            .width('100%')
+          Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+            Text('继续前请阅读并同意：')
+              .fontSize(Tokens.fsCaption)
+              .fontColor(Tokens.dim2)
+            Text('《隐私政策》')
+              .fontSize(Tokens.fsCaption)
+              .fontColor(Tokens.accent)
+              .fontWeight(FontWeight.Medium)
+              .margin({ right: 6 })
+              .onClick(() => {
+                Haptics.tap();
+                this.legalKind = 'privacy';
+                this.legalSheetOpen = true;
+              })
+            Text('《用户协议》')
+              .fontSize(Tokens.fsCaption)
+              .fontColor(Tokens.accent)
+              .fontWeight(FontWeight.Medium)
+              .onClick(() => {
+                Haptics.tap();
+                this.legalKind = 'terms';
+                this.legalSheetOpen = true;
+              })
+          }
+          .width('100%')
+
+          Row({ space: 10 }) {
+            Text('暂不使用')
+              .fontSize(Tokens.fsBody)
+              .fontColor(Tokens.dim)
+              .textAlign(TextAlign.Center)
+              .layoutWeight(1)
+              .padding({ top: 12, bottom: 12 })
+              .backgroundColor(Tokens.surface2)
+              .borderRadius(Tokens.rCard)
+              .onClick(() => {
+                Haptics.tap();
+                try {
+                  const ab = AppCtx.abilityOrNull();
+                  if (ab !== null) {
+                    void ab.terminateSelf();
+                  }
+                } catch (_e) {
+                }
+              })
+            Text('同意并继续')
+              .fontSize(Tokens.fsBody)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.accentInk)
+              .textAlign(TextAlign.Center)
+              .layoutWeight(1.4)
+              .padding({ top: 12, bottom: 12 })
+              .backgroundColor(Tokens.accent)
+              .borderRadius(Tokens.rCard)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+              .onClick(() => {
+                this.acceptPrivacy();
+              })
+          }
+          .width('100%')
+          .margin({ top: 6 })
+        }
+        .width('100%')
+        .constraintSize({ maxWidth: 440 })
+        .padding(22)
+        .backgroundColor(Tokens.surface)
+        .borderRadius(Tokens.rLg)
+        .border({ width: 1, color: Tokens.line })
+      }
+      .width('100%')
+      .padding({ left: 20, right: 20, top: this.topInset + 16, bottom: this.bottomInset + 16 })
+      .alignItems(HorizontalAlign.Center)
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(Tokens.bg)
+  }
+
   build() {
     Stack({ alignContent: Alignment.Center }) {
-      Navigation(this.stack) {
+      if (!this.privacyAccepted) {
+        this.privacyGateView()
+      } else {
+        Navigation(this.stack) {
         Stack() {
           ForEach([this.themeRev], (_rev: number) => {
             ShellPage()
@@ -2720,6 +2864,15 @@ struct Index {
       .backgroundColor(this.playerFullscreenActive ? '#000000' : this.themeBg)
       .width('100%')
       .height('100%')
+      }
+
+      // 独立 0x0 锚点挂载隐私政策 / 用户协议阅读半屏
+      Row()
+        .width(0)
+        .height(0)
+        .bindSheet($$this.legalSheetOpen, this.legalDocSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.LARGE, () => {
+          this.legalSheetOpen = false;
+        }))
 
       // 深浅主题 4 帧 GPU 快照无缝溶解幕布
       if (this.themeVeilOn) {

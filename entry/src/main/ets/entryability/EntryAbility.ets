@@ -70,8 +70,10 @@ export default class EntryAbility extends UIAbility {
     BiliHttp.initCookies();
     HomeRcmdCache.init(this.context);
     AvatarCache.init(this.context);
-    void BiliHttp.ensureBuvid();
-    void BiliHttp.getWbiMixinKey(false);
+    if (PrefsStore.isPrivacyAccepted()) {
+      void BiliHttp.ensureBuvid();
+      void BiliHttp.getWbiMixinKey(false);
+    }
     AvPlayerController.warmPool();
     void LocalMpdServer.shared().warmUp();
     const cfg: AppSettings = PrefsStore.settings();
@@ -112,7 +114,9 @@ export default class EntryAbility extends UIAbility {
     SafeArea.scheduleSettledInsetsRefresh();
     void SafeArea.syncKeepScreenOnAsync(true);
     // 切后台返回前台仅静默补齐预缓存池，不触发当前页刷新，保持原浏览状态（重启冷启动自动刷新由首页 ensureLoaded 按 enterAutoRefresh 控制）
-    HomeRcmdCache.scheduleRefillIfLow();
+    if (PrefsStore.isPrivacyAccepted()) {
+      HomeRcmdCache.scheduleRefillIfLow();
+    }
   }
 
   onWillBackground(): void {

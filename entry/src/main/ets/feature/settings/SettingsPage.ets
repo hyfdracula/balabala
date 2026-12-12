@@ -7,6 +7,8 @@ import { parseBiliLink } from '../../common/BiliLinkParser';
 import { FloatingBarSpec } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import { LegalDocKind } from '../../common/LegalDocs';
+import { LegalSheet } from '../../common/LegalSheet';
 import { Mat } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { Toast } from '../../common/Toast';
@@ -80,6 +82,8 @@ export struct SettingsPage {
   @State private cacheSheetOpen: boolean = false;
   @State private aboutSheetOpen: boolean = false;
   @State private linkGuideSheetOpen: boolean = false;
+  @State private legalSheetOpen: boolean = false;
+  @State private legalKind: LegalDocKind = 'privacy';
   @State private entered: boolean = true;
 
   private wave: BloomWaveTracker = new BloomWaveTracker();
@@ -305,6 +309,9 @@ export struct SettingsPage {
       this.scrollToSelfY(this.generalGroupY, 960);
     } else if (it.route === '__about__') {
       this.aboutSheetOpen = true;
+    } else if (it.route === '__privacy__') {
+      this.legalKind = 'privacy';
+      this.legalSheetOpen = true;
     } else if (it.route === '__link_guide__') {
       this.scrollToSelfY(this.generalGroupY, 960);
       this.linkGuideSheetOpen = true;
@@ -556,9 +563,62 @@ export struct SettingsPage {
         .fontColor(Tokens.dim2)
         .lineHeight(18)
         .width('100%')
+
+      Row({ space: 8 }) {
+        Text('隐私政策')
+          .fontSize(Tokens.fsCaption)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.accent)
+          .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.accentSoft)
+          .onClick(() => {
+            Haptics.tap();
+            this.aboutSheetOpen = false;
+            this.legalKind = 'privacy';
+            this.legalSheetOpen = true;
+          })
+        Text('用户协议')
+          .fontSize(Tokens.fsCaption)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.accent)
+          .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.accentSoft)
+          .onClick(() => {
+            Haptics.tap();
+            this.aboutSheetOpen = false;
+            this.legalKind = 'terms';
+            this.legalSheetOpen = true;
+          })
+        Text('开源许可')
+          .fontSize(Tokens.fsCaption)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.accent)
+          .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.accentSoft)
+          .onClick(() => {
+            Haptics.tap();
+            this.aboutSheetOpen = false;
+            this.legalKind = 'licenses';
+            this.legalSheetOpen = true;
+          })
+      }
+      .width('100%')
     }
     .width('100%')
     .padding({ left: 20, right: 20, top: 8, bottom: 28 })
+  }
+
+  @Builder
+  legalDocSheet() {
+    LegalSheet({
+      kind: this.legalKind,
+      onClose: () => {
+        this.legalSheetOpen = false;
+      }
+    })
   }
 
   @Builder
@@ -1210,7 +1270,7 @@ export struct SettingsPage {
               }
 
               // 7. 关于
-              if (this.anyRowVis(['about', 'feedback', 'qq_group'])) {
+              if (this.anyRowVis(['about', 'privacy', 'feedback', 'qq_group'])) {
                 SettingsGroupTitle({ label: '关于' })
                 Column() {
                   if (this.isRowVis('about')) {
@@ -1223,8 +1283,22 @@ export struct SettingsPage {
                       }
                     })
                   }
-                  if (this.isRowVis('feedback')) {
+                  if (this.isRowVis('privacy')) {
                     if (this.anyRowVis(['about'])) {
+                      SettingsDivider()
+                    }
+                    SettingsLinkRow({
+                      icon: $r('sys.symbol.lock_shield_fill'),
+                      title: '隐私政策与用户协议',
+                      subtitle: '查看隐私保护说明、权限用途与数据权利',
+                      onTap: () => {
+                        this.legalKind = 'privacy';
+                        this.legalSheetOpen = true;
+                      }
+                    })
+                  }
+                  if (this.isRowVis('feedback')) {
+                    if (this.anyRowVis(['about', 'privacy'])) {
                       SettingsDivider()
                     }
                     SettingsLinkRow({
@@ -1237,7 +1311,7 @@ export struct SettingsPage {
                     })
                   }
                   if (this.isRowVis('qq_group')) {
-                    if (this.anyRowVis(['about', 'feedback'])) {
+                    if (this.anyRowVis(['about', 'privacy', 'feedback'])) {
                       SettingsDivider()
                     }
                     SettingsLinkRow({
@@ -1352,6 +1426,13 @@ export struct SettingsPage {
           .height(0)
           .bindSheet($$this.linkGuideSheetOpen, this.linkGuideSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
             this.linkGuideSheetOpen = false;
+          }))
+
+        Row()
+          .width(0)
+          .height(0)
+          .bindSheet($$this.legalSheetOpen, this.legalDocSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.LARGE, () => {
+            this.legalSheetOpen = false;
           }))
       }
       .width('100%')

@@ -128,6 +128,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
     title: '关于',
     items: [
       { id: 'about', title: '关于项目' },
+      { id: 'privacy', title: '隐私政策与用户协议' },
       { id: 'feedback', title: '问题反馈与建议' },
       { id: 'qq_group', title: 'QQ 交流群' }
     ]
@@ -737,6 +738,17 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     route: '__about__',
     basic: true,
     simpleId: 'about'
+  },
+  {
+    id: 'sr_privacy',
+    title: '隐私政策与用户协议（权限说明 / 数据权利）',
+    simpleTitle: '隐私政策与用户协议',
+    subtitle: '关于 → 隐私政策与用户协议',
+    keywords: '隐私 政策 用户协议 权限 数据 安全 撤回 合规 法律',
+    group: '关于',
+    route: '__privacy__',
+    basic: true,
+    simpleId: 'privacy'
   },
   {
     id: 'sr_simple_mode',

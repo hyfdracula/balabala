@@ -87,6 +87,7 @@ const STORE_NAME: string = 'balabala_cfg';
 const AUTH_STORE_NAME: string = 'balabala_auth';
 const AUTH_BACKUP_FILE: string = 'bili_auth_v1.json';
 const SETTINGS_JSON_KEY: string = 'app_settings_v2';
+const PRIVACY_ACCEPTED_KEY: string = 'privacy_policy_accepted_v1';
 
 export const DEFAULT_SIMPLE_SETTINGS_ITEMS: string[] = [
   'appearance',
@@ -99,6 +100,7 @@ export const DEFAULT_SIMPLE_SETTINGS_ITEMS: string[] = [
   'exit_confirm',
   'clear_cache',
   'about',
+  'privacy',
   'feedback',
   'qq_group'
 ];
@@ -111,7 +113,7 @@ export const ALL_SIMPLE_SETTINGS_ITEMS: string[] = [
   'home_filter', 'dafeiyu', 'blacklist',
   'webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wifi_download',
   'cache_quality', 'quick_fav', 'exit_confirm', 'clear_cache',
-  'about', 'feedback', 'qq_group'
+  'about', 'privacy', 'feedback', 'qq_group'
 ];
 
 const LEGACY_SIMPLE_HOME_IDS: string[] = [
@@ -968,6 +970,39 @@ export class PrefsStore {
 
   static isInitialized(): boolean {
     return PrefsStore.ready;
+  }
+
+  static isPrivacyAccepted(): boolean {
+    if (PrefsStore.pref !== null) {
+      try {
+        if (PrefsStore.pref.hasSync(PRIVACY_ACCEPTED_KEY)) {
+          return PrefsStore.getBool(PRIVACY_ACCEPTED_KEY, false);
+        }
+      } catch (_e) {
+      }
+    }
+    // 兼容已安装老版本升级用户：若本地已有历史设置或登录凭据备份，自动视作已同意，避免升级弹窗打断；
+    // 全新安装（包括应用市场/邀测首审环境）上述本地数据均为空，必弹出隐私政策门禁且零联网。
+    let hasLegacyData: boolean = false;
+    if (PrefsStore.getStr(SETTINGS_JSON_KEY, '') !== '') {
+      hasLegacyData = true;
+    } else if (PrefsStore.authBackupPath !== '') {
+      try {
+        if (fileIo.accessSync(PrefsStore.authBackupPath)) {
+          hasLegacyData = true;
+        }
+      } catch (_fe) {
+      }
+    }
+    if (hasLegacyData) {
+      PrefsStore.setPrivacyAccepted(true);
+      return true;
+    }
+    return false;
+  }
+
+  static setPrivacyAccepted(accepted: boolean): void {
+    PrefsStore.putBool(PRIVACY_ACCEPTED_KEY, accepted);
   }
 
   static init(ctx: common.UIAbilityContext): void {
