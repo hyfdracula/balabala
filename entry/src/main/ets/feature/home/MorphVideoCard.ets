@@ -24,7 +24,8 @@ import { VideoNotInterestedReason, applyVideoNotInterested, isPortraitVideoCard,
  * - 通过 @Consume 实时响应主页布局模式（list / grid2 / grid3 / large），
  *   每张卡片以统一物理弹簧（灵动档带空间错峰波浪、经典档同步丝滑）优雅飞行并形变至目标位置。
  */
-@Component
+@Reusable
+@Component({ freezeWhenInactive: true })
 export struct MorphVideoCard {
   @Prop @Watch('onItemChange') item: VideoCardItem = {
     id: '', bvid: '', aid: 0, cid: 0, title: '', cover: '',
@@ -71,6 +72,7 @@ export struct MorphVideoCard {
 
   @State private menuOpen: boolean = false;
   @State private dislikeMenuOpen: boolean = false;
+  @State private popupArmed: boolean = false;
   @State private failedLocalCoverUrl: string = '';
   @State private failedLocalFaceUrl: string = '';
   @State private latchedCoverSrc: string = '';
@@ -80,10 +82,14 @@ export struct MorphVideoCard {
   @State private appendOrder: number = -1;
   private boundCoverRemote: string = '';
   private boundFaceRemote: string = '';
+  private coverNeedsFade: boolean = false;
   private coverRevealTimer: number = -1;
   private coverFallbackTimer: number = -1;
   private appendRevealTimer: number = -1;
   private appendClearTimer: number = -1;
+  private popupArmTimer: number = -1;
+  private cachedRectKey: string = '';
+  private cachedRect: CardRect | null = null;
   private touchDownX: number = 0;
   private touchDownY: number = 0;
   private touchWarmed: boolean = false;
@@ -91,7 +97,7 @@ export struct MorphVideoCard {
   private readonly heroCoverId: string = HeroTransition.allocId('mvc');
 
   aboutToAppear(): void {
-    this.syncLatchedMedia(true);
+    this.syncLatchedMedia(true, false);
     const order: number = this.lookupAppendOrder(this.item.id);
     if (order >= 0 && order < 8 && Motion.isItemEnterAnimEnabled(this.itemEnterAnim) && !Motion.isEnterSuppressed()) {
       this.appendOrder = order;
@@ -107,7 +113,46 @@ export struct MorphVideoCard {
     }
   }
 
+  aboutToReuse(params: Record<string, Object>): void {
+    const nextItem: VideoCardItem | undefined = params['item'] as VideoCardItem | undefined;
+    if (nextItem !== undefined) {
+      this.item = nextItem;
+    }
+    const nextHideWl: boolean | undefined = params['hideWatchLater'] as boolean | undefined;
+    if (nextHideWl !== undefined) {
+      this.hideWatchLater = nextHideWl;
+    }
+    this.clearAllTimers();
+    this.menuOpen = false;
+    this.dislikeMenuOpen = false;
+    this.popupArmed = false;
+    this.touchWarmed = false;
+    this.lastLongPressAt = 0;
+    this.failedLocalCoverUrl = '';
+    this.failedLocalFaceUrl = '';
+    this.boundCoverRemote = '';
+    this.boundFaceRemote = '';
+    this.latchedCoverSrc = '';
+    this.latchedFaceSrc = '';
+    this.appendOrder = -1;
+    this.appendRevealed = true;
+    this.cachedRectKey = '';
+    this.cachedRect = null;
+    this.syncLatchedMedia(true, true);
+  }
+
+  aboutToRecycle(): void {
+    this.clearAllTimers();
+    this.menuOpen = false;
+    this.dislikeMenuOpen = false;
+    this.touchWarmed = false;
+  }
+
   aboutToDisappear(): void {
+    this.clearAllTimers();
+  }
+
+  private clearAllTimers(): void {
     if (this.appendRevealTimer >= 0) {
       clearTimeout(this.appendRevealTimer);
       this.appendRevealTimer = -1;
@@ -115,6 +160,10 @@ export struct MorphVideoCard {
     if (this.appendClearTimer >= 0) {
       clearTimeout(this.appendClearTimer);
       this.appendClearTimer = -1;
+    }
+    if (this.popupArmTimer >= 0) {
+      clearTimeout(this.popupArmTimer);
+      this.popupArmTimer = -1;
     }
     this.clearCoverTimers();
   }
@@ -131,15 +180,17 @@ export struct MorphVideoCard {
   }
 
   private onItemChange(): void {
-    this.syncLatchedMedia(false);
+    this.cachedRectKey = '';
+    this.cachedRect = null;
+    this.syncLatchedMedia(false, false);
   }
 
   /**
    * 锁存卡片当前生命周期内的封面与头像解析源：
    * 绝不在后台封面缓存落盘后把已渲染的 https:// 封面中途翻转为 file://，彻底杜绝重载闪烁；
-   * 已落地本地封面或已命中内存解码缓存时首帧即满不透明直出，仅对首次远程未命中图柔和淡入。
+   * 滑动/复用期间或已命中本地与内存解码缓存时首帧满不透明直出，消除滚屏期批量淡入引发的 @State 刷新风暴。
    */
-  private syncLatchedMedia(initial: boolean): void {
+  private syncLatchedMedia(initial: boolean, fromReuse: boolean): void {
     const remoteCover: string = this.item.cover;
     if (remoteCover !== this.boundCoverRemote || (initial && this.latchedCoverSrc === '')) {
       this.clearCoverTimers();
@@ -148,15 +199,22 @@ export struct MorphVideoCard {
         ? remoteCover
         : HomeRcmdCache.resolveCover(remoteCover);
       this.latchedCoverSrc = resolved;
-      const readyNow: boolean = resolved === '' || resolved.startsWith('file://') || COVER_MEMORY_READY.has(resolved);
+      const readyNow: boolean = fromReuse || HomeRcmdCache.isUserScrolling() ||
+        resolved === '' || resolved.startsWith('file://') || COVER_MEMORY_READY.has(resolved);
+      this.coverNeedsFade = !readyNow;
       this.coverVisible = readyNow;
     }
-    const remoteFace: string = this.item.ownerFace;
-    if (remoteFace !== this.boundFaceRemote || (initial && this.latchedFaceSrc === '')) {
-      this.boundFaceRemote = remoteFace;
-      this.latchedFaceSrc = (remoteFace === '' || this.failedLocalFaceUrl === remoteFace)
-        ? remoteFace
-        : HomeRcmdCache.resolveCover(remoteFace);
+    if (this.layoutMode === 'large' || this.morphActive) {
+      const remoteFace: string = this.item.ownerFace;
+      if (remoteFace !== this.boundFaceRemote || (initial && this.latchedFaceSrc === '')) {
+        this.boundFaceRemote = remoteFace;
+        this.latchedFaceSrc = (remoteFace === '' || this.failedLocalFaceUrl === remoteFace)
+          ? remoteFace
+          : HomeRcmdCache.resolveCover(remoteFace);
+      }
+    } else {
+      this.boundFaceRemote = '';
+      this.latchedFaceSrc = '';
     }
   }
 
@@ -334,7 +392,16 @@ export struct MorphVideoCard {
   }
 
   private currentRect(): CardRect {
-    return HomeLayoutCalc.rectOf(this.currentIndex(), this.layoutMode, this.feedWidthVp, this.feedWinWidthVp, this.effectiveFontScale);
+    const idx: number = this.currentIndex();
+    const key: string = String(idx) + '|' + this.layoutMode + '|' + String(Math.round(this.feedWidthVp)) +
+      '|' + String(Math.round(this.feedWinWidthVp)) + '|' + String(Math.round(this.effectiveFontScale * 100));
+    if (this.cachedRect !== null && this.cachedRectKey === key) {
+      return this.cachedRect;
+    }
+    const rect: CardRect = HomeLayoutCalc.rectOf(idx, this.layoutMode, this.feedWidthVp, this.feedWinWidthVp, this.effectiveFontScale);
+    this.cachedRectKey = key;
+    this.cachedRect = rect;
+    return rect;
   }
 
   private listCoverW(): number {
@@ -514,42 +581,69 @@ export struct MorphVideoCard {
 
   @Builder
   cardBottomMoreBtn() {
-    Stack({ alignContent: Alignment.Center }) {
-      SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
-        .fontSize(this.layoutMode === 'grid3' ? 11.5 : 13.5)
-        .maxFontScale(1.15)
-        .fontColor([Tokens.dim2])
-    }
-    .width(this.layoutMode === 'grid3' ? 20 : 24)
-    .height(this.layoutMode === 'grid3' ? 20 : 22)
-    .borderRadius(Tokens.rSm)
-    .flexShrink(0)
-    .accessibilityText('更多操作')
-    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.88 })
-    .onClick(() => {
-      Haptics.tap();
-      this.dislikeMenuOpen = false;
-      this.menuOpen = true;
-    })
-    .bindPopup(
-      this.menuOpen,
-      Mat.popupOpts(
-        this.hdsOn,
-        () => {
-          this.moreMenuBuilder();
-        },
-        Placement.BottomRight,
-        { x: 0, y: 4 },
-        (visible: boolean) => {
-          this.menuOpen = visible;
-          if (!visible) {
-            this.dislikeMenuOpen = false;
-          }
-        },
-        16,
-        Motion.popupMenuTransition(this.motionMode, true)
+    if (this.popupArmed) {
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
+          .fontSize(this.layoutMode === 'grid3' ? 11.5 : 13.5)
+          .maxFontScale(1.15)
+          .fontColor([Tokens.dim2])
+      }
+      .width(this.layoutMode === 'grid3' ? 20 : 24)
+      .height(this.layoutMode === 'grid3' ? 20 : 22)
+      .borderRadius(Tokens.rSm)
+      .flexShrink(0)
+      .accessibilityText('更多操作')
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.88 })
+      .onClick(() => {
+        Haptics.tap();
+        this.dislikeMenuOpen = false;
+        this.menuOpen = true;
+      })
+      .bindPopup(
+        this.menuOpen,
+        Mat.popupOpts(
+          this.hdsOn,
+          () => {
+            this.moreMenuBuilder();
+          },
+          Placement.BottomRight,
+          { x: 0, y: 4 },
+          (visible: boolean) => {
+            this.menuOpen = visible;
+            if (!visible) {
+              this.dislikeMenuOpen = false;
+            }
+          },
+          16,
+          Motion.popupMenuTransition(this.motionMode, true)
+        )
       )
-    )
+    } else {
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
+          .fontSize(this.layoutMode === 'grid3' ? 11.5 : 13.5)
+          .maxFontScale(1.15)
+          .fontColor([Tokens.dim2])
+      }
+      .width(this.layoutMode === 'grid3' ? 20 : 24)
+      .height(this.layoutMode === 'grid3' ? 20 : 22)
+      .borderRadius(Tokens.rSm)
+      .flexShrink(0)
+      .accessibilityText('更多操作')
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.88 })
+      .onClick(() => {
+        Haptics.tap();
+        this.dislikeMenuOpen = false;
+        this.popupArmed = true;
+        if (this.popupArmTimer >= 0) {
+          clearTimeout(this.popupArmTimer);
+        }
+        this.popupArmTimer = setTimeout(() => {
+          this.popupArmTimer = -1;
+          this.menuOpen = true;
+        }, 16);
+      })
+    }
   }
 
   @Builder
@@ -719,9 +813,11 @@ export struct MorphVideoCard {
             .width('100%')
             .height('100%')
             .objectFit(ImageFit.Cover)
+            .autoResize(true)
+            .draggable(false)
             .syncLoad(this.shouldSyncLoadCover())
             .opacity(this.coverVisible ? 1 : 0)
-            .animation(this.coverVisible ? Motion.fadeOpts(150) : null)
+            .animation(this.coverNeedsFade && this.coverVisible ? Motion.fadeOpts(150) : null)
             .onComplete((ev) => {
               this.handleCoverComplete(ev !== undefined ? ev.loadingStatus : 1);
             })
@@ -802,7 +898,7 @@ export struct MorphVideoCard {
                   }
                   .alignItems(VerticalAlign.Center)
                   .opacity(this.layoutMode === 'grid3' ? 0 : 1)
-                  .animation(Motion.fadeOpts())
+                  .animation(this.morphActive ? Motion.fadeOpts() : null)
                 }
               }
               .layoutWeight(1)
@@ -874,8 +970,8 @@ export struct MorphVideoCard {
 
         // 2. 常驻文案与操作区（随布局在封面下方与封面右侧之间优雅滑行贴位）
         Row() {
-          // 大封面专属 UP 主圆形头像（平滑展开/收起，零跳变）
-          if (this.item.ownerFace !== '') {
+          // 大封面专属 UP 主圆形头像（非大封面且非变形期不挂载，彻底消除双列/三列/长条下大量不可见头像的无效下载与解码）
+          if (this.item.ownerFace !== '' && (this.layoutMode === 'large' || this.morphActive)) {
             Image(this.resolvedOwnerFaceSrc())
               .width(this.layoutMode === 'large' ? 34 : 0)
               .height(this.layoutMode === 'large' ? 34 : 0)
@@ -883,6 +979,8 @@ export struct MorphVideoCard {
               .margin({ right: this.layoutMode === 'large' ? 10 : 0 })
               .opacity(this.layoutMode === 'large' ? 1 : 0)
               .objectFit(ImageFit.Cover)
+              .autoResize(true)
+              .draggable(false)
               .backgroundColor(Tokens.surface2)
               .animation(this.morphAnim())
               .onError(() => {
@@ -1055,7 +1153,7 @@ export struct MorphVideoCard {
       .borderRadius(this.layoutMode === 'large' ? Tokens.rLg : (this.layoutMode === 'grid3' ? Tokens.rMd : Tokens.rCard))
       .backgroundColor(this.morphActive ? Tokens.surface : Mat.cardBg(this.hdsOn))
       .border(Mat.cardBorder(this.hdsOn))
-      .shadow(Mat.cardShadow(this.hdsOn))
+      .shadow(Mat.feedCardShadow(this.hdsOn))
       .clip(true)
       .opacity(this.isCardRevealed() ? 1 : 0)
       .animation(this.isAnimatingEnter()

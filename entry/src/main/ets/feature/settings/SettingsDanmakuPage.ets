@@ -598,6 +598,13 @@ export struct SettingsDanmakuPage {
                 isOn: this.cfg.danmakuOn,
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.danmakuOn = v; }); }
               })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '点击弹幕弹出操作菜单',
+                subtitle: '开启后轻点画面弹幕可点赞、复制或屏蔽；关闭后点到弹幕不弹出更多操作',
+                isOn: this.cfg.danmakuClickEnabled,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.danmakuClickEnabled = v; }); }
+              })
               if (!this.simpleSettingsMode) {
                 SettingsDivider()
                 SettingsToggleRow({
@@ -619,13 +626,6 @@ export struct SettingsDanmakuPage {
                   subtitle: '开启 CC / AI 字幕或显示进度条时，底部弹幕自动上抬不重叠',
                   isOn: this.cfg.danmakuBottomAvoidSub,
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.danmakuBottomAvoidSub = v; }); }
-                })
-                SettingsDivider()
-                SettingsToggleRow({
-                  title: '启用点击弹幕互动',
-                  subtitle: '点选画布飘过的弹幕，一键点赞、复制、屏蔽词或屏蔽发送者',
-                  isOn: this.cfg.danmakuClickEnabled,
-                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.danmakuClickEnabled = v; }); }
                 })
               }
               SettingsDivider()

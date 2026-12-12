@@ -39,6 +39,7 @@ export class StorageKeys {
   static readonly SIMPLE_SETTINGS_MODE: string = 'simpleSettingsMode';
   static readonly AUTH_REFRESH_TICK: string = 'authRefreshTick';
   static readonly MINE_ASSETS_TICK: string = 'mineAssetsTick';
+  static readonly MINE_HISTORY_TICK: string = 'mineHistoryTick';
   static readonly UP_REMARK_REV: string = 'upRemarkRev';
   static readonly CHARGE_VIDEO_REV: string = 'chargeVideoRev';
   static readonly DISLIKED_VIDEOS_TICK: string = 'dislikedVideosTick';

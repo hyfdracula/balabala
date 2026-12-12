@@ -215,6 +215,8 @@ export struct ShellPage {
   @State private tabContentScale: number = 1;
   @State private tabAnimSeq: number = 0;
   private tabAnimTimer: number = -1;
+  @State private visitedDynamic: boolean = false;
+  @State private visitedListen: boolean = false;
   @State private dockHostWidthVp: number = 0;
   @State private dockLayoutReady: boolean = false;
   @State private dockSwapElevated: boolean = false;
@@ -256,6 +258,14 @@ export struct ShellPage {
     this.clearDockSwapTimers();
   }
 
+  private markTabVisited(i: number): void {
+    if (i === 1 && !this.visitedDynamic) {
+      this.visitedDynamic = true;
+    } else if (i === 3 && !this.visitedListen) {
+      this.visitedListen = true;
+    }
+  }
+
   aboutToAppear(): void {
     AudioPlayerManager.shared().initFromStorage();
     const visibleTabs: number[] = resolveVisiblePrimaryTabIndices(
@@ -274,6 +284,7 @@ export struct ShellPage {
       this.tabIdx = defTab;
       AppStorage.setOrCreate('shellTab', defTab);
     }
+    this.markTabVisited(this.tabIdx);
     this.lastDockSlotSig = this.resolvedDockSlots().join(',');
     this.armDockPositionAnimSoon();
   }
@@ -285,6 +296,7 @@ export struct ShellPage {
     if (visibleTabs.indexOf(this.tabIdx) < 0) {
       const fallback: number = visibleTabs.length > 0 ? visibleTabs[0] : 0;
       this.tabIdx = fallback;
+      this.markTabVisited(fallback);
       AppStorage.setOrCreate('shellTab', fallback);
       setDockHidden(false);
       setTopBarHidden(false);
@@ -544,6 +556,7 @@ export struct ShellPage {
     );
     if (visibleTabs.indexOf(this.externalShellTab) >= 0 && this.externalShellTab !== this.tabIdx) {
       const prev: number = this.tabIdx;
+      this.markTabVisited(this.externalShellTab);
       this.tabIdx = this.externalShellTab;
       this.animateTabTransition(prev, this.externalShellTab);
       setDockHidden(false);
@@ -559,6 +572,7 @@ export struct ShellPage {
     }
     Haptics.tap();
     const prev: number = this.tabIdx;
+    this.markTabVisited(i);
     this.tabIdx = i;
     this.tabSwitchTick = this.tabSwitchTick < 0 ? 1 : (this.tabSwitchTick + 1);
     this.animateTabTransition(prev, i);
@@ -1477,12 +1491,14 @@ export struct ShellPage {
         .height('100%')
         .visibility(this.tabIdx === 0 ? Visibility.Visible : Visibility.None)
 
-        Column() {
-          DynamicTabPage()
+        if (this.visitedDynamic || this.tabIdx === 1) {
+          Column() {
+            DynamicTabPage()
+          }
+          .width('100%')
+          .height('100%')
+          .visibility(this.tabIdx === 1 ? Visibility.Visible : Visibility.None)
         }
-        .width('100%')
-        .height('100%')
-        .visibility(this.tabIdx === 1 ? Visibility.Visible : Visibility.None)
 
         Column() {
           MineTabPage()
@@ -1491,7 +1507,7 @@ export struct ShellPage {
         .height('100%')
         .visibility(this.tabIdx === 2 ? Visibility.Visible : Visibility.None)
 
-        if (this.listenEntryOn) {
+        if (this.listenEntryOn && (this.visitedListen || this.tabIdx === 3)) {
           Column() {
             ListenTabPage()
           }

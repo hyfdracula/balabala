@@ -719,6 +719,38 @@ export struct DanmakuQuickPanel {
                 }
               })
             }.width('100%')
+
+            if (!this.isStory) {
+              Row({ space: 10 }) {
+                Column({ space: 2 }) {
+                  Text('点击弹幕弹出操作菜单')
+                    .fontSize(Tokens.fsFoot)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.fg)
+                  Text('关闭后点按视频仅控制播控，点到弹幕不弹出更多操作')
+                    .fontSize(11)
+                    .fontColor(Tokens.dim2)
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
+
+                Toggle({ type: ToggleType.Switch, isOn: this.cfg.danmakuClickEnabled })
+                  .selectedColor(Tokens.accent)
+                  .onChange((val: boolean) => {
+                    if (val === this.cfg.danmakuClickEnabled) {
+                      return;
+                    }
+                    Haptics.toggle(val);
+                    this.mutate((c: AppSettings) => { c.danmakuClickEnabled = val; });
+                    Toast.info(val ? '已开启点击弹幕弹出操作菜单' : '已关闭点击弹幕操作，点到弹幕不再弹窗');
+                  })
+              }
+              .width('100%')
+              .padding({ left: 12, right: 10, top: 10, bottom: 10 })
+              .borderRadius(Tokens.rMd)
+              .backgroundColor(Tokens.surface2)
+              .alignItems(VerticalAlign.Center)
+            }
           }.width('100%')
         } else if (this.activeTab === 'filter') {
           // 1. 按类型屏蔽 & Pakku 合并

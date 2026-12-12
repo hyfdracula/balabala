@@ -34,6 +34,74 @@ import { VideoCoverMoreButton } from '../home/VideoCardView';
 import { VideoDetailPreview } from '../home/VideoDetailPreviewHost';
 import { setShellTabScrolled } from '../shell/ShellTopBar';
 
+/** 「我的」页紧凑 Bento 瓷砖文案区（独立 @Component + @Prop 保障异步加载历史/离线/总结/笔记数量后实时响应式刷新，杜绝 @Builder 值传递冻结在 0 条） */
+@Component
+struct MineBentoCompactContent {
+  @Prop title: string = '';
+  @Prop count: number = 0;
+  @Prop unit: string = '';
+  @Prop stacked: boolean = false;
+  @StorageLink('themeDark') themeDark: boolean = false;
+
+  build() {
+    if (this.stacked) {
+      Column({ space: 2 }) {
+        Text(this.title)
+          .fontSize(Tokens.fsBody)
+          .minFontSize(11)
+          .maxFontSize(Tokens.fsBody)
+          .maxFontScale(1.25)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.fg)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Row({ space: 2 }) {
+          Text(String(this.count))
+            .fontSize(Tokens.fsCaption)
+            .maxFontScale(1.2)
+            .fontColor(Tokens.dim2)
+            .maxLines(1)
+            .contentTransition(Motion.numTransitionIfPos(this.count))
+          Text(this.unit)
+            .fontSize(Tokens.fsCaption)
+            .maxFontScale(1.2)
+            .fontColor(Tokens.dim2)
+            .maxLines(1)
+        }
+      }
+      .alignItems(HorizontalAlign.Start)
+      .constraintSize({ minWidth: 0 })
+      .layoutWeight(1)
+    } else {
+      Row({ space: 4 }) {
+        Text(this.title)
+          .fontSize(Tokens.fsBody)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.fg)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .constraintSize({ minWidth: 0 })
+          .layoutWeight(1)
+        Row({ space: 2 }) {
+          Text(String(this.count))
+            .fontSize(Tokens.fsCaption)
+            .fontColor(Tokens.dim2)
+            .maxLines(1)
+            .contentTransition(Motion.numTransitionIfPos(this.count))
+          Text(this.unit)
+            .fontSize(Tokens.fsCaption)
+            .fontColor(Tokens.dim2)
+            .maxLines(1)
+        }
+        .flexShrink(0)
+      }
+      .constraintSize({ minWidth: 0 })
+      .layoutWeight(1)
+      .alignItems(VerticalAlign.Center)
+    }
+  }
+}
+
 /**
  * 旗舰重构「我的」页（完全落地一屏高频直达设计）：
  * 1) 顶栏合并为单一「消息中心」+「设置」两枚玻璃按钮，上滑启用高密度磨砂彻底杜绝穿帮；
@@ -62,6 +130,7 @@ export struct MineTabPage {
   @StorageLink('authRefreshTick') @Watch('onRefreshSignal') authRefreshTick: number = 0;
   @StorageLink('appForegroundResumeTick') @Watch('onForegroundResume') appForegroundResumeTick: number = 0;
   @StorageLink('mineAssetsTick') @Watch('onAssetsSignal') mineAssetsTick: number = 0;
+  @StorageLink('mineHistoryTick') @Watch('onHistorySignal') mineHistoryTick: number = 0;
   @StorageLink('playerRouteActive') @Watch('onPlayerRouteActiveChange') playerRouteActive: boolean = false;
   @StorageLink('settingsRev') @Watch('onMineSettingsChange') settingsRev: number = 0;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
@@ -97,9 +166,16 @@ export struct MineTabPage {
   private wave: BloomWaveTracker = new BloomWaveTracker();
   private scroller: Scroller = new Scroller();
   private enterTimer: number = -1;
+  private deferredInitTimer: number = -1;
+  private pageDisposed: boolean = false;
+  private initialReloadStarted: boolean = false;
+  private wasMineForeground: boolean = false;
   private profileNeedsRetry: boolean = false;
   private reloadSeq: number = 0;
+  private historyRefreshSeq: number = 0;
+  private lastHistoryRefreshAt: number = 0;
   private pendingAssetsReload: boolean = false;
+  private pendingHistoryReload: boolean = false;
   private pendingWinWidthSync: boolean = false;
   private lastWlLongPressAt: number = 0;
 
@@ -111,13 +187,50 @@ export struct MineTabPage {
     return this.effectiveFontScale > 1.12 || this.appliedWinWidthVp < 360;
   }
 
-  private onMineVisibilityDepChange(): void {
-    if (this.isMineForegroundVisible() && this.pendingWinWidthSync) {
+  private handleVisibilityTransition(fromTabSwitch: boolean = false): void {
+    const nowVisible: boolean = this.isMineForegroundVisible();
+    const becameVisible: boolean = nowVisible && !this.wasMineForeground;
+    this.wasMineForeground = nowVisible;
+    if (!nowVisible) {
+      return;
+    }
+    if (this.pendingWinWidthSync) {
       this.pendingWinWidthSync = false;
       if (Math.abs(this.winWidthVp - this.appliedWinWidthVp) > 1) {
         this.appliedWinWidthVp = this.winWidthVp;
       }
     }
+    if (fromTabSwitch) {
+      this.triggerEntrance();
+    }
+    if (!this.initialReloadStarted) {
+      if (this.deferredInitTimer >= 0) {
+        clearTimeout(this.deferredInitTimer);
+        this.deferredInitTimer = -1;
+      }
+      void this.reloadAll();
+      return;
+    }
+    if (BiliHttp.hasLoginCookie() && (!this.profile.isLogin || this.profileNeedsRetry) && !this.refreshing) {
+      void this.reloadAll();
+      return;
+    }
+    const hadAssets: boolean = this.pendingAssetsReload;
+    const hadHistory: boolean = this.pendingHistoryReload;
+    if (hadAssets) {
+      this.pendingAssetsReload = false;
+      this.reloadLocalCounts();
+      if (BiliHttp.hasLoginCookie()) {
+        void this.refreshWatchLaterCount();
+      }
+    }
+    if (hadHistory || hadAssets || becameVisible || fromTabSwitch) {
+      void this.refreshHistoryPreview(hadHistory || hadAssets);
+    }
+  }
+
+  private onMineVisibilityDepChange(): void {
+    this.handleVisibilityTransition(false);
   }
 
   private onWinWidthChange(): void {
@@ -162,57 +275,63 @@ export struct MineTabPage {
   }
 
   aboutToAppear(): void {
+    this.pageDisposed = false;
     this.appliedWinWidthVp = this.winWidthVp;
+    this.wasMineForeground = this.isMineForegroundVisible();
     const hydrated: AccountProfile | null = this.buildHydratedLocalProfile();
     if (hydrated !== null) {
       this.profile = hydrated;
       this.syncTopBarState();
     }
     this.reloadLocalCounts();
-    void this.reloadAll();
     if (this.shellTab === 2) {
+      void this.reloadAll();
       this.triggerEntrance();
+    } else {
+      // 冷启动默认停留在首页时，延后「我的」页 5 路后台请求，避免与首页首屏滑动抢占网络与主线程
+      this.deferredInitTimer = setTimeout(() => {
+        this.deferredInitTimer = -1;
+        if (!this.pageDisposed && !this.initialReloadStarted) {
+          void this.reloadAll();
+        }
+      }, 850);
     }
   }
 
   aboutToDisappear(): void {
+    this.pageDisposed = true;
     if (this.enterTimer >= 0) {
       clearTimeout(this.enterTimer);
       this.enterTimer = -1;
+    }
+    if (this.deferredInitTimer >= 0) {
+      clearTimeout(this.deferredInitTimer);
+      this.deferredInitTimer = -1;
     }
   }
 
   private onShellTabChange(): void {
     if (this.shellTab === 2) {
-      this.onMineVisibilityDepChange();
-      this.triggerEntrance();
-      if (this.pendingAssetsReload && !this.playerRouteActive) {
-        this.pendingAssetsReload = false;
-        this.reloadLocalCounts();
-        if (BiliHttp.hasLoginCookie()) {
-          void this.refreshWatchLaterCount();
-        }
-      }
-      if (BiliHttp.hasLoginCookie() && (!this.profile.isLogin || this.profileNeedsRetry) && !this.refreshing) {
-        void this.reloadAll();
-      }
+      this.handleVisibilityTransition(true);
+    } else {
+      this.wasMineForeground = false;
     }
   }
 
   private onPlayerRouteActiveChange(): void {
-    this.onMineVisibilityDepChange();
-    if (!this.playerRouteActive && this.shellTab === 2 && this.pendingAssetsReload) {
-      this.pendingAssetsReload = false;
-      this.reloadLocalCounts();
-      if (BiliHttp.hasLoginCookie()) {
-        void this.refreshWatchLaterCount();
-      }
+    if (!this.playerRouteActive && this.shellTab === 2) {
+      this.pendingHistoryReload = true;
     }
+    this.handleVisibilityTransition(false);
   }
 
   private onForegroundResume(): void {
     if (this.profileNeedsRetry && BiliHttp.hasLoginCookie() && !this.refreshing) {
       void this.reloadAll();
+      return;
+    }
+    if (this.isMineForegroundVisible() && !this.refreshing) {
+      void this.refreshHistoryPreview(false);
     }
   }
 
@@ -244,8 +363,8 @@ export struct MineTabPage {
   }
 
   private onAssetsSignal(): void {
-    // 非「我的」页签或播放页位于栈顶时延后刷新本地历史/资产，避免视频打开/关闭动画首帧在后台同步 JSON 解析与重绘
-    if (this.shellTab !== 2 || this.playerRouteActive) {
+    // 非「我的」页签、播放页位于栈顶或存在二级页时延后刷新本地资产与历史，避免视频打开/关闭动画首帧在后台同步解析与重绘
+    if (!this.isMineForegroundVisible()) {
       this.pendingAssetsReload = true;
       return;
     }
@@ -253,6 +372,87 @@ export struct MineTabPage {
     this.reloadLocalCounts();
     if (BiliHttp.hasLoginCookie()) {
       void this.refreshWatchLaterCount();
+      void this.refreshHistoryPreview(true);
+    }
+  }
+
+  private onHistorySignal(): void {
+    if (!this.isMineForegroundVisible()) {
+      this.pendingHistoryReload = true;
+      return;
+    }
+    void this.refreshHistoryPreview(true);
+  }
+
+  private mergeLocalProgressIntoHistory(list: VideoCardItem[]): VideoCardItem[] {
+    if (list.length === 0) {
+      return list;
+    }
+    let changed: boolean = false;
+    const out: VideoCardItem[] = [];
+    for (let i = 0; i < list.length; i++) {
+      const cur: VideoCardItem = list[i];
+      if (!cur.isLive && cur.bvid !== '') {
+        const savedSec: number = PrefsStore.loadProgressSec(cur.bvid, cur.cid);
+        if (savedSec > 0 && Math.abs(savedSec - cur.progressSec) >= 1) {
+          out.push({
+            id: cur.id, bvid: cur.bvid, aid: cur.aid, cid: cur.cid,
+            title: cur.title, cover: cur.cover, ownerName: cur.ownerName,
+            ownerMid: cur.ownerMid, ownerFace: cur.ownerFace,
+            viewCount: cur.viewCount, danmakuCount: cur.danmakuCount,
+            likeCount: cur.likeCount, duration: cur.duration,
+            pubdate: cur.pubdate, tname: cur.tname,
+            badgeText: cur.duration > 0 && savedSec >= (cur.duration - 3) ? '已看完' : cur.badgeText,
+            isLive: cur.isLive, roomId: cur.roomId,
+            progressSec: savedSec,
+            width: cur.width, height: cur.height,
+            isChargeOnly: cur.isChargeOnly,
+            historyBusiness: cur.historyBusiness,
+            liveStatus: cur.liveStatus,
+            isBangumi: cur.isBangumi,
+            seasonId: cur.seasonId,
+            epId: cur.epId,
+            argueMsg: cur.argueMsg,
+            argueLink: cur.argueLink,
+            isAigc: cur.isAigc
+          });
+          changed = true;
+          continue;
+        }
+      }
+      out.push(cur);
+    }
+    return changed ? out : list;
+  }
+
+  /** 静默增量刷新「我的」页历史记录预览（不触发下拉刷新转圈，自动同步最新观看与删除/清空状态） */
+  private async refreshHistoryPreview(force: boolean = false): Promise<void> {
+    if (this.pageDisposed || this.refreshing) {
+      return;
+    }
+    if (!BiliHttp.hasLoginCookie()) {
+      this.pendingHistoryReload = false;
+      this.historyItems = PrefsStore.loadLocalHistory();
+      return;
+    }
+    const now: number = Date.now();
+    if (!force && (now - this.lastHistoryRefreshAt) < 2000) {
+      return;
+    }
+    this.pendingHistoryReload = false;
+    this.lastHistoryRefreshAt = now;
+    const seq: number = ++this.historyRefreshSeq;
+    const res = await BiliUserApi.fetchHistory(0, 0, 12);
+    if (this.pageDisposed || seq !== this.historyRefreshSeq || !BiliHttp.hasLoginCookie()) {
+      return;
+    }
+    if (res.ok === false) {
+      return;
+    }
+    if (res.items.length > 0) {
+      this.historyItems = this.mergeLocalProgressIntoHistory(res.items);
+    } else {
+      this.historyItems = PrefsStore.loadLocalHistory();
     }
   }
 
@@ -392,8 +592,15 @@ export struct MineTabPage {
   }
 
   private async reloadAll(): Promise<void> {
+    this.initialReloadStarted = true;
+    if (this.deferredInitTimer >= 0) {
+      clearTimeout(this.deferredInitTimer);
+      this.deferredInitTimer = -1;
+    }
     const seq: number = ++this.reloadSeq;
     this.refreshing = true;
+    this.pendingAssetsReload = false;
+    this.pendingHistoryReload = false;
     this.reloadLocalCounts();
     if (!BiliHttp.hasLoginCookie()) {
       this.profileNeedsRetry = false;
@@ -437,7 +644,10 @@ export struct MineTabPage {
       if (seq !== this.reloadSeq) {
         return;
       }
-      this.historyItems = results[0].items.length > 0 ? results[0].items : PrefsStore.loadLocalHistory();
+      this.lastHistoryRefreshAt = Date.now();
+      this.historyItems = results[0].items.length > 0
+        ? this.mergeLocalProgressIntoHistory(results[0].items)
+        : PrefsStore.loadLocalHistory();
       this.watchLaterItems = results[1];
       this.watchLaterCount = results[1].length;
       this.favFolders = results[2];
@@ -1987,60 +2197,6 @@ export struct MineTabPage {
   }
 
   @Builder
-  bentoTileCompactContent(title: string, count: number, unit: string) {
-    if (this.shouldStackBentoTile()) {
-      Column({ space: 2 }) {
-        Text(title)
-          .fontSize(Tokens.fsBody)
-          .minFontSize(11)
-          .maxFontSize(Tokens.fsBody)
-          .maxFontScale(1.25)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.fg)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-        Row({ space: 2 }) {
-          Text(String(count))
-            .fontSize(Tokens.fsCaption)
-            .maxFontScale(1.2)
-            .fontColor(Tokens.dim2)
-            .maxLines(1)
-            .contentTransition(Motion.numTransitionIfPos(count))
-          Text(unit)
-            .fontSize(Tokens.fsCaption)
-            .maxFontScale(1.2)
-            .fontColor(Tokens.dim2)
-            .maxLines(1)
-        }
-      }
-      .alignItems(HorizontalAlign.Start)
-      .constraintSize({ minWidth: 0 })
-      .layoutWeight(1)
-    } else {
-      Text(title)
-        .fontSize(Tokens.fsBody)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(Tokens.fg)
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .constraintSize({ minWidth: 0 })
-        .layoutWeight(1)
-      Row({ space: 2 }) {
-        Text(String(count))
-          .fontSize(Tokens.fsCaption)
-          .fontColor(Tokens.dim2)
-          .maxLines(1)
-          .contentTransition(Motion.numTransitionIfPos(count))
-        Text(unit)
-          .fontSize(Tokens.fsCaption)
-          .fontColor(Tokens.dim2)
-          .maxLines(1)
-      }
-      .flexShrink(0)
-    }
-  }
-
-  @Builder
   bentoTileCompact(tileId: string) {
     if (tileId === 'mine_history') {
       Row({ space: 8 }) {
@@ -2051,7 +2207,12 @@ export struct MineTabPage {
           glyphSize: 25,
           slotSize: 27
         })
-        this.bentoTileCompactContent('历史记录', this.historyItems.length, '条')
+        MineBentoCompactContent({
+          title: '历史记录',
+          count: this.historyItems.length,
+          unit: '条',
+          stacked: this.shouldStackBentoTile()
+        })
       }
       .layoutWeight(1)
       .padding(this.shouldStackBentoTile()
@@ -2076,7 +2237,12 @@ export struct MineTabPage {
           glyphSize: 25,
           slotSize: 27
         })
-        this.bentoTileCompactContent('离线缓存', this.offlineCount, '个')
+        MineBentoCompactContent({
+          title: '离线缓存',
+          count: this.offlineCount,
+          unit: '个',
+          stacked: this.shouldStackBentoTile()
+        })
       }
       .layoutWeight(1)
       .padding(this.shouldStackBentoTile()
@@ -2101,7 +2267,12 @@ export struct MineTabPage {
           glyphSize: 25,
           slotSize: 27
         })
-        this.bentoTileCompactContent('AI 总结', this.aiSummaryCount, '篇')
+        MineBentoCompactContent({
+          title: 'AI 总结',
+          count: this.aiSummaryCount,
+          unit: '篇',
+          stacked: this.shouldStackBentoTile()
+        })
       }
       .layoutWeight(1)
       .padding(this.shouldStackBentoTile()
@@ -2126,7 +2297,12 @@ export struct MineTabPage {
           glyphSize: 25,
           slotSize: 27
         })
-        this.bentoTileCompactContent('视频笔记', this.noteCount, '条')
+        MineBentoCompactContent({
+          title: '视频笔记',
+          count: this.noteCount,
+          unit: '条',
+          stacked: this.shouldStackBentoTile()
+        })
       }
       .layoutWeight(1)
       .padding(this.shouldStackBentoTile()

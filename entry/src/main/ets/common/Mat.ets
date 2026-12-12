@@ -1404,6 +1404,21 @@ export class Mat {
     return empty;
   }
 
+  /** 高密度滚动视频流卡片轻量化阴影：缩减高斯阴影采样半径 75%，兼顾层次感与 120Hz 滚动帧率 */
+  static feedCardShadow(glass: boolean): ShadowOptions {
+    if (glass) {
+      const s: ShadowOptions = {
+        radius: 8,
+        color: Tokens.isDark ? '#30000000' : '#121C2C4D',
+        offsetX: 0,
+        offsetY: 2.5
+      };
+      return s;
+    }
+    const empty: ShadowOptions = { radius: 0, color: Color.Transparent };
+    return empty;
+  }
+
   static floatShadow(glass: boolean, dark: boolean = Tokens.isDark): ShadowOptions {
     if (glass) {
       const s: ShadowOptions = {

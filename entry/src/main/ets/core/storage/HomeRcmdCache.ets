@@ -33,7 +33,7 @@ const SET_TTL_MS: number = 72 * 60 * 60 * 1000;
 const TARGET_ITEMS_PER_SET: number = 20;
 const MAX_ITEMS_PER_SET: number = 24;
 const MIN_ITEMS_PER_SET: number = 6;
-const DOWNLOAD_CONCURRENCY: number = 4;
+const DOWNLOAD_CONCURRENCY: number = 2;
 const REFRESH_PREFETCH_CONCURRENCY: number = 6;
 const MAX_RECENT_PREFETCH_HASHES: number = 72;
 const MIN_COVER_BYTES: number = 256;
@@ -188,13 +188,20 @@ export class HomeRcmdCache {
 
   /** 告知预缓存引擎用户是否正在滑动首页：滑动期间暂停后台补池与孤儿清理，杜绝抢占 UI 主线程与磁盘 IO 导致掉帧 */
   static setScrollActive(active: boolean): void {
+    if (active) {
+      if (HomeRcmdCache.scrollIdleTimer >= 0) {
+        clearTimeout(HomeRcmdCache.scrollIdleTimer);
+        HomeRcmdCache.scrollIdleTimer = -1;
+      }
+      HomeRcmdCache.userScrolling = true;
+      return;
+    }
+    if (!HomeRcmdCache.userScrolling && HomeRcmdCache.scrollIdleTimer < 0) {
+      return;
+    }
     if (HomeRcmdCache.scrollIdleTimer >= 0) {
       clearTimeout(HomeRcmdCache.scrollIdleTimer);
       HomeRcmdCache.scrollIdleTimer = -1;
-    }
-    if (active) {
-      HomeRcmdCache.userScrolling = true;
-      return;
     }
     HomeRcmdCache.scrollIdleTimer = setTimeout(() => {
       HomeRcmdCache.scrollIdleTimer = -1;
@@ -207,7 +214,7 @@ export class HomeRcmdCache {
         HomeRcmdCache.refillDeferredByScroll = false;
         HomeRcmdCache.scheduleRefill(HomeRcmdCache.refillPageSize);
       }
-    }, 420);
+    }, 800);
   }
 
   static isUserScrolling(): boolean {
@@ -932,11 +939,12 @@ export class HomeRcmdCache {
     return task;
   }
 
-  /** 以受控并发批量下载一组 URL 到封面磁盘缓存，返回成功数量 */
+  /** 以受控并发批量下载一组 URL 到封面磁盘缓存，返回成功数量（后台任务滑动期间自动让行） */
   private static async downloadUrlsWithLimit(
     urls: string[],
     expectedGen: number,
-    concurrency: number = DOWNLOAD_CONCURRENCY
+    concurrency: number = DOWNLOAD_CONCURRENCY,
+    pauseOnScroll: boolean = true
   ): Promise<number> {
     if (urls.length === 0) {
       return 0;
@@ -960,9 +968,17 @@ export class HomeRcmdCache {
     for (let w = 0; w < workerCount; w++) {
       workers.push((async (): Promise<void> => {
         while (cursor < unique.length && expectedGen === HomeRcmdCache.generation) {
+          if (pauseOnScroll && HomeRcmdCache.userScrolling) {
+            HomeRcmdCache.refillDeferredByScroll = true;
+            break;
+          }
           if (HomeRcmdCache.isAnimationPriorityBusy()) {
             await HomeRcmdCache.yieldIfAnimationBusy(expectedGen);
-            if (expectedGen !== HomeRcmdCache.generation) {
+            if (expectedGen !== HomeRcmdCache.generation || cursor >= unique.length) {
+              break;
+            }
+            if (pauseOnScroll && HomeRcmdCache.userScrolling) {
+              HomeRcmdCache.refillDeferredByScroll = true;
               break;
             }
           }
@@ -1024,7 +1040,7 @@ export class HomeRcmdCache {
       return;
     }
     const gen: number = HomeRcmdCache.generation;
-    const dlTask: Promise<void> = HomeRcmdCache.downloadUrlsWithLimit(urls, gen, REFRESH_PREFETCH_CONCURRENCY)
+    const dlTask: Promise<void> = HomeRcmdCache.downloadUrlsWithLimit(urls, gen, REFRESH_PREFETCH_CONCURRENCY, false)
       .then(() => {
       })
       .catch(() => {

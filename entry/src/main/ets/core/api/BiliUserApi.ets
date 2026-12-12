@@ -102,6 +102,7 @@ export interface HistoryPageResult {
   nextViewAt: number;
   nextBusiness: string;
   hasMore: boolean;
+  ok?: boolean;
 }
 
 export interface MessageUnreadBreakdown {
@@ -2388,11 +2389,11 @@ export class BiliUserApi {
       reqParams
     );
     if (!res.ok || res.raw === null) {
-      return { items: [], nextMax: 0, nextViewAt: 0, nextBusiness: '', hasMore: false };
+      return { items: [], nextMax: 0, nextViewAt: 0, nextBusiness: '', hasMore: false, ok: false };
     }
     const data: Record<string, Object> | null = asObj(res.raw['data']);
     if (data === null) {
-      return { items: [], nextMax: 0, nextViewAt: 0, nextBusiness: '', hasMore: false };
+      return { items: [], nextMax: 0, nextViewAt: 0, nextBusiness: '', hasMore: false, ok: false };
     }
     const cursor: Record<string, Object> | null = asObj(data['cursor']);
     const list = data['list'];
@@ -2522,7 +2523,8 @@ export class BiliUserApi {
       nextMax: nextMaxVal,
       nextViewAt: nextViewAtVal,
       nextBusiness: nextBizVal,
-      hasMore: rawCount > 0 && cursorAdvanced && cursorPs !== 0
+      hasMore: rawCount > 0 && cursorAdvanced && cursorPs !== 0,
+      ok: true
     };
   }
 

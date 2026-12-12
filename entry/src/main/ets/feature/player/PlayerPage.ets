@@ -2744,7 +2744,12 @@ export struct PlayerPage {
     if (bestMs > 2000) {
       PrefsStore.saveProgressSec(this.currentBvid, bestMs / 1000, this.currentCid);
       AppStorage.setOrCreate('mineAssetsTick', Date.now());
-      void BiliVideoApi.reportHeartbeat(this.currentBvid, this.currentCid, bestMs / 1000);
+    }
+    if (bestMs >= 1000) {
+      AppStorage.setOrCreate('mineHistoryTick', Date.now());
+      void BiliVideoApi.reportHeartbeat(this.currentBvid, this.currentCid, bestMs / 1000).then(() => {
+        AppStorage.setOrCreate('mineHistoryTick', Date.now());
+      });
     }
   }
 
@@ -6637,6 +6642,9 @@ export struct PlayerPage {
     this.dmMergeRate = cfg.danmakuMergeRate;
     this.dmBlockedWords = cfg.danmakuBlockedWords.slice();
     this.dmBlockedHashes = cfg.danmakuBlockedHashes.slice();
+    if (!cfg.danmakuClickEnabled && this.pickedDanmaku !== null) {
+      this.dismissPickedDanmaku();
+    }
   }
 
   private effectiveDanmakuArea(): number {
@@ -9018,6 +9026,7 @@ export struct PlayerPage {
         epId: activeEpId > 0 ? activeEpId : undefined
       });
       AppStorage.setOrCreate('mineAssetsTick', Date.now());
+      AppStorage.setOrCreate('mineHistoryTick', Date.now());
     }
 
     if (adoptingLive) {
@@ -9366,6 +9375,7 @@ export struct PlayerPage {
       liveStatus: resolvedStatus
     });
     AppStorage.setOrCreate('mineAssetsTick', Date.now());
+    AppStorage.setOrCreate('mineHistoryTick', Date.now());
   }
 
   private async switchLiveQuality(qn: number): Promise<void> {
@@ -10513,6 +10523,7 @@ export struct PlayerPage {
         isAigc: detail.isAigc
       });
       AppStorage.setOrCreate('mineAssetsTick', Date.now());
+      AppStorage.setOrCreate('mineHistoryTick', Date.now());
     }
     // 兜底：若次要加载已派发但当时缺少有效 aid/cid，拿到详情真实 aid/cid 后自动补刷评论区与进度条预览快照
     if (detail.bvid === this.currentBvid &&
@@ -10955,7 +10966,9 @@ export struct PlayerPage {
       this.lastHeartbeatSec = sec;
       if (this.currentBvid !== '' && !PrefsStore.settings().incognitoMode) {
         PrefsStore.saveProgressSec(this.currentBvid, sec, this.currentCid);
-        void BiliVideoApi.reportHeartbeat(this.currentBvid, this.currentCid, sec);
+        void BiliVideoApi.reportHeartbeat(this.currentBvid, this.currentCid, sec).then(() => {
+          AppStorage.setOrCreate('mineHistoryTick', Date.now());
+        });
       }
     }
 
@@ -20681,7 +20694,7 @@ export struct PlayerPage {
                     .fontWeight(FontWeight.Medium)
                     .fontColor('#E6FFFFFF')
                     .padding({ left: 9, right: 9, top: 4.5, bottom: 4.5 })
-                    .margin({ bottom: 4 })
+                    .margin({ right: 6, bottom: 4 })
                     .borderRadius(Tokens.rPill)
                     .backgroundColor('#2EFFFFFF')
                     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
@@ -20690,6 +20703,23 @@ export struct PlayerPage {
                       this.openDanmakuListSheet();
                     })
                 }
+                Text('关闭点选')
+                  .fontSize(11)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#CCFFFFFF')
+                  .padding({ left: 9, right: 9, top: 4.5, bottom: 4.5 })
+                  .margin({ bottom: 4 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor('#24FFFFFF')
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                  .onClick(() => {
+                    const nextCfg: AppSettings = PrefsStore.settings();
+                    nextCfg.danmakuClickEnabled = false;
+                    PrefsStore.saveSettings(nextCfg);
+                    this.dismissPickedDanmaku();
+                    Haptics.soft();
+                    Toast.ok('已关闭点击弹幕操作，可在弹幕设置中重新开启');
+                  })
               }
               .width('100%')
             }

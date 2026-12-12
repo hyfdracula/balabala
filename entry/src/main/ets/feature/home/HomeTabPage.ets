@@ -488,7 +488,7 @@ export struct HomeTabPage {
       .index(this.tabSwiperInitIdx)
       .loop(false)
       .indicator(false)
-      .cachedCount(4)
+      .cachedCount(1)
       .effectMode(EdgeEffect.Spring)
       .duration(260)
       .curve(Curve.FastOutSlowIn)

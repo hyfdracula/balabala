@@ -282,11 +282,28 @@ export struct ShellTopBar {
   @State private layoutIconTick: number = -1;
   @State private dynLayoutSpinAngle: number = 0;
   @State private dynLayoutIconTick: number = -1;
+  @State private visitedHomeBar: boolean = false;
+  @State private visitedDynBar: boolean = false;
+  @State private visitedMineBar: boolean = false;
+  @State private visitedListenBar: boolean = false;
   private sweepTimer: number = -1;
   private deferredPushTimer: number = -1;
   private readonly topSearchNodeId: string = HeroTransition.allocId('top_search');
 
+  private markTopBarVisited(tab: number): void {
+    if (tab === 0) {
+      this.visitedHomeBar = true;
+    } else if (tab === 1) {
+      this.visitedDynBar = true;
+    } else if (tab === 3) {
+      this.visitedListenBar = true;
+    } else {
+      this.visitedMineBar = true;
+    }
+  }
+
   aboutToAppear(): void {
+    this.markTopBarVisited(this.shellTab);
     syncActiveShellScrollKey(this.shellTab, this.homeActiveTab);
     this.triggerSweep();
   }
@@ -339,7 +356,7 @@ export struct ShellTopBar {
     return out;
   }
 
-  private openTopSearch(btnSize: number): void {
+  private openTopSearch(btnSize: number, nodeId: string = ''): void {
     try {
       const names: string[] = this.stack.getAllPathName();
       if (names.length > 0 && names[names.length - 1] === 'search') {
@@ -347,8 +364,9 @@ export struct ShellTopBar {
       }
     } catch (_e) {
     }
+    const targetNodeId: string = nodeId !== '' ? nodeId : this.topSearchNodeId;
     if (!this.isTopBarCollapsed()) {
-      HeroTransition.captureForSearch(this.getUIContext(), this.topSearchNodeId, btnSize / 2);
+      HeroTransition.captureForSearch(this.getUIContext(), targetNodeId, btnSize / 2);
     } else {
       HeroTransition.clearPendingSearchSource();
     }
@@ -366,7 +384,7 @@ export struct ShellTopBar {
     }
   }
 
-  private openTopAction(id: string, btnSize: number): void {
+  private openTopAction(id: string, btnSize: number, searchNodeId: string = ''): void {
     if (isDockPrimaryId(id)) {
       const targetIdx: number = dockTabIdToIndex(id);
       if (targetIdx === this.shellTab) {
@@ -379,7 +397,7 @@ export struct ShellTopBar {
       return;
     }
     if (id === 'search') {
-      this.openTopSearch(btnSize);
+      this.openTopSearch(btnSize, searchNodeId);
       return;
     }
     const route: string = dockItemRouteName(id);
@@ -402,7 +420,7 @@ export struct ShellTopBar {
   }
 
   @Builder
-  customTopBarActions(items: string[], btnSize: number, iconSize: number) {
+  customTopBarActions(items: string[], btnSize: number, iconSize: number, tabTag: number) {
     ForEach(items, (id: string) => {
       if (id === 'search') {
         Row() {
@@ -412,11 +430,11 @@ export struct ShellTopBar {
             btnSize: btnSize,
             iconSize: iconSize,
             onTap: () => {
-              this.openTopSearch(btnSize);
+              this.openTopSearch(btnSize, this.topSearchNodeId + '_' + String(tabTag));
             }
           })
         }
-        .id(this.topSearchNodeId)
+        .id(this.topSearchNodeId + '_' + String(tabTag))
       } else {
         GlassSymbolButton({
           symbol: dockItemSymbol(id, isDockPrimaryId(id) && dockTabIdToIndex(id) === this.shellTab),
@@ -426,18 +444,21 @@ export struct ShellTopBar {
           badgeCount: id === 'message' ? this.mineUnreadMsg : 0,
           accentTint: id === 'story' || (isDockPrimaryId(id) && dockTabIdToIndex(id) === this.shellTab),
           onTap: () => {
-            this.openTopAction(id, btnSize);
+            this.openTopAction(id, btnSize, this.topSearchNodeId + '_' + String(tabTag));
           }
         })
       }
-    }, (id: string) => 'top_custom_' + id)
+    }, (id: string) => 'top_custom_' + String(tabTag) + '_' + id)
   }
 
   private onTabSwitch(): void {
+    this.markTopBarVisited(this.shellTab);
     setTopBarHidden(false);
     setDockHidden(false);
     syncActiveShellScrollKey(this.shellTab, this.homeActiveTab);
-    this.triggerSweep();
+    if (!this.hdrEntered) {
+      this.hdrEntered = true;
+    }
   }
 
   private onHomeTabSwitch(): void {
@@ -745,7 +766,7 @@ export struct ShellTopBar {
           .hitTestBehavior(HitTestMode.Transparent)
 
           if (this.topBarCustomItemsForTab(0).length > 0) {
-            this.customTopBarActions(this.topBarCustomItemsForTab(0), this.homeTopBtnSize(), this.homeTopIconSize())
+            this.customTopBarActions(this.topBarCustomItemsForTab(0), this.homeTopBtnSize(), this.homeTopIconSize(), 0)
           }
         }
         .margin({ left: this.homeTopBtnGap() })
@@ -904,7 +925,7 @@ export struct ShellTopBar {
             }
           })
           if (this.topBarCustomItemsForTab(1).length > 0) {
-            this.customTopBarActions(this.topBarCustomItemsForTab(1), this.dynTopBtnSize(), this.dynTopIconSize())
+            this.customTopBarActions(this.topBarCustomItemsForTab(1), this.dynTopBtnSize(), this.dynTopIconSize(), 1)
           }
         }
         .alignItems(VerticalAlign.Center)
@@ -935,13 +956,13 @@ export struct ShellTopBar {
             }
           })
           if (this.topBarCustomItemsForTab(1).length > 0) {
-            this.customTopBarActions(this.topBarCustomItemsForTab(1), this.dynTopBtnSize(), this.dynTopIconSize())
+            this.customTopBarActions(this.topBarCustomItemsForTab(1), this.dynTopBtnSize(), this.dynTopIconSize(), 1)
           }
         }
         .alignItems(VerticalAlign.Center)
       } else if (this.topBarCustomItemsForTab(1).length > 0) {
         Row({ space: this.dynTopGap() }) {
-          this.customTopBarActions(this.topBarCustomItemsForTab(1), this.dynTopBtnSize(), this.dynTopIconSize())
+          this.customTopBarActions(this.topBarCustomItemsForTab(1), this.dynTopBtnSize(), this.dynTopIconSize(), 1)
         }
         .alignItems(VerticalAlign.Center)
       }
@@ -977,7 +998,7 @@ export struct ShellTopBar {
 
       if (this.topBarCustomItemsForTab(2).length > 0) {
         Row({ space: this.topBarCustomItemsForTab(2).length >= 2 ? 6 : 8 }) {
-          this.customTopBarActions(this.topBarCustomItemsForTab(2), this.mineTopBtnSize(), this.mineTopIconSize())
+          this.customTopBarActions(this.topBarCustomItemsForTab(2), this.mineTopBtnSize(), this.mineTopIconSize(), 2)
         }
         .alignItems(VerticalAlign.Center)
         .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
@@ -1071,7 +1092,7 @@ export struct ShellTopBar {
           }
         })
         if (this.topBarCustomItemsForTab(3).length > 0) {
-          this.customTopBarActions(this.topBarCustomItemsForTab(3), this.homeTopBtnSize(), this.homeTopIconSize())
+          this.customTopBarActions(this.topBarCustomItemsForTab(3), this.homeTopBtnSize(), this.homeTopIconSize(), 3)
         }
       }
       .alignItems(VerticalAlign.Center)
@@ -1116,15 +1137,39 @@ export struct ShellTopBar {
           .animation(this.topBarHideAnim())
       }
 
-      Column() {
-        if (this.shellTab === 0) {
-          this.homeTopBar()
-        } else if (this.shellTab === 1) {
-          this.dynamicTopBar()
-        } else if (this.shellTab === 3) {
-          this.listenTopBar()
-        } else {
-          this.mineTopBar()
+      // 各主标签顶栏首次访问后保活显隐，彻底消除切页销毁/重建原生 ImmersiveMaterial 玻璃胶囊引发的卡顿
+      Stack({ alignContent: Alignment.TopStart }) {
+        if (this.visitedHomeBar || this.shellTab === 0) {
+          Column() {
+            this.homeTopBar()
+          }
+          .width('100%')
+          .hitTestBehavior(HitTestMode.Transparent)
+          .visibility(this.shellTab === 0 ? Visibility.Visible : Visibility.None)
+        }
+        if (this.visitedDynBar || this.shellTab === 1) {
+          Column() {
+            this.dynamicTopBar()
+          }
+          .width('100%')
+          .hitTestBehavior(HitTestMode.Transparent)
+          .visibility(this.shellTab === 1 ? Visibility.Visible : Visibility.None)
+        }
+        if (this.visitedListenBar || this.shellTab === 3) {
+          Column() {
+            this.listenTopBar()
+          }
+          .width('100%')
+          .hitTestBehavior(HitTestMode.Transparent)
+          .visibility(this.shellTab === 3 ? Visibility.Visible : Visibility.None)
+        }
+        if (this.visitedMineBar || (this.shellTab !== 0 && this.shellTab !== 1 && this.shellTab !== 3)) {
+          Column() {
+            this.mineTopBar()
+          }
+          .width('100%')
+          .hitTestBehavior(HitTestMode.Transparent)
+          .visibility((this.shellTab !== 0 && this.shellTab !== 1 && this.shellTab !== 3) ? Visibility.Visible : Visibility.None)
         }
       }
       .width('100%')

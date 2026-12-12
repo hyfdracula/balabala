@@ -2265,14 +2265,20 @@ export struct StoryPage {
     const reportKey: string = active !== null ? active.itemId : (departingItem !== null ? departingItem.id : bvid);
     if (completed) {
       this.lastCompletedHeartbeatId = reportKey;
-      void BiliVideoApi.reportHeartbeat(bvid, cid, -1, Math.floor(durMs / 1000));
+      void BiliVideoApi.reportHeartbeat(bvid, cid, -1, Math.floor(durMs / 1000)).then(() => {
+        AppStorage.setOrCreate('mineHistoryTick', Date.now());
+      });
     } else if (posMs >= 1000) {
       if (this.lastCompletedHeartbeatId !== reportKey) {
-        void BiliVideoApi.reportHeartbeat(bvid, cid, Math.floor(posMs / 1000), Math.floor(durMs / 1000));
+        void BiliVideoApi.reportHeartbeat(bvid, cid, Math.floor(posMs / 1000), Math.floor(durMs / 1000)).then(() => {
+          AppStorage.setOrCreate('mineHistoryTick', Date.now());
+        });
       }
     } else if (cfg.storyReportQuickSwipe && this.lastCompletedHeartbeatId !== reportKey) {
       // 用户显式开启「Story 快划上报观看进度」时，1 秒内直接划过也补报轻量进度以加强服务端过滤
-      void BiliVideoApi.reportHeartbeat(bvid, cid, 1, Math.floor(durMs / 1000));
+      void BiliVideoApi.reportHeartbeat(bvid, cid, 1, Math.floor(durMs / 1000)).then(() => {
+        AppStorage.setOrCreate('mineHistoryTick', Date.now());
+      });
     }
   }
 

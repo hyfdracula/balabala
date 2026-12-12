@@ -133,7 +133,7 @@ export class HomePaneBridge {
  * - 独立挂载于原生 Swiper 内，二级子分区切换时新旧两页同屏平滑横移，零白屏、零销毁重建；
  * - 各子分区独立保留滚动阅读位置、局部瀑布绽放与一镜到底布局变形状态。
  */
-@Component
+@Component({ freezeWhenInactive: true })
 export struct HomeFeedCanvas {
   tabId: string = 'rcmd';
   initialSubStr: string = 'popular';
@@ -223,6 +223,30 @@ export struct HomeFeedCanvas {
   private pendingResizeAnchorIdx: number = 0;
   private pendingResizeDeltaInside: number = 0;
   private pendingViewportSync: boolean = false;
+  private lastReportedScrolled: boolean = false;
+  private lastScrollActiveFlag: boolean = false;
+  private cachedProbeKey: string = '';
+  private cachedProbeRowStep: number = 195;
+  private cachedProbeCols: number = 2;
+
+  private readonly cbLookupIndex: (id: string) => number = (id: string): number => this.lookupCardIndex(id);
+  private readonly cbLookupAppendOrder: (id: string) => number = (id: string): number => this.lookupAppendOrder(id);
+  private readonly cbOnOpen: (v: VideoCardItem, gid: string) => void = (v: VideoCardItem, gid: string): void => {
+    this.openVideo(v, gid);
+  };
+  private readonly cbOnWatchLater: (v: VideoCardItem) => void = (v: VideoCardItem): void => {
+    this.handleWatchLater(v);
+  };
+  private readonly cbOnOpenUp: (v: VideoCardItem) => void = (v: VideoCardItem): void => {
+    this.handleOpenUp(v);
+  };
+  private readonly cbOnBlockUp: (v: VideoCardItem) => void = (v: VideoCardItem): void => {
+    this.handleBlockUp(v);
+  };
+  private readonly cbOnNotInterested: (v: VideoCardItem, reason: VideoNotInterestedReason) => void =
+    (v: VideoCardItem, reason: VideoNotInterestedReason): void => {
+      this.handleNotInterested(v, reason);
+    };
 
   private syncViewportFromUpstream(): void {
     this.pendingViewportSync = false;
@@ -248,26 +272,32 @@ export struct HomeFeedCanvas {
     this.syncViewportFromUpstream();
     this.bindBridge();
     if (this.isActive) {
-      this.ensureLoaded(true);
+      this.ensureLoaded(this.tabId === 'rcmd');
     }
   }
 
   private onActiveChange(): void {
     if (this.isActive) {
       this.topBarTracker.reset(this.lastScrollY);
-      setShellTabScrolled('0:' + this.tabId, this.lastScrollY > 12);
+      const isSc: boolean = this.lastScrollY > 12;
+      this.lastReportedScrolled = isSc;
+      setShellTabScrolled('0:' + this.tabId, isSc);
       if (this.pendingViewportSync || this.feedWinWidthVp !== this.upstreamWinWidthVp || this.feedWidthVp !== this.upstreamFeedWidthVp) {
         this.syncViewportFromUpstream();
       }
       this.ensureLoaded(false);
-    } else {
+    } else if (this.lastScrollActiveFlag) {
+      this.lastScrollActiveFlag = false;
       HomeRcmdCache.setScrollActive(false);
     }
   }
 
   aboutToDisappear(): void {
     this.saveCurrentToCache();
-    HomeRcmdCache.setScrollActive(false);
+    if (this.lastScrollActiveFlag) {
+      this.lastScrollActiveFlag = false;
+      HomeRcmdCache.setScrollActive(false);
+    }
     this.clearRefreshFinishTimer();
     this.clearBloomTimers();
     if (this.morphTimer >= 0) {
@@ -579,18 +609,35 @@ export struct HomeFeedCanvas {
     }, 48);
   }
 
-  private computeWindowBounds(scrollY: number, layout: string, gridLen: number): number[] {
-    if (gridLen <= 0) {
-      return [0, 28];
+  private ensureProbeMetrics(layout: string): void {
+    const key: string = layout + '|' + String(Math.round(this.feedWidthVp)) + '|' +
+      String(Math.round(this.feedWinWidthVp)) + '|' + String(Math.round(this.effectiveFontScale * 100));
+    if (key === this.cachedProbeKey) {
+      return;
     }
     const probe: CardRect = HomeLayoutCalc.rectOf(0, layout, this.feedWidthVp, this.feedWinWidthVp, this.effectiveFontScale);
-    const rowStep: number = Math.max(60, probe.h + probe.gapY);
-    const cols: number = Math.max(1, probe.cols);
+    this.cachedProbeKey = key;
+    this.cachedProbeRowStep = Math.max(60, probe.h + probe.gapY);
+    this.cachedProbeCols = Math.max(1, probe.cols);
+  }
+
+  private gridCountFast(): number {
+    const n: number = this.heroCount();
+    return this.items.length > n ? (this.items.length - n) : 0;
+  }
+
+  private computeWindowBounds(scrollY: number, layout: string, gridLen: number): number[] {
+    if (gridLen <= 0) {
+      return [0, 24];
+    }
+    this.ensureProbeMetrics(layout);
+    const rowStep: number = this.cachedProbeRowStep;
+    const cols: number = this.cachedProbeCols;
     const vpH: number = this.scrollViewportH > 160 ? this.scrollViewportH : 780;
     const gridTopOff: number = FloatingBarSpec.contentTopPad(this.topInset, this.hasSubBar()) + this.heroOffsetVp();
     const relY: number = Math.max(0, scrollY - gridTopOff);
-    const overscanTop: number = Math.max(760, vpH * 1.15);
-    const overscanBottom: number = Math.max(960, vpH * 1.45);
+    const overscanTop: number = Math.max(420, vpH * 0.65);
+    const overscanBottom: number = Math.max(560, vpH * 0.85);
     const startRow: number = Math.max(0, Math.floor((relY - overscanTop) / rowStep));
     const endRow: number = Math.max(startRow + 4, Math.ceil((relY + vpH + overscanBottom) / rowStep));
     const startIdx: number = Math.max(0, Math.min(startRow * cols, Math.max(0, gridLen - 1)));
@@ -598,23 +645,23 @@ export struct HomeFeedCanvas {
     return [startIdx, endIdx];
   }
 
-  /** 分块可视窗裁剪：在保持 Stack + 确定性坐标一镜到底能力的同时，将常驻卡片数恒定控制在可视区前后缓冲区内 */
+  /** 分块渐进可视窗裁剪：滑动期每次按 1 行（2~3 张卡片）小步长配合 @Reusable 池就地复用，彻底消除整批建树/销毁引发的瞬时掉帧 */
   private syncViewportWindow(scrollY: number, force: boolean, layoutOverride?: string): void {
     if (this.tabId === 'bangumi') {
       return;
     }
-    const gridLen: number = this.gridItems().length;
+    const gridLen: number = this.gridCountFast();
     if (gridLen === 0) {
-      if (this.windowStart !== 0 || this.windowEnd !== 28) {
+      if (this.windowStart !== 0 || this.windowEnd !== 24) {
         this.windowStart = 0;
-        this.windowEnd = 28;
+        this.windowEnd = 24;
       }
       return;
     }
     const layout: string = layoutOverride !== undefined ? layoutOverride : this.layoutMode;
-    const probe: CardRect = HomeLayoutCalc.rectOf(0, layout, this.feedWidthVp, this.feedWinWidthVp, this.effectiveFontScale);
-    const rowStep: number = Math.max(60, probe.h + probe.gapY);
-    const cols: number = Math.max(1, probe.cols);
+    this.ensureProbeMetrics(layout);
+    const rowStep: number = this.cachedProbeRowStep;
+    const cols: number = this.cachedProbeCols;
     const vpH: number = this.scrollViewportH > 160 ? this.scrollViewportH : 780;
     const gridTopOff: number = FloatingBarSpec.contentTopPad(this.topInset, this.hasSubBar()) + this.heroOffsetVp();
     const relY: number = Math.max(0, scrollY - gridTopOff);
@@ -622,12 +669,39 @@ export struct HomeFeedCanvas {
     if (!force) {
       const visibleStartRow: number = Math.max(0, Math.floor(relY / rowStep));
       const visibleEndRow: number = Math.ceil((relY + vpH) / rowStep);
-      const marginRows: number = Math.max(2, Math.floor(Math.max(360, vpH * 0.45) / rowStep));
       const curStartRow: number = Math.floor(this.windowStart / cols);
       const curEndRow: number = Math.ceil(this.windowEnd / cols);
-      const needShiftUp: boolean = this.windowStart > 0 && visibleStartRow < (curStartRow + marginRows);
-      const needShiftDown: boolean = this.windowEnd < gridLen && visibleEndRow > (curEndRow - marginRows);
+      const needShiftUp: boolean = this.windowStart > 0 && visibleStartRow < (curStartRow + 1);
+      const needShiftDown: boolean = this.windowEnd < gridLen && visibleEndRow > (curEndRow - 2);
       if (!needShiftUp && !needShiftDown) {
+        return;
+      }
+      // 常规连续滑动时每次仅平滑推进 1 行，极端快速甩滑越界时直接对齐目标视窗防白屏
+      const viewportCovered: boolean = visibleStartRow >= curStartRow && visibleEndRow <= curEndRow;
+      if (viewportCovered) {
+        const bounds: number[] = this.computeWindowBounds(scrollY, layout, gridLen);
+        const targetStartRow: number = Math.floor(bounds[0] / cols);
+        const targetEndRow: number = Math.ceil(bounds[1] / cols);
+        let nextStartRow: number = curStartRow;
+        let nextEndRow: number = curEndRow;
+        if (targetStartRow > curStartRow) {
+          nextStartRow = Math.min(targetStartRow, curStartRow + 1);
+        } else if (targetStartRow < curStartRow) {
+          nextStartRow = Math.max(targetStartRow, curStartRow - 1);
+        }
+        if (targetEndRow > curEndRow) {
+          nextEndRow = Math.min(targetEndRow, curEndRow + 1);
+        } else if (targetEndRow < curEndRow) {
+          nextEndRow = Math.max(targetEndRow, curEndRow - 1);
+        }
+        const nextStartIdx: number = Math.max(0, Math.min(nextStartRow * cols, Math.max(0, gridLen - 1)));
+        const nextEndIdx: number = Math.max(nextStartIdx + cols * 4, nextEndRow * cols);
+        if (this.windowStart !== nextStartIdx) {
+          this.windowStart = nextStartIdx;
+        }
+        if (this.windowEnd !== nextEndIdx) {
+          this.windowEnd = nextEndIdx;
+        }
         return;
       }
     }
@@ -866,20 +940,24 @@ export struct HomeFeedCanvas {
     if (!this.isActive || dy <= 0 || this.loadingMore || this.loading || this.refreshing || !this.supportsLoadMore()) {
       return;
     }
+    if (this.scrollContentH <= 120 || this.scrollViewportH <= 120) {
+      return;
+    }
+    const remainVp: number = this.scrollContentH - (y + this.scrollViewportH);
+    if (remainVp > 720) {
+      return;
+    }
+    const hasData: boolean = this.tabId === 'bangumi' ? this.bangumis.length > 0 : this.items.length > 0;
+    if (!hasData) {
+      return;
+    }
     const now: number = Date.now();
     if ((now - this.lastPrefetchLoadMoreAt) < 420) {
       return;
     }
-    const hasData: boolean = this.tabId === 'bangumi' ? this.bangumis.length > 0 : this.items.length > 0;
-    if (!hasData || this.scrollContentH <= 120 || this.scrollViewportH <= 120) {
-      return;
-    }
-    const remainVp: number = this.scrollContentH - (y + this.scrollViewportH);
     // 距底部约 2 屏内（<= 720vp）静默预拉取，屏外无感追加不触发全页重绘与入场动画风暴
-    if (remainVp <= 720) {
-      this.lastPrefetchLoadMoreAt = now;
-      void this.loadChannel(false, false, remainVp > 160);
-    }
+    this.lastPrefetchLoadMoreAt = now;
+    void this.loadChannel(false, false, remainVp > 160);
   }
 
   private armMorphWindow(): void {
@@ -1559,6 +1637,8 @@ export struct HomeFeedCanvas {
                       .width('100%')
                       .aspectRatio(0.74)
                       .objectFit(ImageFit.Cover)
+                      .autoResize(true)
+                      .draggable(false)
                       .borderRadius(Tokens.rMd)
                       .backgroundColor(Tokens.surface2)
                     if (b.badge !== '') {
@@ -1658,6 +1738,8 @@ export struct HomeFeedCanvas {
                         .width('100%')
                         .height('100%')
                         .objectFit(ImageFit.Cover)
+                        .autoResize(true)
+                        .draggable(false)
                         .backgroundColor(Tokens.surface2)
                         .syncLoad(this.resolveHeroCover(hero.cover).startsWith('file://'))
                         .onError(() => {
@@ -1819,35 +1901,26 @@ export struct HomeFeedCanvas {
               })
             }
 
-            // 一镜到底确定性布局画布（分块可视窗 + 恒定 item.id，兼顾长列表 120Hz 流畅与切列一镜到底飞行）
-            if (this.gridItems().length > 0) {
+            // 一镜到底确定性布局画布（渐进分块可视窗 + @Reusable 节点池复用 + 恒定 item.id，兼顾长列表 120Hz 流畅与切列一镜到底飞行）
+            if (this.gridCountFast() > 0) {
               Column() {
                 Stack({ alignContent: Alignment.TopStart }) {
                   ForEach(this.visibleGridItems(), (item: VideoCardItem) => {
                     MorphVideoCard({
                       item: item,
-                      lookupIndex: (id: string) => this.lookupCardIndex(id),
-                      lookupAppendOrder: (id: string) => this.lookupAppendOrder(id),
-                      onOpen: (v: VideoCardItem, gid: string) => {
-                        this.openVideo(v, gid);
-                      },
-                      onWatchLater: (v: VideoCardItem) => {
-                        this.handleWatchLater(v);
-                      },
-                      onOpenUp: (v: VideoCardItem) => {
-                        this.handleOpenUp(v);
-                      },
-                      onBlockUp: (v: VideoCardItem) => {
-                        this.handleBlockUp(v);
-                      },
-                      onNotInterested: (v: VideoCardItem, reason: VideoNotInterestedReason) => {
-                        this.handleNotInterested(v, reason);
-                      }
+                      lookupIndex: this.cbLookupIndex,
+                      lookupAppendOrder: this.cbLookupAppendOrder,
+                      onOpen: this.cbOnOpen,
+                      onWatchLater: this.cbOnWatchLater,
+                      onOpenUp: this.cbOnOpenUp,
+                      onBlockUp: this.cbOnBlockUp,
+                      onNotInterested: this.cbOnNotInterested
                     })
+                      .reuseId('morph_video_card')
                   }, (item: VideoCardItem) => item.id)
                 }
                 .width('100%')
-                .height(HomeLayoutCalc.totalHeight(this.gridItems().length, this.layoutMode, this.feedWidthVp, this.feedWinWidthVp, this.effectiveFontScale))
+                .height(HomeLayoutCalc.totalHeight(this.gridCountFast(), this.layoutMode, this.feedWidthVp, this.feedWinWidthVp, this.effectiveFontScale))
                 .animation(this.morphActive ? Motion.baseElastic() : null)
                 .onSizeChange((_o: SizeOptions, n: SizeOptions) => {
                   if (this.isActive) {
@@ -1956,10 +2029,18 @@ export struct HomeFeedCanvas {
       })
       .onDidScroll((_xOffset: number, _yOffset: number, scrollState: ScrollState) => {
         const y: number = this.scroller.currentOffset().yOffset;
-        setShellTabScrolled('0:' + this.tabId, y > 12);
+        const isSc: boolean = y > 12;
+        if (isSc !== this.lastReportedScrolled) {
+          this.lastReportedScrolled = isSc;
+          setShellTabScrolled('0:' + this.tabId, isSc);
+        }
         const dy: number = y - this.lastScrollY;
         if (this.isActive) {
-          HomeRcmdCache.setScrollActive(scrollState !== ScrollState.Idle);
+          const scrollBusy: boolean = scrollState !== ScrollState.Idle;
+          if (scrollBusy !== this.lastScrollActiveFlag) {
+            this.lastScrollActiveFlag = scrollBusy;
+            HomeRcmdCache.setScrollActive(scrollBusy);
+          }
           if (dy > 4 && this.refreshing && this.refreshFinishTimer >= 0) {
             this.clearRefreshFinishTimer();
             this.refreshing = false;
@@ -2000,7 +2081,7 @@ export struct HomeFeedCanvas {
         } else {
           this.topBarTracker.reset(y);
         }
-        if (y > this.lastScrollY) {
+        if (dy > 0) {
           this.maybeTriggerBottomLoadMore(y, false);
         }
         this.lastScrollY = y;
@@ -2012,8 +2093,15 @@ export struct HomeFeedCanvas {
       .onScrollStop(() => {
         const y: number = this.scroller.currentOffset().yOffset;
         this.lastScrollY = y;
-        setShellTabScrolled('0:' + this.tabId, y > 12);
-        HomeRcmdCache.setScrollActive(false);
+        const isSc: boolean = y > 12;
+        if (isSc !== this.lastReportedScrolled) {
+          this.lastReportedScrolled = isSc;
+          setShellTabScrolled('0:' + this.tabId, isSc);
+        }
+        if (this.lastScrollActiveFlag) {
+          this.lastScrollActiveFlag = false;
+          HomeRcmdCache.setScrollActive(false);
+        }
         this.topBarTracker.resetAccum();
         if (this.isActive && this.shellTab === 0 && y <= 20) {
           setTopBarHidden(false);
@@ -2266,7 +2354,7 @@ export struct HomeChannelPane {
       .index(this.subSwiperInitIdx)
       .loop(false)
       .indicator(false)
-      .cachedCount(this.subSpecs.length <= 5 ? Math.max(1, this.subSpecs.length - 1) : 2)
+      .cachedCount(1)
       .effectMode(EdgeEffect.Spring)
       .duration(280)
       .curve(Curve.FastOutSlowIn)

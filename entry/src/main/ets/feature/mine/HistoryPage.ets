@@ -725,8 +725,11 @@ export struct HistoryPage {
     const oid: number = item.isLive
       ? (item.roomId > 0 ? item.roomId : item.aid)
       : (biz === 'pgc' && (item.seasonId ?? 0) > 0 ? (item.seasonId ?? item.aid) : item.aid);
+    AppStorage.setOrCreate('mineHistoryTick', Date.now());
     if (BiliHttp.hasLoginCookie() && oid > 0) {
-      void BiliUserApi.deleteHistoryItem(oid, biz);
+      void BiliUserApi.deleteHistoryItem(oid, biz).then(() => {
+        AppStorage.setOrCreate('mineHistoryTick', Date.now());
+      });
     }
     Toast.ok('已删除该条历史');
   }
@@ -757,8 +760,11 @@ export struct HistoryPage {
     this.archiveLoadingMore = false;
     this.liveLoadingMore = false;
     this.syncSearchRowVisible();
+    AppStorage.setOrCreate('mineHistoryTick', Date.now());
     if (BiliHttp.hasLoginCookie()) {
-      void BiliUserApi.clearHistory();
+      void BiliUserApi.clearHistory().then(() => {
+        AppStorage.setOrCreate('mineHistoryTick', Date.now());
+      });
     }
     Toast.ok('已清空观看历史');
   }

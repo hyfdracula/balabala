@@ -907,7 +907,10 @@ export struct InAppPipOverlay {
       saveMs > 2000 && !PrefsStore.settings().incognitoMode) {
       PrefsStore.saveProgressSec(this.payload.bvid, saveMs / 1000);
       AppStorage.setOrCreate('mineAssetsTick', Date.now());
-      void BiliVideoApi.reportHeartbeat(this.payload.bvid, this.payload.cid, saveMs / 1000);
+      AppStorage.setOrCreate('mineHistoryTick', Date.now());
+      void BiliVideoApi.reportHeartbeat(this.payload.bvid, this.payload.cid, saveMs / 1000).then(() => {
+        AppStorage.setOrCreate('mineHistoryTick', Date.now());
+      });
     }
     this.clearHideTimer();
     void this.releasePlayer(true);

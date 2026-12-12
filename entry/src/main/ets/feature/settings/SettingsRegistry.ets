@@ -408,9 +408,21 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   {
     id: 'sr_danmaku_display',
     title: '弹幕显示、字号不透明度、区域与高能进度条',
-    simpleTitle: '弹幕与字幕（默认开关 / 区域 / 字号 / 不透明度）',
+    simpleTitle: '弹幕与字幕（默认开关 / 点击弹幕 / 区域 / 字号 / 不透明度）',
     subtitle: '播放与手势 → 弹幕与字幕',
     keywords: '弹幕 弹幕点赞 点赞 弹幕列表 字号 透明度 不透明度 行高 速度 区域 描边 阴影 密度 纯白 避让 点击弹幕 高能 高能进度条 高斯 曲线 小窗弹幕',
+    group: '播放与手势',
+    route: 'settings_danmaku',
+    anchorId: 'dm_display',
+    basic: true,
+    simpleId: 'danmaku'
+  },
+  {
+    id: 'sr_danmaku_click',
+    title: '点击弹幕弹出操作菜单（点到弹幕不弹窗开关）',
+    simpleTitle: '点击弹幕弹出操作菜单（防误触关闭）',
+    subtitle: '播放与手势 → 弹幕与字幕 → 弹幕显示与排版',
+    keywords: '点击弹幕 点到弹幕 弹幕点击 弹幕互动 更多操作 操作菜单 不出现更多操作 误触 防误触 关闭点击弹幕 关闭点选 弹幕弹窗 点赞 复制 屏蔽',
     group: '播放与手势',
     route: 'settings_danmaku',
     anchorId: 'dm_display',

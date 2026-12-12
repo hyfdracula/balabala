@@ -579,6 +579,8 @@ export struct VideoCardView {
         .width('100%')
         .aspectRatio(aspect)
         .objectFit(ImageFit.Cover)
+        .autoResize(true)
+        .draggable(false)
         .backgroundColor(Tokens.surface2)
         .borderRadius(radius)
         .onError(() => {
@@ -788,6 +790,8 @@ export struct VideoCardView {
               .height(34)
               .borderRadius(17)
               .objectFit(ImageFit.Cover)
+              .autoResize(true)
+              .draggable(false)
               .backgroundColor(Tokens.surface2)
               .onError(() => {
                 this.handleFaceLoadError();
@@ -850,7 +854,7 @@ export struct VideoCardView {
       .borderRadius(Tokens.rLg)
       .backgroundColor(Mat.cardBg(this.hdsOn))
       .border(Mat.cardBorder(this.hdsOn))
-      .shadow(Mat.cardShadow(this.hdsOn))
+      .shadow(Mat.feedCardShadow(this.hdsOn))
       .clip(true)
       .opacity(this.shouldUseBloom() ? (this.entered ? 1 : 0) : 1)
       .animation(this.shouldUseBloom() && this.entered
@@ -993,7 +997,7 @@ export struct VideoCardView {
       .borderRadius(Tokens.rCard)
       .backgroundColor(Mat.cardBg(this.hdsOn))
       .border(Mat.cardBorder(this.hdsOn))
-      .shadow(Mat.cardShadow(this.hdsOn))
+      .shadow(Mat.feedCardShadow(this.hdsOn))
       .clip(true)
       .opacity(this.shouldUseBloom() ? (this.entered ? 1 : 0) : 1)
       .animation(this.shouldUseBloom() && this.entered
@@ -1096,7 +1100,7 @@ export struct VideoCardView {
       .borderRadius(this.columns >= 3 ? Tokens.rMd : Tokens.rCard)
       .backgroundColor(Mat.cardBg(this.hdsOn))
       .border(Mat.cardBorder(this.hdsOn))
-      .shadow(Mat.cardShadow(this.hdsOn))
+      .shadow(Mat.feedCardShadow(this.hdsOn))
       .clip(true)
       .opacity(this.shouldUseBloom() ? (this.entered ? 1 : 0) : 1)
       .animation(this.shouldUseBloom() && this.entered
