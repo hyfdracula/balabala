@@ -656,7 +656,8 @@ export struct PersonalHubPage {
       ownerName: '',
       ownerMid: 0,
       ownerFace: '',
-      duration: 0
+      duration: 0,
+      forcePlayerPage: true
     };
     pushFreshPlayerRoute(this.stack, p);
   }

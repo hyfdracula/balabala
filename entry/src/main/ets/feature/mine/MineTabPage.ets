@@ -748,7 +748,8 @@ export struct MineTabPage {
       ownerName: item.ownerName,
       ownerMid: 0,
       ownerFace: '',
-      duration: item.durationSec
+      duration: item.durationSec,
+      forcePlayerPage: true
     };
     pushFreshPlayerRoute(this.stack, p);
   }
@@ -764,7 +765,8 @@ export struct MineTabPage {
       ownerMid: 0,
       ownerFace: '',
       duration: 0,
-      startMs: note.timestampSec > 0 ? Math.round(note.timestampSec * 1000) : undefined
+      startMs: note.timestampSec > 0 ? Math.round(note.timestampSec * 1000) : undefined,
+      forcePlayerPage: true
     };
     pushFreshPlayerRoute(this.stack, p);
   }

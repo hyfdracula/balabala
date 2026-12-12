@@ -79,4 +79,6 @@ export class StorageKeys {
   static readonly AI_COMMENT_FILTER_MODE: string = 'aiCommentFilterMode';
   static readonly AI_COMMENT_THRESHOLD: string = 'aiCommentThreshold';
   static readonly AI_COMMENT_AVATAR_SCAN: string = 'aiCommentAvatarScan';
+  static readonly DANMAKU_FONT_REV: string = 'danmakuFontRev';
+  static readonly STORY_AUTO_ALL_VIDEOS: string = 'storyAutoAllVideos';
 }

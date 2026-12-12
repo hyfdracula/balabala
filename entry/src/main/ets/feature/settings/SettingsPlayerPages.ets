@@ -1709,9 +1709,19 @@ export struct SettingsPlayerPage {
               SettingsDivider()
               SettingsToggleRow({
                 title: '竖屏视频自动进 Story 连刷',
-                subtitle: '打开竖屏视频自动进入上下滑沉浸连刷，关闭后保持普通播放页（平板/折叠展开态自动分栏）',
+                subtitle: this.cfg.storyAutoAllVideos
+                  ? '已开启「所有视频默认进 Story 连刷」，横竖屏普通视频均直接进入'
+                  : '打开竖屏视频自动进入上下滑沉浸连刷，关闭后保持普通播放页（平板/折叠展开态自动分栏）',
                 isOn: this.cfg.storyAutoVertical,
+                disabled: this.cfg.storyAutoAllVideos,
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.storyAutoVertical = v; }); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '所有视频默认进 Story 连刷（不限比例）',
+                subtitle: '开启后点击普通视频无论横屏或竖屏比例均默认进入竖屏连刷 Story 模式；直播、番剧、离线缓存与点选「详情」不受影响',
+                isOn: this.cfg.storyAutoAllVideos,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.storyAutoAllVideos = v; }); }
               })
               SettingsDivider()
               SettingsToggleRow({

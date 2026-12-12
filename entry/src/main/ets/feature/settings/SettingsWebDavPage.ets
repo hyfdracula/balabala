@@ -7,12 +7,18 @@ import { Motion } from '../../common/Motion';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { WebDavClient, WebDavResult } from '../../core/net/WebDavClient';
-import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
+import {
+  BackupInspectResult,
+  hasAnyConfiguredApiKey,
+  maskApiKeyPreview
+} from '../../core/storage/PrefsBackupHelper';
+import { AppSettings, CloudBackupImportResult, PrefsStore } from '../../core/storage/PrefsStore';
 import {
   SettingsDivider,
   SettingsGroupTitle,
   SettingsHeader,
   SettingsLinkRow,
+  SettingsToggleRow,
   settingsCardBorder
 } from './SettingsWidgets';
 
@@ -42,8 +48,24 @@ export struct SettingsWebDavPage {
   @State private jsonSheetOpen: boolean = false;
   @State private jsonSheetMode: string = 'full'; // 'full' | 'rules'
   @State private jsonDraft: string = '';
+  @State private jsonIncludeApiKeys: boolean = false;
+  @State private jsonPassDraft: string = '';
+  @State private jsonPassConfirm: string = '';
+  @State private jsonShowPass: boolean = false;
+  @State private jsonDecryptNeedPass: boolean = false;
+  @State private jsonDecryptPass: string = '';
+  @State private jsonSecretError: string = '';
+  @State private jsonWorking: boolean = false;
+  @State private secretSheetOpen: boolean = false;
+  @State private secretSheetMode: string = 'webdav_upload'; // 'webdav_upload' | 'webdav_download'
+  @State private secretPassDraft: string = '';
+  @State private secretPassConfirm: string = '';
+  @State private secretShowPass: boolean = false;
+  @State private secretError: string = '';
+  @State private secretWorking: boolean = false;
   @State private highlightAnchor: string = '';
 
+  private pendingWebDavBody: string = '';
   private scroller: Scroller = new Scroller();
   private anchorScrolled: boolean = false;
   private highlightTimer: number = -1;
@@ -130,13 +152,50 @@ export struct SettingsWebDavPage {
     }
   }
 
-  private async runUpload(): Promise<void> {
+  private configuredApiKeySummary(): string {
+    const parts: string[] = [];
+    if (this.cfg.aiApiKey.trim() !== '') {
+      parts.push('AI 总结（' + maskApiKeyPreview(this.cfg.aiApiKey) + '）');
+    }
+    if (this.cfg.asrApiKey.trim() !== '') {
+      parts.push('语音转写（' + maskApiKeyPreview(this.cfg.asrApiKey) + '）');
+    }
+    return parts.join('、');
+  }
+
+  private apiKeyToggleSubtitle(): string {
+    const summary: string = this.configuredApiKeySummary();
+    if (summary !== '') {
+      return '当前已配置：' + summary + '；开启后使用 AES-256-GCM 独立口令加密并需二次确认，不含账号 Cookie 与 WebDAV 密码';
+    }
+    return '当前尚未配置 AI / 语音转写 API Key；开启后在配置密钥时使用 AES-256-GCM 独立口令加密备份（不含账号 Cookie）';
+  }
+
+  private resetJsonSecretUi(): void {
+    this.jsonIncludeApiKeys = this.cfg.webDavBackupApiKeys;
+    this.jsonPassDraft = '';
+    this.jsonPassConfirm = '';
+    this.jsonShowPass = false;
+    this.jsonDecryptNeedPass = false;
+    this.jsonDecryptPass = '';
+    this.jsonSecretError = '';
+    this.jsonWorking = false;
+  }
+
+  private resetSecretSheetUi(): void {
+    this.secretPassDraft = '';
+    this.secretPassConfirm = '';
+    this.secretShowPass = false;
+    this.secretError = '';
+    this.secretWorking = false;
+  }
+
+  private async executeWebDavUpload(payload: string, withEncryptedKeys: boolean): Promise<void> {
     if (this.busy) {
       return;
     }
     this.busy = true;
-    this.statusMsg = '正在打包并上传云端备份...';
-    const payload: string = PrefsStore.exportCloudBackupJson(false);
+    this.statusMsg = withEncryptedKeys ? '正在上传加密备份到云端...' : '正在打包并上传云端备份...';
     const res: WebDavResult = await WebDavClient.uploadBackup(
       this.cfg.webDavUrl, this.cfg.webDavUser, this.cfg.webDavPass, this.cfg.webDavFileName, payload
     );
@@ -145,10 +204,63 @@ export struct SettingsWebDavPage {
     if (res.ok) {
       this.save((c: AppSettings) => { c.webDavLastSyncAt = Date.now(); });
       Haptics.success();
-      Toast.ok('已上传全部设置、屏蔽规则与备注到 WebDAV');
+      Toast.ok(withEncryptedKeys
+        ? '已加密上传全部配置与 API Key 到 WebDAV'
+        : '已上传全部设置、屏蔽规则与备注到 WebDAV');
     } else {
       Haptics.warn();
       Toast.err(res.message);
+    }
+  }
+
+  private async runUpload(): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    const dir: string = this.cfg.webDavUrl.trim();
+    if (dir === '' || (!dir.startsWith('http://') && !dir.startsWith('https://'))) {
+      Haptics.warn();
+      this.statusMsg = '请先填写有效的 WebDAV 服务器地址';
+      Toast.err('请先填写有效的 WebDAV 服务器地址');
+      return;
+    }
+    if (this.cfg.webDavBackupApiKeys && hasAnyConfiguredApiKey(this.cfg)) {
+      this.resetSecretSheetUi();
+      this.secretSheetMode = 'webdav_upload';
+      this.secretSheetOpen = true;
+      return;
+    }
+    const payload: string = PrefsStore.exportCloudBackupJson(false);
+    await this.executeWebDavUpload(payload, false);
+  }
+
+  private async confirmEncryptedWebDavUpload(): Promise<void> {
+    if (this.secretWorking || this.busy) {
+      return;
+    }
+    const pwd: string = this.secretPassDraft;
+    if (pwd.length < 4) {
+      this.secretError = '请设置至少 4 位加密口令';
+      Haptics.warn();
+      return;
+    }
+    if (pwd !== this.secretPassConfirm) {
+      this.secretError = '两次输入的加密口令不一致，请重新核对';
+      Haptics.warn();
+      return;
+    }
+    this.secretError = '';
+    this.secretWorking = true;
+    try {
+      const payload: string = await PrefsStore.exportCloudBackupJsonWithEncryptedSecrets(pwd);
+      this.secretWorking = false;
+      this.secretSheetOpen = false;
+      this.resetSecretSheetUi();
+      await this.executeWebDavUpload(payload, true);
+    } catch (e) {
+      this.secretWorking = false;
+      this.secretError = '加密失败：' + String(e);
+      Haptics.warn();
     }
   }
 
@@ -162,8 +274,6 @@ export struct SettingsWebDavPage {
     const savedUser: string = this.cfg.webDavUser;
     const savedPass: string = this.cfg.webDavPass;
     const savedFile: string = this.cfg.webDavFileName;
-    const savedAiKey: string = this.cfg.aiApiKey;
-    const savedAsrKey: string = this.cfg.asrApiKey;
 
     const res: WebDavResult = await WebDavClient.downloadBackup(savedUrl, savedUser, savedPass, savedFile);
     this.busy = false;
@@ -173,25 +283,349 @@ export struct SettingsWebDavPage {
       Toast.err(res.message);
       return;
     }
-    const ok: boolean = PrefsStore.importSettingsJson(res.body);
-    if (ok) {
-      // 保留当前设备上的 WebDAV 与 AI 密钥凭据，防止被脱敏备份覆盖为空
-      this.save((c: AppSettings) => {
-        if (c.webDavUrl === '') { c.webDavUrl = savedUrl; }
-        if (c.webDavUser === '') { c.webDavUser = savedUser; }
-        if (c.webDavPass === '') { c.webDavPass = savedPass; }
-        if (c.webDavFileName === '') { c.webDavFileName = savedFile; }
-        if (c.aiApiKey === '' && savedAiKey !== '') { c.aiApiKey = savedAiKey; }
-        if (c.asrApiKey === '' && savedAsrKey !== '') { c.asrApiKey = savedAsrKey; }
-        c.webDavLastSyncAt = Date.now();
-      });
-      this.statusMsg = '已从云端恢复全部配置并立即生效';
-      Haptics.success();
-      Toast.ok('云端配置已恢复并生效');
-    } else {
+    const inspect: BackupInspectResult = PrefsStore.inspectCloudBackup(res.body);
+    if (!inspect.valid) {
       this.statusMsg = '云端文件 JSON 格式无效';
       Toast.err('云端文件 JSON 格式无效');
+      return;
     }
+    if (inspect.hasEncryptedSecrets) {
+      this.pendingWebDavBody = res.body;
+      this.resetSecretSheetUi();
+      this.secretSheetMode = 'webdav_download';
+      this.secretSheetOpen = true;
+      this.statusMsg = '云端备份含加密 API Key，等待输入口令解密';
+      return;
+    }
+    const imported: CloudBackupImportResult = await PrefsStore.importCloudBackupJson(res.body, '', true);
+    if (imported.ok) {
+      this.save((c: AppSettings) => { c.webDavLastSyncAt = Date.now(); });
+      this.statusMsg = imported.restoredApiKeys
+        ? '已从云端恢复全部配置与 API Key'
+        : '已从云端恢复全部配置并立即生效';
+      Haptics.success();
+      Toast.ok(this.statusMsg);
+    } else {
+      this.statusMsg = imported.errorMsg !== '' ? imported.errorMsg : '云端文件 JSON 格式无效';
+      Toast.err(this.statusMsg);
+    }
+  }
+
+  private async confirmWebDavDecryptRestore(skipSecrets: boolean): Promise<void> {
+    if (this.secretWorking) {
+      return;
+    }
+    const body: string = this.pendingWebDavBody;
+    if (body === '') {
+      this.secretSheetOpen = false;
+      return;
+    }
+    if (!skipSecrets && this.secretPassDraft === '') {
+      this.secretError = '请输入备份加密口令，或点击下方跳过密钥恢复';
+      Haptics.warn();
+      return;
+    }
+    this.secretError = '';
+    this.secretWorking = true;
+    const res: CloudBackupImportResult = await PrefsStore.importCloudBackupJson(
+      body,
+      skipSecrets ? '' : this.secretPassDraft,
+      skipSecrets
+    );
+    this.secretWorking = false;
+    if (!res.ok) {
+      this.secretError = res.errorMsg !== '' ? res.errorMsg : '解密失败，请检查口令';
+      Haptics.warn();
+      return;
+    }
+    this.pendingWebDavBody = '';
+    this.secretSheetOpen = false;
+    this.resetSecretSheetUi();
+    this.save((c: AppSettings) => { c.webDavLastSyncAt = Date.now(); });
+    this.statusMsg = res.restoredApiKeys
+      ? '已从云端解密恢复全部配置与 API Key'
+      : '已从云端恢复常规配置（已保留本机 API Key）';
+    Haptics.success();
+    Toast.ok(this.statusMsg);
+  }
+
+  private async runJsonExport(): Promise<void> {
+    if (this.jsonWorking) {
+      return;
+    }
+    if (this.jsonSheetMode === 'rules') {
+      const raw: string = PrefsStore.exportFilterRulesJson();
+      this.jsonDraft = raw;
+      Format.copyText(raw);
+      Haptics.success();
+      Toast.ok('已复制屏蔽规则 JSON 到剪贴板');
+      return;
+    }
+    const wantEncryptedKeys: boolean = this.jsonIncludeApiKeys && hasAnyConfiguredApiKey(this.cfg);
+    if (!wantEncryptedKeys) {
+      const raw: string = PrefsStore.exportCloudBackupJson(false);
+      this.jsonDraft = raw;
+      this.jsonSecretError = '';
+      Format.copyText(raw);
+      Haptics.success();
+      Toast.ok(this.jsonIncludeApiKeys
+        ? '已复制全量配置 JSON（当前未配置 API Key）'
+        : '已复制全量配置 JSON 到剪贴板');
+      return;
+    }
+    if (this.jsonPassDraft.length < 4) {
+      this.jsonSecretError = '请设置至少 4 位加密口令后再导出';
+      Haptics.warn();
+      return;
+    }
+    if (this.jsonPassDraft !== this.jsonPassConfirm) {
+      this.jsonSecretError = '两次输入的加密口令不一致，请重新核对';
+      Haptics.warn();
+      return;
+    }
+    this.jsonSecretError = '';
+    this.jsonWorking = true;
+    try {
+      const raw: string = await PrefsStore.exportCloudBackupJsonWithEncryptedSecrets(this.jsonPassDraft);
+      this.jsonWorking = false;
+      this.jsonPassDraft = '';
+      this.jsonPassConfirm = '';
+      this.jsonDraft = raw;
+      Format.copyText(raw);
+      Haptics.success();
+      Toast.ok('已加密导出全量配置与 API Key 并复制到剪贴板');
+    } catch (e) {
+      this.jsonWorking = false;
+      this.jsonSecretError = '加密导出失败：' + String(e);
+      Haptics.warn();
+    }
+  }
+
+  private async runJsonImport(skipEncryptedSecrets: boolean): Promise<void> {
+    if (this.jsonWorking) {
+      return;
+    }
+    if (this.jsonSheetMode === 'rules') {
+      const ok: boolean = PrefsStore.importFilterRulesJson(this.jsonDraft);
+      if (ok) {
+        this.cfg = PrefsStore.settings();
+        this.jsonSheetOpen = false;
+        Haptics.success();
+        Toast.ok('导入成功并已立即生效');
+      } else {
+        Toast.err('JSON 格式无效，请检查内容');
+      }
+      return;
+    }
+    const inspect: BackupInspectResult = PrefsStore.inspectCloudBackup(this.jsonDraft);
+    if (!inspect.valid) {
+      this.jsonSecretError = 'JSON 格式无效，请检查内容';
+      Toast.err('JSON 格式无效，请检查内容');
+      return;
+    }
+    if (inspect.hasEncryptedSecrets && !skipEncryptedSecrets && this.jsonDecryptPass === '') {
+      this.jsonDecryptNeedPass = true;
+      this.jsonSecretError = '检测到加密保护的 API Key，请输入备份口令解密，或点击跳过密钥恢复';
+      Haptics.tick();
+      return;
+    }
+    this.jsonSecretError = '';
+    this.jsonWorking = true;
+    const res: CloudBackupImportResult = await PrefsStore.importCloudBackupJson(
+      this.jsonDraft,
+      skipEncryptedSecrets ? '' : this.jsonDecryptPass,
+      skipEncryptedSecrets
+    );
+    this.jsonWorking = false;
+    if (!res.ok) {
+      if (res.needPassphrase) {
+        this.jsonDecryptNeedPass = true;
+      }
+      this.jsonSecretError = res.errorMsg !== '' ? res.errorMsg : '导入失败，请检查内容';
+      Haptics.warn();
+      return;
+    }
+    this.cfg = PrefsStore.settings();
+    this.resetJsonSecretUi();
+    this.jsonSheetOpen = false;
+    Haptics.success();
+    Toast.ok(res.restoredApiKeys ? '已恢复全部配置与 API Key' : '导入成功并已立即生效');
+  }
+
+  @Builder
+  secretConfirmSheet() {
+    Column({ space: 12 }) {
+      Text(this.secretSheetMode === 'webdav_upload' ? '加密备份 API Key 二次确认' : '解密云端加密 API Key')
+        .fontSize(Tokens.fsSection)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(Tokens.fg)
+        .width('100%')
+
+      Scroll() {
+        Column({ space: 12 }) {
+      if (this.secretSheetMode === 'webdav_upload') {
+        Column({ space: 5 }) {
+          Text('即将随本次 WebDAV 备份加密上传的密钥：')
+            .fontSize(Tokens.fsCaption)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.accent)
+            .width('100%')
+          Text(this.configuredApiKeySummary())
+            .fontSize(Tokens.fsCaption)
+            .fontColor(Tokens.fg)
+            .lineHeight(18)
+            .width('100%')
+          Text('所有 API Key 均采用 PBKDF2-SHA256 + AES-256-GCM 独立口令加密，云端不存明文，且始终不包含账号 Cookie 与 WebDAV 密码。请牢记口令，忘记将无法解密 API Key。')
+            .fontSize(11.5)
+            .fontColor(Tokens.dim2)
+            .lineHeight(17)
+            .width('100%')
+        }
+        .width('100%')
+        .padding(12)
+        .borderRadius(Tokens.rMd)
+        .backgroundColor(Tokens.accentSoft)
+
+        Row({ space: 8 }) {
+          TextInput({ text: this.secretPassDraft, placeholder: '设置本次备份加密口令（至少 4 位）' })
+            .layoutWeight(1)
+            .height(40)
+            .type(this.secretShowPass ? InputType.Normal : InputType.Password)
+            .showPasswordIcon(false)
+            .fontSize(Tokens.fsFoot)
+            .fontColor(Tokens.fg)
+            .placeholderColor(Tokens.dim2)
+            .backgroundColor(Tokens.surface2)
+            .borderRadius(Tokens.rMd)
+            .padding({ left: 12, right: 12 })
+            .onChange((v: string) => {
+              this.secretPassDraft = v;
+              if (this.secretError !== '') { this.secretError = ''; }
+            })
+          Text(this.secretShowPass ? '隐藏' : '显示')
+            .fontSize(Tokens.fsFoot)
+            .fontColor(Tokens.accent)
+            .onClick(() => { this.secretShowPass = !this.secretShowPass; })
+        }
+        .width('100%')
+
+        TextInput({ text: this.secretPassConfirm, placeholder: '再次输入口令以完成二次确认' })
+          .width('100%')
+          .height(40)
+          .type(this.secretShowPass ? InputType.Normal : InputType.Password)
+          .showPasswordIcon(false)
+          .fontSize(Tokens.fsFoot)
+          .fontColor(Tokens.fg)
+          .placeholderColor(Tokens.dim2)
+          .backgroundColor(Tokens.surface2)
+          .borderRadius(Tokens.rMd)
+          .padding({ left: 12, right: 12 })
+          .onChange((v: string) => {
+            this.secretPassConfirm = v;
+            if (this.secretError !== '') { this.secretError = ''; }
+          })
+
+        if (this.secretError !== '') {
+          Text(this.secretError)
+            .fontSize(Tokens.fsCaption)
+            .fontColor(Tokens.err)
+            .width('100%')
+        }
+
+        Text(this.secretWorking ? '正在加密并上传...' : '确认加密并上传到 WebDAV')
+          .fontSize(Tokens.fsBody)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.accentInk)
+          .textAlign(TextAlign.Center)
+          .width('100%')
+          .padding({ top: 11, bottom: 11 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.accent)
+          .onClick(() => { void this.confirmEncryptedWebDavUpload(); })
+
+        Text('仅上传常规配置（不含 API Key）')
+          .fontSize(Tokens.fsFoot)
+          .fontColor(Tokens.dim)
+          .textAlign(TextAlign.Center)
+          .width('100%')
+          .padding({ top: 9, bottom: 9 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.surface2)
+          .onClick(() => {
+            this.secretSheetOpen = false;
+            this.resetSecretSheetUi();
+            const payload: string = PrefsStore.exportCloudBackupJson(false);
+            void this.executeWebDavUpload(payload, false);
+          })
+      } else {
+        Text('检测到云端备份包含 AES-256-GCM 加密的 AI / 语音转写 API Key，请输入导出时设置的加密口令以一并恢复。')
+          .fontSize(Tokens.fsCaption)
+          .fontColor(Tokens.dim2)
+          .lineHeight(18)
+          .width('100%')
+
+        Row({ space: 8 }) {
+          TextInput({ text: this.secretPassDraft, placeholder: '输入备份加密口令...' })
+            .layoutWeight(1)
+            .height(40)
+            .type(this.secretShowPass ? InputType.Normal : InputType.Password)
+            .showPasswordIcon(false)
+            .fontSize(Tokens.fsFoot)
+            .fontColor(Tokens.fg)
+            .placeholderColor(Tokens.dim2)
+            .backgroundColor(Tokens.surface2)
+            .borderRadius(Tokens.rMd)
+            .padding({ left: 12, right: 12 })
+            .onChange((v: string) => {
+              this.secretPassDraft = v;
+              if (this.secretError !== '') { this.secretError = ''; }
+            })
+          Text(this.secretShowPass ? '隐藏' : '显示')
+            .fontSize(Tokens.fsFoot)
+            .fontColor(Tokens.accent)
+            .onClick(() => { this.secretShowPass = !this.secretShowPass; })
+        }
+        .width('100%')
+
+        if (this.secretError !== '') {
+          Text(this.secretError)
+            .fontSize(Tokens.fsCaption)
+            .fontColor(Tokens.err)
+            .width('100%')
+        }
+
+        Text(this.secretWorking ? '正在解密并恢复...' : '解密并恢复全部配置（含 API Key）')
+          .fontSize(Tokens.fsBody)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.accentInk)
+          .textAlign(TextAlign.Center)
+          .width('100%')
+          .padding({ top: 11, bottom: 11 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.accent)
+          .onClick(() => { void this.confirmWebDavDecryptRestore(false); })
+
+        Text('跳过 API Key，仅恢复其他配置')
+          .fontSize(Tokens.fsFoot)
+          .fontColor(Tokens.dim)
+          .textAlign(TextAlign.Center)
+          .width('100%')
+          .padding({ top: 9, bottom: 9 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.surface2)
+          .onClick(() => { void this.confirmWebDavDecryptRestore(true); })
+      }
+        }
+        .width('100%')
+      }
+      .width('100%')
+      .constraintSize({ maxHeight: 540 })
+      .align(Alignment.Top)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
+    }
+    .width('100%')
+    .padding({ left: 18, right: 18, top: 8, bottom: 26 })
   }
 
   @Builder
@@ -203,15 +637,102 @@ export struct SettingsWebDavPage {
         .fontColor(Tokens.fg)
         .width('100%')
 
+      Scroll() {
+        Column({ space: 12 }) {
       Text(this.jsonSheetMode === 'rules'
         ? '仅包含首页/动态/评论/弹幕屏蔽词、黑名单、白名单与 UP 备注，方便与群友分享或跨设备导入。'
-        : '包含全部偏好设置、过滤规则、白名单与 UP 备注（自动剔除账号 Cookie 与 API 密钥）。')
+        : '包含全部偏好设置、过滤规则、白名单与 UP 备注（始终不含账号 Cookie 与 WebDAV 密码；API Key 可按需开启加密备份）。')
         .fontSize(Tokens.fsCaption)
         .fontColor(Tokens.dim2)
         .lineHeight(18)
         .width('100%')
 
-      Text('一键导出并复制到剪贴板')
+      if (this.jsonSheetMode === 'full') {
+        Column({ space: 8 }) {
+          Row({ space: 10 }) {
+            Column({ space: 2 }) {
+              Text('同时加密备份 API Key')
+                .fontSize(Tokens.fsFoot)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.fg)
+              Text(hasAnyConfiguredApiKey(this.cfg)
+                ? ('将加密包含：' + this.configuredApiKeySummary())
+                : '当前尚未配置 AI / 语音转写 API Key')
+                .fontSize(11.5)
+                .fontColor(Tokens.dim2)
+                .lineHeight(16)
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+
+            Toggle({ type: ToggleType.Switch, isOn: this.jsonIncludeApiKeys })
+              .selectedColor(Tokens.accent)
+              .onChange((v: boolean) => {
+                this.jsonIncludeApiKeys = v;
+                this.jsonSecretError = '';
+                this.save((c: AppSettings) => { c.webDavBackupApiKeys = v; });
+              })
+          }
+          .width('100%')
+
+          if (this.jsonIncludeApiKeys && hasAnyConfiguredApiKey(this.cfg) && !this.jsonDecryptNeedPass) {
+            Text('安全提示：导出前需设置并二次确认加密口令（AES-256-GCM），含加密密钥的备份文本请妥善保存，切勿公开分享。')
+              .fontSize(11)
+              .fontColor(Tokens.accent)
+              .lineHeight(16)
+              .width('100%')
+
+            Row({ space: 8 }) {
+              TextInput({ text: this.jsonPassDraft, placeholder: '设置加密口令（至少 4 位）' })
+                .layoutWeight(1)
+                .height(36)
+                .type(this.jsonShowPass ? InputType.Normal : InputType.Password)
+                .showPasswordIcon(false)
+                .fontSize(12)
+                .fontColor(Tokens.fg)
+                .placeholderColor(Tokens.dim2)
+                .backgroundColor(Tokens.surface)
+                .borderRadius(10)
+                .padding({ left: 10, right: 10 })
+                .onChange((v: string) => {
+                  this.jsonPassDraft = v;
+                  if (this.jsonSecretError !== '') { this.jsonSecretError = ''; }
+                })
+              Text(this.jsonShowPass ? '隐藏' : '显示')
+                .fontSize(12)
+                .fontColor(Tokens.accent)
+                .onClick(() => { this.jsonShowPass = !this.jsonShowPass; })
+            }
+            .width('100%')
+
+            TextInput({ text: this.jsonPassConfirm, placeholder: '再次输入口令二次确认' })
+              .width('100%')
+              .height(36)
+              .type(this.jsonShowPass ? InputType.Normal : InputType.Password)
+              .showPasswordIcon(false)
+              .fontSize(12)
+              .fontColor(Tokens.fg)
+              .placeholderColor(Tokens.dim2)
+              .backgroundColor(Tokens.surface)
+              .borderRadius(10)
+              .padding({ left: 10, right: 10 })
+              .onChange((v: string) => {
+                this.jsonPassConfirm = v;
+                if (this.jsonSecretError !== '') { this.jsonSecretError = ''; }
+              })
+          }
+        }
+        .width('100%')
+        .padding(11)
+        .borderRadius(Tokens.rMd)
+        .backgroundColor(Tokens.surface2)
+      }
+
+      Text(this.jsonWorking
+        ? '处理中...'
+        : (this.jsonSheetMode === 'full' && this.jsonIncludeApiKeys && hasAnyConfiguredApiKey(this.cfg)
+          ? '确认加密导出并复制到剪贴板'
+          : '一键导出并复制到剪贴板'))
         .fontSize(Tokens.fsBody)
         .fontWeight(FontWeight.Medium)
         .fontColor(Tokens.accentInk)
@@ -220,27 +741,68 @@ export struct SettingsWebDavPage {
         .padding({ top: 11, bottom: 11 })
         .borderRadius(Tokens.rPill)
         .backgroundColor(Tokens.accent)
-        .onClick(() => {
-          const raw: string = this.jsonSheetMode === 'rules'
-            ? PrefsStore.exportFilterRulesJson()
-            : PrefsStore.exportCloudBackupJson(false);
-          this.jsonDraft = raw;
-          Format.copyText(raw);
-          Haptics.success();
-          Toast.ok('已复制 JSON 到剪贴板');
-        })
+        .onClick(() => { void this.runJsonExport(); })
 
       TextArea({ text: this.jsonDraft, placeholder: '粘贴导出的 JSON 文本...' })
         .width('100%')
-        .height(150)
+        .height(this.jsonSheetMode === 'full' && this.jsonIncludeApiKeys && hasAnyConfiguredApiKey(this.cfg) ? 104 : 136)
         .fontSize(11.5)
         .fontColor(Tokens.fg)
         .placeholderColor(Tokens.dim2)
         .backgroundColor(Tokens.surface2)
         .borderRadius(Tokens.rMd)
-        .onChange((v: string) => { this.jsonDraft = v; })
+        .onChange((v: string) => {
+          this.jsonDraft = v;
+          this.jsonDecryptNeedPass = false;
+          this.jsonSecretError = '';
+        })
 
-      Text(this.jsonSheetMode === 'rules' ? '导入屏蔽规则并合并生效' : '导入全量配置并立即恢复')
+      if (this.jsonSheetMode === 'full' && this.jsonDecryptNeedPass) {
+        Column({ space: 8 }) {
+          Text('检测到此备份包含加密 API Key，请输入备份口令解密：')
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.accent)
+            .width('100%')
+          Row({ space: 8 }) {
+            TextInput({ text: this.jsonDecryptPass, placeholder: '输入导入备份的加密口令...' })
+              .layoutWeight(1)
+              .height(36)
+              .type(this.jsonShowPass ? InputType.Normal : InputType.Password)
+              .showPasswordIcon(false)
+              .fontSize(12)
+              .fontColor(Tokens.fg)
+              .placeholderColor(Tokens.dim2)
+              .backgroundColor(Tokens.surface)
+              .borderRadius(10)
+              .padding({ left: 10, right: 10 })
+              .onChange((v: string) => {
+                this.jsonDecryptPass = v;
+                if (this.jsonSecretError !== '') { this.jsonSecretError = ''; }
+              })
+            Text(this.jsonShowPass ? '隐藏' : '显示')
+              .fontSize(12)
+              .fontColor(Tokens.accent)
+              .onClick(() => { this.jsonShowPass = !this.jsonShowPass; })
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .padding(11)
+        .borderRadius(Tokens.rMd)
+        .backgroundColor(Tokens.accentSoft)
+      }
+
+      if (this.jsonSecretError !== '') {
+        Text(this.jsonSecretError)
+          .fontSize(Tokens.fsCaption)
+          .fontColor(Tokens.err)
+          .width('100%')
+      }
+
+      Text(this.jsonSheetMode === 'rules'
+        ? '导入屏蔽规则并合并生效'
+        : (this.jsonDecryptNeedPass ? '解密并恢复全部配置（含 API Key）' : '导入全量配置并立即恢复'))
         .fontSize(Tokens.fsBody)
         .fontWeight(FontWeight.Medium)
         .fontColor(Tokens.accent)
@@ -249,19 +811,27 @@ export struct SettingsWebDavPage {
         .padding({ top: 10, bottom: 10 })
         .borderRadius(Tokens.rPill)
         .backgroundColor(Tokens.accentSoft)
-        .onClick(() => {
-          const ok: boolean = this.jsonSheetMode === 'rules'
-            ? PrefsStore.importFilterRulesJson(this.jsonDraft)
-            : PrefsStore.importSettingsJson(this.jsonDraft);
-          if (ok) {
-            this.cfg = PrefsStore.settings();
-            this.jsonSheetOpen = false;
-            Haptics.success();
-            Toast.ok('导入成功并已立即生效');
-          } else {
-            Toast.err('JSON 格式无效，请检查内容');
-          }
-        })
+        .onClick(() => { void this.runJsonImport(false); })
+
+      if (this.jsonSheetMode === 'full' && this.jsonDecryptNeedPass) {
+        Text('跳过 API Key，仅恢复其他配置')
+          .fontSize(Tokens.fsFoot)
+          .fontColor(Tokens.dim)
+          .textAlign(TextAlign.Center)
+          .width('100%')
+          .padding({ top: 8, bottom: 8 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.surface2)
+          .onClick(() => { void this.runJsonImport(true); })
+      }
+        }
+        .width('100%')
+      }
+      .width('100%')
+      .constraintSize({ maxHeight: 560 })
+      .align(Alignment.Top)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
     }
     .width('100%')
     .padding({ left: 18, right: 18, top: 8, bottom: 26 })
@@ -403,8 +973,18 @@ export struct SettingsWebDavPage {
               .clip(true)
               .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('webdav_server', n); })
 
-              SettingsGroupTitle({ label: '云端同步操作' })
+              SettingsGroupTitle({ label: '密钥安全与云端同步' })
               Column() {
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.lock_fill'),
+                  title: '备份时加密包含 API Key',
+                  subtitle: this.apiKeyToggleSubtitle(),
+                  isOn: this.cfg.webDavBackupApiKeys,
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.webDavBackupApiKeys = v; });
+                  }
+                })
+                SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.link'),
                   title: this.busy ? '执行中...' : '测试 WebDAV 连接',
@@ -415,7 +995,9 @@ export struct SettingsWebDavPage {
                 SettingsLinkRow({
                   icon: $r('sys.symbol.arrow_clockwise'),
                   title: '上传备份到云端',
-                  subtitle: '同步设置、屏蔽规则、黑/白名单、弹幕词与 UP 备注（不含账号 Cookie）',
+                  subtitle: this.cfg.webDavBackupApiKeys && hasAnyConfiguredApiKey(this.cfg)
+                    ? '同步全部设置、规则与 AES-256-GCM 加密的 API Key（上传前二次确认，不含 Cookie）'
+                    : '同步设置、屏蔽规则、黑/白名单、弹幕词与 UP 备注（不含账号 Cookie）',
                   valueText: this.lastSyncLabel(),
                   onTap: () => { void this.runUpload(); }
                 })
@@ -423,25 +1005,29 @@ export struct SettingsWebDavPage {
                 SettingsLinkRow({
                   icon: $r('sys.symbol.arrow_down_circle'),
                   title: '从云端拉取并恢复',
-                  subtitle: '覆盖当前偏好设置并立即生效（自动保留本机密钥与登录态）',
+                  subtitle: '覆盖当前偏好设置并立即生效（检测到加密 API Key 时提示输入口令解密）',
                   onTap: () => { void this.runDownload(); }
                 })
               }
               .width('100%')
               .borderRadius(Tokens.rLg)
               .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(Mat.cardBorder(this.hdsOn))
+              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'webdav_apikey'))
               .clip(true)
+              .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('webdav_apikey', n); })
 
               SettingsGroupTitle({ label: '离线 JSON 导入与导出' })
               Column() {
                 SettingsLinkRow({
                   icon: $r('sys.symbol.gearshape'),
                   title: '全量配置 JSON 备份 / 恢复',
-                  subtitle: '通过剪贴板导出或粘贴恢复完整本机配置',
+                  subtitle: this.cfg.webDavBackupApiKeys && hasAnyConfiguredApiKey(this.cfg)
+                    ? '通过剪贴板导出或恢复完整本机配置（支持 AES-256-GCM 加密包含 API Key）'
+                    : '通过剪贴板导出或粘贴恢复完整本机配置（可选加密包含 API Key）',
                   onTap: () => {
                     this.jsonSheetMode = 'full';
                     this.jsonDraft = '';
+                    this.resetJsonSecretUi();
                     this.jsonSheetOpen = true;
                   }
                 })
@@ -453,6 +1039,7 @@ export struct SettingsWebDavPage {
                   onTap: () => {
                     this.jsonSheetMode = 'rules';
                     this.jsonDraft = '';
+                    this.resetJsonSecretUi();
                     this.jsonSheetOpen = true;
                   }
                 })
@@ -483,6 +1070,16 @@ export struct SettingsWebDavPage {
           .height(0)
           .bindSheet($$this.jsonSheetOpen, this.jsonBackupSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
             this.jsonSheetOpen = false;
+            this.resetJsonSecretUi();
+          }))
+
+        Row()
+          .width(0)
+          .height(0)
+          .bindSheet($$this.secretSheetOpen, this.secretConfirmSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.secretSheetOpen = false;
+            this.pendingWebDavBody = '';
+            this.resetSecretSheetUi();
           }))
       }
       .width('100%')

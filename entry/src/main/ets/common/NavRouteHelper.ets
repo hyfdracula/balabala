@@ -1,5 +1,7 @@
 import { HeroTransition } from './HeroTransition';
-import { PlayerRouteParam, StoryRouteParam } from './Types';
+import { PlayerRouteParam, StoryRouteParam, VideoCardItem } from './Types';
+import { NetUtil } from '../core/net/NetUtil';
+import { AppSettings, PrefsStore } from '../core/storage/PrefsStore';
 
 let nextRouteTokenSeq: number = 0;
 
@@ -28,15 +30,93 @@ export function playerRouteSignature(p: PlayerRouteParam | null | undefined): st
   return bv + '|' + aid + '|' + cid + '|' + live + '|' + rid + '|' + bgm + '|' + sid + '|' + ep + '|' + page + '|' + start + '|' + tab;
 }
 
+function shouldRedirectPlayerParamToStory(param: PlayerRouteParam): boolean {
+  const cfg: AppSettings = PrefsStore.settings();
+  if (!cfg.storyAutoAllVideos) {
+    return false;
+  }
+  if (param.forcePlayerPage === true) {
+    return false;
+  }
+  if (param.isLive === true || (param.roomId !== undefined && param.roomId > 0)) {
+    return false;
+  }
+  if (
+    param.isBangumi === true ||
+    (param.seasonId !== undefined && param.seasonId > 0) ||
+    (param.epId !== undefined && param.epId > 0)
+  ) {
+    return false;
+  }
+  if (param.commentJump !== undefined) {
+    return false;
+  }
+  if (param.initialTab !== undefined && param.initialTab !== '' && param.initialTab !== 'intro') {
+    return false;
+  }
+  if (param.pageIndex !== undefined && param.pageIndex > 0) {
+    return false;
+  }
+  if (param.bvid === '' && param.aid <= 0) {
+    return false;
+  }
+  if (NetUtil.isCellular() && (cfg.dataSaverReadMode || cfg.cellularWarn)) {
+    return false;
+  }
+  return true;
+}
+
+function buildStoryCardFromPlayerParam(param: PlayerRouteParam): VideoCardItem {
+  const cardId: string = param.bvid !== '' ? ('story_' + param.bvid) : ('story_av' + String(param.aid));
+  const progSec: number = (param.startMs !== undefined && param.startMs > 0) ? Math.floor(param.startMs / 1000) : 0;
+  return {
+    id: cardId,
+    bvid: param.bvid,
+    aid: param.aid,
+    cid: param.cid,
+    title: param.title,
+    cover: param.cover,
+    ownerName: param.ownerName,
+    ownerMid: param.ownerMid,
+    ownerFace: param.ownerFace,
+    viewCount: param.viewCount ?? 0,
+    danmakuCount: 0,
+    likeCount: 0,
+    duration: param.duration,
+    pubdate: 0,
+    tname: '',
+    badgeText: '',
+    isLive: false,
+    roomId: 0,
+    progressSec: progSec,
+    width: param.videoWidth,
+    height: param.videoHeight,
+    argueMsg: param.argueMsg,
+    argueLink: param.argueLink,
+    isChargeOnly: param.isChargeOnly
+  };
+}
+
 /**
  * 强制以 LaunchMode.NEW_INSTANCE 压入播放页：
  * - 若上一次退场自定义转场仍在途，先温和收敛避免新旧转场叠帧触发系统复用或丢回调；
  * - 规避鸿蒙 Navigation 在默认 STANDARD 模式下复用刚退栈/缓存的同名 'player' NavDestination，
- *   杜绝退出视频后点击下一个视频仍进入上一个视频的问题。
+ *   杜绝退出视频后点击下一个视频仍进入上一个视频的问题；
+ * - 当用户开启「所有视频默认进 Story 连刷（不限比例）」时，普通视频自动直达 Story 竖屏连刷页。
  */
 export function pushFreshPlayerRoute(stack: NavPathStack, param: PlayerRouteParam, animated: boolean = true): void {
   if (HeroTransition.isPopInFlight()) {
     HeroTransition.flushActiveNavTransition();
+  }
+  if (shouldRedirectPlayerParamToStory(param)) {
+    HeroTransition.clearPendingPlayerSource();
+    HeroTransition.clearPendingStorySource();
+    const sp: StoryRouteParam = {
+      initialItems: [buildStoryCardFromPlayerParam(param)],
+      startIndex: 0
+    };
+    pushFreshStoryRoute(stack, sp, animated);
+    return;
   }
   param.routeToken = allocateRouteToken();
   const info: NavPathInfo = new NavPathInfo('player', param);

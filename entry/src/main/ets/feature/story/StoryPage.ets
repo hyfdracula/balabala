@@ -216,6 +216,7 @@ export struct StoryPage {
   @State private dmStrokeStyle: string = 'outline';
   @State private dmStrokeWidth: number = 1.4;
   @State private dmFontWeight: string = 'medium';
+  @State private dmFontFamily: string = 'default';
   @State private dmTopMargin: number = 2;
   @State private dmDensity: string = 'balanced';
   @State private dmMinWeight: number = 0;
@@ -377,6 +378,7 @@ export struct StoryPage {
   private favPendingCommitted: boolean = false;
   private favInFlightCommit: Promise<void> | null = null;
   private lastFavLongPressAt: number = 0;
+  private actionRailTouchActive: boolean = false;
 
   private dataSource: StoryFeedDataSource = new StoryFeedDataSource();
   private slots: Map<string, StoryPlayerSlot> = new Map<string, StoryPlayerSlot>();
@@ -880,10 +882,14 @@ export struct StoryPage {
   }
 
   private judgeStoryStageGesture(event: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult {
+    const gType: GestureControl.GestureType = current.getType();
+    if (this.actionRailTouchActive &&
+      (gType === GestureControl.GestureType.LONG_PRESS_GESTURE || gType === GestureControl.GestureType.PAN_GESTURE)) {
+      return GestureJudgeResult.REJECT;
+    }
     if (!this.storyTwoFingerImmersive) {
       return GestureJudgeResult.CONTINUE;
     }
-    const gType: GestureControl.GestureType = current.getType();
     const fingerCount: number = Math.max(
       this.activeFingerCount,
       event.fingerList !== undefined ? event.fingerList.length : 0
@@ -2742,6 +2748,7 @@ export struct StoryPage {
     this.dmStrokeStyle = cfg.danmakuStrokeStyle;
     this.dmStrokeWidth = cfg.danmakuStrokeWidth;
     this.dmFontWeight = cfg.danmakuFontWeight;
+    this.dmFontFamily = cfg.danmakuFontFamily;
     this.dmTopMargin = cfg.danmakuTopMargin;
     this.dmDensity = cfg.danmakuDensity;
     this.dmMinWeight = cfg.danmakuMinWeight;
@@ -4921,7 +4928,8 @@ export struct StoryPage {
       videoHeight: vh > 0 ? vh : undefined,
       is360: this.activeSlideIsVr || this.activeSlideVrOn,
       argueMsg: this.slideArgueMsg(it, this.itemMetaRev) !== '' ? this.slideArgueMsg(it, this.itemMetaRev) : undefined,
-      argueLink: it.argueLink
+      argueLink: it.argueLink,
+      forcePlayerPage: true
     };
     pushFreshPlayerRoute(this.stack, p);
   }
@@ -5217,16 +5225,39 @@ export struct StoryPage {
             .textShadow({ radius: 6, color: '#B8000000', offsetY: 1 })
         }
       }
+      .id('story_fav_btn')
       .accessibilityText('收藏')
-      .gesture(
-        LongPressGesture({ repeat: false, duration: 350 })
+      .onTouch((ev: TouchEvent) => {
+        if (ev.type === TouchType.Down) {
+          this.actionRailTouchActive = true;
+        } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+          this.actionRailTouchActive = false;
+        }
+      })
+      .priorityGesture(
+        LongPressGesture({ repeat: false, duration: 300 })
           .onAction(() => {
             this.lastFavLongPressAt = Date.now();
+            if (this.longPressBoosting) {
+              this.longPressBoosting = false;
+              this.longPressLockArmed = false;
+              this.longPressUnlockArmed = false;
+              this.longPressEnteredFromLocked = false;
+              this.longPressDragOffsetY = 0;
+              this.playbackSpeed = this.speedBeforeBoost;
+              this.dmHitBridge.setPlaybackSpeed(this.speedBeforeBoost);
+              const ctrl: AvPlayerController | null = this.activeCtrl();
+              if (ctrl !== null) {
+                ctrl.setLongPressBoostActive(false);
+                ctrl.setSpeed(this.speedBeforeBoost);
+              }
+            }
+            Haptics.long();
             void this.openFavCurrent(true);
           })
       )
       .onClick(() => {
-        if (Date.now() - this.lastFavLongPressAt < 450) {
+        if (Date.now() - this.lastFavLongPressAt < 500) {
           return;
         }
         void this.openFavCurrent(false);
@@ -5260,6 +5291,13 @@ export struct StoryPage {
     }
     .alignItems(HorizontalAlign.Center)
     .clip(false)
+    .onTouch((ev: TouchEvent) => {
+      if (ev.type === TouchType.Down) {
+        this.actionRailTouchActive = true;
+      } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+        this.actionRailTouchActive = false;
+      }
+    })
   }
 
   /** 竖屏互动栏原生沉浸光感 TabBar 容器（置于暗色主题作用域内激活 API 26 硬件 ImmersiveMaterial 实时折射映射，确保浅色系统模式下在暗画面上图标依然明亮清晰，亮画面下自动反色） */
@@ -7279,6 +7317,7 @@ export struct StoryPage {
                     strokeStyle: this.dmStrokeStyle,
                     strokeWidth: this.dmStrokeWidth,
                     fontWeightMode: this.dmFontWeight,
+                    fontFamily: this.dmFontFamily,
                     topMargin: this.dmTopMargin,
                     densityMode: this.dmDensity,
                     minWeight: this.dmMinWeight,
@@ -7377,7 +7416,7 @@ export struct StoryPage {
                     GestureGroup(GestureMode.Parallel,
                       LongPressGesture({ repeat: false, duration: 320 })
                         .onAction(() => {
-                          if (!this.isPlaying || this.playError !== '' || this.shouldBlockSingleFingerForTwoFinger()) {
+                          if (!this.isPlaying || this.playError !== '' || this.actionRailTouchActive || this.shouldBlockSingleFingerForTwoFinger()) {
                             return;
                           }
                           this.clearSingleTapTimer();
@@ -8066,14 +8105,16 @@ export struct StoryPage {
                 .hitTestBehavior(HitTestMode.Transparent)
 
                 // 独立悬浮的竖屏沉浸光感互动栏（点赞 / 评论 / 收藏 / 详情）：
-                // 整体上移避开底部黑边接缝，并直面实时视频画面启用 API 26 原生 ImmersiveMaterial 实时折射映射
-                Row() {
+                // 直接以真实尺寸通过 Edges 紧贴右侧（或智感握姿左侧）锚定并保持默认 HitTestMode，避免外层全宽 Transparent 容器把长按收藏事件穿透到下层倍速热区
+                Stack({ alignContent: Alignment.Center }) {
                   this.storyActionRailHost(item, idx)
                 }
-                .width('100%')
-                .justifyContent(SmartGrip.isLeft(this.smartGripOn, this.smartGripSide) ? FlexAlign.Start : FlexAlign.End)
-                .margin({ bottom: Math.max(0, this.storyActionRailBottomOffset(item, this.slotVisualRev) - 12) })
-                .hitTestBehavior(HitTestMode.Transparent)
+                .position(
+                  SmartGrip.isLeft(this.smartGripOn, this.smartGripSide)
+                    ? { left: 0, bottom: Math.max(0, this.storyActionRailBottomOffset(item, this.slotVisualRev) - 12) }
+                    : { right: 0, bottom: Math.max(0, this.storyActionRailBottomOffset(item, this.slotVisualRev) - 12) }
+                )
+                .hitTestBehavior(HitTestMode.Default)
                 }
               }
               .width('100%')

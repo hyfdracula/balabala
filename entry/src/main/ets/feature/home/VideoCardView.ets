@@ -60,6 +60,7 @@ export struct VideoCardView {
   @StorageLink('aiNoticeRev') aiNoticeRev: number = 0;
   @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
   @StorageLink('storyAutoVertical') storyAutoVertical: boolean = true;
+  @StorageLink('storyAutoAllVideos') storyAutoAllVideos: boolean = false;
   @StorageLink('darkCoverDim') darkCoverDim: boolean = false;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
@@ -170,7 +171,7 @@ export struct VideoCardView {
   }
 
   private portraitTagText(compact: boolean): string {
-    if (this.storyAutoVertical && !compact) {
+    if ((this.storyAutoVertical || this.storyAutoAllVideos) && !compact) {
       return '竖屏·Story';
     }
     return '竖屏';

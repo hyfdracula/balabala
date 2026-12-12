@@ -32,6 +32,7 @@ import { LocalMpdServer } from '../core/player/DashMpdBuilder';
 import { AvatarCache } from '../core/storage/AvatarCache';
 import { HomeRcmdCache } from '../core/storage/HomeRcmdCache';
 import { AppSettings, PrefsStore } from '../core/storage/PrefsStore';
+import { DanmakuFontManager } from '../core/danmaku/DanmakuFontManager';
 
 const TAG: string = 'BalaBala';
 
@@ -81,6 +82,7 @@ export default class EntryAbility extends UIAbility {
       Adaptive.refreshFromWindow(true, false);
     });
     DisplayScale.initAbility(this.context, cfg.fontScale, cfg.uiScale);
+    DanmakuFontManager.ensureActiveFontLoaded(cfg.danmakuFontFamily, cfg.danmakuCustomFontPath);
     PrefsStore.syncRuntimeAppStorage(cfg);
     applyAccentColor(cfg.accentId);
 

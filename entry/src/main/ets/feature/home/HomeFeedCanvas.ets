@@ -175,6 +175,7 @@ export struct HomeFeedCanvas {
   @StorageLink('shellTab') shellTab: number = 0;
   @StorageLink('topBarAutoHide') topBarAutoHide: boolean = false;
   @StorageLink('storyAutoVertical') storyAutoVertical: boolean = true;
+  @StorageLink('storyAutoAllVideos') storyAutoAllVideos: boolean = false;
   @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
   @StorageLink('effectiveFontScale') effectiveFontScale: number = 1.0;
@@ -1484,15 +1485,20 @@ export struct HomeFeedCanvas {
     if (!item.isLive && item.bvid !== '') {
       PlayPreloadCache.warmVideo(item.bvid, item.cid);
     }
-    // 统一受「竖屏视频自动进 Story 连刷」总开关控制：
-    // - 蜂窝网络开启省流阅读/流量提醒时仍走播放页确认拦截；
-    // - 折叠屏展开态 / 平板宽屏保留在播放页采用左视频+右简介评论分栏排版，不强制跳转全屏 Story。
+    // 统一受「所有视频默认进 Story 连刷」与「竖屏视频自动进 Story 连刷」开关控制：
+    // - 直播与蜂窝省流/流量提醒拦截仍走播放页；
+    // - 开启「所有视频默认进 Story 连刷」后，无论横屏/竖屏比例均直达 Story；
+    // - 未开启全视频直达时，仅手机窄屏竖屏视频走 Story，平板/折叠展开态保留分栏播放页。
     const openCfg: AppSettings = PrefsStore.settings();
     const holdOnCellular: boolean = NetUtil.isCellular() && (openCfg.dataSaverReadMode || openCfg.cellularWarn);
-    if (openCfg.storyAutoVertical &&
+    const enterStoryDirectly: boolean = !item.isLive &&
+      item.roomId <= 0 &&
       !holdOnCellular &&
-      this.feedWinWidthVp < BREAKPOINT_SM_END &&
-      isPortraitVideoCard(item)) {
+      (openCfg.storyAutoAllVideos ||
+        (openCfg.storyAutoVertical &&
+          this.feedWinWidthVp < BREAKPOINT_SM_END &&
+          isPortraitVideoCard(item)));
+    if (enterStoryDirectly) {
       HeroTransition.clearPendingPlayerSource();
       HeroTransition.clearPendingStorySource();
       const sp: StoryRouteParam = { initialItems: [item], startIndex: 0 };
@@ -1754,7 +1760,7 @@ export struct HomeFeedCanvas {
                           .textOverflow({ overflow: TextOverflow.Ellipsis })
                         Row({ space: 6 }) {
                           if (isPortraitVideoCard(hero)) {
-                            Text(this.storyAutoVertical ? '竖屏·Story' : '竖屏')
+                            Text((this.storyAutoVertical || this.storyAutoAllVideos) ? '竖屏·Story' : '竖屏')
                               .fontSize(10)
                               .maxFontScale(1.15)
                               .maxLines(1)

@@ -44,6 +44,7 @@ export interface PlayerRouteParam {
   initialTab?: string;
   commentJump?: CommentJumpTarget;
   routeToken?: number;
+  forcePlayerPage?: boolean;
 }
 
 export interface StoryRouteParam {

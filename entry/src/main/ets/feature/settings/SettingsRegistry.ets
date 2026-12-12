@@ -296,10 +296,10 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   // ===== 2. 播放与手势 =====
   {
     id: 'sr_player_behavior',
-    title: '播放行为（后台播放 / 自动续播 / 自动画中画 / 自动播放 / 倍速 / Story 连刷 / 省流）',
+    title: '播放行为（后台播放 / 自动续播 / 自动画中画 / 自动播放 / 倍速 / Story 连刷 / 不限比例 Story / 省流）',
     simpleTitle: '播放设置（后台播放 / 自动播放 / Story 连刷 / 倍速）',
     subtitle: '播放与手势 → 播放设置 → 播放行为',
-    keywords: '播放 后台 后台播放 切回前台 自动续播 前台恢复 后台暂停 画中画 系统画中画 自动画中画 退后台浮窗 自动播放 WiFi 倍速 默认倍速 Story story 竖屏 自动竖屏 沉浸刷 连刷 快划 去重 重复 观看进度 历史 流量提醒 省流量 省流 阅读模式 循环 单集循环 自动连播 重置倍速 跳过片头 番剧',
+    keywords: '播放 后台 后台播放 切回前台 自动续播 前台恢复 后台暂停 画中画 系统画中画 自动画中画 退后台浮窗 自动播放 WiFi 倍速 默认倍速 Story story 竖屏 自动竖屏 所有视频 不限比例 无论比例 横屏进Story 默认进Story 沉浸刷 连刷 快划 去重 重复 观看进度 历史 流量提醒 省流量 省流 阅读模式 循环 单集循环 自动连播 重置倍速 跳过片头 番剧',
     group: '播放与手势',
     route: 'settings_player',
     anchorId: 'behavior',
@@ -407,10 +407,10 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_danmaku_display',
-    title: '弹幕显示、字号不透明度、区域与高能进度条',
-    simpleTitle: '弹幕与字幕（默认开关 / 点击弹幕 / 区域 / 字号 / 不透明度）',
+    title: '弹幕显示、自定义弹幕字体（鸿蒙黑体 / 本地字体）、字号不透明度、区域与高能进度条',
+    simpleTitle: '弹幕与字幕（默认开关 / 弹幕字体 / 点击弹幕 / 区域 / 字号 / 不透明度）',
     subtitle: '播放与手势 → 弹幕与字幕',
-    keywords: '弹幕 弹幕点赞 点赞 弹幕列表 字号 透明度 不透明度 行高 速度 区域 描边 阴影 密度 纯白 避让 点击弹幕 高能 高能进度条 高斯 曲线 小窗弹幕',
+    keywords: '弹幕 弹幕字体 自定义弹幕字体 字体 鸿蒙黑体 HarmonyOS Sans 衬线 等宽 TTF OTF 导入字体 弹幕点赞 点赞 弹幕列表 字号 透明度 不透明度 行高 速度 区域 描边 阴影 密度 纯白 避让 点击弹幕 高能 高能进度条 高斯 曲线 小窗弹幕',
     group: '播放与手势',
     route: 'settings_danmaku',
     anchorId: 'dm_display',
@@ -669,12 +669,12 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   // ===== 6. 同步与通用 =====
   {
     id: 'sr_webdav',
-    title: 'WebDAV 云同步与配置备份（坚果云 / Alist / JSON 规则导入导出）',
+    title: 'WebDAV 云同步与配置备份（加密备份 API Key / 坚果云 / Alist / JSON 导入导出）',
     subtitle: '同步与通用 → WebDAV 云同步与配置备份',
-    keywords: 'WebDAV 云同步 坚果云 Alist OpenList InfiniCloud Nextcloud 备份 恢复 规则 导入 导出 JSON 剪贴板',
+    keywords: 'WebDAV 云同步 坚果云 Alist OpenList InfiniCloud Nextcloud 备份 恢复 全量备份 API Key api key 密钥 加密备份 AES 口令 规则 导入 导出 JSON 剪贴板',
     group: '同步与通用',
     route: 'settings_webdav',
-    anchorId: 'webdav_server',
+    anchorId: 'webdav_apikey',
     basic: false,
     simpleId: 'webdav'
   },

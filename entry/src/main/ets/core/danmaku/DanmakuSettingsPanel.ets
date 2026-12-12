@@ -1,5 +1,6 @@
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
@@ -9,6 +10,16 @@ import {
   detectDanmakuPreset,
   resetDanmakuDefaultsTo
 } from '../storage/PrefsStore';
+import {
+  CustomFontImportResult,
+  DANMAKU_FONT_CUSTOM,
+  DANMAKU_FONT_DEFAULT,
+  DANMAKU_FONT_HARMONY_SANS,
+  DANMAKU_FONT_MONOSPACE,
+  DANMAKU_FONT_SERIF,
+  DanmakuFontManager,
+  danmakuFontDisplayLabel
+} from './DanmakuFontManager';
 import {
   computeDanmakuBaseFont,
   danmakuFontString,
@@ -67,6 +78,13 @@ export const DANMAKU_WEIGHT_CHOICES: DanmakuChoice[] = [
   { id: 'bold', label: '加粗' }
 ];
 
+export const DANMAKU_FONT_CHOICES: DanmakuChoice[] = [
+  { id: DANMAKU_FONT_DEFAULT, label: '跟随系统' },
+  { id: DANMAKU_FONT_HARMONY_SANS, label: '鸿蒙黑体' },
+  { id: DANMAKU_FONT_SERIF, label: '衬线体' },
+  { id: DANMAKU_FONT_MONOSPACE, label: '等宽体' }
+];
+
 export const DANMAKU_DENSITY_CHOICES: DanmakuChoice[] = [
   { id: 'sparse', label: '精简' },
   { id: 'balanced', label: '适中' },
@@ -117,6 +135,8 @@ export struct DanmakuPreviewCard {
   @Prop @Watch('redraw') strokeStyle: string = 'outline';
   @Prop @Watch('redraw') strokeWidth: number = 1.4;
   @Prop @Watch('redraw') fontWeightMode: string = 'medium';
+  @Prop @Watch('redraw') fontFamily: string = DANMAKU_FONT_DEFAULT;
+  @Prop @Watch('redraw') customFontName: string = '';
   @Prop @Watch('redraw') topMargin: number = 2;
   @Prop @Watch('redraw') adaptiveSize: boolean = true;
   @Prop @Watch('redraw') uniformWhite: boolean = false;
@@ -125,6 +145,7 @@ export struct DanmakuPreviewCard {
   @Prop @Watch('redraw') isLive: boolean = false;
   @Prop @Watch('redraw') liveShowUser: boolean = false;
   @Prop cardHeight: number = 96;
+  @StorageLink(StorageKeys.DANMAKU_FONT_REV) @Watch('redraw') danmakuFontRev: number = 0;
 
   private settings: RenderingContextSettings = new RenderingContextSettings(true);
   private ctx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.settings);
@@ -176,13 +197,13 @@ export struct DanmakuPreviewCard {
     const line3Text: string = this.isLive ? '直播实时弹幕预览' : '自己发送的弹幕会高亮边框';
 
     ctx.globalAlpha = Math.max(0.15, Math.min(1.0, Number.isFinite(this.opacityLevel) ? this.opacityLevel : 0.85));
-    ctx.font = danmakuFontString(this.fontWeightMode, baseFont);
+    ctx.font = danmakuFontString(this.fontWeightMode, baseFont, this.fontFamily);
 
     const y0: number = topPad + vertInset;
     const w0: number = ctx.measureText(line1Text).width + 8;
     renderStyledDanmakuText(
       ctx, line1Text, 12, y0, baseFont, '#FFFFFF',
-      this.strokeStyle, this.strokeWidth, this.fontWeightMode, this.uniformWhite, false, w0
+      this.strokeStyle, this.strokeWidth, this.fontWeightMode, this.uniformWhite, false, w0, this.fontFamily
     );
 
     const y1: number = topPad + lineH + vertInset;
@@ -192,7 +213,7 @@ export struct DanmakuPreviewCard {
       const x1: number = Math.max(12, Math.min(this.w - w1 - 10, Math.round(this.w * 0.34)));
       renderStyledDanmakuText(
         ctx, line2Text, x1, y1, baseFont, color2,
-        this.strokeStyle, this.strokeWidth, this.fontWeightMode, this.uniformWhite, false, w1
+        this.strokeStyle, this.strokeWidth, this.fontWeightMode, this.uniformWhite, false, w1, this.fontFamily
       );
     }
 
@@ -201,15 +222,16 @@ export struct DanmakuPreviewCard {
       const w2: number = ctx.measureText(line3Text).width + 8;
       renderStyledDanmakuText(
         ctx, line3Text, 18, y2, baseFont, '#FFFFFF',
-        this.strokeStyle, this.strokeWidth, this.fontWeightMode, this.uniformWhite, !this.isLive, w2
+        this.strokeStyle, this.strokeWidth, this.fontWeightMode, this.uniformWhite, !this.isLive, w2, this.fontFamily
       );
     }
 
-    // 右下角微缩标签显示当前区域占比
+    // 右下角微缩标签显示当前字体与区域占比
     ctx.globalAlpha = 0.72;
     ctx.textBaseline = 'bottom';
     ctx.font = 'normal 10vp sans-serif';
-    const badge: string = '预览 · ' + danmakuAreaShortLabel(areaRatio) + ' · ' + Math.round(this.fontScale * 100) + '%';
+    const fontBadge: string = danmakuFontDisplayLabel(this.fontFamily, this.customFontName);
+    const badge: string = fontBadge + ' · ' + danmakuAreaShortLabel(areaRatio) + ' · ' + Math.round(this.fontScale * 100) + '%';
     const bw: number = ctx.measureText(badge).width;
     ctx.fillStyle = '#E2E8F0';
     ctx.fillText(badge, Math.max(8, this.w - bw - 8), this.h - 5);
@@ -288,6 +310,31 @@ export struct DanmakuQuickPanel {
   @State private activeTab: string = 'style'; // 'style' | 'filter' | 'live'
   @State private wordInput: string = '';
   @State private ruleJsonInput: string = '';
+  @State private importingFont: boolean = false;
+
+  private async importCustomDanmakuFont(): Promise<void> {
+    if (this.importingFont) {
+      return;
+    }
+    this.importingFont = true;
+    const res: CustomFontImportResult = await DanmakuFontManager.pickAndImportCustomFont();
+    this.importingFont = false;
+    if (res.cancelled) {
+      return;
+    }
+    if (!res.ok) {
+      Haptics.warn();
+      Toast.err(res.errorMsg !== '' ? res.errorMsg : '导入字体失败');
+      return;
+    }
+    this.mutate((c: AppSettings) => {
+      c.danmakuFontFamily = DANMAKU_FONT_CUSTOM;
+      c.danmakuCustomFontPath = res.relativePath;
+      c.danmakuCustomFontName = res.displayName;
+    });
+    Haptics.success();
+    Toast.ok('已应用弹幕字体：' + res.displayName);
+  }
 
   aboutToAppear(): void {
     this.cfg = PrefsStore.settings();
@@ -457,6 +504,8 @@ export struct DanmakuQuickPanel {
           strokeStyle: this.cfg.danmakuStrokeStyle,
           strokeWidth: this.cfg.danmakuStrokeWidth,
           fontWeightMode: this.cfg.danmakuFontWeight,
+          fontFamily: this.cfg.danmakuFontFamily,
+          customFontName: this.cfg.danmakuCustomFontName,
           topMargin: this.cfg.danmakuTopMargin,
           adaptiveSize: this.cfg.danmakuAdaptiveSize,
           uniformWhite: this.cfg.danmakuUniformWhite,
@@ -656,6 +705,39 @@ export struct DanmakuQuickPanel {
                   this.mutate((c: AppSettings) => { c.danmakuStrokeWidth = Math.round(v) / 10; });
                 })
             }
+
+            Text('弹幕字体（独立于全局字体）').fontSize(Tokens.fsFoot).fontColor(Tokens.fg).width('100%')
+            Flex({ wrap: FlexWrap.Wrap }) {
+              ForEach(DANMAKU_FONT_CHOICES, (opt: DanmakuChoice) => {
+                DanmakuChipButton({
+                  label: opt.label,
+                  active: this.cfg.danmakuFontFamily === opt.id,
+                  onTap: () => {
+                    this.mutate((c: AppSettings) => { c.danmakuFontFamily = opt.id; });
+                  }
+                })
+              }, (opt: DanmakuChoice) => 'ff_' + opt.id)
+              if (this.cfg.danmakuCustomFontPath !== '') {
+                DanmakuChipButton({
+                  label: this.cfg.danmakuCustomFontName !== '' ? ('自定义: ' + this.cfg.danmakuCustomFontName) : '已导入字体',
+                  active: this.cfg.danmakuFontFamily === DANMAKU_FONT_CUSTOM,
+                  onTap: () => {
+                    if (DanmakuFontManager.ensureCustomFontLoaded(this.cfg.danmakuCustomFontPath)) {
+                      this.mutate((c: AppSettings) => { c.danmakuFontFamily = DANMAKU_FONT_CUSTOM; });
+                    } else {
+                      Toast.err('已导入的字体文件不存在，请重新导入');
+                    }
+                  }
+                })
+              }
+              DanmakuChipButton({
+                label: this.importingFont ? '导入中...' : (this.cfg.danmakuCustomFontPath !== '' ? '更换字体文件' : '+ 导入 TTF/OTF'),
+                active: false,
+                onTap: () => {
+                  void this.importCustomDanmakuFont();
+                }
+              })
+            }.width('100%')
 
             Text('字体粗细').fontSize(Tokens.fsFoot).fontColor(Tokens.fg).width('100%')
             Row({ space: 8 }) {

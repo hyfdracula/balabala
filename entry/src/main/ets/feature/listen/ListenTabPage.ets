@@ -1895,7 +1895,8 @@ export struct ListenTabPage {
                     ownerName: tr.artist,
                     ownerMid: tr.artistMid,
                     ownerFace: tr.artistFace,
-                    duration: tr.durationSec
+                    duration: tr.durationSec,
+                    forcePlayerPage: true
                   };
                   pushFreshPlayerRoute(this.stack, p);
                 }

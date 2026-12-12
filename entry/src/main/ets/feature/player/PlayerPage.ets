@@ -539,6 +539,7 @@ export struct PlayerPage {
   @State private danmakuStrokeStyle: string = 'outline';
   @State private danmakuStrokeWidth: number = 1.4;
   @State private danmakuFontWeight: string = 'medium';
+  @State private danmakuFontFamily: string = 'default';
   @State private danmakuTopMargin: number = 2;
   @State private danmakuDensity: string = 'balanced';
   @State private danmakuMinWeight: number = 0;
@@ -3613,7 +3614,7 @@ export struct PlayerPage {
     this.videoHistoryDepth = 0;
     this.switchingVideoSession = false;
     this.restoredRelatedBvid = '';
-    this.suppressStoryAutoRedirect = false;
+    this.suppressStoryAutoRedirect = incoming.forcePlayerPage === true;
     this.userOverrodeAspectInVideo = false;
     this.pageActive = true;
     this.appBackgrounded = false;
@@ -6820,6 +6821,7 @@ export struct PlayerPage {
     this.danmakuStrokeStyle = cfg.danmakuStrokeStyle;
     this.danmakuStrokeWidth = cfg.danmakuStrokeWidth;
     this.danmakuFontWeight = cfg.danmakuFontWeight;
+    this.danmakuFontFamily = cfg.danmakuFontFamily;
     this.danmakuTopMargin = cfg.danmakuTopMargin;
     this.danmakuDensity = cfg.danmakuDensity;
     this.danmakuMinWeight = cfg.danmakuMinWeight;
@@ -10593,6 +10595,7 @@ export struct PlayerPage {
       if (cfg.storyAutoVertical &&
         !this.appBackgrounded &&
         !this.suppressStoryAutoRedirect &&
+        this.param.forcePlayerPage !== true &&
         this.videoHistoryStack.length === 0 &&
         !this.isWideSplitViewportForPortrait() &&
         this.param.startMs === undefined &&
@@ -19963,6 +19966,7 @@ export struct PlayerPage {
               strokeStyle: this.danmakuStrokeStyle,
               strokeWidth: this.danmakuStrokeWidth,
               fontWeightMode: this.danmakuFontWeight,
+              fontFamily: this.danmakuFontFamily,
               topMargin: this.danmakuTopMargin,
               bottomAvoid: this.danmakuBottomAvoidVp(),
               densityMode: this.danmakuDensity,

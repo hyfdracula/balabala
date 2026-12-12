@@ -1223,7 +1223,7 @@ export struct SettingsPage {
                     SettingsToggleRow({
                       icon: $r('sys.symbol.star_fill'),
                       title: '点按快速收藏至默认收藏夹',
-                      subtitle: '视频页轻点收藏图标直接加入/移出默认收藏夹（长按可选夹）',
+                      subtitle: '播放页与竖屏连刷轻点收藏直接加入/移出默认收藏夹（长按收藏键可手动选择收藏夹）',
                       isOn: this.cfg.quickFavDefault,
                       onChanged: (v: boolean) => {
                         this.save((c: AppSettings) => { c.quickFavDefault = v; });

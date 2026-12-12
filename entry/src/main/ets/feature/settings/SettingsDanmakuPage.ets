@@ -7,6 +7,16 @@ import { Motion } from '../../common/Motion';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { AiClientApi } from '../../core/api/AiClientApi';
+import {
+  CustomFontImportResult,
+  DANMAKU_FONT_CUSTOM,
+  DANMAKU_FONT_DEFAULT,
+  DANMAKU_FONT_HARMONY_SANS,
+  DANMAKU_FONT_MONOSPACE,
+  DANMAKU_FONT_SERIF,
+  DanmakuFontManager,
+  danmakuFontDisplayLabel
+} from '../../core/danmaku/DanmakuFontManager';
 import { DanmakuPreviewCard, danmakuAreaShortLabel } from '../../core/danmaku/DanmakuSettingsPanel';
 import {
   AppSettings,
@@ -76,6 +86,13 @@ const DM_WEIGHT_OPTS: PickOption[] = [
   { id: 'normal', label: '常规纤细', desc: '轻量清爽，适合小字号高频弹幕' },
   { id: 'medium', label: '精致中等（默认）', desc: '均衡易读，贴合官方视觉比例' },
   { id: 'bold', label: '醒目加粗', desc: '厚重突出，适合大屏或高能氛围' }
+];
+
+const DM_FONT_PRESET_OPTS: PickOption[] = [
+  { id: DANMAKU_FONT_DEFAULT, label: '跟随系统默认', desc: '沿用系统当前默认字体（与全局界面一致）' },
+  { id: DANMAKU_FONT_HARMONY_SANS, label: '鸿蒙黑体（HarmonyOS Sans）', desc: '固定以鸿蒙黑体渲染弹幕，清晰高对比且不影响应用与系统全局字体' },
+  { id: DANMAKU_FONT_SERIF, label: '衬线体（Serif）', desc: '古风、纪录片与文艺类视频观感柔和典雅' },
+  { id: DANMAKU_FONT_MONOSPACE, label: '等宽体（Monospace）', desc: '字符对齐规整，适合代码、数据与紧凑节奏弹幕' }
 ];
 
 const DM_DENSITY_OPTS: PickOption[] = [
@@ -159,8 +176,9 @@ export struct SettingsDanmakuPage {
   @StorageLink('settingsRev') @Watch('onExternalRev') settingsRev: number = 0;
 
   @State private cfg: AppSettings = PrefsStore.settings();
-  @State private sheetKind: string = ''; // 'area' | 'liveArea' | 'stroke' | 'weight' | 'density' | 'highEnergy' | 'subPref' | 'blockWords'
+  @State private sheetKind: string = ''; // 'area' | 'liveArea' | 'stroke' | 'weight' | 'font' | 'density' | 'highEnergy' | 'subPref' | 'blockWords'
   @State private sheetOpen: boolean = false;
+  @State private importingFont: boolean = false;
   @State private wordDraft: string = '';
   @State private jsonDraft: string = '';
   @State private highlightAnchor: string = '';
@@ -229,6 +247,44 @@ export struct SettingsDanmakuPage {
     this.wordDraft = '';
     this.jsonDraft = '';
     this.sheetOpen = true;
+  }
+
+  private async importCustomDanmakuFont(): Promise<void> {
+    if (this.importingFont) {
+      return;
+    }
+    this.importingFont = true;
+    const res: CustomFontImportResult = await DanmakuFontManager.pickAndImportCustomFont();
+    this.importingFont = false;
+    if (res.cancelled) {
+      return;
+    }
+    if (!res.ok) {
+      Haptics.warn();
+      Toast.err(res.errorMsg !== '' ? res.errorMsg : '导入字体失败');
+      return;
+    }
+    this.save((c: AppSettings) => {
+      c.danmakuFontFamily = DANMAKU_FONT_CUSTOM;
+      c.danmakuCustomFontPath = res.relativePath;
+      c.danmakuCustomFontName = res.displayName;
+    });
+    this.sheetOpen = false;
+    Haptics.success();
+    Toast.ok('已应用自定义弹幕字体：' + res.displayName);
+  }
+
+  private clearCustomDanmakuFont(): void {
+    Haptics.soft();
+    DanmakuFontManager.clearCustomFontFiles();
+    this.save((c: AppSettings) => {
+      if (c.danmakuFontFamily === DANMAKU_FONT_CUSTOM) {
+        c.danmakuFontFamily = DANMAKU_FONT_DEFAULT;
+      }
+      c.danmakuCustomFontPath = '';
+      c.danmakuCustomFontName = '';
+    });
+    Toast.info('已清除本地导入的弹幕字体');
   }
 
   private addBlockWord(): void {
@@ -348,6 +404,123 @@ export struct SettingsDanmakuPage {
           this.sheetOpen = false;
         }
       })
+    } else if (this.sheetKind === 'font') {
+      Column({ space: 10 }) {
+        Text('自定义弹幕字体')
+          .fontSize(Tokens.fsSection)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(Tokens.fg)
+          .width('100%')
+        Text('仅作用于视频、直播与竖屏连刷弹幕渲染，完全不影响应用界面与系统全局字体。')
+          .fontSize(Tokens.fsCaption)
+          .fontColor(Tokens.dim2)
+          .lineHeight(18)
+          .width('100%')
+
+        Column({ space: 6 }) {
+          ForEach(DM_FONT_PRESET_OPTS, (opt: PickOption) => {
+            Row({ space: 10 }) {
+              Column({ space: 3 }) {
+                Text(opt.label)
+                  .fontSize(Tokens.fsBody)
+                  .fontWeight(this.cfg.danmakuFontFamily === opt.id ? FontWeight.Bold : FontWeight.Medium)
+                  .fontColor(this.cfg.danmakuFontFamily === opt.id ? Tokens.accent : Tokens.fg)
+                if (opt.desc !== undefined && opt.desc !== '') {
+                  Text(opt.desc)
+                    .fontSize(Tokens.fsCaption)
+                    .fontColor(Tokens.dim2)
+                    .lineHeight(16)
+                }
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+
+              if (this.cfg.danmakuFontFamily === opt.id) {
+                SymbolGlyph($r('sys.symbol.checkmark'))
+                  .fontSize(16)
+                  .fontColor([Tokens.accent])
+              }
+            }
+            .width('100%')
+            .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+            .borderRadius(Tokens.rMd)
+            .backgroundColor(this.cfg.danmakuFontFamily === opt.id ? Tokens.accentSoft : Tokens.surface2)
+            .onClick(() => {
+              Haptics.tick();
+              this.save((c: AppSettings) => { c.danmakuFontFamily = opt.id; });
+              this.sheetOpen = false;
+            })
+          }, (opt: PickOption) => 'dmf_opt_' + opt.id + '_' + (this.cfg.danmakuFontFamily === opt.id ? '1' : '0'))
+
+          if (this.cfg.danmakuCustomFontPath !== '') {
+            Row({ space: 10 }) {
+              Column({ space: 3 }) {
+                Text('自定义字体 · ' + (this.cfg.danmakuCustomFontName !== '' ? this.cfg.danmakuCustomFontName : '已导入'))
+                  .fontSize(Tokens.fsBody)
+                  .fontWeight(this.cfg.danmakuFontFamily === DANMAKU_FONT_CUSTOM ? FontWeight.Bold : FontWeight.Medium)
+                  .fontColor(this.cfg.danmakuFontFamily === DANMAKU_FONT_CUSTOM ? Tokens.accent : Tokens.fg)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                Text('已导入至应用沙箱，仅用于弹幕画布渲染')
+                  .fontSize(Tokens.fsCaption)
+                  .fontColor(Tokens.dim2)
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+
+              if (this.cfg.danmakuFontFamily === DANMAKU_FONT_CUSTOM) {
+                SymbolGlyph($r('sys.symbol.checkmark'))
+                  .fontSize(16)
+                  .fontColor([Tokens.accent])
+              }
+            }
+            .width('100%')
+            .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+            .borderRadius(Tokens.rMd)
+            .backgroundColor(this.cfg.danmakuFontFamily === DANMAKU_FONT_CUSTOM ? Tokens.accentSoft : Tokens.surface2)
+            .onClick(() => {
+              Haptics.tick();
+              if (DanmakuFontManager.ensureCustomFontLoaded(this.cfg.danmakuCustomFontPath)) {
+                this.save((c: AppSettings) => { c.danmakuFontFamily = DANMAKU_FONT_CUSTOM; });
+                this.sheetOpen = false;
+              } else {
+                Toast.err('已导入的字体文件丢失，请重新导入');
+              }
+            })
+          }
+        }
+        .width('100%')
+
+        Row({ space: 10 }) {
+          Text(this.importingFont ? '正在导入字体...' : (this.cfg.danmakuCustomFontPath !== '' ? '更换本地字体 (TTF/OTF/TTC)' : '导入本地字体文件 (TTF/OTF/TTC)'))
+            .fontSize(Tokens.fsFoot)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.accentInk)
+            .textAlign(TextAlign.Center)
+            .layoutWeight(1)
+            .padding({ top: 10, bottom: 10 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.accent)
+            .onClick(() => {
+              void this.importCustomDanmakuFont();
+            })
+          if (this.cfg.danmakuCustomFontPath !== '') {
+            Text('清除')
+              .fontSize(Tokens.fsFoot)
+              .fontColor(Tokens.err)
+              .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.surface2)
+              .onClick(() => {
+                this.clearCustomDanmakuFont();
+              })
+          }
+        }
+        .width('100%')
+        .margin({ top: 4 })
+      }
+      .width('100%')
+      .padding({ left: 18, right: 18, top: 8, bottom: 26 })
     } else if (this.sheetKind === 'density') {
       OptionSheetContent({
         title: '同屏弹幕密度',
@@ -513,6 +686,8 @@ export struct SettingsDanmakuPage {
                 strokeStyle: this.cfg.danmakuStrokeStyle,
                 strokeWidth: this.cfg.danmakuStrokeWidth,
                 fontWeightMode: this.cfg.danmakuFontWeight,
+                fontFamily: this.cfg.danmakuFontFamily,
+                customFontName: this.cfg.danmakuCustomFontName,
                 topMargin: this.cfg.danmakuTopMargin,
                 adaptiveSize: this.cfg.danmakuAdaptiveSize,
                 uniformWhite: this.cfg.danmakuUniformWhite,
@@ -628,6 +803,14 @@ export struct SettingsDanmakuPage {
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.danmakuBottomAvoidSub = v; }); }
                 })
               }
+              SettingsDivider()
+              SettingsLinkRow({
+                title: '弹幕字体（独立于全局字体）',
+                subtitle: '支持鸿蒙黑体、衬线/等宽预设或导入本地 TTF/OTF/TTC 字体，不影响全局字体',
+                valueText: danmakuFontDisplayLabel(this.cfg.danmakuFontFamily, this.cfg.danmakuCustomFontName),
+                showArrow: false,
+                onTap: () => { this.openSheet('font'); }
+              })
               SettingsDivider()
               SettingsLinkRow({
                 title: '弹幕显示区域',

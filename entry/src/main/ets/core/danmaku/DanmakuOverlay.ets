@@ -1,6 +1,8 @@
 import displaySync from '@ohos.graphics.displaySync';
+import { StorageKeys } from '../../common/StorageKeys';
 import { DanmakuItem } from '../../common/Types';
 import { matchAnyPattern } from '../filter/HomeFilterEngine';
+import { DANMAKU_FONT_DEFAULT, DanmakuFontManager } from './DanmakuFontManager';
 
 interface ActiveDanmaku {
   item: DanmakuItem;
@@ -122,11 +124,16 @@ export function computeDanmakuBaseFont(
 }
 
 /** 拼装 CanvasRenderingContext2D 字体描述符 */
-export function danmakuFontString(weightMode: string, fontPx: number): string {
+export function danmakuFontString(
+  weightMode: string,
+  fontPx: number,
+  fontFamily: string = DANMAKU_FONT_DEFAULT
+): string {
   const prefix: string = weightMode === 'bold'
     ? 'bold '
     : (weightMode === 'normal' ? 'normal ' : '500 ');
-  return prefix + Math.max(8, Math.round(fontPx)) + 'vp sans-serif';
+  const resolvedFamily: string = DanmakuFontManager.resolveCanvasFontFamily(fontFamily, weightMode);
+  return prefix + Math.max(8, Math.round(fontPx)) + 'vp ' + resolvedFamily;
 }
 
 /** 判断弹幕色值是否过暗（暗色文字自动切换浅色描边防在暗场景中隐身） */
@@ -179,7 +186,8 @@ export function renderStyledDanmakuText(
   fontWeightMode: string,
   uniformWhite: boolean,
   isSelf: boolean,
-  boxWidth: number
+  boxWidth: number,
+  fontFamily: string = DANMAKU_FONT_DEFAULT
 ): void {
   const drawColor: string = (uniformWhite && !isSelf) ? '#FFFFFF' : (rawColorHex !== '' ? rawColorHex : '#FFFFFF');
   const darkInk: boolean = isDarkDanmakuColor(drawColor);
@@ -187,7 +195,7 @@ export function renderStyledDanmakuText(
   const scaledStroke: number = Math.max(0.75, clampedStroke * (fontPx / 15));
 
   ctx.textBaseline = 'top';
-  ctx.font = danmakuFontString(fontWeightMode, fontPx);
+  ctx.font = danmakuFontString(fontWeightMode, fontPx, fontFamily);
 
   if (isSelf) {
     const padX: number = 6;
@@ -260,6 +268,8 @@ export struct DanmakuOverlay {
   @Prop @Watch('onStyleChanged') strokeStyle: string = 'outline';
   @Prop @Watch('onStyleChanged') strokeWidth: number = 1.4;
   @Prop @Watch('onStyleChanged') fontWeightMode: string = 'medium';
+  @Prop @Watch('onStyleChanged') fontFamily: string = DANMAKU_FONT_DEFAULT;
+  @StorageLink(StorageKeys.DANMAKU_FONT_REV) @Watch('onStyleChanged') danmakuFontRev: number = 0;
   @Prop @Watch('onStyleChanged') topMargin: number = 2;
   @Prop @Watch('onStyleChanged') bottomAvoid: number = 10;
   @Prop @Watch('onStyleChanged') densityMode: string = 'balanced';
@@ -603,7 +613,7 @@ export struct DanmakuOverlay {
       a.baseText = this.formatBaseText(a.item);
       a.displayText = (this.mergeDup && a.mergeCount > 1) ? (a.baseText + ' ×' + a.mergeCount) : a.baseText;
       a.fontPx = this.computeScaledFontPx(nextBaseFont, a.mergeCount);
-      this.ctx.font = danmakuFontString(this.fontWeightMode, a.fontPx);
+      this.ctx.font = danmakuFontString(this.fontWeightMode, a.fontPx, this.fontFamily);
       a.width = Math.max(28, this.ctx.measureText(a.displayText).width + 8);
       a.y = this.computeLaneY(a.item.mode, a.lane, lineHeight, a.fontPx);
       if (a.speedPxPerSec > 0) {
@@ -807,7 +817,7 @@ export struct DanmakuOverlay {
             this.active[j].displayText = this.active[j].baseText + ' ×' + nextCnt;
             const nextFont: number = this.computeScaledFontPx(this.active[j].baseFontPx, nextCnt);
             this.active[j].fontPx = nextFont;
-            this.ctx.font = danmakuFontString(this.fontWeightMode, nextFont);
+            this.ctx.font = danmakuFontString(this.fontWeightMode, nextFont, this.fontFamily);
             this.active[j].width = Math.max(28, this.ctx.measureText(this.active[j].displayText).width + 10);
             break;
           }
@@ -829,7 +839,7 @@ export struct DanmakuOverlay {
 
     const fontPx: number = item.fontSize <= 18 ? Math.max(8, baseFont - 2) : baseFont;
     const baseText: string = this.formatBaseText(item);
-    this.ctx.font = danmakuFontString(this.fontWeightMode, fontPx);
+    this.ctx.font = danmakuFontString(this.fontWeightMode, fontPx, this.fontFamily);
     const measuredW: number = Math.max(28, this.ctx.measureText(baseText).width + 8);
 
     if (item.mode === 4 || item.mode === 5) {
@@ -962,7 +972,8 @@ export struct DanmakuOverlay {
         this.fontWeightMode,
         this.uniformWhite,
         a.item.isSelf === true,
-        a.width
+        a.width,
+        this.fontFamily
       );
     }
   }

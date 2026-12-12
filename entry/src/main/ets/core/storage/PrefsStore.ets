@@ -66,10 +66,23 @@ import {
   normalizeSponsorServer
 } from '../api/SponsorBlockApi';
 import {
+  DANMAKU_FONT_DEFAULT,
+  DanmakuFontManager,
+  normalizeDanmakuFontFamily
+} from '../danmaku/DanmakuFontManager';
+import {
+  BackupDecryptResult,
+  BackupInspectResult,
+  EncryptedBackupSecrets,
   ParsedFilterRulesResult,
   applyImportedFilterRulesToSettings,
   buildCloudBackupBundleJson,
   buildFilterRulesBundleJson,
+  decryptBackupSecrets,
+  encryptBackupSecrets,
+  extractEncryptedSecretsFromObject,
+  hasAnyConfiguredApiKey,
+  inspectCloudBackupJson,
   parseAudioQueueSnapshotJson,
   parseLocalAudioPlaylistsJson,
   serializeAudioQueueSnapshot
@@ -194,6 +207,13 @@ interface AuthBackupPayload {
   savedAccounts?: SavedAccountEntry[];
   cachedProfile?: AccountProfile;
   refreshToken?: string;
+}
+
+export interface CloudBackupImportResult {
+  ok: boolean;
+  needPassphrase: boolean;
+  restoredApiKeys: boolean;
+  errorMsg: string;
 }
 
 export interface BlockedUpEntry {
@@ -349,6 +369,7 @@ export interface AppSettings extends DockCustomSnapshot {
   autoPlayOnEnter: boolean;
   autoPlayWifiOnly: boolean; // 仅 Wi-Fi 自动播放（对齐 PiliNara）
   storyAutoVertical: boolean;
+  storyAutoAllVideos: boolean; // 点击普通视频无论横竖屏比例均默认进入 Story 竖屏连刷（默认关闭）
   cellularWarn: boolean;
   dataSaverReadMode: boolean;
   defaultVideoTab: string; // 'intro' | 'comments' | 'related' | 'ai'
@@ -521,6 +542,7 @@ export interface AppSettings extends DockCustomSnapshot {
   webDavPass: string;
   webDavFileName: string;
   webDavLastSyncAt: number;
+  webDavBackupApiKeys: boolean; // 全量备份与 WebDAV 上传时加密包含 AI / 语音转写 API Key（默认关闭）
 
   // 我的页自定义
   mineShowWatchLaterPreview: boolean;
@@ -572,6 +594,9 @@ export interface AppSettings extends DockCustomSnapshot {
   danmakuStrokeStyle: string; // 'outline' | 'shadow' | 'both' | 'none'
   danmakuStrokeWidth: number; // 描边/阴影强度（0.5–3.0，默认 1.4）
   danmakuFontWeight: string; // 'normal' | 'medium' | 'bold'
+  danmakuFontFamily: string; // 'default' | 'harmony_sans' | 'serif' | 'monospace' | 'custom'（独立于全局字体）
+  danmakuCustomFontPath: string; // 沙箱 danmaku_fonts/ 下导入的自定义字体文件名
+  danmakuCustomFontName: string; // 自定义弹幕字体展示名
   danmakuTopMargin: number; // 顶部起始边距（0–48 vp，默认 2）
   danmakuDensity: string; // 'sparse' | 'balanced' | 'dense' | 'unlimited'
   danmakuMinWeight: number; // 智能权重屏蔽等级（0 关闭 ~ 10 严格）
@@ -681,6 +706,7 @@ export function defaultAppSettings(): AppSettings {
     autoPlayOnEnter: true,
     autoPlayWifiOnly: false,
     storyAutoVertical: true,
+    storyAutoAllVideos: false,
     cellularWarn: false,
     dataSaverReadMode: false,
     defaultVideoTab: 'intro',
@@ -846,6 +872,7 @@ export function defaultAppSettings(): AppSettings {
     webDavPass: '',
     webDavFileName: 'balabala_backup.json',
     webDavLastSyncAt: 0,
+    webDavBackupApiKeys: false,
 
     mineShowWatchLaterPreview: true,
     mineCardOrder: ['bento', 'history', 'watch_later', 'favorites'],
@@ -892,6 +919,9 @@ export function defaultAppSettings(): AppSettings {
     danmakuStrokeStyle: 'outline',
     danmakuStrokeWidth: 1.4,
     danmakuFontWeight: 'medium',
+    danmakuFontFamily: DANMAKU_FONT_DEFAULT,
+    danmakuCustomFontPath: '',
+    danmakuCustomFontName: '',
     danmakuTopMargin: 2,
     danmakuDensity: 'balanced',
     danmakuMinWeight: 0,
@@ -1313,6 +1343,7 @@ export class PrefsStore {
         out.autoPlayOnEnter = mergeBool('autoPlayOnEnter', def.autoPlayOnEnter);
         out.autoPlayWifiOnly = mergeBool('autoPlayWifiOnly', def.autoPlayWifiOnly);
         out.storyAutoVertical = mergeBool('storyAutoVertical', def.storyAutoVertical);
+        out.storyAutoAllVideos = mergeBool('storyAutoAllVideos', def.storyAutoAllVideos);
         out.cellularWarn = mergeBool('cellularWarn', def.cellularWarn);
         out.dataSaverReadMode = mergeBool('dataSaverReadMode', def.dataSaverReadMode);
         out.defaultVideoTab = mergeStr('defaultVideoTab', def.defaultVideoTab);
@@ -1756,6 +1787,7 @@ export class PrefsStore {
         out.webDavPass = mergeStr('webDavPass', def.webDavPass);
         out.webDavFileName = mergeStr('webDavFileName', def.webDavFileName);
         out.webDavLastSyncAt = mergeNum('webDavLastSyncAt', def.webDavLastSyncAt);
+        out.webDavBackupApiKeys = mergeBool('webDavBackupApiKeys', def.webDavBackupApiKeys);
 
         out.mineShowWatchLaterPreview = mergeBool('mineShowWatchLaterPreview', def.mineShowWatchLaterPreview);
         const rawMineOrder = parsed['mineCardOrder'];
@@ -1853,6 +1885,12 @@ export class PrefsStore {
         const rawWeight: string = mergeStr('danmakuFontWeight', def.danmakuFontWeight);
         out.danmakuFontWeight = (rawWeight === 'normal' || rawWeight === 'medium' || rawWeight === 'bold')
           ? rawWeight : def.danmakuFontWeight;
+        out.danmakuFontFamily = normalizeDanmakuFontFamily(mergeStr('danmakuFontFamily', def.danmakuFontFamily));
+        out.danmakuCustomFontPath = mergeStr('danmakuCustomFontPath', def.danmakuCustomFontPath).trim();
+        out.danmakuCustomFontName = mergeStr('danmakuCustomFontName', def.danmakuCustomFontName).trim();
+        if (out.danmakuFontFamily === 'custom' && out.danmakuCustomFontPath === '') {
+          out.danmakuFontFamily = DANMAKU_FONT_DEFAULT;
+        }
         out.danmakuTopMargin = Math.max(0, Math.min(48, Math.round(mergeNum('danmakuTopMargin', def.danmakuTopMargin))));
         const rawDensity: string = mergeStr('danmakuDensity', def.danmakuDensity);
         out.danmakuDensity = (rawDensity === 'sparse' || rawDensity === 'balanced' ||
@@ -2028,6 +2066,12 @@ export class PrefsStore {
     next.reduceMotion = next.motionMode === MOTION_CLASSIC;
     next.animationSpeed = Motion.normalizeAnimSpeed(next.animationSpeed);
     next.autoStoryForPortraitVideo = next.storyAutoVertical;
+    next.danmakuFontFamily = normalizeDanmakuFontFamily(next.danmakuFontFamily);
+    next.danmakuCustomFontPath = next.danmakuCustomFontPath.trim();
+    next.danmakuCustomFontName = next.danmakuCustomFontName.trim();
+    if (next.danmakuFontFamily === 'custom' && next.danmakuCustomFontPath === '') {
+      next.danmakuFontFamily = DANMAKU_FONT_DEFAULT;
+    }
     if (!next.storyTwoFingerImmersive) {
       next.storyHideImmersiveBtn = false;
     }
@@ -2212,6 +2256,8 @@ export class PrefsStore {
     AppStorage.setOrCreate('hideSearchHot', cfg.hideSearchHot);
     AppStorage.setOrCreate('autoStoryForPortraitVideo', cfg.storyAutoVertical);
     AppStorage.setOrCreate('storyAutoVertical', cfg.storyAutoVertical);
+    AppStorage.setOrCreate(StorageKeys.STORY_AUTO_ALL_VIDEOS, cfg.storyAutoAllVideos);
+    DanmakuFontManager.ensureActiveFontLoaded(cfg.danmakuFontFamily, cfg.danmakuCustomFontPath);
     AppStorage.setOrCreate('storyTwoFingerImmersive', cfg.storyTwoFingerImmersive);
     AppStorage.setOrCreate('storyHideImmersiveBtn', cfg.storyTwoFingerImmersive && cfg.storyHideImmersiveBtn);
     AppStorage.setOrCreate('storyReportQuickSwipe', cfg.storyReportQuickSwipe);
@@ -3446,7 +3492,7 @@ export class PrefsStore {
     }
   }
 
-  /** 导出完整云同步备份包（含设置、全局屏蔽规则、本地黑名单、白名单、UP 备注、弹幕屏蔽词；剔除敏感 API Key 与 WebDAV 密码） */
+  /** 导出完整云同步备份包（含设置、全局屏蔽规则、本地黑名单、白名单、UP 备注、弹幕屏蔽词；默认剔除敏感 API Key 与 WebDAV 密码） */
   static exportCloudBackupJson(includeSecrets: boolean = false): string {
     return buildCloudBackupBundleJson(
       PrefsStore.settings(),
@@ -3454,6 +3500,131 @@ export class PrefsStore {
       PrefsStore.loadBlockedMids(),
       PrefsStore.loadBlockedKeywords()
     );
+  }
+
+  /** 导出含 AES-256-GCM 加密 API Key 的完整备份包（AI / 语音转写 API Key 仅以口令密文存储，严禁明文落盘或上传；始终不含 Cookie 与 WebDAV 密码） */
+  static async exportCloudBackupJsonWithEncryptedSecrets(passphrase: string): Promise<string> {
+    const cfg: AppSettings = PrefsStore.settings();
+    let enc: EncryptedBackupSecrets | null = null;
+    if (hasAnyConfiguredApiKey(cfg)) {
+      enc = await encryptBackupSecrets(
+        { aiApiKey: cfg.aiApiKey.trim(), asrApiKey: cfg.asrApiKey.trim() },
+        passphrase
+      );
+    }
+    return buildCloudBackupBundleJson(
+      cfg,
+      false,
+      PrefsStore.loadBlockedMids(),
+      PrefsStore.loadBlockedKeywords(),
+      enc
+    );
+  }
+
+  static inspectCloudBackup(raw: string): BackupInspectResult {
+    return inspectCloudBackupJson(raw);
+  }
+
+  /**
+   * 导入全量配置备份（兼容常规 JSON、含 AES-256-GCM 加密 API Key 的备份包以及旧版纯 AppSettings JSON）：
+   * - 若备份包包含加密密钥且未提供口令且未选择跳过，提前返回 needPassphrase=true，绝不破坏当前本机设置；
+   * - 若口令校验失败，提前中止并返回明确错误，不覆盖任何已有配置；
+   * - 恢复后自动保留本机已配置的 WebDAV 凭据及未在备份包中覆盖的本地 API Key。
+   */
+  static async importCloudBackupJson(
+    raw: string,
+    passphrase: string = '',
+    skipEncryptedSecrets: boolean = false
+  ): Promise<CloudBackupImportResult> {
+    const clean: string = raw.trim();
+    if (clean === '') {
+      return { ok: false, needPassphrase: false, restoredApiKeys: false, errorMsg: '备份内容为空' };
+    }
+    let parsed: Record<string, Object> | null = null;
+    try {
+      const obj = JSON.parse(clean) as Record<string, Object>;
+      if (obj !== null && typeof obj === 'object' && !Array.isArray(obj)) {
+        parsed = obj;
+      }
+    } catch (_e) {
+      parsed = null;
+    }
+    if (parsed === null) {
+      return { ok: false, needPassphrase: false, restoredApiKeys: false, errorMsg: 'JSON 格式无效，请检查内容' };
+    }
+
+    const encSecrets: EncryptedBackupSecrets | null = extractEncryptedSecretsFromObject(parsed);
+    let decryptedAiKey: string = '';
+    let decryptedAsrKey: string = '';
+    let restoredApiKeys: boolean = false;
+
+    if (encSecrets !== null && !skipEncryptedSecrets) {
+      if (passphrase === '') {
+        return {
+          ok: false,
+          needPassphrase: true,
+          restoredApiKeys: false,
+          errorMsg: '检测到加密保护的 API Key，请输入备份口令解密'
+        };
+      }
+      const dec: BackupDecryptResult = await decryptBackupSecrets(encSecrets, passphrase);
+      if (!dec.ok || dec.secrets === null) {
+        return {
+          ok: false,
+          needPassphrase: true,
+          restoredApiKeys: false,
+          errorMsg: dec.errorMsg !== '' ? dec.errorMsg : '备份口令错误，请重试'
+        };
+      }
+      decryptedAiKey = dec.secrets.aiApiKey;
+      decryptedAsrKey = dec.secrets.asrApiKey;
+      restoredApiKeys = decryptedAiKey !== '' || decryptedAsrKey !== '';
+    }
+
+    const prev: AppSettings = PrefsStore.settings();
+    const savedUrl: string = prev.webDavUrl;
+    const savedUser: string = prev.webDavUser;
+    const savedPass: string = prev.webDavPass;
+    const savedFile: string = prev.webDavFileName;
+    const savedAiKey: string = prev.aiApiKey;
+    const savedAsrKey: string = prev.asrApiKey;
+
+    const ok: boolean = PrefsStore.importSettingsJson(clean);
+    if (!ok) {
+      return { ok: false, needPassphrase: false, restoredApiKeys: false, errorMsg: '配置解析失败，请检查 JSON 内容' };
+    }
+
+    const restored: AppSettings = PrefsStore.settings();
+    const hadPlainKeys: boolean = restored.aiApiKey.trim() !== '' || restored.asrApiKey.trim() !== '';
+    if (restored.webDavUrl === '' && savedUrl !== '') {
+      restored.webDavUrl = savedUrl;
+    }
+    if (restored.webDavUser === '' && savedUser !== '') {
+      restored.webDavUser = savedUser;
+    }
+    if (restored.webDavPass === '' && savedPass !== '') {
+      restored.webDavPass = savedPass;
+    }
+    if (restored.webDavFileName === '' && savedFile !== '') {
+      restored.webDavFileName = savedFile;
+    }
+    if (decryptedAiKey !== '') {
+      restored.aiApiKey = decryptedAiKey;
+    } else if (restored.aiApiKey === '' && savedAiKey !== '') {
+      restored.aiApiKey = savedAiKey;
+    }
+    if (decryptedAsrKey !== '') {
+      restored.asrApiKey = decryptedAsrKey;
+    } else if (restored.asrApiKey === '' && savedAsrKey !== '') {
+      restored.asrApiKey = savedAsrKey;
+    }
+    PrefsStore.saveSettings(restored);
+    return {
+      ok: true,
+      needPassphrase: false,
+      restoredApiKeys: restoredApiKeys || hadPlainKeys,
+      errorMsg: ''
+    };
   }
 
   /** 导出独立屏蔽过滤规则包（对齐 PiliNara 规则分享与迁移） */

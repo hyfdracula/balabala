@@ -2593,6 +2593,7 @@ struct Index {
         if (p.isLive !== true && p.bvid !== '') {
           PlayPreloadCache.warmVideo(p.bvid, p.cid);
         }
+        p.forcePlayerPage = true;
         pushFreshPlayerRoute(this.stack, p);
       },
       onOpenUpSpace: (up: UpSpaceRouteParam) => {
@@ -2930,6 +2931,7 @@ struct Index {
               PlayPreloadCache.warmVideo(p.bvid, p.cid);
             }
           }
+          p.forcePlayerPage = true;
           pushFreshPlayerRoute(this.stack, p);
         }
       })

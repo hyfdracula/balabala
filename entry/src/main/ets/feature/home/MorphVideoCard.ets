@@ -66,6 +66,7 @@ export struct MorphVideoCard {
   @StorageLink('aiNoticeRev') aiNoticeRev: number = 0;
   @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
   @StorageLink('storyAutoVertical') storyAutoVertical: boolean = true;
+  @StorageLink('storyAutoAllVideos') storyAutoAllVideos: boolean = false;
   @StorageLink('darkCoverDim') darkCoverDim: boolean = false;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
   @StorageLink('effectiveFontScale') effectiveFontScale: number = 1.0;
@@ -321,7 +322,7 @@ export struct MorphVideoCard {
   }
 
   private portraitTagText(): string {
-    if (this.storyAutoVertical && (this.layoutMode === 'large' || this.layoutMode === 'list')) {
+    if ((this.storyAutoVertical || this.storyAutoAllVideos) && (this.layoutMode === 'large' || this.layoutMode === 'list')) {
       return '竖屏·Story';
     }
     return '竖屏';
