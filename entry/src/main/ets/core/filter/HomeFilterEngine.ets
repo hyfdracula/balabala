@@ -489,7 +489,7 @@ export class HomeFilterEngine {
         continue;
       }
       if (!whitelisted && appCfg.dynBlockedKeywords.length > 0) {
-        const hay: string = d.text + '\n' + d.videoTitle + '\n' + d.origText + '\n' + d.origVideoTitle;
+        const hay: string = d.text + '\n' + d.videoTitle + '\n' + (d.pgcTitle ?? '') + '\n' + d.origText + '\n' + d.origVideoTitle;
         if (matchAnyPattern(hay, appCfg.dynBlockedKeywords)) {
           continue;
         }

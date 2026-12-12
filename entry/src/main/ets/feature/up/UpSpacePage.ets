@@ -1060,7 +1060,43 @@ export struct UpSpacePage {
     return d.origItem !== undefined && d.origItem.id !== '' && d.origItem.id !== '0' && d.origItem.type !== 'DYNAMIC_TYPE_NONE';
   }
 
+  private hasDynPgc(d: DynamicFeedItem): boolean {
+    return (d.pgcEpId ?? 0) > 0 || (d.pgcSeasonId ?? 0) > 0;
+  }
+
+  private openDynBangumi(d: DynamicFeedItem): void {
+    const safeSid: number = (d.pgcSeasonId ?? 0) > 0 ? Math.floor(d.pgcSeasonId ?? 0) : 0;
+    const safeEp: number = (d.pgcEpId ?? 0) > 0 ? Math.floor(d.pgcEpId ?? 0) : 0;
+    if (safeSid <= 0 && safeEp <= 0) {
+      return;
+    }
+    HeroTransition.clearPendingPlayerSource();
+    Haptics.tap();
+    PlayPreloadCache.warmBangumi(safeSid, safeEp, false);
+    const p: PlayerRouteParam = {
+      bvid: '',
+      aid: 0,
+      cid: 0,
+      title: (d.pgcTitle !== undefined && d.pgcTitle !== '') ? d.pgcTitle : (d.text !== '' ? d.text : d.authorName),
+      cover: (d.pgcCover !== undefined && d.pgcCover !== '') ? d.pgcCover : d.authorFace,
+      ownerName: d.authorName !== '' ? d.authorName : (d.pgcBadge ?? '追剧'),
+      ownerMid: 0,
+      ownerFace: d.authorFace,
+      duration: 0,
+      isLive: false,
+      roomId: 0,
+      isBangumi: true,
+      seasonId: safeSid > 0 ? safeSid : undefined,
+      epId: safeEp > 0 ? safeEp : undefined
+    };
+    pushFreshPlayerRoute(this.stack, p);
+  }
+
   private openOrigAuthor(d: DynamicFeedItem): void {
+    if (d.origItem !== undefined && d.origItem.isPgcAuthor === true && this.hasDynPgc(d.origItem)) {
+      this.openDynBangumi(d.origItem);
+      return;
+    }
     if (d.origItem !== undefined && d.origItem.authorMid > 0) {
       if (d.origItem.authorMid === this.param.mid) {
         return;
@@ -2364,6 +2400,39 @@ export struct UpSpacePage {
                   .padding(8)
                   .borderRadius(Tokens.rMd)
                   .backgroundColor(Tokens.surface2)
+                } else if (this.hasDynPgc(d)) {
+                  Row({ space: 10 }) {
+                    Stack({ alignContent: Alignment.TopStart }) {
+                      Image((d.pgcCover !== undefined && d.pgcCover !== '') ? d.pgcCover : d.authorFace)
+                        .width(108)
+                        .height(64)
+                        .borderRadius(Tokens.rSm)
+                        .objectFit(ImageFit.Cover)
+                        .backgroundColor(Tokens.surface3)
+                      Text((d.pgcBadge !== undefined && d.pgcBadge !== '') ? d.pgcBadge : '追剧')
+                        .fontSize(9)
+                        .fontWeight(FontWeight.Bold)
+                        .fontColor(Tokens.accentInk)
+                        .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor(Tokens.accent)
+                        .margin(4)
+                    }
+                    .flexShrink(0)
+                    Text((d.pgcTitle !== undefined && d.pgcTitle !== '') ? d.pgcTitle : (d.text !== '' ? d.text : d.authorName))
+                      .fontSize(Tokens.fsFoot)
+                      .fontColor(Tokens.fg)
+                      .maxLines(2)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .layoutWeight(1)
+                  }
+                  .width('100%')
+                  .padding(8)
+                  .borderRadius(Tokens.rMd)
+                  .backgroundColor(Tokens.surface2)
+                  .onClick(() => {
+                    this.openDynBangumi(d);
+                  })
                 } else if (d.images.length > 0) {
                   Row({ space: 6 }) {
                     ForEach(d.images.slice(0, 3), (img: string, idx: number) => {
@@ -2446,6 +2515,42 @@ export struct UpSpacePage {
                           d.origItem !== undefined ? d.origItem.authorMid : 0,
                           d.origItem !== undefined ? d.origItem.authorFace : ''
                         );
+                      })
+                    } else if (d.origItem !== undefined && this.hasDynPgc(d.origItem)) {
+                      Row({ space: 8 }) {
+                        Stack({ alignContent: Alignment.TopStart }) {
+                          Image((d.origItem.pgcCover !== undefined && d.origItem.pgcCover !== '')
+                            ? d.origItem.pgcCover
+                            : d.origItem.authorFace)
+                            .width(92)
+                            .height(54)
+                            .borderRadius(Tokens.rSm)
+                            .objectFit(ImageFit.Cover)
+                            .backgroundColor(Tokens.surface3)
+                          Text((d.origItem.pgcBadge !== undefined && d.origItem.pgcBadge !== '') ? d.origItem.pgcBadge : '追剧')
+                            .fontSize(8.5)
+                            .fontWeight(FontWeight.Bold)
+                            .fontColor(Tokens.accentInk)
+                            .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                            .borderRadius(Tokens.rPill)
+                            .backgroundColor(Tokens.accent)
+                            .margin(3)
+                        }
+                        .flexShrink(0)
+                        Text((d.origItem.pgcTitle !== undefined && d.origItem.pgcTitle !== '')
+                          ? d.origItem.pgcTitle
+                          : (d.origItem.text !== '' ? d.origItem.text : d.origAuthorName))
+                          .fontSize(Tokens.fsFoot)
+                          .fontColor(Tokens.fg)
+                          .maxLines(2)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          .layoutWeight(1)
+                      }
+                      .width('100%')
+                      .onClick(() => {
+                        if (d.origItem !== undefined) {
+                          this.openDynBangumi(d.origItem);
+                        }
                       })
                     } else if (d.origItem !== undefined && (d.origItem.liveRoomId ?? 0) > 0) {
                       Row({ space: 8 }) {

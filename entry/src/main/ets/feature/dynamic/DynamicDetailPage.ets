@@ -308,7 +308,7 @@ export struct DynamicDetailPage {
         this.dyn = {
           id: full.id !== '' ? full.id : prev.id,
           type: full.type !== '' ? full.type : prev.type,
-          authorMid: full.authorMid > 0 ? full.authorMid : prev.authorMid,
+          authorMid: full.isPgcAuthor === true ? 0 : (full.authorMid > 0 ? full.authorMid : prev.authorMid),
           authorName: full.authorName !== '' ? full.authorName : prev.authorName,
           authorFace: full.authorFace !== '' ? full.authorFace : prev.authorFace,
           pubTime: full.pubTime !== '' ? full.pubTime : prev.pubTime,
@@ -353,7 +353,14 @@ export struct DynamicDetailPage {
             : prev.contentNoticeLink,
           isAigc: (full.isAigc === true || prev.isAigc === true) ? true : undefined,
           jumpLinks: (full.jumpLinks !== undefined && full.jumpLinks.length > 0) ? full.jumpLinks : prev.jumpLinks,
-          upowerQa: full.upowerQa !== undefined ? full.upowerQa : prev.upowerQa
+          upowerQa: full.upowerQa !== undefined ? full.upowerQa : prev.upowerQa,
+          pgcSeasonId: (full.pgcSeasonId ?? 0) > 0 ? full.pgcSeasonId : prev.pgcSeasonId,
+          pgcEpId: (full.pgcEpId ?? 0) > 0 ? full.pgcEpId : prev.pgcEpId,
+          pgcTitle: (full.pgcTitle !== undefined && full.pgcTitle !== '') ? full.pgcTitle : prev.pgcTitle,
+          pgcCover: (full.pgcCover !== undefined && full.pgcCover !== '') ? full.pgcCover : prev.pgcCover,
+          pgcBadge: (full.pgcBadge !== undefined && full.pgcBadge !== '') ? full.pgcBadge : prev.pgcBadge,
+          pgcJumpUrl: (full.pgcJumpUrl !== undefined && full.pgcJumpUrl !== '') ? full.pgcJumpUrl : prev.pgcJumpUrl,
+          isPgcAuthor: (full.isPgcAuthor === true || prev.isPgcAuthor === true) ? true : undefined
         };
       }
     }
@@ -511,9 +518,79 @@ export struct DynamicDetailPage {
     return orig !== null && orig.id !== '' && orig.id !== '0' && orig.type !== 'DYNAMIC_TYPE_NONE';
   }
 
+  private hasPgc(d: DynamicFeedItem): boolean {
+    return (d.pgcEpId ?? 0) > 0 || (d.pgcSeasonId ?? 0) > 0;
+  }
+
+  private isPgcAuthorDyn(d: DynamicFeedItem): boolean {
+    return d.isPgcAuthor === true && this.hasPgc(d);
+  }
+
+  private pgcCoverOf(d: DynamicFeedItem): string {
+    if (d.pgcCover !== undefined && d.pgcCover !== '') {
+      return d.pgcCover;
+    }
+    if (d.images.length > 0 && d.images[0] !== '') {
+      return d.images[0];
+    }
+    return d.authorFace;
+  }
+
+  private pgcTitleOf(d: DynamicFeedItem): string {
+    if (d.pgcTitle !== undefined && d.pgcTitle !== '') {
+      return d.pgcTitle;
+    }
+    if (d.text !== '') {
+      return d.text;
+    }
+    return d.authorName !== '' ? d.authorName : '追剧更新';
+  }
+
+  private pgcBadgeOf(d: DynamicFeedItem): string {
+    return (d.pgcBadge !== undefined && d.pgcBadge !== '') ? d.pgcBadge : '追剧';
+  }
+
+  private openBangumi(d: DynamicFeedItem, heroNodeId: string = '', radiusVp: number = Tokens.rMd): void {
+    const safeSid: number = (d.pgcSeasonId ?? 0) > 0 ? Math.floor(d.pgcSeasonId ?? 0) : 0;
+    const safeEp: number = (d.pgcEpId ?? 0) > 0 ? Math.floor(d.pgcEpId ?? 0) : 0;
+    if (safeSid <= 0 && safeEp <= 0) {
+      return;
+    }
+    Haptics.tap();
+    if (heroNodeId !== '') {
+      HeroTransition.captureForPlayer(
+        this.getUIContext(),
+        heroNodeId,
+        radiusVp,
+        HeroTransition.playerMatchKey('', 0, safeSid, safeEp)
+      );
+    } else {
+      HeroTransition.clearPendingPlayerSource();
+    }
+    PlayPreloadCache.warmBangumi(safeSid, safeEp, false);
+    const p: PlayerRouteParam = {
+      bvid: '',
+      aid: 0,
+      cid: 0,
+      title: this.pgcTitleOf(d),
+      cover: this.pgcCoverOf(d),
+      ownerName: d.authorName !== '' ? d.authorName : this.pgcBadgeOf(d),
+      ownerMid: 0,
+      ownerFace: d.authorFace,
+      duration: 0,
+      geoId: 'dynd_pgc_' + String(safeEp > 0 ? safeEp : safeSid),
+      isLive: false,
+      roomId: 0,
+      isBangumi: true,
+      seasonId: safeSid > 0 ? safeSid : undefined,
+      epId: safeEp > 0 ? safeEp : undefined
+    };
+    pushFreshPlayerRoute(this.stack, p);
+  }
+
   private canOpenOrigAuthor(): boolean {
     const orig: DynamicFeedItem | null = this.origTarget();
-    return orig !== null && orig.authorMid > 0;
+    return orig !== null && (orig.authorMid > 0 || this.isPgcAuthorDyn(orig));
   }
 
   private origAuthorDisplayName(): string {
@@ -527,6 +604,10 @@ export struct DynamicDetailPage {
 
   private openOrigAuthor(): void {
     const orig: DynamicFeedItem | null = this.origTarget();
+    if (orig !== null && this.isPgcAuthorDyn(orig)) {
+      this.openBangumi(orig);
+      return;
+    }
     if (orig !== null && orig.authorMid > 0) {
       this.openUp(orig.authorMid, orig.authorName !== '' ? orig.authorName : this.dyn.origAuthorName, orig.authorFace);
       return;
@@ -665,7 +746,14 @@ export struct DynamicDetailPage {
           contentNoticeLink: cur.contentNoticeLink,
           isAigc: cur.isAigc,
           jumpLinks: cur.jumpLinks,
-          upowerQa: cur.upowerQa
+          upowerQa: cur.upowerQa,
+          pgcSeasonId: cur.pgcSeasonId,
+          pgcEpId: cur.pgcEpId,
+          pgcTitle: cur.pgcTitle,
+          pgcCover: cur.pgcCover,
+          pgcBadge: cur.pgcBadge,
+          pgcJumpUrl: cur.pgcJumpUrl,
+          isPgcAuthor: cur.isPgcAuthor
         };
       } else {
         Toast.err('点赞操作失败');
@@ -1773,16 +1861,29 @@ export struct DynamicDetailPage {
                     !(this.dyn.videoBvid !== '' && this.dyn.videoCover !== '')) {
                     ChargeInlineBadge({ compact: false })
                   }
-                  Text('主页')
-                    .fontSize(Tokens.fsCaption)
-                    .fontColor(Tokens.accent)
-                    .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(Tokens.accentSoft)
+                  if (this.isPgcAuthorDyn(this.dyn)) {
+                    Text('影片')
+                      .fontSize(Tokens.fsCaption)
+                      .fontColor(Tokens.accent)
+                      .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(Tokens.accentSoft)
+                  } else if (this.dyn.authorMid > 0) {
+                    Text('主页')
+                      .fontSize(Tokens.fsCaption)
+                      .fontColor(Tokens.accent)
+                      .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(Tokens.accentSoft)
+                  }
                 }
                 .width('100%')
                 .onClick(() => {
-                  this.openUp(this.dyn.authorMid, this.dyn.authorName, this.dyn.authorFace);
+                  if (this.isPgcAuthorDyn(this.dyn)) {
+                    this.openBangumi(this.dyn);
+                  } else {
+                    this.openUp(this.dyn.authorMid, this.dyn.authorName, this.dyn.authorFace);
+                  }
                 })
 
                 if (this.shouldShowDynNoticeBanner()) {
@@ -1976,6 +2077,132 @@ export struct DynamicDetailPage {
                       this.dyn.videoBvid, this.dyn.videoAid, this.dyn.videoTitle, this.dyn.videoCover,
                       this.dyn.authorName, this.dyn.authorMid, this.dyn.authorFace
                     );
+                  })
+                }
+
+                // 追番 / 追剧 PGC 影片卡片
+                if (this.dyn.videoBvid === '' && this.hasPgc(this.dyn)) {
+                  Column({ space: 8 }) {
+                    Stack({ alignContent: Alignment.BottomStart }) {
+                      Image(this.pgcCoverOf(this.dyn))
+                        .id('hl_dynd_pgc_' + this.dyn.id)
+                        .width('100%')
+                        .aspectRatio(1.77)
+                        .borderRadius(Tokens.rMd)
+                        .objectFit(ImageFit.Cover)
+                        .backgroundColor(Tokens.surface2)
+
+                      Row()
+                        .width('100%')
+                        .height(38)
+                        .borderRadius({ bottomLeft: Tokens.rMd, bottomRight: Tokens.rMd })
+                        .linearGradient({
+                          angle: 180,
+                          colors: [['#00000000', 0.0], ['#9E000000', 1.0]]
+                        })
+                        .hitTestBehavior(HitTestMode.None)
+
+                      Column() {
+                        Row() {
+                          Text(this.pgcBadgeOf(this.dyn))
+                            .fontSize(10.5)
+                            .fontWeight(FontWeight.Bold)
+                            .fontColor(Tokens.accentInk)
+                            .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                            .borderRadius(Tokens.rPill)
+                            .backgroundColor(Tokens.accent)
+                          Blank()
+                        }
+                        .width('100%')
+                        .alignItems(VerticalAlign.Top)
+                        .hitTestBehavior(HitTestMode.None)
+
+                        Blank()
+
+                        Row() {
+                          Row({ space: 10 }) {
+                            if (this.hasVideoStat(this.dyn.videoPlayText)) {
+                              Row({ space: 2.5 }) {
+                                SymbolGlyph($r('sys.symbol.play_circle'))
+                                  .fontSize(11.5)
+                                  .maxFontScale(1.15)
+                                  .fontColor(['#F2FFFFFF'])
+                                Text(this.dyn.videoPlayText)
+                                  .fontSize(11)
+                                  .maxFontScale(1.15)
+                                  .fontColor('#F2FFFFFF')
+                                  .maxLines(1)
+                              }
+                              .alignItems(VerticalAlign.Center)
+                              .flexShrink(0)
+                            }
+                            if (this.hasVideoStat(this.dyn.videoDanmakuText)) {
+                              Row({ space: 2.5 }) {
+                                SymbolGlyph($r('sys.symbol.list_bullet_square'))
+                                  .fontSize(11.5)
+                                  .maxFontScale(1.15)
+                                  .fontColor(['#F2FFFFFF'])
+                                Text(this.dyn.videoDanmakuText ?? '')
+                                  .fontSize(11)
+                                  .maxFontScale(1.15)
+                                  .fontColor('#F2FFFFFF')
+                                  .maxLines(1)
+                              }
+                              .alignItems(VerticalAlign.Center)
+                              .flexShrink(0)
+                            }
+                          }
+                          .layoutWeight(1)
+                          .margin({ right: 6 })
+                          .alignItems(VerticalAlign.Center)
+                          .clip(true)
+
+                          Row({ space: 4 }) {
+                            SymbolGlyph($r('sys.symbol.play_fill'))
+                              .fontSize(10.5)
+                              .fontColor(['#FFFFFF'])
+                            Text('去观看')
+                              .fontSize(10.5)
+                              .fontWeight(FontWeight.Medium)
+                              .fontColor('#FFFFFF')
+                          }
+                          .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                          .borderRadius(Tokens.rPill)
+                          .backgroundColor('#99000000')
+                          .flexShrink(0)
+                        }
+                        .width('100%')
+                        .alignItems(VerticalAlign.Center)
+                        .hitTestBehavior(HitTestMode.None)
+                      }
+                      .width('100%')
+                      .aspectRatio(1.77)
+                      .padding(8)
+                      .hitTestBehavior(HitTestMode.Transparent)
+                    }
+                    .width('100%')
+
+                    Text(this.pgcTitleOf(this.dyn))
+                      .fontSize(Tokens.fsBody)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.fg)
+                      .width('100%')
+                  }
+                  .width('100%')
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+                  .onTouch((ev: TouchEvent) => {
+                    const sid: number = this.dyn.pgcSeasonId ?? 0;
+                    const ep: number = this.dyn.pgcEpId ?? 0;
+                    if (sid > 0 || ep > 0) {
+                      if (ev.type === TouchType.Down) {
+                        PlayPreloadCache.warmBangumi(sid, ep, true);
+                      } else if (ev.type === TouchType.Cancel) {
+                        PlayPreloadCache.cancelTouchBangumi(sid, ep);
+                      }
+                    }
+                  })
+                  .onClick(() => {
+                    this.openBangumi(this.dyn, 'hl_dynd_pgc_' + this.dyn.id, Tokens.rMd);
                   })
                 }
 
@@ -2204,6 +2431,39 @@ export struct DynamicDetailPage {
                           orig !== null ? orig.authorMid : 0,
                           orig !== null ? orig.authorFace : ''
                         );
+                      })
+                    } else if (this.dyn.origItem !== undefined && this.hasPgc(this.dyn.origItem)) {
+                      Row({ space: 10 }) {
+                        Stack({ alignContent: Alignment.TopStart }) {
+                          Image(this.pgcCoverOf(this.dyn.origItem))
+                            .id('hl_dynd_opgc_' + this.dyn.id)
+                            .width(116)
+                            .height(68)
+                            .borderRadius(Tokens.rSm)
+                            .objectFit(ImageFit.Cover)
+                            .backgroundColor(Tokens.surface3)
+                          Text(this.pgcBadgeOf(this.dyn.origItem))
+                            .fontSize(9)
+                            .fontWeight(FontWeight.Bold)
+                            .fontColor(Tokens.accentInk)
+                            .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                            .borderRadius(Tokens.rPill)
+                            .backgroundColor(Tokens.accent)
+                            .margin(4)
+                        }
+                        .flexShrink(0)
+                        Text(this.pgcTitleOf(this.dyn.origItem))
+                          .fontSize(Tokens.fsFoot)
+                          .fontColor(Tokens.fg)
+                          .maxLines(3)
+                          .layoutWeight(1)
+                      }
+                      .width('100%')
+                      .onClick(() => {
+                        const orig: DynamicFeedItem | null = this.origTarget();
+                        if (orig !== null) {
+                          this.openBangumi(orig, 'hl_dynd_opgc_' + this.dyn.id, Tokens.rSm);
+                        }
                       })
                     } else if (this.dyn.origItem !== undefined && (this.dyn.origItem.liveRoomId ?? 0) > 0) {
                       Row({ space: 10 }) {

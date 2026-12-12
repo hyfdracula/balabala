@@ -4334,6 +4334,8 @@ export class BiliVideoApi {
     const pages: VideoPagePart[] = [];
     const rawEps = r['episodes'];
     let curEp: VideoSeasonEpisode | null = null;
+    let matchedMainEp: boolean = false;
+    const seenEpIds: Set<number> = new Set<number>();
     if (Array.isArray(rawEps)) {
       for (let i = 0; i < rawEps.length; i++) {
         const eo: Record<string, Object> | null = asObj(rawEps[i] as Object);
@@ -4356,14 +4358,103 @@ export class BiliVideoApi {
           badge: asStr(eo['badge'])
         };
         eps.push(epObj);
+        if (eid > 0) {
+          seenEpIds.add(eid);
+        }
         pages.push({
           cid: epObj.cid,
-          page: i + 1,
+          page: eps.length,
           part: label,
           duration: epObj.duration
         });
-        if ((epId > 0 && eid === epId) || (curEp === null && i === 0)) {
+        if (epId > 0 && eid === epId) {
           curEp = epObj;
+          matchedMainEp = true;
+        } else if (curEp === null && i === 0) {
+          curEp = epObj;
+        }
+      }
+    }
+    // 兼容预告/花絮/PV 等位于 result.section 下的剧集（例如追剧更新动态指向第一集预告，或新剧尚未上线正片仅有预告）
+    if (!matchedMainEp && (epId > 0 || eps.length === 0)) {
+      const rawSections = r['section'];
+      if (Array.isArray(rawSections)) {
+        let matchedSecEps: VideoSeasonEpisode[] = [];
+        let matchedSecTarget: VideoSeasonEpisode | null = null;
+        const allSecEps: VideoSeasonEpisode[] = [];
+        for (let si = 0; si < rawSections.length; si++) {
+          const secObj: Record<string, Object> | null = asObj(rawSections[si] as Object);
+          if (secObj === null) {
+            continue;
+          }
+          const secTitle: string = asStr(secObj['title']);
+          const secRawEps = secObj['episodes'];
+          if (!Array.isArray(secRawEps)) {
+            continue;
+          }
+          const curSecList: VideoSeasonEpisode[] = [];
+          let hitInThisSec: boolean = false;
+          for (let ei = 0; ei < secRawEps.length; ei++) {
+            const seo: Record<string, Object> | null = asObj(secRawEps[ei] as Object);
+            if (seo === null) {
+              continue;
+            }
+            const seid: number = asNum(seo['id']);
+            const showTitle: string = asStr(seo['show_title']).trim();
+            const sTitlePart: string = asStr(seo['title']).trim();
+            const sLongTitle: string = asStr(seo['long_title']).trim();
+            const sLabel: string = showTitle !== ''
+              ? showTitle
+              : (sTitlePart !== '' && sLongTitle !== ''
+                ? (sTitlePart + ' ' + sLongTitle)
+                : (sTitlePart !== '' ? sTitlePart : (sLongTitle !== '' ? sLongTitle : (secTitle !== '' ? secTitle : '预告'))));
+            const rawSecCover: string = asStr(seo['cover']) !== '' ? asStr(seo['cover']) : asStr(r['cover']);
+            const rawBadge: string = asStr(seo['badge']).trim();
+            const secEp: VideoSeasonEpisode = {
+              bvid: asStr(seo['bvid']),
+              aid: asNum(seo['aid']),
+              cid: asNum(seo['cid']),
+              title: sLabel,
+              cover: Format.imgUrl(rawSecCover, 480),
+              duration: Math.floor(asNum(seo['duration']) / 1000),
+              epId: seid,
+              badge: rawBadge !== '' ? rawBadge : (secTitle !== '' ? secTitle : '预告')
+            };
+            curSecList.push(secEp);
+            allSecEps.push(secEp);
+            if (epId > 0 && seid === epId && matchedSecTarget === null) {
+              matchedSecTarget = secEp;
+              hitInThisSec = true;
+            }
+          }
+          if (hitInThisSec) {
+            matchedSecEps = curSecList;
+          }
+        }
+        const toAppend: VideoSeasonEpisode[] = matchedSecTarget !== null
+          ? matchedSecEps
+          : (eps.length === 0 ? allSecEps : []);
+        for (let ai = 0; ai < toAppend.length; ai++) {
+          const item: VideoSeasonEpisode = toAppend[ai];
+          const itemEid: number = item.epId ?? 0;
+          if (itemEid > 0 && seenEpIds.has(itemEid)) {
+            continue;
+          }
+          if (itemEid > 0) {
+            seenEpIds.add(itemEid);
+          }
+          eps.push(item);
+          pages.push({
+            cid: item.cid,
+            page: eps.length,
+            part: item.title,
+            duration: item.duration
+          });
+        }
+        if (matchedSecTarget !== null) {
+          curEp = matchedSecTarget;
+        } else if (curEp === null && eps.length > 0) {
+          curEp = eps[0];
         }
       }
     }

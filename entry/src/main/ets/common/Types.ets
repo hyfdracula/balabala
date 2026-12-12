@@ -259,6 +259,13 @@ export interface DynamicFeedItem {
   isAigc?: boolean;
   jumpLinks?: CommentJumpLink[];
   upowerQa?: DynamicQaJumpInfo;
+  pgcSeasonId?: number;
+  pgcEpId?: number;
+  pgcTitle?: string;
+  pgcCover?: string;
+  pgcBadge?: string;
+  pgcJumpUrl?: string;
+  isPgcAuthor?: boolean;
 }
 
 export interface CommentJumpLink {

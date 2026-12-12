@@ -1177,6 +1177,41 @@ export struct DynamicTabPage {
     pushFreshPlayerRoute(this.stack, p);
   }
 
+  private openBangumiCard(
+    seasonId: number,
+    epId: number,
+    title: string,
+    cover: string,
+    badge: string,
+    showName: string,
+    showFace: string
+  ): void {
+    if (this.isSwipeClickBlocked() || (seasonId <= 0 && epId <= 0)) {
+      return;
+    }
+    const safeSid: number = seasonId > 0 ? Math.floor(seasonId) : 0;
+    const safeEp: number = epId > 0 ? Math.floor(epId) : 0;
+    PlayPreloadCache.warmBangumi(safeSid, safeEp, false);
+    const p: PlayerRouteParam = {
+      bvid: '',
+      aid: 0,
+      cid: 0,
+      title: title !== '' ? title : (showName !== '' ? showName : (safeEp > 0 ? ('番剧 ep' + safeEp) : ('番剧 ss' + safeSid))),
+      cover: cover !== '' ? cover : showFace,
+      ownerName: showName !== '' ? showName : (badge !== '' ? badge : '追剧'),
+      ownerMid: 0,
+      ownerFace: showFace,
+      duration: 0,
+      geoId: 'dyn_pgc_' + String(safeEp > 0 ? safeEp : safeSid),
+      isLive: false,
+      roomId: 0,
+      isBangumi: true,
+      seasonId: safeSid > 0 ? safeSid : undefined,
+      epId: safeEp > 0 ? safeEp : undefined
+    };
+    pushFreshPlayerRoute(this.stack, p);
+  }
+
   private openBigImage(url: string, geoId: string): void {
     if (this.isSwipeClickBlocked()) {
       return;
@@ -1238,7 +1273,14 @@ export struct DynamicTabPage {
             contentNoticeLink: cur.contentNoticeLink,
             isAigc: cur.isAigc,
             jumpLinks: cur.jumpLinks,
-            upowerQa: cur.upowerQa
+            upowerQa: cur.upowerQa,
+            pgcSeasonId: cur.pgcSeasonId,
+            pgcEpId: cur.pgcEpId,
+            pgcTitle: cur.pgcTitle,
+            pgcCover: cur.pgcCover,
+            pgcBadge: cur.pgcBadge,
+            pgcJumpUrl: cur.pgcJumpUrl,
+            isPgcAuthor: cur.isPgcAuthor
           };
           cloned[idx] = updated;
           this.items = cloned;
@@ -1980,6 +2022,20 @@ export struct DynamicTabPage {
     if (this.isSwipeClickBlocked()) {
       return;
     }
+    if (item.isPgcAuthor === true && ((item.pgcEpId ?? 0) > 0 || (item.pgcSeasonId ?? 0) > 0)) {
+      HeroTransition.clearPendingPlayerSource();
+      Haptics.tap();
+      this.openBangumiCard(
+        item.pgcSeasonId ?? 0,
+        item.pgcEpId ?? 0,
+        (item.pgcTitle !== undefined && item.pgcTitle !== '') ? item.pgcTitle : item.authorName,
+        (item.pgcCover !== undefined && item.pgcCover !== '') ? item.pgcCover : item.authorFace,
+        item.pgcBadge ?? '追剧',
+        item.authorName,
+        item.authorFace
+      );
+      return;
+    }
     if (item.authorMid > 0) {
       Haptics.tap();
       const p: UpSpaceRouteParam = { mid: item.authorMid, name: item.authorName, face: item.authorFace };
@@ -2006,6 +2062,9 @@ export struct DynamicTabPage {
             },
             onOpenVideo: (bvid: string, aid: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => {
               this.openVideoCard(bvid, aid, title, cover, upName, upMid, upFace);
+            },
+            onOpenBangumi: (seasonId: number, epId: number, title: string, cover: string, badge: string, showName: string, showFace: string) => {
+              this.openBangumiCard(seasonId, epId, title, cover, badge, showName, showFace);
             },
             onOpenLive: (roomId: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => {
               this.openLiveRoom(roomId, title, cover, upName, upMid, upFace);

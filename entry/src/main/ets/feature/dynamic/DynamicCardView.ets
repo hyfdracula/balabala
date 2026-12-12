@@ -93,11 +93,16 @@ export class DynamicLayoutCalc {
       const resH: number = resInfo !== undefined ? (resInfo.desc3 !== '' ? 78 : 60) : 0;
       const qaH: number = (item.upowerQa !== undefined || (item.origItem !== undefined && item.origItem.upowerQa !== undefined)) ? 48 : 0;
       const origImgsLen: number = item.origItem !== undefined ? item.origItem.images.length : 0;
+      const hasPgcL: boolean = item.videoBvid === '' && ((item.pgcEpId ?? 0) > 0 || (item.pgcSeasonId ?? 0) > 0);
+      const hasOrigPgcL: boolean = item.origVideoBvid === '' && item.origItem !== undefined &&
+        ((item.origItem.pgcEpId ?? 0) > 0 || (item.origItem.pgcSeasonId ?? 0) > 0);
       const hasOrigLive: boolean = item.origVideoBvid === '' && item.origItem !== undefined && (item.origItem.liveRoomId ?? 0) > 0;
       const hasThumb: boolean = (item.videoBvid !== '' && item.videoCover !== '')
+        || hasPgcL
         || ((item.liveRoomId ?? 0) > 0)
         || item.images.length > 0
         || (item.origVideoBvid !== '' && item.origVideoCover !== '')
+        || hasOrigPgcL
         || hasOrigLive
         || origImgsLen > 0;
       if (hasThumb) {
@@ -116,6 +121,8 @@ export class DynamicLayoutCalc {
         h += Math.min(6, Math.max(1, Math.ceil(item.text.length / charsPerLine))) * 21 + 10;
       }
       if (item.videoBvid !== '' && item.videoCover !== '') {
+        h += Math.round(innerW / 1.77) + 52;
+      } else if ((item.pgcEpId ?? 0) > 0 || (item.pgcSeasonId ?? 0) > 0) {
         h += Math.round(innerW / 1.77) + 52;
       }
       if ((item.liveRoomId ?? 0) > 0) {
@@ -136,16 +143,18 @@ export class DynamicLayoutCalc {
         h += 62;
       }
       const origImgsLenL: number = item.origItem !== undefined ? item.origItem.images.length : 0;
+      const hasOrigPgcL: boolean = item.origVideoBvid === '' && item.origItem !== undefined &&
+        ((item.origItem.pgcEpId ?? 0) > 0 || (item.origItem.pgcSeasonId ?? 0) > 0);
       const hasOrigLiveL: boolean = item.origVideoBvid === '' && item.origItem !== undefined && (item.origItem.liveRoomId ?? 0) > 0;
       if (item.origAuthorName !== '' || item.origVideoTitle !== '' || item.origText !== '' ||
-        item.origReserve !== undefined || origImgsLenL > 0 || hasOrigLiveL) {
-        h += item.origVideoCover !== '' ? 112 : 76;
-        if (item.origVideoCover === '' && hasOrigLiveL) {
+        item.origReserve !== undefined || origImgsLenL > 0 || hasOrigLiveL || hasOrigPgcL) {
+        h += (item.origVideoCover !== '' || hasOrigPgcL) ? 112 : 76;
+        if (item.origVideoCover === '' && !hasOrigPgcL && hasOrigLiveL) {
           h += 68;
-        } else if (item.origVideoCover === '' && origImgsLenL === 1) {
+        } else if (item.origVideoCover === '' && !hasOrigPgcL && origImgsLenL === 1) {
           const origInnerW: number = Math.max(80, innerW - 20);
           h += Math.min(210, Math.round(origInnerW * 0.64)) + 8;
-        } else if (item.origVideoCover === '' && origImgsLenL > 1) {
+        } else if (item.origVideoCover === '' && !hasOrigPgcL && origImgsLenL > 1) {
           const origInnerW: number = Math.max(80, innerW - 20);
           const imgCols: number = (origImgsLenL === 2 || origImgsLenL === 4) ? 2 : 3;
           const rows: number = Math.ceil(origImgsLenL / imgCols);
@@ -173,6 +182,8 @@ export class DynamicLayoutCalc {
       h += Math.min(maxL, Math.max(1, Math.ceil(item.text.length / charsPerLine))) * lh + 8;
     }
     if (item.videoBvid !== '' && item.videoCover !== '') {
+      h += Math.round(contentW / 1.77) + (isDense ? 38 : (isCompact ? 42 : 48));
+    } else if ((item.pgcEpId ?? 0) > 0 || (item.pgcSeasonId ?? 0) > 0) {
       h += Math.round(contentW / 1.77) + (isDense ? 38 : (isCompact ? 42 : 48));
     }
     if ((item.liveRoomId ?? 0) > 0) {
@@ -210,11 +221,13 @@ export class DynamicLayoutCalc {
       h += isDense ? 40 : (isCompact ? 48 : 58);
     }
     const origImgsLenG: number = item.origItem !== undefined ? item.origItem.images.length : 0;
+    const hasOrigPgcG: boolean = item.origVideoBvid === '' && item.origItem !== undefined &&
+      ((item.origItem.pgcEpId ?? 0) > 0 || (item.origItem.pgcSeasonId ?? 0) > 0);
     const hasOrigLiveG: boolean = item.origVideoBvid === '' && item.origItem !== undefined && (item.origItem.liveRoomId ?? 0) > 0;
     if (item.origAuthorName !== '' || item.origVideoTitle !== '' || item.origText !== '' ||
-      item.origReserve !== undefined || origImgsLenG > 0 || hasOrigLiveG) {
+      item.origReserve !== undefined || origImgsLenG > 0 || hasOrigLiveG || hasOrigPgcG) {
       const origContentW: number = Math.max(60, contentW - (isDense ? 12 : (isCompact ? 16 : 20)));
-      if (item.origVideoCover !== '') {
+      if (item.origVideoCover !== '' || hasOrigPgcG) {
         h += isCompact ? (Math.round(origContentW / 1.77) + 56) : 96;
       } else if (hasOrigLiveG) {
         h += isCompact ? (Math.round(origContentW / 1.77) + 52) : 90;
@@ -311,6 +324,7 @@ export struct DynamicFeedCard {
   onOpenDetail: (item: DynamicFeedItem, focusComment: boolean) => void = () => {};
   onOpenAuthor: (item: DynamicFeedItem) => void = () => {};
   onOpenVideo: (bvid: string, aid: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => void = () => {};
+  onOpenBangumi: (seasonId: number, epId: number, title: string, cover: string, badge: string, showName: string, showFace: string) => void = () => {};
   onOpenLive: (roomId: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => void = () => {};
   onOpenImage: (url: string, geoId: string) => void = () => {};
   onOpenLink: (link: CommentJumpLink) => void = () => {};
@@ -335,7 +349,98 @@ export struct DynamicFeedCard {
 
   private readonly heroPrefix: string = HeroTransition.allocId('dyn');
   private lastVideoLongPressAt: number = 0;
+  private lastImageLongPressAt: number = 0;
   private lastInlineLinkTapAt: number = 0;
+
+  private hasPgc(item: DynamicFeedItem): boolean {
+    return (item.pgcEpId ?? 0) > 0 || (item.pgcSeasonId ?? 0) > 0;
+  }
+
+  private hasOrigPgc(item: DynamicFeedItem): boolean {
+    return item.origVideoBvid === '' && item.origItem !== undefined && this.hasPgc(item.origItem);
+  }
+
+  private isPgcAuthorTarget(item: DynamicFeedItem): boolean {
+    return item.isPgcAuthor === true && this.hasPgc(item);
+  }
+
+  private pgcCoverUrl(item: DynamicFeedItem): string {
+    if (item.pgcCover !== undefined && item.pgcCover !== '') {
+      return item.pgcCover;
+    }
+    if (item.images.length > 0 && item.images[0] !== '') {
+      return item.images[0];
+    }
+    return item.authorFace;
+  }
+
+  private pgcDisplayTitle(item: DynamicFeedItem): string {
+    if (item.pgcTitle !== undefined && item.pgcTitle !== '') {
+      return item.pgcTitle;
+    }
+    if (item.text !== '') {
+      return item.text;
+    }
+    return item.authorName !== '' ? item.authorName : '追剧更新';
+  }
+
+  private pgcBadgeLabel(item: DynamicFeedItem): string {
+    return (item.pgcBadge !== undefined && item.pgcBadge !== '') ? item.pgcBadge : '追剧';
+  }
+
+  private openPgcCard(target: DynamicFeedItem, heroNodeId: string, radiusVp: number): void {
+    if (this.isSwipeClickBlocked() || !this.hasPgc(target)) {
+      return;
+    }
+    const sid: number = target.pgcSeasonId ?? 0;
+    const ep: number = target.pgcEpId ?? 0;
+    Haptics.tap();
+    if (heroNodeId !== '') {
+      HeroTransition.captureForPlayer(
+        this.getUIContext(),
+        heroNodeId,
+        radiusVp,
+        HeroTransition.playerMatchKey('', 0, sid, ep)
+      );
+    } else {
+      HeroTransition.clearPendingPlayerSource();
+    }
+    this.onOpenBangumi(
+      sid,
+      ep,
+      this.pgcDisplayTitle(target),
+      this.pgcCoverUrl(target),
+      this.pgcBadgeLabel(target),
+      target.authorName,
+      target.authorFace
+    );
+  }
+
+  private openBigImageWithGuard(url: string, heroId: string, radiusVp: number, fromLongPress: boolean): void {
+    if (this.isSwipeClickBlocked() || url === '') {
+      return;
+    }
+    const now: number = Date.now();
+    this.lastInlineLinkTapAt = now;
+    if (fromLongPress) {
+      this.lastImageLongPressAt = now;
+    }
+    Haptics.tap();
+    HeroTransition.openBigImage(this.getUIContext(), url, heroId, radiusVp);
+  }
+
+  private openGalleryWithGuard(imgs: string[], idx: number, heroIds: string[], radiusVp: number, fromLongPress: boolean): void {
+    if (this.isSwipeClickBlocked() || imgs.length === 0) {
+      return;
+    }
+    const now: number = Date.now();
+    this.lastInlineLinkTapAt = now;
+    if (fromLongPress) {
+      this.lastImageLongPressAt = now;
+    }
+    Haptics.tap();
+    HeroTransition.openBigImageGallery(this.getUIContext(), imgs, idx, heroIds, radiusVp);
+  }
 
   private triggerInlineLink(link: CommentJumpLink): void {
     if (this.isSwipeClickBlocked()) {
@@ -390,7 +495,7 @@ export struct DynamicFeedCard {
   }
 
   private canOpenOrigAuthor(item: DynamicFeedItem): boolean {
-    return item.origItem !== undefined && item.origItem.authorMid > 0;
+    return item.origItem !== undefined && (item.origItem.authorMid > 0 || this.isPgcAuthorTarget(item.origItem));
   }
 
   private origAuthorDisplayName(item: DynamicFeedItem): string {
@@ -403,6 +508,10 @@ export struct DynamicFeedCard {
   }
 
   private openOrigAuthorOrDetail(item: DynamicFeedItem): void {
+    if (item.origItem !== undefined && this.isPgcAuthorTarget(item.origItem)) {
+      this.openPgcCard(item.origItem, '', Tokens.rSm);
+      return;
+    }
     if (item.origItem !== undefined && item.origItem.authorMid > 0) {
       this.onOpenAuthor(item.origItem);
       return;
@@ -411,7 +520,7 @@ export struct DynamicFeedCard {
   }
 
   private openOrigDetailOrSelf(item: DynamicFeedItem): void {
-    if ((Date.now() - this.lastInlineLinkTapAt) < 280) {
+    if ((Date.now() - this.lastInlineLinkTapAt) < 280 || (Date.now() - this.lastImageLongPressAt) < 600) {
       return;
     }
     if (this.canOpenOrigDetail(item) && item.origItem !== undefined) {
@@ -526,13 +635,16 @@ export struct DynamicFeedCard {
     if (item.videoBvid !== '' && item.videoCover !== '') {
       return '视频';
     }
+    if (this.hasPgc(item)) {
+      return this.pgcBadgeLabel(item);
+    }
     if ((item.liveRoomId ?? 0) > 0) {
       return '直播';
     }
     if (item.type === 'DYNAMIC_TYPE_ARTICLE') {
       return '专栏';
     }
-    if (item.origAuthorName !== '' || item.origVideoTitle !== '' || item.origReserve !== undefined) {
+    if (item.origAuthorName !== '' || item.origVideoTitle !== '' || item.origReserve !== undefined || this.hasOrigPgc(item)) {
       return '转发';
     }
     if (item.reserve !== undefined) {
@@ -562,6 +674,9 @@ export struct DynamicFeedCard {
     if (kind === 'video') {
       return item.videoCover;
     }
+    if (kind === 'pgc') {
+      return this.pgcCoverUrl(item);
+    }
     if (kind === 'live') {
       return (item.liveCover !== undefined && item.liveCover !== '') ? item.liveCover : item.authorFace;
     }
@@ -570,6 +685,9 @@ export struct DynamicFeedCard {
     }
     if (kind === 'orig_video') {
       return item.origVideoCover;
+    }
+    if (kind === 'orig_pgc' && item.origItem !== undefined) {
+      return this.pgcCoverUrl(item.origItem);
     }
     if (kind === 'orig_live' && item.origItem !== undefined) {
       return (item.origItem.liveCover !== undefined && item.origItem.liveCover !== '')
@@ -587,6 +705,9 @@ export struct DynamicFeedCard {
     if (item.videoBvid !== '' && item.videoCover !== '') {
       return 'video';
     }
+    if (this.hasPgc(item)) {
+      return 'pgc';
+    }
     if ((item.liveRoomId ?? 0) > 0) {
       return 'live';
     }
@@ -595,6 +716,9 @@ export struct DynamicFeedCard {
     }
     if (item.origVideoBvid !== '' && item.origVideoCover !== '') {
       return 'orig_video';
+    }
+    if (this.hasOrigPgc(item)) {
+      return 'orig_pgc';
     }
     if (this.hasOrigLive(item)) {
       return 'orig_live';
@@ -609,6 +733,9 @@ export struct DynamicFeedCard {
     if (kind === 'video') {
       return item.videoTitle !== '' ? item.videoTitle : item.text;
     }
+    if (kind === 'pgc') {
+      return this.pgcDisplayTitle(item);
+    }
     if (kind === 'live') {
       return (item.liveTitle !== undefined && item.liveTitle !== '')
         ? item.liveTitle
@@ -616,6 +743,12 @@ export struct DynamicFeedCard {
     }
     if (kind === 'orig_video') {
       return item.text !== '' ? item.text : item.origVideoTitle;
+    }
+    if (kind === 'orig_pgc') {
+      if (item.text !== '') {
+        return item.text;
+      }
+      return item.origItem !== undefined ? this.pgcDisplayTitle(item.origItem) : item.origAuthorName;
     }
     if (kind === 'orig_live') {
       if (item.text !== '') {
@@ -658,12 +791,31 @@ export struct DynamicFeedCard {
       }
       return parts.join(' · ');
     }
+    if (kind === 'pgc') {
+      if (item.text !== '' && item.text !== this.pgcDisplayTitle(item)) {
+        return item.text;
+      }
+      const parts: string[] = [];
+      if (this.hasVideoStat(item.videoPlayText)) {
+        const playTxt: string = item.videoPlayText.trim();
+        parts.push((playTxt.indexOf('播放') >= 0 || playTxt.indexOf('观看') >= 0) ? playTxt : (playTxt + '播放'));
+      }
+      if (this.hasVideoStat(item.videoDanmakuText)) {
+        const dmTxt: string = (item.videoDanmakuText ?? '').trim();
+        parts.push(dmTxt.indexOf('弹幕') >= 0 ? dmTxt : (dmTxt + '弹幕'));
+      }
+      return parts.length > 0 ? parts.join(' · ') : '点击进入影片页';
+    }
     if (kind === 'live') {
       return item.liveArea ?? '';
     }
     if (kind === 'orig_video') {
       const prefix: string = item.origAuthorName !== '' ? ('@' + item.origAuthorName + ' · ') : '';
       return prefix + item.origVideoTitle;
+    }
+    if (kind === 'orig_pgc' && item.origItem !== undefined) {
+      const prefix: string = item.origAuthorName !== '' ? ('@' + item.origAuthorName + ' · ') : '';
+      return prefix + this.pgcDisplayTitle(item.origItem);
     }
     if (kind === 'orig_live') {
       const prefix: string = item.origAuthorName !== '' ? ('@' + item.origAuthorName + ' · ') : '';
@@ -805,7 +957,9 @@ export struct DynamicFeedCard {
       .width('100%')
       .alignItems(VerticalAlign.Center)
       .onClick(() => {
-        if (item.authorMid > 0) {
+        if (this.isPgcAuthorTarget(item)) {
+          this.openPgcCard(item, '', Tokens.rSm);
+        } else if (item.authorMid > 0) {
           this.onOpenAuthor(item);
         }
       })
@@ -822,8 +976,9 @@ export struct DynamicFeedCard {
               .backgroundColor(Tokens.surface2)
 
             if (this.themeDark && this.darkCoverDim &&
-              (this.listMediaKind(item) === 'video' || this.listMediaKind(item) === 'live' ||
-                this.listMediaKind(item) === 'orig_video' || this.listMediaKind(item) === 'orig_live')) {
+              (this.listMediaKind(item) === 'video' || this.listMediaKind(item) === 'pgc' ||
+                this.listMediaKind(item) === 'live' || this.listMediaKind(item) === 'orig_video' ||
+                this.listMediaKind(item) === 'orig_pgc' || this.listMediaKind(item) === 'orig_live')) {
               Row()
                 .width('100%')
                 .height('100%')
@@ -849,6 +1004,22 @@ export struct DynamicFeedCard {
                     .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
                     .borderRadius(Tokens.rPill)
                     .backgroundColor((item.origItem.liveStatus ?? 1) === 1 ? Tokens.accent : '#99000000')
+                } else if (this.listMediaKind(item) === 'pgc') {
+                  Text(this.pgcBadgeLabel(item))
+                    .fontSize(9)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(Tokens.accentInk)
+                    .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(Tokens.accent)
+                } else if (this.listMediaKind(item) === 'orig_pgc' && item.origItem !== undefined) {
+                  Text(this.pgcBadgeLabel(item.origItem))
+                    .fontSize(9)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(Tokens.accentInk)
+                    .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(Tokens.accent)
                 } else if (
                   (this.listMediaKind(item) === 'video' && this.isChargeDyn(item)) ||
                   (this.listMediaKind(item) === 'orig_video' && this.isOrigChargeDyn(item))
@@ -900,14 +1071,26 @@ export struct DynamicFeedCard {
           .borderRadius(Tokens.rSm)
           .clip(true)
           .onTouch((ev: TouchEvent) => {
-            const bvid: string = this.listMediaKind(item) === 'video'
+            const kind: string = this.listMediaKind(item);
+            const bvid: string = kind === 'video'
               ? item.videoBvid
-              : (this.listMediaKind(item) === 'orig_video' ? item.origVideoBvid : '');
+              : (kind === 'orig_video' ? item.origVideoBvid : '');
             if (bvid !== '') {
               if (ev.type === TouchType.Down) {
                 PlayPreloadCache.warmOnTouch(bvid, 0);
               } else if (ev.type === TouchType.Cancel) {
                 PlayPreloadCache.cancelTouchPrewarm(bvid, 0);
+              }
+            } else if (kind === 'pgc' || (kind === 'orig_pgc' && item.origItem !== undefined)) {
+              const target: DynamicFeedItem = kind === 'pgc' ? item : item.origItem!;
+              const sid: number = target.pgcSeasonId ?? 0;
+              const ep: number = target.pgcEpId ?? 0;
+              if (sid > 0 || ep > 0) {
+                if (ev.type === TouchType.Down) {
+                  PlayPreloadCache.warmBangumi(sid, ep, true);
+                } else if (ev.type === TouchType.Cancel) {
+                  PlayPreloadCache.cancelTouchBangumi(sid, ep);
+                }
               }
             }
           })
@@ -947,6 +1130,8 @@ export struct DynamicFeedCard {
                 item.videoBvid, item.videoAid, item.videoTitle, item.videoCover,
                 item.authorName, item.authorMid, item.authorFace
               );
+            } else if (kind === 'pgc') {
+              this.openPgcCard(item, this.heroPrefix + '_lm', Tokens.rSm);
             } else if (kind === 'live') {
               HeroTransition.captureForPlayer(
                 this.getUIContext(),
@@ -984,6 +1169,8 @@ export struct DynamicFeedCard {
                 item.origItem !== undefined ? item.origItem.authorMid : 0,
                 item.origItem !== undefined ? item.origItem.authorFace : ''
               );
+            } else if (kind === 'orig_pgc' && item.origItem !== undefined) {
+              this.openPgcCard(item.origItem, this.heroPrefix + '_lm', Tokens.rSm);
             } else if (kind === 'orig_live' && item.origItem !== undefined) {
               Haptics.tap();
               HeroTransition.captureForPlayer(
@@ -1069,6 +1256,16 @@ export struct DynamicFeedCard {
           .alignItems(HorizontalAlign.Start)
           .justifyContent(FlexAlign.Start)
           .constraintSize({ minHeight: 74 })
+          .onClick(() => {
+            if (this.listMediaKind(item) === 'pgc') {
+              this.openPgcCard(item, this.heroPrefix + '_lm', Tokens.rSm);
+            } else {
+              if ((Date.now() - this.lastInlineLinkTapAt) < 280) {
+                return;
+              }
+              this.onOpenDetail(item, false);
+            }
+          })
         }
         .width('100%')
         .alignItems(VerticalAlign.Top)
@@ -1252,7 +1449,9 @@ export struct DynamicFeedCard {
       .width('100%')
       .alignItems(VerticalAlign.Center)
       .onClick(() => {
-        if (item.authorMid > 0) {
+        if (this.isPgcAuthorTarget(item)) {
+          this.openPgcCard(item, '', dense ? Tokens.rSm : Tokens.rMd);
+        } else if (item.authorMid > 0) {
           this.onOpenAuthor(item);
         }
       })
@@ -1460,6 +1659,148 @@ export struct DynamicFeedCard {
         })
       }
 
+      // 追番 / 追剧 PGC 影片卡片
+      if (item.videoBvid === '' && this.hasPgc(item)) {
+        Column({ space: dense ? 4 : 6 }) {
+          Stack({ alignContent: Alignment.BottomStart }) {
+            Image(this.pgcCoverUrl(item))
+              .id(this.heroPrefix + '_pgc')
+              .width('100%')
+              .aspectRatio(1.77)
+              .borderRadius(dense ? Tokens.rSm : Tokens.rMd)
+              .objectFit(ImageFit.Cover)
+              .backgroundColor(Tokens.surface2)
+
+            if (this.themeDark && this.darkCoverDim) {
+              Row()
+                .width('100%')
+                .aspectRatio(1.77)
+                .borderRadius(dense ? Tokens.rSm : Tokens.rMd)
+                .backgroundColor('#38000000')
+                .hitTestBehavior(HitTestMode.None)
+            }
+
+            if (!dense) {
+              Row()
+                .width('100%')
+                .height(34)
+                .borderRadius({ bottomLeft: Tokens.rMd, bottomRight: Tokens.rMd })
+                .linearGradient({
+                  angle: 180,
+                  colors: [['#00000000', 0.0], ['#9E000000', 1.0]]
+                })
+                .hitTestBehavior(HitTestMode.None)
+            }
+
+            Column() {
+              Row() {
+                Text(this.pgcBadgeLabel(item))
+                  .fontSize(dense ? 9 : 10.5)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(Tokens.accentInk)
+                  .padding({ left: dense ? 5 : 7, right: dense ? 5 : 7, top: 2, bottom: 2 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.accent)
+                Blank()
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Top)
+              .hitTestBehavior(HitTestMode.None)
+
+              Blank()
+
+              Row() {
+                Row({ space: isLarge ? 10 : 7 }) {
+                  if (!dense && this.hasVideoStat(item.videoPlayText)) {
+                    Row({ space: 2.5 }) {
+                      SymbolGlyph($r('sys.symbol.play_circle'))
+                        .fontSize(compact ? 10 : 11)
+                        .maxFontScale(1.15)
+                        .fontColor(['#F2FFFFFF'])
+                      Text(item.videoPlayText)
+                        .fontSize(compact ? 9.5 : 10.5)
+                        .maxFontScale(1.15)
+                        .fontColor('#F2FFFFFF')
+                        .maxLines(1)
+                    }
+                    .alignItems(VerticalAlign.Center)
+                    .flexShrink(0)
+                  }
+                  if (!dense && this.hasVideoStat(item.videoDanmakuText)) {
+                    Row({ space: 2.5 }) {
+                      SymbolGlyph($r('sys.symbol.list_bullet_square'))
+                        .fontSize(compact ? 10 : 11)
+                        .maxFontScale(1.15)
+                        .fontColor(['#F2FFFFFF'])
+                      Text(item.videoDanmakuText ?? '')
+                        .fontSize(compact ? 9.5 : 10.5)
+                        .maxFontScale(1.15)
+                        .fontColor('#F2FFFFFF')
+                        .maxLines(1)
+                    }
+                    .alignItems(VerticalAlign.Center)
+                    .flexShrink(0)
+                  }
+                }
+                .layoutWeight(1)
+                .margin({ right: 4 })
+                .alignItems(VerticalAlign.Center)
+                .clip(true)
+
+                Row({ space: 3 }) {
+                  SymbolGlyph($r('sys.symbol.play_fill'))
+                    .fontSize(dense ? 8.5 : 10)
+                    .fontColor(['#FFFFFF'])
+                  if (!dense) {
+                    Text('观看')
+                      .fontSize(10)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor('#FFFFFF')
+                  }
+                }
+                .padding({ left: dense ? 5 : 7, right: dense ? 5 : 7, top: 2, bottom: 2 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor('#99000000')
+                .flexShrink(0)
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+              .hitTestBehavior(HitTestMode.None)
+            }
+            .width('100%')
+            .aspectRatio(1.77)
+            .padding(dense ? 4 : (compact ? 6 : 8))
+            .hitTestBehavior(HitTestMode.Transparent)
+          }
+          .width('100%')
+
+          Text(this.pgcDisplayTitle(item))
+            .fontSize(dense ? 11.5 : (compact ? 12.5 : (isLarge ? Tokens.fsBody : 13.5)))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.fg)
+            .lineHeight(dense ? 15.5 : (compact ? 17.5 : 19))
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+        }
+        .width('100%')
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+        .onTouch((ev: TouchEvent) => {
+          const sid: number = item.pgcSeasonId ?? 0;
+          const ep: number = item.pgcEpId ?? 0;
+          if (sid > 0 || ep > 0) {
+            if (ev.type === TouchType.Down) {
+              PlayPreloadCache.warmBangumi(sid, ep, true);
+            } else if (ev.type === TouchType.Cancel) {
+              PlayPreloadCache.cancelTouchBangumi(sid, ep);
+            }
+          }
+        })
+        .onClick(() => {
+          this.openPgcCard(item, this.heroPrefix + '_pgc', dense ? Tokens.rSm : Tokens.rMd);
+        })
+      }
+
       // 直播开播动态卡片
       if ((item.liveRoomId ?? 0) > 0) {
         Column({ space: dense ? 4 : 6 }) {
@@ -1551,11 +1892,52 @@ export struct DynamicFeedCard {
               Haptics.tap();
               HeroTransition.openBigImage(this.getUIContext(), item.images[0], this.heroPrefix + '_i0', Tokens.rSm);
             })
+        } else if (isLarge) {
+          Stack({ alignContent: Alignment.BottomEnd }) {
+            Image(item.images[0])
+              .id(this.heroPrefix + '_i0')
+              .width('100%')
+              .constraintSize({ maxHeight: 240 })
+              .borderRadius(Tokens.rMd)
+              .objectFit(ImageFit.Cover)
+              .backgroundColor(Tokens.surface2)
+              .gesture(
+                LongPressGesture({ repeat: false, duration: 400 })
+                  .onAction(() => {
+                    this.openBigImageWithGuard(item.images[0], this.heroPrefix + '_i0', Tokens.rMd, true);
+                  })
+              )
+              .onClick(() => {
+                if (this.isSwipeClickBlocked() || (Date.now() - this.lastImageLongPressAt) < 600) {
+                  return;
+                }
+                this.onOpenDetail(item, false);
+              })
+
+            Row({ space: 3 }) {
+              SymbolGlyph($r('sys.symbol.arrow_up_left_and_arrow_down_right'))
+                .fontSize(10.5)
+                .fontColor(['#FFFFFF'])
+              Text('大图')
+                .fontSize(10)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#FFFFFF')
+            }
+            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor('#99000000')
+            .margin({ right: 8, bottom: 8 })
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .onClick(() => {
+              this.openBigImageWithGuard(item.images[0], this.heroPrefix + '_i0', Tokens.rMd, false);
+            })
+          }
+          .width('100%')
         } else {
           Image(item.images[0])
             .id(this.heroPrefix + '_i0')
             .width('100%')
-            .constraintSize({ maxHeight: compact ? 156 : (isLarge ? 240 : 204) })
+            .constraintSize({ maxHeight: compact ? 156 : 204 })
             .borderRadius(Tokens.rMd)
             .objectFit(ImageFit.Cover)
             .backgroundColor(Tokens.surface2)
@@ -1651,6 +2033,74 @@ export struct DynamicFeedCard {
               }
               .width('100%')
             }, (_row: string[], rIdx: number) => item.id + '_crow_' + rIdx)
+          }
+          .width('100%')
+        } else if (isLarge) {
+          Column({ space: 6 }) {
+            ForEach(this.chunkImages(item.images), (rowImgs: string[], rIdx: number) => {
+              Row({ space: 6 }) {
+                ForEach(rowImgs, (imgUrl: string, cIdx: number) => {
+                  Stack({ alignContent: Alignment.BottomEnd }) {
+                    Image(imgUrl)
+                      .id(this.heroPrefix + '_ig_' + this.gridFlatIndex(item.images.length, rIdx, cIdx))
+                      .width('100%')
+                      .aspectRatio(1)
+                      .borderRadius(Tokens.rSm)
+                      .objectFit(ImageFit.Cover)
+                      .backgroundColor(Tokens.surface2)
+                      .gesture(
+                        LongPressGesture({ repeat: false, duration: 400 })
+                          .onAction(() => {
+                            this.openGalleryWithGuard(
+                              item.images,
+                              this.gridFlatIndex(item.images.length, rIdx, cIdx),
+                              this.buildImageNodeIds(item.images.length, '_ig_'),
+                              Tokens.rSm,
+                              true
+                            );
+                          })
+                      )
+                      .onClick(() => {
+                        if (this.isSwipeClickBlocked() || (Date.now() - this.lastImageLongPressAt) < 600) {
+                          return;
+                        }
+                        this.onOpenDetail(item, false);
+                      })
+
+                    if (this.gridFlatIndex(item.images.length, rIdx, cIdx) === item.images.length - 1) {
+                      Row({ space: 3 }) {
+                        SymbolGlyph($r('sys.symbol.arrow_up_left_and_arrow_down_right'))
+                          .fontSize(10)
+                          .fontColor(['#FFFFFF'])
+                        Text('大图')
+                          .fontSize(9.5)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor('#FFFFFF')
+                      }
+                      .padding({ left: 7, right: 7, top: 3.5, bottom: 3.5 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor('#99000000')
+                      .margin({ right: 6, bottom: 6 })
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                      .onClick(() => {
+                        this.openGalleryWithGuard(
+                          item.images,
+                          0,
+                          this.buildImageNodeIds(item.images.length, '_ig_'),
+                          Tokens.rSm,
+                          false
+                        );
+                      })
+                    }
+                  }
+                  .layoutWeight(1)
+                }, (_imgUrl: string, cIdx: number) => item.id + '_lr' + rIdx + '_c' + cIdx)
+                if (rowImgs.length < this.gridImageCols(item.images.length)) {
+                  Blank().layoutWeight(this.gridImageCols(item.images.length) - rowImgs.length)
+                }
+              }
+              .width('100%')
+            }, (_row: string[], rIdx: number) => item.id + '_lrow_' + rIdx)
           }
           .width('100%')
         } else {
@@ -1865,6 +2315,74 @@ export struct DynamicFeedCard {
                 );
               })
             }
+          } else if (this.hasOrigPgc(item) && item.origItem !== undefined) {
+            if (compact) {
+              Column({ space: 4 }) {
+                Stack({ alignContent: Alignment.TopStart }) {
+                  Image(this.pgcCoverUrl(item.origItem))
+                    .id(this.heroPrefix + '_opgc')
+                    .width('100%')
+                    .aspectRatio(1.77)
+                    .borderRadius(Tokens.rSm)
+                    .objectFit(ImageFit.Cover)
+                    .backgroundColor(Tokens.surface3)
+                  Text(this.pgcBadgeLabel(item.origItem))
+                    .fontSize(9)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(Tokens.accentInk)
+                    .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(Tokens.accent)
+                    .margin(5)
+                }
+                .width('100%')
+                Text(this.pgcDisplayTitle(item.origItem))
+                  .fontSize(dense ? 10.5 : 11.5)
+                  .fontColor(Tokens.fg)
+                  .maxLines(2)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .width('100%')
+              }
+              .width('100%')
+              .onClick(() => {
+                if (item.origItem !== undefined) {
+                  this.openPgcCard(item.origItem, this.heroPrefix + '_opgc', Tokens.rSm);
+                }
+              })
+            } else {
+              Row({ space: 10 }) {
+                Stack({ alignContent: Alignment.TopStart }) {
+                  Image(this.pgcCoverUrl(item.origItem))
+                    .id(this.heroPrefix + '_opgc')
+                    .width(isLarge ? 104 : 88)
+                    .height(isLarge ? 62 : 52)
+                    .borderRadius(Tokens.rSm)
+                    .objectFit(ImageFit.Cover)
+                    .backgroundColor(Tokens.surface3)
+                  Text(this.pgcBadgeLabel(item.origItem))
+                    .fontSize(8.5)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(Tokens.accentInk)
+                    .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(Tokens.accent)
+                    .margin(3)
+                }
+                .flexShrink(0)
+                Text(this.pgcDisplayTitle(item.origItem))
+                  .fontSize(isLarge ? Tokens.fsFoot : 12.5)
+                  .fontColor(Tokens.fg)
+                  .maxLines(2)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .layoutWeight(1)
+              }
+              .width('100%')
+              .onClick(() => {
+                if (item.origItem !== undefined) {
+                  this.openPgcCard(item.origItem, this.heroPrefix + '_opgc', Tokens.rSm);
+                }
+              })
+            }
           } else if (this.hasOrigLive(item) && item.origItem !== undefined) {
             if (compact) {
               Column({ space: 4 }) {
@@ -1989,11 +2507,58 @@ export struct DynamicFeedCard {
                     HeroTransition.openBigImage(this.getUIContext(), oImgs[0], this.heroPrefix + '_oi0', Tokens.rSm);
                   }
                 })
+            } else if (isLarge) {
+              Stack({ alignContent: Alignment.BottomEnd }) {
+                Image(this.origImagesOf(item)[0])
+                  .id(this.heroPrefix + '_oi0')
+                  .width('100%')
+                  .constraintSize({ maxHeight: 210 })
+                  .borderRadius(Tokens.rSm)
+                  .objectFit(ImageFit.Cover)
+                  .backgroundColor(Tokens.surface3)
+                  .gesture(
+                    LongPressGesture({ repeat: false, duration: 400 })
+                      .onAction(() => {
+                        const oImgs: string[] = this.origImagesOf(item);
+                        if (oImgs.length > 0) {
+                          this.openBigImageWithGuard(oImgs[0], this.heroPrefix + '_oi0', Tokens.rSm, true);
+                        }
+                      })
+                  )
+                  .onClick(() => {
+                    if (this.isSwipeClickBlocked() || (Date.now() - this.lastImageLongPressAt) < 600) {
+                      return;
+                    }
+                    this.openOrigDetailOrSelf(item);
+                  })
+
+                Row({ space: 3 }) {
+                  SymbolGlyph($r('sys.symbol.arrow_up_left_and_arrow_down_right'))
+                    .fontSize(10)
+                    .fontColor(['#FFFFFF'])
+                  Text('大图')
+                    .fontSize(9.5)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor('#FFFFFF')
+                }
+                .padding({ left: 7, right: 7, top: 3.5, bottom: 3.5 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor('#99000000')
+                .margin({ right: 6, bottom: 6 })
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  const oImgs: string[] = this.origImagesOf(item);
+                  if (oImgs.length > 0) {
+                    this.openBigImageWithGuard(oImgs[0], this.heroPrefix + '_oi0', Tokens.rSm, false);
+                  }
+                })
+              }
+              .width('100%')
             } else {
               Image(this.origImagesOf(item)[0])
                 .id(this.heroPrefix + '_oi0')
                 .width('100%')
-                .constraintSize({ maxHeight: compact ? 132 : (isLarge ? 210 : 176) })
+                .constraintSize({ maxHeight: compact ? 132 : 176 })
                 .borderRadius(Tokens.rSm)
                 .objectFit(ImageFit.Cover)
                 .backgroundColor(Tokens.surface3)
@@ -2096,6 +2661,80 @@ export struct DynamicFeedCard {
                   }
                   .width('100%')
                 }, (_row: string[], rIdx: number) => item.id + '_ocrow_' + rIdx + '_' + this.origImagesOf(item).length)
+              }
+              .width('100%')
+            } else if (isLarge) {
+              Column({ space: 5 }) {
+                ForEach(this.chunkImages(this.origImagesOf(item)), (rowImgs: string[], rIdx: number) => {
+                  Row({ space: 5 }) {
+                    ForEach(rowImgs, (imgUrl: string, cIdx: number) => {
+                      Stack({ alignContent: Alignment.BottomEnd }) {
+                        Image(imgUrl)
+                          .id(this.heroPrefix + '_oig_' + this.gridFlatIndex(this.origImagesOf(item).length, rIdx, cIdx))
+                          .width('100%')
+                          .aspectRatio(1)
+                          .borderRadius(Tokens.rSm)
+                          .objectFit(ImageFit.Cover)
+                          .backgroundColor(Tokens.surface3)
+                          .gesture(
+                            LongPressGesture({ repeat: false, duration: 400 })
+                              .onAction(() => {
+                                const oImgs: string[] = this.origImagesOf(item);
+                                if (oImgs.length > 0) {
+                                  this.openGalleryWithGuard(
+                                    oImgs,
+                                    this.gridFlatIndex(oImgs.length, rIdx, cIdx),
+                                    this.buildImageNodeIds(oImgs.length, '_oig_'),
+                                    Tokens.rSm,
+                                    true
+                                  );
+                                }
+                              })
+                          )
+                          .onClick(() => {
+                            if (this.isSwipeClickBlocked() || (Date.now() - this.lastImageLongPressAt) < 600) {
+                              return;
+                            }
+                            this.openOrigDetailOrSelf(item);
+                          })
+
+                        if (this.gridFlatIndex(this.origImagesOf(item).length, rIdx, cIdx) === this.origImagesOf(item).length - 1) {
+                          Row({ space: 3 }) {
+                            SymbolGlyph($r('sys.symbol.arrow_up_left_and_arrow_down_right'))
+                              .fontSize(9.5)
+                              .fontColor(['#FFFFFF'])
+                            Text('大图')
+                              .fontSize(9)
+                              .fontWeight(FontWeight.Medium)
+                              .fontColor('#FFFFFF')
+                          }
+                          .padding({ left: 6, right: 6, top: 3, bottom: 3 })
+                          .borderRadius(Tokens.rPill)
+                          .backgroundColor('#99000000')
+                          .margin({ right: 5, bottom: 5 })
+                          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                          .onClick(() => {
+                            const oImgs: string[] = this.origImagesOf(item);
+                            if (oImgs.length > 0) {
+                              this.openGalleryWithGuard(
+                                oImgs,
+                                0,
+                                this.buildImageNodeIds(oImgs.length, '_oig_'),
+                                Tokens.rSm,
+                                false
+                              );
+                            }
+                          })
+                        }
+                      }
+                      .layoutWeight(1)
+                    }, (imgUrl: string, cIdx: number) => item.id + '_olr' + rIdx + '_c' + cIdx + '_' + imgUrl)
+                    if (rowImgs.length < this.gridImageCols(this.origImagesOf(item).length)) {
+                      Blank().layoutWeight(this.gridImageCols(this.origImagesOf(item).length) - rowImgs.length)
+                    }
+                  }
+                  .width('100%')
+                }, (_row: string[], rIdx: number) => item.id + '_olrow_' + rIdx + '_' + this.origImagesOf(item).length)
               }
               .width('100%')
             } else {
@@ -2205,7 +2844,7 @@ export struct DynamicFeedCard {
     .shadow(Mat.cardShadow(this.hdsOn))
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: this.layoutMode === 'large' ? 0.985 : 0.975 })
     .onClick(() => {
-      if ((Date.now() - this.lastInlineLinkTapAt) < 280) {
+      if ((Date.now() - this.lastInlineLinkTapAt) < 280 || (Date.now() - this.lastImageLongPressAt) < 600) {
         return;
       }
       this.onOpenDetail(this.curItem(), false);

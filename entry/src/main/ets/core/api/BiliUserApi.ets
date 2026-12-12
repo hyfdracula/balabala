@@ -613,7 +613,18 @@ function parseDynamicItem(raw: Record<string, Object>, depth: number = 0): Dynam
   const images: string[] = [];
   const jumpLinks: CommentJumpLink[] = [];
   let upowerQa: DynamicQaJumpInfo | undefined = undefined;
-  const authorMidVal: number = author !== null ? asNum(author['mid']) : 0;
+  const rawType: string = asStr(raw['type']);
+  const authorType: string = author !== null ? asStr(author['type']) : '';
+  const authorJumpUrl: string = author !== null ? asStr(author['jump_url']) : '';
+  const basicJumpUrl: string = basic !== null ? asStr(basic['jump_url']) : '';
+  const authorMidRaw: number = author !== null ? asNum(author['mid']) : 0;
+  const authorNameVal: string = author !== null ? asStr(author['name']) : '';
+  const authorFaceVal: string = author !== null ? Format.imgUrl(asStr(author['face']), 120) : '';
+  const isPgcDynType: boolean = rawType === 'DYNAMIC_TYPE_PGC' || rawType === 'DYNAMIC_TYPE_PGC_UNION';
+  const isAuthorSpaceUrl: boolean = authorJumpUrl.indexOf('space.bilibili.com') >= 0;
+  const isPgcAuthor: boolean = authorType === 'AUTHOR_TYPE_PGC' ||
+    (isPgcDynType && authorType !== 'AUTHOR_TYPE_NORMAL' && !isAuthorSpaceUrl);
+  const authorMidVal: number = isPgcAuthor ? 0 : authorMidRaw;
   const pubActionVal: string = author !== null ? asStr(author['pub_action']) : '';
   let videoBvid: string = '';
   let videoAid: number = 0;
@@ -627,6 +638,13 @@ function parseDynamicItem(raw: Record<string, Object>, depth: number = 0): Dynam
   let liveCover: string = '';
   let liveArea: string = '';
   let liveStatus: number = 0;
+  let pgcSeasonId: number = 0;
+  let pgcEpId: number = 0;
+  let pgcTitle: string = '';
+  let pgcCover: string = '';
+  let pgcBadge: string = '';
+  let pgcJumpUrl: string = '';
+  let hasRawPgcMajor: boolean = false;
 
   if (dyn !== null) {
     const desc: Record<string, Object> | null = asObj(dyn['desc']);
@@ -758,25 +776,67 @@ function parseDynamicItem(raw: Record<string, Object>, depth: number = 0): Dynam
       }
       const pgcObj: Record<string, Object> | null = asObj(major['pgc']);
       if (pgcObj !== null) {
-        const pgcTitle: string = asStr(pgcObj['title']);
-        if (pgcTitle !== '' && text === '') {
-          text = pgcTitle;
+        hasRawPgcMajor = true;
+        pgcEpId = asNum(pgcObj['epid']) > 0 ? asNum(pgcObj['epid']) : asNum(pgcObj['ep_id']);
+        pgcSeasonId = asNum(pgcObj['season_id']);
+        pgcTitle = asStr(pgcObj['title']);
+        pgcCover = Format.imgUrl(asStr(pgcObj['cover']), 720);
+        pgcJumpUrl = asStr(pgcObj['jump_url']);
+        const pgcBadgeObj: Record<string, Object> | null = asObj(pgcObj['badge']);
+        pgcBadge = pgcBadgeObj !== null ? asStr(pgcBadgeObj['text']).trim() : '';
+        if (pgcBadge === '') {
+          const subType: number = asNum(pgcObj['sub_type'], 0);
+          if (subType === 1) {
+            pgcBadge = '番剧';
+          } else if (subType === 2) {
+            pgcBadge = '电影';
+          } else if (subType === 3) {
+            pgcBadge = '纪录片';
+          } else if (subType === 4) {
+            pgcBadge = '国创';
+          } else if (subType === 5) {
+            pgcBadge = '电视剧';
+          } else if (subType === 7) {
+            pgcBadge = '综艺';
+          } else {
+            pgcBadge = '追剧';
+          }
         }
-        const pgcCover: string = Format.imgUrl(asStr(pgcObj['cover']), 720);
-        if (pgcCover !== '' && images.length === 0) {
-          images.push(pgcCover);
+        const pgcStat: Record<string, Object> | null = asObj(pgcObj['stat']);
+        if (pgcStat !== null) {
+          if (videoPlayText === '') {
+            videoPlayText = asStr(pgcStat['play']);
+          }
+          if (videoDanmakuText === '') {
+            videoDanmakuText = asStr(pgcStat['danmaku']);
+          }
         }
       }
       const commonObj: Record<string, Object> | null = asObj(major['common']);
       if (commonObj !== null) {
-        const cTitle: string = asStr(commonObj['title']);
-        const cDesc: string = asStr(commonObj['desc']);
-        if (text === '' && (cTitle !== '' || cDesc !== '')) {
-          text = cTitle !== '' && cDesc !== '' ? (cTitle + '\n' + cDesc) : (cTitle !== '' ? cTitle : cDesc);
-        }
-        const cCover: string = Format.imgUrl(asStr(commonObj['cover']), 640);
-        if (cCover !== '' && images.length === 0) {
-          images.push(cCover);
+        const cJump: string = asStr(commonObj['jump_url']);
+        const cParsed: ParsedBiliLink | null = cJump !== '' ? parseBiliLink(cJump) : null;
+        if (pgcEpId <= 0 && pgcSeasonId <= 0 && cParsed !== null && cParsed.kind === 'bangumi' &&
+          (cParsed.epId > 0 || cParsed.seasonId > 0)) {
+          pgcEpId = cParsed.epId;
+          pgcSeasonId = cParsed.seasonId;
+          pgcTitle = asStr(commonObj['title']);
+          pgcCover = Format.imgUrl(asStr(commonObj['cover']), 720);
+          pgcJumpUrl = cJump;
+          const cBadgeObj: Record<string, Object> | null = asObj(commonObj['badge']);
+          pgcBadge = cBadgeObj !== null && asStr(cBadgeObj['text']).trim() !== ''
+            ? asStr(cBadgeObj['text']).trim()
+            : '追剧';
+        } else {
+          const cTitle: string = asStr(commonObj['title']);
+          const cDesc: string = asStr(commonObj['desc']);
+          if (text === '' && (cTitle !== '' || cDesc !== '')) {
+            text = cTitle !== '' && cDesc !== '' ? (cTitle + '\n' + cDesc) : (cTitle !== '' ? cTitle : cDesc);
+          }
+          const cCover: string = Format.imgUrl(asStr(commonObj['cover']), 640);
+          if (cCover !== '' && images.length === 0) {
+            images.push(cCover);
+          }
         }
       }
       const noneObj: Record<string, Object> | null = asObj(major['none']);
@@ -928,12 +988,57 @@ function parseDynamicItem(raw: Record<string, Object>, depth: number = 0): Dynam
     };
   }
 
+  // 补全 PGC 剧集 epId / seasonId（兼容 jump_url / module_author.jump_url / basic.jump_url 与 AUTHOR_TYPE_PGC 的 season_id）
+  if (pgcEpId <= 0 || pgcSeasonId <= 0) {
+    const pgcUrlCandidates: string[] = [pgcJumpUrl, authorJumpUrl, basicJumpUrl];
+    for (let pi = 0; pi < pgcUrlCandidates.length; pi++) {
+      const candidate: string = pgcUrlCandidates[pi];
+      if (candidate === '') {
+        continue;
+      }
+      const parsedPgc: ParsedBiliLink | null = parseBiliLink(candidate);
+      if (parsedPgc !== null && parsedPgc.kind === 'bangumi') {
+        if (pgcEpId <= 0 && parsedPgc.epId > 0) {
+          pgcEpId = parsedPgc.epId;
+        }
+        if (pgcSeasonId <= 0 && parsedPgc.seasonId > 0) {
+          pgcSeasonId = parsedPgc.seasonId;
+        }
+        if (pgcJumpUrl === '') {
+          pgcJumpUrl = candidate;
+        }
+      }
+    }
+  }
+  if (isPgcAuthor && pgcSeasonId <= 0 && authorMidRaw > 0) {
+    pgcSeasonId = authorMidRaw;
+  }
+  const hasPgcCard: boolean = pgcEpId > 0 || pgcSeasonId > 0;
+  if (hasPgcCard) {
+    if (pgcTitle === '') {
+      pgcTitle = text !== '' ? text : authorNameVal;
+    }
+    if (pgcCover === '' && authorFaceVal !== '') {
+      pgcCover = authorFaceVal;
+    }
+    if (pgcBadge === '') {
+      pgcBadge = '追剧';
+    }
+  } else if (hasRawPgcMajor) {
+    if (pgcTitle !== '' && text === '') {
+      text = pgcTitle;
+    }
+    if (pgcCover !== '' && images.length === 0) {
+      images.push(pgcCover);
+    }
+  }
+
   return {
     id: id,
-    type: asStr(raw['type']),
+    type: rawType,
     authorMid: authorMidVal,
-    authorName: author !== null ? asStr(author['name']) : '',
-    authorFace: author !== null ? Format.imgUrl(asStr(author['face']), 120) : '',
+    authorName: authorNameVal,
+    authorFace: authorFaceVal,
     pubTime: author !== null ? asStr(author['pub_time']) : '',
     pubAction: pubActionVal,
     text: text,
@@ -970,7 +1075,14 @@ function parseDynamicItem(raw: Record<string, Object>, depth: number = 0): Dynam
     contentNoticeLink: contentNoticeLink !== '' ? contentNoticeLink : undefined,
     isAigc: isAigc ? true : undefined,
     jumpLinks: jumpLinks.length > 0 ? jumpLinks : undefined,
-    upowerQa: upowerQa
+    upowerQa: upowerQa,
+    pgcSeasonId: hasPgcCard && pgcSeasonId > 0 ? pgcSeasonId : undefined,
+    pgcEpId: hasPgcCard && pgcEpId > 0 ? pgcEpId : undefined,
+    pgcTitle: hasPgcCard && pgcTitle !== '' ? pgcTitle : undefined,
+    pgcCover: hasPgcCard && pgcCover !== '' ? pgcCover : undefined,
+    pgcBadge: hasPgcCard && pgcBadge !== '' ? pgcBadge : undefined,
+    pgcJumpUrl: hasPgcCard && pgcJumpUrl !== '' ? pgcJumpUrl : undefined,
+    isPgcAuthor: isPgcAuthor ? true : undefined
   };
 }
 
