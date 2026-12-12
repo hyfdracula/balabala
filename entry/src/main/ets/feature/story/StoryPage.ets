@@ -52,7 +52,13 @@ import {
   VideoStreamTrack
 } from '../../common/Types';
 import { BiliFeedApi, FeedResult } from '../../core/api/BiliFeedApi';
-import { BiliUserApi, FavFoldersResult, UpSpaceInfo } from '../../core/api/BiliUserApi';
+import {
+  BiliUserApi,
+  FavFoldersResult,
+  OwnerCardStats,
+  RelationActionResult,
+  UpSpaceInfo
+} from '../../core/api/BiliUserApi';
 import {
   BiliVideoApi,
   CommentFetchMeta,
@@ -148,8 +154,15 @@ export struct StoryPage {
   @State private seekPreviewMs: number = 0;
   @State private likedIds: string[] = [];
   @State private favedIds: string[] = [];
+  @State private followedMids: number[] = [];
+  @State private followPendingMids: number[] = [];
   private likePendingKeys: Set<string> = new Set<string>();
   private relationFetchedKeys: Set<string> = new Set<string>();
+  private ownerFollowSyncedMids: Set<number> = new Set<number>();
+  private ownerFollowFetchingMids: Set<number> = new Set<number>();
+  private ownerFollowRev: Map<number, number> = new Map<number, number>();
+  private pendingAttentionByItemId: Map<string, boolean> = new Map<string, boolean>();
+  private needsRelationResyncOnShow: boolean = false;
   @State private favSheetOpen: boolean = false;
   @State private favFolders: FavFolderItem[] = [];
   @State private favSelectedIds: number[] = [];
@@ -478,6 +491,13 @@ export struct StoryPage {
     this.itemMetaRev = (this.itemMetaRev + 1) % 1000000;
   }
 
+  private slideOwnerName(item: VideoCardItem, _rev: number): string {
+    if (_rev < 0) {
+      return item.ownerName;
+    }
+    return item.ownerName;
+  }
+
   private slideOwnerFace(item: VideoCardItem, _rev: number): string {
     const resolved: string | undefined = this.resolvedFaces.get(item.id);
     const rawFace: string = (resolved !== undefined && resolved !== '') ? resolved : item.ownerFace;
@@ -548,8 +568,10 @@ export struct StoryPage {
       this.resolvedFaces.set(item.id, detail.ownerFace);
       changed = true;
     }
+    let resolvedOwnerMidNow: number = 0;
     if (detail.ownerMid > 0 && item.ownerMid <= 0) {
       item.ownerMid = detail.ownerMid;
+      resolvedOwnerMidNow = detail.ownerMid;
       changed = true;
     }
     if (detail.ownerName !== '' && item.ownerName === '') {
@@ -591,6 +613,18 @@ export struct StoryPage {
     if (changed) {
       this.bumpItemMetaRev();
     }
+    if (resolvedOwnerMidNow > 0) {
+      const pendingAttn: boolean | undefined = this.pendingAttentionByItemId.get(item.id);
+      if (pendingAttn !== undefined) {
+        this.pendingAttentionByItemId.delete(item.id);
+        if ((this.ownerFollowRev.get(resolvedOwnerMidNow) ?? 0) === 0 && !this.isFollowPending(resolvedOwnerMidNow)) {
+          this.setOwnerFollowedLocal(resolvedOwnerMidNow, pendingAttn);
+          this.ownerFollowSyncedMids.add(resolvedOwnerMidNow);
+        }
+      } else if (BiliHttp.hasLoginCookie() && !this.ownerFollowSyncedMids.has(resolvedOwnerMidNow)) {
+        this.syncOwnerFollowFallback(resolvedOwnerMidNow, false);
+      }
+    }
   }
 
   /** 为缺少作者头像或播放量的竖屏卡片（如首页 App 推荐/自动跳竖屏首条）异步补齐作者头像与基础信息，绝不重建播放 Surface */
@@ -600,7 +634,8 @@ export struct StoryPage {
     }
     const hasFace: boolean = this.slideOwnerFace(item, this.itemMetaRev) !== '';
     const hasViews: boolean = this.slideViewCount(item, this.itemMetaRev) > 0;
-    if (hasFace && hasViews) {
+    const hasOwner: boolean = item.ownerMid > 0 && item.ownerName !== '';
+    if (hasFace && hasViews && hasOwner) {
       return;
     }
     const bvid: string = this.resolveItemBvid(item);
@@ -628,7 +663,7 @@ export struct StoryPage {
             this.applyDetailMetaToItem(item, resolved);
           }
         }
-        if ((this.slideOwnerFace(item, this.itemMetaRev) === '' || this.slideViewCount(item, this.itemMetaRev) <= 0) &&
+        if ((this.slideOwnerFace(item, this.itemMetaRev) === '' || this.slideViewCount(item, this.itemMetaRev) <= 0 || item.ownerMid <= 0 || item.ownerName === '') &&
           (bvid !== '' || item.aid > 0) && resolved === null) {
           const detail: VideoDetailModel | null = await BiliVideoApi.fetchDetail(bvid !== '' ? bvid : String(item.aid));
           if (this.pageDisposed) {
@@ -3572,7 +3607,7 @@ export struct StoryPage {
       const firstBv: string = this.resolveItemBvid(first);
       this.storyEntrySeedAid = first.aid;
       this.storyEntrySeedBvid = firstBv;
-      const needFirstMeta: boolean = first.ownerFace === '' || first.viewCount <= 0;
+      const needFirstMeta: boolean = first.ownerFace === '' || first.viewCount <= 0 || first.ownerMid <= 0 || first.ownerName === '';
       if (firstBv !== '') {
         const warmFirst: WarmVideoEntry | null = PlayPreloadCache.warmVideo(
           firstBv,
@@ -3587,6 +3622,7 @@ export struct StoryPage {
       } else if (needFirstMeta) {
         this.ensureSlideMeta(first);
       }
+      this.syncSlideRelation(first);
       // 传入单条竖屏视频时立即异步补齐后续 Story 流，确保立刻可上滑连刷并触发下一条预加载
       if (initList.length < 4) {
         void this.loadMoreFeed(first.aid, firstBv, true);
@@ -3690,7 +3726,7 @@ export struct StoryPage {
     if (wasEmpty) {
       this.markStoryItemSeen(added[0]);
       const firstBv: string = this.resolveItemBvid(added[0]);
-      const needFirstMeta: boolean = added[0].ownerFace === '' || added[0].viewCount <= 0;
+      const needFirstMeta: boolean = added[0].ownerFace === '' || added[0].viewCount <= 0 || added[0].ownerMid <= 0 || added[0].ownerName === '';
       if (firstBv !== '') {
         const warmAdded: WarmVideoEntry | null = PlayPreloadCache.warmVideo(
           firstBv,
@@ -3705,6 +3741,7 @@ export struct StoryPage {
       } else if (needFirstMeta) {
         this.ensureSlideMeta(added[0]);
       }
+      this.syncSlideRelation(added[0]);
       this.initialIndex = 0;
       this.currentIndex = 0;
       this.dataSource.setInitial(added);
@@ -3742,6 +3779,54 @@ export struct StoryPage {
   private isFaved(item: VideoCardItem): boolean {
     const key: string = item.bvid !== '' ? item.bvid : String(item.aid);
     return this.favedIds.indexOf(key) >= 0;
+  }
+
+  private isSelfSlideOwner(item: VideoCardItem): boolean {
+    const authTick: number = this.authRefreshTick;
+    if (authTick < 0) {
+      return false;
+    }
+    const selfMid: number = storyResolveCurrentUserMid();
+    return selfMid > 0 && item.ownerMid > 0 && item.ownerMid === selfMid;
+  }
+
+  private canFollowSlideOwner(item: VideoCardItem, rev: number): boolean {
+    if (rev < 0) {
+      return false;
+    }
+    return item.ownerMid > 0 && !this.isSelfSlideOwner(item);
+  }
+
+  private isOwnerFollowed(mid: number): boolean {
+    return mid > 0 && this.followedMids.indexOf(mid) >= 0;
+  }
+
+  private isFollowPending(mid: number): boolean {
+    return mid > 0 && this.followPendingMids.indexOf(mid) >= 0;
+  }
+
+  private setOwnerFollowedLocal(mid: number, followed: boolean): void {
+    if (mid <= 0) {
+      return;
+    }
+    const has: boolean = this.followedMids.indexOf(mid) >= 0;
+    if (followed && !has) {
+      this.followedMids = this.followedMids.concat([mid]);
+    } else if (!followed && has) {
+      this.followedMids = this.followedMids.filter((m: number) => m !== mid);
+    }
+  }
+
+  private setFollowPendingLocal(mid: number, pending: boolean): void {
+    if (mid <= 0) {
+      return;
+    }
+    const has: boolean = this.followPendingMids.indexOf(mid) >= 0;
+    if (pending && !has) {
+      this.followPendingMids = this.followPendingMids.concat([mid]);
+    } else if (!pending && has) {
+      this.followPendingMids = this.followPendingMids.filter((m: number) => m !== mid);
+    }
   }
 
   private storyFavListMaxHeight(): number {
@@ -4011,36 +4096,81 @@ export struct StoryPage {
   private onAuthRefresh(): void {
     this.likePendingKeys.clear();
     this.relationFetchedKeys.clear();
+    this.ownerFollowSyncedMids.clear();
+    this.ownerFollowFetchingMids.clear();
+    this.ownerFollowRev.clear();
+    this.pendingAttentionByItemId.clear();
+    this.followPendingMids = [];
     if (!BiliHttp.hasLoginCookie()) {
       this.likedIds = [];
       this.favedIds = [];
+      this.followedMids = [];
       return;
     }
+    this.followedMids = [];
     const cur: VideoCardItem | null = this.currentItem();
     if (cur !== null) {
-      this.syncSlideRelation(cur);
+      this.syncSlideRelation(cur, true);
     }
   }
 
-  private syncSlideRelation(item: VideoCardItem): void {
+  private syncOwnerFollowFallback(mid: number, force: boolean = false): void {
+    if (this.pageDisposed || !BiliHttp.hasLoginCookie() || mid <= 0) {
+      return;
+    }
+    if (!force && this.ownerFollowSyncedMids.has(mid)) {
+      return;
+    }
+    if (this.ownerFollowFetchingMids.has(mid)) {
+      return;
+    }
+    const reqRev: number = this.ownerFollowRev.get(mid) ?? 0;
+    this.ownerFollowFetchingMids.add(mid);
+    void BiliUserApi.fetchOwnerCardStats(mid).then((stats: OwnerCardStats | null) => {
+      if (this.pageDisposed || !BiliHttp.hasLoginCookie()) {
+        return;
+      }
+      if (stats !== null && stats.hasFollowState) {
+        if ((this.ownerFollowRev.get(mid) ?? 0) === reqRev && !this.isFollowPending(mid)) {
+          this.setOwnerFollowedLocal(mid, stats.following);
+        }
+        this.ownerFollowSyncedMids.add(mid);
+      }
+    }).finally(() => {
+      this.ownerFollowFetchingMids.delete(mid);
+    });
+  }
+
+  private syncSlideRelation(item: VideoCardItem, force: boolean = false): void {
     if (!this.pageActive || !BiliHttp.hasLoginCookie()) {
       return;
     }
     const key: string = item.bvid !== '' ? item.bvid : String(item.aid);
     const bvid: string = this.resolveItemBvid(item);
     if ((bvid === '' && item.aid <= 0) || key === '' || key === '0') {
+      if (item.ownerMid > 0) {
+        this.syncOwnerFollowFallback(item.ownerMid, force);
+      }
       return;
     }
-    if (this.relationFetchedKeys.has(key)) {
+    if (!force && this.relationFetchedKeys.has(key)) {
+      if (item.ownerMid > 0 && !this.ownerFollowSyncedMids.has(item.ownerMid)) {
+        this.syncOwnerFollowFallback(item.ownerMid, false);
+      }
       return;
     }
     this.relationFetchedKeys.add(key);
+    const reqMidBefore: number = item.ownerMid;
+    const reqRev: number = reqMidBefore > 0 ? (this.ownerFollowRev.get(reqMidBefore) ?? 0) : 0;
     void BiliVideoApi.fetchVideoRelation(bvid, item.aid).then((rel: VideoRelationState | null) => {
       if (rel === null) {
         this.relationFetchedKeys.delete(key);
+        if (item.ownerMid > 0) {
+          this.syncOwnerFollowFallback(item.ownerMid, force);
+        }
         return;
       }
-      if (!this.pageActive) {
+      if (this.pageDisposed || !BiliHttp.hasLoginCookie()) {
         return;
       }
       if (!this.likePendingKeys.has(key)) {
@@ -4054,6 +4184,57 @@ export struct StoryPage {
         this.favedIds = this.favedIds.concat([key]);
       } else if (!rel.favorite && this.favedIds.indexOf(key) >= 0) {
         this.favedIds = this.favedIds.filter((k: string) => k !== key);
+      }
+      if (rel.hasAttention === true) {
+        const effMid: number = item.ownerMid;
+        if (effMid > 0) {
+          if ((this.ownerFollowRev.get(effMid) ?? 0) === reqRev && !this.isFollowPending(effMid)) {
+            this.setOwnerFollowedLocal(effMid, rel.attention === true);
+          }
+          this.ownerFollowSyncedMids.add(effMid);
+        } else {
+          this.pendingAttentionByItemId.set(item.id, rel.attention === true);
+        }
+      } else if (item.ownerMid > 0) {
+        this.syncOwnerFollowFallback(item.ownerMid, force);
+      }
+    });
+  }
+
+  private toggleFollowSlideOwner(item: VideoCardItem): void {
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('请先登录 B 站账号');
+      return;
+    }
+    const mid: number = item.ownerMid;
+    if (mid <= 0 || this.isSelfSlideOwner(item) || this.isFollowPending(mid)) {
+      return;
+    }
+    const already: boolean = this.isOwnerFollowed(mid);
+    const next: boolean = !already;
+    const nextRev: number = (this.ownerFollowRev.get(mid) ?? 0) + 1;
+    this.ownerFollowRev.set(mid, nextRev);
+    this.setFollowPendingLocal(mid, true);
+    void BiliUserApi.modifyRelationDetailed(mid, next ? 1 : 2).then((res: RelationActionResult) => {
+      if (this.pageDisposed) {
+        return;
+      }
+      if (res.ok) {
+        this.setOwnerFollowedLocal(mid, next);
+        this.ownerFollowSyncedMids.add(mid);
+        if (next) {
+          Haptics.success();
+          Toast.ok('已关注 UP 主');
+        } else {
+          Haptics.soft();
+          Toast.info('已取消关注');
+        }
+      } else {
+        Toast.err(res.message !== '' ? res.message : '操作失败');
+      }
+    }).finally(() => {
+      if (!this.pageDisposed) {
+        this.setFollowPendingLocal(mid, false);
       }
     });
   }
@@ -7683,46 +7864,91 @@ export struct StoryPage {
                       })
                     }
                     Row({ space: 8 }) {
-                      if (this.slideOwnerFace(item, this.itemMetaRev) !== '') {
-                        Image(this.slideOwnerFace(item, this.itemMetaRev))
+                      Row({ space: 8 }) {
+                        if (this.slideOwnerFace(item, this.itemMetaRev) !== '') {
+                          Image(this.slideOwnerFace(item, this.itemMetaRev))
+                            .width(32)
+                            .height(32)
+                            .borderRadius(16)
+                            .objectFit(ImageFit.Cover)
+                            .backgroundColor('#33FFFFFF')
+                            .border({ width: 1.5, color: '#CCFFFFFF' })
+                            .flexShrink(0)
+                            .onError(() => {
+                              this.handleAvatarLoadError(item.id, this.slideOwnerFace(item, this.itemMetaRev));
+                            })
+                        } else if (this.slideOwnerName(item, this.itemMetaRev) !== '') {
+                          Stack({ alignContent: Alignment.Center }) {
+                            SymbolGlyph($r('sys.symbol.person_fill'))
+                              .fontSize(16)
+                              .fontColor(['#CCFFFFFF'])
+                          }
                           .width(32)
                           .height(32)
                           .borderRadius(16)
-                          .objectFit(ImageFit.Cover)
                           .backgroundColor('#33FFFFFF')
                           .border({ width: 1.5, color: '#CCFFFFFF' })
-                          .onError(() => {
-                            this.handleAvatarLoadError(item.id, this.slideOwnerFace(item, this.itemMetaRev));
-                          })
-                      } else if (item.ownerName !== '') {
-                        Stack({ alignContent: Alignment.Center }) {
-                          SymbolGlyph($r('sys.symbol.person_fill'))
-                            .fontSize(16)
-                            .fontColor(['#CCFFFFFF'])
+                          .flexShrink(0)
                         }
-                        .width(32)
-                        .height(32)
-                        .borderRadius(16)
-                        .backgroundColor('#33FFFFFF')
-                        .border({ width: 1.5, color: '#CCFFFFFF' })
+                        if (this.slideOwnerName(item, this.itemMetaRev) !== '') {
+                          Text('@' + this.slideOwnerName(item, this.itemMetaRev))
+                            .fontSize(Tokens.fsBody)
+                            .fontWeight(FontWeight.Bold)
+                            .fontColor('#FFFFFF')
+                            .maxLines(1)
+                            .textOverflow({ overflow: TextOverflow.Ellipsis })
+                            .constraintSize({ minWidth: 0 })
+                            .flexShrink(1)
+                        }
                       }
-                      Text('@' + item.ownerName)
-                        .fontSize(Tokens.fsBody)
-                        .fontWeight(FontWeight.Bold)
-                        .fontColor('#FFFFFF')
+                      .alignItems(VerticalAlign.Center)
+                      .constraintSize({ minWidth: 0 })
+                      .flexShrink(1)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                      .onClick(() => {
+                        if (item.ownerMid > 0) {
+                          Haptics.tap();
+                          const up: UpSpaceRouteParam = {
+                            mid: item.ownerMid,
+                            name: this.slideOwnerName(item, this.itemMetaRev),
+                            face: this.slideOwnerFace(item, this.itemMetaRev)
+                          };
+                          this.stack.pushPathByName('up_space', up);
+                        }
+                      })
+
+                      if (this.canFollowSlideOwner(item, this.itemMetaRev)) {
+                        Row() {
+                          Text(this.isOwnerFollowed(item.ownerMid) ? '已关注' : '+ 关注')
+                            .fontSize(this.isUltraShortStoryViewport() ? 11 : 11.5)
+                            .maxFontScale(1.18)
+                            .maxLines(1)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(this.isOwnerFollowed(item.ownerMid) ? '#E6FFFFFF' : Tokens.accentInk)
+                        }
+                        .id(idx === this.currentIndex ? 'story_owner_follow_btn' : ('story_owner_follow_btn_' + item.id))
+                        .accessibilityText(this.isOwnerFollowed(item.ownerMid) ? '已关注，点击取消关注' : '关注 UP 主')
+                        .height(this.isUltraShortStoryViewport() ? 24 : 26)
+                        .padding({ left: 10, right: 10 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor(this.isOwnerFollowed(item.ownerMid) ? '#7A1C1F26' : Tokens.accent)
+                        .border({
+                          width: 0.6,
+                          color: this.isOwnerFollowed(item.ownerMid) ? '#52FFFFFF' : Color.Transparent
+                        })
+                        .opacity(this.isFollowPending(item.ownerMid) ? 0.65 : 1)
+                        .justifyContent(FlexAlign.Center)
+                        .alignItems(VerticalAlign.Center)
+                        .flexShrink(0)
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                        .onClick(() => {
+                          this.toggleFollowSlideOwner(item);
+                        })
+                      }
                     }
+                    .width('100%')
                     .alignItems(VerticalAlign.Center)
-                    .onClick(() => {
-                      if (item.ownerMid > 0) {
-                        Haptics.tap();
-                        const up: UpSpaceRouteParam = {
-                          mid: item.ownerMid,
-                          name: item.ownerName,
-                          face: this.slideOwnerFace(item, this.itemMetaRev)
-                        };
-                        this.stack.pushPathByName('up_space', up);
-                      }
-                    })
+                    .hitTestBehavior(HitTestMode.Transparent)
 
                     Text(item.title)
                       .fontSize(this.isUltraShortStoryViewport() ? Tokens.fsFoot : Tokens.fsSub)
@@ -8220,6 +8446,13 @@ export struct StoryPage {
       this.willDisappearPending = false;
       this.appBackgrounded = false;
       this.pageActive = true;
+      if (this.needsRelationResyncOnShow) {
+        this.needsRelationResyncOnShow = false;
+        const curRelItem: VideoCardItem | null = this.currentItem();
+        if (curRelItem !== null && BiliHttp.hasLoginCookie()) {
+          this.syncSlideRelation(curRelItem, true);
+        }
+      }
       if (InAppPipManager.isActive()) {
         InAppPipManager.close();
       }
@@ -8364,6 +8597,7 @@ export struct StoryPage {
         return;
       }
       PrefsStore.flushRecentSeenImmediate();
+      this.needsRelationResyncOnShow = true;
       this.pageActive = false;
       SafeArea.leaveImmersiveBars(this.immersiveBarToken);
       SafeArea.leavePlayerOrientationScope(this.storyOrientToken);

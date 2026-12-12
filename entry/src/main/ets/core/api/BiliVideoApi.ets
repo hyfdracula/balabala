@@ -51,6 +51,8 @@ export interface VideoRelationState {
   coin: number;
   favorite: boolean;
   dislike: boolean;
+  attention?: boolean;
+  hasAttention?: boolean;
 }
 
 export interface BangumiUserStatus {
@@ -1863,11 +1865,14 @@ export class BiliVideoApi {
     if (data === null) {
       return null;
     }
+    const hasAttention: boolean = data['attention'] !== undefined && data['attention'] !== null;
     return {
       like: data['like'] === true || asNum(data['like']) === 1,
       coin: Math.max(0, Math.floor(asNum(data['coin']))),
       favorite: data['favorite'] === true || asNum(data['favorite']) === 1,
-      dislike: data['dislike'] === true || asNum(data['dislike']) === 1
+      dislike: data['dislike'] === true || asNum(data['dislike']) === 1,
+      attention: data['attention'] === true || asNum(data['attention']) === 1,
+      hasAttention: hasAttention
     };
   }
 
