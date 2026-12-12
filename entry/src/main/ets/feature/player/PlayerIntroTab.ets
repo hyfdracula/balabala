@@ -12,6 +12,7 @@ import {
   VideoSeasonEpisode,
   VideoViewPoint
 } from '../../common/Types';
+import { UpCollectionItem } from '../../core/api/BiliUserApi';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCardView, VideoNotInterestedReason } from '../home/VideoCardView';
@@ -122,10 +123,13 @@ export struct PlayerIntroTabView {
   @Prop viewPoints: VideoViewPoint[] = [];
   @Prop activeChapterIdx: number = -1;
   @Prop seasonTitle: string = '';
+  @Prop seasonBadgeText: string = '';
+  @Prop seasonCanOpenAll: boolean = false;
   @Prop seasonEpisodes: VideoSeasonEpisode[] = [];
   @Prop currentSeasonEpIdx: number = 0;
   @Prop seasonHasCover: boolean = false;
   @Prop episodeSortDesc: boolean = false;
+  @Prop ownerCollections: UpCollectionItem[] = [];
   @Prop videoTags: string[] = [];
 
   @Prop @Watch('syncRelatedSource') related: VideoCardItem[] = [];
@@ -162,6 +166,8 @@ export struct PlayerIntroTabView {
   onSeekToChapter: (vp: VideoViewPoint) => void = () => {};
   onSwitchSeasonEpisode: (ep: VideoSeasonEpisode) => void = () => {};
   onToggleEpisodeSort: () => void = () => {};
+  onOpenOwnerCollection: (col: UpCollectionItem | null) => void = () => {};
+  onOpenSeasonFullList: () => void = () => {};
   onOpenTagSearch: (tag: string) => void = () => {};
   onOpenRelatedVideo: (v: VideoCardItem) => void = () => {};
   onBlockRelatedUp: (v: VideoCardItem) => void = () => {};
@@ -872,18 +878,19 @@ export struct PlayerIntroTabView {
         // 官方风格视频合集 / 番剧正片剧集卡片（独立强调色卡片 + 合集角标 + 第 X/N 集 + 右箭头，与下方中性标签彻底区分）
         if (this.hasDetail && this.seasonEpisodes.length > 1) {
           Column({ space: 10 }) {
-            // 顶部合集横条（带官方风格图标、合集角标、当前集数与右箭头，点击展开完整选集列表）
+            // 顶部合集/系列横条（带官方风格图标、角标、当前集数与右箭头，点击展开完整选集列表）
             Row({ space: 8 }) {
               SymbolGlyph($r('sys.symbol.rectangle_stack'))
                 .fontSize(15)
                 .fontColor([Tokens.accent])
-              Text(this.isBangumi ? '正片' : '合集')
+              Text(this.seasonBadgeText !== '' ? this.seasonBadgeText : (this.isBangumi ? '正片' : '合集'))
                 .fontSize(10)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(Tokens.accentInk)
                 .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                 .borderRadius(5)
                 .backgroundColor(Tokens.accent)
+                .flexShrink(0)
               Text(this.seasonTitle !== '' ? this.seasonTitle : '视频合集')
                 .fontSize(Tokens.fsFoot)
                 .fontWeight(FontWeight.Bold)
@@ -912,19 +919,41 @@ export struct PlayerIntroTabView {
               .onClick(() => {
                 this.onToggleEpisodeSort();
               })
-              Row({ space: 2 }) {
-                Text((this.currentSeasonEpIdx + 1) + '/' + this.seasonEpisodes.length)
-                  .fontSize(11.5)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.accent)
-                SymbolGlyph($r('sys.symbol.chevron_right'))
-                  .fontSize(13)
-                  .fontColor([Tokens.accent])
+              if (this.seasonCanOpenAll) {
+                Row({ space: 2 }) {
+                  Text('全部')
+                    .fontSize(11)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.accent)
+                  SymbolGlyph($r('sys.symbol.chevron_right'))
+                    .fontSize(11)
+                    .fontColor([Tokens.accent])
+                }
+                .padding({ left: 7, right: 6, top: 3, bottom: 3 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Tokens.accentSoft)
+                .alignItems(VerticalAlign.Center)
+                .flexShrink(0)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  Haptics.tap();
+                  this.onOpenSeasonFullList();
+                })
+              } else {
+                Row({ space: 2 }) {
+                  Text((this.currentSeasonEpIdx + 1) + '/' + this.seasonEpisodes.length)
+                    .fontSize(11.5)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.accent)
+                  SymbolGlyph($r('sys.symbol.chevron_right'))
+                    .fontSize(13)
+                    .fontColor([Tokens.accent])
+                }
+                .padding({ left: 2, top: 3, bottom: 3 })
+                .onClick(() => {
+                  this.onOpenEpisodePicker('season');
+                })
               }
-              .padding({ left: 2, top: 3, bottom: 3 })
-              .onClick(() => {
-                this.onOpenEpisodePicker('season');
-              })
             }
             .width('100%')
             .alignItems(VerticalAlign.Center)
@@ -1085,7 +1114,7 @@ export struct PlayerIntroTabView {
                       this.onSwitchSeasonEpisode(this.seasonEpisodes[epIdx]);
                     })
                   }
-                }, (epIdx: number) => 'sep_' + (this.episodeSortDesc ? 'd_' : 'a_') + epIdx + '_' + this.seasonEpisodes[epIdx].cid)
+                }, (epIdx: number) => 'sep_' + (this.episodeSortDesc ? 'd_' : 'a_') + epIdx + '_' + this.seasonEpisodes[epIdx].bvid + '_' + this.seasonEpisodes[epIdx].cid)
               }
             }
             .scrollable(ScrollDirection.Horizontal)
@@ -1099,6 +1128,78 @@ export struct PlayerIntroTabView {
           .backgroundColor(Tokens.accentTintCard)
           .border({ width: 1, color: Tokens.accentTintBorder })
           .alignItems(HorizontalAlign.Start)
+        }
+
+        // UP 主合集与系列快捷入口（直达 UP 主合集/系列/直播回放，解决视频页无法直接查看合集与直播回放的痛点）
+        if (!this.isLive && !this.isBangumi && this.ownerCollections.length > 0) {
+          Scroll() {
+            Row({ space: 6 }) {
+              Row({ space: 4 }) {
+                SymbolGlyph($r('sys.symbol.rectangle_stack'))
+                  .fontSize(11.5)
+                  .fontColor([Tokens.accent])
+                Text('合集·系列')
+                  .fontSize(11.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.accent)
+                  .maxLines(1)
+              }
+              .id('player_up_collections_all_btn')
+              .padding({ left: 9, right: 9, top: 5.5, bottom: 5.5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accentSoft)
+              .alignItems(VerticalAlign.Center)
+              .flexShrink(0)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                Haptics.tap();
+                this.onOpenOwnerCollection(null);
+              })
+
+              ForEach(this.ownerCollections.slice(0, 8), (col: UpCollectionItem) => {
+                Row({ space: 4 }) {
+                  if (col.isLiveReplay === true || (col.kind === 'series' && col.title.indexOf('直播回放') >= 0)) {
+                    SymbolGlyph($r('sys.symbol.play_video'))
+                      .fontSize(11)
+                      .fontColor([Tokens.accent])
+                      .flexShrink(0)
+                  }
+                  Text(col.title)
+                    .fontSize(11.5)
+                    .fontWeight(col.isLiveReplay === true ? FontWeight.Medium : FontWeight.Normal)
+                    .fontColor(col.isLiveReplay === true ? Tokens.accent : Tokens.fg)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .constraintSize({ maxWidth: 138 })
+                  if (col.total > 0) {
+                    Text(String(col.total))
+                      .fontSize(10)
+                      .fontColor(Tokens.dim2)
+                      .flexShrink(0)
+                  }
+                }
+                .id('player_up_col_chip_' + col.kind + '_' + col.id)
+                .padding({ left: 9, right: 9, top: 5.5, bottom: 5.5 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(col.isLiveReplay === true ? Tokens.accentSoft : Tokens.surface2)
+                .border({
+                  width: 0.5,
+                  color: col.isLiveReplay === true ? Tokens.accentTintBorder : Tokens.lineSoft
+                })
+                .alignItems(VerticalAlign.Center)
+                .flexShrink(0)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  Haptics.tap();
+                  this.onOpenOwnerCollection(col);
+                })
+              }, (col: UpCollectionItem) => 'pcol_' + col.kind + '_' + col.id)
+            }
+          }
+          .scrollable(ScrollDirection.Horizontal)
+          .align(Alignment.Start)
+          .scrollBar(BarState.Off)
+          .width('100%')
         }
 
         // 视频标签（独立中性灰描边胶囊，与上方强调色合集卡片形成清晰视觉层级）

@@ -53,7 +53,7 @@ const UP_MAIN_TABS: SegmentOption[] = [
   { id: 'video', label: '视频' },
   { id: 'dynamic', label: '动态' },
   { id: 'article', label: '专栏' },
-  { id: 'collection', label: '合集' }
+  { id: 'collection', label: '合集·系列' }
 ];
 
 const UP_SORT_TABS: SegmentOption[] = [
@@ -71,6 +71,11 @@ const UP_ARTICLE_SORT_TABS: SegmentOption[] = [
 const UP_COLLECTION_ORDER_TABS: SegmentOption[] = [
   { id: 'default', label: '默认' },
   { id: 'reverse', label: '倒序' }
+];
+
+const UP_SERIES_ORDER_TABS: SegmentOption[] = [
+  { id: 'default', label: '最新' },
+  { id: 'reverse', label: '最早' }
 ];
 
 /**
@@ -143,12 +148,13 @@ export struct UpSpacePage {
   @State private articleSortBy: string = 'publish_time';
   @State private articleSource: string = 'web';
 
-  // 合集页状态
+  // 合集与系列页状态
   @State private collections: UpCollectionItem[] = [];
   @State private collectionsLoading: boolean = false;
   @State private collectionsLoadingMore: boolean = false;
   @State private collectionsHasMore: boolean = false;
   @State private collectionsTotalCount: number = 0;
+  @State private collectionKindFilter: string = 'all'; // 'all' | 'season' | 'series'
   @State private activeCollection: UpCollectionItem | null = null;
   @State private colDetailOrder: string = 'default';
   @State private colDetailVideos: VideoCardItem[] = [];
@@ -156,6 +162,7 @@ export struct UpSpacePage {
   @State private colDetailLoadingMore: boolean = false;
   @State private colDetailHasMore: boolean = false;
   @State private colDetailTotal: number = 0;
+  private pendingPreferLiveReplay: boolean = false;
 
   // 关系与本地管理状态
   @State private followed: boolean = false;
@@ -219,7 +226,39 @@ export struct UpSpacePage {
     this.whitelisted = PrefsStore.isWhitelistedUp(this.param.mid);
     this.localRemark = PrefsStore.getUpRemark(this.param.mid);
     this.replaceNameOn = PrefsStore.settings().remarkReplaceName;
-    if (PrefsStore.settings().upSpaceDefaultTab === 'dynamics') {
+    const initColId: number = this.param.initialCollectionId !== undefined ? Math.floor(this.param.initialCollectionId) : 0;
+    if (initColId > 0) {
+      const kind: string = this.param.initialCollectionKind === 'series' ? 'series' : 'season';
+      const title: string = (this.param.initialCollectionTitle !== undefined && this.param.initialCollectionTitle.trim() !== '')
+        ? this.param.initialCollectionTitle.trim()
+        : (kind === 'series' ? '视频系列' : '投稿合集');
+      this.mainTab = 'collection';
+      this.tabSwiperInitIdx = 3;
+      this.openCollectionDetail({
+        id: initColId,
+        kind: kind,
+        mid: this.param.mid,
+        title: title,
+        rawName: title,
+        cover: '',
+        description: '',
+        total: 0,
+        updateTime: 0,
+        isLiveReplay: kind === 'series' && title.indexOf('直播回放') >= 0
+      });
+    } else if (this.param.preferLiveReplay === true || this.param.initialTab === 'collection') {
+      this.mainTab = 'collection';
+      this.tabSwiperInitIdx = 3;
+      this.pendingPreferLiveReplay = this.param.preferLiveReplay === true;
+    } else if (this.param.initialTab === 'dynamic') {
+      this.mainTab = 'dynamic';
+      this.tabSwiperInitIdx = 1;
+      void this.loadDynamics(true);
+    } else if (this.param.initialTab === 'article') {
+      this.mainTab = 'article';
+      this.tabSwiperInitIdx = 2;
+      void this.loadArticles(true);
+    } else if (this.param.initialTab !== 'video' && PrefsStore.settings().upSpaceDefaultTab === 'dynamics') {
       this.mainTab = 'dynamic';
       this.tabSwiperInitIdx = 1;
       void this.loadDynamics(true);
@@ -333,6 +372,7 @@ export struct UpSpacePage {
       this.collectionsLoadedOnce = cPage.ok;
       this.collectionsLoading = false;
       this.collectionsLoadingMore = false;
+      this.reconcileInitialCollectionAfterLoad(cPage.items);
     }
     if (reqSeq !== this.videoReqSeq) {
       return;
@@ -898,22 +938,95 @@ export struct UpSpacePage {
     return out;
   }
 
+  private isLiveReplayCol(c: UpCollectionItem): boolean {
+    return c.isLiveReplay === true || (c.kind === 'series' && c.title.indexOf('直播回放') >= 0);
+  }
+
+  private collectionKindLabel(c: UpCollectionItem): string {
+    if (this.isLiveReplayCol(c)) {
+      return '直播回放';
+    }
+    return c.kind === 'series' ? '视频系列' : '投稿合集';
+  }
+
+  private collectionBadgeText(c: UpCollectionItem): string {
+    const prefix: string = this.isLiveReplayCol(c) ? '直播回放' : (c.kind === 'series' ? '系列' : '合集');
+    return c.total > 0 ? (prefix + ' · ' + c.total + '集') : prefix;
+  }
+
+  private reconcileInitialCollectionAfterLoad(items: UpCollectionItem[]): void {
+    if (this.activeCollection !== null) {
+      for (let i = 0; i < items.length; i++) {
+        const it: UpCollectionItem = items[i];
+        if (it.id === this.activeCollection.id && it.kind === this.activeCollection.kind) {
+          this.activeCollection = it;
+          if (this.colDetailTotal <= 0 && it.total > 0) {
+            this.colDetailTotal = it.total;
+          }
+          break;
+        }
+      }
+    }
+    if (this.pendingPreferLiveReplay) {
+      this.pendingPreferLiveReplay = false;
+      let replayItem: UpCollectionItem | null = null;
+      for (let i = 0; i < items.length; i++) {
+        if (this.isLiveReplayCol(items[i])) {
+          replayItem = items[i];
+          break;
+        }
+      }
+      if (replayItem !== null) {
+        this.openCollectionDetail(replayItem);
+      } else if (items.length > 0) {
+        Toast.info('暂未找到直播回放，已为你展示全部合集与系列');
+      } else {
+        Toast.info('该 UP 主暂未公开直播回放');
+      }
+    }
+  }
+
+  /** 将「直播回放」系列置顶的合集与系列有序视图（便于用户一眼直达直播回放，不再被几十个合集埋在末尾） */
+  private prioritizedCollections(source: UpCollectionItem[]): UpCollectionItem[] {
+    const replays: UpCollectionItem[] = [];
+    const others: UpCollectionItem[] = [];
+    for (let i = 0; i < source.length; i++) {
+      if (this.isLiveReplayCol(source[i])) {
+        replays.push(source[i]);
+      } else {
+        others.push(source[i]);
+      }
+    }
+    return replays.concat(others);
+  }
+
+  private countCollectionsByKind(kind: string): number {
+    let n: number = 0;
+    for (let i = 0; i < this.collections.length; i++) {
+      if (this.collections[i].kind === kind) {
+        n += 1;
+      }
+    }
+    return n;
+  }
+
   private filteredCollections(): UpCollectionItem[] {
     const kw: string = this.searchKeyword.trim().toLowerCase();
-    if (kw === '') {
-      return this.collections;
-    }
     const out: UpCollectionItem[] = [];
     for (let i = 0; i < this.collections.length; i++) {
       const c: UpCollectionItem = this.collections[i];
-      if (
-        c.title.toLowerCase().indexOf(kw) >= 0 ||
-        c.description.toLowerCase().indexOf(kw) >= 0
-      ) {
-        out.push(c);
+      if (this.collectionKindFilter === 'season' && c.kind !== 'season') {
+        continue;
       }
+      if (this.collectionKindFilter === 'series' && c.kind !== 'series') {
+        continue;
+      }
+      if (kw !== '' && c.title.toLowerCase().indexOf(kw) < 0 && c.description.toLowerCase().indexOf(kw) < 0) {
+        continue;
+      }
+      out.push(c);
     }
-    return out;
+    return this.prioritizedCollections(out);
   }
 
   private openSearchBar(): void {
@@ -1934,19 +2047,30 @@ export struct UpSpacePage {
                   this.selectVideoCollectionFilter(null);
                 })
 
-              ForEach(this.collections, (col: UpCollectionItem) => {
+              ForEach(this.prioritizedCollections(this.collections), (col: UpCollectionItem) => {
                 Row({ space: 4 }) {
+                  if (this.isLiveReplayCol(col)) {
+                    SymbolGlyph($r('sys.symbol.play_video'))
+                      .fontSize(11)
+                      .fontColor([this.spacePillFg(
+                        this.videoCollectionFilter !== null &&
+                          this.videoCollectionFilter.id === col.id &&
+                          this.videoCollectionFilter.kind === col.kind,
+                        this.accentRev >= 0 ? Tokens.accent : Tokens.accent
+                      )])
+                      .flexShrink(0)
+                  }
                   Text(col.title)
                     .fontSize(12)
                     .fontWeight(this.videoCollectionFilter !== null &&
                       this.videoCollectionFilter.id === col.id &&
                       this.videoCollectionFilter.kind === col.kind
-                      ? FontWeight.Bold : FontWeight.Normal)
+                      ? FontWeight.Bold : (this.isLiveReplayCol(col) ? FontWeight.Medium : FontWeight.Normal))
                     .fontColor(this.spacePillFg(
                       this.videoCollectionFilter !== null &&
                         this.videoCollectionFilter.id === col.id &&
                         this.videoCollectionFilter.kind === col.kind,
-                      Tokens.fg
+                      this.isLiveReplayCol(col) ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent) : Tokens.fg
                     ))
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -1969,7 +2093,7 @@ export struct UpSpacePage {
                   this.videoCollectionFilter !== null &&
                     this.videoCollectionFilter.id === col.id &&
                     this.videoCollectionFilter.kind === col.kind,
-                  Mat.cardBg(this.hdsOn)
+                  this.isLiveReplayCol(col) ? Tokens.accentSoft : Mat.cardBg(this.hdsOn)
                 ))
                 .backgroundEffect(this.spacePillEffect(
                   this.videoCollectionFilter !== null &&
@@ -1980,7 +2104,7 @@ export struct UpSpacePage {
                   this.videoCollectionFilter !== null &&
                     this.videoCollectionFilter.id === col.id &&
                     this.videoCollectionFilter.kind === col.kind,
-                  Mat.cardBorder(this.hdsOn)
+                  this.isLiveReplayCol(col) ? { width: 0.5, color: Tokens.accentTintBorder } : Mat.cardBorder(this.hdsOn)
                 ))
                 .shadow(this.spaceChipShadow(
                   this.videoCollectionFilter !== null &&
@@ -1994,9 +2118,9 @@ export struct UpSpacePage {
                 })
               }, (col: UpCollectionItem) => 'vchip_' + col.kind + '_' + col.id)
 
-              if (this.collections.length > 4 || this.collectionsHasMore) {
+              if (this.collections.length > 3 || this.collectionsHasMore) {
                 Row({ space: 2 }) {
-                  Text('全部合集')
+                  Text('全部合集·系列')
                     .fontSize(11.5)
                     .fontColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
                   SymbolGlyph($r('sys.symbol.chevron_right'))
@@ -2133,7 +2257,7 @@ export struct UpSpacePage {
           Row({ space: 6 }) {
             Row() {
               SlidingSegment({
-                options: UP_COLLECTION_ORDER_TABS,
+                options: this.videoCollectionFilter.kind === 'series' ? UP_SERIES_ORDER_TABS : UP_COLLECTION_ORDER_TABS,
                 selected: this.videoFilterOrder,
                 compact: true,
                 scrollable: true,
@@ -3099,13 +3223,13 @@ export struct UpSpacePage {
           .borderRadius(Tokens.rMd)
           .backgroundColor(Tokens.surface2)
         }
-        Text((c.kind === 'series' ? '列表' : '合集') + ' · ' + c.total + '集')
+        Text(this.collectionBadgeText(c))
           .fontSize(9.5)
           .fontWeight(FontWeight.Bold)
           .fontColor('#FFFFFF')
           .padding({ left: 6, right: 6, top: 2, bottom: 2 })
           .borderRadius(Tokens.rSm)
-          .backgroundColor('#B8000000')
+          .backgroundColor(this.isLiveReplayCol(c) ? Tokens.accent : '#B8000000')
           .margin({ right: 5, bottom: 5 })
       }
       .width(120)
@@ -3133,12 +3257,13 @@ export struct UpSpacePage {
         }
 
         Row({ space: 8 }) {
-          Text(c.kind === 'series' ? '视频列表' : '投稿合集')
+          Text(this.collectionKindLabel(c))
             .fontSize(10.5)
-            .fontColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+            .fontWeight(this.isLiveReplayCol(c) ? FontWeight.Bold : FontWeight.Normal)
+            .fontColor(this.isLiveReplayCol(c) ? Tokens.accentInk : (this.accentRev >= 0 ? Tokens.accent : Tokens.accent))
             .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.accentSoft)
+            .backgroundColor(this.isLiveReplayCol(c) ? Tokens.accent : Tokens.accentSoft)
 
           if (c.updateTime > 0) {
             Text(Format.relativeTime(c.updateTime) + '更新')
@@ -3185,7 +3310,7 @@ export struct UpSpacePage {
                 SymbolGlyph($r('sys.symbol.chevron_left'))
                   .fontSize(12)
                   .fontColor([this.spacePillFg(false, Tokens.fg)])
-                Text('合集列表')
+                Text('合集·系列')
                   .fontSize(12)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.spacePillFg(false, Tokens.fg))
@@ -3252,7 +3377,7 @@ export struct UpSpacePage {
             Row({ space: 8 }) {
               Row() {
                 SlidingSegment({
-                  options: UP_COLLECTION_ORDER_TABS,
+                  options: this.activeCollection.kind === 'series' ? UP_SERIES_ORDER_TABS : UP_COLLECTION_ORDER_TABS,
                   selected: this.colDetailOrder,
                   compact: true,
                   scrollable: true,
@@ -3269,7 +3394,7 @@ export struct UpSpacePage {
               }
               .layoutWeight(1)
               .constraintSize({ minWidth: 0 })
-              Text((this.activeCollection.kind === 'series' ? '视频列表' : '投稿合集')
+              Text(this.collectionKindLabel(this.activeCollection)
                 + ' · 共 ' + (this.colDetailTotal > 0 ? this.colDetailTotal : this.activeCollection.total) + ' 集')
                 .fontSize(11.5)
                 .maxFontScale(1.15)
@@ -3357,15 +3482,57 @@ export struct UpSpacePage {
             .width('100%')
           }
         } else {
-          // 合集与视频列表总览
-          if (this.collectionsTotalCount > 0 || this.searchKeyword.trim() !== '') {
-            Row() {
-              Text('合集与视频列表')
-                .fontSize(Tokens.fsCaption)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.dim)
+          // 合集与系列总览（支持按 全部 / 合集 / 系列 细分筛选，直播回放自动置顶）
+          if (this.collections.length > 0 || this.collectionsTotalCount > 0 || this.searchKeyword.trim() !== '') {
+            Row({ space: 6 }) {
+              if (this.countCollectionsByKind('season') > 0 && this.countCollectionsByKind('series') > 0) {
+                Row({ space: 6 }) {
+                  Text('全部')
+                    .fontSize(11.5)
+                    .fontWeight(this.collectionKindFilter === 'all' ? FontWeight.Bold : FontWeight.Normal)
+                    .fontColor(this.spacePillFg(this.collectionKindFilter === 'all', Tokens.dim))
+                    .padding({ left: 10, right: 10, top: 4.5, bottom: 4.5 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(this.spacePillBg(this.collectionKindFilter === 'all', Tokens.surface2))
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                    .onClick(() => {
+                      Haptics.tick();
+                      this.collectionKindFilter = 'all';
+                    })
+                  Text('合集 ' + this.countCollectionsByKind('season'))
+                    .fontSize(11.5)
+                    .fontWeight(this.collectionKindFilter === 'season' ? FontWeight.Bold : FontWeight.Normal)
+                    .fontColor(this.spacePillFg(this.collectionKindFilter === 'season', Tokens.dim))
+                    .padding({ left: 10, right: 10, top: 4.5, bottom: 4.5 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(this.spacePillBg(this.collectionKindFilter === 'season', Tokens.surface2))
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                    .onClick(() => {
+                      Haptics.tick();
+                      this.collectionKindFilter = 'season';
+                    })
+                  Text('系列 ' + this.countCollectionsByKind('series'))
+                    .fontSize(11.5)
+                    .fontWeight(this.collectionKindFilter === 'series' ? FontWeight.Bold : FontWeight.Normal)
+                    .fontColor(this.spacePillFg(this.collectionKindFilter === 'series', Tokens.dim))
+                    .padding({ left: 10, right: 10, top: 4.5, bottom: 4.5 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(this.spacePillBg(this.collectionKindFilter === 'series', Tokens.surface2))
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                    .onClick(() => {
+                      Haptics.tick();
+                      this.collectionKindFilter = 'series';
+                    })
+                }
+                .alignItems(VerticalAlign.Center)
+              } else {
+                Text('合集与系列')
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.dim)
+              }
               Blank()
-              Text(this.searchKeyword.trim() !== ''
+              Text(this.searchKeyword.trim() !== '' || this.collectionKindFilter !== 'all'
                 ? ('匹配 ' + this.filteredCollections().length + ' 个')
                 : ('共 ' + this.collectionsTotalCount + ' 个'))
                 .fontSize(11.5)
@@ -3373,6 +3540,7 @@ export struct UpSpacePage {
             }
             .width('100%')
             .padding({ left: 2, right: 2 })
+            .alignItems(VerticalAlign.Center)
           }
 
           if (this.collectionsLoading && this.collections.length === 0) {
@@ -3385,10 +3553,14 @@ export struct UpSpacePage {
           } else if (this.filteredCollections().length === 0) {
             EmptyStateView({
               symbol: $r('sys.symbol.rectangle_stack'),
-              title: this.searchKeyword.trim() !== '' ? ('未找到「' + this.searchKeyword.trim() + '」相关合集') : '暂无合集与视频列表',
-              actionLabel: this.searchKeyword.trim() !== '' ? '清除搜索' : '',
+              title: this.searchKeyword.trim() !== '' ? ('未找到「' + this.searchKeyword.trim() + '」相关合集或系列') : '暂无合集与系列',
+              actionLabel: this.searchKeyword.trim() !== '' ? '清除搜索' : (this.collectionKindFilter !== 'all' ? '查看全部' : ''),
               onAction: () => {
-                this.clearSearchKeyword();
+                if (this.searchKeyword.trim() !== '') {
+                  this.clearSearchKeyword();
+                } else {
+                  this.collectionKindFilter = 'all';
+                }
               }
             })
           } else {

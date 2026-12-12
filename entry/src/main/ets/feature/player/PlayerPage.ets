@@ -112,7 +112,10 @@ import {
   FavFoldersResult,
   LiveRoomBrief,
   OwnerCardStats,
-  RepostVideoResult
+  RepostVideoResult,
+  UpCollectionItem,
+  UpCollectionsPage,
+  UpCollectionVideosPage
 } from '../../core/api/BiliUserApi';
 import {
   BangumiUserStatus,
@@ -614,6 +617,15 @@ export struct PlayerPage {
   @State private liveChatUnread: number = 0;
   @State private pickedLiveMsg: LiveDanmakuMsg | null = null;
   @State private liveScBannerDismissedId: string = '';
+  private liveScExpireTimer: number = -1;
+  private liveScDismissedIds: Set<string> = new Set<string>();
+  @State private ownerCollections: UpCollectionItem[] = [];
+  @State private ownerHasLiveReplay: boolean = false;
+  @State private matchedSeriesTitle: string = '';
+  @State private matchedSeriesEpisodes: VideoSeasonEpisode[] = [];
+  private matchedSeriesCollection: UpCollectionItem | null = null;
+  private ownerCollectionsMid: number = 0;
+  private ownerCollectionsSeq: number = 0;
   private lastLiveSentText: string = '';
   private lastLiveSentAtMs: number = 0;
   private liveHistoryLoadedRoomId: number = 0;
@@ -2075,6 +2087,7 @@ export struct PlayerPage {
       this.liveAreaName = '';
       if (this.liveAnchorMid > 0) {
         this.requestOwnerCardStats(this.liveAnchorMid);
+        this.requestOwnerCollections(this.liveAnchorMid);
       }
       // 直播间同样在 aboutToAppear 阶段提前并行拉取直播流与 WS 弹幕，Surface 就绪后立即 prepare 提速起播
       this.initialSessionBooted = true;
@@ -3656,6 +3669,10 @@ export struct PlayerPage {
     this.detail = null;
     this.related = [];
     this.streamBundle = null;
+    this.liveSuperChats = [];
+    this.liveScBannerDismissedId = '';
+    this.liveScDismissedIds.clear();
+    this.clearLiveScExpireTimer();
     this.liked = false;
     this.coined = false;
     this.coinedCount = 0;
@@ -3745,6 +3762,7 @@ export struct PlayerPage {
       this.liveAreaName = '';
       if (this.liveAnchorMid > 0) {
         this.requestOwnerCardStats(this.liveAnchorMid);
+        this.requestOwnerCollections(this.liveAnchorMid);
       }
       void this.startLivePlayback(incoming.roomId!, false, false);
     } else if (this.currentBvid !== '') {
@@ -5468,6 +5486,184 @@ export struct PlayerPage {
     this.ownerVideos = -1;
     this.ownerFollowed = false;
     this.ownerFollowTouched = false;
+    this.clearOwnerCollectionsState();
+  }
+
+  private clearOwnerCollectionsState(): void {
+    this.ownerCollectionsSeq++;
+    this.ownerCollectionsMid = 0;
+    this.ownerCollections = [];
+    this.ownerHasLiveReplay = false;
+    this.matchedSeriesTitle = '';
+    this.matchedSeriesEpisodes = [];
+    this.matchedSeriesCollection = null;
+  }
+
+  private prioritizeLiveReplayCollections(items: UpCollectionItem[]): UpCollectionItem[] {
+    const replays: UpCollectionItem[] = [];
+    const others: UpCollectionItem[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const it: UpCollectionItem = items[i];
+      if (it.isLiveReplay === true || (it.kind === 'series' && it.title.indexOf('直播回放') >= 0)) {
+        replays.push(it);
+      } else {
+        others.push(it);
+      }
+    }
+    return replays.concat(others);
+  }
+
+  private isLiveReplayVideoTitle(title: string): boolean {
+    const t: string = title.trim();
+    return t.indexOf('直播回放') >= 0 || t.indexOf('【录播') >= 0 || t.indexOf('直播录屏') >= 0;
+  }
+
+  private requestOwnerCollections(
+    mid: number,
+    videoBvid: string = '',
+    videoTitle: string = '',
+    hasUgcSeason: boolean = false
+  ): void {
+    const safeMid: number = Math.floor(mid);
+    if (safeMid <= 0) {
+      this.clearOwnerCollectionsState();
+      return;
+    }
+    if (this.ownerCollectionsMid !== safeMid) {
+      this.ownerCollectionsMid = safeMid;
+      this.ownerCollections = [];
+      this.ownerHasLiveReplay = false;
+      this.matchedSeriesTitle = '';
+      this.matchedSeriesEpisodes = [];
+      this.matchedSeriesCollection = null;
+    } else if (hasUgcSeason) {
+      this.matchedSeriesTitle = '';
+      this.matchedSeriesEpisodes = [];
+      this.matchedSeriesCollection = null;
+    }
+    const reqSeq: number = ++this.ownerCollectionsSeq;
+    void BiliUserApi.fetchUpCollectionsSummary(safeMid).then((cPage: UpCollectionsPage) => {
+      if (this.pageDisposed || reqSeq !== this.ownerCollectionsSeq || this.ownerCollectionsMid !== safeMid) {
+        return;
+      }
+      const ordered: UpCollectionItem[] = this.prioritizeLiveReplayCollections(cPage.items);
+      this.ownerCollections = ordered;
+      let replayCol: UpCollectionItem | null = null;
+      for (let i = 0; i < ordered.length; i++) {
+        if (ordered[i].isLiveReplay === true || (ordered[i].kind === 'series' && ordered[i].title.indexOf('直播回放') >= 0)) {
+          replayCol = ordered[i];
+          break;
+        }
+      }
+      this.ownerHasLiveReplay = replayCol !== null;
+      if (this.param.isLive === true || hasUgcSeason || videoBvid === '') {
+        return;
+      }
+      // 若当前正在观看直播回放类视频且本身无 ugc_season，自动拉取该 UP 的「直播回放」系列近期回放用于页内选集与连播
+      if (replayCol !== null && this.isLiveReplayVideoTitle(videoTitle)) {
+        if (this.matchedSeriesCollection !== null &&
+          this.matchedSeriesCollection.id === replayCol.id &&
+          this.matchedSeriesEpisodes.length > 1) {
+          return;
+        }
+        const targetReplay: UpCollectionItem = replayCol;
+        const ownerNameSnap: string = this.detail !== null ? this.detail.ownerName : this.param.ownerName;
+        const ownerFaceSnap: string = this.detail !== null ? this.detail.ownerFace : this.param.ownerFace;
+        void BiliUserApi.fetchUpCollectionVideosPage(
+          safeMid,
+          targetReplay.id,
+          targetReplay.kind,
+          1,
+          false,
+          ownerNameSnap,
+          ownerFaceSnap
+        ).then((vPage: UpCollectionVideosPage) => {
+          if (this.pageDisposed || reqSeq !== this.ownerCollectionsSeq || this.ownerCollectionsMid !== safeMid) {
+            return;
+          }
+          if (!vPage.ok || vPage.items.length < 2) {
+            return;
+          }
+          const eps: VideoSeasonEpisode[] = [];
+          let hasCur: boolean = false;
+          for (let i = 0; i < vPage.items.length; i++) {
+            const v: VideoCardItem = vPage.items[i];
+            if (v.bvid === videoBvid) {
+              hasCur = true;
+            }
+            eps.push({
+              bvid: v.bvid,
+              aid: v.aid,
+              cid: v.cid,
+              title: v.title,
+              cover: v.cover,
+              duration: v.duration,
+              viewCount: v.viewCount,
+              isChargeOnly: v.isChargeOnly
+            });
+          }
+          if (!hasCur && this.detail !== null && this.detail.bvid === videoBvid) {
+            eps.unshift({
+              bvid: this.detail.bvid,
+              aid: this.detail.aid,
+              cid: this.detail.cid,
+              title: this.detail.title,
+              cover: this.detail.cover,
+              duration: this.detail.duration,
+              viewCount: this.detail.viewCount,
+              isChargeOnly: this.detail.isChargeOnly
+            });
+          }
+          this.matchedSeriesCollection = targetReplay;
+          this.matchedSeriesTitle = targetReplay.title !== '' ? targetReplay.title : '直播回放';
+          this.matchedSeriesEpisodes = eps;
+        });
+      } else if (this.matchedSeriesCollection !== null) {
+        // 已切至非该系列的普通视频时收起旧系列条，避免误导
+        let stillInMatched: boolean = false;
+        for (let i = 0; i < this.matchedSeriesEpisodes.length; i++) {
+          if (this.matchedSeriesEpisodes[i].bvid === videoBvid) {
+            stillInMatched = true;
+            break;
+          }
+        }
+        if (!stillInMatched) {
+          this.matchedSeriesCollection = null;
+          this.matchedSeriesTitle = '';
+          this.matchedSeriesEpisodes = [];
+        }
+      }
+    });
+  }
+
+  private openOwnerCollection(col: UpCollectionItem | null): void {
+    const mid: number = this.detail !== null ? this.detail.ownerMid : this.param.ownerMid;
+    if (mid <= 0) {
+      return;
+    }
+    const p: UpSpaceRouteParam = {
+      mid: mid,
+      name: this.detail !== null ? this.detail.ownerName : this.param.ownerName,
+      face: this.detail !== null ? this.detail.ownerFace : this.param.ownerFace,
+      initialTab: 'collection',
+      initialCollectionId: col !== null ? col.id : undefined,
+      initialCollectionKind: col !== null ? col.kind : undefined,
+      initialCollectionTitle: col !== null ? col.title : undefined
+    };
+    if (this.isFullscreen) {
+      this.isFullscreen = false;
+      this.infoPanelMounted = true;
+      void SafeArea.setFullscreenPlayer(false, false, false, true);
+    }
+    this.stack.pushPathByName('up_space', p);
+  }
+
+  private openMatchedSeriesFullList(): void {
+    if (this.matchedSeriesCollection !== null) {
+      this.openOwnerCollection(this.matchedSeriesCollection);
+    } else {
+      this.openEpisodePicker('season');
+    }
   }
 
   private resolvedLiveAnchorMid(): number {
@@ -5521,7 +5717,7 @@ export struct PlayerPage {
     return this.resolvedLiveAnchorMid() > 0 ? '点击查看主播个人主页' : '正在加载主播信息...';
   }
 
-  private openLiveAnchorSpace(): void {
+  private openLiveAnchorSpace(preferLiveReplay: boolean = false): void {
     const mid: number = this.resolvedLiveAnchorMid();
     if (mid <= 0) {
       Toast.info('正在加载主播信息，请稍候重试');
@@ -5536,7 +5732,9 @@ export struct PlayerPage {
     const upParam: UpSpaceRouteParam = {
       mid: mid,
       name: this.resolvedLiveAnchorName(),
-      face: this.resolvedLiveAnchorFace()
+      face: this.resolvedLiveAnchorFace(),
+      initialTab: preferLiveReplay ? 'collection' : undefined,
+      preferLiveReplay: preferLiveReplay ? true : undefined
     };
     if (this.isFullscreen) {
       this.isFullscreen = false;
@@ -5593,6 +5791,7 @@ export struct PlayerPage {
     const resolvedMid: number = this.resolvedLiveAnchorMid();
     if (resolvedMid > 0) {
       this.requestOwnerCardStats(resolvedMid);
+      this.requestOwnerCollections(resolvedMid);
     }
     if (this.avCtrl !== null) {
       this.avCtrl.setMetadata(
@@ -7263,22 +7462,60 @@ export struct PlayerPage {
         return true;
       }
     }
-    // 3. 视频合集（ugc_season）连播
-    if (this.detail !== null && this.detail.seasonEpisodes !== undefined && this.detail.seasonEpisodes.length > 1) {
+    // 3. 视频合集（ugc_season）或自动匹配的系列/直播回放连播
+    const effSeasonEps: VideoSeasonEpisode[] = this.effectiveSeasonEpisodes();
+    if (effSeasonEps.length > 1) {
       let curE: number = -1;
-      for (let i = 0; i < this.detail.seasonEpisodes.length; i++) {
-        if (this.detail.seasonEpisodes[i].bvid === this.currentBvid && this.detail.seasonEpisodes[i].cid === this.currentCid) {
+      for (let i = 0; i < effSeasonEps.length; i++) {
+        if (this.isCurrentSeasonEpisode(effSeasonEps[i])) {
           curE = i;
           break;
         }
       }
-      const nextE: number = curE >= 0 ? pickNextIndex(curE, this.detail.seasonEpisodes.length, mode) : -1;
+      const nextE: number = curE >= 0 ? pickNextIndex(curE, effSeasonEps.length, mode) : -1;
       if (nextE >= 0) {
-        this.switchSeasonEpisode(this.detail.seasonEpisodes[nextE]);
+        this.switchSeasonEpisode(effSeasonEps[nextE]);
         return true;
       }
     }
     return false;
+  }
+
+  private effectiveSeasonEpisodes(): VideoSeasonEpisode[] {
+    if (this.param.isLive === true) {
+      return [];
+    }
+    if (this.detail !== null && this.detail.seasonEpisodes !== undefined && this.detail.seasonEpisodes.length > 0) {
+      return this.detail.seasonEpisodes;
+    }
+    return this.matchedSeriesEpisodes;
+  }
+
+  private effectiveSeasonTitle(): string {
+    if (this.detail !== null && this.detail.seasonEpisodes !== undefined && this.detail.seasonEpisodes.length > 0) {
+      return this.detail.seasonTitle ?? '视频合集';
+    }
+    if (this.matchedSeriesEpisodes.length > 0) {
+      return this.matchedSeriesTitle !== '' ? this.matchedSeriesTitle : '视频系列';
+    }
+    return '';
+  }
+
+  private effectiveSeasonBadgeText(): string {
+    if (this.detail !== null && this.detail.isBangumi === true) {
+      return '正片';
+    }
+    if (this.detail !== null && this.detail.seasonEpisodes !== undefined && this.detail.seasonEpisodes.length > 0) {
+      return '合集';
+    }
+    if (this.matchedSeriesCollection !== null) {
+      if (this.matchedSeriesCollection.isLiveReplay === true ||
+        this.matchedSeriesCollection.title.indexOf('直播回放') >= 0) {
+        return '直播回放';
+      }
+      return '系列';
+    }
+    return '合集';
   }
 
   private hasMultiParts(): boolean {
@@ -7301,10 +7538,7 @@ export struct PlayerPage {
   }
 
   private hasSeasonEpisodes(): boolean {
-    return this.param.isLive !== true &&
-      this.detail !== null &&
-      this.detail.seasonEpisodes !== undefined &&
-      this.detail.seasonEpisodes.length > 1;
+    return this.effectiveSeasonEpisodes().length > 1;
   }
 
   private hasChapters(): boolean {
@@ -7373,9 +7607,10 @@ export struct PlayerPage {
       const idx: number = this.currentPartIndex();
       return idx >= 0 && idx < this.detail.pages.length - 1;
     }
-    if (this.hasSeasonEpisodes() && this.detail !== null && this.detail.seasonEpisodes !== undefined) {
+    const eps: VideoSeasonEpisode[] = this.effectiveSeasonEpisodes();
+    if (eps.length > 1) {
       const idx: number = this.currentSeasonEpisodeIndex();
-      return idx >= 0 && idx < this.detail.seasonEpisodes.length - 1;
+      return idx >= 0 && idx < eps.length - 1;
     }
     return false;
   }
@@ -7385,9 +7620,10 @@ export struct PlayerPage {
       const idx: number = this.currentPartIndex();
       return '选集 P' + String(idx >= 0 ? idx + 1 : 1) + '/' + String(this.detail.pages.length);
     }
-    if (this.hasSeasonEpisodes() && this.detail !== null && this.detail.seasonEpisodes !== undefined) {
+    const eps: VideoSeasonEpisode[] = this.effectiveSeasonEpisodes();
+    if (eps.length > 1) {
       const idx: number = this.currentSeasonEpisodeIndex();
-      return '选集 ' + String(idx >= 0 ? idx + 1 : 1) + '/' + String(this.detail.seasonEpisodes.length);
+      return '选集 ' + String(idx >= 0 ? idx + 1 : 1) + '/' + String(eps.length);
     }
     return '选集';
   }
@@ -7405,10 +7641,11 @@ export struct PlayerPage {
       }
       return;
     }
-    if (this.hasSeasonEpisodes() && this.detail !== null && this.detail.seasonEpisodes !== undefined) {
+    const eps: VideoSeasonEpisode[] = this.effectiveSeasonEpisodes();
+    if (eps.length > 1) {
       const idx: number = this.currentSeasonEpisodeIndex();
       if (idx > 0) {
-        const ep: VideoSeasonEpisode = this.detail.seasonEpisodes[idx - 1];
+        const ep: VideoSeasonEpisode = eps[idx - 1];
         Toast.info('上一集：' + ep.title);
         this.switchSeasonEpisode(ep);
         this.scheduleAutoHideControls();
@@ -7431,10 +7668,11 @@ export struct PlayerPage {
       }
       return;
     }
-    if (this.hasSeasonEpisodes() && this.detail !== null && this.detail.seasonEpisodes !== undefined) {
+    const eps: VideoSeasonEpisode[] = this.effectiveSeasonEpisodes();
+    if (eps.length > 1) {
       const idx: number = this.currentSeasonEpisodeIndex();
-      if (idx >= 0 && idx < this.detail.seasonEpisodes.length - 1) {
-        const ep: VideoSeasonEpisode = this.detail.seasonEpisodes[idx + 1];
+      if (idx >= 0 && idx < eps.length - 1) {
+        const ep: VideoSeasonEpisode = eps[idx + 1];
         Toast.info('下一集：' + ep.title);
         this.switchSeasonEpisode(ep);
         this.scheduleAutoHideControls();
@@ -7563,14 +7801,15 @@ export struct PlayerPage {
         return;
       }
     }
-    // 3. 视频合集 / 番剧正片
-    if (this.hasSeasonEpisodes() && this.detail !== null && this.detail.seasonEpisodes !== undefined) {
+    // 3. 视频合集 / 系列 / 番剧正片
+    const prevSeasonEps: VideoSeasonEpisode[] = this.effectiveSeasonEpisodes();
+    if (prevSeasonEps.length > 1) {
       const idx: number = this.currentSeasonEpisodeIndex();
       const prevIdx: number = idx > 0
         ? (idx - 1)
-        : (this.playLoopMode === 'list' ? (this.detail.seasonEpisodes.length - 1) : -1);
+        : (this.playLoopMode === 'list' ? (prevSeasonEps.length - 1) : -1);
       if (prevIdx >= 0) {
-        const ep: VideoSeasonEpisode = this.detail.seasonEpisodes[prevIdx];
+        const ep: VideoSeasonEpisode = prevSeasonEps[prevIdx];
         Toast.info('上一集：' + ep.title);
         this.switchSeasonEpisode(ep, true);
         return;
@@ -7625,14 +7864,15 @@ export struct PlayerPage {
         return;
       }
     }
-    // 3. 视频合集 / 番剧正片
-    if (this.hasSeasonEpisodes() && this.detail !== null && this.detail.seasonEpisodes !== undefined) {
+    // 3. 视频合集 / 系列 / 番剧正片
+    const nextSeasonEps: VideoSeasonEpisode[] = this.effectiveSeasonEpisodes();
+    if (nextSeasonEps.length > 1) {
       const idx: number = this.currentSeasonEpisodeIndex();
-      const nextIdx: number = (idx >= 0 && idx + 1 < this.detail.seasonEpisodes.length)
+      const nextIdx: number = (idx >= 0 && idx + 1 < nextSeasonEps.length)
         ? (idx + 1)
         : (this.playLoopMode === 'list' ? 0 : -1);
       if (nextIdx >= 0) {
-        const ep: VideoSeasonEpisode = this.detail.seasonEpisodes[nextIdx];
+        const ep: VideoSeasonEpisode = nextSeasonEps[nextIdx];
         Toast.info('下一集：' + ep.title);
         this.switchSeasonEpisode(ep, true);
         return;
@@ -9423,6 +9663,8 @@ export struct PlayerPage {
       this.lastLiveChatSmoothScrollMs = 0;
       this.pickedLiveMsg = null;
       this.liveScBannerDismissedId = '';
+      this.liveScDismissedIds.clear();
+      this.clearLiveScExpireTimer();
       this.liveHistoryLoadedRoomId = 0;
       this.dmHitBridge.clearLive();
       this.liveClockStartMs = Date.now();
@@ -9608,6 +9850,72 @@ export struct PlayerPage {
       this.liveDanmakuFlushTimer = -1;
     }
     this.clearLiveChatScrollTimers();
+    this.clearLiveScExpireTimer();
+  }
+
+  private clearLiveScExpireTimer(): void {
+    if (this.liveScExpireTimer >= 0) {
+      clearTimeout(this.liveScExpireTimer);
+      this.liveScExpireTimer = -1;
+    }
+  }
+
+  /** 直播醒目留言（SuperChat）自然消失调度：默认展示 8 秒后在全屏与竖屏同步移除 */
+  private scheduleNextLiveScExpire(): void {
+    this.clearLiveScExpireTimer();
+    if (this.pageDisposed || this.liveSuperChats.length === 0) {
+      return;
+    }
+    const now: number = Date.now();
+    const active: LiveSuperChatMsg[] = [];
+    let nextExpireMs: number = 0;
+    for (let i = 0; i < this.liveSuperChats.length; i++) {
+      const item: LiveSuperChatMsg = this.liveSuperChats[i];
+      const exp: number = item.expiresAtMs !== undefined && item.expiresAtMs > 0 ? item.expiresAtMs : (now + 8000);
+      if (exp > now) {
+        active.push(item);
+        if (nextExpireMs === 0 || exp < nextExpireMs) {
+          nextExpireMs = exp;
+        }
+      }
+    }
+    if (active.length !== this.liveSuperChats.length) {
+      this.liveSuperChats = active;
+    }
+    if (nextExpireMs <= 0) {
+      return;
+    }
+    const delay: number = Math.max(120, nextExpireMs - now + 40);
+    this.liveScExpireTimer = setTimeout(() => {
+      this.liveScExpireTimer = -1;
+      if (this.pageDisposed) {
+        return;
+      }
+      this.scheduleNextLiveScExpire();
+    }, delay);
+  }
+
+  /** 全屏/竖屏统一关闭指定醒目留言（彻底移出展示队列，切换横竖屏不再残留） */
+  private dismissLiveSuperChat(scId: string): void {
+    if (scId === '') {
+      return;
+    }
+    this.liveScDismissedIds.add(scId);
+    if (this.liveScDismissedIds.size > 60) {
+      const firstKey = this.liveScDismissedIds.keys().next();
+      if (!firstKey.done) {
+        this.liveScDismissedIds.delete(firstKey.value);
+      }
+    }
+    this.liveScBannerDismissedId = scId;
+    const filtered: LiveSuperChatMsg[] = [];
+    for (let i = 0; i < this.liveSuperChats.length; i++) {
+      if (this.liveSuperChats[i].id !== scId) {
+        filtered.push(this.liveSuperChats[i]);
+      }
+    }
+    this.liveSuperChats = filtered;
+    this.scheduleNextLiveScExpire();
   }
 
   private scheduleLiveDanmakuFlush(): void {
@@ -9696,14 +10004,36 @@ export struct PlayerPage {
         }
       },
       onSuperChat: (sc: LiveSuperChatMsg) => {
-        const nextSc: LiveSuperChatMsg[] = [sc].concat(this.liveSuperChats);
-        if (nextSc.length > 20) {
-          nextSc.length = 20;
+        if (this.liveScDismissedIds.has(sc.id)) {
+          return;
+        }
+        const now: number = Date.now();
+        const stamped: LiveSuperChatMsg = {
+          id: sc.id,
+          uname: sc.uname,
+          uid: sc.uid,
+          face: sc.face,
+          price: sc.price,
+          message: sc.message,
+          bgColor: sc.bgColor,
+          timeSec: sc.timeSec,
+          expiresAtMs: now + 8000
+        };
+        const nextSc: LiveSuperChatMsg[] = [stamped];
+        for (let i = 0; i < this.liveSuperChats.length; i++) {
+          const old: LiveSuperChatMsg = this.liveSuperChats[i];
+          if (old.id !== stamped.id && (old.expiresAtMs === undefined || old.expiresAtMs > now)) {
+            nextSc.push(old);
+            if (nextSc.length >= 20) {
+              break;
+            }
+          }
         }
         this.liveSuperChats = nextSc;
-        if (this.liveScBannerDismissedId === sc.id) {
+        if (this.liveScBannerDismissedId === stamped.id) {
           this.liveScBannerDismissedId = '';
         }
+        this.scheduleNextLiveScExpire();
       },
       onPopularity: (pop: number) => {
         if (pop > 0) {
@@ -10467,6 +10797,12 @@ export struct PlayerPage {
       this.clearOwnerCardStats();
     } else {
       this.requestOwnerCardStats(detail.ownerMid);
+      this.requestOwnerCollections(
+        detail.ownerMid,
+        detail.bvid,
+        detail.title,
+        detail.seasonEpisodes !== undefined && detail.seasonEpisodes.length > 1
+      );
     }
     this.reconcileCommentsUpOwner();
     this.likeCount = detail.likeCount;
@@ -13360,13 +13696,19 @@ export struct PlayerPage {
   private buildSeasonEpDownloadReq(ep: VideoSeasonEpisode, idx: number): OfflineDownloadRequest {
     const d: VideoDetailModel | null = this.detail;
     const sId: number = d !== null ? (d.seasonId ?? 0) : 0;
-    const sTitle: string = d !== null && (d.seasonTitle ?? '') !== ''
-      ? (d.seasonTitle ?? '')
+    const effTitle: string = this.effectiveSeasonTitle().trim();
+    const sTitle: string = effTitle !== ''
+      ? effTitle
       : (d !== null && d.title !== '' ? d.title : '视频合集');
     const epLabel: string = ep.title.trim() !== '' ? ep.title.trim() : ('第 ' + String(idx + 1) + ' 集');
     const isCur: boolean = this.isCurrentSeasonEpisode(ep);
     const folderId: string = this.downloadFolderId;
     const coverUrl: string = ep.cover !== '' ? ep.cover : (d !== null ? d.cover : this.param.cover);
+    const groupKey: string = sId > 0
+      ? ('season:' + String(sId))
+      : (this.matchedSeriesCollection !== null
+        ? ('series:' + String(this.matchedSeriesCollection.id))
+        : ('season_title:' + sTitle));
     return {
       bvid: ep.bvid,
       cid: ep.cid,
@@ -13375,7 +13717,7 @@ export struct PlayerPage {
       title: epLabel,
       partTitle: epLabel,
       partIndex: idx + 1,
-      groupKey: sId > 0 ? ('season:' + String(sId)) : ('season_title:' + sTitle),
+      groupKey: groupKey,
       groupTitle: sTitle,
       cover: coverUrl,
       ownerName: d !== null ? d.ownerName : this.param.ownerName,
@@ -13394,10 +13736,11 @@ export struct PlayerPage {
         return this.buildPartDownloadReq(this.detail.pages[idx], idx);
       }
     }
-    if (this.hasSeasonEpisodes() && this.detail !== null && this.detail.seasonEpisodes !== undefined) {
+    const dlSeasonEps: VideoSeasonEpisode[] = this.effectiveSeasonEpisodes();
+    if (dlSeasonEps.length > 1) {
       const idx: number = this.currentSeasonEpisodeIndex();
-      if (idx >= 0 && idx < this.detail.seasonEpisodes.length) {
-        return this.buildSeasonEpDownloadReq(this.detail.seasonEpisodes[idx], idx);
+      if (idx >= 0 && idx < dlSeasonEps.length) {
+        return this.buildSeasonEpDownloadReq(dlSeasonEps[idx], idx);
       }
     }
     const d: VideoDetailModel | null = this.detail;
@@ -13432,7 +13775,10 @@ export struct PlayerPage {
       if (sId > 0) {
         return 'season:' + String(sId);
       }
-      const sTitle: string = (this.detail.seasonTitle ?? '').trim();
+      if (this.matchedSeriesCollection !== null) {
+        return 'series:' + String(this.matchedSeriesCollection.id);
+      }
+      const sTitle: string = this.effectiveSeasonTitle().trim();
       if (sTitle !== '') {
         return 'season_title:' + sTitle;
       }
@@ -13549,13 +13895,13 @@ export struct PlayerPage {
       videoTitle: this.detail !== null && this.detail.title !== '' ? this.detail.title : this.param.title,
       videoCover: this.detail !== null && this.detail.cover !== '' ? this.detail.cover : this.param.cover,
       videoDurationSec: Math.floor(this.durationMs / 1000),
-      seasonTitle: this.detail !== null ? (this.detail.seasonTitle ?? '视频合集') : '视频合集',
+      seasonTitle: this.effectiveSeasonTitle() !== '' ? this.effectiveSeasonTitle() : '视频合集',
       currentBvid: this.currentBvid,
       currentCid: this.currentCid,
       currentPartIdx: this.currentPartIndex(),
       currentSeasonEpIdx: this.currentSeasonEpisodeIndex(),
       pages: this.detail !== null ? this.detail.pages : [],
-      seasonEpisodes: this.detail !== null && this.detail.seasonEpisodes !== undefined ? this.detail.seasonEpisodes : [],
+      seasonEpisodes: this.effectiveSeasonEpisodes(),
       isCurrentSeasonEpFn: (ep: VideoSeasonEpisode): boolean => this.isCurrentSeasonEpisode(ep),
       onClose: () => {
         this.downloadSheetOpen = false;
@@ -13589,12 +13935,13 @@ export struct PlayerPage {
         OfflineCacheManager.enqueueBatch(reqs, true);
       },
       onCacheAllSeasonEps: () => {
-        if (this.detail === null || this.detail.seasonEpisodes === undefined || this.detail.seasonEpisodes.length === 0) {
+        const eps: VideoSeasonEpisode[] = this.effectiveSeasonEpisodes();
+        if (eps.length === 0) {
           return;
         }
         const reqs: OfflineDownloadRequest[] = [];
-        for (let i = 0; i < this.detail.seasonEpisodes.length; i++) {
-          reqs.push(this.buildSeasonEpDownloadReq(this.detail.seasonEpisodes[i], i));
+        for (let i = 0; i < eps.length; i++) {
+          reqs.push(this.buildSeasonEpDownloadReq(eps[i], i));
         }
         OfflineCacheManager.enqueueBatch(reqs, true);
       },
@@ -15039,22 +15386,18 @@ export struct PlayerPage {
   }
 
   private seasonEpisodesHaveCover(): boolean {
-    if (this.detail === null || this.detail.seasonEpisodes === undefined) {
-      return false;
-    }
-    for (let i = 0; i < this.detail.seasonEpisodes.length; i++) {
-      if (this.detail.seasonEpisodes[i].cover !== '') {
+    const eps: VideoSeasonEpisode[] = this.effectiveSeasonEpisodes();
+    for (let i = 0; i < eps.length; i++) {
+      if (eps[i].cover !== '') {
         return true;
       }
     }
     return false;
   }
   private currentSeasonEpisodeIndex(): number {
-    if (this.detail === null || this.detail.seasonEpisodes === undefined) {
-      return 0;
-    }
-    for (let i = 0; i < this.detail.seasonEpisodes.length; i++) {
-      const ep: VideoSeasonEpisode = this.detail.seasonEpisodes[i];
+    const eps: VideoSeasonEpisode[] = this.effectiveSeasonEpisodes();
+    for (let i = 0; i < eps.length; i++) {
+      const ep: VideoSeasonEpisode = eps[i];
       if (this.isCurrentSeasonEpisode(ep)) {
         return i;
       }
@@ -15146,7 +15489,7 @@ export struct PlayerPage {
       hasChapters: this.hasChapters(),
       isBangumi: this.detail !== null && this.detail.isBangumi === true,
       videoTitle: this.detail !== null ? this.detail.title : '',
-      seasonTitle: this.detail !== null ? (this.detail.seasonTitle ?? '视频合集') : '视频合集',
+      seasonTitle: this.effectiveSeasonTitle() !== '' ? this.effectiveSeasonTitle() : '视频合集',
       currentBvid: this.currentBvid,
       currentCid: this.currentCid,
       currentQuality: this.currentQuality,
@@ -15154,7 +15497,7 @@ export struct PlayerPage {
       currentSeasonEpIdx: this.currentSeasonEpisodeIndex(),
       activeChapterIdx: this.activeChapterIdx,
       pages: this.detail !== null ? this.detail.pages : [],
-      seasonEpisodes: this.detail !== null && this.detail.seasonEpisodes !== undefined ? this.detail.seasonEpisodes : [],
+      seasonEpisodes: this.effectiveSeasonEpisodes(),
       viewPoints: this.viewPoints,
       episodeSortDesc: this.episodeSortDesc,
       chapterRangeLabelFn: (vp: VideoViewPoint, idx: number): string => this.chapterRangeLabel(vp, idx),
@@ -18824,11 +19167,15 @@ export struct PlayerPage {
       currentPartIdx: this.currentPartIndex(),
       viewPoints: this.viewPoints,
       activeChapterIdx: this.activeChapterIdx,
-      seasonTitle: this.detail !== null && this.detail.seasonTitle !== undefined ? this.detail.seasonTitle : '',
-      seasonEpisodes: this.detail !== null && this.detail.seasonEpisodes !== undefined ? this.detail.seasonEpisodes : [],
+      seasonTitle: this.effectiveSeasonTitle(),
+      seasonBadgeText: this.effectiveSeasonBadgeText(),
+      seasonCanOpenAll: this.matchedSeriesCollection !== null &&
+        (this.detail === null || this.detail.seasonEpisodes === undefined || this.detail.seasonEpisodes.length === 0),
+      seasonEpisodes: this.effectiveSeasonEpisodes(),
       currentSeasonEpIdx: this.currentSeasonEpisodeIndex(),
       seasonHasCover: this.seasonEpisodesHaveCover(),
       episodeSortDesc: this.episodeSortDesc,
+      ownerCollections: this.ownerCollections,
       videoTags: this.videoTags,
       related: this.related,
       relatedCols: isDual ? 1 : this.relatedGridCols(),
@@ -18942,6 +19289,12 @@ export struct PlayerPage {
       },
       onToggleEpisodeSort: () => {
         this.toggleEpisodeSortOrder();
+      },
+      onOpenOwnerCollection: (col: UpCollectionItem | null) => {
+        this.openOwnerCollection(col);
+      },
+      onOpenSeasonFullList: () => {
+        this.openMatchedSeriesFullList();
       },
       onOpenTagSearch: (tag: string) => {
         HeroTransition.clearPendingSearchSource();
@@ -21658,7 +22011,7 @@ export struct PlayerPage {
               bgColor: this.liveSuperChats[0].bgColor,
               onDismiss: () => {
                 if (this.liveSuperChats.length > 0) {
-                  this.liveScBannerDismissedId = this.liveSuperChats[0].id;
+                  this.dismissLiveSuperChat(this.liveSuperChats[0].id);
                 }
               }
             })
@@ -21785,6 +22138,7 @@ export struct PlayerPage {
             anchorDisplayName: PrefsStore.formatUpName(this.resolvedLiveAnchorMid(), this.resolvedLiveAnchorName()),
             anchorSubtitle: this.liveAnchorSubtitleText(),
             ownerFollowed: this.ownerFollowed,
+            anchorHasLiveReplay: this.ownerHasLiveReplay,
             liveWsConnected: this.liveWsConnected,
             livePopularity: this.livePopularity,
             liveWsStatus: this.liveWsStatus,
@@ -21807,10 +22161,16 @@ export struct PlayerPage {
             liveChatDraft: this.liveChatDraft,
             liveChatScroller: this.liveChatScroller,
             onOpenAnchorSpace: () => {
-              this.openLiveAnchorSpace();
+              this.openLiveAnchorSpace(false);
+            },
+            onOpenAnchorReplay: () => {
+              this.openLiveAnchorSpace(true);
             },
             onToggleFollow: () => {
               this.toggleOwnerFollow();
+            },
+            onDismissSuperChat: (scId: string) => {
+              this.dismissLiveSuperChat(scId);
             },
             onReconnectWs: () => {
               const rid: number = this.liveRealRoomId > 0 ? this.liveRealRoomId : (this.param.roomId ?? 0);

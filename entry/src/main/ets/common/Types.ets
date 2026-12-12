@@ -69,6 +69,11 @@ export interface UpSpaceRouteParam {
   mid: number;
   name: string;
   face: string;
+  initialTab?: string;
+  initialCollectionId?: number;
+  initialCollectionKind?: string;
+  initialCollectionTitle?: string;
+  preferLiveReplay?: boolean;
 }
 
 export interface FavDetailRouteParam {
@@ -681,6 +686,7 @@ export interface LiveSuperChatMsg {
   message: string;
   bgColor: string;
   timeSec: number;
+  expiresAtMs?: number;
 }
 
 export interface LiveQualityOption {

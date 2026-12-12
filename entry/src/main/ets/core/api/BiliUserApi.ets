@@ -243,6 +243,14 @@ export interface UpCollectionItem {
   description: string;
   total: number;
   updateTime: number;
+  isLiveReplay?: boolean;
+}
+
+interface UpCollectionsCacheEntry {
+  items: UpCollectionItem[];
+  totalCount: number;
+  hasMore: boolean;
+  ts: number;
 }
 
 export interface UpCollectionsPage {
@@ -1549,6 +1557,214 @@ function parseWhisperMessageContent(msgType: number, rawC: string): ParsedWhispe
 }
 
 export class BiliUserApi {
+  private static upCollectionsCache: Map<number, UpCollectionsCacheEntry> = new Map<number, UpCollectionsCacheEntry>();
+
+  private static isLiveReplayCollectionMeta(kind: string, title: string, rawName: string, creator: string): boolean {
+    if (kind !== 'series') {
+      return false;
+    }
+    const merged: string = (title + ' ' + rawName).toLowerCase();
+    if (merged.indexOf('直播回放') >= 0) {
+      return true;
+    }
+    return creator === 'auto' && merged.indexOf('回放') >= 0;
+  }
+
+  private static appendCollectionsFromListsObj(
+    listsObj: Record<string, Object>,
+    mid: number,
+    out: UpCollectionItem[],
+    seen: Set<string>,
+    onlySeries: boolean
+  ): number {
+    let added: number = 0;
+    if (!onlySeries) {
+      const seasonsList = listsObj['seasons_list'];
+      if (Array.isArray(seasonsList)) {
+        for (let i = 0; i < seasonsList.length; i++) {
+          const entry: Record<string, Object> | null = asObj(seasonsList[i] as Object);
+          const meta: Record<string, Object> | null = entry !== null ? asObj(entry['meta']) : null;
+          if (meta === null) {
+            continue;
+          }
+          const sid: number = asNum(meta['season_id']);
+          if (sid <= 0) {
+            continue;
+          }
+          const key: string = 'season_' + String(sid);
+          if (seen.has(key)) {
+            continue;
+          }
+          seen.add(key);
+          const rawName: string = asStr(meta['name']).trim();
+          const titleField: string = asStr(meta['title']).trim();
+          const cleaned: string = titleField !== ''
+            ? titleField
+            : rawName.replace(/^合集[·・.\s]+/, '').trim();
+          let coverRaw: string = asStr(meta['cover']).trim();
+          if (coverRaw === '' && entry !== null && Array.isArray(entry['archives'])) {
+            const arcs: Object[] = entry['archives'] as Object[];
+            if (arcs.length > 0) {
+              const a0: Record<string, Object> | null = asObj(arcs[0]);
+              if (a0 !== null) {
+                coverRaw = asStr(a0['pic']).trim();
+              }
+            }
+          }
+          out.push({
+            id: sid,
+            kind: 'season',
+            mid: asNum(meta['mid'], mid),
+            title: cleaned !== '' ? cleaned : (rawName !== '' ? rawName : ('合集 #' + sid)),
+            rawName: rawName !== '' ? rawName : cleaned,
+            cover: Format.imgUrl(coverRaw, 480),
+            description: asStr(meta['description']).trim(),
+            total: Math.max(0, Math.floor(asNum(meta['total'], 0))),
+            updateTime: asNum(meta['ptime'], 0),
+            isLiveReplay: false
+          });
+          added += 1;
+        }
+      }
+    }
+
+    const seriesList = listsObj['series_list'];
+    if (Array.isArray(seriesList)) {
+      for (let i = 0; i < seriesList.length; i++) {
+        const entry: Record<string, Object> | null = asObj(seriesList[i] as Object);
+        const meta: Record<string, Object> | null = entry !== null ? asObj(entry['meta']) : null;
+        if (meta === null) {
+          continue;
+        }
+        const rid: number = asNum(meta['series_id']);
+        if (rid <= 0) {
+          continue;
+        }
+        const key: string = 'series_' + String(rid);
+        if (seen.has(key)) {
+          continue;
+        }
+        seen.add(key);
+        const rawName: string = asStr(meta['name']).trim();
+        const creator: string = asStr(meta['creator']).trim().toLowerCase();
+        let coverRaw: string = asStr(meta['cover']).trim();
+        if (coverRaw === '' && entry !== null && Array.isArray(entry['archives'])) {
+          const arcs: Object[] = entry['archives'] as Object[];
+          if (arcs.length > 0) {
+            const a0: Record<string, Object> | null = asObj(arcs[0]);
+            if (a0 !== null) {
+              coverRaw = asStr(a0['pic']).trim();
+            }
+          }
+        }
+        const finalTitle: string = rawName !== '' ? rawName : ('系列 #' + rid);
+        out.push({
+          id: rid,
+          kind: 'series',
+          mid: asNum(meta['mid'], mid),
+          title: finalTitle,
+          rawName: finalTitle,
+          cover: Format.imgUrl(coverRaw, 480),
+          description: asStr(meta['description']).trim(),
+          total: Math.max(0, Math.floor(asNum(meta['total'], 0))),
+          updateTime: asNum(meta['last_update_ts'], 0) || asNum(meta['mtime'], 0) || asNum(meta['ctime'], 0),
+          isLiveReplay: BiliUserApi.isLiveReplayCollectionMeta('series', finalTitle, rawName, creator)
+        });
+        added += 1;
+      }
+    }
+    return added;
+  }
+
+  private static async fetchUpCollectionsFromAppFallback(mid: number): Promise<UpCollectionsPage> {
+    const appRes: HttpJsonResult = await BiliHttp.getJson(
+      'https://app.bilibili.com/x/v2/space',
+      signBiliAppParams({ 'vmid': String(mid) }),
+      { 'user-agent': BILI_APP_UA }
+    );
+    if (!appRes.ok || appRes.raw === null) {
+      return { items: [], hasMore: false, totalCount: 0, ok: false };
+    }
+    const ad: Record<string, Object> | null = asObj(appRes.raw['data']);
+    if (ad === null) {
+      return { items: [], hasMore: false, totalCount: 0, ok: true };
+    }
+    const out: UpCollectionItem[] = [];
+    const seen: Set<string> = new Set<string>();
+    const ugcSeasonObj: Record<string, Object> | null = asObj(ad['ugc_season']);
+    const ugcItems = ugcSeasonObj !== null ? ugcSeasonObj['item'] : undefined;
+    if (Array.isArray(ugcItems)) {
+      for (let i = 0; i < ugcItems.length; i++) {
+        const entry: Record<string, Object> | null = asObj(ugcItems[i] as Object);
+        if (entry === null) {
+          continue;
+        }
+        const sid: number = asNum(entry['season_id']) || asNum(entry['param']);
+        if (sid <= 0) {
+          continue;
+        }
+        const key: string = 'season_' + String(sid);
+        if (seen.has(key)) {
+          continue;
+        }
+        seen.add(key);
+        const rawTitle: string = asStr(entry['title']).trim();
+        const cleaned: string = rawTitle.replace(/^合集[·・.\s]+/, '').trim();
+        out.push({
+          id: sid,
+          kind: 'season',
+          mid: mid,
+          title: cleaned !== '' ? cleaned : (rawTitle !== '' ? rawTitle : ('合集 #' + sid)),
+          rawName: rawTitle !== '' ? rawTitle : cleaned,
+          cover: Format.imgUrl(asStr(entry['cover']).trim(), 480),
+          description: '',
+          total: Math.max(0, Math.floor(asNum(entry['count'], 0))),
+          updateTime: asNum(entry['mtime'], 0),
+          isLiveReplay: false
+        });
+      }
+    }
+    const seriesObj: Record<string, Object> | null = asObj(ad['series']);
+    const seriesItems = seriesObj !== null ? seriesObj['item'] : undefined;
+    if (Array.isArray(seriesItems)) {
+      for (let i = 0; i < seriesItems.length; i++) {
+        const entry: Record<string, Object> | null = asObj(seriesItems[i] as Object);
+        if (entry === null) {
+          continue;
+        }
+        const rid: number = asNum(entry['series_id']);
+        if (rid <= 0) {
+          continue;
+        }
+        const key: string = 'series_' + String(rid);
+        if (seen.has(key)) {
+          continue;
+        }
+        seen.add(key);
+        const rawName: string = asStr(entry['name']).trim();
+        const finalTitle: string = rawName !== '' ? rawName : ('系列 #' + rid);
+        out.push({
+          id: rid,
+          kind: 'series',
+          mid: mid,
+          title: finalTitle,
+          rawName: finalTitle,
+          cover: '',
+          description: '',
+          total: 0,
+          updateTime: 0,
+          isLiveReplay: BiliUserApi.isLiveReplayCollectionMeta('series', finalTitle, rawName, '')
+        });
+      }
+    }
+    return {
+      items: out,
+      hasMore: false,
+      totalCount: out.length,
+      ok: true
+    };
+  }
+
   private static appendPortalUps(
     rawList: Object | undefined,
     liveByMid: Map<number, DynamicLiveUpItem>,
@@ -4476,7 +4692,7 @@ export class BiliUserApi {
     };
   }
 
-  /** 拉取指定 UP 主空间的全部合集（seasons）与视频列表/系列（series） */
+  /** 拉取指定 UP 主空间的全部合集（seasons）与系列（series，含直播回放）；第 1 页若合集满页则自动补拉尾部系列避免直播回放漏展 */
   static async fetchUpCollectionsPage(
     mid: number,
     page: number = 1,
@@ -4485,13 +4701,14 @@ export class BiliUserApi {
     if (mid <= 0) {
       return { items: [], hasMore: false, totalCount: 0, ok: true };
     }
+    const safePageSize: number = Math.max(1, Math.min(20, Math.floor(pageSize)));
     const refHdr: Record<string, string> = {
       'referer': 'https://space.bilibili.com/' + String(mid) + '/channel/collectiondetail'
     };
     const params: Record<string, string> = {
       'mid': String(mid),
       'page_num': String(page),
-      'page_size': String(pageSize)
+      'page_size': String(safePageSize)
     };
     let res: HttpJsonResult = await BiliHttp.getJson(
       BILI_API_BASE + '/x/polymer/web-space/seasons_series_list',
@@ -4504,123 +4721,125 @@ export class BiliUserApi {
         {
           'mid': String(mid),
           'page_num': String(page),
-          'page_size': String(pageSize),
+          'page_size': String(safePageSize),
           'web_location': '1550101'
         },
         refHdr
       );
     }
+    if ((!res.ok || res.raw === null) && page === 1) {
+      res = await BiliHttp.getJson(
+        BILI_API_BASE + '/x/polymer/web-space/home/seasons_series',
+        params,
+        { 'referer': 'https://space.bilibili.com/' + String(mid) + '/' }
+      );
+    }
     if (!res.ok || res.raw === null) {
+      if (page === 1) {
+        return await BiliUserApi.fetchUpCollectionsFromAppFallback(mid);
+      }
       return { items: [], hasMore: false, totalCount: 0, ok: false };
     }
     const data: Record<string, Object> | null = asObj(res.raw['data']);
     const listsObj: Record<string, Object> | null = data !== null ? asObj(data['items_lists']) : null;
     if (listsObj === null) {
+      if (page === 1) {
+        return await BiliUserApi.fetchUpCollectionsFromAppFallback(mid);
+      }
       return { items: [], hasMore: false, totalCount: 0, ok: true };
     }
     const pageObj: Record<string, Object> | null = asObj(listsObj['page']);
     const totalCount: number = pageObj !== null ? Math.max(0, Math.floor(asNum(pageObj['total'], 0))) : 0;
     const out: UpCollectionItem[] = [];
     const seen: Set<string> = new Set<string>();
+    BiliUserApi.appendCollectionsFromListsObj(listsObj, mid, out, seen, false);
 
-    const seasonsList = listsObj['seasons_list'];
-    if (Array.isArray(seasonsList)) {
-      for (let i = 0; i < seasonsList.length; i++) {
-        const entry: Record<string, Object> | null = asObj(seasonsList[i] as Object);
-        const meta: Record<string, Object> | null = entry !== null ? asObj(entry['meta']) : null;
-        if (meta === null) {
-          continue;
+    // B 站 seasons_series_list 按「全部合集 -> 全部系列」顺序分页，合集 >= 20 个时首屏会完全看不到「系列」与「直播回放」；
+    // 第 1 页若尚未出现任何 series 且仍有后续分页，则自动补拉 home/seasons_series 或尾页把系列/直播回放前置暴露出来。
+    if (page === 1 && totalCount > safePageSize) {
+      let hasSeries: boolean = false;
+      for (let i = 0; i < out.length; i++) {
+        if (out[i].kind === 'series') {
+          hasSeries = true;
+          break;
         }
-        const sid: number = asNum(meta['season_id']);
-        if (sid <= 0) {
-          continue;
+      }
+      if (!hasSeries) {
+        let addedSeries: number = 0;
+        const homeRes: HttpJsonResult = await BiliHttp.getJson(
+          BILI_API_BASE + '/x/polymer/web-space/home/seasons_series',
+          { 'mid': String(mid), 'page_num': '1', 'page_size': '20' },
+          { 'referer': 'https://space.bilibili.com/' + String(mid) + '/' }
+        );
+        if (homeRes.ok && homeRes.raw !== null) {
+          const hData: Record<string, Object> | null = asObj(homeRes.raw['data']);
+          const hLists: Record<string, Object> | null = hData !== null ? asObj(hData['items_lists']) : null;
+          if (hLists !== null) {
+            addedSeries = BiliUserApi.appendCollectionsFromListsObj(hLists, mid, out, seen, true);
+          }
         }
-        const key: string = 'season_' + String(sid);
-        if (seen.has(key)) {
-          continue;
-        }
-        seen.add(key);
-        const rawName: string = asStr(meta['name']).trim();
-        const titleField: string = asStr(meta['title']).trim();
-        const cleaned: string = titleField !== ''
-          ? titleField
-          : rawName.replace(/^合集[·・.\s]+/, '').trim();
-        let coverRaw: string = asStr(meta['cover']).trim();
-        if (coverRaw === '' && entry !== null && Array.isArray(entry['archives'])) {
-          const arcs: Object[] = entry['archives'] as Object[];
-          if (arcs.length > 0) {
-            const a0: Record<string, Object> | null = asObj(arcs[0]);
-            if (a0 !== null) {
-              coverRaw = asStr(a0['pic']).trim();
+        if (addedSeries === 0) {
+          const lastPage: number = Math.ceil(totalCount / safePageSize);
+          if (lastPage >= 2 && lastPage <= 10) {
+            const tailRes: HttpJsonResult = await BiliHttp.getJson(
+              BILI_API_BASE + '/x/polymer/web-space/seasons_series_list',
+              { 'mid': String(mid), 'page_num': String(lastPage), 'page_size': String(safePageSize) },
+              refHdr
+            );
+            if (tailRes.ok && tailRes.raw !== null) {
+              const tData: Record<string, Object> | null = asObj(tailRes.raw['data']);
+              const tLists: Record<string, Object> | null = tData !== null ? asObj(tData['items_lists']) : null;
+              if (tLists !== null) {
+                addedSeries = BiliUserApi.appendCollectionsFromListsObj(tLists, mid, out, seen, true);
+              }
             }
           }
         }
-        out.push({
-          id: sid,
-          kind: 'season',
-          mid: asNum(meta['mid'], mid),
-          title: cleaned !== '' ? cleaned : (rawName !== '' ? rawName : ('合集 #' + sid)),
-          rawName: rawName !== '' ? rawName : cleaned,
-          cover: Format.imgUrl(coverRaw, 480),
-          description: asStr(meta['description']).trim(),
-          total: Math.max(0, Math.floor(asNum(meta['total'], 0))),
-          updateTime: asNum(meta['ptime'], 0)
-        });
       }
     }
 
-    const seriesList = listsObj['series_list'];
-    if (Array.isArray(seriesList)) {
-      for (let i = 0; i < seriesList.length; i++) {
-        const entry: Record<string, Object> | null = asObj(seriesList[i] as Object);
-        const meta: Record<string, Object> | null = entry !== null ? asObj(entry['meta']) : null;
-        if (meta === null) {
-          continue;
+    const hasMore: boolean = out.length > 0 && (totalCount > 0 ? (page * safePageSize < totalCount) : (out.length >= safePageSize));
+    const finalTotal: number = totalCount > 0 ? Math.max(totalCount, out.length) : out.length;
+    if (page === 1) {
+      if (BiliUserApi.upCollectionsCache.size >= 30) {
+        const firstKey = BiliUserApi.upCollectionsCache.keys().next();
+        if (!firstKey.done) {
+          BiliUserApi.upCollectionsCache.delete(firstKey.value);
         }
-        const rid: number = asNum(meta['series_id']);
-        if (rid <= 0) {
-          continue;
-        }
-        const key: string = 'series_' + String(rid);
-        if (seen.has(key)) {
-          continue;
-        }
-        seen.add(key);
-        const rawName: string = asStr(meta['name']).trim();
-        let coverRaw: string = asStr(meta['cover']).trim();
-        if (coverRaw === '' && entry !== null && Array.isArray(entry['archives'])) {
-          const arcs: Object[] = entry['archives'] as Object[];
-          if (arcs.length > 0) {
-            const a0: Record<string, Object> | null = asObj(arcs[0]);
-            if (a0 !== null) {
-              coverRaw = asStr(a0['pic']).trim();
-            }
-          }
-        }
-        out.push({
-          id: rid,
-          kind: 'series',
-          mid: asNum(meta['mid'], mid),
-          title: rawName !== '' ? rawName : ('列表 #' + rid),
-          rawName: rawName !== '' ? rawName : ('列表 #' + rid),
-          cover: Format.imgUrl(coverRaw, 480),
-          description: asStr(meta['description']).trim(),
-          total: Math.max(0, Math.floor(asNum(meta['total'], 0))),
-          updateTime: asNum(meta['last_update_ts'], 0) || asNum(meta['mtime'], 0) || asNum(meta['ctime'], 0)
-        });
       }
+      BiliUserApi.upCollectionsCache.set(mid, {
+        items: out.slice(),
+        totalCount: finalTotal,
+        hasMore: hasMore,
+        ts: Date.now()
+      });
     }
-
-    const hasMore: boolean = out.length > 0 && (totalCount > 0 ? (page * pageSize < totalCount) : (out.length >= pageSize));
     return {
       items: out,
       hasMore: hasMore,
-      totalCount: totalCount > 0 ? totalCount : out.length,
+      totalCount: finalTotal,
       ok: true
     };
   }
 
-  /** 拉取指定合集（season）或视频列表（series）内的投稿视频分页 */
+  /** 带 3 分钟内存缓存的 UP 主合集与系列摘要拉取（供播放页/直播间快捷入口与直播回放匹配复用） */
+  static async fetchUpCollectionsSummary(mid: number): Promise<UpCollectionsPage> {
+    if (mid <= 0) {
+      return { items: [], hasMore: false, totalCount: 0, ok: true };
+    }
+    const cached: UpCollectionsCacheEntry | undefined = BiliUserApi.upCollectionsCache.get(mid);
+    if (cached !== undefined && (Date.now() - cached.ts) < 180000) {
+      return {
+        items: cached.items.slice(),
+        hasMore: cached.hasMore,
+        totalCount: cached.totalCount,
+        ok: true
+      };
+    }
+    return await BiliUserApi.fetchUpCollectionsPage(mid, 1, 20);
+  }
+
+  /** 拉取指定合集（season）或系列（series，含直播回放）内的投稿视频分页 */
   static async fetchUpCollectionVideosPage(
     mid: number,
     collectionId: number,
@@ -4648,6 +4867,25 @@ export class BiliUserApi {
       res = await BiliHttp.getJson(BILI_API_BASE + '/x/series/archives', sp, refHdr);
       if (!res.ok || res.raw === null) {
         res = await BiliHttp.getWbiJson(BILI_API_BASE + '/x/series/archives', sp, refHdr);
+      }
+      // 兜底：部分特殊系列/直播回放若在 only_normal=true 下返回空列表，则放宽为 only_normal=false 重试一次
+      if (res.ok && res.raw !== null && page === 1) {
+        const dCheck: Record<string, Object> | null = asObj(res.raw['data']);
+        const aCheck = dCheck !== null ? dCheck['archives'] : undefined;
+        if (!Array.isArray(aCheck) || aCheck.length === 0) {
+          const spAll: Record<string, string> = {
+            'mid': String(mid),
+            'series_id': String(collectionId),
+            'only_normal': 'false',
+            'sort': reverse ? 'asc' : 'desc',
+            'pn': String(page),
+            'ps': String(pageSize)
+          };
+          const retryRes: HttpJsonResult = await BiliHttp.getJson(BILI_API_BASE + '/x/series/archives', spAll, refHdr);
+          if (retryRes.ok && retryRes.raw !== null) {
+            res = retryRes;
+          }
+        }
       }
     } else {
       const sp: Record<string, string> = {
