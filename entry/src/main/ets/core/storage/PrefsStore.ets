@@ -973,32 +973,8 @@ export class PrefsStore {
   }
 
   static isPrivacyAccepted(): boolean {
-    if (PrefsStore.pref !== null) {
-      try {
-        if (PrefsStore.pref.hasSync(PRIVACY_ACCEPTED_KEY)) {
-          return PrefsStore.getBool(PRIVACY_ACCEPTED_KEY, false);
-        }
-      } catch (_e) {
-      }
-    }
-    // 兼容已安装老版本升级用户：若本地已有历史设置或登录凭据备份，自动视作已同意，避免升级弹窗打断；
-    // 全新安装（包括应用市场/邀测首审环境）上述本地数据均为空，必弹出隐私政策门禁且零联网。
-    let hasLegacyData: boolean = false;
-    if (PrefsStore.getStr(SETTINGS_JSON_KEY, '') !== '') {
-      hasLegacyData = true;
-    } else if (PrefsStore.authBackupPath !== '') {
-      try {
-        if (fileIo.accessSync(PrefsStore.authBackupPath)) {
-          hasLegacyData = true;
-        }
-      } catch (_fe) {
-      }
-    }
-    if (hasLegacyData) {
-      PrefsStore.setPrivacyAccepted(true);
-      return true;
-    }
-    return false;
+    // 使用 AGC 标准化隐私声明托管服务时，首启由系统统一展示标准化隐私弹窗，应用内不再重复弹出自定义首启遮罩
+    return true;
   }
 
   static setPrivacyAccepted(accepted: boolean): void {
