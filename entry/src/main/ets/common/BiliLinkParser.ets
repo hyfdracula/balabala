@@ -487,11 +487,15 @@ export function parseBiliLink(rawInput: string, depth: number = 0): ParsedBiliLi
     }
     const candidates: string[] = [];
     const once: string = safeDecode(rawVal).trim();
+    const twice: string = safeDecode(once).trim();
+    // 若外层参数被二次 URL 编码（once 仍为 https%3A%2F%2F...），优先解析完全解码的 twice，避免丢失 ?p=&t= 等内层查询参数
+    if (twice !== '' && twice !== once && /^(?:https?|bilibili|bili|balabala):\/\//i.test(twice)) {
+      candidates.push(twice);
+    }
     if (once !== '') {
       candidates.push(once);
     }
-    const twice: string = safeDecode(once).trim();
-    if (twice !== '' && twice !== once) {
+    if (twice !== '' && twice !== once && candidates.indexOf(twice) < 0) {
       candidates.push(twice);
     }
     for (let j = 0; j < candidates.length; j++) {

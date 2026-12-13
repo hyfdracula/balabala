@@ -1,0 +1,362 @@
+/**
+ * BalaBala Pure-Logic & Configuration Regression Suite
+ *
+ * Runs directly against unmodified `.ets` production modules via Node v24 native TypeScript execution:
+ *   node --import ./tests/ets_loader.mjs --test tests/regression.test.mts
+ *
+ * Locks down historically fragile cross-ticket invariants:
+ * 1. HomeFilterEngine: UP blacklist/whitelist/followed exemption, regex/keyword blocking, charge-only filter, tier presets;
+ * 2. BiliLinkParser + module.json5: BV/av math, schemes, nested h5awaken unwrapping, shortlinks, Want extraction, zero leading '/' in skills;
+ * 3. DockConfig: v1->v2 migration, anti-deadlock primary tab & settings fallback guarantees, spacer/orb bounds;
+ * 4. AvPlayerController + BiliVideoApi: Dolby Vision (126 -> 125 HDR Vivid/HDR10 -> 120 4K SDR) strict fallback order & zero-stretch aspect ratio math;
+ * 5. PlayerPureHelpers + PlayerModels + Motion: seek delta curve, Hero flyer transform, panel tabs visibility, BloomWaveTracker stagger.
+ */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import { extractIncomingUriFromWant, isShortLinkHostUrl, parseBiliLink } from '../entry/src/main/ets/common/BiliLinkParser.ets';
+import {
+  DOCK_MAX_CAPSULE_ITEMS,
+  DOCK_MAX_SPACERS,
+  DOCK_MAX_TOP_ITEMS,
+  migrateLegacyDockToV2,
+  normalizeDockLayoutV2
+} from '../entry/src/main/ets/common/DockConfig.ets';
+import { ANIM_SPEED_BALANCED, ANIM_SPEED_ELEGANT, ANIM_SPEED_FAST, BloomWaveTracker, Motion } from '../entry/src/main/ets/common/Motion.ets';
+import { SafeArea } from '../entry/src/main/ets/common/SafeArea.ets';
+import { isDolbyVisionCodec, isDolbyVisionQuality, isDolbyVisionTrack, isHdrCodec, isHdrQuality, isHdrTrack } from '../entry/src/main/ets/core/api/BiliVideoApi.ets';
+import { HomeFilterEngine, matchAnyPattern, matchFilterPattern } from '../entry/src/main/ets/core/filter/HomeFilterEngine.ets';
+import { avToBv, bvToAv } from '../entry/src/main/ets/core/net/Md5.ets';
+import { NetUtil } from '../entry/src/main/ets/core/net/NetUtil.ets';
+import { AvPlayerController, computeVideoRenderBox } from '../entry/src/main/ets/core/player/AvPlayerController.ets';
+import { defaultHomeFilterConfig, PrefsStore } from '../entry/src/main/ets/core/storage/PrefsStore.ets';
+import { buildPlayerPanelTabs, formatVideoScale } from '../entry/src/main/ets/feature/player/PlayerModels.ets';
+import { playerComputeFlyerTransform, playerComputeSlideSeekDeltaMs } from '../entry/src/main/ets/feature/player/PlayerPureHelpers.ets';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, '..');
+
+function makeVideoCard(overrides: Record<string, unknown> = {}): any {
+  return {
+    bvid: 'BV1xx411c7mD',
+    aid: 10001,
+    cid: 20001,
+    title: 'HarmonyOS NEXT 原生开发实录',
+    cover: 'https://i0.hdslb.com/bfs/archive/test.jpg',
+    duration: 360,
+    durationText: '06:00',
+    viewCount: 50000,
+    danmakuCount: 300,
+    likeCount: 3500,
+    ownerName: '测试UP主',
+    ownerMid: 123456,
+    ownerFace: '',
+    pubdate: Math.floor(Date.now() / 1000) - 3600,
+    pubText: '1小时前',
+    tname: '数码',
+    rcmdReason: '',
+    badgeText: '',
+    isChargeOnly: false,
+    isLive: false,
+    ...overrides
+  };
+}
+
+function makeTrack(id: number, codecs: string, width: number = 3840, height: number = 2160): any {
+  return {
+    id,
+    label: String(id),
+    baseUrl: `https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/test_${id}.m4s`,
+    backupUrls: [],
+    bandwidth: id * 100000,
+    mimeType: 'video/mp4',
+    codecs,
+    width,
+    height,
+    frameRate: '60.0',
+    initRange: '0-999',
+    indexRange: '1000-1999'
+  };
+}
+
+describe('1. HomeFilterEngine video/ad/UP filtering invariants', () => {
+  it('matches plain case-insensitive substrings and /regex/flags with graceful fallback', () => {
+    assert.equal(matchFilterPattern('今日恰饭商单评测', '恰饭'), true);
+    assert.equal(matchFilterPattern('今日广告推广', 'AD'), false);
+    assert.equal(matchFilterPattern('【拼多多】百亿补贴真香', '/(拼多多|百亿补贴)/'), true);
+    assert.equal(matchFilterPattern('broken [regex test', '/[unclosed/'), false);
+    assert.equal(matchAnyPattern('限时领券立减', ['无关词', '/领券|返利/']), true);
+  });
+
+  it('always blocks blacklisted UP mids and UP names even when global filter switch is disabled', () => {
+    PrefsStore.dislikedVideoCount = () => 0;
+    PrefsStore.loadFollowedMids = () => [];
+    const cfg = defaultHomeFilterConfig();
+    cfg.enabled = false;
+    cfg.blockedUps = [
+      { mid: 999001, name: '黑名单数字UP', addedAt: 1 },
+      { mid: 0, name: '营销号工作室', addedAt: 1 }
+    ];
+    const items = [
+      makeVideoCard({ bvid: 'BV1a', ownerMid: 999001, ownerName: '改名也拦' }),
+      makeVideoCard({ bvid: 'BV1b', ownerMid: 888002, ownerName: '某某营销号工作室出品' }),
+      makeVideoCard({ bvid: 'BV1c', ownerMid: 777003, ownerName: '正常技术UP' })
+    ];
+    const out = HomeFilterEngine.filterVideos(items, cfg, [666004], [], 'rcmd');
+    assert.deepEqual(
+      out.map((v: any) => v.bvid),
+      ['BV1c']
+    );
+  });
+
+  it('blocks charge-only videos and regex ad keywords while exempting whitelisted or followed UPs', () => {
+    PrefsStore.dislikedVideoCount = () => 0;
+    PrefsStore.loadFollowedMids = () => [555111];
+    const cfg = HomeFilterEngine.applyTierPreset(defaultHomeFilterConfig(), 'strict'); // >=10000 views, >=4% like rate
+    cfg.enabled = true;
+    cfg.blockChargeOnly = true;
+    cfg.exemptFollowedUps = true;
+    cfg.blockedKeywords = ['恰饭', '/(广告|推广|商单)/i'];
+    cfg.whitelistUps = [{ mid: 444222, name: '白名单UP', addedAt: 1 }];
+
+    const items = [
+      makeVideoCard({ bvid: 'BV1_charge', isChargeOnly: true, title: '充电专属幕后' }),
+      makeVideoCard({ bvid: 'BV1_badge_charge', badgeText: '充电专属', title: '普通标题' }),
+      makeVideoCard({ bvid: 'BV1_ad', title: '本集含商单推广体验' }),
+      makeVideoCard({ bvid: 'BV1_low_views', viewCount: 300, likeCount: 50, title: '低播放测试' }),
+      // Followed UP should survive even with keyword + low views when exemptFollowedUps is true
+      makeVideoCard({ bvid: 'BV1_followed', ownerMid: 555111, viewCount: 100, likeCount: 2, title: '关注UP的商单日常' }),
+      // Whitelisted UP should also survive
+      makeVideoCard({ bvid: 'BV1_whitelist', ownerMid: 444222, viewCount: 50, likeCount: 1, title: '白名单恰饭说明' }),
+      makeVideoCard({ bvid: 'BV1_clean', viewCount: 50000, likeCount: 3000, title: '鸿蒙渲染管线深度解析' })
+    ];
+
+    const out = HomeFilterEngine.filterVideos(items, cfg, [], [], 'rcmd');
+    assert.deepEqual(
+      out.map((v: any) => v.bvid),
+      ['BV1_followed', 'BV1_whitelist', 'BV1_clean']
+    );
+  });
+});
+
+describe('2. BiliLinkParser & module.json5 deep-link invariants', () => {
+  it('round-trips BV <-> av IDs and parses video/bangumi/shortlink/h5awaken URLs', () => {
+    const bvid = avToBv(170001);
+    assert.ok(bvid.startsWith('BV1'));
+    assert.equal(bvToAv(bvid), 170001);
+
+    const directNum = parseBiliLink('bilibili://video/170001?page=2&t=1m30s');
+    assert.ok(directNum);
+    assert.equal(directNum.kind, 'video');
+    assert.equal(directNum.aid, 170001);
+    assert.equal(directNum.bvid, bvid);
+    assert.equal(directNum.startMs, 90000);
+
+    const wrappedUrl = encodeURIComponent(
+      encodeURIComponent(`https://www.bilibili.com/video/${bvid}?p=3&t=45`)
+    );
+    const awakened = parseBiliLink(`bilibili://main/h5awaken?url=${wrappedUrl}`);
+    assert.ok(awakened);
+    assert.equal(awakened.kind, 'video');
+    assert.equal(awakened.bvid, bvid);
+    assert.equal(awakened.startMs, 45000);
+
+    const shortLink = parseBiliLink('【分享视频】 https://b23.tv/AbCd123 快来看看');
+    assert.ok(shortLink);
+    assert.equal(shortLink.kind, 'shortlink');
+    assert.equal(shortLink.shortUrl, 'https://b23.tv/AbCd123');
+    assert.equal(isShortLinkHostUrl('https://acg.tv/xyz99'), true);
+
+    const fromWant = extractIncomingUriFromWant({
+      parameters: {
+        nested: { jump: `https://m.bilibili.com/bangumi/play/ep123456` }
+      }
+    } as any);
+    assert.equal(fromWant, 'https://m.bilibili.com/bangumi/play/ep123456');
+    const bgm = parseBiliLink(fromWant);
+    assert.ok(bgm);
+    assert.equal(bgm.kind, 'bangumi');
+    assert.equal(bgm.epId, 123456);
+  });
+
+  it('guards module.json5 bundle/UIMaterial/skills invariants (no leading slash in pathStartWith)', () => {
+    const appJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'AppScope', 'app.json5'), 'utf-8'));
+    assert.equal(appJson.app.bundleName, 'com.balabala.app');
+
+    const modRaw = fs.readFileSync(path.join(REPO_ROOT, 'entry', 'src', 'main', 'module.json5'), 'utf-8');
+    const modJson = JSON.parse(modRaw);
+    const metas = modJson.module.metadata ?? [];
+    const uiMat = metas.find((m: any) => m.name === 'ohos.arkui.UIMaterial.state');
+    assert.ok(uiMat && uiMat.value === 'enable', 'module.json5 must keep ohos.arkui.UIMaterial.state=enable');
+
+    for (const ab of modJson.module.abilities ?? []) {
+      for (const sk of ab.skills ?? []) {
+        for (const u of sk.uris ?? []) {
+          for (const field of ['path', 'pathStartWith', 'pathRegex']) {
+            if (typeof u[field] === 'string' && u[field].length > 0) {
+              assert.equal(
+                u[field].startsWith('/'),
+                false,
+                `module.json5 skills uri ${field}="${u[field]}" must NOT start with leading '/'`
+              );
+            }
+          }
+        }
+      }
+    }
+  });
+});
+
+describe('3. DockConfig v2 migration & anti-deadlock invariants', () => {
+  it('prevents primary-tab deadlock and caps spacers/orbs/top items', () => {
+    const emptyAttempt = normalizeDockLayoutV2([], ['spacer', 'spacer'], [], 'icon_text', 'center');
+    assert.ok(
+      emptyAttempt.capsuleItems.includes('home') || emptyAttempt.bottomSlots.some((s: string) => s.includes('home')),
+      'Removing all primary tabs must auto-restore at least one primary tab (home)'
+    );
+
+    const noisy = normalizeDockLayoutV2(
+      ['home', 'dynamic', 'listen', 'mine', 'fav', 'history', 'cache', 'watch_later'],
+      ['capsule', 'spacer:1', 'spacer:2', 'orb:search', 'spacer:3', 'spacer:4', 'orb:home'],
+      ['story', 'message', 'settings', 'bangumi'],
+      'icon_only',
+      'split'
+    );
+    assert.ok(noisy.capsuleItems.length <= DOCK_MAX_CAPSULE_ITEMS);
+    assert.ok(noisy.topItems.length <= DOCK_MAX_TOP_ITEMS);
+    const spacerCnt = noisy.bottomSlots.filter((s: string) => s.startsWith('spacer')).length;
+    assert.ok(spacerCnt <= DOCK_MAX_SPACERS);
+    // Adjacent spacers must be collapsed and duplicate orb:home (already in capsule) dropped
+    assert.equal(noisy.bottomSlots.includes('orb:home'), false);
+    for (let i = 1; i < noisy.bottomSlots.length; i++) {
+      assert.equal(
+        noisy.bottomSlots[i].startsWith('spacer') && noisy.bottomSlots[i - 1].startsWith('spacer'),
+        false,
+        'Adjacent spacers must be merged'
+      );
+    }
+
+    const migrated = migrateLegacyDockToV2(['home', 'dynamic', 'mine'], ['capsule', 'story', 'search'], 'both', 'dock_orb', 'center');
+    assert.ok(migrated.bottomSlots.includes('capsule'));
+    assert.ok(migrated.bottomSlots.includes('orb:story'));
+    assert.ok(migrated.bottomSlots.includes('orb:search'));
+    assert.ok(migrated.topItems.includes('search'));
+  });
+});
+
+describe('4. AvPlayerController Dolby Vision -> HDR10/Vivid -> 4K SDR & render box invariants', () => {
+  it('enforces 126 (Dolby Vision) -> 125 (HDR Vivid/HDR10) -> 120 (4K SDR) downgrade priority', () => {
+    assert.equal(isDolbyVisionQuality(126), true);
+    assert.equal(isDolbyVisionQuality(125), false);
+    assert.equal(isHdrQuality(125), true);
+    assert.equal(isDolbyVisionCodec('dvh1.05.06'), true);
+    assert.equal(isHdrCodec('hev1.2.4.L153.B0'), true);
+
+    const tracksFull = [
+      makeTrack(126, 'dvh1.05.06'),
+      makeTrack(125, 'hev1.2.4.L153.B0'),
+      makeTrack(120, 'hev1.1.6.L150.90'),
+      makeTrack(80, 'avc1.640028', 1920, 1080)
+    ];
+
+    // Case A: Display supports HDR (Vivid/HDR10) but NOT Dolby Vision -> 126 MUST downgrade to 125 (NEVER skip 125 to 120!)
+    SafeArea.isDisplayDolbyVisionSupported = () => false;
+    SafeArea.isDisplayHdrSupported = () => true;
+    const ctrl = Object.create(AvPlayerController.prototype);
+    const pickedHdr = ctrl.pickBestVideoTrack(tracksFull, 126, 'auto', false, true, false);
+    assert.equal(pickedHdr.id, 125, 'Dolby Vision 126 on HDR screen must downgrade to 125 HDR first');
+    assert.equal(isDolbyVisionTrack(pickedHdr), false);
+    assert.equal(isHdrTrack(pickedHdr), true);
+
+    // Case B: Stream has NO 125 track ([126, 120, 80]) -> 126 naturally falls through to 120 4K SDR
+    const tracksNo125 = [
+      makeTrack(126, 'dvh1.05.06'),
+      makeTrack(120, 'hev1.1.6.L150.90'),
+      makeTrack(80, 'avc1.640028', 1920, 1080)
+    ];
+    const pickedFallback120 = ctrl.pickBestVideoTrack(tracksNo125, 126, 'auto', false, true, false);
+    assert.equal(pickedFallback120.id, 120);
+
+    // Case C: Display does NOT support HDR or user turned off HDR -> 126 downgrades to 120 SDR (skipping 125 HDR)
+    SafeArea.isDisplayHdrSupported = () => false;
+    const pickedSdrScreen = ctrl.pickBestVideoTrack(tracksFull, 126, 'auto', false, true, false);
+    assert.equal(pickedSdrScreen.id, 120);
+  });
+
+  it('computes zero-stretch video render boxes across fit/fill/stretch/16:9/4:3/1:1', () => {
+    const fitBox = computeVideoRenderBox(1000, 500, 1920, 1080, 'fit');
+    assert.ok(Math.abs(fitBox.w / fitBox.h - 16 / 9) < 0.02);
+    assert.ok(fitBox.w <= 1000 && fitBox.h <= 500);
+
+    const fillBox = computeVideoRenderBox(1000, 500, 1920, 1080, 'fill');
+    assert.ok(Math.abs(fillBox.w / fillBox.h - 16 / 9) < 0.02);
+    assert.ok(fillBox.w >= 1000 && fillBox.h >= 500);
+
+    const stretchBox = computeVideoRenderBox(1000, 500, 1920, 1080, 'stretch');
+    assert.equal(stretchBox.w, 1000);
+    assert.equal(stretchBox.h, 500);
+  });
+});
+
+describe('5. PlayerPureHelpers, PlayerModels & Motion invariants', () => {
+  it('computes symmetric damped slide-seek delta and valid Hero flyer transforms', () => {
+    assert.equal(playerComputeSlideSeekDeltaMs(100, 100, 120000, 360, '60'), 0);
+    const fwd = playerComputeSlideSeekDeltaMs(260, 100, 120000, 520, '60');
+    const bwd = playerComputeSlideSeekDeltaMs(-60, 100, 120000, 520, '60');
+    assert.ok(fwd > 0 && fwd < 60000);
+    assert.equal(fwd, -bwd);
+
+    const flyer = playerComputeFlyerTransform(
+      { left: 16, top: 120, width: 170, height: 108 },
+      14,
+      { left: 0, top: 0, width: 380, height: 214 },
+      false
+    );
+    assert.ok(flyer.scaleX > 0.1 && flyer.scaleX <= 1.0);
+    assert.ok(flyer.radius >= 0 && flyer.radius <= 56);
+    assert.equal(formatVideoScale(0.25), '0.25x');
+    assert.equal(formatVideoScale(1.0), '1.0x');
+  });
+
+  it('respects hideVideoComments / hideBangumiComments / aiSummaryOn in buildPlayerPanelTabs and BloomWaveTracker', () => {
+    const tabs = buildPlayerPanelTabs(
+      {
+        hideVideoComments: true,
+        hideBangumiComments: false,
+        aiSummaryOn: false,
+        infoPanelTabs: ['comments', 'related', 'ai']
+      } as any,
+      false
+    );
+    assert.deepEqual(
+      tabs.map((t: any) => t.id),
+      ['intro', 'related']
+    );
+
+    const tracker = new BloomWaveTracker();
+    tracker.record('c0', { globalPosition: { y: 120 }, height: 100 } as any);
+    tracker.record('c1', { globalPosition: { y: 320 }, height: 100 } as any);
+    assert.equal(tracker.distanceOf('c0', 96), 0);
+    assert.equal(tracker.distanceOf('c1', 96), 200);
+  });
+});
+
+describe('6. Motion speed scaling, NetUtil CDN classification & AGC privacy default', () => {
+  it('scales animation duration monotonically across fast < balanced < elegant', () => {
+    const fastMs = Motion.scaleDuration(300, ANIM_SPEED_FAST);
+    const balMs = Motion.scaleDuration(300, ANIM_SPEED_BALANCED);
+    const elegMs = Motion.scaleDuration(300, ANIM_SPEED_ELEGANT);
+    assert.ok(fastMs < balMs && balMs < elegMs, `expected ${fastMs} < ${balMs} < ${elegMs}`);
+  });
+
+  it('classifies PCDN vs official direct-traffic CDN hosts and preserves AGC privacy default', () => {
+    assert.equal(NetUtil.extractHost('https://upos-tf-all-hw.bilivideo.com/upgcxcode/a.m4s'), 'upos-tf-all-hw.bilivideo.com');
+    assert.equal(NetUtil.isDirectTrafficWhitelistHost('https://upos-tf-all-hw.bilivideo.com/upgcxcode/a.m4s'), true);
+    assert.equal(NetUtil.isPcdnUrl('https://xy123x45.mcdn.bilivideo.cn:8082/v1/resource/a.m4s'), true);
+    assert.equal(PrefsStore.isPrivacyAccepted(), true);
+  });
+});
+

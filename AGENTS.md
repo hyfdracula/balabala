@@ -115,10 +115,32 @@
 
 ## 6. 构建与验证要点
 
+- **秒级纯逻辑回归单测（改过滤、链接解析、导航槽位、选轨降级、动效变速、配置后必跑，新增逻辑修单请同步补用例）**：
+  ```powershell
+  node --import ./tests/ets_loader.mjs --test tests/regression.test.mts
+  ```
 - **命令行编译**：
   ```powershell
   hvigorw assembleHap --mode module -p module=entry@default -p product=default --no-daemon
   ```
 - **模拟器保登录安装**：严禁执行 `hdc uninstall` 或 `bm clean`（会清空模拟器 B 站登录态）；始终使用覆盖安装（`-r` / `-r -d`）。
-- **上线前自检底线**：`hvigorw` 零报错、静态门禁零告警、模拟器实测目视核验深浅色与目标交互无遮挡溢出、`hilog -x` 零 `JsError` / `CppCrash` / `FATAL`。
+- **上线前自检底线**：纯逻辑单测全绿、`hvigorw` 零报错、静态门禁零告警、模拟器多页面走查无遮挡溢出、`hilog -x` 零 `JsError` / `CppCrash` / `AppFreeze`。
 - **子系统深度细则（L2 按需查阅）**：详见 [docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md)（HDS 材质作用域与多端分栏、DASH 代理与杜比降级状态机、Story/弹幕/字幕/投屏协议、WBI 鉴权与幂等防回弹、外部链接唤醒规范）。
+
+---
+
+## 7. 高危大文件连坐回归必查表（触碰对应文件交单前必须逐项自检）
+
+1. **`PlayerPage.ets` / `Player*Sheet.ets` / `PlayerCommentTab.ets`**：
+   - 横竖屏、折叠屏下方双栏、阔屏短视口三态布局不串位，听视频 mini 控件与导航顶栏绝不双栏重叠；
+   - 长按倍速锁定、侧滑亮度/音量、横滑快进、双指缩放平移单提示不双弹，打断/旋转/退后台必调 `resetTransientGestureState`；
+   - 叠在视频画面上的控件保留 `WithTheme(DARK)` 暗色光学作用域与高对比材质，浅色主题下字迹与数值清晰可读；
+   - 退出播放页 `onPopEnded` 完整还原系统状态栏与一镜到底 Hero 飞入层（不留黑块遮挡首页）；跨文件 `.id('...')` 严禁重名。
+2. **`AvPlayerController.ets` / `DashMpdBuilder.ets` / `PlayPreloadCache.ets`**：
+   - 杜比视界严格遵循 `126 -> 125 -> 120` 降级；代理活跃流引用计数不误关；弱网提早 EOF 必验剩余时长防假完播跳集；系统 PiP 与纯音频会话切换不提前黑屏。
+3. **`Index.ets` / `ShellPage.ets` / `ShellTopBar.ets` / `DockConfig.ets`**：
+   - 推荐页 `isShellDoubleTopBar()` 维持单行高度不吞首行卡片点击；顶底栏自动隐藏共用 `TopBarScrollTracker`；移除「我的」必保底留顶栏设置圆钮；切后台回前台绝不自动刷新首页。
+4. **`HomeFilterEngine.ets` / `HomeFeedCanvas.ets` / `VideoCardView.ets` / `StoryPage.ets`**：
+   - 黑名单 UP 全作用域强制生效，白名单/已关注豁免不丢失；`ForEach` key 仅用纯 ID（不拼封面 URL/点赞数/下标）；Story 滑走即持久化记重且请求 `pull='1'/'0'`。
+5. **`PrefsStore.ets` / `Settings*.ets` / `Motion.ets`**：
+   - 新增或改动设置必须打通「`AppSettings` 接口 -> 默认值 -> `loadSettings` 合并 -> `AppStorage` 同步 -> **业务消费端真实读取生效**」全链路（严禁只存盘不生效），并同步更新 `SettingsRegistry.ets` 搜索索引。
