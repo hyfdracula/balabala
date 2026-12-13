@@ -51,6 +51,7 @@ import {
   VideoRelationState
 } from '../../core/api/BiliVideoApi';
 import { DanmakuHitBridge, DanmakuOverlay } from '../../core/danmaku/DanmakuOverlay';
+import { DanmakuPrefsSnapshot, danmakuPrefsFromSettings } from '../../core/danmaku/DanmakuPrefsModel';
 import { BiliDanmakuApi, DanmakuSegmentResult } from '../../core/danmaku/DanmakuProto';
 import {
   DANMAKU_SEND_COLORS,
@@ -199,33 +200,11 @@ export struct StoryPage {
   @State private playbackSpeed: number = 1.0;
   @State private gestureHud: PlayerGestureHudModel = new PlayerGestureHudModel();
 
-  // 竖屏弹幕叠层（全量响应自定义样式）& 双击飘心动画
+  // 竖屏弹幕叠层（全量共享 DanmakuPrefsSnapshot 响应自定义样式）& 双击飘心动画
   @State private storyDanmakuOn: boolean = false;
   @State private danmakus: DanmakuItem[] = [];
   @State private danmakuSeekRev: number = 0;
-  @State private dmOpacity: number = 0.85;
-  @State private dmFontScale: number = 0.9;
-  @State private dmArea: number = 0.35;
-  @State private dmSpeed: number = 1.0;
-  @State private dmLineHeight: number = 1.28;
-  @State private dmStrokeStyle: string = 'outline';
-  @State private dmStrokeWidth: number = 1.4;
-  @State private dmFontWeight: string = 'medium';
-  @State private dmFontFamily: string = 'default';
-  @State private dmTopMargin: number = 2;
-  @State private dmDensity: string = 'balanced';
-  @State private dmMinWeight: number = 0;
-  @State private dmAdaptiveSize: boolean = true;
-  @State private dmUniformWhite: boolean = false;
-  @State private dmBlockScroll: boolean = false;
-  @State private dmBlockTop: boolean = false;
-  @State private dmBlockColor: boolean = false;
-  @State private dmMergeDup: boolean = true;
-  @State private dmMergeScaleOn: boolean = true;
-  @State private dmMergeThreshold: number = 2;
-  @State private dmMergeRate: number = 0.15;
-  @State private dmBlockedWords: string[] = [];
-  @State private dmBlockedHashes: string[] = [];
+  @State private dmPrefs: DanmakuPrefsSnapshot = danmakuPrefsFromSettings(PrefsStore.settings());
   @State private dmSettingsSheetOpen: boolean = false;
   @State private dmSendColorDec: number = 16777215;
   @State private dmSendMode: number = 1;
@@ -2551,30 +2530,7 @@ export struct StoryPage {
   }
 
   private syncDanmakuFromPrefs(): void {
-    const cfg: AppSettings = PrefsStore.settings();
-    this.dmOpacity = cfg.danmakuOpacity;
-    this.dmFontScale = cfg.danmakuFontScale;
-    this.dmArea = cfg.danmakuArea;
-    this.dmSpeed = cfg.danmakuSpeed;
-    this.dmLineHeight = cfg.danmakuLineHeight;
-    this.dmStrokeStyle = cfg.danmakuStrokeStyle;
-    this.dmStrokeWidth = cfg.danmakuStrokeWidth;
-    this.dmFontWeight = cfg.danmakuFontWeight;
-    this.dmFontFamily = cfg.danmakuFontFamily;
-    this.dmTopMargin = cfg.danmakuTopMargin;
-    this.dmDensity = cfg.danmakuDensity;
-    this.dmMinWeight = cfg.danmakuMinWeight;
-    this.dmAdaptiveSize = cfg.danmakuAdaptiveSize;
-    this.dmUniformWhite = cfg.danmakuUniformWhite;
-    this.dmBlockScroll = cfg.danmakuBlockScroll;
-    this.dmBlockTop = cfg.danmakuBlockTop;
-    this.dmBlockColor = cfg.danmakuBlockColor;
-    this.dmMergeDup = cfg.danmakuMergeDup;
-    this.dmMergeScaleOn = cfg.danmakuMergeScaleOn;
-    this.dmMergeThreshold = cfg.danmakuMergeThreshold;
-    this.dmMergeRate = cfg.danmakuMergeRate;
-    this.dmBlockedWords = cfg.danmakuBlockedWords.slice();
-    this.dmBlockedHashes = cfg.danmakuBlockedHashes.slice();
+    this.dmPrefs = danmakuPrefsFromSettings(PrefsStore.settings());
   }
 
   private isStoryDmComposeGlassActive(): boolean {
@@ -5043,30 +4999,30 @@ export struct StoryPage {
                     pausedForTransition: this.heroActive || this.windowRotating,
                     dmEnabled: this.storyDanmakuOn && !this.isBuffering && this.playError === '',
                     seekRevision: this.danmakuSeekRev,
-                    opacityLevel: this.dmOpacity,
-                    fontScale: this.dmFontScale,
-                    displayArea: this.dmArea,
-                    speedScale: this.dmSpeed,
-                    lineHeightScale: this.dmLineHeight,
-                    strokeStyle: this.dmStrokeStyle,
-                    strokeWidth: this.dmStrokeWidth,
-                    fontWeightMode: this.dmFontWeight,
-                    fontFamily: this.dmFontFamily,
-                    topMargin: this.dmTopMargin,
-                    densityMode: this.dmDensity,
-                    minWeight: this.dmMinWeight,
-                    adaptiveSize: this.dmAdaptiveSize,
-                    uniformWhite: this.dmUniformWhite,
-                    blockScroll: this.dmBlockScroll,
-                    blockTop: this.dmBlockTop,
+                    opacityLevel: this.dmPrefs.opacity,
+                    fontScale: this.dmPrefs.fontScale,
+                    displayArea: this.dmPrefs.area,
+                    speedScale: this.dmPrefs.speed,
+                    lineHeightScale: this.dmPrefs.lineHeight,
+                    strokeStyle: this.dmPrefs.strokeStyle,
+                    strokeWidth: this.dmPrefs.strokeWidth,
+                    fontWeightMode: this.dmPrefs.fontWeight,
+                    fontFamily: this.dmPrefs.fontFamily,
+                    topMargin: this.dmPrefs.topMargin,
+                    densityMode: this.dmPrefs.density,
+                    minWeight: this.dmPrefs.minWeight,
+                    adaptiveSize: this.dmPrefs.adaptiveSize,
+                    uniformWhite: this.dmPrefs.uniformWhite,
+                    blockScroll: this.dmPrefs.blockScroll,
+                    blockTop: this.dmPrefs.blockTop,
                     blockBottom: true,
-                    blockColor: this.dmBlockColor,
-                    mergeDup: this.dmMergeDup,
-                    mergeScaleOn: this.dmMergeScaleOn,
-                    mergeThreshold: this.dmMergeThreshold,
-                    mergeRate: this.dmMergeRate,
-                    blockedWords: this.dmBlockedWords,
-                    blockedHashes: this.dmBlockedHashes,
+                    blockColor: this.dmPrefs.blockColor,
+                    mergeDup: this.dmPrefs.mergeDup,
+                    mergeScaleOn: this.dmPrefs.mergeScaleOn,
+                    mergeThreshold: this.dmPrefs.mergeThreshold,
+                    mergeRate: this.dmPrefs.mergeRate,
+                    blockedWords: this.dmPrefs.blockedWords,
+                    blockedHashes: this.dmPrefs.blockedHashes,
                     hitBridge: this.dmHitBridge
                   })
                     .width('100%')

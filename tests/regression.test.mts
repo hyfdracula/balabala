@@ -111,6 +111,14 @@ import {
   storyMergeUniqueComments,
   storyShouldReloadCommentsOnFilterChange
 } from '../entry/src/main/ets/feature/story/StoryCommentSheet.ets';
+import {
+  danmakuEffectiveArea,
+  danmakuIsLiveMessageBlocked,
+  danmakuPrefsFromSettings,
+  danmakuWithBlockedHash,
+  danmakuWithBlockedWord,
+  danmakuWritePrefsToSettings
+} from '../entry/src/main/ets/core/danmaku/DanmakuPrefsModel.ets';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -964,6 +972,90 @@ describe('14. StoryCommentSheet pagination, filter reload & controller back-stac
     assert.equal(ctrl.hasSubOrEmote(), false);
     ctrl.detach(t2);
     assert.equal(ctrl.handleBackPress(), false);
+  });
+});
+
+describe('15. Shared DanmakuPrefsModel Player/Story sync & blocking invariants', () => {
+  it('syncs and round-trips danmaku preferences without aliasing blocked arrays', () => {
+    const cfg = PrefsStore.settings();
+    cfg.danmakuOpacity = 0.6;
+    cfg.danmakuFontScale = 1.15;
+    cfg.danmakuArea = 0.5;
+    cfg.danmakuLiveArea = 0.25;
+    cfg.danmakuSpeed = 1.25;
+    cfg.danmakuLineHeight = 1.4;
+    cfg.danmakuStrokeStyle = 'shadow';
+    cfg.danmakuStrokeWidth = 2.0;
+    cfg.danmakuFontWeight = 'bold';
+    cfg.danmakuFontFamily = 'sans';
+    cfg.danmakuTopMargin = 8;
+    cfg.danmakuDensity = 'sparse';
+    cfg.danmakuMinWeight = 4;
+    cfg.danmakuAdaptiveSize = false;
+    cfg.danmakuUniformWhite = true;
+    cfg.danmakuBottomAvoidSub = false;
+    cfg.danmakuLiveShowUser = true;
+    cfg.danmakuLiveChatFontSize = 15;
+    cfg.danmakuLiveShowMedal = false;
+    cfg.danmakuLiveShowScBanner = false;
+    cfg.danmakuBlockScroll = true;
+    cfg.danmakuBlockTop = true;
+    cfg.danmakuBlockBottom = true;
+    cfg.danmakuBlockColor = true;
+    cfg.danmakuMergeDup = false;
+    cfg.danmakuMergeScaleOn = false;
+    cfg.danmakuMergeThreshold = 5;
+    cfg.danmakuMergeRate = 0.3;
+    cfg.danmakuBlockedWords = ['剧透'];
+    cfg.danmakuBlockedHashes = ['abc123'];
+
+    const snap = danmakuPrefsFromSettings(cfg);
+    assert.equal(snap.opacity, 0.6);
+    assert.equal(snap.lineHeight, 1.4);
+    assert.equal(snap.strokeStyle, 'shadow');
+    assert.equal(snap.liveShowScBanner, false);
+    assert.equal(snap.blockBottom, true);
+    assert.notEqual(snap.blockedWords, cfg.danmakuBlockedWords);
+    assert.notEqual(snap.blockedHashes, cfg.danmakuBlockedHashes);
+
+    assert.equal(danmakuEffectiveArea(snap, true), 0.25);
+    assert.equal(danmakuEffectiveArea(snap, false), 0.5);
+    cfg.danmakuLiveArea = 0;
+    assert.equal(danmakuEffectiveArea(danmakuPrefsFromSettings(cfg), true), 0.5);
+
+    const out = PrefsStore.settings();
+    danmakuWritePrefsToSettings(out, false, snap);
+    assert.equal(out.danmakuOn, false);
+    assert.equal(out.danmakuOpacity, 0.6);
+    assert.equal(out.danmakuLineHeight, 1.4);
+    assert.deepEqual(out.danmakuBlockedWords, ['剧透']);
+    assert.deepEqual(out.danmakuBlockedHashes, ['abc123']);
+  });
+
+  it('appends blocked words/hashes immutably, ignores blanks/duplicates, and enforces live self-exemption', () => {
+    const cfg = PrefsStore.settings();
+    cfg.danmakuBlockedWords = [];
+    cfg.danmakuBlockedHashes = [];
+    const base = danmakuPrefsFromSettings(cfg);
+
+    assert.equal(danmakuWithBlockedWord(base, '   '), null);
+    const withWord = danmakuWithBlockedWord(base, '  刷屏  ');
+    assert.ok(withWord !== null);
+    assert.deepEqual(withWord.blockedWords, ['刷屏']);
+    assert.deepEqual(base.blockedWords, []);
+    assert.equal(danmakuWithBlockedWord(withWord, '刷屏'), null);
+
+    assert.equal(danmakuWithBlockedHash(withWord, ''), null);
+    const withHash = danmakuWithBlockedHash(withWord, 'live_999');
+    assert.ok(withHash !== null);
+    assert.deepEqual(withHash.blockedHashes, ['live_999']);
+    assert.equal(danmakuWithBlockedHash(withHash, 'live_999'), null);
+
+    // Live blocking checks uid hash + word pattern, while always exempting self
+    assert.equal(danmakuIsLiveMessageBlocked(withHash, false, 999, '正常弹幕'), true);
+    assert.equal(danmakuIsLiveMessageBlocked(withHash, false, 100, '不要刷屏啊'), true);
+    assert.equal(danmakuIsLiveMessageBlocked(withHash, false, 100, '正常弹幕'), false);
+    assert.equal(danmakuIsLiveMessageBlocked(withHash, true, 999, '不要刷屏啊'), false);
   });
 });
 

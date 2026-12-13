@@ -140,6 +140,15 @@ import {
 } from '../../core/api/SponsorBlockApi';
 import { DanmakuHitBridge, DanmakuOverlay } from '../../core/danmaku/DanmakuOverlay';
 import {
+  DanmakuPrefsSnapshot,
+  danmakuEffectiveArea,
+  danmakuIsLiveMessageBlocked,
+  danmakuPrefsFromSettings,
+  danmakuWithBlockedHash,
+  danmakuWithBlockedWord,
+  danmakuWritePrefsToSettings
+} from '../../core/danmaku/DanmakuPrefsModel';
+import {
   BiliDanmakuApi,
   DanmakuLikeStat,
   DanmakuSegmentResult,
@@ -148,7 +157,7 @@ import {
 } from '../../core/danmaku/DanmakuProto';
 import { DanmakuQuickPanel, danmakuColorHexOf } from '../../core/danmaku/DanmakuSettingsPanel';
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
-import { HomeFilterEngine, matchAnyPattern } from '../../core/filter/HomeFilterEngine';
+import { HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
 import { LiveWsClient } from '../../core/live/LiveWsClient';
 import { BiliHttp, StreamDownloadResult } from '../../core/net/BiliHttp';
 import { avToBv, bvToAv } from '../../core/net/Md5';
@@ -581,39 +590,11 @@ export struct PlayerPage {
   @State private cachingOffline: boolean = false;
   @StorageLink('offlineCacheBusy') private offlineCacheBusy: boolean = false;
 
-  // 弹幕、字幕、空降、高能曲线与分段章节（全面对齐 PiliPlus）
+  // 弹幕、字幕、空降、高能曲线与分段章节（全面对齐 PiliPlus；30 个弹幕样式/屏蔽/合并配置已收口为 DanmakuPrefsSnapshot）
   @State private danmakus: DanmakuItem[] = [];
   @State private danmakuOn: boolean = true;
   @State private danmakuSeekRev: number = 0;
-  @State private danmakuOpacity: number = 0.85;
-  @State private danmakuFontScale: number = 0.9;
-  @State private danmakuArea: number = 0.35;
-  @State private danmakuSpeed: number = 1.0;
-  @State private danmakuStrokeStyle: string = 'outline';
-  @State private danmakuStrokeWidth: number = 1.4;
-  @State private danmakuFontWeight: string = 'medium';
-  @State private danmakuFontFamily: string = 'default';
-  @State private danmakuTopMargin: number = 2;
-  @State private danmakuDensity: string = 'balanced';
-  @State private danmakuMinWeight: number = 0;
-  @State private danmakuAdaptiveSize: boolean = true;
-  @State private danmakuUniformWhite: boolean = false;
-  @State private danmakuBottomAvoidSub: boolean = true;
-  @State private danmakuLiveShowUser: boolean = false;
-  @State private danmakuLiveArea: number = 0;
-  @State private danmakuLiveChatFontSize: number = 13;
-  @State private danmakuLiveShowMedal: boolean = true;
-  @State private danmakuLiveShowScBanner: boolean = true;
-  @State private dmBlockScroll: boolean = false;
-  @State private dmBlockTop: boolean = false;
-  @State private dmBlockBottom: boolean = false;
-  @State private dmBlockColor: boolean = false;
-  @State private dmMergeDup: boolean = true;
-  @State private dmMergeScaleOn: boolean = true;
-  @State private dmMergeThreshold: number = 2;
-  @State private dmMergeRate: number = 0.15;
-  @State private dmBlockedWords: string[] = [];
-  @State private dmBlockedHashes: string[] = [];
+  @State private dmPrefs: DanmakuPrefsSnapshot = danmakuPrefsFromSettings(PrefsStore.settings());
   @State private dmSendColorDec: number = 16777215;
   @State private dmSendMode: number = 1;
   @State private dmSendFontSize: number = 25;
@@ -797,7 +778,6 @@ export struct PlayerPage {
   @State private episodeSheetOpen: boolean = false;
   @State private episodeSheetKind: string = 'auto'; // 'auto' | 'parts' | 'season'
   @State private episodeSortDesc: boolean = false;
-  @State private danmakuLineHeight: number = 1.28;
   private commentPage: number = 1;
   private subPage: number = 1;
 
@@ -6488,50 +6468,18 @@ export struct PlayerPage {
   private syncDanmakuStateFromPrefs(): void {
     const cfg: AppSettings = PrefsStore.settings();
     this.danmakuOn = cfg.danmakuOn;
-    this.danmakuOpacity = cfg.danmakuOpacity;
-    this.danmakuFontScale = cfg.danmakuFontScale;
-    this.danmakuArea = cfg.danmakuArea;
-    this.danmakuSpeed = cfg.danmakuSpeed;
-    this.danmakuLineHeight = cfg.danmakuLineHeight;
-    this.danmakuStrokeStyle = cfg.danmakuStrokeStyle;
-    this.danmakuStrokeWidth = cfg.danmakuStrokeWidth;
-    this.danmakuFontWeight = cfg.danmakuFontWeight;
-    this.danmakuFontFamily = cfg.danmakuFontFamily;
-    this.danmakuTopMargin = cfg.danmakuTopMargin;
-    this.danmakuDensity = cfg.danmakuDensity;
-    this.danmakuMinWeight = cfg.danmakuMinWeight;
-    this.danmakuAdaptiveSize = cfg.danmakuAdaptiveSize;
-    this.danmakuUniformWhite = cfg.danmakuUniformWhite;
-    this.danmakuBottomAvoidSub = cfg.danmakuBottomAvoidSub;
-    this.danmakuLiveShowUser = cfg.danmakuLiveShowUser;
-    this.danmakuLiveArea = cfg.danmakuLiveArea;
-    this.danmakuLiveChatFontSize = cfg.danmakuLiveChatFontSize;
-    this.danmakuLiveShowMedal = cfg.danmakuLiveShowMedal;
-    this.danmakuLiveShowScBanner = cfg.danmakuLiveShowScBanner;
-    this.dmBlockScroll = cfg.danmakuBlockScroll;
-    this.dmBlockTop = cfg.danmakuBlockTop;
-    this.dmBlockBottom = cfg.danmakuBlockBottom;
-    this.dmBlockColor = cfg.danmakuBlockColor;
-    this.dmMergeDup = cfg.danmakuMergeDup;
-    this.dmMergeScaleOn = cfg.danmakuMergeScaleOn;
-    this.dmMergeThreshold = cfg.danmakuMergeThreshold;
-    this.dmMergeRate = cfg.danmakuMergeRate;
-    this.dmBlockedWords = cfg.danmakuBlockedWords.slice();
-    this.dmBlockedHashes = cfg.danmakuBlockedHashes.slice();
+    this.dmPrefs = danmakuPrefsFromSettings(cfg);
     if (!cfg.danmakuClickEnabled && this.pickedDanmaku !== null) {
       this.dismissPickedDanmaku();
     }
   }
 
   private effectiveDanmakuArea(): number {
-    if (this.param.isLive === true && this.danmakuLiveArea > 0) {
-      return this.danmakuLiveArea;
-    }
-    return this.danmakuArea;
+    return danmakuEffectiveArea(this.dmPrefs, this.param.isLive === true);
   }
 
   private danmakuBottomAvoidVp(): number {
-    if (!this.danmakuBottomAvoidSub) {
+    if (!this.dmPrefs.bottomAvoidSub) {
       return 10;
     }
     const hasSub: boolean = this.subtitleOn && !this.audioOnlyMode &&
@@ -6545,38 +6493,12 @@ export struct PlayerPage {
   }
 
   private isLiveMsgBlocked(msg: LiveDanmakuMsg): boolean {
-    if (msg.isSelf === true) {
-      return false;
-    }
-    if (this.dmBlockedHashes.length > 0 && msg.uid > 0) {
-      if (this.dmBlockedHashes.indexOf('live_' + msg.uid) >= 0) {
-        return true;
-      }
-    }
-    if (this.dmBlockedWords.length > 0 && matchAnyPattern(msg.content, this.dmBlockedWords)) {
-      return true;
-    }
-    return false;
+    return danmakuIsLiveMessageBlocked(this.dmPrefs, msg.isSelf === true, msg.uid, msg.content);
   }
 
   private saveDanmakuPrefs(): void {
     const cfg: AppSettings = PrefsStore.settings();
-    cfg.danmakuOn = this.danmakuOn;
-    cfg.danmakuOpacity = this.danmakuOpacity;
-    cfg.danmakuFontScale = this.danmakuFontScale;
-    cfg.danmakuArea = this.danmakuArea;
-    cfg.danmakuSpeed = this.danmakuSpeed;
-    cfg.danmakuLineHeight = this.danmakuLineHeight;
-    cfg.danmakuBlockScroll = this.dmBlockScroll;
-    cfg.danmakuBlockTop = this.dmBlockTop;
-    cfg.danmakuBlockBottom = this.dmBlockBottom;
-    cfg.danmakuBlockColor = this.dmBlockColor;
-    cfg.danmakuMergeDup = this.dmMergeDup;
-    cfg.danmakuMergeScaleOn = this.dmMergeScaleOn;
-    cfg.danmakuMergeThreshold = this.dmMergeThreshold;
-    cfg.danmakuMergeRate = this.dmMergeRate;
-    cfg.danmakuBlockedWords = this.dmBlockedWords.slice();
-    cfg.danmakuBlockedHashes = this.dmBlockedHashes.slice();
+    danmakuWritePrefsToSettings(cfg, this.danmakuOn, this.dmPrefs);
     PrefsStore.saveSettings(cfg);
   }
 
@@ -18454,32 +18376,32 @@ export struct PlayerPage {
               pausedForTransition: this.heroActive || this.isOrientationTransitioning || this.windowRotating,
               dmEnabled: this.danmakuOn && !this.audioOnlyMode && !this.dataSaverHold && !this.isVideoCollapsedActive(),
               seekRevision: this.danmakuSeekRev,
-              opacityLevel: this.danmakuOpacity,
-              fontScale: this.danmakuFontScale,
+              opacityLevel: this.dmPrefs.opacity,
+              fontScale: this.dmPrefs.fontScale,
               displayArea: this.effectiveDanmakuArea(),
-              speedScale: this.danmakuSpeed,
-              lineHeightScale: this.danmakuLineHeight,
-              strokeStyle: this.danmakuStrokeStyle,
-              strokeWidth: this.danmakuStrokeWidth,
-              fontWeightMode: this.danmakuFontWeight,
-              fontFamily: this.danmakuFontFamily,
-              topMargin: this.danmakuTopMargin,
+              speedScale: this.dmPrefs.speed,
+              lineHeightScale: this.dmPrefs.lineHeight,
+              strokeStyle: this.dmPrefs.strokeStyle,
+              strokeWidth: this.dmPrefs.strokeWidth,
+              fontWeightMode: this.dmPrefs.fontWeight,
+              fontFamily: this.dmPrefs.fontFamily,
+              topMargin: this.dmPrefs.topMargin,
               bottomAvoid: this.danmakuBottomAvoidVp(),
-              densityMode: this.danmakuDensity,
-              minWeight: this.danmakuMinWeight,
-              adaptiveSize: this.danmakuAdaptiveSize,
-              uniformWhite: this.danmakuUniformWhite,
-              liveShowUser: this.danmakuLiveShowUser,
-              blockScroll: this.dmBlockScroll,
-              blockTop: this.dmBlockTop,
-              blockBottom: this.dmBlockBottom,
-              blockColor: this.dmBlockColor,
-              mergeDup: this.dmMergeDup,
-              mergeScaleOn: this.dmMergeScaleOn,
-              mergeThreshold: this.dmMergeThreshold,
-              mergeRate: this.dmMergeRate,
-              blockedWords: this.dmBlockedWords,
-              blockedHashes: this.dmBlockedHashes,
+              densityMode: this.dmPrefs.density,
+              minWeight: this.dmPrefs.minWeight,
+              adaptiveSize: this.dmPrefs.adaptiveSize,
+              uniformWhite: this.dmPrefs.uniformWhite,
+              liveShowUser: this.dmPrefs.liveShowUser,
+              blockScroll: this.dmPrefs.blockScroll,
+              blockTop: this.dmPrefs.blockTop,
+              blockBottom: this.dmPrefs.blockBottom,
+              blockColor: this.dmPrefs.blockColor,
+              mergeDup: this.dmPrefs.mergeDup,
+              mergeScaleOn: this.dmPrefs.mergeScaleOn,
+              mergeThreshold: this.dmPrefs.mergeThreshold,
+              mergeRate: this.dmPrefs.mergeRate,
+              blockedWords: this.dmPrefs.blockedWords,
+              blockedHashes: this.dmPrefs.blockedHashes,
               hitBridge: this.dmHitBridge
             })
               .width('100%')
@@ -19398,11 +19320,9 @@ export struct PlayerPage {
                   .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
                   .onClick(() => {
                     if (this.pickedDanmaku !== null) {
-                      const kw: string = this.pickedDanmaku.content.trim();
-                      if (kw !== '' && this.dmBlockedWords.indexOf(kw) < 0) {
-                        const next: string[] = this.dmBlockedWords.slice();
-                        next.push(kw);
-                        this.dmBlockedWords = next;
+                      const nextPrefs: DanmakuPrefsSnapshot | null = danmakuWithBlockedWord(this.dmPrefs, this.pickedDanmaku.content);
+                      if (nextPrefs !== null) {
+                        this.dmPrefs = nextPrefs;
                         this.saveDanmakuPrefs();
                         Haptics.soft();
                         Toast.ok('已屏蔽该弹幕词');
@@ -19422,11 +19342,9 @@ export struct PlayerPage {
                     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
                     .onClick(() => {
                       if (this.pickedDanmaku !== null && this.pickedDanmaku.senderHash !== undefined) {
-                        const h: string = this.pickedDanmaku.senderHash;
-                        if (h !== '' && this.dmBlockedHashes.indexOf(h) < 0) {
-                          const next: string[] = this.dmBlockedHashes.slice();
-                          next.push(h);
-                          this.dmBlockedHashes = next;
+                        const nextPrefs: DanmakuPrefsSnapshot | null = danmakuWithBlockedHash(this.dmPrefs, this.pickedDanmaku.senderHash);
+                        if (nextPrefs !== null) {
+                          this.dmPrefs = nextPrefs;
                           this.saveDanmakuPrefs();
                           Haptics.soft();
                           Toast.ok('已屏蔽该弹幕发送者');
@@ -20223,7 +20141,7 @@ export struct PlayerPage {
           }
 
           // 直播全屏醒目留言（SuperChat）悬浮横幅
-          if (this.isFullscreen && this.param.isLive === true && this.danmakuLiveShowScBanner &&
+          if (this.isFullscreen && this.param.isLive === true && this.dmPrefs.liveShowScBanner &&
             this.liveSuperChats.length > 0 && this.liveSuperChats[0].id !== this.liveScBannerDismissedId) {
             PlayerLiveSuperChatBanner({
               face: this.liveSuperChats[0].face,
@@ -20367,8 +20285,8 @@ export struct PlayerPage {
             inAppPipEnabled: PrefsStore.settings().inAppPipEnabled,
             liveSuperChats: this.liveSuperChats,
             liveDanmakus: this.liveDanmakus,
-            danmakuLiveShowMedal: this.danmakuLiveShowMedal,
-            danmakuLiveChatFontSize: this.danmakuLiveChatFontSize,
+            danmakuLiveShowMedal: this.dmPrefs.liveShowMedal,
+            danmakuLiveChatFontSize: this.dmPrefs.liveChatFontSize,
             hasPickedMsg: this.pickedLiveMsg !== null,
             pickedMsgId: this.pickedLiveMsg !== null ? this.pickedLiveMsg.id : '',
             pickedMsgUid: this.pickedLiveMsg !== null ? this.pickedLiveMsg.uid : 0,
@@ -20419,11 +20337,9 @@ export struct PlayerPage {
             },
             onBlockPickedWord: () => {
               if (this.pickedLiveMsg !== null) {
-                const kw: string = this.pickedLiveMsg.content.trim();
-                if (kw !== '' && this.dmBlockedWords.indexOf(kw) < 0) {
-                  const next: string[] = this.dmBlockedWords.slice();
-                  next.push(kw);
-                  this.dmBlockedWords = next;
+                const nextPrefs: DanmakuPrefsSnapshot | null = danmakuWithBlockedWord(this.dmPrefs, this.pickedLiveMsg.content);
+                if (nextPrefs !== null) {
+                  this.dmPrefs = nextPrefs;
                   this.saveDanmakuPrefs();
                   this.liveDanmakus = this.liveDanmakus.filter((m: LiveDanmakuMsg) => !this.isLiveMsgBlocked(m));
                   Haptics.soft();
@@ -20434,11 +20350,9 @@ export struct PlayerPage {
             },
             onBlockPickedUser: () => {
               if (this.pickedLiveMsg !== null && this.pickedLiveMsg.uid > 0) {
-                const h: string = 'live_' + this.pickedLiveMsg.uid;
-                if (this.dmBlockedHashes.indexOf(h) < 0) {
-                  const next: string[] = this.dmBlockedHashes.slice();
-                  next.push(h);
-                  this.dmBlockedHashes = next;
+                const nextPrefs: DanmakuPrefsSnapshot | null = danmakuWithBlockedHash(this.dmPrefs, 'live_' + this.pickedLiveMsg.uid);
+                if (nextPrefs !== null) {
+                  this.dmPrefs = nextPrefs;
                   this.saveDanmakuPrefs();
                   this.liveDanmakus = this.liveDanmakus.filter((m: LiveDanmakuMsg) => !this.isLiveMsgBlocked(m));
                   Haptics.soft();
