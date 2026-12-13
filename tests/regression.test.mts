@@ -75,6 +75,7 @@ import {
   fsStatusShowInlineInTopBar,
   PlayerFsStatusModel
 } from '../entry/src/main/ets/feature/player/PlayerFsStatus.ets';
+import { panelHeaderSecondRow, panelHeaderSortModeOf } from '../entry/src/main/ets/feature/player/PlayerPanelHeader.ets';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -666,6 +667,27 @@ describe('9. PlayerFsStatus fullscreen clock/battery/network invariants', () => 
     m.batteryCharging = true;
     assert.equal(m.accessibilityText({ time: true, network: true, battery: true }), '系统时间 21:05，网络 Wi-Fi，电量 18% 充电中');
     m.release();
+  });
+});
+
+describe('10. PlayerPanelHeader second-row routing invariants', () => {
+  it('shows sticky comment sort row only when the sort bar is not already inline in the comment list', () => {
+    assert.equal(panelHeaderSecondRow(false, 'comments', 'comments', false), 'comments');
+    assert.equal(panelHeaderSecondRow(false, 'comments', 'comments', true), 'none');
+    assert.equal(panelHeaderSecondRow(false, 'comments', 'intro', false), 'none');
+    assert.equal(panelHeaderSecondRow(false, 'intro', 'ai', true), 'ai');
+  });
+
+  it('follows the right-column tab in bottom dual-column mode, not the single-panel tab', () => {
+    assert.equal(panelHeaderSecondRow(true, 'comments', 'intro', false), 'comments');
+    assert.equal(panelHeaderSecondRow(true, 'ai', 'comments', false), 'ai');
+    assert.equal(panelHeaderSecondRow(true, 'related', 'comments', false), 'none');
+  });
+
+  it('maps comment sort segment ids to API sort modes (2 = newest, otherwise hot = 3)', () => {
+    assert.equal(panelHeaderSortModeOf('2'), 2);
+    assert.equal(panelHeaderSortModeOf('3'), 3);
+    assert.equal(panelHeaderSortModeOf(''), 3);
   });
 });
 

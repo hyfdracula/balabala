@@ -187,7 +187,6 @@ import {
   VideoNotInterestedReason
 } from '../home/VideoCardView';
 import {
-  AI_SUB_TABS,
   ASPECT_MODES,
   aspectLabelOf,
   autoRotateModeLabel,
@@ -195,7 +194,6 @@ import {
   buildPlayerPanelTabs,
   buildStubDetailForCard,
   buildStubDetailForHistory,
-  COMMENT_SORT_TABS,
   CompactBatteryStatus,
   EMPTY_COMMENT_ITEM,
   findCueTextAtSec,
@@ -273,6 +271,7 @@ import {
   PlayerFsClockTopBarPill,
   PlayerFsStatusModel
 } from './PlayerFsStatus';
+import { panelHeaderSecondRow, PlayerDualBottomHeader, PlayerPanelFloatingHeader } from './PlayerPanelHeader';
 import { PlayerCastSheetView } from './PlayerCastSheet';
 import {
   PlayerDanmakuComposeSheetView,
@@ -17590,457 +17589,76 @@ export struct PlayerPage {
    */
   @Builder
   playerPanelFloatingHeader() {
-    Stack({ alignContent: Alignment.Top }) {
-      if (this.isWideSplitLayout() && !this.themeDark && !this.topBarGlassMask) {
-        Row()
-          .width('100%')
-          .height(this.topInset)
-          .linearGradient({
-            direction: GradientDirection.Bottom,
-            colors: [['#1A000000', 0.0], ['#00000000', 1.0]]
-          })
-          .hitTestBehavior(HitTestMode.None)
+    PlayerPanelFloatingHeader({
+      hdsOn: this.hdsOn,
+      themeDark: this.themeDark,
+      materialQuality: this.materialQuality,
+      glassStrength: this.glassStrength,
+      topBarGlassMask: this.topBarGlassMask,
+      dualColumn: this.isBottomDualColumnPanel(),
+      wideSplit: this.isWideSplitLayout(),
+      topInset: this.topInset,
+      headerTopPad: this.playerPanelHeaderTopPad(),
+      isLive: this.param.isLive === true,
+      panelTabs: this.panelTabDisplay,
+      activeTab: this.activeTab,
+      scrollPanelTabs: this.shouldScrollSinglePanelTabs(),
+      compactPanelTabs: this.shouldUseCompactPanelTabs(),
+      collapseSingleDanmakuLabel: this.shouldCollapseSinglePanelDanmakuLabel(),
+      dualRightTabs: this.dualRightTabDisplay,
+      dualRightTab: this.effectiveDualRightTab(),
+      scrollDualRightTabs: this.shouldScrollDualRightTabs(),
+      compactDualRightTabs: this.shouldUseCompactDualRightTabs(),
+      showDualRightDanmakuLabel: this.showDualRightDanmakuLabel(),
+      showRelatedHint: PrefsStore.settings().showRelatedVideos && this.related.length > 0 && !this.isCompactDualLeft(),
+      caching: this.cachingOffline || this.offlineCacheBusy,
+      secondRow: panelHeaderSecondRow(
+        this.isBottomDualColumnPanel(),
+        this.effectiveDualRightTab(),
+        this.activeTab,
+        this.shouldUseScrollableCommentSortBar()
+      ),
+      commentSortMode: this.commentSortMode,
+      canToggleCollapse: this.canManualToggleVideoCollapse(),
+      collapsedActive: this.isVideoCollapsedActive(),
+      compactActionLabels: this.isBottomDualColumnPanel() ? this.isCompactDualRight() : this.isCompactSplitPanel(),
+      compactPanelHeight: this.isCompactPanelHeight(),
+      aiSubMode: this.aiSubMode,
+      showResummarize: this.aiSubMode === 'summary' && this.aiSummary !== null && !this.aiLoading,
+      onIntroTap: () => {
+        this.scrollIntroToTop();
+      },
+      onSelectPanelTab: (id: string) => {
+        this.selectPanelTab(id, true);
+      },
+      onSelectDualRightTab: (id: string) => {
+        this.selectDualRightTab(id, true);
+      },
+      onDownload: () => {
+        this.openDownloadSheet();
+      },
+      onSendDanmaku: () => {
+        this.dmSheetOpen = true;
+      },
+      onSelectSort: (mode: number) => {
+        void this.reloadComments(mode);
+      },
+      onToggleCollapse: () => {
+        this.setVideoCollapsed(!this.videoCollapsed, true, true);
+      },
+      onNote: () => {
+        this.noteSheetOpen = true;
+      },
+      onWriteComment: () => {
+        this.commentComposeOpen = true;
+      },
+      onSelectAiSub: (id: string) => {
+        this.switchAiSubMode(id);
+      },
+      onResummarize: () => {
+        void this.loadAiSummary();
       }
-
-      Column({ space: 8 }) {
-        // 第一行：单栏为完整分页胶囊，下方双栏时左 48% 展示「简介」悬浮胶囊、右 52% 展示「评论/AI」胶囊 + 下载/发弹幕
-        if (this.isBottomDualColumnPanel()) {
-          Row() {
-            Row() {
-              Row({ space: 5 }) {
-                Row()
-                  .width(3)
-                  .height(12)
-                  .borderRadius(1.5)
-                  .backgroundColor(Tokens.accent)
-                Text('简介')
-                  .fontSize(Tokens.fsCaption)
-                  .maxFontScale(1.15)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-                  .maxLines(1)
-                if (PrefsStore.settings().showRelatedVideos && this.related.length > 0 && !this.isCompactDualLeft()) {
-                  Text('· 推荐')
-                    .fontSize(11)
-                    .maxFontScale(1.15)
-                    .fontColor(Tokens.dim2)
-                    .maxLines(1)
-                }
-              }
-              .height(36)
-              .padding({ left: 12, right: 12 })
-              .borderRadius(Tokens.rPill)
-              .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-              .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-              .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-              .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-              .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-              .alignItems(VerticalAlign.Center)
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-              .onClick(() => {
-                Haptics.tick();
-                try {
-                  this.introScroller.scrollEdge(Edge.Top);
-                } catch (_e) {
-                }
-              })
-            }
-            .layoutWeight(48)
-            .padding({ right: 8 })
-            .alignItems(VerticalAlign.Center)
-            .hitTestBehavior(HitTestMode.Transparent)
-
-            Row({ space: 6 }) {
-              Row() {
-                SlidingSegment({
-                  options: this.dualRightTabDisplay,
-                  selected: this.effectiveDualRightTab(),
-                  compact: true,
-                  floatingGlass: true,
-                  inMaterialScope: true,
-                  scrollable: this.shouldScrollDualRightTabs(),
-                  sizePreset: this.shouldUseCompactDualRightTabs() ? 'compact' : '',
-                  onSelect: (id: string) => {
-                    this.selectDualRightTab(id, true);
-                  }
-                })
-              }
-              .layoutWeight(1)
-              .constraintSize({ minWidth: 0 })
-              .hitTestBehavior(HitTestMode.Transparent)
-
-              Row({ space: 6 }) {
-                Stack({ alignContent: Alignment.Center }) {
-                  if (this.cachingOffline || this.offlineCacheBusy) {
-                    LoadingProgress().width(15).height(15).color(Tokens.accent)
-                  } else {
-                    SymbolGlyph($r('sys.symbol.arrow_down_circle'))
-                      .fontSize(17)
-                      .maxFontScale(1.15)
-                      .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
-                  }
-                }
-                .width(36)
-                .height(36)
-                .borderRadius(Tokens.rPill)
-                .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-                .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-                .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-                .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-                .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                .accessibilityText('下载缓存')
-                .onClick(() => {
-                  this.openDownloadSheet();
-                })
-
-                Row({ space: 4 }) {
-                  SymbolGlyph($r('sys.symbol.message'))
-                    .fontSize(14)
-                    .maxFontScale(1.15)
-                    .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
-                  if (this.showDualRightDanmakuLabel()) {
-                    Text('发弹幕')
-                      .fontSize(Tokens.fsCaption)
-                      .maxFontScale(1.15)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-                      .maxLines(1)
-                  }
-                }
-                .width(this.showDualRightDanmakuLabel() ? undefined : 36)
-                .height(36)
-                .justifyContent(FlexAlign.Center)
-                .alignItems(VerticalAlign.Center)
-                .padding(this.showDualRightDanmakuLabel() ? { left: 11, right: 11 } : 0)
-                .borderRadius(Tokens.rPill)
-                .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-                .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-                .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-                .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-                .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                .accessibilityText('发送弹幕')
-                .onClick(() => {
-                  Haptics.tap();
-                  this.dmSheetOpen = true;
-                })
-              }
-              .alignItems(VerticalAlign.Center)
-              .hitTestBehavior(HitTestMode.Transparent)
-            }
-            .layoutWeight(52)
-            .padding({ left: 10 })
-            .alignItems(VerticalAlign.Center)
-            .hitTestBehavior(HitTestMode.Transparent)
-          }
-          .width('100%')
-          .alignItems(VerticalAlign.Center)
-          .hitTestBehavior(HitTestMode.Transparent)
-        } else {
-          Row({ space: 6 }) {
-            Row() {
-              SlidingSegment({
-                options: this.panelTabDisplay,
-                selected: this.activeTab,
-                compact: true,
-                floatingGlass: true,
-                inMaterialScope: true,
-                scrollable: this.shouldScrollSinglePanelTabs(),
-                sizePreset: this.shouldUseCompactPanelTabs() ? 'compact' : '',
-                onSelect: (id: string) => {
-                  this.selectPanelTab(id, true);
-                }
-              })
-            }
-            .layoutWeight(1)
-            .constraintSize({ minWidth: 0 })
-            .hitTestBehavior(HitTestMode.Transparent)
-
-            if (this.param.isLive !== true) {
-              Row({ space: 6 }) {
-                Stack({ alignContent: Alignment.Center }) {
-                  if (this.cachingOffline || this.offlineCacheBusy) {
-                    LoadingProgress().width(15).height(15).color(Tokens.accent)
-                  } else {
-                    SymbolGlyph($r('sys.symbol.arrow_down_circle'))
-                      .fontSize(17)
-                      .maxFontScale(1.15)
-                      .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
-                  }
-                }
-                .width(36)
-                .height(36)
-                .borderRadius(Tokens.rPill)
-                .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-                .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-                .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-                .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-                .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                .accessibilityText('下载缓存')
-                .onClick(() => {
-                  this.openDownloadSheet();
-                })
-
-                Row({ space: 4 }) {
-                  SymbolGlyph($r('sys.symbol.message'))
-                    .fontSize(14)
-                    .maxFontScale(1.15)
-                    .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
-                  if (!this.shouldCollapseSinglePanelDanmakuLabel()) {
-                    Text('发弹幕')
-                      .fontSize(Tokens.fsCaption)
-                      .maxFontScale(1.15)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-                      .maxLines(1)
-                  }
-                }
-                .width(this.shouldCollapseSinglePanelDanmakuLabel() ? 36 : undefined)
-                .height(36)
-                .justifyContent(FlexAlign.Center)
-                .alignItems(VerticalAlign.Center)
-                .padding(this.shouldCollapseSinglePanelDanmakuLabel() ? 0 : { left: 11, right: 11 })
-                .borderRadius(Tokens.rPill)
-                .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-                .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-                .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-                .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-                .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                .accessibilityText('发送弹幕')
-                .onClick(() => {
-                  Haptics.tap();
-                  this.dmSheetOpen = true;
-                })
-              }
-              .alignItems(VerticalAlign.Center)
-              .hitTestBehavior(HitTestMode.Transparent)
-            }
-          }
-          .width('100%')
-          .alignItems(VerticalAlign.Center)
-          .hitTestBehavior(HitTestMode.Transparent)
-        }
-
-        // 评论页第二行：按热度/按时间分段胶囊 + 收起视频/记笔记胶囊（双栏模式下精准对齐右栏吸顶固定，左栏透传触摸）
-        if ((this.isBottomDualColumnPanel() ? this.effectiveDualRightTab() === 'comments' : this.activeTab === 'comments') && !this.shouldUseScrollableCommentSortBar()) {
-          Row() {
-            if (this.isBottomDualColumnPanel()) {
-              Blank()
-                .layoutWeight(48)
-                .hitTestBehavior(HitTestMode.None)
-            }
-            Row({ space: 8 }) {
-              SlidingSegment({
-                options: COMMENT_SORT_TABS,
-                selected: String(this.commentSortMode),
-                compact: true,
-                floatingGlass: true,
-                inMaterialScope: true,
-                sizePreset: 'compact',
-                onSelect: (id: string) => {
-                  const mode: number = id === '2' ? 2 : 3;
-                  if (this.commentSortMode !== mode) {
-                    void this.reloadComments(mode);
-                  }
-                }
-              })
-
-              Blank()
-                .hitTestBehavior(HitTestMode.None)
-
-              if (this.param.isLive !== true || this.isCompactPanelHeight()) {
-                Row({ space: 6 }) {
-                  if (this.canManualToggleVideoCollapse()) {
-                    Row({ space: 4 }) {
-                      SymbolGlyph(this.isVideoCollapsedActive() ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_up'))
-                        .fontSize(13)
-                        .maxFontScale(1.15)
-                        .fontColor([this.isVideoCollapsedActive()
-                          ? Tokens.accent
-                          : Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
-                      if (!(this.isBottomDualColumnPanel() ? this.isCompactDualRight() : this.isCompactSplitPanel())) {
-                        Text(this.isVideoCollapsedActive() ? '展开视频' : '收起视频')
-                          .fontSize(Tokens.fsCaption)
-                          .maxFontScale(1.15)
-                          .fontWeight(FontWeight.Medium)
-                          .fontColor(this.isVideoCollapsedActive()
-                            ? Tokens.accent
-                            : Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-                          .maxLines(1)
-                      }
-                    }
-                    .id('player_comment_toggle_video_btn')
-                    .width((this.isBottomDualColumnPanel() ? this.isCompactDualRight() : this.isCompactSplitPanel()) ? 33 : undefined)
-                    .height(33)
-                    .justifyContent(FlexAlign.Center)
-                    .alignItems(VerticalAlign.Center)
-                    .padding((this.isBottomDualColumnPanel() ? this.isCompactDualRight() : this.isCompactSplitPanel()) ? 0 : { left: 10, right: 10 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-                    .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-                    .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-                    .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-                    .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-                    .flexShrink(0)
-                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                    .accessibilityText(this.isVideoCollapsedActive() ? '展开视频窗口' : '收起视频增大评论区')
-                    .onClick(() => {
-                      Haptics.tap();
-                      this.setVideoCollapsed(!this.videoCollapsed, true, true);
-                    })
-                  }
-
-                  if (this.param.isLive !== true) {
-                    Row({ space: 4 }) {
-                      SymbolGlyph($r('sys.symbol.square_and_pencil'))
-                        .fontSize(13.5)
-                        .maxFontScale(1.15)
-                        .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
-                      if (!(this.isBottomDualColumnPanel() ? this.isCompactDualRight() : this.isCompactSplitPanel())) {
-                        Text('记笔记')
-                          .fontSize(Tokens.fsCaption)
-                          .maxFontScale(1.15)
-                          .fontWeight(FontWeight.Medium)
-                          .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-                          .maxLines(1)
-                      }
-                    }
-                    .width((this.isBottomDualColumnPanel() ? this.isCompactDualRight() : this.isCompactSplitPanel()) ? 33 : undefined)
-                    .height(33)
-                    .justifyContent(FlexAlign.Center)
-                    .alignItems(VerticalAlign.Center)
-                    .padding((this.isBottomDualColumnPanel() ? this.isCompactDualRight() : this.isCompactSplitPanel()) ? 0 : { left: 10, right: 10 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-                    .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-                    .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-                    .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-                    .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-                    .flexShrink(0)
-                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                    .accessibilityText('记笔记')
-                    .onClick(() => {
-                      Haptics.tap();
-                      this.noteSheetOpen = true;
-                    })
-                  }
-
-                  if (this.isCompactPanelHeight()) {
-                    Row({ space: 3 }) {
-                      SymbolGlyph($r('sys.symbol.square_and_pencil'))
-                        .fontSize(12)
-                        .maxFontScale(1.15)
-                        .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
-                      Text('写评论')
-                        .fontSize(11.5)
-                        .maxFontScale(1.15)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-                        .maxLines(1)
-                    }
-                    .height(33)
-                    .padding({ left: 10, right: 10 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-                    .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-                    .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-                    .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-                    .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-                    .alignItems(VerticalAlign.Center)
-                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                    .onClick(() => {
-                      Haptics.tap();
-                      this.commentComposeOpen = true;
-                    })
-                  }
-                }
-                .alignItems(VerticalAlign.Center)
-                .hitTestBehavior(HitTestMode.Transparent)
-              }
-            }
-            .layoutWeight(this.isBottomDualColumnPanel() ? 52 : 1)
-            .padding(this.isBottomDualColumnPanel() ? { left: 10 } : 0)
-            .alignItems(VerticalAlign.Center)
-            .hitTestBehavior(HitTestMode.Transparent)
-          }
-          .width('100%')
-          .alignItems(VerticalAlign.Center)
-          .hitTestBehavior(HitTestMode.Transparent)
-        } else if (this.isBottomDualColumnPanel() ? this.effectiveDualRightTab() === 'ai' : this.activeTab === 'ai') {
-          // AI 页第二行：AI 总结 / AI 字幕问答 悬浮胶囊 + 重新总结胶囊
-          Row() {
-            if (this.isBottomDualColumnPanel()) {
-              Blank()
-                .layoutWeight(48)
-                .hitTestBehavior(HitTestMode.None)
-            }
-            Row({ space: 8 }) {
-              SlidingSegment({
-                options: AI_SUB_TABS,
-                selected: this.aiSubMode,
-                compact: true,
-                floatingGlass: true,
-                inMaterialScope: true,
-                sizePreset: 'compact',
-                onSelect: (id: string) => {
-                  this.switchAiSubMode(id);
-                }
-              })
-
-              Blank()
-                .hitTestBehavior(HitTestMode.None)
-
-              if (this.aiSubMode === 'summary' && this.aiSummary !== null && !this.aiLoading) {
-                Row() {
-                  Text('重新总结')
-                    .fontSize(Tokens.fsCaption)
-                    .maxFontScale(1.15)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-                    .maxLines(1)
-                }
-                .height(33)
-                .padding({ left: 12, right: 12 })
-                .borderRadius(Tokens.rPill)
-                .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-                .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-                .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-                .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-                .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-                .alignItems(VerticalAlign.Center)
-                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                .onClick(() => {
-                  Haptics.tap();
-                  void this.loadAiSummary();
-                })
-              }
-            }
-            .layoutWeight(this.isBottomDualColumnPanel() ? 52 : 1)
-            .padding(this.isBottomDualColumnPanel() ? { left: 10 } : 0)
-            .alignItems(VerticalAlign.Center)
-            .hitTestBehavior(HitTestMode.Transparent)
-          }
-          .width('100%')
-          .alignItems(VerticalAlign.Center)
-          .hitTestBehavior(HitTestMode.Transparent)
-        }
-      }
-      .width('100%')
-      .padding({
-        left: Tokens.pagePad,
-        right: Tokens.pagePad,
-        top: this.playerPanelHeaderTopPad(),
-        bottom: 8
-      })
-      .backgroundColor(Color.Transparent)
-      .hitTestBehavior(HitTestMode.Transparent)
-      .alignItems(HorizontalAlign.Start)
-    }
-    .width('100%')
-    .hitTestBehavior(HitTestMode.Transparent)
+    })
   }
 
   /** 播放页右下角（或左手握姿左下角）悬浮发布 / 直达评论圆形光感按钮（单节点保活 + 原位淡入缩放，杜绝切页退场时漂移至左上角） */
@@ -18549,130 +18167,30 @@ export struct PlayerPage {
   /** 下方双栏顶栏（非沉浸模式）：左 48% 简介与推荐标题胶囊，右 52% 评论/AI 切换与缓存/发弹幕 */
   @Builder
   playerDualBottomHeader() {
-    Row() {
-      Row({ space: 6 }) {
-        Row({ space: 5 }) {
-          Row()
-            .width(3)
-            .height(12)
-            .borderRadius(1.5)
-            .backgroundColor(Tokens.accent)
-          Text('简介')
-            .fontSize(Tokens.fsCaption)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(Tokens.fg)
-            .maxLines(1)
-          if (PrefsStore.settings().showRelatedVideos && this.related.length > 0 && !this.isCompactDualLeft()) {
-            Text('· 相关推荐')
-              .fontSize(11)
-              .fontColor(Tokens.dim2)
-              .maxLines(1)
-          }
-        }
-        .padding({ left: 10, right: 10, top: 5.5, bottom: 5.5 })
-        .borderRadius(Tokens.rPill)
-        .backgroundColor(Tokens.surface2)
-        .alignItems(VerticalAlign.Center)
-        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
-        .onClick(() => {
-          Haptics.tick();
-          try {
-            this.introScroller.scrollEdge(Edge.Top);
-          } catch (_e) {
-          }
-        })
+    PlayerDualBottomHeader({
+      showRelatedHint: PrefsStore.settings().showRelatedVideos && this.related.length > 0 && !this.isCompactDualLeft(),
+      compactDualLeft: this.isCompactDualLeft(),
+      compactDualRight: this.isCompactDualRight(),
+      tightHeight: this.isCompactPanelHeight() || this.isShortCommentViewport(),
+      dualRightTabs: this.dualRightTabDisplay,
+      dualRightTab: this.effectiveDualRightTab(),
+      scrollDualRightTabs: this.shouldScrollDualRightTabs(),
+      compactDualRightTabs: this.shouldUseCompactDualRightTabs(),
+      showDanmakuLabel: this.showDualRightDanmakuLabel(),
+      caching: this.cachingOffline || this.offlineCacheBusy,
+      onIntroTap: () => {
+        this.scrollIntroToTop();
+      },
+      onSelectDualRightTab: (id: string) => {
+        this.selectDualRightTab(id, true);
+      },
+      onDownload: () => {
+        this.openDownloadSheet();
+      },
+      onSendDanmaku: () => {
+        this.dmSheetOpen = true;
       }
-      .layoutWeight(48)
-      .padding({
-        left: this.isCompactDualLeft() ? 10 : Tokens.pagePad,
-        right: 8,
-        top: (this.isCompactPanelHeight() || this.isShortCommentViewport()) ? 6 : 10,
-        bottom: (this.isCompactPanelHeight() || this.isShortCommentViewport()) ? 5 : 8
-      })
-      .alignItems(VerticalAlign.Center)
-
-      Row()
-        .width(0.5)
-        .height(22)
-        .backgroundColor(Tokens.lineSoft)
-
-      Row({ space: 6 }) {
-        Row() {
-          SlidingSegment({
-            options: this.dualRightTabDisplay,
-            selected: this.effectiveDualRightTab(),
-            compact: true,
-            scrollable: this.shouldScrollDualRightTabs(),
-            sizePreset: this.shouldUseCompactDualRightTabs() ? 'compact' : '',
-            onSelect: (id: string) => {
-              this.selectDualRightTab(id, true);
-            }
-          })
-        }
-        .layoutWeight(1)
-
-        Row({ space: 6 }) {
-          Stack({ alignContent: Alignment.Center }) {
-            if (this.cachingOffline || this.offlineCacheBusy) {
-              LoadingProgress().width(14).height(14).color(Tokens.accent)
-            } else {
-              SymbolGlyph($r('sys.symbol.arrow_down_circle'))
-                .fontSize(15)
-                .fontColor([Tokens.accent])
-            }
-          }
-          .width(28)
-          .height(28)
-          .borderRadius(14)
-          .backgroundColor(Tokens.accentSoft)
-          .accessibilityText('离线缓存')
-          .onClick(() => {
-            this.openDownloadSheet();
-          })
-
-          Row({ space: 4 }) {
-            SymbolGlyph($r('sys.symbol.message'))
-              .fontSize(14)
-              .fontColor([Tokens.accent])
-            if (this.showDualRightDanmakuLabel()) {
-              Text('发弹幕')
-                .fontSize(Tokens.fsCaption)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.accent)
-                .maxLines(1)
-            }
-          }
-          .width(this.showDualRightDanmakuLabel() ? undefined : 28)
-          .height(this.showDualRightDanmakuLabel() ? undefined : 28)
-          .justifyContent(FlexAlign.Center)
-          .alignItems(VerticalAlign.Center)
-          .padding(this.showDualRightDanmakuLabel()
-            ? { left: 10, right: 10, top: 6, bottom: 6 }
-            : { left: 0, right: 0, top: 0, bottom: 0 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.accentSoft)
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-          .accessibilityText('发送弹幕')
-          .onClick(() => {
-            Haptics.tap();
-            this.dmSheetOpen = true;
-          })
-        }
-        .flexShrink(0)
-      }
-      .layoutWeight(52)
-      .padding({
-        left: this.isCompactDualRight() ? 10 : Tokens.pagePad,
-        right: this.isCompactDualRight() ? 10 : Tokens.pagePad,
-        top: (this.isCompactPanelHeight() || this.isShortCommentViewport()) ? 6 : 10,
-        bottom: (this.isCompactPanelHeight() || this.isShortCommentViewport()) ? 5 : 8
-      })
-      .alignItems(VerticalAlign.Center)
-    }
-    .id('player_dual_bottom_header')
-    .width('100%')
-    .alignItems(VerticalAlign.Center)
-    .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
+    })
   }
 
   /** 下方双栏内容区（左 48% 简介+相关推荐，右 52% 评论区/其余页签，各自独立滚动） */
