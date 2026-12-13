@@ -29,7 +29,7 @@
   - `feature/shell/ShellPage.ets` & `ShellTopBar.ets` & `common/DockConfig.ets`：主壳底栏（单树常驻 `Stack` 坐标定位 + 自由拖拽槽位模型 + 智感握姿交错互换）与顶栏悬浮胶囊、`TopBarScrollTracker` 累计位移联动隐藏。
   - `common/NavRouteHelper.ets` & `common/HeroTransition.ets`：全站路由跳转统一入口（播放页与 Story 强制 `LaunchMode.NEW_INSTANCE` + `routeToken`）与一镜到底转场。
 - **播放器与音视频核心**：
-  - `feature/player/PlayerPage.ets`：视频播放页主舞台、全屏旋转、手势仲裁、画中画衔接与多布局（直板/折叠双栏/平板分栏）；附属拆分模块包括 `PlayerIntroTab.ets`、`PlayerCommentTab.ets`、`PlayerAiTab.ets`、`PlayerMoreOptionsSheet.ets`、`PlayerMediaSheets.ets`、`PlayerSubtitleSheet.ets`、`PlayerFsFloatingPanel.ets`、`PlayerDownloadSheet.ets`、`PlayerEpisodeShareSheets.ets`、`PlayerSponsorSheet.ets`、`PlayerLiveView.ets`、`PlayerPureHelpers.ets`。
+  - `feature/player/PlayerPage.ets`：视频播放页主舞台、全屏旋转、画中画衔接与多布局（直板/折叠双栏/平板分栏）；手势状态机与浮层已独立抽离至 `PlayerGestureEngine.ets`（纯手势仲裁 + `@Observed PlayerGestureHudModel`）与 `PlayerGestureOverlay.ets`（`@ObjectLink` 独立浮层组件），其余拆分模块包括 `PlayerIntroTab.ets`、`PlayerCommentTab.ets`、`PlayerAiTab.ets`、`PlayerMoreOptionsSheet.ets`、`PlayerMediaSheets.ets`、`PlayerSubtitleSheet.ets`、`PlayerFsFloatingPanel.ets`、`PlayerDownloadSheet.ets`、`PlayerEpisodeShareSheets.ets`、`PlayerSponsorSheet.ets`、`PlayerLiveView.ets`、`PlayerPureHelpers.ets`。
   - `core/player/AvPlayerController.ets` & `DashMpdBuilder.ets` & `PlayPreloadCache.ets`：原生 `AVPlayer` 硬解控制、本机回环 DASH/MPD 代理、预加载、杜比视界/HDR 降级与卡顿重试。
   - `feature/story/StoryPage.ets` & `StorySlideAndHelpers.ets`：竖屏连刷播放页、跨会话去重与沉浸手势。
   - `core/danmaku/DanmakuOverlay.ets` & `DanmakuProto.ets` & `DanmakuSettingsPanel.ets`：Protobuf `seg.so` 解析、`DisplaySync` 渲染、Pakku 合并与弹幕点赞互动。

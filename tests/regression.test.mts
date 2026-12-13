@@ -34,6 +34,17 @@ import { NetUtil } from '../entry/src/main/ets/core/net/NetUtil.ets';
 import { AvPlayerController, computeVideoRenderBox } from '../entry/src/main/ets/core/player/AvPlayerController.ets';
 import { defaultHomeFilterConfig, PrefsStore } from '../entry/src/main/ets/core/storage/PrefsStore.ets';
 import { buildPlayerPanelTabs, formatVideoScale } from '../entry/src/main/ets/feature/player/PlayerModels.ets';
+import {
+  PlayerGestureHudModel,
+  playerClassifyPanIntent,
+  playerComputeBrightnessStep,
+  playerComputeLongPressSpeedStep,
+  playerComputeLongPressVerticalArm,
+  playerComputeZoomHudMetrics,
+  playerEdgeMarginVp,
+  playerIsInEdgeDeadzone,
+  playerResolveLongPressEndOutcome
+} from '../entry/src/main/ets/feature/player/PlayerGestureEngine.ets';
 import { playerComputeFlyerTransform, playerComputeSlideSeekDeltaMs } from '../entry/src/main/ets/feature/player/PlayerPureHelpers.ets';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -359,4 +370,107 @@ describe('6. Motion speed scaling, NetUtil CDN classification & AGC privacy defa
     assert.equal(PrefsStore.isPrivacyAccepted(), true);
   });
 });
+
+describe('7. PlayerGestureEngine state-machine & anti-regression invariants', () => {
+  it('caps edge deadzone strictly at <= 20vp even on wide landscape/tablet stages', () => {
+    const margins = playerEdgeMarginVp(1200, 720);
+    assert.equal(margins[0], 20);
+    assert.equal(margins[1], 20);
+    assert.equal(playerIsInEdgeDeadzone(15, 300, 1200, 720), true);
+    assert.equal(playerIsInEdgeDeadzone(25, 300, 1200, 720), false);
+  });
+
+  it('arbitrates pan direction across seek / center fullscreen / left brightness / right volume / SmartGrip', () => {
+    const base = {
+      startX: 100,
+      startY: 200,
+      offsetX: 0,
+      offsetY: -30,
+      stageW: 900,
+      stageH: 420,
+      allowPending: true,
+      isLive: false,
+      durationMs: 120000,
+      slideSeekOn: true,
+      centerSwipeFullscreen: 'down_enter_up_exit',
+      verticalGestureMode: 'left_bright_right_vol',
+      smartGripInvertActive: false,
+      smartGripThumbLeft: false,
+      leftSlideBrightness: true,
+      rightSlideVolume: true
+    };
+    assert.equal(playerClassifyPanIntent({ ...base, offsetX: 30, offsetY: 12 }), 'seek');
+    assert.equal(playerClassifyPanIntent({ ...base, startX: 450 }), 'fullscreen');
+    assert.equal(playerClassifyPanIntent({ ...base, startX: 120 }), 'brightness');
+    assert.equal(playerClassifyPanIntent({ ...base, startX: 780 }), 'volume');
+    // SmartGrip left-hand thumb inverts left side to volume and right side to brightness
+    assert.equal(playerClassifyPanIntent({ ...base, startX: 120, smartGripInvertActive: true, smartGripThumbLeft: true }), 'volume');
+    assert.equal(playerClassifyPanIntent({ ...base, startX: 780, smartGripInvertActive: true, smartGripThumbLeft: true }), 'brightness');
+  });
+
+  it('enforces single-feedback invariant on slide-up speed lock (never fires duplicate toast alongside pill)', () => {
+    const locked = playerResolveLongPressEndOutcome({
+      swipeUnlockMode: false,
+      unlockArmed: false,
+      lockArmed: true,
+      slideUpLockEnabled: true,
+      playbackSpeed: 2.0,
+      speedBeforeBoost: 1.0
+    });
+    assert.equal(locked.action, 'lock');
+    assert.equal(locked.keepSpeedLocked, true);
+    assert.equal(locked.showSpeedLockPill, true);
+    assert.equal(locked.toastMessage, '', 'Slide-up speed lock must NOT emit a second Toast while lock pill is shown');
+
+    const unlocked = playerResolveLongPressEndOutcome({
+      swipeUnlockMode: true,
+      unlockArmed: true,
+      lockArmed: false,
+      slideUpLockEnabled: true,
+      playbackSpeed: 2.0,
+      speedBeforeBoost: 1.25
+    });
+    assert.equal(unlocked.action, 'unlock');
+    assert.equal(unlocked.nextSpeed, 1.25);
+    assert.equal(unlocked.keepSpeedLocked, false);
+    assert.ok(unlocked.toastMessage.includes('1.25x'));
+  });
+
+  it('computes hysteresis speed steps, vertical arming, brightness clamp, zoom bar symmetry & atomic HUD reset', () => {
+    assert.equal(playerComputeLongPressSpeedStep(20, 4, 4), 4);
+    assert.equal(playerComputeLongPressSpeedStep(38, 4, 4), 5);
+    assert.equal(playerComputeLongPressSpeedStep(-38, 4, 4), 3);
+
+    const armUp = playerComputeLongPressVerticalArm(-50, false, 'long_press');
+    assert.equal(armUp.armed, true);
+    assert.ok(armUp.dragOffsetY >= -12 && armUp.dragOffsetY < 0);
+
+    const bHigh = playerComputeBrightnessStep(0.9, -400, 0, 400, true);
+    assert.equal(bHigh.brightness, 1.0);
+    assert.equal(bHigh.pct, 100);
+    const bLow = playerComputeBrightnessStep(0.1, 400, 0, 400, true);
+    assert.equal(bLow.brightness, 0.02);
+
+    const z1 = playerComputeZoomHudMetrics(1.0);
+    assert.equal(z1.barWidth, 0);
+    const zMin = playerComputeZoomHudMetrics(0.25);
+    assert.equal(zMin.barWidth, 52);
+    assert.equal(zMin.barStartX, 0);
+    const zMax = playerComputeZoomHudMetrics(4.0);
+    assert.equal(zMax.barWidth, 52);
+    assert.equal(zMax.barStartX, 52);
+
+    const hud = new PlayerGestureHudModel();
+    hud.setBrightnessHud(0.64);
+    hud.seekCancelArmed = true;
+    hud.fsSwipeHudText = '松手进入全屏';
+    hud.resetTransientOverlays();
+    assert.equal(hud.gestureHudText, '');
+    assert.equal(hud.gestureHudKind, '');
+    assert.equal(hud.seekCancelArmed, false);
+    assert.equal(hud.fsSwipeHudText, '');
+    hud.disposeTimers();
+  });
+});
+
 

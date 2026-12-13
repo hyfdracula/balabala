@@ -1,0 +1,464 @@
+import { LONG_SLIDE_SPEEDS, VIDEO_SCALE_MAX, VIDEO_SCALE_MIN } from './PlayerModels';
+
+export type PlayerDragMode = '' | 'pending' | 'seek' | 'fullscreen' | 'brightness' | 'volume' | 'pan' | 'vr_look';
+
+export interface PanClassifyInput {
+  startX: number;
+  startY: number;
+  offsetX: number;
+  offsetY: number;
+  stageW: number;
+  stageH: number;
+  allowPending: boolean;
+  isLive: boolean;
+  durationMs: number;
+  slideSeekOn: boolean;
+  centerSwipeFullscreen: string;
+  verticalGestureMode: string;
+  smartGripInvertActive: boolean;
+  smartGripThumbLeft: boolean;
+  leftSlideBrightness: boolean;
+  rightSlideVolume: boolean;
+}
+
+export interface LongPressVerticalResult {
+  armed: boolean;
+  dragOffsetY: number;
+}
+
+export interface LongPressEndInput {
+  swipeUnlockMode: boolean;
+  unlockArmed: boolean;
+  lockArmed: boolean;
+  slideUpLockEnabled: boolean;
+  playbackSpeed: number;
+  speedBeforeBoost: number;
+}
+
+export interface LongPressEndOutcome {
+  action: 'unlock' | 'keep_locked' | 'lock' | 'restore';
+  nextSpeed: number;
+  keepSpeedLocked: boolean;
+  showSpeedLockPill: boolean;
+  /** Non-empty only when no dedicated pill already communicates the state (prevents duplicate toasts). */
+  toastMessage: string;
+}
+
+export interface BrightnessStepResult {
+  brightness: number;
+  pct: number;
+  hudText: string;
+}
+
+export interface ZoomHudMetrics {
+  norm: number;
+  barWidth: number;
+  barStartX: number;
+}
+
+/**
+ * 边缘防误触死区封顶 <= 20vp（严禁按屏宽百分比在横屏/平板产生 70vp+ 巨大死区）。
+ */
+export function playerEdgeMarginVp(stageW: number, stageH: number): number[] {
+  const safeW: number = Math.max(0, stageW);
+  const safeH: number = Math.max(0, stageH);
+  return [Math.min(20, safeW * 0.05), Math.min(20, safeH * 0.06)];
+}
+
+export function playerIsInEdgeDeadzone(
+  startX: number,
+  startY: number,
+  stageW: number,
+  stageH: number
+): boolean {
+  const margins: number[] = playerEdgeMarginVp(stageW, stageH);
+  const edgeX: number = margins[0];
+  const edgeY: number = margins[1];
+  return startX < edgeX || startX > stageW - edgeX || startY < edgeY || startY > stageH - edgeY;
+}
+
+/**
+ * 纯函数手势方向仲裁：横滑快进 / 中区竖滑进退全屏 / 左右竖滑亮度与音量 / 待定。
+ */
+export function playerClassifyPanIntent(input: PanClassifyInput): PlayerDragMode {
+  const absX: number = Math.abs(input.offsetX);
+  const absY: number = Math.abs(input.offsetY);
+  const canSeek: boolean = input.slideSeekOn && !input.isLive && input.durationMs > 0;
+
+  // 拇指自然横滑略带弧度：给水平进度拖动适度宽容度，避免轻微斜滑误判锁死
+  if (absX >= absY * 0.85) {
+    if (canSeek) {
+      return 'seek';
+    }
+    return input.allowPending ? 'pending' : '';
+  }
+
+  // 中区 1/3 竖滑进退全屏
+  if (
+    input.centerSwipeFullscreen !== 'off' &&
+    input.startX >= input.stageW * 0.34 &&
+    input.startX <= input.stageW * 0.66
+  ) {
+    return 'fullscreen';
+  }
+
+  if (input.verticalGestureMode === 'off') {
+    return input.allowPending && canSeek ? 'pending' : '';
+  }
+
+  const isLeft: boolean = input.startX < input.stageW * 0.5;
+  let wantBright: boolean = input.verticalGestureMode === 'left_bright_right_vol' ? isLeft : !isLeft;
+  if (input.smartGripInvertActive) {
+    wantBright = input.smartGripThumbLeft ? !isLeft : isLeft;
+  }
+
+  if (wantBright && input.leftSlideBrightness) {
+    return 'brightness';
+  }
+  if (!wantBright && input.rightSlideVolume) {
+    return 'volume';
+  }
+  return input.allowPending && canSeek ? 'pending' : '';
+}
+
+/**
+ * 长按左右滑调速：带迟滞死区（每档中心 ±34vp 跨档，48vp 步距，20vp 回差），杜绝手指微颤高频抖动。
+ */
+export function playerComputeLongPressSpeedStep(
+  dx: number,
+  baseIdx: number,
+  currentIdx: number,
+  speeds: number[] = LONG_SLIDE_SPEEDS
+): number {
+  let nextIdx: number = Math.max(0, Math.min(speeds.length - 1, currentIdx));
+  while (nextIdx < speeds.length - 1 && dx >= (nextIdx - baseIdx) * 48 + 34) {
+    nextIdx += 1;
+  }
+  while (nextIdx > 0 && dx <= (nextIdx - baseIdx) * 48 - 34) {
+    nextIdx -= 1;
+  }
+  return nextIdx;
+}
+
+/**
+ * 长按期间上下滑触发倍速锁定 / 取消锁定的纯计算。
+ */
+export function playerComputeLongPressVerticalArm(
+  dy: number,
+  isSwipeUnlockActive: boolean,
+  unlockMode: string
+): LongPressVerticalResult {
+  if (isSwipeUnlockActive) {
+    const isDown: boolean = unlockMode === 'slide_down';
+    const armed: boolean = isDown ? dy >= 44 : -dy >= 44;
+    const offset: number = isDown
+      ? Math.max(0, Math.min(12, dy * 0.2))
+      : Math.min(0, Math.max(-12, dy * 0.2));
+    return { armed, dragOffsetY: offset };
+  }
+  return {
+    armed: -dy >= 44,
+    dragOffsetY: Math.min(0, Math.max(-12, dy * 0.2))
+  };
+}
+
+/**
+ * 长按倍速松手结算（单一反馈源铁律）：
+ * - 上滑锁定时顶部「锁定 Xx · 恢复」胶囊即为唯一提示，绝不额外再弹 Toast.ok 造成双提示重叠；
+ * - 解锁恢复原速时顶部胶囊已消失，由单条 Toast 告知已恢复原速。
+ */
+export function playerResolveLongPressEndOutcome(input: LongPressEndInput): LongPressEndOutcome {
+  if (input.swipeUnlockMode) {
+    if (input.unlockArmed) {
+      return {
+        action: 'unlock',
+        nextSpeed: input.speedBeforeBoost,
+        keepSpeedLocked: false,
+        showSpeedLockPill: false,
+        toastMessage: '已取消倍速锁定，恢复 ' + input.speedBeforeBoost + 'x'
+      };
+    }
+    return {
+      action: 'keep_locked',
+      nextSpeed: input.playbackSpeed,
+      keepSpeedLocked: true,
+      showSpeedLockPill: true,
+      toastMessage: ''
+    };
+  }
+  if (input.lockArmed && input.slideUpLockEnabled) {
+    return {
+      action: 'lock',
+      nextSpeed: input.playbackSpeed,
+      keepSpeedLocked: true,
+      showSpeedLockPill: true,
+      toastMessage: ''
+    };
+  }
+  return {
+    action: 'restore',
+    nextSpeed: input.speedBeforeBoost,
+    keepSpeedLocked: false,
+    showSpeedLockPill: false,
+    toastMessage: ''
+  };
+}
+
+export function playerComputeBrightnessStep(
+  startBright: number,
+  offsetY: number,
+  startOffsetY: number,
+  stageH: number,
+  isFullscreen: boolean
+): BrightnessStepResult {
+  const dragSpan: number = isFullscreen
+    ? Math.max(220, Math.min(300, stageH * 0.66))
+    : Math.max(165, Math.min(220, stageH * 0.85));
+  const ratioDelta: number = -(offsetY - startOffsetY) / Math.max(1, dragSpan);
+  const brightness: number = Math.max(0.02, Math.min(1.0, startBright + ratioDelta));
+  const pct: number = Math.round(brightness * 100);
+  return {
+    brightness,
+    pct,
+    hudText: '亮度 ' + pct + '%'
+  };
+}
+
+export function playerComputeZoomHudMetrics(videoScale: number): ZoomHudMetrics {
+  const safeScale: number = Math.max(VIDEO_SCALE_MIN, Math.min(VIDEO_SCALE_MAX, videoScale));
+  const raw: number = (Math.log(safeScale) / Math.LN2) / 2.0;
+  const norm: number = Math.max(-1, Math.min(1, raw));
+  const barWidth: number = Math.round(Math.abs(norm) * 52);
+  const barStartX: number = norm < 0 ? 52 - barWidth : 52;
+  return { norm, barWidth, barStartX };
+}
+
+export function playerFindNearestLongSlideSpeedIdx(
+  targetSpeed: number,
+  speeds: number[] = LONG_SLIDE_SPEEDS
+): number {
+  let baseIdx: number = Math.min(4, Math.max(0, speeds.length - 1));
+  let bestDiff: number = 99;
+  for (let i = 0; i < speeds.length; i++) {
+    const diff: number = Math.abs(speeds[i] - targetSpeed);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      baseIdx = i;
+    }
+  }
+  return baseIdx;
+}
+
+/**
+ * 独立的播放页手势与浮层 HUD 响应式模型（ArkUI V1 `@Observed` + `@ObjectLink`）：
+ * - 将原散落在 `PlayerPage.ets` 的 18 个 HUD `@State` 与 4 个自动隐藏定时器彻底物理隔离；
+ * - 拖动亮度/音量/进度/长按倍速时仅重绘浮层子组件，不触发 2 万行 `PlayerPage` 整树重排。
+ */
+@Observed
+export class PlayerGestureHudModel {
+  // 亮度 / 音量中心胶囊 HUD
+  gestureHudText: string = '';
+  gestureHudKind: string = ''; // 'volume' | 'brightness' | ''
+  gestureHudPct: number = 0;
+  gestureHudRatio: number = 0;
+
+  // 双指缩放与全景 FOV HUD
+  zoomHudVisible: boolean = false;
+  vrFovHudVisible: boolean = false;
+
+  // 长按倍速与上滑锁定胶囊 HUD
+  longPressBoosting: boolean = false;
+  speedLockedBySlide: boolean = false;
+  speedLockPillVisible: boolean = false;
+  longPressLockArmed: boolean = false;
+  longPressEnteredFromLocked: boolean = false;
+  longPressUnlockArmed: boolean = false;
+  longPressDragOffsetY: number = 0;
+
+  // 快进取消 / 三区双击累加 / 中区竖滑进退全屏 HUD
+  seekCancelArmed: boolean = false;
+  dblSeekSide: string = ''; // 'left' | 'right' | ''
+  dblSeekAccumSec: number = 0;
+  fsSwipeHudText: string = '';
+  fsSwipeHudIsDown: boolean = false;
+  fsSwipeArmed: boolean = false;
+
+  // 内部自动隐藏定时器（统一在 disposeTimers 释放，防泄漏与竞态）
+  private zoomHudHideTimer: number = -1;
+  private speedLockPillHideTimer: number = -1;
+  private dblSeekResetTimer: number = -1;
+  private vrFovHudTimer: number = -1;
+
+  setBrightnessHud(brightness: number): void {
+    const clamped: number = Math.max(0.02, Math.min(1.0, brightness));
+    const pct: number = Math.round(clamped * 100);
+    this.gestureHudKind = 'brightness';
+    this.gestureHudRatio = clamped;
+    this.gestureHudPct = pct;
+    this.gestureHudText = '亮度 ' + pct + '%';
+  }
+
+  setVolumeHud(ratio: number): void {
+    const clamped: number = Math.max(0.0, Math.min(1.0, ratio));
+    const pct: number = Math.round(clamped * 100);
+    this.gestureHudKind = 'volume';
+    this.gestureHudRatio = clamped;
+    this.gestureHudPct = pct;
+    this.gestureHudText = '音量 ' + pct + '%';
+  }
+
+  clearCenterBarHud(): void {
+    this.gestureHudKind = '';
+    this.gestureHudText = '';
+  }
+
+  clearFsSwipeHud(): void {
+    this.fsSwipeArmed = false;
+    this.fsSwipeHudText = '';
+  }
+
+  clearZoomHudTimer(): void {
+    if (this.zoomHudHideTimer >= 0) {
+      clearTimeout(this.zoomHudHideTimer);
+      this.zoomHudHideTimer = -1;
+    }
+  }
+
+  showZoomHud(autoHideDelayMs: number = 0): void {
+    this.clearZoomHudTimer();
+    this.zoomHudVisible = true;
+    if (autoHideDelayMs > 0) {
+      this.scheduleHideZoomHud(autoHideDelayMs);
+    }
+  }
+
+  scheduleHideZoomHud(delayMs: number = 850): void {
+    this.clearZoomHudTimer();
+    this.zoomHudHideTimer = setTimeout(() => {
+      this.zoomHudHideTimer = -1;
+      this.zoomHudVisible = false;
+    }, delayMs);
+  }
+
+  hideZoomHudNow(): void {
+    this.clearZoomHudTimer();
+    this.zoomHudVisible = false;
+  }
+
+  clearSpeedLockPillHideTimer(): void {
+    if (this.speedLockPillHideTimer >= 0) {
+      clearTimeout(this.speedLockPillHideTimer);
+      this.speedLockPillHideTimer = -1;
+    }
+  }
+
+  scheduleSpeedLockPillAutoHide(autoHide: boolean): void {
+    this.clearSpeedLockPillHideTimer();
+    this.speedLockPillVisible = true;
+    if (autoHide) {
+      this.speedLockPillHideTimer = setTimeout(() => {
+        this.speedLockPillHideTimer = -1;
+        this.speedLockPillVisible = false;
+      }, 1200);
+    }
+  }
+
+  isSpeedLockedPillShowing(autoHide: boolean): boolean {
+    if (!this.speedLockedBySlide) {
+      return false;
+    }
+    if (autoHide) {
+      return this.speedLockPillVisible;
+    }
+    return true;
+  }
+
+  clearSpeedLockState(): void {
+    this.clearSpeedLockPillHideTimer();
+    this.speedLockedBySlide = false;
+    this.speedLockPillVisible = false;
+    this.longPressLockArmed = false;
+    this.longPressEnteredFromLocked = false;
+    this.longPressUnlockArmed = false;
+    this.longPressDragOffsetY = 0;
+  }
+
+  beginLongPress(wasLocked: boolean): void {
+    this.clearSpeedLockPillHideTimer();
+    this.longPressBoosting = true;
+    this.longPressEnteredFromLocked = wasLocked;
+    this.longPressLockArmed = false;
+    this.longPressUnlockArmed = false;
+    this.longPressDragOffsetY = 0;
+    this.speedLockPillVisible = false;
+    this.speedLockedBySlide = false;
+  }
+
+  clearLongPressActiveFlags(): void {
+    this.longPressBoosting = false;
+    this.longPressLockArmed = false;
+    this.longPressUnlockArmed = false;
+    this.longPressEnteredFromLocked = false;
+    this.longPressDragOffsetY = 0;
+  }
+
+  clearDblSeekTimer(): void {
+    if (this.dblSeekResetTimer >= 0) {
+      clearTimeout(this.dblSeekResetTimer);
+      this.dblSeekResetTimer = -1;
+    }
+  }
+
+  triggerStackDoubleSeek(side: string, seekSec: number): void {
+    this.clearDblSeekTimer();
+    if (this.dblSeekSide === side) {
+      this.dblSeekAccumSec += seekSec;
+    } else {
+      this.dblSeekSide = side;
+      this.dblSeekAccumSec = seekSec;
+    }
+    this.dblSeekResetTimer = setTimeout(() => {
+      this.dblSeekResetTimer = -1;
+      this.dblSeekSide = '';
+      this.dblSeekAccumSec = 0;
+    }, 850);
+  }
+
+  clearVrFovHudTimer(): void {
+    if (this.vrFovHudTimer >= 0) {
+      clearTimeout(this.vrFovHudTimer);
+      this.vrFovHudTimer = -1;
+    }
+  }
+
+  showVrFovHud(keepOpen: boolean): void {
+    this.clearVrFovHudTimer();
+    this.vrFovHudVisible = true;
+    if (!keepOpen) {
+      this.vrFovHudTimer = setTimeout(() => {
+        this.vrFovHudTimer = -1;
+        this.vrFovHudVisible = false;
+      }, 900);
+    }
+  }
+
+  hideVrFovHudNow(): void {
+    this.clearVrFovHudTimer();
+    this.vrFovHudVisible = false;
+  }
+
+  /** 清理瞬态拖拽与浮层 HUD（切后台、旋转、捏合抢占、视频切换统一调用）。 */
+  resetTransientOverlays(): void {
+    this.seekCancelArmed = false;
+    this.clearFsSwipeHud();
+    this.clearCenterBarHud();
+  }
+
+  /** 释放全部内部定时器，必须在 `aboutToDisappear` 中调用。 */
+  disposeTimers(): void {
+    this.clearZoomHudTimer();
+    this.clearSpeedLockPillHideTimer();
+    this.clearDblSeekTimer();
+    this.clearVrFovHudTimer();
+  }
+}
