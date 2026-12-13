@@ -272,6 +272,17 @@ import {
   PlayerFsStatusModel
 } from './PlayerFsStatus';
 import { panelHeaderSecondRow, PlayerDualBottomHeader, PlayerPanelFloatingHeader } from './PlayerPanelHeader';
+import {
+  BottomFabKind,
+  PanelTabDisplayResult,
+  playerBottomFabKind,
+  playerBuildPanelTabDisplay,
+  playerCommentTabLabel,
+  playerEffectiveDualRightTab,
+  playerPanelTabDisplayChanged,
+  playerShouldKeepScreenOn,
+  playerTabIndexOf
+} from './PlayerWatchRules';
 import { PlayerCastSheetView } from './PlayerCastSheet';
 import {
   PlayerDanmakuComposeSheetView,
@@ -1271,26 +1282,11 @@ export struct PlayerPage {
   }
 
   private dualRightTabIndexOf(id: string): number {
-    for (let i = 0; i < this.dualRightTabDisplay.length; i++) {
-      if (this.dualRightTabDisplay[i].id === id) {
-        return i;
-      }
-    }
-    return 0;
+    return playerTabIndexOf(this.dualRightTabDisplay, id);
   }
 
   private effectiveDualRightTab(): string {
-    for (let i = 0; i < this.dualRightTabDisplay.length; i++) {
-      if (this.dualRightTabDisplay[i].id === this.dualRightTab) {
-        return this.dualRightTab;
-      }
-    }
-    for (let i = 0; i < this.dualRightTabDisplay.length; i++) {
-      if (this.dualRightTabDisplay[i].id === 'comments') {
-        return 'comments';
-      }
-    }
-    return this.dualRightTabDisplay.length > 0 ? this.dualRightTabDisplay[0].id : 'comments';
+    return playerEffectiveDualRightTab(this.dualRightTabDisplay, this.dualRightTab);
   }
 
   private applyDualRightTab(nextId: string, animateStage: boolean = true): void {
@@ -6239,14 +6235,21 @@ export struct PlayerPage {
   }
 
   private shouldKeepScreenOn(): boolean {
-    if (this.pageDisposed || !this.pageActive || this.appBackgrounded || this.popCommitted ||
-      this.enteringPip || this.openingInAppPip) {
-      return false;
-    }
-    if (this.audioOnlyMode || this.playError !== '' || this.dataSaverHold || this.cellularConfirmHold) {
-      return false;
-    }
-    return this.isPlaying || this.isBuffering || this.isFullscreen;
+    return playerShouldKeepScreenOn({
+      pageDisposed: this.pageDisposed,
+      pageActive: this.pageActive,
+      appBackgrounded: this.appBackgrounded,
+      popCommitted: this.popCommitted,
+      enteringPip: this.enteringPip,
+      openingInAppPip: this.openingInAppPip,
+      audioOnlyMode: this.audioOnlyMode,
+      playError: this.playError,
+      dataSaverHold: this.dataSaverHold,
+      cellularConfirmHold: this.cellularConfirmHold,
+      isPlaying: this.isPlaying,
+      isBuffering: this.isBuffering,
+      isFullscreen: this.isFullscreen
+    });
   }
 
   private syncKeepScreenOnState(force: boolean = false): void {
@@ -17358,56 +17361,26 @@ export struct PlayerPage {
   }
 
   private commentTabLabel(): string {
-    if (this.commentClosed) {
-      return '评论';
-    }
-    let count: number = 0;
-    const loadedMatchesCurrent: boolean = this.loadedCommentOid !== ''
-      && (this.currentAid <= 0 || this.loadedCommentOid === String(this.currentAid));
-    if (loadedMatchesCurrent && this.commentServerTotal > 0) {
-      count = this.commentServerTotal;
-    } else if (this.detail !== null && this.detail.aid > 0 && this.detail.aid === this.currentAid && this.detail.replyCount > 0) {
-      count = this.detail.replyCount;
-    } else if (loadedMatchesCurrent && !this.commentsLoading && this.comments.length > 0) {
-      count = this.comments.length;
-    }
-    return count > 0 ? ('评论 ' + Format.count(count)) : '评论';
+    return playerCommentTabLabel({
+      commentClosed: this.commentClosed,
+      loadedCommentOid: this.loadedCommentOid,
+      currentAid: this.currentAid,
+      commentServerTotal: this.commentServerTotal,
+      detailAid: this.detail !== null ? this.detail.aid : 0,
+      detailReplyCount: this.detail !== null ? this.detail.replyCount : 0,
+      commentsLoading: this.commentsLoading,
+      loadedCommentCount: this.comments.length
+    });
   }
 
   private syncCommentTabLabel(): void {
     const label: string = this.commentTabLabel();
-    let expectedDualRightCount: number = 0;
-    for (let i = 0; i < this.panelTabs.length; i++) {
-      if (this.panelTabs[i].id !== 'intro') {
-        expectedDualRightCount += 1;
-      }
-    }
-    let changed: boolean = this.panelTabDisplay.length !== this.panelTabs.length ||
-      this.dualRightTabDisplay.length !== expectedDualRightCount;
-    if (!changed) {
-      for (let i = 0; i < this.panelTabs.length; i++) {
-        const expectedLabel: string = this.panelTabs[i].id === 'comments' ? label : this.panelTabs[i].label;
-        if (this.panelTabDisplay[i].id !== this.panelTabs[i].id || this.panelTabDisplay[i].label !== expectedLabel) {
-          changed = true;
-          break;
-        }
-      }
-    }
-    if (!changed) {
+    if (!playerPanelTabDisplayChanged(this.panelTabs, this.panelTabDisplay, this.dualRightTabDisplay, label)) {
       return;
     }
-    const next: SegmentOption[] = [];
-    const nextDualRight: SegmentOption[] = [];
-    for (let i = 0; i < this.panelTabs.length; i++) {
-      const t: SegmentOption = this.panelTabs[i];
-      const item: SegmentOption = t.id === 'comments' ? { id: t.id, label: label } : t;
-      next.push(item);
-      if (item.id !== 'intro') {
-        nextDualRight.push(item);
-      }
-    }
-    this.panelTabDisplay = next;
-    this.dualRightTabDisplay = nextDualRight;
+    const built: PanelTabDisplayResult = playerBuildPanelTabDisplay(this.panelTabs, label);
+    this.panelTabDisplay = built.display;
+    this.dualRightTabDisplay = built.dualRight;
     const validRight: string = this.effectiveDualRightTab();
     if (this.dualRightTab !== validRight) {
       this.dualRightTab = validRight;
@@ -17415,22 +17388,28 @@ export struct PlayerPage {
     this.dualRightSwiperInitIdx = this.dualRightTabIndexOf(validRight);
   }
 
+  private bottomFabKind(): BottomFabKind {
+    return playerBottomFabKind({
+      bottomDualColumn: this.isBottomDualColumnPanel(),
+      dualRightTab: this.effectiveDualRightTab(),
+      activeTab: this.activeTab,
+      isLive: this.param.isLive === true,
+      compactPanelHeight: this.isCompactPanelHeight(),
+      smartGripOn: this.smartGripOn,
+      introScrolled: this.introScrolled
+    });
+  }
+
   private isCommentComposeFabVisible(): boolean {
-    const commentsVisible: boolean = this.isBottomDualColumnPanel()
-      ? this.effectiveDualRightTab() === 'comments'
-      : this.activeTab === 'comments';
-    return commentsVisible && this.param.isLive !== true && !this.isCompactPanelHeight();
+    return this.bottomFabKind() === 'compose';
   }
 
   private isQuickCommentsFabVisible(): boolean {
-    if (this.isBottomDualColumnPanel()) {
-      return false;
-    }
-    return this.activeTab !== 'comments' && this.param.isLive !== true && !this.isCompactPanelHeight() && this.smartGripOn && this.introScrolled;
+    return this.bottomFabKind() === 'quick';
   }
 
   private hasPlayerBottomFab(): boolean {
-    return this.isCommentComposeFabVisible() || this.isQuickCommentsFabVisible();
+    return this.bottomFabKind() !== 'none';
   }
 
   private clearPlayerBottomFabTimers(): void {

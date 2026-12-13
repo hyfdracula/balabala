@@ -76,6 +76,16 @@ import {
   PlayerFsStatusModel
 } from '../entry/src/main/ets/feature/player/PlayerFsStatus.ets';
 import { panelHeaderSecondRow, panelHeaderSortModeOf } from '../entry/src/main/ets/feature/player/PlayerPanelHeader.ets';
+import {
+  playerBottomFabKind,
+  playerBuildPanelTabDisplay,
+  playerCommentTabCount,
+  playerCommentTabLabel,
+  playerEffectiveDualRightTab,
+  playerPanelTabDisplayChanged,
+  playerShouldKeepScreenOn,
+  playerTabIndexOf
+} from '../entry/src/main/ets/feature/player/PlayerWatchRules.ets';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -688,6 +698,81 @@ describe('10. PlayerPanelHeader second-row routing invariants', () => {
     assert.equal(panelHeaderSortModeOf('2'), 2);
     assert.equal(panelHeaderSortModeOf('3'), 3);
     assert.equal(panelHeaderSortModeOf(''), 3);
+  });
+});
+
+describe('11. PlayerWatchRules @Watch-driven decision invariants', () => {
+  const cc = {
+    commentClosed: false,
+    loadedCommentOid: '1001',
+    currentAid: 1001,
+    commentServerTotal: 0,
+    detailAid: 1001,
+    detailReplyCount: 0,
+    commentsLoading: false,
+    loadedCommentCount: 0
+  };
+
+  it('comment tab count never leaks the previous video after switching', () => {
+    assert.equal(playerCommentTabCount({ ...cc, commentServerTotal: 2572 }), 2572);
+    // switched to aid 2002, comments still belong to 1001 and detail not loaded yet -> no number
+    assert.equal(playerCommentTabCount({ ...cc, currentAid: 2002, commentServerTotal: 2572, detailAid: 1001, detailReplyCount: 2500, loadedCommentCount: 20 }), 0);
+    // new detail arrived for 2002 -> use its reply count
+    assert.equal(playerCommentTabCount({ ...cc, currentAid: 2002, commentServerTotal: 2572, detailAid: 2002, detailReplyCount: 88 }), 88);
+    // only loaded rows available and not loading -> fall back to loaded row count
+    assert.equal(playerCommentTabCount({ ...cc, detailReplyCount: 0, loadedCommentCount: 19 }), 19);
+    assert.equal(playerCommentTabCount({ ...cc, commentsLoading: true, loadedCommentCount: 19 }), 0);
+    assert.equal(playerCommentTabCount({ ...cc, commentClosed: true, commentServerTotal: 50 }), 0);
+    assert.equal(playerCommentTabLabel({ ...cc, commentClosed: true, commentServerTotal: 50 }), '评论');
+    assert.ok(playerCommentTabLabel({ ...cc, commentServerTotal: 1507 }).startsWith('评论 '));
+  });
+
+  it('panel tab display only rewrites when labels or ids really change, and dual-right drops intro', () => {
+    const tabs = [{ id: 'intro', label: '简介' }, { id: 'comments', label: '评论' }, { id: 'ai', label: 'AI 总结' }];
+    const built = playerBuildPanelTabDisplay(tabs, '评论 12');
+    assert.deepEqual(built.display.map((t: any) => t.label), ['简介', '评论 12', 'AI 总结']);
+    assert.deepEqual(built.dualRight.map((t: any) => t.id), ['comments', 'ai']);
+    assert.equal(playerPanelTabDisplayChanged(tabs, built.display, built.dualRight, '评论 12'), false);
+    assert.equal(playerPanelTabDisplayChanged(tabs, built.display, built.dualRight, '评论 13'), true);
+    assert.equal(playerPanelTabDisplayChanged(tabs.slice(0, 2), built.display, built.dualRight, '评论 12'), true);
+  });
+
+  it('dual-right tab falls back to comments, then first tab, when current tab disappears', () => {
+    const right = [{ id: 'comments', label: '评论' }, { id: 'ai', label: 'AI' }];
+    assert.equal(playerEffectiveDualRightTab(right, 'ai'), 'ai');
+    assert.equal(playerEffectiveDualRightTab(right, 'related'), 'comments');
+    assert.equal(playerEffectiveDualRightTab([{ id: 'ai', label: 'AI' }], 'comments'), 'ai');
+    assert.equal(playerEffectiveDualRightTab([], 'ai'), 'comments');
+    assert.equal(playerTabIndexOf(right, 'ai'), 1);
+    assert.equal(playerTabIndexOf(right, 'missing'), 0);
+  });
+
+  it('keeps screen on only while really watching video in the foreground', () => {
+    const ks = {
+      pageDisposed: false, pageActive: true, appBackgrounded: false, popCommitted: false,
+      enteringPip: false, openingInAppPip: false, audioOnlyMode: false, playError: '',
+      dataSaverHold: false, cellularConfirmHold: false, isPlaying: true, isBuffering: false, isFullscreen: false
+    };
+    assert.equal(playerShouldKeepScreenOn(ks), true);
+    assert.equal(playerShouldKeepScreenOn({ ...ks, isPlaying: false }), false);
+    assert.equal(playerShouldKeepScreenOn({ ...ks, isPlaying: false, isFullscreen: true }), true);
+    assert.equal(playerShouldKeepScreenOn({ ...ks, audioOnlyMode: true }), false);
+    assert.equal(playerShouldKeepScreenOn({ ...ks, playError: 'network' }), false);
+    assert.equal(playerShouldKeepScreenOn({ ...ks, appBackgrounded: true }), false);
+    assert.equal(playerShouldKeepScreenOn({ ...ks, enteringPip: true }), false);
+    assert.equal(playerShouldKeepScreenOn({ ...ks, cellularConfirmHold: true }), false);
+    assert.equal(playerShouldKeepScreenOn({ ...ks, popCommitted: true }), false);
+  });
+
+  it('bottom FAB shows compose on comments, quick-comment only for one-hand grip after scrolling intro', () => {
+    const f = { bottomDualColumn: false, dualRightTab: 'comments', activeTab: 'comments', isLive: false, compactPanelHeight: false, smartGripOn: false, introScrolled: false };
+    assert.equal(playerBottomFabKind(f), 'compose');
+    assert.equal(playerBottomFabKind({ ...f, isLive: true }), 'none');
+    assert.equal(playerBottomFabKind({ ...f, compactPanelHeight: true }), 'none');
+    assert.equal(playerBottomFabKind({ ...f, activeTab: 'intro' }), 'none');
+    assert.equal(playerBottomFabKind({ ...f, activeTab: 'intro', smartGripOn: true, introScrolled: true }), 'quick');
+    assert.equal(playerBottomFabKind({ ...f, bottomDualColumn: true, activeTab: 'intro', dualRightTab: 'comments' }), 'compose');
+    assert.equal(playerBottomFabKind({ ...f, bottomDualColumn: true, activeTab: 'intro', dualRightTab: 'ai', smartGripOn: true, introScrolled: true }), 'none');
   });
 });
 
