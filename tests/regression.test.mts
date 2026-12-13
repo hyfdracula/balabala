@@ -67,6 +67,14 @@ import {
   geoTopControlsBarPadTop,
   geoTopOverlaySafePad
 } from '../entry/src/main/ets/feature/player/PlayerLayoutGeometry.ets';
+import {
+  fsStatusItemCount,
+  fsStatusNextMinuteDelayMs,
+  fsStatusResolveFlags,
+  fsStatusShouldRunTimer,
+  fsStatusShowInlineInTopBar,
+  PlayerFsStatusModel
+} from '../entry/src/main/ets/feature/player/PlayerFsStatus.ets';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -604,6 +612,60 @@ describe('8. PlayerLayoutGeometry multi-device layout invariants', () => {
     assert.equal(geoShouldUseCompactPanelTabs(true, 2, 900), true);
     assert.equal(geoEffectiveStageW(makeVp({ winW: 0, stageW: 0 })), 390);
     assert.equal(geoEffectiveStageW(makeVp({ winW: 0, stageW: 412 })), 412);
+  });
+});
+
+describe('9. PlayerFsStatus fullscreen clock/battery/network invariants', () => {
+  it('never renders an empty pill: all items off falls back to time only', () => {
+    assert.deepEqual(fsStatusResolveFlags(false, false, false), { time: true, battery: false, network: false });
+    assert.deepEqual(fsStatusResolveFlags(false, true, false), { time: false, battery: true, network: false });
+    assert.equal(fsStatusItemCount(fsStatusResolveFlags(true, true, true)), 3);
+  });
+
+  it('only keeps system watchers alive while visible in fullscreen and foreground', () => {
+    const gate = {
+      mode: 'controls_only',
+      isFullscreen: true,
+      pageDisposed: false,
+      pageActive: true,
+      appBackgrounded: false,
+      controlsVisible: true,
+      screenLocked: false,
+      videoCollapsedActive: false
+    };
+    assert.equal(fsStatusShouldRunTimer(gate), true);
+    assert.equal(fsStatusShouldRunTimer({ ...gate, controlsVisible: false }), false);
+    assert.equal(fsStatusShouldRunTimer({ ...gate, screenLocked: true }), false);
+    assert.equal(fsStatusShouldRunTimer({ ...gate, mode: 'always', controlsVisible: false, screenLocked: true }), true);
+    assert.equal(fsStatusShouldRunTimer({ ...gate, appBackgrounded: true }), false);
+    assert.equal(fsStatusShouldRunTimer({ ...gate, isFullscreen: false }), false);
+    assert.equal(fsStatusShouldRunTimer({ ...gate, mode: 'off' }), false);
+    assert.equal(fsStatusShouldRunTimer({ ...gate, pageDisposed: true }), false);
+  });
+
+  it('moves the pill to the second row on narrow top bars instead of squeezing buttons', () => {
+    const base = { inTopBar: true, itemCount: 1, cleanTitleBar: false, stageW: 700, wideFullscreenBar: false };
+    assert.equal(fsStatusShowInlineInTopBar(base), false);
+    assert.equal(fsStatusShowInlineInTopBar({ ...base, wideFullscreenBar: true }), true);
+    assert.equal(fsStatusShowInlineInTopBar({ ...base, itemCount: 2, stageW: 779 }), false);
+    assert.equal(fsStatusShowInlineInTopBar({ ...base, itemCount: 2, stageW: 780 }), true);
+    assert.equal(fsStatusShowInlineInTopBar({ ...base, itemCount: 3, stageW: 919 }), false);
+    assert.equal(fsStatusShowInlineInTopBar({ ...base, itemCount: 3, stageW: 920 }), true);
+    assert.equal(fsStatusShowInlineInTopBar({ ...base, cleanTitleBar: true, itemCount: 3, stageW: 520 }), true);
+    assert.equal(fsStatusShowInlineInTopBar({ ...base, inTopBar: false, wideFullscreenBar: true }), false);
+  });
+
+  it('schedules clock ticks on the next minute boundary and builds readable accessibility text', () => {
+    assert.equal(fsStatusNextMinuteDelayMs(60000 * 5), 60050);
+    assert.equal(fsStatusNextMinuteDelayMs(60000 * 5 + 59990), 120);
+    const m = new PlayerFsStatusModel();
+    m.timeText = '21:05';
+    m.networkLabel = 'Wi-Fi';
+    m.batteryAvailable = true;
+    m.batterySoc = 18;
+    m.batteryCharging = true;
+    assert.equal(m.accessibilityText({ time: true, network: true, battery: true }), '系统时间 21:05，网络 Wi-Fi，电量 18% 充电中');
+    m.release();
   });
 });
 
