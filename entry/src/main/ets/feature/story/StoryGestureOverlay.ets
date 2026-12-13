@@ -1,0 +1,443 @@
+import { Format } from '../../common/Format';
+import { Haptics } from '../../common/Haptics';
+import { Mat } from '../../common/Mat';
+import { Motion } from '../../common/Motion';
+import { Tokens } from '../../common/Tokens';
+import { VR_FOV_DEFAULT } from '../../core/player/VrController';
+import { PrefsStore } from '../../core/storage/PrefsStore';
+import { PlayerGestureHudModel } from '../player/PlayerGestureEngine';
+import { STORY_SPEEDS, storySpeedUnlockModeNow } from './StorySlideAndHelpers';
+
+/**
+ * 竖屏连刷 Story 顶部长按倍速与上滑锁定胶囊浮层：
+ * - 复用 `PlayerGestureHudModel`，经 `@ObjectLink hud` 局部刷新，长按调速与上滑拖动不再触发 `StoryPage` 整树重排；
+ * - 统一暗底视频光学作用域 `WithTheme(DARK)`，保证深浅色与沉浸光感模式下字迹清晰零色偏。
+ */
+@Component
+export struct StorySpeedHudOverlay {
+  @ObjectLink hud: PlayerGestureHudModel;
+  @Prop playbackSpeed: number = 1.0;
+  @Prop speedBeforeBoost: number = 1.0;
+  @Prop topPad: number = 44;
+  @Prop suppressLockedPill: boolean = false;
+  @Prop useNativeGlass: boolean = false;
+  @Prop immersiveActive: boolean = false;
+  @Prop themeDark: boolean = true;
+  @Prop materialQuality: string = '';
+  @Prop settingsRev: number = 0;
+  onRestoreLockedSpeed: () => void = () => {};
+
+  private unlockModeNow(): string {
+    return this.settingsRev >= 0 ? storySpeedUnlockModeNow() : 'long_press';
+  }
+
+  private isSwipeUnlockActive(): boolean {
+    return this.hud.longPressEnteredFromLocked && this.unlockModeNow() !== 'long_press';
+  }
+
+  private isLockedPillShowing(): boolean {
+    if (this.suppressLockedPill) {
+      return false;
+    }
+    const autoHide: boolean = this.settingsRev >= 0 ? PrefsStore.settings().speedLockPillAutoHide : false;
+    return this.hud.isSpeedLockedPillShowing(autoHide);
+  }
+
+  @Builder
+  private lockedSpeedPillInner(inScope: boolean) {
+    Row({ space: 6 }) {
+      SymbolGlyph($r('sys.symbol.lock_fill'))
+        .fontSize(12)
+        .fontColor([Tokens.accent])
+      Text('锁定 ' + this.playbackSpeed + 'x · 恢复')
+        .fontSize(11.5)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF'))
+    }
+    .padding({ left: 13, right: 13, top: 7, bottom: 7 })
+    .borderRadius(Tokens.rPill)
+    .backgroundColor(Mat.videoCtrlBg(this.immersiveActive, inScope, this.materialQuality, '#BF000000'))
+    .backgroundEffect(Mat.videoCtrlEffect(this.immersiveActive, inScope, this.materialQuality))
+    .border(Mat.videoCtrlBorder(this.immersiveActive, inScope, this.materialQuality, { width: 0.5, color: '#38FFFFFF' }))
+    .shadow(Mat.videoCtrlShadow(this.immersiveActive, inScope, this.materialQuality))
+    .systemMaterial(Mat.videoCtrl(this.immersiveActive, true, inScope, this.themeDark, this.materialQuality))
+    .onClick(() => {
+      Haptics.soft();
+      this.onRestoreLockedSpeed();
+    })
+  }
+
+  @Builder
+  private lockedSpeedPillTabBar() {
+    WithTheme({ colorMode: ThemeColorMode.DARK }) {
+      Stack({ alignContent: Alignment.Center }) {
+        this.lockedSpeedPillInner(true)
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Color.Transparent)
+      .hitTestBehavior(HitTestMode.Transparent)
+    }
+  }
+
+  @Builder
+  private longPressSpeedInner(inScope: boolean) {
+    Column({ space: 5 }) {
+      Row({ space: 6 }) {
+        SymbolGlyph(this.isSwipeUnlockActive()
+          ? (this.hud.longPressUnlockArmed ? $r('sys.symbol.lock_open') : $r('sys.symbol.lock_fill'))
+          : $r('sys.symbol.forward_end_fill'))
+          .fontSize(14)
+          .fontColor([(this.hud.longPressLockArmed || this.hud.longPressUnlockArmed)
+            ? Tokens.accent
+            : Mat.videoCtrlIcon(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF')])
+        Text(this.isSwipeUnlockActive()
+          ? (this.hud.longPressUnlockArmed
+            ? ('松手恢复 ' + this.speedBeforeBoost + 'x')
+            : ('已锁定 ' + this.playbackSpeed + 'x'))
+          : (this.hud.longPressLockArmed
+            ? ('松手锁定 ' + this.playbackSpeed + 'x')
+            : (this.playbackSpeed + 'x')))
+          .fontSize(Tokens.fsCaption)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF'))
+      }
+      Row({ space: 8 }) {
+        ForEach(STORY_SPEEDS, (sp: number) => {
+          Text(sp + 'x')
+            .fontSize(11)
+            .fontWeight(this.playbackSpeed === sp ? FontWeight.Bold : FontWeight.Normal)
+            .fontColor(this.playbackSpeed === sp
+              ? Tokens.accent
+              : Mat.videoCtrlSubFg(this.immersiveActive, inScope, this.materialQuality, '#CCFFFFFF'))
+        }, (sp: number) => 'ssp_' + sp)
+      }
+      Row({ space: 4 }) {
+        SymbolGlyph((this.isSwipeUnlockActive() && this.unlockModeNow() === 'slide_down')
+          ? $r('sys.symbol.chevron_down')
+          : $r('sys.symbol.chevron_up'))
+          .fontSize(11)
+          .fontColor([(this.hud.longPressLockArmed || this.hud.longPressUnlockArmed)
+            ? Tokens.accent
+            : Mat.videoCtrlSubIcon(this.immersiveActive, inScope, this.materialQuality, '#CCFFFFFF')])
+        Text(this.isSwipeUnlockActive()
+          ? (this.hud.longPressUnlockArmed
+            ? '已触发解锁区'
+            : ('左右调速 · ' + (this.unlockModeNow() === 'slide_down' ? '下滑取消锁定' : '上滑取消锁定')))
+          : (this.hud.longPressLockArmed ? '已触发锁定区' : '左右调速 · 上滑锁定'))
+          .fontSize(10.5)
+          .fontColor((this.hud.longPressLockArmed || this.hud.longPressUnlockArmed)
+            ? Tokens.accent
+            : Mat.videoCtrlSubFg(this.immersiveActive, inScope, this.materialQuality, '#CCFFFFFF'))
+      }
+    }
+    .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+    .borderRadius(Tokens.rCard)
+    .backgroundColor(Mat.videoCtrlBg(
+      this.immersiveActive,
+      inScope,
+      this.materialQuality,
+      (this.hud.longPressLockArmed || this.hud.longPressUnlockArmed) ? '#CC111827' : '#BF000000'
+    ))
+    .backgroundEffect(Mat.videoCtrlEffect(this.immersiveActive, inScope, this.materialQuality))
+    .border((this.hud.longPressLockArmed || this.hud.longPressUnlockArmed)
+      ? { width: 1, color: Tokens.accent }
+      : Mat.videoCtrlBorder(this.immersiveActive, inScope, this.materialQuality, { width: 0.5, color: '#38FFFFFF' }))
+    .shadow(Mat.videoCtrlShadow(this.immersiveActive, inScope, this.materialQuality))
+    .systemMaterial(Mat.videoCtrl(this.immersiveActive, false, inScope, this.themeDark, this.materialQuality))
+    .translate({ y: this.hud.longPressDragOffsetY })
+    .scale({
+      x: (this.hud.longPressLockArmed || this.hud.longPressUnlockArmed) ? 1.03 : 1.0,
+      y: (this.hud.longPressLockArmed || this.hud.longPressUnlockArmed) ? 1.03 : 1.0
+    })
+    .animation({ duration: 150, curve: Curve.EaseOut })
+    .alignItems(HorizontalAlign.Center)
+  }
+
+  @Builder
+  private longPressSpeedTabBar() {
+    WithTheme({ colorMode: ThemeColorMode.DARK }) {
+      Stack({ alignContent: Alignment.Center }) {
+        this.longPressSpeedInner(true)
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Color.Transparent)
+      .hitTestBehavior(HitTestMode.None)
+    }
+  }
+
+  build() {
+    if (this.hud.longPressBoosting) {
+      Column() {
+        if (this.useNativeGlass) {
+          WithTheme({ colorMode: ThemeColorMode.DARK }) {
+            Tabs({ barPosition: BarPosition.End }) {
+              TabContent() {
+                Column()
+                  .width('100%')
+                  .height('100%')
+                  .backgroundColor(Color.Transparent)
+                  .hitTestBehavior(HitTestMode.None)
+              }
+              .tabBar(this.longPressSpeedTabBar())
+            }
+            .vertical(false)
+            .scrollable(false)
+            .barOverlap(true)
+            .barBackgroundColor(Color.Transparent)
+            .barBackgroundBlurStyle(BlurStyle.NONE)
+            .barWidth('100%')
+            .barHeight('100%')
+            .divider(null)
+            .width(268)
+            .height(94)
+            .clip(false)
+            .backgroundColor(Color.Transparent)
+            .hitTestBehavior(HitTestMode.None)
+          }
+        } else {
+          WithTheme({ colorMode: ThemeColorMode.DARK }) {
+            this.longPressSpeedInner(false)
+          }
+        }
+      }
+      .width('100%')
+      .padding({ top: this.topPad })
+      .alignItems(HorizontalAlign.Center)
+      .position({ x: 0, y: 0 })
+      .hitTestBehavior(HitTestMode.None)
+    } else if (this.isLockedPillShowing()) {
+      Column() {
+        if (this.useNativeGlass) {
+          WithTheme({ colorMode: ThemeColorMode.DARK }) {
+            Tabs({ barPosition: BarPosition.End }) {
+              TabContent() {
+                Column()
+                  .width('100%')
+                  .height('100%')
+                  .backgroundColor(Color.Transparent)
+                  .hitTestBehavior(HitTestMode.None)
+              }
+              .tabBar(this.lockedSpeedPillTabBar())
+            }
+            .vertical(false)
+            .scrollable(false)
+            .barOverlap(true)
+            .barBackgroundColor(Color.Transparent)
+            .barBackgroundBlurStyle(BlurStyle.NONE)
+            .barWidth('100%')
+            .barHeight('100%')
+            .divider(null)
+            .width(152)
+            .height(42)
+            .clip(false)
+            .backgroundColor(Color.Transparent)
+            .hitTestBehavior(HitTestMode.Transparent)
+          }
+        } else {
+          WithTheme({ colorMode: ThemeColorMode.DARK }) {
+            this.lockedSpeedPillInner(false)
+          }
+        }
+      }
+      .width('100%')
+      .padding({ top: this.topPad })
+      .alignItems(HorizontalAlign.Center)
+      .position({ x: 0, y: 0 })
+      .transition(Motion.pillFloatTransition())
+      .hitTestBehavior(HitTestMode.Transparent)
+    }
+  }
+}
+
+/**
+ * 竖屏连刷 Story 居中手势反馈浮层（横滑进度/上滑取消预览 + 360° 全景视场角 HUD）：
+ * - 通过 `@ObjectLink hud` 与 `StoryPage` 隔离高频手势态更新，全程 `HitTestMode.None` 不抢占触控。
+ */
+@Component
+export struct StoryCenterGestureHudOverlay {
+  @ObjectLink hud: PlayerGestureHudModel;
+  @Prop seekingVisible: boolean = false;
+  @Prop isPanSeeking: boolean = false;
+  @Prop seekPreviewMs: number = 0;
+  @Prop durationMs: number = 0;
+  @Prop shiftUpVp: number = 0;
+  @Prop activeSlideVrOn: boolean = false;
+  @Prop vrFovDeg: number = VR_FOV_DEFAULT;
+  @Prop useNativeGlass: boolean = false;
+  @Prop immersiveActive: boolean = false;
+  @Prop themeDark: boolean = true;
+  @Prop materialQuality: string = '';
+
+  @Builder
+  private panSeekHudInner(inScope: boolean) {
+    Column({ space: 4 }) {
+      if (this.hud.seekCancelArmed) {
+        Row({ space: 6 }) {
+          SymbolGlyph($r('sys.symbol.xmark'))
+            .fontSize(14)
+            .fontColor(['#F87171'])
+          Text('松手取消')
+            .fontSize(Tokens.fsCaption)
+            .fontWeight(FontWeight.Bold)
+            .fontColor('#FCA5A5')
+        }
+      } else {
+        Text(Format.durationMs(this.seekPreviewMs) + ' / ' + Format.durationMs(this.durationMs))
+          .fontSize(18)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF'))
+        if (this.isPanSeeking) {
+          Text('上滑取消')
+            .fontSize(11)
+            .fontColor(Mat.videoCtrlSubFg(this.immersiveActive, inScope, this.materialQuality, '#B3FFFFFF'))
+        }
+      }
+    }
+    .padding({ left: 18, right: 18, top: 10, bottom: 10 })
+    .borderRadius(Tokens.rCard)
+    .backgroundColor(this.hud.seekCancelArmed
+      ? '#D92B0F14'
+      : Mat.videoCtrlBg(this.immersiveActive, inScope, this.materialQuality, '#C4000000'))
+    .backgroundEffect(this.hud.seekCancelArmed
+      ? undefined
+      : Mat.videoCtrlEffect(this.immersiveActive, inScope, this.materialQuality))
+    .border(this.hud.seekCancelArmed
+      ? { width: 1, color: '#EF4444' }
+      : Mat.videoCtrlBorder(this.immersiveActive, inScope, this.materialQuality, { width: 0.5, color: '#33FFFFFF' }))
+    .shadow(this.hud.seekCancelArmed
+      ? undefined
+      : Mat.videoCtrlShadow(this.immersiveActive, inScope, this.materialQuality))
+    .systemMaterial(this.hud.seekCancelArmed
+      ? Mat.empty()
+      : Mat.videoCtrl(this.immersiveActive, false, inScope, this.themeDark, this.materialQuality))
+    .hitTestBehavior(HitTestMode.None)
+  }
+
+  @Builder
+  private panSeekHudTabBar() {
+    WithTheme({ colorMode: ThemeColorMode.DARK }) {
+      Stack({ alignContent: Alignment.Center }) {
+        this.panSeekHudInner(true)
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Color.Transparent)
+      .hitTestBehavior(HitTestMode.None)
+    }
+  }
+
+  @Builder
+  private vrFovHudInner(inScope: boolean) {
+    Row({ space: 6 }) {
+      SymbolGlyph($r('sys.symbol.magnifyingglass'))
+        .fontSize(14)
+        .fontColor([Mat.videoCtrlIcon(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF')])
+      Text('全景视场角 ' + Math.round(this.vrFovDeg) + '\u00B0')
+        .fontSize(12.5)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF'))
+    }
+    .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+    .borderRadius(Tokens.rPill)
+    .backgroundColor(Mat.videoCtrlBg(this.immersiveActive, inScope, this.materialQuality, '#C4000000'))
+    .backgroundEffect(Mat.videoCtrlEffect(this.immersiveActive, inScope, this.materialQuality))
+    .border(Mat.videoCtrlBorder(this.immersiveActive, inScope, this.materialQuality, { width: 0.5, color: '#38FFFFFF' }))
+    .shadow(Mat.videoCtrlShadow(this.immersiveActive, inScope, this.materialQuality))
+    .systemMaterial(Mat.videoCtrl(this.immersiveActive, false, inScope, this.themeDark, this.materialQuality))
+    .hitTestBehavior(HitTestMode.None)
+  }
+
+  @Builder
+  private vrFovHudTabBar() {
+    WithTheme({ colorMode: ThemeColorMode.DARK }) {
+      Stack({ alignContent: Alignment.Center }) {
+        this.vrFovHudInner(true)
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Color.Transparent)
+      .hitTestBehavior(HitTestMode.None)
+    }
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Center }) {
+      if (this.seekingVisible) {
+        Column() {
+          if (this.useNativeGlass && !this.hud.seekCancelArmed) {
+            WithTheme({ colorMode: ThemeColorMode.DARK }) {
+              Tabs({ barPosition: BarPosition.End }) {
+                TabContent() {
+                  Column()
+                    .width('100%')
+                    .height('100%')
+                    .backgroundColor(Color.Transparent)
+                    .hitTestBehavior(HitTestMode.None)
+                }
+                .tabBar(this.panSeekHudTabBar())
+              }
+              .vertical(false)
+              .scrollable(false)
+              .barOverlap(true)
+              .barBackgroundColor(Color.Transparent)
+              .barBackgroundBlurStyle(BlurStyle.NONE)
+              .barWidth('100%')
+              .barHeight('100%')
+              .divider(null)
+              .width(214)
+              .height(78)
+              .clip(false)
+              .backgroundColor(Color.Transparent)
+              .hitTestBehavior(HitTestMode.None)
+            }
+          } else {
+            WithTheme({ colorMode: ThemeColorMode.DARK }) {
+              this.panSeekHudInner(false)
+            }
+          }
+        }
+        .translate({ y: -this.shiftUpVp })
+        .hitTestBehavior(HitTestMode.None)
+      }
+
+      if (this.activeSlideVrOn && this.hud.vrFovHudVisible && !this.seekingVisible) {
+        if (this.useNativeGlass) {
+          WithTheme({ colorMode: ThemeColorMode.DARK }) {
+            Tabs({ barPosition: BarPosition.End }) {
+              TabContent() {
+                Column()
+                  .width('100%')
+                  .height('100%')
+                  .backgroundColor(Color.Transparent)
+                  .hitTestBehavior(HitTestMode.None)
+              }
+              .tabBar(this.vrFovHudTabBar())
+            }
+            .vertical(false)
+            .scrollable(false)
+            .barOverlap(true)
+            .barBackgroundColor(Color.Transparent)
+            .barBackgroundBlurStyle(BlurStyle.NONE)
+            .barWidth('100%')
+            .barHeight('100%')
+            .divider(null)
+            .width(168)
+            .height(42)
+            .clip(false)
+            .backgroundColor(Color.Transparent)
+            .hitTestBehavior(HitTestMode.None)
+          }
+        } else {
+          WithTheme({ colorMode: ThemeColorMode.DARK }) {
+            this.vrFovHudInner(false)
+          }
+        }
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .hitTestBehavior(HitTestMode.None)
+  }
+}

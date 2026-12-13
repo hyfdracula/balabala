@@ -356,14 +356,14 @@ export class PlayerGestureHudModel {
     }
   }
 
-  scheduleSpeedLockPillAutoHide(autoHide: boolean): void {
+  scheduleSpeedLockPillAutoHide(autoHide: boolean, delayMs: number = 1200): void {
     this.clearSpeedLockPillHideTimer();
     this.speedLockPillVisible = true;
     if (autoHide) {
       this.speedLockPillHideTimer = setTimeout(() => {
         this.speedLockPillHideTimer = -1;
         this.speedLockPillVisible = false;
-      }, 1200);
+      }, delayMs);
     }
   }
 
@@ -404,6 +404,12 @@ export class PlayerGestureHudModel {
     this.longPressUnlockArmed = false;
     this.longPressEnteredFromLocked = false;
     this.longPressDragOffsetY = 0;
+  }
+
+  /** 彻底复位长按倍速与上滑锁定全部标志及定时器（切视频重置倍速或手动恢复原速时调用）。 */
+  resetSpeedLockAll(): void {
+    this.clearLongPressActiveFlags();
+    this.clearSpeedLockState();
   }
 
   clearDblSeekTimer(): void {

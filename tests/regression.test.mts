@@ -837,6 +837,40 @@ describe('12. Story vertical feed gesture invariants', () => {
     assert.equal(storyPanSeekCancelArmed(-47), false);
     assert.equal(storyPanSeekCancelArmed(-48), true);
   });
+
+  it('shared PlayerGestureHudModel drives Story lock-pill, pan-cancel and VR FOV lifecycles cleanly', () => {
+    const hud = new PlayerGestureHudModel();
+    hud.beginLongPress(false);
+    assert.equal(hud.longPressBoosting, true);
+    assert.equal(hud.longPressEnteredFromLocked, false);
+    hud.longPressLockArmed = true;
+    hud.longPressDragOffsetY = -12;
+    hud.clearLongPressActiveFlags();
+    assert.equal(hud.longPressBoosting, false);
+    assert.equal(hud.longPressLockArmed, false);
+    assert.equal(hud.longPressDragOffsetY, 0);
+
+    hud.speedLockedBySlide = true;
+    hud.scheduleSpeedLockPillAutoHide(true, 900);
+    assert.equal(hud.isSpeedLockedPillShowing(true), true);
+    assert.equal(hud.isSpeedLockedPillShowing(false), true);
+
+    hud.beginLongPress(true);
+    assert.equal(hud.longPressEnteredFromLocked, true);
+    assert.equal(hud.speedLockedBySlide, false);
+    hud.resetSpeedLockAll();
+    assert.equal(hud.longPressBoosting, false);
+    assert.equal(hud.longPressEnteredFromLocked, false);
+    assert.equal(hud.speedLockedBySlide, false);
+    assert.equal(hud.speedLockPillVisible, false);
+
+    hud.seekCancelArmed = true;
+    hud.showVrFovHud(true);
+    assert.equal(hud.vrFovHudVisible, true);
+    hud.hideVrFovHudNow();
+    assert.equal(hud.vrFovHudVisible, false);
+    hud.disposeTimers();
+  });
 });
 
 describe('13. Story feed dedup, anchor release and top-up invariants', () => {
