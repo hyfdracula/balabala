@@ -18,6 +18,9 @@
 4. **巨石文件防膨胀门禁（静态门禁强拦）**：
    - 超过 `5500` 行的核心大文件（`PlayerPage.ets`、`StoryPage.ets`、`AvPlayerController.ets`、`BiliUserApi.ets`）单次改动若净增超 `240` 行且净增 `>= 2` 个 `@Builder` 或 `>= 6` 个 `@State`，会触发门禁拦截。
    - 新增独立半模态抽屉（Sheet）、悬浮面板、叠加层或纯计算辅助函数，**必须拆入同目录独立 `.ets` 文件**（参考 `PlayerSubtitleSheet.ets`、`PlayerFsFloatingPanel.ets`、`PlayerPureHelpers.ets`）再由宿主组合调用。
+5. **新功能同步 QA 全量检测清单（硬约束）**：
+   - 凡新增页面路由（`Index.ets`）、设置子页或关键 `AppSettings` 开关（`PrefsStore.ets`）、播放工具箱按钮（`PlayerMoreOptionsSheet.ets`）或手势交互，须为新增主交互控件补充稳定语义 `.id('...')`；
+   - 同步在配套 `qa_lab/phase1_deep.py` 追加对应功能/因果用例并更新 `qa_lab/coverage_sync.py` 覆盖映射，运行 `python -m qa_lab.coverage_sync --sync` 刷新 `coverage_manifest.json`（未补专属用例的新设置页/工具箱按钮也会由 `coverage_sync` 自动纳管巡检）。
 
 ---
 
