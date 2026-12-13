@@ -105,6 +105,12 @@ import {
   storyShouldTopUpFeed
 } from '../entry/src/main/ets/feature/story/StoryFeedRules.ets';
 import { STORY_SPEEDS } from '../entry/src/main/ets/feature/story/StorySlideAndHelpers.ets';
+import {
+  StoryCommentSheetController,
+  storyFormatCommentHeaderTitle,
+  storyMergeUniqueComments,
+  storyShouldReloadCommentsOnFilterChange
+} from '../entry/src/main/ets/feature/story/StoryCommentSheet.ets';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -900,6 +906,64 @@ describe('13. Story feed dedup, anchor release and top-up invariants', () => {
     assert.equal(storyShouldTopUpFeed(true, 2, 18, 20, 1), false);
     assert.equal(storyNeedsPreloadAfterAppend(9, 10), true);
     assert.equal(storyNeedsPreloadAfterAppend(5, 10), false);
+  });
+});
+
+describe('14. StoryCommentSheet pagination, filter reload & controller back-stack invariants', () => {
+  const makeComment = (rpid: string): any => ({ rpid, oid: '100', type: 1, mid: 1, uname: 'u', content: 'c', subReplies: [] });
+
+  it('merges paginated main comments and sub-replies without duplicates while preserving order', () => {
+    const res = storyMergeUniqueComments([makeComment('1'), makeComment('2')], [makeComment('2'), makeComment('3'), makeComment('3'), makeComment('4')]);
+    assert.deepEqual(res.merged.map((c: any) => c.rpid), ['1', '2', '3', '4']);
+    assert.equal(res.added, 2);
+    const dupOnly = storyMergeUniqueComments([makeComment('1')], [makeComment('1')]);
+    assert.equal(dupOnly.added, 0);
+    assert.equal(dupOnly.merged.length, 1);
+  });
+
+  it('formats comment sheet header title and decides when filter changes require a network reload', () => {
+    assert.equal(storyFormatCommentHeaderTitle(128, 20), '评论 128');
+    assert.equal(storyFormatCommentHeaderTitle(0, 15), '评论 15');
+    assert.equal(storyFormatCommentHeaderTitle(0, 0), '评论 ');
+    assert.equal(storyShouldReloadCommentsOnFilterChange('hide', 'a', 'a', 10, 0, ''), true);
+    assert.equal(storyShouldReloadCommentsOnFilterChange('fold', 'a', 'b', 10, 0, ''), true);
+    assert.equal(storyShouldReloadCommentsOnFilterChange('fold', 'a', 'a', 0, 5, ''), true);
+    assert.equal(storyShouldReloadCommentsOnFilterChange('fold', 'a', 'a', 0, 0, 'err'), true);
+    assert.equal(storyShouldReloadCommentsOnFilterChange('fold', 'a', 'a', 10, 0, ''), false);
+  });
+
+  it('controller safely no-ops when detached and honors token-guarded attach/detach & back delegation', () => {
+    const ctrl = new StoryCommentSheetController();
+    assert.equal(ctrl.hasSubOrEmote(), false);
+    assert.equal(ctrl.handleDismissBackGesture(), false);
+    assert.equal(ctrl.handleBackPress(), false);
+
+    let closedSub = 0;
+    let dismissed = 0;
+    const t1 = ctrl.attach({
+      hasSubOrEmote: () => true,
+      handleDismissBackGesture: () => { closedSub += 1; return true; },
+      handleBackPress: () => { closedSub += 1; return true; },
+      resetOnDismiss: () => { dismissed += 1; }
+    });
+    assert.equal(ctrl.hasSubOrEmote(), true);
+    assert.equal(ctrl.handleDismissBackGesture(), true);
+    assert.equal(ctrl.handleBackPress(), true);
+    ctrl.resetOnDismiss();
+    assert.equal(closedSub, 2);
+    assert.equal(dismissed, 1);
+
+    // A newer mount's token prevents a stale unmount from detaching the new instance
+    const t2 = ctrl.attach({
+      hasSubOrEmote: () => false,
+      handleDismissBackGesture: () => false,
+      handleBackPress: () => false,
+      resetOnDismiss: () => {}
+    });
+    ctrl.detach(t1);
+    assert.equal(ctrl.hasSubOrEmote(), false);
+    ctrl.detach(t2);
+    assert.equal(ctrl.handleBackPress(), false);
   });
 });
 
