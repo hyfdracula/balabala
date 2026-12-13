@@ -4231,6 +4231,7 @@ export struct StoryPage {
             .textShadow({ radius: 6, color: '#B8000000', offsetY: 1 })
         }
       }
+      .id('story_like_btn')
       .accessibilityText('点赞')
       .onClick(() => { this.toggleLikeCurrent(false); })
 
@@ -4257,6 +4258,7 @@ export struct StoryPage {
             .textShadow({ radius: 6, color: '#B8000000', offsetY: 1 })
         }
       }
+      .id('story_comment_btn')
       .accessibilityText('评论')
       .onClick(() => { this.openCommentsCurrent(); })
 
@@ -4342,6 +4344,7 @@ export struct StoryPage {
             .textShadow({ radius: 6, color: '#B8000000', offsetY: 1 })
         }
       }
+      .id('story_detail_btn')
       .accessibilityText('详情')
       .onClick(() => { this.openDetailCurrent(); })
     }
@@ -4432,6 +4435,7 @@ export struct StoryPage {
     .alignItems(VerticalAlign.Center)
     .flexShrink(0)
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+    .id('story_send_dm_btn')
     .onClick(() => {
       Haptics.tap();
       this.dmComposeOpen = true;
@@ -4469,6 +4473,7 @@ export struct StoryPage {
         .shadow(Mat.videoCtrlShadow(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
         .systemMaterial(Mat.videoCtrl(this.isStoryControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
         .flexShrink(0)
+        .id('story_back_btn')
         .onClick(() => {
           if (this.popCommitted) {
             return;
@@ -4507,6 +4512,7 @@ export struct StoryPage {
           .shadow(Mat.videoCtrlShadow(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
           .systemMaterial(Mat.videoCtrl(this.isStoryControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+          .id('story_exit_immersive_btn')
           .onClick(() => {
             this.setPureImmersiveMode(false);
           })
@@ -4540,6 +4546,7 @@ export struct StoryPage {
           // 二合一弹幕开关与样式设置胶囊（置于清晰度控件前方，对齐横屏全屏布局）
           Row({ space: 0 }) {
             Text(this.storyDanmakuOn ? '弹' : '弹关')
+              .id('story_dm_toggle_btn')
               .fontSize(11)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.storyDanmakuOn
@@ -4569,6 +4576,7 @@ export struct StoryPage {
             .width(26)
             .height(30)
             .padding({ right: 2 })
+            .id('story_dm_settings_btn')
             .accessibilityText('弹幕设置')
             .onClick(() => {
               Haptics.tap();
@@ -4606,6 +4614,7 @@ export struct StoryPage {
           .shadow(Mat.videoCtrlShadow(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
           .systemMaterial(Mat.videoCtrl(this.isStoryControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
           .flexShrink(0)
+          .id('story_quality_btn')
           .onClick(() => {
             Haptics.tap();
             this.qualitySheetOpen = true;
@@ -4627,6 +4636,7 @@ export struct StoryPage {
             .shadow(Mat.videoCtrlShadow(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
             .systemMaterial(Mat.videoCtrl(this.isStoryControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
             .flexShrink(0)
+            .id('story_immersive_btn')
             .accessibilityText('纯净沉浸模式')
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
             .onClick(() => {

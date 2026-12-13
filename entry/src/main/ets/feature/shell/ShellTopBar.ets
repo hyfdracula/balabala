@@ -1020,6 +1020,7 @@ export struct ShellTopBar {
             }
           })
         }
+        .id('shell_mine_msg_btn')
         .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
         .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_RIGHT_INNER_DELAY, this.motionMode) : null)
         .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_RIGHT_INNER_X : 0 })
@@ -1037,6 +1038,7 @@ export struct ShellTopBar {
           }
         })
       }
+      .id('shell_mine_settings_btn')
       .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
       .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_RIGHT_OUTER_DELAY, this.motionMode) : null)
       .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_RIGHT_OUTER_X : 0 })

@@ -990,6 +990,7 @@ export struct StoryCommentSheetView {
           .borderRadius(16)
           .backgroundColor(this.ctrlBg())
           .border(this.glassBorder())
+          .id('story_sub_back_btn')
           .onClick(() => {
             Haptics.tick();
             this.closeSubReplies();
@@ -1062,6 +1063,7 @@ export struct StoryCommentSheetView {
           .borderRadius(16)
           .backgroundColor(this.ctrlBg())
           .border(this.glassBorder())
+          .id('story_sub_close_btn')
           .onClick(() => {
             this.subRoot = null;
             this.subReplyTarget = null;
@@ -1485,6 +1487,7 @@ export struct StoryCommentSheetView {
               text: this.subReplyDraft,
               placeholder: this.subReplyTarget !== null ? ('回复 @' + this.subReplyTarget.uname + '...') : '回复这条评论...'
             })
+              .id('story_sub_input')
               .layoutWeight(1)
               .constraintSize({ minHeight: 38, maxHeight: 108 })
               .fontSize(Tokens.fsBody)
@@ -1509,6 +1512,7 @@ export struct StoryCommentSheetView {
               .padding({ left: 14, right: 14, top: 9, bottom: 9 })
               .borderRadius(Tokens.rPill)
               .backgroundColor(Tokens.accent)
+              .id('story_sub_send_btn')
               .onClick(() => { this.submitSubReply(); })
           }
           .width('100%')
@@ -1541,6 +1545,7 @@ export struct StoryCommentSheetView {
 
         Row({ space: 4 }) {
           Text('按热度')
+            .id('story_cmt_sort_hot_btn')
             .fontSize(11.5)
             .fontWeight(this.commentSortMode === 3 ? FontWeight.Bold : FontWeight.Normal)
             .fontColor(this.commentSortMode === 3 ? Tokens.accent : this.dim2Color())
@@ -1549,6 +1554,7 @@ export struct StoryCommentSheetView {
             .backgroundColor(this.commentSortMode === 3 ? Tokens.accentSoft : Color.Transparent)
             .onClick(() => { this.switchCommentSort(3); })
           Text('按时间')
+            .id('story_cmt_sort_time_btn')
             .fontSize(11.5)
             .fontWeight(this.commentSortMode === 2 ? FontWeight.Bold : FontWeight.Normal)
             .fontColor(this.commentSortMode === 2 ? Tokens.accent : this.dim2Color())
@@ -1572,6 +1578,7 @@ export struct StoryCommentSheetView {
         .backgroundColor(this.expanded ? Tokens.accentSoft : this.ctrlBg())
         .border(this.expanded ? { width: 0, color: Color.Transparent } : this.glassBorder())
         .accessibilityText(this.expanded ? '还原评论区' : '铺满评论区')
+        .id('story_cmt_expand_btn')
         .onClick(() => {
           this.onToggleExpand();
         })
@@ -1585,6 +1592,7 @@ export struct StoryCommentSheetView {
         .borderRadius(16)
         .backgroundColor(this.ctrlBg())
         .border(this.glassBorder())
+        .id('story_cmt_close_btn')
         .onClick(() => {
           this.onRequestClose();
         })
@@ -2085,6 +2093,7 @@ export struct StoryCommentSheetView {
           })
 
           TextArea({ text: this.commentDraft, placeholder: '发一条友善的评论...' })
+            .id('story_cmt_input')
             .layoutWeight(1)
             .constraintSize({ minHeight: 38, maxHeight: 108 })
             .fontSize(Tokens.fsBody)
@@ -2109,6 +2118,7 @@ export struct StoryCommentSheetView {
             .padding({ left: 14, right: 14, top: 9, bottom: 9 })
             .borderRadius(Tokens.rPill)
             .backgroundColor(Tokens.accent)
+            .id('story_cmt_send_btn')
             .onClick(() => { this.submitComment(); })
         }
         .width('100%')

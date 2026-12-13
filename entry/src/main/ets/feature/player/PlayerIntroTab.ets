@@ -496,6 +496,7 @@ export struct PlayerIntroTabView {
               }
               this.onLike();
             })
+            .id('player_intro_like_btn')
 
             Column({ space: 4 }) {
               SymbolGlyph($r('sys.symbol.coins_circle'))
@@ -573,6 +574,7 @@ export struct PlayerIntroTabView {
               }
               this.onOpenFavSheet();
             })
+            .id('player_intro_fav_btn')
 
             Column({ space: 4 }) {
               SymbolGlyph($r('sys.symbol.bolt_fill'))

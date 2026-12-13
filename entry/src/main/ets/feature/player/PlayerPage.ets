@@ -16246,6 +16246,7 @@ export struct PlayerPage {
         if (!this.isCleanTitleBarMode()) {
           Row({ space: 0 }) {
             Text(this.danmakuOn ? '弹' : '弹关')
+              .id('player_top_dm_toggle_btn')
               .fontSize(this.ctrlTopPillFont())
               .maxFontScale(1.15)
               .fontWeight(FontWeight.Medium)
@@ -16279,6 +16280,7 @@ export struct PlayerPage {
                 .maxFontScale(1.15)
                 .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF')])
             }
+            .id('player_top_dm_settings_btn')
             .width(this.ctrlTopGearSize())
             .height(this.ctrlTopGearSize())
             .padding({ right: 2 })
@@ -16345,6 +16347,7 @@ export struct PlayerPage {
 
           if (!this.isCleanTitleBarMode()) {
             Text(this.audioOnlyMode ? '音频' : qualityBadgeText(this.currentQuality))
+              .id('player_top_quality_btn')
               .fontSize(this.ctrlTopPillFont())
               .maxFontScale(1.15)
               .fontWeight(this.isHdrActive ? FontWeight.Bold : (this.isFullscreen ? FontWeight.Medium : FontWeight.Normal))
@@ -16371,6 +16374,7 @@ export struct PlayerPage {
               })
 
             Text(formatSpeedBadgeText(this.playbackSpeed))
+              .id('player_top_speed_btn')
               .fontSize(this.ctrlTopPillFont())
               .maxFontScale(1.15)
               .fontWeight(this.isFullscreen ? FontWeight.Medium : FontWeight.Normal)
@@ -16443,6 +16447,7 @@ export struct PlayerPage {
                 ? Tokens.accent
                 : Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
           }
+          .id('player_top_cast_btn')
           .width((!this.isFullscreen && this.stageW < 360) ? 28 : this.ctrlTopActionSize())
           .height((!this.isFullscreen && this.stageW < 360) ? 28 : this.ctrlTopActionSize())
           .borderRadius(((!this.isFullscreen && this.stageW < 360) ? 28 : this.ctrlTopActionSize()) / 2)
@@ -17609,6 +17614,7 @@ export struct PlayerPage {
     .hitTestBehavior(this.fabVisualVisible ? HitTestMode.Default : HitTestMode.None)
     .enabled(this.fabVisualVisible)
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+    .id('player_bottom_fab_orb')
     .accessibilityText(this.fabOrbKind === 'compose' ? '发表评论' : '直达评论区')
     .onClick(() => {
       if (!this.fabVisualVisible) {
