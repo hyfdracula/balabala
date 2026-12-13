@@ -7,10 +7,7 @@ import { image } from '@kit.ImageKit';
 import { connection } from '@kit.NetworkKit';
 import {
   Adaptive,
-  BREAKPOINT_SM_END,
   isCompactHeight,
-  isCompactWidth,
-  isSquareOrWideScreen,
   resolveListColumns
 } from '../../common/Adaptive';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
@@ -235,6 +232,37 @@ import {
   playerResolveLongPressEndOutcome
 } from './PlayerGestureEngine';
 import { PlayerCenterGestureHudOverlay, PlayerSpeedHudOverlay } from './PlayerGestureOverlay';
+import {
+  geoActivePortraitStageHeight,
+  geoBottomDualLeftWidth,
+  geoBottomDualRightWidth,
+  geoEffectiveStageH,
+  geoEffectiveStageW,
+  geoEstimatedPortraitPanelHeight,
+  geoIsBottomDualColumnEligible,
+  geoIsCompactPanelHeight,
+  geoIsCompactSplitPanelRaw,
+  geoIsLandscapeFullscreen,
+  geoIsPortraitFullscreen,
+  geoIsPortraitSplitLayout,
+  geoIsPortraitVideo,
+  geoIsShortCommentViewport,
+  geoIsVideoCollapsedActive,
+  geoIsWideSplitLayout,
+  geoIsWideSplitViewportForPortrait,
+  geoLandscapeFsTopBarSafePad,
+  geoPortraitStageHeight,
+  geoShouldCollapseSinglePanelDanmakuLabel,
+  geoShouldUseCompactDualRightTabs,
+  geoShouldUseCompactPanelTabs,
+  geoShouldUseScrollableCommentSortBar,
+  geoShowDualRightDanmakuLabel,
+  geoSinglePanelAvailWidth,
+  geoSplitStageWidth,
+  geoTopControlsBarPadTop,
+  geoTopOverlaySafePad,
+  PlayerViewport
+} from './PlayerLayoutGeometry';
 import { PlayerCastSheetView } from './PlayerCastSheet';
 import {
   PlayerDanmakuComposeSheetView,
@@ -3994,28 +4022,32 @@ export struct PlayerPage {
     }
   }
 
+  /** 组装当前多端布局几何快照（所有尺寸判断委托 `PlayerLayoutGeometry` 纯函数，由单测锁死多端不回归） */
+  private layoutVp(): PlayerViewport {
+    return {
+      winW: this.winWidthVp,
+      winH: this.winHeightVp,
+      stageW: this.stageW,
+      stageH: this.stageH,
+      panelWinW: this.panelWinW,
+      panelWinH: this.panelWinH,
+      topInset: this.topInset,
+      isFullscreen: this.isFullscreen,
+      isLive: this.param.isLive === true,
+      videoW: this.videoW,
+      videoH: this.videoH,
+      largeScreen: SafeArea.isLargeScreenFormFactor()
+    };
+  }
+
   /** 同步计算当前舞台逻辑宽度（直接锚定实时窗口尺寸，避免横竖屏旋转首帧沿用滞后的 onAreaChange 旧值） */
   private effectiveStageW(): number {
-    const winW: number = this.winWidthVp > 100 ? this.winWidthVp : (this.stageW > 100 ? this.stageW : 390);
-    if (this.isFullscreen) {
-      return winW;
-    }
-    if (this.isWideSplitLayout()) {
-      return this.splitStageWidth();
-    }
-    return winW;
+    return geoEffectiveStageW(this.layoutVp());
   }
 
   /** 同步计算当前舞台逻辑高度（与 Flex 舞台尺寸表达式严格对齐，消除旋转首帧及短屏评论态 XComponent 越界裁切） */
   private effectiveStageH(): number {
-    const winH: number = this.winHeightVp > 100 ? this.winHeightVp : (this.stageH > 100 ? this.stageH : 844);
-    if (this.isFullscreen || this.isWideSplitLayout()) {
-      return winH;
-    }
-    if (!this.isVideoCollapsedActive()) {
-      return this.activePortraitStageHeight();
-    }
-    return this.portraitStageHeight();
+    return geoEffectiveStageH(this.layoutVp());
   }
 
   private renderVideoBox(): VideoRenderBox {
@@ -4295,36 +4327,27 @@ export struct PlayerPage {
   }
 
   private isPortraitVideo(): boolean {
-    return this.videoH > this.videoW * 1.05;
+    return geoIsPortraitVideo(this.videoW, this.videoH);
   }
 
   private isPortraitFullscreen(): boolean {
-    return this.isFullscreen && this.winHeightVp >= this.winWidthVp;
+    return geoIsPortraitFullscreen(this.layoutVp());
   }
 
   private isLandscapeFullscreen(): boolean {
-    return this.isFullscreen && this.winWidthVp > this.winHeightVp;
+    return geoIsLandscapeFullscreen(this.layoutVp());
   }
 
   private isWideSplitViewportForPortrait(): boolean {
-    // 仅折叠屏展开态（Mate X / Pura X 等 600vp+ 近方/宽内屏）与平板支持竖屏视频左右分栏；
-    // 避免旗舰直板机横屏（如 823×374vp）在全屏旋转临界帧误判为左右分栏导致 Flex 方向翻转
-    return SafeArea.isLargeScreenFormFactor() && this.winWidthVp >= BREAKPOINT_SM_END;
+    return geoIsWideSplitViewportForPortrait(this.layoutVp());
   }
 
   private isPortraitSplitLayout(): boolean {
-    return !this.isFullscreen &&
-      this.param.isLive !== true &&
-      this.isPortraitVideo() &&
-      this.isWideSplitViewportForPortrait();
+    return geoIsPortraitSplitLayout(this.layoutVp());
   }
 
   private isWideSplitLayout(): boolean {
-    return (!this.isFullscreen &&
-      SafeArea.isLargeScreenFormFactor() &&
-      this.winWidthVp >= 820 &&
-      this.winWidthVp > this.winHeightVp) ||
-      this.isPortraitSplitLayout();
+    return geoIsWideSplitLayout(this.layoutVp());
   }
 
   /**
@@ -4336,26 +4359,21 @@ export struct PlayerPage {
     if (this.isFullscreen) {
       return this.lastNonFullscreenBottomDual;
     }
-    const hasHeightRoom: boolean = !isCompactHeight(this.panelWinH) ||
-      (this.panelWinH >= 420 && isSquareOrWideScreen(this.panelWinW, this.panelWinH));
-    const dual: boolean = this.playerBottomDualColumn &&
-      !this.isWideSplitLayout() &&
-      this.param.isLive !== true &&
-      this.hasPanelTab('comments') &&
-      this.panelWinW >= BREAKPOINT_SM_END &&
-      hasHeightRoom;
+    const dual: boolean = geoIsBottomDualColumnEligible(
+      this.layoutVp(),
+      this.playerBottomDualColumn,
+      this.hasPanelTab('comments')
+    );
     this.lastNonFullscreenBottomDual = dual;
     return dual;
   }
 
   private bottomDualLeftWidth(): number {
-    const w: number = this.panelWinW > 100 ? this.panelWinW : 664;
-    return Math.round(w * 0.48);
+    return geoBottomDualLeftWidth(this.panelWinW);
   }
 
   private bottomDualRightWidth(): number {
-    const w: number = this.panelWinW > 100 ? this.panelWinW : 664;
-    return Math.max(260, w - this.bottomDualLeftWidth());
+    return geoBottomDualRightWidth(this.panelWinW);
   }
 
   private isCompactDualLeft(): boolean {
@@ -4367,13 +4385,11 @@ export struct PlayerPage {
   }
 
   private showDualRightDanmakuLabel(): boolean {
-    return this.dualRightTabDisplay.length <= 1 ||
-      (this.dualRightTabDisplay.length === 2 && this.bottomDualRightWidth() >= 380) ||
-      this.bottomDualRightWidth() >= 440;
+    return geoShowDualRightDanmakuLabel(this.dualRightTabDisplay.length, this.bottomDualRightWidth());
   }
 
   private shouldUseCompactDualRightTabs(): boolean {
-    return this.isCompactDualRight() || (this.dualRightTabDisplay.length >= 3 && this.bottomDualRightWidth() < 430);
+    return geoShouldUseCompactDualRightTabs(this.dualRightTabDisplay.length, this.bottomDualRightWidth());
   }
 
   private shouldScrollDualRightTabs(): boolean {
@@ -4381,23 +4397,19 @@ export struct PlayerPage {
   }
 
   private singlePanelAvailWidth(): number {
-    const w: number = this.panelWinW > 100 ? this.panelWinW : (this.winWidthVp > 100 ? this.winWidthVp : 390);
-    if (this.isWideSplitLayout()) {
-      return Math.max(220, w - this.splitStageWidth());
-    }
-    return w;
+    return geoSinglePanelAvailWidth(this.layoutVp());
   }
 
   private shouldUseCompactPanelTabs(): boolean {
-    const availW: number = this.singlePanelAvailWidth();
-    return this.isCompactSplitPanel() ||
-      (this.panelTabDisplay.length >= 4 && availW < 460) ||
-      (this.panelTabDisplay.length >= 3 && availW < 380);
+    return geoShouldUseCompactPanelTabs(this.isCompactSplitPanel(), this.panelTabDisplay.length, this.singlePanelAvailWidth());
   }
 
   private shouldCollapseSinglePanelDanmakuLabel(): boolean {
-    const availW: number = this.singlePanelAvailWidth();
-    return this.isCompactSplitPanel() || (this.panelTabDisplay.length >= 4 && availW < 460);
+    return geoShouldCollapseSinglePanelDanmakuLabel(
+      this.isCompactSplitPanel(),
+      this.panelTabDisplay.length,
+      this.singlePanelAvailWidth()
+    );
   }
 
   private shouldScrollSinglePanelTabs(): boolean {
@@ -4409,68 +4421,35 @@ export struct PlayerPage {
   }
 
   private splitStageWidth(): number {
-    const w: number = this.winWidthVp > 100 ? this.winWidthVp : 840;
-    if (this.isPortraitSplitLayout()) {
-      const availH: number = this.winHeightVp > 240 ? this.winHeightVp : 760;
-      const vRatio: number = (this.videoW > 0 && this.videoH > 0) ? (this.videoW / this.videoH) : (9 / 16);
-      // 参照 pilipalax 折叠屏展开态竖屏左右分栏：左侧按视频真实竖屏比例满高铺满（最高约 62%），右侧保持清晰可读信息栏
-      const idealW: number = Math.round(availH * vRatio);
-      const minRightW: number = w >= 720 ? 292 : 262;
-      const maxLeftW: number = Math.max(240, Math.min(Math.round(w * 0.62), w - minRightW));
-      const minLeftW: number = Math.min(maxLeftW, Math.max(260, Math.round(w * 0.38)));
-      return Math.max(minLeftW, Math.min(maxLeftW, idealW));
-    }
-    return Math.max(440, Math.min(Math.round(w * 0.58), w - 360));
+    return geoSplitStageWidth(this.layoutVp());
   }
 
   private isCompactSplitPanel(): boolean {
     if (this.isFullscreen) {
       return this.lastNonFullscreenCompactPanel;
     }
-    const compact: boolean = this.isWideSplitLayout()
-      ? (this.panelWinW - this.splitStageWidth()) < 360
-      : isCompactWidth(this.panelWinW);
+    const compact: boolean = geoIsCompactSplitPanelRaw(this.layoutVp());
     this.lastNonFullscreenCompactPanel = compact;
     return compact;
   }
 
   private estimatedPortraitPanelHeight(): number {
-    if (this.isWideSplitLayout()) {
-      return this.panelWinH > 100 ? this.panelWinH : 760;
-    }
-    const h: number = this.panelWinH > 100 ? this.panelWinH : 844;
-    return Math.max(0, h - this.topInset - this.portraitStageHeight());
+    return geoEstimatedPortraitPanelHeight(this.layoutVp());
   }
 
   /** 下半区信息面板高度局促（小折叠 1:1 外屏 / 半高分屏等）：收起悬浮大圆钮并允许评论区头部随列表滚动，避免遮挡与零可视区 */
   private isCompactPanelHeight(): boolean {
-    return !this.isFullscreen && !this.isWideSplitLayout() && this.estimatedPortraitPanelHeight() < 240;
+    return geoIsCompactPanelHeight(this.layoutVp());
   }
 
-  /**
-   * 竖屏下半区评论可视高度偏紧张（如 Pura X 16:10 / Pura X Max 外屏、Pura X 1:1 外屏、Mate X 近方内屏或半高分屏）：
-   * 用于微调卡片密度与顶栏间距（折叠屏双栏右栏仍保持操作条吸顶，仅极矮屏或单栏短屏才随列表滚动），严禁压缩或裁切上方视频画幅。
-   */
+  /** 竖屏下半区评论可视高度偏紧张（Pura X / Mate X / 半高分屏）：仅微调密度与间距，严禁压缩上方视频画幅 */
   private isShortCommentViewport(): boolean {
-    if (this.isFullscreen || this.isWideSplitLayout()) {
-      return false;
-    }
-    return this.estimatedPortraitPanelHeight() < 430;
+    return geoIsShortCommentViewport(this.layoutVp());
   }
 
-  /**
-   * 评论区排序与快捷操作栏（按热度/按时间、收起视频、记笔记）是否并入评论列表首项随正文滚动：
-   * - 折叠屏/大屏展开态视频下方双栏（右栏独立评论区）只要非极矮视口，吸顶固定在右栏头部（#221）；
-   * - 单栏竖屏直板机、短外屏与左右分栏均纳入评论列表首项随正文自然滚出，避免下滑浏览评论时顶部功能按钮常驻遮挡视野（#237）。
-   */
+  /** 评论排序与快捷操作栏：折叠屏下方双栏右栏吸顶（#221），单栏竖屏/短外屏/左右分栏随正文滚动（#237） */
   private shouldUseScrollableCommentSortBar(): boolean {
-    if (this.isCompactPanelHeight()) {
-      return true;
-    }
-    if (this.isBottomDualColumnPanel()) {
-      return false;
-    }
-    return true;
+    return geoShouldUseScrollableCommentSortBar(this.isCompactPanelHeight(), this.isBottomDualColumnPanel());
   }
 
   private relatedGridCols(): number {
@@ -4486,21 +4465,11 @@ export struct PlayerPage {
   }
 
   private portraitStageHeight(): number {
-    const w: number = this.winWidthVp > 100 ? this.winWidthVp : 390;
-    const h: number = this.winHeightVp > 100 ? this.winHeightVp : 844;
-    const byRatio: number = Math.round(w / 1.777);
-    if (isCompactHeight(h)) {
-      const availH: number = Math.max(200, h - this.topInset);
-      const shortMaxH: number = Math.max(126, Math.round(availH * 0.48));
-      return Math.max(120, Math.min(byRatio, shortMaxH));
-    }
-    const maxRatio: number = (w >= BREAKPOINT_SM_END && h >= BREAKPOINT_SM_END) ? 0.50 : 0.44;
-    const maxH: number = Math.max(200, Math.round(h * maxRatio));
-    return Math.max(180, Math.min(byRatio, maxH));
+    return geoPortraitStageHeight(this.winWidthVp, this.winHeightVp, this.topInset);
   }
 
   private isVideoCollapsedActive(): boolean {
-    return this.videoCollapsed && !this.isFullscreen && !this.isWideSplitLayout() && this.param.isLive !== true;
+    return geoIsVideoCollapsedActive(this.layoutVp(), this.videoCollapsed);
   }
 
   /**
@@ -4544,7 +4513,7 @@ export struct PlayerPage {
   }
 
   private activePortraitStageHeight(): number {
-    return this.isVideoCollapsedActive() ? 48 : this.portraitStageHeight();
+    return geoActivePortraitStageHeight(this.layoutVp(), this.videoCollapsed);
   }
 
   private setVideoCollapsed(collapsed: boolean, animate: boolean = true, allowKeepWhilePlaying: boolean = false): void {
@@ -5792,25 +5761,16 @@ export struct PlayerPage {
   }
 
   private topOverlaySafePad(): number {
-    return (this.isPortraitFullscreen() || this.isWideSplitLayout()) ? this.topInset : 0;
+    return geoTopOverlaySafePad(this.layoutVp());
   }
 
-  /** 横屏全屏顶部控制栏避让系统下拉状态栏（SCBStatusBar 覆盖在窗口顶部且不触发 avoidAreaChange，需预留状态栏高度避免返回/更多按钮被拦截无响应） */
+  /** 横屏全屏顶部控制栏避让系统下拉状态栏（SCBStatusBar 覆盖在窗口顶部且不触发 avoidAreaChange） */
   private landscapeFsTopBarSafePad(): number {
-    if (!this.isLandscapeFullscreen() || SafeArea.isCurrentMultiWindow()) {
-      return 0;
-    }
-    const rawStatus: number = this.sysStatusBarVp > 0 ? this.sysStatusBarVp : this.topInset;
-    const clampedStatus: number = Math.max(34, Math.min(54, Math.ceil(rawStatus)));
-    return clampedStatus + 4;
+    return geoLandscapeFsTopBarSafePad(this.layoutVp(), this.sysStatusBarVp, SafeArea.isCurrentMultiWindow());
   }
 
   private topControlsBarPadTop(): number {
-    if (this.isLandscapeFullscreen()) {
-      const statusPad: number = this.landscapeFsTopBarSafePad();
-      return statusPad > 0 ? statusPad : 10;
-    }
-    return this.topOverlaySafePad() + 4;
+    return geoTopControlsBarPadTop(this.layoutVp(), this.sysStatusBarVp, SafeArea.isCurrentMultiWindow());
   }
 
   private audioOnlyCoverSize(): number {

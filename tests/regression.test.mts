@@ -46,6 +46,27 @@ import {
   playerResolveLongPressEndOutcome
 } from '../entry/src/main/ets/feature/player/PlayerGestureEngine.ets';
 import { playerComputeFlyerTransform, playerComputeSlideSeekDeltaMs } from '../entry/src/main/ets/feature/player/PlayerPureHelpers.ets';
+import {
+  geoActivePortraitStageHeight,
+  geoBottomDualRightWidth,
+  geoEffectiveStageH,
+  geoEffectiveStageW,
+  geoIsBottomDualColumnEligible,
+  geoIsCompactPanelHeight,
+  geoIsCompactSplitPanelRaw,
+  geoIsLandscapeFullscreen,
+  geoIsPortraitSplitLayout,
+  geoIsShortCommentViewport,
+  geoIsVideoCollapsedActive,
+  geoIsWideSplitLayout,
+  geoPortraitStageHeight,
+  geoShouldUseCompactPanelTabs,
+  geoShouldUseScrollableCommentSortBar,
+  geoSinglePanelAvailWidth,
+  geoSplitStageWidth,
+  geoTopControlsBarPadTop,
+  geoTopOverlaySafePad
+} from '../entry/src/main/ets/feature/player/PlayerLayoutGeometry.ets';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -470,6 +491,119 @@ describe('7. PlayerGestureEngine state-machine & anti-regression invariants', ()
     assert.equal(hud.seekCancelArmed, false);
     assert.equal(hud.fsSwipeHudText, '');
     hud.disposeTimers();
+  });
+});
+
+function makeVp(overrides: Record<string, unknown> = {}): any {
+  return {
+    winW: 390,
+    winH: 844,
+    stageW: 390,
+    stageH: 219,
+    panelWinW: 390,
+    panelWinH: 844,
+    topInset: 38,
+    isFullscreen: false,
+    isLive: false,
+    videoW: 1920,
+    videoH: 1080,
+    largeScreen: false,
+    ...overrides
+  };
+}
+
+describe('8. PlayerLayoutGeometry multi-device layout invariants', () => {
+  SafeArea.isTabletOrDesktopDevice = () => false;
+
+  it('phone portrait: 16:9 stage height, no split, scrollable comment sort bar (#237)', () => {
+    const vp = makeVp();
+    assert.equal(geoIsWideSplitLayout(vp), false);
+    assert.equal(geoPortraitStageHeight(390, 844, 38), 219);
+    assert.equal(geoEffectiveStageW(vp), 390);
+    assert.equal(geoEffectiveStageH(vp), 219);
+    assert.equal(geoTopOverlaySafePad(vp), 0);
+    assert.equal(geoTopControlsBarPadTop(vp, 0, false), 4);
+    assert.equal(geoIsCompactPanelHeight(vp), false);
+    assert.equal(geoIsShortCommentViewport(vp), false);
+    assert.equal(geoShouldUseScrollableCommentSortBar(geoIsCompactPanelHeight(vp), false), true);
+  });
+
+  it('flagship phone landscape (823x374) never flips into wide/portrait split even for portrait videos', () => {
+    assert.equal(geoIsWideSplitLayout(makeVp({ winW: 823, winH: 374 })), false);
+    assert.equal(geoIsWideSplitLayout(makeVp({ winW: 823, winH: 374, videoW: 1080, videoH: 1920 })), false);
+    assert.equal(geoIsPortraitSplitLayout(makeVp({ winW: 823, winH: 374, videoW: 1080, videoH: 1920 })), false);
+  });
+
+  it('phone landscape fullscreen avoids system status bar overlay and drops pad in multi-window', () => {
+    const vp = makeVp({ winW: 844, winH: 390, isFullscreen: true });
+    assert.equal(geoIsLandscapeFullscreen(vp), true);
+    assert.equal(geoEffectiveStageW(vp), 844);
+    assert.equal(geoEffectiveStageH(vp), 390);
+    assert.equal(geoTopControlsBarPadTop(vp, 0, false), 42);
+    assert.equal(geoTopControlsBarPadTop(vp, 60, false), 58);
+    assert.equal(geoTopControlsBarPadTop(vp, 0, true), 10);
+  });
+
+  it('tablet landscape: left/right split with readable right column', () => {
+    const vp = makeVp({ winW: 1280, winH: 800, panelWinW: 1280, panelWinH: 800, largeScreen: true });
+    assert.equal(geoIsWideSplitLayout(vp), true);
+    assert.equal(geoSplitStageWidth(vp), 742);
+    assert.equal(geoEffectiveStageW(vp), 742);
+    assert.equal(geoEffectiveStageH(vp), 800);
+    assert.equal(geoTopOverlaySafePad(vp), 38);
+    assert.equal(geoSinglePanelAvailWidth(vp), 538);
+    assert.equal(geoIsCompactSplitPanelRaw(vp), false);
+  });
+
+  it('Mate X unfolded: portrait video splits by real aspect, landscape video stays single column', () => {
+    const portrait = makeVp({ winW: 710, winH: 780, panelWinW: 710, panelWinH: 780, largeScreen: true, videoW: 1080, videoH: 1920 });
+    assert.equal(geoIsPortraitSplitLayout(portrait), true);
+    const leftW = geoSplitStageWidth(portrait);
+    assert.equal(leftW, 439);
+    assert.ok(710 - leftW >= 262, 'right info column must keep >= 262vp readable width');
+
+    const landscape = makeVp({ winW: 710, winH: 780, panelWinW: 710, panelWinH: 780, largeScreen: true });
+    assert.equal(geoIsWideSplitLayout(landscape), false);
+    assert.equal(geoPortraitStageHeight(710, 780, 38), 390);
+  });
+
+  it('Mate X bottom dual-column keeps comment sort bar pinned in right column (#221)', () => {
+    const vp = makeVp({ winW: 710, winH: 780, panelWinW: 710, panelWinH: 780, largeScreen: true });
+    assert.equal(geoIsBottomDualColumnEligible(vp, true, true), true);
+    assert.equal(geoIsBottomDualColumnEligible(vp, false, true), false);
+    assert.equal(geoIsBottomDualColumnEligible(vp, true, false), false);
+    assert.equal(geoIsBottomDualColumnEligible({ ...vp, isLive: true }, true, true), false);
+    assert.equal(geoIsCompactPanelHeight(vp), false);
+    assert.equal(geoIsShortCommentViewport(vp), true);
+    assert.equal(geoShouldUseScrollableCommentSortBar(geoIsCompactPanelHeight(vp), true), false);
+    assert.equal(geoBottomDualRightWidth(710), 369);
+  });
+
+  it('Pura X 1:1 outer screen (326x326): short stage, compact panel, scrollable sort bar, no dual column', () => {
+    const vp = makeVp({ winW: 326, winH: 326, panelWinW: 326, panelWinH: 326 });
+    assert.equal(geoPortraitStageHeight(326, 326, 38), 138);
+    assert.equal(geoIsCompactPanelHeight(vp), true);
+    assert.equal(geoIsCompactSplitPanelRaw(vp), true);
+    assert.equal(geoIsBottomDualColumnEligible(vp, true, true), false);
+    assert.equal(geoShouldUseScrollableCommentSortBar(true, true), true);
+  });
+
+  it('collapsed video shrinks container to 48vp but keeps full XComponent render height; live never collapses', () => {
+    const vp = makeVp();
+    assert.equal(geoIsVideoCollapsedActive(vp, true), true);
+    assert.equal(geoActivePortraitStageHeight(vp, true), 48);
+    assert.equal(geoEffectiveStageH(vp), 219);
+    assert.equal(geoIsVideoCollapsedActive({ ...vp, isLive: true }, true), false);
+    assert.equal(geoIsVideoCollapsedActive({ ...vp, isFullscreen: true }, true), false);
+  });
+
+  it('panel tab compaction thresholds and unknown-window fallbacks stay stable', () => {
+    assert.equal(geoShouldUseCompactPanelTabs(false, 3, 370), true);
+    assert.equal(geoShouldUseCompactPanelTabs(false, 3, 390), false);
+    assert.equal(geoShouldUseCompactPanelTabs(false, 4, 450), true);
+    assert.equal(geoShouldUseCompactPanelTabs(true, 2, 900), true);
+    assert.equal(geoEffectiveStageW(makeVp({ winW: 0, stageW: 0 })), 390);
+    assert.equal(geoEffectiveStageW(makeVp({ winW: 0, stageW: 412 })), 412);
   });
 });
 
