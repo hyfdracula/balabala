@@ -122,19 +122,23 @@ export function playerClassifyPanIntent(input: PanClassifyInput): PlayerDragMode
 }
 
 /**
- * 长按左右滑调速：带迟滞死区（每档中心 ±34vp 跨档，48vp 步距，20vp 回差），杜绝手指微颤高频抖动。
+ * 长按左右滑调速：带迟滞死区，杜绝手指微颤高频抖动。
+ * - 播放页默认每档 48vp 步距、±34vp 跨档；
+ * - Story 竖屏连刷档位更少，使用 52vp 步距、±36vp 跨档。
  */
 export function playerComputeLongPressSpeedStep(
   dx: number,
   baseIdx: number,
   currentIdx: number,
-  speeds: number[] = LONG_SLIDE_SPEEDS
+  speeds: number[] = LONG_SLIDE_SPEEDS,
+  stepVp: number = 48,
+  hysteresisVp: number = 34
 ): number {
   let nextIdx: number = Math.max(0, Math.min(speeds.length - 1, currentIdx));
-  while (nextIdx < speeds.length - 1 && dx >= (nextIdx - baseIdx) * 48 + 34) {
+  while (nextIdx < speeds.length - 1 && dx >= (nextIdx - baseIdx) * stepVp + hysteresisVp) {
     nextIdx += 1;
   }
-  while (nextIdx > 0 && dx <= (nextIdx - baseIdx) * 48 - 34) {
+  while (nextIdx > 0 && dx <= (nextIdx - baseIdx) * stepVp - hysteresisVp) {
     nextIdx -= 1;
   }
   return nextIdx;

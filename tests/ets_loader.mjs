@@ -27,6 +27,11 @@ globalThis.AppStorage = {
   clear: () => appStorageMap.clear()
 };
 globalThis.LocalStorage = class LocalStorage {};
+globalThis.XComponentController = class XComponentController {};
+globalThis.Scroller = class Scroller {};
+globalThis.TabsController = class TabsController {};
+globalThis.SwiperController = class SwiperController {};
+globalThis.CustomDialogController = class CustomDialogController {};
 globalThis.SheetType = { BOTTOM: 0, CENTER: 1, POPUP: 2 };
 globalThis.ImageFit = { Contain: 0, Cover: 1, Auto: 2, Fill: 3, ScaleDown: 4, None: 5 };
 globalThis.ThemeColorMode = { SYSTEM: 0, LIGHT: 1, DARK: 2 };
@@ -250,12 +255,13 @@ function sanitizeArkTsForNode(raw) {
   }
   out2 += out.slice(cursor);
 
-  // 3. Rewrite named imports from @kit.* / @ohos.* / @hms.* to destructure from default Proxy stub
+  // 3. Rewrite named imports from @kit.* / @ohos.* / @hms.* / native lib*.so to destructure from default Proxy stub
   // so type-only or newly introduced HarmonyOS SDK symbols never fail Node ESM static export checks.
+  // Supports both `import { a, b } from 'x'` and `import X, { a, b } from 'x'`.
   let stubSeq = 0;
   out2 = out2.replace(
-    /^[ \t]*import[ \t]+(?:type[ \t]+)?\{([^}]+)\}[ \t]+from[ \t]+(['"](?:@kit\.|@ohos\.|@hms\.)[^'"]+['"])[ \t]*;?/gm,
-    (_full, inner, modStr) => {
+    /^[ \t]*import[ \t]+(?:type[ \t]+)?(?:([A-Za-z_$][A-Za-z0-9_$]*)[ \t]*,[ \t]*)?\{([^}]+)\}[ \t]+from[ \t]+(['"](?:@kit\.|@ohos\.|@hms\.|lib[\w.-]+\.so)[^'"]*['"])[ \t]*;?/gm,
+    (_full, defaultName, inner, modStr) => {
       const bindings = inner
         .split(',')
         .map((part) => part.trim().replace(/^type[ \t]+/, ''))
@@ -264,11 +270,11 @@ function sanitizeArkTsForNode(raw) {
           const mAs = part.match(/^([A-Za-z_$][A-Za-z0-9_$]*)[ \t]+as[ \t]+([A-Za-z_$][A-Za-z0-9_$]*)$/);
           return mAs ? `${mAs[1]}: ${mAs[2]}` : part;
         });
-      if (bindings.length === 0) {
-        return '';
-      }
       stubSeq += 1;
-      const tmpVar = `__ark_kit_${stubSeq}`;
+      const tmpVar = defaultName ? defaultName : `__ark_kit_${stubSeq}`;
+      if (bindings.length === 0) {
+        return defaultName ? `import ${tmpVar} from ${modStr};` : '';
+      }
       return `import ${tmpVar} from ${modStr}; const { ${bindings.join(', ')} } = ${tmpVar};`;
     }
   );
@@ -329,7 +335,12 @@ function tryResolveLocalFile(baseDir, spec) {
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (specifier.startsWith('@kit.') || specifier.startsWith('@ohos.') || specifier.startsWith('@hms.')) {
+    if (
+      specifier.startsWith('@kit.') ||
+      specifier.startsWith('@ohos.') ||
+      specifier.startsWith('@hms.') ||
+      /^lib[\w.-]+\.so$/.test(specifier)
+    ) {
       return {
         url: `${VIRTUAL_PREFIX}${encodeURIComponent(specifier)}`,
         shortCircuit: true

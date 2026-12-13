@@ -86,6 +86,25 @@ import {
   playerShouldKeepScreenOn,
   playerTabIndexOf
 } from '../entry/src/main/ets/feature/player/PlayerWatchRules.ets';
+import {
+  STORY_SPEED_HYSTERESIS_VP,
+  STORY_SPEED_STEP_VP,
+  storyFindSpeedIdx,
+  storyLongPressStartSpeed,
+  storyPanSeekCancelArmed,
+  storyPanSeekDeltaMs,
+  storyPanSeekTargetMs,
+  storyTwoFingerHoldBroken
+} from '../entry/src/main/ets/feature/story/StoryGestureRules.ets';
+import {
+  storyNeedsPreloadAfterAppend,
+  storyPickFreshItems,
+  storyShouldReleaseEntryAnchor,
+  storyShouldRetryOnAllDuplicates,
+  storyShouldRetryOnEmptyResponse,
+  storyShouldTopUpFeed
+} from '../entry/src/main/ets/feature/story/StoryFeedRules.ets';
+import { STORY_SPEEDS } from '../entry/src/main/ets/feature/story/StorySlideAndHelpers.ets';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -773,6 +792,80 @@ describe('11. PlayerWatchRules @Watch-driven decision invariants', () => {
     assert.equal(playerBottomFabKind({ ...f, activeTab: 'intro', smartGripOn: true, introScrolled: true }), 'quick');
     assert.equal(playerBottomFabKind({ ...f, bottomDualColumn: true, activeTab: 'intro', dualRightTab: 'comments' }), 'compose');
     assert.equal(playerBottomFabKind({ ...f, bottomDualColumn: true, activeTab: 'intro', dualRightTab: 'ai', smartGripOn: true, introScrolled: true }), 'none');
+  });
+});
+
+describe('12. Story vertical feed gesture invariants', () => {
+  it('long-press starts at 2x, keeps locked speed, and slides across [1, 1.5, 2, 3] with 52vp steps', () => {
+    assert.equal(storyLongPressStartSpeed(false, 1.0, 1.0), 2.0);
+    assert.equal(storyLongPressStartSpeed(true, 3.0, 1.0), 3.0);
+    assert.equal(storyLongPressStartSpeed(false, 1.5, 1.0), 1.5);
+    assert.equal(storyFindSpeedIdx(STORY_SPEEDS, 2.0), 2);
+    assert.equal(storyFindSpeedIdx(STORY_SPEEDS, 1.25), 2);
+    const base = 2;
+    assert.equal(playerComputeLongPressSpeedStep(30, base, base, STORY_SPEEDS, STORY_SPEED_STEP_VP, STORY_SPEED_HYSTERESIS_VP), 2);
+    assert.equal(playerComputeLongPressSpeedStep(40, base, base, STORY_SPEEDS, STORY_SPEED_STEP_VP, STORY_SPEED_HYSTERESIS_VP), 3);
+    assert.equal(playerComputeLongPressSpeedStep(-40, base, base, STORY_SPEEDS, STORY_SPEED_STEP_VP, STORY_SPEED_HYSTERESIS_VP), 1);
+    assert.equal(playerComputeLongPressSpeedStep(-200, base, base, STORY_SPEEDS, STORY_SPEED_STEP_VP, STORY_SPEED_HYSTERESIS_VP), 0);
+    // player defaults unchanged
+    assert.equal(playerComputeLongPressSpeedStep(38, 4, 4), 5);
+  });
+
+  it('slide-up speed lock in Story also shows only the lock pill, never a duplicate toast', () => {
+    const locked = playerResolveLongPressEndOutcome({
+      swipeUnlockMode: false, unlockArmed: false, lockArmed: true, slideUpLockEnabled: true, playbackSpeed: 2.0, speedBeforeBoost: 1.0
+    });
+    assert.equal(locked.action, 'lock');
+    assert.equal(locked.toastMessage, '');
+  });
+
+  it('two-finger immersive hold breaks on finger drift or pinch, tolerates small jitter', () => {
+    const a = { x0: 100, y0: 300, x1: 300, y1: 300 };
+    assert.equal(storyTwoFingerHoldBroken(a, { x0: 105, y0: 305, x1: 296, y1: 302 }, 18, 12), false);
+    assert.equal(storyTwoFingerHoldBroken(a, { x0: 125, y0: 300, x1: 300, y1: 300 }, 18, 12), true);
+    assert.equal(storyTwoFingerHoldBroken(a, { x0: 92, y0: 300, x1: 308, y1: 300 }, 18, 12), true);
+  });
+
+  it('horizontal pan-seek caps at 60s per reference width, clamps to duration, and arms cancel on upward drag', () => {
+    assert.equal(storyPanSeekDeltaMs(0, 400, 120000), 0);
+    const full = storyPanSeekDeltaMs(520, 400, 600000);
+    assert.equal(Math.round(full), 60000);
+    assert.ok(Math.abs(storyPanSeekDeltaMs(520, 400, 30000) - 30000) < 1);
+    assert.equal(storyPanSeekDeltaMs(-260, 400, 600000), -storyPanSeekDeltaMs(260, 400, 600000));
+    assert.equal(storyPanSeekTargetMs(5000, -2000, 400, 120000), 0);
+    assert.equal(storyPanSeekTargetMs(110000, 2000, 400, 120000), 120000);
+    assert.equal(storyPanSeekCancelArmed(-47), false);
+    assert.equal(storyPanSeekCancelArmed(-48), true);
+  });
+});
+
+describe('13. Story feed dedup, anchor release and top-up invariants', () => {
+  const key = (s: string) => s.toLowerCase();
+  it('drops duplicates against existing list and within the same batch, keeping server order', () => {
+    assert.deepEqual(storyPickFreshItems(['BV1a', 'BV1b'], ['bv1b', 'BV1c', 'BV1C', 'BV1d'], key), ['BV1c', 'BV1d']);
+    assert.deepEqual(storyPickFreshItems([], ['x', 'x'], key), ['x']);
+  });
+
+  it('releases the entry anchor after the first fresh batch or when the related pool runs dry', () => {
+    assert.equal(storyShouldReleaseEntryAnchor(1001, 1, 5, 8), true);
+    assert.equal(storyShouldReleaseEntryAnchor(1001, 0, 5, 8), false);
+    assert.equal(storyShouldReleaseEntryAnchor(1001, 0, 0, 2), true);
+    assert.equal(storyShouldReleaseEntryAnchor(0, 1, 5, 1), false);
+  });
+
+  it('retries at most twice on empty or fully-duplicated batches and tops up once near the end', () => {
+    assert.equal(storyShouldRetryOnEmptyResponse(1001, 0, true), true);
+    assert.equal(storyShouldRetryOnEmptyResponse(1001, 2, true), false);
+    assert.equal(storyShouldRetryOnEmptyResponse(0, 0, true), false);
+    assert.equal(storyShouldRetryOnAllDuplicates(1, true), true);
+    assert.equal(storyShouldRetryOnAllDuplicates(2, true), false);
+    assert.equal(storyShouldRetryOnAllDuplicates(0, false), false);
+    assert.equal(storyShouldTopUpFeed(true, 2, 18, 20, 0), true);
+    assert.equal(storyShouldTopUpFeed(true, 2, 10, 20, 0), false);
+    assert.equal(storyShouldTopUpFeed(true, 5, 18, 20, 0), false);
+    assert.equal(storyShouldTopUpFeed(true, 2, 18, 20, 1), false);
+    assert.equal(storyNeedsPreloadAfterAppend(9, 10), true);
+    assert.equal(storyNeedsPreloadAfterAppend(5, 10), false);
   });
 });
 

@@ -101,6 +101,30 @@ import {
   PlayerFavPickSheetView
 } from '../player/PlayerMediaSheets';
 import { STORY_SPEEDS, STORY_TWO_FINGER_HOLD_MS, STORY_TWO_FINGER_MAX_MOVE_VP, STORY_TWO_FINGER_MAX_PINCH_DELTA_VP, STORY_TWO_FINGER_SUPPRESS_MS, storyQualityLabel, StoryQualityOption, StoryHeartBurst, StoryPlayerSlot, StoryFeedDataSource, StorySlideSurface, storyTouchPointX, storyTouchPointY, storyCollectActiveTouches, storyShouldSkipNextPreload, storyResolveItemBvid, storyEffectiveSlotSurfaceId, storyMarkItemSeen, storyMergeDanmakus, storySpeedUnlockModeNow, storyResolveCurrentUserMid, storyIsLongCommentText, storyCloneCommentWithLike } from './StorySlideAndHelpers';
+import {
+  STORY_SPEED_HYSTERESIS_VP,
+  STORY_SPEED_STEP_VP,
+  storyFindSpeedIdx,
+  storyLongPressStartSpeed,
+  storyPanSeekCancelArmed,
+  storyPanSeekTargetMs,
+  storyTwoFingerHoldBroken
+} from './StoryGestureRules';
+import {
+  storyNeedsPreloadAfterAppend,
+  storyPickFreshItems,
+  storyShouldReleaseEntryAnchor,
+  storyShouldRetryOnAllDuplicates,
+  storyShouldRetryOnEmptyResponse,
+  storyShouldTopUpFeed
+} from './StoryFeedRules';
+import {
+  LongPressEndOutcome,
+  LongPressVerticalResult,
+  playerComputeLongPressSpeedStep,
+  playerComputeLongPressVerticalArm,
+  playerResolveLongPressEndOutcome
+} from '../player/PlayerGestureEngine';
 
 /**
  * 沉浸式竖屏连刷 Story 模式（官方短视频双级预加载 + 预接力架构）：
@@ -437,7 +461,6 @@ export struct StoryPage {
   private twoFingerAnchorY0: number = 0;
   private twoFingerAnchorX1: number = 0;
   private twoFingerAnchorY1: number = 0;
-  private twoFingerAnchorDist: number = 0;
 
   private activeSlot(): StoryPlayerSlot | null {
     if (this.activeSlotId !== '') {
@@ -831,7 +854,6 @@ export struct StoryPage {
       this.twoFingerAnchorY0 = y0;
       this.twoFingerAnchorX1 = x1;
       this.twoFingerAnchorY1 = y1;
-      this.twoFingerAnchorDist = Math.hypot(x1 - x0, y1 - y0);
       this.clearTwoFingerHoldTimer();
       this.twoFingerHoldTimer = setTimeout(() => {
         this.twoFingerHoldTimer = -1;
@@ -863,19 +885,13 @@ export struct StoryPage {
         this.clearTwoFingerHoldTimer();
         return;
       }
-      const x0: number = this.touchPointX(t0);
-      const y0: number = this.touchPointY(t0);
-      const x1: number = this.touchPointX(t1);
-      const y1: number = this.touchPointY(t1);
-      const dx0: number = x0 - this.twoFingerAnchorX0;
-      const dy0: number = y0 - this.twoFingerAnchorY0;
-      const dx1: number = x1 - this.twoFingerAnchorX1;
-      const dy1: number = y1 - this.twoFingerAnchorY1;
-      const maxMoveSq: number = STORY_TWO_FINGER_MAX_MOVE_VP * STORY_TWO_FINGER_MAX_MOVE_VP;
-      const curDist: number = Math.hypot(x1 - x0, y1 - y0);
-      if ((dx0 * dx0 + dy0 * dy0) > maxMoveSq ||
-        (dx1 * dx1 + dy1 * dy1) > maxMoveSq ||
-        Math.abs(curDist - this.twoFingerAnchorDist) >= STORY_TWO_FINGER_MAX_PINCH_DELTA_VP) {
+      const broken: boolean = storyTwoFingerHoldBroken(
+        { x0: this.twoFingerAnchorX0, y0: this.twoFingerAnchorY0, x1: this.twoFingerAnchorX1, y1: this.twoFingerAnchorY1 },
+        { x0: this.touchPointX(t0), y0: this.touchPointY(t0), x1: this.touchPointX(t1), y1: this.touchPointY(t1) },
+        STORY_TWO_FINGER_MAX_MOVE_VP,
+        STORY_TWO_FINGER_MAX_PINCH_DELTA_VP
+      );
+      if (broken) {
         this.clearTwoFingerHoldTimer();
       }
     }
@@ -3696,33 +3712,26 @@ export struct StoryPage {
       this.storyFeedSourceLabel = res.sourceLabel;
     }
     if (!this.pageActive || res.items.length === 0) {
-      if (anchorAid > 0 && retryCount < 2 && this.pageActive) {
+      if (storyShouldRetryOnEmptyResponse(anchorAid, retryCount, this.pageActive)) {
         this.storyEntrySeedAid = 0;
         this.storyEntrySeedBvid = '';
         void this.loadMoreFeed(0, '', false, retryCount + 1);
       }
       return;
     }
-    const seen: Set<string> = new Set<string>();
-    for (let i = 0; i < this.items.length; i++) {
-      seen.add(BiliFeedApi.canonicalVideoKey(this.items[i]));
-    }
-    const added: VideoCardItem[] = [];
-    for (let i = 0; i < res.items.length; i++) {
-      const k: string = BiliFeedApi.canonicalVideoKey(res.items[i]);
-      if (!seen.has(k)) {
-        seen.add(k);
-        added.push(res.items[i]);
-      }
-    }
+    const added: VideoCardItem[] = storyPickFreshItems<VideoCardItem>(
+      this.items,
+      res.items,
+      (it: VideoCardItem) => BiliFeedApi.canonicalVideoKey(it)
+    );
     // 入口锚点仅用于首批关联扩充（或新视频偏少时提前释放），避免后续翻页长期锁死在单视频小池
     const freshNum: number = res.freshCount !== undefined ? res.freshCount : added.length;
-    if (anchorAid > 0 && ((reqPage >= 1 && added.length > 0) || freshNum < 3)) {
+    if (storyShouldReleaseEntryAnchor(anchorAid, reqPage, added.length, freshNum)) {
       this.storyEntrySeedAid = 0;
       this.storyEntrySeedBvid = '';
     }
     if (added.length === 0) {
-      if (retryCount < 2 && this.pageActive) {
+      if (storyShouldRetryOnAllDuplicates(retryCount, this.pageActive)) {
         this.storyEntrySeedAid = 0;
         this.storyEntrySeedBvid = '';
         void this.loadMoreFeed(0, '', false, retryCount + 1);
@@ -3759,14 +3768,15 @@ export struct StoryPage {
       // 增量追加仅触发 onDataAdd，保持当前正在播放的滑块与 XComponent 零闪烁，同时让 Swiper cachedCount(1) 挂载新下一条
       this.dataSource.appendItems(added);
       // 修复单条进页或滑到批末时：新数据补齐后立即为 currentIndex + 1 启动预加载
-      if (this.currentIndex + 1 >= prevLen && this.preloadWindowOpen) {
+      const needPreload: boolean = storyNeedsPreloadAfterAppend(this.currentIndex, prevLen);
+      if (needPreload && this.preloadWindowOpen) {
         this.preloadNextSlide(this.currentIndex);
-      } else if (this.currentIndex + 1 >= prevLen && this.firstFrameReady) {
+      } else if (needPreload && this.firstFrameReady) {
         this.scheduleNextPreload(this.currentIndex, this.sessionSeq);
       }
     }
     // 强去重过滤后若本批有效新条偏少且已接近列表末尾，自动补拉一轮常规流避免滑到底断流
-    if (this.pageActive && added.length < 3 && this.currentIndex >= this.items.length - 3 && retryCount < 1) {
+    if (storyShouldTopUpFeed(this.pageActive, added.length, this.currentIndex, this.items.length, retryCount)) {
       void this.loadMoreFeed(0, '', false, retryCount + 1);
     }
   }
@@ -7364,35 +7374,31 @@ export struct StoryPage {
                       this.lastTouchY = ty;
                       if (this.longPressBoosting) {
                         const dy: number = ty - this.longPressStartY;
-                        if (this.isStorySwipeUnlockActive()) {
-                          const isDown: boolean = this.storySpeedUnlockModeNow() === 'slide_down';
-                          const armed: boolean = isDown ? (dy >= 44) : ((-dy) >= 44);
-                          this.longPressDragOffsetY = isDown
-                            ? Math.max(0, Math.min(12, dy * 0.2))
-                            : Math.min(0, Math.max(-12, dy * 0.2));
-                          if (armed !== this.longPressUnlockArmed) {
-                            this.longPressUnlockArmed = armed;
+                        const swipeUnlock: boolean = this.isStorySwipeUnlockActive();
+                        const vertRes: LongPressVerticalResult = playerComputeLongPressVerticalArm(
+                          dy,
+                          swipeUnlock,
+                          this.storySpeedUnlockModeNow()
+                        );
+                        this.longPressDragOffsetY = vertRes.dragOffsetY;
+                        if (swipeUnlock) {
+                          if (vertRes.armed !== this.longPressUnlockArmed) {
+                            this.longPressUnlockArmed = vertRes.armed;
                             Haptics.tick();
                           }
-                        } else {
-                          const armed: boolean = (-dy) >= 44;
-                          this.longPressDragOffsetY = Math.min(0, Math.max(-12, dy * 0.2));
-                          if (armed !== this.longPressLockArmed) {
-                            this.longPressLockArmed = armed;
-                            Haptics.tick();
-                          }
+                        } else if (vertRes.armed !== this.longPressLockArmed) {
+                          this.longPressLockArmed = vertRes.armed;
+                          Haptics.tick();
                         }
-                        // 迟滞死区（每档中心 ±36vp 才切档，避免指尖微颤连续反复调用 setSpeed 导致卡顿）
                         const dx: number = tx - this.longPressStartX;
-                        let nextIdx: number = this.longPressCurrentIdx;
-                        while (nextIdx < STORY_SPEEDS.length - 1 &&
-                          dx >= (nextIdx - this.longPressBaseIdx) * 52 + 36) {
-                          nextIdx += 1;
-                        }
-                        while (nextIdx > 0 &&
-                          dx <= (nextIdx - this.longPressBaseIdx) * 52 - 36) {
-                          nextIdx -= 1;
-                        }
+                        const nextIdx: number = playerComputeLongPressSpeedStep(
+                          dx,
+                          this.longPressBaseIdx,
+                          this.longPressCurrentIdx,
+                          STORY_SPEEDS,
+                          STORY_SPEED_STEP_VP,
+                          STORY_SPEED_HYSTERESIS_VP
+                        );
                         if (nextIdx !== this.longPressCurrentIdx) {
                           this.longPressCurrentIdx = nextIdx;
                           const nextSp: number = STORY_SPEEDS[nextIdx];
@@ -7435,16 +7441,8 @@ export struct StoryPage {
                           this.clearSpeedLockPillHideTimer();
                           this.speedLockPillVisible = false;
                           this.speedLockedBySlide = false;
-                          const startSp: number = wasLocked
-                            ? this.playbackSpeed
-                            : (this.playbackSpeed > this.speedBeforeBoost ? this.playbackSpeed : 2.0);
-                          let bIdx: number = 2;
-                          for (let i = 0; i < STORY_SPEEDS.length; i++) {
-                            if (STORY_SPEEDS[i] === startSp) {
-                              bIdx = i;
-                              break;
-                            }
-                          }
+                          const startSp: number = storyLongPressStartSpeed(wasLocked, this.playbackSpeed, this.speedBeforeBoost);
+                          const bIdx: number = storyFindSpeedIdx(STORY_SPEEDS, startSp);
                           this.longPressBaseIdx = bIdx;
                           this.longPressCurrentIdx = bIdx;
                           this.playbackSpeed = startSp;
@@ -7457,9 +7455,14 @@ export struct StoryPage {
                         })
                         .onActionEnd(() => {
                           if (this.longPressBoosting) {
-                            const swipeUnlockMode: boolean = this.isStorySwipeUnlockActive();
-                            const unlockNow: boolean = this.longPressUnlockArmed;
-                            const lockNow: boolean = this.longPressLockArmed;
+                            const outcome: LongPressEndOutcome = playerResolveLongPressEndOutcome({
+                              swipeUnlockMode: this.isStorySwipeUnlockActive(),
+                              unlockArmed: this.longPressUnlockArmed,
+                              lockArmed: this.longPressLockArmed,
+                              slideUpLockEnabled: true,
+                              playbackSpeed: this.playbackSpeed,
+                              speedBeforeBoost: this.speedBeforeBoost
+                            });
                             this.longPressBoosting = false;
                             this.longPressLockArmed = false;
                             this.longPressUnlockArmed = false;
@@ -7469,36 +7472,27 @@ export struct StoryPage {
                             if (ctrl !== null) {
                               ctrl.setLongPressBoostActive(false);
                             }
-                            if (swipeUnlockMode) {
-                              if (unlockNow) {
-                                this.clearSpeedLockPillHideTimer();
-                                this.speedLockedBySlide = false;
-                                this.speedLockPillVisible = false;
-                                this.playbackSpeed = this.speedBeforeBoost;
-                                this.dmHitBridge.setPlaybackSpeed(this.speedBeforeBoost);
-                                if (ctrl !== null) {
-                                  ctrl.setSpeed(this.speedBeforeBoost);
-                                }
-                                Haptics.soft();
-                                Toast.info('已取消倍速锁定，恢复 ' + this.speedBeforeBoost + 'x');
-                              } else {
-                                this.speedLockedBySlide = true;
-                                this.scheduleSpeedLockPillAutoHide();
-                              }
-                            } else if (lockNow) {
+                            if (outcome.keepSpeedLocked) {
                               this.speedLockedBySlide = true;
                               this.scheduleSpeedLockPillAutoHide();
-                              Haptics.success();
-                              Toast.ok('已锁定 ' + this.playbackSpeed + 'x 倍速');
+                              if (outcome.action === 'lock') {
+                                Haptics.success();
+                              }
                             } else {
                               this.clearSpeedLockPillHideTimer();
                               this.speedLockedBySlide = false;
                               this.speedLockPillVisible = false;
-                              this.playbackSpeed = this.speedBeforeBoost;
-                              this.dmHitBridge.setPlaybackSpeed(this.speedBeforeBoost);
+                              this.playbackSpeed = outcome.nextSpeed;
+                              this.dmHitBridge.setPlaybackSpeed(outcome.nextSpeed);
                               if (ctrl !== null) {
-                                ctrl.setSpeed(this.speedBeforeBoost);
+                                ctrl.setSpeed(outcome.nextSpeed);
                               }
+                              if (outcome.action === 'unlock') {
+                                Haptics.soft();
+                              }
+                            }
+                            if (outcome.toastMessage !== '') {
+                              Toast.info(outcome.toastMessage);
                             }
                             const liveMs: number = this.dmHitBridge.getTimeMs();
                             if (liveMs > 0 && !this.isSeeking && !this.isPanSeeking) {
@@ -7579,19 +7573,18 @@ export struct StoryPage {
                           if (!this.isPanSeeking || this.durationMs <= 0) {
                             return;
                           }
-                          const cancelNow: boolean = e.offsetY <= -48;
+                          const cancelNow: boolean = storyPanSeekCancelArmed(e.offsetY);
                           if (cancelNow !== this.panSeekCancelArmed) {
                             this.panSeekCancelArmed = cancelNow;
                             Haptics.tick();
                           }
                           if (!this.panSeekCancelArmed) {
-                            const dx: number = e.offsetX - this.panSeekStartOffsetX;
-                            const refW: number = Math.max(520, this.stageW);
-                            const spanMs: number = Math.min(this.durationMs, 60000);
-                            const absU: number = Math.abs(dx) / refW;
-                            const curvedU: number = 0.48 * absU + 0.52 * absU * Math.min(1.0, absU);
-                            const deltaMs: number = (dx >= 0 ? 1 : -1) * curvedU * spanMs;
-                            this.seekPreviewMs = Math.max(0, Math.min(this.durationMs, this.panStartMs + deltaMs));
+                            this.seekPreviewMs = storyPanSeekTargetMs(
+                              this.panStartMs,
+                              e.offsetX - this.panSeekStartOffsetX,
+                              this.stageW,
+                              this.durationMs
+                            );
                           }
                         })
                         .onActionEnd((e: GestureEvent) => {
