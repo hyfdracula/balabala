@@ -26,6 +26,7 @@ import {
   normalizeDockLayoutV2
 } from '../entry/src/main/ets/common/DockConfig.ets';
 import { ANIM_SPEED_BALANCED, ANIM_SPEED_ELEGANT, ANIM_SPEED_FAST, BloomWaveTracker, Motion } from '../entry/src/main/ets/common/Motion.ets';
+import { darkFloatingGlassTintAlpha, floatingGlassInvertAllowed } from '../entry/src/main/ets/common/GlassPolicy.ets';
 import { SafeArea } from '../entry/src/main/ets/common/SafeArea.ets';
 import { isDolbyVisionCodec, isDolbyVisionQuality, isDolbyVisionTrack, isHdrCodec, isHdrQuality, isHdrTrack } from '../entry/src/main/ets/core/api/BiliVideoApi.ets';
 import { HomeFilterEngine, matchAnyPattern, matchFilterPattern } from '../entry/src/main/ets/core/filter/HomeFilterEngine.ets';
@@ -1059,4 +1060,26 @@ describe('15. Shared DanmakuPrefsModel Player/Story sync & blocking invariants',
   });
 });
 
+
+
+describe('Floating glass contrast policy (dark theme never uses native color invert)', () => {
+  it('disables invert in dark theme and on low-compute devices, keeps it for light theme >= 60%', () => {
+    assert.equal(floatingGlassInvertAllowed(true, 80, false), false);
+    assert.equal(floatingGlassInvertAllowed(true, 100, false), false);
+    assert.equal(floatingGlassInvertAllowed(false, 80, true), false);
+    assert.equal(floatingGlassInvertAllowed(false, 59, false), false);
+    assert.equal(floatingGlassInvertAllowed(false, 60, false), true);
+    assert.equal(floatingGlassInvertAllowed(false, 100, false), true);
+  });
+
+  it('keeps a readable dark tint that thins out as strength rises', () => {
+    const at60 = darkFloatingGlassTintAlpha(60, false);
+    const at80 = darkFloatingGlassTintAlpha(80, false);
+    const at100 = darkFloatingGlassTintAlpha(100, false);
+    assert.ok(at60 > at80 && at80 > at100);
+    assert.ok(at100 >= 0x46, 'even 100% strength keeps a smoky backing for light text');
+    assert.ok(darkFloatingGlassTintAlpha(80, true) > at80);
+    assert.ok(darkFloatingGlassTintAlpha(40, true) <= 0x80);
+  });
+});
 

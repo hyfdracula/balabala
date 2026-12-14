@@ -48,7 +48,7 @@
   - `core/net/BiliHttp.ets` & `NetUtil.ets` & `core/api/`（`BiliVideoApi.ets`、`BiliUserApi.ets`、`BiliFeedApi.ets`、`BiliAuthApi.ets`、`AiClientApi.ets`、`SponsorBlockApi.ets`）：WBI 签名、Cookie/风控头、定向流量免流与 AI 接口。
   - `feature/settings/`：`SettingsPage.ets`、`SettingsRegistry.ets`（全局设置搜索索引）、`SettingsAppearancePages.ets`、`SettingsPlayerPages.ets`、`SettingsDockCustomPage.ets`、`SettingsGesturePage.ets`、`SettingsSimpleModePage.ets` 等。
 - **公共设计系统与硬件适配**：
-  - `common/Mat.ets`、`Tokens.ets`、`Theme.ets`、`Chrome.ets`、`Motion.ets`、`SafeArea.ets`、`Adaptive.ets`、`SlidingSegment.ets`、`InAppPip.ets`、`BiliLinkParser.ets`、`BiliLinkNavigator.ets`。
+  - `common/Mat.ets` & `common/GlassPolicy.ets`（浮动/底栏沉浸玻璃反色策略与深色烟熏背底不透明度纯函数，深色模式禁用系统 `colorInvert` 保证前景对比度）、`Tokens.ets`、`Theme.ets`、`Chrome.ets`、`Motion.ets`、`SafeArea.ets`、`Adaptive.ets`、`SlidingSegment.ets`、`InAppPip.ets`、`BiliLinkParser.ets`、`BiliLinkNavigator.ets`。
 
 ---
 

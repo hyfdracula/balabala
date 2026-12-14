@@ -1,13 +1,24 @@
 import uiMaterial from '@ohos.arkui.uiMaterial';
 import { hdsMaterial } from '@kit.UIDesignKit';
 import { BREAKPOINT_SM_END } from './Adaptive';
+import {
+  darkFloatingGlassTintAlpha,
+  floatingGlassInvertAllowed,
+  GLASS_INVERT_THRESHOLD,
+  GLASS_STRENGTH_DEFAULT,
+  GLASS_STRENGTH_MAX,
+  GLASS_STRENGTH_MIN
+} from './GlassPolicy';
 import { Tokens } from './Tokens';
 
-export const GLASS_STRENGTH_MIN: number = 0;
-export const GLASS_STRENGTH_MAX: number = 100;
-export const GLASS_STRENGTH_DEFAULT: number = 80;
-/** 全局沉浸光感开启系统自动随底色变深反色的强度阈值（≥60% 启用自动反色，<60% 采用固定高对比磨砂） */
-export const GLASS_INVERT_THRESHOLD: number = 60;
+export {
+  darkFloatingGlassTintAlpha,
+  floatingGlassInvertAllowed,
+  GLASS_INVERT_THRESHOLD,
+  GLASS_STRENGTH_DEFAULT,
+  GLASS_STRENGTH_MAX,
+  GLASS_STRENGTH_MIN
+};
 
 export const DOCK_GLASS_STRENGTH_MIN: number = GLASS_STRENGTH_MIN;
 export const DOCK_GLASS_STRENGTH_MAX: number = GLASS_STRENGTH_MAX;
@@ -380,7 +391,7 @@ export class Mat {
     interactive: boolean,
     lightScale: number = 1.0
   ): uiMaterial.Material {
-    const invert: boolean = !Mat.isLowComputeLevel() && s >= GLASS_INVERT_THRESHOLD;
+    const invert: boolean = floatingGlassInvertAllowed(dark, s, Mat.isLowComputeLevel());
     const style: uiMaterial.ImmersiveStyle = Mat.resolveGlassStyle(isSoft, s);
 
     let tint: string | undefined = undefined;
@@ -390,14 +401,14 @@ export class Mat {
         ? (0xE6 - tLow * (0xE6 - 0xB8))
         : (0xEB - tLow * (0xEB - 0xC2));
       tint = '#' + Mat.hexAlpha(lowAlpha) + (dark ? '161B26' : 'FFFFFF');
+    } else if (dark && s >= GLASS_INVERT_THRESHOLD) {
+      tint = '#' + Mat.hexAlpha(darkFloatingGlassTintAlpha(s, isSoft)) + '141A26';
     } else if (s < 95) {
       if (s >= GLASS_INVERT_THRESHOLD) {
         const frac: number = (95 - s) / 35;
-        const baseAlpha: number = dark
-          ? (0x0A + frac * (0x3A - 0x0A))
-          : (0x0A + frac * (0x3D - 0x0A));
+        const baseAlpha: number = 0x0A + frac * (0x3D - 0x0A);
         const softBoost: number = isSoft ? 0x10 : 0;
-        tint = '#' + Mat.hexAlpha(baseAlpha + softBoost) + (dark ? '141A26' : 'FFFFFF');
+        tint = '#' + Mat.hexAlpha(baseAlpha + softBoost) + 'FFFFFF';
       } else {
         const frac: number = (GLASS_INVERT_THRESHOLD - s) / GLASS_INVERT_THRESHOLD;
         const baseAlpha: number = dark
@@ -525,8 +536,22 @@ export class Mat {
     return Mat.glassEffect(true, true, dark, q, strength);
   }
 
-  /** 当前悬浮胶囊/圆钮/底栏是否启用原生随底色自动变深反色（需原生沉浸光感开启、非低算力档且全局光感强度 ≥ 60%） */
-  static floatingUsesColorInvert(on: boolean, inScope: boolean = true, quality: string = '', strength?: number): boolean {
+  /** 当前悬浮胶囊/圆钮/底栏是否启用原生随底色自动变深反色（需原生沉浸光感开启、浅色主题、非低算力档且全局光感强度 ≥ 60%） */
+  static floatingUsesColorInvert(
+    on: boolean,
+    inScope: boolean = true,
+    quality: string = '',
+    strength?: number,
+    dark: boolean = Tokens.isDark
+  ): boolean {
+    if (!Mat.useNativeGlass(on, inScope, quality)) {
+      return false;
+    }
+    return floatingGlassInvertAllowed(dark, Mat.resolveGlassStrength(strength), Mat.isLowComputeLevel());
+  }
+
+  /** 视频舞台浮层（Story 圆钮 / 播放控制按钮）是否启用原生反色：始终压在视频画面之上，与应用深浅主题无关 */
+  static videoStageUsesColorInvert(on: boolean, inScope: boolean = true, quality: string = '', strength?: number): boolean {
     if (!Mat.useNativeGlass(on, inScope, quality) || Mat.isLowComputeLevel()) {
       return false;
     }
@@ -576,8 +601,14 @@ export class Mat {
   }
 
   /** 当前底部 Dock 栏是否启用原生随底色自动变深反色（与全局悬浮胶囊共享阈值与算力判定） */
-  static dockUsesColorInvert(on: boolean, inScope: boolean = true, quality: string = '', strength?: number): boolean {
-    return Mat.floatingUsesColorInvert(on, inScope, quality, strength);
+  static dockUsesColorInvert(
+    on: boolean,
+    inScope: boolean = true,
+    quality: string = '',
+    strength?: number,
+    dark: boolean = Tokens.isDark
+  ): boolean {
+    return Mat.floatingUsesColorInvert(on, inScope, quality, strength, dark);
   }
 
   /**
@@ -629,7 +660,7 @@ export class Mat {
 
   /** Story 浮层互动圆钮默认图标色：高强度原生光感开启自动反色时采用系统可反色 font_on_primary，低强度磨砂/低算力下固定纯白 */
   static storyOrbIcon(on: boolean, inScope: boolean = true, quality: string = '', strength?: number): ResourceColor {
-    if (Mat.floatingUsesColorInvert(on, inScope, quality, strength)) {
+    if (Mat.videoStageUsesColorInvert(on, inScope, quality, strength)) {
       return $r('sys.color.font_on_primary');
     }
     return '#FFFFFF';
@@ -750,7 +781,7 @@ export class Mat {
     fallback: string = '#FFFFFF',
     strength?: number
   ): ResourceColor {
-    if (Mat.floatingUsesColorInvert(on, inScope, quality, strength)) {
+    if (Mat.videoStageUsesColorInvert(on, inScope, quality, strength)) {
       return $r('sys.color.font_on_primary');
     }
     return fallback;
@@ -763,7 +794,7 @@ export class Mat {
     fallback: string = '#CCFFFFFF',
     strength?: number
   ): ResourceColor {
-    if (Mat.floatingUsesColorInvert(on, inScope, quality, strength)) {
+    if (Mat.videoStageUsesColorInvert(on, inScope, quality, strength)) {
       return $r('sys.color.font_on_primary');
     }
     return fallback;
@@ -776,7 +807,7 @@ export class Mat {
     fallback: string = '#FFFFFF',
     strength?: number
   ): ResourceColor {
-    if (Mat.floatingUsesColorInvert(on, inScope, quality, strength)) {
+    if (Mat.videoStageUsesColorInvert(on, inScope, quality, strength)) {
       return $r('sys.color.font_on_primary');
     }
     return fallback;
@@ -789,7 +820,7 @@ export class Mat {
     fallback: string = '#CCFFFFFF',
     strength?: number
   ): ResourceColor {
-    if (Mat.floatingUsesColorInvert(on, inScope, quality, strength)) {
+    if (Mat.videoStageUsesColorInvert(on, inScope, quality, strength)) {
       return $r('sys.color.font_on_primary');
     }
     return fallback;
@@ -1058,7 +1089,7 @@ export class Mat {
     quality: string = '',
     strength?: number
   ): ResourceColor {
-    if (Mat.floatingUsesColorInvert(glass, inScope, quality, strength)) {
+    if (Mat.floatingUsesColorInvert(glass, inScope, quality, strength, dark)) {
       return $r('sys.color.font_primary');
     }
     return dark ? '#F2F4F8' : '#18191C';
@@ -1072,7 +1103,7 @@ export class Mat {
     quality: string = '',
     strength?: number
   ): ResourceColor {
-    if (Mat.floatingUsesColorInvert(glass, inScope, quality, strength)) {
+    if (Mat.floatingUsesColorInvert(glass, inScope, quality, strength, dark)) {
       return $r('sys.color.font_secondary');
     }
     return dark ? '#A0A9B8' : '#61666D';
@@ -1086,7 +1117,7 @@ export class Mat {
     quality: string = '',
     strength?: number
   ): ResourceColor {
-    if (Mat.floatingUsesColorInvert(glass, inScope, quality, strength)) {
+    if (Mat.floatingUsesColorInvert(glass, inScope, quality, strength, dark)) {
       return $r('sys.color.icon_primary');
     }
     return dark ? '#F2F4F8' : '#18191C';
@@ -1100,7 +1131,7 @@ export class Mat {
     quality: string = '',
     strength?: number
   ): ResourceColor {
-    if (Mat.floatingUsesColorInvert(glass, inScope, quality, strength)) {
+    if (Mat.floatingUsesColorInvert(glass, inScope, quality, strength, dark)) {
       return $r('sys.color.icon_secondary');
     }
     return dark ? '#A0A9B8' : '#61666D';
@@ -1113,7 +1144,7 @@ export class Mat {
     quality: string = '',
     strength?: number
   ): ResourceColor {
-    if (Mat.dockUsesColorInvert(glass, true, quality, strength)) {
+    if (Mat.dockUsesColorInvert(glass, true, quality, strength, dark)) {
       return $r('sys.color.icon_primary');
     }
     return dark ? '#F2F4F8' : '#18191C';
@@ -1126,7 +1157,7 @@ export class Mat {
     quality: string = '',
     strength?: number
   ): ResourceColor {
-    if (Mat.dockUsesColorInvert(glass, true, quality, strength)) {
+    if (Mat.dockUsesColorInvert(glass, true, quality, strength, dark)) {
       return $r('sys.color.icon_primary');
     }
     return dark ? '#DCE2EC' : '#262A33';
@@ -1139,7 +1170,7 @@ export class Mat {
     quality: string = '',
     strength?: number
   ): ResourceColor {
-    if (Mat.dockUsesColorInvert(glass, true, quality, strength)) {
+    if (Mat.dockUsesColorInvert(glass, true, quality, strength, dark)) {
       return $r('sys.color.font_primary');
     }
     return dark ? '#DCE2EC' : '#262A33';
