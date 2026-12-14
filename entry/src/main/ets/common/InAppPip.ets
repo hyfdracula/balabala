@@ -10,6 +10,7 @@ import { BiliVideoApi } from '../core/api/BiliVideoApi';
 import { SponsorBlockApi, isSponsorSegmentHit, resolveSponsorAction } from '../core/api/SponsorBlockApi';
 import { AvPlayerController, computeVideoRenderBox, PlayerCallbacks, VideoRenderBox } from '../core/player/AvPlayerController';
 import { AppSettings, PrefsStore } from '../core/storage/PrefsStore';
+import { PlayerPipSessionStore } from '../feature/player/PlayerPipSessionStore';
 
 export interface InAppPipSize {
   w: number;
@@ -258,6 +259,7 @@ export class InAppPipManager {
   static disposeAllHandoffs(): void {
     InAppPipManager.clearOpenHandoff(true);
     InAppPipManager.clearExpandHandoff(true);
+    PlayerPipSessionStore.clearSnapshot();
   }
 
   static isActive(): boolean {
@@ -316,6 +318,7 @@ export struct InAppPipOverlay {
   private activeKey: string = '';
   private playSeq: number = 0;
   private expanding: boolean = false;
+  private pendingFgReturnAfterPipStop: boolean = false;
   private hideTimer: number = -1;
   private heroRevealGuardTimer: number = -1;
 
@@ -421,9 +424,15 @@ export struct InAppPipOverlay {
       return;
     }
     if (this.avCtrl.isPipActive()) {
-      this.systemPipActive = true;
+      if (this.avCtrl.isPipRestoring()) {
+        this.systemPipActive = false;
+        this.pendingFgReturnAfterPipStop = true;
+      } else {
+        this.systemPipActive = true;
+      }
       return;
     }
+    this.pendingFgReturnAfterPipStop = false;
     this.systemPipActive = false;
     let liveSid: string = this.surfaceId;
     try {
@@ -449,11 +458,28 @@ export struct InAppPipOverlay {
       }
       this.systemPipActive = active;
       if (active) {
+        this.pendingFgReturnAfterPipStop = false;
         this.clearHideTimer();
       } else {
-        SafeArea.scheduleSettledInsetsRefresh();
-        if (this.payload !== undefined && !this.expanding) {
-          this.syncAutoSystemPiP();
+        const pipSettled: boolean = !ctrl.isPipActive() && !ctrl.isPipRestoring();
+        if (pipSettled) {
+          SafeArea.scheduleSettledInsetsRefresh();
+          if (this.pendingFgReturnAfterPipStop) {
+            this.pendingFgReturnAfterPipStop = false;
+            let liveSid: string = this.surfaceId;
+            try {
+              const queried: string = this.xController.getXComponentSurfaceId();
+              if (queried !== '') {
+                liveSid = queried;
+                this.surfaceId = queried;
+              }
+            } catch (_se) {
+            }
+            void ctrl.handleForegroundReturn(liveSid);
+          }
+          if (this.payload !== undefined && !this.expanding) {
+            this.syncAutoSystemPiP();
+          }
         }
       }
     });
@@ -474,7 +500,7 @@ export struct InAppPipOverlay {
     if (this.avCtrl === null || this.avCtrl.isDisposed()) {
       return;
     }
-    if (this.systemPipActive) {
+    if (this.systemPipActive || this.avCtrl.isPipActive() || this.avCtrl.isPipRestoring()) {
       return;
     }
     const enable: boolean = this.shouldArmAutoSystemPiP();
@@ -882,7 +908,8 @@ export struct InAppPipOverlay {
         epId: p.epId,
         videoWidth: this.videoW,
         videoHeight: this.videoH,
-        is360: p.is360
+        is360: p.is360,
+        fromInAppPip: true
       };
       this.onExpand(routeParam);
     } finally {
@@ -912,7 +939,13 @@ export struct InAppPipOverlay {
         AppStorage.setOrCreate('mineHistoryTick', Date.now());
       });
     }
+    if (this.payload !== undefined) {
+      PlayerPipSessionStore.clearSnapshot(
+        InAppPipManager.makeMediaKey(this.payload.bvid, this.payload.cid, this.payload.roomId ?? 0, this.payload.epId ?? 0)
+      );
+    }
     this.clearHideTimer();
+    this.pendingFgReturnAfterPipStop = false;
     void this.releasePlayer(true);
     InAppPipManager.close();
   }

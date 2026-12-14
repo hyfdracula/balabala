@@ -51,7 +51,7 @@ import {
   VideoRelationState
 } from '../../core/api/BiliVideoApi';
 import { DanmakuHitBridge, DanmakuOverlay } from '../../core/danmaku/DanmakuOverlay';
-import { DanmakuPrefsSnapshot, danmakuPrefsFromSettings } from '../../core/danmaku/DanmakuPrefsModel';
+import { DanmakuPrefsSnapshot, danmakuPrefsEqual, danmakuPrefsFromSettings } from '../../core/danmaku/DanmakuPrefsModel';
 import { BiliDanmakuApi, DanmakuSegmentResult } from '../../core/danmaku/DanmakuProto';
 import {
   DANMAKU_SEND_COLORS,
@@ -2531,7 +2531,10 @@ export struct StoryPage {
   }
 
   private syncDanmakuFromPrefs(): void {
-    this.dmPrefs = danmakuPrefsFromSettings(PrefsStore.settings());
+    const nextPrefs: DanmakuPrefsSnapshot = danmakuPrefsFromSettings(PrefsStore.settings());
+    if (!danmakuPrefsEqual(this.dmPrefs, nextPrefs)) {
+      this.dmPrefs = nextPrefs;
+    }
   }
 
   private isStoryDmComposeGlassActive(): boolean {

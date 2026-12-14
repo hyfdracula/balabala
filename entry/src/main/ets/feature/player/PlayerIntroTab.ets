@@ -26,11 +26,55 @@ interface RelatedRowEntry {
   items: VideoCardItem[];
 }
 
-interface SeasonEpCarouselItem {
+export interface SeasonEpCarouselItem {
   ep: VideoSeasonEpisode;
   origIdx: number;
   active: boolean;
   key: string;
+}
+
+/**
+ * 构建合集/番剧快选条列表并复用未变化的条目引用：
+ * 配合 `PlayerPanelDataStore` 零拷贝数据仓与 `ArrayDataSource.sync(..., sameItem)`，避免 600+ 剧集
+ * 在窗口尺寸变更、分屏/小窗最大化或切集时重复分配全量包装对象并触发 `onDataReloaded()` 整条重建卡顿。
+ */
+export function buildStableSeasonCarouselItems(
+  prev: SeasonEpCarouselItem[],
+  episodes: VideoSeasonEpisode[],
+  episodeSortDesc: boolean,
+  seasonHasCover: boolean,
+  currentBvid: string,
+  currentCid: number
+): SeasonEpCarouselItem[] {
+  const total: number = episodes.length;
+  const prefix: string = episodeSortDesc ? 'd_' : 'a_';
+  const coverTag: string = seasonHasCover ? 'c_' : 't_';
+  const out: SeasonEpCarouselItem[] = new Array<SeasonEpCarouselItem>(total);
+  const canReuseByIndex: boolean = prev.length === total;
+  for (let pos = 0; pos < total; pos++) {
+    const origIdx: number = episodeSortDesc ? (total - 1 - pos) : pos;
+    const ep: VideoSeasonEpisode = episodes[origIdx];
+    const active: boolean = (ep.cid > 0 && currentCid > 0)
+      ? (ep.cid === currentCid)
+      : (ep.bvid !== '' && ep.bvid === currentBvid);
+    const key: string = 'sep_' + prefix + coverTag + origIdx + '_' + ep.bvid + '_' + ep.cid + '_' + (active ? '1' : '0');
+    if (canReuseByIndex) {
+      const old: SeasonEpCarouselItem = prev[pos];
+      if (old.key === key && old.origIdx === origIdx && old.active === active &&
+        old.ep.bvid === ep.bvid && old.ep.cid === ep.cid && old.ep.title === ep.title &&
+        old.ep.cover === ep.cover && old.ep.badge === ep.badge && old.ep.duration === ep.duration) {
+        out[pos] = old;
+        continue;
+      }
+    }
+    out[pos] = {
+      ep: ep,
+      origIdx: origIdx,
+      active: active,
+      key: key
+    };
+  }
+  return out;
 }
 
 interface MultiPartCarouselItem {
@@ -219,6 +263,7 @@ export struct PlayerIntroTabView {
 
   private relatedSource: RelatedRowDataSource = new RelatedRowDataSource('intro_rel_');
   private seasonEpSource: ArrayDataSource<SeasonEpCarouselItem> = new ArrayDataSource<SeasonEpCarouselItem>();
+  private lastSeasonItems: SeasonEpCarouselItem[] = [];
   private pagesSource: ArrayDataSource<MultiPartCarouselItem> = new ArrayDataSource<MultiPartCarouselItem>();
   private seasonListScroller: ListScroller = new ListScroller();
 
@@ -258,38 +303,19 @@ export struct PlayerIntroTabView {
   }
 
   private syncSeasonSource(): void {
-    const eps: VideoSeasonEpisode[] = this.panelData.seasonEpisodes;
-    const out: SeasonEpCarouselItem[] = [];
-    const total: number = eps.length;
-    const prefix: string = this.episodeSortDesc ? 'd_' : 'a_';
-    const coverTag: string = this.seasonHasCover ? 'c_' : 't_';
-    if (this.episodeSortDesc) {
-      for (let i = total - 1; i >= 0; i--) {
-        const ep: VideoSeasonEpisode = eps[i];
-        const active: boolean = this.isCurrentSeasonEpisode(ep);
-        out.push({
-          ep: ep,
-          origIdx: i,
-          active: active,
-          key: 'sep_' + prefix + coverTag + i + '_' + ep.bvid + '_' + ep.cid + '_' + (active ? '1' : '0')
-        });
-      }
-    } else {
-      for (let i = 0; i < total; i++) {
-        const ep: VideoSeasonEpisode = eps[i];
-        const active: boolean = this.isCurrentSeasonEpisode(ep);
-        out.push({
-          ep: ep,
-          origIdx: i,
-          active: active,
-          key: 'sep_' + prefix + coverTag + i + '_' + ep.bvid + '_' + ep.cid + '_' + (active ? '1' : '0')
-        });
-      }
-    }
+    const out: SeasonEpCarouselItem[] = buildStableSeasonCarouselItems(
+      this.lastSeasonItems,
+      this.panelData.seasonEpisodes,
+      this.episodeSortDesc,
+      this.seasonHasCover,
+      this.currentBvid,
+      this.currentCid
+    );
+    this.lastSeasonItems = out;
     this.seasonEpSource.sync(
       out,
       (it: SeasonEpCarouselItem) => it.key,
-      (a: SeasonEpCarouselItem, b: SeasonEpCarouselItem) => a.key === b.key && a.ep === b.ep
+      (a: SeasonEpCarouselItem, b: SeasonEpCarouselItem) => a === b || (a.key === b.key && a.ep === b.ep)
     );
   }
 

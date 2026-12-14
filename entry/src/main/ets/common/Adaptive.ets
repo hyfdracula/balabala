@@ -267,6 +267,20 @@ export function foldStateOf(status: number): FoldState {
   return 'folded';
 }
 
+/**
+ * 判定播放页位于导航栈顶时是否应暂缓向底层不可见页面（首页/动态/我的/底栏）广播视口尺寸变化：
+ * - 包含常规横竖屏旋转与系统悬浮小窗/分屏最大化动画，避免 resize 动画期间逐帧触发全站底层页面重排卡顿；
+ * - 尺寸落定后（多窗防抖 220ms）或离开播放页时由 flushDeferredBackgroundViewport 自动补同步。
+ */
+export function shouldDeferBackgroundViewport(
+  bumpFoldRev: boolean,
+  largeChanged: boolean,
+  playerManaged: boolean,
+  hasPublishedBg: boolean
+): boolean {
+  return !bumpFoldRev && !largeChanged && playerManaged && hasPublishedBg;
+}
+
 export class Adaptive {
   private static boundWin: window.Window | null = null;
   private static sizeListening: boolean = false;
@@ -275,6 +289,8 @@ export class Adaptive {
   private static displayChangeListening: boolean = false;
   private static foldSettleTimer: number = -1;
   private static foldSettleTimer2: number = -1;
+  private static bgViewportSettleTimer: number = -1;
+  private static multiWinInsetsTimer: number = -1;
   private static widthVp: number = 390;
   private static heightVp: number = 844;
   private static fold: FoldState = 'folded';
@@ -311,7 +327,11 @@ export class Adaptive {
     Adaptive.updateFromPx(size.width, size.height, false);
     if (!SafeArea.shouldHideSystemBars() && !SafeArea.isRotationInProgress() &&
       (Math.abs(Adaptive.widthVp - prevW) > 20 || Math.abs(Adaptive.heightVp - prevH) > 20)) {
-      SafeArea.refreshCurrentInsets();
+      if (SafeArea.isCurrentMultiWindow()) {
+        Adaptive.scheduleMultiWinInsetsRefresh();
+      } else {
+        SafeArea.refreshCurrentInsets();
+      }
     }
   };
 
@@ -379,6 +399,40 @@ export class Adaptive {
       clearTimeout(Adaptive.foldSettleTimer2);
       Adaptive.foldSettleTimer2 = -1;
     }
+    Adaptive.clearBgViewportSettleTimer();
+    Adaptive.clearMultiWinInsetsTimer();
+  }
+
+  private static clearBgViewportSettleTimer(): void {
+    if (Adaptive.bgViewportSettleTimer >= 0) {
+      clearTimeout(Adaptive.bgViewportSettleTimer);
+      Adaptive.bgViewportSettleTimer = -1;
+    }
+  }
+
+  private static scheduleBgViewportSettleFlush(): void {
+    Adaptive.clearBgViewportSettleTimer();
+    Adaptive.bgViewportSettleTimer = setTimeout(() => {
+      Adaptive.bgViewportSettleTimer = -1;
+      Adaptive.flushDeferredBackgroundViewport();
+    }, 220);
+  }
+
+  private static clearMultiWinInsetsTimer(): void {
+    if (Adaptive.multiWinInsetsTimer >= 0) {
+      clearTimeout(Adaptive.multiWinInsetsTimer);
+      Adaptive.multiWinInsetsTimer = -1;
+    }
+  }
+
+  private static scheduleMultiWinInsetsRefresh(): void {
+    Adaptive.clearMultiWinInsetsTimer();
+    Adaptive.multiWinInsetsTimer = setTimeout(() => {
+      Adaptive.multiWinInsetsTimer = -1;
+      if (!SafeArea.shouldHideSystemBars() && !SafeArea.isRotationInProgress()) {
+        SafeArea.refreshCurrentInsets();
+      }
+    }, 120);
   }
 
   private static scheduleFoldSettleRefresh(): void {
@@ -453,6 +507,7 @@ export class Adaptive {
   }
 
   static flushDeferredBackgroundViewport(): void {
+    Adaptive.clearBgViewportSettleTimer();
     if (!Adaptive.bgViewportDirty) {
       return;
     }
@@ -499,16 +554,21 @@ export class Adaptive {
       AppStorage.setOrCreate('playerWinMetricsRev', Adaptive.playerMetricsRev);
     }
 
-    // 播放页独占前台全屏/旋转期间暂缓向栈底不可见页面（首页瀑布流/底栏/动态/我的）广播视口尺寸变化，
-    // 避免旋转 SyncTransaction 内同步重排 5 个后台频道引发主线程阻塞与半屏露壁纸；离页或折叠形态变更时自动补同步
-    const deferBgViewport: boolean = !bumpFoldRev &&
-      !largeChanged &&
-      SafeArea.isPlayerOrientationManaged() &&
-      !SafeArea.isCurrentMultiWindow() &&
-      Adaptive.lastPublishedBgW > 0;
+    // 播放页独占前台全屏/旋转/系统悬浮小窗最大化期间暂缓向栈底不可见页面（首页瀑布流/底栏/动态/我的）广播视口尺寸变化，
+    // 避免旋转或小窗拖拽缩放动画内逐帧重排 5 个后台频道引发主线程阻塞；多窗落定 220ms 后或离页/折叠切换时自动补同步
+    const deferBgViewport: boolean = shouldDeferBackgroundViewport(
+      bumpFoldRev,
+      largeChanged,
+      SafeArea.isPlayerOrientationManaged(),
+      Adaptive.lastPublishedBgW > 0
+    );
     if (deferBgViewport) {
       Adaptive.bgViewportDirty = true;
+      if (SafeArea.isCurrentMultiWindow()) {
+        Adaptive.scheduleBgViewportSettleFlush();
+      }
     } else {
+      Adaptive.clearBgViewportSettleTimer();
       Adaptive.bgViewportDirty = false;
       const bgSizeChanged: boolean = Adaptive.widthVp !== Adaptive.lastPublishedBgW ||
         Adaptive.heightVp !== Adaptive.lastPublishedBgH;

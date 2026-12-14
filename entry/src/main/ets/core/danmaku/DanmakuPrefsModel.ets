@@ -74,6 +74,55 @@ export function danmakuPrefsFromSettings(cfg: AppSettings): DanmakuPrefsSnapshot
   };
 }
 
+export function danmakuPrefsEqual(a: DanmakuPrefsSnapshot, b: DanmakuPrefsSnapshot): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (a.opacity !== b.opacity ||
+    a.fontScale !== b.fontScale ||
+    a.area !== b.area ||
+    a.speed !== b.speed ||
+    a.lineHeight !== b.lineHeight ||
+    a.strokeStyle !== b.strokeStyle ||
+    a.strokeWidth !== b.strokeWidth ||
+    a.fontWeight !== b.fontWeight ||
+    a.fontFamily !== b.fontFamily ||
+    a.topMargin !== b.topMargin ||
+    a.density !== b.density ||
+    a.minWeight !== b.minWeight ||
+    a.adaptiveSize !== b.adaptiveSize ||
+    a.uniformWhite !== b.uniformWhite ||
+    a.bottomAvoidSub !== b.bottomAvoidSub ||
+    a.liveShowUser !== b.liveShowUser ||
+    a.liveArea !== b.liveArea ||
+    a.liveChatFontSize !== b.liveChatFontSize ||
+    a.liveShowMedal !== b.liveShowMedal ||
+    a.liveShowScBanner !== b.liveShowScBanner ||
+    a.blockScroll !== b.blockScroll ||
+    a.blockTop !== b.blockTop ||
+    a.blockBottom !== b.blockBottom ||
+    a.blockColor !== b.blockColor ||
+    a.mergeDup !== b.mergeDup ||
+    a.mergeScaleOn !== b.mergeScaleOn ||
+    a.mergeThreshold !== b.mergeThreshold ||
+    a.mergeRate !== b.mergeRate ||
+    a.blockedWords.length !== b.blockedWords.length ||
+    a.blockedHashes.length !== b.blockedHashes.length) {
+    return false;
+  }
+  for (let i = 0; i < a.blockedWords.length; i++) {
+    if (a.blockedWords[i] !== b.blockedWords[i]) {
+      return false;
+    }
+  }
+  for (let i = 0; i < a.blockedHashes.length; i++) {
+    if (a.blockedHashes[i] !== b.blockedHashes[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function danmakuClonePrefs(
   base: DanmakuPrefsSnapshot,
   nextWords?: string[],

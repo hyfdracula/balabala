@@ -134,6 +134,7 @@ import { DanmakuHitBridge, DanmakuOverlay } from '../../core/danmaku/DanmakuOver
 import {
   DanmakuPrefsSnapshot,
   danmakuEffectiveArea,
+  danmakuPrefsEqual,
   danmakuPrefsFromSettings,
   danmakuWithBlockedHash,
   danmakuWithBlockedWord,
@@ -283,6 +284,15 @@ import {
   PlayerFsStatusModel
 } from './PlayerFsStatus';
 import { panelHeaderSecondRow, PlayerDualBottomHeader, PlayerPanelFloatingHeader } from './PlayerPanelHeader';
+import {
+  PlayerPipSessionSnapshot,
+  PlayerPipSessionStore,
+  ResolvedPipSubtitleRestore,
+  resolvePipSubtitleRestore,
+  shouldApplyAutoSubtitleOnMeta,
+  shouldParallelizeAdoptedDetailLoad,
+  shouldRefreshPipVolatileMeta
+} from './PlayerPipSessionStore';
 import {
   BottomFabKind,
   PanelTabDisplayResult,
@@ -928,6 +938,8 @@ export struct PlayerPage {
   private enteringPip: boolean = false;
   private openingInAppPip: boolean = false;
   private adoptedFromInAppPip: boolean = false;
+  private restoredPipSnapshot: PlayerPipSessionSnapshot | null = null;
+  private playerV2MetaLoadedCid: number = 0;
 
   private isStillTopDestination(): boolean {
     if (this.ownStackIndex < 0) {
@@ -1679,6 +1691,8 @@ export struct PlayerPage {
     this.enteringPip = false;
     this.openingInAppPip = false;
     this.adoptedFromInAppPip = false;
+    this.restoredPipSnapshot = null;
+    this.playerV2MetaLoadedCid = 0;
     const cfg: AppSettings = PrefsStore.settings();
     const isCellInit: boolean = NetUtil.isCellular();
     let initQn: number = isCellInit ? cfg.cellularQuality : cfg.wifiQuality;
@@ -1816,51 +1830,12 @@ export struct PlayerPage {
 
     // 若由应用内悬浮小窗无缝还原，直接接管活跃 AvPlayerController（热换绑 Surface，零卡顿、不从头重启）
     const expandKey: string = InAppPipManager.makeMediaKey(
-      this.currentBvid,
-      this.currentCid,
-      this.param.roomId ?? 0,
-      this.currentEpId
+      this.currentBvid, this.currentCid, this.param.roomId ?? 0, this.currentEpId
     );
-    const adopted: InAppPipHandoff | null = InAppPipManager.claimExpandHandoff(expandKey);
+    const adoptedOk: boolean = this.adoptInAppPipHandoff(expandKey, this.param.fromInAppPip === true, cfg, false);
     // 进入完整播放页时关闭其他已有应用内悬浮小窗，避免双路音频叠加
     InAppPipManager.close();
-    if (adopted !== null && !adopted.ctrl.isDisposed()) {
-      this.adoptedFromInAppPip = true;
-      this.avCtrl = adopted.ctrl;
-      this.avCtrl.rebindCallbacks(this.buildPlayerCallbacks());
-      if (adopted.bundle !== null) {
-        this.streamBundle = adopted.bundle;
-      }
-      const liveSt: string = adopted.ctrl.getState();
-      this.isPlaying = liveSt === 'playing';
-      this.firstFrameReady = true;
-      this.isBuffering = false;
-      const livePos: number = adopted.ctrl.getCurrentPosMs();
-      if (livePos > 0) {
-        this.currentMs = livePos;
-        this.dmHitBridge.setTimeMs(livePos);
-      }
-      const liveDur: number = adopted.ctrl.getCurrentDurationMs();
-      if (liveDur > 0) {
-        this.durationMs = liveDur;
-        this.hasPlayerDuration = true;
-      }
-      const vw: number = adopted.ctrl.getVideoWidth();
-      const vh: number = adopted.ctrl.getVideoHeight();
-      if (vw > 0 && vh > 0) {
-        this.updateVideoDimensions(vw, vh);
-      }
-      const liveQn: number = adopted.ctrl.getActiveQualityId();
-      if (liveQn > 0 && liveQn < 30000) {
-        this.currentQuality = liveQn;
-      }
-      if (this.param.isLive !== true) {
-        this.playbackSpeed = adopted.ctrl.getCurrentSpeed();
-        this.dmHitBridge.setPlaybackSpeed(this.playbackSpeed);
-        adopted.ctrl.setLooping(this.playLoopMode === 'single');
-      }
-      this.syncHdrDisplayState(adopted.isHdr || adopted.ctrl.isHdrActive());
-    } else {
+    if (!adoptedOk) {
       this.avCtrl = new AvPlayerController(this.buildPlayerCallbacks());
       if (this.param.isLive !== true) {
         this.avCtrl.setLooping(this.playLoopMode === 'single');
@@ -1890,11 +1865,15 @@ export struct PlayerPage {
     this.castUnsub = CastManager.shared().subscribe((snap: CastStateSnapshot) => {
       this.castState = snap;
     });
+    const hasSnapDetail: boolean = this.hasRestoredPipDetail();
     // 优先消费点击卡片瞬间发起的全局预热任务，否则在 aboutToAppear 立即并行预拉取详情 + 播放流 + 首帧字节
     if (this.param.isBangumi === true && ((this.param.seasonId ?? 0) > 0 || (this.param.epId ?? 0) > 0)) {
       const sidNow: number = this.param.seasonId ?? 0;
       const epNow: number = this.param.epId ?? 0;
-      if (this.adoptedFromInAppPip) {
+      if (hasSnapDetail) {
+        this.prefetchedBangumiEntry = null;
+        this.prefetchedBangumiTask = null;
+      } else if (adoptedOk) {
         this.prefetchedBangumiEntry = null;
         this.prefetchedBangumiTask = BiliVideoApi.fetchBangumiDetail(sidNow, epNow);
       } else {
@@ -1920,7 +1899,11 @@ export struct PlayerPage {
       this.prefetchedCid = this.currentCid;
       const bvNow: string = this.currentBvid;
       const qnNow: number = this.currentQuality;
-      if (this.adoptedFromInAppPip || (this.currentCid <= 0 && (this.param.pageIndex ?? 0) > 1)) {
+      if (hasSnapDetail) {
+        this.prefetchedDetailTask = null;
+        this.prefetchedStreamTask = null;
+        this.prefetchedMp4Task = null;
+      } else if (adoptedOk || (this.currentCid <= 0 && (this.param.pageIndex ?? 0) > 1)) {
         this.prefetchedDetailTask = BiliVideoApi.fetchDetail(bvNow);
         this.prefetchedStreamTask = null;
         this.prefetchedMp4Task = null;
@@ -3363,6 +3346,8 @@ export struct PlayerPage {
     this.enteringPip = false;
     this.openingInAppPip = false;
     this.adoptedFromInAppPip = false;
+    this.restoredPipSnapshot = null;
+    this.playerV2MetaLoadedCid = 0;
     this.resumeOnNavReturn = false;
     this.reopenSubSheetOnReturn = false;
     this.videoCollapsed = false;
@@ -3482,6 +3467,14 @@ export struct PlayerPage {
     this.aspectMode = this.resolveDefaultAspectMode(this.isPortraitVideo());
     this.scrollIntroToTop();
     this.scheduleAutoHideControls();
+    if (incoming.fromInAppPip === true) {
+      const reuseKey: string = InAppPipManager.makeMediaKey(
+        this.currentBvid, this.currentCid, incoming.roomId ?? 0, this.currentEpId
+      );
+      if (this.adoptInAppPipHandoff(reuseKey, true, cfg, true)) {
+        this.bindAvPipStateListener();
+      }
+    }
     DiagLog.record('NAV', 'player_reuse_rebind bv=' + this.currentBvid + ' tok=' + String(nextTok));
 
     if (incoming.isBangumi === true && ((incoming.seasonId ?? 0) > 0 || (incoming.epId ?? 0) > 0)) {
@@ -5982,8 +5975,13 @@ export struct PlayerPage {
 
   private syncDanmakuStateFromPrefs(): void {
     const cfg: AppSettings = PrefsStore.settings();
-    this.danmakuOn = cfg.danmakuOn;
-    this.dmPrefs = danmakuPrefsFromSettings(cfg);
+    if (this.danmakuOn !== cfg.danmakuOn) {
+      this.danmakuOn = cfg.danmakuOn;
+    }
+    const nextPrefs: DanmakuPrefsSnapshot = danmakuPrefsFromSettings(cfg);
+    if (!danmakuPrefsEqual(this.dmPrefs, nextPrefs)) {
+      this.dmPrefs = nextPrefs;
+    }
     if (!cfg.danmakuClickEnabled && this.pickedDanmaku !== null) {
       this.dismissPickedDanmaku();
     }
@@ -6269,6 +6267,7 @@ export struct PlayerPage {
     this.activeSubtitleText = '';
     this.activeSecondarySubText = '';
     this.userPickedSubtitleManually = false;
+    this.playerV2MetaLoadedCid = 0;
     const cfg: AppSettings = PrefsStore.settings();
     this.subtitleOn = cfg.subtitleOn;
     this.lastGlobalSubtitleOn = cfg.subtitleOn;
@@ -8160,11 +8159,17 @@ export struct PlayerPage {
     this.silentPausedByDoubleTap = false;
     const adoptingLive: boolean = this.adoptedFromInAppPip;
     this.adoptedFromInAppPip = false;
+    const restoredSnap: PlayerPipSessionSnapshot | null = this.restoredPipSnapshot;
+    this.restoredPipSnapshot = null;
+    const hasRestoredSnap: boolean = restoredSnap !== null &&
+      (restoredSnap.epId === epId || (epId <= 0 && restoredSnap.cid === this.currentCid));
     if (!adoptingLive) {
       this.ensureLiveAvCtrl();
     }
     this.clearPendingSecondaryLoads();
-    this.resetVrForVideoSwitch();
+    if (!hasRestoredSnap) {
+      this.resetVrForVideoSwitch();
+    }
     if (!adoptingLive) {
       this.isBuffering = true;
       this.firstFrameReady = false;
@@ -8172,50 +8177,57 @@ export struct PlayerPage {
       this.hasPlayerDuration = false;
     }
     this.playError = '';
-    this.danmakus = [];
-    this.dmHitBridge.setItems([]);
-    this.loadedDmSegments.clear();
-    this.loadingDmSegments.clear();
-    this.dmSegFailAt.clear();
-    this.resetDanmakuLikeCache();
-    this.resetSubtitleAndAiContext();
-    this.viewPoints = [];
-    this.hasOfficialViewPoints = false;
-    this.chapterRatios = [];
-    this.activeChapterIdx = -1;
-    this.highEnergy = null;
-    this.highEnergyBars = [];
-    this.resetPreviewShotState(false);
-    this.onlineTotal = '';
-    this.clearOwnerCardStats();
-    if (seasonId > 0 && seasonId !== this.bangumiFollowedSeasonId) {
-      this.bangumiFollowed = (!this.switchedInPlace && this.param.isBangumi === true &&
-        this.param.bangumiFollowed === true && (this.param.seasonId ?? 0) === seasonId);
-      this.bangumiFollowedSeasonId = seasonId;
-      this.bangumiFollowTouched = false;
-      this.bangumiFollowServerSyncedSid = 0;
+    if (!hasRestoredSnap) {
+      this.danmakus = [];
+      this.dmHitBridge.setItems([]);
+      this.loadedDmSegments.clear();
+      this.loadingDmSegments.clear();
+      this.dmSegFailAt.clear();
+      this.resetDanmakuLikeCache();
+      this.resetSubtitleAndAiContext();
+      this.viewPoints = [];
+      this.hasOfficialViewPoints = false;
+      this.chapterRatios = [];
+      this.activeChapterIdx = -1;
+      this.highEnergy = null;
+      this.highEnergyBars = [];
+      this.resetPreviewShotState(false);
+      this.onlineTotal = '';
+      this.clearOwnerCardStats();
+      if (seasonId > 0 && seasonId !== this.bangumiFollowedSeasonId) {
+        this.bangumiFollowed = (!this.switchedInPlace && this.param.isBangumi === true &&
+          this.param.bangumiFollowed === true && (this.param.seasonId ?? 0) === seasonId);
+        this.bangumiFollowedSeasonId = seasonId;
+        this.bangumiFollowTouched = false;
+        this.bangumiFollowServerSyncedSid = 0;
+      }
+      this.bangumiFollowPending = false;
+      if (seasonId > 0) {
+        this.syncBangumiFollowStatus(seasonId, sessionSeq);
+      }
+      this.currentAid = preferredAid > 0 ? Math.floor(preferredAid) : 0;
+      this.resetCommentStateForSwitch(true);
     }
-    this.bangumiFollowPending = false;
-    if (seasonId > 0) {
-      this.syncBangumiFollowStatus(seasonId, sessionSeq);
-    }
-    this.currentAid = preferredAid > 0 ? Math.floor(preferredAid) : 0;
-    this.resetCommentStateForSwitch(true);
 
-    let detail: VideoDetailModel | null = null;
+    let detail: VideoDetailModel | null = (hasRestoredSnap && restoredSnap !== null) ? restoredSnap.detail : null;
     let bgmStreamTask: Promise<PlayStreamBundle | null> | null = null;
-    const bgmEntry: WarmBangumiEntry | null = this.prefetchedBangumiEntry ?? PlayPreloadCache.takeBangumi(seasonId, epId);
-    this.prefetchedBangumiEntry = null;
-    if (bgmEntry !== null) {
-      this.prefetchedBangumiTask = null;
-      bgmStreamTask = bgmEntry.streamTask;
-      detail = await bgmEntry.detailTask;
-    } else if (this.prefetchedBangumiTask !== null) {
-      const bt: Promise<VideoDetailModel | null> = this.prefetchedBangumiTask;
-      this.prefetchedBangumiTask = null;
-      detail = await bt;
+    if (detail === null) {
+      const bgmEntry: WarmBangumiEntry | null = this.prefetchedBangumiEntry ?? PlayPreloadCache.takeBangumi(seasonId, epId);
+      this.prefetchedBangumiEntry = null;
+      if (bgmEntry !== null) {
+        this.prefetchedBangumiTask = null;
+        bgmStreamTask = bgmEntry.streamTask;
+        detail = await bgmEntry.detailTask;
+      } else if (this.prefetchedBangumiTask !== null) {
+        const bt: Promise<VideoDetailModel | null> = this.prefetchedBangumiTask;
+        this.prefetchedBangumiTask = null;
+        detail = await bt;
+      } else {
+        detail = await BiliVideoApi.fetchBangumiDetail(seasonId, epId);
+      }
     } else {
-      detail = await BiliVideoApi.fetchBangumiDetail(seasonId, epId);
+      this.prefetchedBangumiEntry = null;
+      this.prefetchedBangumiTask = null;
     }
     if (this.pageDisposed || sessionSeq !== this.videoSessionSeq) {
       return;
@@ -8362,12 +8374,23 @@ export struct PlayerPage {
           this.ensureDanmakuForMs(Math.max(0, this.currentMs), true);
         }
         if (detail.bvid !== '') {
-          void this.loadAuxiliaryMeta(detail.bvid, detail.cid, detail.aid);
-          this.loadSponsorSegments(detail.bvid, detail.cid, sessionSeq, false);
+          if (!hasRestoredSnap || this.playerV2MetaLoadedCid !== detail.cid) {
+            void this.loadAuxiliaryMeta(detail.bvid, detail.cid, detail.aid);
+          } else if (restoredSnap !== null && shouldRefreshPipVolatileMeta(restoredSnap.savedAt, Date.now())) {
+            this.refreshVolatilePipMeta(detail.bvid, detail.cid, detail.aid, sessionSeq);
+          }
+          if (!hasRestoredSnap || this.sponsorLoadedKey === '') {
+            this.loadSponsorSegments(detail.bvid, detail.cid, sessionSeq, false);
+          }
         }
       }
       if (detail !== null && detail.aid > 0) {
-        void this.loadVideoComments(String(detail.aid), this.commentSortMode, sessionSeq);
+        const bgmOid: string = String(detail.aid);
+        if (!hasRestoredSnap || (this.comments.length === 0 && !this.commentClosed && this.loadedCommentOid !== bgmOid)) {
+          void this.loadVideoComments(bgmOid, this.commentSortMode, sessionSeq);
+        } else {
+          this.commentsLoading = false;
+        }
       } else {
         this.commentsLoading = false;
       }
@@ -8485,9 +8508,10 @@ export struct PlayerPage {
     }
     this.requestVideoShotMeta(bvid, cid, this.videoSessionSeq);
     void BiliVideoApi.fetchPlayerV2Meta(bvid, cid).then((meta: PlayerV2Meta) => {
-      if (cid !== this.currentCid) {
+      if (this.pageDisposed || cid !== this.currentCid) {
         return;
       }
+      this.playerV2MetaLoadedCid = cid;
       if (meta.viewPoints.length > 0) {
         this.hasOfficialViewPoints = true;
         this.viewPoints = meta.viewPoints;
@@ -8536,7 +8560,9 @@ export struct PlayerPage {
         this.avCtrl.seekTo(cloudPosMs);
         Toast.info('已同步上次进度 ' + Format.durationMs(cloudPosMs));
       }
-      this.applyAutoSubtitlePreference(officialTracks, cid);
+      if (shouldApplyAutoSubtitleOnMeta(this.userPickedSubtitleManually, this.subtitleOn, this.activeSubIdx)) {
+        this.applyAutoSubtitlePreference(officialTracks, cid);
+      }
       if (this.aiSubMode === 'chat' && this.aiContextCues.length === 0 && officialTracks.length > 0) {
         void this.preloadOfficialAiSubtitleIfAllowed(officialTracks, cid);
       }
@@ -8613,6 +8639,8 @@ export struct PlayerPage {
       videoHeight: this.videoH,
       is360: this.isVrVideo
     };
+    const snapKey: string = InAppPipManager.makeMediaKey(payload.bvid, payload.cid, 0, payload.epId ?? 0);
+    PlayerPipSessionStore.saveSnapshot(this.capturePipSessionSnapshot(snapKey));
     this.pageActive = false;
     if (willHeroPip) {
       // 在移交 AVPlayer / 卸载页面 Surface 前异步冻结当前实时视频帧（不阻塞主线程），确保一镜到底平滑收敛到小窗
@@ -8661,6 +8689,215 @@ export struct PlayerPage {
     }
   }
 
+  private hasRestoredPipDetail(): boolean {
+    return this.restoredPipSnapshot !== null && this.restoredPipSnapshot.detail !== null;
+  }
+
+  private adoptInAppPipHandoff(key: string, fromPip: boolean, cfg: AppSettings, rebindLiveSurface: boolean): boolean {
+    const adopted: InAppPipHandoff | null = InAppPipManager.claimExpandHandoff(key);
+    const pipSnap: PlayerPipSessionSnapshot | null = (adopted !== null || fromPip)
+      ? PlayerPipSessionStore.takeSnapshot(key) : null;
+    let adoptedCtrl: boolean = false;
+    if (adopted !== null && !adopted.ctrl.isDisposed()) {
+      if (rebindLiveSurface && this.avCtrl !== null && this.avCtrl !== adopted.ctrl) {
+        const prevCtrl: AvPlayerController = this.avCtrl;
+        this.avCtrl = null;
+        prevCtrl.setPipStateListener(null);
+        prevCtrl.silenceAndPauseNow(true);
+        void prevCtrl.release();
+      }
+      this.adoptedFromInAppPip = true;
+      this.avCtrl = adopted.ctrl;
+      this.avCtrl.rebindCallbacks(this.buildPlayerCallbacks());
+      if (rebindLiveSurface) {
+        const liveSid: string = this.queryLiveSurfaceId();
+        if (liveSid !== '') { this.avCtrl.updateSurface(liveSid); }
+      }
+      if (adopted.bundle !== null) { this.streamBundle = adopted.bundle; }
+      this.isPlaying = adopted.ctrl.getState() === 'playing';
+      this.firstFrameReady = true;
+      this.isBuffering = false;
+      const livePos: number = adopted.ctrl.getCurrentPosMs();
+      if (livePos > 0) { this.currentMs = livePos; this.dmHitBridge.setTimeMs(livePos); }
+      const liveDur: number = adopted.ctrl.getCurrentDurationMs();
+      if (liveDur > 0) { this.durationMs = liveDur; this.hasPlayerDuration = true; }
+      const vw: number = adopted.ctrl.getVideoWidth();
+      const vh: number = adopted.ctrl.getVideoHeight();
+      if (vw > 0 && vh > 0) { this.updateVideoDimensions(vw, vh); }
+      const liveQn: number = adopted.ctrl.getActiveQualityId();
+      if (liveQn > 0 && liveQn < 30000) { this.currentQuality = liveQn; }
+      if (this.param.isLive !== true) {
+        this.playbackSpeed = adopted.ctrl.getCurrentSpeed();
+        this.dmHitBridge.setPlaybackSpeed(this.playbackSpeed);
+        adopted.ctrl.setLooping(this.playLoopMode === 'single');
+      }
+      this.syncHdrDisplayState(adopted.isHdr || adopted.ctrl.isHdrActive());
+      adoptedCtrl = true;
+    }
+    if (pipSnap !== null) {
+      this.restoredPipSnapshot = pipSnap;
+      this.applyRestoredPipSnapshot(pipSnap, cfg);
+    }
+    return adoptedCtrl;
+  }
+
+  private capturePipSessionSnapshot(key: string): PlayerPipSessionSnapshot {
+    const cfg: AppSettings = PrefsStore.settings();
+    const segs: number[] = [];
+    this.loadedDmSegments.forEach((seg: number) => { segs.push(seg); });
+    return {
+      key: key, savedAt: Date.now(), bvid: this.currentBvid, aid: this.currentAid, cid: this.currentCid, epId: this.currentEpId,
+      detail: this.detail, related: this.related.slice(), comments: this.comments.slice(),
+      commentServerTotal: this.commentServerTotal, commentSortMode: this.commentSortMode,
+      commentHasMore: this.commentHasMore, commentClosed: this.commentClosed,
+      commentFilteredOutCount: this.commentFilteredOutCount, commentPage: this.commentPage, loadedCommentOid: this.loadedCommentOid,
+      liked: this.liked, coined: this.coined, coinedCount: this.coinedCount, coinCountDelta: this.coinCountDelta,
+      faved: this.faved, likeCount: this.likeCount, shareCount: this.shareCount,
+      bangumiFollowed: this.bangumiFollowed, bangumiFollowedSeasonId: this.bangumiFollowedSeasonId,
+      bangumiFollowServerSyncedSid: this.bangumiFollowServerSyncedSid,
+      ownerFollowed: this.ownerFollowed, ownerFans: this.ownerFans, ownerVideos: this.ownerVideos, ownerStatsMid: this.ownerStatsMid,
+      ownerCollections: this.ownerCollections.slice(), ownerHasLiveReplay: this.ownerHasLiveReplay,
+      ownerCollectionsMid: this.ownerCollectionsMid, matchedSeriesTitle: this.matchedSeriesTitle,
+      matchedSeriesEpisodes: this.matchedSeriesEpisodes.slice(), matchedSeriesCollection: this.matchedSeriesCollection,
+      videoTags: this.videoTags.slice(), onlineTotal: this.onlineTotal,
+      viewPoints: this.viewPoints.slice(), hasOfficialViewPoints: this.hasOfficialViewPoints,
+      highEnergy: this.highEnergy, videoShot: this.videoShot, danmakus: this.danmakus.slice(), loadedDmSegments: segs,
+      sponsorSegments: this.sponsorSegments.slice(), sponsorLoadedKey: this.sponsorLoadedKey,
+      subtitle: {
+        subtitleOn: this.subtitleOn, activeSubIdx: this.activeSubIdx, secondarySubIdx: this.secondarySubIdx,
+        userPickedManually: this.userPickedSubtitleManually, globalSubtitleOnAtSave: cfg.subtitleOn,
+        globalSubtitlePrefAtSave: cfg.subtitlePref,
+        playerV2Loaded: this.playerV2MetaLoadedCid > 0 && this.playerV2MetaLoadedCid === this.currentCid,
+        tracks: this.subtitleTracks.slice(), cues: this.subtitleCues.slice(),
+        secondaryCues: this.secondarySubtitleCues.slice(), asrCues: this.asrSubtitleCues.slice(),
+        asrTruncated: this.asrSubtitleTruncated, asrEstimatedTs: this.asrSubtitleEstimatedTs
+      },
+      aiContextCues: this.aiContextCues.slice(), aiContextSource: this.aiContextSource, aiSummary: this.aiSummary,
+      activeTab: this.activeTab, dualRightTab: this.dualRightTab, descExpanded: this.descExpanded,
+      playlistItems: this.playlistItems.slice(), playlistIdx: this.playlistIdx,
+      videoHistoryStack: this.videoHistoryStack.slice(), switchedInPlace: this.switchedInPlace,
+      isVrVideo: this.isVrVideo, vrModeActive: this.vrModeActive, aspectMode: this.aspectMode,
+      userOverrodeAspectInVideo: this.userOverrodeAspectInVideo, audioOnlyMode: this.audioOnlyMode
+    };
+  }
+
+  private applyRestoredPipSnapshot(snap: PlayerPipSessionSnapshot, cfg: AppSettings): void {
+    this.detail = snap.detail;
+    this.related = snap.related.slice();
+    this.relatedEntered = this.related.length > 0;
+    this.restoredRelatedBvid = this.related.length > 0 ? snap.bvid : '';
+    this.comments = snap.comments.slice();
+    this.commentServerTotal = snap.commentServerTotal; this.commentSortMode = snap.commentSortMode;
+    this.commentHasMore = snap.commentHasMore; this.commentClosed = snap.commentClosed;
+    this.commentFilteredOutCount = snap.commentFilteredOutCount; this.commentPage = snap.commentPage;
+    this.loadedCommentOid = snap.loadedCommentOid;
+    this.commentsLoading = snap.comments.length === 0 && !snap.commentClosed && snap.loadedCommentOid === '';
+    this.liked = snap.liked; this.coined = snap.coined; this.coinedCount = snap.coinedCount;
+    this.coinCountDelta = snap.coinCountDelta; this.faved = snap.faved;
+    this.likeCount = snap.likeCount; this.shareCount = snap.shareCount;
+    this.bangumiFollowed = snap.bangumiFollowed; this.bangumiFollowedSeasonId = snap.bangumiFollowedSeasonId;
+    this.bangumiFollowServerSyncedSid = snap.bangumiFollowServerSyncedSid;
+    this.ownerFollowed = snap.ownerFollowed; this.ownerFans = snap.ownerFans;
+    this.ownerVideos = snap.ownerVideos; this.ownerStatsMid = snap.ownerStatsMid;
+    this.ownerCollections = snap.ownerCollections.slice(); this.ownerHasLiveReplay = snap.ownerHasLiveReplay;
+    this.ownerCollectionsMid = snap.ownerCollectionsMid; this.matchedSeriesTitle = snap.matchedSeriesTitle;
+    this.matchedSeriesEpisodes = snap.matchedSeriesEpisodes.slice(); this.matchedSeriesCollection = snap.matchedSeriesCollection;
+    this.videoTags = snap.videoTags.slice(); this.onlineTotal = snap.onlineTotal;
+    this.viewPoints = snap.viewPoints.slice(); this.hasOfficialViewPoints = snap.hasOfficialViewPoints;
+    if (this.viewPoints.length > 0) { this.rebuildChapterMarkerRatios(); }
+    this.highEnergy = snap.highEnergy;
+    if (this.highEnergy !== null) { this.refreshHighEnergyBars(); }
+    this.videoShot = snap.videoShot;
+    this.danmakus = snap.danmakus.slice();
+    this.dmHitBridge.setItems(this.danmakus);
+    this.loadedDmSegments.clear();
+    for (let i = 0; i < snap.loadedDmSegments.length; i++) { this.loadedDmSegments.add(snap.loadedDmSegments[i]); }
+    this.sponsorSegments = snap.sponsorSegments.slice(); this.sponsorLoadedKey = snap.sponsorLoadedKey;
+    this.subtitleTracks = snap.subtitle.tracks.slice();
+    this.asrSubtitleCues = snap.subtitle.asrCues.slice();
+    this.asrSubtitleTruncated = snap.subtitle.asrTruncated;
+    this.asrSubtitleEstimatedTs = snap.subtitle.asrEstimatedTs;
+    this.playerV2MetaLoadedCid = snap.subtitle.playerV2Loaded ? snap.cid : 0;
+    const subRes: ResolvedPipSubtitleRestore = resolvePipSubtitleRestore(snap.subtitle, cfg.subtitleOn, cfg.subtitlePref);
+    this.subtitleOn = subRes.subtitleOn; this.activeSubIdx = subRes.activeSubIdx;
+    this.secondarySubIdx = subRes.secondarySubIdx; this.userPickedSubtitleManually = subRes.userPickedManually;
+    this.subtitleCues = subRes.preserveCues ? snap.subtitle.cues.slice() : [];
+    this.secondarySubtitleCues = subRes.preserveCues ? snap.subtitle.secondaryCues.slice() : [];
+    this.activeSubtitleText = ''; this.activeSecondarySubText = '';
+    this.aiContextCues = snap.aiContextCues.slice(); this.aiContextSource = snap.aiContextSource; this.aiSummary = snap.aiSummary;
+    if (subRes.preserveCues) {
+      this.syncSubtitleAtMs(this.currentMs);
+    } else if (subRes.needAutoApply && this.officialSubtitleTracks().length > 0) {
+      this.applyAutoSubtitlePreference(this.officialSubtitleTracks(), snap.cid);
+    }
+    this.descExpanded = snap.descExpanded;
+    if (snap.playlistItems.length > 0) { this.playlistItems = snap.playlistItems.slice(); this.playlistIdx = snap.playlistIdx; }
+    this.videoHistoryStack = snap.videoHistoryStack.slice(); this.videoHistoryDepth = this.videoHistoryStack.length;
+    this.switchedInPlace = snap.switchedInPlace; this.isVrVideo = snap.isVrVideo; this.vrModeActive = snap.vrModeActive;
+    if (snap.aspectMode !== '') { this.aspectMode = snap.aspectMode; this.userOverrodeAspectInVideo = snap.userOverrodeAspectInVideo; }
+    this.audioOnlyMode = snap.audioOnlyMode;
+    if (snap.detail !== null && snap.detail.isBangumi === true) { this.panelTabs = buildPlayerPanelTabs(cfg, true); }
+    if (this.hasPanelTab(snap.activeTab)) { this.activeTab = snap.activeTab; }
+    this.dualRightTab = snap.dualRightTab;
+    this.dualRightTab = this.effectiveDualRightTab();
+    this.syncCommentTabLabel();
+    this.panelSwiperInitIdx = this.panelTabIndexOf(this.activeTab);
+    this.dualRightSwiperInitIdx = this.dualRightTabIndexOf(this.dualRightTab);
+  }
+
+  private refreshVolatilePipMeta(bvid: string, cid: number, aid: number, sessionSeq: number): void {
+    this.syncVideoRelation(bvid, aid, sessionSeq);
+    if (bvid !== '' && cid > 0) {
+      void BiliVideoApi.fetchOnlineTotal(bvid, cid).then((cnt: string) => {
+        if (!this.pageDisposed && sessionSeq === this.videoSessionSeq && bvid === this.currentBvid) {
+          this.onlineTotal = cnt;
+        }
+      });
+    }
+  }
+
+  private reconcileRestoredPipSecondary(
+    bvid: string, activeCid: number, cmtOid: string, sessionSeq: number, snap: PlayerPipSessionSnapshot
+  ): void {
+    if (this.pageDisposed || sessionSeq !== this.videoSessionSeq) { return; }
+    this.secondaryDispatchedSessionSeq = sessionSeq;
+    const aidForMeta: number = this.currentAid > 0 && this.currentBvid === bvid
+      ? this.currentAid
+      : (this.detail !== null && this.detail.bvid === bvid && this.detail.aid > 0 ? this.detail.aid : this.param.aid);
+    if (this.related.length === 0) {
+      this.restoredRelatedBvid = '';
+      void BiliVideoApi.fetchRelated(bvid).then((list: VideoCardItem[]) => {
+        if (!this.pageDisposed && sessionSeq === this.videoSessionSeq && this.currentBvid === bvid) {
+          this.related = list;
+          this.relatedEntered = list.length > 0;
+        }
+      });
+    }
+    const resolvedOid: string = this.resolveCommentOid(bvid, /^\d+$/.test(cmtOid) ? Number(cmtOid) : 0);
+    if (this.comments.length === 0 && !this.commentClosed && (resolvedOid === '' || resolvedOid !== this.loadedCommentOid)) {
+      if (resolvedOid === '' || resolvedOid !== this.loadingCommentOid) {
+        void this.loadVideoComments(resolvedOid, this.commentSortMode, sessionSeq);
+      }
+    } else {
+      this.commentsLoading = false;
+    }
+    if (this.playerV2MetaLoadedCid !== activeCid && activeCid > 0) {
+      void this.loadAuxiliaryMeta(bvid, activeCid, aidForMeta);
+    } else if (shouldRefreshPipVolatileMeta(snap.savedAt, Date.now())) {
+      this.refreshVolatilePipMeta(bvid, activeCid, aidForMeta, sessionSeq);
+    }
+    const ownerMid: number = this.detail !== null ? this.detail.ownerMid : this.param.ownerMid;
+    if (ownerMid > 0 && this.detail !== null && this.detail.isBangumi !== true) {
+      if (this.ownerStatsMid !== ownerMid) { this.requestOwnerCardStats(ownerMid); }
+      if (this.ownerCollectionsMid !== ownerMid) {
+        this.requestOwnerCollections(ownerMid, this.detail.bvid, this.detail.title,
+          this.detail.seasonEpisodes !== undefined && this.detail.seasonEpisodes.length > 1);
+      }
+    }
+    if (this.danmakuOn && activeCid > 0) { this.ensureDanmakuForMs(Math.max(0, this.currentMs), true); }
+    if (this.sponsorLoadedKey === '') { this.loadSponsorSegments(bvid, activeCid, sessionSeq, false); }
+  }
+
   private async loadVideoSession(
     bvid: string,
     preferredCid: number,
@@ -8674,6 +8911,11 @@ export struct PlayerPage {
     const isVideoChanged: boolean = prevBvid !== '' && bvid !== prevBvid;
     const adoptingLive: boolean = this.adoptedFromInAppPip && !isVideoChanged;
     this.adoptedFromInAppPip = false;
+    const restoredSnap: PlayerPipSessionSnapshot | null = !isVideoChanged ? this.restoredPipSnapshot : null;
+    this.restoredPipSnapshot = null;
+    const hasRestoredSnap: boolean = restoredSnap !== null &&
+      restoredSnap.bvid === bvid &&
+      (preferredCid <= 0 || restoredSnap.cid === preferredCid);
     if (!adoptingLive) {
       this.ensureLiveAvCtrl();
     }
@@ -8693,7 +8935,7 @@ export struct PlayerPage {
       this.currentCid = preferredCid > 0 ? preferredCid : 0;
       this.resetVrForVideoSwitch();
       this.resetCommentStateForSwitch(true);
-    } else if (this.comments.length === 0) {
+    } else if (this.comments.length === 0 && !this.commentClosed && (!hasRestoredSnap || this.loadedCommentOid === '')) {
       this.commentsLoading = true;
     }
     if (!adoptingLive) {
@@ -8703,39 +8945,47 @@ export struct PlayerPage {
       this.hasPlayerDuration = false;
     }
     this.playError = '';
-    this.danmakus = [];
-    this.dmHitBridge.setItems([]);
-    this.loadedDmSegments.clear();
-    this.loadingDmSegments.clear();
-    this.dmSegFailAt.clear();
-    this.resetDanmakuLikeCache();
-    this.sponsorSegments = [];
-    this.activeSponsorSeg = null;
-    this.sponsorLoadedKey = '';
-    this.sponsorDraftStartSec = -1;
-    this.sponsorDraftEndSec = -1;
-    this.sponsorSubmitting = false;
-    this.sponsorVotingUuid = '';
-    this.resetSubtitleAndAiContext();
-    this.pickedDanmaku = null;
-    this.fsFloatingPanel = '';
-    this.gestureHud.clearSpeedLockState();
-    this.resetTransientGestureState();
-    this.resetVideoZoom(false);
-    this.viewPoints = [];
-    this.hasOfficialViewPoints = false;
-    this.chapterRatios = [];
-    this.activeChapterIdx = -1;
-    this.highEnergy = null;
-    this.highEnergyBars = [];
-    this.resetPreviewShotState(false);
-    this.onlineTotal = '';
-    this.videoTags = [];
-    this.aiSummaryReqSeq++;
-    this.aiSummary = null;
-    this.aiLoading = false;
-    this.aiLoadingHint = '';
-    this.aiError = '';
+    if (!hasRestoredSnap) {
+      this.danmakus = [];
+      this.dmHitBridge.setItems([]);
+      this.loadedDmSegments.clear();
+      this.loadingDmSegments.clear();
+      this.dmSegFailAt.clear();
+      this.resetDanmakuLikeCache();
+      this.sponsorSegments = [];
+      this.activeSponsorSeg = null;
+      this.sponsorLoadedKey = '';
+      this.sponsorDraftStartSec = -1;
+      this.sponsorDraftEndSec = -1;
+      this.sponsorSubmitting = false;
+      this.sponsorVotingUuid = '';
+      this.resetSubtitleAndAiContext();
+      this.pickedDanmaku = null;
+      this.fsFloatingPanel = '';
+      this.gestureHud.clearSpeedLockState();
+      this.resetTransientGestureState();
+      this.resetVideoZoom(false);
+      this.viewPoints = [];
+      this.hasOfficialViewPoints = false;
+      this.chapterRatios = [];
+      this.activeChapterIdx = -1;
+      this.highEnergy = null;
+      this.highEnergyBars = [];
+      this.resetPreviewShotState(false);
+      this.onlineTotal = '';
+      this.videoTags = [];
+      this.aiSummaryReqSeq++;
+      this.aiSummary = null;
+      this.aiLoading = false;
+      this.aiLoadingHint = '';
+      this.aiError = '';
+    } else {
+      this.pickedDanmaku = null;
+      this.fsFloatingPanel = '';
+      this.gestureHud.clearSpeedLockState();
+      this.resetTransientGestureState();
+      this.resetVideoZoom(false);
+    }
     if (!adoptingLive && PrefsStore.settings().speedResetPerVideo && this.playbackSpeed !== 1.0) {
       this.playbackSpeed = 1.0;
       this.dmHitBridge.setPlaybackSpeed(1.0);
@@ -8744,14 +8994,20 @@ export struct PlayerPage {
       }
     }
 
-    // 优先复用 aboutToAppear 阶段已发出的预拉取任务，消除 Surface 等待与串行接口瀑布流
-    let detail: VideoDetailModel | null = null;
+    // 优先复用小窗还原快照或 aboutToAppear 阶段已发出的预拉取任务，消除 Surface 等待与串行接口瀑布流
+    let detail: VideoDetailModel | null = (hasRestoredSnap && restoredSnap !== null) ? restoredSnap.detail : null;
     let detailTaskInFlight: Promise<VideoDetailModel | null> | null = null;
     let streamTask: Promise<PlayStreamBundle | null> | null = null;
     let mp4Task: Promise<string> | null = null;
     const cfgPre: AppSettings = PrefsStore.settings();
     const preferFastDirect: boolean = cfgPre.playerEngine === 'direct_mp4' && !this.audioOnlyMode;
-    if (this.prefetchedBvid === bvid && this.prefetchedDetailTask !== null) {
+    if (detail !== null) {
+      this.prefetchedBvid = '';
+      this.prefetchedCid = 0;
+      this.prefetchedDetailTask = null;
+      this.prefetchedStreamTask = null;
+      this.prefetchedMp4Task = null;
+    } else if (this.prefetchedBvid === bvid && this.prefetchedDetailTask !== null) {
       const dt: Promise<VideoDetailModel | null> = this.prefetchedDetailTask;
       const cidMatched: boolean = (this.prefetchedCid > 0 && (preferredCid <= 0 || preferredCid === this.prefetchedCid)) ||
         (preferredCid <= 0 && this.prefetchedStreamTask !== null);
@@ -8764,10 +9020,10 @@ export struct PlayerPage {
       this.prefetchedMp4Task = null;
       streamTask = st;
       mp4Task = mt;
-      // 若 cid 已已知且流请求已在飞，先不等待 detail，直接先拿到流起播；若 cid 未知但 streamTask 已串联在飞，同样并发应用 detail
-      if (streamTask !== null || mp4Task !== null) {
+      const fastCid: number = preferredCid > 0 ? preferredCid : this.currentCid;
+      // 若 cid 已已知且流请求已在飞，或应用内小窗无缝还原时 cid 已知，直接并发应用 detail，严禁串行 await 阻塞次要加载
+      if (streamTask !== null || mp4Task !== null || shouldParallelizeAdoptedDetailLoad(adoptingLive, false, fastCid)) {
         detailTaskInFlight = dt;
-        const fastCid: number = preferredCid > 0 ? preferredCid : this.currentCid;
         if (fastCid > 0) {
           this.currentCid = fastCid;
         }
@@ -8813,7 +9069,7 @@ export struct PlayerPage {
       return;
     }
 
-    if (detail !== null) {
+    if (detail !== null && !(hasRestoredSnap && restoredSnap !== null && restoredSnap.detail === detail)) {
       let targetCid: number = preferredCid > 0 ? preferredCid : detail.cid;
       const desiredPage: number = overridePageIndex > 1
         ? Math.floor(overridePageIndex)
@@ -8907,7 +9163,11 @@ export struct PlayerPage {
         });
       }
       const cmtOidAdopt: string = this.resolveCommentOid(bvid, detail !== null ? detail.aid : resolvedAidInit);
-      this.scheduleSecondaryLoads(bvid, resolvedCidAdopt, cmtOidAdopt, cfg, true, sessionSeq);
+      if (hasRestoredSnap && restoredSnap !== null) {
+        this.reconcileRestoredPipSecondary(bvid, resolvedCidAdopt, cmtOidAdopt, sessionSeq, restoredSnap);
+      } else {
+        this.scheduleSecondaryLoads(bvid, resolvedCidAdopt, cmtOidAdopt, cfg, true, sessionSeq);
+      }
       return;
     }
     const isCell: boolean = NetUtil.isCellular();
@@ -9172,8 +9432,15 @@ export struct PlayerPage {
     if (this.avCtrl !== null && this.param.isLive !== true) {
       this.avCtrl.setMetadata(detail.title !== '' ? detail.title : this.resolveAvSessionTitle(), detail.ownerName, detail.cover, this.durationMs);
     }
-    // 进场一镜到底、页内推荐切换或全屏旋转在途时延后提交重型简介/合集/分P 节点与本地历史落盘，避免动画中段突发大规模重建掉帧
-    if (this.isTransitionAnimationBusy() && !this.pageDisposed) {
+    // 进场一镜到底、页内推荐切换或全屏旋转在途时延后提交重型简介/合集/分P 节点与本地历史落盘，避免动画中段突发大规模重建掉帧；
+    // 非全屏系统悬浮小窗最大化等普通窗口尺寸变更不阻断首屏详情提交
+    const deferDetailForAnim: boolean = (this.heroActive && !this.popCommitted) ||
+      this.heroPushRunning ||
+      this.inPlaceSwitchRunning ||
+      this.windowRotating ||
+      this.pendingEnterFsToLandscape ||
+      this.pendingExitFsToPortrait;
+    if (deferDetailForAnim && !this.pageDisposed) {
       this.pendingDetailAfterHero = detail;
       this.pendingDetailCidAfterHero = nextCid;
       this.pendingDetailSeqAfterHero = this.videoSessionSeq;
@@ -11324,10 +11591,13 @@ export struct PlayerPage {
         SafeArea.stopGravityRotationWatch(this.playerOrientToken);
       } else {
         SafeArea.syncWindowBackground(this.isFullscreen ? '#000000' : Tokens.bg, false);
-        SafeArea.scheduleSettledInsetsRefresh();
-        if (this.pageActive && !this.appBackgrounded && !this.popCommitted) {
-          this.syncGravitySensorWatch();
-          this.syncAutoSystemPiP();
+        const pipSettled: boolean = this.avCtrl === null || (!this.avCtrl.isPipActive() && !this.avCtrl.isPipRestoring());
+        if (pipSettled) {
+          SafeArea.scheduleSettledInsetsRefresh();
+          if (this.pageActive && !this.appBackgrounded && !this.popCommitted) {
+            this.syncGravitySensorWatch();
+            this.syncAutoSystemPiP();
+          }
         }
       }
     });
@@ -11352,6 +11622,9 @@ export struct PlayerPage {
       return;
     }
     const enable: boolean = this.shouldArmAutoSystemPiP();
+    if (enable && (this.avCtrl.isPipActive() || this.avCtrl.isPipRestoring())) {
+      return;
+    }
     if (enable && this.isFullscreenTransitionBusy()) {
       this.deferredPipSyncAfterTransition = true;
       return;
@@ -16550,7 +16823,7 @@ export struct PlayerPage {
             if (!this.pageDisposed && reqSession === this.videoSessionSeq && cues.length > 0) {
               this.aiContextCues = cues;
               this.aiContextSource = 'official';
-              if (this.subtitleOn && this.subtitleCues.length === 0) {
+              if (this.subtitleOn && this.activeSubIdx >= 0 && this.subtitleCues.length === 0) {
                 this.subtitleCues = cues;
                 this.syncSubtitleAtMs(this.currentMs);
               }
@@ -19288,7 +19561,6 @@ export struct PlayerPage {
       if (InAppPipManager.isActive()) {
         InAppPipManager.close();
       }
-      SafeArea.refreshCurrentInsets();
       SafeArea.scheduleSettledInsetsRefresh();
       SafeArea.enterDarkSurface(this.darkBarToken);
       if (this.isHdrActive) {

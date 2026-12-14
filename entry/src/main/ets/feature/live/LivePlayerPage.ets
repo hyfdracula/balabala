@@ -35,6 +35,7 @@ import { DanmakuHitBridge, DanmakuOverlay } from '../../core/danmaku/DanmakuOver
 import {
   DanmakuPrefsSnapshot,
   danmakuEffectiveArea,
+  danmakuPrefsEqual,
   danmakuPrefsFromSettings,
   danmakuWithBlockedHash,
   danmakuWithBlockedWord,
@@ -66,6 +67,11 @@ import {
   PlayerViewport
 } from '../player/PlayerLayoutGeometry';
 import { LivePanelDataStore } from '../player/PlayerPanelDataStore';
+import {
+  LivePipSessionSnapshot,
+  PlayerPipSessionStore,
+  shouldRefreshLivePipMeta
+} from '../player/PlayerPipSessionStore';
 import { PlayerLivePanelView, PlayerLiveSuperChatBanner } from '../player/PlayerLiveView';
 import { PlayerFansMedalSheetView, PlayerQualitySheetView } from '../player/PlayerMediaSheets';
 import { PlayerMoreOptionsSheetView } from '../player/PlayerMoreOptionsSheet';
@@ -369,8 +375,13 @@ export struct LivePlayerPage {
 
   private onDanmakuSettingsRev(): void {
     const cfg: AppSettings = PrefsStore.settings();
-    this.danmakuOn = cfg.danmakuOn;
-    this.dmPrefs = danmakuPrefsFromSettings(cfg);
+    if (this.danmakuOn !== cfg.danmakuOn) {
+      this.danmakuOn = cfg.danmakuOn;
+    }
+    const nextPrefs: DanmakuPrefsSnapshot = danmakuPrefsFromSettings(cfg);
+    if (!danmakuPrefsEqual(this.dmPrefs, nextPrefs)) {
+      this.dmPrefs = nextPrefs;
+    }
   }
 
   private onPlaybackSettingsRev(): void {
@@ -706,6 +717,74 @@ export struct LivePlayerPage {
     AppStorage.setOrCreate('mineHistoryTick', Date.now());
   }
 
+  private captureLivePipSnapshot(key: string, roomId: number): LivePipSessionSnapshot {
+    const dismissed: string[] = [];
+    this.liveScDismissedIds.forEach((id: string) => {
+      dismissed.push(id);
+    });
+    return {
+      key: key,
+      savedAt: Date.now(),
+      roomId: roomId,
+      liveRealRoomId: this.liveRealRoomId,
+      liveMetaLoadedRoomId: this.liveMetaLoadedRoomId,
+      liveAnchorMid: this.liveAnchorMid,
+      liveAnchorName: this.liveAnchorName,
+      liveAnchorFace: this.liveAnchorFace,
+      liveRoomTitle: this.liveRoomTitle,
+      liveRoomCover: this.liveRoomCover,
+      liveAreaName: this.liveAreaName,
+      ownerFans: this.ownerFans,
+      ownerFollowed: this.ownerFollowed,
+      ownerHasLiveReplay: this.ownerHasLiveReplay,
+      liveQualities: this.liveQualities.slice(),
+      currentLiveQn: this.currentLiveQn,
+      livePopularity: this.livePopularity,
+      liveDanmakus: this.liveDanmakus.slice(),
+      liveSuperChats: this.liveSuperChats.slice(),
+      liveScBannerDismissedId: this.liveScBannerDismissedId,
+      liveScDismissedIds: dismissed,
+      danmakuOn: this.danmakuOn,
+      aspectMode: this.aspectMode,
+      videoMirrored: this.videoMirrored,
+      audioOnlyMode: this.audioOnlyMode
+    };
+  }
+
+  private applyRestoredLivePipSnapshot(snap: LivePipSessionSnapshot): void {
+    if (snap.liveRealRoomId > 0) {
+      this.liveRealRoomId = snap.liveRealRoomId;
+    }
+    this.liveMetaLoadedRoomId = snap.liveMetaLoadedRoomId;
+    this.liveAnchorMid = snap.liveAnchorMid;
+    this.liveAnchorName = snap.liveAnchorName;
+    this.liveAnchorFace = snap.liveAnchorFace;
+    this.liveRoomTitle = snap.liveRoomTitle;
+    this.liveRoomCover = snap.liveRoomCover;
+    this.liveAreaName = snap.liveAreaName;
+    this.ownerFans = snap.ownerFans;
+    this.ownerFollowed = snap.ownerFollowed;
+    this.ownerHasLiveReplay = snap.ownerHasLiveReplay;
+    this.liveQualities = snap.liveQualities.slice();
+    if (snap.currentLiveQn > 0) {
+      this.currentLiveQn = snap.currentLiveQn;
+    }
+    this.livePopularity = snap.livePopularity;
+    this.liveDanmakus = snap.liveDanmakus.slice();
+    this.liveSuperChats = pruneExpiredLiveSuperChats(snap.liveSuperChats, Date.now());
+    this.liveScBannerDismissedId = snap.liveScBannerDismissedId;
+    this.liveScDismissedIds.clear();
+    for (let i = 0; i < snap.liveScDismissedIds.length; i++) {
+      this.liveScDismissedIds.add(snap.liveScDismissedIds[i]);
+    }
+    this.danmakuOn = snap.danmakuOn;
+    if (snap.aspectMode !== '') {
+      this.aspectMode = snap.aspectMode;
+    }
+    this.videoMirrored = snap.videoMirrored;
+    this.audioOnlyMode = snap.audioOnlyMode;
+  }
+
   private async startLivePlayback(roomId: number, forceRebuild: boolean = false, keepWs: boolean = false): Promise<void> {
     if (roomId <= 0) {
       this.isBuffering = false;
@@ -715,9 +794,16 @@ export struct LivePlayerPage {
     const seq: number = this.sessionScope.nextSession();
     this.sessionSeq = seq;
     let adoptedHandoff: InAppPipHandoff | null = null;
+    let restoredLiveSnap: LivePipSessionSnapshot | null = null;
     if (!forceRebuild && this.avCtrl === null) {
       const pipKey: string = InAppPipManager.makeMediaKey('', 0, roomId, 0);
       adoptedHandoff = InAppPipManager.claimExpandHandoff(pipKey);
+      if (adoptedHandoff !== null || this.param.fromInAppPip === true) {
+        restoredLiveSnap = PlayerPipSessionStore.takeLiveSnapshot(pipKey);
+        if (restoredLiveSnap !== null) {
+          this.applyRestoredLivePipSnapshot(restoredLiveSnap);
+        }
+      }
       if (adoptedHandoff !== null) {
         this.avCtrl = adoptedHandoff.ctrl;
         this.avCtrl.rebindCallbacks(this.buildPlayerCallbacks());
@@ -740,30 +826,52 @@ export struct LivePlayerPage {
     this.liveEosReconnectCount = 0;
 
     if (!keepWs || this.liveWs === null) {
-      this.liveRealRoomId = roomId;
-      this.clearLiveDanmakuBatch();
-      this.liveDanmakus = [];
-      this.liveSuperChats = [];
-      this.liveChatAutoScroll = true;
-      this.liveChatUnread = 0;
-      this.liveChatLastEndIdx = -1;
-      this.liveChatScrollingUp = false;
-      this.pickedLiveMsg = null;
-      this.liveScBannerDismissedId = '';
-      this.liveScDismissedIds.clear();
-      this.sessionScope.cancelSession('live_sc_expire');
-      this.liveHistoryLoadedRoomId = 0;
-      this.dmHitBridge.clearLive();
-      this.connectLiveWs(roomId);
-      void this.loadLiveHistory(roomId);
+      if (restoredLiveSnap === null) {
+        this.liveRealRoomId = roomId;
+        this.clearLiveDanmakuBatch();
+        this.liveDanmakus = [];
+        this.liveSuperChats = [];
+        this.liveChatAutoScroll = true;
+        this.liveChatUnread = 0;
+        this.liveChatLastEndIdx = -1;
+        this.liveChatScrollingUp = false;
+        this.pickedLiveMsg = null;
+        this.liveScBannerDismissedId = '';
+        this.liveScDismissedIds.clear();
+        this.sessionScope.cancelSession('live_sc_expire');
+        this.liveHistoryLoadedRoomId = 0;
+        this.dmHitBridge.clearLive();
+      } else {
+        this.clearLiveDanmakuBatch();
+        this.liveChatAutoScroll = true;
+        this.liveChatUnread = 0;
+        this.liveChatScrollingUp = false;
+        this.pickedLiveMsg = null;
+        this.scheduleNextLiveScExpire();
+        if (this.liveDanmakus.length > 0 && !this.isFullscreen) {
+          this.scheduleLiveChatScrollToBottom(false, true);
+        }
+      }
+      const wsRoomId: number = this.liveRealRoomId > 0 ? this.liveRealRoomId : roomId;
+      this.connectLiveWs(wsRoomId);
+      if (this.liveDanmakus.length === 0) {
+        void this.loadLiveHistory(wsRoomId);
+      }
     }
 
-    const metaTask: Promise<LiveRoomBrief | null> | null = (!keepWs ||
-      this.liveAnchorMid <= 0 || this.liveAnchorName === '' || this.liveAnchorFace === '')
-      ? this.loadLiveRoomMeta(roomId, seq)
+    const hasAnchorMeta: boolean = this.liveAnchorMid > 0 && this.liveAnchorName !== '' && this.liveAnchorFace !== '';
+    const needMetaRefresh: boolean = restoredLiveSnap !== null
+      ? shouldRefreshLivePipMeta(hasAnchorMeta, restoredLiveSnap.savedAt, Date.now())
+      : (!keepWs || !hasAnchorMeta);
+    const metaTask: Promise<LiveRoomBrief | null> | null = needMetaRefresh
+      ? this.loadLiveRoomMeta(roomId, seq, restoredLiveSnap !== null)
       : null;
 
     const targetQn: number = this.currentLiveQn > 0 ? this.currentLiveQn : PrefsStore.settings().liveQuality;
+    if (adoptedHandoff !== null && restoredLiveSnap !== null && this.liveQualities.length > 0) {
+      this.avCtrl?.setMetadata(this.resolvedRoomTitle(), this.resolvedAnchorName(), this.resolvedRoomCover(), 0);
+      return;
+    }
     const liveInfo: LivePlayInfo = await BiliLiveApi.fetchLivePlayInfo(roomId, targetQn);
     if (this.pageDisposed || seq !== this.sessionSeq) {
       return;
@@ -1265,6 +1373,8 @@ export struct LivePlayerPage {
       videoWidth: this.videoW,
       videoHeight: this.videoH
     };
+    const snapKey: string = InAppPipManager.makeMediaKey('', 0, rid, 0);
+    PlayerPipSessionStore.saveLiveSnapshot(this.captureLivePipSnapshot(snapKey, rid));
     let handoffCtrl: AvPlayerController | null = null;
     if (!this.audioOnlyMode && this.avCtrl !== null && this.avCtrl.canSeamlessHandoff()) {
       handoffCtrl = this.avCtrl;

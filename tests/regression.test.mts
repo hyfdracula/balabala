@@ -198,11 +198,25 @@ import {
 import {
   danmakuEffectiveArea,
   danmakuIsLiveMessageBlocked,
+  danmakuPrefsEqual,
   danmakuPrefsFromSettings,
   danmakuWithBlockedHash,
   danmakuWithBlockedWord,
   danmakuWritePrefsToSettings
 } from '../entry/src/main/ets/core/danmaku/DanmakuPrefsModel.ets';
+import { shouldDeferBackgroundViewport } from '../entry/src/main/ets/common/Adaptive.ets';
+import { buildStableSeasonCarouselItems } from '../entry/src/main/ets/feature/player/PlayerIntroTab.ets';
+import {
+  makePipSessionKey,
+  PIP_SESSION_SNAPSHOT_TTL_MS,
+  PIP_SESSION_VOLATILE_REFRESH_MS,
+  PlayerPipSessionStore,
+  resolvePipSubtitleRestore,
+  shouldApplyAutoSubtitleOnMeta,
+  shouldParallelizeAdoptedDetailLoad,
+  shouldRefreshLivePipMeta,
+  shouldRefreshPipVolatileMeta
+} from '../entry/src/main/ets/feature/player/PlayerPipSessionStore.ets';
 import {
   DOUBLE_BACK_EXIT_TOAST_TEXT,
   DOUBLE_BACK_EXIT_WINDOW_MS,
@@ -2687,5 +2701,302 @@ describe('Suite 27: Rotation Smoothness, Zero-Copy Panel/Live Stores & Virtualiz
     assert.equal(livePageSrc.includes('livePanelMetrics') && livePageSrc.includes('livePanelData'), true, 'LivePlayerPage must freeze livePanelMetrics and use LivePanelDataStore');
 
     assert.equal(dmSrc.includes('if (this.pausedForTransition)') && dmSrc.includes('computeStyleFingerprint'), true, 'DanmakuOverlay.onStyleChanged must guard transition pause & style fingerprint');
+  });
+});
+
+// ============================================================================
+// Suite 28: In-App PiP Snapshot (VOD + Live), Subtitle Persistence & System PiP Maximize (#404)
+// ============================================================================
+describe('Suite 28: In-App PiP Snapshot (VOD + Live), Subtitle Persistence & System PiP Maximize (#404)', () => {
+  const sampleTracks = [
+    { id: 'sub_zh', lan: 'ai-zh', lanDoc: '中文（自动生成）', url: 'https://example.com/zh.json' },
+    { id: 'sub_en', lan: 'en-US', lanDoc: 'English', url: 'https://example.com/en.json' }
+  ];
+  const sampleCues = [{ fromSec: 1, toSec: 4, content: '测试字幕' }];
+
+  it('preserves manually closed subtitles across In-App PiP minimize/maximize cycles', () => {
+    // User manually tapped "关闭字幕" while global cfg.subtitleOn is still true
+    const closedSubState = {
+      subtitleOn: false,
+      activeSubIdx: -1,
+      secondarySubIdx: -1,
+      userPickedManually: true,
+      globalSubtitleOnAtSave: true,
+      globalSubtitlePrefAtSave: 'zh',
+      playerV2Loaded: true,
+      tracks: sampleTracks,
+      cues: [],
+      secondaryCues: [],
+      asrCues: [],
+      asrTruncated: false,
+      asrEstimatedTs: false
+    };
+    const restored = resolvePipSubtitleRestore(closedSubState, true, 'zh');
+    assert.deepEqual(restored, {
+      subtitleOn: false,
+      activeSubIdx: -1,
+      secondarySubIdx: -1,
+      userPickedManually: true,
+      preserveCues: false,
+      needAutoApply: false
+    });
+    assert.equal(
+      shouldApplyAutoSubtitleOnMeta(restored.userPickedManually, restored.subtitleOn, restored.activeSubIdx),
+      false,
+      'fetchPlayerV2Meta must never re-open manually closed subtitles'
+    );
+
+    // User manually chose English track + Chinese secondary track
+    const manualTrackState = {
+      ...closedSubState,
+      subtitleOn: true,
+      activeSubIdx: 1,
+      secondarySubIdx: 0,
+      cues: sampleCues,
+      secondaryCues: sampleCues
+    };
+    const restoredEn = resolvePipSubtitleRestore(manualTrackState, true, 'zh');
+    assert.equal(restoredEn.subtitleOn, true);
+    assert.equal(restoredEn.activeSubIdx, 1);
+    assert.equal(restoredEn.secondarySubIdx, 0);
+    assert.equal(restoredEn.userPickedManually, true);
+    assert.equal(restoredEn.preserveCues, true);
+    assert.equal(restoredEn.needAutoApply, false);
+    assert.equal(shouldApplyAutoSubtitleOnMeta(true, true, 1), false);
+
+    // Global setting explicitly toggled off while minimized -> obeys new global setting
+    const globalTurnedOff = resolvePipSubtitleRestore(manualTrackState, false, 'zh');
+    assert.equal(globalTurnedOff.subtitleOn, false);
+    assert.equal(globalTurnedOff.activeSubIdx, -1);
+    assert.equal(globalTurnedOff.preserveCues, false);
+
+    // Global setting explicitly toggled on while minimized -> re-enables auto apply if no track active
+    const globalTurnedOn = resolvePipSubtitleRestore({ ...closedSubState, globalSubtitleOnAtSave: false }, true, 'zh');
+    assert.equal(globalTurnedOn.subtitleOn, true);
+    assert.equal(globalTurnedOn.needAutoApply, true);
+
+    // Untouched video with global pref changed while minimized -> re-applies auto preference
+    const untouchedAuto = {
+      ...closedSubState,
+      subtitleOn: true,
+      activeSubIdx: 0,
+      userPickedManually: false,
+      cues: sampleCues
+    };
+    const prefChanged = resolvePipSubtitleRestore(untouchedAuto, true, 'first');
+    assert.equal(prefChanged.needAutoApply, true);
+    assert.equal(prefChanged.activeSubIdx, -1);
+    assert.equal(shouldApplyAutoSubtitleOnMeta(false, true, -1), true);
+  });
+
+  it('stores, claims, evicts LRU, and expires In-App PiP session snapshots for both VOD and brother Live rooms', () => {
+    PlayerPipSessionStore.clearSnapshot();
+    const k1 = makePipSessionKey('BV1conan001', 1001);
+    const k2 = makePipSessionKey('BV1conan002', 1002);
+    const k3 = makePipSessionKey('', 1003, 0, 888);
+    assert.equal(k1, 'bv|BV1conan001|1001');
+    assert.equal(k3, 'ep|888|1003');
+    assert.equal(makePipSessionKey('', 0, 999, 0), 'live|999');
+
+    const makeSnap = (key: string, bvid: string, cid: number): any => ({
+      key, savedAt: 0, bvid, aid: 1, cid, epId: 0,
+      detail: {
+        bvid, aid: 1, cid, title: 'T', desc: '', cover: '', ownerName: 'UP', ownerMid: 1, ownerFace: '',
+        viewCount: 100, danmakuCount: 10, likeCount: 5, coinCount: 2, favoriteCount: 3, shareCount: 1,
+        duration: 600, pubdate: 1700000000, tname: '动画', pages: []
+      },
+      related: [], comments: [], commentServerTotal: 341, commentSortMode: 3, commentHasMore: true,
+      commentClosed: false, commentFilteredOutCount: 0, commentPage: 1, loadedCommentOid: '1',
+      liked: false, coined: false, coinedCount: 0, coinCountDelta: 0, faved: false, likeCount: 5, shareCount: 1,
+      bangumiFollowed: false, bangumiFollowedSeasonId: 0, bangumiFollowServerSyncedSid: 0,
+      ownerFollowed: false, ownerFans: 765000, ownerVideos: 668, ownerStatsMid: 1,
+      ownerCollections: [], ownerHasLiveReplay: false, ownerCollectionsMid: 0,
+      matchedSeriesTitle: '', matchedSeriesEpisodes: [], matchedSeriesCollection: null,
+      videoTags: ['柯南'], onlineTotal: '2', viewPoints: [], hasOfficialViewPoints: false,
+      highEnergy: null, videoShot: null, danmakus: [], loadedDmSegments: [1],
+      sponsorSegments: [], sponsorLoadedKey: '',
+      subtitle: {
+        subtitleOn: false, activeSubIdx: -1, secondarySubIdx: -1, userPickedManually: true,
+        globalSubtitleOnAtSave: true, globalSubtitlePrefAtSave: 'zh', playerV2Loaded: true,
+        tracks: sampleTracks, cues: [], secondaryCues: [], asrCues: [], asrTruncated: false, asrEstimatedTs: false
+      },
+      aiContextCues: [], aiContextSource: '', aiSummary: null,
+      activeTab: 'intro', dualRightTab: 'comments', descExpanded: false,
+      playlistItems: [], playlistIdx: -1, videoHistoryStack: [], switchedInPlace: false,
+      isVrVideo: false, vrModeActive: false, aspectMode: 'fit', userOverrodeAspectInVideo: false, audioOnlyMode: false
+    });
+
+    const t0 = 1_000_000;
+    PlayerPipSessionStore.saveSnapshot(makeSnap(k1, 'BV1conan001', 1001), t0);
+    assert.equal(PlayerPipSessionStore.hasSnapshot(k1, t0 + 1000), true);
+
+    // LRU cap = 2: saving k2 and k3 evicts k1
+    PlayerPipSessionStore.saveSnapshot(makeSnap(k2, 'BV1conan002', 1002), t0 + 10);
+    PlayerPipSessionStore.saveSnapshot(makeSnap(k3, '', 1003), t0 + 20);
+    assert.equal(PlayerPipSessionStore.peekSnapshot(k1, t0 + 30), null);
+    assert.ok(PlayerPipSessionStore.peekSnapshot(k2, t0 + 30) !== null);
+
+    // takeSnapshot consumes entry once
+    const taken = PlayerPipSessionStore.takeSnapshot(k2, t0 + 40);
+    assert.ok(taken !== null && taken.commentServerTotal === 341);
+    assert.equal(PlayerPipSessionStore.peekSnapshot(k2, t0 + 50), null);
+
+    // TTL expiration
+    assert.equal(PlayerPipSessionStore.peekSnapshot(k3, t0 + 20 + PIP_SESSION_SNAPSHOT_TTL_MS + 1), null);
+
+    // Parallel fallback & volatile refresh policies
+    assert.equal(shouldParallelizeAdoptedDetailLoad(true, false, 1001), true);
+    assert.equal(shouldParallelizeAdoptedDetailLoad(true, true, 1001), false);
+    assert.equal(shouldParallelizeAdoptedDetailLoad(true, false, 0), false);
+    assert.equal(shouldRefreshPipVolatileMeta(t0, t0 + PIP_SESSION_VOLATILE_REFRESH_MS - 1), false);
+    assert.equal(shouldRefreshPipVolatileMeta(t0, t0 + PIP_SESSION_VOLATILE_REFRESH_MS), true);
+
+    // Brother LivePlayerPage snapshot store: LRU=2, TTL, single-claim, unified clearSnapshot(), meta refresh rule
+    const makeLiveSnap = (roomId: number): any => ({
+      key: makePipSessionKey('', 0, roomId),
+      savedAt: 0,
+      roomId,
+      liveRealRoomId: roomId,
+      liveMetaLoadedRoomId: roomId,
+      liveAnchorMid: 5000 + roomId,
+      liveAnchorName: 'Anchor ' + roomId,
+      liveAnchorFace: 'https://i0.hdslb.com/face.jpg',
+      liveRoomTitle: 'Live ' + roomId,
+      liveRoomCover: 'https://i0.hdslb.com/cover.jpg',
+      liveAreaName: '游戏',
+      ownerFans: 120000,
+      ownerFollowed: true,
+      ownerHasLiveReplay: true,
+      liveQualities: [{ qn: 10000, desc: '原画' }],
+      currentLiveQn: 10000,
+      livePopularity: 88888,
+      liveDanmakus: [{ id: 'dm1', uid: 1, uname: 'u', content: 'hi', colorHex: '#FFFFFF', medalName: '', medalLevel: 0, tsMs: t0 }],
+      liveSuperChats: [],
+      liveScBannerDismissedId: '',
+      liveScDismissedIds: ['sc_old'],
+      danmakuOn: false,
+      aspectMode: 'fill',
+      videoMirrored: true,
+      audioOnlyMode: false
+    });
+    const lk1 = makePipSessionKey('', 0, 101);
+    const lk2 = makePipSessionKey('', 0, 102);
+    const lk3 = makePipSessionKey('', 0, 103);
+    PlayerPipSessionStore.saveLiveSnapshot(makeLiveSnap(101), t0);
+    PlayerPipSessionStore.saveLiveSnapshot(makeLiveSnap(102), t0 + 10);
+    PlayerPipSessionStore.saveLiveSnapshot(makeLiveSnap(103), t0 + 20);
+    assert.equal(PlayerPipSessionStore.hasLiveSnapshot(lk1, t0 + 30), false, 'Live snapshot LRU=2 must evict oldest room');
+    assert.equal(PlayerPipSessionStore.hasLiveSnapshot(lk2, t0 + 30), true);
+
+    const liveTaken = PlayerPipSessionStore.takeLiveSnapshot(lk2, t0 + 40);
+    assert.ok(liveTaken !== null && liveTaken.danmakuOn === false && liveTaken.liveDanmakus.length === 1);
+    assert.equal(PlayerPipSessionStore.peekLiveSnapshot(lk2, t0 + 50), null);
+    assert.equal(PlayerPipSessionStore.peekLiveSnapshot(lk3, t0 + 20 + PIP_SESSION_SNAPSHOT_TTL_MS + 1), null);
+
+    // Unified clearSnapshot(key) and clearSnapshot() clear live snapshots too
+    PlayerPipSessionStore.saveLiveSnapshot(makeLiveSnap(201), t0);
+    PlayerPipSessionStore.clearSnapshot(makePipSessionKey('', 0, 201));
+    assert.equal(PlayerPipSessionStore.hasLiveSnapshot(makePipSessionKey('', 0, 201), t0 + 10), false);
+    PlayerPipSessionStore.saveLiveSnapshot(makeLiveSnap(202), t0);
+    PlayerPipSessionStore.clearSnapshot();
+    assert.equal(PlayerPipSessionStore.hasLiveSnapshot(makePipSessionKey('', 0, 202), t0 + 10), false);
+
+    assert.equal(shouldRefreshLivePipMeta(false, t0, t0 + 100), true);
+    assert.equal(shouldRefreshLivePipMeta(true, t0, t0 + PIP_SESSION_VOLATILE_REFRESH_MS - 1), false);
+    assert.equal(shouldRefreshLivePipMeta(true, t0, t0 + PIP_SESSION_VOLATILE_REFRESH_MS), true);
+  });
+
+  it('eliminates 659-episode carousel full reloads (while catching badge/duration updates), dmPrefs churn, and multi-window bg broadcasts', () => {
+    // 1. 659-episode carousel stability on repeated sync (e.g. panelWinW / inset update on maximize)
+    const eps = [];
+    for (let i = 0; i < 659; i++) {
+      eps.push({ title: `Ep ${i + 1}`, bvid: `BV1ep${i}`, aid: i + 1, cid: 50000 + i, duration: 1200, cover: `https://img/${i}.jpg`, badge: '' });
+    }
+    const ds = new ArrayDataSource<any>();
+    let reloads = 0;
+    let changes = 0;
+    ds.registerDataChangeListener({
+      onDataReloaded: () => { reloads += 1; },
+      onDataAdd: () => {},
+      onDataAdded: () => {},
+      onDataChange: () => { changes += 1; },
+      onDataChanged: () => { changes += 1; },
+      onDataDelete: () => {},
+      onDataDeleted: () => {},
+      onDataMove: () => {},
+      onDataMoved: () => {},
+      onDatasetChange: () => {}
+    } as any);
+
+    const first = buildStableSeasonCarouselItems([], eps as any, false, true, 'BV1ep603', 50603);
+    ds.sync(first, (it: any) => it.key);
+    assert.equal(reloads, 1);
+
+    // Same props re-synced (window resize / PiP restore) -> 0 reloads, 0 changes, 100% ref reuse!
+    const second = buildStableSeasonCarouselItems(first, eps as any, false, true, 'BV1ep603', 50603);
+    assert.equal(second[603], first[603]);
+    ds.sync(second, (it: any) => it.key);
+    assert.equal(reloads, 1, 'identical season sync must emit zero onDataReloaded');
+    assert.equal(changes, 0, 'identical season sync must emit zero onDataChange');
+
+    // Badge or duration change on one episode invalidates only that wrapper ref while preserving all other 658 refs
+    const epsUpdated = eps.slice();
+    epsUpdated[10] = { ...eps[10], badge: '会员', duration: 1500 };
+    const third = buildStableSeasonCarouselItems(second, epsUpdated as any, false, true, 'BV1ep603', 50603);
+    assert.notEqual(third[10], second[10]);
+    assert.equal(third[10].ep.badge, '会员');
+    assert.equal(third[603], second[603]);
+
+    // 2. DanmakuPrefsSnapshot structural equality prevents @State dmPrefs churn on onShown
+    const cfg = defaultAppSettings();
+    const snapA = danmakuPrefsFromSettings(cfg);
+    const snapB = danmakuPrefsFromSettings(cfg);
+    assert.equal(danmakuPrefsEqual(snapA, snapB), true);
+    const snapDiff = danmakuPrefsFromSettings({ ...cfg, danmakuOpacity: cfg.danmakuOpacity - 0.1 });
+    assert.equal(danmakuPrefsEqual(snapA, snapDiff), false);
+    const snapWordDiff = danmakuPrefsFromSettings({ ...cfg, danmakuBlockedWords: ['剧透'] });
+    assert.equal(danmakuPrefsEqual(snapA, snapWordDiff), false);
+    const snapHashDiff = danmakuPrefsFromSettings({ ...cfg, danmakuBlockedHashes: ['deadbeef'] });
+    assert.equal(danmakuPrefsEqual(snapA, snapHashDiff), false);
+
+    // 3. Background viewport broadcast deferred whenever player is on top (including multi-window maximize)
+    assert.equal(shouldDeferBackgroundViewport(false, false, true, true), true);
+    assert.equal(shouldDeferBackgroundViewport(true, false, true, true), false);
+    assert.equal(shouldDeferBackgroundViewport(false, true, true, true), false);
+    assert.equal(shouldDeferBackgroundViewport(false, false, false, true), false);
+  });
+
+  it('enforces whole-repo wiring across PlayerPage, LivePlayerPage, StoryPage, InAppPip, and harmonized PlayerIntroTab', () => {
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const pipSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/InAppPip.ets'), 'utf8');
+    const introSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerIntroTab.ets'), 'utf8');
+
+    // VOD PlayerPage wiring
+    assert.equal(playerSrc.includes('PlayerPipSessionStore.saveSnapshot('), true);
+    assert.equal(playerSrc.includes('PlayerPipSessionStore.takeSnapshot('), true);
+    assert.equal(playerSrc.includes('shouldApplyAutoSubtitleOnMeta('), true);
+    assert.equal(playerSrc.includes('this.avCtrl.isPipRestoring()'), true);
+    assert.equal(playerSrc.includes('danmakuPrefsEqual('), true);
+
+    // Brother LivePlayerPage unified In-App PiP snapshot & danmakuPrefsEqual wiring
+    assert.equal(liveSrc.includes('PlayerPipSessionStore.saveLiveSnapshot('), true);
+    assert.equal(liveSrc.includes('PlayerPipSessionStore.takeLiveSnapshot('), true);
+    assert.equal(liveSrc.includes('shouldRefreshLivePipMeta('), true);
+    assert.equal(liveSrc.includes('danmakuPrefsEqual('), true);
+
+    // Brother StoryPage danmakuPrefsEqual guard
+    assert.equal(storySrc.includes('danmakuPrefsEqual('), true);
+
+    // InAppPip unified cleanup, fromInAppPip flag, and System PiP restoring guards (foreground resume + syncAutoSystemPiP)
+    assert.equal(pipSrc.includes('fromInAppPip: true'), true);
+    assert.equal(pipSrc.includes('PlayerPipSessionStore.clearSnapshot('), true);
+    const pipRestoringHits = pipSrc.split('this.avCtrl.isPipRestoring()').length - 1;
+    assert.ok(pipRestoringHits >= 2, 'InAppPip must guard both onAppForegroundResume and syncAutoSystemPiP with isPipRestoring()');
+
+    // Harmonized PlayerIntroTab keeps #403 PlayerPanelDataStore AND #404 buildStableSeasonCarouselItems
+    assert.equal(introSrc.includes('buildStableSeasonCarouselItems('), true);
+    assert.equal(introSrc.includes('this.panelData.seasonEpisodes'), true);
   });
 });

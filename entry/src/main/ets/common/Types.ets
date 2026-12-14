@@ -45,6 +45,7 @@ export interface PlayerRouteParam {
   commentJump?: CommentJumpTarget;
   routeToken?: number;
   forcePlayerPage?: boolean;
+  fromInAppPip?: boolean;
 }
 
 export interface StoryRouteParam {

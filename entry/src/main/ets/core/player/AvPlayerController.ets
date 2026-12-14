@@ -1409,6 +1409,10 @@ export class AvPlayerController implements SystemMediaHost {
     return this.pipActive;
   }
 
+  isPipRestoring(): boolean {
+    return this.pipRestoring;
+  }
+
   isAutoPiPArmed(): boolean {
     return this.pipAutoStartArmed && this.pipCtrl !== null && !this.audioOnlyActive;
   }
