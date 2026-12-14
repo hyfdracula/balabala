@@ -173,6 +173,19 @@ import {
   danmakuWithBlockedWord,
   danmakuWritePrefsToSettings
 } from '../entry/src/main/ets/core/danmaku/DanmakuPrefsModel.ets';
+import {
+  DOUBLE_BACK_EXIT_TOAST_TEXT,
+  DOUBLE_BACK_EXIT_WINDOW_MS,
+  EXIT_CONFIRM_DIALOG,
+  EXIT_CONFIRM_DIRECT,
+  EXIT_CONFIRM_DOUBLE_BACK,
+  evaluateRootBackExit,
+  exitConfirmModeShortLabel,
+  exitConfirmModeSubtitle,
+  exitConfirmModeToastFeedback,
+  normalizeExitConfirmMode
+} from '../entry/src/main/ets/common/ExitConfirmPolicy.ets';
+import { matchSettingsSearchRank, SETTINGS_SEARCH_INDEX } from '../entry/src/main/ets/feature/settings/SettingsRegistry.ets';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -1937,5 +1950,88 @@ describe('Suite 23: LivePlayerPage Decoupling & LivePlayerHelpers', () => {
     for (const anchor of ['live_player_more_btn', 'player_fs_toggle_btn_live', 'live_play_pause_btn', 'live_player_back_btn', 'live_fs_anchor_pill']) {
       assert.equal(liveSrc.includes(`'${anchor}'`), true, `LivePlayerPage missing QA anchor: ${anchor}`);
     }
+  });
+});
+
+// ============================================================================
+// Suite 24: Root Exit Confirmation Modes & Double-Back Policy (#422)
+// ============================================================================
+describe('Suite 24: Root Exit Confirmation Modes & Double-Back Policy (#422)', () => {
+  it('defaults to dialog mode and migrates legacy exitConfirmDialog cleanly', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.exitConfirmMode, EXIT_CONFIRM_DIALOG);
+    assert.equal(def.exitConfirmDialog, true);
+
+    assert.equal(normalizeExitConfirmMode(undefined, true), EXIT_CONFIRM_DIALOG);
+    assert.equal(normalizeExitConfirmMode('', true), EXIT_CONFIRM_DIALOG);
+    assert.equal(normalizeExitConfirmMode(undefined, false), EXIT_CONFIRM_DIRECT);
+    assert.equal(normalizeExitConfirmMode('unknown_val', false), EXIT_CONFIRM_DIRECT);
+    assert.equal(normalizeExitConfirmMode('double_back', true), EXIT_CONFIRM_DOUBLE_BACK);
+    assert.equal(normalizeExitConfirmMode('double_back', false), EXIT_CONFIRM_DOUBLE_BACK);
+    assert.equal(normalizeExitConfirmMode('dialog', false), EXIT_CONFIRM_DIALOG);
+    assert.equal(normalizeExitConfirmMode('direct', true), EXIT_CONFIRM_DIRECT);
+
+    assert.equal(classifyPrefsFieldDomain('exitConfirmMode'), 'general');
+    assert.equal(classifyPrefsFieldDomain('exitConfirmDialog'), 'general');
+    const changed = computeChangedPrefsDomains(
+      { ...def, exitConfirmMode: EXIT_CONFIRM_DIALOG },
+      { ...def, exitConfirmMode: EXIT_CONFIRM_DOUBLE_BACK }
+    );
+    assert.equal(changed.general, true);
+    assert.equal(changed.playback, false);
+    assert.equal(changed.appearance, false);
+  });
+
+  it('evaluates dialog, direct, and double-back timing window & clock-rollback invariants', () => {
+    assert.deepEqual(evaluateRootBackExit(EXIT_CONFIRM_DIALOG, 10000, 0), {
+      action: 'dialog',
+      nextLastBackAt: 0
+    });
+    assert.deepEqual(evaluateRootBackExit(EXIT_CONFIRM_DIRECT, 10000, 0), {
+      action: 'exit_now',
+      nextLastBackAt: 0
+    });
+
+    // Double-back: 1st swipe warns and arms timer
+    const first = evaluateRootBackExit(EXIT_CONFIRM_DOUBLE_BACK, 10000, 0, DOUBLE_BACK_EXIT_WINDOW_MS);
+    assert.deepEqual(first, { action: 'toast_warn', nextLastBackAt: 10000 });
+
+    // 2nd swipe within window exits immediately and clears timer
+    const secondQuick = evaluateRootBackExit(EXIT_CONFIRM_DOUBLE_BACK, 10800, first.nextLastBackAt, DOUBLE_BACK_EXIT_WINDOW_MS);
+    assert.deepEqual(secondQuick, { action: 'exit_now', nextLastBackAt: 0 });
+
+    // Exact boundary (delta === windowMs) still exits
+    const secondExact = evaluateRootBackExit(EXIT_CONFIRM_DOUBLE_BACK, 12000, 10000, DOUBLE_BACK_EXIT_WINDOW_MS);
+    assert.deepEqual(secondExact, { action: 'exit_now', nextLastBackAt: 0 });
+
+    // Expired window (delta > windowMs) warns again and re-arms
+    const secondExpired = evaluateRootBackExit(EXIT_CONFIRM_DOUBLE_BACK, 12001, 10000, DOUBLE_BACK_EXIT_WINDOW_MS);
+    assert.deepEqual(secondExpired, { action: 'toast_warn', nextLastBackAt: 12001 });
+
+    // Clock rollback never causes accidental exit
+    const rollback = evaluateRootBackExit(EXIT_CONFIRM_DOUBLE_BACK, 9500, 10000, DOUBLE_BACK_EXIT_WINDOW_MS);
+    assert.deepEqual(rollback, { action: 'toast_warn', nextLastBackAt: 9500 });
+
+    // Labels, subtitles, and toast texts are non-empty and distinct
+    assert.equal(exitConfirmModeShortLabel(EXIT_CONFIRM_DIALOG), '确认弹框');
+    assert.equal(exitConfirmModeShortLabel(EXIT_CONFIRM_DOUBLE_BACK), '两次侧滑退出');
+    assert.equal(exitConfirmModeShortLabel(EXIT_CONFIRM_DIRECT), '直接退出');
+    assert.ok(DOUBLE_BACK_EXIT_TOAST_TEXT.includes('退出'));
+    assert.ok(exitConfirmModeSubtitle(EXIT_CONFIRM_DOUBLE_BACK).includes('2 秒'));
+    assert.ok(exitConfirmModeToastFeedback(EXIT_CONFIRM_DOUBLE_BACK).includes('连续两次侧滑退出'));
+  });
+
+  it('exposes exit confirm search keywords and QA anchors in SettingsPage/Index', () => {
+    const item = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_exit_confirm');
+    assert.ok(item !== undefined, 'sr_exit_confirm must exist in SettingsRegistry');
+    assert.ok(matchSettingsSearchRank(item!, '侧滑退出', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(item!, '连续两次', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(item!, '退出弹框', false, false) > 0);
+
+    const settingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPage.ets'), 'utf8');
+    const indexSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/pages/Index.ets'), 'utf8');
+    assert.equal(settingsSrc.includes("'settings_exit_confirm_row'"), true, 'SettingsPage missing settings_exit_confirm_row anchor');
+    assert.equal(settingsSrc.includes("'settings_exit_confirm_sheet'"), true, 'SettingsPage missing settings_exit_confirm_sheet anchor');
+    assert.equal(indexSrc.includes('evaluateRootBackExit('), true, 'Index must delegate root back exit to evaluateRootBackExit');
   });
 });

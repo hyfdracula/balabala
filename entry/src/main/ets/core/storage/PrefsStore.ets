@@ -46,6 +46,11 @@ import {
   normalizeDockSlotOrder,
   normalizeDockStoryPos
 } from '../../common/DockConfig';
+import {
+  EXIT_CONFIRM_DIALOG,
+  ExitConfirmMode,
+  normalizeExitConfirmMode
+} from '../../common/ExitConfirmPolicy';
 import { Haptics } from '../../common/Haptics';
 import {
   DOCK_GLASS_STRENGTH_DEFAULT,
@@ -578,7 +583,8 @@ export interface AppSettings extends DockCustomSnapshot {
 
   // 通用（不含云空间）
   openBiliLinks: boolean;
-  exitConfirmDialog: boolean; // 退出应用时弹出二次确认弹框（默认开启，关闭则按返回直接退出）
+  exitConfirmDialog: boolean; // 兼容旧版字段（与 exitConfirmMode === 'dialog' 同步）
+  exitConfirmMode: ExitConfirmMode; // 'dialog' 确认弹框（默认）| 'double_back' 连续两次侧滑退出 | 'direct' 直接退出
   wifiOnlyDownload: boolean;
   defaultCacheQuality: number; // 0 不指定 | 80 | 64 | 32
   showVipBadge: boolean;
@@ -905,6 +911,7 @@ export function defaultAppSettings(): AppSettings {
 
     openBiliLinks: true,
     exitConfirmDialog: true,
+    exitConfirmMode: EXIT_CONFIRM_DIALOG,
     wifiOnlyDownload: true,
     defaultCacheQuality: 0,
     showVipBadge: true,
@@ -1848,6 +1855,10 @@ export class PrefsStore {
 
         out.openBiliLinks = mergeBool('openBiliLinks', def.openBiliLinks);
         out.exitConfirmDialog = mergeBool('exitConfirmDialog', def.exitConfirmDialog);
+        const rawExitMode: Object | undefined = parsed['exitConfirmMode'];
+        const rawExitModeStr: string = typeof rawExitMode === 'string' ? rawExitMode : '';
+        out.exitConfirmMode = normalizeExitConfirmMode(rawExitModeStr, out.exitConfirmDialog);
+        out.exitConfirmDialog = out.exitConfirmMode === EXIT_CONFIRM_DIALOG;
         out.wifiOnlyDownload = mergeBool('wifiOnlyDownload', def.wifiOnlyDownload);
         out.defaultCacheQuality = mergeNum('defaultCacheQuality', def.defaultCacheQuality);
         out.showVipBadge = mergeBool('showVipBadge', def.showVipBadge);
@@ -2126,6 +2137,8 @@ export class PrefsStore {
     next.topBarGlassMaskMigratedV2 = true;
     next.sponsorBlockServer = normalizeSponsorServer(next.sponsorBlockServer);
     next.sponsorUserId = next.sponsorUserId.trim();
+    next.exitConfirmMode = normalizeExitConfirmMode(next.exitConfirmMode, next.exitConfirmDialog);
+    next.exitConfirmDialog = next.exitConfirmMode === EXIT_CONFIRM_DIALOG;
     next.audioMiniRightYRatio = Number.isFinite(next.audioMiniRightYRatio)
       ? Math.max(0, Math.min(1, Math.round(next.audioMiniRightYRatio * 1000) / 1000))
       : 0.12;
@@ -2275,6 +2288,9 @@ export class PrefsStore {
     AppStorage.setOrCreate('dafeiyuSubMode', cfg.dafeiyuSubMode);
     AppStorage.setOrCreate('dafeiyuShowCount', cfg.dafeiyuShowCount);
     AppStorage.setOrCreate('commentEnterToSend', cfg.commentEnterToSend);
+    const resolvedExitConfirmMode: ExitConfirmMode = normalizeExitConfirmMode(cfg.exitConfirmMode, cfg.exitConfirmDialog);
+    AppStorage.setOrCreate(StorageKeys.EXIT_CONFIRM_MODE, resolvedExitConfirmMode);
+    AppStorage.setOrCreate('exitConfirmDialog', resolvedExitConfirmMode === EXIT_CONFIRM_DIALOG);
     const domainChanges: PrefsDomainChanges = computeChangedPrefsDomains(PrefsStore.lastSyncedSettingsSnap, cfg);
     try {
       PrefsStore.lastSyncedSettingsSnap = JSON.parse(JSON.stringify(cfg)) as AppSettings;

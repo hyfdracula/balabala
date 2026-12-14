@@ -5,6 +5,16 @@ import { AppIconCatalog } from '../../common/AppIconCatalog';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { parseBiliLink } from '../../common/BiliLinkParser';
 import { FloatingBarSpec } from '../../common/Chrome';
+import {
+  EXIT_CONFIRM_DIALOG,
+  EXIT_CONFIRM_DIRECT,
+  EXIT_CONFIRM_DOUBLE_BACK,
+  ExitConfirmMode,
+  exitConfirmModeShortLabel,
+  exitConfirmModeSubtitle,
+  exitConfirmModeToastFeedback,
+  normalizeExitConfirmMode
+} from '../../common/ExitConfirmPolicy';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { LegalDocKind } from '../../common/LegalDocs';
@@ -55,6 +65,24 @@ const CACHE_QUALITY_OPTIONS: PickOption[] = [
   { id: '32', label: '480P 清晰', desc: '最省存储空间' }
 ];
 
+const EXIT_CONFIRM_OPTIONS: PickOption[] = [
+  {
+    id: EXIT_CONFIRM_DIALOG,
+    label: '确认弹框（默认）',
+    desc: '在主页侧滑或按返回弹出「退出应用」确认弹框，保留原有交互'
+  },
+  {
+    id: EXIT_CONFIRM_DOUBLE_BACK,
+    label: '连续两次侧滑退出',
+    desc: '首次侧滑或按返回底部轻提示，2 秒内再次侧滑直接退出'
+  },
+  {
+    id: EXIT_CONFIRM_DIRECT,
+    label: '直接退出',
+    desc: '在主页侧滑或按返回不提示，直接退出至后台'
+  }
+];
+
 /**
  * 设置主页面（7 大清晰信息分组 + 底部显示模式）：
  * - 外观与显示 / 播放与手势 / 首页与动态 / AI 与效率 / 过滤与屏蔽 / 同步与通用 / 关于；
@@ -80,6 +108,7 @@ export struct SettingsPage {
   @State private searchOpen: boolean = false;
   @State private searchQuery: string = '';
   @State private cacheSheetOpen: boolean = false;
+  @State private exitConfirmSheetOpen: boolean = false;
   @State private aboutSheetOpen: boolean = false;
   @State private linkGuideSheetOpen: boolean = false;
   @State private legalSheetOpen: boolean = false;
@@ -305,8 +334,11 @@ export struct SettingsPage {
     this.searchQuery = '';
     if (it.route === '__ai_content_label__') {
       this.scrollToSelfY(this.aiGroupY, 640);
-    } else if (it.route === '__incognito__' || it.route === '__exit_confirm__' || it.route === '__general_group__') {
+    } else if (it.route === '__incognito__' || it.route === '__general_group__') {
       this.scrollToSelfY(this.generalGroupY, 960);
+    } else if (it.route === '__exit_confirm__') {
+      this.scrollToSelfY(this.generalGroupY, 960);
+      this.exitConfirmSheetOpen = true;
     } else if (it.route === '__about__') {
       this.aboutSheetOpen = true;
     } else if (it.route === '__privacy__') {
@@ -342,6 +374,29 @@ export struct SettingsPage {
         this.cacheSheetOpen = false;
       }
     })
+  }
+
+  private activeExitConfirmMode(): ExitConfirmMode {
+    return normalizeExitConfirmMode(this.cfg.exitConfirmMode, this.cfg.exitConfirmDialog);
+  }
+
+  @Builder
+  exitConfirmSheet() {
+    OptionSheetContent({
+      title: '退出应用二次确认',
+      options: EXIT_CONFIRM_OPTIONS,
+      selectedId: this.activeExitConfirmMode(),
+      onPick: (id: string) => {
+        const nextMode: ExitConfirmMode = normalizeExitConfirmMode(id, true);
+        this.save((c: AppSettings) => {
+          c.exitConfirmMode = nextMode;
+          c.exitConfirmDialog = nextMode === EXIT_CONFIRM_DIALOG;
+        });
+        this.exitConfirmSheetOpen = false;
+        Toast.info(exitConfirmModeToastFeedback(nextMode));
+      }
+    })
+      .id('settings_exit_confirm_sheet')
   }
 
   private async openClipboardBiliLink(result: PasteButtonOnClickResult): Promise<void> {
@@ -696,19 +751,17 @@ export struct SettingsPage {
                         }
                       })
                     } else if (it.route === '__exit_confirm__') {
-                      SettingsSplitToggleRow({
+                      SettingsLinkRow({
                         icon: $r('sys.symbol.exclamationmark_circle_fill'),
                         title: '退出应用二次确认',
-                        subtitle: it.subtitle ?? ('分组：' + it.group),
-                        isOn: this.cfg.exitConfirmDialog,
+                        subtitle: exitConfirmModeSubtitle(this.activeExitConfirmMode()),
+                        valueText: exitConfirmModeShortLabel(this.activeExitConfirmMode()),
+                        showArrow: true,
                         onTap: () => {
                           this.openSearchHit(it);
-                        },
-                        onChanged: (v: boolean) => {
-                          this.save((c: AppSettings) => { c.exitConfirmDialog = v; });
-                          Toast.info(v ? '已开启退出应用二次确认' : '已关闭退出确认弹框，按返回将直接退出');
                         }
                       })
+                        .id('settings_search_exit_confirm_row')
                     } else {
                       SettingsLinkRow({
                         icon: $r('sys.symbol.magnifyingglass'),
@@ -1234,15 +1287,17 @@ export struct SettingsPage {
                     if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wifi_download', 'cache_quality', 'quick_fav'])) {
                       SettingsDivider()
                     }
-                    SettingsToggleRow({
+                    SettingsLinkRow({
                       icon: $r('sys.symbol.exclamationmark_circle_fill'),
                       title: '退出应用二次确认',
-                      subtitle: '开启后在根页按返回弹出「退出应用」确认弹框，关闭后直接退出',
-                      isOn: this.cfg.exitConfirmDialog,
-                      onChanged: (v: boolean) => {
-                        this.save((c: AppSettings) => { c.exitConfirmDialog = v; });
+                      subtitle: exitConfirmModeSubtitle(this.activeExitConfirmMode()),
+                      valueText: exitConfirmModeShortLabel(this.activeExitConfirmMode()),
+                      showArrow: true,
+                      onTap: () => {
+                        this.exitConfirmSheetOpen = true;
                       }
                     })
+                      .id('settings_exit_confirm_row')
                   }
                   if (this.isRowVis('clear_cache')) {
                     if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wifi_download', 'cache_quality', 'quick_fav', 'exit_confirm'])) {
@@ -1412,6 +1467,13 @@ export struct SettingsPage {
           .height(0)
           .bindSheet($$this.cacheSheetOpen, this.cacheQualitySheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
             this.cacheSheetOpen = false;
+          }))
+
+        Row()
+          .width(0)
+          .height(0)
+          .bindSheet($$this.exitConfirmSheetOpen, this.exitConfirmSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.exitConfirmSheetOpen = false;
           }))
 
         Row()

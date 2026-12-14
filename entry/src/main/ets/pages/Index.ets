@@ -13,6 +13,14 @@ import {
   resolveVisiblePrimaryTabIndices
 } from '../common/DockConfig';
 import { DiagLog } from '../common/DiagLog';
+import {
+  DOUBLE_BACK_EXIT_TOAST_TEXT,
+  DOUBLE_BACK_EXIT_WINDOW_MS,
+  ExitConfirmMode,
+  RootExitDecision,
+  evaluateRootBackExit,
+  normalizeExitConfirmMode
+} from '../common/ExitConfirmPolicy';
 import { Format } from '../common/Format';
 import { GlassToastHost } from '../common/GlassToastHost';
 import { Haptics } from '../common/Haptics';
@@ -219,9 +227,19 @@ struct Index {
   private incomingConsumeTimer: number = -1;
   private incomingPushTimer: number = -1;
   private exitConfirmOpen: boolean = false;
+  private lastRootBackAt: number = 0;
+  private lastRootBackTab: number = -1;
+  private lastRootBackHomeTab: string = '';
   private readonly bigImgDarkToken: string = SafeArea.newDarkToken('big_img');
 
+  private resetDoubleBackExitState(): void {
+    this.lastRootBackAt = 0;
+    this.lastRootBackTab = -1;
+    this.lastRootBackHomeTab = '';
+  }
+
   private syncNavRouteState(): void {
+    this.resetDoubleBackExitState();
     try {
       const names: string[] = this.stack.getAllPathName();
       AppStorage.setOrCreate('navStackDepth', names.length);
@@ -252,6 +270,7 @@ struct Index {
 
   aboutToDisappear(): void {
     this.exitConfirmOpen = false;
+    this.resetDoubleBackExitState();
     SmartGrip.dispose();
     SafeArea.leaveDarkSurface(this.bigImgDarkToken, Tokens.isDark, Tokens.bg);
     this.clearBigImgTimers();
@@ -268,6 +287,7 @@ struct Index {
   }
 
   onPageShow(): void {
+    this.resetDoubleBackExitState();
     this.reconcileSystemTheme();
     if (this.navMounted && this.incomingLinkReq !== '') {
       this.scheduleConsumeIncomingLink(0);
@@ -353,6 +373,7 @@ struct Index {
 
   onBackPress(): boolean {
     if (!this.privacyAccepted) {
+      this.resetDoubleBackExitState();
       if (this.legalSheetOpen) {
         this.legalSheetOpen = false;
         return true;
@@ -360,19 +381,23 @@ struct Index {
       return false;
     }
     if (this.bigImgOpen || this.bigImg !== '') {
+      this.resetDoubleBackExitState();
       this.closeBigImg();
       return true;
     }
     if (this.videoPreviewOpen) {
+      this.resetDoubleBackExitState();
       this.videoPreviewOpen = false;
       VideoDetailPreview.clear();
       return true;
     }
     if (this.audioPlayerSheetOpen) {
+      this.resetDoubleBackExitState();
       this.audioPlayerSheetOpen = false;
       return true;
     }
     if (this.stack.size() > 0) {
+      this.resetDoubleBackExitState();
       return false;
     }
     const homeFallback: number = resolveFirstVisiblePrimaryTab(
@@ -382,6 +407,7 @@ struct Index {
     // 动态页查看单个 UP 主动态时（含左右滑动切换进入），按返回直接回到总动态页（全部动态）
     const dynMid: number = AppStorage.get<number>('dynSelectedMid') ?? 0;
     if (curTab === 1 && dynMid > 0) {
+      this.resetDoubleBackExitState();
       const prevTick: number = AppStorage.get<number>('dynResetUpTick') ?? 0;
       AppStorage.setOrCreate('dynResetUpTick', Math.max(Date.now(), prevTick + 1));
       return true;
@@ -390,20 +416,41 @@ struct Index {
     // 对齐 PiliNara「返回时直接退出」：关闭时在非首项页签按返回先回到首个可见主页签
     if (!cfg.backExitDirect) {
       if (curTab !== homeFallback) {
+        this.resetDoubleBackExitState();
         Haptics.soft();
         AppStorage.setOrCreate('shellTab', homeFallback);
         return true;
       }
     }
-    // 首页（或开启「返回时直接退出」的根页）按返回：开启二次确认时弹框防误触，关闭时直接退入后台
-    if (cfg.exitConfirmDialog) {
+    // 首页（或开启「返回时直接退出」的根页）按返回/侧滑：按设置支持「确认弹框（默认）/ 连续两次侧滑退出 / 直接退出」三档
+    const exitMode: ExitConfirmMode = normalizeExitConfirmMode(cfg.exitConfirmMode, cfg.exitConfirmDialog);
+    const sameRootContext: boolean = curTab === this.lastRootBackTab && this.homeActiveTab === this.lastRootBackHomeTab;
+    const decision: RootExitDecision = evaluateRootBackExit(
+      exitMode,
+      Date.now(),
+      sameRootContext ? this.lastRootBackAt : 0,
+      DOUBLE_BACK_EXIT_WINDOW_MS
+    );
+    if (decision.action === 'dialog') {
+      this.resetDoubleBackExitState();
       this.showExitConfirmDialog();
       return true;
     }
+    if (decision.action === 'toast_warn') {
+      this.lastRootBackAt = decision.nextLastBackAt;
+      this.lastRootBackTab = curTab;
+      this.lastRootBackHomeTab = this.homeActiveTab;
+      Haptics.soft();
+      Toast.show(DOUBLE_BACK_EXIT_TOAST_TEXT, DOUBLE_BACK_EXIT_WINDOW_MS);
+      return true;
+    }
+    this.resetDoubleBackExitState();
+    Toast.dismiss();
     return false;
   }
 
   private handleShortcutBack(fromAltLeft: boolean): void {
+    this.resetDoubleBackExitState();
     if (this.bigImgOpen || this.bigImg !== '') {
       this.closeBigImg();
       return;

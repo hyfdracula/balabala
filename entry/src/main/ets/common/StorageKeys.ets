@@ -87,4 +87,5 @@ export class StorageKeys {
   static readonly AI_COMMENT_AVATAR_SCAN: string = 'aiCommentAvatarScan';
   static readonly DANMAKU_FONT_REV: string = 'danmakuFontRev';
   static readonly STORY_AUTO_ALL_VIDEOS: string = 'storyAutoAllVideos';
+  static readonly EXIT_CONFIRM_MODE: string = 'exitConfirmMode';
 }

@@ -35,6 +35,11 @@ export struct GlassToastHost {
 
   private onToastSeq(): void {
     if (this.toastSeq <= 0 || this.toastText === '') {
+      if (this.hideTimer >= 0) {
+        clearTimeout(this.hideTimer);
+        this.hideTimer = -1;
+      }
+      this.shown = false;
       return;
     }
     if (this.hideTimer >= 0) {

@@ -27,6 +27,14 @@ export class Toast {
     Toast.dispatch(msg, 'info', duration);
   }
 
+  static dismiss(): void {
+    if (Motion.isFlagship()) {
+      Toast.seq += 1;
+      AppStorage.setOrCreate('glassToastText', '');
+      AppStorage.setOrCreate('glassToastSeq', Toast.seq);
+    }
+  }
+
   private static dispatch(msg: string, kind: string, duration: number): void {
     if (Motion.isFlagship()) {
       Toast.seq += 1;

@@ -1559,7 +1559,7 @@ export struct SettingsAppearancePage {
                   SettingsDivider()
                   SettingsToggleRow({
                     title: '返回时直接退出',
-                    subtitle: '关闭后在「动态 / 我的」按返回先切回「首页」，再按退出应用',
+                    subtitle: '关闭后在「动态 / 我的」按返回先切回「首页」；退出确认方式（弹框/两次侧滑/直接）见「同步与通用」',
                     isOn: this.cfg.backExitDirect,
                     onChanged: (v: boolean) => {
                       this.save((c: AppSettings) => { c.backExitDirect = v; });
