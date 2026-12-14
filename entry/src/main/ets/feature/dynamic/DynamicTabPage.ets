@@ -93,7 +93,7 @@ export struct DynamicTabPage {
   @StorageLink('dynComposeTick') @Watch('onExternalCompose') dynComposeTick: number = 0;
   @StorageLink('dynResetUpTick') @Watch('onExternalResetUp') dynResetUpTick: number = 0;
   @StorageLink('dynCycleLayoutTick') @Watch('onCycleLayoutTick') dynCycleLayoutTick: number = 0;
-  @StorageLink('settingsRev') @Watch('onGlobalSettingsRev') settingsRev: number = 0;
+  @StorageLink('filterRev') @Watch('onGlobalSettingsRev') filterRev: number = 0;
   @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;

@@ -141,7 +141,7 @@ export struct StoryCommentSheetView {
   onRequestClose: () => void = () => {};
   onJumpTimestamp: (ts: number, label: string) => void = () => {};
 
-  @StorageLink('settingsRev') @Watch('onGlobalSettingsRev') settingsRev: number = 0;
+  @StorageLink('filterRev') @Watch('onGlobalSettingsRev') filterRev: number = 0;
   @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
@@ -284,7 +284,7 @@ export struct StoryCommentSheetView {
   }
 
   private onGlobalSettingsRev(): void {
-    if (this.disposed || this.settingsRev < 0) {
+    if (this.disposed || this.filterRev < 0) {
       return;
     }
     this.syncAiCommentGuardFromPrefs();

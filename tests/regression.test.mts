@@ -47,6 +47,16 @@ import {
 } from '../entry/src/main/ets/core/comment/CommentThreadHelpers.ets';
 import { PlayerSessionScope, TimerBag, TimerScheduler } from '../entry/src/main/ets/feature/player/PlayerSessionScope.ets';
 import { SafeArea } from '../entry/src/main/ets/common/SafeArea.ets';
+import { StorageKeys } from '../entry/src/main/ets/common/StorageKeys.ets';
+import {
+  buildThemeAppearanceSnapshot,
+  currentThemeAppearanceSnapshot,
+  publishThemeAppearancePatch,
+  resetThemeAppearanceCacheForTest,
+  themeAppearanceEqual
+} from '../entry/src/main/ets/common/ThemeAppearance.ets';
+import { classifyPrefsFieldDomain, computeChangedPrefsDomains } from '../entry/src/main/ets/core/storage/PrefsDomains.ets';
+import { defaultAppSettings } from '../entry/src/main/ets/core/storage/PrefsStore.ets';
 import { isDolbyVisionCodec, isDolbyVisionQuality, isDolbyVisionTrack, isHdrCodec, isHdrQuality, isHdrTrack, BiliVideoApi, BiliCommentApi, canViewSubDialog, resolveCommentDialogId } from '../entry/src/main/ets/core/api/BiliVideoApi.ets';
 import { asNum, asObj, asStr, parseDashTrack, signBiliAppParams } from '../entry/src/main/ets/core/api/BiliApiJson.ets';
 import { BiliUserApi, BiliDynamicApi, BiliMessageApi, BiliFavoriteApi, BiliUpSpaceApi } from '../entry/src/main/ets/core/api/BiliUserApi.ets';
@@ -1585,5 +1595,117 @@ describe('20. Split API domain facades (BiliApiJson, BiliVideoApi, BiliUserApi)'
     };
     assert.equal(resolveCommentDialogId(c, '10'), '100');
     assert.equal(canViewSubDialog(c, '10', [c]), true);
+  });
+});
+
+describe('21. Domain-scoped PrefsStore revision channels & ThemeAppearance single derived source', () => {
+  it('routes every single domain edit to its narrow channel without leaking across domains', () => {
+    const base = defaultAppSettings();
+    assert.equal(computeChangedPrefsDomains(null, base).any, true);
+    assert.equal(computeChangedPrefsDomains(base, defaultAppSettings()).any, false);
+
+    const dm = defaultAppSettings();
+    dm.danmakuOpacity = 0.55;
+    const dmDiff = computeChangedPrefsDomains(base, dm);
+    assert.deepEqual(dmDiff, {
+      appearance: false, danmaku: true, playback: false, filter: false, general: false, upRemarks: false, any: true
+    });
+
+    const pb = defaultAppSettings();
+    pb.wifiQuality = 125;
+    const pbDiff = computeChangedPrefsDomains(base, pb);
+    assert.deepEqual(pbDiff, {
+      appearance: false, danmaku: false, playback: true, filter: false, general: false, upRemarks: false, any: true
+    });
+
+    const flt = defaultAppSettings();
+    flt.aiCommentThreshold = 42;
+    const fltDiff = computeChangedPrefsDomains(base, flt);
+    assert.deepEqual(fltDiff, {
+      appearance: false, danmaku: false, playback: false, filter: true, general: false, upRemarks: false, any: true
+    });
+
+    const app = defaultAppSettings();
+    app.materialQuality = 'soft';
+    const appDiff = computeChangedPrefsDomains(base, app);
+    assert.deepEqual(appDiff, {
+      appearance: true, danmaku: false, playback: false, filter: false, general: false, upRemarks: false, any: true
+    });
+
+    const gen = defaultAppSettings();
+    gen.mineShowWatchLaterPreview = false;
+    const genDiff = computeChangedPrefsDomains(base, gen);
+    assert.deepEqual(genDiff, {
+      appearance: false, danmaku: false, playback: false, filter: false, general: true, upRemarks: false, any: true
+    });
+
+    const rm = defaultAppSettings();
+    rm.upRemarks = { '42': 'TestUP' };
+    const rmDiff = computeChangedPrefsDomains(base, rm);
+    assert.deepEqual(rmDiff, {
+      appearance: false, danmaku: false, playback: false, filter: false, general: false, upRemarks: true, any: true
+    });
+
+    // Sanity check key field classifications
+    assert.equal(classifyPrefsFieldDomain('pureBlackDark'), 'appearance');
+    assert.equal(classifyPrefsFieldDomain('danmakuBlockedWords'), 'danmaku');
+    assert.equal(classifyPrefsFieldDomain('subtitleBottomOffsetFs'), 'playback');
+    assert.equal(classifyPrefsFieldDomain('dafeiyuTier'), 'filter');
+    assert.equal(classifyPrefsFieldDomain('mineCardOrder'), 'general');
+  });
+
+  it('isolates in-place mutations on PrefsStore.settings() and bumps only the modified domain rev', () => {
+    const initial = defaultAppSettings();
+    PrefsStore.saveSettings(initial);
+    const revBefore = {
+      dm: Number(AppStorage.get(StorageKeys.DANMAKU_REV) ?? 0),
+      pb: Number(AppStorage.get(StorageKeys.PLAYBACK_REV) ?? 0),
+      flt: Number(AppStorage.get(StorageKeys.FILTER_REV) ?? 0),
+      gen: Number(AppStorage.get(StorageKeys.GENERAL_REV) ?? 0),
+      up: Number(AppStorage.get(StorageKeys.UP_REMARK_REV) ?? 0),
+      app: Number(AppStorage.get(StorageKeys.APPEARANCE_REV) ?? 0),
+      all: Number(AppStorage.get(StorageKeys.SETTINGS_REV) ?? 0)
+    };
+
+    // Mutate the live reference returned by PrefsStore.settings() just like settings pages do
+    const live = PrefsStore.settings();
+    live.danmakuOpacity = 0.62;
+    PrefsStore.saveSettings(live);
+
+    assert.ok(Number(AppStorage.get(StorageKeys.DANMAKU_REV)) > revBefore.dm, 'danmakuRev bumped');
+    assert.ok(Number(AppStorage.get(StorageKeys.SETTINGS_REV)) > revBefore.all, 'settingsRev bumped');
+    assert.equal(Number(AppStorage.get(StorageKeys.PLAYBACK_REV)), revBefore.pb, 'playbackRev untouched');
+    assert.equal(Number(AppStorage.get(StorageKeys.FILTER_REV)), revBefore.flt, 'filterRev untouched');
+    assert.equal(Number(AppStorage.get(StorageKeys.GENERAL_REV)), revBefore.gen, 'generalRev untouched');
+    assert.equal(Number(AppStorage.get(StorageKeys.UP_REMARK_REV)), revBefore.up, 'upRemarkRev untouched');
+    assert.equal(Number(AppStorage.get(StorageKeys.APPEARANCE_REV)), revBefore.app, 'appearanceRev untouched');
+  });
+
+  it('derives ThemeAppearanceSnapshot atomically and suppresses no-op appearance churn', () => {
+    resetThemeAppearanceCacheForTest();
+    const s1 = buildThemeAppearanceSnapshot(null, {
+      themeMode: 'dark',
+      themeDark: true,
+      pureBlackDark: true,
+      materialQuality: 'smooth',
+      dockGlassStrength: 150,
+      accentId: 'blue',
+      accentHex: '#5B8CFF'
+    });
+    assert.equal(s1.hdsOn, false, 'smooth quality derives hdsOn=false');
+    assert.equal(s1.themeBg, '#000000', 'dark + pureBlack derives OLED black');
+    assert.equal(s1.dockGlassStrength, 100, 'glass strength clamped to 100');
+    assert.equal(s1.rev, 1);
+
+    const s2 = buildThemeAppearanceSnapshot(s1, { materialQuality: 'smooth', themeDark: true });
+    assert.equal(themeAppearanceEqual(s1, s2), true);
+    assert.equal(s2.rev, 1, 'identical patch keeps rev unchanged');
+
+    assert.equal(publishThemeAppearancePatch({ themeMode: 'light', themeDark: false, materialQuality: 'exquisite' }), true);
+    const snap = currentThemeAppearanceSnapshot();
+    assert.equal(snap.themeDark, false);
+    assert.equal(snap.hdsOn, true);
+    assert.equal(snap.themeBg, '#F4F6F9');
+    assert.equal(publishThemeAppearancePatch({ themeMode: 'light', themeDark: false, materialQuality: 'exquisite' }), false);
   });
 });

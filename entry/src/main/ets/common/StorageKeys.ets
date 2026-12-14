@@ -18,6 +18,8 @@ export class StorageKeys {
   static readonly TOP_BAR_MASK_STYLE: string = 'topBarMaskStyle';
   static readonly EFFECTIVE_FONT_SCALE: string = 'effectiveFontScale';
   static readonly SYS_FONT_SCALE: string = 'sysFontScale';
+  static readonly APPEARANCE_SNAP: string = 'appearanceSnap';
+  static readonly APPEARANCE_REV: string = 'appearanceRev';
 
   // ===================== 窗口尺寸、安全区与导航壳层 =====================
   static readonly TOP_INSET: string = 'topInset';
@@ -36,6 +38,10 @@ export class StorageKeys {
 
   // ===================== 设置修订号、账号与资产刷新触发器 =====================
   static readonly SETTINGS_REV: string = 'settingsRev';
+  static readonly PLAYBACK_REV: string = 'playbackRev';
+  static readonly DANMAKU_REV: string = 'danmakuRev';
+  static readonly FILTER_REV: string = 'filterRev';
+  static readonly GENERAL_REV: string = 'generalRev';
   static readonly SIMPLE_SETTINGS_MODE: string = 'simpleSettingsMode';
   static readonly AUTH_REFRESH_TICK: string = 'authRefreshTick';
   static readonly MINE_ASSETS_TICK: string = 'mineAssetsTick';

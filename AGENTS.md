@@ -45,11 +45,11 @@
   - `feature/up/UpSpacePage.ets`、`feature/search/SearchPage.ets`、`feature/article/ArticleDetailPage.ets`、`feature/web/BiliWebPage.ets`。
 - **数据、网络与设置体系**：
   - `core/comment/CommentThreadController.ets` & `CommentThreadHelpers.ets`：跨播放页 / Story / 动态详情 / 专栏详情四端共享的评论引擎（AI 过滤同步、灰区头像扫描、乐观赞踩与回滚、发评/删评、分页去重与跳转定位纯函数，**新增评论规则必须改这里并补单测，严禁四端各自复制**）。
-  - `core/storage/PrefsStore.ets` & `PrefsPresets.ets` & `PrefsBackupHelper.ets`：全局 `AppSettings` 持久化、迁移与 `AppStorage` 同步。
+  - `core/storage/PrefsStore.ets` & `PrefsDomains.ets` & `PrefsPresets.ets` & `PrefsBackupHelper.ets`：全局 `AppSettings` 持久化、迁移与 `AppStorage` 同步；`PrefsDomains.ets` 将全部配置按 `appearance`/`danmaku`/`playback`/`filter`/`general`/`upRemarks` 差分分流至独立 revision 通道（`danmakuRev`/`playbackRev`/`filterRev`/`generalRev`/`appearanceRev`/`upRemarkRev`，兼容保留 `settingsRev`），非设置业务页须订阅最窄领域 revision 避免跨领域级联刷新。
   - `core/net/BiliHttp.ets` & `NetUtil.ets` & `core/api/`：WBI 签名、Cookie/风控头、定向流量免流与按业务域拆分的接口层——公共解析与流元信息 `BiliApiJson.ets`，视频域薄门面 `BiliVideoApi.ets`（委托 `BiliCommentApi.ets`、`BiliBangumiApi.ets`、`BiliLiveApi.ets`、`BiliVideoActionApi.ets`），用户域薄门面 `BiliUserApi.ets`（委托 `BiliDynamicApi.ets`、`BiliMessageApi.ets`、`BiliFavoriteApi.ets`、`BiliUpSpaceApi.ets`），以及 `BiliFeedApi.ets`、`BiliAuthApi.ets`、`AiClientApi.ets`、`SponsorBlockApi.ets`（**新增接口请直接落到对应业务域文件，仅需兼顾旧入口时在门面补薄转发**）。
   - `feature/settings/`：`SettingsPage.ets`、`SettingsRegistry.ets`（全局设置搜索索引）、`SettingsAppearancePages.ets`、`SettingsPlayerPages.ets`、`SettingsDockCustomPage.ets`、`SettingsGesturePage.ets`、`SettingsSimpleModePage.ets` 等。
 - **公共设计系统与硬件适配**：
-  - `common/Mat.ets` & `common/GlassPolicy.ets`（浮动/底栏沉浸玻璃反色策略与深色烟熏背底不透明度纯函数，深色模式禁用系统 `colorInvert` 保证前景对比度）、`common/ArrayDataSource.ets`（通用增量差分 `LazyForEach` 数据源与变高视窗虚拟化纯函数，配合 `@Reusable` `VideoCardView`/`DynamicFeedCard` 供搜索/UP 空间/动态/首页番剧复用）、`Tokens.ets`、`Theme.ets`、`Chrome.ets`、`Motion.ets`、`SafeArea.ets`、`Adaptive.ets`、`SlidingSegment.ets`、`InAppPip.ets`、`BiliLinkParser.ets`、`BiliLinkNavigator.ets`。
+  - `common/Mat.ets` & `common/GlassPolicy.ets`（浮动/底栏沉浸玻璃反色策略与深色烟熏背底不透明度纯函数，深色模式禁用系统 `colorInvert` 保证前景对比度）、`common/ThemeAppearance.ets`（主题/纯黑/材质/玻璃强度/强调色/顶栏遮罩单一原子派生源 `ThemeAppearanceSnapshot`，由 `Theme.ets` 与 `PrefsStore.ets` 统一发布）、`common/ArrayDataSource.ets`（通用增量差分 `LazyForEach` 数据源与变高视窗虚拟化纯函数，配合 `@Reusable` `VideoCardView`/`DynamicFeedCard` 供搜索/UP 空间/动态/首页番剧复用）、`Tokens.ets`、`Theme.ets`、`Chrome.ets`、`Motion.ets`、`SafeArea.ets`、`Adaptive.ets`、`SlidingSegment.ets`、`InAppPip.ets`、`BiliLinkParser.ets`、`BiliLinkNavigator.ets`。
 
 ---
 

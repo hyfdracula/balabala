@@ -304,7 +304,7 @@ export struct DanmakuQuickPanel {
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
-  @StorageLink('settingsRev') @Watch('onExternalRev') settingsRev: number = 0;
+  @StorageLink('danmakuRev') @Watch('onExternalRev') danmakuRev: number = 0;
 
   @State private cfg: AppSettings = PrefsStore.settings();
   @State private activeTab: string = 'style'; // 'style' | 'filter' | 'live'

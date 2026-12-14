@@ -391,7 +391,9 @@ export struct PlayerPage {
   @StorageLink('itemEnterAnim') @Watch('onPlayerItemEnterAnimChange') itemEnterAnim: string = PrefsStore.settings().itemEnterAnim;
   @StorageLink('smartGripOn') @Watch('onPlayerBottomFabDepsChange') smartGripOn: boolean = false;
   @StorageLink('smartGripSide') smartGripSide: string = 'right';
-  @StorageLink('settingsRev') @Watch('onGlobalSettingsRev') settingsRev: number = 0;
+  @StorageLink('playbackRev') @Watch('onPlaybackSettingsRev') playbackRev: number = 0;
+  @StorageLink('danmakuRev') @Watch('onDanmakuSettingsRev') danmakuRev: number = 0;
+  @StorageLink('filterRev') @Watch('onFilterSettingsRev') filterRev: number = 0;
   @StorageLink('appForegroundResumeTick') @Watch('onAppForegroundResume') appForegroundResumeTick: number = 0;
   @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
@@ -5130,7 +5132,7 @@ export struct PlayerPage {
   }
 
   private shouldShowOnlineWatching(): boolean {
-    return this.settingsRev >= 0 &&
+    return this.playbackRev >= 0 &&
       this.param.isLive !== true &&
       PrefsStore.settings().showOnlineWatching &&
       this.onlineTotal.trim() !== '';
@@ -6081,9 +6083,15 @@ export struct PlayerPage {
     }
   }
 
-  private onGlobalSettingsRev(): void {
+  private onDanmakuSettingsRev(): void {
     this.syncDanmakuStateFromPrefs();
+  }
+
+  private onFilterSettingsRev(): void {
     this.syncAiCommentGuardFromPrefs();
+  }
+
+  private onPlaybackSettingsRev(): void {
     if (this.param.isLive !== true && this.currentBvid !== '') {
       this.loadSponsorSegments(this.currentBvid, this.currentCid, this.videoSessionSeq, false);
     }
@@ -6338,12 +6346,12 @@ export struct PlayerPage {
   }
 
   private isSpeedLockedPillShowing(): boolean {
-    const autoHide: boolean = this.settingsRev >= 0 ? PrefsStore.settings().speedLockPillAutoHide : false;
+    const autoHide: boolean = this.playbackRev >= 0 ? PrefsStore.settings().speedLockPillAutoHide : false;
     return this.gestureHud.isSpeedLockedPillShowing(autoHide);
   }
 
   private speedLockUnlockModeNow(): string {
-    const mode: string = this.settingsRev >= 0 ? PrefsStore.settings().speedLockUnlockMode : 'long_press';
+    const mode: string = this.playbackRev >= 0 ? PrefsStore.settings().speedLockUnlockMode : 'long_press';
     return (mode === 'slide_up' || mode === 'slide_down') ? mode : 'long_press';
   }
 
@@ -7768,7 +7776,7 @@ export struct PlayerPage {
   }
 
   private shouldShowHighEnergyBar(): boolean {
-    return this.settingsRev >= 0 &&
+    return this.danmakuRev >= 0 &&
       !this.hidePlayerProgressBar &&
       (this.controlsVisible || this.isDraggingSlider) &&
       PrefsStore.settings().danmakuHighEnergyMode !== 'off' &&
@@ -12272,22 +12280,22 @@ export struct PlayerPage {
 
   private hasCustomAiApi(): boolean {
     const cfg: AppSettings = PrefsStore.settings();
-    return this.settingsRev >= 0 &&
+    return this.playbackRev >= 0 &&
       cfg.aiApiKey.trim() !== '' &&
       cfg.aiBaseUrl.trim() !== '' &&
       cfg.aiModel.trim() !== '';
   }
 
   private isAiSummaryEnabled(): boolean {
-    return this.settingsRev >= 0 && PrefsStore.settings().aiSummaryOn;
+    return this.playbackRev >= 0 && PrefsStore.settings().aiSummaryOn;
   }
 
   private isAiPreferOfficial(): boolean {
-    return this.settingsRev >= 0 && PrefsStore.settings().aiPreferOfficial;
+    return this.playbackRev >= 0 && PrefsStore.settings().aiPreferOfficial;
   }
 
   private currentAiModelName(): string {
-    if (this.settingsRev < 0) {
+    if (this.playbackRev < 0) {
       return '';
     }
     return PrefsStore.settings().aiModel.trim();
@@ -12297,25 +12305,25 @@ export struct PlayerPage {
     if (this.subtitleOn) {
       return true;
     }
-    return this.settingsRev >= 0 && PrefsStore.settings().asrAlwaysForAi;
+    return this.playbackRev >= 0 && PrefsStore.settings().asrAlwaysForAi;
   }
 
   private isAsrEnabled(): boolean {
-    if (this.settingsRev < 0) {
+    if (this.playbackRev < 0) {
       return false;
     }
     return PrefsStore.settings().asrEnabled;
   }
 
   private isAsrConfigured(): boolean {
-    if (this.settingsRev < 0) {
+    if (this.playbackRev < 0) {
       return false;
     }
     return AiClientApi.hasAsrConfig(PrefsStore.settings());
   }
 
   private isAsrKeyMissing(): boolean {
-    if (this.settingsRev < 0) {
+    if (this.playbackRev < 0) {
       return false;
     }
     const cfg: AppSettings = PrefsStore.settings();
@@ -12323,7 +12331,7 @@ export struct PlayerPage {
   }
 
   private isAsrAvailableForAi(): boolean {
-    if (this.settingsRev < 0) {
+    if (this.playbackRev < 0) {
       return false;
     }
     const cfg: AppSettings = PrefsStore.settings();
@@ -15262,7 +15270,7 @@ export struct PlayerPage {
       subtitleOn: this.subtitleOn,
       activeSubIdx: this.activeSubIdx,
       secondarySubIdx: this.secondarySubIdx,
-      subtitleBottomOffsetFs: this.settingsRev >= 0 ? PrefsStore.settings().subtitleBottomOffsetFs : 9,
+      subtitleBottomOffsetFs: this.playbackRev >= 0 ? PrefsStore.settings().subtitleBottomOffsetFs : 9,
       playerSubtitleBtnMode: this.playerSubtitleBtnMode,
       centerPlayBtn: this.centerPlayBtn,
       asrConfigured: this.isAsrConfigured(),
@@ -18838,7 +18846,7 @@ export struct PlayerPage {
             immersiveActive: this.isPlayerControlsImmersiveActive(),
             themeDark: this.themeDark,
             materialQuality: this.materialQuality,
-            settingsRev: this.settingsRev,
+            settingsRev: this.playbackRev,
             onRestoreLockedSpeed: () => {
               this.restoreLockedPlaybackSpeed();
             }
@@ -19677,7 +19685,7 @@ export struct PlayerPage {
               subtitleOn: this.subtitleOn,
               activeSubIdx: this.activeSubIdx,
               secondarySubIdx: this.secondarySubIdx,
-              subtitleBottomOffsetFs: this.settingsRev >= 0 ? PrefsStore.settings().subtitleBottomOffsetFs : 9,
+              subtitleBottomOffsetFs: this.playbackRev >= 0 ? PrefsStore.settings().subtitleBottomOffsetFs : 9,
               asrConfigured: this.isAsrConfigured(),
               asrLoading: this.aiAsrLoading,
               asrStatusHint: this.aiAsrHint,

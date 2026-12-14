@@ -428,7 +428,7 @@ export struct PlayerSubtitleSheetView {
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
-  @StorageLink('settingsRev') @Watch('onExternalRev') settingsRev: number = 0;
+  @StorageLink('playbackRev') @Watch('onExternalRev') playbackRev: number = 0;
 
   @State private cfg: AppSettings = PrefsStore.settings();
   @State private activeTab: string = 'tracks';
@@ -1420,7 +1420,7 @@ export struct PlayerSubtitleOverlay {
   @Prop controlsFloorPad: number = 74;
   @Prop overlayOpacity: number = 1.0;
 
-  @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
+  @StorageLink('playbackRev') @Watch('onSettingsRev') playbackRev: number = 0;
   @State private cfg: AppSettings = PrefsStore.settings();
 
   aboutToAppear(): void {

@@ -277,7 +277,7 @@ export struct InAppPipOverlay {
   @StorageLink('inAppPipRev') @Watch('onPayloadChanged') rev: number = 0;
   @StorageLink('inAppPipHeroHidden') @Watch('onHeroHiddenChanged') heroHidden: boolean = false;
   @StorageLink('appForegroundResumeTick') @Watch('onAppForegroundResume') fgResumeTick: number = 0;
-  @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
+  @StorageLink('playbackRev') @Watch('onSettingsRev') playbackRev: number = 0;
   @StorageLink('topInset') @Watch('onViewportChanged') topInset: number = 40;
   @StorageLink('bottomInset') @Watch('onViewportChanged') bottomInset: number = 20;
   @StorageLink('winWidthVp') @Watch('onViewportChanged') winWidthVp: number = 412;

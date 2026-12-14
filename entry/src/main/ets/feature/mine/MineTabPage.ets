@@ -132,7 +132,7 @@ export struct MineTabPage {
   @StorageLink('mineAssetsTick') @Watch('onAssetsSignal') mineAssetsTick: number = 0;
   @StorageLink('mineHistoryTick') @Watch('onHistorySignal') mineHistoryTick: number = 0;
   @StorageLink('playerRouteActive') @Watch('onPlayerRouteActiveChange') playerRouteActive: boolean = false;
-  @StorageLink('settingsRev') @Watch('onMineSettingsChange') settingsRev: number = 0;
+  @StorageLink('generalRev') @Watch('onMineSettingsChange') generalRev: number = 0;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
   @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
   @StorageLink('mineProfileTapTick') @Watch('onMineProfileTap') mineProfileTapTick: number = 0;

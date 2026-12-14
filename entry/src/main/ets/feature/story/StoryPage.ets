@@ -137,7 +137,8 @@ export struct StoryPage {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('smartGripOn') smartGripOn: boolean = false;
   @StorageLink('smartGripSide') smartGripSide: string = 'right';
-  @StorageLink('settingsRev') @Watch('onGlobalSettingsRev') settingsRev: number = 0;
+  @StorageLink('danmakuRev') @Watch('onDanmakuSettingsRev') danmakuRev: number = 0;
+  @StorageLink('playbackRev') playbackRev: number = 0;
   @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
   @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
   @StorageLink('hidePlayerProgressBar') hidePlayerProgressBar: boolean = PrefsStore.settings().hidePlayerProgressBar;
@@ -2525,7 +2526,7 @@ export struct StoryPage {
     }, 220);
   }
 
-  private onGlobalSettingsRev(): void {
+  private onDanmakuSettingsRev(): void {
     this.syncDanmakuFromPrefs();
   }
 
@@ -5866,7 +5867,7 @@ export struct StoryPage {
           immersiveActive: this.isStoryControlsImmersiveActive(),
           themeDark: this.themeDark,
           materialQuality: this.materialQuality,
-          settingsRev: this.settingsRev,
+          settingsRev: this.playbackRev,
           onRestoreLockedSpeed: () => {
             this.resetStorySpeed();
             Toast.info('已恢复 1.0x 原速');

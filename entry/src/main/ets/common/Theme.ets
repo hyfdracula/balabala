@@ -6,6 +6,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AppCtx } from './AppCtx';
 import { Mat } from './Mat';
 import { SafeArea } from './SafeArea';
+import { publishThemeAppearancePatch } from './ThemeAppearance';
 import { Tokens } from './Tokens';
 
 export const THEME_AUTO: string = 'auto';
@@ -166,6 +167,10 @@ export function applyAccentColor(accentId: string): void {
   Tokens.applyAccent(accentId);
   AppStorage.setOrCreate('accentId', Tokens.accentId);
   AppStorage.setOrCreate('accentColor', Tokens.accent);
+  publishThemeAppearancePatch({
+    accentId: Tokens.accentId,
+    accentHex: Tokens.accent
+  });
   const rev: number = AppStorage.get<number>('accentRev') ?? 0;
   AppStorage.setOrCreate('accentRev', rev + 1);
 }
@@ -178,6 +183,11 @@ export function applyPureBlackDark(enable: boolean): void {
     Mat.invalidate();
     SafeArea.syncSystemBar(true, Tokens.bg, true);
     AppStorage.setOrCreate('themeBg', Tokens.bg);
+    publishThemeAppearancePatch({
+      themeDark: true,
+      pureBlackDark: enable,
+      themeBg: Tokens.bg
+    });
     SafeArea.syncWindowBackground(Tokens.bg, true);
     if (SafeArea.isFullscreenActive()) {
       SafeArea.syncWindowBackground('#000000', false);
@@ -185,6 +195,8 @@ export function applyPureBlackDark(enable: boolean): void {
     const curMode: string = AppStorage.get<string>('themeMode') ?? THEME_AUTO;
     syncStartWindowBackgroundForTheme(curMode, true, enable);
     bumpThemeRevNow();
+  } else {
+    publishThemeAppearancePatch({ pureBlackDark: enable });
   }
 }
 
@@ -251,6 +263,14 @@ export function applyTheme(
   AppStorage.setOrCreate('themeBg', Tokens.bg);
   AppStorage.setOrCreate('themeDark', dark);
   AppStorage.setOrCreate('accentColor', Tokens.accent);
+  publishThemeAppearancePatch({
+    themeMode: mode,
+    themeDark: dark,
+    pureBlackDark: Tokens.pureBlackDark,
+    accentId: Tokens.accentId,
+    accentHex: Tokens.accent,
+    themeBg: Tokens.bg
+  });
   SafeArea.syncWindowBackground(Tokens.bg, true);
   if (SafeArea.isFullscreenActive()) {
     SafeArea.syncWindowBackground('#000000', false);

@@ -22,6 +22,8 @@ import {
   normalizeUiScale
 } from '../../common/DisplayScale';
 import { normalizeAiSummaryItem } from '../api/AiSummaryParser';
+import { publishThemeAppearancePatch } from '../../common/ThemeAppearance';
+import { computeChangedPrefsDomains, PrefsDomainChanges } from './PrefsDomains';
 import {
   DEFAULT_DOCK_BOTTOM_SLOTS,
   DEFAULT_DOCK_CAPSULE_ITEMS,
@@ -990,6 +992,7 @@ export class PrefsStore {
   private static authBackupPath: string = '';
   private static ready: boolean = false;
   private static cachedSettings: AppSettings = defaultAppSettings();
+  private static lastSyncedSettingsSnap: AppSettings | null = null;
   private static lastSettingsRev: number = 0;
   private static cachedDislikedKeys: string[] | null = null;
   private static cachedDislikedSet: Set<string> | null = null;
@@ -1034,6 +1037,7 @@ export class PrefsStore {
     try {
       PrefsStore.pref = preferences.getPreferencesSync(ctx, { name: STORE_NAME });
       PrefsStore.cachedSettings = PrefsStore.loadSettingsFromDisk();
+      PrefsStore.lastSyncedSettingsSnap = null;
       SponsorBlockApi.setServerUrl(PrefsStore.cachedSettings.sponsorBlockServer);
     } catch (_e) {
       PrefsStore.pref = null;
@@ -2271,10 +2275,39 @@ export class PrefsStore {
     AppStorage.setOrCreate('dafeiyuSubMode', cfg.dafeiyuSubMode);
     AppStorage.setOrCreate('dafeiyuShowCount', cfg.dafeiyuShowCount);
     AppStorage.setOrCreate('commentEnterToSend', cfg.commentEnterToSend);
+    const domainChanges: PrefsDomainChanges = computeChangedPrefsDomains(PrefsStore.lastSyncedSettingsSnap, cfg);
+    try {
+      PrefsStore.lastSyncedSettingsSnap = JSON.parse(JSON.stringify(cfg)) as AppSettings;
+    } catch (_snapErr) {
+      PrefsStore.lastSyncedSettingsSnap = null;
+    }
+    publishThemeAppearancePatch({
+      themeMode: cfg.themeMode,
+      pureBlackDark: cfg.pureBlackDark,
+      darkCoverDim: cfg.darkCoverDim,
+      materialQuality: cfg.materialQuality,
+      dockGlassStrength: normalizeDockGlassStrength(cfg.dockGlassStrength),
+      accentId: cfg.accentId,
+      topBarMaskStyle: resolvedMaskStyle
+    });
     const nextRev: number = Math.max(Date.now(), PrefsStore.lastSettingsRev + 1);
     PrefsStore.lastSettingsRev = nextRev;
-    AppStorage.setOrCreate('upRemarkRev', nextRev);
-    AppStorage.setOrCreate('settingsRev', nextRev);
+    if (domainChanges.upRemarks || AppStorage.get<number>(StorageKeys.UP_REMARK_REV) === undefined) {
+      AppStorage.setOrCreate(StorageKeys.UP_REMARK_REV, nextRev);
+    }
+    if (domainChanges.danmaku || AppStorage.get<number>(StorageKeys.DANMAKU_REV) === undefined) {
+      AppStorage.setOrCreate(StorageKeys.DANMAKU_REV, nextRev);
+    }
+    if (domainChanges.playback || AppStorage.get<number>(StorageKeys.PLAYBACK_REV) === undefined) {
+      AppStorage.setOrCreate(StorageKeys.PLAYBACK_REV, nextRev);
+    }
+    if (domainChanges.filter || AppStorage.get<number>(StorageKeys.FILTER_REV) === undefined) {
+      AppStorage.setOrCreate(StorageKeys.FILTER_REV, nextRev);
+    }
+    if (domainChanges.general || AppStorage.get<number>(StorageKeys.GENERAL_REV) === undefined) {
+      AppStorage.setOrCreate(StorageKeys.GENERAL_REV, nextRev);
+    }
+    AppStorage.setOrCreate(StorageKeys.SETTINGS_REV, nextRev);
   }
 
   // ===================== Cookie & WBI =====================
