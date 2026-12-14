@@ -1,4 +1,5 @@
 import { resolveListColumns, resolvePagePad } from '../../common/Adaptive';
+import { ArrayDataSource } from '../../common/ArrayDataSource';
 import {
   EmptyStateView,
   FloatingBarSpec,
@@ -104,17 +105,17 @@ export struct SearchPage {
   @State private hotWords: string[] = [];
   @State private autoFocusInput: boolean = false;
   @State private history: string[] = [];
-  @State private videos: VideoCardItem[] = [];
-  @State private bangumis: BangumiCardItem[] = [];
-  @State private lives: VideoCardItem[] = [];
-  @State private ups: SearchUpItem[] = [];
+  @State @Watch('syncVideoDataSource') private videos: VideoCardItem[] = [];
+  @State @Watch('syncBangumiDataSource') private bangumis: BangumiCardItem[] = [];
+  @State @Watch('syncLiveDataSource') private lives: VideoCardItem[] = [];
+  @State @Watch('syncUpDataSource') private ups: SearchUpItem[] = [];
   @State private searched: boolean = false;
   @State private loading: boolean = false;
   @State private errorMsg: string = '';
   @State private filterBarOpen: boolean = false;
   @State private tabPopupOpen: boolean = false;
-  @State private includeKw: string = '';
-  @State private excludeKw: string = '';
+  @State @Watch('syncVideoDataSource') private includeKw: string = '';
+  @State @Watch('syncVideoDataSource') private excludeKw: string = '';
   @State private immersiveHeaderH: number = 0;
   // 底部搜索圆钮一镜到底弹出扩充转场态（仅在 PUSH/POP 约 300ms 转场期间激活，驻留期零额外开销）
   @State private heroActive: boolean = false;
@@ -162,6 +163,26 @@ export struct SearchPage {
   private suggestTimer: number = -1;
   private focusTimer: number = -1;
   private focusFallbackTimer: number = -1;
+  private readonly videoDataSource: ArrayDataSource<VideoCardItem> = new ArrayDataSource<VideoCardItem>();
+  private readonly bangumiDataSource: ArrayDataSource<BangumiCardItem> = new ArrayDataSource<BangumiCardItem>();
+  private readonly liveDataSource: ArrayDataSource<VideoCardItem> = new ArrayDataSource<VideoCardItem>();
+  private readonly upDataSource: ArrayDataSource<SearchUpItem> = new ArrayDataSource<SearchUpItem>();
+
+  private syncVideoDataSource(): void {
+    this.videoDataSource.sync(this.filteredResultVideos(), (v: VideoCardItem) => v.id);
+  }
+
+  private syncBangumiDataSource(): void {
+    this.bangumiDataSource.sync(this.bangumis, (b: BangumiCardItem) => String(b.seasonId));
+  }
+
+  private syncLiveDataSource(): void {
+    this.liveDataSource.sync(this.lives, (lv: VideoCardItem) => lv.id);
+  }
+
+  private syncUpDataSource(): void {
+    this.upDataSource.sync(this.ups, (u: SearchUpItem) => String(u.mid));
+  }
 
   aboutToAppear(): void {
     this.pageDisposed = false;
@@ -1335,7 +1356,7 @@ export struct SearchPage {
             header: () => { this.featuredBangumiHeader(); },
             footer: () => { this.videoLoadMoreFooter(); }
           }) {
-            ForEach(this.filteredResultVideos(), (item: VideoCardItem) => {
+            LazyForEach(this.videoDataSource, (item: VideoCardItem) => {
               ListItem() {
                 VideoCardView({
                   item: item,
@@ -1349,10 +1370,12 @@ export struct SearchPage {
                     this.openUp(v.ownerMid, v.ownerName, v.ownerFace);
                   }
                 })
+                  .reuseId('search_video_card')
               }
             }, (item: VideoCardItem) => item.id)
           }
         }
+        .cachedCount(6)
         .lanes(resolveListColumns(this.winWidthVp), 10)
         .contentStartOffset(immersive ? this.immersiveTopOffset() : 0)
         .layoutWeight(immersive ? 0 : 1)
@@ -1378,12 +1401,13 @@ export struct SearchPage {
         .justifyContent(FlexAlign.Center)
       } else {
         List({ space: 10 }) {
-          ForEach(this.bangumis, (b: BangumiCardItem) => {
+          LazyForEach(this.bangumiDataSource, (b: BangumiCardItem) => {
             ListItem() {
               this.bangumiCardItemView(b, false)
             }
           }, (b: BangumiCardItem) => String(b.seasonId))
         }
+        .cachedCount(6)
         .lanes(resolveListColumns(this.winWidthVp), 10)
         .contentStartOffset(immersive ? this.immersiveTopOffset() : 0)
         .layoutWeight(immersive ? 0 : 1)
@@ -1404,7 +1428,7 @@ export struct SearchPage {
         .justifyContent(FlexAlign.Center)
       } else {
         List({ space: 10 }) {
-          ForEach(this.lives, (lv: VideoCardItem) => {
+          LazyForEach(this.liveDataSource, (lv: VideoCardItem) => {
             ListItem() {
               VideoCardView({
                 item: lv,
@@ -1415,9 +1439,11 @@ export struct SearchPage {
                   this.openVideo(v, gid);
                 }
               })
+                .reuseId('search_live_card')
             }
           }, (lv: VideoCardItem) => lv.id)
         }
+        .cachedCount(6)
         .lanes(resolveListColumns(this.winWidthVp), 10)
         .contentStartOffset(immersive ? this.immersiveTopOffset() : 0)
         .layoutWeight(immersive ? 0 : 1)
@@ -1442,7 +1468,7 @@ export struct SearchPage {
         .justifyContent(FlexAlign.Center)
       } else {
         List({ space: 10 }) {
-          ForEach(this.ups, (up: SearchUpItem) => {
+          LazyForEach(this.upDataSource, (up: SearchUpItem) => {
             ListItem() {
               Row({ space: 12 }) {
                 Image(up.face)
@@ -1487,6 +1513,7 @@ export struct SearchPage {
             }
           }, (up: SearchUpItem) => String(up.mid))
         }
+        .cachedCount(6)
         .lanes(resolveListColumns(this.winWidthVp), 10)
         .contentStartOffset(immersive ? this.immersiveTopOffset() : 0)
         .layoutWeight(immersive ? 0 : 1)
@@ -2287,7 +2314,7 @@ export struct SearchPage {
                   header: () => { this.featuredBangumiHeader(); },
                   footer: () => { this.videoLoadMoreFooter(); }
                 }) {
-                  ForEach(this.filteredResultVideos(), (item: VideoCardItem) => {
+                  LazyForEach(this.videoDataSource, (item: VideoCardItem) => {
                     ListItem() {
                       VideoCardView({
                         item: item,
@@ -2307,11 +2334,13 @@ export struct SearchPage {
                           this.handleSearchNotInterested(v, reason);
                         }
                       })
+                        .reuseId('search_video_card_wide')
                     }
                   }, (item: VideoCardItem) => item.id)
                 }
                 .padding({ top: this.filterBarOpen ? 44 : 0 })
               }
+              .cachedCount(6)
               .lanes(resolveListColumns(this.winWidthVp), 10)
               .contentStartOffset(this.topInset + 100)
               .layoutWeight(1)
@@ -2334,12 +2363,13 @@ export struct SearchPage {
               .layoutWeight(1)
             } else {
               List({ space: 10 }) {
-                ForEach(this.bangumis, (b: BangumiCardItem) => {
+                LazyForEach(this.bangumiDataSource, (b: BangumiCardItem) => {
                   ListItem() {
                     this.bangumiCardItemView(b, false)
                   }
                 }, (b: BangumiCardItem) => String(b.seasonId))
               }
+              .cachedCount(6)
               .lanes(resolveListColumns(this.winWidthVp), 10)
               .contentStartOffset(this.resultTopPad())
               .contentEndOffset(this.searchListBottomPad())
@@ -2358,7 +2388,7 @@ export struct SearchPage {
               .layoutWeight(1)
             } else {
               List({ space: 10 }) {
-                ForEach(this.lives, (lv: VideoCardItem) => {
+                LazyForEach(this.liveDataSource, (lv: VideoCardItem) => {
                   ListItem() {
                     VideoCardView({
                       item: lv,
@@ -2375,9 +2405,11 @@ export struct SearchPage {
                         this.handleSearchNotInterested(v, reason);
                       }
                     })
+                      .reuseId('search_live_card_wide')
                   }
                 }, (lv: VideoCardItem) => lv.id)
               }
+              .cachedCount(6)
               .lanes(resolveListColumns(this.winWidthVp), 10)
               .contentStartOffset(this.resultTopPad())
               .contentEndOffset(this.bottomInset + 20)
@@ -2400,7 +2432,7 @@ export struct SearchPage {
               .layoutWeight(1)
             } else {
               List({ space: 10 }) {
-                ForEach(this.ups, (up: SearchUpItem) => {
+                LazyForEach(this.upDataSource, (up: SearchUpItem) => {
                   ListItem() {
                     Row({ space: 12 }) {
                       Image(up.face)
@@ -2445,6 +2477,7 @@ export struct SearchPage {
                   }
                 }, (up: SearchUpItem) => String(up.mid))
               }
+              .cachedCount(6)
               .lanes(resolveListColumns(this.winWidthVp), 10)
               .contentStartOffset(this.resultTopPad())
               .contentEndOffset(this.bottomInset + 20)

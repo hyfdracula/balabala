@@ -27,6 +27,7 @@ import {
 } from '../entry/src/main/ets/common/DockConfig.ets';
 import { ANIM_SPEED_BALANCED, ANIM_SPEED_ELEGANT, ANIM_SPEED_FAST, BloomWaveTracker, Motion } from '../entry/src/main/ets/common/Motion.ets';
 import { darkFloatingGlassTintAlpha, floatingGlassInvertAllowed } from '../entry/src/main/ets/common/GlassPolicy.ets';
+import { ArrayDataSource, computeVariableViewportWindow } from '../entry/src/main/ets/common/ArrayDataSource.ets';
 import { PlayerSessionScope, TimerBag, TimerScheduler } from '../entry/src/main/ets/feature/player/PlayerSessionScope.ets';
 import { SafeArea } from '../entry/src/main/ets/common/SafeArea.ets';
 import { isDolbyVisionCodec, isDolbyVisionQuality, isDolbyVisionTrack, isHdrCodec, isHdrQuality, isHdrTrack } from '../entry/src/main/ets/core/api/BiliVideoApi.ets';
@@ -1335,5 +1336,76 @@ describe('PlayerSessionScope & TimerBag lifecycle and session-switch cancellatio
     scope.scheduleSession('late.session', 10, () => hits.push('late-session'));
     assert.equal(sched.timeouts.size, 0);
     assert.deepEqual(hits, ['sleep-tick', 'page-hero', 's2-prewarm']);
+  });
+});
+
+describe('ArrayDataSource incremental sync and variable-height viewport windowing', () => {
+  it('emits no-op on identical list, onDataAdd on tail pagination, onDataChange on item update, and reload on reorder/delete', () => {
+    interface Row { id: string; likes: number; }
+    const events: string[] = [];
+    const listener = {
+      onDataReloaded: () => events.push('reload'),
+      onDataAdd: (idx: number) => events.push('add:' + idx),
+      onDataChange: (idx: number) => events.push('change:' + idx),
+      onDataDelete: (idx: number) => events.push('del:' + idx),
+      onDataMove: (f: number, t: number) => events.push('move:' + f + '->' + t),
+      onDatasetChange: () => events.push('dataset')
+    };
+    const keyOf = (r: Row): string => r.id;
+    const a: Row = { id: 'a', likes: 1 };
+    const b: Row = { id: 'b', likes: 2 };
+    const c: Row = { id: 'c', likes: 3 };
+    const ds = new ArrayDataSource<Row>();
+    ds.registerDataChangeListener(listener as unknown as DataChangeListener);
+
+    // Initial populate -> reload
+    ds.sync([a, b], keyOf);
+    assert.deepEqual(events, ['reload']);
+    assert.equal(ds.totalCount(), 2);
+
+    // Identical refs & keys -> silent no-op
+    events.length = 0;
+    ds.sync([a, b], keyOf);
+    assert.deepEqual(events, []);
+
+    // Tail pagination append -> surgical onDataAdd only
+    events.length = 0;
+    ds.sync([a, b, c], keyOf);
+    assert.deepEqual(events, ['add:2']);
+    assert.equal(ds.getData(2).id, 'c');
+
+    // In-place item mutation (like toggle) -> surgical onDataChange
+    events.length = 0;
+    const b2: Row = { id: 'b', likes: 3 };
+    ds.sync([a, b2, c], keyOf);
+    assert.deepEqual(events, ['change:1']);
+    assert.equal(ds.getData(1).likes, 3);
+
+    // Reorder/delete -> full reload
+    events.length = 0;
+    ds.sync([c, a], keyOf);
+    assert.deepEqual(events, ['reload']);
+    assert.equal(ds.totalCount(), 2);
+  });
+
+  it('computes accurate visible slice and top/bottom spacer heights for long variable-height columns', () => {
+    // Short list below threshold mounts everything with zero spacers
+    const shortWin = computeVariableViewportWindow([100, 120, 140], 10, 0, 800, 400, 14);
+    assert.deepEqual(shortWin, { startIdx: 0, endIdx: 3, topSpacerVp: 0, bottomSpacerVp: 0 });
+
+    // 40 cards of 200vp + 10vp gap = 210vp pitch -> total 8390vp
+    const heights: number[] = new Array<number>(40).fill(200);
+    const mid = computeVariableViewportWindow(heights, 10, 3000, 800, 400, 14);
+    assert.ok(mid.startIdx > 8 && mid.startIdx <= 13, 'unmounts cards well above viewport: ' + mid.startIdx);
+    assert.ok(mid.endIdx >= 19 && mid.endIdx < 26, 'unmounts cards well below viewport: ' + mid.endIdx);
+    assert.ok(mid.topSpacerVp > 2000, 'top spacer preserves scroll offset');
+    assert.ok(mid.bottomSpacerVp > 2000, 'bottom spacer preserves scrollbar height');
+
+    // Total height (topSpacer + gap + mountedCards + gap + bottomSpacer) matches original total height
+    const mountedCount = mid.endIdx - mid.startIdx;
+    const mountedH = mountedCount * 200 + (mountedCount - 1) * 10;
+    const reconstructedTotal = mid.topSpacerVp + 10 + mountedH + 10 + mid.bottomSpacerVp;
+    const exactTotal = 40 * 200 + 39 * 10;
+    assert.equal(reconstructedTotal, exactTotal);
   });
 });

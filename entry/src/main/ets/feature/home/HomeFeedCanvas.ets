@@ -3,6 +3,7 @@ import {
   resolveBangumiColumns,
   resolvePagePad
 } from '../../common/Adaptive';
+import { computeVariableViewportWindow, ViewportWindowSlice } from '../../common/ArrayDataSource';
 import { ChargeContentLabel, ChargeCoverBadge } from '../../common/ChargeContentLabel';
 import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
 import { DiagLog } from '../../common/DiagLog';
@@ -183,7 +184,8 @@ export struct HomeFeedCanvas {
   @State private subIdStr: string = 'popular';
   @State private subIdNum: number = 0;
   @State private items: VideoCardItem[] = [];
-  @State private bangumis: BangumiCardItem[] = [];
+  @State @Watch('onBangumiListChange') private bangumis: BangumiCardItem[] = [];
+  @State private bangumiWindow: ViewportWindowSlice = { startIdx: 0, endIdx: 24, topSpacerVp: 0, bottomSpacerVp: 0 };
   @State private loading: boolean = false;
   @State private refreshing: boolean = false;
   @State private loadingMore: boolean = false;
@@ -543,6 +545,64 @@ export struct HomeFeedCanvas {
     return (100 / cols).toFixed(4) + '%';
   }
 
+  private bangumiColsCount(): number {
+    return Math.max(1, resolveBangumiColumns(this.feedWinWidthVp));
+  }
+
+  private bangumiRowEstHeight(): number {
+    const cols: number = this.bangumiColsCount();
+    const usableW: number = Math.max(240, this.feedWinWidthVp - (this.pagePadVp() - 4) * 2);
+    const cellW: number = Math.max(72, usableW / cols - 8);
+    return Math.round(cellW / 0.74 + 5 + 34 * Math.max(1.0, Math.min(1.4, this.effectiveFontScale)) + 12);
+  }
+
+  private onBangumiListChange(): void {
+    this.syncBangumiWindow(this.lastScrollY, true);
+  }
+
+  private syncBangumiWindow(scrollY: number, force: boolean): void {
+    if (this.tabId !== 'bangumi') {
+      return;
+    }
+    const cols: number = this.bangumiColsCount();
+    const totalRows: number = Math.ceil(this.bangumis.length / cols);
+    if (totalRows === 0) {
+      if (this.bangumiWindow.endIdx !== 0 || this.bangumiWindow.startIdx !== 0) {
+        this.bangumiWindow = { startIdx: 0, endIdx: 0, topSpacerVp: 0, bottomSpacerVp: 0 };
+      }
+      return;
+    }
+    const rowH: number = this.bangumiRowEstHeight();
+    const heights: number[] = new Array<number>(totalRows);
+    for (let r = 0; r < totalRows; r++) {
+      heights[r] = rowH;
+    }
+    const vpH: number = this.scrollViewportH > 160 ? this.scrollViewportH : 780;
+    const topOff: number = FloatingBarSpec.contentTopPad(this.topInset, this.hasSubBar());
+    const relY: number = Math.max(0, scrollY - topOff);
+    const next: ViewportWindowSlice = computeVariableViewportWindow(heights, 0, relY, vpH, Math.max(vpH * 1.1, 680), 8);
+    if (force || next.startIdx !== this.bangumiWindow.startIdx || next.endIdx !== this.bangumiWindow.endIdx ||
+      Math.abs(next.topSpacerVp - this.bangumiWindow.topSpacerVp) >= 2 ||
+      Math.abs(next.bottomSpacerVp - this.bangumiWindow.bottomSpacerVp) >= 2) {
+      this.bangumiWindow = next;
+    }
+  }
+
+  private visibleBangumiIndices(): number[] {
+    const total: number = this.bangumis.length;
+    if (total === 0) {
+      return [];
+    }
+    const cols: number = this.bangumiColsCount();
+    const startItem: number = Math.max(0, this.bangumiWindow.startIdx * cols);
+    const endItem: number = Math.min(total, this.bangumiWindow.endIdx * cols);
+    const out: number[] = [];
+    for (let i = startItem; i < endItem; i++) {
+      out.push(i);
+    }
+    return out;
+  }
+
   private captureWinWidthAnchor(prevWinW: number, prevFeedW: number, nextWinW: number): void {
     this.pendingResizeHasAnchor = false;
     if (this.tabId === 'bangumi') {
@@ -649,6 +709,7 @@ export struct HomeFeedCanvas {
   /** 分块渐进可视窗裁剪：滑动期每次按 1 行（2~3 张卡片）小步长配合 @Reusable 池就地复用，彻底消除整批建树/销毁引发的瞬时掉帧 */
   private syncViewportWindow(scrollY: number, force: boolean, layoutOverride?: string): void {
     if (this.tabId === 'bangumi') {
+      this.syncBangumiWindow(scrollY, force);
       return;
     }
     const gridLen: number = this.gridCountFast();
@@ -1633,102 +1694,117 @@ export struct HomeFeedCanvas {
               }
             })
           } else if (this.tabId === 'bangumi') {
-            // 番剧 / 国创 / 纪录片 / 电影 / 电视剧 自适应海报网格（同步支持条目入场动效）
-            Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
-              ForEach(this.bangumis, (b: BangumiCardItem, bIdx: number) => {
-                Column({ space: 5 }) {
-                  Stack({ alignContent: Alignment.BottomStart }) {
-                    Image(b.cover)
-                      .id('hl_home_bgm_' + b.seasonId + '_' + this.subIdNum)
-                      .width('100%')
-                      .aspectRatio(0.74)
-                      .objectFit(ImageFit.Cover)
-                      .autoResize(true)
-                      .draggable(false)
-                      .borderRadius(Tokens.rMd)
-                      .backgroundColor(Tokens.surface2)
-                    if (b.badge !== '') {
-                      Text(b.badge)
-                        .fontSize(10)
-                        .maxFontScale(1.15)
-                        .maxLines(1)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor('#FFFFFF')
-                        .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                        .borderRadius(6)
-                        .backgroundColor(Tokens.accent)
-                        .position({ right: 5, top: 5 })
-                    }
-                    Row({ space: 4 }) {
-                      Text(b.indexShow !== '' ? b.indexShow : b.desc)
-                        .fontSize(10)
-                        .maxFontScale(1.15)
-                        .fontColor('#F2FFFFFF')
-                        .maxLines(1)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        .constraintSize({ minWidth: 0 })
-                        .layoutWeight(1)
-                      if (b.score !== '') {
-                        Text(b.score)
-                          .fontSize(11)
+            // 番剧 / 国创 / 纪录片 / 电影 / 电视剧 视窗虚拟化海报网格（长列表仅挂载可见及预加载行）
+            Column() {
+              if (this.bangumiWindow.topSpacerVp > 0) {
+                Blank().height(this.bangumiWindow.topSpacerVp)
+              }
+              Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
+                ForEach(this.visibleBangumiIndices(), (bIdx: number) => {
+                  Column({ space: 5 }) {
+                    Stack({ alignContent: Alignment.BottomStart }) {
+                      Image(this.bangumis[bIdx].cover)
+                        .id('hl_home_bgm_' + this.bangumis[bIdx].seasonId + '_' + this.subIdNum)
+                        .width('100%')
+                        .aspectRatio(0.74)
+                        .objectFit(ImageFit.Cover)
+                        .autoResize(true)
+                        .draggable(false)
+                        .borderRadius(Tokens.rMd)
+                        .backgroundColor(Tokens.surface2)
+                      if (this.bangumis[bIdx].badge !== '') {
+                        Text(this.bangumis[bIdx].badge)
+                          .fontSize(10)
                           .maxFontScale(1.15)
                           .maxLines(1)
-                          .fontWeight(FontWeight.Bold)
-                          .fontColor('#FFB830')
-                          .flexShrink(0)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor('#FFFFFF')
+                          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                          .borderRadius(6)
+                          .backgroundColor(Tokens.accent)
+                          .position({ right: 5, top: 5 })
                       }
+                      Row({ space: 4 }) {
+                        Text(this.bangumis[bIdx].indexShow !== '' ? this.bangumis[bIdx].indexShow : this.bangumis[bIdx].desc)
+                          .fontSize(10)
+                          .maxFontScale(1.15)
+                          .fontColor('#F2FFFFFF')
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          .constraintSize({ minWidth: 0 })
+                          .layoutWeight(1)
+                        if (this.bangumis[bIdx].score !== '') {
+                          Text(this.bangumis[bIdx].score)
+                            .fontSize(11)
+                            .maxFontScale(1.15)
+                            .maxLines(1)
+                            .fontWeight(FontWeight.Bold)
+                            .fontColor('#FFB830')
+                            .flexShrink(0)
+                        }
+                      }
+                      .width('100%')
+                      .padding({ left: 6, right: 6, top: 14, bottom: 5 })
+                      .borderRadius({ bottomLeft: Tokens.rMd, bottomRight: Tokens.rMd })
+                      .linearGradient({
+                        angle: 180,
+                        colors: [['#00000000', 0.0], ['#C4000000', 1.0]]
+                      })
                     }
                     .width('100%')
-                    .padding({ left: 6, right: 6, top: 14, bottom: 5 })
-                    .borderRadius({ bottomLeft: Tokens.rMd, bottomRight: Tokens.rMd })
-                    .linearGradient({
-                      angle: 180,
-                      colors: [['#00000000', 0.0], ['#C4000000', 1.0]]
-                    })
-                  }
-                  .width('100%')
-                  .clip(true)
+                    .clip(true)
 
-                  Text(b.title)
-                    .fontSize(Tokens.fsCaption)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(Tokens.fg)
-                    .maxLines(2)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    .width('100%')
-                }
-                .width(this.bangumiItemWidthPercent())
-                .padding({ left: 4, right: 4, bottom: 12 })
-                .opacity((bIdx < Motion.BLOOM_MAX_ITEMS && this.bloomSession > 0 && Motion.isItemEnterAnimEnabled(this.itemEnterAnim) && !this.listEntered) ? 0 : 1)
-                .animation((bIdx < Motion.BLOOM_MAX_ITEMS && this.bloomSession > 0 && Motion.isItemEnterAnimEnabled(this.itemEnterAnim) && this.listEntered)
-                  ? Motion.itemEnterOpacityAnim(bIdx * 52, this.motionMode, this.itemEnterAnim)
-                  : null)
-                .scale({
-                  x: (bIdx < Motion.BLOOM_MAX_ITEMS && this.bloomSession > 0 && Motion.isItemEnterAnimEnabled(this.itemEnterAnim) && !this.listEntered)
-                    ? Motion.itemEnterStartScale(this.itemEnterAnim) : 1,
-                  y: (bIdx < Motion.BLOOM_MAX_ITEMS && this.bloomSession > 0 && Motion.isItemEnterAnimEnabled(this.itemEnterAnim) && !this.listEntered)
-                    ? Motion.itemEnterStartScale(this.itemEnterAnim) : 1
-                })
-                .translate({
-                  y: (bIdx < Motion.BLOOM_MAX_ITEMS && this.bloomSession > 0 && Motion.isItemEnterAnimEnabled(this.itemEnterAnim) && !this.listEntered)
-                    ? Motion.itemEnterStartLift(this.itemEnterAnim) : 0
-                })
-                .animation((bIdx < Motion.BLOOM_MAX_ITEMS && this.bloomSession > 0 && Motion.isItemEnterAnimEnabled(this.itemEnterAnim) && this.listEntered)
-                  ? Motion.itemEnterTransformAnim(bIdx * 52, this.motionMode, this.itemEnterAnim)
-                  : null)
-                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
-                .onTouch((ev: TouchEvent) => {
-                  if (ev.type === TouchType.Down) {
-                    PlayPreloadCache.warmBangumi(b.seasonId, b.epId, true);
-                  } else if (ev.type === TouchType.Cancel) {
-                    PlayPreloadCache.cancelTouchBangumi(b.seasonId, b.epId);
+                    Text(this.bangumis[bIdx].title)
+                      .fontSize(Tokens.fsCaption)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.fg)
+                      .maxLines(2)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .width('100%')
                   }
-                })
-                .onClick(() => {
-                  Haptics.tap();
-                  this.openBangumi(b, 'hl_home_bgm_' + b.seasonId + '_' + this.subIdNum);
-                })
-              }, (b: BangumiCardItem) => 'bgm_' + b.seasonId + '_' + this.subIdNum)
+                  .width(this.bangumiItemWidthPercent())
+                  .padding({ left: 4, right: 4, bottom: 12 })
+                  .opacity((bIdx < Motion.BLOOM_MAX_ITEMS && this.bloomSession > 0 && Motion.isItemEnterAnimEnabled(this.itemEnterAnim) && !this.listEntered) ? 0 : 1)
+                  .animation((bIdx < Motion.BLOOM_MAX_ITEMS && this.bloomSession > 0 && Motion.isItemEnterAnimEnabled(this.itemEnterAnim) && this.listEntered)
+                    ? Motion.itemEnterOpacityAnim(bIdx * 52, this.motionMode, this.itemEnterAnim)
+                    : null)
+                  .scale({
+                    x: (bIdx < Motion.BLOOM_MAX_ITEMS && this.bloomSession > 0 && Motion.isItemEnterAnimEnabled(this.itemEnterAnim) && !this.listEntered)
+                      ? Motion.itemEnterStartScale(this.itemEnterAnim) : 1,
+                    y: (bIdx < Motion.BLOOM_MAX_ITEMS && this.bloomSession > 0 && Motion.isItemEnterAnimEnabled(this.itemEnterAnim) && !this.listEntered)
+                      ? Motion.itemEnterStartScale(this.itemEnterAnim) : 1
+                  })
+                  .translate({
+                    y: (bIdx < Motion.BLOOM_MAX_ITEMS && this.bloomSession > 0 && Motion.isItemEnterAnimEnabled(this.itemEnterAnim) && !this.listEntered)
+                      ? Motion.itemEnterStartLift(this.itemEnterAnim) : 0
+                  })
+                  .animation((bIdx < Motion.BLOOM_MAX_ITEMS && this.bloomSession > 0 && Motion.isItemEnterAnimEnabled(this.itemEnterAnim) && this.listEntered)
+                    ? Motion.itemEnterTransformAnim(bIdx * 52, this.motionMode, this.itemEnterAnim)
+                    : null)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                  .onTouch((ev: TouchEvent) => {
+                    if (bIdx < this.bangumis.length) {
+                      const bm: BangumiCardItem = this.bangumis[bIdx];
+                      if (ev.type === TouchType.Down) {
+                        PlayPreloadCache.warmBangumi(bm.seasonId, bm.epId, true);
+                      } else if (ev.type === TouchType.Cancel) {
+                        PlayPreloadCache.cancelTouchBangumi(bm.seasonId, bm.epId);
+                      }
+                    }
+                  })
+                  .onClick(() => {
+                    if (bIdx < this.bangumis.length) {
+                      const bm: BangumiCardItem = this.bangumis[bIdx];
+                      Haptics.tap();
+                      this.openBangumi(bm, 'hl_home_bgm_' + bm.seasonId + '_' + this.subIdNum);
+                    }
+                  })
+                }, (bIdx: number) => bIdx < this.bangumis.length ? ('bgm_' + this.bangumis[bIdx].seasonId + '_' + this.subIdNum) : ('bgm_empty_' + bIdx))
+              }
+              .width('100%')
+              if (this.bangumiWindow.bottomSpacerVp > 0) {
+                Blank().height(this.bangumiWindow.bottomSpacerVp)
+              }
             }
             .width('100%')
             .padding({ left: this.pagePadVp() - 4, right: this.pagePadVp() - 4 })

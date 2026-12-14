@@ -1,4 +1,5 @@
 import { resolveListColumns, resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
+import { ArrayDataSource } from '../../common/ArrayDataSource';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { ChargeContentLabel, ChargeCoverBadge, ChargeInlineBadge } from '../../common/ChargeContentLabel';
 import {
@@ -81,13 +82,26 @@ const UP_SERIES_ORDER_TABS: SegmentOption[] = [
 /**
  * UP 主空间页：资料头、右上角悬浮搜索、支持左右滑动切换的「视频 / 动态 / 专栏 / 合集」分类与合集快捷筛选。
  */
+interface UpVideoRowEntry {
+  key: string;
+  startIndex: number;
+  cols: number;
+  items: VideoCardItem[];
+}
+
+interface UpCollectionRowEntry {
+  key: string;
+  cols: number;
+  items: UpCollectionItem[];
+}
+
 @Component
 export struct UpSpacePage {
   @Consume('stack') stack: NavPathStack;
   @Prop param: UpSpaceRouteParam = { mid: 0, name: '', face: '' };
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
-  @StorageLink('winWidthVp') winWidthVp: number = 390;
+  @StorageLink('winWidthVp') @Watch('syncAllUpDataSources') winWidthVp: number = 390;
   @StorageLink('winHeightVp') winHeightVp: number = 844;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
@@ -116,31 +130,31 @@ export struct UpSpacePage {
   // 顶部搜索状态（移至右上角悬浮区）
   @State private searchActive: boolean = false;
   @State private searchDraft: string = '';
-  @State private searchKeyword: string = '';
+  @State @Watch('syncAllUpDataSources') private searchKeyword: string = '';
 
   // 视频页状态 + 快捷合集筛选状态
-  @State private videos: VideoCardItem[] = [];
+  @State @Watch('syncUpVideoRows') private videos: VideoCardItem[] = [];
   @State private videosHasMore: boolean = false;
   @State private videosLoadingMore: boolean = false;
   @State private videosTotalCount: number = 0;
   @State private sortBy: string = 'pubdate';
   @State private loading: boolean = true;
-  @State private videoCollectionFilter: UpCollectionItem | null = null;
+  @State @Watch('syncUpFilterVideoRows') private videoCollectionFilter: UpCollectionItem | null = null;
   @State private videoFilterOrder: string = 'default';
-  @State private videoFilterItems: VideoCardItem[] = [];
+  @State @Watch('syncUpFilterVideoRows') private videoFilterItems: VideoCardItem[] = [];
   @State private videoFilterLoading: boolean = false;
   @State private videoFilterLoadingMore: boolean = false;
   @State private videoFilterHasMore: boolean = false;
   @State private videoFilterTotal: number = 0;
 
   // 动态页状态
-  @State private dynamics: DynamicFeedItem[] = [];
+  @State @Watch('syncUpDynDs') private dynamics: DynamicFeedItem[] = [];
   @State private dynLoading: boolean = false;
   @State private dynLoadingMore: boolean = false;
   @State private dynHasMore: boolean = false;
 
   // 专栏页状态
-  @State private articles: UpArticleItem[] = [];
+  @State @Watch('syncUpArticleDs') private articles: UpArticleItem[] = [];
   @State private articlesLoading: boolean = false;
   @State private articlesLoadingMore: boolean = false;
   @State private articlesHasMore: boolean = false;
@@ -149,15 +163,15 @@ export struct UpSpacePage {
   @State private articleSource: string = 'web';
 
   // 合集与系列页状态
-  @State private collections: UpCollectionItem[] = [];
+  @State @Watch('syncUpColRows') private collections: UpCollectionItem[] = [];
   @State private collectionsLoading: boolean = false;
   @State private collectionsLoadingMore: boolean = false;
   @State private collectionsHasMore: boolean = false;
   @State private collectionsTotalCount: number = 0;
-  @State private collectionKindFilter: string = 'all'; // 'all' | 'season' | 'series'
-  @State private activeCollection: UpCollectionItem | null = null;
+  @State @Watch('syncUpColRows') private collectionKindFilter: string = 'all'; // 'all' | 'season' | 'series'
+  @State @Watch('syncUpColDetailRows') private activeCollection: UpCollectionItem | null = null;
   @State private colDetailOrder: string = 'default';
-  @State private colDetailVideos: VideoCardItem[] = [];
+  @State @Watch('syncUpColDetailRows') private colDetailVideos: VideoCardItem[] = [];
   @State private colDetailLoading: boolean = false;
   @State private colDetailLoadingMore: boolean = false;
   @State private colDetailHasMore: boolean = false;
@@ -193,6 +207,88 @@ export struct UpSpacePage {
   private collectionsPageNum: number = 1;
   private collectionsReqSeq: number = 0;
   private collectionsLoadedOnce: boolean = false;
+  private readonly upVideoRowsDs: ArrayDataSource<UpVideoRowEntry> = new ArrayDataSource<UpVideoRowEntry>();
+  private readonly upFilterVideoRowsDs: ArrayDataSource<UpVideoRowEntry> = new ArrayDataSource<UpVideoRowEntry>();
+  private readonly upColDetailRowsDs: ArrayDataSource<UpVideoRowEntry> = new ArrayDataSource<UpVideoRowEntry>();
+  private readonly upDynDs: ArrayDataSource<DynamicFeedItem> = new ArrayDataSource<DynamicFeedItem>();
+  private readonly upArticleDs: ArrayDataSource<UpArticleItem> = new ArrayDataSource<UpArticleItem>();
+  private readonly upColRowsDs: ArrayDataSource<UpCollectionRowEntry> = new ArrayDataSource<UpCollectionRowEntry>();
+
+  private buildVideoRowEntries(list: VideoCardItem[], prefix: string): UpVideoRowEntry[] {
+    const cols: number = Math.max(1, this.videoCols());
+    const rows: UpVideoRowEntry[] = [];
+    for (let i = 0; i < list.length; i += cols) {
+      const slice: VideoCardItem[] = list.slice(i, i + cols);
+      let idPart: string = '';
+      for (let j = 0; j < slice.length; j++) {
+        if (j > 0) {
+          idPart += '|';
+        }
+        idPart += slice[j].bvid + '_' + slice[j].id;
+      }
+      rows.push({
+        key: prefix + '_' + cols + '_' + i + '_' + idPart,
+        startIndex: i,
+        cols: cols,
+        items: slice
+      });
+    }
+    return rows;
+  }
+
+  private syncUpVideoRows(): void {
+    const rows: UpVideoRowEntry[] = this.buildVideoRowEntries(this.resolveVideoList('all'), this.resolveVideoKeyPrefix('all'));
+    this.upVideoRowsDs.sync(rows, (r: UpVideoRowEntry) => r.key);
+  }
+
+  private syncUpFilterVideoRows(): void {
+    const rows: UpVideoRowEntry[] = this.buildVideoRowEntries(this.resolveVideoList('filter'), this.resolveVideoKeyPrefix('filter'));
+    this.upFilterVideoRowsDs.sync(rows, (r: UpVideoRowEntry) => r.key);
+  }
+
+  private syncUpColDetailRows(): void {
+    const rows: UpVideoRowEntry[] = this.buildVideoRowEntries(this.resolveVideoList('colDetail'), this.resolveVideoKeyPrefix('colDetail'));
+    this.upColDetailRowsDs.sync(rows, (r: UpVideoRowEntry) => r.key);
+  }
+
+  private syncUpDynDs(): void {
+    this.upDynDs.sync(this.filteredDynamics(), (d: DynamicFeedItem) => d.id);
+  }
+
+  private syncUpArticleDs(): void {
+    this.upArticleDs.sync(this.filteredArticles(), (a: UpArticleItem) => (a.isOpus ? 'op_' : 'cv_') + a.id);
+  }
+
+  private syncUpColRows(): void {
+    const cols: number = Math.max(1, this.collectionCols());
+    const list: UpCollectionItem[] = this.filteredCollections();
+    const rows: UpCollectionRowEntry[] = [];
+    for (let i = 0; i < list.length; i += cols) {
+      const slice: UpCollectionItem[] = list.slice(i, i + cols);
+      let idPart: string = '';
+      for (let j = 0; j < slice.length; j++) {
+        if (j > 0) {
+          idPart += '|';
+        }
+        idPart += slice[j].kind + '_' + slice[j].id;
+      }
+      rows.push({
+        key: 'colr_' + cols + '_' + i + '_' + idPart,
+        cols: cols,
+        items: slice
+      });
+    }
+    this.upColRowsDs.sync(rows, (r: UpCollectionRowEntry) => r.key);
+  }
+
+  private syncAllUpDataSources(): void {
+    this.syncUpVideoRows();
+    this.syncUpFilterVideoRows();
+    this.syncUpColDetailRows();
+    this.syncUpDynDs();
+    this.syncUpArticleDs();
+    this.syncUpColRows();
+  }
   private colDetailPageNum: number = 1;
   private colDetailReqSeq: number = 0;
 
@@ -1978,63 +2074,78 @@ export struct UpSpacePage {
     return 'upv';
   }
 
-  /** 复用的视频网格/单列渲染（直接读取响应式列表状态，避免 @Builder 值传递导致分页追加不刷新） */
+  private resolveVideoDataSource(mode: string): ArrayDataSource<UpVideoRowEntry> {
+    if (mode === 'filter') {
+      return this.upFilterVideoRowsDs;
+    }
+    if (mode === 'colDetail') {
+      return this.upColDetailRowsDs;
+    }
+    return this.upVideoRowsDs;
+  }
+
+  /** 虚拟化视频网格/单列行渲染（LazyForEach + @Reusable VideoCardView，仅构建视口附近卡片） */
   @Builder
   videoListContent(mode: string, attachPlaylist: boolean) {
-    if (this.videoCols() <= 1) {
-      ForEach(this.resolveVideoList(mode), (item: VideoCardItem, idx: number) => {
-        VideoCardView({
-          item: item,
-          columns: 1,
-          entered: true,
-          onOpen: (v: VideoCardItem) => {
-            if (attachPlaylist) {
-              this.openVideoItem(v, this.resolveVideoList(mode), idx);
-            } else {
-              this.openVideoItem(v);
+    LazyForEach(this.resolveVideoDataSource(mode), (row: UpVideoRowEntry) => {
+      ListItem() {
+        if (row.cols <= 1 && row.items.length > 0) {
+          VideoCardView({
+            item: row.items[0],
+            columns: 1,
+            entered: true,
+            onOpen: (v: VideoCardItem) => {
+              if (attachPlaylist) {
+                const list: VideoCardItem[] = this.resolveVideoList(mode);
+                const flatIdx: number = list.findIndex((x: VideoCardItem) => x.id === v.id);
+                this.openVideoItem(v, list, flatIdx >= 0 ? flatIdx : row.startIndex);
+              } else {
+                this.openVideoItem(v);
+              }
             }
-          }
-        })
-      }, (item: VideoCardItem) => this.resolveVideoKeyPrefix(mode) + '_' + item.bvid + '_' + item.id)
-    } else {
-      ForEach(this.chunkVideoRows(this.resolveVideoList(mode)), (rowItems: VideoCardItem[], rIdx: number) => {
-        Row({ space: 10 }) {
-          ForEach(rowItems, (item: VideoCardItem, cIdx: number) => {
-            Column() {
-              VideoCardView({
-                item: item,
-                columns: 1,
-                compactList: this.winWidthVp < 760,
-                entered: true,
-                onOpen: (v: VideoCardItem) => {
-                  if (attachPlaylist) {
-                    const flatIdx: number = rIdx * this.videoCols() + cIdx;
-                    this.openVideoItem(v, this.resolveVideoList(mode), flatIdx);
-                  } else {
-                    this.openVideoItem(v);
+          })
+            .reuseId('up_video_card_1col')
+        } else {
+          Row({ space: 10 }) {
+            ForEach(row.items, (item: VideoCardItem, cIdx: number) => {
+              Column() {
+                VideoCardView({
+                  item: item,
+                  columns: 1,
+                  compactList: this.winWidthVp < 760,
+                  entered: true,
+                  onOpen: (v: VideoCardItem) => {
+                    if (attachPlaylist) {
+                      const list: VideoCardItem[] = this.resolveVideoList(mode);
+                      const flatIdx: number = list.findIndex((x: VideoCardItem) => x.id === v.id);
+                      this.openVideoItem(v, list, flatIdx >= 0 ? flatIdx : (row.startIndex + cIdx));
+                    } else {
+                      this.openVideoItem(v);
+                    }
                   }
-                }
-              })
+                })
+                  .reuseId('up_video_card_grid')
+              }
+              .layoutWeight(1)
+            }, (item: VideoCardItem) => this.resolveVideoKeyPrefix(mode) + '_' + item.bvid + '_' + item.id)
+            if (row.items.length < row.cols) {
+              Blank().layoutWeight(row.cols - row.items.length)
             }
-            .layoutWeight(1)
-          }, (item: VideoCardItem) => this.resolveVideoKeyPrefix(mode) + '_' + item.bvid + '_' + item.id)
-          if (rowItems.length < this.videoCols()) {
-            Blank().layoutWeight(this.videoCols() - rowItems.length)
           }
+          .width('100%')
+          .alignItems(VerticalAlign.Top)
         }
-        .width('100%')
-        .alignItems(VerticalAlign.Top)
-      }, (rowItems: VideoCardItem[], rIdx: number) => this.resolveVideoKeyPrefix(mode) + '_r_' + rIdx + '_' + (rowItems.length > 0 ? rowItems[0].id : 'e') + '_' + rowItems.length + '_' + this.videoCols())
-    }
+      }
+    }, (row: UpVideoRowEntry) => row.key)
   }
 
   /** 页签 0：视频（含原搜索框位置的合集快捷筛选胶囊 + 排序条） */
   @Builder
   videoTabPane() {
-    Scroll(this.videoScroller) {
-      Column({ space: 10 }) {
-        // 原搜索框位置：横向合集快捷筛选胶囊（全部视频 + 各个合集/列表）
-        if (this.collections.length > 0) {
+    List({ space: 10, scroller: this.videoScroller }) {
+      // 原搜索框位置：横向合集快捷筛选胶囊（全部视频 + 各个合集/列表）
+      if (this.collections.length > 0) {
+        ListItem() {
           Scroll() {
             Row({ space: 7 }) {
               Text('全部视频')
@@ -2160,9 +2271,11 @@ export struct UpSpacePage {
             scrollBackward: NestedScrollMode.SELF_ONLY
           })
         }
+      }
 
-        // 排序与数量栏
-        if (this.videoCollectionFilter === null) {
+      // 排序与数量栏
+      if (this.videoCollectionFilter === null) {
+        ListItem() {
           Row({ space: 8 }) {
             Row() {
               SlidingSegment({
@@ -2192,15 +2305,19 @@ export struct UpSpacePage {
           }
           .width('100%')
           .alignItems(VerticalAlign.Center)
+        }
 
-          if (this.loading && this.videos.length === 0) {
+        if (this.loading && this.videos.length === 0) {
+          ListItem() {
             Column() {
               LoadingProgress().width(30).height(30).color(Tokens.accent)
             }
             .width('100%')
             .padding({ top: 56, bottom: 56 })
             .alignItems(HorizontalAlign.Center)
-          } else if (this.videos.length === 0) {
+          }
+        } else if (this.videos.length === 0) {
+          ListItem() {
             EmptyStateView({
               symbol: $r('sys.symbol.play_video'),
               title: this.searchKeyword.trim() !== '' ? ('未找到「' + this.searchKeyword.trim() + '」相关视频') : '暂无投稿视频',
@@ -2209,57 +2326,58 @@ export struct UpSpacePage {
                 this.clearSearchKeyword();
               }
             })
-          } else {
-            Column({ space: 10 }) {
-              this.videoListContent('all', false)
-
-              if (this.videosLoadingMore) {
-                Row({ space: 6 }) {
-                  LoadingProgress().width(16).height(16).color(Tokens.accent)
-                  Text('正在加载更多...')
-                    .fontSize(Tokens.fsCaption)
-                    .fontColor(Tokens.dim2)
-                }
-                .width('100%')
-                .justifyContent(FlexAlign.Center)
-                .alignItems(VerticalAlign.Center)
-                .padding({ top: 8, bottom: 4 })
-              } else if (this.videosHasMore) {
-                Row() {
-                  Text('上拉自动加载更多投稿')
-                    .fontSize(Tokens.fsCaption)
-                    .fontColor(Tokens.dim2)
-                    .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(Tokens.surface2)
-                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
-                    .onClick(() => {
-                      void this.loadVideos(false);
-                    })
-                }
-                .width('100%')
-                .justifyContent(FlexAlign.Center)
-                .padding({ top: 6 })
-                .onVisibleAreaChange([0.05, 0.5], (isExpanding: boolean, currentRatio: number) => {
-                  if (isExpanding && currentRatio >= 0.05) {
-                    this.maybeAutoLoadTab('video');
-                  }
-                })
-              } else if (this.videos.length > 0) {
-                Row() {
-                  Text('已加载全部投稿')
-                    .fontSize(11.5)
-                    .fontColor(Tokens.dim2)
-                }
-                .width('100%')
-                .justifyContent(FlexAlign.Center)
-                .padding({ top: 10, bottom: 4 })
-              }
-            }
-            .width('100%')
           }
         } else {
-          // 已选中具体合集快捷筛选
+          this.videoListContent('all', false)
+
+          ListItem() {
+            if (this.videosLoadingMore) {
+              Row({ space: 6 }) {
+                LoadingProgress().width(16).height(16).color(Tokens.accent)
+                Text('正在加载更多...')
+                  .fontSize(Tokens.fsCaption)
+                  .fontColor(Tokens.dim2)
+              }
+              .width('100%')
+              .justifyContent(FlexAlign.Center)
+              .alignItems(VerticalAlign.Center)
+              .padding({ top: 8, bottom: 4 })
+            } else if (this.videosHasMore) {
+              Row() {
+                Text('上拉自动加载更多投稿')
+                  .fontSize(Tokens.fsCaption)
+                  .fontColor(Tokens.dim2)
+                  .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.surface2)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                  .onClick(() => {
+                    void this.loadVideos(false);
+                  })
+              }
+              .width('100%')
+              .justifyContent(FlexAlign.Center)
+              .padding({ top: 6 })
+              .onVisibleAreaChange([0.05, 0.5], (isExpanding: boolean, currentRatio: number) => {
+                if (isExpanding && currentRatio >= 0.05) {
+                  this.maybeAutoLoadTab('video');
+                }
+              })
+            } else if (this.videos.length > 0) {
+              Row() {
+                Text('已加载全部投稿')
+                  .fontSize(11.5)
+                  .fontColor(Tokens.dim2)
+              }
+              .width('100%')
+              .justifyContent(FlexAlign.Center)
+              .padding({ top: 10, bottom: 4 })
+            }
+          }
+        }
+      } else {
+        // 已选中具体合集快捷筛选
+        ListItem() {
           Row({ space: 6 }) {
             Row() {
               SlidingSegment({
@@ -2318,15 +2436,19 @@ export struct UpSpacePage {
           }
           .width('100%')
           .alignItems(VerticalAlign.Center)
+        }
 
-          if (this.videoFilterLoading && this.videoFilterItems.length === 0) {
+        if (this.videoFilterLoading && this.videoFilterItems.length === 0) {
+          ListItem() {
             Column() {
               LoadingProgress().width(30).height(30).color(Tokens.accent)
             }
             .width('100%')
             .padding({ top: 56, bottom: 56 })
             .alignItems(HorizontalAlign.Center)
-          } else if (this.filteredVideosByKeyword(this.videoFilterItems).length === 0) {
+          }
+        } else if (this.filteredVideosByKeyword(this.videoFilterItems).length === 0) {
+          ListItem() {
             EmptyStateView({
               symbol: $r('sys.symbol.rectangle_stack'),
               title: this.searchKeyword.trim() !== ''
@@ -2341,70 +2463,63 @@ export struct UpSpacePage {
                 }
               }
             })
-          } else {
-            Column({ space: 10 }) {
-              this.videoListContent('filter', true)
+          }
+        } else {
+          this.videoListContent('filter', true)
 
-              if (this.videoFilterLoadingMore) {
-                Row({ space: 6 }) {
-                  LoadingProgress().width(16).height(16).color(Tokens.accent)
-                  Text('正在加载更多...')
-                    .fontSize(Tokens.fsCaption)
-                    .fontColor(Tokens.dim2)
-                }
-                .width('100%')
-                .justifyContent(FlexAlign.Center)
-                .padding({ top: 8, bottom: 4 })
-              } else if (this.videoFilterHasMore) {
-                Row() {
-                  Text('上拉自动加载更多视频')
-                    .fontSize(Tokens.fsCaption)
-                    .fontColor(Tokens.dim2)
-                    .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(Tokens.surface2)
-                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
-                    .onClick(() => {
-                      void this.loadVideoFilterCollection(false);
-                    })
-                }
-                .width('100%')
-                .justifyContent(FlexAlign.Center)
-                .padding({ top: 6 })
-                .onVisibleAreaChange([0.05, 0.5], (isExpanding: boolean, currentRatio: number) => {
-                  if (isExpanding && currentRatio >= 0.05) {
-                    this.maybeAutoLoadTab('video');
-                  }
-                })
-              } else {
-                Row() {
-                  Text('已加载该合集全部视频')
-                    .fontSize(11.5)
-                    .fontColor(Tokens.dim2)
-                }
-                .width('100%')
-                .justifyContent(FlexAlign.Center)
-                .padding({ top: 10, bottom: 4 })
+          ListItem() {
+            if (this.videoFilterLoadingMore) {
+              Row({ space: 6 }) {
+                LoadingProgress().width(16).height(16).color(Tokens.accent)
+                Text('正在加载更多...')
+                  .fontSize(Tokens.fsCaption)
+                  .fontColor(Tokens.dim2)
               }
+              .width('100%')
+              .justifyContent(FlexAlign.Center)
+              .padding({ top: 8, bottom: 4 })
+            } else if (this.videoFilterHasMore) {
+              Row() {
+                Text('上拉自动加载更多视频')
+                  .fontSize(Tokens.fsCaption)
+                  .fontColor(Tokens.dim2)
+                  .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.surface2)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                  .onClick(() => {
+                    void this.loadVideoFilterCollection(false);
+                  })
+              }
+              .width('100%')
+              .justifyContent(FlexAlign.Center)
+              .padding({ top: 6 })
+              .onVisibleAreaChange([0.05, 0.5], (isExpanding: boolean, currentRatio: number) => {
+                if (isExpanding && currentRatio >= 0.05) {
+                  this.maybeAutoLoadTab('video');
+                }
+              })
+            } else {
+              Row() {
+                Text('已加载该合集全部视频')
+                  .fontSize(11.5)
+                  .fontColor(Tokens.dim2)
+              }
+              .width('100%')
+              .justifyContent(FlexAlign.Center)
+              .padding({ top: 10, bottom: 4 })
             }
-            .width('100%')
           }
         }
-
-        Blank().height(this.tabBottomSafeHeight())
       }
-      .width('100%')
-      .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: this.tabPaneContentTopPad() })
-      .onSizeChange((_oldVal: SizeOptions, newVal: SizeOptions) => {
-        const h: number = Number(newVal.height ?? 0);
-        if (Number.isFinite(h) && h > 0) {
-          this.videoContentH = h;
-        }
-      })
+
     }
     .width('100%')
     .height('100%')
-    .align(Alignment.Top)
+    .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+    .contentStartOffset(this.tabPaneContentTopPad())
+    .contentEndOffset(this.tabBottomSafeHeight())
+    .cachedCount(6)
     .scrollBar(BarState.Off)
     .edgeEffect(EdgeEffect.None)
     .nestedScroll({
@@ -2417,38 +2532,26 @@ export struct UpSpacePage {
         this.videoViewH = h;
       }
     })
-    .onScrollFrameBegin((offset: number, _state: ScrollState): OnScrollFrameBeginHandlerResult => {
-      if (offset > 4) {
-        this.checkScrollAutoLoad('video', this.videoScroller, this.videoViewH, this.videoContentH, true);
-      }
-      return { offsetRemain: offset };
-    })
-    .onDidScroll(() => {
-      this.checkScrollAutoLoad('video', this.videoScroller, this.videoViewH, this.videoContentH, false);
-    })
-    .onScrollStop(() => {
-      this.checkScrollAutoLoad('video', this.videoScroller, this.videoViewH, this.videoContentH, false);
-    })
-    .onScrollEdge((side: Edge) => {
-      if (side === Edge.Bottom || side === Edge.End) {
-        this.maybeAutoLoadTab('video');
-      }
+    .onReachEnd(() => {
+      this.maybeAutoLoadTab('video');
     })
   }
 
   /** 页签 1：动态 */
   @Builder
   dynamicTabPane() {
-    Scroll(this.dynScroller) {
-      Column({ space: 10 }) {
-        if (this.dynLoading && this.dynamics.length === 0) {
+    List({ space: 10, scroller: this.dynScroller }) {
+      if (this.dynLoading && this.dynamics.length === 0) {
+        ListItem() {
           Column() {
             LoadingProgress().width(30).height(30).color(Tokens.accent)
           }
           .width('100%')
           .padding({ top: 56, bottom: 56 })
           .alignItems(HorizontalAlign.Center)
-        } else if (this.filteredDynamics().length === 0) {
+        }
+      } else if (this.filteredDynamics().length === 0) {
+        ListItem() {
           EmptyStateView({
             symbol: $r('sys.symbol.bolt'),
             title: this.searchKeyword.trim() !== '' ? ('未找到「' + this.searchKeyword.trim() + '」相关动态') : '暂无动态内容',
@@ -2457,9 +2560,11 @@ export struct UpSpacePage {
               this.clearSearchKeyword();
             }
           })
-        } else {
-          Column({ space: 10 }) {
-            ForEach(this.filteredDynamics(), (d: DynamicFeedItem) => {
+        }
+      } else {
+        LazyForEach(this.upDynDs, (d: DynamicFeedItem) => {
+          ListItem() {
+            Column() {
               Column({ space: 8 }) {
                 Row({ space: 8 }) {
                   Image(d.authorFace !== '' ? d.authorFace : this.upFaceUrl())
@@ -2877,8 +2982,15 @@ export struct UpSpacePage {
               .onClick(() => {
                 this.openDynamicDetail(d);
               })
-            }, (d: DynamicFeedItem) => d.id)
+              .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Center)
+          }
+        }, (d: DynamicFeedItem) => d.id)
 
+        if (this.dynLoadingMore || this.dynHasMore) {
+          ListItem() {
             if (this.dynLoadingMore) {
               Row({ space: 6 }) {
                 LoadingProgress().width(16).height(16).color(Tokens.accent)
@@ -2889,7 +3001,7 @@ export struct UpSpacePage {
               .width('100%')
               .justifyContent(FlexAlign.Center)
               .padding({ top: 8, bottom: 4 })
-            } else if (this.dynHasMore) {
+            } else {
               Row() {
                 Text('上拉自动加载更多动态')
                   .fontSize(Tokens.fsCaption)
@@ -2912,25 +3024,16 @@ export struct UpSpacePage {
               })
             }
           }
-          .width('100%')
-          .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
         }
-
-        Blank().height(this.tabBottomSafeHeight())
       }
-      .width('100%')
-      .alignItems(HorizontalAlign.Center)
-      .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: this.tabPaneContentTopPad() })
-      .onSizeChange((_oldVal: SizeOptions, newVal: SizeOptions) => {
-        const h: number = Number(newVal.height ?? 0);
-        if (Number.isFinite(h) && h > 0) {
-          this.dynContentH = h;
-        }
-      })
+
     }
     .width('100%')
     .height('100%')
-    .align(Alignment.Top)
+    .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+    .contentStartOffset(this.tabPaneContentTopPad())
+    .contentEndOffset(this.tabBottomSafeHeight())
+    .cachedCount(5)
     .scrollBar(BarState.Off)
     .edgeEffect(EdgeEffect.None)
     .nestedScroll({
@@ -2943,81 +3046,75 @@ export struct UpSpacePage {
         this.dynViewH = h;
       }
     })
-    .onScrollFrameBegin((offset: number, _state: ScrollState): OnScrollFrameBeginHandlerResult => {
-      if (offset > 4) {
-        this.checkScrollAutoLoad('dynamic', this.dynScroller, this.dynViewH, this.dynContentH, true);
-      }
-      return { offsetRemain: offset };
-    })
-    .onDidScroll(() => {
-      this.checkScrollAutoLoad('dynamic', this.dynScroller, this.dynViewH, this.dynContentH, false);
-    })
-    .onScrollStop(() => {
-      this.checkScrollAutoLoad('dynamic', this.dynScroller, this.dynViewH, this.dynContentH, false);
-    })
-    .onScrollEdge((side: Edge) => {
-      if (side === Edge.Bottom || side === Edge.End) {
-        this.maybeAutoLoadTab('dynamic');
-      }
+    .onReachEnd(() => {
+      this.maybeAutoLoadTab('dynamic');
     })
   }
 
   /** 页签 2：专栏 */
   @Builder
   articleTabPane() {
-    Scroll(this.articleScroller) {
-      Column({ space: 10 }) {
-        // 专栏排序与篇数栏
-        if (this.articleSource !== 'opus') {
-          Row({ space: 8 }) {
-            Row() {
-              SlidingSegment({
-                options: UP_ARTICLE_SORT_TABS,
-                selected: this.articleSortBy,
-                compact: true,
-                scrollable: true,
-                sizePreset: this.winWidthVp < 360 ? 'compact' : '',
-                floatingGlass: this.isSpaceImmersiveActive(),
-                inMaterialScope: false,
-                onSelect: (id: string) => {
-                  if (this.articleSortBy !== id) {
-                    this.articleSortBy = id;
-                    void this.loadArticles(true);
+    List({ space: 10, scroller: this.articleScroller }) {
+      // 专栏排序与篇数栏
+      if (this.articleSource !== 'opus') {
+        ListItem() {
+          Column() {
+            Row({ space: 8 }) {
+              Row() {
+                SlidingSegment({
+                  options: UP_ARTICLE_SORT_TABS,
+                  selected: this.articleSortBy,
+                  compact: true,
+                  scrollable: true,
+                  sizePreset: this.winWidthVp < 360 ? 'compact' : '',
+                  floatingGlass: this.isSpaceImmersiveActive(),
+                  inMaterialScope: false,
+                  onSelect: (id: string) => {
+                    if (this.articleSortBy !== id) {
+                      this.articleSortBy = id;
+                      void this.loadArticles(true);
+                    }
                   }
-                }
-              })
+                })
+              }
+              .layoutWeight(1)
+              .constraintSize({ minWidth: 0 })
+              if (this.searchKeyword.trim() !== '') {
+                Text('匹配 ' + this.filteredArticles().length + ' 篇')
+                  .fontSize(11.5)
+                  .maxFontScale(1.15)
+                  .maxLines(1)
+                  .fontColor(Tokens.dim2)
+                  .flexShrink(0)
+              } else if (this.articlesTotalCount > 0) {
+                Text('共 ' + this.articlesTotalCount + ' 篇')
+                  .fontSize(11.5)
+                  .maxFontScale(1.15)
+                  .maxLines(1)
+                  .fontColor(Tokens.dim2)
+                  .flexShrink(0)
+              }
             }
-            .layoutWeight(1)
-            .constraintSize({ minWidth: 0 })
-            if (this.searchKeyword.trim() !== '') {
-              Text('匹配 ' + this.filteredArticles().length + ' 篇')
-                .fontSize(11.5)
-                .maxFontScale(1.15)
-                .maxLines(1)
-                .fontColor(Tokens.dim2)
-                .flexShrink(0)
-            } else if (this.articlesTotalCount > 0) {
-              Text('共 ' + this.articlesTotalCount + ' 篇')
-                .fontSize(11.5)
-                .maxFontScale(1.15)
-                .maxLines(1)
-                .fontColor(Tokens.dim2)
-                .flexShrink(0)
-            }
+            .width('100%')
+            .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
+            .alignItems(VerticalAlign.Center)
           }
           .width('100%')
-          .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
-          .alignItems(VerticalAlign.Center)
+          .alignItems(HorizontalAlign.Center)
         }
+      }
 
-        if (this.articlesLoading && this.articles.length === 0) {
+      if (this.articlesLoading && this.articles.length === 0) {
+        ListItem() {
           Column() {
             LoadingProgress().width(30).height(30).color(Tokens.accent)
           }
           .width('100%')
           .padding({ top: 56, bottom: 56 })
           .alignItems(HorizontalAlign.Center)
-        } else if (this.filteredArticles().length === 0) {
+        }
+      } else if (this.filteredArticles().length === 0) {
+        ListItem() {
           EmptyStateView({
             symbol: $r('sys.symbol.doc_plaintext'),
             title: this.searchKeyword.trim() !== '' ? ('未找到「' + this.searchKeyword.trim() + '」相关专栏') : '暂无专栏文章',
@@ -3026,9 +3123,11 @@ export struct UpSpacePage {
               this.clearSearchKeyword();
             }
           })
-        } else {
-          Column({ space: 10 }) {
-            ForEach(this.filteredArticles(), (a: UpArticleItem) => {
+        }
+      } else {
+        LazyForEach(this.upArticleDs, (a: UpArticleItem) => {
+          ListItem() {
+            Column() {
               Column({ space: 8 }) {
                 Row({ space: 12 }) {
                   Column({ space: 6 }) {
@@ -3112,69 +3211,65 @@ export struct UpSpacePage {
               .onClick(() => {
                 this.openArticleDetail(a);
               })
-            }, (a: UpArticleItem) => (a.isOpus ? 'op_' : 'cv_') + a.id)
-
-            if (this.articlesLoadingMore) {
-              Row({ space: 6 }) {
-                LoadingProgress().width(16).height(16).color(Tokens.accent)
-                Text('正在加载更多...')
-                  .fontSize(Tokens.fsCaption)
-                  .fontColor(Tokens.dim2)
-              }
-              .width('100%')
-              .justifyContent(FlexAlign.Center)
-              .padding({ top: 8, bottom: 4 })
-            } else if (this.articlesHasMore) {
-              Row() {
-                Text('上拉自动加载更多专栏')
-                  .fontSize(Tokens.fsCaption)
-                  .fontColor(Tokens.dim2)
-                  .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.surface2)
-                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
-                  .onClick(() => {
-                    void this.loadArticles(false);
-                  })
-              }
-              .width('100%')
-              .justifyContent(FlexAlign.Center)
-              .padding({ top: 6 })
-              .onVisibleAreaChange([0.05, 0.5], (isExpanding: boolean, currentRatio: number) => {
-                if (isExpanding && currentRatio >= 0.05) {
-                  this.maybeAutoLoadTab('article');
-                }
-              })
-            } else if (this.articles.length > 0) {
-              Row() {
-                Text('已加载全部专栏')
-                  .fontSize(11.5)
-                  .fontColor(Tokens.dim2)
-              }
-              .width('100%')
-              .justifyContent(FlexAlign.Center)
-              .padding({ top: 10, bottom: 4 })
+              .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
             }
+            .width('100%')
+            .alignItems(HorizontalAlign.Center)
           }
-          .width('100%')
-          .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
-        }
+        }, (a: UpArticleItem) => (a.isOpus ? 'op_' : 'cv_') + a.id)
 
-        Blank().height(this.tabBottomSafeHeight())
-      }
-      .width('100%')
-      .alignItems(HorizontalAlign.Center)
-      .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: this.tabPaneContentTopPad() })
-      .onSizeChange((_oldVal: SizeOptions, newVal: SizeOptions) => {
-        const h: number = Number(newVal.height ?? 0);
-        if (Number.isFinite(h) && h > 0) {
-          this.articleContentH = h;
+        ListItem() {
+          if (this.articlesLoadingMore) {
+            Row({ space: 6 }) {
+              LoadingProgress().width(16).height(16).color(Tokens.accent)
+              Text('正在加载更多...')
+                .fontSize(Tokens.fsCaption)
+                .fontColor(Tokens.dim2)
+            }
+            .width('100%')
+            .justifyContent(FlexAlign.Center)
+            .padding({ top: 8, bottom: 4 })
+          } else if (this.articlesHasMore) {
+            Row() {
+              Text('上拉自动加载更多专栏')
+                .fontSize(Tokens.fsCaption)
+                .fontColor(Tokens.dim2)
+                .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Tokens.surface2)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                .onClick(() => {
+                  void this.loadArticles(false);
+                })
+            }
+            .width('100%')
+            .justifyContent(FlexAlign.Center)
+            .padding({ top: 6 })
+            .onVisibleAreaChange([0.05, 0.5], (isExpanding: boolean, currentRatio: number) => {
+              if (isExpanding && currentRatio >= 0.05) {
+                this.maybeAutoLoadTab('article');
+              }
+            })
+          } else if (this.articles.length > 0) {
+            Row() {
+              Text('已加载全部专栏')
+                .fontSize(11.5)
+                .fontColor(Tokens.dim2)
+            }
+            .width('100%')
+            .justifyContent(FlexAlign.Center)
+            .padding({ top: 10, bottom: 4 })
+          }
         }
-      })
+      }
+
     }
     .width('100%')
     .height('100%')
-    .align(Alignment.Top)
+    .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+    .contentStartOffset(this.tabPaneContentTopPad())
+    .contentEndOffset(this.tabBottomSafeHeight())
+    .cachedCount(6)
     .scrollBar(BarState.Off)
     .edgeEffect(EdgeEffect.None)
     .nestedScroll({
@@ -3187,22 +3282,8 @@ export struct UpSpacePage {
         this.articleViewH = h;
       }
     })
-    .onScrollFrameBegin((offset: number, _state: ScrollState): OnScrollFrameBeginHandlerResult => {
-      if (offset > 4) {
-        this.checkScrollAutoLoad('article', this.articleScroller, this.articleViewH, this.articleContentH, true);
-      }
-      return { offsetRemain: offset };
-    })
-    .onDidScroll(() => {
-      this.checkScrollAutoLoad('article', this.articleScroller, this.articleViewH, this.articleContentH, false);
-    })
-    .onScrollStop(() => {
-      this.checkScrollAutoLoad('article', this.articleScroller, this.articleViewH, this.articleContentH, false);
-    })
-    .onScrollEdge((side: Edge) => {
-      if (side === Edge.Bottom || side === Edge.End) {
-        this.maybeAutoLoadTab('article');
-      }
+    .onReachEnd(() => {
+      this.maybeAutoLoadTab('article');
     })
   }
 
@@ -3306,10 +3387,10 @@ export struct UpSpacePage {
   /** 页签 3：合集与视频列表（总览卡片 + 点击直达合集内视频列表与连播） */
   @Builder
   collectionTabPane() {
-    Scroll(this.collectionScroller) {
-      Column({ space: 10 }) {
-        if (this.activeCollection !== null) {
-          // 合集详情头部控制栏
+    List({ space: 10, scroller: this.collectionScroller }) {
+      if (this.activeCollection !== null) {
+        // 合集详情头部控制栏
+        ListItem() {
           Column({ space: 8 }) {
             Row({ space: 8 }) {
               Row({ space: 3 }) {
@@ -3416,15 +3497,19 @@ export struct UpSpacePage {
           .borderRadius(Tokens.rCard)
           .backgroundColor(Mat.cardBg(this.hdsOn))
           .border(Mat.cardBorder(this.hdsOn))
+        }
 
-          if (this.colDetailLoading && this.colDetailVideos.length === 0) {
+        if (this.colDetailLoading && this.colDetailVideos.length === 0) {
+          ListItem() {
             Column() {
               LoadingProgress().width(30).height(30).color(Tokens.accent)
             }
             .width('100%')
             .padding({ top: 56, bottom: 56 })
             .alignItems(HorizontalAlign.Center)
-          } else if (this.filteredVideosByKeyword(this.colDetailVideos).length === 0) {
+          }
+        } else if (this.filteredVideosByKeyword(this.colDetailVideos).length === 0) {
+          ListItem() {
             EmptyStateView({
               symbol: $r('sys.symbol.play_video'),
               title: this.searchKeyword.trim() !== ''
@@ -3439,57 +3524,58 @@ export struct UpSpacePage {
                 }
               }
             })
-          } else {
-            Column({ space: 10 }) {
-              this.videoListContent('colDetail', true)
-
-              if (this.colDetailLoadingMore) {
-                Row({ space: 6 }) {
-                  LoadingProgress().width(16).height(16).color(Tokens.accent)
-                  Text('正在加载更多...')
-                    .fontSize(Tokens.fsCaption)
-                    .fontColor(Tokens.dim2)
-                }
-                .width('100%')
-                .justifyContent(FlexAlign.Center)
-                .padding({ top: 8, bottom: 4 })
-              } else if (this.colDetailHasMore) {
-                Row() {
-                  Text('上拉自动加载更多视频')
-                    .fontSize(Tokens.fsCaption)
-                    .fontColor(Tokens.dim2)
-                    .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(Tokens.surface2)
-                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
-                    .onClick(() => {
-                      void this.loadCollectionDetailVideos(false);
-                    })
-                }
-                .width('100%')
-                .justifyContent(FlexAlign.Center)
-                .padding({ top: 6 })
-                .onVisibleAreaChange([0.05, 0.5], (isExpanding: boolean, currentRatio: number) => {
-                  if (isExpanding && currentRatio >= 0.05) {
-                    this.maybeAutoLoadTab('collection');
-                  }
-                })
-              } else {
-                Row() {
-                  Text('已加载该合集全部视频')
-                    .fontSize(11.5)
-                    .fontColor(Tokens.dim2)
-                }
-                .width('100%')
-                .justifyContent(FlexAlign.Center)
-                .padding({ top: 10, bottom: 4 })
-              }
-            }
-            .width('100%')
           }
         } else {
-          // 合集与系列总览（支持按 全部 / 合集 / 系列 细分筛选，直播回放自动置顶）
-          if (this.collections.length > 0 || this.collectionsTotalCount > 0 || this.searchKeyword.trim() !== '') {
+          this.videoListContent('colDetail', true)
+
+          ListItem() {
+            if (this.colDetailLoadingMore) {
+              Row({ space: 6 }) {
+                LoadingProgress().width(16).height(16).color(Tokens.accent)
+                Text('正在加载更多...')
+                  .fontSize(Tokens.fsCaption)
+                  .fontColor(Tokens.dim2)
+              }
+              .width('100%')
+              .justifyContent(FlexAlign.Center)
+              .padding({ top: 8, bottom: 4 })
+            } else if (this.colDetailHasMore) {
+              Row() {
+                Text('上拉自动加载更多视频')
+                  .fontSize(Tokens.fsCaption)
+                  .fontColor(Tokens.dim2)
+                  .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.surface2)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                  .onClick(() => {
+                    void this.loadCollectionDetailVideos(false);
+                  })
+              }
+              .width('100%')
+              .justifyContent(FlexAlign.Center)
+              .padding({ top: 6 })
+              .onVisibleAreaChange([0.05, 0.5], (isExpanding: boolean, currentRatio: number) => {
+                if (isExpanding && currentRatio >= 0.05) {
+                  this.maybeAutoLoadTab('collection');
+                }
+              })
+            } else {
+              Row() {
+                Text('已加载该合集全部视频')
+                  .fontSize(11.5)
+                  .fontColor(Tokens.dim2)
+              }
+              .width('100%')
+              .justifyContent(FlexAlign.Center)
+              .padding({ top: 10, bottom: 4 })
+            }
+          }
+        }
+      } else {
+        // 合集与系列总览（支持按 全部 / 合集 / 系列 细分筛选，直播回放自动置顶）
+        if (this.collections.length > 0 || this.collectionsTotalCount > 0 || this.searchKeyword.trim() !== '') {
+          ListItem() {
             Row({ space: 6 }) {
               if (this.countCollectionsByKind('season') > 0 && this.countCollectionsByKind('series') > 0) {
                 Row({ space: 6 }) {
@@ -3548,15 +3634,19 @@ export struct UpSpacePage {
             .padding({ left: 2, right: 2 })
             .alignItems(VerticalAlign.Center)
           }
+        }
 
-          if (this.collectionsLoading && this.collections.length === 0) {
+        if (this.collectionsLoading && this.collections.length === 0) {
+          ListItem() {
             Column() {
               LoadingProgress().width(30).height(30).color(Tokens.accent)
             }
             .width('100%')
             .padding({ top: 56, bottom: 56 })
             .alignItems(HorizontalAlign.Center)
-          } else if (this.filteredCollections().length === 0) {
+          }
+        } else if (this.filteredCollections().length === 0) {
+          ListItem() {
             EmptyStateView({
               symbol: $r('sys.symbol.rectangle_stack'),
               title: this.searchKeyword.trim() !== '' ? ('未找到「' + this.searchKeyword.trim() + '」相关合集或系列') : '暂无合集与系列',
@@ -3569,90 +3659,83 @@ export struct UpSpacePage {
                 }
               }
             })
-          } else {
-            Column({ space: 10 }) {
-              if (this.collectionCols() <= 1) {
-                ForEach(this.filteredCollections(), (c: UpCollectionItem) => {
-                  this.collectionCardItem(c)
-                }, (c: UpCollectionItem) => 'col_' + c.kind + '_' + c.id)
+          }
+        } else {
+          LazyForEach(this.upColRowsDs, (row: UpCollectionRowEntry) => {
+            ListItem() {
+              if (row.cols <= 1 && row.items.length > 0) {
+                this.collectionCardItem(row.items[0])
               } else {
-                ForEach(this.chunkCollectionRows(this.filteredCollections()), (rowCols: UpCollectionItem[], rIdx: number) => {
-                  Row({ space: 10 }) {
-                    ForEach(rowCols, (c: UpCollectionItem) => {
-                      Column() {
-                        this.collectionCardItem(c)
-                      }
-                      .layoutWeight(1)
-                    }, (c: UpCollectionItem) => 'col_' + c.kind + '_' + c.id)
-                    if (rowCols.length < this.collectionCols()) {
-                      Blank().layoutWeight(this.collectionCols() - rowCols.length)
+                Row({ space: 10 }) {
+                  ForEach(row.items, (c: UpCollectionItem) => {
+                    Column() {
+                      this.collectionCardItem(c)
                     }
+                    .layoutWeight(1)
+                  }, (c: UpCollectionItem) => 'col_' + c.kind + '_' + c.id)
+                  if (row.items.length < row.cols) {
+                    Blank().layoutWeight(row.cols - row.items.length)
                   }
-                  .width('100%')
-                  .alignItems(VerticalAlign.Top)
-                }, (rowCols: UpCollectionItem[], rIdx: number) => 'colr_' + rIdx + '_' + (rowCols.length > 0 ? rowCols[0].id : 0) + '_' + this.collectionCols())
-              }
-
-              if (this.collectionsLoadingMore) {
-                Row({ space: 6 }) {
-                  LoadingProgress().width(16).height(16).color(Tokens.accent)
-                  Text('正在加载更多...')
-                    .fontSize(Tokens.fsCaption)
-                    .fontColor(Tokens.dim2)
                 }
                 .width('100%')
-                .justifyContent(FlexAlign.Center)
-                .padding({ top: 8, bottom: 4 })
-              } else if (this.collectionsHasMore) {
-                Row() {
-                  Text('上拉自动加载更多合集')
-                    .fontSize(Tokens.fsCaption)
-                    .fontColor(Tokens.dim2)
-                    .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(Tokens.surface2)
-                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
-                    .onClick(() => {
-                      void this.loadCollections(false);
-                    })
-                }
-                .width('100%')
-                .justifyContent(FlexAlign.Center)
-                .padding({ top: 6 })
-                .onVisibleAreaChange([0.05, 0.5], (isExpanding: boolean, currentRatio: number) => {
-                  if (isExpanding && currentRatio >= 0.05) {
-                    this.maybeAutoLoadTab('collection');
-                  }
-                })
-              } else if (this.collections.length > 0) {
-                Row() {
-                  Text('已加载全部合集')
-                    .fontSize(11.5)
-                    .fontColor(Tokens.dim2)
-                }
-                .width('100%')
-                .justifyContent(FlexAlign.Center)
-                .padding({ top: 10, bottom: 4 })
+                .alignItems(VerticalAlign.Top)
               }
             }
-            .width('100%')
+          }, (row: UpCollectionRowEntry) => row.key)
+
+          ListItem() {
+            if (this.collectionsLoadingMore) {
+              Row({ space: 6 }) {
+                LoadingProgress().width(16).height(16).color(Tokens.accent)
+                Text('正在加载更多...')
+                  .fontSize(Tokens.fsCaption)
+                  .fontColor(Tokens.dim2)
+              }
+              .width('100%')
+              .justifyContent(FlexAlign.Center)
+              .padding({ top: 8, bottom: 4 })
+            } else if (this.collectionsHasMore) {
+              Row() {
+                Text('上拉自动加载更多合集')
+                  .fontSize(Tokens.fsCaption)
+                  .fontColor(Tokens.dim2)
+                  .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.surface2)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                  .onClick(() => {
+                    void this.loadCollections(false);
+                  })
+              }
+              .width('100%')
+              .justifyContent(FlexAlign.Center)
+              .padding({ top: 6 })
+              .onVisibleAreaChange([0.05, 0.5], (isExpanding: boolean, currentRatio: number) => {
+                if (isExpanding && currentRatio >= 0.05) {
+                  this.maybeAutoLoadTab('collection');
+                }
+              })
+            } else if (this.collections.length > 0) {
+              Row() {
+                Text('已加载全部合集')
+                  .fontSize(11.5)
+                  .fontColor(Tokens.dim2)
+              }
+              .width('100%')
+              .justifyContent(FlexAlign.Center)
+              .padding({ top: 10, bottom: 4 })
+            }
           }
         }
-
-        Blank().height(this.tabBottomSafeHeight())
       }
-      .width('100%')
-      .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: this.tabPaneContentTopPad() })
-      .onSizeChange((_oldVal: SizeOptions, newVal: SizeOptions) => {
-        const h: number = Number(newVal.height ?? 0);
-        if (Number.isFinite(h) && h > 0) {
-          this.collectionContentH = h;
-        }
-      })
+
     }
     .width('100%')
     .height('100%')
-    .align(Alignment.Top)
+    .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+    .contentStartOffset(this.tabPaneContentTopPad())
+    .contentEndOffset(this.tabBottomSafeHeight())
+    .cachedCount(6)
     .scrollBar(BarState.Off)
     .edgeEffect(EdgeEffect.None)
     .nestedScroll({
@@ -3665,22 +3748,8 @@ export struct UpSpacePage {
         this.collectionViewH = h;
       }
     })
-    .onScrollFrameBegin((offset: number, _state: ScrollState): OnScrollFrameBeginHandlerResult => {
-      if (offset > 4) {
-        this.checkScrollAutoLoad('collection', this.collectionScroller, this.collectionViewH, this.collectionContentH, true);
-      }
-      return { offsetRemain: offset };
-    })
-    .onDidScroll(() => {
-      this.checkScrollAutoLoad('collection', this.collectionScroller, this.collectionViewH, this.collectionContentH, false);
-    })
-    .onScrollStop(() => {
-      this.checkScrollAutoLoad('collection', this.collectionScroller, this.collectionViewH, this.collectionContentH, false);
-    })
-    .onScrollEdge((side: Edge) => {
-      if (side === Edge.Bottom || side === Edge.End) {
-        this.maybeAutoLoadTab('collection');
-      }
+    .onReachEnd(() => {
+      this.maybeAutoLoadTab('collection');
     })
   }
 

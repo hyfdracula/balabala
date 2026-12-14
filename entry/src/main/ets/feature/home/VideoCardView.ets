@@ -27,7 +27,8 @@ export { MorphVideoCard } from './MorphVideoCard';
  * - 统一采用轻量 clickEffect（避免与手动 scale 叠加造成双重过缩）；
  * - 支持封面 geometryTransition 一镜到底打开播放器。
  */
-@Component
+@Reusable
+@Component({ freezeWhenInactive: true })
 export struct VideoCardView {
   @Prop @Watch('onItemChange') item: VideoCardItem = {
     id: '', bvid: '', aid: 0, cid: 0, title: '', cover: '',
@@ -82,6 +83,79 @@ export struct VideoCardView {
 
   aboutToAppear(): void {
     this.syncLatchedMedia(true);
+  }
+
+  aboutToReuse(params: Record<string, Object>): void {
+    const nextItem: VideoCardItem | undefined = params['item'] as VideoCardItem | undefined;
+    if (nextItem !== undefined) {
+      this.item = nextItem;
+    }
+    const nextCols: number | undefined = params['columns'] as number | undefined;
+    if (nextCols !== undefined) {
+      this.columns = nextCols;
+    }
+    const nextCompact: boolean | undefined = params['compactList'] as boolean | undefined;
+    if (nextCompact !== undefined) {
+      this.compactList = nextCompact;
+    }
+    const nextNarrow: boolean | undefined = params['narrowList'] as boolean | undefined;
+    if (nextNarrow !== undefined) {
+      this.narrowList = nextNarrow;
+    }
+    const nextLarge: boolean | undefined = params['largeCover'] as boolean | undefined;
+    if (nextLarge !== undefined) {
+      this.largeCover = nextLarge;
+    }
+    const nextEntered: boolean | undefined = params['entered'] as boolean | undefined;
+    if (nextEntered !== undefined) {
+      this.entered = nextEntered;
+    }
+    const nextHideWl: boolean | undefined = params['hideWatchLater'] as boolean | undefined;
+    if (nextHideWl !== undefined) {
+      this.hideWatchLater = nextHideWl;
+    }
+    const nextOnOpen: ((item: VideoCardItem, geoId: string) => void) | undefined =
+      params['onOpen'] as ((item: VideoCardItem, geoId: string) => void) | undefined;
+    if (nextOnOpen !== undefined) {
+      this.onOpen = nextOnOpen;
+    }
+    const nextOnWatchLater: ((item: VideoCardItem) => void) | null | undefined =
+      params['onWatchLater'] as ((item: VideoCardItem) => void) | null | undefined;
+    if (nextOnWatchLater !== undefined) {
+      this.onWatchLater = nextOnWatchLater;
+    }
+    const nextOnOpenUp: ((item: VideoCardItem) => void) | null | undefined =
+      params['onOpenUp'] as ((item: VideoCardItem) => void) | null | undefined;
+    if (nextOnOpenUp !== undefined) {
+      this.onOpenUp = nextOnOpenUp;
+    }
+    const nextOnBlockUp: ((item: VideoCardItem) => void) | null | undefined =
+      params['onBlockUp'] as ((item: VideoCardItem) => void) | null | undefined;
+    if (nextOnBlockUp !== undefined) {
+      this.onBlockUp = nextOnBlockUp;
+    }
+    const nextOnNotInterested: ((item: VideoCardItem, reason: VideoNotInterestedReason) => void) | null | undefined =
+      params['onNotInterested'] as ((item: VideoCardItem, reason: VideoNotInterestedReason) => void) | null | undefined;
+    if (nextOnNotInterested !== undefined) {
+      this.onNotInterested = nextOnNotInterested;
+    }
+    this.menuOpen = false;
+    this.dislikeMenuOpen = false;
+    this.touchWarmed = false;
+    this.lastLongPressAt = 0;
+    this.failedLocalCoverUrl = '';
+    this.failedLocalFaceUrl = '';
+    this.boundCoverRemote = '';
+    this.boundFaceRemote = '';
+    this.latchedCoverSrc = '';
+    this.latchedFaceSrc = '';
+    this.syncLatchedMedia(true);
+  }
+
+  aboutToRecycle(): void {
+    this.menuOpen = false;
+    this.dislikeMenuOpen = false;
+    this.touchWarmed = false;
   }
 
   private onItemChange(): void {

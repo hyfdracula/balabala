@@ -8,6 +8,7 @@ import {
   resolvePagePad
 } from '../../common/Adaptive';
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
+import { ArrayDataSource, computeVariableViewportWindow, ViewportWindowSlice } from '../../common/ArrayDataSource';
 import { AiCommentTagBadge } from '../../common/AiContentLabel';
 import { AppCtx } from '../../common/AppCtx';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
@@ -59,6 +60,11 @@ interface DynFeedCacheEntry {
  * - 支持在动态内容区左右跟手滑屏切换 UP 主（带边界弹性阻尼、边缘液态玻璃目标预览与会话内缓存秒切），采用 Motion.horizontalSlide 方向性弹簧视差过渡；
  * - 图片支持全屏 geometryTransition 一镜到底查看，评论支持液态玻璃高帧率半模态。
  */
+interface DynUpEntry {
+  up: DynamicUpItem;
+  index: number;
+}
+
 @Component
 export struct DynamicTabPage {
   @Consume('stack') stack: NavPathStack;
@@ -99,7 +105,7 @@ export struct DynamicTabPage {
 
   @State private loggedIn: boolean = false;
   @State private liveUps: DynamicLiveUpItem[] = [];
-  @State private upList: DynamicUpItem[] = [];
+  @State @Watch('syncUpListDs') private upList: DynamicUpItem[] = [];
   @State private readUpMids: number[] = [];
   @State private loadingMoreUps: boolean = false;
   @State private selectedUpIdx: number = 0; // 0 = 全部关注, 1..N = upList[idx-1]
@@ -108,6 +114,7 @@ export struct DynamicTabPage {
   @State private items: DynamicFeedItem[] = [];
   @State private resolvedCols: number = 1;
   @State private columnBuckets: DynBucketEntry[][] = [[]];
+  @State private colWindows: ViewportWindowSlice[] = [];
   @State private loading: boolean = false;
   @State private refreshing: boolean = false;
   @State private loadingMore: boolean = false;
@@ -125,13 +132,13 @@ export struct DynamicTabPage {
   // 动态评论浮层
   @State private commentSheetOpen: boolean = false;
   @State private commentTarget: DynamicFeedItem | null = null;
-  @State private comments: CommentItem[] = [];
+  @State @Watch('syncCommentsDs') private comments: CommentItem[] = [];
   @State private commentsLoading: boolean = false;
   @State private commentSortMode: number = 3; // 3=热度 2=时间
   @State private commentDraft: string = '';
   @State private commentPics: UploadedDynPic[] = [];
   @State private commentUploading: boolean = false;
-  @State private unfoldedAiCommentIds: string[] = [];
+  @State @Watch('syncCommentsDs') private unfoldedAiCommentIds: string[] = [];
   private commentReqSeq: number = 0;
   private pageDisposed: boolean = false;
   private lastAiFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
@@ -175,6 +182,85 @@ export struct DynamicTabPage {
   private lastAppliedWinW: number = 390;
   private pendingWinWidthSync: boolean = false;
   private readonly swipePreviewBarModifier: CommonModifier = new CommonModifier().clip(false).hitTestBehavior(HitTestMode.None);
+  private readonly upListDs: ArrayDataSource<DynUpEntry> = new ArrayDataSource<DynUpEntry>();
+  private readonly commentsDs: ArrayDataSource<CommentItem> = new ArrayDataSource<CommentItem>();
+  private readonly measuredCardH: Map<string, number> = new Map<string, number>();
+  private lastWindowScrollY: number = 0;
+
+  private syncUpListDs(): void {
+    const entries: DynUpEntry[] = [];
+    for (let i = 0; i < this.upList.length; i++) {
+      entries.push({ up: this.upList[i], index: i });
+    }
+    this.upListDs.sync(entries, (e: DynUpEntry) => String(e.up.mid));
+  }
+
+  private syncCommentsDs(): void {
+    this.commentsDs.sync(
+      this.comments,
+      (c: CommentItem) => c.rpid + '_' + (this.isDynTabUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' +
+        (this.isAiFolded(c) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : 'an')
+    );
+  }
+
+  private cardMeasureKey(itemId: string): string {
+    return this.layoutMode + ':' + String(Math.round(this.cardWidthVp)) + ':' + itemId;
+  }
+
+  private syncMasonryWindows(scrollY: number, force: boolean): void {
+    if (!force && Math.abs(scrollY - this.lastWindowScrollY) < 140) {
+      return;
+    }
+    this.lastWindowScrollY = scrollY;
+    const cols: number = this.columnBuckets.length;
+    const vh: number = this.scrollViewportH > 120 ? this.scrollViewportH : 844;
+    const overscan: number = Math.max(vh * 1.15, 760);
+    const localY: number = Math.max(0, scrollY - this.estimateHeaderOffsetVp());
+    const rowGap: number = DynamicLayoutCalc.rowGap(this.layoutMode, this.cardWidthVp);
+    const nextWins: ViewportWindowSlice[] = [];
+    let changed: boolean = nextWins.length !== this.colWindows.length;
+    for (let c = 0; c < cols; c++) {
+      const bucket: DynBucketEntry[] = this.columnBuckets[c];
+      const hs: number[] = new Array<number>(bucket.length);
+      for (let i = 0; i < bucket.length; i++) {
+        const it: DynamicFeedItem = bucket[i].item;
+        const measured: number | undefined = this.measuredCardH.get(this.cardMeasureKey(it.id));
+        hs[i] = measured !== undefined ? measured : DynamicLayoutCalc.estimateCardHeight(it, this.layoutMode, this.cardWidthVp);
+      }
+      const slice: ViewportWindowSlice = computeVariableViewportWindow(hs, rowGap, localY, vh, overscan, 14);
+      nextWins.push(slice);
+      if (!changed && c < this.colWindows.length) {
+        const prev: ViewportWindowSlice = this.colWindows[c];
+        if (prev.startIdx !== slice.startIdx || prev.endIdx !== slice.endIdx ||
+          Math.abs(prev.topSpacerVp - slice.topSpacerVp) >= 2 ||
+          Math.abs(prev.bottomSpacerVp - slice.bottomSpacerVp) >= 2) {
+          changed = true;
+        }
+      }
+    }
+    if (force || changed || nextWins.length !== this.colWindows.length) {
+      this.colWindows = nextWins;
+    }
+  }
+
+  private resolveColumnWindow(colIdx: number, total: number): ViewportWindowSlice {
+    if (colIdx < this.colWindows.length) {
+      const w: ViewportWindowSlice = this.colWindows[colIdx];
+      if (w.endIdx <= total && w.startIdx <= w.endIdx) {
+        return w;
+      }
+    }
+    return { startIdx: 0, endIdx: total, topSpacerVp: 0, bottomSpacerVp: 0 };
+  }
+
+  private visibleColumnEntries(colIdx: number): DynBucketEntry[] {
+    const bucket: DynBucketEntry[] = this.columnBuckets.length > colIdx ? this.columnBuckets[colIdx] : [];
+    const w: ViewportWindowSlice = this.resolveColumnWindow(colIdx, bucket.length);
+    if (w.startIdx === 0 && w.endIdx === bucket.length) {
+      return bucket;
+    }
+    return bucket.slice(w.startIdx, w.endIdx);
+  }
 
   aboutToAppear(): void {
     this.loggedIn = BiliHttp.hasLoginCookie();
@@ -385,6 +471,13 @@ export struct DynamicTabPage {
     this.columnBuckets = masonry.buckets;
     this.estMaxColH = masonry.maxColHeight;
     this.dynItemRev += 1;
+    let curY: number = 0;
+    try {
+      const off = this.scroller.currentOffset();
+      curY = off !== undefined ? off.yOffset : 0;
+    } catch (_e) {
+    }
+    this.syncMasonryWindows(curY, true);
   }
 
   private recomputeLayout(preserveScroll: boolean, animateSwitch: boolean, layoutOverride?: string): void {
@@ -411,11 +504,15 @@ export struct DynamicTabPage {
     }
 
     const apply = (): void => {
+      if (this.layoutMode !== effLayout || Math.abs(this.cardWidthVp - nextCardW) >= 2) {
+        this.measuredCardH.clear();
+      }
       this.layoutMode = effLayout;
       this.resolvedCols = nextCols;
       this.cardWidthVp = nextCardW;
       this.columnBuckets = masonry.buckets;
       this.estMaxColH = masonry.maxColHeight;
+      this.syncMasonryWindows(targetScrollY >= 0 ? targetScrollY : this.lastWindowScrollY, true);
     };
 
     if (animateSwitch) {
@@ -1784,7 +1881,7 @@ export struct DynamicTabPage {
         .justifyContent(FlexAlign.Center)
       } else {
         List({ space: 10 }) {
-          ForEach(this.comments, (c: CommentItem) => {
+          LazyForEach(this.commentsDs, (c: CommentItem) => {
             ListItem() {
               if (this.isAiFolded(c)) {
                 Row() {
@@ -1944,6 +2041,7 @@ export struct DynamicTabPage {
             }
           }, (c: CommentItem) => c.rpid + '_' + (this.isDynTabUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.isAiFolded(c) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : 'an'))
         }
+        .cachedCount(6)
         .layoutWeight(1)
         .width('100%')
         .scrollBar(BarState.Off)
@@ -2046,56 +2144,74 @@ export struct DynamicTabPage {
   @Builder
   masonryColumn(colIdx: number) {
     Column({ space: DynamicLayoutCalc.rowGap(this.layoutMode, this.cardWidthVp) }) {
+      if (this.resolveColumnWindow(colIdx, this.columnBuckets.length > colIdx ? this.columnBuckets[colIdx].length : 0).topSpacerVp > 0) {
+        Blank()
+          .height(this.resolveColumnWindow(colIdx, this.columnBuckets.length > colIdx ? this.columnBuckets[colIdx].length : 0).topSpacerVp)
+      }
       ForEach(
-        this.columnBuckets.length > colIdx ? this.columnBuckets[colIdx] : [],
+        this.visibleColumnEntries(colIdx),
         (entry: DynBucketEntry) => {
-          DynamicFeedCard({
-            itemId: entry.item.id,
-            seedItem: entry.item,
-            lookupItem: (id: string) => this.lookupItemById(id),
-            lookupIndex: (id: string) => this.lookupIndexById(id),
-            onOpenDetail: (d: DynamicFeedItem, focusComment: boolean) => {
-              this.openDynamicDetail(d, focusComment);
-            },
-            onOpenAuthor: (d: DynamicFeedItem) => {
-              this.openAuthorSpace(d);
-            },
-            onOpenVideo: (bvid: string, aid: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => {
-              this.openVideoCard(bvid, aid, title, cover, upName, upMid, upFace);
-            },
-            onOpenBangumi: (seasonId: number, epId: number, title: string, cover: string, badge: string, showName: string, showFace: string) => {
-              this.openBangumiCard(seasonId, epId, title, cover, badge, showName, showFace);
-            },
-            onOpenLive: (roomId: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => {
-              this.openLiveRoom(roomId, title, cover, upName, upMid, upFace);
-            },
-            onOpenImage: (url: string, geoId: string) => {
-              this.openBigImage(url, geoId);
-            },
-            onOpenLink: (link: CommentJumpLink) => {
-              if (this.isSwipeClickBlocked()) {
-                return;
-              }
-              void BiliLinkNavigator.open({
-                stack: this.stack,
-                rawUrl: link.url !== '' ? link.url : link.key,
-                titleHint: link.title
-              });
-            },
-            onToggleLike: (d: DynamicFeedItem, idx: number) => {
-              this.toggleLike(d, idx);
-            },
-            onOpenRepost: (d: DynamicFeedItem) => {
-              this.openComposeSheet(d);
-            },
-            onDelete: (d: DynamicFeedItem) => {
-              this.handleDeleteDynamic(d);
-            },
-            isSwipeClickBlocked: () => this.isSwipeClickBlocked()
+          Column() {
+            DynamicFeedCard({
+              itemId: entry.item.id,
+              seedItem: entry.item,
+              lookupItem: (id: string) => this.lookupItemById(id),
+              lookupIndex: (id: string) => this.lookupIndexById(id),
+              onOpenDetail: (d: DynamicFeedItem, focusComment: boolean) => {
+                this.openDynamicDetail(d, focusComment);
+              },
+              onOpenAuthor: (d: DynamicFeedItem) => {
+                this.openAuthorSpace(d);
+              },
+              onOpenVideo: (bvid: string, aid: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => {
+                this.openVideoCard(bvid, aid, title, cover, upName, upMid, upFace);
+              },
+              onOpenBangumi: (seasonId: number, epId: number, title: string, cover: string, badge: string, showName: string, showFace: string) => {
+                this.openBangumiCard(seasonId, epId, title, cover, badge, showName, showFace);
+              },
+              onOpenLive: (roomId: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => {
+                this.openLiveRoom(roomId, title, cover, upName, upMid, upFace);
+              },
+              onOpenImage: (url: string, geoId: string) => {
+                this.openBigImage(url, geoId);
+              },
+              onOpenLink: (link: CommentJumpLink) => {
+                if (this.isSwipeClickBlocked()) {
+                  return;
+                }
+                void BiliLinkNavigator.open({
+                  stack: this.stack,
+                  rawUrl: link.url !== '' ? link.url : link.key,
+                  titleHint: link.title
+                });
+              },
+              onToggleLike: (d: DynamicFeedItem, idx: number) => {
+                this.toggleLike(d, idx);
+              },
+              onOpenRepost: (d: DynamicFeedItem) => {
+                this.openComposeSheet(d);
+              },
+              onDelete: (d: DynamicFeedItem) => {
+                this.handleDeleteDynamic(d);
+              },
+              isSwipeClickBlocked: () => this.isSwipeClickBlocked()
+            })
+              .reuseId('dyn_feed_card_' + this.layoutMode)
+          }
+          .width('100%')
+          .onAreaChange((_o: Area, n: Area) => {
+            const h: number = Number(n.height);
+            if (Number.isFinite(h) && h > 20) {
+              this.measuredCardH.set(this.cardMeasureKey(entry.item.id), h);
+            }
           })
         },
         (entry: DynBucketEntry) => entry.item.id
       )
+      if (this.resolveColumnWindow(colIdx, this.columnBuckets.length > colIdx ? this.columnBuckets[colIdx].length : 0).bottomSpacerVp > 0) {
+        Blank()
+          .height(this.resolveColumnWindow(colIdx, this.columnBuckets.length > colIdx ? this.columnBuckets[colIdx].length : 0).bottomSpacerVp)
+      }
     }
     .layoutWeight(1)
     .alignItems(HorizontalAlign.Start)
@@ -2385,20 +2501,20 @@ export struct DynamicTabPage {
                     })
                   }
 
-                  // 索引 1..N：关注的 UP 主头像
-                  ForEach(this.upList, (up: DynamicUpItem, i: number) => {
+                  // 索引 1..N：关注的 UP 主头像（LazyForEach 按需构建）
+                  LazyForEach(this.upListDs, (upEntry: DynUpEntry) => {
                     ListItem() {
                       Column({ space: 4 }) {
                         Stack({ alignContent: Alignment.Center }) {
                           Stack({ alignContent: Alignment.Center }) {
-                            Image(up.face)
+                            Image(upEntry.up.face)
                               .width(46)
                               .height(46)
                               .borderRadius(23)
                               .objectFit(ImageFit.Cover)
                               .backgroundColor(Tokens.surface2)
                               .border({
-                                width: this.selectedUpIdx === i + 1 ? 0 : 1,
+                                width: this.selectedUpIdx === upEntry.index + 1 ? 0 : 1,
                                 color: Tokens.lineSoft
                               })
                           }
@@ -2406,16 +2522,16 @@ export struct DynamicTabPage {
                           .height(54)
                           .borderRadius(27)
                           .border({
-                            width: this.selectedUpIdx === i + 1 ? 2.2 : 0,
+                            width: this.selectedUpIdx === upEntry.index + 1 ? 2.2 : 0,
                             color: this.accentRev >= 0 ? Tokens.accent : Tokens.accent
                           })
                           .scale({
-                            x: this.selectedUpIdx === i + 1 ? 1.04 : 1,
-                            y: this.selectedUpIdx === i + 1 ? 1.04 : 1
+                            x: this.selectedUpIdx === upEntry.index + 1 ? 1.04 : 1,
+                            y: this.selectedUpIdx === upEntry.index + 1 ? 1.04 : 1
                           })
                           .animation(Motion.flagshipSnappy())
 
-                          if (up.isLive) {
+                          if (upEntry.up.isLive) {
                             Row() {
                               Text('直播')
                                 .fontSize(8)
@@ -2433,7 +2549,7 @@ export struct DynamicTabPage {
                             .justifyContent(FlexAlign.Center)
                             .alignItems(VerticalAlign.Bottom)
                             .hitTestBehavior(HitTestMode.None)
-                          } else if (up.hasUpdate && this.selectedUpIdx !== i + 1 && this.readUpMids.indexOf(up.mid) < 0) {
+                          } else if (upEntry.up.hasUpdate && this.selectedUpIdx !== upEntry.index + 1 && this.readUpMids.indexOf(upEntry.up.mid) < 0) {
                             Row() {
                               Row()
                                 .width(9.5)
@@ -2453,10 +2569,10 @@ export struct DynamicTabPage {
                         .width(54)
                         .height(54)
 
-                        Text(this.upRemarkRev >= 0 ? PrefsStore.formatUpName(up.mid, up.uname) : up.uname)
+                        Text(this.upRemarkRev >= 0 ? PrefsStore.formatUpName(upEntry.up.mid, upEntry.up.uname) : upEntry.up.uname)
                           .fontSize(11.5)
-                          .fontWeight(this.selectedUpIdx === i + 1 ? FontWeight.Bold : FontWeight.Normal)
-                          .fontColor(this.selectedUpIdx === i + 1
+                          .fontWeight(this.selectedUpIdx === upEntry.index + 1 ? FontWeight.Bold : FontWeight.Normal)
+                          .fontColor(this.selectedUpIdx === upEntry.index + 1
                             ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
                             : (this.themeDark ? Tokens.dim : Tokens.dim))
                           .maxLines(1)
@@ -2465,7 +2581,7 @@ export struct DynamicTabPage {
                           .textAlign(TextAlign.Center)
 
                         Row()
-                          .width(this.selectedUpIdx === i + 1 ? 16 : 0)
+                          .width(this.selectedUpIdx === upEntry.index + 1 ? 16 : 0)
                           .height(3)
                           .borderRadius(1.5)
                           .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
@@ -2474,13 +2590,13 @@ export struct DynamicTabPage {
                       .width(64)
                       .padding({ top: 3, bottom: 3 })
                       .alignItems(HorizontalAlign.Center)
-                      .opacity(this.selectedUpIdx > 0 && this.selectedUpIdx !== i + 1 ? 0.72 : 1)
+                      .opacity(this.selectedUpIdx > 0 && this.selectedUpIdx !== upEntry.index + 1 ? 0.72 : 1)
                       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
                       .onClick(() => {
-                        this.selectUpIndex(i + 1);
+                        this.selectUpIndex(upEntry.index + 1);
                       })
                     }
-                  }, (up: DynamicUpItem) => String(up.mid))
+                  }, (upEntry: DynUpEntry) => String(upEntry.up.mid))
 
                   if (this.loadingMoreUps) {
                     ListItem() {
@@ -2492,6 +2608,7 @@ export struct DynamicTabPage {
                     }
                   }
                 }
+                .cachedCount(8)
                 .listDirection(Axis.Horizontal)
                 .scrollBar(BarState.Off)
                 .edgeEffect(EdgeEffect.Spring)
@@ -2712,10 +2829,12 @@ export struct DynamicTabPage {
             const h: number = Number(n.height);
             if (Number.isFinite(h) && h > 160) {
               this.scrollViewportH = h;
+              this.syncMasonryWindows(this.lastWindowScrollY, false);
             }
           })
           .onDidScroll((_xOffset: number, _yOffset: number, scrollState: ScrollState) => {
             const y: number = this.scroller.currentOffset().yOffset;
+            this.syncMasonryWindows(y, false);
             const isSc: boolean = y > 10;
             if (isSc !== this.scrolled) {
               this.scrolled = isSc;

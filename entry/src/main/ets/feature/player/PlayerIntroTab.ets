@@ -1265,6 +1265,7 @@ export struct PlayerIntroTabView {
                   this.onNotInterestedRelated(v, reason);
                 }
               })
+                .reuseId('player_rel_card_1col')
             } else {
               Row({ space: 10 }) {
                 ForEach(row.items, (item: VideoCardItem, cIdx: number) => {
@@ -1286,6 +1287,7 @@ export struct PlayerIntroTabView {
                         this.onNotInterestedRelated(v, reason);
                       }
                     })
+                      .reuseId('player_rel_card_grid')
                   }
                   .layoutWeight(1)
                 }, (item: VideoCardItem) => 'rel_' + item.id)
@@ -1371,6 +1373,7 @@ export struct PlayerRelatedTabView {
               this.onNotInterested(v, reason);
             }
           })
+            .reuseId('player_rel_card_single')
         }
       }, (row: RelatedRowEntry) => row.key)
       ListItem() {
