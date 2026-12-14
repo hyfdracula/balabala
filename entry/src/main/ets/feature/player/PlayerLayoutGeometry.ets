@@ -1,10 +1,51 @@
 import {
   BREAKPOINT_SM_END,
+  WIDE_SPLIT_DEFAULT_RATIO,
+  WIDE_SPLIT_MAX_RATIO,
+  WIDE_SPLIT_MIN_RATIO,
   isCompactHeight,
   isCompactWidth,
   isSquareOrWideScreen,
+  normalizeWideSplitRatio,
   resolveListColumns
 } from '../../common/Adaptive';
+
+export {
+  WIDE_SPLIT_DEFAULT_RATIO,
+  WIDE_SPLIT_MAX_RATIO,
+  WIDE_SPLIT_MIN_RATIO,
+  normalizeWideSplitRatio
+};
+
+/** 横屏左右分栏默认态右栏可读下限（防止 820~880vp 较窄宽屏被挤窄） */
+export const WIDE_SPLIT_DEFAULT_MIN_RIGHT_VP: number = 300;
+/** 横屏左右分栏默认态右栏上限（防止 2in1 超宽屏评论区过度拉伸） */
+export const WIDE_SPLIT_DEFAULT_MAX_RIGHT_VP: number = 460;
+/** 横屏左右分栏拖动时左/右两栏硬保护下限 */
+export const WIDE_SPLIT_DRAG_MIN_LEFT_VP: number = 400;
+export const WIDE_SPLIT_DRAG_MIN_RIGHT_VP: number = 276;
+/** 拖动靠近默认比例时的磁吸吸附阈值（vp） */
+export const WIDE_SPLIT_SNAP_THRESHOLD_VP: number = 8;
+/** 从默认位置起手需拖离该距离后才重新激活磁吸，避免微调起步粘滞 */
+export const WIDE_SPLIT_SNAP_LEAVE_VP: number = 14;
+
+export interface SplitStageBounds {
+  minLeftW: number;
+  maxLeftW: number;
+  defaultLeftW: number;
+  isPortraitSplit: boolean;
+}
+
+export interface SplitDragStepResult {
+  stageW: number;
+  ratio: number;
+  snappedToDefault: boolean;
+  hitMinBound: boolean;
+  hitMaxBound: boolean;
+  hasLeftDefaultDetent: boolean;
+  leftPct: number;
+  rightPct: number;
+}
 
 /**
  * 播放页多端布局几何快照（直板 / 折叠屏内外屏 / 阔折叠 / 平板 / 2in1）。
@@ -24,6 +65,12 @@ export interface PlayerViewport {
   videoH: number;
   /** 折叠屏展开态 / 平板等大屏形态（来自 `SafeArea.isLargeScreenFormFactor()`） */
   largeScreen: boolean;
+  /** 横屏左右分栏用户持久化视频区占比（0 或未传表示自动对齐官方默认 67.5%） */
+  wideSplitRatio?: number;
+  /** 竖屏视频左右分栏时的会话级临时视频区占比（0 或未传表示按真实比例自动铺满） */
+  portraitSplitRatio?: number;
+  /** 正在拖动分栏分隔条时的实时目标舞台宽度（vp，>0 时优先生效并按安全边界裁剪） */
+  dragStageWidthVp?: number;
 }
 
 export const COLLAPSED_STAGE_HEIGHT_VP: number = 48;
@@ -69,19 +116,130 @@ export function geoIsWideSplitLayout(vp: PlayerViewport): boolean {
     geoIsPortraitSplitLayout(vp);
 }
 
-/** 左右分栏时左侧视频舞台宽度（竖屏视频按真实比例满高铺满，最高约 62%，右栏保底可读宽度）。 */
-export function geoSplitStageWidth(vp: PlayerViewport): number {
+/**
+ * 计算左右分栏时左侧视频舞台的安全边界与默认宽度：
+ * - 竖屏视频分栏：默认按视频真实宽高比满高铺满（上限 62%，右栏保底 262/292vp），拖动最高可扩至 72%；
+ * - 横屏宽屏分栏（三折叠展开态 / 平板 / 2in1）：默认对齐 B 站官方 67.5% : 32.5%（实测官方 1296/1920），
+ *   右栏默认约束在 [300vp, 460vp] 舒适区间；拖动范围受 [48%, 78%] 且左 >= 400vp、右 >= 276vp 双重保护。
+ */
+export function geoSplitStageBounds(vp: PlayerViewport): SplitStageBounds {
   const w: number = vp.winW > 100 ? vp.winW : 840;
   if (geoIsPortraitSplitLayout(vp)) {
     const availH: number = vp.winH > 240 ? vp.winH : 760;
     const vRatio: number = (vp.videoW > 0 && vp.videoH > 0) ? (vp.videoW / vp.videoH) : (9 / 16);
     const idealW: number = Math.round(availH * vRatio);
     const minRightW: number = w >= 720 ? 292 : 262;
-    const maxLeftW: number = Math.max(240, Math.min(Math.round(w * 0.62), w - minRightW));
-    const minLeftW: number = Math.min(maxLeftW, Math.max(260, Math.round(w * 0.38)));
-    return Math.max(minLeftW, Math.min(maxLeftW, idealW));
+    const defaultMaxLeftW: number = Math.max(240, Math.min(Math.round(w * 0.62), w - minRightW));
+    const dragMaxLeftW: number = Math.max(defaultMaxLeftW, Math.min(Math.round(w * 0.72), w - minRightW));
+    const minLeftW: number = Math.min(defaultMaxLeftW, Math.max(260, Math.round(w * 0.38)));
+    const defaultLeftW: number = Math.max(minLeftW, Math.min(defaultMaxLeftW, idealW));
+    return {
+      minLeftW: minLeftW,
+      maxLeftW: dragMaxLeftW,
+      defaultLeftW: defaultLeftW,
+      isPortraitSplit: true
+    };
   }
-  return Math.max(440, Math.min(Math.round(w * 0.58), w - 360));
+  const maxLeftW: number = Math.max(
+    WIDE_SPLIT_DRAG_MIN_LEFT_VP,
+    Math.min(Math.round(w * WIDE_SPLIT_MAX_RATIO), w - WIDE_SPLIT_DRAG_MIN_RIGHT_VP)
+  );
+  const minLeftW: number = Math.min(
+    maxLeftW,
+    Math.max(WIDE_SPLIT_DRAG_MIN_LEFT_VP, Math.round(w * WIDE_SPLIT_MIN_RATIO))
+  );
+  const rawDefaultW: number = Math.round(w * WIDE_SPLIT_DEFAULT_RATIO);
+  const comfortMinLeftW: number = w - WIDE_SPLIT_DEFAULT_MAX_RIGHT_VP;
+  const comfortMaxLeftW: number = w - WIDE_SPLIT_DEFAULT_MIN_RIGHT_VP;
+  const comfortDefaultW: number = Math.max(comfortMinLeftW, Math.min(comfortMaxLeftW, rawDefaultW));
+  const defaultLeftW: number = Math.max(minLeftW, Math.min(maxLeftW, comfortDefaultW));
+  return {
+    minLeftW: minLeftW,
+    maxLeftW: maxLeftW,
+    defaultLeftW: defaultLeftW,
+    isPortraitSplit: false
+  };
+}
+
+/** 左右分栏时左侧视频舞台宽度（支持官方默认、持久化自定义比例与实时拖动宽度）。 */
+export function geoSplitStageWidth(vp: PlayerViewport): number {
+  const w: number = vp.winW > 100 ? vp.winW : 840;
+  const bounds: SplitStageBounds = geoSplitStageBounds(vp);
+  const dragW: number = vp.dragStageWidthVp !== undefined ? vp.dragStageWidthVp : -1;
+  if (Number.isFinite(dragW) && dragW > 0) {
+    return Math.max(bounds.minLeftW, Math.min(bounds.maxLeftW, Math.round(dragW)));
+  }
+  if (bounds.isPortraitSplit) {
+    const pRatio: number = vp.portraitSplitRatio !== undefined ? vp.portraitSplitRatio : 0;
+    if (Number.isFinite(pRatio) && pRatio > 0) {
+      return Math.max(bounds.minLeftW, Math.min(bounds.maxLeftW, Math.round(w * pRatio)));
+    }
+    return bounds.defaultLeftW;
+  }
+  const customRatio: number = normalizeWideSplitRatio(vp.wideSplitRatio !== undefined ? vp.wideSplitRatio : 0);
+  if (customRatio > 0) {
+    return Math.max(bounds.minLeftW, Math.min(bounds.maxLeftW, Math.round(w * customRatio)));
+  }
+  return bounds.defaultLeftW;
+}
+
+/**
+ * 纯函数解算分隔条单帧拖动结果（边界裁剪 + 回拖默认点磁吸吸附 + 百分比展示文案值）。
+ */
+export function geoResolveSplitDragStep(
+  vp: PlayerViewport,
+  startStageW: number,
+  deltaX: number,
+  hasLeftDefaultDetent: boolean
+): SplitDragStepResult {
+  const w: number = vp.winW > 100 ? vp.winW : 840;
+  const bounds: SplitStageBounds = geoSplitStageBounds(vp);
+  const safeStart: number = Number.isFinite(startStageW) && startStageW > 0 ? startStageW : bounds.defaultLeftW;
+  const safeDx: number = Number.isFinite(deltaX) ? deltaX : 0;
+  const rawTargetW: number = Math.round(safeStart + safeDx);
+  const clampedW: number = Math.max(bounds.minLeftW, Math.min(bounds.maxLeftW, rawTargetW));
+  const hitMinBound: boolean = rawTargetW <= bounds.minLeftW;
+  const hitMaxBound: boolean = rawTargetW >= bounds.maxLeftW;
+  const nextLeftDetent: boolean = hasLeftDefaultDetent || Math.abs(clampedW - bounds.defaultLeftW) > WIDE_SPLIT_SNAP_LEAVE_VP;
+  let finalW: number = clampedW;
+  let snappedToDefault: boolean = false;
+  if (nextLeftDetent && Math.abs(clampedW - bounds.defaultLeftW) <= WIDE_SPLIT_SNAP_THRESHOLD_VP) {
+    finalW = bounds.defaultLeftW;
+    snappedToDefault = true;
+  }
+  let ratio: number = 0;
+  if (!snappedToDefault) {
+    const rawRatio: number = finalW / w;
+    if (bounds.isPortraitSplit) {
+      ratio = Math.round(Math.max(0.30, Math.min(0.72, rawRatio)) * 1000) / 1000;
+    } else {
+      ratio = normalizeWideSplitRatio(rawRatio);
+    }
+  }
+  const leftPct: number = Math.max(1, Math.min(99, Math.round((finalW / w) * 100)));
+  return {
+    stageW: finalW,
+    ratio: ratio,
+    snappedToDefault: snappedToDefault,
+    hitMinBound: hitMinBound,
+    hitMaxBound: hitMaxBound,
+    hasLeftDefaultDetent: nextLeftDetent,
+    leftPct: leftPct,
+    rightPct: 100 - leftPct
+  };
+}
+
+/** 格式化分栏比例 HUD 文本，例如 `68% : 32%`。 */
+export function geoFormatSplitRatioText(stageW: number, winW: number): string {
+  const w: number = winW > 100 ? winW : 840;
+  const leftPct: number = Math.max(1, Math.min(99, Math.round((stageW / w) * 100)));
+  return leftPct + '% : ' + (100 - leftPct) + '%';
+}
+
+/** 左右分栏时楼中楼侧边抽屉宽度，与右栏实时宽度对齐并保留可读上下限。 */
+export function geoSplitSubReplySheetWidth(winW: number, stageW: number): number {
+  const w: number = winW > 100 ? winW : 840;
+  return Math.max(280, Math.min(560, Math.floor(w - stageW)));
 }
 
 /** 竖屏非全屏视频舞台高度（16:9 按宽推高，短屏/大屏按可用高度比例封顶）。 */
@@ -284,6 +442,9 @@ export interface PlayerPanelMetricsInput {
   largeScreen: boolean;
   dualSettingOn: boolean;
   hasCommentsTab: boolean;
+  wideSplitRatio?: number;
+  portraitSplitRatio?: number;
+  dragStageWidthVp?: number;
 }
 
 export function computePlayerPanelMetrics(input: PlayerPanelMetricsInput): PlayerPanelMetrics {
@@ -303,7 +464,10 @@ export function computePlayerPanelMetrics(input: PlayerPanelMetricsInput): Playe
     isLive: input.isLive,
     videoW: input.videoW,
     videoH: input.videoH,
-    largeScreen: input.largeScreen
+    largeScreen: input.largeScreen,
+    wideSplitRatio: input.wideSplitRatio,
+    portraitSplitRatio: input.portraitSplitRatio,
+    dragStageWidthVp: input.dragStageWidthVp
   };
   const wideSplit: boolean = geoIsWideSplitLayout(vp);
   const bottomDual: boolean = geoIsBottomDualColumnEligible(vp, input.dualSettingOn, input.hasCommentsTab);

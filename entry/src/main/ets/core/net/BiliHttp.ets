@@ -1155,6 +1155,48 @@ export class BiliHttp {
     }
   }
 
+  /** 发送原始二进制 POST（不注入 Web Cookie/UA/Referer，供 B 站 gRPC 通道复用） */
+  static async postRawBytes(
+    urlOrPath: string,
+    body: ArrayBuffer,
+    rawHeaders: Record<string, string>
+  ): Promise<HttpBytesResult> {
+    const url: string = BiliHttp.fullUrl(urlOrPath);
+    const reqHeaders: rcp.RequestHeaders = {};
+    const hKeys: string[] = Object.keys(rawHeaders);
+    for (let i = 0; i < hKeys.length; i++) {
+      const k: string = hKeys[i];
+      reqHeaders[k.toLowerCase()] = rawHeaders[k];
+    }
+    try {
+      const req: rcp.Request = new rcp.Request(url, 'POST', reqHeaders, body);
+      const res: rcp.Response = await BiliHttp.ensureSession().fetch(req);
+      const outHeaders: Record<string, string> = {};
+      if (res.headers !== undefined) {
+        const keys: string[] = Object.keys(res.headers);
+        for (let i = 0; i < keys.length; i++) {
+          const k: string = keys[i];
+          const val: Object | undefined = res.headers[k];
+          if (typeof val === 'string') {
+            outHeaders[k.toLowerCase()] = val;
+          } else if (Array.isArray(val) && val.length > 0) {
+            outHeaders[k.toLowerCase()] = String(val[0]);
+          }
+        }
+      }
+      const isOk: boolean = res.statusCode >= 200 && res.statusCode < 300;
+      return {
+        ok: isOk,
+        statusCode: res.statusCode,
+        data: res.body !== undefined ? res.body : null,
+        headers: outHeaders
+      };
+    } catch (e) {
+      DiagLog.record('NET', 'POST(bin) ' + DiagLog.cleanUrl(url) + ' err=' + formatHttpCatchError(e as Object));
+      return { ok: false, statusCode: 0, data: null, headers: {} };
+    }
+  }
+
   private static extractHeaderString(headers: rcp.ResponseHeaders | undefined, lowerKey: string): string {
     if (headers === undefined) {
       return '';

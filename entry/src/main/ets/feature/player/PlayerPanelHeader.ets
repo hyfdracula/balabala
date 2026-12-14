@@ -535,8 +535,8 @@ export struct PlayerPanelFloatingHeader {
       }
       .width('100%')
       .padding({
-        left: Tokens.pagePad,
-        right: Tokens.pagePad,
+        left: (this.wideSplit && this.compactPanelTabs) ? 10 : Tokens.pagePad,
+        right: (this.wideSplit && this.compactPanelTabs) ? 10 : Tokens.pagePad,
         top: this.headerTopPad,
         bottom: 8
       })

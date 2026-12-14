@@ -52,6 +52,32 @@ export interface BottomFabInput {
 
 export type BottomFabKind = 'compose' | 'quick' | 'none';
 
+export interface PanelSwipeDisableInput {
+  subSheetOpen: boolean;
+  anySheetOpen: boolean;
+}
+
+export interface PanelSwipeGestureRejectInput {
+  subSheetOpen: boolean;
+  subSheetDismissing: boolean;
+  anySheetOpen: boolean;
+}
+
+export interface InfoPanelHitTestBlockInput {
+  subSheetOpen: boolean;
+  isFullscreen: boolean;
+}
+
+export interface SplitResizeHandleVisibleInput {
+  isFullscreen: boolean;
+  isWideSplit: boolean;
+  heroActive: boolean;
+  screenLocked: boolean;
+  windowRotating: boolean;
+  orientationTransitioning: boolean;
+  subSheetOpen: boolean;
+}
+
 /**
  * 评论页签数字：只信任“属于当前视频”的数据源，切视频后绝不残留上一个视频的评论数。
  * 优先级：已加载且属于当前视频的服务端总数 > 当前视频详情里的回复数 > 当前视频已加载条数。
@@ -174,4 +200,48 @@ export function playerBottomFabKind(input: BottomFabInput): BottomFabKind {
     return 'quick';
   }
   return 'none';
+}
+
+/**
+ * 信息区主/双栏 Swiper 是否通过响应式 `.disableSwipe(...)` 禁用左右滑动切页：
+ * 仅依赖 `@State` 布尔开关（严禁混入非 `@State` 退场标记，避免退场结束后未触发重绘而永久锁死滑切）。
+ */
+export function playerShouldDisablePanelSwipe(input: PanelSwipeDisableInput): boolean {
+  return input.subSheetOpen || input.anySheetOpen;
+}
+
+/**
+ * 信息区 Swiper 手势裁判回调（`onGestureRecognizerJudgeBegin`）是否拒绝内置横向拖动手势：
+ * 实时回调在每次触摸触发，可安全叠加非 `@State` 的 `subSheetDismissing`，覆盖楼中楼退场过渡帧。
+ */
+export function playerShouldRejectPanelSwipeGesture(input: PanelSwipeGestureRejectInput): boolean {
+  return input.subSheetOpen || input.subSheetDismissing || input.anySheetOpen;
+}
+
+/**
+ * 信息区整棵子树是否应设置 `HitTestMode.BLOCK_DESCENDANTS` 屏蔽穿透触控：
+ * 非全屏楼中楼半模态启用 `enableOutsideInteractive = true` 以保留上方/左侧视频交互，
+ * 鸿蒙 API 26 下 `SheetWrapper` 为 `HitTestMode.Transparent`，会将楼中楼区域内的未消费手势透传至底层信息区；
+ * 仅依赖 `@State` 开关阻断信息区后代触控，可彻底杜绝横向 Swiper 与底层评论列表穿透，同时保留同级视频舞台完整可操作。
+ */
+export function playerShouldBlockInfoPanelHitTest(input: InfoPanelHitTestBlockInput): boolean {
+  if (input.isFullscreen) {
+    return false;
+  }
+  return input.subSheetOpen;
+}
+
+/**
+ * 大屏左右分栏分隔手柄是否应渲染（统一供点播与直播复用）：
+ * - 仅在非全屏宽屏分栏、非转场/非锁屏/非旋转期显示；
+ * - 宽屏打开楼中楼侧边抽屉（`subSheetOpen`）时自动让位，避免 28vp 跨缝热区与 `SheetType.SIDE` 左缘重叠冲突。
+ */
+export function playerShouldShowSplitResizeHandle(input: SplitResizeHandleVisibleInput): boolean {
+  return !input.isFullscreen &&
+    input.isWideSplit &&
+    !input.heroActive &&
+    !input.screenLocked &&
+    !input.windowRotating &&
+    !input.orientationTransitioning &&
+    !input.subSheetOpen;
 }

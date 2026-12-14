@@ -16,6 +16,32 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
+
+import {
+  BILI_GRPC_BASE,
+  BILI_GRPC_REPLY_DETAIL_LIST,
+  BILI_GRPC_REPLY_DIALOG_LIST,
+  BILI_GRPC_REPLY_MAIN_LIST,
+  buildGrpcTraceId,
+  buildReplyGrpcHeaders,
+  decodeBase64Pure,
+  decodeDetailListReply,
+  decodeDialogListReply,
+  decodeGrpcStatusFromHeaders,
+  decodeMainListReply,
+  decodeUtf8Pure,
+  encodeBase64Pure,
+  encodeDetailListReq,
+  encodeDialogListReq,
+  encodeMainListReq,
+  encodeUtf8Pure,
+  frameGrpcPayload,
+  gunzipPure,
+  replyCursorChannelTag,
+  shouldUseGuestReplyGrpc,
+  unframeGrpcPayload
+} from '../entry/src/main/ets/core/api/BiliReplyGrpcCodec.ets';
 
 import { extractIncomingUriFromWant, isShortLinkHostUrl, parseBiliLink } from '../entry/src/main/ets/common/BiliLinkParser.ets';
 import {
@@ -115,6 +141,16 @@ import { formatHttpCatchError, parseHttpJsonBody } from '../entry/src/main/ets/c
 import { HomeFilterEngine, matchAnyPattern, matchFilterPattern } from '../entry/src/main/ets/core/filter/HomeFilterEngine.ets';
 import { avToBv, bvToAv } from '../entry/src/main/ets/core/net/Md5.ets';
 import { NetUtil } from '../entry/src/main/ets/core/net/NetUtil.ets';
+import {
+  DEFAULT_WEBDAV_FILE_NAME,
+  DEFAULT_WEBDAV_REMOTE_DIR,
+  fixJianguoyunDavPrefix,
+  isWebDavMkcolDirectOkStatus,
+  isWebDavPropfindOkStatus,
+  mergeRestoredWebDavConfig,
+  resolveWebDavPath,
+  shouldProbeExistsAfterMkcolStatus
+} from '../entry/src/main/ets/core/net/WebDavPathHelper.ets';
 import { AvPlayerController, computeVideoRenderBox } from '../entry/src/main/ets/core/player/AvPlayerController.ets';
 import { defaultHomeFilterConfig, PrefsStore } from '../entry/src/main/ets/core/storage/PrefsStore.ets';
 import { buildPlayerPanelTabs, formatVideoScale } from '../entry/src/main/ets/feature/player/PlayerModels.ets';
@@ -135,6 +171,7 @@ import {
   geoBottomDualRightWidth,
   geoEffectiveStageH,
   geoEffectiveStageW,
+  geoFormatSplitRatioText,
   geoIsBottomDualColumnEligible,
   geoIsCompactPanelHeight,
   geoIsCompactSplitPanelRaw,
@@ -144,12 +181,21 @@ import {
   geoIsVideoCollapsedActive,
   geoIsWideSplitLayout,
   geoPortraitStageHeight,
+  geoResolveSplitDragStep,
   geoShouldUseCompactPanelTabs,
   geoShouldUseScrollableCommentSortBar,
   geoSinglePanelAvailWidth,
+  geoSplitStageBounds,
   geoSplitStageWidth,
+  geoSplitSubReplySheetWidth,
   geoTopControlsBarPadTop,
-  geoTopOverlaySafePad
+  geoTopOverlaySafePad,
+  normalizeWideSplitRatio,
+  WIDE_SPLIT_DEFAULT_MAX_RIGHT_VP,
+  WIDE_SPLIT_DEFAULT_MIN_RIGHT_VP,
+  WIDE_SPLIT_DEFAULT_RATIO,
+  WIDE_SPLIT_DRAG_MIN_LEFT_VP,
+  WIDE_SPLIT_DRAG_MIN_RIGHT_VP
 } from '../entry/src/main/ets/feature/player/PlayerLayoutGeometry.ets';
 import {
   fsStatusItemCount,
@@ -167,7 +213,11 @@ import {
   playerCommentTabLabel,
   playerEffectiveDualRightTab,
   playerPanelTabDisplayChanged,
+  playerShouldBlockInfoPanelHitTest,
+  playerShouldDisablePanelSwipe,
   playerShouldKeepScreenOn,
+  playerShouldRejectPanelSwipeGesture,
+  playerShouldShowSplitResizeHandle,
   playerTabIndexOf
 } from '../entry/src/main/ets/feature/player/PlayerWatchRules.ets';
 import {
@@ -712,15 +762,19 @@ describe('8. PlayerLayoutGeometry multi-device layout invariants', () => {
     assert.equal(geoTopControlsBarPadTop(vp, 0, true), 10);
   });
 
-  it('tablet landscape: left/right split with readable right column', () => {
+  it('tablet landscape: left/right split aligns with official 67.5:32.5 default and preserves legacy 58:42 ratio', () => {
     const vp = makeVp({ winW: 1280, winH: 800, panelWinW: 1280, panelWinH: 800, largeScreen: true });
     assert.equal(geoIsWideSplitLayout(vp), true);
-    assert.equal(geoSplitStageWidth(vp), 742);
-    assert.equal(geoEffectiveStageW(vp), 742);
+    assert.equal(geoSplitStageWidth(vp), 864);
+    assert.equal(geoEffectiveStageW(vp), 864);
     assert.equal(geoEffectiveStageH(vp), 800);
     assert.equal(geoTopOverlaySafePad(vp), 38);
-    assert.equal(geoSinglePanelAvailWidth(vp), 538);
+    assert.equal(geoSinglePanelAvailWidth(vp), 416);
     assert.equal(geoIsCompactSplitPanelRaw(vp), false);
+    // Legacy 58:42 user preference remains selectable
+    const legacy = makeVp({ winW: 1280, winH: 800, panelWinW: 1280, panelWinH: 800, largeScreen: true, wideSplitRatio: 0.58 });
+    assert.equal(geoSplitStageWidth(legacy), 742);
+    assert.equal(geoSinglePanelAvailWidth(legacy), 538);
   });
 
   it('Mate X unfolded: portrait video splits by real aspect, landscape video stays single column', () => {
@@ -2643,22 +2697,39 @@ describe('Suite 27: Rotation Smoothness, Zero-Copy Panel/Live Stores & Virtualiz
     assert.equal(mateX.scrollableSortBar, false);
     assert.equal(mateX.shortPanel, true);
 
-    // Tablet landscape enables wide split for both VOD and Live rooms
+    // Tablet landscape enables wide split for both VOD and Live rooms (default 67.5:32.5, legacy 58:42 & live drag)
     const tabletLand = computePlayerPanelMetrics({
       winW: 1280, winH: 800, topInset: 38, bottomInset: 20,
       isLive: false, videoW: 1440, videoH: 1080, largeScreen: true,
       dualSettingOn: false, hasCommentsTab: true
     });
     assert.equal(tabletLand.wideSplit, true);
-    assert.equal(tabletLand.singleAvailW, 538);
+    assert.equal(tabletLand.singleAvailW, 416);
+    assert.equal(tabletLand.compactSplit, false);
+
+    const tabletLegacy = computePlayerPanelMetrics({
+      winW: 1280, winH: 800, topInset: 38, bottomInset: 20,
+      isLive: false, videoW: 1440, videoH: 1080, largeScreen: true,
+      dualSettingOn: false, hasCommentsTab: true, wideSplitRatio: 0.58
+    });
+    assert.equal(tabletLegacy.singleAvailW, 538);
+
+    const tabletDraggedCompact = computePlayerPanelMetrics({
+      winW: 1280, winH: 800, topInset: 38, bottomInset: 20,
+      isLive: false, videoW: 1440, videoH: 1080, largeScreen: true,
+      dualSettingOn: false, hasCommentsTab: true, dragStageWidthVp: 960
+    });
+    assert.equal(tabletDraggedCompact.singleAvailW, 320);
+    assert.equal(tabletDraggedCompact.compactSplit, true);
 
     const liveTablet = computePlayerPanelMetrics({
       winW: 1280, winH: 800, topInset: 38, bottomInset: 20,
       isLive: true, videoW: 1920, videoH: 1080, largeScreen: true,
-      dualSettingOn: false, hasCommentsTab: false
+      dualSettingOn: false, hasCommentsTab: false, dragStageWidthVp: 960
     });
     assert.equal(liveTablet.wideSplit, true);
     assert.equal(liveTablet.bottomDual, false);
+    assert.equal(liveTablet.compactSplit, true);
   });
 
   it('guards against @Prop array deep-copy regressions, live panel destroy/rebuild, and missing Danmaku transition pause', () => {
@@ -2998,5 +3069,764 @@ describe('Suite 28: In-App PiP Snapshot (VOD + Live), Subtitle Persistence & Sys
     // Harmonized PlayerIntroTab keeps #403 PlayerPanelDataStore AND #404 buildStableSeasonCarouselItems
     assert.equal(introSrc.includes('buildStableSeasonCarouselItems('), true);
     assert.equal(introSrc.includes('this.panelData.seasonEpisodes'), true);
+  });
+});
+
+// ============================================================================
+// Suite 29: WebDAV Remote Directory Resolution, Protocol Hardening & 404 Guards (#406)
+// ============================================================================
+describe('Suite 29: WebDAV Remote Directory Resolution, Protocol Hardening & 404 Guards (#406)', () => {
+  it('defaults webDavRemoteDir to empty string and routes edits exclusively to general domain', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.webDavRemoteDir, '');
+    assert.equal(def.webDavFileName, DEFAULT_WEBDAV_FILE_NAME);
+    assert.equal(classifyPrefsFieldDomain('webDavRemoteDir'), 'general');
+
+    const changed = computeChangedPrefsDomains(
+      { ...def, webDavRemoteDir: '' },
+      { ...def, webDavRemoteDir: 'Sync/BalaBala' }
+    );
+    assert.equal(changed.general, true);
+    assert.equal(changed.appearance, false);
+    assert.equal(changed.playback, false);
+    assert.equal(changed.danmaku, false);
+    assert.equal(changed.filter, false);
+    assert.equal(changed.upRemarks, false);
+  });
+
+  it('joins base URL + multi-level remoteDir + fileName, encodes non-ASCII segments, and builds sequential MKCOL chain', () => {
+    const multi = resolveWebDavPath('https://dav.jianguoyun.com/dav', '/Sync/BalaBala/', 'custom.json');
+    assert.equal(multi.ok, true);
+    assert.equal(multi.level, 'none');
+    assert.equal(multi.normalizedBaseUrl, 'https://dav.jianguoyun.com/dav/');
+    assert.equal(multi.normalizedRemoteDir, 'Sync/BalaBala');
+    assert.equal(multi.dirUrl, 'https://dav.jianguoyun.com/dav/Sync/BalaBala/');
+    assert.equal(multi.fileUrl, 'https://dav.jianguoyun.com/dav/Sync/BalaBala/custom.json');
+    assert.deepEqual(multi.mkcolUrls, [
+      'https://dav.jianguoyun.com/dav/Sync/',
+      'https://dav.jianguoyun.com/dav/Sync/BalaBala/'
+    ]);
+
+    // Legacy full-directory URL with empty remoteDir keeps 100% compatibility and still builds nested MKCOL chain
+    const legacySingle = resolveWebDavPath('https://dav.jianguoyun.com/dav/MyDir/', '', '');
+    assert.equal(legacySingle.ok, true);
+    assert.equal(legacySingle.level, 'none');
+    assert.equal(legacySingle.dirUrl, 'https://dav.jianguoyun.com/dav/MyDir/');
+    assert.equal(legacySingle.fileUrl, 'https://dav.jianguoyun.com/dav/MyDir/balabala_backup.json');
+    assert.deepEqual(legacySingle.mkcolUrls, ['https://dav.jianguoyun.com/dav/MyDir/']);
+
+    const legacyNested = resolveWebDavPath('https://dav.jianguoyun.com/dav/Apps/BalaBala', '', '');
+    assert.equal(legacyNested.ok, true);
+    assert.deepEqual(legacyNested.mkcolUrls, [
+      'https://dav.jianguoyun.com/dav/Apps/',
+      'https://dav.jianguoyun.com/dav/Apps/BalaBala/'
+    ]);
+
+    // Non-ASCII & space encoding without double-encoding already-escaped segments
+    const cjk = resolveWebDavPath('https://alist.example.com/dav/%E6%88%91%E7%9A%84/', '备份 目录/BalaBala', '配置.json');
+    assert.equal(cjk.ok, true);
+    assert.equal(
+      cjk.fileUrl,
+      'https://alist.example.com/dav/%E6%88%91%E7%9A%84/%E5%A4%87%E4%BB%BD%20%E7%9B%AE%E5%BD%95/BalaBala/%E9%85%8D%E7%BD%AE.json'
+    );
+    assert.equal(cjk.displayFileUrl, 'https://alist.example.com/dav/我的/备份 目录/BalaBala/配置.json');
+    assert.deepEqual(cjk.mkcolUrls, [
+      'https://alist.example.com/dav/%E6%88%91%E7%9A%84/',
+      'https://alist.example.com/dav/%E6%88%91%E7%9A%84/%E5%A4%87%E4%BB%BD%20%E7%9B%AE%E5%BD%95/',
+      'https://alist.example.com/dav/%E6%88%91%E7%9A%84/%E5%A4%87%E4%BB%BD%20%E7%9B%AE%E5%BD%95/BalaBala/'
+    ]);
+
+    // Nextcloud / custom non-/dav/ server starts MKCOL strictly after base URL
+    const nextcloud = resolveWebDavPath('https://nc.example.com/remote.php/dav/files/alice/', 'Apps/BalaBala', 'bk.json');
+    assert.equal(nextcloud.ok, true);
+    assert.deepEqual(nextcloud.mkcolUrls, [
+      'https://nc.example.com/remote.php/dav/files/alice/Apps/',
+      'https://nc.example.com/remote.php/dav/files/alice/Apps/BalaBala/'
+    ]);
+
+    // Backslash in remoteDir normalizes cleanly with info notice
+    const winSlash = resolveWebDavPath('https://dav.jianguoyun.com/dav/', '\\Backup\\BalaBala\\', 'balabala_backup.json');
+    assert.equal(winSlash.ok, true);
+    assert.equal(winSlash.level, 'info');
+    assert.equal(winSlash.normalizedRemoteDir, 'Backup/BalaBala');
+    assert.equal(winSlash.dirUrl, 'https://dav.jianguoyun.com/dav/Backup/BalaBala/');
+
+    // Protocol status classifiers (PROPFIND ok, direct MKCOL ok, Alist virtual-mount fallback probe)
+    assert.equal(isWebDavPropfindOkStatus(207), true);
+    assert.equal(isWebDavPropfindOkStatus(404), false);
+    assert.equal(isWebDavMkcolDirectOkStatus(201), true);
+    assert.equal(isWebDavMkcolDirectOkStatus(405), true);
+    assert.equal(isWebDavMkcolDirectOkStatus(409), false);
+    assert.equal(shouldProbeExistsAfterMkcolStatus(403), true);
+    assert.equal(shouldProbeExistsAfterMkcolStatus(409), true);
+    assert.equal(shouldProbeExistsAfterMkcolStatus(500), true);
+    assert.equal(shouldProbeExistsAfterMkcolStatus(401), false);
+  });
+
+  it('flags Jianguoyun /dav/ root risk, missing /dav/ prefix, duplicate segment, and rejects invalid paths', () => {
+    const jgyRoot = resolveWebDavPath('https://dav.jianguoyun.com/dav/', '', 'balabala_backup.json');
+    assert.equal(jgyRoot.ok, true);
+    assert.equal(jgyRoot.isJianguoyunRootRisk, true);
+    assert.equal(jgyRoot.level, 'warn');
+    assert.deepEqual(jgyRoot.mkcolUrls, []);
+
+    const jgyNoDav = resolveWebDavPath('https://dav.jianguoyun.com/', DEFAULT_WEBDAV_REMOTE_DIR, 'balabala_backup.json');
+    assert.equal(jgyNoDav.ok, true);
+    assert.equal(jgyNoDav.missingJianguoyunDavPrefix, true);
+    assert.equal(jgyNoDav.level, 'warn');
+    assert.equal(fixJianguoyunDavPrefix('https://dav.jianguoyun.com/'), 'https://dav.jianguoyun.com/dav/');
+    assert.equal(fixJianguoyunDavPrefix('https://dav.jianguoyun.com/BalaBala'), 'https://dav.jianguoyun.com/dav/BalaBala/');
+    assert.equal(fixJianguoyunDavPrefix('https://dav.jianguoyun.com/dav/'), 'https://dav.jianguoyun.com/dav/');
+
+    const dupDav = resolveWebDavPath('https://dav.jianguoyun.com/dav/', '/dav/BalaBala', 'balabala_backup.json');
+    assert.equal(dupDav.ok, true);
+    assert.equal(dupDav.hasDuplicateDirSegment, true);
+    assert.equal(dupDav.level, 'warn');
+
+    const dupLeaf = resolveWebDavPath('https://dav.jianguoyun.com/dav/BalaBala/', 'BalaBala', 'balabala_backup.json');
+    assert.equal(dupLeaf.ok, true);
+    assert.equal(dupLeaf.hasDuplicateDirSegment, true);
+    assert.equal(dupLeaf.level, 'warn');
+
+    const jsonInDir = resolveWebDavPath('https://dav.jianguoyun.com/dav/', 'BalaBala/backup.json', 'balabala_backup.json');
+    assert.equal(jsonInDir.ok, true);
+    assert.equal(jsonInDir.level, 'warn');
+
+    assert.equal(resolveWebDavPath('dav.jianguoyun.com/dav/', 'BalaBala').ok, false);
+    assert.equal(resolveWebDavPath('https://dav.jianguoyun.com/dav/?a=1', 'BalaBala').ok, false);
+    assert.equal(resolveWebDavPath('https://dav.jianguoyun.com/dav/', 'https://dav.jianguoyun.com/dav/BalaBala').ok, false);
+    assert.equal(resolveWebDavPath('https://dav.jianguoyun.com/dav/', '../secret').ok, false);
+    assert.equal(resolveWebDavPath('https://dav.jianguoyun.com/dav/', 'a/./b').ok, false);
+    assert.equal(resolveWebDavPath('https://dav.jianguoyun.com/dav/', 'bad*dir').ok, false);
+    assert.equal(resolveWebDavPath('https://dav.jianguoyun.com/dav/', 'BalaBala', 'sub/backup.json').ok, false);
+    assert.equal(resolveWebDavPath('', '../escape').ok, false);
+    assert.equal(resolveWebDavPath('', '../escape').level, 'error');
+    assert.equal(resolveWebDavPath('', 'BalaBala').isEmptyUrl, true);
+  });
+
+  it('preserves local WebDAV URL and remoteDir cleanly across legacy & split backup restores', () => {
+    assert.deepEqual(
+      mergeRestoredWebDavConfig('', '', 'https://dav.jianguoyun.com/dav/', 'BalaBala'),
+      { webDavUrl: 'https://dav.jianguoyun.com/dav/', webDavRemoteDir: 'BalaBala' }
+    );
+    assert.deepEqual(
+      mergeRestoredWebDavConfig('https://dav.jianguoyun.com/dav/BalaBala/', '', 'https://dav.jianguoyun.com/dav/', 'BalaBala'),
+      { webDavUrl: 'https://dav.jianguoyun.com/dav/', webDavRemoteDir: 'BalaBala' }
+    );
+    assert.deepEqual(
+      mergeRestoredWebDavConfig('https://dav.jianguoyun.com/dav', '', 'https://dav.jianguoyun.com/dav/', 'Sync/BalaBala'),
+      { webDavUrl: 'https://dav.jianguoyun.com/dav', webDavRemoteDir: 'Sync/BalaBala' }
+    );
+    assert.deepEqual(
+      mergeRestoredWebDavConfig('https://other.example.com/dav/OldDir/', '', 'https://dav.jianguoyun.com/dav/', 'BalaBala'),
+      { webDavUrl: 'https://other.example.com/dav/OldDir/', webDavRemoteDir: '' }
+    );
+    assert.deepEqual(
+      mergeRestoredWebDavConfig('https://alist.example.com/dav/', 'NewDir', 'https://dav.jianguoyun.com/dav/', 'BalaBala'),
+      { webDavUrl: 'https://alist.example.com/dav/', webDavRemoteDir: 'NewDir' }
+    );
+  });
+
+  it('wires SettingsRegistry search keywords, QA anchors, PrefsStore persistence, and WebDavClient remoteDir + formatHttpCatchError', () => {
+    const item = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_webdav');
+    assert.ok(item !== undefined, 'sr_webdav must exist in SettingsRegistry');
+    assert.equal(item!.anchorId, 'webdav_server');
+    assert.ok(matchSettingsSearchRank(item!, '远程目录', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(item!, '坚果云', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(item!, 'WebDAV', false, false) > 0);
+
+    const pageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsWebDavPage.ets'), 'utf8');
+    const clientSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/net/WebDavClient.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+
+    for (const anchor of [
+      'webdav_preset_jianguoyun',
+      'webdav_url_input',
+      'webdav_remote_dir_input',
+      'webdav_user_input',
+      'webdav_pass_input',
+      'webdav_filename_input',
+      'webdav_path_preview_card',
+      'webdav_path_preview_dir',
+      'webdav_path_preview_file',
+      'webdav_fill_default_dir_btn',
+      'webdav_fix_dav_prefix_btn',
+      'webdav_test_conn_row',
+      'webdav_upload_row',
+      'webdav_download_row'
+    ]) {
+      assert.equal(pageSrc.includes(`'${anchor}'`), true, `SettingsWebDavPage missing QA anchor: ${anchor}`);
+    }
+    assert.equal(pageSrc.includes('this.cfg.webDavRemoteDir'), true);
+    assert.equal(clientSrc.includes('resolveWebDavPath('), true);
+    assert.equal(clientSrc.includes('ensureDirectoryChain('), true);
+    assert.equal(clientSrc.includes('probeDirectoryStatus('), true);
+    assert.equal(clientSrc.includes('formatHttpCatchError('), true, 'WebDavClient must format rcp catch errors via shared formatHttpCatchError');
+    assert.equal(clientSrc.includes('String(e)'), false, 'WebDavClient must not leak [object Object] via raw String(e)');
+    assert.equal(prefsSrc.includes('webDavRemoteDir: string;'), true);
+    assert.equal(prefsSrc.includes("mergeStr('webDavRemoteDir'"), true);
+    assert.equal(prefsSrc.includes('mergeRestoredWebDavConfig('), true);
+  });
+});
+
+// ============================================================================
+// Suite 30: Tri-Fold / Large-Screen Wide Split Ratio, Drag-to-Resize & #403 PanelMetrics Fusion (#408)
+// ============================================================================
+describe('Suite 30: Tri-Fold / Large-Screen Wide Split Ratio, Drag-to-Resize & Fold Adaptation (#408)', () => {
+  SafeArea.isTabletOrDesktopDevice = () => false;
+
+  it('aligns Mate XT tri-fold and large-screen defaults to official 67.5:32.5 while protecting narrow and ultra-wide screens', () => {
+    // Huawei Mate XT unfolded (3184x2232 px @ 3.0x = 1061x744 vp; @ 3.25x = 980x687 vp)
+    const xt3 = makeVp({ winW: 1061, winH: 744, panelWinW: 1061, panelWinH: 744, largeScreen: true });
+    assert.equal(geoIsWideSplitLayout(xt3), true);
+    assert.equal(geoSplitStageWidth(xt3), 716);
+    assert.equal(geoSinglePanelAvailWidth(xt3), 345);
+    assert.equal(geoIsCompactSplitPanelRaw(xt3), true);
+    assert.equal(geoFormatSplitRatioText(716, 1061), '67% : 33%');
+    assert.equal(geoSplitSubReplySheetWidth(1061, 716), 345);
+
+    const xt325 = makeVp({ winW: 980, winH: 687, panelWinW: 980, panelWinH: 687, largeScreen: true });
+    assert.equal(geoSplitStageWidth(xt325), 662);
+    assert.equal(geoSinglePanelAvailWidth(xt325), 318);
+
+    // Pura X Max landscape (939x664) keeps 67.5% with >= 300vp right panel
+    const pxm = makeVp({ winW: 939, winH: 664, panelWinW: 939, panelWinH: 664, largeScreen: true });
+    assert.equal(geoSplitStageWidth(pxm), 634);
+    assert.equal(geoSinglePanelAvailWidth(pxm), 305);
+
+    // Narrower wide-split (840x710) floors default right column at WIDE_SPLIT_DEFAULT_MIN_RIGHT_VP (300vp)
+    const narrowWide = makeVp({ winW: 840, winH: 710, panelWinW: 840, panelWinH: 710, largeScreen: true });
+    assert.equal(geoSplitStageWidth(narrowWide), 840 - WIDE_SPLIT_DEFAULT_MIN_RIGHT_VP);
+    assert.equal(geoSinglePanelAvailWidth(narrowWide), WIDE_SPLIT_DEFAULT_MIN_RIGHT_VP);
+
+    // 2in1 ultra-wide (1920x1080) caps default right column at WIDE_SPLIT_DEFAULT_MAX_RIGHT_VP (460vp)
+    const desktop = makeVp({ winW: 1920, winH: 1080, panelWinW: 1920, panelWinH: 1080, largeScreen: true });
+    assert.equal(geoSplitStageWidth(desktop), 1920 - WIDE_SPLIT_DEFAULT_MAX_RIGHT_VP);
+    assert.equal(geoSinglePanelAvailWidth(desktop), WIDE_SPLIT_DEFAULT_MAX_RIGHT_VP);
+    assert.equal(WIDE_SPLIT_DEFAULT_RATIO, 0.675);
+  });
+
+  it('resolves press-and-drag resizing with safe clamps, smooth fine-tuning, magnetic snap-to-default, and portrait isolation', () => {
+    const xt = makeVp({ winW: 1061, winH: 744, panelWinW: 1061, panelWinH: 744, largeScreen: true });
+    const bounds = geoSplitStageBounds(xt);
+    assert.equal(bounds.isPortraitSplit, false);
+    assert.equal(bounds.defaultLeftW, 716);
+    assert.equal(bounds.minLeftW, Math.max(WIDE_SPLIT_DRAG_MIN_LEFT_VP, Math.round(1061 * 0.48)));
+    assert.equal(bounds.maxLeftW, 1061 - WIDE_SPLIT_DRAG_MIN_RIGHT_VP);
+
+    // Small fine-tune drag away from default does NOT stick back to default
+    const fineStep = geoResolveSplitDragStep(xt, bounds.defaultLeftW, 10, false);
+    assert.equal(fineStep.snappedToDefault, false);
+    assert.equal(fineStep.stageW, 726);
+    assert.equal(fineStep.ratio > 0, true);
+    assert.equal(fineStep.hasLeftDefaultDetent, false);
+
+    // Dragging far right clamps to maxLeftW (protects right column >= 276vp)
+    const farRight = geoResolveSplitDragStep(xt, bounds.defaultLeftW, 300, false);
+    assert.equal(farRight.stageW, bounds.maxLeftW);
+    assert.equal(farRight.hitMaxBound, true);
+    assert.equal(farRight.hasLeftDefaultDetent, true);
+    assert.ok(1061 - farRight.stageW >= WIDE_SPLIT_DRAG_MIN_RIGHT_VP);
+
+    // Dragging far left clamps to minLeftW (protects video stage >= 48% / 400vp)
+    const farLeft = geoResolveSplitDragStep(xt, bounds.defaultLeftW, -500, false);
+    assert.equal(farLeft.stageW, bounds.minLeftW);
+    assert.equal(farLeft.hitMinBound, true);
+
+    // Returning within +-8vp of default after leaving detent snaps magnetically to ratio=0 (auto default)
+    const snapped = geoResolveSplitDragStep(xt, bounds.defaultLeftW, 5, true);
+    assert.equal(snapped.snappedToDefault, true);
+    assert.equal(snapped.stageW, bounds.defaultLeftW);
+    assert.equal(snapped.ratio, 0);
+
+    // Active dragStageWidthVp overrides persisted ratio synchronously and stays clamped
+    const liveDrag = makeVp({ ...xt, wideSplitRatio: 0.58, dragStageWidthVp: 760 });
+    assert.equal(geoSplitStageWidth(liveDrag), 760);
+    assert.equal(geoSplitStageWidth(makeVp({ ...xt, dragStageWidthVp: 9999 })), bounds.maxLeftW);
+
+    // Saved landscape wideSplitRatio never breaks portrait-video aspect split on Mate X (710x780)
+    const mateXPortrait = makeVp({
+      winW: 710, winH: 780, panelWinW: 710, panelWinH: 780,
+      largeScreen: true, videoW: 1080, videoH: 1920, wideSplitRatio: 0.74
+    });
+    assert.equal(geoIsPortraitSplitLayout(mateXPortrait), true);
+    assert.equal(geoSplitStageWidth(mateXPortrait), 439);
+    // Session portraitSplitRatio works within portrait bounds
+    const mateXPortraitDragged = makeVp({ ...mateXPortrait, portraitSplitRatio: 0.5 });
+    assert.equal(geoSplitStageWidth(mateXPortraitDragged), 355);
+  });
+
+  it('adapts cleanly across tri-fold fold/unfold transitions and clamps saved ratio on narrower screens', () => {
+    const savedRatio = 0.72;
+    // 1. Triple-screen unfolded (1061x744)
+    const triple = makeVp({ winW: 1061, winH: 744, panelWinW: 1061, panelWinH: 744, largeScreen: true, wideSplitRatio: savedRatio });
+    assert.equal(geoIsWideSplitLayout(triple), true);
+    assert.equal(geoSplitStageWidth(triple), 764);
+
+    // 2. Folded to M-state dual-screen (710x780) -> exits wide split, full width top stage
+    const dual = makeVp({ winW: 710, winH: 780, panelWinW: 710, panelWinH: 780, largeScreen: true, wideSplitRatio: savedRatio });
+    assert.equal(geoIsWideSplitLayout(dual), false);
+    assert.equal(geoEffectiveStageW(dual), 710);
+
+    // 3. Folded to single-screen phone (390x844) -> normal portrait layout
+    const single = makeVp({ winW: 390, winH: 844, panelWinW: 390, panelWinH: 844, largeScreen: false, wideSplitRatio: savedRatio });
+    assert.equal(geoIsWideSplitLayout(single), false);
+    assert.equal(geoEffectiveStageW(single), 390);
+
+    // 4. Narrower wide-split window (840x700) clamps saved 0.72 so right panel never drops below 276vp
+    const narrow = makeVp({ winW: 840, winH: 700, panelWinW: 840, panelWinH: 700, largeScreen: true, wideSplitRatio: savedRatio });
+    assert.equal(geoIsWideSplitLayout(narrow), true);
+    assert.equal(geoSplitStageWidth(narrow), 840 - WIDE_SPLIT_DRAG_MIN_RIGHT_VP);
+  });
+
+  it('normalizes playerWideSplitRatio, routes strictly to playback domain, and syncs AppStorage', () => {
+    assert.equal(normalizeWideSplitRatio(0), 0);
+    assert.equal(normalizeWideSplitRatio(-0.5), 0);
+    assert.equal(normalizeWideSplitRatio(Number.NaN), 0);
+    assert.equal(normalizeWideSplitRatio(0.2), 0.48);
+    assert.equal(normalizeWideSplitRatio(0.95), 0.78);
+    assert.equal(normalizeWideSplitRatio(0.6954), 0.695);
+
+    const before = PrefsStore.settings();
+    assert.equal(before.playerWideSplitRatio, 0);
+
+    const revBefore = {
+      appearance: AppStorage.get<number>('appearanceRev') ?? 0,
+      danmaku: AppStorage.get<number>('danmakuRev') ?? 0,
+      playback: AppStorage.get<number>('playbackRev') ?? 0,
+      filter: AppStorage.get<number>('filterRev') ?? 0,
+      general: AppStorage.get<number>('generalRev') ?? 0,
+      upRemark: AppStorage.get<number>('upRemarkRev') ?? 0
+    };
+
+    const next = PrefsStore.settings();
+    next.playerWideSplitRatio = 0.7186;
+    PrefsStore.saveSettings(next);
+
+    assert.equal(PrefsStore.settings().playerWideSplitRatio, 0.719);
+    assert.equal(AppStorage.get<number>('playerWideSplitRatio'), 0.719);
+    assert.equal((AppStorage.get<number>('playbackRev') ?? 0) > revBefore.playback, true);
+    assert.equal(AppStorage.get<number>('appearanceRev') ?? 0, revBefore.appearance);
+    assert.equal(AppStorage.get<number>('danmakuRev') ?? 0, revBefore.danmaku);
+    assert.equal(AppStorage.get<number>('filterRev') ?? 0, revBefore.filter);
+    assert.equal(AppStorage.get<number>('generalRev') ?? 0, revBefore.general);
+    assert.equal(AppStorage.get<number>('upRemarkRev') ?? 0, revBefore.upRemark);
+
+    // Restore default 0 cleanly
+    const reset = PrefsStore.settings();
+    reset.playerWideSplitRatio = 0;
+    PrefsStore.saveSettings(reset);
+    assert.equal(AppStorage.get<number>('playerWideSplitRatio'), 0);
+  });
+
+  it('exposes SettingsRegistry keywords, fuses #403 PlayerPanelMetrics live drag, and unifies PlayerSplitResizeHandle across VOD and Live', () => {
+    const item = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_player_panel_tabs');
+    assert.ok(item !== undefined, 'sr_player_panel_tabs must exist in SettingsRegistry');
+    assert.ok(matchSettingsSearchRank(item!, '三折叠', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(item!, '分栏比例', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(item!, '评论区占比', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(item!, '拖动调节', false, false) > 0);
+
+    const settingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+    assert.equal(settingsSrc.includes("'settings_wide_split_ratio_row'"), true);
+
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const dividerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerSplitDivider.ets'), 'utf8');
+
+    assert.equal(playerSrc.includes("handleId: 'player_split_resize_handle'"), true);
+    assert.equal(liveSrc.includes("handleId: 'live_split_resize_handle'"), true);
+    assert.equal(playerSrc.includes('dragStageWidthVp: this.splitDragStageW'), true, 'PlayerPage must forward dragStageWidthVp into layoutVp and refreshPanelMetrics');
+    assert.equal(liveSrc.includes('dragStageWidthVp: this.splitDragStageW'), true, 'LivePlayerPage must forward dragStageWidthVp into viewportSnapshot and refreshLivePanelMetrics');
+    assert.equal(dividerSrc.includes('PanGesture'), true);
+    assert.equal(dividerSrc.includes('TapGesture({ count: 2 })'), true);
+    assert.equal(dividerSrc.includes('clearTimeout(this.tipTimer)'), true);
+  });
+});
+
+// ============================================================================
+// Suite 31: Guest Full Comments via Bilibili gRPC Codec, Routing & Setting (#409)
+// ============================================================================
+describe('Suite 31: Guest Full Comments via Bilibili gRPC Codec, Routing & Setting (#409)', () => {
+  function pbVarint(raw: bigint | number): number[] {
+    let v: bigint = typeof raw === 'bigint' ? raw : BigInt(Math.floor(raw));
+    if (v < 0n) {
+      v = (v + 0x10000000000000000n) & 0xffffffffffffffffn;
+    }
+    const out: number[] = [];
+    while (v > 0x7fn) {
+      out.push(Number((v & 0x7fn) | 0x80n));
+      v >>= 7n;
+    }
+    out.push(Number(v));
+    return out;
+  }
+
+  function pbInt(field: number, val: bigint | number): number[] {
+    return pbVarint((field << 3) | 0).concat(pbVarint(val));
+  }
+
+  function pbBytes(field: number, bytes: number[] | Uint8Array): number[] {
+    const arr: number[] = Array.isArray(bytes) ? bytes : Array.from(bytes);
+    return pbVarint((field << 3) | 2).concat(pbVarint(arr.length), arr);
+  }
+
+  function pbStr(field: number, s: string): number[] {
+    return pbBytes(field, Buffer.from(s, 'utf8'));
+  }
+
+  it('round-trips pure UTF-8 (including 4-byte surrogate pairs), Base64, RFC 1952 GZIP, and 5-byte gRPC frames', () => {
+    const sample: string = 'BalaBala 评论测试 ASCII-123 \uD83D\uDE00\uD83C\uDF89 中日韩文本';
+    const utf8: Uint8Array = encodeUtf8Pure(sample);
+    assert.deepEqual(Buffer.from(utf8), Buffer.from(sample, 'utf8'));
+    assert.equal(decodeUtf8Pure(utf8), sample);
+
+    const b64: string = encodeBase64Pure(utf8);
+    assert.equal(b64, Buffer.from(utf8).toString('base64'));
+    assert.deepEqual(Buffer.from(decodeBase64Pure(b64)), Buffer.from(utf8));
+    assert.deepEqual(Buffer.from(decodeBase64Pure(b64.replace(/=+$/, ''))), Buffer.from(utf8));
+
+    // GZIP with both normal payload and extra FNAME header flag
+    const bigText: string = sample.repeat(60);
+    const rawPayload: Uint8Array = encodeUtf8Pure(bigText);
+    const gzBuf: Buffer = zlib.gzipSync(Buffer.from(rawPayload));
+    const inflated: Uint8Array | null = gunzipPure(new Uint8Array(gzBuf));
+    assert.ok(inflated !== null);
+    assert.equal(decodeUtf8Pure(inflated), bigText);
+
+    // Uncompressed gRPC frame round-trip
+    const framed: ArrayBuffer = frameGrpcPayload(rawPayload);
+    const unframed = unframeGrpcPayload(framed);
+    assert.equal(unframed.ok, true);
+    assert.equal(unframed.compressed, false);
+    assert.ok(unframed.payload !== null);
+    assert.equal(decodeUtf8Pure(unframed.payload), bigText);
+
+    // GZIP-compressed gRPC frame (flag=1) round-trip
+    const gzFrame = Buffer.alloc(5 + gzBuf.length);
+    gzFrame[0] = 1;
+    gzFrame.writeUInt32BE(gzBuf.length, 1);
+    gzBuf.copy(gzFrame, 5);
+    const unframedGz = unframeGrpcPayload(new Uint8Array(gzFrame));
+    assert.equal(unframedGz.ok, true);
+    assert.equal(unframedGz.compressed, true);
+    assert.ok(unframedGz.payload !== null);
+    assert.equal(decodeUtf8Pure(unframedGz.payload), bigText);
+
+    // Truncated / invalid flag frames must fail gracefully
+    assert.equal(unframeGrpcPayload(new Uint8Array([0, 0, 0, 10, 1, 2])).ok, false);
+    assert.equal(unframeGrpcPayload(new Uint8Array([2, 0, 0, 0, 0])).ok, false);
+  });
+
+  it('encodes MainListReq / DetailListReq / DialogListReq with 64-bit bigint IDs and builds anonymous gRPC headers', () => {
+    const bigDynOid: string = '1012345678901234567';
+    const mainBytes: Uint8Array | null = encodeMainListReq(bigDynOid, 17, 3, 'next_tok_1', '326972522416');
+    assert.ok(mainBytes !== null && mainBytes.byteLength > 20);
+    assert.equal(encodeMainListReq('', 1, 3), null);
+    assert.equal(encodeMainListReq('not_a_num', 1, 3), null);
+
+    const detBytes: Uint8Array | null = encodeDetailListReq(bigDynOid, 17, '326972522416', 3, 'sub_off_2', '326972529999');
+    assert.ok(detBytes !== null && detBytes.byteLength > 20);
+    assert.equal(encodeDetailListReq('170001', 1, '', 3), null);
+
+    const dlgBytes: Uint8Array | null = encodeDialogListReq('170001', 1, '1353715029', '1796347201', 'dlg_off_1');
+    assert.ok(dlgBytes !== null && dlgBytes.byteLength > 15);
+    assert.equal(encodeDialogListReq('170001', 1, '1353715029', '0'), null);
+
+    const traceId: string = buildGrpcTraceId(1700000000000);
+    assert.match(traceId, /^[0-9a-f]{32}:[0-9a-f]{16}:0:0$/);
+
+    const hdrs: Record<string, string> = buildReplyGrpcHeaders('XY1234567890ABCDEF1234567890ABCDEF123');
+    assert.equal(hdrs['content-type'], 'application/grpc');
+    assert.equal(hdrs['grpc-encoding'], 'gzip');
+    assert.equal(hdrs['grpc-accept-encoding'], 'gzip,identity');
+    assert.equal(hdrs['authorization'], undefined, 'Guest gRPC headers must never leak authorization');
+    assert.equal(hdrs['cookie'], undefined, 'Guest gRPC headers must never attach Web cookies');
+    assert.ok(hdrs['x-bili-metadata-bin'].length > 10);
+    assert.ok(hdrs['x-bili-device-bin'].length > 10);
+    assert.ok(hdrs['x-bili-fawkes-req-bin'].length > 5);
+    assert.ok(hdrs['x-bili-network-bin'].length > 0);
+    assert.ok(hdrs['x-bili-locale-bin'].length > 5);
+    assert.equal(BILI_GRPC_BASE, 'https://grpc.biliapi.net');
+    assert.equal(BILI_GRPC_REPLY_MAIN_LIST, '/bilibili.main.community.reply.v1.Reply/MainList');
+    assert.equal(BILI_GRPC_REPLY_DETAIL_LIST, '/bilibili.main.community.reply.v1.Reply/DetailList');
+    assert.equal(BILI_GRPC_REPLY_DIALOG_LIST, '/bilibili.main.community.reply.v1.Reply/DialogList');
+  });
+
+  it('decodes MainListReply / DetailListReply / DialogListReply including signed officialVerify, bigints, emotes, pictures, urls, and tops', () => {
+    const buildReplyMsg = (opts: {
+      id: bigint;
+      oid: bigint;
+      mid: bigint;
+      uname: string;
+      msg: string;
+      like: number;
+      rcount: number;
+      officialMode: 'unverified' | 'personal_zero_empty_msg' | 'org_one';
+      vipStatus?: number;
+      upLike?: boolean;
+      upReply?: boolean;
+      isUpTop?: boolean;
+      location?: string;
+      subs?: number[][];
+      withMedia?: boolean;
+    }): number[] => {
+      const m2Basic = pbInt(1, opts.mid)
+        .concat(pbStr(2, opts.uname), pbStr(4, 'https://i0.hdslb.com/bfs/face/test.jpg'), pbInt(5, 6));
+      const m2Official = opts.officialMode === 'personal_zero_empty_msg'
+        ? []
+        : pbInt(1, opts.officialMode === 'org_one' ? 1 : -1);
+      const m2Vip = pbInt(2, opts.vipStatus ?? 0);
+      const memberV2 = pbBytes(1, m2Basic).concat(pbBytes(2, m2Official), pbBytes(3, m2Vip));
+
+      let content = pbStr(1, opts.msg);
+      if (opts.withMedia) {
+        const emoteVal = pbInt(1, 2).concat(pbStr(2, 'https://i0.hdslb.com/bfs/emote/doge.png'), pbStr(8, '[大笑]'));
+        const emoteEntry = pbStr(1, '[大笑]').concat(pbBytes(2, emoteVal));
+        const urlExtra = pbInt(1, 0).concat(pbInt(4, 0), pbInt(5, 1));
+        const urlVal = pbStr(1, '商品链接').concat(pbStr(13, 'https://mall.bilibili.com/item'), pbBytes(10, urlExtra));
+        const urlEntry = pbStr(1, 'https://b23.tv/mall-123').concat(pbBytes(2, urlVal));
+        const picMsg = pbStr(1, 'http://i0.hdslb.com/bfs/new_dyn/pic1.jpg');
+        content = content.concat(pbBytes(3, emoteEntry), pbBytes(5, urlEntry), pbBytes(9, picMsg));
+      }
+
+      let ctrl = pbInt(1, 0);
+      if (opts.upLike) ctrl = ctrl.concat(pbInt(2, 1));
+      if (opts.upReply) ctrl = ctrl.concat(pbInt(3, 1));
+      if (opts.isUpTop) ctrl = ctrl.concat(pbInt(12, 1));
+      if (opts.location) ctrl = ctrl.concat(pbStr(25, opts.location));
+
+      let out: number[] = [];
+      for (const s of (opts.subs ?? [])) {
+        out = out.concat(pbBytes(1, s));
+      }
+      out = out.concat(
+        pbInt(2, opts.id),
+        pbInt(3, opts.oid),
+        pbInt(4, 1),
+        pbInt(5, opts.mid),
+        pbInt(9, opts.like),
+        pbInt(10, 1734000000),
+        pbInt(11, opts.rcount),
+        pbBytes(12, content),
+        pbBytes(14, ctrl),
+        pbBytes(15, memberV2)
+      );
+      return out;
+    };
+
+    const bigOid: bigint = 1012345678901234567n;
+    const sub1 = buildReplyMsg({ id: 9001n, oid: bigOid, mid: 122541n, uname: 'UP主', msg: '回复1', like: 5, rcount: 0, officialMode: 'personal_zero_empty_msg' });
+    const sub2 = buildReplyMsg({ id: 9002n, oid: bigOid, mid: 20002n, uname: '路人2', msg: '回复2', like: 2, rcount: 0, officialMode: 'unverified' });
+    const sub3 = buildReplyMsg({ id: 9003n, oid: bigOid, mid: 20003n, uname: '路人3', msg: '回复3', like: 1, rcount: 0, officialMode: 'unverified' });
+    const sub4 = buildReplyMsg({ id: 9004n, oid: bigOid, mid: 20004n, uname: '路人4', msg: '回复4', like: 0, rcount: 0, officialMode: 'unverified' });
+
+    const upTopMsg = buildReplyMsg({
+      id: 8000n, oid: bigOid, mid: 122541n, uname: 'UP主', msg: '置顶评论', like: 999, rcount: 4,
+      officialMode: 'personal_zero_empty_msg', vipStatus: 1, isUpTop: true, location: 'IP属地：上海'
+    });
+    const normalMsg = buildReplyMsg({
+      id: 8001n, oid: bigOid, mid: 3546952513882688n, uname: '普通用户', msg: '带图带表情 [大笑]', like: 88, rcount: 4,
+      officialMode: 'unverified', upLike: true, upReply: true, subs: [sub1, sub2, sub3, sub4], withMedia: true
+    });
+    const orgMsg = buildReplyMsg({
+      id: 8002n, oid: bigOid, mid: 99999n, uname: '机构号', msg: '官方说明', like: 12, rcount: 0,
+      officialMode: 'org_one'
+    });
+
+    const cursorMsg = pbInt(1, 2).concat(pbInt(4, 0));
+    const subjMsg = pbInt(1, 122541n).concat(pbInt(16, 184092));
+    const pagMsg = pbStr(1, '{"type":1,"direction":1,"session_id":"abc"}');
+
+    const mainPayload = new Uint8Array(
+      pbBytes(1, cursorMsg)
+        .concat(pbBytes(2, normalMsg), pbBytes(2, orgMsg), pbBytes(3, subjMsg), pbBytes(4, upTopMsg), pbBytes(20, pagMsg))
+    );
+    const main = decodeMainListReply(mainPayload);
+    assert.equal(main.upMidStr, '122541');
+    assert.equal(main.serverTotal, 184092);
+    assert.equal(main.isEnd, false);
+    assert.equal(main.nextCursor, 2);
+    assert.equal(main.nextOffset, '{"type":1,"direction":1,"session_id":"abc"}');
+    assert.equal(main.topReplies.length, 1);
+    assert.equal(main.topReplies[0].isTop, true);
+    assert.equal(main.topReplies[0].officialVerify, 0, 'Proto3 empty MemberV2.official message must decode as verify_type=0');
+    assert.equal(main.topReplies[0].location, 'IP属地：上海');
+    assert.equal(main.replies.length, 2);
+    assert.equal(main.replies[0].rpid, '8001');
+    assert.equal(main.replies[0].oid, '1012345678901234567');
+    assert.equal(main.replies[0].midStr, '3546952513882688');
+    assert.equal(main.replies[0].officialVerify, -1, 'Signed int64 -1 must never overflow into positive verified state');
+    assert.equal(main.replies[0].subReplies.length, 3, 'MainList preview sub-replies cap at 3');
+    assert.equal(main.replies[0].emotes.length, 1);
+    assert.equal(main.replies[0].emotes[0].size, 2);
+    assert.equal(main.replies[0].pictures.length, 1);
+    assert.equal(main.replies[0].urls.length, 1);
+    assert.equal(main.replies[0].urls[0].goodsCmControl, 1);
+    assert.equal(main.replies[1].officialVerify, 1);
+
+    // DetailList must NOT cap root.subReplies at 3
+    const detailPayload = new Uint8Array(
+      pbBytes(1, cursorMsg).concat(pbBytes(2, subjMsg), pbBytes(3, normalMsg), pbInt(6, 3), pbBytes(8, pbStr(1, 'det_off_2')))
+    );
+    const detail = decodeDetailListReply(detailPayload);
+    assert.ok(detail.root !== null);
+    assert.equal(detail.replies.length, 4, 'DetailList must return all sub-replies on root without 3-item cap');
+    assert.equal(detail.nextOffset, 'det_off_2');
+    assert.equal(detail.mode, 3);
+
+    // DialogList
+    const dialogPayload = new Uint8Array(
+      pbBytes(1, pbInt(1, 69).concat(pbInt(4, 0))).concat(pbBytes(2, subjMsg), pbBytes(3, sub1), pbBytes(3, sub2), pbBytes(5, pbStr(1, 'dlg_off_2')))
+    );
+    const dlg = decodeDialogListReply(dialogPayload);
+    assert.equal(dlg.replies.length, 2);
+    assert.equal(dlg.nextCursor, 69);
+    assert.equal(dlg.nextOffset, 'dlg_off_2');
+    assert.equal(dlg.isEnd, false);
+  });
+
+  it('decodes Bilibili gRPC error status details including 12006, closed 12002, and negative -404', () => {
+    // Real captured wire base64 for 12006 (unpadded!)
+    const st12006 = decodeGrpcStatusFromHeaders({
+      'grpc-status': '2',
+      'grpc-status-details-bin': 'CAISBTEyMDA2Gj8KJ3R5cGUuZ29vZ2xlYXBpcy5jb20vYmlsaWJpbGkucnBjLlN0YXR1cxIUCOZdEg/msqHmnInor6Xor4Torro'
+    });
+    assert.equal(st12006.grpcStatus, 2);
+    assert.equal(st12006.bizCode, 12006);
+    assert.equal(st12006.message, '没有该评论');
+
+    // Real captured wire base64 for -404
+    const st404 = decodeGrpcStatusFromHeaders({
+      'grpc-status': '2',
+      'grpc-status-details-bin': 'CAISBC00MDQaRAondHlwZS5nb29nbGVhcGlzLmNvbS9iaWxpYmlsaS5ycGMuU3RhdHVzEhkI7Pz/////////ARIM5ZWl6YO95pyo5pyJ'
+    });
+    assert.equal(st404.bizCode, -404);
+    assert.equal(st404.message, '啥都木有');
+
+    // Synthetic 12002 (comment closed)
+    const innerClosed = pbInt(1, 12002).concat(pbStr(2, '评论区已关闭'));
+    const anyClosed = pbStr(1, 'type.googleapis.com/bilibili.rpc.Status').concat(pbBytes(2, innerClosed));
+    const outerClosed = pbInt(1, 2).concat(pbStr(2, '12002'), pbBytes(3, anyClosed));
+    const stClosed = decodeGrpcStatusFromHeaders({
+      'grpc-status': '2',
+      'grpc-status-details-bin': Buffer.from(outerClosed).toString('base64')
+    });
+    assert.equal(stClosed.bizCode, 12002);
+    assert.equal(stClosed.message, '评论区已关闭');
+  });
+
+  it('routes guest gRPC policy, 3-state cursor isolation, brother dialog footer hint, PrefsStore/PrefsDomains defaults, and wiring invariants', () => {
+    assert.equal(shouldUseGuestReplyGrpc(false, true), true);
+    assert.equal(shouldUseGuestReplyGrpc(false, false), false);
+    assert.equal(shouldUseGuestReplyGrpc(true, true), false);
+    assert.equal(shouldUseGuestReplyGrpc(true, false), false);
+
+    // 3-state cursor channel tag prevents logged-in / guest-gRPC / guest-Web cursor contamination
+    assert.equal(replyCursorChannelTag(true, true), '1');
+    assert.equal(replyCursorChannelTag(true, false), '1');
+    assert.equal(replyCursorChannelTag(false, true), 'g');
+    assert.equal(replyCursorChannelTag(false, false), '0');
+
+    const def = defaultAppSettings();
+    assert.equal(def.guestFullComments, true, 'guestFullComments must default to true so guests see full comments out of the box');
+    assert.equal(classifyPrefsFieldDomain('guestFullComments'), 'filter');
+    const changed = computeChangedPrefsDomains(def, Object.assign({}, def, { guestFullComments: false }));
+    assert.equal(changed.any, true);
+    assert.equal(changed.filter, true);
+    assert.equal(changed.appearance, false);
+    assert.equal(changed.danmaku, false);
+    assert.equal(changed.playback, false);
+    assert.equal(changed.general, false);
+
+    const cmtApiSrc: string = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliCommentApi.ets'), 'utf8');
+    const dynSetSrc: string = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsDynCommentPage.ets'), 'utf8');
+    const regSrc: string = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+    const httpSrc: string = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/net/BiliHttp.ets'), 'utf8');
+    const subSheetSrc: string = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerSubReplySheet.ets'), 'utf8');
+
+    assert.equal(httpSrc.includes('static async postRawBytes('), true);
+    assert.equal(cmtApiSrc.includes("acceptedSource !== 'grpc_main'"), true, 'Must guard hot cold-start Web fallback from overwriting grpc_main cursor');
+    assert.equal(cmtApiSrc.includes('replyCursorChannelTag('), true, 'BiliCommentApi must isolate cursors via 3-state replyCursorChannelTag');
+    assert.equal(cmtApiSrc.includes('BILI_GRPC_REPLY_MAIN_LIST'), true);
+    assert.equal(cmtApiSrc.includes('BILI_GRPC_REPLY_DETAIL_LIST'), true);
+    assert.equal(cmtApiSrc.includes('BILI_GRPC_REPLY_DIALOG_LIST'), true);
+    assert.equal(dynSetSrc.includes("'settings_guest_full_comments_toggle'"), true);
+    assert.equal(regSrc.includes("'sr_guest_full_comments'"), true);
+    assert.equal(subSheetSrc.includes('!PrefsStore.settings().guestFullComments'), true, 'PlayerSubReplySheet must not show guest login nag when gRPC full comments already loaded the full dialog');
+  });
+});
+
+// ============================================================================
+// Suite 32: Sub-Reply Sheet Horizontal Swipe, Hit-Test Guard & Wide-Split Handle Coordination (#410 x #408)
+// ============================================================================
+describe('Suite 32: Sub-reply sheet horizontal swipe, hit-test guard & wide-split handle coordination (#410)', () => {
+  it('computes reactive disableSwipe, live gesture judge rejection, info-panel BLOCK_DESCENDANTS, and split-handle subSheet yield accurately', () => {
+    // Baseline: no sheet open -> panel swipe and info panel hit-test stay enabled
+    assert.equal(playerShouldDisablePanelSwipe({ subSheetOpen: false, anySheetOpen: false }), false);
+    assert.equal(playerShouldRejectPanelSwipeGesture({ subSheetOpen: false, subSheetDismissing: false, anySheetOpen: false }), false);
+    assert.equal(playerShouldBlockInfoPanelHitTest({ subSheetOpen: false, isFullscreen: false }), false);
+
+    // Sub-reply sheet open in non-fullscreen -> disable Swiper, reject pan gesture, and block info-panel hit-test
+    assert.equal(playerShouldDisablePanelSwipe({ subSheetOpen: true, anySheetOpen: true }), true);
+    assert.equal(playerShouldRejectPanelSwipeGesture({ subSheetOpen: true, subSheetDismissing: false, anySheetOpen: true }), true);
+    assert.equal(playerShouldBlockInfoPanelHitTest({ subSheetOpen: true, isFullscreen: false }), true);
+
+    // Sub-reply sheet dismissing (~250ms transition where subSheetOpen=false, subSheetDismissing=true):
+    // Reactive attributes must already be false (never depend on non-@State subSheetDismissing),
+    // while live gesture judge continues rejecting stray horizontal swipes until onDisappear clears subSheetDismissing
+    assert.equal(playerShouldDisablePanelSwipe({ subSheetOpen: false, anySheetOpen: false }), false);
+    assert.equal(playerShouldBlockInfoPanelHitTest({ subSheetOpen: false, isFullscreen: false }), false);
+    assert.equal(playerShouldRejectPanelSwipeGesture({ subSheetOpen: false, subSheetDismissing: true, anySheetOpen: false }), true);
+
+    // Fullscreen sub-reply sheet: info panel is Visibility.None, no need to set BLOCK_DESCENDANTS; Swiper stays disabled
+    assert.equal(playerShouldBlockInfoPanelHitTest({ subSheetOpen: true, isFullscreen: true }), false);
+    assert.equal(playerShouldDisablePanelSwipe({ subSheetOpen: true, anySheetOpen: true }), true);
+
+    // Other modal sheets open -> Swiper stays disabled while info-panel BLOCK_DESCENDANTS is scoped to enableOutsideInteractive subSheet
+    assert.equal(playerShouldDisablePanelSwipe({ subSheetOpen: false, anySheetOpen: true }), true);
+    assert.equal(playerShouldRejectPanelSwipeGesture({ subSheetOpen: false, subSheetDismissing: false, anySheetOpen: true }), true);
+    assert.equal(playerShouldBlockInfoPanelHitTest({ subSheetOpen: false, isFullscreen: false }), false);
+
+    // Cross-ticket (#408 x #410): wide-split resize handle hides while side sub-reply drawer is open or during fullscreen/rotation/lock
+    const baseVis = {
+      isFullscreen: false,
+      isWideSplit: true,
+      heroActive: false,
+      screenLocked: false,
+      windowRotating: false,
+      orientationTransitioning: false,
+      subSheetOpen: false
+    };
+    assert.equal(playerShouldShowSplitResizeHandle(baseVis), true);
+    assert.equal(playerShouldShowSplitResizeHandle({ ...baseVis, subSheetOpen: true }), false);
+    assert.equal(playerShouldShowSplitResizeHandle({ ...baseVis, isFullscreen: true }), false);
+    assert.equal(playerShouldShowSplitResizeHandle({ ...baseVis, isWideSplit: false }), false);
+    assert.equal(playerShouldShowSplitResizeHandle({ ...baseVis, windowRotating: true }), false);
+    assert.equal(playerShouldShowSplitResizeHandle({ ...baseVis, screenLocked: true }), false);
+  });
+
+  it('wires both PlayerPage panel Swipers, both InfoPanel branches, and shared split-handle visibility without reading non-@State subSheetDismissing in reactive props', () => {
+    const playerSrc: string = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const liveSrc: string = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+
+    // Both panelSwiperCtrl (portrait / wide split) and dualRightSwiperCtrl (foldable bottom dual-column) must wire disableSwipe + gesture judge
+    const disableSwipeCount: number = playerSrc.split('.disableSwipe(this.shouldDisablePanelSwipe())').length - 1;
+    const rejectGestureCount: number = playerSrc.split('this.shouldRejectPanelSwipeGesture()').length - 1;
+    const hitBlockCount: number = playerSrc.split('.hitTestBehavior(this.shouldBlockInfoPanelHitTest() ? HitTestMode.BLOCK_DESCENDANTS : HitTestMode.Default)').length - 1;
+
+    assert.equal(disableSwipeCount, 2, 'Both panelSwiperCtrl and dualRightSwiperCtrl must bind .disableSwipe(this.shouldDisablePanelSwipe())');
+    assert.equal(rejectGestureCount, 2, 'Both panelSwiperCtrl and dualRightSwiperCtrl must guard built-in PAN_GESTURE with shouldRejectPanelSwipeGesture()');
+    assert.equal(hitBlockCount, 2, 'Both immersive and classic InfoPanel Stack branches must guard hitTestBehavior with BLOCK_DESCENDANTS');
+
+    // Both VOD and Live players share playerShouldShowSplitResizeHandle
+    assert.equal(playerSrc.includes('playerShouldShowSplitResizeHandle('), true);
+    assert.equal(liveSrc.includes('playerShouldShowSplitResizeHandle('), true);
+
+    // Reactive helpers must NOT touch non-@State subSheetDismissing (which would stick disabled after onDisappear)
+    const disableFnMatch = playerSrc.match(/private shouldDisablePanelSwipe\(\): boolean \{[\s\S]*?\n  \}/);
+    const hitFnMatch = playerSrc.match(/private shouldBlockInfoPanelHitTest\(\): boolean \{[\s\S]*?\n  \}/);
+    assert.ok(disableFnMatch !== null && !disableFnMatch[0].includes('subSheetDismissing'), 'shouldDisablePanelSwipe must remain strictly @State-driven');
+    assert.ok(hitFnMatch !== null && !hitFnMatch[0].includes('subSheetDismissing'), 'shouldBlockInfoPanelHitTest must remain strictly @State-driven');
   });
 });

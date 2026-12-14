@@ -8,6 +8,12 @@ import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { WebDavClient, WebDavResult } from '../../core/net/WebDavClient';
 import {
+  DEFAULT_WEBDAV_REMOTE_DIR,
+  WebDavPathResolution,
+  fixJianguoyunDavPrefix,
+  resolveWebDavPath
+} from '../../core/net/WebDavPathHelper';
+import {
   BackupInspectResult,
   hasAnyConfiguredApiKey,
   maskApiKeyPreview
@@ -120,6 +126,10 @@ export struct SettingsWebDavPage {
     const y: number = Number(area.position.y);
     if (Number.isFinite(y) && y >= 0 && !this.anchorScrolled && this.anchorId === id) {
       this.anchorScrolled = true;
+      // webdav_server 位于首屏顶部，保留上方「快速填入常用服务端」与分组标题不被顶栏遮挡
+      if (id === 'webdav_server') {
+        return;
+      }
       const targetY: number = Math.max(0, y - FloatingBarSpec.contentTopPad(this.topInset, false) - 12);
       this.scroller.scrollTo({ xOffset: 0, yOffset: targetY, animation: { curve: Motion.unifiedElasticScroll } });
     }
@@ -132,14 +142,62 @@ export struct SettingsWebDavPage {
     return Format.relativeTime(Math.floor(this.cfg.webDavLastSyncAt / 1000));
   }
 
+  private currentPathResolution(): WebDavPathResolution {
+    return resolveWebDavPath(this.cfg.webDavUrl, this.cfg.webDavRemoteDir, this.cfg.webDavFileName);
+  }
+
+  private saveServerField(mutator: (c: AppSettings) => void): void {
+    if (this.statusMsg !== '') {
+      this.statusMsg = '';
+    }
+    this.save(mutator);
+  }
+
+  private applyServerPreset(serverUrl: string): void {
+    Haptics.tick();
+    this.saveServerField((c: AppSettings) => {
+      c.webDavUrl = serverUrl;
+      if (c.webDavRemoteDir.trim() === '') {
+        c.webDavRemoteDir = DEFAULT_WEBDAV_REMOTE_DIR;
+      }
+    });
+  }
+
+  private pathHintColor(level: string): string {
+    if (level === 'error') {
+      return Tokens.err;
+    }
+    if (level === 'warn') {
+      return Tokens.warn;
+    }
+    return Tokens.dim;
+  }
+
+  private pathPreviewTitle(res: WebDavPathResolution): string {
+    if (!res.ok) {
+      return res.isEmptyUrl ? '等待填写服务地址' : '路径校验未通过';
+    }
+    if (res.level === 'warn') {
+      return '目标路径存在风险提示';
+    }
+    return '最终同步路径预览';
+  }
+
   private async runTest(): Promise<void> {
     if (this.busy) {
+      return;
+    }
+    const resolved: WebDavPathResolution = this.currentPathResolution();
+    if (!resolved.ok) {
+      Haptics.warn();
+      this.statusMsg = resolved.message;
+      Toast.err(resolved.message);
       return;
     }
     this.busy = true;
     this.statusMsg = '正在测试 WebDAV 连接...';
     const res: WebDavResult = await WebDavClient.testConnection(
-      this.cfg.webDavUrl, this.cfg.webDavUser, this.cfg.webDavPass
+      this.cfg.webDavUrl, this.cfg.webDavUser, this.cfg.webDavPass, this.cfg.webDavRemoteDir
     );
     this.busy = false;
     this.statusMsg = res.message;
@@ -197,7 +255,7 @@ export struct SettingsWebDavPage {
     this.busy = true;
     this.statusMsg = withEncryptedKeys ? '正在上传加密备份到云端...' : '正在打包并上传云端备份...';
     const res: WebDavResult = await WebDavClient.uploadBackup(
-      this.cfg.webDavUrl, this.cfg.webDavUser, this.cfg.webDavPass, this.cfg.webDavFileName, payload
+      this.cfg.webDavUrl, this.cfg.webDavUser, this.cfg.webDavPass, this.cfg.webDavFileName, payload, this.cfg.webDavRemoteDir
     );
     this.busy = false;
     this.statusMsg = res.message;
@@ -217,11 +275,17 @@ export struct SettingsWebDavPage {
     if (this.busy) {
       return;
     }
-    const dir: string = this.cfg.webDavUrl.trim();
-    if (dir === '' || (!dir.startsWith('http://') && !dir.startsWith('https://'))) {
+    const resolved: WebDavPathResolution = this.currentPathResolution();
+    if (!resolved.ok) {
       Haptics.warn();
-      this.statusMsg = '请先填写有效的 WebDAV 服务器地址';
-      Toast.err('请先填写有效的 WebDAV 服务器地址');
+      this.statusMsg = resolved.message;
+      Toast.err(resolved.message);
+      return;
+    }
+    if (resolved.isJianguoyunRootRisk) {
+      Haptics.warn();
+      this.statusMsg = resolved.message;
+      Toast.err(resolved.message);
       return;
     }
     if (this.cfg.webDavBackupApiKeys && hasAnyConfiguredApiKey(this.cfg)) {
@@ -268,14 +332,28 @@ export struct SettingsWebDavPage {
     if (this.busy) {
       return;
     }
+    const resolved: WebDavPathResolution = this.currentPathResolution();
+    if (!resolved.ok) {
+      Haptics.warn();
+      this.statusMsg = resolved.message;
+      Toast.err(resolved.message);
+      return;
+    }
+    if (resolved.isJianguoyunRootRisk) {
+      Haptics.warn();
+      this.statusMsg = resolved.message;
+      Toast.err(resolved.message);
+      return;
+    }
     this.busy = true;
     this.statusMsg = '正在从 WebDAV 拉取远端备份...';
     const savedUrl: string = this.cfg.webDavUrl;
+    const savedRemoteDir: string = this.cfg.webDavRemoteDir;
     const savedUser: string = this.cfg.webDavUser;
     const savedPass: string = this.cfg.webDavPass;
     const savedFile: string = this.cfg.webDavFileName;
 
-    const res: WebDavResult = await WebDavClient.downloadBackup(savedUrl, savedUser, savedPass, savedFile);
+    const res: WebDavResult = await WebDavClient.downloadBackup(savedUrl, savedUser, savedPass, savedFile, savedRemoteDir);
     this.busy = false;
     if (!res.ok) {
       this.statusMsg = res.message;
@@ -855,36 +933,39 @@ export struct SettingsWebDavPage {
             Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
             SettingsGroupTitle({ label: '快速填入常用服务端' })
-              Row({ space: 8 }) {
+              Flex({ wrap: FlexWrap.Wrap }) {
                 Text('坚果云')
+                  .id('webdav_preset_jianguoyun')
                   .fontSize(Tokens.fsFoot)
                   .fontColor(Tokens.accent)
                   .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+                  .margin({ right: 8, bottom: 6 })
                   .borderRadius(Tokens.rPill)
                   .backgroundColor(Tokens.accentSoft)
                   .onClick(() => {
-                    Haptics.tick();
-                    this.save((c: AppSettings) => { c.webDavUrl = 'https://dav.jianguoyun.com/dav/BalaBala/'; });
+                    this.applyServerPreset('https://dav.jianguoyun.com/dav/');
                   })
                 Text('Alist / OpenList')
+                  .id('webdav_preset_alist')
                   .fontSize(Tokens.fsFoot)
                   .fontColor(Tokens.fg)
                   .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+                  .margin({ right: 8, bottom: 6 })
                   .borderRadius(Tokens.rPill)
                   .backgroundColor(Tokens.surface2)
                   .onClick(() => {
-                    Haptics.tick();
-                    this.save((c: AppSettings) => { c.webDavUrl = 'https://your-host/dav/BalaBala/'; });
+                    this.applyServerPreset('https://your-host/dav/');
                   })
                 Text('InfiniCloud')
+                  .id('webdav_preset_infinicloud')
                   .fontSize(Tokens.fsFoot)
                   .fontColor(Tokens.fg)
                   .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+                  .margin({ right: 8, bottom: 6 })
                   .borderRadius(Tokens.rPill)
                   .backgroundColor(Tokens.surface2)
                   .onClick(() => {
-                    Haptics.tick();
-                    this.save((c: AppSettings) => { c.webDavUrl = 'https://your-node.teracloud.jp/dav/BalaBala/'; });
+                    this.applyServerPreset('https://your-node.teracloud.jp/dav/');
                   })
               }
               .width('100%')
@@ -892,17 +973,19 @@ export struct SettingsWebDavPage {
               SettingsGroupTitle({ label: 'WebDAV 服务器配置' })
               Column() {
                 Row({ space: 10 }) {
-                  Text('目录地址').fontSize(Tokens.fsBody).fontColor(Tokens.fg).width(74)
-                  TextInput({ text: this.cfg.webDavUrl, placeholder: 'https://dav.jianguoyun.com/dav/BalaBala/' })
+                  Text('服务地址').fontSize(Tokens.fsBody).fontColor(Tokens.fg).width(74).maxLines(1)
+                  TextInput({ text: this.cfg.webDavUrl, placeholder: 'https://dav.jianguoyun.com/dav/' })
+                    .id('webdav_url_input')
                     .layoutWeight(1)
                     .height(38)
                     .fontSize(Tokens.fsFoot)
+                    .placeholderFont({ size: Tokens.fsFoot })
                     .fontColor(Tokens.fg)
                     .placeholderColor(Tokens.dim2)
                     .backgroundColor(Tokens.surface2)
                     .borderRadius(10)
                     .padding({ left: 10, right: 10 })
-                    .onChange((v: string) => { this.save((c: AppSettings) => { c.webDavUrl = v; }); })
+                    .onChange((v: string) => { this.saveServerField((c: AppSettings) => { c.webDavUrl = v; }); })
                 }
                 .width('100%')
                 .padding({ left: 14, right: 14, top: 10, bottom: 10 })
@@ -910,17 +993,39 @@ export struct SettingsWebDavPage {
                 SettingsDivider()
 
                 Row({ space: 10 }) {
-                  Text('用户名').fontSize(Tokens.fsBody).fontColor(Tokens.fg).width(74)
-                  TextInput({ text: this.cfg.webDavUser, placeholder: '邮箱或账号' })
+                  Text('远程目录').fontSize(Tokens.fsBody).fontColor(Tokens.fg).width(74).maxLines(1)
+                  TextInput({ text: this.cfg.webDavRemoteDir, placeholder: '如 BalaBala 或 Sync/BalaBala' })
+                    .id('webdav_remote_dir_input')
                     .layoutWeight(1)
                     .height(38)
                     .fontSize(Tokens.fsFoot)
+                    .placeholderFont({ size: Tokens.fsFoot })
                     .fontColor(Tokens.fg)
                     .placeholderColor(Tokens.dim2)
                     .backgroundColor(Tokens.surface2)
                     .borderRadius(10)
                     .padding({ left: 10, right: 10 })
-                    .onChange((v: string) => { this.save((c: AppSettings) => { c.webDavUser = v; }); })
+                    .onChange((v: string) => { this.saveServerField((c: AppSettings) => { c.webDavRemoteDir = v; }); })
+                }
+                .width('100%')
+                .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+
+                SettingsDivider()
+
+                Row({ space: 10 }) {
+                  Text('用户名').fontSize(Tokens.fsBody).fontColor(Tokens.fg).width(74).maxLines(1)
+                  TextInput({ text: this.cfg.webDavUser, placeholder: '邮箱或账号' })
+                    .id('webdav_user_input')
+                    .layoutWeight(1)
+                    .height(38)
+                    .fontSize(Tokens.fsFoot)
+                    .placeholderFont({ size: Tokens.fsFoot })
+                    .fontColor(Tokens.fg)
+                    .placeholderColor(Tokens.dim2)
+                    .backgroundColor(Tokens.surface2)
+                    .borderRadius(10)
+                    .padding({ left: 10, right: 10 })
+                    .onChange((v: string) => { this.saveServerField((c: AppSettings) => { c.webDavUser = v; }); })
                 }
                 .width('100%')
                 .padding({ left: 14, right: 14, top: 10, bottom: 10 })
@@ -928,18 +1033,21 @@ export struct SettingsWebDavPage {
                 SettingsDivider()
 
                 Row({ space: 8 }) {
-                  Text('应用密码').fontSize(Tokens.fsBody).fontColor(Tokens.fg).width(74)
+                  Text('应用密码').fontSize(Tokens.fsBody).fontColor(Tokens.fg).width(74).maxLines(1)
                   TextInput({ text: this.cfg.webDavPass, placeholder: '第三方应用专用密码' })
+                    .id('webdav_pass_input')
                     .layoutWeight(1)
                     .height(38)
                     .type(this.showPass ? InputType.Normal : InputType.Password)
+                    .showPasswordIcon(false)
                     .fontSize(Tokens.fsFoot)
+                    .placeholderFont({ size: Tokens.fsFoot })
                     .fontColor(Tokens.fg)
                     .placeholderColor(Tokens.dim2)
                     .backgroundColor(Tokens.surface2)
                     .borderRadius(10)
                     .padding({ left: 10, right: 10 })
-                    .onChange((v: string) => { this.save((c: AppSettings) => { c.webDavPass = v; }); })
+                    .onChange((v: string) => { this.saveServerField((c: AppSettings) => { c.webDavPass = v; }); })
                   Text(this.showPass ? '隐藏' : '显示')
                     .fontSize(Tokens.fsFoot)
                     .fontColor(Tokens.accent)
@@ -951,27 +1059,136 @@ export struct SettingsWebDavPage {
                 SettingsDivider()
 
                 Row({ space: 10 }) {
-                  Text('文件名').fontSize(Tokens.fsBody).fontColor(Tokens.fg).width(74)
+                  Text('文件名').fontSize(Tokens.fsBody).fontColor(Tokens.fg).width(74).maxLines(1)
                   TextInput({ text: this.cfg.webDavFileName, placeholder: 'balabala_backup.json' })
+                    .id('webdav_filename_input')
                     .layoutWeight(1)
                     .height(38)
                     .fontSize(Tokens.fsFoot)
+                    .placeholderFont({ size: Tokens.fsFoot })
                     .fontColor(Tokens.fg)
                     .placeholderColor(Tokens.dim2)
                     .backgroundColor(Tokens.surface2)
                     .borderRadius(10)
                     .padding({ left: 10, right: 10 })
-                    .onChange((v: string) => { this.save((c: AppSettings) => { c.webDavFileName = v; }); })
+                    .onChange((v: string) => { this.saveServerField((c: AppSettings) => { c.webDavFileName = v; }); })
                 }
                 .width('100%')
                 .padding({ left: 14, right: 14, top: 10, bottom: 10 })
               }
+              .id('webdav_server_card')
               .width('100%')
               .borderRadius(Tokens.rLg)
               .backgroundColor(Mat.cardBg(this.hdsOn))
               .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'webdav_server'))
               .clip(true)
               .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('webdav_server', n); })
+
+              if (this.cfg.webDavUrl.trim() === '' && this.cfg.webDavRemoteDir.trim() === '') {
+                Text('提示：服务地址填服务商 WebDAV 根地址（如坚果云 https://dav.jianguoyun.com/dav/），远程目录填同步子目录（如 BalaBala，支持多级路径并自动逐级创建）；若已在服务地址中填写完整目录，远程目录可留空。')
+                  .id('webdav_path_guide_text')
+                  .fontSize(11.5)
+                  .fontColor(Tokens.dim2)
+                  .lineHeight(17)
+                  .width('100%')
+                  .padding({ left: 6, right: 6 })
+              } else {
+                Column({ space: 5 }) {
+                  Row({ space: 6 }) {
+                    SymbolGlyph(this.currentPathResolution().ok
+                      ? (this.currentPathResolution().level === 'warn'
+                        ? $r('sys.symbol.exclamationmark_circle_fill')
+                        : $r('sys.symbol.checkmark_circle_fill'))
+                      : (this.currentPathResolution().isEmptyUrl
+                        ? $r('sys.symbol.info_circle_fill')
+                        : $r('sys.symbol.exclamationmark_circle_fill')))
+                      .fontSize(14)
+                      .fontColor([this.currentPathResolution().ok
+                        ? (this.currentPathResolution().level === 'warn' ? Tokens.warn : Tokens.ok)
+                        : (this.currentPathResolution().isEmptyUrl ? Tokens.accent : Tokens.err)])
+                    Text(this.pathPreviewTitle(this.currentPathResolution()))
+                      .fontSize(Tokens.fsCaption)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.currentPathResolution().ok
+                        ? (this.currentPathResolution().level === 'warn' ? Tokens.warn : Tokens.fg)
+                        : (this.currentPathResolution().isEmptyUrl ? Tokens.fg : Tokens.err))
+                      .layoutWeight(1)
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
+
+                  if (this.currentPathResolution().ok) {
+                    Text('远端目录：' + this.currentPathResolution().displayDirUrl)
+                      .id('webdav_path_preview_dir')
+                      .fontSize(11.5)
+                      .fontColor(Tokens.dim)
+                      .lineHeight(17)
+                      .wordBreak(WordBreak.BREAK_ALL)
+                      .width('100%')
+
+                    Text('备份文件：' + this.currentPathResolution().normalizedFileName)
+                      .id('webdav_path_preview_file')
+                      .fontSize(11.5)
+                      .fontColor(Tokens.dim2)
+                      .lineHeight(17)
+                      .wordBreak(WordBreak.BREAK_ALL)
+                      .width('100%')
+                  }
+
+                  if (this.currentPathResolution().message !== '') {
+                    Text(this.currentPathResolution().message)
+                      .id('webdav_path_hint_text')
+                      .fontSize(11.5)
+                      .fontColor(this.pathHintColor(this.currentPathResolution().level))
+                      .lineHeight(17)
+                      .width('100%')
+                  }
+
+                  if (this.currentPathResolution().isJianguoyunRootRisk) {
+                    Row() {
+                      Text('一键填入默认目录 ' + DEFAULT_WEBDAV_REMOTE_DIR)
+                        .id('webdav_fill_default_dir_btn')
+                        .fontSize(Tokens.fsCaption)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(Tokens.accent)
+                        .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor(Tokens.accentSoft)
+                        .onClick(() => {
+                          Haptics.tick();
+                          this.saveServerField((c: AppSettings) => { c.webDavRemoteDir = DEFAULT_WEBDAV_REMOTE_DIR; });
+                        })
+                    }
+                    .width('100%')
+                    .margin({ top: 3 })
+                  } else if (this.currentPathResolution().missingJianguoyunDavPrefix) {
+                    Row() {
+                      Text('一键补全 /dav/ 前缀')
+                        .id('webdav_fix_dav_prefix_btn')
+                        .fontSize(Tokens.fsCaption)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(Tokens.accent)
+                        .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor(Tokens.accentSoft)
+                        .onClick(() => {
+                          Haptics.tick();
+                          this.saveServerField((c: AppSettings) => {
+                            c.webDavUrl = fixJianguoyunDavPrefix(c.webDavUrl);
+                          });
+                        })
+                    }
+                    .width('100%')
+                    .margin({ top: 3 })
+                  }
+                }
+                .id('webdav_path_preview_card')
+                .width('100%')
+                .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+                .borderRadius(Tokens.rMd)
+                .backgroundColor(Mat.cardBg(this.hdsOn))
+                .border(Mat.cardBorder(this.hdsOn))
+              }
 
               SettingsGroupTitle({ label: '密钥安全与云端同步' })
               Column() {
@@ -985,29 +1202,41 @@ export struct SettingsWebDavPage {
                   }
                 })
                 SettingsDivider()
-                SettingsLinkRow({
-                  icon: $r('sys.symbol.link'),
-                  title: this.busy ? '执行中...' : '测试 WebDAV 连接',
-                  valueText: this.statusMsg,
-                  onTap: () => { void this.runTest(); }
-                })
+                Row() {
+                  SettingsLinkRow({
+                    icon: $r('sys.symbol.link'),
+                    title: this.busy ? '执行中...' : '测试 WebDAV 连接',
+                    valueText: this.statusMsg,
+                    onTap: () => { void this.runTest(); }
+                  })
+                }
+                .id('webdav_test_conn_row')
+                .width('100%')
                 SettingsDivider()
-                SettingsLinkRow({
-                  icon: $r('sys.symbol.arrow_clockwise'),
-                  title: '上传备份到云端',
-                  subtitle: this.cfg.webDavBackupApiKeys && hasAnyConfiguredApiKey(this.cfg)
-                    ? '同步全部设置、规则与 AES-256-GCM 加密的 API Key（上传前二次确认，不含 Cookie）'
-                    : '同步设置、屏蔽规则、黑/白名单、弹幕词与 UP 备注（不含账号 Cookie）',
-                  valueText: this.lastSyncLabel(),
-                  onTap: () => { void this.runUpload(); }
-                })
+                Row() {
+                  SettingsLinkRow({
+                    icon: $r('sys.symbol.arrow_clockwise'),
+                    title: '上传备份到云端',
+                    subtitle: this.cfg.webDavBackupApiKeys && hasAnyConfiguredApiKey(this.cfg)
+                      ? '同步全部设置、规则与 AES-256-GCM 加密的 API Key（上传前二次确认，不含 Cookie）'
+                      : '同步设置、屏蔽规则、黑/白名单、弹幕词与 UP 备注（不含账号 Cookie）',
+                    valueText: this.lastSyncLabel(),
+                    onTap: () => { void this.runUpload(); }
+                  })
+                }
+                .id('webdav_upload_row')
+                .width('100%')
                 SettingsDivider()
-                SettingsLinkRow({
-                  icon: $r('sys.symbol.arrow_down_circle'),
-                  title: '从云端拉取并恢复',
-                  subtitle: '覆盖当前偏好设置并立即生效（检测到加密 API Key 时提示输入口令解密）',
-                  onTap: () => { void this.runDownload(); }
-                })
+                Row() {
+                  SettingsLinkRow({
+                    icon: $r('sys.symbol.arrow_down_circle'),
+                    title: '从云端拉取并恢复',
+                    subtitle: '覆盖当前偏好设置并立即生效（检测到加密 API Key 时提示输入口令解密）',
+                    onTap: () => { void this.runDownload(); }
+                  })
+                }
+                .id('webdav_download_row')
+                .width('100%')
               }
               .width('100%')
               .borderRadius(Tokens.rLg)

@@ -1,4 +1,4 @@
-import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
+import { normalizeWideSplitRatio, resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { FloatingBarSpec } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
@@ -94,6 +94,14 @@ const DEFAULT_TAB_OPTS: PickOption[] = [
   { id: 'comments', label: '评论' },
   { id: 'related', label: '推荐' },
   { id: 'ai', label: 'AI总结' }
+];
+
+const WIDE_SPLIT_RATIO_OPTS: PickOption[] = [
+  { id: '0', label: '自动 · 对齐官方（68% : 32%）', desc: '三折叠展开态与平板推荐默认，右栏约占三分之一并自动适配超宽屏' },
+  { id: '0.58', label: '宽评论区（58% : 42%）', desc: '保留旧版均衡宽评论区比例，方便同时浏览更多简介与评论' },
+  { id: '0.63', label: '适中（63% : 37%）', desc: '兼顾较大视频画面与宽裕评论宽度' },
+  { id: '0.72', label: '大画面（72% : 28%）', desc: '进一步放大播放舞台，右栏以紧凑模式呈现' },
+  { id: '0.75', label: '极致画面（75% : 25%）', desc: '适合超宽屏大画幅观影，右栏保持最小可读宽度' }
 ];
 
 const ASPECT_MODE_OPTS: PickOption[] = [
@@ -676,6 +684,29 @@ export struct SettingsPlayerPage {
     return labels.join(' / ');
   }
 
+  private wideSplitRatioSummaryText(): string {
+    const r: number = normalizeWideSplitRatio(this.cfg.playerWideSplitRatio);
+    if (r <= 0) {
+      return '默认（对齐官方）';
+    }
+    const leftPct: number = Math.round(r * 100);
+    return leftPct + '% : ' + (100 - leftPct) + '%';
+  }
+
+  private wideSplitRatioSelectedId(): string {
+    const r: number = normalizeWideSplitRatio(this.cfg.playerWideSplitRatio);
+    if (r <= 0) {
+      return '0';
+    }
+    for (let i = 1; i < WIDE_SPLIT_RATIO_OPTS.length; i++) {
+      const optVal: number = Number(WIDE_SPLIT_RATIO_OPTS[i].id);
+      if (Math.abs(optVal - r) <= 0.005) {
+        return WIDE_SPLIT_RATIO_OPTS[i].id;
+      }
+    }
+    return '';
+  }
+
   private setPanelTabEnabled(tabId: string, enable: boolean): void {
     let syncedAiOn: boolean = false;
     this.save((c: AppSettings) => {
@@ -826,6 +857,18 @@ export struct SettingsPlayerPage {
         onPick: (id: string) => {
           this.save((c: AppSettings) => { c.playLoopMode = id; });
           this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'wideSplitRatio') {
+      OptionSheetContent({
+        title: '大屏分栏视频区比例',
+        options: WIDE_SPLIT_RATIO_OPTS,
+        selectedId: this.wideSplitRatioSelectedId(),
+        onPick: (id: string) => {
+          const nextRatio: number = normalizeWideSplitRatio(Number(id));
+          this.save((c: AppSettings) => { c.playerWideSplitRatio = nextRatio; });
+          this.sheetOpen = false;
+          Toast.ok(nextRatio <= 0 ? '已恢复对齐官方默认分栏比例' : ('已设为 ' + Math.round(nextRatio * 100) + '% : ' + (100 - Math.round(nextRatio * 100)) + '%'));
         }
       })
     } else if (this.sheetKind === 'defaultTab') {
@@ -2031,6 +2074,15 @@ export struct SettingsPlayerPage {
                     Toast.ok(v ? '已开启大屏/折叠屏下方双栏布局' : '已恢复单栏标签切换布局');
                   }
                 })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '大屏分栏视频区比例',
+                  subtitle: '三折叠展开态与平板左右分栏时视频与评论区宽度占比（播放页也可直接按住分栏手柄左右拖动，双击重置）',
+                  valueText: this.wideSplitRatioSummaryText(),
+                  showArrow: false,
+                  onTap: () => { this.openSheet('wideSplitRatio'); }
+                })
+                  .id('settings_wide_split_ratio_row')
                 SettingsDivider()
                 SettingsLinkRow({
                   title: '播放页光感与高级视觉',

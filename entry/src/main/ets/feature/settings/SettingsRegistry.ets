@@ -81,7 +81,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
   {
     title: '播放与手势',
     items: [
-      { id: 'play_settings', title: '播放设置', subtitle: '后台播放、自动播放、进度条、Story 连刷、小窗、画质与线路' },
+      { id: 'play_settings', title: '播放设置', subtitle: '后台播放、自动播放、进度条、大屏分栏比例、Story 连刷、小窗、画质与线路' },
       { id: 'danmaku', title: '弹幕与字幕', subtitle: '弹幕外观、高能进度条、Pakku、屏蔽词与双语字幕' },
       { id: 'gesture', title: '手势操控', subtitle: '9 套预设、双击/滑动/长按倍速、双指缩放、Story 双指长按沉浸与智感握姿' },
       { id: 'sponsor', title: '空降助手', subtitle: '9 大类别跳过策略、自主提交与服务器状态' }
@@ -91,7 +91,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
     title: '首页与动态',
     items: [
       { id: 'home_feed', title: '首页与推荐', subtitle: '推荐源、刷新策略、沉浸封面、Story 入口与底部独立「听」' },
-      { id: 'dyn_comment', title: '动态与评论', subtitle: '动态左右滑切 UP、动态过滤、楼中楼排序与升序、评论折叠、回车发送与通用豁免' },
+      { id: 'dyn_comment', title: '动态与评论', subtitle: '动态左右滑切 UP、动态过滤、未登录全量评论、楼中楼排序与升序、评论折叠与通用豁免' },
       { id: 'search_prefs', title: '搜索与发现', subtitle: '搜索发现/热搜开关、搜索直达、历史记录与联想建议' }
     ]
   },
@@ -113,7 +113,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
   {
     title: '同步与通用',
     items: [
-      { id: 'webdav', title: 'WebDAV 云同步与配置备份', subtitle: '坚果云 / Alist 云端同步与 JSON 规则导入导出' },
+      { id: 'webdav', title: 'WebDAV 云同步与配置备份', subtitle: '服务地址与远程目录、坚果云 / Alist 云端同步与 JSON 规则导入导出' },
       { id: 'mine_modules', title: '我的页显示设置', subtitle: '底部模块与排序、稍后再看预览、消息中心入口与大会员徽标' },
       { id: 'incognito', title: '无痕观看模式', subtitle: '不记录本机历史，不上报云端播放进度' },
       { id: 'open_bili_links', title: '用 BalaBala 打开哔哩哔哩链接', subtitle: 'QQ / 浏览器 / 系统分享唤起与默认打开引导' },
@@ -363,9 +363,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_player_panel_tabs',
-    title: '信息面板标签页、默认页面与下方双栏布局',
+    title: '信息面板标签页、默认页面、大屏分栏比例与下方双栏布局',
     subtitle: '播放与手势 → 播放设置 → 详情页与信息面板',
-    keywords: '默认页面 标签页 信息面板 信息面板标签页 顶栏标签 面板标签 AI总结 AI 总结 AI总结标签 评论标签 推荐标签 排序 双栏 下方双栏 折叠屏 左简介右评论 展开简介 相关推荐 在看人数',
+    keywords: '默认页面 标签页 信息面板 信息面板标签页 顶栏标签 面板标签 AI总结 AI 总结 AI总结标签 评论标签 推荐标签 排序 双栏 下方双栏 折叠屏 三折叠 三折叠屏 平板分栏 分栏比例 评论区占比 评论区宽度 视频区比例 拖动调节 左简介右评论 展开简介 相关推荐 在看人数',
     group: '播放与手势',
     route: 'settings_player',
     anchorId: 'panel_tabs',
@@ -554,12 +554,23 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_dyn_comment',
-    title: '动态与评论（UP 列表 / 左右滑直接切换 / 带货充电过滤 / 排序折叠 / 回车发送 / 通用豁免）',
+    title: '动态与评论（UP 列表 / 左右滑直接切换 / 带货充电过滤 / 未登录全量评论 / 排序折叠 / 回车发送 / 通用豁免）',
     subtitle: '首页与动态 → 动态与评论',
-    keywords: '动态 评论 UP列表 左右滑 横滑 滑动 阻尼 松手切换 直接切换 带货 充电 动态视频 排序 楼中楼 楼中楼排序 升序 降序 正序 倒序 最早置顶 最早回复 折叠 行数 楼主 点赞点踩互换 回车 回车键 回车换行 回车发送 评论换行 隐藏评论 番剧评论 纯@ 等级 LV 正则 评论屏蔽词 豁免 置顶',
+    keywords: '动态 评论 UP列表 左右滑 横滑 滑动 阻尼 松手切换 直接切换 带货 充电 动态视频 排序 楼中楼 楼中楼排序 升序 降序 正序 倒序 最早置顶 最早回复 未登录 游客 全部评论 完整评论 gRPC 折叠 行数 楼主 点赞点踩互换 回车 回车键 回车换行 回车发送 评论换行 隐藏评论 番剧评论 纯@ 等级 LV 正则 评论屏蔽词 豁免 置顶',
     group: '首页与动态',
     route: 'settings_dyn_comment',
     anchorId: 'dyn_filter',
+    basic: false,
+    simpleId: 'dyn_comment'
+  },
+  {
+    id: 'sr_guest_full_comments',
+    title: '未登录查看全部评论（游客模式完整评论与楼中楼翻页）',
+    subtitle: '首页与动态 → 动态与评论 → 评论区显示与交互',
+    keywords: '未登录 游客 游客评论 全部评论 完整评论 查看全部评论 评论分页 评论加载 楼中楼 对话链 gRPC PiliPlus',
+    group: '首页与动态',
+    route: 'settings_dyn_comment',
+    anchorId: 'comment_ui',
     basic: false,
     simpleId: 'dyn_comment'
   },
@@ -680,9 +691,20 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   // ===== 6. 同步与通用 =====
   {
     id: 'sr_webdav',
-    title: 'WebDAV 云同步与配置备份（加密备份 API Key / 坚果云 / Alist / JSON 导入导出）',
+    title: 'WebDAV 云同步与配置备份（服务地址 / 远程目录 / 坚果云 / Alist / JSON）',
     subtitle: '同步与通用 → WebDAV 云同步与配置备份',
-    keywords: 'WebDAV 云同步 坚果云 Alist OpenList InfiniCloud Nextcloud 备份 恢复 全量备份 API Key api key 密钥 加密备份 AES 口令 规则 导入 导出 JSON 剪贴板',
+    keywords: 'WebDAV 云同步 远程目录 同步目录 远端目录 路径 目录地址 服务地址 服务器地址 坚果云 404 Alist OpenList InfiniCloud Nextcloud 备份 恢复 全量备份 API Key api key 密钥 加密备份 AES 口令 规则 导入 导出 JSON 剪贴板',
+    group: '同步与通用',
+    route: 'settings_webdav',
+    anchorId: 'webdav_server',
+    basic: false,
+    simpleId: 'webdav'
+  },
+  {
+    id: 'sr_webdav_apikey',
+    title: 'WebDAV 加密备份 API Key（AES-256-GCM 独立口令保护）',
+    subtitle: '同步与通用 → WebDAV 云同步与配置备份 → 密钥安全与云端同步',
+    keywords: 'WebDAV API Key api key 密钥 加密备份 AES 口令 云同步',
     group: '同步与通用',
     route: 'settings_webdav',
     anchorId: 'webdav_apikey',

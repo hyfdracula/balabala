@@ -604,12 +604,12 @@ export struct PlayerIntroTabView {
           Row() {
             Column({ space: 4 }) {
               SymbolGlyph(this.liked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
-                .fontSize(21)
+                .fontSize(this.isCompactSplit ? 19 : 21)
                 .maxFontScale(1.15)
                 .fontColor([(this.liked || this.tripleCharging) ? Tokens.accent : Tokens.fg])
                 .symbolEffect(Motion.replaceEffect(), this.liked ? 1 : 0)
               Text(this.tripleCharging ? '三连充能...' : (this.likeCount > 0 ? Format.count(this.likeCount) : '点赞'))
-                .fontSize(11)
+                .fontSize(this.isCompactSplit ? 10 : 11)
                 .maxFontScale(1.15)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -647,7 +647,7 @@ export struct PlayerIntroTabView {
 
             Column({ space: 4 }) {
               SymbolGlyph($r('sys.symbol.coins_circle'))
-                .fontSize(21)
+                .fontSize(this.isCompactSplit ? 19 : 21)
                 .maxFontScale(1.15)
                 .fontColor([(this.coined || this.coinCharging) ? Tokens.accent : Tokens.fg])
                 .symbolEffect(Motion.replaceEffect(), this.coined ? 1 : 0)
@@ -656,7 +656,7 @@ export struct PlayerIntroTabView {
                 : (this.coined
                   ? (this.coinedCount >= 2 ? '已投2币' : '已投币')
                   : (this.coinCount > 0 ? Format.count(this.coinCount) : '投币')))
-                .fontSize(11)
+                .fontSize(this.isCompactSplit ? 10 : 11)
                 .maxFontScale(1.15)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -692,12 +692,12 @@ export struct PlayerIntroTabView {
 
             Column({ space: 4 }) {
               SymbolGlyph(this.faved ? $r('sys.symbol.star_fill') : $r('sys.symbol.star'))
-                .fontSize(21)
+                .fontSize(this.isCompactSplit ? 19 : 21)
                 .maxFontScale(1.15)
                 .fontColor([this.faved ? Tokens.accent : Tokens.fg])
                 .symbolEffect(Motion.replaceEffect(), this.faved ? 1 : 0)
               Text(this.faved ? '已收藏' : (this.favoriteCount > 0 ? Format.count(this.favoriteCount) : '收藏'))
-                .fontSize(11)
+                .fontSize(this.isCompactSplit ? 10 : 11)
                 .maxFontScale(1.15)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })

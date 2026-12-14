@@ -405,6 +405,14 @@ export struct SettingsDynCommentPage {
                 })
                   .id('settings_sub_reply_time_asc_toggle')
                 SettingsDivider()
+                SettingsToggleRow({
+                  title: '未登录查看全部评论',
+                  subtitle: '未登录时走客户端评论接口拉取完整评论与楼中楼，登录后自动切换账号接口',
+                  isOn: this.cfg.guestFullComments,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.guestFullComments = v; }); }
+                })
+                  .id('settings_guest_full_comments_toggle')
+                SettingsDivider()
                 SettingsLinkRow({
                   title: '评论默认折叠行数',
                   subtitle: '长评论超过指定行数自动折叠，可点击展开全文',

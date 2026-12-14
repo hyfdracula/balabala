@@ -989,7 +989,9 @@ export struct PlayerSubReplySheetView {
                     if (this.subDialogLoadingMore) {
                       LoadingProgress().width(18).height(18).color(Tokens.accent)
                     } else if (!this.subDialogHasMore) {
-                      Text(!BiliHttp.hasLoginCookie() && this.subDialogReplies.length >= 20 ? '登录后可加载更多历史对话' : '已显示全部对话')
+                      Text(!BiliHttp.hasLoginCookie() && !PrefsStore.settings().guestFullComments && this.subDialogReplies.length >= 20
+                        ? '登录后可加载更多历史对话'
+                        : '已显示全部对话')
                         .fontSize(11)
                         .fontColor(Tokens.dim2)
                     }

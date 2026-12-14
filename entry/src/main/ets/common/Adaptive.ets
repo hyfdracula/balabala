@@ -9,6 +9,24 @@ export const BREAKPOINT_SM_END: number = 600;
 export const BREAKPOINT_MD_END: number = 840;
 export const BREAKPOINT_LG_END: number = 1440;
 
+/** 对齐 B 站官方三折叠 / 平板横屏左右分栏默认视频区占比（实测官方 1920x1346 为 1296/1920 = 67.5%） */
+export const WIDE_SPLIT_DEFAULT_RATIO: number = 0.675;
+export const WIDE_SPLIT_MIN_RATIO: number = 0.48;
+export const WIDE_SPLIT_MAX_RATIO: number = 0.78;
+
+/**
+ * 规范化大屏左右分栏视频区占比：
+ * - `<= 0` 或非有限值统一归零，表示「自动对齐官方默认（67.5%）」；
+ * - 其余裁剪至 `[0.48, 0.78]` 并保留三位小数，防止手势拖动或备份导入产生越界值。
+ */
+export function normalizeWideSplitRatio(raw: number): number {
+  if (!Number.isFinite(raw) || raw <= 0) {
+    return 0;
+  }
+  const clamped: number = Math.max(WIDE_SPLIT_MIN_RATIO, Math.min(WIDE_SPLIT_MAX_RATIO, raw));
+  return Math.round(clamped * 1000) / 1000;
+}
+
 export type Breakpoint = 'xs' | 'sm' | 'md' | 'lg' | 'xl';
 export type FoldState = 'folded' | 'half' | 'expanded';
 

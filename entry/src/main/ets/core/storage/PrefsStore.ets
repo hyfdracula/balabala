@@ -21,8 +21,10 @@ import {
   normalizeFontScale,
   normalizeUiScale
 } from '../../common/DisplayScale';
+import { normalizeWideSplitRatio } from '../../common/Adaptive';
 import { normalizeAiSummaryItem } from '../api/AiSummaryParser';
 import { normalizeSubReplySortMode } from '../comment/CommentThreadHelpers';
+import { mergeRestoredWebDavConfig, WebDavRestoredConfig } from '../net/WebDavPathHelper';
 import { publishThemeAppearancePatch } from '../../common/ThemeAppearance';
 import { computeChangedPrefsDomains, PrefsDomainChanges } from './PrefsDomains';
 import {
@@ -387,6 +389,7 @@ export interface AppSettings extends DockCustomSnapshot {
   autoRotateIgnoreSysLock: boolean; // 忽略系统旋转锁定，通过重力感应随横竖屏自动进退全屏
   autoRotateLargeScreenFullscreen: boolean; // 平板/折叠屏展开态也支持横置旋转自动全屏（关闭保留现有左右分栏效果）
   playerBottomDualColumn: boolean; // 折叠屏/大屏展开态视频下方启用双栏排版：左简介与推荐、右评论区（默认关闭）
+  playerWideSplitRatio: number; // 三折叠/平板横屏左右分栏时左侧视频区宽度占比（0=自动对齐官方 67.5%，否则 [0.48, 0.78]）
   autoRotateReturnComments: boolean; // 旋转竖置退出全屏时自动切换至评论区（关闭保留原详情页签）
   autoSystemPipOnBackground: boolean; // 视频播放时退至后台自动触发系统画中画浮窗
   autoFullscreenOnEnter: boolean; // 进入视频页自动全屏
@@ -531,6 +534,7 @@ export interface AppSettings extends DockCustomSnapshot {
   commentEnterToSend: boolean; // 评论输入框回车键行为：false 换行（默认），true 直接发送
   subReplySortMode: number; // 0 跟随默认 | 1 按时间升序（最早置顶） | 2 按时间降序（最新在前） | 3 按热度优先
   subReplyTimeAsc: boolean; // 楼中楼按时间排序是否默认升序（最早回复置顶，默认关闭保持原降序）
+  guestFullComments: boolean; // 未登录时走客户端 gRPC 评论通道查看全部评论与楼中楼（默认开启，登录后走账号接口）
   aiCommentFilterMode: string; // 'off' | 'fold' | 'tag' | 'hide'（大肥鱼 / AI 评论净化模式，默认 'fold'）
   aiCommentEngine: string; // 'smart' (智能综合评分) | 'dafeiyu' (大肥鱼规则 Pro) | 'both' (双引擎联合)
   aiCommentThreshold: number; // 离线评分阈值：宽松 68 | 均衡 55 | 严格 42
@@ -547,6 +551,7 @@ export interface AppSettings extends DockCustomSnapshot {
 
   // WebDAV 云同步（对齐 PiliNara WebDAV）
   webDavUrl: string;
+  webDavRemoteDir: string;
   webDavUser: string;
   webDavPass: string;
   webDavFileName: string;
@@ -726,6 +731,7 @@ export function defaultAppSettings(): AppSettings {
     autoRotateIgnoreSysLock: false,
     autoRotateLargeScreenFullscreen: false,
     playerBottomDualColumn: false,
+    playerWideSplitRatio: 0,
     autoRotateReturnComments: false,
     autoSystemPipOnBackground: false,
     autoFullscreenOnEnter: false,
@@ -865,6 +871,7 @@ export function defaultAppSettings(): AppSettings {
     commentEnterToSend: false,
     subReplySortMode: 0,
     subReplyTimeAsc: false,
+    guestFullComments: true,
     aiCommentFilterMode: 'fold',
     aiCommentEngine: 'smart',
     aiCommentThreshold: 55,
@@ -879,6 +886,7 @@ export function defaultAppSettings(): AppSettings {
     remarkReplaceName: false,
 
     webDavUrl: '',
+    webDavRemoteDir: '',
     webDavUser: '',
     webDavPass: '',
     webDavFileName: 'balabala_backup.json',
@@ -1386,6 +1394,7 @@ export class PrefsStore {
           def.autoRotateLargeScreenFullscreen
         );
         out.playerBottomDualColumn = mergeBool('playerBottomDualColumn', def.playerBottomDualColumn);
+        out.playerWideSplitRatio = normalizeWideSplitRatio(mergeNum('playerWideSplitRatio', def.playerWideSplitRatio));
         out.autoRotateReturnComments = mergeBool('autoRotateReturnComments', def.autoRotateReturnComments);
         out.autoSystemPipOnBackground = mergeBool('autoSystemPipOnBackground', def.autoSystemPipOnBackground);
         out.autoFullscreenOnEnter = mergeBool('autoFullscreenOnEnter', def.autoFullscreenOnEnter);
@@ -1729,6 +1738,7 @@ export class PrefsStore {
         out.commentEnterToSend = mergeBool('commentEnterToSend', def.commentEnterToSend);
         out.subReplySortMode = normalizeSubReplySortMode(mergeNum('subReplySortMode', def.subReplySortMode));
         out.subReplyTimeAsc = mergeBool('subReplyTimeAsc', def.subReplyTimeAsc);
+        out.guestFullComments = mergeBool('guestFullComments', def.guestFullComments);
         const rawAiCmtMode: string = mergeStr('aiCommentFilterMode', def.aiCommentFilterMode);
         out.aiCommentFilterMode = (rawAiCmtMode === 'off' || rawAiCmtMode === 'fold' || rawAiCmtMode === 'tag' || rawAiCmtMode === 'hide')
           ? rawAiCmtMode
@@ -1798,6 +1808,7 @@ export class PrefsStore {
         out.remarkReplaceName = mergeBool('remarkReplaceName', def.remarkReplaceName);
 
         out.webDavUrl = mergeStr('webDavUrl', def.webDavUrl);
+        out.webDavRemoteDir = mergeStr('webDavRemoteDir', def.webDavRemoteDir);
         out.webDavUser = mergeStr('webDavUser', def.webDavUser);
         out.webDavPass = mergeStr('webDavPass', def.webDavPass);
         out.webDavFileName = mergeStr('webDavFileName', def.webDavFileName);
@@ -2106,6 +2117,7 @@ export class PrefsStore {
     if (next.playerSubtitleBtnMode !== 'all' && next.playerSubtitleBtnMode !== 'has_sub' && next.playerSubtitleBtnMode !== 'off') {
       next.playerSubtitleBtnMode = 'fullscreen';
     }
+    next.playerWideSplitRatio = normalizeWideSplitRatio(next.playerWideSplitRatio);
     next.subtitleFontSize = Math.max(11, Math.min(30, Math.round(next.subtitleFontSize)));
     next.secondarySubFontSize = Math.max(10, Math.min(24, Math.round(next.secondarySubFontSize)));
     next.secondarySubOpacity = Math.max(0.3, Math.min(1.0, next.secondarySubOpacity));
@@ -2251,6 +2263,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('playerControlsImmersive', cfg.playerControlsImmersive);
     AppStorage.setOrCreate('danmakuComposeImmersive', cfg.danmakuComposeImmersive);
     AppStorage.setOrCreate('playerBottomDualColumn', cfg.playerBottomDualColumn);
+    AppStorage.setOrCreate('playerWideSplitRatio', normalizeWideSplitRatio(cfg.playerWideSplitRatio));
     AppStorage.setOrCreate('centerPlayBtn', cfg.centerPlayBtn);
     AppStorage.setOrCreate('centerPlayBtnMinimal', cfg.centerPlayBtnMinimal);
     AppStorage.setOrCreate('doubleTapSilentPause', cfg.doubleTapSilentPause);
@@ -2295,6 +2308,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('commentEnterToSend', cfg.commentEnterToSend);
     AppStorage.setOrCreate(StorageKeys.SUB_REPLY_SORT_MODE, normalizeSubReplySortMode(cfg.subReplySortMode));
     AppStorage.setOrCreate(StorageKeys.SUB_REPLY_TIME_ASC, cfg.subReplyTimeAsc);
+    AppStorage.setOrCreate('guestFullComments', cfg.guestFullComments);
     const resolvedExitConfirmMode: ExitConfirmMode = normalizeExitConfirmMode(cfg.exitConfirmMode, cfg.exitConfirmDialog);
     AppStorage.setOrCreate(StorageKeys.EXIT_CONFIRM_MODE, resolvedExitConfirmMode);
     AppStorage.setOrCreate('exitConfirmDialog', resolvedExitConfirmMode === EXIT_CONFIRM_DIALOG);
@@ -3639,6 +3653,7 @@ export class PrefsStore {
 
     const prev: AppSettings = PrefsStore.settings();
     const savedUrl: string = prev.webDavUrl;
+    const savedRemoteDir: string = prev.webDavRemoteDir;
     const savedUser: string = prev.webDavUser;
     const savedPass: string = prev.webDavPass;
     const savedFile: string = prev.webDavFileName;
@@ -3652,9 +3667,15 @@ export class PrefsStore {
 
     const restored: AppSettings = PrefsStore.settings();
     const hadPlainKeys: boolean = restored.aiApiKey.trim() !== '' || restored.asrApiKey.trim() !== '';
-    if (restored.webDavUrl === '' && savedUrl !== '') {
-      restored.webDavUrl = savedUrl;
-    }
+    const mergedDav: WebDavRestoredConfig = mergeRestoredWebDavConfig(
+      restored.webDavUrl,
+      restored.webDavRemoteDir,
+      savedUrl,
+      savedRemoteDir,
+      savedFile
+    );
+    restored.webDavUrl = mergedDav.webDavUrl;
+    restored.webDavRemoteDir = mergedDav.webDavRemoteDir;
     if (restored.webDavUser === '' && savedUser !== '') {
       restored.webDavUser = savedUser;
     }

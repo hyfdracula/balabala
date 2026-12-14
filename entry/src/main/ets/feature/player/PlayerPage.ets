@@ -261,17 +261,22 @@ import {
   geoIsWideSplitViewportForPortrait,
   geoLandscapeFsTopBarSafePad,
   geoPortraitStageHeight,
+  geoResolveSplitDragStep,
   geoShouldCollapseSinglePanelDanmakuLabel,
   geoShouldUseCompactDualRightTabs,
   geoShouldUseCompactPanelTabs,
   geoShowDualRightDanmakuLabel,
   geoSplitStageWidth,
+  geoSplitSubReplySheetWidth,
   geoTopControlsBarPadTop,
   geoTopOverlaySafePad,
+  normalizeWideSplitRatio,
   PlayerPanelMetrics,
   playerPanelMetricsEqual,
-  PlayerViewport
+  PlayerViewport,
+  SplitDragStepResult
 } from './PlayerLayoutGeometry';
+import { PlayerSplitResizeHandle } from './PlayerSplitDivider';
 import { PlayerPanelDataStore } from './PlayerPanelDataStore';
 import {
   FsStatusItemFlags,
@@ -301,7 +306,11 @@ import {
   playerCommentTabLabel,
   playerEffectiveDualRightTab,
   playerPanelTabDisplayChanged,
+  playerShouldBlockInfoPanelHitTest,
+  playerShouldDisablePanelSwipe,
   playerShouldKeepScreenOn,
+  playerShouldRejectPanelSwipeGesture,
+  playerShouldShowSplitResizeHandle,
   playerTabIndexOf
 } from './PlayerWatchRules';
 import { PlayerCastSheetView } from './PlayerCastSheet';
@@ -367,6 +376,7 @@ export struct PlayerPage {
   @StorageLink('playerControlsImmersive') playerControlsImmersive: boolean = PrefsStore.settings().playerControlsImmersive;
   @StorageLink('danmakuComposeImmersive') danmakuComposeImmersive: boolean = PrefsStore.settings().danmakuComposeImmersive;
   @StorageLink('playerBottomDualColumn') @Watch('onBottomDualColumnChange') playerBottomDualColumn: boolean = PrefsStore.settings().playerBottomDualColumn;
+  @StorageLink('playerWideSplitRatio') @Watch('onWideSplitRatioChange') playerWideSplitRatio: number = PrefsStore.settings().playerWideSplitRatio;
   @StorageLink('centerPlayBtn') centerPlayBtn: boolean = PrefsStore.settings().centerPlayBtn;
   @StorageLink('centerPlayBtnMinimal') centerPlayBtnMinimal: boolean = PrefsStore.settings().centerPlayBtnMinimal;
   @StorageLink('doubleTapSilentPause') doubleTapSilentPause: boolean = PrefsStore.settings().doubleTapSilentPause;
@@ -432,13 +442,16 @@ export struct PlayerPage {
     videoH: 9,
     largeScreen: SafeArea.isLargeScreenFormFactor(),
     dualSettingOn: PrefsStore.settings().playerBottomDualColumn,
-    hasCommentsTab: true
+    hasCommentsTab: true,
+    wideSplitRatio: PrefsStore.settings().playerWideSplitRatio
   });
   @State @Watch('onControlsVisibleChange') private controlsVisible: boolean = true;
   @State private silentPausedByDoubleTap: boolean = false;
   @State private aspectMode: string = 'fit'; // 'fit' | 'fill' | 'stretch' | '16:9' | '4:3' | '1:1'
   @State private stageW: number = 390;
   @State private stageH: number = 220;
+  @State private splitDragStageW: number = -1;
+  @State private portraitSplitRatio: number = 0;
   @State private videoW: number = 16;
   @State private videoH: number = 9;
   @State private videoMirrored: boolean = false;
@@ -3700,8 +3713,67 @@ export struct PlayerPage {
       isLive: this.param.isLive === true,
       videoW: this.videoW,
       videoH: this.videoH,
-      largeScreen: SafeArea.isLargeScreenFormFactor()
+      largeScreen: SafeArea.isLargeScreenFormFactor(),
+      wideSplitRatio: this.playerWideSplitRatio,
+      portraitSplitRatio: this.portraitSplitRatio,
+      dragStageWidthVp: this.splitDragStageW
     };
+  }
+
+  private onWideSplitRatioChange(): void {
+    if (this.pageDisposed || this.isFullscreen || !this.isWideSplitLayout()) {
+      return;
+    }
+    const nextW: number = this.effectiveStageW();
+    if (Math.abs(nextW - this.stageW) >= 1) {
+      this.stageW = nextW;
+    }
+    this.refreshPanelMetrics(false);
+    this.clampVideoPan();
+  }
+
+  private commitSplitResize(finalRatio: number, snappedToDefault: boolean): void {
+    const isPortraitSplit: boolean = this.isPortraitSplitLayout();
+    this.splitDragStageW = -1;
+    if (isPortraitSplit) {
+      this.portraitSplitRatio = snappedToDefault ? 0 : finalRatio;
+    } else {
+      const nextRatio: number = snappedToDefault ? 0 : normalizeWideSplitRatio(finalRatio);
+      this.playerWideSplitRatio = nextRatio;
+      const cfg: AppSettings = PrefsStore.settings();
+      if (cfg.playerWideSplitRatio !== nextRatio) {
+        cfg.playerWideSplitRatio = nextRatio;
+        PrefsStore.saveSettings(cfg);
+      }
+    }
+    const nextW: number = this.effectiveStageW();
+    if (Math.abs(nextW - this.stageW) >= 1) {
+      this.stageW = nextW;
+    }
+    this.refreshPanelMetrics(false);
+    this.clampVideoPan();
+  }
+
+  private resetSplitResizeToDefault(): void {
+    Haptics.soft();
+    this.splitDragStageW = -1;
+    if (this.isPortraitSplitLayout()) {
+      this.portraitSplitRatio = 0;
+    } else {
+      this.playerWideSplitRatio = 0;
+      const cfg: AppSettings = PrefsStore.settings();
+      if (cfg.playerWideSplitRatio !== 0) {
+        cfg.playerWideSplitRatio = 0;
+        PrefsStore.saveSettings(cfg);
+      }
+    }
+    const nextW: number = this.effectiveStageW();
+    if (Math.abs(nextW - this.stageW) >= 1) {
+      this.stageW = nextW;
+    }
+    this.refreshPanelMetrics(false);
+    this.clampVideoPan();
+    Toast.info('已恢复默认分栏比例');
   }
 
   /** 同步计算当前舞台逻辑宽度（直接锚定实时窗口尺寸，避免横竖屏旋转首帧沿用滞后的 onAreaChange 旧值） */
@@ -3866,6 +3938,10 @@ export struct PlayerPage {
       this.isZoomInteracting = false;
     }
     this.panDownValid = false;
+    if (this.splitDragStageW > 0) {
+      this.splitDragStageW = -1;
+      this.refreshPanelMetrics(false);
+    }
   }
 
   private resolvePanStartPoint(e: GestureEvent, curStageW: number, curStageH: number): number[] {
@@ -4359,6 +4435,40 @@ export struct PlayerPage {
       this.downloadSheetOpen ||
       this.sponsorSheetOpen ||
       this.shareSheetOpen;
+  }
+
+  private shouldDisablePanelSwipe(): boolean {
+    return playerShouldDisablePanelSwipe({
+      subSheetOpen: this.subSheetOpen,
+      anySheetOpen: this.hasAnySheetOpen()
+    });
+  }
+
+  private shouldRejectPanelSwipeGesture(): boolean {
+    return playerShouldRejectPanelSwipeGesture({
+      subSheetOpen: this.subSheetOpen,
+      subSheetDismissing: this.subSheetDismissing,
+      anySheetOpen: this.hasAnySheetOpen()
+    });
+  }
+
+  private shouldBlockInfoPanelHitTest(): boolean {
+    return playerShouldBlockInfoPanelHitTest({
+      subSheetOpen: this.subSheetOpen,
+      isFullscreen: this.isFullscreen
+    });
+  }
+
+  private shouldShowSplitResizeHandle(): boolean {
+    return playerShouldShowSplitResizeHandle({
+      isFullscreen: this.isFullscreen,
+      isWideSplit: this.isWideSplitLayout(),
+      heroActive: this.heroActive,
+      screenLocked: this.screenLocked,
+      windowRotating: this.windowRotating,
+      orientationTransitioning: this.isOrientationTransitioning,
+      subSheetOpen: this.subSheetOpen
+    });
   }
 
   private closeTopOpenSheet(): boolean {
@@ -5786,7 +5896,10 @@ export struct PlayerPage {
       videoH: this.videoH,
       largeScreen: SafeArea.isLargeScreenFormFactor(),
       dualSettingOn: this.playerBottomDualColumn,
-      hasCommentsTab: this.hasPanelTab('comments')
+      hasCommentsTab: this.hasPanelTab('comments'),
+      wideSplitRatio: this.playerWideSplitRatio,
+      portraitSplitRatio: this.portraitSplitRatio,
+      dragStageWidthVp: this.splitDragStageW
     });
     if (!playerPanelMetricsEqual(this.panelMetrics, next)) {
       this.panelMetrics = next;
@@ -8965,6 +9078,10 @@ export struct PlayerPage {
       this.gestureHud.clearSpeedLockState();
       this.resetTransientGestureState();
       this.resetVideoZoom(false);
+      if (this.portraitSplitRatio !== 0) {
+        this.portraitSplitRatio = 0;
+        this.refreshPanelMetrics(false);
+      }
       this.viewPoints = [];
       this.hasOfficialViewPoints = false;
       this.chapterRatios = [];
@@ -10854,6 +10971,9 @@ export struct PlayerPage {
     if (!this.pageActive || this.pageDisposed || this.enteringPip || this.openingInAppPip || this.popCommitted) {
       return;
     }
+    if (this.splitDragStageW > 0) {
+      this.splitDragStageW = -1;
+    }
     this.reconcileFoldOrientation(false);
     this.syncPanelViewportIfVisible();
     this.syncDualColumnLayoutState();
@@ -11172,6 +11292,9 @@ export struct PlayerPage {
     }
     if (this.heroActive) {
       this.settleHeroIfActiveForRotation();
+    }
+    if (this.splitDragStageW > 0) {
+      this.splitDragStageW = -1;
     }
     const isNowLandscapeMetric: boolean = this.winWidthVp > this.winHeightVp && this.winHeightVp > 0;
     if (isNowLandscapeMetric !== this.lastWinLandscape) {
@@ -14436,7 +14559,7 @@ export struct PlayerPage {
     const h: number = this.sheetViewportHeightVp();
     let opts: SheetOptions;
     if (!this.isFullscreen && this.isWideSplitLayout()) {
-      const rightPanelW: number = Math.max(320, Math.min(520, Math.floor(w - this.splitStageWidth())));
+      const rightPanelW: number = geoSplitSubReplySheetWidth(w, this.splitStageWidth());
       opts = Mat.sheetOpts(this.hdsOn, SheetSize.LARGE, onDisappear, false, false);
       opts.height = undefined;
       opts.preferType = SheetType.SIDE;
@@ -16916,6 +17039,14 @@ export struct PlayerPage {
           .effectMode(EdgeEffect.Spring)
           .duration(260)
           .curve(Curve.FastOutSlowIn)
+          .disableSwipe(this.shouldDisablePanelSwipe())
+          .onGestureRecognizerJudgeBegin((_event: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
+            if (current.isBuiltIn() && current.getType() === GestureControl.GestureType.PAN_GESTURE &&
+              this.shouldRejectPanelSwipeGesture()) {
+              return GestureJudgeResult.REJECT;
+            }
+            return GestureJudgeResult.CONTINUE;
+          })
           .onAnimationStart((_fromIdx: number, targetIdx: number) => {
             if (targetIdx >= 0 && targetIdx < this.dualRightTabDisplay.length) {
               this.dualRightSwiperInitIdx = targetIdx;
@@ -16990,6 +17121,14 @@ export struct PlayerPage {
     .effectMode(EdgeEffect.Spring)
     .duration(260)
     .curve(Curve.FastOutSlowIn)
+    .disableSwipe(this.shouldDisablePanelSwipe())
+    .onGestureRecognizerJudgeBegin((_event: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
+      if (current.isBuiltIn() && current.getType() === GestureControl.GestureType.PAN_GESTURE &&
+        this.shouldRejectPanelSwipeGesture()) {
+        return GestureJudgeResult.REJECT;
+      }
+      return GestureJudgeResult.CONTINUE;
+    })
     .onAnimationStart((_fromIdx: number, targetIdx: number) => {
       if (targetIdx >= 0 && targetIdx < this.panelTabs.length) {
         this.panelSwiperInitIdx = targetIdx;
@@ -19060,6 +19199,7 @@ export struct PlayerPage {
             .border({ width: { left: this.panelMetrics.wideSplit ? 0.5 : 0 }, color: Tokens.lineSoft })
             .opacity(this.switchPanelOpacity * this.panelFsOpacity)
             .translate({ x: this.switchPanelTx, y: this.switchPanelTy })
+            .hitTestBehavior(this.shouldBlockInfoPanelHitTest() ? HitTestMode.BLOCK_DESCENDANTS : HitTestMode.Default)
             .visibility(this.isFullscreen ? Visibility.None : Visibility.Visible)
           } else {
             Stack({ alignContent: this.isFabAnchoredLeft() ? Alignment.BottomStart : Alignment.BottomEnd }) {
@@ -19178,6 +19318,7 @@ export struct PlayerPage {
             .border({ width: { left: this.panelMetrics.wideSplit ? 0.5 : 0 }, color: Tokens.lineSoft })
             .opacity(this.switchPanelOpacity * this.panelFsOpacity)
             .translate({ x: this.switchPanelTx, y: this.switchPanelTy })
+            .hitTestBehavior(this.shouldBlockInfoPanelHitTest() ? HitTestMode.BLOCK_DESCENDANTS : HitTestMode.Default)
             .visibility(this.isFullscreen ? Visibility.None : Visibility.Visible)
           }
         }
@@ -19188,6 +19329,50 @@ export struct PlayerPage {
         .width('100%')
         .height('100%')
         .backgroundColor(this.isFullscreen ? '#000000' : Tokens.bg)
+
+        if (this.shouldShowSplitResizeHandle()) {
+          PlayerSplitResizeHandle({
+            handleId: 'player_split_resize_handle',
+            stageWidth: this.splitStageWidth(),
+            winWidth: this.winWidthVp,
+            winHeight: this.winHeightVp,
+            topInset: this.topInset,
+            themeDark: this.themeDark,
+            isDefaultRatio: this.isPortraitSplitLayout()
+              ? this.portraitSplitRatio <= 0
+              : this.playerWideSplitRatio <= 0,
+            resolveDragStep: (startW: number, dx: number, hasLeft: boolean): SplitDragStepResult => {
+              return geoResolveSplitDragStep(this.layoutVp(), startW, dx, hasLeft);
+            },
+            onResizeStart: () => {
+              this.fsFloatingPanel = '';
+              this.pickedDanmaku = null;
+            },
+            onResizeUpdate: (nextW: number, _ratio: number, _snapped: boolean) => {
+              this.splitDragStageW = nextW;
+              if (Math.abs(nextW - this.stageW) >= 1) {
+                this.stageW = nextW;
+              }
+              this.refreshPanelMetrics(false);
+              this.clampVideoPan();
+            },
+            onResizeEnd: (finalRatio: number, snapped: boolean) => {
+              this.commitSplitResize(finalRatio, snapped);
+            },
+            onResizeCancel: () => {
+              this.splitDragStageW = -1;
+              const nextW: number = this.effectiveStageW();
+              if (Math.abs(nextW - this.stageW) >= 1) {
+                this.stageW = nextW;
+              }
+              this.refreshPanelMetrics(false);
+              this.clampVideoPan();
+            },
+            onResizeReset: () => {
+              this.resetSplitResizeToDefault();
+            }
+          })
+        }
         }
         .width('100%')
         .height('100%')

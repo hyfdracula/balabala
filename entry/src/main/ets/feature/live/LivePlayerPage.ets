@@ -61,11 +61,16 @@ import {
   geoIsLandscapeFullscreen,
   geoIsWideSplitLayout,
   geoPortraitStageHeight,
+  geoResolveSplitDragStep,
   geoSplitStageWidth,
+  normalizeWideSplitRatio,
   PlayerPanelMetrics,
   playerPanelMetricsEqual,
-  PlayerViewport
+  PlayerViewport,
+  SplitDragStepResult
 } from '../player/PlayerLayoutGeometry';
+import { PlayerSplitResizeHandle } from '../player/PlayerSplitDivider';
+import { playerShouldShowSplitResizeHandle } from '../player/PlayerWatchRules';
 import { LivePanelDataStore } from '../player/PlayerPanelDataStore';
 import {
   LivePipSessionSnapshot,
@@ -117,6 +122,7 @@ export struct LivePlayerPage {
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('playerControlsImmersive') playerControlsImmersive: boolean = PrefsStore.settings().playerControlsImmersive;
+  @StorageLink('playerWideSplitRatio') @Watch('onWideSplitRatioChange') playerWideSplitRatio: number = PrefsStore.settings().playerWideSplitRatio;
   @StorageLink('winWidthVp') @Watch('onWinSizeChange') winWidthVp: number = 390;
   @StorageLink('winHeightVp') @Watch('onWinSizeChange') winHeightVp: number = 844;
   @StorageLink('windowRotating') @Watch('onWindowRotatingChange') windowRotating: boolean = false;
@@ -132,6 +138,7 @@ export struct LivePlayerPage {
   @State private videoH: number = 9;
   @State private stageW: number = 390;
   @State private stageH: number = 220;
+  @State private splitDragStageW: number = -1;
   @State private isFullscreen: boolean = false;
   @State private livePanelMetrics: PlayerPanelMetrics = computePlayerPanelMetrics({
     winW: 390,
@@ -143,7 +150,8 @@ export struct LivePlayerPage {
     videoH: 9,
     largeScreen: SafeArea.isLargeScreenFormFactor(),
     dualSettingOn: false,
-    hasCommentsTab: false
+    hasCommentsTab: false,
+    wideSplitRatio: PrefsStore.settings().playerWideSplitRatio
   });
   @State private controlsVisible: boolean = true;
   @State private screenLocked: boolean = false;
@@ -296,8 +304,66 @@ export struct LivePlayerPage {
       isLive: true,
       videoW: this.videoW,
       videoH: this.videoH,
-      largeScreen: SafeArea.isLargeScreenFormFactor()
+      largeScreen: SafeArea.isLargeScreenFormFactor(),
+      wideSplitRatio: this.playerWideSplitRatio,
+      dragStageWidthVp: this.splitDragStageW
     };
+  }
+
+  private onWideSplitRatioChange(): void {
+    if (this.pageDisposed || this.isFullscreen || !this.isWideSplitLayout()) {
+      return;
+    }
+    const nextW: number = this.splitStageWidth();
+    if (Math.abs(nextW - this.stageW) >= 1) {
+      this.stageW = nextW;
+    }
+    this.refreshLivePanelMetrics(false);
+  }
+
+  private commitSplitResize(finalRatio: number, snappedToDefault: boolean): void {
+    this.splitDragStageW = -1;
+    const nextRatio: number = snappedToDefault ? 0 : normalizeWideSplitRatio(finalRatio);
+    this.playerWideSplitRatio = nextRatio;
+    const cfg: AppSettings = PrefsStore.settings();
+    if (cfg.playerWideSplitRatio !== nextRatio) {
+      cfg.playerWideSplitRatio = nextRatio;
+      PrefsStore.saveSettings(cfg);
+    }
+    const nextW: number = this.splitStageWidth();
+    if (Math.abs(nextW - this.stageW) >= 1) {
+      this.stageW = nextW;
+    }
+    this.refreshLivePanelMetrics(false);
+  }
+
+  private resetSplitResizeToDefault(): void {
+    Haptics.soft();
+    this.splitDragStageW = -1;
+    this.playerWideSplitRatio = 0;
+    const cfg: AppSettings = PrefsStore.settings();
+    if (cfg.playerWideSplitRatio !== 0) {
+      cfg.playerWideSplitRatio = 0;
+      PrefsStore.saveSettings(cfg);
+    }
+    const nextW: number = this.splitStageWidth();
+    if (Math.abs(nextW - this.stageW) >= 1) {
+      this.stageW = nextW;
+    }
+    this.refreshLivePanelMetrics(false);
+    Toast.info('已恢复默认分栏比例');
+  }
+
+  private shouldShowSplitResizeHandle(): boolean {
+    return playerShouldShowSplitResizeHandle({
+      isFullscreen: this.isFullscreen,
+      isWideSplit: this.isWideSplitLayout(),
+      heroActive: false,
+      screenLocked: this.screenLocked,
+      windowRotating: this.windowRotating,
+      orientationTransitioning: false,
+      subSheetOpen: false
+    });
   }
 
   private isWideSplitLayout(): boolean {
@@ -317,7 +383,10 @@ export struct LivePlayerPage {
   }
 
   private renderVideoBox(): VideoRenderBox {
-    return computeVideoRenderBox(this.stageW, this.stageH, this.videoW, this.videoH, this.aspectMode);
+    const effW: number = (!this.isFullscreen && this.isWideSplitLayout())
+      ? this.splitStageWidth()
+      : this.stageW;
+    return computeVideoRenderBox(effW, this.stageH, this.videoW, this.videoH, this.aspectMode);
   }
 
   private isControlsImmersiveActive(): boolean {
@@ -338,7 +407,9 @@ export struct LivePlayerPage {
       videoH: this.videoH,
       largeScreen: SafeArea.isLargeScreenFormFactor(),
       dualSettingOn: false,
-      hasCommentsTab: false
+      hasCommentsTab: false,
+      wideSplitRatio: this.playerWideSplitRatio,
+      dragStageWidthVp: this.splitDragStageW
     });
     if (!playerPanelMetricsEqual(this.livePanelMetrics, next)) {
       this.livePanelMetrics = next;
@@ -363,6 +434,9 @@ export struct LivePlayerPage {
   }
 
   private onWinSizeChange(): void {
+    if (this.splitDragStageW > 0) {
+      this.splitDragStageW = -1;
+    }
     if (!this.isFullscreen) {
       this.stageW = this.isWideSplitLayout() ? this.splitStageWidth() : this.winWidthVp;
       this.stageH = this.isWideSplitLayout() ? this.winHeightVp : this.portraitStageHeight();
@@ -477,6 +551,9 @@ export struct LivePlayerPage {
       return;
     }
     Haptics.tap();
+    if (this.splitDragStageW > 0) {
+      this.splitDragStageW = -1;
+    }
     this.isFullscreen = nextFs;
     AppStorage.setOrCreate('playerFullscreenActive', nextFs);
     this.controlsVisible = true;
@@ -1555,6 +1632,7 @@ export struct LivePlayerPage {
   aboutToDisappear(): void {
     this.pageDisposed = true;
     this.pageActive = false;
+    this.splitDragStageW = -1;
     this.teardownLiveResources();
   }
 
@@ -2073,6 +2151,7 @@ export struct LivePlayerPage {
 
   build() {
     NavDestination() {
+      Stack({ alignContent: Alignment.TopStart }) {
       Column() {
         // 状态栏黑色顶衬（竖屏避让系统状态栏不遮挡直播画面；全屏/宽屏左右分栏时无缝收拢为 0）
         Row()
@@ -2601,6 +2680,48 @@ export struct LivePlayerPage {
       .height('100%')
       .backgroundColor(this.isFullscreen ? '#000000' : Tokens.bg)
       .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM, SafeAreaEdge.START, SafeAreaEdge.END])
+
+      if (this.shouldShowSplitResizeHandle()) {
+        PlayerSplitResizeHandle({
+          handleId: 'live_split_resize_handle',
+          stageWidth: this.splitStageWidth(),
+          winWidth: this.winWidthVp,
+          winHeight: this.winHeightVp,
+          topInset: this.topInset,
+          themeDark: this.themeDark,
+          isDefaultRatio: this.playerWideSplitRatio <= 0,
+          resolveDragStep: (startW: number, dx: number, hasLeft: boolean): SplitDragStepResult => {
+            return geoResolveSplitDragStep(this.viewportSnapshot(), startW, dx, hasLeft);
+          },
+          onResizeStart: () => {
+            this.pickedLiveMsg = null;
+          },
+          onResizeUpdate: (nextW: number, _ratio: number, _snapped: boolean) => {
+            this.splitDragStageW = nextW;
+            if (Math.abs(nextW - this.stageW) >= 1) {
+              this.stageW = nextW;
+            }
+            this.refreshLivePanelMetrics(false);
+          },
+          onResizeEnd: (finalRatio: number, snapped: boolean) => {
+            this.commitSplitResize(finalRatio, snapped);
+          },
+          onResizeCancel: () => {
+            this.splitDragStageW = -1;
+            const nextW: number = this.splitStageWidth();
+            if (Math.abs(nextW - this.stageW) >= 1) {
+              this.stageW = nextW;
+            }
+            this.refreshLivePanelMetrics(false);
+          },
+          onResizeReset: () => {
+            this.resetSplitResizeToDefault();
+          }
+        })
+      }
+      }
+      .width('100%')
+      .height('100%')
     }
     .hideTitleBar(true)
     .hideBackButton(true)
