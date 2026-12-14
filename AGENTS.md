@@ -16,7 +16,7 @@
 3. **隐私合规约定**：
    - 应用已接入华为 AGC 官方隐私托管，`PrefsStore.isPrivacyAccepted()` 默认返回 `true`，不弹自定义首次启动隐私协议弹窗；设置内「隐私政策与用户协议」查阅入口（`LegalDocs.ets` / `LegalSheet.ets`）须保持可用。
 4. **巨石文件防膨胀门禁（静态门禁强拦）**：
-   - 超过 `5500` 行的核心大文件（`PlayerPage.ets`、`StoryPage.ets`、`AvPlayerController.ets`、`BiliUserApi.ets`）单次改动若净增超 `240` 行且净增 `>= 2` 个 `@Builder` 或 `>= 6` 个 `@State`，会触发门禁拦截。
+   - 超过 `5500` 行的核心大文件（`PlayerPage.ets`、`StoryPage.ets`、`AvPlayerController.ets`）单次改动若净增超 `240` 行且净增 `>= 2` 个 `@Builder` 或 `>= 6` 个 `@State`，会触发门禁拦截。
    - 新增独立半模态抽屉（Sheet）、悬浮面板、叠加层或纯计算辅助函数，**必须拆入同目录独立 `.ets` 文件**（参考 `PlayerSubtitleSheet.ets`、`PlayerFsFloatingPanel.ets`、`PlayerPureHelpers.ets`）再由宿主组合调用。
 5. **新功能同步 QA 全量检测清单（硬约束）**：
    - 凡新增页面路由（`Index.ets`）、设置子页或关键 `AppSettings` 开关（`PrefsStore.ets`）、播放工具箱按钮（`PlayerMoreOptionsSheet.ets`）或手势交互，须为新增主交互控件补充稳定语义 `.id('...')`；
@@ -46,7 +46,7 @@
 - **数据、网络与设置体系**：
   - `core/comment/CommentThreadController.ets` & `CommentThreadHelpers.ets`：跨播放页 / Story / 动态详情 / 专栏详情四端共享的评论引擎（AI 过滤同步、灰区头像扫描、乐观赞踩与回滚、发评/删评、分页去重与跳转定位纯函数，**新增评论规则必须改这里并补单测，严禁四端各自复制**）。
   - `core/storage/PrefsStore.ets` & `PrefsPresets.ets` & `PrefsBackupHelper.ets`：全局 `AppSettings` 持久化、迁移与 `AppStorage` 同步。
-  - `core/net/BiliHttp.ets` & `NetUtil.ets` & `core/api/`（`BiliVideoApi.ets`、`BiliUserApi.ets`、`BiliFeedApi.ets`、`BiliAuthApi.ets`、`AiClientApi.ets`、`SponsorBlockApi.ets`）：WBI 签名、Cookie/风控头、定向流量免流与 AI 接口。
+  - `core/net/BiliHttp.ets` & `NetUtil.ets` & `core/api/`：WBI 签名、Cookie/风控头、定向流量免流与按业务域拆分的接口层——公共解析与流元信息 `BiliApiJson.ets`，视频域薄门面 `BiliVideoApi.ets`（委托 `BiliCommentApi.ets`、`BiliBangumiApi.ets`、`BiliLiveApi.ets`、`BiliVideoActionApi.ets`），用户域薄门面 `BiliUserApi.ets`（委托 `BiliDynamicApi.ets`、`BiliMessageApi.ets`、`BiliFavoriteApi.ets`、`BiliUpSpaceApi.ets`），以及 `BiliFeedApi.ets`、`BiliAuthApi.ets`、`AiClientApi.ets`、`SponsorBlockApi.ets`（**新增接口请直接落到对应业务域文件，仅需兼顾旧入口时在门面补薄转发**）。
   - `feature/settings/`：`SettingsPage.ets`、`SettingsRegistry.ets`（全局设置搜索索引）、`SettingsAppearancePages.ets`、`SettingsPlayerPages.ets`、`SettingsDockCustomPage.ets`、`SettingsGesturePage.ets`、`SettingsSimpleModePage.ets` 等。
 - **公共设计系统与硬件适配**：
   - `common/Mat.ets` & `common/GlassPolicy.ets`（浮动/底栏沉浸玻璃反色策略与深色烟熏背底不透明度纯函数，深色模式禁用系统 `colorInvert` 保证前景对比度）、`common/ArrayDataSource.ets`（通用增量差分 `LazyForEach` 数据源与变高视窗虚拟化纯函数，配合 `@Reusable` `VideoCardView`/`DynamicFeedCard` 供搜索/UP 空间/动态/首页番剧复用）、`Tokens.ets`、`Theme.ets`、`Chrome.ets`、`Motion.ets`、`SafeArea.ets`、`Adaptive.ets`、`SlidingSegment.ets`、`InAppPip.ets`、`BiliLinkParser.ets`、`BiliLinkNavigator.ets`。

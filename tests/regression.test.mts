@@ -47,7 +47,9 @@ import {
 } from '../entry/src/main/ets/core/comment/CommentThreadHelpers.ets';
 import { PlayerSessionScope, TimerBag, TimerScheduler } from '../entry/src/main/ets/feature/player/PlayerSessionScope.ets';
 import { SafeArea } from '../entry/src/main/ets/common/SafeArea.ets';
-import { isDolbyVisionCodec, isDolbyVisionQuality, isDolbyVisionTrack, isHdrCodec, isHdrQuality, isHdrTrack } from '../entry/src/main/ets/core/api/BiliVideoApi.ets';
+import { isDolbyVisionCodec, isDolbyVisionQuality, isDolbyVisionTrack, isHdrCodec, isHdrQuality, isHdrTrack, BiliVideoApi, BiliCommentApi, canViewSubDialog, resolveCommentDialogId } from '../entry/src/main/ets/core/api/BiliVideoApi.ets';
+import { asNum, asObj, asStr, parseDashTrack, signBiliAppParams } from '../entry/src/main/ets/core/api/BiliApiJson.ets';
+import { BiliUserApi, BiliDynamicApi, BiliMessageApi, BiliFavoriteApi, BiliUpSpaceApi } from '../entry/src/main/ets/core/api/BiliUserApi.ets';
 import { HomeFilterEngine, matchAnyPattern, matchFilterPattern } from '../entry/src/main/ets/core/filter/HomeFilterEngine.ets';
 import { avToBv, bvToAv } from '../entry/src/main/ets/core/net/Md5.ets';
 import { NetUtil } from '../entry/src/main/ets/core/net/NetUtil.ets';
@@ -1504,5 +1506,84 @@ describe('Unified CommentThreadHelpers (Player / Story / Dynamic / Article)', ()
     assert.deepEqual(toggleIdInList(['a', 'b'], 'a'), ['b']);
     assert.equal(isLongCommentText('a'.repeat(140)), true);
     assert.equal(isLongCommentText('short'), false);
+  });
+});
+
+describe('20. Split API domain facades (BiliApiJson, BiliVideoApi, BiliUserApi)', () => {
+  it('coerces JSON fields safely, parses DASH tracks, and signs app params deterministically', () => {
+    assert.deepEqual(asObj({ a: 1 }), { a: 1 });
+    assert.equal(asObj([1, 2]), null);
+    assert.equal(asObj('x'), null);
+    assert.equal(asNum('42', 7), 42);
+    assert.equal(asNum('bad', 7), 7);
+    assert.equal(asStr(123), '123');
+    assert.equal(asStr(undefined), '');
+
+    const signed = signBiliAppParams({ mid: '12345', pn: '1' });
+    assert.equal(signed['mid'], '12345');
+    assert.equal(signed['mobi_app'], 'android');
+    assert.equal(typeof signed['sign'], 'string');
+    assert.equal(signed['sign'].length, 32);
+
+    const track = parseDashTrack({
+      id: 125,
+      base_url: 'https://cdn.example/v.m4s',
+      backup_url: ['https://bak.example/v.m4s'],
+      bandwidth: 8000000,
+      mime_type: 'video/mp4',
+      codecs: 'hev1.2.4.L150.90',
+      width: 3840,
+      height: 2160,
+      frame_rate: '60',
+      segment_base: { initialization: '0-999', index_range: '1000-2000' }
+    });
+    assert.ok(track !== null);
+    assert.equal(track.id, 125);
+    assert.equal(track.label, 'HDR 真彩');
+    assert.equal(track.initRange, '0-999');
+    assert.equal(track.backupUrls.length, 1);
+    assert.equal(parseDashTrack({ id: 80 }), null);
+  });
+
+  it('preserves BiliVideoApi/BiliUserApi facade re-exports, live lastCommentError sync, and sub-dialog helpers', () => {
+    assert.equal(typeof BiliVideoApi.fetchComments, 'function');
+    assert.equal(typeof BiliVideoApi.fetchBangumiDetail, 'function');
+    assert.equal(typeof BiliVideoApi.fetchLivePlayInfo, 'function');
+    assert.equal(typeof BiliVideoApi.likeVideoDetailed, 'function');
+    assert.equal(typeof BiliUserApi.fetchDynamicFeed, 'function');
+    assert.equal(typeof BiliUserApi.fetchWhisperSessionsResult, 'function');
+    assert.equal(typeof BiliUserApi.fetchFavFoldersDetailed, 'function');
+    assert.equal(typeof BiliUserApi.fetchUpSpaceInfo, 'function');
+    assert.equal(typeof BiliDynamicApi.fetchDynamicFeed, 'function');
+    assert.equal(typeof BiliMessageApi.fetchWhisperSessionsResult, 'function');
+    assert.equal(typeof BiliFavoriteApi.fetchFavFoldersDetailed, 'function');
+    assert.equal(typeof BiliUpSpaceApi.fetchUpSpaceInfo, 'function');
+
+    BiliCommentApi.lastCommentError = 'err-sync-test';
+    assert.equal(BiliVideoApi.lastCommentError, 'err-sync-test');
+    BiliVideoApi.lastCommentError = '';
+    assert.equal(BiliCommentApi.lastCommentError, '');
+
+    const c: CommentItem = {
+      rpid: '200',
+      oid: '1',
+      type: 1,
+      mid: 1,
+      uname: 'u',
+      avatar: '',
+      content: 'hi',
+      likeCount: 0,
+      replyCount: 0,
+      isLiked: false,
+      ctime: 0,
+      location: '',
+      isTop: false,
+      isUpOwner: false,
+      subReplies: [],
+      parentRpid: '100',
+      dialogRpid: '100'
+    };
+    assert.equal(resolveCommentDialogId(c, '10'), '100');
+    assert.equal(canViewSubDialog(c, '10', [c]), true);
   });
 });

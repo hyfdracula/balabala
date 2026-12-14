@@ -1,0 +1,1795 @@
+import { CommentJumpExtractResult, extractCommentJumpMeta } from '../../common/CommentLinkHelper';
+import { Format } from '../../common/Format';
+import { AccountProfile, CommentItem, UploadedDynPic } from '../../common/Types';
+import { BILI_API_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
+import { bvToAv } from '../net/Md5';
+import { AiCommentGuard } from '../filter/AiCommentGuard';
+import { CommentFilterOutcome, HomeFilterEngine } from '../filter/HomeFilterEngine';
+import { PrefsStore } from '../storage/PrefsStore';
+import { BiliEmoteApi } from './BiliEmoteApi';
+import { asNum, asObj, asStr } from './BiliApiJson';
+
+export interface CommentFetchMeta {
+  ok: boolean;
+  closed: boolean;
+  errorCode: number;
+  errorMsg: string;
+  rawCount: number;
+  filteredOutCount: number;
+  hasMore: boolean;
+  serverTotalCount: number;
+}
+
+export interface CommentThreadResult {
+  ok: boolean;
+  root: CommentItem | null;
+  replies: CommentItem[];
+  totalCount: number;
+  hasMore: boolean;
+  errorMsg: string;
+}
+
+export interface CommentDialogPage {
+  items: CommentItem[];
+  nextMinFloor: number;
+  nextOffset: string;
+  hasMore: boolean;
+  totalMaxFloor: number;
+}
+
+export function resolveCommentDialogId(c: CommentItem, rootRpid: string): string {
+  const dlg: string = (c.dialogRpid ?? '').trim();
+  if (dlg !== '' && dlg !== '0') {
+    return dlg;
+  }
+  const par: string = (c.parentRpid ?? '').trim();
+  const cleanRoot: string = rootRpid.trim();
+  if (par !== '' && par !== '0' && par !== cleanRoot) {
+    return par;
+  }
+  return '';
+}
+
+export function canViewSubDialog(c: CommentItem, rootRpid: string, allSubs: CommentItem[]): boolean {
+  const cleanRoot: string = rootRpid.trim();
+  const dlg: string = resolveCommentDialogId(c, cleanRoot);
+  if (dlg === '') {
+    return false;
+  }
+  if (dlg !== c.rpid) {
+    return true;
+  }
+  const par: string = (c.parentRpid ?? '').trim();
+  if (par !== '' && par !== '0' && par !== cleanRoot) {
+    return true;
+  }
+  if (c.replyCount > 0) {
+    return true;
+  }
+  for (let i = 0; i < allSubs.length; i++) {
+    const other: CommentItem = allSubs[i];
+    if (other.rpid === c.rpid) {
+      continue;
+    }
+    if ((other.dialogRpid ?? '') === c.rpid || (other.parentRpid ?? '') === c.rpid) {
+      return true;
+    }
+  }
+  return false;
+}
+
+interface CommentCursorState {
+  source: string; // 'wbi_main' | 'wbi_cursor' | 'main' | 'legacy'
+  nextOffset: string;
+  nextCursor: number;
+  isEnd: boolean;
+  seenRpids: Set<string>;
+  staleStreak: number;
+  pageNum: number;
+  deferredHotItems: CommentItem[];
+}
+
+interface HotScoredComment {
+  item: CommentItem;
+  score: number;
+  index: number;
+}
+
+interface HotRankResult {
+  items: CommentItem[];
+  deferred: CommentItem[];
+}
+
+interface ReplyPaginationPayload {
+  offset: string;
+}
+
+interface ParsedCommentPage {
+  items: CommentItem[];
+  detectedUpMid: number;
+  serverTotal: number;
+  rootCount: number;
+  isEnd: boolean;
+  nextOffset: string;
+  nextCursor: number;
+}
+
+interface ReplyPicturePayload {
+  img_src: string;
+  img_width: number;
+  img_height: number;
+  img_size: number;
+}
+
+function normalizeMidStr(v: Object | undefined | null): string {
+  if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+    return String(Math.floor(v));
+  }
+  if (typeof v === 'string') {
+    const clean: string = v.trim();
+    if (/^\d+$/.test(clean) && clean !== '0') {
+      return clean;
+    }
+  }
+  return '';
+}
+
+function buildUpMidSet(
+  upperObj: Record<string, Object> | null,
+  fallbackUpMid: number = 0,
+  extraUpMids?: number[]
+): Set<string> {
+  const out: Set<string> = new Set<string>();
+  if (upperObj !== null) {
+    const m1: string = normalizeMidStr(upperObj['mid_str']);
+    if (m1 !== '') {
+      out.add(m1);
+    }
+    const m2: string = normalizeMidStr(upperObj['mid']);
+    if (m2 !== '') {
+      out.add(m2);
+    }
+  }
+  const fb: string = normalizeMidStr(fallbackUpMid);
+  if (fb !== '') {
+    out.add(fb);
+  }
+  if (extraUpMids !== undefined) {
+    for (let i = 0; i < extraUpMids.length; i++) {
+      const em: string = normalizeMidStr(extraUpMids[i]);
+      if (em !== '') {
+        out.add(em);
+      }
+    }
+  }
+  return out;
+}
+
+function parseCommentObj(
+  raw: Record<string, Object>,
+  oid: string,
+  type: number,
+  isTop: boolean,
+  upMidSet: Set<string>
+): CommentItem | null {
+  const rpid: string = asStr(raw['rpid_str'] ?? raw['rpid']);
+  if (rpid === '') {
+    return null;
+  }
+  const member: Record<string, Object> | null = asObj(raw['member']);
+  const memberMidStr: string = member !== null ? normalizeMidStr(member['mid']) : '';
+  const rawMidStr: string = normalizeMidStr(raw['mid_str'] ?? raw['mid']);
+  const commentMidStr: string = memberMidStr !== '' ? memberMidStr : rawMidStr;
+  const memberMid: number = member !== null ? asNum(member['mid']) : 0;
+  const commentMid: number = memberMid > 0 ? memberMid : asNum(raw['mid_str'] ?? raw['mid']);
+  const contentObj: Record<string, Object> | null = asObj(raw['content']);
+  BiliEmoteApi.registerFromReplyContent(contentObj);
+  const levelInfo: Record<string, Object> | null = member !== null ? asObj(member['level_info']) : null;
+  const replyCtrl: Record<string, Object> | null = asObj(raw['reply_control']);
+  const upAction: Record<string, Object> | null = asObj(raw['up_action']);
+
+  const jumpMeta: CommentJumpExtractResult = extractCommentJumpMeta(contentObj);
+  const isGoods: boolean = jumpMeta.isGoods;
+  const jumpLinks = jumpMeta.jumpLinks;
+
+  const blockGoods: boolean = PrefsStore.settings().blockGoodsComment;
+  const subs: CommentItem[] = [];
+  const rawSubs = raw['replies'];
+  if (Array.isArray(rawSubs)) {
+    for (let i = 0; i < rawSubs.length && i < 3; i++) {
+      const subObj: Record<string, Object> | null = asObj(rawSubs[i] as Object);
+      if (subObj !== null) {
+        const subParsed: CommentItem | null = parseCommentObj(subObj, oid, type, false, upMidSet);
+        if (subParsed !== null && (!blockGoods || subParsed.isGoods !== true)) {
+          subs.push(subParsed);
+        }
+      }
+    }
+  }
+
+  const imgs: string[] = [];
+  if (contentObj !== null) {
+    const rawPics = contentObj['pictures'];
+    if (Array.isArray(rawPics)) {
+      for (let i = 0; i < rawPics.length && imgs.length < 9; i++) {
+        const picObj: Record<string, Object> | null = asObj(rawPics[i] as Object);
+        if (picObj !== null) {
+          const src: string = asStr(picObj['img_src']);
+          if (src !== '') {
+            imgs.push(Format.imgUrl(src, 720));
+          }
+        }
+      }
+    }
+  }
+
+  let cardUpLiked: boolean = false;
+  const cardLabels = raw['card_label'];
+  if (Array.isArray(cardLabels)) {
+    for (let i = 0; i < cardLabels.length; i++) {
+      const lblObj: Record<string, Object> | null = asObj(cardLabels[i] as Object);
+      if (lblObj !== null && asStr(lblObj['text_content']).indexOf('UP主觉得很赞') >= 0) {
+        cardUpLiked = true;
+        break;
+      }
+    }
+  }
+
+  const subEntryText: string = replyCtrl !== null ? asStr(replyCtrl['sub_reply_entry_text']) : '';
+  const ctrlUpReply: boolean = replyCtrl !== null &&
+    (replyCtrl['up_reply'] === true || asNum(replyCtrl['up_reply']) === 1 || subEntryText.indexOf('UP') >= 0);
+  let subHasUpOwner: boolean = false;
+  for (let i = 0; i < subs.length; i++) {
+    if (subs[i].isUpOwner) {
+      subHasUpOwner = true;
+      break;
+    }
+  }
+  const upLiked: boolean = (upAction !== null && (upAction['like'] === true || asNum(upAction['like']) === 1)) || cardUpLiked;
+  const upReplied: boolean =
+    (upAction !== null && (upAction['reply'] === true || asNum(upAction['reply']) === 1)) ||
+    ctrlUpReply ||
+    subHasUpOwner;
+  const isUpOwner: boolean = commentMidStr !== '' && upMidSet.has(commentMidStr);
+  const isTopEffective: boolean = isTop || (replyCtrl !== null && replyCtrl['is_up_top'] === true);
+  const sign: string = member !== null ? asStr(member['sign']) : '';
+  const vipObj: Record<string, Object> | null = member !== null ? asObj(member['vip']) : null;
+  const vipStatus: number = vipObj !== null ? asNum(vipObj['vipStatus'] ?? vipObj['vip_status'], 0) : 0;
+  const officialObj: Record<string, Object> | null = member !== null ? asObj(member['official_verify']) : null;
+  let officialVerify: number = -1;
+  if (officialObj !== null &&
+    officialObj['type'] !== undefined &&
+    officialObj['type'] !== null &&
+    officialObj['type'] !== '') {
+    officialVerify = asNum(officialObj['type'], -1);
+  }
+
+  const rawRootRpid: string = asStr(raw['root_str'] ?? raw['root']).trim();
+  const rawParentRpid: string = asStr(raw['parent_str'] ?? raw['parent']).trim();
+  const rawDialogRpid: string = asStr(raw['dialog_str'] ?? raw['dialog']).trim();
+  const rootRpid: string = (rawRootRpid !== '' && rawRootRpid !== '0') ? rawRootRpid : '';
+  const parentRpid: string = (rawParentRpid !== '' && rawParentRpid !== '0') ? rawParentRpid : '';
+  const dialogRpid: string = (rawDialogRpid !== '' && rawDialogRpid !== '0') ? rawDialogRpid : '';
+
+  return {
+    rpid: rpid,
+    oid: oid,
+    type: type,
+    mid: commentMid,
+    uname: member !== null ? asStr(member['uname']) : '用户',
+    avatar: member !== null ? Format.avatarUrl(asStr(member['avatar']), 96) : '',
+    level: levelInfo !== null ? asNum(levelInfo['current_level']) : 0,
+    content: contentObj !== null ? asStr(contentObj['message']) : '',
+    likeCount: asNum(raw['like']),
+    replyCount: asNum(raw['rcount']),
+    isLiked: asNum(raw['action']) === 1,
+    isDisliked: asNum(raw['action']) === 2,
+    ctime: asNum(raw['ctime']),
+    location: replyCtrl !== null ? asStr(replyCtrl['location']) : '',
+    isTop: isTopEffective,
+    isUpOwner: isUpOwner,
+    subReplies: subs,
+    isGoods: isGoods,
+    images: imgs,
+    jumpLinks: jumpLinks.length > 0 ? jumpLinks : undefined,
+    upLiked: upLiked,
+    upReplied: upReplied,
+    sign: sign,
+    vipStatus: vipStatus,
+    officialVerify: officialVerify,
+    rootRpid: rootRpid !== '' ? rootRpid : undefined,
+    parentRpid: parentRpid !== '' ? parentRpid : undefined,
+    dialogRpid: dialogRpid !== '' ? dialogRpid : undefined
+  };
+}
+
+function normalizeReplyOid(oid: string): string {
+  const clean: string = oid.trim();
+  if (clean === '') {
+    return '';
+  }
+  if (clean.startsWith('BV1') || clean.startsWith('bv1')) {
+    const av: number = bvToAv('BV1' + clean.slice(3));
+    return av > 0 ? String(av) : '';
+  }
+  return clean;
+}
+
+export class BiliCommentApi {
+  private static commentCursorMap: Map<string, CommentCursorState> = new Map<string, CommentCursorState>();
+  private static commentMetaMap: Map<string, CommentFetchMeta> = new Map<string, CommentFetchMeta>();
+
+  private static defaultCommentFetchMeta(): CommentFetchMeta {
+    return {
+      ok: true,
+      closed: false,
+      errorCode: 0,
+      errorMsg: '',
+      rawCount: 0,
+      filteredOutCount: 0,
+      hasMore: false,
+      serverTotalCount: 0
+    };
+  }
+
+  static getLastCommentFetchMeta(oid: string, type: number = 1): CommentFetchMeta {
+    const effectiveOid: string = normalizeReplyOid(oid);
+    if (effectiveOid === '' || effectiveOid === '0') {
+      return BiliCommentApi.defaultCommentFetchMeta();
+    }
+    const key: string = String(type) + '_' + effectiveOid;
+    const found: CommentFetchMeta | undefined = BiliCommentApi.commentMetaMap.get(key);
+    return found !== undefined ? found : BiliCommentApi.defaultCommentFetchMeta();
+  }
+
+  private static putCommentMeta(key: string, meta: CommentFetchMeta): void {
+    BiliCommentApi.commentMetaMap.delete(key);
+    BiliCommentApi.commentMetaMap.set(key, meta);
+    while (BiliCommentApi.commentMetaMap.size > 40) {
+      const first: IteratorResult<string> = BiliCommentApi.commentMetaMap.keys().next();
+      if (first.done) {
+        break;
+      }
+      BiliCommentApi.commentMetaMap.delete(first.value);
+    }
+  }
+
+  private static putCommentCursor(key: string, state: CommentCursorState): void {
+    BiliCommentApi.commentCursorMap.delete(key);
+    BiliCommentApi.commentCursorMap.set(key, state);
+    while (BiliCommentApi.commentCursorMap.size > 40) {
+      const first: IteratorResult<string> = BiliCommentApi.commentCursorMap.keys().next();
+      if (first.done) {
+        break;
+      }
+      BiliCommentApi.commentCursorMap.delete(first.value);
+    }
+  }
+
+  private static isCommentClosedCode(code: number): boolean {
+    return code === 12002 || code === 12061;
+  }
+
+  private static formatCommentError(res: HttpJsonResult): string {
+    if (res.statusCode === 412 || res.code === -412) {
+      return '触发风控拦截(412)';
+    }
+    if (res.code === -352) {
+      return '风控校验失败(-352)';
+    }
+    if (res.code === -403) {
+      return '权限校验失败(-403)';
+    }
+    if (res.statusCode === 0) {
+      return '网络连接异常';
+    }
+    if (res.message !== '') {
+      return res.message;
+    }
+    const codeVal: number = res.code !== 0 ? res.code : res.statusCode;
+    return codeVal !== 0 ? ('错误码 ' + String(codeVal)) : '接口异常';
+  }
+
+  private static parseCommentPageData(
+    data: Record<string, Object>,
+    effectiveOid: string,
+    type: number,
+    includeTop: boolean,
+    fallbackUpMid: number,
+    extraUpMids?: number[]
+  ): ParsedCommentPage {
+    const out: CommentItem[] = [];
+    const seen: Set<string> = new Set<string>();
+    const upperObj: Record<string, Object> | null = asObj(data['upper']);
+    const apiUpMid: number = upperObj !== null ? asNum(upperObj['mid_str'] ?? upperObj['mid']) : 0;
+    const detectedUpMid: number = apiUpMid > 0 ? apiUpMid : (fallbackUpMid > 0 ? fallbackUpMid : 0);
+    const upMidSet: Set<string> = buildUpMidSet(upperObj, fallbackUpMid, extraUpMids);
+    const pushTop = (rawTop: Record<string, Object> | null): void => {
+      if (rawTop === null) {
+        return;
+      }
+      const parsedTop: CommentItem | null = parseCommentObj(rawTop, effectiveOid, type, true, upMidSet);
+      if (parsedTop !== null && !seen.has(parsedTop.rpid)) {
+        seen.add(parsedTop.rpid);
+        out.push(parsedTop);
+      }
+    };
+    if (includeTop) {
+      if (upperObj !== null) {
+        pushTop(asObj(upperObj['top']));
+      }
+      const topWrap: Record<string, Object> | null = asObj(data['top']);
+      if (topWrap !== null) {
+        pushTop(asObj(topWrap['upper']));
+        pushTop(asObj(topWrap['admin']));
+      }
+      const topReplies = data['top_replies'];
+      if (Array.isArray(topReplies)) {
+        for (let i = 0; i < topReplies.length; i++) {
+          pushTop(asObj(topReplies[i] as Object));
+        }
+      }
+    }
+    const replies = data['replies'];
+    if (Array.isArray(replies)) {
+      for (let i = 0; i < replies.length; i++) {
+        const obj: Record<string, Object> | null = asObj(replies[i] as Object);
+        if (obj !== null) {
+          const parsed: CommentItem | null = parseCommentObj(obj, effectiveOid, type, false, upMidSet);
+          if (parsed !== null && !seen.has(parsed.rpid)) {
+            seen.add(parsed.rpid);
+            out.push(parsed);
+          }
+        }
+      }
+    }
+    const cursorObj: Record<string, Object> | null = asObj(data['cursor']);
+    const pageObj: Record<string, Object> | null = asObj(data['page']);
+    let serverTotal: number = 0;
+    if (cursorObj !== null) {
+      serverTotal = asNum(cursorObj['all_count']);
+    }
+    const rootCount: number = pageObj !== null ? asNum(pageObj['count']) : 0;
+    if (serverTotal <= 0 && pageObj !== null) {
+      serverTotal = Math.max(asNum(pageObj['acount']), rootCount);
+    }
+    const nextCursor: number = cursorObj !== null ? asNum(cursorObj['next']) : 0;
+    const paginationObj: Record<string, Object> | null = (cursorObj !== null ? asObj(cursorObj['pagination_reply']) : null)
+      ?? asObj(data['pagination_reply']);
+    const nextOffset: string = paginationObj !== null ? asStr(paginationObj['next_offset']) : '';
+    const isEnd: boolean = cursorObj !== null
+      ? (cursorObj['is_end'] === true)
+      : (out.length === 0);
+    return {
+      items: out,
+      detectedUpMid: detectedUpMid,
+      serverTotal: serverTotal,
+      rootCount: rootCount,
+      isEnd: isEnd,
+      nextOffset: nextOffset,
+      nextCursor: nextCursor
+    };
+  }
+
+  private static isUpInteractedComment(c: CommentItem): boolean {
+    return c.isUpOwner === true || c.upLiked === true || c.upReplied === true;
+  }
+
+  /**
+   * 评论区按热度综合打分：
+   * - 以点赞数为核心主导权重，讨论回复数按点赞规模封顶加权（防止 0 赞引战/刷评倒挂高赞）；
+   * - UP 主本人/赞过/回复过的评论给予温和提权，兼顾 B 站翻牌文化；
+   * - 对 0-1 赞、0 回复、无图且去除表情标点后 <=4 字的水评施加轻度降权，沉至同赞段末尾。
+   */
+  private static computeCommentHotScore(c: CommentItem, maxLike: number): number {
+    const likes: number = Math.max(0, c.likeCount);
+    const replies: number = Math.max(0, c.replyCount);
+    const isUp: boolean = BiliCommentApi.isUpInteractedComment(c);
+    const effectiveReplies: number = likes >= 3
+      ? Math.min(replies, Math.max(20, likes * 2))
+      : Math.min(replies, 2);
+    const replyWeight: number = effectiveReplies * 1.5;
+    let upBoost: number = 0;
+    if (c.isUpOwner === true) {
+      upBoost += Math.max(12, Math.min(120, maxLike * 0.12));
+    }
+    if (c.upReplied === true) {
+      upBoost += Math.max(8, Math.min(80, maxLike * 0.08));
+    }
+    if (c.upLiked === true) {
+      upBoost += Math.max(6, Math.min(60, maxLike * 0.06));
+    }
+    const hasImages: boolean = c.images !== undefined && c.images.length > 0;
+    let fillerPenalty: number = 0;
+    if (likes <= 1 && replies === 0 && !isUp && !hasImages) {
+      const plain: string = c.content
+        .replace(/\[[^\]]{1,16}\]/g, '')
+        .replace(/[\s,，.。!！?？~～\-_、…]/g, '');
+      if (plain.length <= 4) {
+        fillerPenalty = 0.4;
+      }
+    }
+    return likes + replyWeight + upBoost - fillerPenalty;
+  }
+
+  /** 判断 /x/v2/reply/wbi/main（带 pagination_str）首屏是否混入了冷启动低赞探索评论 */
+  private static isHotPageColdStartPolluted(page: ParsedCommentPage): boolean {
+    if (page.serverTotal < 20) {
+      return false;
+    }
+    let nonTopCount: number = 0;
+    let maxLike: number = 0;
+    let checkedTop: number = 0;
+    let hasLowLikeInTop: boolean = false;
+    for (let i = 0; i < page.items.length; i++) {
+      const c: CommentItem = page.items[i];
+      if (c.isTop) {
+        continue;
+      }
+      nonTopCount += 1;
+      if (c.likeCount > maxLike) {
+        maxLike = c.likeCount;
+      }
+      if (checkedTop < 5) {
+        checkedTop += 1;
+        if (!BiliCommentApi.isUpInteractedComment(c) && c.likeCount <= 2 && c.replyCount <= 2) {
+          hasLowLikeInTop = true;
+        }
+      }
+    }
+    if (nonTopCount === 0) {
+      return false;
+    }
+    if (hasLowLikeInTop) {
+      return true;
+    }
+    if (page.serverTotal >= 80 && maxLike < 25) {
+      return true;
+    }
+    if (page.serverTotal >= 300 && maxLike < 60) {
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * 按热度（mode=3）页内重排与冷启动低赞后置：
+   * - 置顶评论永远保留在最顶部且顺序不变；
+   * - 非置顶评论按综合热度得分降序稳定排序，彻底消除低赞水评插队高赞热评；
+   * - 若后续仍有分页且当前页高赞基准 >=15，将服务端探索混入的 0-2 赞离群评论暂存至延后队列，
+   *   待翻页进入低赞区或到达尾页时再自然归队，做到既不顶到前排也不丢评论。
+   */
+  private static rankHotCommentsPage(
+    items: CommentItem[],
+    prevDeferred: CommentItem[],
+    isEnd: boolean,
+    isFirstPage: boolean,
+    serverTotal: number,
+    mergedWithClassic: boolean
+  ): HotRankResult {
+    const pinned: CommentItem[] = [];
+    const normal: CommentItem[] = [];
+    const seen: Set<string> = new Set<string>();
+    for (let i = 0; i < items.length; i++) {
+      const c: CommentItem = items[i];
+      if (seen.has(c.rpid)) {
+        continue;
+      }
+      seen.add(c.rpid);
+      if (c.isTop) {
+        pinned.push(c);
+      } else {
+        normal.push(c);
+      }
+    }
+
+    // 先测算当前页原始点赞基准，用于判断是否应释放先前延后的低赞评论
+    const rawLikes: number[] = [];
+    for (let i = 0; i < normal.length; i++) {
+      rawLikes.push(Math.max(0, normal[i].likeCount));
+    }
+    rawLikes.sort((a: number, b: number) => b - a);
+    const batchRefHighLike: number = rawLikes.length > 0
+      ? rawLikes[Math.min(2, rawLikes.length - 1)]
+      : 0;
+
+    let carriedDeferred: CommentItem[] = [];
+    if (prevDeferred.length > 0) {
+      if (isEnd || batchRefHighLike < 15) {
+        for (let i = 0; i < prevDeferred.length; i++) {
+          const dc: CommentItem = prevDeferred[i];
+          if (!seen.has(dc.rpid)) {
+            seen.add(dc.rpid);
+            normal.push(dc);
+          }
+        }
+      } else {
+        carriedDeferred = prevDeferred.slice();
+      }
+    }
+
+    if (normal.length <= 1) {
+      return {
+        items: pinned.concat(normal),
+        deferred: isEnd ? [] : carriedDeferred
+      };
+    }
+
+    let maxLike: number = 0;
+    for (let i = 0; i < normal.length; i++) {
+      if (normal[i].likeCount > maxLike) {
+        maxLike = normal[i].likeCount;
+      }
+    }
+    const scored: HotScoredComment[] = [];
+    for (let i = 0; i < normal.length; i++) {
+      scored.push({
+        item: normal[i],
+        score: BiliCommentApi.computeCommentHotScore(normal[i], maxLike),
+        index: i
+      });
+    }
+    scored.sort((a: HotScoredComment, b: HotScoredComment) => {
+      if (b.score !== a.score) {
+        return b.score - a.score;
+      }
+      if (b.item.likeCount !== a.item.likeCount) {
+        return b.item.likeCount - a.item.likeCount;
+      }
+      if (b.item.replyCount !== a.item.replyCount) {
+        return b.item.replyCount - a.item.replyCount;
+      }
+      return a.index - b.index;
+    });
+
+    const sortedNormal: CommentItem[] = [];
+    for (let i = 0; i < scored.length; i++) {
+      sortedNormal.push(scored[i].item);
+    }
+
+    const refHighLike: number = sortedNormal.length > 0
+      ? Math.max(0, sortedNormal[Math.min(2, sortedNormal.length - 1)].likeCount)
+      : 0;
+
+    const isColdStartOutlier = (c: CommentItem): boolean => {
+      return !BiliCommentApi.isUpInteractedComment(c) &&
+        c.likeCount <= 2 &&
+        c.replyCount <= 2 &&
+        (c.likeCount * 15) < refHighLike;
+    };
+
+    if (!isEnd && refHighLike >= 15 && sortedNormal.length >= 6) {
+      const keep: CommentItem[] = [];
+      const deferNow: CommentItem[] = [];
+      for (let i = 0; i < sortedNormal.length; i++) {
+        const c: CommentItem = sortedNormal[i];
+        if (isColdStartOutlier(c)) {
+          deferNow.push(c);
+        } else {
+          keep.push(c);
+        }
+      }
+      const minKeep: number = Math.min(sortedNormal.length, 6);
+      while (keep.length < minKeep && deferNow.length > 0) {
+        const back: CommentItem | undefined = deferNow.shift();
+        if (back !== undefined) {
+          keep.push(back);
+        }
+      }
+      if (deferNow.length > 0) {
+        const nextDeferred: CommentItem[] = carriedDeferred.concat(deferNow);
+        const cappedDeferred: CommentItem[] = nextDeferred.length > 60 ? nextDeferred.slice(0, 60) : nextDeferred;
+        return {
+          items: pinned.concat(keep),
+          deferred: cappedDeferred
+        };
+      }
+      return {
+        items: pinned.concat(keep),
+        deferred: carriedDeferred
+      };
+    }
+
+    if (isEnd && isFirstPage && mergedWithClassic && serverTotal >= 30 && refHighLike >= 15) {
+      const keep: CommentItem[] = [];
+      for (let i = 0; i < sortedNormal.length; i++) {
+        if (!isColdStartOutlier(sortedNormal[i])) {
+          keep.push(sortedNormal[i]);
+        }
+      }
+      if (keep.length >= 3) {
+        return {
+          items: pinned.concat(keep),
+          deferred: []
+        };
+      }
+    }
+
+    return {
+      items: pinned.concat(sortedNormal),
+      deferred: isEnd ? [] : carriedDeferred
+    };
+  }
+
+  static async fetchComments(
+    oid: string,
+    type: number = 1,
+    page: number = 1,
+    sort: number = 3,
+    fallbackUpMid: number = 0,
+    extraUpMids?: number[],
+    seekRpid: string = ''
+  ): Promise<CommentItem[]> {
+    const effectiveOid: string = normalizeReplyOid(oid);
+    if (effectiveOid === '' || effectiveOid === '0') {
+      return [];
+    }
+    const cleanSeekRpid: string = seekRpid.trim();
+    const mode: number = (sort === 2 || sort === 0) ? 2 : 3; // 3=按热度 2=按时间
+    const metaKey: string = String(type) + '_' + effectiveOid;
+    const cursorKey: string = metaKey + '_' + String(mode);
+    const isFirstPage: boolean = page <= 1;
+
+    let acceptedPage: ParsedCommentPage | null = null;
+    let acceptedSource: string = '';
+    let mergedWithClassic: boolean = false;
+    let lastFailCode: number = -1;
+    let lastFailMsg: string = '';
+    let closedCode: number = 0;
+    let closedMsg: string = '';
+
+    const noteFail = (res: HttpJsonResult): void => {
+      lastFailCode = res.code !== 0 ? res.code : (res.statusCode !== 0 ? res.statusCode : -1);
+      lastFailMsg = BiliCommentApi.formatCommentError(res);
+    };
+
+    const tryWbiMain = async (offsetStr: string, includeSeek: boolean): Promise<ParsedCommentPage | null> => {
+      const pagPayload: ReplyPaginationPayload = { offset: offsetStr };
+      const params: Record<string, string> = {
+        'oid': effectiveOid,
+        'type': String(type),
+        'mode': String(mode),
+        'pagination_str': JSON.stringify(pagPayload),
+        'plat': '1',
+        'web_location': '1315875'
+      };
+      if (includeSeek) {
+        params['seek_rpid'] = cleanSeekRpid;
+      }
+      let res: HttpJsonResult = await BiliHttp.getWbiJson(
+        BILI_API_BASE + '/x/v2/reply/wbi/main',
+        params
+      );
+      if (!res.ok && res.code === -403) {
+        await BiliHttp.getWbiMixinKey(true);
+        res = await BiliHttp.getWbiJson(
+          BILI_API_BASE + '/x/v2/reply/wbi/main',
+          params
+        );
+      }
+      if (!res.ok) {
+        if (BiliCommentApi.isCommentClosedCode(res.code)) {
+          closedCode = res.code;
+          closedMsg = res.message;
+        } else {
+          noteFail(res);
+        }
+        return null;
+      }
+      const data: Record<string, Object> | null = res.raw !== null ? asObj(res.raw['data']) : null;
+      if (data === null) {
+        noteFail(res);
+        return null;
+      }
+      return BiliCommentApi.parseCommentPageData(data, effectiveOid, type, isFirstPage, fallbackUpMid, extraUpMids);
+    };
+
+    const tryWbiCursorMain = async (nextVal: number, includeSeek: boolean): Promise<ParsedCommentPage | null> => {
+      const params: Record<string, string> = {
+        'oid': effectiveOid,
+        'type': String(type),
+        'mode': String(mode),
+        'next': String(nextVal),
+        'ps': '20',
+        'plat': '1'
+      };
+      if (includeSeek && cleanSeekRpid !== '') {
+        params['seek_rpid'] = cleanSeekRpid;
+      }
+      let res: HttpJsonResult = await BiliHttp.getWbiJson(
+        BILI_API_BASE + '/x/v2/reply/wbi/main',
+        params
+      );
+      if (!res.ok && res.code === -403) {
+        await BiliHttp.getWbiMixinKey(true);
+        res = await BiliHttp.getWbiJson(
+          BILI_API_BASE + '/x/v2/reply/wbi/main',
+          params
+        );
+      }
+      if (!res.ok) {
+        if (BiliCommentApi.isCommentClosedCode(res.code)) {
+          closedCode = res.code;
+          closedMsg = res.message;
+        } else {
+          noteFail(res);
+        }
+        return null;
+      }
+      const data: Record<string, Object> | null = res.raw !== null ? asObj(res.raw['data']) : null;
+      if (data === null) {
+        noteFail(res);
+        return null;
+      }
+      return BiliCommentApi.parseCommentPageData(data, effectiveOid, type, isFirstPage, fallbackUpMid, extraUpMids);
+    };
+
+    const tryCursorMain = async (nextVal: number): Promise<ParsedCommentPage | null> => {
+      await BiliHttp.ensureBuvid();
+      const cursorParams: Record<string, string> = {
+        'type': String(type),
+        'oid': effectiveOid,
+        'mode': String(mode),
+        'next': String(nextVal),
+        'ps': '20'
+      };
+      if (isFirstPage && cleanSeekRpid !== '') {
+        cursorParams['seek_rpid'] = cleanSeekRpid;
+      }
+      const res: HttpJsonResult = await BiliHttp.getJson(
+        BILI_API_BASE + '/x/v2/reply/main',
+        cursorParams
+      );
+      if (!res.ok) {
+        if (BiliCommentApi.isCommentClosedCode(res.code)) {
+          closedCode = res.code;
+          closedMsg = res.message;
+        } else {
+          noteFail(res);
+        }
+        return null;
+      }
+      const data: Record<string, Object> | null = res.raw !== null ? asObj(res.raw['data']) : null;
+      if (data === null) {
+        noteFail(res);
+        return null;
+      }
+      return BiliCommentApi.parseCommentPageData(data, effectiveOid, type, isFirstPage, fallbackUpMid, extraUpMids);
+    };
+
+    const tryLegacyReply = async (pnNum: number): Promise<ParsedCommentPage | null> => {
+      await BiliHttp.ensureBuvid();
+      const legacySort: string = mode === 2 ? '0' : '1';
+      let res: HttpJsonResult = await BiliHttp.getJson(
+        BILI_API_BASE + '/x/v2/reply',
+        {
+          'type': String(type),
+          'oid': effectiveOid,
+          'sort': legacySort,
+          'pn': String(pnNum),
+          'ps': '20'
+        }
+      );
+      if (!res.ok) {
+        if (BiliCommentApi.isCommentClosedCode(res.code)) {
+          closedCode = res.code;
+          closedMsg = res.message;
+        } else {
+          noteFail(res);
+        }
+        return null;
+      }
+      let data: Record<string, Object> | null = res.raw !== null ? asObj(res.raw['data']) : null;
+      if (data === null) {
+        noteFail(res);
+        return null;
+      }
+      let parsed: ParsedCommentPage = BiliCommentApi.parseCommentPageData(
+        data, effectiveOid, type, isFirstPage, fallbackUpMid, extraUpMids
+      );
+      // 游客态下老接口 sort=0 可能返回空列表，自动切 sort=1 兜底一次
+      if (isFirstPage && parsed.items.length === 0 && legacySort === '0' && parsed.serverTotal > 0) {
+        res = await BiliHttp.getJson(
+          BILI_API_BASE + '/x/v2/reply',
+          {
+            'type': String(type),
+            'oid': effectiveOid,
+            'sort': '1',
+            'pn': String(pnNum),
+            'ps': '20'
+          }
+        );
+        if (res.ok && res.raw !== null) {
+          data = asObj(res.raw['data']);
+          if (data !== null) {
+            parsed = BiliCommentApi.parseCommentPageData(
+              data, effectiveOid, type, isFirstPage, fallbackUpMid, extraUpMids
+            );
+          }
+        }
+      }
+      return parsed;
+    };
+
+    let seenRpids: Set<string> = new Set<string>();
+    let staleStreak: number = 0;
+    let effectivePageNum: number = isFirstPage ? 1 : Math.max(2, page);
+    let nextIsEnd: boolean = false;
+    let prevDeferredHot: CommentItem[] = [];
+
+    const hasNextCursorFor = (src: string, p: ParsedCommentPage, prev: CommentCursorState | undefined, curPn: number): boolean => {
+      if (src === 'wbi_main') {
+        return p.nextOffset !== '' || p.nextCursor > 0;
+      }
+      if (src === 'wbi_cursor' || src === 'main') {
+        if (p.nextCursor > 0 && (prev === undefined || (prev.source !== 'main' && prev.source !== 'wbi_cursor') || p.nextCursor !== prev.nextCursor)) {
+          return true;
+        }
+        return p.nextOffset !== '';
+      }
+      if (p.items.length === 0) {
+        return false;
+      }
+      if (p.rootCount > 0 && curPn * 20 >= p.rootCount) {
+        return false;
+      }
+      return true;
+    };
+
+    if (isFirstPage) {
+      BiliCommentApi.commentCursorMap.delete(cursorKey);
+      let silentEmptyFallback: ParsedCommentPage | null = null;
+
+      // 1. 优先走 WBI 签名新版主评论接口（支持完整分页、正确按热度/按时间排序与高抗风控）
+      const pWbi: ParsedCommentPage | null = await tryWbiMain('', true);
+      if (closedCode !== 0) {
+        AiCommentGuard.resetScopeStats(effectiveOid, type);
+        BiliCommentApi.putCommentMeta(metaKey, {
+          ok: true,
+          closed: true,
+          errorCode: closedCode,
+          errorMsg: closedMsg !== '' ? closedMsg : '评论区已关闭',
+          rawCount: 0,
+          filteredOutCount: 0,
+          hasMore: false,
+          serverTotalCount: 0
+        });
+        return [];
+      }
+      if (pWbi !== null && (pWbi.items.length > 0 || pWbi.serverTotal === 0)) {
+        acceptedPage = pWbi;
+        acceptedSource = 'wbi_main';
+      } else if (pWbi !== null) {
+        silentEmptyFallback = pWbi;
+      }
+
+      // 1b. 按热度（mode=3）首屏若检测到 B 站 session_id 探索流混入低赞水评，补拉经典热度游标（不带 pagination_str）融合去重
+      if (mode === 3 && cleanSeekRpid === '' && acceptedPage !== null && BiliCommentApi.isHotPageColdStartPolluted(acceptedPage)) {
+        let pClassic: ParsedCommentPage | null = await tryWbiCursorMain(0, false);
+        if (pClassic === null || pClassic.items.length === 0) {
+          pClassic = await tryCursorMain(0);
+        }
+        if (pClassic !== null && pClassic.items.length > 0) {
+          const mergedItems: CommentItem[] = [];
+          const mergeSeen: Set<string> = new Set<string>();
+          for (let i = 0; i < acceptedPage.items.length; i++) {
+            const c: CommentItem = acceptedPage.items[i];
+            if (c.isTop && !mergeSeen.has(c.rpid)) {
+              mergeSeen.add(c.rpid);
+              mergedItems.push(c);
+            }
+          }
+          for (let i = 0; i < pClassic.items.length; i++) {
+            const c: CommentItem = pClassic.items[i];
+            if (!mergeSeen.has(c.rpid)) {
+              mergeSeen.add(c.rpid);
+              mergedItems.push(c);
+            }
+          }
+          for (let i = 0; i < acceptedPage.items.length; i++) {
+            const c: CommentItem = acceptedPage.items[i];
+            if (!mergeSeen.has(c.rpid)) {
+              mergeSeen.add(c.rpid);
+              mergedItems.push(c);
+            }
+          }
+          const keepWbiPaging: boolean = !acceptedPage.isEnd && acceptedPage.nextOffset !== '';
+          const adoptClassicPaging: boolean = !keepWbiPaging && !pClassic.isEnd && pClassic.nextCursor > 0;
+          acceptedPage = {
+            items: mergedItems,
+            detectedUpMid: acceptedPage.detectedUpMid > 0 ? acceptedPage.detectedUpMid : pClassic.detectedUpMid,
+            serverTotal: Math.max(acceptedPage.serverTotal, pClassic.serverTotal),
+            rootCount: Math.max(acceptedPage.rootCount, pClassic.rootCount),
+            isEnd: adoptClassicPaging ? pClassic.isEnd : acceptedPage.isEnd,
+            nextOffset: keepWbiPaging ? acceptedPage.nextOffset : (pClassic.nextOffset !== '' ? pClassic.nextOffset : acceptedPage.nextOffset),
+            nextCursor: adoptClassicPaging ? pClassic.nextCursor : (acceptedPage.nextCursor > 0 ? acceptedPage.nextCursor : pClassic.nextCursor)
+          };
+          if (adoptClassicPaging) {
+            acceptedSource = 'wbi_cursor';
+          }
+          mergedWithClassic = true;
+        }
+      }
+
+      // 2. 若 WBI 主接口失败或静默返回空列表（all_count > 0），降级至 /x/v2/reply/main
+      if (acceptedPage === null) {
+        const pMain: ParsedCommentPage | null = await tryCursorMain(0);
+        if (closedCode !== 0) {
+          AiCommentGuard.resetScopeStats(effectiveOid, type);
+          BiliCommentApi.putCommentMeta(metaKey, {
+            ok: true,
+            closed: true,
+            errorCode: closedCode,
+            errorMsg: closedMsg !== '' ? closedMsg : '评论区已关闭',
+            rawCount: 0,
+            filteredOutCount: 0,
+            hasMore: false,
+            serverTotalCount: 0
+          });
+          return [];
+        }
+        if (pMain !== null && (pMain.items.length > 0 || pMain.serverTotal === 0)) {
+          acceptedPage = pMain;
+          acceptedSource = 'main';
+        } else if (pMain !== null && silentEmptyFallback === null) {
+          silentEmptyFallback = pMain;
+        }
+      }
+
+      // 3. 最终兜底老接口 /x/v2/reply（带 buvid 与正确 sort 映射）
+      if (acceptedPage === null) {
+        const pLeg: ParsedCommentPage | null = await tryLegacyReply(1);
+        if (closedCode !== 0) {
+          AiCommentGuard.resetScopeStats(effectiveOid, type);
+          BiliCommentApi.putCommentMeta(metaKey, {
+            ok: true,
+            closed: true,
+            errorCode: closedCode,
+            errorMsg: closedMsg !== '' ? closedMsg : '评论区已关闭',
+            rawCount: 0,
+            filteredOutCount: 0,
+            hasMore: false,
+            serverTotalCount: 0
+          });
+          return [];
+        }
+        if (pLeg !== null && (pLeg.items.length > 0 || pLeg.serverTotal === 0)) {
+          acceptedPage = pLeg;
+          acceptedSource = 'legacy';
+        } else if (pLeg !== null && silentEmptyFallback === null) {
+          silentEmptyFallback = pLeg;
+        }
+      }
+
+      if (acceptedPage === null && silentEmptyFallback !== null) {
+        acceptedPage = silentEmptyFallback;
+        acceptedSource = 'wbi_main';
+      }
+
+      if (acceptedPage !== null) {
+        for (let i = 0; i < acceptedPage.items.length; i++) {
+          seenRpids.add(acceptedPage.items[i].rpid);
+        }
+        nextIsEnd = acceptedPage.isEnd || !hasNextCursorFor(acceptedSource, acceptedPage, undefined, 1);
+      }
+    } else {
+      const prevCursor: CommentCursorState | undefined = BiliCommentApi.commentCursorMap.get(cursorKey);
+      if (prevCursor !== undefined && prevCursor.isEnd) {
+        const prevMeta: CommentFetchMeta = BiliCommentApi.getLastCommentFetchMeta(effectiveOid, type);
+        BiliCommentApi.putCommentMeta(metaKey, {
+          ok: true,
+          closed: false,
+          errorCode: 0,
+          errorMsg: '',
+          rawCount: 0,
+          filteredOutCount: 0,
+          hasMore: false,
+          serverTotalCount: prevMeta.serverTotalCount
+        });
+        return [];
+      }
+      seenRpids = prevCursor !== undefined ? prevCursor.seenRpids : new Set<string>();
+      staleStreak = prevCursor !== undefined ? prevCursor.staleStreak : 0;
+      prevDeferredHot = prevCursor !== undefined ? prevCursor.deferredHotItems : [];
+      let curCursor: CommentCursorState | undefined = prevCursor;
+      effectivePageNum = prevCursor !== undefined ? (prevCursor.pageNum + 1) : Math.max(2, page);
+
+      // 注意：B 站 /x/v2/reply/wbi/main 在按热度（mode=3）下通过服务端 session_id 推进翻页，
+      // 连续多页返回完全相同的 next_offset 是正常现象，绝不能按“游标字符串相同”误判结束；
+      // 仅根据 is_end、无可用游标或连续无新 rpid 判停，并在遇到中间空页/全重复页时自动续拉最多 2 跳。
+      const maxHops: number = 3;
+      for (let hop = 0; hop < maxHops; hop++) {
+        let hopPage: ParsedCommentPage | null = null;
+        let hopSource: string = '';
+        if (curCursor !== undefined && curCursor.source === 'wbi_main' && curCursor.nextOffset !== '') {
+          const pWbi: ParsedCommentPage | null = await tryWbiMain(curCursor.nextOffset, false);
+          if (pWbi !== null) {
+            hopPage = pWbi;
+            hopSource = 'wbi_main';
+          } else if (curCursor.nextCursor > 0) {
+            const pMain: ParsedCommentPage | null = await tryCursorMain(curCursor.nextCursor);
+            if (pMain !== null) {
+              hopPage = pMain;
+              hopSource = 'main';
+            }
+          }
+        } else if (curCursor !== undefined && curCursor.source === 'wbi_cursor' && curCursor.nextCursor > 0) {
+          const pWbiCur: ParsedCommentPage | null = await tryWbiCursorMain(curCursor.nextCursor, false);
+          if (pWbiCur !== null) {
+            hopPage = pWbiCur;
+            hopSource = 'wbi_cursor';
+          } else {
+            const pMain: ParsedCommentPage | null = await tryCursorMain(curCursor.nextCursor);
+            if (pMain !== null) {
+              hopPage = pMain;
+              hopSource = 'main';
+            }
+          }
+        } else if (curCursor !== undefined && (curCursor.source === 'main' || curCursor.source === 'wbi_main') && curCursor.nextCursor > 0) {
+          const pMain: ParsedCommentPage | null = await tryCursorMain(curCursor.nextCursor);
+          if (pMain !== null) {
+            hopPage = pMain;
+            hopSource = 'main';
+          }
+        } else {
+          const pLeg: ParsedCommentPage | null = await tryLegacyReply(effectivePageNum);
+          if (pLeg !== null) {
+            hopPage = pLeg;
+            hopSource = 'legacy';
+          }
+        }
+
+        if (hopPage === null) {
+          break;
+        }
+
+        const freshItems: CommentItem[] = [];
+        for (let i = 0; i < hopPage.items.length; i++) {
+          const item: CommentItem = hopPage.items[i];
+          if (!seenRpids.has(item.rpid)) {
+            seenRpids.add(item.rpid);
+            freshItems.push(item);
+          }
+        }
+        const newRawCount: number = freshItems.length;
+        const effectiveSource: string = ((hopSource === 'main' || hopSource === 'wbi_cursor') && hopPage.nextOffset !== '' && (mode !== 3 || hopPage.nextCursor <= 0))
+          ? 'wbi_main'
+          : hopSource;
+        const canContinue: boolean = !hopPage.isEnd && hasNextCursorFor(effectiveSource, hopPage, curCursor, effectivePageNum);
+        acceptedPage = {
+          items: freshItems,
+          detectedUpMid: hopPage.detectedUpMid,
+          serverTotal: hopPage.serverTotal,
+          rootCount: hopPage.rootCount,
+          isEnd: hopPage.isEnd,
+          nextOffset: hopPage.nextOffset,
+          nextCursor: hopPage.nextCursor
+        };
+        acceptedSource = effectiveSource;
+
+        if (newRawCount > 0) {
+          staleStreak = 0;
+          nextIsEnd = !canContinue;
+          break;
+        }
+
+        staleStreak += 1;
+        if (!canContinue || staleStreak >= 2) {
+          nextIsEnd = true;
+          break;
+        }
+
+        // 中间空页或偶发全重叠页：更新游标继续下一跳
+        curCursor = {
+          source: effectiveSource,
+          nextOffset: hopPage.nextOffset,
+          nextCursor: hopPage.nextCursor,
+          isEnd: false,
+          seenRpids: seenRpids,
+          staleStreak: staleStreak,
+          pageNum: effectivePageNum,
+          deferredHotItems: prevDeferredHot
+        };
+        effectivePageNum += 1;
+        nextIsEnd = false;
+      }
+    }
+
+    if (acceptedPage === null) {
+      if (isFirstPage) {
+        AiCommentGuard.resetScopeStats(effectiveOid, type);
+      }
+      const prevMeta: CommentFetchMeta = BiliCommentApi.getLastCommentFetchMeta(effectiveOid, type);
+      BiliCommentApi.putCommentMeta(metaKey, {
+        ok: false,
+        closed: false,
+        errorCode: lastFailCode,
+        errorMsg: lastFailMsg !== '' ? lastFailMsg : '评论加载失败',
+        rawCount: 0,
+        filteredOutCount: 0,
+        hasMore: !isFirstPage && prevMeta.hasMore,
+        serverTotalCount: isFirstPage ? 0 : prevMeta.serverTotalCount
+      });
+      return [];
+    }
+
+    let preparedItems: CommentItem[] = acceptedPage.items;
+    let nextDeferredHot: CommentItem[] = [];
+    if (mode === 3 && cleanSeekRpid === '') {
+      const ranked: HotRankResult = BiliCommentApi.rankHotCommentsPage(
+        acceptedPage.items,
+        prevDeferredHot,
+        nextIsEnd,
+        isFirstPage,
+        acceptedPage.serverTotal,
+        mergedWithClassic
+      );
+      preparedItems = ranked.items;
+      nextDeferredHot = ranked.deferred;
+    }
+
+    BiliCommentApi.putCommentCursor(cursorKey, {
+      source: acceptedSource,
+      nextOffset: acceptedPage.nextOffset,
+      nextCursor: acceptedPage.nextCursor,
+      isEnd: nextIsEnd,
+      seenRpids: seenRpids,
+      staleStreak: staleStreak,
+      pageNum: effectivePageNum,
+      deferredHotItems: nextDeferredHot
+    });
+
+    const outcome: CommentFilterOutcome = HomeFilterEngine.filterCommentsWithStats(
+      preparedItems, acceptedPage.detectedUpMid, false
+    );
+    AiCommentGuard.mergeScopeStats(effectiveOid, type, outcome.stats, isFirstPage);
+    const prevMeta2: CommentFetchMeta = BiliCommentApi.getLastCommentFetchMeta(effectiveOid, type);
+    BiliCommentApi.putCommentMeta(metaKey, {
+      ok: true,
+      closed: false,
+      errorCode: 0,
+      errorMsg: '',
+      rawCount: preparedItems.length,
+      filteredOutCount: Math.max(0, preparedItems.length - outcome.items.length),
+      hasMore: !nextIsEnd,
+      serverTotalCount: acceptedPage.serverTotal > 0 ? acceptedPage.serverTotal : (isFirstPage ? 0 : prevMeta2.serverTotalCount)
+    });
+    return outcome.items;
+  }
+
+  /** 按评论区 oid/type 与根评论/目标评论 rpid 精确定位评论楼层（供消息通知直达与回复） */
+  static async fetchCommentThread(
+    oid: string,
+    type: number,
+    rootRpid: string,
+    targetRpid: string = '',
+    fallbackUpMid: number = 0,
+    extraUpMids?: number[]
+  ): Promise<CommentThreadResult> {
+    const effectiveOid: string = normalizeReplyOid(oid);
+    const cleanRoot: string = rootRpid.trim();
+    const cleanTarget: string = targetRpid.trim();
+    const seedRoot: string = cleanRoot !== '' ? cleanRoot : cleanTarget;
+    if (effectiveOid === '' || effectiveOid === '0' || seedRoot === '' || type <= 0) {
+      return { ok: false, root: null, replies: [], totalCount: 0, hasMore: false, errorMsg: '评论定位参数无效' };
+    }
+    await BiliHttp.ensureBuvid();
+
+    const hasRpid = (arr: CommentItem[], id: string): boolean => {
+      if (id === '') {
+        return false;
+      }
+      for (let i = 0; i < arr.length; i++) {
+        if (arr[i].rpid === id) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const parseReplyArray = (rawArr: Object | undefined, upMidSet: Set<string>): CommentItem[] => {
+      const out: CommentItem[] = [];
+      if (!Array.isArray(rawArr)) {
+        return out;
+      }
+      const seen: Set<string> = new Set<string>();
+      for (let i = 0; i < rawArr.length; i++) {
+        const obj: Record<string, Object> | null = asObj(rawArr[i] as Object);
+        if (obj === null) {
+          continue;
+        }
+        const item: CommentItem | null = parseCommentObj(obj, effectiveOid, type, false, upMidSet);
+        if (item !== null && !seen.has(item.rpid)) {
+          seen.add(item.rpid);
+          out.push(item);
+        }
+      }
+      return out;
+    };
+
+    const tryDetailApi = async (rId: string, anchorId: string): Promise<CommentThreadResult | null> => {
+      const params: Record<string, string> = {
+        'type': String(type),
+        'oid': effectiveOid,
+        'root': rId,
+        'ps': '20'
+      };
+      if (anchorId !== '' && anchorId !== rId) {
+        params['rpid'] = anchorId;
+      }
+      const res: HttpJsonResult = await BiliHttp.getJson(BILI_API_BASE + '/x/v2/reply/detail', params);
+      if (!res.ok || res.raw === null) {
+        return null;
+      }
+      const data: Record<string, Object> | null = asObj(res.raw['data']);
+      if (data === null) {
+        return null;
+      }
+      const upperObj: Record<string, Object> | null = asObj(data['upper']);
+      const upMidSet: Set<string> = buildUpMidSet(upperObj, fallbackUpMid, extraUpMids);
+      const rootObj: Record<string, Object> | null = asObj(data['root']);
+      const rootItem: CommentItem | null = rootObj !== null ? parseCommentObj(rootObj, effectiveOid, type, false, upMidSet) : null;
+      if (rootItem === null) {
+        return null;
+      }
+      const subItems: CommentItem[] = parseReplyArray(rootObj !== null ? rootObj['replies'] : undefined, upMidSet);
+      const totalCnt: number = Math.max(rootItem.replyCount, subItems.length);
+      return {
+        ok: true,
+        root: rootItem,
+        replies: subItems,
+        totalCount: totalCnt,
+        hasMore: totalCnt > subItems.length,
+        errorMsg: ''
+      };
+    };
+
+    // 1. 若明确是楼中楼子回复，优先走 /x/v2/reply/detail + rpid 直接锚定目标子评论附近 20 条
+    if (cleanRoot !== '' && cleanTarget !== '' && cleanTarget !== cleanRoot) {
+      const detailRes: CommentThreadResult | null = await tryDetailApi(cleanRoot, cleanTarget);
+      if (detailRes !== null && (hasRpid(detailRes.replies, cleanTarget) || detailRes.replies.length > 0 || detailRes.totalCount === 0)) {
+        return detailRes;
+      }
+    }
+
+    // 2. 走 /x/v2/reply/reply 拉取根评论及子回复（一级评论无回复时也能完整返回 data.root）
+    let lastErrMsg: string = '';
+    const replyRes: HttpJsonResult = await BiliHttp.getJson(
+      BILI_API_BASE + '/x/v2/reply/reply',
+      {
+        'type': String(type),
+        'oid': effectiveOid,
+        'root': seedRoot,
+        'pn': '1',
+        'ps': '20'
+      }
+    );
+    if (replyRes.ok && replyRes.raw !== null) {
+      const data: Record<string, Object> | null = asObj(replyRes.raw['data']);
+      if (data !== null) {
+        const upperObj: Record<string, Object> | null = asObj(data['upper']);
+        const upMidSet: Set<string> = buildUpMidSet(upperObj, fallbackUpMid, extraUpMids);
+        const rootObj: Record<string, Object> | null = asObj(data['root']);
+        const rootItem: CommentItem | null = rootObj !== null ? parseCommentObj(rootObj, effectiveOid, type, false, upMidSet) : null;
+        if (rootItem !== null) {
+          let subItems: CommentItem[] = parseReplyArray(data['replies'], upMidSet);
+          const pageObj: Record<string, Object> | null = asObj(data['page']);
+          const pageCnt: number = pageObj !== null ? asNum(pageObj['count'], 0) : 0;
+          const totalCnt: number = Math.max(pageCnt, rootItem.replyCount, subItems.length);
+          // 若目标子回复在末页（新收到的回复常位于时间序末尾），自动补拉末页
+          if (cleanTarget !== '' && cleanTarget !== rootItem.rpid && !hasRpid(subItems, cleanTarget) && pageCnt > 20) {
+            const lastPn: number = Math.ceil(pageCnt / 20);
+            if (lastPn > 1) {
+              const tailRes: HttpJsonResult = await BiliHttp.getJson(
+                BILI_API_BASE + '/x/v2/reply/reply',
+                {
+                  'type': String(type),
+                  'oid': effectiveOid,
+                  'root': seedRoot,
+                  'pn': String(lastPn),
+                  'ps': '20'
+                }
+              );
+              if (tailRes.ok && tailRes.raw !== null) {
+                const tailData: Record<string, Object> | null = asObj(tailRes.raw['data']);
+                if (tailData !== null) {
+                  const tailSubs: CommentItem[] = parseReplyArray(tailData['replies'], upMidSet);
+                  if (hasRpid(tailSubs, cleanTarget)) {
+                    subItems = tailSubs;
+                  }
+                }
+              }
+            }
+          }
+          return {
+            ok: true,
+            root: rootItem,
+            replies: subItems,
+            totalCount: totalCnt,
+            hasMore: totalCnt > subItems.length,
+            errorMsg: ''
+          };
+        }
+      }
+    } else {
+      if (replyRes.code === 12022) {
+        lastErrMsg = '该评论可能已被删除';
+      } else if (BiliCommentApi.isCommentClosedCode(replyRes.code)) {
+        lastErrMsg = replyRes.message !== '' ? replyRes.message : '评论区已关闭';
+      } else if (replyRes.message !== '') {
+        lastErrMsg = replyRes.message;
+      }
+    }
+
+    // 3. 兜底：若通知仅含子评论 rpid 而缺失 root_id，借助 /x/v2/reply/main?seek_rpid 反查真实根评论
+    const seekId: string = cleanTarget !== '' ? cleanTarget : seedRoot;
+    const seekRes: HttpJsonResult = await BiliHttp.getJson(
+      BILI_API_BASE + '/x/v2/reply/main',
+      {
+        'type': String(type),
+        'oid': effectiveOid,
+        'mode': '3',
+        'seek_rpid': seekId,
+        'ps': '5'
+      }
+    );
+    if (seekRes.ok && seekRes.raw !== null) {
+      const data: Record<string, Object> | null = asObj(seekRes.raw['data']);
+      const replies = data !== null ? data['replies'] : undefined;
+      if (data !== null && Array.isArray(replies) && replies.length > 0) {
+        const firstObj: Record<string, Object> | null = asObj(replies[0] as Object);
+        const upperObj: Record<string, Object> | null = asObj(data['upper']);
+        const upMidSet: Set<string> = buildUpMidSet(upperObj, fallbackUpMid, extraUpMids);
+        const rootItem: CommentItem | null = firstObj !== null ? parseCommentObj(firstObj, effectiveOid, type, false, upMidSet) : null;
+        if (rootItem !== null) {
+          const previewSubs: CommentItem[] = parseReplyArray(firstObj !== null ? firstObj['replies'] : undefined, upMidSet);
+          if (rootItem.rpid === seedRoot || rootItem.rpid === cleanTarget || hasRpid(previewSubs, seekId)) {
+            if (rootItem.rpid !== seedRoot && rootItem.replyCount > previewSubs.length) {
+              const resolvedDetail: CommentThreadResult | null = await tryDetailApi(rootItem.rpid, seekId);
+              if (resolvedDetail !== null) {
+                return resolvedDetail;
+              }
+            }
+            return {
+              ok: true,
+              root: rootItem,
+              replies: previewSubs,
+              totalCount: Math.max(rootItem.replyCount, previewSubs.length),
+              hasMore: rootItem.replyCount > previewSubs.length,
+              errorMsg: ''
+            };
+          }
+        }
+      }
+    }
+
+    return {
+      ok: false,
+      root: null,
+      replies: [],
+      totalCount: 0,
+      hasMore: false,
+      errorMsg: lastErrMsg !== '' ? lastErrMsg : '未找到对应评论，可能已被删除'
+    };
+  }
+
+  static async fetchSubComments(
+    oid: string,
+    type: number,
+    rootRpid: string,
+    page: number = 1,
+    fallbackUpMid: number = 0,
+    extraUpMids?: number[]
+  ): Promise<CommentItem[]> {
+    const effectiveOid: string = normalizeReplyOid(oid);
+    if (effectiveOid === '' || effectiveOid === '0') {
+      return [];
+    }
+    await BiliHttp.ensureBuvid();
+    const subSort: number = PrefsStore.settings().subReplySortMode;
+    const reqParams: Record<string, string> = {
+      'type': String(type),
+      'oid': effectiveOid,
+      'root': rootRpid,
+      'pn': String(page),
+      'ps': '20'
+    };
+    if (subSort === 2 || subSort === 3) {
+      reqParams['sort'] = String(subSort);
+    }
+    const res: HttpJsonResult = await BiliHttp.getJson(
+      BILI_API_BASE + '/x/v2/reply/reply',
+      reqParams
+    );
+    if (!res.ok || res.raw === null) {
+      return [];
+    }
+    const data: Record<string, Object> | null = asObj(res.raw['data']);
+    const upperObj: Record<string, Object> | null = data !== null ? asObj(data['upper']) : null;
+    const apiUpMid: number = upperObj !== null ? asNum(upperObj['mid_str'] ?? upperObj['mid']) : 0;
+    const detectedUpMid: number = apiUpMid > 0 ? apiUpMid : (fallbackUpMid > 0 ? fallbackUpMid : 0);
+    const upMidSet: Set<string> = buildUpMidSet(upperObj, fallbackUpMid, extraUpMids);
+    const replies = data !== null ? data['replies'] : undefined;
+    if (!Array.isArray(replies)) {
+      return [];
+    }
+    const out: CommentItem[] = [];
+    for (let i = 0; i < replies.length; i++) {
+      const obj: Record<string, Object> | null = asObj(replies[i] as Object);
+      if (obj !== null) {
+        const parsed: CommentItem | null = parseCommentObj(obj, effectiveOid, type, false, upMidSet);
+        if (parsed !== null) {
+          out.push(parsed);
+        }
+      }
+    }
+    if (subSort === 3 && out.length > 1) {
+      out.sort((a: CommentItem, b: CommentItem) => b.likeCount - a.likeCount);
+    } else if (subSort === 2 && out.length > 1) {
+      out.sort((a: CommentItem, b: CommentItem) => b.ctime - a.ctime);
+    }
+    const outcome: CommentFilterOutcome = HomeFilterEngine.filterCommentsWithStats(out, detectedUpMid, true);
+    AiCommentGuard.mergeScopeStats(effectiveOid, type, outcome.stats, false);
+    return outcome.items;
+  }
+
+  /** 拉取楼中楼完整对话链（/x/v2/reply/dialog/cursor，按时间正序分页） */
+  static async fetchSubCommentDialog(
+    oid: string,
+    type: number,
+    rootRpid: string,
+    dialogRpid: string,
+    minFloor: number = 0,
+    size: number = 20,
+    fallbackUpMid: number = 0,
+    extraUpMids?: number[],
+    paginationOffset: string = ''
+  ): Promise<CommentDialogPage> {
+    const emptyPage: CommentDialogPage = {
+      items: [],
+      nextMinFloor: 0,
+      nextOffset: '',
+      hasMore: false,
+      totalMaxFloor: 0
+    };
+    const effectiveOid: string = normalizeReplyOid(oid);
+    const cleanRoot: string = rootRpid.trim();
+    const cleanDialog: string = dialogRpid.trim();
+    if (effectiveOid === '' || effectiveOid === '0' || cleanRoot === '' || cleanDialog === '') {
+      return emptyPage;
+    }
+    await BiliHttp.ensureBuvid();
+    const safeSize: number = Math.max(5, Math.min(20, Math.floor(size)));
+    const reqParams: Record<string, string> = {
+      'type': String(type),
+      'oid': effectiveOid,
+      'root': cleanRoot,
+      'dialog': cleanDialog,
+      'size': String(safeSize)
+    };
+    if (minFloor > 0) {
+      reqParams['min_floor'] = String(Math.floor(minFloor));
+    }
+    let res: HttpJsonResult = await BiliHttp.getJson(
+      BILI_API_BASE + '/x/v2/reply/dialog/cursor',
+      reqParams
+    );
+    let data: Record<string, Object> | null = (res.ok && res.raw !== null) ? asObj(res.raw['data']) : null;
+    let rawReplies = data !== null ? data['replies'] : undefined;
+    // 部分版本翻页需使用 pagination_str 兜底
+    if (minFloor > 0 && paginationOffset.trim() !== '' && (!Array.isArray(rawReplies) || rawReplies.length === 0)) {
+      const pagPayload: ReplyPaginationPayload = { offset: paginationOffset.trim() };
+      const fallbackParams: Record<string, string> = {
+        'type': String(type),
+        'oid': effectiveOid,
+        'root': cleanRoot,
+        'dialog': cleanDialog,
+        'size': String(safeSize),
+        'pagination_str': JSON.stringify(pagPayload)
+      };
+      const res2: HttpJsonResult = await BiliHttp.getJson(
+        BILI_API_BASE + '/x/v2/reply/dialog/cursor',
+        fallbackParams
+      );
+      if (res2.ok && res2.raw !== null) {
+        const d2: Record<string, Object> | null = asObj(res2.raw['data']);
+        if (d2 !== null && Array.isArray(d2['replies']) && (d2['replies'] as Object[]).length > 0) {
+          res = res2;
+          data = d2;
+          rawReplies = d2['replies'];
+        }
+      }
+    }
+    if (!res.ok || data === null || !Array.isArray(rawReplies)) {
+      return emptyPage;
+    }
+    const upperObj: Record<string, Object> | null = asObj(data['upper']);
+    const apiUpMid: number = upperObj !== null ? asNum(upperObj['mid_str'] ?? upperObj['mid']) : 0;
+    const detectedUpMid: number = apiUpMid > 0 ? apiUpMid : (fallbackUpMid > 0 ? fallbackUpMid : 0);
+    const upMidSet: Set<string> = buildUpMidSet(upperObj, fallbackUpMid, extraUpMids);
+    const out: CommentItem[] = [];
+    for (let i = 0; i < rawReplies.length; i++) {
+      const obj: Record<string, Object> | null = asObj(rawReplies[i] as Object);
+      if (obj !== null) {
+        const parsed: CommentItem | null = parseCommentObj(obj, effectiveOid, type, false, upMidSet);
+        if (parsed !== null) {
+          out.push(parsed);
+        }
+      }
+    }
+    const cursorObj: Record<string, Object> | null = asObj(data['cursor']);
+    const dialogMeta: Record<string, Object> | null = asObj(data['dialog']);
+    const isEnd: boolean = cursorObj !== null && cursorObj['is_end'] === true;
+    const curMaxFloor: number = cursorObj !== null ? asNum(cursorObj['max_floor'], 0) : 0;
+    const curNext: number = cursorObj !== null ? asNum(cursorObj['next'], 0) : 0;
+    const nextMinFloor: number = curNext > 0 ? curNext : (curMaxFloor > 0 ? curMaxFloor + 1 : 0);
+    const pagReply: Record<string, Object> | null = cursorObj !== null ? asObj(cursorObj['pagination_reply']) : null;
+    const nextOffset: string = pagReply !== null ? asStr(pagReply['next_offset']) : '';
+    const totalMaxFloor: number = dialogMeta !== null ? asNum(dialogMeta['max_floor'], 0) : 0;
+    const reachedDialogMax: boolean = totalMaxFloor > 0 && curMaxFloor >= totalMaxFloor;
+    const hasMore: boolean = !isEnd &&
+      !reachedDialogMax &&
+      out.length >= safeSize &&
+      (nextMinFloor > minFloor || nextOffset !== '');
+    const outcome: CommentFilterOutcome = HomeFilterEngine.filterCommentsWithStats(out, detectedUpMid, true);
+    AiCommentGuard.mergeScopeStats(effectiveOid, type, outcome.stats, false);
+    return {
+      items: outcome.items,
+      nextMinFloor: nextMinFloor,
+      nextOffset: nextOffset,
+      hasMore: hasMore,
+      totalMaxFloor: totalMaxFloor
+    };
+  }
+
+  static async likeComment(oid: string, type: number, rpid: string, like: boolean): Promise<boolean> {
+    const csrf: string = BiliHttp.csrfToken();
+    const effectiveOid: string = normalizeReplyOid(oid);
+    if (csrf === '' || effectiveOid === '' || effectiveOid === '0') {
+      return false;
+    }
+    const res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_API_BASE + '/x/v2/reply/action',
+      {
+        'type': String(type),
+        'oid': effectiveOid,
+        'rpid': rpid,
+        'action': like ? '1' : '0',
+        'csrf': csrf
+      }
+    );
+    return res.ok;
+  }
+
+  static lastCommentError: string = '';
+  static lastPostedComment: CommentItem | null = null;
+
+  static currentUserMid(): number {
+    const cMid: number = BiliHttp.cookieMid();
+    if (cMid > 0) {
+      return cMid;
+    }
+    const prof: AccountProfile | null = PrefsStore.loadCachedProfile();
+    return prof !== null && prof.mid > 0 ? Math.floor(prof.mid) : 0;
+  }
+
+  static canDeleteComment(c: CommentItem, ownerMid: number = 0): boolean {
+    if (!BiliHttp.hasLoginCookie() || c.rpid.trim() === '') {
+      return false;
+    }
+    const myMid: number = BiliCommentApi.currentUserMid();
+    if (myMid <= 0) {
+      return false;
+    }
+    return (c.mid > 0 && c.mid === myMid) || (ownerMid > 0 && ownerMid === myMid);
+  }
+
+  static async deleteComment(oid: string, type: number, rpid: string): Promise<boolean> {
+    BiliCommentApi.lastCommentError = '';
+    const csrf: string = BiliHttp.csrfToken();
+    const effectiveOid: string = normalizeReplyOid(oid);
+    const cleanRpid: string = rpid.trim();
+    if (csrf === '' || effectiveOid === '' || effectiveOid === '0' || cleanRpid === '') {
+      BiliCommentApi.lastCommentError = csrf === '' ? '请先登录 B 站账号' : '评论参数无效';
+      return false;
+    }
+    const res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_API_BASE + '/x/v2/reply/del',
+      {
+        'type': String(type),
+        'oid': effectiveOid,
+        'rpid': cleanRpid,
+        'csrf': csrf
+      }
+    );
+    if (!res.ok) {
+      if (res.code === 12006 || res.code === 12022 || res.code === -404) {
+        BiliCommentApi.lastCommentError = res.message !== '' ? res.message : '评论不存在或已被删除';
+      } else {
+        BiliCommentApi.lastCommentError = res.message !== '' ? res.message : '删除评论失败';
+      }
+    }
+    return res.ok;
+  }
+
+  static async postComment(
+    oid: string,
+    type: number,
+    message: string,
+    root: string = '',
+    parent: string = '',
+    pictures?: UploadedDynPic[]
+  ): Promise<boolean> {
+    BiliCommentApi.lastCommentError = '';
+    BiliCommentApi.lastPostedComment = null;
+    const csrf: string = BiliHttp.csrfToken();
+    const effectiveOid: string = normalizeReplyOid(oid);
+    const clean: string = message.trim();
+    const hasPics: boolean = pictures !== undefined && pictures.length > 0;
+    if (csrf === '' || effectiveOid === '' || effectiveOid === '0' || (clean === '' && !hasPics)) {
+      BiliCommentApi.lastCommentError = csrf === ''
+        ? '请先登录 B 站账号'
+        : ((effectiveOid === '' || effectiveOid === '0') ? '视频标识无效，请稍后重试' : '请输入评论内容或选择图片');
+      return false;
+    }
+    const form: Record<string, string> = {
+      'type': String(type),
+      'oid': effectiveOid,
+      'message': clean !== '' ? clean : '[图片]',
+      'plat': '1',
+      'csrf': csrf
+    };
+    if (root !== '') {
+      form['root'] = root;
+      form['parent'] = parent !== '' ? parent : root;
+    }
+    if (hasPics && pictures !== undefined) {
+      const picArr: ReplyPicturePayload[] = [];
+      for (let i = 0; i < pictures.length; i++) {
+        const p: UploadedDynPic = pictures[i];
+        if (p.imgSrc !== '') {
+          picArr.push({
+            img_src: p.imgSrc,
+            img_width: p.imgWidth > 0 ? p.imgWidth : 1080,
+            img_height: p.imgHeight > 0 ? p.imgHeight : 1080,
+            img_size: p.imgSize > 0 ? Number(p.imgSize.toFixed(2)) : 100
+          });
+        }
+      }
+      if (picArr.length > 0) {
+        form['pictures'] = JSON.stringify(picArr);
+      }
+    }
+    const res: HttpJsonResult = await BiliHttp.postFormJson(BILI_API_BASE + '/x/v2/reply/add', form);
+    if (!res.ok) {
+      BiliCommentApi.lastCommentError = res.message !== '' ? res.message : '发表评论失败';
+    } else if (res.raw !== null) {
+      const dataObj: Record<string, Object> | null = asObj(res.raw['data']);
+      const replyObj: Record<string, Object> | null = dataObj !== null ? asObj(dataObj['reply']) : null;
+      if (replyObj !== null) {
+        BiliCommentApi.lastPostedComment = parseCommentObj(replyObj, effectiveOid, type, false, new Set<string>());
+      }
+    }
+    return res.ok;
+  }
+
+  /** 评论点踩 / 取消点踩 */
+  static async dislikeComment(oid: string, type: number, rpid: string, dislike: boolean): Promise<boolean> {
+    const csrf: string = BiliHttp.csrfToken();
+    const effectiveOid: string = normalizeReplyOid(oid);
+    if (csrf === '' || effectiveOid === '' || effectiveOid === '0') {
+      return false;
+    }
+    const res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_API_BASE + '/x/v2/reply/hate',
+      {
+        'type': String(type),
+        'oid': effectiveOid,
+        'rpid': rpid,
+        'action': dislike ? '1' : '0',
+        'csrf': csrf
+      }
+    );
+    return res.ok;
+  }
+}

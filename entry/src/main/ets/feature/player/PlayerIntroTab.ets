@@ -1,5 +1,6 @@
 import { resolvePagePad } from '../../common/Adaptive';
 import { AiContentLabel, AiContentNoticeBanner, ContentNoticeKind } from '../../common/AiContentLabel';
+import { ArrayDataSource } from '../../common/ArrayDataSource';
 import { ChargeContentLabel, ChargeCoverBadge, ChargeInlineBadge } from '../../common/ChargeContentLabel';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
@@ -22,6 +23,13 @@ interface RelatedRowEntry {
   rowIndex: number;
   cols: number;
   items: VideoCardItem[];
+}
+
+interface SeasonEpCarouselItem {
+  ep: VideoSeasonEpisode;
+  origIdx: number;
+  active: boolean;
+  key: string;
 }
 
 /** 相关推荐虚拟化数据源：配合 List + LazyForEach 仅按需构建可见与邻近卡片，消除 24~48 张卡片同步建树/销毁阻塞 */
@@ -115,8 +123,8 @@ export struct PlayerIntroTabView {
   @Prop favoriteCount: number = 0;
   @Prop shareCount: number = 0;
 
-  @Prop currentBvid: string = '';
-  @Prop currentCid: number = 0;
+  @Prop @Watch('syncSeasonSource') currentBvid: string = '';
+  @Prop @Watch('syncSeasonSource') currentCid: number = 0;
   @Prop currentQuality: number = 80;
   @Prop pages: VideoPagePart[] = [];
   @Prop currentPartIdx: number = 0;
@@ -125,10 +133,10 @@ export struct PlayerIntroTabView {
   @Prop seasonTitle: string = '';
   @Prop seasonBadgeText: string = '';
   @Prop seasonCanOpenAll: boolean = false;
-  @Prop seasonEpisodes: VideoSeasonEpisode[] = [];
-  @Prop currentSeasonEpIdx: number = 0;
-  @Prop seasonHasCover: boolean = false;
-  @Prop episodeSortDesc: boolean = false;
+  @Prop @Watch('syncSeasonSource') seasonEpisodes: VideoSeasonEpisode[] = [];
+  @Prop @Watch('syncSeasonSource') currentSeasonEpIdx: number = 0;
+  @Prop @Watch('syncSeasonSource') seasonHasCover: boolean = false;
+  @Prop @Watch('syncSeasonSource') episodeSortDesc: boolean = false;
   @Prop ownerCollections: UpCollectionItem[] = [];
   @Prop videoTags: string[] = [];
 
@@ -183,13 +191,58 @@ export struct PlayerIntroTabView {
   private lastFavLongPressAt: number = 0;
 
   private relatedSource: RelatedRowDataSource = new RelatedRowDataSource('intro_rel_');
+  private seasonEpSource: ArrayDataSource<SeasonEpCarouselItem> = new ArrayDataSource<SeasonEpCarouselItem>();
+  private seasonListScroller: ListScroller = new ListScroller();
 
   aboutToAppear(): void {
     this.syncRelatedSource();
+    this.syncSeasonSource();
   }
 
   private syncRelatedSource(): void {
     this.relatedSource.replace(this.related, this.relatedCols);
+  }
+
+  private syncSeasonSource(): void {
+    const out: SeasonEpCarouselItem[] = [];
+    const total: number = this.seasonEpisodes.length;
+    const prefix: string = this.episodeSortDesc ? 'd_' : 'a_';
+    const coverTag: string = this.seasonHasCover ? 'c_' : 't_';
+    if (this.episodeSortDesc) {
+      for (let i = total - 1; i >= 0; i--) {
+        const ep: VideoSeasonEpisode = this.seasonEpisodes[i];
+        const active: boolean = this.isCurrentSeasonEpisode(ep);
+        out.push({
+          ep: ep,
+          origIdx: i,
+          active: active,
+          key: 'sep_' + prefix + coverTag + i + '_' + ep.bvid + '_' + ep.cid + '_' + (active ? '1' : '0')
+        });
+      }
+    } else {
+      for (let i = 0; i < total; i++) {
+        const ep: VideoSeasonEpisode = this.seasonEpisodes[i];
+        const active: boolean = this.isCurrentSeasonEpisode(ep);
+        out.push({
+          ep: ep,
+          origIdx: i,
+          active: active,
+          key: 'sep_' + prefix + coverTag + i + '_' + ep.bvid + '_' + ep.cid + '_' + (active ? '1' : '0')
+        });
+      }
+    }
+    this.seasonEpSource.sync(out, (it: SeasonEpCarouselItem) => it.key);
+  }
+
+  private seasonCarouselInitialIndex(): number {
+    const total: number = this.seasonEpisodes.length;
+    if (total <= 1) {
+      return 0;
+    }
+    const displayIdx: number = this.episodeSortDesc
+      ? Math.max(0, total - 1 - this.currentSeasonEpIdx)
+      : Math.max(0, this.currentSeasonEpIdx);
+    return Math.max(0, displayIdx - 1);
   }
 
   private shouldShowNoticeBanner(): boolean {
@@ -201,21 +254,6 @@ export struct PlayerIntroTabView {
       return false;
     }
     return AiContentLabel.effectiveMessage(this.argueMsg, this.isAigc) !== '';
-  }
-
-  private orderedSeasonIndices(): number[] {
-    const out: number[] = [];
-    const total: number = this.seasonEpisodes.length;
-    if (this.episodeSortDesc) {
-      for (let i = total - 1; i >= 0; i--) {
-        out.push(i);
-      }
-    } else {
-      for (let i = 0; i < total; i++) {
-        out.push(i);
-      }
-    }
-    return out;
   }
 
   private isCurrentSeasonEpisode(ep: VideoSeasonEpisode): boolean {
@@ -963,15 +1001,15 @@ export struct PlayerIntroTabView {
               this.onOpenEpisodePicker('season');
             })
 
-            // 卡片内剧集快选条（优先带封面缩略图卡片，无封面时降级为序号文本胶囊；同步支持正序/倒序展示）
-            Scroll() {
-              Row({ space: 8 }) {
-                ForEach(this.orderedSeasonIndices(), (epIdx: number) => {
+            // 卡片内剧集快选条（List + LazyForEach 虚拟化渲染，杜绝 1000+ 集长篇番剧同步建树卡死）
+            List({ space: 8, initialIndex: this.seasonCarouselInitialIndex(), scroller: this.seasonListScroller }) {
+              LazyForEach(this.seasonEpSource, (item: SeasonEpCarouselItem) => {
+                ListItem() {
                   if (this.seasonHasCover) {
                     Column({ space: 0 }) {
                       Stack({ alignContent: Alignment.TopStart }) {
-                        if (this.seasonEpisodes[epIdx].cover !== '') {
-                          Image(this.seasonEpisodes[epIdx].cover)
+                        if (item.ep.cover !== '') {
+                          Image(item.ep.cover)
                             .width('100%')
                             .height('100%')
                             .objectFit(ImageFit.Cover)
@@ -997,24 +1035,24 @@ export struct PlayerIntroTabView {
                           .position({ left: 0, bottom: 0 })
                           .hitTestBehavior(HitTestMode.None)
 
-                        Text(this.isCurrentSeasonEpisode(this.seasonEpisodes[epIdx]) ? '播放中' : String(epIdx + 1))
+                        Text(item.active ? '播放中' : String(item.origIdx + 1))
                           .fontSize(9.5)
                           .maxFontScale(1.15)
                           .maxLines(1)
                           .fontWeight(FontWeight.Bold)
-                          .fontColor(this.isCurrentSeasonEpisode(this.seasonEpisodes[epIdx]) ? Tokens.accentInk : '#FFFFFF')
+                          .fontColor(item.active ? Tokens.accentInk : '#FFFFFF')
                           .textAlign(TextAlign.Center)
                           .constraintSize({ minWidth: 18 })
                           .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
                           .borderRadius(6)
-                          .backgroundColor(this.isCurrentSeasonEpisode(this.seasonEpisodes[epIdx]) ? Tokens.accent : '#A6000000')
+                          .backgroundColor(item.active ? Tokens.accent : '#A6000000')
                           .margin({ left: 5, top: 5 })
 
-                        if (ChargeContentLabel.isEpisodeChargeOnly(this.seasonEpisodes[epIdx])) {
+                        if (ChargeContentLabel.isEpisodeChargeOnly(item.ep)) {
                           ChargeCoverBadge({ compact: true })
                             .position({ right: 5, top: 5 })
-                        } else if (this.seasonEpisodes[epIdx].badge !== undefined && this.seasonEpisodes[epIdx].badge !== '') {
-                          Text(this.seasonEpisodes[epIdx].badge)
+                        } else if (item.ep.badge !== undefined && item.ep.badge !== '') {
+                          Text(item.ep.badge)
                             .fontSize(8.5)
                             .maxFontScale(1.15)
                             .maxLines(1)
@@ -1026,8 +1064,8 @@ export struct PlayerIntroTabView {
                             .position({ right: 5, top: 5 })
                         }
 
-                        if (this.seasonEpisodes[epIdx].duration > 0) {
-                          Text(Format.duration(this.seasonEpisodes[epIdx].duration))
+                        if (item.ep.duration > 0) {
+                          Text(Format.duration(item.ep.duration))
                             .fontSize(9.5)
                             .maxFontScale(1.15)
                             .maxLines(1)
@@ -1043,10 +1081,10 @@ export struct PlayerIntroTabView {
                       .clip(true)
 
                       Column() {
-                        Text(this.seasonEpisodes[epIdx].title)
+                        Text(item.ep.title)
                           .fontSize(11.5)
-                          .fontWeight(this.isCurrentSeasonEpisode(this.seasonEpisodes[epIdx]) ? FontWeight.Bold : FontWeight.Normal)
-                          .fontColor(this.isCurrentSeasonEpisode(this.seasonEpisodes[epIdx]) ? Tokens.accent : Tokens.fg)
+                          .fontWeight(item.active ? FontWeight.Bold : FontWeight.Normal)
+                          .fontColor(item.active ? Tokens.accent : Tokens.fg)
                           .maxLines(2)
                           .lineHeight(15.5)
                           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -1061,40 +1099,40 @@ export struct PlayerIntroTabView {
                     .width(138)
                     .borderRadius(Tokens.rMd)
                     .clip(true)
-                    .backgroundColor(this.isCurrentSeasonEpisode(this.seasonEpisodes[epIdx]) ? Tokens.accentSoft : Mat.cardBg(this.hdsOn))
+                    .backgroundColor(item.active ? Tokens.accentSoft : Mat.cardBg(this.hdsOn))
                     .border({
-                      width: this.isCurrentSeasonEpisode(this.seasonEpisodes[epIdx]) ? 1.5 : 0.5,
-                      color: this.isCurrentSeasonEpisode(this.seasonEpisodes[epIdx]) ? Tokens.accent : Tokens.lineSoft
+                      width: item.active ? 1.5 : 0.5,
+                      color: item.active ? Tokens.accent : Tokens.lineSoft
                     })
                     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
                     .onClick(() => {
-                      this.onSwitchSeasonEpisode(this.seasonEpisodes[epIdx]);
+                      this.onSwitchSeasonEpisode(item.ep);
                     })
                   } else {
                     Row({ space: 6 }) {
-                      Text(String(epIdx + 1))
+                      Text(String(item.origIdx + 1))
                         .fontSize(10.5)
                         .maxFontScale(1.15)
                         .maxLines(1)
                         .fontWeight(FontWeight.Bold)
-                        .fontColor(this.isCurrentSeasonEpisode(this.seasonEpisodes[epIdx]) ? Tokens.accentInk : Tokens.dim)
+                        .fontColor(item.active ? Tokens.accentInk : Tokens.dim)
                         .textAlign(TextAlign.Center)
                         .constraintSize({ minWidth: 20, minHeight: 20 })
                         .padding({ left: 4, right: 4, top: 2, bottom: 2 })
                         .borderRadius(Tokens.rPill)
-                        .backgroundColor(this.isCurrentSeasonEpisode(this.seasonEpisodes[epIdx]) ? Tokens.accent : Tokens.surface2)
+                        .backgroundColor(item.active ? Tokens.accent : Tokens.surface2)
                         .flexShrink(0)
-                      Text(this.seasonEpisodes[epIdx].title)
+                      Text(item.ep.title)
                         .fontSize(Tokens.fsCaption)
-                        .fontWeight(this.isCurrentSeasonEpisode(this.seasonEpisodes[epIdx]) ? FontWeight.Bold : FontWeight.Normal)
-                        .fontColor(this.isCurrentSeasonEpisode(this.seasonEpisodes[epIdx]) ? Tokens.accent : Tokens.fg)
+                        .fontWeight(item.active ? FontWeight.Bold : FontWeight.Normal)
+                        .fontColor(item.active ? Tokens.accent : Tokens.fg)
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
                         .constraintSize({ maxWidth: 168 })
-                      if (ChargeContentLabel.isEpisodeChargeOnly(this.seasonEpisodes[epIdx])) {
+                      if (ChargeContentLabel.isEpisodeChargeOnly(item.ep)) {
                         ChargeInlineBadge({ compact: true })
-                      } else if (this.seasonEpisodes[epIdx].badge !== undefined && this.seasonEpisodes[epIdx].badge !== '') {
-                        Text(this.seasonEpisodes[epIdx].badge)
+                      } else if (item.ep.badge !== undefined && item.ep.badge !== '') {
+                        Text(item.ep.badge)
                           .fontSize(9)
                           .maxFontScale(1.15)
                           .maxLines(1)
@@ -1107,22 +1145,24 @@ export struct PlayerIntroTabView {
                     }
                     .padding({ left: 8, right: 10, top: 7, bottom: 7 })
                     .borderRadius(Tokens.rSm)
-                    .backgroundColor(this.isCurrentSeasonEpisode(this.seasonEpisodes[epIdx]) ? Tokens.accentSoft : Mat.cardBg(this.hdsOn))
+                    .backgroundColor(item.active ? Tokens.accentSoft : Mat.cardBg(this.hdsOn))
                     .border({
-                      width: this.isCurrentSeasonEpisode(this.seasonEpisodes[epIdx]) ? 1 : 0.5,
-                      color: this.isCurrentSeasonEpisode(this.seasonEpisodes[epIdx]) ? Tokens.accent : Tokens.lineSoft
+                      width: item.active ? 1 : 0.5,
+                      color: item.active ? Tokens.accent : Tokens.lineSoft
                     })
                     .onClick(() => {
-                      this.onSwitchSeasonEpisode(this.seasonEpisodes[epIdx]);
+                      this.onSwitchSeasonEpisode(item.ep);
                     })
                   }
-                }, (epIdx: number) => 'sep_' + (this.episodeSortDesc ? 'd_' : 'a_') + epIdx + '_' + this.seasonEpisodes[epIdx].bvid + '_' + this.seasonEpisodes[epIdx].cid)
-              }
+                }
+              }, (item: SeasonEpCarouselItem) => item.key)
             }
-            .scrollable(ScrollDirection.Horizontal)
-            .align(Alignment.Start)
+            .listDirection(Axis.Horizontal)
             .scrollBar(BarState.Off)
+            .edgeEffect(EdgeEffect.Spring)
+            .cachedCount(6)
             .width('100%')
+            .height(this.seasonHasCover ? 128 : 40)
           }
           .width('100%')
           .padding(12)

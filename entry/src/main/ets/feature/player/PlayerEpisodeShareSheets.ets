@@ -1,3 +1,4 @@
+import { ArrayDataSource } from '../../common/ArrayDataSource';
 import { ChargeContentLabel, ChargeCoverBadge } from '../../common/ChargeContentLabel';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
@@ -14,6 +15,15 @@ import { PrefsStore } from '../../core/storage/PrefsStore';
 interface OrderedSeasonEpisode {
   ep: VideoSeasonEpisode;
   origIdx: number;
+  active: boolean;
+  key: string;
+}
+
+interface IndexedPagePart {
+  pt: VideoPagePart;
+  idx: number;
+  active: boolean;
+  key: string;
 }
 
 /** 播放页分 P / 合集 / 番剧正片 / 章节分段三合一选集浮层（支持按下预热流与正序/倒序切换） */
@@ -27,14 +37,14 @@ export struct PlayerEpisodeListSheetView {
   @Prop isBangumi: boolean = false;
   @Prop videoTitle: string = '';
   @Prop seasonTitle: string = '';
-  @Prop currentBvid: string = '';
-  @Prop currentCid: number = 0;
+  @Prop @Watch('syncEpisodeSources') currentBvid: string = '';
+  @Prop @Watch('syncEpisodeSources') currentCid: number = 0;
   @Prop currentQuality: number = 80;
   @Prop currentPartIdx: number = 0;
   @Prop currentSeasonEpIdx: number = 0;
   @Prop activeChapterIdx: number = -1;
-  @Prop pages: VideoPagePart[] = [];
-  @Prop seasonEpisodes: VideoSeasonEpisode[] = [];
+  @Prop @Watch('syncEpisodeSources') pages: VideoPagePart[] = [];
+  @Prop @Watch('syncEpisodeSources') seasonEpisodes: VideoSeasonEpisode[] = [];
   @Prop viewPoints: VideoViewPoint[] = [];
   @Prop @Watch('onSortOrderChange') episodeSortDesc: boolean = false;
 
@@ -53,27 +63,62 @@ export struct PlayerEpisodeListSheetView {
   @StorageLink('accentRev') accentRev: number = 0;
 
   private seasonListScroller: ListScroller = new ListScroller();
+  private seasonEpSource: ArrayDataSource<OrderedSeasonEpisode> = new ArrayDataSource<OrderedSeasonEpisode>();
+  private pagesSource: ArrayDataSource<IndexedPagePart> = new ArrayDataSource<IndexedPagePart>();
+
+  aboutToAppear(): void {
+    this.syncEpisodeSources();
+  }
 
   private onSortOrderChange(): void {
+    this.syncEpisodeSources();
     try {
       this.seasonListScroller.scrollToIndex(0, false);
     } catch (_e) {
     }
   }
 
-  private orderedSeasonEpisodes(): OrderedSeasonEpisode[] {
-    const out: OrderedSeasonEpisode[] = [];
+  private syncEpisodeSources(): void {
+    const outEp: OrderedSeasonEpisode[] = [];
     const total: number = this.seasonEpisodes.length;
+    const dirTag: string = this.episodeSortDesc ? 'd_' : 'a_';
     if (this.episodeSortDesc) {
       for (let i = total - 1; i >= 0; i--) {
-        out.push({ ep: this.seasonEpisodes[i], origIdx: i });
+        const ep: VideoSeasonEpisode = this.seasonEpisodes[i];
+        const active: boolean = this.isCurrentSeasonEpFn(ep);
+        outEp.push({
+          ep: ep,
+          origIdx: i,
+          active: active,
+          key: 'esheet_' + dirTag + i + '_' + ep.bvid + '_' + ep.cid + '_' + (active ? '1' : '0')
+        });
       }
     } else {
       for (let i = 0; i < total; i++) {
-        out.push({ ep: this.seasonEpisodes[i], origIdx: i });
+        const ep: VideoSeasonEpisode = this.seasonEpisodes[i];
+        const active: boolean = this.isCurrentSeasonEpFn(ep);
+        outEp.push({
+          ep: ep,
+          origIdx: i,
+          active: active,
+          key: 'esheet_' + dirTag + i + '_' + ep.bvid + '_' + ep.cid + '_' + (active ? '1' : '0')
+        });
       }
     }
-    return out;
+    this.seasonEpSource.sync(outEp, (e: OrderedSeasonEpisode) => e.key);
+
+    const outPts: IndexedPagePart[] = [];
+    for (let i = 0; i < this.pages.length; i++) {
+      const pt: VideoPagePart = this.pages[i];
+      const active: boolean = pt.cid === this.currentCid;
+      outPts.push({
+        pt: pt,
+        idx: i,
+        active: active,
+        key: 'psheet_' + i + '_' + pt.cid + '_' + (active ? '1' : '0')
+      });
+    }
+    this.pagesSource.sync(outPts, (p: IndexedPagePart) => p.key);
   }
 
   private seasonInitialIndex(): number {
@@ -307,29 +352,29 @@ export struct PlayerEpisodeListSheetView {
         })
       } else if (this.activeKind === 'parts' && this.pages.length > 0) {
         List({ space: 8 }) {
-          ForEach(this.pages, (pt: VideoPagePart, ptIdx: number) => {
+          LazyForEach(this.pagesSource, (entry: IndexedPagePart) => {
             ListItem() {
               Row({ space: 10 }) {
-                Text('P' + String(pt.page > 0 ? pt.page : (ptIdx + 1)))
+                Text('P' + String(entry.pt.page > 0 ? entry.pt.page : (entry.idx + 1)))
                   .fontSize(Tokens.fsCaption)
                   .fontWeight(FontWeight.Bold)
-                  .fontColor(pt.cid === this.currentCid ? Tokens.accentInk : Tokens.dim)
+                  .fontColor(entry.active ? Tokens.accentInk : Tokens.dim)
                   .textAlign(TextAlign.Center)
                   .constraintSize({ minWidth: 32 })
                   .height(26)
                   .padding({ left: 6, right: 6 })
                   .borderRadius(13)
-                  .backgroundColor(pt.cid === this.currentCid ? Tokens.accent : Tokens.surface2)
+                  .backgroundColor(entry.active ? Tokens.accent : Tokens.surface2)
 
                 Column({ space: 3 }) {
-                  Text(pt.part !== '' ? pt.part : ('第 ' + String(pt.page > 0 ? pt.page : (ptIdx + 1)) + ' P'))
+                  Text(entry.pt.part !== '' ? entry.pt.part : ('第 ' + String(entry.pt.page > 0 ? entry.pt.page : (entry.idx + 1)) + ' P'))
                     .fontSize(Tokens.fsBody)
-                    .fontWeight(pt.cid === this.currentCid ? FontWeight.Bold : FontWeight.Normal)
-                    .fontColor(pt.cid === this.currentCid ? Tokens.accent : Tokens.fg)
+                    .fontWeight(entry.active ? FontWeight.Bold : FontWeight.Normal)
+                    .fontColor(entry.active ? Tokens.accent : Tokens.fg)
                     .maxLines(2)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  if (pt.duration > 0) {
-                    Text(Format.duration(pt.duration))
+                  if (entry.pt.duration > 0) {
+                    Text(Format.duration(entry.pt.duration))
                       .fontSize(11)
                       .fontColor(Tokens.dim2)
                   }
@@ -337,7 +382,7 @@ export struct PlayerEpisodeListSheetView {
                 .layoutWeight(1)
                 .alignItems(HorizontalAlign.Start)
 
-                if (pt.cid === this.currentCid) {
+                if (entry.active) {
                   Text('播放中')
                     .fontSize(10.5)
                     .fontWeight(FontWeight.Medium)
@@ -350,23 +395,24 @@ export struct PlayerEpisodeListSheetView {
               .width('100%')
               .padding({ left: 12, right: 12, top: 10, bottom: 10 })
               .borderRadius(Tokens.rMd)
-              .backgroundColor(pt.cid === this.currentCid ? Tokens.accentTintCard : Tokens.surface2)
-              .border({ width: pt.cid === this.currentCid ? 1 : 0, color: Tokens.accentTintBorder })
+              .backgroundColor(entry.active ? Tokens.accentTintCard : Tokens.surface2)
+              .border({ width: entry.active ? 1 : 0, color: Tokens.accentTintBorder })
               .onTouch((ev: TouchEvent) => {
-                if (pt.cid !== this.currentCid && this.currentBvid !== '') {
+                if (!entry.active && this.currentBvid !== '') {
                   if (ev.type === TouchType.Down) {
-                    PlayPreloadCache.warmOnTouch(this.currentBvid, pt.cid, this.currentQuality);
+                    PlayPreloadCache.warmOnTouch(this.currentBvid, entry.pt.cid, this.currentQuality);
                   } else if (ev.type === TouchType.Cancel) {
-                    PlayPreloadCache.cancelTouchPrewarm(this.currentBvid, pt.cid);
+                    PlayPreloadCache.cancelTouchPrewarm(this.currentBvid, entry.pt.cid);
                   }
                 }
               })
               .onClick(() => {
-                this.onSelectPart(pt);
+                this.onSelectPart(entry.pt);
               })
             }
-          }, (pt: VideoPagePart, ptIdx: number) => 'psheet_' + ptIdx + '_' + pt.cid + '_' + (pt.cid === this.currentCid ? '1' : '0'))
+          }, (entry: IndexedPagePart) => entry.key)
         }
+        .cachedCount(8)
         .layoutWeight(1)
         .width('100%')
         .padding({ left: 16, right: 16, bottom: 20 })
@@ -378,7 +424,7 @@ export struct PlayerEpisodeListSheetView {
         })
       } else if (this.seasonEpisodes.length > 0) {
         List({ space: 8, initialIndex: this.seasonInitialIndex(), scroller: this.seasonListScroller }) {
-          ForEach(this.orderedSeasonEpisodes(), (entry: OrderedSeasonEpisode) => {
+          LazyForEach(this.seasonEpSource, (entry: OrderedSeasonEpisode) => {
             ListItem() {
               Row({ space: 10 }) {
                 Stack({ alignContent: Alignment.BottomEnd }) {
@@ -522,8 +568,9 @@ export struct PlayerEpisodeListSheetView {
                 this.onSelectSeasonEp(entry.ep);
               })
             }
-          }, (entry: OrderedSeasonEpisode) => 'esheet_' + (this.episodeSortDesc ? 'd_' : 'a_') + entry.origIdx + '_' + entry.ep.bvid + '_' + entry.ep.cid + '_' + (this.isCurrentSeasonEpFn(entry.ep) ? '1' : '0'))
+          }, (entry: OrderedSeasonEpisode) => entry.key)
         }
+        .cachedCount(8)
         .layoutWeight(1)
         .width('100%')
         .padding({ left: 16, right: 16, bottom: 20 })
