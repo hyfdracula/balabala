@@ -114,7 +114,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
     title: '同步与通用',
     items: [
       { id: 'webdav', title: 'WebDAV 云同步与配置备份', subtitle: '服务地址与远程目录、坚果云 / Alist 云端同步与 JSON 规则导入导出' },
-      { id: 'mine_modules', title: '我的页显示设置', subtitle: '底部模块与排序、稍后再看预览、消息中心入口与大会员徽标' },
+      { id: 'mine_modules', title: '我的页显示设置', subtitle: '顶部快捷入口自定义、底部模块排序、稍后再看预览、消息中心与大会员徽标' },
       { id: 'incognito', title: '无痕观看模式', subtitle: '不记录本机历史，不上报云端播放进度' },
       { id: 'open_bili_links', title: '用 BalaBala 打开哔哩哔哩链接', subtitle: 'QQ / 浏览器 / 系统分享唤起与默认打开引导' },
       { id: 'wifi_download', title: '仅 Wi-Fi 下载' },
@@ -147,12 +147,12 @@ export const SIMPLE_MINE_GROUPS: SimpleGroupSpec[] = [
     ]
   },
   {
-    title: '快捷入口（顶部卡片）',
+    title: '快捷入口（顶部卡片，与「我的页显示设置」联动）',
     items: [
-      { id: 'mine_history', title: '历史记录', subtitle: '顶部快捷入口：观看视频与直播历史' },
-      { id: 'mine_offline', title: '离线缓存', subtitle: '顶部快捷入口：本机已缓存视频管理' },
-      { id: 'mine_ai', title: 'AI 总结', subtitle: '顶部快捷入口：已保存的视频 AI 总结库' },
-      { id: 'mine_notes', title: '视频笔记', subtitle: '顶部快捷入口：本地视频时间戳笔记库' }
+      { id: 'mine_history', title: '历史记录', subtitle: '顶部快捷入口：观看视频与直播历史（开启时若总开关关闭将自动同步开启）' },
+      { id: 'mine_offline', title: '离线缓存', subtitle: '顶部快捷入口：本机已缓存视频管理（开启时若总开关关闭将自动同步开启）' },
+      { id: 'mine_ai', title: 'AI 总结', subtitle: '顶部快捷入口：已保存的视频 AI 总结库（开启时若总开关关闭将自动同步开启）' },
+      { id: 'mine_notes', title: '视频笔记', subtitle: '顶部快捷入口：本地视频时间戳笔记库（开启时若总开关关闭将自动同步开启）' }
     ]
   },
   {
@@ -734,10 +734,21 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     simpleId: 'webdav'
   },
   {
+    id: 'sr_mine_shortcuts',
+    title: '我的页顶部快捷入口自定义（历史记录 / 收藏 / 稍后再看 / 追番 / 缓存 / AI 总结 / 笔记）',
+    subtitle: '同步与通用 → 我的页显示设置 → 顶部快捷入口与顺序',
+    keywords: '我的 快捷 快捷入口 快捷按钮 快捷菜单 顶部 按钮 自定义 添加 增删 排序 收藏 我的收藏 稍后再看 历史记录 离线缓存 AI总结 视频笔记 追番影视 消息中心 我的关注',
+    group: '同步与通用',
+    route: 'settings_mine_display',
+    anchorId: 'mine_shortcuts',
+    basic: true,
+    simpleId: 'mine_modules'
+  },
+  {
     id: 'sr_mine_display',
-    title: '我的页显示设置（底部模块排序 / 稍后再看预览 / 隐藏消息中心 / 大会员徽标）',
+    title: '我的页显示设置（顶部快捷入口 / 底部模块排序 / 稍后再看预览 / 隐藏消息中心 / 大会员徽标）',
     subtitle: '同步与通用 → 我的页显示设置',
-    keywords: '我的 界面 模块 自定义 稍后再看 稍后再看预览 我的收藏 历史记录 追番 影视 离线缓存 AI总结 笔记 排序 显示 消息 消息中心 铃铛 隐藏消息 社交干扰 大会员 徽标 VIP',
+    keywords: '我的 界面 快捷入口 快捷按钮 模块 自定义 稍后再看 稍后再看预览 我的收藏 历史记录 追番 影视 离线缓存 AI总结 笔记 排序 显示 消息 消息中心 铃铛 隐藏消息 社交干扰 大会员 徽标 VIP',
     group: '同步与通用',
     route: 'settings_mine_display',
     anchorId: 'mine_modules',

@@ -3,8 +3,16 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { Format } from '../../common/Format';
 import { BiliVideoApi, CastStreamMeta } from '../api/BiliVideoApi';
 import { BILI_REFERER } from '../net/BiliHttp';
-import { BiliNvaCastClient, BiliNvaResult } from './BiliNvaCastClient';
-import { CastDevice, DlnaCastClient, DlnaPositionInfo } from './DlnaCastClient';
+import {
+  BiliProjectionPayloadInput,
+  CastChannelPlan,
+  decideCastChannelPlan,
+  encodeBiliProjectionExt,
+  NirvanaPlayInfo,
+  NVA_DEFAULT_PORT
+} from './BiliCastProtocol';
+import { BiliNvaCastClient, BiliNvaOneShotResult, BiliNvaResult, NvaPushEvent } from './BiliNvaCastClient';
+import { CastDevice, DlnaCastClient, DlnaPositionInfo, DlnaSetMediaResult } from './DlnaCastClient';
 import { LanStreamProxy } from './LanStreamProxy';
 
 export interface CastMediaRequest {
@@ -22,6 +30,7 @@ export interface CastMediaRequest {
   epId: number;
   seasonId: number;
   fallbackDirectUrl: string;
+  speed?: number;
 }
 
 export interface CastStateSnapshot {
@@ -29,7 +38,8 @@ export interface CastStateSnapshot {
   connectingDeviceId: string;
   devices: CastDevice[];
   activeDeviceName: string;
-  protocol: string; // 'none' | 'nva' | 'dlna' | 'system'
+  protocol: string; // 'none' | 'nirvana' | 'nva' | 'dlna' | 'system'
+  supportsDanmaku: boolean;
   playing: boolean;
   positionSec: number;
   durationSec: number;
@@ -70,14 +80,18 @@ function formatCastErr(e: Object): string {
  * 统一电视投屏调度引擎：
  * 1. 华为系统投播（Cast+ / 智慧屏 / 系统 DLNA）通过 AVSession + AVCastController 注入本机局域网防 403 代理流，
  *    并完整监听远端播放状态与错误回调、规范释放 stopCasting；
- * 2. 局域网 UPnP/DLNA 电视自动 SSDP 发现 + 本机防 403 有界 Range 代理直推 + 完整遥控（播放/暂停/进度/音量）；
- * 3. B 站电视端「云视听小电视」自动识别（/bilibili/NirvanaControl），优先走 NVA/1.0 哔哩必连推 aid/cid/弹幕，
- *    若握手失败则自动回退 DLNA + 防 403 代理，绝不让用户卡死。
+ * 2. B 站电视端「云视听小电视」（识别同主机 NirvanaControl:3 服务）自动走官方通道：
+ *    - 优先通过 NirvanaControl 扩展交接（防 403 代理直链附加 `_nva_ext_=` + 加密 DIDL `upnp:longDescription` +
+ *      `SetDanmakuSwitch` + `GetPlayInfo`），支持点播/番剧/直播电视端原生弹幕；
+ *    - 点播 Seek/Pause/Resume 优先走 NVA/1.0 二进制短连接核对播控（规避云视听 1.8.9 AVTransport Seek 失效）；
+ *    - Macast NVA 插件或手动 IP 无 XML 时走 NVA/1.0 二进制长连接 `PlayUrl`/`Play` + `SwitchDanmaku`；
+ * 3. 普通 UPnP/DLNA 电视自动 SSDP 发现 + 本机防 403 有界 Range 代理直推 + 完整遥控，不注入任何 B 站私有字段。
  */
 export class CastManager {
   private static inst: CastManager | null = null;
   private devices: CastDevice[] = [];
   private activeDevice: CastDevice | null = null;
+  private activeRequest: CastMediaRequest | null = null;
   private systemSession: avSession.AVSession | null = null;
   private systemCastCtrl: avSession.AVCastController | null = null;
   private nvaClient: BiliNvaCastClient = new BiliNvaCastClient();
@@ -93,6 +107,9 @@ export class CastManager {
   private logs: string[] = [];
   private listeners: Array<(snap: CastStateSnapshot) => void> = [];
   private dlnaPollTimer: number = -1;
+  private nvaDanmakuSyncTimer: number = -1;
+  private pendingNvaSeekSec: number = 0;
+  private nvaPlayIssuedAt: number = 0;
   private castItemSeq: number = 0;
 
   static shared(): CastManager {
@@ -127,6 +144,7 @@ export class CastManager {
       devices: this.devices.slice(),
       activeDeviceName: this.activeDevice !== null ? this.activeDevice.name : '',
       protocol: this.protocol,
+      supportsDanmaku: this.protocol === 'nirvana' || this.protocol === 'nva',
       playing: this.playing,
       positionSec: this.positionSec,
       durationSec: this.durationSec,
@@ -159,14 +177,22 @@ export class CastManager {
     }
   }
 
+  private clearNvaAuxTimers(): void {
+    if (this.nvaDanmakuSyncTimer !== -1) {
+      clearTimeout(this.nvaDanmakuSyncTimer);
+      this.nvaDanmakuSyncTimer = -1;
+    }
+    this.pendingNvaSeekSec = 0;
+  }
+
   private startDlnaPositionPoll(): void {
     this.stopDlnaPositionPoll();
     this.dlnaPollTimer = setInterval(() => {
-      if (this.protocol !== 'dlna' || this.activeDevice === null) {
+      if ((this.protocol !== 'dlna' && this.protocol !== 'nirvana') || this.activeDevice === null) {
         this.stopDlnaPositionPoll();
         return;
       }
-      if (this.playing) {
+      if (this.playing || this.protocol === 'nirvana') {
         void this.refreshPosition();
       }
     }, 2500);
@@ -343,11 +369,18 @@ export class CastManager {
     await DlnaCastClient.discoverDevices(
       2800,
       (dev: CastDevice) => {
-        if (!foundMap.has(dev.id)) {
+        const prev: CastDevice | undefined = foundMap.get(dev.id);
+        const shouldStore: boolean = prev === undefined ||
+          (prev.hasNirvanaService !== true && dev.hasNirvanaService === true);
+        if (shouldStore) {
           foundMap.set(dev.id, dev);
           const list: CastDevice[] = [];
           foundMap.forEach((d: CastDevice) => { list.push(d); });
-          list.sort((a: CastDevice, b: CastDevice) => (b.isBiliTv ? 1 : 0) - (a.isBiliTv ? 1 : 0));
+          list.sort((a: CastDevice, b: CastDevice) => {
+            const sa: number = a.hasNirvanaService === true ? 2 : (a.isBiliTv ? 1 : 0);
+            const sb: number = b.hasNirvanaService === true ? 2 : (b.isBiliTv ? 1 : 0);
+            return sb - sa;
+          });
           this.devices = list;
           this.emit();
         }
@@ -402,6 +435,7 @@ export class CastManager {
 
     const probes: string[] = [];
     if (customPort !== '' && /^\d+$/.test(customPort)) {
+      probes.push('http://' + ip + ':' + customPort + '/bilibili/description.xml');
       probes.push('http://' + ip + ':' + customPort + '/description.xml');
       probes.push('http://' + ip + ':' + customPort + '/rootDesc.xml');
       probes.push('http://' + ip + ':' + customPort + '/dlna/renderdevice.xml');
@@ -410,6 +444,7 @@ export class CastManager {
       probes.push('http://' + ip + ':' + customPort + '/');
     }
     const defaults: string[] = [
+      'http://' + ip + ':9958/bilibili/description.xml',
       'http://' + ip + ':9958/description.xml',
       'http://' + ip + ':49152/description.xml',
       'http://' + ip + ':49152/dlna/renderdevice.xml',
@@ -443,15 +478,20 @@ export class CastManager {
 
     const manualPortNum: number = customPort !== '' && Number.isFinite(Number(customPort)) && Number(customPort) > 0
       ? Math.floor(Number(customPort))
-      : 9958;
+      : NVA_DEFAULT_PORT;
     const manualDev: CastDevice = {
       id: 'manual_' + ip,
+      udn: '',
       name: '电视 (' + ip + ')',
       host: ip,
       location: '',
       modelName: '手动添加 · 尝试云视听小电视直连',
       avTransportUrl: '',
       renderingControlUrl: '',
+      nirvanaControlUrl: '',
+      hasNirvanaService: false,
+      isMacastNva: false,
+      supportsNvaTcp: true,
       isBiliTv: true,
       nvaPort: manualPortNum,
       serverHeader: ''
@@ -555,7 +595,207 @@ export class CastManager {
     return { proxyUrl: proxyUrl, isHls: false, sizeBytes: vodMeta.sizeBytes, errorMsg: '' };
   }
 
-  /** 向选定设备发起投屏（云视听小电视优先 NVA 哔哩必连 -> 自动回退 DLNA + 防 403 代理） */
+  private buildProjectionInput(req: CastMediaRequest): BiliProjectionPayloadInput {
+    return {
+      aid: req.aid,
+      cid: req.cid,
+      epId: req.epId,
+      seasonId: req.seasonId,
+      roomId: req.roomId,
+      isLive: req.isLive,
+      startSec: req.startSec,
+      qn: req.qn,
+      danmaku: req.danmaku,
+      speed: req.speed !== undefined && req.speed > 0 ? req.speed : 1.0,
+      autoNext: false
+    };
+  }
+
+  private handleNvaPushEvent(ev: NvaPushEvent): void {
+    if (this.protocol !== 'nva') {
+      return;
+    }
+    let changed: boolean = false;
+    if (ev.kind === 'progress') {
+      if (ev.durationSec !== undefined && ev.durationSec > 0 && ev.durationSec !== this.durationSec) {
+        this.durationSec = ev.durationSec;
+        changed = true;
+      }
+      if (ev.positionSec !== undefined && ev.positionSec >= 0) {
+        if (ev.positionSec !== this.positionSec) {
+          this.positionSec = ev.positionSec;
+          changed = true;
+        }
+        // 部分云视听小电视固件在 NVA PlayUrl 后从 0 起播，首次收到进度回报时自动补发一次 Seek
+        if (this.pendingNvaSeekSec > 5 &&
+          (Date.now() - this.nvaPlayIssuedAt) >= 1200 &&
+          ev.positionSec < this.pendingNvaSeekSec - 3) {
+          const targetSec: number = this.pendingNvaSeekSec;
+          this.pendingNvaSeekSec = 0;
+          const seekObj: Record<string, Object> = {};
+          seekObj['seekTs'] = targetSec;
+          void this.nvaClient.sendControl('Seek', seekObj, (m: string) => { this.addLog(m); });
+        } else if (this.pendingNvaSeekSec > 0 && Math.abs(ev.positionSec - this.pendingNvaSeekSec) <= 3) {
+          this.pendingNvaSeekSec = 0;
+        }
+      }
+    } else if (ev.kind === 'playState' && ev.playState !== undefined) {
+      if (ev.playState === 4) {
+        this.playing = true;
+        this.statusText = '正在投屏（云视听小电视 · 哔哩必连）';
+        changed = true;
+      } else if (ev.playState === 5) {
+        this.playing = false;
+        changed = true;
+      } else if (ev.playState === 6 || ev.playState === 7) {
+        this.playing = false;
+        changed = true;
+      }
+    } else if (ev.kind === 'danmaku' && ev.danmakuOn !== undefined) {
+      if (this.danmakuOn !== ev.danmakuOn) {
+        this.danmakuOn = ev.danmakuOn;
+        changed = true;
+      }
+    } else if (ev.kind === 'volume' && ev.volume !== undefined) {
+      if (this.volume !== ev.volume) {
+        this.volume = ev.volume;
+        changed = true;
+      }
+    } else if (ev.kind === 'disconnected') {
+      this.clearNvaAuxTimers();
+      this.playing = false;
+      this.statusText = '哔哩必连连接已断开，可点击设备重新投屏';
+      changed = true;
+    }
+    if (changed) {
+      this.emit();
+    }
+  }
+
+  private async castViaNvaTcp(dev: CastDevice, req: CastMediaRequest, proxyUrl: string): Promise<boolean> {
+    this.statusText = '正在通过哔哩必连连接 ' + dev.name + '...';
+    this.emit();
+    this.nvaClient.setReportedVolume(this.volume);
+    const nvaRes: BiliNvaResult = await this.nvaClient.playVideo(
+      dev.host,
+      dev.nvaPort,
+      {
+        aid: req.aid,
+        cid: req.cid,
+        bvid: req.bvid,
+        title: req.title,
+        epId: req.epId,
+        seasonId: req.seasonId,
+        qn: req.qn,
+        danmaku: req.danmaku,
+        startSec: req.startSec,
+        speed: req.speed
+      },
+      proxyUrl,
+      dev.udn ?? dev.id,
+      (m: string) => { this.addLog(m); },
+      (ev: NvaPushEvent) => { this.handleNvaPushEvent(ev); }
+    );
+    if (!nvaRes.ok) {
+      this.addLog('哔哩必连未就绪: ' + nvaRes.message);
+      return false;
+    }
+    this.activeDevice = dev;
+    this.activeRequest = req;
+    this.protocol = 'nva';
+    this.playing = true;
+    this.danmakuOn = req.danmaku;
+    this.nvaPlayIssuedAt = Date.now();
+    this.pendingNvaSeekSec = (!req.isLive && req.startSec > 5) ? Math.floor(req.startSec) : 0;
+    this.statusText = '正在投屏（云视听小电视 · 哔哩必连）';
+    // 起播瞬间部分小电视固件会重置弹幕层状态，1.8s 后按当前偏好补发一次 SwitchDanmaku
+    this.clearNvaAuxTimers();
+    this.pendingNvaSeekSec = (!req.isLive && req.startSec > 5) ? Math.floor(req.startSec) : 0;
+    const expectedDev: CastDevice = dev;
+    this.nvaDanmakuSyncTimer = setTimeout(() => {
+      this.nvaDanmakuSyncTimer = -1;
+      if (this.protocol === 'nva' && this.activeDevice === expectedDev && this.nvaClient.isConnected()) {
+        const dmObj: Record<string, Object> = {};
+        dmObj['open'] = this.danmakuOn ? 'true' : 'false';
+        void this.nvaClient.sendControl('SwitchDanmaku', dmObj, (m: string) => { this.addLog(m); });
+      }
+    }, 1800);
+    return true;
+  }
+
+  private async castViaDlna(
+    dev: CastDevice,
+    req: CastMediaRequest,
+    stream: ResolvedCastStream,
+    nirvanaLongDesc: string
+  ): Promise<boolean> {
+    this.statusText = '正在向 ' + dev.name + ' 发送播放指令...';
+    this.emit();
+    const res: DlnaSetMediaResult = await DlnaCastClient.setMediaUriAndPlayEx(
+      dev,
+      stream.proxyUrl,
+      req.title,
+      (m: string) => { this.addLog(m); },
+      stream.isHls,
+      req.isLive ? 0 : req.durationSec,
+      stream.sizeBytes,
+      nirvanaLongDesc
+    );
+    if (!res.ok) {
+      return false;
+    }
+    this.activeDevice = dev;
+    this.activeRequest = req;
+    this.playing = true;
+    if (res.usedNirvana) {
+      this.protocol = 'nirvana';
+      this.danmakuOn = req.danmaku;
+      this.statusText = '正在投屏（云视听小电视 · 官方通道）';
+      const dmSoapOk: boolean = await DlnaCastClient.setNirvanaDanmakuSwitch(
+        dev,
+        req.danmaku,
+        (m: string) => { this.addLog(m); }
+      );
+      if (!dmSoapOk && dev.supportsNvaTcp === true && !req.isLive && req.cid > 0) {
+        const dmObj: Record<string, Object> = {};
+        dmObj['open'] = req.danmaku ? 'true' : 'false';
+        void BiliNvaCastClient.sendOneShotControl(
+          dev.host,
+          dev.nvaPort,
+          dev.udn ?? dev.id,
+          req.cid,
+          'SwitchDanmaku',
+          dmObj,
+          (m: string) => { this.addLog(m); }
+        );
+      }
+      this.startDlnaPositionPoll();
+      return true;
+    }
+
+    this.protocol = 'dlna';
+    this.statusText = nirvanaLongDesc !== ''
+      ? '正在投屏（DLNA 兼容模式 · 电视未接受弹幕扩展）'
+      : '正在投屏（DLNA · 局域网防 403 代理）';
+    this.startDlnaPositionPoll();
+    if (req.startSec > 5 && !req.isLive) {
+      const targetDev: CastDevice = dev;
+      const targetStart: number = req.startSec;
+      setTimeout(() => {
+        if (this.protocol === 'dlna' && this.activeDevice === targetDev) {
+          void DlnaCastClient.seek(targetDev, targetStart, (m: string) => { this.addLog(m); });
+        }
+      }, 650);
+    }
+    return true;
+  }
+
+  /**
+   * 向选定设备发起投屏：
+   * - 云视听小电视（NirvanaControl）优先走官方通道（支持点播/番剧/直播原生弹幕与 NVA 核对定位）；
+   * - Macast NVA / 无 XML 手动 IP 优先走 NVA/1.0 二进制长连接；
+   * - 普通 DLNA 设备保持纯净标准 DLNA + 防 403 代理。
+   */
   async castToDevice(dev: CastDevice, req: CastMediaRequest): Promise<boolean> {
     if (this.connectingDeviceId !== '') {
       return false;
@@ -569,68 +809,83 @@ export class CastManager {
 
     try {
       this.stopDlnaPositionPoll();
-
-      if (dev.isBiliTv && !req.isLive && req.aid > 0) {
-        const nvaRes: BiliNvaResult = await this.nvaClient.playVideo(
-          dev.host,
-          dev.nvaPort,
-          {
-            aid: req.aid,
-            cid: req.cid,
-            bvid: req.bvid,
-            title: req.title,
-            epId: req.epId,
-            seasonId: req.seasonId,
-            qn: req.qn,
-            danmaku: req.danmaku,
-            startSec: req.startSec
-          },
-          (m: string) => { this.addLog(m); }
-        );
-        if (nvaRes.ok) {
-          this.activeDevice = dev;
-          this.protocol = 'nva';
-          this.playing = true;
-          this.statusText = '正在投屏（云视听小电视 · 哔哩必连）';
-          return true;
-        }
-        this.addLog('哔哩必连未就绪: ' + nvaRes.message);
+      this.clearNvaAuxTimers();
+      if (this.nvaClient.isConnected()) {
+        await this.nvaClient.disconnect();
       }
 
-      if (dev.avTransportUrl !== '') {
-        this.statusText = '正在获取视频流并启动局域网代理...';
-        this.emit();
-        const stream: ResolvedCastStream = await this.resolveProxyUrl(req);
+      const plan: CastChannelPlan = decideCastChannelPlan(
+        {
+          avTransportUrl: dev.avTransportUrl,
+          hasNirvanaService: dev.hasNirvanaService === true,
+          isMacastNva: dev.isMacastNva === true,
+          supportsNvaTcp: dev.supportsNvaTcp === true,
+          isBiliTv: dev.isBiliTv
+        },
+        {
+          aid: req.aid,
+          cid: req.cid,
+          epId: req.epId,
+          roomId: req.roomId,
+          isLive: req.isLive
+        }
+      );
+      this.addLog('投屏通道规划: primary=' + plan.primary + ' fallback=' + plan.fallback +
+        ' seekNva=' + String(plan.useNvaControlForSeek) + ' device=' + dev.name);
+
+      this.statusText = '正在获取视频流并启动局域网代理...';
+      this.emit();
+      const stream: ResolvedCastStream = await this.resolveProxyUrl(req);
+
+      if (plan.primary === 'nirvana_soap') {
         if (stream.proxyUrl === '') {
           this.statusText = stream.errorMsg !== '' ? stream.errorMsg : '未能获取可投屏视频流';
           return false;
         }
-        this.statusText = '正在向 ' + dev.name + ' 发送播放指令...';
-        this.emit();
-        const ok: boolean = await DlnaCastClient.setMediaUriAndPlay(
-          dev,
-          stream.proxyUrl,
-          req.title,
-          (m: string) => { this.addLog(m); },
-          stream.isHls,
-          req.isLive ? 0 : req.durationSec,
-          stream.sizeBytes
-        );
-        if (ok) {
-          this.activeDevice = dev;
-          this.protocol = 'dlna';
-          this.playing = true;
-          this.statusText = '正在投屏（DLNA · 局域网防 403 代理）';
-          this.startDlnaPositionPoll();
-          if (req.startSec > 5 && !req.isLive) {
-            const targetDev: CastDevice = dev;
-            const targetStart: number = req.startSec;
-            setTimeout(() => {
-              if (this.protocol === 'dlna' && this.activeDevice === targetDev) {
-                void DlnaCastClient.seek(targetDev, targetStart, (m: string) => { this.addLog(m); });
-              }
-            }, 650);
+        const longDesc: string = encodeBiliProjectionExt(this.buildProjectionInput(req));
+        const okNirvana: boolean = await this.castViaDlna(dev, req, stream, longDesc);
+        if (okNirvana) {
+          return true;
+        }
+        if (plan.fallback === 'nva_tcp') {
+          this.addLog('NirvanaControl SOAP 起播失败，尝试 NVA/1.0 哔哩必连回退');
+          const okNva: boolean = await this.castViaNvaTcp(dev, req, stream.proxyUrl);
+          if (okNva) {
+            return true;
           }
+        }
+        this.statusText = '云视听小电视拒绝或未能启动播放，请确认电视处于同一 Wi-Fi 并保持小电视运行';
+        return false;
+      }
+
+      if (plan.primary === 'nva_tcp') {
+        const okNva: boolean = await this.castViaNvaTcp(dev, req, stream.proxyUrl);
+        if (okNva) {
+          return true;
+        }
+        if (plan.fallback === 'dlna_plain' && dev.avTransportUrl !== '') {
+          if (stream.proxyUrl === '') {
+            this.statusText = stream.errorMsg !== '' ? stream.errorMsg : '未能获取可投屏视频流';
+            return false;
+          }
+          const okDlna: boolean = await this.castViaDlna(dev, req, stream, '');
+          if (okDlna) {
+            return true;
+          }
+          this.statusText = '电视拒绝或未能启动播放，请确认电视处于同一 Wi-Fi 且支持 DLNA';
+          return false;
+        }
+        this.statusText = '未检测到「' + dev.name + '」的投屏服务，请确认电视已打开云视听小电视并处于同一 Wi-Fi';
+        return false;
+      }
+
+      if (dev.avTransportUrl !== '') {
+        if (stream.proxyUrl === '') {
+          this.statusText = stream.errorMsg !== '' ? stream.errorMsg : '未能获取可投屏视频流';
+          return false;
+        }
+        const okDlna: boolean = await this.castViaDlna(dev, req, stream, '');
+        if (okDlna) {
           return true;
         }
         this.statusText = '电视拒绝或未能启动播放，请确认电视处于同一 Wi-Fi 且支持 DLNA';
@@ -670,6 +925,10 @@ export class CastManager {
       try {
         await this.releaseSystemCastController();
         this.stopDlnaPositionPoll();
+        this.clearNvaAuxTimers();
+        if (this.nvaClient.isConnected()) {
+          await this.nvaClient.disconnect();
+        }
         const ctrl: avSession.AVCastController = await session.getAVCastController();
         this.systemCastCtrl = ctrl;
         this.bindSystemCastListeners(ctrl);
@@ -740,6 +999,7 @@ export class CastManager {
           nvaPort: 0,
           serverHeader: ''
         };
+        this.activeRequest = req;
         this.protocol = 'system';
         this.playing = true;
         this.durationSec = req.durationSec;
@@ -756,6 +1016,7 @@ export class CastManager {
       this.addLog('华为系统投播已断开或切回本机');
       await this.releaseSystemCastController();
       this.activeDevice = null;
+      this.activeRequest = null;
       this.protocol = 'none';
       this.playing = false;
       this.statusText = '已断开系统投播';
@@ -770,6 +1031,30 @@ export class CastManager {
     const nextPlay: boolean = !this.playing;
     if (this.protocol === 'nva') {
       await this.nvaClient.sendControl(nextPlay ? 'Resume' : 'Pause', undefined, (m: string) => { this.addLog(m); });
+    } else if (this.protocol === 'nirvana' && this.activeDevice !== null) {
+      let handled: boolean = false;
+      if (this.activeDevice.supportsNvaTcp === true && this.activeRequest !== null &&
+        !this.activeRequest.isLive && this.activeRequest.cid > 0) {
+        const nvaRes: BiliNvaOneShotResult = await BiliNvaCastClient.sendOneShotControl(
+          this.activeDevice.host,
+          this.activeDevice.nvaPort,
+          this.activeDevice.udn ?? this.activeDevice.id,
+          this.activeRequest.cid,
+          nextPlay ? 'Resume' : 'Pause',
+          null,
+          (m: string) => { this.addLog(m); }
+        );
+        if (nvaRes.sentWrite) {
+          handled = true;
+        }
+      }
+      if (!handled) {
+        if (nextPlay) {
+          await DlnaCastClient.play(this.activeDevice, (m: string) => { this.addLog(m); });
+        } else {
+          await DlnaCastClient.pause(this.activeDevice, (m: string) => { this.addLog(m); });
+        }
+      }
     } else if (this.protocol === 'dlna' && this.activeDevice !== null) {
       if (nextPlay) {
         await DlnaCastClient.play(this.activeDevice, (m: string) => { this.addLog(m); });
@@ -794,7 +1079,31 @@ export class CastManager {
     this.positionSec = safe;
     this.emit();
     if (this.protocol === 'nva') {
-      await this.nvaClient.sendControl('Seek', { 'playPos': safe * 1000 }, (m: string) => { this.addLog(m); });
+      const seekObj: Record<string, Object> = {};
+      seekObj['seekTs'] = safe;
+      await this.nvaClient.sendControl('Seek', seekObj, (m: string) => { this.addLog(m); });
+    } else if (this.protocol === 'nirvana' && this.activeDevice !== null) {
+      let handled: boolean = false;
+      if (this.activeDevice.supportsNvaTcp === true && this.activeRequest !== null &&
+        !this.activeRequest.isLive && this.activeRequest.cid > 0) {
+        const seekObj: Record<string, Object> = {};
+        seekObj['seekTs'] = safe;
+        const nvaRes: BiliNvaOneShotResult = await BiliNvaCastClient.sendOneShotControl(
+          this.activeDevice.host,
+          this.activeDevice.nvaPort,
+          this.activeDevice.udn ?? this.activeDevice.id,
+          this.activeRequest.cid,
+          'Seek',
+          seekObj,
+          (m: string) => { this.addLog(m); }
+        );
+        if (nvaRes.sentWrite) {
+          handled = true;
+        }
+      }
+      if (!handled) {
+        await DlnaCastClient.seek(this.activeDevice, safe, (m: string) => { this.addLog(m); });
+      }
     } else if (this.protocol === 'dlna' && this.activeDevice !== null) {
       await DlnaCastClient.seek(this.activeDevice, safe, (m: string) => { this.addLog(m); });
     } else if (this.protocol === 'system' && this.systemCastCtrl !== null) {
@@ -809,11 +1118,28 @@ export class CastManager {
   async adjustVolume(delta: number): Promise<void> {
     const nextVol: number = Math.max(0, Math.min(100, this.volume + delta));
     this.volume = nextVol;
+    this.nvaClient.setReportedVolume(nextVol);
     this.emit();
-    if (this.protocol === 'dlna' && this.activeDevice !== null) {
-      await DlnaCastClient.setVolume(this.activeDevice, nextVol, (m: string) => { this.addLog(m); });
+    if ((this.protocol === 'dlna' || this.protocol === 'nirvana') && this.activeDevice !== null) {
+      const volOk: boolean = await DlnaCastClient.setVolume(this.activeDevice, nextVol, (m: string) => { this.addLog(m); });
+      if (!volOk && this.protocol === 'nirvana' && this.activeDevice.supportsNvaTcp === true &&
+        this.activeRequest !== null && !this.activeRequest.isLive && this.activeRequest.cid > 0) {
+        const volObj: Record<string, Object> = {};
+        volObj['volume'] = nextVol;
+        await BiliNvaCastClient.sendOneShotControl(
+          this.activeDevice.host,
+          this.activeDevice.nvaPort,
+          this.activeDevice.udn ?? this.activeDevice.id,
+          this.activeRequest.cid,
+          'SetVolume',
+          volObj,
+          (m: string) => { this.addLog(m); }
+        );
+      }
     } else if (this.protocol === 'nva') {
-      await this.nvaClient.sendControl('Volume', { 'volume': nextVol }, (m: string) => { this.addLog(m); });
+      const volObj: Record<string, Object> = {};
+      volObj['volume'] = nextVol;
+      await this.nvaClient.sendControl('SetVolume', volObj, (m: string) => { this.addLog(m); });
     } else if (this.protocol === 'system' && this.systemCastCtrl !== null) {
       try {
         await this.systemCastCtrl.sendControlCommand({ command: 'setVolume', parameter: nextVol });
@@ -824,15 +1150,90 @@ export class CastManager {
   }
 
   async toggleTvDanmaku(): Promise<void> {
-    if (this.protocol !== 'nva') {
+    if (this.protocol !== 'nva' && this.protocol !== 'nirvana') {
       return;
     }
     this.danmakuOn = !this.danmakuOn;
     this.emit();
-    await this.nvaClient.sendControl('Danmaku', { 'danmaku': this.danmakuOn ? 1 : 0 }, (m: string) => { this.addLog(m); });
+    if (this.protocol === 'nirvana' && this.activeDevice !== null) {
+      const soapOk: boolean = await DlnaCastClient.setNirvanaDanmakuSwitch(
+        this.activeDevice,
+        this.danmakuOn,
+        (m: string) => { this.addLog(m); }
+      );
+      if (!soapOk && this.activeDevice.supportsNvaTcp === true &&
+        this.activeRequest !== null && !this.activeRequest.isLive && this.activeRequest.cid > 0) {
+        const dmObj: Record<string, Object> = {};
+        dmObj['open'] = this.danmakuOn ? 'true' : 'false';
+        await BiliNvaCastClient.sendOneShotControl(
+          this.activeDevice.host,
+          this.activeDevice.nvaPort,
+          this.activeDevice.udn ?? this.activeDevice.id,
+          this.activeRequest.cid,
+          'SwitchDanmaku',
+          dmObj,
+          (m: string) => { this.addLog(m); }
+        );
+      }
+    } else if (this.protocol === 'nva') {
+      const dmObj: Record<string, Object> = {};
+      dmObj['open'] = this.danmakuOn ? 'true' : 'false';
+      await this.nvaClient.sendControl('SwitchDanmaku', dmObj, (m: string) => { this.addLog(m); });
+    }
   }
 
   async refreshPosition(): Promise<void> {
+    if (this.protocol === 'nirvana' && this.activeDevice !== null) {
+      const dev: CastDevice = this.activeDevice;
+      const playInfo: NirvanaPlayInfo | null = await DlnaCastClient.getNirvanaPlayInfo(
+        dev,
+        (m: string) => { this.addLog(m); }
+      );
+      let changed: boolean = false;
+      if (playInfo !== null) {
+        if (playInfo.durationSec > 0 && playInfo.durationSec !== this.durationSec) {
+          this.durationSec = playInfo.durationSec;
+          changed = true;
+        }
+        if ((playInfo.playerStatus === 4 || playInfo.playerStatus === 5) && playInfo.positionSec >= 0) {
+          if (playInfo.positionSec !== this.positionSec) {
+            this.positionSec = playInfo.positionSec;
+            changed = true;
+          }
+        }
+        if (playInfo.playerStatus === 4 && !this.playing) {
+          this.playing = true;
+          changed = true;
+        } else if ((playInfo.playerStatus === 5 || playInfo.playerStatus === 6 || playInfo.playerStatus === 7) && this.playing) {
+          this.playing = false;
+          changed = true;
+        }
+        if (playInfo.danmakuOn !== null && playInfo.danmakuOn !== this.danmakuOn) {
+          this.danmakuOn = playInfo.danmakuOn;
+          changed = true;
+        }
+      }
+      if (playInfo === null || (playInfo.durationSec <= 0 && playInfo.positionSec <= 0)) {
+        const info: DlnaPositionInfo | null = await DlnaCastClient.getPositionInfo(
+          dev,
+          (m: string) => { this.addLog(m); }
+        );
+        if (info !== null) {
+          if (info.trackDurationSec > 0 && info.trackDurationSec !== this.durationSec) {
+            this.durationSec = info.trackDurationSec;
+            changed = true;
+          }
+          if (info.relTimeSec !== this.positionSec) {
+            this.positionSec = info.relTimeSec;
+            changed = true;
+          }
+        }
+      }
+      if (changed) {
+        this.emit();
+      }
+      return;
+    }
     if (this.protocol === 'dlna' && this.activeDevice !== null) {
       const info: DlnaPositionInfo | null = await DlnaCastClient.getPositionInfo(
         this.activeDevice,
@@ -850,10 +1251,11 @@ export class CastManager {
 
   async stopCasting(): Promise<void> {
     this.stopDlnaPositionPoll();
+    this.clearNvaAuxTimers();
     if (this.protocol === 'nva') {
       await this.nvaClient.sendControl('Stop', undefined, (m: string) => { this.addLog(m); });
       await this.nvaClient.disconnect();
-    } else if (this.protocol === 'dlna' && this.activeDevice !== null) {
+    } else if ((this.protocol === 'dlna' || this.protocol === 'nirvana') && this.activeDevice !== null) {
       await DlnaCastClient.stop(this.activeDevice, (m: string) => { this.addLog(m); });
     } else if (this.protocol === 'system') {
       if (this.systemCastCtrl !== null) {
@@ -871,6 +1273,7 @@ export class CastManager {
       }
     }
     this.activeDevice = null;
+    this.activeRequest = null;
     this.protocol = 'none';
     this.playing = false;
     this.statusText = '已结束投屏';

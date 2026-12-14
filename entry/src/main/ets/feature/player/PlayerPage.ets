@@ -61,10 +61,11 @@ import {
   pushFreshStoryRoute,
   replaceFreshStoryRoute
 } from '../../common/NavRouteHelper';
-import { SafeArea, DeviceGravityOrient } from '../../common/SafeArea';
+import { parseCutoutSnapshot, SafeArea, DeviceGravityOrient } from '../../common/SafeArea';
 import { ShareHelper } from '../../common/ShareHelper';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { SmartGrip } from '../../common/SmartGrip';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
@@ -255,12 +256,14 @@ import {
 import { PlayerCenterGestureHudOverlay, PlayerSpeedHudOverlay } from './PlayerGestureOverlay';
 import {
   computePlayerPanelMetrics,
+  FsClockFloatingCornerInsets,
   geoActivePortraitStageHeight,
   geoBottomDualLeftWidth,
   geoBottomDualRightWidth,
   geoEffectiveStageH,
   geoEffectiveStageW,
   geoEstimatedPortraitPanelHeight,
+  geoFsClockFloatingCornerInsets,
   geoIsLandscapeFullscreen,
   geoIsPortraitFullscreen,
   geoIsPortraitSplitLayout,
@@ -411,6 +414,7 @@ export struct PlayerPage {
   @StorageLink('portraitFsProgressPos') portraitFsProgressPos: string = PrefsStore.settings().portraitFsProgressPos;
   @StorageLink('screenCornerBL') screenCornerBL: number = SafeArea.getBottomCornerRadiusVp(true);
   @StorageLink('screenCornerBR') screenCornerBR: number = SafeArea.getBottomCornerRadiusVp(false);
+  @StorageLink(StorageKeys.CUTOUT_BOUNDS_VP) cutoutBoundsVp: string = SafeArea.getCutoutBoundsVp();
   @StorageLink('playerControlBarStyle') playerControlBarStyle: string = PrefsStore.settings().playerControlBarStyle;
   @StorageLink('playerSubtitleBtnMode') playerSubtitleBtnMode: string = PrefsStore.settings().playerSubtitleBtnMode;
   @StorageLink('fullscreenClockMode') @Watch('onFullscreenClockModeChange') fullscreenClockMode: string = PrefsStore.settings().fullscreenClockMode;
@@ -5721,6 +5725,28 @@ export struct PlayerPage {
       !this.heroPopFrozen;
   }
 
+  private fsClockFloatingPadding(): Padding {
+    const layout: PlayerControlLayoutConfig = this.playerLayout();
+    const isLandscape: boolean = this.isLandscapeFullscreen();
+    const baseSide: number = isLandscape ? resolveFsTopSidePad(true, layout) : 12;
+    const baseTop: number = this.topOverlaySafePad() + resolveFsClockFloatEdgePad(isLandscape, layout);
+    const insets: FsClockFloatingCornerInsets = geoFsClockFloatingCornerInsets({
+      vp: this.layoutVp(),
+      foldable: SafeArea.isFoldableDevice(),
+      cutout: parseCutoutSnapshot(this.cutoutBoundsVp),
+      itemCount: fsStatusItemCount(this.fsStatusFlags()),
+      wideBar: this.isWideFullscreenBar(),
+      corner: layout.fsClockFloatPos,
+      baseTopOverride: baseTop,
+      baseSideOverride: baseSide
+    });
+    return {
+      top: insets.top,
+      left: insets.left,
+      right: insets.right
+    };
+  }
+
   /** 释放全屏状态信息的整分钟定时器、电量广播订阅与网络监听 */
   private clearFsClockTimer(): void {
     this.fsStatus.release();
@@ -5973,6 +5999,9 @@ export struct PlayerPage {
   }
 
   private onFullscreenStateChange(): void {
+    if (this.isFullscreen) {
+      SafeArea.refreshCutout();
+    }
     this.syncKeepScreenOnState(false);
     this.syncPlayerBottomFabState(false);
     this.syncFsClockTimer(true);
@@ -14934,9 +14963,14 @@ export struct PlayerPage {
     const durSec: number = this.durationMs > 0
       ? Math.floor(this.durationMs / 1000)
       : (d !== null ? d.duration : this.param.duration);
+    const resolvedAid: number = this.currentAid > 0
+      ? this.currentAid
+      : (d !== null && d.aid > 0
+        ? d.aid
+        : (this.param.aid > 0 ? this.param.aid : bvToAv(this.currentBvid)));
     return {
       bvid: this.currentBvid,
-      aid: d !== null && d.aid > 0 ? d.aid : this.param.aid,
+      aid: resolvedAid,
       cid: this.currentCid,
       title: d !== null && d.title !== '' ? d.title : this.param.title,
       cover: d !== null && d.cover !== '' ? d.cover : this.param.cover,
@@ -14948,7 +14982,8 @@ export struct PlayerPage {
       roomId: 0,
       epId: this.currentEpId > 0 ? this.currentEpId : (this.param.epId ?? 0),
       seasonId: d !== null && (d.seasonId ?? 0) > 0 ? (d.seasonId ?? 0) : (this.param.seasonId ?? 0),
-      fallbackDirectUrl: this.streamBundle !== null ? this.streamBundle.durlFallbackUrl : ''
+      fallbackDirectUrl: this.streamBundle !== null ? this.streamBundle.durlFallbackUrl : '',
+      speed: this.playbackSpeed
     };
   }
 
@@ -18866,13 +18901,7 @@ export struct PlayerPage {
               PlayerFsClockFloatingBadge({ status: this.fsStatus, showTime: this.isFsStatusTimeEnabled(), showBattery: this.isFsStatusBatteryEnabled(), showNetwork: this.isFsStatusNetworkEnabled(), wideBar: this.isWideFullscreenBar() })
             }
             .width('100%')
-            .padding({
-              top: (this.playerLayout().fsClockFloatPos === 'top_right' || this.playerLayout().fsClockFloatPos === 'top_left')
-                ? (this.topOverlaySafePad() + resolveFsClockFloatEdgePad(this.isLandscapeFullscreen(), this.playerLayout()))
-                : 0,
-              left: this.isLandscapeFullscreen() ? resolveFsTopSidePad(true, this.playerLayout()) : 12,
-              right: this.isLandscapeFullscreen() ? resolveFsTopSidePad(true, this.playerLayout()) : 12
-            })
+            .padding(this.fsClockFloatingPadding())
             .position({ x: 0, y: (this.playerLayout().fsClockFloatPos === 'bottom_right' || this.playerLayout().fsClockFloatPos === 'bottom_left') ? '100%' : 0 })
             .translate({
               y: (this.playerLayout().fsClockFloatPos === 'bottom_right' || this.playerLayout().fsClockFloatPos === 'bottom_left')

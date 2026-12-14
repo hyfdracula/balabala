@@ -85,13 +85,15 @@ export function summarizeSearchPrefs(cfg: AppSettings): string {
 }
 
 export function summarizeMineDisplay(cfg: AppSettings, simpleMode: boolean): string {
+  const scCount: number = Array.isArray(cfg.mineShortcuts) ? cfg.mineShortcuts.length : 0;
+  const scText: string = scCount > 0 ? ('快捷 ' + scCount + ' 项') : '隐藏快捷';
   const modText: string = cfg.mineModules.length > 0
-    ? ('已选 ' + cfg.mineModules.length + ' 模块')
-    : '已隐藏全部模块';
+    ? ('模块 ' + cfg.mineModules.length + ' 项')
+    : '隐藏模块';
   if (simpleMode) {
-    return modText + ' · 简洁叠加';
+    return scText + ' · ' + modText + ' · 简洁叠加';
   }
-  return modText;
+  return scText + ' · ' + modText;
 }
 
 /**

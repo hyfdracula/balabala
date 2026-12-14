@@ -1202,7 +1202,7 @@ export struct SettingsPage {
                     SettingsLinkRow({
                       icon: $r('sys.symbol.slider_horizontal_2'),
                       title: '我的页显示设置',
-                      subtitle: '自定义底部模块与排序、稍后再看预览、消息中心入口与大会员徽标',
+                      subtitle: '自定义顶部快捷按钮与排序、底部模块排序、稍后再看预览、消息中心与大会员徽标',
                       valueText: summarizeMineDisplay(this.cfg, this.simpleSettingsMode),
                       onTap: () => {
                         this.stack.pushPathByName('settings_mine_display', null);

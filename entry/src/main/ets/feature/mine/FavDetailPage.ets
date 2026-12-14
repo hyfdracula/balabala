@@ -174,6 +174,7 @@ export struct FavDetailPage {
       if (ok) {
         Haptics.soft();
         this.items = this.items.filter((v: VideoCardItem) => v.aid !== item.aid);
+        AppStorage.setOrCreate('mineAssetsTick', Date.now());
         Toast.ok('已移出该收藏夹');
       } else {
         Toast.err('移除失败');
@@ -205,6 +206,7 @@ export struct FavDetailPage {
         this.items = this.items.filter((v: VideoCardItem) => ids.indexOf(v.aid) < 0);
         this.selectedAids = [];
         this.batchMode = false;
+        AppStorage.setOrCreate('mineAssetsTick', Date.now());
         Toast.ok('已批量移出 ' + ids.length + ' 个视频');
       } else {
         Toast.err('批量移出失败');
@@ -277,6 +279,7 @@ export struct FavDetailPage {
             if (ok) {
               this.folderTitle = t;
               this.editSheetOpen = false;
+              AppStorage.setOrCreate('mineAssetsTick', Date.now());
               Haptics.success();
               Toast.ok('收藏夹信息已更新');
             } else {
@@ -317,6 +320,7 @@ export struct FavDetailPage {
                     this.items = this.items.filter((v: VideoCardItem) => ids.indexOf(v.aid) < 0);
                     this.selectedAids = [];
                     this.batchMode = false;
+                    AppStorage.setOrCreate('mineAssetsTick', Date.now());
                     Haptics.success();
                     Toast.ok('已移动至「' + f.title + '」');
                   } else {
@@ -337,6 +341,7 @@ export struct FavDetailPage {
                   if (ok) {
                     this.selectedAids = [];
                     this.batchMode = false;
+                    AppStorage.setOrCreate('mineAssetsTick', Date.now());
                     Haptics.success();
                     Toast.ok('已复制到「' + f.title + '」');
                   } else {

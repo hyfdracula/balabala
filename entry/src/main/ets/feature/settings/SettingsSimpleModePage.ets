@@ -19,6 +19,7 @@ import {
   SimpleGroupSpec,
   SimpleItemSpec
 } from './SettingsRegistry';
+import { mineShortcutTitle, simpleMineIdToShortcutId } from '../mine/MineShortcutsConfig';
 import {
   SettingsBannerCard,
   SettingsDivider,
@@ -54,6 +55,7 @@ export struct SettingsSimpleModePage {
   @State private activeTab: string = 'settings';
   @State private settingsIds: string[] = PrefsStore.settings().simpleSettingsVisibleIds.slice();
   @State private mineIds: string[] = PrefsStore.settings().simpleMineVisibleIds.slice();
+  @State private mineShortcuts: string[] = PrefsStore.settings().mineShortcuts.slice();
   @State private mineModules: string[] = PrefsStore.settings().mineModules.slice();
   @State private hideMessageEntry: boolean = PrefsStore.settings().hideMessageEntry;
 
@@ -70,6 +72,7 @@ export struct SettingsSimpleModePage {
     const cfg: AppSettings = PrefsStore.settings();
     this.settingsIds = cfg.simpleSettingsVisibleIds.slice();
     this.mineIds = cfg.simpleMineVisibleIds.slice();
+    this.mineShortcuts = cfg.mineShortcuts.slice();
     this.mineModules = cfg.mineModules.slice();
     this.hideMessageEntry = cfg.hideMessageEntry;
     this.lastRev = this.settingsRev;
@@ -92,6 +95,7 @@ export struct SettingsSimpleModePage {
     PrefsStore.saveSettings(cfg);
     this.lastRev = AppStorage.get<number>('settingsRev') ?? this.settingsRev;
     const saved: AppSettings = PrefsStore.settings();
+    this.mineShortcuts = saved.mineShortcuts.slice();
     this.mineModules = saved.mineModules.slice();
     this.hideMessageEntry = saved.hideMessageEntry;
   }
@@ -133,6 +137,12 @@ export struct SettingsSimpleModePage {
       } else if (id === 'mine_message' && c.hideMessageEntry) {
         c.hideMessageEntry = false;
         syncNotice = '已同步关闭「隐藏消息中心入口」，消息按钮将恢复显示';
+      } else {
+        const scId: string = simpleMineIdToShortcutId(id);
+        if (scId !== '' && c.mineShortcuts.indexOf(scId) < 0) {
+          c.mineShortcuts = c.mineShortcuts.concat([scId]);
+          syncNotice = '已同步在「我的页显示设置」开启「' + mineShortcutTitle(scId) + '」快捷入口';
+        }
       }
     });
     if (syncNotice !== '') {
@@ -149,6 +159,10 @@ export struct SettingsSimpleModePage {
     }
     if (item.id === 'mine_favorites' && this.mineModules.indexOf('favorites') < 0) {
       return '当前「我的收藏」在「我的页显示设置」处于关闭状态；重新开启此处将同步启用';
+    }
+    const scId: string = simpleMineIdToShortcutId(item.id);
+    if (scId !== '' && this.mineShortcuts.indexOf(scId) < 0) {
+      return '当前「' + mineShortcutTitle(scId) + '」已在「我的页显示设置」顶部快捷入口关闭；重新开启此处将同步启用';
     }
     return item.subtitle ?? '';
   }
@@ -244,8 +258,8 @@ export struct SettingsSimpleModePage {
               SettingsBannerCard({
                 icon: $r('sys.symbol.info_circle'),
                 title: '与「我的页显示设置」的联动规则',
-                subtitle: '底部模块排序与其它扩展模块（历史/追番/离线/AI/笔记）在「我的页显示设置」管理；此处重新勾选消息中心、稍后再看或我的收藏时，将自动同步放行对应总开关。',
-                actionLabel: '模块排序',
+                subtitle: '顶部快捷按钮增删排序、底部模块排序与扩展模块均在「我的页显示设置」管理；此处重新勾选消息中心、快捷入口或稍后再看/收藏时，将自动同步放行对应总开关。',
+                actionLabel: '显示设置',
                 onAction: () => {
                   this.stack.pushPathByName('settings_mine_display', null);
                 }

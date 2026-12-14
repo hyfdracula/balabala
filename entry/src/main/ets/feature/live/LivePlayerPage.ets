@@ -6,7 +6,8 @@ import { HeroTransition } from '../../common/HeroTransition';
 import { InAppPipHandoff, InAppPipManager } from '../../common/InAppPip';
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
-import { SafeArea } from '../../common/SafeArea';
+import { parseCutoutSnapshot, SafeArea } from '../../common/SafeArea';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
@@ -51,6 +52,7 @@ import { PlayerCastSheetView } from '../player/PlayerCastSheet';
 import { PlayerDanmakuComposeSheetView } from '../player/PlayerDanmakuSheets';
 import {
   FsStatusItemFlags,
+  fsStatusItemCount,
   PlayerFsClockFloatingBadge,
   PlayerFsStatusModel,
   fsStatusResolveFlags,
@@ -58,6 +60,8 @@ import {
 } from '../player/PlayerFsStatus';
 import {
   computePlayerPanelMetrics,
+  FsClockFloatingInsets,
+  geoFsClockFloatingInsets,
   geoIsLandscapeFullscreen,
   geoIsWideSplitLayout,
   geoPortraitStageHeight,
@@ -122,6 +126,7 @@ export struct LivePlayerPage {
 
   @StorageLink('topInset') @Watch('onSystemInsetsChange') topInset: number = 40;
   @StorageLink('bottomInset') @Watch('onSystemInsetsChange') bottomInset: number = 20;
+  @StorageLink(StorageKeys.CUTOUT_BOUNDS_VP) cutoutBoundsVp: string = SafeArea.getCutoutBoundsVp();
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
@@ -491,6 +496,24 @@ export struct LivePlayerPage {
     return fsStatusResolveFlags(cfg.fullscreenClockShowTime, cfg.fullscreenClockShowBattery, cfg.fullscreenClockShowNetwork);
   }
 
+  private fsClockFloatingPosition(): Edges {
+    const layout = this.playbackRev >= 0 ? PrefsStore.settings().playerLayout : PrefsStore.settings().playerLayout;
+    const baseSide: number = this.isLandscapeFullscreen() ? resolveFsTopSidePad(true, layout) : 12;
+    const insets: FsClockFloatingInsets = geoFsClockFloatingInsets({
+      vp: this.viewportSnapshot(),
+      foldable: SafeArea.isFoldableDevice(),
+      cutout: parseCutoutSnapshot(this.cutoutBoundsVp),
+      itemCount: fsStatusItemCount(this.fsStatusFlags()),
+      wideBar: this.isLandscapeFullscreen(),
+      baseTopOverride: this.controlsVisible ? 56 : 12,
+      baseRightOverride: baseSide
+    });
+    return {
+      right: insets.right,
+      top: insets.top
+    };
+  }
+
   private syncFsStatusTimer(): void {
     const cfg: AppSettings = PrefsStore.settings();
     const enabled: boolean = this.isFullscreen && cfg.fullscreenClockMode !== 'off';
@@ -562,6 +585,9 @@ export struct LivePlayerPage {
     }
     this.isFullscreen = nextFs;
     AppStorage.setOrCreate('playerFullscreenActive', nextFs);
+    if (nextFs) {
+      SafeArea.refreshCutout();
+    }
     this.controlsVisible = true;
     const isPortraitStream: boolean = this.videoH > this.videoW * 1.05;
     void SafeArea.setFullscreenPlayer(nextFs, isPortraitStream, false, true);
@@ -2386,7 +2412,7 @@ export struct LivePlayerPage {
               showNetwork: this.fsStatusFlags().network,
               wideBar: this.isLandscapeFullscreen()
             })
-              .position({ right: this.isLandscapeFullscreen() ? 22 : 12, top: this.controlsVisible ? 56 : 12 })
+              .position(this.fsClockFloatingPosition())
               .hitTestBehavior(HitTestMode.None)
           }
 

@@ -6,12 +6,121 @@ import { hdrCapability } from '@kit.ArkGraphics2D';
 import { sensor } from '@kit.SensorServiceKit';
 import { AppCtx } from './AppCtx';
 import { DiagLog } from './DiagLog';
+import { StorageKeys } from './StorageKeys';
 
 const INSET_PREF_STORE: string = 'balabala_cfg';
 const GRAVITY_SAMPLE_INTERVAL_NS: number = 100000000; // 100ms (10Hz)
 const GRAVITY_STABLE_DEBOUNCE_MS: number = 320;
 
 export type DeviceGravityOrient = 'portrait' | 'landscape' | 'landscape_inverted';
+
+/** 窗口坐标系（vp）下的单个物理挖孔矩形。 */
+export interface CutoutRectVp {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/** 当前窗口四侧物理挖孔快照（vp，原点为当前窗口左上角；无挖孔侧宽高为 0）。 */
+export interface WindowCutoutSnapshot {
+  winW: number;
+  winH: number;
+  top: CutoutRectVp;
+  right: CutoutRectVp;
+  left: CutoutRectVp;
+  bottom: CutoutRectVp;
+}
+
+export function emptyCutoutRect(): CutoutRectVp {
+  return { left: 0, top: 0, width: 0, height: 0 };
+}
+
+function hasCutoutRect(r: CutoutRectVp): boolean {
+  return Number.isFinite(r.width) && Number.isFinite(r.height) && r.width > 0 && r.height > 0;
+}
+
+function formatCutoutRect(r: CutoutRectVp): string {
+  if (!hasCutoutRect(r)) {
+    return '0,0,0,0';
+  }
+  const l: number = Number.isFinite(r.left) ? Math.max(0, Math.floor(r.left)) : 0;
+  const t: number = Number.isFinite(r.top) ? Math.max(0, Math.floor(r.top)) : 0;
+  const w: number = Math.max(0, Math.ceil(r.width));
+  const h: number = Math.max(0, Math.ceil(r.height));
+  return l + ',' + t + ',' + w + ',' + h;
+}
+
+function parseCutoutRectToken(tok: string): CutoutRectVp {
+  const parts: string[] = tok.split(',');
+  if (parts.length !== 4) {
+    return emptyCutoutRect();
+  }
+  const l: number = Number(parts[0]);
+  const t: number = Number(parts[1]);
+  const w: number = Number(parts[2]);
+  const h: number = Number(parts[3]);
+  if (!Number.isFinite(l) || !Number.isFinite(t) || !Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
+    return emptyCutoutRect();
+  }
+  return {
+    left: Math.max(0, l),
+    top: Math.max(0, t),
+    width: w,
+    height: h
+  };
+}
+
+/** 序列化窗口物理挖孔快照为紧凑字符串，供 AppStorage 零抖动等值比对与跨页订阅；无挖孔返回空串。 */
+export function serializeCutoutSnapshot(snap: WindowCutoutSnapshot): string {
+  if (!Number.isFinite(snap.winW) || !Number.isFinite(snap.winH) || snap.winW <= 0 || snap.winH <= 0) {
+    return '';
+  }
+  if (!hasCutoutRect(snap.top) && !hasCutoutRect(snap.right) &&
+    !hasCutoutRect(snap.left) && !hasCutoutRect(snap.bottom)) {
+    return '';
+  }
+  return Math.round(snap.winW) + ',' + Math.round(snap.winH) + '|' +
+    formatCutoutRect(snap.top) + '|' +
+    formatCutoutRect(snap.right) + '|' +
+    formatCutoutRect(snap.left) + '|' +
+    formatCutoutRect(snap.bottom);
+}
+
+/** 反序列化 AppStorage 中存储的窗口物理挖孔快照；空串或异常格式返回 null。 */
+export function parseCutoutSnapshot(raw: string): WindowCutoutSnapshot | null {
+  if (raw === undefined || raw === null || raw === '') {
+    return null;
+  }
+  const segs: string[] = raw.split('|');
+  if (segs.length !== 5) {
+    return null;
+  }
+  const dims: string[] = segs[0].split(',');
+  if (dims.length !== 2) {
+    return null;
+  }
+  const winW: number = Number(dims[0]);
+  const winH: number = Number(dims[1]);
+  if (!Number.isFinite(winW) || !Number.isFinite(winH) || winW <= 0 || winH <= 0) {
+    return null;
+  }
+  const top: CutoutRectVp = parseCutoutRectToken(segs[1]);
+  const right: CutoutRectVp = parseCutoutRectToken(segs[2]);
+  const left: CutoutRectVp = parseCutoutRectToken(segs[3]);
+  const bottom: CutoutRectVp = parseCutoutRectToken(segs[4]);
+  if (!hasCutoutRect(top) && !hasCutoutRect(right) && !hasCutoutRect(left) && !hasCutoutRect(bottom)) {
+    return null;
+  }
+  return {
+    winW: winW,
+    winH: winH,
+    top: top,
+    right: right,
+    left: left,
+    bottom: bottom
+  };
+}
 
 /**
  * 窗口安全区、系统栏前景色、全屏横屏播放控制与软键盘避让管理。
@@ -70,6 +179,8 @@ export class SafeArea {
   private static settledInsetsTimer2: number = -1;
   private static bottomLeftCornerVp: number = 0;
   private static bottomRightCornerVp: number = 0;
+  private static lastCutoutBoundsVp: string = '';
+  private static cutoutInitialized: boolean = false;
   private static cachedDeviceType: string = '';
   private static cachedFoldableReady: boolean = false;
   private static cachedFoldable: boolean = false;
@@ -689,6 +800,7 @@ export class SafeArea {
         void SafeArea.syncSystemBarAsync(SafeArea.lastDark, SafeArea.lastBg, true);
       } else {
         SafeArea.syncWindowBackground('#000000', false);
+        SafeArea.refreshCutout(win);
         void SafeArea.setFullscreenSystemBars(win, true, false);
       }
     } else if (wasRotating && !SafeArea.shouldHideSystemBars()) {
@@ -697,6 +809,7 @@ export class SafeArea {
     } else if (wasRotating && SafeArea.shouldHideSystemBars()) {
       SafeArea.syncWindowBackground('#000000', false);
       SafeArea.refreshScreenCorners(win);
+      SafeArea.refreshCutout(win);
       void SafeArea.setFullscreenSystemBars(win, true, false);
     }
     if (SafeArea.pendingPostRotateOrient !== null) {
@@ -736,18 +849,28 @@ export class SafeArea {
       if (SafeArea.mainWin === null) {
         return;
       }
-      if (SafeArea.shouldHideSystemBars() || SafeArea.rotationInProgress) {
+      if (SafeArea.rotationInProgress) {
+        return;
+      }
+      // 物理挖孔区在全屏隐藏状态栏期间仍可能因折叠屏开合、旋转或窗口形态变化而迁移，需独立刷新挖孔快照而不触发全站 topInset 重排
+      if (opts.type === window.AvoidAreaType.TYPE_CUTOUT) {
+        SafeArea.refreshCutout(SafeArea.mainWin, opts.area);
+        if (!SafeArea.shouldHideSystemBars()) {
+          SafeArea.refreshInsets(SafeArea.mainWin);
+        }
+        return;
+      }
+      if (SafeArea.shouldHideSystemBars()) {
         return;
       }
       if (opts.type === window.AvoidAreaType.TYPE_SYSTEM ||
-        opts.type === window.AvoidAreaType.TYPE_CUTOUT ||
         opts.type === window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR) {
         SafeArea.refreshInsets(SafeArea.mainWin);
       }
     };
 
-  private static toVp(win: window.Window, px: number): number {
-    if (px <= 0) {
+  private static pxToVpRaw(win: window.Window, px: number): number {
+    if (!Number.isFinite(px) || px <= 0) {
       return 0;
     }
     try {
@@ -755,13 +878,106 @@ export class SafeArea {
       if (uiCtx !== undefined && uiCtx !== null) {
         const v: number = uiCtx.px2vp(px);
         if (Number.isFinite(v) && v > 0) {
-          return Math.ceil(v);
+          return v;
         }
       }
     } catch (_e) {
     }
     const fallback: number = AppCtx.px2vp(px);
-    return fallback > 0 ? Math.ceil(fallback) : Math.ceil(px / 3.25);
+    return fallback > 0 ? fallback : (px / 3.25);
+  }
+
+  private static toVp(win: window.Window, px: number): number {
+    if (px <= 0) {
+      return 0;
+    }
+    const raw: number = SafeArea.pxToVpRaw(win, px);
+    return raw > 0 ? Math.ceil(raw) : 0;
+  }
+
+  private static toCutoutRectVp(win: window.Window, rect: window.Rect | undefined): CutoutRectVp {
+    if (rect === undefined || rect === null ||
+      !Number.isFinite(rect.width) || !Number.isFinite(rect.height) ||
+      rect.width <= 0 || rect.height <= 0) {
+      return emptyCutoutRect();
+    }
+    const leftPx: number = Number.isFinite(rect.left) ? Math.max(0, rect.left) : 0;
+    const topPx: number = Number.isFinite(rect.top) ? Math.max(0, rect.top) : 0;
+    const rightPx: number = Math.max(leftPx, leftPx + rect.width);
+    const bottomPx: number = Math.max(topPx, topPx + rect.height);
+    const leftVp: number = Math.max(0, Math.floor(SafeArea.pxToVpRaw(win, leftPx)));
+    const topVp: number = Math.max(0, Math.floor(SafeArea.pxToVpRaw(win, topPx)));
+    const rightVp: number = Math.ceil(SafeArea.pxToVpRaw(win, rightPx));
+    const bottomVp: number = Math.ceil(SafeArea.pxToVpRaw(win, bottomPx));
+    return {
+      left: leftVp,
+      top: topVp,
+      width: Math.max(0, rightVp - leftVp),
+      height: Math.max(0, bottomVp - topVp)
+    };
+  }
+
+  /** 刷新当前窗口坐标系下的物理挖孔快照（支持全屏态独立刷新，用于折叠屏全屏常驻状态信息避让摄像头开孔） */
+  static refreshCutout(win?: window.Window, areaHint?: window.AvoidArea): void {
+    const targetWin: window.Window | null = win !== undefined ? win : SafeArea.mainWin;
+    if (targetWin === null) {
+      return;
+    }
+    if (SafeArea.isWindowOffscreenTop(targetWin)) {
+      return;
+    }
+    try {
+      const area: window.AvoidArea = areaHint !== undefined
+        ? areaHint
+        : targetWin.getWindowAvoidArea(window.AvoidAreaType.TYPE_CUTOUT);
+      let winW: number = 0;
+      let winH: number = 0;
+      try {
+        const rect: window.Rect = targetWin.getWindowProperties().windowRect;
+        if (rect !== undefined && rect.width > 0 && rect.height > 0) {
+          winW = Math.round(SafeArea.pxToVpRaw(targetWin, rect.width));
+          winH = Math.round(SafeArea.pxToVpRaw(targetWin, rect.height));
+        }
+      } catch (_we) {
+      }
+      if (winW <= 0 || winH <= 0) {
+        winW = AppStorage.get<number>('playerWinWidthVp') ?? AppStorage.get<number>('winWidthVp') ?? 0;
+        winH = AppStorage.get<number>('playerWinHeightVp') ?? AppStorage.get<number>('winHeightVp') ?? 0;
+      }
+      if (winW <= 0 || winH <= 0) {
+        return;
+      }
+      const snap: WindowCutoutSnapshot = {
+        winW: winW,
+        winH: winH,
+        top: area !== undefined ? SafeArea.toCutoutRectVp(targetWin, area.topRect) : emptyCutoutRect(),
+        right: area !== undefined ? SafeArea.toCutoutRectVp(targetWin, area.rightRect) : emptyCutoutRect(),
+        left: area !== undefined ? SafeArea.toCutoutRectVp(targetWin, area.leftRect) : emptyCutoutRect(),
+        bottom: area !== undefined ? SafeArea.toCutoutRectVp(targetWin, area.bottomRect) : emptyCutoutRect()
+      };
+      const serialized: string = serializeCutoutSnapshot(snap);
+      const changed: boolean = !SafeArea.cutoutInitialized || SafeArea.lastCutoutBoundsVp !== serialized;
+      SafeArea.cutoutInitialized = true;
+      SafeArea.lastCutoutBoundsVp = serialized;
+      if (AppStorage.get<string>(StorageKeys.CUTOUT_BOUNDS_VP) !== serialized) {
+        AppStorage.setOrCreate(StorageKeys.CUTOUT_BOUNDS_VP, serialized);
+      }
+      if (changed) {
+        DiagLog.record('CUTOUT', 'bounds=' + (serialized !== '' ? serialized : 'none'));
+      }
+    } catch (_e) {
+    }
+  }
+
+  static getCutoutBoundsVp(): string {
+    if (!SafeArea.cutoutInitialized && SafeArea.mainWin !== null) {
+      SafeArea.refreshCutout(SafeArea.mainWin);
+    }
+    const stored: string | undefined = AppStorage.get<string>(StorageKeys.CUTOUT_BOUNDS_VP);
+    if (stored !== undefined) {
+      return stored;
+    }
+    return SafeArea.lastCutoutBoundsVp;
   }
 
   /** 判定全屏主窗口是否处于系统画中画/切后台挂起的负 Y 离屏暂存位置（此时窗口坐标下的 topRect.top 会被整体平移放大） */
@@ -815,14 +1031,22 @@ export class SafeArea {
     SafeArea.clearSettledInsetsTimers();
     SafeArea.settledInsetsTimer1 = setTimeout(() => {
       SafeArea.settledInsetsTimer1 = -1;
-      if (SafeArea.mainWin !== null && !SafeArea.shouldHideSystemBars() && !SafeArea.rotationInProgress) {
-        SafeArea.refreshInsets(SafeArea.mainWin);
+      if (SafeArea.mainWin !== null && !SafeArea.rotationInProgress) {
+        if (SafeArea.shouldHideSystemBars()) {
+          SafeArea.refreshCutout(SafeArea.mainWin);
+        } else {
+          SafeArea.refreshInsets(SafeArea.mainWin);
+        }
       }
     }, 180);
     SafeArea.settledInsetsTimer2 = setTimeout(() => {
       SafeArea.settledInsetsTimer2 = -1;
-      if (SafeArea.mainWin !== null && !SafeArea.shouldHideSystemBars() && !SafeArea.rotationInProgress) {
-        SafeArea.refreshInsets(SafeArea.mainWin);
+      if (SafeArea.mainWin !== null && !SafeArea.rotationInProgress) {
+        if (SafeArea.shouldHideSystemBars()) {
+          SafeArea.refreshCutout(SafeArea.mainWin);
+        } else {
+          SafeArea.refreshInsets(SafeArea.mainWin);
+        }
       }
     }, 450);
   }
@@ -830,6 +1054,9 @@ export class SafeArea {
   static refreshInsets(win: window.Window, forceWrite: boolean = false): void {
     // 全屏态/纯净沉浸系统栏已隐藏或旋转在途时跳过避让区抖动回写，避免横竖屏旋转期间触发全站 40+ topInset/bottomInset 订阅者无谓重排
     if (!forceWrite && (SafeArea.shouldHideSystemBars() || SafeArea.rotationInProgress)) {
+      if (SafeArea.shouldHideSystemBars() && !SafeArea.rotationInProgress) {
+        SafeArea.refreshCutout(win);
+      }
       return;
     }
     // 系统画中画退后台/还原动画过渡中主窗口会被挂在负 Y 离屏位置，此时避让区坐标失真，延后待主窗口归位后再采
@@ -883,6 +1110,7 @@ export class SafeArea {
       AppStorage.setOrCreate('bottomInset', botVp);
     }
     SafeArea.refreshScreenCorners(win, botVp);
+    SafeArea.refreshCutout(win);
     if ((rawTop > 0 || rawBot > 0) && !SafeArea.shouldHideSystemBars() && !SafeArea.rotationInProgress) {
       SafeArea.persistInsets(topVp, botVp, sysBarVp);
     }
@@ -1126,6 +1354,8 @@ export class SafeArea {
     SafeArea.clearSettledInsetsTimers();
     SafeArea.stopGravityRotationWatch();
     SafeArea.fullscreenReqSeq += 1;
+    SafeArea.lastCutoutBoundsVp = '';
+    SafeArea.cutoutInitialized = false;
     SafeArea.mainWin = null;
   }
 
@@ -1208,6 +1438,11 @@ export class SafeArea {
       orient !== window.Orientation.AUTO_ROTATION &&
       orient !== window.Orientation.UNSPECIFIED &&
       orient !== window.Orientation.FOLLOW_DESKTOP;
+  }
+
+  /** 判定当前硬件是否为折叠屏设备（不含直板手机、平板与 2in1；复用进程级缓存避免每帧跨 IPC 查询） */
+  static isFoldableDevice(): boolean {
+    return SafeArea.resolvedIsFoldable();
   }
 
   /** 判定当前设备是否为平板 / 2in1 桌面形态（不含手机与各类折叠屏） */
@@ -1583,6 +1818,7 @@ export class SafeArea {
       return;
     }
     await SafeArea.syncKeepScreenOnAsync(true);
+    SafeArea.refreshCutout(win);
     if (!isFullscreen && reqSeq === SafeArea.fullscreenReqSeq && SafeArea.mainWin === win) {
       SafeArea.syncWindowBackground(SafeArea.appThemeBg, false);
       SafeArea.refreshInsets(win, true);
@@ -1724,6 +1960,9 @@ export class SafeArea {
       return;
     }
     await SafeArea.syncKeepScreenOnAsync(true);
+    if (fullscreen && !SafeArea.rotationInProgress) {
+      SafeArea.refreshCutout(win);
+    }
     if (deferredOrientAlign !== null && !SafeArea.rotationInProgress) {
       const targetAlign: window.Orientation = deferredOrientAlign;
       SafeArea.postRotateOrientTimer = setTimeout(() => {

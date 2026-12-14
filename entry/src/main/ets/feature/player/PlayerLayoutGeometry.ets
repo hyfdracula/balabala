@@ -12,9 +12,11 @@ import {
 import {
   FS_TOP_PAD_MAX,
   FS_TOP_PAD_MIN,
+  FsClockFloatCorner,
   PORTRAIT_FS_TOP_OFFSET_MAX,
   PORTRAIT_FS_TOP_OFFSET_MIN
 } from './PlayerControlLayout';
+import { CutoutRectVp, WindowCutoutSnapshot } from '../../common/SafeArea';
 
 export {
   WIDE_SPLIT_DEFAULT_RATIO,
@@ -430,6 +432,234 @@ export function geoTopControlsBarPadTop(
 
 export function geoSafeWindowHeight(vp: PlayerViewport, fallback: number): number {
   return safeWinH(vp, fallback);
+}
+
+/** 全屏常驻状态胶囊（时间 / 网络 / 电量）避让计算入参。 */
+export interface FsClockFloatingInsetsInput {
+  vp: PlayerViewport;
+  /** 是否为折叠屏设备（`SafeArea.isFoldableDevice()`）；非折叠屏保持既有布局不变 */
+  foldable: boolean;
+  /** 当前窗口坐标系下的物理挖孔快照（来自 `SafeArea` 订阅 `TYPE_CUTOUT`） */
+  cutout: WindowCutoutSnapshot | null;
+  /** 胶囊显示项数量（1~3），用于估算胶囊宽度判断是否与顶边挖孔相交 */
+  itemCount: number;
+  /** 是否启用宽屏胶囊样式（对应 `PlayerFsClockFloatingBadge.wideBar`） */
+  wideBar: boolean;
+  /** 可选自定义基础 top 偏移（供 #400 自定义距边距离或直播间控制栏显露态复用） */
+  baseTopOverride?: number;
+  /** 可选自定义基础水平距边偏移（供 #400 自定义全屏顶栏左右边距复用） */
+  baseRightOverride?: number;
+}
+
+/** 全屏常驻右上角状态胶囊最终避让偏移（vp）。 */
+export interface FsClockFloatingInsets {
+  top: number;
+  right: number;
+}
+
+/** 支持 #400 四角停靠（top_right / top_left / bottom_right / bottom_left）与 #411 折叠屏挖孔避让的统一入参。 */
+export interface FsClockFloatingCornerInput {
+  vp: PlayerViewport;
+  foldable: boolean;
+  cutout: WindowCutoutSnapshot | null;
+  itemCount: number;
+  wideBar: boolean;
+  corner: FsClockFloatCorner;
+  baseTopOverride?: number;
+  baseSideOverride?: number;
+}
+
+/** 四角停靠态最终水平与顶部避让内边距（vp）。 */
+export interface FsClockFloatingCornerInsets {
+  top: number;
+  left: number;
+  right: number;
+}
+
+function estimateFsClockFloatingWidth(itemCount: number, wideBar: boolean): number {
+  const count: number = Math.max(1, Math.min(3, Math.round(itemCount)));
+  if (count === 1) {
+    return wideBar ? 96 : 88;
+  }
+  if (count === 2) {
+    return wideBar ? 170 : 154;
+  }
+  return wideBar ? 240 : 216;
+}
+
+function isCutoutSnapshotFreshForVp(snap: WindowCutoutSnapshot, vp: PlayerViewport): boolean {
+  if (!Number.isFinite(snap.winW) || !Number.isFinite(snap.winH) || snap.winW <= 100 || snap.winH <= 100) {
+    return false;
+  }
+  // 折叠/旋转瞬间若挖孔快照仍停留在上一个屏幕形态尺寸，跳过本次以避免把旧外屏坐标错套到内屏
+  if (vp.winW > 100 && vp.winH > 100 &&
+    (Math.abs(snap.winW - vp.winW) > 80 || Math.abs(snap.winH - vp.winH) > 80)) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * 计算全屏常驻右上角状态胶囊的顶部与右侧安全偏移（vp）：
+ * - 非折叠屏（直板机 / 平板 / 2in1）严格维持原有位置，不做额外偏移；
+ * - 折叠屏（如 Pura X Max / Mate X 系列展开态）基于 `TYPE_CUTOUT` 实际窗口坐标做 2D 相交判定：
+ *   1. 若挖孔位于右上角且紧邻右侧边缘，优先向左让出挖孔宽度 + 8vp 间距，使胶囊稳居顶部边带且不压入视频正文；
+ *   2. 若挖孔距离右侧较远、为整行顶边避让带或屏幕剩余宽度不足，则向下退让至挖孔下方 + 8vp；
+ *   3. 若当前朝向/窗口形态下挖孔不与右上角胶囊相交（如外屏中置挖孔、旋转 180° 后摄像头转至左下角、悬浮窗未触及挖孔），保持默认位置零冗余偏移。
+ */
+export function geoFsClockFloatingInsets(input: FsClockFloatingInsetsInput): FsClockFloatingInsets {
+  const landscape: boolean = geoIsLandscapeFullscreen(input.vp);
+  const baseTop: number = input.baseTopOverride !== undefined
+    ? input.baseTopOverride
+    : (geoTopOverlaySafePad(input.vp) + (landscape ? 10 : 6));
+  const baseRight: number = input.baseRightOverride !== undefined
+    ? input.baseRightOverride
+    : (landscape ? 22 : 12);
+
+  if (!input.foldable || !input.vp.isFullscreen || input.cutout === null) {
+    return { top: baseTop, right: baseRight };
+  }
+
+  const snap: WindowCutoutSnapshot = input.cutout;
+  if (!isCutoutSnapshotFreshForVp(snap, input.vp)) {
+    return { top: baseTop, right: baseRight };
+  }
+
+  const winW: number = snap.winW;
+  const winH: number = snap.winH;
+  const badgeW: number = estimateFsClockFloatingWidth(input.itemCount, input.wideBar);
+  const badgeH: number = input.wideBar ? 28 : 24;
+  const clearGap: number = 8;
+  const maxRightShift: number = Math.min(136, Math.round(winW * 0.24));
+
+  let curTop: number = baseTop;
+  let curRight: number = baseRight;
+  const rects: CutoutRectVp[] = [snap.top, snap.right, snap.left, snap.bottom];
+
+  for (let i = 0; i < rects.length; i++) {
+    const r: CutoutRectVp = rects[i];
+    if (!Number.isFinite(r.width) || !Number.isFinite(r.height) || r.width <= 0 || r.height <= 0) {
+      continue;
+    }
+    const rLeft: number = Math.max(0, Number.isFinite(r.left) ? r.left : 0);
+    const rTop: number = Math.max(0, Number.isFinite(r.top) ? r.top : 0);
+    const rRight: number = Math.min(winW, rLeft + r.width);
+    const rBottom: number = Math.min(winH, rTop + r.height);
+    if (rRight <= rLeft || rBottom <= rTop) {
+      continue;
+    }
+
+    const badgeRight: number = winW - curRight;
+    const badgeLeft: number = badgeRight - badgeW;
+    const badgeTop: number = curTop;
+    const badgeBottom: number = curTop + badgeH;
+
+    const overlapsX: boolean = (badgeRight + clearGap) > rLeft && (badgeLeft - clearGap) < rRight;
+    const overlapsY: boolean = (badgeBottom + clearGap) > rTop && (badgeTop - clearGap) < rBottom;
+    if (!overlapsX || !overlapsY) {
+      continue;
+    }
+
+    const shiftLeftRight: number = Math.ceil(winW - rLeft) + clearGap;
+    const canShiftLeft: boolean = shiftLeftRight <= maxRightShift && (winW - shiftLeftRight - badgeW) >= 48;
+    if (canShiftLeft) {
+      curRight = Math.max(curRight, shiftLeftRight);
+    } else {
+      const shiftDownTop: number = Math.min(Math.max(baseTop, 96), Math.ceil(rBottom) + clearGap);
+      curTop = Math.max(curTop, shiftDownTop);
+    }
+  }
+
+  return { top: curTop, right: curRight };
+}
+
+/**
+ * 统一融合 #400 四角停靠自定义与 #411 折叠屏摄像头挖孔避让：
+ * - `top_right`：复用 `geoFsClockFloatingInsets` 优先向左让出右上角开孔；
+ * - `top_left`：对称检测左上角物理开孔，优先向右让出开孔宽度 + 8vp，超限时下移；
+ * - `bottom_right` / `bottom_left`：顶部内边距归零，避免受顶边挖孔干扰底角定位。
+ */
+export function geoFsClockFloatingCornerInsets(input: FsClockFloatingCornerInput): FsClockFloatingCornerInsets {
+  const landscape: boolean = geoIsLandscapeFullscreen(input.vp);
+  const baseSide: number = input.baseSideOverride !== undefined
+    ? input.baseSideOverride
+    : (landscape ? 22 : 12);
+
+  if (input.corner === 'bottom_right' || input.corner === 'bottom_left') {
+    return { top: 0, left: baseSide, right: baseSide };
+  }
+
+  if (input.corner === 'top_right') {
+    const tr: FsClockFloatingInsets = geoFsClockFloatingInsets({
+      vp: input.vp,
+      foldable: input.foldable,
+      cutout: input.cutout,
+      itemCount: input.itemCount,
+      wideBar: input.wideBar,
+      baseTopOverride: input.baseTopOverride,
+      baseRightOverride: baseSide
+    });
+    return { top: tr.top, left: baseSide, right: tr.right };
+  }
+
+  // top_left: 对称执行左上角折叠屏摄像头开孔避让
+  const baseTop: number = input.baseTopOverride !== undefined
+    ? input.baseTopOverride
+    : (geoTopOverlaySafePad(input.vp) + (landscape ? 10 : 6));
+  if (!input.foldable || !input.vp.isFullscreen || input.cutout === null) {
+    return { top: baseTop, left: baseSide, right: baseSide };
+  }
+  const snap: WindowCutoutSnapshot = input.cutout;
+  if (!isCutoutSnapshotFreshForVp(snap, input.vp)) {
+    return { top: baseTop, left: baseSide, right: baseSide };
+  }
+
+  const winW: number = snap.winW;
+  const winH: number = snap.winH;
+  const badgeW: number = estimateFsClockFloatingWidth(input.itemCount, input.wideBar);
+  const badgeH: number = input.wideBar ? 28 : 24;
+  const clearGap: number = 8;
+  const maxLeftShift: number = Math.min(136, Math.round(winW * 0.24));
+
+  let curTop: number = baseTop;
+  let curLeft: number = baseSide;
+  const rects: CutoutRectVp[] = [snap.top, snap.left, snap.right, snap.bottom];
+
+  for (let i = 0; i < rects.length; i++) {
+    const r: CutoutRectVp = rects[i];
+    if (!Number.isFinite(r.width) || !Number.isFinite(r.height) || r.width <= 0 || r.height <= 0) {
+      continue;
+    }
+    const rLeft: number = Math.max(0, Number.isFinite(r.left) ? r.left : 0);
+    const rTop: number = Math.max(0, Number.isFinite(r.top) ? r.top : 0);
+    const rRight: number = Math.min(winW, rLeft + r.width);
+    const rBottom: number = Math.min(winH, rTop + r.height);
+    if (rRight <= rLeft || rBottom <= rTop) {
+      continue;
+    }
+
+    const badgeLeft: number = curLeft;
+    const badgeRight: number = curLeft + badgeW;
+    const badgeTop: number = curTop;
+    const badgeBottom: number = curTop + badgeH;
+
+    const overlapsX: boolean = (badgeRight + clearGap) > rLeft && (badgeLeft - clearGap) < rRight;
+    const overlapsY: boolean = (badgeBottom + clearGap) > rTop && (badgeTop - clearGap) < rBottom;
+    if (!overlapsX || !overlapsY) {
+      continue;
+    }
+
+    const shiftRightLeft: number = Math.ceil(rRight) + clearGap;
+    const canShiftRight: boolean = shiftRightLeft <= maxLeftShift && (winW - shiftRightLeft - badgeW) >= 48;
+    if (canShiftRight) {
+      curLeft = Math.max(curLeft, shiftRightLeft);
+    } else {
+      const shiftDownTop: number = Math.min(Math.max(baseTop, 96), Math.ceil(rBottom) + clearGap);
+      curTop = Math.max(curTop, shiftDownTop);
+    }
+  }
+
+  return { top: curTop, left: curLeft, right: baseSide };
 }
 
 /**

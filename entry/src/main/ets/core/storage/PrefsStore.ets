@@ -29,6 +29,11 @@ import {
   normalizePlayerControlLayout
 } from '../../feature/player/PlayerControlLayout';
 import { normalizeSubReplySortMode } from '../comment/CommentThreadHelpers';
+import {
+  ALL_MINE_SHORTCUTS,
+  DEFAULT_MINE_SHORTCUTS,
+  normalizeMineShortcuts
+} from '../../feature/mine/MineShortcutsConfig';
 import { mergeRestoredWebDavConfig, WebDavRestoredConfig } from '../net/WebDavPathHelper';
 import { publishThemeAppearancePatch } from '../../common/ThemeAppearance';
 import { computeChangedPrefsDomains, PrefsDomainChanges } from './PrefsDomains';
@@ -219,6 +224,8 @@ export const ALL_MINE_MODULES: string[] = [
   'ai_summary',
   'notes'
 ];
+
+export { ALL_MINE_SHORTCUTS, DEFAULT_MINE_SHORTCUTS } from '../../feature/mine/MineShortcutsConfig';
 
 interface AuthBackupPayload {
   cookies: Record<string, string>;
@@ -576,6 +583,7 @@ export interface AppSettings extends DockCustomSnapshot {
   // 我的页自定义
   mineShowWatchLaterPreview: boolean;
   mineCardOrder: string[]; // ['bento', 'history', 'watch_later', 'favorites']
+  mineShortcuts: string[]; // subset & order of ALL_MINE_SHORTCUTS（默认 ['history', 'offline', 'ai_summary', 'notes']）
   mineModules: string[]; // subset & order of ALL_MINE_MODULES（默认 ['watch_later', 'favorites']）
 
   // 搜索与过滤
@@ -916,6 +924,7 @@ export function defaultAppSettings(): AppSettings {
 
     mineShowWatchLaterPreview: true,
     mineCardOrder: ['bento', 'history', 'watch_later', 'favorites'],
+    mineShortcuts: DEFAULT_MINE_SHORTCUTS.slice(),
     mineModules: DEFAULT_MINE_MODULES.slice(),
 
     hideSearchDiscover: false,
@@ -1860,6 +1869,10 @@ export class PrefsStore {
           }
           out.mineCardOrder = validOrder;
         }
+        const rawMineShortcuts = parsed['mineShortcuts'];
+        if (Array.isArray(rawMineShortcuts)) {
+          out.mineShortcuts = normalizeMineShortcuts(rawMineShortcuts);
+        }
         const rawMineModules = parsed['mineModules'];
         if (Array.isArray(rawMineModules)) {
           const cleanMods: string[] = [];
@@ -2188,6 +2201,7 @@ export class PrefsStore {
       next.homeRefreshDivider = false;
     }
     next.subReplySortMode = normalizeSubReplySortMode(next.subReplySortMode);
+    next.mineShortcuts = normalizeMineShortcuts(next.mineShortcuts);
     next.audioMiniRightYRatio = Number.isFinite(next.audioMiniRightYRatio)
       ? Math.max(0, Math.min(1, Math.round(next.audioMiniRightYRatio * 1000) / 1000))
       : 0.12;
@@ -2283,6 +2297,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('showVipBadge', cfg.showVipBadge);
     AppStorage.setOrCreate('simpleSettingsMode', cfg.simpleSettingsMode);
     AppStorage.setOrCreate('simpleMineShowMessage', cfg.simpleMineVisibleIds.indexOf('mine_message') >= 0);
+    AppStorage.setOrCreate(StorageKeys.MINE_SHORTCUTS_KEY, normalizeMineShortcuts(cfg.mineShortcuts).join(','));
     AppStorage.setOrCreate('showRcmdReason', cfg.showRcmdReason);
     AppStorage.setOrCreate('showAiContentLabel', cfg.showAiContentLabel);
     AppStorage.setOrCreate('pureBlackDark', cfg.pureBlackDark);

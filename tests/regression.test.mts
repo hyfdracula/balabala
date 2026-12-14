@@ -12,11 +12,39 @@
  * 5. PlayerPureHelpers + PlayerModels + Motion: seek delta curve, Hero flyer transform, panel tabs visibility, BloomWaveTracker stagger.
  */
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
+
+import {
+  aes128CbcDecryptPkcs7,
+  aes128CbcEncryptPkcs7,
+  appendNirvanaUriMarker,
+  base64UrlDecode,
+  BILI_NIRVANA_URN_V3,
+  buildBiliProjectionJsonObject,
+  buildNvaHandshakeRequest,
+  buildNvaPlayUrlPayload,
+  decideCastChannelPlan,
+  deflateRawStored,
+  encodeBiliProjectionExt,
+  encodeNvaCommandFrame,
+  encodeNvaPingFrame,
+  encodeNvaReplyFrame,
+  generateNvaClientUuid,
+  generateNvaSessionId,
+  NVA_PROJECTION_PATH,
+  NvaFrameStreamParser,
+  parseNirvanaPlayInfoContent,
+  parseNvaHandshakeResponse,
+  parseUpnpDeviceDescriptionXml,
+  resolveDlnaControlUrl,
+  stripNirvanaUriMarker,
+  utf8EncodeBytes
+} from '../entry/src/main/ets/core/cast/BiliCastProtocol.ets';
 
 import {
   BILI_GRPC_BASE,
@@ -129,7 +157,12 @@ import {
   resolveLiveQualityOptions
 } from '../entry/src/main/ets/feature/live/LivePlayerHelpers.ets';
 import { PlayerSessionScope, TimerBag, TimerScheduler } from '../entry/src/main/ets/feature/player/PlayerSessionScope.ets';
-import { SafeArea } from '../entry/src/main/ets/common/SafeArea.ets';
+import {
+  emptyCutoutRect,
+  parseCutoutSnapshot,
+  SafeArea,
+  serializeCutoutSnapshot
+} from '../entry/src/main/ets/common/SafeArea.ets';
 import { StorageKeys } from '../entry/src/main/ets/common/StorageKeys.ets';
 import {
   buildThemeAppearanceSnapshot,
@@ -219,6 +252,8 @@ import {
   geoEffectiveStageH,
   geoEffectiveStageW,
   geoFormatSplitRatioText,
+  geoFsClockFloatingCornerInsets,
+  geoFsClockFloatingInsets,
   geoIsBottomDualColumnEligible,
   geoIsCompactPanelHeight,
   geoIsCompactSplitPanelRaw,
@@ -344,6 +379,29 @@ import {
   normalizeExitConfirmMode
 } from '../entry/src/main/ets/common/ExitConfirmPolicy.ets';
 import { matchSettingsSearchRank, SETTINGS_SEARCH_INDEX } from '../entry/src/main/ets/feature/settings/SettingsRegistry.ets';
+import {
+  ALL_MINE_SHORTCUTS,
+  chunkMineShortcutRows,
+  DEFAULT_MINE_SHORTCUTS,
+  formatMineShortcutCountDisplay,
+  MINE_SHORTCUT_AI,
+  MINE_SHORTCUT_BANGUMI,
+  MINE_SHORTCUT_FAVORITES,
+  MINE_SHORTCUT_FOLLOWING,
+  MINE_SHORTCUT_HISTORY,
+  MINE_SHORTCUT_MESSAGES,
+  MINE_SHORTCUT_NOTES,
+  MINE_SHORTCUT_OFFLINE,
+  MINE_SHORTCUT_WATCH_LATER,
+  moveMineShortcut,
+  normalizeMineShortcuts,
+  orderedMineShortcutIds,
+  resolveMineShortcutColumns,
+  resolveVisibleMineShortcuts,
+  simpleMineIdToShortcutId,
+  sumFavoriteMediaCounts,
+  toggleMineShortcut
+} from '../entry/src/main/ets/feature/mine/MineShortcutsConfig.ets';
 import { LivePanelDataStore, PlayerPanelDataStore } from '../entry/src/main/ets/feature/player/PlayerPanelDataStore.ets';
 import {
   computePlayerPanelMetrics,
@@ -1406,8 +1464,6 @@ const STALE_ASYNC_ALLOWLIST: Set<string> = new Set<string>([
   'listen/ListenTabPage.ets::loadRadioLives',
   'listen/ListenTabPage.ets::loadWatchLater',
   'mine/FavDetailPage.ets::loadAllRemaining',
-  'mine/MineTabPage.ets::loadBangumiPreview',
-  'mine/MineTabPage.ets::refreshWatchLaterCount',
   'mine/WatchLaterPage.ets::load',
   'mine/WhisperChatPage.ets::loadMessages',
   'settings/SettingsFeedbackPage.ets::loadMine'
@@ -4711,5 +4767,737 @@ describe('Suite 36: Home Refresh Row Count & New/Old Content Divider (#402)', ()
     }
     assert.equal(feedCanvasSrc.includes("'home_rcmd_refresh_divider'"), true, 'HomeFeedCanvas missing home_rcmd_refresh_divider anchor');
     assert.equal(feedCanvasSrc.includes('resolveHomeRefreshBatchCount('), true, 'HomeFeedCanvas must delegate batch count to resolveHomeRefreshBatchCount');
+  });
+});
+
+// ============================================================================
+// Suite 37: Foldable Fullscreen Status Cutout Avoidance x #400 4-Corner x #408 Multi-Window (#411)
+// ============================================================================
+describe('Suite 37: Foldable Fullscreen Status Cutout Avoidance x #400 4-Corner x #408 Multi-Window (#411)', () => {
+  it('round-trips WindowCutoutSnapshot serialization and safely rejects empty or malformed payloads', () => {
+    const emptySnap = {
+      winW: 939,
+      winH: 664,
+      top: emptyCutoutRect(),
+      right: emptyCutoutRect(),
+      left: emptyCutoutRect(),
+      bottom: emptyCutoutRect()
+    };
+    assert.equal(serializeCutoutSnapshot(emptySnap), '');
+    assert.equal(parseCutoutSnapshot(''), null);
+    assert.equal(parseCutoutSnapshot('bad|payload'), null);
+    assert.equal(parseCutoutSnapshot('0,664|888,10,22,22|0,0,0,0|0,0,0,0|0,0,0,0'), null);
+    assert.equal(parseCutoutSnapshot('939,664|0,0,0,0|0,0,0,0|0,0,0,0|0,0,0,0'), null);
+
+    const snap = {
+      winW: 939,
+      winH: 664,
+      top: { left: 888, top: 10, width: 22, height: 22 },
+      right: emptyCutoutRect(),
+      left: emptyCutoutRect(),
+      bottom: emptyCutoutRect()
+    };
+    const encoded = serializeCutoutSnapshot(snap);
+    assert.equal(encoded, '939,664|888,10,22,22|0,0,0,0|0,0,0,0|0,0,0,0');
+    assert.deepEqual(parseCutoutSnapshot(encoded), snap);
+  });
+
+  it('shifts Pura X Max unfolded top-right floating badge left of the camera for both topRect and rightRect classifications', () => {
+    const pxmVp = makeVp({ winW: 939, winH: 664, stageW: 939, stageH: 664, isFullscreen: true, largeScreen: true });
+
+    // Case A: HarmonyOS classifies top-right punch-hole in topRect
+    const topRectCutout = {
+      winW: 939,
+      winH: 664,
+      top: { left: 888, top: 10, width: 22, height: 22 },
+      right: emptyCutoutRect(),
+      left: emptyCutoutRect(),
+      bottom: emptyCutoutRect()
+    };
+    const resTop1 = geoFsClockFloatingInsets({ vp: pxmVp, foldable: true, cutout: topRectCutout, itemCount: 1, wideBar: true });
+    assert.equal(resTop1.top, 10);
+    assert.equal(resTop1.right, 59); // (939 - 888) + 8 = 59 -> badge right edge at 880, 8vp left of camera 888
+    assert.ok(939 - resTop1.right <= topRectCutout.top.left - 8);
+
+    const resTop3 = geoFsClockFloatingInsets({ vp: pxmVp, foldable: true, cutout: topRectCutout, itemCount: 3, wideBar: true });
+    assert.equal(resTop3.top, 10);
+    assert.equal(resTop3.right, 59);
+
+    // Case B: HarmonyOS classifies near-edge top-right punch-hole in rightRect
+    const rightRectCutout = {
+      winW: 939,
+      winH: 664,
+      top: emptyCutoutRect(),
+      right: { left: 904, top: 14, width: 22, height: 22 },
+      left: emptyCutoutRect(),
+      bottom: emptyCutoutRect()
+    };
+    const resRight = geoFsClockFloatingInsets({ vp: pxmVp, foldable: true, cutout: rightRectCutout, itemCount: 2, wideBar: true });
+    assert.equal(resRight.top, 10);
+    assert.equal(resRight.right, 43); // (939 - 904) + 8 = 43 -> badge right edge at 896, 8vp left of camera 904
+    assert.ok(939 - resRight.right <= rightRectCutout.right.left - 8);
+  });
+
+  it('handles Mate X unfolded landscape/portrait, far-from-edge cutouts, full-width strips, and rotation cleanly', () => {
+    // Mate X landscape with camera at 3/4 width (far from right edge):
+    const mateLand = makeVp({ winW: 780, winH: 710, stageW: 780, stageH: 710, isFullscreen: true, largeScreen: true });
+    const farCamera = {
+      winW: 780,
+      winH: 710,
+      top: { left: 574, top: 10, width: 22, height: 22 },
+      right: emptyCutoutRect(),
+      left: emptyCutoutRect(),
+      bottom: emptyCutoutRect()
+    };
+    assert.deepEqual(
+      geoFsClockFloatingInsets({ vp: mateLand, foldable: true, cutout: farCamera, itemCount: 1, wideBar: true }),
+      { top: 10, right: 22 }
+    );
+    assert.deepEqual(
+      geoFsClockFloatingInsets({ vp: mateLand, foldable: true, cutout: farCamera, itemCount: 3, wideBar: true }),
+      { top: 40, right: 22 }
+    );
+
+    // Mate X portrait fullscreen: baseTop = topInset(38) + 6 = 44 already clears camera y=10..32
+    const matePort = makeVp({ winW: 710, winH: 780, stageW: 710, stageH: 780, topInset: 38, isFullscreen: true, largeScreen: true });
+    const matePortCutout = {
+      winW: 710,
+      winH: 780,
+      top: { left: 660, top: 10, width: 22, height: 22 },
+      right: emptyCutoutRect(),
+      left: emptyCutoutRect(),
+      bottom: emptyCutoutRect()
+    };
+    assert.deepEqual(
+      geoFsClockFloatingInsets({ vp: matePort, foldable: true, cutout: matePortCutout, itemCount: 2, wideBar: false }),
+      { top: 44, right: 12 }
+    );
+
+    // Unfolded foldable rotated 180 deg (camera bottom-left) or 90 deg (top-left): zero top-right shift
+    const pxmVp = makeVp({ winW: 939, winH: 664, stageW: 939, stageH: 664, isFullscreen: true, largeScreen: true });
+    const rotatedAway = {
+      winW: 939,
+      winH: 664,
+      top: emptyCutoutRect(),
+      right: emptyCutoutRect(),
+      left: { left: 10, top: 10, width: 22, height: 22 },
+      bottom: { left: 10, top: 632, width: 22, height: 22 }
+    };
+    assert.deepEqual(
+      geoFsClockFloatingInsets({ vp: pxmVp, foldable: true, cutout: rotatedAway, itemCount: 3, wideBar: true }),
+      { top: 10, right: 22 }
+    );
+
+    // Folded outer screen in landscape (camera centered vertically on right edge): does not intersect top-right badge
+    const outerLand = makeVp({ winW: 844, winH: 390, stageW: 844, stageH: 390, isFullscreen: true, largeScreen: false });
+    const outerRightCenter = {
+      winW: 844,
+      winH: 390,
+      top: emptyCutoutRect(),
+      right: { left: 810, top: 180, width: 24, height: 30 },
+      left: emptyCutoutRect(),
+      bottom: emptyCutoutRect()
+    };
+    assert.deepEqual(
+      geoFsClockFloatingInsets({ vp: outerLand, foldable: true, cutout: outerRightCenter, itemCount: 3, wideBar: false }),
+      { top: 10, right: 22 }
+    );
+
+    // Defensive fallback: full-width top strip drops down instead of pushing off screen
+    const fullStrip = {
+      winW: 939,
+      winH: 664,
+      top: { left: 0, top: 0, width: 939, height: 34 },
+      right: emptyCutoutRect(),
+      left: emptyCutoutRect(),
+      bottom: emptyCutoutRect()
+    };
+    assert.deepEqual(
+      geoFsClockFloatingInsets({ vp: pxmVp, foldable: true, cutout: fullStrip, itemCount: 2, wideBar: true }),
+      { top: 42, right: 22 }
+    );
+
+    // Stale cutout snapshot guard during fold transition
+    const staleOuter = {
+      winW: 459,
+      winH: 672,
+      top: { left: 410, top: 10, width: 22, height: 22 },
+      right: emptyCutoutRect(),
+      left: emptyCutoutRect(),
+      bottom: emptyCutoutRect()
+    };
+    assert.deepEqual(
+      geoFsClockFloatingInsets({ vp: pxmVp, foldable: true, cutout: staleOuter, itemCount: 2, wideBar: true }),
+      { top: 10, right: 22 }
+    );
+  });
+
+  it('fuses #400 4-corner placement & custom edge/side offsets with #411 foldable cutout avoidance and preserves #408/#411 contracts', () => {
+    const pxmVp = makeVp({ winW: 939, winH: 664, stageW: 939, stageH: 664, isFullscreen: true, largeScreen: true });
+    const topRightCutout = {
+      winW: 939,
+      winH: 664,
+      top: { left: 888, top: 10, width: 22, height: 22 },
+      right: emptyCutoutRect(),
+      left: emptyCutoutRect(),
+      bottom: emptyCutoutRect()
+    };
+    const topLeftCutout = {
+      winW: 939,
+      winH: 664,
+      top: { left: 16, top: 10, width: 22, height: 22 },
+      right: emptyCutoutRect(),
+      left: emptyCutoutRect(),
+      bottom: emptyCutoutRect()
+    };
+
+    // #400 top_right with custom compact top edge (8vp) & side pad (16vp) still clears top-right camera (right=59)
+    assert.deepEqual(
+      geoFsClockFloatingCornerInsets({
+        vp: pxmVp, foldable: true, cutout: topRightCutout, itemCount: 2, wideBar: true,
+        corner: 'top_right', baseTopOverride: 8, baseSideOverride: 16
+      }),
+      { top: 8, left: 16, right: 59 }
+    );
+
+    // #400 top_left symmetrically shifts right past top-left camera (16+22+8 = 46)
+    assert.deepEqual(
+      geoFsClockFloatingCornerInsets({
+        vp: pxmVp, foldable: true, cutout: topLeftCutout, itemCount: 2, wideBar: true,
+        corner: 'top_left', baseTopOverride: 10, baseSideOverride: 22
+      }),
+      { top: 10, left: 46, right: 22 }
+    );
+
+    // #400 bottom corners never get pushed by top camera cutouts
+    assert.deepEqual(
+      geoFsClockFloatingCornerInsets({
+        vp: pxmVp, foldable: true, cutout: topRightCutout, itemCount: 2, wideBar: true,
+        corner: 'bottom_right', baseTopOverride: 10, baseSideOverride: 22
+      }),
+      { top: 0, left: 22, right: 22 }
+    );
+
+    // Non-foldable straight phone or tablet NEVER shifts even if a cutout rect is supplied
+    const phoneVp = makeVp({ winW: 844, winH: 390, stageW: 844, stageH: 390, isFullscreen: true, largeScreen: false });
+    const phoneCutout = {
+      winW: 844,
+      winH: 390,
+      top: { left: 790, top: 8, width: 24, height: 24 },
+      right: emptyCutoutRect(),
+      left: emptyCutoutRect(),
+      bottom: emptyCutoutRect()
+    };
+    assert.deepEqual(
+      geoFsClockFloatingInsets({ vp: phoneVp, foldable: false, cutout: phoneCutout, itemCount: 3, wideBar: false }),
+      { top: 10, right: 22 }
+    );
+
+    // LivePlayerPage sibling: controls hidden (baseTopOverride=12) avoids Pura X Max camera; controls visible (56) stays below top bar
+    const pxmLive = makeVp({ winW: 939, winH: 664, stageW: 939, stageH: 664, isFullscreen: true, isLive: true, largeScreen: true });
+    assert.deepEqual(
+      geoFsClockFloatingInsets({ vp: pxmLive, foldable: true, cutout: topRightCutout, itemCount: 2, wideBar: true, baseTopOverride: 12 }),
+      { top: 12, right: 59 }
+    );
+    assert.deepEqual(
+      geoFsClockFloatingInsets({ vp: pxmLive, foldable: true, cutout: topRightCutout, itemCount: 2, wideBar: true, baseTopOverride: 56 }),
+      { top: 56, right: 22 }
+    );
+
+    // Structural wiring contract across SafeArea, Adaptive (#408 + #411), PlayerPage (#400 + #411), and LivePlayerPage
+    const safeAreaSrc: string = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/SafeArea.ets'), 'utf8');
+    const adaptiveSrc: string = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/Adaptive.ets'), 'utf8');
+    const playerSrc: string = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const liveSrc: string = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+
+    assert.equal(safeAreaSrc.includes('StorageKeys.CUTOUT_BOUNDS_VP'), true);
+    assert.equal(safeAreaSrc.includes('static refreshCutout('), true);
+    assert.equal(safeAreaSrc.includes('static isFoldableDevice(): boolean'), true);
+    assert.equal(safeAreaSrc.includes('return SafeArea.resolvedIsFoldable();'), true, 'isFoldableDevice must reuse cached resolvedIsFoldable');
+    assert.equal(adaptiveSrc.includes('SafeArea.refreshCutout()'), true);
+    assert.equal(adaptiveSrc.includes('Adaptive.scheduleMultiWinInsetsRefresh()'), true, 'Adaptive must preserve #408 multi-window refresh alongside #411 refreshCutout');
+    assert.equal(playerSrc.includes('StorageKeys.CUTOUT_BOUNDS_VP'), true);
+    assert.equal(playerSrc.includes('geoFsClockFloatingCornerInsets('), true);
+    assert.equal(liveSrc.includes('StorageKeys.CUTOUT_BOUNDS_VP'), true);
+    assert.equal(liveSrc.includes('geoFsClockFloatingInsets('), true);
+  });
+});
+
+// ============================================================================
+// Suite 38: Official Bilibili TV Cast (NirvanaControl SOAP + NVA/1.0 Binary) (#412)
+// ============================================================================
+describe('Suite 38: Official Bilibili TV Cast (NirvanaControl SOAP + NVA/1.0 Binary) (#412)', () => {
+  const PROTO_KEY = Buffer.from('1pzhA828t4i.6Oq@', 'utf8');
+
+  function decodeWithNodeCryptoAndZlib(encoded: string): Record<string, unknown> {
+    const rawCipher = base64UrlDecode(encoded);
+    assert.ok(rawCipher !== null && rawCipher.length > 0, 'encoded longDescription must be valid base64url');
+    assert.equal(encoded.includes('='), false, 'base64url must not include padding =');
+    const decipher = crypto.createDecipheriv('aes-128-cbc', PROTO_KEY, PROTO_KEY);
+    const compressed = Buffer.concat([decipher.update(Buffer.from(rawCipher)), decipher.final()]);
+    const inflated = zlib.inflateRawSync(compressed);
+    return JSON.parse(inflated.toString('utf8')) as Record<string, unknown>;
+  }
+
+  it('encodes UGC / PGC / Live Nirvana projection metadata interoperable with OpenSSL AES-128-CBC + Node raw inflate', () => {
+    for (const len of [0, 1, 15, 16, 17, 31, 32, 300]) {
+      const sample = new Uint8Array(len);
+      for (let i = 0; i < len; i++) {
+        sample[i] = (i * 37 + 13) & 0xFF;
+      }
+      const keyU8 = utf8EncodeBytes('1pzhA828t4i.6Oq@');
+      const pureEnc = aes128CbcEncryptPkcs7(sample, keyU8, keyU8);
+      const nodeCipher = crypto.createCipheriv('aes-128-cbc', PROTO_KEY, PROTO_KEY);
+      const nodeEnc = Buffer.concat([nodeCipher.update(Buffer.from(sample)), nodeCipher.final()]);
+      assert.deepEqual(Buffer.from(pureEnc), nodeEnc, `AES-128-CBC mismatch at len=${len}`);
+      const pureDec = aes128CbcDecryptPkcs7(pureEnc, keyU8, keyU8);
+      assert.ok(pureDec !== null);
+      assert.deepEqual(Buffer.from(pureDec), Buffer.from(sample), `AES-128-CBC decrypt mismatch at len=${len}`);
+    }
+
+    const testText = utf8EncodeBytes('{"hello":"云视听小电视弹幕测试","cid":123456}');
+    const rawDeflated = deflateRawStored(testText);
+    assert.deepEqual(zlib.inflateRawSync(Buffer.from(rawDeflated)), Buffer.from(testText));
+
+    // UGC VOD payload (even if ugc_season passes non-zero seasonId): ct=0 must zero sid/seasonId, zero credentials
+    const ugcEncoded = encodeBiliProjectionExt({
+      aid: 170001, cid: 279786, epId: 0, seasonId: 7415847, roomId: 0,
+      isLive: false, startSec: 125.9, qn: 80, danmaku: true, speed: 1.25
+    });
+    const ugcJson = decodeWithNodeCryptoAndZlib(ugcEncoded);
+    assert.equal(ugcJson.aid, 170001);
+    assert.equal(ugcJson.cid, 279786);
+    assert.equal(ugcJson.oid, 170001);
+    assert.equal(ugcJson.ct, 0);
+    assert.equal(ugcJson.sid, 0);
+    assert.equal(ugcJson.seasonId, 0);
+    assert.equal(ugcJson.an, false);
+    assert.equal(ugcJson.io, true);
+    assert.equal(ugcJson.mv, 6240000);
+    assert.equal(ugcJson.sk, '125');
+    assert.equal(ugcJson.seekTs, 125);
+    assert.equal(ugcJson.qn, 80);
+    assert.equal(ugcJson.userDesireSpeed, 1.25);
+    assert.equal(ugcJson.danmakuSwitchSave, true);
+    assert.equal(ugcJson.proj_type, 1);
+    assert.equal('access_key' in ugcJson, false);
+    assert.equal('accessKey' in ugcJson, false);
+    assert.equal('cookie' in ugcJson, false);
+
+    // PGC Bangumi payload
+    const pgcEncoded = encodeBiliProjectionExt({
+      aid: 99001, cid: 88002, epId: 77003, seasonId: 66004, roomId: 0,
+      isLive: false, startSec: 42, qn: 112, danmaku: false, speed: 1.0
+    });
+    const pgcJson = decodeWithNodeCryptoAndZlib(pgcEncoded);
+    assert.equal(pgcJson.ct, 1);
+    assert.equal(pgcJson.oid, 77003);
+    assert.equal(pgcJson.eid, 77003);
+    assert.equal(pgcJson.epId, 77003);
+    assert.equal(pgcJson.sid, 66004);
+    assert.equal(pgcJson.seasonId, 66004);
+    assert.equal(pgcJson.io, false);
+    assert.equal(pgcJson.danmakuSwitchSave, false);
+
+    // Live room payload (ct=3 + canonical roomId)
+    const liveEncoded = encodeBiliProjectionExt({
+      aid: 0, cid: 0, epId: 0, seasonId: 0, roomId: 21452505,
+      isLive: true, startSec: 999, qn: 150, danmaku: true, speed: 1.0
+    });
+    const liveJson = decodeWithNodeCryptoAndZlib(liveEncoded);
+    assert.equal(liveJson.ct, 3);
+    assert.equal(liveJson.oid, 21452505);
+    assert.equal(liveJson.roomId, 21452505);
+    assert.equal(liveJson.aid, 0);
+    assert.equal(liveJson.cid, 0);
+    assert.equal(liveJson.seekTs, 0);
+    assert.equal(liveJson.sk, '0');
+    assert.equal(liveJson.io, true);
+
+    assert.equal(buildBiliProjectionJsonObject({
+      aid: 100, cid: 0, epId: 0, seasonId: 0, roomId: 0,
+      isLive: false, startSec: 0, qn: 80, danmaku: true, speed: 1.0
+    }), null);
+    assert.equal(encodeBiliProjectionExt({
+      aid: 0, cid: 0, epId: 0, seasonId: 0, roomId: 0,
+      isLive: true, startSec: 0, qn: 150, danmaku: true, speed: 1.0
+    }), '');
+  });
+
+  it('appends and strips _nva_ext_= URI marker idempotently while preserving proxy/CDN query order', () => {
+    const proxyUrl = 'http://192.168.1.5:54321/cast_1.mp4';
+    const tagged = appendNirvanaUriMarker(proxyUrl);
+    assert.equal(tagged, 'http://192.168.1.5:54321/cast_1.mp4?_nva_ext_=');
+    assert.equal(appendNirvanaUriMarker(tagged), tagged);
+    assert.equal(stripNirvanaUriMarker(tagged), proxyUrl);
+
+    const cdnUrl = 'https://upos.example.com/v.mp4?e=123&uipk=5&nbs=1';
+    const taggedCdn = appendNirvanaUriMarker(cdnUrl);
+    assert.equal(taggedCdn, 'https://upos.example.com/v.mp4?e=123&uipk=5&nbs=1&_nva_ext_=');
+    assert.equal(appendNirvanaUriMarker(taggedCdn), taggedCdn);
+    assert.equal(stripNirvanaUriMarker(taggedCdn), cdnUrl);
+  });
+
+  it('encodes/decodes real NVA/1.0 SETUP handshake and 0xE0/0xC0/0xE4 binary frames bit-for-bit', () => {
+    const clientUuid = generateNvaClientUuid();
+    const sessionId = generateNvaSessionId();
+    assert.match(clientUuid, /^Y[0-9A-Z]{35}$/);
+    assert.match(sessionId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+
+    const req = buildNvaHandshakeRequest('SETUP', NVA_PROJECTION_PATH, '192.168.1.223', 9958, sessionId, clientUuid);
+    assert.ok(req.startsWith('SETUP /nva/projection NVA/1.0\r\n'));
+    assert.ok(req.includes('Session: ' + sessionId + '\r\n'));
+    assert.ok(req.includes('NvaVersion: 1\r\n'));
+    assert.ok(req.includes('Connection: Keep-Alive\r\n'));
+    assert.ok(req.includes('UUID: ' + clientUuid + '\r\n'));
+    assert.ok(req.includes('Host: 192.168.1.223:9958\r\n\r\n'));
+
+    const respHead = Buffer.from(
+      'NVA/1.0 200 OK\r\n' +
+      'NvaVersion: 1\r\n' +
+      'Session: ' + sessionId + '\r\n' +
+      'Connection: Keep-Alive\r\n' +
+      'UUID: XY12345ABCDE12345ABCDE12345ABCDE12345\r\n' +
+      'Content-Length: 0\r\n\r\n',
+      'utf8'
+    );
+    const trailingPing = Buffer.from(encodeNvaPingFrame(1));
+    const hs = parseNvaHandshakeResponse(new Uint8Array(Buffer.concat([respHead, trailingPing])));
+    assert.equal(hs.complete, true);
+    assert.equal(hs.ok, true);
+    assert.equal(hs.session, sessionId);
+    assert.equal(hs.uuid, 'XY12345ABCDE12345ABCDE12345ABCDE12345');
+    assert.equal(hs.remaining.length, 6);
+
+    const getVol = encodeNvaCommandFrame(1, 'GetVolume', null);
+    assert.equal(
+      Buffer.from(getVol).toString('hex'),
+      'e002000000010107436f6d6d616e6409476574566f6c756d65'
+    );
+    assert.equal(Buffer.from(encodeNvaReplyFrame(2, null)).toString('hex'), 'c00000000002');
+    assert.equal(
+      Buffer.from(encodeNvaReplyFrame(1, { 'volume': 33 })).toString('hex'),
+      'c001000000010000000d7b22766f6c756d65223a33337d'
+    );
+
+    const playUrlObj = buildNvaPlayUrlPayload('http://192.168.1.5:54321/cast_1.mp4', '测试视频', {
+      aid: 1001, cid: 2002, epId: 0, seasonId: 0, roomId: 0,
+      isLive: false, startSec: 30, qn: 80, danmaku: true, speed: 1.0
+    });
+    const parsedUrl = new URL(String(playUrlObj['url']));
+    const nvaExt = JSON.parse(parsedUrl.searchParams.get('nva_ext') ?? '{}') as Record<string, unknown>;
+    assert.equal(nvaExt.ver, 2);
+    const nvaContent = nvaExt.content as Record<string, unknown>;
+    assert.equal(nvaContent.aid, '1001');
+    assert.equal(nvaContent.cid, '2002');
+    assert.equal(nvaContent.io, true);
+    assert.equal(nvaContent.mv, 6240000);
+
+    const streamBytes = Buffer.concat([
+      Buffer.from(hs.remaining),
+      Buffer.from(encodeNvaReplyFrame(1, { 'volume': 33 })),
+      Buffer.from(encodeNvaCommandFrame(2, 'OnProgress', { 'duration': 91, 'position': 14 })),
+      Buffer.from(encodeNvaCommandFrame(3, 'OnDanmakuSwitch', { 'open': false }))
+    ]);
+    const parser = new NvaFrameStreamParser();
+    const collected = [];
+    for (let i = 0; i < streamBytes.length; i += 3) {
+      const slice = streamBytes.subarray(i, Math.min(streamBytes.length, i + 3));
+      collected.push(...parser.push(new Uint8Array(slice)));
+    }
+    assert.equal(collected.length, 4);
+    assert.equal(collected[0].kind, 'ping');
+    assert.equal(collected[0].counter, 1);
+    assert.equal(collected[1].kind, 'reply');
+    assert.equal(collected[1].params?.['volume'], 33);
+    assert.equal(collected[2].kind, 'command');
+    assert.equal(collected[2].method, 'OnProgress');
+    assert.equal(collected[2].params?.['position'], 14);
+    assert.equal(collected[3].method, 'OnDanmakuSwitch');
+    assert.equal(collected[3].params?.['open'], false);
+  });
+
+  it('parses real 云视听小电视 / Macast / Lebo XML, guards cross-host NirvanaControl, and decodes GetPlayInfo units', () => {
+    const biliTvXml = `<?xml version="1.0"?>
+      <root xmlns="urn:schemas-upnp-org:device-1-0">
+        <device>
+          <deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType>
+          <UDN>uuid:XY29518260702D28298A945E60000000000</UDN>
+          <friendlyName>客厅的小电视</friendlyName>
+          <manufacturer>Bilibili Inc.</manufacturer>
+          <modelDescription>云视听小电视</modelDescription>
+          <modelName>MiTV</modelName>
+          <ottVersion>109000</ottVersion>
+          <serviceList>
+            <service>
+              <serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType>
+              <controlURL>/bilibili/AVTransport/XY29518260702D28298A945E60000000000/control.xml</controlURL>
+            </service>
+            <service>
+              <serviceType>urn:schemas-upnp-org:service:RenderingControl:1</serviceType>
+              <controlURL>/bilibili/RenderingControl/XY29518260702D28298A945E60000000000/control.xml</controlURL>
+            </service>
+            <service>
+              <serviceType>urn:app-bilibili-com:service:NirvanaControl:3</serviceType>
+              <controlURL>/bilibili/NirvanaControl/XY29518260702D28298A945E60000000000/control.xml</controlURL>
+            </service>
+          </serviceList>
+        </device>
+      </root>`;
+    const biliDev = parseUpnpDeviceDescriptionXml(
+      biliTvXml,
+      'http://192.168.1.50:9958/bilibili/description.xml',
+      'Linux/3.0.0, UPnP/1.0, Platinum/1.0.5.13'
+    );
+    assert.ok(biliDev !== null);
+    assert.equal(biliDev.hasNirvanaService, true);
+    assert.equal(biliDev.isBiliTv, true);
+    assert.equal(biliDev.isMacastNva, false);
+    assert.equal(biliDev.supportsNvaTcp, true);
+    assert.equal(biliDev.ottVersion, 109000);
+    assert.equal(biliDev.nvaPort, 9958);
+    assert.equal(
+      biliDev.nirvanaControlUrl,
+      'http://192.168.1.50:9958/bilibili/NirvanaControl/XY29518260702D28298A945E60000000000/control.xml'
+    );
+
+    const macastXml = `<root><device>
+      <UDN>uuid:XYMACAST001</UDN><friendlyName>我的小电视</friendlyName>
+      <modelName>Macast</modelName><ottVersion>106400</ottVersion>
+      <serviceList>
+        <service><serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType><controlURL>AVTransport/action</controlURL></service>
+        <service><serviceType>urn:app-bilibili-com:service:NirvanaControl:3</serviceType><controlURL>NirvanaControl/action</controlURL></service>
+      </serviceList></device></root>`;
+    const macastDev = parseUpnpDeviceDescriptionXml(macastXml, 'http://192.168.1.88:18707/description.xml', 'Macast');
+    assert.ok(macastDev !== null);
+    assert.equal(macastDev.isMacastNva, true);
+    assert.equal(macastDev.nvaPort, 18707);
+
+    const forgedXml = `<root><device>
+      <UDN>uuid:TV01</UDN><friendlyName>普通电视</friendlyName>
+      <serviceList>
+        <service><serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType><controlURL>/avt</controlURL></service>
+        <service><serviceType>urn:app-bilibili-com:service:NirvanaControl:3</serviceType><controlURL>http://192.168.1.99:9958/hijack</controlURL></service>
+      </serviceList></device></root>`;
+    const forgedDev = parseUpnpDeviceDescriptionXml(forgedXml, 'http://192.168.1.10:49152/description.xml', '');
+    assert.ok(forgedDev !== null);
+    assert.equal(forgedDev.hasNirvanaService, false);
+    assert.equal(forgedDev.nirvanaControlUrl, '');
+
+    assert.equal(
+      resolveDlnaControlUrl('http://192.168.1.20:49152/dlna/desc.xml', '_urn:schemas-upnp-org:service:AVTransport_control'),
+      'http://192.168.1.20:49152/dlna/_urn:schemas-upnp-org:service:AVTransport_control'
+    );
+
+    const infoTv190 = parseNirvanaPlayInfoContent(JSON.stringify({
+      playerStatus: 4, position: 145000, duration: 300000, danmakuStatus: 1,
+      playItem: { aid: 170001, cid: 279786, epId: 0, seasonId: 0 }
+    }));
+    assert.ok(infoTv190 !== null);
+    assert.equal(infoTv190.playerStatus, 4);
+    assert.equal(infoTv190.positionSec, 145);
+    assert.equal(infoTv190.durationSec, 300);
+    assert.equal(infoTv190.danmakuOn, true);
+    assert.equal(infoTv190.cid, 279786);
+
+    const infoLegacyStr = parseNirvanaPlayInfoContent(JSON.stringify({
+      playerStatus: 5, position: '145', duration: 300000, danmakuStatus: 0, cid: '279786'
+    }));
+    assert.ok(infoLegacyStr !== null);
+    assert.equal(infoLegacyStr.positionSec, 145);
+    assert.equal(infoLegacyStr.danmakuOn, false);
+  });
+
+  it('routes channel selection cleanly across 云视听小电视 / Macast / Manual IP / Plain DLNA and guards source contracts', () => {
+    const biliVodPlan = decideCastChannelPlan(
+      { avTransportUrl: 'http://tv/avt', hasNirvanaService: true, isMacastNva: false, supportsNvaTcp: true, isBiliTv: true },
+      { aid: 170001, cid: 279786, epId: 0, roomId: 0, isLive: false }
+    );
+    assert.equal(biliVodPlan.primary, 'nirvana_soap');
+    assert.equal(biliVodPlan.fallback, 'nva_tcp');
+    assert.equal(biliVodPlan.useNvaControlForSeek, true);
+
+    const biliLivePlan = decideCastChannelPlan(
+      { avTransportUrl: 'http://tv/avt', hasNirvanaService: true, isMacastNva: false, supportsNvaTcp: true, isBiliTv: true },
+      { aid: 0, cid: 0, epId: 0, roomId: 21452505, isLive: true }
+    );
+    assert.equal(biliLivePlan.primary, 'nirvana_soap');
+    assert.equal(biliLivePlan.useNvaControlForSeek, false);
+
+    const macastPlan = decideCastChannelPlan(
+      { avTransportUrl: 'http://pc:18707/avt', hasNirvanaService: true, isMacastNva: true, supportsNvaTcp: true, isBiliTv: true },
+      { aid: 170001, cid: 279786, epId: 0, roomId: 0, isLive: false }
+    );
+    assert.equal(macastPlan.primary, 'nva_tcp');
+    assert.equal(macastPlan.fallback, 'dlna_plain');
+
+    const manualPlan = decideCastChannelPlan(
+      { avTransportUrl: '', hasNirvanaService: false, isMacastNva: false, supportsNvaTcp: true, isBiliTv: true },
+      { aid: 170001, cid: 279786, epId: 0, roomId: 0, isLive: false }
+    );
+    assert.equal(manualPlan.primary, 'nva_tcp');
+    assert.equal(manualPlan.fallback, 'none');
+
+    const plainPlan = decideCastChannelPlan(
+      { avTransportUrl: 'http://sony/avt', hasNirvanaService: false, isMacastNva: false, supportsNvaTcp: false, isBiliTv: false },
+      { aid: 170001, cid: 279786, epId: 0, roomId: 0, isLive: false }
+    );
+    assert.equal(plainPlan.primary, 'dlna_plain');
+    assert.equal(plainPlan.fallback, 'none');
+
+    const nvaSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/cast/BiliNvaCastClient.ets'), 'utf8');
+    const dlnaSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/cast/DlnaCastClient.ets'), 'utf8');
+    const mgrSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/cast/CastManager.ets'), 'utf8');
+    const sheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerCastSheet.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+
+    assert.equal(nvaSrc.includes('POST /projection/play'), false, 'BiliNvaCastClient must not use fake HTTP POST /projection/play');
+    assert.equal(nvaSrc.includes('playPos'), false, 'BiliNvaCastClient must use seekTs in seconds, not fake playPos');
+    assert.equal(nvaSrc.includes('encodeNvaCommandFrame') && nvaSrc.includes('SwitchDanmaku'), true);
+    assert.equal(dlnaSrc.includes('BILI_NIRVANA_URN_V3') && dlnaSrc.includes('SetDanmakuSwitch') && dlnaSrc.includes('upnp:longDescription'), true);
+    assert.equal(mgrSrc.includes('/bilibili/description.xml') && mgrSrc.includes('supportsDanmaku'), true);
+    assert.equal(sheetSrc.includes('cast_danmaku_toggle_btn') && sheetSrc.includes("protocol === 'nirvana'"), true);
+    assert.equal(playerSrc.includes('bvToAv(this.currentBvid)') && playerSrc.includes('speed: this.playbackSpeed'), true);
+    assert.equal(liveSrc.includes('CastManager.shared().castToDevice('), true, 'LivePlayerPage shares CastManager official live Nirvana channel');
+    assert.equal(BILI_NIRVANA_URN_V3, 'urn:app-bilibili-com:service:NirvanaControl:3');
+  });
+});
+
+// ============================================================================
+// Suite 39: Mine Top Shortcuts Customization, Balanced Multi-Device Grid & Reactive Count Invariants (#415)
+// ============================================================================
+describe('Suite 39: Mine Top Shortcuts Customization, Balanced Multi-Device Grid & Reactive Count Invariants (#415)', () => {
+  it('defaults to legacy 4 shortcuts, normalizes legacy/invalid/empty lists, and supports add/remove/reorder', () => {
+    const def = defaultAppSettings();
+    assert.deepEqual(def.mineShortcuts, ['history', 'offline', 'ai_summary', 'notes']);
+    assert.deepEqual(normalizeMineShortcuts(undefined), DEFAULT_MINE_SHORTCUTS);
+    assert.deepEqual(normalizeMineShortcuts(null), DEFAULT_MINE_SHORTCUTS);
+    assert.deepEqual(normalizeMineShortcuts([]), [], 'explicit empty array must be preserved so user can hide all shortcuts');
+    assert.deepEqual(
+      normalizeMineShortcuts(['mine_favorites', 'watch_later', 'mine_history', 'mine_history', 'bogus_id', 'fav']),
+      [MINE_SHORTCUT_FAVORITES, MINE_SHORTCUT_WATCH_LATER, MINE_SHORTCUT_HISTORY]
+    );
+
+    let cur = toggleMineShortcut(DEFAULT_MINE_SHORTCUTS, MINE_SHORTCUT_FAVORITES, true);
+    cur = toggleMineShortcut(cur, MINE_SHORTCUT_WATCH_LATER, true);
+    cur = toggleMineShortcut(cur, MINE_SHORTCUT_NOTES, false);
+    assert.deepEqual(cur, [
+      MINE_SHORTCUT_HISTORY,
+      MINE_SHORTCUT_OFFLINE,
+      MINE_SHORTCUT_AI,
+      MINE_SHORTCUT_FAVORITES,
+      MINE_SHORTCUT_WATCH_LATER
+    ]);
+
+    cur = moveMineShortcut(cur, MINE_SHORTCUT_WATCH_LATER, -1);
+    assert.equal(cur[3], MINE_SHORTCUT_WATCH_LATER);
+    assert.equal(cur[4], MINE_SHORTCUT_FAVORITES);
+    assert.deepEqual(moveMineShortcut(cur, MINE_SHORTCUT_HISTORY, -1), cur);
+    assert.deepEqual(moveMineShortcut(cur, MINE_SHORTCUT_FAVORITES, 1), cur);
+
+    const ordered = orderedMineShortcutIds([MINE_SHORTCUT_WATCH_LATER, MINE_SHORTCUT_FAVORITES]);
+    assert.equal(ordered.length, ALL_MINE_SHORTCUTS.length);
+    assert.equal(ordered[0], MINE_SHORTCUT_WATCH_LATER);
+    assert.equal(ordered[1], MINE_SHORTCUT_FAVORITES);
+    assert.equal(ordered.includes(MINE_SHORTCUT_BANGUMI), true);
+    assert.equal(ordered.includes(MINE_SHORTCUT_MESSAGES), true);
+    assert.equal(ordered.includes(MINE_SHORTCUT_FOLLOWING), true);
+  });
+
+  it('applies simple-mode gate only to legacy 4 shortcuts without blocking newly added favorites/watch_later', () => {
+    const custom = [
+      MINE_SHORTCUT_HISTORY,
+      MINE_SHORTCUT_FAVORITES,
+      MINE_SHORTCUT_WATCH_LATER,
+      MINE_SHORTCUT_AI
+    ];
+    assert.deepEqual(resolveVisibleMineShortcuts(custom, false, []), custom);
+    assert.deepEqual(
+      resolveVisibleMineShortcuts(custom, true, ['mine_history']),
+      [MINE_SHORTCUT_HISTORY, MINE_SHORTCUT_FAVORITES, MINE_SHORTCUT_WATCH_LATER]
+    );
+    assert.equal(simpleMineIdToShortcutId('mine_history'), MINE_SHORTCUT_HISTORY);
+    assert.equal(simpleMineIdToShortcutId('mine_offline'), MINE_SHORTCUT_OFFLINE);
+    assert.equal(simpleMineIdToShortcutId('mine_ai'), MINE_SHORTCUT_AI);
+    assert.equal(simpleMineIdToShortcutId('mine_notes'), MINE_SHORTCUT_NOTES);
+    assert.equal(simpleMineIdToShortcutId('mine_favorites'), '');
+  });
+
+  it('chunks 1..9 shortcuts into balanced rows across phone (2-col) and foldable/tablet wide screens', () => {
+    for (let n = 1; n <= 9; n++) {
+      const ids = ALL_MINE_SHORTCUTS.slice(0, n);
+      const rows = chunkMineShortcutRows(ids, false);
+      assert.equal(resolveMineShortcutColumns(n, false), 2);
+      assert.equal(rows.reduce((s, r) => s + r.ids.length, 0), n);
+      for (const r of rows) {
+        assert.ok(r.ids.length >= 1 && r.ids.length <= 2);
+      }
+    }
+    assert.deepEqual(chunkMineShortcutRows(ALL_MINE_SHORTCUTS.slice(0, 4), true).map(r => r.ids.length), [4]);
+    assert.deepEqual(chunkMineShortcutRows(ALL_MINE_SHORTCUTS.slice(0, 5), true).map(r => r.ids.length), [3, 2]);
+    assert.deepEqual(chunkMineShortcutRows(ALL_MINE_SHORTCUTS.slice(0, 6), true).map(r => r.ids.length), [3, 3]);
+    assert.deepEqual(chunkMineShortcutRows(ALL_MINE_SHORTCUTS.slice(0, 7), true).map(r => r.ids.length), [4, 3]);
+    assert.deepEqual(chunkMineShortcutRows(ALL_MINE_SHORTCUTS.slice(0, 8), true).map(r => r.ids.length), [4, 4]);
+    assert.deepEqual(chunkMineShortcutRows(ALL_MINE_SHORTCUTS.slice(0, 9), true).map(r => r.ids.length), [3, 3, 3]);
+  });
+
+  it('formats pure-integer counts safely for NumericTextTransition and routes mineShortcuts strictly to general domain', () => {
+    assert.deepEqual(formatMineShortcutCountDisplay(MINE_SHORTCUT_HISTORY, 0, false), { count: 0, plusSign: false, unitText: '条' });
+    assert.deepEqual(formatMineShortcutCountDisplay(MINE_SHORTCUT_HISTORY, 12, false), { count: 12, plusSign: false, unitText: '条' });
+    assert.deepEqual(formatMineShortcutCountDisplay(MINE_SHORTCUT_HISTORY, 12, true), { count: 12, plusSign: true, unitText: '条' });
+    assert.deepEqual(formatMineShortcutCountDisplay(MINE_SHORTCUT_HISTORY, 0, true), { count: 0, plusSign: false, unitText: '条' });
+    assert.deepEqual(formatMineShortcutCountDisplay(MINE_SHORTCUT_FAVORITES, 42, false), { count: 42, plusSign: false, unitText: '个' });
+    assert.deepEqual(formatMineShortcutCountDisplay(MINE_SHORTCUT_WATCH_LATER, 15, false), { count: 15, plusSign: false, unitText: '个' });
+    assert.deepEqual(formatMineShortcutCountDisplay(MINE_SHORTCUT_BANGUMI, 28, false), { count: 28, plusSign: false, unitText: '部' });
+    assert.deepEqual(formatMineShortcutCountDisplay(MINE_SHORTCUT_MESSAGES, 0, false), { count: 0, plusSign: false, unitText: '条' });
+    assert.deepEqual(formatMineShortcutCountDisplay(MINE_SHORTCUT_MESSAGES, 5, false), { count: 5, plusSign: false, unitText: '未读' });
+    assert.deepEqual(formatMineShortcutCountDisplay(MINE_SHORTCUT_FOLLOWING, 108, false), { count: 108, plusSign: false, unitText: '人' });
+    assert.equal(sumFavoriteMediaCounts([12, 0, -3, 30, Number.NaN]), 42);
+
+    assert.equal(classifyPrefsFieldDomain('mineShortcuts'), 'general');
+    const base = defaultAppSettings();
+    const modified = { ...base, mineShortcuts: [...base.mineShortcuts, MINE_SHORTCUT_FAVORITES] };
+    const diff = computeChangedPrefsDomains(base, modified);
+    assert.equal(diff.general, true);
+    assert.equal(diff.appearance, false);
+    assert.equal(diff.playback, false);
+    assert.equal(diff.danmaku, false);
+    assert.equal(diff.filter, false);
+  });
+
+  it('exposes search index keywords, eliminates parameterized @Builder count freezes, and harmonizes #399/#415 QA anchors', () => {
+    const shortcutHits = SETTINGS_SEARCH_INDEX.filter(
+      it => matchSettingsSearchRank(it, '快捷按钮 收藏 稍后再看', false, false) > 0
+    );
+    assert.ok(shortcutHits.some(it => it.route === 'settings_mine_display' && it.anchorId === 'mine_shortcuts'));
+
+    const mineSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/MineTabPage.ets'), 'utf8');
+    const compSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/MineShortcutComponents.ets'), 'utf8');
+    const dispSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsMineDisplayPage.ets'), 'utf8');
+    const simpleSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsSimpleModePage.ets'), 'utf8');
+    const favPageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/FavoritesPage.ets'), 'utf8');
+    const favDetailSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/FavDetailPage.ets'), 'utf8');
+
+    assert.equal(mineSrc.includes('bentoTileCompact('), false);
+    assert.equal(mineSrc.includes('bentoTileWide('), false);
+    assert.equal(mineSrc.includes('MineShortcutTile({'), true);
+    assert.equal(mineSrc.includes("id('mine_bento_customize_btn')"), true);
+    assert.equal(mineSrc.includes('this.applyHistoryItems('), true);
+    assert.equal(mineSrc.includes('fetchWatchLaterWithCount('), true);
+
+    assert.equal(compSrc.includes(".id('mine_bento_' + this.tileId)"), true);
+    assert.equal(compSrc.includes(".id('mine_sheet_shortcuts_reset_btn')"), true);
+    assert.equal(compSrc.includes(".id('mine_sheet_shortcut_' + scId)"), true);
+    assert.equal(compSrc.includes(".id('mine_sheet_more_display_btn')"), true);
+
+    assert.equal(dispSrc.includes(".id('mine_shortcuts_reset_btn')"), true);
+    assert.equal(dispSrc.includes(".id('mine_shortcut_row_' + scId)"), true);
+    assert.equal(dispSrc.includes("recordAnchor('mine_shortcuts'"), true);
+    assert.equal(simpleSrc.includes('simpleMineIdToShortcutId('), true);
+
+    // Cross-ticket (#399 x #415): FavoritesPage & FavDetailPage emit mineAssetsTick while preserving #399 readOnly & collected tab
+    assert.equal(favPageSrc.includes("'mineAssetsTick'") && favPageSrc.includes("'fav_collected_list'"), true);
+    assert.equal(favDetailSrc.includes("'mineAssetsTick'") && favDetailSrc.includes('this.param.readOnly === true'), true);
   });
 });

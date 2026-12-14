@@ -13,6 +13,7 @@ const EMPTY_CAST_STATE: CastStateSnapshot = {
   devices: [],
   activeDeviceName: '',
   protocol: 'none',
+  supportsDanmaku: false,
   playing: false,
   positionSec: 0,
   durationSec: 0,
@@ -65,6 +66,7 @@ export struct PlayerCastSheetView {
             .alignItems(HorizontalAlign.Start)
 
             Text('退出投屏')
+              .id('cast_exit_btn')
               .fontSize(Tokens.fsCaption)
               .fontColor(Tokens.err)
               .padding({ left: 10, right: 10, top: 5, bottom: 5 })
@@ -105,6 +107,7 @@ export struct PlayerCastSheetView {
 
           Row({ space: 8 }) {
             Text(this.castState.playing ? '暂停' : '播放')
+              .id('cast_play_pause_btn')
               .fontSize(Tokens.fsCaption)
               .fontWeight(FontWeight.Medium)
               .fontColor(Tokens.accentInk)
@@ -140,8 +143,9 @@ export struct PlayerCastSheetView {
                 void CastManager.shared().adjustVolume(10);
               })
 
-            if (this.castState.protocol === 'nva') {
+            if (this.castState.supportsDanmaku || this.castState.protocol === 'nirvana' || this.castState.protocol === 'nva') {
               Text(this.castState.danmakuOn ? '弹幕开' : '弹幕关')
+                .id('cast_danmaku_toggle_btn')
                 .fontSize(Tokens.fsCaption)
                 .fontColor(this.castState.danmakuOn ? Tokens.accent : Tokens.dim)
                 .padding({ left: 10, right: 10, top: 9, bottom: 9 })
@@ -196,6 +200,7 @@ export struct PlayerCastSheetView {
           }
           Blank()
           Text(this.castState.scanning ? '扫描中...' : '刷新')
+            .id('cast_scan_refresh_btn')
             .fontSize(Tokens.fsCaption)
             .fontWeight(FontWeight.Medium)
             .fontColor(Tokens.accent)
@@ -209,6 +214,12 @@ export struct PlayerCastSheetView {
         }
         .width('100%')
         .alignItems(VerticalAlign.Center)
+
+        Text('云视听小电视请在下方选择，自动走官方通道并支持弹幕')
+          .id('cast_bilitv_hint')
+          .fontSize(11)
+          .fontColor(Tokens.dim2)
+          .width('100%')
 
         if (this.castState.scanning && this.castState.devices.length === 0) {
           Row({ space: 8 }) {
@@ -252,7 +263,7 @@ export struct PlayerCastSheetView {
                     .fontColor(Tokens.fg)
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  Text(dev.isBiliTv ? '云视听小电视' : 'DLNA')
+                  Text(dev.hasNirvanaService === true ? '官方通道 · 弹幕' : (dev.isBiliTv ? '云视听小电视' : 'DLNA'))
                     .fontSize(9.5)
                     .fontWeight(FontWeight.Bold)
                     .fontColor(dev.isBiliTv ? Tokens.accentInk : Tokens.dim)
@@ -260,7 +271,9 @@ export struct PlayerCastSheetView {
                     .borderRadius(Tokens.rPill)
                     .backgroundColor(dev.isBiliTv ? Tokens.accent : Tokens.surface)
                 }
-                Text(dev.host + (dev.modelName !== '' ? (' · ' + dev.modelName) : ''))
+                Text(dev.host + (dev.hasNirvanaService === true
+                  ? ' · 云视听小电视'
+                  : (dev.modelName !== '' ? (' · ' + dev.modelName) : '')))
                   .fontSize(11)
                   .fontColor(Tokens.dim2)
                   .maxLines(1)
@@ -286,7 +299,9 @@ export struct PlayerCastSheetView {
             .onClick(() => {
               this.onSelectDevice(dev);
             })
-          }, (dev: CastDevice) => dev.id + '_' + dev.host + '_' + (this.castState.connectingDeviceId === dev.id ? '1' : '0'))
+          }, (dev: CastDevice) => dev.id + '_' + dev.host + '_' +
+            (dev.hasNirvanaService === true ? 'n' : (dev.isBiliTv ? 'b' : 'd')) + '_' +
+            (this.castState.connectingDeviceId === dev.id ? '1' : '0'))
         }
       }
       .width('100%')
@@ -294,6 +309,7 @@ export struct PlayerCastSheetView {
       // 4. 手动输入电视 IP + 复制投屏诊断日志
       Row({ space: 8 }) {
         TextInput({ text: this.castManualIp, placeholder: '输入电视 IP（如 192.168.1.8 或 IP:端口）' })
+          .id('cast_manual_ip_input')
           .layoutWeight(1)
           .height(36)
           .fontSize(12.5)
@@ -305,6 +321,7 @@ export struct PlayerCastSheetView {
           .padding({ left: 12, right: 12 })
           .onChange((v: string) => { this.onManualIpChange(v); })
         Text('添加')
+          .id('cast_manual_ip_add_btn')
           .fontSize(Tokens.fsCaption)
           .fontWeight(FontWeight.Medium)
           .fontColor(Tokens.accentInk)
@@ -327,6 +344,7 @@ export struct PlayerCastSheetView {
 
       Row() {
         Text('复制投屏诊断日志')
+          .id('cast_copy_diag_btn')
           .fontSize(11.5)
           .fontColor(Tokens.dim2)
           .padding({ top: 4, bottom: 4 })

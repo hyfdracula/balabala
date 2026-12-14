@@ -6,7 +6,6 @@ import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
-import { VividSpinIcon } from '../../common/MotionWidgets';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
@@ -25,89 +24,44 @@ import {
   VideoNoteItem
 } from '../../common/Types';
 import { BiliAuthApi, ProfileFetchResult, emptyAccountProfile } from '../../core/api/BiliAuthApi';
-import { BiliUserApi } from '../../core/api/BiliUserApi';
+import { BangumiFollowPageResult, BiliUserApi, HistoryPageResult, WatchLaterPageResult } from '../../core/api/BiliUserApi';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCoverMoreButton } from '../home/VideoCardView';
 import { VideoDetailPreview } from '../home/VideoDetailPreviewHost';
+import { makeSettingsAnchorParam } from '../settings/SettingsRegistry';
 import { setShellTabScrolled } from '../shell/ShellTopBar';
-
-/** 「我的」页紧凑 Bento 瓷砖文案区（独立 @Component + @Prop 保障异步加载历史/离线/总结/笔记数量后实时响应式刷新，杜绝 @Builder 值传递冻结在 0 条） */
-@Component
-struct MineBentoCompactContent {
-  @Prop title: string = '';
-  @Prop count: number = 0;
-  @Prop unit: string = '';
-  @Prop stacked: boolean = false;
-  @StorageLink('themeDark') themeDark: boolean = false;
-
-  build() {
-    if (this.stacked) {
-      Column({ space: 2 }) {
-        Text(this.title)
-          .fontSize(Tokens.fsBody)
-          .minFontSize(11)
-          .maxFontSize(Tokens.fsBody)
-          .maxFontScale(1.25)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.fg)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-        Row({ space: 2 }) {
-          Text(String(this.count))
-            .fontSize(Tokens.fsCaption)
-            .maxFontScale(1.2)
-            .fontColor(Tokens.dim2)
-            .maxLines(1)
-            .contentTransition(Motion.numTransitionIfPos(this.count))
-          Text(this.unit)
-            .fontSize(Tokens.fsCaption)
-            .maxFontScale(1.2)
-            .fontColor(Tokens.dim2)
-            .maxLines(1)
-        }
-      }
-      .alignItems(HorizontalAlign.Start)
-      .constraintSize({ minWidth: 0 })
-      .layoutWeight(1)
-    } else {
-      Row({ space: 4 }) {
-        Text(this.title)
-          .fontSize(Tokens.fsBody)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.fg)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .constraintSize({ minWidth: 0 })
-          .layoutWeight(1)
-        Row({ space: 2 }) {
-          Text(String(this.count))
-            .fontSize(Tokens.fsCaption)
-            .fontColor(Tokens.dim2)
-            .maxLines(1)
-            .contentTransition(Motion.numTransitionIfPos(this.count))
-          Text(this.unit)
-            .fontSize(Tokens.fsCaption)
-            .fontColor(Tokens.dim2)
-            .maxLines(1)
-        }
-        .flexShrink(0)
-      }
-      .constraintSize({ minWidth: 0 })
-      .layoutWeight(1)
-      .alignItems(VerticalAlign.Center)
-    }
-  }
-}
+import {
+  MineShortcutsSheetContent,
+  MineShortcutTile,
+  mineShortcutSymbol
+} from './MineShortcutComponents';
+import {
+  MINE_SHORTCUT_AI,
+  MINE_SHORTCUT_BANGUMI,
+  MINE_SHORTCUT_FAVORITES,
+  MINE_SHORTCUT_FOLLOWING,
+  MINE_SHORTCUT_HISTORY,
+  MINE_SHORTCUT_MESSAGES,
+  MINE_SHORTCUT_NOTES,
+  MINE_SHORTCUT_OFFLINE,
+  MINE_SHORTCUT_WATCH_LATER,
+  MineShortcutRowSpec,
+  chunkMineShortcutRows,
+  formatMineShortcutCountDisplay,
+  mineShortcutTitle,
+  resolveVisibleMineShortcuts,
+  sumFavoriteMediaCounts
+} from './MineShortcutsConfig';
 
 /**
  * 旗舰重构「我的」页（完全落地一屏高频直达设计）：
  * 1) 顶栏合并为单一「消息中心」+「设置」两枚玻璃按钮，上滑启用高密度磨砂彻底杜绝穿帮；
  * 2) 压缩顶部个人抬头卡（UID/硬币/经验下沉至个人空间弹层），首屏直接释放 ~95vp 空间；
- * 3) 首屏上半区 2+2 Bento 高频区：淡粉视觉焦点「稍后再看」+「离线缓存」+「AI 总结」/「视频笔记」，零底栏遮挡；
- * 4) 紧凑「继续观看（历史记录 >）」带深底槽粉色进度条；
+ * 3) 首屏上半区可自定义 Bento 快捷入口（默认 4 项，支持自由增删收藏/稍后再看/追番/消息/关注与排序，全独立 @Component 实时刷新）；
+ * 4) 紧凑「历史记录 / 稍后再看 / 我的收藏」等可自定义底部模块；
  * 5) 「我的收藏」采用叠层文件夹轮廓 + 首个视频真实封面 + 数量角标，整合「追番 · 影视 | 全部 >」。
  */
 @Component
@@ -131,6 +85,7 @@ export struct MineTabPage {
   @StorageLink('appForegroundResumeTick') @Watch('onForegroundResume') appForegroundResumeTick: number = 0;
   @StorageLink('mineAssetsTick') @Watch('onAssetsSignal') mineAssetsTick: number = 0;
   @StorageLink('mineHistoryTick') @Watch('onHistorySignal') mineHistoryTick: number = 0;
+  @StorageLink('bangumiFollowTick') @Watch('onBangumiSignal') bangumiFollowTick: number = 0;
   @StorageLink('playerRouteActive') @Watch('onPlayerRouteActiveChange') playerRouteActive: boolean = false;
   @StorageLink('generalRev') @Watch('onMineSettingsChange') generalRev: number = 0;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
@@ -140,13 +95,18 @@ export struct MineTabPage {
 
   @State private profile: AccountProfile = emptyAccountProfile();
   @State private historyItems: VideoCardItem[] = [];
+  @State private historyCount: number = 0;
+  @State private historyHasMore: boolean = false;
   @State private watchLaterItems: VideoCardItem[] = [];
   @State private watchLaterCount: number = 0;
   @State private favFolders: FavFolderItem[] = [];
+  @State private favTotalCount: number = 0;
   @State private bangumiItems: VideoCardItem[] = [];
+  @State private bangumiCount: number = 0;
   @State private todayCoinExp: number = 0;
   @State private showWatchLaterPreview: boolean = true;
   @State private cardOrder: string[] = ['bento', 'history', 'watch_later', 'favorites'];
+  @State private mineShortcuts: string[] = PrefsStore.settings().mineShortcuts.slice();
   @State private mineModules: string[] = PrefsStore.settings().mineModules.slice();
   @State private simpleMineIds: string[] = PrefsStore.settings().simpleMineVisibleIds.slice();
   @State private aiSummaryItems: AiSummaryItem[] = [];
@@ -159,6 +119,7 @@ export struct MineTabPage {
   @State private scrolled: boolean = false;
   @State private refreshing: boolean = false;
   @State private profileSheetOpen: boolean = false;
+  @State private shortcutSheetOpen: boolean = false;
   @State private hdrEntered: boolean = true;
   @State private entered: boolean = true;
   @State private appliedWinWidthVp: number = 390;
@@ -176,6 +137,7 @@ export struct MineTabPage {
   private lastHistoryRefreshAt: number = 0;
   private pendingAssetsReload: boolean = false;
   private pendingHistoryReload: boolean = false;
+  private pendingBangumiReload: boolean = false;
   private pendingWinWidthSync: boolean = false;
   private lastWlLongPressAt: number = 0;
 
@@ -217,11 +179,19 @@ export struct MineTabPage {
     }
     const hadAssets: boolean = this.pendingAssetsReload;
     const hadHistory: boolean = this.pendingHistoryReload;
+    const hadBangumi: boolean = this.pendingBangumiReload;
     if (hadAssets) {
       this.pendingAssetsReload = false;
       this.reloadLocalCounts();
       if (BiliHttp.hasLoginCookie()) {
         void this.refreshWatchLaterCount();
+        void this.refreshFavFoldersLight();
+      }
+    }
+    if (hadBangumi) {
+      this.pendingBangumiReload = false;
+      if (this.profile.isLogin && this.profile.mid > 0 && this.needsBangumiData()) {
+        void this.loadBangumiPreview(this.profile.mid);
       }
     }
     if (hadHistory || hadAssets || becameVisible || fromTabSwitch) {
@@ -372,6 +342,7 @@ export struct MineTabPage {
     this.reloadLocalCounts();
     if (BiliHttp.hasLoginCookie()) {
       void this.refreshWatchLaterCount();
+      void this.refreshFavFoldersLight();
       void this.refreshHistoryPreview(true);
     }
   }
@@ -382,6 +353,42 @@ export struct MineTabPage {
       return;
     }
     void this.refreshHistoryPreview(true);
+  }
+
+  private onBangumiSignal(): void {
+    if (!this.isMineForegroundVisible()) {
+      this.pendingBangumiReload = true;
+      return;
+    }
+    this.pendingBangumiReload = false;
+    if (this.profile.isLogin && this.profile.mid > 0 && this.needsBangumiData()) {
+      void this.loadBangumiPreview(this.profile.mid);
+    }
+  }
+
+  private applyHistoryItems(items: VideoCardItem[], hasMore: boolean): void {
+    this.historyItems = items;
+    this.historyCount = items.length;
+    this.historyHasMore = hasMore && items.length > 0;
+  }
+
+  private applyFavFolders(folders: FavFolderItem[]): void {
+    this.favFolders = folders;
+    const counts: number[] = [];
+    for (let i = 0; i < folders.length; i++) {
+      counts.push(folders[i].mediaCount);
+    }
+    this.favTotalCount = sumFavoriteMediaCounts(counts);
+  }
+
+  private needsBangumiData(): boolean {
+    return this.mineModules.indexOf('bangumi') >= 0 ||
+      this.mineShortcuts.indexOf(MINE_SHORTCUT_BANGUMI) >= 0;
+  }
+
+  private needsFavoritesData(): boolean {
+    return this.mineModules.indexOf('favorites') >= 0 ||
+      this.mineShortcuts.indexOf(MINE_SHORTCUT_FAVORITES) >= 0;
   }
 
   private mergeLocalProgressIntoHistory(list: VideoCardItem[]): VideoCardItem[] {
@@ -432,7 +439,7 @@ export struct MineTabPage {
     }
     if (!BiliHttp.hasLoginCookie()) {
       this.pendingHistoryReload = false;
-      this.historyItems = PrefsStore.loadLocalHistory();
+      this.applyHistoryItems(PrefsStore.loadLocalHistory(), false);
       return;
     }
     const now: number = Date.now();
@@ -442,17 +449,23 @@ export struct MineTabPage {
     this.pendingHistoryReload = false;
     this.lastHistoryRefreshAt = now;
     const seq: number = ++this.historyRefreshSeq;
-    const res = await BiliUserApi.fetchHistory(0, 0, 12);
+    const res: HistoryPageResult = await BiliUserApi.fetchHistory(0, 0, 12);
     if (this.pageDisposed || seq !== this.historyRefreshSeq || !BiliHttp.hasLoginCookie()) {
       return;
     }
     if (res.ok === false) {
+      if (this.historyItems.length === 0) {
+        const localFallback: VideoCardItem[] = PrefsStore.loadLocalHistory();
+        if (localFallback.length > 0) {
+          this.applyHistoryItems(localFallback, false);
+        }
+      }
       return;
     }
     if (res.items.length > 0) {
-      this.historyItems = this.mergeLocalProgressIntoHistory(res.items);
+      this.applyHistoryItems(this.mergeLocalProgressIntoHistory(res.items), res.hasMore);
     } else {
-      this.historyItems = PrefsStore.loadLocalHistory();
+      this.applyHistoryItems(PrefsStore.loadLocalHistory(), false);
     }
   }
 
@@ -460,11 +473,16 @@ export struct MineTabPage {
     const cfg = PrefsStore.settings();
     this.showWatchLaterPreview = cfg.mineShowWatchLaterPreview;
     this.cardOrder = cfg.mineCardOrder.slice();
+    this.mineShortcuts = cfg.mineShortcuts.slice();
     this.mineModules = cfg.mineModules.slice();
     this.simpleMineIds = cfg.simpleMineVisibleIds.slice();
-    if (this.profile.isLogin && this.profile.mid > 0 &&
-      this.mineModules.indexOf('bangumi') >= 0 && this.bangumiItems.length === 0) {
-      void this.loadBangumiPreview(this.profile.mid);
+    if (this.profile.isLogin && this.profile.mid > 0) {
+      if (this.needsBangumiData() && this.bangumiItems.length === 0 && this.bangumiCount === 0) {
+        void this.loadBangumiPreview(this.profile.mid);
+      }
+      if (this.needsFavoritesData() && this.favFolders.length === 0) {
+        void this.refreshFavFoldersLight();
+      }
     }
   }
 
@@ -486,15 +504,24 @@ export struct MineTabPage {
   }
 
   private async loadBangumiPreview(mid: number): Promise<void> {
-    if (mid <= 0) {
+    if (mid <= 0 || this.pageDisposed) {
       return;
     }
-    const res = await Promise.all([
-      BiliUserApi.fetchBangumiFollows(mid, 1),
-      BiliUserApi.fetchBangumiFollows(mid, 2)
+    const res: [BangumiFollowPageResult, BangumiFollowPageResult] = await Promise.all([
+      BiliUserApi.fetchBangumiFollowsPage(mid, 1, 1, 15),
+      BiliUserApi.fetchBangumiFollowsPage(mid, 2, 1, 15)
     ]);
-    const combined: VideoCardItem[] = res[0].concat(res[1]);
+    if (this.pageDisposed || !BiliHttp.hasLoginCookie()) {
+      return;
+    }
+    if (!res[0].ok && !res[1].ok) {
+      return;
+    }
+    const combined: VideoCardItem[] = res[0].items.concat(res[1].items);
     this.bangumiItems = combined.slice(0, 14);
+    const totalSum: number = (res[0].ok ? Math.max(0, res[0].total) : 0) +
+      (res[1].ok ? Math.max(0, res[1].total) : 0);
+    this.bangumiCount = totalSum > 0 ? totalSum : combined.length;
   }
 
   private isMineVisible(id: string): boolean {
@@ -504,24 +531,102 @@ export struct MineTabPage {
     return this.simpleMineIds.indexOf(id) >= 0;
   }
 
-  private visibleBentoIds(): string[] {
-    const all: string[] = ['mine_history', 'mine_offline', 'mine_ai', 'mine_notes'];
-    if (!this.simpleSettingsMode) {
-      return all;
+  private isWideBento(): boolean {
+    return this.appliedWinWidthVp >= BREAKPOINT_SM_END;
+  }
+
+  private visibleShortcutIds(): string[] {
+    return resolveVisibleMineShortcuts(this.mineShortcuts, this.simpleSettingsMode, this.simpleMineIds);
+  }
+
+  private visibleShortcutRows(): MineShortcutRowSpec[] {
+    return chunkMineShortcutRows(this.visibleShortcutIds(), this.isWideBento());
+  }
+
+  private shortcutRawCount(id: string): number {
+    if (id === MINE_SHORTCUT_HISTORY) {
+      return this.historyCount;
     }
-    const out: string[] = [];
-    for (let i = 0; i < all.length; i++) {
-      if (this.simpleMineIds.indexOf(all[i]) >= 0) {
-        out.push(all[i]);
+    if (id === MINE_SHORTCUT_OFFLINE) {
+      return this.offlineCount;
+    }
+    if (id === MINE_SHORTCUT_AI) {
+      return this.aiSummaryCount;
+    }
+    if (id === MINE_SHORTCUT_NOTES) {
+      return this.noteCount;
+    }
+    if (id === MINE_SHORTCUT_FAVORITES) {
+      return this.favTotalCount;
+    }
+    if (id === MINE_SHORTCUT_WATCH_LATER) {
+      return this.watchLaterCount;
+    }
+    if (id === MINE_SHORTCUT_BANGUMI) {
+      return this.bangumiCount;
+    }
+    if (id === MINE_SHORTCUT_MESSAGES) {
+      return this.unreadMsgCount;
+    }
+    if (id === MINE_SHORTCUT_FOLLOWING) {
+      return this.profile.isLogin ? Math.max(0, this.profile.following) : 0;
+    }
+    return 0;
+  }
+
+  private shortcutCount(id: string): number {
+    const hasMore: boolean = id === MINE_SHORTCUT_HISTORY ? this.historyHasMore : false;
+    return formatMineShortcutCountDisplay(id, this.shortcutRawCount(id), hasMore).count;
+  }
+
+  private shortcutPlusSign(id: string): boolean {
+    const hasMore: boolean = id === MINE_SHORTCUT_HISTORY ? this.historyHasMore : false;
+    return formatMineShortcutCountDisplay(id, this.shortcutRawCount(id), hasMore).plusSign;
+  }
+
+  private shortcutUnitText(id: string): string {
+    const hasMore: boolean = id === MINE_SHORTCUT_HISTORY ? this.historyHasMore : false;
+    return formatMineShortcutCountDisplay(id, this.shortcutRawCount(id), hasMore).unitText;
+  }
+
+  private shortcutCardDelay(rowIndex: number, colIndex: number): number {
+    const rowKey: string = 'mine_row' + (rowIndex + 1);
+    const fallbackY: number = 120 + rowIndex * 60 + colIndex * 20;
+    return Motion.bloomDelayByDistance(this.wave.distanceOf(rowKey, fallbackY), Motion.BASE_DELAY_PRIMARY);
+  }
+
+  private openShortcut(id: string): void {
+    if (id === MINE_SHORTCUT_HISTORY) {
+      this.stack.pushPathByName('history', null);
+    } else if (id === MINE_SHORTCUT_OFFLINE) {
+      this.stack.pushPathByName('hub_offline', null);
+    } else if (id === MINE_SHORTCUT_AI) {
+      this.stack.pushPathByName('hub_ai', null);
+    } else if (id === MINE_SHORTCUT_NOTES) {
+      this.stack.pushPathByName('hub_notes', null);
+    } else if (id === MINE_SHORTCUT_FAVORITES) {
+      this.stack.pushPathByName('favorites', null);
+    } else if (id === MINE_SHORTCUT_WATCH_LATER) {
+      this.stack.pushPathByName('watch_later', null);
+    } else if (id === MINE_SHORTCUT_BANGUMI) {
+      this.stack.pushPathByName('favorites_bangumi', null);
+    } else if (id === MINE_SHORTCUT_MESSAGES) {
+      this.stack.pushPathByName('messages', null);
+    } else if (id === MINE_SHORTCUT_FOLLOWING) {
+      if (!this.profile.isLogin || this.profile.mid <= 0) {
+        this.stack.pushPathByName('login', null);
+      } else {
+        const p: RelationsRouteParam = { mid: this.profile.mid, mode: 'following', title: '我的关注' };
+        this.stack.pushPathByName('relations', p);
       }
     }
-    return out;
   }
 
   private reloadLocalCounts(): void {
     const cfg = PrefsStore.settings();
     this.showWatchLaterPreview = cfg.mineShowWatchLaterPreview;
     this.cardOrder = cfg.mineCardOrder.slice();
+    this.mineShortcuts = cfg.mineShortcuts.slice();
     this.mineModules = cfg.mineModules.slice();
     this.simpleMineIds = cfg.simpleMineVisibleIds.slice();
     const summaries: AiSummaryItem[] = PrefsStore.loadAiSummaries();
@@ -538,15 +643,60 @@ export struct MineTabPage {
       totalBytes += caches[i].sizeBytes;
     }
     this.offlineBytes = totalBytes;
-    if (!BiliHttp.hasLoginCookie()) {
-      this.historyItems = PrefsStore.loadLocalHistory();
+    if (!BiliHttp.hasLoginCookie() || this.historyItems.length === 0) {
+      const localHist: VideoCardItem[] = PrefsStore.loadLocalHistory();
+      if (!BiliHttp.hasLoginCookie() || localHist.length > 0) {
+        this.applyHistoryItems(localHist, false);
+      }
     }
   }
 
   private async refreshWatchLaterCount(): Promise<void> {
-    const wl: VideoCardItem[] = await BiliUserApi.fetchWatchLater(1, 50);
-    this.watchLaterItems = wl;
-    this.watchLaterCount = wl.length;
+    if (this.pageDisposed || !BiliHttp.hasLoginCookie()) {
+      return;
+    }
+    const res: WatchLaterPageResult = await BiliUserApi.fetchWatchLaterWithCount(1, 50);
+    if (this.pageDisposed || !BiliHttp.hasLoginCookie() || !res.ok) {
+      return;
+    }
+    this.watchLaterItems = res.items;
+    this.watchLaterCount = res.totalCount;
+  }
+
+  private async refreshFavFoldersLight(): Promise<void> {
+    if (this.pageDisposed || !BiliHttp.hasLoginCookie() || !this.needsFavoritesData()) {
+      return;
+    }
+    const mid: number = this.profile.mid > 0 ? this.profile.mid : BiliHttp.cookieMid();
+    if (mid <= 0) {
+      return;
+    }
+    const detail = await BiliUserApi.fetchFavFoldersDetailed(mid);
+    if (this.pageDisposed || !BiliHttp.hasLoginCookie() || !detail.ok) {
+      return;
+    }
+    const coverMap: Map<number, string> = new Map<number, string>();
+    for (let i = 0; i < this.favFolders.length; i++) {
+      if (this.favFolders[i].cover !== '') {
+        coverMap.set(this.favFolders[i].id, this.favFolders[i].cover);
+      }
+    }
+    const merged: FavFolderItem[] = [];
+    for (let i = 0; i < detail.folders.length; i++) {
+      const f: FavFolderItem = detail.folders[i];
+      const existingCover: string = coverMap.get(f.id) ?? '';
+      merged.push({
+        id: f.id,
+        fid: f.fid,
+        mid: f.mid,
+        title: f.title,
+        mediaCount: f.mediaCount,
+        cover: f.cover !== '' ? f.cover : existingCover,
+        intro: f.intro,
+        favState: f.favState
+      });
+    }
+    this.applyFavFolders(merged);
   }
 
   private onMineProfileTap(): void {
@@ -601,15 +751,17 @@ export struct MineTabPage {
     this.refreshing = true;
     this.pendingAssetsReload = false;
     this.pendingHistoryReload = false;
+    this.pendingBangumiReload = false;
     this.reloadLocalCounts();
     if (!BiliHttp.hasLoginCookie()) {
       this.profileNeedsRetry = false;
       this.profile = emptyAccountProfile();
-      this.historyItems = PrefsStore.loadLocalHistory();
+      this.applyHistoryItems(PrefsStore.loadLocalHistory(), false);
       this.watchLaterItems = [];
       this.watchLaterCount = 0;
-      this.favFolders = [];
+      this.applyFavFolders([]);
       this.bangumiItems = [];
+      this.bangumiCount = 0;
       this.clearMessageUnreadCounts();
       this.todayCoinExp = 0;
       this.syncTopBarState();
@@ -617,7 +769,7 @@ export struct MineTabPage {
       return;
     }
     const res: ProfileFetchResult = await BiliAuthApi.fetchProfileWithStatus();
-    if (seq !== this.reloadSeq) {
+    if (this.pageDisposed || seq !== this.reloadSeq) {
       return;
     }
     if (res.authState === 'logged_in' && res.profile.isLogin && res.profile.mid > 0) {
@@ -634,32 +786,63 @@ export struct MineTabPage {
         });
       }
       const unreadEpoch: number = BiliUserApi.unreadClearEpoch();
-      const results = await Promise.all([
-        BiliUserApi.fetchHistory(0, 0, 12),
-        BiliUserApi.fetchWatchLater(1, 50),
-        BiliUserApi.fetchFavFoldersWithFirstCovers(res.profile.mid),
-        BiliUserApi.fetchMessageUnreadCounts(),
-        BiliUserApi.fetchTodayCoinExp()
-      ]);
-      if (seq !== this.reloadSeq) {
-        return;
-      }
-      this.lastHistoryRefreshAt = Date.now();
-      this.historyItems = results[0].items.length > 0
-        ? this.mergeLocalProgressIntoHistory(results[0].items)
-        : PrefsStore.loadLocalHistory();
-      this.watchLaterItems = results[1];
-      this.watchLaterCount = results[1].length;
-      this.favFolders = results[2];
-      if (unreadEpoch === BiliUserApi.unreadClearEpoch()) {
-        this.applyMessageUnreadCounts(results[3]);
-      }
-      this.todayCoinExp = results[4];
-      if (this.mineModules.indexOf('bangumi') >= 0) {
+      // 各路数据到达后立即独立落盘到 @State，不再被多收藏夹封面串行补图拖慢历史记录与稍后再看首屏数量刷新
+      const histTask: Promise<void> = BiliUserApi.fetchHistory(0, 0, 12).then((hRes: HistoryPageResult) => {
+        if (this.pageDisposed || seq !== this.reloadSeq || !BiliHttp.hasLoginCookie()) {
+          return;
+        }
+        if (hRes.ok === false) {
+          if (this.historyItems.length === 0) {
+            const localFallback: VideoCardItem[] = PrefsStore.loadLocalHistory();
+            if (localFallback.length > 0) {
+              this.applyHistoryItems(localFallback, false);
+            }
+          }
+          return;
+        }
+        this.lastHistoryRefreshAt = Date.now();
+        if (hRes.items.length > 0) {
+          this.applyHistoryItems(this.mergeLocalProgressIntoHistory(hRes.items), hRes.hasMore);
+        } else {
+          this.applyHistoryItems(PrefsStore.loadLocalHistory(), false);
+        }
+      });
+      const wlTask: Promise<void> = BiliUserApi.fetchWatchLaterWithCount(1, 50).then((wlRes: WatchLaterPageResult) => {
+        if (this.pageDisposed || seq !== this.reloadSeq || !BiliHttp.hasLoginCookie() || !wlRes.ok) {
+          return;
+        }
+        this.watchLaterItems = wlRes.items;
+        this.watchLaterCount = wlRes.totalCount;
+      });
+      const favTask: Promise<void> = BiliUserApi.fetchFavFoldersWithFirstCovers(res.profile.mid).then((folders: FavFolderItem[]) => {
+        if (this.pageDisposed || seq !== this.reloadSeq || !BiliHttp.hasLoginCookie()) {
+          return;
+        }
+        this.applyFavFolders(folders);
+      });
+      const msgTask: Promise<void> = BiliUserApi.fetchMessageUnreadCounts().then((counts: MessageUnreadCounts) => {
+        if (this.pageDisposed || seq !== this.reloadSeq || !BiliHttp.hasLoginCookie()) {
+          return;
+        }
+        if (unreadEpoch === BiliUserApi.unreadClearEpoch()) {
+          this.applyMessageUnreadCounts(counts);
+        }
+      });
+      const coinTask: Promise<void> = BiliUserApi.fetchTodayCoinExp().then((exp: number) => {
+        if (this.pageDisposed || seq !== this.reloadSeq || !BiliHttp.hasLoginCookie()) {
+          return;
+        }
+        this.todayCoinExp = exp;
+      });
+      if (this.needsBangumiData()) {
         void this.loadBangumiPreview(res.profile.mid);
       }
+      await Promise.all([histTask, wlTask, favTask, msgTask, coinTask]);
+      if (this.pageDisposed || seq !== this.reloadSeq) {
+        return;
+      }
     } else if (res.authState === 'transient_error' && BiliHttp.hasLoginCookie()) {
-      // 网络抖动或冷启动风控时保留已登录态缓存，避免闪回「点击登录」造成假掉登录
+      // 网络抖动或冷启动风控时保留已登录态缓存，同时仍独立兜底拉取历史与稍后再看，避免快捷区停留在 0 条
       this.profileNeedsRetry = true;
       if (!this.profile.isLogin) {
         const hydrated: AccountProfile | null = this.buildHydratedLocalProfile();
@@ -667,14 +850,42 @@ export struct MineTabPage {
           this.profile = hydrated;
         }
       }
+      if (this.historyItems.length === 0) {
+        const localFallback: VideoCardItem[] = PrefsStore.loadLocalHistory();
+        if (localFallback.length > 0) {
+          this.applyHistoryItems(localFallback, false);
+        }
+      }
+      await Promise.all([
+        BiliUserApi.fetchHistory(0, 0, 12).then((hRes: HistoryPageResult) => {
+          if (this.pageDisposed || seq !== this.reloadSeq || !BiliHttp.hasLoginCookie() || hRes.ok === false) {
+            return;
+          }
+          this.lastHistoryRefreshAt = Date.now();
+          if (hRes.items.length > 0) {
+            this.applyHistoryItems(this.mergeLocalProgressIntoHistory(hRes.items), hRes.hasMore);
+          }
+        }),
+        BiliUserApi.fetchWatchLaterWithCount(1, 50).then((wlRes: WatchLaterPageResult) => {
+          if (this.pageDisposed || seq !== this.reloadSeq || !BiliHttp.hasLoginCookie() || !wlRes.ok) {
+            return;
+          }
+          this.watchLaterItems = wlRes.items;
+          this.watchLaterCount = wlRes.totalCount;
+        })
+      ]);
+      if (this.pageDisposed || seq !== this.reloadSeq) {
+        return;
+      }
     } else {
       this.profileNeedsRetry = false;
       this.profile = emptyAccountProfile();
-      this.historyItems = PrefsStore.loadLocalHistory();
+      this.applyHistoryItems(PrefsStore.loadLocalHistory(), false);
       this.watchLaterItems = [];
       this.watchLaterCount = 0;
-      this.favFolders = [];
+      this.applyFavFolders([]);
       this.bangumiItems = [];
+      this.bangumiCount = 0;
       this.clearMessageUnreadCounts();
       this.todayCoinExp = 0;
     }
@@ -1193,7 +1404,7 @@ export struct MineTabPage {
           .fontColor(Tokens.fg)
         Blank()
         Row({ space: 2 }) {
-          Text(this.historyItems.length > 0 ? ('全部 ' + this.historyItems.length) : '全部')
+          Text(this.historyCount > 0 ? ('全部 ' + this.historyCount + (this.historyHasMore ? '+' : '')) : '全部')
             .fontSize(Tokens.fsCaption)
             .fontColor(Tokens.dim2)
           SymbolGlyph($r('sys.symbol.chevron_right'))
@@ -2006,321 +2217,14 @@ export struct MineTabPage {
   }
 
   @Builder
-  bentoTileWide(tileId: string) {
-    if (tileId === 'mine_history') {
-      Row({ space: 9 }) {
-        VividSpinIcon({
-          symbol: $r('sys.symbol.clock_fill'),
-          entered: this.entered,
-          cardDelay: Motion.bloomDelayByDistance(this.wave.distanceOf('mine_row1', 120), Motion.BASE_DELAY_PRIMARY),
-          glyphSize: 24,
-          slotSize: 26
-        })
-        Column({ space: 2 }) {
-          Text('历史记录')
-            .fontSize(Tokens.fsBody)
-            .maxFontScale(1.25)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.fg)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Row({ space: 2 }) {
-            Text(String(this.historyItems.length))
-              .fontSize(Tokens.fsCaption)
-              .maxFontScale(1.2)
-              .fontColor(Tokens.dim2)
-              .maxLines(1)
-              .contentTransition(Motion.numTransitionIfPos(this.historyItems.length))
-            Text('条')
-              .fontSize(Tokens.fsCaption)
-              .maxFontScale(1.2)
-              .fontColor(Tokens.dim2)
-              .maxLines(1)
-          }
-        }
-        .alignItems(HorizontalAlign.Start)
-        .constraintSize({ minWidth: 0 })
-        .layoutWeight(1)
+  shortcutCustomizeSheet() {
+    MineShortcutsSheetContent({
+      hdsOn: this.hdsOn,
+      onOpenMoreSettings: () => {
+        this.shortcutSheetOpen = false;
+        this.stack.pushPathByName('settings_mine_display', makeSettingsAnchorParam('mine_shortcuts'));
       }
-      .layoutWeight(1)
-      .padding({ left: 12, right: 10, top: 13, bottom: 13 })
-      .borderRadius(Tokens.rCard)
-      .backgroundColor(Mat.cardBg(this.hdsOn))
-      .border(Mat.cardBorder(this.hdsOn))
-      .shadow(Mat.cardShadow(this.hdsOn))
-      .clip(true)
-      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
-      .onClick(() => {
-        Haptics.tap();
-        this.stack.pushPathByName('history', null);
-      })
-    } else if (tileId === 'mine_offline') {
-      Row({ space: 9 }) {
-        VividSpinIcon({
-          symbol: $r('sys.symbol.arrow_down_circle'),
-          entered: this.entered,
-          cardDelay: Motion.bloomDelayByDistance(this.wave.distanceOf('mine_row1', 140), Motion.BASE_DELAY_PRIMARY),
-          glyphSize: 24,
-          slotSize: 26
-        })
-        Column({ space: 2 }) {
-          Text('离线缓存')
-            .fontSize(Tokens.fsBody)
-            .maxFontScale(1.25)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.fg)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Row({ space: 2 }) {
-            Text(String(this.offlineCount))
-              .fontSize(Tokens.fsCaption)
-              .maxFontScale(1.2)
-              .fontColor(Tokens.dim2)
-              .maxLines(1)
-              .contentTransition(Motion.numTransitionIfPos(this.offlineCount))
-            Text('个')
-              .fontSize(Tokens.fsCaption)
-              .maxFontScale(1.2)
-              .fontColor(Tokens.dim2)
-              .maxLines(1)
-          }
-        }
-        .alignItems(HorizontalAlign.Start)
-        .constraintSize({ minWidth: 0 })
-        .layoutWeight(1)
-      }
-      .layoutWeight(1)
-      .padding({ left: 12, right: 10, top: 13, bottom: 13 })
-      .borderRadius(Tokens.rCard)
-      .backgroundColor(Mat.cardBg(this.hdsOn))
-      .border(Mat.cardBorder(this.hdsOn))
-      .shadow(Mat.cardShadow(this.hdsOn))
-      .clip(true)
-      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
-      .onClick(() => {
-        Haptics.tap();
-        this.stack.pushPathByName('hub_offline', null);
-      })
-    } else if (tileId === 'mine_ai') {
-      Row({ space: 9 }) {
-        VividSpinIcon({
-          symbol: $r('sys.symbol.wand_and_stars'),
-          entered: this.entered,
-          cardDelay: Motion.bloomDelayByDistance(this.wave.distanceOf('mine_row1', 160), Motion.BASE_DELAY_PRIMARY),
-          glyphSize: 24,
-          slotSize: 26
-        })
-        Column({ space: 2 }) {
-          Text('AI 总结')
-            .fontSize(Tokens.fsBody)
-            .maxFontScale(1.25)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.fg)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Row({ space: 2 }) {
-            Text(String(this.aiSummaryCount))
-              .fontSize(Tokens.fsCaption)
-              .maxFontScale(1.2)
-              .fontColor(Tokens.dim2)
-              .maxLines(1)
-              .contentTransition(Motion.numTransitionIfPos(this.aiSummaryCount))
-            Text('篇')
-              .fontSize(Tokens.fsCaption)
-              .maxFontScale(1.2)
-              .fontColor(Tokens.dim2)
-              .maxLines(1)
-          }
-        }
-        .alignItems(HorizontalAlign.Start)
-        .constraintSize({ minWidth: 0 })
-        .layoutWeight(1)
-      }
-      .layoutWeight(1)
-      .padding({ left: 12, right: 10, top: 13, bottom: 13 })
-      .borderRadius(Tokens.rCard)
-      .backgroundColor(Mat.cardBg(this.hdsOn))
-      .border(Mat.cardBorder(this.hdsOn))
-      .shadow(Mat.cardShadow(this.hdsOn))
-      .clip(true)
-      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
-      .onClick(() => {
-        Haptics.tap();
-        this.stack.pushPathByName('hub_ai', null);
-      })
-    } else if (tileId === 'mine_notes') {
-      Row({ space: 9 }) {
-        VividSpinIcon({
-          symbol: $r('sys.symbol.square_and_pencil'),
-          entered: this.entered,
-          cardDelay: Motion.bloomDelayByDistance(this.wave.distanceOf('mine_row1', 180), Motion.BASE_DELAY_PRIMARY),
-          glyphSize: 24,
-          slotSize: 26
-        })
-        Column({ space: 2 }) {
-          Text('视频笔记')
-            .fontSize(Tokens.fsBody)
-            .maxFontScale(1.25)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.fg)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Row({ space: 2 }) {
-            Text(String(this.noteCount))
-              .fontSize(Tokens.fsCaption)
-              .maxFontScale(1.2)
-              .fontColor(Tokens.dim2)
-              .maxLines(1)
-              .contentTransition(Motion.numTransitionIfPos(this.noteCount))
-            Text('条')
-              .fontSize(Tokens.fsCaption)
-              .maxFontScale(1.2)
-              .fontColor(Tokens.dim2)
-              .maxLines(1)
-          }
-        }
-        .alignItems(HorizontalAlign.Start)
-        .constraintSize({ minWidth: 0 })
-        .layoutWeight(1)
-      }
-      .layoutWeight(1)
-      .padding({ left: 12, right: 10, top: 13, bottom: 13 })
-      .borderRadius(Tokens.rCard)
-      .backgroundColor(Mat.cardBg(this.hdsOn))
-      .border(Mat.cardBorder(this.hdsOn))
-      .shadow(Mat.cardShadow(this.hdsOn))
-      .clip(true)
-      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
-      .onClick(() => {
-        Haptics.tap();
-        this.stack.pushPathByName('hub_notes', null);
-      })
-    }
-  }
-
-  @Builder
-  bentoTileCompact(tileId: string) {
-    if (tileId === 'mine_history') {
-      Row({ space: 8 }) {
-        VividSpinIcon({
-          symbol: $r('sys.symbol.clock_fill'),
-          entered: this.entered,
-          cardDelay: Motion.bloomDelayByDistance(this.wave.distanceOf('mine_row1', 120), Motion.BASE_DELAY_PRIMARY),
-          glyphSize: 25,
-          slotSize: 27
-        })
-        MineBentoCompactContent({
-          title: '历史记录',
-          count: this.historyItems.length,
-          unit: '条',
-          stacked: this.shouldStackBentoTile()
-        })
-      }
-      .layoutWeight(1)
-      .padding(this.shouldStackBentoTile()
-        ? { left: 11, right: 10, top: 12, bottom: 12 }
-        : { left: 13, right: 12, top: 15, bottom: 15 })
-      .borderRadius(Tokens.rCard)
-      .backgroundColor(Mat.cardBg(this.hdsOn))
-      .border(Mat.cardBorder(this.hdsOn))
-      .shadow(Mat.cardShadow(this.hdsOn))
-      .clip(true)
-      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
-      .onClick(() => {
-        Haptics.tap();
-        this.stack.pushPathByName('history', null);
-      })
-    } else if (tileId === 'mine_offline') {
-      Row({ space: 8 }) {
-        VividSpinIcon({
-          symbol: $r('sys.symbol.arrow_down_circle'),
-          entered: this.entered,
-          cardDelay: Motion.bloomDelayByDistance(this.wave.distanceOf('mine_row1', 140), Motion.BASE_DELAY_PRIMARY),
-          glyphSize: 25,
-          slotSize: 27
-        })
-        MineBentoCompactContent({
-          title: '离线缓存',
-          count: this.offlineCount,
-          unit: '个',
-          stacked: this.shouldStackBentoTile()
-        })
-      }
-      .layoutWeight(1)
-      .padding(this.shouldStackBentoTile()
-        ? { left: 11, right: 10, top: 12, bottom: 12 }
-        : { left: 13, right: 12, top: 15, bottom: 15 })
-      .borderRadius(Tokens.rCard)
-      .backgroundColor(Mat.cardBg(this.hdsOn))
-      .border(Mat.cardBorder(this.hdsOn))
-      .shadow(Mat.cardShadow(this.hdsOn))
-      .clip(true)
-      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
-      .onClick(() => {
-        Haptics.tap();
-        this.stack.pushPathByName('hub_offline', null);
-      })
-    } else if (tileId === 'mine_ai') {
-      Row({ space: 8 }) {
-        VividSpinIcon({
-          symbol: $r('sys.symbol.wand_and_stars'),
-          entered: this.entered,
-          cardDelay: Motion.bloomDelayByDistance(this.wave.distanceOf('mine_row2', 180), Motion.BASE_DELAY_PRIMARY),
-          glyphSize: 25,
-          slotSize: 27
-        })
-        MineBentoCompactContent({
-          title: 'AI 总结',
-          count: this.aiSummaryCount,
-          unit: '篇',
-          stacked: this.shouldStackBentoTile()
-        })
-      }
-      .layoutWeight(1)
-      .padding(this.shouldStackBentoTile()
-        ? { left: 11, right: 10, top: 12, bottom: 12 }
-        : { left: 13, right: 12, top: 15, bottom: 15 })
-      .borderRadius(Tokens.rCard)
-      .backgroundColor(Mat.cardBg(this.hdsOn))
-      .border(Mat.cardBorder(this.hdsOn))
-      .shadow(Mat.cardShadow(this.hdsOn))
-      .clip(true)
-      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
-      .onClick(() => {
-        Haptics.tap();
-        this.stack.pushPathByName('hub_ai', null);
-      })
-    } else if (tileId === 'mine_notes') {
-      Row({ space: 8 }) {
-        VividSpinIcon({
-          symbol: $r('sys.symbol.square_and_pencil'),
-          entered: this.entered,
-          cardDelay: Motion.bloomDelayByDistance(this.wave.distanceOf('mine_row2', 200), Motion.BASE_DELAY_PRIMARY),
-          glyphSize: 25,
-          slotSize: 27
-        })
-        MineBentoCompactContent({
-          title: '视频笔记',
-          count: this.noteCount,
-          unit: '条',
-          stacked: this.shouldStackBentoTile()
-        })
-      }
-      .layoutWeight(1)
-      .padding(this.shouldStackBentoTile()
-        ? { left: 11, right: 10, top: 12, bottom: 12 }
-        : { left: 13, right: 12, top: 15, bottom: 15 })
-      .borderRadius(Tokens.rCard)
-      .backgroundColor(Mat.cardBg(this.hdsOn))
-      .border(Mat.cardBorder(this.hdsOn))
-      .shadow(Mat.cardShadow(this.hdsOn))
-      .clip(true)
-      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
-      .onClick(() => {
-        Haptics.tap();
-        this.stack.pushPathByName('hub_notes', null);
-      })
-    }
+    })
   }
 
   build() {
@@ -2436,38 +2340,70 @@ export struct MineTabPage {
             })
             }
 
-            // 2. 首屏高频快捷区（支持简洁模式动态按可见项无空洞重排）
-            if (this.visibleBentoIds().length > 0) {
-              if (this.appliedWinWidthVp >= BREAKPOINT_SM_END) {
-                Row({ space: 10 }) {
-                  ForEach(this.visibleBentoIds(), (tileId: string) => {
-                    this.bentoTileWide(tileId)
-                  }, (tileId: string) => 'bw_' + tileId)
+            // 2. 首屏高频快捷区（支持自定义增删收藏/稍后再看等入口与排序，长按卡片或点右上角「自定义」原地编辑）
+            if (this.visibleShortcutIds().length > 0) {
+              Column({ space: 8 }) {
+                Row() {
+                  Text('快捷入口')
+                    .fontSize(Tokens.fsCaption)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.dim2)
+                  Blank()
+                  Row({ space: 4 }) {
+                    SymbolGlyph($r('sys.symbol.slider_horizontal_2'))
+                      .fontSize(12)
+                      .maxFontScale(1.15)
+                      .fontColor([Tokens.dim2])
+                    Text('自定义')
+                      .fontSize(Tokens.fsCaption)
+                      .maxFontScale(1.2)
+                      .fontColor(Tokens.dim2)
+                  }
+                  .id('mine_bento_customize_btn')
+                  .padding({ left: 8, right: 6, top: 2, bottom: 2 })
+                  .borderRadius(Tokens.rPill)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                  .onClick(() => {
+                    Haptics.tap();
+                    this.shortcutSheetOpen = true;
+                  })
                 }
                 .width('100%')
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('mine_row1', n); })
-              } else {
-                Column({ space: 9 }) {
-                  Row({ space: 9 }) {
-                    ForEach(this.visibleBentoIds().slice(0, 2), (tileId: string) => {
-                      this.bentoTileCompact(tileId)
-                    }, (tileId: string) => 'bc1_' + tileId)
-                  }
-                  .width('100%')
-                  .onAreaChange((_o: Area, n: Area) => { this.wave.record('mine_row1', n); })
+                .alignItems(VerticalAlign.Center)
 
-                  if (this.visibleBentoIds().length > 2) {
-                    Row({ space: 9 }) {
-                      ForEach(this.visibleBentoIds().slice(2), (tileId: string) => {
-                        this.bentoTileCompact(tileId)
-                      }, (tileId: string) => 'bc2_' + tileId)
+                Column({ space: this.isWideBento() ? 10 : 9 }) {
+                  ForEach(this.visibleShortcutRows(), (row: MineShortcutRowSpec) => {
+                    Row({ space: this.isWideBento() ? 10 : 9 }) {
+                      ForEach(row.ids, (tileId: string, idx: number) => {
+                        MineShortcutTile({
+                          tileId: tileId,
+                          title: mineShortcutTitle(tileId),
+                          symbol: mineShortcutSymbol(tileId),
+                          count: this.shortcutCount(tileId),
+                          plusSign: this.shortcutPlusSign(tileId),
+                          unitText: this.shortcutUnitText(tileId),
+                          wide: this.isWideBento(),
+                          stacked: this.shouldStackBentoTile(),
+                          entered: this.entered,
+                          cardDelay: this.shortcutCardDelay(row.rowIndex, idx),
+                          hdsOn: this.hdsOn,
+                          onTap: () => {
+                            this.openShortcut(tileId);
+                          },
+                          onLongPressCustomize: () => {
+                            this.shortcutSheetOpen = true;
+                          }
+                        })
+                          .layoutWeight(1)
+                      }, (tileId: string) => 'msc_' + tileId)
                     }
                     .width('100%')
-                    .onAreaChange((_o: Area, n: Area) => { this.wave.record('mine_row2', n); })
-                  }
+                    .onAreaChange((_o: Area, n: Area) => { this.wave.record('mine_row' + (row.rowIndex + 1), n); })
+                  }, (row: MineShortcutRowSpec) => 'mscr_' + row.rowIndex + '_' + row.ids.join(','))
                 }
                 .width('100%')
               }
+              .width('100%')
             }
 
             // 3. 可自定义底部内容模块区（默认「稍后再看」+「我的收藏」，支持自由增删与调整先后顺序）
@@ -2528,6 +2464,18 @@ export struct MineTabPage {
           this.profileDetailSheet(),
           Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
             this.profileSheetOpen = false;
+          })
+        )
+
+      // 独立 0x0 锚点挂载快捷入口自定义半模态
+      Row()
+        .width(0)
+        .height(0)
+        .bindSheet(
+          $$this.shortcutSheetOpen,
+          this.shortcutCustomizeSheet(),
+          Mat.sheetOpts(this.hdsOn, '74%', () => {
+            this.shortcutSheetOpen = false;
           })
         )
     }

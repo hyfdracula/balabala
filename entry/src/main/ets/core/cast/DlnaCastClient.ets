@@ -2,10 +2,21 @@ import { connection, socket } from '@kit.NetworkKit';
 import { rcp } from '@kit.RemoteCommunicationKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
+import {
+  appendNirvanaUriMarker,
+  BILI_NIRVANA_LEGACY_URN_V3,
+  BILI_NIRVANA_URN_V3,
+  NirvanaPlayInfo,
+  ParsedUpnpDevice,
+  parseNirvanaPlayInfoContent,
+  parseUpnpDeviceDescriptionXml,
+  stripNirvanaUriMarker
+} from './BiliCastProtocol';
 import { LanStreamProxy } from './LanStreamProxy';
 
 export interface CastDevice {
   id: string;
+  udn?: string;
   name: string;
   host: string;
   location: string;
@@ -14,9 +25,20 @@ export interface CastDevice {
   renderingControlUrl: string;
   avTransportServiceType?: string;
   renderingControlServiceType?: string;
+  nirvanaControlUrl?: string;
+  nirvanaServiceType?: string;
+  ottVersion?: number;
+  hasNirvanaService?: boolean;
+  isMacastNva?: boolean;
+  supportsNvaTcp?: boolean;
   isBiliTv: boolean;
   nvaPort: number;
   serverHeader: string;
+}
+
+export interface DlnaSetMediaResult {
+  ok: boolean;
+  usedNirvana: boolean;
 }
 
 export interface DlnaPositionInfo {
@@ -84,36 +106,6 @@ function extractXmlTag(xml: string, tag: string): string {
   const re: RegExp = new RegExp('<(?:[\\w-]+:)?' + tag + '(?:\\s[^>]*)?>([\\s\\S]*?)<\\/(?:[\\w-]+:)?' + tag + '>', 'i');
   const m: RegExpExecArray | null = re.exec(xml);
   return m !== null && m.length > 1 ? xmlUnescape(m[1].trim()) : '';
-}
-
-function resolveControlUrl(baseLocation: string, controlPath: string): string {
-  const cleanPath: string = controlPath.trim();
-  if (cleanPath === '') {
-    return '';
-  }
-  if (/^https?:\/\//i.test(cleanPath)) {
-    return cleanPath;
-  }
-  const m: RegExpExecArray | null = /^(https?:\/\/[^\/]+)/i.exec(baseLocation.trim());
-  const origin: string = m !== null ? m[1] : '';
-  if (origin === '') {
-    return '';
-  }
-  if (cleanPath.startsWith('/')) {
-    return origin + cleanPath;
-  }
-  const noQuery: string = baseLocation.trim().split('?')[0].split('#')[0];
-  if (noQuery.endsWith('/')) {
-    return noQuery + cleanPath;
-  }
-  const lastSlash: number = noQuery.lastIndexOf('/');
-  const baseDir: string = lastSlash >= origin.length ? noQuery.substring(0, lastSlash + 1) : (origin + '/');
-  return baseDir + cleanPath;
-}
-
-function extractHostFromUrl(url: string): string {
-  const m: RegExpExecArray | null = /^https?:\/\/([^:\/]+)/i.exec(url);
-  return m !== null ? m[1] : '';
 }
 
 function formatHms(totalSec: number): string {
@@ -196,6 +188,12 @@ export class DlnaCastClient {
     return dev.renderingControlServiceType !== undefined && dev.renderingControlServiceType !== ''
       ? dev.renderingControlServiceType
       : DEFAULT_RC_URN;
+  }
+
+  private static nirvanaUrn(dev: CastDevice): string {
+    return dev.nirvanaServiceType !== undefined && dev.nirvanaServiceType !== ''
+      ? dev.nirvanaServiceType
+      : BILI_NIRVANA_URN_V3;
   }
 
   /** 发送 SSDP M-SEARCH 扫描局域网全部 DLNA 与云视听小电视设备 */
@@ -292,6 +290,8 @@ export class DlnaCastClient {
       });
 
       const targets: string[] = [
+        BILI_NIRVANA_URN_V3,
+        BILI_NIRVANA_LEGACY_URN_V3,
         'urn:schemas-upnp-org:service:AVTransport:1',
         'urn:schemas-upnp-org:device:MediaRenderer:1',
         'urn:schemas-upnp-org:device:MediaRenderer:2',
@@ -368,6 +368,10 @@ export class DlnaCastClient {
       if (mcast !== null) {
         try {
           await mcast.send({
+            data: buildMSearch(BILI_NIRVANA_URN_V3),
+            address: { address: '239.255.255.250', port: 1900, family: 1 }
+          });
+          await mcast.send({
             data: buildMSearch('urn:schemas-upnp-org:service:AVTransport:1'),
             address: { address: '239.255.255.250', port: 1900, family: 1 }
           });
@@ -440,67 +444,36 @@ export class DlnaCastClient {
       if (xml === '') {
         return null;
       }
-      const urlBase: string = extractXmlTag(xml, 'URLBase');
-      const resolveBase: string = urlBase !== '' ? urlBase : location;
-      const friendlyName: string = extractXmlTag(xml, 'friendlyName');
-      const modelName: string = extractXmlTag(xml, 'modelName');
-      const udn: string = extractXmlTag(xml, 'UDN');
-      const host: string = extractHostFromUrl(location);
-      const lowXml: string = xml.toLowerCase();
-      const lowSrv: string = serverHeader.toLowerCase();
-
-      let avTransportUrl: string = '';
-      let avTransportUrn: string = '';
-      let renderingUrl: string = '';
-      let renderingUrn: string = '';
-      let isBiliTv: boolean =
-        lowXml.indexOf('nirvanacontrol') >= 0 ||
-        lowXml.indexOf('bilibili') >= 0 ||
-        lowXml.indexOf('云视听') >= 0 ||
-        lowXml.indexOf('小电视') >= 0 ||
-        lowSrv.indexOf('bilibili') >= 0 ||
-        lowSrv.indexOf('nirvana') >= 0;
-
-      const svcRe: RegExp = /<(?:[\w-]+:)?service(?:\s[^>]*)?>([\s\S]*?)<\/(?:[\w-]+:)?service>/gi;
-      let sm: RegExpExecArray | null = svcRe.exec(xml);
-      while (sm !== null) {
-        const block: string = sm[1];
-        const sType: string = extractXmlTag(block, 'serviceType');
-        const ctrl: string = extractXmlTag(block, 'controlURL');
-        const lowType: string = sType.toLowerCase();
-        const lowCtrl: string = ctrl.toLowerCase();
-        if (lowType.indexOf('avtransport') >= 0 && avTransportUrl === '') {
-          avTransportUrl = resolveControlUrl(resolveBase, ctrl);
-          avTransportUrn = sType !== '' ? sType : DEFAULT_AVT_URN;
-        } else if (lowType.indexOf('renderingcontrol') >= 0 && renderingUrl === '') {
-          renderingUrl = resolveControlUrl(resolveBase, ctrl);
-          renderingUrn = sType !== '' ? sType : DEFAULT_RC_URN;
-        }
-        if (lowCtrl.indexOf('nirvanacontrol') >= 0 || lowType.indexOf('nirvana') >= 0) {
-          isBiliTv = true;
-        }
-        sm = svcRe.exec(xml);
-      }
-
-      if (avTransportUrl === '' && !isBiliTv) {
+      const parsed: ParsedUpnpDevice | null = parseUpnpDeviceDescriptionXml(xml, location, serverHeader);
+      if (parsed === null) {
         return null;
       }
-      const displayName: string = friendlyName !== '' ? friendlyName : (modelName !== '' ? modelName : host);
-      onLog('解析设备成功: ' + displayName + ' (' + host + ')' + (isBiliTv ? ' [云视听小电视]' : ' [DLNA]') +
-        (avTransportUrl !== '' ? (' AVT=' + avTransportUrl) : ''));
+      const tag: string = parsed.hasNirvanaService
+        ? (' [云视听小电视·Nirvana ott=' + String(parsed.ottVersion) + ' port=' + String(parsed.nvaPort) + ']')
+        : (parsed.isBiliTv ? ' [云视听小电视]' : ' [DLNA]');
+      onLog('解析设备成功: ' + parsed.name + ' (' + parsed.host + ')' + tag +
+        (parsed.avTransportUrl !== '' ? (' AVT=' + parsed.avTransportUrl) : '') +
+        (parsed.nirvanaControlUrl !== '' ? (' NVA_SOAP=' + parsed.nirvanaControlUrl) : ''));
       return {
-        id: udn !== '' ? udn : location,
-        name: displayName,
-        host: host,
-        location: location,
-        modelName: modelName,
-        avTransportUrl: avTransportUrl,
-        renderingControlUrl: renderingUrl,
-        avTransportServiceType: avTransportUrn !== '' ? avTransportUrn : DEFAULT_AVT_URN,
-        renderingControlServiceType: renderingUrn !== '' ? renderingUrn : DEFAULT_RC_URN,
-        isBiliTv: isBiliTv,
-        nvaPort: 9958,
-        serverHeader: serverHeader
+        id: parsed.id,
+        udn: parsed.udn,
+        name: parsed.name,
+        host: parsed.host,
+        location: parsed.location,
+        modelName: parsed.modelName,
+        avTransportUrl: parsed.avTransportUrl,
+        renderingControlUrl: parsed.renderingControlUrl,
+        avTransportServiceType: parsed.avTransportServiceType,
+        renderingControlServiceType: parsed.renderingControlServiceType,
+        nirvanaControlUrl: parsed.nirvanaControlUrl,
+        nirvanaServiceType: parsed.nirvanaServiceType,
+        ottVersion: parsed.ottVersion,
+        hasNirvanaService: parsed.hasNirvanaService,
+        isMacastNva: parsed.isMacastNva,
+        supportsNvaTcp: parsed.supportsNvaTcp,
+        isBiliTv: parsed.isBiliTv,
+        nvaPort: parsed.nvaPort,
+        serverHeader: parsed.serverHeader
       };
     } catch (e) {
       if (!fastProbe) {
@@ -578,49 +551,114 @@ export class DlnaCastClient {
     durationSec: number = 0,
     sizeBytes: number = 0
   ): Promise<boolean> {
+    const res: DlnaSetMediaResult = await DlnaCastClient.setMediaUriAndPlayEx(
+      dev,
+      mediaUrl,
+      title,
+      onLog,
+      isHls,
+      durationSec,
+      sizeBytes,
+      ''
+    );
+    return res.ok;
+  }
+
+  /**
+   * 投送媒体并启播（支持普通 DLNA 与云视听小电视官方 NirvanaControl 扩展）：
+   * - 当传入 nirvanaLongDescription 时，在 CurrentURI 与 DIDL <res> 附加空 _nva_ext_= 并在 DIDL 写入
+   *   加密的 <upnp:longDescription>（含 aid/cid/roomId、弹幕初始开关 io、起播位置 sk/seekTs、mv=6240000）；
+   * - 若接收端拒绝扩展元数据，自动优雅降级为纯净 DLNA 并返回 usedNirvana=false，供上层如实展示通道状态。
+   */
+  static async setMediaUriAndPlayEx(
+    dev: CastDevice,
+    mediaUrl: string,
+    title: string,
+    onLog: (msg: string) => void,
+    isHls: boolean = false,
+    durationSec: number = 0,
+    sizeBytes: number = 0,
+    nirvanaLongDescription: string = ''
+  ): Promise<DlnaSetMediaResult> {
     const urn: string = DlnaCastClient.avtUrn(dev);
     const safeTitle: string = xmlEscape(sanitizeDlnaTitle(title));
-    const safeUrl: string = xmlEscape(mediaUrl);
+    const plainUrl: string = stripNirvanaUriMarker(mediaUrl);
+    const useNirvanaFirst: boolean = nirvanaLongDescription !== '';
+    const nirvanaUrl: string = useNirvanaFirst ? appendNirvanaUriMarker(plainUrl) : plainUrl;
+    const pathNoQuery: string = plainUrl.split('?')[0].toLowerCase();
+    const isFlv: boolean = !isHls && pathNoQuery.endsWith('.flv');
     const durAttr: string = durationSec > 0 ? (' duration="' + formatHms(durationSec) + '"') : '';
     const sizeAttr: string = sizeBytes > 0 ? (' size="' + String(Math.floor(sizeBytes)) + '"') : '';
     const fullProtoInfo: string = isHls
       ? 'http-get:*:application/vnd.apple.mpegurl:*'
-      : 'http-get:*:video/mp4:DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000';
+      : (isFlv
+        ? 'http-get:*:video/x-flv:*'
+        : 'http-get:*:video/mp4:DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000');
     const simpleProtoInfo: string = isHls
       ? 'http-get:*:*:*'
-      : 'http-get:*:video/mp4:*';
+      : (isFlv ? 'http-get:*:video/x-flv:*' : 'http-get:*:video/mp4:*');
 
-    const buildDidl = (protoInfo: string, withExtraAttrs: boolean): string =>
-      '<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" ' +
-      'xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/">' +
-      '<item id="0" parentID="-1" restricted="1">' +
-      '<dc:title>' + safeTitle + '</dc:title>' +
-      '<upnp:class>object.item.videoItem</upnp:class>' +
-      '<res protocolInfo="' + protoInfo + '"' + (withExtraAttrs ? (durAttr + sizeAttr) : '') + '>' + safeUrl + '</res>' +
-      '</item></DIDL-Lite>';
+    const buildDidl = (targetUrl: string, protoInfo: string, withExtraAttrs: boolean, longDesc: string): string => {
+      const escapedUrl: string = xmlEscape(targetUrl);
+      const longDescXml: string = longDesc !== ''
+        ? ('<upnp:longDescription>' + xmlEscape(longDesc) + '</upnp:longDescription>')
+        : '';
+      return (
+        '<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" ' +
+        'xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/">' +
+        '<item id="0" parentID="-1" restricted="1">' +
+        '<dc:title>' + safeTitle + '</dc:title>' +
+        longDescXml +
+        '<upnp:class>object.item.videoItem</upnp:class>' +
+        '<res protocolInfo="' + protoInfo + '"' + (withExtraAttrs ? (durAttr + sizeAttr) : '') + '>' + escapedUrl + '</res>' +
+        '</item></DIDL-Lite>'
+      );
+    };
 
-    const trySetUri = async (metaXml: string): Promise<boolean> => {
+    const trySetUri = async (targetUrl: string, metaXml: string): Promise<boolean> => {
       const body: string =
         '<InstanceID>0</InstanceID>' +
-        '<CurrentURI>' + safeUrl + '</CurrentURI>' +
+        '<CurrentURI>' + xmlEscape(targetUrl) + '</CurrentURI>' +
         '<CurrentURIMetaData>' + (metaXml !== '' ? xmlEscape(metaXml) : '') + '</CurrentURIMetaData>';
       const res: string = await DlnaCastClient.sendSoap(dev.avTransportUrl, urn, 'SetAVTransportURI', body, onLog);
       return res !== '';
     };
 
-    let setOk: boolean = await trySetUri(buildDidl(fullProtoInfo, true));
-    if (!setOk) {
-      onLog('SetAVTransportURI 首次失败，尝试 Stop 后以精简元数据重试');
-      await DlnaCastClient.stop(dev, onLog);
-      await delayMs(120);
-      setOk = await trySetUri(buildDidl(simpleProtoInfo, false));
+    let setOk: boolean = false;
+    let usedNirvana: boolean = false;
+
+    if (useNirvanaFirst) {
+      onLog('NirvanaControl -> SetAVTransportURI (带 _nva_ext_= 与加密 longDescription)');
+      setOk = await trySetUri(nirvanaUrl, buildDidl(nirvanaUrl, simpleProtoInfo, false, nirvanaLongDescription));
+      if (!setOk) {
+        onLog('Nirvana SetAVTransportURI 首次失败，Stop 后携扩展元数据重试');
+        await DlnaCastClient.stop(dev, onLog);
+        await delayMs(120);
+        setOk = await trySetUri(nirvanaUrl, buildDidl(nirvanaUrl, fullProtoInfo, true, nirvanaLongDescription));
+      }
+      if (setOk) {
+        usedNirvana = true;
+      } else {
+        onLog('电视拒绝 Nirvana 扩展元数据，自动降级标准 DLNA 重试');
+      }
     }
+
     if (!setOk) {
-      onLog('SetAVTransportURI 尝试空元数据兜底');
-      setOk = await trySetUri('');
+      setOk = await trySetUri(plainUrl, buildDidl(plainUrl, fullProtoInfo, true, ''));
+      if (!setOk) {
+        onLog('SetAVTransportURI 首次失败，尝试 Stop 后以精简元数据重试');
+        await DlnaCastClient.stop(dev, onLog);
+        await delayMs(120);
+        setOk = await trySetUri(plainUrl, buildDidl(plainUrl, simpleProtoInfo, false, ''));
+      }
+      if (!setOk) {
+        onLog('SetAVTransportURI 尝试空元数据兜底');
+        setOk = await trySetUri(plainUrl, '');
+      }
     }
+
     if (!setOk) {
-      return false;
+      return { ok: false, usedNirvana: false };
     }
 
     const playRes: string = await DlnaCastClient.sendSoap(
@@ -631,13 +669,13 @@ export class DlnaCastClient {
       onLog
     );
     if (playRes !== '') {
-      return true;
+      return { ok: true, usedNirvana: usedNirvana };
     }
     await delayMs(350);
     const state1: string = await DlnaCastClient.getTransportState(dev, onLog);
     if (state1 === 'PLAYING' || state1 === 'TRANSITIONING') {
       onLog('电视已自动进入播放状态: ' + state1);
-      return true;
+      return { ok: true, usedNirvana: usedNirvana };
     }
     const retryPlay: string = await DlnaCastClient.sendSoap(
       dev.avTransportUrl,
@@ -647,10 +685,57 @@ export class DlnaCastClient {
       onLog
     );
     if (retryPlay !== '') {
-      return true;
+      return { ok: true, usedNirvana: usedNirvana };
     }
     const state2: string = await DlnaCastClient.getTransportState(dev, onLog);
-    return state2 === 'PLAYING' || state2 === 'TRANSITIONING';
+    const finalOk: boolean = state2 === 'PLAYING' || state2 === 'TRANSITIONING';
+    return { ok: finalOk, usedNirvana: finalOk && usedNirvana };
+  }
+
+  /** 向云视听小电视 NirvanaControl 服务下发弹幕开关（SetDanmakuSwitch） */
+  static async setNirvanaDanmakuSwitch(
+    dev: CastDevice,
+    enabled: boolean,
+    onLog: (msg: string) => void
+  ): Promise<boolean> {
+    const ctrlUrl: string = dev.nirvanaControlUrl ?? '';
+    if (ctrlUrl === '') {
+      return false;
+    }
+    const res: string = await DlnaCastClient.sendSoap(
+      ctrlUrl,
+      DlnaCastClient.nirvanaUrn(dev),
+      'SetDanmakuSwitch',
+      '<DesiredSwitch>' + (enabled ? '1' : '0') + '</DesiredSwitch>',
+      onLog
+    );
+    return res !== '';
+  }
+
+  /** 向云视听小电视 NirvanaControl 服务查询实时播放状态、进度、时长与弹幕开关（GetPlayInfo） */
+  static async getNirvanaPlayInfo(
+    dev: CastDevice,
+    onLog: (msg: string) => void
+  ): Promise<NirvanaPlayInfo | null> {
+    const ctrlUrl: string = dev.nirvanaControlUrl ?? '';
+    if (ctrlUrl === '') {
+      return null;
+    }
+    const xml: string = await DlnaCastClient.sendSoap(
+      ctrlUrl,
+      DlnaCastClient.nirvanaUrn(dev),
+      'GetPlayInfo',
+      '<Params></Params>',
+      onLog
+    );
+    if (xml === '') {
+      return null;
+    }
+    const content: string = extractXmlTag(xml, 'Content');
+    if (content === '') {
+      return null;
+    }
+    return parseNirvanaPlayInfoContent(content);
   }
 
   static async play(dev: CastDevice, onLog: (msg: string) => void): Promise<boolean> {

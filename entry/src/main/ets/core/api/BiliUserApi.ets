@@ -33,7 +33,8 @@ import {
   CollectedFoldersPageResult,
   FavFolderPageResult,
   FavFoldersResult,
-  HistoryPageResult
+  HistoryPageResult,
+  WatchLaterPageResult
 } from './BiliFavoriteApi';
 import { BiliVideoActionApi, SeasonSubscribeResult } from './BiliVideoActionApi';
 import {
@@ -71,7 +72,8 @@ export {
   CollectedFoldersPageResult,
   FavFolderPageResult,
   FavFoldersResult,
-  HistoryPageResult
+  HistoryPageResult,
+  WatchLaterPageResult
 } from './BiliFavoriteApi';
 export { SeasonSubscribeResult } from './BiliVideoActionApi';
 export {
@@ -620,6 +622,10 @@ export class BiliUserApi {
     business: string = ''
   ): Promise<HistoryPageResult> {
     return await BiliFavoriteApi.fetchHistory(max, viewAt, ps, historyType, business);
+  }
+
+  static async fetchWatchLaterWithCount(page: number = 1, ps: number = 24): Promise<WatchLaterPageResult> {
+    return await BiliFavoriteApi.fetchWatchLaterWithCount(page, ps);
   }
 
   static async fetchWatchLater(page: number = 1, ps: number = 24): Promise<VideoCardItem[]> {

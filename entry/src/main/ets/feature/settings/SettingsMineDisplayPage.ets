@@ -9,8 +9,17 @@ import {
   ALL_MINE_MODULES,
   AppSettings,
   DEFAULT_MINE_MODULES,
+  DEFAULT_MINE_SHORTCUTS,
   PrefsStore
 } from '../../core/storage/PrefsStore';
+import {
+  mineShortcutDesc,
+  mineShortcutSimpleGateId,
+  mineShortcutTitle,
+  moveMineShortcut,
+  orderedMineShortcutIds,
+  toggleMineShortcut
+} from '../mine/MineShortcutsConfig';
 import { makeSettingsAnchorParam } from './SettingsRegistry';
 import {
   SettingsBannerCard,
@@ -24,8 +33,8 @@ import {
 
 /**
  * 我的页显示设置二级页：
- * - 统一管理底部模块增删与排序（零裸 Toggle + 稳定 ForEach key）、稍后再看预览、消息中心入口与大会员徽标；
- * - 透明展示与「简洁模式 → 我的页项目」的叠加优先级，并在开启模块或显示消息入口时双向联动同步，杜绝“开了却不显示”。
+ * - 统一管理顶部快捷入口自定义增删与排序、底部模块增删与排序（零裸 Toggle + 稳定 ForEach key）、稍后再看预览、消息中心入口与大会员徽标；
+ * - 透明展示与「简洁模式 → 我的页项目」的叠加优先级，并在开启快捷入口/模块或显示消息入口时双向联动同步，杜绝“开了却不显示”。
  */
 @Component
 export struct SettingsMineDisplayPage {
@@ -101,6 +110,38 @@ export struct SettingsMineDisplayPage {
       const targetY: number = Math.max(0, y - FloatingBarSpec.contentTopPad(this.topInset, false) - 12);
       this.scroller.scrollTo({ xOffset: 0, yOffset: targetY, animation: { curve: Motion.unifiedElasticScroll } });
     }
+  }
+
+  private mineShortcutSubtitle(id: string): string {
+    const enabled: boolean = this.cfg.mineShortcuts.indexOf(id) >= 0;
+    const gate: string = mineShortcutSimpleGateId(id);
+    if (this.simpleSettingsMode && enabled && gate !== '' && this.cfg.simpleMineVisibleIds.indexOf(gate) < 0) {
+      return '已被「简洁模式 → 我的页项目」隐藏，重新开启或放行简洁项后显示';
+    }
+    return mineShortcutDesc(id);
+  }
+
+  private setMineShortcutEnabled(scId: string, enable: boolean): void {
+    let syncedSimple: boolean = false;
+    this.save((c: AppSettings) => {
+      c.mineShortcuts = toggleMineShortcut(c.mineShortcuts, scId, enable);
+      if (enable && c.simpleSettingsMode) {
+        const gate: string = mineShortcutSimpleGateId(scId);
+        if (gate !== '' && c.simpleMineVisibleIds.indexOf(gate) < 0) {
+          c.simpleMineVisibleIds = c.simpleMineVisibleIds.concat([gate]);
+          syncedSimple = true;
+        }
+      }
+    });
+    if (syncedSimple) {
+      Toast.ok('已开启「' + mineShortcutTitle(scId) + '」并同步放行简洁模式显示');
+    }
+  }
+
+  private moveMineShortcutBy(scId: string, delta: number): void {
+    this.save((c: AppSettings) => {
+      c.mineShortcuts = moveMineShortcut(c.mineShortcuts, scId, delta);
+    });
   }
 
   private mineModuleName(id: string): string {
@@ -217,7 +258,7 @@ export struct SettingsMineDisplayPage {
               SettingsBannerCard({
                 icon: $r('sys.symbol.slider_horizontal_2'),
                 title: '简洁模式叠加规则生效中',
-                subtitle: '当前已开启简洁模式：「我的」页顶栏消息、资料卡与「稍后再看 / 我的收藏」模块需同时在本页与「简洁模式 → 我的页项目」中放行；在本页开启对应项会自动同步放行。',
+                subtitle: '当前已开启简洁模式：「我的」页顶栏消息、资料卡、默认快捷入口与「稍后再看 / 我的收藏」底部模块需同时在本页与「简洁模式 → 我的页项目」中放行；在本页开启对应项会自动同步放行。',
                 actionLabel: '调整简洁项',
                 onAction: () => {
                   this.stack.pushPathByName('settings_simple_mode', makeSettingsAnchorParam('', 'mine'));
@@ -225,59 +266,123 @@ export struct SettingsMineDisplayPage {
               })
             }
 
-            // 1. 底部展示模块与排序
-            Row() {
-              SettingsGroupTitle({ label: '底部展示模块与顺序' })
-                .layoutWeight(1)
-              Text('恢复默认')
-                .fontSize(Tokens.fsCaption)
-                .fontColor(Tokens.accent)
-                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                .borderRadius(Tokens.rPill)
-                .backgroundColor(Tokens.accentSoft)
-                .onClick(() => {
-                  Haptics.tick();
-                  this.save((c: AppSettings) => {
-                    c.mineModules = DEFAULT_MINE_MODULES.slice();
-                    if (c.simpleSettingsMode) {
-                      if (c.simpleMineVisibleIds.indexOf('mine_watch_later') < 0) {
-                        c.simpleMineVisibleIds = c.simpleMineVisibleIds.concat(['mine_watch_later']);
+            // 1. 顶部快捷入口自定义增删与排序
+            Column({ space: 10 }) {
+              Row() {
+                SettingsGroupTitle({ label: '顶部快捷入口与顺序' })
+                  .layoutWeight(1)
+                Text('恢复默认')
+                  .id('mine_shortcuts_reset_btn')
+                  .fontSize(Tokens.fsCaption)
+                  .fontColor(Tokens.accent)
+                  .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.accentSoft)
+                  .onClick(() => {
+                    Haptics.tick();
+                    this.save((c: AppSettings) => {
+                      c.mineShortcuts = DEFAULT_MINE_SHORTCUTS.slice();
+                      if (c.simpleSettingsMode) {
+                        for (let i = 0; i < DEFAULT_MINE_SHORTCUTS.length; i++) {
+                          const gate: string = mineShortcutSimpleGateId(DEFAULT_MINE_SHORTCUTS[i]);
+                          if (gate !== '' && c.simpleMineVisibleIds.indexOf(gate) < 0) {
+                            c.simpleMineVisibleIds = c.simpleMineVisibleIds.concat([gate]);
+                          }
+                        }
                       }
-                      if (c.simpleMineVisibleIds.indexOf('mine_favorites') < 0) {
-                        c.simpleMineVisibleIds = c.simpleMineVisibleIds.concat(['mine_favorites']);
-                      }
-                    }
-                  });
-                  Toast.info('已恢复默认模块');
-                })
-            }
-            .width('100%')
-            .alignItems(VerticalAlign.Center)
+                    });
+                    Toast.info('已恢复默认快捷入口');
+                  })
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
 
-            Column() {
-              ForEach(this.orderedMineModuleIds(), (modId: string, idx: number) => {
-                if (idx > 0) {
-                  SettingsDivider()
-                }
-                SettingsReorderToggleRow({
-                  title: this.mineModuleName(modId),
-                  subtitle: this.mineModuleSubtitle(modId),
-                  isOn: this.cfg.mineModules.indexOf(modId) >= 0,
-                  showMoveArrows: this.cfg.mineModules.indexOf(modId) >= 0 && this.cfg.mineModules.length > 1,
-                  canMoveUp: this.cfg.mineModules.indexOf(modId) > 0,
-                  canMoveDown: this.cfg.mineModules.indexOf(modId) >= 0 &&
-                    this.cfg.mineModules.indexOf(modId) < this.cfg.mineModules.length - 1,
-                  onMoveUp: () => { this.moveMineModule(modId, -1); },
-                  onMoveDown: () => { this.moveMineModule(modId, 1); },
-                  onChanged: (v: boolean) => { this.setMineModuleEnabled(modId, v); }
-                })
-              }, (modId: string) => 'smm_stable_' + modId)
+              Column() {
+                ForEach(orderedMineShortcutIds(this.cfg.mineShortcuts), (scId: string, idx: number) => {
+                  if (idx > 0) {
+                    SettingsDivider()
+                  }
+                  SettingsReorderToggleRow({
+                    title: mineShortcutTitle(scId),
+                    subtitle: this.mineShortcutSubtitle(scId),
+                    isOn: this.cfg.mineShortcuts.indexOf(scId) >= 0,
+                    showMoveArrows: this.cfg.mineShortcuts.indexOf(scId) >= 0 && this.cfg.mineShortcuts.length > 1,
+                    canMoveUp: this.cfg.mineShortcuts.indexOf(scId) > 0,
+                    canMoveDown: this.cfg.mineShortcuts.indexOf(scId) >= 0 &&
+                      this.cfg.mineShortcuts.indexOf(scId) < this.cfg.mineShortcuts.length - 1,
+                    onMoveUp: () => { this.moveMineShortcutBy(scId, -1); },
+                    onMoveDown: () => { this.moveMineShortcutBy(scId, 1); },
+                    onChanged: (v: boolean) => { this.setMineShortcutEnabled(scId, v); }
+                  })
+                    .id('mine_shortcut_row_' + scId)
+                }, (scId: string) => 'sms_stable_' + scId)
+              }
+              .width('100%')
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'mine_shortcuts'))
+              .clip(true)
             }
             .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'mine_modules'))
-            .clip(true)
+            .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('mine_shortcuts', n); })
+
+            // 2. 底部展示模块与排序
+            Column({ space: 10 }) {
+              Row() {
+                SettingsGroupTitle({ label: '底部展示模块与顺序' })
+                  .layoutWeight(1)
+                Text('恢复默认')
+                  .id('mine_modules_reset_btn')
+                  .fontSize(Tokens.fsCaption)
+                  .fontColor(Tokens.accent)
+                  .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.accentSoft)
+                  .onClick(() => {
+                    Haptics.tick();
+                    this.save((c: AppSettings) => {
+                      c.mineModules = DEFAULT_MINE_MODULES.slice();
+                      if (c.simpleSettingsMode) {
+                        if (c.simpleMineVisibleIds.indexOf('mine_watch_later') < 0) {
+                          c.simpleMineVisibleIds = c.simpleMineVisibleIds.concat(['mine_watch_later']);
+                        }
+                        if (c.simpleMineVisibleIds.indexOf('mine_favorites') < 0) {
+                          c.simpleMineVisibleIds = c.simpleMineVisibleIds.concat(['mine_favorites']);
+                        }
+                      }
+                    });
+                    Toast.info('已恢复默认模块');
+                  })
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+
+              Column() {
+                ForEach(this.orderedMineModuleIds(), (modId: string, idx: number) => {
+                  if (idx > 0) {
+                    SettingsDivider()
+                  }
+                  SettingsReorderToggleRow({
+                    title: this.mineModuleName(modId),
+                    subtitle: this.mineModuleSubtitle(modId),
+                    isOn: this.cfg.mineModules.indexOf(modId) >= 0,
+                    showMoveArrows: this.cfg.mineModules.indexOf(modId) >= 0 && this.cfg.mineModules.length > 1,
+                    canMoveUp: this.cfg.mineModules.indexOf(modId) > 0,
+                    canMoveDown: this.cfg.mineModules.indexOf(modId) >= 0 &&
+                      this.cfg.mineModules.indexOf(modId) < this.cfg.mineModules.length - 1,
+                    onMoveUp: () => { this.moveMineModule(modId, -1); },
+                    onMoveDown: () => { this.moveMineModule(modId, 1); },
+                    onChanged: (v: boolean) => { this.setMineModuleEnabled(modId, v); }
+                  })
+                }, (modId: string) => 'smm_stable_' + modId)
+              }
+              .width('100%')
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'mine_modules'))
+              .clip(true)
+            }
+            .width('100%')
             .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('mine_modules', n); })
 
             // 2. 模块细节与顶栏元素

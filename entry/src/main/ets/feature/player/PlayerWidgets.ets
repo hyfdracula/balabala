@@ -387,7 +387,7 @@ export struct SystemCastPickerCardView {
           .fontColor(Tokens.fg)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text('点击呼出系统投播列表，自动代理防 403')
+        Text('系统 Cast+ / 智慧屏通用投播（不含 B 站弹幕）')
           .fontSize(11)
           .fontColor(Tokens.dim2)
           .maxLines(1)

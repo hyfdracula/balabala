@@ -21,6 +21,12 @@ export interface HistoryPageResult {
   ok?: boolean;
 }
 
+export interface WatchLaterPageResult {
+  items: VideoCardItem[];
+  totalCount: number;
+  ok: boolean;
+}
+
 export interface FavFolderPageResult {
   items: VideoCardItem[];
   hasMore: boolean;
@@ -209,18 +215,19 @@ export class BiliFavoriteApi {
     };
   }
 
-  static async fetchWatchLater(page: number = 1, ps: number = 24): Promise<VideoCardItem[]> {
+  static async fetchWatchLaterWithCount(page: number = 1, ps: number = 24): Promise<WatchLaterPageResult> {
     const res: HttpJsonResult = await BiliHttp.getWbiJson(
       BILI_API_BASE + '/x/v2/history/toview/web',
       { 'pn': String(page), 'ps': String(ps), 'viewed': '0', 'asc': 'false', 'need_split': 'true', 'web_location': '333.881' }
     );
     if (!res.ok || res.raw === null) {
-      return [];
+      return { items: [], totalCount: 0, ok: false };
     }
     const data: Record<string, Object> | null = asObj(res.raw['data']);
     const list = data !== null ? data['list'] : undefined;
+    const rawCount: number = data !== null ? asNum(data['count'], -1) : -1;
     if (!Array.isArray(list)) {
-      return [];
+      return { items: [], totalCount: rawCount > 0 ? Math.floor(rawCount) : 0, ok: true };
     }
     const out: VideoCardItem[] = [];
     for (let i = 0; i < list.length; i++) {
@@ -262,7 +269,13 @@ export class BiliFavoriteApi {
         isChargeOnly: wlIsCharge ? true : undefined
       });
     }
-    return out;
+    const resolvedTotal: number = rawCount >= out.length ? Math.floor(rawCount) : out.length;
+    return { items: out, totalCount: resolvedTotal, ok: true };
+  }
+
+  static async fetchWatchLater(page: number = 1, ps: number = 24): Promise<VideoCardItem[]> {
+    const res: WatchLaterPageResult = await BiliFavoriteApi.fetchWatchLaterWithCount(page, ps);
+    return res.items;
   }
 
   static async removeWatchLater(aid: number): Promise<boolean> {

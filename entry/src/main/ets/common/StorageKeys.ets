@@ -24,6 +24,7 @@ export class StorageKeys {
   // ===================== 窗口尺寸、安全区与导航壳层 =====================
   static readonly TOP_INSET: string = 'topInset';
   static readonly BOTTOM_INSET: string = 'bottomInset';
+  static readonly CUTOUT_BOUNDS_VP: string = 'cutoutBoundsVp';
   static readonly WIN_WIDTH_VP: string = 'winWidthVp';
   static readonly WIN_HEIGHT_VP: string = 'winHeightVp';
   static readonly PLAYER_WIN_WIDTH_VP: string = 'playerWinWidthVp';
@@ -95,4 +96,5 @@ export class StorageKeys {
   static readonly IN_APP_PIP_SHOW_TIME_INFO: string = 'inAppPipShowTimeInfo';
   static readonly HOME_REFRESH_ROWS: string = 'homeRefreshRows';
   static readonly HOME_REFRESH_DIVIDER: string = 'homeRefreshDivider';
+  static readonly MINE_SHORTCUTS_KEY: string = 'mineShortcutsKey';
 }

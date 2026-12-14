@@ -573,6 +573,7 @@ export struct FavoritesPage {
         this.newFolderIntro = '';
         this.newFolderPrivate = false;
         Toast.ok('已新建收藏夹');
+        AppStorage.setOrCreate('mineAssetsTick', Date.now());
         void this.loadAll();
       } else {
         Toast.err('创建失败，请检查登录状态');
