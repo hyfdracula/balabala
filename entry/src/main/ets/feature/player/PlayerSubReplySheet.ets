@@ -6,10 +6,12 @@ import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { CommentTimestampBar, EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { SubReplyRootBlock } from '../../common/SubReplyRootBlock';
+import { SubReplySortBar } from '../../common/SubReplySortBar';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { CommentItem, CommentJumpLink, UploadedDynPic } from '../../common/Types';
 import { BiliVideoApi, canViewSubDialog } from '../../core/api/BiliVideoApi';
+import { SUB_REPLY_SORT_DEFAULT } from '../../core/comment/CommentThreadHelpers';
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
@@ -26,6 +28,7 @@ export struct PlayerSubReplySheetView {
   @Prop subLoading: boolean = false;
   @Prop subLoadingMore: boolean = false;
   @Prop subHasMore: boolean = true;
+  @Prop subSortMode: number = SUB_REPLY_SORT_DEFAULT;
   @Prop subForceShowRoot: boolean = false;
   @Prop highlightSubRpid: string = '';
   @Prop subReplyDraft: string = '';
@@ -66,6 +69,7 @@ export struct PlayerSubReplySheetView {
   onDeleteDialogReply: (c: CommentItem, idx: number) => void = () => {};
   onSelectReplyTarget: (c: CommentItem) => void = () => {};
   onClearReplyTarget: () => void = () => {};
+  onSelectSubSort: (mode: number) => void = () => {};
   onLoadMore: () => void = () => {};
   onOpenDialog: (c: CommentItem) => void = () => {};
   onCloseDialog: () => void = () => {};
@@ -202,6 +206,17 @@ export struct PlayerSubReplySheetView {
       .alignItems(VerticalAlign.Center)
       .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
 
+      if (!this.subDialogOpen && this.hasSubRoot) {
+        SubReplySortBar({
+          sortMode: this.subSortMode,
+          idPrefix: 'player',
+          horizontalPad: 18,
+          onSelectSort: (mode: number) => {
+            this.onSelectSubSort(mode);
+          }
+        })
+      }
+
       Stack({ alignContent: Alignment.TopStart }) {
         Column() {
       if (this.subLoading && this.subReplies.length === 0 && !this.subForceShowRoot) {
@@ -259,7 +274,16 @@ export struct PlayerSubReplySheetView {
               })
             }
           }
-          if (this.subReplies.length === 0 && !this.subLoading) {
+          if (this.subReplies.length === 0 && this.subLoading) {
+            ListItem() {
+              Column() {
+                LoadingProgress().width(24).height(24).color(Tokens.accent)
+              }
+              .width('100%')
+              .padding({ top: 32, bottom: 24 })
+              .alignItems(HorizontalAlign.Center)
+            }
+          } else if (this.subReplies.length === 0 && !this.subLoading) {
             ListItem() {
               Column() {
                 Text('暂无其他回复，在下方直接回复该评论')

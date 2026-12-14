@@ -112,6 +112,7 @@ const FILTER_FIELDS: Set<string> = new Set<string>([
   'swapCommentLikeDislike',
   'commentEnterToSend',
   'subReplySortMode',
+  'subReplyTimeAsc',
   'aiCommentFilterMode',
   'aiCommentEngine',
   'aiCommentThreshold',

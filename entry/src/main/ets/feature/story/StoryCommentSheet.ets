@@ -13,6 +13,7 @@ import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { CommentTimestampBar, EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { SubReplyRootBlock } from '../../common/SubReplyRootBlock';
+import { SubReplySortBar } from '../../common/SubReplySortBar';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
@@ -32,9 +33,9 @@ import {
   isCommentByOwner,
   isLongCommentText,
   mergeUniqueComments,
-  prependCommentIfMissing,
   removeCommentByRpid,
   shouldReloadCommentsOnFilterChange,
+  SUB_REPLY_SORT_DEFAULT,
   toggleIdInList
 } from '../../core/comment/CommentThreadHelpers';
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
@@ -167,6 +168,7 @@ export struct StoryCommentSheetView {
   @State private subLoading: boolean = false;
   @State private subLoadingMore: boolean = false;
   @State private subHasMore: boolean = true;
+  @State private subSortMode: number = SUB_REPLY_SORT_DEFAULT;
   @State private subReplyTarget: CommentItem | null = null;
   @State private subReplyDraft: string = '';
   @State private subReplyPics: UploadedDynPic[] = [];
@@ -176,7 +178,7 @@ export struct StoryCommentSheetView {
   private commentOid: string = '';
   private commentPage: number = 1;
   private commentReqSeq: number = 0;
-  private subPage: number = 1;
+  private subListScroller: Scroller = new Scroller();
   private disposed: boolean = false;
   private ctrlToken: number = 0;
   private readonly threadCtrl: CommentThreadController = new CommentThreadController('story');
@@ -274,7 +276,8 @@ export struct StoryCommentSheetView {
     this.subLoading = false;
     this.subLoadingMore = false;
     this.subHasMore = true;
-    this.subPage = 1;
+    this.subSortMode = SUB_REPLY_SORT_DEFAULT;
+    this.threadCtrl.invalidateSubSession();
     if (nextOid !== '') {
       this.commentsLoading = true;
       void this.loadComments(true);
@@ -302,7 +305,7 @@ export struct StoryCommentSheetView {
     if (res.needReload && this.commentOid !== '') {
       void this.loadComments(true);
       if (this.subRoot !== null) {
-        this.openSubReplies(this.subRoot);
+        this.openSubReplies(this.subRoot, true);
       }
       return;
     }
@@ -647,7 +650,7 @@ export struct StoryCommentSheetView {
     }
   }
 
-  private openSubReplies(c: CommentItem): void {
+  private openSubReplies(c: CommentItem, preserveSort: boolean = false): void {
     Haptics.tap();
     this.clearCommentScrollRestoreTimer();
     if (this.subRoot === null) {
@@ -666,48 +669,85 @@ export struct StoryCommentSheetView {
     this.subReplyUploading = false;
     this.subEmoteOpen = false;
     this.subReplies = c.subReplies.slice();
-    this.subPage = 1;
-    this.subHasMore = true;
-    this.subLoadingMore = false;
-    this.subLoading = true;
-    this.threadCtrl.invalidateSubScope();
-    const targetRpid: string = c.rpid;
-    void BiliVideoApi.fetchSubComments(c.oid, c.type, c.rpid, 1, this.ownerMid).then((list: CommentItem[]) => {
-      if (!this.disposed && this.subRoot !== null && this.subRoot.rpid === targetRpid) {
+    this.threadCtrl.loadSubRepliesFirstPage({
+      root: c,
+      fallbackUpMid: this.ownerMid,
+      preserveSort: preserveSort,
+      getActiveRootRpid: (): string => this.subRoot !== null ? this.subRoot.rpid : '',
+      onStart: (effectiveSort: number) => {
+        this.subSortMode = effectiveSort;
+        this.subHasMore = true;
+        this.subLoadingMore = false;
+        this.subLoading = true;
+      },
+      onResult: (list: CommentItem[], hasMore: boolean) => {
         if (list.length > 0) {
           this.subReplies = list;
           AvatarCache.prefetchComments(list, 20);
           this.scheduleSubAvatarScan(list, true);
         }
-        this.subHasMore = list.length >= 10;
+        this.subHasMore = hasMore;
         this.subLoading = false;
       }
     });
   }
 
-  private async loadMoreSubReplies(): Promise<void> {
+  private switchSubReplySort(mode: number): void {
+    if (this.subRoot === null) {
+      return;
+    }
+    this.threadCtrl.switchSubReplySort({
+      root: this.subRoot,
+      nextMode: mode,
+      fallbackUpMid: this.ownerMid,
+      getActiveRootRpid: (): string => this.subRoot !== null ? this.subRoot.rpid : '',
+      onStart: (effectiveSort: number) => {
+        this.subSortMode = effectiveSort;
+        this.subHasMore = true;
+        this.subLoadingMore = false;
+        this.subLoading = true;
+        this.subReplies = [];
+      },
+      onResult: (list: CommentItem[], hasMore: boolean) => {
+        this.subReplies = list;
+        if (list.length > 0) {
+          AvatarCache.prefetchComments(list, 20);
+          this.scheduleSubAvatarScan(list, true);
+        }
+        this.subHasMore = hasMore;
+        this.subLoading = false;
+        try {
+          this.subListScroller.scrollToIndex(0, false);
+        } catch (_se) {
+        }
+      }
+    });
+  }
+
+  private loadMoreSubReplies(): void {
     if (this.subRoot === null || this.subLoading || this.subLoadingMore || !this.subHasMore) {
       return;
     }
-    const root: CommentItem = this.subRoot;
-    this.subLoadingMore = true;
-    const nextPage: number = this.subPage + 1;
-    const more: CommentItem[] = await BiliVideoApi.fetchSubComments(root.oid, root.type, root.rpid, nextPage, this.ownerMid);
-    if (!this.disposed && this.subRoot !== null && this.subRoot.rpid === root.rpid) {
-      if (more.length > 0) {
-        const mergedRes: StoryCommentMergeResult = storyMergeUniqueComments(this.subReplies, more);
-        this.subReplies = mergedRes.merged;
-        this.subPage = nextPage;
-        this.subHasMore = mergedRes.added > 0 && more.length >= 10;
-        AvatarCache.prefetchComments(more, 20);
-        this.scheduleSubAvatarScan(more, false);
-      } else {
-        this.subHasMore = false;
+    void this.threadCtrl.loadMoreSubReplies({
+      root: this.subRoot,
+      fallbackUpMid: this.ownerMid,
+      getActiveRootRpid: (): string => this.subRoot !== null ? this.subRoot.rpid : '',
+      getCurrentList: (): CommentItem[] => this.subReplies,
+      onStart: () => {
+        this.subLoadingMore = true;
+      },
+      onMerged: (nextList: CommentItem[], newlyFetched: CommentItem[], hasMore: boolean) => {
+        this.subReplies = nextList;
+        this.subHasMore = hasMore;
+        if (newlyFetched.length > 0) {
+          AvatarCache.prefetchComments(newlyFetched, 20);
+          this.scheduleSubAvatarScan(newlyFetched, false);
+        }
+      },
+      onFinish: () => {
+        this.subLoadingMore = false;
       }
-    }
-    if (!this.disposed) {
-      this.subLoadingMore = false;
-    }
+    });
   }
 
   private toggleSubReplyLike(c: CommentItem, _sIdx: number): void {
@@ -745,15 +785,15 @@ export struct StoryCommentSheetView {
       this.subReplyPics = [];
       this.subReplyTarget = null;
       this.subEmoteOpen = false;
-      void BiliVideoApi.fetchSubComments(root.oid, root.type, root.rpid, 1, this.ownerMid).then((list: CommentItem[]) => {
-        if (!this.disposed && this.subRoot !== null && this.subRoot.rpid === root.rpid) {
-          let nextList: CommentItem[] = list.length > 0 ? list.slice() : this.subReplies.slice();
-          if (posted !== null && posted.rpid !== '') {
-            nextList = prependCommentIfMissing(nextList, posted);
-          }
+      this.threadCtrl.refreshSubRepliesAfterPost({
+        root: root,
+        posted: posted,
+        fallbackUpMid: this.ownerMid,
+        getActiveRootRpid: (): string => this.subRoot !== null ? this.subRoot.rpid : '',
+        getCurrentList: (): CommentItem[] => this.subReplies,
+        onResult: (nextList: CommentItem[], hasMore: boolean) => {
           this.subReplies = nextList;
-          this.subPage = 1;
-          this.subHasMore = list.length >= 10;
+          this.subHasMore = hasMore;
           this.scheduleSubAvatarScan(nextList, true);
         }
       });
@@ -936,6 +976,17 @@ export struct StoryCommentSheetView {
         })
         .border({ width: { bottom: 0.5 }, color: this.dividerColor() })
 
+        SubReplySortBar({
+          sortMode: this.subSortMode,
+          idPrefix: 'story',
+          horizontalPad: this.compact ? 14 : 16,
+          forceGlass: this.hdsOn,
+          glassDark: this.themeDark,
+          onSelectSort: (mode: number) => {
+            this.switchSubReplySort(mode);
+          }
+        })
+
         if (this.subLoading && this.subReplies.length === 0) {
           Column() {
             LoadingProgress().width(28).height(28).color(Tokens.accent)
@@ -951,7 +1002,7 @@ export struct StoryCommentSheetView {
           .width('100%')
           .justifyContent(FlexAlign.Center)
         } else {
-          List({ space: 12 }) {
+          List({ space: 12, scroller: this.subListScroller }) {
             if (PrefsStore.settings().subReplyShowRoot && this.subRoot !== null) {
               ListItem() {
                 SubReplyRootBlock({

@@ -25,6 +25,7 @@ import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { SubReplyRootBlock } from '../../common/SubReplyRootBlock';
+import { SubReplySortBar } from '../../common/SubReplySortBar';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
@@ -49,6 +50,8 @@ import {
   WhisperSessionsResult
 } from '../../core/api/BiliUserApi';
 import { BiliVideoApi, CommentThreadResult } from '../../core/api/BiliVideoApi';
+import { CommentThreadController } from '../../core/comment/CommentThreadController';
+import { SUB_REPLY_SORT_DEFAULT } from '../../core/comment/CommentThreadHelpers';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { avToBv, bvToAv } from '../../core/net/Md5';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
@@ -360,8 +363,10 @@ export struct MessagesPage {
   @State private threadError: string = '';
   @State private threadRoot: CommentItem | null = null;
   @State private threadReplies: CommentItem[] = [];
+  @State private threadSubLoading: boolean = false;
   @State private threadLoadingMore: boolean = false;
   @State private threadHasMore: boolean = false;
+  @State private threadSortMode: number = SUB_REPLY_SORT_DEFAULT;
   @State private threadHighlightRpid: string = '';
   @State private threadReplyTarget: CommentItem | null = null;
   @State private threadDraft: string = '';
@@ -369,9 +374,9 @@ export struct MessagesPage {
   @State private threadUploading: boolean = false;
   @State private threadEmoteOpen: boolean = false;
   @State private threadSourceMsg: MessageFeedItem | null = null;
-  private threadPage: number = 1;
   private threadReqSeq: number = 0;
   private threadScroller: Scroller = new Scroller();
+  private readonly threadCtrl: CommentThreadController = new CommentThreadController('msg');
   private pageDisposed: boolean = false;
   @State private hdrEntered: boolean = true;
   private sweepTimer: number = -1;
@@ -658,6 +663,7 @@ export struct MessagesPage {
     }
     this.clearProgrammaticTimer();
     this.clearDragGuardTimer();
+    this.threadCtrl.dispose();
   }
 
   private tabIndexOf(id: string): number {
@@ -1076,9 +1082,10 @@ export struct MessagesPage {
     this.threadReplies = [];
     this.threadError = '';
     this.threadLoading = true;
+    this.threadSubLoading = false;
     this.threadLoadingMore = false;
     this.threadHasMore = false;
-    this.threadPage = 1;
+    this.threadSortMode = this.threadCtrl.bindExternalSubThread(SUB_REPLY_SORT_DEFAULT, 1);
     this.threadHighlightRpid = jump.targetRpid !== '' ? jump.targetRpid : jump.rootId;
     this.threadReplyTarget = null;
     this.threadDraft = '';
@@ -1098,6 +1105,7 @@ export struct MessagesPage {
       this.threadRoot = tr.root;
       this.threadReplies = tr.replies;
       this.threadHasMore = tr.hasMore;
+      this.threadSortMode = this.threadCtrl.bindExternalSubThread(SUB_REPLY_SORT_DEFAULT, 1);
       let matchedIdx: number = -1;
       let matchedSub: CommentItem | null = null;
       if (this.threadHighlightRpid !== '' && this.threadHighlightRpid !== tr.root.rpid) {
@@ -1124,37 +1132,54 @@ export struct MessagesPage {
     });
   }
 
-  private async loadMoreThreadReplies(): Promise<void> {
-    if (this.threadRoot === null || this.threadLoading || this.threadLoadingMore || !this.threadHasMore) {
+  private switchThreadReplySort(mode: number): void {
+    if (this.threadRoot === null) {
       return;
     }
-    const root: CommentItem = this.threadRoot;
-    this.threadLoadingMore = true;
-    const nextPage: number = this.threadPage + 1;
-    const more: CommentItem[] = await BiliVideoApi.fetchSubComments(root.oid, root.type, root.rpid, nextPage);
-    if (!this.pageDisposed && this.threadRoot !== null && this.threadRoot.rpid === root.rpid) {
-      if (more.length > 0) {
-        const seen: Set<string> = new Set<string>();
-        for (let i = 0; i < this.threadReplies.length; i++) {
-          seen.add(this.threadReplies[i].rpid);
+    this.threadCtrl.switchSubReplySort({
+      root: this.threadRoot,
+      nextMode: mode,
+      fallbackUpMid: 0,
+      getActiveRootRpid: (): string => this.threadRoot !== null ? this.threadRoot.rpid : '',
+      onStart: (effectiveSort: number) => {
+        this.threadSortMode = effectiveSort;
+        this.threadHasMore = true;
+        this.threadLoadingMore = false;
+        this.threadSubLoading = true;
+        this.threadReplies = [];
+      },
+      onResult: (list: CommentItem[], hasMore: boolean) => {
+        this.threadReplies = list;
+        this.threadHasMore = hasMore;
+        this.threadSubLoading = false;
+        try {
+          this.threadScroller.scrollToIndex(0, false);
+        } catch (_se) {
         }
-        const merged: CommentItem[] = this.threadReplies.slice();
-        let added: number = 0;
-        for (let i = 0; i < more.length; i++) {
-          if (!seen.has(more[i].rpid)) {
-            seen.add(more[i].rpid);
-            merged.push(more[i]);
-            added += 1;
-          }
-        }
-        this.threadReplies = merged;
-        this.threadPage = nextPage;
-        this.threadHasMore = added > 0 && more.length >= 10;
-      } else {
-        this.threadHasMore = false;
       }
+    });
+  }
+
+  private loadMoreThreadReplies(): void {
+    if (this.threadRoot === null || this.threadLoading || this.threadSubLoading || this.threadLoadingMore || !this.threadHasMore) {
+      return;
     }
-    this.threadLoadingMore = false;
+    void this.threadCtrl.loadMoreSubReplies({
+      root: this.threadRoot,
+      fallbackUpMid: 0,
+      getActiveRootRpid: (): string => this.threadRoot !== null ? this.threadRoot.rpid : '',
+      getCurrentList: (): CommentItem[] => this.threadReplies,
+      onStart: () => {
+        this.threadLoadingMore = true;
+      },
+      onMerged: (nextList: CommentItem[], _newlyFetched: CommentItem[], hasMore: boolean) => {
+        this.threadReplies = nextList;
+        this.threadHasMore = hasMore;
+      },
+      onFinish: () => {
+        this.threadLoadingMore = false;
+      }
+    });
   }
 
   private toggleThreadRootLike(): void {
@@ -1268,9 +1293,18 @@ export struct MessagesPage {
         this.threadEmoteOpen = false;
         Haptics.success();
         Toast.ok(pics.length > 0 ? '带图回复已发送' : '回复已发送');
-        void BiliVideoApi.fetchSubComments(root.oid, root.type, root.rpid, 1).then((list: CommentItem[]) => {
-          if (!this.pageDisposed && this.threadRoot !== null && this.threadRoot.rpid === root.rpid && list.length > 0) {
-            this.threadReplies = list;
+        const posted: CommentItem | null = BiliVideoApi.lastPostedComment;
+        this.threadCtrl.refreshSubRepliesAfterPost({
+          root: root,
+          posted: posted,
+          fallbackUpMid: 0,
+          getActiveRootRpid: (): string => this.threadRoot !== null ? this.threadRoot.rpid : '',
+          getCurrentList: (): CommentItem[] => this.threadReplies,
+          onResult: (nextList: CommentItem[], hasMore: boolean) => {
+            if (nextList.length > 0) {
+              this.threadReplies = nextList;
+              this.threadHasMore = hasMore;
+            }
           }
         });
       } else {
@@ -1333,6 +1367,17 @@ export struct MessagesPage {
       .padding({ left: 16, right: 16, top: 20, bottom: 12 })
       .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
 
+      if (!this.threadLoading && this.threadRoot !== null && this.threadError === '') {
+        SubReplySortBar({
+          sortMode: this.threadSortMode,
+          idPrefix: 'msg',
+          horizontalPad: 16,
+          onSelectSort: (mode: number) => {
+            this.switchThreadReplySort(mode);
+          }
+        })
+      }
+
       if (this.threadLoading) {
         Column({ space: 8 }) {
           LoadingProgress().width(28).height(28).color(Tokens.accent)
@@ -1388,7 +1433,16 @@ export struct MessagesPage {
             })
           }
 
-          if (this.threadReplies.length === 0) {
+          if (this.threadReplies.length === 0 && this.threadSubLoading) {
+            ListItem() {
+              Column() {
+                LoadingProgress().width(24).height(24).color(Tokens.accent)
+              }
+              .width('100%')
+              .padding({ top: 32, bottom: 24 })
+              .alignItems(HorizontalAlign.Center)
+            }
+          } else if (this.threadReplies.length === 0 && !this.threadSubLoading) {
             ListItem() {
               Column() {
                 Text('暂无其他回复，在下方直接回复该评论')

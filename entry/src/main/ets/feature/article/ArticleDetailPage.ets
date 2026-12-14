@@ -15,6 +15,7 @@ import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { SubReplyRootBlock } from '../../common/SubReplyRootBlock';
+import { SubReplySortBar } from '../../common/SubReplySortBar';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
@@ -32,13 +33,12 @@ import {
   appendUniqueId,
   cloneCommentWithUpdates,
   CommentJumpMatch,
-  CommentMergeResult,
   formatSubReplyContent,
   hasOwnerReplied,
-  mergeUniqueComments,
   prependCommentIfMissing,
   removeCommentByRpid,
-  resolveCommentJumpMatch
+  resolveCommentJumpMatch,
+  SUB_REPLY_SORT_DEFAULT
 } from '../../core/comment/CommentThreadHelpers';
 import { BILI_API_BASE, BiliHttp, HttpJsonResult } from '../../core/net/BiliHttp';
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
@@ -144,6 +144,7 @@ export struct ArticleDetailPage {
   @State private subLoading: boolean = false;
   @State private subLoadingMore: boolean = false;
   @State private subHasMore: boolean = true;
+  @State private subSortMode: number = SUB_REPLY_SORT_DEFAULT;
   @State private subReplyTarget: CommentItem | null = null;
   @State private subReplyDraft: string = '';
   @State private subReplyPics: UploadedDynPic[] = [];
@@ -153,7 +154,6 @@ export struct ArticleDetailPage {
   @State private highlightMainRpid: string = '';
   @State private highlightSubRpid: string = '';
   @State private commentBarMeasuredH: number = 0;
-  private subPage: number = 1;
   private pendingCommentJump: CommentJumpTarget | null = null;
   private subListScroller: Scroller = new Scroller();
   private pageDisposed: boolean = false;
@@ -216,6 +216,9 @@ export struct ArticleDetailPage {
     this.unfoldedAiCommentIds = [];
     if (res.needReload && this.commentOid !== '') {
       void this.loadArticleComments(this.commentSortMode);
+      if (this.subSheetOpen && this.subTarget !== null) {
+        this.openSubReplies(this.subTarget, true);
+      }
       return;
     }
     if (res.nextMain !== null) {
@@ -298,8 +301,8 @@ export struct ArticleDetailPage {
     this.comments = prependCommentIfMissing(this.comments, rootItem);
     this.subForceShowRoot = true;
     this.subTarget = rootItem;
+    this.subSortMode = this.threadCtrl.bindExternalSubThread(SUB_REPLY_SORT_DEFAULT, 1);
     this.subReplies = thread.replies;
-    this.subPage = 1;
     this.subHasMore = thread.hasMore;
     this.subLoadingMore = false;
     this.subLoading = false;
@@ -889,7 +892,7 @@ export struct ArticleDetailPage {
     }
   }
 
-  private openSubReplies(c: CommentItem): void {
+  private openSubReplies(c: CommentItem, preserveSort: boolean = false): void {
     Haptics.tap();
     this.subForceShowRoot = true;
     this.highlightSubRpid = '';
@@ -900,43 +903,76 @@ export struct ArticleDetailPage {
     this.subReplyUploading = false;
     this.subEmoteOpen = false;
     this.subReplies = c.subReplies.slice();
-    this.subPage = 1;
-    this.subHasMore = true;
-    this.subLoadingMore = false;
-    this.subLoading = true;
     this.subSheetOpen = true;
-    this.threadCtrl.invalidateSubScope();
-    const targetRpid: string = c.rpid;
-    void BiliVideoApi.fetchSubComments(c.oid, c.type, c.rpid, 1, this.authorMid).then((list: CommentItem[]) => {
-      if (!this.pageDisposed && this.subTarget !== null && this.subTarget.rpid === targetRpid) {
+    this.threadCtrl.loadSubRepliesFirstPage({
+      root: c,
+      fallbackUpMid: this.authorMid,
+      preserveSort: preserveSort,
+      getActiveRootRpid: (): string => this.subTarget !== null ? this.subTarget.rpid : '',
+      onStart: (effectiveSort: number) => {
+        this.subSortMode = effectiveSort;
+        this.subHasMore = true;
+        this.subLoadingMore = false;
+        this.subLoading = true;
+      },
+      onResult: (list: CommentItem[], hasMore: boolean) => {
         if (list.length > 0) {
           this.subReplies = list;
         }
-        this.subHasMore = list.length >= 10;
+        this.subHasMore = hasMore;
         this.subLoading = false;
       }
     });
   }
 
-  private async loadMoreSubReplies(): Promise<void> {
+  private switchSubReplySort(mode: number): void {
+    if (this.subTarget === null) {
+      return;
+    }
+    this.threadCtrl.switchSubReplySort({
+      root: this.subTarget,
+      nextMode: mode,
+      fallbackUpMid: this.authorMid,
+      getActiveRootRpid: (): string => this.subTarget !== null ? this.subTarget.rpid : '',
+      onStart: (effectiveSort: number) => {
+        this.subSortMode = effectiveSort;
+        this.subHasMore = true;
+        this.subLoadingMore = false;
+        this.subLoading = true;
+        this.subReplies = [];
+      },
+      onResult: (list: CommentItem[], hasMore: boolean) => {
+        this.subReplies = list;
+        this.subHasMore = hasMore;
+        this.subLoading = false;
+        try {
+          this.subListScroller.scrollToIndex(0, false);
+        } catch (_se) {
+        }
+      }
+    });
+  }
+
+  private loadMoreSubReplies(): void {
     if (this.subTarget === null || this.subLoading || this.subLoadingMore || !this.subHasMore) {
       return;
     }
-    const root: CommentItem = this.subTarget;
-    this.subLoadingMore = true;
-    const nextPage: number = this.subPage + 1;
-    const more: CommentItem[] = await BiliVideoApi.fetchSubComments(root.oid, root.type, root.rpid, nextPage, this.authorMid);
-    if (!this.pageDisposed && this.subTarget !== null && this.subTarget.rpid === root.rpid) {
-      if (more.length > 0) {
-        const mergedRes: CommentMergeResult = mergeUniqueComments(this.subReplies, more);
-        this.subReplies = mergedRes.merged;
-        this.subPage = nextPage;
-        this.subHasMore = mergedRes.added > 0 && more.length >= 10;
-      } else {
-        this.subHasMore = false;
+    void this.threadCtrl.loadMoreSubReplies({
+      root: this.subTarget,
+      fallbackUpMid: this.authorMid,
+      getActiveRootRpid: (): string => this.subTarget !== null ? this.subTarget.rpid : '',
+      getCurrentList: (): CommentItem[] => this.subReplies,
+      onStart: () => {
+        this.subLoadingMore = true;
+      },
+      onMerged: (nextList: CommentItem[], _newlyFetched: CommentItem[], hasMore: boolean) => {
+        this.subReplies = nextList;
+        this.subHasMore = hasMore;
+      },
+      onFinish: () => {
+        this.subLoadingMore = false;
       }
-    }
-    this.subLoadingMore = false;
+    });
   }
 
   private submitSubReplyNow(): void {
@@ -964,14 +1000,16 @@ export struct ArticleDetailPage {
       this.subReplyPics = [];
       this.subReplyTarget = null;
       this.subEmoteOpen = false;
-      void BiliVideoApi.fetchSubComments(root.oid, root.type, root.rpid, 1, this.authorMid).then((list: CommentItem[]) => {
-        if (!this.pageDisposed) {
-          let nextList: CommentItem[] = list.length > 0 ? list.slice() : this.subReplies.slice();
-          if (posted !== null && posted.rpid !== '') {
-            nextList = prependCommentIfMissing(nextList, posted);
-          }
+      this.threadCtrl.refreshSubRepliesAfterPost({
+        root: root,
+        posted: posted,
+        fallbackUpMid: this.authorMid,
+        getActiveRootRpid: (): string => this.subTarget !== null ? this.subTarget.rpid : '',
+        getCurrentList: (): CommentItem[] => this.subReplies,
+        onResult: (nextList: CommentItem[], hasMore: boolean) => {
           if (nextList.length > 0) {
             this.subReplies = nextList;
+            this.subHasMore = hasMore;
           }
         }
       });
@@ -1065,6 +1103,17 @@ export struct ArticleDetailPage {
       .padding({ left: 16, right: 16, top: 20, bottom: 12 })
       .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
 
+      if (this.subTarget !== null) {
+        SubReplySortBar({
+          sortMode: this.subSortMode,
+          idPrefix: 'article',
+          horizontalPad: 16,
+          onSelectSort: (mode: number) => {
+            this.switchSubReplySort(mode);
+          }
+        })
+      }
+
       if (this.subLoading && this.subReplies.length === 0 && !this.subForceShowRoot) {
         Column() {
           LoadingProgress().width(26).height(26).color(Tokens.accent)
@@ -1104,7 +1153,16 @@ export struct ArticleDetailPage {
               })
             }
           }
-          if (this.subReplies.length === 0 && !this.subLoading) {
+          if (this.subReplies.length === 0 && this.subLoading) {
+            ListItem() {
+              Column() {
+                LoadingProgress().width(24).height(24).color(Tokens.accent)
+              }
+              .width('100%')
+              .padding({ top: 32, bottom: 24 })
+              .alignItems(HorizontalAlign.Center)
+            }
+          } else if (this.subReplies.length === 0 && !this.subLoading) {
             ListItem() {
               Column() {
                 Text('暂无其他回复，在下方直接回复该评论')

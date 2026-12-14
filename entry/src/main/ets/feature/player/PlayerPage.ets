@@ -159,6 +159,7 @@ import {
   prependCommentIfMissing,
   removeCommentByRpid,
   resolveCommentJumpMatch,
+  SUB_REPLY_SORT_DEFAULT,
   toggleIdInList
 } from '../../core/comment/CommentThreadHelpers';
 import { HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
@@ -708,6 +709,7 @@ export struct PlayerPage {
   @State private subLoading: boolean = false;
   @State private subLoadingMore: boolean = false;
   @State private subHasMore: boolean = true;
+  @State private subSortMode: number = SUB_REPLY_SORT_DEFAULT;
   @State private subReplyDraft: string = '';
   @State private subReplyPics: UploadedDynPic[] = [];
   @State private subReplyUploading: boolean = false;
@@ -731,7 +733,6 @@ export struct PlayerPage {
   @State private episodeSheetKind: string = 'auto'; // 'auto' | 'parts' | 'season'
   @State private episodeSortDesc: boolean = false;
   private commentPage: number = 1;
-  private subPage: number = 1;
 
   @State private aiSummary: AiSummaryItem | null = null;
   @State private aiLoading: boolean = false;
@@ -5883,7 +5884,7 @@ export struct PlayerPage {
     if (res.needReload && targetOid !== '') {
       void this.loadVideoComments(targetOid, this.commentSortMode, this.videoSessionSeq);
       if (this.subSheetOpen && !this.subSheetDismissing && this.subRoot !== null) {
-        this.openSubReplies(this.subRoot, true);
+        this.openSubReplies(this.subRoot, true, true);
       }
       return;
     }
@@ -7057,7 +7058,8 @@ export struct PlayerPage {
     this.subLoading = false;
     this.subLoadingMore = false;
     this.subHasMore = true;
-    this.subPage = 1;
+    this.subSortMode = SUB_REPLY_SORT_DEFAULT;
+    this.commentCtrl.invalidateSubSession();
     this.commentComposeOpen = false;
     this.commentDraft = '';
     this.commentPics = [];
@@ -7286,8 +7288,8 @@ export struct PlayerPage {
     this.comments = prependCommentIfMissing(this.comments, rootItem);
     this.subForceShowRoot = true;
     this.subRoot = rootItem;
+    this.subSortMode = this.commentCtrl.bindExternalSubThread(SUB_REPLY_SORT_DEFAULT, 1);
     this.subReplies = thread.replies;
-    this.subPage = 1;
     this.subHasMore = thread.hasMore;
     this.subLoadingMore = false;
     this.subLoading = false;
@@ -13159,7 +13161,7 @@ export struct PlayerPage {
     }, true);
   }
 
-  private openSubReplies(c: CommentItem, forceReload: boolean = false): void {
+  private openSubReplies(c: CommentItem, forceReload: boolean = false, preserveSort: boolean = false): void {
     if (this.subSheetDismissing) {
       Haptics.tap();
       this.pendingSubReplyComment = c;
@@ -13184,27 +13186,63 @@ export struct PlayerPage {
     this.subEmoteOpen = false;
     this.subReplies = c.subReplies.slice();
     AvatarCache.prefetchComments([c].concat(c.subReplies), 16);
-    this.subPage = 1;
-    this.subHasMore = true;
-    this.subLoadingMore = false;
-    this.subLoading = true;
     if (!this.subSheetOpen) {
       this.subSheetSessionGen++;
     }
     this.subSheetOpen = true;
-    this.commentCtrl.invalidateSubScope();
-    const targetRpid: string = c.rpid;
-    void BiliVideoApi.fetchSubComments(
-      c.oid, c.type, c.rpid, 1, this.resolveCurrentOwnerMid(), this.resolveCurrentStaffMids()
-    ).then((list: CommentItem[]) => {
-      if (this.subRoot !== null && this.subRoot.rpid === targetRpid) {
+    this.commentCtrl.loadSubRepliesFirstPage({
+      root: c,
+      fallbackUpMid: this.resolveCurrentOwnerMid(),
+      extraUpMids: this.resolveCurrentStaffMids(),
+      preserveSort: preserveSort,
+      getActiveRootRpid: (): string => this.subRoot !== null ? this.subRoot.rpid : '',
+      onStart: (effectiveSort: number) => {
+        this.subSortMode = effectiveSort;
+        this.subHasMore = true;
+        this.subLoadingMore = false;
+        this.subLoading = true;
+      },
+      onResult: (list: CommentItem[], hasMore: boolean) => {
         if (list.length > 0) {
           this.subReplies = list;
           AvatarCache.prefetchComments(list, 20);
           this.scheduleSubAvatarScan(list, true);
         }
-        this.subHasMore = list.length >= 10;
+        this.subHasMore = hasMore;
         this.subLoading = false;
+      }
+    });
+  }
+
+  private switchSubReplySort(mode: number): void {
+    if (this.subRoot === null) {
+      return;
+    }
+    this.commentCtrl.switchSubReplySort({
+      root: this.subRoot,
+      nextMode: mode,
+      fallbackUpMid: this.resolveCurrentOwnerMid(),
+      extraUpMids: this.resolveCurrentStaffMids(),
+      getActiveRootRpid: (): string => this.subRoot !== null ? this.subRoot.rpid : '',
+      onStart: (effectiveSort: number) => {
+        this.subSortMode = effectiveSort;
+        this.subHasMore = true;
+        this.subLoadingMore = false;
+        this.subLoading = true;
+        this.subReplies = [];
+      },
+      onResult: (list: CommentItem[], hasMore: boolean) => {
+        this.subReplies = list;
+        if (list.length > 0) {
+          AvatarCache.prefetchComments(list, 20);
+          this.scheduleSubAvatarScan(list, true);
+        }
+        this.subHasMore = hasMore;
+        this.subLoading = false;
+        try {
+          this.subListScroller.scrollToIndex(0, false);
+        } catch (_se) {
+        }
       }
     });
   }
@@ -13489,29 +13527,31 @@ export struct PlayerPage {
     });
   }
 
-  private async loadMoreSubReplies(): Promise<void> {
+  private loadMoreSubReplies(): void {
     if (this.subRoot === null || this.subLoading || this.subLoadingMore || !this.subHasMore) {
       return;
     }
-    const root: CommentItem = this.subRoot;
-    this.subLoadingMore = true;
-    const nextPage: number = this.subPage + 1;
-    const more: CommentItem[] = await BiliVideoApi.fetchSubComments(
-      root.oid, root.type, root.rpid, nextPage, this.resolveCurrentOwnerMid(), this.resolveCurrentStaffMids()
-    );
-    if (!this.pageDisposed && this.subRoot !== null && this.subRoot.rpid === root.rpid) {
-      if (more.length > 0) {
-        const mergedRes: CommentMergeResult = mergeUniqueComments(this.subReplies, more);
-        this.subReplies = mergedRes.merged;
-        this.subPage = nextPage;
-        this.subHasMore = mergedRes.added > 0 && more.length >= 10;
-        AvatarCache.prefetchComments(more, 20);
-        this.scheduleSubAvatarScan(more, false);
-      } else {
-        this.subHasMore = false;
+    void this.commentCtrl.loadMoreSubReplies({
+      root: this.subRoot,
+      fallbackUpMid: this.resolveCurrentOwnerMid(),
+      extraUpMids: this.resolveCurrentStaffMids(),
+      getActiveRootRpid: (): string => this.subRoot !== null ? this.subRoot.rpid : '',
+      getCurrentList: (): CommentItem[] => this.subReplies,
+      onStart: () => {
+        this.subLoadingMore = true;
+      },
+      onMerged: (nextList: CommentItem[], newlyFetched: CommentItem[], hasMore: boolean) => {
+        this.subReplies = nextList;
+        this.subHasMore = hasMore;
+        if (newlyFetched.length > 0) {
+          AvatarCache.prefetchComments(newlyFetched, 20);
+          this.scheduleSubAvatarScan(newlyFetched, false);
+        }
+      },
+      onFinish: () => {
+        this.subLoadingMore = false;
       }
-    }
-    this.subLoadingMore = false;
+    });
   }
 
   @Builder
@@ -13743,16 +13783,17 @@ export struct PlayerPage {
       this.subReplyTarget = null;
       this.subEmoteOpen = false;
       this.adjustMainCommentReplyCount(root.rpid, 1, '', posted !== null && this.isUpComment(posted));
-      void BiliVideoApi.fetchSubComments(
-        root.oid, root.type, root.rpid, 1, this.resolveCurrentOwnerMid(), this.resolveCurrentStaffMids()
-      ).then((list: CommentItem[]) => {
-        if (!this.pageDisposed && this.subRoot !== null && this.subRoot.rpid === root.rpid) {
-          let nextList: CommentItem[] = list.length > 0 ? list.slice() : this.subReplies.slice();
-          if (posted !== null && posted.rpid !== '') {
-            nextList = prependCommentIfMissing(nextList, posted);
-          }
+      this.commentCtrl.refreshSubRepliesAfterPost({
+        root: root,
+        posted: posted,
+        fallbackUpMid: this.resolveCurrentOwnerMid(),
+        extraUpMids: this.resolveCurrentStaffMids(),
+        getActiveRootRpid: (): string => this.subRoot !== null ? this.subRoot.rpid : '',
+        getCurrentList: (): CommentItem[] => this.subReplies,
+        onResult: (nextList: CommentItem[], hasMore: boolean) => {
           if (nextList.length > 0) {
             this.subReplies = nextList;
+            this.subHasMore = hasMore;
             this.scheduleSubAvatarScan(nextList, true);
           }
         }
@@ -13832,6 +13873,7 @@ export struct PlayerPage {
       subLoading: this.subLoading,
       subLoadingMore: this.subLoadingMore,
       subHasMore: this.subHasMore,
+      subSortMode: this.subSortMode,
       subForceShowRoot: this.subForceShowRoot,
       highlightSubRpid: this.highlightSubRpid,
       subReplyDraft: this.subReplyDraft,
@@ -13911,8 +13953,11 @@ export struct PlayerPage {
       onClearReplyTarget: () => {
         this.subReplyTarget = null;
       },
+      onSelectSubSort: (mode: number) => {
+        this.switchSubReplySort(mode);
+      },
       onLoadMore: () => {
-        void this.loadMoreSubReplies();
+        this.loadMoreSubReplies();
       },
       onOpenDialog: (c: CommentItem) => {
         this.openSubReplyDialog(c);

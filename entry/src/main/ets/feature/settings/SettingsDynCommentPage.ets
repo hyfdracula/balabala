@@ -5,6 +5,13 @@ import { Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
 import { Tokens } from '../../common/Tokens';
 import { DafeiyuRuleEngine } from '../../core/filter/DafeiyuRuleEngine';
+import {
+  normalizeSubReplySortMode,
+  resolveEffectiveSubReplySort,
+  SUB_REPLY_SORT_TIME_ASC,
+  SUB_REPLY_SORT_TIME_DESC,
+  subReplySortSettingValueText
+} from '../../core/comment/CommentThreadHelpers';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import {
   OptionSheetContent,
@@ -30,7 +37,8 @@ const REPLY_LEVEL_OPTS: PickOption[] = [
 const SUB_REPLY_SORT_OPTS: PickOption[] = [
   { id: '0', label: '跟随默认', desc: '使用 B 站默认楼中楼排序' },
   { id: '3', label: '按热度优先', desc: '优先展示高赞回复' },
-  { id: '2', label: '按时间最新', desc: '按发布时间倒序排列' }
+  { id: '2', label: '按时间最新（降序）', desc: '最新回复置顶，保留原有时间倒序排列' },
+  { id: '1', label: '按时间最早（升序）', desc: '最早回复置顶，按讨论时间先后正序阅读' }
 ];
 
 const COMMENT_SORT_OPTS: PickOption[] = [
@@ -222,10 +230,17 @@ export struct SettingsDynCommentPage {
       OptionSheetContent({
         title: '楼中楼默认排序',
         options: SUB_REPLY_SORT_OPTS,
-        selectedId: String(this.cfg.subReplySortMode),
+        selectedId: String(resolveEffectiveSubReplySort(this.cfg.subReplySortMode, this.cfg.subReplyTimeAsc)),
         onPick: (id: string) => {
-          const m: number = Number(id);
-          this.save((c: AppSettings) => { c.subReplySortMode = Number.isFinite(m) ? m : 0; });
+          const m: number = normalizeSubReplySortMode(Number(id));
+          this.save((c: AppSettings) => {
+            c.subReplySortMode = m;
+            if (m === SUB_REPLY_SORT_TIME_ASC) {
+              c.subReplyTimeAsc = true;
+            } else if (m === SUB_REPLY_SORT_TIME_DESC) {
+              c.subReplyTimeAsc = false;
+            }
+          });
           this.sheetOpen = false;
         }
       })
@@ -367,10 +382,28 @@ export struct SettingsDynCommentPage {
                 SettingsDivider()
                 SettingsLinkRow({
                   title: '楼中楼默认排序',
-                  valueText: findOpt(SUB_REPLY_SORT_OPTS, String(this.cfg.subReplySortMode)),
+                  valueText: subReplySortSettingValueText(this.cfg.subReplySortMode, this.cfg.subReplyTimeAsc),
                   showArrow: false,
                   onTap: () => { this.openSheet('subSort'); }
                 })
+                  .id('settings_sub_reply_sort_row')
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '楼中楼按时间升序（最早回复置顶）',
+                  subtitle: '关闭时楼中楼「按时间」保持最新在前（降序）；开启后默认最早回复置顶（升序），面板内也可随时切换',
+                  isOn: this.cfg.subReplyTimeAsc,
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => {
+                      c.subReplyTimeAsc = v;
+                      if (c.subReplySortMode === SUB_REPLY_SORT_TIME_DESC && v) {
+                        c.subReplySortMode = SUB_REPLY_SORT_TIME_ASC;
+                      } else if (c.subReplySortMode === SUB_REPLY_SORT_TIME_ASC && !v) {
+                        c.subReplySortMode = SUB_REPLY_SORT_TIME_DESC;
+                      }
+                    });
+                  }
+                })
+                  .id('settings_sub_reply_time_asc_toggle')
                 SettingsDivider()
                 SettingsLinkRow({
                   title: '评论默认折叠行数',

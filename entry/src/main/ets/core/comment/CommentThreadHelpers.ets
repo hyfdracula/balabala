@@ -355,3 +355,243 @@ export function shouldReloadCommentsOnFilterChange(
     prevDropSig !== nextDropSig ||
     (loadedCount === 0 && (filteredOutCount > 0 || loadError !== ''));
 }
+
+// ============================================================================
+// Sub-Reply (楼中楼) Sort Policy, Reverse-Pagination & Load-More Pure Helpers
+// ============================================================================
+
+/** 楼中楼排序模式常量（与 AppSettings.subReplySortMode 及 BiliCommentApi 统一） */
+export const SUB_REPLY_SORT_DEFAULT: number = 0;   // 跟随默认（B 站原生顺序）
+export const SUB_REPLY_SORT_TIME_ASC: number = 1;  // 按时间升序（最早回复置顶）
+export const SUB_REPLY_SORT_TIME_DESC: number = 2; // 按时间降序（最新回复在前，保留历史值 2 语义）
+export const SUB_REPLY_SORT_HOT: number = 3;       // 按热度优先（高赞回复在前）
+
+export const MAX_CONSECUTIVE_EMPTY_SUB_PAGES: number = 2;
+
+export interface SubReplyReversePagePlan {
+  totalPages: number;
+  targetPn: number;
+  hasMore: boolean;
+}
+
+export interface SubReplyLoadMoreOutcome {
+  merged: CommentItem[];
+  added: number;
+  advancePage: boolean;
+  hasMore: boolean;
+  nextEmptyStreak: number;
+}
+
+interface IndexedSubReply {
+  item: CommentItem;
+  index: number;
+}
+
+/** 将存储或外部传入的楼中楼排序模式归一化至合法枚举（0 | 1 | 2 | 3）。 */
+export function normalizeSubReplySortMode(raw: number | undefined | null): number {
+  if (raw === SUB_REPLY_SORT_TIME_ASC ||
+    raw === SUB_REPLY_SORT_TIME_DESC ||
+    raw === SUB_REPLY_SORT_HOT) {
+    return raw;
+  }
+  return SUB_REPLY_SORT_DEFAULT;
+}
+
+/** 根据「按时间升序」设置开关解析用户点击「按时间」时默认进入的方向（默认关闭 -> 降序最新在前）。 */
+export function resolvePreferredSubReplyTimeSort(subReplyTimeAsc: boolean): number {
+  return subReplyTimeAsc ? SUB_REPLY_SORT_TIME_ASC : SUB_REPLY_SORT_TIME_DESC;
+}
+
+/**
+ * 解析当前生效的楼中楼排序模式：
+ * - 面板显式传入 `explicitOverride` 时直接以面板选择为准；
+ * - 否则按全局 `subReplySortMode` + `subReplyTimeAsc` 结算（历史 `subReplySortMode === 2` 在开启升序开关时自动切为 `1`）。
+ */
+export function resolveEffectiveSubReplySort(
+  storedMode: number,
+  subReplyTimeAsc: boolean,
+  explicitOverride?: number
+): number {
+  if (explicitOverride !== undefined) {
+    return normalizeSubReplySortMode(explicitOverride);
+  }
+  const norm: number = normalizeSubReplySortMode(storedMode);
+  if (norm === SUB_REPLY_SORT_HOT) {
+    return SUB_REPLY_SORT_HOT;
+  }
+  if (norm === SUB_REPLY_SORT_TIME_ASC) {
+    return SUB_REPLY_SORT_TIME_ASC;
+  }
+  if (norm === SUB_REPLY_SORT_TIME_DESC) {
+    return subReplyTimeAsc ? SUB_REPLY_SORT_TIME_ASC : SUB_REPLY_SORT_TIME_DESC;
+  }
+  return SUB_REPLY_SORT_DEFAULT;
+}
+
+/**
+ * 楼中楼面板内点击「按时间」按钮时的状态迁移：
+ * - 当前非时间排序（默认/按热度）时：按 `subReplyTimeAsc` 开关进入默认时间方向（关=最新降序，开=最早升序）；
+ * - 当前已是时间排序时：在升序（最早置顶）与降序（最新在前）之间即时翻转。
+ */
+export function toggleSubReplyTimeSort(currentMode: number, subReplyTimeAsc: boolean): number {
+  if (currentMode === SUB_REPLY_SORT_TIME_DESC) {
+    return SUB_REPLY_SORT_TIME_ASC;
+  }
+  if (currentMode === SUB_REPLY_SORT_TIME_ASC) {
+    return SUB_REPLY_SORT_TIME_DESC;
+  }
+  return resolvePreferredSubReplyTimeSort(subReplyTimeAsc);
+}
+
+/** 对楼中楼单页回复进行稳定本地排序（不修改原数组）。 */
+export function sortSubRepliesLocal(items: CommentItem[], effectiveSort: number): CommentItem[] {
+  if (items.length <= 1 || effectiveSort === SUB_REPLY_SORT_DEFAULT) {
+    return items.slice();
+  }
+  const wrapped: IndexedSubReply[] = [];
+  for (let i = 0; i < items.length; i++) {
+    wrapped.push({ item: items[i], index: i });
+  }
+  if (effectiveSort === SUB_REPLY_SORT_HOT) {
+    wrapped.sort((a: IndexedSubReply, b: IndexedSubReply) => {
+      if (b.item.likeCount !== a.item.likeCount) {
+        return b.item.likeCount - a.item.likeCount;
+      }
+      if (a.item.ctime !== b.item.ctime) {
+        return a.item.ctime - b.item.ctime;
+      }
+      return a.index - b.index;
+    });
+  } else if (effectiveSort === SUB_REPLY_SORT_TIME_DESC) {
+    wrapped.sort((a: IndexedSubReply, b: IndexedSubReply) => {
+      if (b.item.ctime !== a.item.ctime) {
+        return b.item.ctime - a.item.ctime;
+      }
+      return b.index - a.index;
+    });
+  } else if (effectiveSort === SUB_REPLY_SORT_TIME_ASC) {
+    wrapped.sort((a: IndexedSubReply, b: IndexedSubReply) => {
+      if (a.item.ctime !== b.item.ctime) {
+        return a.item.ctime - b.item.ctime;
+      }
+      return a.index - b.index;
+    });
+  }
+  const out: CommentItem[] = [];
+  for (let i = 0; i < wrapped.length; i++) {
+    out.push(wrapped[i].item);
+  }
+  return out;
+}
+
+/**
+ * 计算按时间降序（最新在前）逆序翻页计划：
+ * B 站 `/x/v2/reply/reply` 服务端恒按时间正序分页（`pn=1` 最早、`pn=totalPages` 最新），
+ * 因此降序第 `uiPage` 页需从尾页倒数拉取 `targetPn = totalPages - uiPage + 1`。
+ */
+export function computeReverseSubReplyPagePlan(
+  totalCount: number,
+  pageSize: number,
+  uiPage: number
+): SubReplyReversePagePlan {
+  const safeSize: number = Math.max(1, Math.floor(pageSize));
+  const safePage: number = Math.max(1, Math.floor(uiPage));
+  const safeTotal: number = Math.max(0, Math.floor(totalCount));
+  const totalPages: number = Math.max(1, Math.ceil(safeTotal / safeSize));
+  const targetPn: number = totalPages - safePage + 1;
+  if (targetPn < 1) {
+    return { totalPages: totalPages, targetPn: 0, hasMore: false };
+  }
+  return {
+    totalPages: totalPages,
+    targetPn: targetPn,
+    hasMore: targetPn > 1
+  };
+}
+
+/**
+ * 结算楼中楼翻页合并与 `hasMore`：
+ * - 正常新增元素时重置空页计数，以服务端游标 `apiHasMore` 为准；
+ * - 若整页被屏蔽词/大肥鱼隐藏过滤成 0 条（或全部重复），但服务端游标明确 `apiHasMore === true`，
+ *   在连续空页上限内允许推进页码继续翻页，避免提前假性断页，同时防止无限空翻。
+ */
+export function resolveSubReplyLoadMoreOutcome(
+  existing: CommentItem[],
+  fetched: CommentItem[],
+  apiHasMore: boolean,
+  prevEmptyStreak: number = 0,
+  maxEmptyStreak: number = MAX_CONSECUTIVE_EMPTY_SUB_PAGES
+): SubReplyLoadMoreOutcome {
+  if (fetched.length > 0) {
+    const mergedRes: CommentMergeResult = mergeUniqueComments(existing, fetched);
+    if (mergedRes.added > 0) {
+      return {
+        merged: mergedRes.merged,
+        added: mergedRes.added,
+        advancePage: true,
+        hasMore: apiHasMore,
+        nextEmptyStreak: 0
+      };
+    }
+  }
+  const safeMax: number = Math.max(1, Math.floor(maxEmptyStreak));
+  const nextStreak: number = Math.max(0, Math.floor(prevEmptyStreak)) + 1;
+  if (apiHasMore && nextStreak <= safeMax) {
+    return {
+      merged: existing,
+      added: 0,
+      advancePage: true,
+      hasMore: true,
+      nextEmptyStreak: nextStreak
+    };
+  }
+  return {
+    merged: existing,
+    added: 0,
+    advancePage: false,
+    hasMore: false,
+    nextEmptyStreak: nextStreak
+  };
+}
+
+/** 发完楼中楼回复后合并首屏刷新结果：若刚发送的评论因索引延迟或升序位于尾页未出现在首屏，仍置顶即时回显。 */
+export function resolveSubReplyPostedRefreshList(
+  fetched: CommentItem[],
+  fallbackExisting: CommentItem[],
+  posted: CommentItem | null
+): CommentItem[] {
+  let nextList: CommentItem[] = fetched.length > 0 ? fetched.slice() : fallbackExisting.slice();
+  if (posted !== null && posted.rpid !== '') {
+    nextList = prependCommentIfMissing(nextList, posted);
+  }
+  return nextList;
+}
+
+/** 楼中楼排序模式在面板内展示的简短状态提示文案。 */
+export function subReplySortStatusLabel(effectiveSort: number): string {
+  if (effectiveSort === SUB_REPLY_SORT_HOT) {
+    return '按热度优先';
+  }
+  if (effectiveSort === SUB_REPLY_SORT_TIME_ASC) {
+    return '最早置顶';
+  }
+  if (effectiveSort === SUB_REPLY_SORT_TIME_DESC) {
+    return '最新在前';
+  }
+  return '默认排序';
+}
+
+/** 设置页「楼中楼默认排序」右侧当前值文案（与 subReplyTimeAsc 联动一致）。 */
+export function subReplySortSettingValueText(storedMode: number, subReplyTimeAsc: boolean): string {
+  const effective: number = resolveEffectiveSubReplySort(storedMode, subReplyTimeAsc);
+  if (effective === SUB_REPLY_SORT_HOT) {
+    return '按热度优先';
+  }
+  if (effective === SUB_REPLY_SORT_TIME_ASC) {
+    return '按时间最早';
+  }
+  if (effective === SUB_REPLY_SORT_TIME_DESC) {
+    return '按时间最新';
+  }
+  return '跟随默认';
+}

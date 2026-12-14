@@ -11,10 +11,16 @@ import {
   applyOptimisticCommentLike,
   CommentDislikeMutation,
   CommentLikeMutation,
+  normalizeSubReplySortMode,
   resolveCommentDeleteTarget,
+  resolveEffectiveSubReplySort,
+  resolveSubReplyLoadMoreOutcome,
+  resolveSubReplyPostedRefreshList,
   revertOptimisticCommentDislike,
   revertOptimisticCommentLike,
-  shouldReloadCommentsOnFilterChange
+  shouldReloadCommentsOnFilterChange,
+  SUB_REPLY_SORT_DEFAULT,
+  SubReplyLoadMoreOutcome
 } from './CommentThreadHelpers';
 
 export interface CommentAiSyncResult {
@@ -22,6 +28,48 @@ export interface CommentAiSyncResult {
   needReload: boolean;
   nextMain: CommentItem[] | null;
   nextSub: CommentItem[] | null;
+}
+
+export interface SubReplyFirstPageOpts {
+  root: CommentItem;
+  fallbackUpMid: number;
+  extraUpMids?: number[];
+  preserveSort?: boolean;
+  explicitSort?: number;
+  getActiveRootRpid: () => string;
+  onStart: (effectiveSort: number) => void;
+  onResult: (items: CommentItem[], hasMore: boolean, effectiveSort: number) => void;
+}
+
+export interface SubReplySwitchSortOpts {
+  root: CommentItem;
+  nextMode: number;
+  fallbackUpMid: number;
+  extraUpMids?: number[];
+  getActiveRootRpid: () => string;
+  onStart: (effectiveSort: number) => void;
+  onResult: (items: CommentItem[], hasMore: boolean, effectiveSort: number) => void;
+}
+
+export interface SubReplyLoadMoreOpts {
+  root: CommentItem;
+  fallbackUpMid: number;
+  extraUpMids?: number[];
+  getActiveRootRpid: () => string;
+  getCurrentList: () => CommentItem[];
+  onStart: () => void;
+  onMerged: (nextList: CommentItem[], newlyFetched: CommentItem[], hasMore: boolean) => void;
+  onFinish: () => void;
+}
+
+export interface SubReplyPostRefreshOpts {
+  root: CommentItem;
+  posted: CommentItem | null;
+  fallbackUpMid: number;
+  extraUpMids?: number[];
+  getActiveRootRpid: () => string;
+  getCurrentList: () => CommentItem[];
+  onResult: (nextList: CommentItem[], hasMore: boolean) => void;
 }
 
 /**
@@ -37,6 +85,10 @@ export class CommentThreadController {
   private lastAiConfigSig: string;
   private lastDropFilterSig: string;
   private disposed: boolean = false;
+  private subReqSeq: number = 0;
+  private subPage: number = 1;
+  private subSortMode: number = SUB_REPLY_SORT_DEFAULT;
+  private subEmptyStreak: number = 0;
 
   constructor(scopePrefix: string) {
     const stamp: string = String(Date.now()) + '_' + String(Math.floor(Math.random() * 10000));
@@ -67,7 +119,135 @@ export class CommentThreadController {
 
   dispose(): void {
     this.disposed = true;
+    this.subReqSeq += 1;
     this.invalidateAllScopes();
+  }
+
+  getSubSortMode(): number {
+    return this.subSortMode;
+  }
+
+  getSubPage(): number {
+    return this.subPage;
+  }
+
+  /**
+   * 绑定由外部直达接口（如通知跳转 `fetchCommentThread`）载入的楼中楼上下文：
+   * 推进请求代次使此前在途异步请求失效，并锁定当前排序与起始页码。
+   */
+  bindExternalSubThread(sortMode: number = SUB_REPLY_SORT_DEFAULT, page: number = 1): number {
+    const norm: number = normalizeSubReplySortMode(sortMode);
+    this.subReqSeq += 1;
+    this.subSortMode = norm;
+    this.subPage = Math.max(1, Math.floor(page));
+    this.subEmptyStreak = 0;
+    this.invalidateSubScope();
+    return norm;
+  }
+
+  /** 使全部在途楼中楼请求失效并重置分页计数（供关抽屉或切换根评论调用）。 */
+  invalidateSubSession(): void {
+    this.subReqSeq += 1;
+    this.subPage = 1;
+    this.subEmptyStreak = 0;
+    this.invalidateSubScope();
+  }
+
+  /** 跨端统一拉取楼中楼首屏（支持读取全局默认排序、保留当前面板排序或显式指定排序，内置代次防竞态）。 */
+  loadSubRepliesFirstPage(opts: SubReplyFirstPageOpts): void {
+    const cfg: AppSettings = PrefsStore.settings();
+    let effectiveSort: number;
+    if (opts.explicitSort !== undefined) {
+      effectiveSort = normalizeSubReplySortMode(opts.explicitSort);
+    } else if (opts.preserveSort === true) {
+      effectiveSort = normalizeSubReplySortMode(this.subSortMode);
+    } else {
+      effectiveSort = resolveEffectiveSubReplySort(cfg.subReplySortMode, cfg.subReplyTimeAsc);
+    }
+    const seq: number = ++this.subReqSeq;
+    const root: CommentItem = opts.root;
+    this.subSortMode = effectiveSort;
+    this.subPage = 1;
+    this.subEmptyStreak = 0;
+    this.invalidateSubScope();
+    opts.onStart(effectiveSort);
+    void BiliVideoApi.fetchSubComments(
+      root.oid, root.type, root.rpid, 1, opts.fallbackUpMid, opts.extraUpMids, effectiveSort
+    ).then((list: CommentItem[]) => {
+      if (this.disposed || seq !== this.subReqSeq ||
+        opts.getActiveRootRpid() !== root.rpid || this.subSortMode !== effectiveSort) {
+        return;
+      }
+      const hasMore: boolean = BiliVideoApi.getLastSubCommentsHasMore(root.oid, root.type, root.rpid, effectiveSort);
+      opts.onResult(list, hasMore, effectiveSort);
+    });
+  }
+
+  /** 跨端统一在楼中楼面板内切换排序方式（若与当前排序一致则忽略）。 */
+  switchSubReplySort(opts: SubReplySwitchSortOpts): boolean {
+    const nextSort: number = normalizeSubReplySortMode(opts.nextMode);
+    if (this.subSortMode === nextSort) {
+      return false;
+    }
+    this.loadSubRepliesFirstPage({
+      root: opts.root,
+      fallbackUpMid: opts.fallbackUpMid,
+      extraUpMids: opts.extraUpMids,
+      explicitSort: nextSort,
+      getActiveRootRpid: opts.getActiveRootRpid,
+      onStart: opts.onStart,
+      onResult: opts.onResult
+    });
+    return true;
+  }
+
+  /** 跨端统一楼中楼分页加载更多（自动去重、透传当前排序、代次防串台并防过滤空页误断）。 */
+  async loadMoreSubReplies(opts: SubReplyLoadMoreOpts): Promise<void> {
+    const root: CommentItem = opts.root;
+    const seq: number = this.subReqSeq;
+    const reqSort: number = this.subSortMode;
+    const nextPage: number = this.subPage + 1;
+    opts.onStart();
+    try {
+      const more: CommentItem[] = await BiliVideoApi.fetchSubComments(
+        root.oid, root.type, root.rpid, nextPage, opts.fallbackUpMid, opts.extraUpMids, reqSort
+      );
+      if (!this.disposed && seq === this.subReqSeq &&
+        opts.getActiveRootRpid() === root.rpid && this.subSortMode === reqSort) {
+        const apiHasMore: boolean = BiliVideoApi.getLastSubCommentsHasMore(root.oid, root.type, root.rpid, reqSort);
+        const outcome: SubReplyLoadMoreOutcome = resolveSubReplyLoadMoreOutcome(
+          opts.getCurrentList(), more, apiHasMore, this.subEmptyStreak
+        );
+        if (outcome.advancePage) {
+          this.subPage = nextPage;
+        }
+        this.subEmptyStreak = outcome.nextEmptyStreak;
+        opts.onMerged(outcome.merged, more, outcome.hasMore);
+      }
+    } finally {
+      if (!this.disposed && seq === this.subReqSeq) {
+        opts.onFinish();
+      }
+    }
+  }
+
+  /** 发完楼中楼回复后按当前排序模式重拉首屏并即时置顶回显刚发出的评论。 */
+  refreshSubRepliesAfterPost(opts: SubReplyPostRefreshOpts): void {
+    const root: CommentItem = opts.root;
+    const reqSort: number = this.subSortMode;
+    const seq: number = ++this.subReqSeq;
+    void BiliVideoApi.fetchSubComments(
+      root.oid, root.type, root.rpid, 1, opts.fallbackUpMid, opts.extraUpMids, reqSort
+    ).then((list: CommentItem[]) => {
+      if (this.disposed || seq !== this.subReqSeq || opts.getActiveRootRpid() !== root.rpid) {
+        return;
+      }
+      const nextList: CommentItem[] = resolveSubReplyPostedRefreshList(list, opts.getCurrentList(), opts.posted);
+      this.subPage = 1;
+      this.subEmptyStreak = 0;
+      const hasMore: boolean = BiliVideoApi.getLastSubCommentsHasMore(root.oid, root.type, root.rpid, reqSort);
+      opts.onResult(nextList, hasMore);
+    });
   }
 
   /**

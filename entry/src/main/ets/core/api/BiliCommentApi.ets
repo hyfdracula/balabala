@@ -4,6 +4,16 @@ import { AccountProfile, CommentItem, UploadedDynPic } from '../../common/Types'
 import { BILI_API_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
 import { bvToAv } from '../net/Md5';
 import { AiCommentGuard } from '../filter/AiCommentGuard';
+import {
+  computeReverseSubReplyPagePlan,
+  mergeUniqueComments,
+  resolveEffectiveSubReplySort,
+  sortSubRepliesLocal,
+  SUB_REPLY_SORT_HOT,
+  SUB_REPLY_SORT_TIME_ASC,
+  SUB_REPLY_SORT_TIME_DESC,
+  SubReplyReversePagePlan
+} from '../comment/CommentThreadHelpers';
 import { CommentFilterOutcome, HomeFilterEngine } from '../filter/HomeFilterEngine';
 import { PrefsStore } from '../storage/PrefsStore';
 import { BiliEmoteApi } from './BiliEmoteApi';
@@ -87,6 +97,27 @@ interface CommentCursorState {
   staleStreak: number;
   pageNum: number;
   deferredHotItems: CommentItem[];
+}
+
+interface SubReplyCursorState {
+  sortMode: number;
+  detailMode: boolean;
+  detailNext: number;
+  reverseNextPn: number;
+  hasMore: boolean;
+}
+
+interface ParsedSubReplyPage {
+  items: CommentItem[];
+  detectedUpMid: number;
+  totalCount: number;
+}
+
+interface ParsedDetailHotPage {
+  items: CommentItem[];
+  detectedUpMid: number;
+  nextVal: number;
+  isEnd: boolean;
 }
 
 interface HotScoredComment {
@@ -318,6 +349,7 @@ function normalizeReplyOid(oid: string): string {
 export class BiliCommentApi {
   private static commentCursorMap: Map<string, CommentCursorState> = new Map<string, CommentCursorState>();
   private static commentMetaMap: Map<string, CommentFetchMeta> = new Map<string, CommentFetchMeta>();
+  private static subReplyCursorMap: Map<string, SubReplyCursorState> = new Map<string, SubReplyCursorState>();
 
   private static defaultCommentFetchMeta(): CommentFetchMeta {
     return {
@@ -364,6 +396,38 @@ export class BiliCommentApi {
       }
       BiliCommentApi.commentCursorMap.delete(first.value);
     }
+  }
+
+  private static putSubReplyCursor(key: string, state: SubReplyCursorState): void {
+    BiliCommentApi.subReplyCursorMap.delete(key);
+    BiliCommentApi.subReplyCursorMap.set(key, state);
+    while (BiliCommentApi.subReplyCursorMap.size > 40) {
+      const first: IteratorResult<string> = BiliCommentApi.subReplyCursorMap.keys().next();
+      if (first.done) {
+        break;
+      }
+      BiliCommentApi.subReplyCursorMap.delete(first.value);
+    }
+  }
+
+  /** 查询最近一次拉取指定楼中楼分页后是否仍有更多回复（支持热评游标、倒序尾页回退与正序分页）。 */
+  static getLastSubCommentsHasMore(
+    oid: string,
+    type: number,
+    rootRpid: string,
+    sortOverride?: number
+  ): boolean {
+    const effectiveOid: string = normalizeReplyOid(oid);
+    if (effectiveOid === '' || effectiveOid === '0' || rootRpid.trim() === '') {
+      return false;
+    }
+    const cfg = PrefsStore.settings();
+    const effectiveSort: number = resolveEffectiveSubReplySort(
+      cfg.subReplySortMode, cfg.subReplyTimeAsc, sortOverride
+    );
+    const key: string = String(type) + '_' + effectiveOid + '_' + rootRpid + '_' + String(effectiveSort);
+    const found: SubReplyCursorState | undefined = BiliCommentApi.subReplyCursorMap.get(key);
+    return found !== undefined ? found.hasMore : false;
   }
 
   private static isCommentClosedCode(code: number): boolean {
@@ -1479,58 +1543,301 @@ export class BiliCommentApi {
     rootRpid: string,
     page: number = 1,
     fallbackUpMid: number = 0,
-    extraUpMids?: number[]
+    extraUpMids?: number[],
+    sortOverride?: number
   ): Promise<CommentItem[]> {
     const effectiveOid: string = normalizeReplyOid(oid);
-    if (effectiveOid === '' || effectiveOid === '0') {
+    if (effectiveOid === '' || effectiveOid === '0' || rootRpid.trim() === '') {
       return [];
     }
     await BiliHttp.ensureBuvid();
-    const subSort: number = PrefsStore.settings().subReplySortMode;
-    const reqParams: Record<string, string> = {
-      'type': String(type),
-      'oid': effectiveOid,
-      'root': rootRpid,
-      'pn': String(page),
-      'ps': '20'
-    };
-    if (subSort === 2 || subSort === 3) {
-      reqParams['sort'] = String(subSort);
-    }
-    const res: HttpJsonResult = await BiliHttp.getJson(
-      BILI_API_BASE + '/x/v2/reply/reply',
-      reqParams
+    const cfg = PrefsStore.settings();
+    const subSort: number = resolveEffectiveSubReplySort(
+      cfg.subReplySortMode, cfg.subReplyTimeAsc, sortOverride
     );
-    if (!res.ok || res.raw === null) {
-      return [];
-    }
-    const data: Record<string, Object> | null = asObj(res.raw['data']);
-    const upperObj: Record<string, Object> | null = data !== null ? asObj(data['upper']) : null;
-    const apiUpMid: number = upperObj !== null ? asNum(upperObj['mid_str'] ?? upperObj['mid']) : 0;
-    const detectedUpMid: number = apiUpMid > 0 ? apiUpMid : (fallbackUpMid > 0 ? fallbackUpMid : 0);
-    const upMidSet: Set<string> = buildUpMidSet(upperObj, fallbackUpMid, extraUpMids);
-    const replies = data !== null ? data['replies'] : undefined;
-    if (!Array.isArray(replies)) {
-      return [];
-    }
-    const out: CommentItem[] = [];
-    for (let i = 0; i < replies.length; i++) {
-      const obj: Record<string, Object> | null = asObj(replies[i] as Object);
-      if (obj !== null) {
-        const parsed: CommentItem | null = parseCommentObj(obj, effectiveOid, type, false, upMidSet);
-        if (parsed !== null) {
-          out.push(parsed);
+    const pageSize: number = 20;
+    const cursorKey: string = String(type) + '_' + effectiveOid + '_' + rootRpid + '_' + String(subSort);
+
+    const fetchReplyPage = async (pnNum: number): Promise<ParsedSubReplyPage | null> => {
+      const reqParams: Record<string, string> = {
+        'type': String(type),
+        'oid': effectiveOid,
+        'root': rootRpid,
+        'pn': String(Math.max(1, pnNum)),
+        'ps': String(pageSize)
+      };
+      const res: HttpJsonResult = await BiliHttp.getJson(
+        BILI_API_BASE + '/x/v2/reply/reply',
+        reqParams
+      );
+      if (!res.ok || res.raw === null) {
+        return null;
+      }
+      const data: Record<string, Object> | null = asObj(res.raw['data']);
+      if (data === null) {
+        return null;
+      }
+      const upperObj: Record<string, Object> | null = asObj(data['upper']);
+      const apiUpMid: number = upperObj !== null ? asNum(upperObj['mid_str'] ?? upperObj['mid']) : 0;
+      const detectedUpMid: number = apiUpMid > 0 ? apiUpMid : (fallbackUpMid > 0 ? fallbackUpMid : 0);
+      const upMidSet: Set<string> = buildUpMidSet(upperObj, fallbackUpMid, extraUpMids);
+      const pageObj: Record<string, Object> | null = asObj(data['page']);
+      const totalCount: number = pageObj !== null ? asNum(pageObj['count'], 0) : 0;
+      const replies = data['replies'];
+      const out: CommentItem[] = [];
+      if (Array.isArray(replies)) {
+        for (let i = 0; i < replies.length; i++) {
+          const obj: Record<string, Object> | null = asObj(replies[i] as Object);
+          if (obj !== null) {
+            const parsed: CommentItem | null = parseCommentObj(obj, effectiveOid, type, false, upMidSet);
+            if (parsed !== null) {
+              out.push(parsed);
+            }
+          }
         }
       }
+      return {
+        items: out,
+        detectedUpMid: detectedUpMid,
+        totalCount: totalCount > 0 ? totalCount : out.length
+      };
+    };
+
+    const fetchDetailHotPage = async (nextCursor: number): Promise<ParsedDetailHotPage | null> => {
+      const reqParams: Record<string, string> = {
+        'type': String(type),
+        'oid': effectiveOid,
+        'root': rootRpid,
+        'mode': '3',
+        'ps': String(pageSize)
+      };
+      if (nextCursor > 0) {
+        reqParams['next'] = String(nextCursor);
+      }
+      const res: HttpJsonResult = await BiliHttp.getJson(
+        BILI_API_BASE + '/x/v2/reply/detail',
+        reqParams
+      );
+      if (!res.ok || res.raw === null) {
+        return null;
+      }
+      const data: Record<string, Object> | null = asObj(res.raw['data']);
+      const rootObj: Record<string, Object> | null = data !== null ? asObj(data['root']) : null;
+      if (data === null || rootObj === null) {
+        return null;
+      }
+      const upperObj: Record<string, Object> | null = asObj(data['upper']);
+      const apiUpMid: number = upperObj !== null ? asNum(upperObj['mid_str'] ?? upperObj['mid']) : 0;
+      const detectedUpMid: number = apiUpMid > 0 ? apiUpMid : (fallbackUpMid > 0 ? fallbackUpMid : 0);
+      const upMidSet: Set<string> = buildUpMidSet(upperObj, fallbackUpMid, extraUpMids);
+      const rawReplies = rootObj['replies'];
+      const out: CommentItem[] = [];
+      if (Array.isArray(rawReplies)) {
+        for (let i = 0; i < rawReplies.length; i++) {
+          const obj: Record<string, Object> | null = asObj(rawReplies[i] as Object);
+          if (obj !== null) {
+            const parsed: CommentItem | null = parseCommentObj(obj, effectiveOid, type, false, upMidSet);
+            if (parsed !== null) {
+              out.push(parsed);
+            }
+          }
+        }
+      }
+      const cursorObj: Record<string, Object> | null = asObj(data['cursor']);
+      const nextVal: number = cursorObj !== null ? asNum(cursorObj['next'], 0) : 0;
+      const isEnd: boolean = cursorObj !== null ? (cursorObj['is_end'] === true) : true;
+      const rootRcount: number = asNum(rootObj['rcount'], 0);
+      if (nextCursor <= 0 && out.length === 0 && rootRcount > 0) {
+        return null;
+      }
+      return {
+        items: out,
+        detectedUpMid: detectedUpMid,
+        nextVal: nextVal,
+        isEnd: isEnd
+      };
+    };
+
+    const finalize = (rawItems: CommentItem[], detectedUpMid: number): CommentItem[] => {
+      const outcome: CommentFilterOutcome = HomeFilterEngine.filterCommentsWithStats(rawItems, detectedUpMid, true);
+      AiCommentGuard.mergeScopeStats(effectiveOid, type, outcome.stats, false);
+      return outcome.items;
+    };
+
+    // 1. 按热度优先：优先走 /x/v2/reply/detail?mode=3 获取服务端真实热度分页，异常时回退 /x/v2/reply/reply 页内按赞排
+    if (subSort === SUB_REPLY_SORT_HOT) {
+      if (page <= 1) {
+        const dPage: ParsedDetailHotPage | null = await fetchDetailHotPage(0);
+        if (dPage !== null) {
+          const hasMore: boolean = !dPage.isEnd && dPage.nextVal > 0 && dPage.items.length > 0;
+          BiliCommentApi.putSubReplyCursor(cursorKey, {
+            sortMode: subSort,
+            detailMode: true,
+            detailNext: dPage.nextVal,
+            reverseNextPn: 0,
+            hasMore: hasMore
+          });
+          return finalize(dPage.items, dPage.detectedUpMid);
+        }
+      } else {
+        const prev: SubReplyCursorState | undefined = BiliCommentApi.subReplyCursorMap.get(cursorKey);
+        if (prev !== undefined && prev.detailMode) {
+          if (!prev.hasMore || prev.detailNext <= 0) {
+            return [];
+          }
+          const dNext: ParsedDetailHotPage | null = await fetchDetailHotPage(prev.detailNext);
+          if (dNext === null) {
+            BiliCommentApi.putSubReplyCursor(cursorKey, {
+              sortMode: subSort,
+              detailMode: true,
+              detailNext: 0,
+              reverseNextPn: 0,
+              hasMore: false
+            });
+            return [];
+          }
+          const hasMore: boolean = !dNext.isEnd && dNext.nextVal > 0 && dNext.nextVal !== prev.detailNext && dNext.items.length > 0;
+          BiliCommentApi.putSubReplyCursor(cursorKey, {
+            sortMode: subSort,
+            detailMode: true,
+            detailNext: dNext.nextVal,
+            reverseNextPn: 0,
+            hasMore: hasMore
+          });
+          return finalize(dNext.items, dNext.detectedUpMid);
+        }
+      }
+      const fallbackHot: ParsedSubReplyPage | null = await fetchReplyPage(page);
+      if (fallbackHot === null) {
+        BiliCommentApi.putSubReplyCursor(cursorKey, {
+          sortMode: subSort, detailMode: false, detailNext: 0, reverseNextPn: 0, hasMore: false
+        });
+        return [];
+      }
+      const sortedHot: CommentItem[] = sortSubRepliesLocal(fallbackHot.items, SUB_REPLY_SORT_HOT);
+      const hotHasMore: boolean = sortedHot.length > 0 && (fallbackHot.totalCount > 0 ? (page * pageSize < fallbackHot.totalCount) : sortedHot.length >= pageSize);
+      BiliCommentApi.putSubReplyCursor(cursorKey, {
+        sortMode: subSort, detailMode: false, detailNext: 0, reverseNextPn: 0, hasMore: hotHasMore
+      });
+      return finalize(sortedHot, fallbackHot.detectedUpMid);
     }
-    if (subSort === 3 && out.length > 1) {
-      out.sort((a: CommentItem, b: CommentItem) => b.likeCount - a.likeCount);
-    } else if (subSort === 2 && out.length > 1) {
-      out.sort((a: CommentItem, b: CommentItem) => b.ctime - a.ctime);
+
+    // 2. 按时间最新（降序）：/x/v2/reply/reply 服务端恒按时间正序分页，需从尾页倒数拉取并页内倒序，消除锯齿乱序
+    if (subSort === SUB_REPLY_SORT_TIME_DESC) {
+      if (page <= 1) {
+        const p1: ParsedSubReplyPage | null = await fetchReplyPage(1);
+        if (p1 === null) {
+          BiliCommentApi.putSubReplyCursor(cursorKey, {
+            sortMode: subSort, detailMode: false, detailNext: 0, reverseNextPn: 0, hasMore: false
+          });
+          return [];
+        }
+        const plan: SubReplyReversePagePlan = computeReverseSubReplyPagePlan(p1.totalCount, pageSize, 1);
+        if (plan.totalPages <= 1) {
+          const sortedSingle: CommentItem[] = sortSubRepliesLocal(p1.items, SUB_REPLY_SORT_TIME_DESC);
+          BiliCommentApi.putSubReplyCursor(cursorKey, {
+            sortMode: subSort, detailMode: false, detailNext: 0, reverseNextPn: 0, hasMore: false
+          });
+          return finalize(sortedSingle, p1.detectedUpMid);
+        }
+        const pTail: ParsedSubReplyPage | null = await fetchReplyPage(plan.targetPn);
+        let combined: CommentItem[] = pTail !== null ? sortSubRepliesLocal(pTail.items, SUB_REPLY_SORT_TIME_DESC) : [];
+        let nextPn: number = plan.targetPn - 1;
+        let upMid: number = (pTail !== null && pTail.detectedUpMid > 0) ? pTail.detectedUpMid : p1.detectedUpMid;
+        // 尾页不足 10 条时自动补拉前一页；若因大量删评出现连续空尾页，有界向前多探测至多 2 页避免跳页或首屏空白
+        let extraProbes: number = 0;
+        while (nextPn >= 1 && ((combined.length === 0 && extraProbes < 2) || (combined.length > 0 && combined.length < 10 && extraProbes < 1))) {
+          if (nextPn === 1) {
+            combined = mergeUniqueComments(combined, sortSubRepliesLocal(p1.items, SUB_REPLY_SORT_TIME_DESC)).merged;
+            nextPn = 0;
+            break;
+          }
+          const pPrev: ParsedSubReplyPage | null = await fetchReplyPage(nextPn);
+          if (pPrev !== null) {
+            if (pPrev.detectedUpMid > 0) {
+              upMid = pPrev.detectedUpMid;
+            }
+            if (pPrev.items.length > 0) {
+              combined = mergeUniqueComments(combined, sortSubRepliesLocal(pPrev.items, SUB_REPLY_SORT_TIME_DESC)).merged;
+            }
+          }
+          nextPn -= 1;
+          extraProbes += 1;
+        }
+        if (combined.length === 0 && p1.items.length > 0) {
+          combined = sortSubRepliesLocal(p1.items, SUB_REPLY_SORT_TIME_DESC);
+          nextPn = 0;
+        }
+        BiliCommentApi.putSubReplyCursor(cursorKey, {
+          sortMode: subSort, detailMode: false, detailNext: 0, reverseNextPn: nextPn, hasMore: nextPn >= 1
+        });
+        return finalize(combined, upMid);
+      }
+      const prevDesc: SubReplyCursorState | undefined = BiliCommentApi.subReplyCursorMap.get(cursorKey);
+      let targetPn: number = 0;
+      if (prevDesc !== undefined) {
+        if (!prevDesc.hasMore || prevDesc.reverseNextPn < 1) {
+          BiliCommentApi.putSubReplyCursor(cursorKey, {
+            sortMode: subSort, detailMode: false, detailNext: 0, reverseNextPn: 0, hasMore: false
+          });
+          return [];
+        }
+        targetPn = prevDesc.reverseNextPn;
+      } else {
+        // 冷启动/游标失效兜底：即使旧调用方绕过首屏直接请求 page > 1，也按总页数恢复倒序目标页码
+        const probeP1: ParsedSubReplyPage | null = await fetchReplyPage(1);
+        if (probeP1 === null) {
+          BiliCommentApi.putSubReplyCursor(cursorKey, {
+            sortMode: subSort, detailMode: false, detailNext: 0, reverseNextPn: 0, hasMore: false
+          });
+          return [];
+        }
+        const recoveredPlan: SubReplyReversePagePlan = computeReverseSubReplyPagePlan(probeP1.totalCount, pageSize, page);
+        targetPn = recoveredPlan.targetPn;
+        if (targetPn < 1) {
+          BiliCommentApi.putSubReplyCursor(cursorKey, {
+            sortMode: subSort, detailMode: false, detailNext: 0, reverseNextPn: 0, hasMore: false
+          });
+          return [];
+        }
+      }
+      let pNext: ParsedSubReplyPage | null = await fetchReplyPage(targetPn);
+      let nextPn: number = targetPn - 1;
+      let skipProbes: number = 0;
+      while (pNext !== null && pNext.items.length === 0 && nextPn >= 1 && skipProbes < 2) {
+        pNext = await fetchReplyPage(nextPn);
+        nextPn -= 1;
+        skipProbes += 1;
+      }
+      if (pNext === null) {
+        BiliCommentApi.putSubReplyCursor(cursorKey, {
+          sortMode: subSort, detailMode: false, detailNext: 0, reverseNextPn: 0, hasMore: false
+        });
+        return [];
+      }
+      const sortedNext: CommentItem[] = sortSubRepliesLocal(pNext.items, SUB_REPLY_SORT_TIME_DESC);
+      BiliCommentApi.putSubReplyCursor(cursorKey, {
+        sortMode: subSort, detailMode: false, detailNext: 0, reverseNextPn: nextPn, hasMore: nextPn >= 1
+      });
+      return finalize(sortedNext, pNext.detectedUpMid);
     }
-    const outcome: CommentFilterOutcome = HomeFilterEngine.filterCommentsWithStats(out, detectedUpMid, true);
-    AiCommentGuard.mergeScopeStats(effectiveOid, type, outcome.stats, false);
-    return outcome.items;
+
+    // 3. 按时间最早（升序）与跟随默认（0）：直接按 pn=1..N 正序分页；显式升序模式额外执行稳定 ctime 升序校验
+    const pAsc: ParsedSubReplyPage | null = await fetchReplyPage(page);
+    if (pAsc === null) {
+      BiliCommentApi.putSubReplyCursor(cursorKey, {
+        sortMode: subSort, detailMode: false, detailNext: 0, reverseNextPn: 0, hasMore: false
+      });
+      return [];
+    }
+    const ordered: CommentItem[] = subSort === SUB_REPLY_SORT_TIME_ASC
+      ? sortSubRepliesLocal(pAsc.items, SUB_REPLY_SORT_TIME_ASC)
+      : pAsc.items;
+    const ascHasMore: boolean = ordered.length > 0 && (pAsc.totalCount > 0 ? (page * pageSize < pAsc.totalCount) : ordered.length >= pageSize);
+    BiliCommentApi.putSubReplyCursor(cursorKey, {
+      sortMode: subSort, detailMode: false, detailNext: 0, reverseNextPn: 0, hasMore: ascHasMore
+    });
+    return finalize(ordered, pAsc.detectedUpMid);
   }
 
   /** 拉取楼中楼完整对话链（/x/v2/reply/dialog/cursor，按时间正序分页） */

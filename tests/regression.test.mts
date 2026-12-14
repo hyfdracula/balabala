@@ -31,20 +31,36 @@ import { ArrayDataSource, computeVariableViewportWindow } from '../entry/src/mai
 import {
   applyOptimisticCommentDislike,
   applyOptimisticCommentLike,
+  computeReverseSubReplyPagePlan,
   decrementSubReplyCount,
   formatSubReplyContent,
   hasOwnerReplied,
   isCommentByOwner,
   isLongCommentText,
+  MAX_CONSECUTIVE_EMPTY_SUB_PAGES,
   mergeUniqueComments,
+  normalizeSubReplySortMode,
   prependCommentIfMissing,
   removeCommentByRpid,
   resolveCommentDeleteTarget,
   resolveCommentJumpMatch,
+  resolveEffectiveSubReplySort,
+  resolvePreferredSubReplyTimeSort,
+  resolveSubReplyLoadMoreOutcome,
+  resolveSubReplyPostedRefreshList,
   revertOptimisticCommentDislike,
   revertOptimisticCommentLike,
-  toggleIdInList
+  sortSubRepliesLocal,
+  SUB_REPLY_SORT_DEFAULT,
+  SUB_REPLY_SORT_HOT,
+  SUB_REPLY_SORT_TIME_ASC,
+  SUB_REPLY_SORT_TIME_DESC,
+  subReplySortSettingValueText,
+  subReplySortStatusLabel,
+  toggleIdInList,
+  toggleSubReplyTimeSort
 } from '../entry/src/main/ets/core/comment/CommentThreadHelpers.ets';
+import { CommentThreadController } from '../entry/src/main/ets/core/comment/CommentThreadController.ets';
 import {
   computeLiveAnchorSubtitle,
   DEFAULT_LIVE_QUALITIES,
@@ -2033,5 +2049,224 @@ describe('Suite 24: Root Exit Confirmation Modes & Double-Back Policy (#422)', (
     assert.equal(settingsSrc.includes("'settings_exit_confirm_row'"), true, 'SettingsPage missing settings_exit_confirm_row anchor');
     assert.equal(settingsSrc.includes("'settings_exit_confirm_sheet'"), true, 'SettingsPage missing settings_exit_confirm_sheet anchor');
     assert.equal(indexSrc.includes('evaluateRootBackExit('), true, 'Index must delegate root back exit to evaluateRootBackExit');
+  });
+});
+
+// ============================================================================
+// Suite 25: Sub-Reply Sort Modes, Time-Asc Switch, Reverse Pagination & Unified Controller (#355)
+// ============================================================================
+describe('Suite 25: Sub-Reply Sort Modes, Time-Asc Switch, Reverse Pagination & Unified Controller (#355)', () => {
+  const mkSub = (rpid: string, ctime: number, likeCount: number): CommentItem => ({
+    rpid,
+    oid: '170001',
+    type: 1,
+    mid: 100,
+    uname: 'U' + rpid,
+    avatar: '',
+    level: 4,
+    content: 'reply ' + rpid,
+    likeCount,
+    replyCount: 0,
+    isLiked: false,
+    ctime,
+    location: '',
+    isTop: false,
+    isUpOwner: false,
+    subReplies: []
+  });
+
+  it('defaults to preserving legacy behavior, normalizes on save, and routes subReplyTimeAsc strictly to filter domain', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.subReplySortMode, SUB_REPLY_SORT_DEFAULT);
+    assert.equal(def.subReplyTimeAsc, false, 'default must preserve existing descending time behavior');
+
+    assert.equal(classifyPrefsFieldDomain('subReplySortMode'), 'filter');
+    assert.equal(classifyPrefsFieldDomain('subReplyTimeAsc'), 'filter');
+    const changed = computeChangedPrefsDomains(
+      { ...def, subReplyTimeAsc: false },
+      { ...def, subReplyTimeAsc: true }
+    );
+    assert.equal(changed.filter, true);
+    assert.equal(changed.playback, false);
+    assert.equal(changed.appearance, false);
+    assert.equal(changed.general, false);
+
+    // Sync through PrefsStore.saveSettings updates AppStorage keys & normalizes invalid sort modes
+    const live = PrefsStore.settings();
+    live.subReplyTimeAsc = true;
+    live.subReplySortMode = SUB_REPLY_SORT_TIME_ASC;
+    PrefsStore.saveSettings(live);
+    assert.equal(AppStorage.get(StorageKeys.SUB_REPLY_TIME_ASC), true);
+    assert.equal(AppStorage.get(StorageKeys.SUB_REPLY_SORT_MODE), SUB_REPLY_SORT_TIME_ASC);
+
+    const invalid = PrefsStore.settings();
+    invalid.subReplySortMode = 99;
+    PrefsStore.saveSettings(invalid);
+    assert.equal(PrefsStore.settings().subReplySortMode, SUB_REPLY_SORT_DEFAULT);
+    assert.equal(AppStorage.get(StorageKeys.SUB_REPLY_SORT_MODE), SUB_REPLY_SORT_DEFAULT);
+
+    // Restore default after test
+    PrefsStore.saveSettings(defaultAppSettings());
+  });
+
+  it('normalizes, resolves, and toggles sub-reply sort modes accurately', () => {
+    assert.equal(normalizeSubReplySortMode(0), SUB_REPLY_SORT_DEFAULT);
+    assert.equal(normalizeSubReplySortMode(1), SUB_REPLY_SORT_TIME_ASC);
+    assert.equal(normalizeSubReplySortMode(2), SUB_REPLY_SORT_TIME_DESC);
+    assert.equal(normalizeSubReplySortMode(3), SUB_REPLY_SORT_HOT);
+    assert.equal(normalizeSubReplySortMode(99), SUB_REPLY_SORT_DEFAULT);
+    assert.equal(normalizeSubReplySortMode(undefined), SUB_REPLY_SORT_DEFAULT);
+
+    // Global resolution respects subReplyTimeAsc for legacy storedMode=2 without breaking default=0 or hot=3
+    assert.equal(resolveEffectiveSubReplySort(0, false), SUB_REPLY_SORT_DEFAULT);
+    assert.equal(resolveEffectiveSubReplySort(0, true), SUB_REPLY_SORT_DEFAULT);
+    assert.equal(resolveEffectiveSubReplySort(3, true), SUB_REPLY_SORT_HOT);
+    assert.equal(resolveEffectiveSubReplySort(2, false), SUB_REPLY_SORT_TIME_DESC);
+    assert.equal(resolveEffectiveSubReplySort(2, true), SUB_REPLY_SORT_TIME_ASC);
+    assert.equal(resolveEffectiveSubReplySort(1, false), SUB_REPLY_SORT_TIME_ASC);
+    // Explicit override always wins over global settings
+    assert.equal(resolveEffectiveSubReplySort(0, false, SUB_REPLY_SORT_TIME_ASC), SUB_REPLY_SORT_TIME_ASC);
+    assert.equal(resolveEffectiveSubReplySort(1, true, SUB_REPLY_SORT_TIME_DESC), SUB_REPLY_SORT_TIME_DESC);
+
+    // In-drawer toggle on 「按时间」
+    assert.equal(resolvePreferredSubReplyTimeSort(false), SUB_REPLY_SORT_TIME_DESC);
+    assert.equal(resolvePreferredSubReplyTimeSort(true), SUB_REPLY_SORT_TIME_ASC);
+    assert.equal(toggleSubReplyTimeSort(SUB_REPLY_SORT_DEFAULT, false), SUB_REPLY_SORT_TIME_DESC);
+    assert.equal(toggleSubReplyTimeSort(SUB_REPLY_SORT_HOT, true), SUB_REPLY_SORT_TIME_ASC);
+    assert.equal(toggleSubReplyTimeSort(SUB_REPLY_SORT_TIME_DESC, false), SUB_REPLY_SORT_TIME_ASC);
+    assert.equal(toggleSubReplyTimeSort(SUB_REPLY_SORT_TIME_ASC, true), SUB_REPLY_SORT_TIME_DESC);
+
+    assert.equal(subReplySortStatusLabel(SUB_REPLY_SORT_DEFAULT), '默认排序');
+    assert.equal(subReplySortStatusLabel(SUB_REPLY_SORT_HOT), '按热度优先');
+    assert.equal(subReplySortStatusLabel(SUB_REPLY_SORT_TIME_DESC), '最新在前');
+    assert.equal(subReplySortStatusLabel(SUB_REPLY_SORT_TIME_ASC), '最早置顶');
+    assert.equal(subReplySortSettingValueText(2, false), '按时间最新');
+    assert.equal(subReplySortSettingValueText(2, true), '按时间最早');
+    assert.equal(subReplySortSettingValueText(1, false), '按时间最早');
+  });
+
+  it('sorts sub-replies stably in asc/desc/hot/default modes and computes exact reverse pagination plans', () => {
+    const raw: CommentItem[] = [
+      mkSub('b', 2000, 50),
+      mkSub('a', 1000, 5),
+      mkSub('c', 3000, 50),
+      mkSub('d', 1500, 120)
+    ];
+    assert.deepEqual(sortSubRepliesLocal(raw, SUB_REPLY_SORT_DEFAULT).map((x) => x.rpid), ['b', 'a', 'c', 'd']);
+    assert.deepEqual(sortSubRepliesLocal(raw, SUB_REPLY_SORT_TIME_ASC).map((x) => x.rpid), ['a', 'd', 'b', 'c']);
+    assert.deepEqual(sortSubRepliesLocal(raw, SUB_REPLY_SORT_TIME_DESC).map((x) => x.rpid), ['c', 'b', 'd', 'a']);
+    assert.deepEqual(sortSubRepliesLocal(raw, SUB_REPLY_SORT_HOT).map((x) => x.rpid), ['d', 'b', 'c', 'a']);
+    // Non-mutating guarantee
+    assert.deepEqual(raw.map((x) => x.rpid), ['b', 'a', 'c', 'd']);
+
+    // Reverse pagination plan over ascending /x/v2/reply/reply pages
+    assert.deepEqual(computeReverseSubReplyPagePlan(12, 20, 1), { totalPages: 1, targetPn: 1, hasMore: false });
+    assert.deepEqual(computeReverseSubReplyPagePlan(12, 20, 2), { totalPages: 1, targetPn: 0, hasMore: false });
+    assert.deepEqual(computeReverseSubReplyPagePlan(20, 20, 1), { totalPages: 1, targetPn: 1, hasMore: false });
+    assert.deepEqual(computeReverseSubReplyPagePlan(21, 20, 1), { totalPages: 2, targetPn: 2, hasMore: true });
+    assert.deepEqual(computeReverseSubReplyPagePlan(21, 20, 2), { totalPages: 2, targetPn: 1, hasMore: false });
+    assert.deepEqual(computeReverseSubReplyPagePlan(619, 20, 1), { totalPages: 31, targetPn: 31, hasMore: true });
+    assert.deepEqual(computeReverseSubReplyPagePlan(619, 20, 31), { totalPages: 31, targetPn: 1, hasMore: false });
+    assert.deepEqual(computeReverseSubReplyPagePlan(619, 20, 32), { totalPages: 31, targetPn: 0, hasMore: false });
+  });
+
+  it('handles filtered-empty pagination resilience, post-refresh echoing, and CommentThreadController sub-session state', () => {
+    const existing: CommentItem[] = [mkSub('1', 1000, 10)];
+    const page2: CommentItem[] = [mkSub('2', 2000, 5)];
+    const okMerge = resolveSubReplyLoadMoreOutcome(existing, page2, true, 1);
+    assert.deepEqual(okMerge.merged.map((x) => x.rpid), ['1', '2']);
+    assert.equal(okMerge.added, 1);
+    assert.equal(okMerge.advancePage, true);
+    assert.equal(okMerge.hasMore, true);
+    assert.equal(okMerge.nextEmptyStreak, 0);
+
+    // Filtered empty page with apiHasMore=true advances up to MAX_CONSECUTIVE_EMPTY_SUB_PAGES then halts cleanly
+    const empty1 = resolveSubReplyLoadMoreOutcome(existing, [], true, 0);
+    assert.equal(empty1.advancePage, true);
+    assert.equal(empty1.hasMore, true);
+    assert.equal(empty1.nextEmptyStreak, 1);
+    const empty2 = resolveSubReplyLoadMoreOutcome(existing, [], true, empty1.nextEmptyStreak);
+    assert.equal(empty2.advancePage, true);
+    assert.equal(empty2.hasMore, true);
+    assert.equal(empty2.nextEmptyStreak, MAX_CONSECUTIVE_EMPTY_SUB_PAGES);
+    const empty3 = resolveSubReplyLoadMoreOutcome(existing, [], true, empty2.nextEmptyStreak);
+    assert.equal(empty3.advancePage, false);
+    assert.equal(empty3.hasMore, false);
+
+    // Duplicate-only page with apiHasMore=false terminates immediately
+    const dupEnd = resolveSubReplyLoadMoreOutcome(existing, [mkSub('1', 1000, 10)], false, 0);
+    assert.equal(dupEnd.advancePage, false);
+    assert.equal(dupEnd.hasMore, false);
+
+    // Post refresh echoes newly sent reply even when asc/default first page does not contain it
+    const posted = mkSub('999', 9999, 0);
+    const postEcho = resolveSubReplyPostedRefreshList(page2, existing, posted);
+    assert.deepEqual(postEcho.map((x) => x.rpid), ['999', '2']);
+    const postDedup = resolveSubReplyPostedRefreshList([posted, page2[0]], existing, posted);
+    assert.deepEqual(postDedup.map((x) => x.rpid), ['999', '2']);
+    const postFallback = resolveSubReplyPostedRefreshList([], existing, posted);
+    assert.deepEqual(postFallback.map((x) => x.rpid), ['999', '1']);
+
+    // CommentThreadController sub-session state transitions
+    const ctrl = new CommentThreadController('unit_sub');
+    assert.equal(ctrl.getSubSortMode(), SUB_REPLY_SORT_DEFAULT);
+    assert.equal(ctrl.bindExternalSubThread(SUB_REPLY_SORT_TIME_ASC, 2), SUB_REPLY_SORT_TIME_ASC);
+    assert.equal(ctrl.getSubSortMode(), SUB_REPLY_SORT_TIME_ASC);
+    assert.equal(ctrl.getSubPage(), 2);
+    assert.equal(ctrl.bindExternalSubThread(99, 0), SUB_REPLY_SORT_DEFAULT);
+    assert.equal(ctrl.getSubPage(), 1);
+    // Switching to identical sort returns false without firing network
+    const switchedSame = ctrl.switchSubReplySort({
+      root: mkSub('1', 1000, 1),
+      nextMode: SUB_REPLY_SORT_DEFAULT,
+      fallbackUpMid: 0,
+      getActiveRootRpid: () => '1',
+      onStart: () => { assert.fail('onStart must not fire when sort is unchanged'); },
+      onResult: () => { assert.fail('onResult must not fire when sort is unchanged'); }
+    });
+    assert.equal(switchedSame, false);
+    ctrl.invalidateSubSession();
+    assert.equal(ctrl.getSubPage(), 1);
+    ctrl.dispose();
+  });
+
+  it('registers SettingsRegistry keywords and unifies SubReplySortBar + CommentThreadController across all 5 sibling comment pages', () => {
+    const item = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_sub_reply_sort');
+    assert.ok(item !== undefined, 'sr_sub_reply_sort must exist in SettingsRegistry');
+    assert.ok(matchSettingsSearchRank(item!, '楼中楼升序', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(item!, '最早置顶', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(item!, '楼中楼排序', false, false) > 0);
+
+    const dynCfgSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsDynCommentPage.ets'), 'utf8');
+    assert.equal(dynCfgSrc.includes("'settings_sub_reply_sort_row'"), true);
+    assert.equal(dynCfgSrc.includes("'settings_sub_reply_time_asc_toggle'"), true);
+
+    const playerSubSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerSubReplySheet.ets'), 'utf8');
+    const playerPageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const storySubSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryCommentSheet.ets'), 'utf8');
+    const dynSubSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets'), 'utf8');
+    const artSubSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/article/ArticleDetailPage.ets'), 'utf8');
+    const msgSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/MessagesPage.ets'), 'utf8');
+
+    assert.equal(playerSubSrc.includes("idPrefix: 'player'"), true);
+    assert.equal(storySubSrc.includes("idPrefix: 'story'"), true);
+    assert.equal(dynSubSrc.includes("idPrefix: 'dyn'"), true);
+    assert.equal(artSubSrc.includes("idPrefix: 'article'"), true);
+    assert.equal(msgSrc.includes("idPrefix: 'msg'"), true);
+
+    // All 5 sibling entry points must delegate sub-reply state machine to CommentThreadController (no copy-pasted subReqSeq)
+    for (const [label, src] of [
+      ['PlayerPage', playerPageSrc],
+      ['StoryCommentSheet', storySubSrc],
+      ['DynamicDetailPage', dynSubSrc],
+      ['ArticleDetailPage', artSubSrc],
+      ['MessagesPage', msgSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(src.includes('switchSubReplySort('), true, `${label} must delegate sort switching to CommentThreadController`);
+      assert.equal(src.includes('loadMoreSubReplies('), true, `${label} must delegate load-more to CommentThreadController`);
+      assert.equal(src.includes('refreshSubRepliesAfterPost('), true, `${label} must delegate post-refresh to CommentThreadController`);
+      assert.equal(/\bprivate\s+subReqSeq\b/.test(src), false, `${label} must not duplicate raw subReqSeq outside CommentThreadController`);
+    }
+    assert.equal(typeof BiliVideoApi.getLastSubCommentsHasMore, 'function');
   });
 });

@@ -91,7 +91,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
     title: '首页与动态',
     items: [
       { id: 'home_feed', title: '首页与推荐', subtitle: '推荐源、刷新策略、沉浸封面、Story 入口与底部独立「听」' },
-      { id: 'dyn_comment', title: '动态与评论', subtitle: '动态左右滑切 UP、动态过滤、评论排序折叠、回车发送、评论过滤与通用豁免' },
+      { id: 'dyn_comment', title: '动态与评论', subtitle: '动态左右滑切 UP、动态过滤、楼中楼排序与升序、评论折叠、回车发送与通用豁免' },
       { id: 'search_prefs', title: '搜索与发现', subtitle: '搜索发现/热搜开关、搜索直达、历史记录与联想建议' }
     ]
   },
@@ -556,10 +556,21 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     id: 'sr_dyn_comment',
     title: '动态与评论（UP 列表 / 左右滑直接切换 / 带货充电过滤 / 排序折叠 / 回车发送 / 通用豁免）',
     subtitle: '首页与动态 → 动态与评论',
-    keywords: '动态 评论 UP列表 左右滑 横滑 滑动 阻尼 松手切换 直接切换 带货 充电 动态视频 排序 楼中楼 折叠 行数 楼主 点赞点踩互换 回车 回车键 回车换行 回车发送 评论换行 隐藏评论 番剧评论 纯@ 等级 LV 正则 评论屏蔽词 豁免 置顶',
+    keywords: '动态 评论 UP列表 左右滑 横滑 滑动 阻尼 松手切换 直接切换 带货 充电 动态视频 排序 楼中楼 楼中楼排序 升序 降序 正序 倒序 最早置顶 最早回复 折叠 行数 楼主 点赞点踩互换 回车 回车键 回车换行 回车发送 评论换行 隐藏评论 番剧评论 纯@ 等级 LV 正则 评论屏蔽词 豁免 置顶',
     group: '首页与动态',
     route: 'settings_dyn_comment',
     anchorId: 'dyn_filter',
+    basic: false,
+    simpleId: 'dyn_comment'
+  },
+  {
+    id: 'sr_sub_reply_sort',
+    title: '楼中楼默认排序与按时间升序（最早回复置顶 / 最新在前 / 按热度）',
+    subtitle: '首页与动态 → 动态与评论 → 评论区显示与交互',
+    keywords: '楼中楼 排序 楼中楼排序 楼中楼升序 楼中楼降序 楼中楼正序 楼中楼倒序 默认排序 按时间 时间排序 升序 降序 正序 倒序 最早 最早置顶 最早回复 最新 最新在前 按热度 回复排序 评论楼中楼',
+    group: '首页与动态',
+    route: 'settings_dyn_comment',
+    anchorId: 'comment_ui',
     basic: false,
     simpleId: 'dyn_comment'
   },

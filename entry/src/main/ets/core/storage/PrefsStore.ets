@@ -22,6 +22,7 @@ import {
   normalizeUiScale
 } from '../../common/DisplayScale';
 import { normalizeAiSummaryItem } from '../api/AiSummaryParser';
+import { normalizeSubReplySortMode } from '../comment/CommentThreadHelpers';
 import { publishThemeAppearancePatch } from '../../common/ThemeAppearance';
 import { computeChangedPrefsDomains, PrefsDomainChanges } from './PrefsDomains';
 import {
@@ -528,7 +529,8 @@ export interface AppSettings extends DockCustomSnapshot {
   hideBangumiComments: boolean; // 隐藏番剧评论区
   swapCommentLikeDislike: boolean; // 评论点赞/点踩互换位置
   commentEnterToSend: boolean; // 评论输入框回车键行为：false 换行（默认），true 直接发送
-  subReplySortMode: number; // 0 跟随主评论 | 3 按热度 | 2 按时间
+  subReplySortMode: number; // 0 跟随默认 | 1 按时间升序（最早置顶） | 2 按时间降序（最新在前） | 3 按热度优先
+  subReplyTimeAsc: boolean; // 楼中楼按时间排序是否默认升序（最早回复置顶，默认关闭保持原降序）
   aiCommentFilterMode: string; // 'off' | 'fold' | 'tag' | 'hide'（大肥鱼 / AI 评论净化模式，默认 'fold'）
   aiCommentEngine: string; // 'smart' (智能综合评分) | 'dafeiyu' (大肥鱼规则 Pro) | 'both' (双引擎联合)
   aiCommentThreshold: number; // 离线评分阈值：宽松 68 | 均衡 55 | 严格 42
@@ -862,6 +864,7 @@ export function defaultAppSettings(): AppSettings {
     swapCommentLikeDislike: false,
     commentEnterToSend: false,
     subReplySortMode: 0,
+    subReplyTimeAsc: false,
     aiCommentFilterMode: 'fold',
     aiCommentEngine: 'smart',
     aiCommentThreshold: 55,
@@ -1724,7 +1727,8 @@ export class PrefsStore {
         out.hideBangumiComments = mergeBool('hideBangumiComments', def.hideBangumiComments);
         out.swapCommentLikeDislike = mergeBool('swapCommentLikeDislike', def.swapCommentLikeDislike);
         out.commentEnterToSend = mergeBool('commentEnterToSend', def.commentEnterToSend);
-        out.subReplySortMode = mergeNum('subReplySortMode', def.subReplySortMode);
+        out.subReplySortMode = normalizeSubReplySortMode(mergeNum('subReplySortMode', def.subReplySortMode));
+        out.subReplyTimeAsc = mergeBool('subReplyTimeAsc', def.subReplyTimeAsc);
         const rawAiCmtMode: string = mergeStr('aiCommentFilterMode', def.aiCommentFilterMode);
         out.aiCommentFilterMode = (rawAiCmtMode === 'off' || rawAiCmtMode === 'fold' || rawAiCmtMode === 'tag' || rawAiCmtMode === 'hide')
           ? rawAiCmtMode
@@ -2139,6 +2143,7 @@ export class PrefsStore {
     next.sponsorUserId = next.sponsorUserId.trim();
     next.exitConfirmMode = normalizeExitConfirmMode(next.exitConfirmMode, next.exitConfirmDialog);
     next.exitConfirmDialog = next.exitConfirmMode === EXIT_CONFIRM_DIALOG;
+    next.subReplySortMode = normalizeSubReplySortMode(next.subReplySortMode);
     next.audioMiniRightYRatio = Number.isFinite(next.audioMiniRightYRatio)
       ? Math.max(0, Math.min(1, Math.round(next.audioMiniRightYRatio * 1000) / 1000))
       : 0.12;
@@ -2288,6 +2293,8 @@ export class PrefsStore {
     AppStorage.setOrCreate('dafeiyuSubMode', cfg.dafeiyuSubMode);
     AppStorage.setOrCreate('dafeiyuShowCount', cfg.dafeiyuShowCount);
     AppStorage.setOrCreate('commentEnterToSend', cfg.commentEnterToSend);
+    AppStorage.setOrCreate(StorageKeys.SUB_REPLY_SORT_MODE, normalizeSubReplySortMode(cfg.subReplySortMode));
+    AppStorage.setOrCreate(StorageKeys.SUB_REPLY_TIME_ASC, cfg.subReplyTimeAsc);
     const resolvedExitConfirmMode: ExitConfirmMode = normalizeExitConfirmMode(cfg.exitConfirmMode, cfg.exitConfirmDialog);
     AppStorage.setOrCreate(StorageKeys.EXIT_CONFIRM_MODE, resolvedExitConfirmMode);
     AppStorage.setOrCreate('exitConfirmDialog', resolvedExitConfirmMode === EXIT_CONFIRM_DIALOG);

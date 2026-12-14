@@ -1421,9 +1421,19 @@ export class BiliVideoApi {
     rootRpid: string,
     page: number = 1,
     fallbackUpMid: number = 0,
-    extraUpMids?: number[]
+    extraUpMids?: number[],
+    sortOverride?: number
   ): Promise<CommentItem[]> {
-    return await BiliCommentApi.fetchSubComments(oid, type, rootRpid, page, fallbackUpMid, extraUpMids);
+    return await BiliCommentApi.fetchSubComments(oid, type, rootRpid, page, fallbackUpMid, extraUpMids, sortOverride);
+  }
+
+  static getLastSubCommentsHasMore(
+    oid: string,
+    type: number,
+    rootRpid: string,
+    sortOverride?: number
+  ): boolean {
+    return BiliCommentApi.getLastSubCommentsHasMore(oid, type, rootRpid, sortOverride);
   }
 
   static async fetchSubCommentDialog(

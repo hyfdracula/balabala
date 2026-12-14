@@ -81,6 +81,8 @@ export class StorageKeys {
   static readonly MSG_UNREAD_AT: string = 'msgUnreadAt';
   static readonly MSG_UNREAD_LIKE: string = 'msgUnreadLike';
   static readonly COMMENT_ENTER_TO_SEND: string = 'commentEnterToSend';
+  static readonly SUB_REPLY_SORT_MODE: string = 'subReplySortMode';
+  static readonly SUB_REPLY_TIME_ASC: string = 'subReplyTimeAsc';
   static readonly SHOW_AI_CONTENT_LABEL: string = 'showAiContentLabel';
   static readonly AI_COMMENT_FILTER_MODE: string = 'aiCommentFilterMode';
   static readonly AI_COMMENT_THRESHOLD: string = 'aiCommentThreshold';
