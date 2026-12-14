@@ -187,6 +187,7 @@ export struct UpSpacePage {
   private articlePageNum: number = 1;
   private articleOpusOffset: string = '';
   private articleReqSeq: number = 0;
+  private dynReqSeq: number = 0;
   private articlesLoadedOnce: boolean = false;
 
   private collectionsPageNum: number = 1;
@@ -485,12 +486,17 @@ export struct UpSpacePage {
     }
     const upName: string = this.rawUpName();
     const upFace: string = this.upFaceUrl();
+    const reqSeq: number = ++this.dynReqSeq;
     const page: DynamicFeedPage = await BiliUserApi.fetchUpDynamics(
       this.param.mid,
       reset ? '' : this.dynOffset,
       upName,
       upFace
     );
+    if (reqSeq !== this.dynReqSeq) {
+      // 下拉刷新已取代进行中的加载更多，丢弃过期分页，防止旧 offset 分页拼接到新列表
+      return;
+    }
     this.dynOffset = page.offset;
     this.dynHasMore = page.hasMore;
     this.dynLoadedOnce = true;

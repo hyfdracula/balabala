@@ -27,6 +27,7 @@ import {
 } from '../entry/src/main/ets/common/DockConfig.ets';
 import { ANIM_SPEED_BALANCED, ANIM_SPEED_ELEGANT, ANIM_SPEED_FAST, BloomWaveTracker, Motion } from '../entry/src/main/ets/common/Motion.ets';
 import { darkFloatingGlassTintAlpha, floatingGlassInvertAllowed } from '../entry/src/main/ets/common/GlassPolicy.ets';
+import { PlayerSessionScope, TimerBag, TimerScheduler } from '../entry/src/main/ets/feature/player/PlayerSessionScope.ets';
 import { SafeArea } from '../entry/src/main/ets/common/SafeArea.ets';
 import { isDolbyVisionCodec, isDolbyVisionQuality, isDolbyVisionTrack, isHdrCodec, isHdrQuality, isHdrTrack } from '../entry/src/main/ets/core/api/BiliVideoApi.ets';
 import { HomeFilterEngine, matchAnyPattern, matchFilterPattern } from '../entry/src/main/ets/core/filter/HomeFilterEngine.ets';
@@ -1082,4 +1083,257 @@ describe('Floating glass contrast policy (dark theme never uses native color inv
     assert.ok(darkFloatingGlassTintAlpha(40, true) <= 0x80);
   });
 });
+// ---------------------------------------------------------------------------------------------
+// Stale async response ratchet: any async method under feature/ that mutates `this.*` state after
+// an `await` must re-check a staleness guard (pageDisposed / request seq / identity compare) first.
+// Known one-shot user actions (pickers, submit buttons, settings probes) are allowlisted; new loaders
+// that forget the guard fail this test, so "old response overwrites new list" bugs cannot regress.
+// ---------------------------------------------------------------------------------------------
+const STALE_GUARD_RE: RegExp =
+  /pageDisposed|disposed|!this\.pageActive|isPlaybackPermitted|routeToken|isStale|[!=]==\s*this\.\w+|this\.\w+\s*[!=]==\s*\w+/;
+const METHOD_HEAD_RE: RegExp =
+  /^  (?:private |public |protected |static )*(?:async )?(\w+)\s*\([^\n]*\)\s*(?::\s*[^{\n]+)?\{\s*$/gm;
 
+function findUnguardedAsyncMutations(src: string): string[] {
+  const heads: Array<{ pos: number; name: string }> = [];
+  let m: RegExpExecArray | null;
+  METHOD_HEAD_RE.lastIndex = 0;
+  while ((m = METHOD_HEAD_RE.exec(src)) !== null) {
+    heads.push({ pos: m.index, name: m[1] });
+  }
+  const out: string[] = [];
+  for (let i = 0; i < heads.length; i++) {
+    const body: string = src.slice(heads[i].pos, i + 1 < heads.length ? heads[i + 1].pos : src.length);
+    if (!/^  (?:private |public |protected )?async /.test(body)) {
+      continue;
+    }
+    const idx: number = body.indexOf('await ');
+    if (idx < 0) {
+      continue;
+    }
+    const after: string = body.slice(idx);
+    if (!/this\.\w+\s*=[^=]/.test(after)) {
+      continue;
+    }
+    if (!STALE_GUARD_RE.test(after)) {
+      out.push(heads[i].name);
+    }
+  }
+  return out;
+}
+
+function listEtsFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full: string = path.join(dir, ent.name);
+    if (ent.isDirectory()) {
+      out.push(...listEtsFiles(full));
+    } else if (ent.name.endsWith('.ets')) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+const STALE_ASYNC_ALLOWLIST: Set<string> = new Set<string>([
+  // One-shot user-initiated actions (pickers / submit / probes): a single in-flight call per tap, no overlap risk.
+  'ai/AiChatSheet.ets::triggerManualAsr',
+  'article/ArticleDetailPage.ets::pickArticleCommentPics',
+  'article/ArticleDetailPage.ets::pickArticleSubCommentPics',
+  'dynamic/DynamicDetailPage.ets::pickMainCommentPics',
+  'dynamic/DynamicDetailPage.ets::pickSubCommentPics',
+  'dynamic/DynamicTabPage.ets::pickComposeImages',
+  'dynamic/DynamicTabPage.ets::pickDynCommentPics',
+  'mine/LoginPage.ets::persistCurrentAccount',
+  'mine/LoginPage.ets::sendSmsAfterCaptcha',
+  'mine/LoginPage.ets::submitSmsLogin',
+  'mine/MessagesPage.ets::handleToggleSessionTop',
+  'mine/MessagesPage.ets::pickThreadPics',
+  'mine/RelationsPage.ets::executeFollowChange',
+  'mine/RelationsPage.ets::executeRemoveFollower',
+  'mine/WhisperChatPage.ets::handleSend',
+  'player/PlayerPage.ets::downloadToSystemFolder',
+  'player/PlayerPage.ets::pickMainCommentPics',
+  'player/PlayerPage.ets::pickSubCommentPics',
+  'settings/SettingsAiSummaryPage.ets::runTest',
+  'settings/SettingsAppIconPage.ets::pickIcon',
+  'settings/SettingsDanmakuPage.ets::importCustomDanmakuFont',
+  'settings/SettingsFeedbackPage.ets::doSubmit',
+  'settings/SettingsFeedbackPage.ets::openDetail',
+  'settings/SettingsFeedbackPage.ets::pickScreenshots',
+  'settings/SettingsFeedbackPage.ets::pickVideo',
+  'settings/SettingsPage.ets::openClipboardBiliLink',
+  'settings/SettingsPlayerPages.ets::runCdnSpeedTest',
+  'settings/SettingsPlayerPages.ets::runDirectTrafficProbe',
+  'settings/SettingsWebDavPage.ets::confirmEncryptedWebDavUpload',
+  'settings/SettingsWebDavPage.ets::confirmWebDavDecryptRestore',
+  'settings/SettingsWebDavPage.ets::executeWebDavUpload',
+  'settings/SettingsWebDavPage.ets::runDownload',
+  'settings/SettingsWebDavPage.ets::runJsonExport',
+  'settings/SettingsWebDavPage.ets::runJsonImport',
+  'settings/SettingsWebDavPage.ets::runTest',
+  // Single non-overlapping loaders (fire once per page appear / fixed target; no reset-vs-more race).
+  'listen/ListenTabPage.ets::loadFavFolders',
+  'listen/ListenTabPage.ets::loadRadioLives',
+  'listen/ListenTabPage.ets::loadWatchLater',
+  'mine/FavDetailPage.ets::loadAllRemaining',
+  'mine/MineTabPage.ets::loadBangumiPreview',
+  'mine/MineTabPage.ets::refreshWatchLaterCount',
+  'mine/WatchLaterPage.ets::load',
+  'mine/WhisperChatPage.ets::loadMessages',
+  'settings/SettingsFeedbackPage.ets::loadMine'
+]);
+
+describe('Stale async response ratchet (feature pages must guard state writes after await)', () => {
+  it('has no new unguarded async state mutations beyond the reviewed allowlist', () => {
+    const here: string = path.dirname(fileURLToPath(import.meta.url));
+    const featureDir: string = path.resolve(here, '../entry/src/main/ets/feature');
+    const found: string[] = [];
+    for (const file of listEtsFiles(featureDir)) {
+      const rel: string = path.relative(featureDir, file).split(path.sep).join('/');
+      for (const name of findUnguardedAsyncMutations(fs.readFileSync(file, 'utf-8'))) {
+        found.push(rel + '::' + name);
+      }
+    }
+    const unexpected: string[] = found.filter((k: string) => !STALE_ASYNC_ALLOWLIST.has(k));
+    if (process.env.PRINT_STALE_ASYNC === '1') {
+      console.log(JSON.stringify(found.sort(), null, 2));
+    }
+    assert.deepEqual(unexpected, [], 'Add a staleness guard (pageDisposed / reqSeq / identity check) after await: ' + unexpected.join(', '));
+    const stale: string[] = Array.from(STALE_ASYNC_ALLOWLIST).filter((k: string) => found.indexOf(k) < 0);
+    assert.deepEqual(stale, [], 'Remove fixed entries from STALE_ASYNC_ALLOWLIST: ' + stale.join(', '));
+  });
+});
+
+class FakeTimerScheduler implements TimerScheduler {
+  nextId: number = 1;
+  timeouts: Map<number, { fn: () => void; delayMs: number }> = new Map();
+  intervals: Map<number, { fn: () => void; intervalMs: number }> = new Map();
+  cancelledTimeouts: number[] = [];
+  cancelledIntervals: number[] = [];
+
+  scheduleTimeout(fn: () => void, delayMs: number): number {
+    const id: number = this.nextId++;
+    this.timeouts.set(id, { fn, delayMs });
+    return id;
+  }
+
+  cancelTimeout(id: number): void {
+    this.timeouts.delete(id);
+    this.cancelledTimeouts.push(id);
+  }
+
+  scheduleInterval(fn: () => void, intervalMs: number): number {
+    const id: number = this.nextId++;
+    this.intervals.set(id, { fn, intervalMs });
+    return id;
+  }
+
+  cancelInterval(id: number): void {
+    this.intervals.delete(id);
+    this.cancelledIntervals.push(id);
+  }
+
+  fireTimeout(id: number): void {
+    const item = this.timeouts.get(id);
+    if (item !== undefined) {
+      this.timeouts.delete(id);
+      item.fn();
+    }
+  }
+
+  fireAllTimeouts(): void {
+    for (const id of Array.from(this.timeouts.keys())) {
+      this.fireTimeout(id);
+    }
+  }
+
+  tickInterval(id: number): void {
+    const item = this.intervals.get(id);
+    if (item !== undefined) {
+      item.fn();
+    }
+  }
+}
+
+describe('PlayerSessionScope & TimerBag lifecycle and session-switch cancellation', () => {
+  it('replaces duplicate keys, cancels prefixes, and supports re-entrant rescheduling', () => {
+    const sched = new FakeTimerScheduler();
+    const bag = new TimerBag(sched);
+    const hits: string[] = [];
+
+    bag.schedule('hero.guard', 460, () => hits.push('old-guard'));
+    bag.schedule('hero.guard', 200, () => {
+      hits.push('new-guard');
+      assert.equal(bag.has('hero.guard'), false, 'entry removed before callback fires');
+      bag.schedule('hero.guard', 50, () => hits.push('re-armed'));
+    });
+    bag.schedule('hero.fallback', 500, () => hits.push('fallback'));
+    bag.schedule('ui.hide', 1000, () => hits.push('hide'));
+
+    assert.equal(bag.activeCount(), 3);
+    assert.equal(sched.cancelledTimeouts.length, 1);
+
+    bag.cancelPrefix('hero.');
+    assert.equal(bag.activeCount(), 1);
+    assert.equal(bag.has('ui.hide'), true);
+
+    bag.schedule('hero.guard', 10, () => {
+      hits.push('stage1');
+      bag.schedule('hero.guard', 20, () => hits.push('stage2'));
+    });
+    sched.fireAllTimeouts();
+    assert.deepEqual(hits, ['hide', 'stage1']);
+    assert.equal(bag.has('hero.guard'), true);
+    sched.fireAllTimeouts();
+    assert.deepEqual(hits, ['hide', 'stage1', 'stage2']);
+    assert.equal(bag.activeCount(), 0);
+  });
+
+  it('clears session timers on nextSession while keeping page timers alive, and drops everything on dispose', () => {
+    const sched = new FakeTimerScheduler();
+    const scope = new PlayerSessionScope(sched);
+    const hits: string[] = [];
+
+    const s1: number = scope.nextSession();
+    assert.equal(scope.isCurrent(s1), true);
+
+    scope.schedulePage('hero.postSettle', 24, () => hits.push('page-hero'));
+    scope.schedulePageInterval('ui.sleep', 1000, () => hits.push('sleep-tick'));
+    scope.scheduleSession('session.nextPrewarm', 10000, () => hits.push('s1-prewarm'));
+    scope.scheduleSessionInterval('session.coinTick', 130, () => hits.push('s1-coin'));
+
+    assert.equal(scope.activePageTimerCount(), 2);
+    assert.equal(scope.activeSessionTimerCount(), 2);
+
+    const s2: number = scope.nextSession();
+    assert.equal(s2, s1 + 1);
+    assert.equal(scope.isCurrent(s1), false);
+    assert.equal(scope.isCurrent(s2), true);
+    assert.equal(scope.activeSessionTimerCount(), 0, 'video switch atomically clears all session timers');
+    assert.equal(scope.activePageTimerCount(), 2, 'page timers survive in-place video switch');
+
+    scope.scheduleSession('session.nextPrewarm', 10000, () => hits.push('s2-prewarm'));
+    const sleepId = Array.from(sched.intervals.keys())[0];
+    sched.tickInterval(sleepId);
+    sched.fireAllTimeouts();
+    assert.deepEqual(hits, ['sleep-tick', 'page-hero', 's2-prewarm']);
+
+    scope.schedulePage('ui.hideCtrl', 3600, () => hits.push('after-dispose-page'));
+    scope.scheduleSession('session.pickedDmHide', 5500, () => hits.push('after-dispose-session'));
+    scope.dispose();
+
+    assert.equal(scope.isDisposed(), true);
+    assert.equal(scope.isCurrent(s2), false);
+    assert.equal(scope.activePageTimerCount(), 0);
+    assert.equal(scope.activeSessionTimerCount(), 0);
+    assert.equal(sched.timeouts.size, 0);
+    assert.equal(sched.intervals.size, 0);
+
+    // Scheduling after dispose is a strict no-op
+    scope.schedulePage('late.page', 10, () => hits.push('late-page'));
+    scope.scheduleSession('late.session', 10, () => hits.push('late-session'));
+    assert.equal(sched.timeouts.size, 0);
+    assert.deepEqual(hits, ['sleep-tick', 'page-hero', 's2-prewarm']);
+  });
+});

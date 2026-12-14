@@ -417,8 +417,11 @@ export struct ArticleDetailPage {
     if (this.param.isOpus === true || cleanId.length >= 12) {
       ok = await this.loadOpusDetail(cleanId);
     }
-    if (!ok) {
+    if (!ok && !this.pageDisposed) {
       ok = await this.loadCvArticle(cleanId);
+    }
+    if (this.pageDisposed) {
+      return;
     }
     if (!ok && this.blocks.length === 0) {
       this.errorMsg = '未能解析专栏正文（可能需要登录或专栏已删除）';
@@ -441,7 +444,7 @@ export struct ArticleDetailPage {
       BILI_API_BASE + '/x/polymer/web-dynamic/v1/opus/detail',
       { 'id': opusId, 'timezone_offset': '-480', 'features': 'itemOpusStyle,opusBigCover' }
     );
-    if (!res.ok || res.raw === null) {
+    if (this.pageDisposed || !res.ok || res.raw === null) {
       return false;
     }
     const data: Record<string, Object> | null = asObj(res.raw['data']);
@@ -678,6 +681,9 @@ export struct ArticleDetailPage {
   private async loadCvArticle(cvId: string): Promise<boolean> {
     // 优先走 App 签名 /x/article/view 结构化接口（零 412/验证码，同时兼容新版 opus 段落与经典 HTML 正文）
     const viewData: Record<string, Object> | null = await BiliUserApi.fetchArticleViewRaw(cvId);
+    if (this.pageDisposed) {
+      return false;
+    }
     if (viewData !== null) {
       const vt: string = Format.stripHtml(asStr(viewData['title'])).trim();
       if (vt !== '') {
@@ -756,6 +762,9 @@ export struct ArticleDetailPage {
       BILI_API_BASE + '/x/article/viewinfo',
       { 'id': cvId }
     );
+    if (this.pageDisposed) {
+      return false;
+    }
     if (infoRes.ok && infoRes.raw !== null) {
       const d: Record<string, Object> | null = asObj(infoRes.raw['data']);
       if (d !== null) {
@@ -777,6 +786,9 @@ export struct ArticleDetailPage {
 
     // 拉取专栏 HTML 正文并轻量解析段落与图片
     const html: string = await BiliHttp.getText('https://www.bilibili.com/read/cv' + cvId);
+    if (this.pageDisposed) {
+      return false;
+    }
     if (html !== '') {
       const parsed: ArticleBlock[] = this.parseArticleHtmlBlocks(html);
       if (parsed.length > 0) {

@@ -151,6 +151,7 @@ export struct SearchPage {
   private pendingBackPop: boolean = false;
   private pageShown: boolean = false;
   private pageDisposed: boolean = false;
+  private searchReqSeq: number = 0;
   private discoverRefreshIdx: number = 0;
   private discoverReqSeq: number = 0;
   private focusAfterHero: boolean = false;
@@ -843,6 +844,10 @@ export struct SearchPage {
     if (clean === '') {
       return;
     }
+    if (!reset && this.loading) {
+      // 首屏/换词搜索尚未返回时忽略触底加载，避免加载更多抢先改写序号导致新结果被丢弃
+      return;
+    }
     if (reset) {
       if (this.tryOpenDirectTarget(clean)) {
         if (PrefsStore.settings().recordSearchHistory) {
@@ -857,6 +862,9 @@ export struct SearchPage {
         const rawShort: string = shortMatch[0].startsWith('http') ? shortMatch[0] : ('https://' + shortMatch[0]);
         Toast.info('正在解析短链...');
         const resolved: string = await BiliHttp.resolveRedirectUrl(rawShort);
+        if (this.pageDisposed) {
+          return;
+        }
         if (resolved !== '' && this.tryOpenDirectTarget(resolved)) {
           if (PrefsStore.settings().recordSearchHistory) {
             this.history = PrefsStore.addSearchHistory(clean);
@@ -878,7 +886,12 @@ export struct SearchPage {
         this.history = PrefsStore.addSearchHistory(clean);
       }
     }
+    const reqSeq: number = ++this.searchReqSeq;
     const res: SearchResultBundle = await BiliFeedApi.searchAll(clean, this.pageNum, this.videoOrder, this.videoDuration);
+    if (this.pageDisposed || reqSeq !== this.searchReqSeq) {
+      // 已被更新的搜索（换词 / 换排序 / 换时长）取代，丢弃过期响应，防止旧词结果覆盖新词
+      return;
+    }
     this.loading = false;
     if (reset) {
       this.videos = res.videos;

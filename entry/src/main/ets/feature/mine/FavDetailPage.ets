@@ -67,6 +67,7 @@ export struct FavDetailPage {
   @State private hdrEntered: boolean = true;
   private pageNum: number = 1;
   private pageAlive: boolean = true;
+  private loadSeq: number = 0;
   private sweepTimer: number = -1;
 
   aboutToAppear(): void {
@@ -108,6 +109,7 @@ export struct FavDetailPage {
     } else {
       this.loadingMore = true;
     }
+    const seq: number = ++this.loadSeq;
     const res: FavFolderPageResult = await BiliUserApi.fetchFavFolderVideosPage(
       this.param.mediaId,
       this.pageNum,
@@ -115,7 +117,8 @@ export struct FavDetailPage {
       this.sortOrder,
       40
     );
-    if (!this.pageAlive) {
+    if (!this.pageAlive || seq !== this.loadSeq) {
+      // 换排序 / 搜索关键词触发的重置已取代本次请求，丢弃过期分页
       return;
     }
     if (res.totalCount > 0) {

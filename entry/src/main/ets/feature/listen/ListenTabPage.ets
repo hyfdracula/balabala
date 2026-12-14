@@ -86,6 +86,7 @@ export struct ListenTabPage {
 
   // 发现：分区排行
   @State private activeRid: number = 3;
+  private musicSearchSeq: number = 0;
   @State private musicItems: VideoCardItem[] = [];
   @State private musicLoading: boolean = false;
   @State private musicError: string = '';
@@ -320,11 +321,17 @@ export struct ListenTabPage {
     this.favFolderLoading = true;
     try {
       const page1: FavFolderPageResult = await BiliUserApi.fetchFavFolderVideosPage(folder.id, 1, '', 'mtime', 40);
+      if (this.selectedFavFolder === null || this.selectedFavFolder.id !== folder.id) {
+        // 已切换到其他收藏夹，丢弃过期内容
+        return;
+      }
       this.favFolderTracks = page1.items;
     } catch (_e) {
       Toast.err('加载收藏夹内容失败');
     } finally {
-      this.favFolderLoading = false;
+      if (this.selectedFavFolder === null || this.selectedFavFolder.id === folder.id) {
+        this.favFolderLoading = false;
+      }
     }
   }
 
@@ -368,17 +375,26 @@ export struct ListenTabPage {
     this.searchLoading = true;
     this.searchError = '';
     this.hasSearched = true;
+    const seq: number = ++this.musicSearchSeq;
     try {
       const tids: number = this.searchScopeMusicOnly ? 3 : 0;
       const res: FeedResult = await BiliFeedApi.searchMusicVideos(kw, 1, 'totalrank', tids);
+      if (seq !== this.musicSearchSeq) {
+        // 已发起更新的搜索，丢弃旧关键词结果
+        return;
+      }
       this.searchResults = res.items;
       if (res.items.length === 0 && res.error !== '') {
         this.searchError = res.error;
       }
     } catch (_e) {
-      this.searchError = '搜索失败，请检查网络后重试';
+      if (seq === this.musicSearchSeq) {
+        this.searchError = '搜索失败，请检查网络后重试';
+      }
     } finally {
-      this.searchLoading = false;
+      if (seq === this.musicSearchSeq) {
+        this.searchLoading = false;
+      }
     }
   }
 

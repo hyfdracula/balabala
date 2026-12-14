@@ -225,6 +225,7 @@ import {
   VIDEO_SCALE_SNAP_EPS
 } from './PlayerModels';
 import { ChapterTrackMarkersView, HighEnergyWaveView } from './PlayerWidgets';
+import { PlayerSessionScope } from './PlayerSessionScope';
 import {
   BrightnessStepResult,
   LongPressEndOutcome,
@@ -484,19 +485,9 @@ export struct PlayerPage {
   private heroPopDeferTeardown: boolean = false;
   private initialOnShownCompleted: boolean = false;
   private deferredPostPushShownSync: boolean = false;
+  private readonly sessionScope: PlayerSessionScope = new PlayerSessionScope();
   private inPlaceSwitchRunning: boolean = false;
   private inPlaceSwitchSeq: number = 0;
-  private inPlaceSwitchTimer: number = -1;
-  private heroGuardTimer: number = -1;
-  private heroFallbackTimer: number = -1;
-  private heroPipRevealTimer: number = -1;
-  private heroDeferredPopTimer: number = -1;
-  private heroPostSettleTimer: number = -1;
-  private heroPostStage1Timer: number = -1;
-  private heroPostStage2Timer: number = -1;
-  private heroPostStage3Timer: number = -1;
-  private heroPanelPreloadTimer: number = -1;
-  private postFsFlushTimer: number = -1;
   private heroPopSnapSeq: number = 0;
   private secondaryDeferredForHero: boolean = false;
   private pendingDetailAfterHero: VideoDetailModel | null = null;
@@ -512,8 +503,6 @@ export struct PlayerPage {
   private latestTimeUpdateMs: number = 0;
   private lastContinueSyncTs: number = 0;
   private progressPersistedOnExit: boolean = false;
-  private orientationSettleTimer: number = -1;
-  private deferredFsQualityTimer: number = -1;
   private lastNonFullscreenRelatedCols: number = 1;
   private lastNonFullscreenCompactPanel: boolean = false;
   private lastNonFullscreenBottomDual: boolean = false;
@@ -535,11 +524,8 @@ export struct PlayerPage {
   private autoRotateSuppressUntil: number = 0;
   private pendingManualOrient: string = ''; // '' | 'landscape' | 'portrait'
   private pendingEnterFsToLandscape: boolean = false;
-  private pendingEnterFsTimer: number = -1;
   private gravitySuppressedTarget: string = ''; // '' | 'landscape' | 'portrait'
   private pendingExitFsToPortrait: boolean = false;
-  private pendingExitFsTimer: number = -1;
-  private fsControlsRevealTimer: number = -1;
   private suppressCloudResume: boolean = false;
   private lastLargeScreen: boolean = false;
   private lastFoldDisplayMode: number = 0;
@@ -640,7 +626,6 @@ export struct PlayerPage {
   @State private liveChatUnread: number = 0;
   @State private pickedLiveMsg: LiveDanmakuMsg | null = null;
   @State private liveScBannerDismissedId: string = '';
-  private liveScExpireTimer: number = -1;
   private liveScDismissedIds: Set<string> = new Set<string>();
   @State private ownerCollections: UpCollectionItem[] = [];
   @State private ownerHasLiveReplay: boolean = false;
@@ -704,8 +689,6 @@ export struct PlayerPage {
   @State private fabHostMounted: boolean = false;
   @State private fabVisualVisible: boolean = false;
   @State private fabOrbKind: string = 'compose'; // 'compose' | 'quick'
-  private fabShowTimer: number = -1;
-  private fabUnmountTimer: number = -1;
   @State private descExpanded: boolean = false;
   @State private liked: boolean = false;
   @State private coined: boolean = false;
@@ -716,8 +699,6 @@ export struct PlayerPage {
   private likeReqSeq: number = 0;
   private coinPending: boolean = false;
   private coinReqSeq: number = 0;
-  private coinHoldInterval: number = -1;
-  private coinHoldCompleteTimer: number = -1;
   private triplePending: boolean = false;
   private tripleReqSeq: number = 0;
   private relationSyncSeq: number = 0;
@@ -787,7 +768,6 @@ export struct PlayerPage {
   @State private aiError: string = '';
   private aiSummaryReqSeq: number = 0;
   private sessionForceShowAiTab: boolean = false;
-  private panelTabSyncTimer: number = -1;
 
   @State private qualitySheetOpen: boolean = false;
   @State private speedSheetOpen: boolean = false;
@@ -809,7 +789,6 @@ export struct PlayerPage {
   @State private moreSheetOpen: boolean = false;
   @State private dafeiyuToolboxToggleTick: number = 0;
   @State private relatedEntered: boolean = true;
-  private relatedEnterTimer: number = -1;
   @State private castSheetOpen: boolean = false;
   @State private castSessionReady: boolean = false;
   @State private castState: CastStateSnapshot = CastManager.shared().snapshot();
@@ -873,9 +852,6 @@ export struct PlayerPage {
   private prefetchedMp4Task: Promise<string> | null = null;
   private prefetchedBangumiTask: Promise<VideoDetailModel | null> | null = null;
   private prefetchedBangumiEntry: WarmBangumiEntry | null = null;
-  private nextPrewarmTimer: number = -1;
-  private hideCtrlTimer: number = -1;
-  private sleepInterval: number = -1;
   private lastHeartbeatSec: number = 0;
   private lastCommentLinkTapAt: number = 0;
   private lastCommentLongPressAt: number = 0;
@@ -884,7 +860,6 @@ export struct PlayerPage {
   private lastHandledKeyTs: number = -1;
   private lastHandledKeyCode: number = -1;
   private lastHandledKeyAt: number = 0;
-  private keyFocusTimer: number = -1;
   private commentListScroller: Scroller = new Scroller();
   private videoCollapseChangedAt: number = 0;
   private commentCollapseDragAccum: number = 0;
@@ -918,8 +893,6 @@ export struct PlayerPage {
   private lastFineVolGain: number = 1.0;
   private hasSteplessVol: boolean = false;
   private lastVolUpdateMs: number = 0;
-  private volSyncRetryTimer: number = -1;
-  private volSyncNudgeTimer: number = -1;
   private volSyncRetryAttempts: number = 0;
   private volLastHapticStep: number = -1;
   private sysVolMin: number = 0;
@@ -927,7 +900,6 @@ export struct PlayerPage {
   private sysVolReady: boolean = false;
   private volManager: audio.AudioVolumeManager | null = null;
   private sysVolCb: ((ev: audio.StreamVolumeEvent) => void) | null = null;
-  private volPanelHideTimer: number = -1;
   private dragMode: string = ''; // 'seek' | 'brightness' | 'volume' | 'pan'
   private pinchBaseScale: number = 1.0;
   private pinchBasePanX: number = 0;
@@ -940,11 +912,8 @@ export struct PlayerPage {
   private panBaseY: number = 0;
   private panStartOffsetX: number = 0;
   private panStartOffsetY: number = 0;
-  private tripleHoldInterval: number = -1;
-  private tripleHoldCompleteTimer: number = -1;
   private bypassNetworkHold: boolean = false;
   private dmHitBridge: DanmakuHitBridge = new DanmakuHitBridge();
-  private pickedDmHideTimer: number = -1;
   private lastTouchX: number = 0;
   private lastTouchY: number = 0;
   private panDownX: number = 0;
@@ -974,9 +943,6 @@ export struct PlayerPage {
   private liveEosReconnectCount: number = 0;
   private liveChatScroller: Scroller = new Scroller();
   private liveDanmakuBatch: LiveDanmakuMsg[] = [];
-  private liveDanmakuFlushTimer: number = -1;
-  private liveChatScrollTimer: number = -1;
-  private liveChatScrollFollowTimer: number = -1;
   private liveChatLastEndIdx: number = -1;
   private liveChatScrollingUp: boolean = false;
   private lastLiveChatSmoothScrollMs: number = 0;
@@ -987,12 +953,9 @@ export struct PlayerPage {
   private willDisappearPending: boolean = false;
   private resumeOnNavReturn: boolean = false;
   private reopenSubSheetOnReturn: boolean = false;
-  private reopenSubSheetTimer: number = -1;
   private subSheetDismissing: boolean = false;
   private subSheetSessionGen: number = 0;
   private pendingSubReplyComment: CommentItem | null = null;
-  private subSheetDismissFallbackTimer: number = -1;
-  private subSheetReopenPendingTimer: number = -1;
   private ownStackIndex: number = -1;
   private pageDisposed: boolean = false;
   private enteringPip: boolean = false;
@@ -1016,32 +979,21 @@ export struct PlayerPage {
   }
 
   private clearReopenSubSheetTimer(): void {
-    if (this.reopenSubSheetTimer >= 0) {
-      clearTimeout(this.reopenSubSheetTimer);
-      this.reopenSubSheetTimer = -1;
-    }
+    this.sessionScope.cancelPage('subSheet.reopen');
   }
 
   private clearSubSheetDismissFallbackTimer(): void {
-    if (this.subSheetDismissFallbackTimer >= 0) {
-      clearTimeout(this.subSheetDismissFallbackTimer);
-      this.subSheetDismissFallbackTimer = -1;
-    }
+    this.sessionScope.cancelPage('subSheet.dismissFallback');
   }
 
   private clearSubSheetReopenPendingTimer(): void {
-    if (this.subSheetReopenPendingTimer >= 0) {
-      clearTimeout(this.subSheetReopenPendingTimer);
-      this.subSheetReopenPendingTimer = -1;
-    }
+    this.sessionScope.cancelPage('subSheet.reopenPending');
   }
 
   private beginSubSheetDismiss(): void {
     this.subSheetDismissing = true;
-    this.clearSubSheetDismissFallbackTimer();
     const expectedGen: number = this.subSheetSessionGen;
-    this.subSheetDismissFallbackTimer = setTimeout(() => {
-      this.subSheetDismissFallbackTimer = -1;
+    this.sessionScope.schedulePage('subSheet.dismissFallback', 850, () => {
       if (this.pageDisposed || expectedGen !== this.subSheetSessionGen) {
         return;
       }
@@ -1049,7 +1001,7 @@ export struct PlayerPage {
         this.subSheetDismissing = false;
         this.flushPendingSubReplyOpen();
       }
-    }, 850);
+    });
   }
 
   private closeSubReplySheet(clearDialog: boolean = true): void {
@@ -1071,14 +1023,12 @@ export struct PlayerPage {
     if (queued === null || this.pageDisposed || !this.pageActive || this.popCommitted || this.isFullscreen) {
       return;
     }
-    this.clearSubSheetReopenPendingTimer();
-    this.subSheetReopenPendingTimer = setTimeout(() => {
-      this.subSheetReopenPendingTimer = -1;
+    this.sessionScope.schedulePage('subSheet.reopenPending', 24, () => {
       if (!this.pageDisposed && this.pageActive && !this.popCommitted && !this.isFullscreen &&
         !this.subSheetOpen && !this.subSheetDismissing) {
         this.openSubReplies(queued);
       }
-    }, 24);
+    });
   }
 
   private canBackgroundPlay(): boolean {
@@ -1096,7 +1046,6 @@ export struct PlayerPage {
   private dualRightSwiperInitIdx: number = 0;
   private initialSessionBooted: boolean = false;
   private pendingSecondaryLoad: (() => void) | null = null;
-  private secondaryFallbackTimer: number = -1;
   private hasPlayerDuration: boolean = false;
   private videoSessionSeq: number = 0;
   private secondaryDispatchedSessionSeq: number = 0;
@@ -1113,36 +1062,23 @@ export struct PlayerPage {
       this.pendingDetailCidAfterHero = 0;
       this.pendingDetailSeqAfterHero = 0;
       this.deferredPipSyncAfterTransition = false;
-      if (this.deferredVolumeInitTimer >= 0) {
-        clearTimeout(this.deferredVolumeInitTimer);
-        this.deferredVolumeInitTimer = -1;
-      }
+      this.sessionScope.cancelPage('vol.deferredInit');
     }
     this.pendingRelatedAfterTransition = null;
     this.pendingRelatedBvidAfterTransition = '';
     this.pendingRelatedSeqAfterTransition = 0;
     this.pendingDanmakuSegAfterTransition = null;
     this.pendingDanmakuCidAfterTransition = 0;
-    if (this.secondaryFallbackTimer >= 0) {
-      clearTimeout(this.secondaryFallbackTimer);
-      this.secondaryFallbackTimer = -1;
-    }
-    if (this.nextPrewarmTimer >= 0) {
-      clearTimeout(this.nextPrewarmTimer);
-      this.nextPrewarmTimer = -1;
-    }
+    this.sessionScope.cancelSession('session.secondaryFallback');
+    this.sessionScope.cancelSession('session.nextPrewarm');
   }
 
   private scheduleNextItemPrewarm(bvid: string, activeCid: number): void {
-    if (this.nextPrewarmTimer >= 0) {
-      clearTimeout(this.nextPrewarmTimer);
-      this.nextPrewarmTimer = -1;
-    }
+    this.sessionScope.cancelSession('session.nextPrewarm');
     if (NetUtil.isCellular() || !this.pageActive || this.appBackgrounded || this.param.isLive === true) {
       return;
     }
-    this.nextPrewarmTimer = setTimeout(() => {
-      this.nextPrewarmTimer = -1;
+    this.sessionScope.scheduleSession('session.nextPrewarm', 10000, () => {
       if (!this.pageActive || this.appBackgrounded || this.currentBvid !== bvid || NetUtil.isCellular()) {
         return;
       }
@@ -1165,11 +1101,10 @@ export struct PlayerPage {
           PlayPreloadCache.warmNextInBackground(nxtItem.bvid, nxtItem.cid);
         }
       }
-    }, 10000);
+    });
   }
 
   private deferredServicesBooted: boolean = false;
-  private deferredVolumeInitTimer: number = -1;
 
   private isFullscreenTransitionBusy(): boolean {
     return this.pendingEnterFsToLandscape || this.pendingExitFsToPortrait || this.isOrientationTransitioning || this.windowRotating;
@@ -1180,12 +1115,11 @@ export struct PlayerPage {
   }
 
   private ensureDeferredPlayerServices(): void {
-    if (this.deferredServicesBooted || !this.pageActive || this.pageDisposed || this.deferredVolumeInitTimer >= 0) {
+    if (this.deferredServicesBooted || !this.pageActive || this.pageDisposed || this.sessionScope.hasPageTimer('vol.deferredInit')) {
       return;
     }
     // 延后错峰初始化 AudioKit 音量监听，避开首次开播与下滑全屏旋转关键帧，实际音量手势时仍按需立即就绪
-    this.deferredVolumeInitTimer = setTimeout(() => {
-      this.deferredVolumeInitTimer = -1;
+    this.sessionScope.schedulePage('vol.deferredInit', 900, () => {
       if (this.deferredServicesBooted || !this.pageActive || this.pageDisposed) {
         return;
       }
@@ -1195,7 +1129,7 @@ export struct PlayerPage {
       }
       this.deferredServicesBooted = true;
       this.initSystemVolume();
-    }, 900);
+    });
   }
 
   private flushPendingSecondaryLoads(): void {
@@ -1212,10 +1146,7 @@ export struct PlayerPage {
     if (this.appBackgrounded) {
       return;
     }
-    if (this.secondaryFallbackTimer >= 0) {
-      clearTimeout(this.secondaryFallbackTimer);
-      this.secondaryFallbackTimer = -1;
-    }
+    this.sessionScope.cancelSession('session.secondaryFallback');
     const task: (() => void) | null = this.pendingSecondaryLoad;
     this.pendingSecondaryLoad = null;
     if (task !== null) {
@@ -1246,10 +1177,9 @@ export struct PlayerPage {
       this.secondaryDeferredForHero = true;
     }
     // 首帧渲染后立即释放次要请求；若弱网/首帧较慢，最迟 1.2s 兜底释放，确保评论与简介不空白
-    this.secondaryFallbackTimer = setTimeout(() => {
-      this.secondaryFallbackTimer = -1;
+    this.sessionScope.scheduleSession('session.secondaryFallback', 1200, () => {
       this.flushPendingSecondaryLoads();
-    }, 1200);
+    });
   }
 
   private panelTabIndexOf(id: string): number {
@@ -1436,16 +1366,11 @@ export struct PlayerPage {
   }
 
   private clearPanelTabSyncTimer(): void {
-    if (this.panelTabSyncTimer >= 0) {
-      clearTimeout(this.panelTabSyncTimer);
-      this.panelTabSyncTimer = -1;
-    }
+    this.sessionScope.cancelPage('ui.panelTabSync');
   }
 
   private schedulePanelTabSwiperSync(targetTabId: string, animate: boolean): void {
-    this.clearPanelTabSyncTimer();
-    this.panelTabSyncTimer = setTimeout(() => {
-      this.panelTabSyncTimer = -1;
+    this.sessionScope.schedulePage('ui.panelTabSync', 36, () => {
       if (this.pageDisposed || this.popCommitted || this.isFullscreen) {
         return;
       }
@@ -1468,7 +1393,7 @@ export struct PlayerPage {
         this.panelSwiperCtrl.changeIndex(idx, animate);
       } catch (_e) {
       }
-    }, 36);
+    });
   }
 
   private syncPanelTabsFromPrefs(cfg: AppSettings, allowSwiperSync: boolean): void {
@@ -1605,21 +1530,17 @@ export struct PlayerPage {
   }
 
   private triggerRelatedEnterAnim(delayMs: number = 72): void {
-    if (this.relatedEnterTimer >= 0) {
-      clearTimeout(this.relatedEnterTimer);
-      this.relatedEnterTimer = -1;
-    }
+    this.sessionScope.cancelSession('session.relatedEnter');
     if (!Motion.isItemEnterAnimEnabled(this.itemEnterAnim) || Motion.isEnterSuppressed()) {
       this.relatedEntered = true;
       return;
     }
     this.relatedEntered = false;
-    this.relatedEnterTimer = setTimeout(() => {
-      this.relatedEnterTimer = -1;
+    this.sessionScope.scheduleSession('session.relatedEnter', delayMs, () => {
       if (!this.pageDisposed) {
         this.relatedEntered = true;
       }
-    }, delayMs);
+    });
   }
 
   private buildPlayerCallbacks(): PlayerCallbacks {
@@ -2095,18 +2016,9 @@ export struct PlayerPage {
   }
 
   private clearVolPanelTimers(): void {
-    if (this.volPanelHideTimer >= 0) {
-      clearTimeout(this.volPanelHideTimer);
-      this.volPanelHideTimer = -1;
-    }
-    if (this.volSyncRetryTimer >= 0) {
-      clearTimeout(this.volSyncRetryTimer);
-      this.volSyncRetryTimer = -1;
-    }
-    if (this.volSyncNudgeTimer >= 0) {
-      clearTimeout(this.volSyncNudgeTimer);
-      this.volSyncNudgeTimer = -1;
-    }
+    this.sessionScope.cancelPage('vol.panelHide');
+    this.sessionScope.cancelPage('vol.syncRetry');
+    this.sessionScope.cancelPage('vol.syncNudge');
   }
 
   private initSystemVolume(): void {
@@ -2169,12 +2081,7 @@ export struct PlayerPage {
   }
 
   private runVolPanelVerifyCheck(delayMs: number): void {
-    if (this.volSyncRetryTimer >= 0) {
-      clearTimeout(this.volSyncRetryTimer);
-      this.volSyncRetryTimer = -1;
-    }
-    this.volSyncRetryTimer = setTimeout(() => {
-      this.volSyncRetryTimer = -1;
+    this.sessionScope.schedulePage('vol.syncRetry', delayMs, () => {
       if (this.pageDisposed || !this.volPanelMounted || !this.sysVolReady) {
         return;
       }
@@ -2190,11 +2097,7 @@ export struct PlayerPage {
       }
       // AVVolumePanel 首次冷挂载期间可能丢弃早期 volumeLevel 变更：先对齐当前真实档位再触发一次刷新确保必达
       this.sysVolLevel = actual;
-      if (this.volSyncNudgeTimer >= 0) {
-        clearTimeout(this.volSyncNudgeTimer);
-      }
-      this.volSyncNudgeTimer = setTimeout(() => {
-        this.volSyncNudgeTimer = -1;
+      this.sessionScope.schedulePage('vol.syncNudge', 24, () => {
         if (this.pageDisposed || !this.volPanelMounted) {
           return;
         }
@@ -2203,8 +2106,8 @@ export struct PlayerPage {
         if (this.volSyncRetryAttempts < 3) {
           this.runVolPanelVerifyCheck(220);
         }
-      }, 24);
-    }, delayMs);
+      });
+    });
   }
 
   private scheduleVolPanelVerifySync(): void {
@@ -2284,18 +2187,15 @@ export struct PlayerPage {
     this.unregisterPlayerShortcuts();
     this.pageActive = false;
     this.pageDisposed = true;
+    this.sessionScope.dispose();
+    this.videoSessionSeq = this.sessionScope.sessionSeq;
     this.navDestCtx = null;
     AiCommentGuard.invalidateScope(this.aiMainScopeKey);
     AiCommentGuard.invalidateScope(this.aiSubScopeKey);
-    this.clearHeroTimers();
     this.resetInPlaceSwitchAnim();
     this.heroPopDeferTeardown = false;
     this.clearPendingFullscreenTimers();
-    this.clearPlayerBottomFabTimers();
     this.clearOrientationTransitionTimer();
-    this.clearReopenSubSheetTimer();
-    this.clearSubSheetDismissFallbackTimer();
-    this.clearSubSheetReopenPendingTimer();
     this.pendingSubReplyComment = null;
     this.subSheetDismissing = false;
     this.resumeOnNavReturn = false;
@@ -2317,7 +2217,6 @@ export struct PlayerPage {
         this.heroPopDoneFn = null;
       }
     }
-    this.clearHideTimer();
     this.clearSleepTimer();
     this.clearFsClockTimer();
     this.clearPendingSecondaryLoads();
@@ -2331,16 +2230,7 @@ export struct PlayerPage {
       this.liveWs = null;
     }
     this.clearLiveDanmakuBatch();
-    if (this.pickedDmHideTimer >= 0) {
-      clearTimeout(this.pickedDmHideTimer);
-      this.pickedDmHideTimer = -1;
-    }
     this.gestureHud.disposeTimers();
-    if (this.relatedEnterTimer >= 0) {
-      clearTimeout(this.relatedEnterTimer);
-      this.relatedEnterTimer = -1;
-    }
-    this.clearPanelTabSyncTimer();
     this.vrCtrl.detach();
     this.stopTripleCharge();
     this.stopCoinCharge();
@@ -2380,42 +2270,7 @@ export struct PlayerPage {
   }
 
   private clearHeroTimers(): void {
-    if (this.heroGuardTimer >= 0) {
-      clearTimeout(this.heroGuardTimer);
-      this.heroGuardTimer = -1;
-    }
-    if (this.heroFallbackTimer >= 0) {
-      clearTimeout(this.heroFallbackTimer);
-      this.heroFallbackTimer = -1;
-    }
-    if (this.heroPipRevealTimer >= 0) {
-      clearTimeout(this.heroPipRevealTimer);
-      this.heroPipRevealTimer = -1;
-    }
-    if (this.heroDeferredPopTimer >= 0) {
-      clearTimeout(this.heroDeferredPopTimer);
-      this.heroDeferredPopTimer = -1;
-    }
-    if (this.heroPostSettleTimer >= 0) {
-      clearTimeout(this.heroPostSettleTimer);
-      this.heroPostSettleTimer = -1;
-    }
-    if (this.heroPostStage1Timer >= 0) {
-      clearTimeout(this.heroPostStage1Timer);
-      this.heroPostStage1Timer = -1;
-    }
-    if (this.heroPostStage2Timer >= 0) {
-      clearTimeout(this.heroPostStage2Timer);
-      this.heroPostStage2Timer = -1;
-    }
-    if (this.heroPostStage3Timer >= 0) {
-      clearTimeout(this.heroPostStage3Timer);
-      this.heroPostStage3Timer = -1;
-    }
-    if (this.heroPanelPreloadTimer >= 0) {
-      clearTimeout(this.heroPanelPreloadTimer);
-      this.heroPanelPreloadTimer = -1;
-    }
+    this.sessionScope.cancelPagePrefix('hero.');
   }
 
   /** 将转场起始态与新挂载飞行图层在 0ms 内同步提交至渲染树，避免同帧 animateTo 合并起始/终态导致动画被跳过 */
@@ -2428,10 +2283,7 @@ export struct PlayerPage {
   }
 
   private clearInPlaceSwitchTimer(): void {
-    if (this.inPlaceSwitchTimer >= 0) {
-      clearTimeout(this.inPlaceSwitchTimer);
-      this.inPlaceSwitchTimer = -1;
-    }
+    this.sessionScope.cancelPage('switch.inPlace');
   }
 
   private resetInPlaceSwitchAnim(): void {
@@ -2479,10 +2331,9 @@ export struct PlayerPage {
       (this.pendingDetailAfterHero !== null || this.secondaryDeferredForHero || this.pendingWideGamutAfterHero ||
         this.pendingRelatedAfterTransition !== null || this.pendingDanmakuSegAfterTransition !== null ||
         this.deferredPipSyncAfterTransition)) {
-      this.heroPostSettleTimer = setTimeout(() => {
-        this.heroPostSettleTimer = -1;
+      this.sessionScope.schedulePage('hero.postSettle', 16, () => {
         this.flushPostHeroDeferredWork();
-      }, 16);
+      });
     }
   }
 
@@ -2530,11 +2381,10 @@ export struct PlayerPage {
     const durMs: number = HeroTransition.switchDuration(canFlyCover);
     const switchCurve: ICurve = HeroTransition.switchCurveFor();
     Motion.beginTransitionPriority('player_switch', durMs + 140);
-    this.inPlaceSwitchTimer = setTimeout(() => {
-      this.inPlaceSwitchTimer = -1;
+    this.sessionScope.schedulePage('switch.inPlace', durMs + 110, () => {
       Motion.endTransitionPriority('player_switch');
       this.finishInPlaceSwitchAnim(seq);
-    }, durMs + 110);
+    });
 
     if (canFlyCover && snap !== null) {
       const winW: number = this.rootBoxW > 100 ? this.rootBoxW : (this.winWidthVp > 100 ? this.winWidthVp : snap.winW);
@@ -2638,11 +2488,10 @@ export struct PlayerPage {
     const durMs: number = HeroTransition.switchDuration(false);
     this.inPlaceSwitchRunning = true;
     Motion.beginTransitionPriority('player_switch', durMs + 140);
-    this.inPlaceSwitchTimer = setTimeout(() => {
-      this.inPlaceSwitchTimer = -1;
+    this.sessionScope.schedulePage('switch.inPlace', durMs + 110, () => {
       Motion.endTransitionPriority('player_switch');
       this.finishInPlaceSwitchAnim(seq);
-    }, durMs + 110);
+    });
 
     this.flushStartFrame(() => {
       if (prevCover !== '' && !this.audioOnlyMode) {
@@ -2940,12 +2789,7 @@ export struct PlayerPage {
     this.ensurePlayerKeyFocus();
 
     // Stage 1：独立一帧提交视频详情头，避免与 Surface 挂载挤在同一帧
-    if (this.heroPostStage1Timer >= 0) {
-      clearTimeout(this.heroPostStage1Timer);
-      this.heroPostStage1Timer = -1;
-    }
-    this.heroPostStage1Timer = setTimeout(() => {
-      this.heroPostStage1Timer = -1;
+    this.sessionScope.schedulePage('hero.postStage1', 32, () => {
       if (!canProceed()) {
         return;
       }
@@ -2960,15 +2804,10 @@ export struct PlayerPage {
           (deferredDetail.aid > 0 && deferredDetail.aid === this.currentAid))) {
         this.applyLoadedDetail(deferredDetail, deferredCid);
       }
-    }, 32);
+    });
 
     // Stage 2：错峰挂载弹幕画布、相关推荐卡片与首段弹幕归并
-    if (this.heroPostStage2Timer >= 0) {
-      clearTimeout(this.heroPostStage2Timer);
-      this.heroPostStage2Timer = -1;
-    }
-    this.heroPostStage2Timer = setTimeout(() => {
-      this.heroPostStage2Timer = -1;
+    this.sessionScope.schedulePage('hero.postStage2', 86, () => {
       if (!canProceed()) {
         return;
       }
@@ -2997,15 +2836,10 @@ export struct PlayerPage {
         this.dmHitBridge.setItems(merged);
         this.tryBuildLocalHighEnergy();
       }
-    }, 86);
+    });
 
     // Stage 3：错峰挂载非首屏副面板、释放次要请求与窗口/传感器/PiP 系统 IPC
-    if (this.heroPostStage3Timer >= 0) {
-      clearTimeout(this.heroPostStage3Timer);
-      this.heroPostStage3Timer = -1;
-    }
-    this.heroPostStage3Timer = setTimeout(() => {
-      this.heroPostStage3Timer = -1;
+    this.sessionScope.schedulePage('hero.postStage3', 150, () => {
       if (!canProceed()) {
         return;
       }
@@ -3030,7 +2864,7 @@ export struct PlayerPage {
         this.deferredPipSyncAfterTransition = false;
         this.syncAutoSystemPiP();
       }
-    }, 150);
+    });
   }
 
   private stageCoverFit(): ImageFit {
@@ -3078,10 +2912,9 @@ export struct PlayerPage {
         this.pendingWideGamutAfterHero || this.pendingRelatedAfterTransition !== null ||
         this.pendingDanmakuSegAfterTransition !== null || this.deferredPipSyncAfterTransition ||
         (this.latestTimeUpdateMs > 0 && this.latestTimeUpdateMs !== this.currentMs))) {
-      this.heroPostSettleTimer = setTimeout(() => {
-        this.heroPostSettleTimer = -1;
+      this.sessionScope.schedulePage('hero.postSettle', 24, () => {
         this.flushPostHeroDeferredWork();
-      }, 24);
+      });
     }
   }
 
@@ -3145,13 +2978,12 @@ export struct PlayerPage {
     DiagLog.record('HERO', 'player_arm ok key=' + matchKey + ' split=' + (this.isWideSplitLayout() ? '1' : '0'));
 
     this.clearHeroTimers();
-    this.heroGuardTimer = setTimeout(() => {
-      this.heroGuardTimer = -1;
+    this.sessionScope.schedulePage('hero.guard', 460, () => {
       if (!this.heroPushStarted && this.heroActive) {
         DiagLog.record('HERO', 'player_guard settle key=' + matchKey);
         this.settleHeroImmediate();
       }
-    }, 460);
+    });
   }
 
   private ensureHeroHandler(): HeroPlayerHandler {
@@ -3198,10 +3030,9 @@ export struct PlayerPage {
         const pushDurMs: number = HeroTransition.playerOpenDuration();
         const pageRevealDurMs: number = Math.max(150, Math.round(pushDurMs * 0.78));
         const pageRevealDelayMs: number = Math.max(20, Math.round(pushDurMs * 0.12));
-        this.heroFallbackTimer = setTimeout(() => {
-          this.heroFallbackTimer = -1;
+        this.sessionScope.schedulePage('hero.fallback', pushDurMs + 240, () => {
           done();
-        }, pushDurMs + 240);
+        });
 
         try {
           // 合并为 2 组 120Hz 高优先级纯 GPU 非线性变速动画（零布局宽高重排，优雅/均衡/快速三档同步变速）
@@ -3340,16 +3171,14 @@ export struct PlayerPage {
         const closeDurMs: number = HeroTransition.playerCloseDuration(toPip);
         const pageExitDurMs: number = Math.max(90, Math.round(closeDurMs * 0.48));
         const flyTailDurMs: number = Math.max(45, Math.round(closeDurMs * 0.20));
-        this.heroFallbackTimer = setTimeout(() => {
-          this.heroFallbackTimer = -1;
+        this.sessionScope.schedulePage('hero.fallback', closeDurMs + 180, () => {
           done();
-        }, closeDurMs + 180);
+        });
 
         if (toPip) {
-          this.heroPipRevealTimer = setTimeout(() => {
-            this.heroPipRevealTimer = -1;
+          this.sessionScope.schedulePage('hero.pipReveal', Math.max(140, closeDurMs - 55), () => {
             InAppPipManager.revealFromHero();
-          }, Math.max(140, closeDurMs - 55));
+          });
         }
 
         try {
@@ -3917,28 +3746,22 @@ export struct PlayerPage {
     const hapticsOn: boolean = PrefsStore.settings().tripleHoldHaptics;
     if (hapticsOn) {
       Haptics.tick();
-      this.tripleHoldInterval = setInterval(() => {
+      this.sessionScope.scheduleSessionInterval('session.tripleHoldTick', 130, () => {
         if (this.tripleCharging) {
           Haptics.tick();
         }
-      }, 130);
+      });
     }
-    this.tripleHoldCompleteTimer = setTimeout(() => {
+    this.sessionScope.scheduleSession('session.tripleHold', 1350, () => {
       this.stopTripleCharge();
       this.handleTriple();
-    }, 1350);
+    });
   }
 
   private stopTripleCharge(): void {
     this.tripleCharging = false;
-    if (this.tripleHoldInterval >= 0) {
-      clearInterval(this.tripleHoldInterval);
-      this.tripleHoldInterval = -1;
-    }
-    if (this.tripleHoldCompleteTimer >= 0) {
-      clearTimeout(this.tripleHoldCompleteTimer);
-      this.tripleHoldCompleteTimer = -1;
-    }
+    this.sessionScope.cancelSession('session.tripleHoldTick');
+    this.sessionScope.cancelSession('session.tripleHold');
   }
 
   private maxCoinAllowedForCurrentVideo(): number {
@@ -3974,28 +3797,22 @@ export struct PlayerPage {
     this.stopCoinCharge();
     this.coinCharging = true;
     Haptics.tick();
-    this.coinHoldInterval = setInterval(() => {
+    this.sessionScope.scheduleSessionInterval('session.coinHoldTick', 130, () => {
       if (this.coinCharging) {
         Haptics.tick();
       }
-    }, 130);
-    this.coinHoldCompleteTimer = setTimeout(() => {
+    });
+    this.sessionScope.scheduleSession('session.coinHold', 550, () => {
       this.stopCoinCharge();
       Haptics.long();
       this.handleCoin(1, true);
-    }, 550);
+    });
   }
 
   private stopCoinCharge(): void {
     this.coinCharging = false;
-    if (this.coinHoldInterval >= 0) {
-      clearInterval(this.coinHoldInterval);
-      this.coinHoldInterval = -1;
-    }
-    if (this.coinHoldCompleteTimer >= 0) {
-      clearTimeout(this.coinHoldCompleteTimer);
-      this.coinHoldCompleteTimer = -1;
-    }
+    this.sessionScope.cancelSession('session.coinHoldTick');
+    this.sessionScope.cancelSession('session.coinHold');
   }
 
   /** 组装当前多端布局几何快照（所有尺寸判断委托 `PlayerLayoutGeometry` 纯函数，由单测锁死多端不回归） */
@@ -4823,10 +4640,7 @@ export struct PlayerPage {
   }
 
   private clearKeyFocusTimer(): void {
-    if (this.keyFocusTimer >= 0) {
-      clearTimeout(this.keyFocusTimer);
-      this.keyFocusTimer = -1;
-    }
+    this.sessionScope.cancelPage('ui.keyFocus');
   }
 
   private ensurePlayerKeyFocus(delayMs: number = 0): void {
@@ -4847,11 +4661,9 @@ export struct PlayerPage {
       }
     };
     if (delayMs > 0) {
-      this.clearKeyFocusTimer();
-      this.keyFocusTimer = setTimeout(() => {
-        this.keyFocusTimer = -1;
+      this.sessionScope.schedulePage('ui.keyFocus', delayMs, () => {
         doFocus();
-      }, delayMs);
+      });
     } else {
       doFocus();
     }
@@ -6080,10 +5892,7 @@ export struct PlayerPage {
   }
 
   private clearSleepTimer(): void {
-    if (this.sleepInterval >= 0) {
-      clearInterval(this.sleepInterval);
-      this.sleepInterval = -1;
-    }
+    this.sessionScope.cancelPage('ui.sleep');
     this.sleepRemainSec = 0;
   }
 
@@ -6101,7 +5910,7 @@ export struct PlayerPage {
     }
     this.sleepRemainSec = minutes * 60;
     Toast.info('已设置 ' + minutes + ' 分钟后自动暂停');
-    this.sleepInterval = setInterval(() => {
+    this.sessionScope.schedulePageInterval('ui.sleep', 1000, () => {
       if (this.sleepRemainSec > 1) {
         this.sleepRemainSec -= 1;
       } else {
@@ -6112,7 +5921,7 @@ export struct PlayerPage {
         }
         Toast.info('定时时间已到，已暂停播放');
       }
-    }, 1000);
+    });
   }
 
   private isCustomSleepActive(): boolean {
@@ -6509,10 +6318,7 @@ export struct PlayerPage {
     this.dmListQuery = '';
     this.dmListAnchorMs = 0;
     this.pickedDanmaku = null;
-    if (this.pickedDmHideTimer >= 0) {
-      clearTimeout(this.pickedDmHideTimer);
-      this.pickedDmHideTimer = -1;
-    }
+    this.sessionScope.cancelSession('session.pickedDmHide');
     this.dmLikeRev += 1;
   }
 
@@ -6586,20 +6392,13 @@ export struct PlayerPage {
 
   private dismissPickedDanmaku(): void {
     this.pickedDanmaku = null;
-    if (this.pickedDmHideTimer >= 0) {
-      clearTimeout(this.pickedDmHideTimer);
-      this.pickedDmHideTimer = -1;
-    }
+    this.sessionScope.cancelSession('session.pickedDmHide');
   }
 
   private schedulePickedDmAutoHide(delayMs: number = 5500): void {
-    if (this.pickedDmHideTimer >= 0) {
-      clearTimeout(this.pickedDmHideTimer);
-    }
-    this.pickedDmHideTimer = setTimeout(() => {
-      this.pickedDmHideTimer = -1;
+    this.sessionScope.scheduleSession('session.pickedDmHide', delayMs, () => {
       this.pickedDanmaku = null;
-    }, delayMs);
+    });
   }
 
   private fetchDanmakuLikeStatsBatch(items: DanmakuItem[], force: boolean = false): void {
@@ -7847,14 +7646,14 @@ export struct PlayerPage {
     this.subSheetOpen = true;
     if (matchedIdx >= 0) {
       const targetListIdx: number = matchedIdx + 1; // 0 号位为楼主原评论卡片
-      setTimeout(() => {
+      this.sessionScope.scheduleSession('subSheet.scrollToTarget', 150, () => {
         if (!this.pageDisposed && this.subSheetOpen) {
           try {
             this.subListScroller.scrollToIndex(targetListIdx, true, ScrollAlign.CENTER);
           } catch (_e) {
           }
         }
-      }, 150);
+      });
     }
   }
 
@@ -8351,12 +8150,12 @@ export struct PlayerPage {
         } else if (!NetUtil.isCellular()) {
           // 延后 4.5s 再静默预解码缩略图雪碧图，避免开播前几秒在主线程抢占网络与解码资源
           const firstSheet: string = vs.images[0];
-          setTimeout(() => {
+          this.sessionScope.scheduleSession('session.videoShotWarm', 4500, () => {
             if (!this.pageDisposed && sessionSeq === this.videoSessionSeq &&
               this.videoShot === vs && !NetUtil.isCellular()) {
               void this.videoShotCache.ensureSheet(firstSheet, vs);
             }
-          }, 4500);
+          });
         }
       }
     });
@@ -8444,15 +8243,12 @@ export struct PlayerPage {
   }
 
   private clearHideTimer(): void {
-    if (this.hideCtrlTimer >= 0) {
-      clearTimeout(this.hideCtrlTimer);
-      this.hideCtrlTimer = -1;
-    }
+    this.sessionScope.cancelPage('ui.hideCtrl');
   }
 
   private onControlsVisibleChange(): void {
     if (this.controlsVisible) {
-      if (!this.pageDisposed && !this.isVideoCollapsedActive() && this.hideCtrlTimer < 0) {
+      if (!this.pageDisposed && !this.isVideoCollapsedActive() && !this.sessionScope.hasPageTimer('ui.hideCtrl')) {
         this.scheduleAutoHideControls();
       }
     } else {
@@ -8474,7 +8270,7 @@ export struct PlayerPage {
     if (this.isDraggingSlider || this.sliderBarTouchActive || this.dragMode !== '' || this.isPinching || this.longPressBoosting) {
       return;
     }
-    if (this.hideCtrlTimer < 0) {
+    if (!this.sessionScope.hasPageTimer('ui.hideCtrl')) {
       this.scheduleAutoHideControls();
     }
   }
@@ -8485,8 +8281,7 @@ export struct PlayerPage {
       return;
     }
     const timeoutMs: number = PrefsStore.settings().extendControlsDuration ? 12000 : 3600;
-    this.hideCtrlTimer = setTimeout(() => {
-      this.hideCtrlTimer = -1;
+    this.sessionScope.schedulePage('ui.hideCtrl', timeoutMs, () => {
       if (this.pageDisposed || !this.controlsVisible) {
         return;
       }
@@ -8501,7 +8296,7 @@ export struct PlayerPage {
       if (this.isPlaying && !this.isVideoCollapsedActive()) {
         this.controlsVisible = false;
       }
-    }, timeoutMs);
+    });
   }
 
   private toggleControls(): void {
@@ -8643,6 +8438,9 @@ export struct PlayerPage {
     this.vrCtrl.setPaused(this.audioOnlyMode || this.appBackgrounded);
     if (this.avCtrl !== null) {
       await this.avCtrl.init(videoSid);
+      if (this.pageDisposed) {
+        return;
+      }
       if (this.initialSessionBooted && !this.appBackgrounded) {
         this.avCtrl.updateSurface(videoSid);
       }
@@ -8663,6 +8461,10 @@ export struct PlayerPage {
     }
     if (this.avCtrl !== null) {
       await this.avCtrl.init(sid);
+      if (this.pageDisposed || this.avCtrl === null) {
+        // 进入播放页后快速返回：页面已销毁时不再继续启动会话，避免后台空转拉流与请求
+        return;
+      }
       if (this.initialSessionBooted && !this.appBackgrounded) {
         void this.avCtrl.handleForegroundReturn(sid);
       }
@@ -8699,7 +8501,8 @@ export struct PlayerPage {
     forceAutoPlay: boolean = false,
     overrideStartMs: number = -1
   ): Promise<void> {
-    const sessionSeq: number = ++this.videoSessionSeq;
+    const sessionSeq: number = this.sessionScope.nextSession();
+    this.videoSessionSeq = sessionSeq;
     this.silentPausedByDoubleTap = false;
     const adoptingLive: boolean = this.adoptedFromInAppPip;
     this.adoptedFromInAppPip = false;
@@ -9191,7 +8994,8 @@ export struct PlayerPage {
   }
 
   private async startLivePlayback(roomId: number, forceRebuild: boolean = false, keepWs: boolean = false): Promise<void> {
-    const sessionSeq: number = ++this.videoSessionSeq;
+    const sessionSeq: number = this.sessionScope.nextSession();
+    this.videoSessionSeq = sessionSeq;
     const adoptingLive: boolean = this.adoptedFromInAppPip && !forceRebuild;
     this.adoptedFromInAppPip = false;
     if (!adoptingLive) {
@@ -9305,14 +9109,8 @@ export struct PlayerPage {
   }
 
   private clearLiveChatScrollTimers(): void {
-    if (this.liveChatScrollTimer >= 0) {
-      clearTimeout(this.liveChatScrollTimer);
-      this.liveChatScrollTimer = -1;
-    }
-    if (this.liveChatScrollFollowTimer >= 0) {
-      clearTimeout(this.liveChatScrollFollowTimer);
-      this.liveChatScrollFollowTimer = -1;
-    }
+    this.sessionScope.cancelPage('live.chatScroll');
+    this.sessionScope.cancelPage('live.chatScrollFollow');
   }
 
   private isLiveChatScrollerAtEndSafe(): boolean {
@@ -9374,25 +9172,23 @@ export struct PlayerPage {
     }
     this.clearLiveChatScrollTimers();
     const delayMs: number = ensureFollowUp ? 32 : 24;
-    this.liveChatScrollTimer = setTimeout(() => {
-      this.liveChatScrollTimer = -1;
+    this.sessionScope.schedulePage('live.chatScroll', delayMs, () => {
       if (this.pageDisposed || this.isFullscreen || !this.liveChatAutoScroll || this.liveDanmakus.length === 0) {
         return;
       }
       this.performLiveChatScrollToBottom(smooth);
-    }, delayMs);
+    });
 
     if (ensureFollowUp || smooth) {
       const followDelayMs: number = smooth ? 340 : 140;
-      this.liveChatScrollFollowTimer = setTimeout(() => {
-        this.liveChatScrollFollowTimer = -1;
+      this.sessionScope.schedulePage('live.chatScrollFollow', followDelayMs, () => {
         if (this.pageDisposed || this.isFullscreen || !this.liveChatAutoScroll || this.liveDanmakus.length === 0) {
           return;
         }
         if (!this.isLiveChatScrollerAtEndSafe()) {
           this.performLiveChatScrollToBottom(false);
         }
-      }, followDelayMs);
+      });
     }
   }
 
@@ -9405,19 +9201,13 @@ export struct PlayerPage {
 
   private clearLiveDanmakuBatch(): void {
     this.liveDanmakuBatch = [];
-    if (this.liveDanmakuFlushTimer >= 0) {
-      clearTimeout(this.liveDanmakuFlushTimer);
-      this.liveDanmakuFlushTimer = -1;
-    }
+    this.sessionScope.cancelPage('live.danmakuFlush');
     this.clearLiveChatScrollTimers();
     this.clearLiveScExpireTimer();
   }
 
   private clearLiveScExpireTimer(): void {
-    if (this.liveScExpireTimer >= 0) {
-      clearTimeout(this.liveScExpireTimer);
-      this.liveScExpireTimer = -1;
-    }
+    this.sessionScope.cancelPage('live.scExpire');
   }
 
   /** 直播醒目留言（SuperChat）自然消失调度：默认展示 8 秒后在全屏与竖屏同步移除 */
@@ -9446,13 +9236,12 @@ export struct PlayerPage {
       return;
     }
     const delay: number = Math.max(120, nextExpireMs - now + 40);
-    this.liveScExpireTimer = setTimeout(() => {
-      this.liveScExpireTimer = -1;
+    this.sessionScope.schedulePage('live.scExpire', delay, () => {
       if (this.pageDisposed) {
         return;
       }
       this.scheduleNextLiveScExpire();
-    }, delay);
+    });
   }
 
   /** 全屏/竖屏统一关闭指定醒目留言（彻底移出展示队列，切换横竖屏不再残留） */
@@ -9479,14 +9268,13 @@ export struct PlayerPage {
   }
 
   private scheduleLiveDanmakuFlush(): void {
-    if (this.liveDanmakuFlushTimer >= 0 || this.pageDisposed || this.isFullscreen) {
+    if (this.sessionScope.hasPageTimer('live.danmakuFlush') || this.pageDisposed || this.isFullscreen) {
       return;
     }
     // 180ms 合并批量上屏，避免高人气直播间每秒数十次全量数组拷贝与平滑滚动抢占视频解码/渲染帧
-    this.liveDanmakuFlushTimer = setTimeout(() => {
-      this.liveDanmakuFlushTimer = -1;
+    this.sessionScope.schedulePage('live.danmakuFlush', 180, () => {
       this.flushLiveDanmakuBatch();
-    }, 180);
+    });
   }
 
   private flushLiveDanmakuBatch(): void {
@@ -9815,7 +9603,8 @@ export struct PlayerPage {
       this.ensureLiveAvCtrl();
     }
     this.suppressCloudResume = forceStartZero || overrideResumeMs >= 0;
-    const sessionSeq: number = ++this.videoSessionSeq;
+    const sessionSeq: number = this.sessionScope.nextSession();
+    this.videoSessionSeq = sessionSeq;
     this.silentPausedByDoubleTap = false;
     this.clearPendingSecondaryLoads();
     this.currentBvid = bvid;
@@ -11787,60 +11576,41 @@ export struct PlayerPage {
   }
 
   private clearFsControlsRevealTimer(): void {
-    if (this.fsControlsRevealTimer >= 0) {
-      clearTimeout(this.fsControlsRevealTimer);
-      this.fsControlsRevealTimer = -1;
-    }
+    this.sessionScope.cancelPage('fs.controlsReveal');
   }
 
   private scheduleFsControlsReveal(delayMs: number): void {
-    this.clearFsControlsRevealTimer();
-    this.fsControlsRevealTimer = setTimeout(() => {
-      this.fsControlsRevealTimer = -1;
+    this.sessionScope.schedulePage('fs.controlsReveal', delayMs, () => {
       if (this.pageDisposed || !this.pageActive || this.pendingEnterFsToLandscape || this.pendingExitFsToPortrait) {
         return;
       }
       this.controlsVisible = true;
       this.scheduleAutoHideControls();
-    }, delayMs);
+    });
   }
 
   private clearPendingEnterFullscreen(): void {
     this.pendingEnterFsToLandscape = false;
-    if (this.pendingEnterFsTimer >= 0) {
-      clearTimeout(this.pendingEnterFsTimer);
-      this.pendingEnterFsTimer = -1;
-    }
+    this.sessionScope.cancelPage('fs.pendingEnter');
   }
 
   private clearPendingExitFullscreen(): void {
     this.pendingExitFsToPortrait = false;
-    if (this.pendingExitFsTimer >= 0) {
-      clearTimeout(this.pendingExitFsTimer);
-      this.pendingExitFsTimer = -1;
-    }
+    this.sessionScope.cancelPage('fs.pendingExit');
   }
 
   private clearOrientationTransitionTimer(): void {
     this.isOrientationTransitioning = false;
     Motion.endTransitionPriority('player_fs');
-    if (this.orientationSettleTimer >= 0) {
-      clearTimeout(this.orientationSettleTimer);
-      this.orientationSettleTimer = -1;
-    }
+    this.sessionScope.cancelPage('fs.orientationSettle');
   }
 
   private clearPostFsFlushTimer(): void {
-    if (this.postFsFlushTimer >= 0) {
-      clearTimeout(this.postFsFlushTimer);
-      this.postFsFlushTimer = -1;
-    }
+    this.sessionScope.cancelPage('fs.postFlush');
   }
 
   private schedulePostFullscreenFlush(delayMs: number): void {
-    this.clearPostFsFlushTimer();
-    this.postFsFlushTimer = setTimeout(() => {
-      this.postFsFlushTimer = -1;
+    this.sessionScope.schedulePage('fs.postFlush', Math.max(60, delayMs), () => {
       if (this.pageDisposed || !this.pageActive || this.isFullscreen || this.isTransitionAnimationBusy()) {
         return;
       }
@@ -11855,7 +11625,7 @@ export struct PlayerPage {
         }
       }
       this.ensurePlayerKeyFocus();
-    }, Math.max(60, delayMs));
+    });
   }
 
   private onWindowRotatingChange(): void {
@@ -11884,12 +11654,7 @@ export struct PlayerPage {
   private beginOrientationTransition(durationMs: number = 380): void {
     this.isOrientationTransitioning = true;
     Motion.beginTransitionPriority('player_fs', durationMs + 160);
-    if (this.orientationSettleTimer >= 0) {
-      clearTimeout(this.orientationSettleTimer);
-      this.orientationSettleTimer = -1;
-    }
-    this.orientationSettleTimer = setTimeout(() => {
-      this.orientationSettleTimer = -1;
+    this.sessionScope.schedulePage('fs.orientationSettle', durationMs, () => {
       this.isOrientationTransitioning = false;
       Motion.endTransitionPriority('player_fs');
       if (!this.pageDisposed) {
@@ -11906,24 +11671,19 @@ export struct PlayerPage {
         }
         this.flushPostHeroDeferredWork();
       }
-    }, durationMs);
+    });
   }
 
   private scheduleDeferredFullscreenQualitySwitch(targetQn: number, expectedFullscreen: boolean): void {
-    if (this.deferredFsQualityTimer >= 0) {
-      clearTimeout(this.deferredFsQualityTimer);
-      this.deferredFsQualityTimer = -1;
-    }
     const bvAtReq: string = this.currentBvid;
-    this.deferredFsQualityTimer = setTimeout(() => {
-      this.deferredFsQualityTimer = -1;
+    this.sessionScope.schedulePage('fs.deferredQuality', 320, () => {
       if (this.pageDisposed || !this.pageActive || this.param.isLive === true ||
         this.currentBvid !== bvAtReq || this.isFullscreen !== expectedFullscreen ||
         targetQn <= 0 || targetQn === this.currentQuality) {
         return;
       }
       void this.switchQuality(targetQn);
-    }, 320);
+    });
   }
 
   private clearPendingFullscreenTimers(): void {
@@ -11931,10 +11691,7 @@ export struct PlayerPage {
     this.clearPendingExitFullscreen();
     this.clearFsControlsRevealTimer();
     this.clearPostFsFlushTimer();
-    if (this.deferredFsQualityTimer >= 0) {
-      clearTimeout(this.deferredFsQualityTimer);
-      this.deferredFsQualityTimer = -1;
-    }
+    this.sessionScope.cancelPage('fs.deferredQuality');
   }
 
   private settleHeroIfActiveForRotation(): void {
@@ -12217,10 +11974,9 @@ export struct PlayerPage {
       this.clearHideTimer();
       this.controlsVisible = false;
       void SafeArea.setFullscreenPlayer(true, isPortFs, false, cfg.autoRotatePlayer);
-      this.pendingEnterFsTimer = setTimeout(() => {
-        this.pendingEnterFsTimer = -1;
+      this.sessionScope.schedulePage('fs.pendingEnter', 700, () => {
         this.finishPendingEnterFullscreen();
-      }, 700);
+      });
       return;
     }
 
@@ -12241,10 +11997,9 @@ export struct PlayerPage {
       this.clearHideTimer();
       this.controlsVisible = false;
       void SafeArea.setFullscreenPlayer(false, isPortFs, false, cfg.autoRotatePlayer);
-      this.pendingExitFsTimer = setTimeout(() => {
-        this.pendingExitFsTimer = -1;
+      this.sessionScope.schedulePage('fs.pendingExit', 700, () => {
         this.finishPendingExitFullscreen();
-      }, 700);
+      });
       return;
     }
 
@@ -12351,12 +12106,11 @@ export struct PlayerPage {
         return;
       }
       if (hadPushInFlight) {
-        this.heroDeferredPopTimer = setTimeout(() => {
-          this.heroDeferredPopTimer = -1;
+        this.sessionScope.schedulePage('hero.deferredPop', 24, () => {
           if (!this.pageDisposed) {
             popFn();
           }
-        }, 24);
+        });
       } else {
         popFn();
       }
@@ -14497,14 +14251,14 @@ export struct PlayerPage {
         }
         if (anchorIdx >= 3) {
           const targetIdx: number = anchorIdx + 1; // 0 号位为所属楼层提示条
-          setTimeout(() => {
+          this.sessionScope.scheduleSession('subSheet.scrollToDialog', 120, () => {
             if (!this.pageDisposed && this.subSheetOpen && this.subDialogOpen && seq === this.subDialogReqSeq) {
               try {
                 this.subDialogScroller.scrollToIndex(targetIdx, true, ScrollAlign.CENTER);
               } catch (_se) {
               }
             }
-          }, 120);
+          });
         }
       } else if (this.subDialogReplies.length === 0) {
         this.subDialogReplies = [c];
@@ -17340,14 +17094,7 @@ export struct PlayerPage {
   }
 
   private clearPlayerBottomFabTimers(): void {
-    if (this.fabShowTimer >= 0) {
-      clearTimeout(this.fabShowTimer);
-      this.fabShowTimer = -1;
-    }
-    if (this.fabUnmountTimer >= 0) {
-      clearTimeout(this.fabUnmountTimer);
-      this.fabUnmountTimer = -1;
-    }
+    this.sessionScope.cancelPagePrefix('fab.');
   }
 
   private onPlayerBottomFabDepsChange(_propName: string): void {
@@ -17372,15 +17119,9 @@ export struct PlayerPage {
       if (this.fabOrbKind !== nextKind) {
         this.fabOrbKind = nextKind;
       }
-      if (this.fabUnmountTimer >= 0) {
-        clearTimeout(this.fabUnmountTimer);
-        this.fabUnmountTimer = -1;
-      }
+      this.sessionScope.cancelPage('fab.unmount');
       if (immediate) {
-        if (this.fabShowTimer >= 0) {
-          clearTimeout(this.fabShowTimer);
-          this.fabShowTimer = -1;
-        }
+        this.sessionScope.cancelPage('fab.show');
         this.fabHostMounted = true;
         this.fabVisualVisible = true;
         return;
@@ -17388,34 +17129,21 @@ export struct PlayerPage {
       if (!this.fabHostMounted) {
         this.fabVisualVisible = false;
         this.fabHostMounted = true;
-        if (this.fabShowTimer >= 0) {
-          clearTimeout(this.fabShowTimer);
-        }
-        this.fabShowTimer = setTimeout(() => {
-          this.fabShowTimer = -1;
+        this.sessionScope.schedulePage('fab.show', 16, () => {
           if (!this.pageDisposed && this.hasPlayerBottomFab()) {
             this.fabVisualVisible = true;
           }
-        }, 16);
+        });
       } else {
-        if (this.fabShowTimer >= 0) {
-          clearTimeout(this.fabShowTimer);
-          this.fabShowTimer = -1;
-        }
+        this.sessionScope.cancelPage('fab.show');
         if (!this.fabVisualVisible) {
           this.fabVisualVisible = true;
         }
       }
     } else {
-      if (this.fabShowTimer >= 0) {
-        clearTimeout(this.fabShowTimer);
-        this.fabShowTimer = -1;
-      }
+      this.sessionScope.cancelPage('fab.show');
       if (immediate || !this.fabHostMounted) {
-        if (this.fabUnmountTimer >= 0) {
-          clearTimeout(this.fabUnmountTimer);
-          this.fabUnmountTimer = -1;
-        }
+        this.sessionScope.cancelPage('fab.unmount');
         this.fabVisualVisible = false;
         this.fabHostMounted = false;
         return;
@@ -17423,13 +17151,12 @@ export struct PlayerPage {
       if (this.fabVisualVisible) {
         this.fabVisualVisible = false;
       }
-      if (this.fabUnmountTimer < 0) {
-        this.fabUnmountTimer = setTimeout(() => {
-          this.fabUnmountTimer = -1;
+      if (!this.sessionScope.hasPageTimer('fab.unmount')) {
+        this.sessionScope.schedulePage('fab.unmount', 180, () => {
           if (!this.pageDisposed && !this.hasPlayerBottomFab()) {
             this.fabHostMounted = false;
           }
-        }, 180);
+        });
       }
     }
   }
@@ -18892,14 +18619,10 @@ export struct PlayerPage {
                       }
                       if (this.dragMode === 'volume' && this.volPanelMounted) {
                         this.scheduleVolPanelVerifySync();
-                        if (this.volPanelHideTimer >= 0) {
-                          clearTimeout(this.volPanelHideTimer);
-                        }
-                        this.volPanelHideTimer = setTimeout(() => {
-                          this.volPanelHideTimer = -1;
+                        this.sessionScope.schedulePage('vol.panelHide', 1200, () => {
                           this.clearVolPanelTimers();
                           this.volPanelMounted = false;
-                        }, 1200);
+                        });
                       }
                       if (this.dragMode === 'pan' && !this.isPinching) {
                         this.isZoomInteracting = false;
@@ -18923,14 +18646,10 @@ export struct PlayerPage {
                         if (this.dragMode === 'volume') {
                           this.scheduleVolPanelVerifySync();
                         }
-                        if (this.volPanelHideTimer >= 0) {
-                          clearTimeout(this.volPanelHideTimer);
-                        }
-                        this.volPanelHideTimer = setTimeout(() => {
-                          this.volPanelHideTimer = -1;
+                        this.sessionScope.schedulePage('vol.panelHide', 1200, () => {
                           this.clearVolPanelTimers();
                           this.volPanelMounted = false;
-                        }, 1200);
+                        });
                       }
                       if (this.dragMode === 'pan' && !this.isPinching) {
                         this.isZoomInteracting = false;
@@ -21105,9 +20824,7 @@ export struct PlayerPage {
         !this.popCommitted;
       this.reopenSubSheetOnReturn = false;
       if (restoringSubSheet) {
-        this.clearReopenSubSheetTimer();
-        this.reopenSubSheetTimer = setTimeout(() => {
-          this.reopenSubSheetTimer = -1;
+        this.sessionScope.schedulePage('subSheet.reopen', 80, () => {
           if (!this.pageDisposed && this.pageActive && !this.popCommitted && this.subRoot !== null) {
             this.pendingSubReplyComment = null;
             this.clearSubSheetDismissFallbackTimer();
@@ -21118,7 +20835,7 @@ export struct PlayerPage {
             }
             this.subSheetOpen = true;
           }
-        }, 80);
+        });
       }
       if ((this.deferredPostPushShownSync || this.pendingDetailAfterHero !== null || this.secondaryDeferredForHero || this.pendingWideGamutAfterHero ||
         this.pendingRelatedAfterTransition !== null || this.pendingDanmakuSegAfterTransition !== null ||

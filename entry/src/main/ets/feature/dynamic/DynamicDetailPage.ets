@@ -303,6 +303,9 @@ export struct DynamicDetailPage {
   private async loadFullDetailAndComments(): Promise<void> {
     if (this.dyn.id !== '') {
       const full: DynamicFeedItem | null = await BiliUserApi.fetchDynamicDetail(this.dyn.id);
+      if (this.pageDisposed) {
+        return;
+      }
       if (full !== null) {
         const prev: DynamicFeedItem = this.dyn;
         this.dyn = {
