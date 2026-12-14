@@ -36,11 +36,25 @@ import {
 } from '../../common/Types';
 import { BiliUserApi } from '../../core/api/BiliUserApi';
 import { BiliVideoApi, CommentThreadResult } from '../../core/api/BiliVideoApi';
+import { CommentAiSyncResult, CommentThreadController } from '../../core/comment/CommentThreadController';
+import {
+  appendUniqueId,
+  cloneCommentWithUpdates,
+  CommentJumpMatch,
+  CommentMergeResult,
+  formatSubReplyContent,
+  hasOwnerReplied,
+  isLongCommentText,
+  mergeUniqueComments,
+  prependCommentIfMissing,
+  removeCommentByRpid,
+  resolveCommentJumpMatch,
+  toggleIdInList
+} from '../../core/comment/CommentThreadHelpers';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
-import { HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
-import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
+import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCoverMoreButton } from '../home/VideoCardView';
 import { VideoDetailPreview } from '../home/VideoDetailPreviewHost';
 import { DynamicUpowerQaCard } from './DynamicQaCard';
@@ -116,10 +130,7 @@ export struct DynamicDetailPage {
   private subPage: number = 1;
   private commentReqSeq: number = 0;
   private pageDisposed: boolean = false;
-  private lastAiFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
-  private lastAiConfigSig: string = AiCommentGuard.configSignature(PrefsStore.settings());
-  private readonly aiMainScopeKey: string = 'dynd_main_' + String(Date.now());
-  private readonly aiSubScopeKey: string = 'dynd_sub_' + String(Date.now());
+  private readonly threadCtrl: CommentThreadController = new CommentThreadController('dynd');
   private readonly shortcutId: string = KeyboardShortcuts.allocId('dynd');
   private lastCommentLinkTapAt: number = 0;
   private lastVideoLongPressAt: number = 0;
@@ -193,33 +204,30 @@ export struct DynamicDetailPage {
   aboutToDisappear(): void {
     this.pageDisposed = true;
     KeyboardShortcuts.unregisterBackHandler(this.shortcutId);
-    AiCommentGuard.invalidateScope(this.aiMainScopeKey);
-    AiCommentGuard.invalidateScope(this.aiSubScopeKey);
+    this.threadCtrl.dispose();
   }
 
   private onGlobalSettingsRev(): void {
-    const cfg: AppSettings = PrefsStore.settings();
-    const prevMode: string = this.lastAiFilterMode;
-    const nextSig: string = AiCommentGuard.configSignature(cfg);
-    if (nextSig === this.lastAiConfigSig) {
+    const res: CommentAiSyncResult = this.threadCtrl.syncAiFilterPrefs(
+      this.dyn.authorMid, this.comments, this.subReplies
+    );
+    if (!res.changed) {
       return;
     }
-    this.lastAiFilterMode = cfg.aiCommentFilterMode;
-    this.lastAiConfigSig = nextSig;
     this.unfoldedAiCommentIds = [];
-    if (prevMode === 'hide') {
+    if (res.needReload) {
       void this.loadComments();
       if (this.subSheetOpen && this.subTarget !== null) {
         this.openSubReplies(this.subTarget);
       }
       return;
     }
-    if (this.comments.length > 0) {
-      this.comments = HomeFilterEngine.reapplyCommentFilter(this.comments, this.dyn.authorMid, false);
+    if (res.nextMain !== null) {
+      this.comments = res.nextMain;
       this.scheduleMainAvatarScan(this.comments, true);
     }
-    if (this.subReplies.length > 0) {
-      this.subReplies = HomeFilterEngine.reapplyCommentFilter(this.subReplies, this.dyn.authorMid, true);
+    if (res.nextSub !== null) {
+      this.subReplies = res.nextSub;
       this.scheduleSubAvatarScan(this.subReplies, true);
     }
   }
@@ -229,9 +237,7 @@ export struct DynamicDetailPage {
   }
 
   private unfoldAiComment(key: string): void {
-    if (this.unfoldedAiCommentIds.indexOf(key) < 0) {
-      this.unfoldedAiCommentIds = this.unfoldedAiCommentIds.concat([key]);
-    }
+    this.unfoldedAiCommentIds = appendUniqueId(this.unfoldedAiCommentIds, key);
   }
 
   private isAiFolded(c: CommentItem, key: string): boolean {
@@ -239,16 +245,12 @@ export struct DynamicDetailPage {
   }
 
   private blockDynAiCommentUser(c: CommentItem): void {
-    if (c.mid <= 0) {
-      return;
-    }
-    PrefsStore.addLocalBlockedUp(c.mid, c.uname);
     const oid: string = this.dyn.commentOid !== '' ? this.dyn.commentOid : this.dyn.id;
     const ctype: number = this.dyn.commentType > 0 ? this.dyn.commentType : 17;
-    AiCommentGuard.notifyBlockedMidsInScope(oid, ctype, [c.mid]);
-    this.comments = AiCommentGuard.removeMidFromList(this.comments, c.mid);
-    this.subReplies = AiCommentGuard.removeMidFromList(this.subReplies, c.mid);
-    Toast.ok('已拉黑该用户并移除评论');
+    this.threadCtrl.blockAiCommentUser(c, oid, ctype, (mid: number) => {
+      this.comments = AiCommentGuard.removeMidFromList(this.comments, mid);
+      this.subReplies = AiCommentGuard.removeMidFromList(this.subReplies, mid);
+    });
   }
 
   private batchBlockDynAiMids(mids: number[]): void {
@@ -260,43 +262,14 @@ export struct DynamicDetailPage {
   }
 
   private scheduleMainAvatarScan(list: CommentItem[], resetScope: boolean): void {
-    AiCommentGuard.scheduleGreyZoneScan(
-      this.aiMainScopeKey,
-      list,
-      this.dyn.authorMid,
-      (rpid: string, newScore: number, newReason: string, mode: string) => {
-        if (this.pageDisposed) {
-          return;
-        }
-        const next: CommentItem[] | null = AiCommentGuard.applyAvatarHitToList(
-          this.comments, rpid, newScore, newReason, mode
-        );
-        if (next !== null) {
-          this.comments = next;
-        }
-      },
-      resetScope
+    this.threadCtrl.scheduleMainAvatarScan(
+      list, this.dyn.authorMid, () => this.comments, (next: CommentItem[]) => { this.comments = next; }, resetScope
     );
   }
 
   private scheduleSubAvatarScan(list: CommentItem[], resetScope: boolean): void {
-    AiCommentGuard.scheduleGreyZoneScan(
-      this.aiSubScopeKey,
-      list,
-      this.dyn.authorMid,
-      (rpid: string, newScore: number, newReason: string, mode: string) => {
-        if (this.pageDisposed) {
-          return;
-        }
-        const next: CommentItem[] | null = AiCommentGuard.applyAvatarHitToList(
-          this.subReplies, rpid, newScore, newReason, mode
-        );
-        if (next !== null) {
-          this.subReplies = next;
-        }
-      },
-      resetScope,
-      true
+    this.threadCtrl.scheduleSubAvatarScan(
+      list, this.dyn.authorMid, () => this.subReplies, (next: CommentItem[]) => { this.subReplies = next; }, resetScope
     );
   }
 
@@ -391,7 +364,7 @@ export struct DynamicDetailPage {
     const reqSort: number = this.commentSortMode;
     this.commentsLoading = true;
     this.unfoldedAiCommentIds = [];
-    AiCommentGuard.invalidateScope(this.aiMainScopeKey);
+    this.threadCtrl.invalidateMainScope();
     const seekRpid: string = this.pendingCommentJump !== null
       ? (this.pendingCommentJump.targetRpid !== '' ? this.pendingCommentJump.targetRpid : this.pendingCommentJump.rootId)
       : '';
@@ -433,16 +406,7 @@ export struct DynamicDetailPage {
     const rootItem: CommentItem = thread.root;
     this.highlightMainRpid = rootItem.rpid;
     this.highlightSubRpid = targetId;
-    let existsInMain: boolean = false;
-    for (let i = 0; i < this.comments.length; i++) {
-      if (this.comments[i].rpid === rootItem.rpid) {
-        existsInMain = true;
-        break;
-      }
-    }
-    if (!existsInMain) {
-      this.comments = [rootItem].concat(this.comments);
-    }
+    this.comments = prependCommentIfMissing(this.comments, rootItem);
     this.subForceShowRoot = true;
     this.subTarget = rootItem;
     this.subReplies = thread.replies;
@@ -454,17 +418,9 @@ export struct DynamicDetailPage {
     this.subReplyPics = [];
     this.subReplyUploading = false;
     this.subEmoteOpen = false;
-    let matchedIdx: number = -1;
-    let matchedSub: CommentItem | null = null;
-    if (targetId !== '' && targetId !== rootItem.rpid) {
-      for (let i = 0; i < thread.replies.length; i++) {
-        if (thread.replies[i].rpid === targetId) {
-          matchedIdx = i;
-          matchedSub = thread.replies[i];
-          break;
-        }
-      }
-    }
+    const match: CommentJumpMatch = resolveCommentJumpMatch(thread.replies, rootItem.rpid, targetId);
+    const matchedIdx: number = match.matchedIdx;
+    const matchedSub: CommentItem | null = match.matchedSub;
     this.subReplyTarget = (matchedSub !== null && jump.autoReply !== false) ? matchedSub : null;
     this.subSheetOpen = true;
     if (matchedIdx >= 0) {
@@ -815,10 +771,6 @@ export struct DynamicDetailPage {
     if (msg === '' && this.commentPics.length === 0) {
       return;
     }
-    if (!BiliHttp.hasLoginCookie()) {
-      Toast.info('请先登录 B 站账号后再评论');
-      return;
-    }
     if (this.commentUploading) {
       Toast.info('图片正在上传，请稍候...');
       return;
@@ -828,35 +780,20 @@ export struct DynamicDetailPage {
     const rootId: string = this.replyToTarget !== null ? this.replyToTarget.rpid : '';
     const pics: UploadedDynPic[] = this.commentPics.slice();
     Haptics.confirm();
-    void BiliVideoApi.postComment(oid, ctype, msg, rootId, '', pics).then((ok: boolean) => {
+    this.threadCtrl.postComment(oid, ctype, msg, rootId, '', pics, (ok: boolean) => {
       if (ok) {
         this.commentDraft = '';
         this.commentPics = [];
         this.replyToTarget = null;
         this.commentComposeOpen = false;
-        Haptics.success();
-        Toast.ok(pics.length > 0 ? '带图评论已发送' : '评论已发送');
         void this.loadComments();
-      } else {
-        Toast.err(BiliVideoApi.lastCommentError !== '' ? BiliVideoApi.lastCommentError : '发送评论失败');
       }
     });
   }
 
   private cloneCommentWithLike(cur: CommentItem, nextLiked: boolean): CommentItem {
     const delta: number = (cur.isLiked === nextLiked) ? 0 : (nextLiked ? 1 : -1);
-    return {
-      rpid: cur.rpid, oid: cur.oid, type: cur.type, mid: cur.mid, uname: cur.uname,
-      avatar: cur.avatar, level: cur.level, content: cur.content,
-      likeCount: Math.max(0, cur.likeCount + delta),
-      replyCount: cur.replyCount, isLiked: nextLiked, isDisliked: nextLiked ? false : cur.isDisliked,
-      ctime: cur.ctime, location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
-      subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images, jumpLinks: cur.jumpLinks,
-      upLiked: cur.upLiked, upReplied: cur.upReplied,
-      sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
-      aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason, aiBotRuleHit: cur.aiBotRuleHit,
-      rootRpid: cur.rootRpid, parentRpid: cur.parentRpid, dialogRpid: cur.dialogRpid
-    };
+    return cloneCommentWithUpdates(cur, nextLiked, cur.likeCount + delta, nextLiked ? false : cur.isDisliked);
   }
 
   private syncMainAndSubTargetLike(rpid: string, nextLiked: boolean): void {
@@ -896,48 +833,15 @@ export struct DynamicDetailPage {
     if (this.subTarget === null) {
       return;
     }
-    if (!BiliHttp.hasLoginCookie()) {
-      Toast.info('请先登录 B 站账号后再点赞');
-      return;
-    }
-    const c: CommentItem = this.subTarget;
-    const nextLiked: boolean = !c.isLiked;
-    Haptics.tap();
-    void BiliVideoApi.likeComment(c.oid, c.type, c.rpid, nextLiked).then((ok: boolean) => {
-      if (ok && !this.pageDisposed) {
-        this.syncMainAndSubTargetLike(c.rpid, nextLiked);
-      } else if (!ok) {
-        Toast.err('点赞失败，请稍后重试');
-      }
-    });
+    this.toggleCommentLike(this.subTarget, -1);
   }
 
   private hasDynUpReplied(c: CommentItem): boolean {
-    if (c.upReplied === true) {
-      return true;
-    }
-    for (let i = 0; i < c.subReplies.length; i++) {
-      if (this.isDynUpComment(c.subReplies[i])) {
-        return true;
-      }
-    }
-    return false;
+    return hasOwnerReplied(c, this.dyn.authorMid);
   }
 
   private isLongCommentText(text: string): boolean {
-    if (text.length > 160) {
-      return true;
-    }
-    let nl: number = 0;
-    for (let i = 0; i < text.length; i++) {
-      if (text.charCodeAt(i) === 10) {
-        nl += 1;
-        if (nl >= 5) {
-          return true;
-        }
-      }
-    }
-    return false;
+    return isLongCommentText(text);
   }
 
   private isCommentExpanded(key: string): boolean {
@@ -946,54 +850,16 @@ export struct DynamicDetailPage {
 
   private toggleCommentExpanded(key: string): void {
     Haptics.tick();
-    const idx: number = this.expandedCommentIds.indexOf(key);
-    if (idx >= 0) {
-      const next: string[] = this.expandedCommentIds.slice();
-      next.splice(idx, 1);
-      this.expandedCommentIds = next;
-    } else {
-      this.expandedCommentIds = this.expandedCommentIds.concat([key]);
-    }
+    this.expandedCommentIds = toggleIdInList(this.expandedCommentIds, key);
   }
 
-  private toggleSubReplyLike(c: CommentItem, idx: number): void {
-    if (!BiliHttp.hasLoginCookie()) {
-      Toast.info('请先登录 B 站账号后再点赞');
-      return;
-    }
-    const nextLiked: boolean = !c.isLiked;
-    Haptics.tap();
-    void BiliVideoApi.likeComment(c.oid, c.type, c.rpid, nextLiked).then((ok: boolean) => {
-      if (ok) {
-        const cloned: CommentItem[] = this.subReplies.slice();
-        if (idx >= 0 && idx < cloned.length) {
-          const cur: CommentItem = cloned[idx];
-          cloned[idx] = {
-            rpid: cur.rpid, oid: cur.oid, type: cur.type, mid: cur.mid, uname: cur.uname,
-            avatar: cur.avatar, level: cur.level, content: cur.content,
-            likeCount: Math.max(0, cur.likeCount + (nextLiked ? 1 : -1)),
-            replyCount: cur.replyCount, isLiked: nextLiked, isDisliked: nextLiked ? false : cur.isDisliked,
-            ctime: cur.ctime, location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
-            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images, jumpLinks: cur.jumpLinks,
-            upLiked: cur.upLiked, upReplied: cur.upReplied,
-            sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
-            aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason, aiBotRuleHit: cur.aiBotRuleHit
-          };
-          this.subReplies = cloned;
-        }
-      } else {
-        Toast.err('点赞失败，请稍后重试');
-      }
-    });
+  private toggleSubReplyLike(c: CommentItem, _idx: number): void {
+    this.threadCtrl.toggleLikeInList(c, () => this.subReplies, (next: CommentItem[]) => { this.subReplies = next; });
   }
 
   private submitSubReplyNow(): void {
     const raw: string = this.subReplyDraft.trim();
     if ((raw === '' && this.subReplyPics.length === 0) || this.subTarget === null) {
-      return;
-    }
-    if (!BiliHttp.hasLoginCookie()) {
-      Toast.info('登录后即可回复评论');
       return;
     }
     if (this.subReplyUploading) {
@@ -1003,43 +869,31 @@ export struct DynamicDetailPage {
     const root: CommentItem = this.subTarget;
     const childTarget: CommentItem | null = this.subReplyTarget;
     const textPart: string = raw !== '' ? raw : '[图片]';
-    const finalMsg: string = childTarget !== null ? ('回复 @' + childTarget.uname + ' :' + textPart) : textPart;
+    const finalMsg: string = formatSubReplyContent(textPart, childTarget);
     const parentId: string = childTarget !== null ? childTarget.rpid : root.rpid;
     const pics: UploadedDynPic[] = this.subReplyPics.slice();
     Haptics.confirm();
-    void BiliVideoApi.postComment(root.oid, root.type, finalMsg, root.rpid, parentId, pics).then((ok: boolean) => {
-      if (ok) {
-        const posted: CommentItem | null = BiliVideoApi.lastPostedComment;
-        this.subReplyDraft = '';
-        this.subReplyPics = [];
-        this.subReplyTarget = null;
-        this.subEmoteOpen = false;
-        Haptics.success();
-        Toast.ok(pics.length > 0 ? '带图回复已发送' : '回复已发送');
-        void BiliVideoApi.fetchSubComments(root.oid, root.type, root.rpid, 1, this.dyn.authorMid).then((list: CommentItem[]) => {
-          if (!this.pageDisposed) {
-            let nextList: CommentItem[] = list.length > 0 ? list.slice() : this.subReplies.slice();
-            if (posted !== null && posted.rpid !== '') {
-              let hasPosted: boolean = false;
-              for (let i = 0; i < nextList.length; i++) {
-                if (nextList[i].rpid === posted.rpid) {
-                  hasPosted = true;
-                  break;
-                }
-              }
-              if (!hasPosted) {
-                nextList = [posted].concat(nextList);
-              }
-            }
-            if (nextList.length > 0) {
-              this.subReplies = nextList;
-              this.scheduleSubAvatarScan(nextList, true);
-            }
-          }
-        });
-      } else {
-        Toast.err(BiliVideoApi.lastCommentError !== '' ? BiliVideoApi.lastCommentError : '发送回复失败');
+    this.threadCtrl.postComment(root.oid, root.type, finalMsg, root.rpid, parentId, pics, (ok: boolean) => {
+      if (!ok) {
+        return;
       }
+      const posted: CommentItem | null = BiliVideoApi.lastPostedComment;
+      this.subReplyDraft = '';
+      this.subReplyPics = [];
+      this.subReplyTarget = null;
+      this.subEmoteOpen = false;
+      void BiliVideoApi.fetchSubComments(root.oid, root.type, root.rpid, 1, this.dyn.authorMid).then((list: CommentItem[]) => {
+        if (!this.pageDisposed) {
+          let nextList: CommentItem[] = list.length > 0 ? list.slice() : this.subReplies.slice();
+          if (posted !== null && posted.rpid !== '') {
+            nextList = prependCommentIfMissing(nextList, posted);
+          }
+          if (nextList.length > 0) {
+            this.subReplies = nextList;
+            this.scheduleSubAvatarScan(nextList, true);
+          }
+        }
+      });
     });
   }
 
@@ -1049,24 +903,13 @@ export struct DynamicDetailPage {
     }
     Haptics.tap();
     AppCtx.confirm('删除评论', '确定要删除这条评论吗？删除后无法恢复。', '删除', () => {
-      const targetOid: string = c.oid !== '' ? c.oid : this.dyn.commentOid;
-      const targetType: number = c.type > 0 ? c.type : this.dyn.commentType;
-      void BiliVideoApi.deleteComment(targetOid, targetType, c.rpid).then((ok: boolean) => {
-        if (this.pageDisposed) {
-          return;
-        }
-        if (ok) {
-          this.comments = this.comments.filter((it: CommentItem) => it.rpid !== c.rpid);
-          if (this.subTarget !== null && this.subTarget.rpid === c.rpid) {
-            this.subSheetOpen = false;
-            this.subTarget = null;
-            this.subReplies = [];
-            this.subReplyTarget = null;
-          }
-          Haptics.success();
-          Toast.ok('已删除评论');
-        } else {
-          Toast.err(BiliVideoApi.lastCommentError !== '' ? BiliVideoApi.lastCommentError : '删除评论失败');
+      this.threadCtrl.deleteComment(c, this.dyn.commentOid, this.dyn.commentType, () => {
+        this.comments = removeCommentByRpid(this.comments, c.rpid);
+        if (this.subTarget !== null && this.subTarget.rpid === c.rpid) {
+          this.subSheetOpen = false;
+          this.subTarget = null;
+          this.subReplies = [];
+          this.subReplyTarget = null;
         }
       });
     }, true);
@@ -1079,21 +922,12 @@ export struct DynamicDetailPage {
     Haptics.tap();
     AppCtx.confirm('删除回复', '确定要删除这条回复吗？删除后无法恢复。', '删除', () => {
       const root: CommentItem | null = this.subTarget;
-      const targetOid: string = c.oid !== '' ? c.oid : (root !== null ? root.oid : this.dyn.commentOid);
-      const targetType: number = c.type > 0 ? c.type : (root !== null && root.type > 0 ? root.type : this.dyn.commentType);
-      void BiliVideoApi.deleteComment(targetOid, targetType, c.rpid).then((ok: boolean) => {
-        if (this.pageDisposed) {
-          return;
-        }
-        if (ok) {
-          this.subReplies = this.subReplies.filter((it: CommentItem) => it.rpid !== c.rpid);
-          if (this.subReplyTarget !== null && this.subReplyTarget.rpid === c.rpid) {
-            this.subReplyTarget = null;
-          }
-          Haptics.success();
-          Toast.ok('已删除回复');
-        } else {
-          Toast.err(BiliVideoApi.lastCommentError !== '' ? BiliVideoApi.lastCommentError : '删除回复失败');
+      const fallbackOid: string = root !== null ? root.oid : this.dyn.commentOid;
+      const fallbackType: number = root !== null && root.type > 0 ? root.type : this.dyn.commentType;
+      this.threadCtrl.deleteComment(c, fallbackOid, fallbackType, () => {
+        this.subReplies = removeCommentByRpid(this.subReplies, c.rpid);
+        if (this.subReplyTarget !== null && this.subReplyTarget.rpid === c.rpid) {
+          this.subReplyTarget = null;
         }
       });
     }, true);
@@ -1115,7 +949,7 @@ export struct DynamicDetailPage {
     this.subLoadingMore = false;
     this.subLoading = true;
     this.subSheetOpen = true;
-    AiCommentGuard.invalidateScope(this.aiSubScopeKey);
+    this.threadCtrl.invalidateSubScope();
     const targetRpid: string = c.rpid;
     void BiliVideoApi.fetchSubComments(c.oid, c.type, c.rpid, 1, this.dyn.authorMid).then((list: CommentItem[]) => {
       if (!this.pageDisposed && this.subTarget !== null && this.subTarget.rpid === targetRpid) {
@@ -1137,24 +971,12 @@ export struct DynamicDetailPage {
     this.subLoadingMore = true;
     const nextPage: number = this.subPage + 1;
     const more: CommentItem[] = await BiliVideoApi.fetchSubComments(root.oid, root.type, root.rpid, nextPage, this.dyn.authorMid);
-    if (this.subTarget !== null && this.subTarget.rpid === root.rpid) {
+    if (!this.pageDisposed && this.subTarget !== null && this.subTarget.rpid === root.rpid) {
       if (more.length > 0) {
-        const seen: Set<string> = new Set<string>();
-        for (let i = 0; i < this.subReplies.length; i++) {
-          seen.add(this.subReplies[i].rpid);
-        }
-        const merged: CommentItem[] = this.subReplies.slice();
-        let added: number = 0;
-        for (let i = 0; i < more.length; i++) {
-          if (!seen.has(more[i].rpid)) {
-            seen.add(more[i].rpid);
-            merged.push(more[i]);
-            added += 1;
-          }
-        }
-        this.subReplies = merged;
+        const mergedRes: CommentMergeResult = mergeUniqueComments(this.subReplies, more);
+        this.subReplies = mergedRes.merged;
         this.subPage = nextPage;
-        this.subHasMore = added > 0 && more.length >= 10;
+        this.subHasMore = mergedRes.added > 0 && more.length >= 10;
         this.scheduleSubAvatarScan(more, false);
       } else {
         this.subHasMore = false;

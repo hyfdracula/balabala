@@ -28,6 +28,23 @@ import {
 import { ANIM_SPEED_BALANCED, ANIM_SPEED_ELEGANT, ANIM_SPEED_FAST, BloomWaveTracker, Motion } from '../entry/src/main/ets/common/Motion.ets';
 import { darkFloatingGlassTintAlpha, floatingGlassInvertAllowed } from '../entry/src/main/ets/common/GlassPolicy.ets';
 import { ArrayDataSource, computeVariableViewportWindow } from '../entry/src/main/ets/common/ArrayDataSource.ets';
+import {
+  applyOptimisticCommentDislike,
+  applyOptimisticCommentLike,
+  decrementSubReplyCount,
+  formatSubReplyContent,
+  hasOwnerReplied,
+  isCommentByOwner,
+  isLongCommentText,
+  mergeUniqueComments,
+  prependCommentIfMissing,
+  removeCommentByRpid,
+  resolveCommentDeleteTarget,
+  resolveCommentJumpMatch,
+  revertOptimisticCommentDislike,
+  revertOptimisticCommentLike,
+  toggleIdInList
+} from '../entry/src/main/ets/core/comment/CommentThreadHelpers.ets';
 import { PlayerSessionScope, TimerBag, TimerScheduler } from '../entry/src/main/ets/feature/player/PlayerSessionScope.ets';
 import { SafeArea } from '../entry/src/main/ets/common/SafeArea.ets';
 import { isDolbyVisionCodec, isDolbyVisionQuality, isDolbyVisionTrack, isHdrCodec, isHdrQuality, isHdrTrack } from '../entry/src/main/ets/core/api/BiliVideoApi.ets';
@@ -1407,5 +1424,85 @@ describe('ArrayDataSource incremental sync and variable-height viewport windowin
     const reconstructedTotal = mid.topSpacerVp + 10 + mountedH + 10 + mid.bottomSpacerVp;
     const exactTotal = 40 * 200 + 39 * 10;
     assert.equal(reconstructedTotal, exactTotal);
+  });
+});
+
+describe('Unified CommentThreadHelpers (Player / Story / Dynamic / Article)', () => {
+  const mkComment = (rpid: string, overrides: Partial<CommentItem> = {}): CommentItem => ({
+    rpid,
+    oid: '10001',
+    type: 1,
+    mid: 42,
+    uname: 'User' + rpid,
+    avatar: '',
+    level: 5,
+    content: 'hello ' + rpid,
+    likeCount: 10,
+    replyCount: 3,
+    isLiked: false,
+    ctime: 1700000000,
+    location: '',
+    isTop: false,
+    isUpOwner: false,
+    subReplies: [],
+    aiBotScore: 0.72,
+    aiBotReason: 'pattern',
+    dialogRpid: 'dlg_' + rpid,
+    ...overrides
+  });
+
+  it('applies optimistic like/dislike with mutual exclusion, preserves optional metadata, and cleanly reverts', () => {
+    const list: CommentItem[] = [mkComment('1', { isDisliked: true, likeCount: 5 }), mkComment('2')];
+    const liked = applyOptimisticCommentLike(list, '1');
+    assert.equal(liked.found, true);
+    assert.equal(liked.nextLiked, true);
+    assert.equal(liked.list[0].isLiked, true);
+    assert.equal(liked.list[0].isDisliked, false, 'liking clears dislike');
+    assert.equal(liked.list[0].likeCount, 6);
+    assert.equal(liked.list[0].aiBotScore, 0.72, 'optional AI metadata preserved');
+    assert.equal(liked.list[0].dialogRpid, 'dlg_1', 'dialogRpid preserved');
+
+    const reverted = revertOptimisticCommentLike(liked.list, '1', liked.prevLiked, liked.prevLikeCount, liked.prevDisliked);
+    assert.equal(reverted[0].isLiked, false);
+    assert.equal(reverted[0].isDisliked, true);
+    assert.equal(reverted[0].likeCount, 5);
+
+    const liked2 = applyOptimisticCommentLike([mkComment('3', { likeCount: 1 })], '3');
+    const dis = applyOptimisticCommentDislike(liked2.list, '3');
+    assert.equal(dis.list[0].isDisliked, true);
+    assert.equal(dis.list[0].isLiked, false, 'disliking clears like');
+    assert.equal(dis.list[0].likeCount, 1, 'disliking decrements prior like');
+    const revDis = revertOptimisticCommentDislike(dis.list, '3', dis.prevDisliked, dis.prevLiked, dis.prevLikeCount);
+    assert.equal(revDis[0].isLiked, true);
+    assert.equal(revDis[0].likeCount, 2);
+  });
+
+  it('merges paginated comments, formats sub-replies, resolves delete/jump targets, and tracks owner replies', () => {
+    const c1 = mkComment('1', { mid: 99, subReplies: [mkComment('11', { mid: 777 })] });
+    const c2 = mkComment('2', { mid: 777, isUpOwner: false });
+    const merged = mergeUniqueComments([c1], [c1, c2]);
+    assert.equal(merged.added, 1);
+    assert.deepEqual(merged.merged.map((x: CommentItem) => x.rpid), ['1', '2']);
+
+    assert.equal(formatSubReplyContent('nice', null), 'nice');
+    assert.equal(formatSubReplyContent('nice', c2), '回复 @User2 :nice');
+    assert.equal(isCommentByOwner(c2, 777), true);
+    assert.equal(hasOwnerReplied(c1, 777), true);
+    assert.equal(hasOwnerReplied(c2, 777), false);
+
+    assert.deepEqual(resolveCommentDeleteTarget(mkComment('x', { oid: '', type: 0 }), '555', 17), { oid: '555', type: 17 });
+    const jump = resolveCommentJumpMatch([c1, c2], 'root', '2');
+    assert.equal(jump.matchedIdx, 1);
+    assert.equal(jump.matchedSub?.rpid, '2');
+
+    const withPrepend = prependCommentIfMissing([c1], c2);
+    assert.deepEqual(withPrepend.map((x: CommentItem) => x.rpid), ['2', '1']);
+    assert.equal(prependCommentIfMissing(withPrepend, c1).length, 2);
+    assert.equal(removeCommentByRpid(withPrepend, '2').length, 1);
+    assert.equal(decrementSubReplyCount([c1], '1')[0].replyCount, 2);
+    assert.deepEqual(toggleIdInList(['a'], 'b'), ['a', 'b']);
+    assert.deepEqual(toggleIdInList(['a', 'b'], 'a'), ['b']);
+    assert.equal(isLongCommentText('a'.repeat(140)), true);
+    assert.equal(isLongCommentText('short'), false);
   });
 });

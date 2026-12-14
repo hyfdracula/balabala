@@ -44,6 +44,7 @@
   - `feature/mine/`：`MineTabPage.ets`、`MessagesPage.ets`、`WhisperChatPage.ets`、`HistoryPage.ets`、`FavoritesPage.ets`、`FavDetailPage.ets`、`WatchLaterPage.ets`、`RelationsPage.ets`、`PersonalHubPage.ets`、`LoginPage.ets`。
   - `feature/up/UpSpacePage.ets`、`feature/search/SearchPage.ets`、`feature/article/ArticleDetailPage.ets`、`feature/web/BiliWebPage.ets`。
 - **数据、网络与设置体系**：
+  - `core/comment/CommentThreadController.ets` & `CommentThreadHelpers.ets`：跨播放页 / Story / 动态详情 / 专栏详情四端共享的评论引擎（AI 过滤同步、灰区头像扫描、乐观赞踩与回滚、发评/删评、分页去重与跳转定位纯函数，**新增评论规则必须改这里并补单测，严禁四端各自复制**）。
   - `core/storage/PrefsStore.ets` & `PrefsPresets.ets` & `PrefsBackupHelper.ets`：全局 `AppSettings` 持久化、迁移与 `AppStorage` 同步。
   - `core/net/BiliHttp.ets` & `NetUtil.ets` & `core/api/`（`BiliVideoApi.ets`、`BiliUserApi.ets`、`BiliFeedApi.ets`、`BiliAuthApi.ets`、`AiClientApi.ets`、`SponsorBlockApi.ets`）：WBI 签名、Cookie/风控头、定向流量免流与 AI 接口。
   - `feature/settings/`：`SettingsPage.ets`、`SettingsRegistry.ets`（全局设置搜索索引）、`SettingsAppearancePages.ets`、`SettingsPlayerPages.ets`、`SettingsDockCustomPage.ets`、`SettingsGesturePage.ets`、`SettingsSimpleModePage.ets` 等。
