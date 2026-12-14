@@ -73,9 +73,179 @@ export interface SmsSendResult {
   message: string;
 }
 
+export const WEB_SMS_SEND_PATH: string = '/x/passport-login/web/sms/send';
+export const WEB_SMS_LOGIN_PATH: string = '/x/passport-login/web/login/sms';
+const WEB_SMS_GO_URL: string = 'https://www.bilibili.com/';
+
 export interface SmsLoginResult {
   ok: boolean;
   message: string;
+  needsWebVerify?: boolean;
+  verifyUrl?: string;
+}
+
+/** 仅允许跳转到 B 站官方 passport 域名完成二次安全验证（大小写无关且拒绝空白控制符） */
+export function isSafePassportVerifyUrl(rawUrl: string): boolean {
+  const clean: string = rawUrl.trim();
+  if (clean === '' || /[\s\u0000-\u001F]/.test(clean)) {
+    return false;
+  }
+  return clean.toLowerCase().startsWith('https://passport.bilibili.com/');
+}
+
+/** 规范化国际区号（去除前导 '+' 与非数字字符，空值默认回退 '86'） */
+export function normalizeSmsCid(rawCid: string): string {
+  const digits: string = rawCid.replace(/[^0-9]/g, '');
+  return digits !== '' ? digits : '86';
+}
+
+/** 规范化手机号（去除空格/连字符/括号，并自动剥离与当前区号一致的前导 +cid / 00cid） */
+export function normalizeSmsTel(rawTel: string, rawCid: string): string {
+  const cid: string = normalizeSmsCid(rawCid);
+  let clean: string = rawTel.replace(/[\s\-()（）]/g, '');
+  const plusPrefix: string = '+' + cid;
+  const zeroPrefix: string = '00' + cid;
+  if (clean.startsWith(plusPrefix) && clean.length - plusPrefix.length >= 5) {
+    clean = clean.substring(plusPrefix.length);
+  } else if (clean.startsWith(zeroPrefix) && clean.length - zeroPrefix.length >= 5) {
+    clean = clean.substring(zeroPrefix.length);
+  }
+  return clean;
+}
+
+/** 校验手机号格式（+86 强制 11 位大陆手机号，其余地区要求 5~15 位纯数字）；合法返回空串 */
+export function validateSmsPhone(rawTel: string, rawCid: string): string {
+  const cid: string = normalizeSmsCid(rawCid);
+  const tel: string = normalizeSmsTel(rawTel, cid);
+  if (tel === '') {
+    return '请输入手机号';
+  }
+  if (!/^\d+$/.test(tel)) {
+    return '请输入正确的手机号';
+  }
+  if (cid === '86') {
+    if (!/^1[3-9]\d{9}$/.test(tel)) {
+      return '请输入 11 位中国大陆手机号';
+    }
+    return '';
+  }
+  if (tel.length < 5 || tel.length > 15) {
+    return '请输入正确的手机号';
+  }
+  return '';
+}
+
+/** 规范化短信验证码（去除前后及中间空格） */
+export function normalizeSmsCode(rawCode: string): string {
+  return rawCode.replace(/\s+/g, '');
+}
+
+/** 构建 Web 端短信发送请求表单 */
+export function buildWebSmsSendForm(
+  cid: string,
+  tel: string,
+  token: string,
+  challenge: string,
+  validate: string,
+  seccode: string
+): Record<string, string> {
+  const cleanCid: string = normalizeSmsCid(cid);
+  return {
+    'cid': cleanCid,
+    'tel': normalizeSmsTel(tel, cleanCid),
+    'source': 'main_web',
+    'token': token.trim(),
+    'challenge': challenge.trim(),
+    'validate': validate.trim(),
+    'seccode': seccode.trim()
+  };
+}
+
+/** 构建 Web 端短信登录请求表单（/x/passport-login/web/login/sms） */
+export function buildWebSmsLoginForm(
+  cid: string,
+  tel: string,
+  code: string,
+  captchaKey: string
+): Record<string, string> {
+  const cleanCid: string = normalizeSmsCid(cid);
+  return {
+    'cid': cleanCid,
+    'tel': normalizeSmsTel(tel, cleanCid),
+    'code': normalizeSmsCode(code),
+    'source': 'main_web',
+    'captcha_key': captchaKey.trim(),
+    'go_url': WEB_SMS_GO_URL,
+    'keep': 'true'
+  };
+}
+
+/**
+ * 统一判定登录提交后是否已成功写入有效登录凭据：
+ * 若提交前本地已处于其他账号登录态（切号/加号），必须捕获到新的 SESSDATA，严禁复用旧 Cookie 误判成功。
+ */
+export function isFreshSessionCaptured(
+  hasLoginCookie: boolean,
+  capturedFreshSess: boolean,
+  hadPrevSession: boolean
+): boolean {
+  return hadPrevSession ? (hasLoginCookie && capturedFreshSess) : hasLoginCookie;
+}
+
+/**
+ * 严格判定 Web 端短信登录响应结果：
+ * - status !== 0 代表账号触发二次安全验证/风控跳转，严禁复用旧登录态误判成功；
+ * - 若提交前已有已登录账号（切换/新增账号场景），必须捕获到新的 SESSDATA 才允许判定成功；
+ * - 仅在 code === 0 && status === 0 且本地已落盘有效登录 Cookie 时判定登录成功。
+ */
+export function evaluateWebSmsLoginResponse(
+  res: HttpJsonResult,
+  hasLoginCookie: boolean,
+  capturedFreshSess: boolean,
+  hadPrevSession: boolean = false
+): SmsLoginResult {
+  if (!res.ok || res.raw === null) {
+    return {
+      ok: false,
+      message: res.message !== '' ? res.message : ('登录失败（code ' + String(res.code) + '）'),
+      needsWebVerify: false,
+      verifyUrl: ''
+    };
+  }
+  const data = res.raw['data'] as Record<string, Object> | undefined;
+  if (data !== undefined) {
+    const statusNum: number = Number(data['status'] ?? 0);
+    const jumpUrl: string = String(data['url'] ?? '').trim();
+    const subMsg: string = String(data['message'] ?? '').trim();
+    if (statusNum !== 0) {
+      return {
+        ok: false,
+        message: subMsg !== '' ? subMsg : '账号需要完成额外安全验证，请切换官方网页登录继续',
+        needsWebVerify: true,
+        verifyUrl: jumpUrl
+      };
+    }
+    if (isFreshSessionCaptured(hasLoginCookie, capturedFreshSess, hadPrevSession)) {
+      return { ok: true, message: '登录成功', needsWebVerify: false, verifyUrl: '' };
+    }
+    return {
+      ok: false,
+      message: subMsg !== ''
+        ? subMsg
+        : (hadPrevSession ? '未获取到新账号登录凭据，请重试或改用官方网页登录' : '未获取到登录凭据，请重试或改用官方网页登录'),
+      needsWebVerify: false,
+      verifyUrl: ''
+    };
+  }
+  if (hasLoginCookie && capturedFreshSess) {
+    return { ok: true, message: '登录成功', needsWebVerify: false, verifyUrl: '' };
+  }
+  return {
+    ok: false,
+    message: '登录响应异常，请重试或改用官方网页登录',
+    needsWebVerify: false,
+    verifyUrl: ''
+  };
 }
 
 export function emptyAccountProfile(): AccountProfile {
@@ -525,9 +695,18 @@ export class BiliAuthApi {
     if (code === 0) {
       // 同时从回调 URL 兜底解析 SESSDATA / bili_jct / DedeUserID，防止某些环境下 Set-Cookie 缺失或仅刷新了部分字段：
       // SESSDATA 若刚由 Set-Cookie 刷新则保留原编码不覆盖；其余 auth 字段（尤其 bili_jct）始终允许同步最新值，杜绝新 SESSDATA 配旧 bili_jct 触发 -111
+      const hadPrevSession: boolean = prevSess !== '';
       const capturedFreshSess: boolean = BiliHttp.hasLoginCookie() && BiliHttp.getCookie('SESSDATA') !== prevSess;
       const jumpUrl: string = String(data['url'] ?? '');
       BiliAuthApi.extractCookiesFromUrl(jumpUrl, !capturedFreshSess, true);
+      const finalFreshSess: boolean = BiliHttp.hasLoginCookie() && BiliHttp.getCookie('SESSDATA') !== prevSess;
+      if (!isFreshSessionCaptured(BiliHttp.hasLoginCookie(), finalFreshSess, hadPrevSession)) {
+        DiagLog.record('AUTH', 'web_qr_login no_fresh_sess hadPrev=' + (hadPrevSession ? '1' : '0'));
+        return {
+          status: 'error',
+          message: hadPrevSession ? '未获取到新账号登录凭据，请重试或刷新二维码' : '登录凭据写入失败，请重试'
+        };
+      }
       const refreshTok: string = String(data['refresh_token'] ?? '').trim();
       if (refreshTok !== '') {
         PrefsStore.saveRefreshToken(refreshTok);
@@ -589,28 +768,27 @@ export class BiliAuthApi {
   ): Promise<SmsSendResult> {
     await BiliHttp.ensureBuvid();
     const res: HttpJsonResult = await BiliHttp.postFormJson(
-      BILI_PASS_BASE + '/x/passport-login/web/sms/send',
+      BILI_PASS_BASE + WEB_SMS_SEND_PATH,
+      buildWebSmsSendForm(cid, tel, token, challenge, validate, seccode),
+      undefined,
       {
-        'cid': cid.trim() !== '' ? cid.trim() : '86',
-        'tel': tel.trim(),
-        'source': 'main_web',
-        'token': token,
-        'challenge': challenge,
-        'validate': validate,
-        'seccode': seccode
+        'origin': 'https://www.bilibili.com',
+        'referer': 'https://www.bilibili.com/'
       }
     );
     if (res.ok && res.raw !== null) {
       const data = res.raw['data'] as Record<string, Object> | undefined;
-      const key: string = data !== undefined ? String(data['captcha_key'] ?? '') : '';
+      const key: string = data !== undefined ? String(data['captcha_key'] ?? '').trim() : '';
       if (key !== '') {
+        DiagLog.record('AUTH', 'web_sms_send ok');
         return { ok: true, captchaKey: key, message: '验证码已发送' };
       }
     }
+    DiagLog.record('AUTH', 'web_sms_send fail http=' + String(res.statusCode) + ' code=' + String(res.code));
     return {
       ok: false,
       captchaKey: '',
-      message: res.message !== '' ? res.message : ('发送验证码失败（code ' + res.code + '）')
+      message: res.message !== '' ? res.message : ('发送验证码失败（code ' + String(res.code) + '）')
     };
   }
 
@@ -621,49 +799,51 @@ export class BiliAuthApi {
     code: string,
     captchaKey: string
   ): Promise<SmsLoginResult> {
+    await BiliHttp.ensureBuvid();
     const prevSess: string = BiliHttp.getCookie('SESSDATA');
+    const hadPrevSession: boolean = prevSess !== '';
     const res: HttpJsonResult = await BiliHttp.postFormJson(
-      BILI_PASS_BASE + '/x/passport-login/web/sms/login',
+      BILI_PASS_BASE + WEB_SMS_LOGIN_PATH,
+      buildWebSmsLoginForm(cid, tel, code, captchaKey),
+      undefined,
       {
-        'cid': cid.trim() !== '' ? cid.trim() : '86',
-        'tel': tel.trim(),
-        'code': code.trim(),
-        'source': 'main_web',
-        'captcha_key': captchaKey,
-        'keep': 'true'
+        'origin': 'https://www.bilibili.com',
+        'referer': 'https://www.bilibili.com/'
       }
     );
     if (res.ok && res.raw !== null) {
       const data = res.raw['data'] as Record<string, Object> | undefined;
       if (data !== undefined) {
         const statusNum: number = Number(data['status'] ?? 0);
-        const jumpUrl: string = String(data['url'] ?? '');
-        if (jumpUrl !== '') {
-          const capturedFreshSess: boolean = BiliHttp.hasLoginCookie() && BiliHttp.getCookie('SESSDATA') !== prevSess;
-          BiliAuthApi.extractCookiesFromUrl(jumpUrl, !capturedFreshSess, true);
+        const jumpUrl: string = String(data['url'] ?? '').trim();
+        if (statusNum === 0) {
+          if (jumpUrl !== '') {
+            const capturedFresh: boolean = BiliHttp.hasLoginCookie() && BiliHttp.getCookie('SESSDATA') !== prevSess;
+            BiliAuthApi.extractCookiesFromUrl(jumpUrl, !capturedFresh, true);
+          }
+          const refreshTok: string = String(data['refresh_token'] ?? '').trim();
+          if (refreshTok !== '') {
+            PrefsStore.saveRefreshToken(refreshTok);
+          }
         }
-        const refreshTok: string = String(data['refresh_token'] ?? '').trim();
-        if (refreshTok !== '') {
-          PrefsStore.saveRefreshToken(refreshTok);
-        }
-        if (statusNum === 0 && BiliHttp.hasLoginCookie()) {
-          BiliAuthApi.clearSessionAppKeyCache();
-          return { ok: true, message: '登录成功' };
-        }
-        const subMsg: string = String(data['message'] ?? '');
-        if (subMsg !== '') {
-          return { ok: false, message: subMsg };
-        }
-      }
-      if (BiliHttp.hasLoginCookie()) {
-        BiliAuthApi.clearSessionAppKeyCache();
-        return { ok: true, message: '登录成功' };
       }
     }
-    return {
-      ok: false,
-      message: res.message !== '' ? res.message : ('登录失败（code ' + res.code + '）')
-    };
+    const capturedFreshSess: boolean = BiliHttp.hasLoginCookie() && BiliHttp.getCookie('SESSDATA') !== prevSess;
+    const outcome: SmsLoginResult = evaluateWebSmsLoginResponse(
+      res,
+      BiliHttp.hasLoginCookie(),
+      capturedFreshSess,
+      hadPrevSession
+    );
+    if (outcome.ok) {
+      BiliAuthApi.clearSessionAppKeyCache();
+      DiagLog.record('AUTH', 'web_sms_login ok mid=' + String(BiliHttp.cookieMid()) + ' csrf=' + (BiliHttp.csrfToken() !== '' ? '1' : '0'));
+      BiliAuthApi.triggerBackgroundAppAccessKey();
+    } else {
+      DiagLog.record('AUTH', 'web_sms_login fail http=' + String(res.statusCode) + ' code=' + String(res.code) +
+        (outcome.needsWebVerify === true ? ' need_web_verify' : ''));
+    }
+    return outcome;
   }
 
   private static extractCookiesFromUrl(

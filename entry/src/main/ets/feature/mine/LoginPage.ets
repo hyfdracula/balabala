@@ -10,13 +10,18 @@ import { Tokens } from '../../common/Tokens';
 import { AccountProfile, SavedAccountEntry } from '../../common/Types';
 import {
   BiliAuthApi,
+  isSafePassportVerifyUrl,
   LoginCaptchaResult,
+  normalizeSmsCid,
+  normalizeSmsCode,
+  normalizeSmsTel,
   QrGenerateResult,
   QrLoginMode,
   QrPollResult,
   RawCookieVerifyStatus,
   SmsLoginResult,
-  SmsSendResult
+  SmsSendResult,
+  validateSmsPhone
 } from '../../core/api/BiliAuthApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
@@ -172,6 +177,10 @@ export struct LoginPage {
   @State private smsCountdown: number = 0;
   @State private smsBusy: boolean = false;
   @State private smsStatusText: string = '';
+  @State private smsStatusIsError: boolean = false;
+  @State private smsVerifyUrl: string = '';
+  private smsSentCid: string = '';
+  private smsSentTel: string = '';
 
   // GeeTest 可视验证半模态
   @State private gtSheetOpen: boolean = false;
@@ -188,6 +197,7 @@ export struct LoginPage {
 
   // 官方 H5 网页登录兜底（无痕会话隔离 + 服务端真实登录态校验，避免退出后残留旧 Cookie 自动跳转）
   private h5WebCtrl: webview.WebviewController = new webview.WebviewController();
+  @State private h5TargetUrl: string = WEB_LOGIN_URL;
   @State private h5Loading: boolean = false;
   @State private h5Syncing: boolean = false;
   private h5Captured: boolean = false;
@@ -286,13 +296,16 @@ export struct LoginPage {
     if (prof.isLogin && prof.mid > 0) {
       const ck: string = BiliHttp.cookieHeader();
       if (ck !== '') {
-        this.savedAccounts = PrefsStore.saveAccountEntry({
+        const nextSaved: SavedAccountEntry[] = PrefsStore.saveAccountEntry({
           mid: prof.mid,
           uname: prof.uname,
           face: prof.face,
           cookieStr: ck,
           updatedAt: Date.now()
         });
+        if (!this.pageDisposed) {
+          this.savedAccounts = nextSaved;
+        }
       }
     }
   }
@@ -305,7 +318,9 @@ export struct LoginPage {
     Haptics.success();
     Toast.ok('登录成功');
     AppStorage.setOrCreate('authRefreshTick', Date.now());
-    this.stack.pop();
+    if (!this.pageDisposed) {
+      this.stack.pop();
+    }
   }
 
   private switchAccount(acc: SavedAccountEntry): void {
@@ -385,6 +400,7 @@ export struct LoginPage {
         this.gtErrorText = detail;
         this.gtStatusText = detail;
         this.smsBusy = false;
+        this.smsStatusIsError = true;
         this.smsStatusText = detail;
         DiagLog.record('AUTH', 'gt_fail ' + detail);
         hilog.warn(0x0000, 'BalaLogin', 'gt_fail seq=%{public}d msg=%{public}s', sessionSeq, detail);
@@ -415,6 +431,8 @@ export struct LoginPage {
     this.gtLoading = true;
     this.gtErrorText = '';
     this.gtStatusText = '正在加载安全验证...';
+    this.smsStatusIsError = false;
+    this.smsVerifyUrl = '';
     this.smsStatusText = '';
     // 每次打开弹窗前强制重建独立 WebviewController，杜绝二次打开复用旧 controller 触发 17100001
     this.gtWebCtrl = new webview.WebviewController();
@@ -452,9 +470,20 @@ export struct LoginPage {
       this.gtLoading = false;
       this.gtErrorText = errMsg;
       this.gtStatusText = errMsg;
+      this.smsStatusIsError = true;
       this.smsStatusText = errMsg;
       DiagLog.record('AUTH', 'gt_init_err ' + String(err));
       hilog.error(0x0000, 'BalaLogin', 'gt_init_err seq=%{public}d err=%{public}s', sessionSeq, String(err));
+    }
+  }
+
+  private clearStaleSmsError(): void {
+    if (this.smsVerifyUrl !== '') {
+      this.smsVerifyUrl = '';
+    }
+    if (this.smsStatusIsError) {
+      this.smsStatusIsError = false;
+      this.smsStatusText = '';
     }
   }
 
@@ -467,30 +496,36 @@ export struct LoginPage {
     this.gtLoading = true;
     this.gtErrorText = '';
     this.gtStatusText = '正在重新获取安全验证...';
-    const cap: LoginCaptchaResult = await BiliAuthApi.fetchLoginCaptcha();
-    this.smsBusy = false;
-    if (this.pageDisposed || !this.gtSheetOpen) {
-      return;
+    try {
+      const cap: LoginCaptchaResult = await BiliAuthApi.fetchLoginCaptcha();
+      if (this.pageDisposed || !this.gtSheetOpen) {
+        return;
+      }
+      if (!cap.ok) {
+        this.gtLoading = false;
+        this.gtErrorText = cap.message;
+        this.gtStatusText = cap.message;
+        this.smsStatusIsError = true;
+        this.smsStatusText = cap.message;
+        Toast.err(cap.message);
+        return;
+      }
+      this.gtToken = cap.token;
+      this.gtId = cap.gt;
+      this.gtChallenge = cap.challenge;
+      this.gtStatusText = '正在加载安全验证...';
+      this.loadGtHtmlIntoWeb(this.gtSessionSeq, false);
+    } finally {
+      if (!this.pageDisposed) {
+        this.smsBusy = false;
+      }
     }
-    if (!cap.ok) {
-      this.gtLoading = false;
-      this.gtErrorText = cap.message;
-      this.gtStatusText = cap.message;
-      this.smsStatusText = cap.message;
-      Toast.err(cap.message);
-      return;
-    }
-    this.gtToken = cap.token;
-    this.gtId = cap.gt;
-    this.gtChallenge = cap.challenge;
-    this.gtStatusText = '正在加载安全验证...';
-    this.loadGtHtmlIntoWeb(this.gtSessionSeq, false);
   }
 
   private async requestSmsCaptcha(): Promise<void> {
-    const tel: string = this.phoneInput.trim();
-    if (tel.length < 6) {
-      Toast.info('请输入正确的手机号');
+    const phoneErr: string = validateSmsPhone(this.phoneInput, this.countryCid);
+    if (phoneErr !== '') {
+      Toast.info(phoneErr);
       return;
     }
     if (this.smsBusy || this.smsCountdown > 0) {
@@ -498,58 +533,87 @@ export struct LoginPage {
     }
     Haptics.tap();
     this.smsBusy = true;
+    this.smsStatusIsError = false;
+    this.smsVerifyUrl = '';
     this.smsStatusText = '正在获取安全验证...';
-    const cap: LoginCaptchaResult = await BiliAuthApi.fetchLoginCaptcha();
-    this.smsBusy = false;
-    if (this.pageDisposed) {
-      return;
+    try {
+      const cap: LoginCaptchaResult = await BiliAuthApi.fetchLoginCaptcha();
+      if (this.pageDisposed) {
+        return;
+      }
+      if (!cap.ok) {
+        this.smsStatusIsError = true;
+        this.smsStatusText = cap.message;
+        Toast.err(cap.message);
+        return;
+      }
+      this.openGtSheetWithCaptcha(cap);
+    } finally {
+      if (!this.pageDisposed) {
+        this.smsBusy = false;
+      }
     }
-    if (!cap.ok) {
-      this.smsStatusText = cap.message;
-      Toast.err(cap.message);
-      return;
-    }
-    this.openGtSheetWithCaptcha(cap);
   }
 
   private async sendSmsAfterCaptcha(challenge: string, validate: string, seccode: string): Promise<void> {
-    const tel: string = this.phoneInput.trim();
+    const cleanCid: string = normalizeSmsCid(this.countryCid);
+    const cleanTel: string = normalizeSmsTel(this.phoneInput, cleanCid);
     this.smsBusy = true;
+    this.smsStatusIsError = false;
+    this.smsVerifyUrl = '';
     this.smsStatusText = '正在发送短信验证码...';
-    const res: SmsSendResult = await BiliAuthApi.sendWebSmsCode(
-      this.countryCid,
-      tel,
-      this.gtToken,
-      challenge,
-      validate,
-      seccode
-    );
-    this.smsBusy = false;
-    if (res.ok && res.captchaKey !== '') {
-      this.smsCaptchaKey = res.captchaKey;
-      this.smsStatusText = '验证码已发送至 +' + this.countryCid + ' ' + tel;
-      this.startSmsCountdown();
-      Haptics.success();
-      Toast.ok('验证码已发送');
-    } else {
-      this.smsStatusText = res.message;
-      Toast.err(res.message);
+    try {
+      const res: SmsSendResult = await BiliAuthApi.sendWebSmsCode(
+        cleanCid,
+        cleanTel,
+        this.gtToken,
+        challenge,
+        validate,
+        seccode
+      );
+      if (this.pageDisposed) {
+        return;
+      }
+      if (res.ok && res.captchaKey !== '') {
+        this.smsCaptchaKey = res.captchaKey;
+        this.smsSentCid = cleanCid;
+        this.smsSentTel = cleanTel;
+        this.smsStatusIsError = false;
+        this.smsStatusText = '验证码已发送至 +' + cleanCid + ' ' + cleanTel;
+        this.startSmsCountdown();
+        Haptics.success();
+        Toast.ok('验证码已发送');
+      } else {
+        this.smsStatusIsError = true;
+        this.smsStatusText = res.message;
+        Toast.err(res.message);
+      }
+    } finally {
+      if (!this.pageDisposed) {
+        this.smsBusy = false;
+      }
     }
   }
 
   private async submitSmsLogin(): Promise<void> {
-    const tel: string = this.phoneInput.trim();
-    const code: string = this.smsCodeInput.trim();
-    if (tel.length < 6) {
-      Toast.info('请输入手机号');
+    const phoneErr: string = validateSmsPhone(this.phoneInput, this.countryCid);
+    if (phoneErr !== '') {
+      Toast.info(phoneErr);
       return;
     }
+    const cleanCid: string = normalizeSmsCid(this.countryCid);
+    const cleanTel: string = normalizeSmsTel(this.phoneInput, cleanCid);
     if (this.smsCaptchaKey === '') {
       Toast.info('请先获取短信验证码');
       return;
     }
-    if (code.length < 4) {
-      Toast.info('请输入短信验证码');
+    if (this.smsSentTel !== '' && (cleanCid !== this.smsSentCid || cleanTel !== this.smsSentTel)) {
+      Toast.info('手机号或区号已变更，请重新获取验证码');
+      return;
+    }
+    const code: string = normalizeSmsCode(this.smsCodeInput);
+    if (code.length < 4 || !/^\d+$/.test(code)) {
+      Toast.info('请输入正确的短信验证码');
       return;
     }
     if (this.smsBusy) {
@@ -557,23 +621,40 @@ export struct LoginPage {
     }
     Haptics.confirm();
     this.smsBusy = true;
+    this.smsStatusIsError = false;
+    this.smsVerifyUrl = '';
     this.smsStatusText = '正在登录...';
-    const res: SmsLoginResult = await BiliAuthApi.loginWithWebSms(
-      this.countryCid,
-      tel,
-      code,
-      this.smsCaptchaKey
-    );
-    this.smsBusy = false;
-    if (res.ok) {
-      await this.completeLoginSuccess();
-    } else {
-      this.smsStatusText = res.message;
-      Toast.err(res.message);
+    try {
+      const res: SmsLoginResult = await BiliAuthApi.loginWithWebSms(
+        cleanCid,
+        cleanTel,
+        code,
+        this.smsCaptchaKey
+      );
+      if (this.pageDisposed) {
+        return;
+      }
+      if (res.ok) {
+        this.smsStatusIsError = false;
+        this.smsStatusText = '登录成功，正在同步账号...';
+        await this.completeLoginSuccess();
+      } else {
+        this.smsStatusIsError = true;
+        this.smsStatusText = res.message;
+        const vUrl: string = res.verifyUrl ?? '';
+        this.smsVerifyUrl = (res.needsWebVerify === true && isSafePassportVerifyUrl(vUrl)) ? vUrl : '';
+        Toast.err(res.message);
+      }
+    } finally {
+      if (!this.pageDisposed) {
+        this.smsBusy = false;
+      }
     }
   }
 
-  private enterWebLoginMode(): void {
+  private enterWebLoginMode(targetUrl: string = WEB_LOGIN_URL): void {
+    const safeUrl: string = isSafePassportVerifyUrl(targetUrl) ? targetUrl.trim() : WEB_LOGIN_URL;
+    this.h5TargetUrl = safeUrl;
     this.h5Captured = false;
     this.h5Syncing = false;
     this.h5LastRejectedSess = '';
@@ -583,11 +664,13 @@ export struct LoginPage {
       this.h5WebCtrl = new webview.WebviewController();
       this.loginMode = 'web';
     } else {
-      this.reloadWebLoginFresh();
+      this.reloadWebLoginFresh(safeUrl);
     }
   }
 
-  private reloadWebLoginFresh(): void {
+  private reloadWebLoginFresh(targetUrl: string = this.h5TargetUrl): void {
+    const safeUrl: string = isSafePassportVerifyUrl(targetUrl) ? targetUrl.trim() : WEB_LOGIN_URL;
+    this.h5TargetUrl = safeUrl;
     this.h5Captured = false;
     this.h5Syncing = false;
     this.h5LastRejectedSess = '';
@@ -602,7 +685,7 @@ export struct LoginPage {
     } catch (_e) {
     }
     try {
-      this.h5WebCtrl.loadUrl(WEB_LOGIN_URL);
+      this.h5WebCtrl.loadUrl(safeUrl);
     } catch (_e) {
     }
   }
@@ -674,7 +757,7 @@ export struct LoginPage {
         BiliAuthApi.clearWebSessionData();
         if (showTipIfMissing) {
           Toast.info('当前网页登录态已失效，已重置登录页');
-          this.reloadWebLoginFresh();
+          this.reloadWebLoginFresh(WEB_LOGIN_URL);
         }
         return;
       } else if (showTipIfMissing) {
@@ -827,6 +910,7 @@ export struct LoginPage {
                 this.gtLoading = false;
                 this.gtErrorText = msg;
                 this.gtStatusText = msg;
+                this.smsStatusIsError = true;
                 this.smsStatusText = msg;
               }
             } catch (e) {
@@ -847,6 +931,7 @@ export struct LoginPage {
                 this.gtLoading = false;
                 this.gtErrorText = msg;
                 this.gtStatusText = msg;
+                this.smsStatusIsError = true;
                 this.smsStatusText = msg;
               }
             } catch (e) {
@@ -908,7 +993,10 @@ export struct LoginPage {
         .backgroundColor(this.countryCid === c.cid ? Tokens.accentSoft : Tokens.surface2)
         .onClick(() => {
           Haptics.tick();
-          this.countryCid = c.cid;
+          if (this.countryCid !== c.cid) {
+            this.countryCid = c.cid;
+            this.clearStaleSmsError();
+          }
           this.countryPickerOpen = false;
         })
       }, (c: CountryCodeOpt) => c.cid)
@@ -954,6 +1042,7 @@ export struct LoginPage {
                 }
               })
             }
+            .id('login_mode_segment')
             .width('100%')
             .justifyContent(FlexAlign.Center)
 
@@ -1153,12 +1242,14 @@ export struct LoginPage {
                   .borderRadius(Tokens.rMd)
                   .backgroundColor(Tokens.surface2)
                   .alignItems(VerticalAlign.Center)
+                  .id('login_sms_country_btn')
                   .onClick(() => {
                     Haptics.tap();
                     this.countryPickerOpen = true;
                   })
 
                   TextInput({ text: this.phoneInput, placeholder: '输入手机号' })
+                    .id('login_sms_phone_input')
                     .type(InputType.PhoneNumber)
                     .layoutWeight(1)
                     .height(44)
@@ -1168,12 +1259,16 @@ export struct LoginPage {
                     .backgroundColor(Tokens.surface2)
                     .borderRadius(Tokens.rMd)
                     .padding({ left: 14, right: 14 })
-                    .onChange((v: string) => { this.phoneInput = v; })
+                    .onChange((v: string) => {
+                      this.phoneInput = v;
+                      this.clearStaleSmsError();
+                    })
                 }
                 .width('100%')
 
                 Row({ space: 8 }) {
                   TextInput({ text: this.smsCodeInput, placeholder: '短信验证码' })
+                    .id('login_sms_code_input')
                     .type(InputType.Number)
                     .layoutWeight(1)
                     .height(44)
@@ -1183,10 +1278,14 @@ export struct LoginPage {
                     .backgroundColor(Tokens.surface2)
                     .borderRadius(Tokens.rMd)
                     .padding({ left: 14, right: 14 })
-                    .onChange((v: string) => { this.smsCodeInput = v; })
+                    .onChange((v: string) => {
+                      this.smsCodeInput = v;
+                      this.clearStaleSmsError();
+                    })
                     .onSubmit(() => { void this.submitSmsLogin(); })
 
                   Text(this.smsCountdown > 0 ? (this.smsCountdown + 's') : '获取验证码')
+                    .id('login_sms_send_btn')
                     .fontSize(Tokens.fsFoot)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.smsCountdown > 0 || this.smsBusy ? Tokens.dim2 : Tokens.accent)
@@ -1203,13 +1302,33 @@ export struct LoginPage {
                 .width('100%')
 
                 if (this.smsStatusText !== '') {
-                  Text(this.smsStatusText)
-                    .fontSize(Tokens.fsCaption)
-                    .fontColor(Tokens.dim)
-                    .width('100%')
+                  Column({ space: 6 }) {
+                    Text(this.smsStatusText)
+                      .id('login_sms_status_text')
+                      .fontSize(Tokens.fsCaption)
+                      .fontColor(this.smsStatusIsError ? Tokens.err : Tokens.dim)
+                      .width('100%')
+                    if (this.smsVerifyUrl !== '') {
+                      Text('前往完成安全验证')
+                        .id('login_sms_verify_jump_btn')
+                        .fontSize(Tokens.fsCaption)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(Tokens.accent)
+                        .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor(Tokens.accentSoft)
+                        .onClick(() => {
+                          Haptics.tap();
+                          this.enterWebLoginMode(this.smsVerifyUrl);
+                        })
+                    }
+                  }
+                  .width('100%')
+                  .alignItems(HorizontalAlign.Start)
                 }
 
                 Text(this.smsBusy ? '处理中...' : '登录')
+                  .id('login_sms_submit_btn')
                   .fontSize(Tokens.fsBody)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(Tokens.accentInk)
@@ -1229,6 +1348,7 @@ export struct LoginPage {
                     .fontSize(Tokens.fsCaption)
                     .fontColor(Tokens.dim2)
                   Text('切换官方网页登录')
+                    .id('login_sms_to_web_btn')
                     .fontSize(Tokens.fsCaption)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(Tokens.accent)
@@ -1283,7 +1403,7 @@ export struct LoginPage {
                 .alignItems(VerticalAlign.Center)
 
                 Stack({ alignContent: Alignment.Center }) {
-                  Web({ src: WEB_LOGIN_URL, controller: this.h5WebCtrl, incognitoMode: true })
+                  Web({ src: this.h5TargetUrl, controller: this.h5WebCtrl, incognitoMode: true })
                     .width('100%')
                     .height(480)
                     .borderRadius(Tokens.rMd)

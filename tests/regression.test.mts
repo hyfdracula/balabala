@@ -98,6 +98,20 @@ import {
 import { isDolbyVisionCodec, isDolbyVisionQuality, isDolbyVisionTrack, isHdrCodec, isHdrQuality, isHdrTrack, BiliVideoApi, BiliCommentApi, canViewSubDialog, resolveCommentDialogId } from '../entry/src/main/ets/core/api/BiliVideoApi.ets';
 import { asNum, asObj, asStr, parseDashTrack, signBiliAppParams } from '../entry/src/main/ets/core/api/BiliApiJson.ets';
 import { BiliUserApi, BiliDynamicApi, BiliMessageApi, BiliFavoriteApi, BiliUpSpaceApi } from '../entry/src/main/ets/core/api/BiliUserApi.ets';
+import {
+  buildWebSmsLoginForm,
+  buildWebSmsSendForm,
+  evaluateWebSmsLoginResponse,
+  isFreshSessionCaptured,
+  isSafePassportVerifyUrl,
+  normalizeSmsCid,
+  normalizeSmsCode,
+  normalizeSmsTel,
+  validateSmsPhone,
+  WEB_SMS_LOGIN_PATH,
+  WEB_SMS_SEND_PATH
+} from '../entry/src/main/ets/core/api/BiliAuthApi.ets';
+import { formatHttpCatchError, parseHttpJsonBody } from '../entry/src/main/ets/core/net/BiliHttp.ets';
 import { HomeFilterEngine, matchAnyPattern, matchFilterPattern } from '../entry/src/main/ets/core/filter/HomeFilterEngine.ets';
 import { avToBv, bvToAv } from '../entry/src/main/ets/core/net/Md5.ets';
 import { NetUtil } from '../entry/src/main/ets/core/net/NetUtil.ets';
@@ -1225,9 +1239,6 @@ const STALE_ASYNC_ALLOWLIST: Set<string> = new Set<string>([
   'dynamic/DynamicDetailPage.ets::pickSubCommentPics',
   'dynamic/DynamicTabPage.ets::pickComposeImages',
   'dynamic/DynamicTabPage.ets::pickDynCommentPics',
-  'mine/LoginPage.ets::persistCurrentAccount',
-  'mine/LoginPage.ets::sendSmsAfterCaptcha',
-  'mine/LoginPage.ets::submitSmsLogin',
   'mine/MessagesPage.ets::handleToggleSessionTop',
   'mine/MessagesPage.ets::pickThreadPics',
   'mine/RelationsPage.ets::executeFollowChange',
@@ -2268,5 +2279,177 @@ describe('Suite 25: Sub-Reply Sort Modes, Time-Asc Switch, Reverse Pagination & 
       assert.equal(/\bprivate\s+subReqSeq\b/.test(src), false, `${label} must not duplicate raw subReqSeq outside CommentThreadController`);
     }
     assert.equal(typeof BiliVideoApi.getLastSubCommentsHasMore, 'function');
+  });
+});
+
+// ============================================================================
+// Suite 26: Web SMS Login Protocol, Brother QR Session Safety & BiliHttp Non-JSON Hardening (#398)
+// ============================================================================
+describe('Suite 26: Web SMS login protocol, brother QR session safety & BiliHttp non-JSON hardening (#398)', () => {
+  it('uses Bilibili official /web/sms/send and /web/login/sms paths (never inverted /web/sms/login)', () => {
+    assert.equal(WEB_SMS_SEND_PATH, '/x/passport-login/web/sms/send');
+    assert.equal(WEB_SMS_LOGIN_PATH, '/x/passport-login/web/login/sms');
+
+    const authSrc: string = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliAuthApi.ets'), 'utf8');
+    assert.equal(authSrc.includes('/x/passport-login/web/sms/login'), false, 'Inverted /web/sms/login path returns HTTP 404 HTML');
+    assert.equal(authSrc.includes('/x/passport-login/web/login/sms'), true, 'Must use official /web/login/sms path');
+  });
+
+  it('normalizes and validates country codes, pasted phone numbers, SMS codes, and verify URLs', () => {
+    assert.equal(normalizeSmsCid('+86'), '86');
+    assert.equal(normalizeSmsCid('  '), '86');
+    assert.equal(normalizeSmsCid('+852'), '852');
+
+    assert.equal(normalizeSmsTel(' 138 0013-8000 ', '86'), '13800138000');
+    assert.equal(normalizeSmsTel('+86 138-0013-8000', '86'), '13800138000');
+    assert.equal(normalizeSmsTel('0086 13800138000', '86'), '13800138000');
+    assert.equal(normalizeSmsTel('+852 9123 4567', '852'), '91234567');
+    assert.equal(normalizeSmsCode(' 559 328 '), '559328');
+
+    assert.equal(validateSmsPhone('13800138000', '86'), '');
+    assert.equal(validateSmsPhone('+86 138 0013 8000', '86'), '');
+    assert.notEqual(validateSmsPhone('12345678901', '86'), '');
+    assert.notEqual(validateSmsPhone('1380013800', '86'), '');
+    assert.notEqual(validateSmsPhone('1380013800a', '86'), '');
+    assert.equal(validateSmsPhone('91234567', '852'), '');
+    assert.equal(validateSmsPhone('912345678', '886'), '');
+    assert.notEqual(validateSmsPhone('1234', '852'), '');
+
+    assert.equal(isSafePassportVerifyUrl('https://passport.bilibili.com/h5-app/passport/risk/verify?tmp_token=1'), true);
+    assert.equal(isSafePassportVerifyUrl('HTTPS://PASSPORT.BILIBILI.COM/h5-app/passport/risk/verify?tmp_token=2'), true);
+    assert.equal(isSafePassportVerifyUrl('https://passport.bilibili.com@evil.example.com/verify'), false);
+    assert.equal(isSafePassportVerifyUrl('https://passport.bilibili.com/h5-app/risk verify'), false);
+    assert.equal(isSafePassportVerifyUrl('https://evil.example.com/passport'), false);
+    assert.equal(isSafePassportVerifyUrl('javascript:alert(1)'), false);
+  });
+
+  it('builds complete send & login form payloads with go_url and keep=true', () => {
+    const sendForm = buildWebSmsSendForm('+86', '138 0013-8000', 'tok1', 'ch1', 'val1', 'val1|jordan');
+    assert.deepEqual(sendForm, {
+      cid: '86',
+      tel: '13800138000',
+      source: 'main_web',
+      token: 'tok1',
+      challenge: 'ch1',
+      validate: 'val1',
+      seccode: 'val1|jordan'
+    });
+
+    const loginForm = buildWebSmsLoginForm('86', '+86 13800138000', ' 559328 ', ' capKey ');
+    assert.deepEqual(loginForm, {
+      cid: '86',
+      tel: '13800138000',
+      code: '559328',
+      source: 'main_web',
+      captcha_key: 'capKey',
+      go_url: 'https://www.bilibili.com/',
+      keep: 'true'
+    });
+  });
+
+  it('never leaks SyntaxError or [object Object] on HTML 404/412, HTTP 5xx JSON, or rcp BusinessError', () => {
+    const html404 = parseHttpJsonBody('<!DOCTYPE HTML><html><body>404 Not Found</body></html>', 404);
+    assert.equal(html404.ok, false);
+    assert.equal(html404.statusCode, 404);
+    assert.equal(html404.raw, null);
+    assert.equal(html404.message.includes('SyntaxError'), false);
+    assert.equal(html404.message.includes('404'), true);
+
+    const html412 = parseHttpJsonBody('<html>blocked</html>', 412);
+    assert.equal(html412.ok, false);
+    assert.equal(html412.statusCode, 412);
+    assert.equal(html412.message.includes('412'), true);
+
+    const json502 = parseHttpJsonBody('{"error":"bad gateway"}', 502);
+    assert.equal(json502.ok, false);
+    assert.equal(json502.statusCode, 502);
+    assert.equal(json502.message.includes('502'), true, 'HTTP 5xx JSON without message must surface HTTP status instead of empty/code 0');
+
+    const json403ZeroMsg = parseHttpJsonBody('{"code":0,"message":"0"}', 403);
+    assert.equal(json403ZeroMsg.ok, false);
+    assert.equal(json403ZeroMsg.message.includes('403'), true);
+
+    const arrayBody = parseHttpJsonBody('[1,2,3]', 200);
+    assert.equal(arrayBody.ok, false);
+    assert.equal(arrayBody.raw, null);
+
+    const bizErr = parseHttpJsonBody('{"code":86205,"message":"验证码失效，请重新获取","ttl":1,"data":null}', 200);
+    assert.equal(bizErr.ok, false);
+    assert.equal(bizErr.statusCode, 200);
+    assert.equal(bizErr.code, 86205);
+    assert.equal(bizErr.message, '验证码失效，请重新获取');
+
+    assert.equal(formatHttpCatchError(new SyntaxError('Unexpected Text in JSON: Invalid Token')).includes('SyntaxError'), false);
+    assert.equal(formatHttpCatchError({ code: 1007900028, message: 'Timeout was reached' }), '网络请求超时，请稍后重试');
+    assert.equal(formatHttpCatchError({ code: 1007900006 }), '网络错误（code 1007900006）');
+    assert.equal(formatHttpCatchError({}), '网络请求失败，请稍后重试');
+  });
+
+  it('strictly evaluates SMS & brother QR session capture including risk-check status !== 0 and multi-account switch safety', () => {
+    assert.equal(isFreshSessionCaptured(true, false, false), true);
+    assert.equal(isFreshSessionCaptured(true, true, true), true);
+    assert.equal(isFreshSessionCaptured(true, false, true), false);
+    assert.equal(isFreshSessionCaptured(false, true, false), false);
+
+    const okRes = parseHttpJsonBody('{"code":0,"message":"0","data":{"is_new":false,"status":0,"url":"https://www.bilibili.com"}}', 200);
+    assert.equal(evaluateWebSmsLoginResponse(okRes, true, true, false).ok, true);
+    assert.equal(evaluateWebSmsLoginResponse(okRes, true, true, true).ok, true);
+
+    // Switching accounts when already logged in MUST capture a fresh SESSDATA (never reuse stale account cookie)
+    const staleSwitch = evaluateWebSmsLoginResponse(okRes, true, false, true);
+    assert.equal(staleSwitch.ok, false);
+    assert.ok(staleSwitch.message.includes('新账号登录凭据'));
+
+    // Missing cookie despite code=0/status=0 must fail cleanly
+    const noCookie = evaluateWebSmsLoginResponse(okRes, false, false, false);
+    assert.equal(noCookie.ok, false);
+    assert.ok(noCookie.message.includes('凭据'));
+
+    // Secondary risk verification (status !== 0) MUST fail with needsWebVerify=true even if an old account cookie exists
+    const riskRes = parseHttpJsonBody('{"code":0,"message":"0","data":{"status":1,"url":"https://passport.bilibili.com/h5-app/passport/risk/verify?tmp_token=abc","message":""}}', 200);
+    const riskOut = evaluateWebSmsLoginResponse(riskRes, true, false, true);
+    assert.equal(riskOut.ok, false);
+    assert.equal(riskOut.needsWebVerify, true);
+    assert.equal(riskOut.verifyUrl, 'https://passport.bilibili.com/h5-app/passport/risk/verify?tmp_token=abc');
+
+    // API error code (expired SMS code 86205) surfaces server message directly
+    const expiredRes = parseHttpJsonBody('{"code":86205,"message":"验证码失效，请重新获取","ttl":1,"data":null}', 200);
+    const expiredOut = evaluateWebSmsLoginResponse(expiredRes, true, false, false);
+    assert.equal(expiredOut.ok, false);
+    assert.equal(expiredOut.message, '验证码失效，请重新获取');
+  });
+
+  it('enforces unified BiliHttp JSON/catch helpers, brother pollWebQr session guard, and LoginPage QA anchors', () => {
+    const httpSrc: string = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/net/BiliHttp.ets'), 'utf8');
+    const authSrc: string = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliAuthApi.ets'), 'utf8');
+    const loginSrc: string = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/LoginPage.ets'), 'utf8');
+
+    // All 4 BiliHttp JSON transport methods delegate to finalizeJsonResponse + handleJsonCatch
+    const finalizeCalls = httpSrc.split('BiliHttp.finalizeJsonResponse(').length - 1;
+    const catchCalls = httpSrc.split('BiliHttp.handleJsonCatch(').length - 1;
+    assert.ok(finalizeCalls >= 4, 'All 4 JSON transport methods must delegate to finalizeJsonResponse');
+    assert.ok(catchCalls >= 4, 'All 4 JSON transport methods must delegate to handleJsonCatch');
+    assert.equal(httpSrc.includes('lastErr = String('), false, 'downloadMediaToFd must normalize errors via formatHttpCatchError');
+
+    // Both SMS login and brother Web QR login share isFreshSessionCaptured
+    const freshGuardCalls = authSrc.split('isFreshSessionCaptured(').length - 1;
+    assert.ok(freshGuardCalls >= 3, 'Both evaluateWebSmsLoginResponse and pollWebQr must enforce isFreshSessionCaptured');
+
+    // LoginPage preserves QA anchors, reloads active h5TargetUrl, clears stale error on edit, and guards stack.pop
+    for (const anchor of [
+      'login_mode_segment',
+      'login_sms_country_btn',
+      'login_sms_phone_input',
+      'login_sms_code_input',
+      'login_sms_send_btn',
+      'login_sms_status_text',
+      'login_sms_verify_jump_btn',
+      'login_sms_submit_btn',
+      'login_sms_to_web_btn'
+    ]) {
+      assert.equal(loginSrc.includes(`'${anchor}'`), true, `LoginPage missing QA anchor: ${anchor}`);
+    }
+    assert.equal(loginSrc.includes('reloadWebLoginFresh(targetUrl: string = this.h5TargetUrl)'), true, 'Reloading web view must preserve active verify URL');
+    assert.equal(loginSrc.includes('this.clearStaleSmsError()'), true, 'Editing phone/code/country must clear stale SMS error & verify CTA');
   });
 });

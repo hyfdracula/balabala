@@ -76,6 +76,94 @@ class FdSyncWriteStream implements rcp.SyncWriteStream {
  * - 完整实现 WBI 签名（每日自动拉取 img_key / sub_key 并按 32 位表重排）
  * - 支持二进制流与 Range 分片下载（供弹幕 seg.so 与 AVPlayer DASH Loader 复用）
  */
+/**
+ * 安全解析 HTTP JSON 响应体：
+ * - 当服务端返回 HTML 错误页（如 404/412/502）或非 JSON 文本时，保留真实 HTTP statusCode，
+ *   返回可读的中文错误提示，避免外层 catch 把 statusCode 抹零并透传底层 `SyntaxError` 到界面；
+ * - 当 HTTP >= 400 且 JSON 缺少有效错误文案时，自动补齐可读 HTTP 状态提示，避免透传误导性 `code 0`。
+ */
+export function parseHttpJsonBody(txt: string, statusCode: number): HttpJsonResult {
+  if (txt === '') {
+    return { ok: false, statusCode: statusCode, code: -1, message: '空响应', raw: null };
+  }
+  const httpFallbackMsg = (code: number, fallback: string): string => {
+    if (code === 412) {
+      return '请求触发风控拦截（HTTP 412）';
+    }
+    if (code >= 400) {
+      return '服务响应异常（HTTP ' + String(code) + '）';
+    }
+    return fallback;
+  };
+  try {
+    const parsedRaw: Object | null = JSON.parse(txt) as Object | null;
+    if (parsedRaw === null || typeof parsedRaw !== 'object' || Array.isArray(parsedRaw)) {
+      return {
+        ok: false,
+        statusCode: statusCode,
+        code: -1,
+        message: httpFallbackMsg(statusCode, '响应格式异常，请稍后重试'),
+        raw: null
+      };
+    }
+    const parsed: Record<string, Object> = parsedRaw as Record<string, Object>;
+    const codeNum: number = typeof parsed['code'] === 'number' ? (parsed['code'] as number) : 0;
+    let msg: string = String(parsed['message'] ?? parsed['msg'] ?? '');
+    const ok: boolean = statusCode >= 200 && statusCode < 300 && codeNum === 0;
+    if (!ok && statusCode >= 400 && (msg.trim() === '' || msg.trim() === '0')) {
+      msg = httpFallbackMsg(statusCode, '服务响应异常，请稍后重试');
+    }
+    return {
+      ok: ok,
+      statusCode: statusCode,
+      code: codeNum,
+      message: msg,
+      raw: parsed
+    };
+  } catch (_parseErr) {
+    return {
+      ok: false,
+      statusCode: statusCode,
+      code: -1,
+      message: httpFallbackMsg(statusCode, '响应解析失败，请稍后重试'),
+      raw: null
+    };
+  }
+}
+
+/** 将 rcp 网络层抛出的异常归一化为可读文案（避免向用户展示 `[object Object]` 或底层 `SyntaxError`） */
+export function formatHttpCatchError(err: Object): string {
+  let raw: string = '';
+  if (err instanceof Error) {
+    raw = err.message !== '' ? err.message : err.name;
+  } else if (typeof err === 'object' && err !== null) {
+    const rec: Record<string, Object> = err as Record<string, Object>;
+    const msgVal: Object | undefined = rec['message'];
+    const codeVal: Object | undefined = rec['code'];
+    if (typeof msgVal === 'string' && msgVal.trim() !== '') {
+      raw = msgVal.trim();
+    } else if (typeof codeVal === 'number' || typeof codeVal === 'string') {
+      raw = '网络错误（code ' + String(codeVal) + '）';
+    }
+  } else {
+    raw = String(err);
+  }
+  const low: string = raw.toLowerCase();
+  if (low.indexOf('syntaxerror') >= 0 || low.indexOf('unexpected text in json') >= 0) {
+    return '响应解析失败，请稍后重试';
+  }
+  if (low.indexOf('timeout') >= 0 || low.indexOf('timed out') >= 0) {
+    return '网络请求超时，请稍后重试';
+  }
+  if (low.indexOf('resolve host') >= 0 || low.indexOf('could not connect') >= 0 || low.indexOf('network') >= 0) {
+    return '网络连接异常，请检查网络后重试';
+  }
+  if (raw === '' || raw === '[object Object]') {
+    return '网络请求失败，请稍后重试';
+  }
+  return raw;
+}
+
 export class BiliHttp {
   private static session: rcp.Session | null = null;
   private static shortSession: rcp.Session | null = null;
@@ -542,19 +630,25 @@ export class BiliHttp {
       }
     }
     if (res.headers !== undefined) {
-      const sc: Object | undefined = res.headers['set-cookie'];
-      if (typeof sc === 'string') {
-        const lines: string[] = BiliHttp.splitSetCookieHeader(sc);
-        for (let i = 0; i < lines.length; i++) {
-          dirty = BiliHttp.parseSetCookieLine(lines[i], allowAuthWrite) || dirty;
+      const hdrKeys: string[] = Object.keys(res.headers);
+      for (let hk = 0; hk < hdrKeys.length; hk++) {
+        if (hdrKeys[hk].toLowerCase() !== 'set-cookie') {
+          continue;
         }
-      } else if (Array.isArray(sc)) {
-        const arr: string[] = sc as string[];
-        for (let i = 0; i < arr.length; i++) {
-          if (typeof arr[i] === 'string') {
-            const lines: string[] = BiliHttp.splitSetCookieHeader(arr[i]);
-            for (let j = 0; j < lines.length; j++) {
-              dirty = BiliHttp.parseSetCookieLine(lines[j], allowAuthWrite) || dirty;
+        const sc: Object | undefined = res.headers[hdrKeys[hk]];
+        if (typeof sc === 'string') {
+          const lines: string[] = BiliHttp.splitSetCookieHeader(sc);
+          for (let i = 0; i < lines.length; i++) {
+            dirty = BiliHttp.parseSetCookieLine(lines[i], allowAuthWrite) || dirty;
+          }
+        } else if (Array.isArray(sc)) {
+          const arr: string[] = sc as string[];
+          for (let i = 0; i < arr.length; i++) {
+            if (typeof arr[i] === 'string') {
+              const lines: string[] = BiliHttp.splitSetCookieHeader(arr[i]);
+              for (let j = 0; j < lines.length; j++) {
+                dirty = BiliHttp.parseSetCookieLine(lines[j], allowAuthWrite) || dirty;
+              }
             }
           }
         }
@@ -890,6 +984,31 @@ export class BiliHttp {
     return out + raw.substring(segStart);
   }
 
+  private static finalizeJsonResponse(
+    methodTag: string,
+    url: string,
+    res: rcp.Response,
+    preserveBigInt: boolean = false
+  ): HttpJsonResult {
+    const txt: string = BiliHttp.decodeResponseText(res);
+    const safeTxt: string = (preserveBigInt && txt !== '') ? BiliHttp.quoteUnsafeJsonInts(txt) : txt;
+    const out: HttpJsonResult = parseHttpJsonBody(safeTxt, res.statusCode);
+    if (out.raw === null) {
+      const tag: string = txt === '' ? 'empty' : 'non_json';
+      DiagLog.record('NET', methodTag + ' ' + DiagLog.cleanUrl(url) + ' http=' + String(res.statusCode) + ' ' + tag);
+    } else if (!out.ok) {
+      DiagLog.record('NET', methodTag + ' ' + DiagLog.cleanUrl(url) + ' http=' + String(res.statusCode) +
+        ' code=' + String(out.code) + ' ' + out.message);
+    }
+    return out;
+  }
+
+  private static handleJsonCatch(methodTag: string, url: string, err: Object): HttpJsonResult {
+    const msg: string = formatHttpCatchError(err);
+    DiagLog.record('NET', methodTag + ' ' + DiagLog.cleanUrl(url) + ' err=' + msg);
+    return { ok: false, statusCode: 0, code: -1, message: msg, raw: null };
+  }
+
   static async getJson(
     urlOrPath: string,
     params?: Record<string, string>,
@@ -906,29 +1025,9 @@ export class BiliHttp {
       if (!guestMode && !noCookie) {
         BiliHttp.captureResponseCookies(res, url);
       }
-      const txt: string = BiliHttp.decodeResponseText(res);
-      if (txt === '') {
-        DiagLog.record('NET', 'GET ' + DiagLog.cleanUrl(url) + ' http=' + String(res.statusCode) + ' empty');
-        return { ok: false, statusCode: res.statusCode, code: -1, message: '空响应', raw: null };
-      }
-      const safeTxt: string = preserveBigInt ? BiliHttp.quoteUnsafeJsonInts(txt) : txt;
-      const parsed = JSON.parse(safeTxt) as Record<string, Object>;
-      const codeNum: number = typeof parsed['code'] === 'number' ? (parsed['code'] as number) : 0;
-      const msg: string = String(parsed['message'] ?? parsed['msg'] ?? '');
-      const ok: boolean = res.statusCode >= 200 && res.statusCode < 300 && codeNum === 0;
-      if (!ok) {
-        DiagLog.record('NET', 'GET ' + DiagLog.cleanUrl(url) + ' http=' + String(res.statusCode) + ' code=' + String(codeNum) + ' ' + msg);
-      }
-      return {
-        ok: ok,
-        statusCode: res.statusCode,
-        code: codeNum,
-        message: msg,
-        raw: parsed
-      };
+      return BiliHttp.finalizeJsonResponse('GET', url, res, preserveBigInt);
     } catch (e) {
-      DiagLog.record('NET', 'GET ' + DiagLog.cleanUrl(url) + ' err=' + String(e));
-      return { ok: false, statusCode: 0, code: -1, message: String(e), raw: null };
+      return BiliHttp.handleJsonCatch('GET', url, e as Object);
     }
   }
 
@@ -973,28 +1072,9 @@ export class BiliHttp {
       if (!noCookie) {
         BiliHttp.captureResponseCookies(res, url);
       }
-      const txt: string = BiliHttp.decodeResponseText(res);
-      if (txt === '') {
-        DiagLog.record('NET', 'POST(form) ' + DiagLog.cleanUrl(url) + ' http=' + String(res.statusCode) + ' empty');
-        return { ok: false, statusCode: res.statusCode, code: -1, message: '空响应', raw: null };
-      }
-      const parsed = JSON.parse(txt) as Record<string, Object>;
-      const codeNum: number = typeof parsed['code'] === 'number' ? (parsed['code'] as number) : 0;
-      const msg: string = String(parsed['message'] ?? parsed['msg'] ?? '');
-      const ok: boolean = res.statusCode >= 200 && res.statusCode < 300 && codeNum === 0;
-      if (!ok) {
-        DiagLog.record('NET', 'POST(form) ' + DiagLog.cleanUrl(url) + ' http=' + String(res.statusCode) + ' code=' + String(codeNum) + ' ' + msg);
-      }
-      return {
-        ok: ok,
-        statusCode: res.statusCode,
-        code: codeNum,
-        message: msg,
-        raw: parsed
-      };
+      return BiliHttp.finalizeJsonResponse('POST(form)', url, res);
     } catch (e) {
-      DiagLog.record('NET', 'POST(form) ' + DiagLog.cleanUrl(url) + ' err=' + String(e));
-      return { ok: false, statusCode: 0, code: -1, message: String(e), raw: null };
+      return BiliHttp.handleJsonCatch('POST(form)', url, e as Object);
     }
   }
 
@@ -1020,28 +1100,9 @@ export class BiliHttp {
       const req: rcp.Request = new rcp.Request(url, 'POST', BiliHttp.buildHeaders(merged), body);
       const res: rcp.Response = await BiliHttp.ensureSession().fetch(req);
       BiliHttp.captureResponseCookies(res, url);
-      const txt: string = BiliHttp.decodeResponseText(res);
-      if (txt === '') {
-        DiagLog.record('NET', 'POST(json) ' + DiagLog.cleanUrl(url) + ' http=' + String(res.statusCode) + ' empty');
-        return { ok: false, statusCode: res.statusCode, code: -1, message: '空响应', raw: null };
-      }
-      const parsed = JSON.parse(txt) as Record<string, Object>;
-      const codeNum: number = typeof parsed['code'] === 'number' ? (parsed['code'] as number) : 0;
-      const msg: string = String(parsed['message'] ?? parsed['msg'] ?? '');
-      const ok: boolean = res.statusCode >= 200 && res.statusCode < 300 && codeNum === 0;
-      if (!ok) {
-        DiagLog.record('NET', 'POST(json) ' + DiagLog.cleanUrl(url) + ' http=' + String(res.statusCode) + ' code=' + String(codeNum) + ' ' + msg);
-      }
-      return {
-        ok: ok,
-        statusCode: res.statusCode,
-        code: codeNum,
-        message: msg,
-        raw: parsed
-      };
+      return BiliHttp.finalizeJsonResponse('POST(json)', url, res);
     } catch (e) {
-      DiagLog.record('NET', 'POST(json) ' + DiagLog.cleanUrl(url) + ' err=' + String(e));
-      return { ok: false, statusCode: 0, code: -1, message: String(e), raw: null };
+      return BiliHttp.handleJsonCatch('POST(json)', url, e as Object);
     }
   }
 
@@ -1294,7 +1355,7 @@ export class BiliHttp {
         }
       } catch (e) {
         lastStatus = 0;
-        lastErr = String(e);
+        lastErr = formatHttpCatchError(e as Object);
       }
 
       NetUtil.reportHostFailure(curUrl);
@@ -1356,7 +1417,7 @@ export class BiliHttp {
           }
           lastErr = 'HTTP ' + String(res.statusCode);
         } catch (se) {
-          lastErr = String(se);
+          lastErr = formatHttpCatchError(se as Object);
         }
         DiagLog.record('CACHE', 'dl_stream_fail host=' + NetUtil.extractHost(sUrl) + ' err=' + lastErr.slice(0, 80));
       }
@@ -1513,28 +1574,9 @@ export class BiliHttp {
       const req: rcp.Request = new rcp.Request(url, 'POST', BiliHttp.buildHeaders(hdrs), mergedBuf);
       const res: rcp.Response = await BiliHttp.ensureSession().fetch(req);
       BiliHttp.captureResponseCookies(res, url);
-      const txt: string = BiliHttp.decodeResponseText(res);
-      if (txt === '') {
-        DiagLog.record('NET', 'POST(mp) ' + DiagLog.cleanUrl(url) + ' http=' + String(res.statusCode) + ' empty');
-        return { ok: false, statusCode: res.statusCode, code: -1, message: '空响应', raw: null };
-      }
-      const parsed = JSON.parse(txt) as Record<string, Object>;
-      const codeNum: number = typeof parsed['code'] === 'number' ? (parsed['code'] as number) : 0;
-      const msg: string = String(parsed['message'] ?? parsed['msg'] ?? '');
-      const ok: boolean = res.statusCode >= 200 && res.statusCode < 300 && codeNum === 0;
-      if (!ok) {
-        DiagLog.record('NET', 'POST(mp) ' + DiagLog.cleanUrl(url) + ' http=' + String(res.statusCode) + ' code=' + String(codeNum) + ' ' + msg);
-      }
-      return {
-        ok: ok,
-        statusCode: res.statusCode,
-        code: codeNum,
-        message: msg,
-        raw: parsed
-      };
+      return BiliHttp.finalizeJsonResponse('POST(mp)', url, res);
     } catch (e) {
-      DiagLog.record('NET', 'POST(mp) ' + DiagLog.cleanUrl(url) + ' err=' + String(e));
-      return { ok: false, statusCode: 0, code: -1, message: String(e), raw: null };
+      return BiliHttp.handleJsonCatch('POST(mp)', url, e as Object);
     }
   }
 
