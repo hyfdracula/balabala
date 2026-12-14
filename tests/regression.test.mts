@@ -45,6 +45,15 @@ import {
   revertOptimisticCommentLike,
   toggleIdInList
 } from '../entry/src/main/ets/core/comment/CommentThreadHelpers.ets';
+import {
+  computeLiveAnchorSubtitle,
+  DEFAULT_LIVE_QUALITIES,
+  isLiveDanmakuBlocked,
+  mergeLiveSuperChat,
+  pruneExpiredLiveSuperChats,
+  resolveLiveQualityBadge,
+  resolveLiveQualityOptions
+} from '../entry/src/main/ets/feature/live/LivePlayerHelpers.ets';
 import { PlayerSessionScope, TimerBag, TimerScheduler } from '../entry/src/main/ets/feature/player/PlayerSessionScope.ets';
 import { SafeArea } from '../entry/src/main/ets/common/SafeArea.ets';
 import { StorageKeys } from '../entry/src/main/ets/common/StorageKeys.ets';
@@ -1870,5 +1879,63 @@ describe('22. PlaybackTransport & SystemMediaBridge state machines (Dolby/HDR, P
     assert.equal(resolveAvSessionSkipIntervalMs(15, 10), 15000);
     assert.equal(resolveAvSessionSkipIntervalMs(15000, 10), 15000);
     assert.equal(resolveAvSessionSkipIntervalMs(undefined, 30), 30000);
+  });
+});
+
+// ============================================================================
+// Suite 23: LivePlayerPage Decoupling & LivePlayerHelpers Pure Logic
+// ============================================================================
+describe('Suite 23: LivePlayerPage Decoupling & LivePlayerHelpers', () => {
+  it('resolves live quality options, badges, danmaku filters, SC lifecycle, and anchor subtitles', () => {
+    assert.deepEqual(resolveLiveQualityOptions([]), DEFAULT_LIVE_QUALITIES);
+    const custom = [{ qn: 10000, desc: '原画PRO' }, { qn: 250, desc: '超清' }];
+    assert.deepEqual(resolveLiveQualityOptions(custom), custom);
+    assert.equal(resolveLiveQualityBadge(custom, 10000), '原画PRO');
+    assert.equal(resolveLiveQualityBadge(custom, 400), '蓝光');
+    assert.equal(resolveLiveQualityBadge([], 30000), '杜比');
+
+    const dm = { id: '1', uid: 7788, uname: 'test', content: '买一送一 广告', colorHex: '#FFFFFF' };
+    assert.equal(isLiveDanmakuBlocked(dm, ['广告'], []), true);
+    assert.equal(isLiveDanmakuBlocked(dm, [], ['live_7788']), true);
+    assert.equal(isLiveDanmakuBlocked({ ...dm, isSelf: true }, ['广告'], ['live_7788']), false, 'self danmaku is never blocked');
+    assert.equal(isLiveDanmakuBlocked(dm, ['无关'], ['live_9999']), false);
+
+    const dismissed = new Set<string>(['sc_ban']);
+    const sc1 = { id: 'sc_1', uname: 'A', uid: 1, face: '', price: 30, message: 'hi', bgColor: '#2A60B2', timeSec: 60 };
+    const scBan = { ...sc1, id: 'sc_ban' };
+    const sc2 = { ...sc1, id: 'sc_2', price: 100 };
+    const m0 = mergeLiveSuperChat([], scBan, 1000, dismissed);
+    assert.equal(m0.length, 0, 'dismissed SC is ignored');
+    const m1 = mergeLiveSuperChat([], sc1, 1000, dismissed, 8000, 2);
+    assert.equal(m1.length, 1);
+    assert.equal(m1[0].expiresAtMs, 9000);
+    const m2 = mergeLiveSuperChat(m1, sc2, 2000, dismissed, 8000, 2);
+    assert.deepEqual(m2.map((x) => x.id), ['sc_2', 'sc_1']);
+    assert.deepEqual(pruneExpiredLiveSuperChats(m2, 9500).map((x) => x.id), ['sc_2']);
+
+    assert.equal(computeLiveAnchorSubtitle('英雄联盟', 125000, '冲分', '主播A', 123), '英雄联盟 · 12.5万粉丝');
+    assert.equal(computeLiveAnchorSubtitle('', -1, '深夜电台', '主播A', 123), '深夜电台');
+    assert.equal(computeLiveAnchorSubtitle('', -1, '主播A', '主播A', 123), '点击查看主播个人主页');
+    assert.equal(computeLiveAnchorSubtitle('', -1, '', '', 0), '正在加载主播信息...');
+  });
+
+  it('enforces PlayerPage/LivePlayerPage decoupling and Index route dispatch invariants', () => {
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const indexSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/pages/Index.ets'), 'utf8');
+
+    assert.equal(playerSrc.includes('LiveWsClient'), false, 'PlayerPage must not import LiveWsClient');
+    assert.equal(playerSrc.includes('PlayerLivePanelView'), false, 'PlayerPage must not render PlayerLivePanelView');
+    assert.equal(playerSrc.includes('PlayerLiveSuperChatBanner'), false, 'PlayerPage must not render PlayerLiveSuperChatBanner');
+    assert.equal(playerSrc.includes('PlayerFansMedalSheetView'), false, 'PlayerPage must not render PlayerFansMedalSheetView');
+
+    assert.equal(indexSrc.includes("import { LivePlayerPage } from '../feature/live/LivePlayerPage';"), true, 'Index must import LivePlayerPage');
+    assert.equal(indexSrc.includes('LivePlayerPage({ param: param as PlayerRouteParam })'), true, 'Index must dispatch isLive to LivePlayerPage');
+
+    assert.equal(liveSrc.includes('new PlayerSessionScope()'), true, 'LivePlayerPage must manage timers via PlayerSessionScope');
+    assert.equal(/\bset(?:Timeout|Interval)\s*\(/.test(liveSrc), false, 'LivePlayerPage must not use raw setTimeout/setInterval');
+    for (const anchor of ['live_player_more_btn', 'player_fs_toggle_btn_live', 'live_play_pause_btn', 'live_player_back_btn', 'live_fs_anchor_pill']) {
+      assert.equal(liveSrc.includes(`'${anchor}'`), true, `LivePlayerPage missing QA anchor: ${anchor}`);
+    }
   });
 });

@@ -75,13 +75,8 @@ import {
   CommentJumpLink,
   CommentJumpTarget,
   DanmakuItem,
-  FansMedalItem,
   FavFolderItem,
   InAppPipPayload,
-  LiveDanmakuMsg,
-  LivePlayInfo,
-  LiveQualityOption,
-  LiveSuperChatMsg,
   OfflineCacheFolder,
   OfflineHubRouteParam,
   PlayerRouteParam,
@@ -107,7 +102,6 @@ import { AiClientApi, ASR_LOCAL_TRACK_ID, AsrCachedSubtitleRecord, AsrTranscribe
 import {
   BiliUserApi,
   FavFoldersResult,
-  LiveRoomBrief,
   OwnerCardStats,
   RepostVideoResult,
   UpCollectionItem,
@@ -123,7 +117,6 @@ import {
   DealFavoriteResult,
   isDolbyVisionQuality,
   isHdrQuality,
-  liveQualityLabelOf,
   PlayerV2Meta,
   qualityBadgeText,
   qualityLabelOf,
@@ -142,7 +135,6 @@ import { DanmakuHitBridge, DanmakuOverlay } from '../../core/danmaku/DanmakuOver
 import {
   DanmakuPrefsSnapshot,
   danmakuEffectiveArea,
-  danmakuIsLiveMessageBlocked,
   danmakuPrefsFromSettings,
   danmakuWithBlockedHash,
   danmakuWithBlockedWord,
@@ -170,7 +162,6 @@ import {
   toggleIdInList
 } from '../../core/comment/CommentThreadHelpers';
 import { HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
-import { LiveWsClient } from '../../core/live/LiveWsClient';
 import { BiliHttp, StreamDownloadResult } from '../../core/net/BiliHttp';
 import { avToBv, bvToAv } from '../../core/net/Md5';
 import { CompactNetworkKind, CompactNetworkStatus, NetUtil } from '../../core/net/NetUtil';
@@ -323,7 +314,6 @@ import {
   PlayerCoinSheetView,
   PlayerDownloadSheetView,
   PlayerEpisodeListSheetView,
-  PlayerFansMedalSheetView,
   PlayerFavPickSheetView,
   PlayerNoteSheetView,
   PlayerQualitySheetView,
@@ -332,7 +322,6 @@ import {
 } from './PlayerMediaSheets';
 import { PlayerSponsorSheetView } from './PlayerSponsorSheet';
 import { PlayerMoreOptionsSheetView } from './PlayerMoreOptionsSheet';
-import { PlayerLivePanelView, PlayerLiveSuperChatBanner } from './PlayerLiveView';
 import { PlayerCommentTabView } from './PlayerCommentTab';
 import { PlayerIntroTabView, PlayerRelatedTabView } from './PlayerIntroTab';
 import { PlayerAiTabView } from './PlayerAiTab';
@@ -627,20 +616,6 @@ export struct PlayerPage {
   private asrManualInFlight: Promise<SubtitleCue[]> | null = null;
   private userPickedSubtitleManually: boolean = false;
   private lastSubtitlePref: string = PrefsStore.settings().subtitlePref;
-  // 直播间实时 WebSocket 弹幕 / SC / 粉丝牌状态（对齐 PiliNara）
-  @State private liveDanmakus: LiveDanmakuMsg[] = [];
-  @State private liveSuperChats: LiveSuperChatMsg[] = [];
-  @State private livePopularity: number = 0;
-  @State private liveWsConnected: boolean = false;
-  @State private liveWsStatus: string = '正在连接弹幕...';
-  @State private liveChatDraft: string = '';
-  @State private liveEmoteOpen: boolean = false;
-  @State private liveColorBarOpen: boolean = false;
-  @State private liveChatAutoScroll: boolean = true;
-  @State private liveChatUnread: number = 0;
-  @State private pickedLiveMsg: LiveDanmakuMsg | null = null;
-  @State private liveScBannerDismissedId: string = '';
-  private liveScDismissedIds: Set<string> = new Set<string>();
   @State private ownerCollections: UpCollectionItem[] = [];
   @State private ownerHasLiveReplay: boolean = false;
   @State private matchedSeriesTitle: string = '';
@@ -648,20 +623,6 @@ export struct PlayerPage {
   private matchedSeriesCollection: UpCollectionItem | null = null;
   private ownerCollectionsMid: number = 0;
   private ownerCollectionsSeq: number = 0;
-  private lastLiveSentText: string = '';
-  private lastLiveSentAtMs: number = 0;
-  private liveHistoryLoadedRoomId: number = 0;
-  @State private liveQualities: LiveQualityOption[] = [];
-  @State private currentLiveQn: number = 150;
-  @State private liveAnchorMid: number = 0;
-  @State private liveAnchorName: string = '';
-  @State private liveAnchorFace: string = '';
-  @State private liveRoomTitle: string = '';
-  @State private liveRoomCover: string = '';
-  @State private liveAreaName: string = '';
-  private liveMetaLoadedRoomId: number = 0;
-  @State private fansMedals: FansMedalItem[] = [];
-  @State private medalSheetOpen: boolean = false;
   @State private commentEmoteOpen: boolean = false;
   @State private subEmoteOpen: boolean = false;
   @State private viewPoints: VideoViewPoint[] = [];
@@ -947,16 +908,6 @@ export struct PlayerPage {
   private fsSwipeAlreadyTriggered: boolean = false;
   private portraitQualityBeforeFs: number = 0;
   private qualitySwitchSeq: number = 0;
-  private liveWs: LiveWsClient | null = null;
-  private liveRealRoomId: number = 0;
-  private liveClockStartMs: number = 0;
-  private liveEosReconnectCount: number = 0;
-  private liveChatScroller: Scroller = new Scroller();
-  private liveDanmakuBatch: LiveDanmakuMsg[] = [];
-  private liveChatLastEndIdx: number = -1;
-  private liveChatScrollingUp: boolean = false;
-  private lastLiveChatSmoothScrollMs: number = 0;
-  private lastLivePopUpdateTs: number = 0;
   private pageActive: boolean = true;
   private appBackgrounded: boolean = false;
   private willHideNavPending: boolean = false;
@@ -1568,7 +1519,6 @@ export struct PlayerPage {
           this.firstFrameReady = true;
           this.isBuffering = false;
           this.playError = '';
-          this.liveEosReconnectCount = 0;
           if (this.videoCollapsed && !this.videoCollapsedKeepWhilePlaying) {
             this.setVideoCollapsed(false, true);
           }
@@ -1582,7 +1532,6 @@ export struct PlayerPage {
         this.firstFrameReady = true;
         this.isBuffering = false;
         this.playError = '';
-        this.liveEosReconnectCount = 0;
         this.flushPendingSecondaryLoads();
         this.scheduleNextItemPrewarm(this.currentBvid, this.currentCid);
       },
@@ -1644,20 +1593,6 @@ export struct PlayerPage {
         this.controlsVisible = true;
         this.syncKeepScreenOnState(false);
         this.syncAutoSystemPiP();
-        // 直播流严禁执行单集循环 seek(0)，偶发断流 EOS 自动拉最新线路重连（最多 2 次）
-        if (this.param.isLive === true) {
-          if (this.isPlaybackPermitted() && this.liveEosReconnectCount < 2) {
-            this.liveEosReconnectCount += 1;
-            this.isBuffering = true;
-            void this.refreshActiveStreamForRecovery(0).then((ok: boolean) => {
-              if (!ok && !this.pageDisposed) {
-                this.isBuffering = false;
-                this.playError = '直播流已中断，点击重试刷新';
-              }
-            });
-          }
-          return;
-        }
         if (this.sleepModeMin === -1) {
           this.sleepModeMin = 0;
           Toast.info('定时关闭：当前视频已播完，已停止连播');
@@ -1709,19 +1644,19 @@ export struct PlayerPage {
       onRefreshStream: (resumeMs: number): Promise<boolean> => {
         return this.refreshActiveStreamForRecovery(resumeMs);
       },
-      onPlayNext: this.param.isLive === true ? undefined : () => {
+      onPlayNext: () => {
         this.handleExternalPlayNext();
       },
-      onPlayPrevious: this.param.isLive === true ? undefined : () => {
+      onPlayPrevious: () => {
         this.handleExternalPlayPrevious();
       },
-      onFastForward: this.param.isLive === true ? undefined : (deltaMs: number) => {
+      onFastForward: (deltaMs: number) => {
         this.handleExternalRelativeSeek(deltaMs);
       },
-      onRewind: this.param.isLive === true ? undefined : (deltaMs: number) => {
+      onRewind: (deltaMs: number) => {
         this.handleExternalRelativeSeek(-deltaMs);
       },
-      onExternalSeek: this.param.isLive === true ? undefined : (targetMs: number) => {
+      onExternalSeek: (targetMs: number) => {
         this.handleExternalSeekCommand(targetMs);
       }
     };
@@ -1742,11 +1677,8 @@ export struct PlayerPage {
       initQn = 125;
     }
     this.currentQuality = initQn;
-    this.currentLiveQn = cfg.liveQuality > 0 ? cfg.liveQuality : 150;
     this.syncDanmakuStateFromPrefs();
-    this.playbackSpeed = this.param.isLive === true
-      ? 1.0
-      : (cfg.defaultPlaybackSpeed > 0 ? cfg.defaultPlaybackSpeed : 1.0);
+    this.playbackSpeed = cfg.defaultPlaybackSpeed > 0 ? cfg.defaultPlaybackSpeed : 1.0;
     this.dmHitBridge.setPlaybackSpeed(this.playbackSpeed);
     this.descExpanded = cfg.defaultExpandDesc;
     this.commentSortMode = cfg.defaultCommentSort === 2 ? 2 : 3;
@@ -2007,20 +1939,6 @@ export struct PlayerPage {
       // 立即在 aboutToAppear 阶段并行启动播放器会话（不阻塞等待 XComponent.onLoad 动画完毕，surface 就绪即刻 prepare）
       this.initialSessionBooted = true;
       void this.loadVideoSession(this.currentBvid, this.currentCid, this.currentAid);
-    } else if (this.param.isLive === true && (this.param.roomId ?? 0) > 0) {
-      this.liveAnchorMid = this.param.ownerMid > 0 ? Math.floor(this.param.ownerMid) : 0;
-      this.liveAnchorName = this.param.ownerName;
-      this.liveAnchorFace = this.param.ownerFace;
-      this.liveRoomTitle = this.param.title;
-      this.liveRoomCover = this.param.cover;
-      this.liveAreaName = '';
-      if (this.liveAnchorMid > 0) {
-        this.requestOwnerCardStats(this.liveAnchorMid);
-        this.requestOwnerCollections(this.liveAnchorMid);
-      }
-      // 直播间同样在 aboutToAppear 阶段提前并行拉取直播流与 WS 弹幕，Surface 就绪后立即 prepare 提速起播
-      this.initialSessionBooted = true;
-      void this.startLivePlayback(this.param.roomId!, false, false);
     }
     this.scheduleAutoHideControls();
   }
@@ -2234,11 +2152,6 @@ export struct PlayerPage {
     this.switchingVideoSession = false;
     this.restoredRelatedBvid = '';
     this.resetPreviewShotState(true);
-    if (this.liveWs !== null) {
-      this.liveWs.disconnect();
-      this.liveWs = null;
-    }
-    this.clearLiveDanmakuBatch();
     this.gestureHud.disposeTimers();
     this.vrCtrl.detach();
     this.stopTripleCharge();
@@ -2576,9 +2489,7 @@ export struct PlayerPage {
   }
 
   private resolvedStageCover(): string {
-    const raw: string = this.param.isLive === true
-      ? this.resolvedLiveRoomCover()
-      : (this.detail !== null && this.detail.cover !== '' ? this.detail.cover : this.param.cover);
+    const raw: string = this.detail !== null && this.detail.cover !== '' ? this.detail.cover : this.param.cover;
     if (raw === '') {
       return '';
     }
@@ -2630,9 +2541,7 @@ export struct PlayerPage {
       this.playError = '';
       const ok: boolean = ctrl.play();
       if (!ok) {
-        if (this.param.isLive === true && this.param.roomId !== undefined) {
-          void this.startLivePlayback(this.param.roomId, true, false);
-        } else if (this.detail !== null && this.detail.isBangumi === true) {
+        if (this.detail !== null && this.detail.isBangumi === true) {
           void this.loadBangumiSession(this.detail.seasonId ?? (this.param.seasonId ?? 0), this.currentEpId, this.currentAid);
         } else if (this.currentBvid !== '') {
           void this.loadVideoSession(this.currentBvid, this.currentCid, this.currentAid);
@@ -3407,7 +3316,7 @@ export struct PlayerPage {
    * 立即清空旧视频/番剧/直播会话与 Hero 残留态，按新参数重新初始化、重绑 XComponent Surface 并加载目标内容。
    */
   private reconcileReusedRouteParam(incoming: PlayerRouteParam | null | undefined): boolean {
-    if (incoming === null || incoming === undefined || this.pageDisposed) {
+    if (incoming === null || incoming === undefined || incoming.isLive === true || this.pageDisposed) {
       return false;
     }
     const nextSig: string = playerRouteSignature(incoming);
@@ -3454,11 +3363,6 @@ export struct PlayerPage {
     this.clearPendingSecondaryLoads();
     this.resetPreviewShotState(true);
     this.commentCtrl.invalidateAllScopes();
-    if (this.liveWs !== null) {
-      this.liveWs.disconnect();
-      this.liveWs = null;
-    }
-    this.clearLiveDanmakuBatch();
     if (this.avCtrl === null || this.avCtrl.isDisposed()) {
       this.ensureLiveAvCtrl();
     } else {
@@ -3494,10 +3398,6 @@ export struct PlayerPage {
     this.detail = null;
     this.related = [];
     this.streamBundle = null;
-    this.liveSuperChats = [];
-    this.liveScBannerDismissedId = '';
-    this.liveScDismissedIds.clear();
-    this.clearLiveScExpireTimer();
     this.liked = false;
     this.coined = false;
     this.coinedCount = 0;
@@ -3578,18 +3478,6 @@ export struct PlayerPage {
 
     if (incoming.isBangumi === true && ((incoming.seasonId ?? 0) > 0 || (incoming.epId ?? 0) > 0)) {
       void this.loadBangumiSession(incoming.seasonId ?? 0, incoming.epId ?? 0);
-    } else if (incoming.isLive === true && (incoming.roomId ?? 0) > 0) {
-      this.liveAnchorMid = incoming.ownerMid > 0 ? Math.floor(incoming.ownerMid) : 0;
-      this.liveAnchorName = incoming.ownerName;
-      this.liveAnchorFace = incoming.ownerFace;
-      this.liveRoomTitle = incoming.title;
-      this.liveRoomCover = incoming.cover;
-      this.liveAreaName = '';
-      if (this.liveAnchorMid > 0) {
-        this.requestOwnerCardStats(this.liveAnchorMid);
-        this.requestOwnerCollections(this.liveAnchorMid);
-      }
-      void this.startLivePlayback(incoming.roomId!, false, false);
     } else if (this.currentBvid !== '') {
       void this.loadVideoSession(this.currentBvid, this.currentCid, this.currentAid);
     }
@@ -3667,32 +3555,6 @@ export struct PlayerPage {
     const sessionSeq: number = this.videoSessionSeq;
     const ctrl: AvPlayerController = this.avCtrl;
     const targetQn: number = this.currentQuality > 0 ? this.currentQuality : 80;
-
-    if (this.param.isLive === true && (this.param.roomId ?? 0) > 0) {
-      const targetLiveQn: number = this.currentLiveQn > 0 ? this.currentLiveQn : PrefsStore.settings().liveQuality;
-      const liveInfo: LivePlayInfo = await BiliVideoApi.fetchLivePlayInfo(this.param.roomId!, targetLiveQn);
-      if (!this.isPlaybackPermitted() || sessionSeq !== this.videoSessionSeq || this.avCtrl !== ctrl) {
-        return false;
-      }
-      if (liveInfo.roomId > 0) {
-        this.liveRealRoomId = liveInfo.roomId;
-      }
-      if (liveInfo.qualities.length > 0) {
-        this.liveQualities = liveInfo.qualities;
-      }
-      if (liveInfo.currentQn > 0) {
-        this.currentLiveQn = liveInfo.currentQn;
-      }
-      const urls: string[] = [];
-      for (let i = 0; i < liveInfo.candidates.length; i++) {
-        urls.push(liveInfo.candidates[i].url);
-      }
-      if (urls.length === 0) {
-        return false;
-      }
-      await ctrl.loadLiveStream(urls, true, true);
-      return true;
-    }
 
     const bvid: string = this.currentBvid;
     const cid: number = this.currentCid;
@@ -4508,7 +4370,6 @@ export struct PlayerPage {
       this.dmListSheetOpen ||
       this.moreSheetOpen ||
       this.commentComposeOpen ||
-      this.medalSheetOpen ||
       this.castSheetOpen ||
       this.downloadSheetOpen ||
       this.sponsorSheetOpen ||
@@ -4600,10 +4461,6 @@ export struct PlayerPage {
     }
     if (this.castSheetOpen) {
       this.castSheetOpen = false;
-      return true;
-    }
-    if (this.medalSheetOpen) {
-      this.medalSheetOpen = false;
       return true;
     }
     return false;
@@ -5370,144 +5227,6 @@ export struct PlayerPage {
     }
   }
 
-  private resolvedLiveAnchorMid(): number {
-    if (this.liveAnchorMid > 0) {
-      return this.liveAnchorMid;
-    }
-    return this.param.ownerMid > 0 ? Math.floor(this.param.ownerMid) : 0;
-  }
-
-  private resolvedLiveAnchorName(): string {
-    if (this.liveAnchorName !== '') {
-      return this.liveAnchorName;
-    }
-    if (this.param.ownerName !== '') {
-      return this.param.ownerName;
-    }
-    const mid: number = this.resolvedLiveAnchorMid();
-    return mid > 0 ? ('UID ' + mid) : '直播主播';
-  }
-
-  private resolvedLiveAnchorFace(): string {
-    return this.liveAnchorFace !== '' ? this.liveAnchorFace : this.param.ownerFace;
-  }
-
-  private resolvedLiveRoomTitle(): string {
-    if (this.liveRoomTitle !== '') {
-      return this.liveRoomTitle;
-    }
-    return this.param.title;
-  }
-
-  private resolvedLiveRoomCover(): string {
-    return this.liveRoomCover !== '' ? this.liveRoomCover : this.param.cover;
-  }
-
-  private liveAnchorSubtitleText(): string {
-    const parts: string[] = [];
-    if (this.liveAreaName !== '') {
-      parts.push(this.liveAreaName);
-    }
-    if (this.ownerFans >= 0) {
-      parts.push(Format.count(this.ownerFans) + '粉丝');
-    }
-    if (parts.length > 0) {
-      return parts.join(' · ');
-    }
-    const roomTitle: string = this.resolvedLiveRoomTitle().trim();
-    if (roomTitle !== '' && roomTitle !== this.resolvedLiveAnchorName()) {
-      return roomTitle;
-    }
-    return this.resolvedLiveAnchorMid() > 0 ? '点击查看主播个人主页' : '正在加载主播信息...';
-  }
-
-  private openLiveAnchorSpace(preferLiveReplay: boolean = false): void {
-    const mid: number = this.resolvedLiveAnchorMid();
-    if (mid <= 0) {
-      Toast.info('正在加载主播信息，请稍候重试');
-      const rid: number = this.liveRealRoomId > 0 ? this.liveRealRoomId : (this.param.roomId ?? 0);
-      if (rid > 0) {
-        void this.loadLiveRoomMeta(rid, 0, this.videoSessionSeq, true);
-      }
-      return;
-    }
-    Haptics.tap();
-    this.moreSheetOpen = false;
-    const upParam: UpSpaceRouteParam = {
-      mid: mid,
-      name: this.resolvedLiveAnchorName(),
-      face: this.resolvedLiveAnchorFace(),
-      initialTab: preferLiveReplay ? 'collection' : undefined,
-      preferLiveReplay: preferLiveReplay ? true : undefined
-    };
-    if (this.isFullscreen) {
-      this.isFullscreen = false;
-      this.infoPanelMounted = true;
-      this.panelFsOpacity = 1;
-      void SafeArea.setFullscreenPlayer(false, false, false, true);
-    }
-    this.stack.pushPathByName('up_space', upParam);
-  }
-
-  private async loadLiveRoomMeta(
-    roomId: number,
-    fallbackUid: number = 0,
-    sessionSeq: number = this.videoSessionSeq,
-    force: boolean = false
-  ): Promise<LiveRoomBrief | null> {
-    if (roomId <= 0) {
-      return null;
-    }
-    if (!force && this.liveMetaLoadedRoomId === roomId &&
-      this.liveAnchorMid > 0 && this.liveAnchorName !== '' && this.liveAnchorFace !== '') {
-      return null;
-    }
-    const brief: LiveRoomBrief | null = await BiliUserApi.fetchLiveRoomBrief(roomId);
-    if (this.pageDisposed || sessionSeq !== this.videoSessionSeq) {
-      return null;
-    }
-    if (brief !== null) {
-      this.liveMetaLoadedRoomId = brief.roomId > 0 ? brief.roomId : roomId;
-      if (brief.roomId > 0 && this.liveRealRoomId <= 0) {
-        this.liveRealRoomId = brief.roomId;
-      }
-      if (brief.ownerMid > 0) {
-        this.liveAnchorMid = Math.floor(brief.ownerMid);
-      }
-      if (brief.ownerName !== '') {
-        this.liveAnchorName = brief.ownerName;
-      }
-      if (brief.ownerFace !== '') {
-        this.liveAnchorFace = brief.ownerFace;
-      }
-      if (brief.title !== '') {
-        this.liveRoomTitle = brief.title;
-      }
-      if (brief.cover !== '') {
-        this.liveRoomCover = brief.cover;
-      }
-      if (brief.areaName !== '') {
-        this.liveAreaName = brief.areaName;
-      }
-    } else if (fallbackUid > 0 && this.liveAnchorMid <= 0) {
-      this.liveAnchorMid = Math.floor(fallbackUid);
-    }
-    const resolvedMid: number = this.resolvedLiveAnchorMid();
-    if (resolvedMid > 0) {
-      this.requestOwnerCardStats(resolvedMid);
-      this.requestOwnerCollections(resolvedMid);
-    }
-    if (this.avCtrl !== null) {
-      this.avCtrl.setMetadata(
-        this.resolvedLiveRoomTitle(),
-        this.resolvedLiveAnchorName(),
-        this.resolvedLiveRoomCover(),
-        0
-      );
-    }
-    return brief;
-  }
-
   private requestOwnerCardStats(mid: number, force: boolean = false): void {
     if (!Number.isFinite(mid) || mid <= 0) {
       return;
@@ -5533,18 +5252,7 @@ export struct PlayerPage {
       if (stats === null) {
         return;
       }
-      if (this.param.isLive === true) {
-        const curLiveMid: number = this.resolvedLiveAnchorMid();
-        if (curLiveMid > 0 && curLiveMid !== cleanMid) {
-          return;
-        }
-        if (this.liveAnchorName === '' && stats.name !== undefined && stats.name !== '') {
-          this.liveAnchorName = stats.name;
-        }
-        if (this.liveAnchorFace === '' && stats.face !== undefined && stats.face !== '') {
-          this.liveAnchorFace = stats.face;
-        }
-      } else if (this.detail !== null && (this.detail.isBangumi === true || (this.detail.ownerMid > 0 && this.detail.ownerMid !== cleanMid))) {
+      if (this.detail !== null && (this.detail.isBangumi === true || (this.detail.ownerMid > 0 && this.detail.ownerMid !== cleanMid))) {
         return;
       }
       this.ownerStatsMid = cleanMid;
@@ -6284,10 +5992,6 @@ export struct PlayerPage {
       return Math.min(cap, Math.max(this.controlsVisible ? 104 : 62, dynamicAvoid));
     }
     return this.controlsVisible ? 52 : 10;
-  }
-
-  private isLiveMsgBlocked(msg: LiveDanmakuMsg): boolean {
-    return danmakuIsLiveMessageBlocked(this.dmPrefs, msg.isSelf === true, msg.uid, msg.content);
   }
 
   private saveDanmakuPrefs(): void {
@@ -7725,9 +7429,7 @@ export struct PlayerPage {
       });
       return;
     }
-    const mid: number = this.param.isLive === true
-      ? this.resolvedLiveAnchorMid()
-      : (this.detail !== null ? this.detail.ownerMid : this.param.ownerMid);
+    const mid: number = this.detail !== null ? this.detail.ownerMid : this.param.ownerMid;
     if (mid <= 0) {
       return;
     }
@@ -7741,7 +7443,7 @@ export struct PlayerPage {
         }
         if (next) {
           Haptics.success();
-          Toast.ok(this.param.isLive === true ? '已关注主播' : '已关注 UP 主');
+          Toast.ok('已关注 UP 主');
         } else {
           Haptics.soft();
           Toast.info('已取消关注');
@@ -8418,10 +8120,7 @@ export struct PlayerPage {
       }
       this.syncAutoSystemPiP();
     }
-    if (this.param.isLive === true && this.param.roomId !== undefined && this.param.roomId > 0 && !this.initialSessionBooted) {
-      this.initialSessionBooted = true;
-      await this.startLivePlayback(this.param.roomId, false, false);
-    } else if (this.param.isBangumi === true && ((this.param.seasonId ?? 0) > 0 || (this.param.epId ?? 0) > 0) && !this.initialSessionBooted) {
+    if (this.param.isBangumi === true && ((this.param.seasonId ?? 0) > 0 || (this.param.epId ?? 0) > 0) && !this.initialSessionBooted) {
       this.initialSessionBooted = true;
       await this.loadBangumiSession(this.param.seasonId ?? 0, this.param.epId ?? 0);
     } else if (this.currentBvid !== '' && !this.initialSessionBooted) {
@@ -8837,586 +8536,8 @@ export struct PlayerPage {
     });
   }
 
-  private liveQualityOptions(): LiveQualityOption[] {
-    if (this.liveQualities.length > 0) {
-      return this.liveQualities;
-    }
-    const defaults: LiveQualityOption[] = [
-      { qn: 10000, desc: '原画' },
-      { qn: 400, desc: '蓝光' },
-      { qn: 250, desc: '超清' },
-      { qn: 150, desc: '高清' },
-      { qn: 80, desc: '流畅' }
-    ];
-    return defaults;
-  }
-
-  private liveQualityBadgeText(): string {
-    for (let i = 0; i < this.liveQualities.length; i++) {
-      if (this.liveQualities[i].qn === this.currentLiveQn && this.liveQualities[i].desc !== '') {
-        return this.liveQualities[i].desc;
-      }
-    }
-    return liveQualityLabelOf(this.currentLiveQn);
-  }
-
-  private async recordLiveWatchHistory(
-    roomId: number,
-    liveStatus: number,
-    prefetchedMetaTask: Promise<LiveRoomBrief | null> | null = null
-  ): Promise<void> {
-    if (roomId <= 0 || PrefsStore.settings().incognitoMode) {
-      return;
-    }
-    void BiliUserApi.reportLiveRoomEntry(roomId);
-    let brief: LiveRoomBrief | null = prefetchedMetaTask !== null ? await prefetchedMetaTask : null;
-    let title: string = this.resolvedLiveRoomTitle();
-    let cover: string = this.resolvedLiveRoomCover();
-    let ownerName: string = this.liveAnchorName !== '' ? this.liveAnchorName : this.param.ownerName;
-    let ownerMid: number = this.resolvedLiveAnchorMid();
-    let ownerFace: string = this.resolvedLiveAnchorFace();
-    let areaName: string = this.liveAreaName !== '' ? this.liveAreaName : '直播';
-    let resolvedStatus: number = liveStatus;
-    if (brief === null && (title === '' || title === ('直播间 ' + roomId) || cover === '' || ownerName === '' || ownerMid <= 0 || ownerFace === '')) {
-      brief = await BiliUserApi.fetchLiveRoomBrief(roomId);
-    }
-    if (brief !== null) {
-      if (brief.title !== '') {
-        title = brief.title;
-      }
-      if (brief.cover !== '') {
-        cover = brief.cover;
-      }
-      if (brief.ownerName !== '') {
-        ownerName = brief.ownerName;
-      }
-      if (brief.ownerMid > 0) {
-        ownerMid = brief.ownerMid;
-      }
-      if (brief.ownerFace !== '') {
-        ownerFace = brief.ownerFace;
-      }
-      if (brief.areaName !== '') {
-        areaName = brief.areaName;
-      }
-      resolvedStatus = brief.liveStatus;
-    }
-    const nowSec: number = Math.floor(Date.now() / 1000);
-    PrefsStore.pushLocalHistory({
-      id: 'local_live_' + roomId,
-      bvid: '',
-      aid: roomId,
-      cid: 0,
-      title: title !== '' ? title : ('直播间 ' + roomId),
-      cover: cover,
-      ownerName: ownerName,
-      ownerMid: ownerMid,
-      ownerFace: ownerFace,
-      viewCount: 0,
-      danmakuCount: 0,
-      likeCount: 0,
-      duration: 0,
-      pubdate: nowSec,
-      tname: areaName,
-      badgeText: resolvedStatus === 1 ? '直播中' : (resolvedStatus === 2 ? '轮播中' : '未开播'),
-      isLive: true,
-      roomId: roomId,
-      progressSec: 0,
-      historyBusiness: 'live',
-      liveStatus: resolvedStatus
-    });
-    AppStorage.setOrCreate('mineAssetsTick', Date.now());
-    AppStorage.setOrCreate('mineHistoryTick', Date.now());
-  }
-
-  private async switchLiveQuality(qn: number): Promise<void> {
-    this.qualitySheetOpen = false;
-    const rid: number = this.liveRealRoomId > 0 ? this.liveRealRoomId : (this.param.roomId ?? 0);
-    if (rid <= 0 || qn <= 0) {
-      return;
-    }
-    this.currentLiveQn = qn;
-    Haptics.tick();
-    Toast.info('切换直播画质：' + this.liveQualityBadgeText());
-    await this.startLivePlayback(rid, true, true);
-  }
-
-  private async startLivePlayback(roomId: number, forceRebuild: boolean = false, keepWs: boolean = false): Promise<void> {
-    const sessionSeq: number = this.sessionScope.nextSession();
-    this.videoSessionSeq = sessionSeq;
-    const adoptingLive: boolean = this.adoptedFromInAppPip && !forceRebuild;
-    this.adoptedFromInAppPip = false;
-    if (!adoptingLive) {
-      this.ensureLiveAvCtrl();
-    }
-    if (!adoptingLive) {
-      this.isBuffering = true;
-      this.firstFrameReady = false;
-      this.syncHdrDisplayState(false);
-    }
-    this.playError = '';
-    this.resetVrForVideoSwitch();
-    this.liveEosReconnectCount = 0;
-    if (!adoptingLive && this.avCtrl !== null) {
-      this.avCtrl.abortCurrentLoad();
-    }
-    if (!keepWs || this.liveWs === null) {
-      this.liveRealRoomId = roomId;
-      this.clearLiveDanmakuBatch();
-      this.lastLivePopUpdateTs = 0;
-      this.liveDanmakus = [];
-      this.liveSuperChats = [];
-      this.danmakus = [];
-      this.dmHitBridge.setItems([]);
-      this.liveChatAutoScroll = true;
-      this.liveChatUnread = 0;
-      this.liveChatLastEndIdx = -1;
-      this.liveChatScrollingUp = false;
-      this.lastLiveChatSmoothScrollMs = 0;
-      this.pickedLiveMsg = null;
-      this.liveScBannerDismissedId = '';
-      this.liveScDismissedIds.clear();
-      this.clearLiveScExpireTimer();
-      this.liveHistoryLoadedRoomId = 0;
-      this.dmHitBridge.clearLive();
-      this.liveClockStartMs = Date.now();
-      this.connectLiveWs(roomId);
-      void this.loadLiveHistory(roomId);
-    }
-    const liveMetaTask: Promise<LiveRoomBrief | null> | null = (!keepWs ||
-      this.liveAnchorMid <= 0 || this.liveAnchorName === '' || this.liveAnchorFace === '')
-      ? this.loadLiveRoomMeta(roomId, 0, sessionSeq)
-      : null;
-    const targetLiveQn: number = this.currentLiveQn > 0 ? this.currentLiveQn : PrefsStore.settings().liveQuality;
-    const liveInfo: LivePlayInfo = await BiliVideoApi.fetchLivePlayInfo(roomId, targetLiveQn);
-    if (this.pageDisposed || sessionSeq !== this.videoSessionSeq) {
-      return;
-    }
-    if (liveInfo.roomId > 0) {
-      this.liveRealRoomId = liveInfo.roomId;
-    }
-    if ((liveInfo.ownerMid ?? 0) > 0 && this.liveAnchorMid <= 0) {
-      this.liveAnchorMid = Math.floor(liveInfo.ownerMid!);
-      this.requestOwnerCardStats(this.liveAnchorMid);
-    }
-    const effectiveRoomId: number = this.liveRealRoomId > 0 ? this.liveRealRoomId : roomId;
-    if (!keepWs && effectiveRoomId > 0) {
-      void this.recordLiveWatchHistory(effectiveRoomId, liveInfo.liveStatus, liveMetaTask);
-    }
-    if (liveInfo.qualities.length > 0) {
-      this.liveQualities = liveInfo.qualities;
-    }
-    if (liveInfo.currentQn > 0) {
-      this.currentLiveQn = liveInfo.currentQn;
-    }
-    if (adoptingLive) {
-      if (this.avCtrl !== null) {
-        this.avCtrl.setMetadata(this.resolvedLiveRoomTitle(), this.resolvedLiveAnchorName(), this.resolvedLiveRoomCover(), 0);
-      }
-      return;
-    }
-    const urls: string[] = [];
-    for (let i = 0; i < liveInfo.candidates.length; i++) {
-      urls.push(liveInfo.candidates[i].url);
-    }
-    if (urls.length === 0) {
-      this.isBuffering = false;
-      this.playError = liveInfo.errorMsg !== '' ? liveInfo.errorMsg : '当前直播间未开播或流地址不可用';
-      return;
-    }
-    if (this.avCtrl !== null) {
-      this.avCtrl.setMetadata(this.resolvedLiveRoomTitle(), this.resolvedLiveAnchorName(), this.resolvedLiveRoomCover(), 0);
-      await this.avCtrl.loadLiveStream(urls, this.isPlaybackPermitted(), forceRebuild);
-    }
-  }
-
-  private async loadLiveHistory(roomId: number): Promise<void> {
-    if (roomId <= 0 || this.liveHistoryLoadedRoomId === roomId) {
-      return;
-    }
-    this.liveHistoryLoadedRoomId = roomId;
-    const hist: LiveDanmakuMsg[] = await BiliUserApi.fetchLiveHistoryDanmaku(roomId);
-    if (this.pageDisposed || hist.length === 0) {
-      return;
-    }
-    const filtered: LiveDanmakuMsg[] = [];
-    for (let i = 0; i < hist.length; i++) {
-      if (!this.isLiveMsgBlocked(hist[i])) {
-        filtered.push(hist[i]);
-      }
-    }
-    if (filtered.length === 0) {
-      return;
-    }
-    if (this.liveDanmakus.length === 0) {
-      this.liveDanmakus = filtered;
-      if (this.liveChatAutoScroll && !this.isFullscreen) {
-        this.scheduleLiveChatScrollToBottom(false, true);
-      }
-    }
-  }
-
-  private clearLiveChatScrollTimers(): void {
-    this.sessionScope.cancelPage('live.chatScroll');
-    this.sessionScope.cancelPage('live.chatScrollFollow');
-  }
-
-  private isLiveChatScrollerAtEndSafe(): boolean {
-    if (this.liveDanmakus.length <= 1) {
-      return true;
-    }
-    try {
-      return this.liveChatScroller.isAtEnd();
-    } catch (_e) {
-      return false;
-    }
-  }
-
-  private isLiveChatAtBottom(): boolean {
-    const total: number = this.liveDanmakus.length;
-    if (total <= 1) {
-      return true;
-    }
-    if (this.isLiveChatScrollerAtEndSafe()) {
-      return true;
-    }
-    return this.liveChatLastEndIdx >= total - 1;
-  }
-
-  private resumeLiveChatAutoScroll(): void {
-    this.liveChatScrollingUp = false;
-    if (!this.liveChatAutoScroll) {
-      this.liveChatAutoScroll = true;
-    }
-    if (this.liveChatUnread > 0) {
-      this.liveChatUnread = 0;
-    }
-  }
-
-  private performLiveChatScrollToBottom(smooth: boolean): void {
-    const total: number = this.liveDanmakus.length;
-    if (this.pageDisposed || this.isFullscreen || !this.liveChatAutoScroll || total <= 0) {
-      return;
-    }
-    try {
-      if (smooth) {
-        this.lastLiveChatSmoothScrollMs = Date.now();
-        this.liveChatScroller.scrollToIndex(total - 1, true, ScrollAlign.END);
-      } else {
-        this.liveChatScroller.scrollToIndex(total - 1, false, ScrollAlign.END);
-        this.liveChatScroller.scrollEdge(Edge.Bottom);
-      }
-    } catch (_se) {
-    }
-  }
-
-  /**
-   * 渲染帧后再执行直播弹幕区滚底：
-   * 避免刚更新 @State liveDanmakus 同步调用 scrollToIndex 时，List 尚未完成挂载/子节点 Diff/高度测量导致滚底失效或被截断。
-   */
-  private scheduleLiveChatScrollToBottom(smooth: boolean, ensureFollowUp: boolean = false): void {
-    if (this.pageDisposed || this.isFullscreen || !this.liveChatAutoScroll || this.liveDanmakus.length === 0) {
-      return;
-    }
-    this.clearLiveChatScrollTimers();
-    const delayMs: number = ensureFollowUp ? 32 : 24;
-    this.sessionScope.schedulePage('live.chatScroll', delayMs, () => {
-      if (this.pageDisposed || this.isFullscreen || !this.liveChatAutoScroll || this.liveDanmakus.length === 0) {
-        return;
-      }
-      this.performLiveChatScrollToBottom(smooth);
-    });
-
-    if (ensureFollowUp || smooth) {
-      const followDelayMs: number = smooth ? 340 : 140;
-      this.sessionScope.schedulePage('live.chatScrollFollow', followDelayMs, () => {
-        if (this.pageDisposed || this.isFullscreen || !this.liveChatAutoScroll || this.liveDanmakus.length === 0) {
-          return;
-        }
-        if (!this.isLiveChatScrollerAtEndSafe()) {
-          this.performLiveChatScrollToBottom(false);
-        }
-      });
-    }
-  }
-
-  private scrollLiveChatToBottom(): void {
-    this.resumeLiveChatAutoScroll();
-    if (this.liveDanmakus.length > 0 && !this.isFullscreen) {
-      this.scheduleLiveChatScrollToBottom(true, true);
-    }
-  }
-
-  private clearLiveDanmakuBatch(): void {
-    this.liveDanmakuBatch = [];
-    this.sessionScope.cancelPage('live.danmakuFlush');
-    this.clearLiveChatScrollTimers();
-    this.clearLiveScExpireTimer();
-  }
-
-  private clearLiveScExpireTimer(): void {
-    this.sessionScope.cancelPage('live.scExpire');
-  }
-
-  /** 直播醒目留言（SuperChat）自然消失调度：默认展示 8 秒后在全屏与竖屏同步移除 */
-  private scheduleNextLiveScExpire(): void {
-    this.clearLiveScExpireTimer();
-    if (this.pageDisposed || this.liveSuperChats.length === 0) {
-      return;
-    }
-    const now: number = Date.now();
-    const active: LiveSuperChatMsg[] = [];
-    let nextExpireMs: number = 0;
-    for (let i = 0; i < this.liveSuperChats.length; i++) {
-      const item: LiveSuperChatMsg = this.liveSuperChats[i];
-      const exp: number = item.expiresAtMs !== undefined && item.expiresAtMs > 0 ? item.expiresAtMs : (now + 8000);
-      if (exp > now) {
-        active.push(item);
-        if (nextExpireMs === 0 || exp < nextExpireMs) {
-          nextExpireMs = exp;
-        }
-      }
-    }
-    if (active.length !== this.liveSuperChats.length) {
-      this.liveSuperChats = active;
-    }
-    if (nextExpireMs <= 0) {
-      return;
-    }
-    const delay: number = Math.max(120, nextExpireMs - now + 40);
-    this.sessionScope.schedulePage('live.scExpire', delay, () => {
-      if (this.pageDisposed) {
-        return;
-      }
-      this.scheduleNextLiveScExpire();
-    });
-  }
-
-  /** 全屏/竖屏统一关闭指定醒目留言（彻底移出展示队列，切换横竖屏不再残留） */
-  private dismissLiveSuperChat(scId: string): void {
-    if (scId === '') {
-      return;
-    }
-    this.liveScDismissedIds.add(scId);
-    if (this.liveScDismissedIds.size > 60) {
-      const firstKey = this.liveScDismissedIds.keys().next();
-      if (!firstKey.done) {
-        this.liveScDismissedIds.delete(firstKey.value);
-      }
-    }
-    this.liveScBannerDismissedId = scId;
-    const filtered: LiveSuperChatMsg[] = [];
-    for (let i = 0; i < this.liveSuperChats.length; i++) {
-      if (this.liveSuperChats[i].id !== scId) {
-        filtered.push(this.liveSuperChats[i]);
-      }
-    }
-    this.liveSuperChats = filtered;
-    this.scheduleNextLiveScExpire();
-  }
-
-  private scheduleLiveDanmakuFlush(): void {
-    if (this.sessionScope.hasPageTimer('live.danmakuFlush') || this.pageDisposed || this.isFullscreen) {
-      return;
-    }
-    // 180ms 合并批量上屏，避免高人气直播间每秒数十次全量数组拷贝与平滑滚动抢占视频解码/渲染帧
-    this.sessionScope.schedulePage('live.danmakuFlush', 180, () => {
-      this.flushLiveDanmakuBatch();
-    });
-  }
-
-  private flushLiveDanmakuBatch(): void {
-    if (this.pageDisposed || this.isFullscreen || this.liveDanmakuBatch.length === 0) {
-      return;
-    }
-    const wasEmpty: boolean = this.liveDanmakus.length === 0;
-    const incoming: LiveDanmakuMsg[] = this.liveDanmakuBatch;
-    this.liveDanmakuBatch = [];
-    const nextList: LiveDanmakuMsg[] = this.liveDanmakus.concat(incoming);
-    const trimmedHead: boolean = nextList.length > 120;
-    if (trimmedHead) {
-      nextList.splice(0, nextList.length - 120);
-    }
-    this.liveDanmakus = nextList;
-    if (this.liveChatAutoScroll) {
-      // 首次挂载、满 120 条头部裁剪、多条并发刷屏或高频连续到达时直接贴底，避免平滑动画堆积或越界失效
-      const now: number = Date.now();
-      const useSmooth: boolean = !wasEmpty && !trimmedHead && incoming.length === 1 &&
-        (now - this.lastLiveChatSmoothScrollMs) >= 360;
-      this.scheduleLiveChatScrollToBottom(useSmooth, wasEmpty || trimmedHead);
-    } else {
-      this.liveChatUnread += incoming.length;
-    }
-  }
-
-  private connectLiveWs(roomId: number): void {
-    if (this.liveWs !== null) {
-      this.liveWs.disconnect();
-      this.liveWs = null;
-    }
-    this.liveWsConnected = false;
-    this.liveWsStatus = '正在连接实时弹幕...';
-    const ws: LiveWsClient = new LiveWsClient({
-      onRoomResolved: (realId: number) => {
-        if (realId > 0) {
-          this.liveRealRoomId = realId;
-          if (this.liveDanmakus.length === 0) {
-            void this.loadLiveHistory(realId);
-          }
-        }
-      },
-      onDanmaku: (msg: LiveDanmakuMsg) => {
-        if (this.isLiveMsgBlocked(msg)) {
-          return;
-        }
-        const myMid: number = BiliHttp.cookieMid();
-        const isEchoSelf: boolean = this.lastLiveSentText !== '' &&
-          msg.content === this.lastLiveSentText &&
-          (Date.now() - this.lastLiveSentAtMs) < 4500 &&
-          (myMid <= 0 || msg.uid === myMid);
-        if (isEchoSelf) {
-          msg.isSelf = true;
-        }
-        if (!isEchoSelf) {
-          const overlayItem: DanmakuItem = {
-            id: msg.id,
-            progressMs: 0,
-            mode: msg.mode !== undefined ? msg.mode : 1,
-            fontSize: msg.fontSize !== undefined ? msg.fontSize : 25,
-            colorHex: msg.colorHex,
-            content: msg.content,
-            weight: 10,
-            senderHash: msg.uid > 0 ? ('live_' + msg.uid) : '',
-            senderName: msg.uname
-          };
-          this.dmHitBridge.pushLive(overlayItem);
-        }
-        this.liveDanmakuBatch.push(msg);
-        if (this.liveDanmakuBatch.length > 120) {
-          this.liveDanmakuBatch.splice(0, this.liveDanmakuBatch.length - 120);
-        }
-        if (!this.isFullscreen) {
-          this.scheduleLiveDanmakuFlush();
-        }
-      },
-      onSuperChat: (sc: LiveSuperChatMsg) => {
-        if (this.liveScDismissedIds.has(sc.id)) {
-          return;
-        }
-        const now: number = Date.now();
-        const stamped: LiveSuperChatMsg = {
-          id: sc.id,
-          uname: sc.uname,
-          uid: sc.uid,
-          face: sc.face,
-          price: sc.price,
-          message: sc.message,
-          bgColor: sc.bgColor,
-          timeSec: sc.timeSec,
-          expiresAtMs: now + 8000
-        };
-        const nextSc: LiveSuperChatMsg[] = [stamped];
-        for (let i = 0; i < this.liveSuperChats.length; i++) {
-          const old: LiveSuperChatMsg = this.liveSuperChats[i];
-          if (old.id !== stamped.id && (old.expiresAtMs === undefined || old.expiresAtMs > now)) {
-            nextSc.push(old);
-            if (nextSc.length >= 20) {
-              break;
-            }
-          }
-        }
-        this.liveSuperChats = nextSc;
-        if (this.liveScBannerDismissedId === stamped.id) {
-          this.liveScBannerDismissedId = '';
-        }
-        this.scheduleNextLiveScExpire();
-      },
-      onPopularity: (pop: number) => {
-        if (pop > 0) {
-          const now: number = Date.now();
-          if (this.livePopularity === 0 || (now - this.lastLivePopUpdateTs) >= 1500) {
-            this.lastLivePopUpdateTs = now;
-            this.livePopularity = pop;
-          }
-        }
-      },
-      onStatus: (connected: boolean, info: string) => {
-        this.liveWsConnected = connected;
-        this.liveWsStatus = info;
-      }
-    });
-    this.liveWs = ws;
-    void ws.connect(roomId);
-  }
-
-  private sendLiveDanmakuNow(overrideText?: string, closeCompose: boolean = false): void {
-    const rid: number = this.liveRealRoomId > 0 ? this.liveRealRoomId : (this.param.roomId ?? 0);
-    const msg: string = (overrideText !== undefined ? overrideText : this.liveChatDraft).trim();
-    if (rid <= 0 || msg === '') {
-      return;
-    }
-    if (!BiliHttp.hasLoginCookie()) {
-      Toast.info('登录后即可发送直播弹幕');
-      return;
-    }
-    Haptics.confirm();
-    const sendColor: number = this.dmSendColorDec;
-    const sendMode: number = this.dmSendMode === 5 ? 5 : 1;
-    void BiliUserApi.sendLiveDanmaku(rid, msg, sendColor, sendMode).then((ok: boolean) => {
-      if (ok) {
-        if (overrideText === undefined) {
-          this.liveChatDraft = '';
-        } else {
-          this.dmDraft = '';
-        }
-        if (closeCompose) {
-          this.dmSheetOpen = false;
-        }
-        this.liveEmoteOpen = false;
-        this.liveColorBarOpen = false;
-        this.lastLiveSentText = msg;
-        this.lastLiveSentAtMs = Date.now();
-        const selfOverlay: DanmakuItem = {
-          id: 'self_live_' + Date.now(),
-          progressMs: 0,
-          mode: sendMode,
-          fontSize: 25,
-          colorHex: danmakuColorHexOf(sendColor),
-          content: msg,
-          weight: 10,
-          senderName: '我',
-          isSelf: true
-        };
-        this.dmHitBridge.pushLocal(selfOverlay);
-        if (overrideText === undefined && !this.liveChatAutoScroll) {
-          this.scrollLiveChatToBottom();
-        }
-        Haptics.success();
-        Toast.ok('直播弹幕已发送');
-      } else {
-        Toast.err('发送直播弹幕失败');
-      }
-    });
-  }
-
-  private openFansMedalSheet(): void {
-    if (!BiliHttp.hasLoginCookie()) {
-      Toast.info('登录后即可管理直播粉丝牌');
-      return;
-    }
-    Haptics.tap();
-    this.medalSheetOpen = true;
-    void BiliUserApi.fetchMyFansMedals().then((list: FansMedalItem[]) => {
-      this.fansMedals = list;
-    });
-  }
-
   private canOpenInAppMiniWindow(): boolean {
-    const rid: number = this.liveRealRoomId > 0 ? this.liveRealRoomId : (this.param.roomId ?? 0);
     const epId: number = this.currentEpId > 0 ? this.currentEpId : (this.param.epId ?? 0);
-    if (this.param.isLive === true) {
-      return rid > 0;
-    }
     if ((this.detail !== null && this.detail.isBangumi === true) ||
       (this.detail === null && !this.switchedInPlace && this.param.isBangumi === true)) {
       return epId > 0 || (this.currentBvid !== '' && this.currentCid > 0);
@@ -9461,7 +8582,6 @@ export struct PlayerPage {
       Haptics.tap();
     }
     const d: VideoDetailModel | null = this.detail;
-    const rid: number = this.liveRealRoomId > 0 ? this.liveRealRoomId : (this.param.roomId ?? 0);
     const livePosNow: number = this.avCtrl !== null ? this.avCtrl.getCurrentPosMs() : 0;
     this.progressPersistedOnExit = true;
     this.persistCurrentProgressNow();
@@ -9469,16 +8589,16 @@ export struct PlayerPage {
       bvid: this.currentBvid,
       aid: d !== null ? d.aid : this.param.aid,
       cid: this.currentCid,
-      title: this.param.isLive === true ? this.resolvedLiveRoomTitle() : (d !== null ? d.title : this.param.title),
-      cover: this.param.isLive === true ? this.resolvedLiveRoomCover() : (d !== null ? d.cover : this.param.cover),
-      ownerName: this.param.isLive === true ? this.resolvedLiveAnchorName() : (d !== null ? d.ownerName : this.param.ownerName),
-      ownerMid: this.param.isLive === true ? this.resolvedLiveAnchorMid() : (d !== null ? d.ownerMid : this.param.ownerMid),
-      ownerFace: this.param.isLive === true ? this.resolvedLiveAnchorFace() : (d !== null ? d.ownerFace : this.param.ownerFace),
+      title: d !== null ? d.title : this.param.title,
+      cover: d !== null ? d.cover : this.param.cover,
+      ownerName: d !== null ? d.ownerName : this.param.ownerName,
+      ownerMid: d !== null ? d.ownerMid : this.param.ownerMid,
+      ownerFace: d !== null ? d.ownerFace : this.param.ownerFace,
       duration: Math.floor(this.durationMs / 1000),
-      startMs: this.param.isLive === true ? 0 : (livePosNow > 0 ? livePosNow : this.currentMs),
+      startMs: livePosNow > 0 ? livePosNow : this.currentMs,
       quality: this.currentQuality,
-      isLive: this.param.isLive,
-      roomId: rid > 0 ? rid : this.param.roomId,
+      isLive: false,
+      roomId: 0,
       isBangumi: d !== null ? d.isBangumi : this.param.isBangumi,
       seasonId: d !== null ? d.seasonId : this.param.seasonId,
       epId: this.currentEpId > 0 ? this.currentEpId : this.param.epId,
@@ -11392,8 +10512,7 @@ export struct PlayerPage {
       this.coinSheetOpen ||
       this.subtitleSheetOpen ||
       this.episodeSheetOpen ||
-      this.favSheetOpen ||
-      this.medalSheetOpen;
+      this.favSheetOpen;
   }
 
   private syncGravitySensorWatch(): void {
@@ -11564,13 +10683,6 @@ export struct PlayerPage {
       }
       if ((this.activeTab === 'comments' || this.isBottomDualColumnPanel()) && this.pendingSecondaryLoad !== null) {
         this.flushPendingSecondaryLoads();
-      }
-      if (this.param.isLive === true) {
-        if (this.liveDanmakuBatch.length > 0) {
-          this.flushLiveDanmakuBatch();
-        } else if (this.liveChatAutoScroll && this.liveDanmakus.length > 0) {
-          this.scheduleLiveChatScrollToBottom(false, true);
-        }
       }
       this.ensurePlayerKeyFocus();
     });
@@ -13221,10 +12333,6 @@ export struct PlayerPage {
   }
 
   private currentShareUrl(): string {
-    if (this.param.isLive === true) {
-      const rid: number = this.liveRealRoomId > 0 ? this.liveRealRoomId : (this.param.roomId ?? 0);
-      return 'https://live.bilibili.com/' + String(rid);
-    }
     if (this.detail !== null && this.detail.isBangumi === true && this.currentEpId > 0) {
       return 'https://www.bilibili.com/bangumi/play/ep' + String(this.currentEpId);
     }
@@ -13233,23 +12341,14 @@ export struct PlayerPage {
   }
 
   private currentShareTitle(): string {
-    if (this.param.isLive === true) {
-      return this.resolvedLiveRoomTitle();
-    }
     return this.detail !== null && this.detail.title !== '' ? this.detail.title : this.param.title;
   }
 
   private currentShareCover(): string {
-    if (this.param.isLive === true) {
-      return this.resolvedLiveRoomCover();
-    }
     return this.detail !== null && this.detail.cover !== '' ? this.detail.cover : this.param.cover;
   }
 
   private currentShareOwnerName(): string {
-    if (this.param.isLive === true) {
-      return this.resolvedLiveAnchorName();
-    }
     return this.detail !== null && this.detail.ownerName !== '' ? this.detail.ownerName : this.param.ownerName;
   }
 
@@ -13864,10 +12963,6 @@ export struct PlayerPage {
   }
 
   private sendDanmakuNow(): void {
-    if (this.param.isLive === true) {
-      this.sendLiveDanmakuNow(this.dmDraft, true);
-      return;
-    }
     const txt: string = this.dmDraft.trim();
     if (txt === '') {
       return;
@@ -14422,18 +13517,16 @@ export struct PlayerPage {
   @Builder
   qualitySheet() {
     PlayerQualitySheetView({
-      isLive: this.param.isLive === true,
-      liveOptions: this.liveQualityOptions(),
-      currentLiveQn: this.currentLiveQn,
+      isLive: false,
+      liveOptions: [],
+      currentLiveQn: 150,
       acceptQuality: this.streamBundle !== null && this.streamBundle.acceptQuality.length > 0
         ? this.streamBundle.acceptQuality
         : [80, 64, 32, 16],
       currentQuality: this.currentQuality,
       hasDashVideos: this.streamBundle !== null && this.streamBundle.dashVideos.length > 0,
       hasTrackForQnFn: (qn: number): boolean => this.hasTrackForQuality(qn),
-      onSelectLiveQn: (qn: number) => {
-        void this.switchLiveQuality(qn);
-      },
+      onSelectLiveQn: () => {},
       onSelectVodQn: (qn: number) => {
         void this.switchQuality(qn);
       }
@@ -15139,7 +14232,6 @@ export struct PlayerPage {
     const durSec: number = this.durationMs > 0
       ? Math.floor(this.durationMs / 1000)
       : (d !== null ? d.duration : this.param.duration);
-    const rid: number = this.liveRealRoomId > 0 ? this.liveRealRoomId : (this.param.roomId ?? 0);
     return {
       bvid: this.currentBvid,
       aid: d !== null && d.aid > 0 ? d.aid : this.param.aid,
@@ -15150,8 +14242,8 @@ export struct PlayerPage {
       startSec: Math.floor(this.currentMs / 1000),
       qn: this.currentQuality,
       danmaku: this.danmakuOn,
-      isLive: this.param.isLive === true,
-      roomId: rid,
+      isLive: false,
+      roomId: 0,
       epId: this.currentEpId > 0 ? this.currentEpId : (this.param.epId ?? 0),
       seasonId: d !== null && (d.seasonId ?? 0) > 0 ? (d.seasonId ?? 0) : (this.param.seasonId ?? 0),
       fallbackDirectUrl: this.streamBundle !== null ? this.streamBundle.durlFallbackUrl : ''
@@ -15237,10 +14329,8 @@ export struct PlayerPage {
   @Builder
   moreOptionsSheet() {
     PlayerMoreOptionsSheetView({
-      isLive: this.param.isLive === true,
-      currentQualityLabel: this.param.isLive === true
-        ? this.liveQualityBadgeText()
-        : (this.audioOnlyMode ? '音频' : qualityBadgeText(this.currentQuality)),
+      isLive: false,
+      currentQualityLabel: this.audioOnlyMode ? '音频' : qualityBadgeText(this.currentQuality),
       isHdrActive: this.isHdrActive,
       playbackSpeed: this.playbackSpeed,
       videoW: this.videoW,
@@ -15328,9 +14418,6 @@ export struct PlayerPage {
         this.moreSheetOpen = false;
         this.dmSettingsSheetOpen = true;
       },
-      onOpenLiveAnchorSpace: () => {
-        this.openLiveAnchorSpace();
-      },
       onOpenDanmakuList: () => {
         this.moreSheetOpen = false;
         this.openDanmakuListSheet();
@@ -15367,20 +14454,15 @@ export struct PlayerPage {
         this.openShareSheet();
       },
       onCopyLink: () => {
-        const rid: number = this.liveRealRoomId > 0 ? this.liveRealRoomId : (this.param.roomId ?? 0);
-        const link: string = this.param.isLive === true
-          ? ('https://live.bilibili.com/' + String(rid))
-          : ('https://www.bilibili.com/video/' + this.currentBvid);
+        const link: string = 'https://www.bilibili.com/video/' + this.currentBvid;
         if (Format.copyText(link)) {
           Haptics.success();
-          Toast.ok(this.param.isLive === true ? '已复制直播间链接' : '已复制视频链接');
+          Toast.ok('已复制视频链接');
         }
         this.moreSheetOpen = false;
       },
       onOpenCoverPreview: () => {
-        const cov: string = this.param.isLive === true
-          ? this.resolvedLiveRoomCover()
-          : (this.detail !== null && this.detail.cover !== '' ? this.detail.cover : this.param.cover);
+        const cov: string = this.detail !== null && this.detail.cover !== '' ? this.detail.cover : this.param.cover;
         if (cov !== '') {
           this.moreSheetOpen = false;
           HeroTransition.openBigImage(this.getUIContext(), cov, '', 0);
@@ -15788,9 +14870,7 @@ export struct PlayerPage {
         }
 
         if (this.showTopBarTitle()) {
-          Text(this.param.isLive === true
-            ? this.resolvedLiveRoomTitle()
-            : (this.detail !== null ? this.detail.title : this.param.title))
+          Text(this.detail !== null ? this.detail.title : this.param.title)
             .fontSize(this.ctrlTopTitleFont())
             .maxFontScale(1.18)
             .fontWeight(this.isFullscreen ? FontWeight.Bold : FontWeight.Medium)
@@ -15799,52 +14879,6 @@ export struct PlayerPage {
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .constraintSize({ minWidth: 0 })
             .layoutWeight(1)
-          if (this.param.isLive === true && this.isFullscreen && this.stageW >= 460 && this.resolvedLiveAnchorMid() > 0) {
-            Row({ space: 5 }) {
-              if (this.resolvedLiveAnchorFace() !== '') {
-                Image(this.resolvedLiveAnchorFace())
-                  .width(20)
-                  .height(20)
-                  .borderRadius(10)
-                  .objectFit(ImageFit.Cover)
-                  .flexShrink(0)
-              } else {
-                SymbolGlyph($r('sys.symbol.person_fill'))
-                  .fontSize(13)
-                  .maxFontScale(1.15)
-                  .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF')])
-                  .flexShrink(0)
-              }
-              Text(PrefsStore.formatUpName(this.resolvedLiveAnchorMid(), this.resolvedLiveAnchorName()))
-                .fontSize(this.ctrlTopPillFont())
-                .maxFontScale(1.15)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .constraintSize({ minWidth: 0, maxWidth: this.isWideFullscreenBar() ? 140 : 96 })
-              SymbolGlyph($r('sys.symbol.chevron_right'))
-                .fontSize(11)
-                .maxFontScale(1.15)
-                .fontColor([Mat.videoCtrlSubIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#CCFFFFFF')])
-                .flexShrink(0)
-            }
-            .id('live_fs_anchor_pill')
-            .accessibilityText('进入主播个人主页')
-            .padding({ left: 6, right: 8, top: 4, bottom: 4 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#66000000'))
-            .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-            .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-            .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-            .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
-            .alignItems(VerticalAlign.Center)
-            .flexShrink(0)
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-            .onClick(() => {
-              this.openLiveAnchorSpace();
-            })
-          }
           if (this.showOnlinePillInlineInTopBar()) {
             this.onlineWatchingPill(false, inScope)
           }
@@ -15952,29 +14986,7 @@ export struct PlayerPage {
           .flexShrink(0)
         }
 
-        if (this.param.isLive === true) {
-          if (!this.isCleanTitleBarMode()) {
-            Text(this.liveQualityBadgeText())
-              .fontSize(this.ctrlTopPillFont())
-              .maxFontScale(1.15)
-              .fontWeight(this.isFullscreen ? FontWeight.Medium : FontWeight.Normal)
-              .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
-              .maxLines(1)
-              .padding({ left: this.ctrlTopPillPadH(), right: this.ctrlTopPillPadH(), top: this.ctrlTopPillPadV(), bottom: this.ctrlTopPillPadV() })
-              .borderRadius(Tokens.rPill)
-              .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#66000000'))
-              .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-              .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-              .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-              .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
-              .flexShrink(0)
-              .onClick(() => {
-                this.fsQualityAnchorX = 0;
-                this.openQualityControl();
-              })
-          }
-        } else {
-          if (this.isVrVideo || this.vrModeActive) {
+        if (this.isVrVideo || this.vrModeActive) {
             Text('360°')
               .fontSize(this.ctrlTopPillFont())
               .maxFontScale(1.15)
@@ -16088,7 +15100,6 @@ export struct PlayerPage {
                 })
             }
           }
-        }
 
         // 顶栏投屏按钮（简洁顶栏模式下收纳进「更多」工具箱，仅在已连接投屏时常显提示）
         if (!this.isCleanControlBar() || this.castState.protocol !== 'none') {
@@ -16646,168 +15657,6 @@ export struct PlayerPage {
   }
 
   @Builder
-  playerLiveBottomRowInner(inScope: boolean) {
-    Row({ space: this.isWideFullscreenBar() ? 10 : 8 }) {
-      Stack({ alignContent: Alignment.Center }) {
-        SymbolGlyph(this.isPlaying ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
-          .fontSize(this.ctrlBotPlayIcon())
-          .maxFontScale(1.15)
-          .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF', this.glassStrength)])
-      }
-      .width(this.ctrlBotPlaySize())
-      .height(this.ctrlBotPlaySize())
-      .borderRadius(this.ctrlBotPlaySize() / 2)
-      .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#00000000'))
-      .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, this.glassStrength))
-      .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, undefined, this.glassStrength))
-      .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-      .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality, this.glassStrength))
-      .flexShrink(0)
-      .onClick(() => {
-        Haptics.tap();
-        this.handleUserPlayPause(false);
-        this.scheduleAutoHideControls();
-      })
-
-      Text('直播中')
-        .fontSize(this.isFullscreen ? 14 : 11.5)
-        .maxFontScale(1.15)
-        .fontWeight(this.isFullscreen ? FontWeight.Medium : FontWeight.Normal)
-        .fontColor('#FFFFFF')
-        .maxLines(1)
-        .padding({ left: this.isFullscreen ? 12 : 8, right: this.isFullscreen ? 12 : 8, top: this.isFullscreen ? 6 : 3, bottom: this.isFullscreen ? 6 : 3 })
-        .borderRadius(Tokens.rPill)
-        .backgroundColor(Tokens.accent)
-        .flexShrink(0)
-
-      Text('刷新')
-        .fontSize(this.isFullscreen ? 14 : 11)
-        .maxFontScale(1.15)
-        .fontWeight(this.isFullscreen ? FontWeight.Medium : FontWeight.Normal)
-        .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF'))
-        .maxLines(1)
-        .padding({ left: this.isFullscreen ? 12 : 8, right: this.isFullscreen ? 12 : 8, top: this.isFullscreen ? 6 : 3, bottom: this.isFullscreen ? 6 : 3 })
-        .borderRadius(Tokens.rPill)
-        .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#55000000'))
-        .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-        .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-        .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-        .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
-        .flexShrink(0)
-        .onClick(() => {
-          const rid: number = this.liveRealRoomId > 0 ? this.liveRealRoomId : (this.param.roomId ?? 0);
-          if (rid > 0) {
-            Haptics.tap();
-            Toast.info('正在刷新直播流...');
-            void this.startLivePlayback(rid, true, true);
-          }
-        })
-
-      if (this.isCleanTitleBarMode()) {
-        this.mergedBottomDanmakuPill(inScope)
-      } else if (this.isFullscreen) {
-        Row({ space: 6 }) {
-          SymbolGlyph($r('sys.symbol.message'))
-            .fontSize(this.ctrlBotPillIcon())
-            .maxFontScale(1.15)
-            .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF')])
-          Text('发弹幕')
-            .fontSize(this.ctrlBotPillFont())
-            .maxFontScale(1.15)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF'))
-            .maxLines(1)
-        }
-        .padding({ left: this.ctrlBotPillPadH(), right: this.ctrlBotPillPadH(), top: this.ctrlBotPillPadV(), bottom: this.ctrlBotPillPadV() })
-        .borderRadius(Tokens.rPill)
-        .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#55000000'))
-        .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-        .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-        .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-        .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
-        .flexShrink(0)
-        .onClick(() => {
-          Haptics.tap();
-          this.dmSheetOpen = true;
-        })
-      }
-
-      Blank()
-
-      if (this.isCleanTitleBarMode()) {
-        Text(this.liveQualityBadgeText())
-          .fontSize(this.ctrlBotPillFont())
-          .maxFontScale(1.15)
-          .fontWeight(this.fsFloatingPanel === 'quality' ? FontWeight.Bold : FontWeight.Medium)
-          .fontColor(this.fsFloatingPanel === 'quality'
-            ? Tokens.accent
-            : Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
-          .maxLines(1)
-          .padding({ left: this.ctrlBotPillPadH(), right: this.ctrlBotPillPadH(), top: this.ctrlBotPillPadV(), bottom: this.ctrlBotPillPadV() })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#66000000'))
-          .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-          .border(this.fsFloatingPanel === 'quality'
-            ? { width: 0.8, color: Tokens.accent }
-            : Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-          .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-          .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
-          .flexShrink(0)
-          .onAreaChange((_o: Area, n: Area) => {
-            const x: number = Number(n.position.x);
-            const w: number = Number(n.width);
-            if (Number.isFinite(x) && Number.isFinite(w) && w > 0) {
-              this.fsQualityAnchorX = this.controlsBottomHorizontalPad(true) + x + w / 2;
-            }
-          })
-          .onClick(() => {
-            this.openQualityControl();
-          })
-      }
-
-      Stack({ alignContent: Alignment.Center }) {
-        SymbolGlyph(this.isFullscreen
-          ? $r('sys.symbol.arrow_down_right_and_arrow_up_left')
-          : $r('sys.symbol.arrow_up_left_and_arrow_down_right'))
-          .fontSize(this.ctrlBotFsIcon())
-          .maxFontScale(1.15)
-          .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF', this.glassStrength)])
-      }
-      .id('player_fs_toggle_btn_live')
-      .width(this.ctrlBotFsSize())
-      .height(this.ctrlBotFsSize())
-      .borderRadius(this.ctrlBotFsSize() / 2)
-      .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#00000000'))
-      .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, this.glassStrength))
-      .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, undefined, this.glassStrength))
-      .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-      .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality, this.glassStrength))
-      .flexShrink(0)
-      .onClick(() => {
-        this.toggleFullscreen();
-      })
-    }
-    .width('100%')
-    .alignItems(VerticalAlign.Center)
-    .hitTestBehavior(HitTestMode.Transparent)
-  }
-
-  @Builder
-  playerLiveBottomRowTabBar() {
-    WithTheme({ colorMode: ThemeColorMode.DARK }) {
-      Row() {
-        this.playerLiveBottomRowInner(true)
-      }
-      .width('100%')
-      .height('100%')
-      .padding({ top: 6, bottom: 6 })
-      .alignItems(VerticalAlign.Center)
-      .backgroundColor(Color.Transparent)
-      .hitTestBehavior(HitTestMode.Transparent)
-    }
-  }
-
-  @Builder
   playerZoomResetPillInner(inScope: boolean) {
     Row({ space: 5 }) {
       SymbolGlyph($r('sys.symbol.arrow_clockwise'))
@@ -16850,36 +15699,6 @@ export struct PlayerPage {
       .backgroundColor(Color.Transparent)
       .hitTestBehavior(HitTestMode.Transparent)
     }
-  }
-
-  @Builder
-  fansMedalSheet() {
-    PlayerFansMedalSheetView({
-      fansMedals: this.fansMedals,
-      onWearMedal: (medalId: number, medalName: string) => {
-        if (medalId === 0) {
-          Haptics.soft();
-          void BiliUserApi.wearFansMedal(0).then((ok: boolean) => {
-            if (ok) {
-              Toast.ok('已卸下粉丝勋章');
-              this.medalSheetOpen = false;
-            } else {
-              Toast.err('操作失败');
-            }
-          });
-        } else {
-          Haptics.confirm();
-          void BiliUserApi.wearFansMedal(medalId).then((ok: boolean) => {
-            if (ok) {
-              Toast.ok('已佩戴「' + medalName + '」');
-              this.medalSheetOpen = false;
-            } else {
-              Toast.err('佩戴失败');
-            }
-          });
-        }
-      }
-    })
   }
 
   private toggleMainCommentLike(c: CommentItem, _cIdx: number): void {
@@ -18003,8 +16822,8 @@ export struct PlayerPage {
           // 原生 60Hz 弹幕画布层（一镜到底进场首帧延后至落定后分阶段挂载，避免动画前与落定首帧同步构建画布）
           if (this.heroDanmakuMounted) {
             DanmakuOverlay({
-              isLive: this.param.isLive === true,
-              isPlaying: this.isPlaying || (this.param.isLive === true && this.liveWsConnected),
+              isLive: false,
+              isPlaying: this.isPlaying,
               pausedForTransition: this.heroActive || this.isOrientationTransitioning || this.windowRotating,
               dmEnabled: this.danmakuOn && !this.audioOnlyMode && !this.dataSaverHold && !this.isVideoCollapsedActive(),
               seekRevision: this.danmakuSeekRev,
@@ -18807,9 +17626,7 @@ export struct PlayerPage {
                   .backgroundColor(Tokens.accent)
                   .onClick(() => {
                     Haptics.tap();
-                    if (this.param.isLive === true && this.param.roomId !== undefined) {
-                      void this.startLivePlayback(this.param.roomId, true, false);
-                    } else if (this.detail !== null && this.detail.isBangumi === true) {
+                    if (this.detail !== null && this.detail.isBangumi === true) {
                       void this.loadBangumiSession(this.detail.seasonId ?? (this.param.seasonId ?? 0), this.currentEpId, this.currentAid);
                     } else {
                       void this.loadVideoSession(this.currentBvid, this.currentCid, this.currentAid);
@@ -19465,37 +18282,6 @@ export struct PlayerPage {
                   } else {
                     this.playerTwoRowBottomActionsInner(false)
                   }
-                } else if (this.param.isLive === true) {
-                  if (this.useNativeVideoCtrlGlass()) {
-                    WithTheme({ colorMode: ThemeColorMode.DARK }) {
-                      Tabs({ barPosition: BarPosition.End }) {
-                        TabContent() {
-                          Column()
-                            .width('100%')
-                            .height('100%')
-                            .backgroundColor(Color.Transparent)
-                            .hitTestBehavior(HitTestMode.None)
-                        }
-                        .tabBar(this.playerLiveBottomRowTabBar())
-                      }
-                      .vertical(false)
-                      .scrollable(false)
-                      .barOverlap(true)
-                      .barBackgroundColor(Color.Transparent)
-                      .barBackgroundBlurStyle(BlurStyle.NONE)
-                      .barWidth('100%')
-                      .barHeight('100%')
-                      .divider(null)
-                      .width('100%')
-                      .height(this.playerBottomRow2HostHeight())
-                      .margin({ top: -6, bottom: -6 })
-                      .clip(false)
-                      .backgroundColor(Color.Transparent)
-                      .hitTestBehavior(HitTestMode.Transparent)
-                    }
-                  } else {
-                    this.playerLiveBottomRowInner(false)
-                  }
                 } else {
                   Row({ space: this.isWideFullscreenBar() ? 10 : 8 }) {
                     Stack({ alignContent: Alignment.Center }) {
@@ -19672,9 +18458,9 @@ export struct PlayerPage {
               topSafePad: this.isLandscapeFullscreen() ? this.topControlsBarPadTop() : this.topOverlaySafePad(),
               bottomOffset: this.fsFloatingPanelBottomOffset(),
               anchorCenterX: this.fsFloatingPanelAnchorX(),
-              isLive: this.param.isLive === true,
-              liveOptions: this.liveQualityOptions(),
-              currentLiveQn: this.currentLiveQn,
+              isLive: false,
+              liveOptions: [],
+              currentLiveQn: 150,
               acceptQuality: this.streamBundle !== null && this.streamBundle.acceptQuality.length > 0
                 ? this.streamBundle.acceptQuality
                 : [80, 64, 32, 16],
@@ -19694,9 +18480,7 @@ export struct PlayerPage {
               onSelectSpeed: (sp: number) => {
                 this.applySpeed(sp);
               },
-              onSelectLiveQn: (qn: number) => {
-                void this.switchLiveQuality(qn);
-              },
+              onSelectLiveQn: () => {},
               onSelectVodQn: (qn: number) => {
                 void this.switchQuality(qn);
               },
@@ -19764,24 +18548,6 @@ export struct PlayerPage {
             .hitTestBehavior(HitTestMode.Transparent)
           }
 
-          // 直播全屏醒目留言（SuperChat）悬浮横幅
-          if (this.isFullscreen && this.param.isLive === true && this.dmPrefs.liveShowScBanner &&
-            this.liveSuperChats.length > 0 && this.liveSuperChats[0].id !== this.liveScBannerDismissedId) {
-            PlayerLiveSuperChatBanner({
-              face: this.liveSuperChats[0].face,
-              uname: this.liveSuperChats[0].uname,
-              price: this.liveSuperChats[0].price,
-              message: this.liveSuperChats[0].message,
-              bgColor: this.liveSuperChats[0].bgColor,
-              onDismiss: () => {
-                if (this.liveSuperChats.length > 0) {
-                  this.dismissLiveSuperChat(this.liveSuperChats[0].id);
-                }
-              }
-            })
-              .position({ x: this.isLandscapeFullscreen() ? 20 : 12, y: '100%' })
-              .translate({ y: this.controlsVisible ? -108 : -62 })
-          }
           // 视频未播放时上滑评论区收起的紧凑顶栏（仅保留返回 / 立即播放 / 标题 / 展开，不遮挡底层保活 Surface）
           if (this.isVideoCollapsedActive()) {
             Row({ space: 10 }) {
@@ -19890,201 +18656,7 @@ export struct PlayerPage {
         })
 
         // 2. 下半区（全屏切换时以 Visibility.None 保活整棵子树，彻底消除旋转首帧销毁/重建 100+ 节点引起的掉帧，并保留评论滚动进度）
-        if ((!this.isFullscreen || this.infoPanelMounted) && this.param.isLive === true) {
-          PlayerLivePanelView({
-            isWideSplit: this.isWideSplitLayout(),
-            isCompactSplit: this.isCompactSplitPanel(),
-            isCompactHeight: this.isCompactPanelHeight(),
-            topInset: this.topInset,
-            bottomInset: this.bottomInset,
-            anchorMid: this.resolvedLiveAnchorMid(),
-            anchorFace: this.resolvedLiveAnchorFace(),
-            anchorDisplayName: PrefsStore.formatUpName(this.resolvedLiveAnchorMid(), this.resolvedLiveAnchorName()),
-            anchorSubtitle: this.liveAnchorSubtitleText(),
-            ownerFollowed: this.ownerFollowed,
-            anchorHasLiveReplay: this.ownerHasLiveReplay,
-            liveWsConnected: this.liveWsConnected,
-            livePopularity: this.livePopularity,
-            liveWsStatus: this.liveWsStatus,
-            inAppPipEnabled: PrefsStore.settings().inAppPipEnabled,
-            liveSuperChats: this.liveSuperChats,
-            liveDanmakus: this.liveDanmakus,
-            danmakuLiveShowMedal: this.dmPrefs.liveShowMedal,
-            danmakuLiveChatFontSize: this.dmPrefs.liveChatFontSize,
-            hasPickedMsg: this.pickedLiveMsg !== null,
-            pickedMsgId: this.pickedLiveMsg !== null ? this.pickedLiveMsg.id : '',
-            pickedMsgUid: this.pickedLiveMsg !== null ? this.pickedLiveMsg.uid : 0,
-            pickedMsgUname: this.pickedLiveMsg !== null ? this.pickedLiveMsg.uname : '',
-            pickedMsgContent: this.pickedLiveMsg !== null ? this.pickedLiveMsg.content : '',
-            liveChatAutoScroll: this.liveChatAutoScroll,
-            liveChatUnread: this.liveChatUnread,
-            liveColorBarOpen: this.liveColorBarOpen,
-            liveEmoteOpen: this.liveEmoteOpen,
-            dmSendMode: this.dmSendMode,
-            dmSendColorDec: this.dmSendColorDec,
-            liveChatDraft: this.liveChatDraft,
-            liveChatScroller: this.liveChatScroller,
-            onOpenAnchorSpace: () => {
-              this.openLiveAnchorSpace(false);
-            },
-            onOpenAnchorReplay: () => {
-              this.openLiveAnchorSpace(true);
-            },
-            onToggleFollow: () => {
-              this.toggleOwnerFollow();
-            },
-            onDismissSuperChat: (scId: string) => {
-              this.dismissLiveSuperChat(scId);
-            },
-            onReconnectWs: () => {
-              const rid: number = this.liveRealRoomId > 0 ? this.liveRealRoomId : (this.param.roomId ?? 0);
-              if (rid > 0) {
-                Haptics.tap();
-                this.connectLiveWs(rid);
-              }
-            },
-            onOpenDmSettings: () => {
-              this.dmSettingsSheetOpen = true;
-            },
-            onOpenFansMedal: () => {
-              this.openFansMedalSheet();
-            },
-            onOpenMiniWindow: () => {
-              void this.openInAppMiniWindow();
-            },
-            onCopyPickedMsg: () => {
-              if (this.pickedLiveMsg !== null && Format.copyText(this.pickedLiveMsg.content)) {
-                Haptics.success();
-                Toast.ok('已复制弹幕');
-              }
-              this.pickedLiveMsg = null;
-            },
-            onBlockPickedWord: () => {
-              if (this.pickedLiveMsg !== null) {
-                const nextPrefs: DanmakuPrefsSnapshot | null = danmakuWithBlockedWord(this.dmPrefs, this.pickedLiveMsg.content);
-                if (nextPrefs !== null) {
-                  this.dmPrefs = nextPrefs;
-                  this.saveDanmakuPrefs();
-                  this.liveDanmakus = this.liveDanmakus.filter((m: LiveDanmakuMsg) => !this.isLiveMsgBlocked(m));
-                  Haptics.soft();
-                  Toast.ok('已屏蔽该弹幕词');
-                }
-              }
-              this.pickedLiveMsg = null;
-            },
-            onBlockPickedUser: () => {
-              if (this.pickedLiveMsg !== null && this.pickedLiveMsg.uid > 0) {
-                const nextPrefs: DanmakuPrefsSnapshot | null = danmakuWithBlockedHash(this.dmPrefs, 'live_' + this.pickedLiveMsg.uid);
-                if (nextPrefs !== null) {
-                  this.dmPrefs = nextPrefs;
-                  this.saveDanmakuPrefs();
-                  this.liveDanmakus = this.liveDanmakus.filter((m: LiveDanmakuMsg) => !this.isLiveMsgBlocked(m));
-                  Haptics.soft();
-                  Toast.ok('已屏蔽该用户弹幕');
-                }
-              }
-              this.pickedLiveMsg = null;
-            },
-            onClearPickedMsg: () => {
-              this.pickedLiveMsg = null;
-            },
-            onTogglePickMsg: (dm: LiveDanmakuMsg) => {
-              this.pickedLiveMsg = (this.pickedLiveMsg !== null && this.pickedLiveMsg.id === dm.id) ? null : dm;
-            },
-            onListAreaChange: (oldH: number, newH: number) => {
-              if (this.liveChatAutoScroll && !this.isFullscreen && this.liveDanmakus.length > 0 &&
-                Math.abs(newH - oldH) > 2) {
-                this.scheduleLiveChatScrollToBottom(false, false);
-              }
-            },
-            onListScrollIndex: (end: number) => {
-              this.liveChatLastEndIdx = end;
-            },
-            onListWillScroll: (scrollOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource) => {
-              const isUserSource: boolean =
-                scrollSource === ScrollSource.DRAG ||
-                scrollSource === ScrollSource.FLING ||
-                scrollSource === ScrollSource.OTHER_USER_INPUT ||
-                scrollSource === ScrollSource.SCROLL_BAR ||
-                scrollSource === ScrollSource.SCROLL_BAR_FLING;
-              if (!isUserSource) {
-                return;
-              }
-              if (scrollOffset < -1) {
-                this.liveChatScrollingUp = true;
-                this.clearLiveChatScrollTimers();
-              } else if (scrollOffset > 1) {
-                this.liveChatScrollingUp = false;
-              }
-            },
-            onListDidScroll: (scrollOffset: number, scrollState: ScrollState) => {
-              if (scrollState !== ScrollState.Scroll && scrollState !== ScrollState.Fling) {
-                return;
-              }
-              if (scrollOffset < -1) {
-                this.liveChatScrollingUp = true;
-                this.clearLiveChatScrollTimers();
-                if (this.liveChatAutoScroll && !this.isLiveChatScrollerAtEndSafe()) {
-                  this.liveChatAutoScroll = false;
-                }
-              } else if (scrollOffset > 1) {
-                this.liveChatScrollingUp = false;
-                if (!this.liveChatAutoScroll && this.isLiveChatScrollerAtEndSafe()) {
-                  this.resumeLiveChatAutoScroll();
-                }
-              }
-            },
-            onListReachEnd: () => {
-              if (!this.liveChatAutoScroll && !this.liveChatScrollingUp) {
-                this.resumeLiveChatAutoScroll();
-              }
-            },
-            onListScrollStop: () => {
-              this.liveChatScrollingUp = false;
-              if (!this.liveChatAutoScroll && this.isLiveChatAtBottom()) {
-                this.resumeLiveChatAutoScroll();
-              }
-            },
-            onScrollToBottom: () => {
-              this.scrollLiveChatToBottom();
-            },
-            onSetSendMode: (mode: number) => {
-              this.dmSendMode = mode;
-            },
-            onSetSendColor: (dec: number) => {
-              this.dmSendColorDec = dec;
-            },
-            onAppendEmote: (tok: string) => {
-              this.liveChatDraft = this.liveChatDraft + tok;
-            },
-            onToggleColorBar: () => {
-              this.liveColorBarOpen = !this.liveColorBarOpen;
-              if (this.liveColorBarOpen) {
-                this.liveEmoteOpen = false;
-              }
-            },
-            onToggleEmoteBar: () => {
-              this.liveEmoteOpen = !this.liveEmoteOpen;
-              if (this.liveEmoteOpen) {
-                this.liveColorBarOpen = false;
-              }
-            },
-            onDraftChange: (v: string) => {
-              this.liveChatDraft = v;
-            },
-            onSendDanmaku: () => {
-              this.sendLiveDanmakuNow();
-            }
-          })
-            .layoutWeight(1)
-            .width('100%')
-            .height(this.isWideSplitLayout() ? '100%' : undefined)
-            .backgroundColor(Tokens.bg)
-            .border({ width: { left: this.isWideSplitLayout() ? 0.5 : 0 }, color: Tokens.lineSoft })
-            .opacity(this.switchPanelOpacity)
-            .translate({ x: this.switchPanelTx, y: this.switchPanelTy })
-            .visibility(this.isFullscreen ? Visibility.None : Visibility.Visible)
-        } else if (!this.isFullscreen || this.infoPanelMounted) {
+        if (!this.isFullscreen || this.infoPanelMounted) {
           if (this.isPlayerPanelImmersiveActive()) {
             Stack({ alignContent: this.isFabAnchoredLeft() ? Alignment.BottomStart : Alignment.BottomEnd }) {
               Navigation(this.panelNavStack) {
@@ -20452,15 +19024,6 @@ export struct PlayerPage {
               this.mountedSheetsMask |= 1024;
             })
         }
-        if (this.medalSheetOpen || (this.mountedSheetsMask & 2048) !== 0) {
-          Row().width(0).height(0)
-            .bindSheet($$this.medalSheetOpen, this.fansMedalSheet(), this.cachedSheetOpts('medal', this.medalSheetOpen, () => this.modalFitSheetOpts(() => {
-              this.medalSheetOpen = false;
-            })))
-            .onAppear(() => {
-              this.mountedSheetsMask |= 2048;
-            })
-        }
         if (this.castSheetOpen || (this.mountedSheetsMask & 4096) !== 0) {
           Row().width(0).height(0)
             .bindSheet($$this.castSheetOpen, this.castSheet(), this.cachedSheetOpts('cast', this.castSheetOpen, () => this.toolSheetOpts(() => {
@@ -20664,8 +19227,6 @@ export struct PlayerPage {
         DiagLog.record('NAV', 'player_onShown_revive bv=' + this.currentBvid);
         if (this.param.isBangumi === true && ((this.param.seasonId ?? 0) > 0 || (this.param.epId ?? 0) > 0)) {
           void this.loadBangumiSession(this.param.seasonId ?? 0, this.currentEpId > 0 ? this.currentEpId : (this.param.epId ?? 0));
-        } else if (this.param.isLive === true && (this.param.roomId ?? 0) > 0) {
-          void this.startLivePlayback(this.param.roomId!, false, false);
         } else if (this.currentBvid !== '') {
           void this.loadVideoSession(this.currentBvid, this.currentCid, this.currentAid);
         }
@@ -20787,9 +19348,6 @@ export struct PlayerPage {
       );
       this.syncAutoFullscreenFromWindow(true);
       this.syncGravitySensorWatch();
-      if (this.param.isLive === true && !this.isFullscreen && this.liveChatAutoScroll && this.liveDanmakus.length > 0) {
-        this.scheduleLiveChatScrollToBottom(false, false);
-      }
       this.syncAutoSystemPiP();
       this.registerPlayerShortcuts();
       if (!this.hasAnySheetOpen() && !restoringSubSheet) {

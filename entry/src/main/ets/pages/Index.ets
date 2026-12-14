@@ -60,6 +60,7 @@ import {
   WatchLaterPage
 } from '../feature/mine/MineSubPages';
 import { WhisperChatPage } from '../feature/mine/WhisperChatPage';
+import { LivePlayerPage } from '../feature/live/LivePlayerPage';
 import { PlayerPage } from '../feature/player/PlayerPage';
 import { SearchPage } from '../feature/search/SearchPage';
 import {
@@ -2497,7 +2498,11 @@ struct Index {
   @Builder
   pageMap(name: string, param: Object) {
     if (name === 'player') {
-      PlayerPage({ param: param as PlayerRouteParam })
+      if ((param as PlayerRouteParam).isLive === true) {
+        LivePlayerPage({ param: param as PlayerRouteParam })
+      } else {
+        PlayerPage({ param: param as PlayerRouteParam })
+      }
     } else if (name === 'search') {
       SearchPage({ initialKeyword: param !== null && param !== undefined ? ((param as SearchRouteParam).initialKeyword ?? '') : '' })
     } else if (name === 'login') {
