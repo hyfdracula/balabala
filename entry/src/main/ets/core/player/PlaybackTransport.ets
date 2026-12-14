@@ -1,0 +1,623 @@
+import { PlayStreamBundle, VideoStreamTrack } from '../../common/Types';
+import { isDolbyVisionQuality, isDolbyVisionTrack, isHdrQuality, isHdrTrack } from '../api/BiliApiJson';
+import { NetUtil } from '../net/NetUtil';
+import { AppSettings } from '../storage/PrefsStore';
+import { isFpsCompatibleForSmoothSwitch } from './DashMpdBuilder';
+
+export interface VideoRenderBox {
+  w: number;
+  h: number;
+}
+
+/**
+ * 全平台零拉伸视频渲染尺寸计算器（对齐 PiliPlus 6 档画面比例）：
+ * - 'fit'（默认适应）：严格保持视频原始宽高比完整落在舞台内，绝不拉伸变形；
+ * - 'fill'（裁剪填充）：严格保持视频原始宽高比铺满舞台并对称裁剪边缘，绝不拉伸变形；
+ * - 'stretch'（拉伸铺满）：仅用户显式指定时占满舞台；
+ * - '16:9' / '4:3' / '1:1'：按指定目标画幅无变形居中等比适配。
+ */
+export function computeVideoRenderBox(
+  stageW: number,
+  stageH: number,
+  videoW: number,
+  videoH: number,
+  aspectMode: string
+): VideoRenderBox {
+  const sw: number = stageW > 1 ? stageW : 390;
+  const sh: number = stageH > 1 ? stageH : 220;
+  if (aspectMode === 'stretch') {
+    return { w: sw, h: sh };
+  }
+  let targetRatio: number = (videoW > 0 && videoH > 0) ? (videoW / videoH) : (16 / 9);
+  if (aspectMode === '16:9') {
+    targetRatio = 16 / 9;
+  } else if (aspectMode === '4:3') {
+    targetRatio = 4 / 3;
+  } else if (aspectMode === '1:1') {
+    targetRatio = 1.0;
+  }
+  const stageRatio: number = sw / sh;
+  if (aspectMode === 'fill') {
+    if (targetRatio > stageRatio) {
+      return { w: Math.ceil(sh * targetRatio), h: sh };
+    }
+    return { w: sw, h: Math.ceil(sw / targetRatio) };
+  }
+  if (targetRatio > stageRatio) {
+    return { w: sw, h: Math.max(1, Math.round(sw / targetRatio)) };
+  }
+  return { w: Math.max(1, Math.round(sh * targetRatio)), h: sh };
+}
+
+export interface PrematureCompletedInput {
+  liveStreamMode: boolean;
+  totalDurMs: number;
+  hadUpstreamErr: boolean;
+  nativeCurMs: number;
+  lastKnownPosMs: number;
+  seekPending: boolean;
+  seekTargetMs: number;
+  firstFrameEmitted: boolean;
+  lastPosWallTs: number;
+  currentSpeed: number;
+  resumeAnchorPosMs: number;
+  resumeStartedTs: number;
+  resumeGuardUntilTs: number;
+  nowTs: number;
+}
+
+/**
+ * 判定本次 AVPlayer `completed` 是否属于网络短暂卡顿/断流引发的假完播（Premature EOF）：
+ * - 仅对点播生效，直播流沿用专用断流重连逻辑；
+ * - 同时校验原生 currentTime 与按实测时间推进投影出的可达最大位置，覆盖 Histreamer 断流停在中途与断流瞬间把 currentTime 贴齐 duration 两种表现；
+ * - 兼容正常播完、高倍速、后台长时听视频、空降跳过片尾与手动拖至结尾，绝不误拦真实完播。
+ * 返回值：>= 0 表示应原位恢复续播的毫秒位置，-1 表示真实完播。
+ */
+export function evaluatePrematureCompletedState(input: PrematureCompletedInput): number {
+  if (input.liveStreamMode) {
+    return -1;
+  }
+  const totalDurMs: number = input.totalDurMs;
+  if (totalDurMs <= 0) {
+    return -1;
+  }
+  if (totalDurMs < 6000) {
+    if (!input.hadUpstreamErr) {
+      return -1;
+    }
+    const posShort: number = Math.max(0, input.lastKnownPosMs);
+    return posShort < Math.floor(totalDurMs * 0.5) ? posShort : -1;
+  }
+  const endToleranceMs: number = totalDurMs < 8000
+    ? Math.max(2000, Math.floor(totalDurMs * 0.35))
+    : Math.min(8000, Math.max(4000, Math.floor(totalDurMs * 0.02)));
+  const endThresholdMs: number = Math.max(0, totalDurMs - endToleranceMs);
+
+  const nativeCur: number = input.nativeCurMs;
+  const knownPos: number = (input.seekPending && input.seekTargetMs >= 0)
+    ? Math.max(input.lastKnownPosMs, input.seekTargetMs)
+    : input.lastKnownPosMs;
+
+  // 情况 0：锁屏/播控中心暂停后刚点恢复播放（resumeGuard 保护窗内），严禁因暂停期间连接断开触发的假 EOF 误切下一集
+  const nowTs: number = input.nowTs;
+  if (input.resumeAnchorPosMs >= 0 && input.resumeAnchorPosMs < endThresholdMs && nowTs <= input.resumeGuardUntilTs) {
+    const elapsedSinceResume: number = input.resumeStartedTs > 0 ? Math.max(0, nowTs - input.resumeStartedTs) : 0;
+    const speedBoundResume: number = Math.max(1.0, input.currentSpeed) * 1.25;
+    const maxPosFromResume: number = input.resumeAnchorPosMs + elapsedSinceResume * speedBoundResume + 3500;
+    if (maxPosFromResume < endThresholdMs) {
+      return Math.max(0, input.resumeAnchorPosMs);
+    }
+  }
+
+  // 情况 1：AVPlayer 自身汇报的当前进度明显早于片尾阈值
+  if (nativeCur >= 0 && nativeCur < endThresholdMs) {
+    const bestPos: number = (knownPos >= 0 && knownPos < endThresholdMs)
+      ? Math.max(nativeCur, knownPos)
+      : nativeCur;
+    return Math.max(0, bestPos);
+  }
+
+  // 情况 2：部分网络断流时底层会在进入 completed 瞬间将 currentTime 贴齐总时长，校验距上次有效进度的真实流逝时间是否可能抵达片尾
+  if ((input.firstFrameEmitted || knownPos > 0) && knownPos >= 0 && knownPos < endThresholdMs && input.lastPosWallTs > 0) {
+    const elapsedWallMs: number = Math.max(0, nowTs - input.lastPosWallTs);
+    const speedBound: number = Math.max(1.0, input.currentSpeed) * 1.25;
+    const projectedMaxPosMs: number = knownPos + elapsedWallMs * speedBound + 3500;
+    if (projectedMaxPosMs < endThresholdMs) {
+      return Math.max(0, knownPos);
+    }
+  }
+  return -1;
+}
+
+/**
+ * 传输层纯逻辑选轨、CDN 优选、多码率阶梯与杜比视界/HDR 降级引擎（零 HarmonyOS SDK 依赖）：
+ * 全链路严格坚守 `126 (杜比视界) -> 125 (HDR 真彩) -> 120 (4K SDR)` 降级顺序与 Stage 1 125 保留不误降 AVC。
+ */
+export class PlaybackTransport {
+  static cloneTrackWithCdn(t: VideoStreamTrack, cfg: AppSettings, isAudio: boolean): VideoStreamTrack {
+    const enforceDirectCell: boolean = cfg.biliDirectTraffic && NetUtil.isCellular();
+    const ordered: string[] = (isAudio && cfg.audioIgnoreCdn && !enforceDirectCell)
+      ? [t.baseUrl].concat(t.backupUrls)
+      : NetUtil.buildOrderedCdnUrls(t.baseUrl, t.backupUrls, cfg.cdnNode, cfg.biliDirectTraffic, cfg.customCdnHost);
+    const primaryUrl: string = ordered.length > 0 ? ordered[0] : t.baseUrl;
+    const backups: string[] = ordered.length > 1 ? ordered.slice(1) : t.backupUrls;
+    return {
+      id: t.id,
+      label: t.label,
+      baseUrl: primaryUrl,
+      backupUrls: backups,
+      bandwidth: t.bandwidth,
+      mimeType: t.mimeType,
+      codecs: t.codecs,
+      width: t.width,
+      height: t.height,
+      frameRate: t.frameRate,
+      initRange: t.initRange,
+      indexRange: t.indexRange
+    };
+  }
+
+  static codecFamilyOf(codecs: string): string {
+    const low: string = codecs.toLowerCase().trim();
+    if (low.startsWith('dvh1') || low.startsWith('dvhe') || low.startsWith('dav1')) {
+      return 'dv';
+    }
+    if (low.startsWith('hev1.2.') || low.startsWith('hvc1.2.')) {
+      return 'hevc10';
+    }
+    if (low.startsWith('hev') || low.startsWith('hvc')) {
+      return 'hevc';
+    }
+    if (low.startsWith('av01.')) {
+      const parts: string[] = low.split('.');
+      if (parts.length >= 4 && (parts[3] === '10' || parts[3] === '12')) {
+        return 'av1_10';
+      }
+      return 'av1';
+    }
+    if (low.startsWith('av1')) {
+      return 'av1';
+    }
+    return 'avc';
+  }
+
+  static matchesPreferredCodec(codecs: string, prefer: string): boolean {
+    const low: string = codecs.toLowerCase().trim();
+    if (prefer === 'hevc') {
+      return low.startsWith('hev') || low.startsWith('hvc') || low.startsWith('dvh1') || low.startsWith('dvhe');
+    }
+    if (prefer === 'av1') {
+      return low.startsWith('av01') || low.startsWith('av1') || low.startsWith('dav1');
+    }
+    return low.startsWith('avc');
+  }
+
+  static audioQualityRank(id: number): number {
+    if (id === 30251) {
+      return 5; // Hi-Res 无损
+    }
+    if (id === 30250) {
+      return 4; // 杜比全景声
+    }
+    if (id === 30280) {
+      return 3; // 192K 高品质
+    }
+    if (id === 30232) {
+      return 2; // 132K 均衡
+    }
+    if (id === 30216) {
+      return 1; // 64K 省流
+    }
+    return 0;
+  }
+
+  static pickBestAudioTrack(tracks: VideoStreamTrack[], targetAudioQn: number): VideoStreamTrack {
+    for (let i = 0; i < tracks.length; i++) {
+      if (tracks[i].id === targetAudioQn) {
+        return tracks[i];
+      }
+    }
+    const targetRank: number = PlaybackTransport.audioQualityRank(targetAudioQn);
+    let bestBelow: VideoStreamTrack | null = null;
+    let bestBelowRank: number = -1;
+    let lowestTrack: VideoStreamTrack = tracks[0];
+    let lowestRank: number = PlaybackTransport.audioQualityRank(tracks[0].id);
+    for (let i = 0; i < tracks.length; i++) {
+      const t: VideoStreamTrack = tracks[i];
+      const rk: number = PlaybackTransport.audioQualityRank(t.id);
+      if (rk <= targetRank && (bestBelow === null || rk > bestBelowRank || (rk === bestBelowRank && t.bandwidth > bestBelow.bandwidth))) {
+        bestBelow = t;
+        bestBelowRank = rk;
+      }
+      if (rk < lowestRank) {
+        lowestRank = rk;
+        lowestTrack = t;
+      }
+    }
+    return bestBelow !== null ? bestBelow : lowestTrack;
+  }
+
+  static isUhdTrack(t: VideoStreamTrack): boolean {
+    return t.id >= 120 || t.width >= 2560 || t.height >= 1440;
+  }
+
+  static codecPriorityScore(
+    codecs: string,
+    prefer: string,
+    hdrCandidate: boolean,
+    uhdCandidate: boolean = false
+  ): number {
+    const low: string = codecs.toLowerCase().trim();
+    const isAvcLike: boolean = low.startsWith('avc');
+    const isHevcLike: boolean = low.startsWith('hev') || low.startsWith('hvc') ||
+      low.startsWith('dvh1') || low.startsWith('dvhe');
+    const isAv1Like: boolean = low.startsWith('av01') || low.startsWith('av1') || low.startsWith('dav1');
+
+    // 智能默认编码策略（对齐官方客户端）：4K/8K/HDR 优先 HEVC（码率减半、硬解缓冲翻倍、消除高码率卡顿），1080P 及以下优先 AVC 极速起播
+    if (prefer === 'auto' || prefer === '') {
+      if (hdrCandidate || uhdCandidate) {
+        if (isHevcLike) {
+          return 100;
+        }
+        if (isAvcLike) {
+          return 75;
+        }
+        if (isAv1Like) {
+          return 55;
+        }
+        return 30;
+      }
+      if (isAvcLike) {
+        return 100;
+      }
+      if (isHevcLike) {
+        return 85;
+      }
+      if (isAv1Like) {
+        return 55;
+      }
+      return 30;
+    }
+
+    if (PlaybackTransport.matchesPreferredCodec(codecs, prefer)) {
+      return 100;
+    }
+    if (hdrCandidate) {
+      // 鸿蒙硬件解码对 10-bit HEVC HDR10/HLG/Vivid 兼容性最高，次选 AV1
+      if (isHevcLike) {
+        return 85;
+      }
+      if (isAv1Like) {
+        return 60;
+      }
+      return 40;
+    }
+    if (uhdCandidate) {
+      if (isHevcLike) {
+        return 85;
+      }
+      if (isAvcLike) {
+        return 75;
+      }
+      if (isAv1Like) {
+        return 55;
+      }
+      return 30;
+    }
+    if (isAvcLike) {
+      return 80;
+    }
+    if (isHevcLike) {
+      return 70;
+    }
+    if (isAv1Like) {
+      return 50;
+    }
+    return 30;
+  }
+
+  /**
+   * 构造同编码清晰度阶梯（按 id / bandwidth 升序）：
+   * - 包含 <= effectiveTarget 且与目标轨同编码族的所有档位，用于低清极速出首帧 + 无缝升清 + 原位切画质；
+   * - HDR / 杜比视界 / 10-bit 轨道必须独占单轨 MPD，禁止与 8-bit SDR 轨混入同一 AdaptationSet。
+   */
+  static buildVideoLadder(
+    rawTracks: VideoStreamTrack[],
+    targetTrack: VideoStreamTrack,
+    cfg: AppSettings
+  ): VideoStreamTrack[] {
+    if (isHdrTrack(targetTrack)) {
+      return [PlaybackTransport.cloneTrackWithCdn(targetTrack, cfg, false)];
+    }
+    const targetFamily: string = PlaybackTransport.codecFamilyOf(targetTrack.codecs);
+    const byQn: Map<number, VideoStreamTrack> = new Map<number, VideoStreamTrack>();
+    for (let i = 0; i < rawTracks.length; i++) {
+      const t: VideoStreamTrack = rawTracks[i];
+      if (t.id > targetTrack.id || isHdrTrack(t)) {
+        continue;
+      }
+      if (PlaybackTransport.codecFamilyOf(t.codecs) !== targetFamily) {
+        continue;
+      }
+      if (!isFpsCompatibleForSmoothSwitch(t, targetTrack)) {
+        continue;
+      }
+      const existing: VideoStreamTrack | undefined = byQn.get(t.id);
+      if (existing === undefined || t.bandwidth < existing.bandwidth) {
+        byQn.set(t.id, PlaybackTransport.cloneTrackWithCdn(t, cfg, false));
+      }
+    }
+    byQn.set(targetTrack.id, PlaybackTransport.cloneTrackWithCdn(targetTrack, cfg, false));
+    const list: VideoStreamTrack[] = [];
+    byQn.forEach((v: VideoStreamTrack) => {
+      list.push(v);
+    });
+    list.sort((a: VideoStreamTrack, b: VideoStreamTrack) => {
+      if (a.id !== b.id) {
+        return a.id - b.id;
+      }
+      return a.bandwidth - b.bandwidth;
+    });
+    return list;
+  }
+
+  /** 选择低清秒开起播轨：优先 480P (32)，其次 360P (16)，再次低于目标轨的最低档位 */
+  static pickQuickStartTrack(
+    ladder: VideoStreamTrack[],
+    targetTrack: VideoStreamTrack,
+    isCellular: boolean
+  ): VideoStreamTrack | null {
+    if (ladder.length <= 1) {
+      return null;
+    }
+    let pick480: VideoStreamTrack | null = null;
+    let pick360: VideoStreamTrack | null = null;
+    let lowestBelow: VideoStreamTrack | null = null;
+    for (let i = 0; i < ladder.length; i++) {
+      const t: VideoStreamTrack = ladder[i];
+      if (t.id >= targetTrack.id) {
+        continue;
+      }
+      if (lowestBelow === null) {
+        lowestBelow = t;
+      }
+      if (t.id === 32) {
+        pick480 = t;
+      } else if (t.id === 16) {
+        pick360 = t;
+      }
+    }
+    if (isCellular) {
+      if (pick360 !== null) {
+        return pick360;
+      }
+      if (pick480 !== null) {
+        return pick480;
+      }
+    } else {
+      if (pick480 !== null) {
+        return pick480;
+      }
+      if (pick360 !== null) {
+        return pick360;
+      }
+    }
+    return lowestBelow;
+  }
+
+  static pickHdrFallbackTrack(
+    tracks: VideoStreamTrack[],
+    failedTrack: VideoStreamTrack,
+    preferCodec: string,
+    cfg: AppSettings,
+    hdrSupported: boolean
+  ): VideoStreamTrack | null {
+    // 1. 杜比视界 (126) 失败且屏幕支持 HDR 并开启 HDR 开关时，优先降级到 HDR 真彩 (125) HEVC 10-bit，再降级至 4K SDR (120)
+    if (failedTrack.id === 126 && hdrSupported && cfg.hdrPlayEnabled) {
+      let best125: VideoStreamTrack | null = null;
+      let best125Score: number = -1;
+      for (let i = 0; i < tracks.length; i++) {
+        const t: VideoStreamTrack = tracks[i];
+        if (t.id === 125 && !isDolbyVisionTrack(t)) {
+          const sc: number = PlaybackTransport.codecPriorityScore(t.codecs, 'hevc', true, true);
+          if (sc > best125Score) {
+            best125Score = sc;
+            best125 = t;
+          }
+        }
+      }
+      if (best125 !== null) {
+        return PlaybackTransport.cloneTrackWithCdn(best125, cfg, false);
+      }
+    }
+    // 2. 若 125 的 AV1 10-bit 失败，先尝试同档位 125 HEVC 10-bit
+    if (failedTrack.id === 125 && PlaybackTransport.codecFamilyOf(failedTrack.codecs) !== 'hevc10' &&
+      PlaybackTransport.codecFamilyOf(failedTrack.codecs) !== 'hevc') {
+      for (let i = 0; i < tracks.length; i++) {
+        const t: VideoStreamTrack = tracks[i];
+        const fam: string = PlaybackTransport.codecFamilyOf(t.codecs);
+        if (t.id === 125 && !isDolbyVisionTrack(t) && (fam === 'hevc10' || fam === 'hevc')) {
+          return PlaybackTransport.cloneTrackWithCdn(t, cfg, false);
+        }
+      }
+    }
+    // 3. 最终降级到同源最高画质 SDR DASH 轨（如 4K 120 / 1080P60 / 1080P）
+    let bestSdr: VideoStreamTrack | null = null;
+    let bestSdrScore: number = -1;
+    for (let i = 0; i < tracks.length; i++) {
+      const t: VideoStreamTrack = tracks[i];
+      if (isHdrTrack(t) || isDolbyVisionTrack(t)) {
+        continue;
+      }
+      const sc: number = PlaybackTransport.codecPriorityScore(t.codecs, preferCodec, false, PlaybackTransport.isUhdTrack(t));
+      if (bestSdr === null || t.id > bestSdr.id || (t.id === bestSdr.id && sc > bestSdrScore)) {
+        bestSdr = t;
+        bestSdrScore = sc;
+      }
+    }
+    return bestSdr !== null ? PlaybackTransport.cloneTrackWithCdn(bestSdr, cfg, false) : null;
+  }
+
+  static pickBestVideoTrack(
+    tracks: VideoStreamTrack[],
+    targetQn: number,
+    preferCodec: string = 'auto',
+    allowAutoHdr: boolean = false,
+    hdrEnabled: boolean = true,
+    _exactQuality: boolean = false,
+    dvSupported: boolean = false,
+    hdrSupported: boolean = false
+  ): VideoStreamTrack {
+    let pool: VideoStreamTrack[] = tracks;
+    let dvDowngraded: boolean = false;
+    // 设备不支持杜比视界色彩映射时，自动过滤杜比视界轨（qn=126 或 dvh1/dvhe/dav1），彻底杜绝偏紫偏绿花屏
+    if (!dvSupported) {
+      const nonDv: VideoStreamTrack[] = [];
+      for (let i = 0; i < tracks.length; i++) {
+        if (!isDolbyVisionTrack(tracks[i])) {
+          nonDv.push(tracks[i]);
+        }
+      }
+      if (nonDv.length > 0) {
+        pool = nonDv;
+        if (isDolbyVisionQuality(targetQn)) {
+          dvDowngraded = true;
+        }
+      }
+    }
+
+    let effectiveQn: number = targetQn;
+    if (dvDowngraded) {
+      // 杜比视界自动降级策略：屏幕支持 HDR 且开启 HDR 开关时优先降级至 HDR 真彩 (125)，片源无 125 轨或不支持 HDR 时再降级至 4K SDR (120)
+      effectiveQn = (hdrEnabled && hdrSupported) ? 125 : 120;
+    } else if (allowAutoHdr && hdrEnabled && effectiveQn >= 120 && effectiveQn < 125) {
+      // Wi-Fi 4K 默认画质在 HDR 屏幕 + 开启 HDR 播放时自动优先选用 HDR 真彩 (125)（含杜比片源附带的 125 轨）
+      for (let i = 0; i < pool.length; i++) {
+        if (pool[i].id === 125) {
+          effectiveQn = 125;
+          break;
+        }
+      }
+    }
+
+    // 仅在关闭 HDR 开关，或由杜比视界降级到不支持 HDR 的屏幕时，跳过 10-bit HDR 轨直取清晰 SDR 轨（4K 120 等）
+    const avoidHdr: boolean = (dvDowngraded && (!hdrEnabled || !hdrSupported)) ||
+      (!hdrEnabled && !isHdrQuality(effectiveQn));
+
+    // 1. 优先寻找匹配目标清晰度且编码兼容度最高的轨道
+    let exactBest: VideoStreamTrack | null = null;
+    let exactScore: number = -1;
+    for (let i = 0; i < pool.length; i++) {
+      const t: VideoStreamTrack = pool[i];
+      if (t.id === effectiveQn && !(avoidHdr && isHdrTrack(t))) {
+        const sc: number = PlaybackTransport.codecPriorityScore(t.codecs, preferCodec, isHdrTrack(t), PlaybackTransport.isUhdTrack(t));
+        if (sc > exactScore) {
+          exactScore = sc;
+          exactBest = t;
+        }
+      }
+    }
+    if (exactBest === null && avoidHdr && effectiveQn >= 120) {
+      // 兜底：若 4K (120) 档位仅存在 10-bit 编码轨（非 125 HDR 真彩、非杜比视界），仍优先保留 4K 而非跌回 1080P
+      for (let i = 0; i < pool.length; i++) {
+        const t: VideoStreamTrack = pool[i];
+        if (t.id === 120 && !isDolbyVisionTrack(t)) {
+          const sc: number = PlaybackTransport.codecPriorityScore(t.codecs, preferCodec, false, true);
+          if (sc > exactScore) {
+            exactScore = sc;
+            exactBest = t;
+          }
+        }
+      }
+    }
+    if (exactBest !== null) {
+      return exactBest;
+    }
+    // 2. 否则找不超过 effectiveQn 的最高清轨道
+    let best: VideoStreamTrack | null = null;
+    let bestScore: number = -1;
+    for (let i = 0; i < pool.length; i++) {
+      const t: VideoStreamTrack = pool[i];
+      if (t.id > effectiveQn) {
+        continue;
+      }
+      if (avoidHdr && isHdrTrack(t)) {
+        continue;
+      }
+      const sc: number = PlaybackTransport.codecPriorityScore(t.codecs, preferCodec, isHdrTrack(t), PlaybackTransport.isUhdTrack(t));
+      if (best === null || t.id > best.id || (t.id === best.id && sc > bestScore)) {
+        best = t;
+        bestScore = sc;
+      }
+    }
+    if (best !== null) {
+      return best;
+    }
+    // 3. 若全部轨道高于 effectiveQn（或仅剩 HDR 轨），回退选取最低可用档位（优先 SDR）
+    let fallback: VideoStreamTrack = pool[0];
+    for (let i = 1; i < pool.length; i++) {
+      const t: VideoStreamTrack = pool[i];
+      const tHdr: boolean = isHdrTrack(t);
+      const fbHdr: boolean = isHdrTrack(fallback);
+      if (avoidHdr && tHdr !== fbHdr) {
+        if (!tHdr) {
+          fallback = t;
+        }
+        continue;
+      }
+      if (t.id < fallback.id || (t.id === fallback.id &&
+        PlaybackTransport.codecPriorityScore(t.codecs, preferCodec, tHdr, PlaybackTransport.isUhdTrack(t)) >
+        PlaybackTransport.codecPriorityScore(fallback.codecs, preferCodec, fbHdr, PlaybackTransport.isUhdTrack(fallback)))) {
+        fallback = t;
+      }
+    }
+    return fallback;
+  }
+
+  static pickStage1SafeTrack(
+    bundle: PlayStreamBundle,
+    currentLadder: VideoStreamTrack[],
+    quickTrack: VideoStreamTrack | null,
+    cfg: AppSettings,
+    exactQualityActive: boolean,
+    fallbackTargetQuality: number,
+    dvSupported: boolean,
+    hdrSupported: boolean
+  ): VideoStreamTrack {
+    const baseCandidate: VideoStreamTrack = quickTrack !== null
+      ? quickTrack
+      : currentLadder[currentLadder.length - 1];
+    // 若当前为 HDR 真彩 (125) 在代理链路偶发异常，Stage 1 切换直连时先保留 125（优先 HEVC 10-bit），避免未验证解码即骤降 1080P AVC；
+    // 若直连 125 仍解码失败，再由 Stage 2 (pickHdrFallbackTrack) 依次平滑降级至 4K SDR (120)
+    if (baseCandidate.id === 125 && !isDolbyVisionTrack(baseCandidate)) {
+      const fam: string = PlaybackTransport.codecFamilyOf(baseCandidate.codecs);
+      if (fam !== 'hevc10' && fam !== 'hevc') {
+        for (let i = 0; i < bundle.dashVideos.length; i++) {
+          const t: VideoStreamTrack = bundle.dashVideos[i];
+          const tf: string = PlaybackTransport.codecFamilyOf(t.codecs);
+          if (t.id === 125 && !isDolbyVisionTrack(t) && (tf === 'hevc10' || tf === 'hevc')) {
+            return PlaybackTransport.cloneTrackWithCdn(t, cfg, false);
+          }
+        }
+      }
+      return baseCandidate;
+    }
+    // 若主链路使用了 HEVC / AV1 或超 1080P 轨失败，二级兜底自动选用全机型硬解最稳的 AVC 轨道（手动指定高画质时优先保持同画质 AVC）
+    const capQn: number = exactQualityActive ? fallbackTargetQuality : Math.min(fallbackTargetQuality, 80);
+    if (PlaybackTransport.codecFamilyOf(baseCandidate.codecs) !== 'avc' || (!exactQualityActive && baseCandidate.id > 80)) {
+      const avcTracks: VideoStreamTrack[] = [];
+      for (let i = 0; i < bundle.dashVideos.length; i++) {
+        if (PlaybackTransport.codecFamilyOf(bundle.dashVideos[i].codecs) === 'avc' && !isHdrTrack(bundle.dashVideos[i])) {
+          avcTracks.push(bundle.dashVideos[i]);
+        }
+      }
+      if (avcTracks.length > 0) {
+        const safeAvc: VideoStreamTrack = PlaybackTransport.pickBestVideoTrack(
+          avcTracks, capQn, 'avc', false, true, false, dvSupported, hdrSupported
+        );
+        return PlaybackTransport.cloneTrackWithCdn(safeAvc, cfg, false);
+      }
+    }
+    return baseCandidate;
+  }
+}

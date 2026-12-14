@@ -57,6 +57,19 @@ import {
 } from '../entry/src/main/ets/common/ThemeAppearance.ets';
 import { classifyPrefsFieldDomain, computeChangedPrefsDomains } from '../entry/src/main/ets/core/storage/PrefsDomains.ets';
 import { defaultAppSettings } from '../entry/src/main/ets/core/storage/PrefsStore.ets';
+import {
+  evaluatePrematureCompletedState,
+  PlaybackTransport
+} from '../entry/src/main/ets/core/player/PlaybackTransport.ets';
+import {
+  computeAvSessionCommandMask,
+  decideAvSessionInitType,
+  decideBgTask9800005Recovery,
+  decideForegroundReturn,
+  resolveAvSessionSkipIntervalMs,
+  shouldDowngradeSessionToAudio,
+  shouldRebuildSessionForCast
+} from '../entry/src/main/ets/core/player/SystemMediaBridge.ets';
 import { isDolbyVisionCodec, isDolbyVisionQuality, isDolbyVisionTrack, isHdrCodec, isHdrQuality, isHdrTrack, BiliVideoApi, BiliCommentApi, canViewSubDialog, resolveCommentDialogId } from '../entry/src/main/ets/core/api/BiliVideoApi.ets';
 import { asNum, asObj, asStr, parseDashTrack, signBiliAppParams } from '../entry/src/main/ets/core/api/BiliApiJson.ets';
 import { BiliUserApi, BiliDynamicApi, BiliMessageApi, BiliFavoriteApi, BiliUpSpaceApi } from '../entry/src/main/ets/core/api/BiliUserApi.ets';
@@ -1707,5 +1720,155 @@ describe('21. Domain-scoped PrefsStore revision channels & ThemeAppearance singl
     assert.equal(snap.hdsOn, true);
     assert.equal(snap.themeBg, '#F4F6F9');
     assert.equal(publishThemeAppearancePatch({ themeMode: 'light', themeDark: false, materialQuality: 'exquisite' }), false);
+  });
+});
+
+describe('22. PlaybackTransport & SystemMediaBridge state machines (Dolby/HDR, Premature EOF, #329/#396 bg-resume)', () => {
+  const mkTrack = (id: number, codecs: string, w: number = 3840, h: number = 2160): any => ({
+    id,
+    label: String(id),
+    baseUrl: `https://cdn.example/${id}_${codecs}.m4s`,
+    backupUrls: [],
+    bandwidth: id * 10000,
+    mimeType: 'video/mp4',
+    codecs,
+    width: w,
+    height: h,
+    frameRate: '60',
+    initRange: '0-100',
+    indexRange: '101-200'
+  });
+
+  it('enforces strict 126 -> 125 -> 120 Dolby Vision/HDR fallback and keeps 125 on Stage 1 proxy retry', () => {
+    const cfg = defaultAppSettings();
+    cfg.hdrPlayEnabled = true;
+    const t126 = mkTrack(126, 'dvh1.05.06');
+    const t125Av1 = mkTrack(125, 'av01.0.12M.10.0.110.09.16.09.0');
+    const t125Hevc = mkTrack(125, 'hev1.2.4.L153.90');
+    const t120Hevc = mkTrack(120, 'hev1.1.6.L150.90');
+    const t80Avc = mkTrack(80, 'avc1.640032', 1920, 1080);
+    const pool = [t126, t125Av1, t125Hevc, t120Hevc, t80Avc];
+
+    // Non-DV HDR screen: requesting 126 MUST degrade to 125 HEVC, NOT skip to 120
+    const pickedHdr = PlaybackTransport.pickBestVideoTrack(pool, 126, 'auto', false, true, false, false, true);
+    assert.equal(pickedHdr.id, 125);
+    assert.equal(PlaybackTransport.codecFamilyOf(pickedHdr.codecs), 'hevc10');
+
+    // SDR screen: requesting 126 degrades cleanly to 120 SDR
+    const pickedSdr = PlaybackTransport.pickBestVideoTrack(pool, 126, 'auto', false, true, false, false, false);
+    assert.equal(pickedSdr.id, 120);
+
+    // Runtime HDR fallback chain: 126 -> 125 HEVC -> 120 SDR
+    const fb1 = PlaybackTransport.pickHdrFallbackTrack(pool, t126, 'auto', cfg, true);
+    assert.equal(fb1?.id, 125);
+    const fb2 = PlaybackTransport.pickHdrFallbackTrack(pool, t125Av1, 'auto', cfg, true);
+    assert.equal(fb2?.id, 125);
+    assert.equal(PlaybackTransport.codecFamilyOf(fb2!.codecs), 'hevc10');
+    const fb3 = PlaybackTransport.pickHdrFallbackTrack(pool, t125Hevc, 'auto', cfg, true);
+    assert.equal(fb3?.id, 120);
+
+    // Stage 1 proxy retry on 125 keeps 125 HEVC instead of dropping to 1080P AVC
+    const bundle: any = { dashVideos: pool, dashAudios: [], directUrl: '', durationMs: 600000, availableQualities: [] };
+    const s1 = PlaybackTransport.pickStage1SafeTrack(bundle, [t125Av1], null, cfg, false, 125, false, true);
+    assert.equal(s1.id, 125);
+    assert.equal(PlaybackTransport.codecFamilyOf(s1.codecs), 'hevc10');
+  });
+
+  it('catches mid-stream and snap-to-duration premature EOF without blocking genuine completion', () => {
+    const base = {
+      liveStreamMode: false,
+      totalDurMs: 600000,
+      hadUpstreamErr: false,
+      nativeCurMs: 120000,
+      lastKnownPosMs: 120000,
+      seekPending: false,
+      seekTargetMs: -1,
+      firstFrameEmitted: true,
+      lastPosWallTs: 100000,
+      currentSpeed: 1.0,
+      resumeAnchorPosMs: -1,
+      resumeStartedTs: 0,
+      resumeGuardUntilTs: 0,
+      nowTs: 102000
+    };
+    assert.equal(evaluatePrematureCompletedState(base), 120000, 'mid-stream EOF recovers at 120s');
+    assert.equal(
+      evaluatePrematureCompletedState({ ...base, nativeCurMs: 600000 }),
+      120000,
+      'snap-to-duration EOF within 2s wall time recovers at 120s'
+    );
+    assert.equal(
+      evaluatePrematureCompletedState({
+        ...base,
+        nativeCurMs: 600000,
+        lastKnownPosMs: 598000,
+        resumeAnchorPosMs: 90000,
+        resumeStartedTs: 100000,
+        resumeGuardUntilTs: 108000,
+        nowTs: 102000
+      }),
+      90000,
+      'lock-screen resume guard blocks false EOF jump'
+    );
+    assert.equal(
+      evaluatePrematureCompletedState({ ...base, nativeCurMs: 597500, lastKnownPosMs: 597500 }),
+      -1,
+      'genuine end-of-video completes normally'
+    );
+    assert.equal(evaluatePrematureCompletedState({ ...base, liveStreamMode: true }), -1, 'live stream bypasses VOD EOF guard');
+  });
+
+  it('enforces foreground-return, AVSession cast-video invariant, and 9800005 bg-task recovery rules', () => {
+    const fgBase = {
+      needSurface: true,
+      hasSurface: true,
+      nativeState: 'paused',
+      needRebuild: false,
+      hasRecoverableSource: true,
+      userPausedIntent: false,
+      bgInterruptedByAudioFocus: false,
+      pausedForBgDisabled: false,
+      autoResumeOnForeground: true,
+      wasPlayingBeforeBg: true,
+      needsForegroundRecover: false
+    };
+    // #396 listen-video mode (no surface needed) resumes cleanly when returning to foreground
+    assert.equal(decideForegroundReturn({ ...fgBase, needSurface: false, hasSurface: false }).action, 'resume_playing');
+    // Video mode waiting for XComponent surface defers resume cleanly
+    assert.equal(decideForegroundReturn({ ...fgBase, hasSurface: false }).action, 'defer_surface');
+    // Explicit user pause or audio focus loss never auto-resumes
+    assert.equal(decideForegroundReturn({ ...fgBase, userPausedIntent: true }).action, 'stay_paused');
+    assert.equal(decideForegroundReturn({ ...fgBase, bgInterruptedByAudioFocus: true }).action, 'stay_paused');
+    // Paused for bgPlay=false honors autoResumeOnForeground toggle
+    assert.equal(decideForegroundReturn({ ...fgBase, pausedForBgDisabled: true, autoResumeOnForeground: false }).action, 'stay_paused');
+    assert.equal(decideForegroundReturn({ ...fgBase, pausedForBgDisabled: true, autoResumeOnForeground: true }).action, 'resume_playing');
+    // Dead local proxy rebuilds source if resuming, or marks rebuild-on-play if paused
+    assert.equal(decideForegroundReturn({ ...fgBase, needRebuild: true }).action, 'rebuild_source');
+    assert.equal(decideForegroundReturn({ ...fgBase, needRebuild: true, userPausedIntent: true }).action, 'mark_rebuild_paused');
+
+    // Cast picker invariant: requireVideoForCast ALWAYS demands 'video' session
+    assert.equal(decideAvSessionInitType(true, true, true, true, false), 'video');
+    assert.equal(shouldRebuildSessionForCast(true, false, 'audio'), true);
+    assert.equal(shouldRebuildSessionForCast(true, false, 'video'), false);
+    assert.equal(decideAvSessionInitType(false, true, false, true, false), 'audio');
+    assert.equal(shouldDowngradeSessionToAudio(true, false, true, 'video'), false);
+    assert.equal(shouldDowngradeSessionToAudio(false, false, true, 'video'), true);
+
+    // 9800005 recovery never kills active bg keep-alive task in background unless confirmed suspended-only
+    assert.equal(
+      decideBgTask9800005Recovery({ hasActiveTasksAfter: false, appInBackground: true, confirmedSuspendedOnly: false, querySucceeded: false, wasRunningBefore: true }),
+      'preserve_bg_state'
+    );
+    assert.equal(
+      decideBgTask9800005Recovery({ hasActiveTasksAfter: false, appInBackground: true, confirmedSuspendedOnly: true, querySucceeded: true, wasRunningBefore: true }),
+      'stop_and_retry'
+    );
+
+    // AVSession command mask & skip interval
+    assert.equal(computeAvSessionCommandMask(true, true, true), 0);
+    assert.equal(computeAvSessionCommandMask(false, true, true), 31);
+    assert.equal(resolveAvSessionSkipIntervalMs(15, 10), 15000);
+    assert.equal(resolveAvSessionSkipIntervalMs(15000, 10), 15000);
+    assert.equal(resolveAvSessionSkipIntervalMs(undefined, 30), 30000);
   });
 });
