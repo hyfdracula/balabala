@@ -108,6 +108,7 @@ export struct PlayerMoreOptionsSheetView {
   onOpenShareSheet: () => void = () => {};
   onCopyLink: () => void = () => {};
   onOpenCoverPreview: () => void = () => {};
+  onOpenLayoutCustom: () => void = () => {};
   onBatchBlockAiMids: (mids: number[]) => void = () => {};
   onOpenDafeiyuSettings: () => void = () => {};
   onSetVrProjection: (pm: number) => void = () => {};
@@ -320,6 +321,17 @@ export struct PlayerMoreOptionsSheetView {
               this.onOpenDmSettings();
             }
           })
+          if (!this.isLive) {
+            PlayerMoreToolTile({
+              sym: $r('sys.symbol.slider_horizontal_2'),
+              label: '界面位置',
+              active: false,
+              onTap: () => {
+                this.onOpenLayoutCustom();
+              }
+            })
+            .id('player_more_layout_tile')
+          }
           if (this.isLive) {
             PlayerMoreToolTile({
               sym: $r('sys.symbol.person'),

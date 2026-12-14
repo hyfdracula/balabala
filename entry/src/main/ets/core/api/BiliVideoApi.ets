@@ -37,6 +37,7 @@ import { BiliLiveApi } from './BiliLiveApi';
 import {
   BiliVideoActionApi,
   DealFavoriteResult,
+  SeasonSubscribeResult,
   VideoActionResult,
   VideoRelationState
 } from './BiliVideoActionApi';
@@ -61,7 +62,13 @@ export {
   resolveCommentDialogId
 } from './BiliCommentApi';
 export { BiliLiveApi, liveQualityLabelOf } from './BiliLiveApi';
-export { BiliVideoActionApi, DealFavoriteResult, VideoActionResult, VideoRelationState } from './BiliVideoActionApi';
+export {
+  BiliVideoActionApi,
+  DealFavoriteResult,
+  SeasonSubscribeResult,
+  VideoActionResult,
+  VideoRelationState
+} from './BiliVideoActionApi';
 
 export interface PlayerV2Meta {
   subtitles: SubtitleTrackMeta[];
@@ -144,11 +151,16 @@ export class BiliVideoApi {
     // 解析视频合集（ugc_season）全部剧集，对齐 PiliPlus 合集选集与连播（含充电专属 attribute 位掩码识别）
     let seasonId: number = 0;
     let seasonTitle: string = '';
+    let seasonFavCount: number = 0;
     const seasonEps: VideoSeasonEpisode[] = [];
     const ugcSeason: Record<string, Object> | null = asObj(d['ugc_season']);
     if (ugcSeason !== null) {
       seasonId = asNum(ugcSeason['id']);
       seasonTitle = asStr(ugcSeason['title']);
+      const ugcStat: Record<string, Object> | null = asObj(ugcSeason['stat']);
+      if (ugcStat !== null) {
+        seasonFavCount = Math.max(0, Math.floor(asNum(ugcStat['fav'])));
+      }
       const sections = ugcSeason['sections'];
       if (Array.isArray(sections)) {
         for (let si = 0; si < sections.length; si++) {
@@ -302,6 +314,7 @@ export class BiliVideoApi {
       seasonId: finalSeasonId,
       seasonTitle: finalSeasonTitle,
       seasonEpisodes: finalSeasonEps,
+      seasonFavCount: !isBangumiVideo && seasonFavCount > 0 ? seasonFavCount : undefined,
       isBangumi: isBangumiVideo ? true : undefined,
       epId: resolvedEpId > 0 ? resolvedEpId : undefined,
       bangumiFollowed: resolvedBangumiFollowed,
@@ -1345,6 +1358,24 @@ export class BiliVideoApi {
     delMediaIds: number[]
   ): Promise<boolean> {
     return await BiliVideoActionApi.dealFavoriteFolders(aid, addMediaIds, delMediaIds);
+  }
+
+  static async subscribeSeasonDetailed(
+    seasonId: number,
+    subscribe: boolean,
+    bvid: string = '',
+    ownerMid: number = 0
+  ): Promise<SeasonSubscribeResult> {
+    return await BiliVideoActionApi.subscribeSeasonDetailed(seasonId, subscribe, bvid, ownerMid);
+  }
+
+  static async subscribeSeason(
+    seasonId: number,
+    subscribe: boolean,
+    bvid: string = '',
+    ownerMid: number = 0
+  ): Promise<boolean> {
+    return await BiliVideoActionApi.subscribeSeason(seasonId, subscribe, bvid, ownerMid);
   }
 
   static async reportShare(bvid: string, aid: number): Promise<number> {

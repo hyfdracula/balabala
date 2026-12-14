@@ -1,0 +1,806 @@
+/**
+ * 播放界面各控件空间位置与栏位分配模型（零鸿蒙 SDK 依赖，可直接在 Node 单测验证）：
+ * - 解决横屏全屏顶部控制栏因强制预留系统状态栏高度而整体偏低的问题（#400），同时默认保持原有 #344 避让行为不回归；
+ * - 开放顶栏距顶/左右边距、竖屏全屏顶栏偏移、底栏距底/左右边距/双行顺序、锁屏键方位与高度、
+ *   全屏状态胶囊位置、常驻浮标四角、同时在看位置、空降跳过胶囊位置，以及核心控制按钮顶/底/收纳自由分配；
+ * - 内置 4 套场景预设与全字段安全归一化，确保任意异常输入或旧版配置平滑迁移。
+ */
+
+export type ControlSlotPlacement = 'auto' | 'top' | 'bottom' | 'hidden';
+export type DanmakuCountPlacement = 'auto' | 'top' | 'hidden';
+export type LockBtnSideMode = 'auto' | 'left' | 'right' | 'both';
+export type BottomRowOrderMode = 'progress_top' | 'actions_top';
+export type FsStatusPosMode =
+  'auto' | 'top_inline' | 'top_second_right' | 'top_second_left' | 'bottom_right' | 'bottom_left';
+export type FsClockFloatCorner = 'top_right' | 'top_left' | 'bottom_right' | 'bottom_left';
+export type OnlinePillPosMode = 'auto' | 'top_inline' | 'top_second_left' | 'top_second_right' | 'hidden';
+export type HorizontalSide = 'left' | 'right';
+export type PlayerLayoutPresetId = 'default' | 'compact_top' | 'one_hand' | 'classic_top' | 'custom';
+
+export interface PlayerControlLayoutConfig {
+  /** 横屏全屏顶栏距顶（-1 表示自动避让系统状态栏，4..72 为自定义 vp） */
+  fsTopBarPadVp: number;
+  /** 竖屏全屏顶栏相对状态栏的微调偏移（-16..32 vp，0 表示保持默认） */
+  portraitFsTopOffsetVp: number;
+  /** 横屏全屏顶栏左右边缘内边距（6..64 vp，默认 22） */
+  fsTopSidePadVp: number;
+  /** 横屏全屏底栏距底边距（4..64 vp，默认 14；竖屏全屏/宽屏分栏按相对差值偏移） */
+  fsBottomPadVp: number;
+  /** 全屏底栏左右边缘内边距（-1 表示自动避让屏幕底部圆角，6..64 为自定义 vp） */
+  fsBottomSidePadVp: number;
+  /** 双行底栏上下顺序：进度条在上（默认）或操作按钮在上 */
+  fsBottomRowOrder: BottomRowOrderMode;
+  /** 锁屏按钮侧边方位：auto（沿用旧开关）| left | right | both */
+  lockBtnSide: LockBtnSideMode;
+  /** 锁屏按钮纵向百分比位置（18..78，默认 43） */
+  lockBtnPosY: number;
+  /** 锁屏按钮距屏幕左右边缘距离（6..56 vp，默认 18） */
+  lockBtnEdgePadVp: number;
+  /** 唤出控条时全屏时间/网络/电量胶囊位置 */
+  fsStatusPos: FsStatusPosMode;
+  /** 全屏常驻（隐藏控条时）状态浮标所在角落 */
+  fsClockFloatPos: FsClockFloatCorner;
+  /** 全屏常驻状态浮标距顶/底边距离（-1 表示默认 10vp，4..64 为自定义 vp） */
+  fsClockFloatEdgeVp: number;
+  /** 全屏/宽屏下「同时在看」人数胶囊位置 */
+  onlinePillPos: OnlinePillPosMode;
+  /** 空降助手跳过胶囊所在左右侧 */
+  sponsorPillSide: HorizontalSide;
+  /** 空降助手跳过胶囊全屏纵向百分比位置（20..82，默认 72） */
+  sponsorPillPosY: number;
+  /** 弹幕开关与样式设置按钮栏位（auto | top | bottom | hidden） */
+  danmakuCtrlPos: ControlSlotPlacement;
+  /** 清晰度按钮栏位（auto | top | bottom | hidden） */
+  qualityBtnPos: ControlSlotPlacement;
+  /** 倍速按钮栏位（auto | top | bottom | hidden） */
+  speedBtnPos: ControlSlotPlacement;
+  /** AI 字幕按钮栏位（auto | top | bottom | hidden） */
+  subtitleBtnPos: ControlSlotPlacement;
+  /** 画面比例按钮栏位（auto | top | bottom | hidden） */
+  aspectBtnPos: ControlSlotPlacement;
+  /** 投屏按钮栏位（auto | top | bottom | hidden；投屏连接中仍常显提醒） */
+  castBtnPos: ControlSlotPlacement;
+  /** 顶栏弹幕数入口（auto | top | hidden） */
+  danmakuCountPos: DanmakuCountPlacement;
+}
+
+export const FS_TOP_PAD_AUTO: number = -1;
+export const FS_TOP_PAD_MIN: number = 4;
+export const FS_TOP_PAD_MAX: number = 72;
+export const PORTRAIT_FS_TOP_OFFSET_MIN: number = -16;
+export const PORTRAIT_FS_TOP_OFFSET_MAX: number = 32;
+export const FS_SIDE_PAD_DEFAULT: number = 22;
+export const FS_SIDE_PAD_MIN: number = 6;
+export const FS_SIDE_PAD_MAX: number = 64;
+export const FS_BOTTOM_PAD_DEFAULT: number = 14;
+export const FS_BOTTOM_PAD_MIN: number = 4;
+export const FS_BOTTOM_PAD_MAX: number = 64;
+export const FS_BOTTOM_SIDE_AUTO: number = -1;
+export const LOCK_POS_Y_DEFAULT: number = 43;
+export const LOCK_POS_Y_MIN: number = 18;
+export const LOCK_POS_Y_MAX: number = 78;
+export const LOCK_EDGE_PAD_DEFAULT: number = 18;
+export const LOCK_EDGE_PAD_MIN: number = 6;
+export const LOCK_EDGE_PAD_MAX: number = 56;
+export const FLOAT_CLOCK_EDGE_AUTO: number = -1;
+export const FLOAT_CLOCK_EDGE_MIN: number = 4;
+export const FLOAT_CLOCK_EDGE_MAX: number = 64;
+export const SPONSOR_POS_Y_DEFAULT: number = 72;
+export const SPONSOR_POS_Y_MIN: number = 20;
+export const SPONSOR_POS_Y_MAX: number = 82;
+
+export function defaultPlayerControlLayout(): PlayerControlLayoutConfig {
+  return {
+    fsTopBarPadVp: FS_TOP_PAD_AUTO,
+    portraitFsTopOffsetVp: 0,
+    fsTopSidePadVp: FS_SIDE_PAD_DEFAULT,
+    fsBottomPadVp: FS_BOTTOM_PAD_DEFAULT,
+    fsBottomSidePadVp: FS_BOTTOM_SIDE_AUTO,
+    fsBottomRowOrder: 'progress_top',
+    lockBtnSide: 'auto',
+    lockBtnPosY: LOCK_POS_Y_DEFAULT,
+    lockBtnEdgePadVp: LOCK_EDGE_PAD_DEFAULT,
+    fsStatusPos: 'auto',
+    fsClockFloatPos: 'top_right',
+    fsClockFloatEdgeVp: FLOAT_CLOCK_EDGE_AUTO,
+    onlinePillPos: 'auto',
+    sponsorPillSide: 'left',
+    sponsorPillPosY: SPONSOR_POS_Y_DEFAULT,
+    danmakuCtrlPos: 'auto',
+    qualityBtnPos: 'auto',
+    speedBtnPos: 'auto',
+    subtitleBtnPos: 'auto',
+    aspectBtnPos: 'auto',
+    castBtnPos: 'auto',
+    danmakuCountPos: 'auto'
+  };
+}
+
+export function clonePlayerControlLayout(src: PlayerControlLayoutConfig): PlayerControlLayoutConfig {
+  return {
+    fsTopBarPadVp: src.fsTopBarPadVp,
+    portraitFsTopOffsetVp: src.portraitFsTopOffsetVp,
+    fsTopSidePadVp: src.fsTopSidePadVp,
+    fsBottomPadVp: src.fsBottomPadVp,
+    fsBottomSidePadVp: src.fsBottomSidePadVp,
+    fsBottomRowOrder: src.fsBottomRowOrder,
+    lockBtnSide: src.lockBtnSide,
+    lockBtnPosY: src.lockBtnPosY,
+    lockBtnEdgePadVp: src.lockBtnEdgePadVp,
+    fsStatusPos: src.fsStatusPos,
+    fsClockFloatPos: src.fsClockFloatPos,
+    fsClockFloatEdgeVp: src.fsClockFloatEdgeVp,
+    onlinePillPos: src.onlinePillPos,
+    sponsorPillSide: src.sponsorPillSide,
+    sponsorPillPosY: src.sponsorPillPosY,
+    danmakuCtrlPos: src.danmakuCtrlPos,
+    qualityBtnPos: src.qualityBtnPos,
+    speedBtnPos: src.speedBtnPos,
+    subtitleBtnPos: src.subtitleBtnPos,
+    aspectBtnPos: src.aspectBtnPos,
+    castBtnPos: src.castBtnPos,
+    danmakuCountPos: src.danmakuCountPos
+  };
+}
+
+function clampInt(val: number, min: number, max: number, fallback: number): number {
+  if (!Number.isFinite(val)) {
+    return fallback;
+  }
+  const r: number = Math.round(val);
+  if (r < min) {
+    return min;
+  }
+  if (r > max) {
+    return max;
+  }
+  return r;
+}
+
+function clampAutoOrInt(val: number, min: number, max: number, fallback: number): number {
+  if (!Number.isFinite(val)) {
+    return fallback;
+  }
+  const r: number = Math.round(val);
+  if (r < 0) {
+    return -1;
+  }
+  if (r < min) {
+    return min;
+  }
+  if (r > max) {
+    return max;
+  }
+  return r;
+}
+
+function normalizeSlot(raw: string | undefined): ControlSlotPlacement {
+  if (raw === 'top' || raw === 'bottom' || raw === 'hidden') {
+    return raw;
+  }
+  return 'auto';
+}
+
+function normalizeDanmakuCountPos(raw: string | undefined): DanmakuCountPlacement {
+  if (raw === 'top' || raw === 'hidden') {
+    return raw;
+  }
+  return 'auto';
+}
+
+function normalizeLockSide(raw: string | undefined): LockBtnSideMode {
+  if (raw === 'left' || raw === 'right' || raw === 'both') {
+    return raw;
+  }
+  return 'auto';
+}
+
+function normalizeBottomOrder(raw: string | undefined): BottomRowOrderMode {
+  return raw === 'actions_top' ? 'actions_top' : 'progress_top';
+}
+
+function normalizeFsStatusPos(raw: string | undefined): FsStatusPosMode {
+  if (raw === 'top_inline' || raw === 'top_second_right' || raw === 'top_second_left' ||
+    raw === 'bottom_right' || raw === 'bottom_left') {
+    return raw;
+  }
+  return 'auto';
+}
+
+function normalizeFloatCorner(raw: string | undefined): FsClockFloatCorner {
+  if (raw === 'top_left' || raw === 'bottom_right' || raw === 'bottom_left') {
+    return raw;
+  }
+  return 'top_right';
+}
+
+function normalizeOnlinePos(raw: string | undefined): OnlinePillPosMode {
+  if (raw === 'top_inline' || raw === 'top_second_left' || raw === 'top_second_right' || raw === 'hidden') {
+    return raw;
+  }
+  return 'auto';
+}
+
+function normalizeHorizontalSide(raw: string | undefined): HorizontalSide {
+  return raw === 'right' ? 'right' : 'left';
+}
+
+export function normalizePlayerControlLayout(raw: Object | null | undefined): PlayerControlLayoutConfig {
+  const def: PlayerControlLayoutConfig = defaultPlayerControlLayout();
+  if (raw === undefined || raw === null || typeof raw !== 'object') {
+    return def;
+  }
+  const r: Record<string, Object> = raw as Record<string, Object>;
+  const readNum = (k: string, fb: number): number => {
+    const v: Object | undefined = r[k];
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      return v;
+    }
+    return fb;
+  };
+  const readStr = (k: string): string | undefined => {
+    const v: Object | undefined = r[k];
+    return typeof v === 'string' ? v : undefined;
+  };
+  return {
+    fsTopBarPadVp: clampAutoOrInt(readNum('fsTopBarPadVp', def.fsTopBarPadVp), FS_TOP_PAD_MIN, FS_TOP_PAD_MAX, def.fsTopBarPadVp),
+    portraitFsTopOffsetVp: clampInt(readNum('portraitFsTopOffsetVp', def.portraitFsTopOffsetVp), PORTRAIT_FS_TOP_OFFSET_MIN, PORTRAIT_FS_TOP_OFFSET_MAX, def.portraitFsTopOffsetVp),
+    fsTopSidePadVp: clampInt(readNum('fsTopSidePadVp', def.fsTopSidePadVp), FS_SIDE_PAD_MIN, FS_SIDE_PAD_MAX, def.fsTopSidePadVp),
+    fsBottomPadVp: clampInt(readNum('fsBottomPadVp', def.fsBottomPadVp), FS_BOTTOM_PAD_MIN, FS_BOTTOM_PAD_MAX, def.fsBottomPadVp),
+    fsBottomSidePadVp: clampAutoOrInt(readNum('fsBottomSidePadVp', def.fsBottomSidePadVp), FS_SIDE_PAD_MIN, FS_SIDE_PAD_MAX, def.fsBottomSidePadVp),
+    fsBottomRowOrder: normalizeBottomOrder(readStr('fsBottomRowOrder')),
+    lockBtnSide: normalizeLockSide(readStr('lockBtnSide')),
+    lockBtnPosY: clampInt(readNum('lockBtnPosY', def.lockBtnPosY), LOCK_POS_Y_MIN, LOCK_POS_Y_MAX, def.lockBtnPosY),
+    lockBtnEdgePadVp: clampInt(readNum('lockBtnEdgePadVp', def.lockBtnEdgePadVp), LOCK_EDGE_PAD_MIN, LOCK_EDGE_PAD_MAX, def.lockBtnEdgePadVp),
+    fsStatusPos: normalizeFsStatusPos(readStr('fsStatusPos')),
+    fsClockFloatPos: normalizeFloatCorner(readStr('fsClockFloatPos')),
+    fsClockFloatEdgeVp: clampAutoOrInt(readNum('fsClockFloatEdgeVp', def.fsClockFloatEdgeVp), FLOAT_CLOCK_EDGE_MIN, FLOAT_CLOCK_EDGE_MAX, def.fsClockFloatEdgeVp),
+    onlinePillPos: normalizeOnlinePos(readStr('onlinePillPos')),
+    sponsorPillSide: normalizeHorizontalSide(readStr('sponsorPillSide')),
+    sponsorPillPosY: clampInt(readNum('sponsorPillPosY', def.sponsorPillPosY), SPONSOR_POS_Y_MIN, SPONSOR_POS_Y_MAX, def.sponsorPillPosY),
+    danmakuCtrlPos: normalizeSlot(readStr('danmakuCtrlPos')),
+    qualityBtnPos: normalizeSlot(readStr('qualityBtnPos')),
+    speedBtnPos: normalizeSlot(readStr('speedBtnPos')),
+    subtitleBtnPos: normalizeSlot(readStr('subtitleBtnPos')),
+    aspectBtnPos: normalizeSlot(readStr('aspectBtnPos')),
+    castBtnPos: normalizeSlot(readStr('castBtnPos')),
+    danmakuCountPos: normalizeDanmakuCountPos(readStr('danmakuCountPos'))
+  };
+}
+
+export interface PlayerLayoutPresetSpec {
+  id: PlayerLayoutPresetId;
+  title: string;
+  desc: string;
+  controlBarStyle: string; // 'clean' | 'classic'
+  layout: PlayerControlLayoutConfig;
+}
+
+export function buildPlayerLayoutPreset(id: PlayerLayoutPresetId): PlayerLayoutPresetSpec {
+  if (id === 'compact_top') {
+    const l: PlayerControlLayoutConfig = defaultPlayerControlLayout();
+    l.fsTopBarPadVp = 10;
+    l.fsTopSidePadVp = 16;
+    l.fsBottomPadVp = 8;
+    l.fsBottomSidePadVp = 16;
+    l.lockBtnEdgePadVp = 14;
+    l.fsStatusPos = 'top_inline';
+    l.onlinePillPos = 'top_inline';
+    l.fsClockFloatEdgeVp = 8;
+    return {
+      id: 'compact_top',
+      title: '贴顶紧凑',
+      desc: '横屏顶栏整体上移贴近顶边，状态与在看人数单行收拢，释放最大中心画面',
+      controlBarStyle: 'clean',
+      layout: l
+    };
+  }
+  if (id === 'one_hand') {
+    const l: PlayerControlLayoutConfig = defaultPlayerControlLayout();
+    l.fsTopBarPadVp = 14;
+    l.fsTopSidePadVp = 18;
+    l.fsBottomPadVp = 16;
+    l.fsBottomSidePadVp = 18;
+    l.fsBottomRowOrder = 'actions_top';
+    l.lockBtnSide = 'both';
+    l.lockBtnPosY = 54;
+    l.lockBtnEdgePadVp = 16;
+    l.fsStatusPos = 'top_inline';
+    l.onlinePillPos = 'top_inline';
+    l.sponsorPillSide = 'right';
+    l.sponsorPillPosY = 66;
+    l.danmakuCtrlPos = 'bottom';
+    l.qualityBtnPos = 'bottom';
+    l.speedBtnPos = 'bottom';
+    l.subtitleBtnPos = 'bottom';
+    return {
+      id: 'one_hand',
+      title: '单手低位',
+      desc: '核心控件聚拢底栏、锁屏与跳过下移至拇指区，进度条贴近底边单手直触',
+      controlBarStyle: 'clean',
+      layout: l
+    };
+  }
+  if (id === 'classic_top') {
+    const l: PlayerControlLayoutConfig = defaultPlayerControlLayout();
+    l.fsTopBarPadVp = 10;
+    l.fsTopSidePadVp = 16;
+    l.fsBottomPadVp = 10;
+    l.fsBottomSidePadVp = 16;
+    l.fsStatusPos = 'top_inline';
+    l.onlinePillPos = 'top_inline';
+    return {
+      id: 'classic_top',
+      title: '经典贴顶',
+      desc: '保留经典全功能顶栏并整体上移至 10vp，底栏单行简洁贴底',
+      controlBarStyle: 'classic',
+      layout: l
+    };
+  }
+  return {
+    id: 'default',
+    title: '默认均衡',
+    desc: '横屏顶栏自动避让系统状态栏防误触，简洁顶栏与底栏双行均衡排布',
+    controlBarStyle: 'clean',
+    layout: defaultPlayerControlLayout()
+  };
+}
+
+export function playerLayoutsEqual(a: PlayerControlLayoutConfig, b: PlayerControlLayoutConfig): boolean {
+  return a.fsTopBarPadVp === b.fsTopBarPadVp &&
+    a.portraitFsTopOffsetVp === b.portraitFsTopOffsetVp &&
+    a.fsTopSidePadVp === b.fsTopSidePadVp &&
+    a.fsBottomPadVp === b.fsBottomPadVp &&
+    a.fsBottomSidePadVp === b.fsBottomSidePadVp &&
+    a.fsBottomRowOrder === b.fsBottomRowOrder &&
+    a.lockBtnSide === b.lockBtnSide &&
+    a.lockBtnPosY === b.lockBtnPosY &&
+    a.lockBtnEdgePadVp === b.lockBtnEdgePadVp &&
+    a.fsStatusPos === b.fsStatusPos &&
+    a.fsClockFloatPos === b.fsClockFloatPos &&
+    a.fsClockFloatEdgeVp === b.fsClockFloatEdgeVp &&
+    a.onlinePillPos === b.onlinePillPos &&
+    a.sponsorPillSide === b.sponsorPillSide &&
+    a.sponsorPillPosY === b.sponsorPillPosY &&
+    a.danmakuCtrlPos === b.danmakuCtrlPos &&
+    a.qualityBtnPos === b.qualityBtnPos &&
+    a.speedBtnPos === b.speedBtnPos &&
+    a.subtitleBtnPos === b.subtitleBtnPos &&
+    a.aspectBtnPos === b.aspectBtnPos &&
+    a.castBtnPos === b.castBtnPos &&
+    a.danmakuCountPos === b.danmakuCountPos;
+}
+
+export function detectPlayerLayoutPreset(
+  layout: PlayerControlLayoutConfig,
+  controlBarStyle: string
+): PlayerLayoutPresetId {
+  const styleNorm: string = controlBarStyle === 'classic' ? 'classic' : 'clean';
+  const ids: PlayerLayoutPresetId[] = ['default', 'compact_top', 'one_hand', 'classic_top'];
+  for (let i = 0; i < ids.length; i++) {
+    const spec: PlayerLayoutPresetSpec = buildPlayerLayoutPreset(ids[i]);
+    if (spec.controlBarStyle === styleNorm && playerLayoutsEqual(layout, spec.layout)) {
+      return ids[i];
+    }
+  }
+  return 'custom';
+}
+
+export function isPlayerControlLayoutDefault(layout: PlayerControlLayoutConfig): boolean {
+  return playerLayoutsEqual(layout, defaultPlayerControlLayout());
+}
+
+export function playerLayoutSummaryText(layout: PlayerControlLayoutConfig, controlBarStyle: string): string {
+  const preset: PlayerLayoutPresetId = detectPlayerLayoutPreset(layout, controlBarStyle);
+  if (preset === 'compact_top') {
+    return '贴顶紧凑 · 顶 ' + layout.fsTopBarPadVp + 'vp';
+  }
+  if (preset === 'one_hand') {
+    return '单手低位 · 锁 ' + layout.lockBtnPosY + '%';
+  }
+  if (preset === 'classic_top') {
+    return '经典贴顶 · 顶 ' + layout.fsTopBarPadVp + 'vp';
+  }
+  if (preset === 'default') {
+    return controlBarStyle === 'classic' ? '经典默认' : '默认均衡';
+  }
+  const parts: string[] = [];
+  if (layout.fsTopBarPadVp >= 0) {
+    parts.push('顶 ' + layout.fsTopBarPadVp + 'vp');
+  }
+  if (layout.fsBottomPadVp !== FS_BOTTOM_PAD_DEFAULT) {
+    parts.push('底 ' + layout.fsBottomPadVp + 'vp');
+  }
+  if (layout.lockBtnPosY !== LOCK_POS_Y_DEFAULT) {
+    parts.push('锁 ' + layout.lockBtnPosY + '%');
+  }
+  if (parts.length === 0) {
+    return '已自定义';
+  }
+  return '自定义 · ' + parts.slice(0, 2).join(' / ');
+}
+
+// ===================== 运行期空间与栏位解析纯函数 =====================
+
+export interface LockButtonVisibility {
+  showLeft: boolean;
+  showRight: boolean;
+}
+
+export function resolveLockButtonVisibility(
+  showFullscreenLockBtn: boolean,
+  legacyRightLock: boolean,
+  side: LockBtnSideMode
+): LockButtonVisibility {
+  if (!showFullscreenLockBtn) {
+    return { showLeft: false, showRight: false };
+  }
+  if (side === 'left') {
+    return { showLeft: true, showRight: false };
+  }
+  if (side === 'right') {
+    return { showLeft: false, showRight: true };
+  }
+  if (side === 'both') {
+    return { showLeft: true, showRight: true };
+  }
+  return { showLeft: true, showRight: legacyRightLock };
+}
+
+export function resolveFsTopSidePad(isLandscapeFs: boolean, layout: PlayerControlLayoutConfig): number {
+  if (!isLandscapeFs) {
+    return 10;
+  }
+  return clampInt(layout.fsTopSidePadVp, FS_SIDE_PAD_MIN, FS_SIDE_PAD_MAX, FS_SIDE_PAD_DEFAULT);
+}
+
+export function resolveFsBottomPad(
+  isPortraitFsOrWideSplit: boolean,
+  isLandscapeFs: boolean,
+  bottomInset: number,
+  layout: PlayerControlLayoutConfig
+): number {
+  const customBot: number = clampInt(layout.fsBottomPadVp, FS_BOTTOM_PAD_MIN, FS_BOTTOM_PAD_MAX, FS_BOTTOM_PAD_DEFAULT);
+  if (isPortraitFsOrWideSplit) {
+    const delta: number = customBot - FS_BOTTOM_PAD_DEFAULT;
+    return Math.max(4, bottomInset + 10 + delta);
+  }
+  if (isLandscapeFs) {
+    return customBot;
+  }
+  return 8;
+}
+
+export function resolveFsBottomSidePad(
+  isFullscreen: boolean,
+  isLandscapeFs: boolean,
+  multiWindow: boolean,
+  cornerNeedVp: number,
+  layout: PlayerControlLayoutConfig
+): number {
+  const basePad: number = isLandscapeFs ? FS_SIDE_PAD_DEFAULT : 10;
+  if (!isFullscreen || multiWindow) {
+    return basePad;
+  }
+  if (layout.fsBottomSidePadVp >= 0) {
+    const customSide: number = clampInt(layout.fsBottomSidePadVp, FS_SIDE_PAD_MIN, FS_SIDE_PAD_MAX, FS_SIDE_PAD_DEFAULT);
+    return isLandscapeFs ? customSide : Math.min(customSide, 32);
+  }
+  return Math.max(basePad, cornerNeedVp);
+}
+
+export function resolveLiveFsTopPad(
+  isFullscreen: boolean,
+  isLandscapeFs: boolean,
+  topInset: number,
+  layout: PlayerControlLayoutConfig
+): number {
+  if (!isFullscreen) {
+    return 6;
+  }
+  if (isLandscapeFs) {
+    return layout.fsTopBarPadVp >= 0
+      ? clampInt(layout.fsTopBarPadVp, FS_TOP_PAD_MIN, FS_TOP_PAD_MAX, 14)
+      : 14;
+  }
+  const offset: number = clampInt(
+    layout.portraitFsTopOffsetVp,
+    PORTRAIT_FS_TOP_OFFSET_MIN,
+    PORTRAIT_FS_TOP_OFFSET_MAX,
+    0
+  );
+  return Math.max(4, topInset + 6 + offset);
+}
+
+export interface FsStatusResolvedPlacement {
+  topInline: boolean;
+  topSecondRight: boolean;
+  topSecondLeft: boolean;
+  bottomRight: boolean;
+  bottomLeft: boolean;
+}
+
+export function resolveFsStatusPlacement(
+  showStatusInControls: boolean,
+  autoInlineInTopBar: boolean,
+  layout: PlayerControlLayoutConfig
+): FsStatusResolvedPlacement {
+  if (!showStatusInControls) {
+    return {
+      topInline: false,
+      topSecondRight: false,
+      topSecondLeft: false,
+      bottomRight: false,
+      bottomLeft: false
+    };
+  }
+  if (layout.fsStatusPos === 'top_inline') {
+    return { topInline: true, topSecondRight: false, topSecondLeft: false, bottomRight: false, bottomLeft: false };
+  }
+  if (layout.fsStatusPos === 'top_second_right') {
+    return { topInline: false, topSecondRight: true, topSecondLeft: false, bottomRight: false, bottomLeft: false };
+  }
+  if (layout.fsStatusPos === 'top_second_left') {
+    return { topInline: false, topSecondRight: false, topSecondLeft: true, bottomRight: false, bottomLeft: false };
+  }
+  if (layout.fsStatusPos === 'bottom_right') {
+    return { topInline: false, topSecondRight: false, topSecondLeft: false, bottomRight: true, bottomLeft: false };
+  }
+  if (layout.fsStatusPos === 'bottom_left') {
+    return { topInline: false, topSecondRight: false, topSecondLeft: false, bottomRight: false, bottomLeft: true };
+  }
+  return {
+    topInline: autoInlineInTopBar,
+    topSecondRight: !autoInlineInTopBar,
+    topSecondLeft: false,
+    bottomRight: false,
+    bottomLeft: false
+  };
+}
+
+export interface OnlinePillResolvedPlacement {
+  topInline: boolean;
+  topSecondLeft: boolean;
+  topSecondRight: boolean;
+}
+
+export function resolveOnlinePillPlacement(
+  shouldShowOnline: boolean,
+  isFullscreenOrWideSplit: boolean,
+  pickedDanmakuOpen: boolean,
+  autoInlineInTopBar: boolean,
+  layout: PlayerControlLayoutConfig
+): OnlinePillResolvedPlacement {
+  if (!shouldShowOnline) {
+    return { topInline: false, topSecondLeft: false, topSecondRight: false };
+  }
+  if (!isFullscreenOrWideSplit) {
+    return {
+      topInline: autoInlineInTopBar,
+      topSecondLeft: !autoInlineInTopBar && !pickedDanmakuOpen,
+      topSecondRight: false
+    };
+  }
+  if (layout.onlinePillPos === 'hidden') {
+    return { topInline: false, topSecondLeft: false, topSecondRight: false };
+  }
+  if (layout.onlinePillPos === 'top_inline') {
+    return { topInline: true, topSecondLeft: false, topSecondRight: false };
+  }
+  if (layout.onlinePillPos === 'top_second_left') {
+    return { topInline: false, topSecondLeft: !pickedDanmakuOpen, topSecondRight: false };
+  }
+  if (layout.onlinePillPos === 'top_second_right') {
+    return { topInline: false, topSecondLeft: false, topSecondRight: !pickedDanmakuOpen };
+  }
+  return {
+    topInline: autoInlineInTopBar,
+    topSecondLeft: !autoInlineInTopBar && !pickedDanmakuOpen,
+    topSecondRight: false
+  };
+}
+
+export interface PlayerControlSlotContext {
+  isFullscreen: boolean;
+  isWideSplit: boolean;
+  isLive: boolean;
+  stageW: number;
+  isCleanStyle: boolean;
+  hasDanmaku: boolean;
+  canSwitchEpisode: boolean;
+  subtitleEnabled: boolean;
+  subtitleInTopDefault: boolean;
+  vrModeActive: boolean;
+  isCasting: boolean;
+}
+
+export interface ResolvedPlayerControlSlots {
+  topDanmakuCount: boolean;
+  topDanmakuCtrl: boolean;
+  topQuality: boolean;
+  topSpeed: boolean;
+  topSubtitle: boolean;
+  topAspect: boolean;
+  topCast: boolean;
+  bottomMergedDanmaku: boolean;
+  bottomSendDmOnly: boolean;
+  bottomQuality: boolean;
+  bottomSpeed: boolean;
+  bottomSubtitle: boolean;
+  bottomAspect: boolean;
+  bottomCast: boolean;
+  useTwoRowBottomBar: boolean;
+}
+
+export function resolvePlayerControlSlots(
+  layout: PlayerControlLayoutConfig,
+  ctx: PlayerControlSlotContext
+): ResolvedPlayerControlSlots {
+  const fsOrSplit: boolean = ctx.isFullscreen || ctx.isWideSplit;
+  const wideFsPills: boolean = ctx.isFullscreen && ctx.stageW >= 520;
+  const cleanTitleBar: boolean = ctx.isCleanStyle && fsOrSplit;
+
+  // 竖屏半屏沿用原有紧凑规则，避免自定义横屏项挤爆窄屏顶栏
+  if (!fsOrSplit) {
+    return {
+      topDanmakuCount: false,
+      topDanmakuCtrl: true,
+      topQuality: true,
+      topSpeed: true,
+      topSubtitle: ctx.subtitleInTopDefault,
+      topAspect: false,
+      topCast: !ctx.isCleanStyle || ctx.isCasting,
+      bottomMergedDanmaku: false,
+      bottomSendDmOnly: false,
+      bottomQuality: false,
+      bottomSpeed: false,
+      bottomSubtitle: false,
+      bottomAspect: false,
+      bottomCast: false,
+      useTwoRowBottomBar: ctx.canSwitchEpisode
+    };
+  }
+
+  // 1. 弹幕数入口
+  let topDanmakuCount: boolean = false;
+  if (!ctx.isLive && ctx.hasDanmaku) {
+    if (layout.danmakuCountPos === 'top') {
+      topDanmakuCount = ctx.stageW >= 460;
+    } else if (layout.danmakuCountPos === 'hidden') {
+      topDanmakuCount = false;
+    } else {
+      topDanmakuCount = !ctx.isCleanStyle && wideFsPills;
+    }
+  }
+
+  // 2. 弹幕开关与设置
+  let topDanmakuCtrl: boolean = false;
+  let bottomMergedDanmaku: boolean = false;
+  let bottomSendDmOnly: boolean = false;
+  if (layout.danmakuCtrlPos === 'top') {
+    topDanmakuCtrl = true;
+    bottomSendDmOnly = ctx.isFullscreen;
+  } else if (layout.danmakuCtrlPos === 'bottom') {
+    bottomMergedDanmaku = true;
+  } else if (layout.danmakuCtrlPos === 'hidden') {
+    topDanmakuCtrl = false;
+    bottomSendDmOnly = ctx.isFullscreen;
+  } else {
+    topDanmakuCtrl = !cleanTitleBar;
+    bottomMergedDanmaku = cleanTitleBar;
+    bottomSendDmOnly = !cleanTitleBar && ctx.isFullscreen;
+  }
+
+  // 3. 清晰度
+  let topQuality: boolean = false;
+  let bottomQuality: boolean = false;
+  if (layout.qualityBtnPos === 'top') {
+    topQuality = true;
+  } else if (layout.qualityBtnPos === 'bottom') {
+    bottomQuality = !ctx.isLive;
+  } else if (layout.qualityBtnPos === 'hidden') {
+    topQuality = false;
+    bottomQuality = false;
+  } else {
+    topQuality = !cleanTitleBar;
+    bottomQuality = cleanTitleBar && !ctx.isLive && (ctx.stageW >= 460 || !ctx.canSwitchEpisode);
+  }
+
+  // 4. 播放倍速
+  let topSpeed: boolean = false;
+  let bottomSpeed: boolean = false;
+  if (layout.speedBtnPos === 'top') {
+    topSpeed = !ctx.isLive;
+  } else if (layout.speedBtnPos === 'bottom') {
+    bottomSpeed = !ctx.isLive;
+  } else if (layout.speedBtnPos === 'hidden') {
+    topSpeed = false;
+    bottomSpeed = false;
+  } else {
+    topSpeed = !cleanTitleBar;
+    bottomSpeed = cleanTitleBar && !ctx.isLive;
+  }
+
+  // 5. AI 字幕
+  let topSubtitle: boolean = false;
+  let bottomSubtitle: boolean = false;
+  if (ctx.subtitleEnabled) {
+    if (layout.subtitleBtnPos === 'top') {
+      topSubtitle = true;
+    } else if (layout.subtitleBtnPos === 'bottom') {
+      bottomSubtitle = !ctx.isLive;
+    } else if (layout.subtitleBtnPos === 'hidden') {
+      topSubtitle = false;
+      bottomSubtitle = false;
+    } else {
+      topSubtitle = ctx.subtitleInTopDefault;
+      bottomSubtitle = cleanTitleBar && !ctx.isLive;
+    }
+  }
+
+  // 6. 画面比例
+  let topAspect: boolean = false;
+  let bottomAspect: boolean = false;
+  if (!ctx.vrModeActive) {
+    if (layout.aspectBtnPos === 'top') {
+      topAspect = ctx.stageW >= 440;
+    } else if (layout.aspectBtnPos === 'bottom') {
+      bottomAspect = !ctx.isLive;
+    } else if (layout.aspectBtnPos === 'hidden') {
+      topAspect = false;
+      bottomAspect = false;
+    } else {
+      topAspect = !cleanTitleBar && wideFsPills;
+    }
+  }
+
+  // 7. 投屏按钮（正在投屏时始终显示提醒）
+  let topCast: boolean = false;
+  let bottomCast: boolean = false;
+  if (layout.castBtnPos === 'top') {
+    topCast = true;
+  } else if (layout.castBtnPos === 'bottom') {
+    bottomCast = !ctx.isLive;
+    if (ctx.isLive && ctx.isCasting) {
+      topCast = true;
+    }
+  } else if (layout.castBtnPos === 'hidden') {
+    topCast = ctx.isCasting;
+  } else {
+    topCast = !ctx.isCleanStyle || ctx.isCasting;
+  }
+
+  const hasBottomExtra: boolean = bottomMergedDanmaku || bottomQuality || bottomSpeed ||
+    bottomSubtitle || bottomAspect || bottomCast;
+  const useTwoRowBottomBar: boolean = ctx.canSwitchEpisode ||
+    (ctx.isCleanStyle && fsOrSplit && !ctx.isLive) ||
+    hasBottomExtra;
+
+  return {
+    topDanmakuCount: topDanmakuCount,
+    topDanmakuCtrl: topDanmakuCtrl,
+    topQuality: topQuality,
+    topSpeed: topSpeed,
+    topSubtitle: topSubtitle,
+    topAspect: topAspect,
+    topCast: topCast,
+    bottomMergedDanmaku: bottomMergedDanmaku,
+    bottomSendDmOnly: bottomSendDmOnly,
+    bottomQuality: bottomQuality,
+    bottomSpeed: bottomSpeed,
+    bottomSubtitle: bottomSubtitle,
+    bottomAspect: bottomAspect,
+    bottomCast: bottomCast,
+    useTwoRowBottomBar: useTwoRowBottomBar
+  };
+}
+
+export function resolveFsClockFloatEdgePad(
+  isLandscapeFs: boolean,
+  layout: PlayerControlLayoutConfig
+): number {
+  if (layout.fsClockFloatEdgeVp >= 0) {
+    return clampInt(layout.fsClockFloatEdgeVp, FLOAT_CLOCK_EDGE_MIN, FLOAT_CLOCK_EDGE_MAX, 10);
+  }
+  return isLandscapeFs ? 10 : 6;
+}

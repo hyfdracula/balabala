@@ -1,0 +1,323 @@
+import { Haptics } from '../../common/Haptics';
+import { Toast } from '../../common/Toast';
+import { Tokens } from '../../common/Tokens';
+import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
+import {
+  FS_BOTTOM_PAD_MAX,
+  FS_BOTTOM_PAD_MIN,
+  FS_SIDE_PAD_MAX,
+  FS_SIDE_PAD_MIN,
+  FS_TOP_PAD_AUTO,
+  FS_TOP_PAD_MAX,
+  FS_TOP_PAD_MIN,
+  LOCK_POS_Y_MAX,
+  LOCK_POS_Y_MIN,
+  PlayerControlLayoutConfig,
+  PlayerLayoutPresetId,
+  PlayerLayoutPresetSpec,
+  buildPlayerLayoutPreset,
+  clonePlayerControlLayout,
+  defaultPlayerControlLayout,
+  detectPlayerLayoutPreset
+} from './PlayerControlLayout';
+
+const QUICK_PRESETS: PlayerLayoutPresetId[] = ['default', 'compact_top', 'one_hand', 'classic_top'];
+
+/**
+ * 全屏 / 宽屏播放画面内实时悬浮位置微调卡：
+ * - 无全屏黑幕遮挡，拖动滑块或点击预设时可直接看着真实顶栏、底栏与锁屏键即时移动；
+ * - 统一包裹在 WithTheme(DARK) 暗色光学作用域与高对比磨砂背底中，深浅主题下字迹均清晰可读；
+ * - 右上角可一键进入完整「播放界面控件位置自定义」工作室，或一键重置 / 完成。
+ */
+@Component
+export struct PlayerLayoutQuickOverlay {
+  @Prop stageW: number = 800;
+  @Prop stageH: number = 390;
+  @Prop autoTopPadVp: number = 42;
+  @Prop playbackRev: number = 0;
+
+  onOpenFullEditor: () => void = () => {};
+  onDismiss: () => void = () => {};
+
+  @StorageLink('accentRev') accentRev: number = 0;
+
+  private currentCfg(): AppSettings {
+    const revGuard: number = this.playbackRev;
+    return revGuard >= 0 ? PrefsStore.settings() : PrefsStore.settings();
+  }
+
+  private layout(): PlayerControlLayoutConfig {
+    return this.currentCfg().playerLayout;
+  }
+
+  private effectiveTopPad(): number {
+    const v: number = this.layout().fsTopBarPadVp;
+    return v >= 0 ? v : this.autoTopPadVp;
+  }
+
+  private save(mutator: (c: AppSettings) => void): void {
+    const next: AppSettings = PrefsStore.settings();
+    next.playerLayout = clonePlayerControlLayout(next.playerLayout);
+    mutator(next);
+    PrefsStore.saveSettings(next);
+  }
+
+  private applyPreset(pid: PlayerLayoutPresetId): void {
+    const spec: PlayerLayoutPresetSpec = buildPlayerLayoutPreset(pid);
+    Haptics.tick();
+    this.save((c: AppSettings) => {
+      c.playerControlBarStyle = spec.controlBarStyle;
+      c.playerLayout = clonePlayerControlLayout(spec.layout);
+      if (pid === 'one_hand') {
+        c.showFullscreenLockBtn = true;
+        c.fullscreenRightLock = true;
+      }
+    });
+    Toast.ok('已切换「' + spec.title + '」');
+  }
+
+  private cardWidth(): number {
+    return Math.max(276, Math.min(368, this.stageW - 96));
+  }
+
+  private cardMaxHeight(): number {
+    return Math.max(216, Math.min(286, this.stageH - 100));
+  }
+
+  build() {
+    WithTheme({ colorMode: ThemeColorMode.DARK }) {
+      Stack({ alignContent: Alignment.Center }) {
+        Column({ space: 8 }) {
+          Row({ space: 6 }) {
+            Text('控件位置实时微调')
+              .fontSize(13)
+              .fontWeight(FontWeight.Bold)
+              .fontColor('#FFFFFF')
+              .maxLines(1)
+            Blank()
+            Text('全部自定义')
+              .id('player_layout_quick_more_btn')
+              .fontSize(11)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.accent)
+              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor('#29FB7299')
+              .onClick(() => {
+                Haptics.tap();
+                this.onOpenFullEditor();
+              })
+            Text('重置')
+              .id('player_layout_quick_reset_btn')
+              .fontSize(11)
+              .fontColor('#D9FFFFFF')
+              .padding({ left: 7, right: 7, top: 4, bottom: 4 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor('#24FFFFFF')
+              .onClick(() => {
+                Haptics.soft();
+                this.save((c: AppSettings) => {
+                  c.playerControlBarStyle = 'clean';
+                  c.playerLayout = defaultPlayerControlLayout();
+                });
+                Toast.info('已恢复默认控件位置');
+              })
+            Text('完成')
+              .id('player_layout_quick_done_btn')
+              .fontSize(11)
+              .fontWeight(FontWeight.Bold)
+              .fontColor('#FFFFFF')
+              .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accent)
+              .onClick(() => {
+                Haptics.tick();
+                this.onDismiss();
+              })
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          // 4 套一键预设行
+          Row({ space: 6 }) {
+            ForEach(QUICK_PRESETS, (pid: PlayerLayoutPresetId) => {
+              Text(buildPlayerLayoutPreset(pid).title)
+                .id('player_layout_quick_preset_' + pid)
+                .fontSize(11)
+                .fontWeight(detectPlayerLayoutPreset(this.layout(), this.currentCfg().playerControlBarStyle) === pid
+                  ? FontWeight.Bold : FontWeight.Medium)
+                .fontColor(detectPlayerLayoutPreset(this.layout(), this.currentCfg().playerControlBarStyle) === pid
+                  ? '#FFFFFF' : '#CCFFFFFF')
+                .textAlign(TextAlign.Center)
+                .maxLines(1)
+                .layoutWeight(1)
+                .padding({ top: 5, bottom: 5 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(detectPlayerLayoutPreset(this.layout(), this.currentCfg().playerControlBarStyle) === pid
+                  ? Tokens.accent : '#24FFFFFF')
+                .onClick(() => {
+                  this.applyPreset(pid);
+                })
+            }, (pid: PlayerLayoutPresetId) => 'qlp_' + pid + '_' +
+              (detectPlayerLayoutPreset(this.layout(), this.currentCfg().playerControlBarStyle) === pid ? '1' : '0'))
+          }
+          .width('100%')
+
+          Scroll() {
+            Column({ space: 2 }) {
+              // 1. 顶栏距顶
+              Row({ space: 6 }) {
+                Text('顶栏距顶')
+                  .fontSize(11.5)
+                  .fontColor('#E6FFFFFF')
+                  .width(54)
+                  .flexShrink(0)
+                Slider({
+                  value: this.effectiveTopPad(),
+                  min: FS_TOP_PAD_MIN,
+                  max: FS_TOP_PAD_MAX,
+                  step: 1
+                })
+                  .id('player_layout_quick_top_slider')
+                  .layoutWeight(1)
+                  .height(30)
+                  .selectedColor(Tokens.accent)
+                  .trackColor('#40FFFFFF')
+                  .blockColor('#FFFFFF')
+                  .onChange((v: number) => {
+                    this.save((c: AppSettings) => { c.playerLayout.fsTopBarPadVp = Math.round(v); });
+                  })
+                Text(this.layout().fsTopBarPadVp < 0 ? '自动' : (this.layout().fsTopBarPadVp + 'vp'))
+                  .fontSize(10.5)
+                  .fontColor(Tokens.accent)
+                  .width(36)
+                  .textAlign(TextAlign.End)
+                  .onClick(() => {
+                    Haptics.tick();
+                    this.save((c: AppSettings) => {
+                      c.playerLayout.fsTopBarPadVp = c.playerLayout.fsTopBarPadVp < 0 ? 10 : FS_TOP_PAD_AUTO;
+                    });
+                  })
+              }
+              .width('100%')
+              .height(32)
+              .alignItems(VerticalAlign.Center)
+
+              // 2. 底栏距底
+              Row({ space: 6 }) {
+                Text('底栏距底')
+                  .fontSize(11.5)
+                  .fontColor('#E6FFFFFF')
+                  .width(54)
+                  .flexShrink(0)
+                Slider({
+                  value: this.layout().fsBottomPadVp,
+                  min: FS_BOTTOM_PAD_MIN,
+                  max: FS_BOTTOM_PAD_MAX,
+                  step: 1
+                })
+                  .layoutWeight(1)
+                  .height(30)
+                  .selectedColor(Tokens.accent)
+                  .trackColor('#40FFFFFF')
+                  .blockColor('#FFFFFF')
+                  .onChange((v: number) => {
+                    this.save((c: AppSettings) => { c.playerLayout.fsBottomPadVp = Math.round(v); });
+                  })
+                Text(this.layout().fsBottomPadVp + 'vp')
+                  .fontSize(10.5)
+                  .fontColor(Tokens.accent)
+                  .width(36)
+                  .textAlign(TextAlign.End)
+              }
+              .width('100%')
+              .height(32)
+              .alignItems(VerticalAlign.Center)
+
+              // 3. 左右边距（顶/底同步快调）
+              Row({ space: 6 }) {
+                Text('左右边距')
+                  .fontSize(11.5)
+                  .fontColor('#E6FFFFFF')
+                  .width(54)
+                  .flexShrink(0)
+                Slider({
+                  value: this.layout().fsTopSidePadVp,
+                  min: FS_SIDE_PAD_MIN,
+                  max: FS_SIDE_PAD_MAX,
+                  step: 1
+                })
+                  .layoutWeight(1)
+                  .height(30)
+                  .selectedColor(Tokens.accent)
+                  .trackColor('#40FFFFFF')
+                  .blockColor('#FFFFFF')
+                  .onChange((v: number) => {
+                    const side: number = Math.round(v);
+                    this.save((c: AppSettings) => {
+                      c.playerLayout.fsTopSidePadVp = side;
+                      c.playerLayout.fsBottomSidePadVp = side;
+                    });
+                  })
+                Text(this.layout().fsTopSidePadVp + 'vp')
+                  .fontSize(10.5)
+                  .fontColor(Tokens.accent)
+                  .width(36)
+                  .textAlign(TextAlign.End)
+              }
+              .width('100%')
+              .height(32)
+              .alignItems(VerticalAlign.Center)
+
+              // 4. 锁屏高度
+              Row({ space: 6 }) {
+                Text('锁屏高度')
+                  .fontSize(11.5)
+                  .fontColor('#E6FFFFFF')
+                  .width(54)
+                  .flexShrink(0)
+                Slider({
+                  value: this.layout().lockBtnPosY,
+                  min: LOCK_POS_Y_MIN,
+                  max: LOCK_POS_Y_MAX,
+                  step: 1
+                })
+                  .layoutWeight(1)
+                  .height(30)
+                  .selectedColor(Tokens.accent)
+                  .trackColor('#40FFFFFF')
+                  .blockColor('#FFFFFF')
+                  .onChange((v: number) => {
+                    this.save((c: AppSettings) => { c.playerLayout.lockBtnPosY = Math.round(v); });
+                  })
+                Text(this.layout().lockBtnPosY + '%')
+                  .fontSize(10.5)
+                  .fontColor(Tokens.accent)
+                  .width(36)
+                  .textAlign(TextAlign.End)
+              }
+              .width('100%')
+              .height(32)
+              .alignItems(VerticalAlign.Center)
+            }
+            .width('100%')
+          }
+          .width('100%')
+          .constraintSize({ maxHeight: Math.max(138, this.cardMaxHeight() - 78) })
+          .scrollBar(BarState.Off)
+        }
+        .id('player_layout_quick_overlay')
+        .width(this.cardWidth())
+        .padding({ left: 13, right: 13, top: 10, bottom: 10 })
+        .borderRadius(Tokens.rLg)
+        .backgroundColor('#E6111827')
+        .border({ width: 0.8, color: '#45FFFFFF' })
+        .shadow({ radius: 18, color: '#80000000', offsetY: 6 })
+        .onClick(() => {})
+      }
+      .width('100%')
+      .height('100%')
+      .hitTestBehavior(HitTestMode.Transparent)
+    }
+  }
+}

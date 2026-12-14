@@ -3,6 +3,14 @@ import { Format } from '../../common/Format';
 import { FavFolderItem, VideoCardItem } from '../../common/Types';
 import { BILI_API_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
 import { asNum, asObj, asStr } from './BiliApiJson';
+import {
+  CollectedFolderItem,
+  CollectedFoldersPageResult,
+  isCollectedUgcSeasonType,
+  sharedSeasonSubscribeCache
+} from './SeasonSubscribeHelper';
+
+export { CollectedFolderItem, CollectedFoldersPageResult } from './SeasonSubscribeHelper';
 
 export interface HistoryPageResult {
   items: VideoCardItem[];
@@ -852,5 +860,180 @@ export class BiliFavoriteApi {
       }
     );
     return res.ok;
+  }
+
+  /**
+   * 拉取用户订阅的视频合集（type=21）与收藏的他人收藏夹（/x/v3/fav/folder/collected/list，platform=web）。
+   * 同步把有效的 UGC 合集 ID 写入 sharedSeasonSubscribeCache 以便跨页即时命中已订阅态。
+   */
+  static async fetchCollectedFoldersPage(
+    mid: number,
+    page: number = 1,
+    pageSize: number = 20
+  ): Promise<CollectedFoldersPageResult> {
+    const cleanMid: number = Math.floor(mid);
+    const cleanPage: number = Math.max(1, Math.floor(page));
+    const cleanPs: number = Math.min(40, Math.max(1, Math.floor(pageSize)));
+    if (!Number.isFinite(cleanMid) || cleanMid <= 0) {
+      return {
+        items: [],
+        total: 0,
+        page: cleanPage,
+        pageSize: cleanPs,
+        hasMore: false,
+        ok: false,
+        message: '登录态缺少用户 ID，请重新登录'
+      };
+    }
+    const res: HttpJsonResult = await BiliHttp.getJson(
+      BILI_API_BASE + '/x/v3/fav/folder/collected/list',
+      {
+        'up_mid': String(cleanMid),
+        'pn': String(cleanPage),
+        'ps': String(cleanPs),
+        'platform': 'web'
+      },
+      {
+        'referer': 'https://space.bilibili.com/' + String(cleanMid) + '/favlist'
+      }
+    );
+    if (!res.ok || res.raw === null) {
+      const msg: string = res.code === -101
+        ? '登录状态已过期，请重新登录'
+        : (res.message !== '' ? res.message : '订阅列表加载失败，请稍后重试');
+      return {
+        items: [],
+        total: 0,
+        page: cleanPage,
+        pageSize: cleanPs,
+        hasMore: false,
+        ok: false,
+        message: msg
+      };
+    }
+    const data: Record<string, Object> | null = asObj(res.raw['data']);
+    if (data === null) {
+      return {
+        items: [],
+        total: 0,
+        page: cleanPage,
+        pageSize: cleanPs,
+        hasMore: false,
+        ok: true,
+        message: ''
+      };
+    }
+    const total: number = Math.max(0, Math.floor(asNum(data['count'], 0)));
+    const hasMoreFlag: boolean = data['has_more'] === true;
+    const rawList = data['list'];
+    const out: CollectedFolderItem[] = [];
+    const myMid: number = BiliHttp.cookieMid();
+    if (Array.isArray(rawList)) {
+      for (let i = 0; i < rawList.length; i++) {
+        const obj: Record<string, Object> | null = asObj(rawList[i] as Object);
+        if (obj === null) {
+          continue;
+        }
+        const id: number = Math.floor(asNum(obj['id'], 0));
+        if (id <= 0) {
+          continue;
+        }
+        const upper: Record<string, Object> | null = asObj(obj['upper']);
+        const upperMid: number = upper !== null && asNum(upper['mid']) > 0 ? Math.floor(asNum(upper['mid'])) : 0;
+        const ownerMid: number = upperMid > 0 ? upperMid : Math.floor(asNum(obj['mid'], 0));
+        const itemType: number = Math.floor(asNum(obj['type'], 0));
+        const isSeason: boolean = isCollectedUgcSeasonType(itemType);
+        const stateVal: number = Math.floor(asNum(obj['state'], 0));
+        const isInvalid: boolean = stateVal === 1;
+        const titleRaw: string = asStr(obj['title']).trim();
+        const item: CollectedFolderItem = {
+          id: id,
+          fid: Math.floor(asNum(obj['fid'], 0)),
+          mid: ownerMid,
+          title: titleRaw !== '' ? titleRaw : (isSeason ? ('视频合集 #' + String(id)) : ('收藏夹 #' + String(id))),
+          cover: Format.imgUrl(asStr(obj['cover']), 480),
+          intro: asStr(obj['intro']).trim(),
+          mediaCount: Math.max(0, Math.floor(asNum(obj['media_count'], 0))),
+          upperName: upper !== null ? asStr(upper['name']).trim() : '',
+          upperFace: upper !== null ? Format.imgUrl(asStr(upper['face']), 100) : '',
+          type: itemType,
+          isSeason: isSeason,
+          isInvalid: isInvalid,
+          viewCount: Math.max(0, Math.floor(asNum(obj['view_count'], 0))),
+          ctime: asNum(obj['ctime'], 0),
+          mtime: asNum(obj['mtime'], 0)
+        };
+        out.push(item);
+        if (isSeason && !isInvalid && myMid > 0 && myMid === cleanMid) {
+          sharedSeasonSubscribeCache.rememberServerState(myMid, id, true);
+        }
+      }
+    }
+    const hasMore: boolean = out.length > 0 && (
+      hasMoreFlag || (total > 0 ? (cleanPage * cleanPs < total) : (out.length >= cleanPs))
+    );
+    return {
+      items: out,
+      total: total > 0 ? Math.max(total, out.length) : out.length,
+      page: cleanPage,
+      pageSize: cleanPs,
+      hasMore: hasMore,
+      ok: true,
+      message: ''
+    };
+  }
+
+  /** 兜底扫描当前账号已订阅列表判断是否订阅了某 UGC 合集（仅当空合集或 relation 缺省时调用，最多扫描 5 页） */
+  static async checkSeasonSubscribedInCollectedList(
+    mid: number,
+    seasonId: number,
+    maxPages: number = 5
+  ): Promise<boolean | null> {
+    const cleanMid: number = Math.floor(mid);
+    const cleanSid: number = Math.floor(seasonId);
+    if (cleanMid <= 0 || cleanSid <= 0) {
+      return null;
+    }
+    const cap: number = Math.max(1, Math.min(8, Math.floor(maxPages)));
+    for (let pn = 1; pn <= cap; pn++) {
+      const pageRes: CollectedFoldersPageResult = await BiliFavoriteApi.fetchCollectedFoldersPage(cleanMid, pn, 40);
+      if (!pageRes.ok) {
+        return null;
+      }
+      for (let i = 0; i < pageRes.items.length; i++) {
+        const it: CollectedFolderItem = pageRes.items[i];
+        if (it.isSeason && it.id === cleanSid) {
+          return true;
+        }
+      }
+      if (!pageRes.hasMore) {
+        return false;
+      }
+    }
+    return null;
+  }
+
+  /** 取消订阅他人收藏夹（普通播单 /x/v3/fav/folder/unfav） */
+  static async unfavCollectedFolder(mediaId: number): Promise<boolean> {
+    const csrf: string = BiliHttp.csrfToken();
+    const cleanId: number = Math.floor(mediaId);
+    if (csrf === '' || !Number.isFinite(cleanId) || cleanId <= 0) {
+      return false;
+    }
+    await BiliHttp.ensureBuvid();
+    const res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_API_BASE + '/x/v3/fav/folder/unfav',
+      {
+        'media_id': String(cleanId),
+        'platform': 'web',
+        'csrf': csrf
+      },
+      undefined,
+      {
+        'origin': 'https://www.bilibili.com',
+        'referer': 'https://space.bilibili.com/'
+      }
+    );
+    return res.ok || res.code === 11202;
   }
 }

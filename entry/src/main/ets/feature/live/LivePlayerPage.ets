@@ -69,6 +69,12 @@ import {
   PlayerViewport,
   SplitDragStepResult
 } from '../player/PlayerLayoutGeometry';
+import {
+  resolveFsBottomPad,
+  resolveFsBottomSidePad,
+  resolveFsTopSidePad,
+  resolveLiveFsTopPad
+} from '../player/PlayerControlLayout';
 import { PlayerSplitResizeHandle } from '../player/PlayerSplitDivider';
 import { playerShouldShowSplitResizeHandle } from '../player/PlayerWatchRules';
 import { LivePanelDataStore } from '../player/PlayerPanelDataStore';
@@ -2008,9 +2014,9 @@ export struct LivePlayerPage {
         }
         .width('100%')
         .padding({
-          left: this.isLandscapeFullscreen() ? 22 : 10,
-          right: this.isLandscapeFullscreen() ? 22 : 10,
-          top: this.isFullscreen ? (this.isLandscapeFullscreen() ? 14 : this.topInset + 6) : 6,
+          left: resolveFsTopSidePad(this.isLandscapeFullscreen(), this.playbackRev >= 0 ? PrefsStore.settings().playerLayout : PrefsStore.settings().playerLayout),
+          right: resolveFsTopSidePad(this.isLandscapeFullscreen(), this.playbackRev >= 0 ? PrefsStore.settings().playerLayout : PrefsStore.settings().playerLayout),
+          top: resolveLiveFsTopPad(this.isFullscreen, this.isLandscapeFullscreen(), this.topInset, this.playbackRev >= 0 ? PrefsStore.settings().playerLayout : PrefsStore.settings().playerLayout),
           bottom: 8
         })
         .linearGradient({
@@ -2132,10 +2138,10 @@ export struct LivePlayerPage {
         }
         .width('100%')
         .padding({
-          left: this.isLandscapeFullscreen() ? 22 : 10,
-          right: this.isLandscapeFullscreen() ? 22 : 10,
+          left: resolveFsBottomSidePad(this.isFullscreen, this.isLandscapeFullscreen(), SafeArea.isCurrentMultiWindow(), 0, this.playbackRev >= 0 ? PrefsStore.settings().playerLayout : PrefsStore.settings().playerLayout),
+          right: resolveFsBottomSidePad(this.isFullscreen, this.isLandscapeFullscreen(), SafeArea.isCurrentMultiWindow(), 0, this.playbackRev >= 0 ? PrefsStore.settings().playerLayout : PrefsStore.settings().playerLayout),
           top: 8,
-          bottom: this.isFullscreen ? 14 : 10
+          bottom: this.isFullscreen ? resolveFsBottomPad(false, this.isLandscapeFullscreen(), this.bottomInset, this.playbackRev >= 0 ? PrefsStore.settings().playerLayout : PrefsStore.settings().playerLayout) : 10
         })
         .linearGradient({
           angle: 180,

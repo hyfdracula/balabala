@@ -10,9 +10,21 @@ import { DiagLog } from '../../common/DiagLog';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
+import {
+  computeWindowBoundsWithDivider,
+  HOME_REFRESH_DEFAULT_BATCH_SIZE,
+  HOME_REFRESH_DIVIDER_HEIGHT_VP,
+  HOME_REFRESH_DIVIDER_TEXT,
+  HOME_REFRESH_ROWS_DEFAULT,
+  normalizeHomeRefreshRows,
+  recomputeDividerCountAfterFilter,
+  resolveEffectiveDividerIndex,
+  resolveHomeRefreshBatchCount
+} from '../../common/HomeRefreshPolicy';
 import { Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { pushFreshPlayerRoute, pushFreshStoryRoute } from '../../common/NavRouteHelper';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
@@ -54,6 +66,11 @@ export interface HomeSubSpec {
   key: string;
   strId: string;
   numId: number;
+}
+
+interface MergedRcmdResult {
+  items: VideoCardItem[];
+  freshCount: number;
 }
 
 const HOT_SUB_SPECS: HomeSubSpec[] = [
@@ -163,6 +180,7 @@ export struct HomeFeedCanvas {
   @Provide('homeBloomSession') bloomSession: number = 0;
   @Provide('homeBloomActive') bloomActive: boolean = false;
   @Provide('homeIndexMapRev') indexMapRev: number = 0;
+  @Provide('homeDividerAfterIdx') dividerAfterIdx: number = 0;
 
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
@@ -180,6 +198,8 @@ export struct HomeFeedCanvas {
   @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
   @StorageLink('effectiveFontScale') effectiveFontScale: number = 1.0;
+  @StorageLink(StorageKeys.HOME_REFRESH_ROWS) homeRefreshRows: number = HOME_REFRESH_ROWS_DEFAULT;
+  @StorageLink(StorageKeys.HOME_REFRESH_DIVIDER) @Watch('onRefreshDividerSettingChange') homeRefreshDivider: boolean = false;
 
   @State private subIdStr: string = 'popular';
   @State private subIdNum: number = 0;
@@ -230,7 +250,10 @@ export struct HomeFeedCanvas {
   private lastScrollActiveFlag: boolean = false;
   private cachedProbeKey: string = '';
   private cachedProbeRowStep: number = 195;
+  private cachedProbeCardH: number = 184;
+  private cachedProbeGapY: number = 11;
   private cachedProbeCols: number = 2;
+  private refreshDividerCount: number = 0;
 
   private readonly cbLookupIndex: (id: string) => number = (id: string): number => this.lookupCardIndex(id);
   private readonly cbLookupAppendOrder: (id: string) => number = (id: string): number => this.lookupAppendOrder(id);
@@ -422,13 +445,14 @@ export struct HomeFeedCanvas {
       if (session.length > 0) {
         this.firstRcmdLoaded = true;
         this.pageNum = 2;
+        this.refreshDividerCount = HomeRcmdCache.getSessionDividerCount();
         this.setFeedItems(session, false);
         if (triggerBloom) {
           this.triggerWaveReveal();
         } else {
           this.listEntered = true;
         }
-        HomeRcmdCache.scheduleRefill(this.recommendPageSize(), session);
+        HomeRcmdCache.scheduleRefill(this.recommendRefillPageSize(), session);
         return;
       }
 
@@ -437,39 +461,50 @@ export struct HomeFeedCanvas {
       if (!autoRefreshOnEnter && snap.length > 0) {
         this.firstRcmdLoaded = true;
         this.pageNum = 2;
+        this.refreshDividerCount = 0;
         this.setFeedItems(snap, false);
         this.listEntered = true;
-        HomeRcmdCache.setSessionItems(snap);
+        HomeRcmdCache.setSessionItems(snap, 0);
         this.markRcmdDisplayed(snap);
         HomeRcmdCache.cacheItemsCoversInBackground(snap);
         LocalMpdServer.shared().preconnectCdn();
-        HomeRcmdCache.scheduleRefill(this.recommendPageSize(), snap);
+        HomeRcmdCache.scheduleRefill(this.recommendRefillPageSize(), snap);
         DiagLog.record('CACHE', 'RCMD_COLD_KEEP_SNAP items=' + String(snap.length));
         return;
       }
 
+      const customRows: boolean = this.isCustomRefreshRowsActive();
+      const desiredColdRefresh: number = customRows ? this.recommendRefreshCount() : 0;
       const pooled: VideoCardItem[] | null = HomeRcmdCache.consumeNextSet(
-        snap.length > 0 ? this.buildDedupKeySet(snap) : undefined
+        snap.length > 0 ? this.buildDedupKeySet(snap) : undefined,
+        0,
+        desiredColdRefresh
       );
       if (pooled !== null && pooled.length > 0) {
         const keepOld: boolean = PrefsStore.settings().keepOldRcmdOnRefresh;
         const prevSnap: VideoCardItem[] = keepOld ? snap : [];
-        const display: VideoCardItem[] = (keepOld && prevSnap.length > 0)
-          ? this.mergeKeepOldRcmd(pooled, prevSnap)
-          : pooled;
+        let display: VideoCardItem[] = pooled;
+        if (keepOld && prevSnap.length > 0) {
+          const mergedRes: MergedRcmdResult = this.mergeKeepOldRcmdWithSplit(pooled, prevSnap);
+          display = mergedRes.items;
+          this.refreshDividerCount = mergedRes.freshCount;
+        } else {
+          this.refreshDividerCount = 0;
+        }
         this.firstRcmdLoaded = true;
         this.pageNum = 2;
         this.setFeedItems(display, false);
         this.triggerWaveReveal();
         PrefsStore.saveHomeSnapshot(display, HomeRcmdCache.snapshotContextKey());
-        HomeRcmdCache.setSessionItems(display);
+        HomeRcmdCache.setSessionItems(display, this.refreshDividerCount);
         this.markRcmdDisplayed(pooled);
         LocalMpdServer.shared().preconnectCdn();
-        HomeRcmdCache.scheduleRefill(this.recommendPageSize(), display);
+        HomeRcmdCache.scheduleRefill(this.recommendRefillPageSize(), display);
         return;
       }
 
       if (snap.length > 0) {
+        this.refreshDividerCount = 0;
         this.setFeedItems(snap, false);
         this.triggerWaveReveal();
         void this.loadChannel(true, false);
@@ -521,6 +556,8 @@ export struct HomeFeedCanvas {
         this.firstRcmdLoaded = false;
         this.pageNum = 1;
         this.lastScrollY = 0;
+        this.refreshDividerCount = 0;
+        this.dividerAfterIdx = 0;
         if (this.isActive) {
           this.setFeedItems([], false);
           void this.loadChannel(true, false);
@@ -620,14 +657,16 @@ export struct HomeFeedCanvas {
         this.layoutMode,
         prevFeedW,
         prevWinW,
-        this.effectiveFontScale
+        this.effectiveFontScale,
+        this.dividerAfterIdx
       );
       const oldRect: CardRect = HomeLayoutCalc.rectOf(
         this.pendingResizeAnchorIdx,
         this.layoutMode,
         prevFeedW,
         prevWinW,
-        this.effectiveFontScale
+        this.effectiveFontScale,
+        this.dividerAfterIdx
       );
       this.pendingResizeDeltaInside = gridVisibleY - oldRect.y;
       this.pendingResizeHasAnchor = true;
@@ -653,7 +692,8 @@ export struct HomeFeedCanvas {
         this.layoutMode,
         this.feedWidthVp,
         this.feedWinWidthVp,
-        this.effectiveFontScale
+        this.effectiveFontScale,
+        this.dividerAfterIdx
       );
       const targetY: number = Math.max(0, newRect.y + deltaInsideCard + curHeroOff + 10);
       this.syncViewportWindow(targetY, true, this.layoutMode);
@@ -679,6 +719,8 @@ export struct HomeFeedCanvas {
     const probe: CardRect = HomeLayoutCalc.rectOf(0, layout, this.feedWidthVp, this.feedWinWidthVp, this.effectiveFontScale);
     this.cachedProbeKey = key;
     this.cachedProbeRowStep = Math.max(60, probe.h + probe.gapY);
+    this.cachedProbeCardH = Math.max(40, probe.h);
+    this.cachedProbeGapY = Math.max(0, probe.gapY);
     this.cachedProbeCols = Math.max(1, probe.cols);
   }
 
@@ -692,18 +734,22 @@ export struct HomeFeedCanvas {
       return [0, 24];
     }
     this.ensureProbeMetrics(layout);
-    const rowStep: number = this.cachedProbeRowStep;
-    const cols: number = this.cachedProbeCols;
     const vpH: number = this.scrollViewportH > 160 ? this.scrollViewportH : 780;
     const gridTopOff: number = FloatingBarSpec.contentTopPad(this.topInset, this.hasSubBar()) + this.heroOffsetVp();
     const relY: number = Math.max(0, scrollY - gridTopOff);
     const overscanTop: number = Math.max(420, vpH * 0.65);
     const overscanBottom: number = Math.max(560, vpH * 0.85);
-    const startRow: number = Math.max(0, Math.floor((relY - overscanTop) / rowStep));
-    const endRow: number = Math.max(startRow + 4, Math.ceil((relY + vpH + overscanBottom) / rowStep));
-    const startIdx: number = Math.max(0, Math.min(startRow * cols, Math.max(0, gridLen - 1)));
-    const endIdx: number = Math.max(startIdx + cols * 4, endRow * cols);
-    return [startIdx, endIdx];
+    return computeWindowBoundsWithDivider(
+      relY,
+      vpH,
+      overscanTop,
+      overscanBottom,
+      gridLen,
+      this.cachedProbeCols,
+      this.cachedProbeCardH,
+      this.cachedProbeGapY,
+      this.dividerAfterIdx
+    );
   }
 
   /** 分块渐进可视窗裁剪：滑动期每次按 1 行（2~3 张卡片）小步长配合 @Reusable 池就地复用，彻底消除整批建树/销毁引发的瞬时掉帧 */
@@ -728,7 +774,7 @@ export struct HomeFeedCanvas {
     const gridTopOff: number = FloatingBarSpec.contentTopPad(this.topInset, this.hasSubBar()) + this.heroOffsetVp();
     const relY: number = Math.max(0, scrollY - gridTopOff);
 
-    if (!force) {
+    if (!force && this.dividerAfterIdx <= 0) {
       const visibleStartRow: number = Math.max(0, Math.floor(relY / rowStep));
       const visibleEndRow: number = Math.ceil((relY + vpH) / rowStep);
       const curStartRow: number = Math.floor(this.windowStart / cols);
@@ -794,12 +840,27 @@ export struct HomeFeedCanvas {
       oldLayout,
       this.feedWidthVp,
       this.feedWinWidthVp,
-      this.effectiveFontScale
+      this.effectiveFontScale,
+      this.dividerAfterIdx
     );
     let targetScrollY: number = 0;
     if (scrollY > heroOff + 24 && gridCount > 0) {
-      const oldRect: CardRect = HomeLayoutCalc.rectOf(anchorIdx, oldLayout, this.feedWidthVp, this.feedWinWidthVp, this.effectiveFontScale);
-      const newRect: CardRect = HomeLayoutCalc.rectOf(anchorIdx, nextLayout, this.feedWidthVp, this.feedWinWidthVp, this.effectiveFontScale);
+      const oldRect: CardRect = HomeLayoutCalc.rectOf(
+        anchorIdx,
+        oldLayout,
+        this.feedWidthVp,
+        this.feedWinWidthVp,
+        this.effectiveFontScale,
+        this.dividerAfterIdx
+      );
+      const newRect: CardRect = HomeLayoutCalc.rectOf(
+        anchorIdx,
+        nextLayout,
+        this.feedWidthVp,
+        this.feedWinWidthVp,
+        this.effectiveFontScale,
+        this.dividerAfterIdx
+      );
       const deltaInsideCard: number = gridVisibleY - oldRect.y;
       targetScrollY = Math.max(0, newRect.y + deltaInsideCard + heroOff + 10);
     }
@@ -884,7 +945,24 @@ export struct HomeFeedCanvas {
     return out;
   }
 
-  private setFeedItems(next: VideoCardItem[], animateReorder: boolean): void {
+  private syncDividerAfterIdx(): void {
+    const next: number = this.tabId === 'rcmd'
+      ? resolveEffectiveDividerIndex(this.homeRefreshDivider, this.refreshDividerCount, this.heroCount(), this.items.length)
+      : 0;
+    if (this.dividerAfterIdx !== next) {
+      this.dividerAfterIdx = next;
+    }
+  }
+
+  private onRefreshDividerSettingChange(): void {
+    if (this.tabId === 'rcmd') {
+      this.syncDividerAfterIdx();
+      this.indexMapRev += 1;
+      this.syncViewportWindow(this.lastScrollY, true);
+    }
+  }
+
+  private setFeedItems(next: VideoCardItem[], animateReorder: boolean, forceTopWindow: boolean = false): void {
     const stabilized: VideoCardItem[] = this.stabilizeFeedIds(next);
     this.indexMap.clear();
     for (let i = 0; i < stabilized.length; i++) {
@@ -898,8 +976,9 @@ export struct HomeFeedCanvas {
       this.morphActive = false;
     }
     this.items = stabilized;
+    this.syncDividerAfterIdx();
     this.indexMapRev += 1;
-    this.syncViewportWindow(animateReorder ? this.lastScrollY : 0, true);
+    this.syncViewportWindow((animateReorder && !forceTopWindow) ? this.lastScrollY : 0, true);
   }
 
   /** 上滑加载更多专用增量追加：仅注册新卡索引，零触发既有卡片重排、零改 morphArmed / indexMapRev */
@@ -932,11 +1011,13 @@ export struct HomeFeedCanvas {
       this.appendOrderMap.clear();
     }
     this.items = merged;
+    this.syncDividerAfterIdx();
     this.syncViewportWindow(this.lastScrollY, false);
   }
 
   private onImmersiveCoverChange(): void {
     if (this.tabId === 'rcmd') {
+      this.syncDividerAfterIdx();
       this.indexMapRev += 1;
       this.syncViewportWindow(this.lastScrollY, true);
     }
@@ -1039,9 +1120,27 @@ export struct HomeFeedCanvas {
     return HomeLayoutCalc.colsFor(this.layoutMode, this.feedWinWidthVp);
   }
 
+  private isCustomRefreshRowsActive(): boolean {
+    const raw: number = PrefsStore.settings().homeRefreshRows;
+    return normalizeHomeRefreshRows(raw) > 0;
+  }
+
+  private recommendRefreshCount(): number {
+    const rows: number = normalizeHomeRefreshRows(PrefsStore.settings().homeRefreshRows);
+    if (rows <= 0) {
+      return HOME_REFRESH_DEFAULT_BATCH_SIZE;
+    }
+    const heroReserve: number = (this.tabId === 'rcmd' && this.immersiveCoverOn) ? 5 : 0;
+    return resolveHomeRefreshBatchCount(rows, this.effectiveCols(), heroReserve);
+  }
+
+  private recommendRefillPageSize(): number {
+    return Math.max(HOME_REFRESH_DEFAULT_BATCH_SIZE, this.recommendRefreshCount());
+  }
+
   private recommendPageSize(): number {
-    // 首页首次加载与缓存池统一为 20 条，兼顾手机双列与平板五列首屏铺满
-    return 20;
+    // 底部加载更多与预缓存池基线保持 20 条，兼顾手机双列与平板五列铺满
+    return HOME_REFRESH_DEFAULT_BATCH_SIZE;
   }
 
   private maybeTriggerBottomLoadMore(y: number, forceShortList: boolean = false): void {
@@ -1061,6 +1160,10 @@ export struct HomeFeedCanvas {
   private scheduleViewportFillCheck(): void {
     if (this.viewportFillTimer >= 0) {
       clearTimeout(this.viewportFillTimer);
+    }
+    // 用户明确设置了较少的单次刷新行数时，尊重其配置，不在刷新后立即自动补池破坏行数预期
+    if (this.tabId === 'rcmd' && this.isCustomRefreshRowsActive()) {
+      return;
     }
     const keyNow: string = this.currentCacheKey();
     this.viewportFillTimer = setTimeout(() => {
@@ -1102,7 +1205,7 @@ export struct HomeFeedCanvas {
     PrefsStore.markRecentSeen('rcmd', BiliHttp.authIdentityTag(), keys, !PrefsStore.settings().incognitoMode);
   }
 
-  private mergeKeepOldRcmd(fresh: VideoCardItem[], oldItems: VideoCardItem[]): VideoCardItem[] {
+  private mergeKeepOldRcmdWithSplit(fresh: VideoCardItem[], oldItems: VideoCardItem[]): MergedRcmdResult {
     const seen: Set<string> = new Set<string>();
     const merged: VideoCardItem[] = [];
     for (let i = 0; i < fresh.length; i++) {
@@ -1112,6 +1215,7 @@ export struct HomeFeedCanvas {
         merged.push(fresh[i]);
       }
     }
+    const freshCount: number = merged.length;
     for (let i = 0; i < oldItems.length && merged.length < 60; i++) {
       const key: string = BiliFeedApi.canonicalVideoKey(oldItems[i]);
       if (!seen.has(key)) {
@@ -1119,7 +1223,7 @@ export struct HomeFeedCanvas {
         merged.push(oldItems[i]);
       }
     }
-    return merged;
+    return { items: merged, freshCount: freshCount };
   }
 
   private clearRefreshFinishTimer(): void {
@@ -1248,11 +1352,11 @@ export struct HomeFeedCanvas {
           if (prevLen < 24) {
             PrefsStore.saveHomeSnapshot(this.items, HomeRcmdCache.snapshotContextKey());
           }
-          HomeRcmdCache.setSessionItems(this.items);
+          HomeRcmdCache.setSessionItems(this.items, this.refreshDividerCount);
           this.markRcmdDisplayed(pooledMore);
           this.pageNum += 1;
           this.errorMsg = '';
-          HomeRcmdCache.scheduleRefill(this.recommendPageSize(), this.items, false);
+          HomeRcmdCache.scheduleRefill(this.recommendRefillPageSize(), this.items, false);
           return;
         }
       }
@@ -1295,8 +1399,14 @@ export struct HomeFeedCanvas {
     let res: FeedResult = { items: [], error: '' };
 
     if (this.tabId === 'rcmd') {
+      const customRows: boolean = isRefresh && this.isCustomRefreshRowsActive();
+      const refreshBatchTarget: number = isRefresh ? this.recommendRefreshCount() : this.recommendPageSize();
       if (isRefresh) {
-        const pooled: VideoCardItem[] | null = HomeRcmdCache.consumeNextSet(this.buildDedupKeySet(this.items), 0);
+        const pooled: VideoCardItem[] | null = HomeRcmdCache.consumeNextSet(
+          this.buildDedupKeySet(this.items),
+          0,
+          customRows ? refreshBatchTarget : 0
+        );
         if (pooled !== null && pooled.length > 0) {
           if (!wasEmpty) {
             await HomeRcmdCache.prefetchCoversForRefresh(pooled, 12, 600);
@@ -1316,28 +1426,30 @@ export struct HomeFeedCanvas {
                 freshAdded.push(pooled[i]);
               }
             }
-            const merged: VideoCardItem[] = this.mergeKeepOldRcmd(pooled, this.items);
+            const mergedRes: MergedRcmdResult = this.mergeKeepOldRcmdWithSplit(pooled, this.items);
             const shouldAnimateMerge: boolean = this.firstRcmdLoaded;
             this.firstRcmdLoaded = true;
+            this.refreshDividerCount = keepOld ? mergedRes.freshCount : 0;
             if (triggerBloom && freshAdded.length > 0) {
               this.markAppendedCards(freshAdded);
             }
-            this.setFeedItems(merged, shouldAnimateMerge);
+            this.setFeedItems(mergedRes.items, shouldAnimateMerge, true);
           } else {
             this.firstRcmdLoaded = true;
-            this.setFeedItems(pooled, false);
+            this.refreshDividerCount = 0;
+            this.setFeedItems(pooled, false, true);
             if (triggerBloom) {
               this.triggerWaveReveal();
             }
           }
           PrefsStore.saveHomeSnapshot(this.items, HomeRcmdCache.snapshotContextKey());
-          HomeRcmdCache.setSessionItems(this.items);
+          HomeRcmdCache.setSessionItems(this.items, this.refreshDividerCount);
           this.markRcmdDisplayed(pooled);
           this.pageNum = 2;
           this.errorMsg = '';
           this.finishRefreshSmoothly();
           LocalMpdServer.shared().preconnectCdn();
-          HomeRcmdCache.scheduleRefill(this.recommendPageSize(), this.items);
+          HomeRcmdCache.scheduleRefill(this.recommendRefillPageSize(), this.items);
           this.scheduleViewportFillCheck();
           return;
         }
@@ -1345,7 +1457,7 @@ export struct HomeFeedCanvas {
       const idx: number = HomeRcmdCache.nextFreshIndex();
       this.freshIdx = idx;
       const rcmdExclude: Set<string> | undefined = this.items.length > 0 ? this.buildDedupKeySet(this.items) : undefined;
-      res = await BiliFeedApi.fetchRecommend(idx, this.recommendPageSize(), isRefresh, rcmdExclude);
+      res = await BiliFeedApi.fetchRecommend(idx, refreshBatchTarget, isRefresh, rcmdExclude, customRows);
     } else if (this.tabId === 'hot') {
       if (subAtStart === 'weekly') {
         res = isRefresh ? await BiliFeedApi.fetchWeeklyLatest() : { items: [], error: '' };
@@ -1393,18 +1505,20 @@ export struct HomeFeedCanvas {
               freshAdded.push(res.items[i]);
             }
           }
-          const merged: VideoCardItem[] = this.mergeKeepOldRcmd(res.items, this.items);
+          const mergedRes: MergedRcmdResult = this.mergeKeepOldRcmdWithSplit(res.items, this.items);
           const shouldAnimateMerge: boolean = this.firstRcmdLoaded;
           this.firstRcmdLoaded = true;
+          this.refreshDividerCount = keepOld ? mergedRes.freshCount : 0;
           if (triggerBloom && freshAdded.length > 0) {
             this.markAppendedCards(freshAdded);
           }
-          this.setFeedItems(merged, shouldAnimateMerge);
+          this.setFeedItems(mergedRes.items, shouldAnimateMerge, true);
         } else {
           if (this.tabId === 'rcmd') {
             this.firstRcmdLoaded = true;
+            this.refreshDividerCount = 0;
           }
-          this.setFeedItems(res.items, false);
+          this.setFeedItems(res.items, false, true);
           if (triggerBloom) {
             this.triggerWaveReveal();
           }
@@ -1412,12 +1526,12 @@ export struct HomeFeedCanvas {
         if (this.tabId === 'rcmd') {
           if (res.degradedToGuest !== true) {
             PrefsStore.saveHomeSnapshot(this.items, HomeRcmdCache.snapshotContextKey());
-            HomeRcmdCache.setSessionItems(this.items);
+            HomeRcmdCache.setSessionItems(this.items, this.refreshDividerCount);
             this.markRcmdDisplayed(res.items);
           }
           HomeRcmdCache.cacheItemsCoversInBackground(res.items);
           if (res.degradedToGuest !== true) {
-            HomeRcmdCache.scheduleRefill(this.recommendPageSize(), this.items);
+            HomeRcmdCache.scheduleRefill(this.recommendRefillPageSize(), this.items);
           }
         } else {
           this.sharedItemsCache.set(this.currentCacheKey(), this.items.slice());
@@ -1443,7 +1557,7 @@ export struct HomeFeedCanvas {
             if (prevLen < 24 && added.length > 0) {
               PrefsStore.saveHomeSnapshot(this.items, HomeRcmdCache.snapshotContextKey());
             }
-            HomeRcmdCache.setSessionItems(this.items);
+            HomeRcmdCache.setSessionItems(this.items, this.refreshDividerCount);
             if (added.length > 0) {
               this.markRcmdDisplayed(added);
             }
@@ -1452,7 +1566,7 @@ export struct HomeFeedCanvas {
             HomeRcmdCache.cacheItemsCoversInBackground(added);
           }
           if (res.degradedToGuest !== true) {
-            HomeRcmdCache.scheduleRefill(this.recommendPageSize(), this.items, false);
+            HomeRcmdCache.scheduleRefill(this.recommendRefillPageSize(), this.items, false);
           }
         } else {
           this.sharedItemsCache.set(this.currentCacheKey(), this.items.slice());
@@ -1614,11 +1728,16 @@ export struct HomeFeedCanvas {
 
   private handleBlockUp(item: VideoCardItem): void {
     PrefsStore.addLocalBlockedUp(item.ownerMid, item.ownerName);
+    const prevIds: string[] = this.items.map((v: VideoCardItem) => v.id);
     const remaining: VideoCardItem[] = this.items.filter((v: VideoCardItem) => v.ownerMid !== item.ownerMid);
+    if (this.tabId === 'rcmd') {
+      const nextIds: string[] = remaining.map((v: VideoCardItem) => v.id);
+      this.refreshDividerCount = recomputeDividerCountAfterFilter(prevIds, this.refreshDividerCount, nextIds);
+    }
     this.setFeedItems(remaining, true);
     if (this.tabId === 'rcmd') {
       HomeRcmdCache.removeByOwnerMid(item.ownerMid);
-      HomeRcmdCache.setSessionItems(remaining);
+      HomeRcmdCache.setSessionItems(remaining, this.refreshDividerCount);
       PrefsStore.saveHomeSnapshot(remaining, HomeRcmdCache.snapshotContextKey());
     } else {
       this.sharedItemsCache.set(this.currentCacheKey(), remaining.slice());
@@ -1628,10 +1747,15 @@ export struct HomeFeedCanvas {
 
   private handleNotInterested(item: VideoCardItem, reason: VideoNotInterestedReason): void {
     const msg: string = applyVideoNotInterested(item, reason);
+    const prevIds: string[] = this.items.map((v: VideoCardItem) => v.id);
     const remaining: VideoCardItem[] = filterListAfterNotInterested(this.items, item, reason);
+    if (this.tabId === 'rcmd') {
+      const nextIds: string[] = remaining.map((v: VideoCardItem) => v.id);
+      this.refreshDividerCount = recomputeDividerCountAfterFilter(prevIds, this.refreshDividerCount, nextIds);
+    }
     this.setFeedItems(remaining, true);
     if (this.tabId === 'rcmd') {
-      HomeRcmdCache.setSessionItems(remaining);
+      HomeRcmdCache.setSessionItems(remaining, this.refreshDividerCount);
       PrefsStore.saveHomeSnapshot(remaining, HomeRcmdCache.snapshotContextKey());
     } else {
       this.sharedItemsCache.set(this.currentCacheKey(), remaining.slice());
@@ -1641,6 +1765,72 @@ export struct HomeFeedCanvas {
     if (remaining.length < 6 && !this.loadingMore && this.supportsLoadMore()) {
       void this.loadChannel(false, false);
     }
+  }
+
+  private handleDividerRefreshClick(): void {
+    if (this.refreshing || this.loading) {
+      return;
+    }
+    Haptics.soft();
+    this.topBarTracker.reset(0);
+    setTopBarHidden(false);
+    setDockHidden(false);
+    setShellTabScrolled('0:' + this.tabId, false);
+    this.scroller.scrollTo({
+      xOffset: 0,
+      yOffset: 0,
+      animation: { curve: Motion.unifiedElasticScroll }
+    });
+    void this.loadChannel(true, true);
+  }
+
+  @Builder
+  refreshDividerBar() {
+    Row({ space: 10 }) {
+      Row()
+        .layoutWeight(1)
+        .height(0.5)
+        .backgroundColor(this.themeDark ? Tokens.line : Tokens.line)
+      Row({ space: 5 }) {
+        Text(HOME_REFRESH_DIVIDER_TEXT)
+          .fontSize(Tokens.fsCaption)
+          .maxFontScale(1.25)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+          .maxLines(1)
+        SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+          .fontSize(13)
+          .maxFontScale(1.2)
+          .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
+      }
+      .padding({ left: 14, right: 14, top: 6, bottom: 6 })
+      .borderRadius(Tokens.rPill)
+      .backgroundColor(this.accentRev >= 0 ? Tokens.accentSoft : Tokens.accentSoft)
+      .alignItems(VerticalAlign.Center)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+      Row()
+        .layoutWeight(1)
+        .height(0.5)
+        .backgroundColor(this.themeDark ? Tokens.line : Tokens.line)
+    }
+    .id('home_rcmd_refresh_divider')
+    .position({
+      x: 0,
+      y: HomeLayoutCalc.dividerY(
+        this.dividerAfterIdx,
+        this.layoutMode,
+        this.feedWidthVp,
+        this.feedWinWidthVp,
+        this.effectiveFontScale
+      )
+    })
+    .width('100%')
+    .height(HOME_REFRESH_DIVIDER_HEIGHT_VP)
+    .alignItems(VerticalAlign.Center)
+    .animation(this.morphActive ? Motion.baseElastic() : null)
+    .onClick(() => {
+      this.handleDividerRefreshClick();
+    })
   }
 
   build() {
@@ -2000,9 +2190,20 @@ export struct HomeFeedCanvas {
                     })
                       .reuseId('morph_video_card')
                   }, (item: VideoCardItem) => item.id)
+
+                  if (this.dividerAfterIdx > 0) {
+                    this.refreshDividerBar()
+                  }
                 }
                 .width('100%')
-                .height(HomeLayoutCalc.totalHeight(this.gridCountFast(), this.layoutMode, this.feedWidthVp, this.feedWinWidthVp, this.effectiveFontScale))
+                .height(HomeLayoutCalc.totalHeight(
+                  this.gridCountFast(),
+                  this.layoutMode,
+                  this.feedWidthVp,
+                  this.feedWinWidthVp,
+                  this.effectiveFontScale,
+                  this.dividerAfterIdx
+                ))
                 .animation(this.morphActive ? Motion.baseElastic() : null)
                 .onSizeChange((_o: SizeOptions, n: SizeOptions) => {
                   if (this.isActive) {

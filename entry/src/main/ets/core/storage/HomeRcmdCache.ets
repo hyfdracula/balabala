@@ -31,7 +31,7 @@ const MAX_POOL_SETS_WIFI: number = 4;
 const MAX_POOL_SETS_CELL: number = 2;
 const SET_TTL_MS: number = 72 * 60 * 60 * 1000;
 const TARGET_ITEMS_PER_SET: number = 20;
-const MAX_ITEMS_PER_SET: number = 24;
+const MAX_ITEMS_PER_SET: number = 30;
 const MIN_ITEMS_PER_SET: number = 6;
 const DOWNLOAD_CONCURRENCY: number = 2;
 const REFRESH_PREFETCH_CONCURRENCY: number = 6;
@@ -150,7 +150,10 @@ export class HomeRcmdCache {
   private static nextFreshIdx: number = 1;
   private static sessionItems: VideoCardItem[] = [];
   private static sessionContextKey: string = '';
+  private static sessionDividerCount: number = 0;
   private static lastConsumedItems: VideoCardItem[] = [];
+  private static carryoverItems: VideoCardItem[] = [];
+  private static carryoverContextKey: string = '';
   private static pendingRefillItems: VideoCardItem[] = [];
   private static hashToFileName: Map<string, string> = new Map<string, string>();
   private static urlToHashCache: Map<string, string> = new Map<string, string>();
@@ -528,14 +531,26 @@ export class HomeRcmdCache {
     if (HomeRcmdCache.sessionContextKey !== HomeRcmdCache.currentContextKey()) {
       HomeRcmdCache.sessionItems = [];
       HomeRcmdCache.sessionContextKey = '';
+      HomeRcmdCache.sessionDividerCount = 0;
       return [];
     }
     return HomeRcmdCache.sessionItems.slice();
   }
 
-  static setSessionItems(items: VideoCardItem[]): void {
+  static getSessionDividerCount(): number {
+    if (HomeRcmdCache.sessionItems.length === 0 ||
+      HomeRcmdCache.sessionContextKey !== HomeRcmdCache.currentContextKey()) {
+      return 0;
+    }
+    return HomeRcmdCache.sessionDividerCount;
+  }
+
+  static setSessionItems(items: VideoCardItem[], dividerCount?: number): void {
     HomeRcmdCache.sessionItems = items.slice(0, 60);
     HomeRcmdCache.sessionContextKey = HomeRcmdCache.currentContextKey();
+    if (dividerCount !== undefined) {
+      HomeRcmdCache.sessionDividerCount = Math.max(0, Math.floor(dividerCount));
+    }
   }
 
   /** O(1) 同步解析封面本地沙箱 URI，未命中直接回退原始 HTTPS 链接 */
@@ -659,13 +674,116 @@ export class HomeRcmdCache {
    * 从本地缓存池按 FIFO 取出一套就绪推荐：
    * - 自动过滤过期与上下文不匹配套组；
    * - 消费前实时套用 HomeFilterEngine（确保最新黑名单/屏蔽词即时生效）并剔除 excludeKeys；
-   * - minSetsToKeep 可为下次冷启动/下拉刷新预留套数（加载更多传 1，冷启动与下拉刷新传 0）。
+   * - minSetsToKeep 可为下次冷启动/下拉刷新预留套数（加载更多传 1，冷启动与下拉刷新传 0）；
+   * - desiredCount > 0 时按指定条数精准切片消费，未消费的余量转入内存 carryoverItems，避免浪费预缓存视频与封面。
    */
-  static consumeNextSet(excludeKeys?: Set<string>, minSetsToKeep: number = 0): VideoCardItem[] | null {
+  static consumeNextSet(
+    excludeKeys?: Set<string>,
+    minSetsToKeep: number = 0,
+    desiredCount: number = 0
+  ): VideoCardItem[] | null {
     if (!HomeRcmdCache.ensureInitialized()) {
       return null;
     }
     const pruned: boolean = HomeRcmdCache.pruneInvalidSets();
+    const ctxKey: string = HomeRcmdCache.currentContextKey();
+    if (HomeRcmdCache.carryoverContextKey !== ctxKey) {
+      HomeRcmdCache.carryoverItems = [];
+      HomeRcmdCache.carryoverContextKey = '';
+    }
+    const recentSeen: Set<string> = PrefsStore.getRecentSeenKeys('rcmd', BiliHttp.authIdentityTag());
+
+    if (desiredCount > 0) {
+      const safeTarget: number = Math.max(2, Math.min(MAX_ITEMS_PER_SET, Math.floor(desiredCount)));
+      let mutated: boolean = pruned;
+      const pickedRaw: VideoCardItem[] = [];
+      const nextCarryover: VideoCardItem[] = [];
+      const localSeen: Set<string> = new Set<string>();
+
+      const drainBatch = (rawItems: VideoCardItem[]): void => {
+        const filtered: VideoCardItem[] = HomeFilterEngine.filterVideosForScope(rawItems, 'rcmd');
+        const eligible: VideoCardItem[] = [];
+        const batchKeys: Set<string> = new Set<string>();
+        for (let i = 0; i < filtered.length; i++) {
+          const it: VideoCardItem = filtered[i];
+          const k: string = itemDedupKey(it);
+          if (localSeen.has(k) || batchKeys.has(k)) {
+            continue;
+          }
+          if (excludeKeys !== undefined && excludeKeys.has(k)) {
+            continue;
+          }
+          if (recentSeen.has(k)) {
+            continue;
+          }
+          batchKeys.add(k);
+          eligible.push(it);
+        }
+        if (eligible.length === 0 || !HomeRcmdCache.verifySetCoversOnDisk(eligible)) {
+          return;
+        }
+        for (let i = 0; i < eligible.length; i++) {
+          const it: VideoCardItem = eligible[i];
+          const k: string = itemDedupKey(it);
+          localSeen.add(k);
+          if (pickedRaw.length < safeTarget) {
+            pickedRaw.push(it);
+          } else if (nextCarryover.length < MAX_ITEMS_PER_SET) {
+            nextCarryover.push(it);
+          }
+        }
+      };
+
+      if (HomeRcmdCache.carryoverItems.length > 0) {
+        const prevCarry: VideoCardItem[] = HomeRcmdCache.carryoverItems;
+        HomeRcmdCache.carryoverItems = [];
+        drainBatch(prevCarry);
+      }
+
+      while (pickedRaw.length < safeTarget && HomeRcmdCache.poolSets.length > minSetsToKeep) {
+        const candidate: RcmdPoolSet | undefined = HomeRcmdCache.poolSets.shift();
+        mutated = true;
+        if (candidate === undefined) {
+          break;
+        }
+        drainBatch(candidate.items);
+      }
+
+      if (pickedRaw.length >= safeTarget) {
+        HomeRcmdCache.batchSeq += 1;
+        const seq: number = HomeRcmdCache.batchSeq;
+        const sliced: VideoCardItem[] = [];
+        for (let i = 0; i < safeTarget; i++) {
+          const it: VideoCardItem = pickedRaw[i];
+          const k: string = itemDedupKey(it);
+          const newId: string = 'rcmd_p_' + String(seq) + '_' + k + '_' + String(i);
+          sliced.push(cloneVideoCard(it, newId));
+        }
+        HomeRcmdCache.carryoverItems = nextCarryover;
+        HomeRcmdCache.carryoverContextKey = nextCarryover.length > 0 ? ctxKey : '';
+        HomeRcmdCache.lastConsumedItems = sliced.slice();
+        if (mutated) {
+          HomeRcmdCache.schedulePersistAndPrune();
+        }
+        DiagLog.record(
+          'CACHE',
+          'RCMD_POOL hit items=' + String(sliced.length) +
+            ' remain=' + String(HomeRcmdCache.poolSets.length) +
+            ' carry=' + String(nextCarryover.length)
+        );
+        return sliced;
+      }
+
+      // 池中余量不足以凑齐整批时保留已取出的候选回退网络拉取，避免丢失已下载封面的推荐项
+      const restored: VideoCardItem[] = pickedRaw.concat(nextCarryover).slice(0, MAX_ITEMS_PER_SET);
+      HomeRcmdCache.carryoverItems = restored;
+      HomeRcmdCache.carryoverContextKey = restored.length > 0 ? ctxKey : '';
+      if (mutated) {
+        HomeRcmdCache.schedulePersistAndPrune();
+      }
+      return null;
+    }
+
     if (HomeRcmdCache.poolSets.length <= minSetsToKeep) {
       if (pruned) {
         HomeRcmdCache.schedulePersistAndPrune();
@@ -675,7 +793,6 @@ export class HomeRcmdCache {
 
     let consumed: VideoCardItem[] | null = null;
     let mutated: boolean = pruned;
-    const recentSeen: Set<string> = PrefsStore.getRecentSeenKeys('rcmd', BiliHttp.authIdentityTag());
 
     while (HomeRcmdCache.poolSets.length > minSetsToKeep) {
       const candidate: RcmdPoolSet | undefined = HomeRcmdCache.poolSets.shift();
@@ -734,6 +851,9 @@ export class HomeRcmdCache {
     if (HomeRcmdCache.lastConsumedItems.length > 0) {
       HomeRcmdCache.lastConsumedItems = HomeRcmdCache.lastConsumedItems.filter((v: VideoCardItem) => v.ownerMid !== mid);
     }
+    if (HomeRcmdCache.carryoverItems.length > 0) {
+      HomeRcmdCache.carryoverItems = HomeRcmdCache.carryoverItems.filter((v: VideoCardItem) => v.ownerMid !== mid);
+    }
     let changed: boolean = false;
     const nextSets: RcmdPoolSet[] = [];
     for (let i = 0; i < HomeRcmdCache.poolSets.length; i++) {
@@ -771,6 +891,9 @@ export class HomeRcmdCache {
     }
     if (HomeRcmdCache.lastConsumedItems.length > 0) {
       HomeRcmdCache.lastConsumedItems = HomeRcmdCache.lastConsumedItems.filter(keepItem);
+    }
+    if (HomeRcmdCache.carryoverItems.length > 0) {
+      HomeRcmdCache.carryoverItems = HomeRcmdCache.carryoverItems.filter(keepItem);
     }
     let changed: boolean = false;
     const nextSets: RcmdPoolSet[] = [];
@@ -810,6 +933,9 @@ export class HomeRcmdCache {
     if (HomeRcmdCache.lastConsumedItems.length > 0) {
       HomeRcmdCache.lastConsumedItems = HomeRcmdCache.lastConsumedItems.filter(keepItem);
     }
+    if (HomeRcmdCache.carryoverItems.length > 0) {
+      HomeRcmdCache.carryoverItems = HomeRcmdCache.carryoverItems.filter(keepItem);
+    }
     let changed: boolean = false;
     const nextSets: RcmdPoolSet[] = [];
     for (let i = 0; i < HomeRcmdCache.poolSets.length; i++) {
@@ -841,7 +967,10 @@ export class HomeRcmdCache {
     HomeRcmdCache.nextFreshIdx = 1;
     HomeRcmdCache.sessionItems = [];
     HomeRcmdCache.sessionContextKey = '';
+    HomeRcmdCache.sessionDividerCount = 0;
     HomeRcmdCache.lastConsumedItems = [];
+    HomeRcmdCache.carryoverItems = [];
+    HomeRcmdCache.carryoverContextKey = '';
     BiliFeedApi.resetRcmdSession();
     const changed: boolean = HomeRcmdCache.pruneInvalidSets();
     if (changed) {
@@ -1107,6 +1236,7 @@ export class HomeRcmdCache {
     }
     addList(HomeRcmdCache.sessionItems);
     addList(HomeRcmdCache.lastConsumedItems);
+    addList(HomeRcmdCache.carryoverItems);
     for (let i = 0; i < HomeRcmdCache.poolSets.length; i++) {
       addList(HomeRcmdCache.poolSets[i].items);
     }
@@ -1131,6 +1261,7 @@ export class HomeRcmdCache {
     };
     markList(HomeRcmdCache.sessionItems);
     markList(HomeRcmdCache.lastConsumedItems);
+    markList(HomeRcmdCache.carryoverItems);
     markList(HomeRcmdCache.pendingRefillItems);
     markList(PrefsStore.loadHomeSnapshot());
     for (let i = 0; i < HomeRcmdCache.poolSets.length; i++) {
@@ -1411,7 +1542,10 @@ export class HomeRcmdCache {
     HomeRcmdCache.poolSets = [];
     HomeRcmdCache.sessionItems = [];
     HomeRcmdCache.sessionContextKey = '';
+    HomeRcmdCache.sessionDividerCount = 0;
     HomeRcmdCache.lastConsumedItems = [];
+    HomeRcmdCache.carryoverItems = [];
+    HomeRcmdCache.carryoverContextKey = '';
     HomeRcmdCache.pendingRefillItems = [];
     HomeRcmdCache.hashToFileName.clear();
     HomeRcmdCache.urlToHashCache.clear();

@@ -1,13 +1,40 @@
+import { Format } from './Format';
 import { Haptics } from './Haptics';
 import { HeroRectVp } from './HeroTransition';
+import {
+  computePipControlLayout,
+  computePipSeekTargetMs,
+  formatPipSeekDeltaLabel,
+  InAppPipControlLayout,
+  mergeDetailIntoPipPayload,
+  PipAutoCompleteDecision,
+  PipQueueStatus,
+  PipSwitchResult,
+  resolvePipAutoComplete,
+  resolvePipEpisodeSwitch,
+  resolvePipExpandPageIndex,
+  resolvePipQueueStatus,
+  resolvePipSeekStepSec
+} from './InAppPipHelpers';
 import { GLASS_STRENGTH_DEFAULT, Mat } from './Mat';
 import { Motion } from './Motion';
 import { SafeArea } from './SafeArea';
+import { StorageKeys } from './StorageKeys';
 import { Toast } from './Toast';
 import { Tokens } from './Tokens';
-import { InAppPipPayload, LivePlayInfo, PlayerRouteParam, PlayStreamBundle, SponsorSegment } from './Types';
+import {
+  InAppPipPayload,
+  LivePlayInfo,
+  PlayerRouteParam,
+  PlayStreamBundle,
+  SponsorSegment,
+  VideoCardItem,
+  VideoDetailModel,
+  VideoSeasonEpisode
+} from './Types';
 import { BiliVideoApi } from '../core/api/BiliVideoApi';
 import { SponsorBlockApi, isSponsorSegmentHit, resolveSponsorAction } from '../core/api/SponsorBlockApi';
+import { avToBv } from '../core/net/Md5';
 import { AvPlayerController, computeVideoRenderBox, PlayerCallbacks, VideoRenderBox } from '../core/player/AvPlayerController';
 import { AppSettings, PrefsStore } from '../core/storage/PrefsStore';
 import { PlayerPipSessionStore } from '../feature/player/PlayerPipSessionStore';
@@ -248,6 +275,11 @@ export class InAppPipManager {
     return null;
   }
 
+  /** 小窗内部切集/元数据补全时原地刷新共享 payload，不递增 rev 避免重复触发外部开窗逻辑 */
+  static updatePayloadInPlace(payload: InAppPipPayload): void {
+    AppStorage.setOrCreate('inAppPipPayload', payload);
+  }
+
   static close(): void {
     InAppPipManager.clearOpenHandoff(true);
     AppStorage.setOrCreate('inAppPipHeroHidden', false);
@@ -289,6 +321,9 @@ export struct InAppPipOverlay {
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('playerControlsImmersive') playerControlsImmersive: boolean = PrefsStore.settings().playerControlsImmersive;
+  @StorageLink(StorageKeys.IN_APP_PIP_SHOW_SEEK_BTNS) showSeekBtns: boolean = PrefsStore.settings().inAppPipShowSeekBtns;
+  @StorageLink(StorageKeys.IN_APP_PIP_SHOW_EPISODE_BTNS) showEpisodeBtns: boolean = PrefsStore.settings().inAppPipShowEpisodeBtns;
+  @StorageLink(StorageKeys.IN_APP_PIP_SHOW_TIME_INFO) showTimeInfo: boolean = PrefsStore.settings().inAppPipShowTimeInfo;
 
   @State private posX: number = 180;
   @State private posY: number = 560;
@@ -304,6 +339,9 @@ export struct InAppPipOverlay {
   @State private systemPipActive: boolean = false;
   @State private suppressEnterAnim: boolean = false;
   @State private heroControlsOpacity: number = 1;
+  @State private seekStepSec: number = resolvePipSeekStepSec(PrefsStore.settings().doubleTapSeekSec);
+  @State private seekFeedbackLabel: string = '';
+  @State private queueStatus: PipQueueStatus = resolvePipQueueStatus(undefined);
 
   private readonly wideGamutToken: string = SafeArea.newDarkToken('pip_hdr');
 
@@ -321,8 +359,19 @@ export struct InAppPipOverlay {
   private pendingFgReturnAfterPipStop: boolean = false;
   private hideTimer: number = -1;
   private heroRevealGuardTimer: number = -1;
+  private seekFeedbackTimer: number = -1;
+  private seekAccumDeltaSec: number = 0;
+  private seekPendingTargetMs: number = -1;
+  private seekGuardUntilTs: number = 0;
+  private lastControlClickTs: number = 0;
 
   aboutToAppear(): void {
+    const cfg: AppSettings = PrefsStore.settings();
+    this.seekStepSec = resolvePipSeekStepSec(cfg.doubleTapSeekSec);
+    this.showSeekBtns = cfg.inAppPipShowSeekBtns;
+    this.showEpisodeBtns = cfg.inAppPipShowEpisodeBtns;
+    this.showTimeInfo = cfg.inAppPipShowTimeInfo;
+    this.queueStatus = resolvePipQueueStatus(this.payload);
     this.syncPositionForOpen();
     if (this.heroHidden) {
       this.suppressEnterAnim = true;
@@ -334,6 +383,7 @@ export struct InAppPipOverlay {
   aboutToDisappear(): void {
     this.clearHideTimer();
     this.clearHeroRevealGuardTimer();
+    this.resetSeekFeedbackState();
     void this.releasePlayer(true);
   }
 
@@ -448,6 +498,11 @@ export struct InAppPipOverlay {
   }
 
   private onSettingsRev(): void {
+    const cfg: AppSettings = PrefsStore.settings();
+    this.seekStepSec = resolvePipSeekStepSec(cfg.doubleTapSeekSec);
+    this.showSeekBtns = cfg.inAppPipShowSeekBtns;
+    this.showEpisodeBtns = cfg.inAppPipShowEpisodeBtns;
+    this.showTimeInfo = cfg.inAppPipShowTimeInfo;
     this.syncAutoSystemPiP();
   }
 
@@ -539,14 +594,166 @@ export struct InAppPipOverlay {
     }
   }
 
+  private clearSeekFeedbackTimer(): void {
+    if (this.seekFeedbackTimer >= 0) {
+      clearTimeout(this.seekFeedbackTimer);
+      this.seekFeedbackTimer = -1;
+    }
+  }
+
+  private resetSeekFeedbackState(): void {
+    this.clearSeekFeedbackTimer();
+    this.seekAccumDeltaSec = 0;
+    this.seekPendingTargetMs = -1;
+    this.seekGuardUntilTs = 0;
+    this.seekFeedbackLabel = '';
+  }
+
+  private markControlInteraction(): void {
+    this.lastControlClickTs = Date.now();
+  }
+
+  private makePayloadSessionKey(p: InAppPipPayload): string {
+    return p.bvid + '_' + String(p.cid) + '_' + String(p.epId ?? 0) + '_' + String(p.roomId ?? 0) + '_' + String(this.rev);
+  }
+
+  private controlLayout(): InAppPipControlLayout {
+    const sz: InAppPipSize = this.cardSize();
+    return computePipControlLayout(
+      sz.w,
+      sz.h,
+      this.payload !== undefined && this.payload.isLive === true,
+      this.showSeekBtns,
+      this.showEpisodeBtns,
+      this.showTimeInfo
+    );
+  }
+
   private scheduleHideControls(): void {
     this.clearHideTimer();
+    const delayMs: number = PrefsStore.settings().extendControlsDuration ? 5000 : 3200;
     this.hideTimer = setTimeout(() => {
       this.hideTimer = -1;
       if (this.isPlaying) {
         this.controlsShown = false;
       }
-    }, 3200);
+    }, delayMs);
+  }
+
+  private persistCurrentProgress(p: InAppPipPayload | undefined): void {
+    if (p === undefined || p.isLive === true || p.bvid === '' || PrefsStore.settings().incognitoMode) {
+      return;
+    }
+    const livePos: number = this.avCtrl !== null ? this.avCtrl.getCurrentPosMs() : 0;
+    const saveMs: number = Math.max(this.currentMs, livePos);
+    if (saveMs > 2000) {
+      PrefsStore.saveProgressSec(p.bvid, saveMs / 1000, p.cid);
+      AppStorage.setOrCreate('mineAssetsTick', Date.now());
+      AppStorage.setOrCreate('mineHistoryTick', Date.now());
+      void BiliVideoApi.reportHeartbeat(p.bvid, p.cid, saveMs / 1000).then(() => {
+        AppStorage.setOrCreate('mineHistoryTick', Date.now());
+      });
+    }
+  }
+
+  private handleRelativeSeek(deltaMs: number, fromUserTap: boolean = false): void {
+    if (this.payload === undefined || this.payload.isLive === true || this.avCtrl === null) {
+      return;
+    }
+    if (!Number.isFinite(deltaMs) || deltaMs === 0) {
+      return;
+    }
+    if (fromUserTap) {
+      this.markControlInteraction();
+      Haptics.tick();
+    }
+    const livePos: number = this.avCtrl.getCurrentPosMs();
+    const baseMs: number = this.seekPendingTargetMs >= 0
+      ? this.seekPendingTargetMs
+      : (livePos > 0 ? livePos : this.currentMs);
+    const liveDur: number = this.avCtrl.getCurrentDurationMs();
+    const maxDurMs: number = Math.max(this.durationMs, liveDur);
+    const targetMs: number = computePipSeekTargetMs(baseMs, maxDurMs, deltaMs);
+    const stepSec: number = Math.round(deltaMs / 1000);
+    if ((this.seekAccumDeltaSec > 0 && stepSec < 0) || (this.seekAccumDeltaSec < 0 && stepSec > 0)) {
+      this.seekAccumDeltaSec = stepSec;
+    } else {
+      this.seekAccumDeltaSec += stepSec;
+    }
+    this.seekPendingTargetMs = targetMs;
+    this.seekGuardUntilTs = Date.now() + 450;
+    this.currentMs = targetMs;
+    this.seekFeedbackLabel = formatPipSeekDeltaLabel(this.seekAccumDeltaSec);
+    this.avCtrl.seekTo(targetMs);
+    this.avCtrl.syncExternalSeekPosition(targetMs);
+    this.clearSeekFeedbackTimer();
+    this.seekFeedbackTimer = setTimeout(() => {
+      this.seekFeedbackTimer = -1;
+      this.seekAccumDeltaSec = 0;
+      this.seekPendingTargetMs = -1;
+      this.seekGuardUntilTs = 0;
+      this.seekFeedbackLabel = '';
+    }, 1300);
+    if (this.controlsShown) {
+      this.scheduleHideControls();
+    }
+  }
+
+  private applySwitchedPayload(nextPayload: InAppPipPayload, toastText: string): void {
+    const prevPayload: InAppPipPayload | undefined = this.payload;
+    if (prevPayload !== undefined) {
+      const prevKey: string = InAppPipManager.makeMediaKey(prevPayload.bvid, prevPayload.cid, prevPayload.roomId ?? 0, prevPayload.epId ?? 0);
+      const nextKey: string = InAppPipManager.makeMediaKey(nextPayload.bvid, nextPayload.cid, nextPayload.roomId ?? 0, nextPayload.epId ?? 0);
+      if (prevKey !== nextKey) {
+        PlayerPipSessionStore.clearSnapshot(prevKey);
+      }
+    }
+    this.resetSeekFeedbackState();
+    if (nextPayload.videoWidth !== undefined && nextPayload.videoWidth > 0 &&
+      nextPayload.videoHeight !== undefined && nextPayload.videoHeight > 0) {
+      this.applyVideoDimensions(nextPayload.videoWidth, nextPayload.videoHeight);
+    }
+    InAppPipManager.updatePayloadInPlace(nextPayload);
+    this.queueStatus = resolvePipQueueStatus(nextPayload);
+    this.activeKey = this.makePayloadSessionKey(nextPayload);
+    this.currentMs = nextPayload.startMs;
+    this.durationMs = nextPayload.duration > 0 ? nextPayload.duration * 1000 : 0;
+    this.isBuffering = true;
+    this.controlsShown = true;
+    if (toastText !== '') {
+      Toast.info(toastText);
+    }
+    this.scheduleHideControls();
+    if (this.surfaceId !== '') {
+      void this.startPlayback(nextPayload, false);
+    }
+  }
+
+  private handleSwitchEpisode(direction: number, fromUserTap: boolean = false): void {
+    if (this.expanding || this.payload === undefined || this.payload.isLive === true) {
+      return;
+    }
+    if (fromUserTap) {
+      this.markControlInteraction();
+    }
+    const res: PipSwitchResult = resolvePipEpisodeSwitch(this.payload, direction);
+    if (!res.switched || res.nextPayload === null) {
+      if (fromUserTap) {
+        Haptics.soft();
+      }
+      if (res.toastText !== '') {
+        Toast.info(res.toastText);
+      }
+      if (this.controlsShown) {
+        this.scheduleHideControls();
+      }
+      return;
+    }
+    if (fromUserTap) {
+      Haptics.tick();
+    }
+    this.persistCurrentProgress(this.payload);
+    this.applySwitchedPayload(res.nextPayload, res.toastText);
   }
 
   private onPayloadChanged(): void {
@@ -556,11 +763,20 @@ export struct InAppPipOverlay {
       this.surfaceId = '';
       this.clearHideTimer();
       this.clearHeroRevealGuardTimer();
+      this.resetSeekFeedbackState();
+      this.queueStatus = resolvePipQueueStatus(undefined);
       this.suppressEnterAnim = false;
       this.heroControlsOpacity = 1;
       void this.releasePlayer(true);
       return;
     }
+    const cfg: AppSettings = PrefsStore.settings();
+    this.seekStepSec = resolvePipSeekStepSec(cfg.doubleTapSeekSec);
+    this.showSeekBtns = cfg.inAppPipShowSeekBtns;
+    this.showEpisodeBtns = cfg.inAppPipShowEpisodeBtns;
+    this.showTimeInfo = cfg.inAppPipShowTimeInfo;
+    this.queueStatus = resolvePipQueueStatus(p);
+    this.resetSeekFeedbackState();
     if (p.videoWidth !== undefined && p.videoWidth > 0 && p.videoHeight !== undefined && p.videoHeight > 0) {
       this.videoW = p.videoWidth;
       this.videoH = p.videoHeight;
@@ -584,7 +800,7 @@ export struct InAppPipOverlay {
     } else {
       this.onViewportChanged();
     }
-    const nextKey: string = p.bvid + '_' + p.cid + '_' + (p.roomId ?? 0) + '_' + this.rev;
+    const nextKey: string = this.makePayloadSessionKey(p);
     if (nextKey !== this.activeKey && this.surfaceId !== '') {
       this.activeKey = nextKey;
       void this.startPlayback(p);
@@ -610,8 +826,8 @@ export struct InAppPipOverlay {
     SafeArea.leaveWideGamut(this.wideGamutToken);
   }
 
-  private buildPipCallbacks(seq: number): PlayerCallbacks {
-    return {
+  private buildPipCallbacks(seq: number, isLive: boolean): PlayerCallbacks {
+    const cbs: PlayerCallbacks = {
       onStateChange: (st: string) => {
         if (seq !== this.playSeq) {
           return;
@@ -626,6 +842,13 @@ export struct InAppPipOverlay {
       onTimeUpdate: (ms: number) => {
         if (seq !== this.playSeq) {
           return;
+        }
+        if (Date.now() < this.seekGuardUntilTs && this.seekPendingTargetMs >= 0 &&
+          Math.abs(ms - this.seekPendingTargetMs) > 2500) {
+          return;
+        }
+        if (this.seekPendingTargetMs >= 0 && Math.abs(ms - this.seekPendingTargetMs) <= 2500) {
+          this.seekGuardUntilTs = 0;
         }
         this.currentMs = ms;
         this.checkSponsorSkip(ms);
@@ -646,6 +869,18 @@ export struct InAppPipOverlay {
       },
       onCompleted: () => {
         if (seq !== this.playSeq) {
+          return;
+        }
+        const dec: PipAutoCompleteDecision = resolvePipAutoComplete(this.payload, PrefsStore.settings().autoPlayNext);
+        if (dec.action === 'replay' && this.avCtrl !== null) {
+          this.currentMs = 0;
+          this.avCtrl.seekTo(0);
+          this.avCtrl.play();
+          return;
+        }
+        if (dec.action === 'switch' && dec.nextPayload !== null) {
+          this.persistCurrentProgress(this.payload);
+          this.applySwitchedPayload(dec.nextPayload, dec.toastText);
           return;
         }
         this.isPlaying = false;
@@ -719,10 +954,131 @@ export struct InAppPipOverlay {
         this.currentMs = targetMs;
       }
     };
+    if (!isLive) {
+      cbs.onFastForward = (deltaMs: number) => {
+        if (seq === this.playSeq) {
+          this.handleRelativeSeek(deltaMs, false);
+        }
+      };
+      cbs.onRewind = (deltaMs: number) => {
+        if (seq === this.playSeq) {
+          this.handleRelativeSeek(-deltaMs, false);
+        }
+      };
+      cbs.onPlayNext = () => {
+        if (seq === this.playSeq) {
+          this.handleSwitchEpisode(1, false);
+        }
+      };
+      cbs.onPlayPrevious = () => {
+        if (seq === this.playSeq) {
+          this.handleSwitchEpisode(-1, false);
+        }
+      };
+    }
+    return cbs;
+  }
+
+  private async hydratePipMetadataIfNeeded(p: InAppPipPayload, seq: number, ctrl: AvPlayerController): Promise<InAppPipPayload> {
+    let cur: InAppPipPayload = p;
+    if (cur.isLive === true) {
+      return cur;
+    }
+    if (cur.bvid === '' && cur.aid > 0) {
+      cur.bvid = avToBv(cur.aid);
+    }
+    if (cur.isBangumi === true && cur.cid <= 0 && ((cur.seasonId ?? 0) > 0 || (cur.epId ?? 0) > 0)) {
+      const bgDetail: VideoDetailModel | null = await BiliVideoApi.fetchBangumiDetail(cur.seasonId ?? 0, cur.epId ?? 0);
+      if (seq !== this.playSeq || this.avCtrl !== ctrl || bgDetail === null) {
+        return cur;
+      }
+      cur = mergeDetailIntoPipPayload(cur, bgDetail);
+      const targetEpId: number = cur.epId ?? 0;
+      if (targetEpId > 0 && bgDetail.seasonEpisodes !== undefined) {
+        for (let i = 0; i < bgDetail.seasonEpisodes.length; i++) {
+          const ep: VideoSeasonEpisode = bgDetail.seasonEpisodes[i];
+          if ((ep.epId ?? 0) === targetEpId) {
+            if (ep.cid > 0) {
+              cur.cid = ep.cid;
+            }
+            if (ep.bvid !== '') {
+              cur.bvid = ep.bvid;
+            }
+            if (ep.aid > 0) {
+              cur.aid = ep.aid;
+            }
+            if (ep.duration > 0) {
+              cur.duration = ep.duration;
+            }
+            if (ep.title !== '') {
+              cur.title = ep.title;
+            }
+            break;
+          }
+        }
+      }
+    } else if (cur.bvid !== '' && cur.cid <= 0) {
+      const vDetail: VideoDetailModel | null = await BiliVideoApi.fetchDetail(cur.bvid);
+      if (seq !== this.playSeq || this.avCtrl !== ctrl || vDetail === null) {
+        return cur;
+      }
+      cur = mergeDetailIntoPipPayload(cur, vDetail);
+    }
+    return cur;
+  }
+
+  private scheduleReplenishRelated(p: InAppPipPayload, seq: number): void {
+    if (p.isLive === true || p.bvid === '') {
+      return;
+    }
+    const hasFixedQueue: boolean = (p.playlist !== undefined && p.playlist.length > 1) ||
+      (p.isBangumi !== true && p.pages !== undefined && p.pages.length > 1) ||
+      (p.seasonEpisodes !== undefined && p.seasonEpisodes.length > 1);
+    if (hasFixedQueue) {
+      return;
+    }
+    const existingLen: number = p.related !== undefined ? p.related.length : 0;
+    if (existingLen >= 3) {
+      return;
+    }
+    const targetBv: string = p.bvid;
+    void BiliVideoApi.fetchRelated(targetBv).then((fetched: VideoCardItem[]) => {
+      if (seq !== this.playSeq || this.payload === undefined || this.payload.bvid !== targetBv || fetched.length === 0) {
+        return;
+      }
+      const base: InAppPipPayload = this.payload;
+      const merged: VideoCardItem[] = base.related !== undefined ? base.related.slice() : [];
+      const seen: Set<string> = new Set<string>();
+      seen.add(targetBv);
+      for (let i = 0; i < merged.length; i++) {
+        if (merged[i].bvid !== '') {
+          seen.add(merged[i].bvid);
+        }
+      }
+      if (base.history !== undefined) {
+        for (let i = 0; i < base.history.length; i++) {
+          if (base.history[i].bvid !== '') {
+            seen.add(base.history[i].bvid);
+          }
+        }
+      }
+      for (let i = 0; i < fetched.length && merged.length < 20; i++) {
+        const it: VideoCardItem = fetched[i];
+        const bv: string = it.bvid !== '' ? it.bvid : (it.aid > 0 ? avToBv(it.aid) : '');
+        if (bv !== '' && !seen.has(bv)) {
+          seen.add(bv);
+          merged.push(it);
+        }
+      }
+      base.related = merged;
+      InAppPipManager.updatePayloadInPlace(base);
+      this.queueStatus = resolvePipQueueStatus(base);
+    });
   }
 
   private async startPlayback(p: InAppPipPayload, allowAdopt: boolean = true): Promise<void> {
     const seq: number = ++this.playSeq;
+    const isLive: boolean = p.isLive === true;
     const mediaKey: string = InAppPipManager.makeMediaKey(p.bvid, p.cid, p.roomId ?? 0, p.epId ?? 0);
     const adopted: InAppPipHandoff | null = allowAdopt ? InAppPipManager.claimOpenHandoff(mediaKey) : null;
     this.sponsorSegs = [];
@@ -743,7 +1099,7 @@ export struct InAppPipOverlay {
       if (vw > 0 && vh > 0) {
         this.applyVideoDimensions(vw, vh);
       }
-      ctrl.rebindCallbacks(this.buildPipCallbacks(seq));
+      ctrl.rebindCallbacks(this.buildPipCallbacks(seq, isLive));
       this.bindAvPipStateListener(ctrl, seq);
       ctrl.updateSurface(this.surfaceId);
       const st: string = ctrl.getState();
@@ -765,8 +1121,10 @@ export struct InAppPipOverlay {
       }
       ctrl.syncPipContentSize(this.videoW, this.videoH);
       this.syncAutoSystemPiP();
+      this.queueStatus = resolvePipQueueStatus(p);
+      this.scheduleReplenishRelated(p, seq);
       const cfgAdopt: AppSettings = PrefsStore.settings();
-      if (cfgAdopt.sponsorBlockOn && p.bvid !== '' && p.isLive !== true) {
+      if (cfgAdopt.sponsorBlockOn && p.bvid !== '' && !isLive) {
         void SponsorBlockApi.fetchSegments(p.bvid, p.cid, cfgAdopt.sponsorActions).then((segs: SponsorSegment[]) => {
           if (seq === this.playSeq) {
             this.sponsorSegs = segs;
@@ -783,17 +1141,39 @@ export struct InAppPipOverlay {
     if (seq !== this.playSeq || this.payload === undefined || this.surfaceId === '') {
       return;
     }
-    const ctrl: AvPlayerController = new AvPlayerController(this.buildPipCallbacks(seq));
+    const ctrl: AvPlayerController = new AvPlayerController(this.buildPipCallbacks(seq, isLive));
     this.avCtrl = ctrl;
     this.bindAvPipStateListener(ctrl, seq);
     await ctrl.init(this.surfaceId);
     if (seq !== this.playSeq || this.avCtrl !== ctrl) {
       return;
     }
-    ctrl.setMetadata(p.title, p.ownerName, p.cover, p.duration * 1000);
 
-    if (p.isLive === true && (p.roomId ?? 0) > 0) {
-      const liveInfo: LivePlayInfo = await BiliVideoApi.fetchLivePlayInfo(p.roomId ?? 0, PrefsStore.settings().liveQuality);
+    const workP: InAppPipPayload = await this.hydratePipMetadataIfNeeded(p, seq, ctrl);
+    if (seq !== this.playSeq || this.avCtrl !== ctrl) {
+      return;
+    }
+    if (workP !== p) {
+      InAppPipManager.updatePayloadInPlace(workP);
+      this.activeKey = this.makePayloadSessionKey(workP);
+      this.queueStatus = resolvePipQueueStatus(workP);
+      if (workP.duration > 0) {
+        this.durationMs = workP.duration * 1000;
+      }
+      if (workP.videoWidth !== undefined && workP.videoWidth > 0 &&
+        workP.videoHeight !== undefined && workP.videoHeight > 0) {
+        this.applyVideoDimensions(workP.videoWidth, workP.videoHeight);
+      }
+    }
+    ctrl.setMetadata(
+      this.queueStatus.displayTitle !== '' ? this.queueStatus.displayTitle : workP.title,
+      workP.ownerName,
+      workP.cover,
+      workP.duration * 1000
+    );
+
+    if (workP.isLive === true && (workP.roomId ?? 0) > 0) {
+      const liveInfo: LivePlayInfo = await BiliVideoApi.fetchLivePlayInfo(workP.roomId ?? 0, PrefsStore.settings().liveQuality);
       const liveUrls: string[] = [];
       for (let i = 0; i < liveInfo.candidates.length; i++) {
         liveUrls.push(liveInfo.candidates[i].url);
@@ -806,9 +1186,11 @@ export struct InAppPipOverlay {
       return;
     }
 
+    this.scheduleReplenishRelated(workP, seq);
+
     const cfg: AppSettings = PrefsStore.settings();
-    if (cfg.sponsorBlockOn && p.bvid !== '') {
-      void SponsorBlockApi.fetchSegments(p.bvid, p.cid, cfg.sponsorActions).then((segs: SponsorSegment[]) => {
+    if (cfg.sponsorBlockOn && workP.bvid !== '' && workP.cid > 0) {
+      void SponsorBlockApi.fetchSegments(workP.bvid, workP.cid, cfg.sponsorActions).then((segs: SponsorSegment[]) => {
         if (seq === this.playSeq) {
           this.sponsorSegs = segs;
         }
@@ -816,24 +1198,35 @@ export struct InAppPipOverlay {
     }
 
     let bundle: PlayStreamBundle | null = null;
-    if (p.isBangumi === true && (p.epId ?? 0) > 0) {
-      bundle = await BiliVideoApi.fetchBangumiPlayUrl(p.epId ?? 0, p.cid, p.quality);
-    } else if (p.bvid !== '' && p.cid > 0) {
-      bundle = await BiliVideoApi.fetchPlayUrl(p.bvid, p.cid, p.quality);
+    if (workP.isBangumi === true && (workP.epId ?? 0) > 0 && workP.cid > 0) {
+      bundle = await BiliVideoApi.fetchBangumiPlayUrl(workP.epId ?? 0, workP.cid, workP.quality);
+    } else if (workP.bvid !== '' && workP.cid > 0) {
+      bundle = await BiliVideoApi.fetchPlayUrl(workP.bvid, workP.cid, workP.quality);
     }
     if (seq !== this.playSeq || this.avCtrl !== ctrl) {
       return;
     }
     this.handoffBundle = bundle;
     if (bundle !== null) {
-      const fallbackQn: number = Math.min(p.quality, 64);
-      const mp4Resolver = (): Promise<string> => BiliVideoApi.fetchDirectMp4Url(p.bvid, p.cid, fallbackQn);
-      await ctrl.playBundle(bundle, p.quality, bundle.durlFallbackUrl, p.startMs, true, false, false, true, mp4Resolver);
-    } else if (p.bvid !== '' && p.cid > 0) {
-      const mp4: string = await BiliVideoApi.fetchDirectMp4Url(p.bvid, p.cid, 64);
-      if (mp4 !== '' && seq === this.playSeq && this.avCtrl === ctrl) {
-        await ctrl.loadDirectUrl(mp4, p.startMs, true);
+      const fallbackQn: number = Math.min(workP.quality, 64);
+      const mp4Resolver = (): Promise<string> => BiliVideoApi.fetchDirectMp4Url(workP.bvid, workP.cid, fallbackQn);
+      await ctrl.playBundle(bundle, workP.quality, bundle.durlFallbackUrl, workP.startMs, true, false, false, true, mp4Resolver);
+    } else if (workP.bvid !== '' && workP.cid > 0) {
+      const mp4: string = await BiliVideoApi.fetchDirectMp4Url(workP.bvid, workP.cid, 64);
+      if (seq !== this.playSeq || this.avCtrl !== ctrl) {
+        return;
       }
+      if (mp4 !== '') {
+        await ctrl.loadDirectUrl(mp4, workP.startMs, true);
+      } else {
+        this.isBuffering = false;
+        this.controlsShown = true;
+        Toast.info('该剧集暂不可播放，可切换其他集数或展开查看');
+      }
+    } else {
+      this.isBuffering = false;
+      this.controlsShown = true;
+      Toast.info('该剧集暂不可播放，可切换其他集数或展开查看');
     }
   }
 
@@ -864,10 +1257,12 @@ export struct InAppPipOverlay {
       return;
     }
     this.expanding = true;
+    this.markControlInteraction();
     Haptics.tap();
     const livePos: number = this.avCtrl !== null ? this.avCtrl.getCurrentPosMs() : 0;
     const resumeMs: number = livePos > 1000 ? livePos : (this.currentMs > 1000 ? this.currentMs : p.startMs);
     this.clearHideTimer();
+    this.resetSeekFeedbackState();
     try {
       if (this.avCtrl !== null && this.avCtrl.canSeamlessHandoff()) {
         const liveCtrl: AvPlayerController = this.avCtrl;
@@ -901,11 +1296,14 @@ export struct InAppPipOverlay {
         ownerFace: p.ownerFace,
         duration: p.duration,
         startMs: resumeMs,
+        pageIndex: resolvePipExpandPageIndex(p),
         isLive: p.isLive,
         roomId: p.roomId,
         isBangumi: p.isBangumi,
         seasonId: p.seasonId,
         epId: p.epId,
+        playlist: p.playlist !== undefined && p.playlist.length > 0 ? p.playlist.slice() : undefined,
+        playlistIndex: p.playlist !== undefined && p.playlist.length > 0 ? p.playlistIndex : undefined,
         videoWidth: this.videoW,
         videoHeight: this.videoH,
         is360: p.is360,
@@ -926,28 +1324,39 @@ export struct InAppPipOverlay {
   }
 
   private handlePipClose(): void {
+    this.markControlInteraction();
     Haptics.soft();
-    const saveMs: number = this.avCtrl !== null
-      ? Math.max(this.currentMs, this.avCtrl.getCurrentPosMs())
-      : this.currentMs;
-    if (this.payload !== undefined && this.payload.isLive !== true && this.payload.bvid !== '' &&
-      saveMs > 2000 && !PrefsStore.settings().incognitoMode) {
-      PrefsStore.saveProgressSec(this.payload.bvid, saveMs / 1000);
-      AppStorage.setOrCreate('mineAssetsTick', Date.now());
-      AppStorage.setOrCreate('mineHistoryTick', Date.now());
-      void BiliVideoApi.reportHeartbeat(this.payload.bvid, this.payload.cid, saveMs / 1000).then(() => {
-        AppStorage.setOrCreate('mineHistoryTick', Date.now());
-      });
-    }
+    this.persistCurrentProgress(this.payload);
     if (this.payload !== undefined) {
       PlayerPipSessionStore.clearSnapshot(
         InAppPipManager.makeMediaKey(this.payload.bvid, this.payload.cid, this.payload.roomId ?? 0, this.payload.epId ?? 0)
       );
     }
     this.clearHideTimer();
+    this.resetSeekFeedbackState();
     this.pendingFgReturnAfterPipStop = false;
     void this.releasePlayer(true);
     InAppPipManager.close();
+  }
+
+  private rewindSymbol(): Resource {
+    if (this.seekStepSec >= 30) {
+      return $r('sys.symbol.gobackward_30');
+    }
+    if (this.seekStepSec >= 15) {
+      return $r('sys.symbol.gobackward_15');
+    }
+    return $r('sys.symbol.gobackward_10');
+  }
+
+  private forwardSymbol(): Resource {
+    if (this.seekStepSec >= 30) {
+      return $r('sys.symbol.goforward_30');
+    }
+    if (this.seekStepSec >= 15) {
+      return $r('sys.symbol.goforward_15');
+    }
+    return $r('sys.symbol.goforward_10');
   }
 
   @Builder
@@ -955,8 +1364,10 @@ export struct InAppPipOverlay {
     Row({ space: 4 }) {
       Text(this.payload !== undefined && this.payload.isLive === true
         ? '直播小窗'
-        : (this.payload !== undefined ? this.payload.title : ''))
-        .fontSize(10)
+        : (this.queueStatus.displayTitle !== ''
+          ? this.queueStatus.displayTitle
+          : (this.payload !== undefined ? this.payload.title : '')))
+        .fontSize(this.controlLayout().titleFontSize)
         .fontColor('#E6FFFFFF')
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -965,7 +1376,7 @@ export struct InAppPipOverlay {
       if (this.payload !== undefined && this.payload.isLive === true) {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.arrow_clockwise'))
-            .fontSize(12)
+            .fontSize(this.controlLayout().topIconSize)
             .fontColor([Mat.videoCtrlIcon(
               this.isPipCtrlImmersiveActive(),
               inScope,
@@ -975,9 +1386,10 @@ export struct InAppPipOverlay {
             )])
         }
         .id('pip_refresh_btn')
-        .width(22)
-        .height(22)
-        .borderRadius(11)
+        .accessibilityText('刷新直播')
+        .width(this.controlLayout().topBtnSize)
+        .height(this.controlLayout().topBtnSize)
+        .borderRadius(this.controlLayout().topBtnSize / 2)
         .backgroundColor(Mat.videoCtrlBg(
           this.isPipCtrlImmersiveActive(),
           inScope,
@@ -1010,7 +1422,9 @@ export struct InAppPipOverlay {
           this.materialQuality,
           this.glassStrength
         ))
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.90 })
         .onClick(() => {
+          this.markControlInteraction();
           if (this.payload !== undefined) {
             Haptics.tick();
             void this.startPlayback(this.payload, false);
@@ -1020,7 +1434,7 @@ export struct InAppPipOverlay {
 
       Stack({ alignContent: Alignment.Center }) {
         SymbolGlyph($r('sys.symbol.arrow_up_left_and_arrow_down_right'))
-          .fontSize(12)
+          .fontSize(this.controlLayout().topIconSize)
           .fontColor([Mat.videoCtrlIcon(
             this.isPipCtrlImmersiveActive(),
             inScope,
@@ -1030,9 +1444,10 @@ export struct InAppPipOverlay {
           )])
       }
       .id('pip_expand_btn')
-      .width(22)
-      .height(22)
-      .borderRadius(11)
+      .accessibilityText('展开播放页')
+      .width(this.controlLayout().topBtnSize)
+      .height(this.controlLayout().topBtnSize)
+      .borderRadius(this.controlLayout().topBtnSize / 2)
       .backgroundColor(Mat.videoCtrlBg(
         this.isPipCtrlImmersiveActive(),
         inScope,
@@ -1065,13 +1480,14 @@ export struct InAppPipOverlay {
         this.materialQuality,
         this.glassStrength
       ))
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.90 })
       .onClick(() => {
         void this.handleExpand();
       })
 
       Stack({ alignContent: Alignment.Center }) {
         SymbolGlyph($r('sys.symbol.xmark'))
-          .fontSize(12)
+          .fontSize(this.controlLayout().topIconSize)
           .fontColor([Mat.videoCtrlIcon(
             this.isPipCtrlImmersiveActive(),
             inScope,
@@ -1081,9 +1497,10 @@ export struct InAppPipOverlay {
           )])
       }
       .id('pip_close_btn')
-      .width(22)
-      .height(22)
-      .borderRadius(11)
+      .accessibilityText('关闭小窗')
+      .width(this.controlLayout().topBtnSize)
+      .height(this.controlLayout().topBtnSize)
+      .borderRadius(this.controlLayout().topBtnSize / 2)
       .backgroundColor(Mat.videoCtrlBg(
         this.isPipCtrlImmersiveActive(),
         inScope,
@@ -1116,12 +1533,13 @@ export struct InAppPipOverlay {
         this.materialQuality,
         this.glassStrength
       ))
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.90 })
       .onClick(() => {
         this.handlePipClose();
       })
     }
     .width('100%')
-    .padding({ left: 8, right: 6, top: 6, bottom: inScope ? 6 : 0 })
+    .padding({ left: 8, right: 6, top: 5, bottom: inScope ? 4 : 0 })
     .alignItems(VerticalAlign.Center)
     .hitTestBehavior(HitTestMode.Transparent)
   }
@@ -1142,10 +1560,67 @@ export struct InAppPipOverlay {
   }
 
   @Builder
-  pipCenterPlayInner(inScope: boolean) {
+  pipPrevBtn(inScope: boolean) {
     Stack({ alignContent: Alignment.Center }) {
-      SymbolGlyph(this.isPlaying ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
-        .fontSize(18)
+      SymbolGlyph($r('sys.symbol.backward_end_fill'))
+        .fontSize(this.controlLayout().sideIconSize)
+        .fontColor([Mat.videoCtrlIcon(
+          this.isPipCtrlImmersiveActive(),
+          inScope,
+          this.materialQuality,
+          '#FFFFFF',
+          this.glassStrength
+        )])
+        .opacity(this.queueStatus.hasPrev ? 1 : 0.38)
+    }
+    .id('pip_prev_btn')
+    .accessibilityText('上一集')
+    .width(this.controlLayout().sideBtnSize)
+    .height(this.controlLayout().sideBtnSize)
+    .borderRadius(this.controlLayout().sideBtnSize / 2)
+    .backgroundColor(Mat.videoCtrlBg(
+      this.isPipCtrlImmersiveActive(),
+      inScope,
+      this.materialQuality,
+      '#6E000000'
+    ))
+    .backgroundEffect(Mat.videoCtrlEffect(
+      this.isPipCtrlImmersiveActive(),
+      inScope,
+      this.materialQuality,
+      this.glassStrength
+    ))
+    .border(Mat.videoCtrlBorder(
+      this.isPipCtrlImmersiveActive(),
+      inScope,
+      this.materialQuality,
+      undefined,
+      this.glassStrength
+    ))
+    .shadow(Mat.videoCtrlShadow(
+      this.isPipCtrlImmersiveActive(),
+      inScope,
+      this.materialQuality
+    ))
+    .systemMaterial(Mat.videoCtrl(
+      this.isPipCtrlImmersiveActive(),
+      true,
+      inScope,
+      this.themeDark,
+      this.materialQuality,
+      this.glassStrength
+    ))
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.88 })
+    .onClick(() => {
+      this.handleSwitchEpisode(-1, true);
+    })
+  }
+
+  @Builder
+  pipRewindBtn(inScope: boolean) {
+    Stack({ alignContent: Alignment.Center }) {
+      SymbolGlyph(this.rewindSymbol())
+        .fontSize(this.controlLayout().sideIconSize)
         .fontColor([Mat.videoCtrlIcon(
           this.isPipCtrlImmersiveActive(),
           inScope,
@@ -1154,10 +1629,80 @@ export struct InAppPipOverlay {
           this.glassStrength
         )])
     }
+    .id('pip_rewind_btn')
+    .accessibilityText('快退' + String(this.seekStepSec) + '秒')
+    .width(this.controlLayout().sideBtnSize)
+    .height(this.controlLayout().sideBtnSize)
+    .borderRadius(this.controlLayout().sideBtnSize / 2)
+    .backgroundColor(Mat.videoCtrlBg(
+      this.isPipCtrlImmersiveActive(),
+      inScope,
+      this.materialQuality,
+      '#6E000000'
+    ))
+    .backgroundEffect(Mat.videoCtrlEffect(
+      this.isPipCtrlImmersiveActive(),
+      inScope,
+      this.materialQuality,
+      this.glassStrength
+    ))
+    .border(Mat.videoCtrlBorder(
+      this.isPipCtrlImmersiveActive(),
+      inScope,
+      this.materialQuality,
+      undefined,
+      this.glassStrength
+    ))
+    .shadow(Mat.videoCtrlShadow(
+      this.isPipCtrlImmersiveActive(),
+      inScope,
+      this.materialQuality
+    ))
+    .systemMaterial(Mat.videoCtrl(
+      this.isPipCtrlImmersiveActive(),
+      true,
+      inScope,
+      this.themeDark,
+      this.materialQuality,
+      this.glassStrength
+    ))
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.88 })
+    .onClick(() => {
+      this.handleRelativeSeek(-this.seekStepSec * 1000, true);
+    })
+  }
+
+  @Builder
+  pipCenterPlayInner(inScope: boolean) {
+    Stack({ alignContent: Alignment.Center }) {
+      if (this.isBuffering) {
+        LoadingProgress()
+          .width(this.controlLayout().playIconSize)
+          .height(this.controlLayout().playIconSize)
+          .color(Mat.videoCtrlIcon(
+            this.isPipCtrlImmersiveActive(),
+            inScope,
+            this.materialQuality,
+            '#FFFFFF',
+            this.glassStrength
+          ))
+      } else {
+        SymbolGlyph(this.isPlaying ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
+          .fontSize(this.controlLayout().playIconSize)
+          .fontColor([Mat.videoCtrlIcon(
+            this.isPipCtrlImmersiveActive(),
+            inScope,
+            this.materialQuality,
+            '#FFFFFF',
+            this.glassStrength
+          )])
+      }
+    }
     .id('pip_play_pause_btn')
-    .width(34)
-    .height(34)
-    .borderRadius(17)
+    .accessibilityText(this.isPlaying ? '暂停' : '播放')
+    .width(this.controlLayout().playBtnSize)
+    .height(this.controlLayout().playBtnSize)
+    .borderRadius(this.controlLayout().playBtnSize / 2)
     .backgroundColor(Mat.videoCtrlBg(
       this.isPipCtrlImmersiveActive(),
       inScope,
@@ -1190,7 +1735,9 @@ export struct InAppPipOverlay {
       this.materialQuality,
       this.glassStrength
     ))
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.90 })
     .onClick(() => {
+      this.markControlInteraction();
       Haptics.tap();
       if (this.avCtrl !== null) {
         this.avCtrl.togglePlayPause();
@@ -1200,10 +1747,171 @@ export struct InAppPipOverlay {
   }
 
   @Builder
-  pipCenterPlayTabBar() {
+  pipForwardBtn(inScope: boolean) {
+    Stack({ alignContent: Alignment.Center }) {
+      SymbolGlyph(this.forwardSymbol())
+        .fontSize(this.controlLayout().sideIconSize)
+        .fontColor([Mat.videoCtrlIcon(
+          this.isPipCtrlImmersiveActive(),
+          inScope,
+          this.materialQuality,
+          '#FFFFFF',
+          this.glassStrength
+        )])
+    }
+    .id('pip_forward_btn')
+    .accessibilityText('快进' + String(this.seekStepSec) + '秒')
+    .width(this.controlLayout().sideBtnSize)
+    .height(this.controlLayout().sideBtnSize)
+    .borderRadius(this.controlLayout().sideBtnSize / 2)
+    .backgroundColor(Mat.videoCtrlBg(
+      this.isPipCtrlImmersiveActive(),
+      inScope,
+      this.materialQuality,
+      '#6E000000'
+    ))
+    .backgroundEffect(Mat.videoCtrlEffect(
+      this.isPipCtrlImmersiveActive(),
+      inScope,
+      this.materialQuality,
+      this.glassStrength
+    ))
+    .border(Mat.videoCtrlBorder(
+      this.isPipCtrlImmersiveActive(),
+      inScope,
+      this.materialQuality,
+      undefined,
+      this.glassStrength
+    ))
+    .shadow(Mat.videoCtrlShadow(
+      this.isPipCtrlImmersiveActive(),
+      inScope,
+      this.materialQuality
+    ))
+    .systemMaterial(Mat.videoCtrl(
+      this.isPipCtrlImmersiveActive(),
+      true,
+      inScope,
+      this.themeDark,
+      this.materialQuality,
+      this.glassStrength
+    ))
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.88 })
+    .onClick(() => {
+      this.handleRelativeSeek(this.seekStepSec * 1000, true);
+    })
+  }
+
+  @Builder
+  pipNextBtn(inScope: boolean) {
+    Stack({ alignContent: Alignment.Center }) {
+      SymbolGlyph($r('sys.symbol.forward_end_fill'))
+        .fontSize(this.controlLayout().sideIconSize)
+        .fontColor([Mat.videoCtrlIcon(
+          this.isPipCtrlImmersiveActive(),
+          inScope,
+          this.materialQuality,
+          '#FFFFFF',
+          this.glassStrength
+        )])
+        .opacity(this.queueStatus.hasNext ? 1 : 0.38)
+    }
+    .id('pip_next_btn')
+    .accessibilityText('下一集')
+    .width(this.controlLayout().sideBtnSize)
+    .height(this.controlLayout().sideBtnSize)
+    .borderRadius(this.controlLayout().sideBtnSize / 2)
+    .backgroundColor(Mat.videoCtrlBg(
+      this.isPipCtrlImmersiveActive(),
+      inScope,
+      this.materialQuality,
+      '#6E000000'
+    ))
+    .backgroundEffect(Mat.videoCtrlEffect(
+      this.isPipCtrlImmersiveActive(),
+      inScope,
+      this.materialQuality,
+      this.glassStrength
+    ))
+    .border(Mat.videoCtrlBorder(
+      this.isPipCtrlImmersiveActive(),
+      inScope,
+      this.materialQuality,
+      undefined,
+      this.glassStrength
+    ))
+    .shadow(Mat.videoCtrlShadow(
+      this.isPipCtrlImmersiveActive(),
+      inScope,
+      this.materialQuality
+    ))
+    .systemMaterial(Mat.videoCtrl(
+      this.isPipCtrlImmersiveActive(),
+      true,
+      inScope,
+      this.themeDark,
+      this.materialQuality,
+      this.glassStrength
+    ))
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.88 })
+    .onClick(() => {
+      this.handleSwitchEpisode(1, true);
+    })
+  }
+
+  @Builder
+  pipTransportClusterInner(inScope: boolean) {
+    if (this.controlLayout().mode === 'live' || this.controlLayout().mode === 'minimal') {
+      this.pipCenterPlayInner(inScope)
+    } else if (this.controlLayout().mode === 'singleRow') {
+      Row({ space: this.controlLayout().btnGap }) {
+        if (this.showEpisodeBtns) {
+          this.pipPrevBtn(inScope)
+        }
+        if (this.showSeekBtns) {
+          this.pipRewindBtn(inScope)
+        }
+        this.pipCenterPlayInner(inScope)
+        if (this.showSeekBtns) {
+          this.pipForwardBtn(inScope)
+        }
+        if (this.showEpisodeBtns) {
+          this.pipNextBtn(inScope)
+        }
+      }
+      .alignItems(VerticalAlign.Center)
+      .justifyContent(FlexAlign.Center)
+      .hitTestBehavior(HitTestMode.Transparent)
+    } else {
+      Column({ space: this.controlLayout().rowGap }) {
+        Row({ space: this.controlLayout().btnGap }) {
+          this.pipRewindBtn(inScope)
+          this.pipCenterPlayInner(inScope)
+          this.pipForwardBtn(inScope)
+        }
+        .alignItems(VerticalAlign.Center)
+        .justifyContent(FlexAlign.Center)
+        .hitTestBehavior(HitTestMode.Transparent)
+
+        Row({ space: this.controlLayout().btnGap + 4 }) {
+          this.pipPrevBtn(inScope)
+          this.pipNextBtn(inScope)
+        }
+        .alignItems(VerticalAlign.Center)
+        .justifyContent(FlexAlign.Center)
+        .hitTestBehavior(HitTestMode.Transparent)
+      }
+      .alignItems(HorizontalAlign.Center)
+      .justifyContent(FlexAlign.Center)
+      .hitTestBehavior(HitTestMode.Transparent)
+    }
+  }
+
+  @Builder
+  pipTransportClusterTabBar() {
     WithTheme({ colorMode: ThemeColorMode.DARK }) {
       Stack({ alignContent: Alignment.Center }) {
-        this.pipCenterPlayInner(true)
+        this.pipTransportClusterInner(true)
       }
       .width('100%')
       .height('100%')
@@ -1228,7 +1936,7 @@ export struct InAppPipOverlay {
           .onLoad(() => {
             this.surfaceId = this.xController.getXComponentSurfaceId();
             if (this.payload !== undefined) {
-              const nextKey: string = this.payload.bvid + '_' + this.payload.cid + '_' + (this.payload.roomId ?? 0) + '_' + this.rev;
+              const nextKey: string = this.makePayloadSessionKey(this.payload);
               if (nextKey !== this.activeKey) {
                 this.activeKey = nextKey;
                 void this.startPlayback(this.payload, true);
@@ -1250,8 +1958,20 @@ export struct InAppPipOverlay {
             }
           })
 
-        if (this.isBuffering && !this.systemPipActive) {
+        if (this.isBuffering && !this.controlsShown && !this.systemPipActive) {
           LoadingProgress().width(24).height(24).color('#FFFFFF')
+        }
+
+        if (!this.controlsShown && this.seekFeedbackLabel !== '' && !this.systemPipActive) {
+          Text(this.seekFeedbackLabel)
+            .id('pip_seek_badge_float')
+            .fontSize(11)
+            .fontWeight(FontWeight.Bold)
+            .fontColor('#FFFFFF')
+            .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor('#99000000')
+            .hitTestBehavior(HitTestMode.None)
         }
 
         if (this.controlsShown && !this.systemPipActive) {
@@ -1278,7 +1998,7 @@ export struct InAppPipOverlay {
                 .barHeight('100%')
                 .divider(null)
                 .width('100%')
-                .height(34)
+                .height(this.controlLayout().topBarH)
                 .clip(false)
                 .backgroundColor(Color.Transparent)
                 .hitTestBehavior(HitTestMode.Transparent)
@@ -1289,7 +2009,7 @@ export struct InAppPipOverlay {
 
             Blank()
 
-            // 中央播放/暂停键
+            // 中央播控集群：按用户开关自由组合（极简单键 / 仅快进快退 / 仅上下集 / 全套 5 键）
             if (this.useNativePipCtrlGlass()) {
               WithTheme({ colorMode: ThemeColorMode.DARK }) {
                 Tabs({ barPosition: BarPosition.End }) {
@@ -1300,7 +2020,7 @@ export struct InAppPipOverlay {
                       .backgroundColor(Color.Transparent)
                       .hitTestBehavior(HitTestMode.None)
                   }
-                  .tabBar(this.pipCenterPlayTabBar())
+                  .tabBar(this.pipTransportClusterTabBar())
                 }
                 .vertical(false)
                 .scrollable(false)
@@ -1310,17 +2030,53 @@ export struct InAppPipOverlay {
                 .barWidth('100%')
                 .barHeight('100%')
                 .divider(null)
-                .width(46)
-                .height(46)
+                .width((this.controlLayout().mode === 'live' || this.controlLayout().mode === 'minimal') ? 46 : '100%')
+                .height(this.controlLayout().transportHostH)
                 .clip(false)
                 .backgroundColor(Color.Transparent)
                 .hitTestBehavior(HitTestMode.Transparent)
               }
             } else {
-              this.pipCenterPlayInner(false)
+              this.pipTransportClusterInner(false)
             }
 
             Blank()
+
+            // 底部快进反馈 / 时间与集数角标（遵循用户「底部时间与集数信息」开关及小窗高度自适应）
+            if (this.payload.isLive !== true &&
+              (this.seekFeedbackLabel !== '' || (this.controlLayout().showFooter && (this.durationMs > 0 || this.queueStatus.indexLabel !== '')))) {
+              Row({ space: 4 }) {
+                if (this.seekFeedbackLabel !== '') {
+                  Text(this.seekFeedbackLabel)
+                    .id('pip_seek_badge')
+                    .fontSize(this.controlLayout().footerFontSize)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor('#FFFFFF')
+                    .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(Tokens.accent)
+                }
+                if (this.durationMs > 0 && (this.controlLayout().showFooter || this.seekFeedbackLabel !== '')) {
+                  Text(Format.durationMs(this.currentMs) + ' / ' + Format.durationMs(this.durationMs))
+                    .fontSize(this.controlLayout().footerFontSize)
+                    .fontColor('#E6FFFFFF')
+                    .maxLines(1)
+                }
+                Blank()
+                if (this.controlLayout().showFooter && this.queueStatus.indexLabel !== '') {
+                  Text(this.queueStatus.indexLabel)
+                    .fontSize(this.controlLayout().footerFontSize)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor('#D9FFFFFF')
+                    .maxLines(1)
+                }
+              }
+              .id('pip_footer_info')
+              .width('100%')
+              .padding({ left: 8, right: 8, bottom: 3 })
+              .alignItems(VerticalAlign.Center)
+              .hitTestBehavior(HitTestMode.None)
+            }
 
             // 底部极细进度条
             if (this.payload.isLive !== true && this.durationMs > 0) {
@@ -1356,6 +2112,9 @@ export struct InAppPipOverlay {
         GestureGroup(GestureMode.Parallel,
           TapGesture({ count: 2 })
             .onAction(() => {
+              if (Date.now() - this.lastControlClickTs < 420) {
+                return;
+              }
               Haptics.tick();
               const nextScale: number = this.pipScale < 1.2 ? 1.35 : 1.0;
               this.pipScale = nextScale;
@@ -1365,6 +2124,9 @@ export struct InAppPipOverlay {
             }),
           TapGesture({ count: 1 })
             .onAction(() => {
+              if (Date.now() - this.lastControlClickTs < 180) {
+                return;
+              }
               this.controlsShown = !this.controlsShown;
               if (this.controlsShown) {
                 this.scheduleHideControls();

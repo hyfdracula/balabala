@@ -51,6 +51,38 @@ import {
   migrateLegacyDockToV2,
   normalizeDockLayoutV2
 } from '../entry/src/main/ets/common/DockConfig.ets';
+import {
+  computeAnchorIndexWithDivider,
+  computeDividerY,
+  computeGridSlotWithDivider,
+  computeWindowBoundsWithDivider,
+  HOME_REFRESH_DEFAULT_BATCH_SIZE,
+  HOME_REFRESH_DIVIDER_HEIGHT_VP,
+  HOME_REFRESH_DIVIDER_TEXT,
+  HOME_REFRESH_ROWS_DEFAULT,
+  homeRefreshRowsOptionDesc,
+  homeRefreshRowsOptionLabel,
+  homeRefreshRowsShortLabel,
+  homeRefreshRowsSubtitle,
+  normalizeHomeRefreshRows,
+  recomputeDividerCountAfterFilter,
+  resolveEffectiveDividerIndex,
+  resolveHomeRefreshBatchCount
+} from '../entry/src/main/ets/common/HomeRefreshPolicy.ets';
+import { InAppPipManager } from '../entry/src/main/ets/common/InAppPip.ets';
+import {
+  computePipControlLayout,
+  computePipSeekTargetMs,
+  formatPipControlsSummary,
+  formatPipSeekDeltaLabel,
+  mergeDetailIntoPipPayload,
+  resolvePipAutoComplete,
+  resolvePipControlsPresetId,
+  resolvePipEpisodeSwitch,
+  resolvePipExpandPageIndex,
+  resolvePipQueueStatus,
+  resolvePipSeekStepSec
+} from '../entry/src/main/ets/common/InAppPipHelpers.ets';
 import { ANIM_SPEED_BALANCED, ANIM_SPEED_ELEGANT, ANIM_SPEED_FAST, BloomWaveTracker, Motion } from '../entry/src/main/ets/common/Motion.ets';
 import { darkFloatingGlassTintAlpha, floatingGlassInvertAllowed } from '../entry/src/main/ets/common/GlassPolicy.ets';
 import { ArrayDataSource, computeVariableViewportWindow } from '../entry/src/main/ets/common/ArrayDataSource.ets';
@@ -125,6 +157,21 @@ import { isDolbyVisionCodec, isDolbyVisionQuality, isDolbyVisionTrack, isHdrCode
 import { asNum, asObj, asStr, parseDashTrack, signBiliAppParams } from '../entry/src/main/ets/core/api/BiliApiJson.ets';
 import { BiliUserApi, BiliDynamicApi, BiliMessageApi, BiliFavoriteApi, BiliUpSpaceApi } from '../entry/src/main/ets/core/api/BiliUserApi.ets';
 import {
+  canSubscribeUgcSeason,
+  canSubscribeUpCollection,
+  COLLECTED_UGC_SEASON_TYPE,
+  computeSeasonFavDisplayCount,
+  decodeSeasonFavChange,
+  encodeSeasonFavChange,
+  formatSeasonSubscribeLabel,
+  isCollectedUgcSeasonType,
+  isSeasonSubscribeIdempotentSuccess,
+  mapSeasonSubscribeErrorMessage,
+  SEASON_SUB_LOCAL_GUARD_MS,
+  SeasonSubscribeCache,
+  shouldShowPlayerSeasonCard
+} from '../entry/src/main/ets/core/api/SeasonSubscribeHelper.ets';
+import {
   buildWebSmsLoginForm,
   buildWebSmsSendForm,
   evaluateWebSmsLoginResponse,
@@ -197,6 +244,23 @@ import {
   WIDE_SPLIT_DRAG_MIN_LEFT_VP,
   WIDE_SPLIT_DRAG_MIN_RIGHT_VP
 } from '../entry/src/main/ets/feature/player/PlayerLayoutGeometry.ets';
+import {
+  buildPlayerLayoutPreset,
+  defaultPlayerControlLayout,
+  detectPlayerLayoutPreset,
+  isPlayerControlLayoutDefault,
+  normalizePlayerControlLayout,
+  playerLayoutSummaryText,
+  resolveFsBottomPad,
+  resolveFsBottomSidePad,
+  resolveFsClockFloatEdgePad,
+  resolveFsStatusPlacement,
+  resolveFsTopSidePad,
+  resolveLiveFsTopPad,
+  resolveLockButtonVisibility,
+  resolveOnlinePillPlacement,
+  resolvePlayerControlSlots
+} from '../entry/src/main/ets/feature/player/PlayerControlLayout.ets';
 import {
   fsStatusItemCount,
   fsStatusNextMinuteDelayMs,
@@ -3828,5 +3892,824 @@ describe('Suite 32: Sub-reply sheet horizontal swipe, hit-test guard & wide-spli
     const hitFnMatch = playerSrc.match(/private shouldBlockInfoPanelHitTest\(\): boolean \{[\s\S]*?\n  \}/);
     assert.ok(disableFnMatch !== null && !disableFnMatch[0].includes('subSheetDismissing'), 'shouldDisablePanelSwipe must remain strictly @State-driven');
     assert.ok(hitFnMatch !== null && !hitFnMatch[0].includes('subSheetDismissing'), 'shouldBlockInfoPanelHitTest must remain strictly @State-driven');
+  });
+});
+
+// ============================================================================
+// Suite 33: UGC Season Subscription, Collected Seasons Sync & SMS Expired-Code Guard (#399)
+// ============================================================================
+describe('Suite 33: UGC Season Subscription, Collected Seasons Sync & SMS Expired-Code Guard (#399)', () => {
+  it('strictly restricts subscription eligibility to UGC seasons (never live, bangumi, or legacy series)', () => {
+    assert.equal(canSubscribeUgcSeason(false, false, 12345), true);
+    assert.equal(canSubscribeUgcSeason(true, false, 12345), false);
+    assert.equal(canSubscribeUgcSeason(false, true, 12345), false);
+    assert.equal(canSubscribeUgcSeason(false, false, 0), false);
+    assert.equal(canSubscribeUgcSeason(false, false, -7), false);
+
+    assert.equal(canSubscribeUpCollection('season', 9876), true);
+    assert.equal(canSubscribeUpCollection('series', 9876), false);
+    assert.equal(canSubscribeUpCollection('season', 0), false);
+
+    assert.equal(isCollectedUgcSeasonType(COLLECTED_UGC_SEASON_TYPE), true);
+    assert.equal(isCollectedUgcSeasonType(11), false);
+    assert.equal(isCollectedUgcSeasonType(0), false);
+
+    // 1-episode UGC season still surfaces the season card so users can subscribe; bangumi/series still need >1 eps
+    assert.equal(shouldShowPlayerSeasonCard(false, 5, true), false);
+    assert.equal(shouldShowPlayerSeasonCard(true, 1, true), true);
+    assert.equal(shouldShowPlayerSeasonCard(true, 0, true), false);
+    assert.equal(shouldShowPlayerSeasonCard(true, 1, false), false);
+    assert.equal(shouldShowPlayerSeasonCard(true, 2, false), true);
+  });
+
+  it('isolates per-account season cache and guards against stale server bounce for 20s after user toggle', () => {
+    const cache = new SeasonSubscribeCache(32, SEASON_SUB_LOCAL_GUARD_MS);
+    assert.equal(cache.getCachedState(1001, 555), undefined);
+
+    cache.rememberServerState(1001, 555, false, 10000);
+    assert.equal(cache.getCachedState(1001, 555), false);
+    // Different account must not inherit user 1001 state
+    assert.equal(cache.getCachedState(2002, 555), undefined);
+
+    // User subscribes at t=12000 -> stale server response (false) at t=20000 must be suppressed
+    cache.rememberUserAction(1001, 555, true, 12000);
+    assert.equal(cache.hasRecentUserOverride(1001, 555, 20000), true);
+    assert.equal(cache.resolveEffectiveState(1001, 555, false, 20000), true);
+    assert.equal(cache.rememberServerState(1001, 555, false, 25000), true);
+
+    // After 20s guard expires (t=32000), fresh server state takes precedence cleanly
+    assert.equal(cache.hasRecentUserOverride(1001, 555, 32000), false);
+    assert.equal(cache.resolveEffectiveState(1001, 555, false, 32000), false);
+    assert.equal(cache.getCachedState(1001, 555), false);
+  });
+
+  it('handles idempotent codes, error mapping, display labels, fav count & cross-page sync payload round-trip', () => {
+    assert.equal(isSeasonSubscribeIdempotentSuccess(true, 11201), true);
+    assert.equal(isSeasonSubscribeIdempotentSuccess(true, 11012), true);
+    assert.equal(isSeasonSubscribeIdempotentSuccess(true, 11202), false);
+    assert.equal(isSeasonSubscribeIdempotentSuccess(false, 11202), true);
+    assert.equal(isSeasonSubscribeIdempotentSuccess(false, 11201), false);
+
+    assert.ok(mapSeasonSubscribeErrorMessage(-101, 200, '', true).includes('重新登录'));
+    assert.ok(mapSeasonSubscribeErrorMessage(-111, 200, '', true).includes('校验失效'));
+    assert.ok(mapSeasonSubscribeErrorMessage(-352, 200, '', true).includes('风控'));
+    assert.ok(mapSeasonSubscribeErrorMessage(-509, 200, '', true).includes('频繁'));
+    assert.ok(mapSeasonSubscribeErrorMessage(11010, 200, '', true).includes('暂不可订阅'));
+    assert.ok(mapSeasonSubscribeErrorMessage(0, 0, '', false).includes('网络异常'));
+    assert.equal(mapSeasonSubscribeErrorMessage(999, 200, '自定义错误', true), '自定义错误');
+
+    assert.equal(formatSeasonSubscribeLabel(false, false), '订阅合集');
+    assert.equal(formatSeasonSubscribeLabel(false, true), '订阅');
+    assert.equal(formatSeasonSubscribeLabel(true, false), '已订阅');
+    assert.equal(formatSeasonSubscribeLabel(true, true), '已订阅');
+
+    assert.equal(computeSeasonFavDisplayCount(10, 1), 11);
+    assert.equal(computeSeasonFavDisplayCount(0, -1), 0);
+    assert.equal(computeSeasonFavDisplayCount(1, -5), 0);
+
+    const encoded = encodeSeasonFavChange(888123, true);
+    assert.equal(encoded, '888123:1');
+    assert.deepEqual(decodeSeasonFavChange(encoded), { seasonId: 888123, subscribed: true });
+    assert.deepEqual(decodeSeasonFavChange(encodeSeasonFavChange(888123, false)), { seasonId: 888123, subscribed: false });
+    assert.equal(decodeSeasonFavChange(''), null);
+    assert.equal(decodeSeasonFavChange('0:1'), null);
+    assert.equal(decodeSeasonFavChange('123:2'), null);
+    assert.equal(decodeSeasonFavChange('abc:1'), null);
+  });
+
+  it('absorbs #399 SMS expired-code captchaKey reset into unified #398 evaluateWebSmsLoginResponse without duplicating parsers', () => {
+    // Expired verification code (86205 / 1007) triggers shouldClearCaptchaKey=true
+    const exp86205 = evaluateWebSmsLoginResponse(
+      parseHttpJsonBody('{"code":86205,"message":"验证码失效，请重新获取","ttl":1,"data":null}', 200),
+      false, false, false
+    );
+    assert.equal(exp86205.ok, false);
+    assert.equal(exp86205.shouldClearCaptchaKey, true);
+    assert.equal(exp86205.message, '验证码失效，请重新获取');
+
+    const exp1007 = evaluateWebSmsLoginResponse(
+      parseHttpJsonBody('{"code":1007,"message":"","ttl":1,"data":null}', 200),
+      false, false, false
+    );
+    assert.equal(exp1007.ok, false);
+    assert.equal(exp1007.shouldClearCaptchaKey, true);
+    assert.ok(exp1007.message.includes('失效'));
+
+    // Wrong code (1006) keeps captchaKey so user can fix a typo
+    const wrong1006 = evaluateWebSmsLoginResponse(
+      parseHttpJsonBody('{"code":1006,"message":"","ttl":1,"data":null}', 200),
+      false, false, false
+    );
+    assert.equal(wrong1006.ok, false);
+    assert.equal(wrong1006.shouldClearCaptchaKey, false);
+    assert.ok(wrong1006.message.includes('验证码错误'));
+
+    // Missing/bad params (-400) provides clear fallback message without clearing captchaKey
+    const bad400 = evaluateWebSmsLoginResponse(
+      parseHttpJsonBody('{"code":-400,"message":"","ttl":1,"data":null}', 200),
+      false, false, false
+    );
+    assert.equal(bad400.ok, false);
+    assert.equal(bad400.shouldClearCaptchaKey, false);
+    assert.ok(bad400.message.includes('重新获取'));
+
+    const loginSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/LoginPage.ets'), 'utf8');
+    assert.equal(loginSrc.includes('res.shouldClearCaptchaKey === true'), true, 'LoginPage.submitSmsLogin must clear expired smsCaptchaKey');
+  });
+
+  it('locks down official API paths, platform=web parameter, PiP restore sync (#399 x #404), and QA anchors', () => {
+    const actionApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliVideoActionApi.ets'), 'utf8');
+    const favApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliFavoriteApi.ets'), 'utf8');
+    const introSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerIntroTab.ets'), 'utf8');
+    const epSheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerEpisodeShareSheets.ets'), 'utf8');
+    const upSpaceSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/up/UpSpacePage.ets'), 'utf8');
+    const favPageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/FavoritesPage.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+
+    assert.equal(actionApiSrc.includes("'/x/v3/fav/season/fav'"), true, 'Missing official season fav endpoint');
+    assert.equal(actionApiSrc.includes("'/x/v3/fav/season/unfav'"), true, 'Missing official season unfav endpoint');
+    assert.equal(actionApiSrc.includes("data['season_fav']"), true, 'archive/relation must parse data.season_fav');
+    assert.equal(favApiSrc.includes("'/x/v3/fav/folder/collected/list'"), true, 'Missing collected/list endpoint');
+    assert.equal(favApiSrc.includes("'platform': 'web'"), true, 'collected/list must pass platform=web to include UGC seasons');
+
+    assert.equal(introSrc.includes("'player_season_subscribe_btn'"), true, 'PlayerIntroTab missing player_season_subscribe_btn anchor');
+    assert.equal(epSheetSrc.includes("'player_episode_sheet_season_sub_btn'"), true, 'PlayerEpisodeShareSheets missing player_episode_sheet_season_sub_btn anchor');
+    assert.equal(upSpaceSrc.includes("'upspace_col_season_sub_btn'"), true, 'UpSpacePage missing upspace_col_season_sub_btn anchor');
+    assert.equal(upSpaceSrc.includes("'upspace_filter_season_sub_btn'"), true, 'UpSpacePage missing upspace_filter_season_sub_btn anchor');
+    assert.equal(favPageSrc.includes("'fav_collected_list'"), true, 'FavoritesPage missing fav_collected_list anchor');
+
+    // Cross-ticket (#399 x #404): restoring from In-App PiP snapshot reconciles UGC season subscription state
+    const restoreMatch = playerSrc.match(/private applyRestoredPipSnapshot\([\s\S]*?\n  \}/);
+    assert.ok(restoreMatch !== null && restoreMatch[0].includes('this.reconcileSeasonSubscribeForDetail(snap.detail)'), 'applyRestoredPipSnapshot must reconcile season subscribe state');
+  });
+});
+
+// ============================================================================
+// Suite 34: PlayerControlLayout Customizable Spatial Positions, Slots & Live Brother Sync (#400)
+// ============================================================================
+describe('Suite 34: PlayerControlLayout Customizable Spatial Positions, Slots & Live Brother Sync (#400)', () => {
+  it('preserves default SCBStatusBar safety and allows custom landscape/portrait top offsets', () => {
+    const lsVp = makeVp({ winW: 844, winH: 390, isFullscreen: true, topInset: 38 });
+    const ptFsVp = makeVp({ winW: 390, winH: 844, isFullscreen: true, topInset: 38 });
+    const ptHalfVp = makeVp({ winW: 390, winH: 844, isFullscreen: false, topInset: 38 });
+
+    // Auto mode (-1) matches legacy #344 behavior
+    assert.equal(geoTopControlsBarPadTop(lsVp, 0, false, -1, 0), 42);
+    assert.equal(geoTopControlsBarPadTop(lsVp, 60, false, -1, 0), 58);
+    assert.equal(geoTopControlsBarPadTop(lsVp, 0, true, -1, 0), 10);
+
+    // Custom landscape top pad lifts top bar cleanly (#400) and clamps to 4..72
+    assert.equal(geoTopControlsBarPadTop(lsVp, 48, false, 10, 0), 10);
+    assert.equal(geoTopControlsBarPadTop(lsVp, 48, false, 0, 0), 4);
+    assert.equal(geoTopControlsBarPadTop(lsVp, 48, false, 120, 0), 72);
+
+    // Portrait fullscreen honors clamped vertical offset without affecting portrait half-screen
+    assert.equal(geoTopControlsBarPadTop(ptFsVp, 38, false, 10, 0), 42);
+    assert.equal(geoTopControlsBarPadTop(ptFsVp, 38, false, 10, -10), 32);
+    assert.equal(geoTopControlsBarPadTop(ptFsVp, 38, false, 10, 20), 62);
+    assert.equal(geoTopControlsBarPadTop(ptHalfVp, 38, false, 10, -10), 4);
+  });
+
+  it('normalizes malformed configs, detects all 4 presets, and resolves spatial helpers', () => {
+    const norm = normalizePlayerControlLayout({
+      fsTopBarPadVp: 2,
+      portraitFsTopOffsetVp: -99,
+      fsTopSidePadVp: 99,
+      fsBottomPadVp: 1,
+      fsBottomSidePadVp: 3,
+      fsBottomRowOrder: 'actions_top',
+      lockBtnSide: 'right',
+      lockBtnPosY: 95,
+      lockBtnEdgePadVp: 2,
+      fsStatusPos: 'bottom_left',
+      fsClockFloatPos: 'bottom_right',
+      fsClockFloatEdgeVp: 80,
+      onlinePillPos: 'top_inline',
+      sponsorPillSide: 'right',
+      sponsorPillPosY: 5,
+      danmakuCtrlPos: 'top',
+      qualityBtnPos: 'hidden',
+      speedBtnPos: 'invalid_val',
+      danmakuCountPos: 'top'
+    });
+    assert.equal(norm.fsTopBarPadVp, 4);
+    assert.equal(norm.portraitFsTopOffsetVp, -16);
+    assert.equal(norm.fsTopSidePadVp, 64);
+    assert.equal(norm.fsBottomPadVp, 4);
+    assert.equal(norm.fsBottomSidePadVp, 6);
+    assert.equal(norm.fsBottomRowOrder, 'actions_top');
+    assert.equal(norm.lockBtnSide, 'right');
+    assert.equal(norm.lockBtnPosY, 78);
+    assert.equal(norm.lockBtnEdgePadVp, 6);
+    assert.equal(norm.fsStatusPos, 'bottom_left');
+    assert.equal(norm.fsClockFloatPos, 'bottom_right');
+    assert.equal(norm.fsClockFloatEdgeVp, 64);
+    assert.equal(norm.onlinePillPos, 'top_inline');
+    assert.equal(norm.sponsorPillSide, 'right');
+    assert.equal(norm.sponsorPillPosY, 20);
+    assert.equal(norm.danmakuCtrlPos, 'top');
+    assert.equal(norm.qualityBtnPos, 'hidden');
+    assert.equal(norm.speedBtnPos, 'auto');
+    assert.equal(norm.danmakuCountPos, 'top');
+
+    // Presets round-trip cleanly
+    const compact = buildPlayerLayoutPreset('compact_top');
+    assert.equal(compact.layout.fsTopBarPadVp, 10);
+    assert.equal(detectPlayerLayoutPreset(compact.layout, compact.controlBarStyle), 'compact_top');
+    assert.ok(playerLayoutSummaryText(compact.layout, compact.controlBarStyle).includes('贴顶紧凑'));
+
+    const oneHand = buildPlayerLayoutPreset('one_hand');
+    assert.equal(oneHand.layout.fsBottomRowOrder, 'actions_top');
+    assert.equal(oneHand.layout.lockBtnPosY, 54);
+    assert.equal(detectPlayerLayoutPreset(oneHand.layout, oneHand.controlBarStyle), 'one_hand');
+
+    const classicTop = buildPlayerLayoutPreset('classic_top');
+    assert.equal(classicTop.controlBarStyle, 'classic');
+    assert.equal(classicTop.layout.fsTopBarPadVp, 10);
+    assert.equal(detectPlayerLayoutPreset(classicTop.layout, classicTop.controlBarStyle), 'classic_top');
+
+    const def = defaultPlayerControlLayout();
+    assert.equal(isPlayerControlLayoutDefault(def), true);
+    assert.equal(resolveFsTopSidePad(true, def), 22);
+    assert.equal(resolveFsTopSidePad(false, def), 10);
+    assert.equal(resolveFsBottomPad(false, true, 20, def), 14);
+    assert.equal(resolveFsBottomPad(true, false, 20, def), 30);
+    assert.equal(resolveFsBottomSidePad(true, true, false, 28, def), 28);
+    assert.equal(resolveFsBottomSidePad(true, true, false, 28, norm), 6);
+    assert.equal(resolveLiveFsTopPad(true, true, 38, def), 14);
+    assert.equal(resolveLiveFsTopPad(true, true, 38, compact.layout), 10);
+    assert.equal(resolveFsClockFloatEdgePad(true, def), 10);
+    assert.equal(resolveFsClockFloatEdgePad(true, compact.layout), 8);
+
+    // Lock visibility modes
+    assert.deepEqual(resolveLockButtonVisibility(true, false, 'auto'), { showLeft: true, showRight: false });
+    assert.deepEqual(resolveLockButtonVisibility(true, true, 'auto'), { showLeft: true, showRight: true });
+    assert.deepEqual(resolveLockButtonVisibility(true, false, 'right'), { showLeft: false, showRight: true });
+    assert.deepEqual(resolveLockButtonVisibility(false, true, 'both'), { showLeft: false, showRight: false });
+
+    // Status & online placements
+    assert.equal(resolveFsStatusPlacement(true, false, compact.layout).topInline, true);
+    assert.equal(resolveFsStatusPlacement(true, true, { ...def, fsStatusPos: 'bottom_right' }).bottomRight, true);
+    assert.equal(resolveOnlinePillPlacement(true, true, false, false, compact.layout).topInline, true);
+    assert.equal(resolveOnlinePillPlacement(true, true, false, true, { ...def, onlinePillPos: 'hidden' }).topInline, false);
+  });
+
+  it('resolves control bar item slots accurately across clean, classic, portrait half-screen and custom overrides', () => {
+    const def = defaultPlayerControlLayout();
+    const cleanSlots = resolvePlayerControlSlots(def, {
+      isFullscreen: true, isWideSplit: false, isLive: false, stageW: 844,
+      isCleanStyle: true, hasDanmaku: true, canSwitchEpisode: false,
+      subtitleEnabled: true, subtitleInTopDefault: false, vrModeActive: false, isCasting: false
+    });
+    assert.equal(cleanSlots.topDanmakuCtrl, false);
+    assert.equal(cleanSlots.topQuality, false);
+    assert.equal(cleanSlots.bottomMergedDanmaku, true);
+    assert.equal(cleanSlots.bottomQuality, true);
+    assert.equal(cleanSlots.bottomSpeed, true);
+    assert.equal(cleanSlots.bottomSubtitle, true);
+    assert.equal(cleanSlots.useTwoRowBottomBar, true);
+
+    const classicSlots = resolvePlayerControlSlots(def, {
+      isFullscreen: true, isWideSplit: false, isLive: false, stageW: 844,
+      isCleanStyle: false, hasDanmaku: true, canSwitchEpisode: false,
+      subtitleEnabled: true, subtitleInTopDefault: true, vrModeActive: false, isCasting: false
+    });
+    assert.equal(classicSlots.topDanmakuCount, true);
+    assert.equal(classicSlots.topDanmakuCtrl, true);
+    assert.equal(classicSlots.topQuality, true);
+    assert.equal(classicSlots.topAspect, true);
+    assert.equal(classicSlots.topCast, true);
+    assert.equal(classicSlots.bottomSendDmOnly, true);
+    assert.equal(classicSlots.useTwoRowBottomBar, false);
+
+    // Custom override: move aspect & cast to bottom, hide cast unless actively casting
+    const custom = defaultPlayerControlLayout();
+    custom.aspectBtnPos = 'bottom';
+    custom.castBtnPos = 'hidden';
+    custom.speedBtnPos = 'top';
+    const customSlots = resolvePlayerControlSlots(custom, {
+      isFullscreen: true, isWideSplit: false, isLive: false, stageW: 844,
+      isCleanStyle: false, hasDanmaku: true, canSwitchEpisode: false,
+      subtitleEnabled: true, subtitleInTopDefault: true, vrModeActive: false, isCasting: true
+    });
+    assert.equal(customSlots.bottomAspect, true);
+    assert.equal(customSlots.topAspect, false);
+    assert.equal(customSlots.topCast, true, 'active casting still surfaces top indicator even when hidden');
+    assert.equal(customSlots.topSpeed, true);
+    assert.equal(customSlots.bottomSpeed, false);
+    assert.equal(customSlots.useTwoRowBottomBar, true, 'any custom bottom pill activates two-row bottom bar');
+
+    // Portrait half-screen stays compact regardless of fullscreen custom slots
+    const halfSlots = resolvePlayerControlSlots(custom, {
+      isFullscreen: false, isWideSplit: false, isLive: false, stageW: 390,
+      isCleanStyle: true, hasDanmaku: true, canSwitchEpisode: false,
+      subtitleEnabled: false, subtitleInTopDefault: false, vrModeActive: false, isCasting: false
+    });
+    assert.equal(halfSlots.topDanmakuCtrl, true);
+    assert.equal(halfSlots.bottomAspect, false);
+    assert.equal(halfSlots.useTwoRowBottomBar, false);
+  });
+
+  it('routes playerLayout edits to narrow playback domain and exposes search/route/brother/QA anchors', () => {
+    assert.equal(classifyPrefsFieldDomain('playerLayout'), 'playback');
+    const base = defaultAppSettings();
+    const next = defaultAppSettings();
+    next.playerLayout.fsTopBarPadVp = 10;
+    const diff = computeChangedPrefsDomains(base, next);
+    assert.deepEqual(diff, {
+      appearance: false, danmaku: false, playback: true, filter: false, general: false, upRemarks: false, any: true
+    });
+
+    const item = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_player_layout_custom');
+    assert.ok(item !== undefined, 'sr_player_layout_custom must exist in SettingsRegistry');
+    assert.equal(item!.route, 'settings_player_layout');
+    assert.ok(matchSettingsSearchRank(item!, '顶栏上移', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(item!, '控件位置', false, false) > 0);
+
+    const indexSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/pages/Index.ets'), 'utf8');
+    const moreSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'), 'utf8');
+    const layoutPageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerLayoutPage.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    assert.equal(indexSrc.includes("name === 'settings_player_layout'"), true);
+    assert.equal(moreSrc.includes("'player_more_layout_tile'"), true);
+    assert.equal(layoutPageSrc.includes("'player_layout_top_pad_slider'"), true);
+    assert.equal(liveSrc.includes('resolveLiveFsTopPad('), true, 'LivePlayerPage must sync fullscreen top padding with playerLayout');
+    assert.equal(liveSrc.includes('resolveFsBottomPad('), true, 'LivePlayerPage must sync fullscreen bottom padding with playerLayout');
+  });
+});
+
+// ============================================================================
+// Suite 35: In-App Mini Window (PiP) Configurable Controls, Seek, Prev/Next & #404 Coexistence (#401)
+// ============================================================================
+describe('Suite 35: In-App Mini Window (PiP) Configurable Controls, Seek, Prev/Next & #404 Coexistence (#401)', () => {
+  const makeCard = (idx: number, cid: number = 0) => ({
+    id: 'card_' + String(idx),
+    bvid: 'BV1test0000' + String(idx),
+    aid: 10000 + idx,
+    cid: cid,
+    title: '视频标题 ' + String(idx),
+    cover: 'https://example.com/' + String(idx) + '.jpg',
+    ownerName: 'UP主' + String(idx),
+    ownerMid: 100 + idx,
+    ownerFace: '',
+    viewCount: 100,
+    danmakuCount: 10,
+    likeCount: 5,
+    duration: 180 + idx * 10,
+    pubdate: 0,
+    tname: '',
+    badgeText: '',
+    isLive: false,
+    roomId: 0,
+    progressSec: 0
+  });
+
+  const makeBasePayload = (overrides: Record<string, unknown> = {}) => ({
+    bvid: 'BV1main00001',
+    aid: 9001,
+    cid: 5001,
+    title: '主视频标题',
+    cover: 'https://example.com/main.jpg',
+    ownerName: '原作者',
+    ownerMid: 77,
+    ownerFace: '',
+    duration: 300,
+    startMs: 12000,
+    quality: 80,
+    isLive: false,
+    roomId: 0,
+    ...overrides
+  });
+
+  it('persists, classifies under playback domain, and syncs AppStorage for PiP control visibility switches', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.inAppPipShowSeekBtns, true);
+    assert.equal(def.inAppPipShowEpisodeBtns, true);
+    assert.equal(def.inAppPipShowTimeInfo, true);
+
+    assert.equal(classifyPrefsFieldDomain('inAppPipShowSeekBtns'), 'playback');
+    assert.equal(classifyPrefsFieldDomain('inAppPipShowEpisodeBtns'), 'playback');
+    assert.equal(classifyPrefsFieldDomain('inAppPipShowTimeInfo'), 'playback');
+
+    const changed = computeChangedPrefsDomains(
+      { ...def, inAppPipShowSeekBtns: true },
+      { ...def, inAppPipShowSeekBtns: false }
+    );
+    assert.equal(changed.playback, true);
+    assert.equal(changed.appearance, false);
+    assert.equal(changed.danmaku, false);
+    assert.equal(changed.filter, false);
+    assert.equal(changed.general, false);
+
+    // Full saveSettings -> AppStorage closure
+    const next = PrefsStore.settings();
+    next.inAppPipShowSeekBtns = false;
+    next.inAppPipShowEpisodeBtns = true;
+    next.inAppPipShowTimeInfo = false;
+    PrefsStore.saveSettings(next);
+    assert.equal(AppStorage.get(StorageKeys.IN_APP_PIP_SHOW_SEEK_BTNS), false);
+    assert.equal(AppStorage.get(StorageKeys.IN_APP_PIP_SHOW_EPISODE_BTNS), true);
+    assert.equal(AppStorage.get(StorageKeys.IN_APP_PIP_SHOW_TIME_INFO), false);
+
+    // Restore defaults
+    PrefsStore.saveSettings(defaultAppSettings());
+    assert.equal(AppStorage.get(StorageKeys.IN_APP_PIP_SHOW_SEEK_BTNS), true);
+    assert.equal(AppStorage.get(StorageKeys.IN_APP_PIP_SHOW_EPISODE_BTNS), true);
+    assert.equal(AppStorage.get(StorageKeys.IN_APP_PIP_SHOW_TIME_INFO), true);
+  });
+
+  it('formats summary text and resolves presets across all 8 toggle combinations', () => {
+    assert.equal(formatPipControlsSummary(false, false, false), '仅播放暂停');
+    assert.equal(resolvePipControlsPresetId(false, false, false), 'minimal');
+
+    assert.equal(formatPipControlsSummary(true, true, true), '全部显示');
+    assert.equal(resolvePipControlsPresetId(true, true, true), 'all');
+
+    assert.equal(formatPipControlsSummary(true, false, true), '快进快退 · 时间');
+    assert.equal(resolvePipControlsPresetId(true, false, true), 'seek_only');
+
+    assert.equal(formatPipControlsSummary(false, true, true), '上下集 · 时间');
+    assert.equal(resolvePipControlsPresetId(false, true, true), 'episode_only');
+
+    assert.equal(formatPipControlsSummary(true, false, false), '仅快进快退');
+    assert.equal(resolvePipControlsPresetId(true, false, false), 'custom');
+
+    assert.equal(formatPipControlsSummary(false, true, false), '仅上下集');
+    assert.equal(formatPipControlsSummary(false, false, true), '仅时间');
+    assert.equal(formatPipControlsSummary(true, true, false), '快进快退 · 上下集');
+    assert.equal(resolvePipControlsPresetId(true, true, false), 'custom');
+  });
+
+  it('resolves seek step aligned with SymbolGlyph (10/15/30) and clamps seek target strictly', () => {
+    assert.equal(resolvePipSeekStepSec(5), 10);
+    assert.equal(resolvePipSeekStepSec(10), 10);
+    assert.equal(resolvePipSeekStepSec(15), 15);
+    assert.equal(resolvePipSeekStepSec(20), 15);
+    assert.equal(resolvePipSeekStepSec(30), 30);
+    assert.equal(resolvePipSeekStepSec(60), 30);
+    assert.equal(resolvePipSeekStepSec(Number.NaN), 10);
+
+    assert.equal(computePipSeekTargetMs(25000, 120000, 10000), 35000);
+    assert.equal(computePipSeekTargetMs(5000, 120000, -10000), 0);
+    assert.equal(computePipSeekTargetMs(115000, 120000, 15000), 120000);
+    assert.equal(computePipSeekTargetMs(20000, 0, -30000), 0);
+    assert.equal(computePipSeekTargetMs(20000, 0, 10000), 30000);
+
+    assert.equal(formatPipSeekDeltaLabel(10), '+10s');
+    assert.equal(formatPipSeekDeltaLabel(-20), '-20s');
+    assert.equal(formatPipSeekDeltaLabel(0), '');
+  });
+
+  it('keeps zero horizontal/vertical overflow across all toggle combinations, devices, aspects, and scales', () => {
+    const viewports = [
+      [390, 844],
+      [412, 915],
+      [720, 820],
+      [1024, 768]
+    ];
+    const aspects = [
+      [21, 9],
+      [16, 9],
+      [4, 3],
+      [1, 1],
+      [9, 16]
+    ];
+    const scales = [0.85, 1.0, 1.35, 1.55];
+    const combos: Array<[boolean, boolean, boolean]> = [
+      [false, false, false],
+      [false, false, true],
+      [true, false, true],
+      [false, true, true],
+      [true, true, false],
+      [true, true, true]
+    ];
+
+    for (const [winW, winH] of viewports) {
+      for (const [vw, vh] of aspects) {
+        for (const scale of scales) {
+          const sz = InAppPipManager.computeCardSize(winW, winH, scale, vw, vh);
+          for (const [showSeek, showEp, showTime] of combos) {
+            const layout = computePipControlLayout(sz.w, sz.h, false, showSeek, showEp, showTime);
+            const pairs = (showSeek ? 1 : 0) + (showEp ? 1 : 0);
+            assert.equal(layout.sideButtonPairs, pairs);
+            if (!showTime) {
+              assert.equal(layout.showFooter, false, 'showTimeInfo=false must suppress footer');
+            }
+            if (pairs === 0) {
+              assert.equal(layout.mode, 'minimal');
+              assert.equal(layout.sideBtnSize, 0);
+            } else if (pairs === 1) {
+              assert.equal(layout.mode, 'singleRow', `3-button card ${sz.w}x${sz.h} must stay singleRow`);
+              const rowW = layout.sideBtnSize * 2 + layout.playBtnSize + layout.btnGap * 2;
+              assert.ok(rowW <= sz.w - 10, `3-button rowW=${rowW} overflowed cardW=${sz.w}`);
+            } else if (sz.w < 164) {
+              assert.equal(layout.mode, 'twoRow', `narrow 5-button card ${sz.w}x${sz.h} must use twoRow`);
+              const row1W = layout.sideBtnSize * 2 + layout.playBtnSize + layout.btnGap * 2;
+              const row2W = layout.sideBtnSize * 2 + (layout.btnGap + 4);
+              assert.ok(row1W <= sz.w - 10, `twoRow row1W=${row1W} overflowed cardW=${sz.w}`);
+              assert.ok(row2W <= sz.w - 10, `twoRow row2W=${row2W} overflowed cardW=${sz.w}`);
+            } else {
+              assert.equal(layout.mode, 'singleRow', `wide 5-button card ${sz.w}x${sz.h} must use singleRow`);
+              const rowW = layout.sideBtnSize * 4 + layout.playBtnSize + layout.btnGap * 4;
+              assert.ok(rowW <= sz.w - 12, `singleRow rowW=${rowW} overflowed cardW=${sz.w}`);
+            }
+            const minUsedH = layout.topBarH + layout.transportHostH + (layout.showFooter ? 16 : 3);
+            assert.ok(minUsedH <= sz.h, `height ${minUsedH} overflowed cardH=${sz.h} for ${sz.w}x${sz.h}`);
+          }
+
+          const liveLayout = computePipControlLayout(sz.w, sz.h, true, true, true, true);
+          assert.equal(liveLayout.mode, 'live');
+          assert.equal(liveLayout.sideBtnSize, 0);
+          assert.equal(liveLayout.showFooter, false);
+        }
+      }
+    }
+  });
+
+  it('switches playlist, multi-part, season/bangumi, and standalone related/history queues with strict priority', () => {
+    const pMulti = makeBasePayload({
+      cid: 5001,
+      pages: [
+        { cid: 5001, page: 1, part: '序章', duration: 120 },
+        { cid: 5002, page: 2, part: '展开', duration: 240 },
+        { cid: 5003, page: 3, part: '终章', duration: 300 }
+      ]
+    });
+    const st1 = resolvePipQueueStatus(pMulti);
+    assert.equal(st1.kind, 'parts');
+    assert.equal(st1.hasPrev, false);
+    assert.equal(st1.hasNext, true);
+    assert.equal(st1.indexLabel, 'P1/3');
+    assert.equal(resolvePipExpandPageIndex(pMulti), 1);
+
+    const toP2 = resolvePipEpisodeSwitch(pMulti, 1);
+    assert.equal(toP2.switched, true);
+    assert.equal(toP2.nextPayload?.cid, 5002);
+    assert.equal(resolvePipExpandPageIndex(toP2.nextPayload!), 2);
+
+    const pBangumi = makeBasePayload({
+      isBangumi: true,
+      seasonId: 88,
+      epId: 1002,
+      cid: 6002,
+      seasonEpisodes: [
+        { bvid: 'BV1ep1', aid: 1, cid: 6001, epId: 1001, title: '第1话', cover: '', duration: 1400 },
+        { bvid: 'BV1ep2', aid: 2, cid: 6002, epId: 1002, title: '第2话', cover: '', duration: 1420 },
+        { bvid: 'BV1ep3', aid: 3, cid: 0, epId: 1003, title: '第3话', cover: '', duration: 1450 }
+      ]
+    });
+    const bgNext = resolvePipEpisodeSwitch(pBangumi, 1);
+    assert.equal(bgNext.switched, true);
+    assert.equal(bgNext.nextPayload?.epId, 1003);
+    assert.equal(bgNext.needsDetailHydrate, true);
+
+    const playlist = [makeCard(1, 7001), makeCard(2, 0), makeCard(3, 7003)];
+    const pList = makeBasePayload({
+      bvid: playlist[0].bvid,
+      aid: playlist[0].aid,
+      cid: 7001,
+      playlist,
+      playlistIndex: 0,
+      pages: [
+        { cid: 7001, page: 1, part: 'A', duration: 100 },
+        { cid: 7002, page: 2, part: 'B', duration: 100 }
+      ]
+    });
+    assert.equal(resolvePipQueueStatus(pList).kind, 'playlist');
+    const listNext = resolvePipEpisodeSwitch(pList, 1);
+    assert.equal(listNext.switched, true);
+    assert.equal(listNext.nextPayload?.playlistIndex, 1);
+    const hydrated = mergeDetailIntoPipPayload(listNext.nextPayload!, {
+      bvid: playlist[1].bvid,
+      aid: playlist[1].aid,
+      cid: 7002,
+      title: '完整标题',
+      desc: '',
+      cover: '',
+      ownerName: 'UP',
+      ownerMid: 102,
+      ownerFace: '',
+      viewCount: 0,
+      danmakuCount: 0,
+      likeCount: 0,
+      coinCount: 0,
+      favCount: 0,
+      shareCount: 0,
+      duration: 210,
+      pubdate: 0,
+      tname: '',
+      pages: [
+        { cid: 7002, page: 1, part: 'P1', duration: 100 },
+        { cid: 7099, page: 2, part: 'P2', duration: 110 }
+      ]
+    });
+    assert.equal(hydrated.cid, 7002);
+    assert.equal(resolvePipQueueStatus(hydrated).kind, 'playlist');
+
+    const rel1 = makeCard(11, 8011);
+    const pSolo = makeBasePayload({ related: [rel1] });
+    const soloNext = resolvePipEpisodeSwitch(pSolo, 1);
+    assert.equal(soloNext.switched, true);
+    assert.equal(soloNext.nextPayload?.bvid, rel1.bvid);
+    const soloBack = resolvePipEpisodeSwitch(soloNext.nextPayload!, -1);
+    assert.equal(soloBack.switched, true);
+    assert.equal(soloBack.nextPayload?.bvid, pSolo.bvid);
+
+    assert.equal(resolvePipAutoComplete(makeBasePayload({ playLoopMode: 'single' }), true).action, 'replay');
+    assert.equal(resolvePipAutoComplete(makeBasePayload({ playLoopMode: 'pause', related: [rel1] }), true).action, 'stop');
+    assert.equal(resolvePipAutoComplete(pSolo, true).action, 'switch');
+    assert.equal(resolvePipAutoComplete(pSolo, false).action, 'stop');
+  });
+
+  it('registers SettingsRegistry keywords, preserves QA anchors, and coexists cleanly with #404 PiP snapshots', () => {
+    const item = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_player_pip');
+    assert.ok(item !== undefined, 'sr_player_pip must exist in SettingsRegistry');
+    assert.ok(matchSettingsSearchRank(item!, '小窗播控', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(item!, '小窗快进', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(item!, '小窗上下集', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(item!, '极简小窗', false, false) > 0);
+
+    const pipSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/InAppPip.ets'), 'utf8');
+    const settingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+
+    for (const anchor of [
+      "'pip_prev_btn'",
+      "'pip_rewind_btn'",
+      "'pip_play_pause_btn'",
+      "'pip_forward_btn'",
+      "'pip_next_btn'",
+      "'pip_expand_btn'",
+      "'pip_close_btn'",
+      "'pip_footer_info'"
+    ]) {
+      assert.equal(pipSrc.includes(anchor), true, `InAppPip.ets missing anchor ${anchor}`);
+    }
+    for (const anchor of [
+      "'settings_pip_controls_row'",
+      "'settings_pip_controls_sheet'",
+      "'pip_ctrl_preset_minimal'",
+      "'pip_ctrl_preset_seek'",
+      "'pip_ctrl_preset_episode'",
+      "'pip_ctrl_preset_all'",
+      "'pip_ctrl_toggle_seek'",
+      "'pip_ctrl_toggle_episode'",
+      "'pip_ctrl_toggle_time'"
+    ]) {
+      assert.equal(settingsSrc.includes(anchor), true, `SettingsPlayerPages.ets missing anchor ${anchor}`);
+    }
+    assert.equal(pipSrc.includes('ThemeColorMode.DARK'), true, 'InAppPip video controls must keep DARK optical scope');
+    assert.equal(pipSrc.includes('StorageKeys.IN_APP_PIP_SHOW_SEEK_BTNS'), true, 'InAppPip must bind IN_APP_PIP_SHOW_SEEK_BTNS');
+    assert.equal(pipSrc.includes('StorageKeys.IN_APP_PIP_SHOW_EPISODE_BTNS'), true, 'InAppPip must bind IN_APP_PIP_SHOW_EPISODE_BTNS');
+    assert.equal(pipSrc.includes('StorageKeys.IN_APP_PIP_SHOW_TIME_INFO'), true, 'InAppPip must bind IN_APP_PIP_SHOW_TIME_INFO');
+    assert.equal(playerSrc.includes('seasonEpisodes: effSeasonEps.length > 1'), true, 'PlayerPage.openInAppMiniWindow must pass seasonEpisodes');
+
+    // Cross-ticket (#401 x #404): InAppPip preserves system-PiP restore guards and evicts stale snapshot on in-PiP episode switch
+    assert.equal(pipSrc.includes('fromInAppPip: true'), true, 'InAppPip expandToPlayer must preserve #404 fromInAppPip: true');
+    assert.equal(pipSrc.includes('isPipRestoring()'), true, 'InAppPip must preserve #404 isPipRestoring() guards');
+    assert.equal(pipSrc.includes('pendingFgReturnAfterPipStop'), true, 'InAppPip must preserve #404 pendingFgReturnAfterPipStop');
+    assert.equal(pipSrc.includes('PlayerPipSessionStore.clearSnapshot(prevKey)'), true, 'Switching episode inside InAppPip must evict stale #404 snapshot');
+  });
+});
+
+// ============================================================================
+// Suite 36: Home Refresh Row Count & New/Old Content Divider (#402)
+// ============================================================================
+describe('Suite 36: Home Refresh Row Count & New/Old Content Divider (#402)', () => {
+  it('preserves default 20-item refresh behavior & isolates settings to general domain', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.homeRefreshRows, HOME_REFRESH_ROWS_DEFAULT);
+    assert.equal(def.homeRefreshRows, 0);
+    assert.equal(def.homeRefreshDivider, false);
+    assert.equal(def.keepOldRcmdOnRefresh, false);
+
+    assert.equal(normalizeHomeRefreshRows(undefined), 0);
+    assert.equal(normalizeHomeRefreshRows(null), 0);
+    assert.equal(normalizeHomeRefreshRows(Number.NaN), 0);
+    assert.equal(normalizeHomeRefreshRows(-3), 0);
+    assert.equal(normalizeHomeRefreshRows(0), 0);
+    assert.equal(normalizeHomeRefreshRows(1), 2);
+    assert.equal(normalizeHomeRefreshRows(4.9), 4);
+    assert.equal(normalizeHomeRefreshRows(6), 6);
+    assert.equal(normalizeHomeRefreshRows(10), 10);
+    assert.equal(normalizeHomeRefreshRows(25), 10);
+
+    assert.equal(classifyPrefsFieldDomain('homeRefreshRows'), 'general');
+    assert.equal(classifyPrefsFieldDomain('homeRefreshDivider'), 'general');
+    const changed = computeChangedPrefsDomains(
+      { ...def, homeRefreshRows: 0, homeRefreshDivider: false },
+      { ...def, homeRefreshRows: 6, homeRefreshDivider: true }
+    );
+    assert.equal(changed.general, true);
+    assert.equal(changed.appearance, false);
+    assert.equal(changed.playback, false);
+    assert.equal(changed.danmaku, false);
+    assert.equal(changed.filter, false);
+  });
+
+  it('resolves exact row-aligned batch counts across phone, foldable, tablet & hero banner', () => {
+    // Default (0) always stays at legacy 20
+    assert.equal(resolveHomeRefreshBatchCount(0, 2, 0), HOME_REFRESH_DEFAULT_BATCH_SIZE);
+    assert.equal(resolveHomeRefreshBatchCount(0, 5, 5), HOME_REFRESH_DEFAULT_BATCH_SIZE);
+
+    // Phone dual-column (cols=2)
+    assert.equal(resolveHomeRefreshBatchCount(2, 2, 0), 4);
+    assert.equal(resolveHomeRefreshBatchCount(3, 2, 0), 6);
+    assert.equal(resolveHomeRefreshBatchCount(4, 2, 0), 8);
+    assert.equal(resolveHomeRefreshBatchCount(6, 2, 0), 12);
+    assert.equal(resolveHomeRefreshBatchCount(10, 2, 0), 20);
+
+    // Phone dual-column + immersive hero banner (5 hero slots + 4*2 grid slots = 13)
+    assert.equal(resolveHomeRefreshBatchCount(4, 2, 5), 13);
+    assert.equal(resolveHomeRefreshBatchCount(6, 2, 5), 17);
+
+    // Phone single-column (list / large) & triple-column (grid3)
+    assert.equal(resolveHomeRefreshBatchCount(4, 1, 0), 4);
+    assert.equal(resolveHomeRefreshBatchCount(6, 3, 0), 18);
+
+    // Tablet 4-col / 5-col cap aligns down to whole rows with zero trailing orphan
+    assert.equal(resolveHomeRefreshBatchCount(6, 4, 0), 24);
+    assert.equal(resolveHomeRefreshBatchCount(8, 4, 0), 28); // 7 full rows, not 30 (7.5 rows)
+    assert.equal(resolveHomeRefreshBatchCount(8, 5, 0), 30); // 6 full rows
+    assert.equal(resolveHomeRefreshBatchCount(8, 4, 5), 29); // 5 hero + 6*4 grid = 29 <= 30
+  });
+
+  it('computes divider visibility, filter recomputation, geometry, anchors & window bounds', () => {
+    // Effective divider index guards
+    assert.equal(resolveEffectiveDividerIndex(false, 8, 0, 28), 0);
+    assert.equal(resolveEffectiveDividerIndex(true, 0, 0, 28), 0);
+    assert.equal(resolveEffectiveDividerIndex(true, 8, 0, 8), 0);
+    assert.equal(resolveEffectiveDividerIndex(true, 8, 0, 28), 8);
+    assert.equal(resolveEffectiveDividerIndex(true, 13, 5, 33), 8); // 5 hero + 8 grid before divider
+    assert.equal(resolveEffectiveDividerIndex(true, 5, 5, 25), 0);  // all new items inside hero
+
+    // Recompute split after removing cards (not-interested / block UP)
+    const prevIds = ['n1', 'n2', 'n3', 'n4', 'o1', 'o2', 'o3', 'o4'];
+    assert.equal(recomputeDividerCountAfterFilter(prevIds, 4, ['n1', 'n3', 'n4', 'o1', 'o2', 'o3', 'o4']), 3);
+    assert.equal(recomputeDividerCountAfterFilter(prevIds, 4, ['n1', 'n2', 'n3', 'n4', 'o2', 'o4']), 4);
+    assert.equal(recomputeDividerCountAfterFilter(prevIds, 4, ['o1', 'o2', 'o3']), 0);
+    assert.equal(recomputeDividerCountAfterFilter(prevIds, 4, ['n1', 'n2']), 0);
+
+    // Even split geometry (8 items in 2-col, cardH=180, gapY=11 -> rowStep=191)
+    const divYEven = computeDividerY(8, 2, 180, 11);
+    assert.equal(divYEven, 4 * 191 - 11); // 753
+    const lastTop = computeGridSlotWithDivider(7, 2, 180, 11, 8);
+    assert.deepEqual(lastTop, { col: 1, row: 3, y: 3 * 191, belowDivider: false });
+    assert.equal(lastTop.y + 180, divYEven);
+    const firstOld = computeGridSlotWithDivider(8, 2, 180, 11, 8);
+    assert.deepEqual(firstOld, { col: 0, row: 0, y: divYEven + HOME_REFRESH_DIVIDER_HEIGHT_VP, belowDivider: true });
+    const secondOld = computeGridSlotWithDivider(9, 2, 180, 11, 8);
+    assert.deepEqual(secondOld, { col: 1, row: 0, y: divYEven + HOME_REFRESH_DIVIDER_HEIGHT_VP, belowDivider: true });
+
+    // Odd split geometry (7 items in 2-col after card deletion, or 8 items switched to 3-col)
+    const divYOdd = computeDividerY(7, 2, 180, 11);
+    assert.equal(divYOdd, 4 * 191 - 11);
+    const oddFirstOld = computeGridSlotWithDivider(7, 2, 180, 11, 7);
+    assert.equal(oddFirstOld.col, 0);
+    assert.equal(oddFirstOld.y, divYOdd + HOME_REFRESH_DIVIDER_HEIGHT_VP);
+    const div3Col = computeDividerY(8, 3, 150, 8);
+    assert.equal(div3Col, 3 * 158 - 8); // ceil(8/3)=3 rows
+    const old3Col = computeGridSlotWithDivider(8, 3, 150, 8, 8);
+    assert.equal(old3Col.col, 0);
+    assert.equal(old3Col.y, div3Col + HOME_REFRESH_DIVIDER_HEIGHT_VP);
+
+    // Anchor index & window bounds across divider
+    assert.equal(computeAnchorIndexWithDivider(200, 24, 2, 180, 11, 8), 2);
+    assert.equal(computeAnchorIndexWithDivider(divYEven + HOME_REFRESH_DIVIDER_HEIGHT_VP + 10, 24, 2, 180, 11, 8), 8);
+    const boundsMid = computeWindowBoundsWithDivider(divYEven, 800, 420, 560, 28, 2, 180, 11, 8);
+    assert.ok(boundsMid[0] <= 4 && boundsMid[1] >= 16, 'window around divider must include both top and bottom cards');
+
+    // UI labels & descriptions
+    assert.equal(homeRefreshRowsShortLabel(0, 2), '默认（20 条）');
+    assert.equal(homeRefreshRowsShortLabel(6, 2), '6 行（12 条）');
+    assert.equal(homeRefreshRowsShortLabel(6, 3), '6 行（18 条）');
+    assert.equal(homeRefreshRowsOptionLabel(0), '默认（每次 20 条）');
+    assert.equal(homeRefreshRowsOptionLabel(4), '4 行');
+    assert.ok(homeRefreshRowsSubtitle(4, 2).includes('8 条'));
+    assert.ok(homeRefreshRowsOptionDesc(6, 2).includes('12 条'));
+    assert.ok(HOME_REFRESH_DIVIDER_TEXT.includes('刚刚看到这里'));
+  });
+
+  it('registers search keywords & QA anchors in SettingsHomeSearchPages and HomeFeedCanvas', () => {
+    const item = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_home_refresh_rows');
+    assert.ok(item !== undefined, 'sr_home_refresh_rows must exist in SettingsRegistry');
+    assert.equal(item!.route, 'settings_home_feed');
+    assert.equal(item!.anchorId, 'refresh');
+    assert.ok(matchSettingsSearchRank(item!, '刷新行数', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(item!, '隔断', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(item!, '刚刚看到这里', false, false) > 0);
+
+    const settingsHomeSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsHomeSearchPages.ets'), 'utf8');
+    const feedCanvasSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/HomeFeedCanvas.ets'), 'utf8');
+    for (const anchor of [
+      'settings_home_keep_old_rcmd_row',
+      'settings_home_refresh_divider_row',
+      'settings_home_refresh_rows_row',
+      'settings_home_refresh_rows_sheet'
+    ]) {
+      assert.equal(settingsHomeSrc.includes(`'${anchor}'`), true, `SettingsHomeSearchPages missing QA anchor: ${anchor}`);
+    }
+    assert.equal(feedCanvasSrc.includes("'home_rcmd_refresh_divider'"), true, 'HomeFeedCanvas missing home_rcmd_refresh_divider anchor');
+    assert.equal(feedCanvasSrc.includes('resolveHomeRefreshBatchCount('), true, 'HomeFeedCanvas must delegate batch count to resolveHomeRefreshBatchCount');
   });
 });

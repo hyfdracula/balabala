@@ -5,12 +5,22 @@ import {
   isDockItemPlacedAnywhere,
   summarizeDockCustom
 } from '../../common/DockConfig';
+import {
+  HOME_REFRESH_ROW_PRESETS,
+  homeRefreshRowsOptionDesc,
+  homeRefreshRowsOptionLabel,
+  homeRefreshRowsShortLabel,
+  homeRefreshRowsSubtitle,
+  normalizeHomeRefreshRows,
+  resolveHomeRefreshBatchCount
+} from '../../common/HomeRefreshPolicy';
 import { Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
+import { HomeLayoutCalc } from '../home/VideoCardLayoutHelper';
 import {
   OptionSheetContent,
   PickOption,
@@ -46,6 +56,13 @@ export function summarizeHomeFeed(cfg: AppSettings): string {
   const parts: string[] = [rcmdSourceShortLabel(cfg)];
   if (cfg.guestRcmdMode) {
     parts.push('游客态');
+  }
+  const rows: number = normalizeHomeRefreshRows(cfg.homeRefreshRows);
+  if (rows > 0) {
+    parts.push('刷新' + rows + '行');
+  }
+  if (cfg.keepOldRcmdOnRefresh && cfg.homeRefreshDivider) {
+    parts.push('新旧隔断');
   }
   if (cfg.listenEntryOn) {
     parts.push('独立听');
@@ -96,6 +113,7 @@ export struct SettingsHomeFeedPage {
 
   @State private cfg: AppSettings = PrefsStore.settings();
   @State private rcmdSheetOpen: boolean = false;
+  @State private refreshRowsSheetOpen: boolean = false;
   @State private highlightAnchor: string = '';
 
   private scroller: Scroller = new Scroller();
@@ -161,6 +179,24 @@ export struct SettingsHomeFeedPage {
     }
   }
 
+  private currentHomeCols(): number {
+    return HomeLayoutCalc.colsFor(this.cfg.homeLayout, this.winWidthVp);
+  }
+
+  private buildRefreshRowsOptions(): PickOption[] {
+    const cols: number = this.currentHomeCols();
+    const out: PickOption[] = [];
+    for (let i = 0; i < HOME_REFRESH_ROW_PRESETS.length; i++) {
+      const n: number = HOME_REFRESH_ROW_PRESETS[i];
+      out.push({
+        id: String(n),
+        label: homeRefreshRowsOptionLabel(n),
+        desc: homeRefreshRowsOptionDesc(n, cols)
+      });
+    }
+    return out;
+  }
+
   @Builder
   rcmdSourceSheet() {
     OptionSheetContent({
@@ -177,6 +213,27 @@ export struct SettingsHomeFeedPage {
         Toast.info('已切换为「' + rcmdSourceShortLabel(this.cfg) + '」，首页下拉刷新生效');
       }
     })
+  }
+
+  @Builder
+  refreshRowsSheet() {
+    OptionSheetContent({
+      title: '首页单次刷新加载行数',
+      options: this.buildRefreshRowsOptions(),
+      selectedId: String(normalizeHomeRefreshRows(this.cfg.homeRefreshRows)),
+      onPick: (id: string) => {
+        const nextRows: number = normalizeHomeRefreshRows(Number(id));
+        this.save((c: AppSettings) => {
+          c.homeRefreshRows = nextRows;
+        });
+        this.refreshRowsSheetOpen = false;
+        const cnt: number = resolveHomeRefreshBatchCount(nextRows, this.currentHomeCols(), 0);
+        Toast.info(nextRows === 0
+          ? '已恢复默认刷新数量（每次 20 条），首页下拉刷新生效'
+          : ('已设为每次刷新加载 ' + nextRows + ' 行（当前布局 ' + cnt + ' 条），首页下拉刷新生效'));
+      }
+    })
+      .id('settings_home_refresh_rows_sheet')
   }
 
   @Builder
@@ -268,9 +325,47 @@ export struct SettingsHomeFeedPage {
                   subtitle: '刷新时新推荐插在顶部，保留旧卡片方便回翻',
                   isOn: this.cfg.keepOldRcmdOnRefresh,
                   onChanged: (v: boolean) => {
-                    this.save((c: AppSettings) => { c.keepOldRcmdOnRefresh = v; });
+                    this.save((c: AppSettings) => {
+                      c.keepOldRcmdOnRefresh = v;
+                      if (!v) {
+                        c.homeRefreshDivider = false;
+                      }
+                    });
                   }
                 })
+                  .id('settings_home_keep_old_rcmd_row')
+                SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.rectangle_split_2x1'),
+                  title: '刷新新旧内容隔断',
+                  subtitle: this.cfg.keepOldRcmdOnRefresh
+                    ? '保留旧推荐时，在新旧视频之间显示「刚刚看到这里，点击刷新」分隔条'
+                    : '开启后将在新旧推荐之间显示隔断条，并同步开启「下拉刷新保留上次推荐」',
+                  isOn: this.cfg.keepOldRcmdOnRefresh && this.cfg.homeRefreshDivider,
+                  onChanged: (v: boolean) => {
+                    const autoEnabledKeepOld: boolean = v && !this.cfg.keepOldRcmdOnRefresh;
+                    this.save((c: AppSettings) => {
+                      c.homeRefreshDivider = v;
+                      if (v && !c.keepOldRcmdOnRefresh) {
+                        c.keepOldRcmdOnRefresh = true;
+                      }
+                    });
+                    if (autoEnabledKeepOld) {
+                      Toast.ok('已开启新旧内容隔断，并同步开启「下拉刷新保留上次推荐」');
+                    }
+                  }
+                })
+                  .id('settings_home_refresh_divider_row')
+                SettingsDivider()
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.square_grid_2x2'),
+                  title: '首页单次刷新加载行数',
+                  subtitle: homeRefreshRowsSubtitle(this.cfg.homeRefreshRows, this.currentHomeCols()),
+                  valueText: homeRefreshRowsShortLabel(this.cfg.homeRefreshRows, this.currentHomeCols()),
+                  showArrow: false,
+                  onTap: () => { this.refreshRowsSheetOpen = true; }
+                })
+                  .id('settings_home_refresh_rows_row')
                 SettingsDivider()
                 SettingsToggleRow({
                   icon: $r('sys.symbol.house'),
@@ -479,6 +574,13 @@ export struct SettingsHomeFeedPage {
           .height(0)
           .bindSheet($$this.rcmdSheetOpen, this.rcmdSourceSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
             this.rcmdSheetOpen = false;
+          }))
+
+        Row()
+          .width(0)
+          .height(0)
+          .bindSheet($$this.refreshRowsSheetOpen, this.refreshRowsSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.refreshRowsSheetOpen = false;
           }))
       }
       .width('100%')

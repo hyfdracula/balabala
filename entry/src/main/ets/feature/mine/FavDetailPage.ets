@@ -409,7 +409,9 @@ export struct FavDetailPage {
   }
 
   private favDetailTitlePillMaxW(): number {
-    const rightReserve: number = (this.items.length > 0 && !this.batchMode) ? 124 : 76;
+    const rightReserve: number = this.param.readOnly === true
+      ? (this.items.length > 0 ? 52 : 12)
+      : ((this.items.length > 0 && !this.batchMode) ? 124 : 76);
     const pad: number = resolvePagePad(this.winWidthVp);
     return Math.max(108, this.winWidthVp - pad * 2 - 40 - 10 - rightReserve);
   }
@@ -464,16 +466,18 @@ export struct FavDetailPage {
             .hitTestBehavior(HitTestMode.None)
 
           Row({ space: 6 }) {
-            FloatingTextPill({
-              label: this.batchMode ? '完成' : '管理',
-              accentText: true,
-              onTap: () => {
-                this.batchMode = !this.batchMode;
-                if (!this.batchMode) {
-                  this.selectedAids = [];
+            if (this.param.readOnly !== true) {
+              FloatingTextPill({
+                label: this.batchMode ? '完成' : '管理',
+                accentText: true,
+                onTap: () => {
+                  this.batchMode = !this.batchMode;
+                  if (!this.batchMode) {
+                    this.selectedAids = [];
+                  }
                 }
-              }
-            })
+              })
+            }
 
             if (this.items.length > 0 && !this.batchMode) {
               GlassSymbolButton({
@@ -516,34 +520,36 @@ export struct FavDetailPage {
           })
           Blank()
             .hitTestBehavior(HitTestMode.None)
-          Row({ space: 4 }) {
-            SymbolGlyph($r('sys.symbol.square_and_pencil'))
-              .fontSize(12.5)
-              .maxFontScale(1.15)
-              .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
-            Text('编辑')
-              .fontSize(Tokens.fsCaption)
-              .maxFontScale(1.15)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-              .maxLines(1)
+          if (this.param.readOnly !== true) {
+            Row({ space: 4 }) {
+              SymbolGlyph($r('sys.symbol.square_and_pencil'))
+                .fontSize(12.5)
+                .maxFontScale(1.15)
+                .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+              Text('编辑')
+                .fontSize(Tokens.fsCaption)
+                .maxFontScale(1.15)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+                .maxLines(1)
+            }
+            .height(32)
+            .padding({ left: 11, right: 12 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+            .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+            .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+            .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+            .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+            .alignItems(VerticalAlign.Center)
+            .flexShrink(0)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .onClick(() => {
+              Haptics.tap();
+              this.editTitleDraft = this.folderTitle;
+              this.editSheetOpen = true;
+            })
           }
-          .height(32)
-          .padding({ left: 11, right: 12 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-          .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-          .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-          .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-          .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-          .alignItems(VerticalAlign.Center)
-          .flexShrink(0)
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-          .onClick(() => {
-            Haptics.tap();
-            this.editTitleDraft = this.folderTitle;
-            this.editSheetOpen = true;
-          })
         }
         .width('100%')
         .hitTestBehavior(HitTestMode.Transparent)
@@ -669,7 +675,7 @@ export struct FavDetailPage {
                     }
                     .layoutWeight(1)
 
-                    if (!this.batchMode) {
+                    if (!this.batchMode && this.param.readOnly !== true) {
                       Stack({ alignContent: Alignment.Center }) {
                         SymbolGlyph($r('sys.symbol.trash'))
                           .fontSize(15)

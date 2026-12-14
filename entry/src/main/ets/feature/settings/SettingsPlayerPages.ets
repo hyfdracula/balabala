@@ -1,6 +1,12 @@
 import { normalizeWideSplitRatio, resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { FloatingBarSpec } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
+import {
+  formatPipControlsSummary,
+  PipControlsPresetId,
+  resolvePipControlsPresetId,
+  resolvePipSeekStepSec
+} from '../../common/InAppPipHelpers';
 import { Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
 import { SafeArea } from '../../common/SafeArea';
@@ -30,6 +36,7 @@ import {
   subtitleCtrlBtnModeShortLabel,
   subtitleStyleSummaryText
 } from '../player/PlayerSubtitleSheet';
+import { playerLayoutSummaryText } from '../player/PlayerControlLayout';
 import { SettingsGesturePage } from './SettingsGesturePage';
 import { makeSettingsAnchorParam } from './SettingsRegistry';
 import { SettingsSponsorPage } from './SettingsSponsorPage';
@@ -460,6 +467,53 @@ export struct SettingsPlayerPage {
       return '仅顶部按钮';
     }
     return this.cfg.storyHideImmersiveBtn ? '仅双指长按' : '按钮 + 双指长按';
+  }
+
+  private pipControlsValueText(): string {
+    return formatPipControlsSummary(
+      this.cfg.inAppPipShowSeekBtns,
+      this.cfg.inAppPipShowEpisodeBtns,
+      this.cfg.inAppPipShowTimeInfo
+    );
+  }
+
+  private pipControlsPresetId(): PipControlsPresetId {
+    return resolvePipControlsPresetId(
+      this.cfg.inAppPipShowSeekBtns,
+      this.cfg.inAppPipShowEpisodeBtns,
+      this.cfg.inAppPipShowTimeInfo
+    );
+  }
+
+  private applyPipControlsPreset(showSeek: boolean, showEp: boolean, showTime: boolean): void {
+    Haptics.tick();
+    this.save((c: AppSettings) => {
+      c.inAppPipShowSeekBtns = showSeek;
+      c.inAppPipShowEpisodeBtns = showEp;
+      c.inAppPipShowTimeInfo = showTime;
+    });
+  }
+
+  private pipPreviewRewindSymbol(): Resource {
+    const sec: number = resolvePipSeekStepSec(this.cfg.doubleTapSeekSec);
+    if (sec >= 30) {
+      return $r('sys.symbol.gobackward_30');
+    }
+    if (sec >= 15) {
+      return $r('sys.symbol.gobackward_15');
+    }
+    return $r('sys.symbol.gobackward_10');
+  }
+
+  private pipPreviewForwardSymbol(): Resource {
+    const sec: number = resolvePipSeekStepSec(this.cfg.doubleTapSeekSec);
+    if (sec >= 30) {
+      return $r('sys.symbol.goforward_30');
+    }
+    if (sec >= 15) {
+      return $r('sys.symbol.goforward_15');
+    }
+    return $r('sys.symbol.goforward_10');
   }
 
   private refreshNetworkStatus(): void {
@@ -978,15 +1032,44 @@ export struct SettingsPlayerPage {
         }
       })
     } else if (this.sheetKind === 'ctrlBarStyle') {
-      OptionSheetContent({
-        title: '视频控制栏布局',
-        options: PLAYER_CTRL_BAR_STYLE_OPTS,
-        selectedId: this.cfg.playerControlBarStyle === 'classic' ? 'classic' : 'clean',
-        onPick: (id: string) => {
-          this.save((c: AppSettings) => { c.playerControlBarStyle = id === 'classic' ? 'classic' : 'clean'; });
-          this.sheetOpen = false;
+      Column({ space: 10 }) {
+        OptionSheetContent({
+          title: '视频控制栏布局',
+          options: PLAYER_CTRL_BAR_STYLE_OPTS,
+          selectedId: this.cfg.playerControlBarStyle === 'classic' ? 'classic' : 'clean',
+          onPick: (id: string) => {
+            this.save((c: AppSettings) => { c.playerControlBarStyle = id === 'classic' ? 'classic' : 'clean'; });
+            this.sheetOpen = false;
+          }
+        })
+        Row({ space: 8 }) {
+          SymbolGlyph($r('sys.symbol.slider_horizontal_2'))
+            .fontSize(15)
+            .fontColor([Tokens.accent])
+          Text('进一步自定义顶栏距顶、底栏、锁屏键与按钮位置')
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.accent)
+            .layoutWeight(1)
+          SymbolGlyph($r('sys.symbol.chevron_right'))
+            .fontSize(12)
+            .fontColor([Tokens.accent])
         }
-      })
+        .id('settings_player_open_layout_from_sheet')
+        .width('100%')
+        .padding({ left: 14, right: 12, top: 10, bottom: 10 })
+        .margin({ left: 16, right: 16, bottom: 12 })
+        .borderRadius(Tokens.rMd)
+        .backgroundColor(Tokens.accentSoft)
+        .alignItems(VerticalAlign.Center)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+        .onClick(() => {
+          Haptics.tap();
+          this.sheetOpen = false;
+          this.stack.pushPathByName('settings_player_layout', null);
+        })
+      }
+      .width('100%')
     } else if (this.sheetKind === 'subtitleBtnMode') {
       OptionSheetContent({
         title: '播放控件显示 AI 字幕按钮',
@@ -1317,6 +1400,316 @@ export struct SettingsPlayerPage {
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
       }
+      .width('100%')
+      .padding({ left: 20, right: 20, top: 8, bottom: 26 })
+    } else if (this.sheetKind === 'inAppPipControls') {
+      Column({ space: 12 }) {
+        Row() {
+          Text('小窗播控按钮')
+            .fontSize(Tokens.fsSection)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Tokens.fg)
+          Blank()
+          Text('完成')
+            .fontSize(Tokens.fsCaption)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.accent)
+            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.accentSoft)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+            .onClick(() => {
+              Haptics.tick();
+              this.sheetOpen = false;
+            })
+        }
+        .width('100%')
+
+        Scroll() {
+          Column({ space: 12 }) {
+            // 实时小窗效果预览
+            Column({ space: 6 }) {
+              Column() {
+                Row({ space: 4 }) {
+                  Text('小窗画面预览')
+                    .fontSize(10)
+                    .fontColor('#E6FFFFFF')
+                    .maxLines(1)
+                    .layoutWeight(1)
+                  Stack({ alignContent: Alignment.Center }) {
+                    SymbolGlyph($r('sys.symbol.arrow_up_left_and_arrow_down_right'))
+                      .fontSize(11)
+                      .fontColor(['#FFFFFF'])
+                  }
+                  .width(20)
+                  .height(20)
+                  .borderRadius(10)
+                  .backgroundColor('#59FFFFFF')
+
+                  Stack({ alignContent: Alignment.Center }) {
+                    SymbolGlyph($r('sys.symbol.xmark'))
+                      .fontSize(11)
+                      .fontColor(['#FFFFFF'])
+                  }
+                  .width(20)
+                  .height(20)
+                  .borderRadius(10)
+                  .backgroundColor('#59FFFFFF')
+                }
+                .width('100%')
+                .padding({ left: 8, right: 6, top: 6 })
+                .alignItems(VerticalAlign.Center)
+
+                Blank()
+
+                Row({ space: (this.cfg.inAppPipShowSeekBtns && this.cfg.inAppPipShowEpisodeBtns) ? 8 : 12 }) {
+                  if (this.cfg.inAppPipShowEpisodeBtns) {
+                    Stack({ alignContent: Alignment.Center }) {
+                      SymbolGlyph($r('sys.symbol.backward_end_fill'))
+                        .fontSize(13)
+                        .fontColor(['#FFFFFF'])
+                    }
+                    .width(26)
+                    .height(26)
+                    .borderRadius(13)
+                    .backgroundColor('#4DFFFFFF')
+                  }
+                  if (this.cfg.inAppPipShowSeekBtns) {
+                    Stack({ alignContent: Alignment.Center }) {
+                      SymbolGlyph(this.pipPreviewRewindSymbol())
+                        .fontSize(13)
+                        .fontColor(['#FFFFFF'])
+                    }
+                    .width(26)
+                    .height(26)
+                    .borderRadius(13)
+                    .backgroundColor('#4DFFFFFF')
+                  }
+                  Stack({ alignContent: Alignment.Center }) {
+                    SymbolGlyph($r('sys.symbol.pause_fill'))
+                      .fontSize(17)
+                      .fontColor(['#FFFFFF'])
+                  }
+                  .width(34)
+                  .height(34)
+                  .borderRadius(17)
+                  .backgroundColor('#66FFFFFF')
+                  if (this.cfg.inAppPipShowSeekBtns) {
+                    Stack({ alignContent: Alignment.Center }) {
+                      SymbolGlyph(this.pipPreviewForwardSymbol())
+                        .fontSize(13)
+                        .fontColor(['#FFFFFF'])
+                    }
+                    .width(26)
+                    .height(26)
+                    .borderRadius(13)
+                    .backgroundColor('#4DFFFFFF')
+                  }
+                  if (this.cfg.inAppPipShowEpisodeBtns) {
+                    Stack({ alignContent: Alignment.Center }) {
+                      SymbolGlyph($r('sys.symbol.forward_end_fill'))
+                        .fontSize(13)
+                        .fontColor(['#FFFFFF'])
+                    }
+                    .width(26)
+                    .height(26)
+                    .borderRadius(13)
+                    .backgroundColor('#4DFFFFFF')
+                  }
+                }
+                .alignItems(VerticalAlign.Center)
+                .justifyContent(FlexAlign.Center)
+
+                Blank()
+
+                if (this.cfg.inAppPipShowTimeInfo) {
+                  Row() {
+                    Text('01:24 / 12:30')
+                      .fontSize(9.5)
+                      .fontColor('#E6FFFFFF')
+                    Blank()
+                    Text('P2/5')
+                      .fontSize(9.5)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor('#D9FFFFFF')
+                  }
+                  .width('100%')
+                  .padding({ left: 8, right: 8, bottom: 3 })
+                }
+
+                Stack({ alignContent: Alignment.Start }) {
+                  Row().width('100%').height(2.5).backgroundColor('#4DFFFFFF')
+                  Row().width('42%').height(2.5).backgroundColor(Tokens.accent)
+                }
+                .width('100%')
+                .height(2.5)
+              }
+              .width(244)
+              .height(134)
+              .borderRadius(14)
+              .backgroundColor('#14171F')
+              .border({ width: 1, color: '#3DFFFFFF' })
+              .clip(true)
+
+              Text('点播小窗实时生效（直播小窗始终仅保留暂停与刷新）')
+                .fontSize(11)
+                .fontColor(Tokens.dim2)
+            }
+            .width('100%')
+            .padding({ top: 10, bottom: 10, left: 12, right: 12 })
+            .borderRadius(Tokens.rMd)
+            .backgroundColor(Tokens.surface2)
+            .alignItems(HorizontalAlign.Center)
+
+            // 一、快捷方案
+            Column({ space: 8 }) {
+              Row() {
+                Text('快捷方案')
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.dim)
+                Blank()
+                Text(this.pipControlsValueText())
+                  .fontSize(11.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.accent)
+              }
+              .width('100%')
+              .padding({ left: 2, right: 2 })
+
+              Row({ space: 6 }) {
+                Text('仅播放暂停')
+                  .id('pip_ctrl_preset_minimal')
+                  .fontSize(12)
+                  .fontWeight(this.pipControlsPresetId() === 'minimal' ? FontWeight.Bold : FontWeight.Medium)
+                  .fontColor(this.pipControlsPresetId() === 'minimal' ? Tokens.accent : Tokens.fg)
+                  .textAlign(TextAlign.Center)
+                  .maxLines(1)
+                  .layoutWeight(1)
+                  .padding({ top: 8, bottom: 8, left: 4, right: 4 })
+                  .borderRadius(Tokens.rMd)
+                  .backgroundColor(this.pipControlsPresetId() === 'minimal' ? Tokens.accentSoft : Tokens.surface2)
+                  .border({
+                    width: this.pipControlsPresetId() === 'minimal' ? 1.2 : 0.5,
+                    color: this.pipControlsPresetId() === 'minimal' ? Tokens.accent : Tokens.lineSoft
+                  })
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                  .onClick(() => { this.applyPipControlsPreset(false, false, false); })
+
+                Text('仅快进快退')
+                  .id('pip_ctrl_preset_seek')
+                  .fontSize(12)
+                  .fontWeight(this.pipControlsPresetId() === 'seek_only' ? FontWeight.Bold : FontWeight.Medium)
+                  .fontColor(this.pipControlsPresetId() === 'seek_only' ? Tokens.accent : Tokens.fg)
+                  .textAlign(TextAlign.Center)
+                  .maxLines(1)
+                  .layoutWeight(1)
+                  .padding({ top: 8, bottom: 8, left: 4, right: 4 })
+                  .borderRadius(Tokens.rMd)
+                  .backgroundColor(this.pipControlsPresetId() === 'seek_only' ? Tokens.accentSoft : Tokens.surface2)
+                  .border({
+                    width: this.pipControlsPresetId() === 'seek_only' ? 1.2 : 0.5,
+                    color: this.pipControlsPresetId() === 'seek_only' ? Tokens.accent : Tokens.lineSoft
+                  })
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                  .onClick(() => { this.applyPipControlsPreset(true, false, true); })
+
+                Text('仅上下集')
+                  .id('pip_ctrl_preset_episode')
+                  .fontSize(12)
+                  .fontWeight(this.pipControlsPresetId() === 'episode_only' ? FontWeight.Bold : FontWeight.Medium)
+                  .fontColor(this.pipControlsPresetId() === 'episode_only' ? Tokens.accent : Tokens.fg)
+                  .textAlign(TextAlign.Center)
+                  .maxLines(1)
+                  .layoutWeight(1)
+                  .padding({ top: 8, bottom: 8, left: 4, right: 4 })
+                  .borderRadius(Tokens.rMd)
+                  .backgroundColor(this.pipControlsPresetId() === 'episode_only' ? Tokens.accentSoft : Tokens.surface2)
+                  .border({
+                    width: this.pipControlsPresetId() === 'episode_only' ? 1.2 : 0.5,
+                    color: this.pipControlsPresetId() === 'episode_only' ? Tokens.accent : Tokens.lineSoft
+                  })
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                  .onClick(() => { this.applyPipControlsPreset(false, true, true); })
+
+                Text('全部显示')
+                  .id('pip_ctrl_preset_all')
+                  .fontSize(12)
+                  .fontWeight(this.pipControlsPresetId() === 'all' ? FontWeight.Bold : FontWeight.Medium)
+                  .fontColor(this.pipControlsPresetId() === 'all' ? Tokens.accent : Tokens.fg)
+                  .textAlign(TextAlign.Center)
+                  .maxLines(1)
+                  .layoutWeight(1)
+                  .padding({ top: 8, bottom: 8, left: 4, right: 4 })
+                  .borderRadius(Tokens.rMd)
+                  .backgroundColor(this.pipControlsPresetId() === 'all' ? Tokens.accentSoft : Tokens.surface2)
+                  .border({
+                    width: this.pipControlsPresetId() === 'all' ? 1.2 : 0.5,
+                    color: this.pipControlsPresetId() === 'all' ? Tokens.accent : Tokens.lineSoft
+                  })
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                  .onClick(() => { this.applyPipControlsPreset(true, true, true); })
+              }
+              .width('100%')
+            }
+            .width('100%')
+
+            // 二、按项自由开关（支持全部关闭保持极简，或任意组合）
+            Column({ space: 6 }) {
+              Text('按项自由选择显示（可全部关闭）')
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.dim)
+                .width('100%')
+                .padding({ left: 2 })
+
+              Column() {
+                SettingsToggleRow({
+                  title: '快进 / 快退按钮',
+                  subtitle: '显示 \u00B1' + String(resolvePipSeekStepSec(this.cfg.doubleTapSeekSec)) + 's 快退与快进按钮（步长跟随手势双击设置）',
+                  isOn: this.cfg.inAppPipShowSeekBtns,
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.inAppPipShowSeekBtns = v; });
+                  }
+                })
+                  .id('pip_ctrl_toggle_seek')
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '上一集 / 下一集按钮',
+                  subtitle: '在小窗内切换播放列表、分 P、合集/番剧或推荐连播',
+                  isOn: this.cfg.inAppPipShowEpisodeBtns,
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.inAppPipShowEpisodeBtns = v; });
+                  }
+                })
+                  .id('pip_ctrl_toggle_episode')
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '底部时间与集数信息',
+                  subtitle: '在底部细进度条上方显示当前时间、总时长与分 P / 集数',
+                  isOn: this.cfg.inAppPipShowTimeInfo,
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.inAppPipShowTimeInfo = v; });
+                  }
+                })
+                  .id('pip_ctrl_toggle_time')
+              }
+              .width('100%')
+              .borderRadius(Tokens.rMd)
+              .backgroundColor(Tokens.surface2)
+              .clip(true)
+            }
+            .width('100%')
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .constraintSize({ maxHeight: 540 })
+        .align(Alignment.Top)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+      }
+      .id('settings_pip_controls_sheet')
       .width('100%')
       .padding({ left: 20, right: 20, top: 8, bottom: 26 })
     } else if (this.sheetKind === 'wifiAudio') {
@@ -1847,6 +2240,16 @@ export struct SettingsPlayerPage {
                 })
                 SettingsDivider()
                 SettingsLinkRow({
+                  title: '播放界面控件位置自定义',
+                  subtitle: '自由拖拽调节横屏顶栏距顶、底栏、锁屏键、状态胶囊与按钮栏位（含贴顶紧凑预设）',
+                  valueText: playerLayoutSummaryText(this.cfg.playerLayout, this.cfg.playerControlBarStyle),
+                  onTap: () => {
+                    this.stack.pushPathByName('settings_player_layout', null);
+                  }
+                })
+                .id('settings_player_layout_entry_simple')
+                SettingsDivider()
+                SettingsLinkRow({
                   title: '播放控件显示 AI 字幕按钮',
                   subtitle: '可自定义在竖屏半屏、全屏或仅含字幕视频时显示 AI 字幕快捷按钮',
                   valueText: subtitleCtrlBtnModeShortLabel(this.cfg.playerSubtitleBtnMode),
@@ -1953,6 +2356,16 @@ export struct SettingsPlayerPage {
                   showArrow: false,
                   onTap: () => { this.openSheet('ctrlBarStyle'); }
                 })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '播放界面控件位置自定义',
+                  subtitle: '自由拖拽调节顶栏距顶（可上移贴顶）、底栏、锁屏键、状态浮标与各按钮顶/底分配',
+                  valueText: playerLayoutSummaryText(this.cfg.playerLayout, this.cfg.playerControlBarStyle),
+                  onTap: () => {
+                    this.stack.pushPathByName('settings_player_layout', null);
+                  }
+                })
+                .id('settings_player_layout_entry')
                 SettingsDivider()
                 SettingsLinkRow({
                   title: '播放控件显示 AI 字幕按钮',
@@ -2163,6 +2576,23 @@ export struct SettingsPlayerPage {
                   });
                 }
               })
+              SettingsDivider()
+              SettingsLinkRow({
+                title: '小窗播控按钮',
+                subtitle: (!this.simpleSettingsMode && !this.cfg.inAppPipEnabled)
+                  ? '需先开启上方「启用应用内悬浮小窗」'
+                  : '自由选择显示快进/快退、上/下一集与底部时间，或全部关闭保持极简',
+                valueText: this.pipControlsValueText(),
+                showArrow: false,
+                disabled: !this.simpleSettingsMode && !this.cfg.inAppPipEnabled,
+                onTap: () => {
+                  if (!this.cfg.inAppPipEnabled) {
+                    this.save((c: AppSettings) => { c.inAppPipEnabled = true; });
+                  }
+                  this.openSheet('inAppPipControls');
+                }
+              })
+                .id('settings_pip_controls_row')
               if (!this.simpleSettingsMode) {
                 SettingsDivider()
                 SettingsToggleRow({

@@ -639,6 +639,9 @@ export struct LoginPage {
         this.smsStatusText = '登录成功，正在同步账号...';
         await this.completeLoginSuccess();
       } else {
+        if (res.shouldClearCaptchaKey === true) {
+          this.smsCaptchaKey = '';
+        }
         this.smsStatusIsError = true;
         this.smsStatusText = res.message;
         const vUrl: string = res.verifyUrl ?? '';

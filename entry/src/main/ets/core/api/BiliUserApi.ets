@@ -29,10 +29,13 @@ import {
 import {
   BangumiFollowPageResult,
   BiliFavoriteApi,
+  CollectedFolderItem,
+  CollectedFoldersPageResult,
   FavFolderPageResult,
   FavFoldersResult,
   HistoryPageResult
 } from './BiliFavoriteApi';
+import { BiliVideoActionApi, SeasonSubscribeResult } from './BiliVideoActionApi';
 import {
   BiliMessageApi,
   MessageFeedFetchResult,
@@ -64,10 +67,13 @@ export {
 export {
   BangumiFollowPageResult,
   BiliFavoriteApi,
+  CollectedFolderItem,
+  CollectedFoldersPageResult,
   FavFolderPageResult,
   FavFoldersResult,
   HistoryPageResult
 } from './BiliFavoriteApi';
+export { SeasonSubscribeResult } from './BiliVideoActionApi';
 export {
   BiliMessageApi,
   MessageFeedFetchResult,
@@ -711,6 +717,44 @@ export class BiliUserApi {
     copyOnly: boolean = false
   ): Promise<boolean> {
     return await BiliFavoriteApi.batchMoveFavResources(srcMediaId, tarMediaId, aids, copyOnly);
+  }
+
+  static async fetchCollectedFoldersPage(
+    mid: number,
+    page: number = 1,
+    pageSize: number = 20
+  ): Promise<CollectedFoldersPageResult> {
+    return await BiliFavoriteApi.fetchCollectedFoldersPage(mid, page, pageSize);
+  }
+
+  static async checkSeasonSubscribedInCollectedList(
+    mid: number,
+    seasonId: number,
+    maxPages: number = 5
+  ): Promise<boolean | null> {
+    return await BiliFavoriteApi.checkSeasonSubscribedInCollectedList(mid, seasonId, maxPages);
+  }
+
+  static async unfavCollectedFolder(mediaId: number): Promise<boolean> {
+    return await BiliFavoriteApi.unfavCollectedFolder(mediaId);
+  }
+
+  static async subscribeSeasonDetailed(
+    seasonId: number,
+    subscribe: boolean,
+    bvid: string = '',
+    ownerMid: number = 0
+  ): Promise<SeasonSubscribeResult> {
+    return await BiliVideoActionApi.subscribeSeasonDetailed(seasonId, subscribe, bvid, ownerMid);
+  }
+
+  static async subscribeSeason(
+    seasonId: number,
+    subscribe: boolean,
+    bvid: string = '',
+    ownerMid: number = 0
+  ): Promise<boolean> {
+    return await BiliVideoActionApi.subscribeSeason(seasonId, subscribe, bvid, ownerMid);
   }
 
   // ===================== Domain Delegates: Messages & Whispers =====================

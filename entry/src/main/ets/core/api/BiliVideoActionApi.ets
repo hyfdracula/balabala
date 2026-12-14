@@ -12,6 +12,14 @@ import {
   asObj,
   asStr
 } from './BiliApiJson';
+import {
+  SeasonSubscribeResult,
+  isSeasonSubscribeIdempotentSuccess,
+  mapSeasonSubscribeErrorMessage,
+  sharedSeasonSubscribeCache
+} from './SeasonSubscribeHelper';
+
+export { SeasonSubscribeResult } from './SeasonSubscribeHelper';
 
 export interface DealFavoriteResult {
   ok: boolean;
@@ -26,6 +34,8 @@ export interface VideoRelationState {
   dislike: boolean;
   attention?: boolean;
   hasAttention?: boolean;
+  seasonFav?: boolean;
+  hasSeasonFav?: boolean;
 }
 
 export interface VideoActionResult {
@@ -165,7 +175,13 @@ export class BiliVideoActionApi {
       return null;
     }
     await BiliHttp.ensureBuvid();
-    const params: Record<string, string> = cleanBv !== '' ? { 'bvid': cleanBv } : { 'aid': String(cleanAid) };
+    const params: Record<string, string> = {};
+    if (cleanBv !== '') {
+      params['bvid'] = cleanBv;
+    }
+    if (cleanAid > 0) {
+      params['aid'] = String(cleanAid);
+    }
     const res: HttpJsonResult = await BiliHttp.getJson(
       BILI_API_BASE + '/x/web-interface/archive/relation',
       params,
@@ -179,13 +195,16 @@ export class BiliVideoActionApi {
       return null;
     }
     const hasAttention: boolean = data['attention'] !== undefined && data['attention'] !== null;
+    const hasSeasonFav: boolean = data['season_fav'] !== undefined && data['season_fav'] !== null;
     return {
       like: data['like'] === true || asNum(data['like']) === 1,
       coin: Math.max(0, Math.floor(asNum(data['coin']))),
       favorite: data['favorite'] === true || asNum(data['favorite']) === 1,
       dislike: data['dislike'] === true || asNum(data['dislike']) === 1,
       attention: data['attention'] === true || asNum(data['attention']) === 1,
-      hasAttention: hasAttention
+      hasAttention: hasAttention,
+      seasonFav: data['season_fav'] === true || asNum(data['season_fav']) === 1,
+      hasSeasonFav: hasSeasonFav
     };
   }
 
@@ -500,6 +519,102 @@ export class BiliVideoActionApi {
     delMediaIds: number[]
   ): Promise<boolean> {
     const res: DealFavoriteResult = await BiliVideoActionApi.dealFavoriteFoldersDetailed(aid, addMediaIds, delMediaIds);
+    return res.ok;
+  }
+
+  /** 订阅 / 取消订阅 UP 主视频合集（UGC season：POST /x/v3/fav/season/fav | /unfav） */
+  static async subscribeSeasonDetailed(
+    seasonId: number,
+    subscribe: boolean,
+    bvid: string = '',
+    ownerMid: number = 0
+  ): Promise<SeasonSubscribeResult> {
+    if (!BiliHttp.hasLoginCookie()) {
+      return {
+        ok: false,
+        code: -101,
+        subscribed: !subscribe,
+        alreadySynced: false,
+        message: '请先登录 B 站账号后再订阅合集'
+      };
+    }
+    const csrf: string = BiliHttp.csrfToken();
+    if (csrf === '') {
+      return {
+        ok: false,
+        code: -111,
+        subscribed: !subscribe,
+        alreadySynced: false,
+        message: '登录校验失效，请重新登录'
+      };
+    }
+    const cleanSid: number = Math.floor(seasonId);
+    if (!Number.isFinite(cleanSid) || cleanSid <= 0) {
+      return {
+        ok: false,
+        code: -400,
+        subscribed: !subscribe,
+        alreadySynced: false,
+        message: '未找到有效合集信息'
+      };
+    }
+    await BiliHttp.ensureBuvid();
+    const cleanBv: string = bvid.trim();
+    const cleanOwner: number = Math.floor(ownerMid);
+    const referer: string = cleanBv !== ''
+      ? ('https://www.bilibili.com/video/' + cleanBv + '/')
+      : (cleanOwner > 0 ? ('https://space.bilibili.com/' + String(cleanOwner) + '/') : 'https://www.bilibili.com/');
+    const headers: Record<string, string> = {
+      'origin': 'https://www.bilibili.com',
+      'referer': referer
+    };
+    const path: string = subscribe ? '/x/v3/fav/season/fav' : '/x/v3/fav/season/unfav';
+    const res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_API_BASE + path,
+      {
+        'platform': 'web',
+        'season_id': String(cleanSid),
+        'csrf': csrf
+      },
+      undefined,
+      headers
+    );
+    const idempotent: boolean = !res.ok && isSeasonSubscribeIdempotentSuccess(subscribe, res.code);
+    if (res.ok || idempotent) {
+      const myMid: number = BiliHttp.cookieMid();
+      if (myMid > 0) {
+        sharedSeasonSubscribeCache.rememberUserAction(myMid, cleanSid, subscribe);
+      }
+      if (idempotent) {
+        DiagLog.record('SEASON_SUB', 'idempotent sid=' + String(cleanSid) + ' sub=' + (subscribe ? '1' : '0') + ' code=' + String(res.code));
+      }
+      return {
+        ok: true,
+        code: res.ok ? 0 : res.code,
+        subscribed: subscribe,
+        alreadySynced: idempotent,
+        message: ''
+      };
+    }
+    const errMsg: string = mapSeasonSubscribeErrorMessage(res.code, res.statusCode, res.message, subscribe);
+    DiagLog.record('SEASON_SUB', 'fail sid=' + String(cleanSid) + ' sub=' + (subscribe ? '1' : '0') +
+      ' http=' + String(res.statusCode) + ' code=' + String(res.code) + ' msg=' + errMsg);
+    return {
+      ok: false,
+      code: res.code,
+      subscribed: !subscribe,
+      alreadySynced: false,
+      message: errMsg
+    };
+  }
+
+  static async subscribeSeason(
+    seasonId: number,
+    subscribe: boolean,
+    bvid: string = '',
+    ownerMid: number = 0
+  ): Promise<boolean> {
+    const res: SeasonSubscribeResult = await BiliVideoActionApi.subscribeSeasonDetailed(seasonId, subscribe, bvid, ownerMid);
     return res.ok;
   }
 

@@ -83,6 +83,7 @@ export interface FavDetailRouteParam {
   title: string;
   cover: string;
   mediaCount: number;
+  readOnly?: boolean;
 }
 
 export interface OfflineHubRouteParam {
@@ -424,6 +425,7 @@ export interface VideoDetailModel {
   seasonId?: number;
   seasonTitle?: string;
   seasonEpisodes?: VideoSeasonEpisode[];
+  seasonFavCount?: number;
   tags?: string[];
   isBangumi?: boolean;
   epId?: number;
@@ -650,6 +652,14 @@ export interface InAppPipPayload {
   videoWidth?: number;
   videoHeight?: number;
   is360?: boolean;
+  pages?: VideoPagePart[];
+  seasonEpisodes?: VideoSeasonEpisode[];
+  seasonTitle?: string;
+  playlist?: VideoCardItem[];
+  playlistIndex?: number;
+  related?: VideoCardItem[];
+  history?: VideoCardItem[];
+  playLoopMode?: string;
 }
 
 export interface EmoteItem {

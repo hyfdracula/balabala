@@ -1,0 +1,1564 @@
+import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
+import { FloatingBarSpec } from '../../common/Chrome';
+import { Haptics } from '../../common/Haptics';
+import { Mat } from '../../common/Mat';
+import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
+import { Toast } from '../../common/Toast';
+import { Tokens } from '../../common/Tokens';
+import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
+import {
+  BottomRowOrderMode,
+  ControlSlotPlacement,
+  DanmakuCountPlacement,
+  FLOAT_CLOCK_EDGE_AUTO,
+  FLOAT_CLOCK_EDGE_MAX,
+  FLOAT_CLOCK_EDGE_MIN,
+  FS_BOTTOM_PAD_MAX,
+  FS_BOTTOM_PAD_MIN,
+  FS_BOTTOM_SIDE_AUTO,
+  FS_SIDE_PAD_DEFAULT,
+  FS_SIDE_PAD_MAX,
+  FS_SIDE_PAD_MIN,
+  FS_TOP_PAD_AUTO,
+  FS_TOP_PAD_MAX,
+  FS_TOP_PAD_MIN,
+  FsClockFloatCorner,
+  FsStatusPosMode,
+  LOCK_EDGE_PAD_MAX,
+  LOCK_EDGE_PAD_MIN,
+  LOCK_POS_Y_MAX,
+  LOCK_POS_Y_MIN,
+  LockBtnSideMode,
+  OnlinePillPosMode,
+  PORTRAIT_FS_TOP_OFFSET_MAX,
+  PORTRAIT_FS_TOP_OFFSET_MIN,
+  PlayerControlLayoutConfig,
+  PlayerLayoutPresetId,
+  PlayerLayoutPresetSpec,
+  ResolvedPlayerControlSlots,
+  SPONSOR_POS_Y_MAX,
+  SPONSOR_POS_Y_MIN,
+  buildPlayerLayoutPreset,
+  clonePlayerControlLayout,
+  defaultPlayerControlLayout,
+  detectPlayerLayoutPreset,
+  resolveFsStatusPlacement,
+  resolveLockButtonVisibility,
+  resolveOnlinePillPlacement,
+  resolvePlayerControlSlots
+} from '../player/PlayerControlLayout';
+import { makeSettingsAnchorParam } from './SettingsRegistry';
+import {
+  SettingsDivider,
+  SettingsGroupTitle,
+  SettingsHeader,
+  SettingsLinkRow,
+  SettingsToggleRow,
+  settingsCardBorder
+} from './SettingsWidgets';
+
+interface ChipOption {
+  id: string;
+  label: string;
+}
+
+@Component
+struct PlayerLayoutChipRow {
+  @Prop title: string = '';
+  @Prop subtitle: string = '';
+  @Prop options: ChipOption[] = [];
+  @Prop selected: string = '';
+  @Prop idPrefix: string = '';
+  onPick: (id: string) => void = () => {};
+
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+
+  build() {
+    Column({ space: 8 }) {
+      Column({ space: 2 }) {
+        Text(this.title)
+          .fontSize(Tokens.fsBody)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.fg)
+        if (this.subtitle !== '') {
+          Text(this.subtitle)
+            .fontSize(11.5)
+            .fontColor(Tokens.dim2)
+        }
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+
+      Flex({ wrap: FlexWrap.Wrap }) {
+        ForEach(this.options, (opt: ChipOption) => {
+          Text(opt.label)
+            .id(this.idPrefix + '_' + opt.id)
+            .fontSize(12)
+            .fontWeight(this.selected === opt.id ? FontWeight.Bold : FontWeight.Medium)
+            .fontColor(this.selected === opt.id ? Tokens.accentInk : Tokens.fg)
+            .padding({ left: 11, right: 11, top: 6, bottom: 6 })
+            .margin({ right: 8, bottom: 6 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(this.selected === opt.id ? Tokens.accent : Tokens.surface2)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .onClick(() => {
+              Haptics.tick();
+              this.onPick(opt.id);
+            })
+        }, (opt: ChipOption) => this.idPrefix + '_' + opt.id + '_' + (this.selected === opt.id ? '1' : '0'))
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: 12, bottom: 8 })
+  }
+}
+
+const SECTION_TABS: SegmentOption[] = [
+  { id: 'bars', label: '顶底栏' },
+  { id: 'slots', label: '按钮栏位' },
+  { id: 'side', label: '锁屏浮标' },
+  { id: 'status', label: '状态人数' }
+];
+
+const PRESET_IDS: PlayerLayoutPresetId[] = ['default', 'compact_top', 'one_hand', 'classic_top'];
+
+const SLOT_4_OPTS: ChipOption[] = [
+  { id: 'auto', label: '自动' },
+  { id: 'top', label: '顶栏' },
+  { id: 'bottom', label: '底栏' },
+  { id: 'hidden', label: '收纳' }
+];
+
+const DM_COUNT_OPTS: ChipOption[] = [
+  { id: 'auto', label: '自动' },
+  { id: 'top', label: '顶栏' },
+  { id: 'hidden', label: '隐藏' }
+];
+
+const BOTTOM_ORDER_OPTS: ChipOption[] = [
+  { id: 'progress_top', label: '进度条在上' },
+  { id: 'actions_top', label: '操作栏在上' }
+];
+
+const CTRL_STYLE_OPTS: ChipOption[] = [
+  { id: 'clean', label: '简洁顶栏' },
+  { id: 'classic', label: '经典顶栏' }
+];
+
+const LOCK_SIDE_OPTS: ChipOption[] = [
+  { id: 'auto', label: '跟随旧项' },
+  { id: 'left', label: '仅左侧' },
+  { id: 'right', label: '仅右侧' },
+  { id: 'both', label: '两侧显示' }
+];
+
+const SPONSOR_SIDE_OPTS: ChipOption[] = [
+  { id: 'left', label: '画面左侧' },
+  { id: 'right', label: '画面右侧' }
+];
+
+const FS_STATUS_POS_OPTS: ChipOption[] = [
+  { id: 'auto', label: '自动' },
+  { id: 'top_inline', label: '顶栏行内' },
+  { id: 'top_second_right', label: '顶栏二行右' },
+  { id: 'top_second_left', label: '顶栏二行左' },
+  { id: 'bottom_right', label: '底栏右上方' },
+  { id: 'bottom_left', label: '底栏左上方' }
+];
+
+const FLOAT_CORNER_OPTS: ChipOption[] = [
+  { id: 'top_right', label: '右上角' },
+  { id: 'top_left', label: '左上角' },
+  { id: 'bottom_right', label: '右下角' },
+  { id: 'bottom_left', label: '左下角' }
+];
+
+const ONLINE_POS_OPTS: ChipOption[] = [
+  { id: 'auto', label: '自动' },
+  { id: 'top_inline', label: '顶栏行内' },
+  { id: 'top_second_left', label: '顶栏二行左' },
+  { id: 'top_second_right', label: '顶栏二行右' },
+  { id: 'hidden', label: '隐藏' }
+];
+
+/**
+ * 播放界面各控件位置高自由度自定义页：
+ * - 顶部内嵌可交互横屏全屏实时预览画布（支持直接在画面内上下拖动顶栏、底栏、锁屏键与跳过胶囊，点选联动切换分组）；
+ * - 4 套场景预设（默认均衡 / 贴顶紧凑 / 单手低位 / 经典贴顶）一键切换与一键恢复默认；
+ * - 精细调节顶栏距顶/左右边距、竖屏全屏顶栏偏移、底栏距底/左右边距/双行顺序、按钮顶/底/收纳自由分配、
+ *   锁屏键方位与高度、全屏状态胶囊与常驻浮标四角、同时在看与空降跳过位置。
+ */
+@Component
+export struct SettingsPlayerLayoutPage {
+  @Consume('stack') stack: NavPathStack;
+  @Prop anchorId: string = '';
+
+  @StorageLink('topInset') topInset: number = 40;
+  @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('sysStatusBarVp') sysStatusBarVp: number = 38;
+  @StorageLink('winWidthVp') winWidthVp: number = 390;
+  @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('playbackRev') @Watch('onPlaybackRev') playbackRev: number = 0;
+
+  @State private cfg: AppSettings = PrefsStore.settings();
+  @State private activeTab: string = 'bars';
+  @State private selectedZone: string = 'top'; // 'top' | 'bottom' | 'lock' | 'status' | 'sponsor'
+  @State private canvasW: number = 340;
+  @State private canvasH: number = 192;
+
+  private lastPlaybackRev: number = -1;
+  private dragStartVal: number = 0;
+
+  aboutToAppear(): void {
+    this.syncFromStore();
+    if (this.anchorId === 'slots' || this.anchorId === 'side' || this.anchorId === 'status' || this.anchorId === 'bars') {
+      this.activeTab = this.anchorId;
+    }
+  }
+
+  private syncFromStore(): void {
+    this.cfg = PrefsStore.settings();
+    this.lastPlaybackRev = this.playbackRev;
+  }
+
+  private onPlaybackRev(): void {
+    if (this.playbackRev === this.lastPlaybackRev) {
+      return;
+    }
+    this.syncFromStore();
+  }
+
+  private save(mutator: (c: AppSettings) => void): void {
+    const next: AppSettings = PrefsStore.settings();
+    next.playerLayout = clonePlayerControlLayout(next.playerLayout);
+    mutator(next);
+    PrefsStore.saveSettings(next);
+    this.lastPlaybackRev = AppStorage.get<number>('playbackRev') ?? this.playbackRev;
+    this.cfg = PrefsStore.settings();
+  }
+
+  private mutateLayout(mutator: (l: PlayerControlLayoutConfig) => void): void {
+    this.save((c: AppSettings) => {
+      mutator(c.playerLayout);
+    });
+  }
+
+  private layout(): PlayerControlLayoutConfig {
+    return this.cfg.playerLayout;
+  }
+
+  private autoLandscapeTopVp(): number {
+    const raw: number = this.sysStatusBarVp > 0 ? this.sysStatusBarVp : this.topInset;
+    return Math.max(34, Math.min(54, Math.ceil(raw))) + 4;
+  }
+
+  private effectiveLandscapeTopVp(): number {
+    const l: PlayerControlLayoutConfig = this.layout();
+    return l.fsTopBarPadVp >= 0 ? l.fsTopBarPadVp : this.autoLandscapeTopVp();
+  }
+
+  private effectiveBottomSideVp(): number {
+    const l: PlayerControlLayoutConfig = this.layout();
+    return l.fsBottomSidePadVp >= 0 ? l.fsBottomSidePadVp : FS_SIDE_PAD_DEFAULT;
+  }
+
+  private previewScaleY(): number {
+    return Math.max(0.35, Math.min(0.85, this.canvasH / 380));
+  }
+
+  private previewScaleX(): number {
+    return Math.max(0.35, Math.min(0.85, this.canvasW / 800));
+  }
+
+  private previewSlots(): ResolvedPlayerControlSlots {
+    const isClean: boolean = this.cfg.playerControlBarStyle !== 'classic';
+    return resolvePlayerControlSlots(this.layout(), {
+      isFullscreen: true,
+      isWideSplit: false,
+      isLive: false,
+      stageW: 820,
+      isCleanStyle: isClean,
+      hasDanmaku: true,
+      canSwitchEpisode: false,
+      subtitleEnabled: this.cfg.playerSubtitleBtnMode !== 'off',
+      subtitleInTopDefault: !isClean && this.cfg.playerSubtitleBtnMode !== 'off',
+      vrModeActive: false,
+      isCasting: false
+    });
+  }
+
+  private applyPreset(presetId: PlayerLayoutPresetId): void {
+    const spec: PlayerLayoutPresetSpec = buildPlayerLayoutPreset(presetId);
+    Haptics.tick();
+    this.save((c: AppSettings) => {
+      c.playerControlBarStyle = spec.controlBarStyle;
+      c.playerLayout = clonePlayerControlLayout(spec.layout);
+      if (presetId === 'one_hand') {
+        c.showFullscreenLockBtn = true;
+        c.fullscreenRightLock = true;
+      } else if (presetId === 'default') {
+        c.showFullscreenLockBtn = true;
+      }
+    });
+    Toast.ok('已应用「' + spec.title + '」布局预设');
+  }
+
+  private resetAll(): void {
+    Haptics.soft();
+    this.save((c: AppSettings) => {
+      c.playerControlBarStyle = 'clean';
+      c.playerLayout = defaultPlayerControlLayout();
+    });
+    Toast.info('已恢复默认播放界面控件位置');
+  }
+
+  @Builder
+  previewMiniPill(label: string, accent: boolean = false) {
+    Text(label)
+      .fontSize(8.5)
+      .fontWeight(FontWeight.Medium)
+      .fontColor(accent ? Tokens.accent : '#EBFFFFFF')
+      .maxLines(1)
+      .padding({ left: 5, right: 5, top: 2, bottom: 2 })
+      .borderRadius(99)
+      .backgroundColor('#7A000000')
+      .border({ width: 0.5, color: accent ? Tokens.accent : '#38FFFFFF' })
+      .flexShrink(0)
+  }
+
+  @Builder
+  previewInteractiveCanvas() {
+    Column({ space: 8 }) {
+      Row({ space: 6 }) {
+        Text('横屏全屏实时预览')
+          .fontSize(Tokens.fsCaption)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(Tokens.fg)
+        Text('可上下拖动顶栏 / 底栏 / 锁屏键')
+          .fontSize(11)
+          .fontColor(Tokens.dim2)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+        Text('重置')
+          .id('player_layout_reset_btn')
+          .fontSize(11.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.accent)
+          .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.accentSoft)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+          .onClick(() => {
+            this.resetAll();
+          })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      // 模拟横屏视频画面舞台
+      Stack({ alignContent: Alignment.TopStart }) {
+        // 画面底纹与中央轻微十字参考线
+        Column()
+          .width('100%')
+          .height('100%')
+          .linearGradient({
+            angle: 135,
+            colors: [['#161D2B', 0.0], ['#243147', 0.52], ['#121822', 1.0]]
+          })
+
+        // 系统状态栏参考高度虚线（提示默认自动避让区）
+        Row() {
+          Text('系统状态栏区 · 约 ' + this.autoLandscapeTopVp() + 'vp')
+            .fontSize(8)
+            .fontColor('#66FFFFFF')
+            .padding({ left: 6, top: 2 })
+        }
+        .width('100%')
+        .height(Math.max(12, Math.round(this.autoLandscapeTopVp() * this.previewScaleY())))
+        .border({ width: { bottom: 0.6 }, color: '#33FFFFFF', style: BorderStyle.Dashed })
+        .alignItems(VerticalAlign.Top)
+        .hitTestBehavior(HitTestMode.None)
+
+        // 顶部控制栏（可垂直拖动）
+        Column({ space: 3 }) {
+          Row({ space: 4 }) {
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.chevron_left'))
+                .fontSize(10)
+                .fontColor(['#FFFFFF'])
+            }
+            .width(18)
+            .height(18)
+            .borderRadius(9)
+            .backgroundColor('#73000000')
+            .border({ width: 0.5, color: this.selectedZone === 'top' ? Tokens.accent : '#38FFFFFF' })
+
+            Text('示例视频标题')
+              .fontSize(9.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#FFFFFF')
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+
+            if (resolveOnlinePillPlacement(this.cfg.showOnlineWatching, true, false, this.cfg.playerControlBarStyle === 'classic', this.layout()).topInline) {
+              this.previewMiniPill('1人在看')
+            }
+            if (this.previewSlots().topDanmakuCount) {
+              this.previewMiniPill('165弹幕')
+            }
+            if (this.previewSlots().topDanmakuCtrl) {
+              this.previewMiniPill('弹|设', true)
+            }
+            if (this.previewSlots().topQuality) {
+              this.previewMiniPill('1080P')
+            }
+            if (this.previewSlots().topSpeed) {
+              this.previewMiniPill('1.0x')
+            }
+            if (this.previewSlots().topSubtitle) {
+              this.previewMiniPill('字幕')
+            }
+            if (this.previewSlots().topAspect) {
+              this.previewMiniPill('适应')
+            }
+            if (this.previewSlots().topCast) {
+              this.previewMiniPill('TV')
+            }
+            if (resolveFsStatusPlacement(true, this.cfg.playerControlBarStyle !== 'classic', this.layout()).topInline) {
+              this.previewMiniPill('12:00 85%')
+            }
+
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
+                .fontSize(9.5)
+                .fontColor(['#FFFFFF'])
+            }
+            .width(18)
+            .height(18)
+            .borderRadius(9)
+            .backgroundColor('#73000000')
+            .border({ width: 0.5, color: this.selectedZone === 'top' ? Tokens.accent : '#38FFFFFF' })
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          // 顶栏第二行（在看人数 / 状态信息）
+          if (resolveOnlinePillPlacement(this.cfg.showOnlineWatching, true, false, this.cfg.playerControlBarStyle === 'classic', this.layout()).topSecondLeft ||
+            resolveOnlinePillPlacement(this.cfg.showOnlineWatching, true, false, this.cfg.playerControlBarStyle === 'classic', this.layout()).topSecondRight ||
+            resolveFsStatusPlacement(true, this.cfg.playerControlBarStyle !== 'classic', this.layout()).topSecondLeft ||
+            resolveFsStatusPlacement(true, this.cfg.playerControlBarStyle !== 'classic', this.layout()).topSecondRight) {
+            Row({ space: 4 }) {
+              if (resolveOnlinePillPlacement(this.cfg.showOnlineWatching, true, false, this.cfg.playerControlBarStyle === 'classic', this.layout()).topSecondLeft) {
+                this.previewMiniPill('1人在看')
+              }
+              if (resolveFsStatusPlacement(true, this.cfg.playerControlBarStyle !== 'classic', this.layout()).topSecondLeft) {
+                this.previewMiniPill('12:00 85%')
+              }
+              Blank()
+              if (resolveOnlinePillPlacement(this.cfg.showOnlineWatching, true, false, this.cfg.playerControlBarStyle === 'classic', this.layout()).topSecondRight) {
+                this.previewMiniPill('1人在看')
+              }
+              if (resolveFsStatusPlacement(true, this.cfg.playerControlBarStyle !== 'classic', this.layout()).topSecondRight) {
+                this.previewMiniPill('12:00 85%')
+              }
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+          }
+        }
+        .id('player_layout_preview_topbar')
+        .width('100%')
+        .padding({
+          left: Math.max(4, Math.round(this.layout().fsTopSidePadVp * this.previewScaleX())),
+          right: Math.max(4, Math.round(this.layout().fsTopSidePadVp * this.previewScaleX())),
+          top: 3,
+          bottom: 3
+        })
+        .border({
+          width: this.selectedZone === 'top' ? 1 : 0,
+          color: Tokens.accent
+        })
+        .borderRadius(6)
+        .position({ x: 0, y: Math.max(2, Math.round(this.effectiveLandscapeTopVp() * this.previewScaleY())) })
+        .onClick(() => {
+          this.selectedZone = 'top';
+          this.activeTab = 'bars';
+        })
+        .gesture(
+          PanGesture({ direction: PanDirection.Vertical, distance: 2 })
+            .onActionStart(() => {
+              this.selectedZone = 'top';
+              this.dragStartVal = this.effectiveLandscapeTopVp();
+            })
+            .onActionUpdate((ev: GestureEvent) => {
+              const deltaVp: number = ev.offsetY / this.previewScaleY();
+              const nextVp: number = Math.max(FS_TOP_PAD_MIN, Math.min(FS_TOP_PAD_MAX, Math.round(this.dragStartVal + deltaVp)));
+              if (nextVp !== this.layout().fsTopBarPadVp) {
+                this.mutateLayout((l: PlayerControlLayoutConfig) => {
+                  l.fsTopBarPadVp = nextVp;
+                });
+              }
+            })
+            .onActionEnd(() => {
+              Haptics.tick();
+            })
+        )
+
+        // 左/右锁屏键（可垂直拖动）
+        if (resolveLockButtonVisibility(this.cfg.showFullscreenLockBtn, this.cfg.fullscreenRightLock, this.layout().lockBtnSide).showLeft) {
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.lock_open'))
+              .fontSize(10.5)
+              .fontColor(['#FFFFFF'])
+          }
+          .id('player_layout_preview_lock_left')
+          .width(22)
+          .height(22)
+          .borderRadius(11)
+          .backgroundColor('#80000000')
+          .border({ width: this.selectedZone === 'lock' ? 1.2 : 0.6, color: this.selectedZone === 'lock' ? Tokens.accent : '#4DFFFFFF' })
+          .position({
+            x: Math.max(3, Math.round(this.layout().lockBtnEdgePadVp * this.previewScaleX())),
+            y: this.layout().lockBtnPosY + '%'
+          })
+          .translate({ y: -11 })
+          .onClick(() => {
+            this.selectedZone = 'lock';
+            this.activeTab = 'side';
+          })
+          .gesture(
+            PanGesture({ direction: PanDirection.Vertical, distance: 2 })
+              .onActionStart(() => {
+                this.selectedZone = 'lock';
+                this.dragStartVal = this.layout().lockBtnPosY;
+              })
+              .onActionUpdate((ev: GestureEvent) => {
+                const deltaPct: number = (ev.offsetY / Math.max(80, this.canvasH)) * 100;
+                const nextPct: number = Math.max(LOCK_POS_Y_MIN, Math.min(LOCK_POS_Y_MAX, Math.round(this.dragStartVal + deltaPct)));
+                if (nextPct !== this.layout().lockBtnPosY) {
+                  this.mutateLayout((l: PlayerControlLayoutConfig) => {
+                    l.lockBtnPosY = nextPct;
+                  });
+                }
+              })
+              .onActionEnd(() => {
+                Haptics.tick();
+              })
+          )
+        }
+
+        if (resolveLockButtonVisibility(this.cfg.showFullscreenLockBtn, this.cfg.fullscreenRightLock, this.layout().lockBtnSide).showRight) {
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.lock_open'))
+              .fontSize(10.5)
+              .fontColor(['#FFFFFF'])
+          }
+          .id('player_layout_preview_lock_right')
+          .width(22)
+          .height(22)
+          .borderRadius(11)
+          .backgroundColor('#80000000')
+          .border({ width: this.selectedZone === 'lock' ? 1.2 : 0.6, color: this.selectedZone === 'lock' ? Tokens.accent : '#4DFFFFFF' })
+          .position({
+            x: '100%',
+            y: this.layout().lockBtnPosY + '%'
+          })
+          .translate({
+            x: -(22 + Math.max(3, Math.round(this.layout().lockBtnEdgePadVp * this.previewScaleX()))),
+            y: -11
+          })
+          .onClick(() => {
+            this.selectedZone = 'lock';
+            this.activeTab = 'side';
+          })
+          .gesture(
+            PanGesture({ direction: PanDirection.Vertical, distance: 2 })
+              .onActionStart(() => {
+                this.selectedZone = 'lock';
+                this.dragStartVal = this.layout().lockBtnPosY;
+              })
+              .onActionUpdate((ev: GestureEvent) => {
+                const deltaPct: number = (ev.offsetY / Math.max(80, this.canvasH)) * 100;
+                const nextPct: number = Math.max(LOCK_POS_Y_MIN, Math.min(LOCK_POS_Y_MAX, Math.round(this.dragStartVal + deltaPct)));
+                if (nextPct !== this.layout().lockBtnPosY) {
+                  this.mutateLayout((l: PlayerControlLayoutConfig) => {
+                    l.lockBtnPosY = nextPct;
+                  });
+                }
+              })
+              .onActionEnd(() => {
+                Haptics.tick();
+              })
+          )
+        }
+
+        // 空降跳过胶囊示意（点击切换至锁屏浮标页）
+        Row() {
+          Text('跳过广告')
+            .fontSize(8)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#FFFFFF')
+            .padding({ left: 6, right: 6, top: 2.5, bottom: 2.5 })
+            .borderRadius(99)
+            .backgroundColor('#CC10B981')
+            .border({ width: this.selectedZone === 'sponsor' ? 1 : 0, color: '#FFFFFF' })
+            .onClick(() => {
+              this.selectedZone = 'sponsor';
+              this.activeTab = 'side';
+            })
+        }
+        .width('100%')
+        .justifyContent(this.layout().sponsorPillSide === 'right' ? FlexAlign.End : FlexAlign.Start)
+        .padding({ left: 8, right: 8 })
+        .position({ x: 0, y: this.layout().sponsorPillPosY + '%' })
+        .translate({ y: -9 })
+        .hitTestBehavior(HitTestMode.Transparent)
+
+        // 底部控制栏（可垂直拖动）
+        Column({ space: 3 }) {
+          if (resolveFsStatusPlacement(true, this.cfg.playerControlBarStyle !== 'classic', this.layout()).bottomLeft ||
+            resolveFsStatusPlacement(true, this.cfg.playerControlBarStyle !== 'classic', this.layout()).bottomRight) {
+            Row() {
+              if (resolveFsStatusPlacement(true, this.cfg.playerControlBarStyle !== 'classic', this.layout()).bottomLeft) {
+                this.previewMiniPill('12:00 85%')
+              }
+              Blank()
+              if (resolveFsStatusPlacement(true, this.cfg.playerControlBarStyle !== 'classic', this.layout()).bottomRight) {
+                this.previewMiniPill('12:00 85%')
+              }
+            }
+            .width('100%')
+          }
+
+          if (this.previewSlots().useTwoRowBottomBar) {
+            if (this.layout().fsBottomRowOrder === 'progress_top') {
+              this.previewProgressRow()
+              this.previewBottomActionRow()
+            } else {
+              this.previewBottomActionRow()
+              this.previewProgressRow()
+            }
+          } else {
+            Row({ space: 5 }) {
+              SymbolGlyph($r('sys.symbol.pause_fill')).fontSize(10).fontColor(['#FFFFFF'])
+              this.previewMiniPill('发弹幕')
+              Row() {
+                Row().width('48%').height(2.5).borderRadius(1.5).backgroundColor(Tokens.accent)
+              }
+              .layoutWeight(1)
+              .height(2.5)
+              .borderRadius(1.5)
+              .backgroundColor('#4DFFFFFF')
+              SymbolGlyph($r('sys.symbol.arrow_down_right_and_arrow_up_left')).fontSize(10).fontColor(['#FFFFFF'])
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+          }
+        }
+        .id('player_layout_preview_bottombar')
+        .width('100%')
+        .padding({
+          left: Math.max(4, Math.round(this.effectiveBottomSideVp() * this.previewScaleX())),
+          right: Math.max(4, Math.round(this.effectiveBottomSideVp() * this.previewScaleX())),
+          top: 3,
+          bottom: 3
+        })
+        .border({
+          width: this.selectedZone === 'bottom' ? 1 : 0,
+          color: Tokens.accent
+        })
+        .borderRadius(6)
+        .position({ x: 0, y: '100%' })
+        .translate({
+          y: -(Math.max(2, Math.round(this.layout().fsBottomPadVp * this.previewScaleY())) +
+            (this.previewSlots().useTwoRowBottomBar ? 38 : 22) +
+            ((resolveFsStatusPlacement(true, this.cfg.playerControlBarStyle !== 'classic', this.layout()).bottomLeft ||
+              resolveFsStatusPlacement(true, this.cfg.playerControlBarStyle !== 'classic', this.layout()).bottomRight) ? 16 : 0))
+        })
+        .onClick(() => {
+          this.selectedZone = 'bottom';
+          this.activeTab = 'bars';
+        })
+        .gesture(
+          PanGesture({ direction: PanDirection.Vertical, distance: 2 })
+            .onActionStart(() => {
+              this.selectedZone = 'bottom';
+              this.dragStartVal = this.layout().fsBottomPadVp;
+            })
+            .onActionUpdate((ev: GestureEvent) => {
+              const deltaVp: number = -ev.offsetY / this.previewScaleY();
+              const nextVp: number = Math.max(FS_BOTTOM_PAD_MIN, Math.min(FS_BOTTOM_PAD_MAX, Math.round(this.dragStartVal + deltaVp)));
+              if (nextVp !== this.layout().fsBottomPadVp) {
+                this.mutateLayout((l: PlayerControlLayoutConfig) => {
+                  l.fsBottomPadVp = nextVp;
+                });
+              }
+            })
+            .onActionEnd(() => {
+              Haptics.tick();
+            })
+        )
+      }
+      .width('100%')
+      .height(196)
+      .borderRadius(Tokens.rLg)
+      .clip(true)
+      .border({ width: 0.8, color: Tokens.lineSoft })
+      .onAreaChange((_o: Area, n: Area) => {
+        const w: number = Number(n.width);
+        const h: number = Number(n.height);
+        if (Number.isFinite(w) && w > 120) {
+          this.canvasW = w;
+        }
+        if (Number.isFinite(h) && h > 80) {
+          this.canvasH = h;
+        }
+      })
+
+      // 实时数值状态条
+      Row({ space: 6 }) {
+        Text('顶栏 ' + (this.layout().fsTopBarPadVp < 0 ? ('自动 ' + this.autoLandscapeTopVp() + 'vp') : (this.layout().fsTopBarPadVp + 'vp')))
+          .fontSize(11)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.selectedZone === 'top' ? Tokens.accent : Tokens.dim)
+          .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(this.selectedZone === 'top' ? Tokens.accentSoft : Tokens.surface2)
+          .onClick(() => { this.selectedZone = 'top'; this.activeTab = 'bars'; })
+
+        Text('底栏 ' + this.layout().fsBottomPadVp + 'vp')
+          .fontSize(11)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.selectedZone === 'bottom' ? Tokens.accent : Tokens.dim)
+          .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(this.selectedZone === 'bottom' ? Tokens.accentSoft : Tokens.surface2)
+          .onClick(() => { this.selectedZone = 'bottom'; this.activeTab = 'bars'; })
+
+        Text('锁屏 ' + this.layout().lockBtnPosY + '%')
+          .fontSize(11)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.selectedZone === 'lock' ? Tokens.accent : Tokens.dim)
+          .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(this.selectedZone === 'lock' ? Tokens.accentSoft : Tokens.surface2)
+          .onClick(() => { this.selectedZone = 'lock'; this.activeTab = 'side'; })
+
+        Blank()
+
+        Text(this.cfg.playerControlBarStyle === 'classic' ? '经典顶栏' : '简洁顶栏')
+          .fontSize(11)
+          .fontColor(Tokens.dim2)
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+    }
+    .width('100%')
+    .padding(12)
+    .borderRadius(Tokens.rLg)
+    .backgroundColor(Mat.cardBg(this.hdsOn))
+    .border(settingsCardBorder(this.hdsOn, false))
+  }
+
+  @Builder
+  previewProgressRow() {
+    Row({ space: 4 }) {
+      Text('03:42').fontSize(8).fontColor('#E6FFFFFF')
+      Row() {
+        Row().width('56%').height(2.5).borderRadius(1.5).backgroundColor(Tokens.accent)
+      }
+      .layoutWeight(1)
+      .height(2.5)
+      .borderRadius(1.5)
+      .backgroundColor('#4DFFFFFF')
+      Text('04:40').fontSize(8).fontColor('#B3FFFFFF')
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  previewBottomActionRow() {
+    Row({ space: 4 }) {
+      SymbolGlyph($r('sys.symbol.pause_fill')).fontSize(10).fontColor(['#FFFFFF'])
+      if (this.previewSlots().bottomMergedDanmaku) {
+        this.previewMiniPill('弹|设|发', true)
+      } else if (this.previewSlots().bottomSendDmOnly) {
+        this.previewMiniPill('发弹幕')
+      }
+      Blank()
+      if (this.previewSlots().bottomQuality) {
+        this.previewMiniPill('1080P')
+      }
+      if (this.previewSlots().bottomSpeed) {
+        this.previewMiniPill('1.0x')
+      }
+      if (this.previewSlots().bottomSubtitle) {
+        this.previewMiniPill('字幕')
+      }
+      if (this.previewSlots().bottomAspect) {
+        this.previewMiniPill('适应')
+      }
+      if (this.previewSlots().bottomCast) {
+        this.previewMiniPill('TV')
+      }
+      SymbolGlyph($r('sys.symbol.arrow_down_right_and_arrow_up_left')).fontSize(10).fontColor(['#FFFFFF'])
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  presetsGridCard() {
+    Column({ space: 8 }) {
+      Text('快捷场景预设')
+        .fontSize(Tokens.fsCaption)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(Tokens.dim)
+        .width('100%')
+        .padding({ left: 2 })
+
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
+        ForEach(PRESET_IDS, (pid: PlayerLayoutPresetId) => {
+          Column({ space: 3 }) {
+            Row({ space: 4 }) {
+              Text(buildPlayerLayoutPreset(pid).title)
+                .fontSize(13)
+                .fontWeight(detectPlayerLayoutPreset(this.layout(), this.cfg.playerControlBarStyle) === pid
+                  ? FontWeight.Bold : FontWeight.Medium)
+                .fontColor(detectPlayerLayoutPreset(this.layout(), this.cfg.playerControlBarStyle) === pid
+                  ? Tokens.accent : Tokens.fg)
+                .maxLines(1)
+              Blank()
+              if (detectPlayerLayoutPreset(this.layout(), this.cfg.playerControlBarStyle) === pid) {
+                SymbolGlyph($r('sys.symbol.checkmark'))
+                  .fontSize(12)
+                  .fontColor([Tokens.accent])
+              }
+            }
+            .width('100%')
+            Text(buildPlayerLayoutPreset(pid).desc)
+              .fontSize(10.5)
+              .fontColor(Tokens.dim2)
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%')
+          }
+          .id('player_layout_preset_' + pid)
+          .width('48.5%')
+          .padding({ left: 11, right: 11, top: 9, bottom: 9 })
+          .margin({ bottom: 8 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(detectPlayerLayoutPreset(this.layout(), this.cfg.playerControlBarStyle) === pid
+            ? Tokens.accentSoft : Mat.cardBg(this.hdsOn))
+          .border({
+            width: detectPlayerLayoutPreset(this.layout(), this.cfg.playerControlBarStyle) === pid ? 1 : 0.5,
+            color: detectPlayerLayoutPreset(this.layout(), this.cfg.playerControlBarStyle) === pid
+              ? Tokens.accent : Tokens.lineSoft
+          })
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+          .onClick(() => {
+            this.applyPreset(pid);
+          })
+        }, (pid: PlayerLayoutPresetId) => 'plp_' + pid + '_' +
+          (detectPlayerLayoutPreset(this.layout(), this.cfg.playerControlBarStyle) === pid ? '1' : '0'))
+      }
+      .width('100%')
+    }
+    .width('100%')
+  }
+
+  build() {
+    NavDestination() {
+      Scroll() {
+        Column() {
+          Column({ space: 12 }) {
+            Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
+
+          this.previewInteractiveCanvas()
+          this.presetsGridCard()
+
+          SlidingSegment({
+            options: SECTION_TABS,
+            selected: this.activeTab,
+            compact: true,
+            equalWidth: true,
+            onSelect: (id: string) => {
+              this.activeTab = id;
+            }
+          })
+
+          if (this.activeTab === 'bars') {
+            SettingsGroupTitle({ label: '顶栏空间位置' })
+            Column() {
+              // 横屏全屏顶栏距顶（解决 #400 核心入口）
+              Column({ space: 8 }) {
+                Row({ space: 8 }) {
+                  Column({ space: 2 }) {
+                    Text('横屏顶栏距顶距离')
+                      .fontSize(Tokens.fsBody)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.fg)
+                    Text(this.layout().fsTopBarPadVp < 0
+                      ? ('当前自动避让系统下拉状态栏（约 ' + this.autoLandscapeTopVp() + 'vp）；拖动滑块可上移至贴顶')
+                      : ('已自定义距顶 ' + this.layout().fsTopBarPadVp + ' vp（点右侧可恢复自动避让）'))
+                      .fontSize(11.5)
+                      .fontColor(Tokens.dim2)
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start)
+
+                  Text(this.layout().fsTopBarPadVp < 0 ? '自动避让' : (this.layout().fsTopBarPadVp + ' vp'))
+                    .id('player_layout_top_auto_btn')
+                    .fontSize(12)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.layout().fsTopBarPadVp < 0 ? Tokens.accentInk : Tokens.accent)
+                    .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(this.layout().fsTopBarPadVp < 0 ? Tokens.accent : Tokens.accentSoft)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                    .onClick(() => {
+                      Haptics.tick();
+                      this.selectedZone = 'top';
+                      this.mutateLayout((l: PlayerControlLayoutConfig) => {
+                        l.fsTopBarPadVp = l.fsTopBarPadVp < 0 ? 10 : FS_TOP_PAD_AUTO;
+                      });
+                    })
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
+
+                Slider({
+                  value: this.effectiveLandscapeTopVp(),
+                  min: FS_TOP_PAD_MIN,
+                  max: FS_TOP_PAD_MAX,
+                  step: 1
+                })
+                  .id('player_layout_top_pad_slider')
+                  .selectedColor(Tokens.accent)
+                  .onChange((v: number) => {
+                    this.selectedZone = 'top';
+                    this.mutateLayout((l: PlayerControlLayoutConfig) => {
+                      l.fsTopBarPadVp = Math.round(v);
+                    });
+                  })
+              }
+              .width('100%')
+              .padding({ left: 14, right: 14, top: 12, bottom: 10 })
+
+              SettingsDivider()
+
+              // 横屏顶栏左右内边距
+              Column({ space: 6 }) {
+                Row() {
+                  Text('横屏顶栏左右边距')
+                    .fontSize(Tokens.fsBody)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.fg)
+                  Blank()
+                  Text(this.layout().fsTopSidePadVp + ' vp')
+                    .fontSize(Tokens.fsCaption)
+                    .fontColor(Tokens.accent)
+                }
+                .width('100%')
+                Text('向内缩可避让横屏挖孔摄像头，向外扩可让标题与按钮更贴近屏幕边缘')
+                  .fontSize(11.5)
+                  .fontColor(Tokens.dim2)
+                  .width('100%')
+                Slider({
+                  value: this.layout().fsTopSidePadVp,
+                  min: FS_SIDE_PAD_MIN,
+                  max: FS_SIDE_PAD_MAX,
+                  step: 1
+                })
+                  .id('player_layout_top_side_slider')
+                  .selectedColor(Tokens.accent)
+                  .onChange((v: number) => {
+                    this.selectedZone = 'top';
+                    this.mutateLayout((l: PlayerControlLayoutConfig) => {
+                      l.fsTopSidePadVp = Math.round(v);
+                    });
+                  })
+              }
+              .width('100%')
+              .padding({ left: 14, right: 14, top: 12, bottom: 10 })
+
+              SettingsDivider()
+
+              // 竖屏全屏顶栏纵向微调
+              Column({ space: 6 }) {
+                Row() {
+                  Text('竖屏全屏顶栏上下微调')
+                    .fontSize(Tokens.fsBody)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.fg)
+                  Blank()
+                  Text((this.layout().portraitFsTopOffsetVp > 0 ? '+' : '') + this.layout().portraitFsTopOffsetVp + ' vp')
+                    .fontSize(Tokens.fsCaption)
+                    .fontColor(Tokens.accent)
+                }
+                .width('100%')
+                Text('仅影响竖屏全屏状态（默认 0vp 精准对齐状态栏下沿，竖屏半屏不受影响）')
+                  .fontSize(11.5)
+                  .fontColor(Tokens.dim2)
+                  .width('100%')
+                Slider({
+                  value: this.layout().portraitFsTopOffsetVp,
+                  min: PORTRAIT_FS_TOP_OFFSET_MIN,
+                  max: PORTRAIT_FS_TOP_OFFSET_MAX,
+                  step: 1
+                })
+                  .selectedColor(Tokens.accent)
+                  .onChange((v: number) => {
+                    this.mutateLayout((l: PlayerControlLayoutConfig) => {
+                      l.portraitFsTopOffsetVp = Math.round(v);
+                    });
+                  })
+              }
+              .width('100%')
+              .padding({ left: 14, right: 14, top: 12, bottom: 10 })
+            }
+            .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(settingsCardBorder(this.hdsOn, false))
+            .clip(true)
+
+            SettingsGroupTitle({ label: '底栏空间位置与排布' })
+            Column() {
+              Column({ space: 6 }) {
+                Row() {
+                  Text('全屏底栏距底高度')
+                    .fontSize(Tokens.fsBody)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.fg)
+                  Blank()
+                  Text(this.layout().fsBottomPadVp + ' vp')
+                    .fontSize(Tokens.fsCaption)
+                    .fontColor(Tokens.accent)
+                }
+                .width('100%')
+                Text('增大可抬高底栏避免误触底部手势条，减小可贴近底边扩大视频视野（默认 14vp）')
+                  .fontSize(11.5)
+                  .fontColor(Tokens.dim2)
+                  .width('100%')
+                Slider({
+                  value: this.layout().fsBottomPadVp,
+                  min: FS_BOTTOM_PAD_MIN,
+                  max: FS_BOTTOM_PAD_MAX,
+                  step: 1
+                })
+                  .id('player_layout_bottom_pad_slider')
+                  .selectedColor(Tokens.accent)
+                  .onChange((v: number) => {
+                    this.selectedZone = 'bottom';
+                    this.mutateLayout((l: PlayerControlLayoutConfig) => {
+                      l.fsBottomPadVp = Math.round(v);
+                    });
+                  })
+              }
+              .width('100%')
+              .padding({ left: 14, right: 14, top: 12, bottom: 10 })
+
+              SettingsDivider()
+
+              Column({ space: 6 }) {
+                Row({ space: 8 }) {
+                  Column({ space: 2 }) {
+                    Text('全屏底栏左右边距')
+                      .fontSize(Tokens.fsBody)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.fg)
+                    Text(this.layout().fsBottomSidePadVp < 0
+                      ? '当前自动避让屏幕底部圆角（横屏默认 22vp 起）'
+                      : ('已自定义左右边距 ' + this.layout().fsBottomSidePadVp + ' vp'))
+                      .fontSize(11.5)
+                      .fontColor(Tokens.dim2)
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start)
+
+                  Text(this.layout().fsBottomSidePadVp < 0 ? '自动圆角' : (this.layout().fsBottomSidePadVp + ' vp'))
+                    .fontSize(12)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.layout().fsBottomSidePadVp < 0 ? Tokens.accentInk : Tokens.accent)
+                    .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(this.layout().fsBottomSidePadVp < 0 ? Tokens.accent : Tokens.accentSoft)
+                    .onClick(() => {
+                      Haptics.tick();
+                      this.selectedZone = 'bottom';
+                      this.mutateLayout((l: PlayerControlLayoutConfig) => {
+                        l.fsBottomSidePadVp = l.fsBottomSidePadVp < 0 ? 16 : FS_BOTTOM_SIDE_AUTO;
+                      });
+                    })
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
+
+                Slider({
+                  value: this.effectiveBottomSideVp(),
+                  min: FS_SIDE_PAD_MIN,
+                  max: FS_SIDE_PAD_MAX,
+                  step: 1
+                })
+                  .selectedColor(Tokens.accent)
+                  .onChange((v: number) => {
+                    this.selectedZone = 'bottom';
+                    this.mutateLayout((l: PlayerControlLayoutConfig) => {
+                      l.fsBottomSidePadVp = Math.round(v);
+                    });
+                  })
+              }
+              .width('100%')
+              .padding({ left: 14, right: 14, top: 12, bottom: 10 })
+
+              SettingsDivider()
+
+              PlayerLayoutChipRow({
+                title: '双行底栏上下排布顺序',
+                subtitle: '控制进度条与操作按钮行谁在上方（单手党可将进度条放最底边）',
+                options: BOTTOM_ORDER_OPTS,
+                selected: this.layout().fsBottomRowOrder,
+                idPrefix: 'pl_bot_order',
+                onPick: (id: string) => {
+                  this.selectedZone = 'bottom';
+                  this.mutateLayout((l: PlayerControlLayoutConfig) => {
+                    l.fsBottomRowOrder = id === 'actions_top' ? 'actions_top' : 'progress_top';
+                  });
+                }
+              })
+
+              SettingsDivider()
+
+              PlayerLayoutChipRow({
+                title: '基础控制栏风格',
+                subtitle: '所有未单独定制的按钮均按此基础风格自动分布',
+                options: CTRL_STYLE_OPTS,
+                selected: this.cfg.playerControlBarStyle === 'classic' ? 'classic' : 'clean',
+                idPrefix: 'pl_ctrl_style',
+                onPick: (id: string) => {
+                  this.save((c: AppSettings) => {
+                    c.playerControlBarStyle = id === 'classic' ? 'classic' : 'clean';
+                  });
+                }
+              })
+            }
+            .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(settingsCardBorder(this.hdsOn, false))
+            .clip(true)
+          } else if (this.activeTab === 'slots') {
+            SettingsGroupTitle({ label: '全屏 / 宽屏按钮位置自由分配' })
+            Column() {
+              PlayerLayoutChipRow({
+                title: '弹幕开关与样式设置',
+                subtitle: '选「底栏」将与发弹幕合并为一颗胶囊，选「顶栏」还原顶栏二合一按钮',
+                options: SLOT_4_OPTS,
+                selected: this.layout().danmakuCtrlPos,
+                idPrefix: 'pl_slot_dm',
+                onPick: (id: string) => {
+                  this.mutateLayout((l: PlayerControlLayoutConfig) => { l.danmakuCtrlPos = id as ControlSlotPlacement; });
+                }
+              })
+              SettingsDivider()
+              PlayerLayoutChipRow({
+                title: '画质清晰度按钮',
+                subtitle: '选「收纳」仅在「更多」工具箱中切换画质',
+                options: SLOT_4_OPTS,
+                selected: this.layout().qualityBtnPos,
+                idPrefix: 'pl_slot_qn',
+                onPick: (id: string) => {
+                  this.mutateLayout((l: PlayerControlLayoutConfig) => { l.qualityBtnPos = id as ControlSlotPlacement; });
+                }
+              })
+              SettingsDivider()
+              PlayerLayoutChipRow({
+                title: '播放倍速按钮',
+                subtitle: '自由摆放在顶栏、底栏或收纳进「更多」',
+                options: SLOT_4_OPTS,
+                selected: this.layout().speedBtnPos,
+                idPrefix: 'pl_slot_sp',
+                onPick: (id: string) => {
+                  this.mutateLayout((l: PlayerControlLayoutConfig) => { l.speedBtnPos = id as ControlSlotPlacement; });
+                }
+              })
+              SettingsDivider()
+              PlayerLayoutChipRow({
+                title: 'AI 字幕按钮',
+                subtitle: '在字幕按钮允许显示时，决定其停留在顶栏、底栏或收纳',
+                options: SLOT_4_OPTS,
+                selected: this.layout().subtitleBtnPos,
+                idPrefix: 'pl_slot_sub',
+                onPick: (id: string) => {
+                  this.mutateLayout((l: PlayerControlLayoutConfig) => { l.subtitleBtnPos = id as ControlSlotPlacement; });
+                }
+              })
+              SettingsDivider()
+              PlayerLayoutChipRow({
+                title: '画面比例切换按钮',
+                subtitle: '可在全屏顶栏或底栏一键循环切画面比例',
+                options: SLOT_4_OPTS,
+                selected: this.layout().aspectBtnPos,
+                idPrefix: 'pl_slot_aspect',
+                onPick: (id: string) => {
+                  this.mutateLayout((l: PlayerControlLayoutConfig) => { l.aspectBtnPos = id as ControlSlotPlacement; });
+                }
+              })
+              SettingsDivider()
+              PlayerLayoutChipRow({
+                title: '投屏电视按钮',
+                subtitle: '选「收纳」时仅在投屏连接中自动亮起提示，平时不占空间',
+                options: SLOT_4_OPTS,
+                selected: this.layout().castBtnPos,
+                idPrefix: 'pl_slot_cast',
+                onPick: (id: string) => {
+                  this.mutateLayout((l: PlayerControlLayoutConfig) => { l.castBtnPos = id as ControlSlotPlacement; });
+                }
+              })
+              SettingsDivider()
+              PlayerLayoutChipRow({
+                title: '弹幕数快捷入口',
+                subtitle: '在横屏宽屏顶栏展示弹幕总数并一键打开弹幕列表',
+                options: DM_COUNT_OPTS,
+                selected: this.layout().danmakuCountPos,
+                idPrefix: 'pl_slot_dmcnt',
+                onPick: (id: string) => {
+                  this.mutateLayout((l: PlayerControlLayoutConfig) => { l.danmakuCountPos = id as DanmakuCountPlacement; });
+                }
+              })
+            }
+            .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(settingsCardBorder(this.hdsOn, false))
+            .clip(true)
+          } else if (this.activeTab === 'side') {
+            SettingsGroupTitle({ label: '全屏锁屏按钮位置' })
+            Column() {
+              SettingsToggleRow({
+                title: '全屏显示锁屏按钮',
+                subtitle: '关闭后隐藏左右防误触锁屏键',
+                isOn: this.cfg.showFullscreenLockBtn,
+                onChanged: (v: boolean) => {
+                  this.save((c: AppSettings) => { c.showFullscreenLockBtn = v; });
+                }
+              })
+              SettingsDivider()
+              PlayerLayoutChipRow({
+                title: '锁屏按钮所在侧边',
+                subtitle: '支持仅放左侧、仅放右侧或左右双侧对称',
+                options: LOCK_SIDE_OPTS,
+                selected: this.layout().lockBtnSide,
+                idPrefix: 'pl_lock_side',
+                onPick: (id: string) => {
+                  this.selectedZone = 'lock';
+                  this.save((c: AppSettings) => {
+                    c.playerLayout.lockBtnSide = id as LockBtnSideMode;
+                    if (id === 'both') {
+                      c.fullscreenRightLock = true;
+                    } else if (id === 'left') {
+                      c.fullscreenRightLock = false;
+                    }
+                  });
+                }
+              })
+              SettingsDivider()
+              Column({ space: 6 }) {
+                Row() {
+                  Text('锁屏按钮纵向位置')
+                    .fontSize(Tokens.fsBody)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.fg)
+                  Blank()
+                  Text(this.layout().lockBtnPosY + '%')
+                    .fontSize(Tokens.fsCaption)
+                    .fontColor(Tokens.accent)
+                }
+                .width('100%')
+                Text('默认 43% 居中偏上；调至 60%~75% 方便大拇指单手解锁')
+                  .fontSize(11.5)
+                  .fontColor(Tokens.dim2)
+                  .width('100%')
+                Slider({
+                  value: this.layout().lockBtnPosY,
+                  min: LOCK_POS_Y_MIN,
+                  max: LOCK_POS_Y_MAX,
+                  step: 1
+                })
+                  .id('player_layout_lock_y_slider')
+                  .selectedColor(Tokens.accent)
+                  .onChange((v: number) => {
+                    this.selectedZone = 'lock';
+                    this.mutateLayout((l: PlayerControlLayoutConfig) => {
+                      l.lockBtnPosY = Math.round(v);
+                    });
+                  })
+              }
+              .width('100%')
+              .padding({ left: 14, right: 14, top: 12, bottom: 10 })
+
+              SettingsDivider()
+              Column({ space: 6 }) {
+                Row() {
+                  Text('锁屏按钮距侧边距离')
+                    .fontSize(Tokens.fsBody)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.fg)
+                  Blank()
+                  Text(this.layout().lockBtnEdgePadVp + ' vp')
+                    .fontSize(Tokens.fsCaption)
+                    .fontColor(Tokens.accent)
+                }
+                .width('100%')
+                Slider({
+                  value: this.layout().lockBtnEdgePadVp,
+                  min: LOCK_EDGE_PAD_MIN,
+                  max: LOCK_EDGE_PAD_MAX,
+                  step: 1
+                })
+                  .selectedColor(Tokens.accent)
+                  .onChange((v: number) => {
+                    this.selectedZone = 'lock';
+                    this.mutateLayout((l: PlayerControlLayoutConfig) => {
+                      l.lockBtnEdgePadVp = Math.round(v);
+                    });
+                  })
+              }
+              .width('100%')
+              .padding({ left: 14, right: 14, top: 12, bottom: 10 })
+            }
+            .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(settingsCardBorder(this.hdsOn, false))
+            .clip(true)
+
+            SettingsGroupTitle({ label: '空降跳过胶囊位置' })
+            Column() {
+              PlayerLayoutChipRow({
+                title: '跳过胶囊停靠侧边',
+                subtitle: '全屏遇到广告/恰饭等手动跳过片段时，胶囊展示在左侧或右侧',
+                options: SPONSOR_SIDE_OPTS,
+                selected: this.layout().sponsorPillSide,
+                idPrefix: 'pl_sponsor_side',
+                onPick: (id: string) => {
+                  this.selectedZone = 'sponsor';
+                  this.mutateLayout((l: PlayerControlLayoutConfig) => {
+                    l.sponsorPillSide = id === 'right' ? 'right' : 'left';
+                  });
+                }
+              })
+              SettingsDivider()
+              Column({ space: 6 }) {
+                Row() {
+                  Text('跳过胶囊纵向位置')
+                    .fontSize(Tokens.fsBody)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.fg)
+                  Blank()
+                  Text(this.layout().sponsorPillPosY + '%')
+                    .fontSize(Tokens.fsCaption)
+                    .fontColor(Tokens.accent)
+                }
+                .width('100%')
+                Slider({
+                  value: this.layout().sponsorPillPosY,
+                  min: SPONSOR_POS_Y_MIN,
+                  max: SPONSOR_POS_Y_MAX,
+                  step: 1
+                })
+                  .selectedColor(Tokens.accent)
+                  .onChange((v: number) => {
+                    this.selectedZone = 'sponsor';
+                    this.mutateLayout((l: PlayerControlLayoutConfig) => {
+                      l.sponsorPillPosY = Math.round(v);
+                    });
+                  })
+              }
+              .width('100%')
+              .padding({ left: 14, right: 14, top: 12, bottom: 10 })
+            }
+            .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(settingsCardBorder(this.hdsOn, false))
+            .clip(true)
+          } else {
+            SettingsGroupTitle({ label: '全屏时间 / 电量 / 网络胶囊位置' })
+            Column() {
+              PlayerLayoutChipRow({
+                title: '唤出控制栏时状态胶囊位置',
+                subtitle: '可强行单行并入顶栏、固定第二行或移至底栏上方，彻底避免顶栏额外换行',
+                options: FS_STATUS_POS_OPTS,
+                selected: this.layout().fsStatusPos,
+                idPrefix: 'pl_status_pos',
+                onPick: (id: string) => {
+                  this.selectedZone = 'status';
+                  this.mutateLayout((l: PlayerControlLayoutConfig) => {
+                    l.fsStatusPos = id as FsStatusPosMode;
+                  });
+                }
+              })
+              SettingsDivider()
+              PlayerLayoutChipRow({
+                title: '全屏常驻轻透状态浮标角落',
+                subtitle: '开启「全屏常驻显示」且隐藏控制栏或锁屏时的停靠角落',
+                options: FLOAT_CORNER_OPTS,
+                selected: this.layout().fsClockFloatPos,
+                idPrefix: 'pl_float_corner',
+                onPick: (id: string) => {
+                  this.mutateLayout((l: PlayerControlLayoutConfig) => {
+                    l.fsClockFloatPos = id as FsClockFloatCorner;
+                  });
+                }
+              })
+              SettingsDivider()
+              Column({ space: 6 }) {
+                Row({ space: 8 }) {
+                  Column({ space: 2 }) {
+                    Text('常驻状态浮标距顶/底边距离')
+                      .fontSize(Tokens.fsBody)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.fg)
+                    Text(this.layout().fsClockFloatEdgeVp < 0
+                      ? '当前默认 10vp（点击右侧可切换自定义距离）'
+                      : ('当前自定义 ' + this.layout().fsClockFloatEdgeVp + ' vp'))
+                      .fontSize(11.5)
+                      .fontColor(Tokens.dim2)
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start)
+
+                  Text(this.layout().fsClockFloatEdgeVp < 0 ? '默认' : (this.layout().fsClockFloatEdgeVp + ' vp'))
+                    .fontSize(12)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.layout().fsClockFloatEdgeVp < 0 ? Tokens.accentInk : Tokens.accent)
+                    .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(this.layout().fsClockFloatEdgeVp < 0 ? Tokens.accent : Tokens.accentSoft)
+                    .onClick(() => {
+                      Haptics.tick();
+                      this.mutateLayout((l: PlayerControlLayoutConfig) => {
+                        l.fsClockFloatEdgeVp = l.fsClockFloatEdgeVp < 0 ? 10 : FLOAT_CLOCK_EDGE_AUTO;
+                      });
+                    })
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
+
+                Slider({
+                  value: this.layout().fsClockFloatEdgeVp >= 0 ? this.layout().fsClockFloatEdgeVp : 10,
+                  min: FLOAT_CLOCK_EDGE_MIN,
+                  max: FLOAT_CLOCK_EDGE_MAX,
+                  step: 1
+                })
+                  .selectedColor(Tokens.accent)
+                  .onChange((v: number) => {
+                    this.mutateLayout((l: PlayerControlLayoutConfig) => {
+                      l.fsClockFloatEdgeVp = Math.round(v);
+                    });
+                  })
+              }
+              .width('100%')
+              .padding({ left: 14, right: 14, top: 12, bottom: 10 })
+            }
+            .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(settingsCardBorder(this.hdsOn, false))
+            .clip(true)
+
+            SettingsGroupTitle({ label: '同时在看人数位置' })
+            Column() {
+              SettingsToggleRow({
+                title: '显示同时在看人数',
+                isOn: this.cfg.showOnlineWatching,
+                onChanged: (v: boolean) => {
+                  this.save((c: AppSettings) => { c.showOnlineWatching = v; });
+                }
+              })
+              SettingsDivider()
+              PlayerLayoutChipRow({
+                title: '全屏 / 宽屏在看人数胶囊位置',
+                subtitle: '简洁顶栏默认放第二行左对齐；改为「顶栏行内」可进一步压薄顶栏高度',
+                options: ONLINE_POS_OPTS,
+                selected: this.layout().onlinePillPos,
+                idPrefix: 'pl_online_pos',
+                onPick: (id: string) => {
+                  this.mutateLayout((l: PlayerControlLayoutConfig) => {
+                    l.onlinePillPos = id as OnlinePillPosMode;
+                  });
+                }
+              })
+            }
+            .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(settingsCardBorder(this.hdsOn, false))
+            .clip(true)
+          }
+
+          SettingsGroupTitle({ label: '关联界面自定义' })
+          Column() {
+            SettingsLinkRow({
+              title: 'AI 字幕位置与样式自定义',
+              subtitle: '调节横屏 / 竖屏字幕距底比例、字号、对齐与底框样式',
+              onTap: () => {
+                this.stack.pushPathByName('settings_danmaku', makeSettingsAnchorParam('subtitle'));
+              }
+            })
+            SettingsDivider()
+            SettingsLinkRow({
+              title: '首页顶栏与底栏自由编排',
+              subtitle: '自由拖拽主页底部胶囊、独立圆钮与顶栏扩展入口位置',
+              onTap: () => {
+                this.stack.pushPathByName('settings_dock_custom', null);
+              }
+            })
+          }
+          .width('100%')
+          .borderRadius(Tokens.rLg)
+          .backgroundColor(Mat.cardBg(this.hdsOn))
+          .border(settingsCardBorder(this.hdsOn, false))
+          .clip(true)
+
+            Blank().height(this.bottomInset + 24)
+          }
+          .width('100%')
+          .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0
+            ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) }
+            : {})
+          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Center)
+      }
+      .width('100%')
+      .height('100%')
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
+      .align(Alignment.Top)
+    }
+    .title(this.titleBarBuilder, { backgroundColor: Color.Transparent, barStyle: BarStyle.STACK })
+    .hideBackButton(true)
+    .backgroundColor(Tokens.bg)
+  }
+
+  @Builder
+  titleBarBuilder() {
+    SettingsHeader({
+      title: '播放界面控件位置自定义',
+      onBack: () => {
+        this.stack.pop();
+      }
+    })
+  }
+}

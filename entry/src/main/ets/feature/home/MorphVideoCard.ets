@@ -55,6 +55,7 @@ export struct MorphVideoCard {
   @Consume('homeBloomSession') bloomSession: number;
   @Consume('homeBloomActive') bloomActive: boolean;
   @Consume('homeIndexMapRev') indexMapRev: number;
+  @Consume('homeDividerAfterIdx') dividerAfterIdx: number;
 
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -395,11 +396,19 @@ export struct MorphVideoCard {
   private currentRect(): CardRect {
     const idx: number = this.currentIndex();
     const key: string = String(idx) + '|' + this.layoutMode + '|' + String(Math.round(this.feedWidthVp)) +
-      '|' + String(Math.round(this.feedWinWidthVp)) + '|' + String(Math.round(this.effectiveFontScale * 100));
+      '|' + String(Math.round(this.feedWinWidthVp)) + '|' + String(Math.round(this.effectiveFontScale * 100)) +
+      '|' + String(this.dividerAfterIdx);
     if (this.cachedRect !== null && this.cachedRectKey === key) {
       return this.cachedRect;
     }
-    const rect: CardRect = HomeLayoutCalc.rectOf(idx, this.layoutMode, this.feedWidthVp, this.feedWinWidthVp, this.effectiveFontScale);
+    const rect: CardRect = HomeLayoutCalc.rectOf(
+      idx,
+      this.layoutMode,
+      this.feedWidthVp,
+      this.feedWinWidthVp,
+      this.effectiveFontScale,
+      this.dividerAfterIdx
+    );
     this.cachedRectKey = key;
     this.cachedRect = rect;
     return rect;

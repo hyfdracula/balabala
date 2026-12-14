@@ -3,6 +3,12 @@ import {
   resolveHomeLargeMaxWidth,
   resolveListColumns
 } from '../../common/Adaptive';
+import {
+  computeAnchorIndexWithDivider,
+  computeDividerY,
+  computeGridSlotWithDivider,
+  GridSlotWithDivider
+} from '../../common/HomeRefreshPolicy';
 import { VideoCardItem } from '../../common/Types';
 import { BiliFeedApi } from '../../core/api/BiliFeedApi';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
@@ -125,7 +131,8 @@ export class HomeLayoutCalc {
     layout: string,
     feedWidthVp: number,
     winWidthVp: number,
-    fontScale: number = 1.0
+    fontScale: number = 1.0,
+    dividerAfterCount: number = 0
   ): CardRect {
     const safeIdx: number = index < 0 ? 0 : index;
     const width: number = feedWidthVp > 160 ? feedWidthVp : 340;
@@ -138,11 +145,10 @@ export class HomeLayoutCalc {
       const infoH: number = Math.round(92 * (1 + (fsMul - 1) * 0.82));
       const cardH: number = infoH + 20;
       const cardW: number = cols > 1 ? (width - gapX * (cols - 1)) / cols : width;
-      const col: number = safeIdx % cols;
-      const row: number = Math.floor(safeIdx / cols);
+      const slot: GridSlotWithDivider = computeGridSlotWithDivider(safeIdx, cols, cardH, gapY, dividerAfterCount);
       return {
-        x: col * (cardW + gapX),
-        y: row * (cardH + gapY),
+        x: slot.col * (cardW + gapX),
+        y: slot.y,
         w: cardW,
         h: cardH,
         coverH: 92,
@@ -160,9 +166,10 @@ export class HomeLayoutCalc {
       const infoH: number = Math.round(84 * (1 + (fsMul - 1) * 0.85));
       const cardH: number = coverH + infoH;
       const gapY: number = 12;
+      const slot: GridSlotWithDivider = computeGridSlotWithDivider(safeIdx, 1, cardH, gapY, dividerAfterCount);
       return {
         x: x,
-        y: safeIdx * (cardH + gapY),
+        y: slot.y,
         w: cardW,
         h: cardH,
         coverH: coverH,
@@ -181,11 +188,10 @@ export class HomeLayoutCalc {
     const baseInfoH: number = isGrid3 ? 62 : 78;
     const infoH: number = Math.round(baseInfoH * (1 + (fsMul - 1) * 0.94));
     const cardH: number = coverH + infoH;
-    const col: number = safeIdx % cols;
-    const row: number = Math.floor(safeIdx / cols);
+    const slot: GridSlotWithDivider = computeGridSlotWithDivider(safeIdx, cols, cardH, gapY, dividerAfterCount);
     return {
-      x: col * (cardW + gapX),
-      y: row * (cardH + gapY),
+      x: slot.col * (cardW + gapX),
+      y: slot.y,
       w: cardW,
       h: cardH,
       coverH: coverH,
@@ -195,17 +201,33 @@ export class HomeLayoutCalc {
     };
   }
 
-  static totalHeight(
-    count: number,
+  static dividerY(
+    dividerAfterCount: number,
     layout: string,
     feedWidthVp: number,
     winWidthVp: number,
     fontScale: number = 1.0
   ): number {
+    if (dividerAfterCount <= 0) {
+      return -1;
+    }
+    const probe: CardRect = HomeLayoutCalc.rectOf(0, layout, feedWidthVp, winWidthVp, fontScale, 0);
+    return computeDividerY(dividerAfterCount, probe.cols, probe.h, probe.gapY);
+  }
+
+  static totalHeight(
+    count: number,
+    layout: string,
+    feedWidthVp: number,
+    winWidthVp: number,
+    fontScale: number = 1.0,
+    dividerAfterCount: number = 0
+  ): number {
     if (count <= 0) {
       return 0;
     }
-    const last: CardRect = HomeLayoutCalc.rectOf(count - 1, layout, feedWidthVp, winWidthVp, fontScale);
+    const effDivider: number = (dividerAfterCount > 0 && dividerAfterCount < count) ? dividerAfterCount : 0;
+    const last: CardRect = HomeLayoutCalc.rectOf(count - 1, layout, feedWidthVp, winWidthVp, fontScale, effDivider);
     return last.y + last.h;
   }
 
@@ -216,18 +238,13 @@ export class HomeLayoutCalc {
     layout: string,
     feedWidthVp: number,
     winWidthVp: number,
-    fontScale: number = 1.0
+    fontScale: number = 1.0,
+    dividerAfterCount: number = 0
   ): number {
     if (count <= 1 || scrollY <= 24) {
       return 0;
     }
-    const probe: CardRect = HomeLayoutCalc.rectOf(0, layout, feedWidthVp, winWidthVp, fontScale);
-    const rowStep: number = probe.h + probe.gapY;
-    if (rowStep <= 0) {
-      return 0;
-    }
-    const row: number = Math.max(0, Math.floor((scrollY + 20) / rowStep));
-    const idx: number = row * probe.cols;
-    return idx >= count ? count - 1 : idx;
+    const probe: CardRect = HomeLayoutCalc.rectOf(0, layout, feedWidthVp, winWidthVp, fontScale, 0);
+    return computeAnchorIndexWithDivider(scrollY, count, probe.cols, probe.h, probe.gapY, dividerAfterCount);
   }
 }

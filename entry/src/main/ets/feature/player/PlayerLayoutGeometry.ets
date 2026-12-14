@@ -9,6 +9,12 @@ import {
   normalizeWideSplitRatio,
   resolveListColumns
 } from '../../common/Adaptive';
+import {
+  FS_TOP_PAD_MAX,
+  FS_TOP_PAD_MIN,
+  PORTRAIT_FS_TOP_OFFSET_MAX,
+  PORTRAIT_FS_TOP_OFFSET_MIN
+} from './PlayerControlLayout';
 
 export {
   WIDE_SPLIT_DEFAULT_RATIO,
@@ -398,10 +404,26 @@ export function geoLandscapeFsTopBarSafePad(vp: PlayerViewport, sysStatusBarVp: 
   return clampedStatus + 4;
 }
 
-export function geoTopControlsBarPadTop(vp: PlayerViewport, sysStatusBarVp: number, multiWindow: boolean): number {
+export function geoTopControlsBarPadTop(
+  vp: PlayerViewport,
+  sysStatusBarVp: number,
+  multiWindow: boolean,
+  customLandscapeTopPadVp: number = -1,
+  portraitFsTopOffsetVp: number = 0
+): number {
   if (geoIsLandscapeFullscreen(vp)) {
+    if (Number.isFinite(customLandscapeTopPadVp) && customLandscapeTopPadVp >= 0) {
+      return Math.max(FS_TOP_PAD_MIN, Math.min(FS_TOP_PAD_MAX, Math.round(customLandscapeTopPadVp)));
+    }
     const statusPad: number = geoLandscapeFsTopBarSafePad(vp, sysStatusBarVp, multiWindow);
     return statusPad > 0 ? statusPad : 10;
+  }
+  if (geoIsPortraitFullscreen(vp) && Number.isFinite(portraitFsTopOffsetVp) && portraitFsTopOffsetVp !== 0) {
+    const clampedOff: number = Math.max(
+      PORTRAIT_FS_TOP_OFFSET_MIN,
+      Math.min(PORTRAIT_FS_TOP_OFFSET_MAX, Math.round(portraitFsTopOffsetVp))
+    );
+    return Math.max(4, geoTopOverlaySafePad(vp) + 4 + clampedOff);
   }
   return geoTopOverlaySafePad(vp) + 4;
 }

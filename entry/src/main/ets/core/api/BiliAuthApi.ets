@@ -82,6 +82,7 @@ export interface SmsLoginResult {
   message: string;
   needsWebVerify?: boolean;
   verifyUrl?: string;
+  shouldClearCaptchaKey?: boolean;
 }
 
 /** 仅允许跳转到 B 站官方 passport 域名完成二次安全验证（大小写无关且拒绝空白控制符） */
@@ -205,11 +206,22 @@ export function evaluateWebSmsLoginResponse(
   hadPrevSession: boolean = false
 ): SmsLoginResult {
   if (!res.ok || res.raw === null) {
+    const cleanMsg: string = res.message.trim();
+    const expired: boolean = res.code === 1007 || res.code === 86205;
+    let fallbackMsg: string = '登录失败（code ' + String(res.code) + '）';
+    if (res.code === 1006) {
+      fallbackMsg = '短信验证码错误，请核对后重试';
+    } else if (expired) {
+      fallbackMsg = '验证码已失效，请重新获取';
+    } else if (res.code === -400) {
+      fallbackMsg = '登录参数异常，请重新获取验证码';
+    }
     return {
       ok: false,
-      message: res.message !== '' ? res.message : ('登录失败（code ' + String(res.code) + '）'),
+      message: cleanMsg !== '' ? cleanMsg : fallbackMsg,
       needsWebVerify: false,
-      verifyUrl: ''
+      verifyUrl: '',
+      shouldClearCaptchaKey: expired
     };
   }
   const data = res.raw['data'] as Record<string, Object> | undefined;

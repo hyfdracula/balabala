@@ -35,6 +35,7 @@ import {
 import {
   BiliUserApi,
   DynamicFeedPage,
+  SeasonSubscribeResult,
   UpArticleItem,
   UpArticlesPage,
   UpCollectionItem,
@@ -43,6 +44,15 @@ import {
   UpSpaceInfo,
   UpVideosPage
 } from '../../core/api/BiliUserApi';
+import { BiliVideoApi, VideoRelationState } from '../../core/api/BiliVideoApi';
+import {
+  SeasonFavChangeEvent,
+  canSubscribeUpCollection,
+  decodeSeasonFavChange,
+  encodeSeasonFavChange,
+  formatSeasonSubscribeLabel,
+  sharedSeasonSubscribeCache
+} from '../../core/api/SeasonSubscribeHelper';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
@@ -113,6 +123,7 @@ export struct UpSpacePage {
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
   @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
+  @StorageLink('seasonFavTick') @Watch('onSeasonFavTick') seasonFavTick: number = 0;
   @StorageLink('audioActive') audioActive: boolean = false;
   @StorageLink('audioPlayerSheetOpen') audioPlayerSheetOpen: boolean = false;
   @StorageLink('audioMiniRightMode') audioMiniRightMode: boolean = false;
@@ -146,6 +157,8 @@ export struct UpSpacePage {
   @State private videoFilterLoadingMore: boolean = false;
   @State private videoFilterHasMore: boolean = false;
   @State private videoFilterTotal: number = 0;
+  @State private videoFilterSubscribed: boolean = false;
+  @State private videoFilterSubPending: boolean = false;
 
   // 动态页状态
   @State @Watch('syncUpDynDs') private dynamics: DynamicFeedItem[] = [];
@@ -176,7 +189,12 @@ export struct UpSpacePage {
   @State private colDetailLoadingMore: boolean = false;
   @State private colDetailHasMore: boolean = false;
   @State private colDetailTotal: number = 0;
+  @State private colDetailSubscribed: boolean = false;
+  @State private colDetailSubPending: boolean = false;
   private pendingPreferLiveReplay: boolean = false;
+  private pageDisposed: boolean = false;
+  private videoFilterSubSyncSeq: number = 0;
+  private colDetailSubSyncSeq: number = 0;
 
   // 关系与本地管理状态
   @State private followed: boolean = false;
@@ -318,6 +336,7 @@ export struct UpSpacePage {
   private lastOuterY: number = 0;
 
   aboutToAppear(): void {
+    this.pageDisposed = false;
     SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg);
     this.blocked = PrefsStore.isBlockedUp(this.param.mid);
     this.whitelisted = PrefsStore.isWhitelistedUp(this.param.mid);
@@ -364,6 +383,7 @@ export struct UpSpacePage {
   }
 
   aboutToDisappear(): void {
+    this.pageDisposed = true;
     if (this.focusTimer >= 0) {
       clearTimeout(this.focusTimer);
       this.focusTimer = -1;
@@ -774,6 +794,9 @@ export struct UpSpacePage {
         return;
       }
       this.videoCollectionFilter = null;
+      this.videoFilterSubscribed = false;
+      this.videoFilterSubPending = false;
+      this.videoFilterSubSyncSeq += 1;
       if (this.videosSearchStale) {
         this.videosSearchStale = false;
         void this.loadVideos(true);
@@ -789,6 +812,7 @@ export struct UpSpacePage {
     }
     this.videoCollectionFilter = col;
     this.videoFilterOrder = 'default';
+    this.primeSeasonSubscribeState('filter', col);
     void this.loadVideoFilterCollection(true);
   }
 
@@ -842,6 +866,7 @@ export struct UpSpacePage {
       if (pageRes.items.length > 0 || pageRes.hasMore) {
         this.videoFilterPageNum = 2;
       }
+      this.syncSeasonSubscribeState('filter', target, pageRes.items.length > 0 ? pageRes.items[0] : null);
     } else {
       const seen: Set<string> = new Set<string>();
       const merged: VideoCardItem[] = [];
@@ -876,11 +901,163 @@ export struct UpSpacePage {
     this.colDetailOrder = 'default';
     this.colDetailVideos = [];
     this.colDetailTotal = col.total;
+    this.primeSeasonSubscribeState('detail', col);
     try {
       this.collectionScroller.scrollTo({ xOffset: 0, yOffset: 0, animation: false });
     } catch (_e) {
     }
     void this.loadCollectionDetailVideos(true);
+  }
+
+  private primeSeasonSubscribeState(targetKind: string, col: UpCollectionItem): void {
+    const canSub: boolean = canSubscribeUpCollection(col.kind, col.id);
+    const cached: boolean | undefined = canSub
+      ? sharedSeasonSubscribeCache.getCachedState(BiliHttp.cookieMid(), col.id)
+      : undefined;
+    if (targetKind === 'filter') {
+      this.videoFilterSubscribed = cached === true;
+      this.videoFilterSubPending = false;
+      this.videoFilterSubSyncSeq += 1;
+    } else {
+      this.colDetailSubscribed = cached === true;
+      this.colDetailSubPending = false;
+      this.colDetailSubSyncSeq += 1;
+    }
+  }
+
+  private syncSeasonSubscribeState(
+    targetKind: string,
+    col: UpCollectionItem,
+    firstVideo: VideoCardItem | null
+  ): void {
+    if (!canSubscribeUpCollection(col.kind, col.id) || !BiliHttp.hasLoginCookie()) {
+      return;
+    }
+    const myMid: number = BiliHttp.cookieMid();
+    if (myMid <= 0) {
+      return;
+    }
+    if (sharedSeasonSubscribeCache.hasRecentUserOverride(myMid, col.id)) {
+      const overrideVal: boolean | undefined = sharedSeasonSubscribeCache.getCachedState(myMid, col.id);
+      if (overrideVal !== undefined) {
+        if (targetKind === 'filter') {
+          this.videoFilterSubscribed = overrideVal;
+        } else {
+          this.colDetailSubscribed = overrideVal;
+        }
+      }
+      return;
+    }
+    const reqSeq: number = targetKind === 'filter' ? ++this.videoFilterSubSyncSeq : ++this.colDetailSubSyncSeq;
+    const applyResolved = (srvFav: boolean): void => {
+      if (this.pageDisposed) {
+        return;
+      }
+      const curSeq: number = targetKind === 'filter' ? this.videoFilterSubSyncSeq : this.colDetailSubSyncSeq;
+      if (reqSeq !== curSeq) {
+        return;
+      }
+      const curCol: UpCollectionItem | null = targetKind === 'filter' ? this.videoCollectionFilter : this.activeCollection;
+      if (curCol === null || curCol.kind !== 'season' || curCol.id !== col.id) {
+        return;
+      }
+      const eff: boolean | undefined = sharedSeasonSubscribeCache.resolveEffectiveState(myMid, col.id, srvFav);
+      if (targetKind === 'filter') {
+        this.videoFilterSubscribed = eff === true;
+      } else {
+        this.colDetailSubscribed = eff === true;
+      }
+    };
+    if (firstVideo !== null && (firstVideo.bvid !== '' || firstVideo.aid > 0)) {
+      void BiliVideoApi.fetchVideoRelation(firstVideo.bvid, firstVideo.aid).then((rel: VideoRelationState | null) => {
+        if (rel !== null && rel.hasSeasonFav === true) {
+          applyResolved(rel.seasonFav === true);
+        } else {
+          void BiliUserApi.checkSeasonSubscribedInCollectedList(myMid, col.id, 5).then((found: boolean | null) => {
+            if (found !== null) {
+              applyResolved(found);
+            }
+          });
+        }
+      });
+    } else {
+      void BiliUserApi.checkSeasonSubscribedInCollectedList(myMid, col.id, 5).then((found: boolean | null) => {
+        if (found !== null) {
+          applyResolved(found);
+        }
+      });
+    }
+  }
+
+  private onSeasonFavTick(): void {
+    const ev: SeasonFavChangeEvent | null = decodeSeasonFavChange(AppStorage.get<string>('seasonFavLastChange') ?? '');
+    if (ev === null) {
+      return;
+    }
+    if (this.activeCollection !== null &&
+      canSubscribeUpCollection(this.activeCollection.kind, this.activeCollection.id) &&
+      this.activeCollection.id === ev.seasonId) {
+      this.colDetailSubscribed = ev.subscribed;
+    }
+    if (this.videoCollectionFilter !== null &&
+      canSubscribeUpCollection(this.videoCollectionFilter.kind, this.videoCollectionFilter.id) &&
+      this.videoCollectionFilter.id === ev.seasonId) {
+      this.videoFilterSubscribed = ev.subscribed;
+    }
+  }
+
+  private toggleUpSeasonSubscribe(targetKind: string): void {
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('请先登录 B 站账号后再订阅合集');
+      return;
+    }
+    const col: UpCollectionItem | null = targetKind === 'filter' ? this.videoCollectionFilter : this.activeCollection;
+    if (col === null || !canSubscribeUpCollection(col.kind, col.id)) {
+      return;
+    }
+    const isPending: boolean = targetKind === 'filter' ? this.videoFilterSubPending : this.colDetailSubPending;
+    if (isPending) {
+      return;
+    }
+    const curSub: boolean = targetKind === 'filter' ? this.videoFilterSubscribed : this.colDetailSubscribed;
+    const nextSub: boolean = !curSub;
+    const sampleList: VideoCardItem[] = targetKind === 'filter' ? this.videoFilterItems : this.colDetailVideos;
+    const sampleBvid: string = sampleList.length > 0 ? sampleList[0].bvid : '';
+    const ownerMid: number = col.mid > 0 ? col.mid : this.param.mid;
+    if (targetKind === 'filter') {
+      this.videoFilterSubPending = true;
+    } else {
+      this.colDetailSubPending = true;
+    }
+    void BiliUserApi.subscribeSeasonDetailed(col.id, nextSub, sampleBvid, ownerMid).then((res: SeasonSubscribeResult) => {
+      if (targetKind === 'filter') {
+        this.videoFilterSubPending = false;
+      } else {
+        this.colDetailSubPending = false;
+      }
+      if (this.pageDisposed) {
+        return;
+      }
+      if (res.ok) {
+        if (this.videoCollectionFilter !== null && this.videoCollectionFilter.kind === 'season' && this.videoCollectionFilter.id === col.id) {
+          this.videoFilterSubscribed = nextSub;
+        }
+        if (this.activeCollection !== null && this.activeCollection.kind === 'season' && this.activeCollection.id === col.id) {
+          this.colDetailSubscribed = nextSub;
+        }
+        AppStorage.setOrCreate('seasonFavLastChange', encodeSeasonFavChange(col.id, nextSub));
+        AppStorage.setOrCreate('seasonFavTick', Date.now());
+        if (nextSub) {
+          Haptics.success();
+          Toast.ok('已订阅合集，可在「我的收藏 - 订阅」查看');
+        } else {
+          Haptics.soft();
+          Toast.info('已取消订阅合集');
+        }
+      } else {
+        Toast.err(res.message !== '' ? res.message : (nextSub ? '订阅合集失败，请稍后重试' : '取消订阅失败，请稍后重试'));
+      }
+    });
   }
 
   private async loadCollectionDetailVideos(reset: boolean): Promise<void> {
@@ -933,6 +1110,7 @@ export struct UpSpacePage {
       if (pageRes.items.length > 0 || pageRes.hasMore) {
         this.colDetailPageNum = 2;
       }
+      this.syncSeasonSubscribeState('detail', target, pageRes.items.length > 0 ? pageRes.items[0] : null);
     } else {
       const seen: Set<string> = new Set<string>();
       const merged: VideoCardItem[] = [];
@@ -2398,6 +2576,43 @@ export struct UpSpacePage {
             }
             .layoutWeight(1)
             .constraintSize({ minWidth: 0 })
+            if (canSubscribeUpCollection(this.videoCollectionFilter.kind, this.videoCollectionFilter.id)) {
+              Row({ space: 4 }) {
+                if (this.videoFilterSubPending) {
+                  LoadingProgress()
+                    .width(11)
+                    .height(11)
+                    .color(this.videoFilterSubscribed ? Tokens.dim : Tokens.accentInk)
+                } else {
+                  SymbolGlyph(this.videoFilterSubscribed ? $r('sys.symbol.checkmark') : $r('sys.symbol.plus'))
+                    .fontSize(11)
+                    .maxFontScale(1.12)
+                    .fontColor([this.videoFilterSubscribed ? Tokens.dim : Tokens.accentInk])
+                }
+                Text(formatSeasonSubscribeLabel(this.videoFilterSubscribed, true))
+                  .fontSize(11.5)
+                  .maxFontScale(1.15)
+                  .maxLines(1)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.videoFilterSubscribed ? Tokens.dim : Tokens.accentInk)
+              }
+              .id('upspace_filter_season_sub_btn')
+              .accessibilityText(this.videoFilterSubscribed ? '取消订阅合集' : '订阅关注合集')
+              .padding({ left: 9, right: 10, top: 5, bottom: 5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.videoFilterSubscribed
+                ? this.spacePillBg(false, Tokens.surface2)
+                : (this.accentRev >= 0 ? Tokens.accent : Tokens.accent))
+              .border(this.videoFilterSubscribed
+                ? { width: 0.5, color: Tokens.line }
+                : { width: 0, color: Color.Transparent })
+              .flexShrink(0)
+              .opacity(this.videoFilterSubPending ? 0.72 : 1)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                this.toggleUpSeasonSubscribe('filter');
+              })
+            }
             if (this.filteredVideosByKeyword(this.videoFilterItems).length > 0) {
               Row({ space: 4 }) {
                 SymbolGlyph($r('sys.symbol.play_fill'))
@@ -3481,16 +3696,67 @@ export struct UpSpacePage {
               }
               .layoutWeight(1)
               .constraintSize({ minWidth: 0 })
+
+              if (canSubscribeUpCollection(this.activeCollection.kind, this.activeCollection.id)) {
+                Row({ space: 4 }) {
+                  if (this.colDetailSubPending) {
+                    LoadingProgress()
+                      .width(12)
+                      .height(12)
+                      .color(this.colDetailSubscribed ? Tokens.dim : Tokens.accentInk)
+                  } else {
+                    SymbolGlyph(this.colDetailSubscribed ? $r('sys.symbol.checkmark') : $r('sys.symbol.plus'))
+                      .fontSize(11.5)
+                      .maxFontScale(1.15)
+                      .fontColor([this.colDetailSubscribed ? Tokens.dim : Tokens.accentInk])
+                  }
+                  Text(formatSeasonSubscribeLabel(this.colDetailSubscribed, this.winWidthVp < 380))
+                    .fontSize(11.5)
+                    .maxFontScale(1.15)
+                    .maxLines(1)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.colDetailSubscribed ? Tokens.dim : Tokens.accentInk)
+                }
+                .id('upspace_col_season_sub_btn')
+                .accessibilityText(this.colDetailSubscribed ? '取消订阅合集' : '订阅关注合集')
+                .padding({ left: 10, right: 11, top: 5.5, bottom: 5.5 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.colDetailSubscribed
+                  ? Tokens.surface2
+                  : (this.accentRev >= 0 ? Tokens.accent : Tokens.accent))
+                .border({
+                  width: this.colDetailSubscribed ? 0.5 : 0,
+                  color: Tokens.line
+                })
+                .alignItems(VerticalAlign.Center)
+                .flexShrink(0)
+                .opacity(this.colDetailSubPending ? 0.72 : 1)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  this.toggleUpSeasonSubscribe('detail');
+                })
+              } else {
+                Text(this.collectionKindLabel(this.activeCollection)
+                  + ' · 共 ' + (this.colDetailTotal > 0 ? this.colDetailTotal : this.activeCollection.total) + ' 集')
+                  .fontSize(11.5)
+                  .maxFontScale(1.15)
+                  .maxLines(1)
+                  .fontColor(Tokens.dim2)
+                  .flexShrink(0)
+              }
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+
+            if (canSubscribeUpCollection(this.activeCollection.kind, this.activeCollection.id)) {
               Text(this.collectionKindLabel(this.activeCollection)
                 + ' · 共 ' + (this.colDetailTotal > 0 ? this.colDetailTotal : this.activeCollection.total) + ' 集')
                 .fontSize(11.5)
                 .maxFontScale(1.15)
                 .maxLines(1)
                 .fontColor(Tokens.dim2)
-                .flexShrink(0)
+                .width('100%')
             }
-            .width('100%')
-            .alignItems(VerticalAlign.Center)
           }
           .width('100%')
           .padding(12)

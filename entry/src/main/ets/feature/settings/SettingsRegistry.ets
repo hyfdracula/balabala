@@ -81,7 +81,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
   {
     title: '播放与手势',
     items: [
-      { id: 'play_settings', title: '播放设置', subtitle: '后台播放、自动播放、进度条、大屏分栏比例、Story 连刷、小窗、画质与线路' },
+      { id: 'play_settings', title: '播放设置', subtitle: '后台播放、自动播放、控件位置、大屏分栏比例、Story 连刷、小窗播控、画质与线路' },
       { id: 'danmaku', title: '弹幕与字幕', subtitle: '弹幕外观、高能进度条、Pakku、屏蔽词与双语字幕' },
       { id: 'gesture', title: '手势操控', subtitle: '9 套预设、双击/滑动/长按倍速、双指缩放、Story 双指长按沉浸与智感握姿' },
       { id: 'sponsor', title: '空降助手', subtitle: '9 大类别跳过策略、自主提交与服务器状态' }
@@ -90,7 +90,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
   {
     title: '首页与动态',
     items: [
-      { id: 'home_feed', title: '首页与推荐', subtitle: '推荐源、刷新策略、沉浸封面、Story 入口与底部独立「听」' },
+      { id: 'home_feed', title: '首页与推荐', subtitle: '推荐源、刷新行数与隔断、沉浸封面、Story 入口与底部独立「听」' },
       { id: 'dyn_comment', title: '动态与评论', subtitle: '动态左右滑切 UP、动态过滤、未登录全量评论、楼中楼排序与升序、评论折叠与通用豁免' },
       { id: 'search_prefs', title: '搜索与发现', subtitle: '搜索发现/热搜开关、搜索直达、历史记录与联想建议' }
     ]
@@ -351,6 +351,17 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     simpleId: 'play_settings'
   },
   {
+    id: 'sr_player_layout_custom',
+    title: '播放界面控件位置自定义（顶栏距顶上移 / 底栏 / 锁屏键 / 状态胶囊 / 按钮顶底分配）',
+    subtitle: '播放与手势 → 播放设置 → 播放界面控件位置自定义',
+    keywords: '控件位置 界面位置 空间位置 自定义 顶栏上移 顶栏偏低 顶栏距顶 横屏顶栏 简洁顶栏 经典顶栏 底栏距底 左右边距 锁屏位置 锁屏高度 状态胶囊位置 在看人数位置 空降位置 贴顶紧凑 单手低位 按钮栏位 控制栏布局',
+    group: '播放与手势',
+    route: 'settings_player_layout',
+    anchorId: 'bars',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
     id: 'sr_player_screen_panel',
     title: '全屏旋转、锁屏按钮、控制栏布局与画面比例',
     subtitle: '播放与手势 → 播放设置 → 画面与全屏',
@@ -374,9 +385,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_player_pip',
-    title: '悬浮小窗、返回自动小窗与应用接续',
+    title: '悬浮小窗、返回自动小窗、小窗播控按钮与应用接续',
     subtitle: '播放与手势 → 播放设置 → 窗口与接续',
-    keywords: '小窗 悬浮小窗 应用内小窗 返回自动小窗 自动小窗 接续 应用接续 流转 跨设备',
+    keywords: '小窗 悬浮小窗 应用内小窗 返回自动小窗 自动小窗 小窗播控 小窗按钮 小窗快进 小窗快退 快进快退 小窗上下集 上一集 下一集 小窗时间 极简小窗 接续 应用接续 流转 跨设备',
     group: '播放与手势',
     route: 'settings_player',
     anchorId: 'window_pip',
@@ -521,13 +532,24 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   // ===== 3. 首页与动态 =====
   {
     id: 'sr_home_feed',
-    title: '首页与推荐（推荐源 / 推荐理由 / 游客推荐 / 刷新策略 / 沉浸封面）',
+    title: '首页与推荐（推荐源 / 推荐理由 / 游客推荐 / 刷新行数与隔断 / 沉浸封面）',
     subtitle: '首页与动态 → 首页与推荐',
-    keywords: '首页 推荐 推荐源 Web App 混合推荐 推荐理由 角标 游客推荐 搜索历史 自动刷新 进入刷新 保留上次推荐 重复点击 回顶 沉浸封面 自动轮播',
+    keywords: '首页 推荐 推荐源 Web App 混合推荐 推荐理由 角标 游客推荐 搜索历史 自动刷新 进入刷新 保留上次推荐 刷新行数 加载行数 刷新数量 隔断 分隔条 刚刚看到这里 重复点击 回顶 沉浸封面 自动轮播',
     group: '首页与动态',
     route: 'settings_home_feed',
     anchorId: 'rcmd',
     basic: false,
+    simpleId: 'home_feed'
+  },
+  {
+    id: 'sr_home_refresh_rows',
+    title: '首页单次刷新加载行数与新旧内容隔断（刚刚看到这里，点击刷新）',
+    subtitle: '首页与动态 → 首页与推荐 → 刷新与浏览行为',
+    keywords: '首页 刷新 刷新行数 首页刷新行数 下拉刷新行数 加载行数 行数 单次刷新 每次刷新 刷新数量 视频数量 10行 6行 4行 12个 20个 隔断 分隔 分隔条 分割线 刚刚看到这里 点击刷新 保留上次推荐 回找 接着看 误刷新',
+    group: '首页与动态',
+    route: 'settings_home_feed',
+    anchorId: 'refresh',
+    basic: true,
     simpleId: 'home_feed'
   },
   {

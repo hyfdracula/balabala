@@ -25,18 +25,31 @@ import {
   FavDetailRouteParam,
   FavFolderItem,
   PlayerRouteParam,
+  UpSpaceRouteParam,
   VideoCardItem
 } from '../../common/Types';
-import { BangumiFollowPageResult, BiliUserApi } from '../../core/api/BiliUserApi';
+import {
+  BangumiFollowPageResult,
+  BiliUserApi,
+  CollectedFolderItem,
+  CollectedFoldersPageResult,
+  SeasonSubscribeResult
+} from '../../core/api/BiliUserApi';
+import {
+  SeasonFavChangeEvent,
+  decodeSeasonFavChange,
+  encodeSeasonFavChange
+} from '../../core/api/SeasonSubscribeHelper';
 import { BiliHttp } from '../../core/net/BiliHttp';
 
 const FAV_TABS: SegmentOption[] = [
   { id: 'folder', label: '收藏夹' },
+  { id: 'collected', label: '订阅' },
   { id: 'bangumi', label: '追番' },
   { id: 'cinema', label: '追剧' }
 ];
 
-/** 我的收藏总页（收藏夹[真实封面] + 追番 + 追剧一站整合） */
+/** 我的收藏总页（收藏夹[真实封面] + 订阅合集与收藏夹 + 追番 + 追剧一站整合） */
 @Component
 export struct FavoritesPage {
   @Consume('stack') stack: NavPathStack;
@@ -54,6 +67,12 @@ export struct FavoritesPage {
   @State private activeTab: string = 'folder';
   @State private folders: FavFolderItem[] = [];
   @State private failedFolderCoverIds: number[] = [];
+  @State private collectedItems: CollectedFolderItem[] = [];
+  @State private collectedPage: number = 1;
+  @State private collectedTotal: number = 0;
+  @State private collectedHasMore: boolean = false;
+  @State private collectedLoadingMore: boolean = false;
+  @State private unsubPendingKey: string = '';
   @State private bangumis: VideoCardItem[] = [];
   @State private bangumiPage: number = 1;
   @State private bangumiTotal: number = 0;
@@ -71,12 +90,16 @@ export struct FavoritesPage {
   @State private newFolderPrivate: boolean = false;
   @State private hdrEntered: boolean = true;
   @StorageLink('bangumiFollowTick') @Watch('onBangumiFollowTick') bangumiFollowTick: number = 0;
+  @StorageLink('seasonFavTick') @Watch('onSeasonFavTick') seasonFavTick: number = 0;
+  private pageDisposed: boolean = false;
   private sweepTimer: number = -1;
   private loadSeq: number = 0;
+  private lastCollectedMoreErrAt: number = 0;
   private lastBangumiMoreErrAt: number = 0;
   private lastCinemaMoreErrAt: number = 0;
 
   aboutToAppear(): void {
+    this.pageDisposed = false;
     this.activeTab = this.initialTab !== '' ? this.initialTab : 'folder';
     if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
       this.hdrEntered = false;
@@ -91,6 +114,7 @@ export struct FavoritesPage {
   }
 
   aboutToDisappear(): void {
+    this.pageDisposed = true;
     if (this.sweepTimer >= 0) {
       clearTimeout(this.sweepTimer);
       this.sweepTimer = -1;
@@ -101,6 +125,7 @@ export struct FavoritesPage {
     const seq: number = ++this.loadSeq;
     this.loading = true;
     this.failedFolderCoverIds = [];
+    this.collectedLoadingMore = false;
     this.bangumiLoadingMore = false;
     this.cinemaLoadingMore = false;
     const mid: number = BiliHttp.cookieMid();
@@ -108,9 +133,10 @@ export struct FavoritesPage {
       const res = await Promise.all([
         BiliUserApi.fetchFavFoldersWithFirstCovers(mid),
         BiliUserApi.fetchBangumiFollowsPage(mid, 1, 1, 30),
-        BiliUserApi.fetchBangumiFollowsPage(mid, 2, 1, 30)
+        BiliUserApi.fetchBangumiFollowsPage(mid, 2, 1, 30),
+        BiliUserApi.fetchCollectedFoldersPage(mid, 1, 20)
       ]);
-      if (seq !== this.loadSeq) {
+      if (this.pageDisposed || seq !== this.loadSeq) {
         return;
       }
       this.folders = res[0];
@@ -124,8 +150,222 @@ export struct FavoritesPage {
       this.cinemaPage = cinRes.page;
       this.cinemaTotal = cinRes.total;
       this.cinemaHasMore = cinRes.hasMore;
+      const colRes: CollectedFoldersPageResult = res[3];
+      this.collectedItems = colRes.items;
+      this.collectedPage = colRes.page;
+      this.collectedTotal = colRes.total;
+      this.collectedHasMore = colRes.hasMore;
     }
     this.loading = false;
+  }
+
+  private onSeasonFavTick(): void {
+    const ev: SeasonFavChangeEvent | null = decodeSeasonFavChange(AppStorage.get<string>('seasonFavLastChange') ?? '');
+    if (ev === null) {
+      return;
+    }
+    if (!ev.subscribed) {
+      const next: CollectedFolderItem[] = this.collectedItems.filter(
+        (it: CollectedFolderItem) => !(it.isSeason && it.id === ev.seasonId)
+      );
+      if (next.length !== this.collectedItems.length) {
+        this.collectedItems = next;
+        if (this.collectedTotal > 0) {
+          this.collectedTotal = Math.max(next.length, this.collectedTotal - 1);
+        }
+      }
+    } else {
+      const exists: boolean = this.collectedItems.some((it: CollectedFolderItem) => it.isSeason && it.id === ev.seasonId);
+      if (!exists && BiliHttp.cookieMid() > 0) {
+        void this.refreshCollectedQuietly();
+      }
+    }
+  }
+
+  private async refreshCollectedQuietly(): Promise<void> {
+    const mid: number = BiliHttp.cookieMid();
+    if (mid <= 0) {
+      return;
+    }
+    const seq: number = this.loadSeq;
+    const colRes: CollectedFoldersPageResult = await BiliUserApi.fetchCollectedFoldersPage(mid, 1, 20);
+    if (this.pageDisposed || seq !== this.loadSeq) {
+      return;
+    }
+    if (colRes.ok) {
+      this.collectedItems = colRes.items;
+      this.collectedPage = colRes.page;
+      this.collectedTotal = colRes.total;
+      this.collectedHasMore = colRes.hasMore;
+    }
+  }
+
+  private async loadMoreCollected(): Promise<void> {
+    const mid: number = BiliHttp.cookieMid();
+    if (mid <= 0 || this.loading || this.collectedLoadingMore || !this.collectedHasMore) {
+      return;
+    }
+    if (this.lastCollectedMoreErrAt > 0 && (Date.now() - this.lastCollectedMoreErrAt) < 1500) {
+      return;
+    }
+    this.collectedLoadingMore = true;
+    const seq: number = this.loadSeq;
+    const nextPage: number = this.collectedPage + 1;
+    try {
+      const res: CollectedFoldersPageResult = await BiliUserApi.fetchCollectedFoldersPage(mid, nextPage, 20);
+      if (this.pageDisposed || seq !== this.loadSeq) {
+        return;
+      }
+      if (!res.ok) {
+        this.lastCollectedMoreErrAt = Date.now();
+        this.collectedLoadingMore = false;
+        Toast.info('加载更多订阅失败，请稍后重试');
+        return;
+      }
+      const seen: Set<string> = new Set<string>();
+      for (let i = 0; i < this.collectedItems.length; i++) {
+        seen.add((this.collectedItems[i].isSeason ? 's_' : 'f_') + String(this.collectedItems[i].id));
+      }
+      const merged: CollectedFolderItem[] = this.collectedItems.slice();
+      let added: number = 0;
+      for (let i = 0; i < res.items.length; i++) {
+        const k: string = (res.items[i].isSeason ? 's_' : 'f_') + String(res.items[i].id);
+        if (!seen.has(k)) {
+          seen.add(k);
+          merged.push(res.items[i]);
+          added += 1;
+        }
+      }
+      this.lastCollectedMoreErrAt = 0;
+      this.collectedItems = merged;
+      this.collectedPage = res.page;
+      if (res.total > 0) {
+        this.collectedTotal = res.total;
+      }
+      this.collectedHasMore = res.hasMore && added > 0;
+      this.collectedLoadingMore = false;
+    } catch (_e) {
+      if (!this.pageDisposed && seq === this.loadSeq) {
+        this.lastCollectedMoreErrAt = Date.now();
+        this.collectedLoadingMore = false;
+      }
+    }
+  }
+
+  private openCollectedItem(item: CollectedFolderItem): void {
+    if (item.isInvalid) {
+      Toast.info('该订阅内容已失效，可点击右侧取消订阅');
+      return;
+    }
+    Haptics.tap();
+    if (item.isSeason) {
+      if (item.mid <= 0) {
+        Toast.info('暂未获取到该合集所属 UP 主信息');
+        return;
+      }
+      const p: UpSpaceRouteParam = {
+        mid: item.mid,
+        name: item.upperName,
+        face: item.upperFace,
+        initialTab: 'collection',
+        initialCollectionId: item.id,
+        initialCollectionKind: 'season',
+        initialCollectionTitle: item.title
+      };
+      this.stack.pushPathByName('up_space', p);
+    } else {
+      const p: FavDetailRouteParam = {
+        mediaId: item.id,
+        title: item.title,
+        cover: item.cover,
+        mediaCount: item.mediaCount,
+        readOnly: true
+      };
+      this.stack.pushPathByName('fav_detail', p);
+    }
+  }
+
+  private unsubscribeCollectedItem(item: CollectedFolderItem): void {
+    const key: string = (item.isSeason ? 's_' : 'f_') + String(item.id);
+    if (this.unsubPendingKey === key) {
+      return;
+    }
+    this.unsubPendingKey = key;
+    if (item.isSeason) {
+      void BiliUserApi.subscribeSeasonDetailed(item.id, false, '', item.mid).then((res: SeasonSubscribeResult) => {
+        if (this.unsubPendingKey === key) {
+          this.unsubPendingKey = '';
+        }
+        if (this.pageDisposed) {
+          return;
+        }
+        if (res.ok) {
+          this.collectedItems = this.collectedItems.filter(
+            (it: CollectedFolderItem) => !(it.isSeason && it.id === item.id)
+          );
+          if (this.collectedTotal > 0) {
+            this.collectedTotal = Math.max(this.collectedItems.length, this.collectedTotal - 1);
+          }
+          AppStorage.setOrCreate('seasonFavLastChange', encodeSeasonFavChange(item.id, false));
+          AppStorage.setOrCreate('seasonFavTick', Date.now());
+          Haptics.soft();
+          Toast.info('已取消订阅合集');
+        } else {
+          Toast.err(res.message !== '' ? res.message : '取消订阅失败，请稍后重试');
+        }
+      });
+    } else {
+      void BiliUserApi.unfavCollectedFolder(item.id).then((ok: boolean) => {
+        if (this.unsubPendingKey === key) {
+          this.unsubPendingKey = '';
+        }
+        if (this.pageDisposed) {
+          return;
+        }
+        if (ok) {
+          this.collectedItems = this.collectedItems.filter(
+            (it: CollectedFolderItem) => !(!it.isSeason && it.id === item.id)
+          );
+          if (this.collectedTotal > 0) {
+            this.collectedTotal = Math.max(this.collectedItems.length, this.collectedTotal - 1);
+          }
+          Haptics.soft();
+          Toast.info('已取消订阅收藏夹');
+        } else {
+          Toast.err('取消订阅失败，请稍后重试');
+        }
+      });
+    }
+  }
+
+  @Builder
+  collectedListFooter() {
+    Row() {
+      if (this.collectedLoadingMore) {
+        Row({ space: 8 }) {
+          LoadingProgress().width(18).height(18).color(Tokens.accent)
+          Text('正在加载更多...')
+            .fontSize(Tokens.fsCaption)
+            .fontColor(Tokens.dim2)
+        }
+      } else if (this.collectedHasMore) {
+        Text('上拉或点击加载更多')
+          .fontSize(Tokens.fsCaption)
+          .fontColor(Tokens.dim2)
+          .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+          .onClick(() => {
+            void this.loadMoreCollected();
+          })
+      } else {
+        Text('已加载全部 · 共 ' + String(Math.max(this.collectedTotal, this.collectedItems.length)) + ' 项订阅')
+          .fontSize(Tokens.fsCaption)
+          .fontColor(Tokens.dim2)
+      }
+    }
+    .width('100%')
+    .padding({ top: 10, bottom: 10 })
+    .justifyContent(FlexAlign.Center)
+    .alignItems(VerticalAlign.Center)
   }
 
   private onBangumiFollowTick(): void {
@@ -627,6 +867,161 @@ export struct FavoritesPage {
               .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
               .scrollBar(BarState.Off)
               .edgeEffect(EdgeEffect.Spring)
+            }
+          } else if (this.activeTab === 'collected') {
+            if (this.collectedItems.length === 0) {
+              Column() {
+                EmptyStateView({
+                  symbol: $r('sys.symbol.rectangle_stack'),
+                  title: '暂无订阅的合集或收藏夹'
+                })
+              }
+              .width('100%')
+              .height('100%')
+              .padding({ top: this.favContentTopPad() })
+              .justifyContent(FlexAlign.Center)
+            } else {
+              List({ space: 10 }) {
+                ListItemGroup({
+                  space: 10,
+                  footer: () => {
+                    this.collectedListFooter();
+                  }
+                }) {
+                  ForEach(this.collectedItems, (item: CollectedFolderItem) => {
+                    ListItem() {
+                      Row({ space: 12 }) {
+                        Stack({ alignContent: Alignment.BottomEnd }) {
+                          if (item.cover !== '') {
+                            Image(item.cover)
+                              .width(116)
+                              .height(72)
+                              .borderRadius(Tokens.rMd)
+                              .objectFit(ImageFit.Cover)
+                              .backgroundColor(Tokens.surface2)
+                          } else {
+                            Stack({ alignContent: Alignment.Center }) {
+                              SymbolGlyph($r('sys.symbol.rectangle_stack'))
+                                .fontSize(24)
+                                .fontColor([Tokens.dim2])
+                            }
+                            .width(116)
+                            .height(72)
+                            .borderRadius(Tokens.rMd)
+                            .backgroundColor(Tokens.surface2)
+                          }
+
+                          Text(item.isInvalid ? '已失效' : (item.isSeason ? '合集' : '收藏夹'))
+                            .fontSize(9.5)
+                            .fontWeight(FontWeight.Bold)
+                            .fontColor('#FFFFFF')
+                            .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                            .borderRadius(5)
+                            .backgroundColor(item.isInvalid ? '#CC6B7280' : (item.isSeason ? Tokens.accent : '#B3000000'))
+                            .position({ left: 5, top: 5 })
+
+                          Text(String(item.mediaCount) + (item.isSeason ? ' 集' : ' 个视频'))
+                            .fontSize(9.5)
+                            .fontColor('#FFFFFF')
+                            .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                            .borderRadius(5)
+                            .backgroundColor('#99000000')
+                            .margin({ right: 5, bottom: 5 })
+                        }
+                        .width(116)
+                        .height(72)
+                        .flexShrink(0)
+
+                        Column({ space: 5 }) {
+                          Text(item.title)
+                            .fontSize(Tokens.fsSub)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(item.isInvalid ? Tokens.dim2 : Tokens.fg)
+                            .maxLines(2)
+                            .textOverflow({ overflow: TextOverflow.Ellipsis })
+                            .width('100%')
+
+                          Row({ space: 6 }) {
+                            if (item.upperName !== '') {
+                              Text('UP · ' + item.upperName)
+                                .fontSize(Tokens.fsCaption)
+                                .fontColor(Tokens.dim2)
+                                .maxLines(1)
+                                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                                .layoutWeight(1)
+                            } else {
+                              Blank().layoutWeight(1)
+                            }
+
+                            Row({ space: 3 }) {
+                              if (this.unsubPendingKey === ((item.isSeason ? 's_' : 'f_') + String(item.id))) {
+                                LoadingProgress()
+                                  .width(11)
+                                  .height(11)
+                                  .color(Tokens.dim)
+                              }
+                              Text('取消订阅')
+                                .fontSize(11)
+                                .maxFontScale(1.15)
+                                .fontWeight(FontWeight.Medium)
+                                .fontColor(Tokens.dim)
+                                .maxLines(1)
+                            }
+                            .id('fav_collected_unsub_' + (item.isSeason ? 's_' : 'f_') + String(item.id))
+                            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                            .borderRadius(Tokens.rPill)
+                            .backgroundColor(Tokens.surface2)
+                            .border({ width: 0.5, color: Tokens.lineSoft })
+                            .flexShrink(0)
+                            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                            .onClick(() => {
+                              this.unsubscribeCollectedItem(item);
+                            })
+                          }
+                          .width('100%')
+                          .alignItems(VerticalAlign.Center)
+                        }
+                        .layoutWeight(1)
+                        .constraintSize({ minWidth: 0 })
+                        .alignItems(HorizontalAlign.Start)
+                      }
+                      .width('100%')
+                      .padding(10)
+                      .borderRadius(Tokens.rCard)
+                      .backgroundColor(Mat.cardBg(this.hdsOn))
+                      .border(Mat.cardBorder(this.hdsOn))
+                      .alignItems(VerticalAlign.Center)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+                      .onClick(() => {
+                        this.openCollectedItem(item);
+                      })
+                    }
+                  }, (item: CollectedFolderItem) => (item.isSeason ? 'col_s_' : 'col_f_') + String(item.id))
+                }
+              }
+              .id('fav_collected_list')
+              .lanes(resolveListColumns(this.winWidthVp), 10)
+              .cachedCount(6)
+              .contentStartOffset(this.favContentTopPad())
+              .contentEndOffset(this.bottomInset + 20)
+              .width('100%')
+              .height('100%')
+              .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+              .scrollBar(BarState.Off)
+              .edgeEffect(EdgeEffect.Spring)
+              .onScrollVisibleContentChange((_start: VisibleListContentInfo, end: VisibleListContentInfo) => {
+                const curLen: number = this.collectedItems.length;
+                if (curLen <= 0) {
+                  return;
+                }
+                if (end.itemGroupArea === ListItemGroupArea.IN_FOOTER_AREA ||
+                  (end.itemIndexInGroup !== undefined && curLen >= 6 && end.itemIndexInGroup >= curLen - 4)) {
+                  void this.loadMoreCollected();
+                }
+              })
+              .onReachEnd(() => {
+                void this.loadMoreCollected();
+              })
             }
           } else {
             Column() {

@@ -23,6 +23,11 @@ import {
 } from '../../common/DisplayScale';
 import { normalizeWideSplitRatio } from '../../common/Adaptive';
 import { normalizeAiSummaryItem } from '../api/AiSummaryParser';
+import {
+  PlayerControlLayoutConfig,
+  defaultPlayerControlLayout,
+  normalizePlayerControlLayout
+} from '../../feature/player/PlayerControlLayout';
 import { normalizeSubReplySortMode } from '../comment/CommentThreadHelpers';
 import { mergeRestoredWebDavConfig, WebDavRestoredConfig } from '../net/WebDavPathHelper';
 import { publishThemeAppearancePatch } from '../../common/ThemeAppearance';
@@ -54,6 +59,10 @@ import {
   ExitConfirmMode,
   normalizeExitConfirmMode
 } from '../../common/ExitConfirmPolicy';
+import {
+  HOME_REFRESH_ROWS_DEFAULT,
+  normalizeHomeRefreshRows
+} from '../../common/HomeRefreshPolicy';
 import { Haptics } from '../../common/Haptics';
 import {
   DOCK_GLASS_STRENGTH_DEFAULT,
@@ -359,6 +368,8 @@ export interface AppSettings extends DockCustomSnapshot {
   backExitDirect: boolean; // 主页任意 tab 按返回直接退出（关闭则先回首页）
   homeSwipeMode: string; // 'off' | 'normal' | 'anti' | 'strong'（首页横滑防误触阈值）
   keepOldRcmdOnRefresh: boolean; // 下拉刷新保留上次首页推荐
+  homeRefreshRows: number; // 首页单次下拉刷新加载行数：0 保持默认每次 20 条 | 2..10 按当前列数换算
+  homeRefreshDivider: boolean; // 保留旧推荐时在新旧内容之间显示「刚刚看到这里，点击刷新」隔断（默认关闭）
   tapCurrentTabRefresh: boolean; // 重复点击当前底栏回顶并刷新
   darkCoverDim: boolean; // 深色模式封面压暗护眼
   topBarMaskStyle: TopBarMaskStyle; // 顶部栏遮罩样式（none / gradient / dense_fog / compact_glass / feathered / sticky_frosted）
@@ -407,6 +418,9 @@ export interface AppSettings extends DockCustomSnapshot {
   defaultPlaybackSpeed: number; // 0.5 | 0.75 | 1.0 | 1.25 | 1.5 | 2.0
   doubleTapSeekSec: number; // 5 | 10 | 15 | 30
   inAppPipEnabled: boolean; // 启用应用内悬浮小窗入口
+  inAppPipShowSeekBtns: boolean; // 应用内悬浮小窗显示快进/快退按钮
+  inAppPipShowEpisodeBtns: boolean; // 应用内悬浮小窗显示上/下一集切换按钮
+  inAppPipShowTimeInfo: boolean; // 应用内悬浮小窗显示底部时间与集数信息
   lockAspectRatio: boolean;
   savedAspectRatio: string; // 兼容旧字段（同步横屏视频默认画面比例）
   landscapeAspectRatio: string; // 横屏视频默认画面比例：'fit' | 'fill' | 'stretch' | '16:9' | '4:3' | '1:1'
@@ -469,6 +483,7 @@ export interface AppSettings extends DockCustomSnapshot {
   hidePlayerProgressBar: boolean; // 隐藏播放进度条（含底部常驻细进度线与控制栏进度条，仍支持横滑调进度）
   portraitFsProgressPos: string; // 'bottom' | 'safe'（竖屏全屏隐藏控条时细进度线位置：贴紧最底边 / 避让底部安全区）
   playerControlBarStyle: string; // 'clean' | 'classic'（播放页控制栏样式：简洁顶栏 / 经典顶栏原样式）
+  playerLayout: PlayerControlLayoutConfig; // 播放界面各控件空间位置与栏位自定义配置
   playerSubtitleBtnMode: string; // 'all' | 'fullscreen' | 'has_sub' | 'off'（播放控件自定义显示 AI 字幕按钮）
   longPressBoostOn: boolean;
   longPressSpeed: number; // 1.5 | 2.0 | 3.0
@@ -702,6 +717,8 @@ export function defaultAppSettings(): AppSettings {
     backExitDirect: false,
     homeSwipeMode: 'anti',
     keepOldRcmdOnRefresh: false,
+    homeRefreshRows: HOME_REFRESH_ROWS_DEFAULT,
+    homeRefreshDivider: false,
     tapCurrentTabRefresh: false,
     darkCoverDim: false,
     topBarMaskStyle: TOP_BAR_MASK_DEFAULT,
@@ -749,6 +766,9 @@ export function defaultAppSettings(): AppSettings {
     defaultPlaybackSpeed: 1.0,
     doubleTapSeekSec: 10,
     inAppPipEnabled: true,
+    inAppPipShowSeekBtns: true,
+    inAppPipShowEpisodeBtns: true,
+    inAppPipShowTimeInfo: true,
     lockAspectRatio: false,
     savedAspectRatio: 'fit',
     landscapeAspectRatio: 'fit',
@@ -809,6 +829,7 @@ export function defaultAppSettings(): AppSettings {
     hidePlayerProgressBar: false,
     portraitFsProgressPos: 'bottom',
     playerControlBarStyle: 'clean',
+    playerLayout: defaultPlayerControlLayout(),
     playerSubtitleBtnMode: 'fullscreen',
     longPressBoostOn: true,
     longPressSpeed: 2.0,
@@ -1334,6 +1355,8 @@ export class PrefsStore {
         out.backExitDirect = mergeBool('backExitDirect', def.backExitDirect);
         out.homeSwipeMode = mergeStr('homeSwipeMode', def.homeSwipeMode);
         out.keepOldRcmdOnRefresh = mergeBool('keepOldRcmdOnRefresh', def.keepOldRcmdOnRefresh);
+        out.homeRefreshRows = normalizeHomeRefreshRows(mergeNum('homeRefreshRows', def.homeRefreshRows));
+        out.homeRefreshDivider = mergeBool('homeRefreshDivider', def.homeRefreshDivider);
         out.tapCurrentTabRefresh = mergeBool('tapCurrentTabRefresh', def.tapCurrentTabRefresh);
         out.darkCoverDim = mergeBool('darkCoverDim', def.darkCoverDim);
         out.topBarGlassMask = mergeBool('topBarGlassMask', def.topBarGlassMask);
@@ -1418,6 +1441,9 @@ export class PrefsStore {
         out.defaultPlaybackSpeed = mergeNum('defaultPlaybackSpeed', def.defaultPlaybackSpeed);
         out.doubleTapSeekSec = Math.max(5, Math.min(60, Math.floor(mergeNum('doubleTapSeekSec', def.doubleTapSeekSec))));
         out.inAppPipEnabled = mergeBool('inAppPipEnabled', def.inAppPipEnabled);
+        out.inAppPipShowSeekBtns = mergeBool('inAppPipShowSeekBtns', def.inAppPipShowSeekBtns);
+        out.inAppPipShowEpisodeBtns = mergeBool('inAppPipShowEpisodeBtns', def.inAppPipShowEpisodeBtns);
+        out.inAppPipShowTimeInfo = mergeBool('inAppPipShowTimeInfo', def.inAppPipShowTimeInfo);
         out.lockAspectRatio = mergeBool('lockAspectRatio', def.lockAspectRatio);
         const validAspect = (v: string, fb: string): string => {
           return (v === 'fit' || v === 'fill' || v === 'stretch' || v === '16:9' || v === '4:3' || v === '1:1') ? v : fb;
@@ -1503,6 +1529,7 @@ export class PrefsStore {
         out.portraitFsProgressPos = rawPortraitFsProgPos === 'safe' ? 'safe' : 'bottom';
         const rawCtrlBarStyle: string = mergeStr('playerControlBarStyle', def.playerControlBarStyle);
         out.playerControlBarStyle = rawCtrlBarStyle === 'classic' ? 'classic' : 'clean';
+        out.playerLayout = normalizePlayerControlLayout(parsed['playerLayout']);
         const rawSubBtnMode: string = mergeStr('playerSubtitleBtnMode', def.playerSubtitleBtnMode);
         out.playerSubtitleBtnMode = (rawSubBtnMode === 'all' || rawSubBtnMode === 'has_sub' || rawSubBtnMode === 'off')
           ? rawSubBtnMode
@@ -2117,6 +2144,7 @@ export class PrefsStore {
     if (next.playerSubtitleBtnMode !== 'all' && next.playerSubtitleBtnMode !== 'has_sub' && next.playerSubtitleBtnMode !== 'off') {
       next.playerSubtitleBtnMode = 'fullscreen';
     }
+    next.playerLayout = normalizePlayerControlLayout(next.playerLayout);
     next.playerWideSplitRatio = normalizeWideSplitRatio(next.playerWideSplitRatio);
     next.subtitleFontSize = Math.max(11, Math.min(30, Math.round(next.subtitleFontSize)));
     next.secondarySubFontSize = Math.max(10, Math.min(24, Math.round(next.secondarySubFontSize)));
@@ -2155,6 +2183,10 @@ export class PrefsStore {
     next.sponsorUserId = next.sponsorUserId.trim();
     next.exitConfirmMode = normalizeExitConfirmMode(next.exitConfirmMode, next.exitConfirmDialog);
     next.exitConfirmDialog = next.exitConfirmMode === EXIT_CONFIRM_DIALOG;
+    next.homeRefreshRows = normalizeHomeRefreshRows(next.homeRefreshRows);
+    if (!next.keepOldRcmdOnRefresh && next.homeRefreshDivider) {
+      next.homeRefreshDivider = false;
+    }
     next.subReplySortMode = normalizeSubReplySortMode(next.subReplySortMode);
     next.audioMiniRightYRatio = Number.isFinite(next.audioMiniRightYRatio)
       ? Math.max(0, Math.min(1, Math.round(next.audioMiniRightYRatio * 1000) / 1000))
@@ -2312,6 +2344,11 @@ export class PrefsStore {
     const resolvedExitConfirmMode: ExitConfirmMode = normalizeExitConfirmMode(cfg.exitConfirmMode, cfg.exitConfirmDialog);
     AppStorage.setOrCreate(StorageKeys.EXIT_CONFIRM_MODE, resolvedExitConfirmMode);
     AppStorage.setOrCreate('exitConfirmDialog', resolvedExitConfirmMode === EXIT_CONFIRM_DIALOG);
+    AppStorage.setOrCreate(StorageKeys.IN_APP_PIP_SHOW_SEEK_BTNS, cfg.inAppPipShowSeekBtns);
+    AppStorage.setOrCreate(StorageKeys.IN_APP_PIP_SHOW_EPISODE_BTNS, cfg.inAppPipShowEpisodeBtns);
+    AppStorage.setOrCreate(StorageKeys.IN_APP_PIP_SHOW_TIME_INFO, cfg.inAppPipShowTimeInfo);
+    AppStorage.setOrCreate(StorageKeys.HOME_REFRESH_ROWS, normalizeHomeRefreshRows(cfg.homeRefreshRows));
+    AppStorage.setOrCreate(StorageKeys.HOME_REFRESH_DIVIDER, cfg.keepOldRcmdOnRefresh && cfg.homeRefreshDivider);
     const domainChanges: PrefsDomainChanges = computeChangedPrefsDomains(PrefsStore.lastSyncedSettingsSnap, cfg);
     try {
       PrefsStore.lastSyncedSettingsSnap = JSON.parse(JSON.stringify(cfg)) as AppSettings;

@@ -78,6 +78,7 @@ import {
 } from '../feature/settings/SettingsAppearancePages';
 import { SettingsDafeiyuPage } from '../feature/settings/SettingsDafeiyuPage';
 import { SettingsDockCustomPage } from '../feature/settings/SettingsDockCustomPage';
+import { SettingsPlayerLayoutPage } from '../feature/settings/SettingsPlayerLayoutPage';
 import {
   SettingsAiSummaryPage,
   SettingsAsrPage,
@@ -2566,6 +2567,8 @@ struct Index {
       SettingsAppIconPage()
     } else if (name === 'settings_player') {
       SettingsPlayerPage({ anchorId: extractSettingsAnchor(param) })
+    } else if (name === 'settings_player_layout') {
+      SettingsPlayerLayoutPage({ anchorId: extractSettingsAnchor(param) })
     } else if (name === 'settings_danmaku') {
       SettingsDanmakuPage({ anchorId: extractSettingsAnchor(param) })
     } else if (name === 'settings_gesture') {

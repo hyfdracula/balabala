@@ -10,6 +10,7 @@ import {
   WhisperSessionItem
 } from '../../common/Types';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
+import { formatSeasonSubscribeLabel } from '../../core/api/SeasonSubscribeHelper';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { PlayerPanelDataStore } from './PlayerPanelDataStore';
 
@@ -36,6 +37,10 @@ export struct PlayerEpisodeListSheetView {
   @Prop hasSeasonEpisodes: boolean = false;
   @Prop hasChapters: boolean = false;
   @Prop isBangumi: boolean = false;
+  @Prop canSubscribeSeason: boolean = false;
+  @Prop seasonSubscribed: boolean = false;
+  @Prop seasonSubPending: boolean = false;
+  @Prop seasonFavCount: number = 0;
   @Prop videoTitle: string = '';
   @Prop seasonTitle: string = '';
   @Prop @Watch('syncEpisodeSources') currentBvid: string = '';
@@ -59,6 +64,7 @@ export struct PlayerEpisodeListSheetView {
   onSelectPart: (pt: VideoPagePart) => void = () => {};
   onSelectSeasonEp: (ep: VideoSeasonEpisode) => void = () => {};
   onToggleEpisodeSort: () => void = () => {};
+  onToggleSeasonSubscribe: () => void = () => {};
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('darkCoverDim') darkCoverDim: boolean = false;
@@ -242,6 +248,59 @@ export struct PlayerEpisodeListSheetView {
       .width('100%')
       .padding({ left: 16, right: 16, top: 20, bottom: 6 })
       .alignItems(VerticalAlign.Center)
+
+      if (this.activeKind === 'season' && this.canSubscribeSeason) {
+        Row({ space: 10 }) {
+          Row({ space: 4 }) {
+            if (this.seasonSubPending) {
+              LoadingProgress()
+                .width(12)
+                .height(12)
+                .color(this.seasonSubscribed ? Tokens.dim : Tokens.accentInk)
+            } else {
+              SymbolGlyph(this.seasonSubscribed ? $r('sys.symbol.checkmark') : $r('sys.symbol.plus'))
+                .fontSize(12)
+                .maxFontScale(1.15)
+                .fontColor([this.seasonSubscribed ? Tokens.dim : Tokens.accentInk])
+            }
+            Text(formatSeasonSubscribeLabel(this.seasonSubscribed, false))
+              .fontSize(12)
+              .maxFontScale(1.15)
+              .maxLines(1)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.seasonSubscribed ? Tokens.dim : Tokens.accentInk)
+          }
+          .id('player_episode_sheet_season_sub_btn')
+          .accessibilityText(this.seasonSubscribed ? '取消订阅合集' : '订阅关注合集')
+          .height(30)
+          .padding({ left: 11, right: 12 })
+          .borderRadius(15)
+          .backgroundColor(this.seasonSubscribed ? Tokens.surface2 : Tokens.accent)
+          .border({
+            width: this.seasonSubscribed ? 0.5 : 0,
+            color: Tokens.line
+          })
+          .alignItems(VerticalAlign.Center)
+          .flexShrink(0)
+          .opacity(this.seasonSubPending ? 0.72 : 1)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+          .onClick(() => {
+            this.onToggleSeasonSubscribe();
+          })
+
+          Text(this.seasonFavCount > 0
+            ? (Format.count(this.seasonFavCount) + '人已订阅')
+            : '订阅后可在「我的收藏 - 订阅」查看')
+            .fontSize(11.5)
+            .fontColor(Tokens.dim2)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, bottom: 2 })
+        .alignItems(VerticalAlign.Center)
+      }
 
       if (this.tabCount > 1) {
         Row({ space: 8 }) {

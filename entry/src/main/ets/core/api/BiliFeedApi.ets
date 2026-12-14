@@ -759,12 +759,16 @@ export class BiliFeedApi {
     freshIdx: number,
     ps: number = 20,
     isRefresh: boolean = false,
-    excludeKeys?: Set<string>
+    excludeKeys?: Set<string>,
+    exactLimit: boolean = false
   ): Promise<FeedResult> {
     const cfg: AppSettings = PrefsStore.settings();
     const guestOnly: boolean = cfg.guestRcmdMode;
     const mode: string = cfg.rcmdSourceMode !== '' ? cfg.rcmdSourceMode : (cfg.useAppRcmd ? 'app' : 'web');
-    const targetCount: number = Math.max(20, ps);
+    const safePs: number = Number.isFinite(ps) ? Math.floor(ps) : 20;
+    const targetCount: number = exactLimit
+      ? Math.max(2, Math.min(30, safePs))
+      : Math.max(20, Math.min(30, safePs));
     const maxRounds: number = mode === 'merge' ? 3 : 4;
     const authId: string = BiliFeedApi.currentAuthIdentity();
     const recentSeen: Set<string> = PrefsStore.getRecentSeenKeys('rcmd', authId);
@@ -856,9 +860,9 @@ export class BiliFeedApi {
       return { items: [], error: lastErr, degradedToGuest: allDegraded };
     }
 
-    let filtered: VideoCardItem[] = collected.length > targetCount + 4
-      ? collected.slice(0, targetCount)
-      : collected;
+    let filtered: VideoCardItem[] = exactLimit
+      ? (collected.length > targetCount ? collected.slice(0, targetCount) : collected)
+      : (collected.length > targetCount + 4 ? collected.slice(0, targetCount) : collected);
 
     // 若开启「推荐参考搜索历史」，将与近期搜索词相关的视频优先前置展示
     if (cfg.rcmdUseSearchHistory && filtered.length > 2) {

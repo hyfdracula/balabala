@@ -14,6 +14,10 @@ import {
   VideoViewPoint
 } from '../../common/Types';
 import { UpCollectionItem } from '../../core/api/BiliUserApi';
+import {
+  formatSeasonSubscribeLabel,
+  shouldShowPlayerSeasonCard
+} from '../../core/api/SeasonSubscribeHelper';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCardView, VideoNotInterestedReason } from '../home/VideoCardView';
@@ -205,6 +209,10 @@ export struct PlayerIntroTabView {
   @Prop seasonTitle: string = '';
   @Prop seasonBadgeText: string = '';
   @Prop seasonCanOpenAll: boolean = false;
+  @Prop seasonCanSubscribe: boolean = false;
+  @Prop seasonSubscribed: boolean = false;
+  @Prop seasonSubPending: boolean = false;
+  @Prop seasonFavCount: number = 0;
   @Prop @Watch('syncSeasonSource') seasonDataRev: number = 0;
   @Prop currentSeasonEpIdx: number = 0;
   @Prop @Watch('syncSeasonSource') seasonHasCover: boolean = false;
@@ -247,6 +255,7 @@ export struct PlayerIntroTabView {
   onToggleEpisodeSort: () => void = () => {};
   onOpenOwnerCollection: (col: UpCollectionItem | null) => void = () => {};
   onOpenSeasonFullList: () => void = () => {};
+  onToggleSeasonSubscribe: () => void = () => {};
   onOpenTagSearch: (tag: string) => void = () => {};
   onOpenRelatedVideo: (v: VideoCardItem) => void = () => {};
   onBlockRelatedUp: (v: VideoCardItem) => void = () => {};
@@ -1026,10 +1035,10 @@ export struct PlayerIntroTabView {
           .alignItems(HorizontalAlign.Start)
         }
 
-        // 官方风格视频合集 / 番剧正片剧集卡片（独立强调色卡片 + 合集角标 + 第 X/N 集 + 右箭头，与下方中性标签彻底区分）
-        if (this.hasDetail && this.introSeasonEpisodes().length > 1) {
+        // 官方风格视频合集 / 番剧正片剧集卡片（独立强调色卡片 + 合集角标 + 订阅合集按钮 + 第 X/N 集 + 右箭头）
+        if (shouldShowPlayerSeasonCard(this.hasDetail, this.introSeasonEpisodes().length, this.seasonCanSubscribe)) {
           Column({ space: 10 }) {
-            // 顶部合集/系列横条（带官方风格图标、角标、当前集数与右箭头，点击展开完整选集列表）
+            // 顶部合集/系列横条（UGC 合集标题独占首行确保小屏/分栏不截断，订阅与排序置于下方独立操作行避免误触）
             Row({ space: 8 }) {
               SymbolGlyph($r('sys.symbol.rectangle_stack'))
                 .fontSize(15)
@@ -1049,27 +1058,29 @@ export struct PlayerIntroTabView {
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .layoutWeight(1)
-              Row({ space: 3 }) {
-                SymbolGlyph(this.episodeSortDesc ? $r('sys.symbol.text_and_arrow_up') : $r('sys.symbol.text_and_arrow_down'))
-                  .fontSize(11)
-                  .maxFontScale(1.15)
-                  .fontColor([this.episodeSortDesc ? Tokens.accent : Tokens.dim])
-                Text(this.episodeSortDesc ? '倒序' : '正序')
-                  .fontSize(11)
-                  .maxFontScale(1.15)
-                  .maxLines(1)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.episodeSortDesc ? Tokens.accent : Tokens.dim)
+              if (!this.seasonCanSubscribe && this.introSeasonEpisodes().length > 1) {
+                Row({ space: 3 }) {
+                  SymbolGlyph(this.episodeSortDesc ? $r('sys.symbol.text_and_arrow_up') : $r('sys.symbol.text_and_arrow_down'))
+                    .fontSize(11)
+                    .maxFontScale(1.15)
+                    .fontColor([this.episodeSortDesc ? Tokens.accent : Tokens.dim])
+                  Text(this.episodeSortDesc ? '倒序' : '正序')
+                    .fontSize(11)
+                    .maxFontScale(1.15)
+                    .maxLines(1)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.episodeSortDesc ? Tokens.accent : Tokens.dim)
+                }
+                .padding({ left: 7, right: 8, top: 3, bottom: 3 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.episodeSortDesc ? Tokens.accentSoft : Tokens.surface2)
+                .alignItems(VerticalAlign.Center)
+                .flexShrink(0)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  this.onToggleEpisodeSort();
+                })
               }
-              .padding({ left: 7, right: 8, top: 3, bottom: 3 })
-              .borderRadius(Tokens.rPill)
-              .backgroundColor(this.episodeSortDesc ? Tokens.accentSoft : Tokens.surface2)
-              .alignItems(VerticalAlign.Center)
-              .flexShrink(0)
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-              .onClick(() => {
-                this.onToggleEpisodeSort();
-              })
               if (this.seasonCanOpenAll) {
                 Row({ space: 2 }) {
                   Text('全部')
@@ -1090,7 +1101,7 @@ export struct PlayerIntroTabView {
                   Haptics.tap();
                   this.onOpenSeasonFullList();
                 })
-              } else {
+              } else if (this.introSeasonEpisodes().length > 1) {
                 Row({ space: 2 }) {
                   Text((this.currentSeasonEpIdx + 1) + '/' + this.introSeasonEpisodes().length)
                     .fontSize(11.5)
@@ -1101,16 +1112,105 @@ export struct PlayerIntroTabView {
                     .fontColor([Tokens.accent])
                 }
                 .padding({ left: 2, top: 3, bottom: 3 })
+                .flexShrink(0)
                 .onClick(() => {
                   this.onOpenEpisodePicker('season');
                 })
+              } else {
+                Text('共 ' + String(this.introSeasonEpisodes().length) + ' 集')
+                  .fontSize(11)
+                  .fontColor(Tokens.dim2)
+                  .flexShrink(0)
               }
             }
             .width('100%')
             .alignItems(VerticalAlign.Center)
             .onClick(() => {
-              this.onOpenEpisodePicker('season');
+              if (this.introSeasonEpisodes().length > 1) {
+                this.onOpenEpisodePicker('season');
+              } else if (this.seasonCanOpenAll) {
+                this.onOpenSeasonFullList();
+              }
             })
+
+            // UGC 合集专属操作行：一键订阅/已订阅合集 + 订阅人数 + 正序/倒序
+            if (this.seasonCanSubscribe) {
+              Row({ space: 8 }) {
+                Row({ space: 4 }) {
+                  if (this.seasonSubPending) {
+                    LoadingProgress()
+                      .width(12)
+                      .height(12)
+                      .color(this.seasonSubscribed ? Tokens.dim : Tokens.accentInk)
+                  } else {
+                    SymbolGlyph(this.seasonSubscribed ? $r('sys.symbol.checkmark') : $r('sys.symbol.plus'))
+                      .fontSize(11.5)
+                      .maxFontScale(1.15)
+                      .fontColor([this.seasonSubscribed ? Tokens.dim : Tokens.accentInk])
+                  }
+                  Text(formatSeasonSubscribeLabel(this.seasonSubscribed, this.isCompactSplit))
+                    .fontSize(11.5)
+                    .maxFontScale(1.15)
+                    .maxLines(1)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.seasonSubscribed ? Tokens.dim : Tokens.accentInk)
+                }
+                .id('player_season_subscribe_btn')
+                .accessibilityText(this.seasonSubscribed ? '取消订阅合集' : '订阅关注合集')
+                .padding({ left: 9, right: 10, top: 4.5, bottom: 4.5 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.seasonSubscribed ? Tokens.surface2 : Tokens.accent)
+                .border({
+                  width: this.seasonSubscribed ? 0.5 : 0,
+                  color: Tokens.line
+                })
+                .alignItems(VerticalAlign.Center)
+                .flexShrink(0)
+                .opacity(this.seasonSubPending ? 0.72 : 1)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  this.onToggleSeasonSubscribe();
+                })
+
+                if (!this.isCompactSplit && this.seasonFavCount > 0) {
+                  Text(Format.count(this.seasonFavCount) + '人订阅')
+                    .fontSize(11)
+                    .maxFontScale(1.15)
+                    .fontColor(Tokens.dim2)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .flexShrink(1)
+                }
+
+                Blank()
+
+                if (this.introSeasonEpisodes().length > 1) {
+                  Row({ space: 3 }) {
+                    SymbolGlyph(this.episodeSortDesc ? $r('sys.symbol.text_and_arrow_up') : $r('sys.symbol.text_and_arrow_down'))
+                      .fontSize(11)
+                      .maxFontScale(1.15)
+                      .fontColor([this.episodeSortDesc ? Tokens.accent : Tokens.dim])
+                    Text(this.episodeSortDesc ? '倒序' : '正序')
+                      .fontSize(11)
+                      .maxFontScale(1.15)
+                      .maxLines(1)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.episodeSortDesc ? Tokens.accent : Tokens.dim)
+                  }
+                  .padding({ left: 7, right: 8, top: 4, bottom: 4 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.episodeSortDesc ? Tokens.accentSoft : Tokens.surface2)
+                  .alignItems(VerticalAlign.Center)
+                  .flexShrink(0)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    this.onToggleEpisodeSort();
+                  })
+                }
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+            }
 
             // 卡片内剧集快选条（List + LazyForEach 虚拟化渲染，杜绝 1000+ 集长篇番剧同步建树卡死）
             List({ space: 8, initialIndex: this.seasonCarouselInitialIndex(), scroller: this.seasonListScroller }) {

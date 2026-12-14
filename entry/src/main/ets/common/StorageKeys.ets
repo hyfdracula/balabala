@@ -90,4 +90,9 @@ export class StorageKeys {
   static readonly DANMAKU_FONT_REV: string = 'danmakuFontRev';
   static readonly STORY_AUTO_ALL_VIDEOS: string = 'storyAutoAllVideos';
   static readonly EXIT_CONFIRM_MODE: string = 'exitConfirmMode';
+  static readonly IN_APP_PIP_SHOW_SEEK_BTNS: string = 'inAppPipShowSeekBtns';
+  static readonly IN_APP_PIP_SHOW_EPISODE_BTNS: string = 'inAppPipShowEpisodeBtns';
+  static readonly IN_APP_PIP_SHOW_TIME_INFO: string = 'inAppPipShowTimeInfo';
+  static readonly HOME_REFRESH_ROWS: string = 'homeRefreshRows';
+  static readonly HOME_REFRESH_DIVIDER: string = 'homeRefreshDivider';
 }
