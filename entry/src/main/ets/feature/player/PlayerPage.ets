@@ -7,8 +7,7 @@ import { image } from '@kit.ImageKit';
 import { connection } from '@kit.NetworkKit';
 import {
   Adaptive,
-  isCompactHeight,
-  resolveListColumns
+  isCompactHeight
 } from '../../common/Adaptive';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { ParsedBiliLink } from '../../common/BiliLinkParser';
@@ -245,20 +244,17 @@ import {
 } from './PlayerGestureEngine';
 import { PlayerCenterGestureHudOverlay, PlayerSpeedHudOverlay } from './PlayerGestureOverlay';
 import {
+  computePlayerPanelMetrics,
   geoActivePortraitStageHeight,
   geoBottomDualLeftWidth,
   geoBottomDualRightWidth,
   geoEffectiveStageH,
   geoEffectiveStageW,
   geoEstimatedPortraitPanelHeight,
-  geoIsBottomDualColumnEligible,
-  geoIsCompactPanelHeight,
-  geoIsCompactSplitPanelRaw,
   geoIsLandscapeFullscreen,
   geoIsPortraitFullscreen,
   geoIsPortraitSplitLayout,
   geoIsPortraitVideo,
-  geoIsShortCommentViewport,
   geoIsVideoCollapsedActive,
   geoIsWideSplitLayout,
   geoIsWideSplitViewportForPortrait,
@@ -267,14 +263,15 @@ import {
   geoShouldCollapseSinglePanelDanmakuLabel,
   geoShouldUseCompactDualRightTabs,
   geoShouldUseCompactPanelTabs,
-  geoShouldUseScrollableCommentSortBar,
   geoShowDualRightDanmakuLabel,
-  geoSinglePanelAvailWidth,
   geoSplitStageWidth,
   geoTopControlsBarPadTop,
   geoTopOverlaySafePad,
+  PlayerPanelMetrics,
+  playerPanelMetricsEqual,
   PlayerViewport
 } from './PlayerLayoutGeometry';
+import { PlayerPanelDataStore } from './PlayerPanelDataStore';
 import {
   FsStatusItemFlags,
   fsStatusItemCount,
@@ -344,9 +341,9 @@ export struct PlayerPage {
     ownerName: '', ownerMid: 0, ownerFace: '', duration: 0
   };
 
-  @StorageLink('topInset') topInset: number = 40;
+  @StorageLink('topInset') @Watch('onSystemInsetsChange') topInset: number = 40;
   @StorageLink('sysStatusBarVp') sysStatusBarVp: number = 0;
-  @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('bottomInset') @Watch('onSystemInsetsChange') bottomInset: number = 20;
   @StorageLink('playerWinWidthVp') winWidthVp: number = Adaptive.currentWidthVp();
   @StorageLink('playerWinHeightVp') winHeightVp: number = Adaptive.currentHeightVp();
   @StorageLink('playerWinMetricsRev') @Watch('onWindowMetricsChange') winMetricsRev: number = 0;
@@ -415,8 +412,18 @@ export struct PlayerPage {
   @State private longPressBoosting: boolean = false;
   @State @Watch('onFullscreenStateChange') private isFullscreen: boolean = false;
   @State private infoPanelMounted: boolean = true;
-  @State private panelWinW: number = Adaptive.currentWidthVp();
-  @State private panelWinH: number = Adaptive.currentHeightVp();
+  @State private panelMetrics: PlayerPanelMetrics = computePlayerPanelMetrics({
+    winW: Adaptive.currentWidthVp(),
+    winH: Adaptive.currentHeightVp(),
+    topInset: 40,
+    bottomInset: 20,
+    isLive: false,
+    videoW: 16,
+    videoH: 9,
+    largeScreen: SafeArea.isLargeScreenFormFactor(),
+    dualSettingOn: PrefsStore.settings().playerBottomDualColumn,
+    hasCommentsTab: true
+  });
   @State @Watch('onControlsVisibleChange') private controlsVisible: boolean = true;
   @State private silentPausedByDoubleTap: boolean = false;
   @State private aspectMode: string = 'fit'; // 'fit' | 'fill' | 'stretch' | '16:9' | '4:3' | '1:1'
@@ -507,9 +514,7 @@ export struct PlayerPage {
   private latestTimeUpdateMs: number = 0;
   private lastContinueSyncTs: number = 0;
   private progressPersistedOnExit: boolean = false;
-  private lastNonFullscreenRelatedCols: number = 1;
-  private lastNonFullscreenCompactPanel: boolean = false;
-  private lastNonFullscreenBottomDual: boolean = false;
+  private readonly panelData: PlayerPanelDataStore = new PlayerPanelDataStore();
   private exitingToMiniWindow: boolean = false;
   private heroPopTargetPip: boolean = false;
   private popCommitted: boolean = false;
@@ -1242,6 +1247,7 @@ export struct PlayerPage {
   }
 
   private onBottomDualColumnChange(): void {
+    this.syncPanelViewportIfVisible();
     this.syncDualColumnLayoutState();
   }
 
@@ -1403,6 +1409,7 @@ export struct PlayerPage {
     }
     if (tabsChanged) {
       this.panelTabs = nextTabs;
+      this.syncPanelViewportIfVisible();
       this.syncCommentTabLabel();
       if (!this.hasPanelTab(this.activeTab)) {
         this.activeTab = 'intro';
@@ -1443,6 +1450,7 @@ export struct PlayerPage {
       const nextTabs: SegmentOption[] = this.panelTabs.slice();
       nextTabs.push({ id: 'ai', label: 'AI 总结' });
       this.panelTabs = nextTabs;
+      this.syncPanelViewportIfVisible();
       this.syncCommentTabLabel();
       tabAdded = true;
     }
@@ -1794,8 +1802,7 @@ export struct PlayerPage {
     this.panelFsOpacity = this.isFullscreen ? 0 : 1;
     this.stageW = this.effectiveStageW();
     this.stageH = this.effectiveStageH();
-    this.panelWinW = this.winWidthVp > 100 ? this.winWidthVp : 390;
-    this.panelWinH = this.winHeightVp > 100 ? this.winHeightVp : 844;
+    this.refreshPanelMetrics(true);
     this.syncPlayerBottomFabState(true);
     this.syncFsClockTimer(true);
 
@@ -3693,8 +3700,8 @@ export struct PlayerPage {
       winH: this.winHeightVp,
       stageW: this.stageW,
       stageH: this.stageH,
-      panelWinW: this.panelWinW,
-      panelWinH: this.panelWinH,
+      panelWinW: this.panelMetrics.winW,
+      panelWinH: this.panelMetrics.winH,
       topInset: this.topInset,
       isFullscreen: this.isFullscreen,
       isLive: this.param.isLive === true,
@@ -4016,28 +4023,18 @@ export struct PlayerPage {
 
   /**
    * 折叠屏/大屏展开态视频下方双栏布局（左简介与推荐、右评论区）：
-   * - 由设置项 `playerBottomDualColumn` 控制（默认关闭，不影响单屏直板机与横屏左右分栏）；
-   * - 全屏期间复用退出前状态，避免隐藏保活子树在旋转首帧销毁重建。
+   * - 统一读取冻结快照 `panelMetrics`，全屏与旋转期间零变更，彻底杜绝隐藏保活子树在旋转首帧触发重排或重建。
    */
   private isBottomDualColumnPanel(): boolean {
-    if (this.isFullscreen) {
-      return this.lastNonFullscreenBottomDual;
-    }
-    const dual: boolean = geoIsBottomDualColumnEligible(
-      this.layoutVp(),
-      this.playerBottomDualColumn,
-      this.hasPanelTab('comments')
-    );
-    this.lastNonFullscreenBottomDual = dual;
-    return dual;
+    return this.panelMetrics.bottomDual;
   }
 
   private bottomDualLeftWidth(): number {
-    return geoBottomDualLeftWidth(this.panelWinW);
+    return geoBottomDualLeftWidth(this.panelMetrics.winW);
   }
 
   private bottomDualRightWidth(): number {
-    return geoBottomDualRightWidth(this.panelWinW);
+    return geoBottomDualRightWidth(this.panelMetrics.winW);
   }
 
   private isCompactDualLeft(): boolean {
@@ -4061,7 +4058,7 @@ export struct PlayerPage {
   }
 
   private singlePanelAvailWidth(): number {
-    return geoSinglePanelAvailWidth(this.layoutVp());
+    return this.panelMetrics.singleAvailW;
   }
 
   private shouldUseCompactPanelTabs(): boolean {
@@ -4089,12 +4086,7 @@ export struct PlayerPage {
   }
 
   private isCompactSplitPanel(): boolean {
-    if (this.isFullscreen) {
-      return this.lastNonFullscreenCompactPanel;
-    }
-    const compact: boolean = geoIsCompactSplitPanelRaw(this.layoutVp());
-    this.lastNonFullscreenCompactPanel = compact;
-    return compact;
+    return this.panelMetrics.compactSplit;
   }
 
   private estimatedPortraitPanelHeight(): number {
@@ -4103,29 +4095,21 @@ export struct PlayerPage {
 
   /** 下半区信息面板高度局促（小折叠 1:1 外屏 / 半高分屏等）：收起悬浮大圆钮并允许评论区头部随列表滚动，避免遮挡与零可视区 */
   private isCompactPanelHeight(): boolean {
-    return geoIsCompactPanelHeight(this.layoutVp());
+    return this.panelMetrics.compactHeight;
   }
 
   /** 竖屏下半区评论可视高度偏紧张（Pura X / Mate X / 半高分屏）：仅微调密度与间距，严禁压缩上方视频画幅 */
   private isShortCommentViewport(): boolean {
-    return geoIsShortCommentViewport(this.layoutVp());
+    return this.panelMetrics.shortPanel;
   }
 
   /** 评论排序与快捷操作栏：折叠屏下方双栏右栏吸顶（#221），单栏竖屏/短外屏/左右分栏随正文滚动（#237） */
   private shouldUseScrollableCommentSortBar(): boolean {
-    return geoShouldUseScrollableCommentSortBar(this.isCompactPanelHeight(), this.isBottomDualColumnPanel());
+    return this.panelMetrics.scrollableSortBar;
   }
 
   private relatedGridCols(): number {
-    // 全屏态信息面板处于 Visibility.None，保持进入全屏前的列数不变，杜绝横竖屏切换时整组销毁重建 20+ 相关视频卡
-    if (this.isFullscreen) {
-      return this.lastNonFullscreenRelatedCols;
-    }
-    const cols: number = (this.isWideSplitLayout() || this.isBottomDualColumnPanel())
-      ? 1
-      : resolveListColumns(this.panelWinW);
-    this.lastNonFullscreenRelatedCols = cols;
-    return cols;
+    return this.panelMetrics.relatedCols;
   }
 
   private portraitStageHeight(): number {
@@ -4168,12 +4152,19 @@ export struct PlayerPage {
       this.isVideoIdleForCommentCollapse();
   }
 
-  private canManualToggleVideoCollapse(): boolean {
-    return !this.isFullscreen &&
-      !this.isWideSplitLayout() &&
+  private canShowVideoCollapseToggle(): boolean {
+    return !this.panelMetrics.wideSplit &&
       !this.heroActive &&
       !this.heroPushRunning &&
       this.param.isLive !== true;
+  }
+
+  private isPanelVideoCollapsedActive(): boolean {
+    return this.videoCollapsed && !this.panelMetrics.wideSplit && this.param.isLive !== true;
+  }
+
+  private canManualToggleVideoCollapse(): boolean {
+    return !this.isFullscreen && this.canShowVideoCollapseToggle();
   }
 
   private activePortraitStageHeight(): number {
@@ -5780,16 +5771,37 @@ export struct PlayerPage {
     this.ensurePlayerKeyFocus(80);
   }
 
-  private syncPanelViewportIfVisible(): void {
-    if (this.isFullscreen || this.pendingEnterFsToLandscape || this.pendingExitFsToPortrait) {
+  private onSystemInsetsChange(): void {
+    if (this.pageDisposed || !this.pageActive || this.isFullscreen || this.windowRotating ||
+      this.isOrientationTransitioning || this.pendingEnterFsToLandscape || this.pendingExitFsToPortrait) {
       return;
     }
-    if (this.winWidthVp > 100 && this.panelWinW !== this.winWidthVp) {
-      this.panelWinW = this.winWidthVp;
+    this.refreshPanelMetrics(false);
+  }
+
+  private refreshPanelMetrics(force: boolean = false): void {
+    if (!force && (this.isFullscreen || this.pendingEnterFsToLandscape || this.pendingExitFsToPortrait)) {
+      return;
     }
-    if (this.winHeightVp > 100 && this.panelWinH !== this.winHeightVp) {
-      this.panelWinH = this.winHeightVp;
+    const next: PlayerPanelMetrics = computePlayerPanelMetrics({
+      winW: this.winWidthVp > 100 ? this.winWidthVp : 390,
+      winH: this.winHeightVp > 100 ? this.winHeightVp : 844,
+      topInset: this.topInset,
+      bottomInset: this.bottomInset,
+      isLive: this.param.isLive === true,
+      videoW: this.videoW,
+      videoH: this.videoH,
+      largeScreen: SafeArea.isLargeScreenFormFactor(),
+      dualSettingOn: this.playerBottomDualColumn,
+      hasCommentsTab: this.hasPanelTab('comments')
+    });
+    if (!playerPanelMetricsEqual(this.panelMetrics, next)) {
+      this.panelMetrics = next;
     }
+  }
+
+  private syncPanelViewportIfVisible(): void {
+    this.refreshPanelMetrics(false);
   }
 
   private onDanmakuSettingsRev(): void {
@@ -6591,15 +6603,8 @@ export struct PlayerPage {
   }
 
   private currentPartIndex(): number {
-    if (!this.hasMultiParts() || this.detail === null) {
-      return -1;
-    }
-    for (let i = 0; i < this.detail.pages.length; i++) {
-      if (this.detail.pages[i].cid === this.currentCid) {
-        return i;
-      }
-    }
-    return 0;
+    this.panelData.syncPages(this.detail !== null ? this.detail.pages : []);
+    return this.panelData.resolveCurrentPartIdx(this.currentCid, this.hasMultiParts());
   }
 
   private hasSeasonEpisodes(): boolean {
@@ -10482,6 +10487,9 @@ export struct PlayerPage {
       const cfg: AppSettings = PrefsStore.settings();
       void SafeArea.syncPlayerAutoRotatePolicy(cfg.autoRotatePlayer, this.isFullscreen, nowPortrait);
       this.syncGravitySensorWatch();
+      if (!this.isFullscreen) {
+        this.syncPanelViewportIfVisible();
+      }
     }
   }
 
@@ -10580,6 +10588,7 @@ export struct PlayerPage {
       return;
     }
     this.reconcileFoldOrientation(false);
+    this.syncPanelViewportIfVisible();
     this.syncDualColumnLayoutState();
   }
 
@@ -10710,6 +10719,9 @@ export struct PlayerPage {
     if (!this.isDraggingSlider && this.latestTimeUpdateMs > 0 && this.latestTimeUpdateMs !== this.currentMs) {
       this.currentMs = this.latestTimeUpdateMs;
     }
+    if (!this.isFullscreen) {
+      this.syncPanelViewportIfVisible();
+    }
     this.flushPostHeroDeferredWork();
   }
 
@@ -10730,6 +10742,9 @@ export struct PlayerPage {
         }
         if (!this.isDraggingSlider && this.latestTimeUpdateMs > 0 && this.latestTimeUpdateMs !== this.currentMs) {
           this.currentMs = this.latestTimeUpdateMs;
+        }
+        if (!this.isFullscreen) {
+          this.syncPanelViewportIfVisible();
         }
         this.flushPostHeroDeferredWork();
       }
@@ -10830,7 +10845,7 @@ export struct PlayerPage {
     this.syncPanelViewportIfVisible();
     this.stageW = this.effectiveStageW();
     this.stageH = this.effectiveStageH();
-    this.syncKeepScreenOnState(true);
+    this.syncKeepScreenOnState(false);
     this.syncDualColumnLayoutState();
     this.resetVideoZoom(false);
     // 旋转切出全屏时以 120Hz 非线性柔缓淡入下方信息区，并将次要网络/弹幕刷新错峰延后至旋转收束后，消除切出丢帧
@@ -12266,8 +12281,9 @@ export struct PlayerPage {
       currentCid: this.currentCid,
       currentPartIdx: this.currentPartIndex(),
       currentSeasonEpIdx: this.currentSeasonEpisodeIndex(),
-      pages: this.detail !== null ? this.detail.pages : [],
-      seasonEpisodes: this.effectiveSeasonEpisodes(),
+      pagesDataRev: this.panelData.syncPages(this.detail !== null ? this.detail.pages : []),
+      seasonDataRev: this.panelData.syncSeasonEpisodes(this.effectiveSeasonEpisodes()),
+      panelData: this.panelData,
       isCurrentSeasonEpFn: (ep: VideoSeasonEpisode): boolean => this.isCurrentSeasonEpisode(ep),
       onClose: () => {
         this.downloadSheetOpen = false;
@@ -13734,23 +13750,13 @@ export struct PlayerPage {
   }
 
   private seasonEpisodesHaveCover(): boolean {
-    const eps: VideoSeasonEpisode[] = this.effectiveSeasonEpisodes();
-    for (let i = 0; i < eps.length; i++) {
-      if (eps[i].cover !== '') {
-        return true;
-      }
-    }
-    return false;
+    this.panelData.syncSeasonEpisodes(this.effectiveSeasonEpisodes());
+    return this.panelData.seasonHasCover;
   }
+
   private currentSeasonEpisodeIndex(): number {
-    const eps: VideoSeasonEpisode[] = this.effectiveSeasonEpisodes();
-    for (let i = 0; i < eps.length; i++) {
-      const ep: VideoSeasonEpisode = eps[i];
-      if (this.isCurrentSeasonEpisode(ep)) {
-        return i;
-      }
-    }
-    return 0;
+    this.panelData.syncSeasonEpisodes(this.effectiveSeasonEpisodes());
+    return this.panelData.resolveCurrentSeasonEpIdx(this.currentBvid, this.currentCid);
   }
 
   private submitSubReply(): void {
@@ -13833,10 +13839,11 @@ export struct PlayerPage {
       currentPartIdx: this.currentPartIndex(),
       currentSeasonEpIdx: this.currentSeasonEpisodeIndex(),
       activeChapterIdx: this.activeChapterIdx,
-      pages: this.detail !== null ? this.detail.pages : [],
-      seasonEpisodes: this.effectiveSeasonEpisodes(),
-      viewPoints: this.viewPoints,
+      pagesDataRev: this.panelData.syncPages(this.detail !== null ? this.detail.pages : []),
+      seasonDataRev: this.panelData.syncSeasonEpisodes(this.effectiveSeasonEpisodes()),
+      metaDataRev: this.panelData.syncMeta(this.viewPoints, this.ownerCollections, this.videoTags),
       episodeSortDesc: this.episodeSortDesc,
+      panelData: this.panelData,
       chapterRangeLabelFn: (vp: VideoViewPoint, idx: number): string => this.chapterRangeLabel(vp, idx),
       isCurrentSeasonEpFn: (ep: VideoSeasonEpisode): boolean => this.isCurrentSeasonEpisode(ep),
       onClose: () => {
@@ -15937,7 +15944,7 @@ export struct PlayerPage {
   }
 
   private playerPanelHeaderTopPad(): number {
-    return this.isWideSplitLayout() ? (this.topInset + 8) : (this.isShortCommentViewport() ? 6 : 8);
+    return this.panelMetrics.wideSplit ? (this.panelMetrics.topInset + 8) : (this.panelMetrics.shortPanel ? 6 : 8);
   }
 
   private playerPanelHeaderHeight(): number {
@@ -15959,7 +15966,7 @@ export struct PlayerPage {
    */
   private playerPanelTopMaskHeight(): number {
     if (this.isPlayerPanelHeaderHidden()) {
-      return this.isWideSplitLayout() ? (this.topInset + 36) : 40;
+      return this.panelMetrics.wideSplit ? (this.panelMetrics.topInset + 36) : 40;
     }
     return this.playerPanelHeaderHeight() + 2;
   }
@@ -15991,9 +15998,9 @@ export struct PlayerPage {
       materialQuality: this.materialQuality,
       glassStrength: this.glassStrength,
       topBarGlassMask: this.topBarGlassMask,
-      dualColumn: this.isBottomDualColumnPanel(),
-      wideSplit: this.isWideSplitLayout(),
-      topInset: this.topInset,
+      dualColumn: this.panelMetrics.bottomDual,
+      wideSplit: this.panelMetrics.wideSplit,
+      topInset: this.panelMetrics.topInset,
       headerTopPad: this.playerPanelHeaderTopPad(),
       isLive: this.param.isLive === true,
       panelTabs: this.panelTabDisplay,
@@ -16015,8 +16022,8 @@ export struct PlayerPage {
         this.shouldUseScrollableCommentSortBar()
       ),
       commentSortMode: this.commentSortMode,
-      canToggleCollapse: this.canManualToggleVideoCollapse(),
-      collapsedActive: this.isVideoCollapsedActive(),
+      canToggleCollapse: this.canShowVideoCollapseToggle(),
+      collapsedActive: this.isPanelVideoCollapsedActive(),
       compactActionLabels: this.isBottomDualColumnPanel() ? this.isCompactDualRight() : this.isCompactSplitPanel(),
       compactPanelHeight: this.isCompactPanelHeight(),
       aiSubMode: this.aiSubMode,
@@ -16180,28 +16187,27 @@ export struct PlayerPage {
       currentBvid: this.currentBvid,
       currentCid: this.currentCid,
       currentQuality: this.currentQuality,
-      pages: this.detail !== null ? this.detail.pages : [],
+      pagesDataRev: this.panelData.syncPages(this.detail !== null ? this.detail.pages : []),
       currentPartIdx: this.currentPartIndex(),
-      viewPoints: this.viewPoints,
+      metaDataRev: this.panelData.syncMeta(this.viewPoints, this.ownerCollections, this.videoTags),
       activeChapterIdx: this.activeChapterIdx,
       seasonTitle: this.effectiveSeasonTitle(),
       seasonBadgeText: this.effectiveSeasonBadgeText(),
       seasonCanOpenAll: this.matchedSeriesCollection !== null &&
         (this.detail === null || this.detail.seasonEpisodes === undefined || this.detail.seasonEpisodes.length === 0),
-      seasonEpisodes: this.effectiveSeasonEpisodes(),
+      seasonDataRev: this.panelData.syncSeasonEpisodes(this.effectiveSeasonEpisodes()),
       currentSeasonEpIdx: this.currentSeasonEpisodeIndex(),
       seasonHasCover: this.seasonEpisodesHaveCover(),
       episodeSortDesc: this.episodeSortDesc,
-      ownerCollections: this.ownerCollections,
-      videoTags: this.videoTags,
-      related: this.related,
-      relatedCols: isDual ? 1 : this.relatedGridCols(),
+      relatedDataRev: this.panelData.syncRelated(this.related),
+      relatedCols: isDual ? 1 : this.panelMetrics.relatedCols,
       relatedEntered: this.relatedEntered,
-      panelWinW: this.panelWinW,
-      isCompactSplit: isDual ? this.isCompactDualLeft() : this.isCompactSplitPanel(),
-      isWideSplit: isDual ? true : this.isWideSplitLayout(),
+      panelWinW: this.panelMetrics.winW,
+      isCompactSplit: isDual ? this.isCompactDualLeft() : this.panelMetrics.compactSplit,
+      isWideSplit: isDual ? true : this.panelMetrics.wideSplit,
       contentTopPad: this.playerPanelContentTopPadFor('intro'),
-      bottomInset: this.bottomInset,
+      bottomInset: this.panelMetrics.bottomInset,
+      panelData: this.panelData,
       scroller: this.introScroller,
       onOpenOwnerSpace: () => {
         const mid: number = this.detail !== null ? this.detail.ownerMid : this.param.ownerMid;
@@ -16341,18 +16347,18 @@ export struct PlayerPage {
   playerCommentTabContent(isDual: boolean) {
     PlayerCommentTabView({
       isLive: this.param.isLive === true,
-      isCompactSplit: isDual ? this.isCompactDualRight() : this.isCompactSplitPanel(),
-      isCompactHeight: this.isCompactPanelHeight(),
-      isShortPanel: this.isShortCommentViewport(),
-      scrollableSortBar: this.shouldUseScrollableCommentSortBar(),
+      isCompactSplit: isDual ? this.isCompactDualRight() : this.panelMetrics.compactSplit,
+      isCompactHeight: this.panelMetrics.compactHeight,
+      isShortPanel: this.panelMetrics.shortPanel,
+      scrollableSortBar: this.panelMetrics.scrollableSortBar,
       isPanelImmersive: this.isPlayerPanelImmersiveActive(),
-      videoCollapsed: this.isVideoCollapsedActive(),
-      canToggleVideoCollapse: this.canManualToggleVideoCollapse(),
+      videoCollapsed: this.isPanelVideoCollapsedActive(),
+      canToggleVideoCollapse: this.canShowVideoCollapseToggle(),
       contentTopPad: this.playerPanelContentTopPadFor('comments'),
-      bottomInset: this.bottomInset,
+      bottomInset: this.panelMetrics.bottomInset,
       commentSortMode: this.commentSortMode,
       commentsLoading: this.commentsLoading,
-      comments: this.comments,
+      commentsDataRev: this.panelData.syncComments(this.comments, this.expandedCommentIds, this.unfoldedAiCommentIds),
       commentClosed: this.commentClosed,
       commentLoadError: this.commentLoadError,
       commentFilteredOutCount: this.commentFilteredOutCount,
@@ -16361,12 +16367,11 @@ export struct PlayerPage {
       commentServerTotal: this.commentServerTotal,
       detailReplyCount: this.detail !== null ? this.detail.replyCount : 0,
       highlightMainRpid: this.highlightMainRpid,
-      expandedCommentIds: this.expandedCommentIds,
-      unfoldedAiCommentIds: this.unfoldedAiCommentIds,
       aiCommentFilterMode: this.aiCommentFilterMode,
       aiCommentThreshold: this.aiCommentThreshold,
       ownerMid: this.resolveCurrentOwnerMid(),
       videoDurationSec: this.durationMs > 0 ? Math.floor(this.durationMs / 1000) : 0,
+      panelData: this.panelData,
       scroller: this.commentListScroller,
       isUpCommentFn: (c: CommentItem): boolean => this.isUpComment(c),
       onSelectSort: (mode: number) => {
@@ -16456,11 +16461,12 @@ export struct PlayerPage {
   @Builder
   playerRelatedTabContent(isDual: boolean) {
     PlayerRelatedTabView({
-      related: this.related,
-      isCompactSplit: isDual ? this.isCompactDualRight() : this.isCompactSplitPanel(),
+      relatedDataRev: this.panelData.syncRelated(this.related),
+      isCompactSplit: isDual ? this.isCompactDualRight() : this.panelMetrics.compactSplit,
       relatedEntered: this.relatedEntered,
       contentTopPad: this.playerPanelContentTopPadFor('related'),
-      bottomInset: this.bottomInset,
+      bottomInset: this.panelMetrics.bottomInset,
+      panelData: this.panelData,
       onOpenVideo: (v: VideoCardItem) => {
         this.switchToVideo(v);
       },
@@ -16477,13 +16483,16 @@ export struct PlayerPage {
   playerAiTabContent() {
     PlayerAiTabView({
       isPanelImmersive: this.isPlayerPanelImmersiveActive(),
-      isCompactHeight: this.isCompactPanelHeight(),
+      isCompactHeight: this.panelMetrics.compactHeight,
       contentTopPad: this.playerPanelContentTopPadFor('ai'),
-      bottomInset: this.bottomInset,
+      bottomInset: this.panelMetrics.bottomInset,
       aiSubMode: this.aiSubMode,
       hasAiSummary: this.aiSummary !== null,
       aiSummaryText: this.aiSummary !== null ? this.aiSummary.summary : '',
-      aiSummaryOutline: this.aiSummary !== null ? this.aiSummary.outline : [],
+      aiDataRev: this.panelData.syncAiData(
+        this.aiSummary !== null ? this.aiSummary.outline : [],
+        this.effectiveAiSubtitleCues()
+      ),
       aiSummarySource: this.aiSummary !== null && this.aiSummary.source !== undefined ? this.aiSummary.source : '',
       hasCustomAiApi: this.hasCustomAiApi(),
       aiSummaryEnabled: this.isAiSummaryEnabled(),
@@ -16495,7 +16504,6 @@ export struct PlayerPage {
       currentBvid: this.currentBvid,
       videoTitle: this.detail !== null ? this.detail.title : this.param.title,
       videoDesc: this.detail !== null ? this.detail.desc : '',
-      subtitleCues: this.effectiveAiSubtitleCues(),
       aiTranscriptSource: this.aiContextSource,
       hasOfficialSubtitleTracks: this.officialSubtitleTracks().length > 0,
       subtitleTrackCount: this.subtitleTracks.length,
@@ -16506,6 +16514,7 @@ export struct PlayerPage {
       subtitleAllowedForAi: this.isSubtitleAllowedForAi(),
       asrLoading: this.aiAsrLoading,
       asrStatusHint: this.aiAsrHint,
+      panelData: this.panelData,
       onSelectSubMode: (id: string) => {
         this.switchAiSubMode(id);
       },
@@ -16904,7 +16913,7 @@ export struct PlayerPage {
               .height('100%')
               .padding({ top: this.topOverlaySafePad() })
               .opacity(this.heroPopFrozen ? 0 : (this.controlsVisible ? 0.55 : 1.0) * this.heroOverlayOpacity)
-              .animation(this.heroActive || this.heroPopFrozen ? null : { duration: 160, curve: Curve.EaseOut })
+              .animation((this.heroActive || this.heroPopFrozen || this.isOrientationTransitioning || this.windowRotating) ? null : { duration: 160, curve: Curve.EaseOut })
               .hitTestBehavior(HitTestMode.None)
           }
 
@@ -18714,7 +18723,7 @@ export struct PlayerPage {
                   if (this.topBarGlassMask) {
                     TopGradientBlurBackdrop({
                       maskHeightVp: this.playerPanelTopMaskHeight(),
-                      topInset: this.isWideSplitLayout() ? this.topInset : 0,
+                      topInset: this.panelMetrics.wideSplit ? this.panelMetrics.topInset : 0,
                       immersive: false
                     })
                       .zIndex(2)
@@ -18766,7 +18775,7 @@ export struct PlayerPage {
                 .height(this.playerBottomFabHostSize())
                 .clip(false)
                 .backgroundColor(Color.Transparent)
-                .margin({ bottom: this.bottomInset })
+                .margin({ bottom: this.panelMetrics.bottomInset })
                 .hitTestBehavior(this.fabVisualVisible ? HitTestMode.Transparent : HitTestMode.None)
                 .enabled(this.fabVisualVisible)
                 .transition(TransitionEffect.IDENTITY)
@@ -18774,18 +18783,18 @@ export struct PlayerPage {
             }
             .layoutWeight(1)
             .width('100%')
-            .height(this.isWideSplitLayout() ? '100%' : undefined)
-            .border({ width: { left: this.isWideSplitLayout() ? 0.5 : 0 }, color: Tokens.lineSoft })
-            .opacity(this.switchPanelOpacity)
+            .height(this.panelMetrics.wideSplit ? '100%' : undefined)
+            .border({ width: { left: this.panelMetrics.wideSplit ? 0.5 : 0 }, color: Tokens.lineSoft })
+            .opacity(this.switchPanelOpacity * this.panelFsOpacity)
             .translate({ x: this.switchPanelTx, y: this.switchPanelTy })
             .visibility(this.isFullscreen ? Visibility.None : Visibility.Visible)
           } else {
             Stack({ alignContent: this.isFabAnchoredLeft() ? Alignment.BottomStart : Alignment.BottomEnd }) {
               Column() {
-                if (this.isWideSplitLayout()) {
+                if (this.panelMetrics.wideSplit) {
                   Row()
                     .width('100%')
-                    .height(this.topInset)
+                    .height(this.panelMetrics.topInset)
                     .linearGradient(this.themeDark
                       ? { direction: GradientDirection.Bottom, colors: [[Tokens.bg, 0.0], [Tokens.bg, 1.0]] }
                       : { direction: GradientDirection.Bottom, colors: [['#1A000000', 0.0], ['#00000000', 1.0]] })
@@ -18886,14 +18895,14 @@ export struct PlayerPage {
                 .enabled(this.fabVisualVisible)
                 .transition(TransitionEffect.IDENTITY)
                 .margin(this.isFabAnchoredLeft()
-                  ? { left: this.isShortCommentViewport() ? 12 : 16, bottom: this.bottomInset + (this.isShortCommentViewport() ? 10 : 16) }
-                  : { right: this.isShortCommentViewport() ? 12 : 16, bottom: this.bottomInset + (this.isShortCommentViewport() ? 10 : 16) })
+                  ? { left: this.isShortCommentViewport() ? 12 : 16, bottom: this.panelMetrics.bottomInset + (this.isShortCommentViewport() ? 10 : 16) }
+                  : { right: this.isShortCommentViewport() ? 12 : 16, bottom: this.panelMetrics.bottomInset + (this.isShortCommentViewport() ? 10 : 16) })
               }
             }
             .layoutWeight(1)
             .width('100%')
-            .height(this.isWideSplitLayout() ? '100%' : undefined)
-            .border({ width: { left: this.isWideSplitLayout() ? 0.5 : 0 }, color: Tokens.lineSoft })
+            .height(this.panelMetrics.wideSplit ? '100%' : undefined)
+            .border({ width: { left: this.panelMetrics.wideSplit ? 0.5 : 0 }, color: Tokens.lineSoft })
             .opacity(this.switchPanelOpacity * this.panelFsOpacity)
             .translate({ x: this.switchPanelTx, y: this.switchPanelTy })
             .visibility(this.isFullscreen ? Visibility.None : Visibility.Visible)

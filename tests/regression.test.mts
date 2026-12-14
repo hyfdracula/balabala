@@ -216,6 +216,11 @@ import {
   normalizeExitConfirmMode
 } from '../entry/src/main/ets/common/ExitConfirmPolicy.ets';
 import { matchSettingsSearchRank, SETTINGS_SEARCH_INDEX } from '../entry/src/main/ets/feature/settings/SettingsRegistry.ets';
+import { LivePanelDataStore, PlayerPanelDataStore } from '../entry/src/main/ets/feature/player/PlayerPanelDataStore.ets';
+import {
+  computePlayerPanelMetrics,
+  playerPanelMetricsEqual
+} from '../entry/src/main/ets/feature/player/PlayerLayoutGeometry.ets';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -2451,5 +2456,236 @@ describe('Suite 26: Web SMS login protocol, brother QR session safety & BiliHttp
     }
     assert.equal(loginSrc.includes('reloadWebLoginFresh(targetUrl: string = this.h5TargetUrl)'), true, 'Reloading web view must preserve active verify URL');
     assert.equal(loginSrc.includes('this.clearStaleSmsError()'), true, 'Editing phone/code/country must clear stale SMS error & verify CTA');
+  });
+});
+
+describe('Suite 27: Rotation Smoothness, Zero-Copy Panel/Live Stores & Virtualization (#403)', () => {
+  it('PlayerPanelDataStore & LivePanelDataStore avoid redundant rev bumps and cache 659-episode & 1200-cue lookups', () => {
+    const store = new PlayerPanelDataStore();
+    // Empty arrays never bump rev
+    assert.equal(store.syncSeasonEpisodes([]), 0);
+    assert.equal(store.syncPages([]), 0);
+    assert.equal(store.syncRelated([]), 0);
+    assert.equal(store.syncMeta([], [], []), 0);
+    assert.equal(store.syncComments([], [], []), 0);
+    assert.equal(store.syncAiData([], []), 0);
+
+    // Populate a 659-episode UGC season mirroring BV1GkTYzEEX1 (active at index 602)
+    const eps = [];
+    for (let i = 0; i < 659; i++) {
+      eps.push({
+        bvid: i === 602 ? 'BV1GkTYzEEX1' : ('BV1ep' + i),
+        aid: 100000 + i,
+        cid: 200000 + i,
+        title: 'Episode ' + (i + 1),
+        cover: i === 0 ? 'https://i0.hdslb.com/bfs/archive/ep0.jpg' : '',
+        duration: 1327
+      });
+    }
+    const rev1 = store.syncSeasonEpisodes(eps);
+    assert.equal(rev1, 1);
+    assert.equal(store.seasonHasCover, true);
+    assert.equal(store.resolveCurrentSeasonEpIdx('BV1GkTYzEEX1', 200602), 602);
+    // Repeated sync with same reference stays O(1) and does NOT bump rev
+    assert.equal(store.syncSeasonEpisodes(eps), 1);
+    assert.equal(store.resolveCurrentSeasonEpIdx('BV1GkTYzEEX1', 200602), 602);
+
+    // Same reference for pages/related/comments/AI cues never bumps rev
+    const pts = [
+      { cid: 11, page: 1, part: 'P1', duration: 60 },
+      { cid: 22, page: 2, part: 'P2', duration: 90 }
+    ];
+    assert.equal(store.syncPages(pts), 1);
+    assert.equal(store.syncPages(pts), 1);
+    assert.equal(store.resolveCurrentPartIdx(22, true), 1);
+    assert.equal(store.resolveCurrentPartIdx(22, false), -1);
+
+    const rel = [makeVideoCard({ id: 'r1', bvid: 'BV1r1' })];
+    assert.equal(store.syncRelated(rel), 1);
+    assert.equal(store.syncRelated(rel), 1);
+
+    const cmts = [{
+      rpid: '101', oid: '1', type: 1, mid: 1, uname: 'u', avatar: '', content: 'hi',
+      likeCount: 1, replyCount: 0, isLiked: false, ctime: 0, location: '',
+      isTop: false, isUpOwner: false, subReplies: []
+    }];
+    assert.equal(store.syncComments(cmts, [], []), 1);
+    assert.equal(store.syncComments(cmts, [], []), 1);
+    assert.equal(store.syncComments(cmts, ['101'], []), 2);
+
+    // AI outline + 1200 subtitle cues zero-copy sync
+    const outline = [{ title: 'Intro', timestamp: 0, points: ['Point A'] }];
+    const cues = Array.from({ length: 1200 }, (_v, i) => ({
+      fromSec: i * 2,
+      toSec: i * 2 + 1.8,
+      content: 'Line ' + i
+    }));
+    assert.equal(store.syncAiData(outline, cues), 1);
+    assert.equal(store.syncAiData(outline, cues), 1);
+    assert.equal(store.subtitleCues.length, 1200);
+    assert.equal(store.syncAiData(outline, cues.slice(0, 10)), 2);
+
+    // Brother LivePanelDataStore zero-copy sync for 180 live danmakus & SuperChats
+    const liveStore = new LivePanelDataStore();
+    assert.equal(liveStore.syncLiveDanmakus([]), 0);
+    assert.equal(liveStore.syncLiveSuperChats([]), 0);
+    const liveDms = Array.from({ length: 180 }, (_v, i) => ({
+      id: 'ldm_' + i,
+      uid: 1000 + i,
+      uname: 'user_' + i,
+      content: 'msg ' + i,
+      colorHex: '#FFFFFF',
+      medalName: '',
+      medalLevel: 0,
+      tsMs: i * 100
+    }));
+    const liveScs = [{
+      id: 'sc_1',
+      uid: 2001,
+      uname: 'vip',
+      face: '',
+      price: 30,
+      message: 'hello',
+      bgColor: '#2A60B2',
+      tsMs: 1000
+    }];
+    assert.equal(liveStore.syncLiveDanmakus(liveDms), 1);
+    assert.equal(liveStore.syncLiveDanmakus(liveDms), 1);
+    assert.equal(liveStore.syncLiveSuperChats(liveScs), 1);
+    assert.equal(liveStore.syncLiveSuperChats(liveScs), 1);
+    assert.equal(liveStore.syncLiveDanmakus(liveDms.slice(1)), 2);
+  });
+
+  it('ArrayDataSource.sync with sameItem suppresses onDataReloaded for wrapped rows and supports incremental tail append', () => {
+    interface WrappedEp { epRef: object; idx: number; active: boolean; idKey: string; key: string; }
+    const events: string[] = [];
+    const listener = {
+      onDataReloaded: () => events.push('reload'),
+      onDataAdd: (idx: number) => events.push('add:' + idx),
+      onDataChange: (idx: number) => events.push('change:' + idx),
+      onDataDelete: (idx: number) => events.push('del:' + idx),
+      onDataMove: (f: number, t: number) => events.push('move:' + f + '->' + t),
+      onDatasetChange: () => events.push('dataset')
+    };
+    const ds = new ArrayDataSource<WrappedEp>();
+    ds.registerDataChangeListener(listener as unknown as DataChangeListener);
+    const refs = Array.from({ length: 659 }, (_v, i) => ({ id: i }));
+    const makeRows = (activeIdx: number, count: number = refs.length): WrappedEp[] =>
+      refs.slice(0, count).map((r, i) => ({
+        epRef: r,
+        idx: i,
+        active: i === activeIdx,
+        idKey: 'ep_' + i,
+        key: 'ep_' + i + '_' + (i === activeIdx ? '1' : '0')
+      }));
+    const sameItem = (a: WrappedEp, b: WrappedEp): boolean =>
+      a.epRef === b.epRef && a.idx === b.idx && a.active === b.active && a.key === b.key;
+
+    // First sync populates
+    ds.sync(makeRows(602, 657), (r) => r.idKey, sameItem);
+    assert.deepEqual(events, ['reload']);
+
+    // Re-syncing newly allocated wrapper objects with identical payloads emits ZERO events
+    events.length = 0;
+    ds.sync(makeRows(602, 657), (r) => r.idKey, sameItem);
+    assert.deepEqual(events, []);
+
+    // Tail append (pagination / incoming live chat batch) emits ONLY onDataAdd (NOT reload!)
+    events.length = 0;
+    ds.sync(makeRows(602, 659), (r) => r.idKey, sameItem);
+    assert.deepEqual(events, ['add:657', 'add:658']);
+
+    // Switching active episode from 602 to 603 emits surgical onDataChange on only 2 indices (NOT reload!)
+    events.length = 0;
+    ds.sync(makeRows(603, 659), (r) => r.idKey, sameItem);
+    assert.deepEqual(events, ['change:602', 'change:603']);
+  });
+
+  it('PlayerPanelMetrics stays invariant across portrait <-> landscape fullscreen round-trip and adapts on fold/tablet/live', () => {
+    SafeArea.isTabletOrDesktopDevice = () => false;
+    const portraitBefore = computePlayerPanelMetrics({
+      winW: 390, winH: 844, topInset: 38, bottomInset: 28,
+      isLive: false, videoW: 1440, videoH: 1080, largeScreen: false,
+      dualSettingOn: false, hasCommentsTab: true
+    });
+    const portraitAfter = computePlayerPanelMetrics({
+      winW: 390, winH: 844, topInset: 38, bottomInset: 28,
+      isLive: false, videoW: 1440, videoH: 1080, largeScreen: false,
+      dualSettingOn: false, hasCommentsTab: true
+    });
+    assert.equal(playerPanelMetricsEqual(portraitBefore, portraitAfter), true);
+    assert.equal(portraitBefore.wideSplit, false);
+    assert.equal(portraitBefore.bottomDual, false);
+    assert.equal(portraitBefore.relatedCols, 1);
+
+    // Unfolding to Mate X dual-column changes metrics cleanly
+    const mateX = computePlayerPanelMetrics({
+      winW: 710, winH: 780, topInset: 38, bottomInset: 28,
+      isLive: false, videoW: 1440, videoH: 1080, largeScreen: true,
+      dualSettingOn: true, hasCommentsTab: true
+    });
+    assert.equal(playerPanelMetricsEqual(portraitBefore, mateX), false);
+    assert.equal(mateX.bottomDual, true);
+    assert.equal(mateX.scrollableSortBar, false);
+    assert.equal(mateX.shortPanel, true);
+
+    // Tablet landscape enables wide split for both VOD and Live rooms
+    const tabletLand = computePlayerPanelMetrics({
+      winW: 1280, winH: 800, topInset: 38, bottomInset: 20,
+      isLive: false, videoW: 1440, videoH: 1080, largeScreen: true,
+      dualSettingOn: false, hasCommentsTab: true
+    });
+    assert.equal(tabletLand.wideSplit, true);
+    assert.equal(tabletLand.singleAvailW, 538);
+
+    const liveTablet = computePlayerPanelMetrics({
+      winW: 1280, winH: 800, topInset: 38, bottomInset: 20,
+      isLive: true, videoW: 1920, videoH: 1080, largeScreen: true,
+      dualSettingOn: false, hasCommentsTab: false
+    });
+    assert.equal(liveTablet.wideSplit, true);
+    assert.equal(liveTablet.bottomDual, false);
+  });
+
+  it('guards against @Prop array deep-copy regressions, live panel destroy/rebuild, and missing Danmaku transition pause', () => {
+    const introSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerIntroTab.ets'), 'utf8');
+    const cmtSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerCommentTab.ets'), 'utf8');
+    const aiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerAiTab.ets'), 'utf8');
+    const dlSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerDownloadSheet.ets'), 'utf8');
+    const epSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerEpisodeShareSheets.ets'), 'utf8');
+    const liveViewSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerLiveView.ets'), 'utf8');
+    const livePageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const dmSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/danmaku/DanmakuOverlay.ets'), 'utf8');
+
+    assert.equal(/@Prop[^\n]*seasonEpisodes\s*:/.test(introSrc), false, 'PlayerIntroTabView must not @Prop-copy seasonEpisodes');
+    assert.equal(/@Prop[^\n]*related\s*:/.test(introSrc), false, 'PlayerIntroTabView/PlayerRelatedTabView must not @Prop-copy related');
+    assert.equal(/@Prop[^\n]*pages\s*:/.test(introSrc), false, 'PlayerIntroTabView must not @Prop-copy pages');
+    assert.equal(introSrc.includes('LazyForEach(this.pagesSource'), true, 'PlayerIntroTabView must virtualize multi-P list');
+    assert.equal(introSrc.includes('LazyForEach(this.seasonEpSource'), true, 'PlayerIntroTabView must virtualize season carousel');
+    assert.equal(introSrc.includes('.height(40)'), true, 'PlayerIntroTabView multi-P horizontal List must keep >= 40vp height to avoid font-scale clipping');
+
+    assert.equal(/@Prop[^\n]*comments\s*:/.test(cmtSrc), false, 'PlayerCommentTabView must not @Prop-copy comments');
+    assert.equal(cmtSrc.includes('LazyForEach(this.commentSource'), true, 'PlayerCommentTabView must virtualize comment list');
+
+    assert.equal(/@Prop[^\n]*subtitleCues\s*:/.test(aiSrc), false, 'PlayerAiTabView must not @Prop-copy subtitleCues');
+    assert.equal(/@Prop[^\n]*aiSummaryOutline\s*:/.test(aiSrc), false, 'PlayerAiTabView must not @Prop-copy aiSummaryOutline');
+
+    assert.equal(/@Prop[^\n]*seasonEpisodes\s*:/.test(dlSrc), false, 'PlayerDownloadSheetView must not @Prop-copy seasonEpisodes');
+    assert.equal(/@Prop[^\n]*pages\s*:/.test(dlSrc), false, 'PlayerDownloadSheetView must not @Prop-copy pages');
+    assert.equal(dlSrc.includes('LazyForEach(this.seasonSource'), true, 'PlayerDownloadSheetView must virtualize season list');
+    assert.equal(dlSrc.includes('LazyForEach(this.partsSource'), true, 'PlayerDownloadSheetView must virtualize parts list');
+
+    assert.equal(/@Prop[^\n]*seasonEpisodes\s*:/.test(epSrc), false, 'PlayerEpisodeListSheetView must not @Prop-copy seasonEpisodes');
+    assert.equal(/@Prop[^\n]*pages\s*:/.test(epSrc), false, 'PlayerEpisodeListSheetView must not @Prop-copy pages');
+
+    // Brother live player guards: zero-copy store, LazyForEach live chat, persistent Visibility.None (no fullscreen destroy/rebuild)
+    assert.equal(/@Prop[^\n]*liveDanmakus\s*:/.test(liveViewSrc), false, 'PlayerLivePanelView must not @Prop-copy liveDanmakus');
+    assert.equal(/@Prop[^\n]*liveSuperChats\s*:/.test(liveViewSrc), false, 'PlayerLivePanelView must not @Prop-copy liveSuperChats');
+    assert.equal(liveViewSrc.includes('LazyForEach(this.liveDanmakuSource'), true, 'PlayerLivePanelView must virtualize live chat list');
+    assert.equal(/if\s*\(\s*!this\.isFullscreen\s*\)\s*\{\s*PlayerLivePanelView/.test(livePageSrc), false, 'LivePlayerPage must keep PlayerLivePanelView mounted with Visibility.None instead of tearing down on fullscreen');
+    assert.equal(livePageSrc.includes('.visibility(this.isFullscreen ? Visibility.None : Visibility.Visible)'), true, 'LivePlayerPage must toggle panel via Visibility.None');
+    assert.equal(livePageSrc.includes('livePanelMetrics') && livePageSrc.includes('livePanelData'), true, 'LivePlayerPage must freeze livePanelMetrics and use LivePanelDataStore');
+
+    assert.equal(dmSrc.includes('if (this.pausedForTransition)') && dmSrc.includes('computeStyleFingerprint'), true, 'DanmakuOverlay.onStyleChanged must guard transition pause & style fingerprint');
   });
 });

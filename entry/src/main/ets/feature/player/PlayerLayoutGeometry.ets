@@ -2,7 +2,8 @@ import {
   BREAKPOINT_SM_END,
   isCompactHeight,
   isCompactWidth,
-  isSquareOrWideScreen
+  isSquareOrWideScreen,
+  resolveListColumns
 } from '../../common/Adaptive';
 
 /**
@@ -177,8 +178,9 @@ export function geoEstimatedPortraitPanelHeight(vp: PlayerViewport): number {
   if (geoIsWideSplitLayout(vp)) {
     return vp.panelWinH > 100 ? vp.panelWinH : 760;
   }
+  const w: number = vp.panelWinW > 100 ? vp.panelWinW : safeWinW(vp, 390);
   const h: number = vp.panelWinH > 100 ? vp.panelWinH : 844;
-  return Math.max(0, h - vp.topInset - geoPortraitStageHeight(vp.winW, vp.winH, vp.topInset));
+  return Math.max(0, h - vp.topInset - geoPortraitStageHeight(w, h, vp.topInset));
 }
 
 /** 下半区信息面板高度局促（小折叠 1:1 外屏 / 半高分屏等）。 */
@@ -248,4 +250,96 @@ export function geoTopControlsBarPadTop(vp: PlayerViewport, sysStatusBarVp: numb
 
 export function geoSafeWindowHeight(vp: PlayerViewport, fallback: number): number {
   return safeWinH(vp, fallback);
+}
+
+/**
+ * 播放页 / 直播页信息面板冻结布局快照：
+ * - 非全屏可见态统一计算一次并写入单一快照对象；
+ * - 进入全屏或横竖屏旋转过渡期保持上一次可见态快照原样冻结，杜绝隐藏保活的简介/评论/AI/直播互动子树在旋转首帧
+ *   被 `winWidthVp`/`winHeightVp`/`topInset`/`bottomInset` 变动唤醒重测、重排或重建。
+ */
+export interface PlayerPanelMetrics {
+  winW: number;
+  winH: number;
+  topInset: number;
+  bottomInset: number;
+  wideSplit: boolean;
+  bottomDual: boolean;
+  compactSplit: boolean;
+  compactHeight: boolean;
+  shortPanel: boolean;
+  scrollableSortBar: boolean;
+  relatedCols: number;
+  singleAvailW: number;
+}
+
+export interface PlayerPanelMetricsInput {
+  winW: number;
+  winH: number;
+  topInset: number;
+  bottomInset: number;
+  isLive: boolean;
+  videoW: number;
+  videoH: number;
+  largeScreen: boolean;
+  dualSettingOn: boolean;
+  hasCommentsTab: boolean;
+}
+
+export function computePlayerPanelMetrics(input: PlayerPanelMetricsInput): PlayerPanelMetrics {
+  const safeW: number = input.winW > 100 ? input.winW : 390;
+  const safeH: number = input.winH > 100 ? input.winH : 844;
+  const safeTop: number = Number.isFinite(input.topInset) && input.topInset >= 0 ? input.topInset : 0;
+  const safeBottom: number = Number.isFinite(input.bottomInset) && input.bottomInset >= 0 ? input.bottomInset : 0;
+  const vp: PlayerViewport = {
+    winW: safeW,
+    winH: safeH,
+    stageW: safeW,
+    stageH: safeH,
+    panelWinW: safeW,
+    panelWinH: safeH,
+    topInset: safeTop,
+    isFullscreen: false,
+    isLive: input.isLive,
+    videoW: input.videoW,
+    videoH: input.videoH,
+    largeScreen: input.largeScreen
+  };
+  const wideSplit: boolean = geoIsWideSplitLayout(vp);
+  const bottomDual: boolean = geoIsBottomDualColumnEligible(vp, input.dualSettingOn, input.hasCommentsTab);
+  const compactSplit: boolean = geoIsCompactSplitPanelRaw(vp);
+  const compactHeight: boolean = geoIsCompactPanelHeight(vp);
+  const shortPanel: boolean = geoIsShortCommentViewport(vp);
+  const scrollableSortBar: boolean = geoShouldUseScrollableCommentSortBar(compactHeight, bottomDual);
+  const relatedCols: number = (wideSplit || bottomDual) ? 1 : resolveListColumns(safeW);
+  const singleAvailW: number = geoSinglePanelAvailWidth(vp);
+  return {
+    winW: safeW,
+    winH: safeH,
+    topInset: safeTop,
+    bottomInset: safeBottom,
+    wideSplit: wideSplit,
+    bottomDual: bottomDual,
+    compactSplit: compactSplit,
+    compactHeight: compactHeight,
+    shortPanel: shortPanel,
+    scrollableSortBar: scrollableSortBar,
+    relatedCols: relatedCols,
+    singleAvailW: singleAvailW
+  };
+}
+
+export function playerPanelMetricsEqual(a: PlayerPanelMetrics, b: PlayerPanelMetrics): boolean {
+  return a.winW === b.winW &&
+    a.winH === b.winH &&
+    a.topInset === b.topInset &&
+    a.bottomInset === b.bottomInset &&
+    a.wideSplit === b.wideSplit &&
+    a.bottomDual === b.bottomDual &&
+    a.compactSplit === b.compactSplit &&
+    a.compactHeight === b.compactHeight &&
+    a.shortPanel === b.shortPanel &&
+    a.scrollableSortBar === b.scrollableSortBar &&
+    a.relatedCols === b.relatedCols &&
+    a.singleAvailW === b.singleAvailW;
 }

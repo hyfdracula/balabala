@@ -308,10 +308,42 @@ export struct DanmakuOverlay {
   private canvasDirty: boolean = false;
   private mounted: boolean = false;
   private needsRelayoutAfterTransition: boolean = false;
+  private lastStyleFingerprint: string = '';
   private boundHitTest: ((x: number, y: number) => DanmakuItem | null) | null = null;
+
+  private computeStyleFingerprint(): string {
+    return this.opacityLevel + '|' +
+      this.fontScale + '|' +
+      this.displayArea + '|' +
+      this.speedScale + '|' +
+      this.lineHeightScale + '|' +
+      this.strokeStyle + '|' +
+      this.strokeWidth + '|' +
+      this.fontWeightMode + '|' +
+      this.fontFamily + '|' +
+      this.danmakuFontRev + '|' +
+      this.topMargin + '|' +
+      this.bottomAvoid + '|' +
+      this.densityMode + '|' +
+      this.minWeight + '|' +
+      (this.adaptiveSize ? '1' : '0') + '|' +
+      (this.uniformWhite ? '1' : '0') + '|' +
+      (this.liveShowUser ? '1' : '0') + '|' +
+      (this.blockScroll ? '1' : '0') + '|' +
+      (this.blockTop ? '1' : '0') + '|' +
+      (this.blockBottom ? '1' : '0') + '|' +
+      (this.blockColor ? '1' : '0') + '|' +
+      (this.mergeDup ? '1' : '0') + '|' +
+      (this.mergeScaleOn ? '1' : '0') + '|' +
+      this.mergeThreshold + '|' +
+      this.mergeRate + '|' +
+      this.blockedWords.join('\u0001') + '|' +
+      this.blockedHashes.join('\u0001');
+  }
 
   aboutToAppear(): void {
     this.mounted = true;
+    this.lastStyleFingerprint = this.computeStyleFingerprint();
     if (this.hitBridge !== null) {
       this.boundHitTest = (tapX: number, tapY: number): DanmakuItem | null => {
         return this.findDanmakuAt(tapX, tapY);
@@ -552,6 +584,7 @@ export struct DanmakuOverlay {
     }
     if (this.needsRelayoutAfterTransition && this.dmEnabled && this.canvasW > 0 && this.canvasH > 0) {
       this.needsRelayoutAfterTransition = false;
+      this.lastStyleFingerprint = this.computeStyleFingerprint();
       if (this.active.length > 0) {
         this.relayoutActive();
         this.renderCurrentFrame();
@@ -583,6 +616,15 @@ export struct DanmakuOverlay {
 
   private onStyleChanged(): void {
     if (!this.mounted || !this.dmEnabled || this.canvasW <= 0 || this.canvasH <= 0) {
+      return;
+    }
+    const nextFp: string = this.computeStyleFingerprint();
+    if (nextFp === this.lastStyleFingerprint) {
+      return;
+    }
+    this.lastStyleFingerprint = nextFp;
+    if (this.pausedForTransition) {
+      this.needsRelayoutAfterTransition = true;
       return;
     }
     this.relayoutActive();

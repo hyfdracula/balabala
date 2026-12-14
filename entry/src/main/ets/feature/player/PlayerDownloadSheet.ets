@@ -1,3 +1,4 @@
+import { ArrayDataSource } from '../../common/ArrayDataSource';
 import { ChargeContentLabel, ChargeCoverBadge } from '../../common/ChargeContentLabel';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
@@ -11,6 +12,19 @@ import {
 } from '../../common/Types';
 import { OfflineCacheManager, OfflineQueueTaskSnapshot } from '../../core/storage/OfflineCacheManager';
 import { PrefsStore } from '../../core/storage/PrefsStore';
+import { PlayerPanelDataStore } from './PlayerPanelDataStore';
+
+interface DownloadPartRow {
+  pt: VideoPagePart;
+  idx: number;
+  key: string;
+}
+
+interface DownloadSeasonEpRow {
+  ep: VideoSeasonEpisode;
+  idx: number;
+  key: string;
+}
 
 /** 播放页下载与离线缓存浮层（对齐 PiliPro：支持选 P / 选合集单集缓存、缓存全部、直达查看缓存与文件夹归档） */
 @Component
@@ -30,9 +44,10 @@ export struct PlayerDownloadSheetView {
   @Prop currentCid: number = 0;
   @Prop currentPartIdx: number = 0;
   @Prop currentSeasonEpIdx: number = 0;
-  @Prop pages: VideoPagePart[] = [];
-  @Prop seasonEpisodes: VideoSeasonEpisode[] = [];
+  @Prop @Watch('syncDownloadSources') pagesDataRev: number = 0;
+  @Prop @Watch('syncDownloadSources') seasonDataRev: number = 0;
 
+  panelData: PlayerPanelDataStore = new PlayerPanelDataStore();
   isCurrentSeasonEpFn: (ep: VideoSeasonEpisode) => boolean = () => false;
 
   onClose: () => void = () => {};
@@ -59,9 +74,46 @@ export struct PlayerDownloadSheetView {
   @State private folderPickerOpen: boolean = false;
   @State private cachedItems: OfflineCacheItem[] = [];
   @State private queueTasks: OfflineQueueTaskSnapshot[] = [];
+  private partsSource: ArrayDataSource<DownloadPartRow> = new ArrayDataSource<DownloadPartRow>();
+  private seasonSource: ArrayDataSource<DownloadSeasonEpRow> = new ArrayDataSource<DownloadSeasonEpRow>();
 
   aboutToAppear(): void {
     this.syncCacheState();
+    this.syncDownloadSources();
+  }
+
+  private dlPages(): VideoPagePart[] {
+    return this.pagesDataRev >= 0 ? this.panelData.pages : this.panelData.pages;
+  }
+
+  private dlSeasonEpisodes(): VideoSeasonEpisode[] {
+    return this.seasonDataRev >= 0 ? this.panelData.seasonEpisodes : this.panelData.seasonEpisodes;
+  }
+
+  private syncDownloadSources(): void {
+    const pages: VideoPagePart[] = this.panelData.pages;
+    const partRows: DownloadPartRow[] = [];
+    for (let i = 0; i < pages.length; i++) {
+      const pt: VideoPagePart = pages[i];
+      partRows.push({ pt: pt, idx: i, key: 'dlpt_' + i + '_' + pt.cid });
+    }
+    this.partsSource.sync(
+      partRows,
+      (row: DownloadPartRow) => row.key,
+      (a: DownloadPartRow, b: DownloadPartRow) => a.key === b.key && a.pt === b.pt
+    );
+
+    const eps: VideoSeasonEpisode[] = this.panelData.seasonEpisodes;
+    const epRows: DownloadSeasonEpRow[] = [];
+    for (let i = 0; i < eps.length; i++) {
+      const ep: VideoSeasonEpisode = eps[i];
+      epRows.push({ ep: ep, idx: i, key: 'dlep_' + i + '_' + ep.bvid + '_' + ep.cid });
+    }
+    this.seasonSource.sync(
+      epRows,
+      (row: DownloadSeasonEpRow) => row.key,
+      (a: DownloadSeasonEpRow, b: DownloadSeasonEpRow) => a.key === b.key && a.ep === b.ep
+    );
   }
 
   private onSyncStorage(): void {
@@ -149,9 +201,10 @@ export struct PlayerDownloadSheetView {
   }
 
   private countPartsCached(): number {
+    const pages: VideoPagePart[] = this.dlPages();
     let n: number = 0;
-    for (let i = 0; i < this.pages.length; i++) {
-      if (this.findCached(this.currentBvid, this.pages[i].cid) !== null) {
+    for (let i = 0; i < pages.length; i++) {
+      if (this.findCached(this.currentBvid, pages[i].cid) !== null) {
         n += 1;
       }
     }
@@ -159,9 +212,10 @@ export struct PlayerDownloadSheetView {
   }
 
   private countPartsRemaining(): number {
+    const pages: VideoPagePart[] = this.dlPages();
     let n: number = 0;
-    for (let i = 0; i < this.pages.length; i++) {
-      const cid: number = this.pages[i].cid;
+    for (let i = 0; i < pages.length; i++) {
+      const cid: number = pages[i].cid;
       if (this.findCached(this.currentBvid, cid) === null && this.findTask(this.currentBvid, cid) === null) {
         n += 1;
       }
@@ -170,9 +224,10 @@ export struct PlayerDownloadSheetView {
   }
 
   private countPartsQueued(): number {
+    const pages: VideoPagePart[] = this.dlPages();
     let n: number = 0;
-    for (let i = 0; i < this.pages.length; i++) {
-      if (this.findTask(this.currentBvid, this.pages[i].cid) !== null) {
+    for (let i = 0; i < pages.length; i++) {
+      if (this.findTask(this.currentBvid, pages[i].cid) !== null) {
         n += 1;
       }
     }
@@ -180,9 +235,10 @@ export struct PlayerDownloadSheetView {
   }
 
   private countSeasonCached(): number {
+    const eps: VideoSeasonEpisode[] = this.dlSeasonEpisodes();
     let n: number = 0;
-    for (let i = 0; i < this.seasonEpisodes.length; i++) {
-      const ep: VideoSeasonEpisode = this.seasonEpisodes[i];
+    for (let i = 0; i < eps.length; i++) {
+      const ep: VideoSeasonEpisode = eps[i];
       const safeBvid: string = ep.bvid !== '' ? ep.bvid : ((ep.epId ?? 0) > 0 ? ('ep' + String(ep.epId ?? 0)) : '');
       if (safeBvid !== '' && ep.cid > 0 && this.findCached(safeBvid, ep.cid) !== null) {
         n += 1;
@@ -192,9 +248,10 @@ export struct PlayerDownloadSheetView {
   }
 
   private countSeasonRemaining(): number {
+    const eps: VideoSeasonEpisode[] = this.dlSeasonEpisodes();
     let n: number = 0;
-    for (let i = 0; i < this.seasonEpisodes.length; i++) {
-      const ep: VideoSeasonEpisode = this.seasonEpisodes[i];
+    for (let i = 0; i < eps.length; i++) {
+      const ep: VideoSeasonEpisode = eps[i];
       const safeBvid: string = ep.bvid !== '' ? ep.bvid : ((ep.epId ?? 0) > 0 ? ('ep' + String(ep.epId ?? 0)) : '');
       const cached: boolean = safeBvid !== '' && ep.cid > 0 && this.findCached(safeBvid, ep.cid) !== null;
       const queued: boolean = this.findTask(ep.bvid, ep.cid) !== null;
@@ -206,9 +263,10 @@ export struct PlayerDownloadSheetView {
   }
 
   private countSeasonQueued(): number {
+    const eps: VideoSeasonEpisode[] = this.dlSeasonEpisodes();
     let n: number = 0;
-    for (let i = 0; i < this.seasonEpisodes.length; i++) {
-      const ep: VideoSeasonEpisode = this.seasonEpisodes[i];
+    for (let i = 0; i < eps.length; i++) {
+      const ep: VideoSeasonEpisode = eps[i];
       if (this.findTask(ep.bvid, ep.cid) !== null) {
         n += 1;
       }
@@ -342,7 +400,7 @@ export struct PlayerDownloadSheetView {
                   .borderRadius(Tokens.rPill)
                   .backgroundColor(Tokens.accentSoft)
               } else if (this.resolvedKind() === 'parts' && this.countPartsCached() > 0) {
-                Text('已缓存 ' + String(this.countPartsCached()) + '/' + String(this.pages.length))
+                Text('已缓存 ' + String(this.countPartsCached()) + '/' + String(this.dlPages().length))
                   .fontSize(10.5)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(Tokens.ok)
@@ -350,7 +408,7 @@ export struct PlayerDownloadSheetView {
                   .borderRadius(Tokens.rPill)
                   .backgroundColor(Tokens.surface2)
               } else if (this.resolvedKind() === 'season' && this.countSeasonCached() > 0) {
-                Text('已缓存 ' + String(this.countSeasonCached()) + '/' + String(this.seasonEpisodes.length))
+                Text('已缓存 ' + String(this.countSeasonCached()) + '/' + String(this.dlSeasonEpisodes().length))
                   .fontSize(10.5)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(Tokens.ok)
@@ -362,10 +420,10 @@ export struct PlayerDownloadSheetView {
             .alignItems(VerticalAlign.Center)
 
             Text(this.resolvedKind() === 'parts'
-              ? ('共 ' + String(this.pages.length) + ' P · 点击任意分 P 立即加入缓存队列')
+              ? ('共 ' + String(this.dlPages().length) + ' P · 点击任意分 P 立即加入缓存队列')
               : (this.resolvedKind() === 'season'
                 ? ((this.seasonTitle !== '' ? this.seasonTitle : (this.isBangumi ? '番剧正片' : '视频合集')) +
-                  ' · 共 ' + String(this.seasonEpisodes.length) + ' 集')
+                  ' · 共 ' + String(this.dlSeasonEpisodes().length) + ' 集')
                 : '选择清晰度与保存位置，支持后台顺序缓存'))
               .fontSize(11.5)
               .fontColor(Tokens.dim2)
@@ -485,7 +543,7 @@ export struct PlayerDownloadSheetView {
         // 同时拥有分 P 与所属合集时提供切换标签
         if (this.hasMultiParts && this.hasSeasonEpisodes) {
           Row({ space: 8 }) {
-            Text('视频分P (' + String(this.pages.length) + ')')
+            Text('视频分P (' + String(this.dlPages().length) + ')')
               .fontSize(Tokens.fsCaption)
               .fontWeight(this.resolvedKind() === 'parts' ? FontWeight.Bold : FontWeight.Normal)
               .fontColor(this.resolvedKind() === 'parts' ? Tokens.accent : Tokens.dim)
@@ -496,7 +554,7 @@ export struct PlayerDownloadSheetView {
                 Haptics.tick();
                 this.activeKind = 'parts';
               })
-            Text((this.isBangumi ? '正片剧集' : '所属合集') + ' (' + String(this.seasonEpisodes.length) + ')')
+            Text((this.isBangumi ? '正片剧集' : '所属合集') + ' (' + String(this.dlSeasonEpisodes().length) + ')')
               .fontSize(Tokens.fsCaption)
               .fontWeight(this.resolvedKind() === 'season' ? FontWeight.Bold : FontWeight.Normal)
               .fontColor(this.resolvedKind() === 'season' ? Tokens.accent : Tokens.dim)
@@ -514,16 +572,16 @@ export struct PlayerDownloadSheetView {
       .width('100%')
       .padding({ left: 16, right: 16, top: 18, bottom: 10 })
 
-      // 2. 主内容区：多 P 列表 / 合集剧集列表 / 单 P 详情与文件夹
-      if (this.resolvedKind() === 'parts' && this.pages.length > 0) {
+      // 2. 主内容区：多 P 列表 / 合集剧集列表 / 单 P 详情与文件夹（List + LazyForEach 按需虚拟化）
+      if (this.resolvedKind() === 'parts' && this.dlPages().length > 0) {
         List({ space: 8, initialIndex: Math.max(0, this.currentPartIdx - 1) }) {
-          ForEach(this.pages, (pt: VideoPagePart, ptIdx: number) => {
+          LazyForEach(this.partsSource, (row: DownloadPartRow) => {
             ListItem() {
               Column({ space: 0 }) {
                 Row({ space: 10 }) {
                   Stack({ alignContent: Alignment.BottomEnd }) {
-                    if ((pt.firstFrame ?? '') !== '' || this.videoCover !== '') {
-                      Image((pt.firstFrame ?? '') !== '' ? (pt.firstFrame ?? '') : this.videoCover)
+                    if ((row.pt.firstFrame ?? '') !== '' || this.videoCover !== '') {
+                      Image((row.pt.firstFrame ?? '') !== '' ? (row.pt.firstFrame ?? '') : this.videoCover)
                         .width('100%')
                         .height('100%')
                         .objectFit(ImageFit.Cover)
@@ -547,18 +605,18 @@ export struct PlayerDownloadSheetView {
                         .hitTestBehavior(HitTestMode.None)
                     }
 
-                    Text('P' + String(pt.page > 0 ? pt.page : (ptIdx + 1)))
+                    Text('P' + String(row.pt.page > 0 ? row.pt.page : (row.idx + 1)))
                       .fontSize(9.5)
                       .fontWeight(FontWeight.Bold)
-                      .fontColor(pt.cid === this.currentCid ? Tokens.accentInk : '#FFFFFF')
+                      .fontColor(row.pt.cid === this.currentCid ? Tokens.accentInk : '#FFFFFF')
                       .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
                       .borderRadius(5)
-                      .backgroundColor(pt.cid === this.currentCid ? Tokens.accent : '#99000000')
+                      .backgroundColor(row.pt.cid === this.currentCid ? Tokens.accent : '#99000000')
                       .position({ x: 4, y: 4 })
                       .hitTestBehavior(HitTestMode.None)
 
-                    if (pt.duration > 0) {
-                      Text(Format.duration(pt.duration))
+                    if (row.pt.duration > 0) {
+                      Text(Format.duration(row.pt.duration))
                         .fontSize(9.5)
                         .fontColor('#FFFFFF')
                         .padding({ left: 4.5, right: 4.5, top: 1, bottom: 1 })
@@ -576,17 +634,17 @@ export struct PlayerDownloadSheetView {
                   .flexShrink(0)
 
                   Column({ space: 4 }) {
-                    Text(pt.part !== '' ? pt.part : ('第 ' + String(pt.page > 0 ? pt.page : (ptIdx + 1)) + ' P'))
+                    Text(row.pt.part !== '' ? row.pt.part : ('第 ' + String(row.pt.page > 0 ? row.pt.page : (row.idx + 1)) + ' P'))
                       .fontSize(Tokens.fsFoot)
                       .lineHeight(18)
-                      .fontWeight(pt.cid === this.currentCid ? FontWeight.Bold : FontWeight.Medium)
-                      .fontColor(pt.cid === this.currentCid ? Tokens.accent : Tokens.fg)
+                      .fontWeight(row.pt.cid === this.currentCid ? FontWeight.Bold : FontWeight.Medium)
+                      .fontColor(row.pt.cid === this.currentCid ? Tokens.accent : Tokens.fg)
                       .maxLines(2)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
                       .width('100%')
 
                     Row({ space: 6 }) {
-                      if (pt.cid === this.currentCid) {
+                      if (row.pt.cid === this.currentCid) {
                         Text('播放中')
                           .fontSize(10)
                           .fontWeight(FontWeight.Medium)
@@ -595,15 +653,15 @@ export struct PlayerDownloadSheetView {
                           .borderRadius(Tokens.rPill)
                           .backgroundColor(Tokens.accentSoft)
                       }
-                      if (this.findTask(this.currentBvid, pt.cid) !== null) {
-                        Text(this.taskStatusLabel(this.currentBvid, pt.cid))
+                      if (this.findTask(this.currentBvid, row.pt.cid) !== null) {
+                        Text(this.taskStatusLabel(this.currentBvid, row.pt.cid))
                           .fontSize(11)
                           .fontWeight(FontWeight.Medium)
-                          .fontColor(this.taskIsDownloading(this.currentBvid, pt.cid)
+                          .fontColor(this.taskIsDownloading(this.currentBvid, row.pt.cid)
                             ? Tokens.accent
                             : Tokens.warn)
-                      } else if (this.findCached(this.currentBvid, pt.cid) !== null) {
-                        Text(this.cachedSizeLabel(this.currentBvid, pt.cid))
+                      } else if (this.findCached(this.currentBvid, row.pt.cid) !== null) {
+                        Text(this.cachedSizeLabel(this.currentBvid, row.pt.cid))
                           .fontSize(11)
                           .fontWeight(FontWeight.Medium)
                           .fontColor(Tokens.ok)
@@ -624,7 +682,7 @@ export struct PlayerDownloadSheetView {
                   .alignItems(HorizontalAlign.Start)
 
                   // 右侧状态动作按钮：取消下载 / 删除已缓存 P / 立即缓存
-                  if (this.findTask(this.currentBvid, pt.cid) !== null) {
+                  if (this.findTask(this.currentBvid, row.pt.cid) !== null) {
                     Stack({ alignContent: Alignment.Center }) {
                       SymbolGlyph($r('sys.symbol.xmark'))
                         .fontSize(13)
@@ -637,9 +695,9 @@ export struct PlayerDownloadSheetView {
                     .flexShrink(0)
                     .accessibilityText('取消缓存')
                     .onClick(() => {
-                      OfflineCacheManager.cancelTask(this.currentBvid, pt.cid);
+                      OfflineCacheManager.cancelTask(this.currentBvid, row.pt.cid);
                     })
-                  } else if (this.findCached(this.currentBvid, pt.cid) !== null) {
+                  } else if (this.findCached(this.currentBvid, row.pt.cid) !== null) {
                     Stack({ alignContent: Alignment.Center }) {
                       SymbolGlyph($r('sys.symbol.trash'))
                         .fontSize(14)
@@ -652,8 +710,8 @@ export struct PlayerDownloadSheetView {
                     .flexShrink(0)
                     .accessibilityText('删除此分P缓存')
                     .onClick(() => {
-                      const label: string = 'P' + String(pt.page > 0 ? pt.page : (ptIdx + 1));
-                      this.deleteCachedDirect(this.currentBvid, pt.cid, label);
+                      const label: string = 'P' + String(row.pt.page > 0 ? row.pt.page : (row.idx + 1));
+                      this.deleteCachedDirect(this.currentBvid, row.pt.cid, label);
                     })
                   } else {
                     Stack({ alignContent: Alignment.Center }) {
@@ -670,10 +728,10 @@ export struct PlayerDownloadSheetView {
                 .padding({ left: 8, right: 10, top: 8, bottom: 8 })
                 .alignItems(VerticalAlign.Center)
 
-                if (this.taskIsDownloading(this.currentBvid, pt.cid)) {
+                if (this.taskIsDownloading(this.currentBvid, row.pt.cid)) {
                   Row() {
                     Row()
-                      .width(String(Math.max(4, this.taskProgress(this.currentBvid, pt.cid))) + '%')
+                      .width(String(Math.max(4, this.taskProgress(this.currentBvid, row.pt.cid))) + '%')
                       .height(2.5)
                       .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
                   }
@@ -685,23 +743,24 @@ export struct PlayerDownloadSheetView {
               .width('100%')
               .borderRadius(Tokens.rMd)
               .clip(true)
-              .backgroundColor(pt.cid === this.currentCid ? Tokens.accentTintCard : Tokens.surface2)
-              .border({ width: pt.cid === this.currentCid ? 1 : 0, color: Tokens.accentTintBorder })
+              .backgroundColor(row.pt.cid === this.currentCid ? Tokens.accentTintCard : Tokens.surface2)
+              .border({ width: row.pt.cid === this.currentCid ? 1 : 0, color: Tokens.accentTintBorder })
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
               .onClick(() => {
-                if (this.findTask(this.currentBvid, pt.cid) !== null) {
+                if (this.findTask(this.currentBvid, row.pt.cid) !== null) {
                   Toast.info('正在缓存队列中，可点击右侧 × 取消');
                   return;
                 }
-                if (this.findCached(this.currentBvid, pt.cid) !== null) {
+                if (this.findCached(this.currentBvid, row.pt.cid) !== null) {
                   Toast.info('该分 P 已缓存，可点右侧垃圾桶删除或点底部「查看缓存」统一管理');
                   return;
                 }
-                this.onCachePart(pt, ptIdx);
+                this.onCachePart(row.pt, row.idx);
               })
             }
-          }, (pt: VideoPagePart, ptIdx: number) => 'dlpt_' + ptIdx + '_' + pt.cid)
+          }, (row: DownloadPartRow) => row.key)
         }
+        .cachedCount(6)
         .layoutWeight(1)
         .width('100%')
         .padding({ left: 16, right: 16, bottom: 10 })
@@ -711,15 +770,15 @@ export struct PlayerDownloadSheetView {
           scrollForward: NestedScrollMode.SELF_FIRST,
           scrollBackward: NestedScrollMode.SELF_FIRST
         })
-      } else if (this.resolvedKind() === 'season' && this.seasonEpisodes.length > 0) {
+      } else if (this.resolvedKind() === 'season' && this.dlSeasonEpisodes().length > 0) {
         List({ space: 8, initialIndex: Math.max(0, this.currentSeasonEpIdx - 1) }) {
-          ForEach(this.seasonEpisodes, (ep: VideoSeasonEpisode, epIdx: number) => {
+          LazyForEach(this.seasonSource, (row: DownloadSeasonEpRow) => {
             ListItem() {
               Column({ space: 0 }) {
                 Row({ space: 10 }) {
                   Stack({ alignContent: Alignment.BottomEnd }) {
-                    if (ep.cover !== '' || this.videoCover !== '') {
-                      Image(ep.cover !== '' ? ep.cover : this.videoCover)
+                    if (row.ep.cover !== '' || this.videoCover !== '') {
+                      Image(row.ep.cover !== '' ? row.ep.cover : this.videoCover)
                         .width('100%')
                         .height('100%')
                         .objectFit(ImageFit.Cover)
@@ -743,21 +802,21 @@ export struct PlayerDownloadSheetView {
                         .hitTestBehavior(HitTestMode.None)
                     }
 
-                    Text(String(epIdx + 1))
+                    Text(String(row.idx + 1))
                       .fontSize(9.5)
                       .fontWeight(FontWeight.Bold)
-                      .fontColor(this.isCurrentSeasonEpFn(ep) ? Tokens.accentInk : '#FFFFFF')
+                      .fontColor(this.isCurrentSeasonEpFn(row.ep) ? Tokens.accentInk : '#FFFFFF')
                       .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
                       .borderRadius(5)
-                      .backgroundColor(this.isCurrentSeasonEpFn(ep) ? Tokens.accent : '#99000000')
+                      .backgroundColor(this.isCurrentSeasonEpFn(row.ep) ? Tokens.accent : '#99000000')
                       .position({ x: 4, y: 4 })
                       .hitTestBehavior(HitTestMode.None)
 
-                    if (ChargeContentLabel.isEpisodeChargeOnly(ep)) {
+                    if (ChargeContentLabel.isEpisodeChargeOnly(row.ep)) {
                       ChargeCoverBadge({ compact: true })
                         .position({ right: 4, top: 4 })
-                    } else if (ep.badge !== undefined && ep.badge !== '') {
-                      Text(ep.badge)
+                    } else if (row.ep.badge !== undefined && row.ep.badge !== '') {
+                      Text(row.ep.badge)
                         .fontSize(9)
                         .fontWeight(FontWeight.Medium)
                         .fontColor('#FFFFFF')
@@ -768,8 +827,8 @@ export struct PlayerDownloadSheetView {
                         .hitTestBehavior(HitTestMode.None)
                     }
 
-                    if (ep.duration > 0) {
-                      Text(Format.duration(ep.duration))
+                    if (row.ep.duration > 0) {
+                      Text(Format.duration(row.ep.duration))
                         .fontSize(9.5)
                         .fontColor('#FFFFFF')
                         .padding({ left: 4.5, right: 4.5, top: 1, bottom: 1 })
@@ -787,17 +846,17 @@ export struct PlayerDownloadSheetView {
                   .flexShrink(0)
 
                   Column({ space: 4 }) {
-                    Text(ep.title)
+                    Text(row.ep.title)
                       .fontSize(Tokens.fsFoot)
                       .lineHeight(18)
-                      .fontWeight(this.isCurrentSeasonEpFn(ep) ? FontWeight.Bold : FontWeight.Medium)
-                      .fontColor(this.isCurrentSeasonEpFn(ep) ? Tokens.accent : Tokens.fg)
+                      .fontWeight(this.isCurrentSeasonEpFn(row.ep) ? FontWeight.Bold : FontWeight.Medium)
+                      .fontColor(this.isCurrentSeasonEpFn(row.ep) ? Tokens.accent : Tokens.fg)
                       .maxLines(2)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
                       .width('100%')
 
                     Row({ space: 6 }) {
-                      if (this.isCurrentSeasonEpFn(ep)) {
+                      if (this.isCurrentSeasonEpFn(row.ep)) {
                         Text('播放中')
                           .fontSize(10)
                           .fontWeight(FontWeight.Medium)
@@ -806,22 +865,22 @@ export struct PlayerDownloadSheetView {
                           .borderRadius(Tokens.rPill)
                           .backgroundColor(Tokens.accentSoft)
                       }
-                      if (this.findTask(ep.bvid, ep.cid) !== null) {
-                        Text(this.taskStatusLabel(ep.bvid, ep.cid))
+                      if (this.findTask(row.ep.bvid, row.ep.cid) !== null) {
+                        Text(this.taskStatusLabel(row.ep.bvid, row.ep.cid))
                           .fontSize(11)
                           .fontWeight(FontWeight.Medium)
-                          .fontColor(this.taskIsDownloading(ep.bvid, ep.cid)
+                          .fontColor(this.taskIsDownloading(row.ep.bvid, row.ep.cid)
                             ? Tokens.accent
                             : Tokens.warn)
-                      } else if (this.findCached(this.safeEpBvid(ep), ep.cid) !== null) {
-                        Text(this.cachedSizeLabel(this.safeEpBvid(ep), ep.cid))
+                      } else if (this.findCached(this.safeEpBvid(row.ep), row.ep.cid) !== null) {
+                        Text(this.cachedSizeLabel(this.safeEpBvid(row.ep), row.ep.cid))
                           .fontSize(11)
                           .fontWeight(FontWeight.Medium)
                           .fontColor(Tokens.ok)
                           .maxLines(1)
                           .textOverflow({ overflow: TextOverflow.Ellipsis })
                       } else {
-                        Text('第 ' + String(epIdx + 1) + ' 集 · 点击缓存')
+                        Text('第 ' + String(row.idx + 1) + ' 集 · 点击缓存')
                           .fontSize(11)
                           .fontColor(Tokens.dim2)
                           .maxLines(1)
@@ -836,7 +895,7 @@ export struct PlayerDownloadSheetView {
                   .justifyContent(FlexAlign.SpaceBetween)
                   .alignItems(HorizontalAlign.Start)
 
-                  if (this.findTask(ep.bvid, ep.cid) !== null) {
+                  if (this.findTask(row.ep.bvid, row.ep.cid) !== null) {
                     Stack({ alignContent: Alignment.Center }) {
                       SymbolGlyph($r('sys.symbol.xmark'))
                         .fontSize(13)
@@ -849,9 +908,9 @@ export struct PlayerDownloadSheetView {
                     .flexShrink(0)
                     .accessibilityText('取消缓存')
                     .onClick(() => {
-                      OfflineCacheManager.cancelTask(ep.bvid, ep.cid);
+                      OfflineCacheManager.cancelTask(row.ep.bvid, row.ep.cid);
                     })
-                  } else if (this.findCached(ep.bvid !== '' ? ep.bvid : ('ep' + String(ep.epId ?? 0)), ep.cid) !== null) {
+                  } else if (this.findCached(row.ep.bvid !== '' ? row.ep.bvid : ('ep' + String(row.ep.epId ?? 0)), row.ep.cid) !== null) {
                     Stack({ alignContent: Alignment.Center }) {
                       SymbolGlyph($r('sys.symbol.trash'))
                         .fontSize(14)
@@ -864,8 +923,8 @@ export struct PlayerDownloadSheetView {
                     .flexShrink(0)
                     .accessibilityText('删除此集缓存')
                     .onClick(() => {
-                      const safeBvid: string = ep.bvid !== '' ? ep.bvid : ('ep' + String(ep.epId ?? 0));
-                      this.deleteCachedDirect(safeBvid, ep.cid, ep.title);
+                      const safeBvid: string = row.ep.bvid !== '' ? row.ep.bvid : ('ep' + String(row.ep.epId ?? 0));
+                      this.deleteCachedDirect(safeBvid, row.ep.cid, row.ep.title);
                     })
                   } else {
                     Stack({ alignContent: Alignment.Center }) {
@@ -882,10 +941,10 @@ export struct PlayerDownloadSheetView {
                 .padding({ left: 8, right: 10, top: 8, bottom: 8 })
                 .alignItems(VerticalAlign.Center)
 
-                if (this.taskIsDownloading(ep.bvid, ep.cid)) {
+                if (this.taskIsDownloading(row.ep.bvid, row.ep.cid)) {
                   Row() {
                     Row()
-                      .width(String(Math.max(4, this.taskProgress(ep.bvid, ep.cid))) + '%')
+                      .width(String(Math.max(4, this.taskProgress(row.ep.bvid, row.ep.cid))) + '%')
                       .height(2.5)
                       .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
                   }
@@ -897,24 +956,25 @@ export struct PlayerDownloadSheetView {
               .width('100%')
               .borderRadius(Tokens.rMd)
               .clip(true)
-              .backgroundColor(this.isCurrentSeasonEpFn(ep) ? Tokens.accentTintCard : Tokens.surface2)
-              .border({ width: this.isCurrentSeasonEpFn(ep) ? 1 : 0, color: Tokens.accentTintBorder })
+              .backgroundColor(this.isCurrentSeasonEpFn(row.ep) ? Tokens.accentTintCard : Tokens.surface2)
+              .border({ width: this.isCurrentSeasonEpFn(row.ep) ? 1 : 0, color: Tokens.accentTintBorder })
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
               .onClick(() => {
-                const safeBvid: string = ep.bvid !== '' ? ep.bvid : ('ep' + String(ep.epId ?? 0));
-                if (this.findTask(ep.bvid, ep.cid) !== null) {
+                const safeBvid: string = row.ep.bvid !== '' ? row.ep.bvid : ('ep' + String(row.ep.epId ?? 0));
+                if (this.findTask(row.ep.bvid, row.ep.cid) !== null) {
                   Toast.info('正在缓存队列中，可点击右侧 × 取消');
                   return;
                 }
-                if (this.findCached(safeBvid, ep.cid) !== null) {
+                if (this.findCached(safeBvid, row.ep.cid) !== null) {
                   Toast.info('该集已缓存，可点右侧垃圾桶删除或点底部「查看缓存」统一管理');
                   return;
                 }
-                this.onCacheSeasonEp(ep, epIdx);
+                this.onCacheSeasonEp(row.ep, row.idx);
               })
             }
-          }, (ep: VideoSeasonEpisode, epIdx: number) => 'dlep_' + epIdx + '_' + ep.bvid + '_' + ep.cid)
+          }, (row: DownloadSeasonEpRow) => row.key)
         }
+        .cachedCount(6)
         .layoutWeight(1)
         .width('100%')
         .padding({ left: 16, right: 16, bottom: 10 })
@@ -1067,9 +1127,9 @@ export struct PlayerDownloadSheetView {
               SymbolGlyph($r('sys.symbol.arrow_down_circle'))
                 .fontSize(16)
                 .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
-              Text(this.countPartsRemaining() < this.pages.length
+              Text(this.countPartsRemaining() < this.dlPages().length
                 ? ('缓存其余 (' + String(this.countPartsRemaining()) + ')')
-                : ('缓存全部 (' + String(this.pages.length) + ')'))
+                : ('缓存全部 (' + String(this.dlPages().length) + ')'))
                 .fontSize(Tokens.fsBody)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(Tokens.fg)
@@ -1095,9 +1155,9 @@ export struct PlayerDownloadSheetView {
               SymbolGlyph($r('sys.symbol.arrow_down_circle'))
                 .fontSize(16)
                 .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
-              Text(this.countSeasonRemaining() < this.seasonEpisodes.length
+              Text(this.countSeasonRemaining() < this.dlSeasonEpisodes().length
                 ? ('缓存其余 (' + String(this.countSeasonRemaining()) + ')')
-                : ('缓存全部 (' + String(this.seasonEpisodes.length) + ')'))
+                : ('缓存全部 (' + String(this.dlSeasonEpisodes().length) + ')'))
                 .fontSize(Tokens.fsBody)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(Tokens.fg)

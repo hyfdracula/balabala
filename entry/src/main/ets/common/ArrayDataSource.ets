@@ -83,8 +83,11 @@ export class ArrayDataSource<T> implements IDataSource {
   /**
    * Synchronize datasource contents against a new immutable array snapshot, emitting the narrowest
    * DataChangeListener notification possible so LazyForEach preserves scroll position and avoids flicker.
+   *
+   * Optional `sameItem` allows callers whose elements are lightweight view-model wrappers (re-created on
+   * every sync with identical inner references/flags) to avoid spurious `onDataChange`/`onDataReloaded`.
    */
-  sync(next: T[], keyOf: (item: T) => string): void {
+  sync(next: T[], keyOf: (item: T) => string, sameItem?: (a: T, b: T) => boolean): void {
     const prev: T[] = this.items;
     const prevKeys: string[] = this.keys;
     const prevLen: number = prev.length;
@@ -107,7 +110,8 @@ export class ArrayDataSource<T> implements IDataSource {
       if (keysEqual) {
         const changedIndices: number[] = [];
         for (let i = 0; i < nextLen; i++) {
-          if (prev[i] !== next[i]) {
+          const unchanged: boolean = sameItem !== undefined ? sameItem(prev[i], next[i]) : (prev[i] === next[i]);
+          if (!unchanged) {
             changedIndices.push(i);
           }
         }
@@ -136,7 +140,8 @@ export class ArrayDataSource<T> implements IDataSource {
           prefixIntact = false;
           break;
         }
-        if (prev[i] !== next[i]) {
+        const unchanged: boolean = sameItem !== undefined ? sameItem(prev[i], next[i]) : (prev[i] === next[i]);
+        if (!unchanged) {
           changedPrefix.push(i);
         }
       }

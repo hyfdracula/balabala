@@ -11,6 +11,7 @@ import {
 } from '../../common/Types';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
+import { PlayerPanelDataStore } from './PlayerPanelDataStore';
 
 interface OrderedSeasonEpisode {
   ep: VideoSeasonEpisode;
@@ -43,11 +44,12 @@ export struct PlayerEpisodeListSheetView {
   @Prop currentPartIdx: number = 0;
   @Prop currentSeasonEpIdx: number = 0;
   @Prop activeChapterIdx: number = -1;
-  @Prop @Watch('syncEpisodeSources') pages: VideoPagePart[] = [];
-  @Prop @Watch('syncEpisodeSources') seasonEpisodes: VideoSeasonEpisode[] = [];
-  @Prop viewPoints: VideoViewPoint[] = [];
+  @Prop @Watch('syncEpisodeSources') pagesDataRev: number = 0;
+  @Prop @Watch('syncEpisodeSources') seasonDataRev: number = 0;
+  @Prop metaDataRev: number = 0;
   @Prop @Watch('onSortOrderChange') episodeSortDesc: boolean = false;
 
+  panelData: PlayerPanelDataStore = new PlayerPanelDataStore();
   chapterRangeLabelFn: (vp: VideoViewPoint, idx: number) => string = () => '';
   isCurrentSeasonEpFn: (ep: VideoSeasonEpisode) => boolean = () => false;
 
@@ -78,13 +80,26 @@ export struct PlayerEpisodeListSheetView {
     }
   }
 
+  private sheetPages(): VideoPagePart[] {
+    return this.pagesDataRev >= 0 ? this.panelData.pages : this.panelData.pages;
+  }
+
+  private sheetSeasonEpisodes(): VideoSeasonEpisode[] {
+    return this.seasonDataRev >= 0 ? this.panelData.seasonEpisodes : this.panelData.seasonEpisodes;
+  }
+
+  private sheetViewPoints(): VideoViewPoint[] {
+    return this.metaDataRev >= 0 ? this.panelData.viewPoints : this.panelData.viewPoints;
+  }
+
   private syncEpisodeSources(): void {
+    const eps: VideoSeasonEpisode[] = this.panelData.seasonEpisodes;
     const outEp: OrderedSeasonEpisode[] = [];
-    const total: number = this.seasonEpisodes.length;
+    const total: number = eps.length;
     const dirTag: string = this.episodeSortDesc ? 'd_' : 'a_';
     if (this.episodeSortDesc) {
       for (let i = total - 1; i >= 0; i--) {
-        const ep: VideoSeasonEpisode = this.seasonEpisodes[i];
+        const ep: VideoSeasonEpisode = eps[i];
         const active: boolean = this.isCurrentSeasonEpFn(ep);
         outEp.push({
           ep: ep,
@@ -95,7 +110,7 @@ export struct PlayerEpisodeListSheetView {
       }
     } else {
       for (let i = 0; i < total; i++) {
-        const ep: VideoSeasonEpisode = this.seasonEpisodes[i];
+        const ep: VideoSeasonEpisode = eps[i];
         const active: boolean = this.isCurrentSeasonEpFn(ep);
         outEp.push({
           ep: ep,
@@ -105,11 +120,16 @@ export struct PlayerEpisodeListSheetView {
         });
       }
     }
-    this.seasonEpSource.sync(outEp, (e: OrderedSeasonEpisode) => e.key);
+    this.seasonEpSource.sync(
+      outEp,
+      (e: OrderedSeasonEpisode) => e.key,
+      (a: OrderedSeasonEpisode, b: OrderedSeasonEpisode) => a.key === b.key && a.ep === b.ep
+    );
 
+    const pts: VideoPagePart[] = this.panelData.pages;
     const outPts: IndexedPagePart[] = [];
-    for (let i = 0; i < this.pages.length; i++) {
-      const pt: VideoPagePart = this.pages[i];
+    for (let i = 0; i < pts.length; i++) {
+      const pt: VideoPagePart = pts[i];
       const active: boolean = pt.cid === this.currentCid;
       outPts.push({
         pt: pt,
@@ -118,11 +138,15 @@ export struct PlayerEpisodeListSheetView {
         key: 'psheet_' + i + '_' + pt.cid + '_' + (active ? '1' : '0')
       });
     }
-    this.pagesSource.sync(outPts, (p: IndexedPagePart) => p.key);
+    this.pagesSource.sync(
+      outPts,
+      (p: IndexedPagePart) => p.key,
+      (a: IndexedPagePart, b: IndexedPagePart) => a.key === b.key && a.pt === b.pt
+    );
   }
 
   private seasonInitialIndex(): number {
-    const total: number = this.seasonEpisodes.length;
+    const total: number = this.panelData.seasonEpisodes.length;
     if (total <= 1) {
       return 0;
     }
@@ -162,17 +186,17 @@ export struct PlayerEpisodeListSheetView {
           }
           .width('100%')
           if (this.activeKind === 'chapters') {
-            Text('共 ' + this.viewPoints.length + ' 个章节' +
+            Text('共 ' + this.sheetViewPoints().length + ' 个章节' +
               (this.activeChapterIdx >= 0 ? (' · 当前第 ' + (this.activeChapterIdx + 1) + ' 节') : '') +
               ' · 点击直达进度')
               .fontSize(11.5)
               .fontColor(Tokens.dim2)
-          } else if (this.activeKind === 'parts' && this.pages.length > 0) {
-            Text('当前播放 P' + (this.currentPartIdx + 1) + ' / ' + this.pages.length + ' · 切 P 从头起播')
+          } else if (this.activeKind === 'parts' && this.sheetPages().length > 0) {
+            Text('当前播放 P' + (this.currentPartIdx + 1) + ' / ' + this.sheetPages().length + ' · 切 P 从头起播')
               .fontSize(11.5)
               .fontColor(Tokens.dim2)
-          } else if (this.seasonEpisodes.length > 0) {
-            Text('当前播放第 ' + (this.currentSeasonEpIdx + 1) + ' / ' + this.seasonEpisodes.length + ' 集')
+          } else if (this.sheetSeasonEpisodes().length > 0) {
+            Text('当前播放第 ' + (this.currentSeasonEpIdx + 1) + ' / ' + this.sheetSeasonEpisodes().length + ' 集')
               .fontSize(11.5)
               .fontColor(Tokens.dim2)
           }
@@ -180,7 +204,7 @@ export struct PlayerEpisodeListSheetView {
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start)
 
-        if (this.activeKind === 'season' && this.seasonEpisodes.length > 1) {
+        if (this.activeKind === 'season' && this.sheetSeasonEpisodes().length > 1) {
           Row({ space: 4 }) {
             SymbolGlyph(this.episodeSortDesc ? $r('sys.symbol.text_and_arrow_up') : $r('sys.symbol.text_and_arrow_down'))
               .fontSize(13)
@@ -222,7 +246,7 @@ export struct PlayerEpisodeListSheetView {
       if (this.tabCount > 1) {
         Row({ space: 8 }) {
           if (this.hasMultiParts) {
-            Text('视频分P (' + this.pages.length + ')')
+            Text('视频分P (' + this.sheetPages().length + ')')
               .fontSize(Tokens.fsCaption)
               .fontWeight(this.activeKind === 'parts' ? FontWeight.Bold : FontWeight.Normal)
               .fontColor(this.activeKind === 'parts' ? Tokens.accent : Tokens.dim)
@@ -235,7 +259,7 @@ export struct PlayerEpisodeListSheetView {
               })
           }
           if (this.hasSeasonEpisodes) {
-            Text('所属合集 (' + this.seasonEpisodes.length + ')')
+            Text('所属合集 (' + this.sheetSeasonEpisodes().length + ')')
               .fontSize(Tokens.fsCaption)
               .fontWeight(this.activeKind === 'season' ? FontWeight.Bold : FontWeight.Normal)
               .fontColor(this.activeKind === 'season' ? Tokens.accent : Tokens.dim)
@@ -248,7 +272,7 @@ export struct PlayerEpisodeListSheetView {
               })
           }
           if (this.hasChapters) {
-            Text('章节分段 (' + this.viewPoints.length + ')')
+            Text('章节分段 (' + this.sheetViewPoints().length + ')')
               .fontSize(Tokens.fsCaption)
               .fontWeight(this.activeKind === 'chapters' ? FontWeight.Bold : FontWeight.Normal)
               .fontColor(this.activeKind === 'chapters' ? Tokens.accent : Tokens.dim)
@@ -265,9 +289,9 @@ export struct PlayerEpisodeListSheetView {
         .padding({ left: 16, right: 16 })
       }
 
-      if (this.activeKind === 'chapters' && this.viewPoints.length > 0) {
+      if (this.activeKind === 'chapters' && this.sheetViewPoints().length > 0) {
         List({ space: 8 }) {
-          ForEach(this.viewPoints, (vp: VideoViewPoint, vIdx: number) => {
+          ForEach(this.sheetViewPoints(), (vp: VideoViewPoint, vIdx: number) => {
             ListItem() {
               Row({ space: 10 }) {
                 if (vp.imgUrl !== '') {
@@ -350,7 +374,7 @@ export struct PlayerEpisodeListSheetView {
           scrollForward: NestedScrollMode.SELF_FIRST,
           scrollBackward: NestedScrollMode.SELF_FIRST
         })
-      } else if (this.activeKind === 'parts' && this.pages.length > 0) {
+      } else if (this.activeKind === 'parts' && this.sheetPages().length > 0) {
         List({ space: 8 }) {
           LazyForEach(this.pagesSource, (entry: IndexedPagePart) => {
             ListItem() {
@@ -422,7 +446,7 @@ export struct PlayerEpisodeListSheetView {
           scrollForward: NestedScrollMode.SELF_FIRST,
           scrollBackward: NestedScrollMode.SELF_FIRST
         })
-      } else if (this.seasonEpisodes.length > 0) {
+      } else if (this.sheetSeasonEpisodes().length > 0) {
         List({ space: 8, initialIndex: this.seasonInitialIndex(), scroller: this.seasonListScroller }) {
           LazyForEach(this.seasonEpSource, (entry: OrderedSeasonEpisode) => {
             ListItem() {

@@ -1,5 +1,20 @@
 import { Tokens } from '../../common/Tokens';
 
+function sameNumberArrayContent(a: number[], b: number[]): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /** B 站同款平滑高能曲线 Canvas：紧贴进度条轨道上方绘制连续渐变波峰，并按精确播放比例无级分色 */
 @Component
 export struct HighEnergyWaveView {
@@ -30,7 +45,7 @@ export struct HighEnergyWaveView {
     if (n < 2) {
       return false;
     }
-    if (this.cachedSamplesRef === pts && Math.abs(this.cachedW - w) < 0.5 && Math.abs(this.cachedH - baseY) < 0.5 &&
+    if (sameNumberArrayContent(this.cachedSamplesRef, pts) && Math.abs(this.cachedW - w) < 0.5 && Math.abs(this.cachedH - baseY) < 0.5 &&
       this.cachedXs.length === n) {
       return true;
     }
@@ -43,7 +58,7 @@ export struct HighEnergyWaveView {
       xs.push(i * stepX);
       ys.push(Math.max(1.2, baseY - amp));
     }
-    this.cachedSamplesRef = pts;
+    this.cachedSamplesRef = pts.slice();
     this.cachedW = w;
     this.cachedH = baseY;
     this.cachedXs = xs;
@@ -100,7 +115,7 @@ export struct HighEnergyWaveView {
     const baseY: number = h - 0.5;
     const ratio: number = Math.max(0, Math.min(1, Number.isFinite(this.progressRatio) ? this.progressRatio : 0));
     const splitX: number = w * ratio;
-    const geomSame: boolean = this.cachedSamplesRef === this.samples &&
+    const geomSame: boolean = sameNumberArrayContent(this.cachedSamplesRef, this.samples) &&
       Math.abs(this.cachedW - w) < 0.5 &&
       Math.abs(this.cachedH - baseY) < 0.5 &&
       this.lastAccent === this.accentColor;
@@ -243,14 +258,14 @@ export struct ChapterTrackMarkersView {
       return;
     }
     const thumbX: number = w * Math.max(0, Math.min(1, Number.isFinite(this.progressRatio) ? this.progressRatio : 0));
-    const sameState: boolean = this.lastMarkersRef === this.markerRatios &&
+    const sameState: boolean = sameNumberArrayContent(this.lastMarkersRef, this.markerRatios) &&
       Math.abs(this.lastW - w) < 0.5 &&
       Math.abs(this.lastH - h) < 0.5 &&
       Math.abs(this.lastActiveRatio - this.activeChapterRatio) < 0.001;
     if (!force && sameState && Math.abs(thumbX - this.lastThumbX) < 1.0) {
       return;
     }
-    this.lastMarkersRef = this.markerRatios;
+    this.lastMarkersRef = this.markerRatios.slice();
     this.lastW = w;
     this.lastH = h;
     this.lastThumbX = thumbX;

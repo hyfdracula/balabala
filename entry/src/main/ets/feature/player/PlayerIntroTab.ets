@@ -17,6 +17,7 @@ import { UpCollectionItem } from '../../core/api/BiliUserApi';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCardView, VideoNotInterestedReason } from '../home/VideoCardView';
+import { PlayerPanelDataStore } from './PlayerPanelDataStore';
 
 interface RelatedRowEntry {
   key: string;
@@ -32,11 +33,20 @@ interface SeasonEpCarouselItem {
   key: string;
 }
 
+interface MultiPartCarouselItem {
+  pt: VideoPagePart;
+  idx: number;
+  active: boolean;
+  key: string;
+}
+
 /** 相关推荐虚拟化数据源：配合 List + LazyForEach 仅按需构建可见与邻近卡片，消除 24~48 张卡片同步建树/销毁阻塞 */
 class RelatedRowDataSource implements IDataSource {
   private listeners: DataChangeListener[] = [];
   private rows: RelatedRowEntry[] = [];
   private readonly keyPrefix: string;
+  private lastItemsRef: VideoCardItem[] | null = null;
+  private lastCols: number = -1;
 
   constructor(keyPrefix: string) {
     this.keyPrefix = keyPrefix;
@@ -52,6 +62,11 @@ class RelatedRowDataSource implements IDataSource {
 
   replace(items: VideoCardItem[], rawCols: number): void {
     const cols: number = Math.max(1, rawCols);
+    if (this.lastItemsRef === items && this.lastCols === cols) {
+      return;
+    }
+    this.lastItemsRef = items;
+    this.lastCols = cols;
     const next: RelatedRowEntry[] = [];
     for (let i = 0; i < items.length; i += cols) {
       const slice: VideoCardItem[] = items.slice(i, i + cols);
@@ -65,6 +80,19 @@ class RelatedRowDataSource implements IDataSource {
         cols: cols,
         items: slice
       });
+    }
+    if (this.rows.length === next.length) {
+      let same: boolean = true;
+      for (let i = 0; i < next.length; i++) {
+        if (this.rows[i].key !== next[i].key) {
+          same = false;
+          break;
+        }
+      }
+      if (same) {
+        this.rows = next;
+        return;
+      }
     }
     this.rows = next;
     for (let i = 0; i < this.listeners.length; i++) {
@@ -124,23 +152,21 @@ export struct PlayerIntroTabView {
   @Prop shareCount: number = 0;
 
   @Prop @Watch('syncSeasonSource') currentBvid: string = '';
-  @Prop @Watch('syncSeasonSource') currentCid: number = 0;
+  @Prop @Watch('onCurrentCidChange') currentCid: number = 0;
   @Prop currentQuality: number = 80;
-  @Prop pages: VideoPagePart[] = [];
+  @Prop @Watch('syncPagesSource') pagesDataRev: number = 0;
   @Prop currentPartIdx: number = 0;
-  @Prop viewPoints: VideoViewPoint[] = [];
+  @Prop metaDataRev: number = 0;
   @Prop activeChapterIdx: number = -1;
   @Prop seasonTitle: string = '';
   @Prop seasonBadgeText: string = '';
   @Prop seasonCanOpenAll: boolean = false;
-  @Prop @Watch('syncSeasonSource') seasonEpisodes: VideoSeasonEpisode[] = [];
-  @Prop @Watch('syncSeasonSource') currentSeasonEpIdx: number = 0;
+  @Prop @Watch('syncSeasonSource') seasonDataRev: number = 0;
+  @Prop currentSeasonEpIdx: number = 0;
   @Prop @Watch('syncSeasonSource') seasonHasCover: boolean = false;
   @Prop @Watch('syncSeasonSource') episodeSortDesc: boolean = false;
-  @Prop ownerCollections: UpCollectionItem[] = [];
-  @Prop videoTags: string[] = [];
 
-  @Prop @Watch('syncRelatedSource') related: VideoCardItem[] = [];
+  @Prop @Watch('syncRelatedSource') relatedDataRev: number = 0;
   @Prop @Watch('syncRelatedSource') relatedCols: number = 1;
   @Prop relatedEntered: boolean = false;
   @Prop panelWinW: number = 390;
@@ -149,6 +175,7 @@ export struct PlayerIntroTabView {
   @Prop contentTopPad: number = 0;
   @Prop bottomInset: number = 0;
 
+  panelData: PlayerPanelDataStore = new PlayerPanelDataStore();
   scroller: Scroller = new Scroller();
 
   onOpenOwnerSpace: () => void = () => {};
@@ -192,25 +219,53 @@ export struct PlayerIntroTabView {
 
   private relatedSource: RelatedRowDataSource = new RelatedRowDataSource('intro_rel_');
   private seasonEpSource: ArrayDataSource<SeasonEpCarouselItem> = new ArrayDataSource<SeasonEpCarouselItem>();
+  private pagesSource: ArrayDataSource<MultiPartCarouselItem> = new ArrayDataSource<MultiPartCarouselItem>();
   private seasonListScroller: ListScroller = new ListScroller();
 
   aboutToAppear(): void {
     this.syncRelatedSource();
     this.syncSeasonSource();
+    this.syncPagesSource();
+  }
+
+  private onCurrentCidChange(): void {
+    this.syncSeasonSource();
+    this.syncPagesSource();
   }
 
   private syncRelatedSource(): void {
-    this.relatedSource.replace(this.related, this.relatedCols);
+    this.relatedSource.replace(this.panelData.related, this.relatedCols);
+  }
+
+  private syncPagesSource(): void {
+    const pages: VideoPagePart[] = this.panelData.pages;
+    const out: MultiPartCarouselItem[] = [];
+    for (let i = 0; i < pages.length; i++) {
+      const pt: VideoPagePart = pages[i];
+      const active: boolean = pt.cid === this.currentCid;
+      out.push({
+        pt: pt,
+        idx: i,
+        active: active,
+        key: 'mp_' + i + '_' + pt.cid + '_' + (active ? '1' : '0')
+      });
+    }
+    this.pagesSource.sync(
+      out,
+      (it: MultiPartCarouselItem) => it.key,
+      (a: MultiPartCarouselItem, b: MultiPartCarouselItem) => a.key === b.key && a.pt === b.pt
+    );
   }
 
   private syncSeasonSource(): void {
+    const eps: VideoSeasonEpisode[] = this.panelData.seasonEpisodes;
     const out: SeasonEpCarouselItem[] = [];
-    const total: number = this.seasonEpisodes.length;
+    const total: number = eps.length;
     const prefix: string = this.episodeSortDesc ? 'd_' : 'a_';
     const coverTag: string = this.seasonHasCover ? 'c_' : 't_';
     if (this.episodeSortDesc) {
       for (let i = total - 1; i >= 0; i--) {
-        const ep: VideoSeasonEpisode = this.seasonEpisodes[i];
+        const ep: VideoSeasonEpisode = eps[i];
         const active: boolean = this.isCurrentSeasonEpisode(ep);
         out.push({
           ep: ep,
@@ -221,7 +276,7 @@ export struct PlayerIntroTabView {
       }
     } else {
       for (let i = 0; i < total; i++) {
-        const ep: VideoSeasonEpisode = this.seasonEpisodes[i];
+        const ep: VideoSeasonEpisode = eps[i];
         const active: boolean = this.isCurrentSeasonEpisode(ep);
         out.push({
           ep: ep,
@@ -231,11 +286,15 @@ export struct PlayerIntroTabView {
         });
       }
     }
-    this.seasonEpSource.sync(out, (it: SeasonEpCarouselItem) => it.key);
+    this.seasonEpSource.sync(
+      out,
+      (it: SeasonEpCarouselItem) => it.key,
+      (a: SeasonEpCarouselItem, b: SeasonEpCarouselItem) => a.key === b.key && a.ep === b.ep
+    );
   }
 
   private seasonCarouselInitialIndex(): number {
-    const total: number = this.seasonEpisodes.length;
+    const total: number = this.panelData.seasonEpisodes.length;
     if (total <= 1) {
       return 0;
     }
@@ -243,6 +302,30 @@ export struct PlayerIntroTabView {
       ? Math.max(0, total - 1 - this.currentSeasonEpIdx)
       : Math.max(0, this.currentSeasonEpIdx);
     return Math.max(0, displayIdx - 1);
+  }
+
+  private introPages(): VideoPagePart[] {
+    return this.pagesDataRev >= 0 ? this.panelData.pages : this.panelData.pages;
+  }
+
+  private introSeasonEpisodes(): VideoSeasonEpisode[] {
+    return this.seasonDataRev >= 0 ? this.panelData.seasonEpisodes : this.panelData.seasonEpisodes;
+  }
+
+  private introViewPoints(): VideoViewPoint[] {
+    return this.metaDataRev >= 0 ? this.panelData.viewPoints : this.panelData.viewPoints;
+  }
+
+  private introOwnerCollections(): UpCollectionItem[] {
+    return this.metaDataRev >= 0 ? this.panelData.ownerCollections : this.panelData.ownerCollections;
+  }
+
+  private introVideoTags(): string[] {
+    return this.metaDataRev >= 0 ? this.panelData.videoTags : this.panelData.videoTags;
+  }
+
+  private introRelated(): VideoCardItem[] {
+    return this.relatedDataRev >= 0 ? this.panelData.related : this.panelData.related;
   }
 
   private shouldShowNoticeBanner(): boolean {
@@ -686,17 +769,17 @@ export struct PlayerIntroTabView {
           .border(Mat.cardBorder(this.hdsOn))
         }
 
-        // 分 P 选集横滑条（番剧由下方专属「正片」合集卡片统一承载，避免重复出现两份选集）
-        if (this.hasDetail && this.pages.length > 1 && !this.isBangumi) {
+        // 分 P 选集横滑条（番剧由下方专属「正片」合集卡片统一承载，避免重复出现两份选集；List + LazyForEach 虚拟化渲染杜绝百 P 视频阻塞）
+        if (this.hasDetail && this.introPages().length > 1 && !this.isBangumi) {
           Column({ space: 8 }) {
             Row({ space: 6 }) {
-              Text('选集（共 ' + this.pages.length + ' P）')
+              Text('选集（共 ' + this.introPages().length + ' P）')
                 .fontSize(Tokens.fsFoot)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(Tokens.fg)
               Blank()
               Row({ space: 2 }) {
-                Text('P' + (this.currentPartIdx + 1) + '/' + this.pages.length + ' 全部')
+                Text('P' + (this.currentPartIdx + 1) + '/' + this.introPages().length + ' 全部')
                   .fontSize(11.5)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(Tokens.accent)
@@ -713,57 +796,59 @@ export struct PlayerIntroTabView {
             }
             .width('100%')
             .alignItems(VerticalAlign.Center)
-            Scroll() {
-              Row({ space: 8 }) {
-                ForEach(this.pages, (pt: VideoPagePart) => {
-                  Text('P' + pt.page + ' ' + pt.part)
+            List({ space: 8, initialIndex: Math.max(0, this.currentPartIdx - 1) }) {
+              LazyForEach(this.pagesSource, (item: MultiPartCarouselItem) => {
+                ListItem() {
+                  Text('P' + item.pt.page + ' ' + item.pt.part)
                     .fontSize(Tokens.fsCaption)
-                    .fontWeight(pt.cid === this.currentCid ? FontWeight.Bold : FontWeight.Normal)
-                    .fontColor(pt.cid === this.currentCid ? Tokens.accent : Tokens.fg)
+                    .fontWeight(item.active ? FontWeight.Bold : FontWeight.Normal)
+                    .fontColor(item.active ? Tokens.accent : Tokens.fg)
                     .padding({ left: 12, right: 12, top: 8, bottom: 8 })
                     .borderRadius(Tokens.rMd)
-                    .backgroundColor(pt.cid === this.currentCid ? Tokens.accentSoft : Tokens.surface2)
+                    .backgroundColor(item.active ? Tokens.accentSoft : Tokens.surface2)
                     .border({
-                      width: pt.cid === this.currentCid ? 1 : 0,
+                      width: item.active ? 1 : 0,
                       color: Tokens.accent
                     })
                     .constraintSize({ maxWidth: 180 })
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                     .onTouch((ev: TouchEvent) => {
-                      if (pt.cid !== this.currentCid && this.currentBvid !== '') {
+                      if (item.pt.cid !== this.currentCid && this.currentBvid !== '') {
                         if (ev.type === TouchType.Down) {
-                          PlayPreloadCache.warmOnTouch(this.currentBvid, pt.cid, this.currentQuality);
+                          PlayPreloadCache.warmOnTouch(this.currentBvid, item.pt.cid, this.currentQuality);
                         } else if (ev.type === TouchType.Cancel) {
-                          PlayPreloadCache.cancelTouchPrewarm(this.currentBvid, pt.cid);
+                          PlayPreloadCache.cancelTouchPrewarm(this.currentBvid, item.pt.cid);
                         }
                       }
                     })
                     .onClick(() => {
-                      this.onSwitchPart(pt);
+                      this.onSwitchPart(item.pt);
                     })
-                }, (pt: VideoPagePart) => String(pt.cid))
-              }
+                }
+              }, (item: MultiPartCarouselItem) => item.key)
             }
-            .scrollable(ScrollDirection.Horizontal)
-            .align(Alignment.Start)
+            .listDirection(Axis.Horizontal)
             .scrollBar(BarState.Off)
+            .edgeEffect(EdgeEffect.Spring)
+            .cachedCount(6)
             .width('100%')
+            .height(40)
           }
           .width('100%')
           .alignItems(HorizontalAlign.Start)
         }
 
         // UP 主分段章节（view_points 点击直达进度）
-        if (this.viewPoints.length > 0) {
+        if (this.introViewPoints().length > 0) {
           Column({ space: 6 }) {
-            Text('视频分段（' + this.viewPoints.length + ' 节）')
+            Text('视频分段（' + this.introViewPoints().length + ' 节）')
               .fontSize(Tokens.fsFoot)
               .fontWeight(FontWeight.Bold)
               .fontColor(Tokens.fg)
             Scroll() {
               Row({ space: 8 }) {
-                ForEach(this.viewPoints, (vp: VideoViewPoint, vIdx: number) => {
+                ForEach(this.introViewPoints(), (vp: VideoViewPoint, vIdx: number) => {
                   Row({ space: 5 }) {
                     Text(Format.duration(vp.fromSec))
                       .fontSize(11)
@@ -796,20 +881,20 @@ export struct PlayerIntroTabView {
         }
 
         // UP 主分段章节（view_points 节点标记 + 缩略图/胶囊卡片 + 完整章节面板入口）
-        if (this.viewPoints.length > 0) {
+        if (this.introViewPoints().length > 0) {
           Column({ space: 8 }) {
             Row({ space: 6 }) {
               SymbolGlyph($r('sys.symbol.list_bullet'))
                 .fontSize(14)
                 .fontColor([Tokens.accent])
-              Text('视频章节（' + this.viewPoints.length + ' 节）')
+              Text('视频章节（' + this.introViewPoints().length + ' 节）')
                 .fontSize(Tokens.fsFoot)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(Tokens.fg)
               Blank()
               Row({ space: 2 }) {
                 Text(this.activeChapterIdx >= 0
-                  ? ('第 ' + (this.activeChapterIdx + 1) + '/' + this.viewPoints.length + ' 节 · 全部')
+                  ? ('第 ' + (this.activeChapterIdx + 1) + '/' + this.introViewPoints().length + ' 节 · 全部')
                   : '全部章节')
                   .fontSize(11.5)
                   .fontWeight(FontWeight.Medium)
@@ -827,7 +912,7 @@ export struct PlayerIntroTabView {
 
             Scroll() {
               Row({ space: 8 }) {
-                ForEach(this.viewPoints, (vp: VideoViewPoint, vIdx: number) => {
+                ForEach(this.introViewPoints(), (vp: VideoViewPoint, vIdx: number) => {
                   if (vp.imgUrl !== '') {
                     Column({ space: 5 }) {
                       Stack({ alignContent: Alignment.BottomStart }) {
@@ -916,7 +1001,7 @@ export struct PlayerIntroTabView {
         }
 
         // 官方风格视频合集 / 番剧正片剧集卡片（独立强调色卡片 + 合集角标 + 第 X/N 集 + 右箭头，与下方中性标签彻底区分）
-        if (this.hasDetail && this.seasonEpisodes.length > 1) {
+        if (this.hasDetail && this.introSeasonEpisodes().length > 1) {
           Column({ space: 10 }) {
             // 顶部合集/系列横条（带官方风格图标、角标、当前集数与右箭头，点击展开完整选集列表）
             Row({ space: 8 }) {
@@ -981,7 +1066,7 @@ export struct PlayerIntroTabView {
                 })
               } else {
                 Row({ space: 2 }) {
-                  Text((this.currentSeasonEpIdx + 1) + '/' + this.seasonEpisodes.length)
+                  Text((this.currentSeasonEpIdx + 1) + '/' + this.introSeasonEpisodes().length)
                     .fontSize(11.5)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(Tokens.accent)
@@ -1173,7 +1258,7 @@ export struct PlayerIntroTabView {
         }
 
         // UP 主合集与系列快捷入口（直达 UP 主合集/系列/直播回放，解决视频页无法直接查看合集与直播回放的痛点）
-        if (!this.isLive && !this.isBangumi && this.ownerCollections.length > 0) {
+        if (!this.isLive && !this.isBangumi && this.introOwnerCollections().length > 0) {
           Scroll() {
             Row({ space: 6 }) {
               Row({ space: 4 }) {
@@ -1198,7 +1283,7 @@ export struct PlayerIntroTabView {
                 this.onOpenOwnerCollection(null);
               })
 
-              ForEach(this.ownerCollections.slice(0, 8), (col: UpCollectionItem) => {
+              ForEach(this.introOwnerCollections().slice(0, 8), (col: UpCollectionItem) => {
                 Row({ space: 4 }) {
                   if (col.isLiveReplay === true || (col.kind === 'series' && col.title.indexOf('直播回放') >= 0)) {
                     SymbolGlyph($r('sys.symbol.play_video'))
@@ -1245,10 +1330,10 @@ export struct PlayerIntroTabView {
         }
 
         // 视频标签（独立中性灰描边胶囊，与上方强调色合集卡片形成清晰视觉层级）
-        if (this.videoTags.length > 0) {
+        if (this.introVideoTags().length > 0) {
           Scroll() {
             Row({ space: 6 }) {
-              ForEach(this.videoTags, (tag: string) => {
+              ForEach(this.introVideoTags(), (tag: string) => {
                 Text('# ' + tag)
                   .fontSize(11)
                   .fontColor(Tokens.dim2)
@@ -1271,7 +1356,7 @@ export struct PlayerIntroTabView {
         }
 
         // 相关推荐标题（随简介头部一起滚动，下方卡片由 List + LazyForEach 按需虚拟化渲染）
-        if (PrefsStore.settings().showRelatedVideos && this.related.length > 0) {
+        if (PrefsStore.settings().showRelatedVideos && this.introRelated().length > 0) {
           Text('相关推荐')
             .fontSize(Tokens.fsSub)
             .fontWeight(FontWeight.Bold)
@@ -1284,7 +1369,7 @@ export struct PlayerIntroTabView {
       .padding({ top: this.contentTopPad })
       }
 
-      if (PrefsStore.settings().showRelatedVideos && this.related.length > 0) {
+      if (PrefsStore.settings().showRelatedVideos && this.introRelated().length > 0) {
         LazyForEach(this.relatedSource, (row: RelatedRowEntry) => {
           ListItem() {
             if (row.cols <= 1) {
@@ -1369,12 +1454,13 @@ export struct PlayerIntroTabView {
 /** 播放页独立相关推荐 Tab */
 @Component
 export struct PlayerRelatedTabView {
-  @Prop @Watch('syncRelatedSource') related: VideoCardItem[] = [];
+  @Prop @Watch('syncRelatedSource') relatedDataRev: number = 0;
   @Prop isCompactSplit: boolean = false;
   @Prop relatedEntered: boolean = false;
   @Prop contentTopPad: number = 0;
   @Prop bottomInset: number = 0;
 
+  panelData: PlayerPanelDataStore = new PlayerPanelDataStore();
   onOpenVideo: (v: VideoCardItem) => void = () => {};
   onBlockUp: (v: VideoCardItem) => void = () => {};
   onNotInterested: (v: VideoCardItem, reason: VideoNotInterestedReason) => void = () => {};
@@ -1389,7 +1475,7 @@ export struct PlayerRelatedTabView {
   }
 
   private syncRelatedSource(): void {
-    this.relatedSource.replace(this.related, 1);
+    this.relatedSource.replace(this.panelData.related, 1);
   }
 
   build() {

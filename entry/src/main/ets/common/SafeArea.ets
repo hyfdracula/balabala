@@ -70,6 +70,37 @@ export class SafeArea {
   private static settledInsetsTimer2: number = -1;
   private static bottomLeftCornerVp: number = 0;
   private static bottomRightCornerVp: number = 0;
+  private static cachedDeviceType: string = '';
+  private static cachedFoldableReady: boolean = false;
+  private static cachedFoldable: boolean = false;
+
+  private static resolvedDeviceType(): string {
+    if (SafeArea.cachedDeviceType !== '') {
+      return SafeArea.cachedDeviceType;
+    }
+    try {
+      const devType: string = deviceInfo.deviceType;
+      if (devType !== '') {
+        SafeArea.cachedDeviceType = devType;
+        return devType;
+      }
+    } catch (_e) {
+    }
+    return '';
+  }
+
+  private static resolvedIsFoldable(): boolean {
+    if (SafeArea.cachedFoldableReady) {
+      return SafeArea.cachedFoldable;
+    }
+    try {
+      SafeArea.cachedFoldable = display.isFoldable();
+      SafeArea.cachedFoldableReady = true;
+      return SafeArea.cachedFoldable;
+    } catch (_e) {
+      return false;
+    }
+  }
 
   private static clearPersistInsetsTimer(): void {
     if (SafeArea.persistInsetsTimer >= 0) {
@@ -1181,28 +1212,20 @@ export class SafeArea {
 
   /** 判定当前设备是否为平板 / 2in1 桌面形态（不含手机与各类折叠屏） */
   static isTabletOrDesktopDevice(): boolean {
-    try {
-      const devType: string = deviceInfo.deviceType;
-      return devType === 'tablet' || devType === '2in1';
-    } catch (_e) {
-      return false;
-    }
+    const devType: string = SafeArea.resolvedDeviceType();
+    return devType === 'tablet' || devType === '2in1';
   }
 
   /** 判定当前是否为平板 / 2in1 / 展开态大屏折叠机等自由横竖屏形态 */
   static isLargeScreenFormFactor(): boolean {
-    let devType: string = '';
-    try {
-      devType = deviceInfo.deviceType;
-      if (devType === 'tablet' || devType === '2in1') {
-        return true;
-      }
-    } catch (_e) {
+    const devType: string = SafeArea.resolvedDeviceType();
+    if (devType === 'tablet' || devType === '2in1') {
+      return true;
+    }
+    if (devType === 'phone' && !SafeArea.resolvedIsFoldable()) {
+      return false;
     }
     try {
-      if (devType === 'phone' && !display.isFoldable()) {
-        return false;
-      }
       // 折叠屏开合切换瞬间 display.getDefaultDisplaySync() 可能滞后于已切换的主窗口尺寸；
       // 非分屏/悬浮窗态下主窗口即完整屏幕，优先按实时窗口短边判定，避免外屏<->内屏瞬间形态误判。
       if (SafeArea.mainWin !== null && !SafeArea.isMultiWindowMode(SafeArea.mainWin)) {

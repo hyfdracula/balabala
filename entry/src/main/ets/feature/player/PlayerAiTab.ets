@@ -9,6 +9,7 @@ import { AiOutlinePart, AiOutlinePoint, AiSummaryItem, SubtitleCue } from '../..
 import { looksLikeAiSummaryJson, parseAiSummaryPayload } from '../../core/api/AiSummaryParser';
 import { AiSubtitleChatView } from '../ai/AiChatSheet';
 import { AI_SUB_TABS } from './PlayerModels';
+import { PlayerPanelDataStore } from './PlayerPanelDataStore';
 
 interface ResolvedOutlinePoint {
   text: string;
@@ -108,7 +109,7 @@ export struct PlayerAiTabView {
   @Prop aiSubMode: string = 'summary';
   @Prop hasAiSummary: boolean = false;
   @Prop aiSummaryText: string = '';
-  @Prop aiSummaryOutline: AiOutlinePart[] = [];
+  @Prop aiDataRev: number = 0;
   @Prop aiSummarySource: string = '';
   @Prop hasCustomAiApi: boolean = false;
   @Prop aiSummaryEnabled: boolean = true;
@@ -121,7 +122,6 @@ export struct PlayerAiTabView {
   @Prop currentBvid: string = '';
   @Prop videoTitle: string = '';
   @Prop videoDesc: string = '';
-  @Prop subtitleCues: SubtitleCue[] = [];
   @Prop aiTranscriptSource: string = '';
   @Prop hasOfficialSubtitleTracks: boolean = false;
   @Prop subtitleTrackCount: number = 0;
@@ -133,6 +133,7 @@ export struct PlayerAiTabView {
   @Prop asrLoading: boolean = false;
   @Prop asrStatusHint: string = '';
 
+  panelData: PlayerPanelDataStore = new PlayerPanelDataStore();
   onSelectSubMode: (id: string) => void = () => {};
   onLoadAiSummary: () => void = () => {};
   onUseCustomAiSummary: () => void = () => {};
@@ -151,16 +152,29 @@ export struct PlayerAiTabView {
   @State private subtitleVisibleLimit: number = 60;
 
   private cachedRawSummary: string = '';
+  private cachedRawOutlineRev: number = -1;
   private cachedRawOutlineLen: number = -1;
   private cachedResolvedView: EffectiveSummaryView = { text: '', outline: [] };
 
+  private aiOutlineList(): AiOutlinePart[] {
+    return this.aiDataRev >= 0 ? this.panelData.aiSummaryOutline : this.panelData.aiSummaryOutline;
+  }
+
+  private aiSubtitleList(): SubtitleCue[] {
+    return this.aiDataRev >= 0 ? this.panelData.subtitleCues : this.panelData.subtitleCues;
+  }
+
   private effectiveSummaryView(): EffectiveSummaryView {
-    if (this.cachedRawSummary === this.aiSummaryText && this.cachedRawOutlineLen === this.aiSummaryOutline.length) {
+    const outline: AiOutlinePart[] = this.aiOutlineList();
+    if (this.cachedRawSummary === this.aiSummaryText &&
+      this.cachedRawOutlineRev === this.aiDataRev &&
+      this.cachedRawOutlineLen === outline.length) {
       return this.cachedResolvedView;
     }
     this.cachedRawSummary = this.aiSummaryText;
-    this.cachedRawOutlineLen = this.aiSummaryOutline.length;
-    if (this.aiSummaryOutline.length === 0 && looksLikeAiSummaryJson(this.aiSummaryText)) {
+    this.cachedRawOutlineRev = this.aiDataRev;
+    this.cachedRawOutlineLen = outline.length;
+    if (outline.length === 0 && looksLikeAiSummaryJson(this.aiSummaryText)) {
       const recovered: AiSummaryItem | null = parseAiSummaryPayload(
         this.aiSummaryText,
         this.currentBvid,
@@ -178,12 +192,13 @@ export struct PlayerAiTabView {
     }
     this.cachedResolvedView = {
       text: this.aiSummaryText,
-      outline: this.aiSummaryOutline
+      outline: outline
     };
     return this.cachedResolvedView;
   }
 
   private resolvePointsForPart(part: AiOutlinePart, partIdx: number, allOutline: AiOutlinePart[]): ResolvedOutlinePoint[] {
+    const cues: SubtitleCue[] = this.aiSubtitleList();
     const out: ResolvedOutlinePoint[] = [];
     const nextStart: number = (partIdx + 1 < allOutline.length)
       ? allOutline[partIdx + 1].timestamp
@@ -204,9 +219,9 @@ export struct PlayerAiTabView {
         }
         let snippet: string = '';
         if (ts >= 0) {
-          snippet = findNearestCueAtSec(this.subtitleCues, ts);
-        } else if (this.subtitleCues.length > 0) {
-          const matched: SubtitleCue | null = findMatchingCueInWindow(this.subtitleCues, text, part.timestamp, nextStart);
+          snippet = findNearestCueAtSec(cues, ts);
+        } else if (cues.length > 0) {
+          const matched: SubtitleCue | null = findMatchingCueInWindow(cues, text, part.timestamp, nextStart);
           if (matched !== null) {
             ts = Math.max(0, Math.floor(matched.fromSec));
             snippet = matched.content;
@@ -229,9 +244,9 @@ export struct PlayerAiTabView {
       }
       let snippet: string = '';
       if (ts >= 0) {
-        snippet = findNearestCueAtSec(this.subtitleCues, ts);
-      } else if (this.subtitleCues.length > 0) {
-        const matched: SubtitleCue | null = findMatchingCueInWindow(this.subtitleCues, text, part.timestamp, nextStart);
+        snippet = findNearestCueAtSec(cues, ts);
+      } else if (cues.length > 0) {
+        const matched: SubtitleCue | null = findMatchingCueInWindow(cues, text, part.timestamp, nextStart);
         if (matched !== null) {
           ts = Math.max(0, Math.floor(matched.fromSec));
           snippet = matched.content;
@@ -243,10 +258,11 @@ export struct PlayerAiTabView {
   }
 
   private visibleSubtitleCues(): SubtitleCue[] {
-    if (this.subtitleCues.length <= this.subtitleVisibleLimit) {
-      return this.subtitleCues;
+    const cues: SubtitleCue[] = this.aiSubtitleList();
+    if (cues.length <= this.subtitleVisibleLimit) {
+      return cues;
     }
-    return this.subtitleCues.slice(0, this.subtitleVisibleLimit);
+    return cues.slice(0, this.subtitleVisibleLimit);
   }
 
   private aiSourceSummaryLabel(): string {
@@ -295,7 +311,7 @@ export struct PlayerAiTabView {
           bvid: this.currentBvid,
           title: this.videoTitle,
           desc: this.videoDesc,
-          subtitleCues: this.subtitleCues,
+          subtitleCues: this.aiSubtitleList(),
           transcriptSource: this.aiTranscriptSource,
           hasOfficialSubtitleTracks: this.hasOfficialSubtitleTracks,
           asrAvailable: this.asrAvailable,
@@ -491,7 +507,7 @@ export struct PlayerAiTabView {
                 .backgroundColor(Mat.cardBg(this.hdsOn))
                 .border(Mat.cardBorder(this.hdsOn))
                 .alignItems(HorizontalAlign.Start)
-              }, (part: AiOutlinePart, idx: number) => part.title + '_' + idx + '_' + this.subtitleCues.length)
+              }, (part: AiOutlinePart, idx: number) => part.title + '_' + idx + '_' + this.aiSubtitleList().length)
             } else if (!this.aiSummaryEnabled) {
               Column({ space: 12 }) {
                 Row({ space: 10 }) {
@@ -618,27 +634,27 @@ export struct PlayerAiTabView {
                     .width(6)
                     .height(6)
                     .borderRadius(3)
-                    .backgroundColor((this.subtitleCues.length > 0 || this.asrAvailable || (this.hasOfficialSubtitleTracks && this.subtitleAllowedForAi))
+                    .backgroundColor((this.aiSubtitleList().length > 0 || this.asrAvailable || (this.hasOfficialSubtitleTracks && this.subtitleAllowedForAi))
                       ? Tokens.ok
                       : Tokens.dim2)
-                  Text(this.subtitleCues.length > 0
+                  Text(this.aiSubtitleList().length > 0
                     ? (this.aiTranscriptSource === 'asr'
-                      ? ('已就绪 ' + this.subtitleCues.length + ' 段语音转写文稿')
-                      : ('已就绪 ' + this.subtitleCues.length + ' 条字幕'))
+                      ? ('已就绪 ' + this.aiSubtitleList().length + ' 段语音转写文稿')
+                      : ('已就绪 ' + this.aiSubtitleList().length + ' 条字幕'))
                     : (this.hasOfficialSubtitleTracks && this.subtitleAllowedForAi
                       ? '已检测到官方字幕，生成时自动读取'
                       : (this.asrAvailable
                         ? '已启用语音转写兜底，无官方字幕时自动转写'
                         : '生成时按需读取官方总结或字幕')))
                     .fontSize(Tokens.fsCaption)
-                    .fontColor((this.subtitleCues.length > 0 || this.asrAvailable || (this.hasOfficialSubtitleTracks && this.subtitleAllowedForAi))
+                    .fontColor((this.aiSubtitleList().length > 0 || this.asrAvailable || (this.hasOfficialSubtitleTracks && this.subtitleAllowedForAi))
                       ? Tokens.ok
                       : Tokens.dim2)
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                     .layoutWeight(1)
                   if (this.asrConfigured && !this.asrLoading) {
-                    Text(this.aiTranscriptSource === 'asr' && this.subtitleCues.length > 0 ? '重新转写' : '改用语音转写')
+                    Text(this.aiTranscriptSource === 'asr' && this.aiSubtitleList().length > 0 ? '重新转写' : '改用语音转写')
                       .fontSize(11)
                       .fontWeight(FontWeight.Medium)
                       .fontColor(Tokens.accent)
@@ -648,7 +664,7 @@ export struct PlayerAiTabView {
                       .flexShrink(0)
                       .onClick(() => {
                         Haptics.tap();
-                        const force: boolean = this.aiTranscriptSource === 'asr' && this.subtitleCues.length > 0;
+                        const force: boolean = this.aiTranscriptSource === 'asr' && this.aiSubtitleList().length > 0;
                         void this.onForceAsrTranscript(force);
                       })
                   }
@@ -707,7 +723,7 @@ export struct PlayerAiTabView {
               .alignItems(HorizontalAlign.Start)
             }
             // 可折叠原文静音/CC 字幕时间节点列表（点击任意字幕行直接空降视频位置，便于核对原文）
-            if (this.subtitleCues.length > 0 || this.subtitleTrackCount > 0) {
+            if (this.aiSubtitleList().length > 0 || this.subtitleTrackCount > 0) {
               Column({ space: 8 }) {
                 Row({ space: 8 }) {
                   SymbolGlyph($r('sys.symbol.list_bullet'))
@@ -717,8 +733,8 @@ export struct PlayerAiTabView {
                     .fontSize(Tokens.fsFoot)
                     .fontWeight(FontWeight.Bold)
                     .fontColor(Tokens.fg)
-                  Text(this.subtitleCues.length > 0
-                    ? ('共 ' + this.subtitleCues.length + ' 条 · 点击跳转')
+                  Text(this.aiSubtitleList().length > 0
+                    ? ('共 ' + this.aiSubtitleList().length + ' 条 · 点击跳转')
                     : ('发现 ' + this.subtitleTrackCount + ' 条字幕轨 · 点击加载'))
                     .fontSize(11)
                     .fontColor(Tokens.dim2)
@@ -733,7 +749,7 @@ export struct PlayerAiTabView {
                 .alignItems(VerticalAlign.Center)
                 .onClick(() => {
                   Haptics.tick();
-                  if (this.subtitleCues.length === 0 && this.subtitleTrackCount > 0) {
+                  if (this.aiSubtitleList().length === 0 && this.subtitleTrackCount > 0) {
                     this.subtitleTimelineExpanded = true;
                     this.onLoadSubtitlesForAi();
                   } else {
@@ -741,7 +757,7 @@ export struct PlayerAiTabView {
                   }
                 })
 
-                if (this.subtitleTimelineExpanded && this.subtitleCues.length > 0) {
+                if (this.subtitleTimelineExpanded && this.aiSubtitleList().length > 0) {
                   Column({ space: 4 }) {
                     ForEach(this.visibleSubtitleCues(), (cue: SubtitleCue, cIdx: number) => {
                       Row({ space: 8 }) {
@@ -770,9 +786,9 @@ export struct PlayerAiTabView {
                       })
                     }, (cue: SubtitleCue, cIdx: number) => 'subcue_' + cIdx + '_' + Math.floor(cue.fromSec))
 
-                    if (this.subtitleCues.length > this.subtitleVisibleLimit) {
+                    if (this.aiSubtitleList().length > this.subtitleVisibleLimit) {
                       Row() {
-                        Text('展开更多字幕（剩余 ' + (this.subtitleCues.length - this.subtitleVisibleLimit) + ' 条）')
+                        Text('展开更多字幕（剩余 ' + (this.aiSubtitleList().length - this.subtitleVisibleLimit) + ' 条）')
                           .fontSize(11.5)
                           .fontWeight(FontWeight.Medium)
                           .fontColor(Tokens.accent)

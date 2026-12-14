@@ -1,4 +1,5 @@
 import { CommonModifier } from '@kit.ArkUI';
+import { ArrayDataSource } from '../../common/ArrayDataSource';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
@@ -12,6 +13,12 @@ import {
   DanmakuSendColor,
   danmakuColorHexOf
 } from '../../core/danmaku/DanmakuSettingsPanel';
+import { LivePanelDataStore } from './PlayerPanelDataStore';
+
+interface LiveDanmakuRow {
+  dm: LiveDanmakuMsg;
+  key: string;
+}
 
 /** 直播全屏醒目留言（SuperChat）悬浮横幅 */
 @Component
@@ -197,8 +204,8 @@ export struct PlayerLivePanelView {
   @Prop liveWsStatus: string = '';
   @Prop inAppPipEnabled: boolean = false;
 
-  @Prop liveSuperChats: LiveSuperChatMsg[] = [];
-  @Prop liveDanmakus: LiveDanmakuMsg[] = [];
+  @Prop liveScRev: number = 0;
+  @Prop @Watch('syncLiveDanmakuSource') liveDanmakuRev: number = 0;
   @Prop danmakuLiveShowMedal: boolean = true;
   @Prop danmakuLiveChatFontSize: number = 13;
 
@@ -217,6 +224,7 @@ export struct PlayerLivePanelView {
   @Prop dmSendColorDec: number = 16777215;
   @Prop liveChatDraft: string = '';
 
+  liveData: LivePanelDataStore = new LivePanelDataStore();
   liveChatScroller: Scroller = new Scroller();
 
   onOpenAnchorSpace: () => void = () => {};
@@ -255,11 +263,41 @@ export struct PlayerLivePanelView {
   @StorageLink('danmakuComposeImmersive') danmakuComposeImmersive: boolean = PrefsStore.settings().danmakuComposeImmersive;
 
   @State private liveInputBarMeasuredH: number = 0;
+  private liveDanmakuSource: ArrayDataSource<LiveDanmakuRow> = new ArrayDataSource<LiveDanmakuRow>();
   private readonly liveInputBarModifier: CommonModifier = new CommonModifier().clip(false);
   private readonly liveInputFocusToken: string = KeyboardShortcuts.allocId('live_chat_input');
 
+  aboutToAppear(): void {
+    this.syncLiveDanmakuSource();
+  }
+
   aboutToDisappear(): void {
     KeyboardShortcuts.setTextInputFocused(this.liveInputFocusToken, false);
+  }
+
+  private liveDanmakuList(): LiveDanmakuMsg[] {
+    return this.liveDanmakuRev >= 0 ? this.liveData.liveDanmakus : this.liveData.liveDanmakus;
+  }
+
+  private liveSuperChatList(): LiveSuperChatMsg[] {
+    return this.liveScRev >= 0 ? this.liveData.liveSuperChats : this.liveData.liveSuperChats;
+  }
+
+  private syncLiveDanmakuSource(): void {
+    const src: LiveDanmakuMsg[] = this.liveData.liveDanmakus;
+    const rows: LiveDanmakuRow[] = [];
+    for (let i = 0; i < src.length; i++) {
+      const dm: LiveDanmakuMsg = src[i];
+      rows.push({
+        dm: dm,
+        key: dm.id
+      });
+    }
+    this.liveDanmakuSource.sync(
+      rows,
+      (row: LiveDanmakuRow) => row.key,
+      (a: LiveDanmakuRow, b: LiveDanmakuRow) => a.key === b.key && a.dm === b.dm
+    );
   }
 
   private isLiveComposeGlassActive(): boolean {
@@ -340,7 +378,7 @@ export struct PlayerLivePanelView {
 
   @Builder
   liveChatContentArea(glassOverlap: boolean) {
-    if (this.liveDanmakus.length === 0) {
+    if (this.liveDanmakuList().length === 0) {
       Column({ space: 8 }) {
         Text(this.liveWsConnected ? '实时弹幕已就绪，等待观众互动...' : this.liveWsStatus)
           .fontSize(Tokens.fsFoot)
@@ -370,11 +408,11 @@ export struct PlayerLivePanelView {
     } else {
       Stack({ alignContent: Alignment.Bottom }) {
         List({ space: 6, scroller: this.liveChatScroller }) {
-          ForEach(this.liveDanmakus, (dm: LiveDanmakuMsg) => {
+          LazyForEach(this.liveDanmakuSource, (row: LiveDanmakuRow) => {
             ListItem() {
               Row({ space: 6 }) {
-                if (this.danmakuLiveShowMedal && dm.medalName !== '' && dm.medalLevel > 0) {
-                  Text(dm.medalName + ' ' + dm.medalLevel)
+                if (this.danmakuLiveShowMedal && row.dm.medalName !== '' && row.dm.medalLevel > 0) {
+                  Text(row.dm.medalName + ' ' + row.dm.medalLevel)
                     .fontSize(9.5)
                     .fontWeight(FontWeight.Bold)
                     .fontColor(Tokens.accent)
@@ -383,21 +421,21 @@ export struct PlayerLivePanelView {
                     .backgroundColor(Tokens.accentSoft)
                     .flexShrink(0)
                 }
-                Text(dm.uname + '：')
+                Text(row.dm.uname + '：')
                   .fontSize(Math.max(10.5, this.danmakuLiveChatFontSize - 1))
-                  .fontWeight(dm.isSelf === true ? FontWeight.Bold : FontWeight.Medium)
-                  .fontColor(dm.isSelf === true ? Tokens.accent : Tokens.dim)
+                  .fontWeight(row.dm.isSelf === true ? FontWeight.Bold : FontWeight.Medium)
+                  .fontColor(row.dm.isSelf === true ? Tokens.accent : Tokens.dim)
                   .flexShrink(0)
                 Column() {
-                  if (dm.content.indexOf('[') >= 0) {
+                  if (row.dm.content.indexOf('[') >= 0) {
                     RichEmoteText({
-                      content: dm.content,
+                      content: row.dm.content,
                       fontSizeVal: this.danmakuLiveChatFontSize,
                       fontColorVal: Tokens.fg,
                       lineHeightVal: Math.round(this.danmakuLiveChatFontSize * 1.42)
                     })
                   } else {
-                    Text(dm.content)
+                    Text(row.dm.content)
                       .fontSize(this.danmakuLiveChatFontSize)
                       .fontColor(Tokens.fg)
                       .lineHeight(Math.round(this.danmakuLiveChatFontSize * 1.42))
@@ -409,15 +447,15 @@ export struct PlayerLivePanelView {
               .width('100%')
               .padding({ left: 10, right: 10, top: 6, bottom: 6 })
               .borderRadius(Tokens.rSm)
-              .backgroundColor(this.hasPickedMsg && this.pickedMsgId === dm.id
+              .backgroundColor(this.hasPickedMsg && this.pickedMsgId === row.dm.id
                 ? Tokens.accentSoft : Mat.cardBg(this.hdsOn))
               .alignItems(VerticalAlign.Top)
               .onClick(() => {
                 Haptics.tick();
-                this.onTogglePickMsg(dm);
+                this.onTogglePickMsg(row.dm);
               })
             }
-          }, (dm: LiveDanmakuMsg) => dm.id)
+          }, (row: LiveDanmakuRow) => row.key)
         }
         .width('100%')
         .height('100%')
@@ -444,7 +482,7 @@ export struct PlayerLivePanelView {
           this.onListScrollStop();
         })
 
-        if (!this.liveChatAutoScroll && this.liveDanmakus.length > 0) {
+        if (!this.liveChatAutoScroll && this.liveDanmakuList().length > 0) {
           Row({ space: 4 }) {
             SymbolGlyph($r('sys.symbol.chevron_down'))
               .fontSize(12)
@@ -833,11 +871,11 @@ export struct PlayerLivePanelView {
       .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
 
       // 醒目留言 (SuperChat) 横滑条（显式高度防止与上方状态栏/下方弹幕流重叠，自带单条关闭钮并与全屏关闭态同步）
-      if (this.liveSuperChats.length > 0) {
+      if (this.liveSuperChatList().length > 0) {
         Row() {
           Scroll() {
             Row({ space: 8 }) {
-              ForEach(this.liveSuperChats, (sc: LiveSuperChatMsg) => {
+              ForEach(this.liveSuperChatList(), (sc: LiveSuperChatMsg) => {
                 Column({ space: 4 }) {
                   Row({ space: 6 }) {
                     if (sc.face !== '') {

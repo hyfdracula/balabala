@@ -1,5 +1,6 @@
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { AiCommentTagBadge } from '../../common/AiContentLabel';
+import { ArrayDataSource } from '../../common/ArrayDataSource';
 import { CachedAvatarImage } from '../../common/CachedAvatarImage';
 import { CommentImageStrip } from '../../common/CommentPicHelper';
 import { Format } from '../../common/Format';
@@ -14,6 +15,13 @@ import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { isLongCommentText } from './PlayerModels';
+import { PlayerPanelDataStore } from './PlayerPanelDataStore';
+
+interface PlayerCommentRow {
+  item: CommentItem;
+  index: number;
+  key: string;
+}
 
 /** 播放页评论区排序与快捷操作条（按热度 / 按时间 / 记笔记 / 矮屏写评论） */
 @Component
@@ -203,7 +211,7 @@ export struct PlayerCommentTabView {
 
   @Prop commentSortMode: number = 3;
   @Prop commentsLoading: boolean = false;
-  @Prop comments: CommentItem[] = [];
+  @Prop @Watch('syncCommentsSource') commentsDataRev: number = 0;
   @Prop commentClosed: boolean = false;
   @Prop commentLoadError: string = '';
   @Prop commentFilteredOutCount: number = 0;
@@ -211,14 +219,13 @@ export struct PlayerCommentTabView {
   @Prop commentLoadingMore: boolean = false;
   @Prop commentServerTotal: number = 0;
   @Prop detailReplyCount: number = 0;
-  @Prop highlightMainRpid: string = '';
-  @Prop expandedCommentIds: string[] = [];
-  @Prop unfoldedAiCommentIds: string[] = [];
-  @Prop aiCommentFilterMode: string = 'off';
-  @Prop aiCommentThreshold: number = 0;
-  @Prop ownerMid: number = 0;
+  @Prop @Watch('syncCommentsSource') highlightMainRpid: string = '';
+  @Prop @Watch('syncCommentsSource') aiCommentFilterMode: string = 'off';
+  @Prop @Watch('syncCommentsSource') aiCommentThreshold: number = 0;
+  @Prop @Watch('syncCommentsSource') ownerMid: number = 0;
   @Prop videoDurationSec: number = 0;
 
+  panelData: PlayerPanelDataStore = new PlayerPanelDataStore();
   scroller: Scroller = new Scroller();
   isUpCommentFn: (c: CommentItem) => boolean = () => false;
 
@@ -251,6 +258,51 @@ export struct PlayerCommentTabView {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @State private lastJumpedRpid: string = '';
   @State private lastJumpedSec: number = -1;
+  private commentSource: ArrayDataSource<PlayerCommentRow> = new ArrayDataSource<PlayerCommentRow>();
+
+  aboutToAppear(): void {
+    this.syncCommentsSource();
+  }
+
+  private commentsList(): CommentItem[] {
+    return this.commentsDataRev >= 0 ? this.panelData.comments : this.panelData.comments;
+  }
+
+  private buildCommentRowKey(c: CommentItem): string {
+    return c.oid + '_' + c.rpid + '_' +
+      (c.isLiked ? '1' : '0') + '_' +
+      (c.isDisliked === true ? '1' : '0') + '_' +
+      c.likeCount + '_' + c.replyCount + '_' +
+      (this.isExpanded(c.rpid) ? 'e' : 'c') + '_' +
+      (this.isUpCommentFn(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + (this.hasUpReplied(c) ? 'r' : '') + '_' +
+      (this.highlightMainRpid === c.rpid ? 'hl' : '') + '_' +
+      this.aiCommentFilterMode + '_' +
+      (this.isAiFolded(c, c.rpid)
+        ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? ''))
+        : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold)
+          ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0))
+          : 'an')) + '_' +
+      this.ownerMid + '_' +
+      (BiliVideoApi.canDeleteComment(c, this.ownerMid) ? 'del' : '');
+  }
+
+  private syncCommentsSource(): void {
+    const src: CommentItem[] = this.panelData.comments;
+    const rows: PlayerCommentRow[] = [];
+    for (let i = 0; i < src.length; i++) {
+      const c: CommentItem = src[i];
+      rows.push({
+        item: c,
+        index: i,
+        key: this.buildCommentRowKey(c)
+      });
+    }
+    this.commentSource.sync(
+      rows,
+      (row: PlayerCommentRow) => row.key,
+      (a: PlayerCommentRow, b: PlayerCommentRow) => a.key === b.key && a.index === b.index && a.item === b.item
+    );
+  }
 
   private triggerTimestampJump(rpid: string, sec: number, label: string): void {
     this.lastJumpedRpid = rpid;
@@ -259,7 +311,7 @@ export struct PlayerCommentTabView {
   }
 
   private isExpanded(rpid: string): boolean {
-    return this.expandedCommentIds.indexOf(rpid) >= 0;
+    return this.panelData.expandedCommentIds.indexOf(rpid) >= 0;
   }
 
   private isAiFolded(c: CommentItem, key: string): boolean {
@@ -267,7 +319,7 @@ export struct PlayerCommentTabView {
       c,
       this.aiCommentFilterMode,
       this.aiCommentThreshold,
-      this.unfoldedAiCommentIds.indexOf(key) >= 0
+      this.panelData.unfoldedAiCommentIds.indexOf(key) >= 0
     );
   }
 
@@ -294,7 +346,7 @@ export struct PlayerCommentTabView {
   build() {
     Column() {
       // 常规屏与折叠屏展开态双栏右栏固定排序栏；极矮屏/单栏短外屏有评论时纳入列表首项随正文滚动；开启沉浸光感时移至悬浮顶栏（大肥鱼净化已收纳至播放工具箱）
-      if (!this.isPanelImmersive && (!this.usesScrollableSortBar() || this.commentsLoading || this.comments.length === 0)) {
+      if (!this.isPanelImmersive && (!this.usesScrollableSortBar() || this.commentsLoading || this.commentsList().length === 0)) {
         PlayerCommentSortBarView({
           insideList: false,
           isCompactSplit: this.isCompactSplit,
@@ -327,7 +379,7 @@ export struct PlayerCommentTabView {
         .width('100%')
         .padding({ top: this.isPanelImmersive ? this.contentTopPad : 0 })
         .justifyContent(FlexAlign.Center)
-      } else if (this.comments.length === 0) {
+      } else if (this.commentsList().length === 0) {
         Column({ space: 10 }) {
           if (this.commentClosed) {
             Text('该视频已关闭评论区')
@@ -441,44 +493,44 @@ export struct PlayerCommentTabView {
               .width('100%')
             }
           }
-          ForEach(this.comments, (c: CommentItem, cIdx: number) => {
+          LazyForEach(this.commentSource, (row: PlayerCommentRow) => {
             ListItem() {
-              if (this.isAiFolded(c, c.rpid) && c.rpid !== this.highlightMainRpid) {
+              if (this.isAiFolded(row.item, row.item.rpid) && row.item.rpid !== this.highlightMainRpid) {
                 AiCommentFoldBar({
-                  reason: c.aiBotReason ?? '',
-                  score: c.aiBotScore ?? 0,
-                  isRuleHit: c.aiBotRuleHit === true,
-                  canBlock: c.mid > 0,
+                  reason: row.item.aiBotReason ?? '',
+                  score: row.item.aiBotScore ?? 0,
+                  isRuleHit: row.item.aiBotRuleHit === true,
+                  canBlock: row.item.mid > 0,
                   onExpand: () => {
-                    this.onUnfoldAiComment(c.rpid);
+                    this.onUnfoldAiComment(row.item.rpid);
                   },
                   onBlock: () => {
-                    this.onBlockAiCommentUser(c);
+                    this.onBlockAiCommentUser(row.item);
                   }
                 })
               } else {
                 Row({ space: (this.isCompactHeight || this.isShortPanel) ? 8 : 10 }) {
                   CachedAvatarImage({
-                    srcUrl: c.avatar,
+                    srcUrl: row.item.avatar,
                     avatarSize: (this.isCompactHeight || this.isShortPanel) ? 30 : 34,
                     onTap: () => {
-                      if (c.mid > 0) {
+                      if (row.item.mid > 0) {
                         Haptics.tap();
-                        this.onOpenUpSpace(c);
+                        this.onOpenUpSpace(row.item);
                       }
                     }
                   })
                   Column({ space: (this.isCompactHeight || this.isShortPanel) ? 4 : 5 }) {
                     Row({ space: 6 }) {
                       Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
-                        Text(PrefsStore.formatUpName(c.mid, c.uname))
+                        Text(PrefsStore.formatUpName(row.item.mid, row.item.uname))
                           .fontSize(Tokens.fsCaption)
                           .fontWeight(FontWeight.Medium)
                           .fontColor(Tokens.dim)
                           .maxLines(1)
                           .textOverflow({ overflow: TextOverflow.Ellipsis })
                           .flexShrink(1)
-                        if (this.isUpCommentFn(c)) {
+                        if (this.isUpCommentFn(row.item)) {
                           Text('UP')
                             .fontSize(9.5)
                             .fontWeight(FontWeight.Bold)
@@ -489,8 +541,8 @@ export struct PlayerCommentTabView {
                             .margin({ left: 5 })
                             .flexShrink(0)
                         }
-                        if (c.level > 0) {
-                          Text('LV' + c.level)
+                        if (row.item.level > 0) {
+                          Text('LV' + row.item.level)
                             .fontSize(9)
                             .fontWeight(FontWeight.Bold)
                             .fontColor('#FFFFFF')
@@ -500,7 +552,7 @@ export struct PlayerCommentTabView {
                             .margin({ left: 5 })
                             .flexShrink(0)
                         }
-                        if (c.isTop) {
+                        if (row.item.isTop) {
                           Text('置顶')
                             .fontSize(9.5)
                             .fontColor(Tokens.accent)
@@ -510,7 +562,7 @@ export struct PlayerCommentTabView {
                             .margin({ left: 5 })
                             .flexShrink(0)
                         }
-                        if (c.upLiked === true) {
+                        if (row.item.upLiked === true) {
                           Text('UP赞过')
                             .fontSize(9.5)
                             .fontColor(Tokens.accent)
@@ -520,7 +572,7 @@ export struct PlayerCommentTabView {
                             .margin({ left: 5 })
                             .flexShrink(0)
                         }
-                        if (this.highlightMainRpid !== '' && c.rpid === this.highlightMainRpid) {
+                        if (this.highlightMainRpid !== '' && row.item.rpid === this.highlightMainRpid) {
                           Text('定位评论')
                             .fontSize(9.5)
                             .fontWeight(FontWeight.Medium)
@@ -531,16 +583,16 @@ export struct PlayerCommentTabView {
                             .margin({ left: 5 })
                             .flexShrink(0)
                         }
-                        if (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold)) {
+                        if (AiCommentGuard.shouldShowAiTag(row.item, this.aiCommentFilterMode, this.aiCommentThreshold)) {
                           AiCommentTagBadge({
-                            reason: c.aiBotReason ?? '',
-                            score: c.aiBotScore ?? 0,
-                            isRuleHit: c.aiBotRuleHit === true
+                            reason: row.item.aiBotReason ?? '',
+                            score: row.item.aiBotScore ?? 0,
+                            isRuleHit: row.item.aiBotRuleHit === true
                           })
                         }
                       }
                       .layoutWeight(1)
-                      Text(Format.relativeTime(c.ctime) + (c.location !== '' ? (' · ' + c.location.replace('IP属地：', '')) : ''))
+                      Text(Format.relativeTime(row.item.ctime) + (row.item.location !== '' ? (' · ' + row.item.location.replace('IP属地：', '')) : ''))
                         .fontSize(10.5)
                         .fontColor(Tokens.dim2)
                         .maxLines(1)
@@ -550,14 +602,14 @@ export struct PlayerCommentTabView {
                     .alignItems(VerticalAlign.Center)
 
                     RichEmoteText({
-                      content: c.content,
+                      content: row.item.content,
                       fontSizeVal: Tokens.fsBody,
                       fontColorVal: Tokens.fg,
                       lineHeightVal: 20,
-                      maxLinesVal: PrefsStore.settings().commentFoldLines > 0 && isLongCommentText(c.content) && !this.isExpanded(c.rpid)
+                      maxLinesVal: PrefsStore.settings().commentFoldLines > 0 && isLongCommentText(row.item.content) && !this.isExpanded(row.item.rpid)
                         ? PrefsStore.settings().commentFoldLines : 0,
                       enableLinks: true,
-                      jumpLinks: c.jumpLinks ?? [],
+                      jumpLinks: row.item.jumpLinks ?? [],
                       enableTimestamps: !this.isLive,
                       maxTimestampSec: this.videoDurationSec,
                       onLinkClick: (link: CommentJumpLink) => {
@@ -565,52 +617,52 @@ export struct PlayerCommentTabView {
                       },
                       onTimestampClick: (sec: number, label: string) => {
                         if (!this.isLive) {
-                          this.triggerTimestampJump(c.rpid, sec, label);
+                          this.triggerTimestampJump(row.item.rpid, sec, label);
                         }
                       }
                     })
 
-                    if (PrefsStore.settings().commentFoldLines > 0 && isLongCommentText(c.content)) {
-                      Text(this.isExpanded(c.rpid) ? '收起' : '展开全文')
+                    if (PrefsStore.settings().commentFoldLines > 0 && isLongCommentText(row.item.content)) {
+                      Text(this.isExpanded(row.item.rpid) ? '收起' : '展开全文')
                         .fontSize(11.5)
                         .fontWeight(FontWeight.Medium)
                         .fontColor(Tokens.accent)
                         .padding({ top: 2, bottom: 2 })
                         .onClick(() => {
-                          this.onToggleCommentExpanded(c.rpid);
+                          this.onToggleCommentExpanded(row.item.rpid);
                         })
                     }
 
                     // 评论内单个/多个时间点快捷空降跳转栏（支持半角/全角冒号与多章节横滑切换）
-                    if (!this.isLive && Format.extractTimestampSec(c.content, this.videoDurationSec) >= 0) {
+                    if (!this.isLive && Format.extractTimestampSec(row.item.content, this.videoDurationSec) >= 0) {
                       CommentTimestampBar({
-                        content: c.content,
+                        content: row.item.content,
                         maxDurationSec: this.videoDurationSec,
-                        externalActiveSec: this.lastJumpedRpid === c.rpid ? this.lastJumpedSec : -1,
+                        externalActiveSec: this.lastJumpedRpid === row.item.rpid ? this.lastJumpedSec : -1,
                         onJump: (sec: number, label: string) => {
-                          this.triggerTimestampJump(c.rpid, sec, label);
+                          this.triggerTimestampJump(row.item.rpid, sec, label);
                         }
                       })
                     }
 
                     // 带图评论图片预览（复用全站多图画廊，支持左右滑动切换与一镜到底归位）
-                    if (c.images !== undefined && c.images.length > 0) {
+                    if (row.item.images !== undefined && row.item.images.length > 0) {
                       CommentImageStrip({
-                        images: c.images,
+                        images: row.item.images,
                         thumbSize: 84,
-                        keyPrefix: 'pcmt_' + c.rpid
+                        keyPrefix: 'pcmt_' + row.item.rpid
                       })
                     }
 
                     Row({ space: 4 }) {
                       if (PrefsStore.settings().swapCommentLikeDislike) {
                         Row() {
-                          SymbolGlyph(c.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
+                          SymbolGlyph(row.item.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
                             .fontSize(15.5)
-                            .fontColor([c.isDisliked === true ? Tokens.accent : Tokens.dim2])
+                            .fontColor([row.item.isDisliked === true ? Tokens.accent : Tokens.dim2])
                         }
-                        .id('comment_dislike_btn_' + c.rpid)
-                        .accessibilityText(c.isDisliked === true ? '取消点踩' : '点踩评论')
+                        .id('comment_dislike_btn_' + row.item.rpid)
+                        .accessibilityText(row.item.isDisliked === true ? '取消点踩' : '点踩评论')
                         .constraintSize({ minWidth: 40, minHeight: 36 })
                         .padding({ left: 9, right: 9, top: 7, bottom: 7 })
                         .margin({ left: -8 })
@@ -619,22 +671,22 @@ export struct PlayerCommentTabView {
                         .alignItems(VerticalAlign.Center)
                         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
                         .onClick(() => {
-                          this.onDislikeComment(c, cIdx);
+                          this.onDislikeComment(row.item, row.index);
                         })
                       }
 
                       Row({ space: 4 }) {
-                        SymbolGlyph(c.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
+                        SymbolGlyph(row.item.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
                           .fontSize(15.5)
-                          .fontColor([c.isLiked ? Tokens.accent : Tokens.dim2])
-                        Text(c.likeCount > 0 ? Format.count(c.likeCount) : '赞')
+                          .fontColor([row.item.isLiked ? Tokens.accent : Tokens.dim2])
+                        Text(row.item.likeCount > 0 ? Format.count(row.item.likeCount) : '赞')
                           .fontSize(12)
-                          .fontWeight(c.isLiked ? FontWeight.Medium : FontWeight.Normal)
-                          .fontColor(c.isLiked ? Tokens.accent : Tokens.dim2)
-                          .contentTransition(Motion.numTransitionIfPos(c.likeCount))
+                          .fontWeight(row.item.isLiked ? FontWeight.Medium : FontWeight.Normal)
+                          .fontColor(row.item.isLiked ? Tokens.accent : Tokens.dim2)
+                          .contentTransition(Motion.numTransitionIfPos(row.item.likeCount))
                       }
-                      .id('comment_like_btn_' + c.rpid)
-                      .accessibilityText(c.isLiked ? '取消点赞' : '点赞评论')
+                      .id('comment_like_btn_' + row.item.rpid)
+                      .accessibilityText(row.item.isLiked ? '取消点赞' : '点赞评论')
                       .constraintSize({ minWidth: 50, minHeight: 36 })
                       .padding({ left: 8, right: 10, top: 7, bottom: 7 })
                       .margin({ left: PrefsStore.settings().swapCommentLikeDislike ? 0 : -8 })
@@ -642,17 +694,17 @@ export struct PlayerCommentTabView {
                       .alignItems(VerticalAlign.Center)
                       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
                       .onClick(() => {
-                        this.onLikeComment(c, cIdx);
+                        this.onLikeComment(row.item, row.index);
                       })
 
                       if (!PrefsStore.settings().swapCommentLikeDislike) {
                         Row() {
-                          SymbolGlyph(c.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
+                          SymbolGlyph(row.item.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
                             .fontSize(15.5)
-                            .fontColor([c.isDisliked === true ? Tokens.accent : Tokens.dim2])
+                            .fontColor([row.item.isDisliked === true ? Tokens.accent : Tokens.dim2])
                         }
-                        .id('comment_dislike_btn_' + c.rpid)
-                        .accessibilityText(c.isDisliked === true ? '取消点踩' : '点踩评论')
+                        .id('comment_dislike_btn_' + row.item.rpid)
+                        .accessibilityText(row.item.isDisliked === true ? '取消点踩' : '点踩评论')
                         .constraintSize({ minWidth: 40, minHeight: 36 })
                         .padding({ left: 9, right: 9, top: 7, bottom: 7 })
                         .borderRadius(Tokens.rSm)
@@ -660,7 +712,7 @@ export struct PlayerCommentTabView {
                         .alignItems(VerticalAlign.Center)
                         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
                         .onClick(() => {
-                          this.onDislikeComment(c, cIdx);
+                          this.onDislikeComment(row.item, row.index);
                         })
                       }
 
@@ -672,7 +724,7 @@ export struct PlayerCommentTabView {
                           .fontSize(12)
                           .fontColor(Tokens.dim2)
                       }
-                      .id('comment_reply_btn_' + c.rpid)
+                      .id('comment_reply_btn_' + row.item.rpid)
                       .accessibilityText('回复该评论')
                       .constraintSize({ minWidth: 58, minHeight: 36 })
                       .padding({ left: 8, right: 10, top: 7, bottom: 7 })
@@ -681,11 +733,11 @@ export struct PlayerCommentTabView {
                       .alignItems(VerticalAlign.Center)
                       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
                       .onClick(() => {
-                        this.onOpenSubReplies(c);
+                        this.onOpenSubReplies(row.item);
                       })
 
-                      if (c.replyCount > 0 && !this.hasUpReplied(c)) {
-                        Text('共 ' + c.replyCount + ' 条回复 >')
+                      if (row.item.replyCount > 0 && !this.hasUpReplied(row.item)) {
+                        Text('共 ' + row.item.replyCount + ' 条回复 >')
                           .fontSize(11.5)
                           .fontColor(Tokens.accent)
                           .maxLines(1)
@@ -696,11 +748,11 @@ export struct PlayerCommentTabView {
                           .borderRadius(Tokens.rSm)
                           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                           .onClick(() => {
-                            this.onOpenSubReplies(c);
+                            this.onOpenSubReplies(row.item);
                           })
                       }
 
-                      if (BiliVideoApi.canDeleteComment(c, this.ownerMid)) {
+                      if (BiliVideoApi.canDeleteComment(row.item, this.ownerMid)) {
                         Blank()
                         Row({ space: 3 }) {
                           SymbolGlyph($r('sys.symbol.trash'))
@@ -710,7 +762,7 @@ export struct PlayerCommentTabView {
                             .fontSize(11.5)
                             .fontColor(Tokens.dim2)
                         }
-                        .id('comment_delete_btn_' + c.rpid)
+                        .id('comment_delete_btn_' + row.item.rpid)
                         .constraintSize({ minHeight: 36 })
                         .padding({ left: 8, right: 6, top: 7, bottom: 7 })
                         .borderRadius(Tokens.rSm)
@@ -718,16 +770,16 @@ export struct PlayerCommentTabView {
                         .flexShrink(0)
                         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
                         .onClick(() => {
-                          this.onDeleteComment(c, cIdx);
+                          this.onDeleteComment(row.item, row.index);
                         })
                       }
                     }
                     .width('100%')
                     .alignItems(VerticalAlign.Center)
 
-                    if (c.replyCount > 0 && this.hasUpReplied(c)) {
+                    if (row.item.replyCount > 0 && this.hasUpReplied(row.item)) {
                       Row({ space: 4 }) {
-                        Text(this.upRepliedEntryLabel(c.replyCount))
+                        Text(this.upRepliedEntryLabel(row.item.replyCount))
                           .fontSize(11.5)
                           .fontWeight(FontWeight.Medium)
                           .fontColor(Tokens.accent)
@@ -739,14 +791,14 @@ export struct PlayerCommentTabView {
                           .fontColor([Tokens.accent])
                           .flexShrink(0)
                       }
-                      .id('comment_up_replied_entry_' + c.rpid)
+                      .id('comment_up_replied_entry_' + row.item.rpid)
                       .padding({ left: 9, right: 8, top: 5, bottom: 5 })
                       .borderRadius(Tokens.rSm)
                       .backgroundColor(Tokens.accentSoft)
                       .alignItems(VerticalAlign.Center)
                       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
                       .onClick(() => {
-                        this.onOpenSubReplies(c);
+                        this.onOpenSubReplies(row.item);
                       })
                     }
                   }
@@ -760,33 +812,33 @@ export struct PlayerCommentTabView {
                   : 12)
                 .borderRadius(Tokens.rCard)
                 .backgroundColor(Mat.cardBg(this.hdsOn))
-                .border(this.highlightMainRpid !== '' && c.rpid === this.highlightMainRpid
+                .border(this.highlightMainRpid !== '' && row.item.rpid === this.highlightMainRpid
                   ? { width: 1.2, color: Tokens.accent }
                   : Mat.cardBorder(this.hdsOn))
                 .onClick(() => {
-                  this.onTapCommentCard(c);
+                  this.onTapCommentCard(row.item);
                 })
                 .parallelGesture(
                   LongPressGesture({ repeat: false, duration: 420 })
                     .onAction(() => {
-                      this.onLongPressCopyComment(c);
+                      this.onLongPressCopyComment(row.item);
                     })
                 )
               }
             }
-          }, (c: CommentItem) => c.oid + '_' + c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + (c.isDisliked === true ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isExpanded(c.rpid) ? 'e' : 'c') + '_' + (this.isUpCommentFn(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + (this.hasUpReplied(c) ? 'r' : '') + '_' + (this.highlightMainRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(c, c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')) + '_' + this.ownerMid + '_' + (BiliVideoApi.canDeleteComment(c, this.ownerMid) ? 'del' : ''))
+          }, (row: PlayerCommentRow) => row.key)
           ListItem() {
             Column({ space: 6 }) {
               if (this.commentLoadingMore) {
                 LoadingProgress().width(20).height(20).color(Tokens.accent)
-              } else if (!this.commentHasMore && this.comments.length > 0) {
-                Text(!BiliHttp.hasLoginCookie() && this.comments.length <= 5 &&
-                  (this.commentServerTotal > this.comments.length || this.detailReplyCount > this.comments.length)
+              } else if (!this.commentHasMore && this.commentsList().length > 0) {
+                Text(!BiliHttp.hasLoginCookie() && this.commentsList().length <= 5 &&
+                  (this.commentServerTotal > this.commentsList().length || this.detailReplyCount > this.commentsList().length)
                   ? '登录后可查看更多评论'
                   : '已加载全部评论')
                   .fontSize(11)
                   .fontColor(Tokens.dim2)
-              } else if (this.commentHasMore && this.comments.length > 0) {
+              } else if (this.commentHasMore && this.commentsList().length > 0) {
                 Text('上拉或点击加载更多')
                   .fontSize(11)
                   .fontColor(Tokens.dim2)
@@ -829,7 +881,8 @@ export struct PlayerCommentTabView {
           this.onListScrollStop();
         })
         .onScrollIndex((_start: number, end: number) => {
-          if (this.commentHasMore && !this.commentLoadingMore && this.comments.length > 0 && end >= this.comments.length - 3) {
+          const total: number = this.commentsList().length;
+          if (this.commentHasMore && !this.commentLoadingMore && total > 0 && end >= total - 3) {
             this.onLoadMoreComments();
           }
         })
