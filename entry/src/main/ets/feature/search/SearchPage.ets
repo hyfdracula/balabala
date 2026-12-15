@@ -32,6 +32,7 @@ import { BiliHttp } from '../../core/net/BiliHttp';
 import { avToBv } from '../../core/net/Md5';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
+import { BlockUserCoordinator } from '../../core/filter/BlockUserCoordinator';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import {
   applyVideoNotInterested,
@@ -947,11 +948,16 @@ export struct SearchPage {
     if (item.ownerMid <= 0) {
       return;
     }
-    PrefsStore.addLocalBlockedUp(item.ownerMid, item.ownerName);
-    HomeRcmdCache.removeByOwnerMid(item.ownerMid);
-    this.videos = this.videos.filter((v: VideoCardItem) => v.ownerMid !== item.ownerMid);
-    this.lives = this.lives.filter((v: VideoCardItem) => v.ownerMid !== item.ownerMid);
-    Toast.ok('已加入本地无限黑名单：「' + item.ownerName + '」');
+    BlockUserCoordinator.requestBlockUser({
+      mid: item.ownerMid,
+      uname: item.ownerName,
+      reSrc: 14,
+      onLocalApplied: () => {
+        HomeRcmdCache.removeByOwnerMid(item.ownerMid);
+        this.videos = this.videos.filter((v: VideoCardItem) => v.ownerMid !== item.ownerMid);
+        this.lives = this.lives.filter((v: VideoCardItem) => v.ownerMid !== item.ownerMid);
+      }
+    });
   }
 
   private openVideo(item: VideoCardItem, geoId: string): void {

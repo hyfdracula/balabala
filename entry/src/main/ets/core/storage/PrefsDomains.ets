@@ -123,7 +123,8 @@ const FILTER_FIELDS: Set<string> = new Set<string>([
   'dafeiyuSubMode',
   'dafeiyuWords',
   'dafeiyuNames',
-  'dafeiyuShowCount'
+  'dafeiyuShowCount',
+  'accountBlockSyncMode'
 ]);
 
 const PLAYBACK_FIELDS: Set<string> = new Set<string>([
@@ -228,7 +229,9 @@ const PLAYBACK_FIELDS: Set<string> = new Set<string>([
   'portraitFsProgressPos',
   'playerControlBarStyle',
   'playerLayout',
+  'playerActionBar',
   'playerSubtitleBtnMode',
+  'playerSubtitleBtnTapMode',
   'longPressBoostOn',
   'longPressSpeed',
   'longPressDelayMs',

@@ -305,9 +305,9 @@ export class DynamicLayoutCalc {
 /**
  * 动态页多态自适应卡片组件：
  * - 通过 @Consume 实时响应 dynLayoutMode / dynCardWidthVp / dynItemRev，点赞等状态更新原位生效零重载图片；
- * - 自动适配「大卡片」「紧凑长条」「双列卡」「三列卡」四种布局，以及手机与平板各档卡片宽度。
+ * - 自动适配「大卡片」「紧凑长条」「双列卡」「三列卡」四种布局，以及手机与平板各档卡片宽度；
+ * - 禁用组件复用池：卡片正文由多参数 @Builder 渲染，若跨 UP 主切换复用节点会导致参数缓存冻结并残留旧内容，改为由 LazyForEach 按 item.id 独立挂载。
  */
-@Reusable
 @Component({ freezeWhenInactive: true })
 export struct DynamicFeedCard {
   @Prop itemId: string = '';
@@ -352,20 +352,6 @@ export struct DynamicFeedCard {
   private lastVideoLongPressAt: number = 0;
   private lastImageLongPressAt: number = 0;
   private lastInlineLinkTapAt: number = 0;
-
-  aboutToReuse(params: Record<string, Object>): void {
-    const nextId: string | undefined = params['itemId'] as string | undefined;
-    if (nextId !== undefined) {
-      this.itemId = nextId;
-    }
-    const nextSeed: DynamicFeedItem | undefined = params['seedItem'] as DynamicFeedItem | undefined;
-    if (nextSeed !== undefined) {
-      this.seedItem = nextSeed;
-    }
-    this.lastVideoLongPressAt = 0;
-    this.lastImageLongPressAt = 0;
-    this.lastInlineLinkTapAt = 0;
-  }
 
   private hasPgc(item: DynamicFeedItem): boolean {
     return (item.pgcEpId ?? 0) > 0 || (item.pgcSeasonId ?? 0) > 0;

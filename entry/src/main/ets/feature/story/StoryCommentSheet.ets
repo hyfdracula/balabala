@@ -390,11 +390,11 @@ export struct StoryCommentSheetView {
     return AiCommentGuard.shouldFold(c, this.aiCommentFilterMode, this.aiCommentThreshold, this.isAiUnfolded(key));
   }
 
-  private blockAiCommentUser(c: CommentItem): void {
+  private blockAiCommentUser(c: CommentItem, forceAsk: boolean = false): void {
     this.threadCtrl.blockAiCommentUser(c, this.commentOid, 1, (mid: number) => {
       this.comments = AiCommentGuard.removeMidFromList(this.comments, mid);
       this.subReplies = AiCommentGuard.removeMidFromList(this.subReplies, mid);
-    });
+    }, forceAsk);
   }
 
   private batchBlockAiMids(mids: number[]): void {
@@ -1252,8 +1252,28 @@ export struct StoryCommentSheetView {
                             .maxLines(1)
                             .textOverflow({ overflow: TextOverflow.Ellipsis })
                             .layoutWeight(1)
-                        } else if (BiliVideoApi.canDeleteComment(sc, this.ownerMid)) {
+                        } else if ((sc.mid > 0 && sc.mid !== BiliHttp.cookieMid()) ||
+                          BiliVideoApi.canDeleteComment(sc, this.ownerMid)) {
                           Blank()
+                        }
+
+                        if (sc.mid > 0 && sc.mid !== BiliHttp.cookieMid()) {
+                          Stack({ alignContent: Alignment.Center }) {
+                            SymbolGlyph($r('sys.symbol.nosign'))
+                              .fontSize(13)
+                              .fontColor([this.dim2Color()])
+                          }
+                          .id('story_sub_comment_block_btn_' + sc.rpid)
+                          .accessibilityText('拉黑该用户')
+                          .constraintSize({ minWidth: 30, minHeight: 36 })
+                          .padding({ top: 7, bottom: 7, left: 6, right: 6 })
+                          .borderRadius(Tokens.rSm)
+                          .flexShrink(0)
+                          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                          .onClick(() => {
+                            Haptics.tap();
+                            this.blockAiCommentUser(sc, true);
+                          })
                         }
 
                         if (BiliVideoApi.canDeleteComment(sc, this.ownerMid)) {
@@ -1797,8 +1817,29 @@ export struct StoryCommentSheetView {
                           .fontColor(this.dim2Color())
                       }
 
-                      if (BiliVideoApi.canDeleteComment(c, this.ownerMid)) {
+                      if ((c.mid > 0 && c.mid !== BiliHttp.cookieMid()) ||
+                        BiliVideoApi.canDeleteComment(c, this.ownerMid)) {
                         Blank()
+                      }
+
+                      if (c.mid > 0 && c.mid !== BiliHttp.cookieMid()) {
+                        Stack({ alignContent: Alignment.Center }) {
+                          SymbolGlyph($r('sys.symbol.nosign'))
+                            .fontSize(13)
+                            .fontColor([this.dim2Color()])
+                        }
+                        .id('story_comment_block_btn_' + c.rpid)
+                        .accessibilityText('拉黑该用户')
+                        .constraintSize({ minWidth: 28, minHeight: 28 })
+                        .padding({ top: 3, bottom: 3, left: 6, right: 4 })
+                        .flexShrink(0)
+                        .onClick(() => {
+                          Haptics.tap();
+                          this.blockAiCommentUser(c, true);
+                        })
+                      }
+
+                      if (BiliVideoApi.canDeleteComment(c, this.ownerMid)) {
                         Row({ space: 2 }) {
                           SymbolGlyph($r('sys.symbol.trash'))
                             .fontSize(12)

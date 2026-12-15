@@ -26,6 +26,7 @@ import {
   resetDanmakuDefaultsTo
 } from '../../core/storage/PrefsStore';
 import { makeSettingsAnchorParam } from './SettingsRegistry';
+import { clonePlayerControlLayout } from '../player/PlayerControlLayout';
 import {
   SUBTITLE_ALIGN_CHOICES,
   SUBTITLE_BG_COLORS,
@@ -42,8 +43,10 @@ import {
   applySubtitlePresetTo,
   detectSubtitlePreset,
   normalizeSubtitleBtnMode,
+  normalizeSubtitleBtnTapMode,
   resetSubtitleStyleDefaultsTo,
-  subtitleCtrlBtnModeShortLabel
+  subtitleCtrlBtnModeShortLabel,
+  subtitleCtrlBtnTapModeShortLabel
 } from '../player/PlayerSubtitleSheet';
 import {
   OptionSheetContent,
@@ -117,10 +120,15 @@ const SUB_PREF_OPTS: PickOption[] = [
 ];
 
 const SUB_BTN_MODE_OPTS: PickOption[] = [
-  { id: 'all', label: '全部画面显示（含竖屏半屏）', desc: '竖屏半屏、横屏全屏与平板分栏均在播放控件展示 AI 字幕按钮，长按可一键开关' },
-  { id: 'fullscreen', label: '仅全屏与宽屏显示（默认）', desc: '全屏与宽屏分栏在播放控件展示 AI 字幕按钮，竖屏半屏保持精简顶栏' },
+  { id: 'all', label: '全部画面显示（含竖屏半屏，默认）', desc: '竖屏半屏、横屏全屏与平板分栏均直接展示 AI 字幕控件按钮，无需进入「更多」二级菜单' },
+  { id: 'fullscreen', label: '仅全屏与宽屏显示', desc: '仅在全屏与宽屏分栏展示 AI 字幕按钮，竖屏半屏保持精简顶栏' },
   { id: 'has_sub', label: '仅含字幕 / 可转写视频显示', desc: '仅当当前视频含官方字幕轨或已配置语音转写 API 时显示按钮' },
   { id: 'off', label: '隐藏控件按钮', desc: '不在播放控件栏展示字幕按钮，仅在「更多」工具箱中切换' }
+];
+
+const SUB_BTN_TAP_OPTS: PickOption[] = [
+  { id: 'toggle', label: '单击一键开关（长按选轨与样式，默认）', desc: '轻点播放控件 AI 字幕按钮直接开/关字幕（无官方轨时自动打开面板），长按打开选轨与样式' },
+  { id: 'menu', label: '单击打开字幕面板（长按一键开关）', desc: '轻点打开字幕轨与样式面板，长按控件按钮一键开/关字幕' }
 ];
 
 function optLabelOf(list: PickOption[], id: string): string {
@@ -560,7 +568,24 @@ export struct SettingsDanmakuPage {
         options: SUB_BTN_MODE_OPTS,
         selectedId: normalizeSubtitleBtnMode(this.cfg.playerSubtitleBtnMode),
         onPick: (id: string) => {
-          this.save((c: AppSettings) => { c.playerSubtitleBtnMode = normalizeSubtitleBtnMode(id); });
+          this.save((c: AppSettings) => {
+            const nextMode: string = normalizeSubtitleBtnMode(id);
+            c.playerSubtitleBtnMode = nextMode;
+            if (nextMode !== 'off' && c.playerLayout.subtitleBtnPos === 'hidden') {
+              c.playerLayout = clonePlayerControlLayout(c.playerLayout);
+              c.playerLayout.subtitleBtnPos = 'auto';
+            }
+          });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'subBtnTapMode') {
+      OptionSheetContent({
+        title: 'AI 字幕按钮点击方式',
+        options: SUB_BTN_TAP_OPTS,
+        selectedId: normalizeSubtitleBtnTapMode(this.cfg.playerSubtitleBtnTapMode),
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.playerSubtitleBtnTapMode = normalizeSubtitleBtnTapMode(id); });
           this.sheetOpen = false;
         }
       })
@@ -1184,11 +1209,22 @@ export struct SettingsDanmakuPage {
               SettingsDivider()
               SettingsLinkRow({
                 title: '播放控件显示 AI 字幕按钮',
-                subtitle: '与「播放设置」双向同步，可自定义在竖屏半屏、全屏或仅含字幕视频时显示快捷按钮',
+                subtitle: '与「播放设置」双向同步，默认在竖屏半屏与全屏直接展示 AI 字幕控件按钮',
                 valueText: subtitleCtrlBtnModeShortLabel(this.cfg.playerSubtitleBtnMode),
                 showArrow: false,
                 onTap: () => { this.openSheet('subBtnMode'); }
               })
+              .id('settings_danmaku_subtitle_btn_mode')
+              SettingsDivider()
+              SettingsLinkRow({
+                title: 'AI 字幕按钮点击方式',
+                subtitle: '与「播放设置」双向同步，默认单击一键开关字幕、长按选轨与样式',
+                valueText: subtitleCtrlBtnTapModeShortLabel(this.cfg.playerSubtitleBtnTapMode),
+                showArrow: false,
+                disabled: normalizeSubtitleBtnMode(this.cfg.playerSubtitleBtnMode) === 'off',
+                onTap: () => { this.openSheet('subBtnTapMode'); }
+              })
+              .id('settings_danmaku_subtitle_btn_tap')
               if (!this.simpleSettingsMode) {
                 SettingsDivider()
                 SettingsLinkRow({

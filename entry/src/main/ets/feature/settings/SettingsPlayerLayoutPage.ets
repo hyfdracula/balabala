@@ -47,6 +47,10 @@ import {
   resolveOnlinePillPlacement,
   resolvePlayerControlSlots
 } from '../player/PlayerControlLayout';
+import {
+  normalizeSubtitleBtnMode,
+  normalizeSubtitleBtnTapMode
+} from '../player/PlayerSubtitleRules';
 import { makeSettingsAnchorParam } from './SettingsRegistry';
 import {
   PickOption,
@@ -125,6 +129,18 @@ const ONLINE_POS_OPTS: PickOption[] = [
   { id: 'top_second_left', label: '顶栏二行左' },
   { id: 'top_second_right', label: '顶栏二行右' },
   { id: 'hidden', label: '隐藏' }
+];
+
+const SUBTITLE_SCOPE_OPTS: PickOption[] = [
+  { id: 'all', label: '全部画面' },
+  { id: 'fullscreen', label: '全屏/宽屏' },
+  { id: 'has_sub', label: '仅可用时' },
+  { id: 'off', label: '隐藏' }
+];
+
+const SUBTITLE_TAP_OPTS: PickOption[] = [
+  { id: 'toggle', label: '单击一键开关' },
+  { id: 'menu', label: '单击打开面板' }
 ];
 
 /**
@@ -1136,13 +1152,56 @@ export struct SettingsPlayerLayoutPage {
               })
               SettingsDivider()
               SettingsChipSelectorRow({
-                title: 'AI 字幕按钮',
-                subtitle: '在字幕按钮允许显示时，决定其停留在顶栏、底栏或收纳',
+                title: 'AI 字幕按钮栏位',
+                subtitle: '竖屏半屏与全屏同步生效；选顶栏或底栏时若此前隐藏将自动恢复显示',
                 options: SLOT_4_OPTS,
                 selectedId: this.layout().subtitleBtnPos,
                 idPrefix: 'pl_slot_sub',
                 onPick: (id: string) => {
-                  this.mutateLayout((l: PlayerControlLayoutConfig) => { l.subtitleBtnPos = id as ControlSlotPlacement; });
+                  const slot: ControlSlotPlacement = id as ControlSlotPlacement;
+                  let autoRestored: boolean = false;
+                  this.save((c: AppSettings) => {
+                    c.playerLayout = clonePlayerControlLayout(c.playerLayout);
+                    c.playerLayout.subtitleBtnPos = slot;
+                    if ((slot === 'top' || slot === 'bottom') && normalizeSubtitleBtnMode(c.playerSubtitleBtnMode) === 'off') {
+                      c.playerSubtitleBtnMode = 'all';
+                      autoRestored = true;
+                    }
+                  });
+                  if (autoRestored) {
+                    Toast.info('已同步开启 AI 字幕控件按钮（全部画面）');
+                  }
+                }
+              })
+              SettingsDivider()
+              SettingsChipSelectorRow({
+                title: 'AI 字幕按钮显示范围',
+                subtitle: '默认在竖屏半屏与全屏均直接展示，可随时切换为仅全屏/仅可用时/隐藏',
+                options: SUBTITLE_SCOPE_OPTS,
+                selectedId: normalizeSubtitleBtnMode(this.cfg.playerSubtitleBtnMode),
+                idPrefix: 'pl_sub_scope',
+                onPick: (id: string) => {
+                  const nextMode: string = normalizeSubtitleBtnMode(id);
+                  this.save((c: AppSettings) => {
+                    c.playerSubtitleBtnMode = nextMode;
+                    if (nextMode !== 'off' && c.playerLayout.subtitleBtnPos === 'hidden') {
+                      c.playerLayout = clonePlayerControlLayout(c.playerLayout);
+                      c.playerLayout.subtitleBtnPos = 'auto';
+                    }
+                  });
+                }
+              })
+              SettingsDivider()
+              SettingsChipSelectorRow({
+                title: 'AI 字幕按钮点击方式',
+                subtitle: '默认单击直接一键开关字幕（长按选轨与样式），也可切回单击打开字幕面板',
+                options: SUBTITLE_TAP_OPTS,
+                selectedId: normalizeSubtitleBtnTapMode(this.cfg.playerSubtitleBtnTapMode),
+                idPrefix: 'pl_sub_tap',
+                onPick: (id: string) => {
+                  this.save((c: AppSettings) => {
+                    c.playerSubtitleBtnTapMode = normalizeSubtitleBtnTapMode(id);
+                  });
                 }
               })
               SettingsDivider()

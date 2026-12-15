@@ -1028,7 +1028,7 @@ export struct SettingsPage {
                     SettingsLinkRow({
                       icon: $r('sys.symbol.message_fill'),
                       title: '动态与评论',
-                      subtitle: '动态左右滑切 UP、隐藏直播通知与动态过滤、评论排序折叠、回车发送、常规过滤与通用豁免',
+                      subtitle: '动态左右滑切 UP（含卡片跟手）、隐藏直播通知与动态过滤、评论排序折叠、回车发送、常规过滤与通用豁免',
                       valueText: this.cfg.defaultCommentSort === 2 ? '按时间' : '按热度',
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_home', 480),
@@ -1155,7 +1155,7 @@ export struct SettingsPage {
                     SettingsLinkRow({
                       icon: $r('sys.symbol.nosign'),
                       title: '黑白名单与 UP 备注',
-                      subtitle: '本地无限拉黑、共享白名单、UP 本地备注与全局标题屏蔽词',
+                      subtitle: '本地无限拉黑、B 站账号黑名单同步、共享白名单与 UP 备注',
                       onTap: () => {
                         this.stack.pushPathByName('settings_blacklist', null);
                       }

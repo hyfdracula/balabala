@@ -3,6 +3,7 @@ import { Toast } from '../../common/Toast';
 import { CommentItem, UploadedDynPic } from '../../common/Types';
 import { BiliVideoApi } from '../api/BiliVideoApi';
 import { AiCommentGuard } from '../filter/AiCommentGuard';
+import { BlockUserCoordinator } from '../filter/BlockUserCoordinator';
 import { HomeFilterEngine } from '../filter/HomeFilterEngine';
 import { BiliHttp } from '../net/BiliHttp';
 import { AppSettings, PrefsStore } from '../storage/PrefsStore';
@@ -348,16 +349,24 @@ export class CommentThreadController {
     c: CommentItem,
     fallbackOid: string,
     fallbackType: number,
-    onRemoveMid: (mid: number) => void
+    onRemoveMid: (mid: number) => void,
+    forceAsk: boolean = false
   ): void {
     if (c.mid <= 0) {
       return;
     }
-    PrefsStore.addLocalBlockedUp(c.mid, c.uname);
     const target = resolveCommentDeleteTarget(c, fallbackOid, fallbackType);
-    AiCommentGuard.notifyBlockedMidsInScope(target.oid, target.type, [c.mid]);
-    onRemoveMid(c.mid);
-    Toast.ok('已拉黑该用户并移除评论');
+    BlockUserCoordinator.requestBlockUser({
+      mid: c.mid,
+      uname: c.uname,
+      reSrc: 15,
+      forceAsk: forceAsk,
+      localSuccessToast: '已拉黑该用户并移除评论',
+      onLocalApplied: () => {
+        AiCommentGuard.notifyBlockedMidsInScope(target.oid, target.type, [c.mid]);
+        onRemoveMid(c.mid);
+      }
+    });
   }
 
   /** Optimistically toggle like on a comment list with automatic rollback on API failure. */

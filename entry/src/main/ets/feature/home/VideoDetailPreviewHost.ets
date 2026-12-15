@@ -19,6 +19,7 @@ import {
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
+import { BlockUserCoordinator } from '../../core/filter/BlockUserCoordinator';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { applyVideoNotInterested, VideoNotInterestedReason } from './VideoCardView';
 
@@ -429,8 +430,11 @@ export struct VideoDetailPreviewModal {
         req.onBlockUp(target);
         return;
       }
-      PrefsStore.addLocalBlockedUp(target.ownerMid, target.ownerName);
-      Toast.ok('已加入本地无限黑名单：「' + target.ownerName + '」');
+      BlockUserCoordinator.requestBlockUser({
+        mid: target.ownerMid,
+        uname: target.ownerName,
+        reSrc: 14
+      });
     });
   }
 

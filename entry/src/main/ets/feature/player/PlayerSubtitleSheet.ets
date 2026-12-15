@@ -6,7 +6,35 @@ import { PlayStreamBundle, SubtitleCue, SubtitleTrackMeta } from '../../common/T
 import { AiClientApi, ASR_LOCAL_TRACK_ID, AsrTranscribeResult } from '../../core/api/AiClientApi';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
+import { clonePlayerControlLayout } from './PlayerControlLayout';
 import { playerPickAsrAudioUrls } from './PlayerPureHelpers';
+import {
+  SUBTITLE_CTRL_BTN_MODES,
+  SUBTITLE_CTRL_BTN_TAP_MODES,
+  normalizeSubtitleBtnMode,
+  normalizeSubtitleBtnTapMode,
+  playerShouldShowSubtitleCtrlBtn,
+  playerShouldShowSubtitlePillInTopBar,
+  playerSubtitleCtrlBtnLabel,
+  subtitleCtrlBtnModeLabel,
+  subtitleCtrlBtnModeShortLabel,
+  subtitleCtrlBtnTapModeLabel,
+  subtitleCtrlBtnTapModeShortLabel
+} from './PlayerSubtitleRules';
+
+export {
+  SUBTITLE_CTRL_BTN_MODES,
+  SUBTITLE_CTRL_BTN_TAP_MODES,
+  normalizeSubtitleBtnMode,
+  normalizeSubtitleBtnTapMode,
+  playerShouldShowSubtitleCtrlBtn,
+  playerShouldShowSubtitlePillInTopBar,
+  playerSubtitleCtrlBtnLabel,
+  subtitleCtrlBtnModeLabel,
+  subtitleCtrlBtnModeShortLabel,
+  subtitleCtrlBtnTapModeLabel,
+  subtitleCtrlBtnTapModeShortLabel
+} from './PlayerSubtitleRules';
 
 export interface SubtitleChoice {
   id: string;
@@ -28,8 +56,6 @@ export interface SubtitlePosQuickChoice {
   pct: number;
   label: string;
 }
-
-export const SUBTITLE_CTRL_BTN_MODES: string[] = ['all', 'fullscreen', 'has_sub', 'off'];
 
 export const SUBTITLE_ALIGN_CHOICES: SubtitleChoice[] = [
   { id: 'left', label: '居左' },
@@ -79,41 +105,6 @@ export const SUBTITLE_FS_POS_QUICKS: SubtitlePosQuickChoice[] = [
   { pct: 24, label: '偏高 24%' },
   { pct: 34, label: '高位 34%' }
 ];
-
-export function normalizeSubtitleBtnMode(mode: string): string {
-  if (mode === 'all' || mode === 'has_sub' || mode === 'off') {
-    return mode;
-  }
-  return 'fullscreen';
-}
-
-export function subtitleCtrlBtnModeLabel(mode: string): string {
-  const m: string = normalizeSubtitleBtnMode(mode);
-  if (m === 'all') {
-    return '全部画面显示（含竖屏半屏）';
-  }
-  if (m === 'has_sub') {
-    return '仅含字幕 / 可转写视频显示';
-  }
-  if (m === 'off') {
-    return '隐藏控件按钮';
-  }
-  return '仅全屏与宽屏显示（默认）';
-}
-
-export function subtitleCtrlBtnModeShortLabel(mode: string): string {
-  const m: string = normalizeSubtitleBtnMode(mode);
-  if (m === 'all') {
-    return '全部画面';
-  }
-  if (m === 'has_sub') {
-    return '仅可用时';
-  }
-  if (m === 'off') {
-    return '隐藏';
-  }
-  return '全屏/宽屏';
-}
 
 export function subtitleHexWithAlpha(rgbHex: string, alpha: number): string {
   const clamped: number = Math.max(0, Math.min(1, Number.isFinite(alpha) ? alpha : 0.6));
@@ -715,6 +706,7 @@ export struct PlayerSubtitleSheetView {
             Flex({ wrap: FlexWrap.Wrap }) {
               ForEach(SUBTITLE_CTRL_BTN_MODES, (m: string) => {
                 Text(subtitleCtrlBtnModeShortLabel(m))
+                  .id('sub_sheet_btn_mode_' + m)
                   .fontSize(Tokens.fsCaption)
                   .fontWeight(normalizeSubtitleBtnMode(this.cfg.playerSubtitleBtnMode) === m ? FontWeight.Bold : FontWeight.Normal)
                   .fontColor(normalizeSubtitleBtnMode(this.cfg.playerSubtitleBtnMode) === m ? Tokens.accentInk : Tokens.fg)
@@ -725,13 +717,53 @@ export struct PlayerSubtitleSheetView {
                   .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                   .onClick(() => {
                     Haptics.tick();
-                    this.mutate((c: AppSettings) => { c.playerSubtitleBtnMode = m; });
+                    this.mutate((c: AppSettings) => {
+                      const nextMode: string = normalizeSubtitleBtnMode(m);
+                      c.playerSubtitleBtnMode = nextMode;
+                      if (nextMode !== 'off' && c.playerLayout.subtitleBtnPos === 'hidden') {
+                        c.playerLayout = clonePlayerControlLayout(c.playerLayout);
+                        c.playerLayout.subtitleBtnPos = 'auto';
+                      }
+                    });
                   })
-              }, (m: string) => 'psbm_' + m + '_' + (normalizeSubtitleBtnMode(this.cfg.playerSubtitleBtnMode) === m ? '1' : '0'))
+              }, (m: string) => 'psbm_' + m)
             }
             .width('100%')
 
-            Text('提示：选择「全部画面」可在竖屏半屏与全屏均直接展示 AI 字幕按钮，长按按钮可快速一键开关字幕。')
+            Row() {
+              Text('按钮点击动作')
+                .fontSize(Tokens.fsCaption)
+                .fontColor(Tokens.dim)
+              Blank()
+              Text(subtitleCtrlBtnTapModeShortLabel(this.cfg.playerSubtitleBtnTapMode))
+                .fontSize(11)
+                .fontColor(Tokens.accent)
+            }
+            .width('100%')
+
+            Flex({ wrap: FlexWrap.Wrap }) {
+              ForEach(SUBTITLE_CTRL_BTN_TAP_MODES, (tm: string) => {
+                Text(subtitleCtrlBtnTapModeShortLabel(tm))
+                  .id('sub_sheet_btn_tap_' + tm)
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(normalizeSubtitleBtnTapMode(this.cfg.playerSubtitleBtnTapMode) === tm ? FontWeight.Bold : FontWeight.Normal)
+                  .fontColor(normalizeSubtitleBtnTapMode(this.cfg.playerSubtitleBtnTapMode) === tm ? Tokens.accentInk : Tokens.fg)
+                  .padding({ left: 12, right: 12, top: 6.5, bottom: 6.5 })
+                  .margin({ right: 8, bottom: 6 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(normalizeSubtitleBtnTapMode(this.cfg.playerSubtitleBtnTapMode) === tm ? Tokens.accent : Tokens.surface2)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    Haptics.tick();
+                    this.mutate((c: AppSettings) => { c.playerSubtitleBtnTapMode = normalizeSubtitleBtnTapMode(tm); });
+                  })
+              }, (tm: string) => 'psbt_' + tm)
+            }
+            .width('100%')
+
+            Text(normalizeSubtitleBtnTapMode(this.cfg.playerSubtitleBtnTapMode) === 'toggle'
+              ? '提示：默认在竖屏半屏与全屏播放控件均显示 AI 字幕按钮，单击一键开关，长按打开选轨与样式。'
+              : '提示：单击打开选轨与样式面板，长按播放控件 AI 字幕按钮可一键开关字幕。')
               .fontSize(11)
               .fontColor(Tokens.dim2)
               .lineHeight(15.5)
@@ -1147,52 +1179,6 @@ export function playerEnsureAsrTrackEntry(tracks: SubtitleTrackMeta[]): AsrTrack
   return { tracks: nextTracks, index: nextTracks.length - 1 };
 }
 
-export function playerShouldShowSubtitleCtrlBtn(
-  isLive: boolean,
-  audioOnly: boolean,
-  mode: string,
-  hasSubOrAsr: boolean
-): boolean {
-  if (isLive || audioOnly) {
-    return false;
-  }
-  const m: string = normalizeSubtitleBtnMode(mode);
-  if (m === 'off') {
-    return false;
-  }
-  if (m === 'has_sub') {
-    return hasSubOrAsr;
-  }
-  return true;
-}
-
-export function playerShouldShowSubtitlePillInTopBar(
-  isCleanTitleBar: boolean,
-  isFullscreen: boolean,
-  isWideSplit: boolean,
-  mode: string,
-  enabled: boolean
-): boolean {
-  if (isCleanTitleBar || !enabled) {
-    return false;
-  }
-  const m: string = normalizeSubtitleBtnMode(mode);
-  if (m === 'all' || m === 'has_sub') {
-    return true;
-  }
-  return isFullscreen || isWideSplit;
-}
-
-export function playerSubtitleCtrlBtnLabel(asrLoading: boolean, inTopBar: boolean, stageW: number): string {
-  if (asrLoading) {
-    return '转写中';
-  }
-  if (inTopBar) {
-    return stageW >= 380 ? 'AI字幕' : '字幕';
-  }
-  return stageW >= 540 ? 'AI字幕' : '字幕';
-}
-
 export function playerComputeSubtitleBottomPad(
   stageH: number,
   isFsOrSplit: boolean,
@@ -1222,9 +1208,22 @@ export function playerSetSubtitleBtnMode(mode: string): void {
   const next: string = normalizeSubtitleBtnMode(mode);
   const cfg: AppSettings = PrefsStore.settings();
   cfg.playerSubtitleBtnMode = next;
+  if (next !== 'off' && cfg.playerLayout.subtitleBtnPos === 'hidden') {
+    cfg.playerLayout = clonePlayerControlLayout(cfg.playerLayout);
+    cfg.playerLayout.subtitleBtnPos = 'auto';
+  }
   PrefsStore.saveSettings(cfg);
   Haptics.tick();
   Toast.info('AI 字幕控件按钮：' + subtitleCtrlBtnModeShortLabel(next));
+}
+
+export function playerSetSubtitleBtnTapMode(mode: string): void {
+  const next: string = normalizeSubtitleBtnTapMode(mode);
+  const cfg: AppSettings = PrefsStore.settings();
+  cfg.playerSubtitleBtnTapMode = next;
+  PrefsStore.saveSettings(cfg);
+  Haptics.tick();
+  Toast.info('AI 字幕按钮点击动作：' + subtitleCtrlBtnTapModeShortLabel(next));
 }
 
 export function playerToggleCenterPlayBtn(): void {
@@ -1345,7 +1344,7 @@ export struct PlayerSubtitleCtrlPill {
   build() {
     Text(this.label)
       .id(this.btnId)
-      .accessibilityText('AI 字幕')
+      .accessibilityText(this.active ? 'AI 字幕，已开启' : 'AI 字幕，已关闭')
       .fontSize(this.fontSize)
       .maxFontScale(1.15)
       .fontWeight(this.active ? FontWeight.Bold : (this.boldInactive ? FontWeight.Medium : FontWeight.Normal))

@@ -100,10 +100,12 @@ import {
 } from '../../common/Types';
 import { AiClientApi, ASR_LOCAL_TRACK_ID, AsrCachedSubtitleRecord, AsrTranscribeResult } from '../../core/api/AiClientApi';
 import { normalizeAiSummaryItem } from '../../core/api/AiSummaryParser';
+import { BlockUserCoordinator } from '../../core/filter/BlockUserCoordinator';
 import {
   BiliUserApi,
   FavFoldersResult,
   OwnerCardStats,
+  RelationActionResult,
   RepostVideoResult,
   UpCollectionItem,
   UpCollectionsPage,
@@ -395,12 +397,14 @@ import {
   PlayerSpeedSheetView
 } from './PlayerMediaSheets';
 import { PlayerSponsorSheetView } from './PlayerSponsorSheet';
+import { PlayerActionBarSheetHost } from './PlayerActionBar';
 import { PlayerMoreOptionsSheetView } from './PlayerMoreOptionsSheet';
 import { PlayerCommentTabView } from './PlayerCommentTab';
 import { PlayerIntroTabView, PlayerRelatedTabView } from './PlayerIntroTab';
 import { PlayerAiTabView } from './PlayerAiTab';
 import { formatSpeedBadgeText, PlayerFsFloatingPanel } from './PlayerFsFloatingPanel';
-import { playerAdjustSubtitlePosFs, playerComputeSubtitleBottomPad, playerComputeSubtitleFloorPad, playerResolveQuickSubtitleAction, playerSetSubtitleBtnMode, playerShouldShowSubtitleCtrlBtn, playerShouldShowSubtitlePillInTopBar, playerSubtitleCtrlBtnLabel, PlayerSubtitleCtrlPill, PlayerSubtitleOverlay, PlayerSubtitleSheetHost, playerToggleCenterPlayBtn } from './PlayerSubtitleSheet';
+import { playerAdjustSubtitlePosFs, playerComputeSubtitleBottomPad, playerComputeSubtitleFloorPad, playerSetSubtitleBtnMode, playerSetSubtitleBtnTapMode, playerShouldShowSubtitleCtrlBtn, playerShouldShowSubtitlePillInTopBar, playerSubtitleCtrlBtnLabel, PlayerSubtitleCtrlPill, PlayerSubtitleOverlay, PlayerSubtitleSheetHost, playerToggleCenterPlayBtn } from './PlayerSubtitleSheet';
+import { SubtitleBtnActionResult, playerResolveSubtitleBtnAction, playerShouldOverflowPortraitTopSubtitle } from './PlayerSubtitleRules';
 import { makeSettingsAnchorParam } from '../settings/SettingsRegistry';
 import { IDLE_SHEET_OPTS, FlyerTransform, playerComputeFlyerTransform, playerScalePresetLabel, playerComputeSlideSeekDeltaMs, playerResolveDefaultAspectMode, playerExportSubtitles, playerChapterIndexAtMs, playerBuildSponsorConfigSig, playerMergeDanmakuItems, playerResolveFullscreenTargetQuality, playerPickAsrAudioUrls, playerResolveCurrentUserMid, playerCloneCommentWithVote, playerCloneCommentWithReplyDelta } from './PlayerPureHelpers';
 
@@ -445,6 +449,7 @@ export struct PlayerPage {
   @StorageLink(StorageKeys.CUTOUT_BOUNDS_VP) cutoutBoundsVp: string = SafeArea.getCutoutBoundsVp();
   @StorageLink('playerControlBarStyle') playerControlBarStyle: string = PrefsStore.settings().playerControlBarStyle;
   @StorageLink('playerSubtitleBtnMode') playerSubtitleBtnMode: string = PrefsStore.settings().playerSubtitleBtnMode;
+  @StorageLink(StorageKeys.PLAYER_SUBTITLE_BTN_TAP_MODE) playerSubtitleBtnTapMode: string = PrefsStore.settings().playerSubtitleBtnTapMode;
   @StorageLink('fullscreenClockMode') @Watch('onFullscreenClockModeChange') fullscreenClockMode: string = PrefsStore.settings().fullscreenClockMode;
   @StorageLink('fullscreenClockShowTime') @Watch('onFullscreenClockModeChange') fullscreenClockShowTime: boolean = PrefsStore.settings().fullscreenClockShowTime;
   @StorageLink('fullscreenClockShowBattery') @Watch('onFullscreenClockModeChange') fullscreenClockShowBattery: boolean = PrefsStore.settings().fullscreenClockShowBattery;
@@ -703,6 +708,7 @@ export struct PlayerPage {
   private asrManualTaskKey: string = '';
   private asrManualInFlight: Promise<SubtitleCue[]> | null = null;
   private userPickedSubtitleManually: boolean = false;
+  private lastManualSubIdx: number = -1;
   private lastSubtitlePref: string = PrefsStore.settings().subtitlePref;
   @State private ownerCollections: UpCollectionItem[] = [];
   @State private ownerHasLiveReplay: boolean = false;
@@ -837,6 +843,7 @@ export struct PlayerPage {
   @State private qualitySheetOpen: boolean = false;
   @State private speedSheetOpen: boolean = false;
   @State private coinSheetOpen: boolean = false;
+  @State private actionBarSheetOpen: boolean = false;
   @State private subtitleSheetOpen: boolean = false;
   private subtitleSheetInitialTab: string = 'tracks';
   @State private fsFloatingPanel: string = ''; // '' | 'speed' | 'quality' | 'subtitle'
@@ -3429,6 +3436,7 @@ export struct PlayerPage {
     this.stopTripleCharge();
     this.stopCoinCharge();
     this.coinSheetOpen = false;
+    this.actionBarSheetOpen = false;
     this.panelFsOpacity = this.isFullscreen ? 0 : 1;
     this.resetHeroExitState();
     this.heroPushStarted = false;
@@ -3752,11 +3760,12 @@ export struct PlayerPage {
     return false;
   }
 
-  private startTripleCharge(): void {
+  private startTripleCharge(holdMs: number = 1350): void {
     if (!BiliHttp.hasLoginCookie()) {
-      Toast.info('登录后即可长按点赞一键三连');
+      Toast.info('登录后即可长按一键三连');
       return;
     }
+    const safeHoldMs: number = Number.isFinite(holdMs) && holdMs >= 300 ? Math.round(holdMs) : 1350;
     this.stopTripleCharge();
     this.tripleCharging = true;
     const hapticsOn: boolean = PrefsStore.settings().tripleHoldHaptics;
@@ -3768,7 +3777,7 @@ export struct PlayerPage {
         }
       });
     }
-    this.sessionScope.scheduleSession('session.tripleHold', 1350, () => {
+    this.sessionScope.scheduleSession('session.tripleHold', safeHoldMs, () => {
       this.stopTripleCharge();
       this.handleTriple();
     });
@@ -4063,6 +4072,8 @@ export struct PlayerPage {
 
   /** 统一清理中断/切后台/旋转/切视频残留的瞬态手势锁标志，杜绝偶发拖屏失效 */
   private resetTransientGestureState(): void {
+    this.stopTripleCharge();
+    this.stopCoinCharge();
     this.cancelDragForPinch();
     if (this.isPinching) {
       this.isPinching = false;
@@ -4546,6 +4557,7 @@ export struct PlayerPage {
       this.qualitySheetOpen ||
       this.speedSheetOpen ||
       this.coinSheetOpen ||
+      this.actionBarSheetOpen ||
       this.subtitleSheetOpen ||
       this.noteSheetOpen ||
       this.dmSheetOpen ||
@@ -4665,6 +4677,10 @@ export struct PlayerPage {
     }
     if (this.coinSheetOpen) {
       this.coinSheetOpen = false;
+      return true;
+    }
+    if (this.actionBarSheetOpen) {
+      this.actionBarSheetOpen = false;
       return true;
     }
     if (this.subtitleSheetOpen) {
@@ -5010,6 +5026,19 @@ export struct PlayerPage {
     return this.playbackRev >= 0 ? PrefsStore.settings().playerLayout : PrefsStore.settings().playerLayout;
   }
 
+  private isPortraitTopBarCrowdedForSubtitle(): boolean {
+    if (this.isFullscreen || this.isWideSplitLayout()) {
+      return false;
+    }
+    return playerShouldOverflowPortraitTopSubtitle(
+      this.stageW,
+      this.shouldShowHomeButton(),
+      this.param.isLive !== true && this.isPortraitVideo(),
+      this.isVrVideo || this.vrModeActive,
+      !this.isCleanControlBar() || this.castState.protocol !== 'none'
+    );
+  }
+
   private resolvedControlSlots(): ResolvedPlayerControlSlots {
     return resolvePlayerControlSlots(this.playerLayout(), {
       isFullscreen: this.isFullscreen,
@@ -5022,7 +5051,8 @@ export struct PlayerPage {
       subtitleEnabled: this.isSubtitleCtrlBtnEnabled(),
       subtitleInTopDefault: this.showSubtitlePillInTopBar(),
       vrModeActive: this.vrModeActive,
-      isCasting: this.castState.protocol !== 'none'
+      isCasting: this.castState.protocol !== 'none',
+      portraitTopCrowded: this.isPortraitTopBarCrowdedForSubtitle()
     });
   }
 
@@ -5036,9 +5066,18 @@ export struct PlayerPage {
 
   private hasSubtitleOrAsrAvailable(): boolean { return this.subtitleTracks.length > 0 || this.subtitleCues.length > 0 || this.isAsrConfigured(); }
   private isSubtitleCtrlBtnEnabled(): boolean { return playerShouldShowSubtitleCtrlBtn(this.param.isLive === true, this.audioOnlyMode, this.playerSubtitleBtnMode, this.hasSubtitleOrAsrAvailable()); }
-  private showSubtitlePillInBottomBar(): boolean { return this.isCleanTitleBarMode() && this.isSubtitleCtrlBtnEnabled(); }
   private showSubtitlePillInTopBar(): boolean { return playerShouldShowSubtitlePillInTopBar(this.isCleanTitleBarMode(), this.isFullscreen, this.isWideSplitLayout(), this.playerSubtitleBtnMode, this.isSubtitleCtrlBtnEnabled()); }
   private isSubtitleCtrlBtnActive(): boolean { return this.aiAsrLoading || (this.subtitleOn && this.activeSubIdx >= 0 && this.subtitleTracks.length > 0); }
+  private isPortraitTopSubtitleCompact(): boolean {
+    return !this.isFullscreen && (
+      this.shouldShowHomeButton() ||
+      (this.param.isLive !== true && this.isPortraitVideo()) ||
+      this.isVrVideo ||
+      this.vrModeActive ||
+      !this.isCleanControlBar() ||
+      this.castState.protocol !== 'none'
+    );
+  }
   private effectiveControlsBottomPad(): number {
     return resolveFsBottomPad(
       this.isPortraitFullscreen() || this.isWideSplitLayout(),
@@ -5061,13 +5100,49 @@ export struct PlayerPage {
     this.subtitleSheetOpen = true; this.clearHideTimer();
   }
 
-  private quickToggleSubtitleByLongPress(): void {
-    const act: number = playerResolveQuickSubtitleAction(this.param.isLive === true, this.audioOnlyMode, this.subtitleOn, this.activeSubIdx, this.subtitleTracks, this.isAsrConfigured());
-    if (act === -2) { return; }
-    if (act === -1) { Haptics.toggle(false); void this.selectSubtitleTrack(-1); }
-    else if (act >= 0) { Haptics.toggle(true); void this.selectSubtitleTrack(act); }
-    else if (act === -3) { Haptics.tap(); void this.triggerManualAsrSubtitle(false, true); }
-    else { Haptics.tap(); this.openSubtitleSheet('tracks'); }
+  private handleSubtitleCtrlBtnTrigger(trigger: 'tap' | 'long_press', clearAnchor: boolean): void {
+    const act: SubtitleBtnActionResult = playerResolveSubtitleBtnAction(
+      trigger,
+      this.playerSubtitleBtnTapMode,
+      this.param.isLive === true,
+      this.audioOnlyMode,
+      this.aiAsrLoading,
+      this.subtitleOn,
+      this.activeSubIdx,
+      this.subtitleTracks,
+      PrefsStore.settings().subtitlePref,
+      this.lastManualSubIdx,
+      this.isAsrConfigured()
+    );
+    if (act.kind === 'none') { return; }
+    if (act.kind === 'asr_busy') {
+      Toast.info(this.aiAsrHint !== '' ? this.aiAsrHint : '正在语音转写中，请稍候...');
+      return;
+    }
+    if (act.kind === 'turn_off') {
+      this.fsFloatingPanel = '';
+      Haptics.toggle(false);
+      void this.selectSubtitleTrack(-1, trigger === 'tap');
+      this.scheduleAutoHideControls();
+      return;
+    }
+    if (act.kind === 'turn_on' && act.trackIdx >= 0) {
+      this.fsFloatingPanel = '';
+      Haptics.toggle(true);
+      void this.selectSubtitleTrack(act.trackIdx, trigger === 'tap');
+      this.scheduleAutoHideControls();
+      return;
+    }
+    if (act.kind === 'trigger_asr') {
+      this.fsFloatingPanel = '';
+      Haptics.tap();
+      void this.triggerManualAsrSubtitle(false, true);
+      return;
+    }
+    if (clearAnchor) {
+      this.fsSubtitleAnchorX = 0;
+    }
+    this.openSubtitleControl('tracks');
   }
 
   private canShowFsFloatingPanel(): boolean {
@@ -5272,7 +5347,7 @@ export struct PlayerPage {
     }
     const hasStoryPill: boolean = this.isPortraitVideo() && !this.isFullscreen;
     const hasVrPill: boolean = this.isVrVideo || this.vrModeActive;
-    const hasSubPill: boolean = this.showSubtitlePillInTopBar();
+    const hasSubPill: boolean = this.resolvedControlSlots().topSubtitle;
     const extraRight: number = (hasStoryPill ? 120 : 0) + (hasVrPill ? 46 : 0) + (hasSubPill ? 54 : 0);
     return this.stageW >= (340 + extraLeft + extraRight);
   }
@@ -6261,12 +6336,12 @@ export struct PlayerPage {
     return AiCommentGuard.shouldFold(c, this.aiCommentFilterMode, this.aiCommentThreshold, this.isAiUnfolded(key));
   }
 
-  private blockAiCommentUser(c: CommentItem): void {
+  private blockAiCommentUser(c: CommentItem, forceAsk: boolean = false): void {
     this.commentCtrl.blockAiCommentUser(c, this.loadedCommentOid, 1, (mid: number) => {
       this.comments = AiCommentGuard.removeMidFromList(this.comments, mid);
       this.subReplies = AiCommentGuard.removeMidFromList(this.subReplies, mid);
       this.subDialogReplies = AiCommentGuard.removeMidFromList(this.subDialogReplies, mid);
-    });
+    }, forceAsk);
   }
 
   private batchBlockAiCommentMids(mids: number[]): void {
@@ -6611,6 +6686,7 @@ export struct PlayerPage {
     this.activeSubtitleText = '';
     this.activeSecondarySubText = '';
     this.userPickedSubtitleManually = false;
+    this.lastManualSubIdx = -1;
     this.playerV2MetaLoadedCid = 0;
     const cfg: AppSettings = PrefsStore.settings();
     this.subtitleOn = cfg.subtitleOn;
@@ -6726,9 +6802,13 @@ export struct PlayerPage {
     }
   }
 
-  private async selectSubtitleTrack(idx: number): Promise<void> {
+  private async selectSubtitleTrack(idx: number, hintLongPressMenu: boolean = false): Promise<void> {
     this.userPickedSubtitleManually = true;
+    const hintSuffix: string = hintLongPressMenu ? ' · 长按选轨与样式' : '';
     if (idx < 0 || idx >= this.subtitleTracks.length) {
+      if (this.activeSubIdx >= 0 && this.activeSubIdx < this.subtitleTracks.length) {
+        this.lastManualSubIdx = this.activeSubIdx;
+      }
       this.subtitleOn = false;
       this.activeSubIdx = -1;
       this.secondarySubIdx = -1;
@@ -6736,12 +6816,13 @@ export struct PlayerPage {
       this.secondarySubtitleCues = [];
       this.activeSubtitleText = '';
       this.activeSecondarySubText = '';
-      Toast.info('已关闭当前视频字幕');
+      Toast.info('已关闭当前视频字幕' + hintSuffix);
       return;
     }
     const reqCid: number = this.currentCid;
     this.subtitleOn = true;
     this.activeSubIdx = idx;
+    this.lastManualSubIdx = idx;
     const track: SubtitleTrackMeta = this.subtitleTracks[idx];
     if (this.secondarySubIdx === idx) {
       this.secondarySubIdx = -1;
@@ -6770,7 +6851,7 @@ export struct PlayerPage {
       if (this.asrSubtitleEstimatedTs) {
         Toast.ok('主字幕：' + track.lanDoc + '（时间轴按语速估算，建议换用 Whisper 模型）');
       } else {
-        Toast.ok('主字幕：' + track.lanDoc);
+        Toast.ok('主字幕：' + track.lanDoc + hintSuffix);
       }
       return;
     }
@@ -6784,7 +6865,7 @@ export struct PlayerPage {
       this.aiContextCues = cues;
       this.aiContextSource = 'official';
     }
-    Toast.ok('主字幕：' + track.lanDoc);
+    Toast.ok('主字幕：' + track.lanDoc + hintSuffix);
   }
 
   private async selectSecondarySubtitleTrack(idx: number): Promise<void> {
@@ -7337,6 +7418,7 @@ export struct PlayerPage {
     this.seasonRelationSyncedBvid = '';
     this.stopCoinCharge();
     this.coinSheetOpen = false;
+    this.actionBarSheetOpen = false;
     void this.loadVideoSession(ep.bvid, ep.cid, ep.aid, true, forceAutoPlay);
   }
 
@@ -7885,8 +7967,8 @@ export struct PlayerPage {
       return;
     }
     const next: boolean = !this.ownerFollowed;
-    void BiliUserApi.modifyRelation(mid, next).then((ok: boolean) => {
-      if (ok) {
+    void BiliUserApi.modifyRelationDetailed(mid, next ? 1 : 2, 14).then((res: RelationActionResult) => {
+      if (res.ok) {
         this.ownerFollowed = next;
         this.ownerFollowTouched = true;
         if (this.ownerFans >= 0) {
@@ -7900,7 +7982,7 @@ export struct PlayerPage {
           Toast.info('已取消关注');
         }
       } else {
-        Toast.err('操作失败');
+        Toast.err(res.message !== '' ? res.message : '操作失败');
       }
     });
   }
@@ -10088,10 +10170,15 @@ export struct PlayerPage {
     if (item.ownerMid <= 0) {
       return;
     }
-    PrefsStore.addLocalBlockedUp(item.ownerMid, item.ownerName);
-    HomeRcmdCache.removeByOwnerMid(item.ownerMid);
-    this.related = this.related.filter((v: VideoCardItem) => v.ownerMid !== item.ownerMid);
-    Toast.ok('已加入本地无限黑名单：「' + item.ownerName + '」');
+    BlockUserCoordinator.requestBlockUser({
+      mid: item.ownerMid,
+      uname: item.ownerName,
+      reSrc: 14,
+      onLocalApplied: () => {
+        HomeRcmdCache.removeByOwnerMid(item.ownerMid);
+        this.related = this.related.filter((v: VideoCardItem) => v.ownerMid !== item.ownerMid);
+      }
+    });
   }
 
   private triggerSecondaryLoads(
@@ -10736,6 +10823,7 @@ export struct PlayerPage {
     this.resetSeasonSubscribeState();
     this.stopCoinCharge();
     this.coinSheetOpen = false;
+    this.actionBarSheetOpen = false;
     this.descExpanded = PrefsStore.settings().defaultExpandDesc;
     this.detail = buildStubDetailForHistory(entry);
     this.likeCount = entry.detailSnapshot !== null ? entry.detailSnapshot.likeCount : entry.likeCount;
@@ -10828,6 +10916,7 @@ export struct PlayerPage {
     this.resetSeasonSubscribeState();
     this.stopCoinCharge();
     this.coinSheetOpen = false;
+    this.actionBarSheetOpen = false;
     this.bangumiFollowed = false;
     this.bangumiFollowedSeasonId = safeSid;
     this.bangumiFollowTouched = false;
@@ -11036,6 +11125,7 @@ export struct PlayerPage {
     this.resetSeasonSubscribeState();
     this.stopCoinCharge();
     this.coinSheetOpen = false;
+    this.actionBarSheetOpen = false;
     this.descExpanded = PrefsStore.settings().defaultExpandDesc;
     this.currentEpId = 0;
     this.detail = buildStubDetailForCard(item, targetBvid);
@@ -11310,6 +11400,7 @@ export struct PlayerPage {
       this.qualitySheetOpen ||
       this.speedSheetOpen ||
       this.coinSheetOpen ||
+      this.actionBarSheetOpen ||
       this.subtitleSheetOpen ||
       this.episodeSheetOpen ||
       this.favSheetOpen;
@@ -14733,7 +14824,10 @@ export struct PlayerPage {
         this.unfoldAiComment(key);
       },
       onBlockAiUser: (c: CommentItem) => {
-        this.blockAiCommentUser(c);
+        this.blockAiCommentUser(c, false);
+      },
+      onBlockUser: (c: CommentItem) => {
+        this.blockAiCommentUser(c, true);
       },
       onOpenUpSpace: (c: CommentItem) => {
         if (c.mid > 0) {
@@ -15245,6 +15339,7 @@ export struct PlayerPage {
       secondarySubIdx: this.secondarySubIdx,
       subtitleBottomOffsetFs: this.playbackRev >= 0 ? PrefsStore.settings().subtitleBottomOffsetFs : 9,
       playerSubtitleBtnMode: this.playerSubtitleBtnMode,
+      playerSubtitleBtnTapMode: this.playerSubtitleBtnTapMode,
       centerPlayBtn: this.centerPlayBtn,
       asrConfigured: this.isAsrConfigured(),
       asrLoading: this.aiAsrLoading,
@@ -15264,6 +15359,16 @@ export struct PlayerPage {
       sleepCustomEditorOpen: this.sleepCustomEditorOpen,
       sleepCustomInput: this.sleepCustomInput,
       bottomInset: this.bottomInset,
+      liked: this.liked,
+      coined: this.coined,
+      coinedCount: this.coinedCount,
+      coinCharging: this.coinCharging,
+      faved: this.faved,
+      tripleCharging: this.tripleCharging,
+      likeCount: this.likeCount,
+      coinCount: (this.detail !== null ? this.detail.coinCount : 0) + this.coinCountDelta,
+      favoriteCount: this.detail !== null ? this.detail.favoriteCount : 0,
+      shareCount: this.shareCount,
       onOpenQualitySheet: () => {
         Haptics.tap();
         this.moreSheetOpen = false;
@@ -15365,6 +15470,54 @@ export struct PlayerPage {
           this.stack.pushPathByName('settings_player_layout', null);
         }
       },
+      onOpenActionBarCustom: () => {
+        this.moreSheetOpen = false;
+        this.fsFloatingPanel = '';
+        this.actionBarSheetOpen = true;
+      },
+      onStartTripleCharge: (holdMs: number) => {
+        this.startTripleCharge(holdMs);
+      },
+      onStopTripleCharge: () => {
+        this.stopTripleCharge();
+      },
+      onLike: () => {
+        this.handleLike();
+      },
+      onOpenCoinSheet: () => {
+        this.moreSheetOpen = false;
+        this.openCoinSheet();
+      },
+      onStartCoinCharge: () => {
+        this.startCoinCharge();
+      },
+      onStopCoinCharge: () => {
+        this.stopCoinCharge();
+      },
+      onOpenFavSheet: () => {
+        this.moreSheetOpen = false;
+        this.openFavSheet(false);
+      },
+      onLongPressFavSheet: () => {
+        this.moreSheetOpen = false;
+        this.openFavSheet(true);
+      },
+      onTriple: () => {
+        this.handleTriple();
+      },
+      onAddWatchLater: () => {
+        if (!BiliHttp.hasLoginCookie()) {
+          Toast.info('登录后即可加入稍后再看');
+          return;
+        }
+        void BiliVideoApi.addWatchLater(this.currentBvid).then((ok: boolean) => {
+          if (ok) {
+            Haptics.success();
+            Toast.ok('已加入稍后再看');
+            AppStorage.setOrCreate('mineAssetsTick', Date.now());
+          }
+        });
+      },
       onBatchBlockAiMids: (mids: number[]) => {
         this.batchBlockAiCommentMids(mids);
       },
@@ -15408,6 +15561,9 @@ export struct PlayerPage {
       },
       onSetPlayerSubtitleBtnMode: (mode: string) => {
         playerSetSubtitleBtnMode(mode);
+      },
+      onSetPlayerSubtitleBtnTapMode: (mode: string) => {
+        playerSetSubtitleBtnTapMode(mode);
       },
       onToggleCenterPlayBtn: () => {
         playerToggleCenterPlayBtn();
@@ -15967,7 +16123,7 @@ export struct PlayerPage {
           if (this.resolvedControlSlots().topSubtitle) {
               PlayerSubtitleCtrlPill({
                 btnId: 'player_top_subtitle_btn',
-                label: playerSubtitleCtrlBtnLabel(this.aiAsrLoading, true, this.stageW),
+                label: playerSubtitleCtrlBtnLabel(this.aiAsrLoading, true, this.stageW, this.isPortraitTopSubtitleCompact()),
                 active: this.isSubtitleCtrlBtnActive() || this.fsFloatingPanel === 'subtitle',
                 available: this.hasSubtitleOrAsrAvailable(),
                 boldInactive: this.isFullscreen,
@@ -15976,8 +16132,8 @@ export struct PlayerPage {
                 padV: this.ctrlTopPillPadV(),
                 immersive: this.isPlayerControlsImmersiveActive(),
                 inScope: inScope, themeDark: this.themeDark, materialQuality: this.materialQuality,
-                onTap: () => { this.fsSubtitleAnchorX = 0; this.openSubtitleControl(); },
-                onLongTap: () => { this.quickToggleSubtitleByLongPress(); }
+                onTap: () => { this.handleSubtitleCtrlBtnTrigger('tap', true); },
+                onLongTap: () => { this.handleSubtitleCtrlBtnTrigger('long_press', true); }
               })
           }
 
@@ -16509,8 +16665,8 @@ export struct PlayerPage {
             immersive: this.isPlayerControlsImmersiveActive(),
             inScope: inScope, themeDark: this.themeDark, materialQuality: this.materialQuality,
             onMeasureX: (x: number, w: number) => { this.fsSubtitleAnchorX = this.controlsBottomHorizontalPad(true) + x + w / 2; },
-            onTap: () => { this.openSubtitleControl(); },
-            onLongTap: () => { this.quickToggleSubtitleByLongPress(); }
+            onTap: () => { this.handleSubtitleCtrlBtnTrigger('tap', false); },
+            onLongTap: () => { this.handleSubtitleCtrlBtnTrigger('long_press', false); }
           })
         }
 
@@ -17135,8 +17291,8 @@ export struct PlayerPage {
           this.descExpanded = !this.descExpanded;
         });
       },
-      onStartTripleCharge: () => {
-        this.startTripleCharge();
+      onStartTripleCharge: (holdMs: number) => {
+        this.startTripleCharge(holdMs);
       },
       onStopTripleCharge: () => {
         this.stopTripleCharge();
@@ -17287,7 +17443,10 @@ export struct PlayerPage {
         this.unfoldAiComment(rpid);
       },
       onBlockAiCommentUser: (c: CommentItem) => {
-        this.blockAiCommentUser(c);
+        this.blockAiCommentUser(c, false);
+      },
+      onBlockCommentUser: (c: CommentItem) => {
+        this.blockAiCommentUser(c, true);
       },
       onOpenUpSpace: (c: CommentItem) => {
         const up: UpSpaceRouteParam = { mid: c.mid, name: c.uname, face: c.avatar };
@@ -20245,6 +20404,29 @@ export struct PlayerPage {
             .onAppear(() => {
               this.mountedSheetsMask |= 131072;
             })
+        }
+        if (this.actionBarSheetOpen || (this.mountedSheetsMask & 262144) !== 0) {
+          PlayerActionBarSheetHost({
+            open: $actionBarSheetOpen,
+            hdsOn: this.hdsOn,
+            showMoreSettingsLink: true,
+            buildSheetOpts: (open: boolean) => this.cachedSheetOpts('actionBar', open, () => this.toolSheetOpts(() => {
+              this.actionBarSheetOpen = false;
+              this.scheduleAutoHideControls();
+            }, undefined, 620, 0.78)),
+            onOpenMoreSettings: () => {
+              this.actionBarSheetOpen = false;
+              if (this.isFullscreen) {
+                this.isFullscreen = false;
+                this.infoPanelMounted = true;
+                this.panelFsOpacity = 1;
+                void SafeArea.setFullscreenPlayer(false, false, false, true);
+              }
+              this.stack.pushPathByName('settings_player', makeSettingsAnchorParam('panel_tabs'));
+            }
+          }).onAppear(() => {
+            this.mountedSheetsMask |= 262144;
+          })
         }
         // 专用零视觉侵入叶节点键盘焦点锚点（避免容器焦点被子级 onClick/Swiper/Slider 吞噬或触控后失焦）
         Text('')

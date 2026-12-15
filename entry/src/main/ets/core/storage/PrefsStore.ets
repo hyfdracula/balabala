@@ -28,7 +28,14 @@ import {
   defaultPlayerControlLayout,
   normalizePlayerControlLayout
 } from '../../feature/player/PlayerControlLayout';
+import {
+  PlayerActionBarConfig,
+  defaultPlayerActionBarConfig,
+  normalizePlayerActionBarConfig,
+  playerActionBarConfigSignature
+} from '../../feature/player/PlayerActionBarConfig';
 import { normalizeSubReplySortMode } from '../comment/CommentThreadHelpers';
+import { normalizeAccountBlockSyncMode } from '../api/AccountBlacklistHelper';
 import {
   ALL_MINE_SHORTCUTS,
   DEFAULT_MINE_SHORTCUTS,
@@ -61,6 +68,11 @@ import {
   normalizeDockStoryPos,
   normalizeDockWidth
 } from '../../common/DockConfig';
+import {
+  DYN_SWIPE_DIRECT,
+  DynamicSwipeMode,
+  normalizeDynamicSwipeMode
+} from '../../feature/dynamic/DynamicSwipePolicy';
 import {
   EXIT_CONFIRM_DIALOG,
   ExitConfirmMode,
@@ -498,7 +510,9 @@ export interface AppSettings extends DockCustomSnapshot {
   portraitFsProgressPos: string; // 'bottom' | 'safe'（竖屏全屏隐藏控条时细进度线位置：贴紧最底边 / 避让底部安全区）
   playerControlBarStyle: string; // 'clean' | 'classic'（播放页控制栏样式：简洁顶栏 / 经典顶栏原样式）
   playerLayout: PlayerControlLayoutConfig; // 播放界面各控件空间位置与栏位自定义配置
-  playerSubtitleBtnMode: string; // 'all' | 'fullscreen' | 'has_sub' | 'off'（播放控件自定义显示 AI 字幕按钮）
+  playerActionBar: PlayerActionBarConfig; // 视频详情页三连/互动操作栏自定义（显示项、顺序、间距/双行、三连长按防误触）
+  playerSubtitleBtnMode: string; // 'all' | 'fullscreen' | 'has_sub' | 'off'（播放控件自定义显示 AI 字幕按钮，默认全屏+竖屏半屏均显示）
+  playerSubtitleBtnTapMode: string; // 'toggle' | 'menu'（轻点播放控件字幕按钮：一键开关字幕 / 打开字幕面板）
   longPressBoostOn: boolean;
   longPressSpeed: number; // 1.5 | 2.0 | 3.0
   longPressDelayMs: number; // 300 | 350 | 450 | 500 | 800
@@ -541,7 +555,8 @@ export interface AppSettings extends DockCustomSnapshot {
   // 动态与评论（全面对齐 PiliNara dynamics_setting / reply_setting）
   dynLayout: string; // '' (自动: 平板多列/手机大卡) | 'list' | 'grid2' | 'grid3' | 'large'
   dynShowUpBar: boolean;
-  dynSwipeDirectSwitch: boolean; // 动态页左右滑动切 UP 主去阻尼直接切换（关闭保留阻尼预览与松手切换）
+  dynSwipeDirectSwitch: boolean; // 兼容旧版字段（与 dynSwipeMode === 'direct' 同步）
+  dynSwipeMode: DynamicSwipeMode; // 'direct' 去阻尼直接切换（默认）| 'damped' 阻尼预览浮标与松手切换 | 'follow' 卡片跟手接续滑动
   blockGoodsDyn: boolean;
   blockChargeDyn: boolean;
   blockDynVideo: boolean;
@@ -574,6 +589,7 @@ export interface AppSettings extends DockCustomSnapshot {
   dafeiyuWords: string[]; // 自定义大肥鱼屏蔽词（含鱼/鲸简繁通吃，全档位生效）
   dafeiyuNames: string[]; // 自定义大肥鱼屏蔽用户名（仅看昵称，全档位生效）
   dafeiyuShowCount: boolean; // 评论区顶部显示大肥鱼净化统计与快捷切换条
+  accountBlockSyncMode: string; // 'local_only' | 'ask'（快捷拉黑时是否询问同步到 B 站账号黑名单，默认 'local_only'）
 
   // UP 本地备注（对齐 PiliNara UpRemarks）
   upRemarks: Record<string, string>;
@@ -851,7 +867,9 @@ export function defaultAppSettings(): AppSettings {
     portraitFsProgressPos: 'bottom',
     playerControlBarStyle: 'clean',
     playerLayout: defaultPlayerControlLayout(),
-    playerSubtitleBtnMode: 'fullscreen',
+    playerActionBar: defaultPlayerActionBarConfig(),
+    playerSubtitleBtnMode: 'all',
+    playerSubtitleBtnTapMode: 'toggle',
     longPressBoostOn: true,
     longPressSpeed: 2.0,
     longPressDelayMs: 500,
@@ -892,6 +910,7 @@ export function defaultAppSettings(): AppSettings {
     dynLayout: '',
     dynShowUpBar: true,
     dynSwipeDirectSwitch: true,
+    dynSwipeMode: DYN_SWIPE_DIRECT,
     blockGoodsDyn: false,
     blockChargeDyn: false,
     blockDynVideo: false,
@@ -924,6 +943,7 @@ export function defaultAppSettings(): AppSettings {
     dafeiyuWords: [],
     dafeiyuNames: [],
     dafeiyuShowCount: false,
+    accountBlockSyncMode: 'local_only',
 
     upRemarks: {},
     remarkReplaceName: false,
@@ -1566,10 +1586,20 @@ export class PrefsStore {
         const rawCtrlBarStyle: string = mergeStr('playerControlBarStyle', def.playerControlBarStyle);
         out.playerControlBarStyle = rawCtrlBarStyle === 'classic' ? 'classic' : 'clean';
         out.playerLayout = normalizePlayerControlLayout(parsed['playerLayout']);
+        out.playerActionBar = normalizePlayerActionBarConfig(parsed['playerActionBar']);
         const rawSubBtnMode: string = mergeStr('playerSubtitleBtnMode', def.playerSubtitleBtnMode);
-        out.playerSubtitleBtnMode = (rawSubBtnMode === 'all' || rawSubBtnMode === 'has_sub' || rawSubBtnMode === 'off')
+        out.playerSubtitleBtnMode = (rawSubBtnMode === 'fullscreen' || rawSubBtnMode === 'has_sub' || rawSubBtnMode === 'off')
           ? rawSubBtnMode
-          : 'fullscreen';
+          : 'all';
+        let needPersistSubtitleBtnAll: boolean = false;
+        if (!PrefsStore.getBool('migrated_subtitle_btn_all_v1', false)) {
+          if (out.playerSubtitleBtnMode === 'fullscreen') {
+            out.playerSubtitleBtnMode = 'all';
+          }
+          needPersistSubtitleBtnAll = true;
+        }
+        const rawSubBtnTapMode: string = mergeStr('playerSubtitleBtnTapMode', def.playerSubtitleBtnTapMode);
+        out.playerSubtitleBtnTapMode = rawSubBtnTapMode === 'menu' ? 'menu' : 'toggle';
         out.longPressBoostOn = mergeBool('longPressBoostOn', def.longPressBoostOn);
         out.longPressSpeed = mergeNum('longPressSpeed', def.longPressSpeed);
         out.longPressDelayMs = mergeNum('longPressDelayMs', def.longPressDelayMs);
@@ -1760,6 +1790,10 @@ export class PrefsStore {
           : '';
         out.dynShowUpBar = mergeBool('dynShowUpBar', def.dynShowUpBar);
         out.dynSwipeDirectSwitch = mergeBool('dynSwipeDirectSwitch', def.dynSwipeDirectSwitch);
+        const rawDynSwipeMode: Object | undefined = parsed['dynSwipeMode'];
+        const rawDynSwipeModeStr: string = typeof rawDynSwipeMode === 'string' ? rawDynSwipeMode : '';
+        out.dynSwipeMode = normalizeDynamicSwipeMode(rawDynSwipeModeStr, out.dynSwipeDirectSwitch);
+        out.dynSwipeDirectSwitch = out.dynSwipeMode === DYN_SWIPE_DIRECT;
         out.blockGoodsDyn = mergeBool('blockGoodsDyn', def.blockGoodsDyn);
         out.blockChargeDyn = mergeBool('blockChargeDyn', def.blockChargeDyn);
         out.blockDynVideo = mergeBool('blockDynVideo', def.blockDynVideo);
@@ -1850,6 +1884,9 @@ export class PrefsStore {
           out.dafeiyuNames = cleanDfyNames;
         }
         out.dafeiyuShowCount = mergeBool('dafeiyuShowCount', def.dafeiyuShowCount);
+        out.accountBlockSyncMode = normalizeAccountBlockSyncMode(
+          mergeStr('accountBlockSyncMode', def.accountBlockSyncMode)
+        );
         let needPersistDafeiyuBannerOff: boolean = false;
         if (!PrefsStore.getBool('migrated_dafeiyu_banner_off_v1', false)) {
           out.dafeiyuShowCount = false;
@@ -2078,8 +2115,13 @@ export class PrefsStore {
             out.aiPromptPresets = cleanP;
           }
         }
-        if (needPersistDafeiyuBannerOff) {
-          PrefsStore.putBool('migrated_dafeiyu_banner_off_v1', true);
+        if (needPersistDafeiyuBannerOff || needPersistSubtitleBtnAll) {
+          if (needPersistDafeiyuBannerOff) {
+            PrefsStore.putBool('migrated_dafeiyu_banner_off_v1', true);
+          }
+          if (needPersistSubtitleBtnAll) {
+            PrefsStore.putBool('migrated_subtitle_btn_all_v1', true);
+          }
           PrefsStore.putStr(SETTINGS_JSON_KEY, JSON.stringify(out));
           PrefsStore.flushPrefSync();
         }
@@ -2088,9 +2130,12 @@ export class PrefsStore {
       }
     }
 
-    // 新装首次启动标记迁移完成，避免用户后续手动开启浮窗在下次重启被误重置
+    // 新装首次启动标记迁移完成，避免用户后续手动切换开关在下次重启被误重置
     if (!PrefsStore.getBool('migrated_dafeiyu_banner_off_v1', false)) {
       PrefsStore.putBool('migrated_dafeiyu_banner_off_v1', true);
+    }
+    if (!PrefsStore.getBool('migrated_subtitle_btn_all_v1', false)) {
+      PrefsStore.putBool('migrated_subtitle_btn_all_v1', true);
     }
 
     // 兼容旧版单键迁移
@@ -2187,10 +2232,13 @@ export class PrefsStore {
     if (!next.fullscreenClockShowTime && !next.fullscreenClockShowBattery && !next.fullscreenClockShowNetwork) {
       next.fullscreenClockShowTime = true;
     }
-    if (next.playerSubtitleBtnMode !== 'all' && next.playerSubtitleBtnMode !== 'has_sub' && next.playerSubtitleBtnMode !== 'off') {
-      next.playerSubtitleBtnMode = 'fullscreen';
+    if (next.playerSubtitleBtnMode !== 'fullscreen' && next.playerSubtitleBtnMode !== 'has_sub' && next.playerSubtitleBtnMode !== 'off') {
+      next.playerSubtitleBtnMode = 'all';
     }
+    next.playerSubtitleBtnTapMode = next.playerSubtitleBtnTapMode === 'menu' ? 'menu' : 'toggle';
     next.playerLayout = normalizePlayerControlLayout(next.playerLayout);
+    next.playerActionBar = normalizePlayerActionBarConfig(next.playerActionBar);
+    next.accountBlockSyncMode = normalizeAccountBlockSyncMode(next.accountBlockSyncMode);
     next.playerWideSplitRatio = normalizeWideSplitRatio(next.playerWideSplitRatio);
     next.subtitleFontSize = Math.max(11, Math.min(30, Math.round(next.subtitleFontSize)));
     next.secondarySubFontSize = Math.max(10, Math.min(24, Math.round(next.secondarySubFontSize)));
@@ -2229,6 +2277,8 @@ export class PrefsStore {
     next.sponsorUserId = next.sponsorUserId.trim();
     next.exitConfirmMode = normalizeExitConfirmMode(next.exitConfirmMode, next.exitConfirmDialog);
     next.exitConfirmDialog = next.exitConfirmMode === EXIT_CONFIRM_DIALOG;
+    next.dynSwipeMode = normalizeDynamicSwipeMode(next.dynSwipeMode, next.dynSwipeDirectSwitch);
+    next.dynSwipeDirectSwitch = next.dynSwipeMode === DYN_SWIPE_DIRECT;
     next.homeRefreshRows = normalizeHomeRefreshRows(next.homeRefreshRows);
     if (!next.keepOldRcmdOnRefresh && next.homeRefreshDivider) {
       next.homeRefreshDivider = false;
@@ -2247,6 +2297,7 @@ export class PrefsStore {
       PrefsStore.cachedSettings = next;
     }
     PrefsStore.putBool('migrated_dafeiyu_banner_off_v1', true);
+    PrefsStore.putBool('migrated_subtitle_btn_all_v1', true);
     PrefsStore.putStr(SETTINGS_JSON_KEY, serialized);
     PrefsStore.flushPrefSync();
     PrefsStore.syncRuntimeAppStorage(PrefsStore.cachedSettings);
@@ -2327,7 +2378,9 @@ export class PrefsStore {
     AppStorage.setOrCreate('immersiveCoverAutoPlay', cfg.immersiveCoverAutoPlay);
     AppStorage.setOrCreate('dynLayout', cfg.dynLayout);
     AppStorage.setOrCreate('dynShowUpBar', cfg.dynShowUpBar);
-    AppStorage.setOrCreate('dynSwipeDirectSwitch', cfg.dynSwipeDirectSwitch);
+    const resolvedDynSwipeMode: DynamicSwipeMode = normalizeDynamicSwipeMode(cfg.dynSwipeMode, cfg.dynSwipeDirectSwitch);
+    AppStorage.setOrCreate(StorageKeys.DYN_SWIPE_MODE, resolvedDynSwipeMode);
+    AppStorage.setOrCreate('dynSwipeDirectSwitch', resolvedDynSwipeMode === DYN_SWIPE_DIRECT);
     AppStorage.setOrCreate(StorageKeys.BLOCK_DYN_LIVE, cfg.blockDynLive);
     AppStorage.setOrCreate('showVipBadge', cfg.showVipBadge);
     AppStorage.setOrCreate('simpleSettingsMode', cfg.simpleSettingsMode);
@@ -2355,9 +2408,17 @@ export class PrefsStore {
     AppStorage.setOrCreate('playerControlBarStyle', cfg.playerControlBarStyle === 'classic' ? 'classic' : 'clean');
     AppStorage.setOrCreate(
       'playerSubtitleBtnMode',
-      (cfg.playerSubtitleBtnMode === 'all' || cfg.playerSubtitleBtnMode === 'has_sub' || cfg.playerSubtitleBtnMode === 'off')
+      (cfg.playerSubtitleBtnMode === 'fullscreen' || cfg.playerSubtitleBtnMode === 'has_sub' || cfg.playerSubtitleBtnMode === 'off')
         ? cfg.playerSubtitleBtnMode
-        : 'fullscreen'
+        : 'all'
+    );
+    AppStorage.setOrCreate(
+      StorageKeys.PLAYER_SUBTITLE_BTN_TAP_MODE,
+      cfg.playerSubtitleBtnTapMode === 'menu' ? 'menu' : 'toggle'
+    );
+    AppStorage.setOrCreate(
+      StorageKeys.PLAYER_ACTION_BAR_KEY,
+      playerActionBarConfigSignature(normalizePlayerActionBarConfig(cfg.playerActionBar))
     );
     AppStorage.setOrCreate(
       'fullscreenClockMode',
@@ -2387,6 +2448,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('dafeiyuTier', cfg.dafeiyuTier);
     AppStorage.setOrCreate('dafeiyuSubMode', cfg.dafeiyuSubMode);
     AppStorage.setOrCreate('dafeiyuShowCount', cfg.dafeiyuShowCount);
+    AppStorage.setOrCreate('accountBlockSyncMode', normalizeAccountBlockSyncMode(cfg.accountBlockSyncMode));
     AppStorage.setOrCreate('commentEnterToSend', cfg.commentEnterToSend);
     AppStorage.setOrCreate(StorageKeys.SUB_REPLY_SORT_MODE, normalizeSubReplySortMode(cfg.subReplySortMode));
     AppStorage.setOrCreate(StorageKeys.SUB_REPLY_TIME_ASC, cfg.subReplyTimeAsc);

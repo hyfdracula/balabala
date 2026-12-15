@@ -612,6 +612,7 @@ export interface PlayerControlSlotContext {
   subtitleInTopDefault: boolean;
   vrModeActive: boolean;
   isCasting: boolean;
+  portraitTopCrowded?: boolean;
 }
 
 export interface ResolvedPlayerControlSlots {
@@ -640,24 +641,41 @@ export function resolvePlayerControlSlots(
   const wideFsPills: boolean = ctx.isFullscreen && ctx.stageW >= 520;
   const cleanTitleBar: boolean = ctx.isCleanStyle && fsOrSplit;
 
-  // 竖屏半屏沿用原有紧凑规则，避免自定义横屏项挤爆窄屏顶栏
+  // 竖屏半屏保持紧凑主骨架，同时响应 AI 字幕按钮的顶/底/收纳栏位与窄屏自动防溢出下沉（#360）
   if (!fsOrSplit) {
+    const allowHalfSub: boolean = !ctx.isLive && ctx.subtitleEnabled && ctx.subtitleInTopDefault;
+    let halfTopSub: boolean = false;
+    let halfBottomSub: boolean = false;
+    if (allowHalfSub) {
+      if (layout.subtitleBtnPos === 'hidden') {
+        halfTopSub = false;
+        halfBottomSub = false;
+      } else if (layout.subtitleBtnPos === 'bottom') {
+        halfBottomSub = true;
+      } else if (layout.subtitleBtnPos === 'top') {
+        halfTopSub = true;
+      } else if (ctx.portraitTopCrowded === true) {
+        halfBottomSub = true;
+      } else {
+        halfTopSub = true;
+      }
+    }
     return {
       topDanmakuCount: false,
       topDanmakuCtrl: true,
       topQuality: true,
       topSpeed: true,
-      topSubtitle: ctx.subtitleInTopDefault,
+      topSubtitle: halfTopSub,
       topAspect: false,
       topCast: !ctx.isCleanStyle || ctx.isCasting,
       bottomMergedDanmaku: false,
       bottomSendDmOnly: false,
       bottomQuality: false,
       bottomSpeed: false,
-      bottomSubtitle: false,
+      bottomSubtitle: halfBottomSub,
       bottomAspect: false,
       bottomCast: false,
-      useTwoRowBottomBar: ctx.canSwitchEpisode
+      useTwoRowBottomBar: ctx.canSwitchEpisode || halfBottomSub
     };
   }
 

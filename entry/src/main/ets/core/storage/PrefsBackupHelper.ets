@@ -277,6 +277,7 @@ export function buildFilterRulesBundleJson(cfg: AppSettings, blockedMids: number
   bundle['dafeiyuWords'] = cfg.dafeiyuWords as Object;
   bundle['dafeiyuNames'] = cfg.dafeiyuNames as Object;
   bundle['dafeiyuShowCount'] = cfg.dafeiyuShowCount as Object;
+  bundle['accountBlockSyncMode'] = cfg.accountBlockSyncMode as Object;
   bundle['danmakuBlockedWords'] = cfg.danmakuBlockedWords as Object;
   bundle['blockedMids'] = blockedMids as Object;
   bundle['upRemarks'] = cfg.upRemarks as Object;
@@ -406,6 +407,9 @@ export function applyImportedFilterRulesToSettings(raw: string, cfg: AppSettings
     }
     if (typeof obj['dafeiyuShowCount'] === 'boolean') {
       cfg.dafeiyuShowCount = obj['dafeiyuShowCount'] as boolean;
+    }
+    if (typeof obj['accountBlockSyncMode'] === 'string') {
+      cfg.accountBlockSyncMode = (obj['accountBlockSyncMode'] as string) === 'ask' ? 'ask' : 'local_only';
     }
     if (Array.isArray(obj['danmakuBlockedWords'])) {
       cfg.danmakuBlockedWords = obj['danmakuBlockedWords'] as string[];

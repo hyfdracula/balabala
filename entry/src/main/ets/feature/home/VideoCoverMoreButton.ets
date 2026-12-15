@@ -8,6 +8,7 @@ import { Tokens } from '../../common/Tokens';
 import { StoryRouteParam, UpSpaceRouteParam, VideoCardItem } from '../../common/Types';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
+import { BlockUserCoordinator } from '../../core/filter/BlockUserCoordinator';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoNotInterestedReason, applyVideoNotInterested } from './VideoCardLayoutHelper';
 
@@ -82,8 +83,11 @@ export struct VideoCoverMoreButton {
       return;
     }
     if (this.item.ownerMid > 0) {
-      PrefsStore.addLocalBlockedUp(this.item.ownerMid, this.item.ownerName);
-      Toast.ok('已加入本地无限黑名单：「' + this.item.ownerName + '」');
+      BlockUserCoordinator.requestBlockUser({
+        mid: this.item.ownerMid,
+        uname: this.item.ownerName,
+        reSrc: 14
+      });
     }
   }
 

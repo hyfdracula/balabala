@@ -3,7 +3,18 @@ import { FloatingBarSpec } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
+import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
+import {
+  DYN_SWIPE_DAMPED,
+  DYN_SWIPE_DIRECT,
+  DYN_SWIPE_FOLLOW,
+  DynamicSwipeMode,
+  dynamicSwipeModeShortLabel,
+  dynamicSwipeModeSubtitle,
+  dynamicSwipeModeToastFeedback,
+  normalizeDynamicSwipeMode
+} from '../dynamic/DynamicSwipePolicy';
 import { DafeiyuRuleEngine } from '../../core/filter/DafeiyuRuleEngine';
 import {
   normalizeSubReplySortMode,
@@ -54,6 +65,24 @@ const COMMENT_FOLD_OPTS: PickOption[] = [
   { id: '10', label: '10 行折叠', desc: '超过 10 行显示「展开全文」' }
 ];
 
+const DYN_SWIPE_MODE_OPTS: PickOption[] = [
+  {
+    id: DYN_SWIPE_DIRECT,
+    label: '去阻尼直接切换（默认）',
+    desc: '1:1 轻滑过阈值立即切换至相邻 UP，无需松手确认，保留边界提示'
+  },
+  {
+    id: DYN_SWIPE_DAMPED,
+    label: '阻尼预览与松手切换',
+    desc: '保留弹性阻尼与边缘「上一位/下一位」液态玻璃浮标，松手切换、拉回取消'
+  },
+  {
+    id: DYN_SWIPE_FOLLOW,
+    label: '卡片跟手接续滑动（官方风格）',
+    desc: '相邻 UP 动态卡片左右紧贴接续，1:1 随手指连续滑动，松手自动吸附或回弹'
+  }
+];
+
 function findOpt(opts: PickOption[], id: string): string {
   for (let i = 0; i < opts.length; i++) {
     if (opts[i].id === id) {
@@ -83,7 +112,7 @@ export struct SettingsDynCommentPage {
 
   @State private cfg: AppSettings = PrefsStore.settings();
   @State private sheetOpen: boolean = false;
-  @State private sheetKind: string = ''; // 'dynKws' | 'replyKws' | 'minLevel' | 'subSort' | 'cmtSort' | 'foldLines'
+  @State private sheetKind: string = ''; // 'dynSwipeMode' | 'dynKws' | 'replyKws' | 'minLevel' | 'subSort' | 'cmtSort' | 'foldLines'
   @State private kwDraft: string = '';
   @State private highlightAnchor: string = '';
 
@@ -191,9 +220,29 @@ export struct SettingsDynCommentPage {
     Haptics.soft();
   }
 
+  private activeDynSwipeMode(): DynamicSwipeMode {
+    return normalizeDynamicSwipeMode(this.cfg.dynSwipeMode, this.cfg.dynSwipeDirectSwitch);
+  }
+
   @Builder
   dynCommentSheet() {
-    if (this.sheetKind === 'minLevel') {
+    if (this.sheetKind === 'dynSwipeMode') {
+      OptionSheetContent({
+        title: '动态左右滑切换 UP 方式',
+        options: DYN_SWIPE_MODE_OPTS,
+        selectedId: this.activeDynSwipeMode(),
+        onPick: (id: string) => {
+          const nextMode: DynamicSwipeMode = normalizeDynamicSwipeMode(id, true);
+          this.save((c: AppSettings) => {
+            c.dynSwipeMode = nextMode;
+            c.dynSwipeDirectSwitch = nextMode === DYN_SWIPE_DIRECT;
+          });
+          this.sheetOpen = false;
+          Toast.info(dynamicSwipeModeToastFeedback(nextMode));
+        }
+      })
+        .id('settings_dyn_swipe_mode_sheet')
+    } else if (this.sheetKind === 'minLevel') {
       OptionSheetContent({
         title: '评论用户最低等级',
         options: REPLY_LEVEL_OPTS,
@@ -329,12 +378,14 @@ export struct SettingsDynCommentPage {
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.dynShowUpBar = v; }); }
                 })
                 SettingsDivider()
-                SettingsToggleRow({
-                  title: '动态左右滑直接切换 UP',
-                  subtitle: '开启后去阻尼并滑过阈值直接切换；关闭则保留阻尼预览浮标与松手切换（拉回可取消）',
-                  isOn: this.cfg.dynSwipeDirectSwitch,
-                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.dynSwipeDirectSwitch = v; }); }
+                SettingsLinkRow({
+                  title: '动态左右滑切换 UP 方式',
+                  subtitle: dynamicSwipeModeSubtitle(this.activeDynSwipeMode()),
+                  valueText: dynamicSwipeModeShortLabel(this.activeDynSwipeMode()),
+                  showArrow: true,
+                  onTap: () => { this.openSheet('dynSwipeMode'); }
                 })
+                  .id('settings_dyn_swipe_mode_row')
                 SettingsDivider()
                 SettingsToggleRow({
                   title: '屏蔽带货动态',

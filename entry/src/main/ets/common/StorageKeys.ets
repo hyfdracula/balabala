@@ -100,4 +100,7 @@ export class StorageKeys {
   static readonly MINE_SHORTCUTS_KEY: string = 'mineShortcutsKey';
   static readonly BRIGHTNESS_HAPTICS: string = 'brightnessHaptics';
   static readonly SPEED_LOCK_HINT_MODE: string = 'speedLockHintMode';
+  static readonly DYN_SWIPE_MODE: string = 'dynSwipeMode';
+  static readonly PLAYER_ACTION_BAR_KEY: string = 'playerActionBarKey';
+  static readonly PLAYER_SUBTITLE_BTN_TAP_MODE: string = 'playerSubtitleBtnTapMode';
 }

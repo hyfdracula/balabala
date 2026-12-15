@@ -11,13 +11,27 @@ import {
   RelationsRouteParam,
   UpSpaceRouteParam
 } from '../../common/Types';
-import { BiliUserApi, RelationActionResult, RelationsPageResult } from '../../core/api/BiliUserApi';
+import {
+  AccountBlacklistActionResult,
+  AccountBlacklistPageResult,
+  BiliUserApi,
+  RelationActionResult,
+  RelationsPageResult
+} from '../../core/api/BiliUserApi';
+import { BlockUserCoordinator } from '../../core/filter/BlockUserCoordinator';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
+import { makeSettingsAnchorParam } from '../settings/SettingsRegistry';
 
 const REL_TABS: SegmentOption[] = [
   { id: 'following', label: '关注' },
   { id: 'follower', label: '粉丝' }
+];
+
+const REL_TABS_SELF: SegmentOption[] = [
+  { id: 'following', label: '关注' },
+  { id: 'follower', label: '粉丝' },
+  { id: 'blacklist', label: '黑名单' }
 ];
 
 /** 关注 / 粉丝关系管理页（含完整关注分组 CRUD 与 UP 主分组分配，对齐 PiliNara） */
@@ -30,6 +44,7 @@ export struct RelationsPage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accountBlacklistTick') @Watch('onAccountBlacklistTick') accountBlacklistTick: number = 0;
 
   @State private mode: string = 'following';
   @State private list: RelationUserItem[] = [];
@@ -50,13 +65,28 @@ export struct RelationsPage {
   @State private actionBusyMid: number = 0;
   private pageNum: number = 1;
   private loadSeq: number = 0;
+  private lastBlacklistTick: number = -1;
 
   aboutToAppear(): void {
-    this.mode = this.param.mode === 'follower' ? 'follower' : 'following';
+    if (this.param.mode === 'blacklist' && this.isSelfAccount()) {
+      this.mode = 'blacklist';
+    } else {
+      this.mode = this.param.mode === 'follower' ? 'follower' : 'following';
+    }
     if (this.isSelfAccount()) {
       void this.loadGroups();
     }
     void this.load(true);
+  }
+
+  private onAccountBlacklistTick(): void {
+    if (this.accountBlacklistTick === this.lastBlacklistTick) {
+      return;
+    }
+    this.lastBlacklistTick = this.accountBlacklistTick;
+    if (this.mode === 'blacklist' && this.isSelfAccount()) {
+      void this.load(true);
+    }
   }
 
   private isSelfAccount(): boolean {
@@ -65,8 +95,11 @@ export struct RelationsPage {
   }
 
   private resolvedPageTitle(): string {
+    if (this.mode === 'blacklist' && this.isSelfAccount()) {
+      return '账号黑名单';
+    }
     const raw: string = this.param.title.trim();
-    if (raw === '' || raw === '我的关注' || raw === '我的粉丝') {
+    if (raw === '' || raw === '我的关注' || raw === '我的粉丝' || raw === '账号黑名单') {
       return this.isSelfAccount()
         ? (this.mode === 'follower' ? '我的粉丝' : '我的关注')
         : (this.mode === 'follower' ? '粉丝列表' : '关注列表');
@@ -113,9 +146,32 @@ export struct RelationsPage {
     }
     const targetMid: number = this.param.mid > 0 ? this.param.mid : BiliHttp.cookieMid();
     const usingGroup: boolean = this.mode === 'following' && this.activeTagId >= 0 && this.isSelfAccount();
-    const res: RelationsPageResult = usingGroup
-      ? await BiliUserApi.fetchFollowGroupUsers(this.activeTagId, this.pageNum)
-      : await BiliUserApi.fetchRelations(targetMid, this.mode, this.pageNum);
+    let res: RelationsPageResult;
+    if (this.mode === 'blacklist' && this.isSelfAccount()) {
+      const blRes: AccountBlacklistPageResult = await BiliUserApi.fetchAccountBlacklist(this.pageNum, 50);
+      const mapped: RelationUserItem[] = [];
+      for (let i = 0; i < blRes.items.length; i++) {
+        mapped.push({
+          mid: blRes.items[i].mid,
+          uname: blRes.items[i].uname,
+          face: blRes.items[i].face,
+          sign: blRes.items[i].sign,
+          isFollowed: false,
+          isMutual: false
+        });
+      }
+      res = {
+        items: mapped,
+        total: blRes.total,
+        hasMore: blRes.hasMore,
+        ok: blRes.ok,
+        message: blRes.message
+      };
+    } else {
+      res = usingGroup
+        ? await BiliUserApi.fetchFollowGroupUsers(this.activeTagId, this.pageNum)
+        : await BiliUserApi.fetchRelations(targetMid, this.mode, this.pageNum);
+    }
     if (seq !== this.loadSeq) {
       return;
     }
@@ -372,6 +428,35 @@ export struct RelationsPage {
     }
   }
 
+  private executeBlockUserFromRelations(u: RelationUserItem): void {
+    BlockUserCoordinator.confirmSyncToAccountBlacklist(
+      u.mid,
+      u.uname,
+      11,
+      (accountBlocked: boolean, res: AccountBlacklistActionResult) => {
+        if (accountBlocked && res.ok) {
+          this.removeUserFromList(u.mid);
+          if (this.isSelfAccount()) {
+            void this.loadGroups();
+          }
+          AppStorage.setOrCreate('authRefreshTick', Date.now());
+        }
+      }
+    );
+  }
+
+  private executeUnblockUserFromBlacklist(u: RelationUserItem): void {
+    BlockUserCoordinator.confirmRemoveFromAccountBlacklist(
+      u.mid,
+      u.uname,
+      (stillAccountBlocked: boolean, _stillLocalBlocked: boolean, res: AccountBlacklistActionResult) => {
+        if (!stillAccountBlocked && res.ok) {
+          this.removeUserFromList(u.mid);
+        }
+      }
+    );
+  }
+
   private handleFollowPillClick(u: RelationUserItem): void {
     if (!BiliHttp.hasLoginCookie()) {
       Toast.info('请先登录');
@@ -501,6 +586,28 @@ export struct RelationsPage {
             })
         }
 
+        if (this.isSelfAccount() && this.mode !== 'blacklist') {
+          Text('拉黑该用户（同步 B 站账号）')
+            .id('relations_manage_block_btn')
+            .fontSize(Tokens.fsBody)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.err)
+            .textAlign(TextAlign.Center)
+            .width('100%')
+            .padding({ top: 12, bottom: 12 })
+            .borderRadius(Tokens.rMd)
+            .backgroundColor(Tokens.surface2)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+            .onClick(() => {
+              const target: RelationUserItem | null = this.manageTarget;
+              this.manageSheetOpen = false;
+              if (target !== null) {
+                Haptics.warn();
+                this.executeBlockUserFromRelations(target);
+              }
+            })
+        }
+
         Text('查看 TA 的空间')
           .fontSize(Tokens.fsBody)
           .fontColor(Tokens.fg)
@@ -594,7 +701,7 @@ export struct RelationsPage {
 
         Row() {
           SlidingSegment({
-            options: REL_TABS,
+            options: this.isSelfAccount() ? REL_TABS_SELF : REL_TABS,
             selected: this.mode,
             compact: true,
             onSelect: (id: string) => {
@@ -615,6 +722,19 @@ export struct RelationsPage {
               .onClick(() => {
                 Haptics.tap();
                 this.createGroupOpen = true;
+              })
+          } else if (this.mode === 'blacklist' && this.isSelfAccount()) {
+            Text('同步设置')
+              .id('relations_blacklist_settings_btn')
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.accent)
+              .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accentSoft)
+              .onClick(() => {
+                Haptics.tap();
+                this.stack.pushPathByName('settings_blacklist', makeSettingsAnchorParam('bl_account'));
               })
           }
         }
@@ -687,10 +807,12 @@ export struct RelationsPage {
           .justifyContent(FlexAlign.Center)
         } else if (this.list.length === 0) {
           EmptyStateView({
-            symbol: $r('sys.symbol.person_2'),
+            symbol: this.mode === 'blacklist' ? $r('sys.symbol.nosign') : $r('sys.symbol.person_2'),
             title: this.emptyHint !== ''
               ? this.emptyHint
-              : (this.mode === 'follower' ? '暂无粉丝数据或已设隐私' : '暂无关注列表')
+              : (this.mode === 'blacklist'
+                ? 'B 站账号黑名单为空'
+                : (this.mode === 'follower' ? '暂无粉丝数据或已设隐私' : '暂无关注列表'))
           })
         } else {
           List({ space: 10 }) {
@@ -727,57 +849,73 @@ export struct RelationsPage {
                     .alignItems(HorizontalAlign.Start)
 
                     Row({ space: 6 }) {
-                      if (this.mode === 'following' && this.isSelfAccount() && this.groups.length > 0 && u.isFollowed) {
-                        Text('分组')
-                          .fontSize(11)
-                          .fontColor(Tokens.accent)
-                          .padding({ left: 9, right: 9, top: 5, bottom: 5 })
-                          .borderRadius(Tokens.rPill)
-                          .backgroundColor(Tokens.accentSoft)
-                          .flexShrink(0)
-                          .onClick(() => {
-                            Haptics.tap();
-                            this.assignTarget = u;
-                            this.assignSheetOpen = true;
-                          })
-                      }
-
-                      Row({ space: 3 }) {
-                        Text(u.isFollowed
-                          ? (u.isMutual ? '已互粉' : '已关注')
-                          : (this.mode === 'follower' && this.isSelfAccount() ? '回关' : '+ 关注'))
-                          .fontSize(Tokens.fsCaption)
-                          .fontWeight(FontWeight.Medium)
-                          .fontColor(u.isFollowed ? Tokens.dim : Tokens.accentInk)
-                        if (u.isFollowed && this.isSelfAccount()) {
-                          SymbolGlyph($r('sys.symbol.chevron_down'))
-                            .fontSize(10)
-                            .fontColor([Tokens.dim2])
-                        }
-                      }
-                      .padding({ left: 11, right: (u.isFollowed && this.isSelfAccount()) ? 9 : 11, top: 6, bottom: 6 })
-                      .borderRadius(Tokens.rPill)
-                      .backgroundColor(u.isFollowed ? Tokens.surface2 : Tokens.accent)
-                      .opacity(this.actionBusyMid === u.mid ? 0.55 : 1)
-                      .alignItems(VerticalAlign.Center)
-                      .flexShrink(0)
-                      .onClick(() => {
-                        this.handleFollowPillClick(u);
-                      })
-
-                      if (this.mode === 'follower' && this.isSelfAccount()) {
-                        Text('移除')
+                      if (this.mode === 'blacklist' && this.isSelfAccount()) {
+                        Text('移出黑名单')
+                          .id('relations_unblock_btn_' + u.mid)
                           .fontSize(Tokens.fsCaption)
                           .fontWeight(FontWeight.Medium)
                           .fontColor(Tokens.err)
-                          .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                          .padding({ left: 11, right: 11, top: 6, bottom: 6 })
                           .borderRadius(Tokens.rPill)
                           .backgroundColor(Tokens.surface2)
-                          .opacity(this.actionBusyMid === u.mid ? 0.55 : 1)
                           .flexShrink(0)
+                          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                           .onClick(() => {
-                            this.openManageSheet(u);
+                            this.executeUnblockUserFromBlacklist(u);
                           })
+                      } else {
+                        if (this.mode === 'following' && this.isSelfAccount() && this.groups.length > 0 && u.isFollowed) {
+                          Text('分组')
+                            .fontSize(11)
+                            .fontColor(Tokens.accent)
+                            .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+                            .borderRadius(Tokens.rPill)
+                            .backgroundColor(Tokens.accentSoft)
+                            .flexShrink(0)
+                            .onClick(() => {
+                              Haptics.tap();
+                              this.assignTarget = u;
+                              this.assignSheetOpen = true;
+                            })
+                        }
+
+                        Row({ space: 3 }) {
+                          Text(u.isFollowed
+                            ? (u.isMutual ? '已互粉' : '已关注')
+                            : (this.mode === 'follower' && this.isSelfAccount() ? '回关' : '+ 关注'))
+                            .fontSize(Tokens.fsCaption)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(u.isFollowed ? Tokens.dim : Tokens.accentInk)
+                          if (u.isFollowed && this.isSelfAccount()) {
+                            SymbolGlyph($r('sys.symbol.chevron_down'))
+                              .fontSize(10)
+                              .fontColor([Tokens.dim2])
+                          }
+                        }
+                        .padding({ left: 11, right: (u.isFollowed && this.isSelfAccount()) ? 9 : 11, top: 6, bottom: 6 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor(u.isFollowed ? Tokens.surface2 : Tokens.accent)
+                        .opacity(this.actionBusyMid === u.mid ? 0.55 : 1)
+                        .alignItems(VerticalAlign.Center)
+                        .flexShrink(0)
+                        .onClick(() => {
+                          this.handleFollowPillClick(u);
+                        })
+
+                        if (this.mode === 'follower' && this.isSelfAccount()) {
+                          Text('移除')
+                            .fontSize(Tokens.fsCaption)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(Tokens.err)
+                            .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                            .borderRadius(Tokens.rPill)
+                            .backgroundColor(Tokens.surface2)
+                            .opacity(this.actionBusyMid === u.mid ? 0.55 : 1)
+                            .flexShrink(0)
+                            .onClick(() => {
+                              this.openManageSheet(u);
+                            })
+                        }
                       }
                     }
                     .alignItems(VerticalAlign.Center)

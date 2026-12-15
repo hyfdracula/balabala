@@ -361,11 +361,11 @@ export struct ArticleDetailPage {
     return AiCommentGuard.shouldFold(c, this.aiCommentFilterMode, this.aiCommentThreshold, this.isAiUnfolded(c.rpid));
   }
 
-  private blockArticleAiCommentUser(c: CommentItem): void {
+  private blockArticleAiCommentUser(c: CommentItem, forceAsk: boolean = false): void {
     this.threadCtrl.blockAiCommentUser(c, this.commentOid, this.commentType, (mid: number) => {
       this.comments = AiCommentGuard.removeMidFromList(this.comments, mid);
       this.subReplies = AiCommentGuard.removeMidFromList(this.subReplies, mid);
-    });
+    }, forceAsk);
   }
 
   private batchBlockArticleAiMids(mids: number[]): void {
@@ -1285,8 +1285,31 @@ export struct ArticleDetailPage {
                       this.subReplyTarget = c;
                     })
 
-                    if (BiliVideoApi.canDeleteComment(c, this.authorMid)) {
+                    if ((c.mid > 0 && c.mid !== BiliHttp.cookieMid()) ||
+                      BiliVideoApi.canDeleteComment(c, this.authorMid)) {
                       Blank()
+                    }
+
+                    if (c.mid > 0 && c.mid !== BiliHttp.cookieMid()) {
+                      Stack({ alignContent: Alignment.Center }) {
+                        SymbolGlyph($r('sys.symbol.nosign'))
+                          .fontSize(13.5)
+                          .fontColor([Tokens.dim2])
+                      }
+                      .id('article_sub_comment_block_btn_' + c.rpid)
+                      .accessibilityText('拉黑该用户')
+                      .constraintSize({ minWidth: 30, minHeight: 36 })
+                      .padding({ top: 7, bottom: 7, left: 6, right: 6 })
+                      .borderRadius(Tokens.rSm)
+                      .flexShrink(0)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                      .onClick(() => {
+                        Haptics.tap();
+                        this.blockArticleAiCommentUser(c, true);
+                      })
+                    }
+
+                    if (BiliVideoApi.canDeleteComment(c, this.authorMid)) {
                       Row({ space: 3 }) {
                         SymbolGlyph($r('sys.symbol.trash'))
                           .fontSize(13)
@@ -1853,8 +1876,29 @@ export struct ArticleDetailPage {
                             })
                           }
 
-                          if (BiliVideoApi.canDeleteComment(c, this.authorMid)) {
+                          if ((c.mid > 0 && c.mid !== BiliHttp.cookieMid()) ||
+                            BiliVideoApi.canDeleteComment(c, this.authorMid)) {
                             Blank()
+                          }
+
+                          if (c.mid > 0 && c.mid !== BiliHttp.cookieMid()) {
+                            Stack({ alignContent: Alignment.Center }) {
+                              SymbolGlyph($r('sys.symbol.nosign'))
+                                .fontSize(13)
+                                .fontColor([Tokens.dim2])
+                            }
+                            .id('article_comment_block_btn_' + c.rpid)
+                            .accessibilityText('拉黑该用户')
+                            .constraintSize({ minWidth: 28, minHeight: 28 })
+                            .padding({ top: 4, bottom: 2, left: 6, right: 4 })
+                            .flexShrink(0)
+                            .onClick(() => {
+                              Haptics.tap();
+                              this.blockArticleAiCommentUser(c, true);
+                            })
+                          }
+
+                          if (BiliVideoApi.canDeleteComment(c, this.authorMid)) {
                             Row({ space: 2 }) {
                               SymbolGlyph($r('sys.symbol.trash'))
                                 .fontSize(12)

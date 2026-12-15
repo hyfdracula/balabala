@@ -33,8 +33,10 @@ import {
   VideoCardItem
 } from '../../common/Types';
 import {
+  AccountBlacklistActionResult,
   BiliUserApi,
   DynamicFeedPage,
+  RelationActionResult,
   SeasonSubscribeResult,
   UpArticleItem,
   UpArticlesPage,
@@ -42,8 +44,16 @@ import {
   UpCollectionsPage,
   UpCollectionVideosPage,
   UpSpaceInfo,
-  UpVideosPage
+  UpVideosPage,
+  UserRelationStatusResult
 } from '../../core/api/BiliUserApi';
+import {
+  AccountBlacklistChangeEvent,
+  decodeBlacklistChange,
+  sharedAccountBlacklistCache
+} from '../../core/api/AccountBlacklistHelper';
+import { BlockUserCoordinator } from '../../core/filter/BlockUserCoordinator';
+import { makeSettingsAnchorParam } from '../settings/SettingsRegistry';
 import { BiliVideoApi, VideoRelationState } from '../../core/api/BiliVideoApi';
 import {
   SeasonFavChangeEvent,
@@ -124,6 +134,7 @@ export struct UpSpacePage {
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
   @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
   @StorageLink('seasonFavTick') @Watch('onSeasonFavTick') seasonFavTick: number = 0;
+  @StorageLink('accountBlacklistTick') @Watch('onAccountBlacklistTick') accountBlacklistTick: number = 0;
   @StorageLink('audioActive') audioActive: boolean = false;
   @StorageLink('audioPlayerSheetOpen') audioPlayerSheetOpen: boolean = false;
   @StorageLink('audioMiniRightMode') audioMiniRightMode: boolean = false;
@@ -199,6 +210,8 @@ export struct UpSpacePage {
   // 关系与本地管理状态
   @State private followed: boolean = false;
   @State private blocked: boolean = false;
+  @State private accountBlocked: boolean = false;
+  @State private blockSheetOpen: boolean = false;
   @State private whitelisted: boolean = false;
   @State private localRemark: string = '';
   @State private remarkSheetOpen: boolean = false;
@@ -339,6 +352,7 @@ export struct UpSpacePage {
     this.pageDisposed = false;
     SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg);
     this.blocked = PrefsStore.isBlockedUp(this.param.mid);
+    this.syncCachedAccountBlockState();
     this.whitelisted = PrefsStore.isWhitelistedUp(this.param.mid);
     this.localRemark = PrefsStore.getUpRemark(this.param.mid);
     this.replaceNameOn = PrefsStore.settings().remarkReplaceName;
@@ -474,11 +488,30 @@ export struct UpSpacePage {
     const res = await Promise.all([
       BiliUserApi.fetchUpSpaceInfo(this.param.mid),
       BiliUserApi.fetchUpVideosPage(this.param.mid, 1, this.sortBy, this.searchKeyword, 0),
-      BiliUserApi.fetchUpCollectionsPage(this.param.mid, 1, 20)
+      BiliUserApi.fetchUpCollectionsPage(this.param.mid, 1, 20),
+      this.canManageAccountBlock()
+        ? BiliUserApi.fetchUserRelationStatus(this.param.mid)
+        : Promise.resolve({
+          ok: false, mid: this.param.mid, attribute: 0, isFollowed: false, isMutual: false, isBlacklisted: false
+        } as UserRelationStatusResult)
     ]);
+    if (this.pageDisposed) {
+      return;
+    }
     this.info = res[0];
     if (res[0] !== null) {
       this.followed = res[0].isFollowed;
+    }
+    const relStatus: UserRelationStatusResult = res[3];
+    if (relStatus.ok) {
+      this.accountBlocked = relStatus.isBlacklisted;
+      if (relStatus.isBlacklisted) {
+        this.followed = false;
+      } else if (relStatus.isFollowed) {
+        this.followed = true;
+      }
+    } else {
+      this.syncCachedAccountBlockState();
     }
     if (colSeq === this.collectionsReqSeq) {
       const cPage: UpCollectionsPage = res[2];
@@ -1631,14 +1664,53 @@ export struct UpSpacePage {
     }
   }
 
+  private isSelfSpace(): boolean {
+    const myMid: number = BiliHttp.cookieMid();
+    return myMid > 0 && this.param.mid > 0 && myMid === this.param.mid;
+  }
+
+  private canManageAccountBlock(): boolean {
+    return BiliHttp.hasLoginCookie() && this.param.mid > 0 && !this.isSelfSpace();
+  }
+
+  private syncCachedAccountBlockState(): void {
+    const myMid: number = BiliHttp.cookieMid();
+    if (myMid > 0 && this.param.mid > 0 && myMid !== this.param.mid) {
+      const cached: boolean | undefined = sharedAccountBlacklistCache.getCachedState(myMid, this.param.mid);
+      if (cached !== undefined) {
+        this.accountBlocked = cached;
+        if (cached) {
+          this.followed = false;
+        }
+      }
+    }
+  }
+
+  private onAccountBlacklistTick(): void {
+    this.blocked = PrefsStore.isBlockedUp(this.param.mid);
+    const rawEvt: string = AppStorage.get<string>('accountBlacklistEvent') ?? '';
+    const evt: AccountBlacklistChangeEvent | null = decodeBlacklistChange(rawEvt);
+    if (evt !== null && evt.mid === this.param.mid) {
+      this.accountBlocked = evt.blocked;
+      if (evt.blocked) {
+        this.followed = false;
+      }
+    } else {
+      this.syncCachedAccountBlockState();
+    }
+  }
+
   private toggleFollow(): void {
     if (!BiliHttp.hasLoginCookie()) {
       Toast.info('请先登录 B 站账号');
       return;
     }
     const next: boolean = !this.followed;
-    void BiliUserApi.modifyRelation(this.param.mid, next).then((ok: boolean) => {
-      if (ok) {
+    void BiliUserApi.modifyRelationDetailed(this.param.mid, next ? 1 : 2, 11).then((res: RelationActionResult) => {
+      if (this.pageDisposed) {
+        return;
+      }
+      if (res.ok) {
         this.followed = next;
         if (next) {
           Haptics.success();
@@ -1648,7 +1720,7 @@ export struct UpSpacePage {
           Toast.info('已取消关注');
         }
       } else {
-        Toast.err('操作失败');
+        Toast.err(res.message !== '' ? res.message : '操作失败');
       }
     });
   }
@@ -1669,7 +1741,7 @@ export struct UpSpacePage {
     return PrefsStore.formatUpName(this.param.mid, this.rawUpName());
   }
 
-  private toggleBlock(): void {
+  private toggleLocalBlockOnly(): void {
     if (this.param.mid <= 0) {
       return;
     }
@@ -1677,13 +1749,204 @@ export struct UpSpacePage {
       PrefsStore.removeLocalBlockedUp(this.param.mid);
       this.blocked = false;
       Haptics.soft();
-      Toast.ok('已取消屏蔽该 UP 主');
+      Toast.ok(this.accountBlocked ? '已取消本地屏蔽（B 站账号黑名单仍生效）' : '已取消屏蔽该 UP 主');
     } else {
       PrefsStore.addLocalBlockedUp(this.param.mid, this.rawUpName());
       this.blocked = true;
       Haptics.warn();
       Toast.ok('已加入本地无限黑名单，全站自动屏蔽');
     }
+  }
+
+  private openBlockManageSheet(): void {
+    if (this.param.mid <= 0 || this.isSelfSpace()) {
+      return;
+    }
+    this.blocked = PrefsStore.isBlockedUp(this.param.mid);
+    this.syncCachedAccountBlockState();
+    Haptics.tap();
+    this.blockSheetOpen = true;
+  }
+
+  private triggerAccountBlockSync(): void {
+    this.blockSheetOpen = false;
+    BlockUserCoordinator.confirmSyncToAccountBlacklist(
+      this.param.mid,
+      this.rawUpName(),
+      11,
+      (accountBlocked: boolean, res: AccountBlacklistActionResult) => {
+        if (this.pageDisposed) {
+          return;
+        }
+        this.accountBlocked = accountBlocked;
+        this.blocked = PrefsStore.isBlockedUp(this.param.mid);
+        if (accountBlocked && res.ok) {
+          this.followed = false;
+          AppStorage.setOrCreate('authRefreshTick', Date.now());
+        }
+      }
+    );
+  }
+
+  private triggerAccountUnblock(): void {
+    this.blockSheetOpen = false;
+    BlockUserCoordinator.confirmRemoveFromAccountBlacklist(
+      this.param.mid,
+      this.rawUpName(),
+      (stillAccountBlocked: boolean, stillLocalBlocked: boolean, _res: AccountBlacklistActionResult) => {
+        if (this.pageDisposed) {
+          return;
+        }
+        this.accountBlocked = stillAccountBlocked;
+        this.blocked = stillLocalBlocked;
+      }
+    );
+  }
+
+  @Builder
+  blockManageSheetBuilder() {
+    Column({ space: 12 }) {
+      Row({ space: 8 }) {
+        SymbolGlyph($r('sys.symbol.nosign'))
+          .fontSize(17)
+          .fontColor([this.accountBlocked || this.blocked ? Tokens.err : Tokens.accent])
+        Text('拉黑与屏蔽管理')
+          .fontSize(Tokens.fsSection)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(Tokens.fg)
+          .layoutWeight(1)
+        Text(this.rawUpName())
+          .fontSize(Tokens.fsCaption)
+          .fontColor(Tokens.dim2)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .constraintSize({ maxWidth: 140 })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      // 1. 本地无限屏蔽（仅本设备生效）
+      Row({ space: 10 }) {
+        Column({ space: 3 }) {
+          Text('本地无限屏蔽（仅本设备）')
+            .fontSize(Tokens.fsBody)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.fg)
+          Text('不占 B 站黑名单限额，不取消关注；立即在首页、动态、评论与搜索隐藏该用户')
+            .fontSize(11)
+            .fontColor(Tokens.dim2)
+            .lineHeight(16)
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+
+        Text(this.blocked ? '已屏蔽' : '加入本地')
+          .id('up_space_local_block_btn')
+          .fontSize(Tokens.fsCaption)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.blocked ? Tokens.err : Tokens.fg)
+          .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(this.blocked ? Tokens.surface3 : Tokens.surface)
+          .flexShrink(0)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+          .onClick(() => {
+            this.toggleLocalBlockOnly();
+          })
+      }
+      .width('100%')
+      .padding(12)
+      .borderRadius(Tokens.rMd)
+      .backgroundColor(Tokens.surface2)
+      .alignItems(VerticalAlign.Center)
+
+      // 2. B 站账号黑名单（全端同步）
+      Column({ space: 8 }) {
+        Row({ space: 10 }) {
+          Column({ space: 3 }) {
+            Text('B 站账号黑名单（全端同步）')
+              .fontSize(Tokens.fsBody)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.fg)
+            Text(this.accountBlocked
+              ? '当前已在你的 B 站账号黑名单中，官方客户端等全端均生效'
+              : '同步后将在官方全端生效，自动取关并移除对方粉丝关系（受 B 站上限限制）')
+              .fontSize(11)
+              .fontColor(this.accountBlocked ? Tokens.err : Tokens.dim2)
+              .lineHeight(16)
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+        }
+        .width('100%')
+
+        if (!BiliHttp.hasLoginCookie()) {
+          Text('登录后可同步拉黑到 B 站账号黑名单')
+            .fontSize(Tokens.fsCaption)
+            .fontColor(Tokens.dim2)
+            .width('100%')
+        } else if (this.accountBlocked) {
+          Text('移出 B 站账号黑名单')
+            .id('up_space_account_unblock_btn')
+            .fontSize(Tokens.fsBody)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.accent)
+            .textAlign(TextAlign.Center)
+            .width('100%')
+            .padding({ top: 10, bottom: 10 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.accentSoft)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+            .onClick(() => {
+              this.triggerAccountUnblock();
+            })
+        } else {
+          Text('同步拉黑到 B 站账号')
+            .id('up_space_account_block_btn')
+            .fontSize(Tokens.fsBody)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#FFFFFF')
+            .textAlign(TextAlign.Center)
+            .width('100%')
+            .padding({ top: 10, bottom: 10 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.err)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+            .onClick(() => {
+              this.triggerAccountBlockSync();
+            })
+        }
+      }
+      .width('100%')
+      .padding(12)
+      .borderRadius(Tokens.rMd)
+      .backgroundColor(Tokens.surface2)
+
+      Row({ space: 6 }) {
+        Text('管理黑白名单与同步设置')
+          .fontSize(Tokens.fsFoot)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.accent)
+          .layoutWeight(1)
+        SymbolGlyph($r('sys.symbol.chevron_right'))
+          .fontSize(12)
+          .fontColor([Tokens.accent])
+      }
+      .id('up_space_blacklist_settings_btn')
+      .width('100%')
+      .padding({ left: 12, right: 10, top: 10, bottom: 10 })
+      .borderRadius(Tokens.rMd)
+      .backgroundColor(Tokens.accentSoft)
+      .alignItems(VerticalAlign.Center)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+      .onClick(() => {
+        Haptics.tap();
+        this.blockSheetOpen = false;
+        this.stack.pushPathByName('settings_blacklist', makeSettingsAnchorParam('bl_account'));
+      })
+    }
+    .width('100%')
+    .padding({ left: 18, right: 18, top: 10, bottom: this.bottomInset + 22 })
   }
 
   private toggleWhitelist(): void {
@@ -4180,19 +4443,28 @@ export struct UpSpacePage {
             this.toggleWhitelist();
           })
 
-          Text(this.blocked ? '已屏蔽' : '屏蔽')
-            .fontSize(11.5)
-            .maxFontScale(1.18)
-            .maxLines(1)
-            .fontColor(this.blocked ? Tokens.err : Tokens.dim)
+          if (!this.isSelfSpace()) {
+            Row({ space: 4 }) {
+              SymbolGlyph($r('sys.symbol.nosign'))
+                .fontSize(12)
+                .maxFontScale(1.15)
+                .fontColor([(this.accountBlocked || this.blocked) ? Tokens.err : Tokens.dim])
+              Text(this.accountBlocked ? '已拉黑(B站)' : (this.blocked ? '已屏蔽(本地)' : '拉黑'))
+                .fontSize(11.5)
+                .maxFontScale(1.18)
+                .maxLines(1)
+                .fontColor((this.accountBlocked || this.blocked) ? Tokens.err : Tokens.dim)
+            }
+            .id('up_space_block_btn')
             .padding({ left: 10, right: 10, top: 5, bottom: 5 })
             .margin({ bottom: 4 })
             .borderRadius(Tokens.rPill)
             .backgroundColor(Tokens.surface2)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
             .onClick(() => {
-              this.toggleBlock();
+              this.openBlockManageSheet();
             })
+          }
         }
         .width('100%')
 
@@ -4467,6 +4739,12 @@ export struct UpSpacePage {
           .bindSheet($$this.remarkSheetOpen, this.remarkSheetBuilder(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
             this.remarkSheetOpen = false;
           }))
+        Row()
+          .width(0)
+          .height(0)
+          .bindSheet($$this.blockSheetOpen, this.blockManageSheetBuilder(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.blockSheetOpen = false;
+          }))
       }
       .width('100%')
       .height('100%')
@@ -4481,6 +4759,8 @@ export struct UpSpacePage {
     .backgroundColor(Tokens.bg)
     .onShown(() => {
       SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg);
+      this.blocked = PrefsStore.isBlockedUp(this.param.mid);
+      this.syncCachedAccountBlockState();
     })
     .onBackPressed(() => {
       const openImg: string | undefined = AppStorage.get<string>('bigImg');

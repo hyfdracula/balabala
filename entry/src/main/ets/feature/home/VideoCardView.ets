@@ -14,6 +14,7 @@ import { BiliHttp } from '../../core/net/BiliHttp';
 import { avToBv } from '../../core/net/Md5';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
+import { BlockUserCoordinator } from '../../core/filter/BlockUserCoordinator';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoDetailPreview } from './VideoDetailPreviewHost';
 import { VideoNotInterestedReason, applyVideoNotInterested, isPortraitVideoCard } from './VideoCardLayoutHelper';
@@ -399,8 +400,11 @@ export struct VideoCardView {
       return;
     }
     if (this.item.ownerMid > 0) {
-      PrefsStore.addLocalBlockedUp(this.item.ownerMid, this.item.ownerName);
-      Toast.ok('已加入本地无限黑名单：「' + this.item.ownerName + '」');
+      BlockUserCoordinator.requestBlockUser({
+        mid: this.item.ownerMid,
+        uname: this.item.ownerName,
+        reSrc: 14
+      });
     }
   }
 

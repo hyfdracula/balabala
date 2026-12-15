@@ -22,6 +22,7 @@ import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
@@ -41,10 +42,27 @@ import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { computeDynamicFilterSignature, HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
+import { BlockUserCoordinator } from '../../core/filter/BlockUserCoordinator';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { setDockHidden, setShellTabScrolled, setTopBarHidden, TopBarScrollTracker } from '../shell/ShellTopBar';
 import { DynBucketEntry, DynamicFeedCard, DynamicLayoutCalc, DynMasonryLayout } from './DynamicCardView';
+import {
+  computeFollowNeighborOffsetX,
+  computeFollowNeighborTopY,
+  computeFollowPreviewItemLimit,
+  DYN_SWIPE_DAMPED,
+  DYN_SWIPE_DIRECT,
+  DYN_SWIPE_FOLLOW,
+  DynamicSwipeDragEval,
+  DynamicSwipeMode,
+  DynamicSwipeReleaseDecision,
+  evaluateDynamicSwipeDrag,
+  evaluateDynamicSwipeRelease,
+  normalizeDynamicSwipeMode,
+  resolveDynamicSwipeTarget,
+  resolveFollowPageStrideVp
+} from './DynamicSwipePolicy';
 
 interface DynFeedCacheEntry {
   items: DynamicFeedItem[];
@@ -83,6 +101,7 @@ export struct DynamicTabPage {
   @StorageLink('dynLayout') @Watch('onExternalDynLayout') dynLayout: string = '';
   @StorageLink('dynShowUpBar') dynShowUpBar: boolean = true;
   @StorageLink('dynSwipeDirectSwitch') dynSwipeDirectSwitch: boolean = PrefsStore.settings().dynSwipeDirectSwitch;
+  @StorageLink(StorageKeys.DYN_SWIPE_MODE) @Watch('onDynSwipeModeChange') dynSwipeMode: string = PrefsStore.settings().dynSwipeMode;
   @StorageLink('topBarAutoHide') topBarAutoHide: boolean = false;
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
@@ -128,6 +147,15 @@ export struct DynamicTabPage {
   @State private dragActive: boolean = false;
   @State private dragDirection: number = 0; // 1 = 左滑切下一位 UP，-1 = 右滑切上一位 UP
   @State private dragArmed: boolean = false;
+  @State private followNeighborIdx: number = -1;
+  @State private followNeighborDir: number = 0; // 1 = 右侧相邻 UP（下一位），-1 = 左侧相邻 UP（上一位）
+  @State private followNeighborMid: number = -1;
+  @State private followNeighborTopY: number = 0;
+  @State private followNeighborLoading: boolean = false;
+  @State private followNeighborError: string = '';
+  @State private followNeighborItems: DynamicFeedItem[] = [];
+  @State private followNeighborBuckets: DynBucketEntry[][] = [];
+  @State private followSnapping: boolean = false;
 
   // 动态评论浮层
   @State private commentSheetOpen: boolean = false;
@@ -179,6 +207,13 @@ export struct DynamicTabPage {
   private hdrTimer: number = -1;
   private layoutScrollTimer: number = -1;
   private upCenterTimer: number = -1;
+  private followSnapTimer: number = -1;
+  private followAnimGen: number = 0;
+  private followSnapTargetIdx: number = -1;
+  private feedStackWidthVp: number = 0;
+  private feedStackTopY: number = 0;
+  private prefetchEpoch: number = 0;
+  private prefetchInFlight: Map<string, Promise<DynamicFeedPage | null>> = new Map<string, Promise<DynamicFeedPage | null>>();
   private lastAppliedWinW: number = 390;
   private pendingWinWidthSync: boolean = false;
   private readonly swipePreviewBarModifier: CommonModifier = new CommonModifier().clip(false).hitTestBehavior(HitTestMode.None);
@@ -564,6 +599,7 @@ export struct DynamicTabPage {
     }
     this.pendingWinWidthSync = false;
     this.lastAppliedWinW = this.winWidthVp;
+    this.resetDragVisualState();
     this.recomputeLayout(true, false);
     if (this.selectedUpIdx > 0) {
       this.centerSelectedUp(this.selectedUpIdx, false, 36);
@@ -574,8 +610,28 @@ export struct DynamicTabPage {
     const eff: string = resolveEffectiveDynLayout(this.dynLayout, this.winWidthVp);
     const cols: number = resolveDynamicColumns(this.winWidthVp, eff);
     if (eff !== this.layoutMode || cols !== this.resolvedCols) {
+      this.resetDragVisualState();
       this.recomputeLayout(true, true);
     }
+  }
+
+  private onDynSwipeModeChange(): void {
+    this.resetDragVisualState();
+  }
+
+  private activeDynSwipeMode(): DynamicSwipeMode {
+    return normalizeDynamicSwipeMode(this.dynSwipeMode, this.dynSwipeDirectSwitch);
+  }
+
+  private followPageStrideVp(): number {
+    return resolveFollowPageStrideVp(this.feedStackWidthVp, this.winWidthVp);
+  }
+
+  private followStackMinHeightVp(): number {
+    const vh: number = this.scrollViewportH > 160 ? this.scrollViewportH : 760;
+    const stackTop: number = this.feedStackTopY > 0 ? this.feedStackTopY : this.estimateHeaderOffsetVp();
+    const bottomReserve: number = this.bottomInset + Tokens.dockReserve + 28;
+    return Math.max(320, vh - stackTop - bottomReserve);
   }
 
   private onCycleLayoutTick(): void {
@@ -585,6 +641,7 @@ export struct DynamicTabPage {
   }
 
   private cycleLayoutQuick(): void {
+    this.resetDragVisualState();
     const curEff: string = resolveEffectiveDynLayout(this.dynLayout, this.winWidthVp);
     const nextLayout: string = nextDynLayout(curEff);
     // 先完成本页布局切换与滚动锚定，再回写 AppStorage/持久化，避免 @Watch 重复触发
@@ -659,7 +716,36 @@ export struct DynamicTabPage {
     );
   }
 
+  private clearFeedCache(): void {
+    this.feedCache.clear();
+    this.prefetchInFlight.clear();
+    this.prefetchEpoch += 1;
+  }
+
+  private clearFollowSnapTimer(): void {
+    if (this.followSnapTimer >= 0) {
+      clearTimeout(this.followSnapTimer);
+      this.followSnapTimer = -1;
+    }
+  }
+
+  private clearFollowNeighborState(): void {
+    this.clearFollowSnapTimer();
+    this.followSnapping = false;
+    this.followSnapTargetIdx = -1;
+    this.followNeighborIdx = -1;
+    this.followNeighborDir = 0;
+    this.followNeighborMid = -1;
+    this.followNeighborTopY = 0;
+    this.followNeighborLoading = false;
+    this.followNeighborError = '';
+    this.followNeighborItems = [];
+    this.followNeighborBuckets = [];
+  }
+
   private resetDragVisualState(): void {
+    this.followAnimGen += 1;
+    this.clearFollowNeighborState();
     this.dragActive = false;
     this.dragArmed = false;
     this.dragCommittedInGesture = false;
@@ -670,7 +756,7 @@ export struct DynamicTabPage {
   }
 
   private isSwipeClickBlocked(): boolean {
-    return this.dragActive || this.dragCommittedInGesture || (Date.now() - this.lastHorizSwipeEndAt) < 220;
+    return this.dragActive || this.followSnapping || this.dragCommittedInGesture || (Date.now() - this.lastHorizSwipeEndAt) < 220;
   }
 
   private markHorizBarTouch(ev: TouchEvent): void {
@@ -684,26 +770,12 @@ export struct DynamicTabPage {
     }
   }
 
-  private swipeCommitThresholdVp(): number {
-    return Math.min(82, Math.max(54, this.winWidthVp * 0.17));
-  }
-
-  private directSwipeCommitThresholdVp(): number {
-    return Math.min(54, Math.max(34, this.winWidthVp * 0.11));
-  }
-
   private targetIndexForDragDir(dir: number): number {
-    if (dir > 0) {
-      return this.selectedUpIdx < this.upList.length ? (this.selectedUpIdx + 1) : -1;
-    }
-    if (dir < 0) {
-      return this.selectedUpIdx > 0 ? (this.selectedUpIdx - 1) : -1;
-    }
-    return -1;
+    return resolveDynamicSwipeTarget(this.selectedUpIdx, this.upList.length, dir);
   }
 
   private dragPaneOpacity(): number {
-    if (!this.dragActive || this.dynSwipeDirectSwitch) {
+    if (!this.dragActive || this.activeDynSwipeMode() !== DYN_SWIPE_DAMPED) {
       return 1;
     }
     const targetIdx: number = this.targetIndexForDragDir(this.dragDirection);
@@ -711,6 +783,242 @@ export struct DynamicTabPage {
       return 1;
     }
     return Math.max(0.74, 1 - Math.abs(this.dragOffsetX) / 480);
+  }
+
+  private setFollowNeighborPreviewItems(items: DynamicFeedItem[]): void {
+    const limit: number = computeFollowPreviewItemLimit(this.resolvedCols);
+    const sliced: DynamicFeedItem[] = items.length > limit ? items.slice(0, limit) : items.slice();
+    this.followNeighborItems = sliced;
+    if (sliced.length === 0) {
+      this.followNeighborBuckets = [];
+      return;
+    }
+    const masonry: DynMasonryLayout = DynamicLayoutCalc.distribute(
+      sliced,
+      this.resolvedCols,
+      this.layoutMode,
+      this.cardWidthVp
+    );
+    this.followNeighborBuckets = masonry.buckets;
+  }
+
+  private prefetchUpFeedForKey(
+    targetIdx: number,
+    targetMid: number,
+    targetType: string
+  ): Promise<DynamicFeedPage | null> {
+    const cacheKey: string = this.feedCacheKey(targetMid, targetType);
+    const existing: Promise<DynamicFeedPage | null> | undefined = this.prefetchInFlight.get(cacheKey);
+    if (existing !== undefined) {
+      return existing;
+    }
+    const epoch: number = this.prefetchEpoch;
+    const targetUp: DynamicUpItem | null = targetIdx > 0 && (targetIdx - 1) < this.upList.length
+      ? this.upList[targetIdx - 1]
+      : null;
+    const task: Promise<DynamicFeedPage | null> = BiliUserApi.fetchDynamicFeed(
+      targetMid,
+      targetType,
+      '',
+      1,
+      targetUp !== null ? targetUp.uname : '',
+      targetUp !== null ? targetUp.face : ''
+    ).then((page: DynamicFeedPage) => {
+      if (this.pageDisposed || epoch !== this.prefetchEpoch) {
+        return null;
+      }
+      const resolvedPageNum: number = (page.pageNum !== undefined && page.pageNum >= 1) ? page.pageNum : 1;
+      if (page.error === '' || page.filteredAll === true) {
+        this.saveFeedToCache(targetMid, targetType, page.items, page.offset, page.hasMore, resolvedPageNum);
+      }
+      if (this.followNeighborIdx === targetIdx && this.followNeighborMid === targetMid) {
+        this.followNeighborLoading = false;
+        this.followNeighborError = page.filteredAll === true ? '' : page.error;
+        this.setFollowNeighborPreviewItems(page.items);
+      }
+      return page;
+    }).catch(() => {
+      if (!this.pageDisposed && this.followNeighborIdx === targetIdx && this.followNeighborMid === targetMid) {
+        this.followNeighborLoading = false;
+      }
+      return null;
+    }).finally(() => {
+      if (this.prefetchInFlight.get(cacheKey) === task) {
+        this.prefetchInFlight.delete(cacheKey);
+      }
+    });
+    this.prefetchInFlight.set(cacheKey, task);
+    return task;
+  }
+
+  private prepareFollowNeighbor(targetIdx: number, dir: number, shouldPrefetch: boolean): void {
+    const targetMid: number = targetIdx === 0
+      ? 0
+      : ((targetIdx - 1) < this.upList.length ? this.upList[targetIdx - 1].mid : -1);
+    if (targetMid < 0) {
+      return;
+    }
+    const targetType: string = targetMid > 0 ? 'all' : this.filterType;
+    const cacheKey: string = this.feedCacheKey(targetMid, targetType);
+    const cached: DynFeedCacheEntry | undefined = this.feedCache.get(cacheKey);
+    const sameNeighbor: boolean = this.followNeighborIdx === targetIdx &&
+      this.followNeighborDir === dir &&
+      this.followNeighborMid === targetMid;
+
+    if (!sameNeighbor) {
+      this.followNeighborIdx = targetIdx;
+      this.followNeighborDir = dir;
+      this.followNeighborMid = targetMid;
+      this.followNeighborError = '';
+      if (cached !== undefined && cached.items.length > 0) {
+        this.followNeighborLoading = false;
+        this.setFollowNeighborPreviewItems(cached.items);
+      } else {
+        this.followNeighborItems = [];
+        this.followNeighborBuckets = [];
+        this.followNeighborLoading = true;
+      }
+    }
+
+    const cacheFresh: boolean = cached !== undefined && cached.items.length > 0 && (Date.now() - cached.savedAt) < 120000;
+    if (shouldPrefetch && !cacheFresh && BiliHttp.hasLoginCookie()) {
+      void this.prefetchUpFeedForKey(targetIdx, targetMid, targetType);
+    }
+  }
+
+  private commitFollowSwitch(nextIdx: number): void {
+    const total: number = this.upList.length + 1;
+    if (nextIdx < 0 || nextIdx >= total || nextIdx === this.selectedUpIdx) {
+      this.dragOffsetX = 0;
+      this.dragDirection = 0;
+      this.clearFollowNeighborState();
+      return;
+    }
+    this.saveCurrentFeedToCache();
+    const nextMid: number = nextIdx === 0 ? 0 : this.upList[nextIdx - 1].mid;
+    if (nextIdx > 0 && this.upList[nextIdx - 1].hasUpdate && this.readUpMids.indexOf(nextMid) < 0) {
+      this.readUpMids = this.readUpMids.concat([nextMid]);
+    }
+    const nextType: string = nextMid > 0 ? 'all' : this.filterType;
+    const cacheKey: string = this.feedCacheKey(nextMid, nextType);
+    const cached: DynFeedCacheEntry | undefined = this.feedCache.get(cacheKey);
+    const cacheFresh: boolean = cached !== undefined && cached.items.length > 0 && (Date.now() - cached.savedAt) < 120000;
+    const reqSeq: number = ++this.feedReqSeq;
+
+    // 卡片跟手接续滑入到位后零过渡原地落盘（不改 feedPaneKey，杜绝二次 horizontalSlide 跳闪）
+    this.dragActive = false;
+    this.dragArmed = false;
+    this.dragDirection = 0;
+    this.dragOffsetX = 0;
+    this.exitingDragX = 0;
+    this.clearFollowNeighborState();
+    this.selectedUpIdx = nextIdx;
+    this.selectedMid = nextMid;
+    this.errorMsg = '';
+    this.refreshing = false;
+    this.loadingMore = false;
+    if (cacheFresh && cached !== undefined) {
+      this.loading = false;
+      this.nextOffset = cached.offset;
+      this.hasMore = cached.hasMore;
+      this.pageNum = cached.pageNum;
+      this.setDynamicItems(cached.items.slice());
+    } else {
+      this.loading = true;
+      this.nextOffset = '';
+      this.hasMore = false;
+      this.pageNum = 1;
+      this.setDynamicItems([]);
+    }
+
+    this.centerSelectedUp(nextIdx, true);
+    this.syncTopBarState();
+    this.topBarTracker.reset(0);
+    setTopBarHidden(false);
+    setDockHidden(false);
+    try {
+      this.scroller.scrollTo({ xOffset: 0, yOffset: 0, animation: false });
+    } catch (_e) {
+      this.scroller.scrollEdge(Edge.Top);
+    }
+    this.syncMasonryWindows(0, true);
+    if (this.upHasMore && !this.loadingMoreUps && nextIdx >= Math.max(1, this.upList.length - 3)) {
+      void this.loadMoreUps();
+    }
+    if (!cacheFresh) {
+      const inflight: Promise<DynamicFeedPage | null> | undefined = this.prefetchInFlight.get(cacheKey);
+      if (inflight !== undefined) {
+        void inflight.then((page: DynamicFeedPage | null) => {
+          if (this.pageDisposed || reqSeq !== this.feedReqSeq || this.selectedMid !== nextMid ||
+            (nextMid === 0 && this.filterType !== nextType)) {
+            return;
+          }
+          if (page !== null) {
+            this.loading = false;
+            this.refreshing = false;
+            this.loadingMore = false;
+            const resolvedPageNum: number = (page.pageNum !== undefined && page.pageNum >= 1) ? page.pageNum : 1;
+            this.nextOffset = page.offset;
+            this.hasMore = page.hasMore;
+            this.pageNum = resolvedPageNum;
+            this.errorMsg = page.filteredAll === true ? '' : page.error;
+            this.setDynamicItems(page.items);
+          } else {
+            void this.loadFeed(true);
+          }
+        });
+      } else {
+        void this.loadFeed(true);
+      }
+    }
+  }
+
+  private runFollowSnapAnimation(targetOffsetX: number, commitTargetIdx: number, baseSnapDurMs: number): void {
+    this.clearFollowSnapTimer();
+    const gen: number = ++this.followAnimGen;
+    this.followSnapping = true;
+    this.followSnapTargetIdx = commitTargetIdx;
+    if (commitTargetIdx >= 0) {
+      Haptics.tick();
+      this.centerSelectedUp(commitTargetIdx, true);
+    }
+    const finalize = (): void => {
+      if (this.pageDisposed || gen !== this.followAnimGen) {
+        return;
+      }
+      this.clearFollowSnapTimer();
+      if (commitTargetIdx >= 0) {
+        this.commitFollowSwitch(commitTargetIdx);
+      } else {
+        this.dragOffsetX = 0;
+        this.dragDirection = 0;
+        this.clearFollowNeighborState();
+      }
+    };
+    if (commitTargetIdx < 0 && Math.abs(this.dragOffsetX - targetOffsetX) < 0.5) {
+      finalize();
+      return;
+    }
+    const scaledDur: number = Motion.scaleDuration(baseSnapDurMs, undefined, 110);
+    try {
+      this.getUIContext().animateTo({
+        duration: scaledDur,
+        curve: Motion.smoothDecel,
+        expectedFrameRateRange: Motion.highPriorityFrameRate(),
+        onFinish: () => {
+          finalize();
+        }
+      }, () => {
+        this.dragOffsetX = targetOffsetX;
+      });
+    } catch (_e) {
+      finalize();
+      return;
+    }
+    this.followSnapTimer = setTimeout(() => {
+      this.followSnapTimer = -1;
+      finalize();
+    }, scaledDur + 90);
   }
 
   private canJudgeHorizUpSwipe(event: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult {
@@ -745,9 +1053,36 @@ export struct DynamicTabPage {
     if (!this.loggedIn || this.upList.length === 0 || this.horizBarTouchActive || this.commentSheetOpen || this.composeSheetOpen) {
       return;
     }
+    if (this.followSnapping) {
+      // 连续快滑中断上一轮吸附动画：立刻同步落盘目标 UP，确保连滑不丢手势
+      const pendingTarget: number = this.followSnapTargetIdx;
+      this.followAnimGen += 1;
+      this.clearFollowSnapTimer();
+      if (pendingTarget >= 0 && pendingTarget !== this.selectedUpIdx) {
+        this.commitFollowSwitch(pendingTarget);
+      } else {
+        this.dragOffsetX = 0;
+        this.dragDirection = 0;
+        this.clearFollowNeighborState();
+      }
+    }
     this.dragCommittedInGesture = false;
     this.dragActive = true;
     this.dragArmed = false;
+    if (this.activeDynSwipeMode() === DYN_SWIPE_FOLLOW) {
+      let curScrollY: number = 0;
+      try {
+        const off = this.scroller.currentOffset();
+        curScrollY = off !== undefined && Number.isFinite(off.yOffset) ? off.yOffset : 0;
+      } catch (_e) {
+      }
+      const stackY: number = this.feedStackTopY > 0 ? this.feedStackTopY : this.estimateHeaderOffsetVp();
+      this.followNeighborTopY = computeFollowNeighborTopY(
+        curScrollY,
+        FloatingBarSpec.contentTopPad(this.topInset, false),
+        stackY
+      );
+    }
     this.lastRawDragX = Number.isFinite(ev.offsetX) ? ev.offsetX : 0;
     this.updateHorizSwipeDrag(this.lastRawDragX);
   }
@@ -758,51 +1093,52 @@ export struct DynamicTabPage {
     }
     const safeX: number = Number.isFinite(rawX) ? rawX : 0;
     this.lastRawDragX = safeX;
-    if (Math.abs(safeX) < 3) {
-      this.dragDirection = 0;
-      this.dragOffsetX = 0;
+    const mode: DynamicSwipeMode = this.activeDynSwipeMode();
+    const evalRes: DynamicSwipeDragEval = evaluateDynamicSwipeDrag(
+      mode,
+      safeX,
+      this.selectedUpIdx,
+      this.upList.length,
+      this.followPageStrideVp(),
+      this.upHasMore,
+      this.loadingMoreUps
+    );
+    if (evalRes.shouldLoadMoreUps) {
+      void this.loadMoreUps();
+    }
+    this.dragDirection = evalRes.dragDirection;
+    this.dragOffsetX = evalRes.dragOffsetX;
+
+    if (evalRes.shouldCommitImmediately && evalRes.targetIdx >= 0) {
       this.dragArmed = false;
+      this.dragCommittedInGesture = true;
+      this.dragActive = false;
+      this.dragDirection = 0;
+      this.lastHorizSwipeEndAt = Date.now();
+      this.selectUpIndex(evalRes.targetIdx, evalRes.commitFromDragX);
       return;
     }
-    const dir: number = safeX < 0 ? 1 : -1;
-    this.dragDirection = dir;
-    const targetIdx: number = this.targetIndexForDragDir(dir);
-    if (targetIdx >= 0) {
-      const absX: number = Math.abs(safeX);
-      if (dir > 0 && this.upHasMore && !this.loadingMoreUps && targetIdx >= Math.max(1, this.upList.length - 3)) {
-        void this.loadMoreUps();
-      }
-      if (this.dynSwipeDirectSwitch) {
-        // 去阻尼直接切换：1:1 跟手平移，达到阈值即刻切换至目标 UP 主（无需等待松手，单次手势只触发一次）
-        this.dragOffsetX = safeX;
-        this.dragArmed = false;
-        if (absX >= this.directSwipeCommitThresholdVp()) {
-          const curDragX: number = Math.max(-96, Math.min(96, safeX));
-          this.dragCommittedInGesture = true;
-          this.dragActive = false;
-          this.dragDirection = 0;
-          this.lastHorizSwipeEndAt = Date.now();
-          this.selectUpIndex(targetIdx, curDragX);
-        }
-        return;
-      }
-      const damped: number = absX <= 120
-        ? (absX * 0.78)
-        : (93.6 + Math.min(64, (absX - 120) * 0.34));
-      this.dragOffsetX = safeX < 0 ? -damped : damped;
-      const armedNow: boolean = absX >= this.swipeCommitThresholdVp();
-      if (armedNow !== this.dragArmed) {
-        this.dragArmed = armedNow;
-        if (armedNow) {
-          Haptics.soft();
-        }
-      }
-    } else {
-      const rubber: number = Math.min(this.dynSwipeDirectSwitch ? 28 : 34, Math.abs(safeX) * 0.22);
-      this.dragOffsetX = safeX < 0 ? -rubber : rubber;
+
+    if (mode === DYN_SWIPE_FOLLOW) {
       this.dragArmed = false;
-      if (dir > 0 && this.upHasMore && !this.loadingMoreUps) {
-        void this.loadMoreUps();
+      if (evalRes.showNeighborPane && evalRes.targetIdx >= 0 && evalRes.dragDirection !== 0) {
+        this.prepareFollowNeighbor(evalRes.targetIdx, evalRes.dragDirection, evalRes.shouldPrefetchTarget);
+      } else if (this.followNeighborIdx >= 0) {
+        this.followNeighborIdx = -1;
+        this.followNeighborDir = 0;
+        this.followNeighborMid = -1;
+        this.followNeighborLoading = false;
+        this.followNeighborError = '';
+        this.followNeighborItems = [];
+        this.followNeighborBuckets = [];
+      }
+      return;
+    }
+
+    if (evalRes.armed !== this.dragArmed) {
+      this.dragArmed = evalRes.armed;
+      if (evalRes.armed) {
+        Haptics.soft();
       }
     }
   }
@@ -824,19 +1160,32 @@ export struct DynamicTabPage {
     this.dragArmed = false;
     this.lastHorizSwipeEndAt = Date.now();
 
-    const dir: number = rawX < -4 ? 1 : (rawX > 4 ? -1 : prevDir);
-    const targetIdx: number = this.targetIndexForDragDir(dir);
-    const reversedFlick: boolean = (dir > 0 && vx > 260) || (dir < 0 && vx < -260);
-    const commitDist: number = this.dynSwipeDirectSwitch ? this.directSwipeCommitThresholdVp() : this.swipeCommitThresholdVp();
-    const distHit: boolean = Math.abs(rawX) >= commitDist && !reversedFlick;
-    const minFlickVx: number = this.dynSwipeDirectSwitch ? 260 : 300;
-    const minFlickDist: number = this.dynSwipeDirectSwitch ? 16 : 20;
-    const sameDirFlick: boolean = (dir > 0 && vx <= -minFlickVx && rawX <= -minFlickDist) ||
-      (dir < 0 && vx >= minFlickVx && rawX >= minFlickDist);
+    const mode: DynamicSwipeMode = this.activeDynSwipeMode();
+    const decision: DynamicSwipeReleaseDecision = evaluateDynamicSwipeRelease(
+      mode,
+      rawX,
+      vx,
+      curDragX,
+      prevDir,
+      this.selectedUpIdx,
+      this.upList.length,
+      this.followPageStrideVp(),
+      ev === null
+    );
 
-    if (ev !== null && targetIdx >= 0 && (distHit || sameDirFlick)) {
+    if (mode === DYN_SWIPE_FOLLOW) {
+      if (decision.commit && decision.targetIdx >= 0) {
+        this.prepareFollowNeighbor(decision.targetIdx, decision.dir, true);
+        this.runFollowSnapAnimation(decision.finalDragOffsetX, decision.targetIdx, decision.snapDurationMs);
+      } else {
+        this.runFollowSnapAnimation(0, -1, decision.snapDurationMs);
+      }
+      return;
+    }
+
+    if (decision.commit && decision.targetIdx >= 0) {
       this.dragDirection = 0;
-      this.selectUpIndex(targetIdx, Math.max(-96, Math.min(96, curDragX)));
+      this.selectUpIndex(decision.targetIdx, decision.legacyFromDragX);
       return;
     }
 
@@ -853,6 +1202,7 @@ export struct DynamicTabPage {
 
   private onExternalFilterType(): void {
     if (this.syncedFilterType !== '' && this.syncedFilterType !== this.filterType) {
+      this.resetDragVisualState();
       this.saveCurrentFeedToCache();
       this.filterType = this.syncedFilterType;
       this.topBarTracker.reset(0);
@@ -991,7 +1341,7 @@ export struct DynamicTabPage {
   }
 
   private onAuthRefresh(): void {
-    this.feedCache.clear();
+    this.clearFeedCache();
     this.resetDragVisualState();
     this.loggedIn = BiliHttp.hasLoginCookie();
     void this.initLoad();
@@ -1004,7 +1354,7 @@ export struct DynamicTabPage {
       this.topBarTracker.reset(0);
       setTopBarHidden(false);
       setDockHidden(false);
-      this.feedCache.clear();
+      this.clearFeedCache();
       this.resetDragVisualState();
       this.feedReqSeq += 1;
       this.liveUps = [];
@@ -1049,7 +1399,7 @@ export struct DynamicTabPage {
       this.refreshing = false;
       return;
     }
-    this.feedCache.clear();
+    this.clearFeedCache();
     this.portalLoading = true;
     try {
       const pair = await Promise.all([
@@ -1169,6 +1519,19 @@ export struct DynamicTabPage {
     }
   }
 
+  private selectUpByMid(mid: number): void {
+    if (mid <= 0) {
+      this.selectUpIndex(0);
+      return;
+    }
+    for (let i = 0; i < this.upList.length; i++) {
+      if (this.upList[i].mid === mid) {
+        this.selectUpIndex(i + 1);
+        return;
+      }
+    }
+  }
+
   /** 带方向性弹簧视差过渡、会话内缓存秒切与顶部选中自动居中的 UP 主切换 */
   private selectUpIndex(nextIdx: number, fromDragX: number = 0): void {
     const total: number = this.upList.length + 1;
@@ -1203,6 +1566,8 @@ export struct DynamicTabPage {
     const cached: DynFeedCacheEntry | undefined = this.feedCache.get(cacheKey);
     const cacheFresh: boolean = cached !== undefined && cached.items.length > 0 && (Date.now() - cached.savedAt) < 120000;
 
+    this.followAnimGen += 1;
+    this.clearFollowNeighborState();
     this.dragActive = false;
     this.dragArmed = false;
     this.dragDirection = 0;
@@ -1428,7 +1793,7 @@ export struct DynamicTabPage {
     const nextDynSig: string = this.computeDynFilterSig(cfg);
     if (nextDynSig !== this.lastDynFilterSig) {
       this.lastDynFilterSig = nextDynSig;
-      this.feedCache.clear();
+      this.clearFeedCache();
       if (this.loggedIn) {
         void this.loadFeed(true);
       }
@@ -1466,18 +1831,25 @@ export struct DynamicTabPage {
     return AiCommentGuard.shouldFold(c, this.aiCommentFilterMode, this.aiCommentThreshold, this.isAiUnfolded(c.rpid));
   }
 
-  private blockDynTabAiCommentUser(c: CommentItem): void {
+  private blockDynTabAiCommentUser(c: CommentItem, forceAsk: boolean = false): void {
     if (c.mid <= 0) {
       return;
     }
-    PrefsStore.addLocalBlockedUp(c.mid, c.uname);
-    if (this.commentTarget !== null) {
-      const oid: string = this.commentTarget.commentOid !== '' ? this.commentTarget.commentOid : this.commentTarget.id;
-      const ctype: number = this.commentTarget.commentType > 0 ? this.commentTarget.commentType : 17;
-      AiCommentGuard.notifyBlockedMidsInScope(oid, ctype, [c.mid]);
-    }
-    this.comments = AiCommentGuard.removeMidFromList(this.comments, c.mid);
-    Toast.ok('已拉黑该用户并移除评论');
+    BlockUserCoordinator.requestBlockUser({
+      mid: c.mid,
+      uname: c.uname,
+      reSrc: 15,
+      forceAsk: forceAsk,
+      localSuccessToast: '已拉黑该用户并移除评论',
+      onLocalApplied: () => {
+        if (this.commentTarget !== null) {
+          const oid: string = this.commentTarget.commentOid !== '' ? this.commentTarget.commentOid : this.commentTarget.id;
+          const ctype: number = this.commentTarget.commentType > 0 ? this.commentTarget.commentType : 17;
+          AiCommentGuard.notifyBlockedMidsInScope(oid, ctype, [c.mid]);
+        }
+        this.comments = AiCommentGuard.removeMidFromList(this.comments, c.mid);
+      }
+    });
   }
 
   private batchBlockDynTabAiMids(mids: number[]): void {
@@ -1597,7 +1969,7 @@ export struct DynamicTabPage {
         this.composePics = [];
         this.composeEmoteOpen = false;
         this.composeRepostTarget = null;
-        this.feedCache.clear();
+        this.clearFeedCache();
         void this.loadFeed(true);
       } else {
         Toast.err(this.composeRepostTarget !== null ? '转发失败，请检查登录状态' : '发布失败，请检查登录状态');
@@ -1998,37 +2370,58 @@ export struct DynamicTabPage {
                       keyPrefix: 'dtab_ci_' + c.rpid
                     })
                   }
-                  if (BiliVideoApi.canDeleteComment(c, this.commentTarget !== null ? this.commentTarget.authorMid : 0)) {
-                    Row() {
+                  if ((c.mid > 0 && c.mid !== BiliHttp.cookieMid()) ||
+                    BiliVideoApi.canDeleteComment(c, this.commentTarget !== null ? this.commentTarget.authorMid : 0)) {
+                    Row({ space: 6 }) {
                       Blank()
-                      Row({ space: 2 }) {
-                        SymbolGlyph($r('sys.symbol.trash'))
-                          .fontSize(12)
-                          .fontColor([Tokens.dim2])
-                        Text('删除')
-                          .fontSize(11)
-                          .fontColor(Tokens.dim2)
+                      if (c.mid > 0 && c.mid !== BiliHttp.cookieMid()) {
+                        Row({ space: 2 }) {
+                          SymbolGlyph($r('sys.symbol.nosign'))
+                            .fontSize(12)
+                            .fontColor([Tokens.dim2])
+                          Text('拉黑')
+                            .fontSize(11)
+                            .fontColor(Tokens.dim2)
+                        }
+                        .id('dyntab_comment_block_btn_' + c.rpid)
+                        .padding({ top: 3, bottom: 2, left: 6, right: 2 })
+                        .alignItems(VerticalAlign.Center)
+                        .onClick(() => {
+                          Haptics.tap();
+                          this.blockDynTabAiCommentUser(c, true);
+                        })
                       }
-                      .padding({ top: 3, bottom: 2, left: 6, right: 2 })
-                      .alignItems(VerticalAlign.Center)
-                      .onClick(() => {
-                        Haptics.tap();
-                        AppCtx.confirm('删除评论', '确定要删除这条评论吗？删除后无法恢复。', '删除', () => {
-                          const oid: string = c.oid !== '' ? c.oid : (this.commentTarget !== null ? this.commentTarget.commentOid : '');
-                          const ctype: number = c.type > 0 ? c.type : (this.commentTarget !== null ? this.commentTarget.commentType : 17);
-                          void BiliVideoApi.deleteComment(oid, ctype, c.rpid).then((ok: boolean) => {
-                            if (ok) {
-                              this.comments = this.comments.filter((it: CommentItem) => it.rpid !== c.rpid);
-                              Haptics.success();
-                              Toast.ok('已删除评论');
-                            } else {
-                              Toast.err(BiliVideoApi.lastCommentError !== '' ? BiliVideoApi.lastCommentError : '删除评论失败');
-                            }
-                          });
-                        }, true);
-                      })
+                      if (BiliVideoApi.canDeleteComment(c, this.commentTarget !== null ? this.commentTarget.authorMid : 0)) {
+                        Row({ space: 2 }) {
+                          SymbolGlyph($r('sys.symbol.trash'))
+                            .fontSize(12)
+                            .fontColor([Tokens.dim2])
+                          Text('删除')
+                            .fontSize(11)
+                            .fontColor(Tokens.dim2)
+                        }
+                        .padding({ top: 3, bottom: 2, left: 6, right: 2 })
+                        .alignItems(VerticalAlign.Center)
+                        .onClick(() => {
+                          Haptics.tap();
+                          AppCtx.confirm('删除评论', '确定要删除这条评论吗？删除后无法恢复。', '删除', () => {
+                            const oid: string = c.oid !== '' ? c.oid : (this.commentTarget !== null ? this.commentTarget.commentOid : '');
+                            const ctype: number = c.type > 0 ? c.type : (this.commentTarget !== null ? this.commentTarget.commentType : 17);
+                            void BiliVideoApi.deleteComment(oid, ctype, c.rpid).then((ok: boolean) => {
+                              if (ok) {
+                                this.comments = this.comments.filter((it: CommentItem) => it.rpid !== c.rpid);
+                                Haptics.success();
+                                Toast.ok('已删除评论');
+                              } else {
+                                Toast.err(BiliVideoApi.lastCommentError !== '' ? BiliVideoApi.lastCommentError : '删除评论失败');
+                              }
+                            });
+                          }, true);
+                        })
+                      }
                     }
                     .width('100%')
+                    .alignItems(VerticalAlign.Center)
                   }
                 }
                 .layoutWeight(1)
@@ -2196,7 +2589,6 @@ export struct DynamicTabPage {
               },
               isSwipeClickBlocked: () => this.isSwipeClickBlocked()
             })
-              .reuseId('dyn_feed_card_' + this.layoutMode)
           }
           .width('100%')
           .onAreaChange((_o: Area, n: Area) => {
@@ -2218,10 +2610,10 @@ export struct DynamicTabPage {
   }
 
   @Builder
-  selectedUpLiveBanner() {
-    if (this.selectedUpIdx > 0 && (this.selectedUpIdx - 1) < this.upList.length &&
-      this.upList[this.selectedUpIdx - 1].isLive === true &&
-      (this.upList[this.selectedUpIdx - 1].roomId ?? 0) > 0) {
+  upLiveBannerFor(upIdx: number, previewOnly: boolean) {
+    if (upIdx > 0 && (upIdx - 1) < this.upList.length &&
+      this.upList[upIdx - 1].isLive === true &&
+      (this.upList[upIdx - 1].roomId ?? 0) > 0) {
       Row({ space: 8 }) {
         Row()
           .width(7)
@@ -2232,9 +2624,9 @@ export struct DynamicTabPage {
           .fontSize(Tokens.fsCaption)
           .fontWeight(FontWeight.Bold)
           .fontColor(Tokens.accent)
-        Text((this.upList[this.selectedUpIdx - 1].liveTitle ?? '') !== ''
-          ? (this.upList[this.selectedUpIdx - 1].liveTitle ?? '')
-          : (this.upList[this.selectedUpIdx - 1].uname + ' 的直播间'))
+        Text((this.upList[upIdx - 1].liveTitle ?? '') !== ''
+          ? (this.upList[upIdx - 1].liveTitle ?? '')
+          : (this.upList[upIdx - 1].uname + ' 的直播间'))
           .fontSize(Tokens.fsCaption)
           .fontColor(Tokens.fg)
           .maxLines(1)
@@ -2252,15 +2644,341 @@ export struct DynamicTabPage {
       .border(Mat.cardBorder(this.hdsOn))
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
       .onClick(() => {
-        if (this.isSwipeClickBlocked()) {
+        if (previewOnly || this.isSwipeClickBlocked()) {
           return;
         }
-        const up: DynamicUpItem = this.upList[this.selectedUpIdx - 1];
+        const up: DynamicUpItem = this.upList[upIdx - 1];
         const rid: number = up.roomId ?? 0;
         const ltitle: string = up.liveTitle ?? '';
         HeroTransition.clearPendingPlayerSource();
         this.openLiveRoom(rid, ltitle, up.face, up.uname, up.mid, up.face);
       })
+    }
+  }
+
+  @Builder
+  liveUpsStripView(previewOnly: boolean) {
+    Column({ space: 6 }) {
+      Row({ space: 6 }) {
+        Row()
+          .width(7)
+          .height(7)
+          .borderRadius(3.5)
+          .backgroundColor(Tokens.accent)
+        Text('正在直播 (' + this.liveUps.length + ')')
+          .fontSize(Tokens.fsCaption)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(Tokens.fg)
+        Blank()
+        Text('全部关注直播 >')
+          .fontSize(11.5)
+          .fontColor(Tokens.accent)
+          .onClick(() => {
+            if (previewOnly || this.isSwipeClickBlocked()) {
+              return;
+            }
+            Haptics.tap();
+            AppStorage.setOrCreate('homeActiveTab', 'live');
+            AppStorage.setOrCreate('homeLiveAreaId', -1);
+            this.shellTab = 0;
+          })
+      }
+      .width('100%')
+      .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+
+      Scroll() {
+        Row({ space: 10 }) {
+          ForEach(previewOnly ? this.liveUps.slice(0, 6) : this.liveUps, (lu: DynamicLiveUpItem) => {
+            Row({ space: 9 }) {
+              Stack({ alignContent: Alignment.Bottom }) {
+                Image(lu.face)
+                  .width(42)
+                  .height(42)
+                  .borderRadius(21)
+                  .objectFit(ImageFit.Cover)
+                  .backgroundColor(Tokens.surface2)
+                  .border({ width: 2, color: Tokens.accent })
+                Text('直播')
+                  .fontSize(8.5)
+                  .maxFontScale(1.15)
+                  .maxLines(1)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor('#FFFFFF')
+                  .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.accent)
+                  .offset({ y: 3 })
+              }
+              .width(42)
+              .height(46)
+
+              Column({ space: 2 }) {
+                Text(this.upRemarkRev >= 0 ? PrefsStore.formatUpName(lu.mid, lu.uname) : lu.uname)
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(Tokens.fg)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                if (lu.title !== '') {
+                  Text(lu.title)
+                    .fontSize(11)
+                    .fontColor(Tokens.dim)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                }
+              }
+              .alignItems(HorizontalAlign.Start)
+              .constraintSize({ maxWidth: 132 })
+            }
+            .padding({ left: 10, right: 12, top: 7, bottom: 7 })
+            .borderRadius(Tokens.rMd)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+            .onClick(() => {
+              if (previewOnly || this.isSwipeClickBlocked()) {
+                return;
+              }
+              HeroTransition.clearPendingPlayerSource();
+              this.openLiveRoom(lu.roomId, lu.title, lu.cover, lu.uname, lu.mid, lu.face);
+            })
+          }, (lu: DynamicLiveUpItem) => (previewOnly ? 'dlive_nbr_' : 'dlive_') + lu.roomId)
+        }
+        .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2, bottom: 2 })
+      }
+      .scrollable(ScrollDirection.Horizontal)
+      .align(Alignment.Start)
+      .scrollBar(BarState.Off)
+      .width('100%')
+      .onTouch((ev: TouchEvent) => {
+        if (!previewOnly) {
+          this.markHorizBarTouch(ev);
+        }
+      })
+    }
+    .width('100%')
+  }
+
+  @Builder
+  followNeighborColumn(colIdx: number) {
+    Column({ space: DynamicLayoutCalc.rowGap(this.layoutMode, this.cardWidthVp) }) {
+      ForEach(
+        this.followNeighborBuckets.length > colIdx ? this.followNeighborBuckets[colIdx] : [],
+        (entry: DynBucketEntry) => {
+          DynamicFeedCard({
+            itemId: entry.item.id,
+            seedItem: entry.item,
+            lookupItem: (_id: string) => null,
+            lookupIndex: (_id: string) => entry.index,
+            isSwipeClickBlocked: () => true
+          })
+        },
+        (entry: DynBucketEntry) => 'nbr_' + String(this.followNeighborMid) + '_' + entry.item.id
+      )
+    }
+    .layoutWeight(1)
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  followNeighborSkeletonCard() {
+    Column({ space: 10 }) {
+      Row({ space: 10 }) {
+        Row()
+          .width(34)
+          .height(34)
+          .borderRadius(17)
+          .backgroundColor(Tokens.surface2)
+        Column({ space: 6 }) {
+          Row()
+            .width('42%')
+            .height(12)
+            .borderRadius(6)
+            .backgroundColor(Tokens.surface2)
+          Row()
+            .width('26%')
+            .height(9)
+            .borderRadius(4.5)
+            .backgroundColor(Tokens.surface2)
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      Row()
+        .width('92%')
+        .height(12)
+        .borderRadius(6)
+        .backgroundColor(Tokens.surface2)
+      Row()
+        .width('68%')
+        .height(12)
+        .borderRadius(6)
+        .backgroundColor(Tokens.surface2)
+      Row()
+        .width('100%')
+        .aspectRatio(1.77)
+        .borderRadius(Tokens.rMd)
+        .backgroundColor(Tokens.surface2)
+    }
+    .width('100%')
+    .padding(12)
+    .borderRadius(Tokens.rLg)
+    .backgroundColor(Mat.cardBg(this.hdsOn))
+    .border(Mat.cardBorder(this.hdsOn))
+  }
+
+  @Builder
+  followNeighborSkeleton() {
+    Column({ space: 10 }) {
+      Row({ space: 10 }) {
+        if (this.followNeighborIdx === 0) {
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.wand_and_stars'))
+              .fontSize(16)
+              .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
+          }
+          .width(34)
+          .height(34)
+          .borderRadius(17)
+          .backgroundColor(Tokens.accentSoft)
+        } else if (this.followNeighborIdx > 0 && (this.followNeighborIdx - 1) < this.upList.length) {
+          Image(this.upList[this.followNeighborIdx - 1].face)
+            .width(34)
+            .height(34)
+            .borderRadius(17)
+            .objectFit(ImageFit.Cover)
+            .backgroundColor(Tokens.surface2)
+        }
+
+        Column({ space: 2 }) {
+          Text(this.followNeighborIdx === 0
+            ? '全部动态'
+            : ((this.followNeighborIdx > 0 && (this.followNeighborIdx - 1) < this.upList.length)
+              ? (this.upRemarkRev >= 0
+                ? PrefsStore.formatUpName(
+                  this.upList[this.followNeighborIdx - 1].mid,
+                  this.upList[this.followNeighborIdx - 1].uname
+                )
+                : this.upList[this.followNeighborIdx - 1].uname)
+              : '动态'))
+            .fontSize(Tokens.fsFoot)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Tokens.fg)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text('正在加载动态...')
+            .fontSize(11)
+            .fontColor(Tokens.dim2)
+            .maxLines(1)
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+
+        LoadingProgress()
+          .width(18)
+          .height(18)
+          .color(Tokens.accent)
+      }
+      .width('100%')
+      .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+      .borderRadius(Tokens.rLg)
+      .backgroundColor(Mat.cardBg(this.hdsOn))
+      .border(Mat.cardBorder(this.hdsOn))
+      .alignItems(VerticalAlign.Center)
+
+      if (this.resolvedCols >= 2) {
+        Row({ space: DynamicLayoutCalc.colGap(this.layoutMode, this.cardWidthVp) }) {
+          Column({ space: 10 }) {
+            this.followNeighborSkeletonCard()
+          }
+          .layoutWeight(1)
+          Column({ space: 10 }) {
+            this.followNeighborSkeletonCard()
+          }
+          .layoutWeight(1)
+          if (this.resolvedCols >= 3) {
+            Column({ space: 10 }) {
+              this.followNeighborSkeletonCard()
+            }
+            .layoutWeight(1)
+          }
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Top)
+      } else {
+        this.followNeighborSkeletonCard()
+        this.followNeighborSkeletonCard()
+      }
+    }
+    .width('100%')
+    .constraintSize(
+      this.layoutMode === 'large' && DynamicLayoutCalc.largeReadingMaxWidth(this.winWidthVp) > 0
+        ? { maxWidth: DynamicLayoutCalc.largeReadingMaxWidth(this.winWidthVp) }
+        : {}
+    )
+  }
+
+  /** 卡片跟手接续模式下，紧贴当前页左/右侧实时同步平移的相邻 UP 动态卡片页 */
+  @Builder
+  followNeighborPane() {
+    if (this.followNeighborIdx >= 0 && this.followNeighborDir !== 0) {
+      Column({ space: 10 }) {
+        if (this.followNeighborIdx === 0 && this.dynShowUpBar && this.liveUps.length > 0) {
+          this.liveUpsStripView(true)
+        }
+
+        Column({ space: 10 }) {
+          this.upLiveBannerFor(this.followNeighborIdx, true)
+
+          if (this.followNeighborItems.length > 0) {
+            Column() {
+              Row({ space: DynamicLayoutCalc.colGap(this.layoutMode, this.cardWidthVp) }) {
+                this.followNeighborColumn(0)
+                if (this.resolvedCols >= 2) {
+                  this.followNeighborColumn(1)
+                }
+                if (this.resolvedCols >= 3) {
+                  this.followNeighborColumn(2)
+                }
+                if (this.resolvedCols >= 4) {
+                  this.followNeighborColumn(3)
+                }
+                if (this.resolvedCols >= 5) {
+                  this.followNeighborColumn(4)
+                }
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Top)
+            }
+            .width('100%')
+            .constraintSize(
+              this.layoutMode === 'large' && DynamicLayoutCalc.largeReadingMaxWidth(this.winWidthVp) > 0
+                ? { maxWidth: DynamicLayoutCalc.largeReadingMaxWidth(this.winWidthVp) }
+                : {}
+            )
+          } else if (this.followNeighborLoading) {
+            this.followNeighborSkeleton()
+          } else {
+            EmptyStateView({
+              symbol: $r('sys.symbol.bolt'),
+              title: this.followNeighborMid > 0 ? '该 UP 主暂时没有动态' : '暂时没有动态',
+              desc: this.followNeighborError
+            })
+          }
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Center)
+        .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+      }
+      .id('dyn_follow_neighbor_pane')
+      .width('100%')
+      .alignItems(HorizontalAlign.Center)
+      .position({ x: 0, y: this.followNeighborTopY })
+      .translate({ x: computeFollowNeighborOffsetX(this.dragOffsetX, this.followNeighborDir, this.followPageStrideVp()) })
+      .hitTestBehavior(HitTestMode.None)
     }
   }
 
@@ -2388,7 +3106,7 @@ export struct DynamicTabPage {
   @Builder
   swipePreviewOverlay() {
     if (this.dragActive && this.dragDirection !== 0 && Math.abs(this.dragOffsetX) >= 12 &&
-      (!this.dynSwipeDirectSwitch || this.targetIndexForDragDir(this.dragDirection) < 0)) {
+      (this.activeDynSwipeMode() === DYN_SWIPE_DAMPED || this.targetIndexForDragDir(this.dragDirection) < 0)) {
       Tabs({ barPosition: BarPosition.End, barModifier: this.swipePreviewBarModifier }) {
         TabContent() {
           Column()
@@ -2399,6 +3117,7 @@ export struct DynamicTabPage {
         }
         .tabBar(this.swipePreviewTabBar())
       }
+      .id('dyn_swipe_preview_overlay')
       .vertical(false)
       .scrollable(false)
       .barOverlap(true)
@@ -2501,7 +3220,7 @@ export struct DynamicTabPage {
                     })
                   }
 
-                  // 索引 1..N：关注的 UP 主头像（LazyForEach 按需构建）
+                  // 索引 1..N：关注的 UP 主头像（LazyForEach 按需构建；选中态按稳定 mid 判定，避免 seed -> portal 重排后闭包内旧 index 失配）
                   LazyForEach(this.upListDs, (upEntry: DynUpEntry) => {
                     ListItem() {
                       Column({ space: 4 }) {
@@ -2514,7 +3233,7 @@ export struct DynamicTabPage {
                               .objectFit(ImageFit.Cover)
                               .backgroundColor(Tokens.surface2)
                               .border({
-                                width: this.selectedUpIdx === upEntry.index + 1 ? 0 : 1,
+                                width: this.selectedMid === upEntry.up.mid ? 0 : 1,
                                 color: Tokens.lineSoft
                               })
                           }
@@ -2522,12 +3241,12 @@ export struct DynamicTabPage {
                           .height(54)
                           .borderRadius(27)
                           .border({
-                            width: this.selectedUpIdx === upEntry.index + 1 ? 2.2 : 0,
+                            width: this.selectedMid === upEntry.up.mid ? 2.2 : 0,
                             color: this.accentRev >= 0 ? Tokens.accent : Tokens.accent
                           })
                           .scale({
-                            x: this.selectedUpIdx === upEntry.index + 1 ? 1.04 : 1,
-                            y: this.selectedUpIdx === upEntry.index + 1 ? 1.04 : 1
+                            x: this.selectedMid === upEntry.up.mid ? 1.04 : 1,
+                            y: this.selectedMid === upEntry.up.mid ? 1.04 : 1
                           })
                           .animation(Motion.flagshipSnappy())
 
@@ -2549,7 +3268,7 @@ export struct DynamicTabPage {
                             .justifyContent(FlexAlign.Center)
                             .alignItems(VerticalAlign.Bottom)
                             .hitTestBehavior(HitTestMode.None)
-                          } else if (upEntry.up.hasUpdate && this.selectedUpIdx !== upEntry.index + 1 && this.readUpMids.indexOf(upEntry.up.mid) < 0) {
+                          } else if (upEntry.up.hasUpdate && this.selectedMid !== upEntry.up.mid && this.readUpMids.indexOf(upEntry.up.mid) < 0) {
                             Row() {
                               Row()
                                 .width(9.5)
@@ -2571,8 +3290,8 @@ export struct DynamicTabPage {
 
                         Text(this.upRemarkRev >= 0 ? PrefsStore.formatUpName(upEntry.up.mid, upEntry.up.uname) : upEntry.up.uname)
                           .fontSize(11.5)
-                          .fontWeight(this.selectedUpIdx === upEntry.index + 1 ? FontWeight.Bold : FontWeight.Normal)
-                          .fontColor(this.selectedUpIdx === upEntry.index + 1
+                          .fontWeight(this.selectedMid === upEntry.up.mid ? FontWeight.Bold : FontWeight.Normal)
+                          .fontColor(this.selectedMid === upEntry.up.mid
                             ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
                             : (this.themeDark ? Tokens.dim : Tokens.dim))
                           .maxLines(1)
@@ -2581,7 +3300,7 @@ export struct DynamicTabPage {
                           .textAlign(TextAlign.Center)
 
                         Row()
-                          .width(this.selectedUpIdx === upEntry.index + 1 ? 16 : 0)
+                          .width(this.selectedMid === upEntry.up.mid ? 16 : 0)
                           .height(3)
                           .borderRadius(1.5)
                           .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
@@ -2590,10 +3309,10 @@ export struct DynamicTabPage {
                       .width(64)
                       .padding({ top: 3, bottom: 3 })
                       .alignItems(HorizontalAlign.Center)
-                      .opacity(this.selectedUpIdx > 0 && this.selectedUpIdx !== upEntry.index + 1 ? 0.72 : 1)
+                      .opacity(this.selectedMid > 0 && this.selectedMid !== upEntry.up.mid ? 0.72 : 1)
                       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
                       .onClick(() => {
-                        this.selectUpIndex(upEntry.index + 1);
+                        this.selectUpByMid(upEntry.up.mid);
                       })
                     }
                   }, (upEntry: DynUpEntry) => String(upEntry.up.mid))
@@ -2625,190 +3344,118 @@ export struct DynamicTabPage {
                 })
               }
 
-              // 正在直播横滑栏（仅在「全部」视图展示；选中单个 UP 时改为下方单行直播直达条，避免干扰其个人动态）
-              if (this.dynShowUpBar && this.selectedUpIdx === 0 && this.liveUps.length > 0) {
-                Column({ space: 6 }) {
-                  Row({ space: 6 }) {
-                    Row()
-                      .width(7)
-                      .height(7)
-                      .borderRadius(3.5)
-                      .backgroundColor(Tokens.accent)
-                    Text('正在直播 (' + this.liveUps.length + ')')
-                      .fontSize(Tokens.fsCaption)
-                      .fontWeight(FontWeight.Bold)
-                      .fontColor(Tokens.fg)
-                    Blank()
-                    Text('全部关注直播 >')
-                      .fontSize(11.5)
-                      .fontColor(Tokens.accent)
-                      .onClick(() => {
-                        Haptics.tap();
-                        AppStorage.setOrCreate('homeActiveTab', 'live');
-                        AppStorage.setOrCreate('homeLiveAreaId', -1);
-                        this.shellTab = 0;
-                      })
-                  }
-                  .width('100%')
-                  .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
-
-                  Scroll() {
-                    Row({ space: 10 }) {
-                      ForEach(this.liveUps, (lu: DynamicLiveUpItem) => {
-                        Row({ space: 9 }) {
-                          Stack({ alignContent: Alignment.Bottom }) {
-                            Image(lu.face)
-                              .width(42)
-                              .height(42)
-                              .borderRadius(21)
-                              .objectFit(ImageFit.Cover)
-                              .backgroundColor(Tokens.surface2)
-                              .border({ width: 2, color: Tokens.accent })
-                            Text('直播')
-                              .fontSize(8.5)
-                              .maxFontScale(1.15)
-                              .maxLines(1)
-                              .fontWeight(FontWeight.Bold)
-                              .fontColor('#FFFFFF')
-                              .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-                              .borderRadius(Tokens.rPill)
-                              .backgroundColor(Tokens.accent)
-                              .offset({ y: 3 })
-                          }
-                          .width(42)
-                          .height(46)
-
-                          Column({ space: 2 }) {
-                            Text(this.upRemarkRev >= 0 ? PrefsStore.formatUpName(lu.mid, lu.uname) : lu.uname)
-                              .fontSize(Tokens.fsCaption)
-                              .fontWeight(FontWeight.Bold)
-                              .fontColor(Tokens.fg)
-                              .maxLines(1)
-                              .textOverflow({ overflow: TextOverflow.Ellipsis })
-                            if (lu.title !== '') {
-                              Text(lu.title)
-                                .fontSize(11)
-                                .fontColor(Tokens.dim)
-                                .maxLines(1)
-                                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                            }
-                          }
-                          .alignItems(HorizontalAlign.Start)
-                          .constraintSize({ maxWidth: 132 })
-                        }
-                        .padding({ left: 10, right: 12, top: 7, bottom: 7 })
-                        .borderRadius(Tokens.rMd)
-                        .backgroundColor(Mat.cardBg(this.hdsOn))
-                        .border(Mat.cardBorder(this.hdsOn))
-                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
-                        .onClick(() => {
-                          HeroTransition.clearPendingPlayerSource();
-                          this.openLiveRoom(lu.roomId, lu.title, lu.cover, lu.uname, lu.mid, lu.face);
-                        })
-                      }, (lu: DynamicLiveUpItem) => 'dlive_' + lu.roomId)
-                    }
-                    .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2, bottom: 2 })
-                  }
-                  .scrollable(ScrollDirection.Horizontal)
-                  .align(Alignment.Start)
-                  .scrollBar(BarState.Off)
-                  .width('100%')
-                  .onTouch((ev: TouchEvent) => {
-                    this.markHorizBarTouch(ev);
-                  })
-                }
-                .width('100%')
-              }
-
-              // 带跟手水平视差与方向性弹簧过渡的动态流主体（外层 Stack 同位叠加进出场，杜绝过渡期纵向跳动）
+              // 带跟手卡片接续 / 水平视差与方向性弹簧过渡的动态流主体（外层 Stack 同位叠加进出场，杜绝过渡期纵向跳动）
               Stack({ alignContent: Alignment.Top }) {
                 ForEach([this.feedPaneKey], (paneKey: string) => {
                   Column({ space: 10 }) {
-                    this.selectedUpLiveBanner()
+                    // 正在直播横滑栏随「全部」动态页一同平移，消除切到单个 UP 时的纵向跳变
+                    if (this.dynShowUpBar && this.selectedUpIdx === 0 && this.liveUps.length > 0) {
+                      this.liveUpsStripView(false)
+                    }
 
-                    if (this.loading && this.items.length === 0) {
-                      Column({ space: 10 }) {
-                        LoadingProgress().width(30).height(30).color(Tokens.accent)
-                        Text('正在加载动态...').fontSize(Tokens.fsCaption).fontColor(Tokens.dim2)
-                      }
-                      .width('100%')
-                      .padding({ top: 80, bottom: 80 })
-                      .alignItems(HorizontalAlign.Center)
-                    } else if (this.items.length === 0) {
-                      EmptyStateView({
-                        symbol: $r('sys.symbol.bolt'),
-                        title: this.selectedMid > 0 ? '该 UP 主暂时没有动态' : '暂时没有动态',
-                        desc: this.errorMsg,
-                        actionLabel: '重新加载',
-                        onAction: () => {
-                          void this.loadFeed(true);
-                        }
-                      })
-                    } else {
-                      Column() {
-                        Row({ space: DynamicLayoutCalc.colGap(this.layoutMode, this.cardWidthVp) }) {
-                          this.masonryColumn(0)
-                          if (this.resolvedCols >= 2) {
-                            this.masonryColumn(1)
-                          }
-                          if (this.resolvedCols >= 3) {
-                            this.masonryColumn(2)
-                          }
-                          if (this.resolvedCols >= 4) {
-                            this.masonryColumn(3)
-                          }
-                          if (this.resolvedCols >= 5) {
-                            this.masonryColumn(4)
-                          }
+                    Column({ space: 10 }) {
+                      this.upLiveBannerFor(this.selectedUpIdx, false)
+
+                      if (this.loading && this.items.length === 0) {
+                        Column({ space: 10 }) {
+                          LoadingProgress().width(30).height(30).color(Tokens.accent)
+                          Text('正在加载动态...').fontSize(Tokens.fsCaption).fontColor(Tokens.dim2)
                         }
                         .width('100%')
-                        .alignItems(VerticalAlign.Top)
-                      }
-                      .width('100%')
-                      .constraintSize(
-                        this.layoutMode === 'large' && DynamicLayoutCalc.largeReadingMaxWidth(this.winWidthVp) > 0
-                          ? { maxWidth: DynamicLayoutCalc.largeReadingMaxWidth(this.winWidthVp) }
-                          : {}
-                      )
-
-                      if (this.hasMore) {
-                        Row({ space: 8 }) {
-                          if (this.loadingMore) {
-                            LoadingProgress().width(18).height(18).color(Tokens.accent)
-                            Text('正在加载更多...').fontSize(Tokens.fsCaption).fontColor(Tokens.dim2)
-                          } else {
-                            Text('加载更多动态')
-                              .fontSize(Tokens.fsCaption)
-                              .fontColor(Tokens.dim2)
-                              .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-                              .borderRadius(Tokens.rPill)
-                              .backgroundColor(Tokens.surface2)
-                              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
-                              .onClick(() => {
-                                if (this.isSwipeClickBlocked()) {
-                                  return;
-                                }
-                                Haptics.tap();
-                                void this.loadFeed(false);
-                              })
+                        .padding({ top: 80, bottom: 80 })
+                        .alignItems(HorizontalAlign.Center)
+                      } else if (this.items.length === 0) {
+                        EmptyStateView({
+                          symbol: $r('sys.symbol.bolt'),
+                          title: this.selectedMid > 0 ? '该 UP 主暂时没有动态' : '暂时没有动态',
+                          desc: this.errorMsg,
+                          actionLabel: '重新加载',
+                          onAction: () => {
+                            void this.loadFeed(true);
                           }
+                        })
+                      } else {
+                        Column() {
+                          Row({ space: DynamicLayoutCalc.colGap(this.layoutMode, this.cardWidthVp) }) {
+                            this.masonryColumn(0)
+                            if (this.resolvedCols >= 2) {
+                              this.masonryColumn(1)
+                            }
+                            if (this.resolvedCols >= 3) {
+                              this.masonryColumn(2)
+                            }
+                            if (this.resolvedCols >= 4) {
+                              this.masonryColumn(3)
+                            }
+                            if (this.resolvedCols >= 5) {
+                              this.masonryColumn(4)
+                            }
+                          }
+                          .width('100%')
+                          .alignItems(VerticalAlign.Top)
                         }
                         .width('100%')
-                        .justifyContent(FlexAlign.Center)
-                        .padding({ top: 6 })
+                        .constraintSize(
+                          this.layoutMode === 'large' && DynamicLayoutCalc.largeReadingMaxWidth(this.winWidthVp) > 0
+                            ? { maxWidth: DynamicLayoutCalc.largeReadingMaxWidth(this.winWidthVp) }
+                            : {}
+                        )
+
+                        if (this.hasMore) {
+                          Row({ space: 8 }) {
+                            if (this.loadingMore) {
+                              LoadingProgress().width(18).height(18).color(Tokens.accent)
+                              Text('正在加载更多...').fontSize(Tokens.fsCaption).fontColor(Tokens.dim2)
+                            } else {
+                              Text('加载更多动态')
+                                .fontSize(Tokens.fsCaption)
+                                .fontColor(Tokens.dim2)
+                                .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+                                .borderRadius(Tokens.rPill)
+                                .backgroundColor(Tokens.surface2)
+                                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                                .onClick(() => {
+                                  if (this.isSwipeClickBlocked()) {
+                                    return;
+                                  }
+                                  Haptics.tap();
+                                  void this.loadFeed(false);
+                                })
+                            }
+                          }
+                          .width('100%')
+                          .justifyContent(FlexAlign.Center)
+                          .padding({ top: 6 })
+                        }
                       }
                     }
+                    .width('100%')
+                    .alignItems(HorizontalAlign.Center)
+                    .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
                   }
                   .width('100%')
                   .alignItems(HorizontalAlign.Center)
-                  .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
                   .translate({ x: paneKey === this.feedPaneKey ? this.dragOffsetX : this.exitingDragX })
                   .opacity(paneKey === this.feedPaneKey ? this.dragPaneOpacity() : 1)
                   .transition(Motion.horizontalSlide(this.slideForward, this.motionMode))
                 }, (k: string) => k)
+
+                this.followNeighborPane()
               }
+              .id('dyn_feed_swipe_stage')
               .width('100%')
+              .constraintSize(this.followNeighborIdx >= 0 ? { minHeight: this.followStackMinHeightVp() } : {})
               .clip(true)
+              .onAreaChange((_o: Area, n: Area) => {
+                const w: number = Number(n.width);
+                if (Number.isFinite(w) && w > 120) {
+                  this.feedStackWidthVp = w;
+                }
+                const y: number = Number(n.position.y);
+                if (Number.isFinite(y) && y >= 0) {
+                  this.feedStackTopY = y;
+                }
+              })
 
               Blank().height(this.bottomInset + Tokens.dockReserve + 18)
             }

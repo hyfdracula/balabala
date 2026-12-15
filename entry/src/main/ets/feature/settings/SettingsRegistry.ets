@@ -91,7 +91,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
     title: '首页与动态',
     items: [
       { id: 'home_feed', title: '首页与推荐', subtitle: '推荐源、刷新行数与隔断、沉浸封面、Story 入口与底部独立「听」' },
-      { id: 'dyn_comment', title: '动态与评论', subtitle: '动态左右滑切 UP、隐藏直播通知与动态过滤、未登录全量评论、楼中楼排序与升序、评论折叠与通用豁免' },
+      { id: 'dyn_comment', title: '动态与评论', subtitle: '动态左右滑切 UP（含卡片跟手）、隐藏直播通知与动态过滤、未登录全量评论、楼中楼排序与升序、评论折叠与通用豁免' },
       { id: 'search_prefs', title: '搜索与发现', subtitle: '搜索发现/热搜开关、搜索直达、历史记录与联想建议' }
     ]
   },
@@ -107,7 +107,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
     items: [
       { id: 'home_filter', title: '全站屏蔽与首页筛选', subtitle: '质量档位、播放量/赞率阈值、充电专属屏蔽与方案管理' },
       { id: 'dafeiyu', title: '打击大肥鱼 Pro', subtitle: '智能评分 / 大肥鱼四档规则 / 双引擎评论净化' },
-      { id: 'blacklist', title: '黑白名单与 UP 备注', subtitle: '本地无限拉黑、共享白名单、UP 本地备注与标题屏蔽词' }
+      { id: 'blacklist', title: '黑白名单与 UP 备注', subtitle: '本地无限拉黑、B 站账号黑名单同步、共享白名单、UP 本地备注与标题屏蔽词' }
     ]
   },
   {
@@ -330,9 +330,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_player_subtitle_btn',
-    title: '播放控件显示 AI 字幕按钮（自定义竖屏半屏 / 全屏 / 仅可用时 / 隐藏）',
+    title: '播放控件 AI 字幕按钮与点击动作（默认常驻竖屏/全屏，单击一键开关）',
     subtitle: '播放与手势 → 播放设置 → 画面与全屏',
-    keywords: 'AI字幕 字幕按钮 播放控件 控件按钮 自定义按钮 字幕入口 手动开启 字幕 竖屏字幕 全屏字幕 语音转写',
+    keywords: 'AI字幕 字幕按钮 播放控件 控件按钮 自定义按钮 字幕入口 手动开启 一键开关 直接开启 无需二级菜单 二级菜单 常驻字幕 字幕 竖屏字幕 半屏字幕 全屏字幕 语音转写 点击方式',
     group: '播放与手势',
     route: 'settings_player',
     anchorId: 'screen_panel',
@@ -381,6 +381,18 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     route: 'settings_player',
     anchorId: 'panel_tabs',
     basic: false,
+    simpleId: 'play_settings'
+  },
+  {
+    id: 'sr_player_action_bar',
+    title: '详情页三连互动栏自定义（增减按钮 / 排序 / 宽松间距 / 双行大热区 / 三连长按防误触）',
+    simpleTitle: '详情页三连互动栏自定义（防误触）',
+    subtitle: '播放与手势 → 播放设置 → 详情页与信息面板',
+    keywords: '三连 三连栏 三连按钮 互动栏 点赞 投币 收藏 一键三连 转发 稍后再看 误触 防误触 按钮间距 宽松 紧凑 双行 大热区 自定义 排序 隐藏按钮 长按三连 详情页',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'action_bar',
+    basic: true,
     simpleId: 'play_settings'
   },
   {
@@ -598,9 +610,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_dyn_comment',
-    title: '动态与评论（UP 列表 / 左右滑直接切换 / 隐藏直播通知 / 带货充电过滤 / 未登录全量评论 / 排序折叠 / 通用豁免）',
+    title: '动态与评论（UP 列表 / 左右滑切 UP 与卡片跟手 / 隐藏直播通知 / 带货充电过滤 / 未登录全量评论 / 排序折叠 / 通用豁免）',
     subtitle: '首页与动态 → 动态与评论',
-    keywords: '动态 评论 UP列表 左右滑 横滑 滑动 阻尼 松手切换 直接切换 直播 直播通知 开播通知 不显示直播通知 隐藏直播通知 关闭直播通知 带货 充电 动态视频 排序 楼中楼 楼中楼排序 升序 降序 正序 倒序 最早置顶 最早回复 未登录 游客 全部评论 完整评论 gRPC 折叠 行数 楼主 点赞点踩互换 回车 回车键 回车换行 回车发送 评论换行 隐藏评论 番剧评论 纯@ 等级 LV 正则 评论屏蔽词 豁免 置顶',
+    keywords: '动态 评论 UP列表 左右滑 横滑 滑动 阻尼 阻尼预览 松手切换 直接切换 卡片跟手 卡片接续 跟手滑动 官方风格 回弹吸附 直播 直播通知 开播通知 不显示直播通知 隐藏直播通知 关闭直播通知 带货 充电 动态视频 排序 楼中楼 楼中楼排序 升序 降序 正序 倒序 最早置顶 最早回复 未登录 游客 全部评论 完整评论 gRPC 折叠 行数 楼主 点赞点踩互换 回车 回车键 回车换行 回车发送 评论换行 隐藏评论 番剧评论 纯@ 等级 LV 正则 评论屏蔽词 豁免 置顶',
     group: '首页与动态',
     route: 'settings_dyn_comment',
     anchorId: 'dyn_filter',
@@ -642,9 +654,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_dyn_swipe_direct',
-    title: '动态左右滑直接切换 UP（去阻尼直接切换 / 松手切换预览）',
+    title: '动态左右滑切换 UP 方式（去阻尼直接切换 / 阻尼预览浮标 / 卡片跟手接续）',
     subtitle: '首页与动态 → 动态与评论 → 动态流交互与过滤',
-    keywords: '动态 UP 动态页 左右滑 横滑 滑动 阻尼 阻尼感 去阻尼 松手 松手切换 直接切换 切UP 切换UP 预览浮标 灵敏度',
+    keywords: '动态 UP 动态页 左右滑 横滑 滑动 阻尼 阻尼感 去阻尼 阻尼预览 松手 松手切换 直接切换 切UP 切换UP 预览浮标 上一位 下一位 卡片跟手 卡片接续 跟手 跟手滑动 连续滑动 回弹 吸附 官方风格 灵敏度',
     group: '首页与动态',
     route: 'settings_dyn_comment',
     anchorId: 'dyn_filter',
@@ -733,12 +745,23 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_blacklist',
-    title: '黑白名单与 UP 备注（本地无限黑名单 / 共享白名单 / UP 备注 / 标题屏蔽词）',
+    title: '黑白名单与 UP 备注（本地无限黑名单 / B 站账号黑名单 / 共享白名单 / UP 备注 / 标题屏蔽词）',
     subtitle: '过滤与屏蔽 → 黑白名单与 UP 备注',
-    keywords: '黑名单 白名单 备注 UP 屏蔽 管理 关键词 正则 昵称 替换昵称 拉黑',
+    keywords: '黑名单 白名单 备注 UP 屏蔽 管理 关键词 正则 昵称 替换昵称 拉黑 账号黑名单 同步',
     group: '过滤与屏蔽',
     route: 'settings_blacklist',
     anchorId: 'bl_ups',
+    basic: false,
+    simpleId: 'blacklist'
+  },
+  {
+    id: 'sr_account_blacklist',
+    title: 'B 站账号黑名单与拉黑同步（拉黑询问同步 / 查看与移出官方黑名单 / 一键导入本地）',
+    subtitle: '过滤与屏蔽 → 黑白名单与 UP 备注 → B 站账号黑名单',
+    keywords: '拉黑 账号黑名单 B站黑名单 官方黑名单 同步黑名单 同步拉黑 解除拉黑 移出黑名单 全端拉黑 屏蔽 同步策略',
+    group: '过滤与屏蔽',
+    route: 'settings_blacklist',
+    anchorId: 'bl_account',
     basic: false,
     simpleId: 'blacklist'
   },

@@ -3,12 +3,32 @@ import { Format } from '../../common/Format';
 import { FollowGroupItem, RelationUserItem, VideoCardItem } from '../../common/Types';
 import { BILI_API_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
 import {
+  AccountBlacklistActionResult,
+  AccountBlacklistPageResult,
+  AccountBlacklistUserItem,
+  UserRelationStatusResult,
+  canModifyAccountBlacklist,
+  encodeBlacklistChange,
+  isAccountBlacklistIdempotentSuccess,
+  isAccountBlacklistedAttribute,
+  isRelationRiskControlError,
+  mapRelationErrorMessage,
+  sharedAccountBlacklistCache
+} from './AccountBlacklistHelper';
+import {
   BILI_APP_UA,
   asNum,
   asObj,
   asStr,
   signBiliAppParams
 } from './BiliApiJson';
+
+export {
+  AccountBlacklistActionResult,
+  AccountBlacklistPageResult,
+  AccountBlacklistUserItem,
+  UserRelationStatusResult
+} from './AccountBlacklistHelper';
 
 export interface UpSpaceInfo {
   mid: number;
@@ -117,6 +137,8 @@ export interface RelationsPageResult {
 export interface RelationActionResult {
   ok: boolean;
   message: string;
+  code?: number;
+  alreadySynced?: boolean;
 }
 
 export class BiliUpSpaceApi {
@@ -1281,26 +1303,44 @@ export class BiliUpSpaceApi {
     return asObj(res.raw['data']);
   }
 
-  /** 通用关系操作（act: 1=关注, 2=取消关注, 5=拉黑, 6=取消拉黑, 7=移除粉丝） */
-  static async modifyRelationDetailed(fid: number, act: number): Promise<RelationActionResult> {
+  /** 通用关系操作（act: 1=关注, 2=取消关注, 5=拉黑, 6=取消拉黑, 7=移除粉丝；补齐 Origin/Referer/buvid3 与错误码映射） */
+  static async modifyRelationDetailed(fid: number, act: number, reSrc: number = 11): Promise<RelationActionResult> {
+    const cleanFid: number = Number.isFinite(fid) ? Math.floor(fid) : 0;
     const csrf: string = BiliHttp.csrfToken();
-    if (csrf === '' || fid <= 0) {
-      return { ok: false, message: csrf === '' ? '请先登录账号' : '无效用户' };
+    if (!BiliHttp.hasLoginCookie() || csrf === '') {
+      return { ok: false, code: -101, message: '请先登录 B 站账号' };
     }
+    if (cleanFid <= 0) {
+      return { ok: false, code: -400, message: '无效用户' };
+    }
+    const selfMid: number = BiliHttp.cookieMid();
+    if (selfMid > 0 && cleanFid === selfMid) {
+      return { ok: false, code: 22001, message: '不能对自己执行此操作' };
+    }
+    await BiliHttp.ensureBuvid();
+    const safeSrc: number = Number.isFinite(reSrc) && reSrc > 0 ? Math.floor(reSrc) : 11;
     const res: HttpJsonResult = await BiliHttp.postFormJson(
       BILI_API_BASE + '/x/relation/modify',
       {
-        'fid': String(fid),
+        'fid': String(cleanFid),
         'act': String(act),
-        're_src': '11',
+        're_src': String(safeSrc),
         'csrf': csrf
       },
       undefined,
-      { 'referer': 'https://space.bilibili.com/' }
+      {
+        'origin': 'https://space.bilibili.com',
+        'referer': 'https://space.bilibili.com/' + String(cleanFid) + '/'
+      }
     );
+    const idempotentFollow: boolean = act === 1 && res.code === 22014;
+    const idempotentBlock: boolean = (act === 5 || act === 6) && isAccountBlacklistIdempotentSuccess(act === 5, res.code);
+    const ok: boolean = res.ok || idempotentFollow || idempotentBlock;
     return {
-      ok: res.ok,
-      message: res.message !== '' ? res.message : (res.ok ? '' : '操作失败')
+      ok: ok,
+      code: res.code,
+      alreadySynced: !res.ok && (idempotentFollow || idempotentBlock),
+      message: ok ? '' : mapRelationErrorMessage(res.code, res.statusCode, res.message, act)
     };
   }
 
@@ -1312,6 +1352,233 @@ export class BiliUpSpaceApi {
   /** 移除指定粉丝（act=7） */
   static async removeFollower(fid: number): Promise<RelationActionResult> {
     return await BiliUpSpaceApi.modifyRelationDetailed(fid, 7);
+  }
+
+  /**
+   * 同步写入/移出 B 站账号黑名单（POST /x/relation/modify，act=5 拉黑 / act=6 取消拉黑）：
+   * - 补齐 Origin / Referer / buvid3 / bili_jct；
+   * - 兼容幂等码（22120 已在黑名单 / 22005 不在黑名单）；
+   * - 成功后写入 20 秒防回弹缓存并经 AppStorage 广播跨页刷新。
+   */
+  static async modifyAccountBlacklist(
+    fid: number,
+    block: boolean,
+    uname: string = '',
+    reSrc: number = 11
+  ): Promise<AccountBlacklistActionResult> {
+    const cleanFid: number = Number.isFinite(fid) ? Math.floor(fid) : 0;
+    const selfMid: number = BiliHttp.cookieMid();
+    const guard = canModifyAccountBlacklist(cleanFid, selfMid, BiliHttp.hasLoginCookie());
+    if (!guard.allowed) {
+      return {
+        ok: false,
+        code: BiliHttp.hasLoginCookie() ? 22001 : -101,
+        blocked: !block,
+        alreadySynced: false,
+        message: guard.reason,
+        isQuotaFull: false,
+        isRiskControl: false
+      };
+    }
+    const csrf: string = BiliHttp.csrfToken();
+    if (csrf === '') {
+      return {
+        ok: false,
+        code: -111,
+        blocked: !block,
+        alreadySynced: false,
+        message: '登录校验失效，请重新登录',
+        isQuotaFull: false,
+        isRiskControl: false
+      };
+    }
+    await BiliHttp.ensureBuvid();
+    const act: number = block ? 5 : 6;
+    const safeSrc: number = Number.isFinite(reSrc) && reSrc > 0 ? Math.floor(reSrc) : 11;
+    const res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_API_BASE + '/x/relation/modify',
+      {
+        'fid': String(cleanFid),
+        'act': String(act),
+        're_src': String(safeSrc),
+        'csrf': csrf
+      },
+      undefined,
+      {
+        'origin': 'https://space.bilibili.com',
+        'referer': 'https://space.bilibili.com/' + String(cleanFid) + '/'
+      }
+    );
+    const idempotent: boolean = !res.ok && isAccountBlacklistIdempotentSuccess(block, res.code);
+    if (res.ok || idempotent) {
+      if (selfMid > 0) {
+        sharedAccountBlacklistCache.rememberUserAction(selfMid, cleanFid, block);
+      }
+      const encoded: string = encodeBlacklistChange(cleanFid, block, uname);
+      if (encoded !== '') {
+        AppStorage.setOrCreate('accountBlacklistEvent', encoded);
+      }
+      AppStorage.setOrCreate('accountBlacklistTick', Date.now());
+      return {
+        ok: true,
+        code: res.code,
+        blocked: block,
+        alreadySynced: idempotent,
+        message: '',
+        isQuotaFull: false,
+        isRiskControl: false
+      };
+    }
+    return {
+      ok: false,
+      code: res.code,
+      blocked: !block,
+      alreadySynced: false,
+      message: mapRelationErrorMessage(res.code, res.statusCode, res.message, act),
+      isQuotaFull: res.code === 22008,
+      isRiskControl: isRelationRiskControlError(res.code, res.statusCode)
+    };
+  }
+
+  /** 查询当前账号与指定用户的关系状态（GET /x/relation，含 attribute=128 黑名单识别与 20 秒防回弹） */
+  static async fetchUserRelationStatus(fid: number): Promise<UserRelationStatusResult> {
+    const cleanFid: number = Number.isFinite(fid) ? Math.floor(fid) : 0;
+    const selfMid: number = BiliHttp.cookieMid();
+    if (!BiliHttp.hasLoginCookie() || cleanFid <= 0 || (selfMid > 0 && cleanFid === selfMid)) {
+      return { ok: false, mid: cleanFid, attribute: 0, isFollowed: false, isMutual: false, isBlacklisted: false };
+    }
+    const cachedGuard: boolean | undefined = sharedAccountBlacklistCache.hasRecentUserOverride(selfMid, cleanFid)
+      ? sharedAccountBlacklistCache.getCachedState(selfMid, cleanFid)
+      : undefined;
+    const res: HttpJsonResult = await BiliHttp.getJson(
+      BILI_API_BASE + '/x/relation',
+      { 'fid': String(cleanFid) },
+      { 'referer': 'https://space.bilibili.com/' + String(cleanFid) + '/' }
+    );
+    if (!res.ok || res.raw === null) {
+      return {
+        ok: false,
+        mid: cleanFid,
+        attribute: cachedGuard === true ? 128 : 0,
+        isFollowed: false,
+        isMutual: false,
+        isBlacklisted: cachedGuard === true
+      };
+    }
+    const data: Record<string, Object> | null = asObj(res.raw['data']);
+    const rawAttr: number = data !== null ? Math.floor(asNum(data['attribute'], 0)) : 0;
+    const rawBlack: boolean = isAccountBlacklistedAttribute(rawAttr);
+    const effectiveBlack: boolean = selfMid > 0
+      ? (sharedAccountBlacklistCache.resolveEffectiveState(selfMid, cleanFid, rawBlack) === true)
+      : rawBlack;
+    const effectiveFollowed: boolean = !effectiveBlack && (rawAttr === 2 || rawAttr === 6);
+    const effectiveMutual: boolean = !effectiveBlack && rawAttr === 6;
+    return {
+      ok: true,
+      mid: cleanFid,
+      attribute: effectiveBlack ? 128 : rawAttr,
+      isFollowed: effectiveFollowed,
+      isMutual: effectiveMutual,
+      isBlacklisted: effectiveBlack
+    };
+  }
+
+  /** 拉取当前登录账号的 B 站黑名单列表（GET /x/relation/blacks，含 20 秒刚移出条目防回弹） */
+  static async fetchAccountBlacklist(
+    page: number = 1,
+    pageSize: number = 50
+  ): Promise<AccountBlacklistPageResult> {
+    const cleanPage: number = Math.max(1, Math.floor(page));
+    const ps: number = Math.max(10, Math.min(50, Math.floor(pageSize)));
+    if (!BiliHttp.hasLoginCookie()) {
+      return {
+        items: [],
+        total: 0,
+        page: cleanPage,
+        pageSize: ps,
+        hasMore: false,
+        ok: false,
+        code: -101,
+        message: '请先登录 B 站账号'
+      };
+    }
+    await BiliHttp.ensureBuvid();
+    const res: HttpJsonResult = await BiliHttp.getJson(
+      BILI_API_BASE + '/x/relation/blacks',
+      { 'pn': String(cleanPage), 'ps': String(ps), 're_version': '0' },
+      { 'referer': 'https://account.bilibili.com/account/blacklist' }
+    );
+    if (!res.ok || res.raw === null) {
+      const msg: string = res.code === -101
+        ? '请先登录 B 站账号'
+        : ((res.code === -352 || res.code === -412 || res.statusCode === 412)
+          ? '拉取黑名单触发风控，请稍后重试'
+          : (res.message !== '' ? res.message : '加载 B 站黑名单失败'));
+      return {
+        items: [],
+        total: -1,
+        page: cleanPage,
+        pageSize: ps,
+        hasMore: false,
+        ok: false,
+        code: res.code,
+        message: msg
+      };
+    }
+    const data: Record<string, Object> | null = asObj(res.raw['data']);
+    const total: number = data !== null && data['total'] !== undefined && data['total'] !== null
+      ? Math.max(0, Math.floor(asNum(data['total'], -1)))
+      : -1;
+    const list = data !== null ? data['list'] : undefined;
+    if (!Array.isArray(list)) {
+      return {
+        items: [],
+        total: total >= 0 ? total : 0,
+        page: cleanPage,
+        pageSize: ps,
+        hasMore: false,
+        ok: true,
+        code: 0,
+        message: ''
+      };
+    }
+    const selfMid: number = BiliHttp.cookieMid();
+    const out: AccountBlacklistUserItem[] = [];
+    for (let i = 0; i < list.length; i++) {
+      const o: Record<string, Object> | null = asObj(list[i] as Object);
+      if (o === null) {
+        continue;
+      }
+      const uMid: number = Math.floor(asNum(o['mid'], 0));
+      if (uMid <= 0) {
+        continue;
+      }
+      if (selfMid > 0 && sharedAccountBlacklistCache.shouldSuppressListedUser(selfMid, uMid)) {
+        continue;
+      }
+      if (selfMid > 0) {
+        sharedAccountBlacklistCache.rememberServerState(selfMid, uMid, true);
+      }
+      out.push({
+        mid: uMid,
+        uname: asStr(o['uname']),
+        face: Format.imgUrl(asStr(o['face']), 120),
+        sign: asStr(o['sign']),
+        mtime: Math.floor(asNum(o['mtime'], 0))
+      });
+    }
+    const reachedEndBySize: boolean = list.length < ps;
+    const reachedEndByTotal: boolean = total >= 0 && (cleanPage * ps >= total || total === 0);
+    return {
+      items: out,
+      total: total,
+      page: cleanPage,
+      pageSize: ps,
+      hasMore: list.length > 0 && !reachedEndBySize && !reachedEndByTotal,
+      ok: true,
+      code: 0,
+      message: ''
+    };
   }
 
   /** 拉取关注 / 粉丝关系列表（返回精确分页状态与总数，支持识别已互粉） */

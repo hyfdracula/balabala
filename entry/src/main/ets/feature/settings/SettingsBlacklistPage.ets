@@ -5,6 +5,17 @@ import { Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
+import { UpSpaceRouteParam } from '../../common/Types';
+import {
+  AccountBlacklistActionResult,
+  AccountBlacklistPageResult,
+  AccountBlacklistUserItem,
+  mergeAccountBlacklistToLocalEntries,
+  normalizeAccountBlockSyncMode
+} from '../../core/api/AccountBlacklistHelper';
+import { BiliUserApi } from '../../core/api/BiliUserApi';
+import { BlockUserCoordinator } from '../../core/filter/BlockUserCoordinator';
+import { BiliHttp } from '../../core/net/BiliHttp';
 import { AppSettings, BlockedUpEntry, PrefsStore } from '../../core/storage/PrefsStore';
 import {
   SettingsDivider,
@@ -21,8 +32,8 @@ interface RemarkItemView {
 
 /**
  * 黑白名单与 UP 备注管理二级页：
- * 集中管理本地无限屏蔽 UP 黑名单、共享 UP 白名单、UP 本地备注与全局标题屏蔽词/正则；
- * 补齐 settingsRev 与 onShown 热同步，确保其他页面拉黑/加白/改备注后返回即时刷新。
+ * 集中管理拉黑同步策略、B 站账号黑名单（全端同步）、本地无限屏蔽 UP 黑名单、共享 UP 白名单、
+ * UP 本地备注与全局标题屏蔽词/正则；支持 settingsRev / accountBlacklistTick 与 onShown 热同步。
  */
 @Component
 export struct SettingsBlacklistPage {
@@ -36,6 +47,17 @@ export struct SettingsBlacklistPage {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
+  @StorageLink('accountBlacklistTick') @Watch('onAccountBlacklistTick') accountBlacklistTick: number = 0;
+
+  @State private accountBlockSyncMode: string = 'local_only';
+  @State private loggedIn: boolean = false;
+  @State private accountBlackList: AccountBlacklistUserItem[] = [];
+  @State private accountBlackTotal: number = -1;
+  @State private accountBlackLoading: boolean = false;
+  @State private accountBlackLoadingMore: boolean = false;
+  @State private accountBlackHasMore: boolean = false;
+  @State private accountBlackError: string = '';
+  @State private accountBusyMid: number = 0;
 
   @State private blockedMids: number[] = [];
   @State private blockedUps: BlockedUpEntry[] = [];
@@ -50,9 +72,15 @@ export struct SettingsBlacklistPage {
   private anchorScrolled: boolean = false;
   private highlightTimer: number = -1;
   private lastRev: number = -1;
+  private lastAccountTick: number = -1;
+  private accountPage: number = 1;
+  private accountReqSeq: number = 0;
+  private pageDisposed: boolean = false;
 
   aboutToAppear(): void {
+    this.pageDisposed = false;
     this.reload();
+    void this.loadAccountBlacklist(true);
     if (this.anchorId !== '') {
       this.highlightAnchor = this.anchorId;
       this.scheduleHighlightClear();
@@ -60,6 +88,8 @@ export struct SettingsBlacklistPage {
   }
 
   aboutToDisappear(): void {
+    this.pageDisposed = true;
+    this.accountReqSeq += 1;
     if (this.highlightTimer >= 0) {
       clearTimeout(this.highlightTimer);
       this.highlightTimer = -1;
@@ -71,6 +101,17 @@ export struct SettingsBlacklistPage {
       return;
     }
     this.reload();
+  }
+
+  private onAccountBlacklistTick(): void {
+    if (this.accountBlacklistTick === this.lastAccountTick) {
+      return;
+    }
+    this.lastAccountTick = this.accountBlacklistTick;
+    this.reload();
+    if (this.loggedIn) {
+      void this.loadAccountBlacklist(true);
+    }
   }
 
   private scheduleHighlightClear(): void {
@@ -95,6 +136,8 @@ export struct SettingsBlacklistPage {
   private reload(): void {
     const cfg: AppSettings = PrefsStore.settings();
     this.lastRev = this.settingsRev;
+    this.loggedIn = BiliHttp.hasLoginCookie();
+    this.accountBlockSyncMode = normalizeAccountBlockSyncMode(cfg.accountBlockSyncMode);
     this.blockedMids = PrefsStore.loadBlockedMids();
     this.blockedUps = cfg.homeFilter.blockedUps.slice();
     this.whitelistUps = cfg.homeFilter.whitelistUps.slice();
@@ -119,18 +162,219 @@ export struct SettingsBlacklistPage {
     this.blockedKws = kws;
   }
 
-  private removeMid(mid: number): void {
-    PrefsStore.removeLocalBlockedUp(mid);
-    this.reload();
-    Toast.ok('已解除对该 UP 主的屏蔽');
+  private async loadAccountBlacklist(reset: boolean): Promise<void> {
+    this.loggedIn = BiliHttp.hasLoginCookie();
+    if (!this.loggedIn) {
+      this.accountBlackList = [];
+      this.accountBlackTotal = -1;
+      this.accountBlackHasMore = false;
+      this.accountBlackLoading = false;
+      this.accountBlackLoadingMore = false;
+      this.accountBlackError = '';
+      return;
+    }
+    if (!reset && (this.accountBlackLoading || this.accountBlackLoadingMore || !this.accountBlackHasMore)) {
+      return;
+    }
+    const seq: number = ++this.accountReqSeq;
+    const reqPage: number = reset ? 1 : (this.accountPage + 1);
+    if (reset) {
+      this.accountBlackLoading = true;
+      this.accountBlackLoadingMore = false;
+      this.accountBlackError = '';
+    } else {
+      this.accountBlackLoadingMore = true;
+    }
+    const res: AccountBlacklistPageResult = await BiliUserApi.fetchAccountBlacklist(reqPage, 50);
+    if (this.pageDisposed || seq !== this.accountReqSeq) {
+      return;
+    }
+    this.accountBlackLoading = false;
+    this.accountBlackLoadingMore = false;
+    if (!res.ok) {
+      if (reset) {
+        this.accountBlackError = res.message !== '' ? res.message : '加载 B 站账号黑名单失败';
+      } else {
+        Toast.err(res.message !== '' ? res.message : '加载更多黑名单失败');
+      }
+      return;
+    }
+    this.accountBlackError = '';
+    this.accountPage = reqPage;
+    if (res.total >= 0) {
+      this.accountBlackTotal = res.total;
+    }
+    if (reset) {
+      const seen: Set<number> = new Set<number>();
+      const next: AccountBlacklistUserItem[] = [];
+      for (let i = 0; i < res.items.length; i++) {
+        if (!seen.has(res.items[i].mid)) {
+          seen.add(res.items[i].mid);
+          next.push(res.items[i]);
+        }
+      }
+      this.accountBlackList = next;
+    } else {
+      const seen: Set<number> = new Set<number>();
+      const next: AccountBlacklistUserItem[] = this.accountBlackList.slice();
+      for (let i = 0; i < next.length; i++) {
+        seen.add(next[i].mid);
+      }
+      let added: number = 0;
+      for (let i = 0; i < res.items.length; i++) {
+        if (!seen.has(res.items[i].mid)) {
+          seen.add(res.items[i].mid);
+          next.push(res.items[i]);
+          added += 1;
+        }
+      }
+      this.accountBlackList = next;
+      if (added === 0) {
+        this.accountBlackHasMore = false;
+        return;
+      }
+    }
+    this.accountBlackHasMore = res.hasMore;
   }
 
-  private removeWhitelistAt(idx: number): void {
+  private isKnownAccountBlacklisted(mid: number): boolean {
+    if (mid <= 0) {
+      return false;
+    }
+    for (let i = 0; i < this.accountBlackList.length; i++) {
+      if (this.accountBlackList[i].mid === mid) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private isLocallyBlocked(mid: number): boolean {
+    if (mid <= 0) {
+      return false;
+    }
+    if (this.blockedMids.indexOf(mid) >= 0) {
+      return true;
+    }
+    for (let i = 0; i < this.blockedUps.length; i++) {
+      if (this.blockedUps[i].mid === mid) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private importAccountBlacklistToLocal(): void {
+    if (this.accountBlackList.length === 0) {
+      Toast.info('当前无可导入的账号黑名单');
+      return;
+    }
+    const outcome = mergeAccountBlacklistToLocalEntries(
+      this.accountBlackList,
+      this.blockedUps,
+      this.blockedMids
+    );
+    if (outcome.added.length === 0) {
+      Toast.info('已加载的账号黑名单均已在本地屏蔽列表中');
+      return;
+    }
     const cfg: AppSettings = PrefsStore.settings();
-    cfg.homeFilter.whitelistUps.splice(idx, 1);
+    for (let i = 0; i < outcome.added.length; i++) {
+      const entry = outcome.added[i];
+      PrefsStore.addBlockedMid(entry.mid);
+      cfg.homeFilter.blockedUps.push({ mid: entry.mid, name: entry.name });
+    }
+    PrefsStore.saveSettings(cfg);
+    Haptics.success();
+    this.reload();
+    Toast.ok('已将 ' + outcome.added.length + ' 位账号黑名单用户导入本地屏蔽');
+  }
+
+  private syncLocalUserToAccount(mid: number, uname: string): void {
+    if (mid <= 0 || this.accountBusyMid === mid) {
+      return;
+    }
+    BlockUserCoordinator.confirmSyncToAccountBlacklist(mid, uname, 11, (accountBlocked: boolean, res: AccountBlacklistActionResult) => {
+      if (this.pageDisposed) {
+        return;
+      }
+      this.accountBusyMid = 0;
+      if (accountBlocked && res.ok) {
+        if (!this.isKnownAccountBlacklisted(mid)) {
+          const item: AccountBlacklistUserItem = {
+            mid: mid,
+            uname: uname !== '' ? uname : ('UID ' + mid),
+            face: '',
+            sign: '',
+            mtime: Math.floor(Date.now() / 1000)
+          };
+          this.accountBlackList = [item].concat(this.accountBlackList);
+          if (this.accountBlackTotal >= 0) {
+            this.accountBlackTotal += 1;
+          }
+        }
+        this.reload();
+      }
+    });
+  }
+
+  private removeAccountBlockedUser(u: AccountBlacklistUserItem): void {
+    if (u.mid <= 0 || this.accountBusyMid === u.mid) {
+      return;
+    }
+    BlockUserCoordinator.confirmRemoveFromAccountBlacklist(
+      u.mid,
+      u.uname,
+      (stillAccountBlocked: boolean, _stillLocalBlocked: boolean, res: AccountBlacklistActionResult) => {
+        if (this.pageDisposed) {
+          return;
+        }
+        this.accountBusyMid = 0;
+        if (!stillAccountBlocked && res.ok) {
+          this.accountBlackList = this.accountBlackList.filter((item: AccountBlacklistUserItem) => item.mid !== u.mid);
+          if (this.accountBlackTotal > 0) {
+            this.accountBlackTotal = Math.max(this.accountBlackList.length, this.accountBlackTotal - 1);
+          }
+          this.reload();
+        }
+      }
+    );
+  }
+
+  private openUpSpace(mid: number, name: string, face: string = ''): void {
+    if (mid <= 0) {
+      return;
+    }
+    Haptics.tap();
+    const p: UpSpaceRouteParam = { mid: mid, name: name, face: face };
+    this.stack.pushPathByName('up_space', p);
+  }
+
+  private removeMid(mid: number): void {
+    const inAccount: boolean = this.isKnownAccountBlacklisted(mid);
+    PrefsStore.removeLocalBlockedUp(mid);
+    this.reload();
+    Toast.ok(inAccount ? '已解除本地屏蔽（B 站账号黑名单可在上方移出）' : '已解除对该 UP 主的屏蔽');
+  }
+
+  private removeWhitelistEntry(target: BlockedUpEntry): void {
+    const cfg: AppSettings = PrefsStore.settings();
+    cfg.homeFilter.whitelistUps = cfg.homeFilter.whitelistUps.filter(
+      (b: BlockedUpEntry) => !(b.mid === target.mid && b.name === target.name)
+    );
     PrefsStore.saveSettings(cfg);
     this.reload();
     Toast.ok('已移出共享白名单');
+  }
+
+  private removeLocalNameOnly(name: string): void {
+    const cfg: AppSettings = PrefsStore.settings();
+    cfg.homeFilter.blockedUps = cfg.homeFilter.blockedUps.filter(
+      (b: BlockedUpEntry) => !(b.mid <= 0 && b.name === name)
+    );
+    PrefsStore.saveSettings(cfg);
+    this.reload();
+    Toast.ok('已解除对该 UP 主的屏蔽');
   }
 
   private removeRemark(midStr: string): void {
@@ -178,6 +422,13 @@ export struct SettingsBlacklistPage {
     this.reload();
   }
 
+  private accountSummaryText(): string {
+    if (this.accountBlackTotal >= 0) {
+      return '共 ' + this.accountBlackTotal + ' 人（已加载 ' + this.accountBlackList.length + ' 人）';
+    }
+    return '已加载 ' + this.accountBlackList.length + ' 人';
+  }
+
   @Builder
   pageTopBar() {
     SettingsHeader({
@@ -194,54 +445,384 @@ export struct SettingsBlacklistPage {
           Column({ space: 12 }) {
             Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
+            SettingsGroupTitle({ label: '拉黑与账号黑名单同步策略' })
+            Column() {
+              SettingsToggleRow({
+                title: '快捷拉黑时询问同步到 B 站账号',
+                subtitle: '默认关闭（仅加入本地无限黑名单，不占 B 站限额）；开启后在评论或卡片快捷拉黑时弹出二次确认，可选仅本地或同步 B 站账号',
+                isOn: this.accountBlockSyncMode === 'ask',
+                onChanged: (v: boolean) => {
+                  const cfg: AppSettings = PrefsStore.settings();
+                  cfg.accountBlockSyncMode = v ? 'ask' : 'local_only';
+                  PrefsStore.saveSettings(cfg);
+                  this.accountBlockSyncMode = cfg.accountBlockSyncMode;
+                  Haptics.tick();
+                  Toast.ok(v ? '已开启：快捷拉黑时将弹出确认选择是否同步 B 站账号' : '已切换为默认仅本地无限屏蔽');
+                }
+              })
+              .id('blacklist_sync_ask_toggle')
+
+              SettingsDivider()
+              Text('提示：同步到 B 站账号黑名单会在官方全端生效，且会自动取消关注并移除对方粉丝，受 B 站黑名单人数上限限制；评论区大肥鱼批量拉黑为防风控始终仅写入本地。')
+                .fontSize(11.5)
+                .fontColor(Tokens.dim2)
+                .lineHeight(17)
+                .width('100%')
+                .padding({ left: 14, right: 14, top: 10, bottom: 12 })
+            }
+            .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'bl_sync_policy'))
+            .clip(true)
+            .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('bl_sync_policy', n); })
+
+            SettingsGroupTitle({ label: 'B 站账号黑名单（全端同步）' })
+            Column({ space: 0 }) {
+              if (!this.loggedIn) {
+                Row({ space: 10 }) {
+                  Text('登录 B 站账号后，可查看、导入本地并随时移出官方账号黑名单')
+                    .fontSize(Tokens.fsCaption)
+                    .fontColor(Tokens.dim2)
+                    .lineHeight(18)
+                    .layoutWeight(1)
+                  Text('去登录')
+                    .id('blacklist_account_login_btn')
+                    .fontSize(Tokens.fsCaption)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.accentInk)
+                    .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(Tokens.accent)
+                    .flexShrink(0)
+                    .onClick(() => {
+                      Haptics.tap();
+                      this.stack.pushPathByName('login', null);
+                    })
+                }
+                .width('100%')
+                .padding(14)
+                .alignItems(VerticalAlign.Center)
+              } else {
+                Row({ space: 8 }) {
+                  Text(this.accountBlackLoading && this.accountBlackList.length === 0
+                    ? '正在同步 B 站账号黑名单...'
+                    : this.accountSummaryText())
+                    .fontSize(Tokens.fsCaption)
+                    .fontColor(Tokens.dim)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .layoutWeight(1)
+
+                  if (this.accountBlackList.length > 0) {
+                    Text('导入本地')
+                      .id('blacklist_account_import_btn')
+                      .fontSize(11.5)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.accent)
+                      .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(Tokens.accentSoft)
+                      .flexShrink(0)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                      .onClick(() => {
+                        this.importAccountBlacklistToLocal();
+                      })
+                  }
+
+                  Row({ space: 3 }) {
+                    SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+                      .fontSize(11.5)
+                      .fontColor([Tokens.dim])
+                    Text('刷新')
+                      .fontSize(11.5)
+                      .fontColor(Tokens.dim)
+                  }
+                  .id('blacklist_account_refresh_btn')
+                  .padding({ left: 9, right: 10, top: 5, bottom: 5 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.surface2)
+                  .alignItems(VerticalAlign.Center)
+                  .flexShrink(0)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    Haptics.tick();
+                    void this.loadAccountBlacklist(true);
+                  })
+                }
+                .width('100%')
+                .padding({ left: 14, right: 14, top: 11, bottom: 11 })
+                .alignItems(VerticalAlign.Center)
+
+                SettingsDivider()
+
+                if (this.accountBlackLoading && this.accountBlackList.length === 0) {
+                  Row({ space: 8 }) {
+                    LoadingProgress().width(18).height(18).color(Tokens.accent)
+                    Text('正在拉取官方黑名单...')
+                      .fontSize(Tokens.fsCaption)
+                      .fontColor(Tokens.dim2)
+                  }
+                  .width('100%')
+                  .justifyContent(FlexAlign.Center)
+                  .padding({ top: 18, bottom: 18 })
+                } else if (this.accountBlackError !== '' && this.accountBlackList.length === 0) {
+                  Column({ space: 8 }) {
+                    Text(this.accountBlackError)
+                      .fontSize(Tokens.fsCaption)
+                      .fontColor(Tokens.err)
+                      .textAlign(TextAlign.Center)
+                    Text('点击重试')
+                      .fontSize(Tokens.fsCaption)
+                      .fontColor(Tokens.accent)
+                      .padding({ left: 14, right: 14, top: 6, bottom: 6 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(Tokens.accentSoft)
+                      .onClick(() => {
+                        Haptics.tap();
+                        void this.loadAccountBlacklist(true);
+                      })
+                  }
+                  .width('100%')
+                  .alignItems(HorizontalAlign.Center)
+                  .padding(16)
+                } else if (this.accountBlackList.length === 0) {
+                  Text('当前 B 站账号黑名单为空；可在任意 UP 主空间、评论或下方本地列表同步拉黑')
+                    .fontSize(Tokens.fsCaption)
+                    .fontColor(Tokens.dim2)
+                    .lineHeight(18)
+                    .width('100%')
+                    .padding(14)
+                } else {
+                  ForEach(this.accountBlackList, (u: AccountBlacklistUserItem) => {
+                    Row({ space: 10 }) {
+                      if (u.face !== '') {
+                        Image(u.face)
+                          .width(34)
+                          .height(34)
+                          .borderRadius(17)
+                          .objectFit(ImageFit.Cover)
+                          .backgroundColor(Tokens.surface2)
+                          .flexShrink(0)
+                      } else {
+                        Stack({ alignContent: Alignment.Center }) {
+                          SymbolGlyph($r('sys.symbol.person'))
+                            .fontSize(15)
+                            .fontColor([Tokens.dim2])
+                        }
+                        .width(34)
+                        .height(34)
+                        .borderRadius(17)
+                        .backgroundColor(Tokens.surface2)
+                        .flexShrink(0)
+                      }
+
+                      Column({ space: 2 }) {
+                        Row({ space: 6 }) {
+                          Text(u.uname !== '' ? u.uname : ('UID ' + u.mid))
+                            .fontSize(Tokens.fsBody)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(Tokens.fg)
+                            .maxLines(1)
+                            .textOverflow({ overflow: TextOverflow.Ellipsis })
+                            .constraintSize({ minWidth: 0 })
+                            .flexShrink(1)
+                          if (this.isLocallyBlocked(u.mid)) {
+                            Text('本地已屏蔽')
+                              .fontSize(10)
+                              .fontColor(Tokens.dim)
+                              .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
+                              .borderRadius(Tokens.rSm)
+                              .backgroundColor(Tokens.surface2)
+                              .flexShrink(0)
+                          }
+                        }
+                        .width('100%')
+                        .alignItems(VerticalAlign.Center)
+
+                        Text('UID ' + u.mid)
+                          .fontSize(11)
+                          .fontColor(Tokens.dim2)
+                          .maxLines(1)
+                      }
+                      .layoutWeight(1)
+                      .constraintSize({ minWidth: 0 })
+                      .alignItems(HorizontalAlign.Start)
+                      .onClick(() => {
+                        this.openUpSpace(u.mid, u.uname, u.face);
+                      })
+
+                      Text('移出')
+                        .id('blacklist_account_remove_' + u.mid)
+                        .fontSize(Tokens.fsCaption)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(Tokens.err)
+                        .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor(Tokens.surface2)
+                        .flexShrink(0)
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                        .onClick(() => {
+                          this.removeAccountBlockedUser(u);
+                        })
+                    }
+                    .width('100%')
+                    .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+                    .alignItems(VerticalAlign.Center)
+                  }, (u: AccountBlacklistUserItem) => 'acc_bl_' + u.mid)
+
+                  if (this.accountBlackHasMore) {
+                    SettingsDivider()
+                    Row({ space: 6 }) {
+                      if (this.accountBlackLoadingMore) {
+                        LoadingProgress().width(14).height(14).color(Tokens.accent)
+                        Text('正在加载更多...')
+                          .fontSize(Tokens.fsCaption)
+                          .fontColor(Tokens.dim2)
+                      } else {
+                        Text('加载更多 B 站黑名单')
+                          .id('blacklist_account_more_btn')
+                          .fontSize(Tokens.fsCaption)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(Tokens.accent)
+                      }
+                    }
+                    .width('100%')
+                    .justifyContent(FlexAlign.Center)
+                    .padding({ top: 11, bottom: 12 })
+                    .onClick(() => {
+                      if (!this.accountBlackLoadingMore) {
+                        Haptics.tick();
+                        void this.loadAccountBlacklist(false);
+                      }
+                    })
+                  }
+                }
+              }
+            }
+            .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'bl_account'))
+            .clip(true)
+            .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('bl_account', n); })
+
             SettingsGroupTitle({ label: '本地无限屏蔽 UP 黑名单（不占 B 站限额）' })
             Column({ space: 6 }) {
               if (this.blockedMids.length === 0 && this.blockedUps.length === 0) {
-                Text('暂无屏蔽的 UP 主，可在首页卡片「⋯」菜单或 UP 空间一键屏蔽')
+                Text('暂无屏蔽的 UP 主，可在首页卡片「⋯」菜单、评论或 UP 空间一键屏蔽')
                   .fontSize(Tokens.fsCaption)
                   .fontColor(Tokens.dim2)
                   .padding(14)
               } else {
-                ForEach(this.blockedUps, (u: BlockedUpEntry, idx: number) => {
-                  Row() {
+                ForEach(this.blockedUps, (u: BlockedUpEntry) => {
+                  Row({ space: 8 }) {
                     Text(u.name !== '' ? (u.mid > 0 ? (u.name + ' (UID ' + u.mid + ')') : u.name) : ('UID：' + u.mid))
                       .fontSize(Tokens.fsBody)
                       .fontColor(Tokens.fg)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .constraintSize({ minWidth: 0 })
                       .layoutWeight(1)
+                      .onClick(() => {
+                        if (u.mid > 0) {
+                          this.openUpSpace(u.mid, u.name);
+                        }
+                      })
+
+                    if (u.mid > 0 && this.loggedIn) {
+                      if (this.isKnownAccountBlacklisted(u.mid)) {
+                        Text('B站已拉黑')
+                          .fontSize(10.5)
+                          .fontColor(Tokens.err)
+                          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                          .borderRadius(Tokens.rPill)
+                          .backgroundColor(Tokens.surface2)
+                          .flexShrink(0)
+                      } else {
+                        Text('同步B站')
+                          .id('blacklist_local_sync_' + u.mid)
+                          .fontSize(11)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(Tokens.err)
+                          .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+                          .borderRadius(Tokens.rPill)
+                          .backgroundColor(Tokens.surface2)
+                          .flexShrink(0)
+                          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                          .onClick(() => {
+                            this.syncLocalUserToAccount(u.mid, u.name);
+                          })
+                      }
+                    }
+
                     Text('解除')
                       .fontSize(Tokens.fsCaption)
                       .fontColor(Tokens.accent)
                       .padding({ left: 10, right: 10, top: 5, bottom: 5 })
                       .borderRadius(Tokens.rPill)
                       .backgroundColor(Tokens.accentSoft)
+                      .flexShrink(0)
                       .onClick(() => {
                         if (u.mid > 0) {
                           this.removeMid(u.mid);
                         } else {
-                          const cfg: AppSettings = PrefsStore.settings();
-                          cfg.homeFilter.blockedUps.splice(idx, 1);
-                          PrefsStore.saveSettings(cfg);
-                          this.reload();
+                          this.removeLocalNameOnly(u.name);
                         }
                       })
                   }
                   .width('100%')
+                  .alignItems(VerticalAlign.Center)
                   .padding({ left: 14, right: 14, top: 10, bottom: 10 })
-                }, (u: BlockedUpEntry, idx: number) => 'bu_' + u.mid + '_' + u.name + '_' + idx)
+                }, (u: BlockedUpEntry) => 'bu_' + u.mid + '_' + u.name)
 
                 ForEach(this.blockedMids, (mid: number) => {
                   if (!this.blockedUps.some((b: BlockedUpEntry) => b.mid === mid)) {
-                    Row() {
-                      Text('UP 主 UID：' + mid).fontSize(Tokens.fsBody).fontColor(Tokens.fg).layoutWeight(1)
+                    Row({ space: 8 }) {
+                      Text('UP 主 UID：' + mid)
+                        .fontSize(Tokens.fsBody)
+                        .fontColor(Tokens.fg)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .layoutWeight(1)
+                        .onClick(() => {
+                          this.openUpSpace(mid, '');
+                        })
+                      if (this.loggedIn) {
+                        if (this.isKnownAccountBlacklisted(mid)) {
+                          Text('B站已拉黑')
+                            .fontSize(10.5)
+                            .fontColor(Tokens.err)
+                            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                            .borderRadius(Tokens.rPill)
+                            .backgroundColor(Tokens.surface2)
+                            .flexShrink(0)
+                        } else {
+                          Text('同步B站')
+                            .id('blacklist_local_sync_' + mid)
+                            .fontSize(11)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(Tokens.err)
+                            .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+                            .borderRadius(Tokens.rPill)
+                            .backgroundColor(Tokens.surface2)
+                            .flexShrink(0)
+                            .onClick(() => {
+                              this.syncLocalUserToAccount(mid, '');
+                            })
+                        }
+                      }
                       Text('解除')
                         .fontSize(Tokens.fsCaption)
                         .fontColor(Tokens.accent)
                         .padding({ left: 10, right: 10, top: 5, bottom: 5 })
                         .borderRadius(Tokens.rPill)
                         .backgroundColor(Tokens.accentSoft)
+                        .flexShrink(0)
                         .onClick(() => { this.removeMid(mid); })
                     }
                     .width('100%')
+                    .alignItems(VerticalAlign.Center)
                     .padding({ left: 14, right: 14, top: 10, bottom: 10 })
                   }
                 }, (mid: number) => 'mid_' + mid)
@@ -261,7 +842,7 @@ export struct SettingsBlacklistPage {
                   .fontColor(Tokens.dim2)
                   .padding(14)
               } else {
-                ForEach(this.whitelistUps, (u: BlockedUpEntry, idx: number) => {
+                ForEach(this.whitelistUps, (u: BlockedUpEntry) => {
                   Row() {
                     Text(u.name !== '' ? (u.mid > 0 ? (u.name + ' (UID ' + u.mid + ')') : u.name) : ('UID：' + u.mid))
                       .fontSize(Tokens.fsBody)
@@ -273,11 +854,11 @@ export struct SettingsBlacklistPage {
                       .padding({ left: 10, right: 10, top: 5, bottom: 5 })
                       .borderRadius(Tokens.rPill)
                       .backgroundColor(Tokens.surface2)
-                      .onClick(() => { this.removeWhitelistAt(idx); })
+                      .onClick(() => { this.removeWhitelistEntry(u); })
                   }
                   .width('100%')
                   .padding({ left: 14, right: 14, top: 10, bottom: 10 })
-                }, (u: BlockedUpEntry, idx: number) => 'wl_' + u.mid + '_' + idx)
+                }, (u: BlockedUpEntry) => 'wl_' + u.mid + '_' + u.name)
               }
             }
             .width('100%')
@@ -410,6 +991,9 @@ export struct SettingsBlacklistPage {
     .hideBackButton(true)
     .onShown(() => {
       this.reload();
+      if (this.loggedIn && this.accountBlackList.length === 0 && !this.accountBlackLoading) {
+        void this.loadAccountBlacklist(true);
+      }
     })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)

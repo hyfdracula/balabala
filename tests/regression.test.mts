@@ -491,6 +491,77 @@ import {
 } from '../entry/src/main/ets/feature/player/PlayerLayoutGeometry.ets';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+import {
+  computeFollowNeighborOffsetX,
+  computeFollowNeighborTopY,
+  computeFollowPreviewItemLimit,
+  dampedSwipeCommitThresholdVp,
+  directSwipeCommitThresholdVp,
+  DYN_SWIPE_DAMPED,
+  DYN_SWIPE_DIRECT,
+  DYN_SWIPE_FOLLOW,
+  dynamicSwipeModeShortLabel,
+  dynamicSwipeModeSubtitle,
+  dynamicSwipeModeToastFeedback,
+  evaluateDynamicSwipeDrag,
+  evaluateDynamicSwipeRelease,
+  followSwipeCommitThresholdVp,
+  normalizeDynamicSwipeMode,
+  resolveDynamicSwipeTarget,
+  resolveFollowPageStrideVp
+} from '../entry/src/main/ets/feature/dynamic/DynamicSwipePolicy.ets';
+import {
+  ACTION_BAR_COIN,
+  ACTION_BAR_FAV,
+  ACTION_BAR_LIKE,
+  ACTION_BAR_SHARE,
+  ACTION_BAR_TRIPLE,
+  ACTION_BAR_WATCH_LATER,
+  ALL_PLAYER_ACTION_BAR_ITEMS,
+  DEFAULT_PLAYER_ACTION_BAR_ITEMS,
+  buildPlayerActionBarPreset,
+  defaultPlayerActionBarConfig,
+  detectPlayerActionBarPreset,
+  movePlayerActionBarItem,
+  normalizePlayerActionBarConfig,
+  orderedPlayerActionBarItemIds,
+  playerActionBarConfigSignature,
+  playerActionBarSummaryText,
+  resolvePlayerActionBarLayout,
+  togglePlayerActionBarItem
+} from '../entry/src/main/ets/feature/player/PlayerActionBarConfig.ets';
+import {
+  ACCOUNT_BLACKLIST_LOCAL_GUARD_MS,
+  AccountBlacklistCache,
+  canModifyAccountBlacklist,
+  decodeBlacklistChange,
+  encodeBlacklistChange,
+  isAccountBlacklistedAttribute,
+  isAccountBlacklistIdempotentSuccess,
+  isRelationRiskControlError,
+  mapRelationErrorMessage,
+  mergeAccountBlacklistToLocalEntries,
+  normalizeAccountBlockSyncMode,
+  RELATION_ATTR_BLACKLIST,
+  resolveRemoteBlockSyncOutcome,
+  resolveRemoteUnblockOutcome
+} from '../entry/src/main/ets/core/api/AccountBlacklistHelper.ets';
+import {
+  normalizeSubtitleBtnMode,
+  normalizeSubtitleBtnTapMode,
+  playerPickChineseTrackIndex,
+  playerPickPreferredSubtitleTrack,
+  playerResolveSubtitleBtnAction,
+  playerShouldOverflowPortraitTopSubtitle,
+  playerShouldShowSubtitleCtrlBtn,
+  playerShouldShowSubtitlePillInTopBar,
+  playerSubtitleCtrlBtnLabel,
+  subtitleCtrlBtnModeLabel,
+  subtitleCtrlBtnModeShortLabel,
+  subtitleCtrlBtnTapModeLabel,
+  subtitleCtrlBtnTapModeShortLabel
+} from '../entry/src/main/ets/feature/player/PlayerSubtitleRules.ets';
+
 const REPO_ROOT = path.resolve(__dirname, '..');
 
 function makeVideoCard(overrides: Record<string, unknown> = {}): any {
@@ -6900,5 +6971,834 @@ describe('Suite 47: Player Comment Immersive Glass Hide/Show Stability (#416)', 
       'PanelGlassChip must use stablePolarity=true native ImmersiveMaterial');
     assert.equal(matSrc.includes('stableCapsuleCache'), true,
       'Mat must cache stable-polarity native capsules independently of auto-invert capsules');
+  });
+});
+
+
+describe('Suite 48: Dynamic Feed Card-Following Horizontal Swipe, UP Bar Mid-Binding & Stability (#351)', () => {
+  it('defaults to direct mode, migrates legacy dynSwipeDirectSwitch cleanly, and isolates dynSwipeMode to general domain', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.dynSwipeMode, DYN_SWIPE_DIRECT);
+    assert.equal(def.dynSwipeDirectSwitch, true);
+
+    assert.equal(normalizeDynamicSwipeMode('', true), DYN_SWIPE_DIRECT);
+    assert.equal(normalizeDynamicSwipeMode('', false), DYN_SWIPE_DAMPED);
+    assert.equal(normalizeDynamicSwipeMode(undefined, false), DYN_SWIPE_DAMPED);
+    assert.equal(normalizeDynamicSwipeMode('invalid', true), DYN_SWIPE_DIRECT);
+    assert.equal(normalizeDynamicSwipeMode(DYN_SWIPE_FOLLOW, false), DYN_SWIPE_FOLLOW);
+    assert.equal(normalizeDynamicSwipeMode(DYN_SWIPE_DAMPED, true), DYN_SWIPE_DAMPED);
+    assert.equal(normalizeDynamicSwipeMode(DYN_SWIPE_DIRECT, false), DYN_SWIPE_DIRECT);
+
+    assert.equal(dynamicSwipeModeShortLabel(DYN_SWIPE_DIRECT), '直接切换');
+    assert.equal(dynamicSwipeModeShortLabel(DYN_SWIPE_DAMPED), '阻尼预览');
+    assert.equal(dynamicSwipeModeShortLabel(DYN_SWIPE_FOLLOW), '卡片跟手');
+    assert.ok(dynamicSwipeModeSubtitle(DYN_SWIPE_FOLLOW).includes('紧贴接续'));
+    assert.ok(dynamicSwipeModeSubtitle(DYN_SWIPE_DAMPED).includes('上一位/下一位'));
+    assert.ok(dynamicSwipeModeToastFeedback(DYN_SWIPE_FOLLOW).includes('卡片跟手'));
+
+    assert.equal(classifyPrefsFieldDomain('dynSwipeMode'), 'general');
+    const modified = { ...def, dynSwipeMode: DYN_SWIPE_FOLLOW, dynSwipeDirectSwitch: false };
+    const diff = computeChangedPrefsDomains(def, modified);
+    assert.equal(diff.general, true);
+    assert.equal(diff.filter, false);
+    assert.equal(diff.appearance, false);
+    assert.equal(diff.playback, false);
+    assert.equal(diff.danmaku, false);
+  });
+
+  it('preserves direct immediate-switch and damped preview-pill modes without regressing either behavior', () => {
+    const directThr = directSwipeCommitThresholdVp(390);
+    const dampedThr = dampedSwipeCommitThresholdVp(390);
+    assert.ok(directThr >= 34 && directThr <= 54);
+    assert.ok(dampedThr >= 54 && dampedThr <= 82);
+
+    // direct mode commits immediately past threshold without showing neighbor pane or preview pill
+    const directMid = evaluateDynamicSwipeDrag(DYN_SWIPE_DIRECT, -20, 0, 5, 390, false, false);
+    assert.equal(directMid.shouldCommitImmediately, false);
+    assert.equal(directMid.dragOffsetX, -20);
+    assert.equal(directMid.showNeighborPane, false);
+    assert.equal(directMid.showEdgeOverlay, false);
+    assert.equal(directMid.paneOpacity, 1);
+
+    const directHit = evaluateDynamicSwipeDrag(DYN_SWIPE_DIRECT, -60, 0, 5, 390, false, false);
+    assert.equal(directHit.shouldCommitImmediately, true);
+    assert.equal(directHit.targetIdx, 1);
+    assert.equal(directHit.commitFromDragX, -60);
+
+    // damped mode applies elastic damping, dims pane slightly, shows edge preview pill, and arms on threshold
+    const dampedPre = evaluateDynamicSwipeDrag(DYN_SWIPE_DAMPED, -40, 1, 5, 390, false, false);
+    assert.equal(dampedPre.shouldCommitImmediately, false);
+    assert.equal(dampedPre.armed, false);
+    assert.equal(dampedPre.showEdgeOverlay, true);
+    assert.equal(dampedPre.showNeighborPane, false);
+    assert.ok(dampedPre.dragOffsetX < 0 && Math.abs(dampedPre.dragOffsetX) < 40);
+    assert.ok(dampedPre.paneOpacity < 1 && dampedPre.paneOpacity >= 0.74);
+
+    const dampedArmed = evaluateDynamicSwipeDrag(DYN_SWIPE_DAMPED, -90, 1, 5, 390, false, false);
+    assert.equal(dampedArmed.armed, true);
+    assert.equal(dampedArmed.targetIdx, 2);
+    assert.equal(dampedArmed.shouldCommitImmediately, false);
+  });
+
+  it('tracks 1:1 continuous card-following positions, neighbor adjacency, prefetch & boundary rubber-band in follow mode', () => {
+    const stride = resolveFollowPageStrideVp(390, 390);
+    assert.equal(stride, 390);
+    assert.equal(resolveFollowPageStrideVp(0, 710), 710);
+    assert.equal(resolveFollowPageStrideVp(0, 0), 390);
+
+    // Never auto-commits mid-drag even when dragged 85% across the screen!
+    const leftDrag = evaluateDynamicSwipeDrag(DYN_SWIPE_FOLLOW, -330, 0, 5, 390, true, false);
+    assert.equal(leftDrag.shouldCommitImmediately, false);
+    assert.equal(leftDrag.dragOffsetX, -330);
+    assert.equal(leftDrag.neighborOffsetX, 60);
+    assert.equal(leftDrag.neighborOffsetX - leftDrag.dragOffsetX, 390);
+    assert.equal(leftDrag.showNeighborPane, true);
+    assert.equal(leftDrag.showEdgeOverlay, false);
+    assert.equal(leftDrag.paneOpacity, 1);
+    assert.equal(leftDrag.targetIdx, 1);
+    assert.equal(leftDrag.shouldPrefetchTarget, true);
+
+    // Over-dragging past full page width clamps cleanly so neighbor stops at x=0
+    const overDrag = evaluateDynamicSwipeDrag(DYN_SWIPE_FOLLOW, -480, 0, 5, 390, false, false);
+    assert.equal(overDrag.dragOffsetX, -390);
+    assert.equal(overDrag.neighborOffsetX, 0);
+
+    // Right drag from UP 2 brings UP 1 from the left edge seamlessly
+    const rightDrag = evaluateDynamicSwipeDrag(DYN_SWIPE_FOLLOW, 150, 2, 5, 390, false, false);
+    assert.equal(rightDrag.dragDirection, -1);
+    assert.equal(rightDrag.targetIdx, 1);
+    assert.equal(rightDrag.dragOffsetX, 150);
+    assert.equal(rightDrag.neighborOffsetX, -240);
+    assert.equal(rightDrag.dragOffsetX - rightDrag.neighborOffsetX, 390);
+    assert.equal(computeFollowNeighborOffsetX(150, -1, 390), -240);
+
+    // Boundary (index 0 dragging right, or last index dragging left) uses rubber-band + boundary hint pill
+    const leftBound = evaluateDynamicSwipeDrag(DYN_SWIPE_FOLLOW, 200, 0, 5, 390, false, false);
+    assert.equal(leftBound.targetIdx, -1);
+    assert.equal(leftBound.showNeighborPane, false);
+    assert.equal(leftBound.showEdgeOverlay, true);
+    assert.ok(leftBound.dragOffsetX > 0 && leftBound.dragOffsetX <= 44);
+
+    const rightBound = evaluateDynamicSwipeDrag(DYN_SWIPE_FOLLOW, -200, 5, 5, 390, true, false);
+    assert.equal(rightBound.targetIdx, -1);
+    assert.equal(rightBound.showNeighborPane, false);
+    assert.equal(rightBound.shouldLoadMoreUps, true);
+    assert.ok(rightBound.dragOffsetX < 0 && rightBound.dragOffsetX >= -44);
+
+    // Viewport-aligned neighbor top Y handles both top-of-list (0) and scrolled-down feeds
+    assert.equal(computeFollowNeighborTopY(0, 92, 206), 0);
+    assert.equal(computeFollowNeighborTopY(80, 92, 206), 0);
+    assert.equal(computeFollowNeighborTopY(500, 92, 206), 386);
+    assert.equal(computeFollowPreviewItemLimit(1), 5);
+    assert.equal(computeFollowPreviewItemLimit(2), 6);
+    assert.equal(computeFollowPreviewItemLimit(5), 12);
+    assert.equal(resolveDynamicSwipeTarget(0, 3, -1), -1);
+    assert.equal(resolveDynamicSwipeTarget(0, 3, 1), 1);
+    assert.equal(resolveDynamicSwipeTarget(3, 3, 1), -1);
+  });
+
+  it('decides follow-mode release snap vs bounce-back across thresholds, fast flicks, reversed flicks & wide screens', () => {
+    const phoneThr = followSwipeCommitThresholdVp(390);
+    const tabletThr = followSwipeCommitThresholdVp(1024);
+    assert.ok(phoneThr >= 84 && phoneThr <= 156);
+    assert.equal(tabletThr, 156);
+
+    // Past threshold -> snaps cleanly to -stride
+    const commitDist = evaluateDynamicSwipeRelease(DYN_SWIPE_FOLLOW, -130, -80, -130, 1, 0, 5, 390, false);
+    assert.equal(commitDist.commit, true);
+    assert.equal(commitDist.targetIdx, 1);
+    assert.equal(commitDist.finalDragOffsetX, -390);
+    assert.ok(commitDist.snapDurationMs >= 140 && commitDist.snapDurationMs <= 290);
+
+    // Pulled past threshold but flicked back toward origin -> cancels and bounces back to 0
+    const reversedCancel = evaluateDynamicSwipeRelease(DYN_SWIPE_FOLLOW, -140, 380, -140, 1, 0, 5, 390, false);
+    assert.equal(reversedCancel.commit, false);
+    assert.equal(reversedCancel.targetIdx, -1);
+    assert.equal(reversedCancel.finalDragOffsetX, 0);
+
+    // Short fast flick in same direction -> commits smoothly
+    const fastFlick = evaluateDynamicSwipeRelease(DYN_SWIPE_FOLLOW, -36, -650, -36, 1, 1, 5, 390, false);
+    assert.equal(fastFlick.commit, true);
+    assert.equal(fastFlick.targetIdx, 2);
+    assert.equal(fastFlick.finalDragOffsetX, -390);
+
+    // Small slow drag below threshold -> bounces back to 0
+    const smallBounce = evaluateDynamicSwipeRelease(DYN_SWIPE_FOLLOW, -45, -40, -45, 1, 1, 5, 390, false);
+    assert.equal(smallBounce.commit, false);
+    assert.equal(smallBounce.finalDragOffsetX, 0);
+
+    // Cancelled gesture always bounces back even past threshold
+    const cancelled = evaluateDynamicSwipeRelease(DYN_SWIPE_FOLLOW, -220, -200, -220, 1, 1, 5, 390, true);
+    assert.equal(cancelled.commit, false);
+    assert.equal(cancelled.finalDragOffsetX, 0);
+  });
+
+  it('registers SettingsRegistry search terms, StorageKeys, PrefsStore wiring & QA anchors for #351', () => {
+    const followHits = SETTINGS_SEARCH_INDEX.filter(
+      it => matchSettingsSearchRank(it, '卡片跟手 动态 左右滑', false, false) > 0
+    );
+    assert.ok(followHits.some(it => it.route === 'settings_dyn_comment' && it.anchorId === 'dyn_filter'));
+
+    const dampedHits = SETTINGS_SEARCH_INDEX.filter(
+      it => matchSettingsSearchRank(it, '阻尼预览 上一位 下一位', false, false) > 0
+    );
+    assert.ok(dampedHits.some(it => it.route === 'settings_dyn_comment' && it.anchorId === 'dyn_filter'));
+
+    assert.equal(StorageKeys.DYN_SWIPE_MODE, 'dynSwipeMode');
+
+    const dynSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets'), 'utf8');
+    const setSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsDynCommentPage.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+
+    assert.equal(dynSrc.includes(".id('dyn_feed_swipe_stage')"), true);
+    assert.equal(dynSrc.includes(".id('dyn_follow_neighbor_pane')"), true);
+    assert.equal(dynSrc.includes(".id('dyn_swipe_preview_overlay')"), true);
+    assert.equal(dynSrc.includes('commitFollowSwitch('), true);
+    assert.equal(dynSrc.includes('runFollowSnapAnimation('), true);
+    assert.equal(dynSrc.includes('StorageKeys.DYN_SWIPE_MODE'), true);
+
+    assert.equal(setSrc.includes(".id('settings_dyn_swipe_mode_row')"), true);
+    assert.equal(setSrc.includes(".id('settings_dyn_swipe_mode_sheet')"), true);
+    assert.equal(setSrc.includes('DYN_SWIPE_FOLLOW'), true);
+    assert.equal(setSrc.includes('DYN_SWIPE_DAMPED'), true);
+    assert.equal(setSrc.includes('DYN_SWIPE_DIRECT'), true);
+
+    assert.equal(prefsSrc.includes('dynSwipeMode: DynamicSwipeMode'), true);
+    assert.equal(prefsSrc.includes('normalizeDynamicSwipeMode('), true);
+    assert.equal(prefsSrc.includes('StorageKeys.DYN_SWIPE_MODE'), true);
+
+    // Runtime anti-regression guards discovered during HarmonyOS emulator verification:
+    // 1) UP bar LazyForEach must bind selection/clicks by stable mid (not stale closure index after seed->portal reorder)
+    assert.equal(dynSrc.includes('this.selectedMid === upEntry.up.mid'), true);
+    assert.equal(dynSrc.includes('this.selectUpByMid(upEntry.up.mid)'), true);
+    assert.equal(dynSrc.includes('this.selectedUpIdx === upEntry.index + 1'), false);
+    // 2) DynamicFeedCard uses multi-param by-value @Builders, so it must not be recycled via @Reusable/.reuseId across distinct posts
+    const cardSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicCardView.ets'), 'utf8');
+    assert.equal(dynSrc.includes(".reuseId('dyn_feed_card_"), false);
+    assert.equal(cardSrc.includes('@Reusable'), false);
+  });
+
+  it('cross-ticket #351 x #363: preserves page.pageNum and page.filteredAll in follow prefetch & commit', () => {
+    const dynTabSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets'), 'utf8');
+    const filteredAllMatches = dynTabSrc.match(/page\.filteredAll === true/g) ?? [];
+    assert.ok(filteredAllMatches.length >= 4, 'DynamicTabPage must preserve filteredAll handling in loadFeed, prefetchUpFeedForKey, and commitFollowSwitch');
+    assert.equal(dynTabSrc.includes("this.followNeighborError = page.filteredAll === true ? '' : page.error;"), true);
+  });
+});
+
+
+describe('Suite 49: Customizable Video Detail Action Bar, Anti-Misclick Geometry & Live Preview (#353)', () => {
+  it('defaults to legacy 6 items in original order and safely normalizes corrupt, duplicate, or empty configs', () => {
+    const def = defaultPlayerActionBarConfig();
+    assert.deepEqual(def.items, DEFAULT_PLAYER_ACTION_BAR_ITEMS);
+    assert.equal(def.spacing, 'standard');
+    assert.equal(def.tripleLongPressOnly, false);
+    assert.equal(detectPlayerActionBarPreset(def), 'default');
+    assert.equal(playerActionBarSummaryText(def), '默认 6 项 · 标准');
+
+    assert.deepEqual(normalizePlayerActionBarConfig(null), def);
+    assert.deepEqual(normalizePlayerActionBarConfig(undefined), def);
+    assert.deepEqual(normalizePlayerActionBarConfig('invalid' as unknown as Object), def);
+
+    const messy = normalizePlayerActionBarConfig({
+      items: ['fav', 'invalid_id', 'like', 'fav', 'triple', ''],
+      spacing: 'relaxed',
+      tripleLongPressOnly: true
+    } as unknown as Object);
+    assert.deepEqual(messy.items, [ACTION_BAR_FAV, ACTION_BAR_LIKE, ACTION_BAR_TRIPLE]);
+    assert.equal(messy.spacing, 'relaxed');
+    assert.equal(messy.tripleLongPressOnly, true);
+
+    const hiddenAll = normalizePlayerActionBarConfig({
+      items: [],
+      spacing: 'bogus',
+      tripleLongPressOnly: 'yes'
+    } as unknown as Object);
+    assert.deepEqual(hiddenAll.items, []);
+    assert.equal(hiddenAll.spacing, 'standard');
+    assert.equal(hiddenAll.tripleLongPressOnly, false);
+    assert.equal(playerActionBarSummaryText(hiddenAll), '已隐藏全部');
+  });
+
+  it('supports toggling, reordering, stable ordered listing, and detecting all 4 presets', () => {
+    let items = togglePlayerActionBarItem(DEFAULT_PLAYER_ACTION_BAR_ITEMS, ACTION_BAR_TRIPLE, false);
+    items = togglePlayerActionBarItem(items, ACTION_BAR_WATCH_LATER, false);
+    assert.deepEqual(items, [ACTION_BAR_LIKE, ACTION_BAR_COIN, ACTION_BAR_FAV, ACTION_BAR_SHARE]);
+
+    items = movePlayerActionBarItem(items, ACTION_BAR_COIN, 2);
+    assert.deepEqual(items, [ACTION_BAR_LIKE, ACTION_BAR_SHARE, ACTION_BAR_FAV, ACTION_BAR_COIN]);
+    assert.deepEqual(movePlayerActionBarItem(items, ACTION_BAR_LIKE, -1), items);
+    assert.deepEqual(movePlayerActionBarItem(items, ACTION_BAR_COIN, 1), items);
+
+    const ordered = orderedPlayerActionBarItemIds([ACTION_BAR_SHARE, ACTION_BAR_LIKE]);
+    assert.equal(ordered.length, ALL_PLAYER_ACTION_BAR_ITEMS.length);
+    assert.equal(ordered[0], ACTION_BAR_SHARE);
+    assert.equal(ordered[1], ACTION_BAR_LIKE);
+    assert.equal(ordered.includes(ACTION_BAR_TRIPLE), true);
+
+    for (const pid of ['default', 'anti_misclick', 'classic_triple', 'grid_large'] as const) {
+      const spec = buildPlayerActionBarPreset(pid);
+      assert.equal(detectPlayerActionBarPreset(spec.config), pid);
+      assert.ok(playerActionBarConfigSignature(spec.config).length > 4);
+    }
+
+    const customCfg = {
+      items: [ACTION_BAR_LIKE, ACTION_BAR_FAV, ACTION_BAR_TRIPLE],
+      spacing: 'relaxed' as const,
+      tripleLongPressOnly: true
+    };
+    assert.equal(detectPlayerActionBarPreset(customCfg), 'custom');
+    assert.equal(playerActionBarSummaryText(customCfg), '3 项 · 宽松 · 三连长按');
+  });
+
+  it('computes anti-misclick geometry cleanly across 0..6 items, phone, narrow small-window, foldable compact split, and tablet widths', () => {
+    const emptyPlan = resolvePlayerActionBarLayout({ items: [], spacing: 'standard', tripleLongPressOnly: false }, 358, false);
+    assert.equal(emptyPlan.rows.length, 0);
+
+    // 1..3 remaining items cap width cleanly on wide screens and keep generous dead-space gaps
+    const oneItemTablet = resolvePlayerActionBarLayout(
+      { items: [ACTION_BAR_LIKE], spacing: 'relaxed', tripleLongPressOnly: false },
+      620,
+      false
+    );
+    assert.equal(oneItemTablet.rows.length, 1);
+    assert.equal(oneItemTablet.fixedItemWidthVp, 152);
+    assert.equal(oneItemTablet.estimatedItemWidthVp, 152);
+
+    const twoItemsPhone = resolvePlayerActionBarLayout(
+      { items: [ACTION_BAR_LIKE, ACTION_BAR_FAV], spacing: 'relaxed', tripleLongPressOnly: false },
+      358,
+      false
+    );
+    assert.equal(twoItemsPhone.rows.length, 1);
+    assert.equal(twoItemsPhone.colGapVp, 18);
+    assert.equal(twoItemsPhone.fixedItemWidthVp, 144);
+    assert.equal(twoItemsPhone.distinctTileBg, true);
+
+    const threeItemsAnti = resolvePlayerActionBarLayout(buildPlayerActionBarPreset('classic_triple').config, 358, false);
+    assert.equal(threeItemsAnti.rows.length, 1);
+    assert.equal(threeItemsAnti.colGapVp, 12);
+    assert.ok(threeItemsAnti.estimatedItemWidthVp >= 96);
+
+    const fourItemsAnti = resolvePlayerActionBarLayout(buildPlayerActionBarPreset('anti_misclick').config, 358, false);
+    assert.equal(fourItemsAnti.rows.length, 1);
+    assert.equal(fourItemsAnti.colGapVp, 10);
+    assert.ok(fourItemsAnti.estimatedItemWidthVp >= 74);
+
+    // Grid mode splits 5 items -> 3+2 and 6 items -> 3+3 with large hit targets
+    const grid5 = resolvePlayerActionBarLayout(
+      { items: [ACTION_BAR_LIKE, ACTION_BAR_COIN, ACTION_BAR_FAV, ACTION_BAR_SHARE, ACTION_BAR_WATCH_LATER], spacing: 'grid', tripleLongPressOnly: true },
+      358,
+      false
+    );
+    assert.deepEqual(grid5.rows.map(r => r.ids.length), [3, 2]);
+    assert.ok(grid5.estimatedItemWidthVp >= 100);
+    assert.equal(grid5.distinctTileBg, true);
+
+    const grid6 = resolvePlayerActionBarLayout(buildPlayerActionBarPreset('grid_large').config, 358, false);
+    assert.deepEqual(grid6.rows.map(r => r.ids.length), [3, 3]);
+    assert.ok(grid6.estimatedItemWidthVp >= 100);
+
+    // Narrow small-window / foldable split auto-wraps relaxed 6-item bar to protect >= 48vp hit targets
+    const relaxedNarrow = resolvePlayerActionBarLayout(
+      { items: DEFAULT_PLAYER_ACTION_BAR_ITEMS.slice(), spacing: 'relaxed', tripleLongPressOnly: false },
+      290,
+      true
+    );
+    assert.equal(relaxedNarrow.autoWrapped, true);
+    assert.deepEqual(relaxedNarrow.rows.map(r => r.ids.length), [3, 3]);
+    assert.ok(relaxedNarrow.estimatedItemWidthVp >= 76);
+
+    // Standard 6-item bar on extreme narrow split (< 280vp) also protects touch targets via auto-wrap
+    const standardExtremeNarrow = resolvePlayerActionBarLayout(defaultPlayerActionBarConfig(), 260, true);
+    assert.equal(standardExtremeNarrow.autoWrapped, true);
+    assert.deepEqual(standardExtremeNarrow.rows.map(r => r.ids.length), [3, 3]);
+    assert.ok(standardExtremeNarrow.estimatedItemWidthVp >= 70);
+
+    // Standard 6-item bar on regular 390vp phone stays single row with positive anti-misclick gap and full labels
+    const standardPhone = resolvePlayerActionBarLayout(defaultPlayerActionBarConfig(), 358, false);
+    assert.equal(standardPhone.autoWrapped, false);
+    assert.equal(standardPhone.rows.length, 1);
+    assert.equal(standardPhone.colGapVp, 4);
+    assert.ok(standardPhone.estimatedItemWidthVp >= 50);
+    assert.equal(standardPhone.useShortLabels, false);
+
+    // Compact foldable dual-column (316vp) shortens '稍后再看' -> '稍后' to avoid ellipsis
+    const compactDual = resolvePlayerActionBarLayout(defaultPlayerActionBarConfig(), 316, true);
+    assert.equal(compactDual.useShortLabels, true);
+  });
+
+  it('routes playerActionBar strictly to playback prefs domain, wires search index, and preserves QA anchors', () => {
+    assert.equal(classifyPrefsFieldDomain('playerActionBar'), 'playback');
+    const base = defaultAppSettings();
+    const modified = { ...base, playerActionBar: buildPlayerActionBarPreset('anti_misclick').config };
+    const diff = computeChangedPrefsDomains(base, modified);
+    assert.equal(diff.playback, true);
+    assert.equal(diff.appearance, false);
+    assert.equal(diff.danmaku, false);
+    assert.equal(diff.filter, false);
+    assert.equal(diff.general, false);
+
+    const searchHits = SETTINGS_SEARCH_INDEX.filter(
+      it => matchSettingsSearchRank(it, '三连 误触 间距 自定义', false, false) > 0
+    );
+    assert.ok(searchHits.some(it => it.route === 'settings_player' && it.anchorId === 'action_bar'));
+
+    const simpleHits = SETTINGS_SEARCH_INDEX.filter(
+      it => matchSettingsSearchRank(it, '三连 互动栏', true, true) > 0
+    );
+    assert.ok(simpleHits.some(it => it.route === 'settings_player' && it.anchorId === 'action_bar'));
+
+    const introSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerIntroTab.ets'), 'utf8');
+    const barSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerActionBar.ets'), 'utf8');
+    const moreSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'), 'utf8');
+    const settingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+
+    assert.equal(introSrc.includes("idPrefix: 'player_intro'"), true);
+    assert.equal(moreSrc.includes("idPrefix: 'player_more_action'"), true);
+    assert.equal(moreSrc.includes("id('player_more_action_bar_custom_btn')"), true);
+    assert.equal(barSrc.includes(".id(this.idPrefix + '_' + id + '_btn')"), true);
+    assert.equal(barSrc.includes("id('action_bar_custom_reset_btn')"), true);
+    assert.equal(barSrc.includes("id('action_bar_triple_lp_toggle')"), true);
+    assert.equal(settingsSrc.includes("id('settings_action_bar_row')"), true);
+    assert.equal(settingsSrc.includes("id('settings_action_bar_entry_simple')"), true);
+  });
+
+  it('unification guard: PlayerActionBar uses stable spacing ForEach key without selection-state suffix', () => {
+    const barSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerActionBar.ets'), 'utf8');
+    assert.equal(barSrc.includes("=> 'ab_sp_' + mode)"), true);
+    assert.equal(barSrc.includes("'ab_sp_' + mode + '_'"), false);
+  });
+});
+
+
+// ============================================================================
+// Suite 50: Account Blacklist Sync, Risk-Control Guards & Multi-Entry Contracts (#358)
+// ============================================================================
+describe('Suite 50: Account Blacklist Sync, Risk-Control Guards & Multi-Entry Contracts (#358)', () => {
+  it('normalizes sync mode safely to local_only by default and enforces login/self guards', () => {
+    assert.equal(normalizeAccountBlockSyncMode('local_only'), 'local_only');
+    assert.equal(normalizeAccountBlockSyncMode('ask'), 'ask');
+    assert.equal(normalizeAccountBlockSyncMode(''), 'local_only');
+    assert.equal(normalizeAccountBlockSyncMode('auto_sync'), 'local_only');
+
+    assert.equal(RELATION_ATTR_BLACKLIST, 128);
+    assert.equal(isAccountBlacklistedAttribute(128), true);
+    assert.equal(isAccountBlacklistedAttribute(2), false);
+    assert.equal(isAccountBlacklistedAttribute(6), false);
+    assert.equal(isAccountBlacklistedAttribute(0), false);
+    assert.equal(isAccountBlacklistedAttribute(Number.NaN), false);
+
+    assert.equal(canModifyAccountBlacklist(10086, 12345, false).allowed, false);
+    assert.ok(canModifyAccountBlacklist(10086, 12345, false).reason.includes('登录'));
+    assert.equal(canModifyAccountBlacklist(0, 12345, true).allowed, false);
+    assert.equal(canModifyAccountBlacklist(-5, 12345, true).allowed, false);
+    assert.equal(canModifyAccountBlacklist(12345, 12345, true).allowed, false);
+    assert.ok(canModifyAccountBlacklist(12345, 12345, true).reason.includes('自己'));
+    assert.equal(canModifyAccountBlacklist(10086, 12345, true).allowed, true);
+  });
+
+  it('handles idempotent codes, risk-control errors, and rollback reconciliation accurately', () => {
+    assert.equal(isAccountBlacklistIdempotentSuccess(true, 22120), true);
+    assert.equal(isAccountBlacklistIdempotentSuccess(true, 22005), false);
+    assert.equal(isAccountBlacklistIdempotentSuccess(false, 22005), true);
+    assert.equal(isAccountBlacklistIdempotentSuccess(false, 22120), false);
+
+    assert.equal(isRelationRiskControlError(-352, 200), true);
+    assert.equal(isRelationRiskControlError(-412, 200), true);
+    assert.equal(isRelationRiskControlError(-509, 200), true);
+    assert.equal(isRelationRiskControlError(0, 412), true);
+    assert.equal(isRelationRiskControlError(22008, 200), false);
+
+    assert.ok(mapRelationErrorMessage(22003, 200, '', 1).includes('解除账号拉黑'));
+    assert.ok(mapRelationErrorMessage(22008, 200, '', 5).includes('上限'));
+    assert.ok(mapRelationErrorMessage(22013, 200, '', 5).includes('注销'));
+    assert.ok(mapRelationErrorMessage(-352, 200, '', 5).includes('风控'));
+    assert.ok(mapRelationErrorMessage(-509, 200, '', 5).includes('频繁'));
+    assert.ok(mapRelationErrorMessage(-101, 200, '', 5).includes('登录'));
+    assert.ok(mapRelationErrorMessage(0, 0, '', 5).includes('网络异常'));
+
+    // Remote block success & idempotent success
+    const okBlock = resolveRemoteBlockSyncOutcome(
+      { ok: true, code: 0, blocked: true, alreadySynced: false, message: '', isQuotaFull: false, isRiskControl: false },
+      true
+    );
+    assert.equal(okBlock.finalAccountBlocked, true);
+    assert.equal(okBlock.finalLocalBlocked, true);
+    assert.equal(okBlock.isErrorToast, false);
+
+    const idemBlock = resolveRemoteBlockSyncOutcome(
+      { ok: true, code: 22120, blocked: true, alreadySynced: true, message: '', isQuotaFull: false, isRiskControl: false },
+      true
+    );
+    assert.equal(idemBlock.finalAccountBlocked, true);
+    assert.ok(idemBlock.toastMessage.includes('已在 B 站账号黑名单'));
+
+    // Remote block failure rolls back accountBlocked to false while preserving local block
+    const failBlock = resolveRemoteBlockSyncOutcome(
+      { ok: false, code: 22008, blocked: false, alreadySynced: false, message: 'B 站账号黑名单已达人数上限', isQuotaFull: true, isRiskControl: false },
+      true
+    );
+    assert.equal(failBlock.finalAccountBlocked, false);
+    assert.equal(failBlock.finalLocalBlocked, true);
+    assert.equal(failBlock.isErrorToast, true);
+    assert.ok(failBlock.toastMessage.includes('保留本地屏蔽'));
+
+    // Remote unblock success (keep local vs remove local) and failure rollback
+    const okUnblockBoth = resolveRemoteUnblockOutcome(
+      { ok: true, code: 0, blocked: false, alreadySynced: false, message: '', isQuotaFull: false, isRiskControl: false },
+      true,
+      true
+    );
+    assert.equal(okUnblockBoth.finalAccountBlocked, false);
+    assert.equal(okUnblockBoth.finalLocalBlocked, false);
+
+    const okUnblockKeepLocal = resolveRemoteUnblockOutcome(
+      { ok: true, code: 0, blocked: false, alreadySynced: false, message: '', isQuotaFull: false, isRiskControl: false },
+      true,
+      false
+    );
+    assert.equal(okUnblockKeepLocal.finalAccountBlocked, false);
+    assert.equal(okUnblockKeepLocal.finalLocalBlocked, true);
+
+    const failUnblock = resolveRemoteUnblockOutcome(
+      { ok: false, code: -509, blocked: true, alreadySynced: false, message: '操作过于频繁', isQuotaFull: false, isRiskControl: true },
+      true,
+      true
+    );
+    assert.equal(failUnblock.finalAccountBlocked, true);
+    assert.equal(failUnblock.finalLocalBlocked, true);
+    assert.equal(failUnblock.isErrorToast, true);
+  });
+
+  it('deduplicates remote-to-local import, encodes cross-page events, and guards 20s server cache rebound', () => {
+    const merged = mergeAccountBlacklistToLocalEntries(
+      [
+        { mid: 101, uname: 'Alpha', face: '', sign: '', mtime: 1 },
+        { mid: 102, uname: 'Beta', face: '', sign: '', mtime: 2 },
+        { mid: 102, uname: 'BetaDup', face: '', sign: '', mtime: 3 },
+        { mid: 103, uname: 'Gamma', face: '', sign: '', mtime: 4 },
+        { mid: 0, uname: 'Invalid', face: '', sign: '', mtime: 5 }
+      ],
+      [{ mid: 101, name: 'Alpha' }],
+      [103]
+    );
+    assert.deepEqual(merged.added, [{ mid: 102, name: 'Beta' }]);
+    assert.equal(merged.skippedCount, 4);
+
+    const encoded = encodeBlacklistChange(88888, true, 'Test:User');
+    assert.deepEqual(decodeBlacklistChange(encoded), { mid: 88888, blocked: true, uname: 'Test:User' });
+    assert.equal(decodeBlacklistChange(''), null);
+    assert.equal(decodeBlacklistChange('bad:1:x'), null);
+    assert.equal(decodeBlacklistChange('123:9:x'), null);
+
+    const cache = new AccountBlacklistCache(64, ACCOUNT_BLACKLIST_LOCAL_GUARD_MS);
+    cache.rememberUserAction(1000, 9001, true, 10000);
+    assert.equal(cache.hasRecentUserOverride(1000, 9001, 25000), true);
+    // Stale server false within 20s is suppressed
+    assert.equal(cache.resolveEffectiveState(1000, 9001, false, 25000), true);
+    // Account isolation: different selfMid is unaffected
+    assert.equal(cache.getCachedState(2000, 9001), undefined);
+    // After 20s guard expires, server state takes effect
+    assert.equal(cache.resolveEffectiveState(1000, 9001, false, 31000), false);
+
+    // Newly unblocked user is suppressed from /x/relation/blacks ghost list for 20s
+    cache.rememberUserAction(1000, 9002, false, 50000);
+    assert.equal(cache.shouldSuppressListedUser(1000, 9002, 60000), true);
+    assert.equal(cache.shouldSuppressListedUser(1000, 9002, 71000), false);
+  });
+
+  it('persists accountBlockSyncMode in narrow filter domain and preserves all API, UI & risk-control contracts', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.accountBlockSyncMode, 'local_only');
+    assert.equal(classifyPrefsFieldDomain('accountBlockSyncMode'), 'filter');
+    const diff = computeChangedPrefsDomains(def, { ...def, accountBlockSyncMode: 'ask' });
+    assert.equal(diff.filter, true);
+    assert.equal(diff.appearance, false);
+    assert.equal(diff.playback, false);
+    assert.equal(diff.danmaku, false);
+    assert.equal(diff.general, false);
+
+    const searchHits = SETTINGS_SEARCH_INDEX.filter(
+      it => matchSettingsSearchRank(it, 'B站黑名单 同步拉黑', false, false) > 0
+    );
+    assert.ok(searchHits.some(it => it.id === 'sr_account_blacklist' && it.route === 'settings_blacklist' && it.anchorId === 'bl_account'));
+
+    const upApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliUpSpaceApi.ets'), 'utf8');
+    const settingsBlSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsBlacklistPage.ets'), 'utf8');
+    const upSpaceSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/up/UpSpacePage.ets'), 'utf8');
+    const relationsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/RelationsPage.ets'), 'utf8');
+    const bannerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/DafeiyuCommentBanner.ets'), 'utf8');
+    const commentTabSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerCommentTab.ets'), 'utf8');
+    const subReplySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerSubReplySheet.ets'), 'utf8');
+    const storyCmtSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryCommentSheet.ets'), 'utf8');
+    const dynDetailSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets'), 'utf8');
+    const artDetailSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/article/ArticleDetailPage.ets'), 'utf8');
+
+    // Official API paths & anti-risk headers
+    assert.equal(upApiSrc.includes("'/x/relation/modify'"), true);
+    assert.equal(upApiSrc.includes("'/x/relation/blacks'"), true);
+    assert.equal(upApiSrc.includes("'/x/relation'"), true);
+    assert.equal(upApiSrc.includes("'origin': 'https://space.bilibili.com'"), true);
+    assert.equal(upApiSrc.includes('await BiliHttp.ensureBuvid()'), true);
+
+    // QA anchors across SettingsBlacklistPage, UpSpacePage, RelationsPage, and comment sheets
+    for (const anchor of [
+      'blacklist_sync_ask_toggle',
+      'blacklist_account_refresh_btn',
+      'blacklist_account_import_btn',
+      'blacklist_account_remove_',
+      'blacklist_local_sync_'
+    ]) {
+      assert.equal(settingsBlSrc.includes(anchor), true, `SettingsBlacklistPage missing anchor: ${anchor}`);
+    }
+    for (const anchor of [
+      'up_space_block_btn',
+      'up_space_local_block_btn',
+      'up_space_account_block_btn',
+      'up_space_account_unblock_btn',
+      'up_space_blacklist_settings_btn'
+    ]) {
+      assert.equal(upSpaceSrc.includes(anchor), true, `UpSpacePage missing anchor: ${anchor}`);
+    }
+    for (const anchor of [
+      'relations_manage_block_btn',
+      'relations_unblock_btn_',
+      'relations_blacklist_settings_btn'
+    ]) {
+      assert.equal(relationsSrc.includes(anchor), true, `RelationsPage missing anchor: ${anchor}`);
+    }
+    assert.equal(commentTabSrc.includes('comment_block_btn_'), true);
+    assert.equal(subReplySrc.includes('sub_comment_block_btn_'), true);
+    assert.equal(subReplySrc.includes('dlg_comment_block_btn_'), true);
+    assert.equal(storyCmtSrc.includes('story_comment_block_btn_'), true);
+    assert.equal(dynDetailSrc.includes('dyn_comment_block_btn_'), true);
+    assert.equal(artDetailSrc.includes('article_comment_block_btn_'), true);
+
+    // Risk-control contract: Dafeiyu batch block stays local-only (never bulk-calls modifyAccountBlacklist)
+    assert.equal(bannerSrc.includes('modifyAccountBlacklist'), false);
+    assert.equal(bannerSrc.includes('批量操作为防风控仅写入本地'), true);
+  });
+
+  it('brother-entry guard: PlayerPage and LivePlayerPage follow actions use modifyRelationDetailed for blacklist 22003 messaging', () => {
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    assert.equal(playerSrc.includes('BiliUserApi.modifyRelationDetailed(mid, next ? 1 : 2, 14)'), true);
+    assert.equal(liveSrc.includes('BiliUpSpaceApi.modifyRelationDetailed(mid, nextFollow ? 1 : 2, 11)'), true);
+  });
+});
+
+
+// ============================================================================
+// Suite 51: AI Subtitle Control Bar Default Visibility, One-Tap Toggle & Layout Adaptation (#360)
+// ============================================================================
+describe('Suite 51: AI Subtitle Control Bar Default Visibility, One-Tap Toggle & Layout Adaptation (#360)', () => {
+  it('defaults to showing AI subtitle button on all screens (including portrait half-screen) with one-tap toggle', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.playerSubtitleBtnMode, 'all');
+    assert.equal(def.playerSubtitleBtnTapMode, 'toggle');
+
+    assert.equal(normalizeSubtitleBtnMode(''), 'all');
+    assert.equal(normalizeSubtitleBtnMode('unknown'), 'all');
+    assert.equal(normalizeSubtitleBtnMode('all'), 'all');
+    assert.equal(normalizeSubtitleBtnMode('fullscreen'), 'fullscreen');
+    assert.equal(normalizeSubtitleBtnMode('has_sub'), 'has_sub');
+    assert.equal(normalizeSubtitleBtnMode('off'), 'off');
+
+    assert.equal(normalizeSubtitleBtnTapMode(''), 'toggle');
+    assert.equal(normalizeSubtitleBtnTapMode('toggle'), 'toggle');
+    assert.equal(normalizeSubtitleBtnTapMode('menu'), 'menu');
+
+    assert.ok(subtitleCtrlBtnModeLabel('all').includes('默认'));
+    assert.equal(subtitleCtrlBtnModeShortLabel('all'), '全部画面');
+    assert.ok(subtitleCtrlBtnTapModeLabel('toggle').includes('默认'));
+    assert.equal(subtitleCtrlBtnTapModeShortLabel('toggle'), '一键开关');
+    assert.equal(subtitleCtrlBtnTapModeShortLabel('menu'), '打开面板');
+
+    // Stage visibility: portrait half-screen is now enabled by default ('all') and for 'has_sub' when available
+    assert.equal(playerShouldShowSubtitleCtrlBtn(false, false, 'all', false), true);
+    assert.equal(playerShouldShowSubtitleCtrlBtn(true, false, 'all', true), false, 'live never shows subtitle button');
+    assert.equal(playerShouldShowSubtitleCtrlBtn(false, true, 'all', true), false, 'audio-only never shows subtitle button');
+    assert.equal(playerShouldShowSubtitleCtrlBtn(false, false, 'off', true), false);
+    assert.equal(playerShouldShowSubtitleCtrlBtn(false, false, 'has_sub', false), false);
+    assert.equal(playerShouldShowSubtitleCtrlBtn(false, false, 'has_sub', true), true);
+
+    assert.equal(playerShouldShowSubtitlePillInTopBar(false, false, false, 'all', true), true);
+    assert.equal(playerShouldShowSubtitlePillInTopBar(false, false, false, 'has_sub', true), true);
+    assert.equal(playerShouldShowSubtitlePillInTopBar(false, false, false, 'fullscreen', true), false);
+    assert.equal(playerShouldShowSubtitlePillInTopBar(false, true, false, 'fullscreen', true), true);
+    assert.equal(playerShouldShowSubtitlePillInTopBar(true, true, false, 'all', true), false, 'clean fullscreen places pill in bottom bar by default');
+  });
+
+  it('arbitrates tap vs long-press actions safely across toggle/menu modes, track recall, and ASR billing guard', () => {
+    const tracks = [
+      { id: '1', lan: 'en-US', lanDoc: 'English', url: 'https://example.com/en.json' },
+      { id: '2', lan: 'ai-zh', lanDoc: '中文（自动生成）', url: 'https://example.com/ai-zh.json' },
+      { id: '3', lan: 'zh-CN', lanDoc: '中文（简体）', url: 'https://example.com/zh.json' }
+    ];
+    // Official zh preferred over ai-zh, ai-zh preferred over foreign
+    assert.equal(playerPickChineseTrackIndex(tracks), 2);
+    assert.equal(playerPickChineseTrackIndex(tracks.slice(0, 2)), 1);
+    assert.equal(playerPickChineseTrackIndex(tracks.slice(0, 1)), -1);
+
+    // Preferred track honors lastManualIdx recall first, then subtitlePref
+    assert.equal(playerPickPreferredSubtitleTrack(tracks, 'zh', 0), 0);
+    assert.equal(playerPickPreferredSubtitleTrack(tracks, 'zh', -1), 2);
+    assert.equal(playerPickPreferredSubtitleTrack(tracks, 'first', -1), 0);
+    assert.equal(playerPickPreferredSubtitleTrack(tracks.slice(0, 1), 'zh', -1), 0);
+    assert.equal(playerPickPreferredSubtitleTrack([], 'zh', -1), -1);
+
+    // Toggle mode (default): tap turns ON/OFF directly, long-press opens track/style menu
+    assert.deepEqual(
+      playerResolveSubtitleBtnAction('tap', 'toggle', false, false, false, false, -1, tracks, 'zh', -1, false),
+      { kind: 'turn_on', trackIdx: 2 }
+    );
+    assert.deepEqual(
+      playerResolveSubtitleBtnAction('tap', 'toggle', false, false, false, true, 2, tracks, 'zh', 2, false),
+      { kind: 'turn_off', trackIdx: -1 }
+    );
+    assert.deepEqual(
+      playerResolveSubtitleBtnAction('tap', 'toggle', false, false, false, false, -1, tracks, 'zh', 0, false),
+      { kind: 'turn_on', trackIdx: 0 }
+    );
+    assert.deepEqual(
+      playerResolveSubtitleBtnAction('long_press', 'toggle', false, false, false, true, 2, tracks, 'zh', 2, false),
+      { kind: 'open_menu', trackIdx: -1 }
+    );
+
+    // Toggle mode billing safety: single-tap with zero official tracks opens menu even if ASR is configured
+    assert.deepEqual(
+      playerResolveSubtitleBtnAction('tap', 'toggle', false, false, false, false, -1, [], 'zh', -1, true),
+      { kind: 'open_menu', trackIdx: -1 }
+    );
+    assert.deepEqual(
+      playerResolveSubtitleBtnAction('tap', 'toggle', false, false, true, false, -1, [], 'zh', -1, true),
+      { kind: 'asr_busy', trackIdx: -1 }
+    );
+
+    // Menu mode (legacy): tap opens menu, long-press toggles ON/OFF or triggers ASR when configured
+    assert.deepEqual(
+      playerResolveSubtitleBtnAction('tap', 'menu', false, false, false, false, -1, tracks, 'zh', -1, true),
+      { kind: 'open_menu', trackIdx: -1 }
+    );
+    assert.deepEqual(
+      playerResolveSubtitleBtnAction('long_press', 'menu', false, false, false, false, -1, tracks, 'zh', -1, false),
+      { kind: 'turn_on', trackIdx: 2 }
+    );
+    assert.deepEqual(
+      playerResolveSubtitleBtnAction('long_press', 'menu', false, false, false, false, -1, [], 'zh', -1, true),
+      { kind: 'trigger_asr', trackIdx: -1 }
+    );
+    assert.deepEqual(
+      playerResolveSubtitleBtnAction('tap', 'toggle', true, false, false, false, -1, tracks, 'zh', -1, true),
+      { kind: 'none', trackIdx: -1 }
+    );
+  });
+
+  it('honors subtitleBtnPos on portrait half-screen and spills crowded narrow top bars to bottom bar without overflow', () => {
+    const def = defaultPlayerControlLayout();
+    // Standard 390vp portrait half-screen fits subtitle cleanly in top bar
+    assert.equal(playerShouldOverflowPortraitTopSubtitle(390, false, false, false, false), false);
+    assert.equal(playerShouldOverflowPortraitTopSubtitle(390, true, false, false, false), false);
+    // 360vp narrow phone with Home + Portrait Story pill + Classic Cast overflows top bar -> triggers spill
+    assert.equal(playerShouldOverflowPortraitTopSubtitle(360, true, true, false, true), true);
+    assert.equal(playerSubtitleCtrlBtnLabel(false, true, 420, false), 'AI字幕');
+    assert.equal(playerSubtitleCtrlBtnLabel(false, true, 390, false), '字幕');
+    assert.equal(playerSubtitleCtrlBtnLabel(false, true, 420, true), '字幕');
+    assert.equal(playerSubtitleCtrlBtnLabel(true, true, 420, false), '转写中');
+
+    // Auto portrait half-screen: top bar when roomy, bottom bar when crowded
+    const halfTop = resolvePlayerControlSlots(def, {
+      isFullscreen: false, isWideSplit: false, isLive: false, stageW: 390,
+      isCleanStyle: true, hasDanmaku: true, canSwitchEpisode: false,
+      subtitleEnabled: true, subtitleInTopDefault: true, vrModeActive: false, isCasting: false,
+      portraitTopCrowded: false
+    });
+    assert.equal(halfTop.topSubtitle, true);
+    assert.equal(halfTop.bottomSubtitle, false);
+    assert.equal(halfTop.useTwoRowBottomBar, false);
+
+    const halfCrowded = resolvePlayerControlSlots(def, {
+      isFullscreen: false, isWideSplit: false, isLive: false, stageW: 360,
+      isCleanStyle: false, hasDanmaku: true, canSwitchEpisode: false,
+      subtitleEnabled: true, subtitleInTopDefault: true, vrModeActive: false, isCasting: true,
+      portraitTopCrowded: true
+    });
+    assert.equal(halfCrowded.topSubtitle, false);
+    assert.equal(halfCrowded.bottomSubtitle, true);
+    assert.equal(halfCrowded.useTwoRowBottomBar, true);
+
+    // Explicit subtitleBtnPos overrides work on portrait half-screen too
+    const bottomCfg = defaultPlayerControlLayout();
+    bottomCfg.subtitleBtnPos = 'bottom';
+    const halfBottom = resolvePlayerControlSlots(bottomCfg, {
+      isFullscreen: false, isWideSplit: false, isLive: false, stageW: 390,
+      isCleanStyle: true, hasDanmaku: true, canSwitchEpisode: false,
+      subtitleEnabled: true, subtitleInTopDefault: true, vrModeActive: false, isCasting: false
+    });
+    assert.equal(halfBottom.topSubtitle, false);
+    assert.equal(halfBottom.bottomSubtitle, true);
+    assert.equal(halfBottom.useTwoRowBottomBar, true);
+
+    const hiddenCfg = defaultPlayerControlLayout();
+    hiddenCfg.subtitleBtnPos = 'hidden';
+    const halfHidden = resolvePlayerControlSlots(hiddenCfg, {
+      isFullscreen: false, isWideSplit: false, isLive: false, stageW: 390,
+      isCleanStyle: true, hasDanmaku: true, canSwitchEpisode: false,
+      subtitleEnabled: true, subtitleInTopDefault: true, vrModeActive: false, isCasting: false
+    });
+    assert.equal(halfHidden.topSubtitle, false);
+    assert.equal(halfHidden.bottomSubtitle, false);
+    assert.equal(halfHidden.useTwoRowBottomBar, false);
+  });
+
+  it('routes playerSubtitleBtnTapMode to narrow playback domain and locks down search/migration/QA anchors', () => {
+    assert.equal(classifyPrefsFieldDomain('playerSubtitleBtnMode'), 'playback');
+    assert.equal(classifyPrefsFieldDomain('playerSubtitleBtnTapMode'), 'playback');
+    const base = defaultAppSettings();
+    const next = { ...base, playerSubtitleBtnTapMode: 'menu' };
+    assert.deepEqual(computeChangedPrefsDomains(base, next), {
+      appearance: false, danmaku: false, playback: true, filter: false, general: false, upRemarks: false, any: true
+    });
+
+    const hit = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_player_subtitle_btn');
+    assert.ok(hit !== undefined);
+    assert.ok(matchSettingsSearchRank(hit!, 'AI字幕 一键开关 播放控件', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(hit!, '无需二级菜单', false, false) > 0);
+
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const subSheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerSubtitleSheet.ets'), 'utf8');
+    const moreSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'), 'utf8');
+    const spSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+    const sdSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsDanmakuPage.ets'), 'utf8');
+    const layoutSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerLayoutPage.ets'), 'utf8');
+
+    assert.equal(prefsSrc.includes("migrated_subtitle_btn_all_v1"), true);
+    assert.equal(prefsSrc.includes('StorageKeys.PLAYER_SUBTITLE_BTN_TAP_MODE'), true);
+    assert.equal(playerSrc.includes('handleSubtitleCtrlBtnTrigger('), true);
+    assert.equal(playerSrc.includes('this.resolvedControlSlots().topSubtitle'), true);
+    assert.equal(playerSrc.includes('portraitTopCrowded: this.isPortraitTopBarCrowdedForSubtitle()'), true);
+    assert.equal(subSheetSrc.includes("'sub_sheet_btn_tap_'"), true);
+    assert.equal(moreSrc.includes("'player_more_sub_btn_tap_'"), true);
+    assert.equal(spSrc.includes("'settings_player_subtitle_btn_tap'"), true);
+    assert.equal(sdSrc.includes("'settings_danmaku_subtitle_btn_tap'"), true);
+    assert.equal(layoutSrc.includes("'pl_sub_scope'"), true);
+    assert.equal(layoutSrc.includes("'pl_sub_tap'"), true);
+  });
+
+  it('cross-ticket #360 x #365: SettingsPlayerLayoutPage uses SettingsChipSelectorRow (zero PlayerLayoutChipRow) and stable subtitle chip keys', () => {
+    const layoutPageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerLayoutPage.ets'), 'utf8');
+    assert.equal(layoutPageSrc.includes('struct PlayerLayoutChipRow'), false);
+    assert.equal(layoutPageSrc.includes('PlayerLayoutChipRow('), false);
+    assert.equal(layoutPageSrc.includes("idPrefix: 'pl_slot_sub'"), true);
+    assert.equal(layoutPageSrc.includes("idPrefix: 'pl_sub_scope'"), true);
+    assert.equal(layoutPageSrc.includes("idPrefix: 'pl_sub_tap'"), true);
+    const subSheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerSubtitleSheet.ets'), 'utf8');
+    const moreSheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'), 'utf8');
+    assert.equal(subSheetSrc.includes("=> 'psbm_' + m)"), true);
+    assert.equal(subSheetSrc.includes("=> 'psbt_' + tm)"), true);
+    assert.equal(moreSheetSrc.includes("=> 'msbm_' + m)"), true);
+    assert.equal(moreSheetSrc.includes("=> 'msbt_' + tm)"), true);
   });
 });

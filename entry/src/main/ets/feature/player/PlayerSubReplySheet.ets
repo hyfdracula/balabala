@@ -55,6 +55,7 @@ export struct PlayerSubReplySheetView {
   onClose: () => void = () => {};
   onUnfoldAi: (key: string) => void = () => {};
   onBlockAiUser: (c: CommentItem) => void = () => {};
+  onBlockUser: (c: CommentItem) => void = () => {};
   onOpenUpSpace: (c: CommentItem) => void = () => {};
   onOpenLink: (link: CommentJumpLink) => void = () => {};
   onJumpTimestamp?: (sec: number, label?: string) => void;
@@ -554,8 +555,31 @@ export struct PlayerSubReplySheetView {
                         })
                       }
 
-                      if (BiliVideoApi.canDeleteComment(c, this.ownerMid)) {
+                      if ((c.mid > 0 && c.mid !== BiliHttp.cookieMid()) ||
+                        BiliVideoApi.canDeleteComment(c, this.ownerMid)) {
                         Blank()
+                      }
+
+                      if (c.mid > 0 && c.mid !== BiliHttp.cookieMid()) {
+                        Stack({ alignContent: Alignment.Center }) {
+                          SymbolGlyph($r('sys.symbol.nosign'))
+                            .fontSize(13.5)
+                            .fontColor([Tokens.dim2])
+                        }
+                        .id('sub_comment_block_btn_' + c.rpid)
+                        .accessibilityText('拉黑该用户')
+                        .constraintSize({ minWidth: 30, minHeight: 36 })
+                        .padding({ top: 7, bottom: 7, left: 6, right: 6 })
+                        .borderRadius(Tokens.rSm)
+                        .flexShrink(0)
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                        .onClick(() => {
+                          Haptics.tap();
+                          this.onBlockUser(c);
+                        })
+                      }
+
+                      if (BiliVideoApi.canDeleteComment(c, this.ownerMid)) {
                         Row({ space: 3 }) {
                           SymbolGlyph($r('sys.symbol.trash'))
                             .fontSize(13)
@@ -938,8 +962,31 @@ export struct PlayerSubReplySheetView {
                               this.focusReplyInput();
                             })
 
-                            if (BiliVideoApi.canDeleteComment(dc, this.ownerMid)) {
+                            if ((dc.mid > 0 && dc.mid !== BiliHttp.cookieMid()) ||
+                              BiliVideoApi.canDeleteComment(dc, this.ownerMid)) {
                               Blank()
+                            }
+
+                            if (dc.mid > 0 && dc.mid !== BiliHttp.cookieMid()) {
+                              Stack({ alignContent: Alignment.Center }) {
+                                SymbolGlyph($r('sys.symbol.nosign'))
+                                  .fontSize(13.5)
+                                  .fontColor([Tokens.dim2])
+                              }
+                              .id('dlg_comment_block_btn_' + dc.rpid)
+                              .accessibilityText('拉黑该用户')
+                              .constraintSize({ minWidth: 30, minHeight: 36 })
+                              .padding({ top: 7, bottom: 7, left: 6, right: 6 })
+                              .borderRadius(Tokens.rSm)
+                              .flexShrink(0)
+                              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                              .onClick(() => {
+                                Haptics.tap();
+                                this.onBlockUser(dc);
+                              })
+                            }
+
+                            if (BiliVideoApi.canDeleteComment(dc, this.ownerMid)) {
                               Row({ space: 3 }) {
                                 SymbolGlyph($r('sys.symbol.trash'))
                                   .fontSize(13)

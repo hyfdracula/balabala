@@ -1,5 +1,7 @@
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { Format } from '../../common/Format';
+import { Haptics } from '../../common/Haptics';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
 import { SubtitleTrackMeta } from '../../common/Types';
 import {
@@ -15,6 +17,9 @@ import {
   VR_PROJ_SPHERE,
   vrProjectionLabel
 } from '../../core/player/VrController';
+import { PrefsStore } from '../../core/storage/PrefsStore';
+import { PlayerActionBarView } from './PlayerActionBar';
+import { normalizePlayerActionBarConfig } from './PlayerActionBarConfig';
 import {
   ASPECT_MODES,
   AUTO_ROTATE_MODES,
@@ -35,8 +40,11 @@ import {
 } from './PlayerModels';
 import {
   SUBTITLE_CTRL_BTN_MODES,
+  SUBTITLE_CTRL_BTN_TAP_MODES,
   normalizeSubtitleBtnMode,
-  subtitleCtrlBtnModeShortLabel
+  normalizeSubtitleBtnTapMode,
+  subtitleCtrlBtnModeShortLabel,
+  subtitleCtrlBtnTapModeShortLabel
 } from './PlayerSubtitleSheet';
 import { PlayerMoreToolTile } from './PlayerWidgets';
 
@@ -75,7 +83,8 @@ export struct PlayerMoreOptionsSheetView {
   @Prop activeSubIdx: number = -1;
   @Prop secondarySubIdx: number = -1;
   @Prop subtitleBottomOffsetFs: number = 9;
-  @Prop playerSubtitleBtnMode: string = 'fullscreen';
+  @Prop playerSubtitleBtnMode: string = 'all';
+  @Prop playerSubtitleBtnTapMode: string = 'toggle';
   @Prop centerPlayBtn: boolean = true;
   @Prop asrConfigured: boolean = false;
   @Prop asrLoading: boolean = false;
@@ -95,6 +104,16 @@ export struct PlayerMoreOptionsSheetView {
   @Prop sleepCustomEditorOpen: boolean = false;
   @Prop sleepCustomInput: string = '';
   @Prop bottomInset: number = 0;
+  @Prop liked: boolean = false;
+  @Prop coined: boolean = false;
+  @Prop coinedCount: number = 0;
+  @Prop coinCharging: boolean = false;
+  @Prop faved: boolean = false;
+  @Prop tripleCharging: boolean = false;
+  @Prop likeCount: number = 0;
+  @Prop coinCount: number = 0;
+  @Prop favoriteCount: number = 0;
+  @Prop shareCount: number = 0;
 
   onOpenQualitySheet: () => void = () => {};
   onApplySpeed: (sp: number) => void = () => {};
@@ -119,6 +138,17 @@ export struct PlayerMoreOptionsSheetView {
   onCopyLink: () => void = () => {};
   onOpenCoverPreview: () => void = () => {};
   onOpenLayoutCustom: () => void = () => {};
+  onOpenActionBarCustom: () => void = () => {};
+  onStartTripleCharge: (holdMs: number) => void = () => {};
+  onStopTripleCharge: () => void = () => {};
+  onLike: () => void = () => {};
+  onOpenCoinSheet: () => void = () => {};
+  onStartCoinCharge: () => void = () => {};
+  onStopCoinCharge: () => void = () => {};
+  onOpenFavSheet: () => void = () => {};
+  onLongPressFavSheet: () => void = () => {};
+  onTriple: () => void = () => {};
+  onAddWatchLater: () => void = () => {};
   onBatchBlockAiMids: (mids: number[]) => void = () => {};
   onOpenDafeiyuSettings: () => void = () => {};
   onSetVrProjection: (pm: number) => void = () => {};
@@ -131,6 +161,7 @@ export struct PlayerMoreOptionsSheetView {
   onOpenAsrSettings: () => void = () => {};
   onOpenSubtitleStyleSheet: () => void = () => {};
   onSetPlayerSubtitleBtnMode: (mode: string) => void = () => {};
+  onSetPlayerSubtitleBtnTapMode: (mode: string) => void = () => {};
   onToggleCenterPlayBtn: () => void = () => {};
   onSetAutoRotateMode: (rm: string) => void = () => {};
   onToggleAutoRotateLargeScreenFs: () => void = () => {};
@@ -148,6 +179,12 @@ export struct PlayerMoreOptionsSheetView {
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink(StorageKeys.PLAYER_ACTION_BAR_KEY) actionBarKey: string = '';
+
+  private hasEnabledActionBarItems(): boolean {
+    const keyGuard: string = this.actionBarKey;
+    return keyGuard.length >= 0 && normalizePlayerActionBarConfig(PrefsStore.settings().playerActionBar).items.length > 0;
+  }
 
   private isScalePresetActive(preset: number): boolean {
     return Math.abs(this.videoScale - preset) <= (preset < 1.0 ? 0.03 : 0.05);
@@ -232,6 +269,112 @@ export struct PlayerMoreOptionsSheetView {
           }.width('100%')
         }
       }.width('100%')
+
+      // 0.5 快捷三连互动栏（复用用户自定义显示项、顺序与防误触间距，兼容竖屏小窗与全屏两种形态）
+      if (!this.isLive) {
+        Column({ space: 8 }) {
+          Row({ space: 8 }) {
+            Text('三连互动')
+              .fontSize(Tokens.fsFoot)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.fg)
+            Blank()
+            Row({ space: 3 }) {
+              SymbolGlyph($r('sys.symbol.slider_horizontal_2'))
+                .fontSize(11.5)
+                .fontColor([Tokens.accent])
+              Text('自定义')
+                .fontSize(11.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.accent)
+            }
+            .id('player_more_action_bar_custom_btn')
+            .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.accentSoft)
+            .alignItems(VerticalAlign.Center)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .onClick(() => {
+              Haptics.tap();
+              this.onOpenActionBarCustom();
+            })
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          if (this.hasEnabledActionBarItems()) {
+            PlayerActionBarView({
+              idPrefix: 'player_more_action',
+              liked: this.liked,
+              coined: this.coined,
+              coinedCount: this.coinedCount,
+              coinCharging: this.coinCharging,
+              faved: this.faved,
+              tripleCharging: this.tripleCharging,
+              likeCount: this.likeCount,
+              coinCount: this.coinCount,
+              favoriteCount: this.favoriteCount,
+              shareCount: this.shareCount,
+              availableWidthVp: 332,
+              isCompactSplit: false,
+              embeddedInSheet: true,
+              onStartTripleCharge: (holdMs: number) => {
+                this.onStartTripleCharge(holdMs);
+              },
+              onStopTripleCharge: () => {
+                this.onStopTripleCharge();
+              },
+              onLike: () => {
+                this.onLike();
+              },
+              onOpenCoinSheet: () => {
+                this.onOpenCoinSheet();
+              },
+              onStartCoinCharge: () => {
+                this.onStartCoinCharge();
+              },
+              onStopCoinCharge: () => {
+                this.onStopCoinCharge();
+              },
+              onOpenFavSheet: () => {
+                this.onOpenFavSheet();
+              },
+              onLongPressFavSheet: () => {
+                this.onLongPressFavSheet();
+              },
+              onTriple: () => {
+                this.onTriple();
+              },
+              onOpenShareSheet: () => {
+                this.onOpenShareSheet();
+              },
+              onAddWatchLater: () => {
+                this.onAddWatchLater();
+              }
+            })
+          } else {
+            Row({ space: 6 }) {
+              SymbolGlyph($r('sys.symbol.eye_slash'))
+                .fontSize(14)
+                .fontColor([Tokens.dim2])
+              Text('已隐藏全部互动按钮，点右上角「自定义」可随时恢复')
+                .fontSize(11.5)
+                .fontColor(Tokens.dim2)
+                .layoutWeight(1)
+            }
+            .width('100%')
+            .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+            .borderRadius(Tokens.rCard)
+            .backgroundColor(Tokens.surface2)
+            .alignItems(VerticalAlign.Center)
+            .onClick(() => {
+              Haptics.tap();
+              this.onOpenActionBarCustom();
+            })
+          }
+        }
+        .width('100%')
+      }
 
       // 1. 画面比例（6 档无拉伸适配）
       Column({ space: 8 }) {
@@ -741,6 +884,7 @@ export struct PlayerMoreOptionsSheetView {
             Flex({ wrap: FlexWrap.Wrap }) {
               ForEach(SUBTITLE_CTRL_BTN_MODES, (m: string) => {
                 Text(subtitleCtrlBtnModeShortLabel(m))
+                  .id('player_more_sub_btn_mode_' + m)
                   .fontSize(Tokens.fsCaption)
                   .fontWeight(normalizeSubtitleBtnMode(this.playerSubtitleBtnMode) === m ? FontWeight.Bold : FontWeight.Normal)
                   .fontColor(normalizeSubtitleBtnMode(this.playerSubtitleBtnMode) === m ? Tokens.accentInk : Tokens.fg)
@@ -752,8 +896,33 @@ export struct PlayerMoreOptionsSheetView {
                   .onClick(() => {
                     this.onSetPlayerSubtitleBtnMode(m);
                   })
-              }, (m: string) => 'msbm_' + m + '_' + (normalizeSubtitleBtnMode(this.playerSubtitleBtnMode) === m ? '1' : '0'))
+              }, (m: string) => 'msbm_' + m)
             }.width('100%')
+
+            Row({ space: 8 }) {
+              Text('AI 字幕按钮点击方式')
+                .fontSize(11.5)
+                .fontColor(Tokens.dim)
+              Blank()
+              Row({ space: 6 }) {
+                ForEach(SUBTITLE_CTRL_BTN_TAP_MODES, (tm: string) => {
+                  Text(subtitleCtrlBtnTapModeShortLabel(tm))
+                    .id('player_more_sub_btn_tap_' + tm)
+                    .fontSize(Tokens.fsCaption)
+                    .fontWeight(normalizeSubtitleBtnTapMode(this.playerSubtitleBtnTapMode) === tm ? FontWeight.Bold : FontWeight.Normal)
+                    .fontColor(normalizeSubtitleBtnTapMode(this.playerSubtitleBtnTapMode) === tm ? Tokens.accentInk : Tokens.fg)
+                    .padding({ left: 10, right: 10, top: 5.5, bottom: 5.5 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(normalizeSubtitleBtnTapMode(this.playerSubtitleBtnTapMode) === tm ? Tokens.accent : Tokens.surface2)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                    .onClick(() => {
+                      this.onSetPlayerSubtitleBtnTapMode(tm);
+                    })
+                }, (tm: string) => 'msbt_' + tm)
+              }
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
           }.width('100%')
         }
 

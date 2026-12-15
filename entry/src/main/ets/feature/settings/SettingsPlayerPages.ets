@@ -42,10 +42,14 @@ import {
 } from '../player/PlayerModels';
 import {
   normalizeSubtitleBtnMode,
+  normalizeSubtitleBtnTapMode,
   subtitleCtrlBtnModeShortLabel,
+  subtitleCtrlBtnTapModeShortLabel,
   subtitleStyleSummaryText
 } from '../player/PlayerSubtitleSheet';
-import { playerLayoutSummaryText } from '../player/PlayerControlLayout';
+import { clonePlayerControlLayout, playerLayoutSummaryText } from '../player/PlayerControlLayout';
+import { PlayerActionBarSheetHost } from '../player/PlayerActionBar';
+import { playerActionBarSummaryText } from '../player/PlayerActionBarConfig';
 import { SettingsGesturePage } from './SettingsGesturePage';
 import { makeSettingsAnchorParam } from './SettingsRegistry';
 import { SettingsSponsorPage } from './SettingsSponsorPage';
@@ -254,10 +258,15 @@ const PLAYER_CTRL_BAR_STYLE_OPTS: PickOption[] = [
 ];
 
 const PLAYER_SUBTITLE_BTN_MODE_OPTS: PickOption[] = [
-  { id: 'all', label: '全部画面显示（含竖屏半屏）', desc: '竖屏半屏、横屏全屏与平板分栏均在播放控件展示 AI 字幕按钮，方便随时手动开启；长按可一键开关' },
-  { id: 'fullscreen', label: '仅全屏与宽屏显示（默认）', desc: '全屏与宽屏分栏在播放控件展示 AI 字幕按钮，竖屏半屏保持精简顶栏' },
+  { id: 'all', label: '全部画面显示（含竖屏半屏，默认）', desc: '竖屏半屏、横屏全屏与平板分栏均直接展示 AI 字幕控件按钮，无需进入「更多」二级菜单' },
+  { id: 'fullscreen', label: '仅全屏与宽屏显示', desc: '仅在全屏与宽屏分栏展示 AI 字幕按钮，竖屏半屏保持精简顶栏' },
   { id: 'has_sub', label: '仅含字幕 / 可转写视频显示', desc: '仅当视频包含官方字幕轨或已配置语音转写 API 时显示按钮（竖屏与全屏均生效）' },
   { id: 'off', label: '隐藏控件按钮', desc: '不在播放控件栏展示字幕按钮，仅通过「更多」工具箱切换字幕' }
+];
+
+const PLAYER_SUBTITLE_BTN_TAP_OPTS: PickOption[] = [
+  { id: 'toggle', label: '单击一键开关（长按选轨与样式，默认）', desc: '点击播放控件 AI 字幕按钮直接开/关当前视频字幕（无官方轨时自动打开面板），长按进入选轨与样式' },
+  { id: 'menu', label: '单击打开字幕面板（长按一键开关）', desc: '点击弹出字幕轨与样式面板，长按控件按钮可一键开/关字幕' }
 ];
 
 const PLAYER_PROGRESS_BAR_MODE_OPTS: PickOption[] = [
@@ -337,6 +346,7 @@ export struct SettingsPlayerPage {
   @State private cfg: AppSettings = PrefsStore.settings();
   @State private sheetKind: string = '';
   @State private sheetOpen: boolean = false;
+  @State private actionBarSheetOpen: boolean = false;
   @State private cdnTesting: boolean = false;
   @State private cdnResults: Record<string, CdnSpeedResult> = {};
   @State private customCdnDraft: string = PrefsStore.settings().customCdnHost;
@@ -1163,7 +1173,24 @@ export struct SettingsPlayerPage {
         options: PLAYER_SUBTITLE_BTN_MODE_OPTS,
         selectedId: normalizeSubtitleBtnMode(this.cfg.playerSubtitleBtnMode),
         onPick: (id: string) => {
-          this.save((c: AppSettings) => { c.playerSubtitleBtnMode = normalizeSubtitleBtnMode(id); });
+          this.save((c: AppSettings) => {
+            const nextMode: string = normalizeSubtitleBtnMode(id);
+            c.playerSubtitleBtnMode = nextMode;
+            if (nextMode !== 'off' && c.playerLayout.subtitleBtnPos === 'hidden') {
+              c.playerLayout = clonePlayerControlLayout(c.playerLayout);
+              c.playerLayout.subtitleBtnPos = 'auto';
+            }
+          });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'subtitleBtnTapMode') {
+      OptionSheetContent({
+        title: 'AI 字幕按钮点击方式',
+        options: PLAYER_SUBTITLE_BTN_TAP_OPTS,
+        selectedId: normalizeSubtitleBtnTapMode(this.cfg.playerSubtitleBtnTapMode),
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.playerSubtitleBtnTapMode = normalizeSubtitleBtnTapMode(id); });
           this.sheetOpen = false;
         }
       })
@@ -2349,6 +2376,7 @@ export struct SettingsPlayerPage {
 
   build() {
     NavDestination() {
+      Stack() {
       Scroll(this.scroller) {
         Column() {
         Column({ space: 10 }) {
@@ -2521,12 +2549,34 @@ export struct SettingsPlayerPage {
                 .id('settings_player_layout_entry_simple')
                 SettingsDivider()
                 SettingsLinkRow({
+                  title: '详情页三连互动栏',
+                  subtitle: '自定义点赞 / 投币 / 收藏 / 三连 / 转发 / 稍后再看的显示项、排序、间距与三连防误触',
+                  valueText: playerActionBarSummaryText(this.cfg.playerActionBar),
+                  showArrow: false,
+                  onTap: () => {
+                    this.actionBarSheetOpen = true;
+                  }
+                })
+                .id('settings_action_bar_entry_simple')
+                SettingsDivider()
+                SettingsLinkRow({
                   title: '播放控件显示 AI 字幕按钮',
-                  subtitle: '可自定义在竖屏半屏、全屏或仅含字幕视频时显示 AI 字幕快捷按钮',
+                  subtitle: '默认在竖屏半屏与全屏直接展示 AI 字幕控件按钮，可按需切至仅全屏/仅可用时/隐藏',
                   valueText: subtitleCtrlBtnModeShortLabel(this.cfg.playerSubtitleBtnMode),
                   showArrow: false,
                   onTap: () => { this.openSheet('subtitleBtnMode'); }
                 })
+                .id('settings_player_subtitle_btn_mode_simple')
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: 'AI 字幕按钮点击方式',
+                  subtitle: '默认单击直接一键开关字幕（长按选轨与样式），也可切回单击打开面板',
+                  valueText: subtitleCtrlBtnTapModeShortLabel(this.cfg.playerSubtitleBtnTapMode),
+                  showArrow: false,
+                  disabled: normalizeSubtitleBtnMode(this.cfg.playerSubtitleBtnMode) === 'off',
+                  onTap: () => { this.openSheet('subtitleBtnTapMode'); }
+                })
+                .id('settings_player_subtitle_btn_tap_simple')
                 SettingsDivider()
                 SettingsToggleRow({
                   title: '暂停时显示中央暂停图标',
@@ -2539,9 +2589,17 @@ export struct SettingsPlayerPage {
             .width('100%')
             .borderRadius(Tokens.rLg)
             .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'behavior'))
+            .border(settingsCardBorder(
+              this.hdsOn,
+              this.highlightAnchor === 'behavior' || (this.simpleSettingsMode && this.highlightAnchor === 'action_bar')
+            ))
             .clip(true)
-            .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('behavior', n); })
+            .onAreaChange((_o: Area, n: Area) => {
+              this.recordAnchor('behavior', n);
+              if (this.simpleSettingsMode) {
+                this.recordAnchor('action_bar', n);
+              }
+            })
 
             if (!this.simpleSettingsMode) {
               // 2. 画面、全屏与详情页
@@ -2640,11 +2698,22 @@ export struct SettingsPlayerPage {
                 SettingsDivider()
                 SettingsLinkRow({
                   title: '播放控件显示 AI 字幕按钮',
-                  subtitle: '自定义 AI 字幕按钮在竖屏半屏、全屏/宽屏或仅含字幕视频时的显示策略（长按可一键开关）',
+                  subtitle: '默认在竖屏半屏、全屏与宽屏均展示 AI 字幕控件按钮，支持按需改至仅全屏/仅可用时/隐藏',
                   valueText: subtitleCtrlBtnModeShortLabel(this.cfg.playerSubtitleBtnMode),
                   showArrow: false,
                   onTap: () => { this.openSheet('subtitleBtnMode'); }
                 })
+                .id('settings_player_subtitle_btn_mode')
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: 'AI 字幕按钮点击方式',
+                  subtitle: '默认单击直接一键开关当前视频字幕，长按弹出选轨与样式面板；可切回单击打开面板',
+                  valueText: subtitleCtrlBtnTapModeShortLabel(this.cfg.playerSubtitleBtnTapMode),
+                  showArrow: false,
+                  disabled: normalizeSubtitleBtnMode(this.cfg.playerSubtitleBtnMode) === 'off',
+                  onTap: () => { this.openSheet('subtitleBtnTapMode'); }
+                })
+                .id('settings_player_subtitle_btn_tap')
                 SettingsDivider()
                 SettingsLinkRow({
                   title: 'AI 字幕位置与样式自定义',
@@ -2749,6 +2818,15 @@ export struct SettingsPlayerPage {
                   onTap: () => { this.openSheet('panelTabs'); }
                 })
                 SettingsDivider()
+                SettingsLinkRow({
+                  title: '详情页三连互动栏',
+                  subtitle: '自定义点赞 / 投币 / 收藏 / 三连 / 转发 / 稍后再看的显示项、顺序、间距与独立三连长按防误触',
+                  valueText: playerActionBarSummaryText(this.cfg.playerActionBar),
+                  showArrow: false,
+                  onTap: () => { this.actionBarSheetOpen = true; }
+                })
+                  .id('settings_action_bar_row')
+                SettingsDivider()
                 SettingsToggleRow({
                   title: '大屏 / 折叠屏下方双栏布局',
                   subtitle: '展开屏或宽视口下视频区下方采用双栏：左简介与推荐、右评论区（默认关闭，单屏窄视口与横屏左右分栏不受影响）',
@@ -2807,9 +2885,15 @@ export struct SettingsPlayerPage {
               .width('100%')
               .borderRadius(Tokens.rLg)
               .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'panel_tabs'))
+              .border(settingsCardBorder(
+                this.hdsOn,
+                this.highlightAnchor === 'panel_tabs' || this.highlightAnchor === 'action_bar'
+              ))
               .clip(true)
-              .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('panel_tabs', n); })
+              .onAreaChange((_o: Area, n: Area) => {
+                this.recordAnchor('panel_tabs', n);
+                this.recordAnchor('action_bar', n);
+              })
             }
 
             // 3. 窗口与接续（简洁模式下保留「返回自动小窗」）
@@ -3127,6 +3211,18 @@ export struct SettingsPlayerPage {
       .bindSheet($$this.sheetOpen, this.playerSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
         this.sheetOpen = false;
       }))
+
+      PlayerActionBarSheetHost({
+        open: $actionBarSheetOpen,
+        hdsOn: this.hdsOn,
+        showMoreSettingsLink: false,
+        buildSheetOpts: () => Mat.sheetOpts(this.hdsOn, '78%', () => {
+          this.actionBarSheetOpen = false;
+        })
+      })
+      }
+      .width('100%')
+      .height('100%')
     }
     .title(
       { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },

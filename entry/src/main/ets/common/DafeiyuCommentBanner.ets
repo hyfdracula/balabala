@@ -462,7 +462,7 @@ export struct DafeiyuCommentBanner {
                   this.confirmBatchBlock = true;
                 })
             } else {
-              Text('规则过滤可能存在误判，确认将这 ' + this.currentSnapshot().unblockedUsers.length + ' 位账号加入本地黑名单？（可在「设置 → 黑白名单」随时解除）')
+              Text('规则过滤可能存在误判，确认将这 ' + this.currentSnapshot().unblockedUsers.length + ' 位账号加入本地黑名单？（批量操作为防风控仅写入本地，单个账号可在「设置 → 黑白名单」同步至 B 站或解除）')
                 .fontSize(11)
                 .fontColor(Tokens.err)
                 .lineHeight(16)

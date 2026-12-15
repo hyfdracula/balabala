@@ -158,6 +158,41 @@ export class AppCtx {
     });
   }
 
+  /** 三按钮选择弹窗（兼容已打开的 bindSheet 宿主页，规避双层半模态冲突） */
+  static choose(
+    title: string,
+    message: string,
+    primaryText: string,
+    onPrimary: () => void,
+    secondaryText: string,
+    onSecondary: () => void,
+    primaryDestructive: boolean = false,
+    cancelText: string = '取消'
+  ): void {
+    const ui: UIContext | null = AppCtx.ui();
+    if (ui === null) {
+      return;
+    }
+    const primaryColor: string = primaryDestructive ? '#EF4444' : '#FB7299';
+    const options: promptAction.ShowDialogOptions = {
+      title: title,
+      message: message,
+      buttons: [
+        { text: cancelText, color: '#6B7486' },
+        { text: secondaryText, color: '#FB7299' },
+        { text: primaryText, color: primaryColor }
+      ]
+    };
+    ui.getPromptAction().showDialog(options).then((res: promptAction.ShowDialogSuccessResponse) => {
+      if (res.index === 1) {
+        onSecondary();
+      } else if (res.index === 2) {
+        onPrimary();
+      }
+    }).catch((_e: BusinessError) => {
+    });
+  }
+
   static async openSystemUrl(url: string): Promise<boolean> {
     if (AppCtx.abilityCtx === null || url.trim() === '') {
       return false;

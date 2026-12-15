@@ -27,6 +27,7 @@ import {
   BiliUserApi,
   LiveRoomBrief,
   OwnerCardStats,
+  RelationActionResult,
   UpCollectionItem,
   UpCollectionsPage
 } from '../../core/api/BiliUserApi';
@@ -1441,13 +1442,13 @@ export struct LivePlayerPage {
     const nextFollow: boolean = !this.ownerFollowed;
     this.ownerFollowed = nextFollow;
     Haptics.tap();
-    void BiliUpSpaceApi.modifyRelation(mid, nextFollow).then((ok: boolean) => {
+    void BiliUpSpaceApi.modifyRelationDetailed(mid, nextFollow ? 1 : 2, 11).then((res: RelationActionResult) => {
       if (this.pageDisposed) {
         return;
       }
-      if (!ok) {
+      if (!res.ok) {
         this.ownerFollowed = !nextFollow;
-        Toast.err(nextFollow ? '关注失败' : '取消关注失败');
+        Toast.err(res.message !== '' ? res.message : (nextFollow ? '关注失败' : '取消关注失败'));
       } else {
         Toast.ok(nextFollow ? '已关注主播' : '已取消关注');
       }

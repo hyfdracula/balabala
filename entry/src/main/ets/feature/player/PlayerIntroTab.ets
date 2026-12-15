@@ -21,6 +21,7 @@ import {
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCardView, VideoNotInterestedReason } from '../home/VideoCardView';
+import { PlayerActionBarView } from './PlayerActionBar';
 import { PlayerPanelDataStore } from './PlayerPanelDataStore';
 
 interface RelatedRowEntry {
@@ -236,7 +237,7 @@ export struct PlayerIntroTabView {
   onOpenNoticeLink: (url: string) => void = () => {};
   onOpenChargeQa: () => void = () => {};
   onToggleDescExpanded: () => void = () => {};
-  onStartTripleCharge: () => void = () => {};
+  onStartTripleCharge: (holdMs: number) => void = () => {};
   onStopTripleCharge: () => void = () => {};
   onLike: () => void = () => {};
   onOpenCoinSheet: () => void = () => {};
@@ -266,9 +267,6 @@ export struct PlayerIntroTabView {
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
-  private lastLikeLongPressAt: number = 0;
-  private lastCoinLongPressAt: number = 0;
-  private lastFavLongPressAt: number = 0;
 
   private relatedSource: RelatedRowDataSource = new RelatedRowDataSource('intro_rel_');
   private seasonEpSource: ArrayDataSource<SeasonEpCarouselItem> = new ArrayDataSource<SeasonEpCarouselItem>();
@@ -608,200 +606,56 @@ export struct PlayerIntroTabView {
           this.onToggleDescExpanded();
         })
 
-        // 一键互动行（直接绑定状态 + ReplaceSymbolEffect 矢量形变 + 严格正整数数字翻滚）
+        // 可自定义一键互动横栏（显示项 / 排序 / 间距 / 双行大热区 / 三连长按防误触，自适应小窗、折叠双栏与平板分栏）
         if (!this.isLive) {
-          Row() {
-            Column({ space: 4 }) {
-              SymbolGlyph(this.liked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
-                .fontSize(this.isCompactSplit ? 19 : 21)
-                .maxFontScale(1.15)
-                .fontColor([(this.liked || this.tripleCharging) ? Tokens.accent : Tokens.fg])
-                .symbolEffect(Motion.replaceEffect(), this.liked ? 1 : 0)
-              Text(this.tripleCharging ? '三连充能...' : (this.likeCount > 0 ? Format.count(this.likeCount) : '点赞'))
-                .fontSize(this.isCompactSplit ? 10 : 11)
-                .maxFontScale(1.15)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .fontColor((this.liked || this.tripleCharging) ? Tokens.accent : Tokens.dim)
-                .contentTransition(this.tripleCharging ? undefined : Motion.numTransitionIfPos(this.likeCount))
-            }
-            .layoutWeight(1)
-            .constraintSize({ minWidth: 0 })
-            .padding({ left: 2, right: 2, top: 8, bottom: 8 })
-            .borderRadius(Tokens.rMd)
-            .backgroundColor(this.tripleCharging ? Tokens.accentSoft : Color.Transparent)
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-            .gesture(
-              LongPressGesture({ repeat: false, duration: 350 })
-                .onAction(() => {
-                  this.lastLikeLongPressAt = Date.now();
-                  this.onStartTripleCharge();
-                })
-                .onActionEnd(() => {
-                  this.lastLikeLongPressAt = Date.now();
-                  this.onStopTripleCharge();
-                })
-                .onActionCancel(() => {
-                  this.lastLikeLongPressAt = Date.now();
-                  this.onStopTripleCharge();
-                })
-            )
-            .onClick(() => {
-              if (this.tripleCharging || Date.now() - this.lastLikeLongPressAt < 450) {
-                return;
-              }
+          PlayerActionBarView({
+            idPrefix: 'player_intro',
+            liked: this.liked,
+            coined: this.coined,
+            coinedCount: this.coinedCount,
+            coinCharging: this.coinCharging,
+            faved: this.faved,
+            tripleCharging: this.tripleCharging,
+            likeCount: this.likeCount,
+            coinCount: this.coinCount,
+            favoriteCount: this.favoriteCount,
+            shareCount: this.shareCount,
+            availableWidthVp: Math.max(220, this.panelWinW - this.horizontalPad() * 2),
+            isCompactSplit: this.isCompactSplit,
+            onStartTripleCharge: (holdMs: number) => {
+              this.onStartTripleCharge(holdMs);
+            },
+            onStopTripleCharge: () => {
+              this.onStopTripleCharge();
+            },
+            onLike: () => {
               this.onLike();
-            })
-            .id('player_intro_like_btn')
-
-            Column({ space: 4 }) {
-              SymbolGlyph($r('sys.symbol.coins_circle'))
-                .fontSize(this.isCompactSplit ? 19 : 21)
-                .maxFontScale(1.15)
-                .fontColor([(this.coined || this.coinCharging) ? Tokens.accent : Tokens.fg])
-                .symbolEffect(Motion.replaceEffect(), this.coined ? 1 : 0)
-              Text(this.coinCharging
-                ? '长按投币...'
-                : (this.coined
-                  ? (this.coinedCount >= 2 ? '已投2币' : '已投币')
-                  : (this.coinCount > 0 ? Format.count(this.coinCount) : '投币')))
-                .fontSize(this.isCompactSplit ? 10 : 11)
-                .maxFontScale(1.15)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .fontColor((this.coined || this.coinCharging) ? Tokens.accent : Tokens.dim)
-            }
-            .layoutWeight(1)
-            .constraintSize({ minWidth: 0 })
-            .padding({ left: 2, right: 2, top: 8, bottom: 8 })
-            .borderRadius(Tokens.rMd)
-            .backgroundColor(this.coinCharging ? Tokens.accentSoft : Color.Transparent)
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-            .gesture(
-              LongPressGesture({ repeat: false, duration: 350 })
-                .onAction(() => {
-                  this.lastCoinLongPressAt = Date.now();
-                  this.onStartCoinCharge();
-                })
-                .onActionEnd(() => {
-                  this.lastCoinLongPressAt = Date.now();
-                  this.onStopCoinCharge();
-                })
-                .onActionCancel(() => {
-                  this.lastCoinLongPressAt = Date.now();
-                  this.onStopCoinCharge();
-                })
-            )
-            .onClick(() => {
-              if (this.coinCharging || Date.now() - this.lastCoinLongPressAt < 450) {
-                return;
-              }
+            },
+            onOpenCoinSheet: () => {
               this.onOpenCoinSheet();
-            })
-
-            Column({ space: 4 }) {
-              SymbolGlyph(this.faved ? $r('sys.symbol.star_fill') : $r('sys.symbol.star'))
-                .fontSize(this.isCompactSplit ? 19 : 21)
-                .maxFontScale(1.15)
-                .fontColor([this.faved ? Tokens.accent : Tokens.fg])
-                .symbolEffect(Motion.replaceEffect(), this.faved ? 1 : 0)
-              Text(this.faved ? '已收藏' : (this.favoriteCount > 0 ? Format.count(this.favoriteCount) : '收藏'))
-                .fontSize(this.isCompactSplit ? 10 : 11)
-                .maxFontScale(1.15)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .fontColor(this.faved ? Tokens.accent : Tokens.dim)
-            }
-            .layoutWeight(1)
-            .constraintSize({ minWidth: 0 })
-            .padding({ left: 2, right: 2, top: 8, bottom: 8 })
-            .borderRadius(Tokens.rMd)
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-            .gesture(
-              LongPressGesture({ repeat: false, duration: 350 })
-                .onAction(() => {
-                  this.lastFavLongPressAt = Date.now();
-                  this.onLongPressFavSheet();
-                })
-            )
-            .onClick(() => {
-              if (Date.now() - this.lastFavLongPressAt < 450) {
-                return;
-              }
+            },
+            onStartCoinCharge: () => {
+              this.onStartCoinCharge();
+            },
+            onStopCoinCharge: () => {
+              this.onStopCoinCharge();
+            },
+            onOpenFavSheet: () => {
               this.onOpenFavSheet();
-            })
-            .id('player_intro_fav_btn')
-
-            Column({ space: 4 }) {
-              SymbolGlyph($r('sys.symbol.bolt_fill'))
-                .fontSize(this.isCompactSplit ? 19 : 21)
-                .maxFontScale(1.15)
-                .fontColor([(this.liked && this.coined && this.faved) ? Tokens.accent : Tokens.fg])
-              Text('三连')
-                .fontSize(this.isCompactSplit ? 10 : 11)
-                .maxFontScale(1.15)
-                .fontColor((this.liked && this.coined && this.faved) ? Tokens.accent : Tokens.dim)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-            }
-            .layoutWeight(1)
-            .constraintSize({ minWidth: 0 })
-            .padding({ left: 2, right: 2, top: 8, bottom: 8 })
-            .borderRadius(Tokens.rMd)
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-            .onClick(() => {
+            },
+            onLongPressFavSheet: () => {
+              this.onLongPressFavSheet();
+            },
+            onTriple: () => {
               this.onTriple();
-            })
-
-            Column({ space: 4 }) {
-              SymbolGlyph($r('sys.symbol.arrowshape_turn_up_right'))
-                .fontSize(this.isCompactSplit ? 19 : 21)
-                .maxFontScale(1.15)
-                .fontColor([Tokens.fg])
-              Text(this.shareCount > 0 ? Format.count(this.shareCount) : '转发')
-                .fontSize(this.isCompactSplit ? 10 : 11)
-                .maxFontScale(1.15)
-                .fontColor(Tokens.dim)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-            }
-            .id('player_intro_share_btn')
-            .accessibilityText('转发分享')
-            .layoutWeight(1)
-            .constraintSize({ minWidth: 0 })
-            .padding({ left: 2, right: 2, top: 8, bottom: 8 })
-            .borderRadius(Tokens.rMd)
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-            .onClick(() => {
+            },
+            onOpenShareSheet: () => {
               this.onOpenShareSheet();
-            })
-
-            Column({ space: 4 }) {
-              SymbolGlyph($r('sys.symbol.clock'))
-                .fontSize(this.isCompactSplit ? 19 : 21)
-                .maxFontScale(1.15)
-                .fontColor([Tokens.fg])
-              Text(this.isCompactSplit ? '稍后' : '稍后再看')
-                .fontSize(this.isCompactSplit ? 10 : 11)
-                .maxFontScale(1.15)
-                .fontColor(Tokens.dim)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-            }
-            .layoutWeight(1)
-            .constraintSize({ minWidth: 0 })
-            .padding({ left: 2, right: 2, top: 8, bottom: 8 })
-            .borderRadius(Tokens.rMd)
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.90 })
-            .onClick(() => {
+            },
+            onAddWatchLater: () => {
               this.onAddWatchLater();
-            })
-          }
-          .width('100%')
-          .padding({ top: 4, bottom: 4 })
-          .borderRadius(Tokens.rCard)
-          .backgroundColor(Mat.cardBg(this.hdsOn))
-          .border(Mat.cardBorder(this.hdsOn))
+            }
+          })
         }
 
         // 分 P 选集横滑条（番剧由下方专属「正片」合集卡片统一承载，避免重复出现两份选集；List + LazyForEach 虚拟化渲染杜绝百 P 视频阻塞）

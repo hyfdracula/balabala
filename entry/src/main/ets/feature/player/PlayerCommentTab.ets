@@ -239,6 +239,7 @@ export struct PlayerCommentTabView {
   onOpenFilterSettings: () => void = () => {};
   onUnfoldAiComment: (rpid: string) => void = () => {};
   onBlockAiCommentUser: (c: CommentItem) => void = () => {};
+  onBlockCommentUser: (c: CommentItem) => void = () => {};
   onOpenUpSpace: (c: CommentItem) => void = () => {};
   onOpenCommentLink: (link: CommentJumpLink) => void = () => {};
   onToggleCommentExpanded: (rpid: string) => void = () => {};
@@ -659,7 +660,7 @@ export struct PlayerCommentTabView {
                       })
                     }
 
-                    Row({ space: 4 }) {
+                    Row({ space: 2 }) {
                       if (PrefsStore.settings().swapCommentLikeDislike) {
                         Row() {
                           SymbolGlyph(row.item.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
@@ -668,8 +669,8 @@ export struct PlayerCommentTabView {
                         }
                         .id('comment_dislike_btn_' + row.item.rpid)
                         .accessibilityText(row.item.isDisliked === true ? '取消点踩' : '点踩评论')
-                        .constraintSize({ minWidth: 40, minHeight: 36 })
-                        .padding({ left: 9, right: 9, top: 7, bottom: 7 })
+                        .constraintSize({ minWidth: 34, minHeight: 36 })
+                        .padding({ left: 7, right: 7, top: 7, bottom: 7 })
                         .margin({ left: -8 })
                         .borderRadius(Tokens.rSm)
                         .justifyContent(FlexAlign.Center)
@@ -710,8 +711,8 @@ export struct PlayerCommentTabView {
                         }
                         .id('comment_dislike_btn_' + row.item.rpid)
                         .accessibilityText(row.item.isDisliked === true ? '取消点踩' : '点踩评论')
-                        .constraintSize({ minWidth: 40, minHeight: 36 })
-                        .padding({ left: 9, right: 9, top: 7, bottom: 7 })
+                        .constraintSize({ minWidth: 34, minHeight: 36 })
+                        .padding({ left: 7, right: 7, top: 7, bottom: 7 })
                         .borderRadius(Tokens.rSm)
                         .justifyContent(FlexAlign.Center)
                         .alignItems(VerticalAlign.Center)
@@ -731,8 +732,8 @@ export struct PlayerCommentTabView {
                       }
                       .id('comment_reply_btn_' + row.item.rpid)
                       .accessibilityText('回复该评论')
-                      .constraintSize({ minWidth: 58, minHeight: 36 })
-                      .padding({ left: 8, right: 10, top: 7, bottom: 7 })
+                      .constraintSize({ minWidth: 48, minHeight: 36 })
+                      .padding({ left: 6, right: 6, top: 7, bottom: 7 })
                       .borderRadius(Tokens.rSm)
                       .justifyContent(FlexAlign.Center)
                       .alignItems(VerticalAlign.Center)
@@ -749,7 +750,7 @@ export struct PlayerCommentTabView {
                           .textOverflow({ overflow: TextOverflow.Ellipsis })
                           .flexShrink(1)
                           .constraintSize({ minHeight: 36 })
-                          .padding({ left: 6, right: 8, top: 8, bottom: 8 })
+                          .padding({ left: 4, right: 4, top: 8, bottom: 8 })
                           .borderRadius(Tokens.rSm)
                           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                           .onClick(() => {
@@ -757,8 +758,31 @@ export struct PlayerCommentTabView {
                           })
                       }
 
-                      if (BiliVideoApi.canDeleteComment(row.item, this.ownerMid)) {
+                      if ((row.item.mid > 0 && row.item.mid !== BiliHttp.cookieMid()) ||
+                        BiliVideoApi.canDeleteComment(row.item, this.ownerMid)) {
                         Blank()
+                      }
+
+                      if (row.item.mid > 0 && row.item.mid !== BiliHttp.cookieMid()) {
+                        Stack({ alignContent: Alignment.Center }) {
+                          SymbolGlyph($r('sys.symbol.nosign'))
+                            .fontSize(13.5)
+                            .fontColor([Tokens.dim2])
+                        }
+                        .id('comment_block_btn_' + row.item.rpid)
+                        .accessibilityText('拉黑该用户')
+                        .constraintSize({ minWidth: 28, minHeight: 36 })
+                        .padding({ left: 5, right: 4, top: 7, bottom: 7 })
+                        .borderRadius(Tokens.rSm)
+                        .flexShrink(0)
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                        .onClick(() => {
+                          Haptics.tap();
+                          this.onBlockCommentUser(row.item);
+                        })
+                      }
+
+                      if (BiliVideoApi.canDeleteComment(row.item, this.ownerMid)) {
                         Row({ space: 3 }) {
                           SymbolGlyph($r('sys.symbol.trash'))
                             .fontSize(13)

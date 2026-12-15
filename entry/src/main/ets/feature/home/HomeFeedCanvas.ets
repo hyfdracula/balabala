@@ -43,6 +43,7 @@ import { NetUtil } from '../../core/net/NetUtil';
 import { LocalMpdServer } from '../../core/player/DashMpdBuilder';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
+import { BlockUserCoordinator } from '../../core/filter/BlockUserCoordinator';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import {
   setDockHidden,
@@ -1727,22 +1728,27 @@ export struct HomeFeedCanvas {
   }
 
   private handleBlockUp(item: VideoCardItem): void {
-    PrefsStore.addLocalBlockedUp(item.ownerMid, item.ownerName);
-    const prevIds: string[] = this.items.map((v: VideoCardItem) => v.id);
-    const remaining: VideoCardItem[] = this.items.filter((v: VideoCardItem) => v.ownerMid !== item.ownerMid);
-    if (this.tabId === 'rcmd') {
-      const nextIds: string[] = remaining.map((v: VideoCardItem) => v.id);
-      this.refreshDividerCount = recomputeDividerCountAfterFilter(prevIds, this.refreshDividerCount, nextIds);
-    }
-    this.setFeedItems(remaining, true);
-    if (this.tabId === 'rcmd') {
-      HomeRcmdCache.removeByOwnerMid(item.ownerMid);
-      HomeRcmdCache.setSessionItems(remaining, this.refreshDividerCount);
-      PrefsStore.saveHomeSnapshot(remaining, HomeRcmdCache.snapshotContextKey());
-    } else {
-      this.sharedItemsCache.set(this.currentCacheKey(), remaining.slice());
-    }
-    Toast.ok('已加入本地无限黑名单：「' + item.ownerName + '」');
+    BlockUserCoordinator.requestBlockUser({
+      mid: item.ownerMid,
+      uname: item.ownerName,
+      reSrc: 14,
+      onLocalApplied: () => {
+        const prevIds: string[] = this.items.map((v: VideoCardItem) => v.id);
+        const remaining: VideoCardItem[] = this.items.filter((v: VideoCardItem) => v.ownerMid !== item.ownerMid);
+        if (this.tabId === 'rcmd') {
+          const nextIds: string[] = remaining.map((v: VideoCardItem) => v.id);
+          this.refreshDividerCount = recomputeDividerCountAfterFilter(prevIds, this.refreshDividerCount, nextIds);
+        }
+        this.setFeedItems(remaining, true);
+        if (this.tabId === 'rcmd') {
+          HomeRcmdCache.removeByOwnerMid(item.ownerMid);
+          HomeRcmdCache.setSessionItems(remaining, this.refreshDividerCount);
+          PrefsStore.saveHomeSnapshot(remaining, HomeRcmdCache.snapshotContextKey());
+        } else {
+          this.sharedItemsCache.set(this.currentCacheKey(), remaining.slice());
+        }
+      }
+    });
   }
 
   private handleNotInterested(item: VideoCardItem, reason: VideoNotInterestedReason): void {

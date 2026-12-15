@@ -46,6 +46,9 @@ import {
   WhisperSessionsResult
 } from './BiliMessageApi';
 import {
+  AccountBlacklistActionResult,
+  AccountBlacklistPageResult,
+  AccountBlacklistUserItem,
   BiliUpSpaceApi,
   OwnerCardStats,
   RelationActionResult,
@@ -54,7 +57,8 @@ import {
   UpCollectionsPage,
   UpCollectionVideosPage,
   UpSpaceInfo,
-  UpVideosPage
+  UpVideosPage,
+  UserRelationStatusResult
 } from './BiliUpSpaceApi';
 
 export {
@@ -85,6 +89,9 @@ export {
   WhisperSessionsResult
 } from './BiliMessageApi';
 export {
+  AccountBlacklistActionResult,
+  AccountBlacklistPageResult,
+  AccountBlacklistUserItem,
   BiliUpSpaceApi,
   OwnerCardStats,
   RelationActionResult,
@@ -95,7 +102,8 @@ export {
   UpCollectionsPage,
   UpCollectionVideosPage,
   UpSpaceInfo,
-  UpVideosPage
+  UpVideosPage,
+  UserRelationStatusResult
 } from './BiliUpSpaceApi';
 
 export interface LiveRoomBrief {
@@ -945,8 +953,8 @@ export class BiliUserApi {
     return await BiliUpSpaceApi.fetchArticleViewRaw(cvId);
   }
 
-  static async modifyRelationDetailed(fid: number, act: number): Promise<RelationActionResult> {
-    return await BiliUpSpaceApi.modifyRelationDetailed(fid, act);
+  static async modifyRelationDetailed(fid: number, act: number, reSrc: number = 11): Promise<RelationActionResult> {
+    return await BiliUpSpaceApi.modifyRelationDetailed(fid, act, reSrc);
   }
 
   static async modifyRelation(fid: number, follow: boolean): Promise<boolean> {
@@ -955,6 +963,26 @@ export class BiliUserApi {
 
   static async removeFollower(fid: number): Promise<RelationActionResult> {
     return await BiliUpSpaceApi.removeFollower(fid);
+  }
+
+  static async modifyAccountBlacklist(
+    fid: number,
+    block: boolean,
+    uname: string = '',
+    reSrc: number = 11
+  ): Promise<AccountBlacklistActionResult> {
+    return await BiliUpSpaceApi.modifyAccountBlacklist(fid, block, uname, reSrc);
+  }
+
+  static async fetchUserRelationStatus(fid: number): Promise<UserRelationStatusResult> {
+    return await BiliUpSpaceApi.fetchUserRelationStatus(fid);
+  }
+
+  static async fetchAccountBlacklist(
+    page: number = 1,
+    pageSize: number = 50
+  ): Promise<AccountBlacklistPageResult> {
+    return await BiliUpSpaceApi.fetchAccountBlacklist(page, pageSize);
   }
 
   static async fetchRelations(

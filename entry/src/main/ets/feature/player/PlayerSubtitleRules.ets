@@ -1,0 +1,246 @@
+/**
+ * 播放控件 AI / CC 字幕按钮纯逻辑规则模块（零鸿蒙 SDK 依赖，可直接在 Node 回归单测中验证）：
+ * - 统一收口按钮显示范围（全部画面 / 全屏宽屏 / 仅可用时 / 隐藏）与默认策略（默认全部画面含竖屏半屏，#360）；
+ * - 统一收口按钮点击动作（单击一键开关+长按面板 vs 单击打开面板+长按一键开关）与轨道选择回溯；
+ * - 统一收口竖屏半屏窄屏顶栏溢出估算与紧凑文案策略，避免挤压或挤出「更多」按钮。
+ */
+
+import { SubtitleTrackMeta } from '../../common/Types';
+
+export type SubtitleCtrlBtnMode = 'all' | 'fullscreen' | 'has_sub' | 'off';
+export type SubtitleCtrlBtnTapMode = 'toggle' | 'menu';
+export type SubtitleBtnActionKind = 'none' | 'turn_off' | 'turn_on' | 'trigger_asr' | 'open_menu' | 'asr_busy';
+
+export interface SubtitleBtnActionResult {
+  kind: SubtitleBtnActionKind;
+  trackIdx: number;
+}
+
+export const SUBTITLE_CTRL_BTN_MODES: string[] = ['all', 'fullscreen', 'has_sub', 'off'];
+export const SUBTITLE_CTRL_BTN_TAP_MODES: string[] = ['toggle', 'menu'];
+
+export function normalizeSubtitleBtnMode(mode: string): SubtitleCtrlBtnMode {
+  if (mode === 'fullscreen' || mode === 'has_sub' || mode === 'off') {
+    return mode;
+  }
+  return 'all';
+}
+
+export function subtitleCtrlBtnModeLabel(mode: string): string {
+  const m: SubtitleCtrlBtnMode = normalizeSubtitleBtnMode(mode);
+  if (m === 'fullscreen') {
+    return '仅全屏与宽屏显示';
+  }
+  if (m === 'has_sub') {
+    return '仅含字幕 / 可转写视频显示';
+  }
+  if (m === 'off') {
+    return '隐藏控件按钮';
+  }
+  return '全部画面显示（含竖屏半屏，默认）';
+}
+
+export function subtitleCtrlBtnModeShortLabel(mode: string): string {
+  const m: SubtitleCtrlBtnMode = normalizeSubtitleBtnMode(mode);
+  if (m === 'fullscreen') {
+    return '全屏/宽屏';
+  }
+  if (m === 'has_sub') {
+    return '仅可用时';
+  }
+  if (m === 'off') {
+    return '隐藏';
+  }
+  return '全部画面';
+}
+
+export function normalizeSubtitleBtnTapMode(mode: string): SubtitleCtrlBtnTapMode {
+  return mode === 'menu' ? 'menu' : 'toggle';
+}
+
+export function subtitleCtrlBtnTapModeLabel(mode: string): string {
+  const m: SubtitleCtrlBtnTapMode = normalizeSubtitleBtnTapMode(mode);
+  if (m === 'menu') {
+    return '单击打开字幕面板（长按一键开关）';
+  }
+  return '单击一键开关（长按选轨与样式，默认）';
+}
+
+export function subtitleCtrlBtnTapModeShortLabel(mode: string): string {
+  const m: SubtitleCtrlBtnTapMode = normalizeSubtitleBtnTapMode(mode);
+  return m === 'menu' ? '打开面板' : '一键开关';
+}
+
+export function playerShouldShowSubtitleCtrlBtn(
+  isLive: boolean,
+  audioOnly: boolean,
+  mode: string,
+  hasSubOrAsr: boolean
+): boolean {
+  if (isLive || audioOnly) {
+    return false;
+  }
+  const m: SubtitleCtrlBtnMode = normalizeSubtitleBtnMode(mode);
+  if (m === 'off') {
+    return false;
+  }
+  if (m === 'has_sub') {
+    return hasSubOrAsr;
+  }
+  return true;
+}
+
+export function playerShouldShowSubtitlePillInTopBar(
+  isCleanTitleBar: boolean,
+  isFullscreen: boolean,
+  isWideSplit: boolean,
+  mode: string,
+  enabled: boolean
+): boolean {
+  if (isCleanTitleBar || !enabled) {
+    return false;
+  }
+  const m: SubtitleCtrlBtnMode = normalizeSubtitleBtnMode(mode);
+  if (m === 'all' || m === 'has_sub') {
+    return true;
+  }
+  return isFullscreen || isWideSplit;
+}
+
+/**
+ * 估算竖屏半屏顶栏是否因额外胶囊（主页/竖屏刷/360°/经典投屏）导致宽度溢出：
+ * 溢出时在 subtitleBtnPos === 'auto' 下自动将 AI 字幕胶囊下沉至底栏第二行，杜绝挤出右上角「更多」按钮。
+ */
+export function playerShouldOverflowPortraitTopSubtitle(
+  stageW: number,
+  hasHomeBtn: boolean,
+  hasPortraitStoryPill: boolean,
+  hasVrPill: boolean,
+  hasCastBtn: boolean
+): boolean {
+  const w: number = Number.isFinite(stageW) && stageW > 0 ? stageW : 390;
+  const usableW: number = Math.max(0, w - 20);
+  const gap: number = w < 360 ? 3 : (w < 420 ? 4 : 6);
+  let itemCount: number = 6; // 返回 + 弹幕双区 + 清晰度 + 倍速 + 字幕 + 更多
+  let estW: number = 32 + 52 + (w < 360 ? 59 : 62) + (w < 360 ? 33 : 36) + (w < 360 ? 33 : 36) + (w < 360 ? 28 : 30);
+  if (hasHomeBtn) {
+    itemCount += 1;
+    estW += 32;
+  }
+  if (hasPortraitStoryPill) {
+    itemCount += 1;
+    estW += 50;
+  }
+  if (hasVrPill) {
+    itemCount += 1;
+    estW += 38;
+  }
+  if (hasCastBtn) {
+    itemCount += 1;
+    estW += (w < 360 ? 28 : 30);
+  }
+  const totalNeed: number = estW + (itemCount - 1) * gap;
+  return totalNeed > (usableW - 4);
+}
+
+export function playerSubtitleCtrlBtnLabel(
+  asrLoading: boolean,
+  inTopBar: boolean,
+  stageW: number,
+  compactTopBar: boolean = false
+): string {
+  if (asrLoading) {
+    return '转写中';
+  }
+  if (inTopBar) {
+    if (compactTopBar || stageW < 410) {
+      return '字幕';
+    }
+    return 'AI字幕';
+  }
+  return stageW >= 540 ? 'AI字幕' : '字幕';
+}
+
+export function playerPickChineseTrackIndex(tracks: SubtitleTrackMeta[]): number {
+  let aiFallback: number = -1;
+  for (let i = 0; i < tracks.length; i++) {
+    const lan: string = (tracks[i].lan || '').toLowerCase();
+    const doc: string = tracks[i].lanDoc || '';
+    const isZh: boolean = lan === 'zh-cn' || lan === 'zh-hans' || lan === 'zh-hant' ||
+      lan === 'zh-tw' || lan === 'zh-hk' || lan.indexOf('zh') >= 0 || doc.indexOf('中文') >= 0;
+    if (!isZh) {
+      continue;
+    }
+    if (lan.indexOf('ai-') >= 0 || doc.indexOf('自动') >= 0) {
+      if (aiFallback < 0) {
+        aiFallback = i;
+      }
+    } else {
+      return i;
+    }
+  }
+  return aiFallback;
+}
+
+export function playerPickPreferredSubtitleTrack(
+  tracks: SubtitleTrackMeta[],
+  subtitlePref: string,
+  lastManualIdx: number
+): number {
+  if (tracks.length === 0) {
+    return -1;
+  }
+  if (lastManualIdx >= 0 && lastManualIdx < tracks.length) {
+    return lastManualIdx;
+  }
+  if (subtitlePref === 'first') {
+    return 0;
+  }
+  const zhIdx: number = playerPickChineseTrackIndex(tracks);
+  return zhIdx >= 0 ? zhIdx : 0;
+}
+
+/**
+ * 仲裁播放控件 AI 字幕按钮的单击 / 长按动作：
+ * - tapMode === 'toggle'（默认）：单击直接一键开/关字幕（无官方轨时安全打开面板供触发语音转写，防误触扣费），长按打开选轨与样式面板；
+ * - tapMode === 'menu'（原样式）：单击打开选轨与样式面板，长按一键开/关或触发语音转写。
+ */
+export function playerResolveSubtitleBtnAction(
+  trigger: 'tap' | 'long_press',
+  tapMode: string,
+  isLive: boolean,
+  audioOnly: boolean,
+  asrLoading: boolean,
+  subtitleOn: boolean,
+  activeSubIdx: number,
+  tracks: SubtitleTrackMeta[],
+  subtitlePref: string,
+  lastManualIdx: number,
+  asrConfigured: boolean
+): SubtitleBtnActionResult {
+  if (isLive || audioOnly) {
+    return { kind: 'none', trackIdx: -1 };
+  }
+  const normTap: SubtitleCtrlBtnTapMode = normalizeSubtitleBtnTapMode(tapMode);
+  const wantDirectToggle: boolean = (trigger === 'tap' && normTap === 'toggle') ||
+    (trigger === 'long_press' && normTap === 'menu');
+  if (!wantDirectToggle) {
+    return { kind: 'open_menu', trackIdx: -1 };
+  }
+  if (asrLoading) {
+    return { kind: 'asr_busy', trackIdx: -1 };
+  }
+  if (subtitleOn && activeSubIdx >= 0 && activeSubIdx < tracks.length) {
+    return { kind: 'turn_off', trackIdx: -1 };
+  }
+  if (tracks.length > 0) {
+    return {
+      kind: 'turn_on',
+      trackIdx: playerPickPreferredSubtitleTrack(tracks, subtitlePref, lastManualIdx)
+    };
+  }
+  if (trigger === 'long_press' && asrConfigured) {
+    return { kind: 'trigger_asr', trackIdx: -1 };
+  }
+  return { kind: 'open_menu', trackIdx: -1 };
+}
