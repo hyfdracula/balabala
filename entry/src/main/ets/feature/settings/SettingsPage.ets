@@ -1076,8 +1076,13 @@ export struct SettingsPage {
 
               // 4. AI 与效率（将原分散在「搜索与过滤」的 AI 总结与转写模型合二为一并归入直觉分组）
               if (this.anyRowVis(['ai_summary', 'ai_content_label'])) {
-                SettingsGroupTitle({ label: 'AI 与效率' })
+                SettingsGroupTitle({
+                  label: 'AI 与效率',
+                  entered: this.entered,
+                  distanceVp: this.cardDist('sg_ai', 620)
+                })
                   .onAreaChange((_o: Area, n: Area) => {
+                    this.wave.record('sg_ai', n);
                     const y: number = Number(n.position.y);
                     if (Number.isFinite(y) && y > 0) {
                       this.aiGroupY = y;
@@ -1091,6 +1096,8 @@ export struct SettingsPage {
                       title: 'AI 总结与语音转写',
                       subtitle: 'AI 总结总开关、播放页标签联动、模型接口与无字幕语音转写兜底',
                       valueText: this.aiSummaryStatusLabel(),
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_ai', 660),
                       onTap: () => {
                         this.stack.pushPathByName('settings_ai', null);
                       }
@@ -1105,6 +1112,8 @@ export struct SettingsPage {
                       title: '显示 AI 内容辨识标签',
                       subtitle: '在播放页、竖屏连刷、动态与卡片展示 B 站官方含 AI 生成标识',
                       isOn: this.cfg.showAiContentLabel,
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_ai', 660),
                       onChanged: (v: boolean) => {
                         this.save((c: AppSettings) => { c.showAiContentLabel = v; });
                       }
@@ -1117,11 +1126,29 @@ export struct SettingsPage {
                 .border(Mat.cardBorder(this.hdsOn))
                 .shadow(Mat.cardShadow(this.hdsOn))
                 .clip(true)
+                .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+                .animation(this.useBloom() && this.entered
+                  ? Motion.bloomOpacityAnimByDist(this.cardDist('sc_ai', 660), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                  : null)
+                .scale({
+                  x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                  y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+                })
+                .animation(this.useBloom() && this.entered
+                  ? Motion.bloomTransformAnimByDist(this.cardDist('sc_ai', 660), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                  : null)
+                .onAreaChange((_o: Area, n: Area) => { this.wave.record('sc_ai', n); })
               }
 
               // 5. 过滤与屏蔽（首页筛选 / 大肥鱼 Pro / 黑白名单与备注，单一真相源）
               if (this.anyRowVis(['home_filter', 'dafeiyu', 'blacklist'])) {
-                SettingsGroupTitle({ label: '过滤与屏蔽' })
+                SettingsGroupTitle({
+                  label: '过滤与屏蔽',
+                  entered: this.entered,
+                  distanceVp: this.cardDist('sg_filter', 800)
+                })
+                  .onAreaChange((_o: Area, n: Area) => { this.wave.record('sg_filter', n); })
+
                 Column() {
                   if (this.isRowVis('home_filter')) {
                     SettingsLinkRow({
@@ -1129,6 +1156,8 @@ export struct SettingsPage {
                       title: '全站屏蔽与首页筛选',
                       subtitle: '质量档位、播放量/赞率阈值、充电专属屏蔽与方案管理',
                       valueText: this.cfg.homeFilter.enabled ? '已开启' : '',
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_filter', 840),
                       onTap: () => {
                         this.stack.pushPathByName('settings_home_filter', null);
                       }
@@ -1139,10 +1168,12 @@ export struct SettingsPage {
                       SettingsDivider()
                     }
                     SettingsLinkRow({
-                      icon: $r('sys.symbol.funnel'),
+                      icon: $r('sys.symbol.lock_shield_fill'),
                       title: '打击大肥鱼 Pro',
                       subtitle: '可选智能评分 / 大肥鱼四档规则（小杯·标准·杀戮）/ 双引擎评论净化',
                       valueText: DafeiyuRuleEngine.shortStatusLabel(this.cfg),
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_filter', 840),
                       onTap: () => {
                         this.stack.pushPathByName('settings_dafeiyu', null);
                       }
@@ -1156,6 +1187,8 @@ export struct SettingsPage {
                       icon: $r('sys.symbol.nosign'),
                       title: '黑白名单与 UP 备注',
                       subtitle: '本地无限拉黑、B 站账号黑名单同步、共享白名单与 UP 备注',
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_filter', 840),
                       onTap: () => {
                         this.stack.pushPathByName('settings_blacklist', null);
                       }
@@ -1168,6 +1201,18 @@ export struct SettingsPage {
                 .border(Mat.cardBorder(this.hdsOn))
                 .shadow(Mat.cardShadow(this.hdsOn))
                 .clip(true)
+                .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+                .animation(this.useBloom() && this.entered
+                  ? Motion.bloomOpacityAnimByDist(this.cardDist('sc_filter', 840), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                  : null)
+                .scale({
+                  x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                  y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+                })
+                .animation(this.useBloom() && this.entered
+                  ? Motion.bloomTransformAnimByDist(this.cardDist('sc_filter', 840), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                  : null)
+                .onAreaChange((_o: Area, n: Area) => { this.wave.record('sc_filter', n); })
               }
 
               // 6. 同步与通用
@@ -1175,8 +1220,13 @@ export struct SettingsPage {
                 'webdav', 'mine_modules', 'incognito', 'open_bili_links',
                 'wifi_download', 'cache_quality', 'quick_fav', 'exit_confirm', 'clear_cache'
               ])) {
-                SettingsGroupTitle({ label: '同步与通用' })
+                SettingsGroupTitle({
+                  label: '同步与通用',
+                  entered: this.entered,
+                  distanceVp: this.cardDist('sg_general', 1000)
+                })
                   .onAreaChange((_o: Area, n: Area) => {
+                    this.wave.record('sg_general', n);
                     const y: number = Number(n.position.y);
                     if (Number.isFinite(y) && y > 0) {
                       this.generalGroupY = y;
@@ -1190,6 +1240,8 @@ export struct SettingsPage {
                       title: 'WebDAV 云同步与配置备份',
                       subtitle: '坚果云 / Alist 云端同步与 JSON 规则导入导出',
                       valueText: this.cfg.webDavUrl !== '' ? '已配置' : '',
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_general', 1040),
                       onTap: () => {
                         this.stack.pushPathByName('settings_webdav', null);
                       }
@@ -1204,6 +1256,8 @@ export struct SettingsPage {
                       title: '我的页显示设置',
                       subtitle: '自定义顶部快捷按钮与排序、底部模块排序、稍后再看预览、消息中心与大会员徽标',
                       valueText: summarizeMineDisplay(this.cfg, this.simpleSettingsMode),
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_general', 1040),
                       onTap: () => {
                         this.stack.pushPathByName('settings_mine_display', null);
                       }
@@ -1218,6 +1272,8 @@ export struct SettingsPage {
                       title: '无痕观看模式',
                       subtitle: '不记录本机观看历史，不上报 B 站云端播放进度',
                       isOn: this.cfg.incognitoMode,
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_general', 1040),
                       onChanged: (v: boolean) => {
                         this.save((c: AppSettings) => { c.incognitoMode = v; });
                         Toast.info(v ? '已开启无痕模式' : '已恢复观看历史记录');
@@ -1233,6 +1289,8 @@ export struct SettingsPage {
                       title: '用 BalaBala 打开哔哩哔哩链接',
                       subtitle: '支持 QQ / 浏览器 / 系统分享唤起 · 点击查看跳转引导与粘贴直达',
                       isOn: this.cfg.openBiliLinks,
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_general', 1040),
                       onTap: () => {
                         this.linkGuideSheetOpen = true;
                       },
@@ -1250,6 +1308,8 @@ export struct SettingsPage {
                       icon: $r('sys.symbol.arrow_down_circle'),
                       title: '仅 Wi-Fi 下载',
                       isOn: this.cfg.wifiOnlyDownload,
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_general', 1040),
                       onChanged: (v: boolean) => {
                         this.save((c: AppSettings) => { c.wifiOnlyDownload = v; });
                       }
@@ -1264,6 +1324,8 @@ export struct SettingsPage {
                       title: '默认缓存清晰度',
                       valueText: qualityShortName(this.cfg.defaultCacheQuality),
                       showArrow: false,
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_general', 1040),
                       onTap: () => {
                         this.cacheSheetOpen = true;
                       }
@@ -1278,6 +1340,8 @@ export struct SettingsPage {
                       title: '点按快速收藏至默认收藏夹',
                       subtitle: '播放页与竖屏连刷轻点收藏直接加入/移出默认收藏夹（长按收藏键可手动选择收藏夹）',
                       isOn: this.cfg.quickFavDefault,
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_general', 1040),
                       onChanged: (v: boolean) => {
                         this.save((c: AppSettings) => { c.quickFavDefault = v; });
                       }
@@ -1293,6 +1357,8 @@ export struct SettingsPage {
                       subtitle: exitConfirmModeSubtitle(this.activeExitConfirmMode()),
                       valueText: exitConfirmModeShortLabel(this.activeExitConfirmMode()),
                       showArrow: true,
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_general', 1040),
                       onTap: () => {
                         this.exitConfirmSheetOpen = true;
                       }
@@ -1307,6 +1373,8 @@ export struct SettingsPage {
                       icon: $r('sys.symbol.trash'),
                       title: '清除缓存',
                       valueText: this.cacheSizeText,
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_general', 1040),
                       onTap: () => {
                         NetUtil.clearAppCache();
                         this.cacheSizeText = Format.bytes(NetUtil.measureCacheBytes());
@@ -1322,17 +1390,37 @@ export struct SettingsPage {
                 .border(Mat.cardBorder(this.hdsOn))
                 .shadow(Mat.cardShadow(this.hdsOn))
                 .clip(true)
+                .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+                .animation(this.useBloom() && this.entered
+                  ? Motion.bloomOpacityAnimByDist(this.cardDist('sc_general', 1040), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                  : null)
+                .scale({
+                  x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                  y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+                })
+                .animation(this.useBloom() && this.entered
+                  ? Motion.bloomTransformAnimByDist(this.cardDist('sc_general', 1040), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                  : null)
+                .onAreaChange((_o: Area, n: Area) => { this.wave.record('sc_general', n); })
               }
 
               // 7. 关于
               if (this.anyRowVis(['about', 'privacy', 'feedback', 'qq_group'])) {
-                SettingsGroupTitle({ label: '关于' })
+                SettingsGroupTitle({
+                  label: '关于',
+                  entered: this.entered,
+                  distanceVp: this.cardDist('sg_about', 1320)
+                })
+                  .onAreaChange((_o: Area, n: Area) => { this.wave.record('sg_about', n); })
+
                 Column() {
                   if (this.isRowVis('about')) {
                     SettingsLinkRow({
                       icon: $r('sys.symbol.info_circle'),
                       title: '关于项目',
                       valueText: 'v1.7.2',
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_about', 1360),
                       onTap: () => {
                         this.aboutSheetOpen = true;
                       }
@@ -1346,6 +1434,8 @@ export struct SettingsPage {
                       icon: $r('sys.symbol.lock_shield_fill'),
                       title: '隐私政策与用户协议',
                       subtitle: '查看隐私保护说明、权限用途与数据权利',
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_about', 1360),
                       onTap: () => {
                         this.legalKind = 'privacy';
                         this.legalSheetOpen = true;
@@ -1360,6 +1450,8 @@ export struct SettingsPage {
                       icon: $r('sys.symbol.message_fill'),
                       title: '问题反馈与建议',
                       subtitle: '提交 Bug、功能建议、附带截图/录屏与脱敏运行日志',
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_about', 1360),
                       onTap: () => {
                         this.stack.pushPathByName('settings_feedback', null);
                       }
@@ -1373,6 +1465,8 @@ export struct SettingsPage {
                       icon: $r('sys.symbol.person_2'),
                       title: 'QQ 交流群',
                       valueText: '1131519744',
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_about', 1360),
                       onTap: () => {
                         if (Format.copyText('1131519744')) {
                           Haptics.success();
@@ -1388,10 +1482,28 @@ export struct SettingsPage {
                 .border(Mat.cardBorder(this.hdsOn))
                 .shadow(Mat.cardShadow(this.hdsOn))
                 .clip(true)
+                .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+                .animation(this.useBloom() && this.entered
+                  ? Motion.bloomOpacityAnimByDist(this.cardDist('sc_about', 1360), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                  : null)
+                .scale({
+                  x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                  y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+                })
+                .animation(this.useBloom() && this.entered
+                  ? Motion.bloomTransformAnimByDist(this.cardDist('sc_about', 1360), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                  : null)
+                .onAreaChange((_o: Area, n: Area) => { this.wave.record('sc_about', n); })
               }
 
               // 8. 显示模式（底部固定入口：一级菜单直接开关简洁模式，点击左侧自定义显示项）
-              SettingsGroupTitle({ label: '显示模式' })
+              SettingsGroupTitle({
+                label: '显示模式',
+                entered: this.entered,
+                distanceVp: this.cardDist('sg_mode', 1520)
+              })
+                .onAreaChange((_o: Area, n: Area) => { this.wave.record('sg_mode', n); })
+
               Column() {
                 SettingsSplitToggleRow({
                   icon: $r('sys.symbol.slider_horizontal_2'),
@@ -1400,6 +1512,8 @@ export struct SettingsPage {
                     ? ('设置 ' + this.cfg.simpleSettingsVisibleIds.length + ' 项 · 我的 ' + this.cfg.simpleMineVisibleIds.length + ' 项 · 点击自定义')
                     : '精简设置与「我的」页入口，不影响已配置参数 · 点击自定义',
                   isOn: this.simpleSettingsMode,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('sc_mode', 1560),
                   onTap: () => {
                     this.stack.pushPathByName('settings_simple_mode', null);
                   },
@@ -1414,6 +1528,18 @@ export struct SettingsPage {
               .border(Mat.cardBorder(this.hdsOn))
               .shadow(Mat.cardShadow(this.hdsOn))
               .clip(true)
+              .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomOpacityAnimByDist(this.cardDist('sc_mode', 1560), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .scale({
+                x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+              })
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomTransformAnimByDist(this.cardDist('sc_mode', 1560), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('sc_mode', n); })
 
               Text('设置仅保存在本机。关闭「用 BalaBala 打开哔哩哔哩链接」后，系统列表仍保留本应用入口，但进入后停留在首页。')
                 .fontSize(11.5)

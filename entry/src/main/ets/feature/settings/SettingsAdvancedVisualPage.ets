@@ -41,6 +41,7 @@ import {
   SettingsHeader,
   SettingsLinkRow,
   SettingsToggleRow,
+  VividSpinIcon,
   settingsCardBorder
 } from './SettingsWidgets';
 
@@ -907,7 +908,15 @@ export struct SettingsAdvancedVisualPage {
             Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
             // 顶部功耗说明与一键省电快捷卡
-            Row({ space: 10 }) {
+            Row({ space: 12 }) {
+              VividSpinIcon({
+                symbol: $r('sys.symbol.battery_bolt'),
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('av_c_power', 0),
+                glyphSize: 22,
+                slotSize: 24
+              })
+
               Column({ space: 4 }) {
                 Text('功耗与渲染说明')
                   .fontSize(Tokens.fsFoot)
@@ -953,6 +962,18 @@ export struct SettingsAdvancedVisualPage {
             .border(Mat.cardBorder(this.hdsOn))
             .shadow(Mat.cardShadow(this.hdsOn))
             .alignItems(VerticalAlign.Center)
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('av_c_power', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('av_c_power', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .onAreaChange((_o: Area, n: Area) => { this.wave.record('av_c_power', n); })
 
             // 1. 皮肤与光感基础
             SettingsGroupTitle({
@@ -1016,6 +1037,17 @@ export struct SettingsAdvancedVisualPage {
             .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'skin'))
             .shadow(Mat.cardShadow(this.hdsOn))
             .clip(true)
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('av_c_skin', 80), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('av_c_skin', 80), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
             .onAreaChange((_o: Area, n: Area) => {
               this.wave.record('av_c_skin', n);
               this.recordAnchor('skin', n);
@@ -1083,6 +1115,17 @@ export struct SettingsAdvancedVisualPage {
             .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'blur'))
             .shadow(Mat.cardShadow(this.hdsOn))
             .clip(true)
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('av_c_blur', 260), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('av_c_blur', 260), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
             .onAreaChange((_o: Area, n: Area) => {
               this.wave.record('av_c_blur', n);
               this.recordAnchor('blur', n);
@@ -1175,6 +1218,17 @@ export struct SettingsAdvancedVisualPage {
             .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'player_glass'))
             .shadow(Mat.cardShadow(this.hdsOn))
             .clip(true)
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('av_c_player', 420), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('av_c_player', 420), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
             .onAreaChange((_o: Area, n: Area) => {
               this.wave.record('av_c_player', n);
               this.recordAnchor('player_glass', n);
@@ -1265,6 +1319,17 @@ export struct SettingsAdvancedVisualPage {
             .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'motion'))
             .shadow(Mat.cardShadow(this.hdsOn))
             .clip(true)
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('av_c_motion', 560), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('av_c_motion', 560), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
             .onAreaChange((_o: Area, n: Area) => {
               this.wave.record('av_c_motion', n);
               this.recordAnchor('motion', n);

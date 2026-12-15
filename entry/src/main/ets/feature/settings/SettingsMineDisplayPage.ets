@@ -2,7 +2,7 @@ import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { FloatingBarSpec } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
-import { Motion } from '../../common/Motion';
+import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
@@ -47,13 +47,17 @@ export struct SettingsMineDisplayPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('simpleSettingsMode') simpleSettingsMode: boolean = false;
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
 
   @State private cfg: AppSettings = PrefsStore.settings();
+  @State private entered: boolean = true;
   @State private highlightAnchor: string = '';
 
   private scroller: Scroller = new Scroller();
+  private wave: BloomWaveTracker = new BloomWaveTracker();
+  private enterTimer: number = -1;
   private anchorScrolled: boolean = false;
   private highlightTimer: number = -1;
   private lastRev: number = -1;
@@ -64,13 +68,39 @@ export struct SettingsMineDisplayPage {
       this.highlightAnchor = this.anchorId;
       this.scheduleHighlightClear();
     }
+    if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
+      this.wave.reset();
+      this.entered = false;
+      this.enterTimer = setTimeout(() => {
+        this.enterTimer = -1;
+        this.entered = true;
+      }, 36);
+    } else {
+      this.entered = true;
+    }
   }
 
   aboutToDisappear(): void {
+    if (this.enterTimer >= 0) {
+      clearTimeout(this.enterTimer);
+      this.enterTimer = -1;
+    }
     if (this.highlightTimer >= 0) {
       clearTimeout(this.highlightTimer);
       this.highlightTimer = -1;
     }
+  }
+
+  private useBloom(): boolean {
+    return Motion.isFlagship(this.motionMode);
+  }
+
+  private cardDist(key: string, fallback: number): number {
+    return this.wave.distanceOf(key, fallback);
+  }
+
+  private cardDelayOf(key: string, fallback: number): number {
+    return Motion.bloomDelayByDistance(this.cardDist(key, fallback), Motion.BASE_DELAY_SECONDARY);
   }
 
   private syncFromStore(): void {
@@ -142,6 +172,19 @@ export struct SettingsMineDisplayPage {
     this.save((c: AppSettings) => {
       c.mineShortcuts = moveMineShortcut(c.mineShortcuts, scId, delta);
     });
+  }
+
+  private mineEntryIcon(id: string): Resource {
+    if (id === 'history') { return $r('sys.symbol.clock_fill'); }
+    if (id === 'offline') { return $r('sys.symbol.arrow_down_circle'); }
+    if (id === 'ai_summary') { return $r('sys.symbol.wand_and_stars'); }
+    if (id === 'notes') { return $r('sys.symbol.square_and_pencil'); }
+    if (id === 'favorites') { return $r('sys.symbol.star_fill'); }
+    if (id === 'watch_later') { return $r('sys.symbol.play_square'); }
+    if (id === 'bangumi') { return $r('sys.symbol.film'); }
+    if (id === 'messages') { return $r('sys.symbol.bell'); }
+    if (id === 'following') { return $r('sys.symbol.person_2'); }
+    return $r('sys.symbol.square_grid_2x2');
   }
 
   private mineModuleName(id: string): string {
@@ -260,17 +303,25 @@ export struct SettingsMineDisplayPage {
                 title: '简洁模式叠加规则生效中',
                 subtitle: '当前已开启简洁模式：「我的」页顶栏消息、资料卡、默认快捷入口与「稍后再看 / 我的收藏」底部模块需同时在本页与「简洁模式 → 我的页项目」中放行；在本页开启对应项会自动同步放行。',
                 actionLabel: '调整简洁项',
+                entered: this.entered,
+                distanceVp: this.cardDist('b_simple_mine', 0),
                 onAction: () => {
                   this.stack.pushPathByName('settings_simple_mode', makeSettingsAnchorParam('', 'mine'));
                 }
               })
+                .onAreaChange((_o: Area, n: Area) => { this.wave.record('b_simple_mine', n); })
             }
 
             // 1. 顶部快捷入口自定义增删与排序
             Column({ space: 10 }) {
               Row() {
-                SettingsGroupTitle({ label: '顶部快捷入口与顺序' })
+                SettingsGroupTitle({
+                  label: '顶部快捷入口与顺序',
+                  entered: this.entered,
+                  distanceVp: this.cardDist('g_shortcuts', 40)
+                })
                   .layoutWeight(1)
+                  .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_shortcuts', n); })
                 Text('恢复默认')
                   .id('mine_shortcuts_reset_btn')
                   .fontSize(Tokens.fsCaption)
@@ -278,6 +329,10 @@ export struct SettingsMineDisplayPage {
                   .padding({ left: 10, right: 10, top: 5, bottom: 5 })
                   .borderRadius(Tokens.rPill)
                   .backgroundColor(Tokens.accentSoft)
+                  .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+                  .animation(this.useBloom() && this.entered
+                    ? Motion.bloomOpacityAnimByDist(this.cardDist('g_shortcuts', 40), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                    : null)
                   .onClick(() => {
                     Haptics.tick();
                     this.save((c: AppSettings) => {
@@ -303,6 +358,7 @@ export struct SettingsMineDisplayPage {
                     SettingsDivider()
                   }
                   SettingsReorderToggleRow({
+                    icon: this.mineEntryIcon(scId),
                     title: mineShortcutTitle(scId),
                     subtitle: this.mineShortcutSubtitle(scId),
                     isOn: this.cfg.mineShortcuts.indexOf(scId) >= 0,
@@ -310,6 +366,8 @@ export struct SettingsMineDisplayPage {
                     canMoveUp: this.cfg.mineShortcuts.indexOf(scId) > 0,
                     canMoveDown: this.cfg.mineShortcuts.indexOf(scId) >= 0 &&
                       this.cfg.mineShortcuts.indexOf(scId) < this.cfg.mineShortcuts.length - 1,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_shortcuts', 80),
                     onMoveUp: () => { this.moveMineShortcutBy(scId, -1); },
                     onMoveDown: () => { this.moveMineShortcutBy(scId, 1); },
                     onChanged: (v: boolean) => { this.setMineShortcutEnabled(scId, v); }
@@ -321,7 +379,20 @@ export struct SettingsMineDisplayPage {
               .borderRadius(Tokens.rLg)
               .backgroundColor(Mat.cardBg(this.hdsOn))
               .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'mine_shortcuts'))
+              .shadow(Mat.cardShadow(this.hdsOn))
               .clip(true)
+              .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomOpacityAnimByDist(this.cardDist('c_shortcuts', 80), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .scale({
+                x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+              })
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomTransformAnimByDist(this.cardDist('c_shortcuts', 80), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_shortcuts', n); })
             }
             .width('100%')
             .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('mine_shortcuts', n); })
@@ -329,8 +400,13 @@ export struct SettingsMineDisplayPage {
             // 2. 底部展示模块与排序
             Column({ space: 10 }) {
               Row() {
-                SettingsGroupTitle({ label: '底部展示模块与顺序' })
+                SettingsGroupTitle({
+                  label: '底部展示模块与顺序',
+                  entered: this.entered,
+                  distanceVp: this.cardDist('g_modules', 240)
+                })
                   .layoutWeight(1)
+                  .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_modules', n); })
                 Text('恢复默认')
                   .id('mine_modules_reset_btn')
                   .fontSize(Tokens.fsCaption)
@@ -338,6 +414,10 @@ export struct SettingsMineDisplayPage {
                   .padding({ left: 10, right: 10, top: 5, bottom: 5 })
                   .borderRadius(Tokens.rPill)
                   .backgroundColor(Tokens.accentSoft)
+                  .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+                  .animation(this.useBloom() && this.entered
+                    ? Motion.bloomOpacityAnimByDist(this.cardDist('g_modules', 240), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                    : null)
                   .onClick(() => {
                     Haptics.tick();
                     this.save((c: AppSettings) => {
@@ -363,6 +443,7 @@ export struct SettingsMineDisplayPage {
                     SettingsDivider()
                   }
                   SettingsReorderToggleRow({
+                    icon: this.mineEntryIcon(modId),
                     title: this.mineModuleName(modId),
                     subtitle: this.mineModuleSubtitle(modId),
                     isOn: this.cfg.mineModules.indexOf(modId) >= 0,
@@ -370,6 +451,8 @@ export struct SettingsMineDisplayPage {
                     canMoveUp: this.cfg.mineModules.indexOf(modId) > 0,
                     canMoveDown: this.cfg.mineModules.indexOf(modId) >= 0 &&
                       this.cfg.mineModules.indexOf(modId) < this.cfg.mineModules.length - 1,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_modules', 280),
                     onMoveUp: () => { this.moveMineModule(modId, -1); },
                     onMoveDown: () => { this.moveMineModule(modId, 1); },
                     onChanged: (v: boolean) => { this.setMineModuleEnabled(modId, v); }
@@ -380,13 +463,31 @@ export struct SettingsMineDisplayPage {
               .borderRadius(Tokens.rLg)
               .backgroundColor(Mat.cardBg(this.hdsOn))
               .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'mine_modules'))
+              .shadow(Mat.cardShadow(this.hdsOn))
               .clip(true)
+              .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomOpacityAnimByDist(this.cardDist('c_modules', 280), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .scale({
+                x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+              })
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomTransformAnimByDist(this.cardDist('c_modules', 280), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_modules', n); })
             }
             .width('100%')
             .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('mine_modules', n); })
 
-            // 2. 模块细节与顶栏元素
-            SettingsGroupTitle({ label: '模块细节与顶栏元素' })
+            // 3. 模块细节与顶栏元素
+            SettingsGroupTitle({
+              label: '模块细节与顶栏元素',
+              entered: this.entered,
+              distanceVp: this.cardDist('g_detail', 480)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_detail', n); })
             Column() {
               SettingsToggleRow({
                 icon: $r('sys.symbol.clock'),
@@ -398,6 +499,8 @@ export struct SettingsMineDisplayPage {
                     : '在稍后再看模块内横向展示最近待看视频封面'),
                 isOn: this.cfg.mineShowWatchLaterPreview,
                 disabled: !this.isWatchLaterEnabled(),
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_detail', 520),
                 onChanged: (v: boolean) => {
                   this.save((c: AppSettings) => { c.mineShowWatchLaterPreview = v; });
                 }
@@ -410,6 +513,8 @@ export struct SettingsMineDisplayPage {
                   ? '当前未隐藏，但被「简洁模式 → 我的页项目」隐藏；可点上方按钮放行'
                   : '隐藏「我的」页顶部的通知消息中心按钮，减少社交干扰',
                 isOn: this.cfg.hideMessageEntry,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_detail', 520),
                 onChanged: (v: boolean) => {
                   let syncedSimpleMsg: boolean = false;
                   this.save((c: AppSettings) => {
@@ -433,6 +538,8 @@ export struct SettingsMineDisplayPage {
                   : '在「我的」页个人资料卡片中展示大会员身份徽标',
                 isOn: this.cfg.showVipBadge,
                 disabled: this.isProfileHiddenBySimple(),
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_detail', 520),
                 onChanged: (v: boolean) => {
                   this.save((c: AppSettings) => { c.showVipBadge = v; });
                 }
@@ -442,8 +549,23 @@ export struct SettingsMineDisplayPage {
             .borderRadius(Tokens.rLg)
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'mine_detail'))
+            .shadow(Mat.cardShadow(this.hdsOn))
             .clip(true)
-            .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('mine_detail', n); })
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_detail', 520), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('c_detail', 520), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .onAreaChange((_o: Area, n: Area) => {
+              this.wave.record('c_detail', n);
+              this.recordAnchor('mine_detail', n);
+            })
 
             Blank().height(this.bottomInset + 24)
           }

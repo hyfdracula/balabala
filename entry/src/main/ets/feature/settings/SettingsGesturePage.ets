@@ -1,7 +1,7 @@
 import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { FloatingBarSpec } from '../../common/Chrome';
 import { Mat } from '../../common/Mat';
-import { Motion } from '../../common/Motion';
+import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { SmartGrip } from '../../common/SmartGrip';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
@@ -15,6 +15,7 @@ import {
   SettingsHeader,
   SettingsLinkRow,
   SettingsToggleRow,
+  VividSpinIcon,
   settingsCardBorder
 } from './SettingsWidgets';
 
@@ -122,6 +123,7 @@ export struct SettingsGesturePage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('smartGripStatus') smartGripStatus: string = '';
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
 
@@ -129,8 +131,11 @@ export struct SettingsGesturePage {
   @State private sheetKind: string = '';
   @State private sheetOpen: boolean = false;
   @State private highlightAnchor: string = '';
+  @State private entered: boolean = true;
 
   private scroller: Scroller = new Scroller();
+  private wave: BloomWaveTracker = new BloomWaveTracker();
+  private enterTimer: number = -1;
   private anchorScrolled: boolean = false;
   private highlightTimer: number = -1;
   private lastRev: number = -1;
@@ -141,13 +146,39 @@ export struct SettingsGesturePage {
       this.highlightAnchor = this.anchorId;
       this.scheduleHighlightClear();
     }
+    if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
+      this.wave.reset();
+      this.entered = false;
+      this.enterTimer = setTimeout(() => {
+        this.enterTimer = -1;
+        this.entered = true;
+      }, 36);
+    } else {
+      this.entered = true;
+    }
   }
 
   aboutToDisappear(): void {
+    if (this.enterTimer >= 0) {
+      clearTimeout(this.enterTimer);
+      this.enterTimer = -1;
+    }
     if (this.highlightTimer >= 0) {
       clearTimeout(this.highlightTimer);
       this.highlightTimer = -1;
     }
+  }
+
+  private useBloom(): boolean {
+    return Motion.isFlagship(this.motionMode);
+  }
+
+  private cardDist(key: string, fallback: number): number {
+    return this.wave.distanceOf(key, fallback);
+  }
+
+  private cardDelayOf(key: string, fallback: number): number {
+    return Motion.bloomDelayByDistance(this.cardDist(key, fallback), Motion.BASE_DELAY_SECONDARY);
   }
 
   private syncFromStore(): void {
@@ -351,45 +382,66 @@ export struct SettingsGesturePage {
           Column({ space: 10 }) {
             Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
-            SettingsGroupTitle({ label: '交互方案' })
+            SettingsGroupTitle({
+              label: '交互方案',
+              entered: this.entered,
+              distanceVp: this.cardDist('g_preset', 0)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_preset', n); })
+
             Column() {
               SettingsLinkRow({
+                icon: $r('sys.symbol.wand_and_stars'),
                 title: '手势方案',
                 subtitle: '预设一键切换；改动任一分项后会变成「自定义」',
                 valueText: this.presetName(),
                 showArrow: false,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_preset', 40),
                 onTap: () => { this.openSheet('preset'); }
               })
               SettingsDivider()
               SettingsLinkRow({
+                icon: $r('sys.symbol.hand_tap'),
                 title: '双击屏幕',
                 valueText: optLabel(DBL_TAP_OPTS, this.cfg.doubleTapAction),
                 showArrow: false,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_preset', 40),
                 onTap: () => { this.openSheet('dblTap'); }
               })
               SettingsDivider()
               SettingsToggleRow({
+                icon: $r('sys.symbol.eye_slash'),
                 title: '双击暂停不呼出控制栏',
                 subtitle: '双击暂停或续播时不呼出控制栏、侧边按钮与中央暂停键（单击仍可唤出）',
                 isOn: this.cfg.doubleTapSilentPause,
                 disabled: this.cfg.doubleTapAction === 'none',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_preset', 40),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.doubleTapSilentPause = v; }, false); }
               })
               SettingsDivider()
               SettingsLinkRow({
+                icon: $r('sys.symbol.goforward_10'),
                 title: '双击快进/快退时长',
                 subtitle: '三区双击时左右两侧快退/快进的秒数',
                 valueText: this.cfg.doubleTapSeekSec + ' 秒',
                 showArrow: false,
                 disabled: this.cfg.doubleTapAction !== 'seek_10',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_preset', 40),
                 onTap: () => { this.openSheet('dblSeekSec'); }
               })
               SettingsDivider()
               SettingsToggleRow({
+                icon: $r('sys.symbol.fast_forward'),
                 title: '双击连续累加跳转',
                 subtitle: '0.85 秒内连续双击自动累加（-10s → -20s → -30s）并显示侧边角标',
                 isOn: this.cfg.doubleTapStackSeek,
                 disabled: this.cfg.doubleTapAction !== 'seek_10',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_preset', 40),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.doubleTapStackSeek = v; }); }
               })
             }
@@ -398,69 +450,111 @@ export struct SettingsGesturePage {
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'preset'))
             .clip(true)
-            .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('preset', n); })
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_preset', 40), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('c_preset', 40), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .onAreaChange((_o: Area, n: Area) => {
+              this.wave.record('c_preset', n);
+              this.recordAnchor('preset', n);
+            })
 
-            SettingsGroupTitle({ label: '滑动与点击' })
+            SettingsGroupTitle({
+              label: '滑动与点击',
+              entered: this.entered,
+              distanceVp: this.cardDist('g_slide', 160)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_slide', n); })
+
             Column() {
               SettingsToggleRow({
+                icon: $r('sys.symbol.arrow_left_arrow_right'),
                 title: '滑动调节播放进度',
                 subtitle: '画面横向滑动调节播放进度',
                 isOn: this.cfg.slideSeekOn,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_slide', 200),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.slideSeekOn = v; }); }
               })
               SettingsDivider()
               SettingsLinkRow({
+                icon: $r('sys.symbol.goforward_30'),
                 title: '滑动快进/快退时长',
                 subtitle: '横向滑满一屏对应的快进/快退量（角落起手不触发）',
                 valueText: optLabel(SEEK_RANGE_OPTS, this.cfg.slideSeekRange),
                 showArrow: false,
                 disabled: !this.cfg.slideSeekOn,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_slide', 200),
                 onTap: () => { this.openSheet('seekRange'); }
               })
               SettingsDivider()
               SettingsToggleRow({
+                icon: $r('sys.symbol.arrow_counterclockwise'),
                 title: '横滑进度上滑取消跳转',
                 subtitle: '横滑拖进度时手指向上滑出即可安全取消，松手回到原进度',
                 isOn: this.cfg.slideSeekCancelUp,
                 disabled: !this.cfg.slideSeekOn,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_slide', 200),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.slideSeekCancelUp = v; }); }
               })
               SettingsDivider()
               SettingsLinkRow({
+                icon: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
                 title: '中区竖滑进退全屏',
                 subtitle: '画面中间 1/3 区域上下滑动快速进入/退出全屏',
                 valueText: optLabel(CENTER_SWIPE_FS_OPTS, this.cfg.centerSwipeFullscreen),
                 showArrow: false,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_slide', 200),
                 onTap: () => { this.openSheet('centerFs'); }
               })
               SettingsDivider()
               SettingsToggleRow({
+                icon: $r('sys.symbol.hand_point_up_tap'),
                 title: '松手触发全屏切换',
                 subtitle: '滑到阈值松手生效，拉回取消',
                 isOn: this.cfg.swipeFullscreenOnRelease,
                 disabled: this.cfg.centerSwipeFullscreen === 'off',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_slide', 200),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.swipeFullscreenOnRelease = v; }); }
               })
               SettingsDivider()
               SettingsLinkRow({
+                icon: $r('sys.symbol.slider_horizontal_2'),
                 title: '竖向滑动手势',
                 subtitle: '上下滑动的动作分配（改它不影响手势方案）',
                 valueText: optLabel(VERT_GESTURE_OPTS, this.cfg.verticalGestureMode),
                 showArrow: false,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_slide', 200),
                 onTap: () => { this.openSheet('vert'); }
               })
               SettingsDivider()
               SettingsToggleRow({
+                icon: $r('sys.symbol.sun_max'),
                 title: '竖向滑动调节亮度',
                 subtitle: this.cfg.verticalGestureMode === 'off'
                   ? '需先在上方开启「竖向滑动手势」'
                   : '在亮度对应侧上下滑动调节屏幕亮度',
                 isOn: this.cfg.leftSlideBrightness,
                 disabled: this.cfg.verticalGestureMode === 'off',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_slide', 200),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.leftSlideBrightness = v; }); }
               })
               SettingsDivider()
               SettingsToggleRow({
+                icon: $r('sys.symbol.a_4d_vibration'),
                 title: '亮度调节震感反馈',
                 subtitle: !this.cfg.haptics
                   ? '需先在「外观设置 → 触感反馈」开启「震动反馈」总开关'
@@ -469,39 +563,53 @@ export struct SettingsGesturePage {
                     : '上下滑动调节屏幕亮度时按刻度触发线性马达震动（与「外观设置」同步）'),
                 isOn: this.cfg.brightnessHaptics,
                 disabled: !this.cfg.haptics || this.cfg.verticalGestureMode === 'off' || !this.cfg.leftSlideBrightness,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_slide', 200),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.brightnessHaptics = v; }, false); }
               })
                 .id('settings_gesture_brightness_haptics_toggle')
               SettingsDivider()
               SettingsToggleRow({
+                icon: $r('sys.symbol.speaker_wave_2'),
                 title: '竖向滑动调节音量',
                 subtitle: this.cfg.verticalGestureMode === 'off'
                   ? '需先在上方开启「竖向滑动手势」'
                   : '在音量对应侧上下滑动无极调节媒体音量（0%~100% 连续跟手）',
                 isOn: this.cfg.rightSlideVolume,
                 disabled: this.cfg.verticalGestureMode === 'off',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_slide', 200),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.rightSlideVolume = v; }); }
               })
               SettingsDivider()
               SettingsToggleRow({
+                icon: $r('sys.symbol.pause_circle'),
                 title: '暂停时显示中央暂停图标',
                 subtitle: '暂停时在画面中央显示大播放图标（与「播放设置」同步，普通播放页与 Story 竖屏生效）；关闭后中央保持无遮挡',
                 isOn: this.cfg.centerPlayBtn,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_slide', 200),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.centerPlayBtn = v; }, false); }
               })
               SettingsDivider()
               SettingsToggleRow({
+                icon: $r('sys.symbol.play_fill'),
                 title: '中央播放按钮仅保留三角',
                 subtitle: '关闭时保留圆形底圈/玻璃外圈（默认），开启后去掉外圈仅显示播放三角图标',
                 isOn: this.cfg.centerPlayBtnMinimal,
                 disabled: !this.cfg.centerPlayBtn,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_slide', 200),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.centerPlayBtnMinimal = v; }); }
               })
               SettingsDivider()
               SettingsLinkRow({
+                icon: $r('sys.symbol.adapt_window_width'),
                 title: '播放进度条显示与贴底位置',
                 subtitle: '底部细进度条、完全隐藏进度条及竖屏全屏安全区位置已统一收归「播放设置」',
                 valueText: this.progressSummaryText(),
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_slide', 200),
                 onTap: () => {
                   this.stack.pushPathByName('settings_player', makeSettingsAnchorParam('screen_panel'));
                 }
@@ -512,81 +620,128 @@ export struct SettingsGesturePage {
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'slide'))
             .clip(true)
-            .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('slide', n); })
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_slide', 200), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('c_slide', 200), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .onAreaChange((_o: Area, n: Area) => {
+              this.wave.record('c_slide', n);
+              this.recordAnchor('slide', n);
+            })
 
-            SettingsGroupTitle({ label: '长按与缩放' })
+            SettingsGroupTitle({
+              label: '长按与缩放',
+              entered: this.entered,
+              distanceVp: this.cardDist('g_long_zoom', 320)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_long_zoom', n); })
+
             Column() {
               SettingsToggleRow({
+                icon: $r('sys.symbol.bolt_fill'),
                 title: '长按加速播放',
                 subtitle: '按住画面时临时加速播放，松手恢复原倍速',
                 isOn: this.cfg.longPressBoostOn,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_long_zoom', 360),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.longPressBoostOn = v; }); }
               })
               SettingsDivider()
               SettingsLinkRow({
+                icon: $r('sys.symbol.gauge_with_dots_needle_33percent'),
                 title: '长按倍速',
                 valueText: this.cfg.longPressSpeed + 'x',
                 showArrow: false,
                 disabled: !this.cfg.longPressBoostOn,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_long_zoom', 360),
                 onTap: () => { this.openSheet('longSpeed'); }
               })
               SettingsDivider()
               SettingsLinkRow({
+                icon: $r('sys.symbol.timer'),
                 title: '长按触发延迟',
                 valueText: (this.cfg.longPressDelayMs / 1000).toFixed(2).replace(/0$/, '') + ' 秒',
                 showArrow: false,
                 disabled: !this.cfg.longPressBoostOn,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_long_zoom', 360),
                 onTap: () => { this.openSheet('longDelay'); }
               })
               SettingsDivider()
               SettingsToggleRow({
+                icon: $r('sys.symbol.lock_fill'),
                 title: '长按上滑锁定倍速',
                 subtitle: '长按加速时手指向上滑动并松手即可保持当前倍速',
                 isOn: this.cfg.longPressSlideUpLock,
                 disabled: !this.cfg.longPressBoostOn,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_long_zoom', 360),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.longPressSlideUpLock = v; }); }
               })
               SettingsDivider()
               SettingsLinkRow({
+                icon: $r('sys.symbol.bell'),
                 title: '倍速锁定提示样式',
                 subtitle: '单提示防重：可选顶部常驻恢复按钮、1 秒自动隐藏，或关闭顶部框仅留底部轻提示',
                 valueText: optLabel(SPEED_LOCK_HINT_OPTS, this.cfg.speedLockHintMode),
                 showArrow: false,
                 disabled: !this.cfg.longPressBoostOn || !this.cfg.longPressSlideUpLock,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_long_zoom', 360),
                 onTap: () => { this.openSheet('speedLockHint'); }
               })
                 .id('settings_gesture_speed_lock_hint_row')
               SettingsDivider()
               SettingsLinkRow({
+                icon: $r('sys.symbol.lock_open'),
                 title: '倍速锁定取消方式',
                 subtitle: '可选原长按松手取消，或动效一致的长按上滑/下滑取消锁定',
                 valueText: optLabel(SPEED_LOCK_UNLOCK_OPTS, this.cfg.speedLockUnlockMode),
                 showArrow: false,
                 disabled: !this.cfg.longPressBoostOn || !this.cfg.longPressSlideUpLock,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_long_zoom', 360),
                 onTap: () => { this.openSheet('speedLockUnlock'); }
               })
               SettingsDivider()
               SettingsToggleRow({
+                icon: $r('sys.symbol.slider_horizontal_2_square'),
                 title: '长按左右滑动实时调速',
                 subtitle: '长按加速不松手左右滑动，在 0.5x ~ 3.0x 间丝滑切换并带触感刻度',
                 isOn: this.cfg.longPressSlideSpeed,
                 disabled: !this.cfg.longPressBoostOn,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_long_zoom', 360),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.longPressSlideSpeed = v; }); }
               })
               SettingsDivider()
               SettingsToggleRow({
+                icon: $r('sys.symbol.hand_zoom_in'),
                 title: '双指缩放',
                 subtitle: '播放时双指捏合或工具箱缩放画面（0.25x~4x），缩放后均可单指拖动平移',
                 isOn: this.cfg.pinchZoomOn,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_long_zoom', 360),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.pinchZoomOn = v; }); }
               })
               SettingsDivider()
               SettingsLinkRow({
+                icon: $r('sys.symbol.aspectratio'),
                 title: '双指缩放模式',
                 subtitle: '自由缩放（可平移 / 退全屏复位）或 PiliPlus（还原按钮）',
                 valueText: optLabel(PINCH_MODE_OPTS, this.cfg.pinchZoomMode),
                 showArrow: false,
                 disabled: !this.cfg.pinchZoomOn,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_long_zoom', 360),
                 onTap: () => { this.openSheet('pinchMode'); }
               })
             }
@@ -595,14 +750,37 @@ export struct SettingsGesturePage {
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'long_zoom'))
             .clip(true)
-            .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('long_zoom', n); })
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_long_zoom', 360), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('c_long_zoom', 360), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .onAreaChange((_o: Area, n: Area) => {
+              this.wave.record('c_long_zoom', n);
+              this.recordAnchor('long_zoom', n);
+            })
 
-            SettingsGroupTitle({ label: 'Story 竖屏连刷' })
+            SettingsGroupTitle({
+              label: 'Story 竖屏连刷',
+              entered: this.entered,
+              distanceVp: this.cardDist('g_story', 480)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_story', n); })
+
             Column() {
               SettingsToggleRow({
+                icon: $r('sys.symbol.hand_raised_fingers_spread'),
                 title: 'Story 双指长按切换纯净沉浸',
                 subtitle: '双指在 Story 画面按住 0.45 秒快速进入或退出纯净沉浸；默认保留顶部沉浸按钮与单指长按倍速、双指捏合等现有手势',
                 isOn: this.cfg.storyTwoFingerImmersive,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_story', 520),
                 onChanged: (v: boolean) => {
                   this.save((c: AppSettings) => {
                     c.storyTwoFingerImmersive = v;
@@ -614,12 +792,15 @@ export struct SettingsGesturePage {
               })
               SettingsDivider()
               SettingsToggleRow({
+                icon: $r('sys.symbol.eye_slash'),
                 title: '隐藏 Story 顶部沉浸按钮',
                 subtitle: !this.cfg.storyTwoFingerImmersive
                   ? '需先开启上方「Story 双指长按切换纯净沉浸」后才可隐藏顶部眼睛按钮'
                   : '默认保留顶部按钮与双指长按并存；开启后隐藏右上角眼睛按钮（暂停与返回键仍可退出纯净模式）',
                 isOn: this.cfg.storyTwoFingerImmersive && this.cfg.storyHideImmersiveBtn,
                 disabled: !this.cfg.storyTwoFingerImmersive,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_story', 520),
                 onChanged: (v: boolean) => {
                   this.save((c: AppSettings) => {
                     c.storyHideImmersiveBtn = v;
@@ -635,16 +816,39 @@ export struct SettingsGesturePage {
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'story_gesture'))
             .clip(true)
-            .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('story_gesture', n); })
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_story', 520), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('c_story', 520), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .onAreaChange((_o: Area, n: Area) => {
+              this.wave.record('c_story', n);
+              this.recordAnchor('story_gesture', n);
+            })
 
-            SettingsGroupTitle({ label: '智感握姿' })
+            SettingsGroupTitle({
+              label: '智感握姿',
+              entered: this.entered,
+              distanceVp: this.cardDist('g_grip', 640)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_grip', n); })
+
             Column() {
               SettingsToggleRow({
+                icon: $r('sys.symbol.hand'),
                 title: '智感握姿',
                 subtitle: this.cfg.smartGripOn && this.smartGripStatus !== ''
                   ? (this.smartGripStatus + ' · 首页搜索键、评论悬浮键与竖屏互动栏自动跟随握持手左右切换')
                   : '接入鸿蒙智感握姿传感器，实时感知左右手握持姿态，自动将悬浮搜索键、评论按钮与竖屏互动栏切换至大拇指侧',
                 isOn: this.cfg.smartGripOn,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_grip', 680),
                 onChanged: (v: boolean) => {
                   this.save((c: AppSettings) => { c.smartGripOn = v; }, false);
                   SmartGrip.setEnabled(v);
@@ -652,12 +856,15 @@ export struct SettingsGesturePage {
               })
               SettingsDivider()
               SettingsToggleRow({
+                icon: $r('sys.symbol.arrow_2_circlepath'),
                 title: '单手智感自适应亮/音侧',
                 subtitle: this.cfg.verticalGestureMode === 'off'
                   ? '需先开启「竖向滑动手势」与「智感握姿」'
                   : '大拇指握持侧上下滑直接调节音量，对侧调节亮度，无需跨屏够边',
                 isOn: this.cfg.smartGripInvertVert,
                 disabled: !this.cfg.smartGripOn || this.cfg.verticalGestureMode === 'off',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_grip', 680),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.smartGripInvertVert = v; }); }
               })
             }
@@ -666,11 +873,42 @@ export struct SettingsGesturePage {
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'smart_grip'))
             .clip(true)
-            .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('smart_grip', n); })
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_grip', 680), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('c_grip', 680), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .onAreaChange((_o: Area, n: Area) => {
+              this.wave.record('c_grip', n);
+              this.recordAnchor('smart_grip', n);
+            })
 
-            SettingsGroupTitle({ label: '手势说明' })
+            SettingsGroupTitle({
+              label: '手势说明',
+              entered: this.entered,
+              distanceVp: this.cardDist('g_help', 800)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_help', n); })
+
             Column({ space: 5 }) {
-              Text('当前方案：' + this.presetName()).fontSize(12).fontWeight(FontWeight.Medium).fontColor(Tokens.accent)
+              Row({ space: 8 }) {
+                VividSpinIcon({
+                  symbol: $r('sys.symbol.info_circle'),
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_help', 840),
+                  glyphSize: 20,
+                  slotSize: 22
+                })
+                Text('当前方案：' + this.presetName()).fontSize(12).fontWeight(FontWeight.Medium).fontColor(Tokens.accent)
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
               Text('单击画面：显示控制栏（3.6 秒后自动收起）').fontSize(12).fontColor(Tokens.dim)
               Text('双击画面：' + optLabel(DBL_TAP_OPTS, this.cfg.doubleTapAction)
                 + (this.cfg.doubleTapAction === 'seek_10' ? ('（±' + this.cfg.doubleTapSeekSec + 's' + (this.cfg.doubleTapStackSeek ? ' · 连续累加' : '') + '）') : '')
@@ -711,6 +949,18 @@ export struct SettingsGesturePage {
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(Mat.cardBorder(this.hdsOn))
             .alignItems(HorizontalAlign.Start)
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_help', 840), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('c_help', 840), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_help', n); })
 
             Text('双击与滑动在直播中受限：直播仅保留单击显隐控制栏，双击与横滑不响应。')
               .fontSize(11.5)

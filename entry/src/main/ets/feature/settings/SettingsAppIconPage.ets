@@ -14,11 +14,12 @@ import {
 import { FloatingBarSpec } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
+import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
-import { SettingsHeader } from './SettingsWidgets';
+import { SettingsHeader, VividSpinIcon } from './SettingsWidgets';
 
 const ICON_PAGE_TABS: SegmentOption[] = [
   { id: 'presets', label: '精选预设' },
@@ -83,6 +84,7 @@ export struct SettingsAppIconPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
 
   @State private selectedIcon: string = PrefsStore.settings().appIcon;
@@ -94,11 +96,44 @@ export struct SettingsAppIconPage {
   @State private currentAccentId: string = PrefsStore.settings().accentId;
   @State private registeredCount: number = 0;
   @State private statusNote: string = '正在读取系统图标状态...';
+  @State private entered: boolean = true;
+
+  private wave: BloomWaveTracker = new BloomWaveTracker();
+  private enterTimer: number = -1;
 
   aboutToAppear(): void {
     this.syncFromStore();
     this.previewDark = this.themeDark;
     this.syncSystemIconState();
+    if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
+      this.wave.reset();
+      this.entered = false;
+      this.enterTimer = setTimeout(() => {
+        this.enterTimer = -1;
+        this.entered = true;
+      }, 36);
+    } else {
+      this.entered = true;
+    }
+  }
+
+  aboutToDisappear(): void {
+    if (this.enterTimer >= 0) {
+      clearTimeout(this.enterTimer);
+      this.enterTimer = -1;
+    }
+  }
+
+  private useBloom(): boolean {
+    return Motion.isFlagship(this.motionMode);
+  }
+
+  private cardDist(key: string, fallback: number): number {
+    return this.wave.distanceOf(key, fallback);
+  }
+
+  private cardDelayOf(key: string, fallback: number): number {
+    return Motion.bloomDelayByDistance(this.cardDist(key, fallback), Motion.BASE_DELAY_SECONDARY);
   }
 
   private syncFromStore(): void {
@@ -299,7 +334,15 @@ export struct SettingsAppIconPage {
       })
 
       Column({ space: 10 }) {
-        Row({ space: 8 }) {
+        Row({ space: 10 }) {
+          VividSpinIcon({
+            symbol: $r('sys.symbol.paintbrush'),
+            entered: this.entered,
+            cardDelay: this.cardDelayOf('ic_c_hero', 0),
+            glyphSize: 22,
+            slotSize: 24
+          })
+
           Column({ space: 2 }) {
             Text(AppIconCatalog.displayNameOf(this.draftIconName()))
               .fontSize(Tokens.fsSub)
@@ -390,6 +433,18 @@ export struct SettingsAppIconPage {
     .border(Mat.cardBorder(this.hdsOn))
     .shadow(Mat.cardShadow(this.hdsOn))
     .clip(true)
+    .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+    .animation(this.useBloom() && this.entered
+      ? Motion.bloomOpacityAnimByDist(this.cardDist('ic_c_hero', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+      : null)
+    .scale({
+      x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+      y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+    })
+    .animation(this.useBloom() && this.entered
+      ? Motion.bloomTransformAnimByDist(this.cardDist('ic_c_hero', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+      : null)
+    .onAreaChange((_o: Area, n: Area) => { this.wave.record('ic_c_hero', n); })
   }
 
   @Builder
@@ -455,7 +510,14 @@ export struct SettingsAppIconPage {
   customStudioPanel() {
     Column({ space: 12 }) {
       Column({ space: 10 }) {
-        Row() {
+        Row({ space: 8 }) {
+          VividSpinIcon({
+            symbol: $r('sys.symbol.paintbrush'),
+            entered: this.entered,
+            cardDelay: this.cardDelayOf('ic_c_styles', 220),
+            glyphSize: 20,
+            slotSize: 22
+          })
           Text('图标样式')
             .fontSize(Tokens.fsFoot)
             .fontWeight(FontWeight.Bold)
@@ -466,6 +528,7 @@ export struct SettingsAppIconPage {
             .fontColor(Tokens.dim2)
         }
         .width('100%')
+        .alignItems(VerticalAlign.Center)
 
         Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
           ForEach(ICON_STYLES, (st: IconStyleSpec) => {
@@ -527,9 +590,29 @@ export struct SettingsAppIconPage {
       .borderRadius(Tokens.rLg)
       .backgroundColor(Mat.cardBg(this.hdsOn))
       .border(Mat.cardBorder(this.hdsOn))
+      .shadow(Mat.cardShadow(this.hdsOn))
+      .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+      .animation(this.useBloom() && this.entered
+        ? Motion.bloomOpacityAnimByDist(this.cardDist('ic_c_styles', 220), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+        : null)
+      .scale({
+        x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+        y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+      })
+      .animation(this.useBloom() && this.entered
+        ? Motion.bloomTransformAnimByDist(this.cardDist('ic_c_styles', 220), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+        : null)
+      .onAreaChange((_o: Area, n: Area) => { this.wave.record('ic_c_styles', n); })
 
       Column({ space: 10 }) {
         Row({ space: 8 }) {
+          VividSpinIcon({
+            symbol: $r('sys.symbol.paintpalette'),
+            entered: this.entered,
+            cardDelay: this.cardDelayOf('ic_c_bgs', 400),
+            glyphSize: 20,
+            slotSize: 22
+          })
           Text('背景配色')
             .fontSize(Tokens.fsFoot)
             .fontWeight(FontWeight.Bold)
@@ -626,6 +709,19 @@ export struct SettingsAppIconPage {
       .borderRadius(Tokens.rLg)
       .backgroundColor(Mat.cardBg(this.hdsOn))
       .border(Mat.cardBorder(this.hdsOn))
+      .shadow(Mat.cardShadow(this.hdsOn))
+      .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+      .animation(this.useBloom() && this.entered
+        ? Motion.bloomOpacityAnimByDist(this.cardDist('ic_c_bgs', 400), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+        : null)
+      .scale({
+        x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+        y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+      })
+      .animation(this.useBloom() && this.entered
+        ? Motion.bloomTransformAnimByDist(this.cardDist('ic_c_bgs', 400), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+        : null)
+      .onAreaChange((_o: Area, n: Area) => { this.wave.record('ic_c_bgs', n); })
     }
     .width('100%')
   }
@@ -661,7 +757,14 @@ export struct SettingsAppIconPage {
 
             if (this.activeTab === 'presets') {
               Column({ space: 10 }) {
-                Row() {
+                Row({ space: 8 }) {
+                  VividSpinIcon({
+                    symbol: $r('sys.symbol.square_grid_2x2'),
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('ic_c_presets', 220),
+                    glyphSize: 20,
+                    slotSize: 22
+                  })
                   Text('精选桌面图标')
                     .fontSize(Tokens.fsFoot)
                     .fontWeight(FontWeight.Bold)
@@ -672,6 +775,7 @@ export struct SettingsAppIconPage {
                     .fontColor(Tokens.dim2)
                 }
                 .width('100%')
+                .alignItems(VerticalAlign.Center)
 
                 Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
                   ForEach(CURATED_ICON_PRESETS, (preset: IconPresetSpec) => {
@@ -685,15 +789,32 @@ export struct SettingsAppIconPage {
               .borderRadius(Tokens.rLg)
               .backgroundColor(Mat.cardBg(this.hdsOn))
               .border(Mat.cardBorder(this.hdsOn))
+              .shadow(Mat.cardShadow(this.hdsOn))
+              .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomOpacityAnimByDist(this.cardDist('ic_c_presets', 220), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .scale({
+                x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+              })
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomTransformAnimByDist(this.cardDist('ic_c_presets', 220), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('ic_c_presets', n); })
             } else {
               this.customStudioPanel()
             }
 
             Column({ space: 6 }) {
-              Row({ space: 6 }) {
-                SymbolGlyph($r('sys.symbol.info_circle'))
-                  .fontSize(14)
-                  .fontColor([Tokens.accent])
+              Row({ space: 8 }) {
+                VividSpinIcon({
+                  symbol: $r('sys.symbol.info_circle'),
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('ic_c_note', 540),
+                  glyphSize: 18,
+                  slotSize: 20
+                })
                 Text('生效状态与说明')
                   .fontSize(Tokens.fsCaption)
                   .fontWeight(FontWeight.Medium)
@@ -719,6 +840,19 @@ export struct SettingsAppIconPage {
             .borderRadius(Tokens.rLg)
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(Mat.cardBorder(this.hdsOn))
+            .shadow(Mat.cardShadow(this.hdsOn))
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('ic_c_note', 540), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('ic_c_note', 540), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .onAreaChange((_o: Area, n: Area) => { this.wave.record('ic_c_note', n); })
 
             Blank().height(this.bottomInset + 24)
           }

@@ -13,6 +13,8 @@ import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { VividSpinIcon } from '../../common/MotionWidgets';
 import { Tokens } from '../../common/Tokens';
 
+export { VividSpinIcon };
+
 export interface PickOption {
   id: string;
   label: string;
@@ -531,6 +533,7 @@ export struct SettingsSplitToggleRow {
  */
 @Component
 export struct SettingsReorderToggleRow {
+  @Prop icon?: Resource = undefined;
   @Prop title: string = '';
   @Prop subtitle: string = '';
   @Prop isOn: boolean = false;
@@ -539,6 +542,8 @@ export struct SettingsReorderToggleRow {
   @Prop canMoveUp: boolean = false;
   @Prop canMoveDown: boolean = false;
   @Prop pillSurface: boolean = false;
+  @Prop entered: boolean = true;
+  @Prop cardDelay: number = 0;
   onMoveUp: () => void = () => {};
   onMoveDown: () => void = () => {};
   onChanged: (on: boolean) => void = () => {};
@@ -547,7 +552,19 @@ export struct SettingsReorderToggleRow {
   @StorageLink('accentRev') accentRev: number = 0;
 
   build() {
-    Row({ space: 8 }) {
+    Row({ space: 10 }) {
+      if (this.icon !== undefined) {
+        VividSpinIcon({
+          symbol: this.icon,
+          entered: this.entered,
+          cardDelay: this.cardDelay,
+          glyphSize: 22,
+          slotSize: 24,
+          danger: false
+        })
+          .opacity(this.disabled ? 0.45 : 1.0)
+      }
+
       Column({ space: 2 }) {
         Text(this.title)
           .fontSize(Tokens.fsBody)
@@ -609,7 +626,7 @@ export struct SettingsReorderToggleRow {
   }
 }
 
-/** 跨页联动提示/状态横幅卡片（可选右侧快捷操作胶囊） */
+/** 跨页联动提示/状态横幅卡片（可选右侧快捷操作胶囊，支持瀑布绽放与二段 180° 旋正图标） */
 @Component
 export struct SettingsBannerCard {
   @Prop icon: Resource = $r('sys.symbol.info_circle');
@@ -617,19 +634,41 @@ export struct SettingsBannerCard {
   @Prop subtitle: string = '';
   @Prop actionLabel: string = '';
   @Prop warn: boolean = false;
+  @Prop entered: boolean = true;
+  @Prop distanceVp: number = -1;
+  @Prop cardDelay: number = -1;
+  @Prop baseDelay: number = Motion.BASE_DELAY_SECONDARY;
   onAction: () => void = () => {};
 
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+
+  private useBloom(): boolean {
+    return this.distanceVp >= 0 && Motion.isFlagship(this.motionMode);
+  }
+
+  private resolvedCardDelay(): number {
+    if (this.cardDelay >= 0) {
+      return this.cardDelay;
+    }
+    if (this.distanceVp >= 0) {
+      return Motion.bloomDelayByDistance(this.distanceVp, this.baseDelay);
+    }
+    return 0;
+  }
 
   build() {
     Row({ space: 10 }) {
-      SymbolGlyph(this.icon)
-        .fontSize(18)
-        .maxFontScale(1.15)
-        .fontColor([this.warn ? Tokens.warn : Tokens.accent])
-        .flexShrink(0)
+      VividSpinIcon({
+        symbol: this.icon,
+        entered: this.entered,
+        cardDelay: this.resolvedCardDelay(),
+        glyphSize: 20,
+        slotSize: 22,
+        customColor: this.warn ? Tokens.warn : ''
+      })
 
       Column({ space: 3 }) {
         if (this.title !== '') {
@@ -673,6 +712,17 @@ export struct SettingsBannerCard {
     .border(this.warn ? { width: 1, color: Tokens.warn } : Mat.cardBorder(this.hdsOn))
     .shadow(Mat.cardShadow(this.hdsOn))
     .alignItems(VerticalAlign.Center)
+    .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+    .animation(this.useBloom() && this.entered
+      ? Motion.bloomOpacityAnimByDist(this.distanceVp, this.motionMode, this.baseDelay)
+      : null)
+    .scale({
+      x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+      y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+    })
+    .animation(this.useBloom() && this.entered
+      ? Motion.bloomTransformAnimByDist(this.distanceVp, this.motionMode, this.baseDelay)
+      : null)
   }
 }
 
@@ -803,11 +853,14 @@ export struct OptionSheetContent {
  */
 @Component
 export struct SettingsChipSelectorRow {
+  @Prop icon?: Resource = undefined;
   @Prop title: string = '';
   @Prop subtitle: string = '';
   @Prop options: PickOption[] = [];
   @Prop selectedId: string = '';
   @Prop idPrefix: string = '';
+  @Prop entered: boolean = true;
+  @Prop cardDelay: number = 0;
   onPick: (id: string) => void = () => {};
 
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -849,20 +902,35 @@ export struct SettingsChipSelectorRow {
 
   build() {
     Column({ space: 7 }) {
-      Column({ space: 2 }) {
-        Text(this.title)
-          .fontSize(Tokens.fsBody)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.titleColor())
-        if (this.subtitle !== '') {
-          Text(this.subtitle)
-            .fontSize(11.5)
-            .fontColor(this.subtitleColor())
-            .lineHeight(16)
+      Row({ space: 12 }) {
+        if (this.icon !== undefined) {
+          VividSpinIcon({
+            symbol: this.icon,
+            entered: this.entered,
+            cardDelay: this.cardDelay,
+            glyphSize: 22,
+            slotSize: 24,
+            danger: false
+          })
         }
+
+        Column({ space: 2 }) {
+          Text(this.title)
+            .fontSize(Tokens.fsBody)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.titleColor())
+          if (this.subtitle !== '') {
+            Text(this.subtitle)
+              .fontSize(11.5)
+              .fontColor(this.subtitleColor())
+              .lineHeight(16)
+          }
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
       }
       .width('100%')
-      .alignItems(HorizontalAlign.Start)
+      .alignItems(VerticalAlign.Center)
 
       Flex({ wrap: FlexWrap.Wrap }) {
         ForEach(this.options, (opt: PickOption) => {

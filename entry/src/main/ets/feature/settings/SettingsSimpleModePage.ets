@@ -2,6 +2,7 @@ import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { FloatingBarSpec } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
+import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
@@ -49,6 +50,8 @@ export struct SettingsSimpleModePage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('simpleSettingsMode') simpleSettingsMode: boolean = false;
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
 
@@ -58,7 +61,10 @@ export struct SettingsSimpleModePage {
   @State private mineShortcuts: string[] = PrefsStore.settings().mineShortcuts.slice();
   @State private mineModules: string[] = PrefsStore.settings().mineModules.slice();
   @State private hideMessageEntry: boolean = PrefsStore.settings().hideMessageEntry;
+  @State private entered: boolean = true;
 
+  private wave: BloomWaveTracker = new BloomWaveTracker();
+  private enterTimer: number = -1;
   private lastRev: number = -1;
 
   aboutToAppear(): void {
@@ -66,6 +72,79 @@ export struct SettingsSimpleModePage {
       this.activeTab = this.initialTab;
     }
     this.syncFromStore();
+    if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
+      this.wave.reset();
+      this.entered = false;
+      this.enterTimer = setTimeout(() => {
+        this.enterTimer = -1;
+        this.entered = true;
+      }, 36);
+    } else {
+      this.entered = true;
+    }
+  }
+
+  aboutToDisappear(): void {
+    if (this.enterTimer >= 0) {
+      clearTimeout(this.enterTimer);
+      this.enterTimer = -1;
+    }
+  }
+
+  private useBloom(): boolean {
+    return Motion.isFlagship(this.motionMode);
+  }
+
+  private cardDist(key: string, fallback: number): number {
+    return this.wave.distanceOf(key, fallback);
+  }
+
+  private cardDelayOf(key: string, fallback: number): number {
+    return Motion.bloomDelayByDistance(this.cardDist(key, fallback), Motion.BASE_DELAY_SECONDARY);
+  }
+
+  private simpleSettingsItemIcon(id: string): Resource {
+    if (id === 'appearance') { return $r('sys.symbol.paintpalette'); }
+    if (id === 'advanced_visual') { return $r('sys.symbol.sun_max'); }
+    if (id === 'app_icon') { return $r('sys.symbol.paintbrush'); }
+    if (id === 'play_settings') { return $r('sys.symbol.play_fill'); }
+    if (id === 'danmaku') { return $r('sys.symbol.message_fill'); }
+    if (id === 'gesture') { return $r('sys.symbol.hand_tap'); }
+    if (id === 'sponsor') { return $r('sys.symbol.paperplane_fill'); }
+    if (id === 'home_feed') { return $r('sys.symbol.house'); }
+    if (id === 'dyn_comment') { return $r('sys.symbol.message_on_message'); }
+    if (id === 'search_prefs') { return $r('sys.symbol.magnifyingglass'); }
+    if (id === 'ai_summary') { return $r('sys.symbol.wand_and_stars'); }
+    if (id === 'ai_content_label') { return $r('sys.symbol.bolt_fill'); }
+    if (id === 'home_filter') { return $r('sys.symbol.funnel'); }
+    if (id === 'dafeiyu') { return $r('sys.symbol.AI_shield'); }
+    if (id === 'blacklist') { return $r('sys.symbol.nosign'); }
+    if (id === 'webdav') { return $r('sys.symbol.gearshape'); }
+    if (id === 'mine_modules') { return $r('sys.symbol.slider_horizontal_2'); }
+    if (id === 'incognito') { return $r('sys.symbol.eye_slash'); }
+    if (id === 'open_bili_links') { return $r('sys.symbol.link'); }
+    if (id === 'wifi_download') { return $r('sys.symbol.arrow_down_circle'); }
+    if (id === 'cache_quality') { return $r('sys.symbol.play_square'); }
+    if (id === 'quick_fav') { return $r('sys.symbol.star_fill'); }
+    if (id === 'exit_confirm') { return $r('sys.symbol.exclamationmark_circle_fill'); }
+    if (id === 'clear_cache') { return $r('sys.symbol.trash'); }
+    if (id === 'about') { return $r('sys.symbol.info_circle'); }
+    if (id === 'privacy') { return $r('sys.symbol.lock_shield_fill'); }
+    if (id === 'feedback') { return $r('sys.symbol.message_fill'); }
+    if (id === 'qq_group') { return $r('sys.symbol.person_2'); }
+    return $r('sys.symbol.gearshape');
+  }
+
+  private simpleMineItemIcon(id: string): Resource {
+    if (id === 'mine_profile') { return $r('sys.symbol.person'); }
+    if (id === 'mine_message') { return $r('sys.symbol.bell'); }
+    if (id === 'mine_history') { return $r('sys.symbol.clock_fill'); }
+    if (id === 'mine_offline') { return $r('sys.symbol.arrow_down_circle'); }
+    if (id === 'mine_ai') { return $r('sys.symbol.wand_and_stars'); }
+    if (id === 'mine_notes') { return $r('sys.symbol.square_and_pencil'); }
+    if (id === 'mine_watch_later') { return $r('sys.symbol.play_square'); }
+    if (id === 'mine_favorites') { return $r('sys.symbol.star_fill'); }
+    return $r('sys.symbol.square_grid_2x2');
   }
 
   private syncFromStore(): void {
@@ -260,25 +339,36 @@ export struct SettingsSimpleModePage {
                 title: '与「我的页显示设置」的联动规则',
                 subtitle: '顶部快捷按钮增删排序、底部模块排序与扩展模块均在「我的页显示设置」管理；此处重新勾选消息中心、快捷入口或稍后再看/收藏时，将自动同步放行对应总开关。',
                 actionLabel: '显示设置',
+                entered: this.entered,
+                distanceVp: this.cardDist('b_mine_rule', 40),
                 onAction: () => {
                   this.stack.pushPathByName('settings_mine_display', null);
                 }
               })
+                .onAreaChange((_o: Area, n: Area) => { this.wave.record('b_mine_rule', n); })
             }
 
             if (this.activeTab === 'settings') {
-              ForEach(SIMPLE_SETTINGS_GROUPS, (grp: SimpleGroupSpec) => {
+              ForEach(SIMPLE_SETTINGS_GROUPS, (grp: SimpleGroupSpec, gIdx: number) => {
                 Column({ space: 6 }) {
-                  SettingsGroupTitle({ label: grp.title })
+                  SettingsGroupTitle({
+                    label: grp.title,
+                    entered: this.entered,
+                    distanceVp: this.cardDist('g_ss_' + gIdx, 60 + gIdx * 160)
+                  })
+                    .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_ss_' + gIdx, n); })
                   Column() {
                     ForEach(grp.items, (item: SimpleItemSpec, idx: number) => {
                       if (idx > 0) {
                         SettingsDivider()
                       }
                       SettingsToggleRow({
+                        icon: this.simpleSettingsItemIcon(item.id),
                         title: item.title,
                         subtitle: item.subtitle ?? '',
                         isOn: this.isSettingsChecked(item.id),
+                        entered: this.entered,
+                        cardDelay: this.cardDelayOf('c_ss_' + gIdx, 100 + gIdx * 160),
                         onChanged: (v: boolean) => {
                           this.setSettingsChecked(item.id, v);
                         }
@@ -289,23 +379,44 @@ export struct SettingsSimpleModePage {
                   .borderRadius(Tokens.rLg)
                   .backgroundColor(Mat.cardBg(this.hdsOn))
                   .border(Mat.cardBorder(this.hdsOn))
+                  .shadow(Mat.cardShadow(this.hdsOn))
                   .clip(true)
+                  .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+                  .animation(this.useBloom() && this.entered
+                    ? Motion.bloomOpacityAnimByDist(this.cardDist('c_ss_' + gIdx, 100 + gIdx * 160), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                    : null)
+                  .scale({
+                    x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                    y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+                  })
+                  .animation(this.useBloom() && this.entered
+                    ? Motion.bloomTransformAnimByDist(this.cardDist('c_ss_' + gIdx, 100 + gIdx * 160), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                    : null)
+                  .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_ss_' + gIdx, n); })
                 }
                 .width('100%')
               }, (grp: SimpleGroupSpec) => 'ssg_' + grp.title)
             } else {
-              ForEach(SIMPLE_MINE_GROUPS, (grp: SimpleGroupSpec) => {
+              ForEach(SIMPLE_MINE_GROUPS, (grp: SimpleGroupSpec, gIdx: number) => {
                 Column({ space: 6 }) {
-                  SettingsGroupTitle({ label: grp.title })
+                  SettingsGroupTitle({
+                    label: grp.title,
+                    entered: this.entered,
+                    distanceVp: this.cardDist('g_sm_' + gIdx, 120 + gIdx * 160)
+                  })
+                    .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_sm_' + gIdx, n); })
                   Column() {
                     ForEach(grp.items, (item: SimpleItemSpec, idx: number) => {
                       if (idx > 0) {
                         SettingsDivider()
                       }
                       SettingsToggleRow({
+                        icon: this.simpleMineItemIcon(item.id),
                         title: item.title,
                         subtitle: this.mineItemDynamicSubtitle(item),
                         isOn: this.isMineChecked(item.id),
+                        entered: this.entered,
+                        cardDelay: this.cardDelayOf('c_sm_' + gIdx, 160 + gIdx * 160),
                         onChanged: (v: boolean) => {
                           this.setMineChecked(item.id, v);
                         }
@@ -316,7 +427,20 @@ export struct SettingsSimpleModePage {
                   .borderRadius(Tokens.rLg)
                   .backgroundColor(Mat.cardBg(this.hdsOn))
                   .border(Mat.cardBorder(this.hdsOn))
+                  .shadow(Mat.cardShadow(this.hdsOn))
                   .clip(true)
+                  .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+                  .animation(this.useBloom() && this.entered
+                    ? Motion.bloomOpacityAnimByDist(this.cardDist('c_sm_' + gIdx, 160 + gIdx * 160), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                    : null)
+                  .scale({
+                    x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                    y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+                  })
+                  .animation(this.useBloom() && this.entered
+                    ? Motion.bloomTransformAnimByDist(this.cardDist('c_sm_' + gIdx, 160 + gIdx * 160), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                    : null)
+                  .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_sm_' + gIdx, n); })
                 }
                 .width('100%')
               }, (grp: SimpleGroupSpec) => 'smg_' + grp.title)

@@ -3,7 +3,7 @@ import { FloatingBarSpec } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
-import { Motion } from '../../common/Motion';
+import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { SponsorServerStatus } from '../../common/Types';
@@ -27,6 +27,7 @@ import {
   SettingsHeader,
   SettingsLinkRow,
   SettingsToggleRow,
+  VividSpinIcon,
   settingsCardBorder
 } from './SettingsWidgets';
 
@@ -52,6 +53,7 @@ export struct SettingsSponsorPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
 
   @State private cfg: AppSettings = PrefsStore.settings();
@@ -64,8 +66,11 @@ export struct SettingsSponsorPage {
   @State private probing: boolean = false;
   @State private serverStatus: SponsorServerStatus | null = null;
   @State private highlightAnchor: string = '';
+  @State private entered: boolean = true;
 
   private scroller: Scroller = new Scroller();
+  private wave: BloomWaveTracker = new BloomWaveTracker();
+  private enterTimer: number = -1;
   private probeSeq: number = 0;
   private anchorScrolled: boolean = false;
   private highlightTimer: number = -1;
@@ -81,14 +86,71 @@ export struct SettingsSponsorPage {
       this.highlightAnchor = this.anchorId;
       this.scheduleHighlightClear();
     }
+    if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
+      this.wave.reset();
+      this.entered = false;
+      this.enterTimer = setTimeout(() => {
+        this.enterTimer = -1;
+        this.entered = true;
+      }, 36);
+    } else {
+      this.entered = true;
+    }
     void this.probeServer();
   }
 
   aboutToDisappear(): void {
+    if (this.enterTimer >= 0) {
+      clearTimeout(this.enterTimer);
+      this.enterTimer = -1;
+    }
     if (this.highlightTimer >= 0) {
       clearTimeout(this.highlightTimer);
       this.highlightTimer = -1;
     }
+  }
+
+  private useBloom(): boolean {
+    return Motion.isFlagship(this.motionMode);
+  }
+
+  private cardDist(key: string, fallback: number): number {
+    return this.wave.distanceOf(key, fallback);
+  }
+
+  private cardDelayOf(key: string, fallback: number): number {
+    return Motion.bloomDelayByDistance(this.cardDist(key, fallback), Motion.BASE_DELAY_SECONDARY);
+  }
+
+  private categoryIcon(catId: string): Resource {
+    if (catId === 'sponsor') {
+      return $r('sys.symbol.ad_circle_slash');
+    }
+    if (catId === 'selfpromo') {
+      return $r('sys.symbol.paperplane_fill');
+    }
+    if (catId === 'interaction') {
+      return $r('sys.symbol.hand_tap');
+    }
+    if (catId === 'intro') {
+      return $r('sys.symbol.play_round_rectangle');
+    }
+    if (catId === 'outro') {
+      return $r('sys.symbol.forward_end_fill');
+    }
+    if (catId === 'preview') {
+      return $r('sys.symbol.play_gobackward');
+    }
+    if (catId === 'music_offtopic') {
+      return $r('sys.symbol.music_slash_fill');
+    }
+    if (catId === 'filler') {
+      return $r('sys.symbol.fast_forward');
+    }
+    if (catId === 'tangents') {
+      return $r('sys.symbol.ellipsis_bubble');
+    }
+    return $r('sys.symbol.goforward_10');
   }
 
   private syncFromStore(): void {
@@ -219,29 +281,44 @@ export struct SettingsSponsorPage {
           Column({ space: 10 }) {
             Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
-            SettingsGroupTitle({ label: '空降助手' })
+            SettingsGroupTitle({
+              label: '空降助手',
+              entered: this.entered,
+              distanceVp: this.cardDist('g_main', 0)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_main', n); })
+
             Column() {
               SettingsToggleRow({
+                icon: $r('sys.symbol.paperplane_fill'),
                 title: '启用空降助手',
                 isOn: this.cfg.sponsorBlockOn,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_main', 40),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.sponsorBlockOn = v; }); }
               })
               SettingsDivider()
               SettingsToggleRow({
+                icon: $r('sys.symbol.fast_forward'),
                 title: '手动拖入空降片段时自动跳过',
                 subtitle: '进度条拖动落点命中自动跳过区间时直接跳过至片段结尾',
                 isOn: this.cfg.sponsorSeekAutoSkip,
                 disabled: !this.cfg.sponsorBlockOn,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_main', 40),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.sponsorSeekAutoSkip = v; }); }
               })
 
               ForEach(SPONSOR_CATEGORIES, (cat: SponsorCategoryMeta) => {
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: this.categoryIcon(cat.id),
                   title: cat.label,
                   valueText: sponsorActionLabel(this.currentAction(cat.id, cat.defaultAction)),
                   showArrow: false,
                   disabled: !this.cfg.sponsorBlockOn,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_main', 40),
                   onTap: () => {
                     this.editingCatId = cat.id;
                     this.editingCatTitle = cat.label;
@@ -255,10 +332,46 @@ export struct SettingsSponsorPage {
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'sponsor_main'))
             .clip(true)
-            .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('sponsor_main', n); })
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_main', 40), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('c_main', 40), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .onAreaChange((_o: Area, n: Area) => {
+              this.wave.record('c_main', n);
+              this.recordAnchor('sponsor_main', n);
+            })
 
-            SettingsGroupTitle({ label: '自主提交与贡献者身份' })
+            SettingsGroupTitle({
+              label: '自主提交与贡献者身份',
+              entered: this.entered,
+              distanceVp: this.cardDist('g_uid', 160)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_uid', n); })
+
             Column({ space: 10 }) {
+              Row({ space: 10 }) {
+                VividSpinIcon({
+                  symbol: $r('sys.symbol.key_shield'),
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_uid', 200),
+                  glyphSize: 20,
+                  slotSize: 22
+                })
+                Text('私人用户 ID 与投稿鉴权')
+                  .fontSize(Tokens.fsBody)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.fg)
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+
               Text('在视频播放页右上角「播放工具箱 → 空降提交」即可随时标记起止时间并向社区提交空降片段；下方私人用户 ID 用于提交与投票鉴权（≥30 位字符，不关联 B 站账号）。')
                 .fontSize(11.5)
                 .fontColor(Tokens.dim2)
@@ -349,10 +462,46 @@ export struct SettingsSponsorPage {
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'sponsor_uid'))
             .alignItems(HorizontalAlign.Start)
-            .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('sponsor_uid', n); })
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_uid', 200), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('c_uid', 200), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .onAreaChange((_o: Area, n: Area) => {
+              this.wave.record('c_uid', n);
+              this.recordAnchor('sponsor_uid', n);
+            })
 
-            SettingsGroupTitle({ label: '服务器地址' })
+            SettingsGroupTitle({
+              label: '服务器地址',
+              entered: this.entered,
+              distanceVp: this.cardDist('g_server', 320)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_server', n); })
+
             Column({ space: 10 }) {
+              Row({ space: 10 }) {
+                VividSpinIcon({
+                  symbol: $r('sys.symbol.cloud'),
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_server', 360),
+                  glyphSize: 20,
+                  slotSize: 22
+                })
+                Text('空降数据节点')
+                  .fontSize(Tokens.fsBody)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.fg)
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+
               Text('原官服 bsbsb.top 已停服，默认已切换至社区节点并支持自动容灾；也可填写自建镜像地址（自动拼接 /api/skipSegments）')
                 .fontSize(11.5)
                 .fontColor(Tokens.dim2)
@@ -418,11 +567,38 @@ export struct SettingsSponsorPage {
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'sponsor_server'))
             .alignItems(HorizontalAlign.Start)
-            .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('sponsor_server', n); })
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_server', 360), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('c_server', 360), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .onAreaChange((_o: Area, n: Area) => {
+              this.wave.record('c_server', n);
+              this.recordAnchor('sponsor_server', n);
+            })
 
-            SettingsGroupTitle({ label: '服务器状态' })
+            SettingsGroupTitle({
+              label: '服务器状态',
+              entered: this.entered,
+              distanceVp: this.cardDist('g_status', 480)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_status', n); })
+
             Column() {
-              Row() {
+              Row({ space: 10 }) {
+                VividSpinIcon({
+                  symbol: $r('sys.symbol.signal_check'),
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_status', 520),
+                  glyphSize: 20,
+                  slotSize: 22
+                })
                 Text('检测数据服务器')
                   .fontSize(Tokens.fsBody)
                   .fontWeight(FontWeight.Medium)
@@ -434,6 +610,7 @@ export struct SettingsSponsorPage {
               }
               .width('100%')
               .padding({ left: 14, right: 14, top: 13, bottom: 13 })
+              .alignItems(VerticalAlign.Center)
               .onClick(() => {
                 Haptics.tap();
                 void this.probeServer();
@@ -442,7 +619,14 @@ export struct SettingsSponsorPage {
               SettingsDivider()
 
               Column({ space: 5 }) {
-                Row() {
+                Row({ space: 10 }) {
+                  VividSpinIcon({
+                    symbol: $r('sys.symbol.dot_radiowaves_left_and_right'),
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_status', 520),
+                    glyphSize: 20,
+                    slotSize: 22
+                  })
                   Text(this.serverStatus !== null ? this.serverStatus.hostname : this.cfg.sponsorBlockServer)
                     .fontSize(Tokens.fsBody)
                     .fontWeight(FontWeight.Bold)
@@ -458,6 +642,7 @@ export struct SettingsSponsorPage {
                       : (this.serverStatus !== null && this.serverStatus.ok ? Tokens.ok : Tokens.err))
                 }
                 .width('100%')
+                .alignItems(VerticalAlign.Center)
 
                 if (this.serverStatus !== null && this.serverStatus.ok) {
                   if (this.serverStatus.role === 'custom') {
@@ -495,6 +680,18 @@ export struct SettingsSponsorPage {
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(Mat.cardBorder(this.hdsOn))
             .clip(true)
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_status', 520), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('c_status', 520), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_status', n); })
 
             Blank().height(this.bottomInset + 24)
           }

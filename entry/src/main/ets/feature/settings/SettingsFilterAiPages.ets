@@ -2,7 +2,7 @@ import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { FloatingBarSpec } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
-import { Motion } from '../../common/Motion';
+import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { COMMON_BILI_ZONES, HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
@@ -107,6 +107,7 @@ export struct SettingsHomeFilterPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('dislikedVideosTick') @Watch('onDislikedTick') dislikedVideosTick: number = 0;
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
 
@@ -116,9 +117,12 @@ export struct SettingsHomeFilterPage {
   @State private sheetOpen: boolean = false;
   @State private tagDraft: string = '';
   @State private profileNameDraft: string = '';
+  @State private entered: boolean = true;
   @State private highlightAnchor: string = '';
 
   private scroller: Scroller = new Scroller();
+  private wave: BloomWaveTracker = new BloomWaveTracker();
+  private enterTimer: number = -1;
   private anchorScrolled: boolean = false;
   private highlightTimer: number = -1;
   private lastRev: number = -1;
@@ -129,13 +133,39 @@ export struct SettingsHomeFilterPage {
       this.highlightAnchor = this.anchorId;
       this.scheduleHighlightClear();
     }
+    if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
+      this.wave.reset();
+      this.entered = false;
+      this.enterTimer = setTimeout(() => {
+        this.enterTimer = -1;
+        this.entered = true;
+      }, 36);
+    } else {
+      this.entered = true;
+    }
   }
 
   aboutToDisappear(): void {
+    if (this.enterTimer >= 0) {
+      clearTimeout(this.enterTimer);
+      this.enterTimer = -1;
+    }
     if (this.highlightTimer >= 0) {
       clearTimeout(this.highlightTimer);
       this.highlightTimer = -1;
     }
+  }
+
+  private useBloom(): boolean {
+    return Motion.isFlagship(this.motionMode);
+  }
+
+  private cardDist(key: string, fallback: number): number {
+    return this.wave.distanceOf(key, fallback);
+  }
+
+  private cardDelayOf(key: string, fallback: number): number {
+    return Motion.bloomDelayByDistance(this.cardDist(key, fallback), Motion.BASE_DELAY_SECONDARY);
   }
 
   private syncFromStore(): void {
@@ -593,12 +623,20 @@ export struct SettingsHomeFilterPage {
           Column({ space: 10 }) {
             Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
-            SettingsGroupTitle({ label: '质量筛选总开关' })
+            SettingsGroupTitle({
+              label: '质量筛选总开关',
+              entered: this.entered,
+              distanceVp: this.cardDist('g_master', 0)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_master', n); })
             Column() {
               SettingsToggleRow({
+                icon: $r('sys.symbol.funnel'),
                 title: '启用首页质量筛选',
                 subtitle: '开启后启用严格模式、质量档位/阈值与「仅看」规则；拉黑 UP、充电专属、屏蔽关键词与屏蔽分区始终生效',
                 isOn: this.filter.enabled,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_master', 40),
                 onChanged: (v: boolean) => {
                   const n: HomeFilterConfig = HomeFilterEngine.cloneConfig(this.filter);
                   n.enabled = v;
@@ -607,12 +645,15 @@ export struct SettingsHomeFilterPage {
               })
               SettingsDivider()
               SettingsToggleRow({
+                icon: $r('sys.symbol.checkmark_shield'),
                 title: '严格模式',
                 subtitle: this.filter.enabled
                   ? '缺少播放量/赞率/分区字段的卡片也将按严格规则过滤'
                   : '需先开启上方「启用首页质量筛选」',
                 isOn: this.filter.strictMode,
                 disabled: !this.filter.enabled,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_master', 40),
                 onChanged: (v: boolean) => {
                   const n: HomeFilterConfig = HomeFilterEngine.cloneConfig(this.filter);
                   n.strictMode = v;
@@ -621,8 +662,11 @@ export struct SettingsHomeFilterPage {
               })
               SettingsDivider()
               SettingsLinkRow({
+                icon: $r('sys.symbol.arrow_counterclockwise'),
                 title: '恢复默认',
                 valueText: '清空全部规则',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_master', 40),
                 onTap: () => {
                   this.commit(defaultHomeFilterConfig());
                   PrefsStore.clearDislikedVideos();
@@ -635,50 +679,88 @@ export struct SettingsHomeFilterPage {
             .borderRadius(Tokens.rLg)
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'filter_master'))
+            .shadow(Mat.cardShadow(this.hdsOn))
             .clip(true)
-            .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('filter_master', n); })
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_master', 40), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('c_master', 40), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .onAreaChange((_o: Area, n: Area) => {
+              this.wave.record('c_master', n);
+              this.recordAnchor('filter_master', n);
+            })
 
-            SettingsGroupTitle({ label: '质量档位与阈值' })
+            SettingsGroupTitle({
+              label: '质量档位与阈值',
+              entered: this.entered,
+              distanceVp: this.cardDist('g_quality', 160)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_quality', n); })
             Column() {
               SettingsLinkRow({
+                icon: $r('sys.symbol.star_trophy'),
                 title: '质量档位',
                 valueText: HomeFilterEngine.tierLabel(this.filter.presetTier),
                 disabled: !this.filter.enabled,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_quality', 200),
                 onTap: () => { this.openSheet('tier'); }
               })
               SettingsDivider()
               SettingsLinkRow({
+                icon: $r('sys.symbol.play_circle'),
                 title: '最少播放数',
                 valueText: findOpt(MIN_VIEW_OPTS, String(this.filter.minViews)),
                 disabled: !this.filter.enabled,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_quality', 200),
                 onTap: () => { this.openSheet('minViews'); }
               })
               SettingsDivider()
               SettingsLinkRow({
+                icon: $r('sys.symbol.hand_thumbsup'),
                 title: '赞率下限',
                 valueText: findOpt(LIKE_RATE_OPTS, String(this.filter.minLikeRatePct)),
                 disabled: !this.filter.enabled,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_quality', 200),
                 onTap: () => { this.openSheet('likeRate'); }
               })
               SettingsDivider()
               SettingsLinkRow({
+                icon: $r('sys.symbol.timer'),
                 title: '最短时长',
                 valueText: findOpt(MIN_DUR_OPTS, String(this.filter.minDurationSec)),
                 disabled: !this.filter.enabled,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_quality', 200),
                 onTap: () => { this.openSheet('minDur'); }
               })
               SettingsDivider()
               SettingsLinkRow({
+                icon: $r('sys.symbol.hourglass'),
                 title: '最长时长',
                 valueText: findOpt(MAX_DUR_OPTS, String(this.filter.maxDurationSec)),
                 disabled: !this.filter.enabled,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_quality', 200),
                 onTap: () => { this.openSheet('maxDur'); }
               })
               SettingsDivider()
               SettingsLinkRow({
+                icon: $r('sys.symbol.calendar'),
                 title: '发布时间窗',
                 valueText: findOpt(PUB_AGE_OPTS, String(this.filter.maxPubAgeDays)),
                 disabled: !this.filter.enabled,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_quality', 200),
                 onTap: () => { this.openSheet('pubAge'); }
               })
             }
@@ -686,15 +768,38 @@ export struct SettingsHomeFilterPage {
             .borderRadius(Tokens.rLg)
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'filter_quality'))
+            .shadow(Mat.cardShadow(this.hdsOn))
             .clip(true)
-            .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('filter_quality', n); })
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_quality', 200), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('c_quality', 200), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .onAreaChange((_o: Area, n: Area) => {
+              this.wave.record('c_quality', n);
+              this.recordAnchor('filter_quality', n);
+            })
 
-              SettingsGroupTitle({ label: '全局生效范围' })
+            SettingsGroupTitle({
+              label: '全局生效范围',
+              entered: this.entered,
+              distanceVp: this.cardDist('g_scope', 360)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_scope', n); })
             Column() {
               SettingsToggleRow({
+                icon: $r('sys.symbol.flame'),
                 title: '应用到热门频道',
                 subtitle: '综合热门、每周必看、入站必刷均生效',
                 isOn: this.filter.applyToHot,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_scope', 400),
                 onChanged: (v: boolean) => {
                   const n: HomeFilterConfig = HomeFilterEngine.cloneConfig(this.filter);
                   n.applyToHot = v;
@@ -703,8 +808,11 @@ export struct SettingsHomeFilterPage {
               })
               SettingsDivider()
               SettingsToggleRow({
+                icon: $r('sys.symbol.crown'),
                 title: '应用到排行榜',
                 isOn: this.filter.applyToRank,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_scope', 400),
                 onChanged: (v: boolean) => {
                   const n: HomeFilterConfig = HomeFilterEngine.cloneConfig(this.filter);
                   n.applyToRank = v;
@@ -713,8 +821,11 @@ export struct SettingsHomeFilterPage {
               })
               SettingsDivider()
               SettingsToggleRow({
+                icon: $r('sys.symbol.play_square'),
                 title: '应用到播放页相关推荐',
                 isOn: this.filter.applyToRelated,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_scope', 400),
                 onChanged: (v: boolean) => {
                   const n: HomeFilterConfig = HomeFilterEngine.cloneConfig(this.filter);
                   n.applyToRelated = v;
@@ -723,9 +834,12 @@ export struct SettingsHomeFilterPage {
               })
               SettingsDivider()
               SettingsToggleRow({
+                icon: $r('sys.symbol.magnifyingglass'),
                 title: '应用到搜索结果',
                 subtitle: '搜索视频时自动屏蔽命中标题关键词/正则与充电专属视频',
                 isOn: this.filter.applyToSearch,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_scope', 400),
                 onChanged: (v: boolean) => {
                   const n: HomeFilterConfig = HomeFilterEngine.cloneConfig(this.filter);
                   n.applyToSearch = v;
@@ -734,9 +848,12 @@ export struct SettingsHomeFilterPage {
               })
               SettingsDivider()
               SettingsToggleRow({
+                icon: $r('sys.symbol.bolt_shield'),
                 title: '屏蔽充电专属视频',
                 subtitle: '自动隐藏标记为充电专属的付费视频',
                 isOn: this.filter.blockChargeOnly,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_scope', 400),
                 onChanged: (v: boolean) => {
                   const n: HomeFilterConfig = HomeFilterEngine.cloneConfig(this.filter);
                   n.blockChargeOnly = v;
@@ -745,9 +862,12 @@ export struct SettingsHomeFilterPage {
               })
               SettingsDivider()
               SettingsToggleRow({
+                icon: $r('sys.symbol.person_badge_heart'),
                 title: '豁免已关注 UP 主',
                 subtitle: '已关注的 UP 主免受关键词、播放量与赞率过滤',
                 isOn: this.filter.exemptFollowedUps,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_scope', 400),
                 onChanged: (v: boolean) => {
                   const n: HomeFilterConfig = HomeFilterEngine.cloneConfig(this.filter);
                   n.exemptFollowedUps = v;
@@ -759,28 +879,55 @@ export struct SettingsHomeFilterPage {
             .borderRadius(Tokens.rLg)
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(Mat.cardBorder(this.hdsOn))
+            .shadow(Mat.cardShadow(this.hdsOn))
             .clip(true)
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_scope', 400), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('c_scope', 400), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_scope', n); })
 
-            SettingsGroupTitle({ label: 'UP 名单' })
+            SettingsGroupTitle({
+              label: 'UP 名单',
+              entered: this.entered,
+              distanceVp: this.cardDist('g_ups', 560)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_ups', n); })
             Column() {
               SettingsLinkRow({
+                icon: $r('sys.symbol.person_badge_nosign'),
                 title: '屏蔽 UP',
                 valueText: this.filter.blockedUps.length > 0 ? (this.filter.blockedUps.length + ' 项') : '',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_ups', 600),
                 onTap: () => { this.openSheet('blockedUps'); }
               })
               SettingsDivider()
               SettingsLinkRow({
+                icon: $r('sys.symbol.person_badge_checkmark'),
                 title: '共享 UP 白名单',
                 subtitle: '白名单 UP 在全站免受关键词与质量阈值过滤',
                 valueText: this.filter.whitelistUps.length > 0 ? (this.filter.whitelistUps.length + ' 项') : '',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_ups', 600),
                 onTap: () => { this.openSheet('whitelistUps'); }
               })
               SettingsDivider()
               SettingsLinkRow({
+                icon: $r('sys.symbol.person_badge_star'),
                 title: '仅看 UP',
                 subtitle: this.filter.enabled ? '' : '需先开启上方「启用首页质量筛选」',
                 valueText: this.filter.onlyUps.length > 0 ? (this.filter.onlyUps.length + ' 项') : '',
                 disabled: !this.filter.enabled,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_ups', 600),
                 onTap: () => { this.openSheet('onlyUps'); }
               })
             }
@@ -788,42 +935,75 @@ export struct SettingsHomeFilterPage {
             .borderRadius(Tokens.rLg)
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(Mat.cardBorder(this.hdsOn))
+            .shadow(Mat.cardShadow(this.hdsOn))
             .clip(true)
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_ups', 600), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('c_ups', 600), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_ups', n); })
 
-            SettingsGroupTitle({ label: '标题与分区' })
+            SettingsGroupTitle({
+              label: '标题与分区',
+              entered: this.entered,
+              distanceVp: this.cardDist('g_kw_zone', 720)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_kw_zone', n); })
             Column() {
               SettingsLinkRow({
+                icon: $r('sys.symbol.doc_text_badge_nosign'),
                 title: '屏蔽标题关键词',
                 valueText: this.filter.blockedKeywords.length > 0 ? (this.filter.blockedKeywords.length + ' 项') : '',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_kw_zone', 760),
                 onTap: () => { this.openSheet('blockedKws'); }
               })
               SettingsDivider()
               SettingsLinkRow({
+                icon: $r('sys.symbol.doc_text_badge_checkmark'),
                 title: '仅看标题关键词',
                 subtitle: this.filter.enabled ? '' : '需先开启上方「启用首页质量筛选」',
                 valueText: this.filter.onlyKeywords.length > 0 ? (this.filter.onlyKeywords.length + ' 项') : '',
                 disabled: !this.filter.enabled,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_kw_zone', 760),
                 onTap: () => { this.openSheet('onlyKws'); }
               })
               SettingsDivider()
               SettingsLinkRow({
+                icon: $r('sys.symbol.nosign'),
                 title: '屏蔽分区',
                 valueText: this.filter.blockedZones.length > 0 ? (this.filter.blockedZones.length + ' 项') : '',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_kw_zone', 760),
                 onTap: () => { this.openSheet('blockedZones'); }
               })
               SettingsDivider()
               SettingsLinkRow({
+                icon: $r('sys.symbol.square_grid_2x2'),
                 title: '仅看分区',
                 subtitle: this.filter.enabled ? '' : '需先开启上方「启用首页质量筛选」',
                 valueText: this.filter.onlyZones.length > 0 ? (this.filter.onlyZones.length + ' 项') : '',
                 disabled: !this.filter.enabled,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_kw_zone', 760),
                 onTap: () => { this.openSheet('onlyZones'); }
               })
               SettingsDivider()
               SettingsLinkRow({
+                icon: $r('sys.symbol.eye_slash'),
                 title: '已隐藏不感兴趣内容',
                 subtitle: '清空后已隐藏视频将重新允许推荐',
                 valueText: this.dislikedCount > 0 ? (this.dislikedCount + ' 条 · 清空') : '0 条',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_kw_zone', 760),
                 onTap: () => {
                   if (this.dislikedCount <= 0) {
                     Toast.info('当前暂无已标记不感兴趣的内容');
@@ -840,18 +1020,42 @@ export struct SettingsHomeFilterPage {
             .borderRadius(Tokens.rLg)
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(Mat.cardBorder(this.hdsOn))
+            .shadow(Mat.cardShadow(this.hdsOn))
             .clip(true)
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_kw_zone', 760), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('c_kw_zone', 760), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_kw_zone', n); })
 
-            SettingsGroupTitle({ label: '筛选方案' })
+            SettingsGroupTitle({
+              label: '筛选方案',
+              entered: this.entered,
+              distanceVp: this.cardDist('g_profile', 900)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_profile', n); })
             Column() {
               SettingsLinkRow({
+                icon: $r('sys.symbol.bookmark'),
                 title: '启用方案',
                 valueText: this.activeProfileLabel(),
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_profile', 940),
                 onTap: () => { this.openSheet('pickProfile'); }
               })
               SettingsDivider()
               SettingsLinkRow({
+                icon: $r('sys.symbol.plus_bookmark'),
                 title: '新建方案',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_profile', 940),
                 onTap: () => { this.openSheet('newProfile'); }
               })
             }
@@ -859,7 +1063,20 @@ export struct SettingsHomeFilterPage {
             .borderRadius(Tokens.rLg)
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(Mat.cardBorder(this.hdsOn))
+            .shadow(Mat.cardShadow(this.hdsOn))
             .clip(true)
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_profile', 940), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('c_profile', 940), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_profile', n); })
 
             Blank().height(this.bottomInset + 24)
           }

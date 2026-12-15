@@ -8,7 +8,7 @@ import {
   resolvePipSeekStepSec
 } from '../../common/InAppPipHelpers';
 import { Mat } from '../../common/Mat';
-import { Motion } from '../../common/Motion';
+import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { SafeArea } from '../../common/SafeArea';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
@@ -65,6 +65,7 @@ import {
   SettingsSplitToggleRow,
   SettingsSwitch,
   SettingsToggleRow,
+  VividSpinIcon,
   settingsCardBorder
 } from './SettingsWidgets';
 
@@ -326,6 +327,35 @@ function panelTabLabel(id: string): string {
   return '简介';
 }
 
+function panelTabIcon(id: string): Resource {
+  if (id === 'comments') {
+    return $r('sys.symbol.ellipsis_message');
+  }
+  if (id === 'related') {
+    return $r('sys.symbol.square_grid_2x2');
+  }
+  if (id === 'ai') {
+    return $r('sys.symbol.wand_and_stars');
+  }
+  return $r('sys.symbol.doc_text');
+}
+
+function cdnNodeIcon(id: string): Resource {
+  if (id === 'auto') {
+    return $r('sys.symbol.wand_and_stars');
+  }
+  if (id === 'custom') {
+    return $r('sys.symbol.gearshape');
+  }
+  if (id.startsWith('tf_') || id === 'proxy_tf') {
+    return $r('sys.symbol.signal_5g');
+  }
+  if (id === 'akamai') {
+    return $r('sys.symbol.link');
+  }
+  return $r('sys.symbol.cloud');
+}
+
 /**
  * 播放设置二级页（完整覆盖播放行为、画面全屏与详情页、窗口与接续、画质、引擎与线路）。
  */
@@ -339,6 +369,7 @@ export struct SettingsPlayerPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('smartGripStatus') smartGripStatus: string = '';
   @StorageLink('simpleSettingsMode') simpleSettingsMode: boolean = false;
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
@@ -367,8 +398,11 @@ export struct SettingsPlayerPage {
   @State private aiHdrDisplaySupported: boolean = SafeArea.isDisplayAiHdrSupported();
   @State private vpeHardwareSupported: boolean = false;
   @State private sysAiHdrEnabled: boolean | null = null;
+  @State private entered: boolean = true;
 
   private scroller: Scroller = new Scroller();
+  private wave: BloomWaveTracker = new BloomWaveTracker();
+  private enterTimer: number = -1;
   private opWallSeq: number = 0;
   private anchorScrolled: boolean = false;
   private highlightTimer: number = -1;
@@ -390,16 +424,42 @@ export struct SettingsPlayerPage {
       this.highlightAnchor = this.anchorId;
       this.scheduleHighlightClear();
     }
+    if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
+      this.wave.reset();
+      this.entered = false;
+      this.enterTimer = setTimeout(() => {
+        this.enterTimer = -1;
+        this.entered = true;
+      }, 36);
+    } else {
+      this.entered = true;
+    }
   }
 
   aboutToDisappear(): void {
     this.pageDisposed = true;
+    if (this.enterTimer >= 0) {
+      clearTimeout(this.enterTimer);
+      this.enterTimer = -1;
+    }
     if (this.highlightTimer >= 0) {
       clearTimeout(this.highlightTimer);
       this.highlightTimer = -1;
     }
     this.aiHdrUnsub();
     this.aiHdrUnsub = () => {};
+  }
+
+  private useBloom(): boolean {
+    return Motion.isFlagship(this.motionMode);
+  }
+
+  private cardDist(key: string, fallback: number): number {
+    return this.wave.distanceOf(key, fallback);
+  }
+
+  private cardDelayOf(key: string, fallback: number): number {
+    return Motion.bloomDelayByDistance(this.cardDist(key, fallback), Motion.BASE_DELAY_SECONDARY);
   }
 
   private refreshSdrColorCapabilities(): void {
@@ -926,6 +986,7 @@ export struct SettingsPlayerPage {
 
         ForEach(this.orderedPanelTabIds(), (tabId: string) => {
           SettingsReorderToggleRow({
+            icon: panelTabIcon(tabId),
             title: panelTabLabel(tabId),
             subtitle: this.panelTabSubtitle(tabId),
             isOn: this.isPanelTabEffectivelyOn(tabId),
@@ -934,6 +995,8 @@ export struct SettingsPlayerPage {
             canMoveDown: this.cfg.infoPanelTabs.indexOf(tabId) >= 0 &&
               this.cfg.infoPanelTabs.indexOf(tabId) < this.cfg.infoPanelTabs.length - 1,
             pillSurface: true,
+            entered: this.entered,
+            cardDelay: 0,
             onMoveUp: () => { this.movePanelTab(tabId, -1); },
             onMoveDown: () => { this.movePanelTab(tabId, 1); },
             onChanged: (val: boolean) => { this.setPanelTabEnabled(tabId, val); }
@@ -1779,9 +1842,12 @@ export struct SettingsPlayerPage {
 
               Column() {
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.goforward_10'),
                   title: '快进 / 快退按钮',
                   subtitle: '显示 \u00B1' + String(resolvePipSeekStepSec(this.cfg.doubleTapSeekSec)) + 's 快退与快进按钮（步长跟随手势双击设置）',
                   isOn: this.cfg.inAppPipShowSeekBtns,
+                  entered: this.entered,
+                  cardDelay: 0,
                   onChanged: (v: boolean) => {
                     this.save((c: AppSettings) => { c.inAppPipShowSeekBtns = v; });
                   }
@@ -1789,9 +1855,12 @@ export struct SettingsPlayerPage {
                   .id('pip_ctrl_toggle_seek')
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.forward_end_fill'),
                   title: '上一集 / 下一集按钮',
                   subtitle: '在小窗内切换播放列表、分 P、合集/番剧或推荐连播',
                   isOn: this.cfg.inAppPipShowEpisodeBtns,
+                  entered: this.entered,
+                  cardDelay: 0,
                   onChanged: (v: boolean) => {
                     this.save((c: AppSettings) => { c.inAppPipShowEpisodeBtns = v; });
                   }
@@ -1799,9 +1868,12 @@ export struct SettingsPlayerPage {
                   .id('pip_ctrl_toggle_episode')
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.clock'),
                   title: '底部时间与集数信息',
                   subtitle: '在底部细进度条上方显示当前时间、总时长与分 P / 集数',
                   isOn: this.cfg.inAppPipShowTimeInfo,
+                  entered: this.entered,
+                  cardDelay: 0,
                   onChanged: (v: boolean) => {
                     this.save((c: AppSettings) => { c.inAppPipShowTimeInfo = v; });
                   }
@@ -1964,10 +2036,13 @@ export struct SettingsPlayerPage {
 
               Column() {
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.rectangle_portrait'),
                   title: 'Story 竖屏连刷同步启用',
                   subtitle: '开启后在 Story 上下滑连刷页对当前活跃 SDR 视频同步应用所选全彩方案',
                   isOn: this.cfg.sdrFullColorStory,
                   disabled: normalizeSdrFullColorMode(this.cfg.sdrFullColorMode) === SDR_FULL_COLOR_OFF,
+                  entered: this.entered,
+                  cardDelay: 0,
                   onChanged: (v: boolean) => {
                     this.save((c: AppSettings) => { c.sdrFullColorStory = v; });
                   }
@@ -1975,10 +2050,13 @@ export struct SettingsPlayerPage {
                   .id('sdr_color_story_toggle')
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.smal_window_playback'),
                   title: '应用内悬浮小窗同步启用',
                   subtitle: '开启后切入应用内悬浮小窗时保持所选全彩增强（关闭可降低小窗功耗）',
                   isOn: this.cfg.sdrFullColorPip,
                   disabled: normalizeSdrFullColorMode(this.cfg.sdrFullColorMode) === SDR_FULL_COLOR_OFF,
+                  entered: this.entered,
+                  cardDelay: 0,
                   onChanged: (v: boolean) => {
                     this.save((c: AppSettings) => { c.sdrFullColorPip = v; });
                   }
@@ -2203,6 +2281,13 @@ export struct SettingsPlayerPage {
 
             ForEach(DIRECT_TRAFFIC_PROBE_NODES, (node: DirectTrafficProbeNode) => {
               Row({ space: 8 }) {
+                VividSpinIcon({
+                  symbol: cdnNodeIcon(node.id),
+                  entered: this.entered,
+                  cardDelay: 0,
+                  glyphSize: 20,
+                  slotSize: 22
+                })
                 Column({ space: 2 }) {
                   Text(node.label)
                     .fontSize(12.5)
@@ -2231,6 +2316,7 @@ export struct SettingsPlayerPage {
               .padding({ left: 10, right: 10, top: 7, bottom: 7 })
               .borderRadius(10)
               .backgroundColor(Tokens.surface2)
+              .alignItems(VerticalAlign.Center)
             }, (node: DirectTrafficProbeNode) => node.id + '_' + (this.dtTesting ? '1' : '0') + '_' + (this.dtResults[node.id]?.statusText ?? ''))
           }
           .width('100%')
@@ -2309,6 +2395,13 @@ export struct SettingsPlayerPage {
 
           ForEach(CDN_PRESET_NODES, (node: CdnNodeSpec) => {
             Row({ space: 10 }) {
+              VividSpinIcon({
+                symbol: cdnNodeIcon(node.id),
+                entered: this.entered,
+                cardDelay: 0,
+                glyphSize: 20,
+                slotSize: 22
+              })
               Column({ space: 2 }) {
                 Text(node.label)
                   .fontSize(Tokens.fsBody)
@@ -2349,6 +2442,7 @@ export struct SettingsPlayerPage {
             .padding({ left: 12, right: 12, top: 10, bottom: 10 })
             .borderRadius(Tokens.rMd)
             .backgroundColor(this.cfg.cdnNode === node.id ? Tokens.accentSoft : Tokens.surface2)
+            .alignItems(VerticalAlign.Center)
             .onClick(() => {
               Haptics.tick();
               this.save((c: AppSettings) => { c.cdnNode = node.id; });
@@ -2383,11 +2477,20 @@ export struct SettingsPlayerPage {
           Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
           // 1. 播放行为
-            SettingsGroupTitle({ label: '播放行为' })
+            SettingsGroupTitle({
+              label: '播放行为',
+              entered: this.entered,
+              distanceVp: this.cardDist('g_behavior', 0)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_behavior', n); })
+
             Column() {
               SettingsToggleRow({
+                icon: $r('sys.symbol.headphones'),
                 title: '后台播放',
                 isOn: this.cfg.bgPlay,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_behavior', 40),
                 onChanged: (v: boolean) => {
                   this.save((c: AppSettings) => { c.bgPlay = v; });
                   AvPlayerController.syncBackgroundPlaySetting();
@@ -2395,21 +2498,27 @@ export struct SettingsPlayerPage {
               })
               SettingsDivider()
               SettingsToggleRow({
+                icon: $r('sys.symbol.play_arrow_triangle_2_circlepath'),
                 title: '切回前台自动续播',
                 subtitle: this.cfg.bgPlay
                   ? '已开启后台播放；关闭后台播放后，退后台自动暂停、切回前台自动续播'
                   : '未开启后台播放时，切后台自动暂停，切回前台自动恢复播放',
                 isOn: this.cfg.autoResumeOnForeground,
                 disabled: this.cfg.bgPlay,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_behavior', 40),
                 onChanged: (v: boolean) => {
                   this.save((c: AppSettings) => { c.autoResumeOnForeground = v; });
                 }
               })
               SettingsDivider()
               SettingsToggleRow({
+                icon: $r('sys.symbol.dual_view_PIP'),
                 title: '退至后台自动开启系统画中画',
                 subtitle: '视频播放中（含应用内悬浮小窗）切回桌面或切换应用时自动拉起系统画中画浮窗（需在系统「设置 → 系统 → 智慧多窗 → 自动启动画中画」中允许）',
                 isOn: this.cfg.autoSystemPipOnBackground,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_behavior', 40),
                 onChanged: (v: boolean) => {
                   this.save((c: AppSettings) => { c.autoSystemPipOnBackground = v; });
                   if (!v) {
@@ -2419,129 +2528,177 @@ export struct SettingsPlayerPage {
               })
               SettingsDivider()
               SettingsToggleRow({
+                icon: $r('sys.symbol.play_circle_fill'),
                 title: '进入视频页自动播放',
                 isOn: this.cfg.autoPlayOnEnter,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_behavior', 40),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoPlayOnEnter = v; }); }
               })
               if (!this.simpleSettingsMode) {
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.wifi'),
                   title: '仅 Wi-Fi 自动播放',
                   subtitle: '开启后蜂窝移动网络下进入视频页仅展示封面，手动点击再起播',
                   isOn: this.cfg.autoPlayWifiOnly,
                   disabled: !this.cfg.autoPlayOnEnter,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoPlayWifiOnly = v; }); }
                 })
               }
               SettingsDivider()
               SettingsLinkRow({
+                icon: $r('sys.symbol.gauge_with_dots_needle_33percent'),
                 title: '默认播放倍速',
                 subtitle: '进入视频页时默认应用的初始播放倍速',
                 valueText: this.cfg.defaultPlaybackSpeed + 'x',
                 showArrow: false,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_behavior', 40),
                 onTap: () => { this.openSheet('defSpeed'); }
               })
               SettingsDivider()
               SettingsToggleRow({
+                icon: $r('sys.symbol.rectangle_portrait_on_rectangle_portrait'),
                 title: '竖屏视频自动进 Story 连刷',
                 subtitle: this.cfg.storyAutoAllVideos
                   ? '已开启「所有视频默认进 Story 连刷」，横竖屏普通视频均直接进入'
                   : '打开竖屏视频自动进入上下滑沉浸连刷，关闭后保持普通播放页（平板/折叠展开态自动分栏）',
                 isOn: this.cfg.storyAutoVertical,
                 disabled: this.cfg.storyAutoAllVideos,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_behavior', 40),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.storyAutoVertical = v; }); }
               })
               SettingsDivider()
               SettingsToggleRow({
+                icon: $r('sys.symbol.play_round_rectangle_fill'),
                 title: '所有视频默认进 Story 连刷（不限比例）',
                 subtitle: '开启后点击普通视频无论横屏或竖屏比例均默认进入竖屏连刷 Story 模式；直播、番剧、离线缓存与点选「详情」不受影响',
                 isOn: this.cfg.storyAutoAllVideos,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_behavior', 40),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.storyAutoAllVideos = v; }); }
               })
               SettingsDivider()
               SettingsToggleRow({
+                icon: $r('sys.symbol.clock_arrow_2_circlepath'),
                 title: 'Story 快划上报观看进度',
                 subtitle: '开启后 1 秒内直接划过的竖屏视频也会上报 B 站进度以加强服务端去重，但会写入观看历史（默认关闭，仅本地强去重）',
                 isOn: this.cfg.storyReportQuickSwipe,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_behavior', 40),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.storyReportQuickSwipe = v; }); }
               })
               SettingsDivider()
               SettingsLinkRow({
+                icon: $r('sys.symbol.hand_raised_fingers_spread'),
                 title: 'Story 双指长按切换沉浸',
                 subtitle: '前往「手势操控」开启双指长按切换纯净沉浸，或按需隐藏右上角眼睛按钮',
                 valueText: this.storyImmersiveTriggerSummary(),
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_behavior', 40),
                 onTap: () => {
                   this.stack.pushPathByName('settings_gesture', makeSettingsAnchorParam('story_gesture'));
                 }
               })
               SettingsDivider()
               SettingsToggleRow({
+                icon: $r('sys.symbol.exclamationmark_triangle'),
                 title: '流量播放提醒',
                 subtitle: '移动数据下打开视频先确认再加载，不自动预载',
                 isOn: this.cfg.cellularWarn,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_behavior', 40),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.cellularWarn = v; }); }
               })
               if (!this.simpleSettingsMode) {
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.doc_plaintext'),
                   title: '省流量阅读模式',
                   subtitle: '移动数据下进入视频页不加载视频与弹幕，评论、字幕、AI总结可正常浏览',
                   isOn: this.cfg.dataSaverReadMode,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.dataSaverReadMode = v; }); }
                 })
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.repeat'),
                   title: '播完循环模式',
                   subtitle: '播完暂停 / 单集循环 / 顺序 / 倒序 / 随机',
                   valueText: optLabel(LOOP_MODE_OPTS, this.cfg.playLoopMode),
                   showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
                   onTap: () => { this.openSheet('loopMode'); }
                 })
               }
               SettingsDivider()
               SettingsToggleRow({
+                icon: $r('sys.symbol.forward_end_fill'),
                 title: '播完自动连播',
                 subtitle: '视频结束后自动播放下一个相关推荐',
                 isOn: this.cfg.autoPlayNext,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_behavior', 40),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoPlayNext = v; }); }
               })
               if (!this.simpleSettingsMode) {
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.arrow_counterclockwise'),
                   title: '切换视频重置倍速为 1.0x',
                   subtitle: '切换新视频自动恢复原速',
                   isOn: this.cfg.speedResetPerVideo,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.speedResetPerVideo = v; }); }
                 })
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.fast_forward'),
                   title: '自动跳过番剧片头/片尾',
                   subtitle: '搭配空降助手在番剧与正片中自动略过 OP / ED',
                   isOn: this.cfg.skipBangumiOpEd,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.skipBangumiOpEd = v; }); }
                 })
               } else {
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.adapt_window_width'),
                   title: '播放进度条显示',
                   subtitle: '可隐藏底部常驻细进度线，或观看与唤出控制栏时一并隐藏播放进度条',
                   valueText: this.progressBarModeValueText(),
                   showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
                   onTap: () => { this.openSheet('progressBarMode'); }
                 })
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.clock'),
                   title: '全屏显示时间与状态',
                   subtitle: '可选仅唤出控制栏或全屏常驻，自由组合系统时间、电量与网络状态（默认关闭）',
                   valueText: this.fullscreenClockModeValueText(),
                   showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
                   onTap: () => { this.openSheet('fullscreenClockMode'); }
                 })
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.slider_horizontal_2'),
                   title: '播放界面控件位置自定义',
                   subtitle: '自由拖拽调节横屏顶栏距顶、底栏、锁屏键、状态胶囊与按钮栏位（含贴顶紧凑预设）',
                   valueText: playerLayoutSummaryText(this.cfg.playerLayout, this.cfg.playerControlBarStyle),
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
                   onTap: () => {
                     this.stack.pushPathByName('settings_player_layout', null);
                   }
@@ -2549,10 +2706,13 @@ export struct SettingsPlayerPage {
                 .id('settings_player_layout_entry_simple')
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.hand_thumbsup'),
                   title: '详情页三连互动栏',
                   subtitle: '自定义点赞 / 投币 / 收藏 / 三连 / 转发 / 稍后再看的显示项、排序、间距与三连防误触',
                   valueText: playerActionBarSummaryText(this.cfg.playerActionBar),
                   showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
                   onTap: () => {
                     this.actionBarSheetOpen = true;
                   }
@@ -2560,28 +2720,37 @@ export struct SettingsPlayerPage {
                 .id('settings_action_bar_entry_simple')
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.AI_subtitles'),
                   title: '播放控件显示 AI 字幕按钮',
                   subtitle: '默认在竖屏半屏与全屏直接展示 AI 字幕控件按钮，可按需切至仅全屏/仅可用时/隐藏',
                   valueText: subtitleCtrlBtnModeShortLabel(this.cfg.playerSubtitleBtnMode),
                   showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
                   onTap: () => { this.openSheet('subtitleBtnMode'); }
                 })
                 .id('settings_player_subtitle_btn_mode_simple')
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.hand_tap'),
                   title: 'AI 字幕按钮点击方式',
                   subtitle: '默认单击直接一键开关字幕（长按选轨与样式），也可切回单击打开面板',
                   valueText: subtitleCtrlBtnTapModeShortLabel(this.cfg.playerSubtitleBtnTapMode),
                   showArrow: false,
                   disabled: normalizeSubtitleBtnMode(this.cfg.playerSubtitleBtnMode) === 'off',
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
                   onTap: () => { this.openSheet('subtitleBtnTapMode'); }
                 })
                 .id('settings_player_subtitle_btn_tap_simple')
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.pause_circle'),
                   title: '暂停时显示中央暂停图标',
                   subtitle: '默认在画面中央显示暂停/播放图标；关闭后暂停画面中央保持无遮挡（普通播放页与 Story 竖屏同步生效）',
                   isOn: this.cfg.centerPlayBtn,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.centerPlayBtn = v; }); }
                 })
               }
@@ -2594,7 +2763,19 @@ export struct SettingsPlayerPage {
               this.highlightAnchor === 'behavior' || (this.simpleSettingsMode && this.highlightAnchor === 'action_bar')
             ))
             .clip(true)
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_behavior', 40), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('c_behavior', 40), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
             .onAreaChange((_o: Area, n: Area) => {
+              this.wave.record('c_behavior', n);
               this.recordAnchor('behavior', n);
               if (this.simpleSettingsMode) {
                 this.recordAnchor('action_bar', n);
@@ -2603,93 +2784,135 @@ export struct SettingsPlayerPage {
 
             if (!this.simpleSettingsMode) {
               // 2. 画面、全屏与详情页
-              SettingsGroupTitle({ label: '画面与全屏' })
+              SettingsGroupTitle({
+                label: '画面与全屏',
+                entered: this.entered,
+                distanceVp: this.cardDist('g_screen', 200)
+              })
+                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_screen', n); })
+
               Column() {
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
                   title: '进入视频页自动全屏',
                   isOn: this.cfg.autoFullscreenOnEnter,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_screen', 240),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoFullscreenOnEnter = v; }); }
                 })
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.rectangle_portrait_rotate'),
                   title: '默认全屏方向',
                   valueText: optLabel(FS_ORIENT_OPTS, this.cfg.fullscreenOrientation),
                   showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_screen', 240),
                   onTap: () => { this.openSheet('fsOrient'); }
                 })
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.a_360_rotation'),
                   title: '横屏视频旋转自动全屏',
                   subtitle: '播放横屏视频时，设备横置自动全屏，竖置自动退出全屏返回详情/评论区',
                   isOn: this.cfg.autoRotatePlayer,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_screen', 240),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoRotatePlayer = v; }); }
                 })
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.lock_open'),
                   title: '忽略系统旋转锁定（重力感应）',
                   subtitle: '系统锁定竖屏时，仍通过重力感应随手机横竖旋转自动切换全屏',
                   isOn: this.cfg.autoRotateIgnoreSysLock,
                   disabled: !this.cfg.autoRotatePlayer,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_screen', 240),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoRotateIgnoreSysLock = v; }); }
                 })
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.full_screen_tv'),
                   title: '大屏 / 折叠屏展开态也旋转自动全屏',
                   subtitle: '关闭保留平板与折叠屏展开态横屏左右分栏效果；开启后横置自动全屏、竖置退出全屏',
                   isOn: this.cfg.autoRotateLargeScreenFullscreen,
                   disabled: !this.cfg.autoRotatePlayer,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_screen', 240),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoRotateLargeScreenFullscreen = v; }); }
                 })
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.ellipsis_message'),
                   title: '旋转退出全屏自动切至评论区',
                   subtitle: '开启后旋转竖屏退出全屏直接切至评论区，关闭则保留退出前所在详情页签',
                   isOn: this.cfg.autoRotateReturnComments,
                   disabled: !this.cfg.autoRotatePlayer,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_screen', 240),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoRotateReturnComments = v; }); }
                 })
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.arrow_down_right_and_arrow_up_left'),
                   title: '全屏播完自动退出全屏',
                   isOn: this.cfg.exitFullscreenOnComplete,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_screen', 240),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.exitFullscreenOnComplete = v; }); }
                 })
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.lock_fill'),
                   title: '全屏显示锁屏按钮',
                   subtitle: '全屏状态下显示防误触锁定按钮',
                   isOn: this.cfg.showFullscreenLockBtn,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_screen', 240),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.showFullscreenLockBtn = v; }); }
                 })
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.rectangle_split_2x1'),
                   title: '全屏右侧也显示锁屏按钮',
                   subtitle: '全屏时在屏幕左右两侧同时展示防误触锁屏键，方便单手操作',
                   isOn: this.cfg.fullscreenRightLock,
                   disabled: !this.cfg.showFullscreenLockBtn,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_screen', 240),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.fullscreenRightLock = v; }); }
                 })
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.clock'),
                   title: '全屏显示时间与状态',
                   subtitle: '可选仅唤出控制栏或全屏常驻，自由组合系统时间、电量与网络状态（默认关闭保持原界面）',
                   valueText: this.fullscreenClockModeValueText(),
                   showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_screen', 240),
                   onTap: () => { this.openSheet('fullscreenClockMode'); }
                 })
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.uiwindow_split_2x1_fill'),
                   title: '视频控制栏布局',
                   subtitle: '选择简洁顶栏（长标题+收纳进更多）或经典原样式',
                   valueText: this.cfg.playerControlBarStyle === 'classic' ? '经典顶栏' : '简洁顶栏',
                   showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_screen', 240),
                   onTap: () => { this.openSheet('ctrlBarStyle'); }
                 })
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.slider_horizontal_2'),
                   title: '播放界面控件位置自定义',
                   subtitle: '自由拖拽调节顶栏距顶（可上移贴顶）、底栏、锁屏键、状态浮标与各按钮顶/底分配',
                   valueText: playerLayoutSummaryText(this.cfg.playerLayout, this.cfg.playerControlBarStyle),
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_screen', 240),
                   onTap: () => {
                     this.stack.pushPathByName('settings_player_layout', null);
                   }
@@ -2697,49 +2920,65 @@ export struct SettingsPlayerPage {
                 .id('settings_player_layout_entry')
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.AI_subtitles'),
                   title: '播放控件显示 AI 字幕按钮',
                   subtitle: '默认在竖屏半屏、全屏与宽屏均展示 AI 字幕控件按钮，支持按需改至仅全屏/仅可用时/隐藏',
                   valueText: subtitleCtrlBtnModeShortLabel(this.cfg.playerSubtitleBtnMode),
                   showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_screen', 240),
                   onTap: () => { this.openSheet('subtitleBtnMode'); }
                 })
                 .id('settings_player_subtitle_btn_mode')
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.hand_tap'),
                   title: 'AI 字幕按钮点击方式',
                   subtitle: '默认单击直接一键开关当前视频字幕，长按弹出选轨与样式面板；可切回单击打开面板',
                   valueText: subtitleCtrlBtnTapModeShortLabel(this.cfg.playerSubtitleBtnTapMode),
                   showArrow: false,
                   disabled: normalizeSubtitleBtnMode(this.cfg.playerSubtitleBtnMode) === 'off',
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_screen', 240),
                   onTap: () => { this.openSheet('subtitleBtnTapMode'); }
                 })
                 .id('settings_player_subtitle_btn_tap')
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.AI_text_tv'),
                   title: 'AI 字幕位置与样式自定义',
                   subtitle: '前往「弹幕与字幕」调节横屏距底位置、字号、颜色、底框、描边与风格预设',
                   valueText: subtitleStyleSummaryText(this.cfg),
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_screen', 240),
                   onTap: () => {
                     this.stack.pushPathByName('settings_danmaku', makeSettingsAnchorParam('subtitle'));
                   }
                 })
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.pause_circle'),
                   title: '暂停时显示中央暂停图标',
                   subtitle: '暂停时在画面中央显示大播放图标（普通播放页与 Story 竖屏同步生效）；关闭后画面中央保持无遮挡',
                   isOn: this.cfg.centerPlayBtn,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_screen', 240),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.centerPlayBtn = v; }); }
                 })
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.adapt_window_width'),
                   title: '播放进度条显示',
                   subtitle: '可隐藏底部常驻细进度线，或观看与唤出控制栏时一并隐藏播放进度条',
                   valueText: this.progressBarModeValueText(),
                   showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_screen', 240),
                   onTap: () => { this.openSheet('progressBarMode'); }
                 })
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.align_bottom'),
                   title: '竖屏全屏进度条位置',
                   subtitle: this.cfg.hidePlayerProgressBar || !this.cfg.hiddenBottomProgress
                     ? '仅在「常显底部细条」模式下生效'
@@ -2747,10 +2986,13 @@ export struct SettingsPlayerPage {
                   valueText: this.cfg.portraitFsProgressPos === 'safe' ? '避让安全区' : '贴紧最底边',
                   showArrow: false,
                   disabled: this.cfg.hidePlayerProgressBar || !this.cfg.hiddenBottomProgress,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_screen', 240),
                   onTap: () => { this.openSheet('portraitFsProgressPos'); }
                 })
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.waveform'),
                   title: '高能进度条曲线',
                   subtitle: this.cfg.hidePlayerProgressBar
                     ? '当前已完全隐藏播放进度条，恢复进度条后高能曲线生效'
@@ -2758,38 +3000,52 @@ export struct SettingsPlayerPage {
                   valueText: this.cfg.hidePlayerProgressBar
                     ? '已随进度条隐藏'
                     : (this.cfg.danmakuHighEnergyMode === 'off' ? '已关闭' : '已开启'),
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_screen', 240),
                   onTap: () => {
                     this.stack.pushPathByName('settings_danmaku', makeSettingsAnchorParam('dm_display'));
                   }
                 })
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.timer'),
                   title: '延长播放控件显示时间',
                   subtitle: '控制条自动隐藏时间由 3.6 秒延长至 12 秒，从容点按',
                   isOn: this.cfg.extendControlsDuration,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_screen', 240),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.extendControlsDuration = v; }); }
                 })
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.aspectratio'),
                   title: '横屏视频默认画面比例',
                   subtitle: '横屏及方形视频默认显示比例（适应 / 填充 / 拉伸 / 16:9 / 4:3 / 1:1）',
                   valueText: optLabel(ASPECT_MODE_OPTS, this.cfg.landscapeAspectRatio),
                   showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_screen', 240),
                   onTap: () => { this.openSheet('aspectLandscape'); }
                 })
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.rectangle_portrait'),
                   title: '竖屏视频默认画面比例',
                   subtitle: '竖屏视频默认显示比例（普通播放页与 Story 竖屏连刷独立生效）',
                   valueText: optLabel(ASPECT_MODE_OPTS, this.cfg.portraitAspectRatio),
                   showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_screen', 240),
                   onTap: () => { this.openSheet('aspectPortrait'); }
                 })
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.lock_shield'),
                   title: '锁定画面比例',
                   subtitle: '开启后在播放页切换「画面比例」将按横/竖屏分别记住并沿用；关闭时新视频仍按上方默认比例开始',
                   isOn: this.cfg.lockAspectRatio,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_screen', 240),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.lockAspectRatio = v; }); }
                 })
               }
@@ -2798,39 +3054,71 @@ export struct SettingsPlayerPage {
               .backgroundColor(Mat.cardBg(this.hdsOn))
               .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'screen_panel'))
               .clip(true)
-              .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('screen_panel', n); })
+              .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomOpacityAnimByDist(this.cardDist('c_screen', 240), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .scale({
+                x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+              })
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomTransformAnimByDist(this.cardDist('c_screen', 240), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .onAreaChange((_o: Area, n: Area) => {
+                this.wave.record('c_screen', n);
+                this.recordAnchor('screen_panel', n);
+              })
 
-              SettingsGroupTitle({ label: '详情页与信息面板' })
+              SettingsGroupTitle({
+                label: '详情页与信息面板',
+                entered: this.entered,
+                distanceVp: this.cardDist('g_panel', 360)
+              })
+                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_panel', n); })
+
               Column() {
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.doc_text'),
                   title: '进入视频页默认页面',
                   subtitle: '打开视频详情页时停留的标签页（简介 / 评论 / 推荐 / AI总结）',
                   valueText: optLabel(DEFAULT_TAB_OPTS, this.cfg.defaultVideoTab),
                   showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_panel', 400),
                   onTap: () => { this.openSheet('defaultTab'); }
                 })
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.list_bullet'),
                   title: '信息面板标签页',
                   subtitle: '评论 / 推荐 / AI总结 的显示与顺序（简介常驻首位，与 AI 总结总开关双向联动）',
                   valueText: this.panelTabsSummaryText(),
                   showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_panel', 400),
                   onTap: () => { this.openSheet('panelTabs'); }
                 })
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.hand_thumbsup'),
                   title: '详情页三连互动栏',
                   subtitle: '自定义点赞 / 投币 / 收藏 / 三连 / 转发 / 稍后再看的显示项、顺序、间距与独立三连长按防误触',
                   valueText: playerActionBarSummaryText(this.cfg.playerActionBar),
                   showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_panel', 400),
                   onTap: () => { this.actionBarSheetOpen = true; }
                 })
                   .id('settings_action_bar_row')
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.uiwindow_split_1x2'),
                   title: '大屏 / 折叠屏下方双栏布局',
                   subtitle: '展开屏或宽视口下视频区下方采用双栏：左简介与推荐、右评论区（默认关闭，单屏窄视口与横屏左右分栏不受影响）',
                   isOn: this.cfg.playerBottomDualColumn,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_panel', 400),
                   onChanged: (v: boolean) => {
                     this.save((c: AppSettings) => { c.playerBottomDualColumn = v; });
                     Toast.ok(v ? '已开启大屏/折叠屏下方双栏布局' : '已恢复单栏标签切换布局');
@@ -2838,15 +3126,19 @@ export struct SettingsPlayerPage {
                 })
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.rectangle_split_2x1'),
                   title: '大屏分栏视频区比例',
                   subtitle: '三折叠展开态与平板左右分栏时视频与评论区宽度占比（播放页也可直接按住分栏手柄左右拖动，双击重置）',
                   valueText: this.wideSplitRatioSummaryText(),
                   showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_panel', 400),
                   onTap: () => { this.openSheet('wideSplitRatio'); }
                 })
                   .id('settings_wide_split_ratio_row')
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.sun_max'),
                   title: '播放页光感与高级视觉',
                   subtitle: '播放画面控制按钮样式、信息区沉浸光感与发弹幕界面玻璃材质已统一收纳至「高级视觉与光感」',
                   valueText: (this.cfg.playerControlsImmersive && this.cfg.playerPanelImmersive && this.cfg.danmakuComposeImmersive)
@@ -2858,27 +3150,38 @@ export struct SettingsPlayerPage {
                         : (this.cfg.playerPanelImmersive
                           ? '信息区光感'
                           : (this.cfg.danmakuComposeImmersive ? '发弹幕玻璃' : '原始黑色模糊')))),
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_panel', 400),
                   onTap: () => {
                     this.stack.pushPathByName('settings_advanced_visual', null);
                   }
                 })
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.doc_plaintext'),
                   title: '默认展开视频简介',
                   isOn: this.cfg.defaultExpandDesc,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_panel', 400),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.defaultExpandDesc = v; }); }
                 })
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.square_grid_2x2'),
                   title: '视频页显示相关推荐',
                   subtitle: '关闭后隐藏简介页底部的相关视频列表，专注当前内容',
                   isOn: this.cfg.showRelatedVideos,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_panel', 400),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.showRelatedVideos = v; }); }
                 })
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.person_2'),
                   title: '显示同时在看人数',
                   isOn: this.cfg.showOnlineWatching,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_panel', 400),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.showOnlineWatching = v; }); }
                 })
               }
@@ -2890,20 +3193,41 @@ export struct SettingsPlayerPage {
                 this.highlightAnchor === 'panel_tabs' || this.highlightAnchor === 'action_bar'
               ))
               .clip(true)
+              .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomOpacityAnimByDist(this.cardDist('c_panel', 400), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .scale({
+                x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+              })
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomTransformAnimByDist(this.cardDist('c_panel', 400), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
               .onAreaChange((_o: Area, n: Area) => {
+                this.wave.record('c_panel', n);
                 this.recordAnchor('panel_tabs', n);
                 this.recordAnchor('action_bar', n);
               })
             }
 
             // 3. 窗口与接续（简洁模式下保留「返回自动小窗」）
-            SettingsGroupTitle({ label: this.simpleSettingsMode ? '小窗' : '窗口与接续' })
+            SettingsGroupTitle({
+              label: this.simpleSettingsMode ? '小窗' : '窗口与接续',
+              entered: this.entered,
+              distanceVp: this.cardDist('g_pip', 520)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_pip', n); })
+
             Column() {
               if (!this.simpleSettingsMode) {
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.smal_window_playback'),
                   title: '启用应用内悬浮小窗',
                   subtitle: '在播放页与直播间提供可拖曳缩放的应用内小窗入口',
                   isOn: this.cfg.inAppPipEnabled,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_pip', 560),
                   onChanged: (v: boolean) => {
                     this.save((c: AppSettings) => {
                       c.inAppPipEnabled = v;
@@ -2916,12 +3240,15 @@ export struct SettingsPlayerPage {
                 SettingsDivider()
               }
               SettingsToggleRow({
+                icon: $r('sys.symbol.rectangle_on_rectangle'),
                 title: '返回自动小窗',
                 subtitle: (!this.simpleSettingsMode && !this.cfg.inAppPipEnabled)
                   ? '需先开启上方「启用应用内悬浮小窗」'
                   : '播放中返回时自动切入应用内悬浮小窗',
                 isOn: this.cfg.inAppPipEnabled && this.cfg.autoPip,
                 disabled: !this.simpleSettingsMode && !this.cfg.inAppPipEnabled,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_pip', 560),
                 onChanged: (v: boolean) => {
                   this.save((c: AppSettings) => {
                     c.autoPip = v;
@@ -2933,6 +3260,7 @@ export struct SettingsPlayerPage {
               })
               SettingsDivider()
               SettingsLinkRow({
+                icon: $r('sys.symbol.play_round_rectangle'),
                 title: '小窗播控按钮',
                 subtitle: (!this.simpleSettingsMode && !this.cfg.inAppPipEnabled)
                   ? '需先开启上方「启用应用内悬浮小窗」'
@@ -2940,6 +3268,8 @@ export struct SettingsPlayerPage {
                 valueText: this.pipControlsValueText(),
                 showArrow: false,
                 disabled: !this.simpleSettingsMode && !this.cfg.inAppPipEnabled,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_pip', 560),
                 onTap: () => {
                   if (!this.cfg.inAppPipEnabled) {
                     this.save((c: AppSettings) => { c.inAppPipEnabled = true; });
@@ -2951,9 +3281,12 @@ export struct SettingsPlayerPage {
               if (!this.simpleSettingsMode) {
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.Interconnection_ic_multiscreen_collaboration'),
                   title: '应用接续',
                   subtitle: '跨设备接续播放（手机 / 平板流转），接续后从断点续播',
                   isOn: this.cfg.appContinueOn,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_pip', 560),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.appContinueOn = v; }); }
                 })
               }
@@ -2963,34 +3296,63 @@ export struct SettingsPlayerPage {
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'window_pip'))
             .clip(true)
-            .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('window_pip', n); })
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_pip', 560), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('c_pip', 560), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .onAreaChange((_o: Area, n: Area) => {
+              this.wave.record('c_pip', n);
+              this.recordAnchor('window_pip', n);
+            })
 
             // 4. 画质
-            SettingsGroupTitle({ label: '画质' })
+            SettingsGroupTitle({
+              label: '画质',
+              entered: this.entered,
+              distanceVp: this.cardDist('g_quality', 680)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_quality', n); })
+
             Column() {
               if (!this.simpleSettingsMode) {
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.bolt_fill'),
                   title: '极速首帧预热（推荐）',
                   subtitle: '点击视频即预热目标画质首分片，开播直接呈现清晰原画，避免低清切高清模糊与卡顿',
                   isOn: this.cfg.smartFastStart,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_quality', 720),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.smartFastStart = v; }); }
                 })
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.hdr'),
                   title: 'HDR 高动态范围播放（含 HDR Vivid）',
                   subtitle: SafeArea.getSupportedHdrFormatLabels().length > 0
                     ? ('原生 AVPlayer 内核支持 HDR Vivid / HDR10 / HLG；当前屏幕支持 ' + SafeArea.getSupportedHdrFormatLabels().join(' / ') + '，Wi-Fi 4K 及以上优先 HDR 真彩并开启广色域与峰值提亮（杜比视界优先降级 HDR 真彩，无轨时降级 4K SDR）')
                     : '原生 AVPlayer 内核支持 HDR Vivid / HDR10 / HLG；当前屏幕未检测到硬件 HDR，开启时仍可手动选择 HDR 真彩并由系统映射为 SDR（杜比视界优先降级 HDR 真彩，无轨时降级 4K SDR）',
                   isOn: this.cfg.hdrPlayEnabled,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_quality', 720),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.hdrPlayEnabled = v; }); }
                 })
                 SettingsDivider()
               }
               SettingsLinkRow({
+                icon: $r('sys.symbol.paintpalette'),
                 title: 'SDR 全彩视频增强（类全彩视频）',
                 subtitle: this.sdrFullColorRowSubtitle(),
                 valueText: this.sdrFullColorValueText(),
                 showArrow: false,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_quality', 720),
                 onTap: () => {
                   this.refreshSdrColorCapabilities();
                   this.openSheet('sdrFullColor');
@@ -2999,96 +3361,132 @@ export struct SettingsPlayerPage {
                 .id('settings_sdr_full_color_row')
               SettingsDivider()
               SettingsLinkRow({
+                icon: $r('sys.symbol.wifi'),
                 title: 'Wi-Fi 默认分辨率',
                 valueText: qualityShortName(this.cfg.wifiQuality),
                 showArrow: false,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_quality', 720),
                 onTap: () => { this.openSheet('wifiQn'); }
               })
               if (!this.simpleSettingsMode) {
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.hd_square_fill'),
                   title: '全屏独立默认分辨率',
                   subtitle: '横屏全屏播放时自动切换的清晰度',
                   valueText: this.cfg.fullscreenQuality > 0 ? qualityShortName(this.cfg.fullscreenQuality) : '跟随默认',
                   showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_quality', 720),
                   onTap: () => { this.openSheet('fsQn'); }
                 })
               }
               SettingsDivider()
               SettingsLinkRow({
+                icon: $r('sys.symbol.signal'),
                 title: '流量默认分辨率',
                 valueText: qualityShortName(this.cfg.cellularQuality),
                 showArrow: false,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_quality', 720),
                 onTap: () => { this.openSheet('cellQn'); }
               })
               if (!this.simpleSettingsMode) {
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.resolution_video'),
                   title: 'Story 模式分辨率',
                   subtitle: '竖屏连刷页起播与预取优先请求的清晰度档位',
                   valueText: this.cfg.storyQuality > 0 ? qualityShortName(this.cfg.storyQuality) : '跟随默认',
                   showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_quality', 720),
                   onTap: () => { this.openSheet('storyQn'); }
                 })
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.hi_waveform_2_square_fill'),
                   title: 'Wi-Fi 默认音质',
                   valueText: optLabel(AUDIO_QN_OPTS, String(this.cfg.wifiAudioQuality)),
                   showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_quality', 720),
                   onTap: () => { this.openSheet('wifiAudio'); }
                 })
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.waveform_headphones'),
                   title: '流量默认音质',
                   valueText: optLabel(AUDIO_QN_OPTS, String(this.cfg.cellularAudioQuality)),
                   showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_quality', 720),
                   onTap: () => { this.openSheet('cellAudio'); }
                 })
               }
               SettingsDivider()
               SettingsLinkRow({
+                icon: $r('sys.symbol.dot_radiowaves_left_and_right'),
                 title: '直播默认画质',
                 valueText: optLabel(LIVE_QN_OPTS, String(this.cfg.liveQuality)),
                 showArrow: false,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_quality', 720),
                 onTap: () => { this.openSheet('liveQn'); }
               })
               if (!this.simpleSettingsMode) {
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.efficient_video_format'),
                   title: '首选视频编码格式',
                   subtitle: '默认自动（4K / HDR 优先 HEVC 防卡顿，常规清晰度优先 AVC），也可手动指定',
                   valueText: optLabel(CODEC_OPTS, this.cfg.preferVideoCodec),
                   showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_quality', 720),
                   onTap: () => { this.openSheet('codec'); }
                 })
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.hourglass'),
                   title: '播放器预缓冲时长',
                   subtitle: '弱网可调大至 8–15 秒',
                   valueText: this.cfg.bufferDurationSec + ' 秒',
                   showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_quality', 720),
                   onTap: () => { this.openSheet('bufDur'); }
                 })
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.hd_plus_rectangle'),
                   title: '免登录1080P',
                   subtitle: '未登录时请求 1080P 试看清晰度（try_look），登录后走账号权限',
                   isOn: this.cfg.guest1080p,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_quality', 720),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.guest1080p = v; }); }
                 })
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.arrow_2_circlepath'),
                   title: '卡顿自动降清晰度',
                   subtitle: '连续卡顿时自动切换到更低的清晰度',
                   isOn: this.cfg.autoDowngradeStutter,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_quality', 720),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoDowngradeStutter = v; }); }
                 })
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.bolt_circle'),
                   title: '流畅优先',
                   subtitle: '低端设备自动优化：停用预抓帧、收紧缓冲、起播最高 720P',
                   valueText: optLabel(SMOOTH_OPTS, this.cfg.smoothPriority),
                   showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_quality', 720),
                   onTap: () => { this.openSheet('smooth'); }
                 })
               }
@@ -3098,31 +3496,60 @@ export struct SettingsPlayerPage {
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'quality'))
             .clip(true)
-            .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('quality', n); })
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_quality', 720), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('c_quality', 720), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .onAreaChange((_o: Area, n: Area) => {
+              this.wave.record('c_quality', n);
+              this.recordAnchor('quality', n);
+            })
 
             if (!this.simpleSettingsMode) {
               // 4. 引擎与线路
-              SettingsGroupTitle({ label: '引擎与线路' })
+              SettingsGroupTitle({
+                label: '引擎与线路',
+                entered: this.entered,
+                distanceVp: this.cardDist('g_engine', 840)
+              })
+                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_engine', n); })
+
               Column() {
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.gearshape'),
                   title: '播放引擎',
                   subtitle: '鸿蒙原生 AVPlayer 内核（支持 HDR Vivid / HDR10 / HLG 硬解，DASH 统一时钟 / 直链兼容 / 自动）',
                   valueText: optLabel(ENGINE_OPTS, this.cfg.playerEngine),
                   showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_engine', 880),
                   onTap: () => { this.openSheet('engine'); }
                 })
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.link'),
                   title: '播放线路',
                   valueText: optLabel(CDN_OPTS, this.cfg.cdnNode),
                   showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_engine', 880),
                   onTap: () => { this.openSheet('cdn'); }
                 })
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.bolt_2_fill'),
                   title: 'BTR 视频加载加速（多线程分片）',
                   subtitle: '开启后全清晰度启用多节点并发预取；Wi-Fi 下 4K / 高码率及倍速播放默认已自动开启轻量多节点加速',
                   isOn: this.cfg.btrEnabled,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_engine', 880),
                   onChanged: (v: boolean) => {
                     this.save((c: AppSettings) => { c.btrEnabled = v; });
                     if (v && this.cfg.playerEngine === 'direct_mp4') {
@@ -3133,39 +3560,54 @@ export struct SettingsPlayerPage {
                 if (this.cfg.btrEnabled) {
                   SettingsDivider()
                   SettingsLinkRow({
+                    icon: $r('sys.symbol.square_stack_3d'),
                     title: 'BTR 并发线程数',
                     subtitle: '控制同时并发拉取视频分片的连接数量（移动网络自动收敛防耗流）',
                     valueText: optLabel(BTR_THREAD_OPTS, String(this.cfg.btrThreads)),
                     showArrow: false,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_engine', 880),
                     onTap: () => { this.openSheet('btrThreads'); }
                   })
                   SettingsDivider()
                   SettingsLinkRow({
+                    icon: $r('sys.symbol.rectangle_split_3x1'),
                     title: 'BTR 分片大小',
                     subtitle: '单路并发请求的分块字节长度，越小响应越快、越大吞吐越高',
                     valueText: optLabel(BTR_CHUNK_OPTS, String(this.cfg.btrChunkSizeKb)),
                     showArrow: false,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_engine', 880),
                     onTap: () => { this.openSheet('btrChunk'); }
                   })
                   SettingsDivider()
                   SettingsToggleRow({
+                    icon: $r('sys.symbol.cloud_and_arrow_down'),
                     title: 'BTR 多节点并发调度',
                     subtitle: '将并发分片轮转分发至多个健康 CDN 镜像节点，规避单节点拥塞与限速',
                     isOn: this.cfg.btrMultiCdn,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_engine', 880),
                     onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.btrMultiCdn = v; }); }
                   })
                 }
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.music_note_radiowaves_left_and_right'),
                   title: '音频不跟随 CDN 设置',
                   isOn: this.cfg.audioIgnoreCdn,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_engine', 880),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.audioIgnoreCdn = v; }); }
                 })
                 SettingsDivider()
                 SettingsSplitToggleRow({
+                  icon: $r('sys.symbol.signal_5g'),
                   title: 'B站定向流量支持',
                   subtitle: this.directTrafficSubtitle(),
                   isOn: this.cfg.biliDirectTraffic,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_engine', 880),
                   onTap: () => {
                     this.refreshNetworkStatus();
                     this.openSheet('directTraffic');
@@ -3181,7 +3623,21 @@ export struct SettingsPlayerPage {
               .backgroundColor(Mat.cardBg(this.hdsOn))
               .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'engine_cdn'))
               .clip(true)
-              .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('engine_cdn', n); })
+              .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomOpacityAnimByDist(this.cardDist('c_engine', 880), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .scale({
+                x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+              })
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomTransformAnimByDist(this.cardDist('c_engine', 880), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .onAreaChange((_o: Area, n: Area) => {
+                this.wave.record('c_engine', n);
+                this.recordAnchor('engine_cdn', n);
+              })
             }
 
             if (this.simpleSettingsMode) {

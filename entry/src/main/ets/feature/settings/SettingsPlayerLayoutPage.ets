@@ -2,6 +2,7 @@ import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { FloatingBarSpec } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
+import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
@@ -60,6 +61,7 @@ import {
   SettingsHeader,
   SettingsLinkRow,
   SettingsToggleRow,
+  VividSpinIcon,
   settingsCardBorder
 } from './SettingsWidgets';
 
@@ -162,6 +164,7 @@ export struct SettingsPlayerLayoutPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('playbackRev') @Watch('onPlaybackRev') playbackRev: number = 0;
 
   @State private cfg: AppSettings = PrefsStore.settings();
@@ -169,7 +172,10 @@ export struct SettingsPlayerLayoutPage {
   @State private selectedZone: string = 'top'; // 'top' | 'bottom' | 'lock' | 'status' | 'sponsor'
   @State private canvasW: number = 340;
   @State private canvasH: number = 192;
+  @State private entered: boolean = true;
 
+  private wave: BloomWaveTracker = new BloomWaveTracker();
+  private enterTimer: number = -1;
   private lastPlaybackRev: number = -1;
   private dragStartVal: number = 0;
 
@@ -178,6 +184,48 @@ export struct SettingsPlayerLayoutPage {
     if (this.anchorId === 'slots' || this.anchorId === 'side' || this.anchorId === 'status' || this.anchorId === 'bars') {
       this.activeTab = this.anchorId;
     }
+    if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
+      this.wave.reset();
+      this.entered = false;
+      this.enterTimer = setTimeout(() => {
+        this.enterTimer = -1;
+        this.entered = true;
+      }, 36);
+    } else {
+      this.entered = true;
+    }
+  }
+
+  aboutToDisappear(): void {
+    if (this.enterTimer >= 0) {
+      clearTimeout(this.enterTimer);
+      this.enterTimer = -1;
+    }
+  }
+
+  private useBloom(): boolean {
+    return Motion.isFlagship(this.motionMode);
+  }
+
+  private cardDist(key: string, fallback: number): number {
+    return this.wave.distanceOf(key, fallback);
+  }
+
+  private cardDelayOf(key: string, fallback: number): number {
+    return Motion.bloomDelayByDistance(this.cardDist(key, fallback), Motion.BASE_DELAY_SECONDARY);
+  }
+
+  private presetIcon(pid: PlayerLayoutPresetId): Resource {
+    if (pid === 'compact_top') {
+      return $r('sys.symbol.adapt_window_height');
+    }
+    if (pid === 'one_hand') {
+      return $r('sys.symbol.hand');
+    }
+    if (pid === 'classic_top') {
+      return $r('sys.symbol.rectangle_split_2x1');
+    }
+    return $r('sys.symbol.square_grid_2x2');
   }
 
   private syncFromStore(): void {
@@ -294,6 +342,13 @@ export struct SettingsPlayerLayoutPage {
   previewInteractiveCanvas() {
     Column({ space: 8 }) {
       Row({ space: 6 }) {
+        VividSpinIcon({
+          symbol: $r('sys.symbol.TV_tv'),
+          entered: this.entered,
+          cardDelay: this.cardDelayOf('c_preview', 0),
+          glyphSize: 20,
+          slotSize: 22
+        })
         Text('横屏全屏实时预览')
           .fontSize(Tokens.fsCaption)
           .fontWeight(FontWeight.Bold)
@@ -724,6 +779,18 @@ export struct SettingsPlayerLayoutPage {
     .borderRadius(Tokens.rLg)
     .backgroundColor(Mat.cardBg(this.hdsOn))
     .border(settingsCardBorder(this.hdsOn, false))
+    .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+    .animation(this.useBloom() && this.entered
+      ? Motion.bloomOpacityAnimByDist(this.cardDist('c_preview', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+      : null)
+    .scale({
+      x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+      y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+    })
+    .animation(this.useBloom() && this.entered
+      ? Motion.bloomTransformAnimByDist(this.cardDist('c_preview', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+      : null)
+    .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_preview', n); })
   }
 
   @Builder
@@ -777,17 +844,24 @@ export struct SettingsPlayerLayoutPage {
   @Builder
   presetsGridCard() {
     Column({ space: 8 }) {
-      Text('快捷场景预设')
-        .fontSize(Tokens.fsCaption)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(Tokens.dim)
-        .width('100%')
-        .padding({ left: 2 })
+      SettingsGroupTitle({
+        label: '快捷场景预设',
+        entered: this.entered,
+        distanceVp: this.cardDist('g_presets', 160)
+      })
+        .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_presets', n); })
 
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
         ForEach(PRESET_IDS, (pid: PlayerLayoutPresetId) => {
           Column({ space: 3 }) {
-            Row({ space: 4 }) {
+            Row({ space: 6 }) {
+              VividSpinIcon({
+                symbol: this.presetIcon(pid),
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_preset_' + pid, 200),
+                glyphSize: 18,
+                slotSize: 20
+              })
               Text(buildPlayerLayoutPreset(pid).title)
                 .fontSize(13)
                 .fontWeight(detectPlayerLayoutPreset(this.layout(), this.cfg.playerControlBarStyle) === pid
@@ -803,6 +877,7 @@ export struct SettingsPlayerLayoutPage {
               }
             }
             .width('100%')
+            .alignItems(VerticalAlign.Center)
             Text(buildPlayerLayoutPreset(pid).desc)
               .fontSize(10.5)
               .fontColor(Tokens.dim2)
@@ -826,6 +901,18 @@ export struct SettingsPlayerLayoutPage {
           .onClick(() => {
             this.applyPreset(pid);
           })
+          .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+          .animation(this.useBloom() && this.entered
+            ? Motion.bloomOpacityAnimByDist(this.cardDist('c_preset_' + pid, 200), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+            : null)
+          .scale({
+            x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+            y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+          })
+          .animation(this.useBloom() && this.entered
+            ? Motion.bloomTransformAnimByDist(this.cardDist('c_preset_' + pid, 200), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+            : null)
+          .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_preset_' + pid, n); })
         }, (pid: PlayerLayoutPresetId) => 'plp_' + pid + '_' +
           (detectPlayerLayoutPreset(this.layout(), this.cfg.playerControlBarStyle) === pid ? '1' : '0'))
       }
@@ -844,22 +931,50 @@ export struct SettingsPlayerLayoutPage {
           this.previewInteractiveCanvas()
           this.presetsGridCard()
 
-          SlidingSegment({
-            options: SECTION_TABS,
-            selected: this.activeTab,
-            compact: true,
-            equalWidth: true,
-            onSelect: (id: string) => {
-              this.activeTab = id;
-            }
+          Row() {
+            SlidingSegment({
+              options: SECTION_TABS,
+              selected: this.activeTab,
+              compact: true,
+              equalWidth: true,
+              onSelect: (id: string) => {
+                this.activeTab = id;
+              }
+            })
+          }
+          .width('100%')
+          .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+          .animation(this.useBloom() && this.entered
+            ? Motion.bloomOpacityAnimByDist(this.cardDist('c_seg', 300), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+            : null)
+          .scale({
+            x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+            y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
           })
+          .animation(this.useBloom() && this.entered
+            ? Motion.bloomTransformAnimByDist(this.cardDist('c_seg', 300), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+            : null)
+          .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_seg', n); })
 
           if (this.activeTab === 'bars') {
-            SettingsGroupTitle({ label: '顶栏空间位置' })
+            SettingsGroupTitle({
+              label: '顶栏空间位置',
+              entered: this.entered,
+              distanceVp: this.cardDist('g_top_bar', 340)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_top_bar', n); })
+
             Column() {
               // 横屏全屏顶栏距顶（解决 #400 核心入口）
               Column({ space: 8 }) {
-                Row({ space: 8 }) {
+                Row({ space: 10 }) {
+                  VividSpinIcon({
+                    symbol: $r('sys.symbol.align_top'),
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_top_bar', 380),
+                    glyphSize: 20,
+                    slotSize: 22
+                  })
                   Column({ space: 2 }) {
                     Text('横屏顶栏距顶距离')
                       .fontSize(Tokens.fsBody)
@@ -916,7 +1031,14 @@ export struct SettingsPlayerLayoutPage {
 
               // 横屏顶栏左右内边距
               Column({ space: 6 }) {
-                Row() {
+                Row({ space: 10 }) {
+                  VividSpinIcon({
+                    symbol: $r('sys.symbol.adapt_window_width'),
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_top_bar', 380),
+                    glyphSize: 20,
+                    slotSize: 22
+                  })
                   Text('横屏顶栏左右边距')
                     .fontSize(Tokens.fsBody)
                     .fontWeight(FontWeight.Medium)
@@ -927,6 +1049,7 @@ export struct SettingsPlayerLayoutPage {
                     .fontColor(Tokens.accent)
                 }
                 .width('100%')
+                .alignItems(VerticalAlign.Center)
                 Text('向内缩可避让横屏挖孔摄像头，向外扩可让标题与按钮更贴近屏幕边缘')
                   .fontSize(11.5)
                   .fontColor(Tokens.dim2)
@@ -953,7 +1076,14 @@ export struct SettingsPlayerLayoutPage {
 
               // 竖屏全屏顶栏纵向微调
               Column({ space: 6 }) {
-                Row() {
+                Row({ space: 10 }) {
+                  VividSpinIcon({
+                    symbol: $r('sys.symbol.adapt_window_height'),
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_top_bar', 380),
+                    glyphSize: 20,
+                    slotSize: 22
+                  })
                   Text('竖屏全屏顶栏上下微调')
                     .fontSize(Tokens.fsBody)
                     .fontWeight(FontWeight.Medium)
@@ -964,6 +1094,7 @@ export struct SettingsPlayerLayoutPage {
                     .fontColor(Tokens.accent)
                 }
                 .width('100%')
+                .alignItems(VerticalAlign.Center)
                 Text('仅影响竖屏全屏状态（默认 0vp 精准对齐状态栏下沿，竖屏半屏不受影响）')
                   .fontSize(11.5)
                   .fontColor(Tokens.dim2)
@@ -989,11 +1120,36 @@ export struct SettingsPlayerLayoutPage {
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(settingsCardBorder(this.hdsOn, false))
             .clip(true)
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_top_bar', 380), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('c_top_bar', 380), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_top_bar', n); })
 
-            SettingsGroupTitle({ label: '底栏空间位置与排布' })
+            SettingsGroupTitle({
+              label: '底栏空间位置与排布',
+              entered: this.entered,
+              distanceVp: this.cardDist('g_bot_bar', 500)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_bot_bar', n); })
+
             Column() {
               Column({ space: 6 }) {
-                Row() {
+                Row({ space: 10 }) {
+                  VividSpinIcon({
+                    symbol: $r('sys.symbol.align_bottom'),
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_bot_bar', 540),
+                    glyphSize: 20,
+                    slotSize: 22
+                  })
                   Text('全屏底栏距底高度')
                     .fontSize(Tokens.fsBody)
                     .fontWeight(FontWeight.Medium)
@@ -1004,6 +1160,7 @@ export struct SettingsPlayerLayoutPage {
                     .fontColor(Tokens.accent)
                 }
                 .width('100%')
+                .alignItems(VerticalAlign.Center)
                 Text('增大可抬高底栏避免误触底部手势条，减小可贴近底边扩大视频视野（默认 14vp）')
                   .fontSize(11.5)
                   .fontColor(Tokens.dim2)
@@ -1029,7 +1186,14 @@ export struct SettingsPlayerLayoutPage {
               SettingsDivider()
 
               Column({ space: 6 }) {
-                Row({ space: 8 }) {
+                Row({ space: 10 }) {
+                  VividSpinIcon({
+                    symbol: $r('sys.symbol.arrow_left_arrow_right'),
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_bot_bar', 540),
+                    glyphSize: 20,
+                    slotSize: 22
+                  })
                   Column({ space: 2 }) {
                     Text('全屏底栏左右边距')
                       .fontSize(Tokens.fsBody)
@@ -1082,11 +1246,14 @@ export struct SettingsPlayerLayoutPage {
               SettingsDivider()
 
               SettingsChipSelectorRow({
+                icon: $r('sys.symbol.arrow_2_circlepath'),
                 title: '双行底栏上下排布顺序',
                 subtitle: '控制进度条与操作按钮行谁在上方（单手党可将进度条放最底边）',
                 options: BOTTOM_ORDER_OPTS,
                 selectedId: this.layout().fsBottomRowOrder,
                 idPrefix: 'pl_bot_order',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_bot_bar', 540),
                 onPick: (id: string) => {
                   this.selectedZone = 'bottom';
                   this.mutateLayout((l: PlayerControlLayoutConfig) => {
@@ -1098,11 +1265,14 @@ export struct SettingsPlayerLayoutPage {
               SettingsDivider()
 
               SettingsChipSelectorRow({
+                icon: $r('sys.symbol.slider_horizontal_2'),
                 title: '基础控制栏风格',
                 subtitle: '所有未单独定制的按钮均按此基础风格自动分布',
                 options: CTRL_STYLE_OPTS,
                 selectedId: this.cfg.playerControlBarStyle === 'classic' ? 'classic' : 'clean',
                 idPrefix: 'pl_ctrl_style',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_bot_bar', 540),
                 onPick: (id: string) => {
                   this.save((c: AppSettings) => {
                     c.playerControlBarStyle = id === 'classic' ? 'classic' : 'clean';
@@ -1115,48 +1285,78 @@ export struct SettingsPlayerLayoutPage {
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(settingsCardBorder(this.hdsOn, false))
             .clip(true)
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_bot_bar', 540), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('c_bot_bar', 540), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_bot_bar', n); })
           } else if (this.activeTab === 'slots') {
-            SettingsGroupTitle({ label: '全屏 / 宽屏按钮位置自由分配' })
+            SettingsGroupTitle({
+              label: '全屏 / 宽屏按钮位置自由分配',
+              entered: this.entered,
+              distanceVp: this.cardDist('g_slots', 340)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_slots', n); })
+
             Column() {
               SettingsChipSelectorRow({
+                icon: $r('sys.symbol.ellipsis_message_fill'),
                 title: '弹幕开关与样式设置',
                 subtitle: '选「底栏」将与发弹幕合并为一颗胶囊，选「顶栏」还原顶栏二合一按钮',
                 options: SLOT_4_OPTS,
                 selectedId: this.layout().danmakuCtrlPos,
                 idPrefix: 'pl_slot_dm',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_slots', 380),
                 onPick: (id: string) => {
                   this.mutateLayout((l: PlayerControlLayoutConfig) => { l.danmakuCtrlPos = id as ControlSlotPlacement; });
                 }
               })
               SettingsDivider()
               SettingsChipSelectorRow({
+                icon: $r('sys.symbol.hd_square_fill'),
                 title: '画质清晰度按钮',
                 subtitle: '选「收纳」仅在「更多」工具箱中切换画质',
                 options: SLOT_4_OPTS,
                 selectedId: this.layout().qualityBtnPos,
                 idPrefix: 'pl_slot_qn',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_slots', 380),
                 onPick: (id: string) => {
                   this.mutateLayout((l: PlayerControlLayoutConfig) => { l.qualityBtnPos = id as ControlSlotPlacement; });
                 }
               })
               SettingsDivider()
               SettingsChipSelectorRow({
+                icon: $r('sys.symbol.bolt_fill'),
                 title: '播放倍速按钮',
                 subtitle: '自由摆放在顶栏、底栏或收纳进「更多」',
                 options: SLOT_4_OPTS,
                 selectedId: this.layout().speedBtnPos,
                 idPrefix: 'pl_slot_sp',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_slots', 380),
                 onPick: (id: string) => {
                   this.mutateLayout((l: PlayerControlLayoutConfig) => { l.speedBtnPos = id as ControlSlotPlacement; });
                 }
               })
               SettingsDivider()
               SettingsChipSelectorRow({
+                icon: $r('sys.symbol.AI_subtitles'),
                 title: 'AI 字幕按钮栏位',
                 subtitle: '竖屏半屏与全屏同步生效；选顶栏或底栏时若此前隐藏将自动恢复显示',
                 options: SLOT_4_OPTS,
                 selectedId: this.layout().subtitleBtnPos,
                 idPrefix: 'pl_slot_sub',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_slots', 380),
                 onPick: (id: string) => {
                   const slot: ControlSlotPlacement = id as ControlSlotPlacement;
                   let autoRestored: boolean = false;
@@ -1175,11 +1375,14 @@ export struct SettingsPlayerLayoutPage {
               })
               SettingsDivider()
               SettingsChipSelectorRow({
+                icon: $r('sys.symbol.eye'),
                 title: 'AI 字幕按钮显示范围',
                 subtitle: '默认在竖屏半屏与全屏均直接展示，可随时切换为仅全屏/仅可用时/隐藏',
                 options: SUBTITLE_SCOPE_OPTS,
                 selectedId: normalizeSubtitleBtnMode(this.cfg.playerSubtitleBtnMode),
                 idPrefix: 'pl_sub_scope',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_slots', 380),
                 onPick: (id: string) => {
                   const nextMode: string = normalizeSubtitleBtnMode(id);
                   this.save((c: AppSettings) => {
@@ -1193,11 +1396,14 @@ export struct SettingsPlayerLayoutPage {
               })
               SettingsDivider()
               SettingsChipSelectorRow({
+                icon: $r('sys.symbol.hand_tap'),
                 title: 'AI 字幕按钮点击方式',
                 subtitle: '默认单击直接一键开关字幕（长按选轨与样式），也可切回单击打开字幕面板',
                 options: SUBTITLE_TAP_OPTS,
                 selectedId: normalizeSubtitleBtnTapMode(this.cfg.playerSubtitleBtnTapMode),
                 idPrefix: 'pl_sub_tap',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_slots', 380),
                 onPick: (id: string) => {
                   this.save((c: AppSettings) => {
                     c.playerSubtitleBtnTapMode = normalizeSubtitleBtnTapMode(id);
@@ -1206,33 +1412,42 @@ export struct SettingsPlayerLayoutPage {
               })
               SettingsDivider()
               SettingsChipSelectorRow({
+                icon: $r('sys.symbol.aspectratio'),
                 title: '画面比例切换按钮',
                 subtitle: '可在全屏顶栏或底栏一键循环切画面比例',
                 options: SLOT_4_OPTS,
                 selectedId: this.layout().aspectBtnPos,
                 idPrefix: 'pl_slot_aspect',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_slots', 380),
                 onPick: (id: string) => {
                   this.mutateLayout((l: PlayerControlLayoutConfig) => { l.aspectBtnPos = id as ControlSlotPlacement; });
                 }
               })
               SettingsDivider()
               SettingsChipSelectorRow({
+                icon: $r('sys.symbol.TV_tv'),
                 title: '投屏电视按钮',
                 subtitle: '选「收纳」时仅在投屏连接中自动亮起提示，平时不占空间',
                 options: SLOT_4_OPTS,
                 selectedId: this.layout().castBtnPos,
                 idPrefix: 'pl_slot_cast',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_slots', 380),
                 onPick: (id: string) => {
                   this.mutateLayout((l: PlayerControlLayoutConfig) => { l.castBtnPos = id as ControlSlotPlacement; });
                 }
               })
               SettingsDivider()
               SettingsChipSelectorRow({
+                icon: $r('sys.symbol.list_bullet'),
                 title: '弹幕数快捷入口',
                 subtitle: '在横屏宽屏顶栏展示弹幕总数并一键打开弹幕列表',
                 options: DM_COUNT_OPTS,
                 selectedId: this.layout().danmakuCountPos,
                 idPrefix: 'pl_slot_dmcnt',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_slots', 380),
                 onPick: (id: string) => {
                   this.mutateLayout((l: PlayerControlLayoutConfig) => { l.danmakuCountPos = id as DanmakuCountPlacement; });
                 }
@@ -1243,24 +1458,48 @@ export struct SettingsPlayerLayoutPage {
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(settingsCardBorder(this.hdsOn, false))
             .clip(true)
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_slots', 380), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('c_slots', 380), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_slots', n); })
           } else if (this.activeTab === 'side') {
-            SettingsGroupTitle({ label: '全屏锁屏按钮位置' })
+            SettingsGroupTitle({
+              label: '全屏锁屏按钮位置',
+              entered: this.entered,
+              distanceVp: this.cardDist('g_lock_pos', 340)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_lock_pos', n); })
+
             Column() {
               SettingsToggleRow({
+                icon: $r('sys.symbol.lock_fill'),
                 title: '全屏显示锁屏按钮',
                 subtitle: '关闭后隐藏左右防误触锁屏键',
                 isOn: this.cfg.showFullscreenLockBtn,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_lock_pos', 380),
                 onChanged: (v: boolean) => {
                   this.save((c: AppSettings) => { c.showFullscreenLockBtn = v; });
                 }
               })
               SettingsDivider()
               SettingsChipSelectorRow({
+                icon: $r('sys.symbol.rectangle_split_2x1'),
                 title: '锁屏按钮所在侧边',
                 subtitle: '支持仅放左侧、仅放右侧或左右双侧对称',
                 options: LOCK_SIDE_OPTS,
                 selectedId: this.layout().lockBtnSide,
                 idPrefix: 'pl_lock_side',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_lock_pos', 380),
                 onPick: (id: string) => {
                   this.selectedZone = 'lock';
                   this.save((c: AppSettings) => {
@@ -1275,7 +1514,14 @@ export struct SettingsPlayerLayoutPage {
               })
               SettingsDivider()
               Column({ space: 6 }) {
-                Row() {
+                Row({ space: 10 }) {
+                  VividSpinIcon({
+                    symbol: $r('sys.symbol.adapt_window_height'),
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_lock_pos', 380),
+                    glyphSize: 20,
+                    slotSize: 22
+                  })
                   Text('锁屏按钮纵向位置')
                     .fontSize(Tokens.fsBody)
                     .fontWeight(FontWeight.Medium)
@@ -1286,6 +1532,7 @@ export struct SettingsPlayerLayoutPage {
                     .fontColor(Tokens.accent)
                 }
                 .width('100%')
+                .alignItems(VerticalAlign.Center)
                 Text('默认 43% 居中偏上；调至 60%~75% 方便大拇指单手解锁')
                   .fontSize(11.5)
                   .fontColor(Tokens.dim2)
@@ -1310,7 +1557,14 @@ export struct SettingsPlayerLayoutPage {
 
               SettingsDivider()
               Column({ space: 6 }) {
-                Row() {
+                Row({ space: 10 }) {
+                  VividSpinIcon({
+                    symbol: $r('sys.symbol.adapt_window_width'),
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_lock_pos', 380),
+                    glyphSize: 20,
+                    slotSize: 22
+                  })
                   Text('锁屏按钮距侧边距离')
                     .fontSize(Tokens.fsBody)
                     .fontWeight(FontWeight.Medium)
@@ -1321,6 +1575,7 @@ export struct SettingsPlayerLayoutPage {
                     .fontColor(Tokens.accent)
                 }
                 .width('100%')
+                .alignItems(VerticalAlign.Center)
                 Slider({
                   value: this.layout().lockBtnEdgePadVp,
                   min: LOCK_EDGE_PAD_MIN,
@@ -1343,15 +1598,36 @@ export struct SettingsPlayerLayoutPage {
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(settingsCardBorder(this.hdsOn, false))
             .clip(true)
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_lock_pos', 380), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('c_lock_pos', 380), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_lock_pos', n); })
 
-            SettingsGroupTitle({ label: '空降跳过胶囊位置' })
+            SettingsGroupTitle({
+              label: '空降跳过胶囊位置',
+              entered: this.entered,
+              distanceVp: this.cardDist('g_sponsor_pos', 500)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_sponsor_pos', n); })
+
             Column() {
               SettingsChipSelectorRow({
+                icon: $r('sys.symbol.paperplane_fill'),
                 title: '跳过胶囊停靠侧边',
                 subtitle: '全屏遇到广告/恰饭等手动跳过片段时，胶囊展示在左侧或右侧',
                 options: SPONSOR_SIDE_OPTS,
                 selectedId: this.layout().sponsorPillSide,
                 idPrefix: 'pl_sponsor_side',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_sponsor_pos', 540),
                 onPick: (id: string) => {
                   this.selectedZone = 'sponsor';
                   this.mutateLayout((l: PlayerControlLayoutConfig) => {
@@ -1361,7 +1637,14 @@ export struct SettingsPlayerLayoutPage {
               })
               SettingsDivider()
               Column({ space: 6 }) {
-                Row() {
+                Row({ space: 10 }) {
+                  VividSpinIcon({
+                    symbol: $r('sys.symbol.fast_forward'),
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_sponsor_pos', 540),
+                    glyphSize: 20,
+                    slotSize: 22
+                  })
                   Text('跳过胶囊纵向位置')
                     .fontSize(Tokens.fsBody)
                     .fontWeight(FontWeight.Medium)
@@ -1372,6 +1655,7 @@ export struct SettingsPlayerLayoutPage {
                     .fontColor(Tokens.accent)
                 }
                 .width('100%')
+                .alignItems(VerticalAlign.Center)
                 Slider({
                   value: this.layout().sponsorPillPosY,
                   min: SPONSOR_POS_Y_MIN,
@@ -1394,15 +1678,36 @@ export struct SettingsPlayerLayoutPage {
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(settingsCardBorder(this.hdsOn, false))
             .clip(true)
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_sponsor_pos', 540), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('c_sponsor_pos', 540), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_sponsor_pos', n); })
           } else {
-            SettingsGroupTitle({ label: '全屏时间 / 电量 / 网络胶囊位置' })
+            SettingsGroupTitle({
+              label: '全屏时间 / 电量 / 网络胶囊位置',
+              entered: this.entered,
+              distanceVp: this.cardDist('g_status_pos', 340)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_status_pos', n); })
+
             Column() {
               SettingsChipSelectorRow({
+                icon: $r('sys.symbol.clock'),
                 title: '唤出控制栏时状态胶囊位置',
                 subtitle: '可强行单行并入顶栏、固定第二行或移至底栏上方，彻底避免顶栏额外换行',
                 options: FS_STATUS_POS_OPTS,
                 selectedId: this.layout().fsStatusPos,
                 idPrefix: 'pl_status_pos',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_status_pos', 380),
                 onPick: (id: string) => {
                   this.selectedZone = 'status';
                   this.mutateLayout((l: PlayerControlLayoutConfig) => {
@@ -1412,11 +1717,14 @@ export struct SettingsPlayerLayoutPage {
               })
               SettingsDivider()
               SettingsChipSelectorRow({
+                icon: $r('sys.symbol.enlarge_window'),
                 title: '全屏常驻轻透状态浮标角落',
                 subtitle: '开启「全屏常驻显示」且隐藏控制栏或锁屏时的停靠角落',
                 options: FLOAT_CORNER_OPTS,
                 selectedId: this.layout().fsClockFloatPos,
                 idPrefix: 'pl_float_corner',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_status_pos', 380),
                 onPick: (id: string) => {
                   this.mutateLayout((l: PlayerControlLayoutConfig) => {
                     l.fsClockFloatPos = id as FsClockFloatCorner;
@@ -1425,7 +1733,14 @@ export struct SettingsPlayerLayoutPage {
               })
               SettingsDivider()
               Column({ space: 6 }) {
-                Row({ space: 8 }) {
+                Row({ space: 10 }) {
+                  VividSpinIcon({
+                    symbol: $r('sys.symbol.align_top'),
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_status_pos', 380),
+                    glyphSize: 20,
+                    slotSize: 22
+                  })
                   Column({ space: 2 }) {
                     Text('常驻状态浮标距顶/底边距离')
                       .fontSize(Tokens.fsBody)
@@ -1478,23 +1793,47 @@ export struct SettingsPlayerLayoutPage {
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(settingsCardBorder(this.hdsOn, false))
             .clip(true)
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_status_pos', 380), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('c_status_pos', 380), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_status_pos', n); })
 
-            SettingsGroupTitle({ label: '同时在看人数位置' })
+            SettingsGroupTitle({
+              label: '同时在看人数位置',
+              entered: this.entered,
+              distanceVp: this.cardDist('g_online_pos', 500)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_online_pos', n); })
+
             Column() {
               SettingsToggleRow({
+                icon: $r('sys.symbol.person_2'),
                 title: '显示同时在看人数',
                 isOn: this.cfg.showOnlineWatching,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_online_pos', 540),
                 onChanged: (v: boolean) => {
                   this.save((c: AppSettings) => { c.showOnlineWatching = v; });
                 }
               })
               SettingsDivider()
               SettingsChipSelectorRow({
+                icon: $r('sys.symbol.eye'),
                 title: '全屏 / 宽屏在看人数胶囊位置',
                 subtitle: '简洁顶栏默认放第二行左对齐；改为「顶栏行内」可进一步压薄顶栏高度',
                 options: ONLINE_POS_OPTS,
                 selectedId: this.layout().onlinePillPos,
                 idPrefix: 'pl_online_pos',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_online_pos', 540),
                 onPick: (id: string) => {
                   this.mutateLayout((l: PlayerControlLayoutConfig) => {
                     l.onlinePillPos = id as OnlinePillPosMode;
@@ -1507,21 +1846,45 @@ export struct SettingsPlayerLayoutPage {
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(settingsCardBorder(this.hdsOn, false))
             .clip(true)
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_online_pos', 540), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('c_online_pos', 540), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_online_pos', n); })
           }
 
-          SettingsGroupTitle({ label: '关联界面自定义' })
+          SettingsGroupTitle({
+            label: '关联界面自定义',
+            entered: this.entered,
+            distanceVp: this.cardDist('g_rel_custom', 660)
+          })
+            .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_rel_custom', n); })
+
           Column() {
             SettingsLinkRow({
+              icon: $r('sys.symbol.AI_subtitles'),
               title: 'AI 字幕位置与样式自定义',
               subtitle: '调节横屏 / 竖屏字幕距底比例、字号、对齐与底框样式',
+              entered: this.entered,
+              cardDelay: this.cardDelayOf('c_rel_custom', 700),
               onTap: () => {
                 this.stack.pushPathByName('settings_danmaku', makeSettingsAnchorParam('subtitle'));
               }
             })
             SettingsDivider()
             SettingsLinkRow({
+              icon: $r('sys.symbol.uiwindow_split_1x2'),
               title: '首页顶栏与底栏自由编排',
               subtitle: '自由拖拽主页底部胶囊、独立圆钮与顶栏扩展入口位置',
+              entered: this.entered,
+              cardDelay: this.cardDelayOf('c_rel_custom', 700),
               onTap: () => {
                 this.stack.pushPathByName('settings_dock_custom', null);
               }
@@ -1532,6 +1895,18 @@ export struct SettingsPlayerLayoutPage {
           .backgroundColor(Mat.cardBg(this.hdsOn))
           .border(settingsCardBorder(this.hdsOn, false))
           .clip(true)
+          .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+          .animation(this.useBloom() && this.entered
+            ? Motion.bloomOpacityAnimByDist(this.cardDist('c_rel_custom', 700), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+            : null)
+          .scale({
+            x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+            y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+          })
+          .animation(this.useBloom() && this.entered
+            ? Motion.bloomTransformAnimByDist(this.cardDist('c_rel_custom', 700), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+            : null)
+          .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_rel_custom', n); })
 
             Blank().height(this.bottomInset + 24)
           }

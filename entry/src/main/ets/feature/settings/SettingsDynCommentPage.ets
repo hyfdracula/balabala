@@ -2,7 +2,7 @@ import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { FloatingBarSpec } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
-import { Motion } from '../../common/Motion';
+import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
@@ -108,15 +108,19 @@ export struct SettingsDynCommentPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
 
   @State private cfg: AppSettings = PrefsStore.settings();
   @State private sheetOpen: boolean = false;
   @State private sheetKind: string = ''; // 'dynSwipeMode' | 'dynKws' | 'replyKws' | 'minLevel' | 'subSort' | 'cmtSort' | 'foldLines'
   @State private kwDraft: string = '';
+  @State private entered: boolean = true;
   @State private highlightAnchor: string = '';
 
   private scroller: Scroller = new Scroller();
+  private wave: BloomWaveTracker = new BloomWaveTracker();
+  private enterTimer: number = -1;
   private anchorScrolled: boolean = false;
   private highlightTimer: number = -1;
   private lastRev: number = -1;
@@ -127,13 +131,39 @@ export struct SettingsDynCommentPage {
       this.highlightAnchor = this.anchorId;
       this.scheduleHighlightClear();
     }
+    if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
+      this.wave.reset();
+      this.entered = false;
+      this.enterTimer = setTimeout(() => {
+        this.enterTimer = -1;
+        this.entered = true;
+      }, 36);
+    } else {
+      this.entered = true;
+    }
   }
 
   aboutToDisappear(): void {
+    if (this.enterTimer >= 0) {
+      clearTimeout(this.enterTimer);
+      this.enterTimer = -1;
+    }
     if (this.highlightTimer >= 0) {
       clearTimeout(this.highlightTimer);
       this.highlightTimer = -1;
     }
+  }
+
+  private useBloom(): boolean {
+    return Motion.isFlagship(this.motionMode);
+  }
+
+  private cardDist(key: string, fallback: number): number {
+    return this.wave.distanceOf(key, fallback);
+  }
+
+  private cardDelayOf(key: string, fallback: number): number {
+    return Motion.bloomDelayByDistance(this.cardDist(key, fallback), Motion.BASE_DELAY_SECONDARY);
   }
 
   private syncFromStore(): void {
@@ -369,56 +399,82 @@ export struct SettingsDynCommentPage {
               Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
               // 1. 动态流交互与过滤
-              SettingsGroupTitle({ label: '动态流交互与过滤' })
+              SettingsGroupTitle({
+                label: '动态流交互与过滤',
+                entered: this.entered,
+                distanceVp: this.cardDist('g_dyn', 0)
+              })
+                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_dyn', n); })
               Column() {
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.person_2'),
                   title: '显示 UP 列表',
                   subtitle: '在动态页顶部显示直播、全部动态与关注的 UP 列表',
                   isOn: this.cfg.dynShowUpBar,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_dyn', 40),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.dynShowUpBar = v; }); }
                 })
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.arrow_left_arrow_right'),
                   title: '动态左右滑切换 UP 方式',
                   subtitle: dynamicSwipeModeSubtitle(this.activeDynSwipeMode()),
                   valueText: dynamicSwipeModeShortLabel(this.activeDynSwipeMode()),
                   showArrow: true,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_dyn', 40),
                   onTap: () => { this.openSheet('dynSwipeMode'); }
                 })
                   .id('settings_dyn_swipe_mode_row')
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.bag'),
                   title: '屏蔽带货动态',
                   subtitle: '隐藏附带商品卡片的动态（含转发的原动态）',
                   isOn: this.cfg.blockGoodsDyn,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_dyn', 40),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.blockGoodsDyn = v; }); }
                 })
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.bolt_shield'),
                   title: '屏蔽充电专属动态',
                   subtitle: '隐藏仅充电/包月专属可见的动态与视频动态',
                   isOn: this.cfg.blockChargeDyn,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_dyn', 40),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.blockChargeDyn = v; }); }
                 })
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.dot_video_slash'),
                   title: '隐藏动态中的视频投稿',
                   subtitle: '在「全部」动态流中仅看图文/转发/专栏，屏蔽视频投稿动态',
                   isOn: this.cfg.blockDynVideo,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_dyn', 40),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.blockDynVideo = v; }); }
                 })
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.bell_slash'),
                   title: '隐藏动态中的直播通知',
                   subtitle: '不在动态信息流中显示 UP 开播通知与直播卡片，顶部「正在直播」栏与头像直播标识仍保留',
                   isOn: this.cfg.blockDynLive,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_dyn', 40),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.blockDynLive = v; }); }
                 })
                   .id('settings_block_dyn_live_toggle')
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.doc_text_badge_nosign'),
                   title: '动态屏蔽关键词 / 正则',
                   valueText: this.cfg.dynBlockedKeywords.length > 0 ? (this.cfg.dynBlockedKeywords.length + ' 条') : '',
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_dyn', 40),
                   onTap: () => { this.openSheet('dynKws'); }
                 })
               }
@@ -426,31 +482,60 @@ export struct SettingsDynCommentPage {
               .borderRadius(Tokens.rLg)
               .backgroundColor(Mat.cardBg(this.hdsOn))
               .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'dyn_filter'))
+              .shadow(Mat.cardShadow(this.hdsOn))
               .clip(true)
-              .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('dyn_filter', n); })
+              .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomOpacityAnimByDist(this.cardDist('c_dyn', 40), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .scale({
+                x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+              })
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomTransformAnimByDist(this.cardDist('c_dyn', 40), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .onAreaChange((_o: Area, n: Area) => {
+                this.wave.record('c_dyn', n);
+                this.recordAnchor('dyn_filter', n);
+              })
 
               // 2. 评论区显示与交互
-              SettingsGroupTitle({ label: '评论区显示与交互' })
+              SettingsGroupTitle({
+                label: '评论区显示与交互',
+                entered: this.entered,
+                distanceVp: this.cardDist('g_cmt_ui', 180)
+              })
+                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_cmt_ui', n); })
               Column() {
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.sort'),
                   title: '评论区默认排序',
                   valueText: findOpt(COMMENT_SORT_OPTS, String(this.cfg.defaultCommentSort)),
                   showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_cmt_ui', 220),
                   onTap: () => { this.openSheet('cmtSort'); }
                 })
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.message_on_message'),
                   title: '楼中楼默认排序',
                   valueText: subReplySortSettingValueText(this.cfg.subReplySortMode, this.cfg.subReplyTimeAsc),
                   showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_cmt_ui', 220),
                   onTap: () => { this.openSheet('subSort'); }
                 })
                   .id('settings_sub_reply_sort_row')
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.clock'),
                   title: '楼中楼按时间升序（最早回复置顶）',
                   subtitle: '关闭时楼中楼「按时间」保持最新在前（降序）；开启后默认最早回复置顶（升序），面板内也可随时切换',
                   isOn: this.cfg.subReplyTimeAsc,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_cmt_ui', 220),
                   onChanged: (v: boolean) => {
                     this.save((c: AppSettings) => {
                       c.subReplyTimeAsc = v;
@@ -465,53 +550,74 @@ export struct SettingsDynCommentPage {
                   .id('settings_sub_reply_time_asc_toggle')
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.eye'),
                   title: '未登录查看全部评论',
                   subtitle: '未登录时走客户端评论接口拉取完整评论与楼中楼，登录后自动切换账号接口',
                   isOn: this.cfg.guestFullComments,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_cmt_ui', 220),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.guestFullComments = v; }); }
                 })
                   .id('settings_guest_full_comments_toggle')
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.list_bullet'),
                   title: '评论默认折叠行数',
                   subtitle: '长评论超过指定行数自动折叠，可点击展开全文',
                   valueText: findOpt(COMMENT_FOLD_OPTS, String(this.cfg.commentFoldLines)),
                   showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_cmt_ui', 220),
                   onTap: () => { this.openSheet('foldLines'); }
                 })
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.text_bubble_left_2'),
                   title: '楼中楼显示楼主原消息',
                   subtitle: '关闭后点开回复列表不再重复展示顶部楼主原评论（推荐）',
                   isOn: this.cfg.subReplyShowRoot,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_cmt_ui', 220),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.subReplyShowRoot = v; }); }
                 })
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.hand_thumbsup'),
                   title: '点赞与点踩按钮互换位置',
                   subtitle: '将点踩按钮放在点赞左侧，适配不同单手习惯',
                   isOn: this.cfg.swapCommentLikeDislike,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_cmt_ui', 220),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.swapCommentLikeDislike = v; }); }
                 })
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.paperplane'),
                   title: '评论回车键直接发送',
                   subtitle: '关闭时软键盘回车键插入换行（推荐）；开启后按回车键直接发送评论与回复',
                   isOn: this.cfg.commentEnterToSend,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_cmt_ui', 220),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.commentEnterToSend = v; }); }
                 })
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.ellipsis_message_slash'),
                   title: '隐藏视频评论区',
                   subtitle: '开启后播放页自动隐藏评论入口，专注看视频',
                   isOn: this.cfg.hideVideoComments,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_cmt_ui', 220),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.hideVideoComments = v; }); }
                 })
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.film'),
                   title: '隐藏番剧评论区',
                   subtitle: '开启后番剧/影视播放页不展示评论区',
                   isOn: this.cfg.hideBangumiComments,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_cmt_ui', 220),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.hideBangumiComments = v; }); }
                 })
               }
@@ -519,44 +625,79 @@ export struct SettingsDynCommentPage {
               .borderRadius(Tokens.rLg)
               .backgroundColor(Mat.cardBg(this.hdsOn))
               .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'comment_ui'))
+              .shadow(Mat.cardShadow(this.hdsOn))
               .clip(true)
-              .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('comment_ui', n); })
+              .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomOpacityAnimByDist(this.cardDist('c_cmt_ui', 220), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .scale({
+                x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+              })
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomTransformAnimByDist(this.cardDist('c_cmt_ui', 220), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .onAreaChange((_o: Area, n: Area) => {
+                this.wave.record('c_cmt_ui', n);
+                this.recordAnchor('comment_ui', n);
+              })
 
               // 3. 评论区过滤（大肥鱼 / AI 评论净化统一归口至「打击大肥鱼 Pro」，避免双处重复维护）
-              SettingsGroupTitle({ label: '评论区过滤' })
+              SettingsGroupTitle({
+                label: '评论区过滤',
+                entered: this.entered,
+                distanceVp: this.cardDist('g_cmt_flt', 380)
+              })
+                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_cmt_flt', n); })
               Column() {
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.AI_shield'),
                   title: '打击大肥鱼 Pro（AI 与规则评论净化）',
                   subtitle: '大肥鱼四档规则、智能评分灵敏度、头像采样、完全隐藏与浮窗均在此统一配置',
                   valueText: DafeiyuRuleEngine.shortStatusLabel(this.cfg),
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_cmt_flt', 420),
                   onTap: () => { this.stack.pushPathByName('settings_dafeiyu', null); }
                 })
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.bag'),
                   title: '屏蔽带货评论',
                   subtitle: '隐藏评论区商品推广评论（含楼中楼）',
                   isOn: this.cfg.blockGoodsComment,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_cmt_flt', 420),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.blockGoodsComment = v; }); }
                 })
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.at'),
                   title: '屏蔽纯 @ 人的水评',
                   subtitle: '隐藏只包含 @好友 而无实质内容的评论',
                   isOn: this.cfg.blockAtOnlyComment,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_cmt_flt', 420),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.blockAtOnlyComment = v; }); }
                 })
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.person_shield'),
                   title: '评论用户最低等级',
                   subtitle: '过滤低等级小号与水军评论（含楼中楼）',
                   valueText: findOpt(REPLY_LEVEL_OPTS, String(this.cfg.replyMinLevel)),
                   showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_cmt_flt', 420),
                   onTap: () => { this.openSheet('minLevel'); }
                 })
                 SettingsDivider()
                 SettingsLinkRow({
+                  icon: $r('sys.symbol.doc_text_badge_nosign'),
                   title: '评论屏蔽关键词 / 正则',
                   valueText: this.cfg.replyBlockedKeywords.length > 0 ? (this.cfg.replyBlockedKeywords.length + ' 条') : '',
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_cmt_flt', 420),
                   onTap: () => { this.openSheet('replyKws'); }
                 })
               }
@@ -564,34 +705,66 @@ export struct SettingsDynCommentPage {
               .borderRadius(Tokens.rLg)
               .backgroundColor(Mat.cardBg(this.hdsOn))
               .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'comment_filter'))
+              .shadow(Mat.cardShadow(this.hdsOn))
               .clip(true)
-              .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('comment_filter', n); })
+              .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomOpacityAnimByDist(this.cardDist('c_cmt_flt', 420), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .scale({
+                x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+              })
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomTransformAnimByDist(this.cardDist('c_cmt_flt', 420), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .onAreaChange((_o: Area, n: Area) => {
+                this.wave.record('c_cmt_flt', n);
+                this.recordAnchor('comment_filter', n);
+              })
 
               // 4. 评论区通用豁免（单一真相源，同时对常规评论过滤与打击大肥鱼 Pro 生效）
-              SettingsGroupTitle({ label: '评论区通用豁免（同时作用于大肥鱼与关键词过滤）' })
+              SettingsGroupTitle({
+                label: '评论区通用豁免（同时作用于大肥鱼与关键词过滤）',
+                entered: this.entered,
+                distanceVp: this.cardDist('g_cmt_ex', 560)
+              })
+                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_cmt_ex', n); })
               Column() {
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.pin'),
                   title: '保留 UP 主置顶评论',
                   subtitle: '置顶评论免受关键词、低等级与大肥鱼过滤',
                   isOn: this.cfg.exemptTopComment,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_cmt_ex', 600),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.exemptTopComment = v; }); }
                 })
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.person_badge_checkmark'),
                   title: '豁免 UP 主本人评论',
                   isOn: this.cfg.exemptUpOwnerComment,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_cmt_ex', 600),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.exemptUpOwnerComment = v; }); }
                 })
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.hand_thumbsup_fill'),
                   title: '豁免 UP 主点赞的评论',
                   isOn: this.cfg.exemptUpLikedComment,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_cmt_ex', 600),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.exemptUpLikedComment = v; }); }
                 })
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.arrowshape_turn_up_left'),
                   title: '豁免 UP 主回复的评论',
                   isOn: this.cfg.exemptUpRepliedComment,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_cmt_ex', 600),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.exemptUpRepliedComment = v; }); }
                 })
               }
@@ -599,8 +772,23 @@ export struct SettingsDynCommentPage {
               .borderRadius(Tokens.rLg)
               .backgroundColor(Mat.cardBg(this.hdsOn))
               .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'comment_exempt'))
+              .shadow(Mat.cardShadow(this.hdsOn))
               .clip(true)
-              .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('comment_exempt', n); })
+              .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomOpacityAnimByDist(this.cardDist('c_cmt_ex', 600), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .scale({
+                x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+              })
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomTransformAnimByDist(this.cardDist('c_cmt_ex', 600), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .onAreaChange((_o: Area, n: Area) => {
+                this.wave.record('c_cmt_ex', n);
+                this.recordAnchor('comment_exempt', n);
+              })
 
               Text('所有过滤规则均支持普通子串与 /正则表达式/i 匹配，在下次加载或下拉刷新时生效，共享 UP 白名单自动豁免。')
                 .fontSize(12)

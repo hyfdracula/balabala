@@ -38,7 +38,7 @@ import {
 } from '../../common/DockConfig';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
-import { Motion } from '../../common/Motion';
+import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
@@ -50,6 +50,7 @@ import {
   SettingsGroupTitle,
   SettingsHeader,
   SettingsToggleRow,
+  VividSpinIcon,
   settingsCardBorder
 } from './SettingsWidgets';
 
@@ -139,10 +140,12 @@ export struct SettingsDockCustomPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
 
   @State private cfg: AppSettings = PrefsStore.settings();
   @State private highlightAnchor: string = '';
+  @State private entered: boolean = true;
 
   // 点选态（用于在画布底部展示一键拆合形态与微调条）
   @State private selectedZone: string = ''; // '' | 'capsule' | 'orb' | 'top' | 'spacer' | 'capsule_shell'
@@ -166,6 +169,8 @@ export struct SettingsDockCustomPage {
   @State private draftTopItems: string[] = [];
 
   private scroller: Scroller = new Scroller();
+  private wave: BloomWaveTracker = new BloomWaveTracker();
+  private enterTimer: number = -1;
   private highlightTimer: number = -1;
   private lastRev: number = -1;
   private scrollY: number = 0;
@@ -186,13 +191,39 @@ export struct SettingsDockCustomPage {
       this.highlightAnchor = this.anchorId;
       this.scheduleHighlightClear();
     }
+    if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
+      this.wave.reset();
+      this.entered = false;
+      this.enterTimer = setTimeout(() => {
+        this.enterTimer = -1;
+        this.entered = true;
+      }, 36);
+    } else {
+      this.entered = true;
+    }
   }
 
   aboutToDisappear(): void {
+    if (this.enterTimer >= 0) {
+      clearTimeout(this.enterTimer);
+      this.enterTimer = -1;
+    }
     if (this.highlightTimer >= 0) {
       clearTimeout(this.highlightTimer);
       this.highlightTimer = -1;
     }
+  }
+
+  private useBloom(): boolean {
+    return Motion.isFlagship(this.motionMode);
+  }
+
+  private cardDist(key: string, fallback: number): number {
+    return this.wave.distanceOf(key, fallback);
+  }
+
+  private cardDelayOf(key: string, fallback: number): number {
+    return Motion.bloomDelayByDistance(this.cardDist(key, fallback), Motion.BASE_DELAY_SECONDARY);
   }
 
   private syncFromStore(): void {
@@ -2056,6 +2087,13 @@ export struct SettingsDockCustomPage {
   liveCanvasCard() {
     Column({ space: 8 }) {
       Row({ space: 8 }) {
+        VividSpinIcon({
+          symbol: $r('sys.symbol.rectangle_split_2x1'),
+          entered: this.entered,
+          cardDelay: this.cardDelayOf('dc_c_canvas', 100),
+          glyphSize: 20,
+          slotSize: 22
+        })
         Text(this.cfg.dockCustomOn ? '可视拖拽编排画布' : '实时效果预览')
           .fontSize(Tokens.fsFoot)
           .fontWeight(FontWeight.Bold)
@@ -2122,6 +2160,19 @@ export struct SettingsDockCustomPage {
     .borderRadius(Tokens.rLg)
     .backgroundColor(Mat.cardBg(this.hdsOn))
     .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'dock_custom'))
+    .shadow(Mat.cardShadow(this.hdsOn))
+    .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+    .animation(this.useBloom() && this.entered
+      ? Motion.bloomOpacityAnimByDist(this.cardDist('dc_c_canvas', 100), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+      : null)
+    .scale({
+      x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+      y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+    })
+    .animation(this.useBloom() && this.entered
+      ? Motion.bloomTransformAnimByDist(this.cardDist('dc_c_canvas', 100), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+      : null)
+    .onAreaChange((_o: Area, n: Area) => { this.wave.record('dc_c_canvas', n); })
   }
 
   @Builder
@@ -2239,7 +2290,14 @@ export struct SettingsDockCustomPage {
         .border({ width: 1.2, style: BorderStyle.Dashed, color: '#EF4444' })
         .animation(Motion.flagshipSnappy())
       } else {
-        Row({ space: 6 }) {
+        Row({ space: 8 }) {
+          VividSpinIcon({
+            symbol: $r('sys.symbol.square_grid_2x2'),
+            entered: this.entered,
+            cardDelay: this.cardDelayOf('dc_c_tray', 300),
+            glyphSize: 20,
+            slotSize: 22
+          })
           Text('可用组件库')
             .fontSize(Tokens.fsFoot)
             .fontWeight(FontWeight.Bold)
@@ -2380,7 +2438,20 @@ export struct SettingsDockCustomPage {
     .borderRadius(Tokens.rLg)
     .backgroundColor(Mat.cardBg(this.hdsOn))
     .border(Mat.cardBorder(this.hdsOn))
+    .shadow(Mat.cardShadow(this.hdsOn))
+    .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+    .animation(this.useBloom() && this.entered
+      ? Motion.bloomOpacityAnimByDist(this.cardDist('dc_c_tray', 300), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+      : null)
+    .scale({
+      x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+      y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+    })
+    .animation(this.useBloom() && this.entered
+      ? Motion.bloomTransformAnimByDist(this.cardDist('dc_c_tray', 300), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+      : null)
     .onAreaChange((_o: Area, n: Area) => {
+      this.wave.record('dc_c_tray', n);
       this.recordZone('tray', n);
     })
   }
@@ -2439,7 +2510,12 @@ export struct SettingsDockCustomPage {
 
   @Builder
   quickTemplatesSection() {
-    SettingsGroupTitle({ label: '快捷模板（一键起步，支持后续自由拖动改造）' })
+    SettingsGroupTitle({
+      label: '快捷模板（一键起步，支持后续自由拖动改造）',
+      entered: this.entered,
+      distanceVp: this.cardDist('dc_g_tpl', 620)
+    })
+      .onAreaChange((_o: Area, n: Area) => { this.wave.record('dc_g_tpl', n); })
     Column({ space: 9 }) {
       Row({ space: 9 }) {
         this.presetCardView(DOCK_PRESETS[0])
@@ -2456,6 +2532,18 @@ export struct SettingsDockCustomPage {
       .alignItems(VerticalAlign.Top)
     }
     .width('100%')
+    .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+    .animation(this.useBloom() && this.entered
+      ? Motion.bloomOpacityAnimByDist(this.cardDist('dc_c_tpl', 660), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+      : null)
+    .scale({
+      x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+      y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+    })
+    .animation(this.useBloom() && this.entered
+      ? Motion.bloomTransformAnimByDist(this.cardDist('dc_c_tpl', 660), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+      : null)
+    .onAreaChange((_o: Area, n: Area) => { this.wave.record('dc_c_tpl', n); })
   }
 
   @Builder
@@ -2552,6 +2640,8 @@ export struct SettingsDockCustomPage {
                     ? '已开启自由编排画布，关闭后立即还原原版默认导航栏'
                     : '默认关闭并保持原版导航栏，开启后可自由拖拽编排全部按键',
                   isOn: this.cfg.dockCustomOn,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('dc_c_master', 0),
                   onChanged: (v: boolean) => {
                     this.save((c: AppSettings) => {
                       c.dockCustomOn = v;
@@ -2569,7 +2659,20 @@ export struct SettingsDockCustomPage {
               .borderRadius(Tokens.rLg)
               .backgroundColor(Mat.cardBg(this.hdsOn))
               .border(Mat.cardBorder(this.hdsOn))
+              .shadow(Mat.cardShadow(this.hdsOn))
               .clip(true)
+              .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomOpacityAnimByDist(this.cardDist('dc_c_master', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .scale({
+                x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+              })
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomTransformAnimByDist(this.cardDist('dc_c_master', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('dc_c_master', n); })
 
               // 2. 所见即所得交互式编排画布
               this.liveCanvasCard()
@@ -2579,8 +2682,11 @@ export struct SettingsDockCustomPage {
                   SettingsBannerCard({
                     icon: $r('sys.symbol.gearshape'),
                     title: '已启用顶栏「设置」防死锁兜底',
-                    subtitle: '当前未放置「我的」与「设置」入口，顶栏右上角已自动保留兜底设置圆钮，随时可返回调整。'
+                    subtitle: '当前未放置「我的」与「设置」入口，顶栏右上角已自动保留兜底设置圆钮，随时可返回调整。',
+                    entered: this.entered,
+                    distanceVp: this.cardDist('dc_b_safe', 240)
                   })
+                    .onAreaChange((_o: Area, n: Area) => { this.wave.record('dc_b_safe', n); })
                 }
 
                 // 3. 可用组件库（紧贴画布下方，支持同屏直接长按拖入画布或点击快加）
@@ -2612,9 +2718,15 @@ export struct SettingsDockCustomPage {
                 .width('100%')
                 .padding({ left: 6, right: 2, top: 6, bottom: 2 })
                 .alignItems(VerticalAlign.Center)
+                .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+                .animation(this.useBloom() && this.entered
+                  ? Motion.bloomOpacityAnimByDist(this.cardDist('dc_g_tweaks', 420), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                  : null)
+                .onAreaChange((_o: Area, n: Area) => { this.wave.record('dc_g_tweaks', n); })
 
                 Column() {
                   SettingsChipSelectorRow({
+                    icon: $r('sys.symbol.textformat_size_square'),
                     selectedId: this.cfg.dockLabelMode,
                     idPrefix: 'dock_chip_lblmode',
                     title: '主胶囊按键显示模式',
@@ -2622,6 +2734,8 @@ export struct SettingsDockCustomPage {
                       ? '当前底栏尺寸为「迷你」，主胶囊自动以仅图标态展示（切回其他尺寸后恢复）'
                       : '按钮较多时可切换「仅图标极简态」，保持底栏精致不拥挤',
                     options: LABEL_MODE_OPTIONS,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('dc_c_tweaks', 460),
                     onPick: (id: string) => {
                       this.save((c: AppSettings) => {
                         c.dockLabelMode = id;
@@ -2630,11 +2744,14 @@ export struct SettingsDockCustomPage {
                   })
                   SettingsDivider()
                   SettingsChipSelectorRow({
+                    icon: $r('sys.symbol.dot_grid_1x2'),
                     selectedId: this.cfg.dockWidth,
                     idPrefix: 'dock_chip_dockw',
                     title: '底栏尺寸档位',
                     subtitle: '兼容全局沉浸光感强度与窄屏自适应防溢出',
                     options: DOCK_WIDTH_OPTIONS,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('dc_c_tweaks', 460),
                     onPick: (id: string) => {
                       this.save((c: AppSettings) => {
                         c.dockWidth = id;
@@ -2643,6 +2760,7 @@ export struct SettingsDockCustomPage {
                   })
                   SettingsDivider()
                   SettingsChipSelectorRow({
+                    icon: $r('sys.symbol.arrow_left_arrow_right'),
                     selectedId: this.cfg.dockBarAlign,
                     idPrefix: 'dock_chip_align',
                     title: '底栏整体对齐（未插弹性间隔时生效）',
@@ -2650,6 +2768,8 @@ export struct SettingsDockCustomPage {
                       ? '当前底栏已含「弹性空白间隔」，正按间隔自动分布左右间距'
                       : '可整体靠右/靠左单手操作，或左右分开排布',
                     options: ALIGN_OPTIONS,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('dc_c_tweaks', 460),
                     onPick: (id: string) => {
                       this.save((c: AppSettings) => {
                         c.dockBarAlign = id;
@@ -2658,9 +2778,12 @@ export struct SettingsDockCustomPage {
                   })
                   SettingsDivider()
                   SettingsToggleRow({
+                    icon: $r('sys.symbol.chevron_down'),
                     title: '底栏滚动自动隐藏',
                     subtitle: '浏览列表上滑时自动收起底栏，下滑立即弹性浮现',
                     isOn: this.cfg.dockAutoHide,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('dc_c_tweaks', 460),
                     onChanged: (v: boolean) => {
                       this.save((c: AppSettings) => {
                         c.dockAutoHide = v;
@@ -2672,11 +2795,14 @@ export struct SettingsDockCustomPage {
                   })
                   SettingsDivider()
                   SettingsToggleRow({
+                    icon: $r('sys.symbol.hand_point_up_tap'),
                     title: '智感握姿自动左右镜像',
                     subtitle: this.cfg.smartGripOn
                       ? '开启后左手握持时自动镜像翻转底栏浮岛与弹性间隔顺序'
                       : '需先在「手势与交互」开启智感握姿，开启后自动随握姿镜像',
                     isOn: this.cfg.dockCustomSmartGrip,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('dc_c_tweaks', 460),
                     onChanged: (v: boolean) => {
                       this.save((c: AppSettings) => {
                         c.dockCustomSmartGrip = v;
@@ -2689,7 +2815,20 @@ export struct SettingsDockCustomPage {
                 .borderRadius(Tokens.rLg)
                 .backgroundColor(Mat.cardBg(this.hdsOn))
                 .border(Mat.cardBorder(this.hdsOn))
+                .shadow(Mat.cardShadow(this.hdsOn))
                 .clip(true)
+                .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+                .animation(this.useBloom() && this.entered
+                  ? Motion.bloomOpacityAnimByDist(this.cardDist('dc_c_tweaks', 460), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                  : null)
+                .scale({
+                  x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                  y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+                })
+                .animation(this.useBloom() && this.entered
+                  ? Motion.bloomTransformAnimByDist(this.cardDist('dc_c_tweaks', 460), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                  : null)
+                .onAreaChange((_o: Area, n: Area) => { this.wave.record('dc_c_tweaks', n); })
               }
 
               // 5. 原有 4 套快捷模板（始终可用，作为快速起步模板）

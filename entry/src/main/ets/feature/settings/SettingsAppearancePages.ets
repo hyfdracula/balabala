@@ -1455,44 +1455,59 @@ export struct SettingsAppearancePage {
 
                 Column() {
                   SettingsLinkRow({
+                    icon: $r('sys.symbol.slider_horizontal_2'),
                     title: '导航栏自定义',
                     subtitle: '可视化自由拖拽画布、任意增删功能入口、圆钮/胶囊自由拆合与仅图标极简态',
                     valueText: summarizeDockCustom(this.cfg),
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_dock', 540),
                     onTap: () => {
                       this.stack.pushPathByName('settings_dock_custom', null);
                     }
                   })
                   SettingsDivider()
                   SettingsLinkRow({
+                    icon: $r('sys.symbol.arrow_left_arrow_right'),
                     title: '顶部导航栏宽度',
                     subtitle: '铺满 / 标准 / 紧凑 / 迷你',
                     valueText: this.optionLabel(TOP_BAR_WIDTH_OPTIONS, this.cfg.topBarWidth),
                     showArrow: false,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_dock', 540),
                     onTap: () => { this.openSheet('topBarW'); }
                   })
                   SettingsDivider()
                   SettingsLinkRow({
+                    icon: $r('sys.symbol.dot_grid_1x2'),
                     title: '底部导航栏宽度',
                     subtitle: '自适应 / 标准 / 紧凑 / 迷你',
                     valueText: this.optionLabel(DOCK_WIDTH_OPTIONS, this.cfg.dockWidth),
                     showArrow: false,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_dock', 540),
                     onTap: () => { this.openSheet('dockW'); }
                   })
                   SettingsDivider()
                   SettingsLinkRow({
+                    icon: $r('sys.symbol.rectangle_split_2x1'),
                     title: '页签与迷你栏布局',
                     subtitle: this.cfg.dockCustomOn
                       ? '当前已启用「导航栏自定义」，可在上方自由设置靠右/靠左/分开'
                       : '居中 / 分开（默认居中）',
                     valueText: this.optionLabel(DOCK_LAYOUT_OPTIONS, this.cfg.dockLayout),
                     showArrow: false,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_dock', 540),
                     onTap: () => { this.openSheet('dockL'); }
                   })
                   SettingsDivider()
                   SettingsToggleRow({
+                    icon: $r('sys.symbol.chevron_up'),
                     title: '顶栏滚动隐藏',
                     subtitle: '首页与动态上滑隐藏顶部悬浮栏，下滑恢复',
                     isOn: this.cfg.topBarAutoHide,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_dock', 540),
                     onChanged: (v: boolean) => {
                       this.save((c: AppSettings) => { c.topBarAutoHide = v; });
                       if (!v) {
@@ -1502,9 +1517,12 @@ export struct SettingsAppearancePage {
                   })
                   SettingsDivider()
                   SettingsToggleRow({
+                    icon: $r('sys.symbol.chevron_down'),
                     title: '底栏滚动隐藏',
                     subtitle: '上滑隐藏悬浮页签栏，下滑恢复',
                     isOn: this.cfg.dockAutoHide,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_dock', 540),
                     onChanged: (v: boolean) => {
                       this.save((c: AppSettings) => { c.dockAutoHide = v; });
                       if (!v) {
@@ -1514,9 +1532,12 @@ export struct SettingsAppearancePage {
                   })
                   SettingsDivider()
                   SettingsToggleRow({
+                    icon: $r('sys.symbol.music_fill'),
                     title: '听视频播控改用右侧迷你悬浮球',
                     subtitle: '开启后将音频悬浮播控收起至右侧边缘，点击展开或上下拖动调位，避免与底栏叠成双导航栏（默认保留底部条）',
                     isOn: this.cfg.audioMiniRightMode,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_dock', 540),
                     onChanged: (v: boolean) => {
                       this.save((c: AppSettings) => {
                         c.audioMiniRightMode = v;
@@ -1526,41 +1547,56 @@ export struct SettingsAppearancePage {
                   })
                   SettingsDivider()
                   SettingsLinkRow({
+                    icon: $r('sys.symbol.house'),
                     title: '默认启动页',
                     subtitle: '冷启动应用时默认进入的底栏页签',
                     valueText: this.optionLabel(START_TAB_OPTIONS, String(this.cfg.defaultStartTab)),
                     showArrow: false,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_dock', 540),
                     onTap: () => { this.openSheet('startTab'); }
                   })
                   SettingsDivider()
                   SettingsLinkRow({
+                    icon: $r('sys.symbol.play_circle'),
                     title: '首页默认频道',
                     subtitle: '进入首页时默认打开的内容频道',
                     valueText: this.optionLabel(HOME_TAB_OPTIONS, this.cfg.defaultHomeTab),
                     showArrow: false,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_dock', 540),
                     onTap: () => { this.openSheet('homeTab'); }
                   })
                   SettingsDivider()
                   SettingsLinkRow({
+                    icon: $r('sys.symbol.hand_tap'),
                     title: '首页横滑切频道',
                     subtitle: '调整灵敏度或关闭横滑切换',
                     valueText: this.optionLabel(HOME_SWIPE_OPTIONS, this.cfg.homeSwipeMode),
                     showArrow: false,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_dock', 540),
                     onTap: () => { this.openSheet('homeSwipe'); }
                   })
                   SettingsDivider()
                   SettingsLinkRow({
+                    icon: $r('sys.symbol.person_fill'),
                     title: 'UP 主空间默认标签',
                     subtitle: '打开 UP 主个人空间时优先展示投稿视频或动态',
                     valueText: this.optionLabel(UP_TAB_OPTIONS, this.cfg.upSpaceDefaultTab),
                     showArrow: false,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_dock', 540),
                     onTap: () => { this.openSheet('upTab'); }
                   })
                   SettingsDivider()
                   SettingsToggleRow({
+                    icon: $r('sys.symbol.arrow_clockwise'),
                     title: '返回时直接退出',
                     subtitle: '关闭后在「动态 / 我的」按返回先切回「首页」；退出确认方式（弹框/两次侧滑/直接）见「同步与通用」',
                     isOn: this.cfg.backExitDirect,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_dock', 540),
                     onChanged: (v: boolean) => {
                       this.save((c: AppSettings) => { c.backExitDirect = v; });
                     }
@@ -1598,9 +1634,12 @@ export struct SettingsAppearancePage {
 
               Column() {
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.bolt_fill'),
                   title: '震动反馈',
                   subtitle: '全站语义线性马达触感与页签轻触反馈',
                   isOn: this.cfg.haptics,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_hap', 740),
                   onChanged: (v: boolean) => {
                     this.save((c: AppSettings) => { c.haptics = v; });
                   }
@@ -1608,36 +1647,45 @@ export struct SettingsAppearancePage {
                 if (!this.simpleSettingsMode) {
                   SettingsDivider()
                   SettingsToggleRow({
+                    icon: $r('sys.symbol.hand_thumbsup_fill'),
                     title: '点赞震动反馈',
                     subtitle: this.cfg.haptics
                       ? '点赞成功时的触感确认，取消点赞不震'
                       : '需先开启上方「震动反馈」总开关',
                     isOn: this.cfg.likeHaptics,
                     disabled: !this.cfg.haptics,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_hap', 740),
                     onChanged: (v: boolean) => {
                       this.save((c: AppSettings) => { c.likeHaptics = v; });
                     }
                   })
                   SettingsDivider()
                   SettingsToggleRow({
+                    icon: $r('sys.symbol.flame_fill'),
                     title: '三连长按震动',
                     subtitle: this.cfg.haptics
                       ? '长按点赞三连期间持续震动，松手即停'
                       : '需先开启上方「震动反馈」总开关',
                     isOn: this.cfg.tripleHoldHaptics,
                     disabled: !this.cfg.haptics,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_hap', 740),
                     onChanged: (v: boolean) => {
                       this.save((c: AppSettings) => { c.tripleHoldHaptics = v; });
                     }
                   })
                   SettingsDivider()
                   SettingsToggleRow({
+                    icon: $r('sys.symbol.sun_max'),
                     title: '亮度调节震感反馈',
                     subtitle: this.cfg.haptics
                       ? '播放页与直播间上下滑动调节屏幕亮度时按刻度触发线性马达震动（与「手势操控」同步）'
                       : '需先开启上方「震动反馈」总开关',
                     isOn: this.cfg.brightnessHaptics,
                     disabled: !this.cfg.haptics,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_hap', 740),
                     onChanged: (v: boolean) => {
                       this.save((c: AppSettings) => { c.brightnessHaptics = v; });
                     }

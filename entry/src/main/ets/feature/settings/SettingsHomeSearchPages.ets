@@ -15,7 +15,7 @@ import {
   resolveHomeRefreshBatchCount
 } from '../../common/HomeRefreshPolicy';
 import { Mat } from '../../common/Mat';
-import { Motion } from '../../common/Motion';
+import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
@@ -111,14 +111,18 @@ export struct SettingsHomeFeedPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
 
   @State private cfg: AppSettings = PrefsStore.settings();
   @State private rcmdSheetOpen: boolean = false;
   @State private refreshRowsSheetOpen: boolean = false;
+  @State private entered: boolean = true;
   @State private highlightAnchor: string = '';
 
   private scroller: Scroller = new Scroller();
+  private wave: BloomWaveTracker = new BloomWaveTracker();
+  private enterTimer: number = -1;
   private anchorYMap: Map<string, number> = new Map<string, number>();
   private anchorScrolled: boolean = false;
   private highlightTimer: number = -1;
@@ -130,13 +134,39 @@ export struct SettingsHomeFeedPage {
       this.highlightAnchor = this.anchorId;
       this.scheduleHighlightClear();
     }
+    if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
+      this.wave.reset();
+      this.entered = false;
+      this.enterTimer = setTimeout(() => {
+        this.enterTimer = -1;
+        this.entered = true;
+      }, 36);
+    } else {
+      this.entered = true;
+    }
   }
 
   aboutToDisappear(): void {
+    if (this.enterTimer >= 0) {
+      clearTimeout(this.enterTimer);
+      this.enterTimer = -1;
+    }
     if (this.highlightTimer >= 0) {
       clearTimeout(this.highlightTimer);
       this.highlightTimer = -1;
     }
+  }
+
+  private useBloom(): boolean {
+    return Motion.isFlagship(this.motionMode);
+  }
+
+  private cardDist(key: string, fallback: number): number {
+    return this.wave.distanceOf(key, fallback);
+  }
+
+  private cardDelayOf(key: string, fallback: number): number {
+    return Motion.bloomDelayByDistance(this.cardDist(key, fallback), Motion.BASE_DELAY_SECONDARY);
   }
 
   private syncFromStore(): void {
@@ -256,7 +286,12 @@ export struct SettingsHomeFeedPage {
               Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
               // 1. 推荐源与内容策略
-              SettingsGroupTitle({ label: '推荐源与内容策略' })
+              SettingsGroupTitle({
+                label: '推荐源与内容策略',
+                entered: this.entered,
+                distanceVp: this.cardDist('g_rcmd', 0)
+              })
+                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_rcmd', n); })
               Column() {
                 SettingsLinkRow({
                   icon: $r('sys.symbol.house'),
@@ -264,6 +299,8 @@ export struct SettingsHomeFeedPage {
                   subtitle: '支持 Web 端 / App 端 / App+Web 混合三态推荐',
                   valueText: rcmdSourceShortLabel(this.cfg),
                   showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_rcmd', 40),
                   onTap: () => { this.rcmdSheetOpen = true; }
                 })
                 SettingsDivider()
@@ -272,6 +309,8 @@ export struct SettingsHomeFeedPage {
                   title: '显示视频推荐理由标签',
                   subtitle: '关闭后隐藏卡片封面左上角「已关注/万赞」等推荐角标',
                   isOn: this.cfg.showRcmdReason,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_rcmd', 40),
                   onChanged: (v: boolean) => {
                     this.save((c: AppSettings) => { c.showRcmdReason = v; });
                   }
@@ -282,6 +321,8 @@ export struct SettingsHomeFeedPage {
                   title: '游客推荐模式',
                   subtitle: '以未登录态拉取首页推荐，不污染个人推荐算法',
                   isOn: this.cfg.guestRcmdMode,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_rcmd', 40),
                   onChanged: (v: boolean) => {
                     this.save((c: AppSettings) => { c.guestRcmdMode = v; });
                     HomeRcmdCache.onContextChanged();
@@ -294,6 +335,8 @@ export struct SettingsHomeFeedPage {
                   title: '推荐参考搜索历史',
                   subtitle: '根据本机近期搜索词微调首页推荐排序权重',
                   isOn: this.cfg.rcmdUseSearchHistory,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_rcmd', 40),
                   onChanged: (v: boolean) => {
                     this.save((c: AppSettings) => { c.rcmdUseSearchHistory = v; });
                   }
@@ -303,11 +346,31 @@ export struct SettingsHomeFeedPage {
               .borderRadius(Tokens.rLg)
               .backgroundColor(Mat.cardBg(this.hdsOn))
               .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'rcmd'))
+              .shadow(Mat.cardShadow(this.hdsOn))
               .clip(true)
-              .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('rcmd', n); })
+              .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomOpacityAnimByDist(this.cardDist('c_rcmd', 40), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .scale({
+                x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+              })
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomTransformAnimByDist(this.cardDist('c_rcmd', 40), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .onAreaChange((_o: Area, n: Area) => {
+                this.wave.record('c_rcmd', n);
+                this.recordAnchor('rcmd', n);
+              })
 
               // 2. 刷新与浏览行为
-              SettingsGroupTitle({ label: '刷新与浏览行为' })
+              SettingsGroupTitle({
+                label: '刷新与浏览行为',
+                entered: this.entered,
+                distanceVp: this.cardDist('g_refresh', 160)
+              })
+                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_refresh', n); })
               Column() {
                 SettingsToggleRow({
                   icon: $r('sys.symbol.arrow_clockwise'),
@@ -316,6 +379,8 @@ export struct SettingsHomeFeedPage {
                     ? '仅在关闭应用重新打开时刷新推荐，切后台返回保留原浏览位置'
                     : '关闭后重启与切后台返回均保留上次推荐，仅手动下拉刷新',
                   isOn: this.cfg.enterAutoRefresh,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_refresh', 200),
                   onChanged: (v: boolean) => {
                     this.save((c: AppSettings) => { c.enterAutoRefresh = v; });
                   }
@@ -326,6 +391,8 @@ export struct SettingsHomeFeedPage {
                   title: '下拉刷新保留上次推荐',
                   subtitle: '刷新时新推荐插在顶部，保留旧卡片方便回翻',
                   isOn: this.cfg.keepOldRcmdOnRefresh,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_refresh', 200),
                   onChanged: (v: boolean) => {
                     this.save((c: AppSettings) => {
                       c.keepOldRcmdOnRefresh = v;
@@ -344,6 +411,8 @@ export struct SettingsHomeFeedPage {
                     ? '保留旧推荐时，在新旧视频之间显示「刚刚看到这里，点击刷新」分隔条'
                     : '开启后将在新旧推荐之间显示隔断条，并同步开启「下拉刷新保留上次推荐」',
                   isOn: this.cfg.keepOldRcmdOnRefresh && this.cfg.homeRefreshDivider,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_refresh', 200),
                   onChanged: (v: boolean) => {
                     const autoEnabledKeepOld: boolean = v && !this.cfg.keepOldRcmdOnRefresh;
                     this.save((c: AppSettings) => {
@@ -365,6 +434,8 @@ export struct SettingsHomeFeedPage {
                   subtitle: homeRefreshRowsSubtitle(this.cfg.homeRefreshRows, this.currentHomeCols()),
                   valueText: homeRefreshRowsShortLabel(this.cfg.homeRefreshRows, this.currentHomeCols()),
                   showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_refresh', 200),
                   onTap: () => { this.refreshRowsSheetOpen = true; }
                 })
                   .id('settings_home_refresh_rows_row')
@@ -374,6 +445,8 @@ export struct SettingsHomeFeedPage {
                   title: '重复点击底栏回顶并刷新',
                   subtitle: '再次点击当前选中的首页底栏时自动回到顶部并刷新列表',
                   isOn: this.cfg.tapCurrentTabRefresh,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_refresh', 200),
                   onChanged: (v: boolean) => {
                     this.save((c: AppSettings) => { c.tapCurrentTabRefresh = v; });
                   }
@@ -383,17 +456,39 @@ export struct SettingsHomeFeedPage {
               .borderRadius(Tokens.rLg)
               .backgroundColor(Mat.cardBg(this.hdsOn))
               .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'refresh'))
+              .shadow(Mat.cardShadow(this.hdsOn))
               .clip(true)
-              .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('refresh', n); })
+              .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomOpacityAnimByDist(this.cardDist('c_refresh', 200), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .scale({
+                x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+              })
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomTransformAnimByDist(this.cardDist('c_refresh', 200), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .onAreaChange((_o: Area, n: Area) => {
+                this.wave.record('c_refresh', n);
+                this.recordAnchor('refresh', n);
+              })
 
               // 3. 首页交互与底部入口
-              SettingsGroupTitle({ label: '首页交互与底部入口' })
+              SettingsGroupTitle({
+                label: '首页交互与底部入口',
+                entered: this.entered,
+                distanceVp: this.cardDist('g_entries', 360)
+              })
+                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_entries', n); })
               Column() {
                 SettingsToggleRow({
                   icon: $r('sys.symbol.rectangle_stack'),
                   title: '首页沉浸封面推荐',
                   subtitle: '首页顶部展示大画幅沉浸推荐轮播卡',
                   isOn: this.cfg.immersiveCoverOn,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_entries', 400),
                   onChanged: (v: boolean) => {
                     this.save((c: AppSettings) => {
                       c.immersiveCoverOn = v;
@@ -412,6 +507,8 @@ export struct SettingsHomeFeedPage {
                     : '需先开启上方「首页沉浸封面推荐」',
                   isOn: this.cfg.immersiveCoverOn && this.cfg.immersiveCoverAutoPlay,
                   disabled: !this.cfg.immersiveCoverOn,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_entries', 400),
                   onChanged: (v: boolean) => {
                     this.save((c: AppSettings) => { c.immersiveCoverAutoPlay = v; });
                   }
@@ -422,6 +519,8 @@ export struct SettingsHomeFeedPage {
                   title: '首页 Story 快捷入口',
                   subtitle: '在底部导航栏旁显示 Story 快捷圆钮（竖屏自动连刷请在「播放设置」调整）',
                   isOn: this.cfg.storyEntryOn,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_entries', 400),
                   onChanged: (v: boolean) => {
                     this.save((c: AppSettings) => {
                       c.storyEntryOn = v;
@@ -452,6 +551,8 @@ export struct SettingsHomeFeedPage {
                     : '需先开启上方「首页 Story 快捷入口」',
                   isOn: this.cfg.storyEntryOn && this.cfg.swapSearchStoryBtn,
                   disabled: !this.cfg.storyEntryOn,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_entries', 400),
                   onChanged: (v: boolean) => {
                     this.save((c: AppSettings) => {
                       c.swapSearchStoryBtn = v;
@@ -473,6 +574,8 @@ export struct SettingsHomeFeedPage {
                   title: '底部独立「听」音频入口',
                   subtitle: '在底部导航栏显示独立「听」页签，融合 BiliMusic 歌单、纯音频连播与后台锁屏切歌',
                   isOn: this.cfg.listenEntryOn,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_entries', 400),
                   onChanged: (v: boolean) => {
                     if (!v && this.cfg.dockCustomOn) {
                       const remCap: string[] = this.cfg.dockCapsuleItems.filter((x: string) => x !== 'listen');
@@ -512,6 +615,8 @@ export struct SettingsHomeFeedPage {
                   title: '听视频播控改用右侧迷你悬浮球',
                   subtitle: '开启后将独立听/听视频悬浮播控收起至右侧边缘，点击展开播控或上下拖动调位，避免与底栏形成双导航栏（默认保留底部条）',
                   isOn: this.cfg.audioMiniRightMode,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_entries', 400),
                   onChanged: (v: boolean) => {
                     this.save((c: AppSettings) => {
                       c.audioMiniRightMode = v;
@@ -525,6 +630,8 @@ export struct SettingsHomeFeedPage {
                   title: '导航栏自定义（自由拖拽画布 / 任意增删与编组）',
                   subtitle: '支持可视化拖拽排序、自由添删快捷入口、拆合圆钮/胶囊、插入间隔与仅图标态',
                   valueText: summarizeDockCustom(this.cfg),
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_entries', 400),
                   onTap: () => {
                     this.stack.pushPathByName('settings_dock_custom', null);
                   }
@@ -534,17 +641,39 @@ export struct SettingsHomeFeedPage {
               .borderRadius(Tokens.rLg)
               .backgroundColor(Mat.cardBg(this.hdsOn))
               .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'entries'))
+              .shadow(Mat.cardShadow(this.hdsOn))
               .clip(true)
-              .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('entries', n); })
+              .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomOpacityAnimByDist(this.cardDist('c_entries', 400), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .scale({
+                x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+              })
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomTransformAnimByDist(this.cardDist('c_entries', 400), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .onAreaChange((_o: Area, n: Area) => {
+                this.wave.record('c_entries', n);
+                this.recordAnchor('entries', n);
+              })
 
               // 4. 关联入口
-              SettingsGroupTitle({ label: '相关设置' })
+              SettingsGroupTitle({
+                label: '相关设置',
+                entered: this.entered,
+                distanceVp: this.cardDist('g_related', 560)
+              })
+                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_related', n); })
               Column() {
                 SettingsLinkRow({
                   icon: $r('sys.symbol.funnel'),
                   title: '全站屏蔽与首页筛选',
                   subtitle: '按播放量、赞率、关键词、分区与充电专属过滤首页推荐',
                   valueText: this.cfg.homeFilter.enabled ? '已开启' : '',
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_related', 600),
                   onTap: () => {
                     this.stack.pushPathByName('settings_home_filter', null);
                   }
@@ -554,7 +683,20 @@ export struct SettingsHomeFeedPage {
               .borderRadius(Tokens.rLg)
               .backgroundColor(Mat.cardBg(this.hdsOn))
               .border(Mat.cardBorder(this.hdsOn))
+              .shadow(Mat.cardShadow(this.hdsOn))
               .clip(true)
+              .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomOpacityAnimByDist(this.cardDist('c_related', 600), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .scale({
+                x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+              })
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomTransformAnimByDist(this.cardDist('c_related', 600), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_related', n); })
 
               Blank().height(this.bottomInset + 24)
             }

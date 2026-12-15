@@ -5,6 +5,7 @@ import { DiagLog } from '../../common/DiagLog';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
+import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
@@ -26,7 +27,8 @@ import {
   SettingsDivider,
   SettingsGroupTitle,
   SettingsHeader,
-  SettingsToggleRow
+  SettingsToggleRow,
+  VividSpinIcon
 } from './SettingsWidgets';
 
 interface PendingFeedbackFile {
@@ -51,6 +53,7 @@ export struct SettingsFeedbackPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
 
   @State private tab: string = 'submit'; // 'submit' | 'mine'
   @State private kind: string = 'bug';
@@ -78,8 +81,11 @@ export struct SettingsFeedbackPage {
 
   @State private logSheetOpen: boolean = false;
   @State private logPreviewText: string = '';
+  @State private entered: boolean = true;
 
   private scroller: Scroller = new Scroller();
+  private wave: BloomWaveTracker = new BloomWaveTracker();
+  private enterTimer: number = -1;
 
   aboutToAppear(): void {
     this.contact = FeedbackClient.contactPref();
@@ -87,6 +93,35 @@ export struct SettingsFeedbackPage {
     this.envPreview = FeedbackClient.envLine();
     this.logCount = DiagLog.count();
     this.hasLastCrash = DiagLog.hasLastCrash();
+    if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
+      this.wave.reset();
+      this.entered = false;
+      this.enterTimer = setTimeout(() => {
+        this.enterTimer = -1;
+        this.entered = true;
+      }, 36);
+    } else {
+      this.entered = true;
+    }
+  }
+
+  aboutToDisappear(): void {
+    if (this.enterTimer >= 0) {
+      clearTimeout(this.enterTimer);
+      this.enterTimer = -1;
+    }
+  }
+
+  private useBloom(): boolean {
+    return Motion.isFlagship(this.motionMode);
+  }
+
+  private cardDist(key: string, fallback: number): number {
+    return this.wave.distanceOf(key, fallback);
+  }
+
+  private cardDelayOf(key: string, fallback: number): number {
+    return Motion.bloomDelayByDistance(this.cardDist(key, fallback), Motion.BASE_DELAY_SECONDARY);
   }
 
   private segmentOptions(): SegmentOption[] {
@@ -664,8 +699,30 @@ export struct SettingsFeedbackPage {
   submitTabContent() {
     Column({ space: 10 }) {
       // 1. 反馈类型
-      SettingsGroupTitle({ label: '反馈类型' })
+      SettingsGroupTitle({
+        label: '反馈类型',
+        entered: this.entered,
+        distanceVp: this.cardDist('g_fb_kind', 0)
+      })
+        .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_fb_kind', n); })
       Column({ space: 8 }) {
+        Row({ space: 10 }) {
+          VividSpinIcon({
+            symbol: $r('sys.symbol.list_bullet_square'),
+            entered: this.entered,
+            cardDelay: this.cardDelayOf('c_fb_kind', 40),
+            glyphSize: 20,
+            slotSize: 22
+          })
+          Text('选择问题或建议类别')
+            .fontSize(Tokens.fsFoot)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.dim)
+            .layoutWeight(1)
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
         Flex({ wrap: FlexWrap.Wrap }) {
           ForEach(FEEDBACK_KIND_OPTIONS, (opt: FeedbackKindOption) => {
             Text(opt.label)
@@ -696,10 +753,45 @@ export struct SettingsFeedbackPage {
       .backgroundColor(Mat.cardBg(this.hdsOn))
       .border(Mat.cardBorder(this.hdsOn))
       .shadow(Mat.cardShadow(this.hdsOn))
+      .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+      .animation(this.useBloom() && this.entered
+        ? Motion.bloomOpacityAnimByDist(this.cardDist('c_fb_kind', 40), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+        : null)
+      .scale({
+        x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+        y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+      })
+      .animation(this.useBloom() && this.entered
+        ? Motion.bloomTransformAnimByDist(this.cardDist('c_fb_kind', 40), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+        : null)
+      .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_fb_kind', n); })
 
       // 2. 问题描述
-      SettingsGroupTitle({ label: '详细描述' })
+      SettingsGroupTitle({
+        label: '详细描述',
+        entered: this.entered,
+        distanceVp: this.cardDist('g_fb_body', 160)
+      })
+        .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_fb_body', n); })
       Column({ space: 6 }) {
+        Row({ space: 10 }) {
+          VividSpinIcon({
+            symbol: $r('sys.symbol.doc_plaintext_and_pencil'),
+            entered: this.entered,
+            cardDelay: this.cardDelayOf('c_fb_body', 200),
+            glyphSize: 20,
+            slotSize: 22
+          })
+          Text('现象与复现步骤')
+            .fontSize(Tokens.fsFoot)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.dim)
+            .layoutWeight(1)
+        }
+        .width('100%')
+        .padding({ left: 2, right: 2 })
+        .alignItems(VerticalAlign.Center)
+
         TextArea({
           text: this.bodyText,
           placeholder: '请描述遇到的问题或建议：在哪个页面、做了什么操作、出现什么现象。第一行会自动作为工单标题。'
@@ -733,10 +825,44 @@ export struct SettingsFeedbackPage {
       .backgroundColor(Mat.cardBg(this.hdsOn))
       .border(Mat.cardBorder(this.hdsOn))
       .shadow(Mat.cardShadow(this.hdsOn))
+      .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+      .animation(this.useBloom() && this.entered
+        ? Motion.bloomOpacityAnimByDist(this.cardDist('c_fb_body', 200), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+        : null)
+      .scale({
+        x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+        y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+      })
+      .animation(this.useBloom() && this.entered
+        ? Motion.bloomTransformAnimByDist(this.cardDist('c_fb_body', 200), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+        : null)
+      .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_fb_body', n); })
 
       // 3. 截图与录屏附件
-      SettingsGroupTitle({ label: '截图与录屏（可选）' })
+      SettingsGroupTitle({
+        label: '截图与录屏（可选）',
+        entered: this.entered,
+        distanceVp: this.cardDist('g_fb_media', 340)
+      })
+        .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_fb_media', n); })
       Column({ space: 10 }) {
+        Row({ space: 10 }) {
+          VividSpinIcon({
+            symbol: $r('sys.symbol.picture_on_square'),
+            entered: this.entered,
+            cardDelay: this.cardDelayOf('c_fb_media', 380),
+            glyphSize: 20,
+            slotSize: 22
+          })
+          Text('相册免权限选取附件')
+            .fontSize(Tokens.fsFoot)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.dim)
+            .layoutWeight(1)
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
         Row({ space: 10 }) {
           Row({ space: 6 }) {
             SymbolGlyph($r('sys.symbol.picture_on_square'))
@@ -846,12 +972,36 @@ export struct SettingsFeedbackPage {
       .backgroundColor(Mat.cardBg(this.hdsOn))
       .border(Mat.cardBorder(this.hdsOn))
       .shadow(Mat.cardShadow(this.hdsOn))
+      .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+      .animation(this.useBloom() && this.entered
+        ? Motion.bloomOpacityAnimByDist(this.cardDist('c_fb_media', 380), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+        : null)
+      .scale({
+        x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+        y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+      })
+      .animation(this.useBloom() && this.entered
+        ? Motion.bloomTransformAnimByDist(this.cardDist('c_fb_media', 380), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+        : null)
+      .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_fb_media', n); })
 
       // 4. 运行环境与诊断日志
-      SettingsGroupTitle({ label: '环境与运行诊断日志' })
+      SettingsGroupTitle({
+        label: '环境与运行诊断日志',
+        entered: this.entered,
+        distanceVp: this.cardDist('g_fb_log', 500)
+      })
+        .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_fb_log', n); })
       Column() {
         Column({ space: 4 }) {
-          Row() {
+          Row({ space: 10 }) {
+            VividSpinIcon({
+              symbol: $r('sys.symbol.info_shield'),
+              entered: this.entered,
+              cardDelay: this.cardDelayOf('c_fb_log', 540),
+              glyphSize: 20,
+              slotSize: 22
+            })
             Text('设备与版本信息')
               .fontSize(Tokens.fsBody)
               .fontWeight(FontWeight.Medium)
@@ -862,6 +1012,7 @@ export struct SettingsFeedbackPage {
               .fontColor(Tokens.dim2)
           }
           .width('100%')
+          .alignItems(VerticalAlign.Center)
 
           Text(this.envPreview)
             .fontSize(11.5)
@@ -881,10 +1032,13 @@ export struct SettingsFeedbackPage {
         SettingsDivider()
 
         SettingsToggleRow({
+          icon: $r('sys.symbol.doc_plaintext'),
           title: '自动附带脱敏运行诊断日志',
           subtitle: '已记录 ' + String(this.logCount) + ' 条运行事件' +
             (this.hasLastCrash ? '（含上次未捕获异常）' : '') + ' · 便于定位网络/播放/闪退问题',
           isOn: this.autoAttachLog,
+          entered: this.entered,
+          cardDelay: this.cardDelayOf('c_fb_log', 540),
           onChanged: (on: boolean) => {
             this.autoAttachLog = on;
             FeedbackClient.setAutoLogPref(on);
@@ -928,15 +1082,39 @@ export struct SettingsFeedbackPage {
       .border(Mat.cardBorder(this.hdsOn))
       .shadow(Mat.cardShadow(this.hdsOn))
       .clip(true)
+      .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+      .animation(this.useBloom() && this.entered
+        ? Motion.bloomOpacityAnimByDist(this.cardDist('c_fb_log', 540), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+        : null)
+      .scale({
+        x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+        y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+      })
+      .animation(this.useBloom() && this.entered
+        ? Motion.bloomTransformAnimByDist(this.cardDist('c_fb_log', 540), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+        : null)
+      .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_fb_log', n); })
 
       // 5. 可选联系方式
-      SettingsGroupTitle({ label: '联系方式（选填）' })
-      Column() {
+      SettingsGroupTitle({
+        label: '联系方式（选填）',
+        entered: this.entered,
+        distanceVp: this.cardDist('g_fb_contact', 680)
+      })
+        .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_fb_contact', n); })
+      Row({ space: 10 }) {
+        VividSpinIcon({
+          symbol: $r('sys.symbol.envelope'),
+          entered: this.entered,
+          cardDelay: this.cardDelayOf('c_fb_contact', 720),
+          glyphSize: 20,
+          slotSize: 22
+        })
         TextInput({
           text: this.contact,
           placeholder: 'QQ 号或邮箱（选填），方便需要补充复现信息时联系你'
         })
-          .width('100%')
+          .layoutWeight(1)
           .height(42)
           .fontSize(Tokens.fsBody)
           .placeholderFont({ size: Tokens.fsBody })
@@ -944,18 +1122,31 @@ export struct SettingsFeedbackPage {
           .placeholderColor(Tokens.dim2)
           .backgroundColor(Color.Transparent)
           .borderRadius(0)
-          .padding({ left: 4, right: 4 })
+          .padding({ left: 2, right: 4 })
           .maxLength(80)
           .onChange((v: string) => {
             this.contact = v;
           })
       }
       .width('100%')
-      .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+      .padding({ left: 14, right: 12, top: 6, bottom: 6 })
       .borderRadius(Tokens.rLg)
       .backgroundColor(Mat.cardBg(this.hdsOn))
       .border(Mat.cardBorder(this.hdsOn))
       .shadow(Mat.cardShadow(this.hdsOn))
+      .alignItems(VerticalAlign.Center)
+      .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+      .animation(this.useBloom() && this.entered
+        ? Motion.bloomOpacityAnimByDist(this.cardDist('c_fb_contact', 720), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+        : null)
+      .scale({
+        x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+        y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+      })
+      .animation(this.useBloom() && this.entered
+        ? Motion.bloomTransformAnimByDist(this.cardDist('c_fb_contact', 720), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+        : null)
+      .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_fb_contact', n); })
 
       if (this.submitErr !== '') {
         Row({ space: 8 }) {
@@ -1069,9 +1260,13 @@ export struct SettingsFeedbackPage {
         .alignItems(HorizontalAlign.Center)
       } else if (this.tickets.length === 0) {
         Column({ space: 10 }) {
-          SymbolGlyph($r('sys.symbol.message_fill'))
-            .fontSize(34)
-            .fontColor([Tokens.dim2])
+          VividSpinIcon({
+            symbol: $r('sys.symbol.message_fill'),
+            entered: this.entered,
+            cardDelay: this.cardDelayOf('c_fb_empty', 80),
+            glyphSize: 30,
+            slotSize: 34
+          })
           Text('还没有提交过反馈')
             .fontSize(Tokens.fsSub)
             .fontWeight(FontWeight.Medium)
@@ -1101,11 +1296,31 @@ export struct SettingsFeedbackPage {
         .borderRadius(Tokens.rLg)
         .backgroundColor(Mat.cardBg(this.hdsOn))
         .border(Mat.cardBorder(this.hdsOn))
+        .shadow(Mat.cardShadow(this.hdsOn))
         .alignItems(HorizontalAlign.Center)
+        .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+        .animation(this.useBloom() && this.entered
+          ? Motion.bloomOpacityAnimByDist(this.cardDist('c_fb_empty', 80), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+          : null)
+        .scale({
+          x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+          y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+        })
+        .animation(this.useBloom() && this.entered
+          ? Motion.bloomTransformAnimByDist(this.cardDist('c_fb_empty', 80), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+          : null)
+        .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_fb_empty', n); })
       } else {
-        ForEach(this.tickets, (t: FeedbackTicket) => {
+        ForEach(this.tickets, (t: FeedbackTicket, idx: number) => {
           Column({ space: 6 }) {
-            Row() {
+            Row({ space: 8 }) {
+              VividSpinIcon({
+                symbol: $r('sys.symbol.doc_text_badge_checkmark'),
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_fb_t_' + idx, 80 + idx * 110),
+                glyphSize: 18,
+                slotSize: 20
+              })
               Text(t.id)
                 .fontSize(11.5)
                 .fontFamily('monospace')
@@ -1158,6 +1373,18 @@ export struct SettingsFeedbackPage {
           .border(Mat.cardBorder(this.hdsOn))
           .shadow(Mat.cardShadow(this.hdsOn))
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+          .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+          .animation(this.useBloom() && this.entered
+            ? Motion.bloomOpacityAnimByDist(this.cardDist('c_fb_t_' + idx, 80 + idx * 110), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+            : null)
+          .scale({
+            x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+            y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+          })
+          .animation(this.useBloom() && this.entered
+            ? Motion.bloomTransformAnimByDist(this.cardDist('c_fb_t_' + idx, 80 + idx * 110), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+            : null)
+          .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_fb_t_' + idx, n); })
           .onClick(() => {
             Haptics.tap();
             this.detailTicket = t;

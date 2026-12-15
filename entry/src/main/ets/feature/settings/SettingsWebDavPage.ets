@@ -3,7 +3,7 @@ import { FloatingBarSpec } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
-import { Motion } from '../../common/Motion';
+import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { WebDavClient, WebDavResult } from '../../core/net/WebDavClient';
@@ -25,6 +25,7 @@ import {
   SettingsHeader,
   SettingsLinkRow,
   SettingsToggleRow,
+  VividSpinIcon,
   settingsCardBorder
 } from './SettingsWidgets';
 
@@ -45,6 +46,7 @@ export struct SettingsWebDavPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
 
   @State private cfg: AppSettings = PrefsStore.settings();
@@ -69,10 +71,13 @@ export struct SettingsWebDavPage {
   @State private secretShowPass: boolean = false;
   @State private secretError: string = '';
   @State private secretWorking: boolean = false;
+  @State private entered: boolean = true;
   @State private highlightAnchor: string = '';
 
   private pendingWebDavBody: string = '';
   private scroller: Scroller = new Scroller();
+  private wave: BloomWaveTracker = new BloomWaveTracker();
+  private enterTimer: number = -1;
   private anchorScrolled: boolean = false;
   private highlightTimer: number = -1;
   private lastRev: number = -1;
@@ -83,13 +88,39 @@ export struct SettingsWebDavPage {
       this.highlightAnchor = this.anchorId;
       this.scheduleHighlightClear();
     }
+    if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
+      this.wave.reset();
+      this.entered = false;
+      this.enterTimer = setTimeout(() => {
+        this.enterTimer = -1;
+        this.entered = true;
+      }, 36);
+    } else {
+      this.entered = true;
+    }
   }
 
   aboutToDisappear(): void {
+    if (this.enterTimer >= 0) {
+      clearTimeout(this.enterTimer);
+      this.enterTimer = -1;
+    }
     if (this.highlightTimer >= 0) {
       clearTimeout(this.highlightTimer);
       this.highlightTimer = -1;
     }
+  }
+
+  private useBloom(): boolean {
+    return Motion.isFlagship(this.motionMode);
+  }
+
+  private cardDist(key: string, fallback: number): number {
+    return this.wave.distanceOf(key, fallback);
+  }
+
+  private cardDelayOf(key: string, fallback: number): number {
+    return Motion.bloomDelayByDistance(this.cardDist(key, fallback), Motion.BASE_DELAY_SECONDARY);
   }
 
   private syncFromStore(): void {
@@ -932,7 +963,12 @@ export struct SettingsWebDavPage {
           Column({ space: 10 }) {
             Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
-            SettingsGroupTitle({ label: '快速填入常用服务端' })
+            SettingsGroupTitle({
+              label: '快速填入常用服务端',
+              entered: this.entered,
+              distanceVp: this.cardDist('g_wd_preset', 0)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_wd_preset', n); })
               Flex({ wrap: FlexWrap.Wrap }) {
                 Text('坚果云')
                   .id('webdav_preset_jianguoyun')
@@ -969,9 +1005,46 @@ export struct SettingsWebDavPage {
                   })
               }
               .width('100%')
+              .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomOpacityAnimByDist(this.cardDist('c_wd_preset', 30), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .scale({
+                x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+              })
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomTransformAnimByDist(this.cardDist('c_wd_preset', 30), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_wd_preset', n); })
 
-              SettingsGroupTitle({ label: 'WebDAV 服务器配置' })
+              SettingsGroupTitle({
+                label: 'WebDAV 服务器配置',
+                entered: this.entered,
+                distanceVp: this.cardDist('g_wd_server', 90)
+              })
+                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_wd_server', n); })
               Column() {
+                Row({ space: 10 }) {
+                  VividSpinIcon({
+                    symbol: $r('sys.symbol.icloud'),
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_wd_server', 130),
+                    glyphSize: 20,
+                    slotSize: 22
+                  })
+                  Text('服务端连接与同步目录')
+                    .fontSize(Tokens.fsFoot)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.dim)
+                    .layoutWeight(1)
+                }
+                .width('100%')
+                .padding({ left: 14, right: 14, top: 11, bottom: 9 })
+                .alignItems(VerticalAlign.Center)
+
+                SettingsDivider()
+
                 Row({ space: 10 }) {
                   Text('服务地址').fontSize(Tokens.fsBody).fontColor(Tokens.fg).width(74).maxLines(1)
                   TextInput({ text: this.cfg.webDavUrl, placeholder: 'https://dav.jianguoyun.com/dav/' })
@@ -1081,8 +1154,23 @@ export struct SettingsWebDavPage {
               .borderRadius(Tokens.rLg)
               .backgroundColor(Mat.cardBg(this.hdsOn))
               .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'webdav_server'))
+              .shadow(Mat.cardShadow(this.hdsOn))
               .clip(true)
-              .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('webdav_server', n); })
+              .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomOpacityAnimByDist(this.cardDist('c_wd_server', 130), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .scale({
+                x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+              })
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomTransformAnimByDist(this.cardDist('c_wd_server', 130), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .onAreaChange((_o: Area, n: Area) => {
+                this.wave.record('c_wd_server', n);
+                this.recordAnchor('webdav_server', n);
+              })
 
               if (this.cfg.webDavUrl.trim() === '' && this.cfg.webDavRemoteDir.trim() === '') {
                 Text('提示：服务地址填服务商 WebDAV 根地址（如坚果云 https://dav.jianguoyun.com/dav/），远程目录填同步子目录（如 BalaBala，支持多级路径并自动逐级创建）；若已在服务地址中填写完整目录，远程目录可留空。')
@@ -1094,7 +1182,21 @@ export struct SettingsWebDavPage {
                   .padding({ left: 6, right: 6 })
               } else {
                 Column({ space: 5 }) {
-                  Row({ space: 6 }) {
+                  Row({ space: 8 }) {
+                    VividSpinIcon({
+                      symbol: $r('sys.symbol.folder'),
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('c_wd_preview', 260),
+                      glyphSize: 20,
+                      slotSize: 22
+                    })
+                    Text(this.pathPreviewTitle(this.currentPathResolution()))
+                      .fontSize(Tokens.fsCaption)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.currentPathResolution().ok
+                        ? (this.currentPathResolution().level === 'warn' ? Tokens.warn : Tokens.fg)
+                        : (this.currentPathResolution().isEmptyUrl ? Tokens.fg : Tokens.err))
+                      .layoutWeight(1)
                     SymbolGlyph(this.currentPathResolution().ok
                       ? (this.currentPathResolution().level === 'warn'
                         ? $r('sys.symbol.exclamationmark_circle_fill')
@@ -1106,13 +1208,6 @@ export struct SettingsWebDavPage {
                       .fontColor([this.currentPathResolution().ok
                         ? (this.currentPathResolution().level === 'warn' ? Tokens.warn : Tokens.ok)
                         : (this.currentPathResolution().isEmptyUrl ? Tokens.accent : Tokens.err)])
-                    Text(this.pathPreviewTitle(this.currentPathResolution()))
-                      .fontSize(Tokens.fsCaption)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.currentPathResolution().ok
-                        ? (this.currentPathResolution().level === 'warn' ? Tokens.warn : Tokens.fg)
-                        : (this.currentPathResolution().isEmptyUrl ? Tokens.fg : Tokens.err))
-                      .layoutWeight(1)
                   }
                   .width('100%')
                   .alignItems(VerticalAlign.Center)
@@ -1188,15 +1283,35 @@ export struct SettingsWebDavPage {
                 .borderRadius(Tokens.rMd)
                 .backgroundColor(Mat.cardBg(this.hdsOn))
                 .border(Mat.cardBorder(this.hdsOn))
+                .shadow(Mat.cardShadow(this.hdsOn))
+                .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+                .animation(this.useBloom() && this.entered
+                  ? Motion.bloomOpacityAnimByDist(this.cardDist('c_wd_preview', 260), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                  : null)
+                .scale({
+                  x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                  y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+                })
+                .animation(this.useBloom() && this.entered
+                  ? Motion.bloomTransformAnimByDist(this.cardDist('c_wd_preview', 260), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                  : null)
+                .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_wd_preview', n); })
               }
 
-              SettingsGroupTitle({ label: '密钥安全与云端同步' })
+              SettingsGroupTitle({
+                label: '密钥安全与云端同步',
+                entered: this.entered,
+                distanceVp: this.cardDist('g_wd_sync', 320)
+              })
+                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_wd_sync', n); })
               Column() {
                 SettingsToggleRow({
                   icon: $r('sys.symbol.lock_fill'),
                   title: '备份时加密包含 API Key',
                   subtitle: this.apiKeyToggleSubtitle(),
                   isOn: this.cfg.webDavBackupApiKeys,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_wd_sync', 360),
                   onChanged: (v: boolean) => {
                     this.save((c: AppSettings) => { c.webDavBackupApiKeys = v; });
                   }
@@ -1207,6 +1322,8 @@ export struct SettingsWebDavPage {
                     icon: $r('sys.symbol.link'),
                     title: this.busy ? '执行中...' : '测试 WebDAV 连接',
                     valueText: this.statusMsg,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_wd_sync', 360),
                     onTap: () => { void this.runTest(); }
                   })
                 }
@@ -1221,6 +1338,8 @@ export struct SettingsWebDavPage {
                       ? '同步全部设置、规则与 AES-256-GCM 加密的 API Key（上传前二次确认，不含 Cookie）'
                       : '同步设置、屏蔽规则、黑/白名单、弹幕词与 UP 备注（不含账号 Cookie）',
                     valueText: this.lastSyncLabel(),
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_wd_sync', 360),
                     onTap: () => { void this.runUpload(); }
                   })
                 }
@@ -1232,6 +1351,8 @@ export struct SettingsWebDavPage {
                     icon: $r('sys.symbol.arrow_down_circle'),
                     title: '从云端拉取并恢复',
                     subtitle: '覆盖当前偏好设置并立即生效（检测到加密 API Key 时提示输入口令解密）',
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_wd_sync', 360),
                     onTap: () => { void this.runDownload(); }
                   })
                 }
@@ -1242,10 +1363,30 @@ export struct SettingsWebDavPage {
               .borderRadius(Tokens.rLg)
               .backgroundColor(Mat.cardBg(this.hdsOn))
               .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'webdav_apikey'))
+              .shadow(Mat.cardShadow(this.hdsOn))
               .clip(true)
-              .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('webdav_apikey', n); })
+              .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomOpacityAnimByDist(this.cardDist('c_wd_sync', 360), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .scale({
+                x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+              })
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomTransformAnimByDist(this.cardDist('c_wd_sync', 360), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .onAreaChange((_o: Area, n: Area) => {
+                this.wave.record('c_wd_sync', n);
+                this.recordAnchor('webdav_apikey', n);
+              })
 
-              SettingsGroupTitle({ label: '离线 JSON 导入与导出' })
+              SettingsGroupTitle({
+                label: '离线 JSON 导入与导出',
+                entered: this.entered,
+                distanceVp: this.cardDist('g_wd_json', 520)
+              })
+                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_wd_json', n); })
               Column() {
                 SettingsLinkRow({
                   icon: $r('sys.symbol.gearshape'),
@@ -1253,6 +1394,8 @@ export struct SettingsWebDavPage {
                   subtitle: this.cfg.webDavBackupApiKeys && hasAnyConfiguredApiKey(this.cfg)
                     ? '通过剪贴板导出或恢复完整本机配置（支持 AES-256-GCM 加密包含 API Key）'
                     : '通过剪贴板导出或粘贴恢复完整本机配置（可选加密包含 API Key）',
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_wd_json', 560),
                   onTap: () => {
                     this.jsonSheetMode = 'full';
                     this.jsonDraft = '';
@@ -1265,6 +1408,8 @@ export struct SettingsWebDavPage {
                   icon: $r('sys.symbol.funnel'),
                   title: '独立屏蔽规则 JSON 导入 / 导出',
                   subtitle: '仅导出或导入关键词/正则屏蔽、黑名单、白名单、弹幕词与 UP 备注',
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_wd_json', 560),
                   onTap: () => {
                     this.jsonSheetMode = 'rules';
                     this.jsonDraft = '';
@@ -1277,7 +1422,20 @@ export struct SettingsWebDavPage {
               .borderRadius(Tokens.rLg)
               .backgroundColor(Mat.cardBg(this.hdsOn))
               .border(Mat.cardBorder(this.hdsOn))
+              .shadow(Mat.cardShadow(this.hdsOn))
               .clip(true)
+              .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomOpacityAnimByDist(this.cardDist('c_wd_json', 560), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .scale({
+                x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+              })
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomTransformAnimByDist(this.cardDist('c_wd_json', 560), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_wd_json', n); })
 
               Blank().height(this.bottomInset + 24)
             }

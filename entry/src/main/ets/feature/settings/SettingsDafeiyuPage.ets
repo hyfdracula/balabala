@@ -2,7 +2,7 @@ import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { FloatingBarSpec } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
-import { Motion } from '../../common/Motion';
+import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
@@ -22,6 +22,7 @@ import {
   SettingsHeader,
   SettingsLinkRow,
   SettingsToggleRow,
+  VividSpinIcon,
   settingsCardBorder
 } from './SettingsWidgets';
 
@@ -123,15 +124,19 @@ export struct SettingsDafeiyuPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
 
   @State private cfg: AppSettings = PrefsStore.settings();
   @State private sheetOpen: boolean = false;
   @State private sheetKind: string = ''; // 'mode' | 'tier' | 'sub' | 'th' | 'words' | 'names'
   @State private draftText: string = '';
+  @State private entered: boolean = true;
   @State private highlightAnchor: string = '';
 
   private scroller: Scroller = new Scroller();
+  private wave: BloomWaveTracker = new BloomWaveTracker();
+  private enterTimer: number = -1;
   private anchorScrolled: boolean = false;
   private highlightTimer: number = -1;
   private lastRev: number = -1;
@@ -142,13 +147,49 @@ export struct SettingsDafeiyuPage {
       this.highlightAnchor = this.anchorId;
       this.scheduleHighlightClear();
     }
+    if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
+      this.wave.reset();
+      this.entered = false;
+      this.enterTimer = setTimeout(() => {
+        this.enterTimer = -1;
+        this.entered = true;
+      }, 36);
+    } else {
+      this.entered = true;
+    }
   }
 
   aboutToDisappear(): void {
+    if (this.enterTimer >= 0) {
+      clearTimeout(this.enterTimer);
+      this.enterTimer = -1;
+    }
     if (this.highlightTimer >= 0) {
       clearTimeout(this.highlightTimer);
       this.highlightTimer = -1;
     }
+  }
+
+  private useBloom(): boolean {
+    return Motion.isFlagship(this.motionMode);
+  }
+
+  private cardDist(key: string, fallback: number): number {
+    return this.wave.distanceOf(key, fallback);
+  }
+
+  private cardDelayOf(key: string, fallback: number): number {
+    return Motion.bloomDelayByDistance(this.cardDist(key, fallback), Motion.BASE_DELAY_SECONDARY);
+  }
+
+  private engineIcon(id: string): Resource {
+    if (id === 'smart') {
+      return $r('sys.symbol.AI_lightbulb_max');
+    }
+    if (id === 'dafeiyu') {
+      return $r('sys.symbol.funnel');
+    }
+    return $r('sys.symbol.checkmark_shield');
   }
 
   private syncFromStore(): void {
@@ -436,19 +477,30 @@ export struct SettingsDafeiyuPage {
             Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
             // 1. 命中处理方式
-            SettingsGroupTitle({ label: '工作模式' })
+            SettingsGroupTitle({
+              label: '工作模式',
+              entered: this.entered,
+              distanceVp: this.cardDist('g_dfy_mode', 0)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_dfy_mode', n); })
             Column() {
               SettingsLinkRow({
+                icon: $r('sys.symbol.AI_shield'),
                 title: '命中处理方式',
                 subtitle: '支持「折叠疑似」「仅标 AI 标签」「直接隐藏」三种模式自由切换',
                 valueText: findPickLabel(DFY_MODE_OPTS, this.cfg.aiCommentFilterMode, '折叠疑似（推荐）'),
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_dfy_mode', 40),
                 onTap: () => { this.openSheet('mode'); }
               })
               SettingsDivider()
               SettingsToggleRow({
+                icon: $r('sys.symbol.eye_slash'),
                 title: '命中评论完全隐藏不显示',
                 subtitle: '开启后被命中的评论直接完全隐藏不渲染；关闭时保留折叠灰条',
                 isOn: this.cfg.aiCommentFilterMode === 'hide',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_dfy_mode', 40),
                 onChanged: (v: boolean) => {
                   const cur: string = this.cfg.aiCommentFilterMode;
                   if (v && cur !== 'hide') {
@@ -462,9 +514,12 @@ export struct SettingsDafeiyuPage {
               })
               SettingsDivider()
               SettingsToggleRow({
+                icon: $r('sys.symbol.info_circle'),
                 title: '显示评论区净化浮窗',
                 subtitle: '默认关闭不遮挡视野；开启后在动态、专栏与短视频评论区顶部显示快捷浮窗条（视频播放页收纳于「播放工具箱」）',
                 isOn: this.cfg.dafeiyuShowCount,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_dfy_mode', 40),
                 onChanged: (v: boolean) => {
                   this.save((c: AppSettings) => { c.dafeiyuShowCount = v; });
                   if (v) {
@@ -479,17 +534,45 @@ export struct SettingsDafeiyuPage {
             .borderRadius(Tokens.rLg)
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'dfy_mode'))
+            .shadow(Mat.cardShadow(this.hdsOn))
             .clip(true)
-            .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('dfy_mode', n); })
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_dfy_mode', 40), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('c_dfy_mode', 40), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .onAreaChange((_o: Area, n: Area) => {
+              this.wave.record('c_dfy_mode', n);
+              this.recordAnchor('dfy_mode', n);
+            })
 
             // 2. 筛选系统选择（直选三选一）
-            SettingsGroupTitle({ label: '筛选系统选择（可自由切换）' })
+            SettingsGroupTitle({
+              label: '筛选系统选择（可自由切换）',
+              entered: this.entered,
+              distanceVp: this.cardDist('g_dfy_engine', 180)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_dfy_engine', n); })
             Column() {
               ForEach(DFY_ENGINE_OPTS, (opt: PickOption, idx: number) => {
                 if (idx > 0) {
                   SettingsDivider()
                 }
-                Row({ space: 10 }) {
+                Row({ space: 12 }) {
+                  VividSpinIcon({
+                    symbol: this.engineIcon(opt.id),
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_dfy_engine', 220),
+                    glyphSize: 20,
+                    slotSize: 22
+                  })
+
                   Column({ space: 3 }) {
                     Text(opt.label)
                       .fontSize(Tokens.fsBody)
@@ -515,6 +598,7 @@ export struct SettingsDafeiyuPage {
                 .padding({ left: 14, right: 14, top: 12, bottom: 12 })
                 .backgroundColor(this.cfg.aiCommentEngine === opt.id ? Tokens.accentSoft : Color.Transparent)
                 .opacity(this.isFilterOn() ? 1.0 : 0.42)
+                .alignItems(VerticalAlign.Center)
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
                 .onClick(() => {
                   if (!this.isFilterOn()) {
@@ -531,40 +615,70 @@ export struct SettingsDafeiyuPage {
             .borderRadius(Tokens.rLg)
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(Mat.cardBorder(this.hdsOn))
+            .shadow(Mat.cardShadow(this.hdsOn))
             .clip(true)
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_dfy_engine', 220), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('c_dfy_engine', 220), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_dfy_engine', n); })
 
             // 3. 大肥鱼规则筛选 Pro 参数
-            SettingsGroupTitle({ label: '大肥鱼规则筛选（Pro · 简繁通吃）' })
+            SettingsGroupTitle({
+              label: '大肥鱼规则筛选（Pro · 简繁通吃）',
+              entered: this.entered,
+              distanceVp: this.cardDist('g_dfy_pro', 360)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_dfy_pro', n); })
             Column() {
               SettingsLinkRow({
+                icon: $r('sys.symbol.slider_horizontal_2'),
                 title: '屏蔽强度档位',
                 subtitle: DafeiyuRuleEngine.tierDesc(this.cfg.dafeiyuTier),
                 valueText: DafeiyuRuleEngine.tierLabel(this.cfg.dafeiyuTier),
                 disabled: !this.usesDafeiyu(),
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_dfy_pro', 400),
                 onTap: () => { this.openSheet('tier'); }
               })
               SettingsDivider()
               SettingsLinkRow({
+                icon: $r('sys.symbol.text_bubble_left_2'),
                 title: '楼中楼处理策略',
                 subtitle: DafeiyuRuleEngine.subModeDesc(this.cfg.dafeiyuSubMode),
                 valueText: DafeiyuRuleEngine.subModeLabel(this.cfg.dafeiyuSubMode),
                 disabled: !this.usesDafeiyu(),
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_dfy_pro', 400),
                 onTap: () => { this.openSheet('sub'); }
               })
               SettingsDivider()
               SettingsLinkRow({
+                icon: $r('sys.symbol.doc_text_badge_nosign'),
                 title: '自定义大肥鱼屏蔽词',
                 subtitle: '匹配评论正文，所有档位生效，「鱼/鲸」简繁通吃',
                 valueText: this.cfg.dafeiyuWords.length > 0 ? (this.cfg.dafeiyuWords.length + ' 条') : '',
                 disabled: !this.usesDafeiyu(),
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_dfy_pro', 400),
                 onTap: () => { this.openSheet('words'); }
               })
               SettingsDivider()
               SettingsLinkRow({
+                icon: $r('sys.symbol.person_badge_nosign'),
                 title: '自定义大肥鱼屏蔽用户名',
                 subtitle: '匹配发评人昵称，额外叠加在内置「肥鱼」账号名规则上',
                 valueText: this.cfg.dafeiyuNames.length > 0 ? (this.cfg.dafeiyuNames.length + ' 条') : '',
                 disabled: !this.usesDafeiyu(),
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_dfy_pro', 400),
                 onTap: () => { this.openSheet('names'); }
               })
             }
@@ -572,24 +686,48 @@ export struct SettingsDafeiyuPage {
             .borderRadius(Tokens.rLg)
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(Mat.cardBorder(this.hdsOn))
+            .shadow(Mat.cardShadow(this.hdsOn))
             .clip(true)
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_dfy_pro', 400), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('c_dfy_pro', 400), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_dfy_pro', n); })
 
             // 4. 智能综合评分参数（原有系统）
-            SettingsGroupTitle({ label: '智能综合评分（原有系统）' })
+            SettingsGroupTitle({
+              label: '智能综合评分（原有系统）',
+              entered: this.entered,
+              distanceVp: this.cardDist('g_dfy_smart', 540)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_dfy_smart', n); })
             Column() {
               SettingsLinkRow({
+                icon: $r('sys.symbol.gauge_with_dots_needle_33percent'),
                 title: 'AI 识别灵敏度',
                 subtitle: '宽松 68 / 均衡 55 / 严格 42，调节离线多维评分阈值',
                 valueText: findPickLabel(DFY_SMART_TH_OPTS, String(this.cfg.aiCommentThreshold), '均衡（55 分·默认）'),
                 disabled: !this.usesSmart(),
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_dfy_smart', 580),
                 onTap: () => { this.openSheet('th'); }
               })
               SettingsDivider()
               SettingsToggleRow({
+                icon: $r('sys.symbol.picture_on_square'),
                 title: '灰区头像鲸鱼蓝检测',
                 subtitle: '仅对灰区疑似评论后台轻量采样头像蓝色占比，首屏零阻塞',
                 isOn: this.cfg.aiCommentAvatarScan,
                 disabled: !this.usesSmart(),
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_dfy_smart', 580),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.aiCommentAvatarScan = v; }); }
               })
             }
@@ -597,23 +735,47 @@ export struct SettingsDafeiyuPage {
             .borderRadius(Tokens.rLg)
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(Mat.cardBorder(this.hdsOn))
+            .shadow(Mat.cardShadow(this.hdsOn))
             .clip(true)
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_dfy_smart', 580), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('c_dfy_smart', 580), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_dfy_smart', n); })
 
             // 5. 评论区豁免与重置（4 项通用豁免已统一收归「动态与评论」，单一真相源无重叠）
-            SettingsGroupTitle({ label: '评论区豁免与重置' })
+            SettingsGroupTitle({
+              label: '评论区豁免与重置',
+              entered: this.entered,
+              distanceVp: this.cardDist('g_dfy_exempt', 700)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_dfy_exempt', n); })
             Column() {
               SettingsLinkRow({
+                icon: $r('sys.symbol.person_badge_checkmark'),
                 title: '评论区通用豁免',
                 subtitle: '置顶评论与 UP 主本人 / 点赞 / 回复豁免与关键词、等级过滤共用，统一在「动态与评论」管理',
                 valueText: '已启用 ' + this.enabledExemptCount() + ' / 4 项',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_dfy_exempt', 740),
                 onTap: () => {
                   this.stack.pushPathByName('settings_dyn_comment', makeSettingsAnchorParam('comment_exempt'));
                 }
               })
               SettingsDivider()
               SettingsLinkRow({
+                icon: $r('sys.symbol.arrow_counterclockwise'),
                 title: '恢复大肥鱼 Pro 默认参数',
                 subtitle: '重置处理方式、筛选系统、档位与楼中楼策略（保留自定义词表）',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_dfy_exempt', 740),
                 onTap: () => {
                   const def: AppSettings = defaultAppSettings();
                   this.save((c: AppSettings) => {
@@ -634,7 +796,20 @@ export struct SettingsDafeiyuPage {
             .borderRadius(Tokens.rLg)
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(Mat.cardBorder(this.hdsOn))
+            .shadow(Mat.cardShadow(this.hdsOn))
             .clip(true)
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_dfy_exempt', 740), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('c_dfy_exempt', 740), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_dfy_exempt', n); })
 
             Text('规则筛选参考开源项目 bilibili-dafeiyu-blocker，全流程本机离线运行，共享 UP 白名单自动豁免。杀戮档会拦截含单字鱼/鲸及常见标点的正常评论，若误伤偏多可随时切回「标准」或「折叠疑似」模式。')
               .fontSize(12)
