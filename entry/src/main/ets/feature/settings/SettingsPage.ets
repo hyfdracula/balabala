@@ -126,18 +126,20 @@ export struct SettingsPage {
   aboutToAppear(): void {
     this.syncFromStore();
     if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
-      this.wave.reset();
       this.entered = false;
-      this.enterTimer = setTimeout(() => {
-        this.enterTimer = -1;
+
+      this.wave.armEnter(() => {
+
         this.entered = true;
-      }, 36);
+
+      });
     } else {
       this.entered = true;
     }
   }
 
   aboutToDisappear(): void {
+    this.wave.cancelEnter();
     if (this.enterTimer >= 0) {
       clearTimeout(this.enterTimer);
       this.enterTimer = -1;
@@ -894,7 +896,8 @@ export struct SettingsPage {
                   : null)
                 .scale({
                   x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-                  y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+                  y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                  centerY: this.wave.scaleCenterY('sc_appear')
                 })
                 .animation(this.useBloom() && this.entered
                   ? Motion.bloomTransformAnimByDist(this.cardDist('sc_appear', 36), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -990,7 +993,8 @@ export struct SettingsPage {
                   : null)
                 .scale({
                   x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-                  y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+                  y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                  centerY: this.wave.scaleCenterY('sc_play')
                 })
                 .animation(this.useBloom() && this.entered
                   ? Motion.bloomTransformAnimByDist(this.cardDist('sc_play', 240), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -1066,7 +1070,8 @@ export struct SettingsPage {
                   : null)
                 .scale({
                   x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-                  y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+                  y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                  centerY: this.wave.scaleCenterY('sc_home')
                 })
                 .animation(this.useBloom() && this.entered
                   ? Motion.bloomTransformAnimByDist(this.cardDist('sc_home', 480), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -1132,7 +1137,8 @@ export struct SettingsPage {
                   : null)
                 .scale({
                   x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-                  y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+                  y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                  centerY: this.wave.scaleCenterY('sc_ai')
                 })
                 .animation(this.useBloom() && this.entered
                   ? Motion.bloomTransformAnimByDist(this.cardDist('sc_ai', 660), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -1207,7 +1213,8 @@ export struct SettingsPage {
                   : null)
                 .scale({
                   x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-                  y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+                  y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                  centerY: this.wave.scaleCenterY('sc_filter')
                 })
                 .animation(this.useBloom() && this.entered
                   ? Motion.bloomTransformAnimByDist(this.cardDist('sc_filter', 840), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -1396,7 +1403,8 @@ export struct SettingsPage {
                   : null)
                 .scale({
                   x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-                  y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+                  y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                  centerY: this.wave.scaleCenterY('sc_general')
                 })
                 .animation(this.useBloom() && this.entered
                   ? Motion.bloomTransformAnimByDist(this.cardDist('sc_general', 1040), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -1488,7 +1496,8 @@ export struct SettingsPage {
                   : null)
                 .scale({
                   x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-                  y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+                  y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                  centerY: this.wave.scaleCenterY('sc_about')
                 })
                 .animation(this.useBloom() && this.entered
                   ? Motion.bloomTransformAnimByDist(this.cardDist('sc_about', 1360), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -1534,7 +1543,8 @@ export struct SettingsPage {
                 : null)
               .scale({
                 x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                centerY: this.wave.scaleCenterY('sc_mode')
               })
               .animation(this.useBloom() && this.entered
                 ? Motion.bloomTransformAnimByDist(this.cardDist('sc_mode', 1560), this.motionMode, Motion.BASE_DELAY_SECONDARY)

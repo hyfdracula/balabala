@@ -87,12 +87,13 @@ export struct SettingsSponsorPage {
       this.scheduleHighlightClear();
     }
     if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
-      this.wave.reset();
       this.entered = false;
-      this.enterTimer = setTimeout(() => {
-        this.enterTimer = -1;
+
+      this.wave.armEnter(() => {
+
         this.entered = true;
-      }, 36);
+
+      });
     } else {
       this.entered = true;
     }
@@ -100,6 +101,7 @@ export struct SettingsSponsorPage {
   }
 
   aboutToDisappear(): void {
+    this.wave.cancelEnter();
     if (this.enterTimer >= 0) {
       clearTimeout(this.enterTimer);
       this.enterTimer = -1;
@@ -338,7 +340,8 @@ export struct SettingsSponsorPage {
               : null)
             .scale({
               x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              centerY: this.wave.scaleCenterY('c_main')
             })
             .animation(this.useBloom() && this.entered
               ? Motion.bloomTransformAnimByDist(this.cardDist('c_main', 40), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -468,7 +471,8 @@ export struct SettingsSponsorPage {
               : null)
             .scale({
               x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              centerY: this.wave.scaleCenterY('c_uid')
             })
             .animation(this.useBloom() && this.entered
               ? Motion.bloomTransformAnimByDist(this.cardDist('c_uid', 200), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -573,7 +577,8 @@ export struct SettingsSponsorPage {
               : null)
             .scale({
               x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              centerY: this.wave.scaleCenterY('c_server')
             })
             .animation(this.useBloom() && this.entered
               ? Motion.bloomTransformAnimByDist(this.cardDist('c_server', 360), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -686,7 +691,8 @@ export struct SettingsSponsorPage {
               : null)
             .scale({
               x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              centerY: this.wave.scaleCenterY('c_status')
             })
             .animation(this.useBloom() && this.entered
               ? Motion.bloomTransformAnimByDist(this.cardDist('c_status', 520), this.motionMode, Motion.BASE_DELAY_SECONDARY)

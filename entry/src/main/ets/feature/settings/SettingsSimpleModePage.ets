@@ -73,18 +73,20 @@ export struct SettingsSimpleModePage {
     }
     this.syncFromStore();
     if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
-      this.wave.reset();
       this.entered = false;
-      this.enterTimer = setTimeout(() => {
-        this.enterTimer = -1;
+
+      this.wave.armEnter(() => {
+
         this.entered = true;
-      }, 36);
+
+      });
     } else {
       this.entered = true;
     }
   }
 
   aboutToDisappear(): void {
+    this.wave.cancelEnter();
     if (this.enterTimer >= 0) {
       clearTimeout(this.enterTimer);
       this.enterTimer = -1;
@@ -387,7 +389,8 @@ export struct SettingsSimpleModePage {
                     : null)
                   .scale({
                     x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-                    y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+                    y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                    centerY: this.wave.scaleCenterY('c_ss_' + gIdx)
                   })
                   .animation(this.useBloom() && this.entered
                     ? Motion.bloomTransformAnimByDist(this.cardDist('c_ss_' + gIdx, 100 + gIdx * 160), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -435,7 +438,8 @@ export struct SettingsSimpleModePage {
                     : null)
                   .scale({
                     x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-                    y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+                    y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                    centerY: this.wave.scaleCenterY('c_sm_' + gIdx)
                   })
                   .animation(this.useBloom() && this.entered
                     ? Motion.bloomTransformAnimByDist(this.cardDist('c_sm_' + gIdx, 160 + gIdx * 160), this.motionMode, Motion.BASE_DELAY_SECONDARY)

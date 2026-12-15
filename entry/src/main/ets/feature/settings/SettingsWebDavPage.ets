@@ -89,18 +89,20 @@ export struct SettingsWebDavPage {
       this.scheduleHighlightClear();
     }
     if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
-      this.wave.reset();
       this.entered = false;
-      this.enterTimer = setTimeout(() => {
-        this.enterTimer = -1;
+
+      this.wave.armEnter(() => {
+
         this.entered = true;
-      }, 36);
+
+      });
     } else {
       this.entered = true;
     }
   }
 
   aboutToDisappear(): void {
+    this.wave.cancelEnter();
     if (this.enterTimer >= 0) {
       clearTimeout(this.enterTimer);
       this.enterTimer = -1;
@@ -1011,7 +1013,8 @@ export struct SettingsWebDavPage {
                 : null)
               .scale({
                 x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                centerY: this.wave.scaleCenterY('c_wd_preset')
               })
               .animation(this.useBloom() && this.entered
                 ? Motion.bloomTransformAnimByDist(this.cardDist('c_wd_preset', 30), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -1045,8 +1048,15 @@ export struct SettingsWebDavPage {
 
                 SettingsDivider()
 
-                Row({ space: 10 }) {
-                  Text('服务地址').fontSize(Tokens.fsBody).fontColor(Tokens.fg).width(74).maxLines(1)
+                Row({ space: 8 }) {
+                  VividSpinIcon({
+                    symbol: $r('sys.symbol.link'),
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_wd_srv', 360),
+                    glyphSize: 18,
+                    slotSize: 20
+                  })
+                  Text('服务地址').fontSize(Tokens.fsBody).fontColor(Tokens.fg).width(68).maxLines(1)
                   TextInput({ text: this.cfg.webDavUrl, placeholder: 'https://dav.jianguoyun.com/dav/' })
                     .id('webdav_url_input')
                     .layoutWeight(1)
@@ -1065,8 +1075,15 @@ export struct SettingsWebDavPage {
 
                 SettingsDivider()
 
-                Row({ space: 10 }) {
-                  Text('远程目录').fontSize(Tokens.fsBody).fontColor(Tokens.fg).width(74).maxLines(1)
+                Row({ space: 8 }) {
+                  VividSpinIcon({
+                    symbol: $r('sys.symbol.folder'),
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_wd_srv', 360),
+                    glyphSize: 18,
+                    slotSize: 20
+                  })
+                  Text('远程目录').fontSize(Tokens.fsBody).fontColor(Tokens.fg).width(68).maxLines(1)
                   TextInput({ text: this.cfg.webDavRemoteDir, placeholder: '如 BalaBala 或 Sync/BalaBala' })
                     .id('webdav_remote_dir_input')
                     .layoutWeight(1)
@@ -1085,8 +1102,15 @@ export struct SettingsWebDavPage {
 
                 SettingsDivider()
 
-                Row({ space: 10 }) {
-                  Text('用户名').fontSize(Tokens.fsBody).fontColor(Tokens.fg).width(74).maxLines(1)
+                Row({ space: 8 }) {
+                  VividSpinIcon({
+                    symbol: $r('sys.symbol.person'),
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_wd_srv', 360),
+                    glyphSize: 18,
+                    slotSize: 20
+                  })
+                  Text('用户名').fontSize(Tokens.fsBody).fontColor(Tokens.fg).width(68).maxLines(1)
                   TextInput({ text: this.cfg.webDavUser, placeholder: '邮箱或账号' })
                     .id('webdav_user_input')
                     .layoutWeight(1)
@@ -1106,7 +1130,14 @@ export struct SettingsWebDavPage {
                 SettingsDivider()
 
                 Row({ space: 8 }) {
-                  Text('应用密码').fontSize(Tokens.fsBody).fontColor(Tokens.fg).width(74).maxLines(1)
+                  VividSpinIcon({
+                    symbol: $r('sys.symbol.lock'),
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_wd_srv', 360),
+                    glyphSize: 18,
+                    slotSize: 20
+                  })
+                  Text('应用密码').fontSize(Tokens.fsBody).fontColor(Tokens.fg).width(68).maxLines(1)
                   TextInput({ text: this.cfg.webDavPass, placeholder: '第三方应用专用密码' })
                     .id('webdav_pass_input')
                     .layoutWeight(1)
@@ -1131,8 +1162,15 @@ export struct SettingsWebDavPage {
 
                 SettingsDivider()
 
-                Row({ space: 10 }) {
-                  Text('文件名').fontSize(Tokens.fsBody).fontColor(Tokens.fg).width(74).maxLines(1)
+                Row({ space: 8 }) {
+                  VividSpinIcon({
+                    symbol: $r('sys.symbol.doc_text'),
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_wd_srv', 360),
+                    glyphSize: 18,
+                    slotSize: 20
+                  })
+                  Text('文件名').fontSize(Tokens.fsBody).fontColor(Tokens.fg).width(68).maxLines(1)
                   TextInput({ text: this.cfg.webDavFileName, placeholder: 'balabala_backup.json' })
                     .id('webdav_filename_input')
                     .layoutWeight(1)
@@ -1162,7 +1200,8 @@ export struct SettingsWebDavPage {
                 : null)
               .scale({
                 x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                centerY: this.wave.scaleCenterY('c_wd_server')
               })
               .animation(this.useBloom() && this.entered
                 ? Motion.bloomTransformAnimByDist(this.cardDist('c_wd_server', 130), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -1290,7 +1329,8 @@ export struct SettingsWebDavPage {
                   : null)
                 .scale({
                   x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-                  y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+                  y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                  centerY: this.wave.scaleCenterY('c_wd_preview')
                 })
                 .animation(this.useBloom() && this.entered
                   ? Motion.bloomTransformAnimByDist(this.cardDist('c_wd_preview', 260), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -1371,7 +1411,8 @@ export struct SettingsWebDavPage {
                 : null)
               .scale({
                 x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                centerY: this.wave.scaleCenterY('c_wd_sync')
               })
               .animation(this.useBloom() && this.entered
                 ? Motion.bloomTransformAnimByDist(this.cardDist('c_wd_sync', 360), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -1430,7 +1471,8 @@ export struct SettingsWebDavPage {
                 : null)
               .scale({
                 x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                centerY: this.wave.scaleCenterY('c_wd_json')
               })
               .animation(this.useBloom() && this.entered
                 ? Motion.bloomTransformAnimByDist(this.cardDist('c_wd_json', 560), this.motionMode, Motion.BASE_DELAY_SECONDARY)

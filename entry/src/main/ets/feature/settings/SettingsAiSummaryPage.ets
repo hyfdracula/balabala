@@ -88,18 +88,20 @@ export struct SettingsAiSummaryPage {
       this.scheduleHighlightClear();
     }
     if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
-      this.wave.reset();
       this.entered = false;
-      this.enterTimer = setTimeout(() => {
-        this.enterTimer = -1;
+
+      this.wave.armEnter(() => {
+
         this.entered = true;
-      }, 36);
+
+      });
     } else {
       this.entered = true;
     }
   }
 
   aboutToDisappear(): void {
+    this.wave.cancelEnter();
     if (this.enterTimer >= 0) {
       clearTimeout(this.enterTimer);
       this.enterTimer = -1;
@@ -431,7 +433,8 @@ export struct SettingsAiSummaryPage {
                 : null)
               .scale({
                 x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                centerY: this.wave.scaleCenterY('c_ai_master')
               })
               .animation(this.useBloom() && this.entered
                 ? Motion.bloomTransformAnimByDist(this.cardDist('c_ai_master', 60), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -505,7 +508,8 @@ export struct SettingsAiSummaryPage {
                 : null)
               .scale({
                 x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                centerY: this.wave.scaleCenterY('c_ai_provider')
               })
               .animation(this.useBloom() && this.entered
                 ? Motion.bloomTransformAnimByDist(this.cardDist('c_ai_provider', 260), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -551,11 +555,18 @@ export struct SettingsAiSummaryPage {
 
                 SettingsDivider()
 
-                Row({ space: 10 }) {
+                Row({ space: 8 }) {
+                  VividSpinIcon({
+                    symbol: $r('sys.symbol.link'),
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_ai_provider', 260),
+                    glyphSize: 18,
+                    slotSize: 20
+                  })
                   Text('接口地址')
                     .fontSize(Tokens.fsBody)
                     .fontColor(Tokens.fg)
-                    .width(74)
+                    .width(68)
                   TextInput({ text: this.cfg.aiBaseUrl, placeholder: 'https://api.deepseek.com' })
                     .layoutWeight(1)
                     .height(38)
@@ -574,11 +585,18 @@ export struct SettingsAiSummaryPage {
 
                 SettingsDivider()
 
-                Row({ space: 10 }) {
+                Row({ space: 8 }) {
+                  VividSpinIcon({
+                    symbol: $r('sys.symbol.wand_and_stars'),
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_ai_provider', 260),
+                    glyphSize: 18,
+                    slotSize: 20
+                  })
                   Text('模型')
                     .fontSize(Tokens.fsBody)
                     .fontColor(Tokens.fg)
-                    .width(74)
+                    .width(68)
                   TextInput({ text: this.cfg.aiModel, placeholder: 'deepseek-chat / qwen-flash' })
                     .layoutWeight(1)
                     .height(38)
@@ -598,10 +616,17 @@ export struct SettingsAiSummaryPage {
                 SettingsDivider()
 
                 Row({ space: 8 }) {
+                  VividSpinIcon({
+                    symbol: $r('sys.symbol.key'),
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_ai_provider', 260),
+                    glyphSize: 18,
+                    slotSize: 20
+                  })
                   Text('API Key')
                     .fontSize(Tokens.fsBody)
                     .fontColor(Tokens.fg)
-                    .width(74)
+                    .width(68)
                   TextInput({ text: this.cfg.aiApiKey, placeholder: 'sk-...' })
                     .layoutWeight(1)
                     .height(38)
@@ -675,7 +700,8 @@ export struct SettingsAiSummaryPage {
                 : null)
               .scale({
                 x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                centerY: this.wave.scaleCenterY('c_ai_api')
               })
               .animation(this.useBloom() && this.entered
                 ? Motion.bloomTransformAnimByDist(this.cardDist('c_ai_api', 420), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -795,7 +821,8 @@ export struct SettingsAiSummaryPage {
                 : null)
               .scale({
                 x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                centerY: this.wave.scaleCenterY('c_ai_prompt')
               })
               .animation(this.useBloom() && this.entered
                 ? Motion.bloomTransformAnimByDist(this.cardDist('c_ai_prompt', 600), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -891,8 +918,15 @@ export struct SettingsAiSummaryPage {
 
                   SettingsDivider()
 
-                  Row({ space: 10 }) {
-                    Text('转写地址').fontSize(Tokens.fsBody).fontColor(Tokens.fg).width(74)
+                  Row({ space: 8 }) {
+                    VividSpinIcon({
+                      symbol: $r('sys.symbol.link'),
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('c_asr', 780),
+                      glyphSize: 18,
+                      slotSize: 20
+                    })
+                    Text('转写地址').fontSize(Tokens.fsBody).fontColor(Tokens.fg).width(68)
                     TextInput({ text: this.cfg.asrBaseUrl, placeholder: 'https://api.siliconflow.cn/v1' })
                       .layoutWeight(1)
                       .height(38)
@@ -910,8 +944,15 @@ export struct SettingsAiSummaryPage {
 
                   SettingsDivider()
 
-                  Row({ space: 10 }) {
-                    Text('转写模型').fontSize(Tokens.fsBody).fontColor(Tokens.fg).width(74)
+                  Row({ space: 8 }) {
+                    VividSpinIcon({
+                      symbol: $r('sys.symbol.waveform'),
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('c_asr', 780),
+                      glyphSize: 18,
+                      slotSize: 20
+                    })
+                    Text('转写模型').fontSize(Tokens.fsBody).fontColor(Tokens.fg).width(68)
                     TextInput({ text: this.cfg.asrModel, placeholder: 'FunAudioLLM/SenseVoiceSmall' })
                       .layoutWeight(1)
                       .height(38)
@@ -930,7 +971,14 @@ export struct SettingsAiSummaryPage {
                   SettingsDivider()
 
                   Row({ space: 8 }) {
-                    Text('API Key').fontSize(Tokens.fsBody).fontColor(Tokens.fg).width(74)
+                    VividSpinIcon({
+                      symbol: $r('sys.symbol.key'),
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('c_asr', 780),
+                      glyphSize: 18,
+                      slotSize: 20
+                    })
+                    Text('API Key').fontSize(Tokens.fsBody).fontColor(Tokens.fg).width(68)
                     TextInput({ text: this.cfg.asrApiKey, placeholder: 'sk-...' })
                       .layoutWeight(1)
                       .height(38)
@@ -974,7 +1022,8 @@ export struct SettingsAiSummaryPage {
                 : null)
               .scale({
                 x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                centerY: this.wave.scaleCenterY('c_asr')
               })
               .animation(this.useBloom() && this.entered
                 ? Motion.bloomTransformAnimByDist(this.cardDist('c_asr', 780), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -1040,18 +1089,20 @@ export struct SettingsAsrPage {
 
   aboutToAppear(): void {
     if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
-      this.wave.reset();
       this.entered = false;
-      this.enterTimer = setTimeout(() => {
-        this.enterTimer = -1;
+
+      this.wave.armEnter(() => {
+
         this.entered = true;
-      }, 36);
+
+      });
     } else {
       this.entered = true;
     }
   }
 
   aboutToDisappear(): void {
+    this.wave.cancelEnter();
     if (this.enterTimer >= 0) {
       clearTimeout(this.enterTimer);
       this.enterTimer = -1;

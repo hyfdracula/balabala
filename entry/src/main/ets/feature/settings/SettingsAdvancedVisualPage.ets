@@ -155,18 +155,20 @@ export struct SettingsAdvancedVisualPage {
       this.scheduleHighlightClear();
     }
     if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
-      this.wave.reset();
       this.entered = false;
-      this.enterTimer = setTimeout(() => {
-        this.enterTimer = -1;
+
+      this.wave.armEnter(() => {
+
         this.entered = true;
-      }, 36);
+
+      });
     } else {
       this.entered = true;
     }
   }
 
   aboutToDisappear(): void {
+    this.wave.cancelEnter();
     if (this.enterTimer >= 0) {
       clearTimeout(this.enterTimer);
       this.enterTimer = -1;
@@ -968,7 +970,8 @@ export struct SettingsAdvancedVisualPage {
               : null)
             .scale({
               x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              centerY: this.wave.scaleCenterY('av_c_power')
             })
             .animation(this.useBloom() && this.entered
               ? Motion.bloomTransformAnimByDist(this.cardDist('av_c_power', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -1043,7 +1046,8 @@ export struct SettingsAdvancedVisualPage {
               : null)
             .scale({
               x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              centerY: this.wave.scaleCenterY('av_c_skin')
             })
             .animation(this.useBloom() && this.entered
               ? Motion.bloomTransformAnimByDist(this.cardDist('av_c_skin', 80), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -1121,7 +1125,8 @@ export struct SettingsAdvancedVisualPage {
               : null)
             .scale({
               x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              centerY: this.wave.scaleCenterY('av_c_blur')
             })
             .animation(this.useBloom() && this.entered
               ? Motion.bloomTransformAnimByDist(this.cardDist('av_c_blur', 260), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -1224,7 +1229,8 @@ export struct SettingsAdvancedVisualPage {
               : null)
             .scale({
               x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              centerY: this.wave.scaleCenterY('av_c_player')
             })
             .animation(this.useBloom() && this.entered
               ? Motion.bloomTransformAnimByDist(this.cardDist('av_c_player', 420), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -1325,7 +1331,8 @@ export struct SettingsAdvancedVisualPage {
               : null)
             .scale({
               x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              centerY: this.wave.scaleCenterY('av_c_motion')
             })
             .animation(this.useBloom() && this.entered
               ? Motion.bloomTransformAnimByDist(this.cardDist('av_c_motion', 560), this.motionMode, Motion.BASE_DELAY_SECONDARY)

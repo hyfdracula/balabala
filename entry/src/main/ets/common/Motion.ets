@@ -21,6 +21,11 @@ export const ENTER_ANIM_OFF: string = 'off';
  */
 export class BloomWaveTracker {
   private centers: Map<string, number> = new Map<string, number>();
+  private heights: Map<string, number> = new Map<string, number>();
+  private enterCallback: (() => void) | null = null;
+  private enterTimer: number = -1;
+  private fallbackTimer: number = -1;
+  private enterDelayMs: number = 40;
 
   record(key: string, area: Area): void {
     const gy: number = Number(area.globalPosition.y);
@@ -28,12 +33,69 @@ export class BloomWaveTracker {
     if (!Number.isFinite(gy) || !Number.isFinite(h)) {
       return;
     }
-    const centerY: number = gy + (h > 0 ? h * 0.5 : 0);
+    this.heights.set(key, h);
+    const effectiveH: number = h > 240 ? 240 : (h > 0 ? h : 0);
+    const centerY: number = gy + effectiveH * 0.5;
     this.centers.set(key, centerY);
+    if (this.enterCallback !== null && this.enterTimer < 0) {
+      if (this.fallbackTimer >= 0) {
+        clearTimeout(this.fallbackTimer);
+        this.fallbackTimer = -1;
+      }
+      const cb: (() => void) | null = this.enterCallback;
+      this.enterCallback = null;
+      this.enterTimer = setTimeout(() => {
+        this.enterTimer = -1;
+        if (cb !== null) {
+          cb();
+        }
+      }, this.enterDelayMs);
+    }
+  }
+
+  /**
+   * 延后至首帧真实布局完成（首个 onAreaChange 上报）后再触发 entered = true：
+   * 彻底杜绝重型设置子页（如 80+ 行的播放设置）在同步构建期超过 36ms 导致定时器提前触发、吞掉首帧飞入动画的问题。
+   */
+  armEnter(onFire: () => void, postLayoutDelayMs: number = 40): void {
+    this.reset();
+    this.enterCallback = onFire;
+    this.enterDelayMs = postLayoutDelayMs;
+    this.fallbackTimer = setTimeout(() => {
+      this.fallbackTimer = -1;
+      const cb: (() => void) | null = this.enterCallback;
+      this.enterCallback = null;
+      if (cb !== null) {
+        cb();
+      }
+    }, 520);
+  }
+
+  cancelEnter(): void {
+    this.enterCallback = null;
+    if (this.enterTimer >= 0) {
+      clearTimeout(this.enterTimer);
+      this.enterTimer = -1;
+    }
+    if (this.fallbackTimer >= 0) {
+      clearTimeout(this.fallbackTimer);
+      this.fallbackTimer = -1;
+    }
   }
 
   reset(): void {
+    this.cancelEnter();
     this.centers.clear();
+    this.heights.clear();
+  }
+
+  /** 超长单卡（高度 > 420vp 延伸至屏底外）将绽放锚点收束至可视区上半部 180vp，避免从屏幕底边外飞入 */
+  scaleCenterY(key: string): string {
+    const h: number | undefined = this.heights.get(key);
+    if (h !== undefined && h > 420) {
+      return '180vp';
+    }
+    return '50%';
   }
 
   distanceOf(key: string, fallbackDistanceVp: number): number {

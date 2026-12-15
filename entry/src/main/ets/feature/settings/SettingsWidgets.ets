@@ -52,24 +52,51 @@ export struct SettingsHeader {
 
   @State private hdrEntered: boolean = true;
   private sweepTimer: number = -1;
+  private sweepFallbackTimer: number = -1;
+  private sweepArmed: boolean = false;
 
   aboutToAppear(): void {
     if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
       this.hdrEntered = false;
-      this.sweepTimer = setTimeout(() => {
-        this.sweepTimer = -1;
-        this.hdrEntered = true;
-      }, 24);
+      this.sweepArmed = true;
+      this.sweepFallbackTimer = setTimeout(() => {
+        this.sweepFallbackTimer = -1;
+        if (this.sweepArmed) {
+          this.sweepArmed = false;
+          this.hdrEntered = true;
+        }
+      }, 480);
     } else {
+      this.sweepArmed = false;
       this.hdrEntered = true;
     }
   }
 
   aboutToDisappear(): void {
+    this.sweepArmed = false;
     if (this.sweepTimer >= 0) {
       clearTimeout(this.sweepTimer);
       this.sweepTimer = -1;
     }
+    if (this.sweepFallbackTimer >= 0) {
+      clearTimeout(this.sweepFallbackTimer);
+      this.sweepFallbackTimer = -1;
+    }
+  }
+
+  private onHeaderLaidOut(): void {
+    if (!this.sweepArmed) {
+      return;
+    }
+    this.sweepArmed = false;
+    if (this.sweepFallbackTimer >= 0) {
+      clearTimeout(this.sweepFallbackTimer);
+      this.sweepFallbackTimer = -1;
+    }
+    this.sweepTimer = setTimeout(() => {
+      this.sweepTimer = -1;
+      this.hdrEntered = true;
+    }, 24);
   }
 
   private sweepOn(): boolean {
@@ -213,6 +240,7 @@ export struct SettingsHeader {
     }
     .width('100%')
     .hitTestBehavior(HitTestMode.Transparent)
+    .onAreaChange(() => { this.onHeaderLaidOut(); })
   }
 }
 

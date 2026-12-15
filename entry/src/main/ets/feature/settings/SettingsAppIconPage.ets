@@ -106,18 +106,20 @@ export struct SettingsAppIconPage {
     this.previewDark = this.themeDark;
     this.syncSystemIconState();
     if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
-      this.wave.reset();
       this.entered = false;
-      this.enterTimer = setTimeout(() => {
-        this.enterTimer = -1;
+
+      this.wave.armEnter(() => {
+
         this.entered = true;
-      }, 36);
+
+      });
     } else {
       this.entered = true;
     }
   }
 
   aboutToDisappear(): void {
+    this.wave.cancelEnter();
     if (this.enterTimer >= 0) {
       clearTimeout(this.enterTimer);
       this.enterTimer = -1;
@@ -439,7 +441,8 @@ export struct SettingsAppIconPage {
       : null)
     .scale({
       x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-      y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+      y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+      centerY: this.wave.scaleCenterY('ic_c_hero')
     })
     .animation(this.useBloom() && this.entered
       ? Motion.bloomTransformAnimByDist(this.cardDist('ic_c_hero', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -597,7 +600,8 @@ export struct SettingsAppIconPage {
         : null)
       .scale({
         x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-        y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+        y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+        centerY: this.wave.scaleCenterY('ic_c_styles')
       })
       .animation(this.useBloom() && this.entered
         ? Motion.bloomTransformAnimByDist(this.cardDist('ic_c_styles', 220), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -716,7 +720,8 @@ export struct SettingsAppIconPage {
         : null)
       .scale({
         x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-        y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+        y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+        centerY: this.wave.scaleCenterY('ic_c_bgs')
       })
       .animation(this.useBloom() && this.entered
         ? Motion.bloomTransformAnimByDist(this.cardDist('ic_c_bgs', 400), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -796,7 +801,8 @@ export struct SettingsAppIconPage {
                 : null)
               .scale({
                 x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                centerY: this.wave.scaleCenterY('ic_c_presets')
               })
               .animation(this.useBloom() && this.entered
                 ? Motion.bloomTransformAnimByDist(this.cardDist('ic_c_presets', 220), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -847,7 +853,8 @@ export struct SettingsAppIconPage {
               : null)
             .scale({
               x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              centerY: this.wave.scaleCenterY('ic_c_note')
             })
             .animation(this.useBloom() && this.entered
               ? Motion.bloomTransformAnimByDist(this.cardDist('ic_c_note', 540), this.motionMode, Motion.BASE_DELAY_SECONDARY)

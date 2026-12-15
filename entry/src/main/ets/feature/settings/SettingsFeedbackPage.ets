@@ -94,18 +94,20 @@ export struct SettingsFeedbackPage {
     this.logCount = DiagLog.count();
     this.hasLastCrash = DiagLog.hasLastCrash();
     if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
-      this.wave.reset();
       this.entered = false;
-      this.enterTimer = setTimeout(() => {
-        this.enterTimer = -1;
+
+      this.wave.armEnter(() => {
+
         this.entered = true;
-      }, 36);
+
+      });
     } else {
       this.entered = true;
     }
   }
 
   aboutToDisappear(): void {
+    this.wave.cancelEnter();
     if (this.enterTimer >= 0) {
       clearTimeout(this.enterTimer);
       this.enterTimer = -1;
@@ -759,7 +761,8 @@ export struct SettingsFeedbackPage {
         : null)
       .scale({
         x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-        y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+        y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+        centerY: this.wave.scaleCenterY('c_fb_kind')
       })
       .animation(this.useBloom() && this.entered
         ? Motion.bloomTransformAnimByDist(this.cardDist('c_fb_kind', 40), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -831,7 +834,8 @@ export struct SettingsFeedbackPage {
         : null)
       .scale({
         x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-        y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+        y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+        centerY: this.wave.scaleCenterY('c_fb_body')
       })
       .animation(this.useBloom() && this.entered
         ? Motion.bloomTransformAnimByDist(this.cardDist('c_fb_body', 200), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -978,7 +982,8 @@ export struct SettingsFeedbackPage {
         : null)
       .scale({
         x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-        y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+        y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+        centerY: this.wave.scaleCenterY('c_fb_media')
       })
       .animation(this.useBloom() && this.entered
         ? Motion.bloomTransformAnimByDist(this.cardDist('c_fb_media', 380), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -1088,7 +1093,8 @@ export struct SettingsFeedbackPage {
         : null)
       .scale({
         x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-        y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+        y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+        centerY: this.wave.scaleCenterY('c_fb_log')
       })
       .animation(this.useBloom() && this.entered
         ? Motion.bloomTransformAnimByDist(this.cardDist('c_fb_log', 540), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -1141,7 +1147,8 @@ export struct SettingsFeedbackPage {
         : null)
       .scale({
         x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-        y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+        y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+        centerY: this.wave.scaleCenterY('c_fb_contact')
       })
       .animation(this.useBloom() && this.entered
         ? Motion.bloomTransformAnimByDist(this.cardDist('c_fb_contact', 720), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -1304,7 +1311,8 @@ export struct SettingsFeedbackPage {
           : null)
         .scale({
           x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-          y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+          y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+          centerY: this.wave.scaleCenterY('c_fb_empty')
         })
         .animation(this.useBloom() && this.entered
           ? Motion.bloomTransformAnimByDist(this.cardDist('c_fb_empty', 80), this.motionMode, Motion.BASE_DELAY_SECONDARY)
