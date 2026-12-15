@@ -8,7 +8,9 @@ import { Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, ENTER_ANIM_GLOW, Motion, MOTION_VIVID } from '../../common/Motion';
 import { pushFreshStoryRoute } from '../../common/NavRouteHelper';
 import { Toast } from '../../common/Toast';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
+import { CoverWatchProgressOverlay } from '../../common/WatchProgressBar';
 import { StoryRouteParam, UpSpaceRouteParam, VideoCardItem } from '../../common/Types';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
@@ -18,6 +20,8 @@ import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
 import { BlockUserCoordinator } from '../../core/filter/BlockUserCoordinator';
 import { PrefsStore } from '../../core/storage/PrefsStore';
+import { EMPTY_WATCH_PROGRESS_DISPLAY, WatchProgressDisplay } from '../../core/storage/WatchProgressHelper';
+import { WatchProgressSync } from '../../core/storage/WatchProgressSync';
 import { VideoDetailPreview } from './VideoDetailPreviewHost';
 import { VideoNotInterestedReason, applyVideoNotInterested, isPortraitVideoCard } from './VideoCardLayoutHelper';
 
@@ -47,6 +51,7 @@ export struct VideoCardView {
   @Prop distanceVp: number = 0;
   @Prop enableBloom: boolean = false;
   @Prop hideWatchLater: boolean = false;
+  @Prop showWatchProgress: boolean = false;
   onOpen: (item: VideoCardItem, geoId: string) => void = () => {};
   onWatchLater: ((item: VideoCardItem) => void) | null = null;
   onOpenUp: ((item: VideoCardItem) => void) | null = null;
@@ -70,6 +75,7 @@ export struct VideoCardView {
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('effectiveFontScale') effectiveFontScale: number = 1.0;
+  @StorageLink(StorageKeys.WATCH_PROGRESS_REV) watchProgressRev: number = 0;
 
   @State private menuOpen: boolean = false;
   @State private dislikeMenuOpen: boolean = false;
@@ -118,6 +124,8 @@ export struct VideoCardView {
     if (nextHideWl !== undefined) {
       this.hideWatchLater = nextHideWl;
     }
+    const nextShowWatchProgress: boolean | undefined = params['showWatchProgress'] as boolean | undefined;
+    this.showWatchProgress = nextShowWatchProgress === true;
     const nextOnOpen: ((item: VideoCardItem, geoId: string) => void) | undefined =
       params['onOpen'] as ((item: VideoCardItem, geoId: string) => void) | undefined;
     if (nextOnOpen !== undefined) {
@@ -286,6 +294,20 @@ export struct VideoCardView {
     return this.largeCover || this.columns === 2;
   }
 
+  private resolvedCardWatchProgress(): WatchProgressDisplay {
+    if (this.item.isLive) {
+      return EMPTY_WATCH_PROGRESS_DISPLAY;
+    }
+    if (this.showWatchProgress) {
+      const rev: number = this.watchProgressRev;
+      return rev >= -1 ? WatchProgressSync.resolveForCard(this.item, true) : EMPTY_WATCH_PROGRESS_DISPLAY;
+    }
+    if ((this.item.progressSec >= 1 || this.item.progressSec < 0 || this.item.badgeText === '已看完') && this.item.duration > 0) {
+      return WatchProgressSync.resolveForCard(this.item, false);
+    }
+    return EMPTY_WATCH_PROGRESS_DISPLAY;
+  }
+
   private listMetaText(): string {
     const parts: string[] = [];
     if (this.item.isLive) {
@@ -299,6 +321,12 @@ export struct VideoCardView {
         parts.push(Format.count(this.item.viewCount) + '人气');
       }
     } else {
+      if (this.showWatchProgress) {
+        const prog: WatchProgressDisplay = this.resolvedCardWatchProgress();
+        if (prog.hasProgress && prog.label !== '') {
+          parts.push(prog.label);
+        }
+      }
       if (this.item.pubdate > 0) {
         parts.push(Format.relativeTime(this.item.pubdate));
       }
@@ -819,9 +847,23 @@ export struct VideoCardView {
         }
       }
       .width('100%')
-      .padding({ left: 6, right: 6, bottom: 5 })
+      .padding({ left: 6, right: 6, bottom: this.resolvedCardWatchProgress().hasProgress ? 7 : 5 })
       .alignItems(VerticalAlign.Center)
       .hitTestBehavior(HitTestMode.None)
+
+      if (!this.item.isLive && (this.showWatchProgress || this.item.progressSec > 0 || this.item.progressSec < 0 || this.item.badgeText === '已看完')) {
+        CoverWatchProgressOverlay({
+          bvid: this.item.bvid,
+          cid: this.item.cid,
+          durationSec: this.item.duration,
+          epId: this.item.epId ?? 0,
+          embeddedProgressSec: this.item.progressSec,
+          embeddedCompleted: this.item.badgeText === '已看完' || this.item.progressSec < 0,
+          useStoreLookup: this.showWatchProgress,
+          barHeight: 3.5,
+          bottomRadius: radius
+        })
+      }
 
       if (this.isChargeCard() || (this.showBadgeChip() && this.columns < 3)) {
         Row({ space: 4 }) {

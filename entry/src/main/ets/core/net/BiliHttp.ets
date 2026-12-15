@@ -1,10 +1,12 @@
 import { util } from '@kit.ArkTS';
 import { fileIo } from '@kit.CoreFileKit';
 import { rcp } from '@kit.RemoteCommunicationKit';
+import { extractRedirectUrlFromHtml } from '../../common/BiliLinkParser';
 import { DiagLog } from '../../common/DiagLog';
 import { FollowedUpLabel } from '../../common/FollowedUpLabel';
 import { sharedSeasonSubscribeCache } from '../api/SeasonSubscribeHelper';
 import { PrefsStore } from '../storage/PrefsStore';
+import { sharedWatchProgressIndex } from '../storage/WatchProgressHelper';
 import { md5Hex } from './Md5';
 import { NetUtil } from './NetUtil';
 
@@ -551,6 +553,8 @@ export class BiliHttp {
     PrefsStore.clearFollowedMids();
     FollowedUpLabel.clearAll();
     sharedSeasonSubscribeCache.clear();
+    sharedWatchProgressIndex.clearAll();
+    PrefsStore.bumpWatchProgressRev();
     if (explicitLogout) {
       PrefsStore.markExplicitLogout(true);
     }
@@ -1627,7 +1631,7 @@ export class BiliHttp {
     }
   }
 
-  /** 解析短链重定向（如 https://b23.tv/xxxxx -> 真实 bilibili.com 链接，最多追踪 3 跳） */
+  /** 解析短链重定向（如 https://b23.tv/xxxxx -> 真实 bilibili.com 链接，最多追踪 5 跳，兼容大小写 Location 与 200 HTML 中转） */
   static async resolveRedirectUrl(shortUrl: string): Promise<string> {
     let curUrl: string = shortUrl.trim();
     if (curUrl === '') {
@@ -1650,7 +1654,7 @@ export class BiliHttp {
         }
       });
       let resolved: string = '';
-      for (let hop = 0; hop < 3; hop++) {
+      for (let hop = 0; hop < 5; hop++) {
         const req: rcp.Request = new rcp.Request(curUrl, 'GET', {
           'user-agent': BILI_WEB_UA,
           'accept': 'text/html,*/*'
@@ -1658,11 +1662,26 @@ export class BiliHttp {
         const res: rcp.Response = await noRedirectSession.fetch(req);
         let nextLoc: string = '';
         if (res.headers !== undefined) {
-          const loc: Object | undefined = res.headers['location'] ?? res.headers['Location'];
+          let loc: Object | undefined = res.headers['location'] ?? res.headers['Location'];
+          if (loc === undefined) {
+            const hKeys: string[] = Object.keys(res.headers);
+            for (let hi = 0; hi < hKeys.length; hi++) {
+              if (hKeys[hi].toLowerCase() === 'location') {
+                loc = res.headers[hKeys[hi]];
+                break;
+              }
+            }
+          }
           if (typeof loc === 'string' && loc.trim() !== '') {
             nextLoc = loc.trim();
           } else if (Array.isArray(loc) && loc.length > 0) {
             nextLoc = String(loc[0]).trim();
+          }
+        }
+        if (nextLoc === '' && res.statusCode >= 200 && res.statusCode < 300) {
+          const htmlBody: string = res.toString() ?? '';
+          if (htmlBody !== '') {
+            nextLoc = extractRedirectUrlFromHtml(htmlBody, curUrl);
           }
         }
         if (nextLoc === '') {

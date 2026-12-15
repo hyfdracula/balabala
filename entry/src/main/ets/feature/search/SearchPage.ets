@@ -1,5 +1,7 @@
 import { resolveListColumns, resolvePagePad } from '../../common/Adaptive';
 import { ArrayDataSource } from '../../common/ArrayDataSource';
+import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
+import { parseBiliLink, ParsedBiliLink } from '../../common/BiliLinkParser';
 import {
   EmptyStateView,
   FloatingBarSpec,
@@ -901,28 +903,40 @@ export struct SearchPage {
       return;
     }
     if (reset) {
+      const parsedLink: ParsedBiliLink | null = parseBiliLink(clean);
+      if (parsedLink !== null) {
+        if (parsedLink.kind === 'shortlink' && parsedLink.shortUrl !== '') {
+          Toast.info('正在解析短链...');
+          const resolved: string = await BiliHttp.resolveRedirectUrl(parsedLink.shortUrl);
+          if (this.pageDisposed) {
+            return;
+          }
+          if (resolved !== '' && parseBiliLink(resolved) !== null) {
+            if (PrefsStore.settings().recordSearchHistory) {
+              this.history = PrefsStore.addSearchHistory(clean);
+            }
+            void BiliLinkNavigator.open({
+              stack: this.stack,
+              rawUrl: resolved
+            });
+            return;
+          }
+        } else {
+          if (PrefsStore.settings().recordSearchHistory) {
+            this.history = PrefsStore.addSearchHistory(clean);
+          }
+          void BiliLinkNavigator.open({
+            stack: this.stack,
+            rawUrl: clean
+          });
+          return;
+        }
+      }
       if (this.tryOpenDirectTarget(clean)) {
         if (PrefsStore.settings().recordSearchHistory) {
           this.history = PrefsStore.addSearchHistory(clean);
         }
         return;
-      }
-      // 识别 b23.tv / b22.top 短链接并自动解析重定向直达目标页（对齐 PiliNara）
-      const shortMatch = clean.match(/https?:\/\/(?:b23\.tv|b22\.top)\/[0-9A-Za-z]+/i)
-        ?? clean.match(/(?:b23\.tv|b22\.top)\/[0-9A-Za-z]+/i);
-      if (shortMatch !== null && shortMatch.length > 0) {
-        const rawShort: string = shortMatch[0].startsWith('http') ? shortMatch[0] : ('https://' + shortMatch[0]);
-        Toast.info('正在解析短链...');
-        const resolved: string = await BiliHttp.resolveRedirectUrl(rawShort);
-        if (this.pageDisposed) {
-          return;
-        }
-        if (resolved !== '' && this.tryOpenDirectTarget(resolved)) {
-          if (PrefsStore.settings().recordSearchHistory) {
-            this.history = PrefsStore.addSearchHistory(clean);
-          }
-          return;
-        }
       }
     }
     this.query = clean;

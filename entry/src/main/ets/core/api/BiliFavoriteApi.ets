@@ -4,6 +4,8 @@ import { Format } from '../../common/Format';
 import { StorageKeys } from '../../common/StorageKeys';
 import { FavFolderItem, VideoCardItem } from '../../common/Types';
 import { BILI_API_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
+import { PrefsStore } from '../storage/PrefsStore';
+import { WatchProgressIngestItem, sharedWatchProgressIndex } from '../storage/WatchProgressHelper';
 import { asNum, asObj, asStr } from './BiliApiJson';
 import {
   API_PATH_COLLECTED_LIST,
@@ -112,6 +114,7 @@ export class BiliFavoriteApi {
     const list = data['list'];
     const rawCount: number = Array.isArray(list) ? list.length : 0;
     const out: VideoCardItem[] = [];
+    const progressIngest: WatchProgressIngestItem[] = [];
     if (Array.isArray(list)) {
       for (let i = 0; i < list.length; i++) {
         const obj: Record<string, Object> | null = asObj(list[i] as Object);
@@ -223,6 +226,22 @@ export class BiliFavoriteApi {
           seasonId: parsedSeasonId > 0 ? parsedSeasonId : undefined,
           epId: parsedEpId > 0 ? parsedEpId : undefined
         });
+        if (prog < 0 || prog >= 1) {
+          progressIngest.push({
+            bvid: bvid,
+            cid: hist !== null ? asNum(hist['cid']) : 0,
+            epId: parsedEpId > 0 ? parsedEpId : 0,
+            progressSec: prog < 0 ? dur : prog,
+            durationSec: dur,
+            completed: prog < 0,
+            viewAtSec: viewAtSec
+          });
+        }
+      }
+    }
+    if (progressIngest.length > 0 && BiliHttp.hasLoginCookie()) {
+      if (sharedWatchProgressIndex.ingestCloudItems(BiliHttp.authIdentityTag(), progressIngest)) {
+        PrefsStore.bumpWatchProgressRev();
       }
     }
     const nextMaxVal: number = cursor !== null ? asNum(cursor['max']) : 0;
@@ -256,6 +275,7 @@ export class BiliFavoriteApi {
       return { items: [], totalCount: rawCount > 0 ? Math.floor(rawCount) : 0, ok: true };
     }
     const out: VideoCardItem[] = [];
+    const wlProgressIngest: WatchProgressIngestItem[] = [];
     for (let i = 0; i < list.length; i++) {
       const obj: Record<string, Object> | null = asObj(list[i] as Object);
       if (obj === null) {
@@ -272,11 +292,14 @@ export class BiliFavoriteApi {
         ChargeContentLabel.rememberVideoCharge(bvid, true);
       }
       const wlIsCharge: boolean = wlRawCharge || ChargeContentLabel.getCachedVideoCharge(bvid);
+      const wlProgRaw: number = asNum(obj['progress']);
+      const wlDur: number = asNum(obj['duration']);
+      const wlCid: number = asNum(obj['cid']);
       out.push({
         id: 'wl_' + bvid + '_' + i,
         bvid: bvid,
         aid: asNum(obj['aid']),
-        cid: asNum(obj['cid']),
+        cid: wlCid,
         title: asStr(obj['title']),
         cover: Format.imgUrl(asStr(obj['pic']), 480),
         ownerName: owner !== null ? asStr(owner['name']) : '',
@@ -285,15 +308,29 @@ export class BiliFavoriteApi {
         viewCount: stat !== null ? asNum(stat['view']) : 0,
         danmakuCount: stat !== null ? asNum(stat['danmaku']) : 0,
         likeCount: stat !== null ? asNum(stat['like']) : 0,
-        duration: asNum(obj['duration']),
+        duration: wlDur,
         pubdate: asNum(obj['add_at']),
         tname: asStr(obj['tname']),
-        badgeText: '',
+        badgeText: wlProgRaw < 0 ? '已看完' : '',
         isLive: false,
         roomId: 0,
-        progressSec: asNum(obj['progress']),
+        progressSec: wlProgRaw < 0 ? wlDur : wlProgRaw,
         isChargeOnly: wlIsCharge ? true : undefined
       });
+      if (wlProgRaw < 0 || wlProgRaw >= 1) {
+        wlProgressIngest.push({
+          bvid: bvid,
+          cid: wlCid,
+          progressSec: wlProgRaw < 0 ? wlDur : wlProgRaw,
+          durationSec: wlDur,
+          completed: wlProgRaw < 0
+        });
+      }
+    }
+    if (wlProgressIngest.length > 0 && BiliHttp.hasLoginCookie()) {
+      if (sharedWatchProgressIndex.ingestCloudItems(BiliHttp.authIdentityTag(), wlProgressIngest)) {
+        PrefsStore.bumpWatchProgressRev();
+      }
     }
     const resolvedTotal: number = rawCount >= out.length ? Math.floor(rawCount) : out.length;
     return { items: out, totalCount: resolvedTotal, ok: true };

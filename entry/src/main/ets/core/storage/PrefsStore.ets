@@ -72,6 +72,7 @@ import {
 import { mergeRestoredWebDavConfig, WebDavRestoredConfig } from '../net/WebDavPathHelper';
 import { publishThemeAppearancePatch } from '../../common/ThemeAppearance';
 import { computeChangedPrefsDomains, PrefsDomainChanges } from './PrefsDomains';
+import { normalizeWatchBvid, WatchProgressRecord } from './WatchProgressHelper';
 import {
   DEFAULT_DOCK_BOTTOM_SLOTS,
   DEFAULT_DOCK_CAPSULE_ITEMS,
@@ -1141,6 +1142,7 @@ export class PrefsStore {
   private static cachedHomeSnapCtx: string = '';
   private static cachedProgressMap: Record<string, number> | null = null;
   private static progressFlushTimer: number = -1;
+  private static watchProgressRevSeq: number = 0;
   private static cachedLocalHistory: VideoCardItem[] | null = null;
   private static localHistoryFlushTimer: number = -1;
   private static recentSeenLoaded: boolean = false;
@@ -3543,41 +3545,116 @@ export class PrefsStore {
     }, 180);
   }
 
+  static bumpWatchProgressRev(): void {
+    PrefsStore.watchProgressRevSeq += 1;
+    AppStorage.setOrCreate(StorageKeys.WATCH_PROGRESS_REV, PrefsStore.watchProgressRevSeq);
+  }
+
   static loadProgressSec(bvid: string, cid: number = 0): number {
-    if (bvid === '') {
+    const cleanBv: string = normalizeWatchBvid(bvid);
+    if (cleanBv === '') {
       return 0;
     }
     const map: Record<string, number> = PrefsStore.getProgressMapCache();
     if (cid > 0) {
-      const partVal: number | undefined = map[bvid + ':' + String(cid)];
+      const cidSuffix: string = ':' + String(Math.floor(cid));
+      const partVal: number | undefined = map[cleanBv + cidSuffix] ?? (cleanBv !== bvid ? map[bvid + cidSuffix] : undefined);
       if (partVal !== undefined && Number.isFinite(partVal)) {
         return partVal;
       }
       // 多分 P 视频：若上次记录的是其他分 P，严禁将其进度串用到当前分 P
-      const lastCidVal: number | undefined = map['__cid_' + bvid];
-      if (lastCidVal !== undefined && Number.isFinite(lastCidVal) && lastCidVal > 0 && lastCidVal !== cid) {
+      const lastCidVal: number | undefined = map['__cid_' + cleanBv] ?? (cleanBv !== bvid ? map['__cid_' + bvid] : undefined);
+      if (lastCidVal !== undefined && Number.isFinite(lastCidVal) && lastCidVal > 0 && lastCidVal !== Math.floor(cid)) {
         return 0;
       }
     }
-    const v: number | undefined = map[bvid];
+    const v: number | undefined = map[cleanBv] ?? (cleanBv !== bvid ? map[bvid] : undefined);
     return v !== undefined && Number.isFinite(v) ? v : 0;
   }
 
-  static saveProgressSec(bvid: string, sec: number, cid: number = 0): void {
-    if (bvid === '' || !Number.isFinite(sec)) {
+  static loadProgressRecord(bvid: string, cid: number = 0, strictCid: boolean = false): WatchProgressRecord | null {
+    const cleanBv: string = normalizeWatchBvid(bvid);
+    if (cleanBv === '') {
+      return null;
+    }
+    const map: Record<string, number> = PrefsStore.getProgressMapCache();
+    const cleanCid: number = Number.isFinite(cid) && cid > 0 ? Math.floor(cid) : 0;
+    let sec: number = 0;
+    let done: boolean = false;
+    let tsSec: number = 0;
+    let matchedPart: boolean = false;
+
+    if (cleanCid > 0) {
+      const partKey: string = cleanBv + ':' + String(cleanCid);
+      const rawPartKey: string = bvid + ':' + String(cleanCid);
+      const partVal: number | undefined = map[partKey] ?? (cleanBv !== bvid ? map[rawPartKey] : undefined);
+      const partDoneVal: number | undefined = map['__done_' + partKey];
+      const partTsVal: number | undefined = map['__ts_' + partKey];
+      if ((partVal !== undefined && Number.isFinite(partVal)) || partDoneVal === 1) {
+        sec = partVal !== undefined && Number.isFinite(partVal) ? partVal : 0;
+        done = partDoneVal === 1;
+        tsSec = partTsVal !== undefined && Number.isFinite(partTsVal) ? partTsVal : 0;
+        matchedPart = true;
+      } else {
+        if (strictCid) {
+          return null;
+        }
+        const lastCidVal: number | undefined = map['__cid_' + cleanBv] ?? (cleanBv !== bvid ? map['__cid_' + bvid] : undefined);
+        if (lastCidVal !== undefined && Number.isFinite(lastCidVal) && lastCidVal > 0 && lastCidVal !== cleanCid) {
+          return null;
+        }
+      }
+    }
+
+    if (!matchedPart) {
+      const v: number | undefined = map[cleanBv] ?? (cleanBv !== bvid ? map[bvid] : undefined);
+      const doneVal: number | undefined = map['__done_' + cleanBv];
+      const tsVal: number | undefined = map['__ts_' + cleanBv];
+      sec = v !== undefined && Number.isFinite(v) ? v : 0;
+      done = doneVal === 1;
+      tsSec = tsVal !== undefined && Number.isFinite(tsVal) ? tsVal : 0;
+    } else if (tsSec <= 0) {
+      const bvTs: number | undefined = map['__ts_' + cleanBv];
+      if (bvTs !== undefined && Number.isFinite(bvTs)) {
+        tsSec = bvTs;
+      }
+    }
+
+    if (!done && sec < 1) {
+      return null;
+    }
+    return {
+      progressSec: sec,
+      durationSec: 0,
+      completed: done,
+      updatedAtMs: tsSec > 0 ? Math.floor(tsSec * 1000) : 0,
+      source: 'local'
+    };
+  }
+
+  static saveProgressSec(bvid: string, sec: number, cid: number = 0, completed: boolean = false): void {
+    const cleanBv: string = normalizeWatchBvid(bvid);
+    if (cleanBv === '' || !Number.isFinite(sec)) {
       return;
     }
     let map: Record<string, number> = PrefsStore.getProgressMapCache();
     const cleanSec: number = Math.max(0, Math.floor(sec));
-    map[bvid] = cleanSec;
-    if (cid > 0) {
-      map[bvid + ':' + String(cid)] = cleanSec;
-      map['__cid_' + bvid] = Math.floor(cid);
+    const cleanCid: number = Number.isFinite(cid) && cid > 0 ? Math.floor(cid) : 0;
+    const nowSec: number = Math.floor(Date.now() / 1000);
+    map[cleanBv] = cleanSec;
+    map['__ts_' + cleanBv] = nowSec;
+    map['__done_' + cleanBv] = completed ? 1 : 0;
+    if (cleanCid > 0) {
+      const partKey: string = cleanBv + ':' + String(cleanCid);
+      map[partKey] = cleanSec;
+      map['__ts_' + partKey] = nowSec;
+      map['__done_' + partKey] = completed ? 1 : 0;
+      map['__cid_' + cleanBv] = cleanCid;
     }
     const keys: string[] = Object.keys(map);
-    if (keys.length > 360) {
+    if (keys.length > 1800) {
       const trimmed: Record<string, number> = {};
-      for (let i = keys.length - 260; i < keys.length; i++) {
+      for (let i = keys.length - 1400; i < keys.length; i++) {
         trimmed[keys[i]] = map[keys[i]];
       }
       map = trimmed;
@@ -3590,10 +3667,13 @@ export class PrefsStore {
     const hist: VideoCardItem[] = PrefsStore.getLocalHistoryCache();
     let histChanged: boolean = false;
     for (let i = 0; i < hist.length; i++) {
-      if (hist[i].bvid === bvid) {
+      if (normalizeWatchBvid(hist[i].bvid) === cleanBv) {
         hist[i].progressSec = cleanSec;
-        if (cid > 0) {
-          hist[i].cid = Math.floor(cid);
+        if (completed) {
+          hist[i].badgeText = '已看完';
+        }
+        if (cleanCid > 0) {
+          hist[i].cid = cleanCid;
         }
         histChanged = true;
         break;
@@ -3602,6 +3682,49 @@ export class PrefsStore {
     if (histChanged) {
       PrefsStore.scheduleFlushLocalHistory();
     }
+    PrefsStore.bumpWatchProgressRev();
+  }
+
+  static deleteProgressEntry(bvid: string): void {
+    const cleanBv: string = normalizeWatchBvid(bvid);
+    if (cleanBv === '') {
+      return;
+    }
+    const map: Record<string, number> = PrefsStore.getProgressMapCache();
+    const keys: string[] = Object.keys(map);
+    const next: Record<string, number> = {};
+    let removed: boolean = false;
+    const partPrefix: string = cleanBv + ':';
+    const tsPartPrefix: string = '__ts_' + cleanBv + ':';
+    const donePartPrefix: string = '__done_' + cleanBv + ':';
+    for (let i = 0; i < keys.length; i++) {
+      const k: string = keys[i];
+      const match: boolean = k === cleanBv ||
+        k === bvid ||
+        k === '__cid_' + cleanBv ||
+        k === '__cid_' + bvid ||
+        k === '__ts_' + cleanBv ||
+        k === '__done_' + cleanBv ||
+        k.startsWith(partPrefix) ||
+        k.startsWith(tsPartPrefix) ||
+        k.startsWith(donePartPrefix);
+      if (match) {
+        removed = true;
+      } else {
+        next[k] = map[k];
+      }
+    }
+    if (removed) {
+      PrefsStore.cachedProgressMap = next;
+      PrefsStore.scheduleFlushProgressMap();
+      PrefsStore.bumpWatchProgressRev();
+    }
+  }
+
+  static clearProgressMap(): void {
+    PrefsStore.cachedProgressMap = {};
+    PrefsStore.scheduleFlushProgressMap();
+    PrefsStore.bumpWatchProgressRev();
   }
 
   // ===================== 番剧 / 合集选集排序偏好 =====================

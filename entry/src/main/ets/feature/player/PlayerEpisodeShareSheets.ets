@@ -2,7 +2,9 @@ import { ArrayDataSource } from '../../common/ArrayDataSource';
 import { ChargeContentLabel, ChargeCoverBadge } from '../../common/ChargeContentLabel';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
+import { CoverWatchProgressOverlay, WatchProgressInlineTag } from '../../common/WatchProgressBar';
 import {
   VideoPagePart,
   VideoSeasonEpisode,
@@ -12,6 +14,8 @@ import {
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { formatSeasonSubscribeLabel } from '../../core/api/SeasonSubscribeHelper';
 import { PrefsStore } from '../../core/storage/PrefsStore';
+import { WatchProgressSummary, formatSeasonWatchedHeader } from '../../core/storage/WatchProgressHelper';
+import { WatchProgressSync } from '../../core/storage/WatchProgressSync';
 import { PlayerPanelDataStore } from './PlayerPanelDataStore';
 
 interface OrderedSeasonEpisode {
@@ -69,6 +73,7 @@ export struct PlayerEpisodeListSheetView {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('darkCoverDim') darkCoverDim: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink(StorageKeys.WATCH_PROGRESS_REV) watchProgressRev: number = 0;
 
   private seasonListScroller: ListScroller = new ListScroller();
   private seasonEpSource: ArrayDataSource<OrderedSeasonEpisode> = new ArrayDataSource<OrderedSeasonEpisode>();
@@ -96,6 +101,15 @@ export struct PlayerEpisodeListSheetView {
 
   private sheetViewPoints(): VideoViewPoint[] {
     return this.metaDataRev >= 0 ? this.panelData.viewPoints : this.panelData.viewPoints;
+  }
+
+  private seasonHeaderSubtitle(): string {
+    const rev: number = this.watchProgressRev;
+    const eps: VideoSeasonEpisode[] = this.sheetSeasonEpisodes();
+    const summary: WatchProgressSummary = rev >= -1
+      ? WatchProgressSync.countWatchedForEpisodes(eps)
+      : { totalCount: eps.length, watchedCount: 0, completedCount: 0 };
+    return formatSeasonWatchedHeader(this.currentSeasonEpIdx, eps.length, summary.watchedCount, summary.completedCount);
   }
 
   private syncEpisodeSources(): void {
@@ -202,9 +216,12 @@ export struct PlayerEpisodeListSheetView {
               .fontSize(11.5)
               .fontColor(Tokens.dim2)
           } else if (this.sheetSeasonEpisodes().length > 0) {
-            Text('当前播放第 ' + (this.currentSeasonEpIdx + 1) + ' / ' + this.sheetSeasonEpisodes().length + ' 集')
+            Text(this.seasonHeaderSubtitle())
+              .id('player_episode_sheet_progress_summary')
               .fontSize(11.5)
               .fontColor(Tokens.dim2)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
           }
         }
         .layoutWeight(1)
@@ -457,9 +474,20 @@ export struct PlayerEpisodeListSheetView {
                     .maxLines(2)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                   if (entry.pt.duration > 0) {
-                    Text(Format.duration(entry.pt.duration))
-                      .fontSize(11)
-                      .fontColor(Tokens.dim2)
+                    Row() {
+                      Text(Format.duration(entry.pt.duration))
+                        .fontSize(11)
+                        .fontColor(Tokens.dim2)
+                      WatchProgressInlineTag({
+                        bvid: this.currentBvid,
+                        cid: entry.pt.cid,
+                        durationSec: entry.pt.duration,
+                        strictCid: true,
+                        compact: true,
+                        leadingGap: 6
+                      })
+                    }
+                    .alignItems(VerticalAlign.Center)
                   }
                 }
                 .layoutWeight(1)
@@ -552,9 +580,20 @@ export struct PlayerEpisodeListSheetView {
                       .padding({ left: 4.5, right: 4.5, top: 1, bottom: 1 })
                       .borderRadius(4)
                       .backgroundColor('#8C000000')
-                      .margin({ right: 4, bottom: 4 })
+                      .margin({ right: 4, bottom: 6 })
                       .hitTestBehavior(HitTestMode.None)
                   }
+
+                  CoverWatchProgressOverlay({
+                    bvid: entry.ep.bvid,
+                    cid: entry.ep.cid,
+                    durationSec: entry.ep.duration,
+                    epId: entry.ep.epId ?? 0,
+                    barHeight: 3.5,
+                    bottomRadius: Tokens.rSm
+                  })
+                    .id('player_episode_progress_bar_' + String(entry.origIdx))
+                    .position({ left: 0, bottom: 0 })
 
                   Text(String(entry.origIdx + 1))
                     .fontSize(9.5)
@@ -623,6 +662,14 @@ export struct PlayerEpisodeListSheetView {
                         .fontSize(11)
                         .fontColor(Tokens.dim2)
                     }
+                    Blank()
+                    WatchProgressInlineTag({
+                      bvid: entry.ep.bvid,
+                      cid: entry.ep.cid,
+                      durationSec: entry.ep.duration,
+                      epId: entry.ep.epId ?? 0
+                    })
+                      .id('player_episode_progress_tag_' + String(entry.origIdx))
                   }
                   .width('100%')
                   .alignItems(VerticalAlign.Center)
@@ -684,6 +731,7 @@ export struct PlayerShareSheetView {
   @Prop loggedIn: boolean = false;
   @Prop shareDraft: string = '';
   @Prop busy: boolean = false;
+  @Prop shareErrorMsg: string = '';
   @Prop contactsLoading: boolean = false;
   @Prop whisperContacts: WhisperSessionItem[] = [];
   @Prop selectedContactMid: number = 0;
@@ -715,8 +763,9 @@ export struct PlayerShareSheetView {
   }
 
   build() {
-    Column({ space: 14 }) {
-      // 1. 顶部视频内容卡片预览（所见即所得还原官方转发卡片形态）
+    Scroll() {
+      Column({ space: 14 }) {
+        // 1. 顶部视频内容卡片预览（所见即所得还原官方转发卡片形态）
       Row({ space: 10 }) {
         Stack({ alignContent: Alignment.BottomEnd }) {
           if (this.cover !== '') {
@@ -949,6 +998,7 @@ export struct PlayerShareSheetView {
                       .width(56)
                       .textAlign(TextAlign.Center)
                   }
+                  .id('player_share_whisper_item_' + String(s.talkerId))
                   .width(56)
                   .alignItems(HorizontalAlign.Center)
                   .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
@@ -956,7 +1006,7 @@ export struct PlayerShareSheetView {
                     Haptics.tick();
                     this.onSelectContact(this.selectedContactMid === s.talkerId ? 0 : s.talkerId);
                   })
-                }, (s: WhisperSessionItem) => 'swc_' + String(s.talkerId) + '_' + (this.selectedContactMid === s.talkerId ? '1' : '0'))
+                }, (s: WhisperSessionItem) => 'swc_' + String(s.talkerId) + '_' + String(s.sessionType ?? 1) + '_' + (this.selectedContactMid === s.talkerId ? '1' : '0'))
               }
               .padding({ top: 2, bottom: 2 })
             }
@@ -969,6 +1019,7 @@ export struct PlayerShareSheetView {
                 Text(this.busy
                   ? '发送中...'
                   : ('发送视频卡片给 ' + PrefsStore.formatUpName(this.selectedContact()!.talkerId, this.selectedContact()!.uname)))
+                  .id('player_share_send_whisper_btn')
                   .fontSize(Tokens.fsCaption)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(Tokens.accent)
@@ -989,13 +1040,33 @@ export struct PlayerShareSheetView {
               .width('100%')
             }
           } else if (!this.contactsLoading) {
-            Text('暂无最近私信好友')
+            Text('暂无可转发的私信好友')
               .fontSize(11.5)
               .fontColor(Tokens.dim)
               .width('100%')
           }
         }
         .width('100%')
+      }
+
+      if (this.shareErrorMsg !== '') {
+        Row({ space: 6 }) {
+          SymbolGlyph($r('sys.symbol.exclamationmark_circle_fill'))
+            .fontSize(13)
+            .fontColor([Tokens.err])
+            .flexShrink(0)
+          Text(this.shareErrorMsg)
+            .id('player_share_whisper_error_tip')
+            .fontSize(11.5)
+            .fontColor(Tokens.err)
+            .lineHeight(16)
+            .layoutWeight(1)
+        }
+        .width('100%')
+        .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+        .borderRadius(Tokens.rSm)
+        .backgroundColor(this.themeDark ? '#26EF4444' : '#14EF4444')
+        .alignItems(VerticalAlign.Center)
       }
 
       // 4. 站外系统卡片分享与快捷复制
@@ -1101,9 +1172,12 @@ export struct PlayerShareSheetView {
         .width('100%')
       }
       .width('100%')
+      }
+      .width('100%')
+      .padding({ left: 18, right: 18, top: 6, bottom: Math.max(24, this.bottomInset + 14) })
     }
     .width('100%')
-    .height('auto')
-    .padding({ left: 18, right: 18, top: 6, bottom: Math.max(24, this.bottomInset + 14) })
+    .scrollBar(BarState.Off)
+    .backgroundColor(Color.Transparent)
   }
 }

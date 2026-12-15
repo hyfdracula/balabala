@@ -1,6 +1,7 @@
 import { resolveListColumns, resolvePagePad } from '../../common/Adaptive';
 import { AppCtx } from '../../common/AppCtx';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
+import { isShortLinkHostUrl } from '../../common/BiliLinkParser';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import {
   EmptyStateView,
@@ -1062,7 +1063,7 @@ export struct MessagesPage {
       return;
     }
     const rawUri: string = (m.uri ?? '').trim();
-    if (rawUri !== '' && /(?:b23\.tv|b22\.top)/i.test(rawUri)) {
+    if (rawUri !== '' && isShortLinkHostUrl(rawUri)) {
       Toast.info('正在解析目标链接...');
       const resolvedUrl: string = await BiliHttp.resolveRedirectUrl(rawUri);
       if (this.pageDisposed) {

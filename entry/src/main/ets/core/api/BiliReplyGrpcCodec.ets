@@ -19,6 +19,15 @@ const GRPC_VERSION_NAME: string = '2.0.1';
 const GRPC_USER_AGENT: string =
   'Mozilla/5.0 BiliDroid/2.0.1 (bbcallen@gmail.com) os/android model/android_hd mobi_app/android_hd build/2001100 channel/master innerVer/2001100 osVer/15 network/2';
 
+// 与 BiliAuthApi.ensureAppAccessKey() 签发端（783bbb7264451d82 粉版 android / app_id=1）严格一致的已登录 App gRPC 身份，
+// 防止跨端（android access_key + android_hd/app_id=5 头）触发 B 站 gRPC 网关 -663 鉴权失败。
+const AUTH_GRPC_APP_ID: number = 1;
+const AUTH_GRPC_MOBI_APP: string = 'android';
+const AUTH_GRPC_BUILD: number = 8430300;
+const AUTH_GRPC_VERSION_NAME: string = '8.43.0';
+const AUTH_GRPC_USER_AGENT: string =
+  'Mozilla/5.0 BiliDroid/8.43.0 (bbcallen@gmail.com) os/android model/android mobi_app/android build/8430300 channel/master innerVer/8430300 osVer/15 network/2';
+
 const BASE64_CHARS: string = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 
 export interface GrpcEmoteRaw {
@@ -117,13 +126,13 @@ export interface GrpcUnframeResult {
   errorMsg: string;
 }
 
-interface VarintReadResult {
+export interface VarintReadResult {
   val: bigint;
   nextPos: number;
   ok: boolean;
 }
 
-interface ByteSliceResult {
+export interface ByteSliceResult {
   start: number;
   end: number;
   nextPos: number;
@@ -739,16 +748,16 @@ function appendTag(out: number[], fieldNum: number, wireType: number): void {
   appendVarintBigInt(out, BigInt((fieldNum << 3) | wireType));
 }
 
-function appendVarintField(out: number[], fieldNum: number, val: bigint): void {
+export function appendVarintField(out: number[], fieldNum: number, val: bigint): void {
   appendTag(out, fieldNum, 0);
   appendVarintBigInt(out, val);
 }
 
-function appendIntField(out: number[], fieldNum: number, val: number): void {
+export function appendIntField(out: number[], fieldNum: number, val: number): void {
   appendVarintField(out, fieldNum, BigInt(Math.floor(val)));
 }
 
-function appendBytesField(out: number[], fieldNum: number, bytes: Uint8Array): void {
+export function appendBytesField(out: number[], fieldNum: number, bytes: Uint8Array): void {
   appendTag(out, fieldNum, 2);
   appendVarintBigInt(out, BigInt(bytes.byteLength));
   for (let i = 0; i < bytes.byteLength; i++) {
@@ -756,14 +765,14 @@ function appendBytesField(out: number[], fieldNum: number, bytes: Uint8Array): v
   }
 }
 
-function appendStringField(out: number[], fieldNum: number, val: string): void {
+export function appendStringField(out: number[], fieldNum: number, val: string): void {
   const utf8: Uint8Array = encodeUtf8Pure(val);
   appendBytesField(out, fieldNum, utf8);
 }
 
 // ===================== Protobuf 线协议解码器 =====================
 
-function readVarint(buf: Uint8Array, startPos: number, limit: number): VarintReadResult {
+export function readVarint(buf: Uint8Array, startPos: number, limit: number): VarintReadResult {
   let pos: number = startPos;
   let result: bigint = 0n;
   let shift: bigint = 0n;
@@ -789,12 +798,12 @@ function toSignedInt64(u: bigint): bigint {
   return masked;
 }
 
-function toSafeNumber(u: bigint): number {
+export function toSafeNumber(u: bigint): number {
   const signed: bigint = toSignedInt64(u);
   return Number(signed);
 }
 
-function readLengthDelimited(buf: Uint8Array, pos: number, limit: number): ByteSliceResult {
+export function readLengthDelimited(buf: Uint8Array, pos: number, limit: number): ByteSliceResult {
   const lenRes: VarintReadResult = readVarint(buf, pos, limit);
   if (!lenRes.ok) {
     return { start: limit, end: limit, nextPos: limit, ok: false };
@@ -807,7 +816,7 @@ function readLengthDelimited(buf: Uint8Array, pos: number, limit: number): ByteS
   return { start: lenRes.nextPos, end: endPos, nextPos: endPos, ok: true };
 }
 
-function skipWireField(buf: Uint8Array, pos: number, wireType: number, limit: number): number {
+export function skipWireField(buf: Uint8Array, pos: number, wireType: number, limit: number): number {
   if (wireType === 0) {
     return readVarint(buf, pos, limit).nextPos;
   }
@@ -882,11 +891,19 @@ export function buildGrpcTraceId(nowMs: number = Date.now()): string {
   return trace32 + ':' + trace32.substring(16, 32) + ':0:0';
 }
 
-function encodeMetadataHeader(buvid: string): string {
+function encodeMetadataHeader(
+  buvid: string,
+  accessKey: string = '',
+  mobiApp: string = GRPC_MOBI_APP,
+  buildNum: number = GRPC_BUILD
+): string {
   const out: number[] = [];
-  appendStringField(out, 2, GRPC_MOBI_APP);
+  if (accessKey !== '') {
+    appendStringField(out, 1, accessKey);
+  }
+  appendStringField(out, 2, mobiApp);
   appendStringField(out, 3, GRPC_DEVICE);
-  appendIntField(out, 4, GRPC_BUILD);
+  appendIntField(out, 4, buildNum);
   appendStringField(out, 5, GRPC_CHANNEL);
   if (buvid !== '') {
     appendStringField(out, 6, buvid);
@@ -895,26 +912,32 @@ function encodeMetadataHeader(buvid: string): string {
   return encodeBase64Pure(new Uint8Array(out), true);
 }
 
-function encodeDeviceHeader(buvid: string): string {
+function encodeDeviceHeader(
+  buvid: string,
+  appId: number = 5,
+  mobiApp: string = GRPC_MOBI_APP,
+  buildNum: number = GRPC_BUILD,
+  versionName: string = GRPC_VERSION_NAME
+): string {
   const out: number[] = [];
-  appendIntField(out, 1, 5);
-  appendIntField(out, 2, GRPC_BUILD);
+  appendIntField(out, 1, appId);
+  appendIntField(out, 2, buildNum);
   if (buvid !== '') {
     appendStringField(out, 3, buvid);
   }
-  appendStringField(out, 4, GRPC_MOBI_APP);
+  appendStringField(out, 4, mobiApp);
   appendStringField(out, 5, GRPC_DEVICE);
   appendStringField(out, 7, GRPC_CHANNEL);
   appendStringField(out, 8, GRPC_DEVICE);
   appendStringField(out, 9, GRPC_DEVICE);
   appendStringField(out, 10, '15');
-  appendStringField(out, 13, GRPC_VERSION_NAME);
+  appendStringField(out, 13, versionName);
   return encodeBase64Pure(new Uint8Array(out), true);
 }
 
-function encodeFawkesHeader(): string {
+function encodeFawkesHeader(appKeyTag: string = GRPC_MOBI_APP): string {
   const out: number[] = [];
-  appendStringField(out, 1, GRPC_MOBI_APP);
+  appendStringField(out, 1, appKeyTag);
   appendStringField(out, 2, 'prod');
   appendStringField(out, 3, randomHexLower(8));
   return encodeBase64Pure(new Uint8Array(out), true);
@@ -958,6 +981,50 @@ export function buildReplyGrpcHeaders(buvid: string): Record<string, string> {
   };
   if (cleanBuvid !== '') {
     headers['buvid'] = cleanBuvid;
+  }
+  return headers;
+}
+
+/** 构造已登录 App 态 B 站 gRPC 请求头（对齐粉版 android / app_id=1，含 identify_v1 与 Metadata.access_key，供私信 IM gRPC 复用） */
+export function buildAppGrpcHeaders(
+  buvid: string,
+  accessKey: string,
+  mid: number = 0,
+  auroraEid: string = ''
+): Record<string, string> {
+  const cleanBuvid: string = buvid.trim();
+  const cleanKey: string = accessKey.trim();
+  const headers: Record<string, string> = {
+    'content-type': 'application/grpc',
+    'grpc-encoding': 'gzip',
+    'grpc-accept-encoding': 'gzip,identity',
+    'accept-encoding': 'identity',
+    'user-agent': AUTH_GRPC_USER_AGENT,
+    'bili-http-engine': 'cronet',
+    'env': 'prod',
+    'app-key': 'android64',
+    'x-bili-gaia-vtoken': '',
+    'x-bili-aurora-zone': 'sh001',
+    'x-bili-exps-bin': '',
+    'x-bili-trace-id': buildGrpcTraceId(),
+    'x-bili-metadata-bin': encodeMetadataHeader(cleanBuvid, cleanKey, AUTH_GRPC_MOBI_APP, AUTH_GRPC_BUILD),
+    'x-bili-device-bin': encodeDeviceHeader(cleanBuvid, AUTH_GRPC_APP_ID, AUTH_GRPC_MOBI_APP, AUTH_GRPC_BUILD, AUTH_GRPC_VERSION_NAME),
+    'x-bili-fawkes-req-bin': encodeFawkesHeader(AUTH_GRPC_MOBI_APP),
+    'x-bili-network-bin': encodeNetworkHeader(),
+    'x-bili-locale-bin': encodeLocaleHeader()
+  };
+  if (cleanKey !== '') {
+    headers['authorization'] = 'identify_v1 ' + cleanKey;
+  }
+  if (cleanBuvid !== '') {
+    headers['buvid'] = cleanBuvid;
+  }
+  if (Number.isFinite(mid) && mid > 0) {
+    headers['x-bili-mid'] = String(Math.floor(mid));
+  }
+  const cleanEid: string = auroraEid.trim();
+  if (cleanEid !== '') {
+    headers['x-bili-aurora-eid'] = cleanEid;
   }
   return headers;
 }

@@ -6,10 +6,12 @@ import { systemShare } from '@kit.ShareKit';
 import { Adaptive } from '../common/Adaptive';
 import { AppCtx } from '../common/AppCtx';
 import {
+  extractBiliUriFromShareRecords,
   extractIncomingUriFromWant,
   IncomingLinkPayload,
   parseBiliLink,
-  ParsedBiliLink
+  ParsedBiliLink,
+  ShareRecordLike
 } from '../common/BiliLinkParser';
 import { DiagLog } from '../common/DiagLog';
 import { DisplayScale } from '../common/DisplayScale';
@@ -40,6 +42,14 @@ export default class EntryAbility extends UIAbility {
   private windowStageRef: window.WindowStage | null = null;
   private windowStageEventCb: ((ev: window.WindowStageEventType) => void) | null = null;
   private incomingLinkSeq: number = 0;
+  private shortlinkRetryTimer: number = -1;
+
+  private clearShortlinkRetryTimer(): void {
+    if (this.shortlinkRetryTimer >= 0) {
+      clearTimeout(this.shortlinkRetryTimer);
+      this.shortlinkRetryTimer = -1;
+    }
+  }
 
   private detachWindowStageEvents(): void {
     if (this.windowStageRef !== null && this.windowStageEventCb !== null) {
@@ -205,10 +215,45 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate('incomingLinkReq', JSON.stringify(payload));
   }
 
-  private processIncomingUri(uri: string, action: string, bypassToggle: boolean = false): void {
+  private resolveShortlinkAndDispatch(targetShort: string, seq: number, allowRetry: boolean): void {
+    void BiliHttp.resolveRedirectUrl(targetShort).then((resolved: string) => {
+      if (seq !== this.incomingLinkSeq) {
+        return;
+      }
+      if (resolved === '') {
+        if (allowRetry) {
+          hilog.warn(0x0000, TAG, 'shortlink resolve empty, retrying once: %{public}s', targetShort);
+          DiagLog.record('LINK', 'shortlink retry=' + targetShort);
+          this.clearShortlinkRetryTimer();
+          this.shortlinkRetryTimer = setTimeout(() => {
+            this.shortlinkRetryTimer = -1;
+            if (seq === this.incomingLinkSeq) {
+              this.resolveShortlinkAndDispatch(targetShort, seq, false);
+            }
+          }, 600);
+          return;
+        }
+        hilog.warn(0x0000, TAG, 'shortlink resolve empty: %{public}s', targetShort);
+        DiagLog.record('LINK', 'shortlink empty=' + targetShort);
+        return;
+      }
+      const finalParsed: ParsedBiliLink | null = parseBiliLink(resolved);
+      if (finalParsed !== null && finalParsed.kind !== 'shortlink') {
+        this.dispatchParsedIncomingLink(finalParsed, seq);
+      } else if (finalParsed !== null && finalParsed.kind === 'shortlink' &&
+        finalParsed.shortUrl !== '' && finalParsed.shortUrl !== targetShort && allowRetry) {
+        this.resolveShortlinkAndDispatch(finalParsed.shortUrl, seq, false);
+      } else {
+        hilog.warn(0x0000, TAG, 'shortlink target unrecognized: %{public}s', resolved);
+        DiagLog.record('LINK', 'shortlink unrecognized=' + resolved);
+      }
+    });
+  }
+
+  private processIncomingUri(uri: string, action: string, bypassToggle: boolean = false): boolean {
     const trimmed: string = uri.trim();
     if (trimmed === '') {
-      return;
+      return false;
     }
     const cleanForLog: string = trimmed.length > 180 ? (trimmed.substring(0, 180) + '...') : trimmed;
     hilog.info(0x0000, TAG, 'handleIncomingLink action=%{public}s uri=%{public}s', action, cleanForLog);
@@ -216,65 +261,70 @@ export default class EntryAbility extends UIAbility {
 
     if (!bypassToggle && !PrefsStore.settings().openBiliLinks) {
       hilog.info(0x0000, TAG, 'handleIncomingLink skipped: openBiliLinks disabled');
-      return;
+      return true;
     }
 
-    const seq: number = ++this.incomingLinkSeq;
     const parsed: ParsedBiliLink | null = parseBiliLink(trimmed);
     if (parsed === null) {
       hilog.warn(0x0000, TAG, 'handleIncomingLink unrecognized uri=%{public}s', cleanForLog);
       DiagLog.record('LINK', 'unrecognized uri=' + cleanForLog);
-      return;
+      return false;
     }
 
+    this.clearShortlinkRetryTimer();
+    const seq: number = ++this.incomingLinkSeq;
     if (parsed.kind === 'shortlink' && parsed.shortUrl !== '') {
-      const targetShort: string = parsed.shortUrl;
-      void BiliHttp.resolveRedirectUrl(targetShort).then((resolved: string) => {
-        if (seq !== this.incomingLinkSeq) {
-          return;
-        }
-        if (resolved === '') {
-          hilog.warn(0x0000, TAG, 'shortlink resolve empty: %{public}s', targetShort);
-          DiagLog.record('LINK', 'shortlink empty=' + targetShort);
-          return;
-        }
-        const finalParsed: ParsedBiliLink | null = parseBiliLink(resolved);
-        if (finalParsed !== null && finalParsed.kind !== 'shortlink') {
-          this.dispatchParsedIncomingLink(finalParsed, seq);
-        } else {
-          hilog.warn(0x0000, TAG, 'shortlink target unrecognized: %{public}s', resolved);
-          DiagLog.record('LINK', 'shortlink unrecognized=' + resolved);
-        }
-      });
-      return;
+      this.resolveShortlinkAndDispatch(parsed.shortUrl, seq, true);
+      return true;
     }
 
     this.dispatchParsedIncomingLink(parsed, seq);
+    return true;
   }
 
   private tryHandleSystemShareWant(want: Want): void {
     try {
       systemShare.getSharedData(want).then((data: systemShare.SharedData) => {
         const records: Array<systemShare.SharedRecord> = data.getRecords();
+        const shareLikes: Array<ShareRecordLike> = [];
         for (let i = 0; i < records.length; i++) {
           const rec: systemShare.SharedRecord = records[i];
-          const candidates: Array<string | undefined> = [rec.content, rec.uri, rec.title, rec.description];
-          for (let j = 0; j < candidates.length; j++) {
-            const c: string | undefined = candidates[j];
-            if (typeof c === 'string' && c.trim() !== '' && parseBiliLink(c) !== null) {
-              this.processIncomingUri(c, want.action ?? 'ohos.want.action.sendData', true);
-              return;
+          let extraCopy: Record<string, Object> | undefined = undefined;
+          if (rec.extraData !== undefined) {
+            const map: Record<string, Object> = {};
+            const eKeys: string[] = Object.keys(rec.extraData);
+            for (let k = 0; k < eKeys.length; k++) {
+              const ek: string = eKeys[k];
+              const ev: string | number | boolean | Array<string | number | boolean> | undefined = rec.extraData[ek];
+              if (ev !== undefined) {
+                map[ek] = ev as Object;
+              }
             }
+            extraCopy = map;
           }
+          shareLikes.push({
+            content: rec.content,
+            uri: rec.uri,
+            title: rec.title,
+            description: rec.description,
+            extraData: extraCopy
+          });
+        }
+        const hit: string = extractBiliUriFromShareRecords(shareLikes);
+        if (hit !== '') {
+          this.processIncomingUri(hit, want.action ?? 'ohos.want.action.sendData', true);
+          return;
         }
         DiagLog.record('LINK', 'share records without bili link count=' + String(records.length));
-      }).catch((_err: BusinessError) => {
+      }).catch((err: BusinessError) => {
+        hilog.warn(0x0000, TAG, 'getSharedData failed code=%{public}d msg=%{public}s', err.code, err.message);
+        DiagLog.record('LINK', 'getSharedData err=' + String(err.code));
       });
     } catch (_e) {
     }
   }
 
-  /** 支持系统/浏览器/QQ 链接直达 B 站视频/番剧/直播/空间/短链、系统分享接收与跨设备应用接续恢复 */
+  /** 支持系统/浏览器/微信/QQ 链接直达 B 站视频/番剧/直播/空间/短链、系统分享接收与跨设备应用接续恢复 */
   private handleIncomingLink(want: Want): void {
     // 1. 优先恢复跨设备接续播放
     if (want.parameters !== undefined) {
@@ -305,15 +355,22 @@ export default class EntryAbility extends UIAbility {
 
     // 2. 外部哔哩哔哩链接（受「用 BalaBala 打开哔哩哔哩链接」开关控制；用户主动系统分享始终响应）
     const action: string = want.action ?? '';
-    const isShareAction: boolean = action === 'ohos.want.action.sendData';
+    const isShareAction: boolean =
+      action === 'ohos.want.action.sendData' ||
+      action === 'ohos.want.action.sendMultipleData';
+    const hasUdmfShareKey: boolean =
+      want.parameters !== undefined && want.parameters['ability.params.udkey'] !== undefined;
     const uri: string = extractIncomingUriFromWant(want);
     if (uri !== '') {
-      this.processIncomingUri(uri, action, isShareAction);
-      return;
+      const handled: boolean = this.processIncomingUri(uri, action, isShareAction);
+      if (handled) {
+        return;
+      }
     }
 
-    // 3. 系统分享面板传入的超链接 / 文本（如 QQ / 微信 / 浏览器点击「系统分享 -> BalaBala」）
-    if (isShareAction) {
+    // 3. 系统分享面板传入的超链接 / 文本（如 微信 / QQ / 浏览器点击「系统分享 -> BalaBala」）
+    // 若 want.uri 仅为缩略图 file:// 或未识别的框架 URI，不能提前 return 截断 getSharedData 解析
+    if (isShareAction || hasUdmfShareKey) {
       this.tryHandleSystemShareWant(want);
     }
   }
@@ -411,6 +468,7 @@ export default class EntryAbility extends UIAbility {
 
   onDestroy(): void {
     DiagLog.record('APP', 'onDestroy');
+    this.clearShortlinkRetryTimer();
     PrefsStore.flushRecentSeenImmediate();
     this.detachWindowStageEvents();
     InAppPipManager.disposeAllHandoffs();

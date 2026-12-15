@@ -90,7 +90,8 @@ export class BiliLinkNavigator {
     if (parsed.kind === 'shortlink' && parsed.shortUrl !== '') {
       Haptics.tap();
       Toast.info('正在解析链接...');
-      const resolved: string = await BiliHttp.resolveRedirectUrl(parsed.shortUrl);
+      const firstShort: string = parsed.shortUrl;
+      let resolved: string = await BiliHttp.resolveRedirectUrl(firstShort);
       if (seq !== BiliLinkNavigator.navSeq) {
         return;
       }
@@ -99,6 +100,16 @@ export class BiliLinkNavigator {
         return;
       }
       parsed = parseBiliLink(resolved);
+      if (parsed !== null && parsed.kind === 'shortlink' && parsed.shortUrl !== '' && parsed.shortUrl !== firstShort) {
+        const chainedResolved: string = await BiliHttp.resolveRedirectUrl(parsed.shortUrl);
+        if (seq !== BiliLinkNavigator.navSeq) {
+          return;
+        }
+        if (chainedResolved !== '') {
+          resolved = chainedResolved;
+          parsed = parseBiliLink(resolved);
+        }
+      }
       if (parsed === null || parsed.kind === 'shortlink') {
         Toast.info('暂不支持跳转该外部链接');
         return;

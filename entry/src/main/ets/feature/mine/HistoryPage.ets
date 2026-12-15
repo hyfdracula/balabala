@@ -23,6 +23,7 @@ import {
 } from '../../core/api/BiliUserApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
+import { WatchProgressSync } from '../../core/storage/WatchProgressSync';
 import { VideoCardView } from '../home/VideoCardView';
 import { pushVideoFromCard } from './MineNavHelper';
 
@@ -717,6 +718,7 @@ export struct HistoryPage {
     Haptics.soft();
     const targetKey: string = this.historyKeyOf(item);
     PrefsStore.deleteLocalHistoryEntry(item);
+    WatchProgressSync.onHistoryItemDeleted(item.bvid, item.epId ?? 0);
     this.allItems = this.allItems.filter((v: VideoCardItem) => this.historyKeyOf(v) !== targetKey);
     this.archiveItems = this.archiveItems.filter((v: VideoCardItem) => this.historyKeyOf(v) !== targetKey);
     this.liveItems = this.liveItems.filter((v: VideoCardItem) => this.historyKeyOf(v) !== targetKey);
@@ -752,6 +754,7 @@ export struct HistoryPage {
     this.tabLoadSeq['archive'] = (this.tabLoadSeq['archive'] ?? 0) + 1;
     this.tabLoadSeq['live'] = (this.tabLoadSeq['live'] ?? 0) + 1;
     PrefsStore.clearLocalHistory();
+    WatchProgressSync.onHistoryCleared();
     this.allItems = [];
     this.archiveItems = [];
     this.liveItems = [];

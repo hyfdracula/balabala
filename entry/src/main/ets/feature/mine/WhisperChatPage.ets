@@ -17,7 +17,7 @@ import {
   WhisperChatRouteParam,
   WhisperMessageItem
 } from '../../common/Types';
-import { BiliUserApi, WhisperMessagesFetchResult } from '../../core/api/BiliUserApi';
+import { BiliUserApi, WhisperMessagesFetchResult, WhisperSendResult } from '../../core/api/BiliUserApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 
@@ -94,15 +94,19 @@ export struct WhisperChatPage {
     }
     this.sending = true;
     Haptics.confirm();
-    const ok: boolean = await BiliUserApi.sendWhisperMessage(this.param.talkerId, txt);
+    const res: WhisperSendResult = await BiliUserApi.sendWhisperMessageDetailed(
+      this.param.talkerId,
+      txt,
+      this.param.sessionType ?? 1
+    );
     this.sending = false;
-    if (ok) {
+    if (res.ok) {
       this.draft = '';
       this.emoteOpen = false;
       Haptics.success();
       await this.loadMessages();
     } else {
-      Toast.err('私信发送失败，请检查账号权限或隐私限制');
+      Toast.err(res.message !== '' ? res.message : '私信发送失败，请检查账号权限或隐私限制');
     }
   }
 
@@ -111,12 +115,16 @@ export struct WhisperChatPage {
       return;
     }
     Haptics.warn();
-    void BiliUserApi.recallWhisperMessage(this.param.talkerId, msg.msgKey).then((ok: boolean) => {
-      if (ok) {
+    void BiliUserApi.recallWhisperMessageDetailed(
+      this.param.talkerId,
+      msg.msgKey,
+      this.param.sessionType ?? 1
+    ).then((res: WhisperSendResult) => {
+      if (res.ok) {
         Toast.ok('已撤回该条私信');
         void this.loadMessages();
       } else {
-        Toast.err('撤回失败（可能超过 2 分钟撤回时限）');
+        Toast.err(res.message !== '' ? res.message : '撤回失败（可能超过 2 分钟撤回时限）');
       }
     });
   }

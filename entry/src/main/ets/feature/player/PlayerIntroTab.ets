@@ -7,6 +7,7 @@ import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
 import { Tokens } from '../../common/Tokens';
+import { CoverWatchProgressOverlay, WatchProgressInlineTag } from '../../common/WatchProgressBar';
 import {
   VideoCardItem,
   VideoPagePart,
@@ -1138,8 +1139,19 @@ export struct PlayerIntroTabView {
                             .padding({ left: 4, right: 4, top: 1, bottom: 1 })
                             .borderRadius(4)
                             .backgroundColor('#8C000000')
-                            .position({ right: 5, bottom: 5 })
+                            .position({ right: 5, bottom: 7 })
                         }
+
+                        CoverWatchProgressOverlay({
+                          bvid: item.ep.bvid,
+                          cid: item.ep.cid,
+                          durationSec: item.ep.duration,
+                          epId: item.ep.epId ?? 0,
+                          barHeight: 3.5,
+                          bottomRadius: 0
+                        })
+                          .id('player_intro_season_prog_' + String(item.origIdx))
+                          .position({ left: 0, bottom: 0 })
                       }
                       .width('100%')
                       .height(78)
@@ -1174,39 +1186,50 @@ export struct PlayerIntroTabView {
                       this.onSwitchSeasonEpisode(item.ep);
                     })
                   } else {
-                    Row({ space: 6 }) {
-                      Text(String(item.origIdx + 1))
-                        .fontSize(10.5)
-                        .maxFontScale(1.15)
-                        .maxLines(1)
-                        .fontWeight(FontWeight.Bold)
-                        .fontColor(item.active ? Tokens.accentInk : Tokens.dim)
-                        .textAlign(TextAlign.Center)
-                        .constraintSize({ minWidth: 20, minHeight: 20 })
-                        .padding({ left: 4, right: 4, top: 2, bottom: 2 })
-                        .borderRadius(Tokens.rPill)
-                        .backgroundColor(item.active ? Tokens.accent : Tokens.surface2)
-                        .flexShrink(0)
-                      Text(item.ep.title)
-                        .fontSize(Tokens.fsCaption)
-                        .fontWeight(item.active ? FontWeight.Bold : FontWeight.Normal)
-                        .fontColor(item.active ? Tokens.accent : Tokens.fg)
-                        .maxLines(1)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        .constraintSize({ maxWidth: 168 })
-                      if (ChargeContentLabel.isEpisodeChargeOnly(item.ep)) {
-                        ChargeInlineBadge({ compact: true })
-                      } else if (item.ep.badge !== undefined && item.ep.badge !== '') {
-                        Text(item.ep.badge)
-                          .fontSize(9)
+                    Row() {
+                      Row({ space: 6 }) {
+                        Text(String(item.origIdx + 1))
+                          .fontSize(10.5)
                           .maxFontScale(1.15)
                           .maxLines(1)
-                          .fontColor('#FFFFFF')
-                          .padding({ left: 4, right: 4, top: 1, bottom: 1 })
-                          .borderRadius(4)
-                          .backgroundColor(Tokens.accent)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor(item.active ? Tokens.accentInk : Tokens.dim)
+                          .textAlign(TextAlign.Center)
+                          .constraintSize({ minWidth: 20, minHeight: 20 })
+                          .padding({ left: 4, right: 4, top: 2, bottom: 2 })
+                          .borderRadius(Tokens.rPill)
+                          .backgroundColor(item.active ? Tokens.accent : Tokens.surface2)
                           .flexShrink(0)
+                        Text(item.ep.title)
+                          .fontSize(Tokens.fsCaption)
+                          .fontWeight(item.active ? FontWeight.Bold : FontWeight.Normal)
+                          .fontColor(item.active ? Tokens.accent : Tokens.fg)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          .constraintSize({ maxWidth: 168 })
+                        if (ChargeContentLabel.isEpisodeChargeOnly(item.ep)) {
+                          ChargeInlineBadge({ compact: true })
+                        } else if (item.ep.badge !== undefined && item.ep.badge !== '') {
+                          Text(item.ep.badge)
+                            .fontSize(9)
+                            .maxFontScale(1.15)
+                            .maxLines(1)
+                            .fontColor('#FFFFFF')
+                            .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                            .borderRadius(4)
+                            .backgroundColor(Tokens.accent)
+                            .flexShrink(0)
+                        }
                       }
+                      .alignItems(VerticalAlign.Center)
+                      WatchProgressInlineTag({
+                        bvid: item.ep.bvid,
+                        cid: item.ep.cid,
+                        durationSec: item.ep.duration,
+                        epId: item.ep.epId ?? 0,
+                        compact: true,
+                        leadingGap: 6
+                      })
                     }
                     .padding({ left: 8, right: 10, top: 7, bottom: 7 })
                     .borderRadius(Tokens.rSm)
@@ -1215,6 +1238,7 @@ export struct PlayerIntroTabView {
                       width: item.active ? 1 : 0.5,
                       color: item.active ? Tokens.accent : Tokens.lineSoft
                     })
+                    .alignItems(VerticalAlign.Center)
                     .onClick(() => {
                       this.onSwitchSeasonEpisode(item.ep);
                     })

@@ -110,7 +110,8 @@ import {
   RepostVideoResult,
   UpCollectionItem,
   UpCollectionsPage,
-  UpCollectionVideosPage
+  UpCollectionVideosPage,
+  WhisperSendResult
 } from '../../core/api/BiliUserApi';
 import {
   BangumiUserStatus,
@@ -214,6 +215,8 @@ import {
 } from '../../core/player/VideoColorController';
 import { VrSurfaceView } from '../../core/player/VrSurfaceView';
 import { CastManager, CastMediaRequest, CastStateSnapshot } from '../../core/cast/CastManager';
+import { isWatchProgressCompleted } from '../../core/storage/WatchProgressHelper';
+import { WatchProgressSync } from '../../core/storage/WatchProgressSync';
 import { CastDevice } from '../../core/cast/DlnaCastClient';
 import { AvatarCache } from '../../core/storage/AvatarCache';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
@@ -826,6 +829,7 @@ export struct PlayerPage {
   @State private shareSheetOpen: boolean = false;
   @State private shareDraft: string = '';
   @State private shareBusy: boolean = false;
+  @State private shareErrorMsg: string = '';
   @State private shareContactsLoading: boolean = false;
   @State private shareWhisperContacts: WhisperSessionItem[] = [];
   @State private shareSelectedContactMid: number = 0;
@@ -971,6 +975,8 @@ export struct PlayerPage {
   private prefetchedBangumiTask: Promise<VideoDetailModel | null> | null = null;
   private prefetchedBangumiEntry: WarmBangumiEntry | null = null;
   private lastHeartbeatSec: number = 0;
+  private completedProgressKey: string = '';
+  private lastLiveProgressSyncTs: number = 0;
   private lastCommentLinkTapAt: number = 0;
   private lastCommentLongPressAt: number = 0;
   private readonly shortcutId: string = KeyboardShortcuts.allocId('player');
@@ -1744,6 +1750,7 @@ export struct PlayerPage {
         this.isBuffering = buf;
       },
       onCompleted: () => {
+        this.recordCompletedProgressNow();
         this.isPlaying = false;
         this.silentPausedByDoubleTap = false;
         this.controlsVisible = true;
@@ -2299,6 +2306,7 @@ export struct PlayerPage {
     this.dmHitBridge.setItems([]);
     this.streamBundle = null;
     this.panelData.clear();
+    WatchProgressSync.clearLiveProgress();
     BiliDanmakuApi.clearSegmentCache();
     this.switchingVideoSession = false;
     this.restoredRelatedBvid = '';
@@ -2657,19 +2665,44 @@ export struct PlayerPage {
       (this.heroPopFrozen && (this.audioOnlyMode || this.heroPopSnap !== null || this.resolvedStageCover() !== ''));
   }
 
+  private recordCompletedProgressNow(): void {
+    if (this.param.isLive === true || this.currentBvid === '' || PrefsStore.settings().incognitoMode) {
+      return;
+    }
+    const detailDur: number = this.detail !== null && this.detail.duration > 0 ? this.detail.duration : 0;
+    const durSec: number = this.durationMs > 0
+      ? Math.max(1, Math.round(this.durationMs / 1000))
+      : (detailDur > 0 ? detailDur : Math.max(1, Math.round(this.currentMs / 1000)));
+    this.completedProgressKey = this.currentBvid + ':' + String(this.currentCid);
+    WatchProgressSync.recordLocalProgress(this.currentBvid, this.currentCid, durSec, durSec, true, this.currentEpId);
+    AppStorage.setOrCreate('mineAssetsTick', Date.now());
+    AppStorage.setOrCreate('mineHistoryTick', Date.now());
+    void BiliVideoApi.reportHeartbeat(this.currentBvid, this.currentCid, -1, durSec).then(() => {
+      AppStorage.setOrCreate('mineHistoryTick', Date.now());
+    });
+  }
+
   private persistCurrentProgressNow(): void {
     if (this.param.isLive === true || this.currentBvid === '' || PrefsStore.settings().incognitoMode) {
       return;
     }
+    const sessionKey: string = this.currentBvid + ':' + String(this.currentCid);
+    if (this.completedProgressKey === sessionKey) {
+      return;
+    }
     const livePos: number = this.avCtrl !== null ? this.avCtrl.getCurrentPosMs() : 0;
     const bestMs: number = Math.max(this.currentMs, this.latestTimeUpdateMs, livePos);
-    if (bestMs > 2000) {
-      PrefsStore.saveProgressSec(this.currentBvid, bestMs / 1000, this.currentCid);
+    const durSec: number = this.durationMs > 0
+      ? Math.floor(this.durationMs / 1000)
+      : (this.detail !== null && this.detail.duration > 0 ? this.detail.duration : 0);
+    if (bestMs >= 2000) {
+      WatchProgressSync.recordLocalProgress(this.currentBvid, this.currentCid, bestMs / 1000, durSec, false, this.currentEpId);
       AppStorage.setOrCreate('mineAssetsTick', Date.now());
     }
     if (bestMs >= 1000) {
+      const reportSec: number = isWatchProgressCompleted(bestMs / 1000, durSec, false) ? -1 : (bestMs / 1000);
       AppStorage.setOrCreate('mineHistoryTick', Date.now());
-      void BiliVideoApi.reportHeartbeat(this.currentBvid, this.currentCid, bestMs / 1000).then(() => {
+      void BiliVideoApi.reportHeartbeat(this.currentBvid, this.currentCid, reportSec, durSec).then(() => {
         AppStorage.setOrCreate('mineHistoryTick', Date.now());
       });
     }
@@ -5659,6 +5692,7 @@ export struct PlayerPage {
           this.matchedSeriesCollection = targetReplay;
           this.matchedSeriesTitle = targetReplay.title !== '' ? targetReplay.title : '直播回放';
           this.matchedSeriesEpisodes = eps;
+          void WatchProgressSync.ensureCloudSyncedForEpisodes(eps, false);
         });
       } else if (this.matchedSeriesCollection !== null) {
         // 已切至非该系列的普通视频时收起旧系列条，避免误导
@@ -7319,6 +7353,20 @@ export struct PlayerPage {
       return;
     }
     Haptics.tap();
+    if (this.param.isLive !== true && this.currentBvid !== '') {
+      const livePos: number = this.avCtrl !== null ? this.avCtrl.getCurrentPosMs() : 0;
+      const bestMs: number = Math.max(this.currentMs, this.latestTimeUpdateMs, livePos);
+      if (bestMs >= 1000) {
+        const durSec: number = this.durationMs > 0
+          ? Math.floor(this.durationMs / 1000)
+          : (this.detail !== null && this.detail.duration > 0 ? this.detail.duration : 0);
+        WatchProgressSync.updateLiveProgress(this.currentBvid, this.currentCid, bestMs / 1000, durSec, false, this.currentEpId);
+      }
+    }
+    const effEps: VideoSeasonEpisode[] = this.effectiveSeasonEpisodes();
+    if (effEps.length > 0) {
+      void WatchProgressSync.ensureCloudSyncedForEpisodes(effEps, this.detail !== null && this.detail.isBangumi === true);
+    }
     this.episodeSheetKind = preferKind;
     this.episodeSheetOpen = true;
     this.scheduleAutoHideControls();
@@ -7625,6 +7673,7 @@ export struct PlayerPage {
 
   private switchSeasonEpisode(ep: VideoSeasonEpisode, forceAutoPlay: boolean = false): void {
     this.persistCurrentProgressNow();
+    this.completedProgressKey = '';
     Haptics.tick();
     this.switchedInPlace = true;
     HeroTransition.clearPendingPlayerSource();
@@ -9093,6 +9142,9 @@ export struct PlayerPage {
     if (detail.bvid !== '') {
       PrefsStore.markVideoWatched(BiliHttp.authIdentityTag(), detail.bvid, !PrefsStore.settings().incognitoMode);
     }
+    if (detail.seasonEpisodes !== undefined && detail.seasonEpisodes.length > 0) {
+      void WatchProgressSync.ensureCloudSyncedForEpisodes(detail.seasonEpisodes, true);
+    }
 
     if (adoptingLive) {
       this.switchingVideoSession = false;
@@ -9352,6 +9404,19 @@ export struct PlayerPage {
       // 主动切换分 P 时禁止云端旧分 P 进度回拉，且多分 P 视频严格要求 cloudCid === cid
       const cloudPosMs: number = meta.lastPlayTimeMs ?? 0;
       const cloudCid: number = meta.lastPlayCid ?? 0;
+      if (cloudPosMs >= 1000 && bvid !== '') {
+        const metaDurSec: number = this.durationMs > 0
+          ? Math.floor(this.durationMs / 1000)
+          : (this.detail !== null && this.detail.duration > 0 ? this.detail.duration : 0);
+        WatchProgressSync.ingestSingleCloudProgress(
+          bvid,
+          cloudCid > 0 ? cloudCid : cid,
+          cloudPosMs / 1000,
+          metaDurSec,
+          false,
+          this.currentEpId
+        );
+      }
       const isMultiPartVideo: boolean = this.detail !== null && this.detail.pages.length > 1 && this.detail.isBangumi !== true;
       const cloudCidMatched: boolean = isMultiPartVideo ? (cloudCid > 0 && cloudCid === cid) : (cloudCid <= 0 || cloudCid === cid);
       if (!this.suppressCloudResume &&
@@ -10389,6 +10454,9 @@ export struct PlayerPage {
     if (watchKey !== '') {
       PrefsStore.markVideoWatched(BiliHttp.authIdentityTag(), watchKey, !PrefsStore.settings().incognitoMode);
     }
+    if (detail.seasonEpisodes !== undefined && detail.seasonEpisodes.length > 0) {
+      void WatchProgressSync.ensureCloudSyncedForEpisodes(detail.seasonEpisodes, detail.isBangumi === true);
+    }
     // 兜底：若次要加载已派发但当时缺少有效 aid/cid，拿到详情真实 aid/cid 后自动补刷评论区与进度条预览快照
     if (detail.bvid === this.currentBvid &&
       this.secondaryDispatchedSessionSeq === this.videoSessionSeq) {
@@ -10894,11 +10962,14 @@ export struct PlayerPage {
     }
 
     // 每 12 秒保存一次断点进度并上报云端心跳（无痕模式下静默跳过）
+    const tickDurSec: number = this.durationMs > 0
+      ? Math.floor(this.durationMs / 1000)
+      : (this.detail !== null && this.detail.duration > 0 ? this.detail.duration : 0);
     if (Math.abs(sec - this.lastHeartbeatSec) >= 12) {
       this.lastHeartbeatSec = sec;
       if (this.currentBvid !== '' && !PrefsStore.settings().incognitoMode) {
-        PrefsStore.saveProgressSec(this.currentBvid, sec, this.currentCid);
-        void BiliVideoApi.reportHeartbeat(this.currentBvid, this.currentCid, sec).then(() => {
+        WatchProgressSync.recordLocalProgress(this.currentBvid, this.currentCid, sec, tickDurSec, false, this.currentEpId);
+        void BiliVideoApi.reportHeartbeat(this.currentBvid, this.currentCid, sec, tickDurSec).then(() => {
           AppStorage.setOrCreate('mineHistoryTick', Date.now());
         });
       }
@@ -10906,6 +10977,10 @@ export struct PlayerPage {
 
     // 节流同步当前播放上下文至鸿蒙应用接续（Continuation）状态（1.5s 一次，消除 10Hz 对象分配与 AppStorage 广播）
     const nowTickMs: number = Date.now();
+    if (this.episodeSheetOpen && this.currentBvid !== '' && sec >= 1 && (nowTickMs - this.lastLiveProgressSyncTs) >= 2000) {
+      this.lastLiveProgressSyncTs = nowTickMs;
+      WatchProgressSync.updateLiveProgress(this.currentBvid, this.currentCid, sec, tickDurSec, false, this.currentEpId);
+    }
     if (this.currentBvid !== '' && (nowTickMs - this.lastContinueSyncTs) >= 1500) {
       this.lastContinueSyncTs = nowTickMs;
       const cont: ActiveContinuePayload = {
@@ -11006,7 +11081,14 @@ export struct PlayerPage {
       }
     }
     const clamped: number = Math.max(0, Math.min(this.durationMs > 0 ? this.durationMs : destMs, destMs));
+    this.completedProgressKey = '';
     this.currentMs = clamped;
+    if (fromUserSeek && this.param.isLive !== true && this.currentBvid !== '' && clamped >= 1000) {
+      const seekDurSec: number = this.durationMs > 0
+        ? Math.floor(this.durationMs / 1000)
+        : (this.detail !== null && this.detail.duration > 0 ? this.detail.duration : 0);
+      WatchProgressSync.updateLiveProgress(this.currentBvid, this.currentCid, clamped / 1000, seekDurSec, false, this.currentEpId);
+    }
     this.dmHitBridge.setTimeMs(clamped);
     this.syncActiveChapterIndex(clamped);
     this.danmakuSeekRev += 1;
@@ -11100,6 +11182,7 @@ export struct PlayerPage {
     }
     const prevCoverForAnim: string = this.resolvedStageCover();
     this.persistCurrentProgressNow();
+    this.completedProgressKey = '';
     this.switchingVideoSession = true;
     this.videoCollapsed = false;
     this.videoCollapsedKeepWhilePlaying = false;
@@ -11192,6 +11275,7 @@ export struct PlayerPage {
     const prevCoverForBgmAnim: string = this.resolvedStageCover();
     this.pushVideoHistoryEntry(this.captureCurrentVideoHistoryEntry());
     this.persistCurrentProgressNow();
+    this.completedProgressKey = '';
     this.switchingVideoSession = true;
     this.videoCollapsed = false;
     this.videoCollapsedKeepWhilePlaying = false;
@@ -11424,6 +11508,7 @@ export struct PlayerPage {
       }
     }
     this.persistCurrentProgressNow();
+    this.completedProgressKey = '';
     this.switchingVideoSession = true;
     this.videoCollapsed = false;
     this.videoCollapsedKeepWhilePlaying = false;
@@ -11499,6 +11584,7 @@ export struct PlayerPage {
     }
     // 切换分 P 前先按当前 cid 持久化上一 P 进度，新分 P 强制从 00:00 从头起播
     this.persistCurrentProgressNow();
+    this.completedProgressKey = '';
     Haptics.tick();
     this.hasPlayerDuration = false;
     this.currentMs = 0;
@@ -13761,10 +13847,11 @@ export struct PlayerPage {
     this.shareDraft = '';
     this.shareSelectedContactMid = 0;
     this.shareBusy = false;
+    this.shareErrorMsg = '';
     this.shareSheetOpen = true;
     if (this.param.isLive !== true && BiliHttp.hasLoginCookie() && !this.shareContactsLoading) {
       this.shareContactsLoading = true;
-      void BiliUserApi.fetchWhisperSessions().then((list: WhisperSessionItem[]) => {
+      void BiliUserApi.fetchWhisperShareContacts(12).then((list: WhisperSessionItem[]) => {
         if (!this.pageDisposed) {
           this.shareWhisperContacts = list;
           this.shareContactsLoading = false;
@@ -13801,6 +13888,7 @@ export struct PlayerPage {
       return;
     }
     this.shareBusy = true;
+    this.shareErrorMsg = '';
     Haptics.confirm();
     void BiliUserApi.repostVideoToDynamic(rid, dynType, this.shareDraft).then((res: RepostVideoResult) => {
       if (this.pageDisposed) {
@@ -13811,15 +13899,19 @@ export struct PlayerPage {
         Haptics.success();
         this.bumpLocalShareStat();
         this.shareDraft = '';
+        this.shareErrorMsg = '';
         this.shareSheetOpen = false;
         AppStorage.setOrCreate('dynamicFeedRefreshTick', Date.now());
         Toast.ok('已以视频卡片转发至 B 站动态');
       } else {
-        Toast.err(res.message !== '' ? res.message : '转发动态失败');
+        const dynErr: string = res.message !== '' ? res.message : '转发动态失败';
+        this.shareErrorMsg = dynErr;
+        Toast.err(dynErr);
       }
     }).catch(() => {
       if (!this.pageDisposed) {
         this.shareBusy = false;
+        this.shareErrorMsg = '网络异常，转发动态失败';
         Toast.err('网络异常，转发动态失败');
       }
     });
@@ -13836,9 +13928,11 @@ export struct PlayerPage {
     const isBangumi: boolean = this.detail !== null && this.detail.isBangumi === true && this.currentEpId > 0;
     const aidVal: number = this.currentAid > 0 ? this.currentAid : (this.detail !== null ? this.detail.aid : this.param.aid);
     const ownerMidVal: number = this.detail !== null && this.detail.ownerMid > 0 ? this.detail.ownerMid : this.param.ownerMid;
+    const draftSnap: string = this.shareDraft;
     this.shareBusy = true;
+    this.shareErrorMsg = '';
     Haptics.confirm();
-    void BiliUserApi.sendWhisperVideoCard(
+    void BiliUserApi.sendWhisperVideoCardDetailed(
       target.talkerId,
       aidVal,
       this.currentBvid,
@@ -13846,27 +13940,37 @@ export struct PlayerPage {
       this.currentShareCover(),
       this.currentShareOwnerName(),
       ownerMidVal,
-      this.shareDraft,
+      draftSnap,
       isBangumi,
-      this.currentEpId
-    ).then((ok: boolean) => {
+      this.currentEpId,
+      target.sessionType ?? 1
+    ).then((res: WhisperSendResult) => {
       if (this.pageDisposed) {
         return;
       }
       this.shareBusy = false;
-      if (ok) {
+      if (res.ok) {
         Haptics.success();
         this.bumpLocalShareStat();
         this.shareDraft = '';
+        this.shareErrorMsg = '';
         this.shareSelectedContactMid = 0;
         this.shareSheetOpen = false;
-        Toast.ok('已转发视频卡片给 ' + PrefsStore.formatUpName(target.talkerId, target.uname));
+        const targetLabel: string = PrefsStore.formatUpName(target.talkerId, target.uname);
+        if (draftSnap.trim() !== '' && res.extraTextOk === false) {
+          Toast.info('视频卡片已发送给 ' + targetLabel + '（附言发送失败）');
+        } else {
+          Toast.ok('已转发视频卡片给 ' + targetLabel);
+        }
       } else {
-        Toast.err('私信转发失败，请检查账号权限或隐私设置');
+        const errMsg: string = res.message !== '' ? res.message : '私信转发失败，请稍后重试';
+        this.shareErrorMsg = errMsg;
+        Toast.err(errMsg);
       }
     }).catch(() => {
       if (!this.pageDisposed) {
         this.shareBusy = false;
+        this.shareErrorMsg = '网络异常，私信转发失败';
         Toast.err('网络异常，私信转发失败');
       }
     });
@@ -13908,18 +14012,23 @@ export struct PlayerPage {
       loggedIn: BiliHttp.hasLoginCookie(),
       shareDraft: this.shareDraft,
       busy: this.shareBusy,
+      shareErrorMsg: this.shareErrorMsg,
       contactsLoading: this.shareContactsLoading,
       whisperContacts: this.shareWhisperContacts,
       selectedContactMid: this.shareSelectedContactMid,
       bottomInset: this.bottomInset,
       onDraftChange: (v: string) => {
         this.shareDraft = v;
+        if (this.shareErrorMsg !== '') {
+          this.shareErrorMsg = '';
+        }
       },
       onRepostDynamic: () => {
         this.submitShareToDynamic();
       },
       onSelectContact: (mid: number) => {
         this.shareSelectedContactMid = mid;
+        this.shareErrorMsg = '';
       },
       onSendWhisperCard: (s: WhisperSessionItem) => {
         this.submitShareToWhisper(s);

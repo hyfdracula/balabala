@@ -1,0 +1,590 @@
+import { WhisperSessionItem } from '../../common/Types';
+import { avToBv, bvToAv } from '../net/Md5';
+import {
+  appendBytesField,
+  appendIntField,
+  appendStringField,
+  appendVarintField,
+  ByteSliceResult,
+  decodeUtf8Pure,
+  readLengthDelimited,
+  readVarint,
+  skipWireField,
+  toSafeNumber,
+  VarintReadResult
+} from './BiliReplyGrpcCodec';
+
+/**
+ * 零依赖纯 ArkTS B 站私信 IM gRPC 线协议编解码与卡片分享规则：
+ * - 零 HarmonyOS SDK 导入，可在 HarmonyOS 运行期与 Node 单元测试中完全一致执行；
+ * - 覆盖 `bilibili.im.interface.v1.ImInterface`（注意单数 `interface`）的 `SendMsg` / `ShareList`；
+ * - 解决 Web HTTP `/web_im/v1/web_im/send_msg` 仅允许 `msg_type=1/2/5`、拒收 `msg_type=7` 分享卡片的协议根因；
+ * - 统一封装视频/番剧卡片负载规范化、可转发好友列表筛选合并与私信业务错误码映射。
+ */
+
+export const BILI_IM_GRPC_PRIMARY_BASE: string = 'https://app.bilibili.com';
+export const BILI_IM_GRPC_FALLBACK_BASE: string = 'https://grpc.biliapi.net';
+export const BILI_GRPC_IM_SEND_MSG: string = '/bilibili.im.interface.v1.ImInterface/SendMsg';
+export const BILI_GRPC_IM_SHARE_LIST: string = '/bilibili.im.interface.v1.ImInterface/ShareList';
+
+export const IM_MSG_TYPE_TEXT: number = 1;
+export const IM_MSG_TYPE_PIC: number = 2;
+export const IM_MSG_TYPE_RECALL: number = 5;
+export const IM_MSG_TYPE_SHARE_V2: number = 7;
+
+export const IM_SHARE_SOURCE_VIDEO: number = 5;
+export const IM_SHARE_SOURCE_BANGUMI_EP: number = 16;
+
+export interface WhisperSendResult {
+  ok: boolean;
+  code: number;
+  message: string;
+  msgKey: string;
+  via: string;
+  extraTextOk?: boolean;
+}
+
+export interface ImSendMsgReqParams {
+  senderUid: number;
+  receiverId: number;
+  receiverType?: number;
+  msgType: number;
+  content: string;
+  timestampSec: number;
+  devId: string;
+  newFaceVersion?: number;
+}
+
+export interface ImSendMsgReplyDecoded {
+  msgKey: string;
+  msgContent: string;
+  seqno: string;
+}
+
+export interface ImShareSessionRaw {
+  talkerId: number;
+  talkerUname: string;
+  talkerIcon: string;
+  officialType: number;
+}
+
+export interface WhisperVideoCardBuildInput {
+  aid: number;
+  bvid: string;
+  title: string;
+  cover: string;
+  ownerName: string;
+  ownerMid: number;
+  isBangumi: boolean;
+  epId: number;
+}
+
+export interface WhisperVideoCardBuildResult {
+  ok: boolean;
+  cardId: number;
+  bvid: string;
+  source: number;
+  contentJson: string;
+  errorMsg: string;
+}
+
+function randomHexUpper(len: number): string {
+  const hex: string = '0123456789ABCDEF';
+  let out: string = '';
+  for (let i = 0; i < len; i++) {
+    out += hex.charAt(Math.floor(Math.random() * 16));
+  }
+  return out;
+}
+
+/** 生成标准 RFC 4122 UUIDv4（大写），供 B 站 IM gRPC 与 Web send_msg 的 dev_id 使用 */
+export function generateImDevId(): string {
+  const variantHex: string = '89AB';
+  const vChar: string = variantHex.charAt(Math.floor(Math.random() * 4));
+  return randomHexUpper(8) + '-' +
+    randomHexUpper(4) + '-4' +
+    randomHexUpper(3) + '-' +
+    vChar + randomHexUpper(3) + '-' +
+    randomHexUpper(12);
+}
+
+/** 规范化分享卡片封面链接：补齐 https 并剥离 @640w.webp 等缩略后缀，确保官方客户端清晰渲染 */
+export function normalizeShareThumbUrl(rawCover: string): string {
+  let u: string = rawCover.trim();
+  if (u === '') {
+    return '';
+  }
+  if (u.startsWith('//')) {
+    u = 'https:' + u;
+  } else if (u.startsWith('http://')) {
+    u = 'https://' + u.substring(7);
+  }
+  if (u.indexOf('hdslb.com') >= 0 || u.indexOf('biliimg.com') >= 0) {
+    const atIdx: number = u.lastIndexOf('@');
+    const slashIdx: number = u.lastIndexOf('/');
+    if (atIdx > slashIdx) {
+      u = u.substring(0, atIdx);
+    }
+  }
+  return u;
+}
+
+/** 构造规范化分享头像地址（纯函数，无 SDK 依赖） */
+export function normalizeShareAvatarUrl(rawFace: string): string {
+  const clean: string = normalizeShareThumbUrl(rawFace);
+  if (clean === '') {
+    return '';
+  }
+  if (clean.indexOf('@') < 0 && clean.indexOf('?') < 0 && clean.indexOf('#') < 0 &&
+    (clean.indexOf('hdslb.com') >= 0 || clean.indexOf('biliimg.com') >= 0)) {
+    return clean + '@100w.webp';
+  }
+  return clean;
+}
+
+/**
+ * 构造 B 站私信视频/番剧分享卡片 JSON 负载（msg_type = 7 / EN_MSG_TYPE_SHARE_V2）：
+ * - 投稿视频（source = 5）：当 aid 缺失时自动通过 bvToAv(bvid) 反推，bvid 缺失时通过 avToBv(aid) 补全；
+ * - 番剧/影视剧集（source = 16）：使用 epId 作为 id，并补齐 source_desc 与官方播放链接；
+ * - 封面剥离缩略后缀，确保收件方官方 App 与 BalaBala 均以富媒体视频卡片渲染。
+ */
+export function buildWhisperVideoCardContent(input: WhisperVideoCardBuildInput): WhisperVideoCardBuildResult {
+  const isBangumiCard: boolean = input.isBangumi && Number.isFinite(input.epId) && Math.floor(input.epId) > 0;
+  let cleanBv: string = input.bvid.trim();
+  let resolvedAid: number = Number.isFinite(input.aid) && input.aid > 0 ? Math.floor(input.aid) : 0;
+  if (!isBangumiCard) {
+    if (resolvedAid <= 0 && cleanBv !== '') {
+      const converted: number = bvToAv(cleanBv);
+      if (converted > 0) {
+        resolvedAid = converted;
+      }
+    }
+    if (cleanBv === '' && resolvedAid > 0) {
+      cleanBv = avToBv(resolvedAid);
+    }
+  }
+  const cardId: number = isBangumiCard ? Math.floor(input.epId) : resolvedAid;
+  if (cardId <= 0) {
+    return {
+      ok: false,
+      cardId: 0,
+      bvid: cleanBv,
+      source: isBangumiCard ? IM_SHARE_SOURCE_BANGUMI_EP : IM_SHARE_SOURCE_VIDEO,
+      contentJson: '',
+      errorMsg: '视频信息尚未就绪，请稍后重试'
+    };
+  }
+  const cleanTitle: string = input.title.trim() !== ''
+    ? input.title.trim()
+    : (cleanBv !== '' ? cleanBv : (isBangumiCard ? ('ep' + String(cardId)) : ('av' + String(cardId))));
+  const cleanThumb: string = normalizeShareThumbUrl(input.cover);
+  const cleanAuthor: string = input.ownerName.trim();
+  const cleanOwnerMid: number = Number.isFinite(input.ownerMid) && input.ownerMid > 0
+    ? Math.floor(input.ownerMid)
+    : 0;
+  const source: number = isBangumiCard ? IM_SHARE_SOURCE_BANGUMI_EP : IM_SHARE_SOURCE_VIDEO;
+  const targetUrl: string = isBangumiCard
+    ? ('https://www.bilibili.com/bangumi/play/ep' + String(cardId))
+    : ('https://www.bilibili.com/video/' + (cleanBv !== '' ? cleanBv : ('av' + String(cardId))));
+
+  const payload: Record<string, Object> = {};
+  payload['id'] = cardId;
+  payload['title'] = cleanTitle;
+  payload['headline'] = cleanTitle;
+  payload['source'] = source;
+  if (isBangumiCard) {
+    payload['source_desc'] = '番剧';
+  }
+  if (cleanThumb !== '') {
+    payload['thumb'] = cleanThumb;
+  }
+  if (!isBangumiCard && cleanBv !== '') {
+    payload['bvid'] = cleanBv;
+  }
+  if (cleanAuthor !== '') {
+    payload['author'] = cleanAuthor;
+  }
+  if (cleanOwnerMid > 0) {
+    payload['author_id'] = String(cleanOwnerMid);
+  }
+  payload['url'] = targetUrl;
+
+  return {
+    ok: true,
+    cardId: cardId,
+    bvid: cleanBv,
+    source: source,
+    contentJson: JSON.stringify(payload),
+    errorMsg: ''
+  };
+}
+
+/** 编码 `bilibili.im.interface.v1.ReqSendMsg` Protobuf 字节流 */
+export function encodeImSendMsgReq(params: ImSendMsgReqParams): Uint8Array | null {
+  if (!Number.isFinite(params.senderUid) || params.senderUid <= 0 ||
+    !Number.isFinite(params.receiverId) || params.receiverId <= 0 ||
+    !Number.isFinite(params.msgType) || params.msgType <= 0) {
+    return null;
+  }
+  const cleanContent: string = params.content;
+  if (cleanContent === '') {
+    return null;
+  }
+  const receiverType: number = params.receiverType === 2 ? 2 : 1;
+  const tsSec: number = Number.isFinite(params.timestampSec) && params.timestampSec > 0
+    ? Math.floor(params.timestampSec)
+    : Math.floor(Date.now() / 1000);
+  const faceVer: number = params.newFaceVersion !== undefined && params.newFaceVersion >= 0
+    ? Math.floor(params.newFaceVersion)
+    : 1;
+  const cleanDevId: string = params.devId.trim() !== '' ? params.devId.trim() : generateImDevId();
+
+  // bilibili.im.type.Msg
+  const msgBytes: number[] = [];
+  appendVarintField(msgBytes, 1, BigInt(Math.floor(params.senderUid)));
+  appendIntField(msgBytes, 2, receiverType);
+  appendVarintField(msgBytes, 3, BigInt(Math.floor(params.receiverId)));
+  appendIntField(msgBytes, 5, Math.floor(params.msgType));
+  appendStringField(msgBytes, 6, cleanContent);
+  appendVarintField(msgBytes, 8, BigInt(tsSec));
+  if (faceVer > 0) {
+    appendIntField(msgBytes, 16, faceVer);
+  }
+
+  // bilibili.im.interface.v1.ReqSendMsg
+  const reqBytes: number[] = [];
+  appendBytesField(reqBytes, 1, new Uint8Array(msgBytes));
+  appendStringField(reqBytes, 5, cleanDevId);
+  return new Uint8Array(reqBytes);
+}
+
+/** 解码 `bilibili.im.interface.v1.RspSendMsg` Protobuf 字节流 */
+export function decodeImSendMsgReply(buf: Uint8Array): ImSendMsgReplyDecoded {
+  let msgKey: string = '';
+  let msgContent: string = '';
+  let seqno: string = '';
+  let pos: number = 0;
+  const end: number = buf.byteLength;
+  while (pos < end) {
+    const tagRes: VarintReadResult = readVarint(buf, pos, end);
+    if (!tagRes.ok) {
+      break;
+    }
+    pos = tagRes.nextPos;
+    const fnum: number = Number(tagRes.val >> 3n);
+    const wire: number = Number(tagRes.val & 7n);
+    if (fnum === 1 && wire === 0) {
+      const v: VarintReadResult = readVarint(buf, pos, end);
+      if (v.val > 0n) {
+        msgKey = v.val.toString();
+      }
+      pos = v.nextPos;
+    } else if (fnum === 3 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      if (sl.ok) {
+        msgContent = decodeUtf8Pure(buf, sl.start, sl.end);
+      }
+      pos = sl.nextPos;
+    } else if (fnum === 6 && wire === 0) {
+      const v: VarintReadResult = readVarint(buf, pos, end);
+      if (v.val > 0n) {
+        seqno = v.val.toString();
+      }
+      pos = v.nextPos;
+    } else {
+      pos = skipWireField(buf, pos, wire, end);
+    }
+  }
+  return {
+    msgKey: msgKey,
+    msgContent: msgContent,
+    seqno: seqno
+  };
+}
+
+/** 编码 `bilibili.im.interface.v1.ReqShareList` Protobuf 字节流 */
+export function encodeImShareListReq(size: number = 12, source: number = 0): Uint8Array {
+  const cleanSize: number = Math.max(1, Math.min(50, Math.floor(Number.isFinite(size) ? size : 12)));
+  const out: number[] = [];
+  appendIntField(out, 1, cleanSize);
+  if (Number.isFinite(source) && source > 0) {
+    appendIntField(out, 2, Math.floor(source));
+  }
+  return new Uint8Array(out);
+}
+
+function decodeShareSessionInfo(buf: Uint8Array, start: number, end: number): ImShareSessionRaw | null {
+  let talkerId: number = 0;
+  let talkerUname: string = '';
+  let talkerIcon: string = '';
+  let officialType: number = -1;
+  let pos: number = start;
+  while (pos < end) {
+    const tagRes: VarintReadResult = readVarint(buf, pos, end);
+    if (!tagRes.ok) {
+      break;
+    }
+    pos = tagRes.nextPos;
+    const fnum: number = Number(tagRes.val >> 3n);
+    const wire: number = Number(tagRes.val & 7n);
+    if (fnum === 1 && wire === 0) {
+      const v: VarintReadResult = readVarint(buf, pos, end);
+      talkerId = Math.max(0, toSafeNumber(v.val));
+      pos = v.nextPos;
+    } else if (fnum === 2 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      if (sl.ok) {
+        talkerUname = decodeUtf8Pure(buf, sl.start, sl.end).trim();
+      }
+      pos = sl.nextPos;
+    } else if (fnum === 3 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      if (sl.ok) {
+        talkerIcon = decodeUtf8Pure(buf, sl.start, sl.end).trim();
+      }
+      pos = sl.nextPos;
+    } else if (fnum === 4 && wire === 0) {
+      const v: VarintReadResult = readVarint(buf, pos, end);
+      officialType = toSafeNumber(v.val);
+      pos = v.nextPos;
+    } else {
+      pos = skipWireField(buf, pos, wire, end);
+    }
+  }
+  if (talkerId <= 0) {
+    return null;
+  }
+  return {
+    talkerId: talkerId,
+    talkerUname: talkerUname,
+    talkerIcon: talkerIcon,
+    officialType: officialType
+  };
+}
+
+/** 解码 `bilibili.im.interface.v1.RspShareList` Protobuf 字节流 */
+export function decodeImShareListReply(buf: Uint8Array): ImShareSessionRaw[] {
+  const out: ImShareSessionRaw[] = [];
+  let pos: number = 0;
+  const end: number = buf.byteLength;
+  while (pos < end) {
+    const tagRes: VarintReadResult = readVarint(buf, pos, end);
+    if (!tagRes.ok) {
+      break;
+    }
+    pos = tagRes.nextPos;
+    const fnum: number = Number(tagRes.val >> 3n);
+    const wire: number = Number(tagRes.val & 7n);
+    if (fnum === 1 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      if (sl.ok) {
+        const item: ImShareSessionRaw | null = decodeShareSessionInfo(buf, sl.start, sl.end);
+        if (item !== null) {
+          out.push(item);
+        }
+      }
+      pos = sl.nextPos;
+    } else {
+      pos = skipWireField(buf, pos, wire, end);
+    }
+  }
+  return out;
+}
+
+/** 判断某条私信会话是否可作为视频转发接收方（过滤系统通知号、小助手、客服与本人） */
+export function isShareableWhisperSession(item: WhisperSessionItem, myMid: number = 0): boolean {
+  if (!Number.isFinite(item.talkerId) || item.talkerId <= 0) {
+    return false;
+  }
+  if (myMid > 0 && Math.floor(item.talkerId) === Math.floor(myMid)) {
+    return false;
+  }
+  if (item.isSystemAccount === true) {
+    return false;
+  }
+  if ((item.systemMsgType ?? 0) > 0) {
+    return false;
+  }
+  const sType: number = item.sessionType !== undefined && item.sessionType > 0 ? Math.floor(item.sessionType) : 1;
+  if (sType !== 1 && sType !== 2) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * 合并官方 gRPC ShareList 与过滤后的 Web 最近私信好友列表：
+ * - 官方 ShareList 排前，随后补充普通私信好友（彻底过滤社区中心/UP主小助手等只读系统号）；
+ * - 按 talkerId + sessionType 去重并补全缺失头像与昵称。
+ */
+export function mergeWhisperShareContacts(
+  grpcItems: ImShareSessionRaw[],
+  webSessions: WhisperSessionItem[],
+  myMid: number = 0,
+  limit: number = 12
+): WhisperSessionItem[] {
+  const maxItems: number = Math.max(1, Math.floor(Number.isFinite(limit) ? limit : 12));
+  const out: WhisperSessionItem[] = [];
+  const indexByKey: Map<string, number> = new Map<string, number>();
+
+  for (let i = 0; i < grpcItems.length; i++) {
+    const g: ImShareSessionRaw = grpcItems[i];
+    if (!Number.isFinite(g.talkerId) || g.talkerId <= 0) {
+      continue;
+    }
+    if (myMid > 0 && Math.floor(g.talkerId) === Math.floor(myMid)) {
+      continue;
+    }
+    const key: string = String(Math.floor(g.talkerId)) + '_1';
+    if (indexByKey.has(key)) {
+      continue;
+    }
+    indexByKey.set(key, out.length);
+    out.push({
+      talkerId: Math.floor(g.talkerId),
+      sessionType: 1,
+      uname: g.talkerUname !== '' ? g.talkerUname : ('用户 ' + String(Math.floor(g.talkerId))),
+      face: normalizeShareAvatarUrl(g.talkerIcon),
+      lastMsg: '',
+      lastTimeSec: 0,
+      unreadCount: 0,
+      isSystemAccount: false
+    });
+    if (out.length >= maxItems) {
+      return out;
+    }
+  }
+
+  for (let i = 0; i < webSessions.length; i++) {
+    const w: WhisperSessionItem = webSessions[i];
+    if (!isShareableWhisperSession(w, myMid)) {
+      continue;
+    }
+    const sType: number = w.sessionType !== undefined && w.sessionType > 0 ? Math.floor(w.sessionType) : 1;
+    const key: string = String(Math.floor(w.talkerId)) + '_' + String(sType);
+    const existingIdx: number | undefined = indexByKey.get(key);
+    if (existingIdx !== undefined) {
+      const cur: WhisperSessionItem = out[existingIdx];
+      if (cur.face === '' && w.face !== '') {
+        cur.face = w.face;
+      }
+      if (cur.uname.startsWith('用户 ') && !w.uname.startsWith('用户 ')) {
+        cur.uname = w.uname;
+      }
+      continue;
+    }
+    indexByKey.set(key, out.length);
+    out.push({
+      talkerId: Math.floor(w.talkerId),
+      sessionType: sType,
+      uname: w.uname,
+      face: w.face,
+      lastMsg: w.lastMsg,
+      lastTimeSec: w.lastTimeSec,
+      unreadCount: w.unreadCount,
+      topTs: w.topTs,
+      maxSeqno: w.maxSeqno,
+      isSystemAccount: false
+    });
+    if (out.length >= maxItems) {
+      break;
+    }
+  }
+
+  return out;
+}
+
+/** 判定 gRPC/业务返回码是否属于登录凭据失效（可触发一次 access_key 强制刷新重试） */
+export function isImAuthFailureCode(code: number, grpcStatus: number = -1): boolean {
+  return code === -101 || code === -2 || code === -663 || grpcStatus === 16;
+}
+
+/** 判定业务错误码是否为服务端明确拒绝（严禁跨通道盲目重发导致重复发送或遮盖真实原因） */
+export function isImBusinessRejectCode(code: number): boolean {
+  return code === -101 ||
+    code === -111 ||
+    code === 21007 ||
+    code === 21015 ||
+    code === 21020 ||
+    code === 21026 ||
+    code === 21028 ||
+    code === 21035 ||
+    code === 21037 ||
+    code === 21041 ||
+    code === 21042 ||
+    code === 21046 ||
+    code === 21047 ||
+    code === 25003 ||
+    code === 25005 ||
+    code === 700013 ||
+    code === 700014;
+}
+
+/** 将 B 站私信 gRPC / Web 错误码转换为清晰可读的中文用户提示 */
+export function formatImSendErrorMessage(code: number, rawMessage: string = ''): string {
+  const cleanRaw: string = rawMessage.trim();
+  const hasReadableServerText: boolean = cleanRaw !== '' &&
+    cleanRaw !== '0' &&
+    !/^-?\d+$/.test(cleanRaw) &&
+    cleanRaw.toUpperCase() !== 'UNKNOWN' &&
+    /[\u4e00-\u9fff]/.test(cleanRaw);
+
+  if (code === -101) {
+    return '登录状态已失效，请重新登录 B 站账号';
+  }
+  if (code === -663) {
+    return 'App 鉴权校验失败，请重新登录后重试';
+  }
+  if (code === -111) {
+    return '登录校验失效，请重新登录后重试';
+  }
+  if (code === -352 || code === -403) {
+    return '触发风控校验，请稍后重试';
+  }
+  if (code === 21007) {
+    return '消息内容过长，请精简后重试';
+  }
+  if (code === 21015) {
+    return '需绑定手机号后才可发送私信';
+  }
+  if (code === 21020) {
+    return '发送消息过于频繁，请稍后再试';
+  }
+  if (code === 21026) {
+    return '不能给自己发送私信';
+  }
+  if (code === 21028) {
+    return 'B 站私信服务升级中，暂无法发送';
+  }
+  if (code === 21035) {
+    return '当前通道暂不支持发送该类消息';
+  }
+  if (code === 21041) {
+    return '消息已超过 2 分钟撤回时限';
+  }
+  if (code === 21042) {
+    return '该条消息已经撤回';
+  }
+  if (code === 21046) {
+    return '发送消息频率过高，请 24 小时后再试';
+  }
+  if (code === 21047) {
+    return '对方主动回复或关注你前，最多发送 1 条消息';
+  }
+  if (code === 25003) {
+    return '因对方隐私设置，暂无法发送私信';
+  }
+  if (code === 25005) {
+    return '你已拉黑对方，请先移出黑名单后再发送';
+  }
+  if (code === 700013 || code === 700014) {
+    return '该群聊已解散或你已不在该群聊中';
+  }
+  if (hasReadableServerText) {
+    return cleanRaw;
+  }
+  if (code === -400) {
+    return '私信参数异常，请刷新后重试';
+  }
+  return code !== 0 ? ('私信发送失败（错误码 ' + String(code) + '）') : '私信发送失败，请稍后重试';
+}

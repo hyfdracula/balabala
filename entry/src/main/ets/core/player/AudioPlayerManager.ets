@@ -20,6 +20,8 @@ import {
 import { BiliVideoApi, PlayerV2Meta, qualityLabelOf } from '../api/BiliVideoApi';
 import { BiliHttp } from '../net/BiliHttp';
 import { PrefsStore } from '../storage/PrefsStore';
+import { isWatchProgressCompleted } from '../storage/WatchProgressHelper';
+import { WatchProgressSync } from '../storage/WatchProgressSync';
 import { AvPlayerController, PlayerCallbacks } from './AvPlayerController';
 
 interface CachedAudioBundle {
@@ -297,10 +299,12 @@ export class AudioPlayerManager {
       this.persistSnapshot();
       const sec: number = Math.floor(this.posMs / 1000);
       if (!cur.isLive && cur.bvid !== '' && sec > 3 && !PrefsStore.settings().incognitoMode) {
-        PrefsStore.saveProgressSec(cur.bvid, sec, cur.cid);
+        const durSec: number = this.durMs > 0 ? Math.floor(this.durMs / 1000) : Math.max(0, Math.floor(cur.durationSec));
+        WatchProgressSync.recordLocalProgress(cur.bvid, cur.cid, sec, durSec, false, 0);
         if (BiliHttp.hasLoginCookie() && cur.cid > 0 && Math.abs(sec - this.lastHeartbeatSec) >= 15) {
           this.lastHeartbeatSec = sec;
-          void BiliVideoApi.reportHeartbeat(cur.bvid, cur.cid, sec);
+          const reportSec: number = isWatchProgressCompleted(sec, durSec, false) ? -1 : sec;
+          void BiliVideoApi.reportHeartbeat(cur.bvid, cur.cid, reportSec, durSec);
         }
       }
     }
@@ -345,6 +349,27 @@ export class AudioPlayerManager {
   }
 
   private handleTrackCompleted(): void {
+    const finishedTrack: AudioTrackItem | null = this.getCurrentTrack();
+    if (finishedTrack !== null && !finishedTrack.isLive && finishedTrack.bvid !== '' && !PrefsStore.settings().incognitoMode) {
+      const doneDurSec: number = this.durMs > 0
+        ? Math.max(1, Math.round(this.durMs / 1000))
+        : Math.max(1, Math.floor(finishedTrack.durationSec));
+      WatchProgressSync.recordLocalProgress(
+        finishedTrack.bvid,
+        finishedTrack.cid,
+        doneDurSec,
+        doneDurSec,
+        true,
+        0
+      );
+      AppStorage.setOrCreate('mineAssetsTick', Date.now());
+      AppStorage.setOrCreate('mineHistoryTick', Date.now());
+      if (BiliHttp.hasLoginCookie() && finishedTrack.cid > 0) {
+        void BiliVideoApi.reportHeartbeat(finishedTrack.bvid, finishedTrack.cid, -1, doneDurSec).then(() => {
+          AppStorage.setOrCreate('mineHistoryTick', Date.now());
+        });
+      }
+    }
     if (this.sleepMode === -1) {
       this.clearSleepTimer();
       this.isPlaying = false;

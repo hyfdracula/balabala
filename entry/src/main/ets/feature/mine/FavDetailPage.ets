@@ -33,6 +33,7 @@ import {
   filterAndOrderSeasonVideos
 } from '../../core/api/SeasonSubscribeHelper';
 import { BiliHttp } from '../../core/net/BiliHttp';
+import { WatchProgressSync } from '../../core/storage/WatchProgressSync';
 import { VideoCardView } from '../home/VideoCardView';
 import { pushVideoFromCard } from './MineNavHelper';
 
@@ -265,6 +266,9 @@ export struct FavDetailPage {
       }
       this.loading = false;
       this.loadingMore = false;
+      if (sRes.items.length > 0) {
+        void WatchProgressSync.ensureCloudSyncedForCards(sRes.items);
+      }
       return;
     }
     const res: FavFolderPageResult = await BiliUserApi.fetchFavFolderVideosPage(
@@ -939,6 +943,7 @@ export struct FavDetailPage {
                         compactList: this.winWidthVp >= 720 && this.winWidthVp < 860,
                         narrowList: this.winWidthVp < 500 || (this.winWidthVp >= 860 && this.winWidthVp < 980),
                         entered: true,
+                        showWatchProgress: this.isSubscribedSeason(),
                         onOpen: (v: VideoCardItem) => {
                           if (this.batchMode) {
                             this.toggleSelectAid(v.aid);

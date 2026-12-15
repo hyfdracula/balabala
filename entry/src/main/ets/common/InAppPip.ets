@@ -45,6 +45,8 @@ import {
   VideoColorStageHost
 } from '../core/player/VideoColorController';
 import { AppSettings, PrefsStore } from '../core/storage/PrefsStore';
+import { isWatchProgressCompleted } from '../core/storage/WatchProgressHelper';
+import { WatchProgressSync } from '../core/storage/WatchProgressSync';
 import { PlayerPipSessionStore } from '../feature/player/PlayerPipSessionStore';
 
 export interface InAppPipSize {
@@ -728,17 +730,36 @@ export struct InAppPipOverlay {
     }, delayMs);
   }
 
+  private recordCompletedProgress(p: InAppPipPayload | undefined): void {
+    if (p === undefined || p.isLive === true || p.bvid === '' || PrefsStore.settings().incognitoMode) {
+      return;
+    }
+    const durSec: number = this.durationMs > 0
+      ? Math.max(1, Math.round(this.durationMs / 1000))
+      : (p.duration > 0 ? Math.floor(p.duration) : Math.max(1, Math.round(this.currentMs / 1000)));
+    WatchProgressSync.recordLocalProgress(p.bvid, p.cid, durSec, durSec, true, p.epId ?? 0);
+    AppStorage.setOrCreate('mineAssetsTick', Date.now());
+    AppStorage.setOrCreate('mineHistoryTick', Date.now());
+    void BiliVideoApi.reportHeartbeat(p.bvid, p.cid, -1, durSec).then(() => {
+      AppStorage.setOrCreate('mineHistoryTick', Date.now());
+    });
+  }
+
   private persistCurrentProgress(p: InAppPipPayload | undefined): void {
     if (p === undefined || p.isLive === true || p.bvid === '' || PrefsStore.settings().incognitoMode) {
       return;
     }
     const livePos: number = this.avCtrl !== null ? this.avCtrl.getCurrentPosMs() : 0;
     const saveMs: number = Math.max(this.currentMs, livePos);
+    const durSec: number = this.durationMs > 0
+      ? Math.floor(this.durationMs / 1000)
+      : (p.duration > 0 ? Math.floor(p.duration) : 0);
     if (saveMs > 2000) {
-      PrefsStore.saveProgressSec(p.bvid, saveMs / 1000, p.cid);
+      WatchProgressSync.recordLocalProgress(p.bvid, p.cid, saveMs / 1000, durSec, false, p.epId ?? 0);
       AppStorage.setOrCreate('mineAssetsTick', Date.now());
       AppStorage.setOrCreate('mineHistoryTick', Date.now());
-      void BiliVideoApi.reportHeartbeat(p.bvid, p.cid, saveMs / 1000).then(() => {
+      const reportSec: number = isWatchProgressCompleted(saveMs / 1000, durSec, false) ? -1 : (saveMs / 1000);
+      void BiliVideoApi.reportHeartbeat(p.bvid, p.cid, reportSec, durSec).then(() => {
         AppStorage.setOrCreate('mineHistoryTick', Date.now());
       });
     }
@@ -972,6 +993,7 @@ export struct InAppPipOverlay {
         if (seq !== this.playSeq) {
           return;
         }
+        this.recordCompletedProgress(this.payload);
         const dec: PipAutoCompleteDecision = resolvePipAutoComplete(this.payload, PrefsStore.settings().autoPlayNext);
         if (dec.action === 'replay' && this.avCtrl !== null) {
           this.currentMs = 0;
@@ -980,7 +1002,6 @@ export struct InAppPipOverlay {
           return;
         }
         if (dec.action === 'switch' && dec.nextPayload !== null) {
-          this.persistCurrentProgress(this.payload);
           this.applySwitchedPayload(dec.nextPayload, dec.toastText);
           return;
         }

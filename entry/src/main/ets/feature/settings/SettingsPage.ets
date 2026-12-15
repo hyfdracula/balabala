@@ -473,13 +473,13 @@ export struct SettingsPage {
   @Builder
   linkGuideSheet() {
     Column({ space: 12 }) {
-      Text('QQ 与外部 B 站链接唤起引导')
+      Text('微信、QQ 与外部 B 站链接唤起引导')
         .fontSize(Tokens.fsSection)
         .fontWeight(FontWeight.Bold)
         .fontColor(Tokens.fg)
         .width('100%')
 
-      Text('BalaBala 已注册 bilibili://、bili://、b23.tv 与 bilibili.com 网页链接（Deep Linking）以及鸿蒙系统分享接收通道。由于 App Linking 域名校验需由 B 站官方服务器托管，从 QQ 跳转时可按以下方式直达：')
+      Text('BalaBala 已注册 bilibili://、bili://、b23.tv、d.bilibili.com 与 bilibili.com 网页链接（Deep Linking）以及鸿蒙系统分享接收通道。因 App Linking 域名校验归 B 站官方托管且微信内嵌页仅放行官方开放标签，从微信/QQ 跳转可按以下方式直达：')
         .fontSize(Tokens.fsCaption)
         .fontColor(Tokens.dim)
         .lineHeight(18)
@@ -488,18 +488,18 @@ export struct SettingsPage {
       Column({ space: 10 }) {
         this.linkGuideStepRow(
           '1',
-          'QQ 内点开 B 站卡片 / 链接',
-          '在 QQ 内置浏览器右上角点「···」选择「浏览器打开」或「系统分享」→ 选择「BalaBala」即可直达对应视频/番剧/动态。'
+          '微信 / QQ 内点开 B 站卡片或链接',
+          '在微信/QQ 内置页面（含「请用浏览器打开」中转页）点右上角「···」选「在浏览器打开 / 其他应用打开」或「系统分享」→ 选择「BalaBala」即可直达对应视频/番剧/直播/动态。'
         )
         this.linkGuideStepRow(
           '2',
           '若已安装官方哔哩哔哩被拦截',
-          '前往系统「设置 → 应用和元服务 → 哔哩哔哩 → 默认打开」关闭其默认打开支持的链接，系统弹窗即可选择 BalaBala。'
+          '前往系统「设置 → 应用和元服务 → 哔哩哔哩 → 默认打开」关闭其默认打开支持的链接，或先在浏览器点击「打开 App」在系统弹窗中选择 BalaBala。'
         )
         this.linkGuideStepRow(
           '3',
-          '复制链接或整段 QQ 分享文案直达',
-          '在 QQ 复制链接或含 b23.tv / BV 号的分享文本后，点下方「粘贴」按钮即可一键解析并打开。'
+          '复制链接或整段微信/QQ 分享文案直达',
+          '复制链接或含 b23.tv / BV / av 号的分享文案后，点下方「粘贴」按钮即可一键解析并打开（搜索框也支持直接粘贴）。'
         )
       }
       .width('100%')
@@ -557,6 +557,7 @@ export struct SettingsPage {
     }
     .width('100%')
     .padding({ left: 20, right: 20, top: 8, bottom: 28 })
+    .id('settings_link_guide_sheet')
   }
 
   @Builder
@@ -1296,7 +1297,7 @@ export struct SettingsPage {
                     SettingsSplitToggleRow({
                       icon: $r('sys.symbol.link'),
                       title: '用 BalaBala 打开哔哩哔哩链接',
-                      subtitle: '支持 QQ / 浏览器 / 系统分享唤起 · 点击查看跳转引导与粘贴直达',
+                      subtitle: '支持微信 / QQ / 浏览器 / 系统分享唤起 · 点击查看引导与粘贴直达',
                       isOn: this.cfg.openBiliLinks,
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_general', 1040),

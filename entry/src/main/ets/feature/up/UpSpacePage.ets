@@ -69,6 +69,7 @@ import {
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
+import { WatchProgressSync } from '../../core/storage/WatchProgressSync';
 import { VideoCardView } from '../home/VideoCardView';
 import { DynamicUpowerQaCard } from '../dynamic/DynamicQaCard';
 import { DynamicReserveCard } from '../dynamic/DynamicReserveCard';
@@ -955,6 +956,9 @@ export struct UpSpacePage {
     }
     this.videoFilterLoading = false;
     this.videoFilterLoadingMore = false;
+    if (pageRes.items.length > 0) {
+      void WatchProgressSync.ensureCloudSyncedForCards(pageRes.items);
+    }
     if (!reset) {
       this.lastAutoLoadMs['video'] = Date.now();
     }
@@ -1199,6 +1203,9 @@ export struct UpSpacePage {
     }
     this.colDetailLoading = false;
     this.colDetailLoadingMore = false;
+    if (pageRes.items.length > 0) {
+      void WatchProgressSync.ensureCloudSyncedForCards(pageRes.items);
+    }
     if (!reset) {
       this.lastAutoLoadMs['collection'] = Date.now();
     }
@@ -2583,6 +2590,7 @@ export struct UpSpacePage {
             item: row.items[0],
             columns: 1,
             entered: true,
+            showWatchProgress: attachPlaylist,
             onOpen: (v: VideoCardItem) => {
               if (attachPlaylist) {
                 const list: VideoCardItem[] = this.resolveVideoList(mode);
@@ -2603,6 +2611,7 @@ export struct UpSpacePage {
                   columns: 1,
                   compactList: this.winWidthVp < 760,
                   entered: true,
+                  showWatchProgress: attachPlaylist,
                   onOpen: (v: VideoCardItem) => {
                     if (attachPlaylist) {
                       const list: VideoCardItem[] = this.resolveVideoList(mode);

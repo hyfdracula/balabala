@@ -758,6 +758,8 @@ export interface WhisperSessionItem {
   unreadCount: number;
   topTs?: number;
   maxSeqno?: string;
+  systemMsgType?: number;
+  isSystemAccount?: boolean;
 }
 
 export interface WhisperCardPayload {

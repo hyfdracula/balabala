@@ -349,6 +349,7 @@ export struct WatchLaterPage {
                       narrowList: this.winWidthVp < 500 || (this.winWidthVp >= 860 && this.winWidthVp < 980),
                       entered: true,
                       hideWatchLater: true,
+                      showWatchProgress: true,
                       onOpen: (v: VideoCardItem) => {
                         const list: VideoCardItem[] = this.visibleItems();
                         pushVideoFromCard(this.stack, v, list, idx);

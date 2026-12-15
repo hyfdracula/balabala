@@ -1,3 +1,4 @@
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { DiagLog } from '../../common/DiagLog';
 import { Format } from '../../common/Format';
 import {
@@ -8,9 +9,45 @@ import {
   WhisperMessageItem,
   WhisperSessionItem
 } from '../../common/Types';
-import { BILI_API_BASE, BILI_VC_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
-import { avToBv, md5Hex } from '../net/Md5';
+import { BILI_API_BASE, BILI_VC_BASE, BiliHttp, HttpBytesResult, HttpJsonResult } from '../net/BiliHttp';
+import { avToBv } from '../net/Md5';
 import { asNum, asObj, asStr } from './BiliApiJson';
+import { BiliAuthApi } from './BiliAuthApi';
+import {
+  BILI_GRPC_IM_SEND_MSG,
+  BILI_GRPC_IM_SHARE_LIST,
+  BILI_IM_GRPC_FALLBACK_BASE,
+  BILI_IM_GRPC_PRIMARY_BASE,
+  buildWhisperVideoCardContent,
+  decodeImSendMsgReply,
+  decodeImShareListReply,
+  encodeImSendMsgReq,
+  encodeImShareListReq,
+  formatImSendErrorMessage,
+  generateImDevId,
+  IM_MSG_TYPE_RECALL,
+  IM_MSG_TYPE_SHARE_V2,
+  IM_MSG_TYPE_TEXT,
+  ImSendMsgReplyDecoded,
+  ImShareSessionRaw,
+  isImAuthFailureCode,
+  isImBusinessRejectCode,
+  mergeWhisperShareContacts,
+  WhisperSendResult,
+  WhisperVideoCardBuildResult
+} from './BiliImGrpcCodec';
+import {
+  buildAppGrpcHeaders,
+  decodeGrpcStatusFromHeaders,
+  frameGrpcPayload,
+  GrpcStatusDecoded,
+  GrpcUnframeResult,
+  unframeGrpcPayload
+} from './BiliReplyGrpcCodec';
+
+export { WhisperSendResult } from './BiliImGrpcCodec';
+
+const IM_LOG_TAG: string = 'BiliMessageApi';
 
 export interface WhisperSessionsResult {
   ok: boolean;
@@ -1050,6 +1087,8 @@ export class BiliMessageApi {
         const lastMsgSeq: string = lastObj !== null ? asStr(lastObj['msg_seqno']).trim() : '';
         const maxSeqno: string = (rawMaxSeq !== '' && rawMaxSeq !== '0') ? rawMaxSeq : lastMsgSeq;
         const acc: Record<string, Object> | null = asObj(o['account_info']);
+        const sysType: number = Math.floor(asNum(o['system_msg_type'], 0));
+        const isSysAccount: boolean = sysType > 0 || acc !== null;
         let lastText: string = '';
         if (lastObj !== null) {
           const lastType: number = Math.floor(asNum(lastObj['msg_type'], 1));
@@ -1062,7 +1101,6 @@ export class BiliMessageApi {
           uname = asStr(o['group_name']).trim();
         }
         if (uname === '') {
-          const sysType: number = Math.floor(asNum(o['system_msg_type'], 0));
           if (sysType === 7) {
             uname = 'UP主小助手';
           } else if (sysType === 8) {
@@ -1094,7 +1132,9 @@ export class BiliMessageApi {
           lastTimeSec: tsSec,
           unreadCount: resolvedUnread,
           topTs: topTs,
-          maxSeqno: maxSeqno
+          maxSeqno: maxSeqno,
+          systemMsgType: sysType > 0 ? sysType : undefined,
+          isSystemAccount: isSysAccount ? true : undefined
         };
         if (existing === undefined) {
           mergedMap.set(key, candidate);
@@ -1106,6 +1146,8 @@ export class BiliMessageApi {
           const betterSeq: string = (existing.maxSeqno ?? '') === '' && maxSeqno !== ''
             ? maxSeqno
             : (existing.maxSeqno ?? '');
+          const mergedSysType: number = Math.max(existing.systemMsgType ?? 0, sysType);
+          const mergedIsSys: boolean = existing.isSystemAccount === true || isSysAccount;
           mergedMap.set(key, {
             talkerId: existing.talkerId,
             sessionType: existing.sessionType,
@@ -1115,7 +1157,9 @@ export class BiliMessageApi {
             lastTimeSec: Math.max(existing.lastTimeSec, candidate.lastTimeSec),
             unreadCount: Math.max(existing.unreadCount, candidate.unreadCount),
             topTs: Math.max(existing.topTs ?? 0, candidate.topTs ?? 0),
-            maxSeqno: betterSeq
+            maxSeqno: betterSeq,
+            systemMsgType: mergedSysType > 0 ? mergedSysType : undefined,
+            isSystemAccount: mergedIsSys ? true : undefined
           });
         }
       }
@@ -1264,46 +1308,361 @@ export class BiliMessageApi {
     return res.items;
   }
 
-  private static makeDevId(): string {
-    const hex: string = md5Hex('balabala_' + String(BiliHttp.cookieMid()) + '_' + BiliHttp.buvid3()).toUpperCase();
-    return hex.substring(0, 8) + '-' + hex.substring(8, 12) + '-4' + hex.substring(13, 16) + '-8' + hex.substring(17, 20) + '-' + hex.substring(20, 32);
+  private static async postImGrpcRaw(
+    path: string,
+    reqBytes: Uint8Array,
+    accessKey: string,
+    myMid: number
+  ): Promise<HttpBytesResult> {
+    const buvid: string = BiliHttp.appBuvid();
+    const auroraEid: string = BiliHttp.auroraEid(myMid);
+    const framed: ArrayBuffer = frameGrpcPayload(reqBytes);
+    const hosts: string[] = [BILI_IM_GRPC_PRIMARY_BASE, BILI_IM_GRPC_FALLBACK_BASE];
+    let lastRes: HttpBytesResult = { ok: false, statusCode: 0, data: null, headers: {} };
+    for (let i = 0; i < hosts.length; i++) {
+      const headers: Record<string, string> = buildAppGrpcHeaders(buvid, accessKey, myMid, auroraEid);
+      const res: HttpBytesResult = await BiliHttp.postRawBytes(hosts[i] + path, framed, headers);
+      lastRes = res;
+      const st: GrpcStatusDecoded = decodeGrpcStatusFromHeaders(res.headers);
+      if (st.grpcStatus >= 0) {
+        return res;
+      }
+      DiagLog.record('MSG', 'im_grpc_host_miss idx=' + String(i) + ' http=' + String(res.statusCode));
+      hilog.warn(0x0000, IM_LOG_TAG, 'im_grpc host_miss idx=%{public}d path=%{public}s http=%{public}d', i, path, res.statusCode);
+    }
+    return lastRes;
   }
 
-  /** 发送私信文本消息 */
-  static async sendWhisperMessage(receiverId: number, text: string): Promise<boolean> {
+  /** 拉取官方 App gRPC 最近分享好友列表（ImInterface/ShareList），失败时返回空数组不阻断 Web 会话兜底 */
+  private static async fetchImGrpcShareList(limit: number = 12): Promise<ImShareSessionRaw[]> {
+    if (!BiliHttp.hasLoginCookie()) {
+      return [];
+    }
+    const myMid: number = await BiliAuthApi.resolveLoggedInMid();
+    const accessKey: string = await BiliAuthApi.ensureAppAccessKey();
+    if (myMid <= 0 || accessKey === '') {
+      return [];
+    }
+    const reqBytes: Uint8Array = encodeImShareListReq(limit, 0);
+    let res: HttpBytesResult = await BiliMessageApi.postImGrpcRaw(BILI_GRPC_IM_SHARE_LIST, reqBytes, accessKey, myMid);
+    let st: GrpcStatusDecoded = decodeGrpcStatusFromHeaders(res.headers);
+    if (st.grpcStatus > 0 && isImAuthFailureCode(st.bizCode, st.grpcStatus)) {
+      BiliAuthApi.invalidateAppAccessKey('im_share_list_' + String(st.bizCode));
+      const refreshed: string = await BiliAuthApi.ensureAppAccessKey(true);
+      if (refreshed !== '') {
+        res = await BiliMessageApi.postImGrpcRaw(BILI_GRPC_IM_SHARE_LIST, reqBytes, refreshed, myMid);
+        st = decodeGrpcStatusFromHeaders(res.headers);
+      }
+    }
+    if (st.grpcStatus !== 0 || !res.ok || res.data === null || res.data.byteLength < 5) {
+      hilog.warn(0x0000, IM_LOG_TAG, 'im_share_list skip grpc=%{public}d biz=%{public}d http=%{public}d',
+        st.grpcStatus, st.bizCode, res.statusCode);
+      return [];
+    }
+    const unframed: GrpcUnframeResult = unframeGrpcPayload(res.data);
+    if (!unframed.ok || unframed.payload === null) {
+      return [];
+    }
+    const items: ImShareSessionRaw[] = decodeImShareListReply(unframed.payload);
+    hilog.info(0x0000, IM_LOG_TAG, 'im_share_list ok count=%{public}d', items.length);
+    return items;
+  }
+
+  /** 拉取视频转发浮层专用的「最近可转发私信好友」列表（合并官方 ShareList 与去系统号后的最近私信会话） */
+  static async fetchWhisperShareContacts(limit: number = 12): Promise<WhisperSessionItem[]> {
+    if (!BiliHttp.hasLoginCookie()) {
+      return [];
+    }
+    const myMid: number = await BiliAuthApi.resolveLoggedInMid();
+    const grpcTask: Promise<ImShareSessionRaw[]> = BiliMessageApi.fetchImGrpcShareList(limit).catch((): ImShareSessionRaw[] => []);
+    const webTask: Promise<WhisperSessionsResult> = BiliMessageApi.fetchWhisperSessionsResult().catch((): WhisperSessionsResult => {
+      return { ok: false, items: [] };
+    });
+    const grpcItems: ImShareSessionRaw[] = await grpcTask;
+    const webRes: WhisperSessionsResult = await webTask;
+    return mergeWhisperShareContacts(grpcItems, webRes.items, myMid, limit);
+  }
+
+  /** 通过官方 App gRPC 通道发送私信（支持 msg_type=7 视频/番剧卡片、msg_type=1 文本与 msg_type=5 撤回） */
+  private static async sendImGrpcMessage(
+    myMid: number,
+    receiverId: number,
+    receiverType: number,
+    msgType: number,
+    content: string
+  ): Promise<WhisperSendResult> {
+    if (myMid <= 0 || receiverId <= 0 || content === '') {
+      return { ok: false, code: -400, message: '私信参数无效', msgKey: '', via: 'grpc' };
+    }
+    let accessKey: string = await BiliAuthApi.ensureAppAccessKey();
+    if (accessKey === '') {
+      return {
+        ok: false,
+        code: -101,
+        message: '未能获取 App 私信凭据，请重新登录后再试',
+        msgKey: '',
+        via: 'grpc_no_ak'
+      };
+    }
+
+    const attemptOnce = async (token: string): Promise<WhisperSendResult> => {
+      const reqBytes: Uint8Array | null = encodeImSendMsgReq({
+        senderUid: myMid,
+        receiverId: receiverId,
+        receiverType: receiverType,
+        msgType: msgType,
+        content: content,
+        timestampSec: Math.floor(Date.now() / 1000),
+        devId: generateImDevId(),
+        newFaceVersion: 1
+      });
+      if (reqBytes === null) {
+        return { ok: false, code: -400, message: '私信消息编码失败', msgKey: '', via: 'grpc' };
+      }
+      const res: HttpBytesResult = await BiliMessageApi.postImGrpcRaw(BILI_GRPC_IM_SEND_MSG, reqBytes, token, myMid);
+      const st: GrpcStatusDecoded = decodeGrpcStatusFromHeaders(res.headers);
+      if (st.grpcStatus === 0 && res.ok) {
+        let msgKey: string = '';
+        if (res.data !== null && res.data.byteLength >= 5) {
+          const unframed: GrpcUnframeResult = unframeGrpcPayload(res.data);
+          if (unframed.ok && unframed.payload !== null) {
+            const decoded: ImSendMsgReplyDecoded = decodeImSendMsgReply(unframed.payload);
+            msgKey = decoded.msgKey;
+          }
+        }
+        hilog.info(0x0000, IM_LOG_TAG, 'im_grpc_send ok type=%{public}d hasKey=%{public}d', msgType, msgKey !== '' ? 1 : 0);
+        return { ok: true, code: 0, message: '', msgKey: msgKey, via: 'grpc' };
+      }
+      if (st.grpcStatus > 0) {
+        DiagLog.record('MSG', 'im_grpc_send fail type=' + String(msgType) + ' grpc=' + String(st.grpcStatus) +
+          ' biz=' + String(st.bizCode) + ' msg=' + st.message);
+        hilog.warn(0x0000, IM_LOG_TAG, 'im_grpc_send reject type=%{public}d grpc=%{public}d biz=%{public}d',
+          msgType, st.grpcStatus, st.bizCode);
+        return {
+          ok: false,
+          code: st.bizCode !== 0 ? st.bizCode : st.grpcStatus,
+          message: formatImSendErrorMessage(st.bizCode, st.message),
+          msgKey: '',
+          via: 'grpc'
+        };
+      }
+      DiagLog.record('MSG', 'im_grpc_send transport_err type=' + String(msgType) + ' http=' + String(res.statusCode));
+      hilog.warn(0x0000, IM_LOG_TAG, 'im_grpc_send transport_err type=%{public}d http=%{public}d', msgType, res.statusCode);
+      return {
+        ok: false,
+        code: res.statusCode > 0 ? -res.statusCode : -1,
+        message: '网络异常，私信服务暂不可达，请稍后重试',
+        msgKey: '',
+        via: 'grpc_transport'
+      };
+    };
+
+    let result: WhisperSendResult = await attemptOnce(accessKey);
+    if (!result.ok && isImAuthFailureCode(result.code)) {
+      BiliAuthApi.invalidateAppAccessKey('im_send_' + String(result.code));
+      const refreshed: string = await BiliAuthApi.ensureAppAccessKey(true);
+      if (refreshed !== '') {
+        accessKey = refreshed;
+        result = await attemptOnce(accessKey);
+      }
+    }
+    return result;
+  }
+
+  /** 通过 Web WBI 通道发送基础私信（仅 B 站 Web 端支持的 msg_type=1 文本与 msg_type=5 撤回） */
+  private static async sendWebImMessage(
+    myMid: number,
+    receiverId: number,
+    receiverType: number,
+    msgType: number,
+    content: string
+  ): Promise<WhisperSendResult> {
     const csrf: string = BiliHttp.csrfToken();
-    const myMid: number = BiliHttp.cookieMid();
+    if (csrf === '' || myMid <= 0 || receiverId <= 0 || content === '') {
+      return { ok: false, code: -101, message: '登录状态已失效，请重新登录 B 站账号', msgKey: '', via: 'web' };
+    }
+    await BiliHttp.ensureBuvid();
+    const devId: string = generateImDevId();
+    const normReceiverType: number = receiverType === 2 ? 2 : 1;
+    const form: Record<string, string> = {
+      'msg[sender_uid]': String(Math.floor(myMid)),
+      'msg[receiver_id]': String(Math.floor(receiverId)),
+      'msg[receiver_type]': String(normReceiverType),
+      'msg[msg_type]': String(Math.floor(msgType)),
+      'msg[msg_status]': '0',
+      'msg[content]': content,
+      'msg[timestamp]': String(Math.floor(Date.now() / 1000)),
+      'msg[new_face_version]': '1',
+      'msg[dev_id]': devId,
+      'from_firework': '0',
+      'build': '0',
+      'mobi_app': 'web',
+      'csrf_token': csrf,
+      'csrf': csrf
+    };
+    const wbiRawQuery: Record<string, string> = {
+      'w_sender_uid': String(Math.floor(myMid)),
+      'w_receiver_id': String(Math.floor(receiverId)),
+      'w_dev_id': devId
+    };
+    const webHeaders: Record<string, string> = {
+      'referer': 'https://message.bilibili.com/',
+      'origin': 'https://message.bilibili.com'
+    };
+    let signedQuery: Record<string, string> = await BiliHttp.signWbiParams(wbiRawQuery);
+    let res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_VC_BASE + '/web_im/v1/web_im/send_msg',
+      form,
+      signedQuery,
+      webHeaders
+    );
+    if (!res.ok && (res.code === -352 || res.code === -403)) {
+      await BiliHttp.getWbiMixinKey(true);
+      signedQuery = await BiliHttp.signWbiParams(wbiRawQuery);
+      res = await BiliHttp.postFormJson(
+        BILI_VC_BASE + '/web_im/v1/web_im/send_msg',
+        form,
+        signedQuery,
+        webHeaders
+      );
+    }
+    if (res.ok) {
+      const dataObj: Record<string, Object> | null = res.raw !== null ? asObj(res.raw['data']) : null;
+      const msgKey: string = dataObj !== null ? asStr(dataObj['msg_key']).trim() : '';
+      return { ok: true, code: 0, message: '', msgKey: msgKey, via: 'web' };
+    }
+    DiagLog.record('MSG', 'web_im_send fail type=' + String(msgType) + ' http=' + String(res.statusCode) +
+      ' code=' + String(res.code));
+    return {
+      ok: false,
+      code: res.code,
+      message: formatImSendErrorMessage(res.code, res.message),
+      msgKey: '',
+      via: 'web'
+    };
+  }
+
+  /** 发送私信文本消息（带精准错误回传：App gRPC 优先，仅无凭据或传输异常时自动回退 WBI Web 通道） */
+  static async sendWhisperMessageDetailed(
+    receiverId: number,
+    text: string,
+    sessionType: number = 1
+  ): Promise<WhisperSendResult> {
+    if (!BiliHttp.hasLoginCookie()) {
+      return { ok: false, code: -101, message: '请先登录 B 站账号', msgKey: '', via: 'guard' };
+    }
     const clean: string = text.trim();
-    if (csrf === '' || myMid <= 0 || receiverId <= 0 || clean === '') {
-      return false;
+    if (receiverId <= 0 || clean === '') {
+      return { ok: false, code: -400, message: '请输入私信内容', msgKey: '', via: 'guard' };
+    }
+    const myMid: number = await BiliAuthApi.resolveLoggedInMid();
+    if (myMid <= 0) {
+      return { ok: false, code: -101, message: '登录状态已失效，请重新登录 B 站账号', msgKey: '', via: 'guard' };
+    }
+    const normType: number = sessionType === 2 ? 2 : 1;
+    if (normType === 1 && Math.floor(receiverId) === Math.floor(myMid)) {
+      return { ok: false, code: 21026, message: formatImSendErrorMessage(21026), msgKey: '', via: 'guard' };
     }
     const contentPayload: Record<string, string> = {};
     contentPayload['content'] = clean;
-    const res: HttpJsonResult = await BiliHttp.postFormJson(
-      BILI_VC_BASE + '/web_im/v1/web_im/send_msg',
-      {
-        'msg[sender_uid]': String(myMid),
-        'msg[receiver_id]': String(receiverId),
-        'msg[receiver_type]': '1',
-        'msg[msg_type]': '1',
-        'msg[msg_status]': '0',
-        'msg[content]': JSON.stringify(contentPayload),
-        'msg[timestamp]': String(Math.floor(Date.now() / 1000)),
-        'msg[new_face_version]': '0',
-        'msg[dev_id]': BiliMessageApi.makeDevId(),
-        'from_firework': '0',
-        'build': '0',
-        'mobi_app': 'web',
-        'csrf_token': csrf,
-        'csrf': csrf
-      },
-      undefined,
-      { 'referer': 'https://message.bilibili.com/' }
+    const jsonContent: string = JSON.stringify(contentPayload);
+
+    const grpcRes: WhisperSendResult = await BiliMessageApi.sendImGrpcMessage(
+      myMid,
+      receiverId,
+      normType,
+      IM_MSG_TYPE_TEXT,
+      jsonContent
     );
+    if (grpcRes.ok || isImBusinessRejectCode(grpcRes.code)) {
+      return grpcRes;
+    }
+    return await BiliMessageApi.sendWebImMessage(myMid, receiverId, normType, IM_MSG_TYPE_TEXT, jsonContent);
+  }
+
+  /** 发送私信文本消息 */
+  static async sendWhisperMessage(receiverId: number, text: string, sessionType: number = 1): Promise<boolean> {
+    const res: WhisperSendResult = await BiliMessageApi.sendWhisperMessageDetailed(receiverId, text, sessionType);
     return res.ok;
   }
 
-  /** 发送私信视频卡片消息（msg_type=7，source=5 投稿视频 / 16 番剧，对齐官方 App 卡片分享效果） */
+  /**
+   * 发送私信视频/番剧卡片消息（msg_type=7 / EN_MSG_TYPE_SHARE_V2，带精准错误回传）：
+   * - B 站 Web 端 `/web_im/v1/web_im/send_msg` 仅允许 msg_type=1/2/5、会直接拒收 msg_type=7；
+   * - 必须走官方 App gRPC `/bilibili.im.interface.v1.ImInterface/SendMsg` 发送视频卡片；
+   * - 若填写了附言，卡片发送成功后追加发送一条文本私信并返回 extraTextOk 状态。
+   */
+  static async sendWhisperVideoCardDetailed(
+    receiverId: number,
+    aid: number,
+    bvid: string,
+    title: string,
+    cover: string,
+    ownerName: string,
+    ownerMid: number,
+    extraText: string = '',
+    isBangumi: boolean = false,
+    epId: number = 0,
+    sessionType: number = 1
+  ): Promise<WhisperSendResult> {
+    if (!BiliHttp.hasLoginCookie()) {
+      return { ok: false, code: -101, message: '请先登录 B 站账号', msgKey: '', via: 'guard' };
+    }
+    if (receiverId <= 0) {
+      return { ok: false, code: -400, message: '请选择要转发的私信好友', msgKey: '', via: 'guard' };
+    }
+    const myMid: number = await BiliAuthApi.resolveLoggedInMid();
+    if (myMid <= 0) {
+      return { ok: false, code: -101, message: '登录状态已失效，请重新登录 B 站账号', msgKey: '', via: 'guard' };
+    }
+    const normType: number = sessionType === 2 ? 2 : 1;
+    if (normType === 1 && Math.floor(receiverId) === Math.floor(myMid)) {
+      return { ok: false, code: 21026, message: formatImSendErrorMessage(21026), msgKey: '', via: 'guard' };
+    }
+    const built: WhisperVideoCardBuildResult = buildWhisperVideoCardContent({
+      aid: aid,
+      bvid: bvid,
+      title: title,
+      cover: cover,
+      ownerName: ownerName,
+      ownerMid: ownerMid,
+      isBangumi: isBangumi,
+      epId: epId
+    });
+    if (!built.ok) {
+      return { ok: false, code: -400, message: built.errorMsg, msgKey: '', via: 'guard' };
+    }
+
+    const cardRes: WhisperSendResult = await BiliMessageApi.sendImGrpcMessage(
+      myMid,
+      receiverId,
+      normType,
+      IM_MSG_TYPE_SHARE_V2,
+      built.contentJson
+    );
+    if (!cardRes.ok) {
+      return cardRes;
+    }
+    const cleanExtra: string = extraText.trim();
+    if (cleanExtra !== '') {
+      const extraRes: WhisperSendResult = await BiliMessageApi.sendWhisperMessageDetailed(
+        receiverId,
+        cleanExtra,
+        normType
+      );
+      return {
+        ok: true,
+        code: 0,
+        message: '',
+        msgKey: cardRes.msgKey,
+        via: cardRes.via,
+        extraTextOk: extraRes.ok
+      };
+    }
+    return cardRes;
+  }
+
+  /** 发送私信视频卡片消息（兼容旧 boolean 签名） */
   static async sendWhisperVideoCard(
     receiverId: number,
     aid: number,
@@ -1314,90 +1673,56 @@ export class BiliMessageApi {
     ownerMid: number,
     extraText: string = '',
     isBangumi: boolean = false,
-    epId: number = 0
+    epId: number = 0,
+    sessionType: number = 1
   ): Promise<boolean> {
-    const csrf: string = BiliHttp.csrfToken();
-    const myMid: number = BiliHttp.cookieMid();
-    const cardId: number = (isBangumi && epId > 0) ? Math.floor(epId) : Math.floor(aid);
-    if (csrf === '' || myMid <= 0 || receiverId <= 0 || cardId <= 0) {
-      return false;
-    }
-    const cleanTitle: string = title.trim() !== '' ? title.trim() : (bvid !== '' ? bvid : ('av' + String(cardId)));
-    const targetUrl: string = (isBangumi && epId > 0)
-      ? ('https://www.bilibili.com/bangumi/play/ep' + String(epId))
-      : ('https://www.bilibili.com/video/' + (bvid !== '' ? bvid : ('av' + String(cardId))));
-    const cardPayload: Record<string, Object> = {};
-    cardPayload['id'] = cardId;
-    cardPayload['title'] = cleanTitle;
-    cardPayload['headline'] = cleanTitle;
-    cardPayload['source'] = (isBangumi && epId > 0) ? 16 : 5;
-    cardPayload['thumb'] = cover;
-    if (bvid !== '') {
-      cardPayload['bvid'] = bvid;
-    }
-    if (ownerName !== '') {
-      cardPayload['author'] = ownerName;
-    }
-    if (ownerMid > 0) {
-      cardPayload['author_id'] = String(Math.floor(ownerMid));
-    }
-    cardPayload['url'] = targetUrl;
-
-    const res: HttpJsonResult = await BiliHttp.postFormJson(
-      BILI_VC_BASE + '/web_im/v1/web_im/send_msg',
-      {
-        'msg[sender_uid]': String(myMid),
-        'msg[receiver_id]': String(receiverId),
-        'msg[receiver_type]': '1',
-        'msg[msg_type]': '7',
-        'msg[msg_status]': '0',
-        'msg[content]': JSON.stringify(cardPayload),
-        'msg[timestamp]': String(Math.floor(Date.now() / 1000)),
-        'msg[new_face_version]': '0',
-        'msg[dev_id]': BiliMessageApi.makeDevId(),
-        'from_firework': '0',
-        'build': '0',
-        'mobi_app': 'web',
-        'csrf_token': csrf,
-        'csrf': csrf
-      },
-      undefined,
-      { 'referer': 'https://message.bilibili.com/' }
+    const res: WhisperSendResult = await BiliMessageApi.sendWhisperVideoCardDetailed(
+      receiverId,
+      aid,
+      bvid,
+      title,
+      cover,
+      ownerName,
+      ownerMid,
+      extraText,
+      isBangumi,
+      epId,
+      sessionType
     );
-    if (!res.ok) {
-      return false;
+    return res.ok;
+  }
+
+  /** 撤回已发送的私信（msg_type=5，带精准错误回传：App gRPC 优先，异常自动回退 WBI Web 通道） */
+  static async recallWhisperMessageDetailed(
+    receiverId: number,
+    msgKey: string,
+    sessionType: number = 1
+  ): Promise<WhisperSendResult> {
+    const cleanKey: string = msgKey.trim();
+    if (!BiliHttp.hasLoginCookie() || receiverId <= 0 || cleanKey === '') {
+      return { ok: false, code: -400, message: '撤回参数无效', msgKey: '', via: 'guard' };
     }
-    const cleanExtra: string = extraText.trim();
-    if (cleanExtra !== '') {
-      await BiliMessageApi.sendWhisperMessage(receiverId, cleanExtra);
+    const myMid: number = await BiliAuthApi.resolveLoggedInMid();
+    if (myMid <= 0) {
+      return { ok: false, code: -101, message: '登录状态已失效，请重新登录 B 站账号', msgKey: '', via: 'guard' };
     }
-    return true;
+    const normType: number = sessionType === 2 ? 2 : 1;
+    const grpcRes: WhisperSendResult = await BiliMessageApi.sendImGrpcMessage(
+      myMid,
+      receiverId,
+      normType,
+      IM_MSG_TYPE_RECALL,
+      cleanKey
+    );
+    if (grpcRes.ok || isImBusinessRejectCode(grpcRes.code)) {
+      return grpcRes;
+    }
+    return await BiliMessageApi.sendWebImMessage(myMid, receiverId, normType, IM_MSG_TYPE_RECALL, cleanKey);
   }
 
   /** 撤回已发送的私信（msg_type=5） */
-  static async recallWhisperMessage(receiverId: number, msgKey: string): Promise<boolean> {
-    const csrf: string = BiliHttp.csrfToken();
-    const myMid: number = BiliHttp.cookieMid();
-    if (csrf === '' || myMid <= 0 || receiverId <= 0 || msgKey === '') {
-      return false;
-    }
-    const res: HttpJsonResult = await BiliHttp.postFormJson(
-      BILI_VC_BASE + '/web_im/v1/web_im/send_msg',
-      {
-        'msg[sender_uid]': String(myMid),
-        'msg[receiver_id]': String(receiverId),
-        'msg[receiver_type]': '1',
-        'msg[msg_type]': '5',
-        'msg[msg_status]': '0',
-        'msg[content]': msgKey,
-        'msg[timestamp]': String(Math.floor(Date.now() / 1000)),
-        'msg[dev_id]': BiliMessageApi.makeDevId(),
-        'csrf_token': csrf,
-        'csrf': csrf
-      },
-      undefined,
-      { 'referer': 'https://message.bilibili.com/' }
-    );
+  static async recallWhisperMessage(receiverId: number, msgKey: string, sessionType: number = 1): Promise<boolean> {
+    const res: WhisperSendResult = await BiliMessageApi.recallWhisperMessageDetailed(receiverId, msgKey, sessionType);
     return res.ok;
   }
 

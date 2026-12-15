@@ -87,6 +87,7 @@ import {
   vrProjectionLabel
 } from '../../core/player/VrController';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
+import { WatchProgressSync } from '../../core/storage/WatchProgressSync';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
 import {
   applyFavDeltaToFolders,
@@ -335,6 +336,7 @@ export struct StoryPage {
   private storyEntrySeedBvid: string = '';
   private storySessionPage: number = 0;
   private lastCompletedHeartbeatId: string = '';
+  private handedOffToDetailItemId: string = '';
   private navDestId: string = '';
   private heroSource: HeroSearchSnapshot | null = null;
   private heroCardSource: HeroSourceSnapshot | null = null;
@@ -2522,13 +2524,25 @@ export struct StoryPage {
     const durMs: number = active !== null
       ? Math.max(active.durationMs, this.durationMs)
       : (departingItem !== null ? departingItem.duration * 1000 : this.durationMs);
+    const reportKey: string = active !== null ? active.itemId : (departingItem !== null ? departingItem.id : bvid);
+    // 已通过「详情」「横屏全屏切换」或「转听音乐」移交给下游播放器续播的同一条视频，后续退场/销毁严禁再用 Story 移交前的陈旧 posMs 覆盖新进度
+    if (!completed && this.handedOffToDetailItemId !== '' && reportKey === this.handedOffToDetailItemId) {
+      return;
+    }
     if (bvid !== '' && (completed || posMs >= 1000)) {
       PrefsStore.markVideoWatched(BiliHttp.authIdentityTag(), bvid, !incognito);
+      if (!incognito) {
+        const durSec: number = durMs > 0 ? Math.floor(durMs / 1000) : 0;
+        if (completed) {
+          WatchProgressSync.recordLocalProgress(bvid, cid, durSec > 0 ? durSec : Math.floor(posMs / 1000), durSec, true);
+        } else if (posMs >= 2000) {
+          WatchProgressSync.recordLocalProgress(bvid, cid, Math.floor(posMs / 1000), durSec, false);
+        }
+      }
     }
     if (incognito || !BiliHttp.hasLoginCookie() || bvid === '' || cid <= 0) {
       return;
     }
-    const reportKey: string = active !== null ? active.itemId : (departingItem !== null ? departingItem.id : bvid);
     if (completed) {
       this.lastCompletedHeartbeatId = reportKey;
       void BiliVideoApi.reportHeartbeat(bvid, cid, -1, Math.floor(durMs / 1000)).then(() => {
@@ -3872,6 +3886,7 @@ export struct StoryPage {
     this.deferredLoadMore = false;
     this.pendingAutoAdvanceOnAppend = false;
     this.lastCompletedHeartbeatId = '';
+    this.handedOffToDetailItemId = '';
 
     if (this.param.initialItems !== undefined && this.param.initialItems.length > 0) {
       const initRes: StoryDedupInitialResult<VideoCardItem> = storyDeduplicateInitialItems<VideoCardItem>(
@@ -4656,6 +4671,7 @@ export struct StoryPage {
     HeroTransition.clearPendingPlayerSource();
     Haptics.tap();
     this.pageActive = false;
+    this.handedOffToDetailItemId = it.id;
     this.clearPendingNextPrefetch();
     this.silenceAllSlots(false);
     const resolvedCid: number = this.currentCid > 0 ? this.currentCid : it.cid;
@@ -4773,6 +4789,7 @@ export struct StoryPage {
     HeroTransition.clearPendingPlayerSource();
     this.popCommitted = true;
     this.pageActive = false;
+    this.handedOffToDetailItemId = it.id;
     SafeArea.leaveImmersiveBars(this.immersiveBarToken);
     SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
     this.clearPendingNextPrefetch();
@@ -7108,6 +7125,7 @@ export struct StoryPage {
       this.willDisappearPending = false;
       this.appBackgrounded = false;
       this.pageActive = true;
+      this.handedOffToDetailItemId = '';
       if (!this.commentSheetOpen && !this.commentHost.dismissing &&
         (this.commentStageScale !== 1 || this.commentStageTy !== 0 || this.commentChromeOpacity !== 1)) {
         this.syncStoryCommentStagePose(false, false, false);

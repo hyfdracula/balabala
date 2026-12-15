@@ -44,6 +44,7 @@ import {
   MessageUnreadBreakdown,
   UnreadWhisperTarget,
   WhisperMessagesFetchResult,
+  WhisperSendResult,
   WhisperSessionsResult
 } from './BiliMessageApi';
 import {
@@ -88,6 +89,7 @@ export {
   MessageUnreadBreakdown,
   UnreadWhisperTarget,
   WhisperMessagesFetchResult,
+  WhisperSendResult,
   WhisperSessionsResult
 } from './BiliMessageApi';
 export {
@@ -855,6 +857,10 @@ export class BiliUserApi {
     return await BiliMessageApi.fetchWhisperSessions();
   }
 
+  static async fetchWhisperShareContacts(limit: number = 12): Promise<WhisperSessionItem[]> {
+    return await BiliMessageApi.fetchWhisperShareContacts(limit);
+  }
+
   static async fetchWhisperMessagesWithMeta(talkerId: number, sessionType: number = 1): Promise<WhisperMessagesFetchResult> {
     return await BiliMessageApi.fetchWhisperMessagesWithMeta(talkerId, sessionType);
   }
@@ -863,8 +869,44 @@ export class BiliUserApi {
     return await BiliMessageApi.fetchWhisperMessages(talkerId, sessionType);
   }
 
-  static async sendWhisperMessage(receiverId: number, text: string): Promise<boolean> {
-    return await BiliMessageApi.sendWhisperMessage(receiverId, text);
+  static async sendWhisperMessageDetailed(
+    receiverId: number,
+    text: string,
+    sessionType: number = 1
+  ): Promise<WhisperSendResult> {
+    return await BiliMessageApi.sendWhisperMessageDetailed(receiverId, text, sessionType);
+  }
+
+  static async sendWhisperMessage(receiverId: number, text: string, sessionType: number = 1): Promise<boolean> {
+    return await BiliMessageApi.sendWhisperMessage(receiverId, text, sessionType);
+  }
+
+  static async sendWhisperVideoCardDetailed(
+    receiverId: number,
+    aid: number,
+    bvid: string,
+    title: string,
+    cover: string,
+    ownerName: string,
+    ownerMid: number,
+    extraText: string = '',
+    isBangumi: boolean = false,
+    epId: number = 0,
+    sessionType: number = 1
+  ): Promise<WhisperSendResult> {
+    return await BiliMessageApi.sendWhisperVideoCardDetailed(
+      receiverId,
+      aid,
+      bvid,
+      title,
+      cover,
+      ownerName,
+      ownerMid,
+      extraText,
+      isBangumi,
+      epId,
+      sessionType
+    );
   }
 
   static async sendWhisperVideoCard(
@@ -877,13 +919,34 @@ export class BiliUserApi {
     ownerMid: number,
     extraText: string = '',
     isBangumi: boolean = false,
-    epId: number = 0
+    epId: number = 0,
+    sessionType: number = 1
   ): Promise<boolean> {
-    return await BiliMessageApi.sendWhisperVideoCard(receiverId, aid, bvid, title, cover, ownerName, ownerMid, extraText, isBangumi, epId);
+    return await BiliMessageApi.sendWhisperVideoCard(
+      receiverId,
+      aid,
+      bvid,
+      title,
+      cover,
+      ownerName,
+      ownerMid,
+      extraText,
+      isBangumi,
+      epId,
+      sessionType
+    );
   }
 
-  static async recallWhisperMessage(receiverId: number, msgKey: string): Promise<boolean> {
-    return await BiliMessageApi.recallWhisperMessage(receiverId, msgKey);
+  static async recallWhisperMessageDetailed(
+    receiverId: number,
+    msgKey: string,
+    sessionType: number = 1
+  ): Promise<WhisperSendResult> {
+    return await BiliMessageApi.recallWhisperMessageDetailed(receiverId, msgKey, sessionType);
+  }
+
+  static async recallWhisperMessage(receiverId: number, msgKey: string, sessionType: number = 1): Promise<boolean> {
+    return await BiliMessageApi.recallWhisperMessage(receiverId, msgKey, sessionType);
   }
 
   static async removeWhisperSession(talkerId: number, sessionType: number = 1): Promise<boolean> {

@@ -26,6 +26,14 @@ export interface IncomingLinkPayload {
   link: ParsedBiliLink;
 }
 
+export interface ShareRecordLike {
+  content?: string;
+  uri?: string;
+  title?: string;
+  description?: string;
+  extraData?: Record<string, Object>;
+}
+
 const WRAPPER_QUERY_KEYS: string[] = [
   'url',
   'target',
@@ -33,6 +41,11 @@ const WRAPPER_QUERY_KEYS: string[] = [
   'link',
   'jump_url',
   'jumpurl',
+  'bili_ref',
+  'schema',
+  'preurl',
+  'android_schema',
+  'ios_schema',
   'pfurl',
   'rawurl',
   'share_url',
@@ -42,13 +55,18 @@ const WRAPPER_QUERY_KEYS: string[] = [
   'open_url',
   'fallback_url',
   'redirect',
+  'redirect_url',
+  'redirect_uri',
+  'back_url',
+  'backurl',
+  'goto',
+  'next',
   'h5_url',
   'dest',
   'awaken_url',
   'target_url',
   'from_url',
-  '-btarget',
-  'schema'
+  '-btarget'
 ];
 
 function safeDecode(raw: string): string {
@@ -220,35 +238,66 @@ function normalizeCustomScheme(raw: string): string {
   return raw;
 }
 
-function extractEmbeddedUrlCandidate(raw: string): string {
-  const m: RegExpMatchArray | null = raw.match(/(?:https?|bilibili|bili|balabala):\/\/[^\s"'<>，。；！？、】）]+/i);
-  if (m !== null && m.length > 0) {
-    return m[0].replace(/[),.;!?]+$/, '');
+function trimEmbeddedUrlPunctuation(raw: string): string {
+  return raw.replace(/[),.;!?\]>”’）》」』]+$/, '');
+}
+
+function extractEmbeddedUrlCandidates(raw: string): string[] {
+  const normalized: string = raw.indexOf('\\/') >= 0 ? raw.replace(/\\\//g, '/') : raw;
+  const out: string[] = [];
+  const schemeRe: RegExp = /(?:https?|bilibili|bili|balabala):\/\/[^\s"'<>，。；！？、】）》」』”’]+/gi;
+  let m: RegExpExecArray | null = schemeRe.exec(normalized);
+  while (m !== null) {
+    const cleaned: string = trimEmbeddedUrlPunctuation(m[0]);
+    if (cleaned !== '' && out.indexOf(cleaned) < 0) {
+      out.push(cleaned);
+    }
+    m = schemeRe.exec(normalized);
   }
-  return '';
+  const bareRe: RegExp = /(?:^|[\s"'<>（(【\[，。；！？、：:])((?:(?:www|m|live|space|t|d|mall)\.)?bilibili\.com\/[^\s"'<>，。；！？、】）》」』”’]+|(?:b23\.tv|b22\.top|acg\.tv)\/[0-9A-Za-z._~-]+(?:\?[^\s"'<>，。；！？、】）》」』”’]+)?)/gi;
+  let bm: RegExpExecArray | null = bareRe.exec(normalized);
+  while (bm !== null) {
+    if (bm.length > 1 && bm[1] !== undefined) {
+      const bareClean: string = trimEmbeddedUrlPunctuation(bm[1]);
+      if (bareClean !== '') {
+        const full: string = 'https://' + bareClean;
+        if (out.indexOf(full) < 0) {
+          out.push(full);
+        }
+      }
+    }
+    bm = bareRe.exec(normalized);
+  }
+  return out;
 }
 
 /**
- * 解析外部唤起链接（QQ/微信分享文案、华为浏览器、系统分享、bilibili:///bili:///balabala:// Scheme、b23.tv 短链、H5 唤醒参数等）。
+ * 解析外部唤起链接（QQ/微信分享文案、d.bilibili.com 唤端页、华为浏览器、系统分享、bilibili:///bili:///balabala:// Scheme、b23.tv 短链、H5 唤醒参数等）。
  */
 export function parseBiliLink(rawInput: string, depth: number = 0): ParsedBiliLink | null {
-  if (depth > 4) {
+  if (depth > 6) {
     return null;
   }
   let clean: string = rawInput.trim();
   if (clean === '') {
     return null;
   }
+  if (clean.indexOf('\\/') >= 0 && /(?:https?|bilibili|bili|balabala):\\\/\\\//i.test(clean)) {
+    clean = clean.replace(/\\\//g, '/');
+  }
   if (clean.startsWith('//')) {
     clean = 'https:' + clean;
   }
-  // 兼容 QQ / 社交分享带中文标题前缀或换行的富文案（如「【标题】 https://b23.tv/xxx」）
-  if (!/^(?:https?|bilibili|bili|balabala):\/\//i.test(clean)) {
-    const embedded: string = extractEmbeddedUrlCandidate(clean);
-    if (embedded !== '' && embedded !== clean) {
-      const nestedEmbedded: ParsedBiliLink | null = parseBiliLink(embedded, depth + 1);
-      if (nestedEmbedded !== null) {
-        return nestedEmbedded;
+  // 兼容微信 / QQ 社交分享带中文标题前缀、换行或多个 URL 的富文案（如「【标题】 https://b23.tv/xxx」或含封面图 URL）
+  if (!/^(?:https?|bilibili|bili|balabala):\/\//i.test(clean) || /\s/.test(clean)) {
+    const embeddedList: string[] = extractEmbeddedUrlCandidates(clean);
+    for (let i = 0; i < embeddedList.length; i++) {
+      const embedded: string = embeddedList[i];
+      if (embedded !== '' && embedded !== clean) {
+        const nestedEmbedded: ParsedBiliLink | null = parseBiliLink(embedded, depth + 1);
+        if (nestedEmbedded !== null) {
+          return nestedEmbedded;
+        }
       }
     }
   }
@@ -289,7 +338,7 @@ export function parseBiliLink(rawInput: string, depth: number = 0): ParsedBiliLi
   // 2. 番剧 / PGC 链接（ep / ss），须先于纯数字 aid 匹配避免误判
   const pgcEpMatch: RegExpMatchArray | null =
     basePath.match(/^bilibili:\/\/(?:pgc\/season\/ep|bangumi\/play\/ep|ep)\/(\d+)/i) ??
-    basePath.match(/(?:^|\/)ep(\d+)(?:\/|$)/i);
+    basePath.match(/(?:^|\/)ep(\d+)(?:\.html?|\/|$)/i);
   if (pgcEpMatch !== null && pgcEpMatch.length > 1) {
     const eid: number = parsePositiveInt(pgcEpMatch[1]);
     if (eid > 0) {
@@ -301,7 +350,7 @@ export function parseBiliLink(rawInput: string, depth: number = 0): ParsedBiliLi
   }
   const pgcSsMatch: RegExpMatchArray | null =
     basePath.match(/^bilibili:\/\/(?:pgc\/season|bangumi\/season|anime)\/(\d+)/i) ??
-    basePath.match(/(?:^|\/)ss(\d+)(?:\/|$)/i);
+    basePath.match(/(?:^|\/)ss(\d+)(?:\.html?|\/|$)/i);
   if (pgcSsMatch !== null && pgcSsMatch.length > 1) {
     const sid: number = parsePositiveInt(pgcSsMatch[1]);
     if (sid > 0) {
@@ -324,7 +373,7 @@ export function parseBiliLink(rawInput: string, depth: number = 0): ParsedBiliLi
   // 3. 直播间链接（bilibili://live/{id} / live.bilibili.com/{id}）
   const liveMatch: RegExpMatchArray | null =
     basePath.match(/^bilibili:\/\/live\/(\d+)/i) ??
-    basePath.match(/live\.bilibili\.com\/(?:h5\/|blanc\/)?(\d+)(?:\/|$)/i);
+    basePath.match(/live\.bilibili\.com\/(?:h5\/|blanc\/)?(\d+)(?:\.html?|\/|$)/i);
   if (liveMatch !== null && liveMatch.length > 1) {
     const rid: number = parsePositiveInt(liveMatch[1]);
     if (rid > 0) {
@@ -345,11 +394,11 @@ export function parseBiliLink(rawInput: string, depth: number = 0): ParsedBiliLi
     }
   }
 
-  // 4. 视频 AV / 纯数字 AID（华为浏览器 m.bilibili.com 唤起最常见的 bilibili://video/{aid} / story/{aid} / united_video/{aid}）
+  // 4. 视频 AV / 纯数字 AID（华为浏览器 m.bilibili.com 唤起最常见的 bilibili://video/{aid} / story/{aid} / united_video/{aid} 及 av{id}.html）
   const schemeAidMatch: RegExpMatchArray | null =
-    basePath.match(/^bilibili:\/\/(?:video|story|united_video|player|bangumi_video)\/(?:av)?(\d+)(?:\/|$)/i) ??
-    basePath.match(/bilibili\.com\/(?:s\/)?video\/(?:av)?(\d+)(?:\/|$)/i) ??
-    basePath.match(/(?:^|\/)av(\d+)(?:\/|$)/i);
+    basePath.match(/^bilibili:\/\/(?:video|story|united_video|player|bangumi_video)\/(?:av)?(\d+)(?:\.html?|\/|$)/i) ??
+    basePath.match(/bilibili\.com\/(?:s\/)?video\/(?:av)?(\d+)(?:\.html?|\/|$)/i) ??
+    basePath.match(/(?:^|\/)av(\d+)(?:\.html?|\/|$)/i);
   if (schemeAidMatch !== null && schemeAidMatch.length > 1) {
     const aidNum: number = parsePositiveInt(schemeAidMatch[1]);
     const bv: string = aidNum > 0 ? avToBv(aidNum) : '';
@@ -378,11 +427,27 @@ export function parseBiliLink(rawInput: string, depth: number = 0): ParsedBiliLi
       return out;
     }
   }
+  if (lowerBase.indexOf('bilibili.com/medialist/play') >= 0 && params['oid'] !== undefined) {
+    const otypeRaw: string = params['otype'] !== undefined ? safeDecode(params['otype']).trim() : '';
+    if (otypeRaw === '' || otypeRaw === '2') {
+      const oidAid: number = parsePositiveInt(safeDecode(params['oid']));
+      const oidBv: string = oidAid > 0 ? avToBv(oidAid) : '';
+      if (oidBv !== '') {
+        const out: ParsedBiliLink = makeEmptyLink('video', clean);
+        out.bvid = oidBv;
+        out.aid = oidAid;
+        out.cid = cid;
+        out.pageIndex = pageIndex;
+        out.startMs = startMs;
+        return out;
+      }
+    }
+  }
 
   // 5. UP 主空间
   const spaceMatch: RegExpMatchArray | null =
-    basePath.match(/^bilibili:\/\/(?:space|author|user)\/(\d+)(?:\/|$)/i) ??
-    basePath.match(/(?:space\.bilibili\.com|m\.bilibili\.com\/space)\/(\d+)(?:\/|$)/i);
+    basePath.match(/^bilibili:\/\/(?:space|author|user)\/(\d+)(?:\.html?|\/|$)/i) ??
+    basePath.match(/(?:space\.bilibili\.com|m\.bilibili\.com\/space)\/(\d+)(?:\.html?|\/|$)/i);
   if (spaceMatch !== null && spaceMatch.length > 1) {
     const mid: number = parsePositiveInt(spaceMatch[1]);
     if (mid > 0) {
@@ -394,9 +459,9 @@ export function parseBiliLink(rawInput: string, depth: number = 0): ParsedBiliLi
 
   // 6. 专栏 / 图文 / 动态（cv / opus / t.bilibili.com / dynamic）
   const cvMatch: RegExpMatchArray | null =
-    basePath.match(/^bilibili:\/\/article\/(\d+)(?:\/|$)/i) ??
-    basePath.match(/(?:^|\/read\/|\/)cv(\d+)(?:\/|$)/i) ??
-    basePath.match(/bilibili\.com\/read\/mobile\/(\d+)(?:\/|$)/i);
+    basePath.match(/^bilibili:\/\/article\/(\d+)(?:\.html?|\/|$)/i) ??
+    basePath.match(/(?:^|\/read\/|\/)cv(\d+)(?:\.html?|\/|$)/i) ??
+    basePath.match(/bilibili\.com\/read\/mobile\/(\d+)(?:\.html?|\/|$)/i);
   if (cvMatch !== null && cvMatch.length > 1) {
     const out: ParsedBiliLink = makeEmptyLink('article', clean);
     out.articleId = cvMatch[1];
@@ -411,16 +476,16 @@ export function parseBiliLink(rawInput: string, depth: number = 0): ParsedBiliLi
     }
   }
   const opusMatch: RegExpMatchArray | null =
-    basePath.match(/^bilibili:\/\/opus\/detail\/(\d+)(?:\/|$)/i) ??
-    basePath.match(/\/opus\/(\d+)(?:\/|$)/i);
+    basePath.match(/^bilibili:\/\/opus\/detail\/(\d+)(?:\.html?|\/|$)/i) ??
+    basePath.match(/\/opus\/(\d+)(?:\.html?|\/|$)/i);
   if (opusMatch !== null && opusMatch.length > 1) {
     const out: ParsedBiliLink = makeEmptyLink('opus', clean);
     out.articleId = opusMatch[1];
     return out;
   }
   const dynMatch: RegExpMatchArray | null =
-    basePath.match(/^bilibili:\/\/(?:following\/detail|dynamic)\/(\d+)(?:\/|$)/i) ??
-    basePath.match(/(?:t\.bilibili\.com|(?:m|www)\.bilibili\.com\/dynamic)\/(\d+)(?:\/|$)/i);
+    basePath.match(/^bilibili:\/\/(?:following\/detail|dynamic)\/(\d+)(?:\.html?|\/|$)/i) ??
+    basePath.match(/(?:t\.bilibili\.com|(?:m|www)\.bilibili\.com\/dynamic)\/(\d+)(?:\.html?|\/|$)/i);
   if (dynMatch !== null && dynMatch.length > 1) {
     const out: ParsedBiliLink = makeEmptyLink('dynamic', clean);
     out.dynamicId = dynMatch[1];
@@ -530,9 +595,11 @@ export function parseBiliLink(rawInput: string, depth: number = 0): ParsedBiliLi
   // 9. 短链（b23.tv / b22.top / acg.tv）交由调用方异步追踪重定向后再解析
   const shortMatch: RegExpMatchArray | null =
     clean.match(/https?:\/\/(?:b23\.tv|b22\.top|acg\.tv)\/[0-9A-Za-z._~-]+/i) ??
-    (isShortBiliHost(clean) ? clean.match(/(?:b23\.tv|b22\.top|acg\.tv)\/[0-9A-Za-z._~-]+/i) : null);
+    (isShortBiliHost(clean) ? clean.match(/(?:b23\.tv|b22\.top|acg\.tv)\/[0-9A-Za-z._~-]+/i) : null) ??
+    clean.match(/(?:^|[\s"'<>（(【\[，。；！？、：:])((?:b23\.tv|b22\.top|acg\.tv)\/[0-9A-Za-z._~-]+)/i);
   if (shortMatch !== null && shortMatch.length > 0) {
-    const urlStr: string = shortMatch[0].startsWith('http') ? shortMatch[0] : ('https://' + shortMatch[0]);
+    const rawShort: string = (shortMatch.length > 1 && shortMatch[1] !== undefined) ? shortMatch[1] : shortMatch[0];
+    const urlStr: string = /^https?:\/\//i.test(rawShort) ? rawShort : ('https://' + rawShort);
     const out: ParsedBiliLink = makeEmptyLink('shortlink', clean);
     out.shortUrl = urlStr;
     return out;
@@ -553,23 +620,37 @@ function looksLikeBiliLink(s: string): boolean {
     /BV1[0-9A-Za-z]{9}/.test(s);
 }
 
-function scanObjectForBiliUri(obj: Record<string, Object>, depth: number): string {
-  if (depth > 2) {
+function scanValueForBiliUri(val: Object | undefined, depth: number, requireParsed: boolean): string {
+  if (depth > 3 || val === undefined || val === null) {
     return '';
   }
-  const keys: string[] = Object.keys(obj);
-  for (let i = 0; i < keys.length; i++) {
-    const k: string = keys[i];
-    const v: Object | undefined = obj[k];
-    if (typeof v === 'string') {
-      const clean: string = v.trim();
-      if (clean !== '' && looksLikeBiliLink(clean)) {
-        return clean;
+  if (typeof val === 'string') {
+    const clean: string = val.trim();
+    if (clean === '') {
+      return '';
+    }
+    if (requireParsed) {
+      return parseBiliLink(clean) !== null ? clean : '';
+    }
+    return looksLikeBiliLink(clean) ? clean : '';
+  }
+  if (Array.isArray(val)) {
+    const arr: Array<Object> = val as Array<Object>;
+    for (let i = 0; i < arr.length; i++) {
+      const hit: string = scanValueForBiliUri(arr[i], depth + 1, requireParsed);
+      if (hit !== '') {
+        return hit;
       }
-    } else if (v !== undefined && v !== null && typeof v === 'object' && !Array.isArray(v)) {
-      const nested: string = scanObjectForBiliUri(v as Record<string, Object>, depth + 1);
-      if (nested !== '') {
-        return nested;
+    }
+    return '';
+  }
+  if (typeof val === 'object') {
+    const obj: Record<string, Object> = val as Record<string, Object>;
+    const keys: string[] = Object.keys(obj);
+    for (let i = 0; i < keys.length; i++) {
+      const hit: string = scanValueForBiliUri(obj[keys[i]], depth + 1, requireParsed);
+      if (hit !== '') {
+        return hit;
       }
     }
   }
@@ -577,14 +658,13 @@ function scanObjectForBiliUri(obj: Record<string, Object>, depth: number): strin
 }
 
 /**
- * 从鸿蒙 Want 中提取外部唤起链接（兼容 want.uri 与浏览器/三方可能写入的 want.parameters 字段）。
+ * 从鸿蒙 Want 中提取外部唤起链接：
+ * 优先返回可被 parseBiliLink 实际识别的 B 站链接（避免系统分享缩略图 file:// 或空框架 uri 抢占屏蔽 parameters 中的真实链接）。
  */
 export function extractIncomingUriFromWant(want: Want): string {
-  if (want.uri !== undefined && typeof want.uri === 'string' && want.uri.trim() !== '') {
-    return want.uri.trim();
-  }
-  if (want.parameters === undefined) {
-    return '';
+  const rawWantUri: string = (want.uri !== undefined && typeof want.uri === 'string') ? want.uri.trim() : '';
+  if (rawWantUri !== '' && parseBiliLink(rawWantUri) !== null) {
+    return rawWantUri;
   }
   const paramKeys: string[] = [
     'uri',
@@ -596,28 +676,121 @@ export function extractIncomingUriFromWant(want: Want): string {
     'bili_url',
     'h5_url',
     'webUrl',
+    'schema',
+    'bili_ref',
+    'preUrl',
+    'preurl',
+    'android_schema',
+    'ios_schema',
+    'shareUrl',
+    'share_url',
+    'jump_url',
+    'jumpUrl',
+    'rawUrl',
+    'rawurl',
+    'content',
+    'text',
     'ohos.aafwk.param.uri',
     'ohos.ability.params.uri'
   ];
-  for (let i = 0; i < paramKeys.length; i++) {
-    const v: Object | undefined = want.parameters[paramKeys[i]];
-    if (typeof v === 'string' && v.trim() !== '') {
-      return v.trim();
+  let fallbackParamCandidate: string = '';
+  if (want.parameters !== undefined) {
+    for (let i = 0; i < paramKeys.length; i++) {
+      const v: Object | undefined = want.parameters[paramKeys[i]];
+      if (typeof v === 'string' && v.trim() !== '') {
+        const cleanV: string = v.trim();
+        if (parseBiliLink(cleanV) !== null) {
+          return cleanV;
+        }
+        if (fallbackParamCandidate === '' && looksLikeBiliLink(cleanV)) {
+          fallbackParamCandidate = cleanV;
+        }
+      }
+    }
+    const parsedScan: string = scanValueForBiliUri(want.parameters, 0, true);
+    if (parsedScan !== '') {
+      return parsedScan;
+    }
+    const bvidParam: Object | undefined = want.parameters['bvid'];
+    if (typeof bvidParam === 'string' && bvidParam.trim() !== '') {
+      return 'https://www.bilibili.com/video/' + bvidParam.trim();
+    }
+    const aidParam: Object | undefined = want.parameters['aid'] ?? want.parameters['avid'];
+    if ((typeof aidParam === 'string' || typeof aidParam === 'number') && String(aidParam).trim() !== '') {
+      const aidClean: string = String(aidParam).trim().replace(/^av/i, '');
+      if (/^\d+$/.test(aidClean)) {
+        return 'bilibili://video/' + aidClean;
+      }
+    }
+    if (fallbackParamCandidate !== '') {
+      return fallbackParamCandidate;
+    }
+    const looseScan: string = scanValueForBiliUri(want.parameters, 0, false);
+    if (looseScan !== '') {
+      return looseScan;
     }
   }
-  const scanned: string = scanObjectForBiliUri(want.parameters, 0);
-  if (scanned !== '') {
-    return scanned;
+  return rawWantUri;
+}
+
+/** 从 ShareKit SharedRecord 列表（含 content/uri/title/description/extraData）中提取首个可识别的 B 站链接或分享文案 */
+export function extractBiliUriFromShareRecords(records: Array<ShareRecordLike>): string {
+  for (let i = 0; i < records.length; i++) {
+    const rec: ShareRecordLike = records[i];
+    const candidates: Array<string | undefined> = [rec.content, rec.uri, rec.title, rec.description];
+    for (let j = 0; j < candidates.length; j++) {
+      const c: string | undefined = candidates[j];
+      if (typeof c === 'string' && c.trim() !== '' && parseBiliLink(c) !== null) {
+        return c.trim();
+      }
+    }
+    if (rec.extraData !== undefined) {
+      const extraHit: string = scanValueForBiliUri(rec.extraData, 0, true);
+      if (extraHit !== '') {
+        return extraHit;
+      }
+    }
   }
-  const bvidParam: Object | undefined = want.parameters['bvid'];
-  if (typeof bvidParam === 'string' && bvidParam.trim() !== '') {
-    return 'https://www.bilibili.com/video/' + bvidParam.trim();
+  return '';
+}
+
+/** 当短链/中转页返回 200 HTML（无 Location 头）时，从 meta refresh / canonical / og:url 提取目标地址 */
+export function extractRedirectUrlFromHtml(html: string, baseUrl: string): string {
+  if (html.trim() === '') {
+    return '';
   }
-  const aidParam: Object | undefined = want.parameters['aid'] ?? want.parameters['avid'];
-  if ((typeof aidParam === 'string' || typeof aidParam === 'number') && String(aidParam).trim() !== '') {
-    const aidClean: string = String(aidParam).trim().replace(/^av/i, '');
-    if (/^\d+$/.test(aidClean)) {
-      return 'bilibili://video/' + aidClean;
+  const metaMatch: RegExpMatchArray | null =
+    html.match(/<meta[^>]+http-equiv\s*=\s*["']?refresh["']?[^>]+content\s*=\s*["'][^"']*url\s*=\s*([^"'\s>]+)/i) ??
+    html.match(/<meta[^>]+content\s*=\s*["'][^"']*url\s*=\s*([^"'\s>]+)[^>]+http-equiv\s*=\s*["']?refresh["']?/i);
+  if (metaMatch !== null && metaMatch.length > 1) {
+    const metaUrl: string = metaMatch[1].replace(/&amp;/gi, '&').trim();
+    if (metaUrl !== '') {
+      if (metaUrl.startsWith('//')) {
+        return 'https:' + metaUrl;
+      }
+      if (metaUrl.startsWith('/')) {
+        const originMatch: RegExpMatchArray | null = baseUrl.match(/^(https?:\/\/[^/?#]+)/i);
+        return (originMatch !== null && originMatch.length > 1) ? (originMatch[1] + metaUrl) : metaUrl;
+      }
+      return metaUrl;
+    }
+  }
+  const canonicalMatch: RegExpMatchArray | null =
+    html.match(/<link[^>]+rel\s*=\s*["']canonical["'][^>]+href\s*=\s*["']([^"']+)["']/i) ??
+    html.match(/<link[^>]+href\s*=\s*["']([^"']+)["'][^>]+rel\s*=\s*["']canonical["']/i);
+  if (canonicalMatch !== null && canonicalMatch.length > 1) {
+    const canUrl: string = canonicalMatch[1].replace(/&amp;/gi, '&').trim();
+    if (canUrl !== '' && parseBiliLink(canUrl) !== null) {
+      return canUrl.startsWith('//') ? ('https:' + canUrl) : canUrl;
+    }
+  }
+  const ogUrlMatch: RegExpMatchArray | null =
+    html.match(/<meta[^>]+property\s*=\s*["']og:url["'][^>]+content\s*=\s*["']([^"']+)["']/i) ??
+    html.match(/<meta[^>]+content\s*=\s*["']([^"']+)["'][^>]+property\s*=\s*["']og:url["']/i);
+  if (ogUrlMatch !== null && ogUrlMatch.length > 1) {
+    const ogUrl: string = ogUrlMatch[1].replace(/&amp;/gi, '&').trim();
+    if (ogUrl !== '' && parseBiliLink(ogUrl) !== null) {
+      return ogUrl.startsWith('//') ? ('https:' + ogUrl) : ogUrl;
     }
   }
   return '';

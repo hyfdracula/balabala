@@ -47,10 +47,15 @@ import {
 } from '../entry/src/main/ets/core/cast/BiliCastProtocol.ets';
 
 import {
+  appendBytesField,
+  appendIntField,
+  appendStringField,
+  appendVarintField,
   BILI_GRPC_BASE,
   BILI_GRPC_REPLY_DETAIL_LIST,
   BILI_GRPC_REPLY_DIALOG_LIST,
   BILI_GRPC_REPLY_MAIN_LIST,
+  buildAppGrpcHeaders,
   buildGrpcTraceId,
   buildReplyGrpcHeaders,
   decodeBase64Pure,
@@ -66,10 +71,36 @@ import {
   encodeUtf8Pure,
   frameGrpcPayload,
   gunzipPure,
+  readLengthDelimited,
+  readVarint,
   replyCursorChannelTag,
   shouldUseGuestReplyGrpc,
   unframeGrpcPayload
 } from '../entry/src/main/ets/core/api/BiliReplyGrpcCodec.ets';
+
+import {
+  BILI_GRPC_IM_SEND_MSG,
+  BILI_GRPC_IM_SHARE_LIST,
+  BILI_IM_GRPC_FALLBACK_BASE,
+  BILI_IM_GRPC_PRIMARY_BASE,
+  buildWhisperVideoCardContent,
+  decodeImSendMsgReply,
+  decodeImShareListReply,
+  encodeImSendMsgReq,
+  encodeImShareListReq,
+  formatImSendErrorMessage,
+  generateImDevId,
+  IM_MSG_TYPE_RECALL,
+  IM_MSG_TYPE_SHARE_V2,
+  IM_MSG_TYPE_TEXT,
+  IM_SHARE_SOURCE_BANGUMI_EP,
+  IM_SHARE_SOURCE_VIDEO,
+  isImAuthFailureCode,
+  isImBusinessRejectCode,
+  isShareableWhisperSession,
+  mergeWhisperShareContacts,
+  normalizeShareThumbUrl
+} from '../entry/src/main/ets/core/api/BiliImGrpcCodec.ets';
 
 import {
   BigImageSizeCache,
@@ -78,7 +109,24 @@ import {
   shouldApplyBigImageThumbSize,
   shouldRetargetHeroImageBox
 } from '../entry/src/main/ets/common/BigImageSizeRules.ets';
-import { extractIncomingUriFromWant, isShortLinkHostUrl, parseBiliLink } from '../entry/src/main/ets/common/BiliLinkParser.ets';
+import {
+  extractBiliUriFromShareRecords,
+  extractIncomingUriFromWant,
+  extractRedirectUrlFromHtml,
+  isShortLinkHostUrl,
+  parseBiliLink
+} from '../entry/src/main/ets/common/BiliLinkParser.ets';
+import {
+  EMPTY_WATCH_PROGRESS_DISPLAY,
+  WatchProgressMemoryIndex,
+  countWatchedDisplays,
+  formatSeasonWatchedHeader,
+  formatWatchProgressPercentWidth,
+  isWatchProgressCompleted,
+  mergeWatchProgressRecords,
+  normalizeWatchBvid,
+  resolveWatchProgressDisplay
+} from '../entry/src/main/ets/core/storage/WatchProgressHelper.ets';
 import {
   DOCK_ACTIVE_BG_DEFAULT,
   DOCK_ALIGN_DEFAULT,
@@ -1006,7 +1054,111 @@ describe('2. BiliLinkParser & module.json5 deep-link invariants', () => {
     assert.equal(bgm.epId, 123456);
   });
 
-  it('guards module.json5 bundle/UIMaterial/skills invariants (no leading slash in pathStartWith)', () => {
+  it('parses WeChat/QQ bridge links (d.bilibili.com, bili_ref, preUrl, android_schema, .html, multi-URL rich text, bare b23.tv) and ShareKit records (#354)', () => {
+    const bvid = avToBv(170001);
+
+    // 1. WeChat/QQ HarmonyOS H5 fallback bridge d.bilibili.com/download_app.html
+    const dBili = parseBiliLink(
+      'https://d.bilibili.com/download_app.html?download_url=store%3A%2F%2Fappgallery.huawei.com%2Fapp%2Fdetail%3Fid%3Dyylx.danmaku.bili&schema=bilibili%3A%2F%2Fvideo%2F170001%3Fp%3D2&bili_ref=bilibili%3A%2F%2Fvideo%2F170001%3Fp%3D2'
+    );
+    assert.ok(dBili);
+    assert.equal(dBili.kind, 'video');
+    assert.equal(dBili.aid, 170001);
+    assert.equal(dBili.bvid, bvid);
+    assert.equal(dBili.pageIndex, 2);
+
+    // 2. d.bilibili.com with preUrl only (no schema)
+    const preUrlLink = parseBiliLink(
+      `https://d.bilibili.com/download_app.html?preUrl=${encodeURIComponent(`https://www.bilibili.com/video/av170001.html?t=15`)}`
+    );
+    assert.ok(preUrlLink);
+    assert.equal(preUrlLink.kind, 'video');
+    assert.equal(preUrlLink.aid, 170001);
+    assert.equal(preUrlLink.startMs, 15000);
+
+    // 3. QQ/WeChat YingYongBao wrapper with android_schema
+    const yyb = parseBiliLink(
+      'https://a.app.qq.com/o/simple.jsp?pkgname=tv.danmaku.bili&ckey=CK1385399615180&android_schema=bilibili%3A%2F%2Fvideo%2F170001'
+    );
+    assert.ok(yyb);
+    assert.equal(yyb.kind, 'video');
+    assert.equal(yyb.aid, 170001);
+
+    // 4. Bilibili H5 .html suffix URLs (av/ep/ss/cv)
+    const avHtml = parseBiliLink('https://m.bilibili.com/video/av170001.html?share_source=weixin');
+    assert.ok(avHtml);
+    assert.equal(avHtml.kind, 'video');
+    assert.equal(avHtml.bvid, bvid);
+
+    const epHtml = parseBiliLink('https://m.bilibili.com/bangumi/play/ep123456.html');
+    assert.ok(epHtml);
+    assert.equal(epHtml.kind, 'bangumi');
+    assert.equal(epHtml.epId, 123456);
+
+    const cvHtml = parseBiliLink('https://www.bilibili.com/read/cv98765.html');
+    assert.ok(cvHtml);
+    assert.equal(cvHtml.kind, 'article');
+    assert.equal(cvHtml.articleId, '98765');
+
+    // 5. tab3 nested mall.bilibili.com redirect wrapper
+    const tab3Inner = encodeURIComponent('bilibili://video/170001');
+    const tab3Outer = encodeURIComponent(`https://mall.bilibili.com/page-redirect/tab3-video-detail.html?url=${tab3Inner}`);
+    const tab3 = parseBiliLink(`bilibili://mall/web?msource=h5&url=${tab3Outer}`);
+    assert.ok(tab3);
+    assert.equal(tab3.kind, 'video');
+    assert.equal(tab3.aid, 170001);
+
+    // 6. Multi-URL WeChat/QQ rich text (non-Bili image URL before b23.tv) & bare shortlink
+    const multiUrl = parseBiliLink('封面 https://i0.hdslb.com/bfs/archive/abc.jpg 分享链接 https://b23.tv/WeChat99 快来看看');
+    assert.ok(multiUrl);
+    assert.equal(multiUrl.kind, 'shortlink');
+    assert.equal(multiUrl.shortUrl, 'https://b23.tv/WeChat99');
+
+    const leadingNonBiliUrl = parseBiliLink('https://res.wx.qq.com/icon.png https://www.bilibili.com/video/' + bvid);
+    assert.ok(leadingNonBiliUrl);
+    assert.equal(leadingNonBiliUrl.kind, 'video');
+    assert.equal(leadingNonBiliUrl.bvid, bvid);
+
+    const bareShort = parseBiliLink('【推荐视频】 b23.tv/Bare777 很好看');
+    assert.ok(bareShort);
+    assert.equal(bareShort.kind, 'shortlink');
+    assert.equal(bareShort.shortUrl, 'https://b23.tv/Bare777');
+
+    // 7. medialist / list / festival video links
+    const medialist = parseBiliLink('https://www.bilibili.com/medialist/play/ml12345?business=space&oid=170001&otype=2');
+    assert.ok(medialist);
+    assert.equal(medialist.kind, 'video');
+    assert.equal(medialist.aid, 170001);
+
+    // 8. extractIncomingUriFromWant must NOT let non-Bili want.uri shadow valid parameters (or arrays)
+    const fromThumbAndParam = extractIncomingUriFromWant({
+      action: 'ohos.want.action.sendData',
+      uri: 'file://media/thumb.jpg',
+      parameters: {
+        stream: ['file://media/thumb.jpg', 'https://b23.tv/FromShareArr']
+      }
+    } as any);
+    assert.equal(fromThumbAndParam, 'https://b23.tv/FromShareArr');
+
+    // 9. ShareKit SharedRecord extraction including extraData
+    const fromRecords = extractBiliUriFromShareRecords([
+      { content: '普通标题', uri: 'file://thumb.png', extraData: { jump: 'https://d.bilibili.com/download_app.html?bili_ref=bilibili%3A%2F%2Fvideo%2F170001' } }
+    ]);
+    assert.ok(fromRecords.includes('d.bilibili.com'));
+    assert.equal(parseBiliLink(fromRecords)?.aid, 170001);
+
+    // 10. HTML redirect fallback (meta refresh & canonical)
+    assert.equal(
+      extractRedirectUrlFromHtml('<meta http-equiv="refresh" content="0;url=https://www.bilibili.com/video/' + bvid + '">', 'https://b23.tv/x'),
+      'https://www.bilibili.com/video/' + bvid
+    );
+    assert.equal(
+      extractRedirectUrlFromHtml('<link rel="canonical" href="https://m.bilibili.com/video/' + bvid + '">', 'https://b23.tv/x'),
+      'https://m.bilibili.com/video/' + bvid
+    );
+  });
+
+  it('guards module.json5 bundle/UIMaterial/skills invariants (zero leading/trailing slash in pathStartWith, WeChat/QQ hosts, sendData fallback)', () => {
     const appJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'AppScope', 'app.json5'), 'utf-8'));
     assert.equal(appJson.app.bundleName, 'com.balabala.app');
 
@@ -1016,9 +1168,15 @@ describe('2. BiliLinkParser & module.json5 deep-link invariants', () => {
     const uiMat = metas.find((m: any) => m.name === 'ohos.arkui.UIMaterial.state');
     assert.ok(uiMat && uiMat.value === 'enable', 'module.json5 must keep ohos.arkui.UIMaterial.state=enable');
 
+    const allUris: any[] = [];
+    let sendSkill: any = null;
     for (const ab of modJson.module.abilities ?? []) {
       for (const sk of ab.skills ?? []) {
+        if ((sk.actions ?? []).includes('ohos.want.action.sendData')) {
+          sendSkill = sk;
+        }
         for (const u of sk.uris ?? []) {
+          allUris.push(u);
           for (const field of ['path', 'pathStartWith', 'pathRegex']) {
             if (typeof u[field] === 'string' && u[field].length > 0) {
               assert.equal(
@@ -1026,11 +1184,44 @@ describe('2. BiliLinkParser & module.json5 deep-link invariants', () => {
                 false,
                 `module.json5 skills uri ${field}="${u[field]}" must NOT start with leading '/'`
               );
+              assert.equal(
+                u[field].endsWith('/'),
+                false,
+                `module.json5 skills uri ${field}="${u[field]}" must NOT end with trailing '/'`
+              );
             }
           }
         }
       }
     }
+
+    // Critical WeChat/QQ Bilibili wake-up & share domains must be registered
+    assert.ok(allUris.some((u: any) => u.scheme === 'bilibili'), 'must register bilibili:// scheme');
+    assert.ok(allUris.some((u: any) => u.scheme === 'https' && u.host === 'd.bilibili.com'), 'must register https://d.bilibili.com wake-up bridge');
+    assert.ok(allUris.some((u: any) => u.scheme === 'https' && u.host === 'b23.tv'), 'must register https://b23.tv');
+    assert.ok(allUris.some((u: any) => u.scheme === 'https' && u.host === 'm.bilibili.com' && u.pathStartWith === 's/video'), 'must register m.bilibili.com/s/video');
+    assert.ok(allUris.some((u: any) => u.scheme === 'https' && u.host === 'www.bilibili.com' && u.pathStartWith === 'list'), 'must register www.bilibili.com/list');
+    assert.ok(allUris.some((u: any) => u.scheme === 'https' && u.host === 'mall.bilibili.com' && u.pathStartWith === 'page-redirect/tab3-'), 'must register mall.bilibili.com tab3 redirect');
+
+    assert.ok(sendSkill, 'must keep ohos.want.action.sendData skill');
+    const sendUtds = (sendSkill.uris ?? []).map((u: any) => u.utd);
+    for (const reqUtd of ['general.hyperlink', 'general.plain-text', 'general.text', 'general.html']) {
+      assert.ok(sendUtds.includes(reqUtd), `sendData must declare UTD ${reqUtd}`);
+    }
+    for (const su of sendSkill.uris ?? []) {
+      assert.ok((su.maxFileSupported ?? 0) >= 5, `sendData ${su.utd} maxFileSupported must allow multi-record shares`);
+    }
+
+    // Contract check: EntryAbility, SearchPage, BiliLinkNavigator, MessagesPage sibling unification
+    const entryAbilitySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry', 'src', 'main', 'ets', 'entryability', 'EntryAbility.ets'), 'utf-8');
+    assert.ok(entryAbilitySrc.includes('const handled: boolean = this.processIncomingUri'), 'EntryAbility must check processIncomingUri return value before returning');
+    assert.ok(entryAbilitySrc.includes('extractBiliUriFromShareRecords'), 'EntryAbility must use extractBiliUriFromShareRecords for ShareKit records');
+    const searchSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry', 'src', 'main', 'ets', 'feature', 'search', 'SearchPage.ets'), 'utf-8');
+    assert.ok(searchSrc.includes('parseBiliLink(clean)'), 'SearchPage sibling entry point must unify with parseBiliLink');
+    const navSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry', 'src', 'main', 'ets', 'common', 'BiliLinkNavigator.ets'), 'utf-8');
+    assert.ok(navSrc.includes('chainedResolved'), 'BiliLinkNavigator must support chained shortlink resolution');
+    const msgSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry', 'src', 'main', 'ets', 'feature', 'mine', 'MessagesPage.ets'), 'utf-8');
+    assert.ok(msgSrc.includes('isShortLinkHostUrl(rawUri)'), 'MessagesPage must unify shortlink detection via isShortLinkHostUrl');
   });
 });
 
@@ -13689,5 +13880,524 @@ describe('Suite 78: Bottom Dock Active Mask Toggle, Multi-Surface Consistency & 
     assert.ok(matchSettingsSearchRank(item, '底部导航栏 遮罩', false, false) > 0);
     assert.ok(matchSettingsSearchRank(item, '粉色底色', false, false) > 0);
     assert.ok(matchSettingsSearchRank(item, '底栏选中底色', false, false) > 0);
+  });
+});
+
+// Suite 79: Private Message Video Card Forwarding via App IM gRPC (#349)
+describe('Suite 79: Private Message Video Card Forwarding via App IM gRPC (#349)', () => {
+  it('builds authenticated App gRPC headers with identify_v1 & Metadata.access_key while keeping reply headers guest-only', () => {
+    const buvid = 'XY1234567890ABCDEF1234567890ABCDEF123';
+    const ak = 'mock_access_key_349_abcdef';
+    const authHdrs = buildAppGrpcHeaders(buvid, ak, 123456, 'MOCK_AURORA_EID');
+    assert.equal(authHdrs['content-type'], 'application/grpc');
+    assert.equal(authHdrs['authorization'], 'identify_v1 ' + ak);
+    assert.equal(authHdrs['buvid'], buvid);
+    assert.equal(authHdrs['x-bili-mid'], '123456');
+    assert.equal(authHdrs['x-bili-aurora-eid'], 'MOCK_AURORA_EID');
+    const metaBytes = decodeBase64Pure(authHdrs['x-bili-metadata-bin']);
+    // Field 1 (wire type 2 => tag 0x0a) must be access_key, Field 2 must be 'android' (matching 783bbb7264451d82)
+    assert.equal(metaBytes[0], (1 << 3) | 2);
+    const sl = readLengthDelimited(metaBytes, 1, metaBytes.byteLength);
+    assert.equal(sl.ok, true);
+    assert.equal(decodeUtf8Pure(metaBytes, sl.start, sl.end), ak);
+    assert.equal(metaBytes[sl.nextPos], (2 << 3) | 2);
+    const slMobi = readLengthDelimited(metaBytes, sl.nextPos + 1, metaBytes.byteLength);
+    assert.equal(slMobi.ok, true);
+    assert.equal(decodeUtf8Pure(metaBytes, slMobi.start, slMobi.end), 'android');
+    // Device header field 1 (app_id) must be 1 (Android Pink, never 5 / android_hd which triggers -663)
+    const devBytes = decodeBase64Pure(authHdrs['x-bili-device-bin']);
+    assert.equal(devBytes[0], (1 << 3) | 0);
+    const devAppId = readVarint(devBytes, 1, devBytes.byteLength);
+    assert.equal(devAppId.ok, true);
+    assert.equal(devAppId.val, 1n);
+
+    // Guest reply headers remain strictly unauthenticated (android_hd)
+    const guestHdrs = buildReplyGrpcHeaders(buvid);
+    assert.equal(guestHdrs['authorization'], undefined);
+    const guestMeta = decodeBase64Pure(guestHdrs['x-bili-metadata-bin']);
+    assert.equal(guestMeta[0], (2 << 3) | 2);
+  });
+
+  it('encodes ReqSendMsg / decodes 64-bit RspSendMsg and round-trips ReqShareList / RspShareList', () => {
+    assert.equal(BILI_GRPC_IM_SEND_MSG, '/bilibili.im.interface.v1.ImInterface/SendMsg');
+    assert.equal(BILI_GRPC_IM_SHARE_LIST, '/bilibili.im.interface.v1.ImInterface/ShareList');
+    assert.equal(BILI_IM_GRPC_PRIMARY_BASE, 'https://app.bilibili.com');
+    assert.equal(BILI_IM_GRPC_FALLBACK_BASE, 'https://grpc.biliapi.net');
+
+    const devId = generateImDevId();
+    assert.match(devId, /^[0-9A-F]{8}-[0-9A-F]{4}-4[0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}$/);
+
+    const contentStr = '{"id":170001,"source":5,"title":"Test"}';
+    const encoded = encodeImSendMsgReq({
+      senderUid: 10086,
+      receiverId: 20099,
+      receiverType: 1,
+      msgType: IM_MSG_TYPE_SHARE_V2,
+      content: contentStr,
+      timestampSec: 1734000000,
+      devId: devId,
+      newFaceVersion: 1
+    });
+    assert.ok(encoded !== null && encoded.byteLength > 20);
+    let pos = 0;
+    let foundMsgBytes: Uint8Array | null = null;
+    let foundDevId = '';
+    while (pos < encoded!.byteLength) {
+      const tag = readVarint(encoded!, pos, encoded!.byteLength);
+      assert.equal(tag.ok, true);
+      pos = tag.nextPos;
+      const fnum = Number(tag.val >> 3n);
+      const wire = Number(tag.val & 7n);
+      assert.equal(wire, 2);
+      const sl = readLengthDelimited(encoded!, pos, encoded!.byteLength);
+      assert.equal(sl.ok, true);
+      if (fnum === 1) {
+        foundMsgBytes = encoded!.subarray(sl.start, sl.end);
+      } else if (fnum === 5) {
+        foundDevId = decodeUtf8Pure(encoded!, sl.start, sl.end);
+      }
+      pos = sl.nextPos;
+    }
+    assert.equal(foundDevId, devId);
+    assert.ok(foundMsgBytes !== null);
+    const msgFields: Record<number, string> = {};
+    let mp = 0;
+    while (mp < foundMsgBytes!.byteLength) {
+      const tag = readVarint(foundMsgBytes!, mp, foundMsgBytes!.byteLength);
+      mp = tag.nextPos;
+      const fnum = Number(tag.val >> 3n);
+      const wire = Number(tag.val & 7n);
+      if (wire === 0) {
+        const v = readVarint(foundMsgBytes!, mp, foundMsgBytes!.byteLength);
+        msgFields[fnum] = v.val.toString();
+        mp = v.nextPos;
+      } else {
+        const sl = readLengthDelimited(foundMsgBytes!, mp, foundMsgBytes!.byteLength);
+        msgFields[fnum] = decodeUtf8Pure(foundMsgBytes!, sl.start, sl.end);
+        mp = sl.nextPos;
+      }
+    }
+    assert.equal(msgFields[1], '10086');
+    assert.equal(msgFields[2], '1');
+    assert.equal(msgFields[3], '20099');
+    assert.equal(msgFields[5], String(IM_MSG_TYPE_SHARE_V2));
+    assert.equal(msgFields[6], contentStr);
+    assert.equal(msgFields[8], '1734000000');
+    assert.equal(msgFields[16], '1');
+
+    // Reject invalid params
+    assert.equal(encodeImSendMsgReq({
+      senderUid: 0, receiverId: 20099, msgType: 7, content: '{}', timestampSec: 1, devId
+    }), null);
+    assert.equal(encodeImSendMsgReq({
+      senderUid: 10086, receiverId: 20099, msgType: 7, content: '', timestampSec: 1, devId
+    }), null);
+
+    // Decode RspSendMsg with 64-bit msg_key (> Number.MAX_SAFE_INTEGER)
+    const rspOut: number[] = [];
+    appendVarintField(rspOut, 1, 7456789012345678901n);
+    appendStringField(rspOut, 3, contentStr);
+    appendVarintField(rspOut, 6, 987654321012345678n);
+    const decodedRsp = decodeImSendMsgReply(new Uint8Array(rspOut));
+    assert.equal(decodedRsp.msgKey, '7456789012345678901');
+    assert.equal(decodedRsp.msgContent, contentStr);
+    assert.equal(decodedRsp.seqno, '987654321012345678');
+
+    // Encode ReqShareList & decode RspShareList
+    const shareReq = encodeImShareListReq(12);
+    assert.ok(shareReq.byteLength >= 2);
+    const item1: number[] = [];
+    appendVarintField(item1, 1, 424242n);
+    appendStringField(item1, 2, 'FriendA');
+    appendStringField(item1, 3, 'http://i0.hdslb.com/bfs/face/a.jpg');
+    appendIntField(item1, 4, 0);
+    const rspShareOut: number[] = [];
+    appendBytesField(rspShareOut, 1, new Uint8Array(item1));
+    const shareItems = decodeImShareListReply(new Uint8Array(rspShareOut));
+    assert.equal(shareItems.length, 1);
+    assert.equal(shareItems[0].talkerId, 424242);
+    assert.equal(shareItems[0].talkerUname, 'FriendA');
+    assert.equal(shareItems[0].talkerIcon, 'http://i0.hdslb.com/bfs/face/a.jpg');
+  });
+
+  it('builds canonical msg_type=7 video & bangumi card payloads with bvToAv fallback and clean thumb URL', () => {
+    assert.equal(
+      normalizeShareThumbUrl('http://i0.hdslb.com/bfs/archive/abc.jpg@640w_400h_1c.webp'),
+      'https://i0.hdslb.com/bfs/archive/abc.jpg'
+    );
+    assert.equal(
+      normalizeShareThumbUrl('//i1.hdslb.com/bfs/archive/def.png@480w.webp'),
+      'https://i1.hdslb.com/bfs/archive/def.png'
+    );
+
+    const ugc = buildWhisperVideoCardContent({
+      aid: 0,
+      bvid: 'BV17x411w7KC',
+      title: 'Test UGC Video',
+      cover: 'http://i2.hdslb.com/bfs/archive/sample.jpg@640w.webp',
+      ownerName: 'UPMaster',
+      ownerMid: 88888,
+      isBangumi: false,
+      epId: 0
+    });
+    assert.equal(ugc.ok, true);
+    assert.equal(ugc.cardId, 170001);
+    assert.equal(ugc.source, IM_SHARE_SOURCE_VIDEO);
+    const ugcObj = JSON.parse(ugc.contentJson) as Record<string, Object>;
+    assert.equal(ugcObj['id'], 170001);
+    assert.equal(ugcObj['source'], 5);
+    assert.equal(ugcObj['bvid'], 'BV17x411w7KC');
+    assert.equal(ugcObj['thumb'], 'https://i2.hdslb.com/bfs/archive/sample.jpg');
+    assert.equal(ugcObj['author'], 'UPMaster');
+    assert.equal(ugcObj['author_id'], '88888');
+    assert.equal(ugcObj['url'], 'https://www.bilibili.com/video/BV17x411w7KC');
+
+    const pgc = buildWhisperVideoCardContent({
+      aid: 170001,
+      bvid: 'BV17x411w7KC',
+      title: 'Bangumi Ep 1',
+      cover: 'https://i0.hdslb.com/bfs/bangumi/ep1.jpg@480w.webp',
+      ownerName: '',
+      ownerMid: 0,
+      isBangumi: true,
+      epId: 780019
+    });
+    assert.equal(pgc.ok, true);
+    assert.equal(pgc.cardId, 780019);
+    assert.equal(pgc.source, IM_SHARE_SOURCE_BANGUMI_EP);
+    const pgcObj = JSON.parse(pgc.contentJson) as Record<string, Object>;
+    assert.equal(pgcObj['id'], 780019);
+    assert.equal(pgcObj['source'], 16);
+    assert.equal(pgcObj['source_desc'], '番剧');
+    assert.equal(pgcObj['url'], 'https://www.bilibili.com/bangumi/play/ep780019');
+
+    const bad = buildWhisperVideoCardContent({
+      aid: 0, bvid: '', title: '', cover: '', ownerName: '', ownerMid: 0, isBangumi: false, epId: 0
+    });
+    assert.equal(bad.ok, false);
+    assert.ok(bad.errorMsg.length > 0);
+  });
+
+  it('filters system/official accounts out of share contacts and merges gRPC ShareList with human Web sessions', () => {
+    const sysAcc = {
+      talkerId: 844424930131966,
+      sessionType: 1,
+      uname: '社区中心',
+      face: 'https://i0.hdslb.com/bfs/face/sys.jpg',
+      lastMsg: '通知',
+      lastTimeSec: 1000,
+      unreadCount: 0,
+      isSystemAccount: true
+    };
+    const helperAcc = {
+      talkerId: 37090048,
+      sessionType: 1,
+      uname: 'UP主小助手',
+      face: '',
+      lastMsg: '通知',
+      lastTimeSec: 999,
+      unreadCount: 0,
+      systemMsgType: 7
+    };
+    const selfAcc = {
+      talkerId: 10001,
+      sessionType: 1,
+      uname: 'Me',
+      face: '',
+      lastMsg: '',
+      lastTimeSec: 998,
+      unreadCount: 0
+    };
+    const humanA = {
+      talkerId: 20002,
+      sessionType: 1,
+      uname: 'cnctem',
+      face: 'https://i0.hdslb.com/bfs/face/c.jpg@100w.webp',
+      lastMsg: 'hi',
+      lastTimeSec: 900,
+      unreadCount: 0
+    };
+    const fanGroup = {
+      talkerId: 30003,
+      sessionType: 2,
+      uname: '粉丝群',
+      face: 'https://i0.hdslb.com/bfs/face/g.jpg@100w.webp',
+      lastMsg: 'hello',
+      lastTimeSec: 800,
+      unreadCount: 0
+    };
+    assert.equal(isShareableWhisperSession(sysAcc, 10001), false);
+    assert.equal(isShareableWhisperSession(helperAcc, 10001), false);
+    assert.equal(isShareableWhisperSession(selfAcc, 10001), false);
+    assert.equal(isShareableWhisperSession(humanA, 10001), true);
+    assert.equal(isShareableWhisperSession(fanGroup, 10001), true);
+
+    const merged = mergeWhisperShareContacts(
+      [{ talkerId: 20002, talkerUname: 'cnctem', talkerIcon: '', officialType: 0 }],
+      [sysAcc, helperAcc, selfAcc, humanA, fanGroup],
+      10001,
+      12
+    );
+    assert.equal(merged.length, 2);
+    assert.equal(merged[0].talkerId, 20002);
+    assert.equal(merged[0].face, humanA.face);
+    assert.equal(merged[1].talkerId, 30003);
+    assert.equal(merged[1].sessionType, 2);
+  });
+
+  it('maps Bilibili IM error codes and enforces whole-repo wiring contracts including dynamic inline error banner (#349)', () => {
+    assert.equal(isImAuthFailureCode(-101, 2), true);
+    assert.equal(isImAuthFailureCode(-663, 2), true);
+    assert.equal(isImAuthFailureCode(0, 16), true);
+    assert.equal(isImAuthFailureCode(21047, 2), false);
+    assert.equal(isImBusinessRejectCode(21047), true);
+    assert.equal(isImBusinessRejectCode(25003), true);
+    assert.equal(isImBusinessRejectCode(21035), true);
+    assert.equal(isImBusinessRejectCode(-502), false);
+    assert.equal(formatImSendErrorMessage(21047), '对方主动回复或关注你前，最多发送 1 条消息');
+    assert.equal(formatImSendErrorMessage(25003), '因对方隐私设置，暂无法发送私信');
+    assert.equal(formatImSendErrorMessage(25005), '你已拉黑对方，请先移出黑名单后再发送');
+    assert.equal(formatImSendErrorMessage(21026), '不能给自己发送私信');
+    assert.equal(formatImSendErrorMessage(99999, '自定义中文提示'), '自定义中文提示');
+
+    const msgApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliMessageApi.ets'), 'utf8');
+    assert.equal(msgApiSrc.includes('sendImGrpcMessage'), true);
+    assert.equal(msgApiSrc.includes('IM_MSG_TYPE_SHARE_V2'), true);
+    assert.equal(msgApiSrc.includes("origin': 'https://message.bilibili.com'"), true);
+    assert.equal(msgApiSrc.includes('signWbiParams(wbiRawQuery)'), true);
+    assert.equal(msgApiSrc.includes("'msg[msg_type]': '7'"), false, 'Web send_msg must never be used for msg_type=7');
+
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    assert.equal(playerSrc.includes('BiliUserApi.fetchWhisperShareContacts(12)'), true);
+    assert.equal(playerSrc.includes('BiliUserApi.sendWhisperVideoCardDetailed('), true);
+    assert.equal(playerSrc.includes('this.shareErrorMsg = dynErr;'), true, 'Dynamic repost errors must also surface inline inside bindSheet');
+
+    const shareSheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerEpisodeShareSheets.ets'), 'utf8');
+    assert.equal(shareSheetSrc.includes("id('player_share_send_whisper_btn')"), true);
+    assert.equal(shareSheetSrc.includes("id('player_share_whisper_error_tip')"), true);
+    assert.equal(shareSheetSrc.includes('Scroll()'), true);
+
+    const chatSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/WhisperChatPage.ets'), 'utf8');
+    assert.equal(chatSrc.includes('sendWhisperMessageDetailed('), true);
+    assert.equal(chatSrc.includes('recallWhisperMessageDetailed('), true);
+  });
+});
+
+// Suite 80: Collection / Series Video List Watch Progress & Cross-Playback-Surface Sync (#441)
+describe('Suite 80: Collection / Series Video List Watch Progress & Cross-Playback-Surface Sync (#441)', () => {
+  it('normalizes BV prefixes without altering Base58 case and evaluates completion thresholds safely across short and long videos', () => {
+    assert.equal(normalizeWatchBvid('bv1AbCdEf123'), 'BV1AbCdEf123');
+    assert.equal(normalizeWatchBvid('  BV1XyZ9988  '), 'BV1XyZ9988');
+    assert.equal(normalizeWatchBvid(''), '');
+
+    // Cloud -1 or explicit completed always resolves as completed
+    assert.equal(isWatchProgressCompleted(-1, 300, false), true);
+    assert.equal(isWatchProgressCompleted(0, 0, true), true);
+
+    // Regular video (>= 30s): remaining <= 5s with >= 92% or ratio >= 98%
+    assert.equal(isWatchProgressCompleted(178, 183, false), true);
+    assert.equal(isWatchProgressCompleted(170, 183, false), false);
+    assert.equal(isWatchProgressCompleted(3550, 3600, false), true);
+
+    // Short video (< 30s): never misclassifies 6s/10s (60%) as completed
+    assert.equal(isWatchProgressCompleted(6, 10, false), false);
+    assert.equal(isWatchProgressCompleted(9.5, 10, false), true);
+    assert.equal(isWatchProgressCompleted(0, 180, false), false);
+  });
+
+  it('builds consistent cover bar ratios, labels, and season header summaries', () => {
+    const unwatched = resolveWatchProgressDisplay(0, 300, false);
+    assert.deepEqual(unwatched, EMPTY_WATCH_PROGRESS_DISPLAY);
+    assert.equal(formatWatchProgressPercentWidth(unwatched.barRatio), '0%');
+
+    const tiny = resolveWatchProgressDisplay(2, 3600, false);
+    assert.equal(tiny.hasProgress, true);
+    assert.equal(tiny.completed, false);
+    assert.ok(tiny.barRatio >= 0.06 && tiny.barRatio < 0.1);
+    assert.equal(tiny.percent, 1);
+    assert.equal(tiny.label, '已看 1%');
+    assert.equal(formatWatchProgressPercentWidth(tiny.barRatio), '6%');
+
+    const partial = resolveWatchProgressDisplay(150, 300, false);
+    assert.equal(partial.hasProgress, true);
+    assert.equal(partial.completed, false);
+    assert.equal(partial.percent, 50);
+    assert.equal(partial.label, '已看 50%');
+    assert.equal(formatWatchProgressPercentWidth(partial.barRatio), '50%');
+
+    const done = resolveWatchProgressDisplay(-1, 300, false);
+    assert.equal(done.hasProgress, true);
+    assert.equal(done.completed, true);
+    assert.equal(done.barRatio, 1);
+    assert.equal(done.percent, 100);
+    assert.equal(done.label, '已看完');
+    assert.equal(formatWatchProgressPercentWidth(done.barRatio), '100%');
+
+    const sum = countWatchedDisplays([unwatched, partial, done]);
+    assert.deepEqual(sum, { totalCount: 3, watchedCount: 2, completedCount: 1 });
+    assert.equal(formatSeasonWatchedHeader(3, 7, 0, 0), '当前播放第 4 / 7 集');
+    assert.equal(formatSeasonWatchedHeader(3, 7, 3, 1), '当前播放第 4 / 7 集 · 已看 3 集');
+    assert.equal(formatSeasonWatchedHeader(6, 7, 7, 7), '当前播放第 7 / 7 集 · 全部已看完');
+  });
+
+  it('merges live, local, cloud, and embedded progress by freshness without regressing completed or multi-device state', () => {
+    const cloudOnly = mergeWatchProgressRecords({
+      durationSec: 200,
+      cloud: { progressSec: 200, durationSec: 200, completed: true, updatedAtMs: 100000, source: 'cloud' }
+    });
+    assert.equal(cloudOnly.completed, true);
+    assert.equal(cloudOnly.label, '已看完');
+
+    const cloudNewer = mergeWatchProgressRecords({
+      durationSec: 200,
+      local: { progressSec: 40, durationSec: 200, completed: false, updatedAtMs: 100000, source: 'local' },
+      cloud: { progressSec: 160, durationSec: 200, completed: false, updatedAtMs: 200000, source: 'cloud' }
+    });
+    assert.equal(cloudNewer.percent, 80);
+
+    const sameSessionSkew = mergeWatchProgressRecords({
+      durationSec: 843,
+      local: { progressSec: 843, durationSec: 843, completed: true, updatedAtMs: 100000, source: 'local' },
+      cloud: { progressSec: 4, durationSec: 843, completed: false, updatedAtMs: 130000, source: 'cloud' }
+    });
+    assert.equal(sameSessionSkew.completed, true);
+    assert.equal(sameSessionSkew.label, '已看完');
+
+    const localNewer = mergeWatchProgressRecords({
+      durationSec: 200,
+      local: { progressSec: 50, durationSec: 200, completed: false, updatedAtMs: 300000, source: 'local' },
+      cloud: { progressSec: 200, durationSec: 200, completed: true, updatedAtMs: 200000, source: 'cloud' }
+    });
+    assert.equal(localNewer.completed, false);
+    assert.equal(localNewer.percent, 25);
+
+    const legacyVsCloud = mergeWatchProgressRecords({
+      durationSec: 200,
+      local: { progressSec: 30, durationSec: 200, completed: false, updatedAtMs: 0, source: 'local' },
+      cloud: { progressSec: 120, durationSec: 200, completed: false, updatedAtMs: 150000, source: 'cloud' }
+    });
+    assert.equal(legacyVsCloud.percent, 60);
+
+    const liveFresh = mergeWatchProgressRecords({
+      durationSec: 200,
+      live: { progressSec: 90, durationSec: 200, completed: false, updatedAtMs: 400000, source: 'live' },
+      local: { progressSec: 40, durationSec: 200, completed: false, updatedAtMs: 350000, source: 'local' }
+    });
+    assert.equal(liveFresh.percent, 45);
+
+    const liveBufferingZero = mergeWatchProgressRecords({
+      durationSec: 200,
+      live: { progressSec: 0, durationSec: 200, completed: false, updatedAtMs: 400000, source: 'live' },
+      cloud: { progressSec: 200, durationSec: 200, completed: true, updatedAtMs: 200000, source: 'cloud' }
+    });
+    assert.equal(liveBufferingZero.completed, true);
+  });
+
+  it('isolates WatchProgressMemoryIndex by account identity, guards strict multi-P cid, and supports early-stop sync', () => {
+    const idx = new WatchProgressMemoryIndex(120);
+    assert.equal(idx.shouldSyncCloud('u1', ['BV1aA', 'BV1bB'], 1000, 120000), true);
+
+    const changed1 = idx.ingestCloudItems('u1', [
+      { bvid: 'bv1aA', cid: 101, progressSec: 90, durationSec: 180, viewAtSec: 2000 },
+      { bvid: 'BV1bB', cid: 201, progressSec: -1, durationSec: 240, completed: true, viewAtSec: 1800 }
+    ]);
+    assert.equal(changed1, true);
+    assert.equal(idx.hasAllTargets('u1', ['BV1aA', 'BV1bB']), true);
+    idx.markCloudSyncDone('u1', 5000);
+    assert.equal(idx.shouldSyncCloud('u1', ['BV1aA', 'BV1bB'], 60000, 120000), false);
+    assert.equal(idx.shouldSyncCloud('u1', ['BV1aA', 'BV1cC'], 130000, 120000), true);
+
+    const olderChanged = idx.ingestCloudItems('u1', [
+      { bvid: 'BV1aA', cid: 101, progressSec: 10, durationSec: 180, viewAtSec: 1000 }
+    ]);
+    assert.equal(olderChanged, false);
+    assert.equal(idx.lookupCloud('u1', 'BV1aA', 101)?.progressSec, 90);
+
+    assert.equal(idx.lookupCloud('u1', 'BV1aA', 102, 0, true), null);
+    assert.equal(idx.lookupCloud('u1', 'BV1aA', 102, 0, false)?.progressSec, 90);
+
+    idx.updateLive('u1', 'BV1aA', 101, 120, 180, false, 6000);
+    assert.equal(idx.lookupLive('u1', 'BV1aA', 101)?.progressSec, 120);
+    idx.updateLive('u1', 'BV1bB', 201, 30, 240, false, 7000);
+    assert.equal(idx.lookupLive('u1', 'BV1aA', 101), null);
+    assert.equal(idx.lookupLive('u1', 'BV1bB', 201)?.progressSec, 30);
+
+    assert.equal(idx.removeEntry('u1', 'BV1bB'), true);
+    assert.equal(idx.lookupCloud('u1', 'BV1bB', 201), null);
+    assert.equal(idx.lookupLive('u1', 'BV1bB', 201), null);
+
+    assert.equal(idx.lookupCloud('u2', 'BV1aA', 101), null);
+    assert.equal(idx.size(), 0);
+  });
+
+  it('enforces whole-repo watch-progress wiring across player, Story, InAppPip, AudioPlayer, WatchLater, UP space, and cross-ticket fusion (#441 × #349 × #354)', () => {
+    const keysSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/StorageKeys.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const httpSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/net/BiliHttp.ets'), 'utf8');
+    const favApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliFavoriteApi.ets'), 'utf8');
+    const barSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/WatchProgressBar.ets'), 'utf8');
+    const epSheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerEpisodeShareSheets.ets'), 'utf8');
+    const introSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerIntroTab.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const cardSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/VideoCardView.ets'), 'utf8');
+    const upSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/up/UpSpacePage.ets'), 'utf8');
+    const favDetailSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/FavDetailPage.ets'), 'utf8');
+    const wlSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/WatchLaterPage.ets'), 'utf8');
+    const histSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/HistoryPage.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const pipSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/InAppPip.ets'), 'utf8');
+    const audioSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AudioPlayerManager.ets'), 'utf8');
+
+    assert.equal(keysSrc.includes("WATCH_PROGRESS_REV: string = 'watchProgressRev'"), true);
+    assert.equal(prefsSrc.includes('static loadProgressRecord('), true);
+    assert.equal(prefsSrc.includes('static deleteProgressEntry('), true);
+    assert.equal(prefsSrc.includes('static clearProgressMap('), true);
+    assert.equal(prefsSrc.includes('PrefsStore.bumpWatchProgressRev()'), true);
+    // Cross-ticket BiliHttp fusion (#354 + #441)
+    assert.equal(httpSrc.includes('sharedWatchProgressIndex.clearAll()'), true);
+    assert.equal(httpSrc.includes('extractRedirectUrlFromHtml(htmlBody, curUrl)'), true);
+    assert.equal(favApiSrc.includes('sharedWatchProgressIndex.ingestCloudItems('), true);
+    // Zero stray dead wlProgressIngest in fetchBangumiFollowsPage
+    const wlDeclMatches = favApiSrc.match(/const wlProgressIngest:/g) ?? [];
+    assert.equal(wlDeclMatches.length, 1, 'wlProgressIngest must only exist inside fetchWatchLaterWithCount');
+
+    assert.equal(barSrc.includes('export struct CoverWatchProgressOverlay'), true);
+    assert.equal(barSrc.includes('export struct WatchProgressInlineTag'), true);
+    assert.equal(barSrc.includes('StorageKeys.WATCH_PROGRESS_REV'), true);
+
+    assert.equal(epSheetSrc.includes('CoverWatchProgressOverlay('), true);
+    assert.equal(epSheetSrc.includes('WatchProgressInlineTag('), true);
+    assert.equal(epSheetSrc.includes("'player_episode_sheet_progress_summary'"), true);
+    assert.equal(epSheetSrc.includes("'player_episode_progress_bar_'"), true);
+    assert.equal(epSheetSrc.includes("'player_episode_progress_tag_'"), true);
+
+    assert.equal(introSrc.includes('CoverWatchProgressOverlay('), true);
+    assert.equal(introSrc.includes('WatchProgressInlineTag('), true);
+    assert.equal(introSrc.includes("'player_intro_season_prog_'"), true);
+
+    assert.equal(playerSrc.includes('this.recordCompletedProgressNow()'), true);
+    assert.equal(playerSrc.includes('WatchProgressSync.ensureCloudSyncedForEpisodes('), true);
+    assert.equal(playerSrc.includes('WatchProgressSync.updateLiveProgress('), true);
+    assert.equal(playerSrc.includes('WatchProgressSync.ingestSingleCloudProgress('), true);
+    assert.equal(playerSrc.includes('WatchProgressSync.clearLiveProgress()'), true);
+
+    assert.equal(cardSrc.includes('@Prop showWatchProgress: boolean = false'), true);
+    assert.equal(cardSrc.includes("params['showWatchProgress']"), true);
+    assert.equal(cardSrc.includes('CoverWatchProgressOverlay('), true);
+    assert.equal(upSrc.includes('showWatchProgress: attachPlaylist'), true);
+    assert.equal(upSrc.includes('WatchProgressSync.ensureCloudSyncedForCards('), true);
+    assert.equal(favDetailSrc.includes('showWatchProgress: this.isSubscribedSeason()'), true);
+    assert.equal(favDetailSrc.includes('WatchProgressSync.ensureCloudSyncedForCards('), true);
+    assert.equal(wlSrc.includes('showWatchProgress: true'), true);
+    assert.equal(histSrc.includes('WatchProgressSync.onHistoryItemDeleted('), true);
+    assert.equal(histSrc.includes('WatchProgressSync.onHistoryCleared()'), true);
+    assert.equal(storySrc.includes('WatchProgressSync.recordLocalProgress('), true);
+    assert.equal(storySrc.includes('this.handedOffToDetailItemId'), true);
+
+    // Cross-playback-surface unification (InAppPip & AudioPlayerManager)
+    assert.equal(pipSrc.includes('this.recordCompletedProgress(this.payload)'), true);
+    assert.equal(pipSrc.includes('WatchProgressSync.recordLocalProgress('), true);
+    assert.equal(audioSrc.includes('WatchProgressSync.recordLocalProgress('), true);
+    assert.equal(audioSrc.includes('BiliVideoApi.reportHeartbeat(finishedTrack.bvid, finishedTrack.cid, -1, doneDurSec)'), true);
   });
 });
