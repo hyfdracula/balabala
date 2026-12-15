@@ -2,6 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { fileIo, fileUri } from '@kit.CoreFileKit';
 import { AppCtx } from '../../common/AppCtx';
 import { DiagLog } from '../../common/DiagLog';
+import { FollowedUpLabel } from '../../common/FollowedUpLabel';
 import { Motion } from '../../common/Motion';
 import { VideoCardItem } from '../../common/Types';
 import { BiliFeedApi, FeedResult } from '../api/BiliFeedApi';
@@ -76,7 +77,8 @@ function cloneVideoCard(src: VideoCardItem, newId: string): VideoCardItem {
     is360: src.is360,
     argueMsg: src.argueMsg,
     argueLink: src.argueLink,
-    isAigc: src.isAigc
+    isAigc: src.isAigc,
+    isFollowed: src.isFollowed
   };
   return copy;
 }
@@ -974,6 +976,7 @@ export class HomeRcmdCache {
     HomeRcmdCache.carryoverItems = [];
     HomeRcmdCache.carryoverContextKey = '';
     BiliFeedApi.resetRcmdSession();
+    FollowedUpLabel.syncAccountScope(BiliHttp.authIdentityTag());
     const changed: boolean = HomeRcmdCache.pruneInvalidSets();
     if (changed) {
       HomeRcmdCache.schedulePersistAndPrune();

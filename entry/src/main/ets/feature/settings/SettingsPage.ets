@@ -1028,7 +1028,7 @@ export struct SettingsPage {
                     SettingsLinkRow({
                       icon: $r('sys.symbol.message_fill'),
                       title: '动态与评论',
-                      subtitle: '动态左右滑切 UP（含卡片跟手）、隐藏直播通知与动态过滤、评论排序折叠、回车发送、常规过滤与通用豁免',
+                      subtitle: '动态左右滑切 UP（含卡片跟手）、隐藏直播通知与动态过滤、楼中楼预览与排序、评论折叠、回车发送与通用豁免',
                       valueText: this.cfg.defaultCommentSort === 2 ? '按时间' : '按热度',
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_home', 480),

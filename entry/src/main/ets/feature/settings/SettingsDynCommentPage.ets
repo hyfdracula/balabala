@@ -17,6 +17,8 @@ import {
 } from '../dynamic/DynamicSwipePolicy';
 import { DafeiyuRuleEngine } from '../../core/filter/DafeiyuRuleEngine';
 import {
+  commentSubPreviewSettingValueText,
+  normalizeCommentSubPreviewCount,
   normalizeSubReplySortMode,
   resolveEffectiveSubReplySort,
   SUB_REPLY_SORT_TIME_ASC,
@@ -63,6 +65,12 @@ const COMMENT_FOLD_OPTS: PickOption[] = [
   { id: '6', label: '6 行折叠（默认）', desc: '超过 6 行显示「展开全文」，防超长评论卡屏' },
   { id: '8', label: '8 行折叠', desc: '超过 8 行显示「展开全文」' },
   { id: '10', label: '10 行折叠', desc: '超过 10 行显示「展开全文」' }
+];
+
+const COMMENT_SUB_PREVIEW_OPTS: PickOption[] = [
+  { id: '0', label: '关闭（仅显示入口）', desc: '外层评论仅保留回复条数入口，沿用原有紧凑布局' },
+  { id: '2', label: '预览 2 条（默认）', desc: '在外层评论列表直接预览前 2 条楼中楼摘要，点击进入全部回复' },
+  { id: '3', label: '预览 3 条', desc: '在外层评论列表最多预览 3 条楼中楼摘要，展示更多讨论上下文' }
 ];
 
 const DYN_SWIPE_MODE_OPTS: PickOption[] = [
@@ -113,7 +121,7 @@ export struct SettingsDynCommentPage {
 
   @State private cfg: AppSettings = PrefsStore.settings();
   @State private sheetOpen: boolean = false;
-  @State private sheetKind: string = ''; // 'dynSwipeMode' | 'dynKws' | 'replyKws' | 'minLevel' | 'subSort' | 'cmtSort' | 'foldLines'
+  @State private sheetKind: string = ''; // 'dynSwipeMode' | 'dynKws' | 'replyKws' | 'minLevel' | 'subSort' | 'subPreview' | 'cmtSort' | 'foldLines'
   @State private kwDraft: string = '';
   @State private entered: boolean = true;
   @State private highlightAnchor: string = '';
@@ -302,6 +310,17 @@ export struct SettingsDynCommentPage {
         onPick: (id: string) => {
           const n: number = Number(id);
           this.save((c: AppSettings) => { c.commentFoldLines = Number.isFinite(n) && n >= 0 ? n : 6; });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'subPreview') {
+      OptionSheetContent({
+        title: '楼中楼外层预览',
+        options: COMMENT_SUB_PREVIEW_OPTS,
+        selectedId: String(normalizeCommentSubPreviewCount(this.cfg.commentSubPreviewCount)),
+        onPick: (id: string) => {
+          const n: number = normalizeCommentSubPreviewCount(Number(id));
+          this.save((c: AppSettings) => { c.commentSubPreviewCount = n; });
           this.sheetOpen = false;
         }
       })
@@ -517,6 +536,18 @@ export struct SettingsDynCommentPage {
                   cardDelay: this.cardDelayOf('c_cmt_ui', 220),
                   onTap: () => { this.openSheet('cmtSort'); }
                 })
+                SettingsDivider()
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.text_bubble_left_2'),
+                  title: '楼中楼外层预览',
+                  subtitle: '在视频、动态、专栏与竖屏连刷评论列表直接预览部分楼中楼回复',
+                  valueText: commentSubPreviewSettingValueText(this.cfg.commentSubPreviewCount),
+                  showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_cmt_ui', 220),
+                  onTap: () => { this.openSheet('subPreview'); }
+                })
+                  .id('settings_sub_reply_preview_row')
                 SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.message_on_message'),

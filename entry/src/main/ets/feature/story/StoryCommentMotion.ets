@@ -1,0 +1,268 @@
+/**
+ * 竖屏视频（Story）评论区与楼中楼动效纯逻辑模块（零鸿蒙 SDK 依赖，支持 Node 秒级单测）：
+ * - 计算评论区打开/铺满/收起时竖屏视频舞台的协同缩放与位移姿态（适配 9:16 竖屏、16:9 横屏、方屏/阔屏、平板与 VR）；
+ * - 计算楼中楼二级层与主评论底层的视差位移、缩放与透明度曲线，确保沉浸玻璃态下零透字重影且保留滚动位；
+ * - 管理评论抽屉退场尾迹锁态、代次防串台与连点重开队列。
+ */
+
+export const STORY_COMMENT_HALF_RATIO: number = 0.74;
+export const STORY_COMMENT_DETENT_HALF: string = '74%';
+export const STORY_COMMENT_TOP_PREVIEW_MIN_H_VP: number = 84;
+
+export type StoryCommentStageMode = 'idle' | 'top_preview' | 'recessed';
+
+export interface StoryCommentStageInput {
+  commentOpen: boolean;
+  expandedFull: boolean;
+  stageW: number;
+  stageH: number;
+  topInset: number;
+  renderW: number;
+  renderH: number;
+  baseShiftUp: number;
+  isSquareOrWide: boolean;
+  isVrActive: boolean;
+  isFlagshipMotion: boolean;
+}
+
+export interface StoryCommentStagePose {
+  scale: number;
+  translateY: number;
+  chromeOpacity: number;
+  mode: StoryCommentStageMode;
+}
+
+export interface StorySubReplyLayerStyle {
+  mainTranslateX: number;
+  mainScale: number;
+  mainOpacity: number;
+  subTranslateX: number;
+  subOpacity: number;
+  showDividerRim: boolean;
+}
+
+function clampNum(v: number, lo: number, hi: number): number {
+  if (!Number.isFinite(v)) {
+    return lo;
+  }
+  if (v < lo) {
+    return lo;
+  }
+  if (v > hi) {
+    return hi;
+  }
+  return v;
+}
+
+/**
+ * 计算竖屏视频舞台在评论区不同开合/铺满状态下的协同姿态：
+ * - 关闭态：完整恢复 1.0x 原位与悬浮控件显示；
+ * - 手机竖屏半开态（74%）：平滑缩小并上移至评论抽屉上方的可视窗口（状态栏下方 4vp 至抽屉上沿上方 6vp），
+ *   边看评论边完整观看视频画面；
+ * - 铺满态 / 折叠方屏 / 平板宽屏 / 极矮屏 / VR 全景：采用轻度景深微缩，不把画面压成极细条。
+ */
+export function storyComputeCommentStagePose(input: StoryCommentStageInput): StoryCommentStagePose {
+  if (!input.commentOpen) {
+    return {
+      scale: 1,
+      translateY: 0,
+      chromeOpacity: 1,
+      mode: 'idle'
+    };
+  }
+  const stageW: number = (Number.isFinite(input.stageW) && input.stageW > 100) ? input.stageW : 390;
+  const stageH: number = (Number.isFinite(input.stageH) && input.stageH > 100) ? input.stageH : 844;
+  const topInset: number = clampNum(input.topInset, 0, stageH * 0.25);
+
+  if (!input.expandedFull && !input.isSquareOrWide && !input.isVrActive) {
+    const sheetTopY: number = stageH * (1 - STORY_COMMENT_HALF_RATIO);
+    const availTop: number = topInset + 4;
+    const availBottom: number = sheetTopY - 6;
+    const availH: number = availBottom - availTop;
+    if (availH >= STORY_COMMENT_TOP_PREVIEW_MIN_H_VP) {
+      const effRenderH: number = (Number.isFinite(input.renderH) && input.renderH > 60) ? input.renderH : stageH;
+      const effRenderW: number = (Number.isFinite(input.renderW) && input.renderW > 60) ? input.renderW : stageW;
+      const scaleByH: number = availH / effRenderH;
+      const scaleByW: number = Math.max(120, stageW - 24) / effRenderW;
+      const rawScale: number = clampNum(Math.min(scaleByH, scaleByW), 0.20, 0.92);
+      const scale: number = Math.round(rawScale * 1000) / 1000;
+      const baseShift: number = (Number.isFinite(input.baseShiftUp) && input.baseShiftUp > 0) ? input.baseShiftUp : 0;
+      const targetCenterY: number = (availTop + availBottom) * 0.5;
+      const scaledCenterY: number = stageH * 0.5 - baseShift * scale;
+      const translateY: number = Math.round((targetCenterY - scaledCenterY) * 10) / 10;
+      return {
+        scale: scale,
+        translateY: translateY,
+        chromeOpacity: 0,
+        mode: 'top_preview'
+      };
+    }
+  }
+
+  return {
+    scale: input.isFlagshipMotion ? 0.94 : 0.97,
+    translateY: 0,
+    chromeOpacity: 0,
+    mode: 'recessed'
+  };
+}
+
+/**
+ * 计算楼中楼二级层与主评论底层在进度 progress (0 -> 1) 下的协同变换：
+ * - 主评论层向左视差退让、微缩并快速淡出（progress >= 0.42 即达 0 透明度，彻底杜绝半透液态玻璃下双层文字透底与交叉重影）；
+ * - 楼中楼层自右侧平滑推入/滑出并同步渐显，过渡中途呈现 0.5vp 边缘高光分隔线，落位后无缝融合。
+ */
+export function storyComputeSubReplyLayerStyle(
+  progress: number,
+  sheetWidthVp: number,
+  isFlagshipMotion: boolean
+): StorySubReplyLayerStyle {
+  const p: number = clampNum(progress, 0, 1);
+  const w: number = (Number.isFinite(sheetWidthVp) && sheetWidthVp > 120) ? sheetWidthVp : 390;
+  const mainShiftMax: number = isFlagshipMotion ? 40 : 20;
+  const mainScaleDrop: number = isFlagshipMotion ? 0.035 : 0.015;
+  const rawMainTx: number = Math.round((-mainShiftMax * p) * 10) / 10;
+  const mainTranslateX: number = rawMainTx === 0 ? 0 : rawMainTx;
+  const mainScale: number = Math.round((1 - mainScaleDrop * p) * 10000) / 10000;
+  const mainOpacity: number = Math.round(clampNum(1 - p * 2.4, 0, 1) * 1000) / 1000;
+  const rawSubTx: number = Math.round(((1 - p) * w) * 10) / 10;
+  const subTranslateX: number = rawSubTx === 0 ? 0 : rawSubTx;
+  const subOpacity: number = Math.round(clampNum(p * 2.2, 0, 1) * 1000) / 1000;
+  const showDividerRim: boolean = p > 0.01 && p < 0.99;
+  return {
+    mainTranslateX: mainTranslateX,
+    mainScale: mainScale,
+    mainOpacity: mainOpacity,
+    subTranslateX: subTranslateX,
+    subOpacity: subOpacity,
+    showDividerRim: showDividerRim
+  };
+}
+
+/** 评论抽屉内容首帧承接位移（与全局动效档位联动，避免白屏或生硬硬绘） */
+export function storySheetBodyStartOffsetVp(isFlagshipMotion: boolean): number {
+  return isFlagshipMotion ? 14 : 7;
+}
+
+/** 评论抽屉内容首帧承接透明度（首帧即保持高可见度，绝不闪白或黑屏） */
+export function storySheetBodyStartOpacity(isFlagshipMotion: boolean): number {
+  return isFlagshipMotion ? 0.88 : 0.94;
+}
+
+/**
+ * 评论抽屉宿主退场锁态与连点重开队列控制器（零 SDK 依赖，可单测）：
+ * - 规避鸿蒙 bindSheet 弹簧退场拖尾期间再次点击评论按钮被吞掉或触发半模态闪屏；
+ * - 统一管理 sessionGen 代次、750ms 退场兜底定时与 24ms 重开防抖定时，防止离页残留。
+ */
+export class StoryCommentSheetHostState {
+  dismissing: boolean = false;
+  sessionGen: number = 0;
+  pendingReopen: boolean = false;
+  private dismissFallbackTimer: number = -1;
+  private reopenTimer: number = -1;
+
+  clearTimers(): void {
+    if (this.dismissFallbackTimer >= 0) {
+      clearTimeout(this.dismissFallbackTimer);
+      this.dismissFallbackTimer = -1;
+    }
+    if (this.reopenTimer >= 0) {
+      clearTimeout(this.reopenTimer);
+      this.reopenTimer = -1;
+    }
+  }
+
+  dispose(): void {
+    this.clearTimers();
+    this.pendingReopen = false;
+    this.dismissing = false;
+  }
+
+  /** 请求打开评论抽屉：若正在退场拖尾则排队等待，否则递增代次允许打开。 */
+  requestOpen(currentlyOpen: boolean): boolean {
+    if (this.dismissing) {
+      this.pendingReopen = true;
+      return false;
+    }
+    this.pendingReopen = false;
+    this.clearTimers();
+    if (!currentlyOpen) {
+      this.sessionGen += 1;
+    }
+    return true;
+  }
+
+  /** 进入退场锁态：返回 true 表示首次进入退场（宿主应立刻启动舞台复位动效）。 */
+  beginDismiss(
+    isDisposed: () => boolean,
+    onFallbackFinalize: () => void,
+    fallbackMs: number = 750
+  ): boolean {
+    const firstDismiss: boolean = !this.dismissing;
+    this.dismissing = true;
+    if (this.dismissFallbackTimer >= 0) {
+      clearTimeout(this.dismissFallbackTimer);
+      this.dismissFallbackTimer = -1;
+    }
+    const expectedGen: number = this.sessionGen;
+    this.dismissFallbackTimer = setTimeout(() => {
+      this.dismissFallbackTimer = -1;
+      if (isDisposed() || expectedGen !== this.sessionGen || !this.dismissing) {
+        return;
+      }
+      this.dismissing = false;
+      onFallbackFinalize();
+    }, fallbackMs);
+    return firstDismiss;
+  }
+
+  /** 主动关闭评论抽屉：清空待重开队列，若当前处于打开态则进入退场锁态。 */
+  requestClose(
+    currentlyOpen: boolean,
+    isDisposed: () => boolean,
+    onFallbackFinalize: () => void
+  ): boolean {
+    this.pendingReopen = false;
+    if (this.reopenTimer >= 0) {
+      clearTimeout(this.reopenTimer);
+      this.reopenTimer = -1;
+    }
+    if (currentlyOpen) {
+      this.beginDismiss(isDisposed, onFallbackFinalize);
+      return true;
+    }
+    return false;
+  }
+
+  /** 半模态 onDisappear 回调收口：按代次防串台，释放退场锁态并按需触发排队重开。 */
+  handleDisappear(
+    capturedGen: number,
+    canReopenNow: () => boolean,
+    onReopen: () => void,
+    reopenDelayMs: number = 24
+  ): boolean {
+    if (capturedGen !== this.sessionGen) {
+      return false;
+    }
+    if (this.dismissFallbackTimer >= 0) {
+      clearTimeout(this.dismissFallbackTimer);
+      this.dismissFallbackTimer = -1;
+    }
+    this.dismissing = false;
+    if (this.pendingReopen) {
+      this.pendingReopen = false;
+      if (canReopenNow()) {
+        if (this.reopenTimer >= 0) {
+          clearTimeout(this.reopenTimer);
+        }
+        this.reopenTimer = setTimeout(() => {
+          this.reopenTimer = -1;
+          if (!this.dismissing && canReopenNow()) {
+            onReopen();
+          }
+        }, reopenDelayMs);
+      }
+    }
+    return true;
+  }
+}

@@ -611,3 +611,181 @@ export function subReplySortSettingValueText(storedMode: number, subReplyTimeAsc
   }
   return '跟随默认';
 }
+
+// ============================================================================
+// Outer-List Sub-Reply Preview (外层楼中楼摘要预览) Pure Helpers
+// ============================================================================
+
+/** 外层评论列表楼中楼预览条数常量（0 关闭仅入口 | 2 条默认 | 3 条） */
+export const COMMENT_SUB_PREVIEW_OFF: number = 0;
+export const COMMENT_SUB_PREVIEW_DEFAULT: number = 2;
+export const COMMENT_SUB_PREVIEW_MAX: number = 3;
+
+export interface SubReplyPreviewPlan {
+  visible: boolean;
+  totalCount: number;
+  previewLimit: number;
+  previewItems: CommentItem[];
+  hasPreviewItems: boolean;
+  upReplied: boolean;
+  entryLabel: string;
+}
+
+/** 将存储或外部传入的外层楼中楼预览条数归一化至合法档位（0 | 2 | 3），缺省或非法值回退 2。 */
+export function normalizeCommentSubPreviewCount(raw: number | undefined | null): number {
+  if (raw === undefined || raw === null || !Number.isFinite(raw)) {
+    return COMMENT_SUB_PREVIEW_DEFAULT;
+  }
+  const n: number = Math.floor(raw);
+  if (n <= 0) {
+    return COMMENT_SUB_PREVIEW_OFF;
+  }
+  if (n >= COMMENT_SUB_PREVIEW_MAX) {
+    return COMMENT_SUB_PREVIEW_MAX;
+  }
+  return COMMENT_SUB_PREVIEW_DEFAULT;
+}
+
+/** 设置页「楼中楼外层预览」右侧当前值文案。 */
+export function commentSubPreviewSettingValueText(raw: number | undefined | null): string {
+  const n: number = normalizeCommentSubPreviewCount(raw);
+  if (n <= 0) {
+    return '关闭';
+  }
+  return '预览 ' + String(n) + ' 条';
+}
+
+/** 格式化楼中楼底部/降级入口文案（保留「条回复」语义，兼顾 UP 主回复强调）。 */
+export function formatSubReplyEntryLabel(totalCount: number, upReplied: boolean): string {
+  const safeTotal: number = Number.isFinite(totalCount) ? Math.max(0, Math.floor(totalCount)) : 0;
+  if (safeTotal <= 0) {
+    return '';
+  }
+  if (upReplied) {
+    return safeTotal > 1 ? ('UP主等人共 ' + String(safeTotal) + ' 条回复') : 'UP主共 1 条回复';
+  }
+  return '共 ' + String(safeTotal) + ' 条回复';
+}
+
+/** 规范化外层楼中楼单条摘要正文（折叠多换行防止撑空两行预览；带图追加 `[图片]` 提示）。 */
+export function formatSubReplyPreviewBody(sr: CommentItem): string {
+  const compactText: string = sr.content.replace(/[\r\n]+/g, ' ').trim();
+  const hasImages: boolean = sr.images !== undefined && sr.images.length > 0;
+  if (hasImages) {
+    return compactText !== '' ? (compactText + ' [图片]') : '[图片]';
+  }
+  return compactText;
+}
+
+/** 判断外层预览中的单条楼中楼是否命中大肥鱼 / AI 折叠条件（纯逻辑，零 SDK 依赖）。 */
+export function shouldFoldSubReplyPreview(sr: CommentItem, aiMode: string, aiThreshold: number): boolean {
+  if (aiMode !== 'fold') {
+    return false;
+  }
+  if (sr.aiBotRuleHit === true) {
+    return true;
+  }
+  return sr.aiBotScore !== undefined && sr.aiBotScore >= aiThreshold;
+}
+
+/** 判断外层预览中的单条楼中楼是否处于「仅标 AI 标签」模式且命中提示。 */
+export function shouldTagSubReplyPreview(sr: CommentItem, aiMode: string, aiThreshold: number): boolean {
+  if (aiMode !== 'tag') {
+    return false;
+  }
+  if (sr.aiBotRuleHit === true) {
+    return true;
+  }
+  return sr.aiBotScore !== undefined && sr.aiBotScore >= aiThreshold;
+}
+
+/** 生成外层楼中楼单条 AI / 大肥鱼折叠提示文案。 */
+export function formatSubReplyAiFoldText(sr: CommentItem): string {
+  if (sr.aiBotRuleHit === true) {
+    return '已折叠大肥鱼回复（' + (sr.aiBotReason ?? '命中大肥鱼规则') + '）';
+  }
+  return '已折叠疑似 AI 回复（' + (sr.aiBotReason ?? '疑似AI特征') + ' · ' + String(Math.round(sr.aiBotScore ?? 0)) + '%）';
+}
+
+/**
+ * 结算外层评论卡片的楼中楼预览渲染计划：
+ * - `totalCount === 0`（无回复且无预览子项）时隐藏整个预览区域；
+ * - 按 `commentSubPreviewCount`（0 / 2 / 3）截取并按 rpid 去重前 N 条服务端精选预览；
+ * - 当设置关闭（0）或 `subReplies` 为空但 `replyCount > 0` 时，平滑降级为单行回复入口，避免空盒。
+ */
+export function resolveSubReplyPreviewPlan(
+  subReplies: CommentItem[],
+  replyCount: number,
+  previewLimit: number,
+  upRepliedHint: boolean,
+  ownerMid: number = 0
+): SubReplyPreviewPlan {
+  const safeReplyCount: number = Number.isFinite(replyCount) ? Math.max(0, Math.floor(replyCount)) : 0;
+  const normLimit: number = normalizeCommentSubPreviewCount(previewLimit);
+  const uniqueSubs: CommentItem[] = [];
+  const seen: Set<string> = new Set<string>();
+  let upReplied: boolean = upRepliedHint;
+  for (let i = 0; i < subReplies.length; i++) {
+    const sr: CommentItem = subReplies[i];
+    if (!upReplied && isCommentByOwner(sr, ownerMid)) {
+      upReplied = true;
+    }
+    const key: string = sr.rpid !== '' ? sr.rpid : ('idx_' + String(i));
+    if (!seen.has(key)) {
+      seen.add(key);
+      uniqueSubs.push(sr);
+    }
+  }
+  const totalCount: number = Math.max(safeReplyCount, uniqueSubs.length);
+  if (totalCount <= 0) {
+    return {
+      visible: false,
+      totalCount: 0,
+      previewLimit: normLimit,
+      previewItems: [],
+      hasPreviewItems: false,
+      upReplied: false,
+      entryLabel: ''
+    };
+  }
+  const previewItems: CommentItem[] = (normLimit > 0 && uniqueSubs.length > 0)
+    ? uniqueSubs.slice(0, normLimit)
+    : [];
+  return {
+    visible: true,
+    totalCount: totalCount,
+    previewLimit: normLimit,
+    previewItems: previewItems,
+    hasPreviewItems: previewItems.length > 0,
+    upReplied: upReplied,
+    entryLabel: formatSubReplyEntryLabel(totalCount, upReplied)
+  };
+}
+
+/**
+ * 为外层评论列表 ForEach / LazyForEach 生成轻量级楼中楼预览状态签名：
+ * 仅编码前 3 条预览子评论的 rpid、UP 标识与 AI 折叠/标签状态（不含动态点赞数/封面 URL），
+ * 使灰区头像扫描命中、拉黑移除或删除子回复后立即精准刷新对应楼层而不触发无关重绘。
+ */
+export function buildSubReplyPreviewStateSig(
+  subReplies: CommentItem[],
+  aiMode: string,
+  aiThreshold: number
+): string {
+  const cap: number = Math.min(subReplies.length, COMMENT_SUB_PREVIEW_MAX);
+  if (cap <= 0) {
+    return 'sp0';
+  }
+  let sig: string = 'sp' + String(cap);
+  for (let i = 0; i < cap; i++) {
+    const sr: CommentItem = subReplies[i];
+    let flag: string = 'n';
+    if (shouldFoldSubReplyPreview(sr, aiMode, aiThreshold)) {
+      flag = 'f' + (sr.aiBotRuleHit === true ? 'r' : '') + String(Math.round(sr.aiBotScore ?? 0));
+    } else if (shouldTagSubReplyPreview(sr, aiMode, aiThreshold)) {
+      flag = 't' + (sr.aiBotRuleHit === true ? 'r' : '') + String(Math.round(sr.aiBotScore ?? 0));
+    }
+    sig += '.' + sr.rpid + (sr.isUpOwner ? 'u' : '') + flag;
+  }
+  return sig;
+}

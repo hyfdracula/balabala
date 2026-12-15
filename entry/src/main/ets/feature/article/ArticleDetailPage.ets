@@ -14,6 +14,7 @@ import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
+import { SubReplyPreviewCard } from '../../common/SubReplyPreviewCard';
 import { SubReplyRootBlock } from '../../common/SubReplyRootBlock';
 import { SubReplySortBar } from '../../common/SubReplySortBar';
 import { Toast } from '../../common/Toast';
@@ -31,6 +32,7 @@ import { BiliVideoApi, CommentThreadResult } from '../../core/api/BiliVideoApi';
 import { CommentAiSyncResult, CommentThreadController } from '../../core/comment/CommentThreadController';
 import {
   appendUniqueId,
+  buildSubReplyPreviewStateSig,
   cloneCommentWithUpdates,
   CommentJumpMatch,
   formatSubReplyContent,
@@ -1861,21 +1863,6 @@ export struct ArticleDetailPage {
                               this.openSubReplies(c);
                             })
 
-                          if (c.replyCount > 0 && !this.hasArticleUpReplied(c)) {
-                            Row({ space: 2 }) {
-                              Text('共 ' + c.replyCount + ' 条回复')
-                                .fontSize(11.5)
-                                .fontColor(Tokens.accent)
-                              SymbolGlyph($r('sys.symbol.chevron_right'))
-                                .fontSize(11)
-                                .fontColor([Tokens.accent])
-                            }
-                            .padding({ top: 4, bottom: 2 })
-                            .onClick(() => {
-                              this.openSubReplies(c);
-                            })
-                          }
-
                           if ((c.mid > 0 && c.mid !== BiliHttp.cookieMid()) ||
                             BiliVideoApi.canDeleteComment(c, this.authorMid)) {
                             Blank()
@@ -1917,27 +1904,17 @@ export struct ArticleDetailPage {
                         .width('100%')
                         .alignItems(VerticalAlign.Center)
 
-                        if (c.replyCount > 0 && this.hasArticleUpReplied(c)) {
-                          Row({ space: 4 }) {
-                            Text(c.replyCount > 1 ? ('UP主等人共 ' + c.replyCount + ' 条回复') : 'UP主共 1 条回复')
-                              .fontSize(11.5)
-                              .fontWeight(FontWeight.Medium)
-                              .fontColor(Tokens.accent)
-                              .maxLines(1)
-                              .textOverflow({ overflow: TextOverflow.Ellipsis })
-                              .flexShrink(1)
-                            SymbolGlyph($r('sys.symbol.chevron_right'))
-                              .fontSize(11)
-                              .fontColor([Tokens.accent])
-                              .flexShrink(0)
-                          }
-                          .padding({ left: 9, right: 8, top: 5, bottom: 5 })
-                          .borderRadius(Tokens.rSm)
-                          .backgroundColor(Tokens.accentSoft)
-                          .alignItems(VerticalAlign.Center)
-                          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
-                          .onClick(() => {
-                            this.openSubReplies(c);
+                        if (c.replyCount > 0 || c.subReplies.length > 0) {
+                          SubReplyPreviewCard({
+                            rootRpid: c.rpid,
+                            subReplies: c.subReplies,
+                            replyCount: c.replyCount,
+                            upReplied: this.hasArticleUpReplied(c),
+                            ownerMid: this.authorMid,
+                            idPrefix: 'article_comment',
+                            onOpenSubReplies: () => {
+                              this.openSubReplies(c);
+                            }
                           })
                         }
                       }
@@ -1959,7 +1936,7 @@ export struct ArticleDetailPage {
                       this.openSubReplies(c);
                     })
                     }
-                  }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + ((c.isUpOwner || (this.authorMid > 0 && c.mid > 0 && c.mid === this.authorMid)) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + (this.hasArticleUpReplied(c) ? 'r' : '') + '_' + (this.highlightMainRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(c) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')))
+                  }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + ((c.isUpOwner || (this.authorMid > 0 && c.mid > 0 && c.mid === this.authorMid)) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + (this.hasArticleUpReplied(c) ? 'r' : '') + '_' + (this.highlightMainRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(c) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')) + '_' + buildSubReplyPreviewStateSig(c.subReplies, this.aiCommentFilterMode, this.aiCommentThreshold))
                   }
                   .width('100%')
                   .opacity(this.commentsLoading ? 0.45 : 1)

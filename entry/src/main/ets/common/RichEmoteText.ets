@@ -12,6 +12,9 @@ import { BiliEmoteApi } from '../core/api/BiliEmoteApi';
 @Component
 export struct RichEmoteText {
   @Prop content: string = '';
+  @Prop prefixText: string = '';
+  @Prop prefixColorVal: string = '';
+  @Prop prefixBold: boolean = false;
   @Prop fontSizeVal: number = Tokens.fsBody;
   @Prop fontColorVal: string = Tokens.fg;
   @Prop lineHeightVal: number = 21;
@@ -84,6 +87,12 @@ export struct RichEmoteText {
 
   build() {
     Text() {
+      if (this.prefixText !== '') {
+        Span(this.prefixText)
+          .fontSize(this.fontSizeVal)
+          .fontWeight(this.prefixBold ? FontWeight.Medium : FontWeight.Normal)
+          .fontColor(this.prefixColorVal !== '' ? this.prefixColorVal : this.fontColorVal)
+      }
       ForEach(this.segments(), (seg: RichTextSegment) => {
         if (seg.segKind === 'emote' && seg.url !== '') {
           ImageSpan(seg.url)

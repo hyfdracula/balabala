@@ -143,6 +143,7 @@ export interface VideoCardItem {
   argueMsg?: string;
   argueLink?: string;
   isAigc?: boolean;
+  isFollowed?: boolean;
 }
 
 export interface AccountProfile {

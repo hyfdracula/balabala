@@ -11,7 +11,9 @@ import {
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { CommentTimestampBar, EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
+import { SubReplyPreviewCard } from '../../common/SubReplyPreviewCard';
 import { SubReplyRootBlock } from '../../common/SubReplyRootBlock';
 import { SubReplySortBar } from '../../common/SubReplySortBar';
 import { Toast } from '../../common/Toast';
@@ -26,6 +28,7 @@ import { BiliVideoApi, CommentFetchMeta } from '../../core/api/BiliVideoApi';
 import { CommentAiSyncResult, CommentThreadController } from '../../core/comment/CommentThreadController';
 import {
   appendUniqueId,
+  buildSubReplyPreviewStateSig,
   CommentMergeResult,
   formatCommentHeaderTitle,
   formatSubReplyContent,
@@ -43,6 +46,12 @@ import { BiliHttp } from '../../core/net/BiliHttp';
 import { AvatarCache } from '../../core/storage/AvatarCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { storyResolveCommentSheetTotal } from './StoryActionCountRules';
+import {
+  storyComputeSubReplyLayerStyle,
+  storySheetBodyStartOffsetVp,
+  storySheetBodyStartOpacity,
+  StorySubReplyLayerStyle
+} from './StoryCommentMotion';
 import { storyCloneCommentWithLike } from './StorySlideAndHelpers';
 
 export type StoryCommentMergeResult = CommentMergeResult;
@@ -148,6 +157,8 @@ export struct StoryCommentSheetView {
   @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
+  @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageLink('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
 
   @State private comments: CommentItem[] = [];
   @State private commentsLoading: boolean = true;
@@ -166,6 +177,10 @@ export struct StoryCommentSheetView {
   @State private unfoldedAiCommentIds: string[] = [];
 
   @State private subRoot: CommentItem | null = null;
+  @State private subPanelOpen: boolean = false;
+  @State private subSlideProgress: number = 0;
+  @State private sheetBodyEntered: boolean = false;
+  @State private sheetWidthVp: number = 390;
   @State private subReplies: CommentItem[] = [];
   @State private subLoading: boolean = false;
   @State private subLoadingMore: boolean = false;
@@ -180,6 +195,9 @@ export struct StoryCommentSheetView {
   private commentOid: string = '';
   private commentPage: number = 1;
   private commentReqSeq: number = 0;
+  private subAnimSeq: number = 0;
+  private subExitFallbackTimer: number = -1;
+  private sheetEnterTimer: number = -1;
   private subListScroller: Scroller = new Scroller();
   private disposed: boolean = false;
   private ctrlToken: number = 0;
@@ -189,18 +207,55 @@ export struct StoryCommentSheetView {
   private savedCommentScrollY: number = 0;
   private commentScrollRestoreTimer: number = -1;
 
+  private clearSubExitFallbackTimer(): void {
+    if (this.subExitFallbackTimer >= 0) {
+      clearTimeout(this.subExitFallbackTimer);
+      this.subExitFallbackTimer = -1;
+    }
+  }
+
+  private clearSheetEnterTimer(): void {
+    if (this.sheetEnterTimer >= 0) {
+      clearTimeout(this.sheetEnterTimer);
+      this.sheetEnterTimer = -1;
+    }
+  }
+
+  private flushStartFrame(applyStart: () => void): void {
+    try {
+      this.getUIContext().animateToImmediately({ duration: 0 }, applyStart);
+    } catch (_e) {
+      applyStart();
+    }
+  }
+
+  private animateReading(fn: () => void): void {
+    try {
+      this.getUIContext().animateTo(Motion.readingOpts(), fn);
+    } catch (_e) {
+      fn();
+    }
+  }
+
+  private subLayerStyle(): StorySubReplyLayerStyle {
+    return storyComputeSubReplyLayerStyle(this.subSlideProgress, this.sheetWidthVp, Motion.isFlagship(this.motionMode));
+  }
+
   aboutToAppear(): void {
     this.disposed = false;
     this.commentSortMode = this.controller.sortMode;
+    this.sheetBodyEntered = false;
     const hooks: StoryCommentSheetHooks = {
       hasSubOrEmote: (): boolean => {
-        return this.subRoot !== null || this.commentEmoteOpen;
+        return this.subPanelOpen || this.commentEmoteOpen;
       },
       handleDismissBackGesture: (): boolean => {
-        if (this.subRoot !== null) {
+        if (this.subPanelOpen) {
           Haptics.tick();
           if (this.subEmoteOpen) {
-            this.subEmoteOpen = false;
+            this.animateReading(() => {
+              this.subEmoteOpen = false;
+            });
           } else {
             this.closeSubReplies();
           }
@@ -208,19 +263,26 @@ export struct StoryCommentSheetView {
         }
         if (this.commentEmoteOpen) {
           Haptics.tick();
-          this.commentEmoteOpen = false;
+          this.animateReading(() => {
+            this.commentEmoteOpen = false;
+          });
           return true;
         }
         return false;
       },
       handleBackPress: (): boolean => {
-        if (this.subRoot !== null) {
+        if (this.subPanelOpen) {
           this.closeSubReplies();
           return true;
         }
         return false;
       },
       resetOnDismiss: (): void => {
+        this.subAnimSeq += 1;
+        this.clearSubExitFallbackTimer();
+        this.clearSheetEnterTimer();
+        this.subPanelOpen = false;
+        this.subSlideProgress = 0;
         this.subRoot = null;
         this.subReplyTarget = null;
         this.subEmoteOpen = false;
@@ -231,12 +293,29 @@ export struct StoryCommentSheetView {
     };
     this.ctrlToken = this.controller.attach(hooks);
     this.resetAndLoadForOid(this.oid);
+    this.clearSheetEnterTimer();
+    this.sheetEnterTimer = setTimeout(() => {
+      this.sheetEnterTimer = -1;
+      if (this.disposed) {
+        return;
+      }
+      try {
+        this.getUIContext().animateTo(Motion.sheetOpenAnim(this.motionMode, this.animationSpeed), () => {
+          this.sheetBodyEntered = true;
+        });
+      } catch (_e) {
+        this.sheetBodyEntered = true;
+      }
+    }, 16);
   }
 
   aboutToDisappear(): void {
     this.disposed = true;
     this.commentReqSeq += 1;
+    this.subAnimSeq += 1;
     this.threadCtrl.dispose();
+    this.clearSubExitFallbackTimer();
+    this.clearSheetEnterTimer();
     this.clearCommentScrollRestoreTimer();
     this.controller.detach(this.ctrlToken);
   }
@@ -276,6 +355,10 @@ export struct StoryCommentSheetView {
     this.unfoldedAiCommentIds = [];
     this.savedCommentScrollY = 0;
     this.clearCommentScrollRestoreTimer();
+    this.subAnimSeq += 1;
+    this.clearSubExitFallbackTimer();
+    this.subPanelOpen = false;
+    this.subSlideProgress = 0;
     this.subRoot = null;
     this.subReplies = [];
     this.subReplyTarget = null;
@@ -360,13 +443,6 @@ export struct StoryCommentSheetView {
       return Tokens.surface2;
     }
     return this.themeDark ? '#24FFFFFF' : '#9EFFFFFF';
-  }
-
-  private cardBg(): ResourceColor {
-    if (!this.hdsOn) {
-      return Tokens.surface2;
-    }
-    return this.themeDark ? '#1AFFFFFF' : '#85FFFFFF';
   }
 
   private dividerColor(): ResourceColor {
@@ -644,33 +720,65 @@ export struct StoryCommentSheetView {
   }
 
   private closeSubReplies(): void {
-    this.subRoot = null;
+    if (this.subRoot === null && !this.subPanelOpen) {
+      return;
+    }
+    this.subAnimSeq += 1;
+    const seq: number = this.subAnimSeq;
+    this.clearSubExitFallbackTimer();
+    this.threadCtrl.invalidateSubSession();
+    this.subPanelOpen = false;
     this.subReplyTarget = null;
     this.subEmoteOpen = false;
     const targetY: number = this.savedCommentScrollY;
-    if (targetY > 1) {
-      this.clearCommentScrollRestoreTimer();
-      this.commentScrollRestoreTimer = setTimeout(() => {
-        this.commentScrollRestoreTimer = -1;
-        if (this.disposed || this.subRoot !== null) {
-          return;
-        }
-        try {
-          const off = this.commentListScroller.currentOffset();
-          const curY: number = off !== undefined ? off.yOffset : 0;
-          if (Number.isFinite(curY) && curY < 1 && targetY > 20) {
-            this.commentListScroller.scrollTo({ xOffset: 0, yOffset: targetY, animation: false });
+    const finalizeClose = (): void => {
+      this.clearSubExitFallbackTimer();
+      if (this.disposed || seq !== this.subAnimSeq || this.subPanelOpen) {
+        return;
+      }
+      this.subRoot = null;
+      this.subSlideProgress = 0;
+      if (targetY > 1) {
+        this.clearCommentScrollRestoreTimer();
+        this.commentScrollRestoreTimer = setTimeout(() => {
+          this.commentScrollRestoreTimer = -1;
+          if (this.disposed || this.subPanelOpen || this.subRoot !== null) {
+            return;
           }
-        } catch (_e) {
+          try {
+            const off = this.commentListScroller.currentOffset();
+            const curY: number = off !== undefined ? off.yOffset : 0;
+            if (Number.isFinite(curY) && curY < 1 && targetY > 20) {
+              this.commentListScroller.scrollTo({ xOffset: 0, yOffset: targetY, animation: false });
+            }
+          } catch (_e) {
+          }
+        }, 32);
+      }
+    };
+    this.subExitFallbackTimer = setTimeout(() => {
+      this.subExitFallbackTimer = -1;
+      finalizeClose();
+    }, Motion.subPanelCloseFallbackMs(this.motionMode, this.animationSpeed));
+    try {
+      this.getUIContext().animateTo(
+        Motion.subPanelCloseAnim(this.motionMode, this.animationSpeed, finalizeClose),
+        () => {
+          this.subSlideProgress = 0;
         }
-      }, 32);
+      );
+    } catch (_e) {
+      finalizeClose();
     }
   }
 
   private openSubReplies(c: CommentItem, preserveSort: boolean = false): void {
     Haptics.tap();
     this.clearCommentScrollRestoreTimer();
-    if (this.subRoot === null) {
+    this.clearSubExitFallbackTimer();
+    this.subAnimSeq += 1;
+    const wasOpen: boolean = this.subPanelOpen;
+    if (!wasOpen) {
       try {
         const off = this.commentListScroller.currentOffset();
         const curY: number = off !== undefined ? off.yOffset : 0;
@@ -679,18 +787,38 @@ export struct StoryCommentSheetView {
         this.savedCommentScrollY = 0;
       }
     }
-    this.subRoot = c;
-    this.subReplyTarget = null;
-    this.subReplyDraft = '';
-    this.subReplyPics = [];
-    this.subReplyUploading = false;
-    this.subEmoteOpen = false;
-    this.subReplies = c.subReplies.slice();
+    const prepareSubData = (): void => {
+      this.subRoot = c;
+      this.subPanelOpen = true;
+      this.subReplyTarget = null;
+      this.subReplyDraft = '';
+      this.subReplyPics = [];
+      this.subReplyUploading = false;
+      this.subEmoteOpen = false;
+      this.subReplies = c.subReplies.slice();
+      if (!wasOpen) {
+        this.subSlideProgress = 0;
+      }
+    };
+    if (!wasOpen) {
+      // 首帧零时长提交挂载态与起始右偏位置，随后启动 120Hz 物理弹簧推入，避免 ArkUI 同帧吞动画
+      this.flushStartFrame(prepareSubData);
+      try {
+        this.getUIContext().animateTo(Motion.subPanelOpenAnim(this.motionMode, this.animationSpeed), () => {
+          this.subSlideProgress = 1;
+        });
+      } catch (_e) {
+        this.subSlideProgress = 1;
+      }
+    } else {
+      prepareSubData();
+      this.subSlideProgress = 1;
+    }
     this.threadCtrl.loadSubRepliesFirstPage({
       root: c,
       fallbackUpMid: this.ownerMid,
       preserveSort: preserveSort,
-      getActiveRootRpid: (): string => this.subRoot !== null ? this.subRoot.rpid : '',
+      getActiveRootRpid: (): string => (this.subPanelOpen && this.subRoot !== null) ? this.subRoot.rpid : '',
       onStart: (effectiveSort: number) => {
         this.subSortMode = effectiveSort;
         this.subHasMore = true;
@@ -710,14 +838,14 @@ export struct StoryCommentSheetView {
   }
 
   private switchSubReplySort(mode: number): void {
-    if (this.subRoot === null) {
+    if (!this.subPanelOpen || this.subRoot === null) {
       return;
     }
     this.threadCtrl.switchSubReplySort({
       root: this.subRoot,
       nextMode: mode,
       fallbackUpMid: this.ownerMid,
-      getActiveRootRpid: (): string => this.subRoot !== null ? this.subRoot.rpid : '',
+      getActiveRootRpid: (): string => (this.subPanelOpen && this.subRoot !== null) ? this.subRoot.rpid : '',
       onStart: (effectiveSort: number) => {
         this.subSortMode = effectiveSort;
         this.subHasMore = true;
@@ -742,13 +870,13 @@ export struct StoryCommentSheetView {
   }
 
   private loadMoreSubReplies(): void {
-    if (this.subRoot === null || this.subLoading || this.subLoadingMore || !this.subHasMore) {
+    if (!this.subPanelOpen || this.subRoot === null || this.subLoading || this.subLoadingMore || !this.subHasMore) {
       return;
     }
     void this.threadCtrl.loadMoreSubReplies({
       root: this.subRoot,
       fallbackUpMid: this.ownerMid,
-      getActiveRootRpid: (): string => this.subRoot !== null ? this.subRoot.rpid : '',
+      getActiveRootRpid: (): string => (this.subPanelOpen && this.subRoot !== null) ? this.subRoot.rpid : '',
       getCurrentList: (): CommentItem[] => this.subReplies,
       onStart: () => {
         this.subLoadingMore = true;
@@ -984,9 +1112,7 @@ export struct StoryCommentSheetView {
           .border(this.glassBorder())
           .id('story_sub_close_btn')
           .onClick(() => {
-            this.subRoot = null;
-            this.subReplyTarget = null;
-            this.subEmoteOpen = false;
+            // 关闭整个评论抽屉时保留当前楼中楼画面随抽屉整体滑出，不提前清空 subRoot 闪回主评论；真正复位由宿主 onDisappear -> resetOnDismiss 接管
             this.savedCommentScrollY = 0;
             this.clearCommentScrollRestoreTimer();
             this.onRequestClose();
@@ -1380,10 +1506,15 @@ export struct StoryCommentSheetView {
                 .fontColor(this.dim2Color())
                 .padding({ left: 4, right: 4, top: 2, bottom: 2 })
                 .flexShrink(0)
-                .onClick(() => { this.subReplyTarget = null; })
+                .onClick(() => {
+                  this.animateReading(() => {
+                    this.subReplyTarget = null;
+                  });
+                })
             }
             .width('100%')
             .alignItems(VerticalAlign.Center)
+            .transition(Motion.panelTransition(this.motionMode))
           }
           CommentPicStrip({
             pics: this.subReplyPics,
@@ -1396,11 +1527,15 @@ export struct StoryCommentSheetView {
             onAddMore: () => { void this.pickSubPics(); }
           })
           if (this.subEmoteOpen) {
-            EmotePickerBar({
-              onPick: (token: string) => {
-                this.subReplyDraft = this.subReplyDraft + token;
-              }
-            })
+            Column() {
+              EmotePickerBar({
+                onPick: (token: string) => {
+                  this.subReplyDraft = this.subReplyDraft + token;
+                }
+              })
+            }
+            .width('100%')
+            .transition(Motion.panelTransition(this.motionMode))
           }
           Row({ space: 8 }) {
             Stack({ alignContent: Alignment.Center }) {
@@ -1430,7 +1565,9 @@ export struct StoryCommentSheetView {
             .border(this.subEmoteOpen ? { width: 0, color: Color.Transparent } : this.glassBorder())
             .onClick(() => {
               Haptics.tick();
-              this.subEmoteOpen = !this.subEmoteOpen;
+              this.animateReading(() => {
+                this.subEmoteOpen = !this.subEmoteOpen;
+              });
             })
 
             TextArea({
@@ -1480,7 +1617,15 @@ export struct StoryCommentSheetView {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.sheetBg())
+    .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.bg)
+    .border({
+      width: { left: this.subLayerStyle().showDividerRim ? 0.5 : 0 },
+      color: this.dividerColor()
+    })
+    .translate({ x: this.subLayerStyle().subTranslateX })
+    .opacity(this.subLayerStyle().subOpacity)
+    .hitTestBehavior(this.subPanelOpen ? HitTestMode.Default : HitTestMode.None)
+    .enabled(this.subPanelOpen)
   }
 
   @Builder
@@ -1883,75 +2028,22 @@ export struct StoryCommentSheetView {
                     .width('100%')
                     .alignItems(VerticalAlign.Center)
 
-                    // 楼中楼预览卡片（点击直接展开全部楼中楼回复）
+                    // 楼中楼预览卡片（统一复用 SubReplyPreviewCard，支持 0/2/3 条配置、UP 徽章、带图提示与 AI 折叠）
                     if (c.subReplies.length > 0 || c.replyCount > 0) {
-                      Column({ space: 4 }) {
-                        ForEach(c.subReplies.slice(0, 2), (sr: CommentItem) => {
-                          if (this.isAiFolded(sr, 'sprv_' + sr.rpid)) {
-                            Text(sr.aiBotRuleHit === true
-                              ? ('已折叠大肥鱼回复（' + (sr.aiBotReason ?? '命中大肥鱼规则') + '）')
-                              : ('已折叠疑似 AI 回复（' + (sr.aiBotReason ?? '疑似AI特征') + ' · ' + Math.round(sr.aiBotScore ?? 0) + '%）'))
-                              .fontSize(11.5)
-                              .fontColor(this.dim2Color())
-                              .maxLines(1)
-                              .textOverflow({ overflow: TextOverflow.Ellipsis })
-                              .width('100%')
-                          } else {
-                            Row({ space: 4 }) {
-                              if (this.isUpComment(sr)) {
-                                Text('UP')
-                                  .fontSize(8.5)
-                                  .fontWeight(FontWeight.Bold)
-                                  .fontColor('#FFFFFF')
-                                  .padding({ left: 4, right: 4, top: 1, bottom: 1 })
-                                  .borderRadius(3)
-                                  .backgroundColor(Tokens.accent)
-                                  .margin({ top: 1.5 })
-                                  .flexShrink(0)
-                              }
-                              Column() {
-                                RichEmoteText({
-                                  content: PrefsStore.formatUpName(sr.mid, sr.uname) + '：' + sr.content,
-                                  fontSizeVal: 12,
-                                  fontColorVal: this.dimColor(),
-                                  lineHeightVal: 17,
-                                  maxLinesVal: 2,
-                                  enableLinks: true,
-                                  clickableLinks: false,
-                                  jumpLinks: sr.jumpLinks ?? []
-                                })
-                              }
-                              .layoutWeight(1)
-                              .alignItems(HorizontalAlign.Start)
-                            }
-                            .width('100%')
-                            .alignItems(VerticalAlign.Top)
-                          }
-                        }, (sr: CommentItem) => 'sprv_' + sr.rpid + '_' + (this.isUpComment(sr) ? 'u' : '') + '_' + (this.isAiFolded(sr, 'sprv_' + sr.rpid) ? ('af' + (sr.aiBotRuleHit === true ? 'r' : '') + (sr.aiBotScore ?? 0) + (sr.aiBotReason ?? '')) : 'an'))
-
-                        Row({ space: 2 }) {
-                          Text(this.hasUpReplied(c)
-                            ? (Math.max(c.replyCount, c.subReplies.length) > 1
-                              ? ('UP主等人共 ' + Math.max(c.replyCount, c.subReplies.length) + ' 条回复')
-                              : 'UP主共 1 条回复')
-                            : ('共 ' + Math.max(c.replyCount, c.subReplies.length) + ' 条回复'))
-                            .fontSize(11.5)
-                            .fontWeight(FontWeight.Medium)
-                            .fontColor(Tokens.accent)
-                          SymbolGlyph($r('sys.symbol.chevron_right'))
-                            .fontSize(11)
-                            .fontColor([Tokens.accent])
+                      SubReplyPreviewCard({
+                        rootRpid: c.rpid,
+                        subReplies: c.subReplies,
+                        replyCount: c.replyCount,
+                        upReplied: this.hasUpReplied(c),
+                        ownerMid: this.ownerMid,
+                        idPrefix: 'story_comment',
+                        compact: this.compact,
+                        forceGlass: this.hdsOn,
+                        glassDark: this.themeDark,
+                        onOpenSubReplies: () => {
+                          this.openSubReplies(c);
                         }
-                        .padding({ top: 1 })
-                      }
-                      .width('100%')
-                      .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-                      .margin({ top: 2 })
-                      .borderRadius(Tokens.rMd)
-                      .backgroundColor(this.cardBg())
-                      .border(this.glassBorder())
-                      .alignItems(HorizontalAlign.Start)
-                      .onClick(() => { this.openSubReplies(c); })
+                      })
                     }
                   }
                   .layoutWeight(1)
@@ -1968,7 +2060,7 @@ export struct StoryCommentSheetView {
                 })
               }
             }
-          }, (c: CommentItem) => c.oid + '_' + c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('sm_' + c.rpid) ? 'e' : 'c') + '_' + (this.isUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + (this.hasUpReplied(c) ? 'r' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(c, 'sm_' + c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')))
+          }, (c: CommentItem) => c.oid + '_' + c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isCommentExpanded('sm_' + c.rpid) ? 'e' : 'c') + '_' + (this.isUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + (this.hasUpReplied(c) ? 'r' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(c, 'sm_' + c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')) + '_' + buildSubReplyPreviewStateSig(c.subReplies, this.aiCommentFilterMode, this.aiCommentThreshold))
 
           ListItem() {
             Row() {
@@ -2026,11 +2118,15 @@ export struct StoryCommentSheetView {
           }
         })
         if (this.commentEmoteOpen) {
-          EmotePickerBar({
-            onPick: (token: string) => {
-              this.commentDraft = this.commentDraft + token;
-            }
-          })
+          Column() {
+            EmotePickerBar({
+              onPick: (token: string) => {
+                this.commentDraft = this.commentDraft + token;
+              }
+            })
+          }
+          .width('100%')
+          .transition(Motion.panelTransition(this.motionMode))
         }
         Row({ space: 8 }) {
           Stack({ alignContent: Alignment.Center }) {
@@ -2060,7 +2156,9 @@ export struct StoryCommentSheetView {
           .border(this.commentEmoteOpen ? { width: 0, color: Color.Transparent } : this.glassBorder())
           .onClick(() => {
             Haptics.tick();
-            this.commentEmoteOpen = !this.commentEmoteOpen;
+            this.animateReading(() => {
+              this.commentEmoteOpen = !this.commentEmoteOpen;
+            });
           })
 
           TextArea({ text: this.commentDraft, placeholder: '发一条友善的评论...' })
@@ -2106,22 +2204,44 @@ export struct StoryCommentSheetView {
     }
     .width('100%')
     .height('100%')
-    .visibility(this.subRoot === null ? Visibility.Visible : Visibility.Hidden)
-    .hitTestBehavior(this.subRoot === null ? HitTestMode.Default : HitTestMode.None)
-    .enabled(this.subRoot === null)
+    .translate({ x: this.subLayerStyle().mainTranslateX })
+    .scale({
+      x: this.subLayerStyle().mainScale,
+      y: this.subLayerStyle().mainScale,
+      centerX: '50%',
+      centerY: '50%'
+    })
+    .opacity(this.subLayerStyle().mainOpacity)
+    .hitTestBehavior(this.subPanelOpen ? HitTestMode.None : HitTestMode.Default)
+    .enabled(!this.subPanelOpen)
   }
 
   build() {
-    // 主评论层与楼中楼层通过 Stack 分层叠加：主评论层使用 Visibility.Hidden 保持组件树与 List 滚动位置不卸载，
-    // 返回主评论区时立即原位恢复，不跳回顶部
+    // 主评论层与楼中楼层通过 Stack 分层叠加，楼中楼进退由 subSlideProgress 驱动 120Hz 视差横推与渐隐，
+    // 主评论层保持挂载不卸载，返回主评论区时平滑显形并原位恢复滚动位置，同时在玻璃态下零双层透字。
     Stack({ alignContent: Alignment.TopStart }) {
-      this.mainCommentView()
-      if (this.subRoot !== null) {
-        this.subReplyView()
+      Stack({ alignContent: Alignment.TopStart }) {
+        this.mainCommentView()
+        if (this.subRoot !== null) {
+          this.subReplyView()
+        }
       }
+      .width('100%')
+      .height('100%')
+      .translate({
+        y: this.sheetBodyEntered ? 0 : storySheetBodyStartOffsetVp(Motion.isFlagship(this.motionMode))
+      })
+      .opacity(this.sheetBodyEntered ? 1 : storySheetBodyStartOpacity(Motion.isFlagship(this.motionMode)))
     }
     .width('100%')
     .height('100%')
+    .clip(true)
     .backgroundColor(this.sheetBg())
+    .onAreaChange((_o: Area, n: Area) => {
+      const w: number = Number(n.width);
+      if (Number.isFinite(w) && w > 120 && Math.abs(w - this.sheetWidthVp) >= 1) {
+        this.sheetWidthVp = w;
+      }
+    })
   }
 }

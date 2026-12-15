@@ -34,7 +34,11 @@ import {
   normalizePlayerActionBarConfig,
   playerActionBarConfigSignature
 } from '../../feature/player/PlayerActionBarConfig';
-import { normalizeSubReplySortMode } from '../comment/CommentThreadHelpers';
+import {
+  COMMENT_SUB_PREVIEW_DEFAULT,
+  normalizeCommentSubPreviewCount,
+  normalizeSubReplySortMode
+} from '../comment/CommentThreadHelpers';
 import { normalizeAccountBlockSyncMode } from '../api/AccountBlacklistHelper';
 import {
   ALL_MINE_SHORTCUTS,
@@ -579,6 +583,7 @@ export interface AppSettings extends DockCustomSnapshot {
   exemptTopComment: boolean; // 保留 UP 主置顶评论
   blockAtOnlyComment: boolean; // 屏蔽仅包含 @ 人的水评
   commentFoldLines: number; // 评论默认折叠行数（0 不折叠 | 4 | 6 | 8 | 10）
+  commentSubPreviewCount: number; // 外层评论列表楼中楼预览条数（0 关闭仅显示入口 | 2 条默认 | 3 条）
   subReplyShowRoot: boolean; // 楼中楼弹窗是否显示楼主原消息（默认关闭）
   defaultCommentSort: number; // 3 按热度 | 2 按时间
   hideVideoComments: boolean; // 隐藏视频评论区
@@ -933,6 +938,7 @@ export function defaultAppSettings(): AppSettings {
     exemptTopComment: true,
     blockAtOnlyComment: false,
     commentFoldLines: 6,
+    commentSubPreviewCount: COMMENT_SUB_PREVIEW_DEFAULT,
     subReplyShowRoot: false,
     defaultCommentSort: 3,
     hideVideoComments: false,
@@ -1836,6 +1842,7 @@ export class PrefsStore {
         out.exemptTopComment = mergeBool('exemptTopComment', def.exemptTopComment);
         out.blockAtOnlyComment = mergeBool('blockAtOnlyComment', def.blockAtOnlyComment);
         out.commentFoldLines = Math.max(0, Math.min(20, Math.floor(mergeNum('commentFoldLines', def.commentFoldLines))));
+        out.commentSubPreviewCount = normalizeCommentSubPreviewCount(mergeNum('commentSubPreviewCount', def.commentSubPreviewCount));
         out.subReplyShowRoot = mergeBool('subReplyShowRoot', def.subReplyShowRoot);
         out.defaultCommentSort = mergeNum('defaultCommentSort', def.defaultCommentSort);
         out.hideVideoComments = mergeBool('hideVideoComments', def.hideVideoComments);
@@ -2291,6 +2298,7 @@ export class PrefsStore {
     if (!next.keepOldRcmdOnRefresh && next.homeRefreshDivider) {
       next.homeRefreshDivider = false;
     }
+    next.commentSubPreviewCount = normalizeCommentSubPreviewCount(next.commentSubPreviewCount);
     next.subReplySortMode = normalizeSubReplySortMode(next.subReplySortMode);
     next.mineShortcuts = normalizeMineShortcuts(next.mineShortcuts);
     next.audioMiniRightYRatio = Number.isFinite(next.audioMiniRightYRatio)
@@ -2395,6 +2403,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('simpleMineShowMessage', cfg.simpleMineVisibleIds.indexOf('mine_message') >= 0);
     AppStorage.setOrCreate(StorageKeys.MINE_SHORTCUTS_KEY, normalizeMineShortcuts(cfg.mineShortcuts).join(','));
     AppStorage.setOrCreate('showRcmdReason', cfg.showRcmdReason);
+    AppStorage.setOrCreate(StorageKeys.GUEST_RCMD_MODE, cfg.guestRcmdMode);
     AppStorage.setOrCreate('showAiContentLabel', cfg.showAiContentLabel);
     AppStorage.setOrCreate('pureBlackDark', cfg.pureBlackDark);
     AppStorage.setOrCreate('darkCoverDim', cfg.darkCoverDim);
@@ -2458,6 +2467,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('dafeiyuShowCount', cfg.dafeiyuShowCount);
     AppStorage.setOrCreate('accountBlockSyncMode', normalizeAccountBlockSyncMode(cfg.accountBlockSyncMode));
     AppStorage.setOrCreate('commentEnterToSend', cfg.commentEnterToSend);
+    AppStorage.setOrCreate(StorageKeys.COMMENT_SUB_PREVIEW_COUNT, normalizeCommentSubPreviewCount(cfg.commentSubPreviewCount));
     AppStorage.setOrCreate(StorageKeys.SUB_REPLY_SORT_MODE, normalizeSubReplySortMode(cfg.subReplySortMode));
     AppStorage.setOrCreate(StorageKeys.SUB_REPLY_TIME_ASC, cfg.subReplyTimeAsc);
     AppStorage.setOrCreate('guestFullComments', cfg.guestFullComments);
@@ -4030,7 +4040,17 @@ export class PrefsStore {
     PrefsStore.saveSettings(cfg);
   }
 
-  static loadFollowedMids(): number[] {
+  static loadFollowedMids(expectedAuthTag?: string): number[] {
+    if (expectedAuthTag !== undefined) {
+      const cleanAuth: string = expectedAuthTag.trim();
+      if (cleanAuth === '' || cleanAuth === 'guest') {
+        return [];
+      }
+      const savedAuth: string = PrefsStore.getStr('followed_mids_auth', '');
+      if (savedAuth !== '' && savedAuth !== cleanAuth) {
+        return [];
+      }
+    }
     const raw: string = PrefsStore.getStr('followed_mids_cache', '');
     if (raw === '') {
       return [];
@@ -4043,26 +4063,80 @@ export class PrefsStore {
     }
   }
 
-  static saveFollowedMids(mids: number[]): void {
+  static saveFollowedMids(mids: number[], authTag?: string): void {
     if (mids.length === 0) {
       return;
     }
-    const existing: number[] = PrefsStore.loadFollowedMids();
+    PrefsStore.applyFollowedMidDelta(mids, [], authTag);
+  }
+
+  static setFollowedMid(mid: number, followed: boolean, authTag?: string): void {
+    const cleanMid: number = Math.floor(mid);
+    if (!Number.isFinite(cleanMid) || cleanMid <= 0) {
+      return;
+    }
+    if (followed) {
+      PrefsStore.applyFollowedMidDelta([cleanMid], [], authTag);
+    } else {
+      PrefsStore.applyFollowedMidDelta([], [cleanMid], authTag);
+    }
+  }
+
+  static applyFollowedMidDelta(added: number[], removed: number[], authTag?: string): void {
+    if (added.length === 0 && removed.length === 0) {
+      return;
+    }
+    const cleanAuth: string = authTag !== undefined ? authTag.trim() : '';
+    if (authTag !== undefined && (cleanAuth === '' || cleanAuth === 'guest')) {
+      return;
+    }
+    const savedAuth: string = PrefsStore.getStr('followed_mids_auth', '');
+    const existing: number[] = PrefsStore.loadFollowedMids(cleanAuth !== '' ? cleanAuth : undefined);
+    const existingSet: Set<number> = new Set<number>(existing);
+    const removeSet: Set<number> = new Set<number>();
+    let anyRemovedHit: boolean = false;
+    for (let i = 0; i < removed.length; i++) {
+      const rm: number = Math.floor(removed[i]);
+      if (Number.isFinite(rm) && rm > 0) {
+        removeSet.add(rm);
+        if (existingSet.has(rm)) {
+          anyRemovedHit = true;
+        }
+      }
+    }
     const merged: number[] = [];
     const seen: Set<number> = new Set<number>();
-    for (let i = 0; i < mids.length; i++) {
-      if (mids[i] > 0 && !seen.has(mids[i])) {
-        seen.add(mids[i]);
-        merged.push(mids[i]);
+    let anyAddedNew: boolean = false;
+    for (let i = 0; i < added.length && merged.length < 2500; i++) {
+      const am: number = Math.floor(added[i]);
+      if (Number.isFinite(am) && am > 0 && !removeSet.has(am) && !seen.has(am)) {
+        seen.add(am);
+        merged.push(am);
+        if (!existingSet.has(am)) {
+          anyAddedNew = true;
+        }
       }
     }
-    for (let i = 0; i < existing.length && merged.length < 800; i++) {
-      if (existing[i] > 0 && !seen.has(existing[i])) {
-        seen.add(existing[i]);
-        merged.push(existing[i]);
+    for (let i = 0; i < existing.length && merged.length < 2500; i++) {
+      const em: number = Math.floor(existing[i]);
+      if (Number.isFinite(em) && em > 0 && !removeSet.has(em) && !seen.has(em)) {
+        seen.add(em);
+        merged.push(em);
       }
+    }
+    const needStampAuth: boolean = cleanAuth !== '' && savedAuth !== cleanAuth;
+    if (!anyAddedNew && !anyRemovedHit && !needStampAuth) {
+      return;
+    }
+    if (cleanAuth !== '') {
+      PrefsStore.putStr('followed_mids_auth', cleanAuth);
     }
     PrefsStore.putStr('followed_mids_cache', JSON.stringify(merged));
+  }
+
+  static clearFollowedMids(): void {
+    PrefsStore.putStr('followed_mids_auth', '');
+    PrefsStore.putStr('followed_mids_cache', '[]');
   }
 
   // ===================== 离线缓存文件夹 & AI 字幕多轮对话持久化（对齐 PiliNara） =====================

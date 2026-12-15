@@ -1,11 +1,13 @@
 import { AiCardBadge, AiContentLabel } from '../../common/AiContentLabel';
 import { ChargeContentLabel, ChargeCoverBadge } from '../../common/ChargeContentLabel';
+import { FollowedUpLabel, TopLeftBadgePlan } from '../../common/FollowedUpLabel';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
 import { ENTER_ANIM_GLOW, Motion, MOTION_VIVID } from '../../common/Motion';
 import { pushFreshStoryRoute } from '../../common/NavRouteHelper';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { StoryRouteParam, UpSpaceRouteParam, VideoCardItem } from '../../common/Types';
@@ -35,6 +37,7 @@ export struct MorphVideoCard {
     tname: '', badgeText: '', isLive: false, roomId: 0, progressSec: 0
   };
   @Prop hideWatchLater: boolean = false;
+  @Prop enableFollowBadge: boolean = false;
   lookupIndex: (id: string) => number = () => 0;
   lookupDistanceVp: (id: string, fallback: number) => number = (_id: string, fb: number) => fb;
   lookupAppendOrder: (id: string) => number = () => -1;
@@ -67,6 +70,8 @@ export struct MorphVideoCard {
   @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
   @StorageLink('aiNoticeRev') aiNoticeRev: number = 0;
   @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
+  @StorageLink(StorageKeys.FOLLOW_UP_REV) followUpRev: number = 0;
+  @StorageLink(StorageKeys.GUEST_RCMD_MODE) guestRcmdMode: boolean = false;
   @StorageLink('storyAutoVertical') storyAutoVertical: boolean = true;
   @StorageLink('storyAutoAllVideos') storyAutoAllVideos: boolean = false;
   @StorageLink('darkCoverDim') darkCoverDim: boolean = false;
@@ -124,6 +129,10 @@ export struct MorphVideoCard {
     const nextHideWl: boolean | undefined = params['hideWatchLater'] as boolean | undefined;
     if (nextHideWl !== undefined) {
       this.hideWatchLater = nextHideWl;
+    }
+    const nextEnableFollow: boolean | undefined = params['enableFollowBadge'] as boolean | undefined;
+    if (nextEnableFollow !== undefined) {
+      this.enableFollowBadge = nextEnableFollow;
     }
     this.clearAllTimers();
     this.menuOpen = false;
@@ -306,17 +315,50 @@ export struct MorphVideoCard {
     return ChargeContentLabel.isCardChargeOnly(this.item);
   }
 
-  private showBadgeChip(): boolean {
-    if (this.item.badgeText === '' || this.item.isLive || this.item.badgeText === '竖屏') {
-      return false;
+  private topLeftBadgePlan(): TopLeftBadgePlan {
+    const _fRev: number = this.followUpRev;
+    const _cRev: number = this.chargeVideoRev;
+    if (_fRev < -1 || _cRev < -1) {
+      return {
+        showCharge: false,
+        chargeCompact: false,
+        showFollow: false,
+        followCompact: false,
+        secondaryBadgeText: ''
+      };
     }
-    if (ChargeContentLabel.isChargeBadgeText(this.item.badgeText)) {
-      return false;
-    }
-    if (this.item.badgeText.startsWith('TOP ')) {
-      return true;
-    }
-    return this.showRcmdReason;
+    return FollowedUpLabel.resolveTopLeftBadges(this.item, {
+      authTag: BiliHttp.authIdentityTag(),
+      guestRcmdMode: this.guestRcmdMode,
+      showRcmdReason: this.showRcmdReason,
+      enableFollowBadge: this.enableFollowBadge,
+      isChargeCard: this.isChargeCard(),
+      isChargeBadgeText: ChargeContentLabel.isChargeBadgeText(this.item.badgeText),
+      compactGrid: this.layoutMode === 'grid3',
+      isCompactCover: this.isCompactCoverOverlay(),
+      coverWidthVp: this.coverWidthVp()
+    });
+  }
+
+  private hasTopLeftOverlay(): boolean {
+    const p: TopLeftBadgePlan = this.topLeftBadgePlan();
+    return p.showCharge || p.showFollow || p.secondaryBadgeText !== '';
+  }
+
+  private showFollowChip(): boolean {
+    return this.topLeftBadgePlan().showFollow;
+  }
+
+  private followChipCompact(): boolean {
+    return this.topLeftBadgePlan().followCompact;
+  }
+
+  private chargeChipCompact(): boolean {
+    return this.topLeftBadgePlan().chargeCompact;
+  }
+
+  private secondaryBadgeText(): string {
+    return this.topLeftBadgePlan().secondaryBadgeText;
   }
 
   private isPortraitCard(): boolean {
@@ -562,6 +604,7 @@ export struct MorphVideoCard {
     VideoDetailPreview.open({
       item: this.item,
       hideWatchLater: this.hideWatchLater,
+      showFollowBadge: this.enableFollowBadge,
       onPlay: (v: VideoCardItem) => {
         this.onOpen(v, this.geoKey());
       },
@@ -942,26 +985,43 @@ export struct MorphVideoCard {
           .alignItems(VerticalAlign.Center)
           .hitTestBehavior(HitTestMode.None)
 
-          if (this.isChargeCard() || this.showBadgeChip()) {
-            Row({ space: 4 }) {
+          if (this.hasTopLeftOverlay()) {
+            Row({ space: this.layoutMode === 'grid3' ? 3 : 4 }) {
               if (this.isChargeCard()) {
                 ChargeCoverBadge({
-                  compact: this.layoutMode === 'grid3' || this.isCompactCoverOverlay()
+                  compact: this.chargeChipCompact()
                 })
               }
-              if (this.showBadgeChip() && this.layoutMode !== 'grid3' &&
-                !(this.isChargeCard() && this.isCompactCoverOverlay())) {
-                Text(this.item.badgeText)
+              if (this.showFollowChip()) {
+                Text('已关注')
+                  .fontSize(this.followChipCompact() ? 8.5 : 9.5)
+                  .maxFontScale(1.15)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#FFFFFF')
+                  .padding(this.followChipCompact()
+                    ? { left: 4.5, right: 4.5, top: 1.5, bottom: 1.5 }
+                    : { left: 6, right: 6, top: 2, bottom: 2 })
+                  .borderRadius(this.followChipCompact() ? 4 : 6)
+                  .backgroundColor('#CCFB7299')
+                  .maxLines(1)
+                  .flexShrink(0)
+              }
+              if (this.secondaryBadgeText() !== '') {
+                Text(this.secondaryBadgeText())
                   .fontSize(9.5)
                   .maxFontScale(1.18)
                   .fontWeight(FontWeight.Medium)
                   .fontColor('#FFFFFF')
                   .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                   .borderRadius(6)
-                  .backgroundColor('#CCFB7299')
+                  .backgroundColor(this.showFollowChip() ? '#B3181A20' : '#CCFB7299')
                   .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .constraintSize({ minWidth: 0 })
+                  .flexShrink(1)
               }
             }
+            .constraintSize({ maxWidth: Math.max(56, this.coverWidthVp() - (this.layoutMode === 'grid3' ? 8 : 12)) })
             .alignItems(VerticalAlign.Center)
             .position({
               x: this.layoutMode === 'grid3' ? 4 : 6,

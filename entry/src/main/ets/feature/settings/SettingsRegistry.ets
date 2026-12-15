@@ -91,7 +91,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
     title: '首页与动态',
     items: [
       { id: 'home_feed', title: '首页与推荐', subtitle: '推荐源、刷新行数与隔断、沉浸封面、Story 入口与底部独立「听」' },
-      { id: 'dyn_comment', title: '动态与评论', subtitle: '动态左右滑切 UP（含卡片跟手）、隐藏直播通知与动态过滤、未登录全量评论、楼中楼排序与升序、评论折叠与通用豁免' },
+      { id: 'dyn_comment', title: '动态与评论', subtitle: '动态左右滑切 UP（含卡片跟手）、隐藏直播通知与动态过滤、未登录全量评论、楼中楼预览、排序与升序、评论折叠与通用豁免' },
       { id: 'search_prefs', title: '搜索与发现', subtitle: '搜索发现/热搜开关、搜索直达、历史记录与联想建议' }
     ]
   },
@@ -610,9 +610,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_dyn_comment',
-    title: '动态与评论（UP 列表 / 左右滑切 UP 与卡片跟手 / 隐藏直播通知 / 带货充电过滤 / 未登录全量评论 / 排序折叠 / 通用豁免）',
+    title: '动态与评论（UP 列表 / 左右滑切 UP 与卡片跟手 / 隐藏直播通知 / 带货充电过滤 / 未登录全量评论 / 楼中楼预览与排序 / 折叠 / 通用豁免）',
     subtitle: '首页与动态 → 动态与评论',
-    keywords: '动态 评论 UP列表 左右滑 横滑 滑动 阻尼 阻尼预览 松手切换 直接切换 卡片跟手 卡片接续 跟手滑动 官方风格 回弹吸附 直播 直播通知 开播通知 不显示直播通知 隐藏直播通知 关闭直播通知 带货 充电 动态视频 排序 楼中楼 楼中楼排序 升序 降序 正序 倒序 最早置顶 最早回复 未登录 游客 全部评论 完整评论 gRPC 折叠 行数 楼主 点赞点踩互换 回车 回车键 回车换行 回车发送 评论换行 隐藏评论 番剧评论 纯@ 等级 LV 正则 评论屏蔽词 豁免 置顶',
+    keywords: '动态 评论 UP列表 左右滑 横滑 滑动 阻尼 阻尼预览 松手切换 直接切换 卡片跟手 卡片接续 跟手滑动 官方风格 回弹吸附 直播 直播通知 开播通知 不显示直播通知 隐藏直播通知 关闭直播通知 带货 充电 动态视频 排序 楼中楼 楼中楼预览 外层预览 回复预览 楼中楼排序 升序 降序 正序 倒序 最早置顶 最早回复 未登录 游客 全部评论 完整评论 gRPC 折叠 行数 楼主 点赞点踩互换 回车 回车键 回车换行 回车发送 评论换行 隐藏评论 番剧评论 纯@ 等级 LV 正则 评论屏蔽词 豁免 置顶',
     group: '首页与动态',
     route: 'settings_dyn_comment',
     anchorId: 'dyn_filter',
@@ -635,6 +635,17 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     title: '未登录查看全部评论（游客模式完整评论与楼中楼翻页）',
     subtitle: '首页与动态 → 动态与评论 → 评论区显示与交互',
     keywords: '未登录 游客 游客评论 全部评论 完整评论 查看全部评论 评论分页 评论加载 楼中楼 对话链 gRPC PiliPlus',
+    group: '首页与动态',
+    route: 'settings_dyn_comment',
+    anchorId: 'comment_ui',
+    basic: false,
+    simpleId: 'dyn_comment'
+  },
+  {
+    id: 'sr_sub_reply_preview',
+    title: '楼中楼外层预览（评论列表直接展示 2 条 / 3 条摘要或关闭仅留入口）',
+    subtitle: '首页与动态 → 动态与评论 → 评论区显示与交互',
+    keywords: '楼中楼 预览 楼中楼预览 外层预览 回复预览 评论预览 摘要 展开 条数 2条 3条 关闭 仅入口 评论区 视频评论 动态评论 专栏评论',
     group: '首页与动态',
     route: 'settings_dyn_comment',
     anchorId: 'comment_ui',

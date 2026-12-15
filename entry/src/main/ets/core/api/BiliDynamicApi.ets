@@ -3,6 +3,7 @@ import { AiContentLabel, ContentNoticeInfo } from '../../common/AiContentLabel';
 import { ParsedBiliLink, parseBiliLink } from '../../common/BiliLinkParser';
 import { ChargeContentLabel } from '../../common/ChargeContentLabel';
 import { DiagLog } from '../../common/DiagLog';
+import { FollowedUpLabel } from '../../common/FollowedUpLabel';
 import { Format } from '../../common/Format';
 import {
   CommentJumpLink,
@@ -1262,11 +1263,13 @@ export class BiliDynamicApi {
     }
 
     if (ups.length > 0) {
+      const authTag: string = BiliHttp.authIdentityTag();
       const mids: number[] = [];
       for (let i = 0; i < ups.length; i++) {
         mids.push(ups[i].mid);
       }
-      PrefsStore.saveFollowedMids(mids);
+      FollowedUpLabel.rememberFollowedMids(authTag, mids, false);
+      PrefsStore.saveFollowedMids(mids, authTag);
     }
     return { ups: ups, liveUps: liveUps, upHasMore: upHasMore, upOffset: upOffset };
   }
@@ -1309,6 +1312,15 @@ export class BiliDynamicApi {
     }
     const collected: DynamicUpItem[] = [];
     const meta: DynamicUpListMoreResult = BiliDynamicApi.appendPortalUps(uRes.raw['data'], liveByMid, collected);
+    if (collected.length > 0) {
+      const authTag: string = BiliHttp.authIdentityTag();
+      const mids: number[] = [];
+      for (let i = 0; i < collected.length; i++) {
+        mids.push(collected[i].mid);
+      }
+      FollowedUpLabel.rememberFollowedMids(authTag, mids, false);
+      PrefsStore.saveFollowedMids(mids, authTag);
+    }
     return { ups: collected, hasMore: meta.hasMore, offset: meta.offset };
   }
 

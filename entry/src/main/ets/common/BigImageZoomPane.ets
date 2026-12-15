@@ -1,4 +1,10 @@
 import { curves } from '@kit.ArkUI';
+import {
+  BigImageCompleteSizeResult,
+  resolveBigImageMainCompleteSize,
+  resolveBigImageThumbCompleteSize,
+  shouldApplyBigImageThumbSize
+} from './BigImageSizeRules';
 import { Format } from './Format';
 import { Haptics } from './Haptics';
 import { HeroRectVp, HeroTransition } from './HeroTransition';
@@ -392,24 +398,27 @@ export struct BigImageZoomPane {
       if (urlSnapshot !== this.resolvedUrl) {
         return;
       }
-      const hasDrawnSize: boolean = Number.isFinite(contentW) && Number.isFinite(contentH) && contentW > 0 && contentH > 0;
-      // 优先采用已按 EXIF 旋正后的实际绘制尺寸；若仅拿到原始解码尺寸且存在 90°/270° 旋转，同步交换宽高比
-      const useRawFallback: boolean = !hasDrawnSize && (status !== 0 || this.natW <= 0 || this.natH <= 0);
+      const hasExistingNat: boolean = this.natW > 0 && this.natH > 0;
       const swapped: boolean = ImageExifOrientation.swapsAxes(this.resolvedOrient);
-      const rawW: number = swapped ? h : w;
-      const rawH: number = swapped ? w : h;
-      const effW: number = hasDrawnSize ? contentW : (useRawFallback ? rawW : 0);
-      const effH: number = hasDrawnSize ? contentH : (useRawFallback ? rawH : 0);
-      if (Number.isFinite(effW) && Number.isFinite(effH) && effW > 0 && effH > 0) {
-        const sizeChanged: boolean = this.natW !== effW || this.natH !== effH;
-        this.natW = effW;
-        this.natH = effH;
-        this.onDecodedSize(this.slideIndex, effW, effH);
+      const resolved: BigImageCompleteSizeResult = resolveBigImageMainCompleteSize(
+        w,
+        h,
+        contentW,
+        contentH,
+        status,
+        swapped,
+        hasExistingNat
+      );
+      if (resolved.width > 0 && resolved.height > 0) {
+        const sizeChanged: boolean = this.natW !== resolved.width || this.natH !== resolved.height;
+        this.natW = resolved.width;
+        this.natH = resolved.height;
+        this.onDecodedSize(this.slideIndex, resolved.width, resolved.height);
         if (sizeChanged && (this.zoomScale > ZOOM_ACTIVE_EPS || this.panX !== 0 || this.panY !== 0)) {
           this.onViewportResize();
         }
       }
-      if (status === undefined || status === 1) {
+      if (resolved.isDecoded) {
         if (urlSnapshot !== '') {
           this.loadedUrls.add(urlSnapshot);
         }
@@ -420,12 +429,12 @@ export struct BigImageZoomPane {
     });
   }
 
-  private handleThumbComplete(w: number, h: number): void {
+  private handleThumbComplete(w: number, h: number, isDecoded: boolean): void {
     if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
       return;
     }
     this.deferRun(() => {
-      if (this.natW <= 0 || this.natH <= 0) {
+      if (shouldApplyBigImageThumbSize(this.natW, this.natH, w, h, isDecoded, this.hdLoaded)) {
         this.natW = w;
         this.natH = h;
         this.onDecodedSize(this.slideIndex, w, h);
@@ -703,10 +712,15 @@ export struct BigImageZoomPane {
               .draggable(false)
               .onComplete((ev) => {
                 if (ev !== undefined) {
-                  const effW: number = (ev.contentWidth > 0 && ev.contentHeight > 0) ? ev.contentWidth : ev.width;
-                  const effH: number = (ev.contentWidth > 0 && ev.contentHeight > 0) ? ev.contentHeight : ev.height;
-                  if (effW > 0 && effH > 0) {
-                    this.handleThumbComplete(effW, effH);
+                  const res: BigImageCompleteSizeResult = resolveBigImageThumbCompleteSize(
+                    ev.width,
+                    ev.height,
+                    ev.contentWidth,
+                    ev.contentHeight,
+                    ev.loadingStatus
+                  );
+                  if (res.width > 0 && res.height > 0) {
+                    this.handleThumbComplete(res.width, res.height, res.isDecoded);
                   }
                 }
               })

@@ -262,7 +262,7 @@ function parseCommentObj(
   const subs: CommentItem[] = [];
   const rawSubs = raw['replies'];
   if (Array.isArray(rawSubs)) {
-    for (let i = 0; i < rawSubs.length && i < 3; i++) {
+    for (let i = 0; i < rawSubs.length && subs.length < 3; i++) {
       const subObj: Record<string, Object> | null = asObj(rawSubs[i] as Object);
       if (subObj !== null) {
         const subParsed: CommentItem | null = parseCommentObj(subObj, oid, type, false, upMidSet);

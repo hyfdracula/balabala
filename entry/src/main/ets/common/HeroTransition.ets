@@ -1,5 +1,6 @@
 import { componentUtils, curves, UIContext } from '@kit.ArkUI';
 import { AppCtx } from './AppCtx';
+import { BigImageSizeCache, BigImageSizeEntry } from './BigImageSizeRules';
 import { DiagLog } from './DiagLog';
 import { ANIM_SPEED_ELEGANT, ANIM_SPEED_FAST, Motion } from './Motion';
 import { PrefsStore } from '../core/storage/PrefsStore';
@@ -91,6 +92,7 @@ export class HeroTransition {
   private static pendingSearch: HeroSearchSnapshot | null = null;
   private static pendingStory: HeroSearchSnapshot | null = null;
   private static pendingBigImg: BigImageOpenSnapshot | null = null;
+  private static imageSizeCache: BigImageSizeCache = new BigImageSizeCache(256);
   private static playerHandlers: Map<string, HeroPlayerHandler> = new Map<string, HeroPlayerHandler>();
   private static pendingPlayerHandler: PendingPlayerRegistration | null = null;
   private static searchHandlers: Map<string, HeroPlayerHandler> = new Map<string, HeroPlayerHandler>();
@@ -843,6 +845,14 @@ export class HeroTransition {
       return null;
     }
     return snap;
+  }
+
+  static recordImageNaturalSize(url: string, natW: number, natH: number): void {
+    HeroTransition.imageSizeCache.record(url, natW, natH);
+  }
+
+  static getCachedImageNaturalSize(url: string): BigImageSizeEntry | null {
+    return HeroTransition.imageSizeCache.get(url);
   }
 
   /** 计算指定宽高比的图片在全屏视口内 ImageFit.Contain 居中后的精确目标矩形 */

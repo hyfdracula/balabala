@@ -108,6 +108,7 @@ const FILTER_FIELDS: Set<string> = new Set<string>([
   'exemptTopComment',
   'blockAtOnlyComment',
   'commentFoldLines',
+  'commentSubPreviewCount',
   'subReplyShowRoot',
   'defaultCommentSort',
   'swapCommentLikeDislike',

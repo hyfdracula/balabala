@@ -2,6 +2,7 @@ import { util } from '@kit.ArkTS';
 import { fileIo } from '@kit.CoreFileKit';
 import { rcp } from '@kit.RemoteCommunicationKit';
 import { DiagLog } from '../../common/DiagLog';
+import { FollowedUpLabel } from '../../common/FollowedUpLabel';
 import { PrefsStore } from '../storage/PrefsStore';
 import { md5Hex } from './Md5';
 import { NetUtil } from './NetUtil';
@@ -546,6 +547,8 @@ export class BiliHttp {
     BiliHttp.cookies.delete('sid');
     PrefsStore.clearCachedProfile();
     PrefsStore.clearAppAccessKey();
+    PrefsStore.clearFollowedMids();
+    FollowedUpLabel.clearAll();
     if (explicitLogout) {
       PrefsStore.markExplicitLogout(true);
     }

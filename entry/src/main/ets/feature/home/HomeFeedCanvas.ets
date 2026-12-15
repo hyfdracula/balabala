@@ -7,6 +7,7 @@ import { computeVariableViewportWindow, ViewportWindowSlice } from '../../common
 import { ChargeContentLabel, ChargeCoverBadge } from '../../common/ChargeContentLabel';
 import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
 import { DiagLog } from '../../common/DiagLog';
+import { FollowedUpLabel, TopLeftBadgePlan } from '../../common/FollowedUpLabel';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
@@ -35,6 +36,7 @@ import {
   VideoCardItem
 } from '../../common/Types';
 import { BiliFeedApi, FeedResult } from '../../core/api/BiliFeedApi';
+import { BiliUpSpaceApi } from '../../core/api/BiliUpSpaceApi';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
 import { BiliHttp } from '../../core/net/BiliHttp';
@@ -197,6 +199,9 @@ export struct HomeFeedCanvas {
   @StorageLink('storyAutoVertical') storyAutoVertical: boolean = true;
   @StorageLink('storyAutoAllVideos') storyAutoAllVideos: boolean = false;
   @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
+  @StorageLink(StorageKeys.FOLLOW_UP_REV) followUpRev: number = 0;
+  @StorageLink(StorageKeys.GUEST_RCMD_MODE) guestRcmdMode: boolean = false;
+  @StorageLink('showRcmdReason') showRcmdReason: boolean = true;
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
   @StorageLink('effectiveFontScale') effectiveFontScale: number = 1.0;
   @StorageLink(StorageKeys.HOME_REFRESH_ROWS) homeRefreshRows: number = HOME_REFRESH_ROWS_DEFAULT;
@@ -296,6 +301,9 @@ export struct HomeFeedCanvas {
   aboutToAppear(): void {
     this.subIdStr = this.initialSubStr;
     this.subIdNum = this.initialSubNum;
+    if (this.tabId === 'rcmd') {
+      this.hydrateFollowStateIfNeeded();
+    }
     this.syncViewportFromUpstream();
     this.bindBridge();
     if (this.isActive) {
@@ -963,6 +971,50 @@ export struct HomeFeedCanvas {
     }
   }
 
+  private hydrateFollowStateIfNeeded(): void {
+    const authTag: string = BiliHttp.authIdentityTag();
+    if (authTag !== '' && authTag !== 'guest' && !FollowedUpLabel.isHydratedFor(authTag)) {
+      FollowedUpLabel.hydrateFromStoredMids(authTag, PrefsStore.loadFollowedMids(authTag));
+    }
+  }
+
+  private syncRcmdFollowStatesAsync(items: VideoCardItem[]): void {
+    if (this.tabId !== 'rcmd' || items.length === 0 || this.guestRcmdMode || !BiliHttp.hasLoginCookie()) {
+      return;
+    }
+    this.hydrateFollowStateIfNeeded();
+    const authTag: string = BiliHttp.authIdentityTag();
+    const needMids: number[] = FollowedUpLabel.collectUnverifiedMids(authTag, items);
+    if (needMids.length > 0) {
+      void BiliUpSpaceApi.syncBatchFollowStates(needMids);
+    }
+  }
+
+  private heroTopLeftPlan(hero: VideoCardItem): TopLeftBadgePlan {
+    const _fRev: number = this.followUpRev;
+    const _cRev: number = this.chargeVideoRev;
+    if (_fRev < -1 || _cRev < -1) {
+      return {
+        showCharge: false,
+        chargeCompact: false,
+        showFollow: false,
+        followCompact: false,
+        secondaryBadgeText: ''
+      };
+    }
+    return FollowedUpLabel.resolveTopLeftBadges(hero, {
+      authTag: BiliHttp.authIdentityTag(),
+      guestRcmdMode: this.guestRcmdMode,
+      showRcmdReason: this.showRcmdReason,
+      enableFollowBadge: this.tabId === 'rcmd',
+      isChargeCard: ChargeContentLabel.isCardChargeOnly(hero),
+      isChargeBadgeText: ChargeContentLabel.isChargeBadgeText(hero.badgeText),
+      compactGrid: false,
+      isCompactCover: false,
+      coverWidthVp: this.feedWidthVp
+    });
+  }
+
   private setFeedItems(next: VideoCardItem[], animateReorder: boolean, forceTopWindow: boolean = false): void {
     const stabilized: VideoCardItem[] = this.stabilizeFeedIds(next);
     this.indexMap.clear();
@@ -980,6 +1032,9 @@ export struct HomeFeedCanvas {
     this.syncDividerAfterIdx();
     this.indexMapRev += 1;
     this.syncViewportWindow((animateReorder && !forceTopWindow) ? this.lastScrollY : 0, true);
+    if (this.tabId === 'rcmd') {
+      this.syncRcmdFollowStatesAsync(stabilized);
+    }
   }
 
   /** 上滑加载更多专用增量追加：仅注册新卡索引，零触发既有卡片重排、零改 morphArmed / indexMapRev */
@@ -1014,6 +1069,9 @@ export struct HomeFeedCanvas {
     this.items = merged;
     this.syncDividerAfterIdx();
     this.syncViewportWindow(this.lastScrollY, false);
+    if (this.tabId === 'rcmd') {
+      this.syncRcmdFollowStatesAsync(normalizedAdded);
+    }
   }
 
   private onImmersiveCoverChange(): void {
@@ -2082,9 +2140,43 @@ export struct HomeFeedCanvas {
                         angle: 180,
                         colors: [['#00000000', 0.0], ['#BF000000', 1.0]]
                       })
-                      if (this.chargeVideoRev >= 0 && ChargeContentLabel.isCardChargeOnly(hero)) {
-                        ChargeCoverBadge({ compact: false })
-                          .position({ x: 10, y: 10 })
+                      if (this.heroTopLeftPlan(hero).showCharge || this.heroTopLeftPlan(hero).showFollow ||
+                        this.heroTopLeftPlan(hero).secondaryBadgeText !== '') {
+                        Row({ space: 5 }) {
+                          if (this.heroTopLeftPlan(hero).showCharge) {
+                            ChargeCoverBadge({ compact: false })
+                          }
+                          if (this.heroTopLeftPlan(hero).showFollow) {
+                            Text('已关注')
+                              .fontSize(10)
+                              .maxFontScale(1.15)
+                              .fontWeight(FontWeight.Medium)
+                              .fontColor('#FFFFFF')
+                              .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
+                              .borderRadius(6)
+                              .backgroundColor('#CCFB7299')
+                              .maxLines(1)
+                              .flexShrink(0)
+                          }
+                          if (this.heroTopLeftPlan(hero).secondaryBadgeText !== '') {
+                            Text(this.heroTopLeftPlan(hero).secondaryBadgeText)
+                              .fontSize(10)
+                              .maxFontScale(1.15)
+                              .fontWeight(FontWeight.Medium)
+                              .fontColor('#FFFFFF')
+                              .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
+                              .borderRadius(6)
+                              .backgroundColor(this.heroTopLeftPlan(hero).showFollow ? '#B3181A20' : '#CCFB7299')
+                              .maxLines(1)
+                              .textOverflow({ overflow: TextOverflow.Ellipsis })
+                              .constraintSize({ minWidth: 0 })
+                              .flexShrink(1)
+                          }
+                        }
+                        .constraintSize({ maxWidth: Math.max(120, this.feedWidthVp - 28) })
+                        .alignItems(VerticalAlign.Center)
+                        .position({ x: 10, y: 10 })
+                        .hitTestBehavior(HitTestMode.None)
                       }
                     }
                     .width('100%')
@@ -2109,6 +2201,7 @@ export struct HomeFeedCanvas {
                           const heroBv: string = hero.bvid !== '' ? hero.bvid : (hero.aid > 0 ? avToBv(hero.aid) : '');
                           VideoDetailPreview.open({
                             item: hero,
+                            showFollowBadge: this.tabId === 'rcmd',
                             onPlay: (v: VideoCardItem) => {
                               this.openVideo(v, 'hero_' + heroBv);
                             },
@@ -2186,6 +2279,7 @@ export struct HomeFeedCanvas {
                   ForEach(this.visibleGridItems(), (item: VideoCardItem) => {
                     MorphVideoCard({
                       item: item,
+                      enableFollowBadge: this.tabId === 'rcmd',
                       lookupIndex: this.cbLookupIndex,
                       lookupAppendOrder: this.cbLookupAppendOrder,
                       onOpen: this.cbOnOpen,

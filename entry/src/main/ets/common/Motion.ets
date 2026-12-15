@@ -875,6 +875,75 @@ export class Motion {
     );
   }
 
+  /** 半模态抽屉打开协同动效（视频舞台让位/抽屉展开承接），与全站动效档位及三档动画速度严格联动 */
+  static sheetOpenAnim(mode?: string, speed?: string, onFinish?: () => void): AnimateParam {
+    const flagship: boolean = Motion.isFlagship(mode);
+    const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    if (flagship) {
+      return {
+        curve: Motion.sheetCurveFor(s),
+        expectedFrameRateRange: Motion.HIGH_PRIORITY_FPS,
+        onFinish: onFinish
+      };
+    }
+    return {
+      duration: Motion.scaleDuration(220, s, 140),
+      curve: Motion.smoothDecel,
+      expectedFrameRateRange: Motion.HIGH_PRIORITY_FPS,
+      onFinish: onFinish
+    };
+  }
+
+  /** 半模态抽屉收起协同动效（视频舞台归位/悬浮控件淡入恢复），与全站三档动画速度联动 */
+  static sheetCloseAnim(mode?: string, speed?: string, onFinish?: () => void): AnimateParam {
+    const flagship: boolean = Motion.isFlagship(mode);
+    const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    return {
+      duration: Motion.scaleDuration(flagship ? 250 : 200, s, 130),
+      curve: Motion.smoothDecel,
+      expectedFrameRateRange: Motion.HIGH_PRIORITY_FPS,
+      onFinish: onFinish
+    };
+  }
+
+  /** 抽屉内二级面板（如评论区楼中楼）推入展开动效（120Hz 物理弹簧 / 经典非线性减速） */
+  static subPanelOpenAnim(mode?: string, speed?: string, onFinish?: () => void): AnimateParam {
+    const flagship: boolean = Motion.isFlagship(mode);
+    const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    if (flagship) {
+      return {
+        curve: Motion.sheetCurveFor(s),
+        expectedFrameRateRange: Motion.HIGH_PRIORITY_FPS,
+        onFinish: onFinish
+      };
+    }
+    return {
+      duration: Motion.scaleDuration(220, s, 140),
+      curve: Motion.smoothDecel,
+      expectedFrameRateRange: Motion.HIGH_PRIORITY_FPS,
+      onFinish: onFinish
+    };
+  }
+
+  /** 抽屉内二级面板（如评论区楼中楼）右滑退出动效，支持完成回调卸载图层 */
+  static subPanelCloseAnim(mode?: string, speed?: string, onFinish?: () => void): AnimateParam {
+    const flagship: boolean = Motion.isFlagship(mode);
+    const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    return {
+      duration: Motion.scaleDuration(flagship ? 240 : 190, s, 120),
+      curve: Motion.smoothDecel,
+      expectedFrameRateRange: Motion.HIGH_PRIORITY_FPS,
+      onFinish: onFinish
+    };
+  }
+
+  /** 二级面板退场兜底清理延时（防止极端跳帧或被系统打断时 onFinish 漏回调导致图层残留） */
+  static subPanelCloseFallbackMs(mode?: string, speed?: string): number {
+    const flagship: boolean = Motion.isFlagship(mode);
+    const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    return Motion.scaleDuration(flagship ? 240 : 190, s, 120) + 120;
+  }
+
   /** 鸿蒙原生正整数数字翻滚转场（仅允许绑定在纯正整数 > 0 的独立 Text 节点上） */
   static numTransition(): Optional<ContentTransition> {
     if (Motion.cachedNumTrans === undefined) {

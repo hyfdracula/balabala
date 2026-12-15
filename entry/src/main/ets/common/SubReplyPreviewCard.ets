@@ -1,0 +1,307 @@
+import { Haptics } from './Haptics';
+import { RichEmoteText } from './RichEmoteText';
+import { StorageKeys } from './StorageKeys';
+import { Tokens } from './Tokens';
+import { CommentItem } from './Types';
+import {
+  formatSubReplyAiFoldText,
+  formatSubReplyPreviewBody,
+  isCommentByOwner,
+  resolveSubReplyPreviewPlan,
+  shouldFoldSubReplyPreview,
+  shouldTagSubReplyPreview,
+  SubReplyPreviewPlan
+} from '../core/comment/CommentThreadHelpers';
+import { PrefsStore } from '../core/storage/PrefsStore';
+
+/**
+ * 外层评论列表统一楼中楼摘要预览卡片（复用于播放页、Story、动态详情、专栏详情四端）：
+ * - 零额外网络请求，直接复用主评论响应附带的 `subReplies` 精选摘要；
+ * - 响应全局 `commentSubPreviewCount`（0 关闭仅保留单行入口 / 2 条默认 / 3 条），新旧体验自由切换；
+ * - 完整支持 UP 徽章、UP 本地备注昵称、B 站内联表情（禁外层链接误触）、带图 `[图片]` 提示、
+ *   大肥鱼 / AI 折叠与仅标标签模式，以及浅色 / 深色 / 纯黑 OLED / Story HDS 玻璃态自适应。
+ */
+@Component
+export struct SubReplyPreviewCard {
+  @Prop rootRpid: string = '';
+  @Prop subReplies: CommentItem[] = [];
+  @Prop replyCount: number = 0;
+  @Prop upReplied: boolean = false;
+  @Prop ownerMid: number = 0;
+  @Prop idPrefix: string = 'comment';
+  @Prop compact: boolean = false;
+  @Prop forceGlass: boolean = false;
+  @Prop glassDark: boolean = false;
+  isUpCommentFn?: (c: CommentItem) => boolean;
+  onOpenSubReplies: () => void = () => {};
+
+  @StorageLink(StorageKeys.COMMENT_SUB_PREVIEW_COUNT) previewLimit: number = PrefsStore.settings().commentSubPreviewCount;
+  @StorageLink(StorageKeys.AI_COMMENT_FILTER_MODE) aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
+  @StorageLink(StorageKeys.AI_COMMENT_THRESHOLD) aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
+  @StorageLink(StorageKeys.UP_REMARK_REV) upRemarkRev: number = 0;
+  @StorageLink(StorageKeys.THEME_DARK) themeDark: boolean = false;
+  @StorageLink(StorageKeys.PURE_BLACK_DARK) pureBlackDark: boolean = false;
+  @StorageLink(StorageKeys.HDS_ON) hdsOn: boolean = true;
+  @StorageLink(StorageKeys.ACCENT_REV) accentRev: number = 0;
+
+  private isSubUp(sr: CommentItem): boolean {
+    if (this.isUpCommentFn !== undefined) {
+      return this.isUpCommentFn(sr);
+    }
+    return isCommentByOwner(sr, this.ownerMid);
+  }
+
+  private resolvePlan(): SubReplyPreviewPlan {
+    let anyUp: boolean = this.upReplied;
+    if (!anyUp) {
+      for (let i = 0; i < this.subReplies.length; i++) {
+        if (this.isSubUp(this.subReplies[i])) {
+          anyUp = true;
+          break;
+        }
+      }
+    }
+    return resolveSubReplyPreviewPlan(
+      this.subReplies,
+      this.replyCount,
+      this.previewLimit,
+      anyUp,
+      this.ownerMid
+    );
+  }
+
+  private formatAuthorPrefix(sr: CommentItem): string {
+    const _rev: number = this.upRemarkRev;
+    if (_rev < 0) {
+      return sr.uname + '：';
+    }
+    return PrefsStore.formatUpName(sr.mid, sr.uname) + '：';
+  }
+
+  private accentColor(): string {
+    const _d: boolean = this.themeDark;
+    const _a: number = this.accentRev;
+    if (_a < 0 && _d) {
+      return Tokens.accent;
+    }
+    return Tokens.accent;
+  }
+
+  private accentSoftColor(): string {
+    const _d: boolean = this.themeDark;
+    const _a: number = this.accentRev;
+    if (_a < 0 && _d) {
+      return Tokens.accentSoft;
+    }
+    return Tokens.accentSoft;
+  }
+
+  private cardBgColor(): ResourceColor {
+    const _d: boolean = this.themeDark;
+    const _p: boolean = this.pureBlackDark;
+    const _h: boolean = this.hdsOn;
+    if (this.forceGlass) {
+      return this.glassDark ? '#1AFFFFFF' : '#85FFFFFF';
+    }
+    if (_d && _p && !_h) {
+      return Tokens.surface2;
+    }
+    return Tokens.surface2;
+  }
+
+  private cardBorderStyle(): BorderOptions {
+    if (this.forceGlass) {
+      return {
+        width: 0.5,
+        color: this.glassDark ? '#26FFFFFF' : '#CCFFFFFF'
+      };
+    }
+    if (this.themeDark && this.pureBlackDark) {
+      return {
+        width: 0.5,
+        color: Tokens.line
+      };
+    }
+    return {
+      width: 0,
+      color: Color.Transparent
+    };
+  }
+
+  private authorColor(): string {
+    const _d: boolean = this.themeDark;
+    const _p: boolean = this.pureBlackDark;
+    if (this.forceGlass) {
+      return this.glassDark ? '#D5DCE8' : '#454C59';
+    }
+    if (_p && !_d) {
+      return Tokens.dim;
+    }
+    return Tokens.dim;
+  }
+
+  private bodyColor(): string {
+    const _d: boolean = this.themeDark;
+    const _p: boolean = this.pureBlackDark;
+    if (this.forceGlass) {
+      return this.glassDark ? '#F2F4F8' : '#18191C';
+    }
+    if (_p && !_d) {
+      return Tokens.fg;
+    }
+    return Tokens.fg;
+  }
+
+  private mutedColor(): string {
+    const _d: boolean = this.themeDark;
+    if (this.forceGlass) {
+      return this.glassDark ? '#B0BCCE' : '#555D6C';
+    }
+    return _d ? Tokens.dim2 : Tokens.dim2;
+  }
+
+  private warnTagBg(): string {
+    return this.themeDark ? '#2BF5B83D' : '#1FE59500';
+  }
+
+  private triggerOpen(): void {
+    Haptics.tap();
+    this.onOpenSubReplies();
+  }
+
+  build() {
+    Column() {
+      if (this.resolvePlan().visible) {
+        if (this.resolvePlan().hasPreviewItems) {
+          Column({ space: this.compact ? 4 : 5 }) {
+            ForEach(this.resolvePlan().previewItems, (sr: CommentItem) => {
+              if (shouldFoldSubReplyPreview(sr, this.aiCommentFilterMode, this.aiCommentThreshold)) {
+                Text(formatSubReplyAiFoldText(sr))
+                  .fontSize(this.compact ? 11 : 11.5)
+                  .fontColor(this.mutedColor())
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .width('100%')
+              } else {
+                Row({ space: 4 }) {
+                  if (this.isSubUp(sr)) {
+                    Text('UP')
+                      .fontSize(8.5)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor('#FFFFFF')
+                      .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                      .borderRadius(3)
+                      .backgroundColor(this.accentColor())
+                      .margin({ top: this.compact ? 1.5 : 2 })
+                      .flexShrink(0)
+                  }
+                  if (shouldTagSubReplyPreview(sr, this.aiCommentFilterMode, this.aiCommentThreshold)) {
+                    Text(sr.aiBotRuleHit === true ? '大肥鱼' : '疑似AI')
+                      .fontSize(8.5)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.warn)
+                      .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                      .borderRadius(3)
+                      .backgroundColor(this.warnTagBg())
+                      .margin({ top: this.compact ? 1.5 : 2 })
+                      .flexShrink(0)
+                  }
+                  Column() {
+                    RichEmoteText({
+                      prefixText: this.formatAuthorPrefix(sr),
+                      prefixColorVal: this.authorColor(),
+                      prefixBold: true,
+                      content: formatSubReplyPreviewBody(sr),
+                      fontSizeVal: this.compact ? 11.5 : 12,
+                      fontColorVal: this.bodyColor(),
+                      lineHeightVal: this.compact ? 16.5 : 17.5,
+                      maxLinesVal: 2,
+                      enableLinks: true,
+                      clickableLinks: false,
+                      jumpLinks: sr.jumpLinks ?? []
+                    })
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start)
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Top)
+              }
+            }, (sr: CommentItem) => this.idPrefix + '_sr_' + sr.rpid + '_' +
+              (this.isSubUp(sr) ? 'u' : '') + '_' +
+              (shouldFoldSubReplyPreview(sr, this.aiCommentFilterMode, this.aiCommentThreshold)
+                ? ('f' + (sr.aiBotRuleHit === true ? 'r' : '') + String(Math.round(sr.aiBotScore ?? 0)))
+                : (shouldTagSubReplyPreview(sr, this.aiCommentFilterMode, this.aiCommentThreshold)
+                  ? ('t' + (sr.aiBotRuleHit === true ? 'r' : '') + String(Math.round(sr.aiBotScore ?? 0)))
+                  : 'n')) + '_' +
+              String(this.upRemarkRev) + '_' +
+              (this.themeDark ? 'd' : 'l') + '_' +
+              (this.pureBlackDark ? 'p' : 's') + '_' +
+              String(this.accentRev))
+
+            Row({ space: 2 }) {
+              Text(this.resolvePlan().entryLabel)
+                .fontSize(11.5)
+                .maxFontScale(1.2)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.accentColor())
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .flexShrink(1)
+              SymbolGlyph($r('sys.symbol.chevron_right'))
+                .fontSize(11)
+                .fontColor([this.accentColor()])
+                .flexShrink(0)
+            }
+            .padding({ top: 1 })
+            .alignItems(VerticalAlign.Center)
+          }
+          .id(this.idPrefix + '_sub_preview_' + this.rootRpid)
+          .accessibilityText(this.resolvePlan().entryLabel + '，点击查看全部楼中楼回复')
+          .width('100%')
+          .padding(this.compact
+            ? { left: 9, right: 9, top: 7, bottom: 7 }
+            : { left: 10, right: 10, top: 8, bottom: 8 })
+          .margin({ top: 2 })
+          .borderRadius(this.forceGlass ? Tokens.rMd : 10)
+          .backgroundColor(this.cardBgColor())
+          .border(this.cardBorderStyle())
+          .alignItems(HorizontalAlign.Start)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+          .onClick(() => {
+            this.triggerOpen();
+          })
+        } else {
+          Row({ space: 3 }) {
+            Text(this.resolvePlan().entryLabel)
+              .fontSize(11.5)
+              .maxFontScale(1.2)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.accentColor())
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .flexShrink(1)
+            SymbolGlyph($r('sys.symbol.chevron_right'))
+              .fontSize(11)
+              .fontColor([this.accentColor()])
+              .flexShrink(0)
+          }
+          .id(this.idPrefix + '_sub_preview_' + this.rootRpid)
+          .accessibilityText(this.resolvePlan().entryLabel + '，点击查看全部楼中楼回复')
+          .padding({ left: 9, right: 8, top: 5, bottom: 5 })
+          .margin({ top: 2 })
+          .borderRadius(Tokens.rSm)
+          .backgroundColor(this.resolvePlan().upReplied ? this.accentSoftColor() : this.cardBgColor())
+          .border(this.resolvePlan().upReplied ? { width: 0, color: Color.Transparent } : this.cardBorderStyle())
+          .alignItems(VerticalAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+          .onClick(() => {
+            this.triggerOpen();
+          })
+        }
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
+}

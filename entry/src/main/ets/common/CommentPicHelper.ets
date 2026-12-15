@@ -249,6 +249,11 @@ export struct CommentImageStrip {
               .orientation(Format.imageOrientation(imgUrl))
               .backgroundColor(Tokens.surface2)
               .draggable(false)
+              .onComplete((ev) => {
+                if (ev !== undefined && ev.width > 0 && ev.height > 0) {
+                  HeroTransition.recordImageNaturalSize(imgUrl, ev.width, ev.height);
+                }
+              })
               .onClick(() => {
                 Haptics.tap();
                 const ids: string[] = [];

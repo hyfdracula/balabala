@@ -71,6 +71,13 @@ import {
   unframeGrpcPayload
 } from '../entry/src/main/ets/core/api/BiliReplyGrpcCodec.ets';
 
+import {
+  BigImageSizeCache,
+  resolveBigImageMainCompleteSize,
+  resolveBigImageThumbCompleteSize,
+  shouldApplyBigImageThumbSize,
+  shouldRetargetHeroImageBox
+} from '../entry/src/main/ets/common/BigImageSizeRules.ets';
 import { extractIncomingUriFromWant, isShortLinkHostUrl, parseBiliLink } from '../entry/src/main/ets/common/BiliLinkParser.ets';
 import {
   DOCK_ALIGN_DEFAULT,
@@ -117,7 +124,7 @@ import {
   resolvePipQueueStatus,
   resolvePipSeekStepSec
 } from '../entry/src/main/ets/common/InAppPipHelpers.ets';
-import { ANIM_SPEED_BALANCED, ANIM_SPEED_ELEGANT, ANIM_SPEED_FAST, BloomWaveTracker, Motion } from '../entry/src/main/ets/common/Motion.ets';
+import { ANIM_SPEED_BALANCED, ANIM_SPEED_ELEGANT, ANIM_SPEED_FAST, BloomWaveTracker, Motion, MOTION_CLASSIC, MOTION_VIVID } from '../entry/src/main/ets/common/Motion.ets';
 import {
   darkFloatingGlassTintAlpha,
   floatingGlassInvertAllowed,
@@ -127,15 +134,24 @@ import { ArrayDataSource, computeVariableViewportWindow } from '../entry/src/mai
 import {
   applyOptimisticCommentDislike,
   applyOptimisticCommentLike,
+  buildSubReplyPreviewStateSig,
+  COMMENT_SUB_PREVIEW_DEFAULT,
+  COMMENT_SUB_PREVIEW_MAX,
+  COMMENT_SUB_PREVIEW_OFF,
+  commentSubPreviewSettingValueText,
   computeReverseSubReplyPagePlan,
   decrementSubReplyCount,
   deduplicateRowKeys,
+  formatSubReplyAiFoldText,
   formatSubReplyContent,
+  formatSubReplyEntryLabel,
+  formatSubReplyPreviewBody,
   hasOwnerReplied,
   isCommentByOwner,
   isLongCommentText,
   MAX_CONSECUTIVE_EMPTY_SUB_PAGES,
   mergeUniqueComments,
+  normalizeCommentSubPreviewCount,
   normalizeSubReplySortMode,
   prependCommentIfMissing,
   removeCommentByRpid,
@@ -145,8 +161,11 @@ import {
   resolvePreferredSubReplyTimeSort,
   resolveSubReplyLoadMoreOutcome,
   resolveSubReplyPostedRefreshList,
+  resolveSubReplyPreviewPlan,
   revertOptimisticCommentDislike,
   revertOptimisticCommentLike,
+  shouldFoldSubReplyPreview,
+  shouldTagSubReplyPreview,
   sortSubRepliesLocal,
   SUB_REPLY_SORT_DEFAULT,
   SUB_REPLY_SORT_HOT,
@@ -175,6 +194,14 @@ import {
   serializeCutoutSnapshot
 } from '../entry/src/main/ets/common/SafeArea.ets';
 import { StorageKeys } from '../entry/src/main/ets/common/StorageKeys.ets';
+import {
+  extractAppFollowAndBadge,
+  extractWebFollowAndBadge,
+  FOLLOW_LOCAL_GUARD_MS,
+  FollowedUpLabel,
+  isFollowBadgeText,
+  parseBatchRelationsData
+} from '../entry/src/main/ets/common/FollowedUpLabel.ets';
 import {
   buildThemeAppearanceSnapshot,
   currentThemeAppearanceSnapshot,
@@ -426,6 +453,15 @@ import {
   storyMergeUniqueComments,
   storyShouldReloadCommentsOnFilterChange
 } from '../entry/src/main/ets/feature/story/StoryCommentSheet.ets';
+import {
+  STORY_COMMENT_DETENT_HALF,
+  STORY_COMMENT_HALF_RATIO,
+  StoryCommentSheetHostState,
+  storyComputeCommentStagePose,
+  storyComputeSubReplyLayerStyle,
+  storySheetBodyStartOffsetVp,
+  storySheetBodyStartOpacity
+} from '../entry/src/main/ets/feature/story/StoryCommentMotion.ets';
 import {
   danmakuEffectiveArea,
   danmakuIsLiveMessageBlocked,
@@ -8599,5 +8635,892 @@ describe('Suite 55: SlidingSegment Minimal-Reveal Scroll & Player Info Tabs Stab
     assert.equal(segSrc.includes('computeSegmentScrollTarget('), true);
     const minWidthMatches = upSrc.match(/\.constraintSize\(\{ minWidth: 0 \}\)/g) ?? [];
     assert.ok(minWidthMatches.length >= 4, 'UpSpacePage scrollable SlidingSegment wrappers must enforce minWidth: 0');
+  });
+});
+
+// ============================================================================
+// Suite 56: BigImage onComplete loadingStatus=0 Guard, Hero Retarget Dedupe & Size LRU (#347)
+// ============================================================================
+describe('Suite 56: BigImage onComplete loadingStatus=0 Guard, Hero Retarget Dedupe & Size LRU (#347)', () => {
+  it('never trusts ArkUI loadingStatus=0 fullscreen contentWidth/contentHeight in main or thumb callbacks', () => {
+    // Reproduces #347 live hilog trace: 2556x1179 wide screenshot reports cw=1308, ch=2880 on loadingStatus=0
+    const mainSt0WithPrev = resolveBigImageMainCompleteSize(2556, 1179, 1308, 2880, 0, false, true);
+    assert.equal(mainSt0WithPrev.isDecoded, false);
+    assert.equal(mainSt0WithPrev.usedDrawnSize, false);
+    assert.equal(mainSt0WithPrev.width, 0);
+    assert.equal(mainSt0WithPrev.height, 0);
+
+    // Without prior thumb size, loadingStatus=0 falls back to true raw source size (not 1308x2880)
+    const mainSt0NoPrev = resolveBigImageMainCompleteSize(2556, 1179, 1308, 2880, 0, false, false);
+    assert.equal(mainSt0NoPrev.isDecoded, false);
+    assert.equal(mainSt0NoPrev.usedDrawnSize, false);
+    assert.equal(mainSt0NoPrev.width, 2556);
+    assert.equal(mainSt0NoPrev.height, 1179);
+
+    // EXIF 90/270-degree rotated original photo swaps raw axes on loadingStatus=0
+    const mainSt0ExifSwap = resolveBigImageMainCompleteSize(4000, 3000, 1308, 2880, 0, true, false);
+    assert.equal(mainSt0ExifSwap.width, 3000);
+    assert.equal(mainSt0ExifSwap.height, 4000);
+
+    // loadingStatus=1 accepts true ImageFit.Contain drawn contentWidth/contentHeight
+    const mainSt1 = resolveBigImageMainCompleteSize(2556, 1179, 1308, 603, 1, false, true);
+    assert.equal(mainSt1.isDecoded, true);
+    assert.equal(mainSt1.usedDrawnSize, true);
+    assert.equal(mainSt1.width, 1308);
+    assert.equal(mainSt1.height, 603);
+
+    // loadingStatus=1 with zero contentWidth falls back cleanly to oriented raw dimensions
+    const mainSt1Fallback = resolveBigImageMainCompleteSize(4000, 3000, 0, 0, 1, true, true);
+    assert.equal(mainSt1Fallback.isDecoded, true);
+    assert.equal(mainSt1Fallback.usedDrawnSize, false);
+    assert.equal(mainSt1Fallback.width, 3000);
+    assert.equal(mainSt1Fallback.height, 4000);
+
+    // Thumb underlay loadingStatus=0 must also ignore bogus 1308x2880 and use 720x332 source size
+    const thumbSt0 = resolveBigImageThumbCompleteSize(720, 332, 1308, 2880, 0);
+    assert.equal(thumbSt0.isDecoded, false);
+    assert.equal(thumbSt0.usedDrawnSize, false);
+    assert.equal(thumbSt0.width, 720);
+    assert.equal(thumbSt0.height, 332);
+
+    const thumbSt1 = resolveBigImageThumbCompleteSize(720, 332, 1308, 603, 1);
+    assert.equal(thumbSt1.isDecoded, true);
+    assert.equal(thumbSt1.usedDrawnSize, true);
+    assert.equal(thumbSt1.width, 1308);
+    assert.equal(thumbSt1.height, 603);
+  });
+
+  it('guards thumb aspect updates, Hero retarget dedupe, and bounded LRU natural size cache', () => {
+    // Thumb update policy: accept first size, ignore same-ratio st=1, accept EXIF-rotated st=1, ignore after hdLoaded
+    assert.equal(shouldApplyBigImageThumbSize(0, 0, 720, 332, false, false), true);
+    assert.equal(shouldApplyBigImageThumbSize(720, 332, 1308, 603, true, false), false);
+    assert.equal(shouldApplyBigImageThumbSize(4000, 3000, 1308, 1744, true, false), true);
+    assert.equal(shouldApplyBigImageThumbSize(4000, 3000, 1308, 1744, false, false), false);
+    assert.equal(shouldApplyBigImageThumbSize(720, 332, 1308, 1744, true, true), false);
+
+    // Hero retarget policy: never race before 16ms open animation starts; skip within 1.5vp when radius=0
+    assert.equal(shouldRetargetHeroImageBox(71, 579, 84, 84, 8, 0, 325, 374, 172, false), false);
+    assert.equal(shouldRetargetHeroImageBox(0, 325, 374, 172, 0, 0, 325.3, 374, 172.8, true), false);
+    assert.equal(shouldRetargetHeroImageBox(0, 325, 374, 172, 8, 0, 325, 374, 172, true), true);
+    assert.equal(shouldRetargetHeroImageBox(0, 224, 374, 374, 0, 0, 325, 374, 172, true), true);
+
+    // Bounded LRU cache refreshes recency on get and evicts oldest entry
+    const cache = new BigImageSizeCache(2);
+    cache.record('', 100, 100);
+    cache.record('https://example.com/bad.jpg', 0, 100);
+    assert.equal(cache.size(), 0);
+    cache.record('https://example.com/a.jpg', 720, 332);
+    cache.record('https://example.com/b.jpg', 1080, 1920);
+    assert.deepEqual(cache.get('https://example.com/a.jpg'), { width: 720, height: 332 });
+    cache.record('https://example.com/c.jpg', 800, 800);
+    assert.equal(cache.size(), 2);
+    assert.equal(cache.get('https://example.com/b.jpg'), null);
+    assert.deepEqual(cache.get('https://example.com/a.jpg'), { width: 720, height: 332 });
+    assert.deepEqual(cache.get('https://example.com/c.jpg'), { width: 800, height: 800 });
+  });
+
+  it('wires BigImageZoomPane, CommentPicHelper, HeroTransition, and Index to shared #347 size rules', () => {
+    const paneSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/BigImageZoomPane.ets'), 'utf8');
+    const helperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/CommentPicHelper.ets'), 'utf8');
+    const heroSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/HeroTransition.ets'), 'utf8');
+    const indexSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/pages/Index.ets'), 'utf8');
+
+    assert.equal(paneSrc.includes('resolveBigImageMainCompleteSize('), true, 'BigImageZoomPane must delegate main onComplete sizing');
+    assert.equal(paneSrc.includes('resolveBigImageThumbCompleteSize('), true, 'BigImageZoomPane must delegate thumb onComplete sizing');
+    assert.equal(paneSrc.includes('shouldApplyBigImageThumbSize('), true, 'BigImageZoomPane must guard thumb size updates');
+    assert.equal(helperSrc.includes('HeroTransition.recordImageNaturalSize('), true, 'CommentImageStrip must pre-record natural image sizes');
+    assert.equal(heroSrc.includes('BigImageSizeCache'), true, 'HeroTransition must back size cache with BigImageSizeCache');
+    assert.equal(indexSrc.includes('HeroTransition.getCachedImageNaturalSize('), true, 'Index must seed Hero open target from cached natural size');
+    assert.equal(indexSrc.includes('shouldRetargetHeroImageBox('), true, 'Index must guard Hero retargeting via shouldRetargetHeroImageBox');
+    assert.equal(indexSrc.includes('this.bigImgHeroOpenStarted = false;'), true, 'Index must reset bigImgHeroOpenStarted cleanly');
+  });
+});
+
+// ============================================================================
+// Suite 57: Outer-List Sub-Reply Preview Card, Normalization, AI Folding & 4-Surface Unification (#366)
+// ============================================================================
+describe('Suite 57: Outer-List Sub-Reply Preview Card, Normalization, AI Folding & 4-Surface Unification (#366)', () => {
+  const mkPreviewSub = (
+    rpid: string,
+    content: string,
+    opts?: {
+      mid?: number;
+      uname?: string;
+      isUpOwner?: boolean;
+      images?: string[];
+      aiBotScore?: number;
+      aiBotReason?: string;
+      aiBotRuleHit?: boolean;
+    }
+  ): CommentItem => ({
+    rpid,
+    oid: '10086',
+    type: 1,
+    mid: opts?.mid ?? 200,
+    uname: opts?.uname ?? ('User' + rpid),
+    avatar: '',
+    level: 4,
+    content,
+    likeCount: 5,
+    replyCount: 0,
+    isLiked: false,
+    ctime: 1700000000,
+    location: '',
+    isTop: false,
+    isUpOwner: opts?.isUpOwner ?? false,
+    subReplies: [],
+    images: opts?.images,
+    aiBotScore: opts?.aiBotScore,
+    aiBotReason: opts?.aiBotReason,
+    aiBotRuleHit: opts?.aiBotRuleHit
+  });
+
+  it('normalizes commentSubPreviewCount tiers (0 | 2 | 3), defaults to 2, and routes strictly to filter domain', () => {
+    assert.equal(normalizeCommentSubPreviewCount(undefined), COMMENT_SUB_PREVIEW_DEFAULT);
+    assert.equal(normalizeCommentSubPreviewCount(null), COMMENT_SUB_PREVIEW_DEFAULT);
+    assert.equal(normalizeCommentSubPreviewCount(Number.NaN), COMMENT_SUB_PREVIEW_DEFAULT);
+    assert.equal(normalizeCommentSubPreviewCount(0), COMMENT_SUB_PREVIEW_OFF);
+    assert.equal(normalizeCommentSubPreviewCount(-3), COMMENT_SUB_PREVIEW_OFF);
+    assert.equal(normalizeCommentSubPreviewCount(1), COMMENT_SUB_PREVIEW_DEFAULT);
+    assert.equal(normalizeCommentSubPreviewCount(2), COMMENT_SUB_PREVIEW_DEFAULT);
+    assert.equal(normalizeCommentSubPreviewCount(3), COMMENT_SUB_PREVIEW_MAX);
+    assert.equal(normalizeCommentSubPreviewCount(9), COMMENT_SUB_PREVIEW_MAX);
+
+    assert.equal(commentSubPreviewSettingValueText(0), '关闭');
+    assert.equal(commentSubPreviewSettingValueText(2), '预览 2 条');
+    assert.equal(commentSubPreviewSettingValueText(3), '预览 3 条');
+    assert.equal(commentSubPreviewSettingValueText(undefined), '预览 2 条');
+
+    const def = defaultAppSettings();
+    assert.equal(def.commentSubPreviewCount, 2);
+    assert.equal(classifyPrefsFieldDomain('commentSubPreviewCount'), 'filter');
+
+    const dom = computeChangedPrefsDomains(
+      { ...def, commentSubPreviewCount: 2 },
+      { ...def, commentSubPreviewCount: 3 }
+    );
+    assert.equal(dom.filter, true);
+    assert.equal(dom.appearance, false);
+    assert.equal(dom.playback, false);
+    assert.equal(dom.danmaku, false);
+    assert.equal(dom.general, false);
+
+    const prevSaved = PrefsStore.settings();
+    try {
+      const s = PrefsStore.settings();
+      s.commentSubPreviewCount = 99;
+      PrefsStore.saveSettings(s);
+      assert.equal(PrefsStore.settings().commentSubPreviewCount, 3);
+      assert.equal(AppStorage.get('commentSubPreviewCount'), 3);
+
+      const off = PrefsStore.settings();
+      off.commentSubPreviewCount = 0;
+      PrefsStore.saveSettings(off);
+      assert.equal(PrefsStore.settings().commentSubPreviewCount, 0);
+      assert.equal(AppStorage.get('commentSubPreviewCount'), 0);
+    } finally {
+      PrefsStore.saveSettings(prevSaved);
+    }
+  });
+
+  it('resolves outer preview truncation, deduplication, UP-replied labels, and graceful degradation', () => {
+    const s1 = mkPreviewSub('101', '第一条楼中楼');
+    const s2 = mkPreviewSub('102', '第二条楼中楼', { mid: 888, uname: 'UP本人' });
+    const s3 = mkPreviewSub('103', '第三条楼中楼');
+    const sDup = mkPreviewSub('102', '重复项');
+
+    const emptyPlan = resolveSubReplyPreviewPlan([], 0, 2, false, 888);
+    assert.equal(emptyPlan.visible, false);
+    assert.equal(emptyPlan.hasPreviewItems, false);
+    assert.equal(emptyPlan.entryLabel, '');
+
+    const p2 = resolveSubReplyPreviewPlan([s1, s2, s3], 12, 2, false, 888);
+    assert.equal(p2.visible, true);
+    assert.equal(p2.hasPreviewItems, true);
+    assert.equal(p2.totalCount, 12);
+    assert.equal(p2.upReplied, true);
+    assert.deepEqual(p2.previewItems.map((x) => x.rpid), ['101', '102']);
+    assert.equal(p2.entryLabel, 'UP主等人共 12 条回复');
+
+    const p3 = resolveSubReplyPreviewPlan([s1, s2, sDup, s3], 3, 3, false, 999);
+    assert.deepEqual(p3.previewItems.map((x) => x.rpid), ['101', '102', '103']);
+    assert.equal(p3.upReplied, false);
+    assert.equal(p3.entryLabel, '共 3 条回复');
+
+    const pOff = resolveSubReplyPreviewPlan([s1, s2], 5, 0, true, 888);
+    assert.equal(pOff.visible, true);
+    assert.equal(pOff.hasPreviewItems, false);
+    assert.equal(pOff.previewItems.length, 0);
+    assert.equal(pOff.entryLabel, 'UP主等人共 5 条回复');
+
+    const pNoSubs = resolveSubReplyPreviewPlan([], 1, 2, true, 888);
+    assert.equal(pNoSubs.visible, true);
+    assert.equal(pNoSubs.hasPreviewItems, false);
+    assert.equal(pNoSubs.entryLabel, 'UP主共 1 条回复');
+
+    const pLag = resolveSubReplyPreviewPlan([s1], 0, 2, false, 888);
+    assert.equal(pLag.visible, true);
+    assert.equal(pLag.totalCount, 1);
+    assert.equal(pLag.entryLabel, '共 1 条回复');
+
+    assert.equal(formatSubReplyEntryLabel(0, false), '');
+    assert.equal(formatSubReplyEntryLabel(1, true), 'UP主共 1 条回复');
+    assert.equal(formatSubReplyEntryLabel(2, true), 'UP主等人共 2 条回复');
+    assert.equal(formatSubReplyEntryLabel(7, false), '共 7 条回复');
+  });
+
+  it('formats preview body (newline collapse + image hints), handles AI fold/tag, and tracks state signature', () => {
+    const multiLine = mkPreviewSub('201', '第一行\r\n\n第二行\n第三行');
+    assert.equal(formatSubReplyPreviewBody(multiLine), '第一行 第二行 第三行');
+
+    const withImg = mkPreviewSub('202', '看看这张图', { images: ['https://i0.hdslb.com/1.jpg'] });
+    assert.equal(formatSubReplyPreviewBody(withImg), '看看这张图 [图片]');
+
+    const imgOnly = mkPreviewSub('203', '   ', { images: ['https://i0.hdslb.com/2.jpg'] });
+    assert.equal(formatSubReplyPreviewBody(imgOnly), '[图片]');
+
+    const aiRule = mkPreviewSub('204', '水评', { aiBotRuleHit: true, aiBotReason: '鲸鱼关键词', aiBotScore: 100 });
+    const aiScore = mkPreviewSub('205', '长文总结腔', { aiBotScore: 72.4, aiBotReason: '模板腔' });
+    const normal = mkPreviewSub('206', '正常回复', { aiBotScore: 15 });
+
+    assert.equal(shouldFoldSubReplyPreview(aiRule, 'fold', 55), true);
+    assert.equal(shouldFoldSubReplyPreview(aiScore, 'fold', 55), true);
+    assert.equal(shouldFoldSubReplyPreview(normal, 'fold', 55), false);
+    assert.equal(shouldFoldSubReplyPreview(aiRule, 'tag', 55), false);
+    assert.equal(shouldFoldSubReplyPreview(aiRule, 'off', 55), false);
+
+    assert.equal(shouldTagSubReplyPreview(aiRule, 'tag', 55), true);
+    assert.equal(shouldTagSubReplyPreview(aiScore, 'tag', 55), true);
+    assert.equal(shouldTagSubReplyPreview(normal, 'tag', 55), false);
+    assert.equal(shouldTagSubReplyPreview(aiRule, 'fold', 55), false);
+
+    assert.equal(formatSubReplyAiFoldText(aiRule), '已折叠大肥鱼回复（鲸鱼关键词）');
+    assert.equal(formatSubReplyAiFoldText(aiScore), '已折叠疑似 AI 回复（模板腔 · 72%）');
+
+    const sigBefore = buildSubReplyPreviewStateSig([normal], 'fold', 55);
+    const sigAfterHit = buildSubReplyPreviewStateSig([aiScore], 'fold', 55);
+    const sigEmpty = buildSubReplyPreviewStateSig([], 'fold', 55);
+    assert.notEqual(sigBefore, sigAfterHit);
+    assert.equal(sigEmpty, 'sp0');
+  });
+
+  it('registers SettingsRegistry keywords, preserves 2c89f2b/#351/#358/#363 coexistence, and unifies SubReplyPreviewCard across all 4 surfaces', () => {
+    const item = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_sub_reply_preview');
+    assert.ok(item !== undefined, 'sr_sub_reply_preview must exist in SettingsRegistry');
+    assert.ok(matchSettingsSearchRank(item!, '楼中楼预览', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(item!, '外层预览', false, false) > 0);
+
+    const dynCfgSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsDynCommentPage.ets'), 'utf8');
+    assert.equal(dynCfgSrc.includes("'settings_sub_reply_preview_row'"), true);
+    assert.equal(dynCfgSrc.includes("'settings_dyn_swipe_mode_row'"), true, '#351 swipe mode row must remain');
+    assert.equal(dynCfgSrc.includes("'settings_block_dyn_live_toggle'"), true, '#363 block dyn live toggle must remain');
+    const previewRowIdx = dynCfgSrc.indexOf("'settings_sub_reply_preview_row'");
+    const previewRowBlock = dynCfgSrc.slice(Math.max(0, previewRowIdx - 420), previewRowIdx);
+    assert.equal(previewRowBlock.includes('entered: this.entered'), true, '2c89f2b bloom entered prop required on preview row');
+    assert.equal(previewRowBlock.includes("cardDelay: this.cardDelayOf('c_cmt_ui', 220)"), true, '2c89f2b bloom cardDelay required on preview row');
+
+    const richSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/RichEmoteText.ets'), 'utf8');
+    assert.equal(richSrc.includes('@Prop prefixText: string'), true, 'RichEmoteText must support prefixText for author span isolation');
+
+    const surfaces: Array<[string, string, string, string]> = [
+      ['PlayerCommentTab', 'entry/src/main/ets/feature/player/PlayerCommentTab.ets', "idPrefix: 'comment'", 'comment_block_btn_'],
+      ['DynamicDetailPage', 'entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets', "idPrefix: 'dyn_comment'", 'dyn_comment_block_btn_'],
+      ['ArticleDetailPage', 'entry/src/main/ets/feature/article/ArticleDetailPage.ets', "idPrefix: 'article_comment'", 'article_comment_block_btn_'],
+      ['StoryCommentSheet', 'entry/src/main/ets/feature/story/StoryCommentSheet.ets', "idPrefix: 'story_comment'", 'story_comment_block_btn_']
+    ];
+    for (const [label, relPath, expectedPrefix, blockId] of surfaces) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, relPath), 'utf8');
+      assert.equal(src.includes('SubReplyPreviewCard({'), true, `${label} must render shared SubReplyPreviewCard`);
+      assert.equal(src.includes(expectedPrefix), true, `${label} must pass distinct ${expectedPrefix} to prevent duplicate .id()`);
+      assert.equal(src.includes('buildSubReplyPreviewStateSig('), true, `${label} must include preview state sig in row key`);
+      assert.equal(src.includes(blockId), true, `${label} must preserve #358 ${blockId} alongside SubReplyPreviewCard`);
+    }
+  });
+});
+
+// ============================================================================
+// Suite 58: Story Comment Sheet & Sub-Reply Motion Choreography (#367)
+// ============================================================================
+describe('Suite 58: Story Comment Sheet & Sub-Reply Motion Choreography (#367)', () => {
+  it('links sheet & sub-panel open/close motion helpers cleanly to global motionMode and 3-tier animationSpeed', () => {
+    const openVivid = Motion.sheetOpenAnim(MOTION_VIVID, ANIM_SPEED_BALANCED);
+    const openClassicFast = Motion.sheetOpenAnim(MOTION_CLASSIC, ANIM_SPEED_FAST);
+    const openClassicBal = Motion.sheetOpenAnim(MOTION_CLASSIC, ANIM_SPEED_BALANCED);
+    const openClassicEleg = Motion.sheetOpenAnim(MOTION_CLASSIC, ANIM_SPEED_ELEGANT);
+    assert.ok(openVivid.curve !== undefined && openVivid.expectedFrameRateRange !== undefined);
+    assert.ok((openClassicFast.duration ?? 0) < (openClassicBal.duration ?? 0));
+    assert.ok((openClassicBal.duration ?? 0) < (openClassicEleg.duration ?? 0));
+
+    const closeFast = Motion.sheetCloseAnim(MOTION_VIVID, ANIM_SPEED_FAST);
+    const closeBal = Motion.sheetCloseAnim(MOTION_VIVID, ANIM_SPEED_BALANCED);
+    const closeEleg = Motion.sheetCloseAnim(MOTION_VIVID, ANIM_SPEED_ELEGANT);
+    assert.ok((closeFast.duration ?? 0) < (closeBal.duration ?? 0) && (closeBal.duration ?? 0) < (closeEleg.duration ?? 0));
+
+    let finished = false;
+    const subOpenVivid = Motion.subPanelOpenAnim(MOTION_VIVID, ANIM_SPEED_BALANCED);
+    const subClose = Motion.subPanelCloseAnim(MOTION_VIVID, ANIM_SPEED_BALANCED, () => {
+      finished = true;
+    });
+    assert.ok(subOpenVivid.curve !== undefined);
+    assert.ok(typeof subClose.onFinish === 'function');
+    if (subClose.onFinish) {
+      subClose.onFinish();
+    }
+    assert.equal(finished, true);
+
+    const fbFast = Motion.subPanelCloseFallbackMs(MOTION_VIVID, ANIM_SPEED_FAST);
+    const fbBal = Motion.subPanelCloseFallbackMs(MOTION_VIVID, ANIM_SPEED_BALANCED);
+    const fbEleg = Motion.subPanelCloseFallbackMs(MOTION_VIVID, ANIM_SPEED_ELEGANT);
+    assert.ok(fbFast < fbBal && fbBal < fbEleg);
+    assert.ok(fbBal > (subClose.duration ?? 0));
+  });
+
+  it('fits Story video stage strictly inside the visible top band on portrait phone half-sheet and recesses safely on expanded/wide/VR', () => {
+    const idle = storyComputeCommentStagePose({
+      commentOpen: false,
+      expandedFull: false,
+      stageW: 390,
+      stageH: 844,
+      topInset: 40,
+      renderW: 390,
+      renderH: 693,
+      baseShiftUp: 0,
+      isSquareOrWide: false,
+      isVrActive: false,
+      isFlagshipMotion: true
+    });
+    assert.deepEqual(idle, { scale: 1, translateY: 0, chromeOpacity: 1, mode: 'idle' });
+
+    const verticalHalf = storyComputeCommentStagePose({
+      commentOpen: true,
+      expandedFull: false,
+      stageW: 390,
+      stageH: 844,
+      topInset: 40,
+      renderW: 390,
+      renderH: 693,
+      baseShiftUp: 0,
+      isSquareOrWide: false,
+      isVrActive: false,
+      isFlagshipMotion: true
+    });
+    assert.equal(verticalHalf.mode, 'top_preview');
+    assert.equal(verticalHalf.chromeOpacity, 0);
+    assert.ok(verticalHalf.scale >= 0.20 && verticalHalf.scale < 0.40);
+    assert.ok(verticalHalf.translateY < -200);
+    const vCenterY = 844 * 0.5 + verticalHalf.translateY;
+    const vHalfH = (693 * verticalHalf.scale) * 0.5;
+    assert.ok(vCenterY - vHalfH >= 43.5, `top ${vCenterY - vHalfH} overlapped status bar`);
+    assert.ok(vCenterY + vHalfH <= 844 * (1 - STORY_COMMENT_HALF_RATIO) - 5.5, `bottom ${vCenterY + vHalfH} overlapped sheet`);
+
+    const horizHalf = storyComputeCommentStagePose({
+      commentOpen: true,
+      expandedFull: false,
+      stageW: 390,
+      stageH: 844,
+      topInset: 40,
+      renderW: 390,
+      renderH: 219,
+      baseShiftUp: 56,
+      isSquareOrWide: false,
+      isVrActive: false,
+      isFlagshipMotion: true
+    });
+    assert.equal(horizHalf.mode, 'top_preview');
+    assert.ok(horizHalf.scale > 0.70 && horizHalf.scale <= 0.92);
+    const hCenterY = 844 * 0.5 - 56 * horizHalf.scale + horizHalf.translateY;
+    const hHalfH = (219 * horizHalf.scale) * 0.5;
+    assert.ok(hCenterY - hHalfH >= 43.5 && hCenterY + hHalfH <= 844 * (1 - STORY_COMMENT_HALF_RATIO) - 5.5);
+
+    for (const cfg of [
+      { expandedFull: true, stageW: 390, stageH: 844, isSquareOrWide: false, isVrActive: false, isFlagshipMotion: true, expectedScale: 0.94 },
+      { expandedFull: false, stageW: 720, stageH: 780, isSquareOrWide: true, isVrActive: false, isFlagshipMotion: true, expectedScale: 0.94 },
+      { expandedFull: false, stageW: 390, stageH: 420, isSquareOrWide: false, isVrActive: false, isFlagshipMotion: false, expectedScale: 0.97 },
+      { expandedFull: false, stageW: 390, stageH: 844, isSquareOrWide: false, isVrActive: true, isFlagshipMotion: true, expectedScale: 0.94 }
+    ]) {
+      const p = storyComputeCommentStagePose({
+        commentOpen: true,
+        expandedFull: cfg.expandedFull,
+        stageW: cfg.stageW,
+        stageH: cfg.stageH,
+        topInset: 40,
+        renderW: 390,
+        renderH: 693,
+        baseShiftUp: 0,
+        isSquareOrWide: cfg.isSquareOrWide,
+        isVrActive: cfg.isVrActive,
+        isFlagshipMotion: cfg.isFlagshipMotion
+      });
+      assert.equal(p.mode, 'recessed');
+      assert.equal(p.scale, cfg.expectedScale);
+      assert.equal(p.translateY, 0);
+      assert.equal(p.chromeOpacity, 0);
+    }
+  });
+
+  it('computes glass-safe sub-reply layer parallax without crossfade overlap or bleed-through', () => {
+    assert.equal(STORY_COMMENT_DETENT_HALF, '74%');
+
+    const s0 = storyComputeSubReplyLayerStyle(0, 390, true);
+    assert.equal(s0.mainTranslateX, 0);
+    assert.equal(s0.mainScale, 1);
+    assert.equal(s0.mainOpacity, 1);
+    assert.equal(s0.subTranslateX, 390);
+    assert.equal(s0.subOpacity, 0);
+    assert.equal(s0.showDividerRim, false);
+
+    const sEarly = storyComputeSubReplyLayerStyle(0.2, 390, true);
+    assert.ok(sEarly.mainTranslateX < 0 && sEarly.mainOpacity > 0.4 && sEarly.mainOpacity < 0.6);
+    assert.ok(sEarly.subOpacity > 0.3 && sEarly.subOpacity < 0.6);
+    assert.equal(sEarly.showDividerRim, true);
+
+    const sMid = storyComputeSubReplyLayerStyle(0.5, 390, true);
+    assert.ok(sMid.mainTranslateX < 0 && sMid.mainScale < 1);
+    assert.equal(sMid.mainOpacity, 0);
+    assert.equal(sMid.subTranslateX, 195);
+    assert.equal(sMid.subOpacity, 1);
+    assert.equal(sMid.showDividerRim, true);
+
+    const s1 = storyComputeSubReplyLayerStyle(1, 390, true);
+    assert.equal(s1.mainOpacity, 0);
+    assert.equal(s1.subTranslateX, 0);
+    assert.equal(s1.subOpacity, 1);
+    assert.equal(s1.showDividerRim, false);
+
+    const sClassic = storyComputeSubReplyLayerStyle(1, 390, false);
+    assert.ok(Math.abs(sClassic.mainTranslateX) < Math.abs(s1.mainTranslateX));
+    assert.ok(storySheetBodyStartOffsetVp(true) > storySheetBodyStartOffsetVp(false));
+    assert.ok(storySheetBodyStartOpacity(true) >= 0.85 && storySheetBodyStartOpacity(false) >= 0.9);
+  });
+
+  it('guards Story comment sheet dismiss/reopen race via StoryCommentSheetHostState and enforces #367 x #366 x #352 x #358 contracts', async () => {
+    const host = new StoryCommentSheetHostState();
+    assert.equal(host.requestOpen(false), true);
+    assert.equal(host.sessionGen, 1);
+
+    let fallbackFired = false;
+    assert.equal(host.beginDismiss(() => false, () => { fallbackFired = true; }, 500), true);
+    assert.equal(host.dismissing, true);
+    assert.equal(host.requestOpen(false), false);
+    assert.equal(host.pendingReopen, true);
+
+    let reopenCount = 0;
+    assert.equal(host.handleDisappear(0, () => true, () => { reopenCount += 1; }, 5), false);
+    assert.equal(host.dismissing, true);
+
+    assert.equal(host.handleDisappear(1, () => true, () => { reopenCount += 1; }, 5), true);
+    assert.equal(host.dismissing, false);
+    await new Promise(resolve => setTimeout(resolve, 25));
+    assert.equal(reopenCount, 1);
+    assert.equal(fallbackFired, false);
+    host.dispose();
+
+    const sheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryCommentSheet.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const motionSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryCommentMotion.ets'), 'utf8');
+
+    assert.equal(sheetSrc.includes('Motion.subPanelOpenAnim('), true);
+    assert.equal(sheetSrc.includes('Motion.subPanelCloseAnim('), true);
+    assert.equal(sheetSrc.includes('Motion.sheetOpenAnim('), true);
+    assert.equal(sheetSrc.includes('animateToImmediately({ duration: 0 }'), true);
+    assert.equal(sheetSrc.includes('SubReplyPreviewCard({'), true, '#366 SubReplyPreviewCard must coexist in StoryCommentSheet');
+    assert.equal(sheetSrc.includes('this.cardBg()'), false, 'dead cardBg helper must stay removed');
+    assert.equal(sheetSrc.includes('onServerTotalChange'), true, '#352 onServerTotalChange must coexist');
+    assert.equal(sheetSrc.includes('story_comment_block_btn_'), true, '#358 block btn must coexist');
+    assert.equal(sheetSrc.includes("id('story_cmt_sort_hot_btn')"), true);
+    assert.equal(sheetSrc.includes("id('story_cmt_expand_btn')"), true);
+    assert.equal(sheetSrc.includes("id('story_cmt_close_btn')"), true);
+    assert.equal(sheetSrc.includes("id('story_sub_back_btn')"), true);
+    assert.equal(sheetSrc.includes("id('story_sub_close_btn')"), true);
+    const subCloseBlock = sheetSrc.slice(sheetSrc.indexOf("id('story_sub_close_btn')"), sheetSrc.indexOf("id('story_sub_close_btn')") + 240);
+    assert.equal(subCloseBlock.includes('this.subRoot = null'), false);
+
+    assert.equal(storySrc.includes('opts.detentSelection'), false, 'API 26 bindSheet ignores programmatic detentSelection alongside detents');
+    assert.equal(storySrc.includes('ScrollSizeMode.CONTINUOUS'), true);
+    assert.equal(storySrc.includes('cachedStoryCommentSheetOpts()'), true);
+    assert.equal(storySrc.includes('storyComputeCommentStagePose('), true);
+    assert.equal(storySrc.includes('onWillSpringBackWhenDismiss'), true);
+    assert.equal(storySrc.includes('applyCommentServerTotal('), true, '#352 comment total callback must remain wired in StoryPage');
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [label, src] of [
+      ['StoryCommentMotion.ets', motionSrc],
+      ['StoryCommentSheet.ets', sheetSrc],
+      ['StoryPage.ets', storySrc]
+    ]) {
+      assert.equal(emojiRe.test(src), false, `Literal emoji found in ${label}`);
+    }
+  });
+});
+
+// ============================================================================
+// Suite 59: Home Recommend Followed-UP Badge Extraction, Cache Reconciliation & Multi-Layout Consistency (#376)
+// ============================================================================
+describe('Suite 59: Home Recommend Followed-UP Badge Extraction, Cache Reconciliation & Multi-Layout Consistency (#376)', () => {
+  const makeRcmdCard = (overrides: Record<string, unknown> = {}) => ({
+    id: 'rcmd_1',
+    bvid: 'BV1xx411c7m9',
+    aid: 1001,
+    cid: 2001,
+    title: '测试推荐视频',
+    cover: 'https://i0.hdslb.com/bfs/archive/demo.jpg',
+    ownerName: '测试UP主',
+    ownerMid: 88801,
+    ownerFace: '',
+    viewCount: 12000,
+    danmakuCount: 120,
+    likeCount: 600,
+    duration: 240,
+    pubdate: 1700000000,
+    tname: '科技',
+    badgeText: '',
+    isLive: false,
+    roomId: 0,
+    progressSec: 0,
+    ...overrides
+  });
+
+  it('classifies follow-specific badge texts strictly without misclassifying social or live labels', () => {
+    assert.equal(isFollowBadgeText('已关注'), true);
+    assert.equal(isFollowBadgeText(' 新关注 '), true);
+    assert.equal(isFollowBadgeText('已关注UP'), true);
+    assert.equal(isFollowBadgeText('已关注的UP'), true);
+    assert.equal(isFollowBadgeText('关注的UP'), true);
+
+    assert.equal(isFollowBadgeText(''), false);
+    assert.equal(isFollowBadgeText(undefined), false);
+    assert.equal(isFollowBadgeText('关注直播'), false);
+    assert.equal(isFollowBadgeText('你的关注也看过'), false);
+    assert.equal(isFollowBadgeText('关注的人赞过'), false);
+    assert.equal(isFollowBadgeText('2万点赞'), false);
+    assert.equal(isFollowBadgeText('充电专属'), false);
+  });
+
+  it('extracts Web and App recommend follow signals consistently across empty content, reason_type=1, and hot badges', () => {
+    const wEmpty = extractWebFollowAndBadge({
+      is_followed: 1,
+      rcmd_reason: { reason_type: 1, content: '' }
+    });
+    assert.equal(wEmpty.explicitFollowed, true);
+    assert.equal(wEmpty.hadFollowReason, true);
+    assert.equal(wEmpty.cleanBadgeText, '');
+
+    const wText = extractWebFollowAndBadge({
+      is_followed: 1,
+      rcmd_reason: { reason_type: 1, content: '已关注' }
+    });
+    assert.equal(wText.explicitFollowed, true);
+    assert.equal(wText.cleanBadgeText, '');
+
+    const wNull = extractWebFollowAndBadge({ is_followed: 1, rcmd_reason: null });
+    assert.equal(wNull.explicitFollowed, true);
+    assert.equal(wNull.cleanBadgeText, '');
+
+    const wBoth = extractWebFollowAndBadge({
+      is_followed: 1,
+      rcmd_reason: { reason_type: 3, content: '2万点赞' }
+    });
+    assert.equal(wBoth.explicitFollowed, true);
+    assert.equal(wBoth.cleanBadgeText, '2万点赞');
+
+    const wHot = extractWebFollowAndBadge({
+      is_followed: 0,
+      rcmd_reason: { reason_type: 3, content: '百万播放' }
+    });
+    assert.equal(wHot.explicitFollowed, false);
+    assert.equal(wHot.cleanBadgeText, '百万播放');
+
+    const wPop = extractWebFollowAndBadge({ rcmd_reason: { content: '编辑推荐' } });
+    assert.equal(wPop.explicitFollowed, undefined);
+    assert.equal(wPop.cleanBadgeText, '编辑推荐');
+
+    const aFollow = extractAppFollowAndBadge({ rcmd_reason_style: { text: '已关注' } });
+    assert.equal(aFollow.explicitFollowed, true);
+    assert.equal(aFollow.cleanBadgeText, '');
+
+    const aFollowAndHot = extractAppFollowAndBadge({
+      rcmd_reason_style: { text: '新关注' },
+      badge_style: { text: '百万播放' }
+    });
+    assert.equal(aFollowAndHot.explicitFollowed, true);
+    assert.equal(aFollowAndHot.cleanBadgeText, '百万播放');
+
+    const aStringRcmd = extractAppFollowAndBadge({ rcmd_reason: '已关注' });
+    assert.equal(aStringRcmd.explicitFollowed, true);
+    assert.equal(aStringRcmd.cleanBadgeText, '');
+
+    const aUnknown = extractAppFollowAndBadge({ rcmd_reason_style: { text: '1万点赞' } });
+    assert.equal(aUnknown.explicitFollowed, undefined);
+    assert.equal(aUnknown.cleanBadgeText, '1万点赞');
+
+    const aExplicitFlag = extractAppFollowAndBadge({ is_followed: 1 });
+    assert.equal(aExplicitFlag.explicitFollowed, true);
+    assert.equal(aExplicitFlag.cleanBadgeText, '');
+  });
+
+  it('parses /x/relation/relations batch payloads accurately and ignores null degraded responses', () => {
+    const map = parseBatchRelationsData(
+      {
+        '101': { mid: 101, attribute: 2 },
+        '102': { mid: 102, attribute: 6 },
+        '103': { mid: 103, attribute: 0 },
+        '104': { mid: 104, attribute: 128 }
+      },
+      [101, 102, 103, 104, 105]
+    );
+    assert.equal(map.get(101), true);
+    assert.equal(map.get(102), true);
+    assert.equal(map.get(103), false);
+    assert.equal(map.get(104), false);
+    assert.equal(map.get(105), false);
+
+    const emptyObjMap = parseBatchRelationsData({}, [201, 202]);
+    assert.equal(emptyObjMap.get(201), false);
+    assert.equal(emptyObjMap.get(202), false);
+
+    const degradedMap = parseBatchRelationsData(null, [301, 302]);
+    assert.equal(degradedMap.size, 0);
+  });
+
+  it('reconciles cached/live follow states with 30s user-action guard, TTL dedup, and strict account isolation', () => {
+    FollowedUpLabel.clearAll();
+    const authA = 'u_10001';
+    const authB = 'u_20002';
+    const t0 = 1_700_000_000_000;
+
+    FollowedUpLabel.hydrateFromStoredMids(authA, [88801, 88802]);
+    assert.equal(FollowedUpLabel.isHydratedFor(authA), true);
+    assert.equal(FollowedUpLabel.isKnownFollowed(authA, 88801), true);
+
+    const batchCards = [
+      makeRcmdCard({ id: 'c1', ownerMid: 88801 }),
+      makeRcmdCard({ id: 'c2', ownerMid: 88802, badgeText: '已关注' }),
+      makeRcmdCard({ id: 'c3', ownerMid: 88803 }),
+      makeRcmdCard({ id: 'c4', ownerMid: 88804, isLive: true })
+    ];
+    assert.deepEqual(FollowedUpLabel.collectUnverifiedMids(authA, batchCards as never, 600_000, t0), [88801, 88802, 88803]);
+
+    const delta = FollowedUpLabel.rememberBatchAuthoritativeRelations(
+      authA,
+      new Map([[88801, true], [88802, false], [88803, true]]),
+      t0
+    );
+    assert.equal(delta.changed, true);
+    assert.deepEqual(delta.added.sort(), [88801, 88803]);
+    assert.deepEqual(delta.removed, [88802]);
+    assert.deepEqual(FollowedUpLabel.collectUnverifiedMids(authA, batchCards as never, 600_000, t0 + 1000), []);
+
+    const staleCard = makeRcmdCard({ ownerMid: 88802, badgeText: '已关注', isFollowed: true });
+    assert.equal(
+      FollowedUpLabel.resolveCardFollowState(staleCard as never, {
+        authTag: authA,
+        guestRcmdMode: false,
+        showRcmdReason: true,
+        enableFollowBadge: true
+      }),
+      false
+    );
+
+    FollowedUpLabel.markUserRelationChange(authA, 88802, true, t0 + 2000);
+    assert.equal(FollowedUpLabel.isKnownFollowed(authA, 88802), true);
+    FollowedUpLabel.rememberAuthoritativeRelation(authA, 88802, false, t0 + 10000);
+    assert.equal(FollowedUpLabel.isKnownFollowed(authA, 88802), true);
+
+    FollowedUpLabel.rememberAuthoritativeRelation(authA, 88802, false, t0 + 2000 + FOLLOW_LOCAL_GUARD_MS + 10);
+    assert.equal(FollowedUpLabel.isKnownFollowed(authA, 88802), false);
+
+    const revBefore = Number(globalThis.AppStorage.get(StorageKeys.FOLLOW_UP_REV) ?? 0);
+    assert.equal(FollowedUpLabel.syncAccountScope(authB), true);
+    assert.equal(FollowedUpLabel.isKnownFollowed(authB, 88801), false);
+    assert.equal(Number(globalThis.AppStorage.get(StorageKeys.FOLLOW_UP_REV) ?? 0) > revBefore, true);
+
+    FollowedUpLabel.clearAll();
+  });
+
+  it('resolves top-left badge plans consistently across grid2, grid3, list, large, hero, charge, portrait, guest, and settings', () => {
+    FollowedUpLabel.clearAll();
+    const auth = 'u_30003';
+    FollowedUpLabel.rememberPositiveFollow(auth, 99001);
+
+    const followedWithHot = makeRcmdCard({ ownerMid: 99001, badgeText: '2万点赞', isFollowed: true });
+    const pGrid2 = FollowedUpLabel.resolveTopLeftBadges(followedWithHot as never, {
+      authTag: auth,
+      guestRcmdMode: false,
+      showRcmdReason: true,
+      enableFollowBadge: true,
+      isChargeCard: false,
+      isChargeBadgeText: false,
+      compactGrid: false,
+      isCompactCover: false,
+      coverWidthVp: 176
+    });
+    assert.equal(pGrid2.showFollow, true);
+    assert.equal(pGrid2.followCompact, false);
+    assert.equal(pGrid2.secondaryBadgeText, '2万点赞');
+
+    const pGrid3 = FollowedUpLabel.resolveTopLeftBadges(followedWithHot as never, {
+      authTag: auth,
+      guestRcmdMode: false,
+      showRcmdReason: true,
+      enableFollowBadge: true,
+      isChargeCard: false,
+      isChargeBadgeText: false,
+      compactGrid: true,
+      isCompactCover: true,
+      coverWidthVp: 116
+    });
+    assert.equal(pGrid3.showFollow, true);
+    assert.equal(pGrid3.followCompact, true);
+    assert.equal(pGrid3.secondaryBadgeText, '');
+
+    const pList = FollowedUpLabel.resolveTopLeftBadges(followedWithHot as never, {
+      authTag: auth,
+      guestRcmdMode: false,
+      showRcmdReason: true,
+      enableFollowBadge: true,
+      isChargeCard: false,
+      isChargeBadgeText: false,
+      compactGrid: false,
+      isCompactCover: true,
+      coverWidthVp: 148
+    });
+    assert.equal(pList.showFollow, true);
+    assert.equal(pList.secondaryBadgeText, '');
+
+    const pChargeFollow = FollowedUpLabel.resolveTopLeftBadges(followedWithHot as never, {
+      authTag: auth,
+      guestRcmdMode: false,
+      showRcmdReason: true,
+      enableFollowBadge: true,
+      isChargeCard: true,
+      isChargeBadgeText: false,
+      compactGrid: false,
+      isCompactCover: false,
+      coverWidthVp: 176
+    });
+    assert.equal(pChargeFollow.showCharge, true);
+    assert.equal(pChargeFollow.chargeCompact, true);
+    assert.equal(pChargeFollow.showFollow, true);
+    assert.equal(pChargeFollow.secondaryBadgeText, '');
+
+    const pPortrait = FollowedUpLabel.resolveTopLeftBadges(
+      makeRcmdCard({ ownerMid: 99001, badgeText: '竖屏', isFollowed: true }) as never,
+      {
+        authTag: auth,
+        guestRcmdMode: false,
+        showRcmdReason: true,
+        enableFollowBadge: true,
+        isChargeCard: false,
+        isChargeBadgeText: false,
+        compactGrid: false,
+        isCompactCover: false,
+        coverWidthVp: 176
+      }
+    );
+    assert.equal(pPortrait.showFollow, true);
+    assert.equal(pPortrait.secondaryBadgeText, '');
+
+    const pOff = FollowedUpLabel.resolveTopLeftBadges(followedWithHot as never, {
+      authTag: auth,
+      guestRcmdMode: false,
+      showRcmdReason: false,
+      enableFollowBadge: true,
+      isChargeCard: false,
+      isChargeBadgeText: false,
+      compactGrid: false,
+      isCompactCover: false,
+      coverWidthVp: 176
+    });
+    assert.equal(pOff.showFollow, false);
+    assert.equal(pOff.secondaryBadgeText, '');
+
+    const pRank = FollowedUpLabel.resolveTopLeftBadges(
+      makeRcmdCard({ ownerMid: 99001, badgeText: 'TOP 1', isFollowed: true }) as never,
+      {
+        authTag: auth,
+        guestRcmdMode: false,
+        showRcmdReason: false,
+        enableFollowBadge: false,
+        isChargeCard: false,
+        isChargeBadgeText: false,
+        compactGrid: false,
+        isCompactCover: false,
+        coverWidthVp: 176
+      }
+    );
+    assert.equal(pRank.showFollow, false);
+    assert.equal(pRank.secondaryBadgeText, 'TOP 1');
+
+    const pGuest = FollowedUpLabel.resolveTopLeftBadges(
+      makeRcmdCard({ ownerMid: 99001, badgeText: '已关注', isFollowed: true }) as never,
+      {
+        authTag: auth,
+        guestRcmdMode: true,
+        showRcmdReason: true,
+        enableFollowBadge: true,
+        isChargeCard: false,
+        isChargeBadgeText: false,
+        compactGrid: false,
+        isCompactCover: false,
+        coverWidthVp: 176
+      }
+    );
+    assert.equal(pGuest.showFollow, false);
+    assert.equal(pGuest.secondaryBadgeText, '');
+
+    const hfCfg = defaultHomeFilterConfig();
+    hfCfg.enabled = true;
+    hfCfg.minViews = 500000;
+    hfCfg.exemptFollowedUps = true;
+    const lowViewFollowed = makeRcmdCard({ id: 'f1', ownerMid: 77701, viewCount: 100, isFollowed: true });
+    const lowViewStranger = makeRcmdCard({ id: 'f2', ownerMid: 77702, viewCount: 100, isFollowed: false });
+    const lowViewBlockedFollowed = makeRcmdCard({ id: 'f3', ownerMid: 77703, viewCount: 100, isFollowed: true });
+    const kept = HomeFilterEngine.filterVideos(
+      [lowViewFollowed, lowViewStranger, lowViewBlockedFollowed] as never,
+      hfCfg,
+      [77703],
+      [],
+      'rcmd'
+    );
+    assert.deepEqual(kept.map((v) => v.id), ['f1']);
+
+    FollowedUpLabel.clearAll();
+  });
+
+  it('guards #376 wiring contracts and cross-wave #376 x #358 blacklist unfollow synchronization', () => {
+    const feedApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliFeedApi.ets'), 'utf8');
+    assert.equal(feedApiSrc.includes('extractWebFollowAndBadge('), true);
+    assert.equal(feedApiSrc.includes('extractAppFollowAndBadge('), true);
+    assert.equal(feedApiSrc.includes('syncBatchFollowStates('), true);
+
+    const upApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliUpSpaceApi.ets'), 'utf8');
+    assert.equal(upApiSrc.includes('/x/relation/relations'), true);
+    assert.equal(upApiSrc.includes('FollowedUpLabel.markUserRelationChange('), true);
+    assert.equal(upApiSrc.includes('act === 1 || act === 2 || act === 5'), true,
+      'modifyRelationDetailed must clear follow cache on act=5 blacklist as well as unfollow');
+    const blackIdx = upApiSrc.indexOf('static async modifyAccountBlacklist(');
+    assert.ok(blackIdx > 0);
+    const blackBody = upApiSrc.slice(blackIdx, blackIdx + 2800);
+    assert.equal(blackBody.includes('FollowedUpLabel.markUserRelationChange(authTag, cleanFid, false)'), true,
+      'modifyAccountBlacklist(block=true) must clear FollowedUpLabel immediately');
+    assert.equal(blackBody.includes('PrefsStore.setFollowedMid(cleanFid, false, authTag)'), true,
+      'modifyAccountBlacklist(block=true) must clear persisted followed mid immediately');
+
+    const morphSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/MorphVideoCard.ets'), 'utf8');
+    assert.equal(morphSrc.includes('StorageKeys.FOLLOW_UP_REV'), true);
+    assert.equal(morphSrc.includes("params['enableFollowBadge']"), true, 'aboutToReuse must sync enableFollowBadge');
+    assert.equal(morphSrc.includes('FollowedUpLabel.resolveTopLeftBadges('), true);
+
+    const canvasSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/HomeFeedCanvas.ets'), 'utf8');
+    assert.equal(canvasSrc.includes("enableFollowBadge: this.tabId === 'rcmd'"), true);
+    assert.equal(canvasSrc.includes('this.syncRcmdFollowStatesAsync('), true);
+    assert.equal(canvasSrc.includes('(item: VideoCardItem) => item.id'), true, 'ForEach key must stay pure item.id');
+
+    const cacheSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/HomeRcmdCache.ets'), 'utf8');
+    assert.equal(cacheSrc.includes('isFollowed: src.isFollowed'), true, 'cloneVideoCard must preserve isFollowed');
+
+    const httpSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/net/BiliHttp.ets'), 'utf8');
+    assert.equal(httpSrc.includes('FollowedUpLabel.clearAll()'), true, 'logout must clear in-memory follow cache');
+    assert.equal(httpSrc.includes('PrefsStore.clearFollowedMids()'), true, 'logout must clear persisted follow cache');
   });
 });

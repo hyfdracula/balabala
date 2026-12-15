@@ -1,7 +1,14 @@
 import { ChargeContentLabel } from '../../common/ChargeContentLabel';
+import { DiagLog } from '../../common/DiagLog';
+import {
+  FollowBatchSyncDelta,
+  FollowedUpLabel,
+  parseBatchRelationsData
+} from '../../common/FollowedUpLabel';
 import { Format } from '../../common/Format';
 import { FollowGroupItem, RelationUserItem, VideoCardItem } from '../../common/Types';
 import { BILI_API_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
+import { PrefsStore } from '../storage/PrefsStore';
 import {
   AccountBlacklistActionResult,
   AccountBlacklistPageResult,
@@ -143,6 +150,88 @@ export interface RelationActionResult {
 
 export class BiliUpSpaceApi {
   private static upCollectionsCache: Map<number, UpCollectionsCacheEntry> = new Map<number, UpCollectionsCacheEntry>();
+  private static inflightBatchFollowMids: Set<number> = new Set<number>();
+  private static batchFollowBackoffUntil: number = 0;
+
+  /**
+   * 批量校验一组 UP 主的权威关注态（单次请求最多 40 个 mid，走 /x/relation/relations?fids=...）：
+   * - 仅在已登录且非游客推荐模式下执行；自动去重在途请求与 10 分钟内已校验项；
+   * - 返回后同步更新 FollowedUpLabel 内存表（触发首页卡片原位刷新）与 PrefsStore 持久化关注缓存。
+   */
+  static async syncBatchFollowStates(mids: number[]): Promise<boolean> {
+    if (mids.length === 0 || !BiliHttp.hasLoginCookie() || PrefsStore.settings().guestRcmdMode) {
+      return false;
+    }
+    const now: number = Date.now();
+    if (now < BiliUpSpaceApi.batchFollowBackoffUntil) {
+      return false;
+    }
+    const authTag: string = BiliHttp.authIdentityTag();
+    if (authTag === '' || authTag === 'guest') {
+      return false;
+    }
+    if (!FollowedUpLabel.isHydratedFor(authTag)) {
+      FollowedUpLabel.hydrateFromStoredMids(authTag, PrefsStore.loadFollowedMids(authTag));
+    }
+    const unverified: number[] = FollowedUpLabel.filterUnverifiedMids(authTag, mids);
+    const pending: number[] = [];
+    for (let i = 0; i < unverified.length; i++) {
+      const m: number = unverified[i];
+      if (!BiliUpSpaceApi.inflightBatchFollowMids.has(m)) {
+        pending.push(m);
+      }
+    }
+    if (pending.length === 0) {
+      return false;
+    }
+    for (let i = 0; i < pending.length; i++) {
+      BiliUpSpaceApi.inflightBatchFollowMids.add(pending[i]);
+    }
+    let anySynced: boolean = false;
+    try {
+      const chunkSize: number = 40;
+      for (let off = 0; off < pending.length; off += chunkSize) {
+        if (BiliHttp.authIdentityTag() !== authTag) {
+          break;
+        }
+        const chunk: number[] = pending.slice(off, off + chunkSize);
+        const fidsStr: string = chunk.join(',');
+        const res: HttpJsonResult = await BiliHttp.getJson(
+          BILI_API_BASE + '/x/relation/relations',
+          { 'fids': fidsStr },
+          { 'referer': 'https://www.bilibili.com/' }
+        );
+        if (!res.ok || res.raw === null) {
+          if (res.code === -101 || res.code === -352 || res.code === -412 || res.statusCode === 412) {
+            BiliUpSpaceApi.batchFollowBackoffUntil = Date.now() + 60000;
+          }
+          DiagLog.record('FOLLOW', 'batch_rel_fail code=' + String(res.code) + ' status=' + String(res.statusCode));
+          break;
+        }
+        if (BiliHttp.authIdentityTag() !== authTag) {
+          break;
+        }
+        const parsed: Map<number, boolean> = parseBatchRelationsData(res.raw['data'], chunk);
+        if (parsed.size > 0) {
+          const delta: FollowBatchSyncDelta = FollowedUpLabel.rememberBatchAuthoritativeRelations(authTag, parsed);
+          PrefsStore.applyFollowedMidDelta(delta.added, delta.removed, authTag);
+          anySynced = true;
+          DiagLog.record(
+            'FOLLOW',
+            'batch_rel_ok queried=' + String(chunk.length) +
+              ' followed=' + String(delta.added.length) +
+              ' unfollowed=' + String(delta.removed.length) +
+              ' changed=' + (delta.changed ? '1' : '0')
+          );
+        }
+      }
+    } finally {
+      for (let i = 0; i < pending.length; i++) {
+        BiliUpSpaceApi.inflightBatchFollowMids.delete(pending[i]);
+      }
+    }
+    return anySynced;
+  }
 
   private static isLiveReplayCollectionMeta(kind: string, title: string, rawName: string, creator: string): boolean {
     if (kind !== 'series') {
@@ -423,6 +512,11 @@ export class BiliUpSpaceApi {
     if (fans < 0 && videos < 0) {
       return null;
     }
+    if (hasFollowState && BiliHttp.hasLoginCookie()) {
+      const authTag: string = BiliHttp.authIdentityTag();
+      FollowedUpLabel.rememberAuthoritativeRelation(authTag, cleanMid, following);
+      PrefsStore.setFollowedMid(cleanMid, following, authTag);
+    }
     return {
       mid: cleanMid,
       fans: fans,
@@ -463,13 +557,19 @@ export class BiliUpSpaceApi {
           const vipObj: Record<string, Object> | null = asObj(card['vip']);
           const vipLab: Record<string, Object> | null = vipObj !== null ? asObj(vipObj['label']) : null;
           const liveObj: Record<string, Object> | null = ad !== null ? asObj(ad['live']) : null;
+          const appFollowed: boolean = asNum(card['relation']) === 2 || asNum(card['relation']) === 6;
+          if (BiliHttp.hasLoginCookie()) {
+            const authTag: string = BiliHttp.authIdentityTag();
+            FollowedUpLabel.rememberAuthoritativeRelation(authTag, mid, appFollowed);
+            PrefsStore.setFollowedMid(mid, appFollowed, authTag);
+          }
           return {
             mid: mid,
             name: asStr(card['name']),
             face: Format.imgUrl(asStr(card['face']), 160),
             sign: asStr(card['sign']),
             level: lvObj !== null ? asNum(lvObj['current_level']) : 0,
-            isFollowed: asNum(card['relation']) === 2 || asNum(card['relation']) === 6,
+            isFollowed: appFollowed,
             following: s !== null ? asNum(s['following']) : asNum(card['attention']),
             follower: s !== null ? asNum(s['follower']) : asNum(card['fans']),
             vipLabel: vipLab !== null ? asStr(vipLab['text']) : '',
@@ -487,13 +587,19 @@ export class BiliUpSpaceApi {
     const vip: Record<string, Object> | null = d !== null ? asObj(d['vip']) : null;
     const vipLabel: Record<string, Object> | null = vip !== null ? asObj(vip['label']) : null;
     const liveRoom: Record<string, Object> | null = d !== null ? asObj(d['live_room']) : null;
+    const webFollowed: boolean = d !== null && d['is_followed'] === true;
+    if (d !== null && BiliHttp.hasLoginCookie()) {
+      const authTag: string = BiliHttp.authIdentityTag();
+      FollowedUpLabel.rememberAuthoritativeRelation(authTag, mid, webFollowed);
+      PrefsStore.setFollowedMid(mid, webFollowed, authTag);
+    }
     return {
       mid: mid,
       name: d !== null ? asStr(d['name']) : '',
       face: d !== null ? Format.imgUrl(asStr(d['face']), 160) : '',
       sign: d !== null ? asStr(d['sign']) : '',
       level: d !== null ? asNum(d['level']) : 0,
-      isFollowed: d !== null && d['is_followed'] === true,
+      isFollowed: webFollowed,
       following: s !== null ? asNum(s['following']) : 0,
       follower: s !== null ? asNum(s['follower']) : 0,
       vipLabel: vipLabel !== null ? asStr(vipLabel['text']) : '',
@@ -1336,6 +1442,13 @@ export class BiliUpSpaceApi {
     const idempotentFollow: boolean = act === 1 && res.code === 22014;
     const idempotentBlock: boolean = (act === 5 || act === 6) && isAccountBlacklistIdempotentSuccess(act === 5, res.code);
     const ok: boolean = res.ok || idempotentFollow || idempotentBlock;
+    if (ok && (act === 1 || act === 2 || act === 5)) {
+      // 关注 / 取关 / 拉黑（B 站服务端拉黑会自动解除关注）均即时更新全站关注态与 30 秒本地防回弹护盾
+      const authTag: string = BiliHttp.authIdentityTag();
+      const followedNow: boolean = act === 1;
+      FollowedUpLabel.markUserRelationChange(authTag, cleanFid, followedNow);
+      PrefsStore.setFollowedMid(cleanFid, followedNow, authTag);
+    }
     return {
       ok: ok,
       code: res.code,
@@ -1414,6 +1527,12 @@ export class BiliUpSpaceApi {
       if (selfMid > 0) {
         sharedAccountBlacklistCache.rememberUserAction(selfMid, cleanFid, block);
       }
+      if (block) {
+        // B 站拉黑会自动解除对该用户的关注：同步清理首页「已关注」角标与持久化关注表，避免残留旧角标
+        const authTag: string = BiliHttp.authIdentityTag();
+        FollowedUpLabel.markUserRelationChange(authTag, cleanFid, false);
+        PrefsStore.setFollowedMid(cleanFid, false, authTag);
+      }
       const encoded: string = encodeBlacklistChange(cleanFid, block, uname);
       if (encoded !== '') {
         AppStorage.setOrCreate('accountBlacklistEvent', encoded);
@@ -1473,6 +1592,9 @@ export class BiliUpSpaceApi {
       : rawBlack;
     const effectiveFollowed: boolean = !effectiveBlack && (rawAttr === 2 || rawAttr === 6);
     const effectiveMutual: boolean = !effectiveBlack && rawAttr === 6;
+    const authTag: string = BiliHttp.authIdentityTag();
+    FollowedUpLabel.rememberAuthoritativeRelation(authTag, cleanFid, effectiveFollowed);
+    PrefsStore.setFollowedMid(cleanFid, effectiveFollowed, authTag);
     return {
       ok: true,
       mid: cleanFid,
@@ -1653,6 +1775,19 @@ export class BiliUpSpaceApi {
         isMutual: isMutual
       });
     }
+    if (isSelf && mode === 'following' && out.length > 0) {
+      const authTag: string = BiliHttp.authIdentityTag();
+      const mids: number[] = [];
+      for (let i = 0; i < out.length; i++) {
+        if (out[i].isFollowed && out[i].mid > 0) {
+          mids.push(out[i].mid);
+        }
+      }
+      if (mids.length > 0) {
+        FollowedUpLabel.rememberFollowedMids(authTag, mids, true);
+        PrefsStore.saveFollowedMids(mids, authTag);
+      }
+    }
     const reachedEndBySize: boolean = list.length < ps;
     const reachedEndByTotal: boolean = total >= 0 && (page * ps >= total || total === 0);
     return {
@@ -1754,6 +1889,19 @@ export class BiliUpSpaceApi {
         isFollowed: true,
         isMutual: attr === 6
       });
+    }
+    if (out.length > 0 && BiliHttp.hasLoginCookie()) {
+      const authTag: string = BiliHttp.authIdentityTag();
+      const mids: number[] = [];
+      for (let i = 0; i < out.length; i++) {
+        if (out[i].mid > 0) {
+          mids.push(out[i].mid);
+        }
+      }
+      if (mids.length > 0) {
+        FollowedUpLabel.rememberFollowedMids(authTag, mids, false);
+        PrefsStore.saveFollowedMids(mids, authTag);
+      }
     }
     return {
       items: out,

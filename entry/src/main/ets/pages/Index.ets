@@ -4,6 +4,7 @@ import { common, Configuration } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import ConfigurationConstant from '@ohos.app.ability.ConfigurationConstant';
 import { AppCtx } from '../common/AppCtx';
+import { BigImageSizeEntry, shouldRetargetHeroImageBox } from '../common/BigImageSizeRules';
 import { BigImageZoomPane } from '../common/BigImageZoomPane';
 import { BiliLinkNavigator } from '../common/BiliLinkNavigator';
 import { IncomingLinkPayload, ParsedBiliLink } from '../common/BiliLinkParser';
@@ -216,6 +217,7 @@ struct Index {
   private bigImgNatH: number = 0;
   private bigImgCurPanY: number = 0;
   private bigImgAnimSeq: number = 0;
+  private bigImgHeroOpenStarted: boolean = false;
   private bigImgSwiping: boolean = false;
   private bigImgSwipeAnimating: boolean = false;
   private bigImgLastDragEndAt: number = 0;
@@ -834,6 +836,9 @@ struct Index {
     }
     const sz: BigImgNaturalSize = { width: natW, height: natH };
     this.bigImgNatSizes.set(idx, sz);
+    if (idx >= 0 && idx < this.bigImgUrls.length && this.bigImgUrls[idx] !== '') {
+      HeroTransition.recordImageNaturalSize(this.bigImgUrls[idx], natW, natH);
+    }
     if (idx === this.bigImgDisplayIndex) {
       this.handleBigImgDecoded(natW, natH);
     }
@@ -892,6 +897,7 @@ struct Index {
     this.bigImgNatW = 0;
     this.bigImgNatH = 0;
     this.bigImgNatSizes.clear();
+    this.bigImgHeroOpenStarted = false;
     this.savingBigImg = false;
 
     const winW: number = this.winWidthVp > 100 ? this.winWidthVp : HeroTransition.currentWinW();
@@ -908,6 +914,12 @@ struct Index {
     this.bigImgIndex = startIdx;
     this.bigImgDisplayIndex = startIdx;
     this.viewerImgUrl = urls[startIdx];
+    const cachedStartSz: BigImageSizeEntry | null = HeroTransition.getCachedImageNaturalSize(urls[startIdx]);
+    if (cachedStartSz !== null) {
+      this.bigImgNatW = cachedStartSz.width;
+      this.bigImgNatH = cachedStartSz.height;
+      this.bigImgNatSizes.set(startIdx, { width: cachedStartSz.width, height: cachedStartSz.height });
+    }
 
     const useHero: boolean = HeroTransition.isEnabled() && snap !== null && snap.rect !== null;
     this.bigImgHeroMode = useHero;
@@ -928,11 +940,14 @@ struct Index {
       this.bigImgFadeAlpha = 1;
       this.bigImgOpen = true;
 
-      const initTarget: HeroRectVp = HeroTransition.computeImageTargetRect(r.width, r.height, winW, winH);
+      const initTarget: HeroRectVp = (this.bigImgNatW > 0 && this.bigImgNatH > 0)
+        ? HeroTransition.computeImageTargetRect(this.bigImgNatW, this.bigImgNatH, winW, winH)
+        : HeroTransition.computeImageTargetRect(r.width, r.height, winW, winH);
       this.scheduleBigImgTimer(() => {
         if (seq !== this.bigImgAnimSeq || this.bigImgClosing) {
           return;
         }
+        this.bigImgHeroOpenStarted = true;
         const finalTarget: HeroRectVp = (this.bigImgNatW > 0 && this.bigImgNatH > 0)
           ? HeroTransition.computeImageTargetRect(this.bigImgNatW, this.bigImgNatH, winW, winH)
           : initTarget;
@@ -1022,18 +1037,38 @@ struct Index {
     }
     this.bigImgNatW = natW;
     this.bigImgNatH = natH;
-    if (!this.bigImgHeroMode || !this.bigImgHeroStage || this.bigImgClosing || this.bigImgDragging || !this.bigImgOpen) {
+    const curRawUrl: string = this.curBigImgRawUrl();
+    if (curRawUrl !== '') {
+      HeroTransition.recordImageNaturalSize(curRawUrl, natW, natH);
+    }
+    if (!this.bigImgHeroMode || !this.bigImgHeroStage || !this.bigImgHeroOpenStarted ||
+      this.bigImgClosing || this.bigImgDragging || !this.bigImgOpen) {
       return;
     }
     const seq: number = this.bigImgAnimSeq;
     // 异步延后一拍更新状态，避免命中缓存时在 onComplete 同步构建期修改 @State
     this.scheduleBigImgTimer(() => {
-      if (seq !== this.bigImgAnimSeq || !this.bigImgHeroStage || this.bigImgClosing || this.bigImgDragging || !this.bigImgOpen) {
+      if (seq !== this.bigImgAnimSeq || !this.bigImgHeroStage || !this.bigImgHeroOpenStarted ||
+        this.bigImgClosing || this.bigImgDragging || !this.bigImgOpen) {
         return;
       }
       const winW: number = this.winWidthVp > 100 ? this.winWidthVp : HeroTransition.currentWinW();
       const winH: number = this.winHeightVp > 100 ? this.winHeightVp : HeroTransition.currentWinH();
       const target: HeroRectVp = HeroTransition.computeImageTargetRect(natW, natH, winW, winH);
+      if (!shouldRetargetHeroImageBox(
+        this.bigImgBoxX,
+        this.bigImgBoxY,
+        this.bigImgBoxW,
+        this.bigImgBoxH,
+        this.bigImgBoxRadius,
+        target.left,
+        target.top,
+        target.width,
+        target.height,
+        this.bigImgHeroOpenStarted
+      )) {
+        return;
+      }
       try {
         this.getUIContext().animateTo({
           curve: HeroTransition.imageOpenSpringFor(),
@@ -1089,6 +1124,7 @@ struct Index {
     this.bigImgNatW = 0;
     this.bigImgNatH = 0;
     this.bigImgNatSizes.clear();
+    this.bigImgHeroOpenStarted = false;
     this.bigImgDragX = 0;
     this.bigImgDragY = 0;
     this.bigImgDragScale = 1;
@@ -3067,6 +3103,7 @@ struct Index {
               this.bigImgLoadingHd = false;
               this.bigImgSource = null;
               this.bigImgNatSizes.clear();
+              this.bigImgHeroOpenStarted = false;
               SafeArea.leaveDarkSurface(this.bigImgDarkToken, Tokens.isDark, Tokens.bg);
             }
           }

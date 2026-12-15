@@ -1,5 +1,6 @@
 import { AiCardBadge, AiContentLabel } from '../../common/AiContentLabel';
 import { ChargeContentLabel, ChargeCoverBadge } from '../../common/ChargeContentLabel';
+import { isFollowBadgeText } from '../../common/FollowedUpLabel';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
@@ -232,7 +233,7 @@ export struct VideoCardView {
     if (this.item.badgeText === '' || this.item.isLive || this.item.badgeText === '竖屏') {
       return false;
     }
-    if (ChargeContentLabel.isChargeBadgeText(this.item.badgeText)) {
+    if (ChargeContentLabel.isChargeBadgeText(this.item.badgeText) || isFollowBadgeText(this.item.badgeText)) {
       return false;
     }
     if (this.item.badgeText.startsWith('TOP ')) {

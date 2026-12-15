@@ -8,10 +8,11 @@ import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
 import { CommentTimestampBar, RichEmoteText } from '../../common/RichEmoteText';
+import { SubReplyPreviewCard } from '../../common/SubReplyPreviewCard';
 import { Tokens } from '../../common/Tokens';
 import { CommentItem, CommentJumpLink } from '../../common/Types';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
-import { deduplicateRowKeys } from '../../core/comment/CommentThreadHelpers';
+import { buildSubReplyPreviewStateSig, deduplicateRowKeys } from '../../core/comment/CommentThreadHelpers';
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
@@ -285,7 +286,8 @@ export struct PlayerCommentTabView {
           ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0))
           : 'an')) + '_' +
       this.ownerMid + '_' +
-      (BiliVideoApi.canDeleteComment(c, this.ownerMid) ? 'del' : '');
+      (BiliVideoApi.canDeleteComment(c, this.ownerMid) ? 'del' : '') + '_' +
+      buildSubReplyPreviewStateSig(c.subReplies, this.aiCommentFilterMode, this.aiCommentThreshold);
   }
 
   private syncCommentsSource(): void {
@@ -343,10 +345,6 @@ export struct PlayerCommentTabView {
       }
     }
     return false;
-  }
-
-  private upRepliedEntryLabel(count: number): string {
-    return count > 1 ? ('UP主等人共 ' + count + ' 条回复') : 'UP主共 1 条回复';
   }
 
   build() {
@@ -742,22 +740,6 @@ export struct PlayerCommentTabView {
                         this.onOpenSubReplies(row.item);
                       })
 
-                      if (row.item.replyCount > 0 && !this.hasUpReplied(row.item)) {
-                        Text('共 ' + row.item.replyCount + ' 条回复 >')
-                          .fontSize(11.5)
-                          .fontColor(Tokens.accent)
-                          .maxLines(1)
-                          .textOverflow({ overflow: TextOverflow.Ellipsis })
-                          .flexShrink(1)
-                          .constraintSize({ minHeight: 36 })
-                          .padding({ left: 4, right: 4, top: 8, bottom: 8 })
-                          .borderRadius(Tokens.rSm)
-                          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                          .onClick(() => {
-                            this.onOpenSubReplies(row.item);
-                          })
-                      }
-
                       if ((row.item.mid > 0 && row.item.mid !== BiliHttp.cookieMid()) ||
                         BiliVideoApi.canDeleteComment(row.item, this.ownerMid)) {
                         Blank()
@@ -806,28 +788,19 @@ export struct PlayerCommentTabView {
                     .width('100%')
                     .alignItems(VerticalAlign.Center)
 
-                    if (row.item.replyCount > 0 && this.hasUpReplied(row.item)) {
-                      Row({ space: 4 }) {
-                        Text(this.upRepliedEntryLabel(row.item.replyCount))
-                          .fontSize(11.5)
-                          .fontWeight(FontWeight.Medium)
-                          .fontColor(Tokens.accent)
-                          .maxLines(1)
-                          .textOverflow({ overflow: TextOverflow.Ellipsis })
-                          .flexShrink(1)
-                        SymbolGlyph($r('sys.symbol.chevron_right'))
-                          .fontSize(11)
-                          .fontColor([Tokens.accent])
-                          .flexShrink(0)
-                      }
-                      .id('comment_up_replied_entry_' + row.item.rpid)
-                      .padding({ left: 9, right: 8, top: 5, bottom: 5 })
-                      .borderRadius(Tokens.rSm)
-                      .backgroundColor(Tokens.accentSoft)
-                      .alignItems(VerticalAlign.Center)
-                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
-                      .onClick(() => {
-                        this.onOpenSubReplies(row.item);
+                    if (row.item.replyCount > 0 || row.item.subReplies.length > 0) {
+                      SubReplyPreviewCard({
+                        rootRpid: row.item.rpid,
+                        subReplies: row.item.subReplies,
+                        replyCount: row.item.replyCount,
+                        upReplied: this.hasUpReplied(row.item),
+                        ownerMid: this.ownerMid,
+                        idPrefix: 'comment',
+                        compact: this.isCompactSplit || this.isCompactHeight || this.isShortPanel,
+                        isUpCommentFn: this.isUpCommentFn,
+                        onOpenSubReplies: () => {
+                          this.onOpenSubReplies(row.item);
+                        }
                       })
                     }
                   }

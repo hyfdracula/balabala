@@ -18,6 +18,7 @@ import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { SafeArea } from '../../common/SafeArea';
 import { SmartGrip } from '../../common/SmartGrip';
+import { SubReplyPreviewCard } from '../../common/SubReplyPreviewCard';
 import { SubReplyRootBlock } from '../../common/SubReplyRootBlock';
 import { SubReplySortBar } from '../../common/SubReplySortBar';
 import { Toast } from '../../common/Toast';
@@ -40,6 +41,7 @@ import { BiliVideoApi, CommentThreadResult } from '../../core/api/BiliVideoApi';
 import { CommentAiSyncResult, CommentThreadController } from '../../core/comment/CommentThreadController';
 import {
   appendUniqueId,
+  buildSubReplyPreviewStateSig,
   cloneCommentWithUpdates,
   CommentJumpMatch,
   formatSubReplyContent,
@@ -2796,20 +2798,6 @@ export struct DynamicDetailPage {
                                 this.commentComposeOpen = true;
                               })
 
-                            if (c.replyCount > 0 && !this.hasDynUpReplied(c)) {
-                              Row({ space: 2 }) {
-                                Text('共 ' + c.replyCount + ' 条回复')
-                                  .fontSize(11.5)
-                                  .fontColor(Tokens.accent)
-                                SymbolGlyph($r('sys.symbol.chevron_right'))
-                                  .fontSize(11)
-                                  .fontColor([Tokens.accent])
-                              }
-                              .onClick(() => {
-                                this.openSubReplies(c);
-                              })
-                            }
-
                             if ((c.mid > 0 && c.mid !== BiliHttp.cookieMid()) ||
                               BiliVideoApi.canDeleteComment(c, this.dyn.authorMid)) {
                               Blank()
@@ -2852,28 +2840,17 @@ export struct DynamicDetailPage {
                           .alignItems(VerticalAlign.Center)
                           .padding({ top: 4 })
 
-                          if (c.replyCount > 0 && this.hasDynUpReplied(c)) {
-                            Row({ space: 4 }) {
-                              Text(c.replyCount > 1 ? ('UP主等人共 ' + c.replyCount + ' 条回复') : 'UP主共 1 条回复')
-                                .fontSize(11.5)
-                                .fontWeight(FontWeight.Medium)
-                                .fontColor(Tokens.accent)
-                                .maxLines(1)
-                                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                                .flexShrink(1)
-                              SymbolGlyph($r('sys.symbol.chevron_right'))
-                                .fontSize(11)
-                                .fontColor([Tokens.accent])
-                                .flexShrink(0)
-                            }
-                            .padding({ left: 9, right: 8, top: 5, bottom: 5 })
-                            .margin({ top: 2 })
-                            .borderRadius(Tokens.rSm)
-                            .backgroundColor(Tokens.accentSoft)
-                            .alignItems(VerticalAlign.Center)
-                            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
-                            .onClick(() => {
-                              this.openSubReplies(c);
+                          if (c.replyCount > 0 || c.subReplies.length > 0) {
+                            SubReplyPreviewCard({
+                              rootRpid: c.rpid,
+                              subReplies: c.subReplies,
+                              replyCount: c.replyCount,
+                              upReplied: this.hasDynUpReplied(c),
+                              ownerMid: this.dyn.authorMid,
+                              idPrefix: 'dyn_comment',
+                              onOpenSubReplies: () => {
+                                this.openSubReplies(c);
+                              }
                             })
                           }
                         }
@@ -2897,7 +2874,7 @@ export struct DynamicDetailPage {
                       this.openSubReplies(c);
                     })
                     }
-                  }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isCommentExpanded(c.rpid) ? 'e' : 'c') + '_' + (this.isDynUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + (this.hasDynUpReplied(c) ? 'r' : '') + '_' + (this.highlightMainRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(c, c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')))
+                  }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isCommentExpanded(c.rpid) ? 'e' : 'c') + '_' + (this.isDynUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + (this.hasDynUpReplied(c) ? 'r' : '') + '_' + (this.highlightMainRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(c, c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')) + '_' + buildSubReplyPreviewStateSig(c.subReplies, this.aiCommentFilterMode, this.aiCommentThreshold))
                 }
                 .width('100%')
               }

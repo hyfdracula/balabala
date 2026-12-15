@@ -1,6 +1,12 @@
 import { AiContentLabel, ContentNoticeInfo } from '../../common/AiContentLabel';
 import { ChargeContentLabel } from '../../common/ChargeContentLabel';
 import { DiagLog } from '../../common/DiagLog';
+import {
+  extractAppFollowAndBadge,
+  extractWebFollowAndBadge,
+  FollowedUpLabel,
+  RawFollowReasonExtraction
+} from '../../common/FollowedUpLabel';
 import { Format } from '../../common/Format';
 import { BangumiCardItem, SearchUpItem, VideoCardItem } from '../../common/Types';
 import { HomeFilterEngine } from '../filter/HomeFilterEngine';
@@ -8,6 +14,7 @@ import { BILI_API_BASE, BILI_LIVE_BASE, BiliHttp, HttpJsonResult } from '../net/
 import { avToBv, bvToAv, md5Hex } from '../net/Md5';
 import { AppSettings, PrefsStore } from '../storage/PrefsStore';
 import { BiliAuthApi } from './BiliAuthApi';
+import { BiliUpSpaceApi } from './BiliUpSpaceApi';
 
 const LIVE_APP_KEY: string = '1d8b6e7d45233436';
 const LIVE_APP_SEC: string = '560c52ccd288fed045859ed18bffd973';
@@ -194,7 +201,7 @@ function parseStandardVideo(
   }
   const owner: Record<string, Object> | null = asObj(raw['owner']);
   const stat: Record<string, Object> | null = asObj(raw['stat']);
-  const rcmdReason: Record<string, Object> | null = asObj(raw['rcmd_reason']);
+  const followExtract: RawFollowReasonExtraction = extractWebFollowAndBadge(raw);
   const dim: Record<string, Object> | null = asObj(raw['dimension']);
   let dimW: number | undefined = undefined;
   let dimH: number | undefined = undefined;
@@ -212,7 +219,7 @@ function parseStandardVideo(
     dimW = 720;
     dimH = 1280;
   }
-  const badge: string = rcmdReason !== null ? asStr(rcmdReason['content']) : '';
+  const badge: string = followExtract.cleanBadgeText;
   const rightsObj: Record<string, Object> | null = asObj(raw['rights']);
   const is360Card: boolean =
     (rightsObj !== null && (rightsObj['is_360'] === true || asNum(rightsObj['is_360']) === 1)) ||
@@ -274,7 +281,8 @@ function parseStandardVideo(
     is360: is360Card,
     argueMsg: effStdMsg !== '' ? effStdMsg : undefined,
     argueLink: effStdLink !== '' ? effStdLink : undefined,
-    isAigc: AiContentLabel.isAiNotice(effStdMsg) ? true : undefined
+    isAigc: AiContentLabel.isAiNotice(effStdMsg) ? true : undefined,
+    isFollowed: followExtract.explicitFollowed
   };
   return item;
 }
@@ -502,13 +510,9 @@ export class BiliFeedApi {
         }
       }
       const durTxt: string = asStr(obj['cover_right_text']);
-      const rcmd: Record<string, Object> | null = asObj(obj['rcmd_reason_style']);
-      const badgeStyle: Record<string, Object> | null = asObj(obj['badge_style']);
-      const badgeTxt: string = rcmd !== null ? asStr(rcmd['text']) : '';
-      const styleBadge: string = badgeStyle !== null ? asStr(badgeStyle['text']) : '';
+      const appFollowExt: RawFollowReasonExtraction = extractAppFollowAndBadge(obj);
       const rawChargeApp: boolean = ChargeContentLabel.detectFromRaw(obj) ||
-        ChargeContentLabel.isChargeBadgeText(badgeTxt) ||
-        ChargeContentLabel.isChargeBadgeText(styleBadge);
+        ChargeContentLabel.isChargeBadgeText(appFollowExt.cleanBadgeText);
       if (bvid !== '' && rawChargeApp) {
         ChargeContentLabel.rememberVideoCharge(bvid, true);
       }
@@ -574,7 +578,7 @@ export class BiliFeedApi {
         duration: parseDurationText(durTxt),
         pubdate: 0,
         tname: args !== null ? asStr(args['tname']) : '',
-        badgeText: badgeTxt !== '' ? badgeTxt : styleBadge,
+        badgeText: appFollowExt.cleanBadgeText,
         isLive: false,
         roomId: 0,
         progressSec: 0,
@@ -585,7 +589,8 @@ export class BiliFeedApi {
         trackId: asStr(obj['track_id']) !== '' ? asStr(obj['track_id']) : undefined,
         argueMsg: effAppMsg !== '' ? effAppMsg : undefined,
         argueLink: effAppLink !== '' ? effAppLink : undefined,
-        isAigc: AiContentLabel.isAiNotice(effAppMsg) ? true : undefined
+        isAigc: AiContentLabel.isAiNotice(effAppMsg) ? true : undefined,
+        isFollowed: appFollowExt.explicitFollowed
       });
     }
     if (lastValidIdx > 0) {
@@ -594,6 +599,19 @@ export class BiliFeedApi {
     if (out.length > 0) {
       BiliFeedApi.appFeedStarted = true;
       BiliFeedApi.rememberShownItems(out);
+      if (wantsAuth) {
+        const authTag: string = BiliFeedApi.currentAuthIdentity();
+        const posMids: number[] = [];
+        for (let i = 0; i < out.length; i++) {
+          if (out[i].isFollowed === true && out[i].ownerMid > 0) {
+            posMids.push(out[i].ownerMid);
+          }
+        }
+        if (posMids.length > 0) {
+          FollowedUpLabel.rememberFollowedMids(authTag, posMids, false);
+          PrefsStore.saveFollowedMids(posMids, authTag);
+        }
+      }
     }
     return out;
   }
@@ -700,6 +718,20 @@ export class BiliFeedApi {
     if (!degradedToGuest && out.length > 0) {
       BiliFeedApi.webFeedStarted = true;
       BiliFeedApi.rememberShownItems(out);
+      if (wantsAuth) {
+        const authTag: string = BiliFeedApi.currentAuthIdentity();
+        const posMids: number[] = [];
+        for (let i = 0; i < out.length; i++) {
+          if (out[i].isFollowed === true && out[i].ownerMid > 0) {
+            posMids.push(out[i].ownerMid);
+          }
+        }
+        if (posMids.length > 0) {
+          FollowedUpLabel.rememberFollowedMids(authTag, posMids, false);
+          PrefsStore.saveFollowedMids(posMids, authTag);
+        }
+        DiagLog.record('RCMD', 'web_follow_parsed total=' + String(out.length) + ' followed=' + String(posMids.length));
+      }
     }
     return { items: out, error: '', degradedToGuest: degradedToGuest };
   }
@@ -913,6 +945,46 @@ export class BiliFeedApi {
           }
         }
         filtered = boosted.concat(rest);
+      }
+    }
+
+    if (!guestOnly && !allDegraded && BiliHttp.hasLoginCookie() && filtered.length > 0) {
+      if (!FollowedUpLabel.isHydratedFor(authId)) {
+        FollowedUpLabel.hydrateFromStoredMids(authId, PrefsStore.loadFollowedMids(authId));
+      }
+      // App / 混合推荐流中未携带服务端关注字段的卡片：在渲染与写入预缓存池前做一次有界批量校验，消除首帧漏标
+      const unknownFollowItems: VideoCardItem[] = [];
+      for (let i = 0; i < filtered.length; i++) {
+        if (!filtered[i].isLive && filtered[i].ownerMid > 0 && filtered[i].isFollowed === undefined) {
+          unknownFollowItems.push(filtered[i]);
+        }
+      }
+      if (unknownFollowItems.length > 0) {
+        const needMids: number[] = FollowedUpLabel.collectUnverifiedMids(authId, unknownFollowItems);
+        if (needMids.length > 0) {
+          let timerId: number = -1;
+          const timeoutTask: Promise<void> = new Promise<void>((resolve: () => void) => {
+            timerId = setTimeout(() => {
+              timerId = -1;
+              resolve();
+            }, 450);
+          });
+          await Promise.race([
+            BiliUpSpaceApi.syncBatchFollowStates(needMids).then(() => {}).catch(() => {}),
+            timeoutTask
+          ]);
+          if (timerId >= 0) {
+            clearTimeout(timerId);
+          }
+        }
+      }
+      for (let i = 0; i < filtered.length; i++) {
+        if (!filtered[i].isLive && filtered[i].ownerMid > 0) {
+          const cachedRel: boolean | undefined = FollowedUpLabel.getCachedState(authId, filtered[i].ownerMid);
+          if (cachedRel !== undefined) {
+            filtered[i].isFollowed = cachedRel;
+          }
+        }
       }
     }
 

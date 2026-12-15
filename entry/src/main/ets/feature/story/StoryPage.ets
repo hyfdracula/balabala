@@ -122,6 +122,12 @@ import {
   SpeedLockHintMode
 } from '../player/PlayerGestureEngine';
 import { StoryCenterGestureHudOverlay, StorySpeedHudOverlay } from './StoryGestureOverlay';
+import {
+  STORY_COMMENT_DETENT_HALF,
+  StoryCommentSheetHostState,
+  StoryCommentStagePose,
+  storyComputeCommentStagePose
+} from './StoryCommentMotion';
 import { StoryCommentSheetController, StoryCommentSheetView } from './StoryCommentSheet';
 import {
   StoryActionCountStore,
@@ -235,11 +241,17 @@ export struct StoryPage {
   private loadingDmSegments: Set<number> = new Set<number>();
   private dmSegFailAt: Map<number, number> = new Map<number, number>();
 
-  // Story 评论抽屉已独立抽离至 StoryCommentSheetView，宿主仅持开关、展开态、当前目标视频与轻量桥接控制器
+  // Story 评论抽屉已独立抽离至 StoryCommentSheetView，宿主仅持开关、展开态、协同舞台动效与轻量桥接控制器
   @State private commentSheetOpen: boolean = false;
   @State private commentSheetExpanded: boolean = false;
   @State private commentTargetOid: string = '';
   @State private commentTargetOwnerMid: number = 0;
+  @State private commentStageScale: number = 1;
+  @State private commentStageTy: number = 0;
+  @State private commentChromeOpacity: number = 1;
+  private commentSheetMounted: boolean = false;
+  private commentHost: StoryCommentSheetHostState = new StoryCommentSheetHostState();
+  private commentSheetOptsCache: SheetOptions | null = null;
   private commentCtrl: StoryCommentSheetController = new StoryCommentSheetController();
   private readonly shortcutId: string = KeyboardShortcuts.allocId('story');
   @State private dmComposeOpen: boolean = false;
@@ -310,6 +322,9 @@ export struct StoryPage {
     const active: StoryPlayerSlot | null = this.activeSlot();
     if (active !== null && !this.isSeeking && !this.isPanSeeking && active.currentMs > 0 && active.currentMs !== this.currentMs) {
       this.currentMs = active.currentMs;
+    }
+    if (this.commentSheetOpen && !this.commentHost.dismissing) {
+      this.syncStoryCommentStagePose(true, this.commentSheetExpanded, false);
     }
   }
 
@@ -2005,7 +2020,7 @@ export struct StoryPage {
     }
     this.pureImmersiveMode = on;
     if (on) {
-      this.commentSheetOpen = false;
+      this.closeStoryCommentSheet();
       this.favSheetOpen = false;
       this.flushStoryFavSelectionOnDismiss();
       this.dmComposeOpen = false;
@@ -2839,13 +2854,104 @@ export struct StoryPage {
     return this.isSquareOrWideCommentMode();
   }
 
+  private syncStoryCommentStagePose(open: boolean, expandedFull: boolean, animate: boolean): void {
+    const cur: VideoCardItem | null = this.currentItem();
+    const stageW: number = this.storyViewportWidth();
+    const stageH: number = this.storyViewportHeight();
+    const box: VideoRenderBox | null = cur !== null ? this.slideRenderBox(cur, this.slotVisualRev) : null;
+    const shiftUp: number = cur !== null ? this.slideShiftUp(cur, this.slotVisualRev) : 0;
+    const pose: StoryCommentStagePose = storyComputeCommentStagePose({
+      commentOpen: open,
+      expandedFull: expandedFull,
+      stageW: stageW,
+      stageH: stageH,
+      topInset: this.topInset,
+      renderW: box !== null ? box.w : stageW,
+      renderH: box !== null ? box.h : stageH,
+      baseShiftUp: shiftUp,
+      isSquareOrWide: this.isSquareOrWideCommentMode(),
+      isVrActive: this.activeSlideVrOn,
+      isFlagshipMotion: Motion.isFlagship()
+    });
+    const applyPose = (): void => {
+      this.commentStageScale = pose.scale;
+      this.commentStageTy = pose.translateY;
+      this.commentChromeOpacity = pose.chromeOpacity;
+    };
+    if (animate && !this.pageDisposed && !this.windowRotating) {
+      try {
+        this.getUIContext().animateTo(open ? Motion.sheetOpenAnim() : Motion.sheetCloseAnim(), applyPose);
+        return;
+      } catch (_e) {
+      }
+    }
+    applyPose();
+  }
+
+  private finalizeStoryCommentFallback(): void {
+    this.commentSheetOpen = false;
+    if (this.commentStageScale !== 1 || this.commentStageTy !== 0 || this.commentChromeOpacity !== 1) {
+      this.syncStoryCommentStagePose(false, false, false);
+    }
+    this.commentCtrl.resetOnDismiss();
+    this.commentHost.handleDisappear(
+      this.commentHost.sessionGen,
+      (): boolean => !this.pageDisposed && this.pageActive && !this.popCommitted && !this.commentSheetOpen,
+      () => { this.openCommentsCurrent(); }
+    );
+  }
+
+  private beginStoryCommentDismiss(deferStageAnim: boolean = false): void {
+    const first: boolean = this.commentHost.beginDismiss(
+      (): boolean => this.pageDisposed,
+      () => { this.finalizeStoryCommentFallback(); }
+    );
+    if (first) {
+      if (deferStageAnim) {
+        setTimeout(() => {
+          if (!this.pageDisposed && (!this.commentSheetOpen || this.commentHost.dismissing)) {
+            this.syncStoryCommentStagePose(false, false, true);
+          }
+        }, 0);
+      } else {
+        this.syncStoryCommentStagePose(false, false, true);
+      }
+    }
+  }
+
+  private closeStoryCommentSheet(): void {
+    if (this.commentHost.requestClose(
+      this.commentSheetOpen,
+      (): boolean => this.pageDisposed,
+      () => { this.finalizeStoryCommentFallback(); }
+    )) {
+      this.commentSheetOpen = false;
+      this.syncStoryCommentStagePose(false, false, true);
+    } else if (this.commentStageScale !== 1 || this.commentStageTy !== 0 || this.commentChromeOpacity !== 1) {
+      this.syncStoryCommentStagePose(false, false, true);
+    }
+  }
+
   private toggleStoryCommentExpanded(): void {
     Haptics.tick();
     const next: boolean = !this.commentSheetExpanded;
-    this.commentSheetExpanded = next;
     const cfg: AppSettings = PrefsStore.settings();
     cfg.storyCommentExpandMode = next ? 'full' : 'half';
     PrefsStore.saveSettings(cfg);
+    if (this.commentSheetOpen && !this.commentHost.dismissing && !this.pageDisposed && !this.windowRotating) {
+      try {
+        this.getUIContext().animateTo(Motion.sheetOpenAnim(), () => {
+          this.commentSheetExpanded = next;
+          this.syncStoryCommentStagePose(true, next, false);
+        });
+        return;
+      } catch (_e) {
+      }
+    }
+    this.commentSheetExpanded = next;
+    if (this.commentSheetOpen && !this.commentHost.dismissing) {
+      this.syncStoryCommentStagePose(true, next, true);
+    }
   }
 
   private isCompactStoryViewport(): boolean {
@@ -2856,13 +2962,38 @@ export struct StoryPage {
     return this.storyViewportHeight() <= 380;
   }
 
+  private cachedStoryCommentSheetOpts(): SheetOptions {
+    if ((!this.commentSheetOpen || this.commentHost.dismissing) && this.commentSheetOptsCache !== null) {
+      return this.commentSheetOptsCache;
+    }
+    const fresh: SheetOptions = this.storyCommentSheetOpts();
+    this.commentSheetOptsCache = fresh;
+    return fresh;
+  }
+
   private storyCommentSheetOpts(): SheetOptions {
+    const sessionGen: number = this.commentHost.sessionGen;
     const expandedFull: boolean = this.commentSheetExpanded;
-    const targetHeight: SheetSize | Length = expandedFull ? SheetSize.LARGE : '74%';
+    // API 26 实测：同时传 detents=['74%', LARGE] 与 detentSelection 时，程序切换 detentSelection 会被忽略且强行加 56px dragBar 占位，
+    // 故沿用 height + ScrollSizeMode.CONTINUOUS 保证铺满/还原按钮与单次下滑关闭均可靠生效，并由舞台协同姿态同步动效。
+    const targetHeight: SheetSize | Length = expandedFull ? SheetSize.LARGE : STORY_COMMENT_DETENT_HALF;
     const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, targetHeight, () => {
+      if (sessionGen !== this.commentHost.sessionGen) {
+        return;
+      }
       this.commentSheetOpen = false;
+      if (this.commentStageScale !== 1 || this.commentStageTy !== 0 || this.commentChromeOpacity !== 1) {
+        this.syncStoryCommentStagePose(false, false, false);
+      }
       this.commentCtrl.resetOnDismiss();
+      this.commentHost.handleDisappear(
+        sessionGen,
+        (): boolean => !this.pageDisposed && this.pageActive && !this.popCommitted && !this.commentSheetOpen,
+        () => { this.openCommentsCurrent(); }
+      );
     }, false, !expandedFull, true);
+    opts.scrollSizeMode = ScrollSizeMode.CONTINUOUS;
+    opts.keyboardAvoidMode = SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE;
     if (expandedFull) {
       const vpW: number = this.storyViewportWidth();
       if (vpW >= BREAKPOINT_SM_END) {
@@ -2871,7 +3002,6 @@ export struct StoryPage {
       const r: number = this.isCompactStoryCommentSheet() ? 16 : 20;
       const bottomR: number = this.isSquareOrWideCommentMode() ? r : 0;
       opts.radius = { topLeft: r, topRight: r, bottomLeft: bottomR, bottomRight: bottomR };
-      opts.keyboardAvoidMode = SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE;
     }
     const isSideSheet: boolean = opts.preferType === SheetType.SIDE;
     opts.onWillSpringBackWhenDismiss = (springBackAction: SpringBackAction) => {
@@ -2880,12 +3010,19 @@ export struct StoryPage {
         springBackAction.springBack();
       }
     };
+    opts.onWillDisappear = (): void => {
+      if (sessionGen === this.commentHost.sessionGen && !this.commentHost.dismissing) {
+        this.beginStoryCommentDismiss(true);
+      }
+    };
     opts.onWillDismiss = (action: DismissSheetAction) => {
       const isBackGesture: boolean = action.reason === DismissReason.PRESS_BACK || action.reason === DismissReason.SLIDE;
       if (isBackGesture && this.commentCtrl.handleDismissBackGesture()) {
         return;
       }
+      this.beginStoryCommentDismiss(false);
       action.dismiss();
+      this.commentSheetOpen = false;
     };
     return opts;
   }
@@ -3565,6 +3702,7 @@ export struct StoryPage {
       this.heroPopDoneFn = null;
     }
     this.clearSingleTapTimer();
+    this.commentHost.dispose();
     this.gestureHud.disposeTimers();
     this.resetTwoFingerImmersiveState();
     this.clearStallWatchdog();
@@ -4213,10 +4351,15 @@ export struct StoryPage {
       return;
     }
     Haptics.tap();
+    if (!this.commentHost.requestOpen(this.commentSheetOpen)) {
+      return;
+    }
     this.commentTargetOid = this.resolveItemCommentOid(it);
     this.commentTargetOwnerMid = it.ownerMid > 0 ? it.ownerMid : 0;
-    this.commentSheetExpanded = this.resolveRememberedStoryCommentExpanded();
+    const expanded: boolean = this.resolveRememberedStoryCommentExpanded();
+    this.commentSheetExpanded = expanded;
     this.commentSheetOpen = true;
+    this.syncStoryCommentStagePose(true, expanded, true);
   }
 
   private openDetailCurrent(): void {
@@ -5109,7 +5252,7 @@ export struct StoryPage {
         this.toggleStoryCommentExpanded();
       },
       onRequestClose: () => {
-        this.commentSheetOpen = false;
+        this.closeStoryCommentSheet();
       },
       onJumpTimestamp: (ts: number, label: string) => {
         this.jumpStoryTimestamp(ts, label);
@@ -5293,6 +5436,10 @@ export struct StoryPage {
                 .width('100%')
                 .height('100%')
                 .padding({ bottom: this.slideShiftUp(item, this.slotVisualRev) * 2 })
+                .scale(idx === this.currentIndex
+                  ? { x: this.commentStageScale, y: this.commentStageScale, centerX: '50%', centerY: '50%' }
+                  : { x: 1, y: 1, centerX: '50%', centerY: '50%' })
+                .translate({ y: idx === this.currentIndex ? this.commentStageTy : 0 })
                 .backgroundColor('#000000')
 
                 // 竖屏 60Hz 原生弹幕叠加层（置于视频画面之上、手势与暂停/点赞/底部控条之下，确保按键始终位于弹幕上层不遮挡；弹幕列表/进度/倍速经 hitBridge 零拷贝直通）
@@ -5331,6 +5478,7 @@ export struct StoryPage {
                     .width('100%')
                     .height('100%')
                     .padding({ top: this.topInset + 38 })
+                    .opacity(this.commentChromeOpacity)
                     .hitTestBehavior(HitTestMode.None)
                 }
 
@@ -5806,6 +5954,7 @@ export struct StoryPage {
                       .backgroundColor(Color.Transparent)
                       .position({ x: '50%', y: this.slideCenterY(item, this.slotVisualRev) })
                       .markAnchor({ x: 48, y: 48 })
+                      .opacity(this.commentChromeOpacity)
                       .hitTestBehavior(HitTestMode.Transparent)
                     }
                   } else {
@@ -5814,6 +5963,7 @@ export struct StoryPage {
                     }
                     .position({ x: '50%', y: this.slideCenterY(item, this.slotVisualRev) })
                     .markAnchor({ x: 36, y: 36 })
+                    .opacity(this.commentChromeOpacity)
                   }
                 }
 
@@ -6073,6 +6223,7 @@ export struct StoryPage {
                   angle: 180,
                   colors: [['#00000000', 0.0], ['#CC000000', 1.0]]
                 })
+                .opacity(this.commentChromeOpacity)
                 .hitTestBehavior(HitTestMode.Transparent)
 
                 // 独立悬浮的竖屏沉浸光感互动栏（点赞 / 评论 / 收藏 / 详情）：
@@ -6085,6 +6236,7 @@ export struct StoryPage {
                     ? { left: 0, bottom: Math.max(0, this.storyActionRailBottomOffset(item, this.slotVisualRev) - 12) }
                     : { right: 0, bottom: Math.max(0, this.storyActionRailBottomOffset(item, this.slotVisualRev) - 12) }
                 )
+                .opacity(this.commentChromeOpacity)
                 .hitTestBehavior(HitTestMode.Default)
                 }
               }
@@ -6207,6 +6359,7 @@ export struct StoryPage {
               .clip(false)
               .backgroundColor(Color.Transparent)
               .position({ x: 0, y: Math.max(0, this.topInset - 6) })
+              .opacity(this.commentChromeOpacity)
               .hitTestBehavior(HitTestMode.Transparent)
             }
           } else {
@@ -6216,13 +6369,19 @@ export struct StoryPage {
             .width('100%')
             .padding({ left: 14, right: 14 })
             .position({ x: 0, y: this.topInset + 4 })
+            .opacity(this.commentChromeOpacity)
             .hitTestBehavior(HitTestMode.Transparent)
           }
         }
 
         // 独立 0x0 锚点挂载 Story 评论、收藏、清晰度、发弹幕与弹幕样式抽屉
-        Row().width(0).height(0)
-          .bindSheet($$this.commentSheetOpen, this.storyCommentSheet(), this.storyCommentSheetOpts())
+        if (this.commentSheetOpen || this.commentSheetMounted) {
+          Row().width(0).height(0)
+            .bindSheet($$this.commentSheetOpen, this.storyCommentSheet(), this.cachedStoryCommentSheetOpts())
+            .onAppear(() => {
+              this.commentSheetMounted = true;
+            })
+        }
         Row().width(0).height(0)
           .bindSheet($$this.favSheetOpen, this.storyFavSheet(), this.storyFavSheetOpts())
         Row().width(0).height(0)
@@ -6257,6 +6416,9 @@ export struct StoryPage {
             this.stageH = h;
           }
           this.stageMeasured = true;
+          if (this.commentSheetOpen && !this.commentHost.dismissing) {
+            this.syncStoryCommentStagePose(true, this.commentSheetExpanded, false);
+          }
           const nowLand: boolean = w > h;
           if (nowLand !== this.lastAreaLandscape) {
             this.lastAreaLandscape = nowLand;
@@ -6344,6 +6506,10 @@ export struct StoryPage {
       this.willDisappearPending = false;
       this.appBackgrounded = false;
       this.pageActive = true;
+      if (!this.commentSheetOpen && !this.commentHost.dismissing &&
+        (this.commentStageScale !== 1 || this.commentStageTy !== 0 || this.commentChromeOpacity !== 1)) {
+        this.syncStoryCommentStagePose(false, false, false);
+      }
       if (this.needsRelationResyncOnShow) {
         this.needsRelationResyncOnShow = false;
         const curRelItem: VideoCardItem | null = this.currentItem();
@@ -6383,7 +6549,7 @@ export struct StoryPage {
       KeyboardShortcuts.registerBackHandler(this.shortcutId, (): boolean => {
         if (this.commentSheetOpen) {
           if (!this.commentCtrl.handleBackPress()) {
-            this.commentSheetOpen = false;
+            this.closeStoryCommentSheet();
           }
           return true;
         }
@@ -6520,7 +6686,7 @@ export struct StoryPage {
       }
       if (this.commentSheetOpen) {
         if (!this.commentCtrl.handleBackPress()) {
-          this.commentSheetOpen = false;
+          this.closeStoryCommentSheet();
         }
         return true;
       }

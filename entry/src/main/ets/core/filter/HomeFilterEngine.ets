@@ -357,7 +357,7 @@ export class HomeFilterEngine {
       }
 
       // 白名单 UP / 已关注 UP（若开启豁免）直接放行，免受关键词与质量阈值误杀
-      if (HomeFilterEngine.isUpWhitelisted(
+      if ((cfg.exemptFollowedUps && item.isFollowed === true) || HomeFilterEngine.isUpWhitelisted(
         item.ownerMid, item.ownerName, wlMidSet, cfg.whitelistUps, followedSet, cfg.exemptFollowedUps
       )) {
         out.push(item);

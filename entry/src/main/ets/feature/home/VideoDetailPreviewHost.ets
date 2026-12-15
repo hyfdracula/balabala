@@ -1,12 +1,14 @@
 import { CommonModifier } from '@kit.ArkUI';
 import { AiCardBadge, AiContentLabel } from '../../common/AiContentLabel';
 import { ChargeContentLabel, ChargeCoverBadge } from '../../common/ChargeContentLabel';
+import { FollowedUpLabel } from '../../common/FollowedUpLabel';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { pushFreshPlayerRoute, pushFreshStoryRoute } from '../../common/NavRouteHelper';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
@@ -26,6 +28,7 @@ import { applyVideoNotInterested, VideoNotInterestedReason } from './VideoCardVi
 export interface VideoPreviewRequest {
   item: VideoCardItem;
   hideWatchLater?: boolean;
+  showFollowBadge?: boolean;
   onPlay?: (item: VideoCardItem) => void;
   onWatchLater?: (item: VideoCardItem) => void;
   onOpenUp?: (item: VideoCardItem) => void;
@@ -100,9 +103,13 @@ export struct VideoDetailPreviewModal {
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
+  @StorageLink('showRcmdReason') showRcmdReason: boolean = true;
+  @StorageLink(StorageKeys.FOLLOW_UP_REV) followUpRev: number = 0;
+  @StorageLink(StorageKeys.GUEST_RCMD_MODE) guestRcmdMode: boolean = false;
 
   @State private item: VideoCardItem = EMPTY_PREVIEW_ITEM;
   @State private hideWatchLater: boolean = false;
+  @State private showFollowBadge: boolean = false;
   @State private entered: boolean = false;
   @State private closing: boolean = false;
   @State private coverFallback: boolean = false;
@@ -131,6 +138,7 @@ export struct VideoDetailPreviewModal {
     if (req !== null) {
       this.item = req.item;
       this.hideWatchLater = req.hideWatchLater === true;
+      this.showFollowBadge = req.showFollowBadge === true;
       this.detailLike = req.item.likeCount;
       this.detailPubdate = req.item.pubdate;
       this.detailTname = req.item.tname;
@@ -362,6 +370,26 @@ export struct VideoDetailPreviewModal {
       const sp: StoryRouteParam = { initialItems: [target], startIndex: 0 };
       pushFreshStoryRoute(this.stack, sp);
     });
+  }
+
+  private previewShowsFollow(): boolean {
+    if (this.followUpRev < -1) {
+      return false;
+    }
+    return FollowedUpLabel.resolveCardFollowState(this.item, {
+      authTag: BiliHttp.authIdentityTag(),
+      guestRcmdMode: this.guestRcmdMode,
+      showRcmdReason: this.showRcmdReason,
+      enableFollowBadge: this.showFollowBadge
+    });
+  }
+
+  private previewSecondaryBadgeText(): string {
+    return FollowedUpLabel.resolveCardSecondaryBadgeText(
+      this.item,
+      this.showRcmdReason,
+      ChargeContentLabel.isChargeBadgeText(this.item.badgeText)
+    );
   }
 
   private handleOpenUp(): void {
@@ -788,7 +816,8 @@ export struct VideoDetailPreviewModal {
             .alignItems(VerticalAlign.Center)
 
             // 标签与三连数据补充行
-            if (AiContentLabel.hasCardAiTag(this.item) || this.detailCoin > 0 || this.detailFav > 0 || this.item.badgeText !== '') {
+            if (AiContentLabel.hasCardAiTag(this.item) || this.detailCoin > 0 || this.detailFav > 0 ||
+              this.previewShowsFollow() || this.previewSecondaryBadgeText() !== '') {
               Flex({ wrap: FlexWrap.Wrap }) {
                 if (AiContentLabel.hasCardAiTag(this.item)) {
                   Row() {
@@ -800,8 +829,18 @@ export struct VideoDetailPreviewModal {
                   }
                   .margin({ right: 6, bottom: 6 })
                 }
-                if (this.item.badgeText !== '' && !ChargeContentLabel.isChargeBadgeText(this.item.badgeText)) {
-                  Text(this.item.badgeText)
+                if (this.previewShowsFollow()) {
+                  Text('已关注')
+                    .fontSize(10.5)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.accent)
+                    .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
+                    .margin({ right: 6, bottom: 6 })
+                    .borderRadius(6)
+                    .backgroundColor(Tokens.accentSoft)
+                }
+                if (this.previewSecondaryBadgeText() !== '') {
+                  Text(this.previewSecondaryBadgeText())
                     .fontSize(10.5)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(Tokens.accent)
