@@ -10,11 +10,24 @@ import {
   GridSlotWithDivider
 } from '../../common/HomeRefreshPolicy';
 import { VideoCardItem } from '../../common/Types';
+import {
+  matchesNotInterestedFilter,
+  resolveNotInterestedReasonId,
+  resolveNotInterestedZone,
+  VideoNotInterestedReason
+} from '../../common/VideoNotInterestedPolicy';
 import { BiliFeedApi } from '../../core/api/BiliFeedApi';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
-import { PrefsStore } from '../../core/storage/PrefsStore';
+import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 
-export type VideoNotInterestedReason = 'content' | 'watched' | 'zone' | 'up';
+export { VideoNotInterestedReason, resolveNotInterestedZone } from '../../common/VideoNotInterestedPolicy';
+
+/** 统一持久化「标记不感兴趣后立即切下一个」偏好，供点播页、直播间与 Story 共享 */
+export function setNotInterestedAutoNextPref(enabled: boolean): void {
+  const next: AppSettings = PrefsStore.settings();
+  next.notInterestedAutoNext = enabled;
+  PrefsStore.saveSettings(next);
+}
 
 /** 统一执行「不感兴趣」负反馈持久化、缓存剔除与云端静默上报，返回轻提示文案 */
 export function applyVideoNotInterested(item: VideoCardItem, reason: VideoNotInterestedReason): string {
@@ -23,25 +36,25 @@ export function applyVideoNotInterested(item: VideoCardItem, reason: VideoNotInt
   if (reason === 'up' && item.ownerMid > 0) {
     PrefsStore.addLocalBlockedUp(item.ownerMid, item.ownerName);
     HomeRcmdCache.removeByOwnerMid(item.ownerMid);
-    void BiliFeedApi.submitFeedDislike(item, 4);
+    void BiliFeedApi.submitFeedDislike(item, resolveNotInterestedReasonId('up'));
     return item.isLive
       ? ('已屏蔽主播「' + item.ownerName + '」，不再推荐其直播')
       : ('已屏蔽 UP 主「' + item.ownerName + '」，不再推荐其内容');
   }
-  if (reason === 'zone' && !item.isLive && item.tname.trim() !== '') {
-    const zone: string = item.tname.trim();
+  const zone: string = resolveNotInterestedZone(item.tname, item.isLive);
+  if (reason === 'zone' && zone !== '') {
     PrefsStore.addBlockedZone(zone);
     HomeRcmdCache.removeByZone(zone);
     HomeRcmdCache.removeByVideoKey(key);
-    void BiliFeedApi.submitFeedDislike(item, 3);
+    void BiliFeedApi.submitFeedDislike(item, resolveNotInterestedReasonId('zone'));
     return '已减少「' + zone + '」类推荐（可在首页筛选管理）';
   }
   HomeRcmdCache.removeByVideoKey(key);
   if (reason === 'watched') {
-    void BiliFeedApi.submitFeedDislike(item, 13);
+    void BiliFeedApi.submitFeedDislike(item, resolveNotInterestedReasonId('watched'));
     return '已隐藏，将减少重复推荐';
   }
-  void BiliFeedApi.submitFeedDislike(item, 1);
+  void BiliFeedApi.submitFeedDislike(item, resolveNotInterestedReasonId('content'));
   return item.isLive ? '已隐藏该直播，将减少此类推荐' : '已标记不感兴趣，将减少此类推荐';
 }
 
@@ -51,23 +64,7 @@ export function filterListAfterNotInterested(
   target: VideoCardItem,
   reason: VideoNotInterestedReason
 ): VideoCardItem[] {
-  const targetKey: string = PrefsStore.videoFeedbackKey(target);
-  const targetZone: string = target.tname.trim().toLowerCase();
-  return list.filter((v: VideoCardItem) => {
-    if (v.id === target.id) {
-      return false;
-    }
-    if (targetKey !== '' && PrefsStore.videoFeedbackKey(v) === targetKey) {
-      return false;
-    }
-    if (reason === 'up' && target.ownerMid > 0 && v.ownerMid === target.ownerMid) {
-      return false;
-    }
-    if (reason === 'zone' && !v.isLive && targetZone !== '' && v.tname.trim().toLowerCase().indexOf(targetZone) >= 0) {
-      return false;
-    }
-    return true;
-  });
+  return list.filter((v: VideoCardItem) => !matchesNotInterestedFilter(v, target, reason));
 }
 
 /** 统一判断视频卡片是否为原生竖屏视频（供全站视频卡片竖屏/Story角标提示与直进Story共用） */

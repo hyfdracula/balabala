@@ -750,7 +750,7 @@ export struct MorphVideoCard {
           this.menuActionRow($r('sys.symbol.checkmark_circle_fill'), '看过了 / 重复推荐', Tokens.fg, () => {
             this.triggerNotInterested('watched');
           })
-          if (this.item.tname.trim() !== '') {
+          if (this.item.tname.trim() !== '' && this.item.tname.trim() !== '竖屏') {
             this.menuActionRow(
               $r('sys.symbol.funnel'),
               '减少「' + this.item.tname.trim() + '」推荐',

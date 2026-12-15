@@ -1,11 +1,15 @@
 import {
   BREAKPOINT_SM_END,
+  DUAL_SPLIT_DEFAULT_RATIO,
+  DUAL_SPLIT_MAX_RATIO,
+  DUAL_SPLIT_MIN_RATIO,
   WIDE_SPLIT_DEFAULT_RATIO,
   WIDE_SPLIT_MAX_RATIO,
   WIDE_SPLIT_MIN_RATIO,
   isCompactHeight,
   isCompactWidth,
   isSquareOrWideScreen,
+  normalizeDualSplitRatio,
   normalizeWideSplitRatio,
   resolveListColumns
 } from '../../common/Adaptive';
@@ -19,11 +23,19 @@ import {
 import { CutoutRectVp, WindowCutoutSnapshot } from '../../common/SafeArea';
 
 export {
+  DUAL_SPLIT_DEFAULT_RATIO,
+  DUAL_SPLIT_MAX_RATIO,
+  DUAL_SPLIT_MIN_RATIO,
   WIDE_SPLIT_DEFAULT_RATIO,
   WIDE_SPLIT_MAX_RATIO,
   WIDE_SPLIT_MIN_RATIO,
+  normalizeDualSplitRatio,
   normalizeWideSplitRatio
 };
+
+/** 折叠屏/大屏下方双栏拖动时左简介/右评论两栏硬保护下限 */
+export const DUAL_SPLIT_DRAG_MIN_LEFT_VP: number = 240;
+export const DUAL_SPLIT_DRAG_MIN_RIGHT_VP: number = 260;
 
 /** 横屏左右分栏默认态右栏可读下限（防止 820~880vp 较窄宽屏被挤窄） */
 export const WIDE_SPLIT_DEFAULT_MIN_RIGHT_VP: number = 300;
@@ -315,14 +327,100 @@ export function geoIsBottomDualColumnEligible(
     hasHeightRoom;
 }
 
-export function geoBottomDualLeftWidth(panelWinW: number): number {
+/**
+ * 计算折叠屏/大屏下方双栏（左简介/右评论）左侧简介栏的安全边界与默认宽度：
+ * - 默认沿用 48% : 52%；
+ * - 拖动范围受 `[34%, 64%]`（右评论 `36%~66%`）且左 >= 240vp、右 >= 260vp 双重保护，窄屏下永不倒挂。
+ */
+export function geoBottomDualBounds(panelWinW: number): SplitStageBounds {
   const w: number = panelWinW > 100 ? panelWinW : 664;
-  return Math.round(w * 0.48);
+  const defaultLeftW: number = Math.round(w * DUAL_SPLIT_DEFAULT_RATIO);
+  const rawMaxLeft: number = Math.min(Math.round(w * DUAL_SPLIT_MAX_RATIO), w - DUAL_SPLIT_DRAG_MIN_RIGHT_VP);
+  const rawMinLeft: number = Math.max(DUAL_SPLIT_DRAG_MIN_LEFT_VP, Math.round(w * DUAL_SPLIT_MIN_RATIO));
+  const maxLeftW: number = Math.max(defaultLeftW, rawMaxLeft);
+  const minLeftW: number = Math.min(defaultLeftW, Math.min(maxLeftW, rawMinLeft));
+  return {
+    minLeftW: minLeftW,
+    maxLeftW: maxLeftW,
+    defaultLeftW: defaultLeftW,
+    isPortraitSplit: false
+  };
 }
 
-export function geoBottomDualRightWidth(panelWinW: number): number {
+export function geoBottomDualLeftWidth(
+  panelWinW: number,
+  dualSplitRatio: number = 0,
+  dragLeftWidthVp: number = -1
+): number {
   const w: number = panelWinW > 100 ? panelWinW : 664;
-  return Math.max(260, w - geoBottomDualLeftWidth(panelWinW));
+  const bounds: SplitStageBounds = geoBottomDualBounds(w);
+  if (Number.isFinite(dragLeftWidthVp) && dragLeftWidthVp > 0) {
+    return Math.max(bounds.minLeftW, Math.min(bounds.maxLeftW, Math.round(dragLeftWidthVp)));
+  }
+  const customRatio: number = normalizeDualSplitRatio(dualSplitRatio);
+  if (customRatio > 0) {
+    return Math.max(bounds.minLeftW, Math.min(bounds.maxLeftW, Math.round(w * customRatio)));
+  }
+  return bounds.defaultLeftW;
+}
+
+export function geoBottomDualRightWidth(
+  panelWinW: number,
+  dualSplitRatio: number = 0,
+  dragLeftWidthVp: number = -1
+): number {
+  const w: number = panelWinW > 100 ? panelWinW : 664;
+  return Math.max(DUAL_SPLIT_DRAG_MIN_RIGHT_VP, w - geoBottomDualLeftWidth(panelWinW, dualSplitRatio, dragLeftWidthVp));
+}
+
+/**
+ * 纯函数解算下方双栏分隔条单帧拖动结果（边界裁剪 + 回拖 48%:52% 默认点磁吸吸附 + 百分比展示文案值）。
+ */
+export function geoResolveBottomDualDragStep(
+  panelWinW: number,
+  startLeftW: number,
+  deltaX: number,
+  hasLeftDefaultDetent: boolean
+): SplitDragStepResult {
+  const w: number = panelWinW > 100 ? panelWinW : 664;
+  const bounds: SplitStageBounds = geoBottomDualBounds(w);
+  const safeStart: number = Number.isFinite(startLeftW) && startLeftW > 0 ? startLeftW : bounds.defaultLeftW;
+  const safeDx: number = Number.isFinite(deltaX) ? deltaX : 0;
+  const rawTargetW: number = Math.round(safeStart + safeDx);
+  const clampedW: number = Math.max(bounds.minLeftW, Math.min(bounds.maxLeftW, rawTargetW));
+  const hitMinBound: boolean = rawTargetW <= bounds.minLeftW;
+  const hitMaxBound: boolean = rawTargetW >= bounds.maxLeftW;
+  const nextLeftDetent: boolean = hasLeftDefaultDetent || Math.abs(clampedW - bounds.defaultLeftW) > WIDE_SPLIT_SNAP_LEAVE_VP;
+  let finalW: number = clampedW;
+  let snappedToDefault: boolean = false;
+  if (nextLeftDetent && Math.abs(clampedW - bounds.defaultLeftW) <= WIDE_SPLIT_SNAP_THRESHOLD_VP) {
+    finalW = bounds.defaultLeftW;
+    snappedToDefault = true;
+  }
+  const ratio: number = snappedToDefault ? 0 : normalizeDualSplitRatio(finalW / w);
+  const leftPct: number = Math.max(1, Math.min(99, Math.round((finalW / w) * 100)));
+  return {
+    stageW: finalW,
+    ratio: ratio,
+    snappedToDefault: snappedToDefault,
+    hitMinBound: hitMinBound,
+    hitMaxBound: hitMaxBound,
+    hasLeftDefaultDetent: nextLeftDetent,
+    leftPct: leftPct,
+    rightPct: 100 - leftPct
+  };
+}
+
+/** 下方双栏信息区顶部 Y 坐标（位于状态栏占位与视频舞台下方，随收起视频联动）。 */
+export function geoBottomDualAreaTop(vp: PlayerViewport, videoCollapsed: boolean): number {
+  const safeTop: number = Number.isFinite(vp.topInset) && vp.topInset >= 0 ? vp.topInset : 0;
+  return safeTop + geoActivePortraitStageHeight(vp, videoCollapsed);
+}
+
+/** 下方双栏信息区可用高度（严格裁剪在视频舞台以下，防分隔参考线侵入画面）。 */
+export function geoBottomDualAreaHeight(vp: PlayerViewport, videoCollapsed: boolean): number {
+  const totalH: number = safeWinH(vp, 780);
+  return Math.max(120, Math.round(totalH - geoBottomDualAreaTop(vp, videoCollapsed)));
 }
 
 export function geoSinglePanelAvailWidth(vp: PlayerViewport): number {

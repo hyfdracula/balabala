@@ -3,6 +3,7 @@ import { fileIo } from '@kit.CoreFileKit';
 import { rcp } from '@kit.RemoteCommunicationKit';
 import { DiagLog } from '../../common/DiagLog';
 import { FollowedUpLabel } from '../../common/FollowedUpLabel';
+import { sharedSeasonSubscribeCache } from '../api/SeasonSubscribeHelper';
 import { PrefsStore } from '../storage/PrefsStore';
 import { md5Hex } from './Md5';
 import { NetUtil } from './NetUtil';
@@ -549,6 +550,7 @@ export class BiliHttp {
     PrefsStore.clearAppAccessKey();
     PrefsStore.clearFollowedMids();
     FollowedUpLabel.clearAll();
+    sharedSeasonSubscribeCache.clear();
     if (explicitLogout) {
       PrefsStore.markExplicitLogout(true);
     }

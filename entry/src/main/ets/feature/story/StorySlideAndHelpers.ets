@@ -136,6 +136,23 @@ export class StoryFeedDataSource implements IDataSource {
     }
   }
 
+  /** 按严格降序删除指定下标（仅用于剔除 currentIndex 之后的后续缓冲条，不偏移当前滑块索引、不打断播放） */
+  removeAtIndicesDesc(indicesDesc: number[]): void {
+    if (indicesDesc.length === 0) {
+      return;
+    }
+    for (let k = 0; k < indicesDesc.length; k++) {
+      const idx: number = indicesDesc[k];
+      if (idx < 0 || idx >= this.list.length) {
+        continue;
+      }
+      this.list.splice(idx, 1);
+      for (let i = 0; i < this.listeners.length; i++) {
+        this.listeners[i].onDataDelete(idx);
+      }
+    }
+  }
+
   registerDataChangeListener(listener: DataChangeListener): void {
     if (this.listeners.indexOf(listener) < 0) {
       this.listeners.push(listener);
@@ -356,6 +373,19 @@ export function storyMergeDanmakus(existing: DanmakuItem[], incoming: DanmakuIte
 export function storySpeedUnlockModeNow(): string {
   const mode: string = PrefsStore.settings().speedLockUnlockMode;
   return (mode === 'slide_up' || mode === 'slide_down') ? mode : 'long_press';
+}
+
+export function storySyncSlotIndices(items: VideoCardItem[], slots: Map<string, StoryPlayerSlot>): void {
+  const idxById: Map<string, number> = new Map<string, number>();
+  for (let i = 0; i < items.length; i++) {
+    idxById.set(items[i].id, i);
+  }
+  slots.forEach((slot: StoryPlayerSlot) => {
+    const mapped: number | undefined = idxById.get(slot.itemId);
+    if (mapped !== undefined) {
+      slot.idx = mapped;
+    }
+  });
 }
 
 export function storyResolveCurrentUserMid(): number {

@@ -12,12 +12,26 @@ import {
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
-import { Motion, MOTION_VIVID } from '../../common/Motion';
+import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
-import { FavDetailRouteParam, FavFolderItem, VideoCardItem } from '../../common/Types';
-import { BiliUserApi, FavFolderPageResult } from '../../core/api/BiliUserApi';
+import { FavDetailRouteParam, FavFolderItem, UpSpaceRouteParam, VideoCardItem } from '../../common/Types';
+import {
+  BiliUserApi,
+  FavFolderPageResult,
+  FavSeasonDetailPageResult,
+  SeasonSubscribeResult
+} from '../../core/api/BiliUserApi';
+import {
+  COLLECTED_FOLDER_TYPE,
+  COLLECTED_UGC_SEASON_TYPE,
+  CollectedFavChangeEvent,
+  computeSeasonVideosHasMore,
+  decodeCollectedFavChange,
+  filterAndOrderSeasonVideos
+} from '../../core/api/SeasonSubscribeHelper';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { VideoCardView } from '../home/VideoCardView';
 import { pushVideoFromCard } from './MineNavHelper';
@@ -26,6 +40,11 @@ const FAV_ORDER_TABS: SegmentOption[] = [
   { id: 'mtime', label: '最近收藏' },
   { id: 'view', label: '最多播放' },
   { id: 'pubtime', label: '最新发布' }
+];
+
+const SEASON_ORDER_TABS: SegmentOption[] = [
+  { id: 'default', label: '默认排序' },
+  { id: 'reverse', label: '倒序' }
 ];
 
 /** 单个收藏夹详情页（夹内搜索 / 排序 / 编辑名称隐私 / 批量移动复制与移除 / 连播，对齐 PiliNara） */
@@ -43,6 +62,7 @@ export struct FavDetailPage {
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('audioActive') audioActive: boolean = false;
   @StorageLink('audioPlayerSheetOpen') audioPlayerSheetOpen: boolean = false;
   @StorageLink('audioMiniRightMode') audioMiniRightMode: boolean = false;
@@ -64,17 +84,95 @@ export struct FavDetailPage {
   @State private editPrivate: boolean = false;
   @State private moveSheetOpen: boolean = false;
   @State private targetFolders: FavFolderItem[] = [];
+  @State private subActive: boolean = true;
+  @State private subPending: boolean = false;
+  @State private seasonOrder: string = 'default';
+  @State private upperName: string = '';
+  @State private upperMid: number = 0;
   @State private hdrEntered: boolean = true;
+  @StorageLink(StorageKeys.SEASON_FAV_TICK) @Watch('onSeasonFavTick') seasonFavTick: number = 0;
+  private allSeasonItems: VideoCardItem[] = [];
   private pageNum: number = 1;
   private pageAlive: boolean = true;
   private loadSeq: number = 0;
   private sweepTimer: number = -1;
 
+  private isReadOnlyCollection(): boolean {
+    return this.param.readOnly === true;
+  }
+
+  private isSubscribedSeason(): boolean {
+    return this.param.readOnly === true && this.param.collectionType === COLLECTED_UGC_SEASON_TYPE;
+  }
+
+  private effectiveCollectionType(): number {
+    return this.param.collectionType === COLLECTED_UGC_SEASON_TYPE ? COLLECTED_UGC_SEASON_TYPE : COLLECTED_FOLDER_TYPE;
+  }
+
+  private onSeasonFavTick(): void {
+    if (!this.isReadOnlyCollection()) {
+      return;
+    }
+    const raw: string = AppStorage.get<string>(StorageKeys.SEASON_FAV_LAST_CHANGE) ?? '';
+    const ev: CollectedFavChangeEvent | null = decodeCollectedFavChange(raw);
+    if (ev === null || ev.id !== this.param.mediaId || ev.itemType !== this.effectiveCollectionType()) {
+      return;
+    }
+    this.subActive = ev.subscribed;
+  }
+
+  private rebuildSeasonItemsView(): void {
+    this.items = filterAndOrderSeasonVideos(this.allSeasonItems, this.keyword, this.seasonOrder === 'reverse');
+  }
+
+  private toggleSubscribedCollection(): void {
+    if (!this.isReadOnlyCollection() || this.subPending) {
+      return;
+    }
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('请先登录 B 站账号');
+      return;
+    }
+    const nextSub: boolean = !this.subActive;
+    this.subPending = true;
+    const req: Promise<SeasonSubscribeResult> = this.isSubscribedSeason()
+      ? BiliUserApi.subscribeSeasonDetailed(
+        this.param.mediaId,
+        nextSub,
+        this.allSeasonItems.length > 0 ? this.allSeasonItems[0].bvid : '',
+        this.upperMid
+      )
+      : BiliUserApi.setCollectedFolderSubscribedDetailed(this.param.mediaId, nextSub, this.upperMid);
+    void req.then((res: SeasonSubscribeResult) => {
+      this.subPending = false;
+      if (!this.pageAlive) {
+        return;
+      }
+      if (res.ok) {
+        this.subActive = res.subscribed;
+        const noun: string = this.isSubscribedSeason() ? '合集' : '收藏夹';
+        if (res.subscribed) {
+          Haptics.success();
+          Toast.ok('已订阅该' + noun);
+        } else {
+          Haptics.soft();
+          Toast.info('已取消订阅' + noun);
+        }
+      } else {
+        Toast.err(res.message !== '' ? res.message : '操作失败，请稍后重试');
+      }
+    });
+  }
+
   aboutToAppear(): void {
     this.pageAlive = true;
-    this.folderTitle = this.param.title !== '' ? this.param.title : '收藏夹';
+    this.folderTitle = this.param.title !== '' ? this.param.title : (this.isSubscribedSeason() ? '视频合集' : '收藏夹');
     this.editTitleDraft = this.folderTitle;
     this.totalCount = this.param.mediaCount;
+    this.upperMid = this.param.upperMid ?? 0;
+    this.upperName = this.param.upperName ?? '';
+    this.subActive = true;
+    this.allSeasonItems = [];
     if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
       this.hdrEntered = false;
       this.sweepTimer = setTimeout(() => {
@@ -110,6 +208,65 @@ export struct FavDetailPage {
       this.loadingMore = true;
     }
     const seq: number = ++this.loadSeq;
+    if (this.isSubscribedSeason()) {
+      const sRes: FavSeasonDetailPageResult = await BiliUserApi.fetchFavSeasonVideosPage(
+        this.param.mediaId,
+        this.pageNum,
+        20
+      );
+      if (!this.pageAlive || seq !== this.loadSeq) {
+        return;
+      }
+      if (sRes.title !== '' && (this.folderTitle === '' || this.folderTitle === '视频合集')) {
+        this.folderTitle = sRes.title;
+      }
+      if (sRes.upperMid > 0 && this.upperMid <= 0) {
+        this.upperMid = sRes.upperMid;
+      }
+      if (sRes.upperName !== '' && this.upperName === '') {
+        this.upperName = sRes.upperName;
+      }
+      if (sRes.totalCount > 0) {
+        this.totalCount = sRes.totalCount;
+      }
+      let added: number = 0;
+      if (reset) {
+        this.allSeasonItems = sRes.items;
+        added = sRes.items.length;
+      } else {
+        const seen: Set<string> = new Set<string>();
+        const next: VideoCardItem[] = [];
+        for (let i = 0; i < this.allSeasonItems.length; i++) {
+          const key: string = this.allSeasonItems[i].bvid !== '' ? this.allSeasonItems[i].bvid : String(this.allSeasonItems[i].aid);
+          seen.add(key);
+          next.push(this.allSeasonItems[i]);
+        }
+        for (let i = 0; i < sRes.items.length; i++) {
+          const key: string = sRes.items[i].bvid !== '' ? sRes.items[i].bvid : String(sRes.items[i].aid);
+          if (!seen.has(key)) {
+            seen.add(key);
+            next.push(sRes.items[i]);
+            added += 1;
+          }
+        }
+        this.allSeasonItems = next;
+      }
+      this.rebuildSeasonItemsView();
+      this.hasMore = computeSeasonVideosHasMore(
+        this.allSeasonItems.length,
+        sRes.rawCount,
+        added,
+        20,
+        this.totalCount,
+        sRes.hasMore
+      );
+      if (added > 0) {
+        this.pageNum += 1;
+      }
+      this.loading = false;
+      this.loadingMore = false;
+      return;
+    }
     const res: FavFolderPageResult = await BiliUserApi.fetchFavFolderVideosPage(
       this.param.mediaId,
       this.pageNum,
@@ -414,8 +571,8 @@ export struct FavDetailPage {
   }
 
   private favDetailTitlePillMaxW(): number {
-    const rightReserve: number = this.param.readOnly === true
-      ? (this.items.length > 0 ? 52 : 12)
+    const rightReserve: number = this.isReadOnlyCollection()
+      ? (this.items.length > 0 ? 138 : 92)
       : ((this.items.length > 0 && !this.batchMode) ? 124 : 76);
     const pad: number = resolvePagePad(this.winWidthVp);
     return Math.max(108, this.winWidthVp - pad * 2 - 40 - 10 - rightReserve);
@@ -449,29 +606,71 @@ export struct FavDetailPage {
             })
           }
           .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
-          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_BACK_DELAY, this.motionMode) : null)
+          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_BACK_DELAY, this.motionMode, this.animationSpeed) : null)
           .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_BACK_X : 0 })
-          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_BACK_DELAY, this.motionMode) : null)
+          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_BACK_DELAY, this.motionMode, this.animationSpeed) : null)
 
           Row() {
             FloatingTitlePill({
               title: this.folderTitle,
               subtitle: this.keyword.trim() === ''
-                ? ('已载 ' + this.items.length + ' / ' + Math.max(this.totalCount, this.items.length) + ' 个视频')
+                ? (this.isSubscribedSeason()
+                  ? ((this.upperName !== '' ? (this.upperName + ' · ') : '') + '共 ' + Math.max(this.totalCount, this.allSeasonItems.length) + ' 集')
+                  : ('已载 ' + this.items.length + ' / ' + Math.max(this.totalCount, this.items.length) + ' 个视频'))
                 : ('筛选结果 ' + this.items.length + ' 个'),
               maxWidthVp: this.favDetailTitlePillMaxW()
             })
           }
           .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
-          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_TITLE_DELAY, this.motionMode) : null)
+          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_TITLE_DELAY, this.motionMode, this.animationSpeed) : null)
           .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_TITLE_X : 0 })
-          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_TITLE_DELAY, this.motionMode) : null)
+          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_TITLE_DELAY, this.motionMode, this.animationSpeed) : null)
 
           Blank()
             .hitTestBehavior(HitTestMode.None)
 
           Row({ space: 6 }) {
-            if (this.param.readOnly !== true) {
+            if (this.isReadOnlyCollection()) {
+              Row({ space: 4 }) {
+                SymbolGlyph(this.subActive ? $r('sys.symbol.checkmark') : $r('sys.symbol.plus'))
+                  .fontSize(12)
+                  .maxFontScale(1.15)
+                  .fontColor([this.subActive
+                    ? Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)
+                    : Tokens.accentInk])
+                Text(this.subActive ? '已订阅' : (this.isSubscribedSeason() ? '订阅合集' : '订阅'))
+                  .fontSize(Tokens.fsCaption)
+                  .maxFontScale(1.15)
+                  .maxLines(1)
+                  .fontWeight(this.subActive ? FontWeight.Medium : FontWeight.Bold)
+                  .fontColor(this.subActive
+                    ? Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)
+                    : Tokens.accentInk)
+              }
+              .id('fav_detail_season_sub_btn')
+              .height(36)
+              .padding({ left: 11, right: 12 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.subActive
+                ? Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality)
+                : (this.accentRev >= 0 ? Tokens.accent : Tokens.accent))
+              .backgroundEffect(this.subActive
+                ? Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength)
+                : undefined)
+              .border(this.subActive
+                ? Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)
+                : { width: 0, color: Color.Transparent })
+              .shadow(this.subActive ? Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality) : undefined)
+              .systemMaterial(this.subActive ? Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength) : Mat.empty())
+              .opacity(this.subPending ? 0.6 : 1)
+              .enabled(!this.subPending)
+              .alignItems(VerticalAlign.Center)
+              .flexShrink(0)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                this.toggleSubscribedCollection();
+              })
+            } else {
               FloatingTextPill({
                 label: this.batchMode ? '完成' : '管理',
                 accentText: true,
@@ -487,7 +686,7 @@ export struct FavDetailPage {
             if (this.items.length > 0 && !this.batchMode) {
               GlassSymbolButton({
                 symbol: $r('sys.symbol.play_fill'),
-                label: '连播收藏夹',
+                label: this.isSubscribedSeason() ? '连播合集' : '连播收藏夹',
                 btnSize: 40,
                 iconSize: 17,
                 accentTint: true,
@@ -500,32 +699,85 @@ export struct FavDetailPage {
             }
           }
           .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
-          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode) : null)
+          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode, this.animationSpeed) : null)
           .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_RIGHT_X : 0 })
-          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode) : null)
+          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode, this.animationSpeed) : null)
         }
         .width('100%')
         .hitTestBehavior(HitTestMode.Transparent)
         .alignItems(VerticalAlign.Center)
 
-        // 第二行：最近收藏 / 最多播放 / 最新发布 悬浮液态玻璃分段胶囊 + 编辑胶囊
+        // 第二行：排序分段胶囊 + 自建夹编辑胶囊 / 订阅来源 UP 主页入口
         Row({ space: 8 }) {
-          SlidingSegment({
-            options: FAV_ORDER_TABS,
-            selected: this.sortOrder,
-            compact: true,
-            floatingGlass: true,
-            inMaterialScope: true,
-            onSelect: (id: string) => {
-              if (this.sortOrder !== id) {
-                this.sortOrder = id;
-                void this.load(true);
+          if (this.isSubscribedSeason()) {
+            SlidingSegment({
+              options: SEASON_ORDER_TABS,
+              selected: this.seasonOrder,
+              compact: true,
+              floatingGlass: true,
+              inMaterialScope: true,
+              onSelect: (id: string) => {
+                if (this.seasonOrder !== id) {
+                  this.seasonOrder = id;
+                  this.rebuildSeasonItemsView();
+                }
               }
-            }
-          })
+            })
+          } else {
+            SlidingSegment({
+              options: FAV_ORDER_TABS,
+              selected: this.sortOrder,
+              compact: true,
+              floatingGlass: true,
+              inMaterialScope: true,
+              onSelect: (id: string) => {
+                if (this.sortOrder !== id) {
+                  this.sortOrder = id;
+                  void this.load(true);
+                }
+              }
+            })
+          }
           Blank()
             .hitTestBehavior(HitTestMode.None)
-          if (this.param.readOnly !== true) {
+          if (this.isReadOnlyCollection()) {
+            if (this.upperMid > 0) {
+              Row({ space: 4 }) {
+                Text(this.upperName !== '' ? this.upperName : 'UP 主页')
+                  .fontSize(Tokens.fsCaption)
+                  .maxFontScale(1.15)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .constraintSize({ maxWidth: 112 })
+                SymbolGlyph($r('sys.symbol.chevron_right'))
+                  .fontSize(11.5)
+                  .maxFontScale(1.15)
+                  .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+              }
+              .height(32)
+              .padding({ left: 11, right: 10 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+              .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+              .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+              .alignItems(VerticalAlign.Center)
+              .flexShrink(0)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                Haptics.tap();
+                const upParam: UpSpaceRouteParam = {
+                  mid: this.upperMid,
+                  name: this.upperName,
+                  face: ''
+                };
+                this.stack.pushPathByName('up_space', upParam);
+              })
+            }
+          } else {
             Row({ space: 4 }) {
               SymbolGlyph($r('sys.symbol.square_and_pencil'))
                 .fontSize(12.5)
@@ -566,7 +818,7 @@ export struct FavDetailPage {
             .fontSize(15)
             .maxFontScale(1.15)
             .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
-          TextInput({ text: this.keyword, placeholder: '夹内搜索...' })
+          TextInput({ text: this.keyword, placeholder: this.isSubscribedSeason() ? '合集内搜索...' : '夹内搜索...' })
             .layoutWeight(1)
             .height(36)
             .fontSize(Tokens.fsFoot)
@@ -576,8 +828,19 @@ export struct FavDetailPage {
             .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
             .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
             .backgroundColor(Color.Transparent)
-            .onChange((v: string) => { this.keyword = v; })
-            .onSubmit(() => { void this.load(true); })
+            .onChange((v: string) => {
+              this.keyword = v;
+              if (this.isSubscribedSeason()) {
+                this.rebuildSeasonItemsView();
+              }
+            })
+            .onSubmit(() => {
+              if (this.isSubscribedSeason()) {
+                this.rebuildSeasonItemsView();
+              } else {
+                void this.load(true);
+              }
+            })
           if (this.keyword !== '') {
             SymbolGlyph($r('sys.symbol.xmark_circle_fill'))
               .fontSize(15)
@@ -586,7 +849,11 @@ export struct FavDetailPage {
               .onClick(() => {
                 Haptics.tap();
                 this.keyword = '';
-                void this.load(true);
+                if (this.isSubscribedSeason()) {
+                  this.rebuildSeasonItemsView();
+                } else {
+                  void this.load(true);
+                }
               })
           }
         }
@@ -633,7 +900,10 @@ export struct FavDetailPage {
           .justifyContent(FlexAlign.Center)
         } else if (this.items.length === 0) {
           Column() {
-            EmptyStateView({ symbol: $r('sys.symbol.folder'), title: '该收藏夹暂无匹配视频' })
+            EmptyStateView({
+              symbol: this.isSubscribedSeason() ? $r('sys.symbol.rectangle_stack') : $r('sys.symbol.folder'),
+              title: this.isSubscribedSeason() ? '该合集暂无匹配视频' : '该收藏夹暂无匹配视频'
+            })
           }
           .layoutWeight(1)
           .width('100%')
@@ -680,7 +950,7 @@ export struct FavDetailPage {
                     }
                     .layoutWeight(1)
 
-                    if (!this.batchMode && this.param.readOnly !== true) {
+                    if (!this.batchMode && !this.isReadOnlyCollection()) {
                       Stack({ alignContent: Alignment.Center }) {
                         SymbolGlyph($r('sys.symbol.trash'))
                           .fontSize(15)

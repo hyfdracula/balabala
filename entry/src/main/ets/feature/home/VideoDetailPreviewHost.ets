@@ -331,7 +331,10 @@ export struct VideoDetailPreviewModal {
         videoHeight: target.height,
         argueMsg: target.argueMsg,
         argueLink: target.argueLink,
-        isChargeOnly: target.isChargeOnly
+        isChargeOnly: target.isChargeOnly,
+        tname: target.tname !== '' ? target.tname : undefined,
+        tid: target.tid !== undefined && target.tid > 0 ? target.tid : undefined,
+        trackId: target.trackId !== undefined && target.trackId !== '' ? target.trackId : undefined
       };
       pushFreshPlayerRoute(this.stack, p);
     });
@@ -1022,8 +1025,8 @@ export struct VideoDetailPreviewModal {
                 )
                 if (!this.item.isLive) {
                   this.dislikeRow($r('sys.symbol.checkmark_circle_fill'), '看过了 / 重复推荐', Tokens.fg, 'watched')
-                  if (this.detailTname !== '') {
-                    this.dislikeRow($r('sys.symbol.funnel'), '减少「' + this.detailTname + '」推荐', Tokens.fg, 'zone')
+                  if (this.detailTname.trim() !== '' && this.detailTname.trim() !== '竖屏') {
+                    this.dislikeRow($r('sys.symbol.funnel'), '减少「' + this.detailTname.trim() + '」推荐', Tokens.fg, 'zone')
                   }
                 }
                 if (this.item.ownerMid > 0) {

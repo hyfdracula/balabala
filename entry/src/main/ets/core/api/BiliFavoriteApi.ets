@@ -1,16 +1,42 @@
 import { ChargeContentLabel } from '../../common/ChargeContentLabel';
+import { DiagLog } from '../../common/DiagLog';
 import { Format } from '../../common/Format';
+import { StorageKeys } from '../../common/StorageKeys';
 import { FavFolderItem, VideoCardItem } from '../../common/Types';
 import { BILI_API_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
 import { asNum, asObj, asStr } from './BiliApiJson';
 import {
+  API_PATH_COLLECTED_LIST,
+  API_PATH_FAV_SEASON_LIST,
+  API_PATH_FOLDER_FAV,
+  API_PATH_FOLDER_UNFAV,
+  COLLECTED_FOLDER_TYPE,
   CollectedFolderItem,
   CollectedFoldersPageResult,
+  SeasonSubscribeResult,
+  computeCollectedListHasMore,
+  encodeCollectedFavChange,
   isCollectedUgcSeasonType,
+  isSeasonSubscribeIdempotentSuccess,
+  mapSeasonSubscribeErrorMessage,
   sharedSeasonSubscribeCache
 } from './SeasonSubscribeHelper';
 
 export { CollectedFolderItem, CollectedFoldersPageResult } from './SeasonSubscribeHelper';
+
+export interface FavSeasonDetailPageResult {
+  items: VideoCardItem[];
+  totalCount: number;
+  title: string;
+  cover: string;
+  intro: string;
+  upperMid: number;
+  upperName: string;
+  hasMore: boolean;
+  rawCount: number;
+  ok: boolean;
+  message: string;
+}
 
 export interface HistoryPageResult {
   items: VideoCardItem[];
@@ -899,7 +925,7 @@ export class BiliFavoriteApi {
       };
     }
     const res: HttpJsonResult = await BiliHttp.getJson(
-      BILI_API_BASE + '/x/v3/fav/folder/collected/list',
+      BILI_API_BASE + API_PATH_COLLECTED_LIST,
       {
         'up_mid': String(cleanMid),
         'pn': String(cleanPage),
@@ -952,6 +978,7 @@ export class BiliFavoriteApi {
           continue;
         }
         const upper: Record<string, Object> | null = asObj(obj['upper']);
+        const cntInfo: Record<string, Object> | null = asObj(obj['cnt_info']);
         const upperMid: number = upper !== null && asNum(upper['mid']) > 0 ? Math.floor(asNum(upper['mid'])) : 0;
         const ownerMid: number = upperMid > 0 ? upperMid : Math.floor(asNum(obj['mid'], 0));
         const itemType: number = Math.floor(asNum(obj['type'], 0));
@@ -959,6 +986,7 @@ export class BiliFavoriteApi {
         const stateVal: number = Math.floor(asNum(obj['state'], 0));
         const isInvalid: boolean = stateVal === 1;
         const titleRaw: string = asStr(obj['title']).trim();
+        const viewCnt: number = asNum(obj['view_count'], cntInfo !== null ? asNum(cntInfo['play'], 0) : 0);
         const item: CollectedFolderItem = {
           id: id,
           fid: Math.floor(asNum(obj['fid'], 0)),
@@ -972,7 +1000,7 @@ export class BiliFavoriteApi {
           type: itemType,
           isSeason: isSeason,
           isInvalid: isInvalid,
-          viewCount: Math.max(0, Math.floor(asNum(obj['view_count'], 0))),
+          viewCount: Math.max(0, Math.floor(viewCnt)),
           ctime: asNum(obj['ctime'], 0),
           mtime: asNum(obj['mtime'], 0)
         };
@@ -982,8 +1010,14 @@ export class BiliFavoriteApi {
         }
       }
     }
-    const hasMore: boolean = out.length > 0 && (
-      hasMoreFlag || (total > 0 ? (cleanPage * cleanPs < total) : (out.length >= cleanPs))
+    const rawCount: number = Array.isArray(rawList) ? rawList.length : 0;
+    const hasMore: boolean = computeCollectedListHasMore(
+      cleanPage,
+      cleanPs,
+      rawCount,
+      (cleanPage - 1) * cleanPs + out.length,
+      total,
+      hasMoreFlag
     );
     return {
       items: out,
@@ -1028,25 +1062,237 @@ export class BiliFavoriteApi {
 
   /** 取消订阅他人收藏夹（普通播单 /x/v3/fav/folder/unfav） */
   static async unfavCollectedFolder(mediaId: number): Promise<boolean> {
-    const csrf: string = BiliHttp.csrfToken();
-    const cleanId: number = Math.floor(mediaId);
-    if (csrf === '' || !Number.isFinite(cleanId) || cleanId <= 0) {
-      return false;
+    const res: SeasonSubscribeResult = await BiliFavoriteApi.setCollectedFolderSubscribedDetailed(mediaId, false, 0);
+    return res.ok;
+  }
+
+  /**
+   * 拉取指定已订阅 UGC 视频合集内的全部稿件（/x/space/fav/season/list）。
+   * 兼容服务端在 pn=1 一次性返回完整合集的行为。
+   */
+  static async fetchFavSeasonVideosPage(
+    seasonId: number,
+    page: number = 1,
+    pageSize: number = 20
+  ): Promise<FavSeasonDetailPageResult> {
+    const cleanSid: number = Math.floor(seasonId);
+    const cleanPage: number = Math.max(1, Math.floor(page));
+    const cleanPs: number = Math.max(10, Math.min(40, Math.floor(pageSize)));
+    if (!Number.isFinite(cleanSid) || cleanSid <= 0) {
+      return {
+        items: [],
+        totalCount: 0,
+        title: '',
+        cover: '',
+        intro: '',
+        upperMid: 0,
+        upperName: '',
+        hasMore: false,
+        rawCount: 0,
+        ok: false,
+        message: '无效的合集 ID'
+      };
     }
-    await BiliHttp.ensureBuvid();
-    const res: HttpJsonResult = await BiliHttp.postFormJson(
-      BILI_API_BASE + '/x/v3/fav/folder/unfav',
+    const res: HttpJsonResult = await BiliHttp.getJson(
+      BILI_API_BASE + API_PATH_FAV_SEASON_LIST,
       {
-        'media_id': String(cleanId),
-        'platform': 'web',
-        'csrf': csrf
+        'season_id': String(cleanSid),
+        'pn': String(cleanPage),
+        'ps': String(cleanPs)
       },
-      undefined,
       {
-        'origin': 'https://www.bilibili.com',
         'referer': 'https://space.bilibili.com/'
       }
     );
-    return res.ok || res.code === 11202;
+    if (!res.ok || res.raw === null) {
+      return {
+        items: [],
+        totalCount: 0,
+        title: '',
+        cover: '',
+        intro: '',
+        upperMid: 0,
+        upperName: '',
+        hasMore: false,
+        rawCount: 0,
+        ok: false,
+        message: res.message !== '' ? res.message : '加载合集视频失败，请稍后重试'
+      };
+    }
+    const data: Record<string, Object> | null = asObj(res.raw['data']);
+    if (data === null) {
+      return {
+        items: [],
+        totalCount: 0,
+        title: '',
+        cover: '',
+        intro: '',
+        upperMid: 0,
+        upperName: '',
+        hasMore: false,
+        rawCount: 0,
+        ok: true,
+        message: ''
+      };
+    }
+    const info: Record<string, Object> | null = asObj(data['info']);
+    const infoUpper: Record<string, Object> | null = info !== null ? asObj(info['upper']) : null;
+    const totalCount: number = info !== null ? Math.max(0, Math.floor(asNum(info['media_count'], 0))) : 0;
+    const infoTitle: string = info !== null ? asStr(info['title']) : '';
+    const infoCover: string = info !== null && asStr(info['cover']) !== '' ? Format.imgUrl(asStr(info['cover']), 480) : '';
+    const infoIntro: string = info !== null ? asStr(info['intro']) : '';
+    const infoUpperMid: number = infoUpper !== null ? Math.floor(asNum(infoUpper['mid'], 0)) : 0;
+    const infoUpperName: string = infoUpper !== null ? asStr(infoUpper['name']) : '';
+    const infoUpperFace: string = infoUpper !== null && asStr(infoUpper['face']) !== ''
+      ? Format.imgUrl(asStr(infoUpper['face']), 100)
+      : '';
+    const hasMoreFlag: boolean = data['has_more'] === true;
+    const medias = data['medias'];
+    const rawCount: number = Array.isArray(medias) ? medias.length : 0;
+    const out: VideoCardItem[] = [];
+    if (Array.isArray(medias)) {
+      for (let i = 0; i < medias.length; i++) {
+        const obj: Record<string, Object> | null = asObj(medias[i] as Object);
+        if (obj === null) {
+          continue;
+        }
+        const bvid: string = asStr(obj['bvid']) !== '' ? asStr(obj['bvid']) : asStr(obj['bv_id']);
+        const aid: number = Math.floor(asNum(obj['id'], asNum(obj['aid'], 0)));
+        if (bvid === '' && aid <= 0) {
+          continue;
+        }
+        const upper: Record<string, Object> | null = asObj(obj['upper']);
+        const cntInfo: Record<string, Object> | null = asObj(obj['cnt_info']);
+        const ugc: Record<string, Object> | null = asObj(obj['ugc']);
+        const cid: number = ugc !== null ? asNum(ugc['first_cid']) : asNum(obj['cid']);
+        const rawCharge: boolean = ChargeContentLabel.detectFromRaw(obj);
+        if (bvid !== '' && rawCharge) {
+          ChargeContentLabel.rememberVideoCharge(bvid, true);
+        }
+        const isCharge: boolean = rawCharge || (bvid !== '' && ChargeContentLabel.getCachedVideoCharge(bvid));
+        const itemOwnerName: string = upper !== null && asStr(upper['name']) !== '' ? asStr(upper['name']) : infoUpperName;
+        const itemOwnerMid: number = upper !== null && asNum(upper['mid']) > 0 ? asNum(upper['mid']) : infoUpperMid;
+        const itemOwnerFace: string = upper !== null && asStr(upper['face']) !== ''
+          ? Format.imgUrl(asStr(upper['face']), 100)
+          : infoUpperFace;
+        out.push({
+          id: 'sub_s_' + String(cleanSid) + '_' + (bvid !== '' ? bvid : String(aid)) + '_p' + String(cleanPage) + '_' + String(i),
+          bvid: bvid,
+          aid: aid,
+          cid: cid,
+          title: asStr(obj['title']),
+          cover: Format.imgUrl(asStr(obj['cover']), 480),
+          ownerName: itemOwnerName,
+          ownerMid: itemOwnerMid,
+          ownerFace: itemOwnerFace,
+          viewCount: cntInfo !== null ? asNum(cntInfo['play']) : 0,
+          danmakuCount: cntInfo !== null ? asNum(cntInfo['danmaku']) : 0,
+          likeCount: 0,
+          duration: asNum(obj['duration']),
+          pubdate: asNum(obj['pubtime'], asNum(obj['ctime'], 0)),
+          tname: '',
+          badgeText: asNum(obj['attr'], 0) === 9 ? '已失效' : '',
+          isLive: false,
+          roomId: 0,
+          progressSec: 0,
+          isChargeOnly: isCharge ? true : undefined
+        });
+      }
+    }
+    return {
+      items: out,
+      totalCount: totalCount,
+      title: infoTitle,
+      cover: infoCover,
+      intro: infoIntro,
+      upperMid: infoUpperMid,
+      upperName: infoUpperName,
+      hasMore: hasMoreFlag,
+      rawCount: rawCount,
+      ok: true,
+      message: ''
+    };
+  }
+
+  /** 收藏 / 取消收藏他人的普通收藏夹（/x/v3/fav/folder/fav 与 /x/v3/fav/folder/unfav） */
+  static async setCollectedFolderSubscribedDetailed(
+    mediaId: number,
+    subscribe: boolean,
+    upMid: number = 0
+  ): Promise<SeasonSubscribeResult> {
+    if (!BiliHttp.hasLoginCookie()) {
+      return {
+        ok: false,
+        code: -101,
+        subscribed: !subscribe,
+        alreadySynced: false,
+        message: '请先登录 B 站账号后再操作'
+      };
+    }
+    const csrf: string = BiliHttp.csrfToken();
+    if (csrf === '') {
+      return {
+        ok: false,
+        code: -111,
+        subscribed: !subscribe,
+        alreadySynced: false,
+        message: '登录校验失效，请重新登录'
+      };
+    }
+    const cleanId: number = Math.floor(mediaId);
+    if (!Number.isFinite(cleanId) || cleanId <= 0) {
+      return {
+        ok: false,
+        code: -400,
+        subscribed: !subscribe,
+        alreadySynced: false,
+        message: '无效的收藏夹 ID'
+      };
+    }
+    await BiliHttp.ensureBuvid();
+    const form: Record<string, string> = {
+      'media_id': String(cleanId),
+      'platform': 'web',
+      'csrf': csrf
+    };
+    const cleanUp: number = Math.floor(upMid);
+    if (subscribe && cleanUp > 0) {
+      form['up_mid'] = String(cleanUp);
+    }
+    const path: string = subscribe ? API_PATH_FOLDER_FAV : API_PATH_FOLDER_UNFAV;
+    const res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_API_BASE + path,
+      form,
+      undefined,
+      {
+        'origin': 'https://space.bilibili.com',
+        'referer': 'https://space.bilibili.com/'
+      }
+    );
+    const idempotent: boolean = !res.ok && isSeasonSubscribeIdempotentSuccess(subscribe, res.code, res.message);
+    if (res.ok || idempotent) {
+      const payload: string = encodeCollectedFavChange(cleanId, subscribe, COLLECTED_FOLDER_TYPE);
+      if (payload !== '') {
+        AppStorage.setOrCreate(StorageKeys.SEASON_FAV_LAST_CHANGE, payload);
+        AppStorage.setOrCreate(StorageKeys.SEASON_FAV_TICK, Date.now());
+      }
+      return {
+        ok: true,
+        code: res.ok ? 0 : res.code,
+        subscribed: subscribe,
+        alreadySynced: idempotent,
+        message: ''
+      };
+    }
+    const errMsg: string = mapSeasonSubscribeErrorMessage(res.code, res.statusCode, res.message, subscribe);
+    DiagLog.record('FAV', 'setCollectedFolderSub fail id=' + String(cleanId) + ' sub=' + (subscribe ? '1' : '0') +
+      ' code=' + String(res.code) + ' msg=' + errMsg);
+    return {
+      ok: false,
+      code: res.code,
+      subscribed: !subscribe,
+      alreadySynced: false,
+      message: errMsg
+    };
   }
 }

@@ -19,6 +19,7 @@ import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
@@ -36,8 +37,10 @@ import {
   SeasonSubscribeResult
 } from '../../core/api/BiliUserApi';
 import {
-  SeasonFavChangeEvent,
-  decodeSeasonFavChange,
+  COLLECTED_FOLDER_TYPE,
+  COLLECTED_UGC_SEASON_TYPE,
+  CollectedFavChangeEvent,
+  decodeCollectedFavChange,
   encodeSeasonFavChange
 } from '../../core/api/SeasonSubscribeHelper';
 import { BiliHttp } from '../../core/net/BiliHttp';
@@ -79,6 +82,7 @@ export struct FavoritesPage {
   @State private dragProgress: number = -1;
   @State private folders: FavFolderItem[] = [];
   @State private failedFolderCoverIds: number[] = [];
+  @State private failedCollectedCoverKeys: string[] = [];
   @State private collectedItems: CollectedFolderItem[] = [];
   @State private collectedPage: number = 1;
   @State private collectedTotal: number = 0;
@@ -102,7 +106,7 @@ export struct FavoritesPage {
   @State private newFolderPrivate: boolean = false;
   @State private hdrEntered: boolean = true;
   @StorageLink('bangumiFollowTick') @Watch('onBangumiFollowTick') bangumiFollowTick: number = 0;
-  @StorageLink('seasonFavTick') @Watch('onSeasonFavTick') seasonFavTick: number = 0;
+  @StorageLink(StorageKeys.SEASON_FAV_TICK) @Watch('onSeasonFavTick') seasonFavTick: number = 0;
   private pageDisposed: boolean = false;
   private sweepTimer: number = -1;
   private tabSwiperCtrl: SwiperController = new SwiperController();
@@ -252,6 +256,7 @@ export struct FavoritesPage {
     this.resetTransientSwipeState();
     this.loading = true;
     this.failedFolderCoverIds = [];
+    this.failedCollectedCoverKeys = [];
     this.collectedLoadingMore = false;
     this.bangumiLoadingMore = false;
     this.cinemaLoadingMore = false;
@@ -287,13 +292,16 @@ export struct FavoritesPage {
   }
 
   private onSeasonFavTick(): void {
-    const ev: SeasonFavChangeEvent | null = decodeSeasonFavChange(AppStorage.get<string>('seasonFavLastChange') ?? '');
+    const ev: CollectedFavChangeEvent | null = decodeCollectedFavChange(
+      AppStorage.get<string>(StorageKeys.SEASON_FAV_LAST_CHANGE) ?? ''
+    );
     if (ev === null) {
       return;
     }
+    const isSeasonEv: boolean = ev.itemType === COLLECTED_UGC_SEASON_TYPE;
     if (!ev.subscribed) {
       const next: CollectedFolderItem[] = this.collectedItems.filter(
-        (it: CollectedFolderItem) => !(it.isSeason && it.id === ev.seasonId)
+        (it: CollectedFolderItem) => !(it.isSeason === isSeasonEv && it.id === ev.id)
       );
       if (next.length !== this.collectedItems.length) {
         this.collectedItems = next;
@@ -302,7 +310,9 @@ export struct FavoritesPage {
         }
       }
     } else {
-      const exists: boolean = this.collectedItems.some((it: CollectedFolderItem) => it.isSeason && it.id === ev.seasonId);
+      const exists: boolean = this.collectedItems.some(
+        (it: CollectedFolderItem) => it.isSeason === isSeasonEv && it.id === ev.id
+      );
       if (!exists && BiliHttp.cookieMid() > 0) {
         void this.refreshCollectedQuietly();
       }
@@ -385,11 +395,7 @@ export struct FavoritesPage {
       return;
     }
     Haptics.tap();
-    if (item.isSeason) {
-      if (item.mid <= 0) {
-        Toast.info('暂未获取到该合集所属 UP 主信息');
-        return;
-      }
+    if (item.isSeason && item.mid > 0) {
       const p: UpSpaceRouteParam = {
         mid: item.mid,
         name: item.upperName,
@@ -406,7 +412,10 @@ export struct FavoritesPage {
         title: item.title,
         cover: item.cover,
         mediaCount: item.mediaCount,
-        readOnly: true
+        readOnly: true,
+        collectionType: item.isSeason ? COLLECTED_UGC_SEASON_TYPE : COLLECTED_FOLDER_TYPE,
+        upperMid: item.mid,
+        upperName: item.upperName
       };
       this.stack.pushPathByName('fav_detail', p);
     }
@@ -433,8 +442,8 @@ export struct FavoritesPage {
           if (this.collectedTotal > 0) {
             this.collectedTotal = Math.max(this.collectedItems.length, this.collectedTotal - 1);
           }
-          AppStorage.setOrCreate('seasonFavLastChange', encodeSeasonFavChange(item.id, false));
-          AppStorage.setOrCreate('seasonFavTick', Date.now());
+          AppStorage.setOrCreate(StorageKeys.SEASON_FAV_LAST_CHANGE, encodeSeasonFavChange(item.id, false));
+          AppStorage.setOrCreate(StorageKeys.SEASON_FAV_TICK, Date.now());
           Haptics.soft();
           Toast.info('已取消订阅合集');
         } else {
@@ -646,6 +655,12 @@ export struct FavoritesPage {
   private markFolderCoverFailed(folderId: number): void {
     if (this.failedFolderCoverIds.indexOf(folderId) < 0) {
       this.failedFolderCoverIds = this.failedFolderCoverIds.concat([folderId]);
+    }
+  }
+
+  private markCollectedCoverFailed(key: string): void {
+    if (this.failedCollectedCoverKeys.indexOf(key) < 0) {
+      this.failedCollectedCoverKeys = this.failedCollectedCoverKeys.concat([key]);
     }
   }
 
@@ -1033,13 +1048,17 @@ export struct FavoritesPage {
               ListItem() {
                 Row({ space: 12 }) {
                   Stack({ alignContent: Alignment.BottomEnd }) {
-                    if (item.cover !== '') {
+                    if (item.cover !== '' &&
+                      this.failedCollectedCoverKeys.indexOf((item.isSeason ? 's_' : 'f_') + String(item.id)) < 0) {
                       Image(item.cover)
                         .width(116)
                         .height(72)
                         .borderRadius(Tokens.rMd)
                         .objectFit(ImageFit.Cover)
                         .backgroundColor(Tokens.surface2)
+                        .onError(() => {
+                          this.markCollectedCoverFailed((item.isSeason ? 's_' : 'f_') + String(item.id));
+                        })
                     } else {
                       Stack({ alignContent: Alignment.Center }) {
                         SymbolGlyph($r('sys.symbol.rectangle_stack'))

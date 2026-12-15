@@ -1285,7 +1285,7 @@ export struct MineTabPage {
           SymbolGlyph($r('sys.symbol.star_fill'))
             .fontSize(18)
             .fontColor([Tokens.accent])
-          Text('登录后即可查看你的全部收藏夹、追番与追剧')
+          Text('登录后即可查看你的全部收藏夹、订阅合集、追番与追剧')
             .fontSize(Tokens.fsCaption)
             .fontColor(Tokens.dim)
             .layoutWeight(1)

@@ -371,6 +371,7 @@ export function buildStubDetailForCard(item: VideoCardItem, targetBvid: string):
     duration: item.duration,
     pubdate: item.pubdate,
     tname: item.tname,
+    tid: item.tid,
     ownerMid: item.ownerMid,
     ownerName: item.ownerName,
     ownerFace: item.ownerFace,

@@ -199,6 +199,17 @@ import {
 } from '../entry/src/main/ets/common/SafeArea.ets';
 import { StorageKeys } from '../entry/src/main/ets/common/StorageKeys.ets';
 import {
+  buildLiveFeedbackCard,
+  buildPlayerFeedbackCard,
+  matchesNotInterestedFilter,
+  pickNextPlayerVideoAfterNotInterested,
+  planStoryNotInterested,
+  resolveNotInterestedReasonId,
+  resolveNotInterestedZone,
+  resolvePlayerMoreFeedbackMeta,
+  videoFeedbackKeyOf
+} from '../entry/src/main/ets/common/VideoNotInterestedPolicy.ets';
+import {
   extractAppFollowAndBadge,
   extractWebFollowAndBadge,
   FOLLOW_LOCAL_GUARD_MS,
@@ -280,16 +291,29 @@ import {
   buildFilterRulesBundleJson
 } from '../entry/src/main/ets/core/storage/PrefsBackupHelper.ets';
 import {
+  API_PATH_COLLECTED_LIST,
+  API_PATH_FAV_SEASON_LIST,
+  API_PATH_FOLDER_FAV,
+  API_PATH_FOLDER_UNFAV,
+  API_PATH_SEASON_FAV,
+  API_PATH_SEASON_UNFAV,
   canSubscribeUgcSeason,
   canSubscribeUpCollection,
+  COLLECTED_FOLDER_TYPE,
   COLLECTED_UGC_SEASON_TYPE,
+  computeCollectedListHasMore,
   computeSeasonFavDisplayCount,
+  computeSeasonVideosHasMore,
+  decodeCollectedFavChange,
   decodeSeasonFavChange,
+  encodeCollectedFavChange,
   encodeSeasonFavChange,
+  filterAndOrderSeasonVideos,
   formatSeasonSubscribeLabel,
   isCollectedUgcSeasonType,
   isSeasonSubscribeIdempotentSuccess,
   mapSeasonSubscribeErrorMessage,
+  parseSeasonFavFromRelation,
   SEASON_SUB_LOCAL_GUARD_MS,
   SeasonSubscribeCache,
   shouldShowPlayerSeasonCard
@@ -355,7 +379,14 @@ import {
 } from '../entry/src/main/ets/feature/player/PlayerGestureEngine.ets';
 import { playerComputeFlyerTransform, playerComputeSlideSeekDeltaMs } from '../entry/src/main/ets/feature/player/PlayerPureHelpers.ets';
 import {
+  DUAL_SPLIT_DEFAULT_RATIO,
+  DUAL_SPLIT_DRAG_MIN_LEFT_VP,
+  DUAL_SPLIT_DRAG_MIN_RIGHT_VP,
   geoActivePortraitStageHeight,
+  geoBottomDualAreaHeight,
+  geoBottomDualAreaTop,
+  geoBottomDualBounds,
+  geoBottomDualLeftWidth,
   geoBottomDualRightWidth,
   geoEffectiveStageH,
   geoEffectiveStageW,
@@ -371,6 +402,7 @@ import {
   geoIsVideoCollapsedActive,
   geoIsWideSplitLayout,
   geoPortraitStageHeight,
+  geoResolveBottomDualDragStep,
   geoResolveSplitDragStep,
   geoShouldUseCompactPanelTabs,
   geoShouldUseScrollableCommentSortBar,
@@ -382,6 +414,7 @@ import {
   geoTopControlsBarPadTop,
   geoTopOverlaySafePad,
   geoZoomResetPillTopY,
+  normalizeDualSplitRatio,
   normalizeWideSplitRatio,
   WIDE_SPLIT_DEFAULT_MAX_RIGHT_VP,
   WIDE_SPLIT_DEFAULT_MIN_RIGHT_VP,
@@ -438,6 +471,7 @@ import {
   playerShouldDisablePanelSwipe,
   playerShouldKeepScreenOn,
   playerShouldRejectPanelSwipeGesture,
+  playerShouldShowDualSplitResizeHandle,
   playerShouldShowSplitResizeHandle,
   playerTabIndexOf
 } from '../entry/src/main/ets/feature/player/PlayerWatchRules.ets';
@@ -452,9 +486,17 @@ import {
   storyTwoFingerHoldBroken
 } from '../entry/src/main/ets/feature/story/StoryGestureRules.ets';
 import {
+  STORY_CURSOR_IDLE_RESET_MS,
+  STORY_FEED_PREFETCH_WINDOW,
+  storyDecideOnCompleted,
+  storyDeduplicateInitialItems,
   storyNeedsPreloadAfterAppend,
+  storyNormalizeVideoKey,
   storyPickFreshItems,
+  storySelectStaleFallback,
+  storyShouldDrainDeferredLoadMore,
   storyShouldReleaseEntryAnchor,
+  storyShouldResetCursorSession,
   storyShouldRetryOnAllDuplicates,
   storyShouldRetryOnEmptyResponse,
   storyShouldTopUpFeed
@@ -4338,10 +4380,29 @@ describe('Suite 33: UGC Season Subscription, Collected Seasons Sync & SMS Expire
     const favPageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/FavoritesPage.ets'), 'utf8');
     const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
 
-    assert.equal(actionApiSrc.includes("'/x/v3/fav/season/fav'"), true, 'Missing official season fav endpoint');
-    assert.equal(actionApiSrc.includes("'/x/v3/fav/season/unfav'"), true, 'Missing official season unfav endpoint');
-    assert.equal(actionApiSrc.includes("data['season_fav']"), true, 'archive/relation must parse data.season_fav');
-    assert.equal(favApiSrc.includes("'/x/v3/fav/folder/collected/list'"), true, 'Missing collected/list endpoint');
+    assert.equal(API_PATH_SEASON_FAV, '/x/v3/fav/season/fav');
+    assert.equal(API_PATH_SEASON_UNFAV, '/x/v3/fav/season/unfav');
+    assert.equal(API_PATH_COLLECTED_LIST, '/x/v3/fav/folder/collected/list');
+    assert.equal(
+      actionApiSrc.includes('API_PATH_SEASON_FAV') || actionApiSrc.includes("'/x/v3/fav/season/fav'"),
+      true,
+      'Missing official season fav endpoint'
+    );
+    assert.equal(
+      actionApiSrc.includes('API_PATH_SEASON_UNFAV') || actionApiSrc.includes("'/x/v3/fav/season/unfav'"),
+      true,
+      'Missing official season unfav endpoint'
+    );
+    assert.equal(
+      actionApiSrc.includes('parseSeasonFavFromRelation(') || actionApiSrc.includes("data['season_fav']"),
+      true,
+      'archive/relation must parse data.season_fav'
+    );
+    assert.equal(
+      favApiSrc.includes('API_PATH_COLLECTED_LIST') || favApiSrc.includes("'/x/v3/fav/folder/collected/list'"),
+      true,
+      'Missing collected/list endpoint'
+    );
     assert.equal(favApiSrc.includes("'platform': 'web'"), true, 'collected/list must pass platform=web to include UGC seasons');
 
     assert.equal(introSrc.includes("'player_season_subscribe_btn'"), true, 'PlayerIntroTab missing player_season_subscribe_btn anchor');
@@ -8236,7 +8297,13 @@ describe('Suite 53: FavoritesPage Horizontal Swipe Tab Switching & Gesture Guard
     ]) {
       assert.equal(favSrc.includes(`'${anchor}'`), true, `FavoritesPage missing QA anchor '${anchor}'`);
     }
-    assert.equal(favSrc.includes("'bangumiFollowTick'") && favSrc.includes("'seasonFavTick'") && favSrc.includes("'mineAssetsTick'"), true);
+    assert.equal(StorageKeys.SEASON_FAV_TICK, 'seasonFavTick');
+    assert.equal(
+      favSrc.includes("'bangumiFollowTick'") &&
+      (favSrc.includes("'seasonFavTick'") || favSrc.includes('StorageKeys.SEASON_FAV_TICK')) &&
+      favSrc.includes("'mineAssetsTick'"),
+      true
+    );
   });
 
   it('cross-ticket #364 x #375: FavoritesPage SlidingSegment dragProgress coexists cleanly with minimal-reveal scroll', () => {
@@ -10319,5 +10386,813 @@ describe('Suite 63: Video-Stage Glass Contrast Policy & Brightness/Volume HUD Re
     assert.equal(storyPageSrc.includes('glassStrength: this.glassStrength'), true);
     assert.equal(liveSrc.includes(".id('live_gesture_hud')"), true);
     assert.equal(liveSrc.includes(".backgroundColor('#BD000000')"), true);
+  });
+});
+
+// ============================================================================
+// Suite 64: Horizontal Drag Comment Resize Toggle, Bottom Dual-Column Geometry & Contracts (#383)
+// ============================================================================
+describe('Suite 64: Horizontal Drag Comment Resize Toggle, Bottom Dual-Column Geometry & Contracts (#383)', () => {
+  it('normalizes playerDualSplitRatio and computes safe bottom dual-column bounds across foldable and tablet widths', () => {
+    assert.equal(DUAL_SPLIT_DEFAULT_RATIO, 0.48);
+    assert.equal(normalizeDualSplitRatio(0), 0);
+    assert.equal(normalizeDualSplitRatio(-0.3), 0);
+    assert.equal(normalizeDualSplitRatio(Number.NaN), 0);
+    assert.equal(normalizeDualSplitRatio(0.1), 0.34);
+    assert.equal(normalizeDualSplitRatio(0.95), 0.64);
+    assert.equal(normalizeDualSplitRatio(0.4156), 0.416);
+
+    // Mate X unfolded (710vp): default 48%:52% -> left 341, right 369
+    const mateX = geoBottomDualBounds(710);
+    assert.equal(mateX.defaultLeftW, 341);
+    assert.equal(mateX.minLeftW, Math.max(DUAL_SPLIT_DRAG_MIN_LEFT_VP, Math.round(710 * 0.34)));
+    assert.equal(mateX.maxLeftW, Math.min(Math.round(710 * 0.64), 710 - DUAL_SPLIT_DRAG_MIN_RIGHT_VP));
+    assert.equal(geoBottomDualLeftWidth(710), 341);
+    assert.equal(geoBottomDualRightWidth(710), 369);
+
+    // Custom persisted ratio widens right comment area cleanly
+    assert.equal(geoBottomDualLeftWidth(710, 0.38), 270);
+    assert.equal(geoBottomDualRightWidth(710, 0.38), 440);
+    // Live drag width overrides persisted ratio and stays strictly clamped
+    assert.equal(geoBottomDualLeftWidth(710, 0.58, 280), 280);
+    assert.equal(geoBottomDualLeftWidth(710, 0, 50), mateX.minLeftW);
+    assert.equal(geoBottomDualLeftWidth(710, 0, 999), mateX.maxLeftW);
+
+    // Minimum dual-column width (600vp): both columns stay protected (>=240vp / >=260vp)
+    const minDual = geoBottomDualBounds(600);
+    assert.equal(minDual.defaultLeftW, 288);
+    assert.equal(minDual.minLeftW, 240);
+    assert.equal(minDual.maxLeftW, 340);
+    assert.ok(600 - minDual.maxLeftW >= DUAL_SPLIT_DRAG_MIN_RIGHT_VP);
+
+    // Tablet portrait (800vp): full [34%, 64%] drag range
+    const tablet = geoBottomDualBounds(800);
+    assert.equal(tablet.defaultLeftW, 384);
+    assert.equal(tablet.minLeftW, 272);
+    assert.equal(tablet.maxLeftW, 512);
+
+    // Pathological narrow width never inverts minLeftW <= defaultLeftW <= maxLeftW
+    const narrow = geoBottomDualBounds(400);
+    assert.ok(narrow.minLeftW <= narrow.defaultLeftW && narrow.defaultLeftW <= narrow.maxLeftW);
+  });
+
+  it('resolves bottom dual-column drag steps with boundary clamping, smooth fine-tuning, magnetic default snap, and stage-below bounds', () => {
+    const w = 710;
+    const bounds = geoBottomDualBounds(w);
+
+    // Small fine-tune drag away from default does NOT stick back to default
+    const fineStep = geoResolveBottomDualDragStep(w, bounds.defaultLeftW, -10, false);
+    assert.equal(fineStep.snappedToDefault, false);
+    assert.equal(fineStep.stageW, bounds.defaultLeftW - 10);
+    assert.equal(fineStep.ratio > 0, true);
+    assert.equal(fineStep.hasLeftDefaultDetent, false);
+
+    // Dragging left maximizes right comment panel while protecting left >= 240vp
+    const maxComments = geoResolveBottomDualDragStep(w, bounds.defaultLeftW, -300, false);
+    assert.equal(maxComments.stageW, bounds.minLeftW);
+    assert.equal(maxComments.hitMinBound, true);
+    assert.equal(maxComments.hasLeftDefaultDetent, true);
+    assert.ok(maxComments.rightPct >= 65);
+
+    // Dragging right clamps cleanly to protect right comment panel >= 260vp
+    const maxIntro = geoResolveBottomDualDragStep(w, bounds.defaultLeftW, 300, false);
+    assert.equal(maxIntro.stageW, bounds.maxLeftW);
+    assert.equal(maxIntro.hitMaxBound, true);
+    assert.ok(w - maxIntro.stageW >= DUAL_SPLIT_DRAG_MIN_RIGHT_VP);
+
+    // Returning within +-8vp after leaving detent magnetically snaps back to ratio=0 (48%:52%)
+    const snapped = geoResolveBottomDualDragStep(w, bounds.defaultLeftW, -6, true);
+    assert.equal(snapped.snappedToDefault, true);
+    assert.equal(snapped.stageW, bounds.defaultLeftW);
+    assert.equal(snapped.ratio, 0);
+    assert.equal(geoFormatSplitRatioText(snapped.stageW, w), '48% : 52%');
+
+    // Bottom dual area strictly sits below status bar + active portrait stage and expands when video collapses
+    const dualVp = makeVp({ winW: 710, winH: 780, panelWinW: 710, panelWinH: 780, topInset: 40, largeScreen: true });
+    const topNormal = geoBottomDualAreaTop(dualVp, false);
+    const heightNormal = geoBottomDualAreaHeight(dualVp, false);
+    assert.equal(topNormal, 40 + geoActivePortraitStageHeight(dualVp, false));
+    assert.equal(heightNormal, 780 - topNormal);
+
+    const topCollapsed = geoBottomDualAreaTop(dualVp, true);
+    const heightCollapsed = geoBottomDualAreaHeight(dualVp, true);
+    assert.equal(topCollapsed, 40 + 48);
+    assert.equal(heightCollapsed, 780 - 88);
+    assert.ok(heightCollapsed > heightNormal);
+  });
+
+  it('enforces setting toggle gating and strict mutual exclusivity between wide-split and bottom-dual resize handles', () => {
+    const wideBase = {
+      isFullscreen: false,
+      isWideSplit: true,
+      heroActive: false,
+      screenLocked: false,
+      windowRotating: false,
+      orientationTransitioning: false,
+      subSheetOpen: false
+    };
+    assert.equal(playerShouldShowSplitResizeHandle({ ...wideBase, dragResizeEnabled: false }), false);
+    assert.equal(playerShouldShowSplitResizeHandle({ ...wideBase, dragResizeEnabled: true }), true);
+    assert.equal(playerShouldShowSplitResizeHandle({ ...wideBase, dragResizeEnabled: true, subSheetOpen: true }), false);
+
+    const dualBase = {
+      isFullscreen: false,
+      isWideSplit: false,
+      isBottomDual: true,
+      dragResizeEnabled: true,
+      heroActive: false,
+      screenLocked: false,
+      windowRotating: false,
+      orientationTransitioning: false,
+      subSheetOpen: false
+    };
+    assert.equal(playerShouldShowDualSplitResizeHandle(dualBase), true);
+    assert.equal(playerShouldShowDualSplitResizeHandle({ ...dualBase, dragResizeEnabled: false }), false);
+    assert.equal(playerShouldShowDualSplitResizeHandle({ ...dualBase, isWideSplit: true }), false);
+    assert.equal(playerShouldShowDualSplitResizeHandle({ ...dualBase, isBottomDual: false }), false);
+    assert.equal(playerShouldShowDualSplitResizeHandle({ ...dualBase, isFullscreen: true }), false);
+    assert.equal(playerShouldShowDualSplitResizeHandle({ ...dualBase, subSheetOpen: true }), false);
+    assert.equal(playerShouldShowDualSplitResizeHandle({ ...dualBase, windowRotating: true }), false);
+    assert.equal(playerShouldShowDualSplitResizeHandle({ ...dualBase, screenLocked: true }), false);
+    assert.equal(playerShouldShowDualSplitResizeHandle({ ...dualBase, heroActive: true }), false);
+
+    // Mutual exclusivity: wide-split and bottom-dual handles can never both be true simultaneously
+    for (const isWide of [false, true]) {
+      for (const isDual of [false, true]) {
+        const showWide = playerShouldShowSplitResizeHandle({ ...wideBase, isWideSplit: isWide, dragResizeEnabled: true });
+        const showDual = playerShouldShowDualSplitResizeHandle({ ...dualBase, isWideSplit: isWide, isBottomDual: isDual });
+        assert.equal(showWide && showDual, false);
+      }
+    }
+  });
+
+  it('defaults playerSplitDragResizeOn to false, persists ratio in narrow playback domain, and syncs AppStorage', () => {
+    const initial = PrefsStore.settings();
+    assert.equal(initial.playerSplitDragResizeOn, false, 'must preserve existing static-divider behavior by default');
+    assert.equal(initial.playerDualSplitRatio, 0, 'must default to 48:52 ratio (0)');
+
+    const revBefore = {
+      appearance: AppStorage.get<number>('appearanceRev') ?? 0,
+      danmaku: AppStorage.get<number>('danmakuRev') ?? 0,
+      playback: AppStorage.get<number>('playbackRev') ?? 0,
+      filter: AppStorage.get<number>('filterRev') ?? 0,
+      general: AppStorage.get<number>('generalRev') ?? 0,
+      upRemark: AppStorage.get<number>('upRemarkRev') ?? 0
+    };
+
+    const next = PrefsStore.settings();
+    next.playerSplitDragResizeOn = true;
+    next.playerDualSplitRatio = 0.3914;
+    PrefsStore.saveSettings(next);
+
+    assert.equal(PrefsStore.settings().playerSplitDragResizeOn, true);
+    assert.equal(PrefsStore.settings().playerDualSplitRatio, 0.391);
+    assert.equal(AppStorage.get<boolean>('playerSplitDragResizeOn'), true);
+    assert.equal(AppStorage.get<number>('playerDualSplitRatio'), 0.391);
+    assert.equal((AppStorage.get<number>('playbackRev') ?? 0) > revBefore.playback, true);
+    assert.equal(AppStorage.get<number>('appearanceRev') ?? 0, revBefore.appearance);
+    assert.equal(AppStorage.get<number>('danmakuRev') ?? 0, revBefore.danmaku);
+    assert.equal(AppStorage.get<number>('filterRev') ?? 0, revBefore.filter);
+    assert.equal(AppStorage.get<number>('generalRev') ?? 0, revBefore.general);
+    assert.equal(AppStorage.get<number>('upRemarkRev') ?? 0, revBefore.upRemark);
+
+    // Restore clean defaults
+    const restore = PrefsStore.settings();
+    restore.playerSplitDragResizeOn = false;
+    restore.playerDualSplitRatio = 0;
+    PrefsStore.saveSettings(restore);
+    assert.equal(AppStorage.get<boolean>('playerSplitDragResizeOn'), false);
+    assert.equal(AppStorage.get<number>('playerDualSplitRatio'), 0);
+  });
+
+  it('wires Settings UI, SettingsRegistry search, PlayerPanelHeader dynamic width, VOD & Live players, #380 speed scaling, and drag reset cleanup', () => {
+    const item = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_player_panel_tabs');
+    assert.ok(item !== undefined);
+    assert.ok(matchSettingsSearchRank(item!, '左右滑动', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(item!, '评论区大小', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(item!, '下方双栏比例', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(item!, '拖拽手柄', false, false) > 0);
+
+    const settingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+    const hdrSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPanelHeader.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const dividerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerSplitDivider.ets'), 'utf8');
+
+    assert.equal(settingsSrc.includes("'settings_split_drag_resize_toggle'"), true);
+    assert.equal(settingsSrc.includes("'settings_dual_split_ratio_row'"), true);
+    assert.equal(settingsSrc.includes('c.playerSplitDragResizeOn = v'), true);
+    assert.equal(settingsSrc.includes('c.playerDualSplitRatio = nextRatio'), true);
+
+    assert.equal(hdrSrc.includes('@Prop dualLeftWidth: number = 0;'), true);
+    assert.equal(hdrSrc.includes('dualLeftInnerWidth()'), true);
+    assert.equal(dividerSrc.includes('@Prop contentTopSafe: number = 0;'), true);
+    assert.equal(dividerSrc.includes('handleTopY()'), true);
+    assert.equal(dividerSrc.includes('Motion.scaleDuration('), true, 'PlayerSplitDivider must keep #380 animationSpeed scaling');
+
+    assert.equal(playerSrc.includes("handleId: 'player_dual_split_resize_handle'"), true);
+    assert.equal(playerSrc.includes('dragResizeEnabled: this.playerSplitDragResizeOn'), true);
+    assert.equal(playerSrc.includes('dualLeftWidth: this.bottomDualLeftWidth()'), true);
+    assert.equal(playerSrc.includes('.width(this.bottomDualLeftWidth())'), true);
+    assert.equal(playerSrc.includes('this.dualDragLeftW = -1'), true);
+    assert.equal(liveSrc.includes('dragResizeEnabled: this.playerSplitDragResizeOn'), true);
+  });
+});
+
+// ============================================================================
+// Suite 65: UGC Collection Subscription Consolidation (#417 x #399 x #364 x #376)
+// ============================================================================
+describe('Suite 65: UGC Collection Subscription Consolidation (#417 x #399 x #364 x #376)', () => {
+  it('parses season_fav across bool/num/string payloads, enforces idempotent codes + message fallbacks, and supports 2-part/3-part codecs', () => {
+    assert.deepEqual(parseSeasonFavFromRelation(null), { known: false, subscribed: false });
+    assert.deepEqual(parseSeasonFavFromRelation({ like: true } as any), { known: false, subscribed: false });
+    assert.deepEqual(parseSeasonFavFromRelation({ season_fav: true } as any), { known: true, subscribed: true });
+    assert.deepEqual(parseSeasonFavFromRelation({ season_fav: false } as any), { known: true, subscribed: false });
+    assert.deepEqual(parseSeasonFavFromRelation({ season_fav: 1 } as any), { known: true, subscribed: true });
+    assert.deepEqual(parseSeasonFavFromRelation({ season_fav: 0 } as any), { known: true, subscribed: false });
+    assert.deepEqual(parseSeasonFavFromRelation({ season_fav: 'true' } as any), { known: true, subscribed: true });
+    assert.deepEqual(parseSeasonFavFromRelation({ season_fav: '0' } as any), { known: true, subscribed: false });
+    assert.deepEqual(parseSeasonFavFromRelation({ season_fav: 'invalid' } as any), { known: false, subscribed: false });
+
+    assert.equal(API_PATH_SEASON_FAV, '/x/v3/fav/season/fav');
+    assert.equal(API_PATH_SEASON_UNFAV, '/x/v3/fav/season/unfav');
+    assert.equal(API_PATH_COLLECTED_LIST, '/x/v3/fav/folder/collected/list');
+    assert.equal(API_PATH_FAV_SEASON_LIST, '/x/space/fav/season/list');
+    assert.equal(API_PATH_FOLDER_FAV, '/x/v3/fav/folder/fav');
+    assert.equal(API_PATH_FOLDER_UNFAV, '/x/v3/fav/folder/unfav');
+
+    // Strengthened idempotent checks (preserving #399 11012 + absorbing #417 11011 & server message fallback)
+    assert.equal(isSeasonSubscribeIdempotentSuccess(true, 11201, ''), true);
+    assert.equal(isSeasonSubscribeIdempotentSuccess(true, 11011, ''), true);
+    assert.equal(isSeasonSubscribeIdempotentSuccess(true, 11012, ''), true);
+    assert.equal(isSeasonSubscribeIdempotentSuccess(true, 99999, '已收藏过该合集'), true);
+    assert.equal(isSeasonSubscribeIdempotentSuccess(true, 99999, '该合集已订阅'), true);
+    assert.equal(isSeasonSubscribeIdempotentSuccess(false, 11202, ''), true);
+    assert.equal(isSeasonSubscribeIdempotentSuccess(false, 99999, '用户未订阅'), true);
+    assert.equal(isSeasonSubscribeIdempotentSuccess(false, 99999, '尚未收藏'), true);
+    assert.equal(isSeasonSubscribeIdempotentSuccess(false, 99999, '普通失败'), false);
+
+    // Unified 3-part codec (type=21 season & type=11 collected folder) + 2-part backward compatibility
+    assert.equal(COLLECTED_FOLDER_TYPE, 11);
+    assert.equal(COLLECTED_UGC_SEASON_TYPE, 21);
+    const encSeason = encodeCollectedFavChange(12345, true, COLLECTED_UGC_SEASON_TYPE);
+    assert.equal(encSeason, '21:12345:1');
+    assert.deepEqual(decodeCollectedFavChange(encSeason), {
+      itemType: COLLECTED_UGC_SEASON_TYPE,
+      id: 12345,
+      subscribed: true
+    });
+    assert.deepEqual(decodeSeasonFavChange(encSeason), { seasonId: 12345, subscribed: true });
+
+    const encFolder = encodeCollectedFavChange(67890, false, COLLECTED_FOLDER_TYPE);
+    assert.equal(encFolder, '11:67890:0');
+    assert.deepEqual(decodeCollectedFavChange(encFolder), {
+      itemType: COLLECTED_FOLDER_TYPE,
+      id: 67890,
+      subscribed: false
+    });
+    assert.equal(decodeSeasonFavChange(encFolder), null, 'season-only decoder must ignore folder (type=11) events');
+
+    // Legacy 2-part format decodes cleanly as UGC season
+    assert.deepEqual(decodeCollectedFavChange(encodeSeasonFavChange(888123, true)), {
+      itemType: COLLECTED_UGC_SEASON_TYPE,
+      id: 888123,
+      subscribed: true
+    });
+    assert.equal(decodeCollectedFavChange('bad'), null);
+    assert.equal(decodeCollectedFavChange('21:0:1'), null);
+  });
+
+  it('stops pagination cleanly on /x/space/fav/season/list pn=1 full-return quirk and filters/orders season videos non-destructively', () => {
+    assert.equal(computeSeasonVideosHasMore(38, 38, 38, 20, 38, false), false);
+    assert.equal(computeSeasonVideosHasMore(20, 20, 20, 20, 45, false), true);
+    assert.equal(computeSeasonVideosHasMore(20, 20, 0, 20, 45, true), false);
+    assert.equal(computeCollectedListHasMore(1, 20, 20, 20, 35, true), true);
+    assert.equal(computeCollectedListHasMore(2, 20, 15, 35, 35, false), false);
+
+    const sampleItems = [
+      { id: '1', bvid: 'BV1aaa', aid: 1, cid: 1, title: 'HarmonyOS 入门', cover: '', ownerName: 'UP甲', ownerMid: 1, ownerFace: '', viewCount: 0, danmakuCount: 0, likeCount: 0, duration: 10, pubdate: 0, tname: '', badgeText: '', isLive: false, roomId: 0, progressSec: 0 },
+      { id: '2', bvid: 'BV1bbb', aid: 2, cid: 2, title: 'ArkTS 进阶', cover: '', ownerName: 'UP乙', ownerMid: 2, ownerFace: '', viewCount: 0, danmakuCount: 0, likeCount: 0, duration: 20, pubdate: 0, tname: '', badgeText: '', isLive: false, roomId: 0, progressSec: 0 }
+    ];
+    const filtered = filterAndOrderSeasonVideos(sampleItems as any, 'arkts', false);
+    assert.equal(filtered.length, 1);
+    assert.equal(filtered[0].bvid, 'BV1bbb');
+    const reversed = filterAndOrderSeasonVideos(sampleItems as any, '', true);
+    assert.equal(reversed[0].bvid, 'BV1bbb');
+    assert.equal(sampleItems[0].bvid, 'BV1aaa', 'must not mutate input list');
+  });
+
+  it('consolidates #417 gaps into #399 stack without duplicate modules/tabs while enforcing logout cache clear & read-only FavDetail', () => {
+    assert.equal(
+      fs.existsSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/SeasonSubHelpers.ets')),
+      false,
+      'Must consolidate into SeasonSubscribeHelper.ets instead of creating duplicate SeasonSubHelpers.ets'
+    );
+
+    const httpSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/net/BiliHttp.ets'), 'utf8');
+    const favApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliFavoriteApi.ets'), 'utf8');
+    const userApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliUserApi.ets'), 'utf8');
+    const favPageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/FavoritesPage.ets'), 'utf8');
+    const favDetailSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/FavDetailPage.ets'), 'utf8');
+    const mineTabSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/MineTabPage.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+
+    // Account logout/switch clears sharedSeasonSubscribeCache alongside followed cache
+    assert.equal(httpSrc.includes('sharedSeasonSubscribeCache.clear()'), true);
+
+    // BiliFavoriteApi & BiliUserApi expose season detail paging & folder subscribe/unsubscribe sync
+    assert.equal(favApiSrc.includes('API_PATH_FAV_SEASON_LIST'), true);
+    assert.equal(favApiSrc.includes('fetchFavSeasonVideosPage('), true);
+    assert.equal(favApiSrc.includes('setCollectedFolderSubscribedDetailed('), true);
+    assert.equal(favApiSrc.includes('encodeCollectedFavChange('), true);
+    assert.equal(favApiSrc.includes('StorageKeys.SEASON_FAV_TICK'), true);
+    assert.equal(userApiSrc.includes('fetchFavSeasonVideosPage('), true);
+    assert.equal(userApiSrc.includes('setCollectedFolderSubscribedDetailed('), true);
+
+    // FavoritesPage preserves #364 Swiper & #399 collected tab, adds mid<=0 fallback + cover onError + unified folder/season sync
+    assert.equal(favPageSrc.includes("id: 'collected'"), true);
+    assert.equal(favPageSrc.includes("id: 'sub'"), false, 'Must not create duplicate sub tab alongside collected tab');
+    assert.equal(favPageSrc.includes('decodeCollectedFavChange('), true);
+    assert.equal(favPageSrc.includes('failedCollectedCoverKeys'), true);
+    assert.equal(favPageSrc.includes('item.isSeason ? COLLECTED_UGC_SEASON_TYPE : COLLECTED_FOLDER_TYPE'), true);
+
+    // FavDetailPage supports read-only collected folders (type=11) & subscribed UGC seasons (type=21) + #380 animationSpeed
+    assert.equal(favDetailSrc.includes("id('fav_detail_season_sub_btn')"), true);
+    assert.equal(favDetailSrc.includes('fetchFavSeasonVideosPage('), true);
+    assert.equal(favDetailSrc.includes('setCollectedFolderSubscribedDetailed('), true);
+    assert.equal(favDetailSrc.includes('StorageKeys.SEASON_FAV_TICK'), true);
+    assert.equal(favDetailSrc.includes("@StorageProp('animationSpeed')"), true);
+    assert.equal(favDetailSrc.includes(': Mat.empty())'), true, 'FavDetailPage systemMaterial fallback must use Mat.empty() instead of undefined');
+
+    // PlayerPage activeUgcSeasonId guards empty seasonEpisodes; MineTabPage mentions 订阅合集
+    const activeSidBlock = playerSrc.slice(
+      playerSrc.indexOf('private activeUgcSeasonId('),
+      playerSrc.indexOf('private activeUgcSeasonId(') + 320
+    );
+    assert.equal(activeSidBlock.includes('seasonEpisodes.length === 0'), true);
+    assert.equal(mineTabSrc.includes('订阅合集'), true);
+  });
+});
+
+// ============================================================================
+// Suite 66: Story Deduplication, Sync Persistence, Cursor Continuity & #381 Hero Guard (#420)
+// ============================================================================
+describe('Suite 66: Story Deduplication, Sync Persistence, Cursor Continuity & #381 Hero Guard (#420)', () => {
+  it('normalizes BV1 prefix case while preserving Base58 payload case and deduplicates initialItems cleanly', () => {
+    assert.equal(storyNormalizeVideoKey('  bv1AbCdEfG  '), 'BV1AbCdEfG');
+    assert.equal(storyNormalizeVideoKey('bV1xYz1234'), 'BV1xYz1234');
+    assert.equal(storyNormalizeVideoKey('BV1AbCdEfG'), 'BV1AbCdEfG');
+    assert.equal(storyNormalizeVideoKey('av12345'), 'av12345');
+    assert.equal(storyNormalizeVideoKey(''), '');
+
+    // Mixed-case prefix collides, while distinct Base58 payload case stays distinct
+    const picked = storyPickFreshItems(
+      ['BV1AbCdEfG'],
+      ['bv1AbCdEfG', 'BV1abcdefg', 'bV1abcdefg', 'BV1ZZZ999'],
+      (s: string) => s
+    );
+    assert.deepEqual(picked, ['BV1abcdefg', 'BV1ZZZ999']);
+
+    // Initial seed list deduplication keeps startIdx aligned when earlier duplicate is dropped
+    const initRes = storyDeduplicateInitialItems(
+      ['BV1a', 'bv1a', 'BV1b', 'BV1c'],
+      2,
+      (s: string) => s
+    );
+    assert.deepEqual(initRes.items, ['BV1a', 'BV1b', 'BV1c']);
+    assert.equal(initRes.startIdx, 1);
+
+    const initOutOfBounds = storyDeduplicateInitialItems(['BV1a', 'bv1a'], 5, (s: string) => s);
+    assert.deepEqual(initOutOfBounds.items, ['BV1a']);
+    assert.equal(initOutOfBounds.startIdx, 0);
+  });
+
+  it('keeps server display_id cursor across short Story re-entries and resets on cold start / idle / rollback / wrap', () => {
+    const t0 = 1_700_000_000_000;
+    assert.equal(storyShouldResetCursorSession(0, t0, 0), true, 'cold start must reset');
+    assert.equal(storyShouldResetCursorSession(t0, t0 + 10_000, 0), true, 'prevSeq <= 0 must reset');
+    assert.equal(storyShouldResetCursorSession(t0, t0 + 5 * 60_000, 4), false, 'short re-entry (<15m) must continue cursor');
+    assert.equal(
+      storyShouldResetCursorSession(t0, t0 + STORY_CURSOR_IDLE_RESET_MS - 1, 12),
+      false,
+      'just under idle window must continue cursor'
+    );
+    assert.equal(
+      storyShouldResetCursorSession(t0, t0 + STORY_CURSOR_IDLE_RESET_MS, 12),
+      true,
+      'reaching 15m idle must reset cursor'
+    );
+    assert.equal(storyShouldResetCursorSession(t0, t0 - 1000, 5), true, 'clock rollback must reset cursor');
+    assert.equal(storyShouldResetCursorSession(t0, t0 + 1000, 9999), true, 'seq wrap >= 9999 must reset cursor');
+  });
+
+  it('retries once on near-tail empty response, drains deferred loadMore, and avoids endless queue-end replay', () => {
+    assert.equal(STORY_FEED_PREFETCH_WINDOW, 4);
+    assert.equal(storyShouldRetryOnEmptyResponse(0, 0, true, false), false);
+    assert.equal(storyShouldRetryOnEmptyResponse(0, 0, true, true), true);
+    assert.equal(storyShouldRetryOnEmptyResponse(0, 1, true, true), false);
+    assert.equal(storyShouldRetryOnEmptyResponse(0, 0, false, true), false);
+
+    assert.equal(storyShouldDrainDeferredLoadMore(true, true, 8, 10), true);
+    assert.equal(storyShouldDrainDeferredLoadMore(true, true, 2, 10), false);
+    assert.equal(storyShouldDrainDeferredLoadMore(true, false, 9, 10), false);
+    assert.equal(storyShouldDrainDeferredLoadMore(false, true, 9, 10), false);
+
+    assert.equal(storyDecideOnCompleted(3, 10), 'advance');
+    assert.equal(storyDecideOnCompleted(9, 10), 'load_and_loop');
+    assert.equal(storyDecideOnCompleted(0, 1), 'load_and_loop');
+  });
+
+  it('prevents localHistory items with seenTs=0 from bypassing 6h cooldown in stale fallback', () => {
+    const nowSec = 2_000_000;
+    const cooldownSec = 6 * 3600;
+    const seenMap = new Map<string, number>([
+      ['BV1cooledOld', nowSec - cooldownSec - 600],
+      ['BV1recentHot', nowSec - 120]
+    ]);
+    const localHist = new Set<string>(['BV1localJustWatched']);
+    const candidates = ['BV1localJustWatched', 'BV1recentHot', 'BV1cooledOld', 'bv1cooledOld', 'BV1inSession'];
+    const exclude = new Set<string>(['BV1inSession']);
+
+    // Non-empty session: ONLY truly cooled item returned; localHistory item (seenTs=0) MUST NOT bypass cooldown
+    const res1 = storySelectStaleFallback(
+      candidates,
+      (k) => k,
+      (k) => seenMap.get(k) ?? 0,
+      localHist,
+      exclude,
+      nowSec,
+      cooldownSec,
+      6
+    );
+    assert.deepEqual(res1, ['BV1cooledOld']);
+
+    // Non-empty session with NO cooled items -> returns empty (never recycles recently watched/localHistory videos)
+    const res2 = storySelectStaleFallback(
+      ['BV1localJustWatched', 'BV1recentHot'],
+      (k) => k,
+      (k) => seenMap.get(k) ?? 0,
+      localHist,
+      exclude,
+      nowSec,
+      cooldownSec,
+      6
+    );
+    assert.deepEqual(res2, []);
+
+    // Cold empty entry (exclude empty) with NO cooled items -> releases emergency fallback sorted oldest-first (localHistory last)
+    const res3 = storySelectStaleFallback(
+      ['BV1localJustWatched', 'BV1recentHot'],
+      (k) => k,
+      (k) => seenMap.get(k) ?? 0,
+      localHist,
+      new Set<string>(),
+      nowSec,
+      cooldownSec,
+      6
+    );
+    assert.deepEqual(res3, ['BV1recentHot', 'BV1localJustWatched']);
+  });
+
+  it('persists per-identity Story seen tables synchronously and migrates legacy v1 without wiping on guest toggle', () => {
+    const store = new Map<string, string>();
+    let flushSyncCalls = 0;
+    let flushAsyncCalls = 0;
+    const mockPref = {
+      getSync: (key: string, def: any) => (store.has(key) ? store.get(key) : def),
+      putSync: (key: string, val: any) => { store.set(key, String(val)); },
+      flushSync: () => { flushSyncCalls += 1; },
+      flush: () => {
+        flushAsyncCalls += 1;
+        return Promise.resolve();
+      }
+    };
+
+    const ps = PrefsStore as any;
+    const origPref = ps.pref;
+    const origLoaded = ps.recentSeenLoaded;
+    const origId = ps.recentSeenIdentity;
+    const origDirty = ps.recentSeenDirty;
+    const origStory = new Map(ps.recentSeenStory);
+    const origRcmd = new Map(ps.recentSeenRcmd);
+
+    try {
+      ps.pref = mockPref;
+      PrefsStore.clearRecentSeen();
+      flushSyncCalls = 0;
+
+      // 1. Seed legacy v1 payload for u_42 and verify seamless cold migration
+      const nowSec = Math.floor(Date.now() / 1000);
+      store.set('recent_feed_seen_v1', JSON.stringify({ id: 'u_42', story: [{ k: 'bv1LegacyOne', t: nowSec - 60 }], rcmd: [] }));
+      ps.recentSeenLoaded = false;
+      ps.recentSeenIdentity = '';
+
+      const migratedSet = PrefsStore.getRecentSeenKeys('story', 'u_42');
+      assert.equal(migratedSet.has('BV1LegacyOne'), true, 'legacy v1 entry must migrate and normalize prefix');
+
+      // 2. Mark new Story item and verify flushRecentSeenImmediate uses flushSync()
+      PrefsStore.markVideoWatched('u_42', 'bv1FreshWatch', true);
+      PrefsStore.flushRecentSeenImmediate();
+      assert.ok(flushSyncCalls >= 1, 'flushRecentSeenImmediate must invoke synchronous flushSync()');
+      assert.ok(store.has('recent_feed_seen_v2_u_42'), 'u_42 seen table must be written to its own per-identity key');
+
+      // 3. Switch to guest mode (toggling guestRcmdMode), mark guest item, then switch back to u_42
+      PrefsStore.markRecentSeen('story', 'guest', ['BV1GuestOnly'], true);
+      PrefsStore.flushRecentSeenImmediate();
+      const guestSet = PrefsStore.getRecentSeenKeys('story', 'guest');
+      assert.equal(guestSet.has('BV1GuestOnly'), true);
+      assert.equal(guestSet.has('BV1FreshWatch'), false, 'guest must not inherit logged-in seen table');
+
+      // Simulate cold restart back into u_42
+      ps.recentSeenLoaded = false;
+      ps.recentSeenIdentity = '';
+      ps.recentSeenStory.clear();
+      ps.recentSeenRcmd.clear();
+      const restoredUserSet = PrefsStore.getRecentSeenKeys('story', 'u_42');
+      assert.equal(restoredUserSet.has('BV1LegacyOne'), true);
+      assert.equal(restoredUserSet.has('BV1FreshWatch'), true, 'u_42 Story seen history must survive guest toggle & cold restart');
+      assert.equal(restoredUserSet.has('BV1GuestOnly'), false, 'u_42 must not inherit guest seen table');
+
+      // 3b. Identity upgrade s_tmp -> u_42 merges existing u_42 disk bucket instead of overwriting it
+      ps.recentSeenLoaded = false;
+      ps.recentSeenIdentity = '';
+      ps.recentSeenStory.clear();
+      ps.recentSeenRcmd.clear();
+      PrefsStore.markRecentSeen('story', 's_tmp', ['BV1BeforeMidReady'], true);
+      const upgradedSet = PrefsStore.getRecentSeenKeys('story', 'u_42');
+      assert.equal(upgradedSet.has('BV1BeforeMidReady'), true);
+      assert.equal(upgradedSet.has('BV1FreshWatch'), true, 's_xxx -> u_mid upgrade must merge existing u_mid disk history');
+
+      // 4. clearRecentSeen wipes all tracked per-identity slots
+      PrefsStore.clearRecentSeen();
+      assert.equal(store.get('recent_feed_seen_v2_u_42'), '');
+      assert.equal(store.get('recent_feed_seen_v2_guest'), '');
+      assert.equal(flushAsyncCalls >= 0, true);
+    } finally {
+      if (ps.recentSeenFlushTimer >= 0) {
+        clearTimeout(ps.recentSeenFlushTimer);
+        ps.recentSeenFlushTimer = -1;
+      }
+      ps.pref = origPref;
+      ps.recentSeenLoaded = origLoaded;
+      ps.recentSeenIdentity = origId;
+      ps.recentSeenDirty = origDirty;
+      ps.recentSeenStory = origStory;
+      ps.recentSeenRcmd = origRcmd;
+    }
+  });
+
+  it('enforces whole-repo Story routing, Swiper index sync, #381 heroEntrySeedIdx isolation, lifecycle flush, cursor continuity, and PlayerPage watch sync', () => {
+    const shellSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/shell/ShellPage.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const abilitySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/entryability/EntryAbility.ets'), 'utf8');
+    const feedApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliFeedApi.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+
+    // ShellPage bottom-dock Story entry must route through LaunchMode.NEW_INSTANCE pushFreshStoryRoute
+    assert.equal(shellSrc.includes('pushFreshStoryRoute('), true);
+    assert.equal(shellSrc.includes("pushPathByName('story'"), false);
+
+    // StoryPage keeps Swiper.index in sync with active slide, dedups initialItems, handles queue-end load,
+    // AND isolates immutable heroEntrySeedIdx (#381 x #420) so card-pop never mis-fires after swiping away
+    assert.equal(storySrc.includes('this.initialIndex = idx;'), true);
+    assert.equal(storySrc.includes('private heroEntrySeedIdx: number = 0;'), true);
+    assert.equal(storySrc.includes('this.heroEntrySeedIdx'), true);
+    assert.equal(storySrc.includes('storyDeduplicateInitialItems<VideoCardItem>('), true);
+    assert.equal(storySrc.includes('initRes.startIdx'), true);
+    assert.equal(storySrc.includes('initRes.startIndex'), false);
+    assert.equal(storySrc.includes('storyDecideOnCompleted('), true);
+    assert.equal(storySrc.includes('storyShouldDrainDeferredLoadMore('), true);
+    assert.equal(storySrc.includes('nearQueueEnd'), true);
+
+    // EntryAbility synchronously flushes recent-seen on background, hidden, and destroy
+    const flushHits = abilitySrc.split('PrefsStore.flushRecentSeenImmediate()').length - 1;
+    assert.ok(flushHits >= 3, 'EntryAbility must flush recent-seen on willBackground, background/hidden, and destroy');
+
+    // BiliFeedApi uses continuous cursor rule, pure stale fallback, and never sends pull='true'
+    assert.equal(feedApiSrc.includes('storyShouldResetCursorSession('), true);
+    assert.equal(feedApiSrc.includes('storySelectStaleFallback<VideoCardItem>('), true);
+    assert.equal(feedApiSrc.includes("pull === 'true'") || feedApiSrc.includes("pull = 'true'"), false);
+
+    // PlayerPage writes watched timestamp immediately into recentSeenStory/Rcmd
+    assert.equal(playerSrc.includes('PrefsStore.markVideoWatched('), true);
+  });
+});
+
+// ============================================================================
+// Suite 67: Story & Player Not-Interested Feedback, Auto-Next, Home Sync & #397 Divider Guard (#421)
+// ============================================================================
+describe('Suite 67: Story & Player Not-Interested Feedback, Auto-Next, Home Sync & #397 Divider Guard (#421)', () => {
+  const makeCard = (overrides: Record<string, any> = {}): any => ({
+    id: overrides.id ?? 'c_1',
+    bvid: overrides.bvid ?? 'BV1xx411c7mD',
+    aid: overrides.aid ?? 170001,
+    cid: overrides.cid ?? 1001,
+    title: overrides.title ?? 'Test Video',
+    cover: overrides.cover ?? 'https://example.com/c.jpg',
+    ownerName: overrides.ownerName ?? 'AuthorA',
+    ownerMid: overrides.ownerMid ?? 100,
+    ownerFace: overrides.ownerFace ?? '',
+    viewCount: overrides.viewCount ?? 1000,
+    danmakuCount: overrides.danmakuCount ?? 10,
+    likeCount: overrides.likeCount ?? 50,
+    duration: overrides.duration ?? 120,
+    pubdate: overrides.pubdate ?? 1700000000,
+    tname: overrides.tname ?? '科技',
+    badgeText: overrides.badgeText ?? '',
+    isLive: overrides.isLive ?? false,
+    roomId: overrides.roomId ?? 0,
+    progressSec: overrides.progressSec ?? 0,
+    tid: overrides.tid,
+    trackId: overrides.trackId
+  });
+
+  it('guards synthetic Story zone placeholder and maps Bilibili reason IDs accurately', () => {
+    assert.equal(resolveNotInterestedZone('科技', false), '科技');
+    assert.equal(resolveNotInterestedZone('  数码  ', false), '数码');
+    assert.equal(resolveNotInterestedZone('竖屏', false), '');
+    assert.equal(resolveNotInterestedZone('', false), '');
+    assert.equal(resolveNotInterestedZone('游戏', true), '');
+
+    assert.equal(resolveNotInterestedReasonId('content'), 1);
+    assert.equal(resolveNotInterestedReasonId('zone'), 3);
+    assert.equal(resolveNotInterestedReasonId('up'), 4);
+    assert.equal(resolveNotInterestedReasonId('watched'), 13);
+
+    const storyPlaceholder = makeCard({ id: 's1', bvid: 'BV1s1', aid: 101, tname: '竖屏', ownerMid: 10 });
+    const otherStory = makeCard({ id: 's2', bvid: 'BV1s2', aid: 102, tname: '竖屏', ownerMid: 20 });
+    assert.equal(matchesNotInterestedFilter(otherStory, storyPlaceholder, 'zone'), false);
+    assert.equal(matchesNotInterestedFilter(storyPlaceholder, storyPlaceholder, 'zone'), true);
+  });
+
+  it('builds complete Player & Live feedback cards with bvToAv fallback and guards stale param metadata in resolvePlayerMoreFeedbackMeta', () => {
+    const bv = avToBv(456789);
+    const param: any = {
+      bvid: bv,
+      aid: 0,
+      cid: 222,
+      title: 'Param Title',
+      cover: 'https://example.com/p.jpg',
+      ownerName: 'ParamUp',
+      ownerMid: 888,
+      ownerFace: '',
+      duration: 95,
+      tname: '知识',
+      tid: 201,
+      trackId: 'trk_home_123'
+    };
+    const cardFromParam = buildPlayerFeedbackCard({
+      currentBvid: bv,
+      currentAid: 0,
+      currentCid: 222,
+      detail: null,
+      param: param,
+      videoW: 1920,
+      videoH: 1080,
+      durationMs: 95000,
+      currentMs: 12000,
+      likeCount: 66,
+      currentTrackId: ''
+    });
+    assert.ok(cardFromParam !== null);
+    assert.equal(cardFromParam.aid, 456789);
+    assert.equal(cardFromParam.tname, '知识');
+    assert.equal(cardFromParam.tid, 201);
+    assert.equal(cardFromParam.trackId, 'trk_home_123');
+    assert.equal(cardFromParam.ownerMid, 888);
+
+    // Same video falls back to param while detail loads; switched video with null detail must NOT leak stale param metadata
+    const metaSame = resolvePlayerMoreFeedbackMeta(bv, 456789, null, param);
+    assert.equal(metaSame.videoKey, bv);
+    assert.equal(metaSame.title, 'Param Title');
+    assert.equal(metaSame.ownerMid, 888);
+    assert.equal(metaSame.zoneName, '知识');
+
+    const metaSwitched = resolvePlayerMoreFeedbackMeta('BV1OtherVideo99', 999, null, param);
+    assert.equal(metaSwitched.videoKey, 'BV1OtherVideo99');
+    assert.equal(metaSwitched.title, '');
+    assert.equal(metaSwitched.ownerMid, 0);
+    assert.equal(metaSwitched.zoneName, '');
+
+    const liveCard = buildLiveFeedbackCard(998877, 'Live Title', 'https://example.com/l.jpg', 5566, 'AnchorA');
+    assert.ok(liveCard !== null);
+    assert.equal(liveCard.isLive, true);
+    assert.equal(videoFeedbackKeyOf(liveCard), 'live_998877');
+    assert.equal(buildLiveFeedbackCard(0, 'Bad', '', 0, ''), null);
+  });
+
+  it('picks next Player video skipping self, blocked UP, and blocked zone across playlist & related', () => {
+    const cur = makeCard({ id: 'cur', bvid: 'BV1cur', aid: 1, ownerMid: 10, tname: '科技' });
+    const sameUp = makeCard({ id: 'r1', bvid: 'BV1up', aid: 2, ownerMid: 10, tname: '日常' });
+    const sameZone = makeCard({ id: 'r2', bvid: 'BV1zn', aid: 3, ownerMid: 20, tname: '科技' });
+    const good = makeCard({ id: 'r3', bvid: 'BV1ok', aid: 4, ownerMid: 30, tname: '音乐' });
+
+    const upPlan = pickNextPlayerVideoAfterNotInterested(cur, 'up', [], -1, [sameUp, cur, good]);
+    assert.equal(upPlan.source, 'related');
+    assert.equal(upPlan.item?.bvid, 'BV1ok');
+    assert.equal(upPlan.filteredRelated.length, 1);
+
+    const zonePlan = pickNextPlayerVideoAfterNotInterested(cur, 'zone', [], -1, [sameZone, good]);
+    assert.equal(zonePlan.source, 'related');
+    assert.equal(zonePlan.item?.bvid, 'BV1ok');
+
+    const playlist = [cur, sameUp, good];
+    const plPlan = pickNextPlayerVideoAfterNotInterested(cur, 'up', playlist, 0, [sameZone]);
+    assert.equal(plPlan.source, 'playlist');
+    assert.equal(plPlan.nextPlaylistIdx, 2);
+    assert.equal(plPlan.item?.bvid, 'BV1ok');
+
+    const emptyPlan = pickNextPlayerVideoAfterNotInterested(cur, 'up', [], -1, [sameUp]);
+    assert.equal(emptyPlan.source, 'none');
+    assert.equal(emptyPlan.item, null);
+  });
+
+  it('plans Story not-interested future pruning, seed release, and tail loadMore advance safely', () => {
+    const a = makeCard({ id: 'a', bvid: 'BV1a', aid: 11, ownerMid: 100 });
+    const b = makeCard({ id: 'b', bvid: 'BV1b', aid: 12, ownerMid: 200 });
+    const cSameUp = makeCard({ id: 'c', bvid: 'BV1c', aid: 13, ownerMid: 200 });
+    const d = makeCard({ id: 'd', bvid: 'BV1d', aid: 14, ownerMid: 300 });
+
+    // Only indices strictly > currentIndex are removed (descending), never shifting currentIndex
+    const planUp = planStoryNotInterested([a, b, cSameUp, d], 1, 'up', true, 12, 'BV1b');
+    assert.deepEqual(planUp.removeFutureIndicesDesc, [2]);
+    assert.equal(planUp.shouldAdvanceNow, true);
+    assert.equal(planUp.nextIndex, 2);
+    assert.equal(planUp.shouldAwaitLoadMore, false);
+    assert.equal(planUp.shouldClearEntrySeed, true);
+    assert.equal(planUp.remainingAfterCurrent, 1);
+
+    // At tail: pause & await loadMoreFeed
+    const planTail = planStoryNotInterested([a, b, cSameUp], 1, 'up', true, 12, 'BV1b');
+    assert.deepEqual(planTail.removeFutureIndicesDesc, [2]);
+    assert.equal(planTail.shouldAdvanceNow, false);
+    assert.equal(planTail.shouldAwaitLoadMore, true);
+    assert.equal(planTail.nextIndex, -1);
+
+    // autoNext disabled: still prunes future matching items & clears seed, but stays on current slide
+    const planStay = planStoryNotInterested([a, b, cSameUp, d], 1, 'up', false, 12, 'BV1b');
+    assert.deepEqual(planStay.removeFutureIndicesDesc, [2]);
+    assert.equal(planStay.shouldAdvanceNow, false);
+    assert.equal(planStay.shouldAwaitLoadMore, false);
+    assert.equal(planStay.shouldClearEntrySeed, true);
+  });
+
+  it('defaults notInterestedAutoNext to true in playback domain and enforces whole-repo wiring, #397 divider sync & sibling completeness (#421)', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.notInterestedAutoNext, true);
+    assert.equal(classifyPrefsFieldDomain('notInterestedAutoNext'), 'playback');
+    const changed = computeChangedPrefsDomains(def, { ...def, notInterestedAutoNext: false });
+    assert.equal(changed.playback, true);
+    assert.equal(changed.appearance, false);
+    assert.equal(changed.danmaku, false);
+
+    const moreSheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const homeSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/HomeFeedCanvas.ets'), 'utf8');
+    const feedApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliFeedApi.ets'), 'utf8');
+    const videoApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliVideoApi.ets'), 'utf8');
+    const regSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+    const mineNavSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/MineNavHelper.ets'), 'utf8');
+    const morphSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/MorphVideoCard.ets'), 'utf8');
+    const cardViewSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/VideoCardView.ets'), 'utf8');
+    const coverMoreSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/VideoCoverMoreButton.ets'), 'utf8');
+    const previewSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/VideoDetailPreviewHost.ets'), 'utf8');
+
+    assert.equal(moreSheetSrc.includes('player_more_not_interested_btn'), true);
+    assert.equal(moreSheetSrc.includes('live_more_not_interested_btn'), true);
+    assert.equal(moreSheetSrc.includes('VideoNotInterestedPanel'), true);
+    assert.equal(playerSrc.includes('handleCurrentVideoNotInterested('), true);
+    assert.equal(playerSrc.includes('pickNextPlayerVideoAfterNotInterested('), true);
+    assert.equal(playerSrc.includes('resolvePlayerMoreFeedbackMeta('), true);
+    assert.equal(playerSrc.includes('setNotInterestedAutoNextPref('), true);
+    assert.equal(liveSrc.includes('handleCurrentLiveNotInterested('), true);
+    assert.equal(liveSrc.includes('setNotInterestedAutoNextPref('), true);
+    assert.equal(storySrc.includes("id('story_more_btn')"), true);
+    assert.equal(storySrc.includes('StoryMoreSheetView'), true);
+    assert.equal(storySrc.includes('handleStoryNotInterested('), true);
+    assert.equal(storySrc.includes('this.moreSheetOpen'), true);
+    assert.equal(storySrc.includes('setNotInterestedAutoNextPref('), true);
+
+    // #397 x #421: HomeFeedCanvas live pruning recomputes refreshDividerCount alongside HomeRcmdCache
+    assert.equal(homeSrc.includes("@StorageLink('dislikedVideosTick')"), true);
+    assert.equal(homeSrc.includes('pruneExternallyDislikedItems('), true);
+    const pruneStart = homeSrc.indexOf('private pruneExternallyDislikedItems(');
+    const pruneEnd = homeSrc.indexOf('private handleNotInterested(', pruneStart);
+    assert.ok(pruneStart > 0 && pruneEnd > pruneStart);
+    const pruneBlock = homeSrc.slice(pruneStart, pruneEnd);
+    assert.equal(pruneBlock.includes('recomputeDividerCountAfterFilter('), true, 'pruneExternallyDislikedItems must keep #397 refreshDividerCount aligned');
+    assert.equal(pruneBlock.includes('HomeRcmdCache.setSessionItems(remaining, this.refreshDividerCount)'), true);
+
+    // Bilibili V2 zone fallback & synthetic '竖屏' guard across all 4 home card surfaces & MineNavHelper
+    assert.equal(feedApiSrc.includes("tname_v2"), true);
+    assert.equal(videoApiSrc.includes("tname_v2"), true);
+    assert.equal(morphSrc.includes("!== '竖屏'"), true);
+    assert.equal(cardViewSrc.includes("!== '竖屏'"), true);
+    assert.equal(coverMoreSrc.includes("!== '竖屏'"), true);
+    assert.equal(previewSrc.includes("!== '竖屏'"), true);
+    assert.equal(mineNavSrc.includes('trackId: item.trackId'), true);
+    assert.equal(regSrc.includes('sr_player_not_interested_auto_next'), true);
   });
 });

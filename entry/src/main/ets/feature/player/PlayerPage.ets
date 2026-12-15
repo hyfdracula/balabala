@@ -223,6 +223,13 @@ import {
   filterListAfterNotInterested,
   VideoNotInterestedReason
 } from '../home/VideoCardView';
+import { setNotInterestedAutoNextPref } from '../home/VideoCardLayoutHelper';
+import {
+  buildPlayerFeedbackCard,
+  pickNextPlayerVideoAfterNotInterested,
+  PlayerNotInterestedNextPlan,
+  resolvePlayerMoreFeedbackMeta
+} from '../../common/VideoNotInterestedPolicy';
 import {
   ASPECT_MODES,
   aspectLabelOf,
@@ -277,6 +284,8 @@ import {
   computePlayerPanelMetrics,
   FsClockFloatingCornerInsets,
   geoActivePortraitStageHeight,
+  geoBottomDualAreaHeight,
+  geoBottomDualAreaTop,
   geoBottomDualLeftWidth,
   geoBottomDualRightWidth,
   geoEffectiveStageH,
@@ -292,6 +301,7 @@ import {
   geoIsWideSplitViewportForPortrait,
   geoLandscapeFsTopBarSafePad,
   geoPortraitStageHeight,
+  geoResolveBottomDualDragStep,
   geoResolveSplitDragStep,
   geoShouldCollapseSinglePanelDanmakuLabel,
   geoShouldUseCompactDualRightTabs,
@@ -326,7 +336,7 @@ import {
   resolvePlayerControlSlots
 } from './PlayerControlLayout';
 import { PlayerLayoutQuickOverlay } from './PlayerLayoutQuickOverlay';
-import { PlayerSplitResizeHandle } from './PlayerSplitDivider';
+import { PlayerSplitResizeHandle, persistDualSplitRatioPref } from './PlayerSplitDivider';
 import { PlayerPanelDataStore } from './PlayerPanelDataStore';
 import {
   FsStatusItemFlags,
@@ -369,6 +379,7 @@ import {
   playerShouldDisablePanelSwipe,
   playerShouldKeepScreenOn,
   playerShouldRejectPanelSwipeGesture,
+  playerShouldShowDualSplitResizeHandle,
   playerShouldShowSplitResizeHandle,
   playerTabIndexOf
 } from './PlayerWatchRules';
@@ -438,6 +449,8 @@ export struct PlayerPage {
   @StorageLink('danmakuComposeImmersive') danmakuComposeImmersive: boolean = PrefsStore.settings().danmakuComposeImmersive;
   @StorageLink('playerBottomDualColumn') @Watch('onBottomDualColumnChange') playerBottomDualColumn: boolean = PrefsStore.settings().playerBottomDualColumn;
   @StorageLink('playerWideSplitRatio') @Watch('onWideSplitRatioChange') playerWideSplitRatio: number = PrefsStore.settings().playerWideSplitRatio;
+  @StorageLink(StorageKeys.PLAYER_SPLIT_DRAG_RESIZE_ON) @Watch('onSplitDragResizeSettingChange') playerSplitDragResizeOn: boolean = PrefsStore.settings().playerSplitDragResizeOn;
+  @StorageLink(StorageKeys.PLAYER_DUAL_SPLIT_RATIO) @Watch('onDualSplitRatioChange') playerDualSplitRatio: number = PrefsStore.settings().playerDualSplitRatio;
   @StorageLink('centerPlayBtn') centerPlayBtn: boolean = PrefsStore.settings().centerPlayBtn;
   @StorageLink('centerPlayBtnMinimal') centerPlayBtnMinimal: boolean = PrefsStore.settings().centerPlayBtnMinimal;
   @StorageLink('doubleTapSilentPause') doubleTapSilentPause: boolean = PrefsStore.settings().doubleTapSilentPause;
@@ -465,6 +478,7 @@ export struct PlayerPage {
   @StorageLink('playbackRev') @Watch('onPlaybackSettingsRev') playbackRev: number = 0;
   @StorageLink('danmakuRev') @Watch('onDanmakuSettingsRev') danmakuRev: number = 0;
   @StorageLink('filterRev') @Watch('onFilterSettingsRev') filterRev: number = 0;
+  @StorageLink('dislikedVideosTick') dislikedVideosTick: number = 0;
   @StorageLink('appForegroundResumeTick') @Watch('onAppForegroundResume') appForegroundResumeTick: number = 0;
   @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
@@ -516,6 +530,7 @@ export struct PlayerPage {
   @State private stageW: number = 390;
   @State private stageH: number = 220;
   @State private splitDragStageW: number = -1;
+  @State private dualDragLeftW: number = -1;
   @State private portraitSplitRatio: number = 0;
   @State private videoW: number = 16;
   @State private videoH: number = 9;
@@ -759,6 +774,7 @@ export struct PlayerPage {
   @State private playlistItems: VideoCardItem[] = [];
   @State private playlistIdx: number = -1;
   private playedVideoHistory: VideoCardItem[] = [];
+  private currentTrackId: string = '';
 
   // 互动、评论、AI 总结与面板状态
   @State @Watch('onPlayerBottomFabDepsChange') private activeTab: string = 'intro';
@@ -1347,6 +1363,7 @@ export struct PlayerPage {
   }
 
   private onBottomDualColumnChange(): void {
+    if (this.dualDragLeftW > 0) { this.dualDragLeftW = -1; }
     this.syncPanelViewportIfVisible();
     this.syncDualColumnLayoutState();
   }
@@ -1802,6 +1819,7 @@ export struct PlayerPage {
     this.autoRotateReturnComments = cfg.autoRotateReturnComments;
     this.autoSystemPipEnabled = cfg.autoSystemPipOnBackground;
     this.userOverrodeAspectInVideo = false;
+    this.currentTrackId = this.param.trackId !== undefined ? this.param.trackId : '';
     if (this.param.playlist !== undefined && this.param.playlist.length > 0) {
       this.playlistItems = this.param.playlist.slice();
       this.playlistIdx = this.param.playlistIndex !== undefined ? this.param.playlistIndex : 0;
@@ -3918,6 +3936,43 @@ export struct PlayerPage {
     Toast.info('已恢复默认分栏比例');
   }
 
+  private onSplitDragResizeSettingChange(): void {
+    if (this.playerSplitDragResizeOn) {
+      return;
+    }
+    let changed: boolean = false;
+    if (this.splitDragStageW > 0) {
+      this.splitDragStageW = -1;
+      changed = true;
+    }
+    if (this.dualDragLeftW > 0) {
+      this.dualDragLeftW = -1;
+      changed = true;
+    }
+    if (changed && !this.pageDisposed && !this.isFullscreen) {
+      const nextW: number = this.effectiveStageW();
+      if (Math.abs(nextW - this.stageW) >= 1) {
+        this.stageW = nextW;
+      }
+      this.refreshPanelMetrics(false);
+      this.clampVideoPan();
+    }
+  }
+
+  private onDualSplitRatioChange(): void {
+    if (this.dualDragLeftW > 0) { this.dualDragLeftW = -1; }
+  }
+
+  private commitDualSplitResize(finalRatio: number, snappedToDefault: boolean): void {
+    this.dualDragLeftW = -1;
+    this.playerDualSplitRatio = persistDualSplitRatioPref(finalRatio, snappedToDefault, false);
+  }
+
+  private resetDualSplitResizeToDefault(): void {
+    this.dualDragLeftW = -1;
+    this.playerDualSplitRatio = persistDualSplitRatioPref(0, true, true);
+  }
+
   /** 同步计算当前舞台逻辑宽度（直接锚定实时窗口尺寸，避免横竖屏旋转首帧沿用滞后的 onAreaChange 旧值） */
   private effectiveStageW(): number {
     return geoEffectiveStageW(this.layoutVp());
@@ -4089,6 +4144,7 @@ export struct PlayerPage {
       this.splitDragStageW = -1;
       this.refreshPanelMetrics(false);
     }
+    if (this.dualDragLeftW > 0) { this.dualDragLeftW = -1; }
   }
 
   private resolvePanStartPoint(e: GestureEvent, curStageW: number, curStageH: number): number[] {
@@ -4247,11 +4303,25 @@ export struct PlayerPage {
   }
 
   private bottomDualLeftWidth(): number {
-    return geoBottomDualLeftWidth(this.panelMetrics.winW);
+    return geoBottomDualLeftWidth(this.panelMetrics.winW, this.playerDualSplitRatio, this.dualDragLeftW);
   }
 
   private bottomDualRightWidth(): number {
-    return geoBottomDualRightWidth(this.panelMetrics.winW);
+    return geoBottomDualRightWidth(this.panelMetrics.winW, this.playerDualSplitRatio, this.dualDragLeftW);
+  }
+
+  private dualSplitAreaTop(): number {
+    return geoBottomDualAreaTop(this.layoutVp(), this.videoCollapsed);
+  }
+
+  private dualSplitAreaHeight(): number {
+    return geoBottomDualAreaHeight(this.layoutVp(), this.videoCollapsed);
+  }
+
+  private dualSplitHandleTopSafe(): number {
+    return this.isPlayerPanelImmersiveActive()
+      ? this.playerPanelHeaderHeight()
+      : ((this.isCompactPanelHeight() || this.isShortCommentViewport()) ? 40 : 48);
   }
 
   private isCompactDualLeft(): boolean {
@@ -4601,6 +4671,21 @@ export struct PlayerPage {
     return playerShouldShowSplitResizeHandle({
       isFullscreen: this.isFullscreen,
       isWideSplit: this.isWideSplitLayout(),
+      heroActive: this.heroActive,
+      screenLocked: this.screenLocked,
+      windowRotating: this.windowRotating,
+      orientationTransitioning: this.isOrientationTransitioning,
+      subSheetOpen: this.subSheetOpen,
+      dragResizeEnabled: this.playerSplitDragResizeOn
+    });
+  }
+
+  private shouldShowDualSplitResizeHandle(): boolean {
+    return playerShouldShowDualSplitResizeHandle({
+      isFullscreen: this.isFullscreen,
+      isWideSplit: this.isWideSplitLayout(),
+      isBottomDual: this.isBottomDualColumnPanel(),
+      dragResizeEnabled: this.playerSplitDragResizeOn,
       heroActive: this.heroActive,
       screenLocked: this.screenLocked,
       windowRotating: this.windowRotating,
@@ -7834,7 +7919,7 @@ export struct PlayerPage {
   }
 
   private activeUgcSeasonId(): number {
-    if (this.detail === null) {
+    if (this.detail === null || this.detail.seasonEpisodes === undefined || this.detail.seasonEpisodes.length === 0) {
       return 0;
     }
     const sid: number = this.detail.seasonId ?? 0;
@@ -8856,6 +8941,9 @@ export struct PlayerPage {
       });
       AppStorage.setOrCreate('mineAssetsTick', Date.now());
       AppStorage.setOrCreate('mineHistoryTick', Date.now());
+    }
+    if (detail.bvid !== '') {
+      PrefsStore.markVideoWatched(BiliHttp.authIdentityTag(), detail.bvid, !PrefsStore.settings().incognitoMode);
     }
 
     if (adoptingLive) {
@@ -10148,6 +10236,10 @@ export struct PlayerPage {
       AppStorage.setOrCreate('mineAssetsTick', Date.now());
       AppStorage.setOrCreate('mineHistoryTick', Date.now());
     }
+    const watchKey: string = detail.bvid !== '' ? detail.bvid : (detail.aid > 0 ? 'av' + String(detail.aid) : '');
+    if (watchKey !== '') {
+      PrefsStore.markVideoWatched(BiliHttp.authIdentityTag(), watchKey, !PrefsStore.settings().incognitoMode);
+    }
     // 兜底：若次要加载已派发但当时缺少有效 aid/cid，拿到详情真实 aid/cid 后自动补刷评论区与进度条预览快照
     if (detail.bvid === this.currentBvid &&
       this.secondaryDispatchedSessionSeq === this.videoSessionSeq) {
@@ -10164,6 +10256,64 @@ export struct PlayerPage {
         this.ensureDanmakuForMs(Math.max(0, this.currentMs), true);
       }
     }
+  }
+
+  private buildCurrentFeedbackCard(): VideoCardItem | null {
+    return buildPlayerFeedbackCard({
+      currentBvid: this.currentBvid, currentAid: this.currentAid, currentCid: this.currentCid,
+      detail: this.detail, param: this.param, videoW: this.videoW, videoH: this.videoH,
+      durationMs: this.durationMs, currentMs: this.currentMs, likeCount: this.likeCount,
+      currentTrackId: this.currentTrackId
+    });
+  }
+
+  private isCurrentVideoDisliked(): boolean {
+    if (this.dislikedVideosTick < 0) { return false; }
+    const card: VideoCardItem | null = this.buildCurrentFeedbackCard();
+    return card !== null && PrefsStore.isDislikedVideo(card);
+  }
+
+  private handleCurrentVideoNotInterested(reason: VideoNotInterestedReason): void {
+    this.moreSheetOpen = false;
+    this.sleepCustomEditorOpen = false;
+    this.dafeiyuToolboxToggleTick = 0;
+    const card: VideoCardItem | null = this.buildCurrentFeedbackCard();
+    if (card === null) {
+      Toast.info('当前视频信息未就绪，请稍后再试');
+      return;
+    }
+    const msg: string = applyVideoNotInterested(card, reason);
+    const plan: PlayerNotInterestedNextPlan = pickNextPlayerVideoAfterNotInterested(
+      card, reason, this.playlistItems, this.playlistIdx, this.related
+    );
+    this.related = plan.filteredRelated;
+    Haptics.soft();
+    if (PrefsStore.settings().notInterestedAutoNext) {
+      if (plan.source === 'playlist' && plan.item !== null) {
+        this.playlistIdx = plan.nextPlaylistIdx;
+        Toast.ok(msg + '，已切换下一个视频');
+        this.switchToVideo(plan.item, true, false, true);
+        return;
+      }
+      if (plan.source === 'related' && plan.item !== null) {
+        Toast.ok(msg + '，已切换下一个视频');
+        this.switchToVideo(plan.item, true, false, true);
+        return;
+      }
+      if (this.avCtrl !== null) { this.avCtrl.pause(); }
+      if (!this.isFullscreen) {
+        Toast.ok(msg);
+        this.sessionScope.schedulePage('not_interested_exit', 220, () => {
+          if (!this.pageDisposed && !this.popCommitted && !this.isFullscreen) {
+            this.handleBackAction();
+          }
+        });
+      } else {
+        Toast.ok(msg + '，当前暂无下一个推荐');
+      }
+      return;
+    }
+    Toast.ok(msg);
   }
 
   private handleRelatedNotInterested(item: VideoCardItem, reason: VideoNotInterestedReason): void {
@@ -11135,6 +11285,7 @@ export struct PlayerPage {
     this.actionBarSheetOpen = false;
     this.descExpanded = PrefsStore.settings().defaultExpandDesc;
     this.currentEpId = 0;
+    this.currentTrackId = item.trackId !== undefined ? item.trackId : '';
     this.detail = buildStubDetailForCard(item, targetBvid);
     this.likeCount = item.likeCount;
     this.shareCount = 0;
@@ -11478,6 +11629,7 @@ export struct PlayerPage {
     if (this.splitDragStageW > 0) {
       this.splitDragStageW = -1;
     }
+    if (this.dualDragLeftW > 0) { this.dualDragLeftW = -1; }
     this.reconcileFoldOrientation(false);
     this.syncPanelViewportIfVisible();
     this.syncDualColumnLayoutState();
@@ -11800,6 +11952,7 @@ export struct PlayerPage {
     if (this.splitDragStageW > 0) {
       this.splitDragStageW = -1;
     }
+    if (this.dualDragLeftW > 0) { this.dualDragLeftW = -1; }
     const isNowLandscapeMetric: boolean = this.winWidthVp > this.winHeightVp && this.winHeightVp > 0;
     if (isNowLandscapeMetric !== this.lastWinLandscape) {
       this.beginOrientationTransition(320);
@@ -15376,6 +15529,14 @@ export struct PlayerPage {
       coinCount: (this.detail !== null ? this.detail.coinCount : 0) + this.coinCountDelta,
       favoriteCount: this.detail !== null ? this.detail.favoriteCount : 0,
       shareCount: this.shareCount,
+      showNotInterested: this.currentBvid !== '' || this.currentAid > 0,
+      notInterestedMarked: this.isCurrentVideoDisliked(),
+      notInterestedAutoNext: this.playbackRev >= 0 ? PrefsStore.settings().notInterestedAutoNext : true,
+      currentVideoKey: resolvePlayerMoreFeedbackMeta(this.currentBvid, this.currentAid, this.detail, this.param).videoKey,
+      currentVideoTitle: resolvePlayerMoreFeedbackMeta(this.currentBvid, this.currentAid, this.detail, this.param).title,
+      currentOwnerName: resolvePlayerMoreFeedbackMeta(this.currentBvid, this.currentAid, this.detail, this.param).ownerName,
+      currentOwnerMid: resolvePlayerMoreFeedbackMeta(this.currentBvid, this.currentAid, this.detail, this.param).ownerMid,
+      currentZoneName: resolvePlayerMoreFeedbackMeta(this.currentBvid, this.currentAid, this.detail, this.param).zoneName,
       onOpenQualitySheet: () => {
         Haptics.tap();
         this.moreSheetOpen = false;
@@ -15622,6 +15783,12 @@ export struct PlayerPage {
       },
       onApplyCustomSleepTimer: () => {
         this.applyCustomSleepTimer();
+      },
+      onToggleNotInterestedAutoNext: (enabled: boolean) => {
+        setNotInterestedAutoNextPref(enabled);
+      },
+      onSubmitNotInterested: (reason: VideoNotInterestedReason) => {
+        this.handleCurrentVideoNotInterested(reason);
       }
     })
   }
@@ -17043,6 +17210,7 @@ export struct PlayerPage {
       topBarGlassMask: this.topBarGlassMask,
       hidden: this.isPlayerPanelHeaderHidden(),
       dualColumn: this.panelMetrics.bottomDual,
+      dualLeftWidth: this.bottomDualLeftWidth(),
       wideSplit: this.panelMetrics.wideSplit,
       topInset: this.panelMetrics.topInset,
       headerTopPad: this.playerPanelHeaderTopPad(),
@@ -17627,6 +17795,7 @@ export struct PlayerPage {
   @Builder
   playerDualBottomHeader() {
     PlayerDualBottomHeader({
+      dualLeftWidth: this.bottomDualLeftWidth(),
       showRelatedHint: PrefsStore.settings().showRelatedVideos && this.related.length > 0 && !this.isCompactDualLeft(),
       compactDualLeft: this.isCompactDualLeft(),
       compactDualRight: this.isCompactDualRight(),
@@ -17660,7 +17829,8 @@ export struct PlayerPage {
         this.playerIntroTabContent(true)
       }
       .id('player_dual_left_col')
-      .layoutWeight(48)
+      .width(this.bottomDualLeftWidth())
+      .flexShrink(0)
       .height('100%')
 
       Row()
@@ -17746,7 +17916,8 @@ export struct PlayerPage {
         }
       }
       .id('player_dual_right_col')
-      .layoutWeight(52)
+      .layoutWeight(1)
+      .constraintSize({ minWidth: 0 })
       .height('100%')
     }
     .id('player_dual_bottom_body')
@@ -20190,6 +20361,45 @@ export struct PlayerPage {
               this.resetSplitResizeToDefault();
             }
           })
+        } else if (this.shouldShowDualSplitResizeHandle()) {
+          Stack({ alignContent: Alignment.TopStart }) {
+            PlayerSplitResizeHandle({
+              handleId: 'player_dual_split_resize_handle',
+              stageWidth: this.bottomDualLeftWidth(),
+              winWidth: this.panelMetrics.winW,
+              winHeight: this.dualSplitAreaHeight(),
+              topInset: 0,
+              contentTopSafe: this.dualSplitHandleTopSafe(),
+              themeDark: this.themeDark,
+              isDefaultRatio: this.playerDualSplitRatio <= 0,
+              hintText: '按住左右拖动调评论区大小 · 双击重置',
+              a11yText: '双栏评论区大小调节条，按住左右拖动可调整简介与评论区宽度，双击恢复默认比例',
+              resolveDragStep: (startW: number, dx: number, hasLeft: boolean): SplitDragStepResult => {
+                return geoResolveBottomDualDragStep(this.panelMetrics.winW, startW, dx, hasLeft);
+              },
+              onResizeStart: () => {
+                this.fsFloatingPanel = '';
+                this.pickedDanmaku = null;
+              },
+              onResizeUpdate: (nextW: number, _ratio: number, _snapped: boolean) => {
+                this.dualDragLeftW = nextW;
+              },
+              onResizeEnd: (finalRatio: number, snapped: boolean) => {
+                this.commitDualSplitResize(finalRatio, snapped);
+              },
+              onResizeCancel: () => {
+                this.dualDragLeftW = -1;
+              },
+              onResizeReset: () => {
+                this.resetDualSplitResizeToDefault();
+              }
+            })
+          }
+          .width('100%')
+          .height(this.dualSplitAreaHeight())
+          .position({ x: 0, y: this.dualSplitAreaTop() })
+          .clip(true)
+          .hitTestBehavior(HitTestMode.Transparent)
         }
         }
         .width('100%')

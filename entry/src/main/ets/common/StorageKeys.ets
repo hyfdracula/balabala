@@ -107,4 +107,8 @@ export class StorageKeys {
   static readonly DYN_SWIPE_MODE: string = 'dynSwipeMode';
   static readonly PLAYER_ACTION_BAR_KEY: string = 'playerActionBarKey';
   static readonly PLAYER_SUBTITLE_BTN_TAP_MODE: string = 'playerSubtitleBtnTapMode';
+  static readonly PLAYER_SPLIT_DRAG_RESIZE_ON: string = 'playerSplitDragResizeOn';
+  static readonly PLAYER_DUAL_SPLIT_RATIO: string = 'playerDualSplitRatio';
+  static readonly SEASON_FAV_TICK: string = 'seasonFavTick';
+  static readonly SEASON_FAV_LAST_CHANGE: string = 'seasonFavLastChange';
 }

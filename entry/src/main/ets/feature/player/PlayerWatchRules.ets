@@ -76,6 +76,20 @@ export interface SplitResizeHandleVisibleInput {
   windowRotating: boolean;
   orientationTransitioning: boolean;
   subSheetOpen: boolean;
+  /** 设置开关「左右滑动调节评论区大小」；缺省按 true 兼容单测，业务端显式传入 `playerSplitDragResizeOn`。 */
+  dragResizeEnabled?: boolean;
+}
+
+export interface DualSplitResizeHandleVisibleInput {
+  isFullscreen: boolean;
+  isWideSplit: boolean;
+  isBottomDual: boolean;
+  dragResizeEnabled: boolean;
+  heroActive: boolean;
+  screenLocked: boolean;
+  windowRotating: boolean;
+  orientationTransitioning: boolean;
+  subSheetOpen: boolean;
 }
 
 /**
@@ -233,12 +247,33 @@ export function playerShouldBlockInfoPanelHitTest(input: InfoPanelHitTestBlockIn
 
 /**
  * 大屏左右分栏分隔手柄是否应渲染（统一供点播与直播复用）：
+ * - 受设置开关 `dragResizeEnabled` 控制（关闭时回退原有静态 0.5vp 分割线）；
  * - 仅在非全屏宽屏分栏、非转场/非锁屏/非旋转期显示；
  * - 宽屏打开楼中楼侧边抽屉（`subSheetOpen`）时自动让位，避免 28vp 跨缝热区与 `SheetType.SIDE` 左缘重叠冲突。
  */
 export function playerShouldShowSplitResizeHandle(input: SplitResizeHandleVisibleInput): boolean {
+  if (input.dragResizeEnabled === false) {
+    return false;
+  }
   return !input.isFullscreen &&
     input.isWideSplit &&
+    !input.heroActive &&
+    !input.screenLocked &&
+    !input.windowRotating &&
+    !input.orientationTransitioning &&
+    !input.subSheetOpen;
+}
+
+/**
+ * 折叠屏/大屏下方双栏（左简介/右评论）分隔手柄是否应渲染：
+ * - 严格受设置开关 `dragResizeEnabled` 控制（默认关闭保持原有静态分栏）；
+ * - 与左右分栏互斥（`!isWideSplit && isBottomDual`），转场/锁屏/旋转/楼中楼打开期间自动让位。
+ */
+export function playerShouldShowDualSplitResizeHandle(input: DualSplitResizeHandleVisibleInput): boolean {
+  return input.dragResizeEnabled &&
+    !input.isFullscreen &&
+    !input.isWideSplit &&
+    input.isBottomDual &&
     !input.heroActive &&
     !input.screenLocked &&
     !input.windowRotating &&

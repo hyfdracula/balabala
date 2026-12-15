@@ -13,9 +13,13 @@ import {
   asStr
 } from './BiliApiJson';
 import {
+  API_PATH_SEASON_FAV,
+  API_PATH_SEASON_UNFAV,
+  SeasonFavParseResult,
   SeasonSubscribeResult,
   isSeasonSubscribeIdempotentSuccess,
   mapSeasonSubscribeErrorMessage,
+  parseSeasonFavFromRelation,
   sharedSeasonSubscribeCache
 } from './SeasonSubscribeHelper';
 
@@ -195,7 +199,7 @@ export class BiliVideoActionApi {
       return null;
     }
     const hasAttention: boolean = data['attention'] !== undefined && data['attention'] !== null;
-    const hasSeasonFav: boolean = data['season_fav'] !== undefined && data['season_fav'] !== null;
+    const seasonFavParsed: SeasonFavParseResult = parseSeasonFavFromRelation(data);
     return {
       like: data['like'] === true || asNum(data['like']) === 1,
       coin: Math.max(0, Math.floor(asNum(data['coin']))),
@@ -203,8 +207,8 @@ export class BiliVideoActionApi {
       dislike: data['dislike'] === true || asNum(data['dislike']) === 1,
       attention: data['attention'] === true || asNum(data['attention']) === 1,
       hasAttention: hasAttention,
-      seasonFav: data['season_fav'] === true || asNum(data['season_fav']) === 1,
-      hasSeasonFav: hasSeasonFav
+      seasonFav: seasonFavParsed.subscribed,
+      hasSeasonFav: seasonFavParsed.known
     };
   }
 
@@ -568,7 +572,7 @@ export class BiliVideoActionApi {
       'origin': 'https://www.bilibili.com',
       'referer': referer
     };
-    const path: string = subscribe ? '/x/v3/fav/season/fav' : '/x/v3/fav/season/unfav';
+    const path: string = subscribe ? API_PATH_SEASON_FAV : API_PATH_SEASON_UNFAV;
     const res: HttpJsonResult = await BiliHttp.postFormJson(
       BILI_API_BASE + path,
       {
@@ -579,7 +583,7 @@ export class BiliVideoActionApi {
       undefined,
       headers
     );
-    const idempotent: boolean = !res.ok && isSeasonSubscribeIdempotentSuccess(subscribe, res.code);
+    const idempotent: boolean = !res.ok && isSeasonSubscribeIdempotentSuccess(subscribe, res.code, res.message);
     if (res.ok || idempotent) {
       const myMid: number = BiliHttp.cookieMid();
       if (myMid > 0) {

@@ -4,6 +4,8 @@ import { Haptics } from '../../common/Haptics';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
 import { SubtitleTrackMeta } from '../../common/Types';
+import { VideoNotInterestedPanel } from '../../common/VideoNotInterestedPanel';
+import { VideoNotInterestedReason } from '../../common/VideoNotInterestedPolicy';
 import {
   normalizeSdrFullColorMode,
   SDR_FULL_COLOR_MODES,
@@ -114,6 +116,14 @@ export struct PlayerMoreOptionsSheetView {
   @Prop coinCount: number = 0;
   @Prop favoriteCount: number = 0;
   @Prop shareCount: number = 0;
+  @Prop showNotInterested: boolean = false;
+  @Prop notInterestedMarked: boolean = false;
+  @Prop notInterestedAutoNext: boolean = true;
+  @Prop @Watch('onCurrentVideoKeyChange') currentVideoKey: string = '';
+  @Prop currentVideoTitle: string = '';
+  @Prop currentOwnerName: string = '';
+  @Prop currentOwnerMid: number = 0;
+  @Prop currentZoneName: string = '';
 
   onOpenQualitySheet: () => void = () => {};
   onApplySpeed: (sp: number) => void = () => {};
@@ -176,10 +186,17 @@ export struct PlayerMoreOptionsSheetView {
   onAdjustCustomSleepDraft: (delta: number) => void = () => {};
   onSleepCustomInputChange: (val: string) => void = () => {};
   onApplyCustomSleepTimer: () => void = () => {};
+  onToggleNotInterestedAutoNext: (enabled: boolean) => void = () => {};
+  onSubmitNotInterested: (reason: VideoNotInterestedReason) => void = () => {};
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink(StorageKeys.PLAYER_ACTION_BAR_KEY) actionBarKey: string = '';
+  @State private notInterestedOpen: boolean = false;
+
+  private onCurrentVideoKeyChange(): void {
+    this.notInterestedOpen = false;
+  }
 
   private hasEnabledActionBarItems(): boolean {
     const keyGuard: string = this.actionBarKey;
@@ -203,6 +220,30 @@ export struct PlayerMoreOptionsSheetView {
 
   build() {
     Column({ space: 16 }) {
+      if (this.notInterestedOpen && this.showNotInterested) {
+        VideoNotInterestedPanel({
+          idPrefix: this.isLive ? 'live_ni' : 'player_ni',
+          isLive: this.isLive,
+          videoTitle: this.currentVideoTitle,
+          ownerName: this.currentOwnerName,
+          ownerMid: this.currentOwnerMid,
+          zoneName: this.currentZoneName,
+          alreadyMarked: this.notInterestedMarked,
+          autoNextEnabled: this.notInterestedAutoNext,
+          showBackHeader: true,
+          isStoryMode: false,
+          onBack: () => {
+            this.notInterestedOpen = false;
+          },
+          onToggleAutoNext: (enabled: boolean) => {
+            this.onToggleNotInterestedAutoNext(enabled);
+          },
+          onSelectReason: (reason: VideoNotInterestedReason) => {
+            this.notInterestedOpen = false;
+            this.onSubmitNotInterested(reason);
+          }
+        })
+      } else {
       // 0. 画质清晰度与播放倍速快捷区（配合简洁顶栏收纳至「更多」，一键直达分辨率与倍速调节）
       Column({ space: 10 }) {
         Row({ space: 10 }) {
@@ -622,6 +663,18 @@ export struct PlayerMoreOptionsSheetView {
               this.onOpenCoverPreview();
             }
           })
+          if (this.showNotInterested) {
+            PlayerMoreToolTile({
+              sym: $r('sys.symbol.hand_thumbsdown'),
+              label: '不感兴趣',
+              active: this.notInterestedMarked,
+              onTap: () => {
+                Haptics.tap();
+                this.notInterestedOpen = true;
+              }
+            })
+              .id(this.isLive ? 'live_more_not_interested_btn' : 'player_more_not_interested_btn')
+          }
         }.width('100%')
       }.width('100%')
 
@@ -1247,6 +1300,7 @@ export struct PlayerMoreOptionsSheetView {
           .alignItems(VerticalAlign.Center)
         }
       }.width('100%')
+      }
     }
     .width('100%')
     .height('auto')

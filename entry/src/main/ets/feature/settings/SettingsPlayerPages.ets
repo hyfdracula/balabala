@@ -1,4 +1,9 @@
-import { normalizeWideSplitRatio, resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
+import {
+  normalizeDualSplitRatio,
+  normalizeWideSplitRatio,
+  resolvePagePad,
+  resolveReadingMaxWidth
+} from '../../common/Adaptive';
 import { FloatingBarSpec } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import {
@@ -123,6 +128,14 @@ const WIDE_SPLIT_RATIO_OPTS: PickOption[] = [
   { id: '0.63', label: '适中（63% : 37%）', desc: '兼顾较大视频画面与宽裕评论宽度' },
   { id: '0.72', label: '大画面（72% : 28%）', desc: '进一步放大播放舞台，右栏以紧凑模式呈现' },
   { id: '0.75', label: '极致画面（75% : 25%）', desc: '适合超宽屏大画幅观影，右栏保持最小可读宽度' }
+];
+
+const DUAL_SPLIT_RATIO_OPTS: PickOption[] = [
+  { id: '0', label: '默认（48% : 52%）', desc: '左简介与推荐 48%、右评论区 52%，保持原有默认双栏比例' },
+  { id: '0.38', label: '大评论区（38% : 62%）', desc: '大幅拓宽右侧评论区，适合边看视频边深度刷评论' },
+  { id: '0.42', label: '宽评论区（42% : 58%）', desc: '适度加宽评论区，兼顾左侧简介与相关推荐可读性' },
+  { id: '0.52', label: '均衡（52% : 48%）', desc: '简介与评论区接近等宽展示' },
+  { id: '0.58', label: '宽简介区（58% : 42%）', desc: '加宽左侧简介与相关推荐，右侧评论区紧凑展示' }
 ];
 
 const ASPECT_MODE_OPTS: PickOption[] = [
@@ -920,6 +933,29 @@ export struct SettingsPlayerPage {
     return '';
   }
 
+  private dualSplitRatioSummaryText(): string {
+    const r: number = normalizeDualSplitRatio(this.cfg.playerDualSplitRatio);
+    if (r <= 0) {
+      return '默认（48:52）';
+    }
+    const leftPct: number = Math.round(r * 100);
+    return leftPct + '% : ' + (100 - leftPct) + '%';
+  }
+
+  private dualSplitRatioSelectedId(): string {
+    const r: number = normalizeDualSplitRatio(this.cfg.playerDualSplitRatio);
+    if (r <= 0) {
+      return '0';
+    }
+    for (let i = 1; i < DUAL_SPLIT_RATIO_OPTS.length; i++) {
+      const optVal: number = Number(DUAL_SPLIT_RATIO_OPTS[i].id);
+      if (Math.abs(optVal - r) <= 0.005) {
+        return DUAL_SPLIT_RATIO_OPTS[i].id;
+      }
+    }
+    return '';
+  }
+
   private setPanelTabEnabled(tabId: string, enable: boolean): void {
     let syncedAiOn: boolean = false;
     this.save((c: AppSettings) => {
@@ -1085,6 +1121,18 @@ export struct SettingsPlayerPage {
           this.save((c: AppSettings) => { c.playerWideSplitRatio = nextRatio; });
           this.sheetOpen = false;
           Toast.ok(nextRatio <= 0 ? '已恢复对齐官方默认分栏比例' : ('已设为 ' + Math.round(nextRatio * 100) + '% : ' + (100 - Math.round(nextRatio * 100)) + '%'));
+        }
+      })
+    } else if (this.sheetKind === 'dualSplitRatio') {
+      OptionSheetContent({
+        title: '下方双栏评论区比例',
+        options: DUAL_SPLIT_RATIO_OPTS,
+        selectedId: this.dualSplitRatioSelectedId(),
+        onPick: (id: string) => {
+          const nextRatio: number = normalizeDualSplitRatio(Number(id));
+          this.save((c: AppSettings) => { c.playerDualSplitRatio = nextRatio; });
+          this.sheetOpen = false;
+          Toast.ok(nextRatio <= 0 ? '已恢复默认双栏比例（48% : 52%）' : ('已设为 ' + Math.round(nextRatio * 100) + '% : ' + (100 - Math.round(nextRatio * 100)) + '%'));
         }
       })
     } else if (this.sheetKind === 'defaultTab') {
@@ -2649,6 +2697,17 @@ export struct SettingsPlayerPage {
                 cardDelay: this.cardDelayOf('c_behavior', 40),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoPlayNext = v; }); }
               })
+              SettingsDivider()
+              SettingsToggleRow({
+                icon: $r('sys.symbol.hand_thumbsdown'),
+                title: '标记不感兴趣后立即切下一个',
+                subtitle: '在播放页与 Story 标记不感兴趣后自动切至下一条推荐；关闭则仅记录反馈并留在当前视频',
+                isOn: this.cfg.notInterestedAutoNext,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_behavior', 40),
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.notInterestedAutoNext = v; }); }
+              })
+                .id('settings_not_interested_auto_next_toggle')
               if (!this.simpleSettingsMode) {
                 SettingsDivider()
                 SettingsToggleRow({
@@ -3129,10 +3188,24 @@ export struct SettingsPlayerPage {
                   }
                 })
                 SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.slider_horizontal_2'),
+                  title: '左右滑动调节评论区大小',
+                  subtitle: '开启后在左右分栏与下方双栏交界处显示拖拽手柄，按住左右滑动实时调节评论区宽度，双击恢复默认（默认关闭，保持原有静态分栏）',
+                  isOn: this.cfg.playerSplitDragResizeOn,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_panel', 400),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.playerSplitDragResizeOn = v; });
+                    Toast.ok(v ? '已开启左右滑动调节评论区大小' : '已关闭拖拽调节手柄，恢复静态分栏');
+                  }
+                })
+                  .id('settings_split_drag_resize_toggle')
+                SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.rectangle_split_2x1'),
                   title: '大屏分栏视频区比例',
-                  subtitle: '三折叠展开态与平板左右分栏时视频与评论区宽度占比（播放页也可直接按住分栏手柄左右拖动，双击重置）',
+                  subtitle: '三折叠展开态与平板左右分栏时视频与评论区宽度占比（开启上方拖拽开关后，也可在播放页直接左右拖动调节）',
                   valueText: this.wideSplitRatioSummaryText(),
                   showArrow: false,
                   entered: this.entered,
@@ -3140,6 +3213,18 @@ export struct SettingsPlayerPage {
                   onTap: () => { this.openSheet('wideSplitRatio'); }
                 })
                   .id('settings_wide_split_ratio_row')
+                SettingsDivider()
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.uiwindow_split_1x2'),
+                  title: '下方双栏评论区比例',
+                  subtitle: '折叠屏 / 宽视口下方双栏时左简介与右评论宽度占比（开启上方拖拽开关后，也可在播放页直接左右拖动调节）',
+                  valueText: this.dualSplitRatioSummaryText(),
+                  showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_panel', 400),
+                  onTap: () => { this.openSheet('dualSplitRatio'); }
+                })
+                  .id('settings_dual_split_ratio_row')
                 SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.sun_max'),

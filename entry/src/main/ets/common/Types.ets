@@ -46,6 +46,9 @@ export interface PlayerRouteParam {
   routeToken?: number;
   forcePlayerPage?: boolean;
   fromInAppPip?: boolean;
+  tname?: string;
+  tid?: number;
+  trackId?: string;
 }
 
 export interface StoryRouteParam {
@@ -84,6 +87,9 @@ export interface FavDetailRouteParam {
   cover: string;
   mediaCount: number;
   readOnly?: boolean;
+  collectionType?: number;
+  upperMid?: number;
+  upperName?: string;
 }
 
 export interface OfflineHubRouteParam {
@@ -411,6 +417,7 @@ export interface VideoDetailModel {
   duration: number;
   pubdate: number;
   tname: string;
+  tid?: number;
   ownerMid: number;
   ownerName: string;
   ownerFace: string;

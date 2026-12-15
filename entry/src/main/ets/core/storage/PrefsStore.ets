@@ -21,7 +21,7 @@ import {
   normalizeFontScale,
   normalizeUiScale
 } from '../../common/DisplayScale';
-import { normalizeWideSplitRatio } from '../../common/Adaptive';
+import { normalizeDualSplitRatio, normalizeWideSplitRatio } from '../../common/Adaptive';
 import { normalizeAiSummaryItem } from '../api/AiSummaryParser';
 import {
   PlayerControlLayoutConfig,
@@ -105,6 +105,7 @@ import {
 } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, MOTION_CLASSIC, MOTION_VIVID, Motion } from '../../common/Motion';
 import { StorageKeys } from '../../common/StorageKeys';
+import { storyNormalizeVideoKey } from '../../feature/story/StoryFeedRules';
 import { THEME_AUTO } from '../../common/Theme';
 import {
   DEFAULT_SPONSOR_SERVER,
@@ -287,10 +288,12 @@ interface RecentSeenPayload {
 }
 
 const RECENT_FEED_SEEN_KEY: string = 'recent_feed_seen_v1';
-const MAX_RECENT_SEEN_STORY: number = 1200;
-const MAX_RECENT_SEEN_RCMD: number = 600;
-const RECENT_SEEN_STORY_TTL_SEC: number = 72 * 60 * 60;
-const RECENT_SEEN_RCMD_TTL_SEC: number = 12 * 60 * 60;
+const RECENT_FEED_SEEN_PREFIX: string = 'recent_feed_seen_v2_';
+const RECENT_FEED_SEEN_IDS_KEY: string = 'recent_feed_seen_v2_ids';
+const MAX_RECENT_SEEN_STORY: number = 2000;
+const MAX_RECENT_SEEN_RCMD: number = 800;
+const RECENT_SEEN_STORY_TTL_SEC: number = 7 * 24 * 60 * 60;
+const RECENT_SEEN_RCMD_TTL_SEC: number = 24 * 60 * 60;
 
 export interface HomeFilterProfile {
   id: string;
@@ -435,6 +438,8 @@ export interface AppSettings extends DockCustomSnapshot {
   autoRotateLargeScreenFullscreen: boolean; // 平板/折叠屏展开态也支持横置旋转自动全屏（关闭保留现有左右分栏效果）
   playerBottomDualColumn: boolean; // 折叠屏/大屏展开态视频下方启用双栏排版：左简介与推荐、右评论区（默认关闭）
   playerWideSplitRatio: number; // 三折叠/平板横屏左右分栏时左侧视频区宽度占比（0=自动对齐官方 67.5%，否则 [0.48, 0.78]）
+  playerSplitDragResizeOn: boolean; // 左右分栏与下方双栏交界处显示可拖拽分割手柄，按住左右滑动实时调节评论区大小（默认关闭，保持原有静态分栏）
+  playerDualSplitRatio: number; // 折叠屏/大屏下方双栏左侧简介区宽度占比（0=默认 48%:52%，否则 [0.34, 0.64]）
   autoRotateReturnComments: boolean; // 旋转竖置退出全屏时自动切换至评论区（关闭保留原详情页签）
   autoSystemPipOnBackground: boolean; // 视频播放时退至后台自动触发系统画中画浮窗
   autoFullscreenOnEnter: boolean; // 进入视频页自动全屏
@@ -460,6 +465,7 @@ export interface AppSettings extends DockCustomSnapshot {
   landscapeAspectRatio: string; // 横屏视频默认画面比例：'fit' | 'fill' | 'stretch' | '16:9' | '4:3' | '1:1'
   portraitAspectRatio: string; // 竖屏视频默认画面比例：'fit' | 'fill' | 'stretch' | '16:9' | '4:3' | '1:1'
   autoPlayNext: boolean;
+  notInterestedAutoNext: boolean; // 在播放页 / Story / 直播间标记「不感兴趣」后立即切换下一条（直播间立即退出），默认开启
   autoPip: boolean;
   reduceMotion: boolean;
   appContinueOn: boolean;
@@ -795,6 +801,8 @@ export function defaultAppSettings(): AppSettings {
     autoRotateLargeScreenFullscreen: false,
     playerBottomDualColumn: false,
     playerWideSplitRatio: 0,
+    playerSplitDragResizeOn: false,
+    playerDualSplitRatio: 0,
     autoRotateReturnComments: false,
     autoSystemPipOnBackground: false,
     autoFullscreenOnEnter: false,
@@ -820,6 +828,7 @@ export function defaultAppSettings(): AppSettings {
     landscapeAspectRatio: 'fit',
     portraitAspectRatio: 'fit',
     autoPlayNext: true,
+    notInterestedAutoNext: true,
     autoPip: false,
     reduceMotion: false,
     appContinueOn: true,
@@ -1476,6 +1485,8 @@ export class PrefsStore {
         );
         out.playerBottomDualColumn = mergeBool('playerBottomDualColumn', def.playerBottomDualColumn);
         out.playerWideSplitRatio = normalizeWideSplitRatio(mergeNum('playerWideSplitRatio', def.playerWideSplitRatio));
+        out.playerSplitDragResizeOn = mergeBool('playerSplitDragResizeOn', def.playerSplitDragResizeOn);
+        out.playerDualSplitRatio = normalizeDualSplitRatio(mergeNum('playerDualSplitRatio', def.playerDualSplitRatio));
         out.autoRotateReturnComments = mergeBool('autoRotateReturnComments', def.autoRotateReturnComments);
         out.autoSystemPipOnBackground = mergeBool('autoSystemPipOnBackground', def.autoSystemPipOnBackground);
         out.autoFullscreenOnEnter = mergeBool('autoFullscreenOnEnter', def.autoFullscreenOnEnter);
@@ -1511,6 +1522,7 @@ export class PrefsStore {
         out.landscapeAspectRatio = validAspect(mergeStr('landscapeAspectRatio', legacyAspect), legacyAspect);
         out.portraitAspectRatio = validAspect(mergeStr('portraitAspectRatio', legacyAspect), legacyAspect);
         out.autoPlayNext = mergeBool('autoPlayNext', def.autoPlayNext);
+        out.notInterestedAutoNext = mergeBool('notInterestedAutoNext', def.notInterestedAutoNext);
         out.autoPip = mergeBool('autoPip', def.autoPip);
         out.appContinueOn = mergeBool('appContinueOn', def.appContinueOn);
 
@@ -2255,6 +2267,7 @@ export class PrefsStore {
     next.playerActionBar = normalizePlayerActionBarConfig(next.playerActionBar);
     next.accountBlockSyncMode = normalizeAccountBlockSyncMode(next.accountBlockSyncMode);
     next.playerWideSplitRatio = normalizeWideSplitRatio(next.playerWideSplitRatio);
+    next.playerDualSplitRatio = normalizeDualSplitRatio(next.playerDualSplitRatio);
     next.subtitleFontSize = Math.max(11, Math.min(30, Math.round(next.subtitleFontSize)));
     next.secondarySubFontSize = Math.max(10, Math.min(24, Math.round(next.secondarySubFontSize)));
     next.secondarySubOpacity = Math.max(0.3, Math.min(1.0, next.secondarySubOpacity));
@@ -2416,6 +2429,8 @@ export class PrefsStore {
     AppStorage.setOrCreate('danmakuComposeImmersive', cfg.danmakuComposeImmersive);
     AppStorage.setOrCreate('playerBottomDualColumn', cfg.playerBottomDualColumn);
     AppStorage.setOrCreate('playerWideSplitRatio', normalizeWideSplitRatio(cfg.playerWideSplitRatio));
+    AppStorage.setOrCreate(StorageKeys.PLAYER_SPLIT_DRAG_RESIZE_ON, cfg.playerSplitDragResizeOn);
+    AppStorage.setOrCreate(StorageKeys.PLAYER_DUAL_SPLIT_RATIO, normalizeDualSplitRatio(cfg.playerDualSplitRatio));
     AppStorage.setOrCreate('centerPlayBtn', cfg.centerPlayBtn);
     AppStorage.setOrCreate('centerPlayBtnMinimal', cfg.centerPlayBtnMinimal);
     AppStorage.setOrCreate('doubleTapSilentPause', cfg.doubleTapSilentPause);
@@ -3029,76 +3044,154 @@ export class PrefsStore {
     return mutated;
   }
 
-  private static ensureRecentSeenLoaded(identity: string): void {
-    const normId: string = PrefsStore.settings().guestRcmdMode ? 'guest' : identity.trim();
-    if (!PrefsStore.recentSeenLoaded) {
-      PrefsStore.recentSeenLoaded = true;
-      PrefsStore.recentSeenStory.clear();
-      PrefsStore.recentSeenRcmd.clear();
-      const raw: string = PrefsStore.getStr(RECENT_FEED_SEEN_KEY, '');
-      if (raw !== '') {
-        try {
-          const parsed = JSON.parse(raw) as RecentSeenPayload;
-          if (parsed !== null && typeof parsed === 'object') {
-            const savedId: string = typeof parsed.id === 'string' ? parsed.id.trim() : '';
-            PrefsStore.recentSeenIdentity = savedId;
-            const nowSec: number = Math.floor(Date.now() / 1000);
-            if (Array.isArray(parsed.story)) {
-              for (let i = 0; i < parsed.story.length; i++) {
-                const e: RecentSeenEntry = parsed.story[i];
-                if (e !== null && typeof e === 'object' && typeof e.k === 'string' && e.k.trim() !== '' &&
-                  typeof e.t === 'number' && Number.isFinite(e.t)) {
-                  PrefsStore.recentSeenStory.set(e.k.trim(), Math.floor(e.t));
-                }
-              }
+  private static recentSeenStorageKey(identity: string): string {
+    const clean: string = identity.trim().replace(/[^A-Za-z0-9_]/g, '_');
+    return RECENT_FEED_SEEN_PREFIX + (clean !== '' ? clean : 'guest');
+  }
+
+  private static isSameAccountMidUpgrade(idA: string, idB: string): boolean {
+    return (idA.startsWith('s_') && idB.startsWith('u_')) ||
+      (idA.startsWith('u_') && idB.startsWith('s_'));
+  }
+
+  private static parseRecentSeenIntoMaps(raw: string, expectedId: string, mergeExisting: boolean = false): boolean {
+    if (raw === '') {
+      return false;
+    }
+    try {
+      const parsed = JSON.parse(raw) as RecentSeenPayload;
+      if (parsed === null || typeof parsed !== 'object') {
+        return false;
+      }
+      const savedId: string = typeof parsed.id === 'string' ? parsed.id.trim() : '';
+      if (expectedId !== '' && savedId !== '' && savedId !== expectedId &&
+        !PrefsStore.isSameAccountMidUpgrade(savedId, expectedId)) {
+        return false;
+      }
+      const nowSec: number = Math.floor(Date.now() / 1000);
+      if (Array.isArray(parsed.story)) {
+        for (let i = 0; i < parsed.story.length; i++) {
+          const e: RecentSeenEntry = parsed.story[i];
+          if (e !== null && typeof e === 'object' && typeof e.k === 'string' &&
+            typeof e.t === 'number' && Number.isFinite(e.t)) {
+            const nk: string = storyNormalizeVideoKey(e.k);
+            if (nk !== '') {
+              const prevTs: number = PrefsStore.recentSeenStory.get(nk) ?? 0;
+              PrefsStore.recentSeenStory.set(nk, Math.max(prevTs, Math.floor(e.t)));
             }
-            if (Array.isArray(parsed.rcmd)) {
-              for (let i = 0; i < parsed.rcmd.length; i++) {
-                const e: RecentSeenEntry = parsed.rcmd[i];
-                if (e !== null && typeof e === 'object' && typeof e.k === 'string' && e.k.trim() !== '' &&
-                  typeof e.t === 'number' && Number.isFinite(e.t)) {
-                  PrefsStore.recentSeenRcmd.set(e.k.trim(), Math.floor(e.t));
-                }
-              }
-            }
-            PrefsStore.pruneRecentSeenMap(PrefsStore.recentSeenStory, RECENT_SEEN_STORY_TTL_SEC, MAX_RECENT_SEEN_STORY, nowSec);
-            PrefsStore.pruneRecentSeenMap(PrefsStore.recentSeenRcmd, RECENT_SEEN_RCMD_TTL_SEC, MAX_RECENT_SEEN_RCMD, nowSec);
           }
-        } catch (_e) {
-          PrefsStore.recentSeenStory.clear();
-          PrefsStore.recentSeenRcmd.clear();
         }
       }
-    }
-    if (normId !== '') {
-      if (PrefsStore.recentSeenIdentity !== '' && PrefsStore.recentSeenIdentity !== normId) {
-        const isSameAccountMidUpgrade: boolean =
-          (PrefsStore.recentSeenIdentity.startsWith('s_') && normId.startsWith('u_')) ||
-          (PrefsStore.recentSeenIdentity.startsWith('u_') && normId.startsWith('s_'));
-        if (isSameAccountMidUpgrade) {
-          // 登录态补齐 DedeUserID（s_xxx -> u_mid）属同一账号身份升级，保留已看去重记录避免误清
-          if (normId.startsWith('u_')) {
-            PrefsStore.recentSeenIdentity = normId;
-            PrefsStore.recentSeenDirty = true;
-            PrefsStore.schedulePersistRecentSeen();
+      if (Array.isArray(parsed.rcmd)) {
+        for (let i = 0; i < parsed.rcmd.length; i++) {
+          const e: RecentSeenEntry = parsed.rcmd[i];
+          if (e !== null && typeof e === 'object' && typeof e.k === 'string' &&
+            typeof e.t === 'number' && Number.isFinite(e.t)) {
+            const nk: string = storyNormalizeVideoKey(e.k);
+            if (nk !== '') {
+              const prevTs: number = PrefsStore.recentSeenRcmd.get(nk) ?? 0;
+              PrefsStore.recentSeenRcmd.set(nk, Math.max(prevTs, Math.floor(e.t)));
+            }
           }
-        } else {
-          PrefsStore.recentSeenStory.clear();
-          PrefsStore.recentSeenRcmd.clear();
-          PrefsStore.recentSeenIdentity = normId;
-          PrefsStore.recentSeenDirty = true;
-          PrefsStore.schedulePersistRecentSeen();
         }
-      } else if (PrefsStore.recentSeenIdentity === '') {
+      }
+      PrefsStore.pruneRecentSeenMap(PrefsStore.recentSeenStory, RECENT_SEEN_STORY_TTL_SEC, MAX_RECENT_SEEN_STORY, nowSec);
+      PrefsStore.pruneRecentSeenMap(PrefsStore.recentSeenRcmd, RECENT_SEEN_RCMD_TTL_SEC, MAX_RECENT_SEEN_RCMD, nowSec);
+      return true;
+    } catch (_e) {
+      if (!mergeExisting) {
+        PrefsStore.recentSeenStory.clear();
+        PrefsStore.recentSeenRcmd.clear();
+      }
+      return false;
+    }
+  }
+
+  private static loadRecentSeenBucketFromDisk(normId: string): void {
+    PrefsStore.recentSeenLoaded = true;
+    PrefsStore.recentSeenIdentity = normId;
+    PrefsStore.recentSeenDirty = false;
+    PrefsStore.recentSeenStory.clear();
+    PrefsStore.recentSeenRcmd.clear();
+    const scopedRaw: string = PrefsStore.getStr(PrefsStore.recentSeenStorageKey(normId), '');
+    if (scopedRaw !== '' && PrefsStore.parseRecentSeenIntoMaps(scopedRaw, normId)) {
+      return;
+    }
+    const legacyRaw: string = PrefsStore.getStr(RECENT_FEED_SEEN_KEY, '');
+    if (legacyRaw !== '' && PrefsStore.parseRecentSeenIntoMaps(legacyRaw, normId)) {
+      // 平滑迁移旧版单桶去重表至按身份隔离的独立键，避免切游客/切号互相抹除
+      PrefsStore.recentSeenDirty = true;
+      PrefsStore.schedulePersistRecentSeen();
+    }
+  }
+
+  private static ensureRecentSeenLoaded(identity: string): void {
+    const rawId: string = identity.trim();
+    const normId: string = PrefsStore.settings().guestRcmdMode ? 'guest' : (rawId !== '' ? rawId : 'guest');
+    if (!PrefsStore.recentSeenLoaded) {
+      PrefsStore.loadRecentSeenBucketFromDisk(normId);
+      return;
+    }
+    if (PrefsStore.recentSeenIdentity === normId) {
+      return;
+    }
+    if (PrefsStore.recentSeenIdentity !== '' &&
+      PrefsStore.isSameAccountMidUpgrade(PrefsStore.recentSeenIdentity, normId)) {
+      // 登录态补齐 DedeUserID（s_xxx -> u_mid）属同一账号身份升级，合并磁盘中既有 u_mid 桶避免覆盖既有 7 天去重记录
+      if (normId.startsWith('u_')) {
+        const existingScoped: string = PrefsStore.getStr(PrefsStore.recentSeenStorageKey(normId), '');
+        if (existingScoped !== '') {
+          PrefsStore.parseRecentSeenIntoMaps(existingScoped, normId, true);
+        }
         PrefsStore.recentSeenIdentity = normId;
+        PrefsStore.recentSeenDirty = true;
+        PrefsStore.schedulePersistRecentSeen();
+      }
+      return;
+    }
+    // 切换账号或开关游客推荐模式前，先落盘保存上一个身份的已看去重表，再切换加载新身份独立桶，绝不跨身份互清
+    if (PrefsStore.recentSeenDirty && PrefsStore.recentSeenIdentity !== '') {
+      PrefsStore.writeRecentSeenToDisk(false);
+    }
+    PrefsStore.loadRecentSeenBucketFromDisk(normId);
+  }
+
+  private static rememberRecentSeenIdentityOnDisk(identity: string): void {
+    if (PrefsStore.pref === null || identity === '') {
+      return;
+    }
+    const raw: string = PrefsStore.getStr(RECENT_FEED_SEEN_IDS_KEY, '');
+    const ids: string[] = [];
+    if (raw !== '') {
+      try {
+        const parsed = JSON.parse(raw) as string[];
+        if (Array.isArray(parsed)) {
+          for (let i = 0; i < parsed.length; i++) {
+            if (typeof parsed[i] === 'string' && parsed[i] !== '' && ids.indexOf(parsed[i]) < 0) {
+              ids.push(parsed[i]);
+            }
+          }
+        }
+      } catch (_e) {
+      }
+    }
+    if (ids.indexOf(identity) < 0) {
+      ids.push(identity);
+      if (ids.length > 16) {
+        ids.splice(0, ids.length - 16);
+      }
+      try {
+        PrefsStore.pref.putSync(RECENT_FEED_SEEN_IDS_KEY, JSON.stringify(ids));
+      } catch (_e) {
       }
     }
   }
 
-  private static writeRecentSeenToDisk(): void {
+  private static writeRecentSeenToDisk(syncFlush: boolean = false): void {
     if (PrefsStore.pref === null || !PrefsStore.recentSeenLoaded) {
       return;
     }
+    const bucketId: string = PrefsStore.recentSeenIdentity !== '' ? PrefsStore.recentSeenIdentity : 'guest';
     PrefsStore.recentSeenDirty = false;
     const storyArr: RecentSeenEntry[] = [];
     PrefsStore.recentSeenStory.forEach((ts: number, k: string) => {
@@ -3109,13 +3202,18 @@ export class PrefsStore {
       rcmdArr.push({ k: k, t: ts });
     });
     const payload: RecentSeenPayload = {
-      id: PrefsStore.recentSeenIdentity,
+      id: bucketId,
       story: storyArr,
       rcmd: rcmdArr
     };
     try {
-      PrefsStore.pref.putSync(RECENT_FEED_SEEN_KEY, JSON.stringify(payload));
-      void PrefsStore.pref.flush();
+      PrefsStore.pref.putSync(PrefsStore.recentSeenStorageKey(bucketId), JSON.stringify(payload));
+      PrefsStore.rememberRecentSeenIdentityOnDisk(bucketId);
+      if (syncFlush) {
+        PrefsStore.flushPrefSync();
+      } else {
+        void PrefsStore.pref.flush();
+      }
     } catch (_e) {
     }
   }
@@ -3130,18 +3228,18 @@ export class PrefsStore {
     }
     PrefsStore.recentSeenFlushTimer = setTimeout(() => {
       PrefsStore.recentSeenFlushTimer = -1;
-      PrefsStore.writeRecentSeenToDisk();
+      PrefsStore.writeRecentSeenToDisk(false);
     }, 800);
   }
 
-  /** 离开 Story 页或退后台时立即把待落盘的近期曝光去重表写入磁盘，避免快速退页丢失最后几条记录 */
+  /** 离开 Story 页、退后台或进程销毁前立即同步落盘，杜绝异步 flush 未完成导致重进重复播放 */
   static flushRecentSeenImmediate(): void {
     if (PrefsStore.recentSeenFlushTimer >= 0) {
       clearTimeout(PrefsStore.recentSeenFlushTimer);
       PrefsStore.recentSeenFlushTimer = -1;
     }
     if (PrefsStore.recentSeenDirty) {
-      PrefsStore.writeRecentSeenToDisk();
+      PrefsStore.writeRecentSeenToDisk(true);
     }
   }
 
@@ -3162,7 +3260,7 @@ export class PrefsStore {
 
   /** 读取单条视频在指定推荐流中的最近曝光时间戳（秒，未命中返回 0） */
   static getRecentSeenTimestamp(scope: RecentFeedScope, identity: string, key: string): number {
-    const clean: string = key.trim();
+    const clean: string = storyNormalizeVideoKey(key);
     if (clean === '') {
       return 0;
     }
@@ -3173,7 +3271,7 @@ export class PrefsStore {
 
   /** 读取单条视频在 Story 与首页推荐去重表中的最近曝光时间戳（取较新值，供跨流冷却判断） */
   static getCombinedSeenTimestamp(identity: string, key: string): number {
-    const clean: string = key.trim();
+    const clean: string = storyNormalizeVideoKey(key);
     if (clean === '') {
       return 0;
     }
@@ -3183,7 +3281,7 @@ export class PrefsStore {
     return Math.max(storyTs, rcmdTs);
   }
 
-  /** 记录已曝光或已消费的推荐视频键（按账号隔离、自动 TTL 淘汰与异步节流落盘） */
+  /** 记录已曝光或已消费的推荐视频键（按账号隔离、规范化 BV 键、自动 TTL 淘汰与异步节流/退页同步落盘） */
   static markRecentSeen(
     scope: RecentFeedScope,
     identity: string,
@@ -3200,7 +3298,7 @@ export class PrefsStore {
     const maxSize: number = scope === 'story' ? MAX_RECENT_SEEN_STORY : MAX_RECENT_SEEN_RCMD;
     let changed: boolean = false;
     for (let i = 0; i < keys.length; i++) {
-      const clean: string = keys[i].trim();
+      const clean: string = storyNormalizeVideoKey(keys[i]);
       if (clean === '') {
         continue;
       }
@@ -3220,7 +3318,7 @@ export class PrefsStore {
 
   /** 记录已播放视频：同时写入 Story 与首页推荐去重表，避免刚看完的视频立刻重复推送 */
   static markVideoWatched(identity: string, key: string, persist: boolean = true): void {
-    const clean: string = key.trim();
+    const clean: string = storyNormalizeVideoKey(key);
     if (clean === '') {
       return;
     }
@@ -3234,6 +3332,7 @@ export class PrefsStore {
       clearTimeout(PrefsStore.recentSeenFlushTimer);
       PrefsStore.recentSeenFlushTimer = -1;
     }
+    const prevId: string = PrefsStore.recentSeenIdentity;
     PrefsStore.recentSeenLoaded = true;
     PrefsStore.recentSeenDirty = false;
     PrefsStore.recentSeenStory.clear();
@@ -3241,7 +3340,26 @@ export class PrefsStore {
     if (PrefsStore.pref !== null) {
       try {
         PrefsStore.pref.putSync(RECENT_FEED_SEEN_KEY, '');
-        void PrefsStore.pref.flush();
+        if (prevId !== '') {
+          PrefsStore.pref.putSync(PrefsStore.recentSeenStorageKey(prevId), '');
+        }
+        PrefsStore.pref.putSync(PrefsStore.recentSeenStorageKey('guest'), '');
+        const rawIds: string = PrefsStore.getStr(RECENT_FEED_SEEN_IDS_KEY, '');
+        if (rawIds !== '') {
+          try {
+            const ids = JSON.parse(rawIds) as string[];
+            if (Array.isArray(ids)) {
+              for (let i = 0; i < ids.length; i++) {
+                if (typeof ids[i] === 'string' && ids[i] !== '') {
+                  PrefsStore.pref.putSync(PrefsStore.recentSeenStorageKey(ids[i]), '');
+                }
+              }
+            }
+          } catch (_pe) {
+          }
+        }
+        PrefsStore.pref.putSync(RECENT_FEED_SEEN_IDS_KEY, '[]');
+        PrefsStore.flushPrefSync();
       } catch (_e) {
       }
     }

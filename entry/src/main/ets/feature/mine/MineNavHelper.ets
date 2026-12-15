@@ -42,7 +42,10 @@ export function pushVideoFromCard(stack: NavPathStack, item: VideoCardItem, play
     videoWidth: item.width,
     videoHeight: item.height,
     argueMsg: item.argueMsg,
-    argueLink: item.argueLink
+    argueLink: item.argueLink,
+    tname: item.tname !== '' ? item.tname : undefined,
+    tid: item.tid !== undefined && item.tid > 0 ? item.tid : undefined,
+    trackId: item.trackId !== undefined && item.trackId !== '' ? item.trackId : undefined
   };
   pushFreshPlayerRoute(stack, p);
 }

@@ -200,6 +200,7 @@ export struct HomeFeedCanvas {
   @StorageLink('storyAutoVertical') storyAutoVertical: boolean = true;
   @StorageLink('storyAutoAllVideos') storyAutoAllVideos: boolean = false;
   @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
+  @StorageLink('dislikedVideosTick') @Watch('onDislikedVideosTick') dislikedVideosTick: number = 0;
   @StorageLink(StorageKeys.FOLLOW_UP_REV) followUpRev: number = 0;
   @StorageLink(StorageKeys.GUEST_RCMD_MODE) guestRcmdMode: boolean = false;
   @StorageLink('showRcmdReason') showRcmdReason: boolean = true;
@@ -253,6 +254,7 @@ export struct HomeFeedCanvas {
   private pendingResizeAnchorIdx: number = 0;
   private pendingResizeDeltaInside: number = 0;
   private pendingViewportSync: boolean = false;
+  private pendingDislikedPrune: boolean = false;
   private lastReportedScrolled: boolean = false;
   private lastScrollActiveFlag: boolean = false;
   private cachedProbeKey: string = '';
@@ -320,6 +322,10 @@ export struct HomeFeedCanvas {
       setShellTabScrolled('0:' + this.tabId, isSc);
       if (this.pendingViewportSync || this.feedWinWidthVp !== this.upstreamWinWidthVp || this.feedWidthVp !== this.upstreamFeedWidthVp) {
         this.syncViewportFromUpstream();
+      }
+      if (this.pendingDislikedPrune) {
+        this.pendingDislikedPrune = false;
+        this.pruneExternallyDislikedItems();
       }
       this.ensureLoaded(false);
     } else if (this.lastScrollActiveFlag) {
@@ -1755,7 +1761,10 @@ export struct HomeFeedCanvas {
       roomId: item.roomId,
       videoWidth: item.width,
       videoHeight: item.height,
-      isChargeOnly: item.isChargeOnly
+      isChargeOnly: item.isChargeOnly,
+      tname: item.tname !== '' ? item.tname : undefined,
+      tid: item.tid !== undefined && item.tid > 0 ? item.tid : undefined,
+      trackId: item.trackId !== undefined && item.trackId !== '' ? item.trackId : undefined
     };
     this.pushRouteAfterCleanNav('player', param);
   }
@@ -1807,6 +1816,65 @@ export struct HomeFeedCanvas {
         }
       }
     });
+  }
+
+  private onDislikedVideosTick(): void {
+    if (this.tabId === 'bangumi' || this.items.length === 0) {
+      return;
+    }
+    if (!this.isActive) {
+      this.pendingDislikedPrune = true;
+      return;
+    }
+    this.pruneExternallyDislikedItems();
+  }
+
+  private pruneExternallyDislikedItems(): void {
+    if (this.tabId === 'bangumi' || this.items.length === 0) {
+      return;
+    }
+    const blockedZones: string[] = PrefsStore.settings().homeFilter.blockedZones;
+    const blockedZonesLow: string[] = [];
+    for (let i = 0; i < blockedZones.length; i++) {
+      const z: string = blockedZones[i].trim().toLowerCase();
+      if (z !== '') {
+        blockedZonesLow.push(z);
+      }
+    }
+    const prevIds: string[] = this.items.map((v: VideoCardItem) => v.id);
+    const remaining: VideoCardItem[] = this.items.filter((v: VideoCardItem) => {
+      if (PrefsStore.isDislikedVideo(v)) {
+        return false;
+      }
+      if (v.ownerMid > 0 && PrefsStore.isBlockedUp(v.ownerMid)) {
+        return false;
+      }
+      if (this.tabId === 'rcmd' && !v.isLive && blockedZonesLow.length > 0) {
+        const zLow: string = v.tname.trim().toLowerCase();
+        if (zLow !== '' && zLow !== '竖屏') {
+          for (let j = 0; j < blockedZonesLow.length; j++) {
+            if (zLow.indexOf(blockedZonesLow[j]) >= 0) {
+              return false;
+            }
+          }
+        }
+      }
+      return true;
+    });
+    if (remaining.length === this.items.length) {
+      return;
+    }
+    if (this.tabId === 'rcmd') {
+      const nextIds: string[] = remaining.map((v: VideoCardItem) => v.id);
+      this.refreshDividerCount = recomputeDividerCountAfterFilter(prevIds, this.refreshDividerCount, nextIds);
+    }
+    this.setFeedItems(remaining, false);
+    if (this.tabId === 'rcmd') {
+      HomeRcmdCache.setSessionItems(remaining, this.refreshDividerCount);
+      PrefsStore.saveHomeSnapshot(remaining, HomeRcmdCache.snapshotContextKey());
+    } else {
+      this.sharedItemsCache.set(this.currentCacheKey(), remaining.slice());
+    }
   }
 
   private handleNotInterested(item: VideoCardItem, reason: VideoNotInterestedReason): void {

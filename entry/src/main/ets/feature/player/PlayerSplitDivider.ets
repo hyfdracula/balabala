@@ -1,10 +1,30 @@
 import { Haptics } from '../../common/Haptics';
 import { ANIM_SPEED_BALANCED, Motion } from '../../common/Motion';
+import { StorageKeys } from '../../common/StorageKeys';
+import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
+import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import {
   SplitDragStepResult,
-  geoFormatSplitRatioText
+  geoFormatSplitRatioText,
+  normalizeDualSplitRatio
 } from './PlayerLayoutGeometry';
+
+/** 持久化下方双栏评论区比例并同步 AppStorage（供 PlayerPage 拖拽收尾与双击重置共享） */
+export function persistDualSplitRatioPref(finalRatio: number, snappedToDefault: boolean, notifyReset: boolean = false): number {
+  const nextRatio: number = snappedToDefault ? 0 : normalizeDualSplitRatio(finalRatio);
+  AppStorage.setOrCreate(StorageKeys.PLAYER_DUAL_SPLIT_RATIO, nextRatio);
+  const cfg: AppSettings = PrefsStore.settings();
+  if (Math.abs(cfg.playerDualSplitRatio - nextRatio) > 0.0005) {
+    cfg.playerDualSplitRatio = nextRatio;
+    PrefsStore.saveSettings(cfg);
+  }
+  if (notifyReset) {
+    Haptics.soft();
+    Toast.info('已恢复默认下方双栏比例（48% : 52%）');
+  }
+  return nextRatio;
+}
 
 /**
  * 大屏（三折叠展开态 / 平板 / 2in1）左右分栏可拖动分隔手柄（供点播 `PlayerPage` 与直播 `LivePlayerPage` 复用）：
@@ -19,8 +39,12 @@ export struct PlayerSplitResizeHandle {
   @Prop winWidth: number = 1060;
   @Prop winHeight: number = 740;
   @Prop topInset: number = 38;
+  /** 下方双栏等局部信息面板场景的顶部避让高度（vp，>0 时手柄与提示胶囊自动避让页签/排序顶栏并按面板真实高度定位） */
+  @Prop contentTopSafe: number = 0;
   @Prop themeDark: boolean = false;
   @Prop isDefaultRatio: boolean = true;
+  @Prop hintText: string = '';
+  @Prop a11yText: string = '';
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
 
   resolveDragStep: (startStageW: number, deltaX: number, hasLeftDefaultDetent: boolean) => SplitDragStepResult =
@@ -89,9 +113,32 @@ export struct PlayerSplitResizeHandle {
     return Number.NaN;
   }
 
+  private effectiveAreaHeight(): number {
+    if (this.contentTopSafe > 0) {
+      return this.winHeight > 80 ? this.winHeight : 360;
+    }
+    return this.winHeight > 200 ? this.winHeight : 720;
+  }
+
   private hitZoneHeight(): number {
-    const h: number = this.winHeight > 200 ? this.winHeight : 720;
+    const h: number = this.effectiveAreaHeight();
+    if (this.contentTopSafe > 0) {
+      const avail: number = Math.max(72, h - this.contentTopSafe - 16);
+      return Math.max(72, Math.min(180, Math.round(avail * 0.56)));
+    }
     return Math.max(112, Math.min(240, Math.round(h * 0.36)));
+  }
+
+  private handleTopY(): number {
+    const h: number = this.effectiveAreaHeight();
+    const hitH: number = this.hitZoneHeight();
+    if (this.contentTopSafe > 0) {
+      const maxTop: number = Math.max(0, h - hitH);
+      const minTop: number = Math.min(maxTop, this.contentTopSafe + 6);
+      const centered: number = Math.round(this.contentTopSafe + (h - this.contentTopSafe - hitH) * 0.5);
+      return Math.max(minTop, Math.min(maxTop, centered));
+    }
+    return Math.round((h - hitH) * 0.5);
   }
 
   private isActiveVisual(): boolean {
@@ -106,7 +153,11 @@ export struct PlayerSplitResizeHandle {
   }
 
   private hudPillY(): number {
-    const safeWinH: number = this.winHeight > 200 ? this.winHeight : 720;
+    const safeWinH: number = this.effectiveAreaHeight();
+    if (this.contentTopSafe > 0) {
+      const centerY: number = Math.round(this.handleTopY() + this.hitZoneHeight() * 0.5);
+      return Math.max(this.contentTopSafe + 8, Math.min(Math.max(8, safeWinH - 64), centerY - 78));
+    }
     const centerY: number = Math.round(safeWinH * 0.5);
     return Math.max(this.topInset + 16, centerY - 78);
   }
@@ -151,7 +202,7 @@ export struct PlayerSplitResizeHandle {
           .alignItems(VerticalAlign.Center)
 
           if (!this.dragging) {
-            Text('按住左右拖动调比例 · 双击重置')
+            Text(this.hintText !== '' ? this.hintText : '按住左右拖动调比例 · 双击重置')
               .fontSize(10.5)
               .fontColor('#CCFFFFFF')
               .maxLines(1)
@@ -197,12 +248,12 @@ export struct PlayerSplitResizeHandle {
         .animation({ duration: Motion.scaleDuration(140, this.animationSpeed, 55), curve: Curve.EaseOut })
       }
       .id(this.handleId)
-      .accessibilityText('分栏比例调节条，按住左右拖动可调整视频与评论区宽度，双击恢复默认比例')
+      .accessibilityText(this.a11yText !== '' ? this.a11yText : '分栏比例调节条，按住左右拖动可调整视频与评论区宽度，双击恢复默认比例')
       .width(28)
       .height(this.hitZoneHeight())
       .position({
         x: Math.round(this.stageWidth - 14),
-        y: Math.round(((this.winHeight > 200 ? this.winHeight : 720) - this.hitZoneHeight()) * 0.5)
+        y: this.handleTopY()
       })
       .onTouch((e: TouchEvent) => {
         if (e.type === TouchType.Down) {

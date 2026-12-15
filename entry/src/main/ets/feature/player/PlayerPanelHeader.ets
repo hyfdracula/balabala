@@ -189,6 +189,7 @@ export struct PlayerPanelFloatingHeader {
   @Prop @Watch('onHiddenChange') hidden: boolean = false;
   // 布局
   @Prop dualColumn: boolean = false;
+  @Prop dualLeftWidth: number = 0;
   @Prop wideSplit: boolean = false;
   @Prop topInset: number = 0;
   @Prop headerTopPad: number = 0;
@@ -272,6 +273,11 @@ export struct PlayerPanelFloatingHeader {
   /** 无参响应式判定（消除多参 @Builder 按值传递在折叠展开/分栏比例变化时的标签冻结风险） */
   private showDanmakuLabelNow(): boolean {
     return this.dualColumn ? this.showDualRightDanmakuLabel : !this.collapseSingleDanmakuLabel;
+  }
+
+  /** 悬浮双栏顶栏左侧内容宽度：扣除左侧 pagePad，使右侧页签起点与下方 0.5vp 接缝像素对齐 */
+  private dualLeftInnerWidth(): number {
+    return Math.max(120, Math.round(this.dualLeftWidth - Tokens.pagePad));
   }
 
   @Builder
@@ -383,7 +389,9 @@ export struct PlayerPanelFloatingHeader {
           .alignItems(VerticalAlign.Center)
         }
       }
-      .layoutWeight(48)
+      .width(this.dualLeftWidth > 0 ? this.dualLeftInnerWidth() : undefined)
+      .layoutWeight(this.dualLeftWidth > 0 ? 0 : 48)
+      .flexShrink(0)
       .padding({ right: 8 })
       .alignItems(VerticalAlign.Center)
       .hitTestBehavior(HitTestMode.Transparent)
@@ -413,7 +421,8 @@ export struct PlayerPanelFloatingHeader {
 
         this.downloadAndDanmakuChips()
       }
-      .layoutWeight(52)
+      .layoutWeight(this.dualLeftWidth > 0 ? 1 : 52)
+      .constraintSize({ minWidth: 0 })
       .padding({ left: 10 })
       .alignItems(VerticalAlign.Center)
       .hitTestBehavior(HitTestMode.Transparent)
@@ -576,8 +585,11 @@ export struct PlayerPanelFloatingHeader {
   private secondRowComments() {
     Row() {
       if (this.dualColumn) {
-        Blank()
-          .layoutWeight(48)
+        Row()
+          .width(this.dualLeftWidth > 0 ? this.dualLeftInnerWidth() : undefined)
+          .layoutWeight(this.dualLeftWidth > 0 ? 0 : 48)
+          .height(1)
+          .flexShrink(0)
           .hitTestBehavior(HitTestMode.None)
       }
       Row({ space: 8 }) {
@@ -607,7 +619,8 @@ export struct PlayerPanelFloatingHeader {
           this.commentActionChips()
         }
       }
-      .layoutWeight(this.dualColumn ? 52 : 1)
+      .layoutWeight(this.dualColumn ? (this.dualLeftWidth > 0 ? 1 : 52) : 1)
+      .constraintSize({ minWidth: 0 })
       .padding(this.dualColumn ? { left: 10 } : 0)
       .alignItems(VerticalAlign.Center)
       .hitTestBehavior(HitTestMode.Transparent)
@@ -621,8 +634,11 @@ export struct PlayerPanelFloatingHeader {
   private secondRowAi() {
     Row() {
       if (this.dualColumn) {
-        Blank()
-          .layoutWeight(48)
+        Row()
+          .width(this.dualLeftWidth > 0 ? this.dualLeftInnerWidth() : undefined)
+          .layoutWeight(this.dualLeftWidth > 0 ? 0 : 48)
+          .height(1)
+          .flexShrink(0)
           .hitTestBehavior(HitTestMode.None)
       }
       Row({ space: 8 }) {
@@ -672,7 +688,8 @@ export struct PlayerPanelFloatingHeader {
           }
         }
       }
-      .layoutWeight(this.dualColumn ? 52 : 1)
+      .layoutWeight(this.dualColumn ? (this.dualLeftWidth > 0 ? 1 : 52) : 1)
+      .constraintSize({ minWidth: 0 })
       .padding(this.dualColumn ? { left: 10 } : 0)
       .alignItems(VerticalAlign.Center)
       .hitTestBehavior(HitTestMode.Transparent)
@@ -725,9 +742,10 @@ export struct PlayerPanelFloatingHeader {
   }
 }
 
-/** 下方双栏顶栏（非沉浸模式）：左 48% 简介与推荐标题胶囊，右 52% 评论/AI 切换与缓存/发弹幕。 */
+/** 下方双栏顶栏（非沉浸模式）：左简介与推荐标题胶囊，右评论/AI 切换与缓存/发弹幕（实时对齐可调分栏宽度）。 */
 @Component
 export struct PlayerDualBottomHeader {
+  @Prop dualLeftWidth: number = 0;
   @Prop showRelatedHint: boolean = false;
   @Prop compactDualLeft: boolean = false;
   @Prop compactDualRight: boolean = false;
@@ -775,7 +793,9 @@ export struct PlayerDualBottomHeader {
           this.onIntroTap();
         })
       }
-      .layoutWeight(48)
+      .width(this.dualLeftWidth > 0 ? this.dualLeftWidth : undefined)
+      .layoutWeight(this.dualLeftWidth > 0 ? 0 : 48)
+      .flexShrink(0)
       .padding({
         left: this.compactDualLeft ? 10 : Tokens.pagePad,
         right: 8,
@@ -854,7 +874,8 @@ export struct PlayerDualBottomHeader {
         }
         .flexShrink(0)
       }
-      .layoutWeight(52)
+      .layoutWeight(this.dualLeftWidth > 0 ? 1 : 52)
+      .constraintSize({ minWidth: 0 })
       .padding({
         left: this.compactDualRight ? 10 : Tokens.pagePad,
         right: this.compactDualRight ? 10 : Tokens.pagePad,

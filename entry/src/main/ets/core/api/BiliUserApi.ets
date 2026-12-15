@@ -33,6 +33,7 @@ import {
   CollectedFoldersPageResult,
   FavFolderPageResult,
   FavFoldersResult,
+  FavSeasonDetailPageResult,
   HistoryPageResult,
   WatchLaterPageResult
 } from './BiliFavoriteApi';
@@ -76,6 +77,7 @@ export {
   CollectedFoldersPageResult,
   FavFolderPageResult,
   FavFoldersResult,
+  FavSeasonDetailPageResult,
   HistoryPageResult,
   WatchLaterPageResult
 } from './BiliFavoriteApi';
@@ -751,6 +753,22 @@ export class BiliUserApi {
 
   static async unfavCollectedFolder(mediaId: number): Promise<boolean> {
     return await BiliFavoriteApi.unfavCollectedFolder(mediaId);
+  }
+
+  static async fetchFavSeasonVideosPage(
+    seasonId: number,
+    page: number = 1,
+    pageSize: number = 20
+  ): Promise<FavSeasonDetailPageResult> {
+    return await BiliFavoriteApi.fetchFavSeasonVideosPage(seasonId, page, pageSize);
+  }
+
+  static async setCollectedFolderSubscribedDetailed(
+    mediaId: number,
+    subscribe: boolean,
+    upMid: number = 0
+  ): Promise<SeasonSubscribeResult> {
+    return await BiliFavoriteApi.setCollectedFolderSubscribedDetailed(mediaId, subscribe, upMid);
   }
 
   static async subscribeSeasonDetailed(

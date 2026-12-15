@@ -13,6 +13,11 @@ import { HomeFilterEngine } from '../filter/HomeFilterEngine';
 import { BILI_API_BASE, BILI_LIVE_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
 import { avToBv, bvToAv, md5Hex } from '../net/Md5';
 import { AppSettings, PrefsStore } from '../storage/PrefsStore';
+import {
+  storyNormalizeVideoKey,
+  storySelectStaleFallback,
+  storyShouldResetCursorSession
+} from '../../feature/story/StoryFeedRules';
 import { BiliAuthApi } from './BiliAuthApi';
 import { BiliUpSpaceApi } from './BiliUpSpaceApi';
 
@@ -268,7 +273,7 @@ function parseStandardVideo(
       ? parseDurationText(raw['duration'] as string)
       : asNum(raw['duration']),
     pubdate: asNum(raw['pubdate']) || asNum(raw['senddate']),
-    tname: asStr(raw['tname']),
+    tname: asStr(raw['tname']) !== '' ? asStr(raw['tname']) : asStr(raw['tname_v2']),
     badgeText: badge,
     isLive: false,
     roomId: 0,
@@ -276,7 +281,7 @@ function parseStandardVideo(
     width: dimW,
     height: dimH,
     isChargeOnly: isCharge,
-    tid: asNum(raw['tid']) > 0 ? asNum(raw['tid']) : undefined,
+    tid: asNum(raw['tid']) > 0 ? asNum(raw['tid']) : (asNum(raw['tid_v2']) > 0 ? asNum(raw['tid_v2']) : undefined),
     trackId: asStr(raw['track_id']) !== '' ? asStr(raw['track_id']) : undefined,
     is360: is360Card,
     argueMsg: effStdMsg !== '' ? effStdMsg : undefined,
@@ -302,23 +307,24 @@ export class BiliFeedApi {
   private static appSessionId: string = '';
   private static storySessionId: string = '';
   private static storyGlobalDisplaySeq: number = 0;
+  private static storyLastFetchAtMs: number = 0;
 
   /** 账号身份指纹（用于隔离近期推荐去重记录，与 HomeRcmdCache 保持一致） */
   static currentAuthIdentity(): string {
     return BiliHttp.authIdentityTag();
   }
 
-  /** 统一视频去重键（优先标准 BV，缺失时由 aid 转换，杜绝同视频按 bvid/aid 漏重） */
+  /** 统一视频去重键（优先规范化 BV，缺失时由 aid 转换，杜绝同视频按 bvid/aid 或 bv1 大小写漏重） */
   static canonicalVideoKey(item: VideoCardItem): string {
-    const cleanBv: string = item.bvid.trim();
+    const cleanBv: string = storyNormalizeVideoKey(item.bvid);
     if (cleanBv !== '') {
       return cleanBv;
     }
     if (item.aid > 0) {
       const bv: string = avToBv(item.aid);
-      return bv !== '' ? bv : ('aid_' + String(item.aid));
+      return bv !== '' ? storyNormalizeVideoKey(bv) : ('aid_' + String(item.aid));
     }
-    return item.id;
+    return item.id.trim();
   }
 
   private static ensureAppSessionId(): string {
@@ -335,10 +341,18 @@ export class BiliFeedApi {
     return BiliFeedApi.storySessionId;
   }
 
-  /** 进入新一轮 Story 会话时轮换 session_id 并归零会话内 display_id 游标，确保首拉 pull=1 */
+  /**
+   * 进入 Story 页面时决定是否轮换服务端 session_id 与归零 display_id：
+   * - 仅在冷启动、闲置超 15 分钟、时钟回拨或游标触顶时重置，首拉发 pull='1'；
+   * - 同账号短时退出重进延续原 session_id 并继续单调递增 display_id（pull='0'），杜绝重进后反复拉回第 1 页旧视频。
+   */
   static beginNewStorySession(): void {
-    BiliFeedApi.storySessionId = generateAppSessionId();
-    BiliFeedApi.storyGlobalDisplaySeq = 0;
+    const nowMs: number = Date.now();
+    if (BiliFeedApi.storySessionId === '' ||
+      storyShouldResetCursorSession(BiliFeedApi.storyLastFetchAtMs, nowMs, BiliFeedApi.storyGlobalDisplaySeq)) {
+      BiliFeedApi.storySessionId = generateAppSessionId();
+      BiliFeedApi.storyGlobalDisplaySeq = 0;
+    }
   }
 
   /** 账号切换、推荐源切换或登出时重置推荐会话游标与近期曝光记录 */
@@ -354,6 +368,7 @@ export class BiliFeedApi {
     BiliFeedApi.appSessionId = generateAppSessionId();
     BiliFeedApi.storySessionId = generateAppSessionId();
     BiliFeedApi.storyGlobalDisplaySeq = 0;
+    BiliFeedApi.storyLastFetchAtMs = 0;
     BiliFeedApi.storyFreshIdx = 0;
     BiliFeedApi.storyWebFreshIdx = 0;
   }
@@ -1134,6 +1149,8 @@ export class BiliFeedApi {
         ChargeContentLabel.rememberVideoCharge(bvid, true);
       }
       const isChargeStory: boolean = rawChargeStory || (bvid !== '' && ChargeContentLabel.getCachedVideoCharge(bvid));
+      const rawStoryTname: string = asStr(obj['tname']) !== '' ? asStr(obj['tname']) : asStr(obj['tname_v2']);
+      const rawStoryTid: number = asNum(obj['tid']) > 0 ? asNum(obj['tid']) : asNum(obj['tid_v2']);
       const rawStoryReply: Object | undefined = stat !== null ? stat['reply'] : obj['reply'];
       const rawStoryFav: Object | undefined = stat !== null
         ? (stat['favorite'] ?? stat['favorites'])
@@ -1157,7 +1174,7 @@ export class BiliFeedApi {
         favoriteCount: parseOptionalCount(rawStoryFav),
         duration: asNum(obj['duration']),
         pubdate: asNum(obj['pubdate']),
-        tname: '竖屏',
+        tname: rawStoryTname !== '' ? rawStoryTname : '竖屏',
         badgeText: 'Story',
         isLive: false,
         roomId: 0,
@@ -1165,6 +1182,7 @@ export class BiliFeedApi {
         width: dimW,
         height: dimH,
         isChargeOnly: isChargeStory ? true : undefined,
+        tid: rawStoryTid > 0 ? rawStoryTid : undefined,
         trackId: asStr(obj['track_id']) !== '' ? asStr(obj['track_id']) : undefined,
         is360: is360Story,
         argueMsg: effStoryMsg !== '' ? effStoryMsg : undefined,
@@ -1299,12 +1317,14 @@ export class BiliFeedApi {
     const softFallbackKeys: Set<string> = new Set<string>();
     let activeKey: string = accessKey;
     let emptyPassStreak: number = 0;
+    const startedContinuingSession: boolean = BiliFeedApi.storyGlobalDisplaySeq > 0;
+    let rotatedStaleSession: boolean = false;
 
-    for (let pass = 0; pass < 4 && collected.length < 8; pass++) {
+    for (let pass = 0; pass < 5 && collected.length < 8; pass++) {
       // 带入口锚点连续两轮新视频偏少时，自动释放锚点切回常规个性化 Story 流，避免卡死在单一视频关联小池
       const dropSeedForExhaustion: boolean = anchorAid > 0 && pass >= 2 && collected.length < 3;
       const useAnchor: boolean = anchorAid > 0 && !dropSeedForExhaustion;
-      // 会话内单调递增 display_id（beginNewStorySession 已归零），彻底消除跨批 display_id 重叠与首拉 pull=0 错位
+      // 跨短时重进延续单调递增 display_id（冷启/闲置超 15m/服务端过期才归零走 pull='1'），彻底消除每次重进拉回第 1 页重复旧条
       BiliFeedApi.storyGlobalDisplaySeq = BiliFeedApi.storyGlobalDisplaySeq >= 9999
         ? 1
         : (BiliFeedApi.storyGlobalDisplaySeq + 1);
@@ -1340,12 +1360,25 @@ export class BiliFeedApi {
         }
       }
       if (!res.ok || res.raw === null) {
+        if (!isInitPull && !rotatedStaleSession) {
+          rotatedStaleSession = true;
+          BiliFeedApi.storySessionId = generateAppSessionId();
+          BiliFeedApi.storyGlobalDisplaySeq = 0;
+          continue;
+        }
         break;
       }
       const rawParsed: VideoCardItem[] = BiliFeedApi.parseNativeStoryItems(res.raw);
       if (rawParsed.length === 0) {
+        if (!isInitPull && !rotatedStaleSession) {
+          rotatedStaleSession = true;
+          BiliFeedApi.storySessionId = generateAppSessionId();
+          BiliFeedApi.storyGlobalDisplaySeq = 0;
+          continue;
+        }
         break;
       }
+      BiliFeedApi.storyLastFetchAtMs = Date.now();
       const parsed: VideoCardItem[] = BiliFeedApi.applyRecommendPostFilters(rawParsed, cfg);
       let addedFresh: number = 0;
       let addedSoft: number = 0;
@@ -1369,6 +1402,14 @@ export class BiliFeedApi {
       }
       if (addedFresh === 0) {
         emptyPassStreak += 1;
+        if (startedContinuingSession && !rotatedStaleSession && collected.length === 0 && emptyPassStreak >= 2) {
+          // 延续旧会话连续两轮全重复时，主动轮换 session_id 探测新窗口一次
+          rotatedStaleSession = true;
+          BiliFeedApi.storySessionId = generateAppSessionId();
+          BiliFeedApi.storyGlobalDisplaySeq = 0;
+          emptyPassStreak = 0;
+          continue;
+        }
         if (addedSoft === 0 && emptyPassStreak >= 2 && !(anchorAid > 0 && pass === 1)) {
           break;
         }
@@ -1417,7 +1458,7 @@ export class BiliFeedApi {
     }
   }
 
-  /** 全源均无任何新视频时的极端保底：优先仅放行曝光超 6 小时的最旧条；仅首次冷进白屏风险时才允许最旧条托底 */
+  /** 全源均无任何新视频时的极端保底：委托纯函数严格执行 6h 冷却并阻止本地观看历史以 ts===0 绕过冷却 */
   private static pickStoryStaleFallback(
     candidates: VideoCardItem[],
     authId: string,
@@ -1427,37 +1468,25 @@ export class BiliFeedApi {
     if (candidates.length === 0) {
       return [];
     }
+    const localHist: VideoCardItem[] = PrefsStore.loadLocalHistory();
+    const localHistKeys: Set<string> = new Set<string>();
+    for (let i = 0; i < localHist.length; i++) {
+      const hk: string = BiliFeedApi.canonicalVideoKey(localHist[i]);
+      if (hk !== '') {
+        localHistKeys.add(hk);
+      }
+    }
     const nowSec: number = Math.floor(Date.now() / 1000);
-    const sorted: VideoCardItem[] = candidates.slice();
-    sorted.sort((a: VideoCardItem, b: VideoCardItem) => {
-      const ta: number = PrefsStore.getCombinedSeenTimestamp(authId, BiliFeedApi.canonicalVideoKey(a));
-      const tb: number = PrefsStore.getCombinedSeenTimestamp(authId, BiliFeedApi.canonicalVideoKey(b));
-      return ta - tb;
-    });
-    const cooled: VideoCardItem[] = [];
-    for (let i = 0; i < sorted.length && cooled.length < maxCount; i++) {
-      const it: VideoCardItem = sorted[i];
-      const k: string = BiliFeedApi.canonicalVideoKey(it);
-      if (excludeKeys !== undefined && excludeKeys.has(k)) {
-        continue;
-      }
-      const ts: number = PrefsStore.getCombinedSeenTimestamp(authId, k);
-      if (ts === 0 || (nowSec - ts) >= STORY_STALE_COOLDOWN_SEC) {
-        cooled.push(it);
-      }
-    }
-    if (cooled.length > 0) {
-      return cooled;
-    }
-    const isColdEmptyEntry: boolean = excludeKeys === undefined || excludeKeys.size === 0;
-    if (!isColdEmptyEntry) {
-      return [];
-    }
-    const emergency: VideoCardItem[] = [];
-    for (let i = 0; i < sorted.length && emergency.length < Math.min(4, maxCount); i++) {
-      emergency.push(sorted[i]);
-    }
-    return emergency;
+    return storySelectStaleFallback<VideoCardItem>(
+      candidates,
+      (it: VideoCardItem) => BiliFeedApi.canonicalVideoKey(it),
+      (k: string) => PrefsStore.getCombinedSeenTimestamp(authId, k),
+      localHistKeys,
+      excludeKeys,
+      nowSec,
+      STORY_STALE_COOLDOWN_SEC,
+      maxCount
+    );
   }
 
   private static async fetchStoryWebRcmdBatch(

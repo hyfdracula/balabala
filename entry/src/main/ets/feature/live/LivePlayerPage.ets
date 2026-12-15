@@ -19,8 +19,14 @@ import {
   LiveQualityOption,
   LiveSuperChatMsg,
   PlayerRouteParam,
-  UpSpaceRouteParam
+  UpSpaceRouteParam,
+  VideoCardItem
 } from '../../common/Types';
+import {
+  buildLiveFeedbackCard,
+  VideoNotInterestedReason
+} from '../../common/VideoNotInterestedPolicy';
+import { applyVideoNotInterested, setNotInterestedAutoNextPref } from '../home/VideoCardLayoutHelper';
 import { BiliLiveApi } from '../../core/api/BiliLiveApi';
 import {
   BiliUpSpaceApi,
@@ -147,11 +153,13 @@ export struct LivePlayerPage {
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('playerControlsImmersive') playerControlsImmersive: boolean = PrefsStore.settings().playerControlsImmersive;
   @StorageLink('playerWideSplitRatio') @Watch('onWideSplitRatioChange') playerWideSplitRatio: number = PrefsStore.settings().playerWideSplitRatio;
+  @StorageLink(StorageKeys.PLAYER_SPLIT_DRAG_RESIZE_ON) @Watch('onSplitDragResizeSettingChange') playerSplitDragResizeOn: boolean = PrefsStore.settings().playerSplitDragResizeOn;
   @StorageLink('winWidthVp') @Watch('onWinSizeChange') winWidthVp: number = 390;
   @StorageLink('winHeightVp') @Watch('onWinSizeChange') winHeightVp: number = 844;
   @StorageLink('windowRotating') @Watch('onWindowRotatingChange') windowRotating: boolean = false;
   @StorageLink('danmakuRev') @Watch('onDanmakuSettingsRev') danmakuRev: number = 0;
   @StorageLink('playbackRev') @Watch('onPlaybackSettingsRev') playbackRev: number = 0;
+  @StorageLink('dislikedVideosTick') dislikedVideosTick: number = 0;
   @StorageLink('appForegroundResumeTick') @Watch('onAppForegroundResume') appForegroundResumeTick: number = 0;
 
   @State private isPlaying: boolean = false;
@@ -382,6 +390,20 @@ export struct LivePlayerPage {
     Toast.info('已恢复默认分栏比例');
   }
 
+  private onSplitDragResizeSettingChange(): void {
+    if (this.playerSplitDragResizeOn || this.splitDragStageW <= 0) {
+      return;
+    }
+    this.splitDragStageW = -1;
+    if (!this.pageDisposed && !this.isFullscreen) {
+      const nextW: number = this.splitStageWidth();
+      if (Math.abs(nextW - this.stageW) >= 1) {
+        this.stageW = nextW;
+      }
+      this.refreshLivePanelMetrics(false);
+    }
+  }
+
   private shouldShowSplitResizeHandle(): boolean {
     return playerShouldShowSplitResizeHandle({
       isFullscreen: this.isFullscreen,
@@ -390,7 +412,8 @@ export struct LivePlayerPage {
       screenLocked: this.screenLocked,
       windowRotating: this.windowRotating,
       orientationTransitioning: false,
-      subSheetOpen: false
+      subSheetOpen: false,
+      dragResizeEnabled: this.playerSplitDragResizeOn
     });
   }
 
@@ -1907,6 +1930,14 @@ export struct LivePlayerPage {
       sleepCustomEditorOpen: this.sleepCustomEditorOpen,
       sleepCustomInput: this.sleepCustomInput,
       bottomInset: this.bottomInset,
+      showNotInterested: this.currentRoomId() > 0,
+      notInterestedMarked: this.isCurrentLiveDisliked(),
+      notInterestedAutoNext: this.playbackRev >= 0 ? PrefsStore.settings().notInterestedAutoNext : true,
+      currentVideoKey: 'live_' + String(this.currentRoomId()),
+      currentVideoTitle: this.resolvedRoomTitle(),
+      currentOwnerName: this.resolvedAnchorName(),
+      currentOwnerMid: this.resolvedAnchorMid(),
+      currentZoneName: '',
       onOpenQualitySheet: () => {
         Haptics.tap();
         this.moreSheetOpen = false;
@@ -1985,8 +2016,68 @@ export struct LivePlayerPage {
         const mins: number = Math.max(1, Math.min(360, parseInt(this.sleepCustomInput, 10) || 30));
         this.sleepCustomEditorOpen = false;
         this.selectSleepMinutes(mins);
+      },
+      onToggleNotInterestedAutoNext: (enabled: boolean) => {
+        setNotInterestedAutoNextPref(enabled);
+      },
+      onSubmitNotInterested: (reason: VideoNotInterestedReason) => {
+        this.handleCurrentLiveNotInterested(reason);
       }
     })
+  }
+
+  private isCurrentLiveDisliked(): boolean {
+    const _tick: number = this.dislikedVideosTick;
+    if (_tick < 0) {
+      return false;
+    }
+    const card: VideoCardItem | null = buildLiveFeedbackCard(
+      this.currentRoomId(),
+      this.resolvedRoomTitle(),
+      this.resolvedRoomCover(),
+      this.resolvedAnchorMid(),
+      this.resolvedAnchorName(),
+      this.resolvedAnchorFace()
+    );
+    return card !== null && PrefsStore.isDislikedVideo(card);
+  }
+
+  private handleCurrentLiveNotInterested(reason: VideoNotInterestedReason): void {
+    this.moreSheetOpen = false;
+    const card: VideoCardItem | null = buildLiveFeedbackCard(
+      this.currentRoomId(),
+      this.resolvedRoomTitle(),
+      this.resolvedRoomCover(),
+      this.resolvedAnchorMid(),
+      this.resolvedAnchorName(),
+      this.resolvedAnchorFace()
+    );
+    if (card === null) {
+      Toast.info('当前直播间信息未就绪');
+      return;
+    }
+    const msg: string = applyVideoNotInterested(card, reason);
+    Haptics.soft();
+    Toast.ok(msg);
+    if (PrefsStore.settings().notInterestedAutoNext) {
+      if (this.avCtrl !== null) {
+        this.avCtrl.pause();
+      }
+      if (this.isFullscreen) {
+        this.toggleFullscreen();
+        this.sessionScope.schedulePage('live_not_interested_exit', 380, () => {
+          if (!this.pageDisposed) {
+            this.stack.pop();
+          }
+        });
+      } else {
+        this.sessionScope.schedulePage('live_not_interested_exit', 220, () => {
+          if (!this.pageDisposed) {
+            this.stack.pop();
+          }
+        });
+      }
+    }
   }
 
   private handoffToSheet(openFn: () => void): void {

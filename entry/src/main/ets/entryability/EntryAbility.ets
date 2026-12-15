@@ -123,11 +123,13 @@ export default class EntryAbility extends UIAbility {
 
   onWillBackground(): void {
     DiagLog.record('APP', 'onWillBackground');
+    PrefsStore.flushRecentSeenImmediate();
     AvPlayerController.notifyAppBackground(true);
   }
 
   onBackground(): void {
     DiagLog.record('APP', 'onBackground');
+    PrefsStore.flushRecentSeenImmediate();
     AvPlayerController.notifyAppBackground(true);
   }
 
@@ -328,6 +330,7 @@ export default class EntryAbility extends UIAbility {
         AvPlayerController.prewarmBackgroundIfAllowed();
       } else if (ev === window.WindowStageEventType.HIDDEN) {
         DiagLog.record('APP', 'windowStage HIDDEN');
+        PrefsStore.flushRecentSeenImmediate();
         AvPlayerController.notifyAppBackground(true);
       } else if (ev === window.WindowStageEventType.SHOWN ||
         ev === window.WindowStageEventType.ACTIVE ||
@@ -408,6 +411,7 @@ export default class EntryAbility extends UIAbility {
 
   onDestroy(): void {
     DiagLog.record('APP', 'onDestroy');
+    PrefsStore.flushRecentSeenImmediate();
     this.detachWindowStageEvents();
     InAppPipManager.disposeAllHandoffs();
     AvPlayerController.teardownBackgroundTasks();

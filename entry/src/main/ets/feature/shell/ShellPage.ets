@@ -30,6 +30,7 @@ import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { DOCK_GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, ANIM_SPEED_ELEGANT, ANIM_SPEED_FAST, Motion, MOTION_VIVID } from '../../common/Motion';
+import { pushFreshStoryRoute } from '../../common/NavRouteHelper';
 import { SmartGrip } from '../../common/SmartGrip';
 import { Tokens } from '../../common/Tokens';
 import { StoryRouteParam } from '../../common/Types';
@@ -1033,14 +1034,22 @@ export struct ShellPage {
       clearTimeout(this.deferredPushTimer);
       this.deferredPushTimer = -1;
     }
+    const doPush = (): void => {
+      if (route === 'story') {
+        const storyParam: StoryRouteParam = param !== null ? (param as StoryRouteParam) : {};
+        pushFreshStoryRoute(this.stack, storyParam);
+      } else {
+        this.stack.pushPathByName(route, param);
+      }
+    };
     const flushed: boolean = HeroTransition.flushActiveNavTransition();
     if (flushed) {
       this.deferredPushTimer = setTimeout(() => {
         this.deferredPushTimer = -1;
-        this.stack.pushPathByName(route, param);
+        doPush();
       }, 24);
     } else {
-      this.stack.pushPathByName(route, param);
+      doPush();
     }
   }
 

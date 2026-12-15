@@ -14,6 +14,11 @@ export const WIDE_SPLIT_DEFAULT_RATIO: number = 0.675;
 export const WIDE_SPLIT_MIN_RATIO: number = 0.48;
 export const WIDE_SPLIT_MAX_RATIO: number = 0.78;
 
+/** 折叠屏 / 大屏下方双栏默认左简介区占比（48% 简介 : 52% 评论），拖动与预设限制在 [0.34, 0.64]（评论区 36%~66%） */
+export const DUAL_SPLIT_DEFAULT_RATIO: number = 0.48;
+export const DUAL_SPLIT_MIN_RATIO: number = 0.34;
+export const DUAL_SPLIT_MAX_RATIO: number = 0.64;
+
 /**
  * 规范化大屏左右分栏视频区占比：
  * - `<= 0` 或非有限值统一归零，表示「自动对齐官方默认（67.5%）」；
@@ -24,6 +29,19 @@ export function normalizeWideSplitRatio(raw: number): number {
     return 0;
   }
   const clamped: number = Math.max(WIDE_SPLIT_MIN_RATIO, Math.min(WIDE_SPLIT_MAX_RATIO, raw));
+  return Math.round(clamped * 1000) / 1000;
+}
+
+/**
+ * 规范化折叠屏 / 大屏下方双栏左侧简介区占比：
+ * - `<= 0` 或非有限值统一归零，表示「沿用默认比例（48% : 52%）」；
+ * - 其余裁剪至 `[0.34, 0.64]`（即右侧评论区 36% ~ 66%）并保留三位小数。
+ */
+export function normalizeDualSplitRatio(raw: number): number {
+  if (!Number.isFinite(raw) || raw <= 0) {
+    return 0;
+  }
+  const clamped: number = Math.max(DUAL_SPLIT_MIN_RATIO, Math.min(DUAL_SPLIT_MAX_RATIO, raw));
   return Math.round(clamped * 1000) / 1000;
 }
 

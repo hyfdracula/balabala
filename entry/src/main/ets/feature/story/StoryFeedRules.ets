@@ -1,12 +1,55 @@
 /**
- * Story 竖屏连刷推荐流规则纯函数（去重、入口锚点释放、空批重试、到底补拉），由单测锁死，
- * 防止“刷到重复视频 / 刷到底断流 / 一直困在入口视频的小推荐池”回归。
+ * Story 竖屏连刷推荐流规则纯函数（规范化视频键、去重、跨重进游标延续、入口锚点释放、空批重试、到底补拉、冷却兜底），由单测锁死，
+ * 防止“刷到重复视频 / 刷到底循环复播 / 重进回到首页游标 / 本地历史绕过冷却 / 一直困在入口视频的小推荐池”回归。
  */
 
 /** 单次加载最多自动重试的轮数（空批或全被去重时）。 */
 export const STORY_FEED_MAX_RETRY: number = 2;
 /** 本批有效新条少于该数量且已接近末尾时自动补拉一轮。 */
 export const STORY_FEED_TOP_UP_THRESHOLD: number = 3;
+/** 同账号短时退出并重进 Story 时延续服务端 display_id 游标的最大闲置窗口（15 分钟）。 */
+export const STORY_CURSOR_IDLE_RESET_MS: number = 15 * 60 * 1000;
+/** 触发提前预拉下一页的距尾阈值。 */
+export const STORY_FEED_PREFETCH_WINDOW: number = 4;
+
+/**
+ * 规范化视频去重键：
+ * - 去除首尾空白；
+ * - 统一 B 站 BV 前缀大小写（bv1.../Bv1.../bV1... -> BV1...，保持后续 Base58 载荷大小写不变），
+ *   避免外链或跨页来源传入小写 bv1 前缀导致与推荐流 BV1 漏重。
+ */
+export function storyNormalizeVideoKey(rawKey: string): string {
+  const clean: string = rawKey.trim();
+  if (clean.length >= 3) {
+    const p0: string = clean.charAt(0);
+    const p1: string = clean.charAt(1);
+    const p2: string = clean.charAt(2);
+    if ((p0 === 'b' || p0 === 'B') && (p1 === 'v' || p1 === 'V') && p2 === '1') {
+      return 'BV1' + clean.substring(3);
+    }
+  }
+  return clean;
+}
+
+/**
+ * 判断进入 Story 会话时是否应重置服务端 session_id 与 display_id 游标：
+ * - 首次冷启（prevSeq <= 0 或 lastFetchAtMs <= 0）、时钟回拨、闲置超 15 分钟或游标触顶（>=9999）时重置；
+ * - 短时退出重进保持原 session_id 并单调递增 display_id（pull='0'），避免每次重进都回到第 1 页重复拉取同一批头部视频。
+ */
+export function storyShouldResetCursorSession(
+  lastFetchAtMs: number,
+  nowMs: number,
+  prevSeq: number,
+  maxIdleMs: number = STORY_CURSOR_IDLE_RESET_MS
+): boolean {
+  if (prevSeq <= 0 || prevSeq >= 9999 || lastFetchAtMs <= 0) {
+    return true;
+  }
+  if (nowMs < lastFetchAtMs) {
+    return true;
+  }
+  return (nowMs - lastFetchAtMs) >= maxIdleMs;
+}
 
 /**
  * 按规范化 key 从本批结果中挑出真正的新条目（与已有列表去重，同批内部也去重）。
@@ -15,17 +58,49 @@ export const STORY_FEED_TOP_UP_THRESHOLD: number = 3;
 export function storyPickFreshItems<T>(existing: T[], incoming: T[], keyOf: (item: T) => string): T[] {
   const seen: Set<string> = new Set<string>();
   for (let i = 0; i < existing.length; i++) {
-    seen.add(keyOf(existing[i]));
+    const ek: string = storyNormalizeVideoKey(keyOf(existing[i]));
+    if (ek !== '') {
+      seen.add(ek);
+    }
   }
   const added: T[] = [];
   for (let i = 0; i < incoming.length; i++) {
-    const k: string = keyOf(incoming[i]);
-    if (!seen.has(k)) {
+    const k: string = storyNormalizeVideoKey(keyOf(incoming[i]));
+    if (k !== '' && !seen.has(k)) {
       seen.add(k);
       added.push(incoming[i]);
     }
   }
   return added;
+}
+
+export interface StoryDedupInitialResult<T> {
+  items: T[];
+  startIdx: number;
+}
+
+/** 对外部传入 Story 的 initialItems 去重并重新定位起播下标，保证目标起点不丢且无重复条目。 */
+export function storyDeduplicateInitialItems<T>(
+  rawItems: T[],
+  rawStartIdx: number | undefined,
+  keyOf: (item: T) => string
+): StoryDedupInitialResult<T> {
+  if (rawItems.length === 0) {
+    return { items: [], startIdx: 0 };
+  }
+  const clampedStart: number = rawStartIdx !== undefined
+    ? Math.max(0, Math.min(rawItems.length - 1, Math.floor(rawStartIdx)))
+    : 0;
+  const targetStartKey: string = storyNormalizeVideoKey(keyOf(rawItems[clampedStart]));
+  const items: T[] = storyPickFreshItems<T>([], rawItems, keyOf);
+  let startIdx: number = 0;
+  for (let i = 0; i < items.length; i++) {
+    if (storyNormalizeVideoKey(keyOf(items[i])) === targetStartKey) {
+      startIdx = i;
+      break;
+    }
+  }
+  return { items: items, startIdx: startIdx };
 }
 
 /**
@@ -41,9 +116,24 @@ export function storyShouldReleaseEntryAnchor(
   return anchorAid > 0 && ((reqPage >= 1 && addedCount > 0) || freshCount < 3);
 }
 
-/** 接口返回空批时：带锚点的请求改为不带锚点重试（最多 2 次）。 */
-export function storyShouldRetryOnEmptyResponse(anchorAid: number, retryCount: number, pageActive: boolean): boolean {
-  return anchorAid > 0 && retryCount < STORY_FEED_MAX_RETRY && pageActive;
+/**
+ * 接口返回空批时是否自动重试：
+ * - 带入口锚点时改为无锚点重试（最多 STORY_FEED_MAX_RETRY 轮）；
+ * - 无锚点但已逼近队尾（nearQueueEnd === true）时允许额外补试 1 轮，防止刷到底无新条陷入原地循环复播。
+ */
+export function storyShouldRetryOnEmptyResponse(
+  anchorAid: number,
+  retryCount: number,
+  pageActive: boolean,
+  nearQueueEnd: boolean = false
+): boolean {
+  if (!pageActive) {
+    return false;
+  }
+  if (anchorAid > 0) {
+    return retryCount < STORY_FEED_MAX_RETRY;
+  }
+  return nearQueueEnd && retryCount < 1;
 }
 
 /** 本批全部被去重过滤掉时：改为常规流重试（最多 2 次）。 */
@@ -65,7 +155,93 @@ export function storyShouldTopUpFeed(
     retryCount < 1;
 }
 
+/** 上一轮翻页加载在途期间若用户继续滑近队尾并登记了补拉请求，加载落定后仍接近队尾则立即消化该延迟请求。 */
+export function storyShouldDrainDeferredLoadMore(
+  pageActive: boolean,
+  deferredRequested: boolean,
+  currentIndex: number,
+  totalCount: number,
+  prefetchWindow: number = STORY_FEED_PREFETCH_WINDOW
+): boolean {
+  return pageActive && deferredRequested && currentIndex >= totalCount - prefetchWindow;
+}
+
+/** 单条视频播完回调决策：有下一条直接切下一条；已在队尾则立即触发补拉并暂缓重播，待新条抵达后自动前进。 */
+export function storyDecideOnCompleted(currentIndex: number, totalCount: number): 'advance' | 'load_and_loop' {
+  return (currentIndex + 1 < totalCount) ? 'advance' : 'load_and_loop';
+}
+
 /** 追加新条后是否需要立即为下一条启动预加载（当前正停在旧批末尾时）。 */
 export function storyNeedsPreloadAfterAppend(currentIndex: number, prevLen: number): boolean {
   return currentIndex + 1 >= prevLen;
+}
+
+/**
+ * 全源 0 新条时的冷却兜底挑选器（纯函数）：
+ * - 严格剔除 excludeKeys（当前会话已有条目）并去重；
+ * - 若条目位于 localHistoryKeys（本地观看历史）且 recentSeen 无时间戳（ts === 0），
+ *   绝不把 ts === 0 当作“未看过/已冷却”直接放行，而是按当前时刻处理，杜绝刚看过的视频绕过 6h 冷却立刻回推；
+ * - 仅首次冷进空列表（excludeKeys 为空）且无任何已冷却条目时，按最旧曝光优先释放至多 4 条托底防白屏。
+ */
+export function storySelectStaleFallback<T>(
+  candidates: T[],
+  keyOf: (item: T) => string,
+  seenTsOf: (key: string) => number,
+  localHistoryKeys: Set<string>,
+  excludeKeys: Set<string> | undefined,
+  nowSec: number,
+  cooldownSec: number,
+  maxCount: number
+): T[] {
+  if (candidates.length === 0 || maxCount <= 0) {
+    return [];
+  }
+  const effectiveTs = (k: string): number => {
+    const rawTs: number = seenTsOf(k);
+    if (rawTs > 0) {
+      return rawTs;
+    }
+    return localHistoryKeys.has(k) ? nowSec : 0;
+  };
+  const deduped: T[] = [];
+  const seenKeys: Set<string> = new Set<string>();
+  for (let i = 0; i < candidates.length; i++) {
+    const it: T = candidates[i];
+    const k: string = storyNormalizeVideoKey(keyOf(it));
+    if (k === '' || seenKeys.has(k) || (excludeKeys !== undefined && excludeKeys.has(k))) {
+      continue;
+    }
+    seenKeys.add(k);
+    deduped.push(it);
+  }
+  if (deduped.length === 0) {
+    return [];
+  }
+  deduped.sort((a: T, b: T) => {
+    const ka: string = storyNormalizeVideoKey(keyOf(a));
+    const kb: string = storyNormalizeVideoKey(keyOf(b));
+    return effectiveTs(ka) - effectiveTs(kb);
+  });
+  const cooled: T[] = [];
+  for (let i = 0; i < deduped.length && cooled.length < maxCount; i++) {
+    const it: T = deduped[i];
+    const k: string = storyNormalizeVideoKey(keyOf(it));
+    const ts: number = effectiveTs(k);
+    if (ts === 0 || (nowSec - ts) >= cooldownSec) {
+      cooled.push(it);
+    }
+  }
+  if (cooled.length > 0) {
+    return cooled;
+  }
+  const isColdEmptyEntry: boolean = excludeKeys === undefined || excludeKeys.size === 0;
+  if (!isColdEmptyEntry) {
+    return [];
+  }
+  const emergency: T[] = [];
+  const cap: number = Math.min(4, maxCount);
+  for (let i = 0; i < deduped.length && emergency.length < cap; i++) {
+    emergency.push(deduped[i]);
+  }
+  return emergency;
 }
