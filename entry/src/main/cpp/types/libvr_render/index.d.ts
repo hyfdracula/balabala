@@ -16,3 +16,15 @@ export const setCamera: (
 ) => void;
 export const setPaused: (sessionId: number, paused: boolean) => void;
 export const destroySession: (sessionId: number) => void;
+
+export const isVpeSdr2HdrSupported: () => boolean;
+export const createColorSession: (
+  displaySurfaceId: string,
+  widthPx: number,
+  heightPx: number,
+  mode: number
+) => VrSessionHandle;
+export const resizeColorSession: (sessionId: number, widthPx: number, heightPx: number) => void;
+export const setColorPaused: (sessionId: number, paused: boolean) => void;
+export const hasColorSessionError: (sessionId: number) => boolean;
+export const destroyColorSession: (sessionId: number) => void;

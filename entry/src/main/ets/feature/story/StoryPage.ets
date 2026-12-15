@@ -69,6 +69,15 @@ import {
 } from '../../core/player/AvPlayerController';
 import { PlayPreloadCache, WarmVideoEntry } from '../../core/player/PlayPreloadCache';
 import {
+  colorPlanEqual,
+  ColorSurfaceKind,
+  createDefaultColorPlan,
+  EffectiveColorPlan,
+  resolveEffectiveColorPlan,
+  resolveScopedSdrColorMode,
+  VideoColorController
+} from '../../core/player/VideoColorController';
+import {
   VR_FOV_DEFAULT,
   VR_PROJ_SPHERE,
   VrController,
@@ -138,7 +147,7 @@ export struct StoryPage {
   @StorageLink('smartGripOn') smartGripOn: boolean = false;
   @StorageLink('smartGripSide') smartGripSide: string = 'right';
   @StorageLink('danmakuRev') @Watch('onDanmakuSettingsRev') danmakuRev: number = 0;
-  @StorageLink('playbackRev') playbackRev: number = 0;
+  @StorageLink('playbackRev') @Watch('onPlaybackSettingsRev') playbackRev: number = 0;
   @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
   @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
   @StorageLink('hidePlayerProgressBar') hidePlayerProgressBar: boolean = PrefsStore.settings().hidePlayerProgressBar;
@@ -226,6 +235,7 @@ export struct StoryPage {
   @State private dmDraft: string = '';
   @State private firstFrameReady: boolean = false;
   @State private isHdrActive: boolean = false;
+  @State private colorPlan: EffectiveColorPlan = createDefaultColorPlan();
   @State private slotVisualRev: number = 0;
   @State private itemMetaRev: number = 0;
   @State private activeQuality: number = 0;
@@ -631,7 +641,64 @@ export struct StoryPage {
 
   private applyActiveHdr(allow: boolean): void {
     this.isHdrActive = allow;
-    if (allow && this.pageActive) {
+    this.syncActiveColorState();
+  }
+
+  private onPlaybackSettingsRev(): void {
+    this.slots.forEach((slot: StoryPlayerSlot) => {
+      slot.colorVpeFailed = false;
+      slot.colorGlFailed = false;
+    });
+    this.syncActiveColorState();
+  }
+
+  private resolveSlideColorKind(itemId: string, _rev: number): ColorSurfaceKind {
+    const slot: StoryPlayerSlot | undefined = this.slots.get(itemId);
+    return (slot !== undefined && !slot.vrActive) ? slot.colorSurfaceKind : 'direct';
+  }
+
+  private detachSlotColor(slot: StoryPlayerSlot): void {
+    const oldSid: string = slot.colorVideoSurfaceId;
+    if (slot.colorCtrl !== null) {
+      slot.colorCtrl.setOnRuntimeError(null);
+      slot.colorCtrl.detach();
+      slot.colorCtrl = null;
+    }
+    slot.colorVideoSurfaceId = '';
+    if (oldSid !== '') {
+      slot.ctrl.markSurfaceDetached(oldSid);
+    }
+  }
+
+  private syncActiveColorState(): void {
+    const cfg: AppSettings = PrefsStore.settings();
+    const rawMode: string = resolveScopedSdrColorMode(cfg.sdrFullColorMode, cfg.sdrFullColorStory);
+    const active: StoryPlayerSlot | null = this.activeSlot();
+    const plan: EffectiveColorPlan = resolveEffectiveColorPlan(
+      rawMode, this.isHdrActive, active !== null ? active.vrActive : false, false,
+      active !== null ? active.videoW : this.videoW, active !== null ? active.videoH : this.videoH,
+      active !== null ? active.colorVpeFailed : false, active !== null ? active.colorGlFailed : false
+    );
+    if (!colorPlanEqual(this.colorPlan, plan)) {
+      this.colorPlan = plan;
+    }
+    let changed: boolean = false;
+    this.slots.forEach((slot: StoryPlayerSlot) => {
+      const targetKind: ColorSurfaceKind = (active !== null && slot === active && !slot.vrActive) ? plan.surfaceKind : 'direct';
+      if (slot.colorSurfaceKind !== targetKind) {
+        if (slot.colorSurfaceKind !== 'direct') {
+          this.detachSlotColor(slot);
+        } else if (slot.surfaceId !== '') {
+          slot.ctrl.markSurfaceDetached(slot.surfaceId);
+        }
+        slot.colorSurfaceKind = targetKind;
+        changed = true;
+      }
+    });
+    if (changed) {
+      this.bumpSlotVisualRev();
+    }
+    if (plan.wantWideGamut && this.pageActive && !this.appBackgrounded) {
       SafeArea.enterWideGamut(this.wideGamutToken);
     } else {
       SafeArea.leaveWideGamut(this.wideGamutToken);
@@ -1035,6 +1102,9 @@ export struct StoryPage {
       if (slot.vrCtrl !== null) {
         slot.vrCtrl.setPaused(true);
       }
+      if (slot.colorCtrl !== null) {
+        slot.colorCtrl.setPaused(true);
+      }
       slot.ctrl.setAvSessionEnabled(false);
       slot.ctrl.silenceAndPauseNow(stopping);
       if (!stopping && slot.loadState === 'playing') {
@@ -1058,6 +1128,7 @@ export struct StoryPage {
         s.vrCtrl.detach();
         s.vrCtrl = null;
       }
+      this.detachSlotColor(s);
       s.ctrl.setAvSessionEnabled(false);
       s.ctrl.silenceAndPauseNow(true);
       void s.ctrl.release();
@@ -1226,6 +1297,7 @@ export struct StoryPage {
         if (this.activeSlotId === itemId) {
           this.videoW = w;
           this.videoH = h;
+          this.syncActiveColorState();
         }
       },
       onHdrStateChange: (isHdr: boolean) => {
@@ -1384,9 +1456,14 @@ export struct StoryPage {
     if (!slot.vrActive && slot.surfaceId !== '') {
       slot.ctrl.markSurfaceDetached(slot.surfaceId);
     }
+    if (slot.colorSurfaceKind !== 'direct') {
+      this.detachSlotColor(slot);
+      slot.colorSurfaceKind = 'direct';
+    }
     slot.vrActive = true;
     slot.vrUserDisabled = false;
     this.bumpSlotVisualRev();
+    this.syncActiveColorState();
     if (this.activeSlotId === slot.itemId) {
       this.activeSlideVrOn = true;
       this.vrProjectionMode = VR_PROJ_SPHERE;
@@ -1418,6 +1495,7 @@ export struct StoryPage {
       slot.ctrl.markSurfaceDetached(oldVrSid);
     }
     this.bumpSlotVisualRev();
+    this.syncActiveColorState();
     if (this.activeSlotId === slot.itemId) {
       this.activeSlideVrOn = false;
       this.vrDragLocked = false;
@@ -1498,7 +1576,7 @@ export struct StoryPage {
     if (slot !== undefined) {
       slot.idx = resolvedIdx;
       slot.surfaceId = surfaceId;
-      if (slot.vrActive) {
+      if (slot.vrActive || slot.colorSurfaceKind !== 'direct') {
         return;
       }
       if (this.activeSlotId === itemId && slot.wantPlay) {
@@ -1540,7 +1618,12 @@ export struct StoryPage {
         vrActive: false,
         vrUserDisabled: false,
         vrVideoSurfaceId: '',
-        vrCtrl: null
+        vrCtrl: null,
+        colorSurfaceKind: 'direct',
+        colorVideoSurfaceId: '',
+        colorCtrl: null,
+        colorVpeFailed: false,
+        colorGlFailed: false
       };
       this.slots.set(itemId, slot);
       void ctrl.init(surfaceId);
@@ -1591,7 +1674,12 @@ export struct StoryPage {
         vrActive: true,
         vrUserDisabled: false,
         vrVideoSurfaceId: videoSurfaceId,
-        vrCtrl: vrCtrl
+        vrCtrl: vrCtrl,
+        colorSurfaceKind: 'direct',
+        colorVideoSurfaceId: '',
+        colorCtrl: null,
+        colorVpeFailed: false,
+        colorGlFailed: false
       };
       this.slots.set(itemId, slot);
     } else {
@@ -1632,9 +1720,66 @@ export struct StoryPage {
     if (sid !== '' && slot.surfaceId === sid) {
       slot.surfaceId = '';
     }
-    if (sid !== '' && !slot.vrActive) {
+    if (sid !== '' && !slot.vrActive && slot.colorSurfaceKind === 'direct') {
       slot.ctrl.markSurfaceDetached(sid);
     }
+  }
+
+  private handleSlideColorSurfaceLoaded(
+    idx: number, itemId: string, videoSurfaceId: string, kind: 'vpe' | 'gl', colorCtrl: VideoColorController
+  ): void {
+    if (!this.pageActive || videoSurfaceId === '') {
+      return;
+    }
+    const slot: StoryPlayerSlot | undefined = this.slots.get(itemId);
+    if (slot === undefined || slot.vrActive || slot.colorSurfaceKind !== kind) {
+      return;
+    }
+    slot.idx = this.findIndexById(itemId, idx);
+    slot.colorVideoSurfaceId = videoSurfaceId;
+    slot.colorCtrl = colorCtrl;
+    colorCtrl.setOnRuntimeError((errKind: 'vpe' | 'gl') => { this.handleSlideColorInitFailed(itemId, errKind); });
+    const isActive: boolean = this.activeSlotId === itemId || slot.idx === this.currentIndex;
+    colorCtrl.setPaused(!isActive || this.appBackgrounded);
+    if (isActive && slot.wantPlay) {
+      const curSt: string = slot.ctrl.getState();
+      if (curSt === 'playing' || curSt === 'paused' || curSt === 'prepared') {
+        slot.ctrl.updateSurface(videoSurfaceId);
+        void slot.ctrl.handleForegroundReturn(videoSurfaceId);
+        return;
+      }
+    }
+    void slot.ctrl.init(videoSurfaceId);
+    if (slot.idx === this.currentIndex) {
+      this.activateSlide(slot.idx, false);
+    }
+  }
+
+  private handleColorSurfaceDetached(itemId: string, oldVideoSid: string): void {
+    const slot: StoryPlayerSlot | undefined = this.slots.get(itemId);
+    if (slot === undefined) {
+      return;
+    }
+    if (oldVideoSid !== '' && slot.colorVideoSurfaceId === oldVideoSid) {
+      slot.colorVideoSurfaceId = '';
+    }
+    if (oldVideoSid !== '') {
+      slot.ctrl.markSurfaceDetached(oldVideoSid);
+    }
+  }
+
+  private handleSlideColorInitFailed(itemId: string, kind: 'vpe' | 'gl'): void {
+    const slot: StoryPlayerSlot | undefined = this.slots.get(itemId);
+    if (slot === undefined) {
+      return;
+    }
+    if (kind === 'vpe') {
+      slot.colorVpeFailed = true;
+    } else {
+      slot.colorGlFailed = true;
+    }
+    DiagLog.record('COLOR', 'story fallback kind=' + kind + ' id=' + itemId);
+    this.syncActiveColorState();
   }
 
   private handleVrSurfaceDetached(itemId: string, oldVideoSid: string): void {
@@ -1675,6 +1820,7 @@ export struct StoryPage {
         slot.vrCtrl.detach();
         slot.vrCtrl = null;
       }
+      this.detachSlotColor(slot);
       slot.ctrl.markSurfaceDetached(oldSid);
       return;
     }
@@ -1689,6 +1835,7 @@ export struct StoryPage {
       slot.vrCtrl.detach();
       slot.vrCtrl = null;
     }
+    this.detachSlotColor(slot);
     slot.ctrl.setAvSessionEnabled(false);
     slot.ctrl.silenceAndPauseNow(true);
     void slot.ctrl.release();
@@ -2296,6 +2443,9 @@ export struct StoryPage {
       if (s.vrCtrl !== null) {
         s.vrCtrl.setPaused(true);
       }
+      if (s.colorCtrl !== null) {
+        s.colorCtrl.setPaused(true);
+      }
       s.ctrl.setAvSessionEnabled(false);
       const st: string = s.ctrl.getState();
       if (st === 'playing' || s.loadState === 'playing') {
@@ -2344,6 +2494,8 @@ export struct StoryPage {
     } else if (existingSlot.vrActive && existingSlot.vrCtrl !== null) {
       existingSlot.vrCtrl.setPaused(false);
       existingSlot.vrCtrl.setGyroEnabled(this.vrGyroOn);
+    } else if (existingSlot.colorSurfaceKind !== 'direct' && existingSlot.colorCtrl !== null) {
+      existingSlot.colorCtrl.setPaused(this.appBackgrounded);
     }
     this.syncActiveVrUiFromSlot(existingSlot);
     this.videoW = existingSlot.videoW;
@@ -2710,7 +2862,12 @@ export struct StoryPage {
     const aidVal: number = curItem !== null ? curItem.aid : 0;
     let res: DanmakuSegmentResult = { ok: false, items: [], statusCode: 0 };
     try {
-      res = await BiliDanmakuApi.fetchSegmentResult(cid, segIdx, aidVal);
+      res = await BiliDanmakuApi.fetchSegmentResult(
+        cid,
+        segIdx,
+        aidVal,
+        () => !this.pageActive || seq !== this.sessionSeq || cid !== this.currentCid
+      );
     } finally {
       if (seq === this.sessionSeq && cid === this.currentCid) {
         this.loadingDmSegments.delete(segIdx);
@@ -3337,6 +3494,7 @@ export struct StoryPage {
     SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
     SafeArea.leaveWideGamut(this.wideGamutToken);
     SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
+    BiliDanmakuApi.clearSegmentCache();
     this.releaseAllSlots();
   }
 
@@ -4961,6 +5119,9 @@ export struct StoryPage {
                       renderW: this.slideRenderBox(item, this.slotVisualRev).w,
                       renderH: this.slideRenderBox(item, this.slotVisualRev).h,
                       hdrActive: idx === this.currentIndex && this.isHdrActive,
+                      hdrBrightnessVal: idx === this.currentIndex ? this.colorPlan.hdrBrightness : 0.0,
+                      hdrTypeVal: idx === this.currentIndex ? this.colorPlan.hdrType : HdrType.DEFAULT,
+                      colorSurfaceKind: this.resolveSlideColorKind(item.id, this.slotVisualRev),
                       vrActive: this.isSlideVrActive(item.id, this.slotVisualRev),
                       onSurfaceLoaded: (sIdx: number, id: string, sid: string) => {
                         this.handleSlideSurfaceLoaded(sIdx, id, sid);
@@ -4968,6 +5129,11 @@ export struct StoryPage {
                       onNormalSurfaceDetached: (id: string, sid: string) => {
                         this.handleNormalSurfaceDetached(id, sid);
                       },
+                      onColorSurfaceLoaded: (sIdx: number, id: string, vSid: string, kind: 'vpe' | 'gl', cCtrl: VideoColorController) => {
+                        this.handleSlideColorSurfaceLoaded(sIdx, id, vSid, kind, cCtrl);
+                      },
+                      onColorSurfaceDetached: (id: string, vSid: string) => { this.handleColorSurfaceDetached(id, vSid); },
+                      onColorInitFailed: (id: string, kind: 'vpe' | 'gl') => { this.handleSlideColorInitFailed(id, kind); },
                       onVrSurfaceLoaded: (sIdx: number, id: string, vSid: string, vrCtrl: VrController) => {
                         this.handleSlideVrSurfaceLoaded(sIdx, id, vSid, vrCtrl);
                       },
@@ -6057,7 +6223,7 @@ export struct StoryPage {
         SafeArea.enterImmersiveBars(this.immersiveBarToken);
       }
       this.syncKeepScreenOnState(true);
-      if (this.isHdrActive) {
+      if (this.isHdrActive || this.colorPlan.wantWideGamut) {
         SafeArea.enterWideGamut(this.wideGamutToken);
       }
       const active: StoryPlayerSlot | null = this.activeSlot();
@@ -6065,6 +6231,9 @@ export struct StoryPage {
       if (active !== null && active.vrActive && active.vrCtrl !== null) {
         active.vrCtrl.setPaused(false);
         active.vrCtrl.setGyroEnabled(this.vrGyroOn);
+      }
+      if (active !== null && active.colorSurfaceKind !== 'direct' && active.colorCtrl !== null) {
+        active.colorCtrl.setPaused(false);
       }
       if (ctrl !== null) {
         const st: string = ctrl.getState();
@@ -6164,6 +6333,9 @@ export struct StoryPage {
         this.slots.forEach((slot: StoryPlayerSlot) => {
           if (slot.vrCtrl !== null) {
             slot.vrCtrl.setPaused(true);
+          }
+          if (slot.colorCtrl !== null) {
+            slot.colorCtrl.setPaused(true);
           }
           if (active !== null && slot === active) {
             return;

@@ -193,6 +193,25 @@ export class PlayerPanelDataStore {
     this.aiDataRev += 1;
     return this.aiDataRev;
   }
+
+  /** 退出播放页时清空所有共享数组与索引 Map 引用，便于 ArkTS 及时回收重型视频详情/合集/推荐/评论快照 */
+  clear(): void {
+    this.pages = [];
+    this.seasonEpisodes = [];
+    this.related = [];
+    this.comments = [];
+    this.expandedCommentIds = [];
+    this.unfoldedAiCommentIds = [];
+    this.viewPoints = [];
+    this.ownerCollections = [];
+    this.videoTags = [];
+    this.aiSummaryOutline = [];
+    this.subtitleCues = [];
+    this.seasonHasCover = false;
+    this.cidToPartIdx.clear();
+    this.seasonCidToIdx.clear();
+    this.seasonBvidToIdx.clear();
+  }
 }
 
 /**
@@ -230,5 +249,11 @@ export class LivePanelDataStore {
     this.liveSuperChats = next;
     this.liveScRev += 1;
     return this.liveScRev;
+  }
+
+  /** 退出直播间时清空共享弹幕与 SC 数组引用，对称释放长会话常驻内存 */
+  clear(): void {
+    this.liveDanmakus = [];
+    this.liveSuperChats = [];
   }
 }

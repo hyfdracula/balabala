@@ -99,6 +99,7 @@ import {
   WhisperSessionItem
 } from '../../common/Types';
 import { AiClientApi, ASR_LOCAL_TRACK_ID, AsrCachedSubtitleRecord, AsrTranscribeResult } from '../../core/api/AiClientApi';
+import { normalizeAiSummaryItem } from '../../core/api/AiSummaryParser';
 import {
   BiliUserApi,
   FavFoldersResult,
@@ -197,6 +198,17 @@ import {
   VrController,
   vrProjectionLabel
 } from '../../core/player/VrController';
+import { ColorSurfaceView } from '../../core/player/ColorSurfaceView';
+import {
+  ColorStageSyncOutcome,
+  createDefaultColorPlan,
+  EffectiveColorPlan,
+  formatSdrColorApplyToast,
+  formatSdrColorFallbackToast,
+  normalizeSdrFullColorMode,
+  SDR_FULL_COLOR_OFF,
+  VideoColorStageHost
+} from '../../core/player/VideoColorController';
 import { VrSurfaceView } from '../../core/player/VrSurfaceView';
 import { CastManager, CastMediaRequest, CastStateSnapshot } from '../../core/cast/CastManager';
 import { CastDevice } from '../../core/cast/DlnaCastClient';
@@ -229,6 +241,7 @@ import {
   normalizeFullscreenClockMode,
   pickNextIndex,
   PlayerHistoryEntry,
+  pruneVideoHistorySnapshots,
   readCompactBatteryStatus,
   resolveAutoRotateMode,
   sampleHighEnergyBars,
@@ -241,6 +254,7 @@ import {
 import { ChapterTrackMarkersView, HighEnergyWaveView } from './PlayerWidgets';
 import { PlayerSessionScope } from './PlayerSessionScope';
 import {
+  BrightnessHapticTracker,
   BrightnessStepResult,
   LongPressEndOutcome,
   LongPressVerticalResult,
@@ -865,6 +879,7 @@ export struct PlayerPage {
   @State private vrProjectionMode: number = VR_PROJ_SPHERE;
   @State private vrGyroOn: boolean = true;
   @State private vrFovDeg: number = VR_FOV_DEFAULT;
+  @State private colorPlan: EffectiveColorPlan = createDefaultColorPlan();
 
   private readonly darkBarToken: string = SafeArea.newDarkToken('player');
   private readonly wideGamutToken: string = SafeArea.newDarkToken('player_hdr');
@@ -877,6 +892,7 @@ export struct PlayerPage {
   private vrCtrl: VrController = new VrController();
   private vrVideoSurfaceId: string = '';
   private vrDisplaySurfaceId: string = '';
+  private readonly colorHost: VideoColorStageHost = new VideoColorStageHost(PrefsStore.settings().sdrFullColorMode);
   private vrUserDisabledBvid: string = '';
   private vrAutoToastBvid: string = '';
   private vrPanLastX: number = 0;
@@ -921,6 +937,7 @@ export struct PlayerPage {
   private hasCustomBrightness: boolean = false;
   private gestureStartBright: number = 0.5;
   private brightPanStartOffsetY: number = 0;
+  private readonly brightHaptics: BrightnessHapticTracker = new BrightnessHapticTracker();
   private volumeVal: number = 1.0;
   private gestureStartSysVol: number = 7;
   private volContinuousRatio: number = 0.5;
@@ -1823,6 +1840,10 @@ export struct PlayerPage {
       this.vrCtrl.resetCameraState(false);
       this.vrCtrl.setGyroEnabled(this.vrGyroOn);
     }
+    this.colorHost.setOnRuntimeError((kind: 'vpe' | 'gl') => {
+      this.handleColorPipelineFallback(kind, true);
+    });
+    this.syncColorDisplayState();
     this.panelSwiperInitIdx = this.panelTabIndexOf(this.activeTab);
     this.dualRightTab = this.activeTab !== 'intro' ? this.activeTab : 'comments';
     this.dualRightTab = this.effectiveDualRightTab();
@@ -2191,11 +2212,20 @@ export struct PlayerPage {
     this.clearPendingSecondaryLoads();
     this.videoHistoryStack = [];
     this.videoHistoryDepth = 0;
+    this.playedVideoHistory = [];
+    this.related = [];
+    this.comments = [];
+    this.danmakus = [];
+    this.dmHitBridge.setItems([]);
+    this.streamBundle = null;
+    this.panelData.clear();
+    BiliDanmakuApi.clearSegmentCache();
     this.switchingVideoSession = false;
     this.restoredRelatedBvid = '';
     this.resetPreviewShotState(true);
     this.gestureHud.disposeTimers();
     this.vrCtrl.detach();
+    this.colorHost.dispose();
     this.stopTripleCharge();
     this.stopCoinCharge();
     this.releaseSystemVolume();
@@ -2642,9 +2672,15 @@ export struct PlayerPage {
     return this.isHdrActive || (this.videoW * this.videoH) > (1280 * 720);
   }
 
+  private activeDisplaySurfaceIdForSnap(): string {
+    return (this.vrModeActive && this.vrDisplaySurfaceId !== '')
+      ? this.vrDisplaySurfaceId
+      : this.colorHost.snapDisplaySurfaceId(this.surfaceId);
+  }
+
   private prepareHeroPopVisualsSyncFallback(forPip: boolean = false): void {
     this.releaseHeroPopSnap();
-    const snapSid: string = (this.vrModeActive && this.vrDisplaySurfaceId !== '') ? this.vrDisplaySurfaceId : this.surfaceId;
+    const snapSid: string = this.activeDisplaySurfaceIdForSnap();
     if (snapSid !== '' && this.firstFrameReady && !this.audioOnlyMode && !this.shouldSkipSyncSurfaceSnap(forPip)) {
       try {
         this.heroPopSnap = image.createPixelMapFromSurfaceSync(snapSid);
@@ -2659,7 +2695,7 @@ export struct PlayerPage {
   private async prepareHeroPopVisualsAsync(forPip: boolean = false): Promise<void> {
     this.releaseHeroPopSnap();
     const seq: number = this.heroPopSnapSeq;
-    const snapSid: string = (this.vrModeActive && this.vrDisplaySurfaceId !== '') ? this.vrDisplaySurfaceId : this.surfaceId;
+    const snapSid: string = this.activeDisplaySurfaceIdForSnap();
     const hasCover: boolean = this.resolvedStageCover() !== '';
     // 返回列表卡片且已有封面底图时跳过耗时 40~70ms 的 Surface 纹理回读与降采样，零延迟启动退场动画
     const needSurfaceSnap: boolean = forPip || !hasCover;
@@ -2742,7 +2778,7 @@ export struct PlayerPage {
     }
     if (this.pendingWideGamutAfterHero) {
       this.pendingWideGamutAfterHero = false;
-      if (this.isHdrActive && !this.appBackgrounded) {
+      if ((this.isHdrActive || this.colorHost.wantWideGamut()) && !this.appBackgrounded) {
         SafeArea.enterWideGamut(this.wideGamutToken);
       }
     }
@@ -3206,16 +3242,20 @@ export struct PlayerPage {
   }
 
   private queryLiveSurfaceId(): string {
-    let liveSid: string = this.vrModeActive ? this.vrVideoSurfaceId : this.surfaceId;
-    if (!this.vrModeActive) {
-      try {
-        const queried: string = this.xController.getXComponentSurfaceId();
-        if (queried !== '') {
-          liveSid = queried;
-          this.surfaceId = queried;
-        }
-      } catch (_se) {
+    if (this.vrModeActive) {
+      return this.vrVideoSurfaceId;
+    }
+    if (!this.colorHost.isDirect()) {
+      return this.colorHost.effectiveSurfaceId('');
+    }
+    let liveSid: string = this.surfaceId;
+    try {
+      const queried: string = this.xController.getXComponentSurfaceId();
+      if (queried !== '') {
+        liveSid = queried;
+        this.surfaceId = queried;
       }
+    } catch (_se) {
     }
     return liveSid;
   }
@@ -3388,6 +3428,7 @@ export struct PlayerPage {
     this.switchedInPlace = false;
     this.videoHistoryStack = [];
     this.videoHistoryDepth = 0;
+    this.playedVideoHistory = [];
     this.switchingVideoSession = false;
     this.restoredRelatedBvid = '';
     this.suppressStoryAutoRedirect = incoming.forcePlayerPage === true;
@@ -3547,9 +3588,29 @@ export struct PlayerPage {
     const allowBoost: boolean = active && !curIsUnsupportedDv &&
       (PrefsStore.settings().hdrPlayEnabled || isHdrQuality(this.currentQuality));
     this.isHdrActive = allowBoost;
-    if (allowBoost && this.pageActive && !this.appBackgrounded) {
+    this.syncColorDisplayState();
+  }
+
+  private syncColorDisplayState(): void {
+    const outcome: ColorStageSyncOutcome = this.colorHost.syncPlan({
+      rawMode: PrefsStore.settings().sdrFullColorMode,
+      nativeHdrActive: this.isHdrActive,
+      vrActive: this.vrModeActive,
+      audioOnly: this.audioOnlyMode,
+      videoW: this.videoW,
+      videoH: this.videoH,
+      directSurfaceId: this.surfaceId,
+      avCtrl: this.avCtrl,
+      teardownStandbyPipOnNonDirect: true
+    });
+    if (outcome.planChanged) {
+      this.colorPlan = outcome.plan;
+    }
+    if (outcome.surfaceKindChanged) {
+      this.syncAutoSystemPiP();
+    }
+    if (outcome.plan.wantWideGamut && this.pageActive && !this.appBackgrounded) {
       if (this.isTransitionAnimationBusy()) {
-        // 延后至进场一镜到底、页内切换或全屏旋转落定后再切换窗口广色域，避免动画中段触发 RenderService 全屏色域重配掉帧
         this.pendingWideGamutAfterHero = true;
         return;
       }
@@ -3559,6 +3620,27 @@ export struct PlayerPage {
       this.pendingWideGamutAfterHero = false;
       SafeArea.leaveWideGamut(this.wideGamutToken);
     }
+  }
+
+  private handleColorPipelineFallback(kind: 'vpe' | 'gl', runtimeError: boolean): void {
+    if (this.pageDisposed) {
+      return;
+    }
+    this.colorHost.markFailed(kind);
+    DiagLog.record('COLOR', 'player fallback kind=' + kind + ' rt=' + (runtimeError ? '1' : '0'));
+    this.syncColorDisplayState();
+    Toast.info(formatSdrColorFallbackToast(kind, this.colorPlan.effectiveMode));
+  }
+
+  private applySdrFullColorMode(mode: string): void {
+    const normalized: string = normalizeSdrFullColorMode(mode);
+    Haptics.tick();
+    this.colorHost.resetFailures();
+    const nextCfg: AppSettings = PrefsStore.settings();
+    nextCfg.sdrFullColorMode = normalized;
+    PrefsStore.saveSettings(nextCfg);
+    this.syncColorDisplayState();
+    Toast.info(formatSdrColorApplyToast(normalized, this.colorPlan.effectiveMode, this.isHdrActive));
   }
 
   private hasTrackForQuality(qn: number): boolean {
@@ -3934,6 +4016,7 @@ export struct PlayerPage {
     }
     this.fsSwipeAlreadyTriggered = false;
     this.dragMode = '';
+    this.brightHaptics.reset();
     this.gestureHud.resetTransientOverlays();
     if (this.volPanelMounted) {
       this.clearVolPanelTimers();
@@ -4046,6 +4129,7 @@ export struct PlayerPage {
       }
       this.gestureStartBright = this.brightnessVal;
       this.brightPanStartOffsetY = offsetY;
+      this.brightHaptics.begin(this.brightnessVal);
       this.gestureHud.setBrightnessHud(this.brightnessVal);
       return;
     }
@@ -5900,6 +5984,8 @@ export struct PlayerPage {
     if (this.vrModeActive) {
       this.vrCtrl.setPaused(next);
     }
+    this.syncColorDisplayState();
+    this.colorHost.setPausedIfActive(next);
     Haptics.toggle(next);
     if (this.streamBundle !== null && this.avCtrl !== null) {
       this.isBuffering = true;
@@ -6099,6 +6185,8 @@ export struct PlayerPage {
     }
     this.syncPanelTabsFromPrefs(cfg, this.pageActive && !this.isFullscreen);
     this.syncDualColumnLayoutState();
+    this.colorHost.resetFailuresIfPrefChanged(cfg.sdrFullColorMode);
+    this.syncColorDisplayState();
   }
 
   private onAppForegroundResume(): void {
@@ -6117,6 +6205,10 @@ export struct PlayerPage {
     SafeArea.syncWindowBackground(this.isFullscreen ? '#000000' : Tokens.bg, false);
     SafeArea.scheduleSettledInsetsRefresh();
     this.syncKeepScreenOnState(true);
+    this.colorHost.setPausedIfActive(this.audioOnlyMode);
+    if (this.colorHost.wantWideGamut()) {
+      SafeArea.enterWideGamut(this.wideGamutToken);
+    }
     this.syncGravitySensorWatch();
     this.syncAutoSystemPiP();
     this.syncFsClockTimer(true);
@@ -7220,6 +7312,7 @@ export struct PlayerPage {
     this.danmakuSeekRev += 1;
     this.durationMs = ep.duration > 0 ? ep.duration * 1000 : 0;
     if (this.avCtrl !== null) {
+      this.avCtrl.abortCurrentLoad();
       const authorSnap: string = this.detail !== null ? this.detail.ownerName : this.param.ownerName;
       const coverSnap: string = ep.cover !== '' ? ep.cover : (this.detail !== null ? this.detail.cover : this.param.cover);
       this.avCtrl.setMetadata(ep.title, authorSnap, coverSnap, this.durationMs);
@@ -8327,6 +8420,8 @@ export struct PlayerPage {
     this.vrModeActive = false;
     this.vrProjectionMode = VR_PROJ_SPHERE;
     this.vrFovDeg = VR_FOV_DEFAULT;
+    this.colorHost.resetVpeFailure();
+    this.syncColorDisplayState();
   }
 
   private notifyDetectedVrVideo(bvid: string): void {
@@ -8357,6 +8452,7 @@ export struct PlayerPage {
         this.avCtrl.markSurfaceDetached(this.surfaceId);
       }
       this.vrModeActive = true;
+      this.syncColorDisplayState();
       if (this.avCtrl !== null) {
         void this.avCtrl.teardownStandbyPiP();
       }
@@ -8390,6 +8486,7 @@ export struct PlayerPage {
       this.avCtrl.markSurfaceDetached(oldVrSid);
     }
     this.vrModeActive = false;
+    this.syncColorDisplayState();
     this.syncAutoSystemPiP();
   }
 
@@ -8457,9 +8554,33 @@ export struct PlayerPage {
     }
   }
 
+  private async onColorVideoSurfaceReady(videoSid: string, displaySid: string): Promise<void> {
+    this.colorHost.onVideoSurfaceReady(videoSid, displaySid);
+    if (this.vrModeActive || this.colorHost.isDirect()) {
+      return;
+    }
+    this.colorHost.setPausedIfActive(this.audioOnlyMode || this.appBackgrounded);
+    if (this.avCtrl !== null) {
+      await this.avCtrl.init(videoSid);
+      if (this.pageDisposed || this.avCtrl === null) {
+        return;
+      }
+      if (this.initialSessionBooted && !this.appBackgrounded) {
+        this.avCtrl.updateSurface(videoSid);
+      }
+    }
+    if (this.param.isBangumi === true && ((this.param.seasonId ?? 0) > 0 || (this.param.epId ?? 0) > 0) && !this.initialSessionBooted) {
+      this.initialSessionBooted = true;
+      await this.loadBangumiSession(this.param.seasonId ?? 0, this.param.epId ?? 0);
+    } else if (this.currentBvid !== '' && !this.initialSessionBooted) {
+      this.initialSessionBooted = true;
+      await this.loadVideoSession(this.currentBvid, this.currentCid, this.currentAid);
+    }
+  }
+
   private async onSurfaceReady(sid: string): Promise<void> {
     this.surfaceId = sid;
-    if (this.vrModeActive) {
+    if (this.vrModeActive || !this.colorHost.isDirect()) {
       return;
     }
     if (this.avCtrl !== null) {
@@ -9031,6 +9152,8 @@ export struct PlayerPage {
         old.silenceAndPauseNow(true, willHeroPip);
         await old.release();
       }
+      this.colorPlan = this.colorHost.detachForHandoff(handoffCtrl);
+      SafeArea.leaveWideGamut(this.wideGamutToken);
       InAppPipManager.open(payload, handoffCtrl, this.streamBundle, this.isHdrActive, willHeroPip);
       if (customToast !== '') {
         Toast.info(customToast);
@@ -9198,7 +9321,7 @@ export struct PlayerPage {
     this.subtitleCues = subRes.preserveCues ? snap.subtitle.cues.slice() : [];
     this.secondarySubtitleCues = subRes.preserveCues ? snap.subtitle.secondaryCues.slice() : [];
     this.activeSubtitleText = ''; this.activeSecondarySubText = '';
-    this.aiContextCues = snap.aiContextCues.slice(); this.aiContextSource = snap.aiContextSource; this.aiSummary = snap.aiSummary;
+    this.aiContextCues = snap.aiContextCues.slice(); this.aiContextSource = snap.aiContextSource; this.aiSummary = snap.aiSummary !== null ? normalizeAiSummaryItem(snap.aiSummary) : null;
     if (subRes.preserveCues) {
       this.syncSubtitleAtMs(this.currentMs);
     } else if (subRes.needAutoApply && this.officialSubtitleTracks().length > 0) {
@@ -9210,6 +9333,7 @@ export struct PlayerPage {
     this.switchedInPlace = snap.switchedInPlace; this.isVrVideo = snap.isVrVideo; this.vrModeActive = snap.vrModeActive;
     if (snap.aspectMode !== '') { this.aspectMode = snap.aspectMode; this.userOverrodeAspectInVideo = snap.userOverrodeAspectInVideo; }
     this.audioOnlyMode = snap.audioOnlyMode;
+    this.syncColorDisplayState();
     if (snap.detail !== null && snap.detail.isBangumi === true) { this.panelTabs = buildPlayerPanelTabs(cfg, true); }
     if (this.hasPanelTab(snap.activeTab)) { this.activeTab = snap.activeTab; }
     this.dualRightTab = snap.dualRightTab;
@@ -9428,7 +9552,9 @@ export struct PlayerPage {
         // cid 已知时，详情与播放流完全并行拉取，拿到流瞬间立即预热首段字节
         const reqQn: number = this.currentQuality;
         streamTask = BiliVideoApi.fetchPlayUrl(bvid, preferredCid, reqQn).then((b: PlayStreamBundle | null) => {
-          PlayPreloadCache.prewarmBundle(b, reqQn, true);
+          if (!this.pageDisposed && sessionSeq === this.videoSessionSeq && this.currentBvid === bvid) {
+            PlayPreloadCache.prewarmBundle(b, reqQn, true);
+          }
           return b;
         });
         if (preferFastDirect) {
@@ -9576,7 +9702,9 @@ export struct PlayerPage {
     if (streamTask === null) {
       const reqQn2: number = this.currentQuality;
       streamTask = BiliVideoApi.fetchPlayUrl(bvid, activeCid, reqQn2).then((b: PlayStreamBundle | null) => {
-        PlayPreloadCache.prewarmBundle(b, reqQn2, true);
+        if (!this.pageDisposed && sessionSeq === this.videoSessionSeq && this.currentBvid === bvid) {
+          PlayPreloadCache.prewarmBundle(b, reqQn2, true);
+        }
         return b;
       });
     }
@@ -10317,7 +10445,12 @@ export struct PlayerPage {
     this.loadingDmSegments.add(segIdx);
     let res: DanmakuSegmentResult = { ok: false, items: [], statusCode: 0 };
     try {
-      res = await BiliDanmakuApi.fetchSegmentResult(cid, segIdx, this.currentAid);
+      res = await BiliDanmakuApi.fetchSegmentResult(
+        cid,
+        segIdx,
+        this.currentAid,
+        () => this.pageDisposed || cid !== this.currentCid
+      );
     } finally {
       if (cid === this.currentCid) {
         this.loadingDmSegments.delete(segIdx);
@@ -10554,6 +10687,7 @@ export struct PlayerPage {
       this.videoHistoryStack.shift();
     }
     this.videoHistoryStack.push(entry);
+    pruneVideoHistorySnapshots(this.videoHistoryStack);
     this.videoHistoryDepth = this.videoHistoryStack.length;
   }
 
@@ -10575,7 +10709,7 @@ export struct PlayerPage {
     this.isBuffering = true;
     this.firstFrameReady = false;
     if (this.avCtrl !== null) {
-      this.avCtrl.pause();
+      this.avCtrl.abortCurrentLoad();
     }
     HeroTransition.clearPendingPlayerSource();
     this.switchedInPlace = !entry.wasRootVideo;
@@ -10666,7 +10800,7 @@ export struct PlayerPage {
     this.isBuffering = true;
     this.firstFrameReady = false;
     if (this.avCtrl !== null) {
-      this.avCtrl.pause();
+      this.avCtrl.abortCurrentLoad();
     }
     this.switchedInPlace = true;
     this.suppressStoryAutoRedirect = true;
@@ -10869,7 +11003,7 @@ export struct PlayerPage {
     this.isBuffering = true;
     this.firstFrameReady = false;
     if (this.avCtrl !== null) {
-      this.avCtrl.pause();
+      this.avCtrl.abortCurrentLoad();
     }
     this.switchedInPlace = true;
     this.suppressStoryAutoRedirect = true;
@@ -10942,6 +11076,7 @@ export struct PlayerPage {
     this.lastHeartbeatSec = 0;
     this.danmakuSeekRev += 1;
     this.durationMs = part.duration > 0 ? part.duration * 1000 : 0;
+    this.avCtrl?.abortCurrentLoad();
     void this.loadVideoSession(this.currentBvid, part.cid, this.currentAid, true, forceAutoPlay);
   }
 
@@ -11125,6 +11260,7 @@ export struct PlayerPage {
     if (this.avCtrl !== null) {
       this.avCtrl.syncPipContentSize(w, h);
     }
+    this.syncColorDisplayState();
     const nowPortrait: boolean = this.isPortraitVideo();
     if (!this.userOverrodeAspectInVideo) {
       const defAspect: string = this.resolveDefaultAspectMode(nowPortrait);
@@ -12011,6 +12147,7 @@ export struct PlayerPage {
       !this.openingInAppPip &&
       !this.audioOnlyMode &&
       !this.vrModeActive &&
+      this.colorHost.isDirect() &&
       this.avCtrl !== null &&
       this.surfaceId !== '' &&
       this.isPlaying;
@@ -12052,11 +12189,12 @@ export struct PlayerPage {
     if (this.avCtrl === null) {
       return;
     }
-    if (this.vrModeActive) {
+    if (this.vrModeActive || !this.colorHost.isDirect()) {
+      const msg: string = this.vrModeActive ? '全景视频暂不支持系统画中画，已切入应用内小窗' : '当前全彩增强暂不支持系统画中画，已切入应用内小窗';
       if (PrefsStore.settings().inAppPipEnabled && this.canOpenInAppMiniWindow()) {
-        void this.openInAppMiniWindow(false, '全景视频暂不支持系统画中画，已切入应用内小窗');
+        void this.openInAppMiniWindow(false, msg);
       } else {
-        Toast.info('全景模式暂不支持系统画中画，可先退出全景或使用应用内小窗');
+        Toast.info(this.vrModeActive ? '全景模式暂不支持系统画中画，可先退出全景或使用应用内小窗' : 'VPE / GL 全彩增强暂不支持系统画中画，可改用系统 AI-HDR 或使用应用内小窗');
       }
       return;
     }
@@ -12648,8 +12786,9 @@ export struct PlayerPage {
     this.aiLoading = false;
     this.aiLoadingHint = '';
     if (res !== null) {
-      this.aiSummary = res;
-      PrefsStore.saveAiSummary(res);
+      const safeRes: AiSummaryItem = normalizeAiSummaryItem(res);
+      this.aiSummary = safeRes;
+      PrefsStore.saveAiSummary(safeRes);
       Haptics.success();
     } else if (forceCustom && customFailed && this.aiSummary !== null) {
       Haptics.warn();
@@ -15069,6 +15208,8 @@ export struct PlayerPage {
       isLive: false,
       currentQualityLabel: this.audioOnlyMode ? '音频' : qualityBadgeText(this.currentQuality),
       isHdrActive: this.isHdrActive,
+      sdrFullColorMode: this.playbackRev >= 0 ? PrefsStore.settings().sdrFullColorMode : SDR_FULL_COLOR_OFF,
+      sdrFullColorEffective: this.colorPlan.effectiveMode,
       playbackSpeed: this.playbackSpeed,
       videoW: this.videoW,
       videoH: this.videoH,
@@ -15126,6 +15267,9 @@ export struct PlayerPage {
       onApplySpeed: (sp: number) => {
         this.moreSheetOpen = false;
         this.applySpeed(sp);
+      },
+      onSetSdrFullColorMode: (mode: string) => {
+        this.applySdrFullColorMode(mode);
       },
       onApplyAspectMode: (m: string) => {
         this.applyAspectMode(m);
@@ -17562,6 +17706,30 @@ export struct PlayerPage {
               })
                 .width('100%')
                 .height('100%')
+            } else if (this.colorPlan.surfaceKind === 'vpe') {
+              ColorSurfaceView({
+                surfaceKey: 'balabala_color_vpe', colorCtrl: this.colorHost.ctrl, surfaceKind: 'vpe',
+                hdrBrightnessVal: this.colorPlan.hdrBrightness, hdrTypeVal: this.colorPlan.hdrType,
+                onVideoSurfaceReady: (vSid: string, dSid: string) => { void this.onColorVideoSurfaceReady(vSid, dSid); },
+                onVideoSurfaceDestroyed: (vSid: string) => { this.colorHost.onVideoSurfaceDestroyed(vSid, this.avCtrl); },
+                onColorInitFailed: (kind: 'vpe' | 'gl') => { this.handleColorPipelineFallback(kind, false); }
+              })
+                .scale({ x: this.videoMirrored ? -this.videoScale : this.videoScale, y: this.videoScale })
+                .translate({ x: this.videoPanX, y: this.videoPanY })
+                .animation((this.isZoomInteracting || this.isOrientationTransitioning || this.windowRotating) ? null : Motion.flagshipSpring())
+                .width(this.renderVideoBox().w).height(this.renderVideoBox().h)
+            } else if (this.colorPlan.surfaceKind === 'gl') {
+              ColorSurfaceView({
+                surfaceKey: 'balabala_color_gl', colorCtrl: this.colorHost.ctrl, surfaceKind: 'gl',
+                hdrBrightnessVal: this.colorPlan.hdrBrightness, hdrTypeVal: this.colorPlan.hdrType,
+                onVideoSurfaceReady: (vSid: string, dSid: string) => { void this.onColorVideoSurfaceReady(vSid, dSid); },
+                onVideoSurfaceDestroyed: (vSid: string) => { this.colorHost.onVideoSurfaceDestroyed(vSid, this.avCtrl); },
+                onColorInitFailed: (kind: 'vpe' | 'gl') => { this.handleColorPipelineFallback(kind, false); }
+              })
+                .scale({ x: this.videoMirrored ? -this.videoScale : this.videoScale, y: this.videoScale })
+                .translate({ x: this.videoPanX, y: this.videoPanY })
+                .animation((this.isZoomInteracting || this.isOrientationTransitioning || this.windowRotating) ? null : Motion.flagshipSpring())
+                .width(this.renderVideoBox().w).height(this.renderVideoBox().h)
             } else {
               XComponent({
                 id: 'balabala_video_surface',
@@ -17576,7 +17744,7 @@ export struct PlayerPage {
                 .animation((this.isZoomInteracting || this.isOrientationTransitioning || this.windowRotating) ? null : Motion.flagshipSpring())
                 .width(this.renderVideoBox().w)
                 .height(this.renderVideoBox().h)
-                .hdrBrightness(this.isHdrActive ? 1.0 : 0.0)
+                .hdrBrightness(this.colorPlan.hdrBrightness, this.colorPlan.hdrType)
                 .onLoad(() => {
                   const sid: string = this.xController.getXComponentSurfaceId();
                   void this.onSurfaceReady(sid);
@@ -18118,6 +18286,10 @@ export struct PlayerPage {
                         this.brightnessVal = bStep.brightness;
                         this.hasCustomBrightness = true;
                         void SafeArea.setScreenBrightness(bStep.brightness);
+                        const brightCfg: AppSettings = PrefsStore.settings();
+                        if (this.brightHaptics.update(bStep.brightness, brightCfg.haptics, brightCfg.brightnessHaptics)) {
+                          Haptics.tick();
+                        }
                         this.gestureHud.setBrightnessHud(bStep.brightness);
                       } else if (this.dragMode === 'volume') {
                         // 灵敏无极连续音量映射（0%~100% 线性跟手 + 系统音量与流内增益协同，单次滑动一步到位）
@@ -18157,6 +18329,7 @@ export struct PlayerPage {
                         this.isZoomInteracting = false;
                       }
                       this.dragMode = '';
+                      this.brightHaptics.reset();
                       this.gestureHud.clearCenterBarHud();
                       if (this.controlsVisible && this.isPlaying) {
                         this.scheduleAutoHideControls();
@@ -18184,6 +18357,7 @@ export struct PlayerPage {
                         this.isZoomInteracting = false;
                       }
                       this.dragMode = '';
+                      this.brightHaptics.reset();
                       if (this.controlsVisible && this.isPlaying) {
                         this.scheduleAutoHideControls();
                       }
@@ -20169,24 +20343,15 @@ export struct PlayerPage {
       }
       SafeArea.scheduleSettledInsetsRefresh();
       SafeArea.enterDarkSurface(this.darkBarToken);
-      if (this.isHdrActive) {
+      if (this.isHdrActive || this.colorHost.wantWideGamut()) {
         SafeArea.enterWideGamut(this.wideGamutToken);
       }
       if (this.vrModeActive) {
         this.vrCtrl.setPaused(this.audioOnlyMode);
       }
+      this.colorHost.setPausedIfActive(this.audioOnlyMode);
       if (this.avCtrl !== null) {
-        let liveSid: string = this.vrModeActive ? this.vrVideoSurfaceId : this.surfaceId;
-        if (!this.vrModeActive) {
-          try {
-            const queried: string = this.xController.getXComponentSurfaceId();
-            if (queried !== '') {
-              liveSid = queried;
-              this.surfaceId = queried;
-            }
-          } catch (_se) {
-          }
-        }
+        const liveSid: string = this.queryLiveSurfaceId();
         const st: string = this.avCtrl.getState();
         this.isPlaying = st === 'playing';
         if (st === 'playing') {
@@ -20314,6 +20479,7 @@ export struct PlayerPage {
         if (this.vrModeActive) {
           this.vrCtrl.setPaused(true);
         }
+        this.colorHost.setPausedIfActive(true);
         SafeArea.leaveWideGamut(this.wideGamutToken);
         if (!this.enteringPip && this.avCtrl !== null && AvPlayerController.isActiveOrSessionOwner(this.avCtrl)) {
           if (this.canBackgroundPlay() || this.castState.protocol !== 'none') {
@@ -20332,6 +20498,7 @@ export struct PlayerPage {
       if (this.vrModeActive) {
         this.vrCtrl.setPaused(true);
       }
+      this.colorHost.setPausedIfActive(true);
       const deferForHeroPop: boolean = this.popCommitted && (this.heroPopDeferTeardown || this.heroActive);
       if (!deferForHeroPop) {
         // 一镜到底退场动画期间将屏幕方向/底栏通知/首页缓存恢复/色域与状态栏切换延后至 aboutToDisappear，

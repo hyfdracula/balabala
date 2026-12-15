@@ -1,0 +1,226 @@
+/**
+ * SDR 全彩视频增强纯逻辑规则模块（零 HarmonyOS SDK 依赖，支持 Node 回归单测）：
+ * - 统一管理 4 档增强模式（off / ai_hdr / vpe_bt2020 / gl_vivid）、VPE 分辨率边界（300..3000）
+ *   与安全回退决策树（原生 HDR 优先、VR/纯音频隔离、VPE 超 4K/失败自动回退 AI-HDR 或原 SDR）。
+ */
+
+export const SDR_FULL_COLOR_OFF: string = 'off';
+export const SDR_FULL_COLOR_AI_HDR: string = 'ai_hdr';
+export const SDR_FULL_COLOR_VPE_BT2020: string = 'vpe_bt2020';
+export const SDR_FULL_COLOR_GL_VIVID: string = 'gl_vivid';
+
+export const SDR_FULL_COLOR_MODES: string[] = [
+  SDR_FULL_COLOR_OFF,
+  SDR_FULL_COLOR_AI_HDR,
+  SDR_FULL_COLOR_VPE_BT2020,
+  SDR_FULL_COLOR_GL_VIVID
+];
+
+export const VPE_SDR2HDR_MIN_EDGE: number = 300;
+export const VPE_SDR2HDR_MAX_EDGE: number = 3000;
+
+export type ColorSurfaceKind = 'direct' | 'vpe' | 'gl';
+export type ColorHdrKind = 'default' | 'aihdr';
+
+export interface PureColorPlanInput {
+  rawMode: string;
+  nativeHdrActive: boolean;
+  vrActive: boolean;
+  audioOnly: boolean;
+  videoW: number;
+  videoH: number;
+  aiHdrSupported: boolean;
+  vpeHardwareSupported: boolean;
+  vpeRuntimeFailed: boolean;
+  glRuntimeFailed: boolean;
+}
+
+export interface PureColorPlan {
+  surfaceKind: ColorSurfaceKind;
+  hdrBrightness: number;
+  hdrKind: ColorHdrKind;
+  wantWideGamut: boolean;
+  effectiveMode: string; // 'native_hdr' | 'ai_hdr' | 'vpe_bt2020' | 'gl_vivid' | 'off'
+}
+
+export function normalizeSdrFullColorMode(raw: string): string {
+  if (raw === SDR_FULL_COLOR_AI_HDR || raw === SDR_FULL_COLOR_VPE_BT2020 || raw === SDR_FULL_COLOR_GL_VIVID) {
+    return raw;
+  }
+  return SDR_FULL_COLOR_OFF;
+}
+
+export function resolveScopedSdrColorMode(rawMode: string, scopeEnabled: boolean): string {
+  if (!scopeEnabled) {
+    return SDR_FULL_COLOR_OFF;
+  }
+  return normalizeSdrFullColorMode(rawMode);
+}
+
+export function pureColorPlanEqual(a: PureColorPlan, b: PureColorPlan): boolean {
+  return a.surfaceKind === b.surfaceKind &&
+    a.hdrBrightness === b.hdrBrightness &&
+    a.hdrKind === b.hdrKind &&
+    a.wantWideGamut === b.wantWideGamut &&
+    a.effectiveMode === b.effectiveMode;
+}
+
+export function sdrFullColorShortLabel(mode: string): string {
+  const m: string = normalizeSdrFullColorMode(mode);
+  if (m === SDR_FULL_COLOR_AI_HDR) {
+    return '系统 AI-HDR';
+  }
+  if (m === SDR_FULL_COLOR_VPE_BT2020) {
+    return 'VPE BT.2020';
+  }
+  if (m === SDR_FULL_COLOR_GL_VIVID) {
+    return 'GL 全彩模拟';
+  }
+  return '关闭';
+}
+
+export function sdrFullColorStatusHint(
+  selectedMode: string,
+  effectiveMode: string,
+  nativeHdrActive: boolean
+): string {
+  if (nativeHdrActive) {
+    return '原生 HDR 优先生效中';
+  }
+  const sel: string = normalizeSdrFullColorMode(selectedMode);
+  if (sel === SDR_FULL_COLOR_OFF) {
+    return '默认关闭 · 原生 SDR';
+  }
+  if (effectiveMode !== '' && effectiveMode !== sel && effectiveMode !== 'native_hdr') {
+    return '当前回退：' + sdrFullColorShortLabel(effectiveMode);
+  }
+  return '已生效：' + sdrFullColorShortLabel(sel);
+}
+
+export function formatSdrColorApplyToast(
+  selectedMode: string,
+  effectiveMode: string,
+  nativeHdrActive: boolean
+): string {
+  const sel: string = normalizeSdrFullColorMode(selectedMode);
+  if (sel === SDR_FULL_COLOR_OFF) {
+    return '已关闭全彩视频增强';
+  }
+  if (nativeHdrActive) {
+    return '已保存设置（当前为原生 HDR，保持原生画质）';
+  }
+  if (effectiveMode !== sel) {
+    return '当前视频/设备不支持所选管线，已自动回退：' + sdrFullColorShortLabel(effectiveMode);
+  }
+  return '已开启全彩增强：' + sdrFullColorShortLabel(sel);
+}
+
+export function formatSdrColorFallbackToast(
+  failedKind: 'vpe' | 'gl',
+  effectiveMode: string
+): string {
+  if (failedKind === 'vpe') {
+    return effectiveMode === SDR_FULL_COLOR_AI_HDR
+      ? '硬件 VPE 升转不可用，已回退系统 AI-HDR'
+      : '硬件 VPE 升转不可用，已回退原生画面';
+  }
+  return 'GL 全彩增强不可用，已回退原生画面';
+}
+
+export function isVpeResolutionEligible(videoW: number, videoH: number): boolean {
+  if (videoW <= 0 || videoH <= 0) {
+    return true;
+  }
+  return videoW >= VPE_SDR2HDR_MIN_EDGE &&
+    videoW <= VPE_SDR2HDR_MAX_EDGE &&
+    videoH >= VPE_SDR2HDR_MIN_EDGE &&
+    videoH <= VPE_SDR2HDR_MAX_EDGE;
+}
+
+export function resolvePureColorPlan(input: PureColorPlanInput): PureColorPlan {
+  if (input.audioOnly || input.vrActive) {
+    return {
+      surfaceKind: 'direct',
+      hdrBrightness: input.nativeHdrActive ? 1.0 : 0.0,
+      hdrKind: 'default',
+      wantWideGamut: input.nativeHdrActive,
+      effectiveMode: input.nativeHdrActive ? 'native_hdr' : SDR_FULL_COLOR_OFF
+    };
+  }
+  if (input.nativeHdrActive) {
+    return {
+      surfaceKind: 'direct',
+      hdrBrightness: 1.0,
+      hdrKind: 'default',
+      wantWideGamut: true,
+      effectiveMode: 'native_hdr'
+    };
+  }
+
+  const mode: string = normalizeSdrFullColorMode(input.rawMode);
+
+  if (mode === SDR_FULL_COLOR_AI_HDR) {
+    if (input.aiHdrSupported) {
+      return {
+        surfaceKind: 'direct',
+        hdrBrightness: 1.0,
+        hdrKind: 'aihdr',
+        wantWideGamut: true,
+        effectiveMode: SDR_FULL_COLOR_AI_HDR
+      };
+    }
+    return {
+      surfaceKind: 'direct',
+      hdrBrightness: 0.0,
+      hdrKind: 'default',
+      wantWideGamut: false,
+      effectiveMode: SDR_FULL_COLOR_OFF
+    };
+  }
+
+  if (mode === SDR_FULL_COLOR_VPE_BT2020) {
+    if (!input.vpeRuntimeFailed && input.vpeHardwareSupported && isVpeResolutionEligible(input.videoW, input.videoH)) {
+      return {
+        surfaceKind: 'vpe',
+        hdrBrightness: 1.0,
+        hdrKind: 'default',
+        wantWideGamut: true,
+        effectiveMode: SDR_FULL_COLOR_VPE_BT2020
+      };
+    }
+    if (input.aiHdrSupported) {
+      return {
+        surfaceKind: 'direct',
+        hdrBrightness: 1.0,
+        hdrKind: 'aihdr',
+        wantWideGamut: true,
+        effectiveMode: SDR_FULL_COLOR_AI_HDR
+      };
+    }
+    return {
+      surfaceKind: 'direct',
+      hdrBrightness: 0.0,
+      hdrKind: 'default',
+      wantWideGamut: false,
+      effectiveMode: SDR_FULL_COLOR_OFF
+    };
+  }
+
+  if (mode === SDR_FULL_COLOR_GL_VIVID && !input.glRuntimeFailed) {
+    return {
+      surfaceKind: 'gl',
+      hdrBrightness: 0.0,
+      hdrKind: 'default',
+      wantWideGamut: true,
+      effectiveMode: SDR_FULL_COLOR_GL_VIVID
+    };
+  }
+
+  return {
+    surfaceKind: 'direct',
+    hdrBrightness: 0.0,
+    hdrKind: 'default',
+    wantWideGamut: false,
+    effectiveMode: SDR_FULL_COLOR_OFF
+  };
+}

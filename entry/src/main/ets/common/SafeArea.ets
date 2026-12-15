@@ -3,6 +3,7 @@ import { common } from '@kit.AbilityKit';
 import { deviceInfo, settings } from '@kit.BasicServicesKit';
 import { display, KeyboardAvoidMode, UIContext, window } from '@kit.ArkUI';
 import { hdrCapability } from '@kit.ArkGraphics2D';
+import { videoProcessing } from '@kit.MediaKit';
 import { sensor } from '@kit.SensorServiceKit';
 import { AppCtx } from './AppCtx';
 import { DiagLog } from './DiagLog';
@@ -526,6 +527,54 @@ export class SafeArea {
   /** 检测当前屏幕是否支持视频 HDR（HLG / HDR10 / HDR Vivid / AIHDR），异常或虚拟屏安全回退 false */
   static isDisplayHdrSupported(): boolean {
     return SafeArea.getSupportedHdrFormatLabels().length > 0;
+  }
+
+  /** 检测当前屏幕是否支持鸿蒙系统视频 AI-HDR（对应 HDRFormat.VIDEO_AIHDR，用于 XComponent HdrType.AIHDR） */
+  static isDisplayAiHdrSupported(): boolean {
+    return SafeArea.getSupportedHdrFormatLabels().indexOf('AIHDR') >= 0;
+  }
+
+  /**
+   * 通过鸿蒙 API 26.0.0 MediaKit videoProcessing 只读探测系统级 AI-HDR 开关状态：
+   * 返回 true/false；设备不支持该能力（错误码 801）或异常时安全返回 null。
+   */
+  static async querySystemAiHdrEnabled(): Promise<boolean | null> {
+    try {
+      const proc: videoProcessing.VideoProcessor = videoProcessing.createVideoProcessor();
+      if (proc === null || proc === undefined) {
+        return null;
+      }
+      const status: videoProcessing.VideoProcessorStatus | undefined = await proc.getStatus();
+      if (status !== undefined && status.aiHdr !== undefined && typeof status.aiHdr.enabled === 'boolean') {
+        return status.aiHdr.enabled;
+      }
+    } catch (_e) {
+    }
+    return null;
+  }
+
+  /** 订阅系统级 AI-HDR 状态变更（不支持的设备静默返回空注销函数） */
+  static subscribeSystemAiHdrStatus(cb: (enabled: boolean) => void): () => void {
+    try {
+      const proc: videoProcessing.VideoProcessor = videoProcessing.createVideoProcessor();
+      if (proc === null || proc === undefined) {
+        return () => {};
+      }
+      const listener: videoProcessing.VideoProcessorStatusCallback = (status: videoProcessing.VideoProcessorStatus) => {
+        if (status !== undefined && status.aiHdr !== undefined && typeof status.aiHdr.enabled === 'boolean') {
+          cb(status.aiHdr.enabled);
+        }
+      };
+      proc.onStatusChange(listener);
+      return () => {
+        try {
+          proc.offStatusChange(listener);
+        } catch (_offErr) {
+        }
+      };
+    } catch (_e) {
+      return () => {};
+    }
   }
 
   /**

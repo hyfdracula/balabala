@@ -441,6 +441,19 @@ export struct SettingsGesturePage {
               })
               SettingsDivider()
               SettingsToggleRow({
+                title: '亮度调节震感反馈',
+                subtitle: !this.cfg.haptics
+                  ? '需先在「外观设置 → 触感反馈」开启「震动反馈」总开关'
+                  : (this.cfg.verticalGestureMode === 'off' || !this.cfg.leftSlideBrightness
+                    ? '需先开启上方「竖向滑动手势」与「竖向滑动调节亮度」'
+                    : '上下滑动调节屏幕亮度时按刻度触发线性马达震动（与「外观设置」同步）'),
+                isOn: this.cfg.brightnessHaptics,
+                disabled: !this.cfg.haptics || this.cfg.verticalGestureMode === 'off' || !this.cfg.leftSlideBrightness,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.brightnessHaptics = v; }, false); }
+              })
+                .id('settings_gesture_brightness_haptics_toggle')
+              SettingsDivider()
+              SettingsToggleRow({
                 title: '竖向滑动调节音量',
                 subtitle: this.cfg.verticalGestureMode === 'off'
                   ? '需先在上方开启「竖向滑动手势」'
@@ -646,7 +659,7 @@ export struct SettingsGesturePage {
                 : '已关闭')).fontSize(12).fontColor(Tokens.dim)
               Text('竖向滑动：' + (this.cfg.verticalGestureMode === 'off'
                 ? '已关闭'
-                : ('亮度（' + (this.cfg.leftSlideBrightness ? '开' : '关') + '）/ 音量（' + (this.cfg.rightSlideVolume ? '开' : '关') + '）'
+                : ('亮度（' + (this.cfg.leftSlideBrightness ? ('开' + (this.cfg.haptics && this.cfg.brightnessHaptics ? ' · 震感' : '')) : '关') + '）/ 音量（' + (this.cfg.rightSlideVolume ? '开' : '关') + '）'
                   + (this.cfg.smartGripOn && this.cfg.smartGripInvertVert ? ' · 智感随拇指切换' : '')))).fontSize(12).fontColor(Tokens.dim)
               Text('中区竖滑：' + optLabel(CENTER_SWIPE_FS_OPTS, this.cfg.centerSwipeFullscreen)
                 + (this.cfg.centerSwipeFullscreen !== 'off' && this.cfg.swipeFullscreenOnRelease ? '（松手触发）' : '')).fontSize(12).fontColor(Tokens.dim)

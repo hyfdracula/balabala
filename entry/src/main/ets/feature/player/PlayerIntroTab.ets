@@ -1495,7 +1495,7 @@ export struct PlayerIntroTabView {
       .padding({ top: this.contentTopPad })
       }
 
-      if (PrefsStore.settings().showRelatedVideos && this.introRelated().length > 0) {
+      if (PrefsStore.settings().showRelatedVideos) {
         LazyForEach(this.relatedSource, (row: RelatedRowEntry) => {
           ListItem() {
             if (row.cols <= 1) {

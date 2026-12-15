@@ -101,7 +101,7 @@ export interface AiChatReplyResult {
   retried?: boolean;
 }
 
-interface ThinkSplitResult {
+export interface ThinkSplitResult {
   content: string;
   reasoning: string;
 }
@@ -115,7 +115,7 @@ interface ChatPassResult {
   error: string;
 }
 
-interface SummaryPassResult {
+export interface SummaryPassResult {
   content: string;
   reasoning: string;
   finishReason: string;
@@ -188,6 +188,20 @@ function asStr(v: Object | undefined | null, fallback: string = ''): string {
   return fallback;
 }
 
+function decodeRcpResponseUtf8(resp: rcp.Response): string {
+  if (resp.body !== undefined && resp.body.byteLength > 0) {
+    try {
+      const dec: util.TextDecoder = util.TextDecoder.create('utf-8', { ignoreBOM: true });
+      const decoded: string = dec.decodeToString(new Uint8Array(resp.body));
+      if (decoded !== '') {
+        return decoded;
+      }
+    } catch (_e) {
+    }
+  }
+  return resp.toString() ?? '';
+}
+
 function extractReasoningField(obj: Record<string, Object> | null): string {
   if (obj === null) {
     return '';
@@ -202,7 +216,43 @@ function extractReasoningField(obj: Record<string, Object> | null): string {
   return '';
 }
 
-function splitInlineThinkTags(rawContent: string, allowUnclosed: boolean): ThinkSplitResult {
+/** 从 OpenAI / 兼容网关的 message 对象提取文本正文与思考过程（同时兼容字符串 content 与多模态块数组） */
+export function extractMessageContentAndReasoning(msg: Record<string, Object> | null): ThinkSplitResult {
+  if (msg === null) {
+    return { content: '', reasoning: '' };
+  }
+  let reasoning: string = extractReasoningField(msg);
+  const rawField: Object | undefined = msg['content'];
+  if (typeof rawField === 'string') {
+    return { content: rawField, reasoning: reasoning };
+  }
+  if (!Array.isArray(rawField)) {
+    return { content: '', reasoning: reasoning };
+  }
+  let contentOut: string = '';
+  for (let i = 0; i < rawField.length; i++) {
+    const part: Record<string, Object> | null = asObj(rawField[i] as Object);
+    if (part === null) {
+      continue;
+    }
+    const kind: string = asStr(part['type']).toLowerCase();
+    if (kind === 'thinking' || kind === 'reasoning' || kind === 'thought') {
+      const rTxt: string = asStr(part['thinking']) || asStr(part['reasoning']) || asStr(part['text']) || asStr(part['content']);
+      if (rTxt !== '') {
+        reasoning = reasoning !== '' ? (reasoning + '\n' + rTxt) : rTxt;
+      }
+    } else {
+      const cTxt: string = asStr(part['text']) || asStr(part['content']);
+      if (cTxt !== '') {
+        contentOut += cTxt;
+      }
+    }
+  }
+  return { content: contentOut, reasoning: reasoning };
+}
+
+/** 剥离内联 `<think>`/`<thinking>`/`<thought>` 标签（大小写无关，且兼容服务端模板预填开标签后仅出现孤立 `</think>`） */
+export function splitInlineThinkTags(rawContent: string, allowUnclosed: boolean): ThinkSplitResult {
   let content: string = rawContent;
   let extractedReasoning: string = '';
   const openTags: string[] = ['<think>', '<thinking>', '<thought>'];
@@ -213,11 +263,23 @@ function splitInlineThinkTags(rawContent: string, allowUnclosed: boolean): Think
     let guard: number = 0;
     while (guard < 8) {
       guard++;
-      const openIdx: number = content.indexOf(openTag);
+      const low: string = content.toLowerCase();
+      const openIdx: number = low.indexOf(openTag);
+      const firstCloseIdx: number = low.indexOf(closeTag);
+      // 孤立闭合标签（vLLM / Ollama / 中转网关在 prompt 模板预填了 <think>，模型输出直接以思考文本 + </think> 开头）
+      if (firstCloseIdx >= 0 && (openIdx < 0 || firstCloseIdx < openIdx)) {
+        const thinkPart: string = content.substring(0, firstCloseIdx).trim();
+        const after: string = content.substring(firstCloseIdx + closeTag.length);
+        if (thinkPart !== '') {
+          extractedReasoning = extractedReasoning !== '' ? (extractedReasoning + '\n' + thinkPart) : thinkPart;
+        }
+        content = after.trimStart();
+        continue;
+      }
       if (openIdx < 0) {
         break;
       }
-      const closeIdx: number = content.indexOf(closeTag, openIdx + openTag.length);
+      const closeIdx: number = low.indexOf(closeTag, openIdx + openTag.length);
       if (closeIdx > openIdx) {
         const thinkPart: string = content.substring(openIdx + openTag.length, closeIdx).trim();
         const before: string = content.substring(0, openIdx);
@@ -240,6 +302,105 @@ function splitInlineThinkTags(rawContent: string, allowUnclosed: boolean): Think
     }
   }
   return { content: content, reasoning: extractedReasoning };
+}
+
+function stripSummaryCodeFence(raw: string): string {
+  const s: string = raw.trim();
+  const closedMatch: RegExpMatchArray | null = s.match(/```[a-zA-Z0-9_-]*\s*([\s\S]*?)```/);
+  if (closedMatch !== null && closedMatch[1] !== undefined) {
+    const inner: string = closedMatch[1].trim();
+    if (inner.indexOf('{') >= 0 || inner.indexOf('[') >= 0) {
+      return inner;
+    }
+  }
+  if (s.startsWith('```')) {
+    return s.replace(/^```[a-zA-Z0-9_-]*\s*/, '').replace(/\s*```$/, '').trim();
+  }
+  return s;
+}
+
+/** 解析非流式摘要接口响应体（同时兼容标准 JSON 与强制返回 SSE `data:` 帧的中转网关） */
+export function parseSummaryResponseBody(rawText: string, statusCode: number): SummaryPassResult {
+  const trimmed: string = rawText.replace(/^\uFEFF/, '').trim();
+  if (trimmed === '') {
+    return { content: '', reasoning: '', finishReason: '', statusCode: statusCode };
+  }
+  let rawContent: string = '';
+  let reasoning: string = '';
+  let finishReason: string = '';
+
+  if (trimmed.startsWith('data:') || trimmed.indexOf('\ndata:') >= 0) {
+    const lines: string[] = trimmed.split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      const ln: string = lines[i].trim();
+      if (!ln.startsWith('data:')) {
+        continue;
+      }
+      const dataStr: string = ln.substring(5).trim();
+      if (dataStr === '' || dataStr === '[DONE]') {
+        continue;
+      }
+      try {
+        const obj = JSON.parse(dataStr) as Record<string, Object>;
+        const choices = obj['choices'];
+        if (Array.isArray(choices) && choices.length > 0) {
+          const c0: Record<string, Object> | null = asObj(choices[0] as Object);
+          if (c0 !== null) {
+            const fr: string = asStr(c0['finish_reason']);
+            if (fr !== '') {
+              finishReason = fr;
+            }
+            const delta: Record<string, Object> | null = asObj(c0['delta']) ?? asObj(c0['message']);
+            if (delta !== null) {
+              const extracted: ThinkSplitResult = extractMessageContentAndReasoning(delta);
+              if (extracted.reasoning !== '') {
+                reasoning += extracted.reasoning;
+              }
+              if (extracted.content !== '') {
+                rawContent += extracted.content;
+              }
+            }
+          }
+        }
+      } catch (_se) {
+      }
+    }
+  } else {
+    const root = JSON.parse(trimmed) as Record<string, Object>;
+    const choices = root['choices'];
+    if (!Array.isArray(choices) || choices.length === 0) {
+      return { content: '', reasoning: '', finishReason: '', statusCode: statusCode };
+    }
+    const first: Record<string, Object> | null = asObj(choices[0] as Object);
+    finishReason = first !== null ? asStr(first['finish_reason']) : '';
+    const msg: Record<string, Object> | null = first !== null ? asObj(first['message']) : null;
+    const extracted: ThinkSplitResult = extractMessageContentAndReasoning(msg);
+    rawContent = extracted.content;
+    reasoning = extracted.reasoning.trim();
+  }
+
+  const split: ThinkSplitResult = splitInlineThinkTags(rawContent, true);
+  if (split.reasoning !== '') {
+    reasoning = reasoning !== '' ? (reasoning + '\n' + split.reasoning) : split.reasoning;
+  }
+  const content: string = stripSummaryCodeFence(split.content);
+  return {
+    content: content,
+    reasoning: reasoning.trim(),
+    finishReason: finishReason,
+    statusCode: statusCode
+  };
+}
+
+function summaryRichnessScore(item: AiSummaryItem | null): number {
+  if (item === null || looksLikeAiSummaryJson(item.summary)) {
+    return -1;
+  }
+  let pts: number = 0;
+  for (let i = 0; i < item.outline.length; i++) {
+    pts += item.outline[i].points.length;
+  }
+  return item.outline.length * 1000 + pts * 120 + Math.min(200, item.summary.length);
 }
 
 /**
@@ -747,7 +908,7 @@ export class AiClientApi {
           mergedBuf
         );
         const resp: rcp.Response = await asrSess.fetch(req);
-        const rawText: string = resp.toString() ?? '';
+        const rawText: string = decodeRcpResponseUtf8(resp);
         if (resp.statusCode < 200 || resp.statusCode >= 300) {
           return {
             ok: false,
@@ -876,39 +1037,11 @@ export class AiClientApi {
         JSON.stringify(payload)
       );
       const resp: rcp.Response = await sess.fetch(req);
-      const rawText: string = resp.toString() ?? '';
+      const rawText: string = decodeRcpResponseUtf8(resp);
       if (resp.statusCode < 200 || resp.statusCode >= 300 || rawText === '') {
         return { content: '', reasoning: '', finishReason: '', statusCode: resp.statusCode };
       }
-      const root = JSON.parse(rawText) as Record<string, Object>;
-      const choices = root['choices'];
-      if (!Array.isArray(choices) || choices.length === 0) {
-        return { content: '', reasoning: '', finishReason: '', statusCode: resp.statusCode };
-      }
-      const first: Record<string, Object> | null = asObj(choices[0] as Object);
-      const finishReason: string = first !== null ? asStr(first['finish_reason']) : '';
-      const msg: Record<string, Object> | null = first !== null ? asObj(first['message']) : null;
-      const rawContent: string = msg !== null ? asStr(msg['content']) : '';
-      let reasoning: string = extractReasoningField(msg).trim();
-      const split: ThinkSplitResult = splitInlineThinkTags(rawContent, true);
-      if (split.reasoning !== '') {
-        reasoning = reasoning !== '' ? (reasoning + '\n' + split.reasoning) : split.reasoning;
-      }
-      let content: string = split.content.trim();
-      if (content.startsWith('```')) {
-        content = content.replace(/^```[a-zA-Z]*\s*/, '').replace(/\s*```$/, '').trim();
-      } else {
-        const fenceMatch: RegExpMatchArray | null = content.match(/```(?:json|JSON)?\s*([\s\S]*?)```/);
-        if (fenceMatch !== null && fenceMatch[1] !== undefined && fenceMatch[1].indexOf('{') >= 0) {
-          content = fenceMatch[1].trim();
-        }
-      }
-      return {
-        content: content,
-        reasoning: reasoning,
-        finishReason: finishReason,
-        statusCode: resp.statusCode
-      };
+      return parseSummaryResponseBody(rawText, resp.statusCode);
     } catch (_e) {
       return null;
     } finally {
@@ -956,7 +1089,8 @@ export class AiClientApi {
         { role: 'user', content: userMsg }
       ],
       temperature: 0.3,
-      max_tokens: 4096
+      max_tokens: 4096,
+      stream: false
     };
     if (cfg.aiThinkingEffort !== '' && cfg.aiThinkingEffort !== 'auto') {
       payload.reasoning_effort = cfg.aiThinkingEffort;
@@ -968,32 +1102,44 @@ export class AiClientApi {
     }
     let content: string = pass.content;
     let reasoning: string = pass.reasoning;
+    let finishReason: string = pass.finishReason;
+    let retriedOnce: boolean = false;
 
-    // 兜底：若推理模型仅输出了思考过程导致正文为空，先尝试直接从思考过程提取 JSON，否则精简思考自动重试一次
-    if (content === '' && reasoning !== '') {
-      const fromThoughtJson: AiSummaryItem | null = AiClientApi.parseAiJson(reasoning, bvid, title, cover);
-      if (fromThoughtJson !== null) {
-        return fromThoughtJson;
-      }
+    const runConciseRetry = async (extraRule: string, tokenBudget: number): Promise<SummaryPassResult | null> => {
+      retriedOnce = true;
       const retryPayload: ChatCompletionRequest = {
         model: model,
         messages: [
           {
             role: 'system',
-            content: sysMsg + '\n重要：请大幅精简内部思考过程，确保直接输出最终 JSON 正文，切勿仅输出思考过程。'
+            content: sysMsg + '\n' + extraRule
           },
           { role: 'user', content: userMsg }
         ],
         temperature: 0.2,
-        max_tokens: 4096
+        max_tokens: tokenBudget,
+        stream: false
       };
       if (cfg.aiThinkingEffort !== '' && cfg.aiThinkingEffort !== 'auto') {
         retryPayload.reasoning_effort = 'low';
       }
-      const retryPass: SummaryPassResult | null = await AiClientApi.executeSummaryOnce(endpoint, apiKey, retryPayload);
+      return await AiClientApi.executeSummaryOnce(endpoint, apiKey, retryPayload);
+    };
+
+    // 兜底 1：若推理模型仅输出了思考过程导致正文为空，先尝试直接从思考过程提取 JSON，否则精简思考自动重试一次
+    if (content === '' && reasoning !== '') {
+      const fromThoughtJson: AiSummaryItem | null = AiClientApi.parseAiJson(reasoning, bvid, title, cover);
+      if (fromThoughtJson !== null) {
+        return fromThoughtJson;
+      }
+      const retryPass: SummaryPassResult | null = await runConciseRetry(
+        '重要：请大幅精简内部思考过程，确保直接输出最终完整单行 JSON 正文，切勿仅输出思考过程。',
+        finishReason === 'length' ? 6144 : 4096
+      );
       if (retryPass !== null) {
         if (retryPass.content !== '') {
           content = retryPass.content;
+          finishReason = retryPass.finishReason;
         }
         if (retryPass.reasoning !== '' && reasoning === '') {
           reasoning = retryPass.reasoning;
@@ -1009,23 +1155,53 @@ export class AiClientApi {
         }
         const extracted: string = extractAnswerFromReasoning(reasoning);
         if (extracted !== '') {
-          return {
-            bvid: bvid,
-            title: title,
-            cover: cover,
-            summary: extracted.substring(0, 600),
-            outline: [],
-            updatedAt: Date.now(),
-            source: 'custom'
-          };
+          // 关键防泄漏：思考过程末尾若提取出的是 JSON 片段，必须走解析器而绝不原样裸露到 summary
+          const fromExtractedJson: AiSummaryItem | null = AiClientApi.parseAiJson(extracted, bvid, title, cover);
+          if (fromExtractedJson !== null) {
+            return fromExtractedJson;
+          }
+          if (!looksLikeAiSummaryJson(extracted)) {
+            return {
+              bvid: bvid,
+              title: title,
+              cover: cover,
+              summary: extracted.substring(0, 1200),
+              outline: [],
+              updatedAt: Date.now(),
+              source: 'custom'
+            };
+          }
         }
       }
       return null;
     }
 
-    const parsed: AiSummaryItem | null = AiClientApi.parseAiJson(content, bvid, title, cover);
-    if (parsed !== null) {
-      return parsed;
+    let bestParsed: AiSummaryItem | null = AiClientApi.parseAiJson(content, bvid, title, cover);
+    const contentLooksJson: boolean = looksLikeAiSummaryJson(content);
+
+    // 兜底 2：若首轮因 max_tokens 截断（finish_reason=length）导致章节残缺，或疑似 JSON 却未能解析，自动精简重试一次并择优返回
+    const shouldRetryIncompleteJson: boolean = !retriedOnce && (
+      (finishReason === 'length' && (bestParsed === null || bestParsed.outline.length <= 1)) ||
+      (bestParsed === null && contentLooksJson)
+    );
+    if (shouldRetryIncompleteJson) {
+      const retryPass: SummaryPassResult | null = await runConciseRetry(
+        '重要：上一次输出被截断或格式不合法。请精简措辞，直接输出完整闭合的单行标准 JSON（3~5 个章节、每章 2~3 条简明要点，禁止输出任何解释文字或未闭合括号）。',
+        finishReason === 'length' ? 6144 : 4096
+      );
+      if (retryPass !== null && retryPass.content !== '') {
+        const retryParsed: AiSummaryItem | null = AiClientApi.parseAiJson(retryPass.content, bvid, title, cover);
+        if (summaryRichnessScore(retryParsed) > summaryRichnessScore(bestParsed)) {
+          bestParsed = retryParsed;
+        }
+        if (bestParsed === null && !looksLikeAiSummaryJson(retryPass.content)) {
+          content = retryPass.content;
+        }
+      }
+    }
+
+    if (bestParsed !== null) {
+      return bestParsed;
     }
     // 兜底：若仍疑似残缺 JSON 文本但无法解析出任何可读摘要，避免把原始 JSON 代码直接裸露到前端
     if (looksLikeAiSummaryJson(content)) {
@@ -1036,7 +1212,7 @@ export class AiClientApi {
       bvid: bvid,
       title: title,
       cover: cover,
-      summary: content.substring(0, 600),
+      summary: content.substring(0, 1200),
       outline: [],
       updatedAt: Date.now(),
       source: 'custom'
@@ -1077,7 +1253,7 @@ export class AiClientApi {
       );
       const resp: rcp.Response = await sess.fetch(req);
       const dt: number = Date.now() - t0;
-      const txt: string = resp.toString() ?? '';
+      const txt: string = decodeRcpResponseUtf8(resp);
       sess.close();
       if (resp.statusCode >= 200 && resp.statusCode < 300) {
         return { ok: true, latencyMs: dt, message: '连接成功（' + dt + ' ms）' };
@@ -1136,8 +1312,9 @@ export class AiClientApi {
                 }
                 const delta: Record<string, Object> | null = c0 !== null ? asObj(c0['delta']) : null;
                 if (delta !== null) {
-                  const rPiece: string = extractReasoningField(delta);
-                  const cPiece: string = asStr(delta['content']);
+                  const deltaExtracted: ThinkSplitResult = extractMessageContentAndReasoning(delta);
+                  const rPiece: string = deltaExtracted.reasoning;
+                  const cPiece: string = deltaExtracted.content;
                   if (rPiece !== '') {
                     reasoningAcc += rPiece;
                   }
@@ -1195,7 +1372,7 @@ export class AiClientApi {
         consumeSseLines('\n');
       }
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
-        const errBody: string = resp.toString() ?? '';
+        const errBody: string = decodeRcpResponseUtf8(resp);
         return {
           ok: false,
           statusCode: resp.statusCode,
@@ -1206,7 +1383,7 @@ export class AiClientApi {
         };
       }
       if (!receivedSse) {
-        const rawText: string = resp.toString() ?? '';
+        const rawText: string = decodeRcpResponseUtf8(resp);
         if (rawText.indexOf('data:') >= 0) {
           consumeSseLines(rawText + '\n');
         } else if (rawText.trim() !== '') {
@@ -1223,8 +1400,9 @@ export class AiClientApi {
               }
               const msg: Record<string, Object> | null = first !== null ? asObj(first['message']) : null;
               if (msg !== null) {
-                reasoningAcc = extractReasoningField(msg).trim();
-                contentAcc = asStr(msg['content']).trim();
+                const extractedMsg: ThinkSplitResult = extractMessageContentAndReasoning(msg);
+                reasoningAcc = extractedMsg.reasoning.trim();
+                contentAcc = extractedMsg.content.trim();
                 extractThinkInline(true);
                 onDelta(contentAcc, reasoningAcc);
               }

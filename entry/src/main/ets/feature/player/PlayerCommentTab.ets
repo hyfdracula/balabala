@@ -11,6 +11,7 @@ import { CommentTimestampBar, RichEmoteText } from '../../common/RichEmoteText';
 import { Tokens } from '../../common/Tokens';
 import { CommentItem, CommentJumpLink } from '../../common/Types';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
+import { deduplicateRowKeys } from '../../core/comment/CommentThreadHelpers';
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
@@ -288,13 +289,17 @@ export struct PlayerCommentTabView {
 
   private syncCommentsSource(): void {
     const src: CommentItem[] = this.panelData.comments;
+    const rawKeys: string[] = new Array<string>(src.length);
+    for (let i = 0; i < src.length; i++) {
+      rawKeys[i] = this.buildCommentRowKey(src[i]);
+    }
+    const uniqueKeys: string[] = deduplicateRowKeys(rawKeys);
     const rows: PlayerCommentRow[] = [];
     for (let i = 0; i < src.length; i++) {
-      const c: CommentItem = src[i];
       rows.push({
-        item: c,
+        item: src[i],
         index: i,
-        key: this.buildCommentRowKey(c)
+        key: uniqueKeys[i]
       });
     }
     this.commentSource.sync(

@@ -97,4 +97,5 @@ export class StorageKeys {
   static readonly HOME_REFRESH_ROWS: string = 'homeRefreshRows';
   static readonly HOME_REFRESH_DIVIDER: string = 'homeRefreshDivider';
   static readonly MINE_SHORTCUTS_KEY: string = 'mineShortcutsKey';
+  static readonly BRIGHTNESS_HAPTICS: string = 'brightnessHaptics';
 }

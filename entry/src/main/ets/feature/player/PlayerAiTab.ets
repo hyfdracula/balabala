@@ -6,7 +6,7 @@ import { AiFlowGlow } from '../../common/MotionWidgets';
 import { SlidingSegment } from '../../common/SlidingSegment';
 import { Tokens } from '../../common/Tokens';
 import { AiOutlinePart, AiOutlinePoint, AiSummaryItem, SubtitleCue } from '../../common/Types';
-import { looksLikeAiSummaryJson, parseAiSummaryPayload } from '../../core/api/AiSummaryParser';
+import { looksLikeAiSummaryJson, normalizeAiSummaryItem } from '../../core/api/AiSummaryParser';
 import { AiSubtitleChatView } from '../ai/AiChatSheet';
 import { AI_SUB_TABS } from './PlayerModels';
 import { PlayerPanelDataStore } from './PlayerPanelDataStore';
@@ -152,6 +152,8 @@ export struct PlayerAiTabView {
   @State private subtitleVisibleLimit: number = 60;
 
   private cachedRawSummary: string = '';
+  private cachedRawBvid: string = '';
+  private cachedRawSource: string = '';
   private cachedRawOutlineRev: number = -1;
   private cachedRawOutlineLen: number = -1;
   private cachedResolvedView: EffectiveSummaryView = { text: '', outline: [] };
@@ -167,28 +169,32 @@ export struct PlayerAiTabView {
   private effectiveSummaryView(): EffectiveSummaryView {
     const outline: AiOutlinePart[] = this.aiOutlineList();
     if (this.cachedRawSummary === this.aiSummaryText &&
+      this.cachedRawBvid === this.currentBvid &&
+      this.cachedRawSource === this.aiSummarySource &&
       this.cachedRawOutlineRev === this.aiDataRev &&
       this.cachedRawOutlineLen === outline.length) {
       return this.cachedResolvedView;
     }
     this.cachedRawSummary = this.aiSummaryText;
+    this.cachedRawBvid = this.currentBvid;
+    this.cachedRawSource = this.aiSummarySource;
     this.cachedRawOutlineRev = this.aiDataRev;
     this.cachedRawOutlineLen = outline.length;
-    if (outline.length === 0 && looksLikeAiSummaryJson(this.aiSummaryText)) {
-      const recovered: AiSummaryItem | null = parseAiSummaryPayload(
-        this.aiSummaryText,
-        this.currentBvid,
-        this.videoTitle,
-        '',
-        this.aiSummarySource === 'official' ? 'official' : 'custom'
-      );
-      if (recovered !== null) {
-        this.cachedResolvedView = {
-          text: recovered.summary,
-          outline: recovered.outline
-        };
-        return this.cachedResolvedView;
-      }
+    if (looksLikeAiSummaryJson(this.aiSummaryText)) {
+      const safeItem: AiSummaryItem = normalizeAiSummaryItem({
+        bvid: this.currentBvid,
+        title: this.videoTitle,
+        cover: '',
+        summary: this.aiSummaryText,
+        outline: outline,
+        updatedAt: 0,
+        source: this.aiSummarySource === 'official' ? 'official' : 'custom'
+      });
+      this.cachedResolvedView = {
+        text: safeItem.summary,
+        outline: safeItem.outline
+      };
+      return this.cachedResolvedView;
     }
     this.cachedResolvedView = {
       text: this.aiSummaryText,

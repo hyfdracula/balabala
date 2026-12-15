@@ -36,6 +36,14 @@ import { BiliVideoApi } from '../core/api/BiliVideoApi';
 import { SponsorBlockApi, isSponsorSegmentHit, resolveSponsorAction } from '../core/api/SponsorBlockApi';
 import { avToBv } from '../core/net/Md5';
 import { AvPlayerController, computeVideoRenderBox, PlayerCallbacks, VideoRenderBox } from '../core/player/AvPlayerController';
+import { ColorSurfaceView } from '../core/player/ColorSurfaceView';
+import {
+  ColorStageSyncOutcome,
+  createDefaultColorPlan,
+  EffectiveColorPlan,
+  resolveScopedSdrColorMode,
+  VideoColorStageHost
+} from '../core/player/VideoColorController';
 import { AppSettings, PrefsStore } from '../core/storage/PrefsStore';
 import { PlayerPipSessionStore } from '../feature/player/PlayerPipSessionStore';
 
@@ -336,6 +344,7 @@ export struct InAppPipOverlay {
   @State private durationMs: number = 0;
   @State private controlsShown: boolean = true;
   @State private isHdrActive: boolean = false;
+  @State private colorPlan: EffectiveColorPlan = createDefaultColorPlan();
   @State private systemPipActive: boolean = false;
   @State private suppressEnterAnim: boolean = false;
   @State private heroControlsOpacity: number = 1;
@@ -344,6 +353,7 @@ export struct InAppPipOverlay {
   @State private queueStatus: PipQueueStatus = resolvePipQueueStatus(undefined);
 
   private readonly wideGamutToken: string = SafeArea.newDarkToken('pip_hdr');
+  private readonly colorHost: VideoColorStageHost = new VideoColorStageHost(PrefsStore.settings().sdrFullColorMode);
 
   private xController: XComponentController = new XComponentController();
   private avCtrl: AvPlayerController | null = null;
@@ -373,6 +383,10 @@ export struct InAppPipOverlay {
     this.showTimeInfo = cfg.inAppPipShowTimeInfo;
     this.queueStatus = resolvePipQueueStatus(this.payload);
     this.syncPositionForOpen();
+    this.colorHost.setOnRuntimeError((kind: 'vpe' | 'gl') => {
+      this.handleColorPipelineFallback(kind);
+    });
+    this.syncColorDisplayState();
     if (this.heroHidden) {
       this.suppressEnterAnim = true;
       this.heroControlsOpacity = 0;
@@ -384,7 +398,62 @@ export struct InAppPipOverlay {
     this.clearHideTimer();
     this.clearHeroRevealGuardTimer();
     this.resetSeekFeedbackState();
+    this.colorHost.dispose();
     void this.releasePlayer(true);
+  }
+
+  private effectiveSurfaceId(): string {
+    return this.colorHost.effectiveSurfaceId(this.surfaceId);
+  }
+
+  private syncColorDisplayState(): void {
+    const cfg: AppSettings = PrefsStore.settings();
+    const rawMode: string = resolveScopedSdrColorMode(
+      cfg.sdrFullColorMode,
+      this.payload !== undefined && cfg.sdrFullColorPip && !this.systemPipActive
+    );
+    const outcome: ColorStageSyncOutcome = this.colorHost.syncPlan({
+      rawMode: rawMode,
+      nativeHdrActive: this.isHdrActive,
+      vrActive: false,
+      audioOnly: false,
+      videoW: this.videoW,
+      videoH: this.videoH,
+      directSurfaceId: this.surfaceId,
+      avCtrl: this.avCtrl,
+      teardownStandbyPipOnNonDirect: !this.systemPipActive
+    });
+    if (outcome.planChanged) {
+      this.colorPlan = outcome.plan;
+    }
+    if (outcome.surfaceKindChanged) {
+      this.syncAutoSystemPiP();
+    }
+    if (this.payload !== undefined && outcome.plan.wantWideGamut && !this.systemPipActive) {
+      SafeArea.enterWideGamut(this.wideGamutToken);
+    } else {
+      SafeArea.leaveWideGamut(this.wideGamutToken);
+    }
+  }
+
+  private handleColorPipelineFallback(kind: 'vpe' | 'gl'): void {
+    this.colorHost.markFailed(kind);
+    this.syncColorDisplayState();
+  }
+
+  private handleSurfaceAttached(sid: string): void {
+    if (sid === '' || this.payload === undefined) {
+      return;
+    }
+    const nextKey: string = this.makePayloadSessionKey(this.payload);
+    if (nextKey !== this.activeKey) {
+      this.activeKey = nextKey;
+      void this.startPlayback(this.payload, true);
+    } else if (this.avCtrl !== null) {
+      this.avCtrl.updateSurface(sid);
+      void this.avCtrl.handleForegroundReturn(sid);
+      this.syncAutoSystemPiP();
+    }
   }
 
   private clearHeroRevealGuardTimer(): void {
@@ -464,6 +533,7 @@ export struct InAppPipOverlay {
     const nextRatio: number = vw / vh;
     this.videoW = vw;
     this.videoH = vh;
+    this.syncColorDisplayState();
     if (Math.abs(prevRatio - nextRatio) > 0.02) {
       this.onViewportChanged();
     }
@@ -484,14 +554,20 @@ export struct InAppPipOverlay {
     }
     this.pendingFgReturnAfterPipStop = false;
     this.systemPipActive = false;
-    let liveSid: string = this.surfaceId;
-    try {
-      const queried: string = this.xController.getXComponentSurfaceId();
-      if (queried !== '') {
-        liveSid = queried;
-        this.surfaceId = queried;
+    this.colorHost.setPausedIfActive(false);
+    let liveSid: string = this.effectiveSurfaceId();
+    if (this.colorHost.isDirect()) {
+      try {
+        const queried: string = this.xController.getXComponentSurfaceId();
+        if (queried !== '') {
+          liveSid = queried;
+          this.surfaceId = queried;
+        }
+      } catch (_se) {
       }
-    } catch (_se) {
+    }
+    if (this.colorHost.wantWideGamut()) {
+      SafeArea.enterWideGamut(this.wideGamutToken);
     }
     void this.avCtrl.handleForegroundReturn(liveSid);
     this.syncAutoSystemPiP();
@@ -503,6 +579,8 @@ export struct InAppPipOverlay {
     this.showSeekBtns = cfg.inAppPipShowSeekBtns;
     this.showEpisodeBtns = cfg.inAppPipShowEpisodeBtns;
     this.showTimeInfo = cfg.inAppPipShowTimeInfo;
+    this.colorHost.resetFailures();
+    this.syncColorDisplayState();
     this.syncAutoSystemPiP();
   }
 
@@ -512,6 +590,7 @@ export struct InAppPipOverlay {
         return;
       }
       this.systemPipActive = active;
+      this.syncColorDisplayState();
       if (active) {
         this.pendingFgReturnAfterPipStop = false;
         this.clearHideTimer();
@@ -521,14 +600,20 @@ export struct InAppPipOverlay {
           SafeArea.scheduleSettledInsetsRefresh();
           if (this.pendingFgReturnAfterPipStop) {
             this.pendingFgReturnAfterPipStop = false;
-            let liveSid: string = this.surfaceId;
-            try {
-              const queried: string = this.xController.getXComponentSurfaceId();
-              if (queried !== '') {
-                liveSid = queried;
-                this.surfaceId = queried;
+            this.colorHost.setPausedIfActive(false);
+            let liveSid: string = this.effectiveSurfaceId();
+            if (this.colorHost.isDirect()) {
+              try {
+                const queried: string = this.xController.getXComponentSurfaceId();
+                if (queried !== '') {
+                  liveSid = queried;
+                  this.surfaceId = queried;
+                }
+              } catch (_se) {
               }
-            } catch (_se) {
+            }
+            if (this.colorHost.wantWideGamut()) {
+              SafeArea.enterWideGamut(this.wideGamutToken);
             }
             void ctrl.handleForegroundReturn(liveSid);
           }
@@ -547,6 +632,7 @@ export struct InAppPipOverlay {
       !this.expanding &&
       this.avCtrl !== null &&
       !this.avCtrl.isDisposed() &&
+      this.colorHost.isDirect() &&
       this.surfaceId !== '' &&
       this.isPlaying;
   }
@@ -700,6 +786,9 @@ export struct InAppPipOverlay {
   }
 
   private applySwitchedPayload(nextPayload: InAppPipPayload, toastText: string): void {
+    if (this.avCtrl !== null) {
+      this.avCtrl.abortCurrentLoad();
+    }
     const prevPayload: InAppPipPayload | undefined = this.payload;
     if (prevPayload !== undefined) {
       const prevKey: string = InAppPipManager.makeMediaKey(prevPayload.bvid, prevPayload.cid, prevPayload.roomId ?? 0, prevPayload.epId ?? 0);
@@ -709,6 +798,7 @@ export struct InAppPipOverlay {
       }
     }
     this.resetSeekFeedbackState();
+    this.colorHost.resetFailures();
     if (nextPayload.videoWidth !== undefined && nextPayload.videoWidth > 0 &&
       nextPayload.videoHeight !== undefined && nextPayload.videoHeight > 0) {
       this.applyVideoDimensions(nextPayload.videoWidth, nextPayload.videoHeight);
@@ -720,11 +810,12 @@ export struct InAppPipOverlay {
     this.durationMs = nextPayload.duration > 0 ? nextPayload.duration * 1000 : 0;
     this.isBuffering = true;
     this.controlsShown = true;
+    this.syncColorDisplayState();
     if (toastText !== '') {
       Toast.info(toastText);
     }
     this.scheduleHideControls();
-    if (this.surfaceId !== '') {
+    if (this.effectiveSurfaceId() !== '') {
       void this.startPlayback(nextPayload, false);
     }
   }
@@ -761,6 +852,7 @@ export struct InAppPipOverlay {
     if (p === undefined) {
       this.activeKey = '';
       this.surfaceId = '';
+      this.colorPlan = this.colorHost.detach(true);
       this.clearHideTimer();
       this.clearHeroRevealGuardTimer();
       this.resetSeekFeedbackState();
@@ -770,6 +862,7 @@ export struct InAppPipOverlay {
       void this.releasePlayer(true);
       return;
     }
+    this.colorHost.resetFailures();
     const cfg: AppSettings = PrefsStore.settings();
     this.seekStepSec = resolvePipSeekStepSec(cfg.doubleTapSeekSec);
     this.showSeekBtns = cfg.inAppPipShowSeekBtns;
@@ -800,8 +893,9 @@ export struct InAppPipOverlay {
     } else {
       this.onViewportChanged();
     }
+    this.syncColorDisplayState();
     const nextKey: string = this.makePayloadSessionKey(p);
-    if (nextKey !== this.activeKey && this.surfaceId !== '') {
+    if (nextKey !== this.activeKey && this.effectiveSurfaceId() !== '') {
       this.activeKey = nextKey;
       void this.startPlayback(p);
     }
@@ -823,7 +917,12 @@ export struct InAppPipOverlay {
     this.isBuffering = false;
     this.isHdrActive = false;
     this.systemPipActive = false;
-    SafeArea.leaveWideGamut(this.wideGamutToken);
+    if (invalidateSeq) {
+      this.colorPlan = this.colorHost.detach(true);
+      SafeArea.leaveWideGamut(this.wideGamutToken);
+    } else if (!this.colorHost.wantWideGamut()) {
+      SafeArea.leaveWideGamut(this.wideGamutToken);
+    }
   }
 
   private buildPipCallbacks(seq: number, isLive: boolean): PlayerCallbacks {
@@ -908,11 +1007,7 @@ export struct InAppPipOverlay {
         }
         const allow: boolean = isHdr && PrefsStore.settings().hdrPlayEnabled;
         this.isHdrActive = allow;
-        if (allow) {
-          SafeArea.enterWideGamut(this.wideGamutToken);
-        } else {
-          SafeArea.leaveWideGamut(this.wideGamutToken);
-        }
+        this.syncColorDisplayState();
       },
       onRefreshStream: async (resumeMs: number): Promise<boolean> => {
         if (seq !== this.playSeq || this.payload === undefined || this.avCtrl === null) {
@@ -1085,7 +1180,7 @@ export struct InAppPipOverlay {
     if (adopted !== null && !adopted.ctrl.isDisposed()) {
       if (this.avCtrl !== null) {
         await this.releasePlayer(false);
-        if (seq !== this.playSeq || this.payload === undefined || this.surfaceId === '') {
+        if (seq !== this.playSeq || this.payload === undefined || this.effectiveSurfaceId() === '') {
           adopted.ctrl.silenceAndPauseNow(true);
           void adopted.ctrl.release();
           return;
@@ -1101,7 +1196,10 @@ export struct InAppPipOverlay {
       }
       ctrl.rebindCallbacks(this.buildPipCallbacks(seq, isLive));
       this.bindAvPipStateListener(ctrl, seq);
-      ctrl.updateSurface(this.surfaceId);
+      const adoptSid: string = this.effectiveSurfaceId();
+      if (adoptSid !== '') {
+        ctrl.updateSurface(adoptSid);
+      }
       const st: string = ctrl.getState();
       this.isPlaying = st === 'playing';
       this.isBuffering = st === 'initialized';
@@ -1111,11 +1209,7 @@ export struct InAppPipOverlay {
       this.durationMs = liveDur > 0 ? liveDur : (p.duration * 1000);
       const allowHdr: boolean = (adopted.isHdr || ctrl.isHdrActive()) && PrefsStore.settings().hdrPlayEnabled;
       this.isHdrActive = allowHdr;
-      if (allowHdr) {
-        SafeArea.enterWideGamut(this.wideGamutToken);
-      } else {
-        SafeArea.leaveWideGamut(this.wideGamutToken);
-      }
+      this.syncColorDisplayState();
       if (this.isPlaying) {
         this.scheduleHideControls();
       }
@@ -1138,13 +1232,14 @@ export struct InAppPipOverlay {
     this.currentMs = p.startMs;
     this.durationMs = p.duration * 1000;
     await this.releasePlayer(false);
-    if (seq !== this.playSeq || this.payload === undefined || this.surfaceId === '') {
+    const liveInitSid: string = this.effectiveSurfaceId();
+    if (seq !== this.playSeq || this.payload === undefined || liveInitSid === '') {
       return;
     }
     const ctrl: AvPlayerController = new AvPlayerController(this.buildPipCallbacks(seq, isLive));
     this.avCtrl = ctrl;
     this.bindAvPipStateListener(ctrl, seq);
-    await ctrl.init(this.surfaceId);
+    await ctrl.init(liveInitSid);
     if (seq !== this.playSeq || this.avCtrl !== ctrl) {
       return;
     }
@@ -1275,6 +1370,7 @@ export struct InAppPipOverlay {
         this.isBuffering = false;
         this.isHdrActive = false;
         this.systemPipActive = false;
+        this.colorPlan = this.colorHost.detachForHandoff(liveCtrl);
         SafeArea.leaveWideGamut(this.wideGamutToken);
         liveCtrl.setPipStateListener(null);
         await (liveCtrl.isPipActive() ? liveCtrl.stopPiP() : liveCtrl.teardownStandbyPiP());
@@ -1925,38 +2021,76 @@ export struct InAppPipOverlay {
     Stack({ alignContent: Alignment.TopStart }) {
       if (this.payload !== undefined) {
         Stack({ alignContent: Alignment.Center }) {
-          XComponent({
-            id: 'balabala_inapp_pip_surface',
-            type: XComponentType.SURFACE,
-            controller: this.xController
-          })
-            .width(this.renderVideoBox().w)
-            .height(this.renderVideoBox().h)
-            .hdrBrightness(this.isHdrActive ? 1.0 : 0.0)
-          .onLoad(() => {
-            this.surfaceId = this.xController.getXComponentSurfaceId();
-            if (this.payload !== undefined) {
-              const nextKey: string = this.makePayloadSessionKey(this.payload);
-              if (nextKey !== this.activeKey) {
-                this.activeKey = nextKey;
-                void this.startPlayback(this.payload, true);
-              } else if (this.avCtrl !== null) {
-                this.avCtrl.updateSurface(this.surfaceId);
-                void this.avCtrl.handleForegroundReturn(this.surfaceId);
-                this.syncAutoSystemPiP();
+          if (this.colorPlan.surfaceKind === 'vpe') {
+            ColorSurfaceView({
+              surfaceKey: 'balabala_inapp_pip_vpe',
+              colorCtrl: this.colorHost.ctrl,
+              surfaceKind: 'vpe',
+              hdrBrightnessVal: this.colorPlan.hdrBrightness,
+              hdrTypeVal: this.colorPlan.hdrType,
+              onVideoSurfaceReady: (vSid: string, dSid: string) => {
+                this.colorHost.onVideoSurfaceReady(vSid, dSid);
+                if (this.colorPlan.surfaceKind === 'vpe') {
+                  this.handleSurfaceAttached(vSid);
+                }
+              },
+              onVideoSurfaceDestroyed: (vSid: string) => {
+                this.colorHost.onVideoSurfaceDestroyed(vSid, this.avCtrl);
+              },
+              onColorInitFailed: (kind: 'vpe' | 'gl') => {
+                this.handleColorPipelineFallback(kind);
               }
-            }
-          })
-          .onDestroy(() => {
-            const oldSid: string = this.surfaceId;
-            this.surfaceId = '';
-            if (this.avCtrl !== null) {
-              if (!this.systemPipActive) {
-                void this.avCtrl.teardownStandbyPiP();
+            })
+              .width(this.renderVideoBox().w)
+              .height(this.renderVideoBox().h)
+          } else if (this.colorPlan.surfaceKind === 'gl') {
+            ColorSurfaceView({
+              surfaceKey: 'balabala_inapp_pip_gl',
+              colorCtrl: this.colorHost.ctrl,
+              surfaceKind: 'gl',
+              hdrBrightnessVal: this.colorPlan.hdrBrightness,
+              hdrTypeVal: this.colorPlan.hdrType,
+              onVideoSurfaceReady: (vSid: string, dSid: string) => {
+                this.colorHost.onVideoSurfaceReady(vSid, dSid);
+                if (this.colorPlan.surfaceKind === 'gl') {
+                  this.handleSurfaceAttached(vSid);
+                }
+              },
+              onVideoSurfaceDestroyed: (vSid: string) => {
+                this.colorHost.onVideoSurfaceDestroyed(vSid, this.avCtrl);
+              },
+              onColorInitFailed: (kind: 'vpe' | 'gl') => {
+                this.handleColorPipelineFallback(kind);
               }
-              this.avCtrl.markSurfaceDetached(oldSid);
-            }
-          })
+            })
+              .width(this.renderVideoBox().w)
+              .height(this.renderVideoBox().h)
+          } else {
+            XComponent({
+              id: 'balabala_inapp_pip_surface',
+              type: XComponentType.SURFACE,
+              controller: this.xController
+            })
+              .width(this.renderVideoBox().w)
+              .height(this.renderVideoBox().h)
+              .hdrBrightness(this.colorPlan.hdrBrightness, this.colorPlan.hdrType)
+              .onLoad(() => {
+                this.surfaceId = this.xController.getXComponentSurfaceId();
+                if (this.colorPlan.surfaceKind === 'direct') {
+                  this.handleSurfaceAttached(this.surfaceId);
+                }
+              })
+              .onDestroy(() => {
+                const oldSid: string = this.surfaceId;
+                this.surfaceId = '';
+                if (this.avCtrl !== null) {
+                  if (!this.systemPipActive) {
+                    void this.avCtrl.teardownStandbyPiP();
+                  }
+                  this.avCtrl.markSurfaceDetached(oldSid);
+                }
+              })
+          }
 
         if (this.isBuffering && !this.controlsShown && !this.systemPipActive) {
           LoadingProgress().width(24).height(24).color('#FFFFFF')

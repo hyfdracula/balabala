@@ -14,6 +14,7 @@ include_directories(
 
 add_library(vr_render SHARED
     vr_renderer.cpp
+    video_color_enhancer.cpp
     napi_init.cpp
 )
 
@@ -25,4 +26,5 @@ target_link_libraries(vr_render PUBLIC
     libnative_image.so
     libnative_window.so
     libnative_buffer.so
+    libvideo_processing.so
 )

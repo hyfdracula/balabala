@@ -50,6 +50,108 @@ export interface BrightnessStepResult {
   hudText: string;
 }
 
+export const BRIGHTNESS_HAPTIC_MIN: number = 0.02;
+export const BRIGHTNESS_HAPTIC_MAX: number = 1.0;
+export const BRIGHTNESS_HAPTIC_EDGE_LOW: number = 0.024;
+export const BRIGHTNESS_HAPTIC_EDGE_HIGH: number = 0.996;
+export const BRIGHTNESS_HAPTIC_HYSTERESIS: number = 0.018;
+
+export interface BrightnessHapticEvalResult {
+  shouldTick: boolean;
+  nextStep: number;
+  nextVal: number;
+}
+
+/**
+ * 将 [0.02, 1.0] 连续亮度映射到 17 个触感刻度（0 最低端点 / 1..15 均匀刻度 / 16 最高端点），
+ * 对齐系统 15 级媒体音量手感且端点可独立确认。
+ */
+export function playerResolveBrightnessHapticStep(bright: number): number {
+  const safe: number = Number.isFinite(bright) ? bright : 0.5;
+  const clamped: number = Math.max(BRIGHTNESS_HAPTIC_MIN, Math.min(BRIGHTNESS_HAPTIC_MAX, safe));
+  if (clamped <= BRIGHTNESS_HAPTIC_EDGE_LOW) {
+    return 0;
+  }
+  if (clamped >= BRIGHTNESS_HAPTIC_EDGE_HIGH) {
+    return 16;
+  }
+  const norm: number = (clamped - BRIGHTNESS_HAPTIC_EDGE_LOW) /
+    (BRIGHTNESS_HAPTIC_EDGE_HIGH - BRIGHTNESS_HAPTIC_EDGE_LOW);
+  return 1 + Math.min(14, Math.floor(norm * 15));
+}
+
+/**
+ * 纯函数亮度触感判定（含边界防抖滞回与端点零连震）：
+ * - 首次采样（lastStep < 0）仅建基线不误震；
+ * - 同刻度内移动或贴边持续拖动不重复震动；
+ * - 非端点跨刻度需距上次震动点位移 >= 0.018，防止手指停在刻度线微颤连震；
+ * - 抵达 0 / 16 端点豁免滞回立即给一次端点确认；
+ * - 仅当总震动开关与亮度震感开关同时开启时返回 shouldTick = true。
+ */
+export function playerEvalBrightnessHaptic(
+  bright: number,
+  lastStep: number,
+  lastVal: number,
+  hapticsEnabled: boolean,
+  brightnessHapticsEnabled: boolean
+): BrightnessHapticEvalResult {
+  const safe: number = Number.isFinite(bright) ? bright : 0.5;
+  const clamped: number = Math.max(BRIGHTNESS_HAPTIC_MIN, Math.min(BRIGHTNESS_HAPTIC_MAX, safe));
+  const step: number = playerResolveBrightnessHapticStep(clamped);
+  if (lastStep < 0) {
+    return { shouldTick: false, nextStep: step, nextVal: clamped };
+  }
+  if (step === lastStep) {
+    return { shouldTick: false, nextStep: lastStep, nextVal: lastVal };
+  }
+  const isEdge: boolean = step === 0 || step === 16;
+  if (!isEdge && Math.abs(clamped - lastVal) < BRIGHTNESS_HAPTIC_HYSTERESIS) {
+    return { shouldTick: false, nextStep: lastStep, nextVal: lastVal };
+  }
+  return {
+    shouldTick: hapticsEnabled && brightnessHapticsEnabled,
+    nextStep: step,
+    nextVal: clamped
+  };
+}
+
+/**
+ * 播放页与直播间共用的亮度刻度触感跟踪器（零 SDK 依赖，统一 begin / update / reset 契约）。
+ */
+export class BrightnessHapticTracker {
+  private lastStep: number = -1;
+  private lastVal: number = 0.5;
+
+  begin(startBright: number): void {
+    const safe: number = Number.isFinite(startBright) ? startBright : 0.5;
+    const clamped: number = Math.max(BRIGHTNESS_HAPTIC_MIN, Math.min(BRIGHTNESS_HAPTIC_MAX, safe));
+    this.lastStep = playerResolveBrightnessHapticStep(clamped);
+    this.lastVal = clamped;
+  }
+
+  update(bright: number, hapticsEnabled: boolean, brightnessHapticsEnabled: boolean): boolean {
+    const res: BrightnessHapticEvalResult = playerEvalBrightnessHaptic(
+      bright,
+      this.lastStep,
+      this.lastVal,
+      hapticsEnabled,
+      brightnessHapticsEnabled
+    );
+    this.lastStep = res.nextStep;
+    this.lastVal = res.nextVal;
+    return res.shouldTick;
+  }
+
+  reset(): void {
+    this.lastStep = -1;
+    this.lastVal = 0.5;
+  }
+
+  getLastStep(): number {
+    return this.lastStep;
+  }
+}
+
 export interface ZoomHudMetrics {
   norm: number;
   barWidth: number;

@@ -577,6 +577,11 @@ interface RefCountedRcpSession {
   retired: boolean;
 }
 
+interface ActiveLoopbackConn {
+  sid: number;
+  abort: () => void;
+}
+
 export class LocalMpdServer {
   private static instance: LocalMpdServer | null = null;
   private server: socket.TCPSocketServer | null = null;
@@ -584,6 +589,7 @@ export class LocalMpdServer {
   private port: number = 0;
   private sessions: Map<number, DashProxySession> = new Map<number, DashProxySession>();
   private sessionOrder: number[] = [];
+  private activeConns: Set<ActiveLoopbackConn> = new Set<ActiveLoopbackConn>();
   private headCache: Map<string, TrackHeadSlot> = new Map<string, TrackHeadSlot>();
   private headCacheOrder: string[] = [];
   private totalCachedBytes: number = 0;
@@ -664,6 +670,118 @@ export class LocalMpdServer {
       pushUrl(sess.audioTarget.head.activeUrl);
     }
     return out;
+  }
+
+  private isSlotReferencedByOtherSession(slotKey: string, excludeSid: number): boolean {
+    let referenced: boolean = false;
+    this.sessions.forEach((sess: DashProxySession, sid: number) => {
+      if (referenced || sid === excludeSid) {
+        return;
+      }
+      for (let i = 0; i < sess.videoTargets.length; i++) {
+        const h: TrackHeadSlot | null = sess.videoTargets[i].head;
+        if (h !== null && h.key === slotKey) {
+          referenced = true;
+          return;
+        }
+      }
+      if (sess.audioTarget !== null && sess.audioTarget.head !== null && sess.audioTarget.head.key === slotKey) {
+        referenced = true;
+      }
+    });
+    return referenced;
+  }
+
+  private abortConnectionsForSession(sid: number): void {
+    if (sid <= 0 || this.activeConns.size === 0) {
+      return;
+    }
+    const victims: ActiveLoopbackConn[] = [];
+    this.activeConns.forEach((rec: ActiveLoopbackConn) => {
+      if (rec.sid === sid) {
+        victims.push(rec);
+      }
+    });
+    for (let i = 0; i < victims.length; i++) {
+      try {
+        victims[i].abort();
+      } catch (_ae) {
+      }
+    }
+  }
+
+  /**
+   * 主动中止指定代理会话的全部回环连接、上游并发拉流与未共享首段预热：
+   * - 供切推荐视频、返回历史视频或销毁播放器时 0ms 释放旧流带宽、TCP 套接字与预热 RAM 缓冲。
+   */
+  cancelSession(sid: number): void {
+    if (sid <= 0) {
+      return;
+    }
+    this.abortConnectionsForSession(sid);
+    const sess: DashProxySession | undefined = this.sessions.get(sid);
+    this.sessions.delete(sid);
+    const ordIdx: number = this.sessionOrder.indexOf(sid);
+    if (ordIdx >= 0) {
+      this.sessionOrder.splice(ordIdx, 1);
+    }
+    if (sess === undefined) {
+      return;
+    }
+    const releaseTarget = (target: ProxyTrackTarget | null): void => {
+      if (target === null || target.head === null) {
+        return;
+      }
+      const slot: TrackHeadSlot = target.head;
+      target.head = null;
+      if (this.isSlotReferencedByOtherSession(slot.key, sid)) {
+        return;
+      }
+      slot.pinned = false;
+      if (!slot.done && slot.cancelFn !== null) {
+        slot.aborted = true;
+        slot.done = true;
+        slot.failed = true;
+        slot.cancelFn();
+      }
+      this.wakeSlotWaiters(slot);
+      this.removeSlotFromCache(slot.key);
+    };
+    for (let i = 0; i < sess.videoTargets.length; i++) {
+      releaseTarget(sess.videoTargets[i]);
+    }
+    releaseTarget(sess.audioTarget);
+  }
+
+  /**
+   * 当全部播放器已退出且无任何活跃会话/连接时，回收常驻 RAM 首段缓存（最高 14MB）与空闲 rcp 连接池，
+   * 避免返回首页后长期滞留大块 ArrayBuffer 与数十条空闲 TLS/HTTP2 上游连接。
+   */
+  releaseIdleResources(): void {
+    if (this.activeConns.size > 0 || this.sessions.size > 0) {
+      return;
+    }
+    const keys: string[] = [];
+    this.headCache.forEach((slot: TrackHeadSlot, key: string) => {
+      if (slot.activeReaders === 0) {
+        slot.pinned = false;
+        if (!slot.done && slot.cancelFn !== null) {
+          slot.aborted = true;
+          slot.done = true;
+          slot.failed = true;
+          slot.cancelFn();
+        }
+        this.wakeSlotWaiters(slot);
+        keys.push(key);
+      }
+    });
+    for (let i = 0; i < keys.length; i++) {
+      this.removeSlotFromCache(keys[i]);
+    }
+    if (this.headCache.size === 0) {
+      this.totalCachedBytes = 0;
+    }
+    this.recycleMediaSession();
   }
 
   /** 卡顿原位重建前驱逐该会话关联的预热 RAM 槽，防止复用到半拉/失速节点的旧槽位 */
@@ -1876,6 +1994,7 @@ export class LocalMpdServer {
     while (this.sessionOrder.length > MAX_PROXY_SESSIONS) {
       const oldId: number | undefined = this.sessionOrder.shift();
       if (oldId !== undefined) {
+        this.abortConnectionsForSession(oldId);
         this.sessions.delete(oldId);
       }
     }
@@ -3526,7 +3645,8 @@ export class LocalMpdServer {
     conn: socket.TCPSocketConnection,
     reqText: string,
     isConnDead: () => boolean,
-    setActiveCancel: (fn: (() => void) | null) => void
+    setActiveCancel: (fn: (() => void) | null) => void,
+    bindSessionId: (sid: number) => void
   ): Promise<void> {
     try {
       const lines: string[] = reqText.split('\r\n');
@@ -3561,8 +3681,11 @@ export class LocalMpdServer {
       if (path.startsWith('/stream_') && path.endsWith('.mpd')) {
         const idStr: string = path.substring(8, path.length - 4);
         const sid: number = Number(idStr);
+        if (Number.isFinite(sid) && sid > 0) {
+          bindSessionId(sid);
+        }
         let sess: DashProxySession | undefined = Number.isFinite(sid) ? this.sessions.get(sid) : undefined;
-        if (sess === undefined && this.sessionOrder.length > 0) {
+        if (sess === undefined && (!Number.isFinite(sid) || sid <= 0) && this.sessionOrder.length > 0) {
           sess = this.sessions.get(this.sessionOrder[this.sessionOrder.length - 1]);
         }
         if (sess !== undefined && sess.mpdXml !== '') {
@@ -3577,6 +3700,9 @@ export class LocalMpdServer {
         const segParts: string[] = path.substring(5).split('/');
         if (segParts.length >= 2) {
           const sid: number = Number(segParts[0]);
+          if (Number.isFinite(sid) && sid > 0) {
+            bindSessionId(sid);
+          }
           const kind: string = segParts[1];
           const sess: DashProxySession | undefined = Number.isFinite(sid) ? this.sessions.get(sid) : undefined;
           let target: ProxyTrackTarget | null = null;
@@ -3673,13 +3799,44 @@ export class LocalMpdServer {
         });
         srv.on('connect', (conn: socket.TCPSocketConnection) => {
           let connDead: boolean = false;
+          let peerClosed: boolean = false;
+          let closeInvoked: boolean = false;
+          let listenersDetached: boolean = false;
           let handled: boolean = false;
           let reqBuf: string = '';
           let activeCancel: (() => void) | null = null;
+          let idleTimer: number = -1;
           const decoder: util.TextDecoder = util.TextDecoder.create('utf-8');
+
+          const detachConnListeners = (): void => {
+            if (listenersDetached) {
+              return;
+            }
+            listenersDetached = true;
+            try {
+              conn.off('message');
+            } catch (_om) {
+            }
+            try {
+              conn.off('close');
+            } catch (_oc) {
+            }
+            try {
+              conn.off('error');
+            } catch (_oe) {
+            }
+          };
+
+          const clearIdleTimer = (): void => {
+            if (idleTimer >= 0) {
+              clearTimeout(idleTimer);
+              idleTimer = -1;
+            }
+          };
 
           const markDead = (): void => {
             connDead = true;
+            clearIdleTimer();
             if (activeCancel !== null) {
               const fn: () => void = activeCancel;
               activeCancel = null;
@@ -3690,11 +3847,45 @@ export class LocalMpdServer {
             }
           };
 
+          const closeIfNeeded = (): void => {
+            detachConnListeners();
+            if (closeInvoked || peerClosed) {
+              return;
+            }
+            closeInvoked = true;
+            try {
+              void conn.close().catch(() => {});
+            } catch (_ce) {
+            }
+          };
+
+          const connRec: ActiveLoopbackConn = {
+            sid: 0,
+            abort: (): void => {
+              this.activeConns.delete(connRec);
+              markDead();
+              closeIfNeeded();
+            }
+          };
+          this.activeConns.add(connRec);
+
+          idleTimer = setTimeout(() => {
+            idleTimer = -1;
+            if (!handled && !connDead) {
+              connRec.abort();
+            }
+          }, 15000);
+
           conn.on('close', () => {
+            peerClosed = true;
+            this.activeConns.delete(connRec);
             markDead();
+            detachConnListeners();
           });
           conn.on('error', () => {
+            this.activeConns.delete(connRec);
             markDead();
+            closeIfNeeded();
           });
 
           conn.on('message', (info: socket.SocketMessageInfo) => {
@@ -3709,6 +3900,7 @@ export class LocalMpdServer {
             const sepIdx: number = reqBuf.indexOf('\r\n\r\n');
             if (sepIdx >= 0) {
               handled = true;
+              clearIdleTimer();
               const oneReq: string = reqBuf.substring(0, sepIdx);
               reqBuf = '';
               void this.handleSingleRequest(
@@ -3717,23 +3909,18 @@ export class LocalMpdServer {
                 () => connDead,
                 (fn: (() => void) | null) => {
                   activeCancel = fn;
+                },
+                (boundSid: number) => {
+                  connRec.sid = boundSid;
                 }
               ).finally(() => {
-                if (!connDead) {
-                  markDead();
-                  try {
-                    void conn.close().catch(() => {});
-                  } catch (_ce) {
-                  }
-                }
+                this.activeConns.delete(connRec);
+                markDead();
+                closeIfNeeded();
               });
             } else if (reqBuf.length > 32768) {
               handled = true;
-              markDead();
-              try {
-                void conn.close().catch(() => {});
-              } catch (_ce) {
-              }
+              connRec.abort();
             }
           });
         });

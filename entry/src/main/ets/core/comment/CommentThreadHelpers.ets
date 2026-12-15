@@ -294,6 +294,22 @@ export function resolveCommentJumpMatch(
   return { matchedIdx: -1, matchedSub: null };
 }
 
+/**
+ * Ensure all LazyForEach row keys in a batch are strictly unique without altering already-unique keys,
+ * preventing ArkUI `AceLazyForEach: Use repeat key` warnings and broken item recycling.
+ */
+export function deduplicateRowKeys(rawKeys: string[]): string[] {
+  const seen: Map<string, number> = new Map<string, number>();
+  const out: string[] = new Array<string>(rawKeys.length);
+  for (let i = 0; i < rawKeys.length; i++) {
+    const base: string = rawKeys[i] !== '' ? rawKeys[i] : ('row_' + String(i));
+    const count: number = seen.get(base) ?? 0;
+    seen.set(base, count + 1);
+    out[i] = count === 0 ? base : (base + '_d' + String(count));
+  }
+  return out;
+}
+
 /** Toggle a key in an immutable string array (used for comment expand/collapse). */
 export function toggleIdInList(ids: string[], key: string): string[] {
   const idx: number = ids.indexOf(key);

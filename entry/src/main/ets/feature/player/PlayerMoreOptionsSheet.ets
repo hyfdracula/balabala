@@ -3,6 +3,13 @@ import { Format } from '../../common/Format';
 import { Tokens } from '../../common/Tokens';
 import { SubtitleTrackMeta } from '../../common/Types';
 import {
+  normalizeSdrFullColorMode,
+  SDR_FULL_COLOR_MODES,
+  SDR_FULL_COLOR_OFF,
+  sdrFullColorShortLabel,
+  sdrFullColorStatusHint
+} from '../../core/player/VideoColorRules';
+import {
   VR_PROJ_DUAL_EYE,
   VR_PROJ_PLANET,
   VR_PROJ_SPHERE,
@@ -39,6 +46,8 @@ export struct PlayerMoreOptionsSheetView {
   @Prop isLive: boolean = false;
   @Prop currentQualityLabel: string = '1080P';
   @Prop isHdrActive: boolean = false;
+  @Prop sdrFullColorMode: string = SDR_FULL_COLOR_OFF;
+  @Prop sdrFullColorEffective: string = SDR_FULL_COLOR_OFF;
   @Prop playbackSpeed: number = 1.0;
   @Prop videoW: number = 0;
   @Prop videoH: number = 0;
@@ -89,6 +98,7 @@ export struct PlayerMoreOptionsSheetView {
 
   onOpenQualitySheet: () => void = () => {};
   onApplySpeed: (sp: number) => void = () => {};
+  onSetSdrFullColorMode: (mode: string) => void = () => {};
   onApplyAspectMode: (mode: string) => void = () => {};
   onApplyVideoScalePreset: (scale: number) => void = () => {};
   onOpenCast: () => void = () => {};
@@ -247,8 +257,36 @@ export struct PlayerMoreOptionsSheetView {
         }.width('100%')
       }.width('100%')
 
-      // 1.2 画面缩放（支持 0.25x 缩小至 4.0x 放大一键切换，缩放后均支持单指拖动平移）
+      // 1.1 SDR 全彩增强快捷切换（默认关闭保持原生观感，支持播放中实时切换对比）
       if (!this.audioOnlyMode && !this.vrModeActive) {
+        Column({ space: 8 }) {
+          Row() {
+            Text('SDR 全彩增强').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
+            Blank()
+            Text(sdrFullColorStatusHint(this.sdrFullColorMode, this.sdrFullColorEffective, this.isHdrActive))
+              .fontSize(11)
+              .fontColor(normalizeSdrFullColorMode(this.sdrFullColorMode) !== SDR_FULL_COLOR_OFF || this.isHdrActive ? Tokens.accent : Tokens.dim)
+          }.width('100%')
+          Flex({ wrap: FlexWrap.Wrap }) {
+            ForEach(SDR_FULL_COLOR_MODES, (cm: string) => {
+              Text(sdrFullColorShortLabel(cm))
+                .id('player_more_sdr_color_' + cm)
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(normalizeSdrFullColorMode(this.sdrFullColorMode) === cm ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(normalizeSdrFullColorMode(this.sdrFullColorMode) === cm ? Tokens.accentInk : Tokens.fg)
+                .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+                .margin({ right: 8, bottom: 8 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(normalizeSdrFullColorMode(this.sdrFullColorMode) === cm ? Tokens.accent : Tokens.surface2)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  this.onSetSdrFullColorMode(cm);
+                })
+            }, (cm: string) => 'sdrfc_' + cm)
+          }.width('100%')
+        }.width('100%')
+
+        // 1.2 画面缩放（支持 0.25x 缩小至 4.0x 放大一键切换，缩放后均支持单指拖动平移）
         Column({ space: 8 }) {
           Row() {
             Text('画面缩放').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)

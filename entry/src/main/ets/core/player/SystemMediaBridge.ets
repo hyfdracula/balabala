@@ -162,6 +162,34 @@ export function computeAvSessionCommandMask(
   return mask;
 }
 
+/** 判断新旧播控元数据是否完全一致，用于消除单次切视频重复触发多次 setAVMetadata IPC 与封面重复下载 */
+export function isSameMediaMetadata(
+  prevTitle: string,
+  prevAuthor: string,
+  prevCover: string,
+  prevDurationMs: number,
+  nextTitle: string,
+  nextAuthor: string,
+  nextCover: string,
+  nextDurationMs: number
+): boolean {
+  const safePrevDur: number = Number.isFinite(prevDurationMs) && prevDurationMs > 0 ? Math.floor(prevDurationMs) : 0;
+  const safeNextDur: number = Number.isFinite(nextDurationMs) && nextDurationMs > 0 ? Math.floor(nextDurationMs) : 0;
+  return prevTitle === nextTitle &&
+    prevAuthor === nextAuthor &&
+    prevCover === nextCover &&
+    safePrevDur === safeNextDur;
+}
+
+/** 为系统播控中心收敛封面尺寸（480px 缩略图），避免原生 AVSession 拉取数 MB 原图触发 libcurl 超时阻塞队列 */
+export function resolveAvSessionCoverUrl(rawCover: string): string {
+  const trimmed: string = rawCover.trim();
+  if (trimmed === '') {
+    return '';
+  }
+  return Format.imgUrl(trimmed, 480);
+}
+
 export function resolveAvSessionSkipIntervalSec(doubleTapSeekSec: number): number {
   if (doubleTapSeekSec >= 30) {
     return 30;
@@ -232,6 +260,7 @@ export class SystemMediaBridge {
   private static sharedSessionCmdMask: number = -1;
   private static sharedSessionCastExtrasSet: boolean = false;
   private static bgPlayModeUnsupported: boolean = false;
+  private static ensureSessionTicket: number = 0;
 
   // UIAbility 级全局后台长时任务状态
   private static bgTaskRunning: boolean = false;
@@ -1021,7 +1050,7 @@ export class SystemMediaBridge {
     if (!isLive) {
       meta.skipIntervals = SystemMediaBridge.resolveSkipIntervalEnum();
     }
-    const cleanCover: string = Format.origImgUrl(host.getCurrentCover());
+    const cleanCover: string = resolveAvSessionCoverUrl(host.getCurrentCover());
     if (cleanCover !== '') {
       meta.mediaImage = cleanCover;
     }
@@ -1109,8 +1138,14 @@ export class SystemMediaBridge {
     if (ctx === null) {
       return;
     }
+    const ticket: number = ++SystemMediaBridge.ensureSessionTicket;
     await SystemMediaBridge.enqueueSessionOp(async () => {
       if (host.isDisposed() || !host.isAvSessionEnabled()) {
+        return;
+      }
+      if (!requireVideoForCast && ticket !== SystemMediaBridge.ensureSessionTicket &&
+        SystemMediaBridge.sharedSession !== null && SystemMediaBridge.sharedSessionActivated &&
+        SystemMediaBridge.sharedSessionOwner === host) {
         return;
       }
       const active: SystemMediaHost | null = SystemMediaBridge.activeOwnerProvider();

@@ -1,10 +1,10 @@
-import { taskpool, util } from '@kit.ArkTS';
+import { util } from '@kit.ArkTS';
 import { DiagLog } from '../../common/DiagLog';
 import { DanmakuItem, VideoHighEnergy } from '../../common/Types';
 import { BILI_API_BASE, BiliHttp, HttpBytesResult, HttpJsonResult } from '../net/BiliHttp';
 
 /**
- * 零依赖 Protobuf 线协议解码器（@Concurrent 运行于 TaskPool 后台线程）：
+ * 零依赖 Protobuf 线协议解码器（供同步直解与单测调用）：
  * 解析 B 站 /x/v2/dm/web/seg.so 的 DmSegMobileReply -> DanmakuElem 列表。
  *
  * DmSegMobileReply:
@@ -19,7 +19,6 @@ import { BILI_API_BASE, BiliHttp, HttpBytesResult, HttpJsonResult } from '../net
  *   field 9 (varint): weight
  *   field 12 (bytes): idStr
  */
-@Concurrent
 export function decodeDanmakuSegmentSync(buffer: ArrayBuffer): DanmakuItem[] {
   const bytes: Uint8Array = new Uint8Array(buffer);
   const len: number = bytes.length;
@@ -172,6 +171,195 @@ export function decodeDanmakuSegmentSync(buffer: ArrayBuffer): DanmakuItem[] {
   return out;
 }
 
+/**
+ * 分片让帧式 Protobuf 弹幕异步解码器（零 TaskPool 跨 VM 序列化）：
+ * - 彻底消除反复切视频调用 taskpool.execute 跨线程序列化数千条弹幕字符串导致的 ArkTS Shared Heap 膨胀与旧生代 GC 长停顿；
+ * - 每处理 160 条弹幕检查一次时间预算（默认 4ms）并让出事件循环，保持 120Hz 动画流畅；
+ * - 切视频/退页时通过 shouldAbort() 立即中止剩余解析并丢弃结果，零浪费。
+ */
+export async function decodeDanmakuSegmentChunked(
+  buffer: ArrayBuffer,
+  shouldAbort?: () => boolean,
+  chunkBudgetMs: number = 4
+): Promise<DanmakuItem[]> {
+  const bytes: Uint8Array = new Uint8Array(buffer);
+  const len: number = bytes.length;
+  if (len === 0 || (shouldAbort !== undefined && shouldAbort())) {
+    return [];
+  }
+  const decoder: util.TextDecoder = util.TextDecoder.create('utf-8');
+  const out: DanmakuItem[] = [];
+  const budgetMs: number = chunkBudgetMs > 0 ? chunkBudgetMs : 4;
+
+  const readVarint = (buf: Uint8Array, startPos: number, limit: number): number[] => {
+    let pos: number = startPos;
+    let lo: number = 0;
+    let hi: number = 0;
+    let shift: number = 0;
+    while (pos < limit) {
+      const b: number = buf[pos++];
+      if (shift < 28) {
+        lo |= (b & 0x7f) << shift;
+      } else if (shift === 28) {
+        lo |= (b & 0x0f) << 28;
+        hi |= (b & 0x70) >>> 4;
+      } else {
+        hi |= (b & 0x7f) << (shift - 32);
+      }
+      if ((b & 0x80) === 0) {
+        break;
+      }
+      shift += 7;
+    }
+    const val: number = (hi >>> 0) * 4294967296 + (lo >>> 0);
+    return [val, pos];
+  };
+
+  const skipField = (buf: Uint8Array, posIn: number, wireType: number, limit: number): number => {
+    if (wireType === 0) {
+      return readVarint(buf, posIn, limit)[1];
+    }
+    if (wireType === 1) {
+      return Math.min(limit, posIn + 8);
+    }
+    if (wireType === 2) {
+      const r: number[] = readVarint(buf, posIn, limit);
+      return Math.min(limit, r[1] + r[0]);
+    }
+    if (wireType === 5) {
+      return Math.min(limit, posIn + 4);
+    }
+    return limit;
+  };
+
+  let pos: number = 0;
+  let seq: number = 0;
+  let sliceStartMs: number = Date.now();
+  let itemsSinceCheck: number = 0;
+
+  while (pos < len) {
+    if (itemsSinceCheck >= 160) {
+      itemsSinceCheck = 0;
+      if (shouldAbort !== undefined && shouldAbort()) {
+        return [];
+      }
+      if ((Date.now() - sliceStartMs) >= budgetMs) {
+        await new Promise<void>((resolve: () => void) => {
+          setTimeout(resolve, 0);
+        });
+        if (shouldAbort !== undefined && shouldAbort()) {
+          return [];
+        }
+        sliceStartMs = Date.now();
+      }
+    }
+
+    const tagRes: number[] = readVarint(bytes, pos, len);
+    const tag: number = tagRes[0];
+    pos = tagRes[1];
+    const fieldNum: number = tag >>> 3;
+    const wireType: number = tag & 0x07;
+
+    if (fieldNum === 1 && wireType === 2) {
+      itemsSinceCheck += 1;
+      const lenRes: number[] = readVarint(bytes, pos, len);
+      const msgLen: number = lenRes[0];
+      const elemStart: number = lenRes[1];
+      const elemEnd: number = Math.min(len, elemStart + msgLen);
+      pos = elemEnd;
+
+      let idStr: string = '';
+      let progressMs: number = 0;
+      let mode: number = 1;
+      let fontSize: number = 25;
+      let colorNum: number = 0xffffff;
+      let senderHash: string = '';
+      let content: string = '';
+      let weight: number = 1;
+
+      let p: number = elemStart;
+      while (p < elemEnd) {
+        const fTagRes: number[] = readVarint(bytes, p, elemEnd);
+        const fTag: number = fTagRes[0];
+        p = fTagRes[1];
+        const fNum: number = fTag >>> 3;
+        const fWire: number = fTag & 0x07;
+
+        if (fNum === 1 && fWire === 0) {
+          const v: number[] = readVarint(bytes, p, elemEnd);
+          if (idStr === '') {
+            idStr = String(v[0]);
+          }
+          p = v[1];
+        } else if (fNum === 2 && fWire === 0) {
+          const v: number[] = readVarint(bytes, p, elemEnd);
+          progressMs = v[0];
+          p = v[1];
+        } else if (fNum === 3 && fWire === 0) {
+          const v: number[] = readVarint(bytes, p, elemEnd);
+          mode = v[0];
+          p = v[1];
+        } else if (fNum === 4 && fWire === 0) {
+          const v: number[] = readVarint(bytes, p, elemEnd);
+          fontSize = v[0];
+          p = v[1];
+        } else if (fNum === 5 && fWire === 0) {
+          const v: number[] = readVarint(bytes, p, elemEnd);
+          colorNum = v[0] & 0xffffff;
+          p = v[1];
+        } else if (fNum === 6 && fWire === 2) {
+          const sLen: number[] = readVarint(bytes, p, elemEnd);
+          const sStart: number = sLen[1];
+          const sEnd: number = Math.min(elemEnd, sStart + sLen[0]);
+          senderHash = decoder.decodeToString(bytes.subarray(sStart, sEnd));
+          p = sEnd;
+        } else if (fNum === 7 && fWire === 2) {
+          const sLen: number[] = readVarint(bytes, p, elemEnd);
+          const sStart: number = sLen[1];
+          const sEnd: number = Math.min(elemEnd, sStart + sLen[0]);
+          content = decoder.decodeToString(bytes.subarray(sStart, sEnd));
+          p = sEnd;
+        } else if (fNum === 9 && fWire === 0) {
+          const v: number[] = readVarint(bytes, p, elemEnd);
+          weight = v[0];
+          p = v[1];
+        } else if (fNum === 12 && fWire === 2) {
+          const sLen: number[] = readVarint(bytes, p, elemEnd);
+          const sStart: number = sLen[1];
+          const sEnd: number = Math.min(elemEnd, sStart + sLen[0]);
+          idStr = decoder.decodeToString(bytes.subarray(sStart, sEnd));
+          p = sEnd;
+        } else {
+          p = skipField(bytes, p, fWire, elemEnd);
+        }
+      }
+
+      if (content !== '' && (mode === 1 || mode === 2 || mode === 3 || mode === 4 || mode === 5)) {
+        const hexRaw: string = (colorNum & 0xffffff).toString(16);
+        const padHex: string = '#' + '000000'.substring(hexRaw.length) + hexRaw;
+        out.push({
+          id: idStr !== '' ? idStr : ('dm_' + String(progressMs) + '_' + String(++seq)),
+          progressMs: progressMs,
+          mode: mode,
+          fontSize: fontSize > 0 ? fontSize : 25,
+          colorHex: padHex,
+          content: content,
+          weight: weight,
+          senderHash: senderHash
+        });
+      }
+    } else {
+      pos = skipField(bytes, pos, wireType, len);
+    }
+  }
+
+  if (shouldAbort !== undefined && shouldAbort()) {
+    return [];
+  }
+  out.sort((a: DanmakuItem, b: DanmakuItem) => a.progressMs - b.progressMs);
+  return out;
+}
+
 export interface DanmakuLikeStat {
   likes: number;
   userLike: boolean;
@@ -208,38 +396,91 @@ function isLikelyJsonErrorPayload(buffer: ArrayBuffer): boolean {
   return false;
 }
 
+interface CachedDanmakuSegment {
+  items: DanmakuItem[];
+  ts: number;
+}
+
 export class BiliDanmakuApi {
+  private static readonly MAX_SEG_CACHE: number = 4;
+  private static readonly SEG_CACHE_TTL_MS: number = 120000;
+  private static segCache: Map<string, CachedDanmakuSegment> = new Map<string, CachedDanmakuSegment>();
+
+  /** 退出播放页时清空轻量弹幕分片短期缓存，避免常驻内存 */
+  static clearSegmentCache(): void {
+    BiliDanmakuApi.segCache.clear();
+  }
+
+  private static getCachedSegment(cacheKey: string): DanmakuItem[] | null {
+    const entry: CachedDanmakuSegment | undefined = BiliDanmakuApi.segCache.get(cacheKey);
+    if (entry === undefined) {
+      return null;
+    }
+    if ((Date.now() - entry.ts) > BiliDanmakuApi.SEG_CACHE_TTL_MS) {
+      BiliDanmakuApi.segCache.delete(cacheKey);
+      return null;
+    }
+    BiliDanmakuApi.segCache.delete(cacheKey);
+    BiliDanmakuApi.segCache.set(cacheKey, entry);
+    return entry.items;
+  }
+
+  private static putCachedSegment(cacheKey: string, items: DanmakuItem[]): void {
+    BiliDanmakuApi.segCache.delete(cacheKey);
+    BiliDanmakuApi.segCache.set(cacheKey, { items: items, ts: Date.now() });
+    while (BiliDanmakuApi.segCache.size > BiliDanmakuApi.MAX_SEG_CACHE) {
+      const first: IteratorResult<string> = BiliDanmakuApi.segCache.keys().next();
+      if (first.done) {
+        break;
+      }
+      BiliDanmakuApi.segCache.delete(first.value);
+    }
+  }
+
   /** 判断是否为 B 站真实数值型弹幕 ID（排除本地占位 self_/dm_ 与直播弹幕） */
   static isRealDanmakuId(id: string): boolean {
     const clean: string = id.trim();
     return clean.length >= 6 && /^\d+$/.test(clean);
   }
 
-  private static async decodeSegmentBuffer(buffer: ArrayBuffer): Promise<DanmakuItem[]> {
-    if (buffer.byteLength === 0) {
+  private static async decodeSegmentBuffer(
+    buffer: ArrayBuffer,
+    isStale?: () => boolean
+  ): Promise<DanmakuItem[]> {
+    if (buffer.byteLength === 0 || (isStale !== undefined && isStale())) {
       return [];
     }
-    try {
-      const taskBuf: ArrayBuffer = buffer.slice(0);
-      const task: taskpool.Task = new taskpool.Task(decodeDanmakuSegmentSync, taskBuf);
-      const parsed = await taskpool.execute(task) as DanmakuItem[];
-      return Array.isArray(parsed) ? parsed : [];
-    } catch (_e) {
-      return decodeDanmakuSegmentSync(buffer);
-    }
+    return decodeDanmakuSegmentChunked(buffer, isStale, 4);
   }
 
   /**
    * 拉取指定弹幕分片（每片 6 分钟，segmentIndex 从 1 开始）并返回明确成功/失败状态：
    * - 优先走 WBI 签名 `/x/v2/dm/wbi/web/seg.so`（带 `buvid3` 与 `pid`），防风控返回 JSON `-352` 或 412；
    * - 区分 B 站 304（该分片确无弹幕，记为成功空列表）与网络/风控失败（返回 `ok: false` 允许后续自动重试）；
-   * - WBI 路径异常或返回 JSON 风控响应时自动回退 `/x/v2/dm/web/seg.so` 重试一次。
+   * - WBI 路径异常或返回 JSON 风控响应时自动回退 `/x/v2/dm/web/seg.so` 重试一次；
+   * - 支持近期 4 片轻量 LRU 缓存与 `isStale` 切视频即刻中止解码。
    */
-  static async fetchSegmentResult(cid: number, segmentIndex: number, aid: number = 0): Promise<DanmakuSegmentResult> {
+  static async fetchSegmentResult(
+    cid: number,
+    segmentIndex: number,
+    aid: number = 0,
+    isStale?: () => boolean
+  ): Promise<DanmakuSegmentResult> {
     if (cid <= 0 || segmentIndex <= 0) {
       return { ok: false, items: [], statusCode: 0 };
     }
+    if (isStale !== undefined && isStale()) {
+      return { ok: false, items: [], statusCode: 0 };
+    }
+    const cacheKey: string = String(cid) + '_' + String(segmentIndex);
+    const cached: DanmakuItem[] | null = BiliDanmakuApi.getCachedSegment(cacheKey);
+    if (cached !== null) {
+      return { ok: true, items: cached, statusCode: 200 };
+    }
     await BiliHttp.ensureBuvid();
+    if (isStale !== undefined && isStale()) {
+      return { ok: false, items: [], statusCode: 0 };
+    }
 
     const baseParams: Record<string, string> = {
       'type': '1',
@@ -255,18 +496,30 @@ export class BiliDanmakuApi {
     let wbiJsonBlocked: boolean = false;
     try {
       const signed: Record<string, string> = await BiliHttp.signWbiParams(baseParams);
+      if (isStale !== undefined && isStale()) {
+        return { ok: false, items: [], statusCode: 0 };
+      }
       const wbiUrl: string = BILI_API_BASE + '/x/v2/dm/wbi/web/seg.so?' + BiliHttp.buildQuery(signed);
       const res: HttpBytesResult = await BiliHttp.getBytes(wbiUrl);
+      if (isStale !== undefined && isStale()) {
+        return { ok: false, items: [], statusCode: 0 };
+      }
       lastStatus = res.statusCode;
       if (res.statusCode === 304) {
+        BiliDanmakuApi.putCachedSegment(cacheKey, []);
         return { ok: true, items: [], statusCode: 304 };
       }
       if (res.ok && res.data !== null) {
         if (res.data.byteLength === 0) {
+          BiliDanmakuApi.putCachedSegment(cacheKey, []);
           return { ok: true, items: [], statusCode: res.statusCode };
         }
         if (!isLikelyJsonErrorPayload(res.data)) {
-          const items: DanmakuItem[] = await BiliDanmakuApi.decodeSegmentBuffer(res.data);
+          const items: DanmakuItem[] = await BiliDanmakuApi.decodeSegmentBuffer(res.data, isStale);
+          if (isStale !== undefined && isStale()) {
+            return { ok: false, items: [], statusCode: 0 };
+          }
+          BiliDanmakuApi.putCachedSegment(cacheKey, items);
           return { ok: true, items: items, statusCode: res.statusCode };
         }
         wbiJsonBlocked = true;
@@ -274,27 +527,42 @@ export class BiliDanmakuApi {
     } catch (_we) {
     }
 
+    if (isStale !== undefined && isStale()) {
+      return { ok: false, items: [], statusCode: 0 };
+    }
     if (wbiJsonBlocked) {
       try {
         await BiliHttp.getWbiMixinKey(true);
       } catch (_ke) {
       }
     }
+    if (isStale !== undefined && isStale()) {
+      return { ok: false, items: [], statusCode: 0 };
+    }
 
     const legacyUrl: string = BILI_API_BASE + '/x/v2/dm/web/seg.so?type=1&oid=' +
       String(cid) + (aid > 0 ? ('&pid=' + String(Math.floor(aid))) : '') +
       '&segment_index=' + String(segmentIndex);
     const fallbackRes: HttpBytesResult = await BiliHttp.getBytes(legacyUrl);
+    if (isStale !== undefined && isStale()) {
+      return { ok: false, items: [], statusCode: 0 };
+    }
     lastStatus = fallbackRes.statusCode > 0 ? fallbackRes.statusCode : lastStatus;
     if (fallbackRes.statusCode === 304) {
+      BiliDanmakuApi.putCachedSegment(cacheKey, []);
       return { ok: true, items: [], statusCode: 304 };
     }
     if (fallbackRes.ok && fallbackRes.data !== null) {
       if (fallbackRes.data.byteLength === 0) {
+        BiliDanmakuApi.putCachedSegment(cacheKey, []);
         return { ok: true, items: [], statusCode: fallbackRes.statusCode };
       }
       if (!isLikelyJsonErrorPayload(fallbackRes.data)) {
-        const items: DanmakuItem[] = await BiliDanmakuApi.decodeSegmentBuffer(fallbackRes.data);
+        const items: DanmakuItem[] = await BiliDanmakuApi.decodeSegmentBuffer(fallbackRes.data, isStale);
+        if (isStale !== undefined && isStale()) {
+          return { ok: false, items: [], statusCode: 0 };
+        }
+        BiliDanmakuApi.putCachedSegment(cacheKey, items);
         return { ok: true, items: items, statusCode: fallbackRes.statusCode };
       }
     }
@@ -303,7 +571,7 @@ export class BiliDanmakuApi {
     return { ok: false, items: [], statusCode: lastStatus };
   }
 
-  /** 拉取指定分片（每片 6 分钟，segmentIndex 从 1 开始）并在 TaskPool 后台线程完成解码 */
+  /** 拉取指定分片（每片 6 分钟，segmentIndex 从 1 开始）并分片异步解码 */
   static async fetchSegment(cid: number, segmentIndex: number, aid: number = 0): Promise<DanmakuItem[]> {
     const res: DanmakuSegmentResult = await BiliDanmakuApi.fetchSegmentResult(cid, segmentIndex, aid);
     return res.items;

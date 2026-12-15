@@ -4,6 +4,41 @@ import { NetUtil } from '../net/NetUtil';
 import { AppSettings } from '../storage/PrefsStore';
 import { isFpsCompatibleForSmoothSwitch } from './DashMpdBuilder';
 
+export const AVPLAYER_MAX_INPLACE_RESETS: number = 4;
+export const AVPLAYER_MAX_POOL_REUSE_RESETS: number = 2;
+
+/**
+ * 判断底层 AVPlayer 是否应在下次切视频/重载时干净重建：
+ * - 原生 HiStreamer/AVPlayer 经过连续多次 in-place reset() 易累积解码器/流媒体管线缓冲与状态残留；
+ * - 达到阈值后直接从预热池 0ms 取出干净实例并异步释放旧实例，兼顾切视频速度与长时浏览不卡顿。
+ */
+export function shouldRebuildAvPlayerAfterResets(
+  reuseResetCount: number,
+  forceRebuild: boolean,
+  hadFatalError: boolean,
+  nativeState: string
+): boolean {
+  if (forceRebuild || hadFatalError || nativeState === 'error' || nativeState === 'released') {
+    return true;
+  }
+  return reuseResetCount >= AVPLAYER_MAX_INPLACE_RESETS;
+}
+
+/**
+ * 判断退页释放时是否允许将该 AVPlayer reset 后放回全局热池复用：
+ * - 已连续 reset 多次的实例禁止回池，改为彻底 release 并异步预热新实例，防原生内存跨会话残留。
+ */
+export function shouldRecycleAvPlayerToPool(
+  reuseResetCount: number,
+  hadFatalError: boolean,
+  poolOccupied: boolean
+): boolean {
+  if (hadFatalError || poolOccupied) {
+    return false;
+  }
+  return reuseResetCount <= AVPLAYER_MAX_POOL_REUSE_RESETS;
+}
+
 export interface VideoRenderBox {
   w: number;
   h: number;

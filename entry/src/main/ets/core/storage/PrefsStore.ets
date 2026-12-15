@@ -389,6 +389,7 @@ export interface AppSettings extends DockCustomSnapshot {
   haptics: boolean;
   likeHaptics: boolean;
   tripleHoldHaptics: boolean;
+  brightnessHaptics: boolean;
   appIcon: string; // '' (默认) | 'dark_bala' | 'tv_pink' | 'ico_<style>_<bg>'
 
   // 播放行为与窗口接续
@@ -442,6 +443,9 @@ export interface AppSettings extends DockCustomSnapshot {
   wifiQuality: number; // 127 | 126 | 125 | 120 | 116 | 112 | 80 | 64 | 32
   fullscreenQuality: number; // 0 跟随默认 | 127 | 126 | 125 | 120 | 116 | 112 | 80 | 64（竖屏/全屏独立默认画质）
   hdrPlayEnabled: boolean; // HDR 高动态范围播放（广色域 + 峰值提亮 + Wi-Fi 优先 HDR 真彩）
+  sdrFullColorMode: string; // 'off' | 'ai_hdr' | 'vpe_bt2020' | 'gl_vivid'（SDR 全彩视频增强，默认关闭）
+  sdrFullColorStory: boolean; // Story 竖屏连刷是否同步启用 SDR 全彩视频增强
+  sdrFullColorPip: boolean; // 应用内悬浮小窗是否同步启用 SDR 全彩视频增强
   cellularQuality: number; // 127 | 126 | 125 | 120 | 116 | 112 | 80 | 64 | 32 | 16
   storyQuality: number; // 0 跟随默认 | 120 | 116 | 112 | 80 | 64 | 32 | 16
   storyQualityMigratedV2: boolean; // 一次性将历史默认 480P(32) 迁移至跟随全局清晰度(0)
@@ -739,6 +743,7 @@ export function defaultAppSettings(): AppSettings {
     haptics: true,
     likeHaptics: true,
     tripleHoldHaptics: true,
+    brightnessHaptics: true,
     appIcon: '',
 
     bgPlay: true,
@@ -790,6 +795,9 @@ export function defaultAppSettings(): AppSettings {
     wifiQuality: 120,
     fullscreenQuality: 0,
     hdrPlayEnabled: true,
+    sdrFullColorMode: 'off',
+    sdrFullColorStory: true,
+    sdrFullColorPip: true,
     cellularQuality: 80,
     storyQuality: 0,
     storyQualityMigratedV2: true,
@@ -1390,6 +1398,7 @@ export class PrefsStore {
         out.haptics = mergeBool('haptics', def.haptics);
         out.likeHaptics = mergeBool('likeHaptics', def.likeHaptics);
         out.tripleHoldHaptics = mergeBool('tripleHoldHaptics', def.tripleHoldHaptics);
+        out.brightnessHaptics = mergeBool('brightnessHaptics', def.brightnessHaptics);
         out.appIcon = mergeStr('appIcon', def.appIcon);
 
         out.bgPlay = mergeBool('bgPlay', def.bgPlay);
@@ -1468,6 +1477,11 @@ export class PrefsStore {
         out.wifiQuality = mergeNum('wifiQuality', def.wifiQuality);
         out.fullscreenQuality = mergeNum('fullscreenQuality', def.fullscreenQuality);
         out.hdrPlayEnabled = mergeBool('hdrPlayEnabled', def.hdrPlayEnabled);
+        const rawSdrColor: string = mergeStr('sdrFullColorMode', def.sdrFullColorMode);
+        out.sdrFullColorMode = (rawSdrColor === 'ai_hdr' || rawSdrColor === 'vpe_bt2020' || rawSdrColor === 'gl_vivid')
+          ? rawSdrColor : 'off';
+        out.sdrFullColorStory = mergeBool('sdrFullColorStory', def.sdrFullColorStory);
+        out.sdrFullColorPip = mergeBool('sdrFullColorPip', def.sdrFullColorPip);
         out.defaultQuality = mergeNum('defaultQuality', out.wifiQuality);
         out.cellularQuality = mergeNum('cellularQuality', def.cellularQuality);
         out.storyQuality = mergeNum('storyQuality', def.storyQuality);
@@ -2242,6 +2256,7 @@ export class PrefsStore {
   /** 将全部影响全局 UI 的设置实时广播至 AppStorage，免重启秒生效 */
   static syncRuntimeAppStorage(cfg: AppSettings): void {
     Haptics.enabled = cfg.haptics;
+    AppStorage.setOrCreate(StorageKeys.BRIGHTNESS_HAPTICS, cfg.brightnessHaptics);
     DisplayScale.syncFromSettings(cfg.fontScale, cfg.uiScale);
     AppStorage.setOrCreate('fontScale', cfg.fontScale);
     AppStorage.setOrCreate('uiScale', cfg.uiScale);

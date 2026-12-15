@@ -16,11 +16,14 @@ import {
   computeVideoRenderBox,
   evaluatePrematureCompletedState,
   PlaybackTransport,
+  shouldRebuildAvPlayerAfterResets,
+  shouldRecycleAvPlayerToPool,
   VideoRenderBox
 } from './PlaybackTransport';
 import {
   decideForegroundReturn,
   ForegroundReturnDecision,
+  isSameMediaMetadata,
   resolveAvSessionSkipIntervalMs,
   SystemMediaBridge,
   SystemMediaHost
@@ -311,6 +314,7 @@ export class AvPlayerController implements SystemMediaHost {
   }
 
   private player: media.AVPlayer | null = null;
+  private reuseResetCount: number = 0;
   private pendingOldRelease: Promise<void> | null = null;
   private createPromise: Promise<void> | null = null;
   private pipCtrl: PiPWindow.PiPController | null = null;
@@ -407,6 +411,7 @@ export class AvPlayerController implements SystemMediaHost {
   private loadStartTs: number = 0;
   private startupWatchdogTimer: number = -1;
   private deferredSessionTimer: number = -1;
+  private metadataSyncTimer: number = -1;
 
   // 双层代数隔离：loadGen 隔离不同视频切换，attemptGen/sourceGen 隔离旧流异步回调与同次失败重复上报
   private loadGen: number = 0;
@@ -744,6 +749,21 @@ export class AvPlayerController implements SystemMediaHost {
     if (this.avSessionSpeedSyncTimer >= 0) {
       clearTimeout(this.avSessionSpeedSyncTimer);
       this.avSessionSpeedSyncTimer = -1;
+    }
+  }
+
+  private clearMetadataSyncTimer(): void {
+    if (this.metadataSyncTimer >= 0) {
+      clearTimeout(this.metadataSyncTimer);
+      this.metadataSyncTimer = -1;
+    }
+  }
+
+  private cancelActiveDashSession(): void {
+    const prevSid: number = this.activeDashSid;
+    this.activeDashSid = 0;
+    if (prevSid > 0) {
+      LocalMpdServer.shared().cancelSession(prevSid);
     }
   }
 
@@ -2061,6 +2081,7 @@ export class AvPlayerController implements SystemMediaHost {
     }
     this.clearUpgradeTimer();
     this.clearStartupWatchdog();
+    this.clearMetadataSyncTimer();
     this.resetBufferingTracking();
     this.pendingUpgradeTarget = null;
     this.pendingPromoteAutoPlay = false;
@@ -2110,6 +2131,7 @@ export class AvPlayerController implements SystemMediaHost {
         }
       }
     }
+    this.cancelActiveDashSession();
   }
 
   /**
@@ -2124,6 +2146,7 @@ export class AvPlayerController implements SystemMediaHost {
     }
     this.clearUpgradeTimer();
     this.clearStartupWatchdog();
+    this.clearMetadataSyncTimer();
     this.resetBufferingTracking();
     this.pendingUpgradeTarget = null;
     this.pendingPromoteAutoPlay = false;
@@ -2175,6 +2198,9 @@ export class AvPlayerController implements SystemMediaHost {
         } catch (_pe) {
         }
       }
+    }
+    if (stopping) {
+      this.cancelActiveDashSession();
     }
     if (wasOwner && SystemMediaBridge.getSharedSession() !== null && this.avSessionEnabled && !stopping) {
       void this.syncAvSessionState(false, this.getBestResumePosMs());
@@ -2252,7 +2278,9 @@ export class AvPlayerController implements SystemMediaHost {
     if (this.player !== null) {
       const oldAv: media.AVPlayer = this.player;
       const realState: string = this.getNativeState(oldAv);
-      let needRebuild: boolean = forceRebuild || this.hadFatalError || realState === 'error' || realState === 'released';
+      let needRebuild: boolean = shouldRebuildAvPlayerAfterResets(
+        this.reuseResetCount, forceRebuild, this.hadFatalError, realState
+      );
       if (!needRebuild && realState !== 'idle') {
         try {
           // 限时 1.2s 等待 reset()，防止原生 AVPlayer 卡死在异常态永久锁死 opChain
@@ -2292,12 +2320,17 @@ export class AvPlayerController implements SystemMediaHost {
         }
       }
       if (!needRebuild) {
+        if (realState !== 'idle') {
+          this.reuseResetCount += 1;
+        }
         this.currentState = 'idle';
         return oldAv;
       }
-      DiagLog.record('PLAYER', 'rebuild AVPlayer (state=' + realState + ' fatal=' + (this.hadFatalError ? '1' : '0') + ' force=' + (forceRebuild ? '1' : '0') + ')');
+      DiagLog.record('PLAYER', 'rebuild AVPlayer (state=' + realState + ' fatal=' + (this.hadFatalError ? '1' : '0') +
+        ' force=' + (forceRebuild ? '1' : '0') + ' resets=' + String(this.reuseResetCount) + ')');
       this.unbindEvents(oldAv);
       this.player = null;
+      this.reuseResetCount = 0;
       this.currentState = 'idle';
       // 异步释放旧实例并与新播放器创建/MPD 预加载并行执行，仅在绑定新 Surface 前有限等待（<=500ms）防生产者冲突
       const relTask: Promise<void> = oldAv.release().catch(() => {});
@@ -2321,9 +2354,11 @@ export class AvPlayerController implements SystemMediaHost {
       return null;
     }
     this.player = freshAv;
+    this.reuseResetCount = 0;
     this.currentState = 'idle';
     this.hadFatalError = false;
     this.bindEvents(freshAv);
+    AvPlayerController.warmPool();
     return freshAv;
   }
 
@@ -3706,15 +3741,30 @@ export class AvPlayerController implements SystemMediaHost {
   }
 
   setMetadata(title: string, author: string, cover: string, durationMs: number): void {
+    const cleanDur: number = Number.isFinite(durationMs) && durationMs > 0 ? Math.floor(durationMs) : 0;
+    if (isSameMediaMetadata(
+      this.currentTitle, this.currentAuthor, this.currentCover, this.currentDurationMs,
+      title, author, cover, cleanDur
+    )) {
+      return;
+    }
     this.currentTitle = title;
     this.currentAuthor = author;
     this.currentCover = cover;
-    this.currentDurationMs = Number.isFinite(durationMs) && durationMs > 0 ? Math.floor(durationMs) : 0;
+    this.currentDurationMs = cleanDur;
     this.metadataAssetId = 'balabala_' + String(++AvPlayerController.avSessionAssetSeq);
     this.metadataDirty = true;
-    // 若系统播控会话已由本控制器持有则即时刷新，否则延后至起播阶段统一激活并写入元数据
+    // 合并同次切视频期间连续触发的 3~4 次 setMetadata，避免在系统 AVSession 串行队列堆积过期封面下载
     if (SystemMediaBridge.getSharedSession() !== null && SystemMediaBridge.getSharedSessionOwner() === this && this.avSessionEnabled) {
-      void this.ensureAvSession();
+      this.clearMetadataSyncTimer();
+      const genSnap: number = this.loadGen;
+      this.metadataSyncTimer = setTimeout(() => {
+        this.metadataSyncTimer = -1;
+        if (!this.disposed && genSnap === this.loadGen && this.avSessionEnabled &&
+          SystemMediaBridge.getSharedSession() !== null && SystemMediaBridge.getSharedSessionOwner() === this) {
+          void this.ensureAvSession();
+        }
+      }, 350);
     }
   }
 
@@ -4087,6 +4137,7 @@ export class AvPlayerController implements SystemMediaHost {
         return;
       }
       try {
+        this.cancelActiveDashSession();
         this.currentDashMode = dashMode === 'proxy' ? 'proxy' : 'direct';
         const av: media.AVPlayer | null = await this.prepareIdlePlayer(forceRebuild);
         if (this.disposed || gen !== this.loadGen || attempt !== this.attemptGen || av === null) {
@@ -4190,6 +4241,7 @@ export class AvPlayerController implements SystemMediaHost {
         return;
       }
       try {
+        this.cancelActiveDashSession();
         this.currentDashMode = isLiveStream ? 'live' : 'mp4';
         this.activePrimaryVideoUrl = url;
         const av: media.AVPlayer | null = await this.prepareIdlePlayer(forceRebuild);
@@ -5387,7 +5439,10 @@ export class AvPlayerController implements SystemMediaHost {
     this.remoteCastActive = false;
     this.pipStateListener = null;
     this.clearPipFallbackPauseTimer();
+    this.clearMetadataSyncTimer();
+    this.detachCallbacks();
     this.silenceAndPauseNow(true);
+    this.cancelActiveDashSession();
     this.fallbackDirectUrl = '';
     this.fallbackDirectResolver = null;
     this.fallbackProxyBundle = null;
@@ -5424,11 +5479,13 @@ export class AvPlayerController implements SystemMediaHost {
     const recycleTask: Promise<void> = this.enqueueOp(async () => {
       if (this.player !== null) {
         const av: media.AVPlayer = this.player;
+        const resetsSnap: number = this.reuseResetCount;
         this.player = null;
+        this.reuseResetCount = 0;
         this.unbindEvents(av);
         let recycled: boolean = false;
-        // 仅在播放器从未出现致命异常且 reset 后确认为干净 idle 状态时才回收进热池，绝不污染下一次进页
-        if (!this.hadFatalError && AvPlayerController.pooledPlayer === null) {
+        // 仅在播放器从未出现致命异常、连续 reset 次数未超阈值且 reset 后确认为干净 idle 状态时才回收进热池
+        if (shouldRecycleAvPlayerToPool(resetsSnap, this.hadFatalError, AvPlayerController.pooledPlayer !== null)) {
           try {
             await av.reset();
             if (this.getNativeState(av) === 'idle') {
@@ -5449,6 +5506,9 @@ export class AvPlayerController implements SystemMediaHost {
         }
       }
       this.currentState = 'released';
+      if (AvPlayerController.activeOwner === null) {
+        LocalMpdServer.shared().releaseIdleResources();
+      }
     });
     await Promise.all([teardownSideTasks, recycleTask]);
   }

@@ -1,0 +1,457 @@
+import vrRender, { VrSessionHandle } from 'libvr_render.so';
+import { DiagLog } from '../../common/DiagLog';
+import { SafeArea } from '../../common/SafeArea';
+import { AvPlayerController } from './AvPlayerController';
+import {
+  ColorHdrKind,
+  ColorSurfaceKind,
+  formatSdrColorApplyToast,
+  formatSdrColorFallbackToast,
+  isVpeResolutionEligible,
+  normalizeSdrFullColorMode,
+  PureColorPlan,
+  pureColorPlanEqual,
+  resolvePureColorPlan,
+  resolveScopedSdrColorMode,
+  SDR_FULL_COLOR_AI_HDR,
+  SDR_FULL_COLOR_GL_VIVID,
+  SDR_FULL_COLOR_MODES,
+  SDR_FULL_COLOR_OFF,
+  SDR_FULL_COLOR_VPE_BT2020,
+  sdrFullColorShortLabel,
+  sdrFullColorStatusHint,
+  VPE_SDR2HDR_MAX_EDGE,
+  VPE_SDR2HDR_MIN_EDGE
+} from './VideoColorRules';
+
+export {
+  ColorHdrKind,
+  ColorSurfaceKind,
+  formatSdrColorApplyToast,
+  formatSdrColorFallbackToast,
+  isVpeResolutionEligible,
+  normalizeSdrFullColorMode,
+  PureColorPlan,
+  pureColorPlanEqual,
+  resolvePureColorPlan,
+  resolveScopedSdrColorMode,
+  SDR_FULL_COLOR_AI_HDR,
+  SDR_FULL_COLOR_GL_VIVID,
+  SDR_FULL_COLOR_MODES,
+  SDR_FULL_COLOR_OFF,
+  SDR_FULL_COLOR_VPE_BT2020,
+  sdrFullColorShortLabel,
+  sdrFullColorStatusHint,
+  VPE_SDR2HDR_MAX_EDGE,
+  VPE_SDR2HDR_MIN_EDGE
+};
+
+const NATIVE_COLOR_MODE_VPE: number = 1;
+const NATIVE_COLOR_MODE_GL: number = 2;
+
+export interface EffectiveColorPlan {
+  surfaceKind: ColorSurfaceKind;
+  hdrBrightness: number;
+  hdrType: HdrType;
+  wantWideGamut: boolean;
+  effectiveMode: string; // 'native_hdr' | 'ai_hdr' | 'vpe_bt2020' | 'gl_vivid' | 'off'
+}
+
+export function createDefaultColorPlan(): EffectiveColorPlan {
+  return {
+    surfaceKind: 'direct',
+    hdrBrightness: 0.0,
+    hdrType: HdrType.DEFAULT,
+    wantWideGamut: false,
+    effectiveMode: SDR_FULL_COLOR_OFF
+  };
+}
+
+export function colorPlanEqual(a: EffectiveColorPlan, b: EffectiveColorPlan): boolean {
+  return a.surfaceKind === b.surfaceKind &&
+    a.hdrBrightness === b.hdrBrightness &&
+    a.hdrType === b.hdrType &&
+    a.wantWideGamut === b.wantWideGamut &&
+    a.effectiveMode === b.effectiveMode;
+}
+
+export interface ColorStageSyncInput {
+  rawMode: string;
+  nativeHdrActive: boolean;
+  vrActive: boolean;
+  audioOnly: boolean;
+  videoW: number;
+  videoH: number;
+  directSurfaceId: string;
+  avCtrl: AvPlayerController | null;
+  teardownStandbyPipOnNonDirect?: boolean;
+}
+
+export interface ColorStageSyncOutcome {
+  plan: EffectiveColorPlan;
+  planChanged: boolean;
+  surfaceKindChanged: boolean;
+}
+
+let cachedVpeSupportChecked: boolean = false;
+let cachedVpeSupportResult: boolean = false;
+
+export function isVpeSdr2HdrHardwareSupported(): boolean {
+  if (cachedVpeSupportChecked) {
+    return cachedVpeSupportResult;
+  }
+  cachedVpeSupportChecked = true;
+  try {
+    cachedVpeSupportResult = vrRender.isVpeSdr2HdrSupported() === true;
+  } catch (err) {
+    cachedVpeSupportResult = false;
+    DiagLog.record('COLOR', 'probe VPE support err=' + String(err));
+  }
+  DiagLog.record('COLOR', 'probe VPE SDR2HDR supported=' + (cachedVpeSupportResult ? '1' : '0'));
+  return cachedVpeSupportResult;
+}
+
+export function resolveEffectiveColorPlan(
+  rawMode: string,
+  nativeHdrActive: boolean,
+  vrActive: boolean,
+  audioOnly: boolean,
+  videoW: number,
+  videoH: number,
+  vpeRuntimeFailed: boolean,
+  glRuntimeFailed: boolean
+): EffectiveColorPlan {
+  const normalized: string = normalizeSdrFullColorMode(rawMode);
+  const vpeSupported: boolean = normalized === SDR_FULL_COLOR_VPE_BT2020
+    ? isVpeSdr2HdrHardwareSupported()
+    : false;
+  const plan: PureColorPlan = resolvePureColorPlan({
+    rawMode: normalized,
+    nativeHdrActive: nativeHdrActive,
+    vrActive: vrActive,
+    audioOnly: audioOnly,
+    videoW: videoW,
+    videoH: videoH,
+    aiHdrSupported: SafeArea.isDisplayAiHdrSupported(),
+    vpeHardwareSupported: vpeSupported,
+    vpeRuntimeFailed: vpeRuntimeFailed,
+    glRuntimeFailed: glRuntimeFailed
+  });
+  return {
+    surfaceKind: plan.surfaceKind,
+    hdrBrightness: plan.hdrBrightness,
+    hdrType: plan.hdrKind === 'aihdr' ? HdrType.AIHDR : HdrType.DEFAULT,
+    wantWideGamut: plan.wantWideGamut,
+    effectiveMode: plan.effectiveMode
+  };
+}
+
+/**
+ * SDR 全彩视频原生增强桥接控制器（支持硬件 VPE BT.2020 HLG 与通用 GL 鲜艳着色器）：
+ * - 隔离独立 XComponent Display Surface，返回供 AVPlayer 渲染的中间 videoSurfaceId；
+ * - VPE 运行期间自动监听错误标志，触发运行时异常时立即回调上层无缝回退直连 Surface，杜绝黑屏。
+ */
+export class VideoColorController {
+  private sessionId: number = 0;
+  private activeKind: 'vpe' | 'gl' | '' = '';
+  private displaySurfaceId: string = '';
+  private videoSurfaceId: string = '';
+  private paused: boolean = false;
+  private errPollTimer: number = -1;
+  private errNotified: boolean = false;
+  private onRuntimeErrorCb: ((kind: 'vpe' | 'gl') => void) | null = null;
+
+  setOnRuntimeError(cb: ((kind: 'vpe' | 'gl') => void) | null): void {
+    this.onRuntimeErrorCb = cb;
+  }
+
+  isAttached(): boolean {
+    return this.sessionId > 0 && this.videoSurfaceId !== '';
+  }
+
+  getActiveKind(): 'vpe' | 'gl' | '' {
+    return this.activeKind;
+  }
+
+  getVideoSurfaceId(): string {
+    return this.videoSurfaceId;
+  }
+
+  getDisplaySurfaceId(): string {
+    return this.displaySurfaceId;
+  }
+
+  attachDisplaySurface(
+    displaySurfaceId: string,
+    widthPx: number,
+    heightPx: number,
+    kind: 'vpe' | 'gl'
+  ): string {
+    if (displaySurfaceId === '') {
+      return '';
+    }
+    if (this.sessionId > 0 && this.displaySurfaceId === displaySurfaceId &&
+      this.activeKind === kind && this.videoSurfaceId !== '') {
+      this.resize(widthPx, heightPx);
+      return this.videoSurfaceId;
+    }
+    this.detach();
+    const safeW: number = Math.max(64, Math.round(Number.isFinite(widthPx) ? widthPx : 1080));
+    const safeH: number = Math.max(64, Math.round(Number.isFinite(heightPx) ? heightPx : 608));
+    const nativeMode: number = kind === 'vpe' ? NATIVE_COLOR_MODE_VPE : NATIVE_COLOR_MODE_GL;
+    try {
+      const handle: VrSessionHandle = vrRender.createColorSession(displaySurfaceId, safeW, safeH, nativeMode);
+      if (handle.sessionId > 0 && handle.videoSurfaceId !== '') {
+        this.sessionId = handle.sessionId;
+        this.activeKind = kind;
+        this.displaySurfaceId = displaySurfaceId;
+        this.videoSurfaceId = handle.videoSurfaceId;
+        this.paused = false;
+        this.errNotified = false;
+        this.startErrorWatch();
+        DiagLog.record('COLOR', 'attach ok kind=' + kind + ' sid=' + String(this.sessionId) +
+          ' size=' + String(safeW) + 'x' + String(safeH));
+        return this.videoSurfaceId;
+      }
+      DiagLog.record('COLOR', 'attach failed empty handle kind=' + kind);
+    } catch (err) {
+      DiagLog.record('COLOR', 'attach exception kind=' + kind + ' err=' + String(err));
+    }
+    return '';
+  }
+
+  resize(widthPx: number, heightPx: number): void {
+    if (this.sessionId <= 0) {
+      return;
+    }
+    const safeW: number = Math.max(64, Math.round(Number.isFinite(widthPx) ? widthPx : 0));
+    const safeH: number = Math.max(64, Math.round(Number.isFinite(heightPx) ? heightPx : 0));
+    if (safeW < 64 || safeH < 64) {
+      return;
+    }
+    try {
+      vrRender.resizeColorSession(this.sessionId, safeW, safeH);
+    } catch (_e) {
+    }
+  }
+
+  setPaused(paused: boolean): void {
+    this.paused = paused;
+    if (this.sessionId > 0) {
+      try {
+        vrRender.setColorPaused(this.sessionId, paused);
+      } catch (_e) {
+      }
+    }
+  }
+
+  detach(): void {
+    this.stopErrorWatch();
+    const sid: number = this.sessionId;
+    const oldKind: string = this.activeKind;
+    this.sessionId = 0;
+    this.activeKind = '';
+    this.displaySurfaceId = '';
+    this.videoSurfaceId = '';
+    this.errNotified = false;
+    if (sid > 0) {
+      try {
+        vrRender.destroyColorSession(sid);
+        DiagLog.record('COLOR', 'detach ok kind=' + oldKind + ' sid=' + String(sid));
+      } catch (err) {
+        DiagLog.record('COLOR', 'detach err=' + String(err));
+      }
+    }
+  }
+
+  private startErrorWatch(): void {
+    this.stopErrorWatch();
+    const sid: number = this.sessionId;
+    const kind: 'vpe' | 'gl' | '' = this.activeKind;
+    if (sid <= 0 || kind === '') {
+      return;
+    }
+    this.errPollTimer = setInterval(() => {
+      if (this.sessionId !== sid || this.errNotified) {
+        this.stopErrorWatch();
+        return;
+      }
+      try {
+        if (vrRender.hasColorSessionError(sid)) {
+          this.errNotified = true;
+          this.stopErrorWatch();
+          DiagLog.record('COLOR', 'runtime error detected kind=' + kind + ' sid=' + String(sid));
+          if (this.onRuntimeErrorCb !== null) {
+            this.onRuntimeErrorCb(kind);
+          }
+        }
+      } catch (_e) {
+      }
+    }, 500);
+  }
+
+  private stopErrorWatch(): void {
+    if (this.errPollTimer >= 0) {
+      clearInterval(this.errPollTimer);
+      this.errPollTimer = -1;
+    }
+  }
+}
+
+/**
+ * 跨播放端统一全彩舞台宿主（点播 PlayerPage / 直播 LivePlayerPage / 悬浮小窗 InAppPip 共用）：
+ * - 收口单舞台的全部非 UI 色彩管线状态（Surface ID、失败回退标志、上次偏好值、detach 与 PiP 解除）；
+ * - 宿主仅需持有 1 个 @State EffectiveColorPlan + 1 个 VideoColorStageHost，杜绝多处复制样板与大文件膨胀。
+ */
+export class VideoColorStageHost {
+  readonly ctrl: VideoColorController = new VideoColorController();
+  private plan: EffectiveColorPlan = createDefaultColorPlan();
+  private videoSurfaceId: string = '';
+  private displaySurfaceId: string = '';
+  private vpeFailed: boolean = false;
+  private glFailed: boolean = false;
+  private lastPrefMode: string = SDR_FULL_COLOR_OFF;
+
+  constructor(initialPrefMode: string = SDR_FULL_COLOR_OFF) {
+    this.lastPrefMode = normalizeSdrFullColorMode(initialPrefMode);
+  }
+
+  setOnRuntimeError(cb: ((kind: 'vpe' | 'gl') => void) | null): void {
+    this.ctrl.setOnRuntimeError(cb);
+  }
+
+  getPlan(): EffectiveColorPlan {
+    return this.plan;
+  }
+
+  isDirect(): boolean {
+    return this.plan.surfaceKind === 'direct';
+  }
+
+  wantWideGamut(): boolean {
+    return this.plan.wantWideGamut;
+  }
+
+  resetFailures(): void {
+    this.vpeFailed = false;
+    this.glFailed = false;
+  }
+
+  resetVpeFailure(): void {
+    this.vpeFailed = false;
+  }
+
+  resetFailuresIfPrefChanged(rawMode: string): void {
+    const norm: string = normalizeSdrFullColorMode(rawMode);
+    if (norm !== this.lastPrefMode) {
+      this.vpeFailed = false;
+      this.glFailed = false;
+    }
+  }
+
+  markFailed(kind: 'vpe' | 'gl'): void {
+    if (kind === 'vpe') {
+      this.vpeFailed = true;
+    } else {
+      this.glFailed = true;
+    }
+  }
+
+  syncPlan(input: ColorStageSyncInput): ColorStageSyncOutcome {
+    const selMode: string = normalizeSdrFullColorMode(input.rawMode);
+    this.lastPrefMode = selMode;
+    const nextPlan: EffectiveColorPlan = resolveEffectiveColorPlan(
+      selMode,
+      input.nativeHdrActive,
+      input.vrActive,
+      input.audioOnly,
+      input.videoW,
+      input.videoH,
+      this.vpeFailed,
+      this.glFailed
+    );
+    const prevPlan: EffectiveColorPlan = this.plan;
+    const surfaceKindChanged: boolean = nextPlan.surfaceKind !== prevPlan.surfaceKind;
+    if (surfaceKindChanged) {
+      if (prevPlan.surfaceKind !== 'direct') {
+        const oldSid: string = this.videoSurfaceId;
+        this.ctrl.detach();
+        this.videoSurfaceId = '';
+        this.displaySurfaceId = '';
+        if (oldSid !== '' && input.avCtrl !== null) {
+          input.avCtrl.markSurfaceDetached(oldSid);
+        }
+      } else if (input.directSurfaceId !== '' && input.avCtrl !== null) {
+        input.avCtrl.markSurfaceDetached(input.directSurfaceId);
+      }
+      if (nextPlan.surfaceKind !== 'direct' && input.teardownStandbyPipOnNonDirect === true && input.avCtrl !== null) {
+        void input.avCtrl.teardownStandbyPiP();
+      }
+    }
+    this.plan = nextPlan;
+    return {
+      plan: nextPlan,
+      planChanged: !colorPlanEqual(prevPlan, nextPlan),
+      surfaceKindChanged: surfaceKindChanged
+    };
+  }
+
+  onVideoSurfaceReady(videoSid: string, displaySid: string = ''): void {
+    this.videoSurfaceId = videoSid;
+    this.displaySurfaceId = displaySid;
+  }
+
+  onVideoSurfaceDestroyed(videoSid: string, avCtrl: AvPlayerController | null): void {
+    if (this.videoSurfaceId === videoSid) {
+      this.videoSurfaceId = '';
+      this.displaySurfaceId = '';
+    }
+    if (avCtrl !== null && videoSid !== '') {
+      avCtrl.markSurfaceDetached(videoSid);
+    }
+  }
+
+  effectiveSurfaceId(directSurfaceId: string): string {
+    return this.plan.surfaceKind !== 'direct' ? this.videoSurfaceId : directSurfaceId;
+  }
+
+  snapDisplaySurfaceId(directSurfaceId: string): string {
+    if (this.plan.surfaceKind !== 'direct' && this.displaySurfaceId !== '') {
+      return this.displaySurfaceId;
+    }
+    return directSurfaceId;
+  }
+
+  setPausedIfActive(paused: boolean): void {
+    if (this.plan.surfaceKind !== 'direct') {
+      this.ctrl.setPaused(paused);
+    }
+  }
+
+  detach(resetState: boolean = false): EffectiveColorPlan {
+    this.ctrl.detach();
+    this.videoSurfaceId = '';
+    this.displaySurfaceId = '';
+    if (resetState) {
+      this.plan = createDefaultColorPlan();
+      this.vpeFailed = false;
+      this.glFailed = false;
+    }
+    return this.plan;
+  }
+
+  /** 无缝移交活跃 AvPlayerController（如进出应用内小窗）前先释放本宿主色彩会话并解除旧输入 Surface 绑定 */
+  detachForHandoff(ctrl: AvPlayerController | null): EffectiveColorPlan {
+    const oldColorSid: string = this.plan.surfaceKind !== 'direct' ? this.videoSurfaceId : '';
+    const nextPlan: EffectiveColorPlan = this.detach(true);
+    if (ctrl !== null && oldColorSid !== '') {
+      ctrl.markSurfaceDetached(oldColorSid);
+    }
+    return nextPlan;
+  }
+
+  dispose(): void {
+    this.ctrl.setOnRuntimeError(null);
+    this.detach(true);
+  }
+}

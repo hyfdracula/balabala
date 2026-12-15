@@ -90,6 +90,33 @@ export interface PlayerHistoryEntry {
   relatedSnapshot: VideoCardItem[];
 }
 
+export const MAX_HEAVY_VIDEO_HISTORY_SNAPSHOTS: number = 6;
+
+/**
+ * 裁剪页内视频浏览返回栈深层条目的重型详情与相关推荐快照，仅保留栈顶最近 N 条以兼顾瞬时返回与有界旧生代内存：
+ * - 较早的历史条目仍完整保留 bvid/aid/cid/标题/封面/播放进度等轻量字段，退回深层历史时按需重拉即可。
+ */
+export function pruneVideoHistorySnapshots(
+  stack: PlayerHistoryEntry[],
+  keepHeavyCount: number = MAX_HEAVY_VIDEO_HISTORY_SNAPSHOTS
+): number {
+  const safeKeep: number = Math.max(0, Math.floor(keepHeavyCount));
+  const pruneUntil: number = stack.length - safeKeep;
+  if (pruneUntil <= 0) {
+    return 0;
+  }
+  let pruned: number = 0;
+  for (let i = 0; i < pruneUntil; i++) {
+    const entry: PlayerHistoryEntry = stack[i];
+    if (entry.detailSnapshot !== null || entry.relatedSnapshot.length > 0) {
+      entry.detailSnapshot = null;
+      entry.relatedSnapshot = [];
+      pruned += 1;
+    }
+  }
+  return pruned;
+}
+
 export function buildPlayerPanelTabs(cfg: AppSettings, isBangumi: boolean = false): SegmentOption[] {
   const out: SegmentOption[] = [{ id: 'intro', label: '简介' }];
   const hideComments: boolean = isBangumi ? cfg.hideBangumiComments : cfg.hideVideoComments;

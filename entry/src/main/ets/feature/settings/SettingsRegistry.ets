@@ -83,7 +83,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
     items: [
       { id: 'play_settings', title: '播放设置', subtitle: '后台播放、自动播放、控件位置、大屏分栏比例、Story 连刷、小窗播控、画质与线路' },
       { id: 'danmaku', title: '弹幕与字幕', subtitle: '弹幕外观、高能进度条、Pakku、屏蔽词与双语字幕' },
-      { id: 'gesture', title: '手势操控', subtitle: '9 套预设、双击/滑动/长按倍速、双指缩放、Story 双指长按沉浸与智感握姿' },
+      { id: 'gesture', title: '手势操控', subtitle: '9 套预设、双击/滑动/亮度震感/长按倍速、双指缩放、Story 双指长按沉浸与智感握姿' },
       { id: 'sponsor', title: '空降助手', subtitle: '9 大类别跳过策略、自主提交与服务器状态' }
     ]
   },
@@ -228,9 +228,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_haptics',
-    title: '触感反馈（震动反馈 / 点赞震动 / 三连长按震动）',
+    title: '触感反馈（震动反馈 / 点赞震动 / 三连长按震动 / 亮度调节震感）',
     subtitle: '外观与显示 → 外观设置 → 触感反馈',
-    keywords: '震动 触感 反馈 线性马达 点赞震动 三连 长按震动 马达',
+    keywords: '震动 震感 触感 反馈 线性马达 点赞震动 三连 长按震动 亮度 亮度调节 亮度震动 亮度震感 马达',
     group: '外观与显示',
     route: 'settings_appearance',
     anchorId: 'haptics',
@@ -396,9 +396,20 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_player_quality',
-    title: '画质、音质、HDR Vivid、编码格式与预缓冲',
+    title: '画质、音质、HDR Vivid、SDR 全彩视频增强、编码格式与预缓冲',
     subtitle: '播放与手势 → 播放设置 → 画质',
-    keywords: '画质 分辨率 清晰度 8K 4K 1080P 720P HDR hdr HDR Vivid vivid 菁彩 菁彩影像 HDR10 HLG 真彩 杜比视界 广色域 首帧预热 极速首帧 音质 192K 直播画质 编码 解码 自动编码 H.265 H.264 4K卡顿 HEVC AV1 AVC H264 缓冲 预缓冲 免登录1080P 卡顿 降清晰度 流畅优先',
+    keywords: '画质 分辨率 清晰度 8K 4K 1080P 720P HDR hdr HDR Vivid vivid 菁彩 菁彩影像 HDR10 HLG 真彩 杜比视界 广色域 全彩 全彩视频 Mate90 SDR AI-HDR AIHDR VPE BT2020 BT.2020 GL 鲜艳 首帧预热 极速首帧 音质 192K 直播画质 编码 解码 自动编码 H.265 H.264 4K卡顿 HEVC AV1 AVC H264 缓冲 预缓冲 免登录1080P 卡顿 降清晰度 流畅优先',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'quality',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
+    id: 'sr_sdr_full_color',
+    title: 'SDR 全彩视频增强（系统 AI-HDR / VPE BT.2020 / GL 全彩模拟）',
+    subtitle: '播放与手势 → 播放设置 → 画质',
+    keywords: '全彩 全彩视频 Mate 90 Mate90 SDR AI-HDR AIHDR VPE BT2020 BT.2020 HLG GL 鲜艳 色彩增强 广色域 Story 小窗',
     group: '播放与手势',
     route: 'settings_player',
     anchorId: 'quality',
@@ -464,13 +475,24 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_gesture',
-    title: '手势操控（9 套预设 / 双击静默暂停 / 三区双击 / 滑动亮度音量 / 长按调速 / 双指缩放 / 智感握姿）',
+    title: '手势操控（9 套预设 / 双击静默暂停 / 三区双击 / 滑动亮度音量与震感 / 长按调速 / 双指缩放 / 智感握姿）',
     subtitle: '播放与手势 → 手势操控',
-    keywords: '手势 预设 PiliPlus PiliNara BiliPai BiliYou YouTube 单手 3x 双击 双击暂停 静默暂停 双击静默暂停 直接暂停 纯净暂停 双击暂停不呼出控制栏 不呼出 不呼出控制栏 不呼出边栏 不呼出侧边栏 边栏 侧边栏 控制栏 锁屏钮 不出播放条 中央暂停 中央暂停键 中央暂停按钮 中央播放按钮 累加 快进 快退 秒数 亮度 音量 中区 全屏 上滑取消 长按 倍速 锁定 调速 双指 缩放 智感握姿 握感',
+    keywords: '手势 预设 PiliPlus PiliNara BiliPai BiliYou YouTube 单手 3x 双击 双击暂停 静默暂停 双击静默暂停 直接暂停 纯净暂停 双击暂停不呼出控制栏 不呼出 不呼出控制栏 不呼出边栏 不呼出侧边栏 边栏 侧边栏 控制栏 锁屏钮 不出播放条 中央暂停 中央暂停键 中央暂停按钮 中央播放按钮 累加 快进 快退 秒数 亮度 亮度震动 亮度震感 亮度调节震感 震感 震动 触感 音量 中区 全屏 上滑取消 长按 倍速 锁定 调速 双指 缩放 智感握姿 握感',
     group: '播放与手势',
     route: 'settings_gesture',
     anchorId: 'preset',
     basic: false,
+    simpleId: 'gesture'
+  },
+  {
+    id: 'sr_brightness_haptics',
+    title: '亮度调节震感反馈（滑动调节屏幕亮度刻度触感）',
+    subtitle: '播放与手势 → 手势操控 → 滑动与点击',
+    keywords: '亮度 亮度调节 亮度震动 亮度震感 亮度反馈 震感 震动 触感 反馈 刻度 线性马达 竖向滑动 手势 播放页 直播',
+    group: '播放与手势',
+    route: 'settings_gesture',
+    anchorId: 'slide',
+    basic: true,
     simpleId: 'gesture'
   },
   {

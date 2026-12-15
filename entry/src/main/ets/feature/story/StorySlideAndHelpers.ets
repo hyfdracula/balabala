@@ -9,6 +9,8 @@ import { BiliHttp } from '../../core/net/BiliHttp';
 import { avToBv } from '../../core/net/Md5';
 import { NetUtil } from '../../core/net/NetUtil';
 import { AvPlayerController } from '../../core/player/AvPlayerController';
+import { ColorSurfaceView } from '../../core/player/ColorSurfaceView';
+import { ColorSurfaceKind, VideoColorController } from '../../core/player/VideoColorController';
 import { VrController } from '../../core/player/VrController';
 import { VrSurfaceView } from '../../core/player/VrSurfaceView';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
@@ -92,6 +94,11 @@ export interface StoryPlayerSlot {
   vrUserDisabled: boolean;
   vrVideoSurfaceId: string;
   vrCtrl: VrController | null;
+  colorSurfaceKind: ColorSurfaceKind;
+  colorVideoSurfaceId: string;
+  colorCtrl: VideoColorController | null;
+  colorVpeFailed: boolean;
+  colorGlFailed: boolean;
 }
 
 /** LazyForEach 专用数据源：增量 append 仅发 onDataAdd，绝不打断正在播放的当前滑块 XComponent */
@@ -151,20 +158,29 @@ export struct StorySlideSurface {
   @Prop renderW: number = 390;
   @Prop renderH: number = 844;
   @Prop hdrActive: boolean = false;
+  @Prop hdrBrightnessVal: number = 0.0;
+  @Prop hdrTypeVal: HdrType = HdrType.DEFAULT;
+  @Prop colorSurfaceKind: ColorSurfaceKind = 'direct';
   @Prop vrActive: boolean = false;
   onSurfaceLoaded: (idx: number, itemId: string, surfaceId: string) => void = () => {};
   onNormalSurfaceDetached: (itemId: string, surfaceId: string) => void = () => {};
+  onColorSurfaceLoaded: (idx: number, itemId: string, videoSurfaceId: string, kind: 'vpe' | 'gl', colorCtrl: VideoColorController) => void = () => {};
+  onColorSurfaceDetached: (itemId: string, videoSurfaceId: string) => void = () => {};
+  onColorInitFailed: (itemId: string, kind: 'vpe' | 'gl') => void = () => {};
   onVrSurfaceLoaded: (idx: number, itemId: string, videoSurfaceId: string, vrCtrl: VrController) => void = () => {};
   onVrSurfaceDetached: (itemId: string, videoSurfaceId: string) => void = () => {};
   onVrInitFailed: (itemId: string) => void = () => {};
   onSlideDisappeared: (itemId: string) => void = () => {};
   private xCtrl: XComponentController = new XComponentController();
   private slideVrCtrl: VrController = new VrController();
+  private slideColorCtrl: VideoColorController = new VideoColorController();
   private lastNormalSid: string = '';
   private disappearedNotified: boolean = false;
 
   aboutToDisappear(): void {
     this.slideVrCtrl.detach();
+    this.slideColorCtrl.setOnRuntimeError(null);
+    this.slideColorCtrl.detach();
     if (!this.disappearedNotified) {
       this.disappearedNotified = true;
       this.onSlideDisappeared(this.itemId);
@@ -190,6 +206,28 @@ export struct StorySlideSurface {
       })
         .width('100%')
         .height('100%')
+    } else if (this.colorSurfaceKind === 'vpe') {
+      ColorSurfaceView({
+        surfaceKey: 'story_vpe_' + this.itemId, colorCtrl: this.slideColorCtrl, surfaceKind: 'vpe',
+        hdrBrightnessVal: this.hdrBrightnessVal, hdrTypeVal: this.hdrTypeVal,
+        onVideoSurfaceReady: (vSid: string, _dSid: string, kind: 'vpe' | 'gl') => {
+          this.disappearedNotified = false;
+          this.onColorSurfaceLoaded(this.slideIndex, this.itemId, vSid, kind, this.slideColorCtrl);
+        },
+        onVideoSurfaceDestroyed: (vSid: string) => { this.onColorSurfaceDetached(this.itemId, vSid); },
+        onColorInitFailed: (kind: 'vpe' | 'gl') => { this.onColorInitFailed(this.itemId, kind); }
+      }).width(this.renderW).height(this.renderH)
+    } else if (this.colorSurfaceKind === 'gl') {
+      ColorSurfaceView({
+        surfaceKey: 'story_gl_' + this.itemId, colorCtrl: this.slideColorCtrl, surfaceKind: 'gl',
+        hdrBrightnessVal: this.hdrBrightnessVal, hdrTypeVal: this.hdrTypeVal,
+        onVideoSurfaceReady: (vSid: string, _dSid: string, kind: 'vpe' | 'gl') => {
+          this.disappearedNotified = false;
+          this.onColorSurfaceLoaded(this.slideIndex, this.itemId, vSid, kind, this.slideColorCtrl);
+        },
+        onVideoSurfaceDestroyed: (vSid: string) => { this.onColorSurfaceDetached(this.itemId, vSid); },
+        onColorInitFailed: (kind: 'vpe' | 'gl') => { this.onColorInitFailed(this.itemId, kind); }
+      }).width(this.renderW).height(this.renderH)
     } else {
       XComponent({
         id: 'story_xc_' + this.itemId,
@@ -198,7 +236,7 @@ export struct StorySlideSurface {
       })
         .width(this.renderW)
         .height(this.renderH)
-        .hdrBrightness(this.hdrActive ? 1.0 : 0.0)
+        .hdrBrightness(this.hdrBrightnessVal, this.hdrTypeVal)
         .onLoad(() => {
           this.disappearedNotified = false;
           const sid: string = this.xCtrl.getXComponentSurfaceId();
@@ -265,7 +303,13 @@ export function storyResolveItemBvid(item: VideoCardItem): string {
 }
 
 export function storyEffectiveSlotSurfaceId(slot: StoryPlayerSlot): string {
-  return (slot.vrActive && slot.vrVideoSurfaceId !== '') ? slot.vrVideoSurfaceId : slot.surfaceId;
+  if (slot.vrActive && slot.vrVideoSurfaceId !== '') {
+    return slot.vrVideoSurfaceId;
+  }
+  if (slot.colorSurfaceKind !== 'direct' && slot.colorVideoSurfaceId !== '') {
+    return slot.colorVideoSurfaceId;
+  }
+  return slot.surfaceId;
 }
 
 export function storyMarkItemSeen(item: VideoCardItem | null): void {

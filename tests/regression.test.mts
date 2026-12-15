@@ -119,6 +119,7 @@ import {
   applyOptimisticCommentLike,
   computeReverseSubReplyPagePlan,
   decrementSubReplyCount,
+  deduplicateRowKeys,
   formatSubReplyContent,
   hasOwnerReplied,
   isCommentByOwner,
@@ -174,18 +175,52 @@ import {
 import { classifyPrefsFieldDomain, computeChangedPrefsDomains } from '../entry/src/main/ets/core/storage/PrefsDomains.ets';
 import { defaultAppSettings } from '../entry/src/main/ets/core/storage/PrefsStore.ets';
 import {
+  AVPLAYER_MAX_INPLACE_RESETS,
+  AVPLAYER_MAX_POOL_REUSE_RESETS,
   evaluatePrematureCompletedState,
-  PlaybackTransport
+  PlaybackTransport,
+  shouldRebuildAvPlayerAfterResets,
+  shouldRecycleAvPlayerToPool
 } from '../entry/src/main/ets/core/player/PlaybackTransport.ets';
 import {
   computeAvSessionCommandMask,
   decideAvSessionInitType,
   decideBgTask9800005Recovery,
   decideForegroundReturn,
+  isSameMediaMetadata,
+  resolveAvSessionCoverUrl,
   resolveAvSessionSkipIntervalMs,
   shouldDowngradeSessionToAudio,
   shouldRebuildSessionForCast
 } from '../entry/src/main/ets/core/player/SystemMediaBridge.ets';
+import { decodeDanmakuSegmentChunked } from '../entry/src/main/ets/core/danmaku/DanmakuProto.ets';
+import {
+  formatSdrColorApplyToast,
+  formatSdrColorFallbackToast,
+  isVpeResolutionEligible,
+  normalizeSdrFullColorMode,
+  pureColorPlanEqual,
+  resolvePureColorPlan,
+  resolveScopedSdrColorMode,
+  SDR_FULL_COLOR_AI_HDR,
+  SDR_FULL_COLOR_GL_VIVID,
+  SDR_FULL_COLOR_OFF,
+  SDR_FULL_COLOR_VPE_BT2020,
+  sdrFullColorShortLabel,
+  sdrFullColorStatusHint
+} from '../entry/src/main/ets/core/player/VideoColorRules.ets';
+import {
+  looksLikeAiSummaryJson,
+  normalizeAiSummaryItem,
+  parseAiSummaryPayload,
+  repairMalformedJson,
+  unescapeLooseJsonStr
+} from '../entry/src/main/ets/core/api/AiSummaryParser.ets';
+import {
+  extractMessageContentAndReasoning,
+  parseSummaryResponseBody,
+  splitInlineThinkTags
+} from '../entry/src/main/ets/core/api/AiClientApi.ets';
 import { isDolbyVisionCodec, isDolbyVisionQuality, isDolbyVisionTrack, isHdrCodec, isHdrQuality, isHdrTrack, BiliVideoApi, BiliCommentApi, canViewSubDialog, resolveCommentDialogId } from '../entry/src/main/ets/core/api/BiliVideoApi.ets';
 import { asNum, asObj, asStr, parseDashTrack, signBiliAppParams } from '../entry/src/main/ets/core/api/BiliApiJson.ets';
 import { BiliUserApi, BiliDynamicApi, BiliMessageApi, BiliFavoriteApi, BiliUpSpaceApi } from '../entry/src/main/ets/core/api/BiliUserApi.ets';
@@ -233,8 +268,15 @@ import {
 } from '../entry/src/main/ets/core/net/WebDavPathHelper.ets';
 import { AvPlayerController, computeVideoRenderBox } from '../entry/src/main/ets/core/player/AvPlayerController.ets';
 import { defaultHomeFilterConfig, PrefsStore } from '../entry/src/main/ets/core/storage/PrefsStore.ets';
-import { buildPlayerPanelTabs, formatVideoScale } from '../entry/src/main/ets/feature/player/PlayerModels.ets';
 import {
+  buildPlayerPanelTabs,
+  formatVideoScale,
+  MAX_HEAVY_VIDEO_HISTORY_SNAPSHOTS,
+  PlayerHistoryEntry,
+  pruneVideoHistorySnapshots
+} from '../entry/src/main/ets/feature/player/PlayerModels.ets';
+import {
+  BrightnessHapticTracker,
   PlayerGestureHudModel,
   playerClassifyPanIntent,
   playerComputeBrightnessStep,
@@ -242,7 +284,9 @@ import {
   playerComputeLongPressVerticalArm,
   playerComputeZoomHudMetrics,
   playerEdgeMarginVp,
+  playerEvalBrightnessHaptic,
   playerIsInEdgeDeadzone,
+  playerResolveBrightnessHapticStep,
   playerResolveLongPressEndOutcome
 } from '../entry/src/main/ets/feature/player/PlayerGestureEngine.ets';
 import { playerComputeFlyerTransform, playerComputeSlideSeekDeltaMs } from '../entry/src/main/ets/feature/player/PlayerPureHelpers.ets';
@@ -5499,5 +5543,655 @@ describe('Suite 39: Mine Top Shortcuts Customization, Balanced Multi-Device Grid
     // Cross-ticket (#399 x #415): FavoritesPage & FavDetailPage emit mineAssetsTick while preserving #399 readOnly & collected tab
     assert.equal(favPageSrc.includes("'mineAssetsTick'") && favPageSrc.includes("'fav_collected_list'"), true);
     assert.equal(favDetailSrc.includes("'mineAssetsTick'") && favDetailSrc.includes('this.param.readOnly === true'), true);
+  });
+});
+
+// ============================================================================
+// Suite 40: SDR Full-Color Video Enhancement Rules, Unified Stage Host & Multi-Surface Wiring (#340)
+// ============================================================================
+describe('Suite 40: SDR Full-Color Video Enhancement Rules, Unified Stage Host & Multi-Surface Wiring (#340)', () => {
+  it('normalizes modes, enforces VPE 300..3000 edge bounds, formats apply/fallback toasts, and preserves off default', () => {
+    assert.equal(normalizeSdrFullColorMode(''), SDR_FULL_COLOR_OFF);
+    assert.equal(normalizeSdrFullColorMode('unknown'), SDR_FULL_COLOR_OFF);
+    assert.equal(normalizeSdrFullColorMode('ai_hdr'), SDR_FULL_COLOR_AI_HDR);
+    assert.equal(normalizeSdrFullColorMode('vpe_bt2020'), SDR_FULL_COLOR_VPE_BT2020);
+    assert.equal(normalizeSdrFullColorMode('gl_vivid'), SDR_FULL_COLOR_GL_VIVID);
+
+    assert.equal(sdrFullColorShortLabel('off'), '关闭');
+    assert.equal(sdrFullColorShortLabel('ai_hdr'), '系统 AI-HDR');
+    assert.equal(sdrFullColorShortLabel('vpe_bt2020'), 'VPE BT.2020');
+    assert.equal(sdrFullColorShortLabel('gl_vivid'), 'GL 全彩模拟');
+
+    assert.equal(resolveScopedSdrColorMode('gl_vivid', false), SDR_FULL_COLOR_OFF);
+    assert.equal(resolveScopedSdrColorMode('gl_vivid', true), SDR_FULL_COLOR_GL_VIVID);
+
+    assert.equal(isVpeResolutionEligible(0, 0), true);
+    assert.equal(isVpeResolutionEligible(1920, 1080), true);
+    assert.equal(isVpeResolutionEligible(3000, 3000), true);
+    assert.equal(isVpeResolutionEligible(300, 300), true);
+    assert.equal(isVpeResolutionEligible(3840, 2160), false);
+    assert.equal(isVpeResolutionEligible(299, 1080), false);
+
+    assert.equal(formatSdrColorApplyToast('off', 'off', false), '已关闭全彩视频增强');
+    assert.equal(formatSdrColorApplyToast('vpe_bt2020', 'native_hdr', true), '已保存设置（当前为原生 HDR，保持原生画质）');
+    assert.equal(formatSdrColorApplyToast('vpe_bt2020', 'ai_hdr', false), '当前视频/设备不支持所选管线，已自动回退：系统 AI-HDR');
+    assert.equal(formatSdrColorApplyToast('gl_vivid', 'gl_vivid', false), '已开启全彩增强：GL 全彩模拟');
+    assert.equal(formatSdrColorFallbackToast('vpe', 'ai_hdr'), '硬件 VPE 升转不可用，已回退系统 AI-HDR');
+    assert.equal(formatSdrColorFallbackToast('vpe', 'off'), '硬件 VPE 升转不可用，已回退原生画面');
+    assert.equal(formatSdrColorFallbackToast('gl', 'off'), 'GL 全彩增强不可用，已回退原生画面');
+  });
+
+  it('resolves AI-HDR, VPE BT.2020 (with 4K/hw/runtime fallback), GL Vivid, native HDR priority & VR/audio isolation', () => {
+    const base = {
+      rawMode: SDR_FULL_COLOR_OFF,
+      nativeHdrActive: false,
+      vrActive: false,
+      audioOnly: false,
+      videoW: 1920,
+      videoH: 1080,
+      aiHdrSupported: true,
+      vpeHardwareSupported: true,
+      vpeRuntimeFailed: false,
+      glRuntimeFailed: false
+    };
+
+    const offPlan = resolvePureColorPlan(base);
+    assert.deepEqual(offPlan, {
+      surfaceKind: 'direct', hdrBrightness: 0.0, hdrKind: 'default', wantWideGamut: false, effectiveMode: 'off'
+    });
+    assert.equal(pureColorPlanEqual(offPlan, { ...offPlan }), true);
+
+    const aiOk = resolvePureColorPlan({ ...base, rawMode: SDR_FULL_COLOR_AI_HDR, aiHdrSupported: true });
+    assert.deepEqual(aiOk, {
+      surfaceKind: 'direct', hdrBrightness: 1.0, hdrKind: 'aihdr', wantWideGamut: true, effectiveMode: 'ai_hdr'
+    });
+    assert.equal(pureColorPlanEqual(offPlan, aiOk), false);
+    const aiNo = resolvePureColorPlan({ ...base, rawMode: SDR_FULL_COLOR_AI_HDR, aiHdrSupported: false });
+    assert.equal(aiNo.effectiveMode, 'off');
+    assert.equal(aiNo.hdrBrightness, 0.0);
+    assert.equal(aiNo.hdrKind, 'default');
+    assert.equal(aiNo.wantWideGamut, false);
+
+    const vpe1080 = resolvePureColorPlan({ ...base, rawMode: SDR_FULL_COLOR_VPE_BT2020 });
+    assert.deepEqual(vpe1080, {
+      surfaceKind: 'vpe', hdrBrightness: 1.0, hdrKind: 'default', wantWideGamut: true, effectiveMode: 'vpe_bt2020'
+    });
+    const vpe4kFallbackAi = resolvePureColorPlan({ ...base, rawMode: SDR_FULL_COLOR_VPE_BT2020, videoW: 3840, videoH: 2160 });
+    assert.equal(vpe4kFallbackAi.surfaceKind, 'direct');
+    assert.equal(vpe4kFallbackAi.hdrKind, 'aihdr');
+    assert.equal(vpe4kFallbackAi.effectiveMode, 'ai_hdr');
+
+    const vpeRuntimeFallbackOff = resolvePureColorPlan({
+      ...base, rawMode: SDR_FULL_COLOR_VPE_BT2020, vpeRuntimeFailed: true, aiHdrSupported: false
+    });
+    assert.equal(vpeRuntimeFallbackOff.surfaceKind, 'direct');
+    assert.equal(vpeRuntimeFallbackOff.effectiveMode, 'off');
+
+    const glOk = resolvePureColorPlan({
+      ...base, rawMode: SDR_FULL_COLOR_GL_VIVID, aiHdrSupported: false, vpeHardwareSupported: false
+    });
+    assert.deepEqual(glOk, {
+      surfaceKind: 'gl', hdrBrightness: 0.0, hdrKind: 'default', wantWideGamut: true, effectiveMode: 'gl_vivid'
+    });
+    const glFail = resolvePureColorPlan({ ...base, rawMode: SDR_FULL_COLOR_GL_VIVID, glRuntimeFailed: true });
+    assert.equal(glFail.surfaceKind, 'direct');
+    assert.equal(glFail.effectiveMode, 'off');
+
+    const nativeWin = resolvePureColorPlan({ ...base, rawMode: SDR_FULL_COLOR_GL_VIVID, nativeHdrActive: true });
+    assert.deepEqual(nativeWin, {
+      surfaceKind: 'direct', hdrBrightness: 1.0, hdrKind: 'default', wantWideGamut: true, effectiveMode: 'native_hdr'
+    });
+    const vrIso = resolvePureColorPlan({ ...base, rawMode: SDR_FULL_COLOR_VPE_BT2020, vrActive: true });
+    assert.equal(vrIso.surfaceKind, 'direct');
+    assert.equal(vrIso.effectiveMode, 'off');
+    const audioIso = resolvePureColorPlan({ ...base, rawMode: SDR_FULL_COLOR_AI_HDR, audioOnly: true });
+    assert.equal(audioIso.surfaceKind, 'direct');
+    assert.equal(audioIso.effectiveMode, 'off');
+
+    assert.equal(sdrFullColorStatusHint('gl_vivid', 'gl_vivid', true), '原生 HDR 优先生效中');
+    assert.equal(sdrFullColorStatusHint('vpe_bt2020', 'ai_hdr', false), '当前回退：系统 AI-HDR');
+    assert.equal(sdrFullColorStatusHint('off', 'off', false), '默认关闭 · 原生 SDR');
+  });
+
+  it('routes sdrFullColor prefs to playback domain and enforces unified VideoColorStageHost & handoff contracts across all 4 player surfaces', () => {
+    assert.equal(classifyPrefsFieldDomain('sdrFullColorMode'), 'playback');
+    assert.equal(classifyPrefsFieldDomain('sdrFullColorStory'), 'playback');
+    assert.equal(classifyPrefsFieldDomain('sdrFullColorPip'), 'playback');
+    const prevObj = { sdrFullColorMode: 'off', sdrFullColorStory: true, sdrFullColorPip: true };
+    const nextObj = { sdrFullColorMode: 'gl_vivid', sdrFullColorStory: true, sdrFullColorPip: true };
+    const domains = computeChangedPrefsDomains(prevObj, nextObj);
+    assert.equal(domains.playback, true);
+    assert.equal(domains.general, false);
+    assert.equal(domains.appearance, false);
+
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const colorCtrlSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/VideoColorController.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const pipSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/InAppPip.ets'), 'utf8');
+    const moreSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'), 'utf8');
+    const setSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+    const regSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+
+    assert.equal(prefsSrc.includes("sdrFullColorMode: 'off'"), true, 'Default sdrFullColorMode must stay off');
+    assert.equal(colorCtrlSrc.includes('export class VideoColorStageHost'), true, 'Shared VideoColorStageHost must unify single-stage color lifecycle');
+    assert.equal(colorCtrlSrc.includes('detachForHandoff(ctrl: AvPlayerController | null)'), true, 'VideoColorStageHost must expose detachForHandoff for seamless PiP handoff');
+
+    assert.equal(playerSrc.includes('ColorSurfaceView({') && playerSrc.includes('.hdrBrightness(this.colorPlan.hdrBrightness, this.colorPlan.hdrType)'), true);
+    assert.equal(playerSrc.includes('this.colorHost.detachForHandoff(handoffCtrl)'), true, 'PlayerPage must detach colorHost before InAppPip handoff');
+    assert.equal(playerSrc.includes('if (!this.colorHost.isDirect()) {'), true, 'PlayerPage.queryLiveSurfaceId must honor non-direct color surface');
+
+    assert.equal(liveSrc.includes('ColorSurfaceView({') && liveSrc.includes('.hdrBrightness(this.colorPlan.hdrBrightness, this.colorPlan.hdrType)'), true);
+    assert.equal(liveSrc.includes('this.colorHost.detachForHandoff(handoffCtrl)'), true, 'LivePlayerPage must detach colorHost before InAppPip handoff');
+
+    assert.equal(storySrc.includes("@Watch('onPlaybackSettingsRev') playbackRev"), true);
+    assert.equal(storySrc.includes('resolveScopedSdrColorMode('), true);
+    assert.equal(storySrc.includes('existingSlot.colorCtrl.setPaused(this.appBackgrounded)'), true, 'StoryPage must unpause colorCtrl when reactivating an existing slot');
+
+    assert.equal(pipSrc.includes('ColorSurfaceView({') && pipSrc.includes('resolveScopedSdrColorMode('), true);
+    assert.equal(pipSrc.includes('this.colorHost.detachForHandoff(liveCtrl)'), true, 'InAppPip must detach colorHost before expanding handoff');
+    assert.equal(pipSrc.includes('this.makePayloadSessionKey(this.payload)'), true, 'InAppPip must preserve makePayloadSessionKey with epId');
+
+    assert.equal(moreSrc.includes('player_more_sdr_color_'), true);
+    assert.equal(setSrc.includes("'settings_sdr_full_color_row'") && setSrc.includes("'sdr_color_story_toggle'") && setSrc.includes("'sdr_color_pip_toggle'"), true);
+    assert.equal(setSrc.includes('this.pageDisposed'), true, 'SettingsPlayerPages must guard async AI-HDR query against disposed page');
+    assert.equal(regSrc.includes("'sr_sdr_full_color'"), true);
+  });
+});
+
+// ============================================================================
+// Suite 41: Brightness Gesture Haptic Feedback, Hysteresis, Brother Live Wiring & Settings Sync (#346)
+// ============================================================================
+describe('Suite 41: Brightness Gesture Haptic Feedback, Hysteresis, Brother Live Wiring & Settings Sync (#346)', () => {
+  it('maps [0.02, 1.0] brightness monotonically to 17 haptic steps (0 low edge / 1..15 middle / 16 high edge)', () => {
+    assert.equal(playerResolveBrightnessHapticStep(-0.5), 0);
+    assert.equal(playerResolveBrightnessHapticStep(0.02), 0);
+    assert.equal(playerResolveBrightnessHapticStep(0.024), 0);
+    assert.equal(playerResolveBrightnessHapticStep(0.025), 1);
+    assert.equal(playerResolveBrightnessHapticStep(0.995), 15);
+    assert.equal(playerResolveBrightnessHapticStep(0.996), 16);
+    assert.equal(playerResolveBrightnessHapticStep(1.0), 16);
+    assert.equal(playerResolveBrightnessHapticStep(1.5), 16);
+    assert.equal(playerResolveBrightnessHapticStep(Number.NaN), playerResolveBrightnessHapticStep(0.5));
+
+    const visited = new Set<number>();
+    let prev: number = 0;
+    for (let i = 0; i <= 200; i++) {
+      const b: number = 0.02 + (0.98 * i) / 200;
+      const step: number = playerResolveBrightnessHapticStep(b);
+      assert.ok(step >= prev, `Expected monotonic step at brightness=${b}: ${step} < ${prev}`);
+      prev = step;
+      visited.add(step);
+    }
+    assert.equal(visited.size, 17, 'Sweep must cover all 17 steps (0..16)');
+  });
+
+  it('enforces hysteresis anti-jitter, edge-confirmation without repeated buzz, toggle gating, and reset safety', () => {
+    const tracker = new BrightnessHapticTracker();
+    assert.equal(tracker.update(0.5, true, true), false);
+    assert.equal(tracker.getLastStep(), playerResolveBrightnessHapticStep(0.5));
+
+    tracker.reset();
+    assert.equal(tracker.getLastStep(), -1);
+
+    tracker.begin(0.5);
+    assert.equal(tracker.getLastStep(), 8);
+    assert.equal(tracker.update(0.51, true, true), false);
+    assert.equal(tracker.update(0.56, true, true), true);
+    assert.equal(tracker.getLastStep(), 9);
+    assert.equal(tracker.update(0.57, true, true), false);
+
+    const jitterRes = playerEvalBrightnessHaptic(0.545, 9, 0.56, true, true);
+    assert.equal(jitterRes.shouldTick, false);
+    assert.equal(jitterRes.nextStep, 9);
+
+    tracker.begin(0.988);
+    assert.equal(tracker.update(1.0, true, true), true);
+    assert.equal(tracker.getLastStep(), 16);
+    assert.equal(tracker.update(1.0, true, true), false);
+    assert.equal(tracker.update(0.997, true, true), false);
+
+    tracker.begin(0.032);
+    assert.equal(tracker.update(0.02, true, true), true);
+    assert.equal(tracker.getLastStep(), 0);
+    assert.equal(tracker.update(0.02, true, true), false);
+    assert.equal(tracker.update(0.022, true, true), false);
+
+    tracker.begin(0.5);
+    assert.equal(tracker.update(0.6, true, false), false);
+    assert.equal(tracker.update(0.7, false, true), false);
+    assert.equal(tracker.getLastStep(), playerResolveBrightnessHapticStep(0.7));
+    assert.equal(tracker.update(0.7, true, true), false);
+  });
+
+  it('defaults brightnessHaptics to true, routes strictly to playback domain, and wires VOD/Live/Settings/Registry/QA anchors', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.brightnessHaptics, true);
+    assert.equal(classifyPrefsFieldDomain('brightnessHaptics'), 'playback');
+    const changed = computeChangedPrefsDomains(def, Object.assign({}, def, { brightnessHaptics: false }));
+    assert.equal(changed.playback, true);
+    assert.equal(changed.appearance, false);
+    assert.equal(changed.danmaku, false);
+    assert.equal(changed.filter, false);
+    assert.equal(changed.general, false);
+
+    const prefsSrc: string = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const storageKeysSrc: string = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/StorageKeys.ets'), 'utf8');
+    const playerSrc: string = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const liveSrc: string = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const appearSrc: string = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsAppearancePages.ets'), 'utf8');
+    const gestureSrc: string = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsGesturePage.ets'), 'utf8');
+    const regSrc: string = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+
+    assert.equal(storageKeysSrc.includes("BRIGHTNESS_HAPTICS: string = 'brightnessHaptics'"), true);
+    assert.equal(prefsSrc.includes("mergeBool('brightnessHaptics', def.brightnessHaptics)"), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.BRIGHTNESS_HAPTICS, cfg.brightnessHaptics)'), true);
+
+    assert.equal(playerSrc.includes('this.brightHaptics.begin(this.brightnessVal)'), true);
+    assert.equal(playerSrc.includes('this.brightHaptics.update(bStep.brightness, brightCfg.haptics, brightCfg.brightnessHaptics)'), true);
+    assert.ok(playerSrc.split('this.brightHaptics.reset()').length - 1 >= 3, 'PlayerPage must reset brightHaptics on pinch/cancel/end');
+
+    assert.equal(liveSrc.includes('this.brightHaptics.begin(this.brightnessVal)'), true);
+    assert.equal(liveSrc.includes('this.brightHaptics.update(nextVal, brightCfg.haptics, brightCfg.brightnessHaptics)'), true);
+    assert.ok(liveSrc.split('this.brightHaptics.reset()').length - 1 >= 5, 'LivePlayerPage must reset brightHaptics on end/cancel/rotate/disappear/hidden');
+
+    assert.equal(appearSrc.includes(".id('settings_appearance_brightness_haptics_toggle')"), true);
+    assert.equal(gestureSrc.includes(".id('settings_gesture_brightness_haptics_toggle')"), true);
+    assert.equal(gestureSrc.includes('c.brightnessHaptics = v; }, false'), true, 'Toggling brightnessHaptics in GesturePage must not overwrite gesturePreset');
+    assert.equal(regSrc.includes("id: 'sr_brightness_haptics'"), true);
+  });
+});
+
+// ============================================================================
+// Suite 42: AI Summary JSON Repair, Candidate Ranking & Raw-JSON Anti-Leak (#348)
+// ============================================================================
+describe('Suite 42: AI Summary JSON Repair, Candidate Ranking & Raw-JSON Anti-Leak (#348)', () => {
+  it('recovers BOTH chapters and all 5 points from the exact 600-char truncated JSON in #348', () => {
+    const exactTicket600 =
+      '{"summary":"视频复盘国产算力卡十年发展，对比昇腾950DT与B200的性能和成本差距，指出中芯产能逼近97.3%红线是核心瓶颈，并分析国产算力格局，认为中国AI不会停摆，但仍需经历痛苦爬坡期。","outline":[{"title":"国产算力卡十年三阶段","timestamp":0,"points":[{"timestamp":68,"content":"2016年AI热潮下，寒武纪推出商用深度学习处理器，华为发布昇腾310/910，早期主要面向端侧推理。"},{"timestamp":97,"content":"2019年断供后进入去美重组期，沐曦、燧原等GPU公司成立，但软件难用，大厂机房以测试为主。"},{"timestamp":133,"content":"2023—2024年禁令升级，A800/H800及特供版被限，互联网大厂启动国产迁移，昇腾910B扛起大梁并站稳商业市场。"},{"timestamp":167,"content":"2025—2026年进入商业化深水区，重点转向降低推理成本，寒武纪思元等国产卡开始承接真实线上流量。"}]},{"title":"昇腾950DT与B200实测差距","timestamp":188,"points":[{"timestamp":211,"content":"物理规格差距显著：昇腾950DT单卡峰值算力不到B';
+
+    assert.equal(exactTicket600.length, 600);
+    assert.equal(looksLikeAiSummaryJson(exactTicket600), true);
+
+    const parsed = parseAiSummaryPayload(exactTicket600, 'BV1z9kpzXEgH', '国产算力卡复盘', '', 'custom');
+    assert.ok(parsed !== null, 'must parse exact #348 truncated JSON');
+    assert.equal(looksLikeAiSummaryJson(parsed!.summary), false);
+    assert.ok(parsed!.summary.startsWith('视频复盘国产算力卡十年发展'));
+    assert.equal(parsed!.outline.length, 2, 'must preserve chapter 2 instead of truncating at lastBrace');
+    assert.equal(parsed!.outline[0].title, '国产算力卡十年三阶段');
+    assert.equal(parsed!.outline[0].points.length, 4);
+    assert.equal(parsed!.outline[0].pointItems![0].timestamp, 68);
+    assert.equal(parsed!.outline[1].title, '昇腾950DT与B200实测差距');
+    assert.equal(parsed!.outline[1].timestamp, 188);
+    assert.equal(parsed!.outline[1].points.length, 1);
+    assert.equal(parsed!.outline[1].pointItems![0].timestamp, 211);
+  });
+
+  it('disambiguates embedded unescaped quotes across colon, comma, digit, bracket and array elements', () => {
+    const c1 = '{"summary":"作者评价"B200": 性能领先5倍","outline":[{"title":"对比","timestamp":0,"points":[{"timestamp":10,"content":"结论"昇腾": 仍需追赶"}]}]}';
+    const p1 = parseAiSummaryPayload(c1, 'BV1a', 't', '');
+    assert.ok(p1 !== null);
+    assert.equal(p1!.summary, '作者评价"B200": 性能领先5倍');
+    assert.equal(p1!.outline[0].points[0], '结论"昇腾": 仍需追赶');
+
+    const c2 = '{"summary":"对比"昇腾950DT", "B200"的差距","outline":[{"title":"对比","timestamp":0,"points":["提到"A", "B"两项技术","第二条要点"]}]}';
+    const p2 = parseAiSummaryPayload(c2, 'BV1b', 't', '');
+    assert.ok(p2 !== null);
+    assert.equal(p2!.summary, '对比"昇腾950DT", "B200"的差距');
+    assert.deepEqual(p2!.outline[0].points, ['提到"A", "B"两项技术', '第二条要点']);
+
+    const c3 = '{"summary":"提出"降本增效", 2025年实现盈利","outline":[{"title":"商业化","timestamp":0,"points":[{"timestamp":10,"content":"演示数组[1, "a"]与对象{k: "v"}结构"}]}]}';
+    const p3 = parseAiSummaryPayload(c3, 'BV1c', 't', '');
+    assert.ok(p3 !== null);
+    assert.equal(p3!.summary, '提出"降本增效", 2025年实现盈利');
+    assert.equal(p3!.outline[0].points[0], '演示数组[1, "a"]与对象{k: "v"}结构');
+  });
+
+  it('repairs truncation at first key, decimal/literal, incomplete \\u escape, invalid path escape & missing commas', () => {
+    const pFirstKey = parseAiSummaryPayload(
+      '{"summary":"总结内容","outline":[{"title":"第一章","timestamp":0,"points":[{"timestamp":10,"content":"要点1"},{"ti',
+      'BV1d', 't', ''
+    );
+    assert.ok(pFirstKey !== null);
+    assert.equal(pFirstKey!.outline[0].points.length, 1);
+
+    const pNum = parseAiSummaryPayload(
+      '{"summary":"总结内容","outline":[{"title":"第一章","timestamp":0,"points":[{"timestamp":10,"content":"要点1"},{"timestamp":12.',
+      'BV1e', 't', ''
+    );
+    assert.ok(pNum !== null);
+    assert.equal(pNum!.outline[0].points.length, 1);
+
+    const pUnicodeCut = parseAiSummaryPayload(
+      '{"summary":"总结内容","outline":[{"title":"第一章","timestamp":0,"points":[{"timestamp":10,"content":"要点\\u4e',
+      'BV1f', 't', ''
+    );
+    assert.ok(pUnicodeCut !== null);
+    assert.equal(pUnicodeCut!.outline[0].points[0], '要点');
+
+    const pPath = parseAiSummaryPayload(
+      '{"summary":"讲解 C:\\\\users\\\\test 目录","outline":[{"title":"路径","timestamp":0,"points":[{"timestamp":10,"content":"打开 C:\\users\\demo 文件夹"}]}]}',
+      'BV1g', 't', ''
+    );
+    assert.ok(pPath !== null);
+    assert.equal(pPath!.summary, '讲解 C:\\users\\test 目录');
+    assert.equal(pPath!.outline[0].points[0], '打开 C:\\users\\demo 文件夹');
+    assert.equal(unescapeLooseJsonStr('C:\\\\users\\\\test\\nline'), 'C:\\users\\test\nline');
+
+    const pMissingComma = parseAiSummaryPayload(
+      '{"summary":"核心总结"\n"outline":[{"title":"第一章","timestamp":0,"points":[{"timestamp":10,"content":"要点1"}\n{"timestamp":20,"content":"要点2"}]}]}',
+      'BV1h', 't', ''
+    );
+    assert.ok(pMissingComma !== null);
+    assert.equal(pMissingComma!.summary, '核心总结');
+    assert.deepEqual(pMissingComma!.outline[0].points, ['要点1', '要点2']);
+  });
+
+  it('handles non-standard LLM formats (double-encoded, backslash-escaped, single-quoted, fullwidth, raw array, nested JSON)', () => {
+    const doubleTrunc = '"{\\"summary\\":\\"视频复盘\\",\\"outline\\":[{\\"title\\":\\"第一章\\",\\"timestamp\\":0,\\"points\\":[{\\"timestamp\\":10,\\"content\\":\\"要点1\\"}]}';
+    assert.equal(looksLikeAiSummaryJson(doubleTrunc), true);
+    const pDouble = parseAiSummaryPayload(doubleTrunc, 'BV1i', 't', '');
+    assert.ok(pDouble !== null);
+    assert.equal(pDouble!.summary, '视频复盘');
+    assert.equal(pDouble!.outline.length, 1);
+
+    const escapedRaw = '{\\"summary\\":\\"核心总结\\",\\"outline\\":[{\\"title\\":\\"第一章\\",\\"timestamp\\":0,\\"points\\":[{\\"timestamp\\":10,\\"content\\":\\"要点1\\"}]}]}';
+    assert.equal(looksLikeAiSummaryJson(escapedRaw), true);
+    const pEsc = parseAiSummaryPayload(escapedRaw, 'BV1j', 't', '');
+    assert.ok(pEsc !== null && pEsc!.summary === '核心总结' && pEsc!.outline.length === 1);
+
+    const pyDict = "{'summary': 'It\\'s a great talk', 'outline': [{'title': '第一章', 'timestamp': 0, 'points': [{'timestamp': 10, 'content': '要点1', 'ok': True, 'extra': None}]}]}";
+    assert.equal(looksLikeAiSummaryJson(pyDict), true);
+    const pPy = parseAiSummaryPayload(pyDict, 'BV1k', 't', '');
+    assert.ok(pPy !== null && pPy!.summary === "It's a great talk" && pPy!.outline[0].points[0] === '要点1');
+
+    const fullwidth = '{"summary"："核心总结"，"outline"：[{"title"："第一章"，"timestamp"：0，"points"：[{"timestamp"：10，"content"："要点1"}]}]}';
+    assert.equal(looksLikeAiSummaryJson(fullwidth), true);
+    const pFw = parseAiSummaryPayload(fullwidth, 'BV1l', 't', '');
+    assert.ok(pFw !== null && pFw!.summary === '核心总结' && pFw!.outline[0].points[0] === '要点1');
+
+    const rawArr = '[{"title":"第一章","timestamp":0,"points":[{"timestamp":10,"content":"要点1"}]}]';
+    assert.equal(looksLikeAiSummaryJson(rawArr), true);
+    const pArr = parseAiSummaryPayload(rawArr, 'BV1m', 't', '');
+    assert.ok(pArr !== null && pArr!.outline.length === 1 && pArr!.outline[0].points[0] === '要点1');
+
+    const nested = '{"summary":"{\\"summary\\":\\"真实总结\\",\\"outline\\":[{\\"title\\":\\"第一章\\",\\"timestamp\\":0,\\"points\\":[\\"要点1\\"]}]}"}';
+    const pNested = parseAiSummaryPayload(nested, 'BV1n', 't', '');
+    assert.ok(pNested !== null);
+    assert.equal(pNested!.summary, '真实总结');
+    assert.equal(pNested!.outline.length, 1);
+
+    const preamble = '好的，以下是本视频的结构化总结：\n{\n  "summary": "总结内容",\n  "chapters": [{"title": "第一章", "timestamp": 0, "points": ["要点1"]}]\n}';
+    assert.equal(looksLikeAiSummaryJson(preamble), true);
+    const pPre = parseAiSummaryPayload(preamble, 'BV1o', 't', '');
+    assert.ok(pPre !== null && pPre!.summary === '总结内容' && pPre!.outline.length === 1);
+
+    assert.equal(looksLikeAiSummaryJson('视频复盘国产算力卡十年发展，对比昇腾与B200性能差距。'), false);
+    assert.equal(looksLikeAiSummaryJson('### 核心结论\n- [01:08] 介绍 API 的 summary 接口与 {x} 示例'), false);
+    assert.equal(repairMalformedJson(''), '');
+  });
+
+  it('normalizes legacy cached items unconditionally (even with non-empty outline or unrecoverable JSON)', () => {
+    const dirtyWithOutline = normalizeAiSummaryItem({
+      bvid: 'BV1p',
+      title: 't',
+      cover: '',
+      summary: '{"summary":"干净结论","outline":[{"title":"第一章","timestamp":0,"points":["要点1"]}]}',
+      outline: [{ title: '旧章节', timestamp: 0, points: ['旧要点'] }],
+      updatedAt: 12345,
+      source: 'custom'
+    });
+    assert.equal(dirtyWithOutline.summary, '干净结论');
+    assert.equal(dirtyWithOutline.updatedAt, 12345);
+
+    const brokenEmpty = normalizeAiSummaryItem({
+      bvid: 'BV1q',
+      title: 't',
+      cover: '',
+      summary: '{"summary":',
+      outline: [],
+      updatedAt: 100,
+      source: 'custom'
+    });
+    assert.equal(looksLikeAiSummaryJson(brokenEmpty.summary), false);
+    assert.ok(brokenEmpty.summary.includes('格式异常'));
+
+    const badShape = normalizeAiSummaryItem({
+      bvid: 'BV1r',
+      title: 't',
+      cover: '',
+      summary: '正常摘要',
+      outline: undefined as any,
+      updatedAt: 100,
+      source: 'official'
+    });
+    assert.equal(badShape.summary, '正常摘要');
+    assert.deepEqual(badShape.outline, []);
+  });
+
+  it('parses orphan </think> tags, array content parts, SSE fallback and locks down anti-leak wiring', () => {
+    const orphanSplit = splitInlineThinkTags(
+      '先整理草稿 {"summary":"草稿"} 结束思考\n</THINK>\n{"summary":"正式总结","outline":[{"title":"第一章","timestamp":0,"points":["要点1"]}]}',
+      true
+    );
+    assert.ok(orphanSplit.reasoning.includes('先整理草稿'));
+    assert.ok(orphanSplit.content.startsWith('{"summary":"正式总结"'));
+
+    const streamOrphan = splitInlineThinkTags('内部推理内容</think>最终回答', false);
+    assert.equal(streamOrphan.reasoning, '内部推理内容');
+    assert.equal(streamOrphan.content, '最终回答');
+
+    const partsRes = extractMessageContentAndReasoning({
+      content: [
+        { type: 'thinking', thinking: '思考片段' },
+        { type: 'text', text: '{"summary":"多模态块总结","outline":[]}' }
+      ]
+    } as any);
+    assert.equal(partsRes.reasoning, '思考片段');
+    assert.equal(partsRes.content, '{"summary":"多模态块总结","outline":[]}');
+
+    const sseBody = [
+      'data: {"choices":[{"delta":{"reasoning_content":"先想一下"}}]}',
+      'data: {"choices":[{"delta":{"content":"```json5\\n{\\"summary\\":\\"SSE兜底总结\\","}}]}',
+      'data: {"choices":[{"delta":{"content":"\\"outline\\":[{\\"title\\":\\"章1\\",\\"timestamp\\":0,\\"points\\":[\\"点1\\"]}]}\\n```\\n希望有帮助"},"finish_reason":"stop"}]}',
+      'data: [DONE]'
+    ].join('\n');
+    const ssePass = parseSummaryResponseBody(sseBody, 200);
+    assert.equal(ssePass.finishReason, 'stop');
+    assert.equal(ssePass.reasoning, '先想一下');
+    const sseParsed = parseAiSummaryPayload(ssePass.content, 'BV1s', 't', '');
+    assert.ok(sseParsed !== null && sseParsed!.summary === 'SSE兜底总结' && sseParsed!.outline.length === 1);
+
+    const aiClientSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/AiClientApi.ets'), 'utf8');
+    const playerPageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const playerAiTabSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerAiTab.ets'), 'utf8');
+    assert.equal(aiClientSrc.includes('if (!looksLikeAiSummaryJson(extracted))'), true, 'extractAnswerFromReasoning fallback must block raw JSON');
+    assert.equal(aiClientSrc.includes('decodeRcpResponseUtf8('), true, 'AiClientApi must explicitly decode UTF-8 response bodies');
+    assert.equal(aiClientSrc.includes('shouldRetryIncompleteJson'), true, 'generateCustomSummary must retry truncated/broken JSON once');
+    assert.equal(playerPageSrc.includes('const safeRes: AiSummaryItem = normalizeAiSummaryItem(res);'), true, 'PlayerPage must normalize aiSummary before state assignment');
+    assert.equal(playerAiTabSrc.includes('if (looksLikeAiSummaryJson(this.aiSummaryText))'), true, 'PlayerAiTab must normalize raw JSON regardless of outline length');
+  });
+});
+
+// ============================================================================
+// Suite 43: Player Multi-Video Switch/Back Performance & Resource Reclamation (#350)
+// ============================================================================
+describe('Suite 43: Player Multi-Video Switch/Back Performance & Resource Reclamation (#350)', () => {
+  function makeHistoryEntry(idx: number): PlayerHistoryEntry {
+    return {
+      bvid: `BV1TEST${String(idx).padStart(5, '0')}`,
+      aid: 1000 + idx,
+      cid: 2000 + idx,
+      title: `Video ${idx}`,
+      cover: `https://i0.hdslb.com/bfs/archive/${idx}.jpg`,
+      ownerName: `UP_${idx}`,
+      ownerMid: 3000 + idx,
+      ownerFace: '',
+      duration: 180,
+      viewCount: 100,
+      danmakuCount: 10,
+      likeCount: 5,
+      pubdate: 1700000000,
+      tname: 'test',
+      resumeMs: idx * 1000,
+      videoWidth: 1920,
+      videoHeight: 1080,
+      is360: false,
+      isBangumi: false,
+      seasonId: 0,
+      epId: 0,
+      playlistIdx: -1,
+      activeTab: 'intro',
+      wasRootVideo: idx === 0,
+      detailSnapshot: {
+        bvid: `BV1TEST${String(idx).padStart(5, '0')}`,
+        aid: 1000 + idx,
+        cid: 2000 + idx,
+        title: `Video ${idx}`,
+        desc: 'heavy description',
+        cover: '',
+        ownerName: `UP_${idx}`,
+        ownerMid: 3000 + idx,
+        ownerFace: '',
+        viewCount: 100,
+        danmakuCount: 10,
+        likeCount: 5,
+        coinCount: 1,
+        favoriteCount: 2,
+        shareCount: 3,
+        replyCount: 4,
+        duration: 180,
+        pubdate: 1700000000,
+        tname: 'test',
+        pages: []
+      },
+      relatedSnapshot: [{
+        id: `rel_${idx}`,
+        bvid: `BV1REL${idx}`,
+        aid: 9000 + idx,
+        cid: 8000 + idx,
+        title: `Rel ${idx}`,
+        cover: '',
+        ownerName: 'RelUp',
+        ownerMid: 1,
+        ownerFace: '',
+        viewCount: 1,
+        danmakuCount: 0,
+        likeCount: 0,
+        duration: 60,
+        pubdate: 0,
+        tname: '',
+        badgeText: '',
+        isLive: false,
+        roomId: 0,
+        progressSec: 0
+      }]
+    };
+  }
+
+  it('prunes deep videoHistoryStack heavy snapshots while retaining recent top entries and scalar metadata', () => {
+    const stack: PlayerHistoryEntry[] = [];
+    for (let i = 0; i < 12; i++) {
+      stack.push(makeHistoryEntry(i));
+    }
+    const pruned = pruneVideoHistorySnapshots(stack);
+    assert.equal(pruned, 12 - MAX_HEAVY_VIDEO_HISTORY_SNAPSHOTS);
+    for (let i = 0; i < 12 - MAX_HEAVY_VIDEO_HISTORY_SNAPSHOTS; i++) {
+      assert.equal(stack[i].detailSnapshot, null);
+      assert.equal(stack[i].relatedSnapshot.length, 0);
+      assert.equal(stack[i].bvid, `BV1TEST${String(i).padStart(5, '0')}`);
+      assert.equal(stack[i].resumeMs, i * 1000);
+    }
+    for (let i = 12 - MAX_HEAVY_VIDEO_HISTORY_SNAPSHOTS; i < 12; i++) {
+      assert.notEqual(stack[i].detailSnapshot, null);
+      assert.equal(stack[i].relatedSnapshot.length, 1);
+    }
+    assert.equal(pruneVideoHistorySnapshots(stack), 0);
+  });
+
+  it('enforces AVPlayer reset cap for periodic clean rebuild and pool eligibility', () => {
+    assert.equal(shouldRebuildAvPlayerAfterResets(0, false, false, 'playing'), false);
+    assert.equal(shouldRebuildAvPlayerAfterResets(AVPLAYER_MAX_INPLACE_RESETS - 1, false, false, 'paused'), false);
+    assert.equal(shouldRebuildAvPlayerAfterResets(AVPLAYER_MAX_INPLACE_RESETS, false, false, 'paused'), true);
+    assert.equal(shouldRebuildAvPlayerAfterResets(0, true, false, 'idle'), true);
+    assert.equal(shouldRebuildAvPlayerAfterResets(0, false, true, 'idle'), true);
+    assert.equal(shouldRebuildAvPlayerAfterResets(0, false, false, 'error'), true);
+    assert.equal(shouldRebuildAvPlayerAfterResets(0, false, false, 'released'), true);
+
+    assert.equal(shouldRecycleAvPlayerToPool(0, false, false), true);
+    assert.equal(shouldRecycleAvPlayerToPool(AVPLAYER_MAX_POOL_REUSE_RESETS, false, false), true);
+    assert.equal(shouldRecycleAvPlayerToPool(AVPLAYER_MAX_POOL_REUSE_RESETS + 1, false, false), false);
+    assert.equal(shouldRecycleAvPlayerToPool(0, true, false), false);
+    assert.equal(shouldRecycleAvPlayerToPool(0, false, true), false);
+  });
+
+  it('deduplicates AVSession metadata and uses compact thumbnail cover URL', () => {
+    assert.equal(isSameMediaMetadata('T1', 'A1', 'https://a/b.jpg', 120000, 'T1', 'A1', 'https://a/b.jpg', 120000), true);
+    assert.equal(isSameMediaMetadata('T1', 'A1', 'https://a/b.jpg', 0, 'T1', 'A1', 'https://a/b.jpg', -5), true);
+    assert.equal(isSameMediaMetadata('T1', 'A1', 'https://a/b.jpg', 120000, 'T2', 'A1', 'https://a/b.jpg', 120000), false);
+    assert.equal(isSameMediaMetadata('T1', 'A1', 'https://a/b.jpg', 120000, 'T1', 'A1', 'https://a/c.jpg', 120000), false);
+
+    assert.equal(resolveAvSessionCoverUrl(''), '');
+    const thumb = resolveAvSessionCoverUrl('https://i0.hdslb.com/bfs/archive/abc123.jpg');
+    assert.ok(thumb.includes('@480w'), `expected 480w thumbnail for AVSession cover, got ${thumb}`);
+  });
+
+  it('deduplicates LazyForEach row keys deterministically and clears both PlayerPanelDataStore and LivePanelDataStore completely', () => {
+    assert.deepEqual(deduplicateRowKeys(['k1', 'k2', 'k3']), ['k1', 'k2', 'k3']);
+    assert.deepEqual(deduplicateRowKeys(['k1', 'k2', 'k1', 'k1', '']), ['k1', 'k2', 'k1_d1', 'k1_d2', 'row_4']);
+
+    const store = new PlayerPanelDataStore();
+    store.syncRelated([makeHistoryEntry(1).relatedSnapshot[0]]);
+    store.syncPages([{ cid: 11, page: 1, part: 'P1', duration: 60 }]);
+    store.syncSeasonEpisodes([{ bvid: 'BV1A', cid: 11, title: 'E1', cover: 'https://x/1.jpg', duration: 60 }]);
+    assert.equal(store.related.length, 1);
+    assert.equal(store.pages.length, 1);
+    assert.equal(store.seasonHasCover, true);
+    store.clear();
+    assert.equal(store.related.length, 0);
+    assert.equal(store.pages.length, 0);
+    assert.equal(store.seasonEpisodes.length, 0);
+    assert.equal(store.seasonHasCover, false);
+
+    const liveStore = new LivePanelDataStore();
+    liveStore.syncLiveDanmakus([{ id: '1', uid: 1, uname: 'u', text: 'hi', color: '#fff', ts: 1 } as any]);
+    liveStore.syncLiveSuperChats([{ id: 'sc1', uid: 1, uname: 'u', face: '', message: 'sc', price: 30, bgColor: '#000', headColor: '#000', startTs: 1, endTs: 99 } as any]);
+    assert.equal(liveStore.liveDanmakus.length, 1);
+    assert.equal(liveStore.liveSuperChats.length, 1);
+    liveStore.clear();
+    assert.equal(liveStore.liveDanmakus.length, 0);
+    assert.equal(liveStore.liveSuperChats.length, 0);
+  });
+
+  it('aborts chunked danmaku decode cleanly when stale and keeps proxy/player/sibling teardown invariants', async () => {
+    const emptyRes = await decodeDanmakuSegmentChunked(new ArrayBuffer(0));
+    assert.deepEqual(emptyRes, []);
+    const abortedRes = await decodeDanmakuSegmentChunked(new Uint8Array([0x0a, 0x02, 0x08, 0x01]).buffer, () => true);
+    assert.deepEqual(abortedRes, []);
+
+    const dashSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/DashMpdBuilder.ets'), 'utf8');
+    assert.equal(dashSrc.includes('cancelSession(sid: number)'), true, 'LocalMpdServer must expose cancelSession');
+    assert.equal(dashSrc.includes('releaseIdleResources(): void'), true, 'LocalMpdServer must expose releaseIdleResources');
+    assert.equal(dashSrc.includes("conn.off('message')"), true, 'LocalMpdServer must detach TCPSocketConnection listeners');
+
+    const avSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AvPlayerController.ets'), 'utf8');
+    assert.equal(avSrc.includes('this.detachCallbacks();'), true, 'AvPlayerController.release must detach callbacks');
+    assert.equal(avSrc.includes('LocalMpdServer.shared().releaseIdleResources();'), true, 'AvPlayerController.release must trim idle proxy resources');
+
+    const dmSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/danmaku/DanmakuProto.ets'), 'utf8');
+    assert.equal(dmSrc.includes('new taskpool.Task('), false, 'DanmakuProto must not flood TaskPool/SharedHeap on repeated switches');
+    assert.equal(dmSrc.includes('decodeDanmakuSegmentChunked('), true, 'DanmakuProto must use time-sliced chunked decode');
+
+    const introSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerIntroTab.ets'), 'utf8');
+    assert.equal(introSrc.includes('if (PrefsStore.settings().showRelatedVideos) {\r\n        LazyForEach(this.relatedSource') ||
+      introSrc.includes('if (PrefsStore.settings().showRelatedVideos) {\n        LazyForEach(this.relatedSource'), true,
+      'PlayerIntroTab must keep related LazyForEach mounted across video switches to preserve @Reusable pool');
+
+    const pipSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/InAppPip.ets'), 'utf8');
+    assert.equal(pipSrc.includes('this.avCtrl.abortCurrentLoad();'), true, 'InAppPip.applySwitchedPayload must abort prior DASH load on episode switch');
+
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    assert.equal(liveSrc.includes('this.livePanelData.clear();'), true, 'LivePlayerPage.teardownLiveResources must clear LivePanelDataStore');
   });
 });

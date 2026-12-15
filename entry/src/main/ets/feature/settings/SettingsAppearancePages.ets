@@ -1630,6 +1630,19 @@ export struct SettingsAppearancePage {
                       this.save((c: AppSettings) => { c.tripleHoldHaptics = v; });
                     }
                   })
+                  SettingsDivider()
+                  SettingsToggleRow({
+                    title: '亮度调节震感反馈',
+                    subtitle: this.cfg.haptics
+                      ? '播放页与直播间上下滑动调节屏幕亮度时按刻度触发线性马达震动（与「手势操控」同步）'
+                      : '需先开启上方「震动反馈」总开关',
+                    isOn: this.cfg.brightnessHaptics,
+                    disabled: !this.cfg.haptics,
+                    onChanged: (v: boolean) => {
+                      this.save((c: AppSettings) => { c.brightnessHaptics = v; });
+                    }
+                  })
+                    .id('settings_appearance_brightness_haptics_toggle')
                 }
               }
               .width('100%')
