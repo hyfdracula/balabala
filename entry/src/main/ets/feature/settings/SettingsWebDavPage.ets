@@ -15,10 +15,17 @@ import {
 } from '../../core/net/WebDavPathHelper';
 import {
   BackupInspectResult,
+  buildBackupExportFileName,
   hasAnyConfiguredApiKey,
   maskApiKeyPreview
 } from '../../core/storage/PrefsBackupHelper';
 import { AppSettings, CloudBackupImportResult, PrefsStore } from '../../core/storage/PrefsStore';
+import {
+  BackupFileReadResult,
+  BackupFileSaveResult,
+  SettingsBackupFileHelper
+} from '../../core/storage/SettingsBackupFileHelper';
+import { SettingsJsonBackupSheet } from './SettingsBackupSheet';
 import {
   SettingsDivider,
   SettingsGroupTitle,
@@ -52,18 +59,12 @@ export struct SettingsWebDavPage {
   @State private cfg: AppSettings = PrefsStore.settings();
   @State private showPass: boolean = false;
   @State private busy: boolean = false;
+  @State private fileBusy: boolean = false;
   @State private statusMsg: string = '';
   @State private jsonSheetOpen: boolean = false;
   @State private jsonSheetMode: string = 'full'; // 'full' | 'rules'
-  @State private jsonDraft: string = '';
-  @State private jsonIncludeApiKeys: boolean = false;
-  @State private jsonPassDraft: string = '';
-  @State private jsonPassConfirm: string = '';
-  @State private jsonShowPass: boolean = false;
-  @State private jsonDecryptNeedPass: boolean = false;
-  @State private jsonDecryptPass: string = '';
-  @State private jsonSecretError: string = '';
-  @State private jsonWorking: boolean = false;
+  @State private jsonInitialDraft: string = '';
+  @State private jsonInitialFileName: string = '';
   @State private secretSheetOpen: boolean = false;
   @State private secretSheetMode: string = 'webdav_upload'; // 'webdav_upload' | 'webdav_download'
   @State private secretPassDraft: string = '';
@@ -81,8 +82,10 @@ export struct SettingsWebDavPage {
   private anchorScrolled: boolean = false;
   private highlightTimer: number = -1;
   private lastRev: number = -1;
+  private pageDisposed: boolean = false;
 
   aboutToAppear(): void {
+    this.pageDisposed = false;
     this.syncFromStore();
     if (this.anchorId !== '') {
       this.highlightAnchor = this.anchorId;
@@ -102,6 +105,7 @@ export struct SettingsWebDavPage {
   }
 
   aboutToDisappear(): void {
+    this.pageDisposed = true;
     this.wave.cancelEnter();
     if (this.enterTimer >= 0) {
       clearTimeout(this.enterTimer);
@@ -159,8 +163,8 @@ export struct SettingsWebDavPage {
     const y: number = Number(area.position.y);
     if (Number.isFinite(y) && y >= 0 && !this.anchorScrolled && this.anchorId === id) {
       this.anchorScrolled = true;
-      // webdav_server 位于首屏顶部，保留上方「快速填入常用服务端」与分组标题不被顶栏遮挡
-      if (id === 'webdav_server') {
+      // local_json_backup 位于首屏顶部，无需滚动即可完整展示
+      if (id === 'local_json_backup') {
         return;
       }
       const targetY: number = Math.max(0, y - FloatingBarSpec.contentTopPad(this.topInset, false) - 12);
@@ -262,15 +266,95 @@ export struct SettingsWebDavPage {
     return '当前尚未配置 AI / 语音转写 API Key；开启后在配置密钥时使用 AES-256-GCM 独立口令加密备份（不含账号 Cookie）';
   }
 
-  private resetJsonSecretUi(): void {
-    this.jsonIncludeApiKeys = this.cfg.webDavBackupApiKeys;
-    this.jsonPassDraft = '';
-    this.jsonPassConfirm = '';
-    this.jsonShowPass = false;
-    this.jsonDecryptNeedPass = false;
-    this.jsonDecryptPass = '';
-    this.jsonSecretError = '';
-    this.jsonWorking = false;
+  private openJsonSheet(mode: string, initialDraft: string = '', initialFileName: string = ''): void {
+    this.jsonSheetMode = mode === 'rules' ? 'rules' : 'full';
+    this.jsonInitialDraft = initialDraft;
+    this.jsonInitialFileName = initialFileName;
+    this.jsonSheetOpen = true;
+  }
+
+  private async runQuickExportFile(): Promise<void> {
+    if (this.fileBusy) {
+      return;
+    }
+    if (this.cfg.webDavBackupApiKeys && hasAnyConfiguredApiKey(this.cfg)) {
+      this.openJsonSheet('full');
+      Toast.info('已开启加密备份 API Key，请设置加密口令后导出文件');
+      return;
+    }
+    this.fileBusy = true;
+    const payload: string = PrefsStore.exportCloudBackupJson(false);
+    const fileName: string = buildBackupExportFileName('full', false);
+    const res: BackupFileSaveResult = await SettingsBackupFileHelper.saveJsonFile(payload, fileName);
+    if (this.pageDisposed) {
+      return;
+    }
+    this.fileBusy = false;
+    if (res.cancelled) {
+      return;
+    }
+    if (res.ok) {
+      Haptics.success();
+      Toast.ok('已导出设置 JSON 文件：' + res.fileName);
+    } else {
+      Haptics.warn();
+      Toast.err(res.errorMsg !== '' ? res.errorMsg : '导出设置 JSON 文件失败');
+    }
+  }
+
+  private async runQuickShareFile(): Promise<void> {
+    if (this.fileBusy) {
+      return;
+    }
+    if (this.cfg.webDavBackupApiKeys && hasAnyConfiguredApiKey(this.cfg)) {
+      this.openJsonSheet('full');
+      Toast.info('已开启加密备份 API Key，请设置加密口令后分享文件');
+      return;
+    }
+    this.fileBusy = true;
+    const payload: string = PrefsStore.exportCloudBackupJson(false);
+    const fileName: string = buildBackupExportFileName('full', false);
+    const res: BackupFileSaveResult = await SettingsBackupFileHelper.shareJsonFile(
+      payload,
+      fileName,
+      'BalaBala 全量设置配置备份 JSON 文件（不含账号 Cookie 与 WebDAV 密码）'
+    );
+    if (this.pageDisposed) {
+      return;
+    }
+    this.fileBusy = false;
+    if (res.cancelled) {
+      return;
+    }
+    if (res.ok) {
+      Haptics.success();
+    } else {
+      Haptics.warn();
+      Toast.err(res.errorMsg !== '' ? res.errorMsg : '系统分享暂不可用');
+    }
+  }
+
+  private async runQuickImportFile(): Promise<void> {
+    if (this.fileBusy) {
+      return;
+    }
+    this.fileBusy = true;
+    const res: BackupFileReadResult = await SettingsBackupFileHelper.pickAndReadJsonFile();
+    if (this.pageDisposed) {
+      return;
+    }
+    this.fileBusy = false;
+    if (res.cancelled) {
+      return;
+    }
+    if (!res.ok) {
+      Haptics.warn();
+      Toast.err(res.errorMsg !== '' ? res.errorMsg : '读取 JSON 文件失败');
+      return;
+    }
+    const inspect: BackupInspectResult = PrefsStore.inspectCloudBackup(res.content);
+    const targetMode: string = inspect.kind === 'filter_rules' ? 'rules' : 'full';
+    this.openJsonSheet(targetMode, res.content, res.fileName);
   }
 
   private resetSecretSheetUi(): void {
@@ -395,9 +479,9 @@ export struct SettingsWebDavPage {
       return;
     }
     const inspect: BackupInspectResult = PrefsStore.inspectCloudBackup(res.body);
-    if (!inspect.valid) {
-      this.statusMsg = '云端文件 JSON 格式无效';
-      Toast.err('云端文件 JSON 格式无效');
+    if (!inspect.valid || inspect.kind === 'filter_rules') {
+      this.statusMsg = inspect.errorMsg !== '' ? inspect.errorMsg : '云端文件不是有效的全量配置 JSON';
+      Toast.err(this.statusMsg);
       return;
     }
     if (inspect.hasEncryptedSecrets) {
@@ -458,109 +542,6 @@ export struct SettingsWebDavPage {
       : '已从云端恢复常规配置（已保留本机 API Key）';
     Haptics.success();
     Toast.ok(this.statusMsg);
-  }
-
-  private async runJsonExport(): Promise<void> {
-    if (this.jsonWorking) {
-      return;
-    }
-    if (this.jsonSheetMode === 'rules') {
-      const raw: string = PrefsStore.exportFilterRulesJson();
-      this.jsonDraft = raw;
-      Format.copyText(raw);
-      Haptics.success();
-      Toast.ok('已复制屏蔽规则 JSON 到剪贴板');
-      return;
-    }
-    const wantEncryptedKeys: boolean = this.jsonIncludeApiKeys && hasAnyConfiguredApiKey(this.cfg);
-    if (!wantEncryptedKeys) {
-      const raw: string = PrefsStore.exportCloudBackupJson(false);
-      this.jsonDraft = raw;
-      this.jsonSecretError = '';
-      Format.copyText(raw);
-      Haptics.success();
-      Toast.ok(this.jsonIncludeApiKeys
-        ? '已复制全量配置 JSON（当前未配置 API Key）'
-        : '已复制全量配置 JSON 到剪贴板');
-      return;
-    }
-    if (this.jsonPassDraft.length < 4) {
-      this.jsonSecretError = '请设置至少 4 位加密口令后再导出';
-      Haptics.warn();
-      return;
-    }
-    if (this.jsonPassDraft !== this.jsonPassConfirm) {
-      this.jsonSecretError = '两次输入的加密口令不一致，请重新核对';
-      Haptics.warn();
-      return;
-    }
-    this.jsonSecretError = '';
-    this.jsonWorking = true;
-    try {
-      const raw: string = await PrefsStore.exportCloudBackupJsonWithEncryptedSecrets(this.jsonPassDraft);
-      this.jsonWorking = false;
-      this.jsonPassDraft = '';
-      this.jsonPassConfirm = '';
-      this.jsonDraft = raw;
-      Format.copyText(raw);
-      Haptics.success();
-      Toast.ok('已加密导出全量配置与 API Key 并复制到剪贴板');
-    } catch (e) {
-      this.jsonWorking = false;
-      this.jsonSecretError = '加密导出失败：' + String(e);
-      Haptics.warn();
-    }
-  }
-
-  private async runJsonImport(skipEncryptedSecrets: boolean): Promise<void> {
-    if (this.jsonWorking) {
-      return;
-    }
-    if (this.jsonSheetMode === 'rules') {
-      const ok: boolean = PrefsStore.importFilterRulesJson(this.jsonDraft);
-      if (ok) {
-        this.cfg = PrefsStore.settings();
-        this.jsonSheetOpen = false;
-        Haptics.success();
-        Toast.ok('导入成功并已立即生效');
-      } else {
-        Toast.err('JSON 格式无效，请检查内容');
-      }
-      return;
-    }
-    const inspect: BackupInspectResult = PrefsStore.inspectCloudBackup(this.jsonDraft);
-    if (!inspect.valid) {
-      this.jsonSecretError = 'JSON 格式无效，请检查内容';
-      Toast.err('JSON 格式无效，请检查内容');
-      return;
-    }
-    if (inspect.hasEncryptedSecrets && !skipEncryptedSecrets && this.jsonDecryptPass === '') {
-      this.jsonDecryptNeedPass = true;
-      this.jsonSecretError = '检测到加密保护的 API Key，请输入备份口令解密，或点击跳过密钥恢复';
-      Haptics.tick();
-      return;
-    }
-    this.jsonSecretError = '';
-    this.jsonWorking = true;
-    const res: CloudBackupImportResult = await PrefsStore.importCloudBackupJson(
-      this.jsonDraft,
-      skipEncryptedSecrets ? '' : this.jsonDecryptPass,
-      skipEncryptedSecrets
-    );
-    this.jsonWorking = false;
-    if (!res.ok) {
-      if (res.needPassphrase) {
-        this.jsonDecryptNeedPass = true;
-      }
-      this.jsonSecretError = res.errorMsg !== '' ? res.errorMsg : '导入失败，请检查内容';
-      Haptics.warn();
-      return;
-    }
-    this.cfg = PrefsStore.settings();
-    this.resetJsonSecretUi();
-    this.jsonSheetOpen = false;
-    Haptics.success();
-    Toast.ok(res.restoredApiKeys ? '已恢复全部配置与 API Key' : '导入成功并已立即生效');
   }
 
   @Builder
@@ -741,211 +722,23 @@ export struct SettingsWebDavPage {
 
   @Builder
   jsonBackupSheet() {
-    Column({ space: 12 }) {
-      Text(this.jsonSheetMode === 'rules' ? '屏蔽与过滤规则 JSON 导入导出' : '全量配置 JSON 备份与恢复')
-        .fontSize(Tokens.fsSection)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(Tokens.fg)
-        .width('100%')
-
-      Scroll() {
-        Column({ space: 12 }) {
-      Text(this.jsonSheetMode === 'rules'
-        ? '仅包含首页/动态/评论/弹幕屏蔽词、黑名单、白名单与 UP 备注，方便与群友分享或跨设备导入。'
-        : '包含全部偏好设置、过滤规则、白名单与 UP 备注（始终不含账号 Cookie 与 WebDAV 密码；API Key 可按需开启加密备份）。')
-        .fontSize(Tokens.fsCaption)
-        .fontColor(Tokens.dim2)
-        .lineHeight(18)
-        .width('100%')
-
-      if (this.jsonSheetMode === 'full') {
-        Column({ space: 8 }) {
-          Row({ space: 10 }) {
-            Column({ space: 2 }) {
-              Text('同时加密备份 API Key')
-                .fontSize(Tokens.fsFoot)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.fg)
-              Text(hasAnyConfiguredApiKey(this.cfg)
-                ? ('将加密包含：' + this.configuredApiKeySummary())
-                : '当前尚未配置 AI / 语音转写 API Key')
-                .fontSize(11.5)
-                .fontColor(Tokens.dim2)
-                .lineHeight(16)
-            }
-            .layoutWeight(1)
-            .alignItems(HorizontalAlign.Start)
-
-            Toggle({ type: ToggleType.Switch, isOn: this.jsonIncludeApiKeys })
-              .selectedColor(Tokens.accent)
-              .onChange((v: boolean) => {
-                this.jsonIncludeApiKeys = v;
-                this.jsonSecretError = '';
-                this.save((c: AppSettings) => { c.webDavBackupApiKeys = v; });
-              })
-          }
-          .width('100%')
-
-          if (this.jsonIncludeApiKeys && hasAnyConfiguredApiKey(this.cfg) && !this.jsonDecryptNeedPass) {
-            Text('安全提示：导出前需设置并二次确认加密口令（AES-256-GCM），含加密密钥的备份文本请妥善保存，切勿公开分享。')
-              .fontSize(11)
-              .fontColor(Tokens.accent)
-              .lineHeight(16)
-              .width('100%')
-
-            Row({ space: 8 }) {
-              TextInput({ text: this.jsonPassDraft, placeholder: '设置加密口令（至少 4 位）' })
-                .layoutWeight(1)
-                .height(36)
-                .type(this.jsonShowPass ? InputType.Normal : InputType.Password)
-                .showPasswordIcon(false)
-                .fontSize(12)
-                .fontColor(Tokens.fg)
-                .placeholderColor(Tokens.dim2)
-                .backgroundColor(Tokens.surface)
-                .borderRadius(10)
-                .padding({ left: 10, right: 10 })
-                .onChange((v: string) => {
-                  this.jsonPassDraft = v;
-                  if (this.jsonSecretError !== '') { this.jsonSecretError = ''; }
-                })
-              Text(this.jsonShowPass ? '隐藏' : '显示')
-                .fontSize(12)
-                .fontColor(Tokens.accent)
-                .onClick(() => { this.jsonShowPass = !this.jsonShowPass; })
-            }
-            .width('100%')
-
-            TextInput({ text: this.jsonPassConfirm, placeholder: '再次输入口令二次确认' })
-              .width('100%')
-              .height(36)
-              .type(this.jsonShowPass ? InputType.Normal : InputType.Password)
-              .showPasswordIcon(false)
-              .fontSize(12)
-              .fontColor(Tokens.fg)
-              .placeholderColor(Tokens.dim2)
-              .backgroundColor(Tokens.surface)
-              .borderRadius(10)
-              .padding({ left: 10, right: 10 })
-              .onChange((v: string) => {
-                this.jsonPassConfirm = v;
-                if (this.jsonSecretError !== '') { this.jsonSecretError = ''; }
-              })
-          }
-        }
-        .width('100%')
-        .padding(11)
-        .borderRadius(Tokens.rMd)
-        .backgroundColor(Tokens.surface2)
+    SettingsJsonBackupSheet({
+      mode: this.jsonSheetMode,
+      initialDraft: this.jsonInitialDraft,
+      initialFileName: this.jsonInitialFileName,
+      cfg: this.cfg,
+      onSaveApiKeyToggle: (v: boolean) => {
+        this.save((c: AppSettings) => { c.webDavBackupApiKeys = v; });
+      },
+      onImported: () => {
+        this.syncFromStore();
+      },
+      onClose: () => {
+        this.jsonSheetOpen = false;
+        this.jsonInitialDraft = '';
+        this.jsonInitialFileName = '';
       }
-
-      Text(this.jsonWorking
-        ? '处理中...'
-        : (this.jsonSheetMode === 'full' && this.jsonIncludeApiKeys && hasAnyConfiguredApiKey(this.cfg)
-          ? '确认加密导出并复制到剪贴板'
-          : '一键导出并复制到剪贴板'))
-        .fontSize(Tokens.fsBody)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(Tokens.accentInk)
-        .textAlign(TextAlign.Center)
-        .width('100%')
-        .padding({ top: 11, bottom: 11 })
-        .borderRadius(Tokens.rPill)
-        .backgroundColor(Tokens.accent)
-        .onClick(() => { void this.runJsonExport(); })
-
-      TextArea({ text: this.jsonDraft, placeholder: '粘贴导出的 JSON 文本...' })
-        .width('100%')
-        .height(this.jsonSheetMode === 'full' && this.jsonIncludeApiKeys && hasAnyConfiguredApiKey(this.cfg) ? 104 : 136)
-        .fontSize(11.5)
-        .fontColor(Tokens.fg)
-        .placeholderColor(Tokens.dim2)
-        .backgroundColor(Tokens.surface2)
-        .borderRadius(Tokens.rMd)
-        .onChange((v: string) => {
-          this.jsonDraft = v;
-          this.jsonDecryptNeedPass = false;
-          this.jsonSecretError = '';
-        })
-
-      if (this.jsonSheetMode === 'full' && this.jsonDecryptNeedPass) {
-        Column({ space: 8 }) {
-          Text('检测到此备份包含加密 API Key，请输入备份口令解密：')
-            .fontSize(12)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.accent)
-            .width('100%')
-          Row({ space: 8 }) {
-            TextInput({ text: this.jsonDecryptPass, placeholder: '输入导入备份的加密口令...' })
-              .layoutWeight(1)
-              .height(36)
-              .type(this.jsonShowPass ? InputType.Normal : InputType.Password)
-              .showPasswordIcon(false)
-              .fontSize(12)
-              .fontColor(Tokens.fg)
-              .placeholderColor(Tokens.dim2)
-              .backgroundColor(Tokens.surface)
-              .borderRadius(10)
-              .padding({ left: 10, right: 10 })
-              .onChange((v: string) => {
-                this.jsonDecryptPass = v;
-                if (this.jsonSecretError !== '') { this.jsonSecretError = ''; }
-              })
-            Text(this.jsonShowPass ? '隐藏' : '显示')
-              .fontSize(12)
-              .fontColor(Tokens.accent)
-              .onClick(() => { this.jsonShowPass = !this.jsonShowPass; })
-          }
-          .width('100%')
-        }
-        .width('100%')
-        .padding(11)
-        .borderRadius(Tokens.rMd)
-        .backgroundColor(Tokens.accentSoft)
-      }
-
-      if (this.jsonSecretError !== '') {
-        Text(this.jsonSecretError)
-          .fontSize(Tokens.fsCaption)
-          .fontColor(Tokens.err)
-          .width('100%')
-      }
-
-      Text(this.jsonSheetMode === 'rules'
-        ? '导入屏蔽规则并合并生效'
-        : (this.jsonDecryptNeedPass ? '解密并恢复全部配置（含 API Key）' : '导入全量配置并立即恢复'))
-        .fontSize(Tokens.fsBody)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(Tokens.accent)
-        .textAlign(TextAlign.Center)
-        .width('100%')
-        .padding({ top: 10, bottom: 10 })
-        .borderRadius(Tokens.rPill)
-        .backgroundColor(Tokens.accentSoft)
-        .onClick(() => { void this.runJsonImport(false); })
-
-      if (this.jsonSheetMode === 'full' && this.jsonDecryptNeedPass) {
-        Text('跳过 API Key，仅恢复其他配置')
-          .fontSize(Tokens.fsFoot)
-          .fontColor(Tokens.dim)
-          .textAlign(TextAlign.Center)
-          .width('100%')
-          .padding({ top: 8, bottom: 8 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.surface2)
-          .onClick(() => { void this.runJsonImport(true); })
-      }
-        }
-        .width('100%')
-      }
-      .width('100%')
-      .constraintSize({ maxHeight: 560 })
-      .align(Alignment.Top)
-      .scrollBar(BarState.Off)
-      .edgeEffect(EdgeEffect.Spring)
-    }
-    .width('100%')
-    .padding({ left: 18, right: 18, top: 8, bottom: 26 })
+    })
   }
 
   @Builder
@@ -966,9 +759,162 @@ export struct SettingsWebDavPage {
             Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
             SettingsGroupTitle({
+              label: '本地 JSON 文件备份与恢复',
+              entered: this.entered,
+              distanceVp: this.cardDist('g_wd_json', 0)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_wd_json', n); })
+            Column() {
+              Column({ space: 10 }) {
+                Row({ space: 10 }) {
+                  VividSpinIcon({
+                    symbol: $r('sys.symbol.doc_text_badge_checkmark'),
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_wd_json', 30),
+                    glyphSize: 20,
+                    slotSize: 22
+                  })
+                  Column({ space: 2 }) {
+                    Text('导出或导入 .json 配置文件')
+                      .fontSize(Tokens.fsBody)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.fg)
+                    Text('适用于重装、换机迁移；始终不含账号 Cookie 与 WebDAV 密码')
+                      .fontSize(11.5)
+                      .fontColor(Tokens.dim2)
+                      .lineHeight(16)
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start)
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
+
+                Row({ space: 8 }) {
+                  Row({ space: 5 }) {
+                    SymbolGlyph($r('sys.symbol.arrow_down_circle'))
+                      .fontSize(14)
+                      .fontColor([Tokens.accentInk])
+                    Text(this.fileBusy ? '处理中' : '导出文件')
+                      .fontSize(Tokens.fsCaption)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.accentInk)
+                      .maxLines(1)
+                  }
+                  .id('backup_quick_export_file_btn')
+                  .layoutWeight(1)
+                  .height(36)
+                  .justifyContent(FlexAlign.Center)
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.accent)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                  .onClick(() => { void this.runQuickExportFile(); })
+
+                  Row({ space: 5 }) {
+                    SymbolGlyph($r('sys.symbol.arrowshape_turn_up_right'))
+                      .fontSize(14)
+                      .fontColor([Tokens.accent])
+                    Text('分享文件')
+                      .fontSize(Tokens.fsCaption)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.accent)
+                      .maxLines(1)
+                  }
+                  .id('backup_quick_share_file_btn')
+                  .layoutWeight(1)
+                  .height(36)
+                  .justifyContent(FlexAlign.Center)
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.accentSoft)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                  .onClick(() => { void this.runQuickShareFile(); })
+
+                  Row({ space: 5 }) {
+                    SymbolGlyph($r('sys.symbol.folder'))
+                      .fontSize(14)
+                      .fontColor([Tokens.fg])
+                    Text('导入文件')
+                      .fontSize(Tokens.fsCaption)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.fg)
+                      .maxLines(1)
+                  }
+                  .id('backup_quick_import_file_btn')
+                  .layoutWeight(1)
+                  .height(36)
+                  .justifyContent(FlexAlign.Center)
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.surface2)
+                  .border({ width: 0.75, color: Tokens.line })
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                  .onClick(() => { void this.runQuickImportFile(); })
+                }
+                .width('100%')
+              }
+              .width('100%')
+              .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+
+              SettingsDivider()
+              Row() {
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.gearshape'),
+                  title: '全量配置 JSON 备份 / 恢复',
+                  subtitle: this.cfg.webDavBackupApiKeys && hasAnyConfiguredApiKey(this.cfg)
+                    ? '导出/分享/导入 .json 文件或剪贴板（支持智能合并与 AES-256-GCM 加密 API Key）'
+                    : '导出/分享/导入 .json 文件或剪贴板（支持智能合并 / 完全覆盖与加密 API Key）',
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_wd_json', 30),
+                  onTap: () => {
+                    this.openJsonSheet('full');
+                  }
+                })
+              }
+              .id('backup_full_json_row')
+              .width('100%')
+              SettingsDivider()
+              Row() {
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.funnel'),
+                  title: '独立屏蔽规则 JSON 导入 / 导出',
+                  subtitle: '导出/分享/导入 .json 规则文件或剪贴板（屏蔽词、黑白名单与 UP 备注）',
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_wd_json', 30),
+                  onTap: () => {
+                    this.openJsonSheet('rules');
+                  }
+                })
+              }
+              .id('backup_rules_json_row')
+              .width('100%')
+            }
+            .id('local_json_backup_card')
+            .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'local_json_backup'))
+            .shadow(Mat.cardShadow(this.hdsOn))
+            .clip(true)
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_wd_json', 30), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              centerY: this.wave.scaleCenterY('c_wd_json')
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('c_wd_json', 30), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .onAreaChange((_o: Area, n: Area) => {
+              this.wave.record('c_wd_json', n);
+              this.recordAnchor('local_json_backup', n);
+            })
+
+            SettingsGroupTitle({
               label: '快速填入常用服务端',
               entered: this.entered,
-              distanceVp: this.cardDist('g_wd_preset', 0)
+              distanceVp: this.cardDist('g_wd_preset', 260)
             })
               .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_wd_preset', n); })
               Flex({ wrap: FlexWrap.Wrap }) {
@@ -1422,63 +1368,6 @@ export struct SettingsWebDavPage {
                 this.recordAnchor('webdav_apikey', n);
               })
 
-              SettingsGroupTitle({
-                label: '离线 JSON 导入与导出',
-                entered: this.entered,
-                distanceVp: this.cardDist('g_wd_json', 520)
-              })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_wd_json', n); })
-              Column() {
-                SettingsLinkRow({
-                  icon: $r('sys.symbol.gearshape'),
-                  title: '全量配置 JSON 备份 / 恢复',
-                  subtitle: this.cfg.webDavBackupApiKeys && hasAnyConfiguredApiKey(this.cfg)
-                    ? '通过剪贴板导出或恢复完整本机配置（支持 AES-256-GCM 加密包含 API Key）'
-                    : '通过剪贴板导出或粘贴恢复完整本机配置（可选加密包含 API Key）',
-                  entered: this.entered,
-                  cardDelay: this.cardDelayOf('c_wd_json', 560),
-                  onTap: () => {
-                    this.jsonSheetMode = 'full';
-                    this.jsonDraft = '';
-                    this.resetJsonSecretUi();
-                    this.jsonSheetOpen = true;
-                  }
-                })
-                SettingsDivider()
-                SettingsLinkRow({
-                  icon: $r('sys.symbol.funnel'),
-                  title: '独立屏蔽规则 JSON 导入 / 导出',
-                  subtitle: '仅导出或导入关键词/正则屏蔽、黑名单、白名单、弹幕词与 UP 备注',
-                  entered: this.entered,
-                  cardDelay: this.cardDelayOf('c_wd_json', 560),
-                  onTap: () => {
-                    this.jsonSheetMode = 'rules';
-                    this.jsonDraft = '';
-                    this.resetJsonSecretUi();
-                    this.jsonSheetOpen = true;
-                  }
-                })
-              }
-              .width('100%')
-              .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(Mat.cardBorder(this.hdsOn))
-              .shadow(Mat.cardShadow(this.hdsOn))
-              .clip(true)
-              .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
-              .animation(this.useBloom() && this.entered
-                ? Motion.bloomOpacityAnimByDist(this.cardDist('c_wd_json', 560), this.motionMode, Motion.BASE_DELAY_SECONDARY)
-                : null)
-              .scale({
-                x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-                centerY: this.wave.scaleCenterY('c_wd_json')
-              })
-              .animation(this.useBloom() && this.entered
-                ? Motion.bloomTransformAnimByDist(this.cardDist('c_wd_json', 560), this.motionMode, Motion.BASE_DELAY_SECONDARY)
-                : null)
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_wd_json', n); })
-
               Blank().height(this.bottomInset + 24)
             }
             .width('100%')
@@ -1499,7 +1388,8 @@ export struct SettingsWebDavPage {
           .height(0)
           .bindSheet($$this.jsonSheetOpen, this.jsonBackupSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
             this.jsonSheetOpen = false;
-            this.resetJsonSecretUi();
+            this.jsonInitialDraft = '';
+            this.jsonInitialFileName = '';
           }))
 
         Row()

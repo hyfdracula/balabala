@@ -1510,6 +1510,22 @@ export struct SettingsAppearancePage {
                   })
                   SettingsDivider()
                   SettingsToggleRow({
+                    icon: $r('sys.symbol.paintpalette'),
+                    title: '底部导航栏选中底色',
+                    subtitle: this.cfg.dockActiveBg
+                      ? '选中底栏页签时叠加主题色柔和底色遮罩（关闭后仅保留实心图标与主题色高亮）'
+                      : '已去除选中态底色遮罩，仅以实心图标与主题色高亮标识当前页签',
+                    isOn: this.cfg.dockActiveBg,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_dock', 540),
+                    onChanged: (v: boolean) => {
+                      this.save((c: AppSettings) => { c.dockActiveBg = v; });
+                      Toast.ok(v ? '已开启底部导航栏选中底色' : '已去除底部导航栏选中底色');
+                    }
+                  })
+                    .id('settings_appearance_dock_active_bg_toggle')
+                  SettingsDivider()
+                  SettingsToggleRow({
                     icon: $r('sys.symbol.chevron_up'),
                     title: '顶栏滚动隐藏',
                     subtitle: '首页与动态上滑隐藏顶部悬浮栏，下滑恢复',

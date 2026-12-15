@@ -1,5 +1,6 @@
 import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { FloatingBarSpec } from '../../common/Chrome';
+import { shouldShowDockActiveBg } from '../../common/DockConfig';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import {
@@ -885,7 +886,7 @@ export struct SettingsAdvancedVisualPage {
                 .layoutWeight(1)
                 .height('100%')
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(Tokens.accentSoft)
+                .backgroundColor(shouldShowDockActiveBg(true, this.cfg.dockActiveBg) ? Tokens.accentSoft : Color.Transparent)
                 .justifyContent(FlexAlign.Center)
                 .alignItems(HorizontalAlign.Center)
 

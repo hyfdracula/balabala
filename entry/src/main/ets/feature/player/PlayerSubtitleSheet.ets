@@ -4,10 +4,11 @@ import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { PlayStreamBundle, SubtitleCue, SubtitleTrackMeta } from '../../common/Types';
 import { AiClientApi, ASR_LOCAL_TRACK_ID, AsrTranscribeResult } from '../../core/api/AiClientApi';
+import { AsrAudioSourceCandidate } from '../../core/api/AsrAudioPolicy';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { clonePlayerControlLayout } from './PlayerControlLayout';
-import { playerPickAsrAudioUrls } from './PlayerPureHelpers';
+import { playerPickAsrAudioCandidates } from './PlayerPureHelpers';
 import {
   SUBTITLE_CTRL_BTN_MODES,
   SUBTITLE_CTRL_BTN_TAP_MODES,
@@ -1393,15 +1394,15 @@ export async function playerRunAsrSubtitleTranscribe(
   fallbackDurationSec: number,
   onStage: (hint: string) => void
 ): Promise<AsrTranscribeResult> {
-  let audioUrls: string[] = playerPickAsrAudioUrls(streamBundle);
-  if (audioUrls.length === 0 && cid > 0) {
+  let audioCands: AsrAudioSourceCandidate[] = playerPickAsrAudioCandidates(streamBundle);
+  if (audioCands.length === 0 && cid > 0) {
     const fetchedBundle: PlayStreamBundle | null = (isBangumi && epId > 0)
       ? await BiliVideoApi.fetchBangumiPlayUrl(epId, cid, 32)
       : await BiliVideoApi.fetchPlayUrl(bvid, cid, 32);
-    audioUrls = playerPickAsrAudioUrls(fetchedBundle);
+    audioCands = playerPickAsrAudioCandidates(fetchedBundle);
   }
   const durSec: number = durationMs > 0 ? Math.round(durationMs / 1000) : fallbackDurationSec;
-  return await AiClientApi.transcribeVideoAudio(cfg, audioUrls, durSec, onStage);
+  return await AiClientApi.transcribeVideoAudio(cfg, [], durSec, onStage, false, audioCands);
 }
 
 /**

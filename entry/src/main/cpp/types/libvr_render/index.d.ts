@@ -27,4 +27,19 @@ export const createColorSession: (
 export const resizeColorSession: (sessionId: number, widthPx: number, heightPx: number) => void;
 export const setColorPaused: (sessionId: number, paused: boolean) => void;
 export const hasColorSessionError: (sessionId: number) => boolean;
+export interface AudioTranscodeResult {
+  ok: boolean;
+  outputBytes: number;
+  durationMs: number;
+  truncated: boolean;
+  sourceBitrateBps: number;
+  error: string;
+}
+
 export const destroyColorSession: (sessionId: number) => void;
+export const transcodeAudioToAac: (
+  srcPath: string,
+  dstPath: string,
+  targetBitrateBps: number,
+  maxOutputBytes: number
+) => Promise<AudioTranscodeResult>;

@@ -34,6 +34,7 @@ export class StorageKeys {
   static readonly NAV_STACK_DEPTH: string = 'navStackDepth';
   static readonly DOCK_HIDDEN: string = 'dockHidden';
   static readonly DOCK_AUTO_HIDE: string = 'dockAutoHide';
+  static readonly DOCK_ACTIVE_BG: string = 'dockActiveBg';
   static readonly TOP_BAR_HIDDEN: string = 'topBarHidden';
   static readonly TOP_BAR_AUTO_HIDE: string = 'topBarAutoHide';
 

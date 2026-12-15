@@ -80,6 +80,7 @@ import {
 } from '../entry/src/main/ets/common/BigImageSizeRules.ets';
 import { extractIncomingUriFromWant, isShortLinkHostUrl, parseBiliLink } from '../entry/src/main/ets/common/BiliLinkParser.ets';
 import {
+  DOCK_ACTIVE_BG_DEFAULT,
   DOCK_ALIGN_DEFAULT,
   DOCK_LABEL_MODE_DEFAULT,
   DOCK_LABEL_MODE_ICON_ONLY,
@@ -91,7 +92,8 @@ import {
   migrateLegacyDockToV2,
   normalizeDockLayoutV2,
   normalizeDockWidth,
-  shouldInsertDockSplitPreviewSpacer
+  shouldInsertDockSplitPreviewSpacer,
+  shouldShowDockActiveBg
 } from '../entry/src/main/ets/common/DockConfig.ets';
 import {
   computeAnchorIndexWithDivider,
@@ -290,6 +292,24 @@ import {
   parseSummaryResponseBody,
   splitInlineThinkTags
 } from '../entry/src/main/ets/core/api/AiClientApi.ets';
+import {
+  ASR_FALLBACK_413_LIMIT_BYTES,
+  ASR_MAX_SOURCE_DOWNLOAD_BYTES,
+  ASR_MAX_UPLOAD_BYTES_DEFAULT,
+  ASR_MAX_UPLOAD_BYTES_OPENAI,
+  ASR_TARGET_BITRATE_BPS,
+  computeAsrDownloadTimeoutMs,
+  computeAsrUploadTimeoutMs,
+  computeEffectiveAsrDurationSec,
+  decideAsrAudioCompression,
+  estimateEffectiveAudioBitrateBps,
+  formatAsrCompleteToast,
+  formatAsrLimitMb,
+  isRetryableAsrHttpStatus,
+  resolveAsrMaxUploadBytes,
+  resolveAsrSourceDownloadCapBytes,
+  shouldAcceptTranscodedOutput
+} from '../entry/src/main/ets/core/api/AsrAudioPolicy.ets';
 import { isDolbyVisionCodec, isDolbyVisionQuality, isDolbyVisionTrack, isHdrCodec, isHdrQuality, isHdrTrack, BiliVideoApi, BiliCommentApi, canViewSubDialog, resolveCommentDialogId } from '../entry/src/main/ets/core/api/BiliVideoApi.ets';
 import { asNum, asObj, asStr, parseDashTrack, signBiliAppParams } from '../entry/src/main/ets/core/api/BiliApiJson.ets';
 import { BiliUserApi, BiliDynamicApi, BiliMessageApi, BiliFavoriteApi, BiliUpSpaceApi } from '../entry/src/main/ets/core/api/BiliUserApi.ets';
@@ -317,8 +337,25 @@ import {
 } from '../entry/src/main/ets/feature/dynamic/DynamicStatStore.ets';
 import {
   applyImportedFilterRulesToSettings,
-  buildFilterRulesBundleJson
+  BACKUP_SCHEMA_V1,
+  BACKUP_SCHEMA_VERSION,
+  buildBackupExportFileName,
+  buildCloudBackupBundleJson,
+  buildFilterRulesBundleJson,
+  FILTER_RULES_SCHEMA_V1,
+  formatBackupExportTimeLabel,
+  inspectCloudBackupJson,
+  inspectFilterRulesJson,
+  mergeBackupNumberLists,
+  mergeBackupSettingsJsonPayload,
+  mergeBackupStringLists,
+  sanitizeBackupFontPath
 } from '../entry/src/main/ets/core/storage/PrefsBackupHelper.ets';
+import {
+  extractDisplayFileNameFromUri,
+  MAX_BACKUP_FILE_BYTES,
+  sanitizeExportFileName
+} from '../entry/src/main/ets/core/storage/SettingsBackupFileHelper.ets';
 import {
   API_PATH_COLLECTED_LIST,
   API_PATH_FAV_SEASON_LIST,
@@ -413,6 +450,8 @@ import { parseMarkdownInlines } from '../entry/src/main/ets/common/MarkdownText.
 import {
   playerComputeFlyerTransform,
   playerComputeSlideSeekDeltaMs,
+  playerPickAsrAudioCandidates,
+  playerPickAsrAudioUrls,
   playerPlanCommentTimestampJump
 } from '../entry/src/main/ets/feature/player/PlayerPureHelpers.ets';
 import {
@@ -1869,8 +1908,6 @@ const STALE_ASYNC_ALLOWLIST: Set<string> = new Set<string>([
   'settings/SettingsWebDavPage.ets::confirmWebDavDecryptRestore',
   'settings/SettingsWebDavPage.ets::executeWebDavUpload',
   'settings/SettingsWebDavPage.ets::runDownload',
-  'settings/SettingsWebDavPage.ets::runJsonExport',
-  'settings/SettingsWebDavPage.ets::runJsonImport',
   'settings/SettingsWebDavPage.ets::runTest',
   // Single non-overlapping loaders (fire once per page appear / fixed target; no reset-vs-more race).
   'listen/ListenTabPage.ets::loadFavFolders',
@@ -12993,5 +13030,664 @@ describe('Suite 75: Vertical/Landscape Bidirectional Fullscreen Switch & Pull-Do
     assert.equal(setGestureSrc.includes(".id('settings_gesture_landscape_fs_swipe_down_portrait')"), true);
     assert.equal(regSrc.includes("id: 'sr_player_fs_orient_switch'"), true);
     assert.equal(regSrc.includes("id: 'sr_landscape_fs_swipe_down_portrait'"), true);
+  });
+});
+
+// ============================================================================
+// Suite 76: ASR 50MB Upload Cap, Auto 64kbps Native Compression & Retry (#377)
+// ============================================================================
+describe('Suite 76: ASR 50MB Upload Cap, Auto 64kbps Compression, Fallback & Retry (#377)', () => {
+  it('resolves 50MB default upload limit for SiliconFlow/Bailian/Custom and 24MB for official OpenAI', () => {
+    assert.equal(resolveAsrMaxUploadBytes('https://api.siliconflow.cn/v1'), 50 * 1024 * 1024);
+    assert.equal(resolveAsrMaxUploadBytes('https://dashscope.aliyuncs.com/compatible-mode/v1'), 50 * 1024 * 1024);
+    assert.equal(resolveAsrMaxUploadBytes('https://my-whisper.example.com/v1'), 50 * 1024 * 1024);
+    assert.equal(resolveAsrMaxUploadBytes(''), 50 * 1024 * 1024);
+    assert.equal(resolveAsrMaxUploadBytes('https://api.openai.com/v1'), 24 * 1024 * 1024);
+    assert.equal(resolveAsrMaxUploadBytes('HTTPS://API.OPENAI.COM/v1/audio/transcriptions'), 24 * 1024 * 1024);
+    assert.equal(formatAsrLimitMb(ASR_MAX_UPLOAD_BYTES_DEFAULT), 50);
+    assert.equal(formatAsrLimitMb(ASR_MAX_UPLOAD_BYTES_OPENAI), 24);
+  });
+
+  it('decides automatic 64kbps compression accurately and skips redundant re-encoding on native 64k AAC', () => {
+    const limit50 = ASR_MAX_UPLOAD_BYTES_DEFAULT;
+
+    // 1. Native Bilibili 30216 64K AAC (~28MB for 60min = ~65kbps) <= 50MB -> skip lossy re-encode
+    const native64k = decideAsrAudioCompression({
+      fileBytes: 29 * 1024 * 1024,
+      durationSec: 3600,
+      declaredBandwidthBps: 66000,
+      trackId: 30216,
+      codecs: 'mp4a.40.2',
+      uploadLimitBytes: limit50
+    });
+    assert.equal(native64k.shouldTranscode, false);
+    assert.equal(native64k.reason, 'already_64k_or_lower');
+
+    // 2. 192kbps track (43MB for 30min) -> compress to 64kbps to speed up upload & shrink size ~3x
+    const track192k = decideAsrAudioCompression({
+      fileBytes: 43 * 1024 * 1024,
+      durationSec: 1800,
+      declaredBandwidthBps: 192000,
+      trackId: 30280,
+      codecs: 'mp4a.40.2',
+      uploadLimitBytes: limit50
+    });
+    assert.equal(track192k.shouldTranscode, true);
+    assert.equal(track192k.reason, 'bitrate_above_64k');
+    assert.equal(track192k.targetBitrateBps, ASR_TARGET_BITRATE_BPS);
+
+    // 3. Long audio > 50MB (even if 64kbps, e.g. 2h = 58MB) -> transcode + clean M4A mux truncation inside 50MB
+    const overLimit = decideAsrAudioCompression({
+      fileBytes: 58 * 1024 * 1024,
+      durationSec: 7200,
+      declaredBandwidthBps: 64000,
+      trackId: 30216,
+      codecs: 'mp4a.40.2',
+      uploadLimitBytes: limit50
+    });
+    assert.equal(overLimit.shouldTranscode, true);
+    assert.equal(overLimit.reason, 'exceeds_upload_limit');
+
+    // 4. Special codecs (Dolby 30250 / Hi-Res FLAC 30251) & durl video container -> must transcode
+    const flacTrack = decideAsrAudioCompression({
+      fileBytes: 12 * 1024 * 1024,
+      durationSec: 120,
+      declaredBandwidthBps: 800000,
+      trackId: 30251,
+      codecs: 'fLaC',
+      uploadLimitBytes: limit50
+    });
+    assert.equal(flacTrack.shouldTranscode, true);
+    assert.equal(flacTrack.reason, 'special_codec');
+
+    const durlTrack = decideAsrAudioCompression({
+      fileBytes: 10 * 1024 * 1024,
+      durationSec: 300,
+      declaredBandwidthBps: 0,
+      trackId: 0,
+      codecs: 'mp4_durl',
+      uploadLimitBytes: limit50,
+      isContainerWithVideo: true
+    });
+    assert.equal(durlTrack.shouldTranscode, true);
+    assert.equal(durlTrack.reason, 'extract_audio_from_video');
+
+    assert.equal(estimateEffectiveAudioBitrateBps(8 * 1024 * 1024, 1000, 192000), Math.round((8 * 1024 * 1024 * 8) / 1000));
+    assert.equal(estimateEffectiveAudioBitrateBps(1000, 0, 132000), 132000);
+  });
+
+  it('scales download cap, timeouts, retry policy, transcode acceptance & truncated duration safely', () => {
+    assert.equal(
+      resolveAsrSourceDownloadCapBytes(ASR_MAX_UPLOAD_BYTES_DEFAULT, 65000, 30216, 'mp4a.40.2'),
+      ASR_MAX_UPLOAD_BYTES_DEFAULT + 4 * 1024 * 1024
+    );
+    assert.equal(
+      resolveAsrSourceDownloadCapBytes(ASR_MAX_UPLOAD_BYTES_DEFAULT, 192000, 30280, 'mp4a.40.2'),
+      ASR_MAX_SOURCE_DOWNLOAD_BYTES
+    );
+
+    assert.equal(shouldAcceptTranscodedOutput(40 * 1024 * 1024, 14 * 1024 * 1024, ASR_MAX_UPLOAD_BYTES_DEFAULT), true);
+    assert.equal(shouldAcceptTranscodedOutput(20 * 1024 * 1024, 19.5 * 1024 * 1024, ASR_MAX_UPLOAD_BYTES_DEFAULT), false);
+    assert.equal(shouldAcceptTranscodedOutput(65 * 1024 * 1024, 49 * 1024 * 1024, ASR_MAX_UPLOAD_BYTES_DEFAULT), true);
+    assert.equal(shouldAcceptTranscodedOutput(65 * 1024 * 1024, 51 * 1024 * 1024, ASR_MAX_UPLOAD_BYTES_DEFAULT), false);
+    assert.equal(shouldAcceptTranscodedOutput(10 * 1024 * 1024, 0, ASR_MAX_UPLOAD_BYTES_DEFAULT), false);
+
+    const dlTo = computeAsrDownloadTimeoutMs(ASR_MAX_SOURCE_DOWNLOAD_BYTES);
+    assert.equal(dlTo.connectMs, 15000);
+    assert.ok(dlTo.transferMs >= 180000 && dlTo.inactivityMs === 30000);
+
+    const up10 = computeAsrUploadTimeoutMs(10 * 1024 * 1024);
+    const up25 = computeAsrUploadTimeoutMs(25 * 1024 * 1024);
+    const up50 = computeAsrUploadTimeoutMs(50 * 1024 * 1024);
+    assert.equal(up10.transferMs, 120000);
+    assert.ok(up25.transferMs > up10.transferMs && up50.transferMs > up25.transferMs);
+    assert.equal(up50.transferMs, 300000);
+
+    for (const s of [0, 408, 429, 502, 503, 504]) {
+      assert.equal(isRetryableAsrHttpStatus(s), true, `status ${s} should retry`);
+    }
+    for (const s of [200, 400, 401, 403, 404, 413, 422, 500]) {
+      assert.equal(isRetryableAsrHttpStatus(s), false, `status ${s} must not blindly retry`);
+    }
+
+    assert.equal(computeEffectiveAsrDurationSec(7200, 6000_000, 50_000_000, 80_000_000), 6000);
+    assert.equal(computeEffectiveAsrDurationSec(3600, 0, 50_000_000, 100_000_000), 1800);
+    assert.equal(computeEffectiveAsrDurationSec(600, 0, 10_000_000, 10_000_000), 600);
+
+    const t50 = formatAsrCompleteToast(42, true, true, 50, true, true);
+    assert.equal(t50.includes('50MB'), true);
+    assert.equal(t50.includes('64k'), true);
+    assert.equal(t50.includes('18MB'), false);
+    const t24 = formatAsrCompleteToast(15, true, false, 24, true, false);
+    assert.equal(t24.includes('24MB'), true);
+  });
+
+  it('prioritizes 30216 64K even when bandwidth=0 and falls back to durlFallbackUrl when DASH is absent', () => {
+    const bundle = {
+      quality: 80,
+      acceptQuality: [80],
+      acceptDescription: ['1080P'],
+      durationMs: 1200000,
+      dashVideos: [],
+      dashAudios: [
+        { id: 30280, label: '192K', baseUrl: 'https://cdn/192k.m4s', backupUrls: [], codecs: 'mp4a.40.2', bandwidth: 192000, width: 0, height: 0, frameRate: '' },
+        { id: 30251, label: 'FLAC', baseUrl: 'https://cdn/flac.m4s', backupUrls: [], codecs: 'fLaC', bandwidth: 900000, width: 0, height: 0, frameRate: '' },
+        { id: 30216, label: '64K', baseUrl: 'https://cdn/64k.m4s', backupUrls: ['https://cdn/64k_bk.m4s'], codecs: 'mp4a.40.2', bandwidth: 0, width: 0, height: 0, frameRate: '' }
+      ],
+      durlFallbackUrl: ''
+    };
+    const cands = playerPickAsrAudioCandidates(bundle);
+    assert.equal(cands[0].trackId, 30216);
+    assert.equal(cands[0].url, 'https://cdn/64k.m4s');
+    assert.equal(cands[0].bandwidthBps, 64000);
+    assert.equal(cands[1].url, 'https://cdn/64k_bk.m4s');
+    assert.equal(cands[2].trackId, 30280);
+    assert.equal(cands[3].trackId, 30251);
+    assert.deepEqual(playerPickAsrAudioUrls(bundle), [
+      'https://cdn/64k.m4s',
+      'https://cdn/64k_bk.m4s',
+      'https://cdn/192k.m4s',
+      'https://cdn/flac.m4s'
+    ]);
+
+    const durlOnlyBundle = {
+      quality: 32,
+      acceptQuality: [32],
+      acceptDescription: ['480P'],
+      durationMs: 300000,
+      dashVideos: [],
+      dashAudios: [],
+      durlFallbackUrl: 'https://cdn/fallback.mp4'
+    };
+    const durlCands = playerPickAsrAudioCandidates(durlOnlyBundle);
+    assert.equal(durlCands.length, 1);
+    assert.equal(durlCands[0].url, 'https://cdn/fallback.mp4');
+    assert.equal(durlCands[0].codecs, 'mp4_durl');
+  });
+
+  it('guards AiClientApi streaming/fallback/413/cleanup, native AAC transcoder, default SiliconFlow settings & UI copy (#377)', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.asrProvider, 'siliconflow');
+    assert.equal(def.asrBaseUrl, 'https://api.siliconflow.cn/v1');
+    assert.equal(def.asrModel, 'FunAudioLLM/SenseVoiceSmall');
+
+    const aiApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/AiClientApi.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const subSheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerSubtitleSheet.ets'), 'utf8');
+    const settingsAiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsAiSummaryPage.ets'), 'utf8');
+    const regSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+    const cppSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/cpp/audio_transcoder.cpp'), 'utf8');
+    const napiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/cpp/napi_init.cpp'), 'utf8');
+    const cmakeSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/cpp/CMakeLists.txt'), 'utf8');
+
+    assert.equal(aiApiSrc.includes('18 * 1024 * 1024'), false);
+    assert.equal(aiApiSrc.includes('18MB'), false);
+    assert.equal(playerSrc.includes('18MB'), false);
+    assert.equal(settingsAiSrc.includes('18MB'), false);
+    assert.equal(settingsAiSrc.includes('50MB'), true);
+    assert.equal(settingsAiSrc.includes('64kbps'), true);
+    assert.equal(settingsAiSrc.includes("id('settings_asr_limit_hint')"), true);
+    assert.equal(regSrc.includes('50MB'), true);
+    assert.equal(regSrc.includes('64kbps'), true);
+
+    assert.equal(aiApiSrc.includes('new rcp.MultipartForm('), true);
+    assert.equal(aiApiSrc.includes('AsrBoundedFileWriteStream'), true);
+    assert.equal(aiApiSrc.includes('vrRender.transcodeAudioToAac('), true);
+    assert.equal(aiApiSrc.includes('ASR_FALLBACK_413_LIMIT_BYTES'), true);
+    assert.equal(aiApiSrc.includes('isRetryableAsrHttpStatus('), true);
+    assert.equal(aiApiSrc.includes('fileIo.truncateSync('), true);
+    assert.equal(aiApiSrc.includes('safeUnlinkFile(srcPath)'), true);
+    assert.equal(aiApiSrc.includes('safeUnlinkFile(dstPath)'), true);
+    assert.equal(aiApiSrc.includes('safeUnlinkFile(retry413Path)'), true);
+    assert.equal(ASR_FALLBACK_413_LIMIT_BYTES, 24 * 1024 * 1024);
+
+    assert.equal(playerSrc.includes('playerPickAsrAudioCandidates'), true);
+    assert.equal(playerSrc.includes('resolveAsrAudioCandidates('), true);
+    assert.equal(playerSrc.includes('formatAsrCompleteToast('), true);
+    assert.equal(subSheetSrc.includes('playerPickAsrAudioCandidates'), true);
+
+    assert.equal(cppSrc.includes('AV_OUTPUT_FORMAT_M4A'), true);
+    assert.equal(cppSrc.includes('OH_MD_KEY_ENABLE_SYNC_MODE'), true);
+    assert.equal(cppSrc.includes('OH_MD_KEY_ENABLE_MOOV_FRONT'), true);
+    assert.equal(cppSrc.includes('payload[0] == 0xFF && (payload[1] & 0xF0) == 0xF0'), true);
+    assert.equal(cppSrc.includes('muxByteBudget'), true);
+    assert.equal(napiSrc.includes('transcodeAudioToAac'), true);
+    assert.equal(napiSrc.includes('napi_create_async_work'), true);
+    assert.equal(cmakeSrc.includes('audio_transcoder.cpp'), true);
+    assert.equal(cmakeSrc.includes('libnative_media_acodec.so'), true);
+  });
+});
+
+// ============================================================================
+// Suite 77: Settings JSON File Export, Import, Version Compat & Cross-Ticket Merge (#397)
+// ============================================================================
+describe('Suite 77: Settings JSON File Export, Import, Version Compatibility & Conflict Merge (#397)', () => {
+  it('strips credentials and sandbox absolute paths on export and emits versioned schema metadata', () => {
+    const src = defaultAppSettings();
+    src.themeMode = 'dark';
+    src.pureBlackDark = true;
+    src.accentId = 'blue';
+    src.wifiQuality = 116;
+    src.webDavUrl = 'https://dav.jianguoyun.com/dav/';
+    src.webDavRemoteDir = 'BalaBala';
+    src.webDavUser = 'alice@example.com';
+    src.webDavPass = 'super-secret-dav-pass';
+    src.aiApiKey = 'sk-secret-ai-key';
+    src.asrApiKey = 'sk-secret-asr-key';
+    src.danmakuCustomFontPath = '/data/storage/el2/base/haps/entry/files/danmaku_fonts/dm_font_12345.ttf';
+    src.upRemarks = { '42': '技术UP' };
+    src.blockSoftAdDyn = true;
+    src.blockSoftAdComment = true;
+
+    const raw = buildCloudBackupBundleJson(src, false, [1001, 2002], ['广告词']);
+    const parsed = JSON.parse(raw) as Record<string, Object>;
+    assert.equal(parsed['schema'], BACKUP_SCHEMA_V1);
+    assert.equal(parsed['schemaVersion'], BACKUP_SCHEMA_VERSION);
+    assert.equal(parsed['app'], 'BalaBala');
+    assert.equal(typeof parsed['exportedAt'], 'number');
+
+    const settings = parsed['settings'] as Record<string, Object>;
+    assert.equal(settings['webDavPass'], '');
+    assert.equal(settings['aiApiKey'], '');
+    assert.equal(settings['asrApiKey'], '');
+    assert.equal(settings['danmakuCustomFontPath'], 'dm_font_12345.ttf');
+    assert.equal(settings['themeMode'], 'dark');
+    assert.equal(settings['wifiQuality'], 116);
+    assert.equal(raw.includes('super-secret-dav-pass'), false);
+    assert.equal(raw.includes('sk-secret-ai-key'), false);
+    assert.equal(raw.includes('sk-secret-asr-key'), false);
+    assert.equal(raw.includes('SESSDATA'), false);
+    assert.equal(raw.includes('/data/storage/'), false);
+
+    assert.equal(sanitizeBackupFontPath('/data/el2/dm_font_9.otf'), 'dm_font_9.otf');
+    assert.equal(sanitizeBackupFontPath('C:\\temp\\my.ttf'), 'my.ttf');
+    assert.equal(sanitizeBackupFontPath('..'), '');
+
+    const rulesRaw = buildFilterRulesBundleJson(src, [1001]);
+    const rulesObj = JSON.parse(rulesRaw) as Record<string, Object>;
+    assert.equal(rulesObj['schema'], FILTER_RULES_SCHEMA_V1);
+    assert.equal(rulesObj['schemaVersion'], 1);
+    assert.equal(rulesObj['app'], 'BalaBala');
+    assert.equal(rulesObj['blockSoftAdDyn'], true, '#397 x #385: filter rules export must keep blockSoftAdDyn');
+    assert.equal(rulesObj['blockSoftAdComment'], true, '#397 x #385: filter rules export must keep blockSoftAdComment');
+    assert.equal(rulesRaw.includes('super-secret-dav-pass'), false);
+    assert.equal(rulesRaw.includes('sk-secret-ai-key'), false);
+  });
+
+  it('generates deterministic ASCII-safe filenames and extracts display names from encoded URIs', () => {
+    const fixedTs = new Date(2026, 11, 15, 9, 5, 7).getTime();
+    assert.equal(buildBackupExportFileName('full', false, fixedTs), 'balabala_settings_20261215_090507.json');
+    assert.equal(buildBackupExportFileName('full', true, fixedTs), 'balabala_settings_enc_20261215_090507.json');
+    assert.equal(buildBackupExportFileName('rules', false, fixedTs), 'balabala_filter_rules_20261215_090507.json');
+    assert.equal(formatBackupExportTimeLabel(fixedTs), '2026-12-15 09:05');
+    assert.equal(formatBackupExportTimeLabel(0), '');
+
+    assert.equal(sanitizeExportFileName('my:bad/name'), 'my_bad_name.json');
+    assert.equal(sanitizeExportFileName('backup.json'), 'backup.json');
+    assert.equal(
+      extractDisplayFileNameFromUri('file://docs/storage/Download/%E5%A4%87%E4%BB%BD_2026.json?foo=1'),
+      '备份_2026.json'
+    );
+    assert.equal(MAX_BACKUP_FILE_BYTES, 5 * 1024 * 1024);
+  });
+
+  it('validates schema compatibility strictly, rejects unrelated/null payloads, and warns on newer schemas', () => {
+    const knownKeys = PrefsStore.knownSettingKeys();
+
+    assert.equal(inspectCloudBackupJson('', knownKeys).valid, false);
+    assert.equal(inspectCloudBackupJson('not json', knownKeys).valid, false);
+    assert.equal(inspectCloudBackupJson('[1,2,3]', knownKeys).valid, false);
+    assert.equal(inspectCloudBackupJson('{}', knownKeys).valid, false);
+    assert.equal(inspectCloudBackupJson('{"hello":"world","name":"pkg"}', knownKeys).valid, false);
+    assert.equal(inspectCloudBackupJson('{"settings":null}', knownKeys).valid, false);
+    assert.equal(inspectCloudBackupJson('{"schema":"other_app_v1","settings":{"themeMode":"dark"}}', knownKeys).valid, false);
+
+    const rulesRaw = buildFilterRulesBundleJson(defaultAppSettings(), [999]);
+    const rulesInspect = inspectCloudBackupJson(rulesRaw, knownKeys);
+    assert.equal(rulesInspect.valid, true);
+    assert.equal(rulesInspect.kind, 'filter_rules');
+    assert.equal(rulesInspect.blockedMidCount, 1);
+
+    // Filter rules with only #385 soft-ad keys must also validate cleanly
+    const softAdOnly = inspectFilterRulesJson(JSON.stringify({
+      schema: FILTER_RULES_SCHEMA_V1,
+      blockSoftAdDyn: true,
+      blockSoftAdComment: true
+    }));
+    assert.equal(softAdOnly.valid, true);
+    assert.equal(softAdOnly.recognizedSettingCount, 2);
+
+    const legacyInspect = inspectCloudBackupJson('{"themeMode":"dark","wifiQuality":116,"futureKey":true}', knownKeys);
+    assert.equal(legacyInspect.valid, true);
+    assert.equal(legacyInspect.kind, 'legacy_settings');
+    assert.equal(legacyInspect.recognizedSettingCount, 2);
+    assert.equal(legacyInspect.unknownSettingCount, 1);
+
+    const futureBundle = JSON.stringify({
+      schema: 'balabala_backup_v2',
+      schemaVersion: 2,
+      exportedAt: 1765789200000,
+      settings: { themeMode: 'dark', wifiQuality: 120, brandNewV2Toggle: true },
+      blockedMids: [101, 202]
+    });
+    const futureInspect = inspectCloudBackupJson(futureBundle, knownKeys);
+    assert.equal(futureInspect.valid, true);
+    assert.equal(futureInspect.kind, 'full_bundle');
+    assert.equal(futureInspect.isNewerSchema, true);
+    assert.equal(futureInspect.schemaVersion, 2);
+    assert.equal(futureInspect.recognizedSettingCount, 2);
+    assert.equal(futureInspect.unknownSettingCount, 1);
+    assert.ok(futureInspect.warningMsg.includes('v2'));
+
+    const fullBundle = buildCloudBackupBundleJson(defaultAppSettings(), false, [333], []);
+    const rulesFromFull = inspectFilterRulesJson(fullBundle);
+    assert.equal(rulesFromFull.valid, true);
+    assert.equal(rulesFromFull.blockedMidCount, 1);
+    assert.ok(rulesFromFull.warningMsg.includes('全量配置'));
+  });
+
+  it('merges collections non-destructively in merge mode, replaces cleanly in overwrite mode & keeps #385 soft-ad toggles', () => {
+    const current = defaultAppSettings();
+    current.themeMode = 'light';
+    current.wifiQuality = 80;
+    current.reduceMotion = true;
+    current.motionMode = 'classic';
+    current.homeRefreshRows = 6;
+    current.upRemarks = { '10': '本机备注', '20': '旧备注' };
+    current.danmakuBlockedWords = ['本机词A', '共同词'];
+    current.dafeiyuWords = ['本地鱼'];
+    current.homeFilter.blockedKeywords = ['本机关键词'];
+    current.homeFilter.blockedUps = [{ mid: 100, name: '本地拉黑UP' }];
+    current.homeFilter.savedProfiles = [{
+      id: 'local_p', name: '本地方案', strictMode: false, presetTier: 'custom',
+      minViews: 1000, minLikeRatePct: 0, minDurationSec: 0, maxDurationSec: 0, maxPubAgeDays: 0,
+      onlyUps: [], blockedKeywords: ['a'], onlyKeywords: [], blockedZones: [], onlyZones: []
+    }];
+
+    const importedObj: Record<string, Object> = {
+      themeMode: 'dark',
+      motionMode: 'vivid',
+      upRemarks: { '20': '备份新备注', '30': '新增UP备注' },
+      danmakuBlockedWords: ['共同词', '备份词B'],
+      dafeiyuWords: ['本地鱼', '备份鲸'],
+      homeFilter: {
+        enabled: true,
+        blockedKeywords: ['备份关键词'],
+        blockedUps: [{ mid: 100, name: '本地拉黑UP' }, { mid: 200, name: '备份拉黑UP' }],
+        savedProfiles: [{
+          id: 'imp_p', name: '备份方案', strictMode: true, presetTier: 'strict',
+          minViews: 5000, minLikeRatePct: 3, minDurationSec: 0, maxDurationSec: 0, maxPubAgeDays: 0,
+          onlyUps: [], blockedKeywords: ['b'], onlyKeywords: [], blockedZones: [], onlyZones: []
+        }]
+      }
+    };
+
+    const merged = mergeBackupSettingsJsonPayload(current, importedObj, 'merge');
+    assert.equal(merged['themeMode'], 'dark');
+    assert.equal(merged['homeRefreshRows'], 6, 'merge mode must preserve local settings absent in older/partial backup');
+    assert.equal(merged['motionMode'], 'vivid');
+    assert.equal(merged['reduceMotion'], false, 'coupled legacy reduceMotion must follow imported motionMode');
+    assert.deepEqual(merged['danmakuBlockedWords'], ['本机词A', '共同词', '备份词B']);
+    assert.deepEqual(merged['dafeiyuWords'], ['本地鱼', '备份鲸']);
+    assert.deepEqual(merged['upRemarks'], { '10': '本机备注', '20': '备份新备注', '30': '新增UP备注' });
+
+    const mergedHf = merged['homeFilter'] as Record<string, Object>;
+    assert.equal(mergedHf['enabled'], true);
+    assert.deepEqual(mergedHf['blockedKeywords'], ['本机关键词', '备份关键词']);
+    assert.equal((mergedHf['blockedUps'] as Object[]).length, 2);
+    assert.equal((mergedHf['savedProfiles'] as Object[]).length, 2);
+
+    const overwritten = mergeBackupSettingsJsonPayload(current, importedObj, 'overwrite');
+    assert.equal(overwritten['homeRefreshRows'], undefined);
+    assert.deepEqual(overwritten['danmakuBlockedWords'], ['共同词', '备份词B']);
+
+    assert.deepEqual(mergeBackupNumberLists([1, 2], [2, 3, -1, 0], 'merge'), [1, 2, 3]);
+    assert.deepEqual(mergeBackupNumberLists([1, 2], [2, 3], 'overwrite'), [2, 3]);
+    assert.deepEqual(mergeBackupStringLists(['A', 'B'], ['b', 'C'], 'merge', true), ['A', 'B', 'C']);
+    assert.deepEqual(mergeBackupStringLists(['A', 'B'], ['C'], 'overwrite'), ['C']);
+
+    const cfgForMerge = defaultAppSettings();
+    cfgForMerge.dynBlockedKeywords = ['本机动态词'];
+    cfgForMerge.upRemarks = { '1': '本机' };
+    cfgForMerge.blockSoftAdDyn = false;
+    cfgForMerge.blockSoftAdComment = false;
+    const rulesJson = JSON.stringify({
+      schema: FILTER_RULES_SCHEMA_V1,
+      dynBlockedKeywords: ['导入动态词'],
+      upRemarks: { '2': '导入' },
+      blockSoftAdDyn: true,
+      blockSoftAdComment: true,
+      blockedMids: [77]
+    });
+    const mergeRes = applyImportedFilterRulesToSettings(rulesJson, cfgForMerge, 'merge');
+    assert.equal(mergeRes.ok, true);
+    assert.deepEqual(cfgForMerge.dynBlockedKeywords, ['本机动态词', '导入动态词']);
+    assert.deepEqual(cfgForMerge.upRemarks, { '1': '本机', '2': '导入' });
+    assert.equal(cfgForMerge.blockSoftAdDyn, true);
+    assert.equal(cfgForMerge.blockSoftAdComment, true);
+
+    const cfgForOverwrite = defaultAppSettings();
+    cfgForOverwrite.dynBlockedKeywords = ['本机动态词'];
+    cfgForOverwrite.upRemarks = { '1': '本机' };
+    const owRes = applyImportedFilterRulesToSettings(rulesJson, cfgForOverwrite, 'overwrite');
+    assert.equal(owRes.ok, true);
+    assert.deepEqual(cfgForOverwrite.dynBlockedKeywords, ['导入动态词']);
+    assert.deepEqual(cfgForOverwrite.upRemarks, { '2': '导入' });
+    assert.equal(cfgForOverwrite.blockSoftAdDyn, true);
+    assert.equal(cfgForOverwrite.blockSoftAdComment, true);
+    assert.equal(applyImportedFilterRulesToSettings('{"unrelated":1}', cfgForOverwrite, 'merge').ok, false);
+  });
+
+  it('executes PrefsStore importCloudBackupJson cleanly without local migration clobber (#397 x #437 x #427) and syncs visual state', async () => {
+    const initial = defaultAppSettings();
+    initial.themeMode = 'light';
+    initial.accentId = 'pink';
+    initial.pureBlackDark = false;
+    initial.webDavUrl = 'https://dav.jianguoyun.com/dav/';
+    initial.webDavRemoteDir = 'BalaBala';
+    initial.webDavPass = 'keep-my-dav-pass';
+    initial.aiApiKey = 'keep-my-ai-key';
+    initial.homeRefreshRows = 8;
+    initial.danmakuBlockedWords = ['本机弹幕词'];
+    initial.dockActiveBg = true;
+    PrefsStore.saveSettings(initial);
+
+    const badRes = await PrefsStore.importCloudBackupJson('{"foo":"bar"}', '', true, 'merge');
+    assert.equal(badRes.ok, false);
+    assert.equal(PrefsStore.settings().homeRefreshRows, 8);
+
+    const rulesPayload = PrefsStore.exportFilterRulesJson();
+    const wrongKindRes = await PrefsStore.importCloudBackupJson(rulesPayload, '', true, 'merge');
+    assert.equal(wrongKindRes.ok, false);
+    assert.ok(wrongKindRes.errorMsg.includes('独立屏蔽规则'));
+    assert.equal(PrefsStore.settings().homeRefreshRows, 8);
+
+    // Partial backup intentionally turns off mine history module, sets dafeiyuShowCount=true,
+    // sets playerSubtitleBtnMode='fullscreen', and turns off dockActiveBg (#427)
+    const partialBackup = JSON.stringify({
+      schema: BACKUP_SCHEMA_V1,
+      schemaVersion: 1,
+      exportedAt: Date.now(),
+      settings: {
+        themeMode: 'dark',
+        pureBlackDark: true,
+        accentId: 'blue',
+        wifiQuality: 120,
+        dockActiveBg: false,
+        mineModules: ['watch_later', 'favorites'],
+        dafeiyuShowCount: true,
+        playerSubtitleBtnMode: 'fullscreen',
+        danmakuBlockedWords: ['备份弹幕词']
+      }
+    });
+    AppStorage.delete('themeReq');
+    const okRes = await PrefsStore.importCloudBackupJson(partialBackup, '', true, 'merge');
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.strategy, 'merge');
+
+    const after = PrefsStore.settings();
+    assert.equal(after.themeMode, 'dark');
+    assert.equal(after.pureBlackDark, true);
+    assert.equal(after.accentId, 'blue');
+    assert.equal(after.wifiQuality, 120);
+    assert.equal(after.dockActiveBg, false, '#397 x #427: imported dockActiveBg must persist');
+    assert.deepEqual(
+      after.mineModules,
+      ['watch_later', 'favorites'],
+      '#397 x #437: local one-time history migration must never clobber imported mineModules'
+    );
+    assert.equal(after.dafeiyuShowCount, true, '#397: local one-time dafeiyu migration must never clobber imported backup');
+    assert.equal(after.playerSubtitleBtnMode, 'fullscreen', '#397: local one-time subtitle migration must never clobber imported backup');
+    assert.equal(after.homeRefreshRows, 8, 'merge import preserved local field absent from backup');
+    assert.equal(after.webDavPass, 'keep-my-dav-pass', 'local WebDAV password must always be preserved');
+    assert.equal(after.aiApiKey, 'keep-my-ai-key', 'local AI key must be preserved when backup omits keys');
+    assert.deepEqual(after.danmakuBlockedWords, ['本机弹幕词', '备份弹幕词']);
+    assert.equal(AppStorage.get('accentId'), 'blue', 'live accent must update immediately after import');
+    assert.equal(AppStorage.get('pureBlackDark'), true, 'live pureBlackDark must update immediately after import');
+    assert.equal(AppStorage.get(StorageKeys.DOCK_ACTIVE_BG), false, '#397 x #427: live dockActiveBg must update immediately after import');
+    assert.ok(String(AppStorage.get('themeReq') ?? '').startsWith('dark|'), 'live themeReq must trigger theme switch immediately');
+
+    PrefsStore.saveSettings(defaultAppSettings());
+  });
+
+  it('wires SettingsBackupFileHelper, SettingsBackupSheet, SettingsWebDavPage, SettingsPage & SettingsRegistry end-to-end', () => {
+    const fileHelperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/SettingsBackupFileHelper.ets'), 'utf8');
+    const sheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsBackupSheet.ets'), 'utf8');
+    const webdavSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsWebDavPage.ets'), 'utf8');
+    const settingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPage.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+
+    assert.equal(fileHelperSrc.includes('DocumentSaveOptions'), true);
+    assert.equal(fileHelperSrc.includes('DocumentSelectOptions'), true);
+    assert.equal(fileHelperSrc.includes('systemShare.ShareController'), true);
+    assert.equal(fileHelperSrc.includes('fileIo.readSync('), true);
+    assert.equal(fileHelperSrc.includes('fileIo.readTextSync('), false, 'must use openSync+readSync on picker URIs, never fileIo.readTextSync');
+    assert.equal(fileHelperSrc.includes('ignoreBOM: true'), true);
+
+    for (const anchor of [
+      'json_sheet_export_file_btn',
+      'json_sheet_share_file_btn',
+      'json_sheet_export_clip_btn',
+      'json_sheet_pick_file_btn',
+      'json_sheet_strategy_merge',
+      'json_sheet_strategy_overwrite',
+      'json_sheet_preview_card',
+      'json_sheet_switch_rules_btn',
+      'json_sheet_textarea',
+      'json_sheet_import_confirm_btn',
+      'json_sheet_skip_keys_btn'
+    ]) {
+      assert.equal(sheetSrc.includes(`'${anchor}'`), true, `SettingsBackupSheet missing QA anchor: ${anchor}`);
+    }
+    assert.equal(sheetSrc.includes('一键导出并复制到剪贴板'), true, 'must keep existing clipboard export label for QA & UX continuity');
+    assert.equal(sheetSrc.includes('this.pageDisposed'), true, 'sheet async ops must guard against unmount');
+
+    for (const anchor of [
+      'local_json_backup_card',
+      'backup_quick_export_file_btn',
+      'backup_quick_share_file_btn',
+      'backup_quick_import_file_btn',
+      'backup_full_json_row',
+      'backup_rules_json_row'
+    ]) {
+      assert.equal(webdavSrc.includes(`'${anchor}'`), true, `SettingsWebDavPage missing QA anchor: ${anchor}`);
+    }
+    assert.equal(webdavSrc.includes('SettingsJsonBackupSheet('), true);
+    assert.equal(settingsSrc.includes("'settings_webdav_row'"), true);
+    assert.equal(prefsSrc.includes('applyImportedVisualState('), true);
+
+    const backupSearchItem = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_local_json_backup');
+    assert.ok(backupSearchItem !== undefined, 'sr_local_json_backup must exist in SettingsRegistry');
+    assert.equal(backupSearchItem!.route, 'settings_webdav');
+    assert.equal(backupSearchItem!.anchorId, 'local_json_backup');
+    for (const q of ['导出 json', '导入 设置', 'json 文件', '换机 备份', '配置 备份']) {
+      assert.ok(
+        matchSettingsSearchRank(backupSearchItem!, q, false, false) > 0,
+        `sr_local_json_backup must match search query "${q}"`
+      );
+    }
+  });
+});
+
+// ============================================================================
+// Suite 78: Bottom Dock Active Mask Toggle, Multi-Surface Consistency & Prefs Sync (#427)
+// ============================================================================
+describe('Suite 78: Bottom Dock Active Mask Toggle, Multi-Surface Consistency & Prefs Sync (#427)', () => {
+  it('defaults DOCK_ACTIVE_BG_DEFAULT to true, evaluates shouldShowDockActiveBg cleanly, and extends isDockStyleTweaksDefault without breaking legacy callers', () => {
+    assert.equal(DOCK_ACTIVE_BG_DEFAULT, true);
+    assert.equal(shouldShowDockActiveBg(true, true), true);
+    assert.equal(shouldShowDockActiveBg(true, false), false);
+    assert.equal(shouldShowDockActiveBg(false, true), false);
+    assert.equal(shouldShowDockActiveBg(false, false), false);
+
+    assert.equal(
+      isDockStyleTweaksDefault(DOCK_LABEL_MODE_DEFAULT, DOCK_WIDTH_DEFAULT, DOCK_ALIGN_DEFAULT, false, false),
+      true
+    );
+    assert.equal(
+      isDockStyleTweaksDefault(DOCK_LABEL_MODE_DEFAULT, DOCK_WIDTH_DEFAULT, DOCK_ALIGN_DEFAULT, false, false, true),
+      true
+    );
+    assert.equal(
+      isDockStyleTweaksDefault(DOCK_LABEL_MODE_DEFAULT, DOCK_WIDTH_DEFAULT, DOCK_ALIGN_DEFAULT, false, false, false),
+      false
+    );
+  });
+
+  it('persists dockActiveBg with default true in narrow general prefs domain and syncs StorageKeys.DOCK_ACTIVE_BG', () => {
+    assert.equal(StorageKeys.DOCK_ACTIVE_BG, 'dockActiveBg');
+    const def = defaultAppSettings();
+    assert.equal(def.dockActiveBg, true);
+    assert.equal(classifyPrefsFieldDomain('dockActiveBg'), 'general');
+
+    const toggled = Object.assign({}, def, { dockActiveBg: false });
+    const diff = computeChangedPrefsDomains(def, toggled);
+    assert.equal(diff.general, true);
+    assert.equal(diff.appearance, false);
+    assert.equal(diff.playback, false);
+    assert.equal(diff.danmaku, false);
+    assert.equal(diff.filter, false);
+    assert.equal(diff.upRemarks, false);
+
+    PrefsStore.syncRuntimeAppStorage(def);
+    assert.equal(AppStorage.get(StorageKeys.DOCK_ACTIVE_BG), true);
+    PrefsStore.syncRuntimeAppStorage(toggled);
+    assert.equal(AppStorage.get(StorageKeys.DOCK_ACTIVE_BG), false);
+    PrefsStore.syncRuntimeAppStorage(def);
+    assert.equal(AppStorage.get(StorageKeys.DOCK_ACTIVE_BG), true);
+  });
+
+  it('wires ShellPage capsule & custom orb, SettingsAppearancePages, SettingsDockCustomPage preview & reset, SettingsAdvancedVisualPage preview, and SettingsRegistry search (#427)', () => {
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const shellSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/shell/ShellPage.ets'), 'utf8');
+    const appearSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsAppearancePages.ets'), 'utf8');
+    const dockCustomSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsDockCustomPage.ets'), 'utf8');
+    const advVisSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsAdvancedVisualPage.ets'), 'utf8');
+
+    assert.equal(prefsSrc.includes('dockActiveBg: boolean;'), true);
+    assert.equal(prefsSrc.includes('dockActiveBg: DOCK_ACTIVE_BG_DEFAULT,'), true);
+    assert.equal(prefsSrc.includes("out.dockActiveBg = mergeBool('dockActiveBg', def.dockActiveBg);"), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.DOCK_ACTIVE_BG, cfg.dockActiveBg);'), true);
+
+    assert.equal(shellSrc.includes('@StorageLink(StorageKeys.DOCK_ACTIVE_BG) dockActiveBg: boolean = DOCK_ACTIVE_BG_DEFAULT;'), true);
+    assert.equal(shellSrc.includes('if (shouldShowDockActiveBg(this.active, this.dockActiveBg))'), true);
+    assert.equal(shellSrc.includes('shouldShowDockActiveBg(this.tabIdx === i, this.dockActiveBg)'), true);
+    assert.equal(shellSrc.includes(".id('dock_tab_' + dockIndexToTabId(i))"), true);
+
+    assert.equal(appearSrc.includes(".id('settings_appearance_dock_active_bg_toggle')"), true);
+    assert.equal(appearSrc.includes('c.dockActiveBg = v;'), true);
+    assert.equal(dockCustomSrc.includes(".id('dock_custom_active_bg_toggle')"), true);
+    assert.equal(dockCustomSrc.includes('c.dockActiveBg = DOCK_ACTIVE_BG_DEFAULT;'), true);
+    assert.equal(dockCustomSrc.includes('shouldShowDockActiveBg(id === this.firstPrimaryItemId(), this.cfg.dockActiveBg)'), true);
+    assert.equal(dockCustomSrc.includes('shouldShowDockActiveBg(dockOrbItemId(slotToken) === this.firstPrimaryItemId(), this.cfg.dockActiveBg)'), true);
+    assert.equal(advVisSrc.includes('shouldShowDockActiveBg(true, this.cfg.dockActiveBg)'), true);
+
+    const item = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_dock_active_bg');
+    assert.ok(item !== undefined, 'sr_dock_active_bg must exist in SettingsRegistry');
+    assert.equal(item.route, 'settings_appearance');
+    assert.equal(item.anchorId, 'dock');
+    assert.ok(matchSettingsSearchRank(item, '底部导航栏 遮罩', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(item, '粉色底色', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(item, '底栏选中底色', false, false) > 0);
   });
 });

@@ -77,6 +77,7 @@ import {
   DEFAULT_DOCK_CAPSULE_ITEMS,
   DEFAULT_DOCK_SLOT_ORDER,
   DEFAULT_DOCK_TOP_ITEMS,
+  DOCK_ACTIVE_BG_DEFAULT,
   DOCK_ALIGN_DEFAULT,
   DOCK_CUSTOM_VERSION_CURRENT,
   DOCK_LABEL_MODE_DEFAULT,
@@ -122,7 +123,12 @@ import {
 import { ANIM_SPEED_BALANCED, MOTION_CLASSIC, MOTION_VIVID, Motion } from '../../common/Motion';
 import { StorageKeys } from '../../common/StorageKeys';
 import { storyNormalizeVideoKey } from '../../feature/story/StoryFeedRules';
-import { THEME_AUTO } from '../../common/Theme';
+import {
+  THEME_AUTO,
+  applyAccentColor,
+  applyPureBlackDark,
+  normalizeThemeMode
+} from '../../common/Theme';
 import {
   DEFAULT_SPONSOR_SERVER,
   SponsorBlockApi,
@@ -139,6 +145,7 @@ import {
 } from '../danmaku/DanmakuFontManager';
 import {
   BackupDecryptResult,
+  BackupImportStrategy,
   BackupInspectResult,
   EncryptedBackupSecrets,
   ParsedFilterRulesResult,
@@ -150,8 +157,13 @@ import {
   extractEncryptedSecretsFromObject,
   hasAnyConfiguredApiKey,
   inspectCloudBackupJson,
+  inspectFilterRulesJson,
+  mergeBackupNumberLists,
+  mergeBackupSettingsJsonPayload,
+  mergeBackupStringLists,
   parseAudioQueueSnapshotJson,
   parseLocalAudioPlaylistsJson,
+  sanitizeBackupFontPath,
   serializeAudioQueueSnapshot
 } from './PrefsBackupHelper';
 
@@ -271,6 +283,8 @@ export interface CloudBackupImportResult {
   needPassphrase: boolean;
   restoredApiKeys: boolean;
   errorMsg: string;
+  warningMsg?: string;
+  strategy?: BackupImportStrategy;
 }
 
 export interface BlockedUpEntry {
@@ -391,6 +405,7 @@ export interface AppSettings extends DockCustomSnapshot {
   dockWidth: string; // 'auto' | 'standard' | 'compact' | 'mini'
   dockLayout: string; // 'center' | 'split'
   dockAutoHide: boolean;
+  dockActiveBg: boolean; // 底部导航栏选中项主题色柔和底色遮罩（默认开启，关闭后仅保留实心图标与主题色高亮）
   dockCustomOn: boolean; // 导航栏自定义总开关（默认关闭，保持原有布局与交互）
   dockSearchPos: string; // 'dock_orb' | 'top_bar' | 'both' | 'dock_tab' | 'hidden'
   dockStoryPos: string; // 'hidden' | 'dock_orb' | 'dock_tab'
@@ -763,6 +778,7 @@ export function defaultAppSettings(): AppSettings {
     dockWidth: DOCK_WIDTH_DEFAULT,
     dockLayout: 'center',
     dockAutoHide: false,
+    dockActiveBg: DOCK_ACTIVE_BG_DEFAULT,
     dockCustomOn: false,
     dockSearchPos: DOCK_SEARCH_POS_DEFAULT,
     dockStoryPos: DOCK_STORY_POS_DEFAULT,
@@ -1391,9 +1407,10 @@ export class PrefsStore {
     }
   }
 
-  private static loadSettingsFromDisk(): AppSettings {
+  private static loadSettingsFromDisk(rawJsonOverride?: string): AppSettings {
     const def: AppSettings = defaultAppSettings();
-    const rawJson: string = PrefsStore.getStr(SETTINGS_JSON_KEY, '');
+    const isOverride: boolean = rawJsonOverride !== undefined;
+    const rawJson: string = isOverride ? (rawJsonOverride as string) : PrefsStore.getStr(SETTINGS_JSON_KEY, '');
     if (rawJson !== '') {
       try {
         const parsed = JSON.parse(rawJson) as Record<string, Object>;
@@ -1435,6 +1452,7 @@ export class PrefsStore {
         out.dockWidth = normalizeDockWidth(mergeStr('dockWidth', def.dockWidth));
         out.dockLayout = mergeStr('dockLayout', def.dockLayout);
         out.dockAutoHide = mergeBool('dockAutoHide', def.dockAutoHide);
+        out.dockActiveBg = mergeBool('dockActiveBg', def.dockActiveBg);
         out.defaultStartTab = Math.max(0, Math.min(3, Math.floor(mergeNum('defaultStartTab', def.defaultStartTab))));
         out.defaultHomeTab = mergeStr('defaultHomeTab', def.defaultHomeTab);
         out.upSpaceDefaultTab = mergeStr('upSpaceDefaultTab', def.upSpaceDefaultTab);
@@ -1640,7 +1658,7 @@ export class PrefsStore {
           ? rawSubBtnMode
           : 'all';
         let needPersistSubtitleBtnAll: boolean = false;
-        if (!PrefsStore.getBool('migrated_subtitle_btn_all_v1', false)) {
+        if (!isOverride && !PrefsStore.getBool('migrated_subtitle_btn_all_v1', false)) {
           if (out.playerSubtitleBtnMode === 'fullscreen') {
             out.playerSubtitleBtnMode = 'all';
           }
@@ -1945,7 +1963,7 @@ export class PrefsStore {
           mergeStr('accountBlockSyncMode', def.accountBlockSyncMode)
         );
         let needPersistDafeiyuBannerOff: boolean = false;
-        if (!PrefsStore.getBool('migrated_dafeiyu_banner_off_v1', false)) {
+        if (!isOverride && !PrefsStore.getBool('migrated_dafeiyu_banner_off_v1', false)) {
           out.dafeiyuShowCount = false;
           needPersistDafeiyuBannerOff = true;
         }
@@ -2057,7 +2075,7 @@ export class PrefsStore {
           out.simpleMineVisibleIds = cleanMine;
         }
         let needPersistMineHistoryModule: boolean = false;
-        if (!PrefsStore.getBool('migrated_mine_history_module_v1', false)) {
+        if (!isOverride && !PrefsStore.getBool('migrated_mine_history_module_v1', false)) {
           const modMig = migrateMineModulesForHistoryDefault(out.mineModules, false);
           out.mineModules = modMig.modules;
           const simpleMig = migrateSimpleMineIdsForHistoryModule(out.simpleMineVisibleIds, false);
@@ -2173,7 +2191,7 @@ export class PrefsStore {
             out.aiPromptPresets = cleanP;
           }
         }
-        if (needPersistDafeiyuBannerOff || needPersistSubtitleBtnAll || needPersistMineHistoryModule) {
+        if (!isOverride && (needPersistDafeiyuBannerOff || needPersistSubtitleBtnAll || needPersistMineHistoryModule)) {
           if (needPersistDafeiyuBannerOff) {
             PrefsStore.putBool('migrated_dafeiyu_banner_off_v1', true);
           }
@@ -2189,6 +2207,10 @@ export class PrefsStore {
         return out;
       } catch (_e) {
       }
+    }
+
+    if (isOverride) {
+      return def;
     }
 
     // 新装首次启动标记迁移完成，避免用户后续手动切换开关在下次重启被误重置
@@ -2421,6 +2443,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('dockWidth', cfg.dockWidth);
     AppStorage.setOrCreate('dockLayout', cfg.dockLayout);
     AppStorage.setOrCreate('dockAutoHide', cfg.dockAutoHide);
+    AppStorage.setOrCreate(StorageKeys.DOCK_ACTIVE_BG, cfg.dockActiveBg);
     const dockNorm: NormalizedDockLayout = normalizeDockLayoutV2(
       cfg.dockCapsuleItems,
       cfg.dockBottomSlots,
@@ -3893,13 +3916,41 @@ export class PrefsStore {
     return next;
   }
 
-  static exportSettingsJson(): string {
-    return JSON.stringify(PrefsStore.settings(), null, 2);
+  static knownSettingKeys(): string[] {
+    return Object.keys(defaultAppSettings());
   }
 
-  static importSettingsJson(raw: string): boolean {
+  private static applyImportedVisualState(prev: AppSettings, restored: AppSettings): void {
+    if (restored.accentId !== prev.accentId) {
+      applyAccentColor(restored.accentId);
+    }
+    if (restored.pureBlackDark !== prev.pureBlackDark) {
+      applyPureBlackDark(restored.pureBlackDark);
+    }
+    const prevMode: string = normalizeThemeMode(prev.themeMode);
+    const nextMode: string = normalizeThemeMode(restored.themeMode);
+    if (nextMode !== prevMode) {
+      AppStorage.setOrCreate('themeReq', nextMode + '|' + Date.now());
+    }
+  }
+
+  static exportSettingsJson(): string {
+    const cloned = JSON.parse(JSON.stringify(PrefsStore.settings())) as AppSettings;
+    // 防御性脱敏：即使直接调用纯设置导出，也绝不泄露 WebDAV 密码与 API Key
+    cloned.webDavPass = '';
+    cloned.aiApiKey = '';
+    cloned.asrApiKey = '';
+    cloned.danmakuCustomFontPath = sanitizeBackupFontPath(cloned.danmakuCustomFontPath);
+    return JSON.stringify(cloned, null, 2);
+  }
+
+  static importSettingsJson(raw: string, strategy: BackupImportStrategy = 'overwrite'): boolean {
     const clean: string = raw.trim();
     if (clean === '') {
+      return false;
+    }
+    const inspect: BackupInspectResult = inspectCloudBackupJson(clean, PrefsStore.knownSettingKeys());
+    if (!inspect.valid || inspect.kind === 'filter_rules') {
       return false;
     }
     try {
@@ -3907,21 +3958,39 @@ export class PrefsStore {
       if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
         return false;
       }
-      // 支持完整备份包格式（含 blockedMids / blockedKeywords）或纯 AppSettings JSON
-      if (parsed['settings'] !== undefined && typeof parsed['settings'] === 'object') {
-        const innerJson: string = JSON.stringify(parsed['settings']);
-        PrefsStore.putStr(SETTINGS_JSON_KEY, innerJson);
+      const hasSettingsWrapper: boolean = parsed['settings'] !== undefined &&
+        parsed['settings'] !== null &&
+        typeof parsed['settings'] === 'object' &&
+        !Array.isArray(parsed['settings']);
+      const incomingSettingsObj: Record<string, Object> = hasSettingsWrapper
+        ? (parsed['settings'] as Record<string, Object>)
+        : parsed;
+      const mergedObj: Record<string, Object> = mergeBackupSettingsJsonPayload(
+        PrefsStore.settings(),
+        incomingSettingsObj,
+        strategy
+      );
+      const mergedJson: string = JSON.stringify(mergedObj);
+      const normalized: AppSettings = PrefsStore.loadSettingsFromDisk(mergedJson);
+      if (hasSettingsWrapper) {
         if (Array.isArray(parsed['blockedMids'])) {
-          PrefsStore.saveBlockedMids(parsed['blockedMids'] as number[]);
+          const nextMids: number[] = mergeBackupNumberLists(
+            PrefsStore.loadBlockedMids(),
+            parsed['blockedMids'] as Object[],
+            strategy
+          );
+          PrefsStore.saveBlockedMids(nextMids);
         }
         if (Array.isArray(parsed['blockedKeywords'])) {
-          PrefsStore.saveBlockedKeywords(parsed['blockedKeywords'] as string[]);
+          const nextKws: string[] = mergeBackupStringLists(
+            PrefsStore.loadBlockedKeywords(),
+            parsed['blockedKeywords'] as Object[],
+            strategy
+          );
+          PrefsStore.saveBlockedKeywords(nextKws);
         }
-      } else {
-        PrefsStore.putStr(SETTINGS_JSON_KEY, clean);
       }
-      PrefsStore.cachedSettings = PrefsStore.loadSettingsFromDisk();
-      PrefsStore.syncRuntimeAppStorage(PrefsStore.cachedSettings);
+      PrefsStore.saveSettings(normalized);
       return true;
     } catch (_e) {
       return false;
@@ -3958,24 +4027,49 @@ export class PrefsStore {
   }
 
   static inspectCloudBackup(raw: string): BackupInspectResult {
-    return inspectCloudBackupJson(raw);
+    return inspectCloudBackupJson(raw, PrefsStore.knownSettingKeys());
+  }
+
+  static inspectFilterRules(raw: string): BackupInspectResult {
+    return inspectFilterRulesJson(raw);
   }
 
   /**
    * 导入全量配置备份（兼容常规 JSON、含 AES-256-GCM 加密 API Key 的备份包以及旧版纯 AppSettings JSON）：
+   * - 支持 merge（智能合并：保留本机既有列表与备份未涵盖的新增字段）与 overwrite（完全覆盖）两种冲突策略；
    * - 若备份包包含加密密钥且未提供口令且未选择跳过，提前返回 needPassphrase=true，绝不破坏当前本机设置；
-   * - 若口令校验失败，提前中止并返回明确错误，不覆盖任何已有配置；
-   * - 恢复后自动保留本机已配置的 WebDAV 凭据及未在备份包中覆盖的本地 API Key。
+   * - 若口令校验失败或非 BalaBala 配置文件，提前中止并返回明确错误，不覆盖任何已有配置；
+   * - 恢复后自动保留本机已配置的 WebDAV 凭据、空降助手私人 ID（若备份为空）及未在备份包中覆盖的本地 API Key，
+   *   并实时触发主题、强调色与纯黑深色模式生效。
    */
   static async importCloudBackupJson(
     raw: string,
     passphrase: string = '',
-    skipEncryptedSecrets: boolean = false
+    skipEncryptedSecrets: boolean = false,
+    strategy: BackupImportStrategy = 'overwrite'
   ): Promise<CloudBackupImportResult> {
     const clean: string = raw.trim();
     if (clean === '') {
       return { ok: false, needPassphrase: false, restoredApiKeys: false, errorMsg: '备份内容为空' };
     }
+    const inspect: BackupInspectResult = PrefsStore.inspectCloudBackup(clean);
+    if (!inspect.valid) {
+      return {
+        ok: false,
+        needPassphrase: false,
+        restoredApiKeys: false,
+        errorMsg: inspect.errorMsg !== '' ? inspect.errorMsg : 'JSON 格式无效，请检查内容'
+      };
+    }
+    if (inspect.kind === 'filter_rules') {
+      return {
+        ok: false,
+        needPassphrase: false,
+        restoredApiKeys: false,
+        errorMsg: '检测到这是「独立屏蔽规则」文件，请在「独立屏蔽规则」入口导入以免影响其他设置'
+      };
+    }
+
     let parsed: Record<string, Object> | null = null;
     try {
       const obj = JSON.parse(clean) as Record<string, Object>;
@@ -4017,7 +4111,7 @@ export class PrefsStore {
       restoredApiKeys = decryptedAiKey !== '' || decryptedAsrKey !== '';
     }
 
-    const prev: AppSettings = PrefsStore.settings();
+    const prev: AppSettings = JSON.parse(JSON.stringify(PrefsStore.settings())) as AppSettings;
     const savedUrl: string = prev.webDavUrl;
     const savedRemoteDir: string = prev.webDavRemoteDir;
     const savedUser: string = prev.webDavUser;
@@ -4025,8 +4119,9 @@ export class PrefsStore {
     const savedFile: string = prev.webDavFileName;
     const savedAiKey: string = prev.aiApiKey;
     const savedAsrKey: string = prev.asrApiKey;
+    const savedSponsorUserId: string = prev.sponsorUserId;
 
-    const ok: boolean = PrefsStore.importSettingsJson(clean);
+    const ok: boolean = PrefsStore.importSettingsJson(clean, strategy);
     if (!ok) {
       return { ok: false, needPassphrase: false, restoredApiKeys: false, errorMsg: '配置解析失败，请检查 JSON 内容' };
     }
@@ -4061,12 +4156,33 @@ export class PrefsStore {
     } else if (restored.asrApiKey === '' && savedAsrKey !== '') {
       restored.asrApiKey = savedAsrKey;
     }
+    if (restored.sponsorUserId.trim() === '' && savedSponsorUserId.trim() !== '') {
+      restored.sponsorUserId = savedSponsorUserId;
+    }
+
+    // 跨设备或重装换包名后若自定义弹幕字体文件在本机沙箱不存在，自动安全回退默认字体，避免残留无效路径
+    let warningMsg: string = inspect.warningMsg;
+    if (PrefsStore.ready && restored.danmakuFontFamily === 'custom') {
+      const fontOk: boolean = restored.danmakuCustomFontPath !== '' &&
+        DanmakuFontManager.ensureCustomFontLoaded(restored.danmakuCustomFontPath);
+      if (!fontOk) {
+        restored.danmakuFontFamily = DANMAKU_FONT_DEFAULT;
+        restored.danmakuCustomFontPath = '';
+        restored.danmakuCustomFontName = '';
+        const fontWarn: string = '自定义弹幕字体文件未随 JSON 迁移，已回退默认字体';
+        warningMsg = warningMsg !== '' ? (warningMsg + '；' + fontWarn) : fontWarn;
+      }
+    }
+
     PrefsStore.saveSettings(restored);
+    PrefsStore.applyImportedVisualState(prev, restored);
     return {
       ok: true,
       needPassphrase: false,
       restoredApiKeys: restoredApiKeys || hadPlainKeys,
-      errorMsg: ''
+      errorMsg: '',
+      warningMsg: warningMsg,
+      strategy: strategy
     };
   }
 
@@ -4075,14 +4191,19 @@ export class PrefsStore {
     return buildFilterRulesBundleJson(PrefsStore.settings(), PrefsStore.loadBlockedMids());
   }
 
-  static importFilterRulesJson(raw: string): boolean {
-    const cfg: AppSettings = PrefsStore.settings();
-    const res: ParsedFilterRulesResult = applyImportedFilterRulesToSettings(raw, cfg);
+  static importFilterRulesJson(raw: string, strategy: BackupImportStrategy = 'merge'): boolean {
+    const cfg: AppSettings = JSON.parse(JSON.stringify(PrefsStore.settings())) as AppSettings;
+    const res: ParsedFilterRulesResult = applyImportedFilterRulesToSettings(raw, cfg, strategy);
     if (!res.ok) {
       return false;
     }
     if (res.blockedMids !== null) {
-      PrefsStore.saveBlockedMids(res.blockedMids);
+      const nextMids: number[] = mergeBackupNumberLists(
+        PrefsStore.loadBlockedMids(),
+        res.blockedMids as Object[],
+        strategy
+      );
+      PrefsStore.saveBlockedMids(nextMids);
     }
     PrefsStore.saveSettings(cfg);
     return true;

@@ -99,6 +99,7 @@ import {
   WhisperSessionItem
 } from '../../common/Types';
 import { AiClientApi, ASR_LOCAL_TRACK_ID, AsrCachedSubtitleRecord, AsrTranscribeResult } from '../../core/api/AiClientApi';
+import { AsrAudioSourceCandidate, formatAsrCompleteToast } from '../../core/api/AsrAudioPolicy';
 import { normalizeAiSummaryItem } from '../../core/api/AiSummaryParser';
 import { BlockUserCoordinator } from '../../core/filter/BlockUserCoordinator';
 import {
@@ -440,7 +441,7 @@ import {
   playerShouldShowQuickAudioBtn
 } from './PlayerAudioModeRules';
 import { makeSettingsAnchorParam } from '../settings/SettingsRegistry';
-import { IDLE_SHEET_OPTS, FlyerTransform, CommentTimestampJumpPlan, playerComputeFlyerTransform, playerScalePresetLabel, playerComputeSlideSeekDeltaMs, playerResolveDefaultAspectMode, playerExportSubtitles, playerChapterIndexAtMs, playerBuildSponsorConfigSig, playerMergeDanmakuItems, playerResolveFullscreenTargetQuality, playerPickAsrAudioUrls, playerResolveCurrentUserMid, playerCloneCommentWithVote, playerCloneCommentWithReplyDelta, playerPlanCommentTimestampJump } from './PlayerPureHelpers';
+import { IDLE_SHEET_OPTS, FlyerTransform, CommentTimestampJumpPlan, playerComputeFlyerTransform, playerScalePresetLabel, playerComputeSlideSeekDeltaMs, playerResolveDefaultAspectMode, playerExportSubtitles, playerChapterIndexAtMs, playerBuildSponsorConfigSig, playerMergeDanmakuItems, playerResolveFullscreenTargetQuality, playerPickAsrAudioCandidates, playerResolveCurrentUserMid, playerCloneCommentWithVote, playerCloneCommentWithReplyDelta, playerPlanCommentTimestampJump } from './PlayerPureHelpers';
 
 /**
  * 旗舰原生播放页（AVPlayer DASH+MP4 / TaskPool+DisplaySync 弹幕 / 空降助手 / 画中画 / AI 总结 / 笔记）：
@@ -12866,7 +12867,24 @@ export struct PlayerPage {
     }
   }
 
-  private pickAsrAudioUrls(stream: PlayStreamBundle | null): string[] { return playerPickAsrAudioUrls(stream); }
+  private async resolveAsrAudioCandidates(
+    reqBvid: string,
+    reqCid: number,
+    isStale: () => boolean
+  ): Promise<AsrAudioSourceCandidate[]> {
+    let audioCands: AsrAudioSourceCandidate[] = playerPickAsrAudioCandidates(this.streamBundle);
+    if (audioCands.length === 0 && reqCid > 0) {
+      const isBgm: boolean = (this.detail !== null && this.detail.isBangumi === true) || this.param.isBangumi === true;
+      const fetchedBundle: PlayStreamBundle | null = (isBgm && this.currentEpId > 0)
+        ? await BiliVideoApi.fetchBangumiPlayUrl(this.currentEpId, reqCid, 32)
+        : await BiliVideoApi.fetchPlayUrl(reqBvid, reqCid, 32);
+      if (isStale()) {
+        return [];
+      }
+      audioCands = playerPickAsrAudioCandidates(fetchedBundle);
+    }
+    return audioCands;
+  }
 
   private mountAsrCuesAsPrimarySubtitle(
     cues: SubtitleCue[],
@@ -12966,30 +12984,24 @@ export struct PlayerPage {
       this.aiAsrHint = '正在准备音频流...';
       Toast.info('正在调用自备语音转写接口...');
       try {
-        let audioUrls: string[] = this.pickAsrAudioUrls(this.streamBundle);
-        if (audioUrls.length === 0 && reqCid > 0) {
-          const isBgm: boolean = (this.detail !== null && this.detail.isBangumi === true) || this.param.isBangumi === true;
-          const fetchedBundle: PlayStreamBundle | null = (isBgm && this.currentEpId > 0)
-            ? await BiliVideoApi.fetchBangumiPlayUrl(this.currentEpId, reqCid, 32)
-            : await BiliVideoApi.fetchPlayUrl(reqBvid, reqCid, 32);
-          if (isStale()) {
-            return [];
-          }
-          audioUrls = this.pickAsrAudioUrls(fetchedBundle);
+        const audioCands: AsrAudioSourceCandidate[] = await this.resolveAsrAudioCandidates(reqBvid, reqCid, isStale);
+        if (isStale()) {
+          return [];
         }
         const durSec: number = this.durationMs > 0
           ? Math.round(this.durationMs / 1000)
           : (this.detail !== null && this.detail.duration > 0 ? this.detail.duration : 0);
         const asrRes: AsrTranscribeResult = await AiClientApi.transcribeVideoAudio(
           cfg,
-          audioUrls,
+          [],
           durSec,
           (stageHint: string) => {
             if (!isStale()) {
               this.aiAsrHint = stageHint;
             }
           },
-          true
+          true,
+          audioCands
         );
         if (isStale()) {
           return [];
@@ -13009,17 +13021,14 @@ export struct PlayerPage {
           this.mountAsrCuesAsPrimarySubtitle(asrRes.cues, false, truncated, estimatedTs, mountOnScreen);
           this.aiAsrError = '';
           Haptics.success();
-          if (truncated && estimatedTs) {
-            Toast.ok('转写完成（长音频已截断前 18MB，时间轴为估算，建议换用 Whisper 模型）');
-          } else if (truncated) {
-            Toast.ok('转写完成（共 ' + asrRes.cues.length + ' 段，长音频仅转写前 18MB）');
-          } else if (estimatedTs) {
-            Toast.ok('转写完成（共 ' + asrRes.cues.length + ' 段，时间轴按语速估算，建议换用 Whisper 模型）');
-          } else {
-            Toast.ok(mountOnScreen
-              ? ('语音转写完成，已挂载字幕（' + asrRes.cues.length + ' 段）')
-              : ('语音转写完成（' + asrRes.cues.length + ' 段）'));
-          }
+          Toast.ok(formatAsrCompleteToast(
+            asrRes.cues.length,
+            truncated,
+            estimatedTs,
+            asrRes.limitMb ?? 50,
+            mountOnScreen,
+            asrRes.compressedTo64k === true
+          ));
           return asrRes.cues;
         }
         this.aiAsrError = asrRes.error;
@@ -13132,23 +13141,16 @@ export struct PlayerPage {
       }
 
       try {
-        let audioUrls: string[] = this.pickAsrAudioUrls(this.streamBundle);
-        if (audioUrls.length === 0 && reqCid > 0) {
-          const isBgm: boolean = (this.detail !== null && this.detail.isBangumi === true) || this.param.isBangumi === true;
-          const fetchedBundle: PlayStreamBundle | null = (isBgm && this.currentEpId > 0)
-            ? await BiliVideoApi.fetchBangumiPlayUrl(this.currentEpId, reqCid, 32)
-            : await BiliVideoApi.fetchPlayUrl(reqBvid, reqCid, 32);
-          if (isStale()) {
-            return [];
-          }
-          audioUrls = this.pickAsrAudioUrls(fetchedBundle);
+        const audioCands: AsrAudioSourceCandidate[] = await this.resolveAsrAudioCandidates(reqBvid, reqCid, isStale);
+        if (isStale()) {
+          return [];
         }
         const durSec: number = this.durationMs > 0
           ? Math.round(this.durationMs / 1000)
           : (this.detail !== null && this.detail.duration > 0 ? this.detail.duration : 0);
         const asrRes: AsrTranscribeResult = await AiClientApi.transcribeVideoAudio(
           cfg,
-          audioUrls,
+          [],
           durSec,
           (stageHint: string) => {
             if (!isStale()) {
@@ -13157,7 +13159,9 @@ export struct PlayerPage {
                 onHint(stageHint);
               }
             }
-          }
+          },
+          false,
+          audioCands
         );
         if (isStale()) {
           return [];

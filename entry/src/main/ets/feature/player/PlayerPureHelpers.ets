@@ -14,6 +14,7 @@ import {
   VideoStreamTrack,
   VideoViewPoint
 } from '../../common/Types';
+import { AsrAudioSourceCandidate, isSpecialAsrAudioTrack } from '../../core/api/AsrAudioPolicy';
 import { isDolbyVisionQuality } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
@@ -285,41 +286,92 @@ export function playerCloneCommentWithReplyDelta(
   };
 }
 
-export function playerPickAsrAudioUrls(stream: PlayStreamBundle | null): string[] {
-  if (stream === null || stream.dashAudios.length === 0) {
+function estimateAsrTrackSortBitrate(tr: VideoStreamTrack): number {
+  if (tr.bandwidth > 0) {
+    return tr.bandwidth;
+  }
+  if (tr.id === 30216) {
+    return 64000;
+  }
+  if (tr.id === 30232) {
+    return 132000;
+  }
+  if (tr.id === 30280) {
+    return 192000;
+  }
+  if (tr.id === 30250) {
+    return 384000;
+  }
+  if (tr.id === 30251) {
+    return 960000;
+  }
+  return 99999999;
+}
+
+export function playerPickAsrAudioCandidates(stream: PlayStreamBundle | null): AsrAudioSourceCandidate[] {
+  if (stream === null) {
     return [];
   }
-  const standardTracks: VideoStreamTrack[] = [];
-  const fallbackTracks: VideoStreamTrack[] = [];
-  for (let i = 0; i < stream.dashAudios.length; i++) {
-    const tr: VideoStreamTrack = stream.dashAudios[i];
-    const codecsLow: string = tr.codecs.toLowerCase();
-    const isSpecial: boolean = tr.id === 30250 || tr.id === 30251 ||
-      codecsLow.indexOf('ec-3') >= 0 || codecsLow.indexOf('flac') >= 0;
-    if (!isSpecial) {
-      standardTracks.push(tr);
-    } else {
-      fallbackTracks.push(tr);
-    }
-  }
-  const pool: VideoStreamTrack[] = standardTracks.length > 0 ? standardTracks : fallbackTracks;
-  pool.sort((a: VideoStreamTrack, b: VideoStreamTrack) => {
-    const ba: number = a.bandwidth > 0 ? a.bandwidth : 99999999;
-    const bb: number = b.bandwidth > 0 ? b.bandwidth : 99999999;
-    return ba - bb;
-  });
-  const urls: string[] = [];
-  for (let i = 0; i < pool.length; i++) {
-    const tr: VideoStreamTrack = pool[i];
-    if (tr.baseUrl !== '' && urls.indexOf(tr.baseUrl) < 0) {
-      urls.push(tr.baseUrl);
+  const candidates: AsrAudioSourceCandidate[] = [];
+  const seenUrls: string[] = [];
+  const appendTrack = (tr: VideoStreamTrack): void => {
+    const bw: number = tr.bandwidth > 0 ? tr.bandwidth : (tr.id === 30216 ? 64000 : (tr.id === 30232 ? 132000 : (tr.id === 30280 ? 192000 : 0)));
+    if (tr.baseUrl !== '' && seenUrls.indexOf(tr.baseUrl) < 0) {
+      seenUrls.push(tr.baseUrl);
+      candidates.push({ url: tr.baseUrl, trackId: tr.id, bandwidthBps: bw, codecs: tr.codecs });
     }
     for (let j = 0; j < tr.backupUrls.length; j++) {
       const bu: string = tr.backupUrls[j];
-      if (bu !== '' && urls.indexOf(bu) < 0) {
-        urls.push(bu);
+      if (bu !== '' && seenUrls.indexOf(bu) < 0) {
+        seenUrls.push(bu);
+        candidates.push({ url: bu, trackId: tr.id, bandwidthBps: bw, codecs: tr.codecs });
       }
     }
+  };
+  if (stream.dashAudios.length > 0) {
+    const standardTracks: VideoStreamTrack[] = [];
+    const fallbackTracks: VideoStreamTrack[] = [];
+    for (let i = 0; i < stream.dashAudios.length; i++) {
+      const tr: VideoStreamTrack = stream.dashAudios[i];
+      if (!isSpecialAsrAudioTrack(tr.id, tr.codecs)) {
+        standardTracks.push(tr);
+      } else {
+        fallbackTracks.push(tr);
+      }
+    }
+    const sortByLowest = (a: VideoStreamTrack, b: VideoStreamTrack): number => {
+      const ba: number = estimateAsrTrackSortBitrate(a);
+      const bb: number = estimateAsrTrackSortBitrate(b);
+      if (ba !== bb) {
+        return ba - bb;
+      }
+      return a.id - b.id;
+    };
+    standardTracks.sort(sortByLowest);
+    fallbackTracks.sort(sortByLowest);
+    for (let i = 0; i < standardTracks.length; i++) {
+      appendTrack(standardTracks[i]);
+    }
+    for (let i = 0; i < fallbackTracks.length; i++) {
+      appendTrack(fallbackTracks[i]);
+    }
+  }
+  if (candidates.length === 0 && stream.durlFallbackUrl !== '') {
+    candidates.push({
+      url: stream.durlFallbackUrl,
+      trackId: 0,
+      bandwidthBps: 0,
+      codecs: 'mp4_durl'
+    });
+  }
+  return candidates;
+}
+
+export function playerPickAsrAudioUrls(stream: PlayStreamBundle | null): string[] {
+  const candidates: AsrAudioSourceCandidate[] = playerPickAsrAudioCandidates(stream);
+  const urls: string[] = [];
+  for (let i = 0; i < candidates.length; i++) {
+    urls.push(candidates[i].url);
   }
   return urls;
 }

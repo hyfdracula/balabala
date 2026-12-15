@@ -1033,7 +1033,8 @@ export struct SettingsAiSummaryPage {
                 this.recordAnchor('asr_section', n);
               })
 
-              Text('支持 Whisper（可返回逐句精准时间轴）及 SenseVoice 等兼容 /audio/transcriptions 的接口；无时间戳的纯文本模型将按语速估算时间轴。单视频上传音频上限 18MB，转写结果自动本地缓存（最多 50 条，清除缓存时同步清理）。')
+              Text('支持 Whisper（可返回逐句精准时间轴）及 SenseVoice 等兼容 /audio/transcriptions 的接口；无时间戳的纯文本模型将按语速估算时间轴。上传前将优先选用低码率音轨并自动压码至 64kbps（失败自动回退原音轨），单视频上传上限 50MB（OpenAI 官方端点自动适配 24MB），转写结果自动本地缓存（最多 50 条，清除缓存时同步清理）。')
+                .id('settings_asr_limit_hint')
                 .fontSize(11.5)
                 .fontColor(Tokens.dim2)
                 .lineHeight(17)

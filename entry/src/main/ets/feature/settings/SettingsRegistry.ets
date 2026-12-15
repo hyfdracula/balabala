@@ -113,7 +113,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
   {
     title: '同步与通用',
     items: [
-      { id: 'webdav', title: 'WebDAV 云同步与配置备份', subtitle: '服务地址与远程目录、坚果云 / Alist 云端同步与 JSON 规则导入导出' },
+      { id: 'webdav', title: 'WebDAV 云同步与配置备份', subtitle: '导出/导入设置 JSON 文件、系统分享备份、坚果云 / Alist 云端同步与屏蔽规则导入导出' },
       { id: 'mine_modules', title: '我的页显示设置', subtitle: '顶部快捷入口自定义、底部模块排序、稍后再看预览、消息中心与大会员徽标' },
       { id: 'incognito', title: '无痕观看模式', subtitle: '不记录本机历史，不上报云端播放进度' },
       { id: 'open_bili_links', title: '用 BalaBala 打开哔哩哔哩链接', subtitle: 'QQ / 浏览器 / 系统分享唤起与默认打开引导' },
@@ -207,9 +207,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_dock_custom',
-    title: '导航栏自定义（自由拖拽画布 / 任意功能入口 / 圆钮胶囊编组）',
+    title: '导航栏自定义（自由拖拽画布 / 任意功能入口 / 圆钮胶囊编组 / 选中底色）',
     subtitle: '外观与显示 → 外观设置 → 顶栏与底栏 → 导航栏自定义',
-    keywords: '导航栏 自定义 拖拽 画布 自由 排序 编组 圆钮 胶囊 仅图标 极简 弹性间隔 空白 历史 收藏 稍后再看 追番 缓存 消息 设置 搜索 顶部搜索 单手 靠右 靠左 底部导航栏 底栏 按键 隐藏 互换 位置 浮岛',
+    keywords: '导航栏 自定义 拖拽 画布 自由 排序 编组 圆钮 胶囊 仅图标 极简 弹性间隔 空白 历史 收藏 稍后再看 追番 缓存 消息 设置 搜索 顶部搜索 单手 靠右 靠左 底部导航栏 底栏 按键 隐藏 互换 位置 浮岛 选中底色 选中遮罩 遮罩 粉色底色',
     group: '外观与显示',
     route: 'settings_dock_custom',
     anchorId: 'dock_custom',
@@ -217,10 +217,21 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     simpleId: 'appearance'
   },
   {
-    id: 'sr_topbar_dock',
-    title: '顶栏与底栏（宽度 / 滚动隐藏 / 启动页 / 首页频道 / 横滑 / 返回退出）',
+    id: 'sr_dock_active_bg',
+    title: '底部导航栏选中底色（保留 / 去除选中遮罩层）',
     subtitle: '外观与显示 → 外观设置 → 顶栏与底栏',
-    keywords: '顶栏 顶部导航栏 顶部导航栏宽度 顶栏滚动隐藏 顶栏自动隐藏 上滑隐藏 自动隐藏 导航栏 铺满 底栏 底栏滚动隐藏 默认启动 启动页 首页子页 默认频道 UP空间 返回退出 横滑 防误触 页签 迷你栏',
+    keywords: '底栏 底部导航栏 导航栏 底栏选中底色 底栏选中遮罩 底栏遮罩 底部导航栏遮罩 选中 选中态 选中底色 选中遮罩 遮罩 遮罩层 粉色 粉色底色 淡粉 背景块 高亮底色 去除遮罩 去掉底色 去掉遮罩 极简 胶囊',
+    group: '外观与显示',
+    route: 'settings_appearance',
+    anchorId: 'dock',
+    basic: false,
+    simpleId: 'appearance'
+  },
+  {
+    id: 'sr_topbar_dock',
+    title: '顶栏与底栏（宽度 / 选中底色 / 滚动隐藏 / 启动页 / 首页频道 / 横滑 / 返回退出）',
+    subtitle: '外观与显示 → 外观设置 → 顶栏与底栏',
+    keywords: '顶栏 顶部导航栏 顶部导航栏宽度 顶栏滚动隐藏 顶栏自动隐藏 上滑隐藏 自动隐藏 导航栏 铺满 底栏 底栏滚动隐藏 选中底色 选中遮罩 粉色底色 默认启动 启动页 首页子页 默认频道 UP空间 返回退出 横滑 防误触 页签 迷你栏',
     group: '外观与显示',
     route: 'settings_appearance',
     anchorId: 'dock',
@@ -791,7 +802,7 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     id: 'sr_asr_model',
     title: '自备语音转写 API（兜底官方字幕识别错误 / 生成画面字幕与 AI 文稿）',
     subtitle: 'AI 与效率 → AI 总结与语音转写 → 语音转写',
-    keywords: '转写 转写模型 语音 语音转文字 语音转写 字幕兜底 官方字幕 识别错误 画面字幕 ASR Whisper SenseVoice 字幕 兜底 未开启字幕 关闭字幕 内嵌字幕 重叠 AI问答 API Key',
+    keywords: '转写 转写模型 语音 语音转文字 语音转写 字幕兜底 官方字幕 识别错误 画面字幕 ASR Whisper SenseVoice 50MB 64k 64kbps 压缩 压码 音轨上限 字幕 兜底 未开启字幕 关闭字幕 内嵌字幕 重叠 AI问答 API Key',
     group: 'AI 与效率',
     route: 'settings_ai',
     anchorId: 'asr_section',
@@ -857,10 +868,22 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
 
   // ===== 6. 同步与通用 =====
   {
+    id: 'sr_local_json_backup',
+    title: '导出与导入设置 JSON 文件（本地文件备份 / 系统分享 / 智能合并 / 屏蔽规则）',
+    simpleTitle: '导出与导入设置 JSON 文件（配置备份与恢复）',
+    subtitle: '同步与通用 → WebDAV 云同步与配置备份 → 本地 JSON 文件备份与恢复',
+    keywords: '导出 导入 设定 设置 配置文件 json JSON 文件 备份 恢复 迁移 换机 重装 包名 分享 系统分享 保存 文件选择器 合并 智能合并 覆盖 屏蔽规则 剪贴板 本地备份',
+    group: '同步与通用',
+    route: 'settings_webdav',
+    anchorId: 'local_json_backup',
+    basic: true,
+    simpleId: 'webdav'
+  },
+  {
     id: 'sr_webdav',
-    title: 'WebDAV 云同步与配置备份（服务地址 / 远程目录 / 坚果云 / Alist / JSON）',
+    title: 'WebDAV 云同步与配置备份（服务地址 / 远程目录 / 坚果云 / Alist / JSON 文件）',
     subtitle: '同步与通用 → WebDAV 云同步与配置备份',
-    keywords: 'WebDAV 云同步 远程目录 同步目录 远端目录 路径 目录地址 服务地址 服务器地址 坚果云 404 Alist OpenList InfiniCloud Nextcloud 备份 恢复 全量备份 API Key api key 密钥 加密备份 AES 口令 规则 导入 导出 JSON 剪贴板',
+    keywords: 'WebDAV 云同步 远程目录 同步目录 远端目录 路径 目录地址 服务地址 服务器地址 坚果云 404 Alist OpenList InfiniCloud Nextcloud 备份 恢复 全量备份 API Key api key 密钥 加密备份 AES 口令 规则 导入 导出 JSON 配置文件 导出设置 导入设置 换机 重装 剪贴板',
     group: '同步与通用',
     route: 'settings_webdav',
     anchorId: 'webdav_server',

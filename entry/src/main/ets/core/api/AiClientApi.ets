@@ -1,11 +1,29 @@
 import { fileIo } from '@kit.CoreFileKit';
 import { rcp } from '@kit.RemoteCommunicationKit';
 import { util } from '@kit.ArkTS';
+import vrRender, { AudioTranscodeResult } from 'libvr_render.so';
 import { AppCtx } from '../../common/AppCtx';
 import { AiChatMessage, AiSummaryItem, SubtitleCue, SubtitleTrackMeta } from '../../common/Types';
 import { BILI_API_BASE, BILI_REFERER, BILI_WEB_UA, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
 import { AppSettings } from '../storage/PrefsStore';
 import { looksLikeAiSummaryJson, parseAiSummaryPayload } from './AiSummaryParser';
+import {
+  ASR_FALLBACK_413_LIMIT_BYTES,
+  ASR_TARGET_BITRATE_BPS,
+  AsrAudioSourceCandidate,
+  AsrCompressionDecision,
+  AsrDownloadTimeout,
+  AsrUploadTimeout,
+  computeAsrDownloadTimeoutMs,
+  computeAsrUploadTimeoutMs,
+  computeEffectiveAsrDurationSec,
+  decideAsrAudioCompression,
+  formatAsrLimitMb,
+  isRetryableAsrHttpStatus,
+  resolveAsrMaxUploadBytes,
+  resolveAsrSourceDownloadCapBytes,
+  shouldAcceptTranscodedOutput
+} from './AsrAudioPolicy';
 import { BiliVideoApi } from './BiliVideoApi';
 
 export interface AiProviderPreset {
@@ -145,6 +163,9 @@ export interface AsrTranscribeResult {
   error: string;
   truncated?: boolean;
   estimatedTimestamps?: boolean;
+  limitMb?: number;
+  compressedTo64k?: boolean;
+  uploadBytes?: number;
 }
 
 interface AsrUploadAttempt {
@@ -156,9 +177,95 @@ interface AsrUploadAttempt {
   statusCode: number;
 }
 
-const MAX_ASR_AUDIO_BYTES: number = 18 * 1024 * 1024;
+interface AsrDownloadedSource {
+  filePath: string;
+  bytes: number;
+  rawTotalBytes: number;
+  truncated: boolean;
+  candidate: AsrAudioSourceCandidate;
+}
+
 const ASR_CACHE_SUBDIR: string = 'asr_subtitles';
+const ASR_TMP_SUBDIR: string = 'asr_tmp';
 const ASR_CACHE_MAX_ENTRIES: number = 50;
+const ASR_RETRY_DELAY_MS: number = 1500;
+
+class AsrBoundedFileWriteStream implements rcp.SyncWriteStream {
+  private fd: number;
+  private capBytes: number;
+  private onOverflow?: () => void;
+  writtenBytes: number = 0;
+  exceededCap: boolean = false;
+
+  constructor(fd: number, capBytes: number, onOverflow?: () => void) {
+    this.fd = fd;
+    this.capBytes = capBytes;
+    this.onOverflow = onOverflow;
+  }
+
+  writeSync(buffer: ArrayBuffer): number {
+    const len: number = buffer.byteLength;
+    if (len <= 0) {
+      return 0;
+    }
+    if (this.writtenBytes >= this.capBytes) {
+      this.exceededCap = true;
+      if (this.onOverflow !== undefined) {
+        this.onOverflow();
+      }
+      return len;
+    }
+    const remain: number = this.capBytes - this.writtenBytes;
+    try {
+      if (len <= remain) {
+        fileIo.writeSync(this.fd, buffer);
+        this.writtenBytes += len;
+      } else {
+        fileIo.writeSync(this.fd, buffer.slice(0, remain));
+        this.writtenBytes += remain;
+        this.exceededCap = true;
+        if (this.onOverflow !== undefined) {
+          this.onOverflow();
+        }
+      }
+    } catch (_we) {
+      return 0;
+    }
+    return len;
+  }
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise<void>((resolve: () => void) => {
+    setTimeout(() => { resolve(); }, ms);
+  });
+}
+
+function safeUnlinkFile(path: string): void {
+  if (path === '') {
+    return;
+  }
+  try {
+    if (fileIo.accessSync(path)) {
+      fileIo.unlinkSync(path);
+    }
+  } catch (_e) {
+  }
+}
+
+function parseContentRangeTotalBytes(headers: rcp.ResponseHeaders | undefined): number {
+  if (headers === undefined) {
+    return 0;
+  }
+  const crObj: Object | undefined = headers['content-range'];
+  const crStr: string = typeof crObj === 'string' ? crObj : '';
+  const slashIdx: number = crStr.indexOf('/');
+  if (slashIdx < 0) {
+    return 0;
+  }
+  const totalNum: number = Number(crStr.substring(slashIdx + 1).trim());
+  return Number.isFinite(totalNum) && totalNum > 0 ? totalNum : 0;
+}
 
 interface ChatMessagePayload {
   role: string;
@@ -757,18 +864,182 @@ export class AiClientApi {
     return await BiliVideoApi.fetchSubtitleCuesByUrl(pickedUrl);
   }
 
+  /** 获取语音转写临时音轨目录（位于 cacheDir，用完即删并自动清理陈旧临时文件） */
+  private static asrTmpDirPath(): string {
+    const ctx = AppCtx.abilityOrNull();
+    if (ctx === null || ctx.cacheDir === '') {
+      return '';
+    }
+    return ctx.cacheDir + '/' + ASR_TMP_SUBDIR;
+  }
+
+  private static prepareAsrTmpDir(): string {
+    const dir: string = AiClientApi.asrTmpDirPath();
+    if (dir === '') {
+      return '';
+    }
+    try {
+      if (!fileIo.accessSync(dir)) {
+        fileIo.mkdirSync(dir, true);
+      } else {
+        const names: string[] = fileIo.listFileSync(dir);
+        const staleBeforeSec: number = Math.floor(Date.now() / 1000) - 1800;
+        for (let i = 0; i < names.length; i++) {
+          const full: string = dir + '/' + names[i];
+          try {
+            const st: fileIo.Stat = fileIo.statSync(full);
+            if (st.mtime > 0 && st.mtime < staleBeforeSec) {
+              fileIo.unlinkSync(full);
+            }
+          } catch (_se) {
+          }
+        }
+      }
+      return dir;
+    } catch (_e) {
+      return '';
+    }
+  }
+
+  private static async downloadAsrAudioToFile(
+    candidates: AsrAudioSourceCandidate[],
+    uploadLimitBytes: number,
+    srcPath: string
+  ): Promise<AsrDownloadedSource | null> {
+    for (let i = 0; i < candidates.length; i++) {
+      const cand: AsrAudioSourceCandidate = candidates[i];
+      const u: string = cand.url.trim();
+      if (u === '') {
+        continue;
+      }
+      const capBytes: number = resolveAsrSourceDownloadCapBytes(
+        uploadLimitBytes,
+        cand.bandwidthBps,
+        cand.trackId,
+        cand.codecs
+      );
+      const timeoutCfg: AsrDownloadTimeout = computeAsrDownloadTimeoutMs(capBytes);
+      let sess: rcp.Session | null = null;
+      let outFile: fileIo.File | null = null;
+      let abortedOnCap: boolean = false;
+      try {
+        safeUnlinkFile(srcPath);
+        outFile = fileIo.openSync(
+          srcPath,
+          fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC | fileIo.OpenMode.READ_WRITE
+        );
+        sess = rcp.createSession({
+          requestConfiguration: {
+            transfer: {
+              timeout: {
+                connectMs: timeoutCfg.connectMs,
+                transferMs: timeoutCfg.transferMs,
+                inactivityMs: timeoutCfg.inactivityMs
+              },
+              autoRedirect: true,
+              maxAutoRedirects: 6
+            }
+          }
+        });
+        const reqHdrs: rcp.RequestHeaders = {
+          'user-agent': BILI_WEB_UA,
+          'referer': BILI_REFERER,
+          'accept': '*/*',
+          'range': 'bytes=0-' + String(capBytes - 1)
+        };
+        const req: rcp.Request = new rcp.Request(u, 'GET', reqHdrs);
+        const sessRef: rcp.Session = sess;
+        const writer: AsrBoundedFileWriteStream = new AsrBoundedFileWriteStream(
+          outFile.fd,
+          capBytes,
+          () => {
+            if (!abortedOnCap) {
+              abortedOnCap = true;
+              try {
+                sessRef.cancel(req);
+              } catch (_ce) {
+              }
+            }
+          }
+        );
+        req.destination = { kind: 'stream', stream: writer };
+
+        let statusCode: number = 0;
+        let totalRemoteBytes: number = 0;
+        try {
+          const resp: rcp.Response = await sess.fetch(req);
+          statusCode = resp.statusCode;
+          totalRemoteBytes = parseContentRangeTotalBytes(resp.headers);
+        } catch (_fetchErr) {
+          if (abortedOnCap && writer.writtenBytes > 0) {
+            statusCode = 206;
+          } else {
+            statusCode = 0;
+          }
+        }
+
+        if (outFile !== null) {
+          try {
+            fileIo.closeSync(outFile);
+          } catch (_ce) {
+          }
+          outFile = null;
+        }
+
+        if ((statusCode === 200 || statusCode === 206) && writer.writtenBytes > 0) {
+          const truncatedByRange: boolean = writer.exceededCap ||
+            (totalRemoteBytes > 0 && totalRemoteBytes > writer.writtenBytes);
+          return {
+            filePath: srcPath,
+            bytes: writer.writtenBytes,
+            rawTotalBytes: totalRemoteBytes > 0 ? totalRemoteBytes : writer.writtenBytes,
+            truncated: truncatedByRange,
+            candidate: cand
+          };
+        }
+        safeUnlinkFile(srcPath);
+      } catch (_e) {
+        if (outFile !== null) {
+          try {
+            fileIo.closeSync(outFile);
+          } catch (_ce) {
+          }
+          outFile = null;
+        }
+        safeUnlinkFile(srcPath);
+      } finally {
+        if (outFile !== null) {
+          try {
+            fileIo.closeSync(outFile);
+          } catch (_ce) {
+          }
+        }
+        if (sess !== null) {
+          try {
+            sess.close();
+          } catch (_ce) {
+          }
+        }
+      }
+    }
+    return null;
+  }
+
   /**
    * 下载视频音频轨并调用用户配置的兼容 OpenAI `/audio/transcriptions` 语音转写服务：
-   * - 支持硅基流动 SenseVoiceSmall、OpenAI Whisper、阿里云百炼及自定义兼容接口；
-   * - 超长音频自动通过 Range 限制在安全上传体积（18MB）内，避免内存与服务端限额溢出；
-   * - 若服务端不支持 response_format=verbose_json（HTTP 400/422），自动退化为标准 multipart 重试。
+   * - 支持硅基流动 SenseVoiceSmall（50MB 上限）、OpenAI Whisper（自动适配 24MB）、阿里云百炼及自定义兼容接口；
+   * - 音频全程落盘流式收发（零大块 JS ArrayBuffer 拷贝），对高于 64kbps 或超上限音轨自动本地转码至 64kbps AAC（.m4a），
+   *   转码失败或无体积收益时自动回退原音轨并在上限内安全截断；
+   * - 按上传体积动态放宽超时（120s~300s），并对瞬态网络/限流/网关错误（429/502/503/504）自动重试一次，
+   *   遇 HTTP 413 且当前体积大于 24MB 时自动压至 24MB 降级重试一次。
    */
   static async transcribeVideoAudio(
     cfg: AppSettings,
     audioUrls: string[],
     durationSec: number,
     onStage?: (hint: string) => void,
-    manualTrigger: boolean = false
+    manualTrigger: boolean = false,
+    audioCandidates?: AsrAudioSourceCandidate[]
   ): Promise<AsrTranscribeResult> {
     if (!cfg.asrEnabled) {
       return { ok: false, cues: [], error: '未开启语音转写' };
@@ -779,174 +1050,219 @@ export class AiClientApi {
     if (endpoint === '' || model === '' || apiKey === '') {
       return { ok: false, cues: [], error: '请先在「设置 / AI 总结与语音转写」补全转写地址、模型与 API Key' };
     }
-    if (audioUrls.length === 0) {
+
+    const candidates: AsrAudioSourceCandidate[] = [];
+    if (audioCandidates !== undefined && audioCandidates.length > 0) {
+      for (let i = 0; i < audioCandidates.length; i++) {
+        if (audioCandidates[i].url.trim() !== '') {
+          candidates.push(audioCandidates[i]);
+        }
+      }
+    } else {
+      for (let i = 0; i < audioUrls.length; i++) {
+        const u: string = audioUrls[i].trim();
+        if (u !== '') {
+          candidates.push({ url: u, trackId: 0, bandwidthBps: 0, codecs: '' });
+        }
+      }
+    }
+    if (candidates.length === 0) {
       return { ok: false, cues: [], error: '暂未获取到视频音频流，请稍后重试' };
     }
 
-    if (onStage !== undefined) {
-      onStage(manualTrigger ? '正在拉取音频流准备语音转写...' : '暂无官方字幕，正在拉取音频流准备转写...');
+    const uploadLimitBytes: number = resolveAsrMaxUploadBytes(cfg.asrBaseUrl);
+    let effectiveLimitMb: number = formatAsrLimitMb(uploadLimitBytes);
+    const tmpDir: string = AiClientApi.prepareAsrTmpDir();
+    if (tmpDir === '') {
+      return { ok: false, cues: [], error: '缓存目录不可用，无法准备音频转写' };
     }
 
-    let audioBytes: Uint8Array | null = null;
-    let truncated: boolean = false;
-    let downloadSess: rcp.Session | null = null;
+    const jobTag: string = String(Date.now()) + '_' + String(Math.floor(Math.random() * 100000));
+    const srcPath: string = tmpDir + '/asr_src_' + jobTag + '.m4a';
+    const dstPath: string = tmpDir + '/asr_64k_' + jobTag + '.m4a';
+    const retry413Path: string = tmpDir + '/asr_24m_' + jobTag + '.m4a';
+
     try {
-      downloadSess = rcp.createSession({
-        requestConfiguration: {
-          transfer: {
-            timeout: { connectMs: 12000, transferMs: 60000 },
-            autoRedirect: true,
-            maxAutoRedirects: 6
-          }
-        }
+      if (onStage !== undefined) {
+        onStage(manualTrigger ? '正在拉取音频流准备语音转写...' : '暂无官方字幕，正在拉取音频流准备转写...');
+      }
+
+      const downloaded: AsrDownloadedSource | null = await AiClientApi.downloadAsrAudioToFile(
+        candidates,
+        uploadLimitBytes,
+        srcPath
+      );
+      if (downloaded === null || downloaded.bytes <= 0) {
+        return { ok: false, cues: [], error: '音频流下载失败，无法执行语音转写' };
+      }
+
+      let uploadPath: string = downloaded.filePath;
+      let uploadBytes: number = downloaded.bytes;
+      let truncated: boolean = downloaded.truncated;
+      let compressedTo64k: boolean = false;
+      let effectiveDurationSec: number = computeEffectiveAsrDurationSec(
+        durationSec,
+        0,
+        downloaded.bytes,
+        downloaded.rawTotalBytes
+      );
+
+      const compDecision: AsrCompressionDecision = decideAsrAudioCompression({
+        fileBytes: downloaded.bytes,
+        durationSec: effectiveDurationSec,
+        declaredBandwidthBps: downloaded.candidate.bandwidthBps,
+        trackId: downloaded.candidate.trackId,
+        codecs: downloaded.candidate.codecs,
+        uploadLimitBytes: uploadLimitBytes,
+        isContainerWithVideo: downloaded.candidate.codecs === 'mp4_durl'
       });
-      for (let i = 0; i < audioUrls.length; i++) {
-        const u: string = audioUrls[i].trim();
-        if (u === '') {
-          continue;
+
+      if (compDecision.shouldTranscode) {
+        if (onStage !== undefined) {
+          const srcMbStr: string = (downloaded.bytes / (1024 * 1024)).toFixed(1);
+          onStage('正在自动压缩音轨至 64kbps（原 ' + srcMbStr + ' MB）...');
         }
         try {
-          const reqHdrs: rcp.RequestHeaders = {
-            'user-agent': BILI_WEB_UA,
-            'referer': BILI_REFERER,
-            'accept': '*/*',
-            'range': 'bytes=0-' + String(MAX_ASR_AUDIO_BYTES - 1)
-          };
-          const req: rcp.Request = new rcp.Request(u, 'GET', reqHdrs);
-          const resp: rcp.Response = await downloadSess.fetch(req);
-          if ((resp.statusCode === 200 || resp.statusCode === 206) && resp.body !== undefined && resp.body.byteLength > 0) {
-            if (resp.body.byteLength > MAX_ASR_AUDIO_BYTES) {
-              audioBytes = new Uint8Array(resp.body.slice(0, MAX_ASR_AUDIO_BYTES));
-              truncated = true;
-            } else {
-              audioBytes = new Uint8Array(resp.body);
-              const crObj: Object | undefined = resp.headers !== undefined ? resp.headers['content-range'] : undefined;
-              const crStr: string = typeof crObj === 'string' ? crObj : '';
-              const slashIdx: number = crStr.indexOf('/');
-              if (slashIdx >= 0) {
-                const totalNum: number = Number(crStr.substring(slashIdx + 1).trim());
-                if (Number.isFinite(totalNum) && totalNum > audioBytes.byteLength) {
-                  truncated = true;
-                }
-              }
-            }
-            break;
+          const txRes: AudioTranscodeResult = await vrRender.transcodeAudioToAac(
+            srcPath,
+            dstPath,
+            compDecision.targetBitrateBps,
+            uploadLimitBytes
+          );
+          if (txRes !== undefined && txRes !== null && txRes.ok &&
+            shouldAcceptTranscodedOutput(downloaded.bytes, txRes.outputBytes, uploadLimitBytes)) {
+            uploadPath = dstPath;
+            uploadBytes = txRes.outputBytes;
+            compressedTo64k = true;
+            truncated = downloaded.truncated || txRes.truncated;
+            effectiveDurationSec = computeEffectiveAsrDurationSec(
+              durationSec,
+              txRes.durationMs,
+              uploadBytes,
+              downloaded.rawTotalBytes
+            );
+          } else {
+            safeUnlinkFile(dstPath);
           }
-        } catch (_e) {
+        } catch (_txErr) {
+          safeUnlinkFile(dstPath);
         }
       }
-    } catch (_outerErr) {
-    } finally {
-      if (downloadSess !== null) {
+
+      // 压缩失败或未启用压码但原文件仍超过上传上限时，优雅截断原文件至上限作为兜底
+      if (uploadBytes > uploadLimitBytes) {
         try {
-          downloadSess.close();
-        } catch (_e) {
-        }
-      }
-    }
-
-    if (audioBytes === null || audioBytes.byteLength === 0) {
-      return { ok: false, cues: [], error: '音频流下载失败，无法执行语音转写' };
-    }
-
-    if (onStage !== undefined) {
-      const mbStr: string = (audioBytes.byteLength / (1024 * 1024)).toFixed(1);
-      onStage('正在调用语音转写模型识别（' + mbStr + ' MB）...');
-    }
-
-    const lowModel: string = model.toLowerCase();
-    const lowBase: string = cfg.asrBaseUrl.trim().toLowerCase();
-    // 优先请求 verbose_json 获取逐句精准时间轴（仅对明确不支持 verbose_json 的硅基 SenseVoiceSmall 直发标准请求，其余遇到 400/422 自动回退）
-    const isPlainTextOnlySenseVoice: boolean =
-      lowBase.indexOf('siliconflow') >= 0 && lowModel.indexOf('sensevoice') >= 0;
-    const preferVerboseJson: boolean = !isPlainTextOnlySenseVoice;
-
-    const runUpload = async (withVerbose: boolean): Promise<AsrUploadAttempt> => {
-      const boundary: string = '----BalaBalaAsrBoundary' + String(Date.now());
-      const enc: util.TextEncoder = new util.TextEncoder();
-      const chunks: Uint8Array[] = [];
-      const addField = (k: string, v: string): void => {
-        chunks.push(enc.encodeInto('--' + boundary + '\r\nContent-Disposition: form-data; name="' + k + '"\r\n\r\n' + v + '\r\n'));
-      };
-      addField('model', model);
-      if (withVerbose) {
-        addField('response_format', 'verbose_json');
-      }
-      chunks.push(enc.encodeInto(
-        '--' + boundary + '\r\nContent-Disposition: form-data; name="file"; filename="audio.m4a"\r\nContent-Type: audio/mp4\r\n\r\n'
-      ));
-      chunks.push(audioBytes as Uint8Array);
-      chunks.push(enc.encodeInto('\r\n--' + boundary + '--\r\n'));
-
-      let totalLen: number = 0;
-      for (let i = 0; i < chunks.length; i++) {
-        totalLen += chunks[i].byteLength;
-      }
-      const mergedBuf: ArrayBuffer = new ArrayBuffer(totalLen);
-      const mergedView: Uint8Array = new Uint8Array(mergedBuf);
-      let offset: number = 0;
-      for (let i = 0; i < chunks.length; i++) {
-        mergedView.set(chunks[i], offset);
-        offset += chunks[i].byteLength;
-      }
-
-      let asrSess: rcp.Session | null = null;
-      try {
-        asrSess = rcp.createSession({
-          requestConfiguration: {
-            transfer: { timeout: { connectMs: 12000, transferMs: 120000 } }
-          }
-        });
-        const req: rcp.Request = new rcp.Request(
-          endpoint,
-          'POST',
-          {
-            'content-type': 'multipart/form-data; boundary=' + boundary,
-            'authorization': 'Bearer ' + apiKey,
-            'accept': 'application/json, text/plain, */*'
-          },
-          mergedBuf
-        );
-        const resp: rcp.Response = await asrSess.fetch(req);
-        const rawText: string = decodeRcpResponseUtf8(resp);
-        if (resp.statusCode < 200 || resp.statusCode >= 300) {
+          fileIo.truncateSync(uploadPath, uploadLimitBytes);
+          uploadBytes = uploadLimitBytes;
+          truncated = true;
+          effectiveDurationSec = computeEffectiveAsrDurationSec(
+            durationSec,
+            0,
+            uploadBytes,
+            downloaded.rawTotalBytes > uploadBytes ? downloaded.rawTotalBytes : downloaded.bytes
+          );
+        } catch (_trErr) {
           return {
             ok: false,
             cues: [],
-            error: '转写接口 HTTP ' + String(resp.statusCode) + (rawText.trim() !== '' ? ('：' + rawText.trim().substring(0, 90)) : ''),
-            statusCode: resp.statusCode
+            error: '音频超出 ' + String(effectiveLimitMb) + 'MB 上限且压缩截断失败'
           };
         }
-        const trimmed: string = rawText.trim();
-        if (trimmed === '') {
-          return { ok: false, cues: [], error: '语音转写返回为空', statusCode: resp.statusCode };
-        }
-        const cues: SubtitleCue[] = [];
-        let estimatedTimestamps: boolean = false;
+      }
+
+      const lowModel: string = model.toLowerCase();
+      const lowBase: string = cfg.asrBaseUrl.trim().toLowerCase();
+      // 优先请求 verbose_json 获取逐句精准时间轴（仅对明确不支持 verbose_json 的硅基 SenseVoiceSmall 直发标准请求，其余遇到 400/422 自动回退）
+      const isPlainTextOnlySenseVoice: boolean =
+        lowBase.indexOf('siliconflow') >= 0 && lowModel.indexOf('sensevoice') >= 0;
+      let useVerboseJson: boolean = !isPlainTextOnlySenseVoice;
+
+      const runUpload = async (
+        targetFilePath: string,
+        targetFileBytes: number,
+        withVerbose: boolean,
+        curTruncated: boolean,
+        curDurationSec: number
+      ): Promise<AsrUploadAttempt> => {
+        const timeoutCfg: AsrUploadTimeout = computeAsrUploadTimeoutMs(targetFileBytes);
+        let asrSess: rcp.Session | null = null;
         try {
-          const parsed = JSON.parse(trimmed) as Record<string, Object>;
-          const segs = parsed['segments'];
-          if (Array.isArray(segs) && segs.length > 0) {
-            for (let i = 0; i < segs.length; i++) {
-              const so: Record<string, Object> | null = asObj(segs[i] as Object);
-              if (so === null) {
-                continue;
-              }
-              const t: string = stripAsrSpecialTags(asStr(so['text']));
-              if (t !== '') {
-                const st: number = Number(so['start'] ?? 0);
-                const ed: number = Number(so['end'] ?? st);
-                cues.push({
-                  fromSec: Number.isFinite(st) ? Math.max(0, st) : 0,
-                  toSec: Number.isFinite(ed) ? Math.max(st, ed) : Math.max(0, st),
-                  content: t
-                });
+          asrSess = rcp.createSession({
+            requestConfiguration: {
+              transfer: {
+                timeout: {
+                  connectMs: timeoutCfg.connectMs,
+                  transferMs: timeoutCfg.transferMs
+                }
               }
             }
+          });
+          const fileField: rcp.FormFieldFileValue = {
+            contentType: 'audio/mp4',
+            remoteFileName: 'audio.m4a',
+            contentOrPath: targetFilePath
+          };
+          const formFields: rcp.MultipartFormFields = withVerbose
+            ? { 'model': model, 'response_format': 'verbose_json', 'file': fileField }
+            : { 'model': model, 'file': fileField };
+          const req: rcp.Request = new rcp.Request(
+            endpoint,
+            'POST',
+            {
+              'authorization': 'Bearer ' + apiKey,
+              'accept': 'application/json, text/plain, */*'
+            },
+            new rcp.MultipartForm(formFields)
+          );
+          const resp: rcp.Response = await asrSess.fetch(req);
+          const rawText: string = decodeRcpResponseUtf8(resp);
+          if (resp.statusCode < 200 || resp.statusCode >= 300) {
+            return {
+              ok: false,
+              cues: [],
+              error: '转写接口 HTTP ' + String(resp.statusCode) + (rawText.trim() !== '' ? ('：' + rawText.trim().substring(0, 90)) : ''),
+              statusCode: resp.statusCode
+            };
           }
-          if (cues.length === 0) {
-            const plainText: string = asStr(parsed['text']);
-            const splitCues: SubtitleCue[] = splitPlainTranscriptToCues(plainText, durationSec);
+          const trimmed: string = rawText.trim();
+          if (trimmed === '') {
+            return { ok: false, cues: [], error: '语音转写返回为空', statusCode: resp.statusCode };
+          }
+          const cues: SubtitleCue[] = [];
+          let estimatedTimestamps: boolean = false;
+          try {
+            const parsed = JSON.parse(trimmed) as Record<string, Object>;
+            const segs = parsed['segments'];
+            if (Array.isArray(segs) && segs.length > 0) {
+              for (let i = 0; i < segs.length; i++) {
+                const so: Record<string, Object> | null = asObj(segs[i] as Object);
+                if (so === null) {
+                  continue;
+                }
+                const t: string = stripAsrSpecialTags(asStr(so['text']));
+                if (t !== '') {
+                  const st: number = Number(so['start'] ?? 0);
+                  const ed: number = Number(so['end'] ?? st);
+                  cues.push({
+                    fromSec: Number.isFinite(st) ? Math.max(0, st) : 0,
+                    toSec: Number.isFinite(ed) ? Math.max(st, ed) : Math.max(0, st),
+                    content: t
+                  });
+                }
+              }
+            }
+            if (cues.length === 0) {
+              const plainText: string = asStr(parsed['text']);
+              const splitCues: SubtitleCue[] = splitPlainTranscriptToCues(plainText, curDurationSec);
+              for (let i = 0; i < splitCues.length; i++) {
+                cues.push(splitCues[i]);
+              }
+              if (cues.length > 0) {
+                estimatedTimestamps = true;
+              }
+            }
+          } catch (_e) {
+            const splitCues: SubtitleCue[] = splitPlainTranscriptToCues(trimmed, curDurationSec);
             for (let i = 0; i < splitCues.length; i++) {
               cues.push(splitCues[i]);
             }
@@ -954,49 +1270,125 @@ export class AiClientApi {
               estimatedTimestamps = true;
             }
           }
-        } catch (_e) {
-          const splitCues: SubtitleCue[] = splitPlainTranscriptToCues(trimmed, durationSec);
-          for (let i = 0; i < splitCues.length; i++) {
-            cues.push(splitCues[i]);
+          if (cues.length === 0) {
+            return { ok: false, cues: [], error: '语音转写未识别到有效语音内容', statusCode: resp.statusCode };
           }
-          if (cues.length > 0) {
-            estimatedTimestamps = true;
+          return {
+            ok: true,
+            cues: cues,
+            error: '',
+            truncated: curTruncated,
+            estimatedTimestamps: estimatedTimestamps,
+            statusCode: resp.statusCode
+          };
+        } catch (e) {
+          return { ok: false, cues: [], error: '语音转写请求失败：' + String(e), statusCode: 0 };
+        } finally {
+          if (asrSess !== null) {
+            try {
+              asrSess.close();
+            } catch (_e) {
+            }
           }
         }
-        if (cues.length === 0) {
-          return { ok: false, cues: [], error: '语音转写未识别到有效语音内容', statusCode: resp.statusCode };
+      };
+
+      const emitUploadHint = (bytes: number, is64k: boolean, retryNote: string): void => {
+        if (onStage === undefined) {
+          return;
         }
-        return {
-          ok: true,
-          cues: cues,
-          error: '',
-          truncated: truncated,
-          estimatedTimestamps: estimatedTimestamps,
-          statusCode: resp.statusCode
-        };
-      } catch (e) {
-        return { ok: false, cues: [], error: '语音转写请求失败：' + String(e), statusCode: 0 };
-      } finally {
-        if (asrSess !== null) {
+        const mbStr: string = (bytes / (1024 * 1024)).toFixed(1);
+        const tag: string = is64k ? ' · 64kbps' : '';
+        if (retryNote !== '') {
+          onStage(retryNote + '（' + mbStr + ' MB' + tag + '）...');
+        } else {
+          onStage('正在调用语音转写模型识别（' + mbStr + ' MB' + tag + '）...');
+        }
+      };
+
+      emitUploadHint(uploadBytes, compressedTo64k, '');
+      let attempt: AsrUploadAttempt = await runUpload(uploadPath, uploadBytes, useVerboseJson, truncated, effectiveDurationSec);
+
+      // 回退 1：服务端不支持 verbose_json（HTTP 400/422）时降级为标准 multipart 重试
+      if (!attempt.ok && useVerboseJson && (attempt.statusCode === 400 || attempt.statusCode === 422)) {
+        useVerboseJson = false;
+        attempt = await runUpload(uploadPath, uploadBytes, false, truncated, effectiveDurationSec);
+      }
+
+      // 回退 2：自定义代理或 OpenAI 兼容网关返回 HTTP 413 且当前体积 > 24MB 时，自动收敛至 24MB 重试一次
+      if (!attempt.ok && attempt.statusCode === 413 && uploadBytes > ASR_FALLBACK_413_LIMIT_BYTES) {
+        effectiveLimitMb = formatAsrLimitMb(ASR_FALLBACK_413_LIMIT_BYTES);
+        let shrunkPath: string = uploadPath;
+        let shrunkBytes: number = uploadBytes;
+        let shrunkDurSec: number = effectiveDurationSec;
+        let shrunkOk: boolean = false;
+        try {
+          const tx24: AudioTranscodeResult = await vrRender.transcodeAudioToAac(
+            srcPath,
+            retry413Path,
+            ASR_TARGET_BITRATE_BPS,
+            ASR_FALLBACK_413_LIMIT_BYTES
+          );
+          if (tx24 !== undefined && tx24 !== null && tx24.ok &&
+            tx24.outputBytes >= 256 && tx24.outputBytes <= ASR_FALLBACK_413_LIMIT_BYTES) {
+            shrunkPath = retry413Path;
+            shrunkBytes = tx24.outputBytes;
+            compressedTo64k = true;
+            shrunkDurSec = computeEffectiveAsrDurationSec(durationSec, tx24.durationMs, shrunkBytes, downloaded.rawTotalBytes);
+            shrunkOk = true;
+          } else {
+            safeUnlinkFile(retry413Path);
+          }
+        } catch (_tx413Err) {
+          safeUnlinkFile(retry413Path);
+        }
+        if (!shrunkOk) {
           try {
-            asrSess.close();
-          } catch (_e) {
+            fileIo.truncateSync(uploadPath, ASR_FALLBACK_413_LIMIT_BYTES);
+            shrunkPath = uploadPath;
+            shrunkBytes = ASR_FALLBACK_413_LIMIT_BYTES;
+            shrunkDurSec = computeEffectiveAsrDurationSec(durationSec, 0, shrunkBytes, downloaded.rawTotalBytes);
+            shrunkOk = true;
+          } catch (_tr413Err) {
           }
+        }
+        if (shrunkOk) {
+          uploadPath = shrunkPath;
+          uploadBytes = shrunkBytes;
+          truncated = true;
+          effectiveDurationSec = shrunkDurSec;
+          emitUploadHint(uploadBytes, compressedTo64k, '服务端限制单次体积，正自动收敛至 24MB 重试');
+          attempt = await runUpload(uploadPath, uploadBytes, useVerboseJson, true, effectiveDurationSec);
         }
       }
-    };
 
-    let attempt: AsrUploadAttempt = await runUpload(preferVerboseJson);
-    if (!attempt.ok && preferVerboseJson && (attempt.statusCode === 400 || attempt.statusCode === 422)) {
-      attempt = await runUpload(false);
+      // 回退 3：瞬态网络抖动、限流或上游网关超时（0 / 408 / 429 / 502 / 503 / 504）自动退避重试一次
+      if (!attempt.ok && isRetryableAsrHttpStatus(attempt.statusCode)) {
+        emitUploadHint(uploadBytes, compressedTo64k, '网络或服务端波动，正在自动重试转写');
+        await sleepMs(ASR_RETRY_DELAY_MS);
+        attempt = await runUpload(uploadPath, uploadBytes, useVerboseJson, truncated, effectiveDurationSec);
+      }
+
+      let finalError: string = attempt.error;
+      if (!attempt.ok && attempt.statusCode === 413) {
+        finalError = '转写服务端限制单次上传体积（HTTP 413），请确认接口上限或换用支持 50MB 的端点';
+      }
+
+      return {
+        ok: attempt.ok,
+        cues: attempt.cues,
+        error: finalError,
+        truncated: attempt.truncated,
+        estimatedTimestamps: attempt.estimatedTimestamps,
+        limitMb: effectiveLimitMb,
+        compressedTo64k: compressedTo64k,
+        uploadBytes: uploadBytes
+      };
+    } finally {
+      safeUnlinkFile(srcPath);
+      safeUnlinkFile(dstPath);
+      safeUnlinkFile(retry413Path);
     }
-    return {
-      ok: attempt.ok,
-      cues: attempt.cues,
-      error: attempt.error,
-      truncated: attempt.truncated,
-      estimatedTimestamps: attempt.estimatedTimestamps
-    };
   }
 
   /** 将字幕数组压缩为带时间戳的精炼文稿（控制 Token 消耗与速度） */

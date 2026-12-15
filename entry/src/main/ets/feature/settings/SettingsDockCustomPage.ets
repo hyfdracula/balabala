@@ -4,6 +4,7 @@ import {
   DEFAULT_DOCK_CAPSULE_ITEMS,
   DEFAULT_DOCK_SLOT_ORDER,
   DOCK_ACTION_IDS,
+  DOCK_ACTIVE_BG_DEFAULT,
   DOCK_ALIGN_DEFAULT,
   DOCK_CUSTOM_VERSION_CURRENT,
   DOCK_LABEL_MODE_DEFAULT,
@@ -35,7 +36,8 @@ import {
   isDockStyleTweaksDefault,
   makeDockOrbToken,
   needsFallbackTopSettings,
-  shouldInsertDockSplitPreviewSpacer
+  shouldInsertDockSplitPreviewSpacer,
+  shouldShowDockActiveBg
 } from '../../common/DockConfig';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
@@ -575,7 +577,8 @@ export struct SettingsDockCustomPage {
       this.cfg.dockWidth,
       this.cfg.dockBarAlign,
       this.cfg.dockAutoHide,
-      this.cfg.dockCustomSmartGrip
+      this.cfg.dockCustomSmartGrip,
+      this.cfg.dockActiveBg
     );
   }
 
@@ -586,6 +589,7 @@ export struct SettingsDockCustomPage {
       c.dockBarAlign = DOCK_ALIGN_DEFAULT;
       c.dockAutoHide = false;
       c.dockCustomSmartGrip = false;
+      c.dockActiveBg = DOCK_ACTIVE_BG_DEFAULT;
     });
     AppStorage.setOrCreate('dockHidden', false);
     Toast.ok('已恢复视觉样式与交互微调默认项');
@@ -1615,7 +1619,9 @@ export struct SettingsDockCustomPage {
             .backgroundColor(
               this.selectedZone === 'capsule' && this.selectedId === id
                 ? Tokens.accentSoft
-                : (id === this.firstPrimaryItemId() ? Tokens.accentSoft : Color.Transparent)
+                : (shouldShowDockActiveBg(id === this.firstPrimaryItemId(), this.cfg.dockActiveBg)
+                  ? Tokens.accentSoft
+                  : Color.Transparent)
             )
             .border({
               width: this.selectedZone === 'capsule' && this.selectedId === id ? 1.3 : 0,
@@ -1681,6 +1687,16 @@ export struct SettingsDockCustomPage {
     } else if (isDockOrbToken(slotToken)) {
       Stack({ alignContent: Alignment.TopEnd }) {
         Stack({ alignContent: Alignment.Center }) {
+          if (
+            !(this.selectedZone === 'orb' && this.selectedId === dockOrbItemId(slotToken)) &&
+            shouldShowDockActiveBg(dockOrbItemId(slotToken) === this.firstPrimaryItemId(), this.cfg.dockActiveBg)
+          ) {
+            Row()
+              .width(Math.max(18, this.previewOrbSize() - 8))
+              .height(Math.max(18, this.previewOrbSize() - 8))
+              .borderRadius(Math.max(9, (this.previewOrbSize() - 8) / 2))
+              .backgroundColor(Tokens.accentSoft)
+          }
           SymbolGlyph(dockItemSymbol(dockOrbItemId(slotToken), dockOrbItemId(slotToken) === this.firstPrimaryItemId()))
             .fontSize(this.previewOrbSize() <= 34 ? 13.5 : 15.5)
             .maxFontScale(1.1)
@@ -2773,6 +2789,23 @@ export struct SettingsDockCustomPage {
                       });
                     }
                   })
+                  SettingsDivider()
+                  SettingsToggleRow({
+                    icon: $r('sys.symbol.paintpalette'),
+                    title: '底部导航栏选中底色',
+                    subtitle: this.cfg.dockActiveBg
+                      ? '选中底栏页签时叠加主题色柔和底色遮罩（关闭后仅保留实心图标与主题色高亮）'
+                      : '已去除选中态底色遮罩，仅以实心图标与主题色高亮标识当前页签',
+                    isOn: this.cfg.dockActiveBg,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('dc_c_tweaks', 460),
+                    onChanged: (v: boolean) => {
+                      this.save((c: AppSettings) => {
+                        c.dockActiveBg = v;
+                      });
+                    }
+                  })
+                    .id('dock_custom_active_bg_toggle')
                   SettingsDivider()
                   SettingsToggleRow({
                     icon: $r('sys.symbol.chevron_down'),

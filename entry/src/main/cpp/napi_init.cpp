@@ -1,4 +1,5 @@
 #include "napi/native_api.h"
+#include "audio_transcoder.h"
 #include "video_color_enhancer.h"
 #include "vr_renderer.h"
 
@@ -234,6 +235,129 @@ napi_value DestroyColorSessionNapi(napi_env env, napi_callback_info info) {
     return nullptr;
 }
 
+struct AudioTranscodeAsyncBaton {
+    napi_async_work work = nullptr;
+    napi_deferred deferred = nullptr;
+    std::string srcPath;
+    std::string dstPath;
+    int32_t targetBitrateBps = 64000;
+    int64_t maxOutputBytes = 0;
+    balabala_audio::AudioTranscodeResult result;
+};
+
+void ExecuteAudioTranscodeWork(napi_env /*env*/, void* data) {
+    auto* baton = static_cast<AudioTranscodeAsyncBaton*>(data);
+    if (baton == nullptr) {
+        return;
+    }
+    baton->result = balabala_audio::TranscodeAudioToAacFile(
+        baton->srcPath,
+        baton->dstPath,
+        baton->targetBitrateBps,
+        baton->maxOutputBytes
+    );
+}
+
+void CompleteAudioTranscodeWork(napi_env env, napi_status status, void* data) {
+    auto* baton = static_cast<AudioTranscodeAsyncBaton*>(data);
+    if (baton == nullptr) {
+        return;
+    }
+    napi_value obj = nullptr;
+    napi_create_object(env, &obj);
+
+    const bool ok = (status == napi_ok) && baton->result.ok;
+    napi_value vOk = nullptr;
+    napi_get_boolean(env, ok, &vOk);
+    napi_set_named_property(env, obj, "ok", vOk);
+
+    napi_value vBytes = nullptr;
+    napi_create_double(env, static_cast<double>(baton->result.outputBytes), &vBytes);
+    napi_set_named_property(env, obj, "outputBytes", vBytes);
+
+    napi_value vDur = nullptr;
+    napi_create_double(env, static_cast<double>(baton->result.durationMs), &vDur);
+    napi_set_named_property(env, obj, "durationMs", vDur);
+
+    napi_value vTrunc = nullptr;
+    napi_get_boolean(env, baton->result.truncated, &vTrunc);
+    napi_set_named_property(env, obj, "truncated", vTrunc);
+
+    napi_value vSrcBr = nullptr;
+    napi_create_double(env, static_cast<double>(baton->result.sourceBitrateBps), &vSrcBr);
+    napi_set_named_property(env, obj, "sourceBitrateBps", vSrcBr);
+
+    const std::string errStr = ok ? "" : (baton->result.error.empty() ? "async_work_failed" : baton->result.error);
+    napi_value vErr = nullptr;
+    napi_create_string_utf8(env, errStr.c_str(), errStr.size(), &vErr);
+    napi_set_named_property(env, obj, "error", vErr);
+
+    napi_resolve_deferred(env, baton->deferred, obj);
+    if (baton->work != nullptr) {
+        napi_delete_async_work(env, baton->work);
+    }
+    delete baton;
+}
+
+napi_value TranscodeAudioToAacNapi(napi_env env, napi_callback_info info) {
+    size_t argc = 4;
+    napi_value args[4] = {nullptr, nullptr, nullptr, nullptr};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+
+    auto* baton = new AudioTranscodeAsyncBaton();
+    if (argc >= 2) {
+        baton->srcPath = ReadNapiString(env, args[0]);
+        baton->dstPath = ReadNapiString(env, args[1]);
+    }
+    if (argc >= 3) {
+        int32_t br = 64000;
+        if (napi_get_value_int32(env, args[2], &br) == napi_ok && br > 0) {
+            baton->targetBitrateBps = br;
+        }
+    }
+    if (argc >= 4) {
+        double maxB = 0;
+        if (napi_get_value_double(env, args[3], &maxB) == napi_ok && maxB > 0) {
+            baton->maxOutputBytes = static_cast<int64_t>(maxB);
+        }
+    }
+
+    napi_value promise = nullptr;
+    if (napi_create_promise(env, &baton->deferred, &promise) != napi_ok) {
+        delete baton;
+        return nullptr;
+    }
+
+    napi_value workName = nullptr;
+    napi_create_string_utf8(env, "TranscodeAudioToAac", NAPI_AUTO_LENGTH, &workName);
+    if (napi_create_async_work(
+            env, nullptr, workName, ExecuteAudioTranscodeWork, CompleteAudioTranscodeWork, baton, &baton->work) != napi_ok ||
+        napi_queue_async_work(env, baton->work) != napi_ok) {
+        napi_value errObj = nullptr;
+        napi_create_object(env, &errObj);
+        napi_value vOk = nullptr;
+        napi_get_boolean(env, false, &vOk);
+        napi_set_named_property(env, errObj, "ok", vOk);
+        napi_value vZero = nullptr;
+        napi_create_double(env, 0.0, &vZero);
+        napi_set_named_property(env, errObj, "outputBytes", vZero);
+        napi_set_named_property(env, errObj, "durationMs", vZero);
+        napi_set_named_property(env, errObj, "sourceBitrateBps", vZero);
+        napi_value vFalse = nullptr;
+        napi_get_boolean(env, false, &vFalse);
+        napi_set_named_property(env, errObj, "truncated", vFalse);
+        napi_value vErr = nullptr;
+        napi_create_string_utf8(env, "queue_async_work_failed", NAPI_AUTO_LENGTH, &vErr);
+        napi_set_named_property(env, errObj, "error", vErr);
+        napi_resolve_deferred(env, baton->deferred, errObj);
+        if (baton->work != nullptr) {
+            napi_delete_async_work(env, baton->work);
+        }
+        delete baton;
+    }
+    return promise;
+}
+
 EXTERN_C_START
 static napi_value Init(napi_env env, napi_value exports) {
     napi_property_descriptor desc[] = {
@@ -247,7 +371,8 @@ static napi_value Init(napi_env env, napi_value exports) {
         {"resizeColorSession", nullptr, ResizeColorSessionNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setColorPaused", nullptr, SetColorPausedNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"hasColorSessionError", nullptr, HasColorSessionErrorNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
-        {"destroyColorSession", nullptr, DestroyColorSessionNapi, nullptr, nullptr, nullptr, napi_default, nullptr}
+        {"destroyColorSession", nullptr, DestroyColorSessionNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"transcodeAudioToAac", nullptr, TranscodeAudioToAacNapi, nullptr, nullptr, nullptr, napi_default, nullptr}
     };
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
     return exports;

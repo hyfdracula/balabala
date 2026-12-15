@@ -1246,7 +1246,7 @@ export struct SettingsPage {
                     SettingsLinkRow({
                       icon: $r('sys.symbol.gearshape'),
                       title: 'WebDAV 云同步与配置备份',
-                      subtitle: '坚果云 / Alist 云端同步与 JSON 规则导入导出',
+                      subtitle: '导出/导入设置 JSON 文件、坚果云 / Alist 云端同步与屏蔽规则备份',
                       valueText: this.cfg.webDavUrl !== '' ? '已配置' : '',
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_general', 1040),
@@ -1254,6 +1254,7 @@ export struct SettingsPage {
                         this.stack.pushPathByName('settings_webdav', null);
                       }
                     })
+                      .id('settings_webdav_row')
                   }
                   if (this.isRowVis('mine_modules')) {
                     if (this.anyRowVis(['webdav'])) {

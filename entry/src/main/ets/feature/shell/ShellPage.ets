@@ -1,6 +1,7 @@
 import { CommonModifier, curves } from '@kit.ArkUI';
 import { BREAKPOINT_SM_END, isCompactWidth, resolvePagePad } from '../../common/Adaptive';
 import {
+  DOCK_ACTIVE_BG_DEFAULT,
   DOCK_ALIGN_DEFAULT,
   DOCK_LABEL_MODE_DEFAULT,
   DOCK_LABEL_MODE_ICON_ONLY,
@@ -10,6 +11,7 @@ import {
   countDockBottomOrbs,
   countDockSpacers,
   dockButtonLabel,
+  dockIndexToTabId,
   dockItemRouteName,
   dockItemSymbol,
   dockItemTitle,
@@ -24,8 +26,10 @@ import {
   resolveEffectiveBottomSlotsV2,
   resolveEffectiveDockAlign,
   resolveFirstVisiblePrimaryTab,
-  resolveVisiblePrimaryTabIndices
+  resolveVisiblePrimaryTabIndices,
+  shouldShowDockActiveBg
 } from '../../common/DockConfig';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { DOCK_GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
@@ -77,6 +81,7 @@ struct CustomDockOrb {
   @StorageLink('dockGlassStrength') dockGlassStrength: number = DOCK_GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink(StorageKeys.DOCK_ACTIVE_BG) dockActiveBg: boolean = DOCK_ACTIVE_BG_DEFAULT;
 
   private readonly barModifier: CommonModifier = new CommonModifier().clip(false);
 
@@ -97,7 +102,7 @@ struct CustomDockOrb {
   @Builder
   orbSurface() {
     Stack({ alignContent: Alignment.Center }) {
-      if (this.active) {
+      if (shouldShowDockActiveBg(this.active, this.dockActiveBg)) {
         Row()
           .width(this.orbSize - 10)
           .height(this.orbSize - 10)
@@ -200,6 +205,7 @@ export struct ShellPage {
   @StorageLink('dockLayout') @Watch('onDockSlotsChanged') dockLayout: string = 'center';
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
   @StorageLink('dockHidden') dockHidden: boolean = false;
+  @StorageLink(StorageKeys.DOCK_ACTIVE_BG) dockActiveBg: boolean = DOCK_ACTIVE_BG_DEFAULT;
   @StorageLink('dockCustomOn') @Watch('onDockConfigChanged') dockCustomOn: boolean = false;
   @StorageLink('dockSearchPos') @Watch('onDockSlotsChanged') dockSearchPos: string = DOCK_SEARCH_POS_DEFAULT;
   @StorageLink('dockStoryPos') @Watch('onDockSlotsChanged') dockStoryPos: string = DOCK_STORY_POS_DEFAULT;
@@ -1178,10 +1184,11 @@ export struct ShellPage {
             : Mat.dockTabFg(this.themeDark, this.hdsOn, this.materialQuality, this.dockGlassStrength))
       }
     }
+    .id('dock_tab_' + dockIndexToTabId(i))
     .layoutWeight(1)
     .height('100%')
     .borderRadius(Tokens.rPill)
-    .backgroundColor(this.tabIdx === i
+    .backgroundColor(shouldShowDockActiveBg(this.tabIdx === i, this.dockActiveBg)
       ? (this.accentRev >= 0 ? Tokens.accentSoft : Tokens.accentSoft)
       : Color.Transparent)
     .justifyContent(FlexAlign.Center)

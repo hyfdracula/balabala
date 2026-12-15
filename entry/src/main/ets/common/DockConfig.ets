@@ -34,6 +34,7 @@ export const DOCK_SEARCH_POS_DEFAULT: string = 'dock_orb';
 export const DOCK_STORY_POS_DEFAULT: string = 'hidden';
 export const DOCK_ALIGN_DEFAULT: string = 'center';
 export const DOCK_WIDTH_DEFAULT: string = 'auto';
+export const DOCK_ACTIVE_BG_DEFAULT: boolean = true;
 export const DOCK_LABEL_MODE_DEFAULT: string = 'icon_text';
 export const DOCK_LABEL_MODE_ICON_ONLY: string = 'icon_only';
 
@@ -168,19 +169,26 @@ export function normalizeDockWidth(raw: string): string {
   return DOCK_WIDTH_DEFAULT;
 }
 
-/** 判定导航栏「视觉样式与交互微调」5 项配置是否均处于默认状态 */
+/** 判定底栏当前项是否渲染选中态主题色柔和底色遮罩（默认开启，关闭后仅保留实心图标与主题色文字高亮） */
+export function shouldShowDockActiveBg(active: boolean, dockActiveBg: boolean): boolean {
+  return active && dockActiveBg;
+}
+
+/** 判定导航栏「视觉样式与交互微调」配置是否均处于默认状态 */
 export function isDockStyleTweaksDefault(
   dockLabelMode: string,
   dockWidth: string,
   dockBarAlign: string,
   dockAutoHide: boolean,
-  dockCustomSmartGrip: boolean
+  dockCustomSmartGrip: boolean,
+  dockActiveBg: boolean = DOCK_ACTIVE_BG_DEFAULT
 ): boolean {
   return normalizeDockLabelMode(dockLabelMode) === DOCK_LABEL_MODE_DEFAULT &&
     normalizeDockWidth(dockWidth) === DOCK_WIDTH_DEFAULT &&
     normalizeDockBarAlign(dockBarAlign) === DOCK_ALIGN_DEFAULT &&
     !dockAutoHide &&
-    !dockCustomSmartGrip;
+    !dockCustomSmartGrip &&
+    dockActiveBg === DOCK_ACTIVE_BG_DEFAULT;
 }
 
 /**
