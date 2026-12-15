@@ -77,12 +77,69 @@ export function normalizeLinkLookupKey(raw: string): string {
   return s;
 }
 
-function isCommercialShortPath(pathPart: string): boolean {
+export function isCommercialShortPath(pathPart: string): boolean {
   const low: string = pathPart.trim().toLowerCase();
   return low.startsWith('/mall-') || low.startsWith('/cm-') ||
     low.startsWith('/goods-') || low.startsWith('/shop-') ||
     low.startsWith('mall-') || low.startsWith('cm-') ||
     low.startsWith('goods-') || low.startsWith('shop-');
+}
+
+function hostMatchesDomain(host: string, domain: string): boolean {
+  return host === domain || host.endsWith('.' + domain);
+}
+
+/** 判定 URL / 协议是否为官方商单短链、商业落地页或第三方电商带货链接 */
+export function isCommercialUrl(raw: string): boolean {
+  const s: string = raw.trim();
+  if (s === '') {
+    return false;
+  }
+  const low: string = s.toLowerCase();
+  if (low.startsWith('bilibili://mall') ||
+    low.startsWith('tbopen://') ||
+    low.startsWith('openapp.jdmobile://') ||
+    low.startsWith('openjdlite://') ||
+    low.startsWith('pddopen://') ||
+    low.startsWith('imeituan://')) {
+    return true;
+  }
+  if (/^(?:https?:)?\/\//i.test(s) || /^(?:[0-9A-Za-z-]+\.)+[A-Za-z]{2,}(?:\/|$)/i.test(s)) {
+    const noProto: string = s.replace(/^(?:https?:)?\/\//i, '');
+    const hostEnd: number = noProto.search(/[/?#]/);
+    const host: string = (hostEnd >= 0 ? noProto.substring(0, hostEnd) : noProto).toLowerCase();
+    const pathPart: string = hostEnd >= 0 ? noProto.substring(hostEnd) : '';
+    if (host === 'b23.tv' || host === 'b22.top' || host === 'acg.tv') {
+      return isCommercialShortPath(pathPart);
+    }
+    if (host === 'gaoneng.bilibili.com' || host === 'cm.bilibili.com' || host === 'mall.bilibili.com') {
+      return true;
+    }
+    if (hostMatchesDomain(host, 'taobao.com') ||
+      hostMatchesDomain(host, 'tmall.com') ||
+      hostMatchesDomain(host, 'tb.cn') ||
+      hostMatchesDomain(host, 'jd.com') ||
+      hostMatchesDomain(host, '3.cn') ||
+      hostMatchesDomain(host, 'pinduoduo.com') ||
+      hostMatchesDomain(host, 'yangkeduo.com')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** 检测纯文本中是否直接出现 B 站官方商单短链或高能商业落地页 */
+export function hasCommercialUrlInText(text: string): boolean {
+  if (text === '') {
+    return false;
+  }
+  if (/(?:https?:\/\/)?(?:b23\.tv|b22\.top|acg\.tv)\/(?:cm|mall|goods|shop)-[0-9A-Za-z._~-]+/i.test(text)) {
+    return true;
+  }
+  if (/(?:https?:\/\/)?(?:gaoneng|cm)\.bilibili\.com\/tetris\b/i.test(text)) {
+    return true;
+  }
+  return false;
 }
 
 /** 判定字符串是否为 B 站站内链接或标准站内资源编号（排除非 B 站外链、商品带货短链与站内搜索/商城页） */
@@ -109,6 +166,7 @@ export function isBiliSiteUrlOrId(raw: string): boolean {
       }
       if (host === 'search.bilibili.com' || host === 'mall.bilibili.com' ||
         host === 'show.bilibili.com' ||
+        host === 'gaoneng.bilibili.com' || host === 'cm.bilibili.com' ||
         host === 'account.bilibili.com') {
         return false;
       }
@@ -170,9 +228,12 @@ export function extractCommentJumpMeta(contentObj: Record<string, Object> | null
   if (contentObj === null) {
     return { isGoods: false, jumpLinks: links };
   }
+  if (hasCommercialUrlInText(asStr(contentObj['message']))) {
+    isGoods = true;
+  }
   const jumpUrl: Record<string, Object> | null = asObj(contentObj['jump_url']);
   if (jumpUrl === null) {
-    return { isGoods: false, jumpLinks: links };
+    return { isGoods: isGoods, jumpLinks: links };
   }
   const jKeys: string[] = Object.keys(jumpUrl);
   for (let i = 0; i < jKeys.length; i++) {
@@ -183,14 +244,20 @@ export function extractCommentJumpMeta(contentObj: Record<string, Object> | null
     }
     const entry: Record<string, Object> | null = asObj(jumpUrl[rawKey]);
     const keyLow: string = cleanKey.toLowerCase();
+    const pcUrl: string = entry !== null ? asStr(entry['pc_url']).trim() : '';
+    const appSchema: string = entry !== null ? asStr(entry['app_url_schema']).trim() : '';
+    const entryUrl: string = entry !== null ? asStr(entry['url']).trim() : '';
     let entryGoods: boolean = false;
     if (keyLow.indexOf('taobao') >= 0 || keyLow.indexOf('jd.com') >= 0 ||
-      keyLow.indexOf('mall.bilibili') >= 0 || keyLow.indexOf('pinduoduo') >= 0) {
+      keyLow.indexOf('mall.bilibili') >= 0 || keyLow.indexOf('pinduoduo') >= 0 ||
+      isCommercialUrl(cleanKey) || isCommercialUrl(pcUrl) ||
+      isCommercialUrl(appSchema) || isCommercialUrl(entryUrl)) {
       entryGoods = true;
     }
     const extra: Record<string, Object> | null = entry !== null ? asObj(entry['extra']) : null;
     if (!entryGoods && entry !== null) {
       if (extra !== null && (asNum(extra['goods_item_id']) > 0 || asNum(extra['goods_cmpt_id']) > 0 ||
+        asNum(extra['goods_cm_control']) > 0 || asStr(extra['goods_prefetched_cache']).trim() !== '' ||
         (extra['is_word_search'] === false && asStr(entry['prefix_icon']).indexOf('goods') >= 0))) {
         entryGoods = true;
       } else if (asStr(entry['icon_position']) !== '' && asStr(entry['prefix_icon']).indexOf('shop') >= 0) {
@@ -206,9 +273,6 @@ export function extractCommentJumpMeta(contentObj: Record<string, Object> | null
     if (extra !== null && (extra['is_word_search'] === true || asNum(extra['is_word_search']) === 1)) {
       continue;
     }
-    const pcUrl: string = entry !== null ? asStr(entry['pc_url']).trim() : '';
-    const appSchema: string = entry !== null ? asStr(entry['app_url_schema']).trim() : '';
-    const entryUrl: string = entry !== null ? asStr(entry['url']).trim() : '';
     if (pcUrl.toLowerCase().indexOf('search.bilibili.com') >= 0 ||
       appSchema.toLowerCase().indexOf('bilibili://search') === 0) {
       continue;

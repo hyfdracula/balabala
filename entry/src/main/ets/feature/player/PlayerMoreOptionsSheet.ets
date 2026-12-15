@@ -132,6 +132,7 @@ export struct PlayerMoreOptionsSheetView {
   onApplyVideoScalePreset: (scale: number) => void = () => {};
   onOpenCast: () => void = () => {};
   onToggleAudioOnly: () => void = () => {};
+  onOpenMusicPlayer: () => void = () => {};
   onToggleVrMode: () => void = () => {};
   onToggleMirror: () => void = () => {};
   onOpenDmSettings: () => void = () => {};
@@ -519,6 +520,18 @@ export struct PlayerMoreOptionsSheetView {
               this.onToggleAudioOnly();
             }
           })
+          .id(this.isLive ? 'live_more_audio_only_tile' : 'player_more_audio_only_tile')
+          if (!this.isLive) {
+            PlayerMoreToolTile({
+              sym: $r('sys.symbol.music_fill'),
+              label: '转听音乐',
+              active: false,
+              onTap: () => {
+                this.onOpenMusicPlayer();
+              }
+            })
+            .id('player_more_music_tile')
+          }
           PlayerMoreToolTile({
             sym: $r('sys.symbol.arrow_clockwise'),
             label: this.vrModeActive ? '退出全景' : '360°全景',

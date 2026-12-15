@@ -2,6 +2,10 @@ import { HeroTransition } from './HeroTransition';
 import { PlayerRouteParam, StoryRouteParam, VideoCardItem } from './Types';
 import { NetUtil } from '../core/net/NetUtil';
 import { AppSettings, PrefsStore } from '../core/storage/PrefsStore';
+import {
+  playerResolveInitialAudioOnlyMode,
+  playerShouldAllowAutoStoryWithAudioOnly
+} from '../feature/player/PlayerAudioModeRules';
 
 let nextRouteTokenSeq: number = 0;
 
@@ -35,10 +39,19 @@ function shouldRedirectPlayerParamToStory(param: PlayerRouteParam): boolean {
   if (!cfg.storyAutoAllVideos) {
     return false;
   }
-  if (param.forcePlayerPage === true) {
+  if (param.forcePlayerPage === true || param.forceVideoMode === true) {
     return false;
   }
   if (param.isLive === true || (param.roomId !== undefined && param.roomId > 0)) {
+    return false;
+  }
+  const willStartAudioOnly: boolean = playerResolveInitialAudioOnlyMode(
+    false,
+    false,
+    cfg.rememberAudioOnlyMode,
+    PrefsStore.loadRememberedAudioOnlyMode()
+  );
+  if (!playerShouldAllowAutoStoryWithAudioOnly(willStartAudioOnly)) {
     return false;
   }
   if (

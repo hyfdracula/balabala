@@ -39,6 +39,10 @@ import {
 } from '../../common/Types';
 import { BiliUserApi, DynamicFeedPage, DynamicPortalResult, DynamicUpListMoreResult } from '../../core/api/BiliUserApi';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
+import {
+  FlatCommentSpacingMetrics,
+  resolveFlatCommentSpacing
+} from '../../core/comment/CommentSpacingPolicy';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { computeDynamicFilterSignature, HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
@@ -119,6 +123,7 @@ export struct DynamicTabPage {
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
   @StorageLink('aiCommentAvatarScan') aiCommentAvatarScan: boolean = PrefsStore.settings().aiCommentAvatarScan;
+  @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
 
   @Provide('dynLayoutMode') layoutMode: string = 'large';
   @Provide('dynCardWidthVp') cardWidthVp: number = 362;
@@ -173,6 +178,7 @@ export struct DynamicTabPage {
   private pageDisposed: boolean = false;
   private lastAiFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
   private lastAiConfigSig: string = AiCommentGuard.configSignature(PrefsStore.settings());
+  private lastDropFilterSig: string = AiCommentGuard.dropFilterSignature(PrefsStore.settings());
   private lastDynFilterSig: string = '';
   private readonly aiCmtScopeKey: string = 'dyntab_cmt_' + String(Date.now());
 
@@ -1816,14 +1822,17 @@ export struct DynamicTabPage {
       }
     }
     const prevMode: string = this.lastAiFilterMode;
+    const prevDropSig: string = this.lastDropFilterSig;
     const nextSig: string = AiCommentGuard.configSignature(cfg);
-    if (nextSig === this.lastAiConfigSig) {
+    const nextDropSig: string = AiCommentGuard.dropFilterSignature(cfg);
+    if (nextSig === this.lastAiConfigSig && nextDropSig === prevDropSig) {
       return;
     }
     this.lastAiFilterMode = cfg.aiCommentFilterMode;
     this.lastAiConfigSig = nextSig;
+    this.lastDropFilterSig = nextDropSig;
     this.unfoldedAiCommentIds = [];
-    if (prevMode === 'hide' && this.commentTarget !== null) {
+    if ((prevMode === 'hide' || prevDropSig !== nextDropSig) && this.commentTarget !== null) {
       this.reloadDynComments(this.commentTarget);
       return;
     }
@@ -2292,7 +2301,7 @@ export struct DynamicTabPage {
         .layoutWeight(1)
         .justifyContent(FlexAlign.Center)
       } else {
-        List({ space: 10 }) {
+        List({ space: this.commentSheetSpacing().listSpace }) {
           LazyForEach(this.commentsDs, (c: CommentItem) => {
             ListItem() {
               if (this.isAiFolded(c)) {
@@ -2307,16 +2316,16 @@ export struct DynamicTabPage {
                   })
                 }
                 .width('100%')
-                .padding({ left: 16, right: 16, top: 2, bottom: 2 })
+                .padding({ left: this.commentSheetSpacing().padH, right: this.commentSheetSpacing().padH, top: 2, bottom: 2 })
               } else {
-              Row({ space: 10 }) {
+              Row({ space: this.commentSheetSpacing().rowGap }) {
                 Image(c.avatar)
-                  .width(34)
-                  .height(34)
-                  .borderRadius(17)
+                  .width(this.commentSheetSpacing().avatarSize)
+                  .height(this.commentSheetSpacing().avatarSize)
+                  .borderRadius(this.commentSheetSpacing().avatarSize / 2)
                   .objectFit(ImageFit.Cover)
                   .backgroundColor(Tokens.surface2)
-                Column({ space: 4 }) {
+                Column({ space: this.commentSheetSpacing().contentGap }) {
                   Row({ space: 6 }) {
                     Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
                       Text(c.uname)
@@ -2469,7 +2478,12 @@ export struct DynamicTabPage {
               }
               .width('100%')
               .alignItems(VerticalAlign.Top)
-              .padding({ left: 16, right: 16, top: 4, bottom: 4 })
+              .padding({
+                left: this.commentSheetSpacing().padH,
+                right: this.commentSheetSpacing().padH,
+                top: this.commentSheetSpacing().padTop,
+                bottom: this.commentSheetSpacing().padBottom
+              })
               }
             }
           }, (c: CommentItem) => c.rpid + '_' + (this.isDynTabUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.isAiFolded(c) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : 'an'))
@@ -2649,11 +2663,33 @@ export struct DynamicTabPage {
     .alignItems(HorizontalAlign.Start)
   }
 
+  private commentSheetSpacing(): FlatCommentSpacingMetrics {
+    return resolveFlatCommentSpacing(this.commentCardSpacing, 16, 10, 4, 4, 34, 34, 6);
+  }
+
+  private liveBannerUp(previewOnly: boolean): DynamicUpItem | null {
+    const upIdx: number = previewOnly ? this.followNeighborIdx : this.selectedUpIdx;
+    if (upIdx <= 0 || (upIdx - 1) >= this.upList.length) {
+      return null;
+    }
+    const up: DynamicUpItem = this.upList[upIdx - 1];
+    if (up.isLive === true && (up.roomId ?? 0) > 0) {
+      return up;
+    }
+    return null;
+  }
+
+  private liveBannerTitle(previewOnly: boolean): string {
+    const up: DynamicUpItem | null = this.liveBannerUp(previewOnly);
+    if (up === null) {
+      return '';
+    }
+    return (up.liveTitle ?? '') !== '' ? (up.liveTitle ?? '') : (up.uname + ' 的直播间');
+  }
+
   @Builder
-  upLiveBannerFor(upIdx: number, previewOnly: boolean) {
-    if (upIdx > 0 && (upIdx - 1) < this.upList.length &&
-      this.upList[upIdx - 1].isLive === true &&
-      (this.upList[upIdx - 1].roomId ?? 0) > 0) {
+  upLiveBannerFor(previewOnly: boolean) {
+    if (this.liveBannerUp(previewOnly) !== null) {
       Row({ space: 8 }) {
         Row()
           .width(7)
@@ -2664,9 +2700,7 @@ export struct DynamicTabPage {
           .fontSize(Tokens.fsCaption)
           .fontWeight(FontWeight.Bold)
           .fontColor(Tokens.accent)
-        Text((this.upList[upIdx - 1].liveTitle ?? '') !== ''
-          ? (this.upList[upIdx - 1].liveTitle ?? '')
-          : (this.upList[upIdx - 1].uname + ' 的直播间'))
+        Text(this.liveBannerTitle(previewOnly))
           .fontSize(Tokens.fsCaption)
           .fontColor(Tokens.fg)
           .maxLines(1)
@@ -2687,7 +2721,10 @@ export struct DynamicTabPage {
         if (previewOnly || this.isSwipeClickBlocked()) {
           return;
         }
-        const up: DynamicUpItem = this.upList[upIdx - 1];
+        const up: DynamicUpItem | null = this.liveBannerUp(false);
+        if (up === null) {
+          return;
+        }
         const rid: number = up.roomId ?? 0;
         const ltitle: string = up.liveTitle ?? '';
         HeroTransition.clearPendingPlayerSource();
@@ -2971,7 +3008,7 @@ export struct DynamicTabPage {
         }
 
         Column({ space: 10 }) {
-          this.upLiveBannerFor(this.followNeighborIdx, true)
+          this.upLiveBannerFor(true)
 
           if (this.followNeighborItems.length > 0) {
             Column() {
@@ -3394,7 +3431,7 @@ export struct DynamicTabPage {
                     }
 
                     Column({ space: 10 }) {
-                      this.upLiveBannerFor(this.selectedUpIdx, false)
+                      this.upLiveBannerFor(false)
 
                       if (this.loading && this.items.length === 0) {
                         Column({ space: 10 }) {

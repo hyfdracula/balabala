@@ -39,7 +39,7 @@ import {
   SUB_REPLY_SORT_TIME_DESC,
   SubReplyReversePagePlan
 } from '../comment/CommentThreadHelpers';
-import { CommentFilterOutcome, HomeFilterEngine } from '../filter/HomeFilterEngine';
+import { CommentFilterOutcome, HomeFilterEngine, isSoftAdText } from '../filter/HomeFilterEngine';
 import { PrefsStore } from '../storage/PrefsStore';
 import { BiliEmoteApi } from './BiliEmoteApi';
 import { asNum, asObj, asStr } from './BiliApiJson';
@@ -259,6 +259,7 @@ function parseCommentObj(
   const jumpLinks = jumpMeta.jumpLinks;
 
   const blockGoods: boolean = PrefsStore.settings().blockGoodsComment;
+  const blockSoftAd: boolean = PrefsStore.settings().blockSoftAdComment;
   const subs: CommentItem[] = [];
   const rawSubs = raw['replies'];
   if (Array.isArray(rawSubs)) {
@@ -266,7 +267,9 @@ function parseCommentObj(
       const subObj: Record<string, Object> | null = asObj(rawSubs[i] as Object);
       if (subObj !== null) {
         const subParsed: CommentItem | null = parseCommentObj(subObj, oid, type, false, upMidSet);
-        if (subParsed !== null && (!blockGoods || subParsed.isGoods !== true)) {
+        if (subParsed !== null &&
+          (!blockGoods || subParsed.isGoods !== true) &&
+          (!blockSoftAd || !isSoftAdText(subParsed.content))) {
           subs.push(subParsed);
         }
       }
@@ -395,17 +398,16 @@ function registerGrpcEmotes(raw: GrpcReplyRaw): void {
 
 function extractGrpcJumpMeta(raw: GrpcReplyRaw): CommentJumpExtractResult {
   let grpcGoods: boolean = raw.message.indexOf('gaoneng.bilibili.com/tetris') >= 0;
-  if (raw.urls.length === 0) {
-    return { isGoods: grpcGoods, jumpLinks: [] };
-  }
   const jumpUrlDict: Record<string, Object> = {};
   for (let i = 0; i < raw.urls.length; i++) {
     const u = raw.urls[i];
-    if (u.goodsCmControl === 1 || u.goodsItemId > 0 || u.goodsPrefetchedCache !== '') {
+    if (u.goodsCmControl > 0 || u.goodsItemId > 0 || u.goodsPrefetchedCache.trim() !== '') {
       grpcGoods = true;
     }
     const extraRec: Record<string, Object> = {
       'goods_item_id': u.goodsItemId,
+      'goods_cm_control': u.goodsCmControl,
+      'goods_prefetched_cache': u.goodsPrefetchedCache,
       'is_word_search': u.isWordSearch
     };
     const entryRec: Record<string, Object> = {
@@ -418,7 +420,10 @@ function extractGrpcJumpMeta(raw: GrpcReplyRaw): CommentJumpExtractResult {
     };
     jumpUrlDict[u.key] = entryRec;
   }
-  const contentWrap: Record<string, Object> = { 'jump_url': jumpUrlDict };
+  const contentWrap: Record<string, Object> = {
+    'message': raw.message,
+    'jump_url': jumpUrlDict
+  };
   const extracted: CommentJumpExtractResult = extractCommentJumpMeta(contentWrap);
   return {
     isGoods: grpcGoods || extracted.isGoods,
@@ -440,12 +445,15 @@ function convertGrpcReplyObj(
   registerGrpcEmotes(raw);
   const jumpMeta: CommentJumpExtractResult = extractGrpcJumpMeta(raw);
   const blockGoods: boolean = PrefsStore.settings().blockGoodsComment;
+  const blockSoftAd: boolean = PrefsStore.settings().blockSoftAdComment;
 
   const subs: CommentItem[] = [];
   if (includeSubs && raw.subReplies.length > 0) {
     for (let i = 0; i < raw.subReplies.length && subs.length < 3; i++) {
       const subItem: CommentItem | null = convertGrpcReplyObj(raw.subReplies[i], oid, type, false, upMidSet, false);
-      if (subItem !== null && (!blockGoods || subItem.isGoods !== true)) {
+      if (subItem !== null &&
+        (!blockGoods || subItem.isGoods !== true) &&
+        (!blockSoftAd || !isSoftAdText(subItem.content))) {
         subs.push(subItem);
       }
     }

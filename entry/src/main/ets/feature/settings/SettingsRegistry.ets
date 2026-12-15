@@ -81,7 +81,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
   {
     title: '播放与手势',
     items: [
-      { id: 'play_settings', title: '播放设置', subtitle: '后台播放、自动播放、控件位置、大屏分栏与评论区调节、Story 连刷、小窗播控、画质与线路' },
+      { id: 'play_settings', title: '播放设置', subtitle: '后台播放、仅音频/听音乐、自动播放、控件位置、大屏分栏与评论区调节、Story 连刷、小窗播控、画质与线路' },
       { id: 'danmaku', title: '弹幕与字幕', subtitle: '弹幕外观、高能进度条、Pakku、屏蔽词与双语字幕' },
       { id: 'gesture', title: '手势操控', subtitle: '9 套预设、双击/滑动/亮度震感/长按倍速、双指缩放、Story 双指长按沉浸与智感握姿' },
       { id: 'sponsor', title: '空降助手', subtitle: '9 大类别跳过策略、自主提交与服务器状态' }
@@ -91,7 +91,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
     title: '首页与动态',
     items: [
       { id: 'home_feed', title: '首页与推荐', subtitle: '推荐源、刷新行数与隔断、沉浸封面、Story 入口与底部独立「听」' },
-      { id: 'dyn_comment', title: '动态与评论', subtitle: '动态左右滑切 UP（含卡片跟手）、隐藏直播通知与动态过滤、未登录全量评论、楼中楼预览、排序与升序、评论折叠与通用豁免' },
+      { id: 'dyn_comment', title: '动态与评论', subtitle: '动态左右滑切 UP（含卡片跟手）、带货与口令软广过滤、隐藏直播通知、未登录全量评论、评论信息框间距、楼中楼预览、排序与升序、评论折叠与通用豁免' },
       { id: 'search_prefs', title: '搜索与发现', subtitle: '搜索发现/热搜开关、搜索直达、历史记录与联想建议' }
     ]
   },
@@ -296,10 +296,21 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   // ===== 2. 播放与手势 =====
   {
     id: 'sr_player_behavior',
-    title: '播放行为（后台播放 / 自动续播 / 自动画中画 / 自动播放 / 倍速 / Story 连刷 / 不限比例 Story / 省流）',
-    simpleTitle: '播放设置（后台播放 / 自动播放 / Story 连刷 / 倍速）',
+    title: '播放行为（后台播放 / 仅音频听音乐 / 自动续播 / 自动画中画 / 自动播放 / 倍速 / Story 连刷 / 不限比例 Story / 省流）',
+    simpleTitle: '播放设置（后台播放 / 仅音频听音乐 / 自动播放 / Story 连刷 / 倍速）',
     subtitle: '播放与手势 → 播放设置 → 播放行为',
-    keywords: '播放 后台 后台播放 切回前台 自动续播 前台恢复 后台暂停 画中画 系统画中画 自动画中画 退后台浮窗 自动播放 WiFi 倍速 默认倍速 Story story 竖屏 自动竖屏 所有视频 不限比例 无论比例 横屏进Story 默认进Story 沉浸刷 连刷 快划 去重 重复 观看进度 历史 流量提醒 省流量 省流 阅读模式 循环 单集循环 自动连播 不感兴趣 切下一个 立即切换 负反馈 重置倍速 跳过片头 番剧',
+    keywords: '播放 后台 后台播放 仅音频 纯音频 听视频 听音乐 转听音乐 切回前台 自动续播 前台恢复 后台暂停 画中画 系统画中画 自动画中画 退后台浮窗 自动播放 WiFi 倍速 默认倍速 Story story 竖屏 自动竖屏 所有视频 不限比例 无论比例 横屏进Story 默认进Story 沉浸刷 连刷 快划 去重 重复 观看进度 历史 流量提醒 省流量 省流 阅读模式 循环 单集循环 自动连播 不感兴趣 切下一个 立即切换 负反馈 重置倍速 跳过片头 番剧',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'behavior',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
+    id: 'sr_player_audio_mode',
+    title: '仅音频播放与听音乐快捷开关（顶栏耳机快键 / 默认落点 / 记忆听视频）',
+    subtitle: '播放与手势 → 播放设置 → 播放行为',
+    keywords: '听音乐 变成听音乐 转听音乐 听视频 仅音频 纯音频 音频模式 关闭画面 息屏听歌 听歌 听播客 省流 耳机 快捷按钮 顶栏按钮 默认模式 记忆听视频 记住听视频 记住纯音频 独立听',
     group: '播放与手势',
     route: 'settings_player',
     anchorId: 'behavior',
@@ -621,13 +632,35 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_dyn_comment',
-    title: '动态与评论（UP 列表 / 左右滑切 UP 与卡片跟手 / 隐藏直播通知 / 带货充电过滤 / 未登录全量评论 / 楼中楼预览与排序 / 折叠 / 通用豁免）',
+    title: '动态与评论（UP 列表 / 左右滑切 UP 与卡片跟手 / 隐藏直播通知 / 带货与软广过滤 / 未登录全量评论 / 评论信息框间距 / 楼中楼预览与排序 / 折叠 / 通用豁免）',
     subtitle: '首页与动态 → 动态与评论',
-    keywords: '动态 评论 UP列表 左右滑 横滑 滑动 阻尼 阻尼预览 松手切换 直接切换 卡片跟手 卡片接续 跟手滑动 官方风格 回弹吸附 直播 直播通知 开播通知 不显示直播通知 隐藏直播通知 关闭直播通知 带货 充电 动态视频 排序 楼中楼 楼中楼预览 外层预览 回复预览 楼中楼排序 升序 降序 正序 倒序 最早置顶 最早回复 未登录 游客 全部评论 完整评论 gRPC 折叠 行数 楼主 点赞点踩互换 回车 回车键 回车换行 回车发送 评论换行 隐藏评论 番剧评论 纯@ 等级 LV 正则 评论屏蔽词 豁免 置顶',
+    keywords: '动态 评论 UP列表 左右滑 横滑 滑动 阻尼 阻尼预览 松手切换 直接切换 卡片跟手 卡片接续 跟手滑动 官方风格 回弹吸附 直播 直播通知 开播通知 不显示直播通知 隐藏直播通知 关闭直播通知 带货 软广 广告 口令 淘口令 密令 外卖 闪购 商业短链 置顶广告 充电 动态视频 排序 评论间距 评论信息框间距 信息框 留白 内边距 外边距 紧凑 极紧凑 宽松 密度 楼中楼 楼中楼预览 外层预览 回复预览 楼中楼排序 升序 降序 正序 倒序 最早置顶 最早回复 未登录 游客 全部评论 完整评论 gRPC 折叠 行数 楼主 点赞点踩互换 回车 回车键 回车换行 回车发送 评论换行 隐藏评论 番剧评论 纯@ 等级 LV 正则 评论屏蔽词 豁免 置顶',
     group: '首页与动态',
     route: 'settings_dyn_comment',
     anchorId: 'dyn_filter',
     basic: false,
+    simpleId: 'dyn_comment'
+  },
+  {
+    id: 'sr_dyn_soft_ad',
+    title: '屏蔽带货动态与口令/密令软广动态（淘口令 / 外卖闪购密令 / 商品节点）',
+    subtitle: '首页与动态 → 动态与评论 → 动态流交互与过滤',
+    keywords: '带货动态 软广动态 广告动态 屏蔽广告 广告过滤 软广 淘口令 口令 密令 外卖 闪购 美团 淘宝 桃宝 拼多多 京东 电商 推广 恰饭 商业链接 商品节点',
+    group: '首页与动态',
+    route: 'settings_dyn_comment',
+    anchorId: 'dyn_filter',
+    basic: true,
+    simpleId: 'dyn_comment'
+  },
+  {
+    id: 'sr_comment_soft_ad',
+    title: '屏蔽带货评论与口令/密令软广评论（商业短链 / 置顶推广 / 淘口令）',
+    subtitle: '首页与动态 → 动态与评论 → 评论区过滤',
+    keywords: '带货评论 软广评论 广告评论 评论广告 屏蔽广告 广告过滤 软广 淘口令 口令 密令 外卖 闪购 美团 淘宝 桃宝 拼多多 京东 商业短链 高能 置顶广告 置顶带货 推广 恰饭',
+    group: '首页与动态',
+    route: 'settings_dyn_comment',
+    anchorId: 'comment_filter',
+    basic: true,
     simpleId: 'dyn_comment'
   },
   {
@@ -657,6 +690,17 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     title: '楼中楼外层预览（评论列表直接展示 2 条 / 3 条摘要或关闭仅留入口）',
     subtitle: '首页与动态 → 动态与评论 → 评论区显示与交互',
     keywords: '楼中楼 预览 楼中楼预览 外层预览 回复预览 评论预览 摘要 展开 条数 2条 3条 关闭 仅入口 评论区 视频评论 动态评论 专栏评论',
+    group: '首页与动态',
+    route: 'settings_dyn_comment',
+    anchorId: 'comment_ui',
+    basic: false,
+    simpleId: 'dyn_comment'
+  },
+  {
+    id: 'sr_comment_card_spacing',
+    title: '评论信息框间距（极紧凑 / 紧凑 / 标准默认 / 宽松四档调节）',
+    subtitle: '首页与动态 → 动态与评论 → 评论区显示与交互',
+    keywords: '评论 评论区 评论框 信息框 评论卡片 评论间距 评论留白 评论边距 信息框间距 评论信息框间距 评论卡片间距 间距 留白 边距 内边距 外边距 上下左右 太大 紧凑 极紧凑 标准 宽松 密度 紧凑模式 排版 楼中楼 视频评论 动态评论 专栏评论 竖屏评论',
     group: '首页与动态',
     route: 'settings_dyn_comment',
     anchorId: 'comment_ui',

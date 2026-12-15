@@ -20,6 +20,7 @@ import {
 } from '../../common/Types';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
+import { AudioPlayerManager } from '../../core/player/AudioPlayerManager';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { BlockUserCoordinator } from '../../core/filter/BlockUserCoordinator';
 import { PrefsStore } from '../../core/storage/PrefsStore';
@@ -974,6 +975,14 @@ export struct VideoDetailPreviewModal {
               if (!this.item.isLive && this.item.bvid !== '') {
                 this.actionPill($r('sys.symbol.play_circle_fill'), '竖屏连刷', Tokens.fg, this.cardInnerSurfaceBg(), () => {
                   this.handleOpenStory();
+                })
+                this.actionPill($r('sys.symbol.headphones'), '用听音乐播放', Tokens.fg, this.cardInnerSurfaceBg(), () => {
+                  const target: VideoCardItem = this.item;
+                  Haptics.tap();
+                  this.dismissAnimated(() => {
+                    AudioPlayerManager.shared().openVideoCardInMusicPlayer(target, '详情预览卡', 0);
+                    Toast.ok('已在「听音乐」中播放');
+                  });
                 })
                 this.actionPill($r('sys.symbol.link'), '复制链接', Tokens.fg, this.cardInnerSurfaceBg(), () => {
                   this.handleCopyLink();

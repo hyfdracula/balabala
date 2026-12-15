@@ -24,6 +24,7 @@ import { ANIM_SPEED_BALANCED, Motion } from '../../common/Motion';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import { SafeArea } from '../../common/SafeArea';
 import { SmartGrip } from '../../common/SmartGrip';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
@@ -63,6 +64,7 @@ import {
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
 import { NetUtil } from '../../core/net/NetUtil';
+import { AudioPlayerManager } from '../../core/player/AudioPlayerManager';
 import {
   AvPlayerController,
   computeVideoRenderBox,
@@ -204,6 +206,7 @@ export struct StoryPage {
   @StorageLink('storyHideImmersiveBtn') storyHideImmersiveBtn: boolean = PrefsStore.settings().storyHideImmersiveBtn;
   @StorageLink('centerPlayBtn') centerPlayBtn: boolean = PrefsStore.settings().centerPlayBtn;
   @StorageLink('centerPlayBtnMinimal') centerPlayBtnMinimal: boolean = PrefsStore.settings().centerPlayBtnMinimal;
+  @StorageLink(StorageKeys.PLAYER_QUICK_AUDIO_BTN) playerQuickAudioBtn: boolean = PrefsStore.settings().playerQuickAudioBtn;
   @StorageLink('authRefreshTick') @Watch('onAuthRefresh') authRefreshTick: number = 0;
 
   @State private items: VideoCardItem[] = [];
@@ -4667,6 +4670,66 @@ export struct StoryPage {
     pushFreshPlayerRoute(this.stack, p);
   }
 
+  /** 将当前竖屏视频无缝移交至全局「听音乐」界面，关闭视频画面并保留当前进度续听 */
+  private handoffCurrentToMusicPlayer(): void {
+    if (this.popCommitted) {
+      return;
+    }
+    const it: VideoCardItem | null = this.currentItem();
+    if (it === null || it.isLive) {
+      return;
+    }
+    const bv: string = this.resolveItemBvid(it);
+    if (bv === '') {
+      Toast.info('当前视频暂不支持转听音乐');
+      return;
+    }
+    Haptics.tap();
+    this.qualitySheetOpen = false;
+    this.moreSheetOpen = false;
+    this.commentSheetOpen = false;
+    this.favSheetOpen = false;
+    this.dmComposeOpen = false;
+    this.dmSettingsSheetOpen = false;
+    this.clearStallWatchdog();
+    this.pendingAdvanceAfterDislikeIdx = -1;
+    if (this.heroPushRunning) {
+      this.finishActiveHeroPushIfAny();
+    }
+    HeroTransition.clearPendingPlayerSource();
+    this.popCommitted = true;
+    this.pageActive = false;
+    SafeArea.leaveImmersiveBars(this.immersiveBarToken);
+    SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
+    this.clearPendingNextPrefetch();
+    this.silenceAllSlots(true);
+    const resolvedCid: number = this.currentCid > 0 ? this.currentCid : it.cid;
+    const card: VideoCardItem = {
+      id: 'st_audio_' + bv + '_' + String(resolvedCid),
+      bvid: bv,
+      aid: it.aid,
+      cid: resolvedCid,
+      title: it.title,
+      cover: it.cover,
+      ownerName: it.ownerName,
+      ownerMid: it.ownerMid,
+      ownerFace: this.slideOwnerFace(it, this.itemMetaRev),
+      viewCount: this.slideViewCount(it, this.itemMetaRev),
+      danmakuCount: it.danmakuCount,
+      likeCount: it.likeCount,
+      duration: it.duration,
+      pubdate: it.pubdate,
+      tname: it.tname,
+      badgeText: '',
+      isLive: false,
+      roomId: 0,
+      progressSec: 0
+    };
+    AudioPlayerManager.shared().openVideoCardInMusicPlayer(card, '竖屏转听', this.currentMs);
+    Toast.ok('已转入「听音乐」模式');
+    this.stack.pop();
+  }
+
   private isCurrentStoryDisliked(): boolean {
     if (this.dislikedVideosTick < 0) { return false; }
     const cur: VideoCardItem | null = this.currentItem();
@@ -5368,6 +5431,29 @@ export struct StoryPage {
             this.qualitySheetOpen = true;
           })
 
+          if (this.playerQuickAudioBtn) {
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.headphones'))
+                .fontSize(14)
+                .fontColor([Mat.videoCtrlIcon(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF')])
+            }
+            .width(30)
+            .height(30)
+            .borderRadius(15)
+            .backgroundColor(Mat.videoCtrlBg(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#59000000'))
+            .backgroundEffect(Mat.videoCtrlEffect(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
+            .border(Mat.videoCtrlBorder(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, { width: 0.5, color: '#33FFFFFF' }))
+            .shadow(Mat.videoCtrlShadow(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
+            .systemMaterial(Mat.videoCtrl(this.isStoryControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+            .flexShrink(0)
+            .id('story_top_audio_btn')
+            .accessibilityText('转为听音乐模式')
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+            .onClick(() => {
+              this.handoffCurrentToMusicPlayer();
+            })
+          }
+
           // 纯净沉浸图标按钮（默认常驻；开启双指长按切换沉浸且手动勾选隐藏按钮时收起，暂停后仍保留「退出纯净」兜底）
           if (!(this.storyTwoFingerImmersive && this.storyHideImmersiveBtn)) {
             Stack({ alignContent: Alignment.Center }) {
@@ -5631,6 +5717,7 @@ export struct StoryPage {
         if (it !== null) { storyCopyVideoLink(this.resolveItemBvid(it)); }
       },
       onOpenDetail: () => { this.moreSheetOpen = false; this.openDetailCurrent(); },
+      onOpenMusicPlayer: () => { this.moreSheetOpen = false; this.handoffCurrentToMusicPlayer(); },
       onOpenQuality: () => { this.moreSheetOpen = false; this.qualitySheetOpen = true; },
       onToggleAutoNext: (enabled: boolean) => { setNotInterestedAutoNextPref(enabled); },
       onSelectNotInterested: (reason: VideoNotInterestedReason) => { this.handleStoryNotInterested(reason); }
@@ -5688,6 +5775,41 @@ export struct StoryPage {
         .onClick(() => {
           this.qualitySheetOpen = false;
           this.toggleCurrentVrMode();
+        })
+
+        // 转为听音乐模式（关闭画面并以全屏听音乐页续播当前进度）
+        Row({ space: 10 }) {
+          SymbolGlyph($r('sys.symbol.headphones'))
+            .fontSize(18)
+            .fontColor([Tokens.accent])
+          Column({ space: 2 }) {
+            Text('转为听音乐模式')
+              .fontSize(Tokens.fsBody)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.fg)
+            Text('关闭画面并在听音乐页续听当前进度')
+              .fontSize(11)
+              .fontColor(Tokens.dim2)
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+          Text('转听音乐')
+            .fontSize(Tokens.fsCaption)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.accentInk)
+            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.accent)
+        }
+        .id('story_sheet_listen_music_btn')
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+        .borderRadius(Tokens.rCard)
+        .backgroundColor(Tokens.surface2)
+        .alignItems(VerticalAlign.Center)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+        .onClick(() => {
+          this.handoffCurrentToMusicPlayer();
         })
 
         ForEach(this.storyQualityOptions(), (opt: StoryQualityOption) => {

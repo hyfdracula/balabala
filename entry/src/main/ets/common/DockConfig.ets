@@ -183,6 +183,35 @@ export function isDockStyleTweaksDefault(
     !dockCustomSmartGrip;
 }
 
+/**
+ * 判定「导航栏自定义」实时画布在「左右分开」对齐下，是否应在指定槽位 token 后插入弹性 Blank：
+ * 按当前槽位数组实时查找 slotToken 索引（而非依赖 ForEach 闭包捕获的静态 idx），
+ * 确保槽位拖拽换位、左右微调或切换「右手单手」等预设后，分开间距始终落在正确浮岛之间。
+ */
+export function shouldInsertDockSplitPreviewSpacer(
+  slots: string[],
+  slotToken: string,
+  dockAlign: string
+): boolean {
+  if (hasDockSpacer(slots) || dockAlign !== 'split' || slots.length < 2) {
+    return false;
+  }
+  const idx: number = slots.indexOf(slotToken);
+  if (idx < 0 || idx >= slots.length - 1) {
+    return false;
+  }
+  if (slots.length === 2) {
+    return idx === 0;
+  }
+  if (slots[0] === 'capsule') {
+    return idx === 0;
+  }
+  if (slots[slots.length - 1] === 'capsule') {
+    return idx === slots.length - 2;
+  }
+  return true;
+}
+
 export function normalizeDockSlotOrder(raw: string[]): string[] {
   const out: string[] = [];
   for (let i = 0; i < raw.length; i++) {

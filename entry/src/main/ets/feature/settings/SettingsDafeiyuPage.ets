@@ -777,6 +777,20 @@ export struct SettingsDafeiyuPage {
               })
               SettingsDivider()
               SettingsLinkRow({
+                icon: $r('sys.symbol.bag'),
+                title: '带货与口令软广过滤',
+                subtitle: '屏蔽商品卡、商业短链、淘口令与外卖密令广告（统一在「动态与评论」管理）',
+                valueText: (this.cfg.blockGoodsComment || this.cfg.blockSoftAdComment ||
+                  this.cfg.blockGoodsDyn || this.cfg.blockSoftAdDyn) ? '已开启' : '未开启',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_dfy_exempt', 740),
+                onTap: () => {
+                  this.stack.pushPathByName('settings_dyn_comment', makeSettingsAnchorParam('comment_filter'));
+                }
+              })
+                .id('settings_dafeiyu_ad_filter_link')
+              SettingsDivider()
+              SettingsLinkRow({
                 icon: $r('sys.symbol.arrow_counterclockwise'),
                 title: '恢复大肥鱼 Pro 默认参数',
                 subtitle: '重置处理方式、筛选系统、档位与楼中楼策略（保留自定义词表）',

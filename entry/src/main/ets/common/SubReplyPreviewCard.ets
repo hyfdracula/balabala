@@ -12,6 +12,10 @@ import {
   shouldTagSubReplyPreview,
   SubReplyPreviewPlan
 } from '../core/comment/CommentThreadHelpers';
+import {
+  resolveSubReplyPreviewSpacing,
+  SubReplyPreviewSpacingMetrics
+} from '../core/comment/CommentSpacingPolicy';
 import { PrefsStore } from '../core/storage/PrefsStore';
 
 /**
@@ -36,6 +40,7 @@ export struct SubReplyPreviewCard {
   onOpenSubReplies: () => void = () => {};
 
   @StorageLink(StorageKeys.COMMENT_SUB_PREVIEW_COUNT) previewLimit: number = PrefsStore.settings().commentSubPreviewCount;
+  @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
   @StorageLink(StorageKeys.AI_COMMENT_FILTER_MODE) aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
   @StorageLink(StorageKeys.AI_COMMENT_THRESHOLD) aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
   @StorageLink(StorageKeys.UP_REMARK_REV) upRemarkRev: number = 0;
@@ -169,11 +174,15 @@ export struct SubReplyPreviewCard {
     this.onOpenSubReplies();
   }
 
+  private spacingMetrics(): SubReplyPreviewSpacingMetrics {
+    return resolveSubReplyPreviewSpacing(this.commentCardSpacing, this.compact);
+  }
+
   build() {
     Column() {
       if (this.resolvePlan().visible) {
         if (this.resolvePlan().hasPreviewItems) {
-          Column({ space: this.compact ? 4 : 5 }) {
+          Column({ space: this.spacingMetrics().itemGap }) {
             ForEach(this.resolvePlan().previewItems, (sr: CommentItem) => {
               if (shouldFoldSubReplyPreview(sr, this.aiCommentFilterMode, this.aiCommentThreshold)) {
                 Text(formatSubReplyAiFoldText(sr))
@@ -259,10 +268,13 @@ export struct SubReplyPreviewCard {
           .id(this.idPrefix + '_sub_preview_' + this.rootRpid)
           .accessibilityText(this.resolvePlan().entryLabel + '，点击查看全部楼中楼回复')
           .width('100%')
-          .padding(this.compact
-            ? { left: 9, right: 9, top: 7, bottom: 7 }
-            : { left: 10, right: 10, top: 8, bottom: 8 })
-          .margin({ top: 2 })
+          .padding({
+            left: this.spacingMetrics().boxPadH,
+            right: this.spacingMetrics().boxPadH,
+            top: this.spacingMetrics().boxPadV,
+            bottom: this.spacingMetrics().boxPadV
+          })
+          .margin({ top: this.spacingMetrics().topMargin })
           .borderRadius(this.forceGlass ? Tokens.rMd : 10)
           .backgroundColor(this.cardBgColor())
           .border(this.cardBorderStyle())
@@ -288,8 +300,13 @@ export struct SubReplyPreviewCard {
           }
           .id(this.idPrefix + '_sub_preview_' + this.rootRpid)
           .accessibilityText(this.resolvePlan().entryLabel + '，点击查看全部楼中楼回复')
-          .padding({ left: 9, right: 8, top: 5, bottom: 5 })
-          .margin({ top: 2 })
+          .padding({
+            left: this.spacingMetrics().entryPadLeft,
+            right: this.spacingMetrics().entryPadRight,
+            top: this.spacingMetrics().entryPadV,
+            bottom: this.spacingMetrics().entryPadV
+          })
+          .margin({ top: this.spacingMetrics().topMargin })
           .borderRadius(Tokens.rSm)
           .backgroundColor(this.resolvePlan().upReplied ? this.accentSoftColor() : this.cardBgColor())
           .border(this.resolvePlan().upReplied ? { width: 0, color: Color.Transparent } : this.cardBorderStyle())

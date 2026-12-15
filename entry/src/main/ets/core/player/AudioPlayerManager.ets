@@ -1,5 +1,6 @@
 import { DiagLog } from '../../common/DiagLog';
 import { InAppPipManager } from '../../common/InAppPip';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import {
   AudioQueueSnapshot,
@@ -491,13 +492,29 @@ export class AudioPlayerManager {
     await this.playQueue([single], 0, startMs, true);
   }
 
-  /** 从视频播放页无感移交至全局纯音频引擎（保留当前进度与队列） */
+  /** 从视频卡片/竖屏等入口直接以全屏「听音乐」模式起播，免先加载视频画面 */
+  openVideoCardInMusicPlayer(
+    card: VideoCardItem,
+    sourceTag: string = '视频卡片',
+    startMs: number = 0
+  ): void {
+    if (card.isLive || card.bvid.trim() === '') {
+      return;
+    }
+    void this.playSingleCard(card, undefined, 0, Math.max(0, Math.floor(startMs)), sourceTag);
+    AppStorage.setOrCreate(StorageKeys.AUDIO_PLAYER_SHEET_OPEN, true);
+  }
+
+  /** 从视频播放页无感移交至全局纯音频引擎（保留当前进度、队列与已拉取流缓存） */
   async handoffFromVideoPlayer(
     card: VideoCardItem,
     startMs: number,
     playlistCards?: VideoCardItem[],
-    playlistIdx: number = 0
+    playlistIdx: number = 0,
+    preloadedBundle?: PlayStreamBundle | null
   ): Promise<void> {
+    const canPrimeBundle: boolean = preloadedBundle !== undefined && preloadedBundle !== null &&
+      (preloadedBundle.dashAudios.length > 0 || preloadedBundle.durlFallbackUrl !== '');
     if (playlistCards !== undefined && playlistCards.length > 0) {
       const tracks: AudioTrackItem[] = [];
       let matchedIdx: number = -1;
@@ -515,15 +532,23 @@ export class AudioPlayerManager {
       } else {
         if (card.cid > 0) {
           tracks[matchedIdx].cid = card.cid;
+          tracks[matchedIdx].key = AudioPlayerManager.makeTrackKey(tracks[matchedIdx].bvid, card.cid, 0);
         }
         if (playlistIdx >= 0 && playlistIdx < tracks.length && tracks[playlistIdx].bvid === card.bvid) {
           matchedIdx = playlistIdx;
         }
       }
+      if (canPrimeBundle && preloadedBundle !== undefined && preloadedBundle !== null) {
+        this.streamCache.set(tracks[matchedIdx].key, { bundle: preloadedBundle, fetchedAt: Date.now() });
+      }
       await this.playQueue(tracks, matchedIdx, Math.max(0, Math.floor(startMs)), true);
       return;
     }
-    await this.playQueue([AudioPlayerManager.fromVideoCard(card, '播放页续听')], 0, Math.max(0, Math.floor(startMs)), true);
+    const singleTrack: AudioTrackItem = AudioPlayerManager.fromVideoCard(card, '播放页续听');
+    if (canPrimeBundle && preloadedBundle !== undefined && preloadedBundle !== null) {
+      this.streamCache.set(singleTrack.key, { bundle: preloadedBundle, fetchedAt: Date.now() });
+    }
+    await this.playQueue([singleTrack], 0, Math.max(0, Math.floor(startMs)), true);
   }
 
   /** 一键切回视频播放页：暂停纯音频并携带精确进度与队列 */
@@ -594,7 +619,8 @@ export class AudioPlayerManager {
       duration: cur.durationSec,
       startMs: this.posMs > 1000 ? this.posMs : undefined,
       playlist: cards.length > 1 ? cards : undefined,
-      playlistIndex: cards.length > 1 ? idx : undefined
+      playlistIndex: cards.length > 1 ? idx : undefined,
+      forceVideoMode: true
     };
   }
 
@@ -1016,9 +1042,16 @@ export class AudioPlayerManager {
       return;
     }
 
-    // 3. 普通 B 站稿件纯音频流（缺 cid 时自动查详情补全，支持多 P 与合集元数据）
+    // 3. 普通 B 站稿件纯音频流（优先命中移交预载缓存，缺 cid 时自动查详情补全，支持多 P 与合集元数据）
+    let bundle: PlayStreamBundle | null = null;
+    if (!forceRefreshUrl) {
+      const cached: CachedAudioBundle | undefined = this.streamCache.get(track.key);
+      if (cached !== undefined && (Date.now() - cached.fetchedAt) < STREAM_CACHE_TTL_MS) {
+        bundle = cached.bundle;
+      }
+    }
     let detailCache: VideoDetailModel | null = null;
-    if (track.cid <= 0 || track.aid <= 0) {
+    if (bundle === null && (track.cid <= 0 || track.aid <= 0) && track.bvid !== '') {
       detailCache = await BiliVideoApi.fetchDetail(track.bvid);
       if (seq !== this.loadSeq) {
         return;
@@ -1046,7 +1079,7 @@ export class AudioPlayerManager {
         ctrl.setMetadata(track.title, track.artist, track.cover, this.durMs);
       }
     }
-    if (track.bvid === '' || track.cid <= 0) {
+    if (bundle === null && (track.bvid === '' || track.cid <= 0)) {
       this.isBuffering = false;
       this.errorMsg = '无法解析音频信息';
       AppStorage.setOrCreate('audioBuffering', false);
@@ -1054,13 +1087,6 @@ export class AudioPlayerManager {
       return;
     }
 
-    let bundle: PlayStreamBundle | null = null;
-    if (!forceRefreshUrl) {
-      const cached: CachedAudioBundle | undefined = this.streamCache.get(track.key);
-      if (cached !== undefined && (Date.now() - cached.fetchedAt) < STREAM_CACHE_TTL_MS) {
-        bundle = cached.bundle;
-      }
-    }
     if (bundle === null) {
       bundle = await BiliVideoApi.fetchPlayUrl(track.bvid, track.cid, 80);
       if (seq !== this.loadSeq) {

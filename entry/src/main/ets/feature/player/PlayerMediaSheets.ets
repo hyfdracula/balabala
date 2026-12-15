@@ -767,19 +767,33 @@ export struct PlayerCoinSheetView {
     return this.remainingCoins() >= 2;
   }
 
+  private isCoinAmountEnabled(amount: number): boolean {
+    return amount <= 1 || this.isTwoCoinsAvailable();
+  }
+
+  private coinAmountSubtitle(amount: number): string {
+    if (amount <= 1) {
+      return '给 UP 主加个油';
+    }
+    if (this.isTwoCoinsAvailable()) {
+      return '强烈推荐给更多人';
+    }
+    return this.coinedCount > 0 ? '剩余额度 1 币' : '转载上限 1 币';
+  }
+
   @Builder
-  coinOptionCard(amount: number, subtitle: string, enabled: boolean) {
+  coinOptionCard(amount: number) {
     Column({ space: 8 }) {
       Row({ space: 4 }) {
         SymbolGlyph($r('sys.symbol.coins_circle'))
           .fontSize(24)
-          .fontColor([enabled
+          .fontColor([this.isCoinAmountEnabled(amount)
             ? (this.selectedCoins === amount ? Tokens.accent : Tokens.fg)
             : Tokens.dim2])
         if (amount === 2) {
           SymbolGlyph($r('sys.symbol.coins_circle'))
             .fontSize(24)
-            .fontColor([enabled
+            .fontColor([this.isCoinAmountEnabled(amount)
               ? (this.selectedCoins === amount ? Tokens.accent : Tokens.fg)
               : Tokens.dim2])
         }
@@ -789,29 +803,29 @@ export struct PlayerCoinSheetView {
       Text('投 ' + String(amount) + ' 个币')
         .fontSize(Tokens.fsBody)
         .fontWeight(FontWeight.Bold)
-        .fontColor(enabled
+        .fontColor(this.isCoinAmountEnabled(amount)
           ? (this.selectedCoins === amount ? Tokens.accent : Tokens.fg)
           : Tokens.dim2)
         .maxLines(1)
 
-      Text(subtitle)
+      Text(this.coinAmountSubtitle(amount))
         .fontSize(11)
-        .fontColor(enabled ? Tokens.dim : Tokens.dim2)
+        .fontColor(this.isCoinAmountEnabled(amount) ? Tokens.dim : Tokens.dim2)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
     }
     .layoutWeight(1)
     .padding({ left: 12, right: 12, top: 16, bottom: 14 })
     .borderRadius(Tokens.rCard)
-    .backgroundColor(enabled && this.selectedCoins === amount ? Tokens.accentSoft : Tokens.surface2)
+    .backgroundColor(this.isCoinAmountEnabled(amount) && this.selectedCoins === amount ? Tokens.accentSoft : Tokens.surface2)
     .border({
-      width: enabled && this.selectedCoins === amount ? 1.5 : 0.8,
-      color: enabled && this.selectedCoins === amount ? Tokens.accent : Tokens.line
+      width: this.isCoinAmountEnabled(amount) && this.selectedCoins === amount ? 1.5 : 0.8,
+      color: this.isCoinAmountEnabled(amount) && this.selectedCoins === amount ? Tokens.accent : Tokens.line
     })
-    .opacity(enabled ? 1 : 0.5)
-    .clickEffect(enabled ? { level: ClickEffectLevel.LIGHT, scale: 0.96 } : undefined)
+    .opacity(this.isCoinAmountEnabled(amount) ? 1 : 0.5)
+    .clickEffect(this.isCoinAmountEnabled(amount) ? { level: ClickEffectLevel.LIGHT, scale: 0.96 } : undefined)
     .onClick(() => {
-      if (!enabled) {
+      if (!this.isCoinAmountEnabled(amount)) {
         return;
       }
       Haptics.tick();
@@ -837,14 +851,8 @@ export struct PlayerCoinSheetView {
 
       if (this.remainingCoins() > 0) {
         Row({ space: 12 }) {
-          this.coinOptionCard(1, '给 UP 主加个油', true)
-          this.coinOptionCard(
-            2,
-            this.isTwoCoinsAvailable()
-              ? '强烈推荐给更多人'
-              : (this.coinedCount > 0 ? '剩余额度 1 币' : '转载上限 1 币'),
-            this.isTwoCoinsAvailable()
-          )
+          this.coinOptionCard(1)
+          this.coinOptionCard(2)
         }
         .width('100%')
 

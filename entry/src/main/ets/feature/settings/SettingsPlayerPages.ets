@@ -55,6 +55,12 @@ import {
 import { clonePlayerControlLayout, playerLayoutSummaryText } from '../player/PlayerControlLayout';
 import { PlayerActionBarSheetHost } from '../player/PlayerActionBar';
 import { playerActionBarSummaryText } from '../player/PlayerActionBarConfig';
+import {
+  PLAYER_AUDIO_QUICK_TARGET_IN_PLAYER,
+  PLAYER_AUDIO_QUICK_TARGET_MUSIC_PAGE,
+  normalizePlayerAudioQuickTarget,
+  playerAudioQuickTargetShortLabel
+} from '../player/PlayerAudioModeRules';
 import { SettingsGesturePage } from './SettingsGesturePage';
 import { makeSettingsAnchorParam } from './SettingsRegistry';
 import { SettingsSponsorPage } from './SettingsSponsorPage';
@@ -281,6 +287,19 @@ const PLAYER_SUBTITLE_BTN_MODE_OPTS: PickOption[] = [
 const PLAYER_SUBTITLE_BTN_TAP_OPTS: PickOption[] = [
   { id: 'toggle', label: '单击一键开关（长按选轨与样式，默认）', desc: '点击播放控件 AI 字幕按钮直接开/关当前视频字幕（无官方轨时自动打开面板），长按进入选轨与样式' },
   { id: 'menu', label: '单击打开字幕面板（长按一键开关）', desc: '点击弹出字幕轨与样式面板，长按控件按钮可一键开/关字幕' }
+];
+
+const PLAYER_AUDIO_QUICK_TARGET_OPTS: PickOption[] = [
+  {
+    id: PLAYER_AUDIO_QUICK_TARGET_IN_PLAYER,
+    label: '留在本页听视频（默认）',
+    desc: '轻点顶栏耳机钮仅拉取纯音频流并关闭画面，可继续浏览下方评论与简介；长按一键转全屏听音乐页'
+  },
+  {
+    id: PLAYER_AUDIO_QUICK_TARGET_MUSIC_PAGE,
+    label: '一键转听音乐页',
+    desc: '轻点顶栏耳机钮携当前进度与合集/分 P 队列直达全屏听音乐页（大封面、滚动歌词、音质与定时关闭）；长按留在页内听视频'
+  }
 ];
 
 const PLAYER_PROGRESS_BAR_MODE_OPTS: PickOption[] = [
@@ -1304,6 +1323,16 @@ export struct SettingsPlayerPage {
         selectedId: normalizeSubtitleBtnTapMode(this.cfg.playerSubtitleBtnTapMode),
         onPick: (id: string) => {
           this.save((c: AppSettings) => { c.playerSubtitleBtnTapMode = normalizeSubtitleBtnTapMode(id); });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'audioQuickTarget') {
+      OptionSheetContent({
+        title: '听音乐快捷按钮默认模式',
+        options: PLAYER_AUDIO_QUICK_TARGET_OPTS,
+        selectedId: normalizePlayerAudioQuickTarget(this.cfg.playerAudioQuickTarget),
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.playerAudioQuickTarget = normalizePlayerAudioQuickTarget(id); });
           this.sheetOpen = false;
         }
       })
@@ -2576,6 +2605,45 @@ export struct SettingsPlayerPage {
                   }
                 }
               })
+              SettingsDivider()
+              SettingsToggleRow({
+                icon: $r('sys.symbol.headphones'),
+                title: '播放页顶栏显示听音乐快捷按钮',
+                subtitle: '默认关闭保持顶栏简洁；开启后在视频与竖屏顶栏展示耳机圆钮，轻点即可切换纯音频/听音乐（长按临时切换另一落点）',
+                isOn: this.cfg.playerQuickAudioBtn,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_behavior', 40),
+                onChanged: (v: boolean) => {
+                  this.save((c: AppSettings) => { c.playerQuickAudioBtn = v; });
+                }
+              })
+              .id('settings_player_quick_audio_btn')
+              SettingsDivider()
+              SettingsLinkRow({
+                icon: $r('sys.symbol.music_fill'),
+                title: '听音乐快捷按钮默认模式',
+                subtitle: '默认留在本页纯音频「听视频」（可边听边刷评论）；可改设一键直达全屏「听音乐」页（大封面、歌词与队列）',
+                valueText: playerAudioQuickTargetShortLabel(this.cfg.playerAudioQuickTarget),
+                showArrow: false,
+                disabled: !this.cfg.playerQuickAudioBtn,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_behavior', 40),
+                onTap: () => { this.openSheet('audioQuickTarget'); }
+              })
+              .id('settings_player_audio_quick_target')
+              SettingsDivider()
+              SettingsToggleRow({
+                icon: $r('sys.symbol.clock_arrow_2_circlepath'),
+                title: '记住仅音频（听视频）播放模式',
+                subtitle: '默认关闭（每次新打开视频恢复有画面播放）；开启后切集或重新进入视频页自动延续上次「听视频」纯音频省流状态',
+                isOn: this.cfg.rememberAudioOnlyMode,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_behavior', 40),
+                onChanged: (v: boolean) => {
+                  this.save((c: AppSettings) => { c.rememberAudioOnlyMode = v; });
+                }
+              })
+              .id('settings_player_remember_audio_only')
               SettingsDivider()
               SettingsToggleRow({
                 icon: $r('sys.symbol.play_circle_fill'),

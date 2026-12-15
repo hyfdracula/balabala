@@ -48,6 +48,10 @@ import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
 import { BlockUserCoordinator } from '../../core/filter/BlockUserCoordinator';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import {
+  playerResolveInitialAudioOnlyMode,
+  playerShouldAllowAutoStoryWithAudioOnly
+} from '../player/PlayerAudioModeRules';
+import {
   setDockHidden,
   setShellTabScrolled,
   setTopBarHidden,
@@ -1732,9 +1736,16 @@ export struct HomeFeedCanvas {
     // - 未开启全视频直达时，仅手机窄屏竖屏视频走 Story，平板/折叠展开态保留分栏播放页。
     const openCfg: AppSettings = PrefsStore.settings();
     const holdOnCellular: boolean = NetUtil.isCellular() && (openCfg.dataSaverReadMode || openCfg.cellularWarn);
+    const willStartAudioOnly: boolean = playerResolveInitialAudioOnlyMode(
+      item.isLive || item.roomId > 0,
+      false,
+      openCfg.rememberAudioOnlyMode,
+      PrefsStore.loadRememberedAudioOnlyMode()
+    );
     const enterStoryDirectly: boolean = !item.isLive &&
       item.roomId <= 0 &&
       !holdOnCellular &&
+      playerShouldAllowAutoStoryWithAudioOnly(willStartAudioOnly) &&
       (openCfg.storyAutoAllVideos ||
         (openCfg.storyAutoVertical &&
           this.feedWinWidthVp < BREAKPOINT_SM_END &&

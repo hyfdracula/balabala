@@ -8,6 +8,7 @@ import { Tokens } from '../../common/Tokens';
 import { StoryRouteParam, UpSpaceRouteParam, VideoCardItem } from '../../common/Types';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
+import { AudioPlayerManager } from '../../core/player/AudioPlayerManager';
 import { BlockUserCoordinator } from '../../core/filter/BlockUserCoordinator';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoNotInterestedReason, applyVideoNotInterested } from './VideoCardLayoutHelper';
@@ -212,6 +213,11 @@ export struct VideoCoverMoreButton {
             this.menuOpen = false;
             const sp: StoryRouteParam = { initialItems: [this.item], startIndex: 0 };
             pushFreshStoryRoute(this.stack, sp);
+          })
+          this.menuRow($r('sys.symbol.headphones'), '用听音乐播放', Tokens.fg, () => {
+            this.menuOpen = false;
+            AudioPlayerManager.shared().openVideoCardInMusicPlayer(this.item, '视频卡片', 0);
+            Toast.ok('已在「听音乐」中播放');
           })
           this.menuRow($r('sys.symbol.link'), '复制视频链接', Tokens.fg, () => {
             this.menuOpen = false;

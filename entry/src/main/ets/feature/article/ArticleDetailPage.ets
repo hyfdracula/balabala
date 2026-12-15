@@ -17,6 +17,7 @@ import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { SubReplyPreviewCard } from '../../common/SubReplyPreviewCard';
 import { SubReplyRootBlock } from '../../common/SubReplyRootBlock';
 import { SubReplySortBar } from '../../common/SubReplySortBar';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
@@ -30,6 +31,12 @@ import {
 import { BiliUserApi } from '../../core/api/BiliUserApi';
 import { BiliVideoApi, CommentThreadResult } from '../../core/api/BiliVideoApi';
 import { CommentAiSyncResult, CommentThreadController } from '../../core/comment/CommentThreadController';
+import {
+  CardCommentSpacingMetrics,
+  FlatCommentSpacingMetrics,
+  resolveCardCommentSpacing,
+  resolveFlatCommentSpacing
+} from '../../core/comment/CommentSpacingPolicy';
 import {
   appendUniqueId,
   buildSubReplyPreviewStateSig,
@@ -115,6 +122,15 @@ export struct ArticleDetailPage {
   @StorageLink('aiCommentAvatarScan') aiCommentAvatarScan: boolean = PrefsStore.settings().aiCommentAvatarScan;
   @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
+  @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
+
+  private mainCommentSpacing(): CardCommentSpacingMetrics {
+    return resolveCardCommentSpacing(this.commentCardSpacing, 10, 10, 32, 4);
+  }
+
+  private subCommentSpacing(): FlatCommentSpacingMetrics {
+    return resolveFlatCommentSpacing(this.commentCardSpacing, 16, 12, 6, 6, 30, 38, 8);
+  }
 
   @State private title: string = '';
   @State private cover: string = '';
@@ -1124,7 +1140,7 @@ export struct ArticleDetailPage {
         .width('100%')
         .justifyContent(FlexAlign.Center)
       } else {
-        List({ space: 12, scroller: this.subListScroller }) {
+        List({ space: this.subCommentSpacing().listSpace, scroller: this.subListScroller }) {
           if (this.subTarget !== null) {
             ListItem() {
               SubReplyRootBlock({
@@ -1178,11 +1194,11 @@ export struct ArticleDetailPage {
           }
           ForEach(this.subReplies, (c: CommentItem, sIdx: number) => {
             ListItem() {
-              Row({ space: 10 }) {
+              Row({ space: this.subCommentSpacing().rowGap }) {
                 Image(c.avatar)
-                  .width(30)
-                  .height(30)
-                  .borderRadius(15)
+                  .width(this.subCommentSpacing().avatarSize)
+                  .height(this.subCommentSpacing().avatarSize)
+                  .borderRadius(this.subCommentSpacing().avatarSize / 2)
                   .objectFit(ImageFit.Cover)
                   .backgroundColor(Tokens.surface2)
                   .onClick(() => {
@@ -1193,7 +1209,7 @@ export struct ArticleDetailPage {
                       this.stack.pushPathByName('up_space', up);
                     }
                   })
-                Column({ space: 4 }) {
+                Column({ space: this.subCommentSpacing().contentGap }) {
                   Row({ space: 6 }) {
                     Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
                       Text(PrefsStore.formatUpName(c.mid, c.uname))
@@ -1258,8 +1274,8 @@ export struct ArticleDetailPage {
                         .fontWeight(c.isLiked ? FontWeight.Medium : FontWeight.Normal)
                         .fontColor(c.isLiked ? Tokens.accent : Tokens.dim2)
                     }
-                    .constraintSize({ minWidth: 50, minHeight: 38 })
-                    .padding({ top: 8, bottom: 8, left: 8, right: 12 })
+                    .constraintSize({ minWidth: 50, minHeight: this.subCommentSpacing().actionMinHeight })
+                    .padding({ top: this.subCommentSpacing().actionPadV, bottom: this.subCommentSpacing().actionPadV, left: 8, right: 12 })
                     .margin({ left: -8 })
                     .borderRadius(Tokens.rSm)
                     .alignItems(VerticalAlign.Center)
@@ -1276,8 +1292,8 @@ export struct ArticleDetailPage {
                         .fontSize(12)
                         .fontColor(Tokens.dim2)
                     }
-                    .constraintSize({ minWidth: 62, minHeight: 38 })
-                    .padding({ top: 8, bottom: 8, left: 10, right: 12 })
+                    .constraintSize({ minWidth: 62, minHeight: this.subCommentSpacing().actionMinHeight })
+                    .padding({ top: this.subCommentSpacing().actionPadV, bottom: this.subCommentSpacing().actionPadV, left: 10, right: 12 })
                     .borderRadius(Tokens.rSm)
                     .justifyContent(FlexAlign.Center)
                     .alignItems(VerticalAlign.Center)
@@ -1300,8 +1316,8 @@ export struct ArticleDetailPage {
                       }
                       .id('article_sub_comment_block_btn_' + c.rpid)
                       .accessibilityText('拉黑该用户')
-                      .constraintSize({ minWidth: 30, minHeight: 36 })
-                      .padding({ top: 7, bottom: 7, left: 6, right: 6 })
+                      .constraintSize({ minWidth: 30, minHeight: this.subCommentSpacing().secondaryActionMinHeight })
+                      .padding({ top: this.subCommentSpacing().secondaryActionPadV, bottom: this.subCommentSpacing().secondaryActionPadV, left: 6, right: 6 })
                       .borderRadius(Tokens.rSm)
                       .flexShrink(0)
                       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
@@ -1320,8 +1336,8 @@ export struct ArticleDetailPage {
                           .fontSize(11.5)
                           .fontColor(Tokens.dim2)
                       }
-                      .constraintSize({ minHeight: 36 })
-                      .padding({ top: 7, bottom: 7, left: 8, right: 6 })
+                      .constraintSize({ minHeight: this.subCommentSpacing().secondaryActionMinHeight })
+                      .padding({ top: this.subCommentSpacing().secondaryActionPadV, bottom: this.subCommentSpacing().secondaryActionPadV, left: 8, right: 6 })
                       .borderRadius(Tokens.rSm)
                       .alignItems(VerticalAlign.Center)
                       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
@@ -1337,7 +1353,12 @@ export struct ArticleDetailPage {
                 .alignItems(HorizontalAlign.Start)
               }
               .width('100%')
-              .padding({ left: 16, right: 16, top: 6, bottom: 6 })
+              .padding({
+                left: this.subCommentSpacing().padH,
+                right: this.subCommentSpacing().padH,
+                top: this.subCommentSpacing().padTop,
+                bottom: this.subCommentSpacing().padBottom
+              })
               .backgroundColor(this.highlightSubRpid !== '' && c.rpid === this.highlightSubRpid ? Tokens.accentSoft : Color.Transparent)
               .alignItems(VerticalAlign.Top)
             }
@@ -1724,7 +1745,7 @@ export struct ArticleDetailPage {
                       desc: '发一条友善的评论吧'
                     })
                   } else {
-                  Column({ space: 10 }) {
+                  Column({ space: this.mainCommentSpacing().listSpace }) {
                   ForEach(this.comments, (c: CommentItem, idx: number) => {
                     if (this.isAiFolded(c) && c.rpid !== this.highlightMainRpid) {
                       AiCommentFoldBar({
@@ -1736,14 +1757,14 @@ export struct ArticleDetailPage {
                         onBlock: () => { this.blockArticleAiCommentUser(c); }
                       })
                     } else {
-                    Row({ space: 10 }) {
+                    Row({ space: this.mainCommentSpacing().rowGap }) {
                       Image(c.avatar)
-                        .width(32)
-                        .height(32)
-                        .borderRadius(16)
+                        .width(this.mainCommentSpacing().avatarSize)
+                        .height(this.mainCommentSpacing().avatarSize)
+                        .borderRadius(this.mainCommentSpacing().avatarSize / 2)
                         .objectFit(ImageFit.Cover)
                         .backgroundColor(Tokens.surface2)
-                      Column({ space: 4 }) {
+                      Column({ space: this.mainCommentSpacing().contentGap }) {
                         Row({ space: 6 }) {
                           Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
                             Text(PrefsStore.formatUpName(c.mid, c.uname))
@@ -1922,8 +1943,13 @@ export struct ArticleDetailPage {
                       .alignItems(HorizontalAlign.Start)
                     }
                     .width('100%')
-                    .padding(10)
-                    .borderRadius(Tokens.rCard)
+                    .padding({
+                      left: this.mainCommentSpacing().cardPadH,
+                      right: this.mainCommentSpacing().cardPadH,
+                      top: this.mainCommentSpacing().cardPadTop,
+                      bottom: this.mainCommentSpacing().cardPadBottom
+                    })
+                    .borderRadius(this.mainCommentSpacing().cardRadius)
                     .backgroundColor(Mat.cardBg(this.hdsOn))
                     .border(this.highlightMainRpid !== '' && c.rpid === this.highlightMainRpid
                       ? { width: 1.2, color: Tokens.accent }

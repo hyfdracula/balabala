@@ -1,3 +1,4 @@
+import { hasCommercialUrlInText } from '../../common/CommentLinkHelper';
 import { CommentItem, DynamicFeedItem, VideoCardItem } from '../../common/Types';
 import {
   AppSettings,
@@ -78,9 +79,62 @@ export function isLiveNotificationDynamic(item: DynamicFeedItem): boolean {
     (item.liveRoomId ?? 0) > 0;
 }
 
+const SOFT_AD_KOULING_CUE_RE: RegExp =
+  /(?:copy|复制|復制|fu至|长按|手淘|淘宝|桃宝|某宝|淘口令|下单|下蛋|领券|领劵|优惠券|神券|天猫|拼多多|拼夕夕|京东)/i;
+const SOFT_AD_KOULING_CURRENCY_RE: RegExp =
+  /[\uFFE5\u00A5\u20A4\u20B4\u00A2\u20AC\u20B3$][ \t]*(?:[A-Z]{2}\d{3,4}[ \t]+)?(?!BV1[0-9A-Za-z]{9})(?=[A-Za-z0-9]{10,12}(?![A-Za-z0-9]))(?=[A-Za-z0-9]*[A-Za-z])(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{10,12}[ \t]*[\uFFE5\u00A5\u20A4\u20B4\u00A2\u20AC\u20B3$]/;
+const SOFT_AD_KOULING_TAGGED_RE: RegExp =
+  /(?:^|[^A-Za-z0-9])[A-Z]{2}\d{3,4}[ \t]+(?!BV1[0-9A-Za-z]{9})(?=[A-Za-z0-9]{10,12}(?![A-Za-z0-9]))(?=[A-Za-z0-9]*[A-Za-z])(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{10,12}(?![A-Za-z0-9])/;
+const SOFT_AD_KOULING_SLASH_RE: RegExp =
+  /[(（][ \t]*(?:[A-Z]{2}\d{3,4}[ \t]+)?(?!BV1[0-9A-Za-z]{9})(?=[A-Za-z0-9]{10,12}(?![A-Za-z0-9]))(?=[A-Za-z0-9]*[A-Za-z])(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{10,12}[ \t]*[(（)）](?::\/\/|\/)/;
+const SOFT_AD_TAKEOUT_PLAT_RE: RegExp =
+  /(?:美[团団]|淘宝|桃宝|手淘|闪购|饿了[么吗]|京东外卖|外卖)/;
+const SOFT_AD_TAKEOUT_SEARCH_CODE_RE: RegExp =
+  /(?:搜|嗖|搜索|输|输入)[\s:：\u201C\u201D\u2018\u2019"'「」【】\-—·]*\d{5,8}(?!\d)/;
+const SOFT_AD_TAKEOUT_PROMO_RE: RegExp =
+  /(?:嗖|闪购|外卖|密令|口令|神券|大额券|领券|领劵|优惠券|红包|满减|津贴|\d{2,3}\s*[-—减]\s*\d{1,3})/;
+const SOFT_AD_SECRET_WORD_NEAR_CODE_RE: RegExp =
+  /(?:^|[^\d])\d{5,8}[^\d\n]{0,8}(?:密令|口令)|(?:密令|口令)[^\d\n]{0,8}\d{5,8}(?:$|[^\d])/;
+const SOFT_AD_VOUCHER_CUE_RE: RegExp =
+  /(?:神券|大额券|领券|领劵|优惠券|外卖|闪购|美[团団]|饿了[么吗]|淘宝|桃宝|红包|满减|津贴|\d{2,3}\s*[-—减]\s*\d{1,3})/;
+const SOFT_AD_AFFILIATE_URL_RE: RegExp =
+  /(?:https?:\/\/)?(?:m\.tb\.cn\/|s\.click\.taobao\.com\/|uland\.taobao\.com\/|union-click\.jd\.com\/|u\.jd\.com\/|p\.pinduoduo\.com\/|equity\.tmall\.com\/)/i;
+
+/**
+ * 高置信离线软广/口令/密令检测（默认由独立开关控制，零误伤正常讨论）：
+ * 1. 淘口令复合特征（货币符号口令、双字母编号口令或带 `://` / `)/` 尾缀口令 + 复制/手淘/桃宝/下单等动作词，严格排除 BV 号）；
+ * 2. 外卖/闪购密令复合特征（美团/美団/淘宝/闪购/外卖 + 搜/嗖 + 5~8 位数字密令，或 5~8 位数字紧邻「密令/口令」+ 神券/满减/外卖词）；
+ * 3. 纯文本电商联盟短链与 B 站商业推广短链。
+ */
+export function isSoftAdText(rawText: string): boolean {
+  const text: string = rawText.trim();
+  if (text.length < 8) {
+    return false;
+  }
+  if (hasCommercialUrlInText(text) || SOFT_AD_AFFILIATE_URL_RE.test(text)) {
+    return true;
+  }
+  if (SOFT_AD_KOULING_CUE_RE.test(text) &&
+    (SOFT_AD_KOULING_CURRENCY_RE.test(text) ||
+      SOFT_AD_KOULING_TAGGED_RE.test(text) ||
+      SOFT_AD_KOULING_SLASH_RE.test(text))) {
+    return true;
+  }
+  if (SOFT_AD_TAKEOUT_PLAT_RE.test(text) &&
+    SOFT_AD_TAKEOUT_SEARCH_CODE_RE.test(text) &&
+    SOFT_AD_TAKEOUT_PROMO_RE.test(text)) {
+    return true;
+  }
+  if (SOFT_AD_SECRET_WORD_NEAR_CODE_RE.test(text) && SOFT_AD_VOUCHER_CUE_RE.test(text)) {
+    return true;
+  }
+  return false;
+}
+
 /** 计算动态流过滤规则签名（供动态页感知筛选设置变更后清缓存并重载） */
 export function computeDynamicFilterSignature(cfg: AppSettings): string {
   return (cfg.blockGoodsDyn ? '1' : '0') + '|' +
+    (cfg.blockSoftAdDyn ? '1' : '0') + '|' +
     (cfg.blockChargeDyn ? '1' : '0') + '|' +
     (cfg.blockDynVideo ? '1' : '0') + '|' +
     (cfg.blockDynLive ? '1' : '0') + '|' +
@@ -504,6 +558,9 @@ export class HomeFilterEngine {
       if (appCfg.blockGoodsDyn && d.isGoods === true) {
         continue;
       }
+      if (appCfg.blockSoftAdDyn && (isSoftAdText(d.text) || (d.origText !== '' && isSoftAdText(d.origText)))) {
+        continue;
+      }
       if (appCfg.blockChargeDyn && d.isChargeOnly === true) {
         continue;
       }
@@ -618,6 +675,9 @@ export class HomeFilterEngine {
         continue;
       }
       if (appCfg.blockGoodsComment && c.isGoods === true) {
+        continue;
+      }
+      if (appCfg.blockSoftAdComment && isSoftAdText(c.content)) {
         continue;
       }
       const isExempt: boolean = HomeFilterEngine.isCommentExempt(c, upMid, appCfg, wlMidSet);
@@ -738,6 +798,9 @@ export class HomeFilterEngine {
             continue;
           }
           if (appCfg.blockGoodsComment && sr.isGoods === true) {
+            continue;
+          }
+          if (appCfg.blockSoftAdComment && isSoftAdText(sr.content)) {
             continue;
           }
           if (HomeFilterEngine.isCommentExempt(sr, upMid, appCfg, wlMidSet)) {

@@ -894,6 +894,7 @@ export struct SettingsChipSelectorRow {
   onPick: (id: string) => void = () => {};
 
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
 
@@ -903,8 +904,9 @@ export struct SettingsChipSelectorRow {
 
   private chipBgColor(selected: boolean): string {
     const darkFlag: boolean = this.themeDark;
+    const blackFlag: boolean = this.pureBlackDark;
     const revFlag: number = this.accentRev;
-    if ((darkFlag || !darkFlag) && revFlag >= 0) {
+    if ((darkFlag || !darkFlag) && (blackFlag || !blackFlag) && revFlag >= 0) {
       return selected ? Tokens.accent : Tokens.surface2;
     }
     return Tokens.surface2;
@@ -912,8 +914,9 @@ export struct SettingsChipSelectorRow {
 
   private chipFgColor(selected: boolean): string {
     const darkFlag: boolean = this.themeDark;
+    const blackFlag: boolean = this.pureBlackDark;
     const revFlag: number = this.accentRev;
-    if ((darkFlag || !darkFlag) && revFlag >= 0) {
+    if ((darkFlag || !darkFlag) && (blackFlag || !blackFlag) && revFlag >= 0) {
       return selected ? Tokens.accentInk : Tokens.fg;
     }
     return Tokens.fg;
@@ -921,14 +924,16 @@ export struct SettingsChipSelectorRow {
 
   private titleColor(): string {
     const darkFlag: boolean = this.themeDark;
+    const blackFlag: boolean = this.pureBlackDark;
     const revFlag: number = this.accentRev;
-    return (darkFlag || !darkFlag) && revFlag >= 0 ? Tokens.fg : Tokens.fg;
+    return (darkFlag || !darkFlag) && (blackFlag || !blackFlag) && revFlag >= 0 ? Tokens.fg : Tokens.fg;
   }
 
   private subtitleColor(): string {
     const darkFlag: boolean = this.themeDark;
+    const blackFlag: boolean = this.pureBlackDark;
     const revFlag: number = this.accentRev;
-    return (darkFlag || !darkFlag) && revFlag >= 0 ? Tokens.dim2 : Tokens.dim2;
+    return (darkFlag || !darkFlag) && (blackFlag || !blackFlag) && revFlag >= 0 ? Tokens.dim2 : Tokens.dim2;
   }
 
   build() {

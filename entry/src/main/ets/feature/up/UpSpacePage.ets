@@ -55,6 +55,7 @@ import {
   sharedAccountBlacklistCache
 } from '../../core/api/AccountBlacklistHelper';
 import { BlockUserCoordinator } from '../../core/filter/BlockUserCoordinator';
+import { computeDynamicFilterSignature } from '../../core/filter/HomeFilterEngine';
 import { makeSettingsAnchorParam } from '../settings/SettingsRegistry';
 import { BiliVideoApi, VideoRelationState } from '../../core/api/BiliVideoApi';
 import {
@@ -140,6 +141,7 @@ export struct UpSpacePage {
   @StorageLink(StorageKeys.DYN_STAT_REV) dynStatRev: number = 0;
   @StorageLink('seasonFavTick') @Watch('onSeasonFavTick') seasonFavTick: number = 0;
   @StorageLink('accountBlacklistTick') @Watch('onAccountBlacklistTick') accountBlacklistTick: number = 0;
+  @StorageLink('filterRev') @Watch('onFilterRev') filterRev: number = 0;
   @StorageLink('audioActive') audioActive: boolean = false;
   @StorageLink('audioPlayerSheetOpen') audioPlayerSheetOpen: boolean = false;
   @StorageLink('audioMiniRightMode') audioMiniRightMode: boolean = false;
@@ -181,6 +183,7 @@ export struct UpSpacePage {
   @State private dynLoading: boolean = false;
   @State private dynLoadingMore: boolean = false;
   @State private dynHasMore: boolean = false;
+  @State private dynFilteredAll: boolean = false;
 
   // 专栏页状态
   @State @Watch('syncUpArticleDs') private articles: UpArticleItem[] = [];
@@ -232,6 +235,7 @@ export struct UpSpacePage {
 
   private dynOffset: string = '';
   private dynLoadedOnce: boolean = false;
+  private lastDynFilterSig: string = computeDynamicFilterSignature(PrefsStore.settings());
   private lastDynLinkTapAt: number = 0;
 
   private articlePageNum: number = 1;
@@ -627,6 +631,22 @@ export struct UpSpacePage {
     }
   }
 
+  private onFilterRev(): void {
+    const nextSig: string = computeDynamicFilterSignature(PrefsStore.settings());
+    if (nextSig === this.lastDynFilterSig) {
+      return;
+    }
+    this.lastDynFilterSig = nextSig;
+    if (!this.dynLoadedOnce) {
+      return;
+    }
+    if (this.mainTab === 'dynamic') {
+      void this.loadDynamics(true);
+    } else {
+      this.dynLoadedOnce = false;
+    }
+  }
+
   private async loadDynamics(reset: boolean): Promise<void> {
     if (!reset && (this.dynLoading || this.dynLoadingMore || !this.dynHasMore)) {
       return;
@@ -635,6 +655,7 @@ export struct UpSpacePage {
       this.dynOffset = '';
       this.dynLoading = true;
       this.dynLoadingMore = false;
+      this.dynFilteredAll = false;
     } else {
       this.dynLoadingMore = true;
     }
@@ -660,6 +681,7 @@ export struct UpSpacePage {
     this.dynLoadedOnce = true;
     if (reset) {
       this.dynamics = page.items;
+      this.dynFilteredAll = page.items.length === 0 && page.filteredAll === true;
     } else {
       const merged: DynamicFeedItem[] = this.dynamics.slice();
       for (let i = 0; i < page.items.length; i++) {
@@ -669,6 +691,7 @@ export struct UpSpacePage {
         this.autoLoadCooldownUntil['dynamic'] = Date.now() + 3000;
       }
       this.dynamics = merged;
+      this.dynFilteredAll = merged.length === 0 && page.filteredAll === true;
     }
     this.dynLoading = false;
     this.dynLoadingMore = false;
@@ -3057,10 +3080,21 @@ export struct UpSpacePage {
         ListItem() {
           EmptyStateView({
             symbol: $r('sys.symbol.bolt'),
-            title: this.searchKeyword.trim() !== '' ? ('未找到「' + this.searchKeyword.trim() + '」相关动态') : '暂无动态内容',
-            actionLabel: this.searchKeyword.trim() !== '' ? '清除搜索' : '',
+            title: this.searchKeyword.trim() !== ''
+              ? ('未找到「' + this.searchKeyword.trim() + '」相关动态')
+              : (this.dynFilteredAll ? '当前动态已被过滤规则隐藏' : '暂无动态内容'),
+            desc: (this.searchKeyword.trim() === '' && this.dynFilteredAll)
+              ? '可在「设置 → 动态与评论」中调整带货或软广过滤规则'
+              : '',
+            actionLabel: this.searchKeyword.trim() !== ''
+              ? '清除搜索'
+              : (this.dynFilteredAll && this.dynHasMore ? '继续加载更多' : ''),
             onAction: () => {
-              this.clearSearchKeyword();
+              if (this.searchKeyword.trim() !== '') {
+                this.clearSearchKeyword();
+              } else if (this.dynFilteredAll && this.dynHasMore) {
+                void this.loadDynamics(false);
+              }
             }
           })
         }

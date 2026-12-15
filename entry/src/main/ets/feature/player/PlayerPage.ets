@@ -416,6 +416,18 @@ import { PlayerAiTabView } from './PlayerAiTab';
 import { formatSpeedBadgeText, PlayerFsFloatingPanel } from './PlayerFsFloatingPanel';
 import { playerAdjustSubtitlePosFs, playerComputeSubtitleBottomPad, playerComputeSubtitleFloorPad, playerSetSubtitleBtnMode, playerSetSubtitleBtnTapMode, playerShouldShowSubtitleCtrlBtn, playerShouldShowSubtitlePillInTopBar, playerSubtitleCtrlBtnLabel, PlayerSubtitleCtrlPill, PlayerSubtitleOverlay, PlayerSubtitleSheetHost, playerToggleCenterPlayBtn } from './PlayerSubtitleSheet';
 import { SubtitleBtnActionResult, playerResolveSubtitleBtnAction, playerShouldOverflowPortraitTopSubtitle } from './PlayerSubtitleRules';
+import {
+  AudioHandoffQueueResult,
+  PlayerQuickAudioAction,
+  playerAudioHandoffOpenMusicDelayMs,
+  playerBuildAudioHandoffQueue,
+  playerCanHandoffToMusicPage,
+  playerResolveInitialAudioOnlyMode,
+  playerResolveQuickAudioAction,
+  playerShouldAllowAutoFullscreenWithAudioOnly,
+  playerShouldAllowAutoStoryWithAudioOnly,
+  playerShouldShowQuickAudioBtn
+} from './PlayerAudioModeRules';
 import { makeSettingsAnchorParam } from '../settings/SettingsRegistry';
 import { IDLE_SHEET_OPTS, FlyerTransform, playerComputeFlyerTransform, playerScalePresetLabel, playerComputeSlideSeekDeltaMs, playerResolveDefaultAspectMode, playerExportSubtitles, playerChapterIndexAtMs, playerBuildSponsorConfigSig, playerMergeDanmakuItems, playerResolveFullscreenTargetQuality, playerPickAsrAudioUrls, playerResolveCurrentUserMid, playerCloneCommentWithVote, playerCloneCommentWithReplyDelta } from './PlayerPureHelpers';
 
@@ -463,6 +475,8 @@ export struct PlayerPage {
   @StorageLink('playerControlBarStyle') playerControlBarStyle: string = PrefsStore.settings().playerControlBarStyle;
   @StorageLink('playerSubtitleBtnMode') playerSubtitleBtnMode: string = PrefsStore.settings().playerSubtitleBtnMode;
   @StorageLink(StorageKeys.PLAYER_SUBTITLE_BTN_TAP_MODE) playerSubtitleBtnTapMode: string = PrefsStore.settings().playerSubtitleBtnTapMode;
+  @StorageLink(StorageKeys.PLAYER_QUICK_AUDIO_BTN) playerQuickAudioBtn: boolean = PrefsStore.settings().playerQuickAudioBtn;
+  @StorageLink(StorageKeys.PLAYER_AUDIO_QUICK_TARGET) playerAudioQuickTarget: string = PrefsStore.settings().playerAudioQuickTarget;
   @StorageLink('fullscreenClockMode') @Watch('onFullscreenClockModeChange') fullscreenClockMode: string = PrefsStore.settings().fullscreenClockMode;
   @StorageLink('fullscreenClockShowTime') @Watch('onFullscreenClockModeChange') fullscreenClockShowTime: boolean = PrefsStore.settings().fullscreenClockShowTime;
   @StorageLink('fullscreenClockShowBattery') @Watch('onFullscreenClockModeChange') fullscreenClockShowBattery: boolean = PrefsStore.settings().fullscreenClockShowBattery;
@@ -1819,6 +1833,15 @@ export struct PlayerPage {
     this.autoRotateReturnComments = cfg.autoRotateReturnComments;
     this.autoSystemPipEnabled = cfg.autoSystemPipOnBackground;
     this.userOverrodeAspectInVideo = false;
+    if (this.param.forceVideoMode === true) {
+      PrefsStore.saveRememberedAudioOnlyMode(false);
+    }
+    this.audioOnlyMode = playerResolveInitialAudioOnlyMode(
+      this.param.isLive === true,
+      this.param.forceVideoMode === true,
+      cfg.rememberAudioOnlyMode,
+      PrefsStore.loadRememberedAudioOnlyMode()
+    );
     this.currentTrackId = this.param.trackId !== undefined ? this.param.trackId : '';
     if (this.param.playlist !== undefined && this.param.playlist.length > 0) {
       this.playlistItems = this.param.playlist.slice();
@@ -1894,7 +1917,8 @@ export struct PlayerPage {
     this.progressPersistedOnExit = false;
     this.latestTimeUpdateMs = 0;
     SafeArea.enterPlayerOrientationScope(this.playerOrientToken);
-    if (cfg.autoFullscreenOnEnter && !hasCommentJump && !this.isFullscreen) {
+    if (cfg.autoFullscreenOnEnter && !hasCommentJump && !this.isFullscreen &&
+      playerShouldAllowAutoFullscreenWithAudioOnly(this.audioOnlyMode)) {
       this.isFullscreen = true;
       this.infoPanelMounted = false;
       const isPort: boolean = cfg.fullscreenOrientation === 'portrait'
@@ -3482,7 +3506,16 @@ export struct PlayerPage {
     this.reopenSubSheetOnReturn = false;
     this.videoCollapsed = false;
     this.videoCollapsedKeepWhilePlaying = false;
-    this.audioOnlyMode = false;
+    const cfgRoute: AppSettings = PrefsStore.settings();
+    if (incoming.forceVideoMode === true) {
+      PrefsStore.saveRememberedAudioOnlyMode(false);
+    }
+    this.audioOnlyMode = playerResolveInitialAudioOnlyMode(
+      false,
+      incoming.forceVideoMode === true,
+      cfgRoute.rememberAudioOnlyMode,
+      PrefsStore.loadRememberedAudioOnlyMode()
+    );
     this.clearPendingSecondaryLoads();
     this.resetPreviewShotState(true);
     this.commentCtrl.invalidateAllScopes();
@@ -5121,7 +5154,8 @@ export struct PlayerPage {
       this.shouldShowHomeButton(),
       this.param.isLive !== true && this.isPortraitVideo(),
       this.isVrVideo || this.vrModeActive,
-      !this.isCleanControlBar() || this.castState.protocol !== 'none'
+      !this.isCleanControlBar() || this.castState.protocol !== 'none',
+      playerShouldShowQuickAudioBtn(this.param.isLive === true, this.playerQuickAudioBtn)
     );
   }
 
@@ -5161,7 +5195,8 @@ export struct PlayerPage {
       this.isVrVideo ||
       this.vrModeActive ||
       !this.isCleanControlBar() ||
-      this.castState.protocol !== 'none'
+      this.castState.protocol !== 'none' ||
+      playerShouldShowQuickAudioBtn(this.param.isLive === true, this.playerQuickAudioBtn)
     );
   }
   private effectiveControlsBottomPad(): number {
@@ -5434,7 +5469,8 @@ export struct PlayerPage {
     const hasStoryPill: boolean = this.isPortraitVideo() && !this.isFullscreen;
     const hasVrPill: boolean = this.isVrVideo || this.vrModeActive;
     const hasSubPill: boolean = this.resolvedControlSlots().topSubtitle;
-    const extraRight: number = (hasStoryPill ? 120 : 0) + (hasVrPill ? 46 : 0) + (hasSubPill ? 54 : 0);
+    const hasAudioBtn: boolean = playerShouldShowQuickAudioBtn(this.param.isLive === true, this.playerQuickAudioBtn);
+    const extraRight: number = (hasStoryPill ? 120 : 0) + (hasVrPill ? 46 : 0) + (hasSubPill ? 54 : 0) + (hasAudioBtn ? 34 : 0);
     return this.stageW >= (340 + extraLeft + extraRight);
   }
 
@@ -6142,6 +6178,9 @@ export struct PlayerPage {
   private async toggleAudioOnlyMode(): Promise<void> {
     const next: boolean = !this.audioOnlyMode;
     this.audioOnlyMode = next;
+    if (this.param.isLive !== true && PrefsStore.settings().rememberAudioOnlyMode) {
+      PrefsStore.saveRememberedAudioOnlyMode(next);
+    }
     this.playError = '';
     if (next) {
       this.resetVideoZoom(false);
@@ -6178,9 +6217,55 @@ export struct PlayerPage {
     }
   }
 
-  /** 将当前视频无缝移交至全局独立「听」引擎并退出视频页，实现跨页收听与歌单连播 */
-  private handoffToBackgroundListen(): void {
+  private hasPreloadedAudioStream(): boolean {
+    return this.streamBundle !== null &&
+      (this.streamBundle.dashAudios.length > 0 || this.streamBundle.durlFallbackUrl !== '');
+  }
+
+  private handleQuickAudioBtnTrigger(trigger: 'tap' | 'long_press'): void {
+    const canMusic: boolean = playerCanHandoffToMusicPage(
+      this.param.isLive === true,
+      this.currentBvid,
+      this.hasPreloadedAudioStream()
+    );
+    const act: PlayerQuickAudioAction = playerResolveQuickAudioAction(
+      trigger,
+      this.param.isLive === true,
+      this.audioOnlyMode,
+      this.playerAudioQuickTarget,
+      canMusic
+    );
+    if (act === 'open_music_page') {
+      this.handoffToBackgroundListen(true);
+    } else if (act === 'toggle_in_player') {
+      void this.toggleAudioOnlyMode();
+    }
+  }
+
+  /** 将当前视频无缝移交至全局独立「听」引擎并退出视频页；openPlayerPage=true 时一步直达全屏听音乐页 */
+  private handoffToBackgroundListen(openPlayerPage: boolean = false): void {
+    if (this.popCommitted || this.openingInAppPip || this.pageDisposed) {
+      return;
+    }
+    const canMusic: boolean = playerCanHandoffToMusicPage(
+      this.param.isLive === true,
+      this.currentBvid,
+      this.hasPreloadedAudioStream()
+    );
+    if (!canMusic) {
+      Toast.info('当前内容暂不支持转入听音乐页，已切换页内听视频');
+      if (!this.audioOnlyMode) {
+        void this.toggleAudioOnlyMode();
+      }
+      return;
+    }
     Haptics.tap();
+    this.moreSheetOpen = false;
+    this.fsFloatingPanel = '';
+    this.layoutAdjustOpen = false;
+    this.resetTransientGestureState();
+    this.persistCurrentProgressNow();
+    this.progressPersistedOnExit = true;
     const pos: number = this.avCtrl !== null ? this.avCtrl.getCurrentPosMs() : this.currentMs;
     const card: VideoCardItem = {
       id: 'pl_' + this.currentBvid + '_' + String(this.currentCid),
@@ -6203,6 +6288,29 @@ export struct PlayerPage {
       roomId: this.param.roomId ?? 0,
       progressSec: 0
     };
+    const queueRes: AudioHandoffQueueResult = playerBuildAudioHandoffQueue(
+      card,
+      this.currentCid,
+      this.playlistItems,
+      this.playlistIdx,
+      this.detail !== null ? this.detail.pages : [],
+      this.effectiveSeasonEpisodes(),
+      this.detail !== null && this.detail.isBangumi === true,
+      this.effectiveSeasonTitle()
+    );
+    if (this.heroPushRunning) {
+      this.finishActiveHeroPushIfAny();
+    }
+    HeroTransition.clearPendingPlayerSource();
+    const wasFullscreen: boolean = this.isFullscreen;
+    this.popCommitted = true;
+    this.pageActive = false;
+    SafeArea.stopGravityRotationWatch(this.playerOrientToken);
+    if (wasFullscreen) {
+      this.isFullscreen = false;
+      this.screenLocked = false;
+      void SafeArea.setFullscreenPlayer(false, false, false, true);
+    }
     if (this.avCtrl !== null) {
       void this.avCtrl.teardownStandbyPiP();
       this.avCtrl.silenceAndPauseNow(true);
@@ -6210,11 +6318,26 @@ export struct PlayerPage {
     void AudioPlayerManager.shared().handoffFromVideoPlayer(
       card,
       pos,
-      this.playlistItems.length > 0 ? this.playlistItems : undefined,
-      this.playlistIdx >= 0 ? this.playlistIdx : 0
+      queueRes.cards,
+      queueRes.index,
+      this.streamBundle
     );
-    Toast.ok('已转入全局「听」后台收听');
     this.stack.pop();
+    if (openPlayerPage) {
+      const delayMs: number = playerAudioHandoffOpenMusicDelayMs(wasFullscreen);
+      if (delayMs <= 0) {
+        AppStorage.setOrCreate(StorageKeys.AUDIO_PLAYER_SHEET_OPEN, true);
+      } else {
+        setTimeout(() => {
+          if (AppStorage.get<boolean>(StorageKeys.AUDIO_ACTIVE) === true) {
+            AppStorage.setOrCreate(StorageKeys.AUDIO_PLAYER_SHEET_OPEN, true);
+          }
+        }, delayMs);
+      }
+      Toast.ok('已转入「听音乐」模式');
+    } else {
+      Toast.ok('已转入全局「听」后台收听');
+    }
   }
 
   private shouldKeepScreenOn(): boolean {
@@ -9955,6 +10078,7 @@ export struct PlayerPage {
       // 折叠屏展开态 / 平板宽窗自动保留在播放页内采用「左竖屏视频 + 右简介评论」分栏排版（顶栏仍保留一键进 Story 沉浸刷入口）；
       // 从相关推荐切入或返回历史视频时保留在播放页内，避免替换路由破坏逐级返回栈。
       if (cfg.storyAutoVertical &&
+        playerShouldAllowAutoStoryWithAudioOnly(this.audioOnlyMode) &&
         !this.appBackgrounded &&
         !this.suppressStoryAutoRedirect &&
         this.param.forcePlayerPage !== true &&
@@ -10022,7 +10146,7 @@ export struct PlayerPage {
         if (this.currentQuality > 64) {
           this.currentQuality = 64;
         }
-        await this.avCtrl.loadDirectUrl(directMp4, resumeMs, allowAutoPlay);
+        await this.avCtrl.loadDirectUrl(directMp4, resumeMs, allowAutoPlay, false, this.audioOnlyMode);
       } else if (stream !== null) {
         const reqQn: number = this.currentQuality;
         const fallbackQn: number = Math.min(reqQn, 64);
@@ -10050,7 +10174,7 @@ export struct PlayerPage {
           }
         }
       } else if (directMp4 !== '') {
-        await this.avCtrl.loadDirectUrl(directMp4, resumeMs, allowAutoPlay);
+        await this.avCtrl.loadDirectUrl(directMp4, resumeMs, allowAutoPlay, false, this.audioOnlyMode);
       } else {
         this.isBuffering = false;
         this.playError = '未能解析到可播放地址';
@@ -15563,6 +15687,10 @@ export struct PlayerPage {
         this.moreSheetOpen = false;
         void this.toggleAudioOnlyMode();
       },
+      onOpenMusicPlayer: () => {
+        this.moreSheetOpen = false;
+        this.handoffToBackgroundListen(true);
+      },
       onToggleVrMode: () => {
         this.moreSheetOpen = false;
         this.toggleVrMode();
@@ -16373,6 +16501,43 @@ export struct PlayerPage {
             themeDark: this.themeDark,
             materialQuality: this.materialQuality
           })
+        }
+
+        // 可选顶栏「听音乐 / 听视频」快捷圆钮（默认关闭保持顶栏简洁；长按临时切换另一落点）
+        if (playerShouldShowQuickAudioBtn(this.param.isLive === true, this.playerQuickAudioBtn)) {
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph(this.audioOnlyMode ? $r('sys.symbol.headphones_fill') : $r('sys.symbol.headphones'))
+              .fontSize(this.isWideFullscreenBar() ? 20 : (this.isFullscreen ? 17 : (this.stageW < 360 ? 14 : 15)))
+              .maxFontScale(1.15)
+              .fontColor([this.audioOnlyMode
+                ? Tokens.accent
+                : Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
+          }
+          .id('player_top_audio_btn')
+          .accessibilityText(this.audioOnlyMode
+            ? '返回视频画面'
+            : (this.playerAudioQuickTarget === 'music_page' ? '转为听音乐模式' : '切换听视频纯音频'))
+          .width((!this.isFullscreen && this.stageW < 360) ? 28 : this.ctrlTopActionSize())
+          .height((!this.isFullscreen && this.stageW < 360) ? 28 : this.ctrlTopActionSize())
+          .borderRadius(((!this.isFullscreen && this.stageW < 360) ? 28 : this.ctrlTopActionSize()) / 2)
+          .backgroundColor(this.audioOnlyMode
+            ? '#801F0F16'
+            : Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#55000000'))
+          .backgroundEffect(this.audioOnlyMode ? undefined : Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
+          .border(this.audioOnlyMode ? { width: 0, color: Color.Transparent } : Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
+          .shadow(this.audioOnlyMode ? undefined : Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
+          .systemMaterial(this.audioOnlyMode ? Mat.empty() : Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+          .flexShrink(0)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+          .onClick(() => {
+            this.handleQuickAudioBtnTrigger('tap');
+          })
+          .gesture(
+            LongPressGesture({ repeat: false, duration: 380 })
+              .onAction(() => {
+                this.handleQuickAudioBtnTrigger('long_press');
+              })
+          )
         }
 
         // 播放器「更多工具箱」
@@ -18832,12 +18997,13 @@ export struct PlayerPage {
               }
               .hitTestBehavior(HitTestMode.None)
               if (!this.screenLocked) {
-                Row({ space: 10 }) {
-                  Text('切换回视频画面')
+                Row({ space: 8 }) {
+                  Text('返回视频')
+                    .id('player_audio_stage_return_video')
                     .fontSize(12)
                     .fontWeight(FontWeight.Medium)
                     .fontColor('#FFFFFF')
-                    .padding({ left: 14, right: 14, top: 6, bottom: 6 })
+                    .padding({ left: 12, right: 12, top: 6, bottom: 6 })
                     .borderRadius(Tokens.rPill)
                     .backgroundColor('#66FFFFFF')
                     .border({ width: 0.5, color: '#40FFFFFF' })
@@ -18846,17 +19012,32 @@ export struct PlayerPage {
                     .onClick(() => {
                       void this.toggleAudioOnlyMode();
                     })
-                  Text('后台独立听')
+                  Text('听音乐页')
+                    .id('player_audio_stage_open_music')
                     .fontSize(12)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(Tokens.accentInk)
-                    .padding({ left: 14, right: 14, top: 6, bottom: 6 })
+                    .padding({ left: 12, right: 12, top: 6, bottom: 6 })
                     .borderRadius(Tokens.rPill)
                     .backgroundColor(Tokens.accent)
                     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                     .hitTestBehavior(HitTestMode.Block)
                     .onClick(() => {
-                      this.handoffToBackgroundListen();
+                      this.handoffToBackgroundListen(true);
+                    })
+                  Text('后台收听')
+                    .id('player_audio_stage_bg_listen')
+                    .fontSize(12)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor('#FFFFFF')
+                    .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor('#4DFFFFFF')
+                    .border({ width: 0.5, color: '#40FFFFFF' })
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                    .hitTestBehavior(HitTestMode.Block)
+                    .onClick(() => {
+                      this.handoffToBackgroundListen(false);
                     })
                 }
                 .alignItems(VerticalAlign.Center)

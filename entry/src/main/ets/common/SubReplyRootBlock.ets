@@ -1,5 +1,10 @@
 import { AiCommentGuard } from '../core/filter/AiCommentGuard';
+import {
+  resolveSubReplyRootSpacing,
+  SubReplyRootSpacingMetrics
+} from '../core/comment/CommentSpacingPolicy';
 import { PrefsStore } from '../core/storage/PrefsStore';
+import { StorageKeys } from './StorageKeys';
 import { AiCommentTagBadge } from './AiContentLabel';
 import { CachedAvatarImage } from './CachedAvatarImage';
 import { CommentImageStrip } from './CommentPicHelper';
@@ -61,6 +66,11 @@ export struct SubReplyRootBlock {
   @StorageLink('hdsGlass') hdsOn: boolean = true;
   @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
+  @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
+
+  private spacingMetrics(): SubReplyRootSpacingMetrics {
+    return resolveSubReplyRootSpacing(this.commentCardSpacing, this.horizontalPad);
+  }
 
   private accentColor(): string {
     const _d: boolean = this.themeDark;
@@ -108,11 +118,11 @@ export struct SubReplyRootBlock {
   build() {
     Column({ space: 0 }) {
       // 1. 楼主原评论区
-      Row({ space: 10 }) {
+      Row({ space: this.spacingMetrics().rowGap }) {
         if (this.root.avatar !== '') {
           CachedAvatarImage({
             srcUrl: this.root.avatar,
-            avatarSize: 34,
+            avatarSize: this.spacingMetrics().avatarSize,
             onTap: () => {
               if (this.root.mid > 0 && this.onOpenUpSpace !== undefined) {
                 this.onOpenUpSpace(this.root);
@@ -125,13 +135,13 @@ export struct SubReplyRootBlock {
               .fontSize(16)
               .fontColor([Tokens.dim2])
           }
-          .width(34)
-          .height(34)
-          .borderRadius(17)
+          .width(this.spacingMetrics().avatarSize)
+          .height(this.spacingMetrics().avatarSize)
+          .borderRadius(this.spacingMetrics().avatarSize / 2)
           .backgroundColor(Tokens.surface2)
         }
 
-        Column({ space: 5 }) {
+        Column({ space: this.spacingMetrics().contentGap }) {
           Row({ space: 6 }) {
             Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
               Text(PrefsStore.formatUpName(this.root.mid, this.root.uname))
@@ -259,8 +269,8 @@ export struct SubReplyRootBlock {
                 }
                 .id('sub_root_dislike_btn')
                 .accessibilityText(this.root.isDisliked === true ? '取消点踩楼主评论' : '点踩楼主评论')
-                .constraintSize({ minWidth: 42, minHeight: 38 })
-                .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+                .constraintSize({ minWidth: 42, minHeight: this.spacingMetrics().actionMinHeight })
+                .padding({ left: 10, right: 10, top: this.spacingMetrics().actionPadV, bottom: this.spacingMetrics().actionPadV })
                 .margin({ left: -8 })
                 .borderRadius(Tokens.rSm)
                 .justifyContent(FlexAlign.Center)
@@ -286,8 +296,8 @@ export struct SubReplyRootBlock {
                 }
                 .id('sub_root_like_btn')
                 .accessibilityText(this.root.isLiked ? '取消点赞楼主评论' : '点赞楼主评论')
-                .constraintSize({ minWidth: 50, minHeight: 38 })
-                .padding({ left: 8, right: 12, top: 8, bottom: 8 })
+                .constraintSize({ minWidth: 50, minHeight: this.spacingMetrics().actionMinHeight })
+                .padding({ left: 8, right: 12, top: this.spacingMetrics().actionPadV, bottom: this.spacingMetrics().actionPadV })
                 .margin({ left: (this.showDislike && this.onToggleDislike !== undefined && PrefsStore.settings().swapCommentLikeDislike) ? 0 : -8 })
                 .borderRadius(Tokens.rSm)
                 .alignItems(VerticalAlign.Center)
@@ -317,8 +327,8 @@ export struct SubReplyRootBlock {
                 }
                 .id('sub_root_dislike_btn')
                 .accessibilityText(this.root.isDisliked === true ? '取消点踩楼主评论' : '点踩楼主评论')
-                .constraintSize({ minWidth: 42, minHeight: 38 })
-                .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+                .constraintSize({ minWidth: 42, minHeight: this.spacingMetrics().actionMinHeight })
+                .padding({ left: 10, right: 10, top: this.spacingMetrics().actionPadV, bottom: this.spacingMetrics().actionPadV })
                 .borderRadius(Tokens.rSm)
                 .justifyContent(FlexAlign.Center)
                 .alignItems(VerticalAlign.Center)
@@ -341,8 +351,8 @@ export struct SubReplyRootBlock {
                 }
                 .id('sub_root_reply_btn')
                 .accessibilityText('回复楼主评论')
-                .constraintSize({ minWidth: 62, minHeight: 38 })
-                .padding({ left: 10, right: 12, top: 8, bottom: 8 })
+                .constraintSize({ minWidth: 62, minHeight: this.spacingMetrics().actionMinHeight })
+                .padding({ left: 10, right: 12, top: this.spacingMetrics().actionPadV, bottom: this.spacingMetrics().actionPadV })
                 .borderRadius(Tokens.rSm)
                 .justifyContent(FlexAlign.Center)
                 .alignItems(VerticalAlign.Center)
@@ -377,8 +387,8 @@ export struct SubReplyRootBlock {
                     .fontColor(Tokens.dim2)
                 }
                 .id('sub_root_delete_btn')
-                .constraintSize({ minHeight: 36 })
-                .padding({ left: 8, right: 6, top: 7, bottom: 7 })
+                .constraintSize({ minHeight: this.spacingMetrics().deleteMinHeight })
+                .padding({ left: 8, right: 6, top: this.spacingMetrics().deletePadV, bottom: this.spacingMetrics().deletePadV })
                 .borderRadius(Tokens.rSm)
                 .alignItems(VerticalAlign.Center)
                 .flexShrink(0)
@@ -399,7 +409,12 @@ export struct SubReplyRootBlock {
         .alignItems(HorizontalAlign.Start)
       }
       .width('100%')
-      .padding({ left: this.horizontalPad, right: this.horizontalPad, top: 12, bottom: 14 })
+      .padding({
+        left: this.spacingMetrics().padH,
+        right: this.spacingMetrics().padH,
+        top: this.spacingMetrics().rootPadTop,
+        bottom: this.spacingMetrics().rootPadBottom
+      })
       .backgroundColor(this.isHighlighted ? this.accentSoftColor() : Color.Transparent)
       .alignItems(VerticalAlign.Top)
       .parallelGesture(
@@ -415,7 +430,7 @@ export struct SubReplyRootBlock {
       // 2. 楼主与楼中楼回复之间的明显隔断槽
       Row()
         .width('100%')
-        .height(8)
+        .height(this.spacingMetrics().dividerHeight)
         .backgroundColor(this.dividerBandColor())
         .border({
           width: { top: 0.5, bottom: 0.5 },
@@ -435,7 +450,12 @@ export struct SubReplyRootBlock {
           .fontColor(Tokens.fg)
       }
       .width('100%')
-      .padding({ left: this.horizontalPad, right: this.horizontalPad, top: 11, bottom: 9 })
+      .padding({
+        left: this.spacingMetrics().padH,
+        right: this.spacingMetrics().padH,
+        top: this.spacingMetrics().sectionPadTop,
+        bottom: this.spacingMetrics().sectionPadBottom
+      })
       .alignItems(VerticalAlign.Center)
       .border({
         width: { bottom: 0.5 },

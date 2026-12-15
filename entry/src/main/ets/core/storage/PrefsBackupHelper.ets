@@ -264,10 +264,12 @@ export function buildFilterRulesBundleJson(cfg: AppSettings, blockedMids: number
   bundle['replyBlockedKeywords'] = cfg.replyBlockedKeywords as Object;
   bundle['replyMinLevel'] = cfg.replyMinLevel as Object;
   bundle['blockGoodsDyn'] = cfg.blockGoodsDyn as Object;
+  bundle['blockSoftAdDyn'] = cfg.blockSoftAdDyn as Object;
   bundle['blockChargeDyn'] = cfg.blockChargeDyn as Object;
   bundle['blockDynVideo'] = cfg.blockDynVideo as Object;
   bundle['blockDynLive'] = cfg.blockDynLive as Object;
   bundle['blockGoodsComment'] = cfg.blockGoodsComment as Object;
+  bundle['blockSoftAdComment'] = cfg.blockSoftAdComment as Object;
   bundle['aiCommentFilterMode'] = cfg.aiCommentFilterMode as Object;
   bundle['aiCommentEngine'] = cfg.aiCommentEngine as Object;
   bundle['aiCommentThreshold'] = cfg.aiCommentThreshold as Object;
@@ -335,6 +337,9 @@ export function applyImportedFilterRulesToSettings(raw: string, cfg: AppSettings
     if (typeof obj['blockGoodsDyn'] === 'boolean') {
       cfg.blockGoodsDyn = obj['blockGoodsDyn'] as boolean;
     }
+    if (typeof obj['blockSoftAdDyn'] === 'boolean') {
+      cfg.blockSoftAdDyn = obj['blockSoftAdDyn'] as boolean;
+    }
     if (typeof obj['blockChargeDyn'] === 'boolean') {
       cfg.blockChargeDyn = obj['blockChargeDyn'] as boolean;
     }
@@ -346,6 +351,9 @@ export function applyImportedFilterRulesToSettings(raw: string, cfg: AppSettings
     }
     if (typeof obj['blockGoodsComment'] === 'boolean') {
       cfg.blockGoodsComment = obj['blockGoodsComment'] as boolean;
+    }
+    if (typeof obj['blockSoftAdComment'] === 'boolean') {
+      cfg.blockSoftAdComment = obj['blockSoftAdComment'] as boolean;
     }
     if (typeof obj['aiCommentFilterMode'] === 'string') {
       const aiMode: string = obj['aiCommentFilterMode'] as string;

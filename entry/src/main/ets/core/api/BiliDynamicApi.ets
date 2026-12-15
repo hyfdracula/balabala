@@ -2,6 +2,7 @@ import { fileIo } from '@kit.CoreFileKit';
 import { AiContentLabel, ContentNoticeInfo } from '../../common/AiContentLabel';
 import { ParsedBiliLink, parseBiliLink } from '../../common/BiliLinkParser';
 import { ChargeContentLabel } from '../../common/ChargeContentLabel';
+import { hasCommercialUrlInText, isCommercialUrl } from '../../common/CommentLinkHelper';
 import { DiagLog } from '../../common/DiagLog';
 import { FollowedUpLabel } from '../../common/FollowedUpLabel';
 import { Format } from '../../common/Format';
@@ -305,6 +306,70 @@ function buildQaJumpFromUrl(
   };
 }
 
+/** 扫描动态富文本节点是否包含商品卡片节点或商业推广跳转链接（覆盖无 additional 卡片的图文带货） */
+export function hasRichTextGoodsNode(rawNodes: Object | undefined): boolean {
+  if (!Array.isArray(rawNodes) || rawNodes.length === 0) {
+    return false;
+  }
+  for (let i = 0; i < rawNodes.length; i++) {
+    const node: Record<string, Object> | null = asObj(rawNodes[i] as Object);
+    if (node === null) {
+      continue;
+    }
+    const nodeType: string = asStr(node['type']).trim().toUpperCase();
+    if (nodeType === 'RICH_TEXT_NODE_TYPE_GOODS' || asObj(node['goods']) !== null) {
+      return true;
+    }
+    const rawJump: string = normalizeDynJumpUrl(asStr(node['jump_url']));
+    if (rawJump !== '' && isCommercialUrl(rawJump)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** 统一判定动态 `module_dynamic` 原始结构是否携带官方商品/商业带货特征 */
+export function detectRawDynamicIsGoods(
+  dynObj: Record<string, Object> | null,
+  fallbackText: string = ''
+): boolean {
+  if (fallbackText !== '' && hasCommercialUrlInText(fallbackText)) {
+    return true;
+  }
+  if (dynObj === null) {
+    return false;
+  }
+  const additional: Record<string, Object> | null = asObj(dynObj['additional']);
+  if (additional !== null) {
+    const addType: string = asStr(additional['type']);
+    // B 站接口对未命中的 union 字段会显式返回 null，不能用 !== undefined 误判
+    if (addType === 'ADDITIONAL_TYPE_GOODS' || asObj(additional['goods']) !== null) {
+      return true;
+    }
+    const addCommon: Record<string, Object> | null = asObj(additional['common']);
+    if (addCommon !== null && isCommercialUrl(normalizeDynJumpUrl(asStr(addCommon['jump_url'])))) {
+      return true;
+    }
+  }
+  const desc: Record<string, Object> | null = asObj(dynObj['desc']);
+  if (desc !== null && hasRichTextGoodsNode(desc['rich_text_nodes'])) {
+    return true;
+  }
+  const major: Record<string, Object> | null = asObj(dynObj['major']);
+  if (major !== null) {
+    const opus: Record<string, Object> | null = asObj(major['opus']);
+    const summary: Record<string, Object> | null = opus !== null ? asObj(opus['summary']) : null;
+    if (summary !== null && hasRichTextGoodsNode(summary['rich_text_nodes'])) {
+      return true;
+    }
+    const commonObj: Record<string, Object> | null = asObj(major['common']);
+    if (commonObj !== null && isCommercialUrl(normalizeDynJumpUrl(asStr(commonObj['jump_url'])))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function extractRichTextJumpLinks(rawNodes: Object | undefined, out: CommentJumpLink[]): void {
   if (!Array.isArray(rawNodes) || rawNodes.length === 0) {
     return;
@@ -314,8 +379,12 @@ function extractRichTextJumpLinks(rawNodes: Object | undefined, out: CommentJump
     if (node === null) {
       continue;
     }
+    const nodeType: string = asStr(node['type']).trim().toUpperCase();
+    if (nodeType === 'RICH_TEXT_NODE_TYPE_GOODS' || asObj(node['goods']) !== null) {
+      continue;
+    }
     const rawJump: string = normalizeDynJumpUrl(asStr(node['jump_url']));
-    if (rawJump === '') {
+    if (rawJump === '' || isCommercialUrl(rawJump)) {
       continue;
     }
     const parsed: ParsedBiliLink | null = parseBiliLink(rawJump);
@@ -658,7 +727,7 @@ function parseDynamicItem(raw: Record<string, Object>, depth: number = 0): Dynam
     }
   }
 
-  let isGoods: boolean = false;
+  let isGoods: boolean = detectRawDynamicIsGoods(dyn, text);
   let isChargeOnly: boolean = false;
   let isAigc: boolean = basic !== null && (basic['aigc'] === true || asNum(basic['aigc']) === 1);
   const disputeObj: Record<string, Object> | null = asObj(modules['module_dispute']);
@@ -1583,6 +1652,108 @@ export class BiliDynamicApi {
     };
   }
 
+  private static async fetchUpOpusSinglePage(
+    hostMid: number,
+    offset: string,
+    fallbackAuthorName: string,
+    fallbackAuthorFace: string
+  ): Promise<FilteredDynamicPageStep> {
+    const opParams: Record<string, string> = {
+      'host_mid': String(hostMid),
+      'page': '1'
+    };
+    if (offset !== '') {
+      opParams['offset'] = offset;
+    }
+    const opRes: HttpJsonResult = await BiliHttp.getJson(
+      BILI_API_BASE + '/x/polymer/web-dynamic/v1/opus/feed/space',
+      opParams,
+      { 'referer': 'https://space.bilibili.com/' + String(hostMid) + '/dynamic' }
+    );
+    if (!opRes.ok || opRes.raw === null) {
+      return {
+        items: [],
+        rawCount: 0,
+        offset: '',
+        hasMore: false,
+        error: opRes.message !== '' ? opRes.message : '加载 UP 动态失败',
+        noData: false
+      };
+    }
+    const opData: Record<string, Object> | null = asObj(opRes.raw['data']);
+    if (opData === null) {
+      return { items: [], rawCount: 0, offset: '', hasMore: false, error: '', noData: true };
+    }
+    const opItems = opData['items'];
+    const opOut: DynamicFeedItem[] = [];
+    if (Array.isArray(opItems)) {
+      for (let i = 0; i < opItems.length; i++) {
+        const obj: Record<string, Object> | null = asObj(opItems[i] as Object);
+        if (obj === null) {
+          continue;
+        }
+        const oid: string = asStr(obj['opus_id']);
+        if (oid === '') {
+          continue;
+        }
+        const imgs: string[] = [];
+        const cov: Record<string, Object> | null = asObj(obj['cover']);
+        if (cov !== null) {
+          const cu: string = Format.imgUrl(asStr(cov['url']), 720);
+          if (cu !== '') {
+            imgs.push(cu);
+          }
+        }
+        const statObj: Record<string, Object> | null = asObj(obj['stat']);
+        const authObj: Record<string, Object> | null = asObj(obj['author']);
+        const opContent: string = asStr(obj['content']);
+        const opQa: DynamicQaJumpInfo | undefined = extractUpowerQaFromText(opContent, hostMid);
+        const opHasCommercialUrl: boolean = hasCommercialUrlInText(opContent);
+        opOut.push({
+          id: oid,
+          type: 'DYNAMIC_TYPE_OPUS',
+          authorMid: hostMid,
+          authorName: authObj !== null && asStr(authObj['name']) !== '' ? asStr(authObj['name']) : fallbackAuthorName,
+          authorFace: authObj !== null && asStr(authObj['face']) !== ''
+            ? Format.imgUrl(asStr(authObj['face']), 120)
+            : fallbackAuthorFace,
+          pubTime: asStr(obj['pub_time']),
+          pubAction: '发布了动态',
+          text: opContent,
+          images: imgs,
+          videoBvid: '',
+          videoAid: 0,
+          videoTitle: '',
+          videoCover: '',
+          videoDurationText: '',
+          videoPlayText: '',
+          likeCount: statObj !== null ? asNum(statObj['like']) : 0,
+          commentCount: 0,
+          forwardCount: 0,
+          isLiked: false,
+          commentOid: '',
+          commentType: 11,
+          origAuthorName: '',
+          origText: '',
+          origVideoBvid: '',
+          origVideoTitle: '',
+          origVideoCover: '',
+          isGoods: opHasCommercialUrl ? true : undefined,
+          isChargeOnly: opQa !== undefined ? true : undefined,
+          upowerQa: opQa
+        });
+      }
+    }
+    return {
+      items: HomeFilterEngine.filterDynamics(opOut, true),
+      rawCount: opOut.length,
+      offset: asStr(opData['offset']),
+      hasMore: opData['has_more'] === true,
+      error: '',
+      noData: opOut.length === 0
+    };
+  }
+
   /** 拉取指定 UP 主空间的动态列表（登录优先全量空间流，412/游客无缝降级至 opus 空间动态） */
   static async fetchUpDynamics(
     hostMid: number,
@@ -1613,89 +1784,28 @@ export class BiliDynamicApi {
       };
     }
 
-    // 游客或 Web 空间流受 412 风控时，回退 B 站无风控 opus 空间动态接口（点击任意卡片由 detail 补全完整正文/图片/评论）
-    const opParams: Record<string, string> = {
-      'host_mid': String(hostMid),
-      'page': '1'
-    };
-    if (offset !== '') {
-      opParams['offset'] = offset;
-    }
-    const opRes: HttpJsonResult = await BiliHttp.getJson(
-      BILI_API_BASE + '/x/polymer/web-dynamic/v1/opus/feed/space',
-      opParams,
-      { 'referer': 'https://space.bilibili.com/' + String(hostMid) + '/dynamic' }
-    );
-    if (!opRes.ok || opRes.raw === null) {
-      return { items: [], offset: '', hasMore: false, error: opRes.message !== '' ? opRes.message : '加载 UP 动态失败' };
-    }
-    const opData: Record<string, Object> | null = asObj(opRes.raw['data']);
-    if (opData === null) {
-      return { items: [], offset: '', hasMore: false, error: '' };
-    }
-    const opItems = opData['items'];
-    const opOut: DynamicFeedItem[] = [];
-    if (Array.isArray(opItems)) {
-      for (let i = 0; i < opItems.length; i++) {
-        const obj: Record<string, Object> | null = asObj(opItems[i] as Object);
-        if (obj === null) {
-          continue;
-        }
-        const oid: string = asStr(obj['opus_id']);
-        if (oid === '') {
-          continue;
-        }
-        const imgs: string[] = [];
-        const cov: Record<string, Object> | null = asObj(obj['cover']);
-        if (cov !== null) {
-          const cu: string = Format.imgUrl(asStr(cov['url']), 720);
-          if (cu !== '') {
-            imgs.push(cu);
-          }
-        }
-        const statObj: Record<string, Object> | null = asObj(obj['stat']);
-        const authObj: Record<string, Object> | null = asObj(obj['author']);
-        const opContent: string = asStr(obj['content']);
-        const opQa: DynamicQaJumpInfo | undefined = extractUpowerQaFromText(opContent, hostMid);
-        opOut.push({
-          id: oid,
-          type: 'DYNAMIC_TYPE_OPUS',
-          authorMid: hostMid,
-          authorName: authObj !== null && asStr(authObj['name']) !== '' ? asStr(authObj['name']) : fallbackAuthorName,
-          authorFace: authObj !== null && asStr(authObj['face']) !== ''
-            ? Format.imgUrl(asStr(authObj['face']), 120)
-            : fallbackAuthorFace,
-          pubTime: asStr(obj['pub_time']),
-          pubAction: '发布了动态',
-          text: opContent,
-          images: imgs,
-          videoBvid: '',
-          videoAid: 0,
-          videoTitle: '',
-          videoCover: '',
-          videoDurationText: '',
-          videoPlayText: '',
-          likeCount: statObj !== null ? asNum(statObj['like']) : 0,
-          commentCount: 0,
-          forwardCount: 0,
-          isLiked: false,
-          commentOid: '',
-          commentType: 11,
-          origAuthorName: '',
-          origText: '',
-          origVideoBvid: '',
-          origVideoTitle: '',
-          origVideoCover: '',
-          isChargeOnly: opQa !== undefined ? true : undefined,
-          upowerQa: opQa
-        });
+    // 游客或 Web 空间流受 412 风控时，回退 B 站无风控 opus 空间动态接口，同样接入统一动态过滤与整页滤空补拉
+    const opCollected: CollectedDynamicPagesResult = await collectFilteredDynamicPages(
+      offset,
+      1,
+      3,
+      async (reqOffset: string, _reqPage: number): Promise<FilteredDynamicPageStep> => {
+        return await BiliDynamicApi.fetchUpOpusSinglePage(
+          hostMid,
+          reqOffset,
+          fallbackAuthorName,
+          fallbackAuthorFace
+        );
       }
-    }
+    );
     return {
-      items: opOut,
-      offset: asStr(opData['offset']),
-      hasMore: opData['has_more'] === true,
-      error: ''
+      items: opCollected.items,
+      offset: opCollected.offset,
+      hasMore: opCollected.hasMore,
+      pageNum: opCollected.pageNum,
+      rawCount: opCollected.rawCount,
+      filteredAll: opCollected.filteredAll,
+      error: opCollected.error
     };
   }
 

@@ -46,6 +46,7 @@ export interface PlayerRouteParam {
   routeToken?: number;
   forcePlayerPage?: boolean;
   fromInAppPip?: boolean;
+  forceVideoMode?: boolean;
   tname?: string;
   tid?: number;
   trackId?: string;

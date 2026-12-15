@@ -9,6 +9,7 @@ import {
   subReplySortStatusLabel,
   toggleSubReplyTimeSort
 } from '../core/comment/CommentThreadHelpers';
+import { resolveSubReplyRootSpacing } from '../core/comment/CommentSpacingPolicy';
 import { PrefsStore } from '../core/storage/PrefsStore';
 
 /**
@@ -31,6 +32,11 @@ export struct SubReplySortBar {
   @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink(StorageKeys.SUB_REPLY_TIME_ASC) subReplyTimeAsc: boolean = PrefsStore.settings().subReplyTimeAsc;
+  @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
+
+  private resolvedPadH(): number {
+    return resolveSubReplyRootSpacing(this.commentCardSpacing, this.horizontalPad).padH;
+  }
 
   private isTimeMode(): boolean {
     return this.sortMode === SUB_REPLY_SORT_TIME_ASC || this.sortMode === SUB_REPLY_SORT_TIME_DESC;
@@ -178,7 +184,7 @@ export struct SubReplySortBar {
     }
     .id(this.idPrefix + '_sub_sort_bar')
     .width('100%')
-    .padding({ left: this.horizontalPad, right: this.horizontalPad, top: 7, bottom: 7 })
+    .padding({ left: this.resolvedPadH(), right: this.resolvedPadH(), top: 7, bottom: 7 })
     .alignItems(VerticalAlign.Center)
     .border({ width: { bottom: 0.5 }, color: this.bottomDividerColor() })
   }

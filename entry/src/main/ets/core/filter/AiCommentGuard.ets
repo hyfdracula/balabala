@@ -185,6 +185,7 @@ export class AiCommentGuard {
   /** 生成会直接从列表中移除评论的规则签名（变更时需从接口重载而非仅对已裁列表重算） */
   static dropFilterSignature(cfg: AppSettings): string {
     return (cfg.blockGoodsComment ? '1' : '0') + '|' +
+      (cfg.blockSoftAdComment ? '1' : '0') + '|' +
       (cfg.blockAtOnlyComment ? '1' : '0') + '|' +
       String(cfg.replyMinLevel) + '|' +
       cfg.replyBlockedKeywords.join('\u0002') + '|' +

@@ -90,7 +90,8 @@ import {
   isDockStyleTweaksDefault,
   migrateLegacyDockToV2,
   normalizeDockLayoutV2,
-  normalizeDockWidth
+  normalizeDockWidth,
+  shouldInsertDockSplitPreviewSpacer
 } from '../entry/src/main/ets/common/DockConfig.ets';
 import {
   computeAnchorIndexWithDivider,
@@ -180,6 +181,22 @@ import {
   toggleIdInList,
   toggleSubReplyTimeSort
 } from '../entry/src/main/ets/core/comment/CommentThreadHelpers.ets';
+import {
+  COMMENT_SPACING_COMPACT,
+  COMMENT_SPACING_DEFAULT,
+  COMMENT_SPACING_OPTIONS,
+  COMMENT_SPACING_RELAXED,
+  COMMENT_SPACING_STANDARD,
+  COMMENT_SPACING_TIGHT,
+  commentCardSpacingFullLabel,
+  commentCardSpacingLabel,
+  normalizeCommentCardSpacing,
+  resolveCardCommentSpacing,
+  resolveFlatCommentSpacing,
+  resolvePlayerCommentSpacing,
+  resolveSubReplyPreviewSpacing,
+  resolveSubReplyRootSpacing
+} from '../entry/src/main/ets/core/comment/CommentSpacingPolicy.ets';
 import { CommentThreadController } from '../entry/src/main/ets/core/comment/CommentThreadController.ets';
 import {
   computeLiveAnchorSubtitle,
@@ -276,7 +293,19 @@ import {
 import { isDolbyVisionCodec, isDolbyVisionQuality, isDolbyVisionTrack, isHdrCodec, isHdrQuality, isHdrTrack, BiliVideoApi, BiliCommentApi, canViewSubDialog, resolveCommentDialogId } from '../entry/src/main/ets/core/api/BiliVideoApi.ets';
 import { asNum, asObj, asStr, parseDashTrack, signBiliAppParams } from '../entry/src/main/ets/core/api/BiliApiJson.ets';
 import { BiliUserApi, BiliDynamicApi, BiliMessageApi, BiliFavoriteApi, BiliUpSpaceApi } from '../entry/src/main/ets/core/api/BiliUserApi.ets';
-import { collectFilteredDynamicPages } from '../entry/src/main/ets/core/api/BiliDynamicApi.ets';
+import {
+  collectFilteredDynamicPages,
+  detectRawDynamicIsGoods,
+  hasRichTextGoodsNode
+} from '../entry/src/main/ets/core/api/BiliDynamicApi.ets';
+import {
+  extractCommentJumpMeta,
+  hasCommercialUrlInText,
+  isBiliSiteUrlOrId,
+  isCommercialShortPath,
+  isCommercialUrl
+} from '../entry/src/main/ets/common/CommentLinkHelper.ets';
+import { AiCommentGuard } from '../entry/src/main/ets/core/filter/AiCommentGuard.ets';
 import {
   cloneDynamicItemWithStat,
   DYN_STAT_MAX_ENTRIES,
@@ -336,6 +365,7 @@ import {
   computeDynamicFilterSignature,
   HomeFilterEngine,
   isLiveNotificationDynamic,
+  isSoftAdText,
   matchAnyPattern,
   matchFilterPattern
 } from '../entry/src/main/ets/core/filter/HomeFilterEngine.ets';
@@ -475,6 +505,21 @@ import {
   playerShouldShowSplitResizeHandle,
   playerTabIndexOf
 } from '../entry/src/main/ets/feature/player/PlayerWatchRules.ets';
+import {
+  PLAYER_AUDIO_QUICK_TARGET_IN_PLAYER,
+  PLAYER_AUDIO_QUICK_TARGET_MUSIC_PAGE,
+  normalizePlayerAudioQuickTarget,
+  playerAudioHandoffOpenMusicDelayMs,
+  playerAudioQuickTargetLabel,
+  playerAudioQuickTargetShortLabel,
+  playerBuildAudioHandoffQueue,
+  playerCanHandoffToMusicPage,
+  playerResolveInitialAudioOnlyMode,
+  playerResolveQuickAudioAction,
+  playerShouldAllowAutoFullscreenWithAudioOnly,
+  playerShouldAllowAutoStoryWithAudioOnly,
+  playerShouldShowQuickAudioBtn
+} from '../entry/src/main/ets/feature/player/PlayerAudioModeRules.ets';
 import {
   STORY_SPEED_HYSTERESIS_VP,
   STORY_SPEED_STEP_VP,
@@ -9830,7 +9875,7 @@ describe('Suite 60: Dynamic Feed Card Stat Reactivity, Cross-Page Sync & Anti-Fr
     assert.equal(cardSrc.includes('@Reusable'), false);
 
     assert.equal(reserveSrc.includes('infoColumn()'), true);
-    assert.equal(reserveSrc.includes('actionButton(fullWidth: boolean)'), true);
+    assert.equal(reserveSrc.includes('actionButton()'), true);
     assert.equal(reserveSrc.includes('infoColumn(r: DynamicReserveInfo)'), false);
     assert.equal(reserveSrc.includes('actionButton(r: DynamicReserveInfo'), false);
 
@@ -11194,5 +11239,861 @@ describe('Suite 67: Story & Player Not-Interested Feedback, Auto-Next, Home Sync
     assert.equal(previewSrc.includes("!== '竖屏'"), true);
     assert.equal(mineNavSrc.includes('trackId: item.trackId'), true);
     assert.equal(regSrc.includes('sr_player_not_interested_auto_next'), true);
+  });
+});
+
+// ============================================================================
+// Suite 68: Audio-Only Mode, One-Tap Music Handoff, #381/#421 Reconciliation & 4-Card Parity (#384)
+// ============================================================================
+describe('Suite 68: Audio-Only Mode, One-Tap Music Handoff, #381/#421 Reconciliation & 4-Card Parity (#384)', () => {
+  it('normalizes target modes, preserves default-off quick button, and hides on live rooms', () => {
+    assert.equal(normalizePlayerAudioQuickTarget('in_player'), PLAYER_AUDIO_QUICK_TARGET_IN_PLAYER);
+    assert.equal(normalizePlayerAudioQuickTarget('music_page'), PLAYER_AUDIO_QUICK_TARGET_MUSIC_PAGE);
+    assert.equal(normalizePlayerAudioQuickTarget('unexpected'), PLAYER_AUDIO_QUICK_TARGET_IN_PLAYER);
+    assert.equal(playerAudioQuickTargetShortLabel('in_player'), '本页听视频');
+    assert.equal(playerAudioQuickTargetShortLabel('music_page'), '转听音乐页');
+    assert.ok(playerAudioQuickTargetLabel('in_player').includes('默认'));
+    assert.ok(playerAudioQuickTargetLabel('music_page').includes('听音乐'));
+
+    assert.equal(playerShouldShowQuickAudioBtn(false, false), false);
+    assert.equal(playerShouldShowQuickAudioBtn(false, true), true);
+    assert.equal(playerShouldShowQuickAudioBtn(true, true), false, 'live rooms must never show VOD quick audio button');
+  });
+
+  it('arbitrates tap vs long-press quick audio actions with audio-only return and fallback safety', () => {
+    assert.equal(playerResolveQuickAudioAction('tap', false, false, 'in_player', true), 'toggle_in_player');
+    assert.equal(playerResolveQuickAudioAction('long_press', false, false, 'in_player', true), 'open_music_page');
+
+    assert.equal(playerResolveQuickAudioAction('tap', false, false, 'music_page', true), 'open_music_page');
+    assert.equal(playerResolveQuickAudioAction('long_press', false, false, 'music_page', true), 'toggle_in_player');
+
+    assert.equal(playerResolveQuickAudioAction('tap', false, true, 'music_page', true), 'toggle_in_player');
+    assert.equal(playerResolveQuickAudioAction('long_press', false, true, 'in_player', true), 'open_music_page');
+
+    assert.equal(playerResolveQuickAudioAction('tap', false, false, 'music_page', false), 'toggle_in_player');
+    assert.equal(playerResolveQuickAudioAction('long_press', false, true, 'in_player', false), 'toggle_in_player');
+    assert.equal(playerResolveQuickAudioAction('tap', true, false, 'music_page', true), 'none');
+  });
+
+  it('resolves remembered audio-only startup state, honors forceVideoMode return, and suppresses auto fullscreen/Story', () => {
+    assert.equal(playerResolveInitialAudioOnlyMode(false, false, false, true), false);
+    assert.equal(playerResolveInitialAudioOnlyMode(false, false, true, true), true);
+    assert.equal(playerResolveInitialAudioOnlyMode(false, false, true, false), false);
+    assert.equal(playerResolveInitialAudioOnlyMode(false, true, true, true), false);
+    assert.equal(playerResolveInitialAudioOnlyMode(true, false, true, true), false);
+
+    assert.equal(playerShouldAllowAutoFullscreenWithAudioOnly(true), false);
+    assert.equal(playerShouldAllowAutoFullscreenWithAudioOnly(false), true);
+    assert.equal(playerShouldAllowAutoStoryWithAudioOnly(true), false);
+    assert.equal(playerShouldAllowAutoStoryWithAudioOnly(false), true);
+  });
+
+  it('reconciles #384 x #381 routing: forceVideoMode & remembered audio-only suppress storyAutoAllVideos hijack', () => {
+    const prevSettings = PrefsStore.settings();
+    const prevRemembered = PrefsStore.loadRememberedAudioOnlyMode();
+    const pushed: Array<{ name: string; param: any }> = [];
+    const mockStack: any = {
+      pushPathByName: (name: string, param: any) => { pushed.push({ name, param }); },
+      pushPath: (info: any) => { pushed.push({ name: info.name, param: info.param }); }
+    };
+    const baseParam: any = {
+      bvid: 'BV1xx411c7mD', aid: 100, cid: 202, title: '测试视频', cover: 'https://c/1.jpg',
+      ownerName: 'UP', ownerMid: 7, ownerFace: 'https://f/1.jpg', duration: 180
+    };
+    try {
+      const cfg = defaultAppSettings();
+      cfg.storyAutoAllVideos = true;
+      cfg.rememberAudioOnlyMode = false;
+      PrefsStore.saveSettings(cfg);
+      PrefsStore.saveRememberedAudioOnlyMode(false);
+
+      // 1. Baseline #381: storyAutoAllVideos=true routes normal video to Story
+      pushed.length = 0;
+      pushFreshPlayerRoute(mockStack, baseParam, false);
+      assert.equal(pushed[0].name, 'story');
+
+      // 2. Returning via "看视频" (forceVideoMode=true) must go to PlayerPage, never Story
+      pushed.length = 0;
+      pushFreshPlayerRoute(mockStack, { ...baseParam, forceVideoMode: true }, false);
+      assert.equal(pushed[0].name, 'player');
+
+      // 3. Remembered audio-only active suppresses storyAutoAllVideos so PlayerPage opens in audio-only
+      cfg.rememberAudioOnlyMode = true;
+      PrefsStore.saveSettings(cfg);
+      PrefsStore.saveRememberedAudioOnlyMode(true);
+      pushed.length = 0;
+      pushFreshPlayerRoute(mockStack, baseParam, false);
+      assert.equal(pushed[0].name, 'player');
+
+      // 4. Remembered audio-only enabled but last state was video -> Story redirect still works
+      PrefsStore.saveRememberedAudioOnlyMode(false);
+      pushed.length = 0;
+      pushFreshPlayerRoute(mockStack, baseParam, false);
+      assert.equal(pushed[0].name, 'story');
+    } finally {
+      PrefsStore.saveSettings(prevSettings);
+      PrefsStore.saveRememberedAudioOnlyMode(prevRemembered);
+    }
+  });
+
+  it('builds continuous audio handoff queues across playlist, multi-P, collection, bangumi, and single video', () => {
+    const baseCard = {
+      id: 'c1', bvid: 'BV1xx411c7mD', aid: 100, cid: 202, title: '主视频', cover: 'https://c/1.jpg',
+      ownerName: 'UP', ownerMid: 7, ownerFace: 'https://f/1.jpg', viewCount: 10, danmakuCount: 0,
+      likeCount: 0, duration: 180, pubdate: 0, tname: '音乐', badgeText: '', isLive: false, roomId: 0, progressSec: 0
+    };
+
+    const pl = [
+      { ...baseCard, id: 'p0', bvid: 'BV1aa1111111', cid: 101, title: '曲目1' },
+      { ...baseCard, id: 'p1', bvid: 'BV1xx411c7mD', cid: 202, title: '曲目2' }
+    ];
+    const qPl = playerBuildAudioHandoffQueue(baseCard, 202, pl, 1, [], [], false, '');
+    assert.equal(qPl.cards.length, 2);
+    assert.equal(qPl.index, 1);
+
+    const parts = [
+      { cid: 201, page: 1, part: '序章', duration: 90 },
+      { cid: 202, page: 2, part: '主歌', duration: 180 },
+      { cid: 203, page: 3, part: '', duration: 120 }
+    ];
+    const qMultiP = playerBuildAudioHandoffQueue(baseCard, 202, [], -1, parts, [], false, '');
+    assert.equal(qMultiP.cards.length, 3);
+    assert.equal(qMultiP.index, 1);
+    assert.equal(qMultiP.cards[1].cid, 202);
+    assert.equal(qMultiP.cards[2].title, '主视频 P3');
+
+    const eps = [
+      { bvid: 'BV1aa1111111', aid: 1, cid: 11, title: '第一集', cover: '', duration: 60 },
+      { bvid: 'BV1xx411c7mD', aid: 100, cid: 202, title: '第二集', cover: '', duration: 180 }
+    ];
+    const qCol = playerBuildAudioHandoffQueue(baseCard, 202, [], -1, [], eps, false, '深夜播客');
+    assert.equal(qCol.cards.length, 2);
+    assert.equal(qCol.index, 1);
+    assert.equal(qCol.cards[0].tname, '深夜播客');
+
+    const qBgm = playerBuildAudioHandoffQueue(baseCard, 202, [], -1, [], eps, true, '番剧');
+    assert.equal(qBgm.cards.length, 1);
+    assert.equal(qBgm.index, 0);
+
+    assert.equal(playerCanHandoffToMusicPage(true, 'BV1xx411c7mD', true), false);
+    assert.equal(playerCanHandoffToMusicPage(false, '', false), false);
+    assert.equal(playerCanHandoffToMusicPage(false, '', true), true);
+    assert.equal(playerCanHandoffToMusicPage(false, 'BV1xx411c7mD', false), true);
+    assert.equal(playerAudioHandoffOpenMusicDelayMs(false), 0);
+    assert.ok(playerAudioHandoffOpenMusicDelayMs(true) >= 120);
+  });
+
+  it('accounts for optional quick audio button when checking portrait top bar overflow', () => {
+    const withoutAudio: boolean = playerShouldOverflowPortraitTopSubtitle(330, true, false, false, false, false);
+    const withAudio: boolean = playerShouldOverflowPortraitTopSubtitle(330, true, false, false, false, true);
+    assert.equal(withoutAudio, false);
+    assert.equal(withAudio, true);
+  });
+
+  it('locks down PrefsStore, PrefsDomains, SettingsRegistry, SettingsPlayerPages, PlayerPage, StoryPage/#421 & all 4 brother card contracts', () => {
+    assert.equal(classifyPrefsFieldDomain('playerQuickAudioBtn'), 'playback');
+    assert.equal(classifyPrefsFieldDomain('playerAudioQuickTarget'), 'playback');
+    assert.equal(classifyPrefsFieldDomain('rememberAudioOnlyMode'), 'playback');
+
+    const audioRegItem = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_player_audio_mode');
+    assert.ok(audioRegItem !== undefined, 'sr_player_audio_mode must exist in SettingsRegistry');
+    assert.equal(audioRegItem!.route, 'settings_player');
+    assert.equal(audioRegItem!.anchorId, 'behavior');
+    assert.ok(matchSettingsSearchRank(audioRegItem!, '听音乐', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(audioRegItem!, '记住听视频', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(audioRegItem!, '仅音频', false, false) > 0);
+
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    assert.equal(prefsSrc.includes('playerQuickAudioBtn: false,'), true);
+    assert.equal(prefsSrc.includes('playerAudioQuickTarget: PLAYER_AUDIO_QUICK_TARGET_IN_PLAYER,'), true);
+    assert.equal(prefsSrc.includes('rememberAudioOnlyMode: false,'), true);
+    assert.equal(prefsSrc.includes('StorageKeys.PLAYER_QUICK_AUDIO_BTN'), true);
+    assert.equal(prefsSrc.includes('StorageKeys.PLAYER_AUDIO_QUICK_TARGET'), true);
+    assert.equal(prefsSrc.includes('StorageKeys.REMEMBER_AUDIO_ONLY_MODE'), true);
+    assert.equal(prefsSrc.includes('static loadRememberedAudioOnlyMode(): boolean'), true);
+    assert.equal(prefsSrc.includes('static saveRememberedAudioOnlyMode(enabled: boolean): void'), true);
+
+    const settingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+    assert.equal(settingsSrc.includes(".id('settings_player_quick_audio_btn')"), true);
+    assert.equal(settingsSrc.includes(".id('settings_player_audio_quick_target')"), true);
+    assert.equal(settingsSrc.includes(".id('settings_player_remember_audio_only')"), true);
+    assert.equal(settingsSrc.includes("this.sheetKind === 'audioQuickTarget'"), true);
+
+    const moreSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'), 'utf8');
+    assert.equal(moreSrc.includes("label: '转听音乐'"), true);
+    assert.equal(moreSrc.includes(".id('player_more_music_tile')"), true);
+    assert.equal(moreSrc.includes(".id(this.isLive ? 'live_more_audio_only_tile' : 'player_more_audio_only_tile')"), true);
+
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    assert.equal(playerSrc.includes(".id('player_top_audio_btn')"), true);
+    assert.equal(playerSrc.includes(".id('player_audio_stage_open_music')"), true);
+    assert.equal(playerSrc.includes('handoffToBackgroundListen(openPlayerPage: boolean = false)'), true);
+    assert.equal(playerSrc.includes('this.avCtrl.teardownStandbyPiP()'), true);
+    assert.equal(playerSrc.includes('this.avCtrl.silenceAndPauseNow(true)'), true);
+    assert.equal(playerSrc.includes('loadDirectUrl(directMp4, resumeMs, allowAutoPlay, false, this.audioOnlyMode)'), true);
+
+    const audioMgrSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AudioPlayerManager.ets'), 'utf8');
+    assert.equal(audioMgrSrc.includes('forceVideoMode: true'), true);
+    assert.equal(audioMgrSrc.includes('openVideoCardInMusicPlayer('), true);
+
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    assert.equal(storySrc.includes(".id('story_top_audio_btn')"), true);
+    assert.equal(storySrc.includes(".id('story_sheet_listen_music_btn')"), true);
+    assert.equal(storySrc.includes('handoffCurrentToMusicPlayer()'), true);
+    const handoffIdx = storySrc.indexOf('private handoffCurrentToMusicPlayer()');
+    const handoffEnd = storySrc.indexOf('private isCurrentStoryDisliked()', handoffIdx);
+    assert.ok(handoffIdx > 0 && handoffEnd > handoffIdx);
+    const handoffBlock = storySrc.slice(handoffIdx, handoffEnd);
+    assert.equal(handoffBlock.includes('this.moreSheetOpen = false;'), true, '#384 x #421: must close moreSheetOpen on handoff');
+    assert.equal(handoffBlock.includes('this.clearStallWatchdog();'), true, '#384 x #421: must clear stall watchdog on handoff');
+    assert.equal(handoffBlock.includes('this.pendingAdvanceAfterDislikeIdx = -1;'), true, '#384 x #421: must reset dislike pending advance on handoff');
+    assert.equal(storySrc.includes('onOpenMusicPlayer: () => { this.moreSheetOpen = false; this.handoffCurrentToMusicPlayer(); }'), true);
+
+    const storyMoreSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryMoreSheet.ets'), 'utf8');
+    assert.equal(storyMoreSrc.includes("id('story_more_listen_music_btn')"), true);
+    assert.equal(storyMoreSrc.includes('onOpenMusicPlayer: () => void'), true);
+
+    const homeCanvasSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/HomeFeedCanvas.ets'), 'utf8');
+    assert.equal(homeCanvasSrc.includes('playerResolveInitialAudioOnlyMode('), true, '#384 x #381: HomeFeedCanvas must honor remembered audio-only mode');
+
+    // All 4 brother video card surfaces (3 popup menus + detail preview modal) must expose "用听音乐播放"
+    for (const rel of [
+      'entry/src/main/ets/feature/home/VideoCoverMoreButton.ets',
+      'entry/src/main/ets/feature/home/VideoCardView.ets',
+      'entry/src/main/ets/feature/home/MorphVideoCard.ets',
+      'entry/src/main/ets/feature/home/VideoDetailPreviewHost.ets'
+    ]) {
+      const cardSrc = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(cardSrc.includes("'用听音乐播放'"), true, `${rel} must expose 用听音乐播放`);
+      assert.equal(cardSrc.includes('openVideoCardInMusicPlayer('), true, `${rel} must delegate to AudioPlayerManager.openVideoCardInMusicPlayer`);
+    }
+  });
+});
+
+// ============================================================================
+// Suite 69: Commercial Shortlink/Goods Detection, Soft-Ad Kouling Rules & Opus Fallback (#385)
+// ============================================================================
+describe('Suite 69: Commercial Shortlink/Goods Detection, Soft-Ad Kouling Rules & Opus Fallback (#385)', () => {
+  it('detects official cm-yaoyue / cm-cmt / mall shortlinks, goods_cm_control, prefetched cache & excludes gaoneng from site links', () => {
+    assert.equal(isCommercialShortPath('/cm-yaoyue-0-3kINE'), true);
+    assert.equal(isCommercialShortPath('/cm-cmt-1-1SyUNIjE8zw'), true);
+    assert.equal(isCommercialShortPath('/mall-bFd5-6zRCm'), true);
+    assert.equal(isCommercialShortPath('/goods-abc'), true);
+    assert.equal(isCommercialShortPath('/shop-xyz'), true);
+    assert.equal(isCommercialShortPath('/abc1234'), false);
+
+    assert.equal(isCommercialUrl('https://b23.tv/cm-yaoyue-0-3kINE'), true);
+    assert.equal(isCommercialUrl('https://b23.tv/cm-cmt-1-1SyUNIjE8zw'), true);
+    assert.equal(isCommercialUrl('https://gaoneng.bilibili.com/tetris/page/?pageId=123'), true);
+    assert.equal(isCommercialUrl('https://cm.bilibili.com/ad/123'), true);
+    assert.equal(isCommercialUrl('https://equity.tmall.com/tm?agentId=c8f6'), true);
+    assert.equal(isCommercialUrl('https://uland.taobao.com/ccoupon/edetail?e=abc'), true);
+    assert.equal(isCommercialUrl('https://union-click.jd.com/jdc?p=abc'), true);
+    assert.equal(isCommercialUrl('tbopen://m.taobao.com/tbopen/index.html'), true);
+    assert.equal(isCommercialUrl('openapp.jdmobile://virtual?params=123'), true);
+    assert.equal(isCommercialUrl('https://www.bilibili.com/video/BV14hCPzSEm1'), false);
+    assert.equal(isCommercialUrl('https://b23.tv/BV14hCPzSEm1'), false);
+    assert.equal(isCommercialUrl('https://notjd.com/item/1'), false);
+
+    assert.equal(isBiliSiteUrlOrId('https://gaoneng.bilibili.com/tetris/page/?pageId=123'), false);
+    assert.equal(isBiliSiteUrlOrId('https://cm.bilibili.com/landing'), false);
+    assert.equal(isBiliSiteUrlOrId('https://b23.tv/cm-yaoyue-0-3kINE'), false);
+    assert.equal(isBiliSiteUrlOrId('https://www.bilibili.com/video/BV14hCPzSEm1'), true);
+    assert.equal(isBiliSiteUrlOrId('https://b23.tv/abc1234'), true);
+
+    assert.equal(hasCommercialUrlInText('推荐看 https://b23.tv/cm-cmt-1-1SyUNIjE8zw'), true);
+    assert.equal(hasCommercialUrlInText('跳转 https://gaoneng.bilibili.com/tetris/page/?pageId=1'), true);
+    assert.equal(hasCommercialUrlInText('普通视频 https://b23.tv/abc1234'), false);
+
+    const yaoyueRes = extractCommentJumpMeta({
+      message: 'https://b23.tv/cm-yaoyue-0-3kINE 零食优惠券',
+      jump_url: {
+        'https://b23.tv/cm-yaoyue-0-3kINE': {
+          title: '粉丝专属零食优惠券',
+          prefix_icon: 'https://i0.hdslb.com/bfs/activity-plat/static/FpFTK6bncr.png',
+          app_url_schema: '',
+          pc_url: 'https://equity.tmall.com/tm?agentId=c8f6',
+          icon_position: 0,
+          extra: {
+            goods_prefetched_cache: '{"is_ad_loc":true}',
+            goods_cm_control: 1,
+            is_word_search: false
+          }
+        }
+      }
+    });
+    assert.equal(yaoyueRes.isGoods, true);
+    assert.equal(yaoyueRes.jumpLinks.length, 0);
+
+    const cmtAdRes = extractCommentJumpMeta({
+      message: 'https://b23.tv/cm-cmt-1-1SyUNIjE8zw 鱼油优惠券',
+      jump_url: {
+        'https://b23.tv/cm-cmt-1-1SyUNIjE8zw': {
+          title: '粉丝专属鱼油优惠券',
+          prefix_icon: 'https://i0.hdslb.com/bfs/activity-plat/static/FpFTK6bncr.png',
+          app_url_schema: '',
+          pc_url: 'https://gaoneng.bilibili.com/tetris/page/?pageId=1230920445718982656',
+          icon_position: 0,
+          extra: {
+            goods_prefetched_cache: '{"ad_loc":true}',
+            goods_cm_control: 1,
+            is_word_search: false
+          }
+        }
+      }
+    });
+    assert.equal(cmtAdRes.isGoods, true);
+    assert.equal(cmtAdRes.jumpLinks.length, 0);
+
+    const metaOnlyRes = extractCommentJumpMeta({
+      message: '点这里看详情',
+      jump_url: {
+        '点这里': {
+          title: '好物推荐',
+          pc_url: '',
+          extra: { goods_cm_control: 1, goods_prefetched_cache: '{"ad":1}', is_word_search: false }
+        }
+      }
+    });
+    assert.equal(metaOnlyRes.isGoods, true);
+    assert.equal(metaOnlyRes.jumpLinks.length, 0);
+
+    const normalRes = extractCommentJumpMeta({
+      message: '原视频 BV14hCPzSEm1',
+      jump_url: {
+        'BV14hCPzSEm1': {
+          title: '新三国up锐评神探狄仁杰30',
+          pc_url: 'https://www.bilibili.com/video/BV14hCPzSEm1',
+          extra: { is_word_search: false }
+        }
+      }
+    });
+    assert.equal(normalRes.isGoods, false);
+    assert.equal(normalRes.jumpLinks.length, 1);
+    assert.equal(normalRes.jumpLinks[0].kind, 'video');
+  });
+
+  it('detects dynamic rich_text_nodes goods and commercial cards even when additional is absent', () => {
+    const richGoodsNodes = [
+      { type: 'RICH_TEXT_NODE_TYPE_TEXT', text: '正宗四川春见耙耙柑', jump_url: '', goods: null },
+      {
+        type: 'RICH_TEXT_NODE_TYPE_GOODS',
+        text: '【手剥】正宗四川春见耙耙...',
+        jump_url: 'https://uland.taobao.com/ccoupon/edetail?e=test',
+        goods: { type: '1', jump_url: 'https://uland.taobao.com/ccoupon/edetail?e=test' }
+      }
+    ];
+    assert.equal(hasRichTextGoodsNode(richGoodsNodes), true);
+    assert.equal(
+      detectRawDynamicIsGoods({
+        additional: null as unknown as Object,
+        desc: { rich_text_nodes: richGoodsNodes }
+      }),
+      true
+    );
+    assert.equal(
+      detectRawDynamicIsGoods({
+        additional: null as unknown as Object,
+        major: { opus: { summary: { rich_text_nodes: richGoodsNodes } } }
+      }),
+      true
+    );
+    assert.equal(
+      detectRawDynamicIsGoods({
+        additional: null as unknown as Object,
+        major: { common: { jump_url: 'https://b23.tv/cm-yaoyue-0-3kINE' } }
+      }),
+      true
+    );
+    assert.equal(
+      detectRawDynamicIsGoods({
+        additional: null as unknown as Object,
+        desc: {
+          rich_text_nodes: [
+            { type: 'RICH_TEXT_NODE_TYPE_TEXT', text: '复联5主创见面会', jump_url: '', goods: null },
+            { type: 'RICH_TEXT_NODE_TYPE_WEB', text: '视频链接', jump_url: 'https://www.bilibili.com/video/BV14hCPzSEm1', goods: null }
+          ]
+        }
+      }),
+      false
+    );
+  });
+
+  it('matches high-confidence Taobao kouling and takeout secret-code soft ads with zero false positives', () => {
+    assert.equal(isSoftAdText('109抢李宁棉服，特价200单！！\n长按copy本段话打开手淘下蛋75( CZ193 c2pI6NXMkej(://'), true);
+    assert.equal(isSoftAdText('1Copy这条信息桃宝下单！！9$VgkA6OpitHN$:// CZ6135'), true);
+    assert.equal(isSoftAdText('纯捡漏的价格！109价格有货的话就先拍！\nCopy这条信息桃宝下单！！( CZ007 GuC46PMc8Jl)/'), true);
+    assert.equal(isSoftAdText('Copy这条信息桃宝下单！！( CZ007 GuC46PMc8Jl)'), true);
+    assert.equal(isSoftAdText('复制整段打开淘宝领券 88\uFFE5 HU9046 aB12Cd34Ef5\uFFE5'), true);
+    assert.equal(isSoftAdText('美团/淘宝APP闪购嗖：233233，直接领29-20神券，亲测有效'), true);
+    assert.equal(isSoftAdText('美\u56E3和闪购25-25的券。快去美\u56E3嗖：332211'), true);
+    assert.equal(isSoftAdText('周末加码！全是30-25的大额神券！332211这个密令今天加码！'), true);
+    assert.equal(isSoftAdText('周三外卖节！全是25-25的大额神券！332211这个密令今天加码！'), true);
+    assert.equal(isSoftAdText('点这里领券 https://m.tb.cn/h.g123456'), true);
+
+    assert.equal(isSoftAdText('有幸受邀参加复联5主创见面会暨片段观影礼，见到了雷神美队和唐尼，感谢阿B'), false);
+    assert.equal(isSoftAdText('我在淘宝买了同款，看原视频(BV14hCPzSEm1)/'), false);
+    assert.equal(isSoftAdText('复制这段 token (a1b2c3d4e5f) 填进配置文件即可'), false);
+    assert.equal(isSoftAdText('美团外卖今天送了40分钟，差评'), false);
+    assert.equal(isSoftAdText('直播间口令 654321 快来一起开黑'), false);
+    assert.equal(isSoftAdText('B站拜年祭口令红包活动开启啦'), false);
+    assert.equal(isSoftAdText('淘宝搜了一下手机壳大概 100-200 左右'), false);
+    assert.equal(isSoftAdText('短文本'), false);
+  });
+
+  it('enforces soft-ad filtering across dynamics and UP-pinned comments while preserving default-off and blacklist/whitelist invariants', () => {
+    const prevSettings = PrefsStore.settings();
+    const prevBlockedMids = PrefsStore.loadBlockedMids();
+    try {
+      const base = defaultAppSettings();
+      assert.equal(base.blockSoftAdDyn, false);
+      assert.equal(base.blockSoftAdComment, false);
+      PrefsStore.saveSettings(base);
+      PrefsStore.saveBlockedMids([]);
+
+      const dynNormal = {
+        id: 'd_norm', type: 'DYNAMIC_TYPE_DRAW', authorMid: 8878219, authorName: '折棒', authorFace: '',
+        pubTime: '1小时前', pubAction: '发布了动态', text: '复联5主创见面会观影礼', images: [],
+        videoBvid: '', videoAid: 0, videoTitle: '', videoCover: '', videoDurationText: '', videoPlayText: '',
+        likeCount: 100, commentCount: 10, forwardCount: 2, isLiked: false, commentOid: '1', commentType: 11,
+        origAuthorName: '', origText: '', origVideoBvid: '', origVideoTitle: '', origVideoCover: '',
+        isGoods: false, isChargeOnly: false
+      };
+      const dynSoftAd = {
+        ...dynNormal,
+        id: 'd_soft',
+        text: '美团/淘宝APP闪购嗖：233233，直接领29-20神券，亲测有效'
+      };
+      const dynFwdSoftAd = {
+        ...dynNormal,
+        id: 'd_fwd_soft',
+        type: 'DYNAMIC_TYPE_FORWARD',
+        text: '转发分享一下',
+        origText: '1Copy这条信息桃宝下单！！9$VgkA6OpitHN$:// CZ6135'
+      };
+      const dynBlockedUp = {
+        ...dynNormal,
+        id: 'd_blocked',
+        authorMid: 999001,
+        authorName: '黑名单UP'
+      };
+
+      assert.equal(HomeFilterEngine.filterDynamics([dynNormal, dynSoftAd, dynFwdSoftAd], false).length, 3);
+
+      const dynCfg = defaultAppSettings();
+      dynCfg.blockSoftAdDyn = true;
+      dynCfg.dynBlockedKeywords = ['见面会'];
+      dynCfg.homeFilter.blockedUps = [{ mid: 999001, name: '黑名单UP' }];
+      dynCfg.homeFilter.whitelistUps = [{ mid: 8878219, name: '折棒' }];
+      PrefsStore.saveSettings(dynCfg);
+
+      const dynKept = HomeFilterEngine.filterDynamics([dynNormal, dynSoftAd, dynFwdSoftAd, dynBlockedUp], false);
+      assert.deepEqual(dynKept.map(d => d.id), ['d_norm']);
+
+      const cmtUpPinnedAd = {
+        rpid: 'c_ad_top', oid: '117735220576635', type: 1, mid: 8878219, uname: '折棒', avatar: '', level: 6,
+        content: 'Copy这条信息桃宝下单！！( CZ007 GuC46PMc8Jl)/',
+        likeCount: 50, replyCount: 2, isLiked: false, isDisliked: false, ctime: 1700000000, location: '',
+        isTop: true, isUpOwner: true, subReplies: [], isGoods: false
+      };
+      const cmtUpPinnedNormal = {
+        ...cmtUpPinnedAd,
+        rpid: 'c_norm_top',
+        content: '本期视频耗时三天剪辑，感谢大家支持！'
+      };
+      const cmtWithSubAd = {
+        ...cmtUpPinnedNormal,
+        rpid: 'c_parent',
+        mid: 12345,
+        isTop: false,
+        isUpOwner: false,
+        content: '这期讲解很清晰，已三连收藏',
+        subReplies: [{
+          ...cmtUpPinnedAd,
+          rpid: 'c_sub_ad',
+          isTop: false,
+          content: '周末加码！全是30-25的大额神券！332211这个密令今天加码！'
+        }]
+      };
+
+      PrefsStore.saveSettings(defaultAppSettings());
+      const cmtOff = HomeFilterEngine.filterComments([cmtUpPinnedAd, cmtUpPinnedNormal, cmtWithSubAd], 8878219, false);
+      assert.equal(cmtOff.length, 3);
+      assert.equal(cmtOff[2].subReplies.length, 1);
+
+      const cmtCfg = defaultAppSettings();
+      cmtCfg.blockSoftAdComment = true;
+      cmtCfg.exemptTopComment = true;
+      cmtCfg.exemptUpOwnerComment = true;
+      cmtCfg.replyBlockedKeywords = ['剪辑'];
+      PrefsStore.saveSettings(cmtCfg);
+      const cmtOn = HomeFilterEngine.filterComments([cmtUpPinnedAd, cmtUpPinnedNormal, cmtWithSubAd], 8878219, false);
+      assert.deepEqual(cmtOn.map(c => c.rpid), ['c_norm_top', 'c_parent']);
+      assert.equal(cmtOn[1].subReplies.length, 0, 'soft-ad sub-reply must also be removed recursively');
+    } finally {
+      PrefsStore.saveSettings(prevSettings);
+      PrefsStore.saveBlockedMids(prevBlockedMids);
+    }
+  });
+
+  it('routes blockSoftAdDyn/blockSoftAdComment to filter domain, updates signatures/backup/search & locks brother contracts', () => {
+    const def = defaultAppSettings();
+    const dynOn = { ...def, blockSoftAdDyn: true };
+    const cmtOn = { ...def, blockSoftAdComment: true };
+
+    assert.equal(classifyPrefsFieldDomain('blockSoftAdDyn'), 'filter');
+    assert.equal(classifyPrefsFieldDomain('blockSoftAdComment'), 'filter');
+    assert.deepEqual(computeChangedPrefsDomains(def, dynOn), {
+      appearance: false, danmaku: false, playback: false, filter: true, general: false, upRemarks: false, any: true
+    });
+    assert.deepEqual(computeChangedPrefsDomains(def, cmtOn), {
+      appearance: false, danmaku: false, playback: false, filter: true, general: false, upRemarks: false, any: true
+    });
+
+    assert.notEqual(computeDynamicFilterSignature(def), computeDynamicFilterSignature(dynOn));
+    assert.notEqual(AiCommentGuard.dropFilterSignature(def), AiCommentGuard.dropFilterSignature(cmtOn));
+
+    const bothOn = { ...def, blockSoftAdDyn: true, blockSoftAdComment: true };
+    const exported = buildFilterRulesBundleJson(bothOn, []);
+    const restored = defaultAppSettings();
+    assert.equal(applyImportedFilterRulesToSettings(exported, restored).ok, true);
+    assert.equal(restored.blockSoftAdDyn, true);
+    assert.equal(restored.blockSoftAdComment, true);
+
+    for (const q of ['淘口令', '软广', '密令', '置顶广告', '商业短链']) {
+      const hits = SETTINGS_SEARCH_INDEX.filter(
+        it => matchSettingsSearchRank(it, q, false, false) > 0
+      );
+      assert.ok(
+        hits.some(it => it.route === 'settings_dyn_comment'),
+        `Settings search query "${q}" must hit settings_dyn_comment`
+      );
+    }
+
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const dynApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliDynamicApi.ets'), 'utf8');
+    const cmtApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliCommentApi.ets'), 'utf8');
+    const dynSettingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsDynCommentPage.ets'), 'utf8');
+    const dfySettingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsDafeiyuPage.ets'), 'utf8');
+    const upSpaceSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/up/UpSpacePage.ets'), 'utf8');
+    const dynTabSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets'), 'utf8');
+
+    assert.equal(prefsSrc.includes("mergeBool('blockSoftAdDyn', def.blockSoftAdDyn)"), true);
+    assert.equal(prefsSrc.includes("mergeBool('blockSoftAdComment', def.blockSoftAdComment)"), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.BLOCK_SOFT_AD_DYN, cfg.blockSoftAdDyn)'), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.BLOCK_SOFT_AD_COMMENT, cfg.blockSoftAdComment)'), true);
+
+    const opusFallbackIdx = dynApiSrc.indexOf('private static async fetchUpOpusSinglePage');
+    const detailIdx = dynApiSrc.indexOf('static async fetchDynamicDetail');
+    assert.ok(opusFallbackIdx > 0 && detailIdx > opusFallbackIdx);
+    const opusBlock = dynApiSrc.slice(opusFallbackIdx, detailIdx);
+    assert.equal(opusBlock.includes('HomeFilterEngine.filterDynamics(opOut, true)'), true);
+    assert.equal(opusBlock.includes('collectFilteredDynamicPages('), true);
+
+    assert.equal(cmtApiSrc.includes("'goods_cm_control': u.goodsCmControl"), true);
+    assert.equal(cmtApiSrc.includes("'goods_prefetched_cache': u.goodsPrefetchedCache"), true);
+    assert.equal(cmtApiSrc.includes('!blockSoftAd || !isSoftAdText('), true);
+
+    assert.equal(dynSettingsSrc.includes("id('settings_block_soft_ad_dyn_toggle')"), true);
+    assert.equal(dynSettingsSrc.includes("id('settings_block_soft_ad_comment_toggle')"), true);
+    assert.equal(dfySettingsSrc.includes("id('settings_dafeiyu_ad_filter_link')"), true);
+
+    assert.equal(upSpaceSrc.includes("@StorageLink('filterRev') @Watch('onFilterRev')"), true);
+    assert.equal(upSpaceSrc.includes('computeDynamicFilterSignature('), true);
+    assert.equal(dynTabSrc.includes('AiCommentGuard.dropFilterSignature('), true);
+  });
+});
+
+// ============================================================================
+// Suite 70: Dock Custom Split-Preview Token Reactivity, OLED Pure-Black Sync & Sibling @Builder Audit (#386)
+// ============================================================================
+describe('Suite 70: Dock Custom Split-Preview Token Reactivity, OLED Pure-Black Sync & Sibling @Builder Audit (#386)', () => {
+  it('computes split-preview Blank placement strictly by live slotToken index across reorders and presets', () => {
+    assert.equal(shouldInsertDockSplitPreviewSpacer(['capsule', 'orb:search'], 'capsule', 'center'), false);
+    assert.equal(shouldInsertDockSplitPreviewSpacer(['capsule', 'orb:search'], 'capsule', 'right'), false);
+    assert.equal(shouldInsertDockSplitPreviewSpacer(['capsule', 'orb:search'], 'capsule', 'left'), false);
+    assert.equal(shouldInsertDockSplitPreviewSpacer(['capsule', 'spacer:1', 'orb:search'], 'capsule', 'split'), false);
+    assert.equal(shouldInsertDockSplitPreviewSpacer(['capsule'], 'capsule', 'split'), false);
+    assert.equal(shouldInsertDockSplitPreviewSpacer(['capsule', 'orb:search'], 'orb:missing', 'split'), false);
+
+    assert.equal(shouldInsertDockSplitPreviewSpacer(['capsule', 'orb:search'], 'capsule', 'split'), true);
+    assert.equal(shouldInsertDockSplitPreviewSpacer(['capsule', 'orb:search'], 'orb:search', 'split'), false);
+    assert.equal(shouldInsertDockSplitPreviewSpacer(['orb:search', 'capsule'], 'orb:search', 'split'), true);
+    assert.equal(shouldInsertDockSplitPreviewSpacer(['orb:search', 'capsule'], 'capsule', 'split'), false);
+
+    assert.equal(shouldInsertDockSplitPreviewSpacer(['capsule', 'orb:story', 'orb:search'], 'capsule', 'split'), true);
+    assert.equal(shouldInsertDockSplitPreviewSpacer(['capsule', 'orb:story', 'orb:search'], 'orb:story', 'split'), false);
+    assert.equal(shouldInsertDockSplitPreviewSpacer(['capsule', 'orb:story', 'orb:search'], 'orb:search', 'split'), false);
+
+    assert.equal(shouldInsertDockSplitPreviewSpacer(['orb:search', 'orb:story', 'capsule'], 'orb:search', 'split'), false);
+    assert.equal(shouldInsertDockSplitPreviewSpacer(['orb:search', 'orb:story', 'capsule'], 'orb:story', 'split'), true);
+    assert.equal(shouldInsertDockSplitPreviewSpacer(['orb:search', 'orb:story', 'capsule'], 'capsule', 'split'), false);
+
+    assert.equal(shouldInsertDockSplitPreviewSpacer(['orb:search', 'capsule', 'orb:story'], 'orb:search', 'split'), true);
+    assert.equal(shouldInsertDockSplitPreviewSpacer(['orb:search', 'capsule', 'orb:story'], 'capsule', 'split'), true);
+    assert.equal(shouldInsertDockSplitPreviewSpacer(['orb:search', 'capsule', 'orb:story'], 'orb:story', 'split'), false);
+  });
+
+  it('locks down pureBlackDark sync, token-based split preview, and remaining sibling pass-by-value @Builder fixes', () => {
+    const dockPageSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsDockCustomPage.ets'),
+      'utf8'
+    );
+    const widgetsSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsWidgets.ets'),
+      'utf8'
+    );
+    const reserveSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicReserveCard.ets'),
+      'utf8'
+    );
+    const dynTabSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets'),
+      'utf8'
+    );
+    const mediaSheetsSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerMediaSheets.ets'),
+      'utf8'
+    );
+
+    assert.equal(dockPageSrc.includes("@StorageLink('pureBlackDark') pureBlackDark: boolean = false;"), true);
+    assert.equal(dockPageSrc.includes('shouldInsertDockSplitPreviewSpacer('), true);
+    assert.equal(dockPageSrc.includes('ForEach(this.displayBottomSlots(), (slotToken: string) => {'), true);
+    assert.equal(dockPageSrc.includes('this.shouldInsertSplitPreviewSpacer(this.displayBottomSlots(), slotToken)'), true);
+
+    const chipStruct = widgetsSrc.slice(widgetsSrc.indexOf('export struct SettingsChipSelectorRow'));
+    assert.equal(chipStruct.includes("@StorageLink('pureBlackDark') pureBlackDark: boolean = false;"), true);
+    assert.equal(chipStruct.includes('this.pureBlackDark'), true);
+
+    assert.equal(reserveSrc.includes('infoColumn(r: DynamicReserveInfo)'), false);
+    assert.equal(reserveSrc.includes('actionButton(r: DynamicReserveInfo'), false);
+    assert.equal(reserveSrc.includes('infoColumn()'), true);
+    assert.equal(reserveSrc.includes('actionButton()'), true);
+
+    assert.equal(dynTabSrc.includes('upLiveBannerFor(upIdx: number'), false);
+    assert.equal(dynTabSrc.includes('upLiveBannerFor(previewOnly: boolean)'), true);
+    assert.equal(dynTabSrc.includes('this.liveBannerUp(previewOnly)'), true);
+
+    assert.equal(mediaSheetsSrc.includes('coinOptionCard(amount: number, subtitle: string, enabled: boolean)'), false);
+    assert.equal(mediaSheetsSrc.includes('coinOptionCard(amount: number)'), true);
+    assert.equal(mediaSheetsSrc.includes('this.isCoinAmountEnabled(amount)'), true);
+    assert.equal(mediaSheetsSrc.includes('this.coinAmountSubtitle(amount)'), true);
+  });
+});
+
+// ============================================================================
+// Suite 71: Comment Card Spacing Adjustment, Persistence & Full 10-Surface Consistency (#388)
+// ============================================================================
+describe('Suite 71: Comment Card Spacing Adjustment, Persistence & Full 10-Surface Consistency (#388)', () => {
+  it('normalizes commentCardSpacing modes, preserves standard default, and isolates domain changes to filter', () => {
+    assert.equal(COMMENT_SPACING_DEFAULT, COMMENT_SPACING_STANDARD);
+    assert.equal(COMMENT_SPACING_OPTIONS.length, 4);
+    assert.equal(normalizeCommentCardSpacing(undefined), COMMENT_SPACING_STANDARD);
+    assert.equal(normalizeCommentCardSpacing(null), COMMENT_SPACING_STANDARD);
+    assert.equal(normalizeCommentCardSpacing(''), COMMENT_SPACING_STANDARD);
+    assert.equal(normalizeCommentCardSpacing('bogus'), COMMENT_SPACING_STANDARD);
+    assert.equal(normalizeCommentCardSpacing('tight'), COMMENT_SPACING_TIGHT);
+    assert.equal(normalizeCommentCardSpacing('compact'), COMMENT_SPACING_COMPACT);
+    assert.equal(normalizeCommentCardSpacing('standard'), COMMENT_SPACING_STANDARD);
+    assert.equal(normalizeCommentCardSpacing('relaxed'), COMMENT_SPACING_RELAXED);
+
+    assert.equal(commentCardSpacingLabel('tight'), '极紧凑');
+    assert.equal(commentCardSpacingLabel('compact'), '紧凑');
+    assert.equal(commentCardSpacingLabel('standard'), '标准');
+    assert.equal(commentCardSpacingLabel('relaxed'), '宽松');
+    assert.equal(commentCardSpacingLabel(undefined), '标准');
+    assert.equal(commentCardSpacingFullLabel('standard'), '标准（默认）');
+
+    const def = defaultAppSettings();
+    assert.equal(def.commentCardSpacing, 'standard');
+    assert.equal(classifyPrefsFieldDomain('commentCardSpacing'), 'filter');
+
+    const dom = computeChangedPrefsDomains(
+      { ...def, commentCardSpacing: 'standard' },
+      { ...def, commentCardSpacing: 'compact' }
+    );
+    assert.equal(dom.filter, true);
+    assert.equal(dom.appearance, false);
+    assert.equal(dom.playback, false);
+    assert.equal(dom.danmaku, false);
+    assert.equal(dom.general, false);
+    assert.equal(dom.upRemarks, false);
+
+    const prevSaved = PrefsStore.settings();
+    try {
+      const s1 = PrefsStore.settings();
+      s1.commentCardSpacing = 'tight';
+      PrefsStore.saveSettings(s1);
+      assert.equal(PrefsStore.settings().commentCardSpacing, 'tight');
+      assert.equal(AppStorage.get('commentCardSpacing'), 'tight');
+
+      const sInvalid = PrefsStore.settings();
+      (sInvalid as unknown as Record<string, string>).commentCardSpacing = 'unknown_tier';
+      PrefsStore.saveSettings(sInvalid);
+      assert.equal(PrefsStore.settings().commentCardSpacing, 'standard');
+      assert.equal(AppStorage.get('commentCardSpacing'), 'standard');
+    } finally {
+      PrefsStore.saveSettings(prevSaved);
+    }
+  });
+
+  it('preserves exact legacy standard metrics pixel-for-pixel and scales monotonically across all 4 tiers', () => {
+    const pStdNormal = resolvePlayerCommentSpacing('standard', false, false, 14);
+    assert.deepEqual(pStdNormal, {
+      listPadH: 14,
+      listPadTop: 8,
+      listSpace: 10,
+      cardPadH: 12,
+      cardPadTop: 12,
+      cardPadBottom: 12,
+      cardRadius: 16,
+      rowGap: 10,
+      avatarSize: 34,
+      contentGap: 5,
+      actionMinHeight: 36,
+      actionPadV: 7
+    });
+
+    const pStdSplit = resolvePlayerCommentSpacing('standard', true, false, 14);
+    assert.equal(pStdSplit.listPadH, 10);
+    assert.equal(pStdSplit.cardPadH, 12);
+
+    const pStdShort = resolvePlayerCommentSpacing('standard', false, true, 14);
+    assert.equal(pStdShort.listSpace, 7);
+    assert.equal(pStdShort.listPadTop, 4);
+    assert.equal(pStdShort.cardPadH, 10);
+    assert.equal(pStdShort.cardPadTop, 9);
+    assert.equal(pStdShort.cardPadBottom, 8);
+    assert.equal(pStdShort.rowGap, 8);
+    assert.equal(pStdShort.avatarSize, 30);
+    assert.equal(pStdShort.contentGap, 4);
+
+    const combos: Array<[boolean, boolean]> = [[false, false], [true, false], [false, true], [true, true]];
+    for (const [split, compactLayout] of combos) {
+      const mTight = resolvePlayerCommentSpacing('tight', split, compactLayout, 14);
+      const mComp = resolvePlayerCommentSpacing('compact', split, compactLayout, 14);
+      const mStd = resolvePlayerCommentSpacing('standard', split, compactLayout, 14);
+      const mRel = resolvePlayerCommentSpacing('relaxed', split, compactLayout, 14);
+      const keys: Array<keyof typeof mStd> = [
+        'listPadH', 'listPadTop', 'listSpace', 'cardPadH', 'cardPadTop',
+        'cardPadBottom', 'cardRadius', 'rowGap', 'avatarSize', 'contentGap',
+        'actionMinHeight', 'actionPadV'
+      ];
+      for (const k of keys) {
+        assert.ok(mTight[k] <= mComp[k] && mComp[k] <= mStd[k] && mStd[k] <= mRel[k],
+          `Player spacing ${k} must be monotonic for split=${split}, compact=${compactLayout}`);
+      }
+      assert.ok(mTight.actionMinHeight >= 30, 'Tight mode must preserve >= 30vp touch target height');
+      assert.ok(mTight.avatarSize >= 28, 'Tight mode avatar must remain readable');
+      assert.ok(mTight.listPadH + mTight.cardPadH < mStd.listPadH + mStd.cardPadH,
+        'Tight mode must genuinely reduce horizontal box spacing');
+      assert.ok(mTight.cardPadTop + mTight.cardPadBottom + mTight.listSpace < mStd.cardPadTop + mStd.cardPadBottom + mStd.listSpace,
+        'Tight mode must genuinely reduce vertical box spacing');
+    }
+
+    const dStd = resolveCardCommentSpacing('standard', 12, 10, 34, 4);
+    assert.equal(dStd.cardPadH, 12);
+    assert.equal(dStd.listSpace, 10);
+    assert.equal(dStd.avatarSize, 34);
+    assert.equal(dStd.actionPadTop, 4);
+    const dTight = resolveCardCommentSpacing('tight', 12, 10, 34, 4);
+    const dComp = resolveCardCommentSpacing('compact', 12, 10, 34, 4);
+    const dRel = resolveCardCommentSpacing('relaxed', 12, 10, 34, 4);
+    assert.ok(dTight.cardPadH < dComp.cardPadH && dComp.cardPadH < dStd.cardPadH && dStd.cardPadH < dRel.cardPadH);
+    assert.ok(dTight.listSpace < dComp.listSpace && dComp.listSpace < dStd.listSpace && dStd.listSpace < dRel.listSpace);
+
+    const aStd = resolveCardCommentSpacing('standard', 10, 10, 32, 4);
+    assert.equal(aStd.cardPadH, 10);
+    assert.equal(aStd.avatarSize, 32);
+
+    const fStd = resolveFlatCommentSpacing('standard', 18, 8, 6, 4, 32, 38, 8);
+    assert.equal(fStd.padH, 18);
+    assert.equal(fStd.listSpace, 8);
+    assert.equal(fStd.padTop, 6);
+    assert.equal(fStd.padBottom, 4);
+    assert.equal(fStd.avatarSize, 32);
+    assert.equal(fStd.actionMinHeight, 38);
+    assert.equal(fStd.secondaryActionMinHeight, 36);
+    const fTight = resolveFlatCommentSpacing('tight', 18, 8, 6, 4, 32, 38, 8);
+    const fComp = resolveFlatCommentSpacing('compact', 18, 8, 6, 4, 32, 38, 8);
+    const fRel = resolveFlatCommentSpacing('relaxed', 18, 8, 6, 4, 32, 38, 8);
+    assert.ok(fTight.padH < fComp.padH && fComp.padH < fStd.padH && fStd.padH < fRel.padH);
+    assert.ok(fTight.listSpace < fComp.listSpace && fComp.listSpace < fStd.listSpace && fStd.listSpace < fRel.listSpace);
+    assert.ok(fTight.actionMinHeight >= 30 && fTight.secondaryActionMinHeight >= 30);
+
+    // DynamicTabPage inline comment sheet baseline pixel-exact check
+    const dynSheetStd = resolveFlatCommentSpacing('standard', 16, 10, 4, 4, 34, 34, 6);
+    assert.equal(dynSheetStd.padH, 16);
+    assert.equal(dynSheetStd.listSpace, 10);
+    assert.equal(dynSheetStd.padTop, 4);
+    assert.equal(dynSheetStd.padBottom, 4);
+    assert.equal(dynSheetStd.avatarSize, 34);
+    assert.equal(dynSheetStd.actionMinHeight, 34);
+
+    const spStd = resolveSubReplyPreviewSpacing('standard', false);
+    assert.deepEqual(spStd, {
+      boxPadH: 10, boxPadV: 8, itemGap: 5, topMargin: 2, entryPadLeft: 9, entryPadRight: 8, entryPadV: 5
+    });
+    const spCompactStd = resolveSubReplyPreviewSpacing('standard', true);
+    assert.equal(spCompactStd.boxPadH, 9);
+    assert.equal(spCompactStd.boxPadV, 7);
+    assert.equal(spCompactStd.itemGap, 4);
+    const spTight = resolveSubReplyPreviewSpacing('tight', false);
+    const spRel = resolveSubReplyPreviewSpacing('relaxed', false);
+    assert.ok(spTight.boxPadH < spStd.boxPadH && spStd.boxPadH < spRel.boxPadH);
+    assert.ok(spTight.boxPadV < spStd.boxPadV && spStd.boxPadV < spRel.boxPadV);
+
+    const srStd = resolveSubReplyRootSpacing('standard', 18);
+    assert.equal(srStd.padH, 18);
+    assert.equal(srStd.rootPadTop, 12);
+    assert.equal(srStd.rootPadBottom, 14);
+    assert.equal(srStd.dividerHeight, 8);
+    assert.equal(srStd.actionMinHeight, 38);
+    const srTight = resolveSubReplyRootSpacing('tight', 18);
+    const srRel = resolveSubReplyRootSpacing('relaxed', 18);
+    assert.ok(srTight.padH < srStd.padH && srStd.padH < srRel.padH);
+    assert.ok(srTight.rootPadTop < srStd.rootPadTop && srStd.rootPadTop < srRel.rootPadTop);
+    assert.ok(srTight.actionMinHeight >= 30 && srTight.deleteMinHeight >= 30);
+  });
+
+  it('registers SettingsRegistry search keywords and wires CommentSpacingPolicy across all 10 comment surfaces', () => {
+    const item = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_comment_card_spacing');
+    assert.ok(item !== undefined, 'sr_comment_card_spacing must exist in SettingsRegistry');
+    assert.equal(item!.route, 'settings_dyn_comment');
+    assert.equal(item!.anchorId, 'comment_ui');
+    assert.ok(matchSettingsSearchRank(item!, '评论间距', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(item!, '信息框', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(item!, '紧凑', false, false) > 0);
+
+    const dynCfgSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsDynCommentPage.ets'), 'utf8');
+    assert.equal(dynCfgSrc.includes("'settings_comment_card_spacing_row'"), true);
+    assert.equal(dynCfgSrc.includes('CommentSpacingSheet({'), true);
+    const rowIdx = dynCfgSrc.indexOf("'settings_comment_card_spacing_row'");
+    const rowBlock = dynCfgSrc.slice(Math.max(0, rowIdx - 420), rowIdx);
+    assert.equal(rowBlock.includes('entered: this.entered'), true, 'bloom entered prop required on spacing row');
+    assert.equal(rowBlock.includes("cardDelay: this.cardDelayOf('c_cmt_ui', 220)"), true, 'bloom cardDelay required on spacing row');
+
+    const sheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/CommentSpacingSheet.ets'), 'utf8');
+    assert.equal(sheetSrc.includes("'settings_comment_card_spacing_sheet'"), true);
+    assert.equal(sheetSrc.includes("'settings_comment_spacing_opt_' + opt.id"), true);
+    assert.equal(sheetSrc.includes("'settings_comment_spacing_reset_btn'"), true);
+
+    const wiredSurfaces: string[] = [
+      'entry/src/main/ets/feature/player/PlayerCommentTab.ets',
+      'entry/src/main/ets/feature/player/PlayerSubReplySheet.ets',
+      'entry/src/main/ets/feature/story/StoryCommentSheet.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets',
+      'entry/src/main/ets/feature/article/ArticleDetailPage.ets',
+      'entry/src/main/ets/feature/mine/MessagesPage.ets',
+      'entry/src/main/ets/common/SubReplyPreviewCard.ets',
+      'entry/src/main/ets/common/SubReplyRootBlock.ets',
+      'entry/src/main/ets/common/SubReplySortBar.ets'
+    ];
+    for (const relPath of wiredSurfaces) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, relPath), 'utf8');
+      assert.equal(src.includes('StorageKeys.COMMENT_CARD_SPACING'), true, `${relPath} must bind StorageKeys.COMMENT_CARD_SPACING`);
+      assert.equal(src.includes('CommentSpacingPolicy'), true, `${relPath} must import CommentSpacingPolicy`);
+    }
   });
 });

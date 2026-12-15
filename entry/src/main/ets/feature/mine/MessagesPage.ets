@@ -26,6 +26,7 @@ import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { SubReplyRootBlock } from '../../common/SubReplyRootBlock';
 import { SubReplySortBar } from '../../common/SubReplySortBar';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
@@ -51,6 +52,10 @@ import {
 } from '../../core/api/BiliUserApi';
 import { BiliVideoApi, CommentThreadResult } from '../../core/api/BiliVideoApi';
 import { CommentThreadController } from '../../core/comment/CommentThreadController';
+import {
+  FlatCommentSpacingMetrics,
+  resolveFlatCommentSpacing
+} from '../../core/comment/CommentSpacingPolicy';
 import { SUB_REPLY_SORT_DEFAULT } from '../../core/comment/CommentThreadHelpers';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { avToBv, bvToAv } from '../../core/net/Md5';
@@ -306,6 +311,7 @@ export struct MessagesPage {
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
+  @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
   @StorageLink('msgUnreadWhisper') unreadWhisper: number = 0;
   @StorageLink('msgUnreadReply') unreadReply: number = 0;
   @StorageLink('msgUnreadAt') unreadAt: number = 0;
@@ -1397,7 +1403,7 @@ export struct MessagesPage {
         .width('100%')
         .justifyContent(FlexAlign.Center)
       } else {
-        List({ space: 12, scroller: this.threadScroller }) {
+        List({ space: this.threadCommentSpacing().listSpace, scroller: this.threadScroller }) {
           ListItem() {
             SubReplyRootBlock({
               root: this.threadRoot,
@@ -1458,9 +1464,13 @@ export struct MessagesPage {
 
           ForEach(this.threadReplies, (c: CommentItem, idx: number) => {
             ListItem() {
-              Row({ space: 10 }) {
+              Row({ space: this.threadCommentSpacing().rowGap }) {
                 Image(c.avatar)
-                  .width(30).height(30).borderRadius(15).objectFit(ImageFit.Cover).backgroundColor(Tokens.surface2)
+                  .width(this.threadCommentSpacing().avatarSize)
+                  .height(this.threadCommentSpacing().avatarSize)
+                  .borderRadius(this.threadCommentSpacing().avatarSize / 2)
+                  .objectFit(ImageFit.Cover)
+                  .backgroundColor(Tokens.surface2)
                   .onClick(() => {
                     if (c.mid > 0) {
                       Haptics.tap();
@@ -1469,7 +1479,7 @@ export struct MessagesPage {
                       this.stack.pushPathByName('up_space', up);
                     }
                   })
-                Column({ space: 4 }) {
+                Column({ space: this.threadCommentSpacing().contentGap }) {
                   Row({ space: 6 }) {
                     Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
                       Text(PrefsStore.formatUpName(c.mid, c.uname))
@@ -1534,8 +1544,8 @@ export struct MessagesPage {
                         .fontWeight(c.isLiked ? FontWeight.Medium : FontWeight.Normal)
                         .fontColor(c.isLiked ? Tokens.accent : Tokens.dim2)
                     }
-                    .constraintSize({ minWidth: 50, minHeight: 38 })
-                    .padding({ top: 8, bottom: 8, left: 8, right: 12 })
+                    .constraintSize({ minWidth: 50, minHeight: this.threadCommentSpacing().actionMinHeight })
+                    .padding({ top: this.threadCommentSpacing().actionPadV, bottom: this.threadCommentSpacing().actionPadV, left: 8, right: 12 })
                     .margin({ left: -8 })
                     .borderRadius(Tokens.rSm)
                     .alignItems(VerticalAlign.Center)
@@ -1552,8 +1562,8 @@ export struct MessagesPage {
                         .fontSize(12)
                         .fontColor(Tokens.dim2)
                     }
-                    .constraintSize({ minWidth: 62, minHeight: 38 })
-                    .padding({ top: 8, bottom: 8, left: 10, right: 12 })
+                    .constraintSize({ minWidth: 62, minHeight: this.threadCommentSpacing().actionMinHeight })
+                    .padding({ top: this.threadCommentSpacing().actionPadV, bottom: this.threadCommentSpacing().actionPadV, left: 10, right: 12 })
                     .borderRadius(Tokens.rSm)
                     .justifyContent(FlexAlign.Center)
                     .alignItems(VerticalAlign.Center)
@@ -1573,8 +1583,8 @@ export struct MessagesPage {
                           .fontSize(11.5)
                           .fontColor(Tokens.dim2)
                       }
-                      .constraintSize({ minHeight: 36 })
-                      .padding({ top: 7, bottom: 7, left: 8, right: 6 })
+                      .constraintSize({ minHeight: this.threadCommentSpacing().secondaryActionMinHeight })
+                      .padding({ top: this.threadCommentSpacing().secondaryActionPadV, bottom: this.threadCommentSpacing().secondaryActionPadV, left: 8, right: 6 })
                       .borderRadius(Tokens.rSm)
                       .alignItems(VerticalAlign.Center)
                       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
@@ -1607,7 +1617,12 @@ export struct MessagesPage {
                 .alignItems(HorizontalAlign.Start)
               }
               .width('100%')
-              .padding({ left: 16, right: 16, top: 6, bottom: 6 })
+              .padding({
+                left: this.threadCommentSpacing().padH,
+                right: this.threadCommentSpacing().padH,
+                top: this.threadCommentSpacing().padTop,
+                bottom: this.threadCommentSpacing().padBottom
+              })
               .backgroundColor(this.threadHighlightRpid !== '' && c.rpid === this.threadHighlightRpid ? Tokens.accentSoft : Color.Transparent)
               .alignItems(VerticalAlign.Top)
             }
@@ -1753,6 +1768,10 @@ export struct MessagesPage {
     }
     .width('100%')
     .height('100%')
+  }
+
+  private threadCommentSpacing(): FlatCommentSpacingMetrics {
+    return resolveFlatCommentSpacing(this.commentCardSpacing, 16, 12, 6, 6, 30, 38, 8);
   }
 
   private feedKindLabel(kind: string): string {

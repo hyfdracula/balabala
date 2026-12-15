@@ -34,7 +34,8 @@ import {
   isDockSpacerToken,
   isDockStyleTweaksDefault,
   makeDockOrbToken,
-  needsFallbackTopSettings
+  needsFallbackTopSettings,
+  shouldInsertDockSplitPreviewSpacer
 } from '../../common/DockConfig';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
@@ -139,6 +140,7 @@ export struct SettingsDockCustomPage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
@@ -537,20 +539,8 @@ export struct SettingsDockCustomPage {
     return true;
   }
 
-  private shouldInsertSplitPreviewSpacer(slots: string[], idx: number): boolean {
-    if (hasDockSpacer(slots) || this.displayDockAlign() !== 'split' || slots.length < 2 || idx >= slots.length - 1) {
-      return false;
-    }
-    if (slots.length === 2) {
-      return idx === 0;
-    }
-    if (slots[0] === 'capsule') {
-      return idx === 0;
-    }
-    if (slots[slots.length - 1] === 'capsule') {
-      return idx === slots.length - 2;
-    }
-    return true;
+  private shouldInsertSplitPreviewSpacer(slots: string[], slotToken: string): boolean {
+    return shouldInsertDockSplitPreviewSpacer(slots, slotToken, this.displayDockAlign());
   }
 
   // ===================== 预设与恢复默认 =====================
@@ -1860,9 +1850,9 @@ export struct SettingsDockCustomPage {
       .width('100%')
 
       Row({ space: this.previewRowSpace() }) {
-        ForEach(this.displayBottomSlots(), (slotToken: string, idx: number) => {
+        ForEach(this.displayBottomSlots(), (slotToken: string) => {
           this.canvasBottomSlotView(slotToken)
-          if (this.shouldInsertSplitPreviewSpacer(this.displayBottomSlots(), idx)) {
+          if (this.shouldInsertSplitPreviewSpacer(this.displayBottomSlots(), slotToken)) {
             Blank()
           }
         }, (slotToken: string) => 'cv_bslot_' + slotToken)

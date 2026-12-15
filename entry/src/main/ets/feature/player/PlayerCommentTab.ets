@@ -9,9 +9,14 @@ import { Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
 import { CommentTimestampBar, RichEmoteText } from '../../common/RichEmoteText';
 import { SubReplyPreviewCard } from '../../common/SubReplyPreviewCard';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
 import { CommentItem, CommentJumpLink } from '../../common/Types';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
+import {
+  PlayerCommentSpacingMetrics,
+  resolvePlayerCommentSpacing
+} from '../../core/comment/CommentSpacingPolicy';
 import { buildSubReplyPreviewStateSig, deduplicateRowKeys } from '../../core/comment/CommentThreadHelpers';
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { BiliHttp } from '../../core/net/BiliHttp';
@@ -44,6 +49,16 @@ export struct PlayerCommentSortBarView {
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
+
+  private sortBarPadH(): number {
+    return resolvePlayerCommentSpacing(
+      this.commentCardSpacing,
+      this.isCompactSplit,
+      this.isCompactHeight || this.isShortPanel,
+      Tokens.pagePad
+    ).listPadH;
+  }
 
   build() {
     Row({ space: 6 }) {
@@ -189,8 +204,8 @@ export struct PlayerCommentSortBarView {
     .padding(this.insideList
       ? { left: 0, right: 0, top: 2, bottom: 2 }
       : {
-          left: this.isCompactSplit ? 10 : Tokens.pagePad,
-          right: this.isCompactSplit ? 10 : Tokens.pagePad,
+          left: this.sortBarPadH(),
+          right: this.sortBarPadH(),
           top: this.isCompactHeight ? 5 : 8,
           bottom: 4
         })
@@ -259,9 +274,19 @@ export struct PlayerCommentTabView {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
   @State private lastJumpedRpid: string = '';
   @State private lastJumpedSec: number = -1;
   private commentSource: ArrayDataSource<PlayerCommentRow> = new ArrayDataSource<PlayerCommentRow>();
+
+  private spacingMetrics(): PlayerCommentSpacingMetrics {
+    return resolvePlayerCommentSpacing(
+      this.commentCardSpacing,
+      this.isCompactSplit,
+      this.isCompactHeight || this.isShortPanel,
+      Tokens.pagePad
+    );
+  }
 
   aboutToAppear(): void {
     this.syncCommentsSource();
@@ -467,7 +492,7 @@ export struct PlayerCommentTabView {
         .justifyContent(FlexAlign.Center)
         .alignItems(HorizontalAlign.Center)
       } else {
-        List({ space: (this.isCompactHeight || this.isShortPanel) ? 7 : 10, scroller: this.scroller }) {
+        List({ space: this.spacingMetrics().listSpace, scroller: this.scroller }) {
           if (this.usesScrollableSortBar()) {
             ListItem() {
               Column({ space: 4 }) {
@@ -513,10 +538,10 @@ export struct PlayerCommentTabView {
                   }
                 })
               } else {
-                Row({ space: (this.isCompactHeight || this.isShortPanel) ? 8 : 10 }) {
+                Row({ space: this.spacingMetrics().rowGap }) {
                   CachedAvatarImage({
                     srcUrl: row.item.avatar,
-                    avatarSize: (this.isCompactHeight || this.isShortPanel) ? 30 : 34,
+                    avatarSize: this.spacingMetrics().avatarSize,
                     onTap: () => {
                       if (row.item.mid > 0) {
                         Haptics.tap();
@@ -524,7 +549,7 @@ export struct PlayerCommentTabView {
                       }
                     }
                   })
-                  Column({ space: (this.isCompactHeight || this.isShortPanel) ? 4 : 5 }) {
+                  Column({ space: this.spacingMetrics().contentGap }) {
                     Row({ space: 6 }) {
                       Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
                         Text(PrefsStore.formatUpName(row.item.mid, row.item.uname))
@@ -667,8 +692,8 @@ export struct PlayerCommentTabView {
                         }
                         .id('comment_dislike_btn_' + row.item.rpid)
                         .accessibilityText(row.item.isDisliked === true ? '取消点踩' : '点踩评论')
-                        .constraintSize({ minWidth: 34, minHeight: 36 })
-                        .padding({ left: 7, right: 7, top: 7, bottom: 7 })
+                        .constraintSize({ minWidth: 34, minHeight: this.spacingMetrics().actionMinHeight })
+                        .padding({ left: 7, right: 7, top: this.spacingMetrics().actionPadV, bottom: this.spacingMetrics().actionPadV })
                         .margin({ left: -8 })
                         .borderRadius(Tokens.rSm)
                         .justifyContent(FlexAlign.Center)
@@ -691,8 +716,8 @@ export struct PlayerCommentTabView {
                       }
                       .id('comment_like_btn_' + row.item.rpid)
                       .accessibilityText(row.item.isLiked ? '取消点赞' : '点赞评论')
-                      .constraintSize({ minWidth: 50, minHeight: 36 })
-                      .padding({ left: 8, right: 10, top: 7, bottom: 7 })
+                      .constraintSize({ minWidth: 50, minHeight: this.spacingMetrics().actionMinHeight })
+                      .padding({ left: 8, right: 10, top: this.spacingMetrics().actionPadV, bottom: this.spacingMetrics().actionPadV })
                       .margin({ left: PrefsStore.settings().swapCommentLikeDislike ? 0 : -8 })
                       .borderRadius(Tokens.rSm)
                       .alignItems(VerticalAlign.Center)
@@ -709,8 +734,8 @@ export struct PlayerCommentTabView {
                         }
                         .id('comment_dislike_btn_' + row.item.rpid)
                         .accessibilityText(row.item.isDisliked === true ? '取消点踩' : '点踩评论')
-                        .constraintSize({ minWidth: 34, minHeight: 36 })
-                        .padding({ left: 7, right: 7, top: 7, bottom: 7 })
+                        .constraintSize({ minWidth: 34, minHeight: this.spacingMetrics().actionMinHeight })
+                        .padding({ left: 7, right: 7, top: this.spacingMetrics().actionPadV, bottom: this.spacingMetrics().actionPadV })
                         .borderRadius(Tokens.rSm)
                         .justifyContent(FlexAlign.Center)
                         .alignItems(VerticalAlign.Center)
@@ -730,8 +755,8 @@ export struct PlayerCommentTabView {
                       }
                       .id('comment_reply_btn_' + row.item.rpid)
                       .accessibilityText('回复该评论')
-                      .constraintSize({ minWidth: 48, minHeight: 36 })
-                      .padding({ left: 6, right: 6, top: 7, bottom: 7 })
+                      .constraintSize({ minWidth: 48, minHeight: this.spacingMetrics().actionMinHeight })
+                      .padding({ left: 6, right: 6, top: this.spacingMetrics().actionPadV, bottom: this.spacingMetrics().actionPadV })
                       .borderRadius(Tokens.rSm)
                       .justifyContent(FlexAlign.Center)
                       .alignItems(VerticalAlign.Center)
@@ -753,8 +778,8 @@ export struct PlayerCommentTabView {
                         }
                         .id('comment_block_btn_' + row.item.rpid)
                         .accessibilityText('拉黑该用户')
-                        .constraintSize({ minWidth: 28, minHeight: 36 })
-                        .padding({ left: 5, right: 4, top: 7, bottom: 7 })
+                        .constraintSize({ minWidth: 28, minHeight: this.spacingMetrics().actionMinHeight })
+                        .padding({ left: 5, right: 4, top: this.spacingMetrics().actionPadV, bottom: this.spacingMetrics().actionPadV })
                         .borderRadius(Tokens.rSm)
                         .flexShrink(0)
                         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
@@ -774,8 +799,8 @@ export struct PlayerCommentTabView {
                             .fontColor(Tokens.dim2)
                         }
                         .id('comment_delete_btn_' + row.item.rpid)
-                        .constraintSize({ minHeight: 36 })
-                        .padding({ left: 8, right: 6, top: 7, bottom: 7 })
+                        .constraintSize({ minHeight: this.spacingMetrics().actionMinHeight })
+                        .padding({ left: 8, right: 6, top: this.spacingMetrics().actionPadV, bottom: this.spacingMetrics().actionPadV })
                         .borderRadius(Tokens.rSm)
                         .alignItems(VerticalAlign.Center)
                         .flexShrink(0)
@@ -809,10 +834,13 @@ export struct PlayerCommentTabView {
                 }
                 .width('100%')
                 .alignItems(VerticalAlign.Top)
-                .padding((this.isCompactHeight || this.isShortPanel)
-                  ? { left: 10, right: 10, top: 9, bottom: 8 }
-                  : 12)
-                .borderRadius(Tokens.rCard)
+                .padding({
+                  left: this.spacingMetrics().cardPadH,
+                  right: this.spacingMetrics().cardPadH,
+                  top: this.spacingMetrics().cardPadTop,
+                  bottom: this.spacingMetrics().cardPadBottom
+                })
+                .borderRadius(this.spacingMetrics().cardRadius)
                 .backgroundColor(Mat.cardBg(this.hdsOn))
                 .border(this.highlightMainRpid !== '' && row.item.rpid === this.highlightMainRpid
                   ? { width: 1.2, color: Tokens.accent }
@@ -863,9 +891,9 @@ export struct PlayerCommentTabView {
         .cachedCount(6)
         .contentStartOffset(this.isPanelImmersive ? this.contentTopPad : 0)
         .padding({
-          left: this.isCompactSplit ? 10 : Tokens.pagePad,
-          right: this.isCompactSplit ? 10 : Tokens.pagePad,
-          top: this.isPanelImmersive ? 0 : ((this.isCompactHeight || this.isShortPanel) ? 4 : 8),
+          left: this.spacingMetrics().listPadH,
+          right: this.spacingMetrics().listPadH,
+          top: this.isPanelImmersive ? 0 : this.spacingMetrics().listPadTop,
           bottom: 0
         })
         .scrollBar(BarState.Off)

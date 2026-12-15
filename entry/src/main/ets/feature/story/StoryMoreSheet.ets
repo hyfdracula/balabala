@@ -57,6 +57,7 @@ export struct StoryMoreSheetView {
   onCopyLink: () => void = () => {};
   onOpenDetail: () => void = () => {};
   onOpenQuality: () => void = () => {};
+  onOpenMusicPlayer: () => void = () => {};
   onToggleAutoNext: (enabled: boolean) => void = () => {};
   onSelectNotInterested: (reason: VideoNotInterestedReason) => void = () => {};
 
@@ -122,6 +123,41 @@ export struct StoryMoreSheetView {
             })
           }
           .width('100%')
+
+          Row({ space: 10 }) {
+            SymbolGlyph($r('sys.symbol.headphones'))
+              .fontSize(17)
+              .fontColor([Tokens.accent])
+            Column({ space: 1 }) {
+              Text('转为听音乐模式')
+                .fontSize(Tokens.fsFoot)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.fg)
+              Text('关闭画面并在听音乐页续听当前进度')
+                .fontSize(11)
+                .fontColor(Tokens.dim2)
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+            Text('转听音乐')
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.accentInk)
+              .padding({ left: 11, right: 11, top: 5, bottom: 5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accent)
+          }
+          .id('story_more_listen_music_btn')
+          .width('100%')
+          .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(Tokens.surface2)
+          .alignItems(VerticalAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+          .onClick(() => {
+            Haptics.tap();
+            this.onOpenMusicPlayer();
+          })
 
           Divider()
             .strokeWidth(0.5)

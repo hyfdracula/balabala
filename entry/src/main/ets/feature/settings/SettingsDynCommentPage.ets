@@ -25,7 +25,13 @@ import {
   SUB_REPLY_SORT_TIME_DESC,
   subReplySortSettingValueText
 } from '../../core/comment/CommentThreadHelpers';
+import {
+  CommentCardSpacingMode,
+  commentCardSpacingLabel,
+  normalizeCommentCardSpacing
+} from '../../core/comment/CommentSpacingPolicy';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
+import { CommentSpacingSheet } from './CommentSpacingSheet';
 import {
   OptionSheetContent,
   PickOption,
@@ -121,7 +127,7 @@ export struct SettingsDynCommentPage {
 
   @State private cfg: AppSettings = PrefsStore.settings();
   @State private sheetOpen: boolean = false;
-  @State private sheetKind: string = ''; // 'dynSwipeMode' | 'dynKws' | 'replyKws' | 'minLevel' | 'subSort' | 'subPreview' | 'cmtSort' | 'foldLines'
+  @State private sheetKind: string = ''; // 'dynSwipeMode' | 'dynKws' | 'replyKws' | 'minLevel' | 'subSort' | 'subPreview' | 'commentSpacing' | 'cmtSort' | 'foldLines'
   @State private kwDraft: string = '';
   @State private entered: boolean = true;
   @State private highlightAnchor: string = '';
@@ -326,6 +332,14 @@ export struct SettingsDynCommentPage {
           this.sheetOpen = false;
         }
       })
+    } else if (this.sheetKind === 'commentSpacing') {
+      CommentSpacingSheet({
+        selectedMode: normalizeCommentCardSpacing(this.cfg.commentCardSpacing),
+        onSelect: (mode: CommentCardSpacingMode) => {
+          const normalized: CommentCardSpacingMode = normalizeCommentCardSpacing(mode);
+          this.save((c: AppSettings) => { c.commentCardSpacing = normalized; });
+        }
+      })
     } else if (this.sheetKind === 'subSort') {
       OptionSheetContent({
         title: '楼中楼默认排序',
@@ -452,12 +466,24 @@ export struct SettingsDynCommentPage {
                 SettingsToggleRow({
                   icon: $r('sys.symbol.bag'),
                   title: '屏蔽带货动态',
-                  subtitle: '隐藏附带商品卡片的动态（含转发的原动态）',
+                  subtitle: '隐藏附带商品卡片或商品链接节点的动态（含转发的原动态）',
                   isOn: this.cfg.blockGoodsDyn,
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_dyn', 40),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.blockGoodsDyn = v; }); }
                 })
+                  .id('settings_block_goods_dyn_toggle')
+                SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.nosign'),
+                  title: '屏蔽口令 / 密令软广动态',
+                  subtitle: '识别并隐藏纯文本淘口令、外卖/闪购密令与电商推广短链动态（含转发）',
+                  isOn: this.cfg.blockSoftAdDyn,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_dyn', 40),
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.blockSoftAdDyn = v; }); }
+                })
+                  .id('settings_block_soft_ad_dyn_toggle')
                 SettingsDivider()
                 SettingsToggleRow({
                   icon: $r('sys.symbol.bolt_shield'),
@@ -551,6 +577,18 @@ export struct SettingsDynCommentPage {
                   onTap: () => { this.openSheet('subPreview'); }
                 })
                   .id('settings_sub_reply_preview_row')
+                SettingsDivider()
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.slider_horizontal_2'),
+                  title: '评论信息框间距',
+                  subtitle: '自由调节评论卡片上下左右留白与条目间距（覆盖视频、竖屏连刷、动态与专栏及楼中楼）',
+                  valueText: commentCardSpacingLabel(this.cfg.commentCardSpacing),
+                  showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_cmt_ui', 220),
+                  onTap: () => { this.openSheet('commentSpacing'); }
+                })
+                  .id('settings_comment_card_spacing_row')
                 SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.message_on_message'),
@@ -699,12 +737,24 @@ export struct SettingsDynCommentPage {
                 SettingsToggleRow({
                   icon: $r('sys.symbol.bag'),
                   title: '屏蔽带货评论',
-                  subtitle: '隐藏评论区商品推广评论（含楼中楼）',
+                  subtitle: '隐藏评论区官方商品与商业短链推广评论（含楼中楼）',
                   isOn: this.cfg.blockGoodsComment,
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_cmt_flt', 420),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.blockGoodsComment = v; }); }
                 })
+                  .id('settings_block_goods_comment_toggle')
+                SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.nosign'),
+                  title: '屏蔽口令 / 密令软广评论',
+                  subtitle: '识别并隐藏淘口令、外卖/闪购密令与电商推广短链评论（含 UP 主置顶与楼中楼）',
+                  isOn: this.cfg.blockSoftAdComment,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_cmt_flt', 420),
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.blockSoftAdComment = v; }); }
+                })
+                  .id('settings_block_soft_ad_comment_toggle')
                 SettingsDivider()
                 SettingsToggleRow({
                   icon: $r('sys.symbol.at'),

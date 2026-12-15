@@ -55,6 +55,8 @@ export class StorageKeys {
   static readonly DYN_RESET_UP_TICK: string = 'dynResetUpTick';
   static readonly DYN_STAT_REV: string = 'dynStatRev';
   static readonly BLOCK_DYN_LIVE: string = 'blockDynLive';
+  static readonly BLOCK_SOFT_AD_DYN: string = 'blockSoftAdDyn';
+  static readonly BLOCK_SOFT_AD_COMMENT: string = 'blockSoftAdComment';
 
   // ===================== 播放路由、大图预览与智感握持 =====================
   static readonly PLAYER_ROUTE_ACTIVE: string = 'playerRouteActive';
@@ -87,6 +89,7 @@ export class StorageKeys {
   static readonly MSG_UNREAD_LIKE: string = 'msgUnreadLike';
   static readonly COMMENT_ENTER_TO_SEND: string = 'commentEnterToSend';
   static readonly COMMENT_SUB_PREVIEW_COUNT: string = 'commentSubPreviewCount';
+  static readonly COMMENT_CARD_SPACING: string = 'commentCardSpacing';
   static readonly SUB_REPLY_SORT_MODE: string = 'subReplySortMode';
   static readonly SUB_REPLY_TIME_ASC: string = 'subReplyTimeAsc';
   static readonly SHOW_AI_CONTENT_LABEL: string = 'showAiContentLabel';
@@ -107,6 +110,9 @@ export class StorageKeys {
   static readonly DYN_SWIPE_MODE: string = 'dynSwipeMode';
   static readonly PLAYER_ACTION_BAR_KEY: string = 'playerActionBarKey';
   static readonly PLAYER_SUBTITLE_BTN_TAP_MODE: string = 'playerSubtitleBtnTapMode';
+  static readonly PLAYER_QUICK_AUDIO_BTN: string = 'playerQuickAudioBtn';
+  static readonly PLAYER_AUDIO_QUICK_TARGET: string = 'playerAudioQuickTarget';
+  static readonly REMEMBER_AUDIO_ONLY_MODE: string = 'rememberAudioOnlyMode';
   static readonly PLAYER_SPLIT_DRAG_RESIZE_ON: string = 'playerSplitDragResizeOn';
   static readonly PLAYER_DUAL_SPLIT_RATIO: string = 'playerDualSplitRatio';
   static readonly SEASON_FAV_TICK: string = 'seasonFavTick';

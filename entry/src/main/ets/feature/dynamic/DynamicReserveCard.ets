@@ -443,8 +443,12 @@ export struct DynamicReserveCard {
     .alignItems(HorizontalAlign.Start)
   }
 
+  private isButtonFullWidth(): boolean {
+    return this.dense;
+  }
+
   @Builder
-  actionButton(fullWidth: boolean) {
+  actionButton() {
     Row({ space: 4 }) {
       if (DynamicReserveStore.isPending(this.resolved())) {
         LoadingProgress()
@@ -458,10 +462,10 @@ export struct DynamicReserveCard {
         .fontColor(this.buttonFgColor(this.resolved()))
         .maxLines(1)
     }
-    .width(fullWidth ? '100%' : undefined)
+    .width(this.isButtonFullWidth() ? '100%' : undefined)
     .justifyContent(FlexAlign.Center)
     .alignItems(VerticalAlign.Center)
-    .constraintSize({ minWidth: fullWidth ? 0 : (this.compact ? 56 : 66) })
+    .constraintSize({ minWidth: this.isButtonFullWidth() ? 0 : (this.compact ? 56 : 66) })
     .padding({
       left: this.dense ? 10 : (this.compact ? 12 : 15),
       right: this.dense ? 10 : (this.compact ? 12 : 15),
@@ -490,7 +494,7 @@ export struct DynamicReserveCard {
               if (!this.dense) {
                 Blank()
               }
-              this.actionButton(this.dense)
+              this.actionButton()
             }
             .width('100%')
           }
@@ -505,7 +509,7 @@ export struct DynamicReserveCard {
           .alignItems(HorizontalAlign.Start)
 
           if (this.resolved().hasButton) {
-            this.actionButton(false)
+            this.actionButton()
           }
         }
         .width('100%')

@@ -35,10 +35,19 @@ import {
   playerActionBarConfigSignature
 } from '../../feature/player/PlayerActionBarConfig';
 import {
+  PLAYER_AUDIO_QUICK_TARGET_IN_PLAYER,
+  normalizePlayerAudioQuickTarget
+} from '../../feature/player/PlayerAudioModeRules';
+import {
   COMMENT_SUB_PREVIEW_DEFAULT,
   normalizeCommentSubPreviewCount,
   normalizeSubReplySortMode
 } from '../comment/CommentThreadHelpers';
+import {
+  COMMENT_SPACING_DEFAULT,
+  CommentCardSpacingMode,
+  normalizeCommentCardSpacing
+} from '../comment/CommentSpacingPolicy';
 import { normalizeAccountBlockSyncMode } from '../api/AccountBlacklistHelper';
 import {
   ALL_MINE_SHORTCUTS,
@@ -531,6 +540,9 @@ export interface AppSettings extends DockCustomSnapshot {
   playerActionBar: PlayerActionBarConfig; // 视频详情页三连/互动操作栏自定义（显示项、顺序、间距/双行、三连长按防误触）
   playerSubtitleBtnMode: string; // 'all' | 'fullscreen' | 'has_sub' | 'off'（播放控件自定义显示 AI 字幕按钮，默认全屏+竖屏半屏均显示）
   playerSubtitleBtnTapMode: string; // 'toggle' | 'menu'（轻点播放控件字幕按钮：一键开关字幕 / 打开字幕面板）
+  playerQuickAudioBtn: boolean; // 播放页与竖屏顶栏展示听音乐快捷圆钮（默认关闭，保留简洁顶栏）
+  playerAudioQuickTarget: string; // 'in_player' | 'music_page'（顶栏听音乐快键单击默认行为：页内听视频 / 直达全屏听音乐页）
+  rememberAudioOnlyMode: boolean; // 记住「听视频」纯音频状态并在新点播视频自动延续（默认关闭，保留每次恢复画面）
   longPressBoostOn: boolean;
   longPressSpeed: number; // 1.5 | 2.0 | 3.0
   longPressDelayMs: number; // 300 | 350 | 450 | 500 | 800
@@ -576,11 +588,13 @@ export interface AppSettings extends DockCustomSnapshot {
   dynSwipeDirectSwitch: boolean; // 兼容旧版字段（与 dynSwipeMode === 'direct' 同步）
   dynSwipeMode: DynamicSwipeMode; // 'direct' 去阻尼直接切换（默认）| 'damped' 阻尼预览浮标与松手切换 | 'follow' 卡片跟手接续滑动
   blockGoodsDyn: boolean;
+  blockSoftAdDyn: boolean; // 屏蔽纯文本淘口令、外卖/闪购密令与电商推广短链动态（默认关闭）
   blockChargeDyn: boolean;
   blockDynVideo: boolean;
   blockDynLive: boolean; // 不在动态流中显示 UP 开播通知与直播卡片（默认关闭，保留顶部「正在直播」栏与头像直播标识）
   dynBlockedKeywords: string[];
   blockGoodsComment: boolean;
+  blockSoftAdComment: boolean; // 屏蔽纯文本淘口令、外卖/闪购密令与电商推广短链评论（默认关闭，含 UP 主置顶与楼中楼）
   replyMinLevel: number; // 0-6，过滤低于该等级用户的评论
   replyBlockedKeywords: string[];
   exemptUpOwnerComment: boolean;
@@ -590,6 +604,7 @@ export interface AppSettings extends DockCustomSnapshot {
   blockAtOnlyComment: boolean; // 屏蔽仅包含 @ 人的水评
   commentFoldLines: number; // 评论默认折叠行数（0 不折叠 | 4 | 6 | 8 | 10）
   commentSubPreviewCount: number; // 外层评论列表楼中楼预览条数（0 关闭仅显示入口 | 2 条默认 | 3 条）
+  commentCardSpacing: CommentCardSpacingMode; // 评论信息框上下左右留白与卡片间距（tight 极紧凑 | compact 紧凑 | standard 标准默认 | relaxed 宽松）
   subReplyShowRoot: boolean; // 楼中楼弹窗是否显示楼主原消息（默认关闭）
   defaultCommentSort: number; // 3 按热度 | 2 按时间
   hideVideoComments: boolean; // 隐藏视频评论区
@@ -892,6 +907,9 @@ export function defaultAppSettings(): AppSettings {
     playerActionBar: defaultPlayerActionBarConfig(),
     playerSubtitleBtnMode: 'all',
     playerSubtitleBtnTapMode: 'toggle',
+    playerQuickAudioBtn: false,
+    playerAudioQuickTarget: PLAYER_AUDIO_QUICK_TARGET_IN_PLAYER,
+    rememberAudioOnlyMode: false,
     longPressBoostOn: true,
     longPressSpeed: 2.0,
     longPressDelayMs: 500,
@@ -934,11 +952,13 @@ export function defaultAppSettings(): AppSettings {
     dynSwipeDirectSwitch: true,
     dynSwipeMode: DYN_SWIPE_DIRECT,
     blockGoodsDyn: false,
+    blockSoftAdDyn: false,
     blockChargeDyn: false,
     blockDynVideo: false,
     blockDynLive: false,
     dynBlockedKeywords: [],
     blockGoodsComment: false,
+    blockSoftAdComment: false,
     replyMinLevel: 0,
     replyBlockedKeywords: [],
     exemptUpOwnerComment: true,
@@ -948,6 +968,7 @@ export function defaultAppSettings(): AppSettings {
     blockAtOnlyComment: false,
     commentFoldLines: 6,
     commentSubPreviewCount: COMMENT_SUB_PREVIEW_DEFAULT,
+    commentCardSpacing: COMMENT_SPACING_DEFAULT,
     subReplyShowRoot: false,
     defaultCommentSort: 3,
     hideVideoComments: false,
@@ -1626,6 +1647,11 @@ export class PrefsStore {
         }
         const rawSubBtnTapMode: string = mergeStr('playerSubtitleBtnTapMode', def.playerSubtitleBtnTapMode);
         out.playerSubtitleBtnTapMode = rawSubBtnTapMode === 'menu' ? 'menu' : 'toggle';
+        out.playerQuickAudioBtn = mergeBool('playerQuickAudioBtn', def.playerQuickAudioBtn);
+        out.playerAudioQuickTarget = normalizePlayerAudioQuickTarget(
+          mergeStr('playerAudioQuickTarget', def.playerAudioQuickTarget)
+        );
+        out.rememberAudioOnlyMode = mergeBool('rememberAudioOnlyMode', def.rememberAudioOnlyMode);
         out.longPressBoostOn = mergeBool('longPressBoostOn', def.longPressBoostOn);
         out.longPressSpeed = mergeNum('longPressSpeed', def.longPressSpeed);
         out.longPressDelayMs = mergeNum('longPressDelayMs', def.longPressDelayMs);
@@ -1821,6 +1847,7 @@ export class PrefsStore {
         out.dynSwipeMode = normalizeDynamicSwipeMode(rawDynSwipeModeStr, out.dynSwipeDirectSwitch);
         out.dynSwipeDirectSwitch = out.dynSwipeMode === DYN_SWIPE_DIRECT;
         out.blockGoodsDyn = mergeBool('blockGoodsDyn', def.blockGoodsDyn);
+        out.blockSoftAdDyn = mergeBool('blockSoftAdDyn', def.blockSoftAdDyn);
         out.blockChargeDyn = mergeBool('blockChargeDyn', def.blockChargeDyn);
         out.blockDynVideo = mergeBool('blockDynVideo', def.blockDynVideo);
         out.blockDynLive = mergeBool('blockDynLive', def.blockDynLive);
@@ -1836,6 +1863,7 @@ export class PrefsStore {
           out.dynBlockedKeywords = cleanDyn;
         }
         out.blockGoodsComment = mergeBool('blockGoodsComment', def.blockGoodsComment);
+        out.blockSoftAdComment = mergeBool('blockSoftAdComment', def.blockSoftAdComment);
         out.replyMinLevel = Math.max(0, Math.min(6, Math.floor(mergeNum('replyMinLevel', def.replyMinLevel))));
         const rawReplyKws = parsed['replyBlockedKeywords'];
         if (Array.isArray(rawReplyKws)) {
@@ -1855,6 +1883,7 @@ export class PrefsStore {
         out.blockAtOnlyComment = mergeBool('blockAtOnlyComment', def.blockAtOnlyComment);
         out.commentFoldLines = Math.max(0, Math.min(20, Math.floor(mergeNum('commentFoldLines', def.commentFoldLines))));
         out.commentSubPreviewCount = normalizeCommentSubPreviewCount(mergeNum('commentSubPreviewCount', def.commentSubPreviewCount));
+        out.commentCardSpacing = normalizeCommentCardSpacing(mergeStr('commentCardSpacing', def.commentCardSpacing));
         out.subReplyShowRoot = mergeBool('subReplyShowRoot', def.subReplyShowRoot);
         out.defaultCommentSort = mergeNum('defaultCommentSort', def.defaultCommentSort);
         out.hideVideoComments = mergeBool('hideVideoComments', def.hideVideoComments);
@@ -2263,6 +2292,10 @@ export class PrefsStore {
       next.playerSubtitleBtnMode = 'all';
     }
     next.playerSubtitleBtnTapMode = next.playerSubtitleBtnTapMode === 'menu' ? 'menu' : 'toggle';
+    next.playerAudioQuickTarget = normalizePlayerAudioQuickTarget(next.playerAudioQuickTarget);
+    if (!next.rememberAudioOnlyMode) {
+      PrefsStore.putBool('player_audio_only_remembered_v1', false);
+    }
     next.playerLayout = normalizePlayerControlLayout(next.playerLayout);
     next.playerActionBar = normalizePlayerActionBarConfig(next.playerActionBar);
     next.accountBlockSyncMode = normalizeAccountBlockSyncMode(next.accountBlockSyncMode);
@@ -2312,6 +2345,7 @@ export class PrefsStore {
       next.homeRefreshDivider = false;
     }
     next.commentSubPreviewCount = normalizeCommentSubPreviewCount(next.commentSubPreviewCount);
+    next.commentCardSpacing = normalizeCommentCardSpacing(next.commentCardSpacing);
     next.subReplySortMode = normalizeSubReplySortMode(next.subReplySortMode);
     next.mineShortcuts = normalizeMineShortcuts(next.mineShortcuts);
     next.audioMiniRightYRatio = Number.isFinite(next.audioMiniRightYRatio)
@@ -2411,6 +2445,8 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.DYN_SWIPE_MODE, resolvedDynSwipeMode);
     AppStorage.setOrCreate('dynSwipeDirectSwitch', resolvedDynSwipeMode === DYN_SWIPE_DIRECT);
     AppStorage.setOrCreate(StorageKeys.BLOCK_DYN_LIVE, cfg.blockDynLive);
+    AppStorage.setOrCreate(StorageKeys.BLOCK_SOFT_AD_DYN, cfg.blockSoftAdDyn);
+    AppStorage.setOrCreate(StorageKeys.BLOCK_SOFT_AD_COMMENT, cfg.blockSoftAdComment);
     AppStorage.setOrCreate('showVipBadge', cfg.showVipBadge);
     AppStorage.setOrCreate('simpleSettingsMode', cfg.simpleSettingsMode);
     AppStorage.setOrCreate('simpleMineShowMessage', cfg.simpleMineVisibleIds.indexOf('mine_message') >= 0);
@@ -2448,6 +2484,12 @@ export class PrefsStore {
       StorageKeys.PLAYER_SUBTITLE_BTN_TAP_MODE,
       cfg.playerSubtitleBtnTapMode === 'menu' ? 'menu' : 'toggle'
     );
+    AppStorage.setOrCreate(StorageKeys.PLAYER_QUICK_AUDIO_BTN, cfg.playerQuickAudioBtn);
+    AppStorage.setOrCreate(
+      StorageKeys.PLAYER_AUDIO_QUICK_TARGET,
+      normalizePlayerAudioQuickTarget(cfg.playerAudioQuickTarget)
+    );
+    AppStorage.setOrCreate(StorageKeys.REMEMBER_AUDIO_ONLY_MODE, cfg.rememberAudioOnlyMode);
     AppStorage.setOrCreate(
       StorageKeys.PLAYER_ACTION_BAR_KEY,
       playerActionBarConfigSignature(normalizePlayerActionBarConfig(cfg.playerActionBar))
@@ -2483,6 +2525,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('accountBlockSyncMode', normalizeAccountBlockSyncMode(cfg.accountBlockSyncMode));
     AppStorage.setOrCreate('commentEnterToSend', cfg.commentEnterToSend);
     AppStorage.setOrCreate(StorageKeys.COMMENT_SUB_PREVIEW_COUNT, normalizeCommentSubPreviewCount(cfg.commentSubPreviewCount));
+    AppStorage.setOrCreate(StorageKeys.COMMENT_CARD_SPACING, normalizeCommentCardSpacing(cfg.commentCardSpacing));
     AppStorage.setOrCreate(StorageKeys.SUB_REPLY_SORT_MODE, normalizeSubReplySortMode(cfg.subReplySortMode));
     AppStorage.setOrCreate(StorageKeys.SUB_REPLY_TIME_ASC, cfg.subReplyTimeAsc);
     AppStorage.setOrCreate('guestFullComments', cfg.guestFullComments);
@@ -3534,6 +3577,21 @@ export class PrefsStore {
 
   static saveBangumiEpisodeSortDesc(desc: boolean): void {
     PrefsStore.putBool('episode_sort_desc', desc);
+  }
+
+  private static rememberedAudioOnlyFallback: boolean = false;
+
+  static loadRememberedAudioOnlyMode(): boolean {
+    if (PrefsStore.pref === null) {
+      return PrefsStore.rememberedAudioOnlyFallback;
+    }
+    return PrefsStore.getBool('player_audio_only_remembered_v1', false);
+  }
+
+  static saveRememberedAudioOnlyMode(enabled: boolean): void {
+    PrefsStore.rememberedAudioOnlyFallback = enabled;
+    PrefsStore.putBool('player_audio_only_remembered_v1', enabled);
+    PrefsStore.flushPrefSync();
   }
 
   // ===================== 本地观看历史兜底（游客模式也有继续观看） =====================
