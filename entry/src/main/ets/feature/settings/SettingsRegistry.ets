@@ -158,6 +158,7 @@ export const SIMPLE_MINE_GROUPS: SimpleGroupSpec[] = [
   {
     title: '底部内容模块区（与「我的页显示设置」联动）',
     items: [
+      { id: 'mine_history_module', title: '历史记录（横向轨道）', subtitle: '底部最近观看历史横向卡片与全部入口（开启时若总模块关闭将自动同步开启）' },
       { id: 'mine_watch_later', title: '稍后再看', subtitle: '底部稍后再看预览轨道与全部入口（开启时若总模块关闭将自动同步开启）' },
       { id: 'mine_favorites', title: '我的收藏', subtitle: '底部收藏夹与追番 · 影视入口（开启时若总模块关闭将自动同步开启）' }
     ]
@@ -395,6 +396,17 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     simpleId: 'play_settings'
   },
   {
+    id: 'sr_player_fs_orient_switch',
+    title: '横竖屏全屏切换按钮（Story 全屏播放 / 横屏全屏切竖屏全屏）',
+    subtitle: '播放与手势 → 播放设置 → 画面与全屏',
+    keywords: '全屏播放 全屏按钮 切换全屏 横屏全屏 竖屏全屏 切竖屏 切横屏 竖屏容器 横屏视频 Story全屏 竖屏浏览 全屏开关 方向切换',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'screen_panel',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
     id: 'sr_player_panel_tabs',
     title: '信息面板标签页、左右滑动调节评论区大小、大屏分栏与下方双栏布局',
     subtitle: '播放与手势 → 播放设置 → 详情页与信息面板',
@@ -570,6 +582,17 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     group: '播放与手势',
     route: 'settings_gesture',
     anchorId: 'story_gesture',
+    basic: true,
+    simpleId: 'gesture'
+  },
+  {
+    id: 'sr_landscape_fs_swipe_down_portrait',
+    title: '横屏全屏下拉切竖屏全屏（中区下滑手势）',
+    subtitle: '播放与手势 → 手势操控 → 滑动与点击',
+    keywords: '横屏全屏 下拉 下滑 竖屏全屏 切竖屏 切换竖屏全屏 中区下滑 下拉切换 手势 全屏手势 竖屏浏览',
+    group: '播放与手势',
+    route: 'settings_gesture',
+    anchorId: 'slide',
     basic: true,
     simpleId: 'gesture'
   },
@@ -868,9 +891,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_mine_display',
-    title: '我的页显示设置（顶部快捷入口 / 底部模块排序 / 稍后再看预览 / 隐藏消息中心 / 大会员徽标）',
+    title: '我的页显示设置（顶部快捷入口 / 历史记录轨道 / 底部模块排序 / 消息中心 / 大会员徽标）',
     subtitle: '同步与通用 → 我的页显示设置',
-    keywords: '我的 界面 快捷入口 快捷按钮 模块 自定义 稍后再看 稍后再看预览 我的收藏 历史记录 追番 影视 离线缓存 AI总结 笔记 排序 显示 消息 消息中心 铃铛 隐藏消息 社交干扰 大会员 徽标 VIP',
+    keywords: '我的 界面 快捷入口 快捷按钮 模块 自定义 历史记录 最近历史 最近观看 历史记录轨道 历史记录行 续播 稍后再看 稍后再看预览 我的收藏 追番 影视 离线缓存 AI总结 笔记 排序 显示 消息 消息中心 铃铛 隐藏消息 社交干扰 大会员 徽标 VIP',
     group: '同步与通用',
     route: 'settings_mine_display',
     anchorId: 'mine_modules',

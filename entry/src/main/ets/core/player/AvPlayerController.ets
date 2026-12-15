@@ -4773,6 +4773,12 @@ export class AvPlayerController implements SystemMediaHost {
     const clamped: number = Math.max(0, Math.floor(ms));
     this.lastKnownPosMs = clamped;
     this.lastPosWallTs = Date.now();
+    if (this.pausedPosSnapshotMs >= 0) {
+      this.pausedPosSnapshotMs = clamped;
+    }
+    if (this.resumeAnchorPosMs >= 0) {
+      this.resumeAnchorPosMs = clamped;
+    }
     if (this.recoveringMidPlayback) {
       // 正在原位重建恢复中：刷新目标跳转位置，待 prepared 阶段直接定位到最新拖拽点
       this.pendingSeekMs = clamped;

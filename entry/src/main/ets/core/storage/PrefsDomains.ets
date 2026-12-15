@@ -156,6 +156,8 @@ const PLAYBACK_FIELDS: Set<string> = new Set<string>([
   'autoSystemPipOnBackground',
   'autoFullscreenOnEnter',
   'fullscreenOrientation',
+  'playerFsOrientSwitchBtn',
+  'landscapeFsSwipeDownPortrait',
   'exitFullscreenOnComplete',
   'defaultExpandDesc',
   'showRelatedVideos',

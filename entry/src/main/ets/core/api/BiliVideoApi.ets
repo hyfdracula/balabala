@@ -1426,8 +1426,8 @@ export class BiliVideoApi {
     BiliCommentApi.lastPostedComment = v;
   }
 
-  static getLastCommentFetchMeta(oid: string, type: number = 1): CommentFetchMeta {
-    return BiliCommentApi.getLastCommentFetchMeta(oid, type);
+  static getLastCommentFetchMeta(oid: string, type: number = 1, sort?: number): CommentFetchMeta {
+    return BiliCommentApi.getLastCommentFetchMeta(oid, type, sort);
   }
 
   static async fetchComments(

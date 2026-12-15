@@ -1978,6 +1978,7 @@ export class SafeArea {
 
     const expectsRotation: boolean = targetOrient !== null && (
       (fullscreen && !portraitVideo && !isCurrentlyLandscape) ||
+      (fullscreen && portraitVideo && isCurrentlyLandscape && targetOrient === window.Orientation.PORTRAIT) ||
       (!fullscreen && isCurrentlyLandscape)
     );
     const keepBlackDuringRotation: boolean = fullscreen || expectsRotation || SafeArea.rotationInProgress;

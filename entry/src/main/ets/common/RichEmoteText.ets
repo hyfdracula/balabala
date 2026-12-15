@@ -123,6 +123,7 @@ export struct RichEmoteText {
             .fontSize(this.fontSizeVal)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.linkAccentColor())
+            .decoration({ type: TextDecorationType.Underline, color: this.linkAccentColor() })
             .onClick(() => {
               if (this.onTimestampClick !== undefined) {
                 this.onTimestampClick(seg.timeSec, seg.linkTitle);
@@ -252,8 +253,11 @@ export struct CommentTimestampBar {
   onJump: (sec: number, label: string) => void = () => {};
 
   @State private lastJumpedSec: number = -1;
+  @State private barViewportW: number = 0;
+  @State private barContentW: number = 0;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  private readonly barScroller: Scroller = new Scroller();
 
   aboutToAppear(): void {
     if (this.externalActiveSec >= 0) {
@@ -267,6 +271,61 @@ export struct CommentTimestampBar {
 
   private points(): CommentTimestampPoint[] {
     return Format.extractTimestamps(this.content, this.maxDurationSec);
+  }
+
+  private canScrollHoriz(): boolean {
+    if (this.barViewportW > 1 && this.barContentW > 1) {
+      return this.barContentW > (this.barViewportW + 2);
+    }
+    return this.points().length > 2;
+  }
+
+  private judgeBarPan(event: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult {
+    if (!current.isBuiltIn() || current.getType() !== GestureControl.GestureType.PAN_GESTURE) {
+      return GestureJudgeResult.CONTINUE;
+    }
+    if (!this.canScrollHoriz()) {
+      return GestureJudgeResult.REJECT;
+    }
+    const panEvt: PanGestureEvent = event as PanGestureEvent;
+    const dx: number = Number.isFinite(panEvt.offsetX) ? panEvt.offsetX : 0;
+    const dy: number = Number.isFinite(panEvt.offsetY) ? panEvt.offsetY : 0;
+    const vx: number = Number.isFinite(panEvt.velocityX) ? panEvt.velocityX : 0;
+    const vy: number = Number.isFinite(panEvt.velocityY) ? panEvt.velocityY : 0;
+    const absX: number = Math.abs(dx);
+    const absY: number = Math.abs(dy);
+    if (absY > 0 && absX < absY * 1.15) {
+      return GestureJudgeResult.REJECT;
+    }
+    if (absX === 0 && absY === 0 && Math.abs(vy) > 0 && Math.abs(vx) < Math.abs(vy) * 1.15) {
+      return GestureJudgeResult.REJECT;
+    }
+    let atStart: boolean = false;
+    let atEnd: boolean = false;
+    const targetInfo: EventTargetInfo = current.getEventTargetInfo();
+    if (targetInfo instanceof ScrollableTargetInfo) {
+      atStart = targetInfo.isBegin();
+      atEnd = targetInfo.isEnd();
+    } else {
+      try {
+        const curX: number = this.barScroller.currentOffset().xOffset;
+        atStart = !Number.isFinite(curX) || curX <= 1;
+        atEnd = this.barScroller.isAtEnd();
+      } catch (_e) {
+        atStart = true;
+      }
+    }
+    if (atStart && atEnd) {
+      return GestureJudgeResult.REJECT;
+    }
+    const dirX: number = absX > 0.5 ? dx : vx;
+    if (atStart && dirX > 0) {
+      return GestureJudgeResult.REJECT;
+    }
+    if (atEnd && dirX < 0) {
+      return GestureJudgeResult.REJECT;
+    }
+    return GestureJudgeResult.CONTINUE;
   }
 
   private accentColor(): string {
@@ -325,7 +384,7 @@ export struct CommentTimestampBar {
           .alignItems(VerticalAlign.Center)
           .flexShrink(0)
 
-          Scroll() {
+          Scroll(this.barScroller) {
             Row({ space: 6 }) {
               ForEach(this.points(), (pt: CommentTimestampPoint, idx: number) => {
                 Row({ space: 3 }) {
@@ -357,9 +416,31 @@ export struct CommentTimestampBar {
               }, (pt: CommentTimestampPoint, idx: number) => idx + '_' + pt.sec + '_' + pt.label + '_' + (this.lastJumpedSec === pt.sec ? '1' : '0') + '_' + (this.themeDark ? 'd' : 'l') + '_' + this.accentRev)
             }
             .alignItems(VerticalAlign.Center)
+            .onAreaChange((_oldVal: Area, newVal: Area) => {
+              const w: number = Number(newVal.width);
+              if (Number.isFinite(w) && w > 1 && Math.abs(w - this.barContentW) > 0.5) {
+                this.barContentW = w;
+              }
+            })
           }
-          .scrollable(ScrollDirection.Horizontal)
+          .scrollable(this.canScrollHoriz() ? ScrollDirection.Horizontal : ScrollDirection.None)
+          .enableScrollInteraction(this.canScrollHoriz())
+          .align(Alignment.Start)
           .scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.None)
+          .nestedScroll({
+            scrollForward: NestedScrollMode.SELF_FIRST,
+            scrollBackward: NestedScrollMode.SELF_FIRST
+          })
+          .onAreaChange((_oldVal: Area, newVal: Area) => {
+            const w: number = Number(newVal.width);
+            if (Number.isFinite(w) && w > 1 && Math.abs(w - this.barViewportW) > 0.5) {
+              this.barViewportW = w;
+            }
+          })
+          .onGestureRecognizerJudgeBegin((event: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
+            return this.judgeBarPan(event, current);
+          })
           .layoutWeight(1)
         }
         .id('comment_ts_multi_bar')

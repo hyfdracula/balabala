@@ -551,26 +551,38 @@ export class BiliCommentApi {
     };
   }
 
-  static getLastCommentFetchMeta(oid: string, type: number = 1): CommentFetchMeta {
+  static getLastCommentFetchMeta(oid: string, type: number = 1, sort?: number): CommentFetchMeta {
     const effectiveOid: string = normalizeReplyOid(oid);
     if (effectiveOid === '' || effectiveOid === '0') {
       return BiliCommentApi.defaultCommentFetchMeta();
     }
-    const key: string = String(type) + '_' + effectiveOid;
-    const found: CommentFetchMeta | undefined = BiliCommentApi.commentMetaMap.get(key);
+    const baseKey: string = String(type) + '_' + effectiveOid;
+    if (sort !== undefined) {
+      const normMode: number = (sort === 2 || sort === 0) ? 2 : 3;
+      const scopedFound: CommentFetchMeta | undefined = BiliCommentApi.commentMetaMap.get(baseKey + '_' + String(normMode));
+      if (scopedFound !== undefined) {
+        return scopedFound;
+      }
+    }
+    const found: CommentFetchMeta | undefined = BiliCommentApi.commentMetaMap.get(baseKey);
     return found !== undefined ? found : BiliCommentApi.defaultCommentFetchMeta();
   }
 
   private static putCommentMeta(key: string, meta: CommentFetchMeta): void {
     BiliCommentApi.commentMetaMap.delete(key);
     BiliCommentApi.commentMetaMap.set(key, meta);
-    while (BiliCommentApi.commentMetaMap.size > 40) {
+    while (BiliCommentApi.commentMetaMap.size > 80) {
       const first: IteratorResult<string> = BiliCommentApi.commentMetaMap.keys().next();
       if (first.done) {
         break;
       }
       BiliCommentApi.commentMetaMap.delete(first.value);
     }
+  }
+
+  private static putCommentMetaForMode(baseKey: string, mode: number, meta: CommentFetchMeta): void {
+    BiliCommentApi.putCommentMeta(baseKey, meta);
+    BiliCommentApi.putCommentMeta(baseKey + '_' + String(mode), meta);
   }
 
   private static putCommentCursor(key: string, state: CommentCursorState): void {
@@ -1331,7 +1343,7 @@ export class BiliCommentApi {
         const pGrpc: ParsedCommentPage | null = await tryGrpcMain('', 0, true);
         if (closedCode !== 0) {
           AiCommentGuard.resetScopeStats(effectiveOid, type);
-          BiliCommentApi.putCommentMeta(metaKey, {
+          BiliCommentApi.putCommentMetaForMode(metaKey, mode, {
             ok: true,
             closed: true,
             errorCode: closedCode,
@@ -1356,7 +1368,7 @@ export class BiliCommentApi {
         const pWbi: ParsedCommentPage | null = await tryWbiMain('', true);
         if (closedCode !== 0) {
           AiCommentGuard.resetScopeStats(effectiveOid, type);
-          BiliCommentApi.putCommentMeta(metaKey, {
+          BiliCommentApi.putCommentMetaForMode(metaKey, mode, {
             ok: true,
             closed: true,
             errorCode: closedCode,
@@ -1431,7 +1443,7 @@ export class BiliCommentApi {
         const pMain: ParsedCommentPage | null = await tryCursorMain(0);
         if (closedCode !== 0) {
           AiCommentGuard.resetScopeStats(effectiveOid, type);
-          BiliCommentApi.putCommentMeta(metaKey, {
+          BiliCommentApi.putCommentMetaForMode(metaKey, mode, {
             ok: true,
             closed: true,
             errorCode: closedCode,
@@ -1456,7 +1468,7 @@ export class BiliCommentApi {
         const pLeg: ParsedCommentPage | null = await tryLegacyReply(1);
         if (closedCode !== 0) {
           AiCommentGuard.resetScopeStats(effectiveOid, type);
-          BiliCommentApi.putCommentMeta(metaKey, {
+          BiliCommentApi.putCommentMetaForMode(metaKey, mode, {
             ok: true,
             closed: true,
             errorCode: closedCode,
@@ -1490,8 +1502,8 @@ export class BiliCommentApi {
     } else {
       const prevCursor: CommentCursorState | undefined = BiliCommentApi.commentCursorMap.get(cursorKey);
       if (prevCursor !== undefined && prevCursor.isEnd) {
-        const prevMeta: CommentFetchMeta = BiliCommentApi.getLastCommentFetchMeta(effectiveOid, type);
-        BiliCommentApi.putCommentMeta(metaKey, {
+        const prevMeta: CommentFetchMeta = BiliCommentApi.getLastCommentFetchMeta(effectiveOid, type, mode);
+        BiliCommentApi.putCommentMetaForMode(metaKey, mode, {
           ok: true,
           closed: false,
           errorCode: 0,
@@ -1623,8 +1635,8 @@ export class BiliCommentApi {
       if (isFirstPage) {
         AiCommentGuard.resetScopeStats(effectiveOid, type);
       }
-      const prevMeta: CommentFetchMeta = BiliCommentApi.getLastCommentFetchMeta(effectiveOid, type);
-      BiliCommentApi.putCommentMeta(metaKey, {
+      const prevMeta: CommentFetchMeta = BiliCommentApi.getLastCommentFetchMeta(effectiveOid, type, mode);
+      BiliCommentApi.putCommentMetaForMode(metaKey, mode, {
         ok: false,
         closed: false,
         errorCode: lastFailCode,
@@ -1667,8 +1679,8 @@ export class BiliCommentApi {
       preparedItems, acceptedPage.detectedUpMid, false
     );
     AiCommentGuard.mergeScopeStats(effectiveOid, type, outcome.stats, isFirstPage);
-    const prevMeta2: CommentFetchMeta = BiliCommentApi.getLastCommentFetchMeta(effectiveOid, type);
-    BiliCommentApi.putCommentMeta(metaKey, {
+    const prevMeta2: CommentFetchMeta = BiliCommentApi.getLastCommentFetchMeta(effectiveOid, type, mode);
+    BiliCommentApi.putCommentMetaForMode(metaKey, mode, {
       ok: true,
       closed: false,
       errorCode: 0,

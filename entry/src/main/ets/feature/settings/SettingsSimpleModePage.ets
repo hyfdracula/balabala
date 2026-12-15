@@ -20,6 +20,7 @@ import {
   SimpleGroupSpec,
   SimpleItemSpec
 } from './SettingsRegistry';
+import { mineModuleTitle, simpleMineIdToModuleId } from '../mine/MineModulesConfig';
 import { mineShortcutTitle, simpleMineIdToShortcutId } from '../mine/MineShortcutsConfig';
 import {
   SettingsBannerCard,
@@ -141,6 +142,7 @@ export struct SettingsSimpleModePage {
     if (id === 'mine_profile') { return $r('sys.symbol.person'); }
     if (id === 'mine_message') { return $r('sys.symbol.bell'); }
     if (id === 'mine_history') { return $r('sys.symbol.clock_fill'); }
+    if (id === 'mine_history_module') { return $r('sys.symbol.clock'); }
     if (id === 'mine_offline') { return $r('sys.symbol.arrow_down_circle'); }
     if (id === 'mine_ai') { return $r('sys.symbol.wand_and_stars'); }
     if (id === 'mine_notes') { return $r('sys.symbol.square_and_pencil'); }
@@ -209,12 +211,10 @@ export struct SettingsSimpleModePage {
       if (!checked) {
         return;
       }
-      if (id === 'mine_watch_later' && c.mineModules.indexOf('watch_later') < 0) {
-        c.mineModules = c.mineModules.concat(['watch_later']);
-        syncNotice = '已同步在「我的页显示设置」开启稍后再看模块';
-      } else if (id === 'mine_favorites' && c.mineModules.indexOf('favorites') < 0) {
-        c.mineModules = c.mineModules.concat(['favorites']);
-        syncNotice = '已同步在「我的页显示设置」开启我的收藏模块';
+      const modId: string = simpleMineIdToModuleId(id);
+      if (modId !== '' && c.mineModules.indexOf(modId) < 0) {
+        c.mineModules = c.mineModules.concat([modId]);
+        syncNotice = '已同步在「我的页显示设置」开启' + mineModuleTitle(modId) + '模块';
       } else if (id === 'mine_message' && c.hideMessageEntry) {
         c.hideMessageEntry = false;
         syncNotice = '已同步关闭「隐藏消息中心入口」，消息按钮将恢复显示';
@@ -235,11 +235,9 @@ export struct SettingsSimpleModePage {
     if (item.id === 'mine_message' && this.hideMessageEntry) {
       return '当前已在「我的页显示设置」隐藏消息中心入口；重新开启此处将同步恢复显示';
     }
-    if (item.id === 'mine_watch_later' && this.mineModules.indexOf('watch_later') < 0) {
-      return '当前「稍后再看」在「我的页显示设置」处于关闭状态；重新开启此处将同步启用';
-    }
-    if (item.id === 'mine_favorites' && this.mineModules.indexOf('favorites') < 0) {
-      return '当前「我的收藏」在「我的页显示设置」处于关闭状态；重新开启此处将同步启用';
+    const modId: string = simpleMineIdToModuleId(item.id);
+    if (modId !== '' && this.mineModules.indexOf(modId) < 0) {
+      return '当前「' + mineModuleTitle(modId) + '」在「我的页显示设置」处于关闭状态；重新开启此处将同步启用';
     }
     const scId: string = simpleMineIdToShortcutId(item.id);
     if (scId !== '' && this.mineShortcuts.indexOf(scId) < 0) {
@@ -339,7 +337,7 @@ export struct SettingsSimpleModePage {
               SettingsBannerCard({
                 icon: $r('sys.symbol.info_circle'),
                 title: '与「我的页显示设置」的联动规则',
-                subtitle: '顶部快捷按钮增删排序、底部模块排序与扩展模块均在「我的页显示设置」管理；此处重新勾选消息中心、快捷入口或稍后再看/收藏时，将自动同步放行对应总开关。',
+                subtitle: '顶部快捷按钮增删排序、底部模块排序与扩展模块均在「我的页显示设置」管理；此处重新勾选消息中心、快捷入口或历史记录/稍后再看/收藏时，将自动同步放行对应总开关。',
                 actionLabel: '显示设置',
                 entered: this.entered,
                 distanceVp: this.cardDist('b_mine_rule', 40),

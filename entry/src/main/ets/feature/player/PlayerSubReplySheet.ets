@@ -95,6 +95,16 @@ export struct PlayerSubReplySheetView {
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
+  @State private lastJumpedKey: string = '';
+  @State private lastJumpedSec: number = -1;
+
+  private triggerTimestampJump(key: string, sec: number, label: string): void {
+    this.lastJumpedKey = key;
+    this.lastJumpedSec = sec;
+    if (this.onJumpTimestamp !== undefined) {
+      this.onJumpTimestamp(sec, label);
+    }
+  }
 
   private subSpacing(): FlatCommentSpacingMetrics {
     return resolveFlatCommentSpacing(this.commentCardSpacing, 18, 8, 6, 4, 32, 38, 8);
@@ -266,13 +276,16 @@ export struct PlayerSubReplySheetView {
                 showDislike: true,
                 enableTimestamps: this.enableTimestamps,
                 maxTimestampSec: this.videoDurationSec,
+                externalActiveSec: this.lastJumpedKey === ('root_' + this.subRoot.rpid) ? this.lastJumpedSec : -1,
                 onOpenUpSpace: (c: CommentItem) => {
                   this.onOpenUpSpace(c);
                 },
                 onOpenLink: (link: CommentJumpLink) => {
                   this.onOpenLink(link);
                 },
-                onJumpTimestamp: this.onJumpTimestamp,
+                onJumpTimestamp: this.onJumpTimestamp !== undefined ? (sec: number, label?: string) => {
+                  this.triggerTimestampJump('root_' + this.subRoot.rpid, sec, label ?? '');
+                } : undefined,
                 onDelete: (c: CommentItem) => {
                   this.onDeleteRoot(c);
                 },
@@ -425,9 +438,7 @@ export struct PlayerSubReplySheetView {
                         this.onOpenLink(link);
                       },
                       onTimestampClick: this.onJumpTimestamp !== undefined ? (sec: number, label: string) => {
-                        if (this.onJumpTimestamp !== undefined) {
-                          this.onJumpTimestamp(sec, label);
-                        }
+                        this.triggerTimestampJump('sub_' + c.rpid, sec, label);
                       } : undefined
                     })
 
@@ -447,10 +458,9 @@ export struct PlayerSubReplySheetView {
                         content: c.content,
                         maxDurationSec: this.videoDurationSec,
                         compact: true,
+                        externalActiveSec: this.lastJumpedKey === ('sub_' + c.rpid) ? this.lastJumpedSec : -1,
                         onJump: (sec: number, label: string) => {
-                          if (this.onJumpTimestamp !== undefined) {
-                            this.onJumpTimestamp(sec, label);
-                          }
+                          this.triggerTimestampJump('sub_' + c.rpid, sec, label);
                         }
                       })
                     }
@@ -860,9 +870,7 @@ export struct PlayerSubReplySheetView {
                               this.onOpenLink(link);
                             },
                             onTimestampClick: this.onJumpTimestamp !== undefined ? (sec: number, label: string) => {
-                              if (this.onJumpTimestamp !== undefined) {
-                                this.onJumpTimestamp(sec, label);
-                              }
+                              this.triggerTimestampJump('dlg_' + dc.rpid, sec, label);
                             } : undefined
                           })
 
@@ -871,10 +879,9 @@ export struct PlayerSubReplySheetView {
                               content: dc.content,
                               maxDurationSec: this.videoDurationSec,
                               compact: true,
+                              externalActiveSec: this.lastJumpedKey === ('dlg_' + dc.rpid) ? this.lastJumpedSec : -1,
                               onJump: (sec: number, label: string) => {
-                                if (this.onJumpTimestamp !== undefined) {
-                                  this.onJumpTimestamp(sec, label);
-                                }
+                                this.triggerTimestampJump('dlg_' + dc.rpid, sec, label);
                               }
                             })
                           }

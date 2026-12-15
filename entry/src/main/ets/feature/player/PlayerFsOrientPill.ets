@@ -1,0 +1,191 @@
+import { Haptics } from '../../common/Haptics';
+import { Mat } from '../../common/Mat';
+import { Toast } from '../../common/Toast';
+import { Tokens } from '../../common/Tokens';
+import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
+import { VERTICAL_FS_PILL_HEIGHT_VP } from './PlayerFsOrientSwitchRules';
+
+/** 播放工具箱/设置快捷切换「横竖屏全屏切换按钮」持久化开关（立即热同步 Story 与播放页）。 */
+export function playerToggleFsOrientSwitchSetting(): void {
+  const cfg: AppSettings = PrefsStore.settings();
+  cfg.playerFsOrientSwitchBtn = !cfg.playerFsOrientSwitchBtn;
+  PrefsStore.saveSettings(cfg);
+  Haptics.tick();
+  Toast.info(cfg.playerFsOrientSwitchBtn ? '已开启横竖屏全屏切换按钮' : '已隐藏横竖屏全屏切换按钮');
+}
+
+/**
+ * 竖屏容器（Story 竖屏连刷 / PlayerPage 竖屏全屏）横屏视频正下方「全屏播放 / 横屏全屏」胶囊按钮：
+ * - 统一外层 `WithTheme(DARK)` 暗色光学作用域，兼顾浅色/深色/纯黑 OLED 及三档材质在纯黑背景上的高可读性；
+ * - 支持按压态防穿透回调（onTouchActive），杜绝在 Story 上点按按钮误触发底层长按 2x 加速。
+ */
+@Component
+export struct VerticalFsLandscapePill {
+  @Prop btnId: string = '';
+  @Prop label: string = '全屏播放';
+  @Prop accessLabel: string = '切换横屏全屏播放';
+  @Prop immersive: boolean = false;
+  @Prop themeDark: boolean = false;
+  @Prop materialQuality: string = 'exquisite';
+
+  onTap: () => void = () => {};
+  onTouchActive: (active: boolean) => void = () => {};
+
+  build() {
+    WithTheme({ colorMode: ThemeColorMode.DARK }) {
+      Row({ space: 6 }) {
+        SymbolGlyph($r('sys.symbol.arrow_up_left_and_arrow_down_right'))
+          .fontSize(13.5)
+          .maxFontScale(1.15)
+          .fontColor([Mat.videoCtrlIcon(this.immersive, false, this.materialQuality, '#F2FFFFFF')])
+        Text(this.label)
+          .fontSize(13)
+          .maxFontScale(1.15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Mat.videoCtrlFg(this.immersive, false, this.materialQuality, '#F2FFFFFF'))
+          .maxLines(1)
+      }
+      .id(this.btnId)
+      .accessibilityText(this.accessLabel)
+      .height(VERTICAL_FS_PILL_HEIGHT_VP)
+      .padding({ left: 15, right: 16 })
+      .borderRadius(VERTICAL_FS_PILL_HEIGHT_VP / 2)
+      .backgroundColor(Mat.videoCtrlBg(this.immersive, false, this.materialQuality, '#CC202124'))
+      .backgroundEffect(Mat.videoCtrlEffect(this.immersive, false, this.materialQuality))
+      .border(Mat.videoCtrlBorder(this.immersive, false, this.materialQuality, { width: 0.6, color: '#3DFFFFFF' }))
+      .shadow(Mat.videoCtrlShadow(this.immersive, false, this.materialQuality))
+      .alignItems(VerticalAlign.Center)
+      .justifyContent(FlexAlign.Center)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.93 })
+      .onTouch((ev: TouchEvent) => {
+        if (ev.type === TouchType.Down) {
+          this.onTouchActive(true);
+        } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+          this.onTouchActive(false);
+        }
+      })
+      .onClick(() => {
+        this.onTap();
+      })
+    }
+  }
+}
+
+/**
+ * 竖屏容器全宽透明定位宿主层（由 StoryPage 与 PlayerPage 共享，避免双端重复编排外层定位容器与穿透策略）。
+ */
+@Component
+export struct PlayerPortraitToLandscapeOverlay {
+  @Prop btnId: string = '';
+  @Prop label: string = '全屏播放';
+  @Prop accessLabel: string = '切换横屏全屏播放';
+  @Prop topY: number = 0;
+  @Prop overlayOpacity: number = 1;
+  @Prop immersive: boolean = false;
+  @Prop themeDark: boolean = false;
+  @Prop materialQuality: string = 'exquisite';
+
+  onTap: () => void = () => {};
+  onTouchActive: (active: boolean) => void = () => {};
+
+  build() {
+    Row() {
+      VerticalFsLandscapePill({
+        btnId: this.btnId,
+        label: this.label,
+        accessLabel: this.accessLabel,
+        immersive: this.immersive,
+        themeDark: this.themeDark,
+        materialQuality: this.materialQuality,
+        onTap: () => {
+          this.onTap();
+        },
+        onTouchActive: (active: boolean) => {
+          this.onTouchActive(active);
+        }
+      })
+    }
+    .width('100%')
+    .justifyContent(FlexAlign.Center)
+    .position({ x: 0, y: this.topY })
+    .opacity(this.overlayOpacity)
+    .hitTestBehavior(HitTestMode.Transparent)
+  }
+}
+
+/**
+ * 播放页全屏控制栏「横屏全屏 <-> 竖屏全屏」快捷切换按钮（支持双行简洁底栏与单行经典底栏共用）：
+ * - 横屏全屏宽栏位展示图标 +「竖屏」短字胶囊，窄栏位或竖屏全屏自动收敛为紧凑圆钮，杜绝底栏挤压溢出；
+ * - 完整适配原生 TabBar 沉浸光感作用域（inScope）与三档材质。
+ */
+@Component
+export struct PlayerFsOrientCtrlBtn {
+  @Prop btnId: string = '';
+  @Prop targetPortrait: boolean = true;
+  @Prop showLabel: boolean = false;
+  @Prop btnSize: number = 34;
+  @Prop iconSize: number = 15;
+  @Prop fontSize: number = 12;
+  @Prop padH: number = 9;
+  @Prop padV: number = 5.5;
+  @Prop immersive: boolean = false;
+  @Prop inScope: boolean = false;
+  @Prop themeDark: boolean = false;
+  @Prop materialQuality: string = 'exquisite';
+
+  onTap: () => void = () => {};
+
+  build() {
+    if (this.showLabel) {
+      Row({ space: 4 }) {
+        SymbolGlyph($r('sys.symbol.rectangle_portrait_rotate'))
+          .fontSize(this.iconSize)
+          .maxFontScale(1.15)
+          .fontColor([Mat.videoCtrlIcon(this.immersive, this.inScope, this.materialQuality, '#FFFFFF')])
+        Text(this.targetPortrait ? '竖屏' : '横屏')
+          .fontSize(this.fontSize)
+          .maxFontScale(1.15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Mat.videoCtrlFg(this.immersive, this.inScope, this.materialQuality, '#FFFFFF'))
+          .maxLines(1)
+      }
+      .id(this.btnId)
+      .accessibilityText(this.targetPortrait ? '切换竖屏全屏' : '切换横屏全屏')
+      .padding({ left: this.padH, right: this.padH, top: this.padV, bottom: this.padV })
+      .borderRadius(Tokens.rPill)
+      .backgroundColor(Mat.videoCtrlBg(this.immersive, this.inScope, this.materialQuality, '#66000000'))
+      .backgroundEffect(Mat.videoCtrlEffect(this.immersive, this.inScope, this.materialQuality))
+      .border(Mat.videoCtrlBorder(this.immersive, this.inScope, this.materialQuality))
+      .shadow(Mat.videoCtrlShadow(this.immersive, this.inScope, this.materialQuality))
+      .systemMaterial(Mat.videoCtrl(this.immersive, true, this.inScope, this.themeDark, this.materialQuality))
+      .alignItems(VerticalAlign.Center)
+      .flexShrink(0)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.93 })
+      .onClick(() => {
+        this.onTap();
+      })
+    } else {
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph($r('sys.symbol.rectangle_portrait_rotate'))
+          .fontSize(this.iconSize)
+          .maxFontScale(1.15)
+          .fontColor([Mat.videoCtrlIcon(this.immersive, this.inScope, this.materialQuality, '#FFFFFF')])
+      }
+      .id(this.btnId)
+      .accessibilityText(this.targetPortrait ? '切换竖屏全屏' : '切换横屏全屏')
+      .width(this.btnSize)
+      .height(this.btnSize)
+      .borderRadius(this.btnSize / 2)
+      .backgroundColor(Mat.videoCtrlBg(this.immersive, this.inScope, this.materialQuality, '#66000000'))
+      .backgroundEffect(Mat.videoCtrlEffect(this.immersive, this.inScope, this.materialQuality))
+      .border(Mat.videoCtrlBorder(this.immersive, this.inScope, this.materialQuality))
+      .shadow(Mat.videoCtrlShadow(this.immersive, this.inScope, this.materialQuality))
+      .systemMaterial(Mat.videoCtrl(this.immersive, true, this.inScope, this.themeDark, this.materialQuality))
+      .flexShrink(0)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+      .onClick(() => {
+        this.onTap();
+      })
+    }
+  }
+}

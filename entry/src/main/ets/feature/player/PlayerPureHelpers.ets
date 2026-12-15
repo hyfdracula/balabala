@@ -323,3 +323,66 @@ export function playerPickAsrAudioUrls(stream: PlayStreamBundle | null): string[
   }
   return urls;
 }
+
+export interface CommentTimestampJumpPlan {
+  valid: boolean;
+  clampedSec: number;
+  targetMs: number;
+  shouldExpandCollapsed: boolean;
+  shouldShowControls: boolean;
+  shouldBypassNetworkHold: boolean;
+  shouldSeekCast: boolean;
+  shouldResumePlayback: boolean;
+  toastText: string;
+}
+
+/**
+ * 纯逻辑计算评论/AI/章节时间节点空降执行计划：
+ * - 统一处理直播禁跳、负值/NaN 防护、总时长夹紧、折叠展开、控制栏呼出、
+ *   投屏转发、省流/流量待确认直启，以及暂停/完播/就绪态空降后自动续播（避免鸿蒙 AVPlayer 暂停态 seek 画面停在旧帧）。
+ */
+export function playerPlanCommentTimestampJump(
+  ts: number,
+  label: string,
+  isLive: boolean,
+  durationMs: number,
+  videoCollapsed: boolean,
+  screenLocked: boolean,
+  hasNetworkHold: boolean,
+  castActive: boolean,
+  playerState: string,
+  toastPrefix: string = '已空降至 '
+): CommentTimestampJumpPlan {
+  if (isLive || !Number.isFinite(ts) || ts < 0) {
+    return {
+      valid: false,
+      clampedSec: 0,
+      targetMs: 0,
+      shouldExpandCollapsed: false,
+      shouldShowControls: false,
+      shouldBypassNetworkHold: false,
+      shouldSeekCast: false,
+      shouldResumePlayback: false,
+      toastText: ''
+    };
+  }
+  const safeSec: number = Math.max(0, Math.floor(ts));
+  const maxSec: number = durationMs > 0 ? Math.floor(durationMs / 1000) : 0;
+  const clampedSec: number = maxSec > 0 ? Math.min(safeSec, maxSec) : safeSec;
+  const cleanLabel: string = label.trim();
+  const suffix: string = cleanLabel !== '' ? (' · ' + cleanLabel) : '';
+  const shouldResume: boolean = !hasNetworkHold && !castActive &&
+    (playerState === 'paused' || playerState === 'completed' || playerState === 'prepared');
+  const prefix: string = toastPrefix !== '' ? toastPrefix : '已空降至 ';
+  return {
+    valid: true,
+    clampedSec: clampedSec,
+    targetMs: clampedSec * 1000,
+    shouldExpandCollapsed: videoCollapsed,
+    shouldShowControls: !screenLocked,
+    shouldBypassNetworkHold: hasNetworkHold && !castActive,
+    shouldSeekCast: castActive,
+    shouldResumePlayback: shouldResume,
+    toastText: prefix + Format.duration(clampedSec) + suffix
+  };
+}

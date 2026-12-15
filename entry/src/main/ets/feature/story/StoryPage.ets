@@ -154,6 +154,13 @@ import {
   SpeedLockHintMode
 } from '../player/PlayerGestureEngine';
 import { StoryCenterGestureHudOverlay, StorySpeedHudOverlay } from './StoryGestureOverlay';
+import { PlayerPortraitToLandscapeOverlay } from '../player/PlayerFsOrientPill';
+import {
+  storyComputeLandscapeFsBtnTopY,
+  StoryFsReturnBridge,
+  StoryFsReturnPayload,
+  storyShouldShowLandscapeFsBtn
+} from '../player/PlayerFsOrientSwitchRules';
 import {
   STORY_COMMENT_DETENT_HALF,
   StoryCommentSheetHostState,
@@ -207,6 +214,7 @@ export struct StoryPage {
   @StorageLink('centerPlayBtn') centerPlayBtn: boolean = PrefsStore.settings().centerPlayBtn;
   @StorageLink('centerPlayBtnMinimal') centerPlayBtnMinimal: boolean = PrefsStore.settings().centerPlayBtnMinimal;
   @StorageLink(StorageKeys.PLAYER_QUICK_AUDIO_BTN) playerQuickAudioBtn: boolean = PrefsStore.settings().playerQuickAudioBtn;
+  @StorageLink(StorageKeys.PLAYER_FS_ORIENT_SWITCH_BTN) playerFsOrientSwitchBtn: boolean = PrefsStore.settings().playerFsOrientSwitchBtn;
   @StorageLink('authRefreshTick') @Watch('onAuthRefresh') authRefreshTick: number = 0;
 
   @State private items: VideoCardItem[] = [];
@@ -490,17 +498,29 @@ export struct StoryPage {
     if (!Number.isFinite(ts) || ts < 0) {
       return;
     }
-    const ctrl: AvPlayerController | null = this.activeCtrl();
-    if (ctrl === null) {
+    const slot: StoryPlayerSlot | null = this.activeSlot();
+    if (slot === null) {
       return;
     }
+    const ctrl: AvPlayerController = slot.ctrl;
     const safeSec: number = Math.max(0, Math.floor(ts));
     const maxSec: number = this.storyVideoDurationSec();
     const clampedSec: number = maxSec > 0 ? Math.min(safeSec, maxSec) : safeSec;
     const targetMs: number = clampedSec * 1000;
+    const curSt: string = ctrl.getState();
+    const shouldResume: boolean = curSt === 'completed' || curSt === 'paused' || curSt === 'prepared';
     Haptics.tick();
+    slot.currentMs = targetMs;
     this.currentMs = targetMs;
+    this.dmHitBridge.setTimeMs(targetMs);
+    this.danmakuSeekRev += 1;
+    if (this.storyDanmakuOn && this.currentCid > 0) {
+      this.ensureStoryDanmakuForMs(targetMs, this.sessionSeq);
+    }
     ctrl.seekTo(targetMs);
+    if (shouldResume) {
+      ctrl.play();
+    }
     const suffix: string = label.trim() !== '' ? (' · ' + label.trim()) : '';
     Toast.info('已空降至 ' + Format.duration(clampedSec) + suffix);
   }
@@ -4628,7 +4648,7 @@ export struct StoryPage {
     this.syncStoryCommentStagePose(true, expanded, true);
   }
 
-  private openDetailCurrent(): void {
+  private openDetailCurrent(startLandscapeFs: boolean = false): void {
     const it: VideoCardItem | null = this.currentItem();
     if (it === null) {
       return;
@@ -4643,8 +4663,9 @@ export struct StoryPage {
     if (bv !== '') {
       PlayPreloadCache.warmVideo(bv, resolvedCid);
     }
-    const vw: number = this.videoW > 16 ? this.videoW : (it.width !== undefined ? it.width : 0);
-    const vh: number = this.videoH > 16 ? this.videoH : (it.height !== undefined ? it.height : 0);
+    const dims: number[] = this.slideEffectiveDims(it, this.slotVisualRev);
+    const vw: number = dims[0] > 16 ? dims[0] : (this.videoW > 16 ? this.videoW : 0);
+    const vh: number = dims[1] > 16 ? dims[1] : (this.videoH > 16 ? this.videoH : 0);
     const p: PlayerRouteParam = {
       bvid: bv,
       aid: it.aid,
@@ -4663,11 +4684,63 @@ export struct StoryPage {
       argueMsg: this.slideArgueMsg(it, this.itemMetaRev) !== '' ? this.slideArgueMsg(it, this.itemMetaRev) : undefined,
       argueLink: it.argueLink,
       forcePlayerPage: true,
+      startLandscapeFullscreen: startLandscapeFs ? true : undefined,
+      fromStoryLandscapeFs: startLandscapeFs ? true : undefined,
       tname: it.tname !== '' ? it.tname : undefined,
       tid: it.tid !== undefined && it.tid > 0 ? it.tid : undefined,
       trackId: it.trackId !== undefined && it.trackId !== '' ? it.trackId : undefined
     };
-    pushFreshPlayerRoute(this.stack, p);
+    pushFreshPlayerRoute(this.stack, p, !startLandscapeFs);
+  }
+
+  private slideEffectiveDims(item: VideoCardItem, _rev: number): number[] {
+    const slot: StoryPlayerSlot | undefined = this.slots.get(item.id);
+    if (slot !== undefined && slot.videoW > 0 && slot.videoH > 0) {
+      return [slot.videoW, slot.videoH];
+    }
+    if (item.width !== undefined && item.width > 0 && item.height !== undefined && item.height > 0) {
+      return [item.width, item.height];
+    }
+    return [0, 0];
+  }
+
+  private storyLandscapeFsBtnTopY(item: VideoCardItem, rev: number): number {
+    const box: VideoRenderBox = this.slideRenderBox(item, rev);
+    return storyComputeLandscapeFsBtnTopY({
+      stageW: this.stageW,
+      stageH: this.stageH,
+      renderH: box.h,
+      shiftUpVp: this.slideShiftUp(item, rev),
+      topInset: this.topInset,
+      bottomInset: this.bottomInset,
+      aspectMode: this.resolveSlideAspectMode(item, rev),
+      vrActive: this.isSlideVrActive(item.id, rev),
+      compactViewport: this.isCompactStoryViewport(),
+      ultraShortViewport: this.isUltraShortStoryViewport()
+    });
+  }
+
+  private shouldShowStoryLandscapeFsBtn(item: VideoCardItem, rev: number): boolean {
+    const dims: number[] = this.slideEffectiveDims(item, rev);
+    if (!storyShouldShowLandscapeFsBtn({
+      switchEnabled: this.playerFsOrientSwitchBtn,
+      videoW: dims[0],
+      videoH: dims[1],
+      stageW: this.stageW,
+      stageH: this.stageH,
+      pureImmersiveMode: this.pureImmersiveMode,
+      commentSheetOpen: this.commentSheetOpen,
+      heroActive: this.heroActive,
+      heroPopFrozen: this.heroPopFrozen,
+      playError: this.playError
+    })) {
+      return false;
+    }
+    return this.storyLandscapeFsBtnTopY(item, rev) >= 0;
+  }
+
+  private openLandscapeFullscreenCurrent(): void {
+    this.openDetailCurrent(true);
   }
 
   /** 将当前竖屏视频无缝移交至全局「听音乐」界面，关闭视频画面并保留当前进度续听 */
@@ -4675,6 +4748,7 @@ export struct StoryPage {
     if (this.popCommitted) {
       return;
     }
+    StoryFsReturnBridge.clear();
     const it: VideoCardItem | null = this.currentItem();
     if (it === null || it.isLive) {
       return;
@@ -6725,6 +6799,26 @@ export struct StoryPage {
                 .opacity(this.commentChromeOpacity)
                 .hitTestBehavior(HitTestMode.Transparent)
 
+                // 横屏视频在竖屏 Story 容器内居中播放时的「全屏播放」快捷胶囊（受设置开关控制，默认关闭保持原界面）
+                if (idx === this.currentIndex && this.shouldShowStoryLandscapeFsBtn(item, this.slotVisualRev)) {
+                  PlayerPortraitToLandscapeOverlay({
+                    btnId: 'story_landscape_fs_btn',
+                    label: '全屏播放',
+                    accessLabel: '切换横屏全屏播放',
+                    topY: this.storyLandscapeFsBtnTopY(item, this.slotVisualRev),
+                    overlayOpacity: this.commentChromeOpacity,
+                    immersive: this.isStoryControlsImmersiveActive(),
+                    themeDark: this.themeDark,
+                    materialQuality: this.materialQuality,
+                    onTouchActive: (active: boolean) => {
+                      this.actionRailTouchActive = active;
+                    },
+                    onTap: () => {
+                      this.openLandscapeFullscreenCurrent();
+                    }
+                  })
+                }
+
                 // 独立悬浮的竖屏沉浸光感互动栏（点赞 / 评论 / 收藏 / 详情）：
                 // 直接以真实尺寸通过 Edges 紧贴右侧（或智感握姿左侧）锚定并保持默认 HitTestMode，避免外层全宽 Transparent 容器把长按收藏事件穿透到下层倍速热区
                 Stack({ alignContent: Alignment.Center }) {
@@ -7052,7 +7146,32 @@ export struct StoryPage {
         if (st === 'paused' || st === 'prepared' || st === 'stopped') {
           this.isBuffering = false;
         }
-        void ctrl.handleForegroundReturn(active !== null ? this.effectiveSlotSurfaceId(active) : '');
+        const curItemForRet: VideoCardItem | null = this.currentItem();
+        const curBvForRet: string = curItemForRet !== null ? this.resolveItemBvid(curItemForRet) : '';
+        const fsReturn: StoryFsReturnPayload | null = curBvForRet !== ''
+          ? StoryFsReturnBridge.consumeFor(curBvForRet)
+          : null;
+        if (fsReturn !== null) {
+          this.currentMs = fsReturn.posMs;
+          this.dmHitBridge.setTimeMs(fsReturn.posMs);
+          this.danmakuSeekRev += 1;
+        }
+        const liveSidNow: string = active !== null ? this.effectiveSlotSurfaceId(active) : '';
+        void ctrl.handleForegroundReturn(liveSidNow).then(() => {
+          if (this.pageDisposed || !this.pageActive || active === null || fsReturn === null) {
+            return;
+          }
+          if (fsReturn.posMs > 0) {
+            ctrl.seekTo(fsReturn.posMs);
+          }
+          if (fsReturn.wasPlaying) {
+            active.wantPlay = true;
+            ctrl.setAvSessionEnabled(true);
+            if (!ctrl.play()) {
+              this.activateSlide(this.currentIndex, true);
+            }
+          }
+        });
       }
       KeyboardShortcuts.registerBackHandler(this.shortcutId, (): boolean => {
         if (this.commentSheetOpen) {

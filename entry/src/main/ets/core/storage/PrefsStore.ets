@@ -55,6 +55,13 @@ import {
   normalizeMineShortcuts
 } from '../../feature/mine/MineShortcutsConfig';
 import {
+  ALL_MINE_MODULES,
+  DEFAULT_MINE_MODULES,
+  migrateMineModulesForHistoryDefault,
+  migrateSimpleMineIdsForHistoryModule,
+  normalizeMineModules
+} from '../../feature/mine/MineModulesConfig';
+import {
   addSearchHistoryItem,
   normalizeSearchHistoryList,
   parseSearchHistoryJson,
@@ -231,6 +238,7 @@ export const DEFAULT_SIMPLE_MINE_ITEMS: string[] = [
   'mine_offline',
   'mine_ai',
   'mine_notes',
+  'mine_history_module',
   'mine_watch_later',
   'mine_favorites'
 ];
@@ -242,25 +250,12 @@ export const ALL_SIMPLE_MINE_ITEMS: string[] = [
   'mine_offline',
   'mine_ai',
   'mine_notes',
+  'mine_history_module',
   'mine_watch_later',
   'mine_favorites'
 ];
 
-export const DEFAULT_MINE_MODULES: string[] = [
-  'watch_later',
-  'favorites'
-];
-
-export const ALL_MINE_MODULES: string[] = [
-  'watch_later',
-  'favorites',
-  'history',
-  'bangumi',
-  'offline',
-  'ai_summary',
-  'notes'
-];
-
+export { ALL_MINE_MODULES, DEFAULT_MINE_MODULES } from '../../feature/mine/MineModulesConfig';
 export { ALL_MINE_SHORTCUTS, DEFAULT_MINE_SHORTCUTS } from '../../feature/mine/MineShortcutsConfig';
 
 interface AuthBackupPayload {
@@ -453,6 +448,8 @@ export interface AppSettings extends DockCustomSnapshot {
   autoSystemPipOnBackground: boolean; // 视频播放时退至后台自动触发系统画中画浮窗
   autoFullscreenOnEnter: boolean; // 进入视频页自动全屏
   fullscreenOrientation: string; // 'auto' | 'landscape' | 'portrait'
+  playerFsOrientSwitchBtn: boolean; // 在 Story 竖屏连刷横屏视频下方与播放页全屏时显示横/竖屏全屏切换按钮（默认关闭，保持原有界面）
+  landscapeFsSwipeDownPortrait: boolean; // 横屏全屏中区下滑切换为竖屏全屏，再次下滑退出全屏（默认关闭，保持原下滑直接退出全屏）
   exitFullscreenOnComplete: boolean;
   defaultExpandDesc: boolean; // 默认展开视频简介
   showRelatedVideos: boolean; // 视频页显示相关推荐
@@ -642,7 +639,7 @@ export interface AppSettings extends DockCustomSnapshot {
   mineShowWatchLaterPreview: boolean;
   mineCardOrder: string[]; // ['bento', 'history', 'watch_later', 'favorites']
   mineShortcuts: string[]; // subset & order of ALL_MINE_SHORTCUTS（默认 ['history', 'offline', 'ai_summary', 'notes']）
-  mineModules: string[]; // subset & order of ALL_MINE_MODULES（默认 ['watch_later', 'favorites']）
+  mineModules: string[]; // subset & order of ALL_MINE_MODULES（默认 ['history', 'watch_later', 'favorites']）
 
   // 搜索与过滤
   hideSearchDiscover: boolean;
@@ -822,6 +819,8 @@ export function defaultAppSettings(): AppSettings {
     autoSystemPipOnBackground: false,
     autoFullscreenOnEnter: false,
     fullscreenOrientation: 'auto',
+    playerFsOrientSwitchBtn: false,
+    landscapeFsSwipeDownPortrait: false,
     exitFullscreenOnComplete: false,
     defaultExpandDesc: false,
     showRelatedVideos: true,
@@ -1512,6 +1511,8 @@ export class PrefsStore {
         out.autoSystemPipOnBackground = mergeBool('autoSystemPipOnBackground', def.autoSystemPipOnBackground);
         out.autoFullscreenOnEnter = mergeBool('autoFullscreenOnEnter', def.autoFullscreenOnEnter);
         out.fullscreenOrientation = mergeStr('fullscreenOrientation', def.fullscreenOrientation);
+        out.playerFsOrientSwitchBtn = mergeBool('playerFsOrientSwitchBtn', def.playerFsOrientSwitchBtn);
+        out.landscapeFsSwipeDownPortrait = mergeBool('landscapeFsSwipeDownPortrait', def.landscapeFsSwipeDownPortrait);
         out.exitFullscreenOnComplete = mergeBool('exitFullscreenOnComplete', def.exitFullscreenOnComplete);
         out.defaultExpandDesc = mergeBool('defaultExpandDesc', def.defaultExpandDesc);
         out.showRelatedVideos = mergeBool('showRelatedVideos', def.showRelatedVideos);
@@ -1996,14 +1997,7 @@ export class PrefsStore {
         }
         const rawMineModules = parsed['mineModules'];
         if (Array.isArray(rawMineModules)) {
-          const cleanMods: string[] = [];
-          for (let i = 0; i < rawMineModules.length; i++) {
-            const mId: string = String(rawMineModules[i] ?? '').trim();
-            if (mId !== '' && ALL_MINE_MODULES.indexOf(mId) >= 0 && cleanMods.indexOf(mId) < 0) {
-              cleanMods.push(mId);
-            }
-          }
-          out.mineModules = cleanMods;
+          out.mineModules = normalizeMineModules(rawMineModules);
         }
 
         out.hideSearchDiscover = mergeBool('hideSearchDiscover', def.hideSearchDiscover);
@@ -2061,6 +2055,14 @@ export class PrefsStore {
             }
           }
           out.simpleMineVisibleIds = cleanMine;
+        }
+        let needPersistMineHistoryModule: boolean = false;
+        if (!PrefsStore.getBool('migrated_mine_history_module_v1', false)) {
+          const modMig = migrateMineModulesForHistoryDefault(out.mineModules, false);
+          out.mineModules = modMig.modules;
+          const simpleMig = migrateSimpleMineIdsForHistoryModule(out.simpleMineVisibleIds, false);
+          out.simpleMineVisibleIds = simpleMig.ids;
+          needPersistMineHistoryModule = true;
         }
 
         out.danmakuOn = mergeBool('danmakuOn', def.danmakuOn);
@@ -2171,12 +2173,15 @@ export class PrefsStore {
             out.aiPromptPresets = cleanP;
           }
         }
-        if (needPersistDafeiyuBannerOff || needPersistSubtitleBtnAll) {
+        if (needPersistDafeiyuBannerOff || needPersistSubtitleBtnAll || needPersistMineHistoryModule) {
           if (needPersistDafeiyuBannerOff) {
             PrefsStore.putBool('migrated_dafeiyu_banner_off_v1', true);
           }
           if (needPersistSubtitleBtnAll) {
             PrefsStore.putBool('migrated_subtitle_btn_all_v1', true);
+          }
+          if (needPersistMineHistoryModule) {
+            PrefsStore.putBool('migrated_mine_history_module_v1', true);
           }
           PrefsStore.putStr(SETTINGS_JSON_KEY, JSON.stringify(out));
           PrefsStore.flushPrefSync();
@@ -2192,6 +2197,9 @@ export class PrefsStore {
     }
     if (!PrefsStore.getBool('migrated_subtitle_btn_all_v1', false)) {
       PrefsStore.putBool('migrated_subtitle_btn_all_v1', true);
+    }
+    if (!PrefsStore.getBool('migrated_mine_history_module_v1', false)) {
+      PrefsStore.putBool('migrated_mine_history_module_v1', true);
     }
 
     // 兼容旧版单键迁移
@@ -2348,6 +2356,7 @@ export class PrefsStore {
     next.commentCardSpacing = normalizeCommentCardSpacing(next.commentCardSpacing);
     next.subReplySortMode = normalizeSubReplySortMode(next.subReplySortMode);
     next.mineShortcuts = normalizeMineShortcuts(next.mineShortcuts);
+    next.mineModules = normalizeMineModules(next.mineModules);
     next.audioMiniRightYRatio = Number.isFinite(next.audioMiniRightYRatio)
       ? Math.max(0, Math.min(1, Math.round(next.audioMiniRightYRatio * 1000) / 1000))
       : 0.12;
@@ -2361,6 +2370,7 @@ export class PrefsStore {
     }
     PrefsStore.putBool('migrated_dafeiyu_banner_off_v1', true);
     PrefsStore.putBool('migrated_subtitle_btn_all_v1', true);
+    PrefsStore.putBool('migrated_mine_history_module_v1', true);
     PrefsStore.putStr(SETTINGS_JSON_KEY, serialized);
     PrefsStore.flushPrefSync();
     PrefsStore.syncRuntimeAppStorage(PrefsStore.cachedSettings);
@@ -2509,6 +2519,8 @@ export class PrefsStore {
     AppStorage.setOrCreate('autoStoryForPortraitVideo', cfg.storyAutoVertical);
     AppStorage.setOrCreate('storyAutoVertical', cfg.storyAutoVertical);
     AppStorage.setOrCreate(StorageKeys.STORY_AUTO_ALL_VIDEOS, cfg.storyAutoAllVideos);
+    AppStorage.setOrCreate(StorageKeys.PLAYER_FS_ORIENT_SWITCH_BTN, cfg.playerFsOrientSwitchBtn);
+    AppStorage.setOrCreate(StorageKeys.LANDSCAPE_FS_SWIPE_DOWN_PORTRAIT, cfg.landscapeFsSwipeDownPortrait);
     DanmakuFontManager.ensureActiveFontLoaded(cfg.danmakuFontFamily, cfg.danmakuCustomFontPath);
     AppStorage.setOrCreate('storyTwoFingerImmersive', cfg.storyTwoFingerImmersive);
     AppStorage.setOrCreate('storyHideImmersiveBtn', cfg.storyTwoFingerImmersive && cfg.storyHideImmersiveBtn);

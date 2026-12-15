@@ -38,6 +38,13 @@ import {
   MineShortcutTile,
   mineShortcutSymbol
 } from './MineShortcutComponents';
+import { MineHistoryCard, MineHistoryEntry } from './MineHistoryCard';
+import {
+  MINE_HISTORY_PREVIEW_LIMIT,
+  mineHistoryCardStableKey,
+  resolveVisibleMineModules
+} from './MineModulesConfig';
+import { pushVideoFromCard } from './MineNavHelper';
 import {
   MINE_SHORTCUT_AI,
   MINE_SHORTCUT_BANGUMI,
@@ -95,6 +102,7 @@ export struct MineTabPage {
 
   @State private profile: AccountProfile = emptyAccountProfile();
   @State private historyItems: VideoCardItem[] = [];
+  @State private historyEntries: MineHistoryEntry[] = [];
   @State private historyCount: number = 0;
   @State private historyHasMore: boolean = false;
   @State private watchLaterItems: VideoCardItem[] = [];
@@ -366,8 +374,35 @@ export struct MineTabPage {
     }
   }
 
+  private syncHistoryEntries(items: VideoCardItem[]): void {
+    const existingByKey: Map<string, MineHistoryEntry> = new Map<string, MineHistoryEntry>();
+    for (let i = 0; i < this.historyEntries.length; i++) {
+      existingByKey.set(this.historyEntries[i].stableKey, this.historyEntries[i]);
+    }
+    const maxPreview: number = Math.min(items.length, MINE_HISTORY_PREVIEW_LIMIT);
+    const nextEntries: MineHistoryEntry[] = [];
+    const seenKeys: Set<string> = new Set<string>();
+    for (let i = 0; i < items.length && nextEntries.length < maxPreview; i++) {
+      const it: VideoCardItem = items[i];
+      const key: string = mineHistoryCardStableKey(it);
+      if (key === '' || seenKeys.has(key)) {
+        continue;
+      }
+      seenKeys.add(key);
+      const prev: MineHistoryEntry | undefined = existingByKey.get(key);
+      if (prev !== undefined) {
+        prev.updateFrom(it);
+        nextEntries.push(prev);
+      } else {
+        nextEntries.push(new MineHistoryEntry(key, it));
+      }
+    }
+    this.historyEntries = nextEntries;
+  }
+
   private applyHistoryItems(items: VideoCardItem[], hasMore: boolean): void {
     this.historyItems = items;
+    this.syncHistoryEntries(items);
     this.historyCount = items.length;
     this.historyHasMore = hasMore && items.length > 0;
   }
@@ -487,20 +522,7 @@ export struct MineTabPage {
   }
 
   private visibleMineModules(): string[] {
-    const out: string[] = [];
-    for (let i = 0; i < this.mineModules.length; i++) {
-      const id: string = this.mineModules[i];
-      if (this.simpleSettingsMode) {
-        if (id === 'watch_later' && this.simpleMineIds.indexOf('mine_watch_later') < 0) {
-          continue;
-        }
-        if (id === 'favorites' && this.simpleMineIds.indexOf('mine_favorites') < 0) {
-          continue;
-        }
-      }
-      out.push(id);
-    }
-    return out;
+    return resolveVisibleMineModules(this.mineModules, this.simpleSettingsMode, this.simpleMineIds);
   }
 
   private async loadBangumiPreview(mid: number): Promise<void> {
@@ -894,37 +916,23 @@ export struct MineTabPage {
   }
 
   private openVideo(item: VideoCardItem): void {
-    if (!item.isLive && item.bvid !== '') {
-      PlayPreloadCache.warmVideo(item.bvid, item.cid);
-    }
-    let resumeStartMs: number | undefined = undefined;
-    if (!item.isLive && item.badgeText !== '已看完') {
-      const localSec: number = item.bvid !== '' ? PrefsStore.loadProgressSec(item.bvid) : 0;
-      const bestSec: number = item.progressSec > 0 ? item.progressSec : localSec;
-      if (bestSec > 0) {
-        const nearEnd: boolean = item.duration > 0 && bestSec >= (item.duration - 5);
-        if (!nearEnd) {
-          resumeStartMs = Math.round(bestSec * 1000);
-        }
-      }
-    }
-    const p: PlayerRouteParam = {
-      bvid: item.bvid,
-      aid: item.aid,
-      cid: item.cid,
-      title: item.title,
-      cover: item.cover,
-      ownerName: item.ownerName,
-      ownerMid: item.ownerMid,
-      ownerFace: item.ownerFace,
-      duration: item.duration,
-      startMs: resumeStartMs,
-      isLive: item.isLive,
-      roomId: item.roomId,
-      videoWidth: item.width,
-      videoHeight: item.height
-    };
-    pushFreshPlayerRoute(this.stack, p);
+    pushVideoFromCard(this.stack, item);
+  }
+
+  private openHistoryCard(item: VideoCardItem, heroId: string): void {
+    const isPgc: boolean = item.isBangumi === true && ((item.seasonId ?? 0) > 0 || (item.epId ?? 0) > 0);
+    HeroTransition.captureForPlayer(
+      this.getUIContext(),
+      heroId,
+      Tokens.rMd,
+      HeroTransition.playerMatchKey(
+        item.bvid,
+        item.roomId,
+        isPgc ? (item.seasonId ?? 0) : 0,
+        isPgc ? (item.epId ?? 0) : 0
+      )
+    );
+    this.openVideo(item);
   }
 
   private openBangumi(item: VideoCardItem): void {
@@ -1397,20 +1405,28 @@ export struct MineTabPage {
   @Builder
   historyModuleSection() {
     Column({ space: 8 }) {
-      Row() {
+      Row({ space: 8 }) {
         Text('历史记录')
           .fontSize(Tokens.fsSection)
           .fontWeight(FontWeight.Bold)
           .fontColor(Tokens.fg)
-        Blank()
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .constraintSize({ minWidth: 0 })
+          .layoutWeight(1)
         Row({ space: 2 }) {
           Text(this.historyCount > 0 ? ('全部 ' + this.historyCount + (this.historyHasMore ? '+' : '')) : '全部')
             .fontSize(Tokens.fsCaption)
             .fontColor(Tokens.dim2)
+            .maxLines(1)
+            .maxFontScale(1.25)
           SymbolGlyph($r('sys.symbol.chevron_right'))
             .fontSize(13)
             .fontColor([Tokens.dim2])
+            .maxFontScale(1.15)
         }
+        .id('mine_history_all_btn')
+        .flexShrink(0)
         .onClick(() => {
           Haptics.tap();
           this.stack.pushPathByName('history', null);
@@ -1418,149 +1434,68 @@ export struct MineTabPage {
       }
       .width('100%')
 
-      if (this.historyItems.length === 0) {
-        Row({ space: 8 }) {
-          SymbolGlyph($r('sys.symbol.clock_fill'))
-            .fontSize(18)
-            .fontColor([Tokens.dim2])
-          Text('暂无观看历史记录')
-            .fontSize(Tokens.fsCaption)
-            .fontColor(Tokens.dim2)
+      if (this.historyEntries.length === 0) {
+        if (!this.profile.isLogin) {
+          Row({ space: 10 }) {
+            SymbolGlyph($r('sys.symbol.clock_fill'))
+              .fontSize(18)
+              .fontColor([Tokens.accent])
+            Text('暂无观看历史，登录后可同步云端记录')
+              .fontSize(Tokens.fsCaption)
+              .fontColor(Tokens.dim)
+              .layoutWeight(1)
+            Text('去登录')
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.accent)
+          }
+          .width('100%')
+          .padding(14)
+          .borderRadius(Tokens.rCard)
+          .backgroundColor(Mat.cardBg(this.hdsOn))
+          .border(Mat.cardBorder(this.hdsOn))
+          .onClick(() => {
+            Haptics.tap();
+            this.stack.pushPathByName('login', null);
+          })
+        } else {
+          Row({ space: 8 }) {
+            SymbolGlyph($r('sys.symbol.clock_fill'))
+              .fontSize(18)
+              .fontColor([Tokens.dim2])
+            Text('暂无观看历史记录')
+              .fontSize(Tokens.fsCaption)
+              .fontColor(Tokens.dim2)
+          }
+          .width('100%')
+          .padding(16)
+          .borderRadius(Tokens.rCard)
+          .backgroundColor(Mat.cardBg(this.hdsOn))
+          .border(Mat.cardBorder(this.hdsOn))
         }
-        .width('100%')
-        .padding(16)
-        .borderRadius(Tokens.rCard)
-        .backgroundColor(Mat.cardBg(this.hdsOn))
-        .border(Mat.cardBorder(this.hdsOn))
       } else {
         Scroll() {
           Row({ space: 10 }) {
-            ForEach(this.historyItems.slice(0, 10), (item: VideoCardItem) => {
-              Column({ space: 5 }) {
-                Stack({ alignContent: Alignment.BottomStart }) {
-                  Image(item.cover)
-                    .id('hl_mine_hist_' + item.id)
-                    .width(156)
-                    .height(90)
-                    .borderRadius(Tokens.rMd)
-                    .objectFit(ImageFit.Cover)
-                    .backgroundColor(Tokens.surface2)
-
-                  if (item.isLive) {
-                    Text('直播')
-                      .fontSize(10)
-                      .maxFontScale(1.15)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor('#FFFFFF')
-                      .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
-                      .borderRadius(5)
-                      .backgroundColor(Tokens.accent)
-                      .position({ x: 6, y: 6 })
-                  } else {
-                    if (this.chargeVideoRev >= 0 && ChargeContentLabel.isCardChargeOnly(item)) {
-                      ChargeCoverBadge({ compact: true })
-                        .position({ x: 5, y: 5 })
-                    }
-                    if (item.duration > 0) {
-                      Text(Format.duration(item.duration))
-                        .fontSize(10)
-                        .maxFontScale(1.15)
-                        .fontColor('#FFFFFF')
-                        .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
-                        .borderRadius(5)
-                        .backgroundColor('#99000000')
-                        .position({ right: 6, bottom: 8 })
-                    }
-                  }
-
-                  if (!item.isLive && item.progressSec > 0 && item.duration > 0) {
-                    Stack({ alignContent: Alignment.Start }) {
-                      Row()
-                        .width('100%')
-                        .height(3.5)
-                        .backgroundColor('#73000000')
-                      Row()
-                        .width(Math.round(156 * this.progressRatio(item)))
-                        .height(3.5)
-                        .backgroundColor(Tokens.accent)
-                    }
-                    .width(156)
-                    .height(3.5)
-                    .borderRadius({ bottomLeft: Tokens.rMd, bottomRight: Tokens.rMd })
-                    .clip(true)
-                  }
+            ForEach(this.historyEntries, (entry: MineHistoryEntry) => {
+              MineHistoryCard({
+                entry: entry,
+                onOpen: (v: VideoCardItem, heroId: string) => {
+                  this.openHistoryCard(v, heroId);
                 }
-                .width(156)
-                .height(90)
-                .borderRadius(Tokens.rMd)
-                .clip(true)
-
-                Text(item.title)
-                  .fontSize(Tokens.fsFoot)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.fg)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .width(156)
-
-                Row({ space: 4 }) {
-                  Text(this.upRemarkRev >= 0 ? PrefsStore.formatUpName(item.ownerMid, item.ownerName) : item.ownerName)
-                    .fontSize(11)
-                    .fontColor(Tokens.dim2)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    .layoutWeight(1)
-
-                  VideoCoverMoreButton({
-                    item: item,
-                    hideWatchLater: false,
-                    compact: true,
-                    inlineTone: true
-                  })
-                }
-                .width(156)
-                .alignItems(VerticalAlign.Center)
-              }
-              .alignItems(HorizontalAlign.Start)
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
-              .gesture(
-                LongPressGesture({ repeat: false, duration: 420 })
-                  .onAction(() => {
-                    this.lastWlLongPressAt = Date.now();
-                    Haptics.tap();
-                    VideoDetailPreview.open({
-                      item: item,
-                      hideWatchLater: false,
-                      onPlay: (v: VideoCardItem) => {
-                        this.openVideo(v);
-                      }
-                    });
-                  })
-              )
-              .onClick(() => {
-                if ((Date.now() - this.lastWlLongPressAt) < 600) {
-                  return;
-                }
-                Haptics.tap();
-                HeroTransition.captureForPlayer(
-                  this.getUIContext(),
-                  'hl_mine_hist_' + item.id,
-                  Tokens.rMd,
-                  HeroTransition.playerMatchKey(item.bvid, item.roomId)
-                );
-                this.openVideo(item);
               })
-            }, (item: VideoCardItem) => 'mh_' + item.id + '_' + item.progressSec)
+            }, (entry: MineHistoryEntry) => 'mh_' + entry.stableKey)
           }
           .constraintSize({ minWidth: '100%' })
           .justifyContent(FlexAlign.Start)
         }
+        .id('mine_history_scroll')
         .scrollable(ScrollDirection.Horizontal)
         .align(Alignment.TopStart)
         .scrollBar(BarState.Off)
         .width('100%')
       }
     }
+    .id('mine_history_section')
     .width('100%')
   }
 
@@ -2222,7 +2157,7 @@ export struct MineTabPage {
       hdsOn: this.hdsOn,
       onOpenMoreSettings: () => {
         this.shortcutSheetOpen = false;
-        this.stack.pushPathByName('settings_mine_display', makeSettingsAnchorParam('mine_shortcuts'));
+        this.stack.pushPathByName('settings_mine_display', makeSettingsAnchorParam('mine_modules'));
       }
     })
   }
@@ -2406,7 +2341,7 @@ export struct MineTabPage {
               .width('100%')
             }
 
-            // 3. 可自定义底部内容模块区（默认「稍后再看」+「我的收藏」，支持自由增删与调整先后顺序）
+            // 3. 可自定义底部内容模块区（默认「历史记录」+「稍后再看」+「我的收藏」，支持自由增删与调整先后顺序）
             ForEach(this.visibleMineModules(), (modId: string) => {
               if (modId === 'watch_later') {
                 this.watchLaterModuleSection()

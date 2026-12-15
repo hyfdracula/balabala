@@ -532,6 +532,17 @@ export struct SettingsGesturePage {
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.swipeFullscreenOnRelease = v; }); }
               })
               SettingsDivider()
+              SettingsToggleRow({
+                icon: $r('sys.symbol.rectangle_portrait_rotate'),
+                title: '横屏全屏下拉切竖屏全屏',
+                subtitle: '开启后在横屏全屏画面中区下滑切换为竖屏全屏（再次下滑退出全屏）；关闭保持原下滑直接退出全屏',
+                isOn: this.cfg.landscapeFsSwipeDownPortrait,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_slide', 200),
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.landscapeFsSwipeDownPortrait = v; }, false); }
+              })
+                .id('settings_gesture_landscape_fs_swipe_down_portrait')
+              SettingsDivider()
               SettingsLinkRow({
                 icon: $r('sys.symbol.slider_horizontal_2'),
                 title: '竖向滑动手势',

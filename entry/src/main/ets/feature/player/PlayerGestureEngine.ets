@@ -14,6 +14,7 @@ export interface PanClassifyInput {
   durationMs: number;
   slideSeekOn: boolean;
   centerSwipeFullscreen: string;
+  allowCenterSwipeDownToPortrait?: boolean;
   verticalGestureMode: string;
   smartGripInvertActive: boolean;
   smartGripThumbLeft: boolean;
@@ -217,11 +218,11 @@ export function playerClassifyPanIntent(input: PanClassifyInput): PlayerDragMode
     return input.allowPending ? 'pending' : '';
   }
 
-  // 中区 1/3 竖滑进退全屏
+  // 中区 1/3 竖滑进退全屏（含可选的横屏全屏下滑切竖屏全屏）
   if (
-    input.centerSwipeFullscreen !== 'off' &&
     input.startX >= input.stageW * 0.34 &&
-    input.startX <= input.stageW * 0.66
+    input.startX <= input.stageW * 0.66 &&
+    (input.centerSwipeFullscreen !== 'off' || (input.allowCenterSwipeDownToPortrait === true && input.offsetY > 0))
   ) {
     return 'fullscreen';
   }

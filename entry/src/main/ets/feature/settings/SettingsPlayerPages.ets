@@ -2700,6 +2700,19 @@ export struct SettingsPlayerPage {
                 cardDelay: this.cardDelayOf('c_behavior', 40),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.storyAutoAllVideos = v; }); }
               })
+              if (this.simpleSettingsMode) {
+                SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.rectangle_portrait_rotate'),
+                  title: '横竖屏全屏切换按钮',
+                  subtitle: '开启后在 Story 横屏视频下方显示「全屏播放」按钮，并在播放页全屏显示横/竖屏全屏切换按钮（默认关闭）',
+                  isOn: this.cfg.playerFsOrientSwitchBtn,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.playerFsOrientSwitchBtn = v; }); }
+                })
+                .id('settings_player_fs_orient_switch_btn_simple')
+              }
               SettingsDivider()
               SettingsToggleRow({
                 icon: $r('sys.symbol.clock_arrow_2_circlepath'),
@@ -2940,6 +2953,17 @@ export struct SettingsPlayerPage {
                   cardDelay: this.cardDelayOf('c_screen', 240),
                   onTap: () => { this.openSheet('fsOrient'); }
                 })
+                SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.rectangle_portrait_on_rectangle_portrait'),
+                  title: '横竖屏全屏切换按钮',
+                  subtitle: '开启后在 Story 竖屏连刷的横屏视频下方显示「全屏播放」按钮，并在播放页全屏时显示横/竖屏全屏切换按钮（默认关闭，保持原有界面）',
+                  isOn: this.cfg.playerFsOrientSwitchBtn,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_screen', 240),
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.playerFsOrientSwitchBtn = v; }); }
+                })
+                .id('settings_player_fs_orient_switch_btn')
                 SettingsDivider()
                 SettingsToggleRow({
                   icon: $r('sys.symbol.a_360_rotation'),

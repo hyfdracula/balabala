@@ -63,13 +63,13 @@ function unescapeMd(raw: string): string {
   return raw.replace(/\\([\\`*_{}\[\]()#+\-.!~|])/g, '$1');
 }
 
-function pushTextWithTimestamps(out: MdInlineSpan[], raw: string, enableTs: boolean): void {
+function pushTextWithTimestamps(out: MdInlineSpan[], raw: string, enableTs: boolean, fallbackKind: string = 'text'): void {
   const clean: string = unescapeMd(raw);
   if (clean === '') {
     return;
   }
   if (!enableTs) {
-    out.push({ kind: 'text', text: clean, sec: -1 });
+    out.push({ kind: fallbackKind, text: clean, sec: -1 });
     return;
   }
   const re: RegExp = /(\[|【)?(?:(\d{1,2})[:：])?(\d{1,2})[:：](\d{2})(\]|】)?/g;
@@ -89,7 +89,7 @@ function pushTextWithTimestamps(out: MdInlineSpan[], raw: string, enableTs: bool
       sec < 60 && (m[2] !== undefined ? min < 60 : min < 300);
     if (validTime) {
       if (matchIdx > lastIdx) {
-        out.push({ kind: 'text', text: clean.substring(lastIdx, matchIdx), sec: -1 });
+        out.push({ kind: fallbackKind, text: clean.substring(lastIdx, matchIdx), sec: -1 });
       }
       const totalSec: number = h * 3600 + min * 60 + sec;
       out.push({ kind: 'timestamp', text: m[0], sec: totalSec });
@@ -98,7 +98,7 @@ function pushTextWithTimestamps(out: MdInlineSpan[], raw: string, enableTs: bool
     m = re.exec(clean);
   }
   if (lastIdx < clean.length) {
-    out.push({ kind: 'text', text: clean.substring(lastIdx), sec: -1 });
+    out.push({ kind: fallbackKind, text: clean.substring(lastIdx), sec: -1 });
   }
 }
 
@@ -183,7 +183,7 @@ export function parseMarkdownInlines(src: string, enableTs: boolean = true): MdI
       if (end > i + 2) {
         flushPlain();
         const inner: string = src.substring(i + 2, end);
-        out.push({ kind: 'bold', text: unescapeMd(inner), sec: -1 });
+        pushTextWithTimestamps(out, inner, enableTs, 'bold');
         i = end + 2;
         continue;
       }
@@ -197,7 +197,7 @@ export function parseMarkdownInlines(src: string, enableTs: boolean = true): MdI
       const end: number = src.indexOf('__', i + 2);
       if (end > i + 2) {
         flushPlain();
-        out.push({ kind: 'bold', text: unescapeMd(src.substring(i + 2, end)), sec: -1 });
+        pushTextWithTimestamps(out, src.substring(i + 2, end), enableTs, 'bold');
         i = end + 2;
         continue;
       }

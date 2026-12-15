@@ -282,13 +282,46 @@ export class Format {
     }
   }
 
+  /** 快速判定文本是否包含时间节点候选分隔符（半角/全角冒号） */
+  static hasTimestampCandidate(text: string): boolean {
+    return text !== '' && (text.indexOf(':') >= 0 || text.indexOf('：') >= 0);
+  }
+
+  /** 将全角数字 ０-９ 等长映射为 ASCII 0-9（保持字符下标 1:1 对齐，不改变原文本展示） */
+  private static normalizeTimestampDigits(text: string): string {
+    let hasFullWidth: boolean = false;
+    for (let i = 0; i < text.length; i++) {
+      const code: number = text.charCodeAt(i);
+      if (code >= 0xFF10 && code <= 0xFF19) {
+        hasFullWidth = true;
+        break;
+      }
+    }
+    if (!hasFullWidth) {
+      return text;
+    }
+    let out: string = '';
+    for (let i = 0; i < text.length; i++) {
+      const code: number = text.charCodeAt(i);
+      if (code >= 0xFF10 && code <= 0xFF19) {
+        out += String.fromCharCode(code - 0xFF10 + 0x30);
+      } else {
+        out += text.charAt(i);
+      }
+    }
+    return out;
+  }
+
   private static cleanTimestampLabel(raw: string): string {
     if (raw === '') {
       return '';
     }
     let s: string = raw.replace(/\[[^\[\]\r\n]{1,16}\]/g, ' ');
-    s = s.replace(/^[\s:：\-–—~～·•、,，.。!！?？;；)\]】）]+/, '');
-    s = s.replace(/[\s:：\-–—~～·•、,，.。!！?？;；(\[【（]+$/, '');
+    // 清理常见章节/Markdown 装饰标记（加粗、删除线、行内代码、标题与引用前缀）
+    s = s.replace(/\*\*\*|\*\*|__|~~|`/g, '');
+    s = s.replace(/^\s*(?:#{1,6}\s+|>+\s*|[-*+•]\s+)/, '');
+    s = s.replace(/^[\s:：\-–—~～·•、,，.。!！?？;；)\]】）*_#>/]+/, '');
+    s = s.replace(/[\s:：\-–—~～·•、,，.。!！?？;；(\[【（*_#</]+$/, '');
     s = s.replace(/\s+/g, ' ').trim();
     if (s === '' || s === '到' || s === '至' || s === '和' || s === '与' || s === '空降' || /^\d+$/.test(s)) {
       return '';
@@ -305,19 +338,64 @@ export class Format {
       return true;
     }
     const prev: string = text.charAt(idx - 1);
-    return !/[0-9A-Za-z_.:：/]/.test(prev);
+    if (/[0-9A-Za-z_]/.test(prev)) {
+      return false;
+    }
+    // 避免 IP:端口（127.0.0.1:22）或版本号（v1.2:30）误判，但放行省略号（...01:23）
+    if (prev === '.') {
+      return idx < 2 || !/[0-9A-Za-z]/.test(text.charAt(idx - 2));
+    }
+    // 放行「空降：01:23」「BGM:01:23」「P1:01:23」等标签前缀，拦截「2026:01:23」「01:02:03:04」「aa:bb:12:34」
+    if (prev === ':' || prev === '：') {
+      if (idx < 2) {
+        return true;
+      }
+      const beforeColon: string = text.substring(0, idx - 1);
+      if (/(?:^|[^A-Za-z0-9_])\d+$/.test(beforeColon)) {
+        return false;
+      }
+      if (/[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}$/.test(beforeColon)) {
+        return false;
+      }
+      return true;
+    }
+    // 放行「01:23/02:45」多时间点斜杠分隔（URL 已由 urlRanges 排除），拦截字母路径段（video/01:23）
+    if (prev === '/') {
+      return idx < 2 || !/[A-Za-z_]/.test(text.charAt(idx - 2));
+    }
+    return true;
   }
 
-  private static isTimestampBoundaryAfter(text: string, endIdx: number): boolean {
+  private static isTimestampBoundaryAfter(text: string, endIdx: number, hasHours: boolean): boolean {
     if (endIdx >= text.length) {
       return true;
     }
     const next: string = text.charAt(endIdx);
-    if (/[0-9A-Za-z_:：]/.test(next)) {
+    if (/[0-9A-Za-z_]/.test(next)) {
       return false;
     }
     if (next === '.' && (endIdx + 1) < text.length && /\d/.test(text.charAt(endIdx + 1))) {
       return false;
+    }
+    // 放行「01:23：高能」「01:23: 重点」「01:23：2026年」「01:23：1.开场」等章节冒号，拦截「01:02:03:04」「1:23:5」
+    if (next === ':' || next === '：') {
+      if ((endIdx + 1) >= text.length) {
+        return true;
+      }
+      const afterNext: string = text.charAt(endIdx + 1);
+      if (/\d/.test(afterNext)) {
+        if (hasHours) {
+          return false;
+        }
+        const rest: string = text.substring(endIdx + 1);
+        if (next === ':' && !/^\d+[.、)）]/.test(rest)) {
+          return false;
+        }
+        if (next === '：' && /^\d{2}[:：]\d{2}/.test(rest)) {
+          return false;
+        }
+      }
+      return true;
     }
     return true;
   }
@@ -332,44 +410,56 @@ export class Format {
   }
 
   /**
-   * 扫描文本中的全部有效时间点（支持半角 `:` 与全角 `：`、mm:ss 与 hh:mm:ss、时间区间如 `0：00-2：03 概览`）。
+   * 扫描文本中的全部有效时间点（支持半角 `:` / 全角 `：`、全角数字、mm:ss 与 hh:mm:ss、
+   * 章节冒号如 `01:23：高能` / `空降：01:23` / `P1:01:23`、Markdown 包裹如 `**01:23**` 以及起止区间如 `0：00-2：03 概览`）。
    * 返回按原文顺序排列的全部命中区间，供富文本内联高亮点击与多空降点胶囊栏复用。
    */
   static scanTimestamps(text: string, maxDurationSec: number = 0): CommentTimestampPoint[] {
-    if (text === '' || (text.indexOf(':') < 0 && text.indexOf('：') < 0)) {
+    if (!Format.hasTimestampCandidate(text)) {
       return [];
     }
+    const scanText: string = Format.normalizeTimestampDigits(text);
     const urlRanges: number[][] = [];
     const urlRe: RegExp = /(?:https?:\/\/|bilibili:\/\/)[^\s\u4e00-\u9fff]+/gi;
-    let um: RegExpExecArray | null = urlRe.exec(text);
+    let um: RegExpExecArray | null = urlRe.exec(scanText);
     while (um !== null) {
       urlRanges.push([um.index, um.index + um[0].length]);
-      um = urlRe.exec(text);
+      um = urlRe.exec(scanText);
     }
 
     const rawMatches: CommentTimestampPoint[] = [];
-    const re: RegExp = /(\d{1,3})[:：](\d{2})(?:[:：](\d{2}))?/g;
-    let m: RegExpExecArray | null = re.exec(text);
+    // 同类冒号才组合成 hh:mm:ss（避免将「01:23：45个要点」或「01:23：2026年」误吞为 3 段时码）
+    const re: RegExp = /(\d{1,3})([:：])(\d{2})(?:\2(\d{2})(?!\d))?/g;
+    let m: RegExpExecArray | null = re.exec(scanText);
     while (m !== null) {
       const start: number = m.index;
-      const rawText: string = m[0];
-      const end: number = start + rawText.length;
-      if (Format.isTimestampBoundaryBefore(text, start) &&
-        Format.isTimestampBoundaryAfter(text, end) &&
+      const matchLen: number = m[0].length;
+      const end: number = start + matchLen;
+      const rawText: string = text.substring(start, end);
+      const hasHours: boolean = m[4] !== undefined && m[4] !== '';
+      const beforeOk: boolean = Format.isTimestampBoundaryBefore(scanText, start);
+      if (!beforeOk) {
+        // 兼容「P1:01:23」「EP2：03:45」：若前导失败因字母+数字标签造成，从首冒号后重试匹配真正的时间节点
+        if (start > 0 && /[A-Za-z]/.test(scanText.charAt(start - 1))) {
+          re.lastIndex = start + m[1].length + 1;
+        }
+        m = re.exec(scanText);
+        continue;
+      }
+      if (Format.isTimestampBoundaryAfter(scanText, end, hasHours) &&
         !Format.isInsideUrlRange(start, end, urlRanges)) {
-        const hasHours: boolean = m[3] !== undefined && m[3] !== '';
         let secTotal: number = -1;
         if (hasHours) {
           const h: number = Number(m[1]);
-          const min: number = Number(m[2]);
-          const sec: number = Number(m[3]);
+          const min: number = Number(m[3]);
+          const sec: number = Number(m[4]);
           if (m[1].length <= 2 && Number.isFinite(h) && Number.isFinite(min) && Number.isFinite(sec) &&
             h >= 0 && h <= 99 && min >= 0 && min < 60 && sec >= 0 && sec < 60) {
             secTotal = h * 3600 + min * 60 + sec;
           }
         } else {
           const min: number = Number(m[1]);
-          const sec: number = Number(m[2]);
+          const sec: number = Number(m[3]);
           if (Number.isFinite(min) && Number.isFinite(sec) &&
             min >= 0 && min <= 599 && sec >= 0 && sec < 60) {
             secTotal = min * 60 + sec;
@@ -387,21 +477,21 @@ export class Format {
           });
         }
       }
-      m = re.exec(text);
+      m = re.exec(scanText);
     }
 
     if (rawMatches.length === 0) {
       return rawMatches;
     }
 
-    // 识别同一行内的「起止时间区间」（如 0：00-2：03 概览），提取对应章节短标签
+    // 识别同一行内的「起止时间区间」（含 `0：00-2：03`、`[00:00]-[02:03]`、`**00:00**-**02:03**`），提取对应章节短标签
     const rangeEndIdxOf: Map<number, number> = new Map<number, number>();
     for (let i = 0; i < rawMatches.length - 1; i++) {
       const cur: CommentTimestampPoint = rawMatches[i];
       const next: CommentTimestampPoint = rawMatches[i + 1];
       const between: string = text.substring(cur.end, next.start);
       if (between.indexOf('\n') < 0 && between.indexOf('\r') < 0 &&
-        /^\s*[-–—~～至到]\s*$/.test(between) && next.sec >= cur.sec) {
+        /^\s*[\]】)）*`~_]*\s*[-–—~～至到]\s*[\[【(（*`~_]*\s*$/.test(between) && next.sec >= cur.sec) {
         next.isRangeEnd = true;
         rangeEndIdxOf.set(i, i + 1);
       }
@@ -424,13 +514,13 @@ export class Format {
         : lineEnd;
       let label: string = Format.cleanTimestampLabel(text.substring(afterFrom, afterBound));
 
-      // 若时间点后面没有文案，尝试取同一行时间点前面的短标题（如「概览 0:00」）
+      // 若时间点后面没有文案，尝试取同一行时间点前面的短标题（如「概览 0:00」「空降：01:23」）
       if (label === '') {
         let lineStart: number = text.lastIndexOf('\n', cur.start - 1);
         lineStart = lineStart < 0 ? 0 : (lineStart + 1);
         const prevBound: number = i > 0 ? Math.max(lineStart, rawMatches[i - 1].end) : lineStart;
         const beforeRaw: string = text.substring(prevBound, cur.start)
-          .replace(/^\s*\d+[.、)\]]\s*/, '');
+          .replace(/^\s*(?:#{1,6}\s+|>+\s*|[-*+•]\s+|\d+[.、)\]]\s*)/, '');
         label = Format.cleanTimestampLabel(beforeRaw);
       }
       cur.label = label;

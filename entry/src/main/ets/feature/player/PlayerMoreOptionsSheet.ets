@@ -54,6 +54,10 @@ import { PlayerMoreToolTile } from './PlayerWidgets';
 @Component
 export struct PlayerMoreOptionsSheetView {
   @Prop isLive: boolean = false;
+  @Prop isFullscreen: boolean = false;
+  @Prop isPortraitFullscreen: boolean = false;
+  @Prop canSwitchFsOrientation: boolean = false;
+  @Prop playerFsOrientSwitchBtn: boolean = false;
   @Prop currentQualityLabel: string = '1080P';
   @Prop isHdrActive: boolean = false;
   @Prop sdrFullColorMode: string = SDR_FULL_COLOR_OFF;
@@ -149,6 +153,8 @@ export struct PlayerMoreOptionsSheetView {
   onCopyLink: () => void = () => {};
   onOpenCoverPreview: () => void = () => {};
   onOpenLayoutCustom: () => void = () => {};
+  onSwitchFullscreenOrientation: () => void = () => {};
+  onTogglePlayerFsOrientSwitchBtn: () => void = () => {};
   onOpenActionBarCustom: () => void = () => {};
   onStartTripleCharge: (holdMs: number) => void = () => {};
   onStopTripleCharge: () => void = () => {};
@@ -566,6 +572,17 @@ export struct PlayerMoreOptionsSheetView {
               }
             })
             .id('player_more_layout_tile')
+          }
+          if (!this.isLive && this.isFullscreen && this.canSwitchFsOrientation) {
+            PlayerMoreToolTile({
+              sym: $r('sys.symbol.rectangle_portrait_rotate'),
+              label: this.isPortraitFullscreen ? '切横屏全屏' : '切竖屏全屏',
+              active: this.isPortraitFullscreen,
+              onTap: () => {
+                this.onSwitchFullscreenOrientation();
+              }
+            })
+            .id('player_more_fs_orient_tile')
           }
           if (this.isLive) {
             PlayerMoreToolTile({
@@ -1011,6 +1028,29 @@ export struct PlayerMoreOptionsSheetView {
         }
         .width('100%')
         .alignItems(VerticalAlign.Center)
+
+        if (!this.isLive) {
+          Row({ space: 8 }) {
+            Text('横竖屏全屏切换按钮')
+              .fontSize(12)
+              .fontColor(Tokens.dim)
+            Blank()
+            Text(this.playerFsOrientSwitchBtn ? '已开启' : '关闭（默认）')
+              .id('player_more_fs_orient_btn_toggle')
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.playerFsOrientSwitchBtn ? Tokens.accentInk : Tokens.fg)
+              .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.playerFsOrientSwitchBtn ? Tokens.accent : Tokens.surface2)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                this.onTogglePlayerFsOrientSwitchBtn();
+              })
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+        }
       }.width('100%')
 
       // 4. 横屏视频旋转自动全屏

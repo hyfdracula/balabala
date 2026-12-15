@@ -407,7 +407,29 @@ import {
   SPEED_LOCK_PILL_AUTO_HIDE_MS,
   SpeedLockHintMode
 } from '../entry/src/main/ets/feature/player/PlayerGestureEngine.ets';
-import { playerComputeFlyerTransform, playerComputeSlideSeekDeltaMs } from '../entry/src/main/ets/feature/player/PlayerPureHelpers.ets';
+import { Format } from '../entry/src/main/ets/common/Format.ets';
+import { tokenizeRichText } from '../entry/src/main/ets/common/CommentLinkHelper.ets';
+import { parseMarkdownInlines } from '../entry/src/main/ets/common/MarkdownText.ets';
+import {
+  playerComputeFlyerTransform,
+  playerComputeSlideSeekDeltaMs,
+  playerPlanCommentTimestampJump
+} from '../entry/src/main/ets/feature/player/PlayerPureHelpers.ets';
+import {
+  playerCanShowControlBarOrientSwitch,
+  playerCanShowPortraitToLandscapePill,
+  playerCanSwitchFsOrientation,
+  playerComputePortraitFsLandscapeBtnTopY,
+  playerCountBottomExtraPills,
+  playerIsLandscapeVideo,
+  playerResolveCenterFsSwipeIntent,
+  playerResolveEffectivePortraitFs,
+  playerShouldShowOrientBtnLabel,
+  STORY_FS_RETURN_TTL_MS,
+  storyComputeLandscapeFsBtnTopY,
+  StoryFsReturnBridge,
+  storyShouldShowLandscapeFsBtn
+} from '../entry/src/main/ets/feature/player/PlayerFsOrientSwitchRules.ets';
 import {
   DUAL_SPLIT_DEFAULT_RATIO,
   DUAL_SPLIT_DRAG_MIN_LEFT_VP,
@@ -563,6 +585,26 @@ import {
   storySheetBodyStartOpacity
 } from '../entry/src/main/ets/feature/story/StoryCommentMotion.ets';
 import {
+  computeStoryCommentSortDragProgress,
+  computeStorySortPillRect,
+  isStoryCommentSwipeClickBlocked,
+  resolveStoryCommentDragPrefetchSort,
+  shouldAcceptStoryCommentSortTarget,
+  shouldRejectStoryCommentSortSwipe,
+  shouldStorySortPaneLazyLoad,
+  STORY_CMT_SWIPE_CLICK_GUARD_MS,
+  STORY_CMT_SWIPE_DIR_RATIO,
+  STORY_CMT_SWIPE_EDGE_GUARD_VP,
+  STORY_CMT_SWIPE_PREFETCH_THRESHOLD_VP,
+  STORY_COMMENT_SORT_HOT,
+  STORY_COMMENT_SORT_MODES,
+  STORY_COMMENT_SORT_TIME,
+  storyIndexToSortMode,
+  storyNormalizeCommentSortMode,
+  storySortModeToIndex,
+  storyVisualSortMode
+} from '../entry/src/main/ets/feature/story/StoryCommentSortSwipe.ets';
+import {
   STORY_HERO_MODE_CARD,
   STORY_HERO_MODE_NONE,
   STORY_HERO_MODE_ORB,
@@ -612,6 +654,34 @@ import {
   normalizeExitConfirmMode
 } from '../entry/src/main/ets/common/ExitConfirmPolicy.ets';
 import { matchSettingsSearchRank, SETTINGS_SEARCH_INDEX } from '../entry/src/main/ets/feature/settings/SettingsRegistry.ets';
+import {
+  ALL_MINE_MODULES,
+  DEFAULT_MINE_MODULES,
+  formatMineHistoryDurationBadge,
+  isLegacyDefaultMineModules,
+  LEGACY_DEFAULT_MINE_MODULES,
+  migrateMineModulesForHistoryDefault,
+  migrateSimpleMineIdsForHistoryModule,
+  MINE_HISTORY_PREVIEW_LIMIT,
+  MINE_MODULE_BANGUMI,
+  MINE_MODULE_FAVORITES,
+  MINE_MODULE_HISTORY,
+  MINE_MODULE_OFFLINE,
+  MINE_MODULE_WATCH_LATER,
+  mineHistoryBangumiTag,
+  mineHistoryCardHasMoreActions,
+  mineHistoryCardStableKey,
+  mineHistoryLiveBadgeText,
+  mineHistoryProgressRatio,
+  mineModuleSimpleGateId,
+  mineModuleTitle,
+  moveMineModule,
+  normalizeMineModules,
+  orderedMineModuleIds,
+  resolveVisibleMineModules,
+  simpleMineIdToModuleId,
+  toggleMineModule
+} from '../entry/src/main/ets/feature/mine/MineModulesConfig.ets';
 import {
   ALL_MINE_SHORTCUTS,
   chunkMineShortcutRows,
@@ -12095,5 +12165,833 @@ describe('Suite 71: Comment Card Spacing Adjustment, Persistence & Full 10-Surfa
       assert.equal(src.includes('StorageKeys.COMMENT_CARD_SPACING'), true, `${relPath} must bind StorageKeys.COMMENT_CARD_SPACING`);
       assert.equal(src.includes('CommentSpacingPolicy'), true, `${relPath} must import CommentSpacingPolicy`);
     }
+  });
+});
+
+// ============================================================================
+// Suite 72: Story Comment Sheet Horizontal Swipe Sort Switching & Conflict Guards (#393)
+// ============================================================================
+describe('Suite 72: Story Comment Sheet Horizontal Swipe Sort Switching & Conflict Guards (#393)', () => {
+  it('maps hot (3) and time (2) sort modes bidirectionally with safe normalization', () => {
+    assert.deepEqual(STORY_COMMENT_SORT_MODES, [3, 2]);
+    assert.equal(STORY_COMMENT_SORT_HOT, 3);
+    assert.equal(STORY_COMMENT_SORT_TIME, 2);
+
+    assert.equal(storyNormalizeCommentSortMode(3), 3);
+    assert.equal(storyNormalizeCommentSortMode(2), 2);
+    assert.equal(storyNormalizeCommentSortMode(0), 3);
+    assert.equal(storyNormalizeCommentSortMode(99), 3);
+
+    assert.equal(storySortModeToIndex(3), 0);
+    assert.equal(storySortModeToIndex(2), 1);
+    assert.equal(storySortModeToIndex(-1), 0);
+
+    assert.equal(storyIndexToSortMode(0), 3);
+    assert.equal(storyIndexToSortMode(1), 2);
+    assert.equal(storyIndexToSortMode(2), 2);
+    assert.equal(storyIndexToSortMode(-1), 3);
+    assert.equal(storyIndexToSortMode(Number.NaN), 3);
+  });
+
+  it('rejects sub-reply overlay drags, system back edges (<=20vp), and vertical/diagonal scrolls across form factors', () => {
+    assert.equal(STORY_CMT_SWIPE_EDGE_GUARD_VP, 20);
+    assert.ok(STORY_CMT_SWIPE_EDGE_GUARD_VP <= 20, 'edge deadzone must stay capped at <= 20vp');
+    assert.equal(STORY_CMT_SWIPE_DIR_RATIO, 1.35);
+
+    assert.equal(shouldRejectStoryCommentSortSwipe(180, 390, -50, 0, -300, 0, true), true);
+
+    for (const width of [390, 720, 1100]) {
+      assert.equal(shouldRejectStoryCommentSortSwipe(10, width, 40, 0, 0, 0, false), true);
+      assert.equal(shouldRejectStoryCommentSortSwipe(19.9, width, 40, 0, 0, 0, false), true);
+      assert.equal(shouldRejectStoryCommentSortSwipe(width - 10, width, -40, 0, 0, 0, false), true);
+      assert.equal(shouldRejectStoryCommentSortSwipe(width - 19.9, width, -40, 0, 0, 0, false), true);
+      assert.equal(shouldRejectStoryCommentSortSwipe(22, width, 40, 5, 0, 0, false), false);
+      assert.equal(shouldRejectStoryCommentSortSwipe(width - 22, width, -40, 5, 0, 0, false), false);
+    }
+
+    assert.equal(shouldRejectStoryCommentSortSwipe(250, 1100, -40, 4, 0, 0, false), false);
+    assert.equal(shouldRejectStoryCommentSortSwipe(850, 1100, 40, 4, 0, 0, false), false);
+
+    assert.equal(shouldRejectStoryCommentSortSwipe(180, 390, 0, 36, 0, 0, false), true);
+    assert.equal(shouldRejectStoryCommentSortSwipe(180, 390, 13, 10, 0, 0, false), true);
+    assert.equal(shouldRejectStoryCommentSortSwipe(180, 390, -13.4, 10, 0, 0, false), true);
+    assert.equal(shouldRejectStoryCommentSortSwipe(180, 390, 0, 0, 80, 120, false), true);
+
+    assert.equal(shouldRejectStoryCommentSortSwipe(180, 390, -14, 10, 0, 0, false), false);
+    assert.equal(shouldRejectStoryCommentSortSwipe(180, 390, 42, -8, 0, 0, false), false);
+    assert.equal(shouldRejectStoryCommentSortSwipe(180, 390, 0, 0, -240, 40, false), false);
+    assert.equal(shouldRejectStoryCommentSortSwipe(null, 390, -30, 4, 0, 0, false), false);
+  });
+
+  it('computes follow-finger drag progress, prefetch intent, header pill interpolation, and click/lazy-load guards', () => {
+    assert.equal(STORY_CMT_SWIPE_PREFETCH_THRESHOLD_VP, 6);
+    assert.equal(computeStoryCommentSortDragProgress(0, -195, 390), 0.5);
+    assert.equal(computeStoryCommentSortDragProgress(0, -390, 390), 1);
+    assert.equal(computeStoryCommentSortDragProgress(1, 195, 390), 0.5);
+    assert.equal(computeStoryCommentSortDragProgress(1, 390, 390), 0);
+    assert.equal(computeStoryCommentSortDragProgress(0, 100, 390), 0);
+    assert.equal(computeStoryCommentSortDragProgress(1, -100, 390), 1);
+    assert.equal(computeStoryCommentSortDragProgress(0, -195, 0), 0.5);
+    assert.equal(computeStoryCommentSortDragProgress(1, Number.NaN, 390), 1);
+
+    assert.equal(resolveStoryCommentDragPrefetchSort(0, -8), STORY_COMMENT_SORT_TIME);
+    assert.equal(resolveStoryCommentDragPrefetchSort(0, -5), 0);
+    assert.equal(resolveStoryCommentDragPrefetchSort(0, 20), 0);
+    assert.equal(resolveStoryCommentDragPrefetchSort(1, 8), STORY_COMMENT_SORT_HOT);
+    assert.equal(resolveStoryCommentDragPrefetchSort(1, 5), 0);
+    assert.equal(resolveStoryCommentDragPrefetchSort(1, -20), 0);
+
+    assert.equal(storyVisualSortMode(3, -1), 3);
+    assert.equal(storyVisualSortMode(2, -1), 2);
+    assert.equal(storyVisualSortMode(3, 0.49), 3);
+    assert.equal(storyVisualSortMode(3, 0.5), 2);
+    assert.deepEqual(computeStorySortPillRect(0, 52, 24, 56, 52, 24, 3, -1), { x: 0, w: 52, h: 24 });
+    assert.deepEqual(computeStorySortPillRect(0, 52, 24, 56, 52, 24, 2, -1), { x: 56, w: 52, h: 24 });
+    assert.deepEqual(computeStorySortPillRect(0, 52, 24, 56, 52, 24, 3, 0.5), { x: 28, w: 52, h: 24 });
+
+    assert.equal(shouldAcceptStoryCommentSortTarget(-1, 1), true);
+    assert.equal(shouldAcceptStoryCommentSortTarget(1, 0), false);
+    assert.equal(shouldAcceptStoryCommentSortTarget(1, 1), true);
+    assert.equal(STORY_CMT_SWIPE_CLICK_GUARD_MS, 180);
+    assert.equal(isStoryCommentSwipeClickBlocked(true, 0, 1000), true);
+    assert.equal(isStoryCommentSwipeClickBlocked(false, 1000, 1179), true);
+    assert.equal(isStoryCommentSwipeClickBlocked(false, 1000, 1180), false);
+    assert.equal(isStoryCommentSwipeClickBlocked(false, 0, 1000), false);
+
+    assert.equal(shouldStorySortPaneLazyLoad(false, false, '', 0, false, '12345'), true);
+    assert.equal(shouldStorySortPaneLazyLoad(true, false, '', 20, false, '12345'), false);
+    assert.equal(shouldStorySortPaneLazyLoad(true, false, '网络错误', 0, false, '12345'), true);
+    assert.equal(shouldStorySortPaneLazyLoad(true, false, '网络错误', 10, false, '12345'), false);
+    assert.equal(shouldStorySortPaneLazyLoad(false, true, '', 0, false, '12345'), false);
+    assert.equal(shouldStorySortPaneLazyLoad(false, false, '', 0, true, '12345'), false);
+    assert.equal(shouldStorySortPaneLazyLoad(false, false, '', 0, false, ''), false);
+  });
+
+  it('enforces StoryCommentSheet dual-pane Swiper, #388 spacing + #380 animationSpeed fusion, sort-isolated API metadata & timestamp bar nested-scroll guard', () => {
+    const sheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryCommentSheet.ets'), 'utf8');
+    const swipeSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryCommentSortSwipe.ets'), 'utf8');
+    const apiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliCommentApi.ets'), 'utf8');
+    const videoApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliVideoApi.ets'), 'utf8');
+    const richSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/RichEmoteText.ets'), 'utf8');
+
+    assert.equal(sheetSrc.includes('Swiper(this.sortSwiperCtrl)'), true);
+    assert.equal(sheetSrc.includes(".id('story_cmt_sort_swiper')"), true);
+    assert.equal(sheetSrc.includes("'story_cmt_list_hot'"), true);
+    assert.equal(sheetSrc.includes("'story_cmt_list_time'"), true);
+    assert.equal(sheetSrc.includes('hotListScroller'), true);
+    assert.equal(sheetSrc.includes('timeListScroller'), true);
+    assert.equal(sheetSrc.includes('shouldRejectStoryCommentSortSwipe('), true);
+    assert.equal(sheetSrc.includes('computeStoryCommentSortDragProgress('), true);
+    assert.equal(sheetSrc.includes('resolveStoryCommentDragPrefetchSort('), true);
+    assert.equal(sheetSrc.includes('isStoryCommentSwipeClickBlocked('), true);
+    assert.equal(sheetSrc.includes('.disableSwipe(this.subPanelOpen || this.subRoot !== null)'), true);
+    assert.equal(sheetSrc.includes('BiliVideoApi.getLastCommentFetchMeta(oid, 1, reqSort)'), true);
+    assert.equal(sheetSrc.includes('resetSortSwipeTransientState()'), true);
+    // Cross-ticket fusion invariants: #393 x #380 animationSpeed & #393 x #388 spacing inside StoryCommentSortPane
+    assert.equal(sheetSrc.includes('Motion.swiperDuration(240, this.animationSpeed)'), true);
+    assert.equal(sheetSrc.includes('Motion.flagshipSnappy(0, this.animationSpeed)'), true);
+    const paneIdx = sheetSrc.indexOf('struct StoryCommentSortPane');
+    assert.ok(paneIdx > 0);
+    const paneSrc = sheetSrc.slice(paneIdx);
+    assert.equal(paneSrc.includes('StorageKeys.COMMENT_CARD_SPACING'), true, 'StoryCommentSortPane must bind COMMENT_CARD_SPACING (#388)');
+    assert.equal(paneSrc.includes('List({ space: this.mainSpacing().listSpace, scroller: this.scroller })'), true);
+
+    assert.equal(apiSrc.includes('static getLastCommentFetchMeta(oid: string, type: number = 1, sort?: number)'), true);
+    assert.equal(apiSrc.includes('putCommentMetaForMode('), true);
+    assert.equal(videoApiSrc.includes('static getLastCommentFetchMeta(oid: string, type: number = 1, sort?: number)'), true);
+
+    assert.equal(richSrc.includes('judgeBarPan('), true);
+    assert.equal(richSrc.includes('scrollForward: NestedScrollMode.SELF_FIRST'), true);
+    assert.equal(richSrc.includes('enableScrollInteraction(this.canScrollHoriz())'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [label, src] of [
+      ['StoryCommentSheet.ets', sheetSrc],
+      ['StoryCommentSortSwipe.ets', swipeSrc],
+      ['BiliCommentApi.ets', apiSrc],
+      ['RichEmoteText.ets', richSrc]
+    ]) {
+      assert.equal(emojiRe.test(src), false, `Literal emoji found in ${label}`);
+    }
+  });
+});
+
+// ============================================================================
+// Suite 73: Mine Default History Row, Safe Upgrade Migration & Zero-Flicker Card Invariants (#437)
+// ============================================================================
+describe('Suite 73: Mine Default History Row, Safe Upgrade Migration & Zero-Flicker Card Invariants (#437)', () => {
+  it('enables history row at top of DEFAULT_MINE_MODULES, normalizes lists, and supports toggle/reorder', () => {
+    const def = defaultAppSettings();
+    assert.deepEqual(DEFAULT_MINE_MODULES, [MINE_MODULE_HISTORY, MINE_MODULE_WATCH_LATER, MINE_MODULE_FAVORITES]);
+    assert.deepEqual(def.mineModules, [MINE_MODULE_HISTORY, MINE_MODULE_WATCH_LATER, MINE_MODULE_FAVORITES]);
+    assert.equal(def.simpleMineVisibleIds.includes('mine_history_module'), true);
+
+    assert.deepEqual(normalizeMineModules(undefined), DEFAULT_MINE_MODULES);
+    assert.deepEqual(normalizeMineModules(null), DEFAULT_MINE_MODULES);
+    assert.deepEqual(normalizeMineModules([]), [], 'explicit empty module list must be preserved');
+    assert.deepEqual(
+      normalizeMineModules(['favorites', 'history', 'history', 'bogus_mod', 'offline']),
+      [MINE_MODULE_FAVORITES, MINE_MODULE_HISTORY, MINE_MODULE_OFFLINE]
+    );
+
+    let cur = toggleMineModule(DEFAULT_MINE_MODULES, MINE_MODULE_BANGUMI, true);
+    cur = toggleMineModule(cur, MINE_MODULE_WATCH_LATER, false);
+    assert.deepEqual(cur, [MINE_MODULE_HISTORY, MINE_MODULE_FAVORITES, MINE_MODULE_BANGUMI]);
+
+    cur = moveMineModule(cur, MINE_MODULE_BANGUMI, -1);
+    assert.deepEqual(cur, [MINE_MODULE_HISTORY, MINE_MODULE_BANGUMI, MINE_MODULE_FAVORITES]);
+    assert.deepEqual(moveMineModule(cur, MINE_MODULE_HISTORY, -1), cur);
+    assert.deepEqual(moveMineModule(cur, MINE_MODULE_FAVORITES, 1), cur);
+
+    const ordered = orderedMineModuleIds([MINE_MODULE_FAVORITES, MINE_MODULE_HISTORY]);
+    assert.equal(ordered.length, ALL_MINE_MODULES.length);
+    assert.equal(ordered[0], MINE_MODULE_FAVORITES);
+    assert.equal(ordered[1], MINE_MODULE_HISTORY);
+    assert.equal(mineModuleTitle(MINE_MODULE_HISTORY), '历史记录');
+  });
+
+  it('migrates untouched legacy default mineModules non-destructively once and never overrides custom layouts', () => {
+    assert.equal(isLegacyDefaultMineModules(LEGACY_DEFAULT_MINE_MODULES), true);
+    assert.equal(isLegacyDefaultMineModules([MINE_MODULE_FAVORITES, MINE_MODULE_WATCH_LATER]), false);
+    assert.equal(isLegacyDefaultMineModules([]), false);
+
+    const legacyRes = migrateMineModulesForHistoryDefault(['watch_later', 'favorites'], false);
+    assert.equal(legacyRes.migrated, true);
+    assert.deepEqual(legacyRes.modules, [MINE_MODULE_HISTORY, MINE_MODULE_WATCH_LATER, MINE_MODULE_FAVORITES]);
+
+    const postUserOff = migrateMineModulesForHistoryDefault(['watch_later', 'favorites'], true);
+    assert.equal(postUserOff.migrated, false);
+    assert.deepEqual(postUserOff.modules, ['watch_later', 'favorites']);
+
+    for (const custom of [
+      ['favorites', 'watch_later'],
+      ['favorites'],
+      [],
+      ['watch_later', 'favorites', 'history'],
+      ['watch_later', 'favorites', 'bangumi']
+    ]) {
+      const r = migrateMineModulesForHistoryDefault(custom, false);
+      assert.equal(r.migrated, true);
+      assert.deepEqual(r.modules, custom);
+    }
+
+    const smLegacy = migrateSimpleMineIdsForHistoryModule(
+      ['mine_profile', 'mine_history', 'mine_watch_later', 'mine_favorites'],
+      false
+    );
+    assert.equal(smLegacy.migrated, true);
+    assert.deepEqual(smLegacy.ids, [
+      'mine_profile',
+      'mine_history',
+      'mine_history_module',
+      'mine_watch_later',
+      'mine_favorites'
+    ]);
+
+    const smHidden = migrateSimpleMineIdsForHistoryModule(
+      ['mine_profile', 'mine_watch_later', 'mine_favorites'],
+      false
+    );
+    assert.equal(smHidden.migrated, false);
+    assert.equal(smHidden.ids.includes('mine_history_module'), false);
+
+    const smAfter = migrateSimpleMineIdsForHistoryModule(
+      ['mine_profile', 'mine_history', 'mine_watch_later', 'mine_favorites'],
+      true
+    );
+    assert.equal(smAfter.migrated, false);
+    assert.equal(smAfter.ids.includes('mine_history_module'), false);
+  });
+
+  it('applies simple-mode gating consistently to history/watch_later/favorites modules and bidirectional sync ids', () => {
+    const mods = [MINE_MODULE_HISTORY, MINE_MODULE_WATCH_LATER, MINE_MODULE_FAVORITES, MINE_MODULE_BANGUMI];
+    assert.deepEqual(resolveVisibleMineModules(mods, false, []), mods);
+    assert.deepEqual(
+      resolveVisibleMineModules(mods, true, ['mine_history_module', 'mine_favorites']),
+      [MINE_MODULE_HISTORY, MINE_MODULE_FAVORITES, MINE_MODULE_BANGUMI]
+    );
+    assert.deepEqual(
+      resolveVisibleMineModules(mods, true, ['mine_watch_later']),
+      [MINE_MODULE_WATCH_LATER, MINE_MODULE_BANGUMI]
+    );
+    assert.equal(mineModuleSimpleGateId(MINE_MODULE_HISTORY), 'mine_history_module');
+    assert.equal(mineModuleSimpleGateId(MINE_MODULE_WATCH_LATER), 'mine_watch_later');
+    assert.equal(mineModuleSimpleGateId(MINE_MODULE_FAVORITES), 'mine_favorites');
+    assert.equal(mineModuleSimpleGateId(MINE_MODULE_BANGUMI), '');
+    assert.equal(simpleMineIdToModuleId('mine_history_module'), MINE_MODULE_HISTORY);
+    assert.equal(simpleMineIdToModuleId('mine_watch_later'), MINE_MODULE_WATCH_LATER);
+    assert.equal(simpleMineIdToModuleId('mine_favorites'), MINE_MODULE_FAVORITES);
+    assert.equal(simpleMineIdToModuleId('mine_history'), '');
+  });
+
+  it('computes pure stable history card keys, progress ratios, live/PGC badges, and duration labels', () => {
+    const baseItem = {
+      id: 'his_BV1xx_1700000_0',
+      bvid: 'BV1xx',
+      aid: 123,
+      cid: 456,
+      title: 'Test Video',
+      cover: 'https://example.com/a.jpg',
+      ownerName: 'UP',
+      ownerMid: 1001,
+      ownerFace: '',
+      viewCount: 0,
+      danmakuCount: 0,
+      likeCount: 0,
+      duration: 600,
+      pubdate: 1700000,
+      tname: '',
+      badgeText: '',
+      isLive: false,
+      roomId: 0,
+      progressSec: 120
+    };
+    const shiftedItem = { ...baseItem, id: 'his_BV1xx_1700099_4', progressSec: 360 };
+    assert.equal(mineHistoryCardStableKey(baseItem), 'v_BV1xx');
+    assert.equal(mineHistoryCardStableKey(shiftedItem), 'v_BV1xx', 'stable key must ignore viewAtSec/index/progressSec');
+
+    const pgcItem = { ...baseItem, bvid: '', isBangumi: true, seasonId: 44123, epId: 998877, ownerMid: 0 };
+    assert.equal(mineHistoryCardStableKey(pgcItem), 'pgc_ss_44123');
+    assert.equal(mineHistoryCardHasMoreActions(false, '', 0), false);
+    assert.equal(mineHistoryCardHasMoreActions(false, 'BV1xx', 0), true);
+    assert.equal(mineHistoryCardHasMoreActions(true, '', 1001), true);
+    assert.equal(mineHistoryCardHasMoreActions(true, '', 0), false);
+
+    const liveItem = { ...baseItem, bvid: '', isLive: true, roomId: 21452505, liveStatus: 1 };
+    assert.equal(mineHistoryCardStableKey(liveItem), 'live_21452505');
+    assert.equal(mineHistoryLiveBadgeText(1, '直播'), '直播中');
+    assert.equal(mineHistoryLiveBadgeText(2, ''), '轮播中');
+    assert.equal(mineHistoryLiveBadgeText(0, '直播'), '未开播');
+
+    assert.equal(mineHistoryProgressRatio(0, 600), 0);
+    assert.equal(mineHistoryProgressRatio(1, 600), 0.04);
+    assert.equal(mineHistoryProgressRatio(300, 600), 0.5);
+    assert.equal(mineHistoryProgressRatio(900, 600), 1);
+
+    const fmt = (sec: number): string => {
+      const m = Math.floor(sec / 60);
+      const s = sec % 60;
+      return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+    };
+    assert.equal(formatMineHistoryDurationBadge(125, 600, '', fmt), '02:05 / 10:00');
+    assert.equal(formatMineHistoryDurationBadge(0, 600, '', fmt), '10:00');
+    assert.equal(formatMineHistoryDurationBadge(598, 600, '', fmt), '已看完');
+    assert.equal(formatMineHistoryDurationBadge(600, 600, '已看完', fmt), '已看完');
+    assert.equal(formatMineHistoryDurationBadge(0, 0, '', fmt), '');
+
+    assert.equal(mineHistoryBangumiTag(true, '番剧', ''), '番剧');
+    assert.equal(mineHistoryBangumiTag(true, '已看完', '国创'), '国创');
+    assert.equal(mineHistoryBangumiTag(true, '已看完', ''), '番剧');
+    assert.equal(mineHistoryBangumiTag(false, '番剧', ''), '');
+    assert.equal(MINE_HISTORY_PREVIEW_LIMIT, 10);
+  });
+
+  it('locks down MineTabPage, MineHistoryCard, PrefsStore migration, SettingsMineDisplayPage & SettingsRegistry contracts (#437)', () => {
+    const mineSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/MineTabPage.ets'), 'utf8');
+    const cardSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/MineHistoryCard.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const dispSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsMineDisplayPage.ets'), 'utf8');
+    const simpleSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsSimpleModePage.ets'), 'utf8');
+
+    assert.equal(mineSrc.includes('MineHistoryCard({'), true);
+    assert.equal(mineSrc.includes("=> 'mh_' + entry.stableKey)"), true);
+    assert.equal(mineSrc.includes("'mh_' + item.id + '_' + item.progressSec"), false, 'history ForEach must not include progressSec or viewAtSec/index');
+    assert.equal(mineSrc.includes('pushVideoFromCard(this.stack, item)'), true);
+    assert.equal(mineSrc.includes(".id('mine_history_section')"), true);
+    assert.equal(mineSrc.includes(".id('mine_history_all_btn')"), true);
+    assert.equal(mineSrc.includes(".id('mine_history_scroll')"), true);
+    assert.equal(mineSrc.includes("makeSettingsAnchorParam('mine_modules')"), true);
+
+    assert.equal(cardSrc.includes('@Observed'), true);
+    assert.equal(cardSrc.includes('@ObjectLink entry: MineHistoryEntry;'), true);
+    assert.equal(cardSrc.includes(".id('mine_history_card_' + this.entry.stableKey)"), true);
+    assert.equal(cardSrc.includes("'hl_mine_hist_' + this.entry.stableKey"), true);
+
+    assert.equal(prefsSrc.includes("'migrated_mine_history_module_v1'"), true);
+    assert.equal(prefsSrc.includes('migrateMineModulesForHistoryDefault('), true);
+    assert.equal(prefsSrc.includes('migrateSimpleMineIdsForHistoryModule('), true);
+    assert.equal(prefsSrc.includes('next.mineModules = normalizeMineModules(next.mineModules);'), true);
+
+    assert.equal(dispSrc.includes(".id('mine_module_row_' + modId)"), true);
+    assert.equal(dispSrc.includes('mineModuleSimpleGateId('), true);
+    assert.equal(simpleSrc.includes('simpleMineIdToModuleId('), true);
+    assert.equal(classifyPrefsFieldDomain('mineModules'), 'general');
+
+    const histHits = SETTINGS_SEARCH_INDEX.filter(
+      it => matchSettingsSearchRank(it, '最近历史 历史记录行', false, false) > 0
+    );
+    assert.ok(histHits.some(it => it.route === 'settings_mine_display' && it.anchorId === 'mine_modules'));
+  });
+});
+
+// ============================================================================
+// Suite 74: Comment Timestamp Parsing, Markdown/Chapter Styles & Unified Jump Controls (#438)
+// ============================================================================
+describe('Suite 74: Comment Timestamp Parsing, Markdown/Chapter Styles & Unified Jump Controls (#438)', () => {
+  it('parses colon-adjacent, prefixed, slash-separated, and full-width comment timestamps', () => {
+    const chapterText = '00:00：开场介绍\n01:23: 核心实测\n02:45：2026年展望\n03:10：45个要点\n04:05：1.总结';
+    const pts = Format.extractTimestamps(chapterText, 600);
+    assert.deepEqual(
+      pts.map((p) => ({ sec: p.sec, raw: p.rawText, label: p.label })),
+      [
+        { sec: 0, raw: '00:00', label: '开场介绍' },
+        { sec: 83, raw: '01:23', label: '核心实测' },
+        { sec: 165, raw: '02:45', label: '2026年展望' },
+        { sec: 190, raw: '03:10', label: '45个要点' },
+        { sec: 245, raw: '04:05', label: '1.总结' }
+      ]
+    );
+
+    const prefixed = '空降：01:23\n高能:02:30\nBGM:03:15\nP1:04:00\nP2：05:10';
+    const prefPts = Format.extractTimestamps(prefixed, 600);
+    assert.deepEqual(
+      prefPts.map((p) => ({ sec: p.sec, raw: p.rawText })),
+      [
+        { sec: 83, raw: '01:23' },
+        { sec: 150, raw: '02:30' },
+        { sec: 195, raw: '03:15' },
+        { sec: 240, raw: '04:00' },
+        { sec: 310, raw: '05:10' }
+      ]
+    );
+
+    const slashed = Format.extractTimestamps('名场面 01:23/02:45/04:10', 600);
+    assert.deepEqual(slashed.map((p) => p.sec), [83, 165, 250]);
+
+    const fullWidth = Format.extractTimestamps('空降：０１：２３ 精彩回放', 600);
+    assert.equal(fullWidth.length, 1);
+    assert.equal(fullWidth[0].sec, 83);
+    assert.equal(fullWidth[0].rawText, '０１：２３');
+    assert.equal(fullWidth[0].label, '精彩回放');
+
+    const longVideo = Format.extractTimestamps('01:02:03：终章回顾', 7200);
+    assert.equal(longVideo.length, 1);
+    assert.equal(longVideo[0].sec, 3723);
+    assert.equal(longVideo[0].label, '终章回顾');
+  });
+
+  it('handles Markdown wrappers and bracketed ranges cleanly without raw syntax artifacts', () => {
+    const mdComment = [
+      '### 00:00 概览',
+      '- **01:23**：**核心实测**',
+      '> `02:30` 关键结论',
+      '[03:00]-[04:15] 对比评测',
+      '**04:15**-**05:00**：**尾声**'
+    ].join('\n');
+    const pts = Format.extractTimestamps(mdComment, 600);
+    assert.deepEqual(
+      pts.map((p) => ({ sec: p.sec, label: p.label })),
+      [
+        { sec: 0, label: '概览' },
+        { sec: 83, label: '核心实测' },
+        { sec: 150, label: '关键结论' },
+        { sec: 180, label: '对比评测' },
+        { sec: 255, label: '尾声' }
+      ]
+    );
+  });
+
+  it('rejects timecodes, dates, IPs, hex chains, URLs, invalid seconds, and out-of-duration stamps', () => {
+    assert.deepEqual(Format.scanTimestamps('SMPTE 01:02:03:04 frame', 36000), []);
+    assert.deepEqual(Format.scanTimestamps('日期 2026:01:23 存档', 36000), []);
+    assert.deepEqual(Format.scanTimestamps('地址 127.0.0.1:22 服务', 36000), []);
+    assert.deepEqual(Format.scanTimestamps('MAC aa:bb:12:34 地址', 36000), []);
+    assert.deepEqual(Format.scanTimestamps('比例 1:23:5 异常', 36000), []);
+    assert.deepEqual(Format.scanTimestamps('版本 01:23.45 数值', 36000), []);
+    assert.deepEqual(Format.scanTimestamps('无效秒数 12:99', 36000), []);
+    assert.deepEqual(Format.scanTimestamps('路径 video/01:23 测试', 36000), []);
+    assert.deepEqual(Format.scanTimestamps('链接 https://b23.tv/12:34 详情', 36000), []);
+    assert.deepEqual(Format.scanTimestamps('长视频 01:23:45 节点', 600), []);
+    assert.deepEqual(Format.scanTimestamps('超长节点 05:00', 120), []);
+  });
+
+  it('tokenizes inline comment timestamps alongside emotes and Markdown bold timestamps', () => {
+    const segs = tokenizeRichText('空降：01:23：高能预警 [doge] 02:45 重点', [], true, true, 600);
+    const timeSegs = segs.filter((s) => s.segKind === 'time_text');
+    assert.equal(timeSegs.length, 2);
+    assert.equal(timeSegs[0].text, '01:23');
+    assert.equal(timeSegs[0].timeSec, 83);
+    assert.equal(timeSegs[0].linkTitle, '高能预警');
+    assert.equal(timeSegs[1].text, '02:45');
+    assert.equal(timeSegs[1].timeSec, 165);
+    assert.equal(timeSegs[1].linkTitle, '重点');
+
+    const disabled = tokenizeRichText('01:23：高能预警', [], true, false, 600);
+    assert.equal(disabled.some((s) => s.segKind === 'time_text'), false);
+
+    const mdBold = parseMarkdownInlines('重点看 **01:23 核心片段** 和 __02:45__', true);
+    const mdTs = mdBold.filter((sp) => sp.kind === 'timestamp');
+    assert.deepEqual(
+      mdTs.map((sp) => ({ text: sp.text, sec: sp.sec })),
+      [
+        { text: '01:23', sec: 83 },
+        { text: '02:45', sec: 165 }
+      ]
+    );
+  });
+
+  it('plans comment & AI timestamp jumps across controls reveal, collapsed expand, cast, network-hold, and completed resume', () => {
+    const livePlan = playerPlanCommentTimestampJump(83, '高能', true, 300000, false, false, false, false, 'playing');
+    assert.equal(livePlan.valid, false);
+
+    const badPlan = playerPlanCommentTimestampJump(-5, '', false, 300000, false, false, false, false, 'playing');
+    assert.equal(badPlan.valid, false);
+
+    const normal = playerPlanCommentTimestampJump(83.8, ' 高能 ', false, 300000, true, false, false, false, 'playing');
+    assert.equal(normal.valid, true);
+    assert.equal(normal.clampedSec, 83);
+    assert.equal(normal.targetMs, 83000);
+    assert.equal(normal.shouldExpandCollapsed, true);
+    assert.equal(normal.shouldShowControls, true);
+    assert.equal(normal.shouldBypassNetworkHold, false);
+    assert.equal(normal.shouldSeekCast, false);
+    assert.equal(normal.shouldResumePlayback, false);
+    assert.equal(normal.toastText, '已空降至 1:23 · 高能');
+
+    const aiJump = playerPlanCommentTimestampJump(69, '', false, 159000, false, false, false, false, 'paused', '已跳转至 ');
+    assert.equal(aiJump.shouldResumePlayback, true);
+    assert.equal(aiJump.shouldShowControls, true);
+    assert.equal(aiJump.toastText, '已跳转至 1:09');
+
+    const lockedClamped = playerPlanCommentTimestampJump(999, '', false, 159000, false, true, false, false, 'completed');
+    assert.equal(lockedClamped.clampedSec, 159);
+    assert.equal(lockedClamped.shouldShowControls, false);
+    assert.equal(lockedClamped.shouldResumePlayback, true);
+
+    const holdPlan = playerPlanCommentTimestampJump(69, '', false, 159000, false, false, true, false, 'idle');
+    assert.equal(holdPlan.shouldBypassNetworkHold, true);
+    assert.equal(holdPlan.shouldResumePlayback, false);
+
+    const castPlan = playerPlanCommentTimestampJump(69, '', false, 159000, false, false, false, true, 'paused');
+    assert.equal(castPlan.shouldSeekCast, true);
+    assert.equal(castPlan.shouldBypassNetworkHold, false);
+    assert.equal(castPlan.shouldResumePlayback, false);
+  });
+
+  it('locks down #438 wiring across RichEmoteText, SubReplyRootBlock, PlayerSubReplySheet, StoryCommentSheet, PlayerPage, StoryPage & AvPlayerController', () => {
+    const richSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/RichEmoteText.ets'), 'utf8');
+    const rootSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/SubReplyRootBlock.ets'), 'utf8');
+    const subSheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerSubReplySheet.ets'), 'utf8');
+    const storySheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryCommentSheet.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const avSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AvPlayerController.ets'), 'utf8');
+
+    assert.equal(richSrc.includes('TextDecorationType.Underline'), true);
+    assert.equal(rootSrc.includes('@Prop externalActiveSec: number = -1;'), true);
+    assert.equal(subSheetSrc.includes('private triggerTimestampJump('), true);
+    assert.equal(storySheetSrc.includes("externalActiveSec: this.lastJumpedKey === (this.oid + '_main_' + c.rpid)"), true);
+    assert.equal(playerSrc.includes('playerPlanCommentTimestampJump('), true);
+    assert.equal(playerSrc.includes('if (plan.shouldShowControls)'), true);
+    assert.equal(playerSrc.includes('if (plan.shouldSeekCast)'), true);
+    assert.equal(playerSrc.includes('if (plan.shouldBypassNetworkHold)'), true);
+    assert.equal(playerSrc.includes('if (plan.shouldResumePlayback && this.avCtrl !== null)'), true);
+    assert.equal(playerSrc.includes("onSeekSecFromChat: (sec: number) => { this.jumpToCommentTimestamp(sec, '', '已跳转至 '); }"), true);
+    assert.equal(playerSrc.includes("onSeekSecFromOutline: (sec: number) => { this.jumpToCommentTimestamp(sec, '', '已跳转至 '); }"), true);
+    assert.equal(storySrc.includes('this.dmHitBridge.setTimeMs(targetMs);'), true);
+    assert.equal(storySrc.includes('if (shouldResume)'), true);
+    assert.equal(avSrc.includes('if (this.pausedPosSnapshotMs >= 0)'), true);
+  });
+});
+
+// ============================================================================
+// Suite 75: Vertical/Landscape Bidirectional Fullscreen Switch & Pull-Down Gesture (#440)
+// ============================================================================
+describe('Suite 75: Vertical/Landscape Bidirectional Fullscreen Switch & Pull-Down Gesture (#440)', () => {
+  it('defaults both new switches to false, routes strictly to playback domain, and syncs AppStorage', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.playerFsOrientSwitchBtn, false, 'playerFsOrientSwitchBtn must default false to preserve existing UI');
+    assert.equal(def.landscapeFsSwipeDownPortrait, false, 'landscapeFsSwipeDownPortrait must default false to preserve existing swipe-to-exit');
+
+    assert.equal(classifyPrefsFieldDomain('playerFsOrientSwitchBtn'), 'playback');
+    assert.equal(classifyPrefsFieldDomain('landscapeFsSwipeDownPortrait'), 'playback');
+
+    const diff1 = computeChangedPrefsDomains(
+      { ...def, playerFsOrientSwitchBtn: false },
+      { ...def, playerFsOrientSwitchBtn: true }
+    );
+    assert.equal(diff1.playback, true);
+    assert.equal(diff1.appearance, false);
+    assert.equal(diff1.danmaku, false);
+    assert.equal(diff1.filter, false);
+    assert.equal(diff1.general, false);
+
+    const diff2 = computeChangedPrefsDomains(
+      { ...def, landscapeFsSwipeDownPortrait: false },
+      { ...def, landscapeFsSwipeDownPortrait: true }
+    );
+    assert.equal(diff2.playback, true);
+    assert.equal(diff2.appearance, false);
+    assert.equal(diff2.general, false);
+
+    const next = PrefsStore.settings();
+    next.playerFsOrientSwitchBtn = true;
+    next.landscapeFsSwipeDownPortrait = true;
+    PrefsStore.saveSettings(next);
+    assert.equal(AppStorage.get(StorageKeys.PLAYER_FS_ORIENT_SWITCH_BTN), true);
+    assert.equal(AppStorage.get(StorageKeys.LANDSCAPE_FS_SWIPE_DOWN_PORTRAIT), true);
+
+    PrefsStore.saveSettings(defaultAppSettings());
+    assert.equal(AppStorage.get(StorageKeys.PLAYER_FS_ORIENT_SWITCH_BTN), false);
+    assert.equal(AppStorage.get(StorageKeys.LANDSCAPE_FS_SWIPE_DOWN_PORTRAIT), false);
+  });
+
+  it('gates Story landscape fullscreen pill strictly and computes safe non-overlapping Y across viewports', () => {
+    assert.equal(playerIsLandscapeVideo(1920, 1080), true);
+    assert.equal(playerIsLandscapeVideo(1440, 1080), true);
+    assert.equal(playerIsLandscapeVideo(1080, 1080), false);
+    assert.equal(playerIsLandscapeVideo(1080, 1920), false);
+    assert.equal(playerIsLandscapeVideo(0, 0), false);
+
+    const baseStory = {
+      switchEnabled: true,
+      videoW: 1920,
+      videoH: 1080,
+      stageW: 390,
+      stageH: 844,
+      pureImmersiveMode: false,
+      commentSheetOpen: false,
+      heroActive: false,
+      heroPopFrozen: false,
+      playError: ''
+    };
+    assert.equal(storyShouldShowLandscapeFsBtn(baseStory), true);
+    assert.equal(storyShouldShowLandscapeFsBtn({ ...baseStory, switchEnabled: false }), false);
+    assert.equal(storyShouldShowLandscapeFsBtn({ ...baseStory, videoW: 1080, videoH: 1920 }), false);
+    assert.equal(storyShouldShowLandscapeFsBtn({ ...baseStory, videoW: 1080, videoH: 1080 }), false);
+    assert.equal(storyShouldShowLandscapeFsBtn({ ...baseStory, stageW: 844, stageH: 390 }), false);
+    assert.equal(storyShouldShowLandscapeFsBtn({ ...baseStory, pureImmersiveMode: true }), false);
+    assert.equal(storyShouldShowLandscapeFsBtn({ ...baseStory, commentSheetOpen: true }), false);
+    assert.equal(storyShouldShowLandscapeFsBtn({ ...baseStory, heroActive: true }), false);
+    assert.equal(storyShouldShowLandscapeFsBtn({ ...baseStory, heroPopFrozen: true }), false);
+    assert.equal(storyShouldShowLandscapeFsBtn({ ...baseStory, playError: '超时' }), false);
+
+    const stdY = storyComputeLandscapeFsBtnTopY({
+      stageW: 390, stageH: 844, renderH: 219, shiftUpVp: 50,
+      topInset: 44, bottomInset: 28, aspectMode: 'fit', vrActive: false,
+      compactViewport: false, ultraShortViewport: false
+    });
+    assert.equal(stdY, 498);
+    assert.ok(stdY >= 44 + 56 && stdY + 34 <= 844 - (28 + 178));
+
+    const fillY = storyComputeLandscapeFsBtnTopY({
+      stageW: 390, stageH: 844, renderH: 844, shiftUpVp: 0,
+      topInset: 44, bottomInset: 28, aspectMode: 'fill', vrActive: false,
+      compactViewport: false, ultraShortViewport: false
+    });
+    assert.equal(fillY, 844 - (28 + 178) - 34);
+
+    const tinyY = storyComputeLandscapeFsBtnTopY({
+      stageW: 320, stageH: 200, renderH: 120, shiftUpVp: 0,
+      topInset: 36, bottomInset: 16, aspectMode: 'fit', vrActive: false,
+      compactViewport: true, ultraShortViewport: true
+    });
+    assert.equal(tinyY, -1);
+  });
+
+  it('resolves session orientation override, bottom extra pill count, and multi-form-factor fullscreen switch capability', () => {
+    assert.equal(playerResolveEffectivePortraitFs({
+      fromRotation: false, targetFullscreen: true, sessionOverride: 'landscape',
+      cfgFullscreenOrientation: 'portrait', isPortraitVideo: false
+    }), false);
+    assert.equal(playerResolveEffectivePortraitFs({
+      fromRotation: false, targetFullscreen: true, sessionOverride: 'portrait',
+      cfgFullscreenOrientation: 'landscape', isPortraitVideo: false
+    }), true);
+    assert.equal(playerResolveEffectivePortraitFs({
+      fromRotation: true, targetFullscreen: true, sessionOverride: 'portrait',
+      cfgFullscreenOrientation: 'portrait', isPortraitVideo: false
+    }), false);
+    assert.equal(playerResolveEffectivePortraitFs({
+      fromRotation: false, targetFullscreen: true, sessionOverride: 'none',
+      cfgFullscreenOrientation: 'auto', isPortraitVideo: true
+    }), true);
+    assert.equal(playerResolveEffectivePortraitFs({
+      fromRotation: false, targetFullscreen: true, sessionOverride: 'none',
+      cfgFullscreenOrientation: 'auto', isPortraitVideo: false
+    }), false);
+
+    assert.equal(playerCountBottomExtraPills({
+      topDanmakuCount: false, topDanmakuCtrl: false, topQuality: false, topSpeed: false,
+      topSubtitle: false, topAspect: false, topCast: false,
+      bottomMergedDanmaku: true, bottomSendDmOnly: false, bottomQuality: true, bottomSpeed: true,
+      bottomSubtitle: true, bottomAspect: true, bottomCast: false, useTwoRowBottomBar: true
+    }), 5);
+
+    assert.equal(playerCanSwitchFsOrientation({
+      isFullscreen: true, isLive: false, multiWindow: false, nearSquare: false,
+      largeScreen: false, winW: 844, winH: 390, videoW: 1920, videoH: 1080
+    }), true);
+    assert.equal(playerCanSwitchFsOrientation({
+      isFullscreen: true, isLive: false, multiWindow: false, nearSquare: false,
+      largeScreen: false, winW: 390, winH: 844, videoW: 1920, videoH: 1080
+    }), true);
+    assert.equal(playerCanSwitchFsOrientation({
+      isFullscreen: true, isLive: false, multiWindow: false, nearSquare: false,
+      largeScreen: false, winW: 390, winH: 844, videoW: 1080, videoH: 1920
+    }), false);
+    assert.equal(playerCanSwitchFsOrientation({
+      isFullscreen: true, isLive: false, multiWindow: true, nearSquare: false,
+      largeScreen: false, winW: 844, winH: 390, videoW: 1920, videoH: 1080
+    }), false);
+    assert.equal(playerCanSwitchFsOrientation({
+      isFullscreen: true, isLive: false, multiWindow: false, nearSquare: true,
+      largeScreen: true, winW: 720, winH: 760, videoW: 1920, videoH: 1080
+    }), false);
+    assert.equal(playerCanSwitchFsOrientation({
+      isFullscreen: true, isLive: false, multiWindow: false, nearSquare: false,
+      largeScreen: true, winW: 1200, winH: 800, videoW: 1920, videoH: 1080
+    }), false);
+    assert.equal(playerCanSwitchFsOrientation({
+      isFullscreen: true, isLive: false, multiWindow: false, nearSquare: false,
+      largeScreen: true, winW: 800, winH: 1200, videoW: 1920, videoH: 1080
+    }), true);
+
+    assert.equal(playerCanShowPortraitToLandscapePill({
+      switchEnabled: true, isFullscreen: true, isPortraitFullscreen: true, isLive: false,
+      audioOnlyMode: false, controlsVisible: true, screenLocked: false, canSwitchOrientation: true,
+      videoW: 1920, videoH: 1080
+    }), true);
+    assert.equal(playerCanShowPortraitToLandscapePill({
+      switchEnabled: false, isFullscreen: true, isPortraitFullscreen: true, isLive: false,
+      audioOnlyMode: false, controlsVisible: true, screenLocked: false, canSwitchOrientation: true,
+      videoW: 1920, videoH: 1080
+    }), false);
+    assert.equal(playerCanShowPortraitToLandscapePill({
+      switchEnabled: true, isFullscreen: true, isPortraitFullscreen: true, isLive: false,
+      audioOnlyMode: true, controlsVisible: true, screenLocked: false, canSwitchOrientation: true,
+      videoW: 1920, videoH: 1080
+    }), false);
+    assert.equal(playerCanShowControlBarOrientSwitch({
+      switchEnabled: true, isFullscreen: true, isLandscapeFullscreen: true, isPortraitFullscreen: false,
+      isLive: false, canSwitchOrientation: true, videoW: 1920, videoH: 1080
+    }), true);
+    assert.equal(playerCanShowControlBarOrientSwitch({
+      switchEnabled: false, isFullscreen: true, isLandscapeFullscreen: true, isPortraitFullscreen: false,
+      isLive: false, canSwitchOrientation: true, videoW: 1920, videoH: 1080
+    }), false);
+    assert.equal(playerShouldShowOrientBtnLabel(true, 886, true, 4), false);
+    assert.equal(playerShouldShowOrientBtnLabel(true, 886, false, 5), false);
+    assert.equal(playerShouldShowOrientBtnLabel(true, 720, false, 3), false);
+    assert.equal(playerShouldShowOrientBtnLabel(true, 886, false, 4), true);
+    assert.equal(playerShouldShowOrientBtnLabel(false, 886, false, 2), false);
+
+    const pFsTopY = playerComputePortraitFsLandscapeBtnTopY({
+      stageW: 390, stageH: 844, videoW: 1920, videoH: 1080, aspectMode: 'fit',
+      topPadVp: 48, bottomReserveVp: 140
+    });
+    assert.ok(pFsTopY >= 100 && pFsTopY + 34 <= 844 - 140, `unexpected player portrait pill Y=${pFsTopY}`);
+  });
+
+  it('arbitrates center pull-down portrait fullscreen gesture without breaking legacy swipe-to-exit defaults', () => {
+    const legacyDown = playerResolveCenterFsSwipeIntent({
+      isFullscreen: true, isLandscapeFullscreen: true, isPortraitFullscreen: false,
+      isPortraitVideo: false, canSwitchOrientation: true,
+      centerSwipeMode: 'up_enter', swipeDownPortraitOn: false, offsetY: 60
+    });
+    assert.equal(legacyDown.action, 'exit_fullscreen');
+    assert.equal(legacyDown.armed, true);
+    assert.equal(legacyDown.hudText, '松手退出全屏（拉回取消）');
+
+    const toPort = playerResolveCenterFsSwipeIntent({
+      isFullscreen: true, isLandscapeFullscreen: true, isPortraitFullscreen: false,
+      isPortraitVideo: false, canSwitchOrientation: true,
+      centerSwipeMode: 'up_enter', swipeDownPortraitOn: true, offsetY: 56
+    });
+    assert.equal(toPort.action, 'to_portrait_fullscreen');
+    assert.equal(toPort.armed, true);
+    assert.equal(toPort.isDown, true);
+    assert.equal(toPort.hudText, '松手切换竖屏全屏（拉回取消）');
+
+    const upExit = playerResolveCenterFsSwipeIntent({
+      isFullscreen: true, isLandscapeFullscreen: true, isPortraitFullscreen: false,
+      isPortraitVideo: false, canSwitchOrientation: true,
+      centerSwipeMode: 'down_enter_up_exit', swipeDownPortraitOn: true, offsetY: -60
+    });
+    assert.equal(upExit.action, 'exit_fullscreen');
+    assert.equal(upExit.isDown, false);
+
+    const portExit = playerResolveCenterFsSwipeIntent({
+      isFullscreen: true, isLandscapeFullscreen: false, isPortraitFullscreen: true,
+      isPortraitVideo: false, canSwitchOrientation: true,
+      centerSwipeMode: 'up_enter', swipeDownPortraitOn: true, offsetY: 55
+    });
+    assert.equal(portExit.action, 'exit_fullscreen');
+
+    const portToLand = playerResolveCenterFsSwipeIntent({
+      isFullscreen: true, isLandscapeFullscreen: false, isPortraitFullscreen: true,
+      isPortraitVideo: false, canSwitchOrientation: true,
+      centerSwipeMode: 'up_enter', swipeDownPortraitOn: true, offsetY: -55
+    });
+    assert.equal(portToLand.action, 'to_landscape_fullscreen');
+    assert.equal(portToLand.hudText, '松手切换横屏全屏（拉回取消）');
+
+    const panDown = playerClassifyPanIntent({
+      startX: 420, startY: 180, offsetX: 4, offsetY: 32, stageW: 844, stageH: 390,
+      allowPending: false, isLive: false, durationMs: 60000, slideSeekOn: true,
+      centerSwipeFullscreen: 'off', allowCenterSwipeDownToPortrait: true,
+      verticalGestureMode: 'left_bright_right_vol', smartGripInvertActive: false,
+      smartGripThumbLeft: false, leftSlideBrightness: true, rightSlideVolume: true
+    });
+    assert.equal(panDown, 'fullscreen');
+
+    const panUpOff = playerClassifyPanIntent({
+      startX: 420, startY: 180, offsetX: 4, offsetY: -32, stageW: 844, stageH: 390,
+      allowPending: false, isLive: false, durationMs: 60000, slideSeekOn: true,
+      centerSwipeFullscreen: 'off', allowCenterSwipeDownToPortrait: true,
+      verticalGestureMode: 'left_bright_right_vol', smartGripInvertActive: false,
+      smartGripThumbLeft: false, leftSlideBrightness: true, rightSlideVolume: true
+    });
+    assert.notEqual(panUpOff, 'fullscreen');
+  });
+
+  it('handles StoryFsReturnBridge single-use consumption, bvid matching, and TTL expiration', () => {
+    StoryFsReturnBridge.clear();
+    StoryFsReturnBridge.setPending('BV1abc12345', 888, 42500, true, 1000);
+    assert.equal(StoryFsReturnBridge.consumeFor('BV1other000', 2000), null);
+    const hit = StoryFsReturnBridge.consumeFor('BV1abc12345', 5000);
+    assert.ok(hit !== null);
+    assert.equal(hit!.posMs, 42500);
+    assert.equal(hit!.wasPlaying, true);
+    assert.equal(StoryFsReturnBridge.consumeFor('BV1abc12345', 5100), null, 'must consume only once');
+
+    StoryFsReturnBridge.setPending('BV1expired1', 999, 12000, true, 1000);
+    assert.equal(StoryFsReturnBridge.consumeFor('BV1expired1', 1000 + STORY_FS_RETURN_TTL_MS + 1), null);
+  });
+
+  it('guards SafeArea, PlayerPage (#440 x #384 audio-only bypass), StoryPage, Toolbox & Settings wiring contracts (#440)', () => {
+    const safeSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/SafeArea.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const moreSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'), 'utf8');
+    const setPlayerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+    const setGestureSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsGesturePage.ets'), 'utf8');
+    const regSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+
+    assert.equal(
+      safeSrc.includes('fullscreen && portraitVideo && isCurrentlyLandscape && targetOrient === window.Orientation.PORTRAIT'),
+      true,
+      'SafeArea.setFullscreenPlayer must treat Landscape->Portrait Fullscreen as expectsRotation'
+    );
+    assert.equal(storySrc.includes("btnId: 'story_landscape_fs_btn'"), true);
+    assert.equal(storySrc.includes('StoryFsReturnBridge.consumeFor('), true);
+    assert.equal(storySrc.includes('StoryFsReturnBridge.clear();'), true, 'Story music handoff (#384) must clear stale FS return bridge');
+    assert.equal(playerSrc.includes("btnId: 'player_portrait_to_landscape_fs_btn'"), true);
+    assert.equal(playerSrc.includes("btnId: 'player_fs_orient_switch_btn'"), true);
+    assert.equal(playerSrc.includes("btnId: 'player_fs_orient_switch_btn_classic'"), true);
+    assert.equal(playerSrc.includes('StoryFsReturnBridge.setPending('), true);
+    assert.equal(playerSrc.includes('playerResolveCenterFsSwipeIntent('), true);
+    assert.equal(
+      playerSrc.includes('this.param.forceVideoMode === true || this.param.startLandscapeFullscreen === true'),
+      true,
+      '#440 Story landscape fullscreen entry must bypass #384 remembered audio-only mode'
+    );
+    assert.equal(moreSrc.includes(".id('player_more_fs_orient_tile')"), true);
+    assert.equal(moreSrc.includes(".id('player_more_fs_orient_btn_toggle')"), true);
+    assert.equal(setPlayerSrc.includes(".id('settings_player_fs_orient_switch_btn')"), true);
+    assert.equal(setPlayerSrc.includes(".id('settings_player_fs_orient_switch_btn_simple')"), true);
+    assert.equal(setGestureSrc.includes(".id('settings_gesture_landscape_fs_swipe_down_portrait')"), true);
+    assert.equal(regSrc.includes("id: 'sr_player_fs_orient_switch'"), true);
+    assert.equal(regSrc.includes("id: 'sr_landscape_fs_swipe_down_portrait'"), true);
   });
 });

@@ -432,7 +432,7 @@ function pushPlainOrTimeText(
   if (plainText === '') {
     return;
   }
-  if (!enableTimestamps || (plainText.indexOf(':') < 0 && plainText.indexOf('：') < 0)) {
+  if (!enableTimestamps || !Format.hasTimestampCandidate(plainText)) {
     out.push({
       segKind: 'text',
       text: plainText,

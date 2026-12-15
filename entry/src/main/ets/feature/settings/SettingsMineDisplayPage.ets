@@ -6,12 +6,19 @@ import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
-  ALL_MINE_MODULES,
   AppSettings,
   DEFAULT_MINE_MODULES,
   DEFAULT_MINE_SHORTCUTS,
   PrefsStore
 } from '../../core/storage/PrefsStore';
+import {
+  mineModuleDesc,
+  mineModuleSimpleGateId,
+  mineModuleTitle,
+  moveMineModule,
+  orderedMineModuleIds,
+  toggleMineModule
+} from '../mine/MineModulesConfig';
 import {
   mineShortcutDesc,
   mineShortcutSimpleGateId,
@@ -189,85 +196,35 @@ export struct SettingsMineDisplayPage {
     return $r('sys.symbol.square_grid_2x2');
   }
 
-  private mineModuleName(id: string): string {
-    if (id === 'watch_later') { return '稍后再看'; }
-    if (id === 'favorites') { return '我的收藏'; }
-    if (id === 'history') { return '历史记录'; }
-    if (id === 'bangumi') { return '追番 · 影视'; }
-    if (id === 'offline') { return '离线缓存'; }
-    if (id === 'ai_summary') { return 'AI 总结'; }
-    if (id === 'notes') { return '视频笔记'; }
-    return id;
-  }
-
   private mineModuleSubtitle(id: string): string {
-    if (!this.simpleSettingsMode) {
-      return '';
-    }
     const enabled: boolean = this.cfg.mineModules.indexOf(id) >= 0;
-    if (!enabled) {
-      return '';
-    }
-    if (id === 'watch_later' && this.cfg.simpleMineVisibleIds.indexOf('mine_watch_later') < 0) {
+    const gate: string = mineModuleSimpleGateId(id);
+    if (this.simpleSettingsMode && enabled && gate !== '' && this.cfg.simpleMineVisibleIds.indexOf(gate) < 0) {
       return '已被「简洁模式 → 我的页项目」隐藏，重新开启或放行简洁项后显示';
     }
-    if (id === 'favorites' && this.cfg.simpleMineVisibleIds.indexOf('mine_favorites') < 0) {
-      return '已被「简洁模式 → 我的页项目」隐藏，重新开启或放行简洁项后显示';
-    }
-    return '';
-  }
-
-  private orderedMineModuleIds(): string[] {
-    const out: string[] = [];
-    for (let i = 0; i < this.cfg.mineModules.length; i++) {
-      const id: string = this.cfg.mineModules[i];
-      if (ALL_MINE_MODULES.indexOf(id) >= 0 && out.indexOf(id) < 0) {
-        out.push(id);
-      }
-    }
-    for (let i = 0; i < ALL_MINE_MODULES.length; i++) {
-      const id: string = ALL_MINE_MODULES[i];
-      if (out.indexOf(id) < 0) {
-        out.push(id);
-      }
-    }
-    return out;
+    return mineModuleDesc(id);
   }
 
   private setMineModuleEnabled(modId: string, enable: boolean): void {
     let syncedSimple: boolean = false;
     this.save((c: AppSettings) => {
-      const next: string[] = c.mineModules.filter((x: string) => x !== modId);
-      if (enable) {
-        next.push(modId);
-        if (c.simpleSettingsMode) {
-          if (modId === 'watch_later' && c.simpleMineVisibleIds.indexOf('mine_watch_later') < 0) {
-            c.simpleMineVisibleIds = c.simpleMineVisibleIds.concat(['mine_watch_later']);
-            syncedSimple = true;
-          } else if (modId === 'favorites' && c.simpleMineVisibleIds.indexOf('mine_favorites') < 0) {
-            c.simpleMineVisibleIds = c.simpleMineVisibleIds.concat(['mine_favorites']);
-            syncedSimple = true;
-          }
+      c.mineModules = toggleMineModule(c.mineModules, modId, enable);
+      if (enable && c.simpleSettingsMode) {
+        const gate: string = mineModuleSimpleGateId(modId);
+        if (gate !== '' && c.simpleMineVisibleIds.indexOf(gate) < 0) {
+          c.simpleMineVisibleIds = c.simpleMineVisibleIds.concat([gate]);
+          syncedSimple = true;
         }
       }
-      c.mineModules = next;
     });
     if (syncedSimple) {
-      Toast.ok('已开启「' + this.mineModuleName(modId) + '」并同步放行简洁模式显示');
+      Toast.ok('已开启「' + mineModuleTitle(modId) + '」并同步放行简洁模式显示');
     }
   }
 
-  private moveMineModule(modId: string, delta: number): void {
+  private moveMineModuleBy(modId: string, delta: number): void {
     this.save((c: AppSettings) => {
-      const next: string[] = c.mineModules.slice();
-      const idx: number = next.indexOf(modId);
-      const target: number = idx + delta;
-      if (idx >= 0 && target >= 0 && target < next.length) {
-        const tmp: string = next[idx];
-        next[idx] = next[target];
-        next[target] = tmp;
-        c.mineModules = next;
-      }
+      c.mineModules = moveMineModule(c.mineModules, modId, delta);
     });
   }
 
@@ -303,7 +260,7 @@ export struct SettingsMineDisplayPage {
               SettingsBannerCard({
                 icon: $r('sys.symbol.slider_horizontal_2'),
                 title: '简洁模式叠加规则生效中',
-                subtitle: '当前已开启简洁模式：「我的」页顶栏消息、资料卡、默认快捷入口与「稍后再看 / 我的收藏」底部模块需同时在本页与「简洁模式 → 我的页项目」中放行；在本页开启对应项会自动同步放行。',
+                subtitle: '当前已开启简洁模式：「我的」页顶栏消息、资料卡、默认快捷入口与「历史记录 / 稍后再看 / 我的收藏」底部模块需同时在本页与「简洁模式 → 我的页项目」中放行；在本页开启对应项会自动同步放行。',
                 actionLabel: '调整简洁项',
                 entered: this.entered,
                 distanceVp: this.cardDist('b_simple_mine', 0),
@@ -426,11 +383,11 @@ export struct SettingsMineDisplayPage {
                     this.save((c: AppSettings) => {
                       c.mineModules = DEFAULT_MINE_MODULES.slice();
                       if (c.simpleSettingsMode) {
-                        if (c.simpleMineVisibleIds.indexOf('mine_watch_later') < 0) {
-                          c.simpleMineVisibleIds = c.simpleMineVisibleIds.concat(['mine_watch_later']);
-                        }
-                        if (c.simpleMineVisibleIds.indexOf('mine_favorites') < 0) {
-                          c.simpleMineVisibleIds = c.simpleMineVisibleIds.concat(['mine_favorites']);
+                        for (let i = 0; i < DEFAULT_MINE_MODULES.length; i++) {
+                          const gate: string = mineModuleSimpleGateId(DEFAULT_MINE_MODULES[i]);
+                          if (gate !== '' && c.simpleMineVisibleIds.indexOf(gate) < 0) {
+                            c.simpleMineVisibleIds = c.simpleMineVisibleIds.concat([gate]);
+                          }
                         }
                       }
                     });
@@ -441,13 +398,13 @@ export struct SettingsMineDisplayPage {
               .alignItems(VerticalAlign.Center)
 
               Column() {
-                ForEach(this.orderedMineModuleIds(), (modId: string, idx: number) => {
+                ForEach(orderedMineModuleIds(this.cfg.mineModules), (modId: string, idx: number) => {
                   if (idx > 0) {
                     SettingsDivider()
                   }
                   SettingsReorderToggleRow({
                     icon: this.mineEntryIcon(modId),
-                    title: this.mineModuleName(modId),
+                    title: mineModuleTitle(modId),
                     subtitle: this.mineModuleSubtitle(modId),
                     isOn: this.cfg.mineModules.indexOf(modId) >= 0,
                     showMoveArrows: this.cfg.mineModules.indexOf(modId) >= 0 && this.cfg.mineModules.length > 1,
@@ -456,10 +413,11 @@ export struct SettingsMineDisplayPage {
                       this.cfg.mineModules.indexOf(modId) < this.cfg.mineModules.length - 1,
                     entered: this.entered,
                     cardDelay: this.cardDelayOf('c_modules', 280),
-                    onMoveUp: () => { this.moveMineModule(modId, -1); },
-                    onMoveDown: () => { this.moveMineModule(modId, 1); },
+                    onMoveUp: () => { this.moveMineModuleBy(modId, -1); },
+                    onMoveDown: () => { this.moveMineModuleBy(modId, 1); },
                     onChanged: (v: boolean) => { this.setMineModuleEnabled(modId, v); }
                   })
+                    .id('mine_module_row_' + modId)
                 }, (modId: string) => 'smm_stable_' + modId)
               }
               .width('100%')

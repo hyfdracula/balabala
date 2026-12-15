@@ -52,6 +52,7 @@ export struct SubReplyRootBlock {
   @Prop showDislike: boolean = false;
   @Prop enableTimestamps: boolean = false;
   @Prop maxTimestampSec: number = 0;
+  @Prop externalActiveSec: number = -1;
 
   onOpenUpSpace?: (c: CommentItem) => void;
   onOpenLink?: (link: CommentJumpLink) => void;
@@ -243,6 +244,7 @@ export struct SubReplyRootBlock {
               content: this.root.content,
               maxDurationSec: this.maxTimestampSec,
               compact: true,
+              externalActiveSec: this.externalActiveSec,
               onJump: (sec: number, label: string) => {
                 if (this.onJumpTimestamp !== undefined) {
                   this.onJumpTimestamp(sec, label);
