@@ -41,6 +41,16 @@ import {
   encodeSeasonFavChange
 } from '../../core/api/SeasonSubscribeHelper';
 import { BiliHttp } from '../../core/net/BiliHttp';
+import {
+  FAV_SWIPE_DRAG_EPSILON,
+  computeFavDragProgress,
+  isFavSwipeClickBlocked,
+  resolveFavTabId,
+  resolveFavTabIndex,
+  shouldAcceptFavSwiperTarget,
+  shouldRejectFavSwipePan,
+  shouldUseFastFavTabAnimation
+} from './FavoritesTabSwipeHelper';
 
 const FAV_TABS: SegmentOption[] = [
   { id: 'folder', label: '收藏夹' },
@@ -65,6 +75,7 @@ export struct FavoritesPage {
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
 
   @State private activeTab: string = 'folder';
+  @State private dragProgress: number = -1;
   @State private folders: FavFolderItem[] = [];
   @State private failedFolderCoverIds: number[] = [];
   @State private collectedItems: CollectedFolderItem[] = [];
@@ -93,6 +104,16 @@ export struct FavoritesPage {
   @StorageLink('seasonFavTick') @Watch('onSeasonFavTick') seasonFavTick: number = 0;
   private pageDisposed: boolean = false;
   private sweepTimer: number = -1;
+  private tabSwiperCtrl: SwiperController = new SwiperController();
+  private tabSwiperInitIdx: number = 0;
+  private swiperWidthVp: number = 0;
+  private programmaticTargetIdx: number = -1;
+  private programmaticTimer: number = -1;
+  private dragGuardTimer: number = -1;
+  private swiperDragging: boolean = false;
+  private gestureSwipeActive: boolean = false;
+  private lastSwipeEndAt: number = 0;
+  private lastDragProg: number = -1;
   private loadSeq: number = 0;
   private lastCollectedMoreErrAt: number = 0;
   private lastBangumiMoreErrAt: number = 0;
@@ -100,7 +121,10 @@ export struct FavoritesPage {
 
   aboutToAppear(): void {
     this.pageDisposed = false;
-    this.activeTab = this.initialTab !== '' ? this.initialTab : 'folder';
+    const initIdx: number = resolveFavTabIndex(this.initialTab);
+    this.tabSwiperInitIdx = initIdx;
+    this.activeTab = resolveFavTabId(initIdx);
+    this.resetTransientSwipeState();
     if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
       this.hdrEntered = false;
       this.sweepTimer = setTimeout(() => {
@@ -119,10 +143,112 @@ export struct FavoritesPage {
       clearTimeout(this.sweepTimer);
       this.sweepTimer = -1;
     }
+    this.resetTransientSwipeState();
+  }
+
+  private clearProgrammaticTimer(): void {
+    if (this.programmaticTimer >= 0) {
+      clearTimeout(this.programmaticTimer);
+      this.programmaticTimer = -1;
+    }
+  }
+
+  private clearDragGuardTimer(): void {
+    if (this.dragGuardTimer >= 0) {
+      clearTimeout(this.dragGuardTimer);
+      this.dragGuardTimer = -1;
+    }
+  }
+
+  private resetDragProgress(): void {
+    this.lastDragProg = -1;
+    if (this.dragProgress >= 0) {
+      this.dragProgress = -1;
+    }
+  }
+
+  private resetTransientSwipeState(): void {
+    this.clearProgrammaticTimer();
+    this.clearDragGuardTimer();
+    this.programmaticTargetIdx = -1;
+    this.swiperDragging = false;
+    this.gestureSwipeActive = false;
+    this.resetDragProgress();
+  }
+
+  private scheduleDragResetGuard(): void {
+    this.clearDragGuardTimer();
+    if (!this.swiperDragging && this.lastDragProg < 0) {
+      return;
+    }
+    this.dragGuardTimer = setTimeout(() => {
+      this.dragGuardTimer = -1;
+      if (this.swiperDragging || this.lastDragProg >= 0) {
+        this.swiperDragging = false;
+        this.gestureSwipeActive = false;
+        this.resetDragProgress();
+      }
+    }, 120);
+  }
+
+  private isSwiperMounted(): boolean {
+    return !this.loading && BiliHttp.hasLoginCookie();
+  }
+
+  private isSwipeClickBlocked(): boolean {
+    return isFavSwipeClickBlocked(this.swiperDragging, this.lastSwipeEndAt, Date.now());
+  }
+
+  private commitTabIndex(idx: number, playHaptic: boolean): void {
+    const targetTab: string = resolveFavTabId(idx);
+    const safeIdx: number = resolveFavTabIndex(targetTab);
+    this.tabSwiperInitIdx = safeIdx;
+    if (this.activeTab !== targetTab) {
+      this.activeTab = targetTab;
+      if (playHaptic) {
+        Haptics.tick();
+      }
+    }
+  }
+
+  private selectTabById(id: string): void {
+    const targetIdx: number = resolveFavTabIndex(id);
+    const resolvedId: string = resolveFavTabId(targetIdx);
+    if (resolvedId === this.activeTab) {
+      return;
+    }
+    const curIdx: number = resolveFavTabIndex(this.activeTab);
+    this.clearDragGuardTimer();
+    this.resetDragProgress();
+    this.swiperDragging = false;
+    this.gestureSwipeActive = false;
+    this.activeTab = resolvedId;
+    this.tabSwiperInitIdx = targetIdx;
+    if (!this.isSwiperMounted()) {
+      this.clearProgrammaticTimer();
+      this.programmaticTargetIdx = -1;
+      return;
+    }
+    this.clearProgrammaticTimer();
+    this.programmaticTargetIdx = targetIdx;
+    this.programmaticTimer = setTimeout(() => {
+      this.programmaticTimer = -1;
+      this.programmaticTargetIdx = -1;
+    }, 450);
+    try {
+      const animMode: SwiperAnimationMode = shouldUseFastFavTabAnimation(curIdx, targetIdx)
+        ? SwiperAnimationMode.FAST_ANIMATION
+        : SwiperAnimationMode.DEFAULT_ANIMATION;
+      this.tabSwiperCtrl.changeIndex(targetIdx, animMode);
+    } catch (_e) {
+      this.clearProgrammaticTimer();
+      this.programmaticTargetIdx = -1;
+    }
   }
 
   private async loadAll(): Promise<void> {
     const seq: number = ++this.loadSeq;
+    this.resetTransientSwipeState();
     this.loading = true;
     this.failedFolderCoverIds = [];
     this.collectedLoadingMore = false;
@@ -523,32 +649,55 @@ export struct FavoritesPage {
   }
 
   @Builder
-  followListFooter() {
+  bangumiListFooter() {
     Row() {
-      if (this.activeTab === 'bangumi' ? this.bangumiLoadingMore : this.cinemaLoadingMore) {
+      if (this.bangumiLoadingMore) {
         Row({ space: 8 }) {
           LoadingProgress().width(18).height(18).color(Tokens.accent)
           Text('正在加载更多...')
             .fontSize(Tokens.fsCaption)
             .fontColor(Tokens.dim2)
         }
-      } else if (this.activeTab === 'bangumi' ? this.bangumiHasMore : this.cinemaHasMore) {
+      } else if (this.bangumiHasMore) {
         Text('上拉或点击加载更多')
           .fontSize(Tokens.fsCaption)
           .fontColor(Tokens.dim2)
           .padding({ left: 16, right: 16, top: 8, bottom: 8 })
           .onClick(() => {
-            void this.loadMoreFollows(this.activeTab === 'bangumi');
+            void this.loadMoreFollows(true);
           })
       } else {
-        Text(
-          '已加载全部 · 共 ' +
-          String(Math.max(
-            this.activeTab === 'bangumi' ? this.bangumiTotal : this.cinemaTotal,
-            (this.activeTab === 'bangumi' ? this.bangumis : this.cinemas).length
-          )) +
-          (this.activeTab === 'bangumi' ? ' 部追番' : ' 部追剧')
-        )
+        Text('已加载全部 · 共 ' + String(Math.max(this.bangumiTotal, this.bangumis.length)) + ' 部追番')
+          .fontSize(Tokens.fsCaption)
+          .fontColor(Tokens.dim2)
+      }
+    }
+    .width('100%')
+    .padding({ top: 10, bottom: 10 })
+    .justifyContent(FlexAlign.Center)
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  cinemaListFooter() {
+    Row() {
+      if (this.cinemaLoadingMore) {
+        Row({ space: 8 }) {
+          LoadingProgress().width(18).height(18).color(Tokens.accent)
+          Text('正在加载更多...')
+            .fontSize(Tokens.fsCaption)
+            .fontColor(Tokens.dim2)
+        }
+      } else if (this.cinemaHasMore) {
+        Text('上拉或点击加载更多')
+          .fontSize(Tokens.fsCaption)
+          .fontColor(Tokens.dim2)
+          .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+          .onClick(() => {
+            void this.loadMoreFollows(false);
+          })
+      } else {
+        Text('已加载全部 · 共 ' + String(Math.max(this.cinemaTotal, this.cinemas.length)) + ' 部追剧')
           .fontSize(Tokens.fsCaption)
           .fontColor(Tokens.dim2)
       }
@@ -712,6 +861,7 @@ export struct FavoritesPage {
                 }
               })
             }
+            .id('fav_create_folder_btn')
             .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
             .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode) : null)
             .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_RIGHT_X : 0 })
@@ -722,19 +872,21 @@ export struct FavoritesPage {
         .hitTestBehavior(HitTestMode.Transparent)
         .alignItems(VerticalAlign.Center)
 
-        // 第二行：收藏夹 / 追番 / 追剧 悬浮液态玻璃分段胶囊（对齐观看历史与离线缓存沉浸光感）
+        // 第二行：收藏夹 / 订阅 / 追番 / 追剧 悬浮液态玻璃分段胶囊（支持横向滑动跟手联动）
         Row() {
           SlidingSegment({
             options: FAV_TABS,
             selected: this.activeTab,
+            dragProgress: this.dragProgress,
             compact: true,
             floatingGlass: true,
             inMaterialScope: true,
             onSelect: (id: string) => {
-              this.activeTab = id;
+              this.selectTabById(id);
             }
           })
         }
+        .id('fav_tab_segment')
         .width('100%')
         .hitTestBehavior(HitTestMode.Transparent)
       }
@@ -755,6 +907,462 @@ export struct FavoritesPage {
     .width('100%')
     .height('100%')
     .hitTestBehavior(HitTestMode.Transparent)
+  }
+
+  @Builder
+  folderTabPane() {
+    Column() {
+      if (this.folders.length === 0) {
+        Column() {
+          EmptyStateView({ symbol: $r('sys.symbol.folder'), title: '暂无收藏夹' })
+        }
+        .width('100%')
+        .height('100%')
+        .padding({ top: this.favContentTopPad() })
+        .justifyContent(FlexAlign.Center)
+      } else {
+        List({ space: 10 }) {
+          ForEach(this.folders, (f: FavFolderItem) => {
+            ListItem() {
+              Column({ space: 6 }) {
+                Stack({ alignContent: Alignment.BottomEnd }) {
+                  if (f.cover !== '' && this.failedFolderCoverIds.indexOf(f.id) < 0) {
+                    Image(f.cover)
+                      .width('100%')
+                      .aspectRatio(1.65)
+                      .borderRadius(Tokens.rMd)
+                      .objectFit(ImageFit.Cover)
+                      .backgroundColor(Tokens.surface2)
+                      .onError(() => {
+                        this.markFolderCoverFailed(f.id);
+                      })
+                  } else {
+                    Stack({ alignContent: Alignment.Center }) {
+                      SymbolGlyph($r('sys.symbol.play_square'))
+                        .fontSize(26)
+                        .fontColor([Tokens.dim2])
+                    }
+                    .width('100%')
+                    .aspectRatio(1.65)
+                    .borderRadius(Tokens.rMd)
+                    .backgroundColor(Tokens.surface2)
+                  }
+                  Text(f.mediaCount + ' 个视频')
+                    .fontSize(10.5)
+                    .fontColor('#FFFFFF')
+                    .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                    .borderRadius(6)
+                    .backgroundColor('#99000000')
+                    .margin({ right: 6, bottom: 6 })
+                }
+                .width('100%')
+
+                Text(f.title)
+                  .fontSize(Tokens.fsBody)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.fg)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .width('100%')
+                  .padding({ left: 4, right: 4, bottom: 4 })
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
+              .padding(6)
+              .borderRadius(Tokens.rCard)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(Mat.cardBorder(this.hdsOn))
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+              .onClick(() => {
+                if (this.isSwipeClickBlocked()) {
+                  return;
+                }
+                Haptics.tap();
+                const p: FavDetailRouteParam = {
+                  mediaId: f.id,
+                  title: f.title,
+                  cover: f.cover,
+                  mediaCount: f.mediaCount
+                };
+                this.stack.pushPathByName('fav_detail', p);
+              })
+            }
+          }, (f: FavFolderItem) => 'fav_folder_' + String(f.id))
+        }
+        .id('fav_folder_list')
+        .lanes(resolveFolderColumns(this.winWidthVp), 10)
+        .cachedCount(6)
+        .contentStartOffset(this.favContentTopPad())
+        .contentEndOffset(this.bottomInset + 24)
+        .width('100%')
+        .height('100%')
+        .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+      }
+    }
+    .id('fav_pane_folder')
+    .width('100%')
+    .height('100%')
+  }
+
+  @Builder
+  collectedTabPane() {
+    Column() {
+      if (this.collectedItems.length === 0) {
+        Column() {
+          EmptyStateView({
+            symbol: $r('sys.symbol.rectangle_stack'),
+            title: '暂无订阅的合集或收藏夹'
+          })
+        }
+        .width('100%')
+        .height('100%')
+        .padding({ top: this.favContentTopPad() })
+        .justifyContent(FlexAlign.Center)
+      } else {
+        List({ space: 10 }) {
+          ListItemGroup({
+            space: 10,
+            footer: () => {
+              this.collectedListFooter();
+            }
+          }) {
+            ForEach(this.collectedItems, (item: CollectedFolderItem) => {
+              ListItem() {
+                Row({ space: 12 }) {
+                  Stack({ alignContent: Alignment.BottomEnd }) {
+                    if (item.cover !== '') {
+                      Image(item.cover)
+                        .width(116)
+                        .height(72)
+                        .borderRadius(Tokens.rMd)
+                        .objectFit(ImageFit.Cover)
+                        .backgroundColor(Tokens.surface2)
+                    } else {
+                      Stack({ alignContent: Alignment.Center }) {
+                        SymbolGlyph($r('sys.symbol.rectangle_stack'))
+                          .fontSize(24)
+                          .fontColor([Tokens.dim2])
+                      }
+                      .width(116)
+                      .height(72)
+                      .borderRadius(Tokens.rMd)
+                      .backgroundColor(Tokens.surface2)
+                    }
+
+                    Text(item.isInvalid ? '已失效' : (item.isSeason ? '合集' : '收藏夹'))
+                      .fontSize(9.5)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor('#FFFFFF')
+                      .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                      .borderRadius(5)
+                      .backgroundColor(item.isInvalid ? '#CC6B7280' : (item.isSeason ? Tokens.accent : '#B3000000'))
+                      .position({ left: 5, top: 5 })
+
+                    Text(String(item.mediaCount) + (item.isSeason ? ' 集' : ' 个视频'))
+                      .fontSize(9.5)
+                      .fontColor('#FFFFFF')
+                      .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                      .borderRadius(5)
+                      .backgroundColor('#99000000')
+                      .margin({ right: 5, bottom: 5 })
+                  }
+                  .width(116)
+                  .height(72)
+                  .flexShrink(0)
+
+                  Column({ space: 5 }) {
+                    Text(item.title)
+                      .fontSize(Tokens.fsSub)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(item.isInvalid ? Tokens.dim2 : Tokens.fg)
+                      .maxLines(2)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .width('100%')
+
+                    Row({ space: 6 }) {
+                      if (item.upperName !== '') {
+                        Text('UP · ' + item.upperName)
+                          .fontSize(Tokens.fsCaption)
+                          .fontColor(Tokens.dim2)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          .layoutWeight(1)
+                      } else {
+                        Blank().layoutWeight(1)
+                      }
+
+                      Row({ space: 3 }) {
+                        if (this.unsubPendingKey === ((item.isSeason ? 's_' : 'f_') + String(item.id))) {
+                          LoadingProgress()
+                            .width(11)
+                            .height(11)
+                            .color(Tokens.dim)
+                        }
+                        Text('取消订阅')
+                          .fontSize(11)
+                          .maxFontScale(1.15)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(Tokens.dim)
+                          .maxLines(1)
+                      }
+                      .id('fav_collected_unsub_' + (item.isSeason ? 's_' : 'f_') + String(item.id))
+                      .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(Tokens.surface2)
+                      .border({ width: 0.5, color: Tokens.lineSoft })
+                      .flexShrink(0)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                      .onClick(() => {
+                        if (this.isSwipeClickBlocked()) {
+                          return;
+                        }
+                        this.unsubscribeCollectedItem(item);
+                      })
+                    }
+                    .width('100%')
+                    .alignItems(VerticalAlign.Center)
+                  }
+                  .layoutWeight(1)
+                  .constraintSize({ minWidth: 0 })
+                  .alignItems(HorizontalAlign.Start)
+                }
+                .width('100%')
+                .padding(10)
+                .borderRadius(Tokens.rCard)
+                .backgroundColor(Mat.cardBg(this.hdsOn))
+                .border(Mat.cardBorder(this.hdsOn))
+                .alignItems(VerticalAlign.Center)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+                .onClick(() => {
+                  if (this.isSwipeClickBlocked()) {
+                    return;
+                  }
+                  this.openCollectedItem(item);
+                })
+              }
+            }, (item: CollectedFolderItem) => (item.isSeason ? 'col_s_' : 'col_f_') + String(item.id))
+          }
+        }
+        .id('fav_collected_list')
+        .lanes(resolveListColumns(this.winWidthVp), 10)
+        .cachedCount(6)
+        .contentStartOffset(this.favContentTopPad())
+        .contentEndOffset(this.bottomInset + 20)
+        .width('100%')
+        .height('100%')
+        .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+        .onScrollVisibleContentChange((_start: VisibleListContentInfo, end: VisibleListContentInfo) => {
+          const curLen: number = this.collectedItems.length;
+          if (curLen <= 0) {
+            return;
+          }
+          if (end.itemGroupArea === ListItemGroupArea.IN_FOOTER_AREA ||
+            (end.itemIndexInGroup !== undefined && curLen >= 6 && end.itemIndexInGroup >= curLen - 4)) {
+            void this.loadMoreCollected();
+          }
+        })
+        .onReachEnd(() => {
+          void this.loadMoreCollected();
+        })
+      }
+    }
+    .id('fav_pane_collected')
+    .width('100%')
+    .height('100%')
+  }
+
+  @Builder
+  followCardRow(item: VideoCardItem, isCinema: boolean) {
+    Row({ space: 12 }) {
+      Image(item.cover)
+        .id((isCinema ? 'hl_fav_cin_' : 'hl_fav_bgm_') + item.id)
+        .width(74)
+        .height(100)
+        .borderRadius(Tokens.rMd)
+        .objectFit(ImageFit.Cover)
+        .backgroundColor(Tokens.surface2)
+      Column({ space: 6 }) {
+        Text(item.title)
+          .fontSize(Tokens.fsSub)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.fg)
+          .maxLines(2)
+        if (item.ownerName !== '') {
+          Text(item.ownerName)
+            .fontSize(Tokens.fsCaption)
+            .fontColor(Tokens.dim2)
+        }
+        if (item.badgeText !== '') {
+          Text(item.badgeText)
+            .fontSize(10.5)
+            .fontColor(Tokens.accent)
+            .padding({ left: 8, right: 8, top: 2, bottom: 2 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.accentSoft)
+        }
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+    }
+    .width('100%')
+    .padding(10)
+    .borderRadius(Tokens.rCard)
+    .backgroundColor(Mat.cardBg(this.hdsOn))
+    .border(Mat.cardBorder(this.hdsOn))
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+    .onClick(() => {
+      if (this.isSwipeClickBlocked()) {
+        return;
+      }
+      if (item.aid > 0) {
+        Haptics.tap();
+        const heroId: string = (isCinema ? 'hl_fav_cin_' : 'hl_fav_bgm_') + item.id;
+        HeroTransition.captureForPlayer(
+          this.getUIContext(),
+          heroId,
+          Tokens.rMd,
+          HeroTransition.playerMatchKey('', 0, item.aid, 0)
+        );
+        const p: PlayerRouteParam = {
+          bvid: '',
+          aid: 0,
+          cid: 0,
+          title: item.title,
+          cover: item.cover,
+          ownerName: item.tname !== '' ? item.tname : (isCinema ? '追剧' : '追番'),
+          ownerMid: 0,
+          ownerFace: item.cover,
+          duration: 0,
+          isBangumi: true,
+          seasonId: item.aid,
+          epId: 0,
+          bangumiFollowed: true
+        };
+        pushFreshPlayerRoute(this.stack, p);
+      }
+    })
+  }
+
+  @Builder
+  bangumiTabPane() {
+    Column() {
+      if (this.bangumis.length === 0) {
+        Column() {
+          EmptyStateView({
+            symbol: $r('sys.symbol.play_square'),
+            title: '暂无追番'
+          })
+        }
+        .width('100%')
+        .height('100%')
+        .padding({ top: this.favContentTopPad() })
+        .justifyContent(FlexAlign.Center)
+      } else {
+        List({ space: 10 }) {
+          ListItemGroup({
+            space: 10,
+            footer: () => {
+              this.bangumiListFooter();
+            }
+          }) {
+            ForEach(this.bangumis, (item: VideoCardItem) => {
+              ListItem() {
+                this.followCardRow(item, false)
+              }
+            }, (item: VideoCardItem) => 'bgm_' + item.id)
+          }
+        }
+        .id('fav_bangumi_list')
+        .lanes(resolveListColumns(this.winWidthVp), 10)
+        .cachedCount(6)
+        .contentStartOffset(this.favContentTopPad())
+        .contentEndOffset(this.bottomInset + 20)
+        .width('100%')
+        .height('100%')
+        .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+        .onScrollVisibleContentChange((_start: VisibleListContentInfo, end: VisibleListContentInfo) => {
+          const curLen: number = this.bangumis.length;
+          if (curLen <= 0) {
+            return;
+          }
+          if (end.itemGroupArea === ListItemGroupArea.IN_FOOTER_AREA ||
+            (end.itemIndexInGroup !== undefined && curLen >= 6 && end.itemIndexInGroup >= curLen - 4)) {
+            void this.loadMoreFollows(true);
+          }
+        })
+        .onReachEnd(() => {
+          void this.loadMoreFollows(true);
+        })
+      }
+    }
+    .id('fav_pane_bangumi')
+    .width('100%')
+    .height('100%')
+  }
+
+  @Builder
+  cinemaTabPane() {
+    Column() {
+      if (this.cinemas.length === 0) {
+        Column() {
+          EmptyStateView({
+            symbol: $r('sys.symbol.play_square'),
+            title: '暂无追剧'
+          })
+        }
+        .width('100%')
+        .height('100%')
+        .padding({ top: this.favContentTopPad() })
+        .justifyContent(FlexAlign.Center)
+      } else {
+        List({ space: 10 }) {
+          ListItemGroup({
+            space: 10,
+            footer: () => {
+              this.cinemaListFooter();
+            }
+          }) {
+            ForEach(this.cinemas, (item: VideoCardItem) => {
+              ListItem() {
+                this.followCardRow(item, true)
+              }
+            }, (item: VideoCardItem) => 'cin_' + item.id)
+          }
+        }
+        .id('fav_cinema_list')
+        .lanes(resolveListColumns(this.winWidthVp), 10)
+        .cachedCount(6)
+        .contentStartOffset(this.favContentTopPad())
+        .contentEndOffset(this.bottomInset + 20)
+        .width('100%')
+        .height('100%')
+        .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+        .onScrollVisibleContentChange((_start: VisibleListContentInfo, end: VisibleListContentInfo) => {
+          const curLen: number = this.cinemas.length;
+          if (curLen <= 0) {
+            return;
+          }
+          if (end.itemGroupArea === ListItemGroupArea.IN_FOOTER_AREA ||
+            (end.itemIndexInGroup !== undefined && curLen >= 6 && end.itemIndexInGroup >= curLen - 4)) {
+            void this.loadMoreFollows(false);
+          }
+        })
+        .onReachEnd(() => {
+          void this.loadMoreFollows(false);
+        })
+      }
+    }
+    .id('fav_pane_cinema')
+    .width('100%')
+    .height('100%')
   }
 
   build() {
@@ -784,364 +1392,102 @@ export struct FavoritesPage {
             .height('100%')
             .padding({ top: this.favContentTopPad() })
             .justifyContent(FlexAlign.Center)
-          } else if (this.activeTab === 'folder') {
-            if (this.folders.length === 0) {
-              Column() {
-                EmptyStateView({ symbol: $r('sys.symbol.folder'), title: '暂无收藏夹' })
-              }
-              .width('100%')
-              .height('100%')
-              .padding({ top: this.favContentTopPad() })
-              .justifyContent(FlexAlign.Center)
-            } else {
-              List({ space: 10 }) {
-                ForEach(this.folders, (f: FavFolderItem) => {
-                  ListItem() {
-                    Column({ space: 6 }) {
-                      Stack({ alignContent: Alignment.BottomEnd }) {
-                        if (f.cover !== '' && this.failedFolderCoverIds.indexOf(f.id) < 0) {
-                          Image(f.cover)
-                            .width('100%')
-                            .aspectRatio(1.65)
-                            .borderRadius(Tokens.rMd)
-                            .objectFit(ImageFit.Cover)
-                            .backgroundColor(Tokens.surface2)
-                            .onError(() => {
-                              this.markFolderCoverFailed(f.id);
-                            })
-                        } else {
-                          Stack({ alignContent: Alignment.Center }) {
-                            SymbolGlyph($r('sys.symbol.play_square'))
-                              .fontSize(26)
-                              .fontColor([Tokens.dim2])
-                          }
-                          .width('100%')
-                          .aspectRatio(1.65)
-                          .borderRadius(Tokens.rMd)
-                          .backgroundColor(Tokens.surface2)
-                        }
-                        Text(f.mediaCount + ' 个视频')
-                          .fontSize(10.5)
-                          .fontColor('#FFFFFF')
-                          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                          .borderRadius(6)
-                          .backgroundColor('#99000000')
-                          .margin({ right: 6, bottom: 6 })
-                      }
-                      .width('100%')
-
-                      Text(f.title)
-                        .fontSize(Tokens.fsBody)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(Tokens.fg)
-                        .maxLines(1)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        .width('100%')
-                        .padding({ left: 4, right: 4, bottom: 4 })
-                    }
-                    .width('100%')
-                    .alignItems(HorizontalAlign.Start)
-                    .padding(6)
-                    .borderRadius(Tokens.rCard)
-                    .backgroundColor(Mat.cardBg(this.hdsOn))
-                    .border(Mat.cardBorder(this.hdsOn))
-                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
-                    .onClick(() => {
-                      Haptics.tap();
-                      const p: FavDetailRouteParam = {
-                        mediaId: f.id,
-                        title: f.title,
-                        cover: f.cover,
-                        mediaCount: f.mediaCount
-                      };
-                      this.stack.pushPathByName('fav_detail', p);
-                    })
-                  }
-                }, (f: FavFolderItem) => String(f.id) + '_' + f.cover + '_' + f.mediaCount + '_' + f.title + '_' + (this.failedFolderCoverIds.indexOf(f.id) >= 0 ? 'e' : 'ok'))
-              }
-              .lanes(resolveFolderColumns(this.winWidthVp), 10)
-              .cachedCount(6)
-              .contentStartOffset(this.favContentTopPad())
-              .contentEndOffset(this.bottomInset + 24)
-              .width('100%')
-              .height('100%')
-              .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
-              .scrollBar(BarState.Off)
-              .edgeEffect(EdgeEffect.Spring)
+          } else {
+            Swiper(this.tabSwiperCtrl) {
+              this.folderTabPane()
+              this.collectedTabPane()
+              this.bangumiTabPane()
+              this.cinemaTabPane()
             }
-          } else if (this.activeTab === 'collected') {
-            if (this.collectedItems.length === 0) {
-              Column() {
-                EmptyStateView({
-                  symbol: $r('sys.symbol.rectangle_stack'),
-                  title: '暂无订阅的合集或收藏夹'
-                })
+            .id('fav_tab_swiper')
+            .index(this.tabSwiperInitIdx)
+            .loop(false)
+            .indicator(false)
+            .cachedCount(2)
+            .effectMode(EdgeEffect.Spring)
+            .duration(260)
+            .curve(Curve.FastOutSlowIn)
+            .onAreaChange((_oldVal: Area, newVal: Area) => {
+              const w: number = Number(newVal.width);
+              if (Number.isFinite(w) && w > 100 && Math.abs(w - this.swiperWidthVp) > 0.5) {
+                this.swiperWidthVp = w;
               }
-              .width('100%')
-              .height('100%')
-              .padding({ top: this.favContentTopPad() })
-              .justifyContent(FlexAlign.Center)
-            } else {
-              List({ space: 10 }) {
-                ListItemGroup({
-                  space: 10,
-                  footer: () => {
-                    this.collectedListFooter();
-                  }
-                }) {
-                  ForEach(this.collectedItems, (item: CollectedFolderItem) => {
-                    ListItem() {
-                      Row({ space: 12 }) {
-                        Stack({ alignContent: Alignment.BottomEnd }) {
-                          if (item.cover !== '') {
-                            Image(item.cover)
-                              .width(116)
-                              .height(72)
-                              .borderRadius(Tokens.rMd)
-                              .objectFit(ImageFit.Cover)
-                              .backgroundColor(Tokens.surface2)
-                          } else {
-                            Stack({ alignContent: Alignment.Center }) {
-                              SymbolGlyph($r('sys.symbol.rectangle_stack'))
-                                .fontSize(24)
-                                .fontColor([Tokens.dim2])
-                            }
-                            .width(116)
-                            .height(72)
-                            .borderRadius(Tokens.rMd)
-                            .backgroundColor(Tokens.surface2)
-                          }
-
-                          Text(item.isInvalid ? '已失效' : (item.isSeason ? '合集' : '收藏夹'))
-                            .fontSize(9.5)
-                            .fontWeight(FontWeight.Bold)
-                            .fontColor('#FFFFFF')
-                            .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
-                            .borderRadius(5)
-                            .backgroundColor(item.isInvalid ? '#CC6B7280' : (item.isSeason ? Tokens.accent : '#B3000000'))
-                            .position({ left: 5, top: 5 })
-
-                          Text(String(item.mediaCount) + (item.isSeason ? ' 集' : ' 个视频'))
-                            .fontSize(9.5)
-                            .fontColor('#FFFFFF')
-                            .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
-                            .borderRadius(5)
-                            .backgroundColor('#99000000')
-                            .margin({ right: 5, bottom: 5 })
-                        }
-                        .width(116)
-                        .height(72)
-                        .flexShrink(0)
-
-                        Column({ space: 5 }) {
-                          Text(item.title)
-                            .fontSize(Tokens.fsSub)
-                            .fontWeight(FontWeight.Medium)
-                            .fontColor(item.isInvalid ? Tokens.dim2 : Tokens.fg)
-                            .maxLines(2)
-                            .textOverflow({ overflow: TextOverflow.Ellipsis })
-                            .width('100%')
-
-                          Row({ space: 6 }) {
-                            if (item.upperName !== '') {
-                              Text('UP · ' + item.upperName)
-                                .fontSize(Tokens.fsCaption)
-                                .fontColor(Tokens.dim2)
-                                .maxLines(1)
-                                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                                .layoutWeight(1)
-                            } else {
-                              Blank().layoutWeight(1)
-                            }
-
-                            Row({ space: 3 }) {
-                              if (this.unsubPendingKey === ((item.isSeason ? 's_' : 'f_') + String(item.id))) {
-                                LoadingProgress()
-                                  .width(11)
-                                  .height(11)
-                                  .color(Tokens.dim)
-                              }
-                              Text('取消订阅')
-                                .fontSize(11)
-                                .maxFontScale(1.15)
-                                .fontWeight(FontWeight.Medium)
-                                .fontColor(Tokens.dim)
-                                .maxLines(1)
-                            }
-                            .id('fav_collected_unsub_' + (item.isSeason ? 's_' : 'f_') + String(item.id))
-                            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                            .borderRadius(Tokens.rPill)
-                            .backgroundColor(Tokens.surface2)
-                            .border({ width: 0.5, color: Tokens.lineSoft })
-                            .flexShrink(0)
-                            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                            .onClick(() => {
-                              this.unsubscribeCollectedItem(item);
-                            })
-                          }
-                          .width('100%')
-                          .alignItems(VerticalAlign.Center)
-                        }
-                        .layoutWeight(1)
-                        .constraintSize({ minWidth: 0 })
-                        .alignItems(HorizontalAlign.Start)
-                      }
-                      .width('100%')
-                      .padding(10)
-                      .borderRadius(Tokens.rCard)
-                      .backgroundColor(Mat.cardBg(this.hdsOn))
-                      .border(Mat.cardBorder(this.hdsOn))
-                      .alignItems(VerticalAlign.Center)
-                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
-                      .onClick(() => {
-                        this.openCollectedItem(item);
-                      })
-                    }
-                  }, (item: CollectedFolderItem) => (item.isSeason ? 'col_s_' : 'col_f_') + String(item.id))
+            })
+            .onGestureRecognizerJudgeBegin((event: BaseGestureEvent, current: GestureRecognizer) => {
+              if (current.isBuiltIn() && current.getType() === GestureControl.GestureType.PAN_GESTURE) {
+                const startX: number | null = (event.fingerList !== undefined && event.fingerList.length > 0 && event.fingerList[0] !== undefined)
+                  ? event.fingerList[0].globalX
+                  : null;
+                const panEvt: PanGestureEvent = event as PanGestureEvent;
+                if (shouldRejectFavSwipePan(startX, this.winWidthVp, panEvt.offsetX, panEvt.offsetY, this.createSheetOpen)) {
+                  return GestureJudgeResult.REJECT;
                 }
               }
-              .id('fav_collected_list')
-              .lanes(resolveListColumns(this.winWidthVp), 10)
-              .cachedCount(6)
-              .contentStartOffset(this.favContentTopPad())
-              .contentEndOffset(this.bottomInset + 20)
-              .width('100%')
-              .height('100%')
-              .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
-              .scrollBar(BarState.Off)
-              .edgeEffect(EdgeEffect.Spring)
-              .onScrollVisibleContentChange((_start: VisibleListContentInfo, end: VisibleListContentInfo) => {
-                const curLen: number = this.collectedItems.length;
-                if (curLen <= 0) {
+              return GestureJudgeResult.CONTINUE;
+            })
+            .onGestureSwipe((index: number, extraInfo: SwiperAnimationEvent) => {
+              this.programmaticTargetIdx = -1;
+              this.clearProgrammaticTimer();
+              this.clearDragGuardTimer();
+              this.swiperDragging = true;
+              this.gestureSwipeActive = true;
+              const containerW: number = this.swiperWidthVp > 100
+                ? this.swiperWidthVp
+                : (this.winWidthVp > 100 ? this.winWidthVp : 390);
+              const clampedProg: number = computeFavDragProgress(index, extraInfo.currentOffset, containerW, FAV_TABS.length);
+              if (Math.abs(clampedProg - this.lastDragProg) > FAV_SWIPE_DRAG_EPSILON) {
+                this.lastDragProg = clampedProg;
+                this.dragProgress = clampedProg;
+              }
+            })
+            .onAnimationStart((_fromIdx: number, targetIdx: number) => {
+              this.clearDragGuardTimer();
+              this.swiperDragging = false;
+              if (this.gestureSwipeActive) {
+                this.lastSwipeEndAt = Date.now();
+              }
+              if (!shouldAcceptFavSwiperTarget(this.programmaticTargetIdx, targetIdx)) {
+                this.resetDragProgress();
+                return;
+              }
+              this.commitTabIndex(targetIdx, this.gestureSwipeActive);
+              this.resetDragProgress();
+            })
+            .onAnimationEnd((idx: number) => {
+              this.clearDragGuardTimer();
+              this.swiperDragging = false;
+              if (this.gestureSwipeActive) {
+                this.lastSwipeEndAt = Date.now();
+                this.gestureSwipeActive = false;
+              }
+              this.resetDragProgress();
+              if (this.programmaticTargetIdx >= 0) {
+                if (idx !== this.programmaticTargetIdx) {
                   return;
                 }
-                if (end.itemGroupArea === ListItemGroupArea.IN_FOOTER_AREA ||
-                  (end.itemIndexInGroup !== undefined && curLen >= 6 && end.itemIndexInGroup >= curLen - 4)) {
-                  void this.loadMoreCollected();
-                }
-              })
-              .onReachEnd(() => {
-                void this.loadMoreCollected();
-              })
-            }
-          } else {
-            Column() {
-              if ((this.activeTab === 'bangumi' ? this.bangumis : this.cinemas).length === 0) {
-                Column() {
-                  EmptyStateView({
-                    symbol: $r('sys.symbol.play_square'),
-                    title: this.activeTab === 'bangumi' ? '暂无追番' : '暂无追剧'
-                  })
-                }
-                .width('100%')
-                .height('100%')
-                .padding({ top: this.favContentTopPad() })
-                .justifyContent(FlexAlign.Center)
-              } else {
-                List({ space: 10 }) {
-                  ListItemGroup({
-                    space: 10,
-                    footer: () => {
-                      this.followListFooter();
-                    }
-                  }) {
-                    ForEach(this.activeTab === 'bangumi' ? this.bangumis : this.cinemas, (item: VideoCardItem) => {
-                      ListItem() {
-                        Row({ space: 12 }) {
-                          Image(item.cover)
-                            .id('hl_fav_bgm_' + item.id)
-                            .width(74)
-                            .height(100)
-                            .borderRadius(Tokens.rMd)
-                            .objectFit(ImageFit.Cover)
-                            .backgroundColor(Tokens.surface2)
-                          Column({ space: 6 }) {
-                            Text(item.title)
-                              .fontSize(Tokens.fsSub)
-                              .fontWeight(FontWeight.Medium)
-                              .fontColor(Tokens.fg)
-                              .maxLines(2)
-                            if (item.ownerName !== '') {
-                              Text(item.ownerName)
-                                .fontSize(Tokens.fsCaption)
-                                .fontColor(Tokens.dim2)
-                            }
-                            if (item.badgeText !== '') {
-                              Text(item.badgeText)
-                                .fontSize(10.5)
-                                .fontColor(Tokens.accent)
-                                .padding({ left: 8, right: 8, top: 2, bottom: 2 })
-                                .borderRadius(Tokens.rPill)
-                                .backgroundColor(Tokens.accentSoft)
-                            }
-                          }
-                          .alignItems(HorizontalAlign.Start)
-                          .layoutWeight(1)
-                        }
-                        .width('100%')
-                        .padding(10)
-                        .borderRadius(Tokens.rCard)
-                        .backgroundColor(Mat.cardBg(this.hdsOn))
-                        .border(Mat.cardBorder(this.hdsOn))
-                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
-                        .onClick(() => {
-                          if (item.aid > 0) {
-                            Haptics.tap();
-                            HeroTransition.captureForPlayer(
-                              this.getUIContext(),
-                              'hl_fav_bgm_' + item.id,
-                              Tokens.rMd,
-                              HeroTransition.playerMatchKey('', 0, item.aid, 0)
-                            );
-                            const p: PlayerRouteParam = {
-                              bvid: '',
-                              aid: 0,
-                              cid: 0,
-                              title: item.title,
-                              cover: item.cover,
-                              ownerName: item.tname !== '' ? item.tname : (this.activeTab === 'cinema' ? '追剧' : '追番'),
-                              ownerMid: 0,
-                              ownerFace: item.cover,
-                              duration: 0,
-                              isBangumi: true,
-                              seasonId: item.aid,
-                              epId: 0,
-                              bangumiFollowed: true
-                            };
-                            pushFreshPlayerRoute(this.stack, p);
-                          }
-                        })
-                      }
-                    }, (item: VideoCardItem) => item.id + '_' + item.progressSec)
-                  }
-                }
-                .lanes(resolveListColumns(this.winWidthVp), 10)
-                .cachedCount(6)
-                .contentStartOffset(this.favContentTopPad())
-                .contentEndOffset(this.bottomInset + 20)
-                .width('100%')
-                .height('100%')
-                .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
-                .scrollBar(BarState.Off)
-                .edgeEffect(EdgeEffect.Spring)
-                .onScrollVisibleContentChange((_start: VisibleListContentInfo, end: VisibleListContentInfo) => {
-                  const isBgm: boolean = this.activeTab === 'bangumi';
-                  const curLen: number = isBgm ? this.bangumis.length : this.cinemas.length;
-                  if (curLen <= 0) {
-                    return;
-                  }
-                  if (end.itemGroupArea === ListItemGroupArea.IN_FOOTER_AREA ||
-                    (end.itemIndexInGroup !== undefined && curLen >= 6 && end.itemIndexInGroup >= curLen - 4)) {
-                    void this.loadMoreFollows(isBgm);
-                  }
-                })
-                .onReachEnd(() => {
-                  void this.loadMoreFollows(this.activeTab === 'bangumi');
-                })
+                this.programmaticTargetIdx = -1;
+                this.clearProgrammaticTimer();
               }
-            }
+              this.commitTabIndex(idx, false);
+            })
+            .onChange((idx: number) => {
+              if (!shouldAcceptFavSwiperTarget(this.programmaticTargetIdx, idx)) {
+                return;
+              }
+              if (idx === this.programmaticTargetIdx) {
+                this.programmaticTargetIdx = -1;
+                this.clearProgrammaticTimer();
+              }
+              this.commitTabIndex(idx, this.gestureSwipeActive);
+            })
+            .onTouch((ev: TouchEvent) => {
+              if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+                this.scheduleDragResetGuard();
+              }
+            })
             .width('100%')
             .height('100%')
+            .backgroundColor(Tokens.bg)
           }
         }
         .width('100%')
@@ -1166,5 +1512,8 @@ export struct FavoritesPage {
     .hideBackButton(true)
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
+    .onHidden(() => {
+      this.resetTransientSwipeState();
+    })
   }
 }

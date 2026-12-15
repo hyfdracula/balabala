@@ -562,6 +562,45 @@ import {
   subtitleCtrlBtnTapModeShortLabel
 } from '../entry/src/main/ets/feature/player/PlayerSubtitleRules.ets';
 
+import {
+  StoryActionCountStore,
+  storyAdjustActionCount,
+  storyBuildActionAccessibility,
+  storyFavCountDelta,
+  storyFormatActionLabel,
+  storyHasPendingActionMeta,
+  storyLikeCountDelta,
+  storyMergeDetailCount,
+  storyNormalizeCount,
+  storyResolveActionCount,
+  storyResolveCommentSheetTotal
+} from '../entry/src/main/ets/feature/story/StoryActionCountRules.ets';
+import {
+  FAV_SWIPE_CLICK_GUARD_MS,
+  FAV_SWIPE_DIR_RATIO,
+  FAV_SWIPE_EDGE_GUARD_VP,
+  FAV_TAB_IDS,
+  computeFavDragProgress,
+  isFavSwipeClickBlocked,
+  resolveFavTabId,
+  resolveFavTabIndex,
+  shouldAcceptFavSwiperTarget,
+  shouldRejectFavSwipePan,
+  shouldUseFastFavTabAnimation
+} from '../entry/src/main/ets/feature/mine/FavoritesTabSwipeHelper.ets';
+import {
+  addSearchHistoryItem,
+  computeSearchHistoryTextMaxWidth,
+  normalizeSearchHistoryList,
+  parseSearchHistoryJson,
+  removeSearchHistoryItem,
+  resolveHistoryEditModeAfterMutation,
+  SEARCH_HISTORY_MAX_ITEMS,
+  shouldSuppressHistoryTapAfterLongPress,
+  updateSearchHistoryItem
+} from '../entry/src/main/ets/feature/search/SearchHistoryHelpers.ets';
+import { computeSegmentScrollTarget } from '../entry/src/main/ets/common/SlidingSegmentHelpers.ets';
+
 const REPO_ROOT = path.resolve(__dirname, '..');
 
 function makeVideoCard(overrides: Record<string, unknown> = {}): any {
@@ -7800,5 +7839,765 @@ describe('Suite 51: AI Subtitle Control Bar Default Visibility, One-Tap Toggle &
     assert.equal(subSheetSrc.includes("=> 'psbt_' + tm)"), true);
     assert.equal(moreSheetSrc.includes("=> 'msbm_' + m)"), true);
     assert.equal(moreSheetSrc.includes("=> 'msbt_' + tm)"), true);
+  });
+});
+
+
+// ============================================================================
+// Suite 52: Story Action Rail Reply & Favorite Counts, Comment Sync & Detail Dedup (#352)
+// ============================================================================
+describe('Suite 52: Story Action Rail Reply & Favorite Counts, Comment Sync & Detail Dedup (#352)', () => {
+  function makeStoryCard(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      id: 'story_BV1xx_1',
+      bvid: 'BV1xx',
+      aid: 10001,
+      cid: 20001,
+      title: 'Test Story',
+      cover: '',
+      ownerName: 'Tester',
+      ownerMid: 42,
+      ownerFace: 'https://example.com/face.jpg',
+      viewCount: 5000,
+      danmakuCount: 12,
+      likeCount: 0,
+      duration: 38,
+      pubdate: 0,
+      tname: '竖屏',
+      badgeText: 'Story',
+      isLive: false,
+      roomId: 0,
+      progressSec: 0,
+      ...overrides
+    };
+  }
+
+  function makeDetail(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      bvid: 'BV1xx',
+      aid: 10001,
+      cid: 20001,
+      title: 'Test Story',
+      desc: '',
+      cover: '',
+      duration: 38,
+      pubdate: 0,
+      tname: '竖屏',
+      ownerMid: 42,
+      ownerName: 'Tester',
+      ownerFace: 'https://example.com/face.jpg',
+      viewCount: 5000,
+      danmakuCount: 12,
+      replyCount: 356,
+      favoriteCount: 12800,
+      coinCount: 100,
+      shareCount: 50,
+      likeCount: 4200,
+      pages: [],
+      ...overrides
+    };
+  }
+
+  it('formats action counts and accessibility labels with smooth Chinese fallback when zero, loading, or invalid', () => {
+    assert.equal(storyNormalizeCount(undefined), 0);
+    assert.equal(storyNormalizeCount(-5), 0);
+    assert.equal(storyNormalizeCount(Number.NaN), 0);
+    assert.equal(storyNormalizeCount(123.9), 123);
+
+    assert.equal(storyFormatActionLabel(0, '评论'), '评论');
+    assert.equal(storyFormatActionLabel(-1, '收藏'), '收藏');
+    assert.equal(storyFormatActionLabel(Number.NaN, '点赞'), '点赞');
+    assert.equal(storyFormatActionLabel(88, '评论'), '88');
+    assert.equal(storyFormatActionLabel(12345, '收藏'), '1.2万');
+    assert.equal(storyFormatActionLabel(120000000, '点赞'), '1.2亿');
+
+    assert.equal(storyBuildActionAccessibility('评论', 0), '评论');
+    assert.equal(storyBuildActionAccessibility('评论', 520), '评论 520');
+    assert.equal(storyBuildActionAccessibility('收藏', 15000), '收藏 1.5万');
+  });
+
+  it('computes like/favorite deltas accurately including idempotent like and multi-folder favorite switches', () => {
+    assert.equal(storyLikeCountDelta(false, true, false), 1);
+    assert.equal(storyLikeCountDelta(true, false, false), -1);
+    assert.equal(storyLikeCountDelta(false, true, true), 0);
+    assert.equal(storyLikeCountDelta(true, true, false), 0);
+
+    assert.equal(storyFavCountDelta(false, true), 1);
+    assert.equal(storyFavCountDelta(true, false), -1);
+    assert.equal(storyFavCountDelta(true, true), 0);
+    assert.equal(storyFavCountDelta(false, false), 0);
+
+    assert.equal(storyAdjustActionCount(0, -1), 0);
+    assert.equal(storyAdjustActionCount(1, -1), 0);
+    assert.equal(storyAdjustActionCount(10, 1), 11);
+  });
+
+  it('resolves comment sheet authoritative totals while protecting existing counts on load failure or full filter', () => {
+    assert.equal(storyResolveCommentSheetTotal(false, false, 0, 0, 0), -1);
+    assert.equal(storyResolveCommentSheetTotal(true, true, 500, 20, 20), 0);
+    assert.equal(storyResolveCommentSheetTotal(true, false, 1280, 20, 20), 1280);
+    assert.equal(storyResolveCommentSheetTotal(true, false, 0, 15, 15), 15);
+    assert.equal(storyResolveCommentSheetTotal(true, false, 0, 0, 0), 0);
+    assert.equal(storyResolveCommentSheetTotal(true, false, 0, 0, 18), -1);
+  });
+
+  it('merges detail counts, preserves authoritative comment totals and local deltas against stale detail responses', () => {
+    const store = new StoryActionCountStore();
+    const cardA = makeStoryCard({ id: 'story_A', bvid: 'BV1A', aid: 101, likeCount: 0 });
+    const cardB = makeStoryCard({ id: 'story_B', bvid: 'BV1B', aid: 102, likeCount: 99, replyCount: 20, favoriteCount: 30 });
+    const list = [cardA, cardB];
+
+    // App recommend card lacks reply/favorite initially; cardB already has both
+    assert.equal(store.needsDetailMeta(cardA as never), true);
+    assert.equal(store.needsDetailMeta(cardB as never), false);
+    assert.equal(storyHasPendingActionMeta(cardA as never, false, false, false), true);
+    assert.equal(storyHasPendingActionMeta(cardA as never, false, false, true), false);
+
+    // Detail backfill populates like/reply/favorite and triggers visual update
+    assert.equal(store.applyDetail(cardA as never, makeDetail({ bvid: 'BV1A', aid: 101, likeCount: 4200, replyCount: 356, favoriteCount: 12800 }) as never), true);
+    assert.equal(store.getLikeCount(cardA as never), 4200);
+    assert.equal(store.getReplyCount(cardA as never), 356);
+    assert.equal(store.getFavoriteCount(cardA as never), 12800);
+    assert.equal(store.needsDetailMeta(cardA as never), false);
+
+    // Authoritative comment sync matches strictly by oid without leaking to cardB
+    const oidOf = (it: { aid: number; bvid: string }): string => (it.aid > 0 ? String(it.aid) : it.bvid);
+    assert.equal(store.applyCommentServerTotal(list as never, '101', 410, false, oidOf as never), true);
+    assert.equal(store.getReplyCount(cardA as never), 410);
+    assert.equal(store.getReplyCount(cardB as never), 20);
+
+    // Stale detail arriving later must NOT overwrite authoritative comment total or local like/fav deltas
+    assert.equal(store.applyLocalLikeDelta(cardA as never, 1), true);
+    assert.equal(store.applyLocalFavDelta(list as never, 'BV1A', 101, -1), true);
+    assert.equal(store.getLikeCount(cardA as never), 4201);
+    assert.equal(store.getFavoriteCount(cardA as never), 12799);
+    assert.equal(store.applyDetail(cardA as never, makeDetail({ bvid: 'BV1A', aid: 101, likeCount: 4200, replyCount: 350, favoriteCount: 12800 }) as never), false);
+    assert.equal(store.getLikeCount(cardA as never), 4201);
+    assert.equal(store.getReplyCount(cardA as never), 410);
+    assert.equal(store.getFavoriteCount(cardA as never), 12799);
+
+    // Closed comments reset reply count to 0 and stay 0 even if card had old count
+    assert.equal(store.applyCommentServerTotal(list as never, '102', 999, true, oidOf as never), true);
+    assert.equal(store.getReplyCount(cardB as never), 0);
+
+    // Unliking down to 0 stays 0 without falling back to stale item value
+    const cardZero = makeStoryCard({ id: 'story_Z', bvid: 'BV1Z', aid: 103, likeCount: 1 });
+    assert.equal(storyResolveActionCount(0, 1, true), 0);
+    assert.equal(store.applyLocalLikeDelta(cardZero as never, -1), true);
+    assert.equal(store.getLikeCount(cardZero as never), 0);
+
+    // Zero detail never downgrades positive feed count
+    const mergeZero = storyMergeDetailCount(0, 50, undefined, false);
+    assert.equal(mergeZero.shouldUpdate, false);
+    assert.equal(mergeZero.nextValue, 50);
+  });
+
+  it('wires feed parsers, PlayerPage/HomeRcmdCache handoffs, StoryCommentSheet callback, and reactive StoryPage rail', () => {
+    const typesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/Types.ets'), 'utf8');
+    const feedSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliFeedApi.ets'), 'utf8');
+    const cacheSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/HomeRcmdCache.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const sheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryCommentSheet.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+
+    assert.equal(typesSrc.includes('replyCount?: number;'), true);
+    assert.equal(typesSrc.includes('favoriteCount?: number;'), true);
+
+    assert.equal(feedSrc.includes('parseOptionalCount(rawStoryReply)'), true);
+    assert.equal(feedSrc.includes('parseOptionalCount(rawStoryFav)'), true);
+    assert.equal(feedSrc.includes("'pull': (isInitialPull || safeDisplayId <= 1) ? '1' : '0'"), true);
+
+    assert.equal(cacheSrc.includes('replyCount: src.replyCount'), true);
+    assert.equal(cacheSrc.includes('favoriteCount: src.favoriteCount'), true);
+
+    assert.equal(playerSrc.includes('replyCount: this.commentServerTotal > 0'), true);
+    assert.equal(playerSrc.includes('favoriteCount: dNow !== null ? dNow.favoriteCount : undefined'), true);
+
+    assert.equal(sheetSrc.includes('onServerTotalChange: (oid: string, total: number, closed: boolean) => void'), true);
+    assert.equal(sheetSrc.includes('storyResolveCommentSheetTotal('), true);
+
+    assert.equal(storySrc.includes("Text('评论')"), false, 'storyActionRail must not hardcode static comment label');
+    assert.equal(storySrc.includes("Text('收藏')"), false, 'storyActionRail must not hardcode static favorite label');
+    assert.equal(storySrc.includes("storyFormatActionLabel(this.slideReplyCount(item, this.itemMetaRev), '评论')"), true);
+    assert.equal(storySrc.includes("storyFormatActionLabel(this.slideFavoriteCount(item, this.itemMetaRev), '收藏')"), true);
+    assert.equal(storySrc.includes("storyFormatActionLabel(this.slideLikeCount(item, this.itemMetaRev), '点赞')"), true);
+    assert.equal(storySrc.includes('onServerTotalChange: (oid: string, total: number, closed: boolean) =>'), true);
+    assert.equal(storySrc.includes('fetchSlideDetailOnce('), true);
+  });
+
+  it('brother-entry & cross-wave #352 x #358: parses related video reply/favorite stats and keeps StoryCommentSheet block anchors', () => {
+    const videoApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliVideoApi.ets'), 'utf8');
+    const sheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryCommentSheet.ets'), 'utf8');
+    assert.equal(videoApiSrc.includes("stat['reply'] !== undefined"), true);
+    assert.equal(videoApiSrc.includes("stat['favorite'] !== undefined"), true);
+    assert.equal(sheetSrc.includes('story_comment_block_btn_'), true);
+    assert.equal(sheetSrc.includes('onServerTotalChange'), true);
+  });
+});
+
+
+// ============================================================================
+// Suite 53: FavoritesPage Horizontal Swipe Tab Switching & Gesture Guards (#364)
+// ============================================================================
+describe('Suite 53: FavoritesPage Horizontal Swipe Tab Switching & Gesture Guards (#364)', () => {
+  it('maps all 4 favorites tab IDs and indices bidirectionally with safe fallbacks', () => {
+    assert.deepEqual(FAV_TAB_IDS, ['folder', 'collected', 'bangumi', 'cinema']);
+    assert.equal(resolveFavTabIndex('folder'), 0);
+    assert.equal(resolveFavTabIndex('collected'), 1);
+    assert.equal(resolveFavTabIndex('bangumi'), 2);
+    assert.equal(resolveFavTabIndex('cinema'), 3);
+    assert.equal(resolveFavTabIndex(''), 0);
+    assert.equal(resolveFavTabIndex('unknown_tab'), 0);
+
+    assert.equal(resolveFavTabId(0), 'folder');
+    assert.equal(resolveFavTabId(1), 'collected');
+    assert.equal(resolveFavTabId(2), 'bangumi');
+    assert.equal(resolveFavTabId(3), 'cinema');
+    assert.equal(resolveFavTabId(-3), 'folder');
+    assert.equal(resolveFavTabId(99), 'cinema');
+    assert.equal(resolveFavTabId(Number.NaN), 'folder');
+    assert.equal(resolveFavTabId(2.8), 'bangumi');
+  });
+
+  it('rejects system-back edges, vertical/diagonal list scrolls, and modal-sheet drags while allowing horizontal swipes across device widths', () => {
+    assert.equal(FAV_SWIPE_EDGE_GUARD_VP, 24);
+    assert.equal(FAV_SWIPE_DIR_RATIO, 1.3);
+
+    // System edge back gestures rejected on phone (390vp), foldable unfolded (720vp), and tablet (1100vp)
+    for (const width of [390, 720, 1100]) {
+      assert.equal(shouldRejectFavSwipePan(10, width, 40, 0, false), true);
+      assert.equal(shouldRejectFavSwipePan(23.9, width, 40, 0, false), true);
+      assert.equal(shouldRejectFavSwipePan(width - 10, width, -40, 0, false), true);
+      assert.equal(shouldRejectFavSwipePan(width - 23.9, width, -40, 0, false), true);
+      // Just inside the 24vp bezel is accepted on every form factor (no percentage deadzone bloat)
+      assert.equal(shouldRejectFavSwipePan(26, width, 40, 5, false), false);
+      assert.equal(shouldRejectFavSwipePan(width - 26, width, -40, 5, false), false);
+    }
+
+    // Vertical & diagonal list scrolls rejected
+    assert.equal(shouldRejectFavSwipePan(180, 390, 0, -35, false), true);
+    assert.equal(shouldRejectFavSwipePan(180, 390, 12, 10, false), true);
+    assert.equal(shouldRejectFavSwipePan(180, 390, -12.9, 10, false), true);
+
+    // Clear horizontal swipes accepted
+    assert.equal(shouldRejectFavSwipePan(180, 390, -13, 10, false), false);
+    assert.equal(shouldRejectFavSwipePan(180, 390, 36, -8, false), false);
+    assert.equal(shouldRejectFavSwipePan(null, 390, -30, 4, false), false);
+
+    // Modal create-folder sheet open always blocks background swipe
+    assert.equal(shouldRejectFavSwipePan(180, 390, -50, 0, true), true);
+  });
+
+  it('computes clamped real-time dragProgress for SlidingSegment sync across all widths and boundaries', () => {
+    assert.equal(computeFavDragProgress(0, -195, 390, 4), 0.5);
+    assert.equal(computeFavDragProgress(1, -390, 390, 4), 2);
+    assert.equal(computeFavDragProgress(2, 195, 390, 4), 1.5);
+    assert.equal(computeFavDragProgress(1, -360, 720, 4), 1.5);
+
+    // Overscroll clamps cleanly to [0, 3]
+    assert.equal(computeFavDragProgress(0, 120, 390, 4), 0);
+    assert.equal(computeFavDragProgress(3, -120, 390, 4), 3);
+
+    // Invalid width falls back to 390vp; NaN offset holds current index
+    assert.equal(computeFavDragProgress(1, -195, 0, 4), 1.5);
+    assert.equal(computeFavDragProgress(2, Number.NaN, 390, 4), 2);
+    assert.equal(computeFavDragProgress(Number.NaN, -50, 390, 4), 0);
+  });
+
+  it('filters intermediate multi-tab jump targets, selects animation mode, and guards post-swipe ghost clicks', () => {
+    assert.equal(shouldAcceptFavSwiperTarget(-1, 2), true);
+    assert.equal(shouldAcceptFavSwiperTarget(3, 1), false);
+    assert.equal(shouldAcceptFavSwiperTarget(3, 2), false);
+    assert.equal(shouldAcceptFavSwiperTarget(3, 3), true);
+
+    assert.equal(shouldUseFastFavTabAnimation(0, 1), false);
+    assert.equal(shouldUseFastFavTabAnimation(2, 1), false);
+    assert.equal(shouldUseFastFavTabAnimation(0, 2), true);
+    assert.equal(shouldUseFastFavTabAnimation(0, 3), true);
+    assert.equal(shouldUseFastFavTabAnimation(3, 0), true);
+
+    assert.equal(FAV_SWIPE_CLICK_GUARD_MS, 180);
+    assert.equal(isFavSwipeClickBlocked(true, 0, 1000), true);
+    assert.equal(isFavSwipeClickBlocked(false, 0, 100), false);
+    assert.equal(isFavSwipeClickBlocked(false, 1000, 1179), true);
+    assert.equal(isFavSwipeClickBlocked(false, 1000, 1180), false);
+    assert.equal(isFavSwipeClickBlocked(false, 1000, 950), false);
+  });
+
+  it('enforces FavoritesPage Swiper wiring, decoupled bangumi/cinema panes, pure ID keys, and preserved QA anchors', () => {
+    const favSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/FavoritesPage.ets'), 'utf8');
+
+    // Swiper + SlidingSegment dragProgress + gesture guards + lifecycle reset
+    assert.equal(favSrc.includes('Swiper(this.tabSwiperCtrl)'), true);
+    assert.equal(favSrc.includes('dragProgress: this.dragProgress'), true);
+    assert.equal(favSrc.includes('.onGestureRecognizerJudgeBegin('), true);
+    assert.equal(favSrc.includes('.onGestureSwipe('), true);
+    assert.equal(favSrc.includes('.onAnimationStart('), true);
+    assert.equal(favSrc.includes('.onAnimationEnd('), true);
+    assert.equal(favSrc.includes('.onChange('), true);
+    assert.equal(favSrc.includes('.onHidden('), true);
+    assert.equal(favSrc.includes('shouldRejectFavSwipePan('), true);
+    assert.equal(favSrc.includes('computeFavDragProgress('), true);
+    assert.equal(favSrc.includes('isSwipeClickBlocked()'), true);
+
+    // Decoupled 4 panes & independent bangumi/cinema footers + Hero IDs (no cross-pane contamination)
+    assert.equal(favSrc.includes('this.folderTabPane()'), true);
+    assert.equal(favSrc.includes('this.collectedTabPane()'), true);
+    assert.equal(favSrc.includes('this.bangumiTabPane()'), true);
+    assert.equal(favSrc.includes('this.cinemaTabPane()'), true);
+    assert.equal(favSrc.includes('bangumiListFooter()'), true);
+    assert.equal(favSrc.includes('cinemaListFooter()'), true);
+    assert.equal(favSrc.includes('followListFooter('), false, 'Legacy shared activeTab-dependent followListFooter must be removed');
+    assert.equal(favSrc.includes("'hl_fav_bgm_'") && favSrc.includes("'hl_fav_cin_'"), true);
+
+    // Pure stable ForEach keys (no cover URL, mediaCount, or progressSec concatenation)
+    assert.equal(favSrc.includes("'fav_folder_' + String(f.id)"), true);
+    assert.equal(favSrc.includes("f.cover + '_' + f.mediaCount"), false);
+    assert.equal(favSrc.includes("'bgm_' + item.id") && favSrc.includes("'cin_' + item.id"), true);
+    assert.equal(favSrc.includes("item.id + '_' + item.progressSec"), false);
+
+    // Preserved & added QA anchors + real-time sync hooks
+    for (const anchor of [
+      'fav_tab_segment',
+      'fav_create_folder_btn',
+      'fav_tab_swiper',
+      'fav_pane_folder',
+      'fav_pane_collected',
+      'fav_pane_bangumi',
+      'fav_pane_cinema',
+      'fav_folder_list',
+      'fav_collected_list',
+      'fav_bangumi_list',
+      'fav_cinema_list'
+    ]) {
+      assert.equal(favSrc.includes(`'${anchor}'`), true, `FavoritesPage missing QA anchor '${anchor}'`);
+    }
+    assert.equal(favSrc.includes("'bangumiFollowTick'") && favSrc.includes("'seasonFavTick'") && favSrc.includes("'mineAssetsTick'"), true);
+  });
+
+  it('cross-ticket #364 x #375: FavoritesPage SlidingSegment dragProgress coexists cleanly with minimal-reveal scroll', () => {
+    const segSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/SlidingSegment.ets'), 'utf8');
+    const favSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/FavoritesPage.ets'), 'utf8');
+    assert.equal(favSrc.includes('dragProgress: this.dragProgress'), true);
+    assert.equal(segSrc.includes('computeSegmentScrollTarget(') && segSrc.includes('this.dragProgress >= 0 && !this.scrollable'), true);
+  });
+});
+
+
+describe('Suite 54: Search History Single Delete, Edit/Rename, Persistence & Long-Press Guard (#372)', () => {
+  it('normalizes, parses, deduplicates, adds, and caps search history cleanly', () => {
+    assert.deepEqual(normalizeSearchHistoryList(null), []);
+    assert.deepEqual(normalizeSearchHistoryList('not-an-array'), []);
+    assert.deepEqual(parseSearchHistoryJson(''), []);
+    assert.deepEqual(parseSearchHistoryJson('{broken json'), []);
+    assert.deepEqual(
+      normalizeSearchHistoryList(['  鸿蒙  ', '', '   ', 123 as unknown as string, 'B站', '鸿蒙', '科技']),
+      ['鸿蒙', 'B站', '科技']
+    );
+
+    let list: string[] = [];
+    for (let i = 1; i <= 20; i++) {
+      list = addSearchHistoryItem(list, `kw_${i}`);
+    }
+    assert.equal(list.length, SEARCH_HISTORY_MAX_ITEMS);
+    assert.equal(list[0], 'kw_20');
+    assert.equal(list[list.length - 1], 'kw_5');
+
+    const promoted = addSearchHistoryItem(list, '  kw_10  ');
+    assert.equal(promoted.length, SEARCH_HISTORY_MAX_ITEMS);
+    assert.equal(promoted[0], 'kw_10');
+    assert.equal(promoted.filter(x => x === 'kw_10').length, 1);
+    assert.deepEqual(addSearchHistoryItem(promoted, '   '), promoted);
+  });
+
+  it('removes single search history items in place and preserves remaining order', () => {
+    const base = ['鸿蒙NEXT', '鬼畜', '数码测评', '番剧推荐'];
+    assert.deepEqual(removeSearchHistoryItem(base, '鬼畜'), ['鸿蒙NEXT', '数码测评', '番剧推荐']);
+    assert.deepEqual(removeSearchHistoryItem(base, '鸿蒙NEXT'), ['鬼畜', '数码测评', '番剧推荐']);
+    assert.deepEqual(removeSearchHistoryItem(base, '番剧推荐'), ['鸿蒙NEXT', '鬼畜', '数码测评']);
+    assert.deepEqual(removeSearchHistoryItem(base, '不存在'), base);
+    assert.deepEqual(removeSearchHistoryItem(base, '   '), base);
+    assert.deepEqual(removeSearchHistoryItem(['仅此一条'], '仅此一条'), []);
+  });
+
+  it('updates single search history items in place, merges duplicates, and guards blank/missing inputs', () => {
+    const base = ['鸿蒙', '鬼畜', '数码'];
+
+    const renamed = updateSearchHistoryItem(base, '鬼畜', '  鬼畜全明星  ');
+    assert.equal(renamed.status, 'updated');
+    assert.equal(renamed.changed, true);
+    assert.deepEqual(renamed.list, ['鸿蒙', '鬼畜全明星', '数码']);
+
+    // Editing a later item to match an earlier existing item keeps the more recent (earlier) slot without duplicates
+    const mergedLaterToEarlier = updateSearchHistoryItem(base, '数码', '鸿蒙');
+    assert.equal(mergedLaterToEarlier.status, 'merged');
+    assert.equal(mergedLaterToEarlier.changed, true);
+    assert.deepEqual(mergedLaterToEarlier.list, ['鸿蒙', '鬼畜']);
+
+    // Editing an earlier item to match a later existing item keeps the earlier slot and drops the trailing duplicate
+    const mergedEarlierToLater = updateSearchHistoryItem(base, '鸿蒙', '数码');
+    assert.equal(mergedEarlierToLater.status, 'merged');
+    assert.equal(mergedEarlierToLater.changed, true);
+    assert.deepEqual(mergedEarlierToLater.list, ['数码', '鬼畜']);
+
+    const unchanged = updateSearchHistoryItem(base, '鬼畜', '  鬼畜 ');
+    assert.equal(unchanged.status, 'unchanged');
+    assert.equal(unchanged.changed, false);
+    assert.deepEqual(unchanged.list, base);
+
+    const blank = updateSearchHistoryItem(base, '鬼畜', '   ');
+    assert.equal(blank.status, 'empty');
+    assert.equal(blank.changed, false);
+    assert.deepEqual(blank.list, base);
+
+    const missing = updateSearchHistoryItem(base, '不存在', '新词');
+    assert.equal(missing.status, 'not_found');
+    assert.equal(missing.changed, false);
+    assert.deepEqual(missing.list, base);
+  });
+
+  it('auto-exits edit mode on empty history and suppresses post-long-press click leakage', () => {
+    assert.equal(resolveHistoryEditModeAfterMutation(['鸿蒙'], true), true);
+    assert.equal(resolveHistoryEditModeAfterMutation([], true), false);
+    assert.equal(resolveHistoryEditModeAfterMutation(['鸿蒙'], false), false);
+
+    assert.equal(shouldSuppressHistoryTapAfterLongPress(0, 1000), false);
+    assert.equal(shouldSuppressHistoryTapAfterLongPress(1000, 1120), true);
+    assert.equal(shouldSuppressHistoryTapAfterLongPress(1000, 1599), true);
+    assert.equal(shouldSuppressHistoryTapAfterLongPress(1000, 1600), false);
+    assert.equal(shouldSuppressHistoryTapAfterLongPress(1000, 2000), false);
+
+    // Chip text max width strictly reserves edit-mode badge + paddings + right margin across all screen classes
+    const cases = [
+      { winW: 326, pad: 12 },
+      { winW: 390, pad: 16 },
+      { winW: 436, pad: 16 },
+      { winW: 700, pad: 20 },
+      { winW: 1080, pad: 24 }
+    ];
+    for (const c of cases) {
+      const flexW = c.winW - c.pad * 2;
+      const normalTextW = computeSearchHistoryTextMaxWidth(c.winW, c.pad, false);
+      const editTextW = computeSearchHistoryTextMaxWidth(c.winW, c.pad, true);
+      assert.ok(editTextW < normalTextW, `editTextW must reserve badge width for winW=${c.winW}`);
+      assert.ok(normalTextW + 26 + 8 <= flexW, `normal chip must not overflow flexW=${flexW}`);
+      assert.ok(editTextW + 42 + 8 <= flexW, `edit chip + xmark badge must not overflow flexW=${flexW}`);
+    }
+  });
+
+  it('persists add, single delete, single edit, and clearAll synchronously through PrefsStore', () => {
+    const store = new Map<string, string>();
+    let flushSyncCalls = 0;
+    const mockPref = {
+      getSync: (k: string, def: string) => (store.has(k) ? store.get(k)! : def),
+      putSync: (k: string, v: string) => { store.set(k, v); },
+      flush: () => Promise.resolve(),
+      flushSync: () => { flushSyncCalls += 1; }
+    };
+    const prefsAny = PrefsStore as unknown as Record<string, unknown>;
+    const prevPref = prefsAny['pref'];
+    try {
+      prefsAny['pref'] = mockPref;
+      assert.deepEqual(PrefsStore.loadSearchHistory(), []);
+
+      PrefsStore.addSearchHistory('黑神话');
+      PrefsStore.addSearchHistory('鸿蒙开发');
+      PrefsStore.addSearchHistory('数码评测');
+      assert.deepEqual(PrefsStore.loadSearchHistory(), ['数码评测', '鸿蒙开发', '黑神话']);
+      assert.equal(flushSyncCalls, 3);
+
+      const afterDelete = PrefsStore.removeSearchHistory('鸿蒙开发');
+      assert.deepEqual(afterDelete, ['数码评测', '黑神话']);
+      assert.deepEqual(PrefsStore.loadSearchHistory(), ['数码评测', '黑神话']);
+      assert.equal(flushSyncCalls, 4);
+
+      const afterEdit = PrefsStore.updateSearchHistory('黑神话', '黑神话悟空');
+      assert.equal(afterEdit.status, 'updated');
+      assert.deepEqual(afterEdit.list, ['数码评测', '黑神话悟空']);
+      assert.deepEqual(PrefsStore.loadSearchHistory(), ['数码评测', '黑神话悟空']);
+      assert.equal(flushSyncCalls, 5);
+
+      const noChange = PrefsStore.updateSearchHistory('黑神话悟空', '   ');
+      assert.equal(noChange.status, 'empty');
+      assert.equal(flushSyncCalls, 5);
+
+      PrefsStore.clearSearchHistory();
+      assert.deepEqual(PrefsStore.loadSearchHistory(), []);
+      assert.equal(flushSyncCalls, 6);
+    } finally {
+      prefsAny['pref'] = prevPref;
+    }
+  });
+
+  it('locks down SearchPage & SearchHistorySheet contracts, stable ForEach keys, sheet options, and QA anchors', () => {
+    const searchSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/search/SearchPage.ets'), 'utf8');
+    const sheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/search/SearchHistorySheet.ets'), 'utf8');
+    const helpersSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/search/SearchHistoryHelpers.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+
+    // Stable key without index or mutable counts
+    assert.equal(searchSrc.includes('}, (kw: string) => kw)'), true);
+    // Long-press gesture + click suppression + independent SheetType.BOTTOM with keyboardAvoidMode
+    assert.equal(searchSrc.includes('LongPressGesture({ repeat: false, duration: 420 })'), true);
+    assert.equal(searchSrc.includes('shouldSuppressHistoryTapAfterLongPress('), true);
+    assert.equal(searchSrc.includes('opts.preferType = SheetType.BOTTOM;'), true);
+    assert.equal(searchSrc.includes('SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE'), true);
+    assert.equal(searchSrc.includes('this.closedHistorySheetOpts'), true);
+    assert.equal(searchSrc.includes('PrefsStore.removeSearchHistory('), true);
+    assert.equal(searchSrc.includes('PrefsStore.updateSearchHistory('), true);
+    assert.equal(prefsSrc.includes('static removeSearchHistory('), true);
+    assert.equal(prefsSrc.includes('static updateSearchHistory('), true);
+
+    const searchAnchors = [
+      'search_history_section',
+      'search_history_edit_btn',
+      'search_history_clear_btn',
+      'search_history_edit_clear_btn',
+      'search_history_done_btn',
+      'search_history_edit_hint',
+      'search_history_chip_'
+    ];
+    for (const anchor of searchAnchors) {
+      assert.equal(searchSrc.includes(`'${anchor}'`), true, `SearchPage missing QA anchor: ${anchor}`);
+    }
+
+    const sheetAnchors = [
+      'search_history_sheet_root',
+      'search_history_sheet_fill_btn',
+      'search_history_sheet_rename_btn',
+      'search_history_sheet_copy_btn',
+      'search_history_sheet_batch_btn',
+      'search_history_sheet_delete_btn',
+      'search_history_sheet_cancel_btn',
+      'search_history_rename_back_btn',
+      'search_history_rename_input',
+      'search_history_rename_clear_btn',
+      'search_history_rename_cancel_btn',
+      'search_history_rename_save_btn'
+    ];
+    for (const anchor of sheetAnchors) {
+      assert.equal(sheetSrc.includes(`'${anchor}'`), true, `SearchHistorySheet missing QA anchor: ${anchor}`);
+    }
+
+    // Zero literal emoji / decorative symbols gate
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(helpersSrc), false, 'SearchHistoryHelpers must not contain literal emoji');
+    assert.equal(emojiRe.test(sheetSrc), false, 'SearchHistorySheet must not contain literal emoji');
+    assert.equal(emojiRe.test(searchSrc), false, 'SearchPage must not contain literal emoji');
+  });
+
+  it('cross-wave #372 x #358: SearchPage preserves BlockUserCoordinator wiring alongside history edit/rename sheet', () => {
+    const searchSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/search/SearchPage.ets'), 'utf8');
+    assert.equal(searchSrc.includes('BlockUserCoordinator.requestBlockUser('), true);
+    assert.equal(searchSrc.includes('SearchHistorySheetContent('), true);
+  });
+});
+
+
+describe('Suite 55: SlidingSegment Minimal-Reveal Scroll & Player Info Tabs Stability (#375)', () => {
+  it('keeps an already-visible player info tab (e.g. related) stationary instead of jumping to center', () => {
+    // Exact measured geometry from Pura 90 Pro Max immersive 120% overflow:
+    // [简介 (0..42.6), 评论 690 (44.0..112.6), 推荐 (114.0..156.6), AI 总结 (158.1..216.4)]
+    // viewportW = 204.8vp, trackPad = 3.5vp -> innerViewW = 197.8vp, contentW = 216.4vp, maxScroll = 18.6vp
+    const relatedAtStart = computeSegmentScrollTarget({
+      itemX: 114.0,
+      itemW: 42.6,
+      viewportW: 204.8,
+      contentW: 216.4,
+      trackPad: 3.5,
+      currentScrollX: 0
+    });
+    assert.equal(relatedAtStart, null, 'fully visible 推荐 tab must not jump toward capsule center');
+
+    // Tapping clipped AI 总结 at the right reveals it cleanly at exact maxScroll (no overscroll)
+    const aiTarget = computeSegmentScrollTarget({
+      itemX: 158.1,
+      itemW: 58.3,
+      viewportW: 204.8,
+      contentW: 216.4,
+      trackPad: 3.5,
+      currentScrollX: 0
+    });
+    assert.ok(aiTarget !== null && Math.abs(aiTarget - 18.6) < 0.01);
+
+    // Once scrolled to maxScroll = 18.6, tapping visible 推荐 again still stays stationary
+    const relatedAtEnd = computeSegmentScrollTarget({
+      itemX: 114.0,
+      itemW: 42.6,
+      viewportW: 204.8,
+      contentW: 216.4,
+      trackPad: 3.5,
+      currentScrollX: 18.6
+    });
+    assert.equal(relatedAtEnd, null);
+
+    // Tapping clipped 简介 on the left scrolls back cleanly to 0
+    const introTarget = computeSegmentScrollTarget({
+      itemX: 0,
+      itemW: 42.6,
+      viewportW: 204.8,
+      contentW: 216.4,
+      trackPad: 3.5,
+      currentScrollX: 18.6
+    });
+    assert.equal(introTarget, 0);
+  });
+
+  it('never triggers scrollTo when content fits without overflow, and resets stale scroll offsets after shrink', () => {
+    // All 4 tabs fit inside capsule (contentW = 200 <= innerViewW = 200)
+    assert.equal(
+      computeSegmentScrollTarget({
+        itemX: 160,
+        itemW: 40,
+        viewportW: 207,
+        contentW: 200,
+        trackPad: 3.5,
+        currentScrollX: 0
+      }),
+      null
+    );
+
+    // After switching videos and comment label shrinks so maxScroll drops to 0, stale scrollX resets to 0
+    assert.equal(
+      computeSegmentScrollTarget({
+        itemX: 160,
+        itemW: 40,
+        viewportW: 207,
+        contentW: 200,
+        trackPad: 3.5,
+        currentScrollX: 28
+      }),
+      0
+    );
+
+    // Unmeasured / malformed dimensions return null safely
+    assert.equal(
+      computeSegmentScrollTarget({
+        itemX: 100,
+        itemW: 40,
+        viewportW: 0,
+        contentW: 200,
+        trackPad: 3.5,
+        currentScrollX: 0
+      }),
+      null
+    );
+    assert.equal(
+      computeSegmentScrollTarget({
+        itemX: 100,
+        itemW: 40,
+        viewportW: 220,
+        contentW: 0,
+        trackPad: 3.5,
+        currentScrollX: 0
+      }),
+      null
+    );
+    assert.equal(
+      computeSegmentScrollTarget({
+        itemX: Number.NaN,
+        itemW: 40,
+        viewportW: 220,
+        contentW: 300,
+        trackPad: 3.5,
+        currentScrollX: 0
+      }),
+      null
+    );
+  });
+
+  it('handles long brother tab strips (ShellTopBar/UpSpace) with minimal reveal, strict clamp, and ultra-wide item safety', () => {
+    // Long strip: viewportW = 308, trackPad = 4 -> innerViewW = 300, contentW = 900, maxScroll = 600
+    // 1. Interior visible tab stays put
+    assert.equal(
+      computeSegmentScrollTarget({
+        itemX: 160,
+        itemW: 52,
+        viewportW: 308,
+        contentW: 900,
+        trackPad: 4,
+        currentScrollX: 0
+      }),
+      null
+    );
+
+    // 2. Tab obscured by right fade chevron (innerRightFade = 22 -> visibleRight = 278) nudges minimally
+    const rightEdgeNudge = computeSegmentScrollTarget({
+      itemX: 242,
+      itemW: 52,
+      viewportW: 308,
+      contentW: 900,
+      trackPad: 4,
+      currentScrollX: 0
+    });
+    assert.ok(rightEdgeNudge !== null && rightEdgeNudge > 0 && rightEdgeNudge < 30,
+      'must nudge minimally to clear right fade instead of jumping to center');
+
+    // 3. Offscreen programmatic selection brings tab cleanly into view within [0, maxScroll]
+    const offscreenRight = computeSegmentScrollTarget({
+      itemX: 650,
+      itemW: 52,
+      viewportW: 308,
+      contentW: 900,
+      trackPad: 4,
+      currentScrollX: 0
+    });
+    assert.ok(offscreenRight !== null && offscreenRight >= 402 && offscreenRight <= 440);
+
+    // 4. Last tab clamps strictly to maxScroll (600) with zero overscroll
+    assert.equal(
+      computeSegmentScrollTarget({
+        itemX: 848,
+        itemW: 52,
+        viewportW: 308,
+        contentW: 900,
+        trackPad: 4,
+        currentScrollX: 0
+      }),
+      600
+    );
+
+    // 5. Degenerate ultra-wide item wider than innerViewW anchors its left edge so label prefix stays readable
+    assert.equal(
+      computeSegmentScrollTarget({
+        itemX: 120,
+        itemW: 240,
+        viewportW: 208,
+        contentW: 400,
+        trackPad: 4,
+        currentScrollX: 0
+      }),
+      120
+    );
+  });
+
+  it('enforces SlidingSegment scroll safety and minWidth:0 flex constraints across all player header variants', () => {
+    const segSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/SlidingSegment.ets'), 'utf8');
+    const hdrSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPanelHeader.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+
+    assert.equal(segSrc.includes('computeSegmentScrollTarget('), true);
+    assert.equal(segSrc.includes('canOverScroll: false'), true);
+    assert.equal(segSrc.includes('.align(Alignment.Start)'), true);
+    assert.equal(segSrc.includes('box.w * 0.5 - this.viewportW * 0.5'), false,
+      'old unconditional centering formula must not remain in SlidingSegment');
+
+    // PlayerDualBottomHeader & PlayerPage classic header both guard layoutWeight(1) with constraintSize({ minWidth: 0 })
+    const dualHeaderBlock = hdrSrc.slice(hdrSrc.indexOf('export struct PlayerDualBottomHeader'));
+    assert.equal(dualHeaderBlock.includes('.constraintSize({ minWidth: 0 })'), true);
+    const classicIdx = playerSrc.indexOf('options: this.panelTabDisplay,');
+    assert.ok(classicIdx > 0);
+    const classicTail = playerSrc.slice(classicIdx, classicIdx + 650);
+    assert.equal(classicTail.includes('.constraintSize({ minWidth: 0 })'), true);
+  });
+
+  it('cross-wave #375 x #416 & brother audit: preserves stableGlass props in SlidingSegment and minWidth:0 across UpSpace scrollable strips', () => {
+    const segSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/SlidingSegment.ets'), 'utf8');
+    const upSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/up/UpSpacePage.ets'), 'utf8');
+    assert.equal(segSrc.includes('@Prop stableGlass: boolean = false;'), true);
+    assert.equal(segSrc.includes('@Prop glassOpacity: number = 1;'), true);
+    assert.equal(segSrc.includes('computeSegmentScrollTarget('), true);
+    const minWidthMatches = upSrc.match(/\.constraintSize\(\{ minWidth: 0 \}\)/g) ?? [];
+    assert.ok(minWidthMatches.length >= 4, 'UpSpacePage scrollable SlidingSegment wrappers must enforce minWidth: 0');
   });
 });

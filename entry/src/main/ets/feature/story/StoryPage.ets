@@ -123,6 +123,14 @@ import {
 } from '../player/PlayerGestureEngine';
 import { StoryCenterGestureHudOverlay, StorySpeedHudOverlay } from './StoryGestureOverlay';
 import { StoryCommentSheetController, StoryCommentSheetView } from './StoryCommentSheet';
+import {
+  StoryActionCountStore,
+  storyBuildActionAccessibility,
+  storyFavCountDelta,
+  storyFormatActionLabel,
+  storyLikeCountDelta,
+  storyNormalizeCount
+} from './StoryActionCountRules';
 
 /**
  * 沉浸式竖屏连刷 Story 模式（官方短视频双级预加载 + 预接力架构）：
@@ -337,6 +345,8 @@ export struct StoryPage {
   private slots: Map<string, StoryPlayerSlot> = new Map<string, StoryPlayerSlot>();
   private resolvedFaces: Map<string, string> = new Map<string, string>();
   private resolvedViews: Map<string, number> = new Map<string, number>();
+  private actionCounts: StoryActionCountStore = new StoryActionCountStore();
+  private detailFetchInFlight: Map<string, Promise<VideoDetailModel | null>> = new Map<string, Promise<VideoDetailModel | null>>();
   private resolvedArgueMsgs: Map<string, string> = new Map<string, string>();
   private avatarOrigFallbackIds: Set<string> = new Set<string>();
   private metaFetchingIds: Set<string> = new Set<string>();
@@ -468,6 +478,70 @@ export struct StoryPage {
     return item.viewCount;
   }
 
+  private slideLikeCount(item: VideoCardItem, _rev: number): number {
+    return _rev < 0 ? storyNormalizeCount(item.likeCount) : this.actionCounts.getLikeCount(item);
+  }
+
+  private slideReplyCount(item: VideoCardItem, _rev: number): number {
+    return _rev < 0 ? storyNormalizeCount(item.replyCount) : this.actionCounts.getReplyCount(item);
+  }
+
+  private slideFavoriteCount(item: VideoCardItem, _rev: number): number {
+    return _rev < 0 ? storyNormalizeCount(item.favoriteCount) : this.actionCounts.getFavoriteCount(item);
+  }
+
+  private applyLocalLikeDelta(item: VideoCardItem, delta: number): void {
+    if (!this.pageDisposed && this.actionCounts.applyLocalLikeDelta(item, delta)) {
+      this.bumpItemMetaRev();
+    }
+  }
+
+  private applyLocalFavDeltaByKey(key: string, aid: number, delta: number): void {
+    if (!this.pageDisposed && this.actionCounts.applyLocalFavDelta(this.items, key, aid, delta)) {
+      this.bumpItemMetaRev();
+    }
+  }
+
+  private applyCommentServerTotal(oid: string, total: number, closed: boolean): void {
+    if (!this.pageDisposed && this.actionCounts.applyCommentServerTotal(
+      this.items, oid, total, closed, (it: VideoCardItem): string => this.resolveItemCommentOid(it)
+    )) {
+      this.bumpItemMetaRev();
+    }
+  }
+
+  private fetchSlideDetailOnce(
+    item: VideoCardItem,
+    bvidOverride: string = '',
+    warmTask: Promise<VideoDetailModel | null> | null = null
+  ): Promise<VideoDetailModel | null> {
+    const inflight: Promise<VideoDetailModel | null> | undefined = this.detailFetchInFlight.get(item.id);
+    if (inflight !== undefined) {
+      return inflight;
+    }
+    const fallbackId: string = bvidOverride !== ''
+      ? bvidOverride
+      : (this.resolveItemBvid(item) !== '' ? this.resolveItemBvid(item) : (item.aid > 0 ? String(item.aid) : ''));
+    if (warmTask === null && fallbackId === '') {
+      return Promise.resolve(null);
+    }
+    const task: Promise<VideoDetailModel | null> = (warmTask !== null
+      ? warmTask.catch(() => null)
+      : BiliVideoApi.fetchDetail(fallbackId).catch(() => null)
+    ).then((detail: VideoDetailModel | null) => {
+      if (!this.pageDisposed && detail !== null) {
+        this.applyDetailMetaToItem(item, detail);
+      }
+      return detail;
+    }).finally(() => {
+      if (this.detailFetchInFlight.get(item.id) === task) {
+        this.detailFetchInFlight.delete(item.id);
+      }
+    });
+    this.detailFetchInFlight.set(item.id, task);
+    return task;
+  }
+
   private slideArgueMsg(item: VideoCardItem, _rev: number): string {
     const resolved: string | undefined = this.resolvedArgueMsgs.get(item.id);
     if (resolved !== undefined && resolved !== '') {
@@ -513,6 +587,9 @@ export struct StoryPage {
       return;
     }
     let changed: boolean = false;
+    if (detail.aid > 0 && item.aid <= 0) {
+      item.aid = detail.aid;
+    }
     if (detail.ownerFace !== '' && item.ownerFace !== detail.ownerFace) {
       item.ownerFace = detail.ownerFace;
       this.resolvedFaces.set(item.id, detail.ownerFace);
@@ -536,8 +613,8 @@ export struct StoryPage {
       this.resolvedViews.set(item.id, detail.viewCount);
       changed = true;
     }
-    if (detail.likeCount > 0 && item.likeCount <= 0) {
-      item.likeCount = detail.likeCount;
+    if (this.actionCounts.applyDetail(item, detail)) {
+      changed = true;
     }
     if (detail.danmakuCount > 0 && item.danmakuCount <= 0) {
       item.danmakuCount = detail.danmakuCount;
@@ -580,7 +657,7 @@ export struct StoryPage {
     }
   }
 
-  /** 为缺少作者头像或播放量的竖屏卡片（如首页 App 推荐/自动跳竖屏首条）异步补齐作者头像与基础信息，绝不重建播放 Surface */
+  /** 为缺少作者头像、播放量或评论/收藏计数的竖屏卡片异步补齐基础元数据，与 loadSlot 共用详情去重，绝不重建播放 Surface */
   private ensureSlideMeta(item: VideoCardItem | null, warmDetailTask: Promise<VideoDetailModel | null> | null = null): void {
     if (item === null || this.pageDisposed) {
       return;
@@ -588,7 +665,7 @@ export struct StoryPage {
     const hasFace: boolean = this.slideOwnerFace(item, this.itemMetaRev) !== '';
     const hasViews: boolean = this.slideViewCount(item, this.itemMetaRev) > 0;
     const hasOwner: boolean = item.ownerMid > 0 && item.ownerName !== '';
-    if (hasFace && hasViews && hasOwner) {
+    if (hasFace && hasViews && hasOwner && !this.actionCounts.needsDetailMeta(item)) {
       return;
     }
     const bvid: string = this.resolveItemBvid(item);
@@ -597,9 +674,7 @@ export struct StoryPage {
     }
     if (this.metaFetchingIds.has(item.id)) {
       if (warmDetailTask !== null) {
-        void warmDetailTask.then((wd: VideoDetailModel | null) => {
-          this.applyDetailMetaToItem(item, wd);
-        }).catch(() => {});
+        void this.fetchSlideDetailOnce(item, bvid, warmDetailTask);
       }
       return;
     }
@@ -608,22 +683,20 @@ export struct StoryPage {
       try {
         let resolved: VideoDetailModel | null = null;
         if (warmDetailTask !== null) {
-          resolved = await warmDetailTask.catch(() => null);
+          resolved = await this.fetchSlideDetailOnce(item, bvid, warmDetailTask);
           if (this.pageDisposed) {
             return;
-          }
-          if (resolved !== null) {
-            this.applyDetailMetaToItem(item, resolved);
           }
         }
-        if ((this.slideOwnerFace(item, this.itemMetaRev) === '' || this.slideViewCount(item, this.itemMetaRev) <= 0 || item.ownerMid <= 0 || item.ownerName === '') &&
-          (bvid !== '' || item.aid > 0) && resolved === null) {
-          const detail: VideoDetailModel | null = await BiliVideoApi.fetchDetail(bvid !== '' ? bvid : String(item.aid));
+        const stillNeedsDetail: boolean = this.slideOwnerFace(item, this.itemMetaRev) === '' ||
+          this.slideViewCount(item, this.itemMetaRev) <= 0 ||
+          item.ownerMid <= 0 ||
+          item.ownerName === '' ||
+          this.actionCounts.needsDetailMeta(item);
+        if (stillNeedsDetail && (bvid !== '' || item.aid > 0) && resolved === null) {
+          await this.fetchSlideDetailOnce(item, bvid);
           if (this.pageDisposed) {
             return;
-          }
-          if (detail !== null) {
-            this.applyDetailMetaToItem(item, detail);
           }
         }
         if (this.slideOwnerFace(item, this.itemMetaRev) === '' && item.ownerMid > 0) {
@@ -635,7 +708,7 @@ export struct StoryPage {
           }
         }
       } finally {
-        if (this.slideOwnerFace(item, this.itemMetaRev) === '') {
+        if (this.slideOwnerFace(item, this.itemMetaRev) === '' || this.actionCounts.needsDetailMeta(item)) {
           this.metaFetchingIds.delete(item.id);
         }
       }
@@ -2139,16 +2212,25 @@ export struct StoryPage {
     let prewarmedMp4: string = '';
 
     if (warm !== null) {
-      if (warm.detailTask !== null && (this.slideOwnerFace(item, this.itemMetaRev) === '' || this.slideViewCount(item, this.itemMetaRev) <= 0)) {
-        this.ensureSlideMeta(item, warm.detailTask);
+      if (warm.detailTask !== null && cid > 0) {
+        slot.is360Checked = true;
+        const warmSlot: StoryPlayerSlot = slot;
+        const warmSeq: number = seq;
+        void this.fetchSlideDetailOnce(item, bvid, warm.detailTask).then((wd: VideoDetailModel | null) => {
+          if (!this.pageActive || warmSeq !== warmSlot.loadSeq || this.slots.get(warmSlot.itemId) !== warmSlot) {
+            return;
+          }
+          if (wd !== null && wd.is360 === true) {
+            this.markSlotAsVr(warmSlot);
+          }
+        });
       }
       if (cid <= 0 && warm.detailTask !== null) {
-        const wd: VideoDetailModel | null = await warm.detailTask;
+        const wd: VideoDetailModel | null = await this.fetchSlideDetailOnce(item, bvid, warm.detailTask);
         if (!this.pageActive || seq !== slot.loadSeq || this.slots.get(slot.itemId) !== slot) {
           return;
         }
         if (wd !== null) {
-          this.applyDetailMetaToItem(item, wd);
           bvid = wd.bvid !== '' ? wd.bvid : bvid;
           cid = wd.cid;
           if (wd.width !== undefined && wd.width > 0 && wd.height !== undefined && wd.height > 0) {
@@ -2175,12 +2257,11 @@ export struct StoryPage {
     }
 
     if (bvid === '' || cid <= 0) {
-      const detail: VideoDetailModel | null = await BiliVideoApi.fetchDetail(bvid !== '' ? bvid : String(item.aid));
+      const detail: VideoDetailModel | null = await this.fetchSlideDetailOnce(item, bvid);
       if (!this.pageActive || seq !== slot.loadSeq || this.slots.get(slot.itemId) !== slot) {
         return;
       }
       if (detail !== null) {
-        this.applyDetailMetaToItem(item, detail);
         bvid = detail.bvid;
         cid = detail.cid;
         if (detail.width !== undefined && detail.width > 0 && detail.height !== undefined && detail.height > 0) {
@@ -2210,20 +2291,17 @@ export struct StoryPage {
 
     slot.bvid = bvid;
     slot.cid = cid;
-    // 若当前条尚未核验是否 360° 全景视频（如由 feed 直出 cid 跳过 fetchDetail），并发异步核验，绝不阻塞首帧起播
+    // 若当前条尚未核验是否 360° 全景视频（如由 feed 直出 cid 跳过 fetchDetail），并发异步核验并复用在途详情请求，绝不阻塞首帧起播
     if (!slot.is360Checked && bvid !== '') {
       slot.is360Checked = true;
       const probeSlot: StoryPlayerSlot = slot;
       const probeSeq: number = seq;
-      void BiliVideoApi.fetchDetail(bvid).then((d: VideoDetailModel | null) => {
+      void this.fetchSlideDetailOnce(item, bvid).then((d: VideoDetailModel | null) => {
         if (!this.pageActive || probeSeq !== probeSlot.loadSeq || this.slots.get(probeSlot.itemId) !== probeSlot) {
           return;
         }
-        if (d !== null) {
-          this.applyDetailMetaToItem(item, d);
-          if (d.is360 === true) {
-            this.markSlotAsVr(probeSlot);
-          }
+        if (d !== null && d.is360 === true) {
+          this.markSlotAsVr(probeSlot);
         }
       });
     } else if (slot.is360 && !slot.vrActive && !slot.vrUserDisabled && this.activeSlotId === slot.itemId) {
@@ -3780,7 +3858,10 @@ export struct StoryPage {
       return;
     }
     this.favPendingCommitted = true;
+    const wasFaved: boolean = this.favInitialIds.length > 0;
     const finalSelected: number[] = this.favSelectedIds.slice();
+    const nowFaved: boolean = finalSelected.length > 0;
+    const favDelta: number = storyFavCountDelta(wasFaved, nowFaved);
     const foldersSnapshot: FavFolderItem[] = this.favFolders.slice();
     if (closeAfterCommit) {
       this.favSubmitting = true;
@@ -3792,7 +3873,10 @@ export struct StoryPage {
           if (this.favTargetAid === aid) {
             this.favInitialIds = finalSelected.slice();
           }
-          this.setStoryFavedKey(key, finalSelected.length > 0);
+          this.setStoryFavedKey(key, nowFaved);
+          if (favDelta !== 0) {
+            this.applyLocalFavDeltaByKey(key, aid, favDelta);
+          }
           if (closeAfterCommit) {
             this.favSubmitting = false;
             this.favSheetOpen = false;
@@ -3864,6 +3948,13 @@ export struct StoryPage {
       }
       if (res.ok && res.folders.length > 0) {
         this.favFolders = mergeFavFolderCovers(res.folders, this.favFolders);
+        let wasFavedBefore: boolean = false;
+        for (let i = 0; i < res.folders.length; i++) {
+          if (res.folders[i].favState === 1) {
+            wasFavedBefore = true;
+            break;
+          }
+        }
         const defaultFolder: FavFolderItem = res.folders[0];
         const alreadyInDefault: boolean = defaultFolder.favState === 1;
         const dealRes: DealFavoriteResult = await BiliVideoApi.dealFavoriteFoldersDetailed(
@@ -3883,6 +3974,10 @@ export struct StoryPage {
               }
             }
             this.setStoryFavedKey(key, stillFaved);
+            const quickFavDelta: number = storyFavCountDelta(wasFavedBefore, stillFaved);
+            if (quickFavDelta !== 0) {
+              this.applyLocalFavDeltaByKey(key, aid, quickFavDelta);
+            }
           }
           AppStorage.setOrCreate('mineAssetsTick', Date.now());
           Haptics.success();
@@ -4077,6 +4172,7 @@ export struct StoryPage {
       }
       if (res.ok) {
         const finalLiked: boolean = res.liked !== undefined ? res.liked : next;
+        const likeDelta: number = storyLikeCountDelta(already, finalLiked, res.alreadySynced === true);
         if (finalLiked) {
           if (this.likedIds.indexOf(key) < 0) {
             this.likedIds = this.likedIds.concat([key]);
@@ -4084,6 +4180,9 @@ export struct StoryPage {
           Toast.ok(res.alreadySynced === true ? '你已赞过该视频' : '点赞成功');
         } else {
           this.likedIds = this.likedIds.filter((k: string) => k !== key);
+        }
+        if (likeDelta !== 0) {
+          this.applyLocalLikeDelta(it, likeDelta);
         }
       } else {
         Toast.err(res.message !== '' ? res.message : '点赞失败，请稍后重试');
@@ -4388,16 +4487,21 @@ export struct StoryPage {
         .shadow(Mat.storyOrbShadow(this.hdsOn, inMaterialScope, this.materialQuality))
         .systemMaterial(Mat.storyOrb(this.hdsOn, inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength))
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-        if (!this.isUltraShortStoryViewport() || item.likeCount > 0) {
-          Text(item.likeCount > 0 ? Format.count(item.likeCount) : '点赞')
+        if (!this.isUltraShortStoryViewport() || this.slideLikeCount(item, this.itemMetaRev) > 0) {
+          Text(storyFormatActionLabel(this.slideLikeCount(item, this.itemMetaRev), '点赞'))
             .fontSize(this.isCompactStoryViewport() ? 9.5 : 11)
+            .minFontSize(8)
+            .maxFontSize(this.isCompactStoryViewport() ? 9.5 : 11)
+            .maxFontScale(1.15)
+            .maxLines(1)
+            .textAlign(TextAlign.Center)
             .fontWeight(FontWeight.Medium)
             .fontColor('#FFFFFF')
             .textShadow({ radius: 6, color: '#B8000000', offsetY: 1 })
         }
       }
       .id('story_like_btn')
-      .accessibilityText('点赞')
+      .accessibilityText(storyBuildActionAccessibility('点赞', this.slideLikeCount(item, this.itemMetaRev)))
       .onClick(() => { this.toggleLikeCurrent(false); })
 
       Column({ space: this.isUltraShortStoryViewport() ? 1.5 : 2.5 }) {
@@ -4416,15 +4520,20 @@ export struct StoryPage {
         .systemMaterial(Mat.storyOrb(this.hdsOn, inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength))
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
         if (!this.isUltraShortStoryViewport()) {
-          Text('评论')
+          Text(storyFormatActionLabel(this.slideReplyCount(item, this.itemMetaRev), '评论'))
             .fontSize(this.isCompactStoryViewport() ? 9.5 : 11)
+            .minFontSize(8)
+            .maxFontSize(this.isCompactStoryViewport() ? 9.5 : 11)
+            .maxFontScale(1.15)
+            .maxLines(1)
+            .textAlign(TextAlign.Center)
             .fontWeight(FontWeight.Medium)
             .fontColor('#FFFFFF')
             .textShadow({ radius: 6, color: '#B8000000', offsetY: 1 })
         }
       }
       .id('story_comment_btn')
-      .accessibilityText('评论')
+      .accessibilityText(storyBuildActionAccessibility('评论', this.slideReplyCount(item, this.itemMetaRev)))
       .onClick(() => { this.openCommentsCurrent(); })
 
       Column({ space: this.isUltraShortStoryViewport() ? 1.5 : 2.5 }) {
@@ -4445,15 +4554,20 @@ export struct StoryPage {
         .systemMaterial(Mat.storyOrb(this.hdsOn, inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength))
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
         if (!this.isUltraShortStoryViewport()) {
-          Text('收藏')
+          Text(storyFormatActionLabel(this.slideFavoriteCount(item, this.itemMetaRev), '收藏'))
             .fontSize(this.isCompactStoryViewport() ? 9.5 : 11)
+            .minFontSize(8)
+            .maxFontSize(this.isCompactStoryViewport() ? 9.5 : 11)
+            .maxFontScale(1.15)
+            .maxLines(1)
+            .textAlign(TextAlign.Center)
             .fontWeight(FontWeight.Medium)
             .fontColor('#FFFFFF')
             .textShadow({ radius: 6, color: '#B8000000', offsetY: 1 })
         }
       }
       .id('story_fav_btn')
-      .accessibilityText('收藏')
+      .accessibilityText(storyBuildActionAccessibility('收藏', this.slideFavoriteCount(item, this.itemMetaRev)))
       .onTouch((ev: TouchEvent) => {
         if (ev.type === TouchType.Down) {
           this.actionRailTouchActive = true;
@@ -4504,6 +4618,9 @@ export struct StoryPage {
         if (!this.isUltraShortStoryViewport()) {
           Text('详情')
             .fontSize(this.isCompactStoryViewport() ? 9.5 : 11)
+            .maxFontScale(1.15)
+            .maxLines(1)
+            .textAlign(TextAlign.Center)
             .fontWeight(FontWeight.Medium)
             .fontColor('#FFFFFF')
             .textShadow({ radius: 6, color: '#B8000000', offsetY: 1 })
@@ -4996,6 +5113,9 @@ export struct StoryPage {
       },
       onJumpTimestamp: (ts: number, label: string) => {
         this.jumpStoryTimestamp(ts, label);
+      },
+      onServerTotalChange: (oid: string, total: number, closed: boolean) => {
+        this.applyCommentServerTotal(oid, total, closed);
       }
     })
   }

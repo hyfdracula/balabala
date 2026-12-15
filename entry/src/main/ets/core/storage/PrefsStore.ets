@@ -41,6 +41,14 @@ import {
   DEFAULT_MINE_SHORTCUTS,
   normalizeMineShortcuts
 } from '../../feature/mine/MineShortcutsConfig';
+import {
+  addSearchHistoryItem,
+  normalizeSearchHistoryList,
+  parseSearchHistoryJson,
+  removeSearchHistoryItem,
+  SearchHistoryUpdateResult,
+  updateSearchHistoryItem
+} from '../../feature/search/SearchHistoryHelpers';
 import { mergeRestoredWebDavConfig, WebDavRestoredConfig } from '../net/WebDavPathHelper';
 import { publishThemeAppearancePatch } from '../../common/ThemeAppearance';
 import { computeChangedPrefsDomains, PrefsDomainChanges } from './PrefsDomains';
@@ -2805,36 +2813,42 @@ export class PrefsStore {
   // ===================== 搜索历史与屏蔽 =====================
 
   static loadSearchHistory(): string[] {
-    const raw: string = PrefsStore.getStr('search_history', '');
-    if (raw === '') {
-      return [];
-    }
-    try {
-      const arr = JSON.parse(raw) as string[];
-      return Array.isArray(arr) ? arr : [];
-    } catch (_e) {
-      return [];
-    }
+    return parseSearchHistoryJson(PrefsStore.getStr('search_history', ''));
   }
 
-  static addSearchHistory(keyword: string): string[] {
-    const kw: string = keyword.trim();
-    const list: string[] = PrefsStore.loadSearchHistory();
-    if (kw === '') {
-      return list;
-    }
-    const next: string[] = [kw];
-    for (let i = 0; i < list.length && next.length < 16; i++) {
-      if (list[i] !== kw) {
-        next.push(list[i]);
-      }
-    }
+  static saveSearchHistory(list: string[]): string[] {
+    const next: string[] = normalizeSearchHistoryList(list);
     PrefsStore.putStr('search_history', JSON.stringify(next));
+    PrefsStore.flushPrefSync();
     return next;
   }
 
+  static addSearchHistory(keyword: string): string[] {
+    const list: string[] = PrefsStore.loadSearchHistory();
+    const next: string[] = addSearchHistoryItem(list, keyword);
+    if (keyword.trim() === '') {
+      return next;
+    }
+    return PrefsStore.saveSearchHistory(next);
+  }
+
+  static removeSearchHistory(keyword: string): string[] {
+    const list: string[] = PrefsStore.loadSearchHistory();
+    const next: string[] = removeSearchHistoryItem(list, keyword);
+    return PrefsStore.saveSearchHistory(next);
+  }
+
+  static updateSearchHistory(oldKeyword: string, newKeyword: string): SearchHistoryUpdateResult {
+    const list: string[] = PrefsStore.loadSearchHistory();
+    const res: SearchHistoryUpdateResult = updateSearchHistoryItem(list, oldKeyword, newKeyword);
+    if (res.changed) {
+      res.list = PrefsStore.saveSearchHistory(res.list);
+    }
+    return res;
+  }
+
   static clearSearchHistory(): void {
-    PrefsStore.putStr('search_history', '[]');
+    PrefsStore.saveSearchHistory([]);
   }
 
   static loadBlockedMids(): number[] {

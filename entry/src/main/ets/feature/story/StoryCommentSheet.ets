@@ -42,6 +42,7 @@ import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { AvatarCache } from '../../core/storage/AvatarCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
+import { storyResolveCommentSheetTotal } from './StoryActionCountRules';
 import { storyCloneCommentWithLike } from './StorySlideAndHelpers';
 
 export type StoryCommentMergeResult = CommentMergeResult;
@@ -141,6 +142,7 @@ export struct StoryCommentSheetView {
   onToggleExpand: () => void = () => {};
   onRequestClose: () => void = () => {};
   onJumpTimestamp: (ts: number, label: string) => void = () => {};
+  onServerTotalChange: (oid: string, total: number, closed: boolean) => void = () => {};
 
   @StorageLink('filterRev') @Watch('onGlobalSettingsRev') filterRev: number = 0;
   @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
@@ -244,6 +246,14 @@ export struct StoryCommentSheetView {
       return;
     }
     this.resetAndLoadForOid(this.oid);
+  }
+
+  private notifyServerTotal(oid: string, total: number, closed: boolean): void {
+    if (this.disposed || oid === '' || oid !== this.commentOid) {
+      return;
+    }
+    const safeTotal: number = closed ? 0 : Math.max(0, Math.floor(Number.isFinite(total) ? total : 0));
+    this.onServerTotalChange(oid, safeTotal, closed);
   }
 
   private resetAndLoadForOid(nextOid: string): void {
@@ -508,9 +518,15 @@ export struct StoryCommentSheetView {
         this.commentFilteredOutCount = (meta.ok && !meta.closed && list.length === 0 && meta.rawCount > 0)
           ? meta.filteredOutCount
           : 0;
-        this.commentServerTotal = meta.serverTotalCount;
+        this.commentServerTotal = meta.closed ? 0 : meta.serverTotalCount;
         this.commentsHasMore = meta.ok && !meta.closed && meta.hasMore;
         this.commentsLoading = false;
+        const syncTotal: number = storyResolveCommentSheetTotal(
+          meta.ok, meta.closed, meta.serverTotalCount, list.length, meta.rawCount
+        );
+        if (syncTotal >= 0) {
+          this.notifyServerTotal(oid, syncTotal, meta.closed);
+        }
         AvatarCache.prefetchComments(list, 24);
         this.scheduleMainAvatarScan(list, true);
       } else {
@@ -521,6 +537,7 @@ export struct StoryCommentSheetView {
         }
         if (meta.serverTotalCount > 0) {
           this.commentServerTotal = meta.serverTotalCount;
+          this.notifyServerTotal(oid, meta.serverTotalCount, false);
         }
         if (list.length > 0) {
           const mergedRes: StoryCommentMergeResult = storyMergeUniqueComments(this.comments, list);
@@ -785,6 +802,9 @@ export struct StoryCommentSheetView {
       this.subReplyPics = [];
       this.subReplyTarget = null;
       this.subEmoteOpen = false;
+      const nextSubTotal: number = Math.max(this.commentServerTotal, this.comments.length) + 1;
+      this.commentServerTotal = nextSubTotal;
+      this.notifyServerTotal(this.commentOid, nextSubTotal, false);
       this.threadCtrl.refreshSubRepliesAfterPost({
         root: root,
         posted: posted,
@@ -810,6 +830,7 @@ export struct StoryCommentSheetView {
         this.comments = removeCommentByRpid(this.comments, c.rpid);
         if (this.commentServerTotal > 0) {
           this.commentServerTotal = Math.max(0, this.commentServerTotal - 1);
+          this.notifyServerTotal(this.commentOid, this.commentServerTotal, false);
         }
         if (this.subRoot !== null && this.subRoot.rpid === c.rpid) {
           this.subRoot = null;
@@ -836,6 +857,7 @@ export struct StoryCommentSheetView {
         }
         if (this.commentServerTotal > 0) {
           this.commentServerTotal = Math.max(0, this.commentServerTotal - 1);
+          this.notifyServerTotal(this.commentOid, this.commentServerTotal, false);
         }
       });
     }, true);
@@ -858,6 +880,9 @@ export struct StoryCommentSheetView {
         this.commentDraft = '';
         this.commentPics = [];
         this.commentEmoteOpen = false;
+        const nextMainTotal: number = Math.max(this.commentServerTotal, this.comments.length) + 1;
+        this.commentServerTotal = nextMainTotal;
+        this.notifyServerTotal(oid, nextMainTotal, false);
         void this.loadComments(true);
       }
     });

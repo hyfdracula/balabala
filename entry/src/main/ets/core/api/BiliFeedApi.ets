@@ -151,6 +151,19 @@ function parseCountText(v: Object | undefined | null): number {
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
 }
 
+function parseOptionalCount(v: Object | undefined | null): number | undefined {
+  if (v === undefined || v === null) {
+    return undefined;
+  }
+  if (typeof v === 'string') {
+    const trimmed: string = v.trim();
+    if (trimmed === '' || trimmed === '-') {
+      return undefined;
+    }
+  }
+  return parseCountText(v);
+}
+
 function isBlockedVideo(item: VideoCardItem, blockedMids: number[], blockedKws: string[]): boolean {
   if (item.ownerMid > 0 && blockedMids.indexOf(item.ownerMid) >= 0) {
     return true;
@@ -221,6 +234,10 @@ function parseStandardVideo(
   const effStdMsg: string = stdNotice.msg !== '' ? stdNotice.msg : (cachedStdNotice !== null ? cachedStdNotice.msg : '');
   const effStdLink: string = stdNotice.link !== '' ? stdNotice.link : (cachedStdNotice !== null ? cachedStdNotice.link : '');
   const videoKey: string = bvid !== '' ? bvid : String(aid);
+  const rawReply: Object | undefined = stat !== null ? stat['reply'] : raw['reply'];
+  const rawFav: Object | undefined = stat !== null
+    ? (stat['favorite'] ?? stat['favorites'])
+    : (raw['favorite'] ?? raw['favorites']);
   const item: VideoCardItem = {
     id: stableByVideoKey ? (idxPrefix + '_' + videoKey) : (idxPrefix + '_' + videoKey + '_' + idx),
     bvid: bvid,
@@ -238,6 +255,8 @@ function parseStandardVideo(
       ? parseCountText(stat['danmaku'] ?? stat['danmakus'])
       : parseCountText(raw['video_review'] ?? raw['danmaku']),
     likeCount: stat !== null ? asNum(stat['like']) : asNum(raw['like']),
+    replyCount: parseOptionalCount(rawReply),
+    favoriteCount: parseOptionalCount(rawFav),
     duration: typeof raw['duration'] === 'string'
       ? parseDurationText(raw['duration'] as string)
       : asNum(raw['duration']),
@@ -468,6 +487,11 @@ export class BiliFeedApi {
       const coverIcon2: number = asNum(obj['cover_left_icon_2']);
       const coverDesc2: string = asStr(obj['cover_left_2_content_description']);
       const appStat: Record<string, Object> | null = asObj(obj['stat']);
+      const appLike: number = appStat !== null ? parseCountText(appStat['like']) : 0;
+      const appReply: number | undefined = appStat !== null ? parseOptionalCount(appStat['reply']) : undefined;
+      const appFavorite: number | undefined = appStat !== null
+        ? parseOptionalCount(appStat['favorite'] ?? appStat['favorites'])
+        : undefined;
       let appDanmaku: number = appStat !== null ? parseCountText(appStat['danmaku'] ?? appStat['danmakus']) : 0;
       if (appDanmaku <= 0 && coverTxt2 !== '') {
         const isDanmakuSlot: boolean = coverDesc2.indexOf('弹幕') >= 0 ||
@@ -544,7 +568,9 @@ export class BiliFeedApi {
         ownerFace: Format.imgUrl(rawAppFace, 100),
         viewCount: parseCountText(coverTxt),
         danmakuCount: appDanmaku,
-        likeCount: 0,
+        likeCount: appLike,
+        replyCount: appReply,
+        favoriteCount: appFavorite,
         duration: parseDurationText(durTxt),
         pubdate: 0,
         tname: args !== null ? asStr(args['tname']) : '',
@@ -1036,6 +1062,10 @@ export class BiliFeedApi {
         ChargeContentLabel.rememberVideoCharge(bvid, true);
       }
       const isChargeStory: boolean = rawChargeStory || (bvid !== '' && ChargeContentLabel.getCachedVideoCharge(bvid));
+      const rawStoryReply: Object | undefined = stat !== null ? stat['reply'] : obj['reply'];
+      const rawStoryFav: Object | undefined = stat !== null
+        ? (stat['favorite'] ?? stat['favorites'])
+        : (obj['favorite'] ?? obj['favorites']);
       out.push({
         id: 'story_' + (bvid !== '' ? bvid : String(aid)) + '_' + Date.now() + '_' + i,
         bvid: bvid,
@@ -1051,6 +1081,8 @@ export class BiliFeedApi {
         viewCount: stat !== null ? asNum(stat['view']) : 0,
         danmakuCount: stat !== null ? asNum(stat['danmaku']) : 0,
         likeCount: stat !== null ? asNum(stat['like']) : 0,
+        replyCount: parseOptionalCount(rawStoryReply),
+        favoriteCount: parseOptionalCount(rawStoryFav),
         duration: asNum(obj['duration']),
         pubdate: asNum(obj['pubdate']),
         tname: '竖屏',

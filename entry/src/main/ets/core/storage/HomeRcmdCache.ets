@@ -59,6 +59,8 @@ function cloneVideoCard(src: VideoCardItem, newId: string): VideoCardItem {
     viewCount: src.viewCount,
     danmakuCount: src.danmakuCount,
     likeCount: src.likeCount,
+    replyCount: src.replyCount,
+    favoriteCount: src.favoriteCount,
     duration: src.duration,
     pubdate: src.pubdate,
     tname: src.tname,

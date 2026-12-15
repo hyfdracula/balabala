@@ -5663,6 +5663,8 @@ export struct PlayerPage {
       viewCount: d !== null && d.viewCount > 0 ? d.viewCount : (this.param.viewCount ?? 0),
       danmakuCount: d !== null ? d.danmakuCount : 0,
       likeCount: this.likeCount,
+      replyCount: this.commentServerTotal > 0 ? this.commentServerTotal : (d !== null ? d.replyCount : undefined),
+      favoriteCount: d !== null ? d.favoriteCount : undefined,
       duration: Math.round(this.durationMs / 1000),
       pubdate: d !== null ? d.pubdate : 0,
       tname: d !== null ? d.tname : '',
@@ -9899,6 +9901,8 @@ export struct PlayerPage {
             viewCount: (dNow !== null && dNow.viewCount > 0) ? dNow.viewCount : (this.param.viewCount ?? 0),
             danmakuCount: dNow !== null ? dNow.danmakuCount : 0,
             likeCount: dNow !== null ? dNow.likeCount : 0,
+            replyCount: dNow !== null ? dNow.replyCount : undefined,
+            favoriteCount: dNow !== null ? dNow.favoriteCount : undefined,
             duration: (dNow !== null && dNow.duration > 0) ? dNow.duration : this.param.duration,
             pubdate: dNow !== null ? dNow.pubdate : 0,
             tname: dNow !== null ? dNow.tname : '',
@@ -20037,6 +20041,7 @@ export struct PlayerPage {
                       })
                     }
                     .layoutWeight(1)
+                    .constraintSize({ minWidth: 0 })
                     if (this.param.isLive !== true) {
                       Row({ space: 6 }) {
                         Stack({ alignContent: Alignment.Center }) {

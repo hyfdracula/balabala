@@ -802,6 +802,7 @@ export struct PlayerDualBottomHeader {
           })
         }
         .layoutWeight(1)
+        .constraintSize({ minWidth: 0 })
 
         Row({ space: 6 }) {
           Stack({ alignContent: Alignment.Center }) {

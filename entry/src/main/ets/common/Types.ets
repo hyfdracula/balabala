@@ -120,6 +120,8 @@ export interface VideoCardItem {
   viewCount: number;
   danmakuCount: number;
   likeCount: number;
+  replyCount?: number;
+  favoriteCount?: number;
   duration: number;
   pubdate: number;
   tname: string;

@@ -779,6 +779,12 @@ export class BiliVideoApi {
         viewCount: stat !== null ? asNum(stat['view']) : 0,
         danmakuCount: stat !== null ? asNum(stat['danmaku']) : 0,
         likeCount: stat !== null ? asNum(stat['like']) : 0,
+        replyCount: stat !== null && stat['reply'] !== undefined && stat['reply'] !== null
+          ? Math.max(0, Math.floor(asNum(stat['reply'])))
+          : undefined,
+        favoriteCount: stat !== null && stat['favorite'] !== undefined && stat['favorite'] !== null
+          ? Math.max(0, Math.floor(asNum(stat['favorite'])))
+          : undefined,
         duration: asNum(obj['duration']),
         pubdate: asNum(obj['pubdate']),
         tname: asStr(obj['tname']),

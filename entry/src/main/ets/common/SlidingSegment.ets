@@ -1,6 +1,7 @@
 import { Haptics } from './Haptics';
 import { GLASS_STRENGTH_DEFAULT, Mat } from './Mat';
 import { Motion, MOTION_VIVID } from './Motion';
+import { computeSegmentScrollTarget } from './SlidingSegmentHelpers';
 import { Tokens } from './Tokens';
 
 export interface SegmentOption {
@@ -62,6 +63,8 @@ export struct SlidingSegment {
   private boxes: Map<string, SegBox> = new Map<string, SegBox>();
   private barScroller: Scroller = new Scroller();
   private contentW: number = 0;
+  private lastScrollTargetX: number = -1;
+  private lastScrollAnimUntilMs: number = 0;
 
   private isThumbInstant(): boolean {
     return this.windowRotating || (this.dragProgress >= 0 && !this.scrollable);
@@ -74,16 +77,47 @@ export struct SlidingSegment {
     return { duration: 240, curve: Curve.FastOutSlowIn };
   }
 
+  private currentScrollX(): number {
+    try {
+      const off = this.barScroller.currentOffset();
+      if (off !== undefined && off !== null && Number.isFinite(off.xOffset)) {
+        return off.xOffset;
+      }
+    } catch (_e) {
+    }
+    return 0;
+  }
+
   private scrollSelectedIntoView(box: SegBox, animate: boolean): void {
-    if (!this.scrollable || this.viewportW <= 20) {
+    if (!this.scrollable || this.viewportW <= 20 || this.contentW <= 0) {
       return;
     }
-    const targetX: number = Math.max(0, box.x + this.trackPad() + box.w * 0.5 - this.viewportW * 0.5);
+    const now: number = Date.now();
+    const curX: number = (this.lastScrollTargetX >= 0 && now < this.lastScrollAnimUntilMs)
+      ? this.lastScrollTargetX
+      : this.currentScrollX();
+    const targetX: number | null = computeSegmentScrollTarget({
+      itemX: box.x,
+      itemW: box.w,
+      viewportW: this.viewportW,
+      contentW: this.contentW,
+      trackPad: this.trackPad(),
+      currentScrollX: curX
+    });
+    if (targetX === null) {
+      return;
+    }
+    if (animate && this.lastScrollTargetX >= 0 && now < this.lastScrollAnimUntilMs &&
+      Math.abs(targetX - this.lastScrollTargetX) <= 2) {
+      return;
+    }
+    this.lastScrollTargetX = targetX;
+    this.lastScrollAnimUntilMs = animate ? (now + 280) : 0;
     try {
       this.barScroller.scrollTo({
         xOffset: targetX,
         yOffset: 0,
-        animation: animate ? { duration: 260, curve: Curve.FastOutSlowIn } : false
+        animation: animate ? { duration: 240, curve: Curve.FastOutSlowIn, canOverScroll: false } : false
       });
     } catch (_e) {
     }
@@ -501,6 +535,10 @@ export struct SlidingSegment {
       const w: number = Number(n.width);
       if (Number.isFinite(w) && w > 0 && Math.abs(w - this.contentW) > 0.5) {
         this.contentW = w;
+        const cur: SegBox | undefined = this.boxes.get(this.selected);
+        if (cur !== undefined) {
+          this.scrollSelectedIntoView(cur, false);
+        }
         this.updateScrollEdgeHints();
       }
     })
@@ -513,12 +551,16 @@ export struct SlidingSegment {
           Scroll(this.barScroller) {
             this.segmentContent()
           }
+          .align(Alignment.Start)
           .scrollable(ScrollDirection.Horizontal)
           .scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring)
           .constraintSize({ maxWidth: '100%' })
           .padding(this.trackPad())
           .onDidScroll(() => {
+            if (Date.now() >= this.lastScrollAnimUntilMs) {
+              this.lastScrollTargetX = -1;
+            }
             this.updateScrollEdgeHints();
           })
           .onAreaChange((_o: Area, n: Area) => {
