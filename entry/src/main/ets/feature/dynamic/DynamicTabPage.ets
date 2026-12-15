@@ -40,7 +40,7 @@ import { BiliUserApi, DynamicFeedPage, DynamicPortalResult, DynamicUpListMoreRes
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
-import { HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
+import { computeDynamicFilterSignature, HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { setDockHidden, setShellTabScrolled, setTopBarHidden, TopBarScrollTracker } from '../shell/ShellTopBar';
@@ -276,12 +276,7 @@ export struct DynamicTabPage {
   }
 
   private computeDynFilterSig(cfg: AppSettings): string {
-    return (cfg.blockGoodsDyn ? '1' : '0') + '|' +
-      (cfg.blockChargeDyn ? '1' : '0') + '|' +
-      (cfg.blockDynVideo ? '1' : '0') + '|' +
-      cfg.dynBlockedKeywords.join('\u0001') + '|' +
-      String(cfg.homeFilter.blockedUps.length) + '|' +
-      String(cfg.homeFilter.whitelistUps.length);
+    return computeDynamicFilterSignature(cfg);
   }
 
   private selectedUpItem(): DynamicUpItem | null {
@@ -1143,10 +1138,13 @@ export struct DynamicTabPage {
     this.loading = false;
     this.refreshing = false;
     this.loadingMore = false;
-    this.nextOffset = page.offset;
-    this.hasMore = page.hasMore;
-    this.pageNum = reqPage;
-    this.errorMsg = page.error;
+    const resolvedPageNum: number = (page.pageNum !== undefined && page.pageNum >= reqPage) ? page.pageNum : reqPage;
+    if (reset || page.error === '' || page.filteredAll === true) {
+      this.nextOffset = page.offset;
+      this.hasMore = page.hasMore;
+      this.pageNum = resolvedPageNum;
+    }
+    this.errorMsg = reset ? page.error : (page.filteredAll === true ? '' : page.error);
     if (reset) {
       this.setDynamicItems(page.items);
       if (page.error === '') {
@@ -1162,8 +1160,10 @@ export struct DynamicTabPage {
           merged.push(page.items[i]);
         }
       }
-      this.setDynamicItems(merged);
-      if (page.error === '') {
+      if (merged.length !== this.items.length) {
+        this.setDynamicItems(merged);
+      }
+      if (page.error === '' || page.filteredAll === true) {
         this.saveFeedToCache(targetMid, targetType, merged, this.nextOffset, this.hasMore, this.pageNum);
       }
     }

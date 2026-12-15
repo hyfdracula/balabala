@@ -1,8 +1,97 @@
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
+import { Motion } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Tokens } from '../../common/Tokens';
 import { AI_SUB_TABS, COMMENT_SORT_TABS } from './PlayerModels';
+
+/** 单栏沉浸评论区顶栏滑动隐显纯状态机常量与规则（零 UI 依赖，供单测直接验证） */
+export const COMMENT_HEADER_TOP_RESET_VP: number = 16;
+export const COMMENT_HEADER_HIDE_FROM_TOP_VP: number = 40;
+export const COMMENT_HEADER_HIDE_ACCUM_VP: number = 24;
+export const COMMENT_HEADER_SHOW_ACCUM_VP: number = 16;
+export const COMMENT_HEADER_TOGGLE_COOLDOWN_MS: number = 220;
+
+export interface CommentHeaderScrollState {
+  hidden: boolean;
+  downAccum: number;
+  upAccum: number;
+  lastToggleAt: number;
+}
+
+export function createCommentHeaderScrollState(): CommentHeaderScrollState {
+  return {
+    hidden: false,
+    downAccum: 0,
+    upAccum: 0,
+    lastToggleAt: 0
+  };
+}
+
+export function clearCommentHeaderScrollAccum(state: CommentHeaderScrollState): void {
+  state.downAccum = 0;
+  state.upAccum = 0;
+}
+
+/** 复位顶栏隐藏状态（切页签、切视频、重载评论、回顶触顶时立即恢复可见）。返回是否发生可见性变更。 */
+export function resetCommentHeaderScrollState(state: CommentHeaderScrollState): boolean {
+  state.downAccum = 0;
+  state.upAccum = 0;
+  state.lastToggleAt = 0;
+  if (state.hidden) {
+    state.hidden = false;
+    return true;
+  }
+  return false;
+}
+
+/**
+ * 推进单栏沉浸评论区顶栏滑动隐显状态机：
+ * - 回顶区（fromTop <= 16vp）无视冷却立即恢复可见；
+ * - 隐藏/呼出切换后进入 220ms 防抖冷却并清空累计位移，防止触底弹簧回弹或指尖微抖打断液态玻璃过渡动画。
+ * 返回 true 表示 hidden 状态发生翻转。
+ */
+export function stepCommentHeaderScroll(
+  state: CommentHeaderScrollState,
+  fromTop: number,
+  scrollOffset: number,
+  nowMs: number
+): boolean {
+  if (!Number.isFinite(fromTop) || !Number.isFinite(scrollOffset)) {
+    return false;
+  }
+  if (fromTop <= COMMENT_HEADER_TOP_RESET_VP) {
+    return resetCommentHeaderScrollState(state);
+  }
+  if (Math.abs(scrollOffset) <= 0.5) {
+    return false;
+  }
+  const cooledDown: boolean = state.lastToggleAt <= 0 ||
+    nowMs < state.lastToggleAt ||
+    (nowMs - state.lastToggleAt) >= COMMENT_HEADER_TOGGLE_COOLDOWN_MS;
+  if (scrollOffset > 0.5) {
+    state.upAccum = 0;
+    state.downAccum += scrollOffset;
+    if (!state.hidden && cooledDown && fromTop > COMMENT_HEADER_HIDE_FROM_TOP_VP && state.downAccum >= COMMENT_HEADER_HIDE_ACCUM_VP) {
+      state.hidden = true;
+      state.downAccum = 0;
+      state.upAccum = 0;
+      state.lastToggleAt = nowMs;
+      return true;
+    }
+    return false;
+  }
+  state.downAccum = 0;
+  state.upAccum += -scrollOffset;
+  if (state.hidden && cooledDown && state.upAccum >= COMMENT_HEADER_SHOW_ACCUM_VP) {
+    state.hidden = false;
+    state.downAccum = 0;
+    state.upAccum = 0;
+    state.lastToggleAt = nowMs;
+    return true;
+  }
+  return false;
+}
 
 /** 面板头部第二行显示哪一组操作：评论排序栏 / AI 子页签 / 无。 */
 export type PanelHeaderSecondRow = 'comments' | 'ai' | 'none';
@@ -45,6 +134,9 @@ struct PanelGlassChip {
   @Prop chipH: number = 36;
   @Prop padH: number = 0;
   @Prop a11y: string = '';
+  @Prop visualOpacity: number = 1;
+  @Prop visualScale: number = 1;
+  @Prop interactionDisabled: boolean = false;
   onTap: () => void = () => {};
   @BuilderParam content: () => void;
 
@@ -63,11 +155,18 @@ struct PanelGlassChip {
     .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
     .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
     .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-    .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+    .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength, true))
+    .opacity(this.visualOpacity)
+    .scale({ x: this.visualScale, y: this.visualScale, centerX: '50%', centerY: '50%' })
+    .hitTestBehavior(this.interactionDisabled ? HitTestMode.None : HitTestMode.Default)
+    .enabled(!this.interactionDisabled)
     .flexShrink(0)
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
     .accessibilityText(this.a11y)
     .onClick(() => {
+      if (this.interactionDisabled) {
+        return;
+      }
       this.onTap();
     })
   }
@@ -87,6 +186,7 @@ export struct PlayerPanelFloatingHeader {
   @Prop materialQuality: string = '';
   @Prop glassStrength: number = 0;
   @Prop topBarGlassMask: boolean = false;
+  @Prop @Watch('onHiddenChange') hidden: boolean = false;
   // 布局
   @Prop dualColumn: boolean = false;
   @Prop wideSplit: boolean = false;
@@ -128,16 +228,53 @@ export struct PlayerPanelFloatingHeader {
   onSelectAiSub: (id: string) => void = () => {};
   onResummarize: () => void = () => {};
 
+  @StorageLink('windowRotating') windowRotating: boolean = false;
+  @State private capsuleOpacity: number = 1;
+  @State private capsuleScale: number = 1;
+
+  aboutToAppear(): void {
+    this.capsuleOpacity = this.hidden ? 0 : 1;
+    this.capsuleScale = this.hidden ? 0.96 : 1;
+  }
+
+  private onHiddenChange(): void {
+    const nextOpacity: number = this.hidden ? 0 : 1;
+    const nextScale: number = this.hidden ? 0.96 : 1;
+    if (this.windowRotating) {
+      this.capsuleOpacity = nextOpacity;
+      this.capsuleScale = nextScale;
+      return;
+    }
+    try {
+      this.getUIContext().animateTo({
+        duration: this.hidden ? 150 : 180,
+        curve: Motion.std
+      }, () => {
+        this.capsuleOpacity = nextOpacity;
+        this.capsuleScale = nextScale;
+      });
+      return;
+    } catch (_e) {
+    }
+    this.capsuleOpacity = nextOpacity;
+    this.capsuleScale = nextScale;
+  }
+
   private fg(): ResourceColor {
-    return Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength);
+    return Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength, true);
   }
 
   private icon(): ResourceColor {
-    return Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength);
+    return Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength, true);
+  }
+
+  /** 无参响应式判定（消除多参 @Builder 按值传递在折叠展开/分栏比例变化时的标签冻结风险） */
+  private showDanmakuLabelNow(): boolean {
+    return this.dualColumn ? this.showDualRightDanmakuLabel : !this.collapseSingleDanmakuLabel;
   }
 
   @Builder
-  private downloadAndDanmakuChips(showDanmakuLabel: boolean) {
+  private downloadAndDanmakuChips() {
     Row({ space: 6 }) {
       PanelGlassChip({
         hdsOn: this.hdsOn,
@@ -147,6 +284,9 @@ export struct PlayerPanelFloatingHeader {
         chipId: 'player_panel_download_chip',
         chipW: 36,
         a11y: '下载缓存',
+        visualOpacity: this.capsuleOpacity,
+        visualScale: this.capsuleScale,
+        interactionDisabled: this.hidden,
         onTap: () => {
           this.onDownload();
         }
@@ -167,9 +307,12 @@ export struct PlayerPanelFloatingHeader {
         materialQuality: this.materialQuality,
         glassStrength: this.glassStrength,
         chipId: 'player_panel_danmaku_chip',
-        chipW: showDanmakuLabel ? -1 : 36,
-        padH: showDanmakuLabel ? 11 : 0,
+        chipW: this.showDanmakuLabelNow() ? -1 : 36,
+        padH: this.showDanmakuLabelNow() ? 11 : 0,
         a11y: '发送弹幕',
+        visualOpacity: this.capsuleOpacity,
+        visualScale: this.capsuleScale,
+        interactionDisabled: this.hidden,
         onTap: () => {
           Haptics.tap();
           this.onSendDanmaku();
@@ -180,7 +323,7 @@ export struct PlayerPanelFloatingHeader {
             .fontSize(14)
             .maxFontScale(1.15)
             .fontColor([this.icon()])
-          if (showDanmakuLabel) {
+          if (this.showDanmakuLabelNow()) {
             Text('发弹幕')
               .fontSize(Tokens.fsCaption)
               .maxFontScale(1.15)
@@ -208,6 +351,9 @@ export struct PlayerPanelFloatingHeader {
           chipId: 'player_panel_intro_chip',
           padH: 12,
           a11y: '回到简介顶部',
+          visualOpacity: this.capsuleOpacity,
+          visualScale: this.capsuleScale,
+          interactionDisabled: this.hidden,
           onTap: () => {
             Haptics.tick();
             this.onIntroTap();
@@ -248,6 +394,10 @@ export struct PlayerPanelFloatingHeader {
             selected: this.dualRightTab,
             compact: true,
             floatingGlass: true,
+            stableGlass: true,
+            glassOpacity: this.capsuleOpacity,
+            glassScale: this.capsuleScale,
+            interactionDisabled: this.hidden,
             inMaterialScope: true,
             scrollable: this.scrollDualRightTabs,
             sizePreset: this.compactDualRightTabs ? 'compact' : '',
@@ -260,7 +410,7 @@ export struct PlayerPanelFloatingHeader {
         .constraintSize({ minWidth: 0 })
         .hitTestBehavior(HitTestMode.Transparent)
 
-        this.downloadAndDanmakuChips(this.showDualRightDanmakuLabel)
+        this.downloadAndDanmakuChips()
       }
       .layoutWeight(52)
       .padding({ left: 10 })
@@ -281,6 +431,10 @@ export struct PlayerPanelFloatingHeader {
           selected: this.activeTab,
           compact: true,
           floatingGlass: true,
+          stableGlass: true,
+          glassOpacity: this.capsuleOpacity,
+          glassScale: this.capsuleScale,
+          interactionDisabled: this.hidden,
           inMaterialScope: true,
           scrollable: this.scrollPanelTabs,
           sizePreset: this.compactPanelTabs ? 'compact' : '',
@@ -294,7 +448,7 @@ export struct PlayerPanelFloatingHeader {
       .hitTestBehavior(HitTestMode.Transparent)
 
       if (!this.isLive) {
-        this.downloadAndDanmakuChips(!this.collapseSingleDanmakuLabel)
+        this.downloadAndDanmakuChips()
       }
     }
     .width('100%')
@@ -316,6 +470,9 @@ export struct PlayerPanelFloatingHeader {
           chipH: 33,
           padH: this.compactActionLabels ? 0 : 10,
           a11y: this.collapsedActive ? '展开视频窗口' : '收起视频增大评论区',
+          visualOpacity: this.capsuleOpacity,
+          visualScale: this.capsuleScale,
+          interactionDisabled: this.hidden,
           onTap: () => {
             Haptics.tap();
             this.onToggleCollapse();
@@ -350,6 +507,9 @@ export struct PlayerPanelFloatingHeader {
           chipH: 33,
           padH: this.compactActionLabels ? 0 : 10,
           a11y: '记笔记',
+          visualOpacity: this.capsuleOpacity,
+          visualScale: this.capsuleScale,
+          interactionDisabled: this.hidden,
           onTap: () => {
             Haptics.tap();
             this.onNote();
@@ -383,6 +543,9 @@ export struct PlayerPanelFloatingHeader {
           chipH: 33,
           padH: 10,
           a11y: '写评论',
+          visualOpacity: this.capsuleOpacity,
+          visualScale: this.capsuleScale,
+          interactionDisabled: this.hidden,
           onTap: () => {
             Haptics.tap();
             this.onWriteComment();
@@ -422,6 +585,10 @@ export struct PlayerPanelFloatingHeader {
           selected: String(this.commentSortMode),
           compact: true,
           floatingGlass: true,
+          stableGlass: true,
+          glassOpacity: this.capsuleOpacity,
+          glassScale: this.capsuleScale,
+          interactionDisabled: this.hidden,
           inMaterialScope: true,
           sizePreset: 'compact',
           onSelect: (id: string) => {
@@ -463,6 +630,10 @@ export struct PlayerPanelFloatingHeader {
           selected: this.aiSubMode,
           compact: true,
           floatingGlass: true,
+          stableGlass: true,
+          glassOpacity: this.capsuleOpacity,
+          glassScale: this.capsuleScale,
+          interactionDisabled: this.hidden,
           inMaterialScope: true,
           sizePreset: 'compact',
           onSelect: (id: string) => {
@@ -483,6 +654,9 @@ export struct PlayerPanelFloatingHeader {
             chipH: 33,
             padH: 12,
             a11y: '重新总结',
+            visualOpacity: this.capsuleOpacity,
+            visualScale: this.capsuleScale,
+            interactionDisabled: this.hidden,
             onTap: () => {
               Haptics.tap();
               this.onResummarize();
@@ -541,11 +715,12 @@ export struct PlayerPanelFloatingHeader {
         bottom: 8
       })
       .backgroundColor(Color.Transparent)
-      .hitTestBehavior(HitTestMode.Transparent)
+      .hitTestBehavior(this.hidden ? HitTestMode.None : HitTestMode.Transparent)
       .alignItems(HorizontalAlign.Start)
     }
     .width('100%')
-    .hitTestBehavior(HitTestMode.Transparent)
+    .height('100%')
+    .hitTestBehavior(this.hidden ? HitTestMode.None : HitTestMode.Transparent)
   }
 }
 

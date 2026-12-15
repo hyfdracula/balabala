@@ -29,3 +29,19 @@ export function darkFloatingGlassTintAlpha(strength: number, isSoft: boolean): n
   const base: number = 0x46 + frac * (0x6E - 0x46);
   return Math.min(0x80, base + (isSoft ? 0x10 : 0));
 }
+
+/**
+ * 稳定极性悬浮玻璃赋色透明度（关闭原生 colorInvert，用于紧邻黑色视频舞台或高频隐藏/呼出的信息区顶栏与角标）：
+ * - 深色主题沿用 darkFloatingGlassTintAlpha；
+ * - 浅色主题在 60%~100% 强度间提供轻柔递增通透的白色薄纱，既保留原生 ULTRA_THIN/THIN 折射与高光，
+ *   又杜绝隐藏再呼出或邻近黑边采样时的「一下黑一下白」反色闪跳。
+ */
+export function stableFloatingGlassTintAlpha(dark: boolean, strength: number, isSoft: boolean): number {
+  if (dark) {
+    return darkFloatingGlassTintAlpha(strength, isSoft);
+  }
+  const s: number = Math.max(GLASS_INVERT_THRESHOLD, Math.min(GLASS_STRENGTH_MAX, strength));
+  const frac: number = (GLASS_STRENGTH_MAX - s) / (GLASS_STRENGTH_MAX - GLASS_INVERT_THRESHOLD);
+  const base: number = 0x26 + frac * (0x54 - 0x26);
+  return Math.min(0x6E, base + (isSoft ? 0x0E : 0));
+}

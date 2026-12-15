@@ -266,6 +266,7 @@ export function buildFilterRulesBundleJson(cfg: AppSettings, blockedMids: number
   bundle['blockGoodsDyn'] = cfg.blockGoodsDyn as Object;
   bundle['blockChargeDyn'] = cfg.blockChargeDyn as Object;
   bundle['blockDynVideo'] = cfg.blockDynVideo as Object;
+  bundle['blockDynLive'] = cfg.blockDynLive as Object;
   bundle['blockGoodsComment'] = cfg.blockGoodsComment as Object;
   bundle['aiCommentFilterMode'] = cfg.aiCommentFilterMode as Object;
   bundle['aiCommentEngine'] = cfg.aiCommentEngine as Object;
@@ -338,6 +339,9 @@ export function applyImportedFilterRulesToSettings(raw: string, cfg: AppSettings
     }
     if (typeof obj['blockDynVideo'] === 'boolean') {
       cfg.blockDynVideo = obj['blockDynVideo'] as boolean;
+    }
+    if (typeof obj['blockDynLive'] === 'boolean') {
+      cfg.blockDynLive = obj['blockDynLive'] as boolean;
     }
     if (typeof obj['blockGoodsComment'] === 'boolean') {
       cfg.blockGoodsComment = obj['blockGoodsComment'] as boolean;

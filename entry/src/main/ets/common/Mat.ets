@@ -7,7 +7,8 @@ import {
   GLASS_INVERT_THRESHOLD,
   GLASS_STRENGTH_DEFAULT,
   GLASS_STRENGTH_MAX,
-  GLASS_STRENGTH_MIN
+  GLASS_STRENGTH_MIN,
+  stableFloatingGlassTintAlpha
 } from './GlassPolicy';
 import { Tokens } from './Tokens';
 
@@ -17,7 +18,8 @@ export {
   GLASS_INVERT_THRESHOLD,
   GLASS_STRENGTH_DEFAULT,
   GLASS_STRENGTH_MAX,
-  GLASS_STRENGTH_MIN
+  GLASS_STRENGTH_MIN,
+  stableFloatingGlassTintAlpha
 };
 
 export const DOCK_GLASS_STRENGTH_MIN: number = GLASS_STRENGTH_MIN;
@@ -207,6 +209,7 @@ export function isTopBarMaskPowerHeavy(raw: string | undefined): boolean {
 export class Mat {
   private static barCache: uiMaterial.Material | undefined = undefined;
   private static capsuleCache: uiMaterial.Material | undefined = undefined;
+  private static stableCapsuleCache: uiMaterial.Material | undefined = undefined;
   private static titlePillCache: uiMaterial.Material | undefined = undefined;
   private static dockCapsuleCache: uiMaterial.Material | undefined = undefined;
   private static storyOrbCache: uiMaterial.Material | undefined = undefined;
@@ -228,6 +231,7 @@ export class Mat {
   static invalidate(): void {
     Mat.barCache = undefined;
     Mat.capsuleCache = undefined;
+    Mat.stableCapsuleCache = undefined;
     Mat.titlePillCache = undefined;
     Mat.dockCapsuleCache = undefined;
     Mat.storyOrbCache = undefined;
@@ -270,6 +274,7 @@ export class Mat {
     if (q !== Mat.cachedQuality || dark !== Mat.cachedDark || s !== Mat.cachedGlassStrength) {
       Mat.barCache = undefined;
       Mat.capsuleCache = undefined;
+      Mat.stableCapsuleCache = undefined;
       Mat.titlePillCache = undefined;
       Mat.dockCapsuleCache = undefined;
       Mat.storyOrbCache = undefined;
@@ -389,9 +394,10 @@ export class Mat {
     isSoft: boolean,
     s: number,
     interactive: boolean,
-    lightScale: number = 1.0
+    lightScale: number = 1.0,
+    allowInvert: boolean = true
   ): uiMaterial.Material {
-    const invert: boolean = floatingGlassInvertAllowed(dark, s, Mat.isLowComputeLevel());
+    const invert: boolean = allowInvert && floatingGlassInvertAllowed(dark, s, Mat.isLowComputeLevel());
     const style: uiMaterial.ImmersiveStyle = Mat.resolveGlassStyle(isSoft, s);
 
     let tint: string | undefined = undefined;
@@ -401,8 +407,8 @@ export class Mat {
         ? (0xE6 - tLow * (0xE6 - 0xB8))
         : (0xEB - tLow * (0xEB - 0xC2));
       tint = '#' + Mat.hexAlpha(lowAlpha) + (dark ? '161B26' : 'FFFFFF');
-    } else if (dark && s >= GLASS_INVERT_THRESHOLD) {
-      tint = '#' + Mat.hexAlpha(darkFloatingGlassTintAlpha(s, isSoft)) + '141A26';
+    } else if (!invert && s >= GLASS_INVERT_THRESHOLD) {
+      tint = '#' + Mat.hexAlpha(stableFloatingGlassTintAlpha(dark, s, isSoft)) + (dark ? '141A26' : 'FFFFFF');
     } else if (s < 95) {
       if (s >= GLASS_INVERT_THRESHOLD) {
         const frac: number = (95 - s) / 35;
@@ -542,9 +548,10 @@ export class Mat {
     inScope: boolean = true,
     quality: string = '',
     strength?: number,
-    dark: boolean = Tokens.isDark
+    dark: boolean = Tokens.isDark,
+    stablePolarity: boolean = false
   ): boolean {
-    if (!Mat.useNativeGlass(on, inScope, quality)) {
+    if (stablePolarity || !Mat.useNativeGlass(on, inScope, quality)) {
       return false;
     }
     return floatingGlassInvertAllowed(dark, Mat.resolveGlassStrength(strength), Mat.isLowComputeLevel());
@@ -564,15 +571,23 @@ export class Mat {
     inScope: boolean = true,
     dark: boolean = Tokens.isDark,
     quality: string = '',
-    strength?: number
+    strength?: number,
+    stablePolarity: boolean = false
   ): uiMaterial.Material {
     if (!Mat.useNativeGlass(on, inScope, quality)) {
       return uiMaterial.Material.empty;
     }
     const q: string = Mat.syncCache(dark, quality, strength);
+    if (stablePolarity) {
+      if (Mat.stableCapsuleCache === undefined) {
+        const s: number = Mat.resolveGlassStrength(strength);
+        Mat.stableCapsuleCache = Mat.makeFloatingGlass(dark, q === 'soft', s, true, 1.0, false);
+      }
+      return Mat.stableCapsuleCache as uiMaterial.Material;
+    }
     if (Mat.capsuleCache === undefined) {
       const s: number = Mat.resolveGlassStrength(strength);
-      Mat.capsuleCache = Mat.makeFloatingGlass(dark, q === 'soft', s, true, 1.0);
+      Mat.capsuleCache = Mat.makeFloatingGlass(dark, q === 'soft', s, true, 1.0, true);
     }
     return Mat.capsuleCache as uiMaterial.Material;
   }
@@ -1087,9 +1102,10 @@ export class Mat {
     inScope: boolean = true,
     dark: boolean = Tokens.isDark,
     quality: string = '',
-    strength?: number
+    strength?: number,
+    stablePolarity: boolean = false
   ): ResourceColor {
-    if (Mat.floatingUsesColorInvert(glass, inScope, quality, strength, dark)) {
+    if (Mat.floatingUsesColorInvert(glass, inScope, quality, strength, dark, stablePolarity)) {
       return $r('sys.color.font_primary');
     }
     return dark ? '#F2F4F8' : '#18191C';
@@ -1101,9 +1117,10 @@ export class Mat {
     inScope: boolean = true,
     dark: boolean = Tokens.isDark,
     quality: string = '',
-    strength?: number
+    strength?: number,
+    stablePolarity: boolean = false
   ): ResourceColor {
-    if (Mat.floatingUsesColorInvert(glass, inScope, quality, strength, dark)) {
+    if (Mat.floatingUsesColorInvert(glass, inScope, quality, strength, dark, stablePolarity)) {
       return $r('sys.color.font_secondary');
     }
     return dark ? '#A0A9B8' : '#61666D';
@@ -1115,9 +1132,10 @@ export class Mat {
     inScope: boolean = true,
     dark: boolean = Tokens.isDark,
     quality: string = '',
-    strength?: number
+    strength?: number,
+    stablePolarity: boolean = false
   ): ResourceColor {
-    if (Mat.floatingUsesColorInvert(glass, inScope, quality, strength, dark)) {
+    if (Mat.floatingUsesColorInvert(glass, inScope, quality, strength, dark, stablePolarity)) {
       return $r('sys.color.icon_primary');
     }
     return dark ? '#F2F4F8' : '#18191C';
@@ -1129,9 +1147,10 @@ export class Mat {
     inScope: boolean = true,
     dark: boolean = Tokens.isDark,
     quality: string = '',
-    strength?: number
+    strength?: number,
+    stablePolarity: boolean = false
   ): ResourceColor {
-    if (Mat.floatingUsesColorInvert(glass, inScope, quality, strength, dark)) {
+    if (Mat.floatingUsesColorInvert(glass, inScope, quality, strength, dark, stablePolarity)) {
       return $r('sys.color.icon_secondary');
     }
     return dark ? '#A0A9B8' : '#61666D';

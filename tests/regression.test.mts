@@ -73,11 +73,17 @@ import {
 
 import { extractIncomingUriFromWant, isShortLinkHostUrl, parseBiliLink } from '../entry/src/main/ets/common/BiliLinkParser.ets';
 import {
+  DOCK_ALIGN_DEFAULT,
+  DOCK_LABEL_MODE_DEFAULT,
+  DOCK_LABEL_MODE_ICON_ONLY,
   DOCK_MAX_CAPSULE_ITEMS,
   DOCK_MAX_SPACERS,
   DOCK_MAX_TOP_ITEMS,
+  DOCK_WIDTH_DEFAULT,
+  isDockStyleTweaksDefault,
   migrateLegacyDockToV2,
-  normalizeDockLayoutV2
+  normalizeDockLayoutV2,
+  normalizeDockWidth
 } from '../entry/src/main/ets/common/DockConfig.ets';
 import {
   computeAnchorIndexWithDivider,
@@ -112,7 +118,11 @@ import {
   resolvePipSeekStepSec
 } from '../entry/src/main/ets/common/InAppPipHelpers.ets';
 import { ANIM_SPEED_BALANCED, ANIM_SPEED_ELEGANT, ANIM_SPEED_FAST, BloomWaveTracker, Motion } from '../entry/src/main/ets/common/Motion.ets';
-import { darkFloatingGlassTintAlpha, floatingGlassInvertAllowed } from '../entry/src/main/ets/common/GlassPolicy.ets';
+import {
+  darkFloatingGlassTintAlpha,
+  floatingGlassInvertAllowed,
+  stableFloatingGlassTintAlpha
+} from '../entry/src/main/ets/common/GlassPolicy.ets';
 import { ArrayDataSource, computeVariableViewportWindow } from '../entry/src/main/ets/common/ArrayDataSource.ets';
 import {
   applyOptimisticCommentDislike,
@@ -224,6 +234,11 @@ import {
 import { isDolbyVisionCodec, isDolbyVisionQuality, isDolbyVisionTrack, isHdrCodec, isHdrQuality, isHdrTrack, BiliVideoApi, BiliCommentApi, canViewSubDialog, resolveCommentDialogId } from '../entry/src/main/ets/core/api/BiliVideoApi.ets';
 import { asNum, asObj, asStr, parseDashTrack, signBiliAppParams } from '../entry/src/main/ets/core/api/BiliApiJson.ets';
 import { BiliUserApi, BiliDynamicApi, BiliMessageApi, BiliFavoriteApi, BiliUpSpaceApi } from '../entry/src/main/ets/core/api/BiliUserApi.ets';
+import { collectFilteredDynamicPages } from '../entry/src/main/ets/core/api/BiliDynamicApi.ets';
+import {
+  applyImportedFilterRulesToSettings,
+  buildFilterRulesBundleJson
+} from '../entry/src/main/ets/core/storage/PrefsBackupHelper.ets';
 import {
   canSubscribeUgcSeason,
   canSubscribeUpCollection,
@@ -253,7 +268,13 @@ import {
   WEB_SMS_SEND_PATH
 } from '../entry/src/main/ets/core/api/BiliAuthApi.ets';
 import { formatHttpCatchError, parseHttpJsonBody } from '../entry/src/main/ets/core/net/BiliHttp.ets';
-import { HomeFilterEngine, matchAnyPattern, matchFilterPattern } from '../entry/src/main/ets/core/filter/HomeFilterEngine.ets';
+import {
+  computeDynamicFilterSignature,
+  HomeFilterEngine,
+  isLiveNotificationDynamic,
+  matchAnyPattern,
+  matchFilterPattern
+} from '../entry/src/main/ets/core/filter/HomeFilterEngine.ets';
 import { avToBv, bvToAv } from '../entry/src/main/ets/core/net/Md5.ets';
 import { NetUtil } from '../entry/src/main/ets/core/net/NetUtil.ets';
 import {
@@ -277,6 +298,7 @@ import {
 } from '../entry/src/main/ets/feature/player/PlayerModels.ets';
 import {
   BrightnessHapticTracker,
+  normalizeSpeedLockHintMode,
   PlayerGestureHudModel,
   playerClassifyPanIntent,
   playerComputeBrightnessStep,
@@ -287,7 +309,9 @@ import {
   playerEvalBrightnessHaptic,
   playerIsInEdgeDeadzone,
   playerResolveBrightnessHapticStep,
-  playerResolveLongPressEndOutcome
+  playerResolveLongPressEndOutcome,
+  SPEED_LOCK_PILL_AUTO_HIDE_MS,
+  SpeedLockHintMode
 } from '../entry/src/main/ets/feature/player/PlayerGestureEngine.ets';
 import { playerComputeFlyerTransform, playerComputeSlideSeekDeltaMs } from '../entry/src/main/ets/feature/player/PlayerPureHelpers.ets';
 import {
@@ -311,11 +335,13 @@ import {
   geoShouldUseCompactPanelTabs,
   geoShouldUseScrollableCommentSortBar,
   geoSinglePanelAvailWidth,
+  geoSpeedHudTopPad,
   geoSplitStageBounds,
   geoSplitStageWidth,
   geoSplitSubReplySheetWidth,
   geoTopControlsBarPadTop,
   geoTopOverlaySafePad,
+  geoZoomResetPillTopY,
   normalizeWideSplitRatio,
   WIDE_SPLIT_DEFAULT_MAX_RIGHT_VP,
   WIDE_SPLIT_DEFAULT_MIN_RIGHT_VP,
@@ -348,7 +374,19 @@ import {
   fsStatusShowInlineInTopBar,
   PlayerFsStatusModel
 } from '../entry/src/main/ets/feature/player/PlayerFsStatus.ets';
-import { panelHeaderSecondRow, panelHeaderSortModeOf } from '../entry/src/main/ets/feature/player/PlayerPanelHeader.ets';
+import {
+  clearCommentHeaderScrollAccum,
+  COMMENT_HEADER_HIDE_ACCUM_VP,
+  COMMENT_HEADER_HIDE_FROM_TOP_VP,
+  COMMENT_HEADER_SHOW_ACCUM_VP,
+  COMMENT_HEADER_TOGGLE_COOLDOWN_MS,
+  COMMENT_HEADER_TOP_RESET_VP,
+  createCommentHeaderScrollState,
+  panelHeaderSecondRow,
+  panelHeaderSortModeOf,
+  resetCommentHeaderScrollState,
+  stepCommentHeaderScroll
+} from '../entry/src/main/ets/feature/player/PlayerPanelHeader.ets';
 import {
   playerBottomFabKind,
   playerBuildPanelTabDisplay,
@@ -6193,5 +6231,674 @@ describe('Suite 43: Player Multi-Video Switch/Back Performance & Resource Reclam
 
     const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
     assert.equal(liveSrc.includes('this.livePanelData.clear();'), true, 'LivePlayerPage.teardownLiveResources must clear LivePanelDataStore');
+  });
+});
+
+function makeDynamicFeedItem(overrides: Record<string, any> = {}): any {
+  return {
+    id: 'dyn_1',
+    type: 'DYNAMIC_TYPE_DRAW',
+    authorMid: 1001,
+    authorName: '测试UP',
+    authorFace: '',
+    pubTime: '刚刚',
+    pubAction: '发布了动态',
+    text: '普通图文动态',
+    images: [],
+    videoBvid: '',
+    videoAid: 0,
+    videoTitle: '',
+    videoCover: '',
+    videoDurationText: '',
+    videoPlayText: '',
+    likeCount: 0,
+    commentCount: 0,
+    forwardCount: 0,
+    isLiked: false,
+    commentOid: '',
+    commentType: 17,
+    origAuthorName: '',
+    origText: '',
+    origVideoBvid: '',
+    origVideoTitle: '',
+    origVideoCover: '',
+    isGoods: false,
+    isChargeOnly: false,
+    liveRoomId: 0,
+    liveTitle: '',
+    liveCover: '',
+    liveArea: '',
+    liveStatus: 0,
+    ...overrides
+  };
+}
+
+// ============================================================================
+// Suite 44: Dynamic Feed Live Notification Filter & Pagination Invariants (#363)
+// ============================================================================
+describe('Suite 44: Dynamic Feed Live Notification Filter (blockDynLive) & Pagination Invariants (#363)', () => {
+  it('classifies live notification dynamics precisely without false-blocking forwards or live reserves', () => {
+    const liveRcmd = makeDynamicFeedItem({
+      id: 'd_rcmd',
+      type: 'DYNAMIC_TYPE_LIVE_RCMD',
+      pubAction: '直播了',
+      liveRoomId: 223344,
+      liveTitle: '晚间直播开始啦'
+    });
+    const liveRcmdZeroRoom = makeDynamicFeedItem({
+      id: 'd_rcmd0',
+      type: 'DYNAMIC_TYPE_LIVE_RCMD',
+      liveRoomId: 0
+    });
+    const liveCard = makeDynamicFeedItem({
+      id: 'd_live',
+      type: 'DYNAMIC_TYPE_LIVE',
+      liveRoomId: 556677
+    });
+    const unknownWithRoom = makeDynamicFeedItem({
+      id: 'd_room',
+      type: '',
+      liveRoomId: 778899
+    });
+    const forwardOfLive = makeDynamicFeedItem({
+      id: 'd_fwd_live',
+      type: 'DYNAMIC_TYPE_FORWARD',
+      text: '大家快来看今晚联动！',
+      liveRoomId: 0,
+      origAuthorName: '联动好友',
+      origItem: liveRcmd
+    });
+    const liveReservePost = makeDynamicFeedItem({
+      id: 'd_reserve',
+      type: 'DYNAMIC_TYPE_WORD',
+      text: '明晚八点直播预告',
+      liveRoomId: 0,
+      reserve: {
+        rid: 99,
+        title: '直播预约：明晚八点开播',
+        desc1: '明天 20:00',
+        desc1Style: 0,
+        desc2: '',
+        desc2Visible: false,
+        desc3: '',
+        desc3JumpUrl: '',
+        reserveTotal: 100,
+        state: 0,
+        stype: 2,
+        upMid: 1001,
+        jumpUrl: '',
+        hasButton: true,
+        btnType: 2,
+        btnStatus: 1,
+        btnCheckText: '已预约',
+        btnUncheckText: '预约',
+        btnToast: '',
+        btnDisable: false,
+        btnJumpText: '',
+        btnJumpUrl: '',
+        dynId: 'd_reserve',
+        fetchedAt: 0
+      }
+    });
+    const normalVideo = makeDynamicFeedItem({
+      id: 'd_av',
+      type: 'DYNAMIC_TYPE_AV',
+      videoBvid: 'BV1xx411c7mD'
+    });
+
+    assert.equal(isLiveNotificationDynamic(liveRcmd), true);
+    assert.equal(isLiveNotificationDynamic(liveRcmdZeroRoom), true);
+    assert.equal(isLiveNotificationDynamic(liveCard), true);
+    assert.equal(isLiveNotificationDynamic(unknownWithRoom), true);
+    assert.equal(isLiveNotificationDynamic(forwardOfLive), false);
+    assert.equal(isLiveNotificationDynamic(liveReservePost), false);
+    assert.equal(isLiveNotificationDynamic(normalVideo), false);
+  });
+
+  it('keeps live notifications by default and filters them (including whitelisted UPs) when blockDynLive is enabled', () => {
+    const origSettingsFn = PrefsStore.settings;
+    const origBlockedMidsFn = PrefsStore.loadBlockedMids;
+    try {
+      const baseCfg = defaultAppSettings();
+      assert.equal(baseCfg.blockDynLive, false, 'blockDynLive must default to false to preserve existing UX');
+      baseCfg.homeFilter.whitelistUps = [{ mid: 2002, name: '白名单主播' }];
+      PrefsStore.loadBlockedMids = () => [];
+
+      const feed = [
+        makeDynamicFeedItem({ id: 'live_rcmd_1', type: 'DYNAMIC_TYPE_LIVE_RCMD', authorMid: 1001, liveRoomId: 10001 }),
+        makeDynamicFeedItem({ id: 'live_wl_2', type: 'DYNAMIC_TYPE_LIVE_RCMD', authorMid: 2002, liveRoomId: 10002 }),
+        makeDynamicFeedItem({ id: 'live_card_3', type: 'DYNAMIC_TYPE_LIVE', authorMid: 1003, liveRoomId: 10003 }),
+        makeDynamicFeedItem({
+          id: 'fwd_live_4',
+          type: 'DYNAMIC_TYPE_FORWARD',
+          authorMid: 1004,
+          text: '围观直播',
+          origItem: makeDynamicFeedItem({ id: 'orig_l', type: 'DYNAMIC_TYPE_LIVE_RCMD', liveRoomId: 10004 })
+        }),
+        makeDynamicFeedItem({ id: 'video_5', type: 'DYNAMIC_TYPE_AV', authorMid: 1005, videoBvid: 'BV1test' }),
+        makeDynamicFeedItem({ id: 'draw_6', type: 'DYNAMIC_TYPE_DRAW', authorMid: 1006, text: '今天天气不错' })
+      ];
+
+      PrefsStore.settings = () => baseCfg;
+      const keepAll = HomeFilterEngine.filterDynamics(feed, false);
+      assert.deepEqual(
+        keepAll.map((d: any) => d.id),
+        ['live_rcmd_1', 'live_wl_2', 'live_card_3', 'fwd_live_4', 'video_5', 'draw_6']
+      );
+
+      const hideLiveCfg = { ...baseCfg, blockDynLive: true };
+      PrefsStore.settings = () => hideLiveCfg;
+      const filtered = HomeFilterEngine.filterDynamics(feed, false);
+      assert.deepEqual(
+        filtered.map((d: any) => d.id),
+        ['fwd_live_4', 'video_5', 'draw_6']
+      );
+
+      const hideLiveAndVideoCfg = { ...baseCfg, blockDynLive: true, blockDynVideo: true };
+      PrefsStore.settings = () => hideLiveAndVideoCfg;
+      const filteredBoth = HomeFilterEngine.filterDynamics(feed, false);
+      assert.deepEqual(
+        filteredBoth.map((d: any) => d.id),
+        ['fwd_live_4', 'draw_6']
+      );
+    } finally {
+      PrefsStore.settings = origSettingsFn;
+      PrefsStore.loadBlockedMids = origBlockedMidsFn;
+    }
+  });
+
+  it('preserves pagination offset, hasMore, and monotonic pageNum across mixed, full-filtered, and loop-guarded pages', async () => {
+    const keepItem = makeDynamicFeedItem({ id: 'keep_1', type: 'DYNAMIC_TYPE_DRAW' });
+
+    const mixed = await collectFilteredDynamicPages('', 1, 3, async (off: string, pg: number) => {
+      assert.equal(off, '');
+      assert.equal(pg, 1);
+      return { items: [keepItem], rawCount: 10, offset: 'off_p1', hasMore: true, error: '', noData: false };
+    });
+    assert.equal(mixed.items.length, 1);
+    assert.equal(mixed.offset, 'off_p1');
+    assert.equal(mixed.hasMore, true);
+    assert.equal(mixed.pageNum, 1);
+    assert.equal(mixed.attempts, 1);
+    assert.equal(mixed.filteredAll, false);
+
+    const seenReqs: Array<[string, number]> = [];
+    const advanced = await collectFilteredDynamicPages('', 1, 3, async (off: string, pg: number) => {
+      seenReqs.push([off, pg]);
+      if (pg === 1) {
+        return { items: [], rawCount: 12, offset: 'off_p1', hasMore: true, error: '', noData: false };
+      }
+      return { items: [keepItem], rawCount: 12, offset: 'off_p2', hasMore: true, error: '', noData: false };
+    });
+    assert.deepEqual(seenReqs, [['', 1], ['off_p1', 2]]);
+    assert.equal(advanced.items.length, 1);
+    assert.equal(advanced.offset, 'off_p2');
+    assert.equal(advanced.hasMore, true);
+    assert.equal(advanced.pageNum, 2);
+    assert.equal(advanced.rawCount, 24);
+    assert.equal(advanced.attempts, 2);
+    assert.equal(advanced.filteredAll, false);
+
+    const allFiltered = await collectFilteredDynamicPages('off_p2', 3, 3, async (_off: string, pg: number) => {
+      return { items: [], rawCount: 8, offset: 'off_p' + String(pg), hasMore: true, error: '', noData: false };
+    });
+    assert.equal(allFiltered.items.length, 0);
+    assert.equal(allFiltered.offset, 'off_p5');
+    assert.equal(allFiltered.hasMore, true);
+    assert.equal(allFiltered.pageNum, 5);
+    assert.equal(allFiltered.rawCount, 24);
+    assert.equal(allFiltered.attempts, 3);
+    assert.equal(allFiltered.filteredAll, true);
+
+    const stagnant = await collectFilteredDynamicPages('same_off', 2, 3, async () => {
+      return { items: [], rawCount: 5, offset: 'same_off', hasMore: true, error: '', noData: false };
+    });
+    assert.equal(stagnant.attempts, 1);
+    assert.equal(stagnant.filteredAll, true);
+
+    const failed = await collectFilteredDynamicPages('off_p1', 2, 3, async () => {
+      return { items: [], rawCount: 0, offset: '', hasMore: false, error: '网络异常', noData: false };
+    });
+    assert.equal(failed.error, '网络异常');
+    assert.equal(failed.filteredAll, false);
+    assert.equal(failed.attempts, 1);
+  });
+
+  it('routes blockDynLive strictly to filter domain, changes filter signature, round-trips backup, and wires UI/search/QA contracts', () => {
+    const def = defaultAppSettings();
+    const toggled = { ...def, blockDynLive: true };
+
+    assert.equal(classifyPrefsFieldDomain('blockDynLive'), 'filter');
+    const diff = computeChangedPrefsDomains(def, toggled);
+    assert.deepEqual(diff, {
+      appearance: false,
+      danmaku: false,
+      playback: false,
+      filter: true,
+      general: false,
+      upRemarks: false,
+      any: true
+    });
+
+    assert.notEqual(
+      computeDynamicFilterSignature(def),
+      computeDynamicFilterSignature(toggled),
+      'toggling blockDynLive must change DynamicTabPage filter signature to invalidate feedCache and reload'
+    );
+
+    const exported = buildFilterRulesBundleJson(toggled, []);
+    const restored = defaultAppSettings();
+    const importRes = applyImportedFilterRulesToSettings(exported, restored);
+    assert.equal(importRes.ok, true);
+    assert.equal(restored.blockDynLive, true);
+
+    for (const q of ['直播通知', '隐藏直播通知', '关闭直播通知', '动态 直播']) {
+      const hits = SETTINGS_SEARCH_INDEX.filter(
+        it => matchSettingsSearchRank(it, q, false, false) > 0
+      );
+      assert.ok(
+        hits.some(it => it.route === 'settings_dyn_comment' && it.anchorId === 'dyn_filter'),
+        `Settings search query "${q}" must hit settings_dyn_comment#dyn_filter`
+      );
+    }
+
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const settingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsDynCommentPage.ets'), 'utf8');
+    const dynTabSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets'), 'utf8');
+    const dynApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliDynamicApi.ets'), 'utf8');
+
+    assert.equal(prefsSrc.includes('blockDynLive: boolean'), true);
+    assert.equal(prefsSrc.includes('blockDynLive: false'), true);
+    assert.equal(prefsSrc.includes("mergeBool('blockDynLive', def.blockDynLive)"), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.BLOCK_DYN_LIVE, cfg.blockDynLive)'), true);
+
+    assert.equal(settingsSrc.includes("id('settings_block_dyn_live_toggle')"), true);
+    assert.equal(settingsSrc.includes('c.blockDynLive = v'), true);
+
+    assert.equal(dynTabSrc.includes('computeDynamicFilterSignature(cfg)'), true);
+    assert.equal(dynTabSrc.includes('page.filteredAll === true'), true);
+    assert.equal(dynTabSrc.includes('this.dynShowUpBar && this.selectedUpIdx === 0 && this.liveUps.length > 0'), true);
+    assert.equal(dynApiSrc.includes('collectFilteredDynamicPages('), true);
+  });
+});
+
+// ============================================================================
+// Suite 45: Reactive Chip Selector Unification & Multi-Param @Builder Elimination (#365)
+// ============================================================================
+describe('Suite 45: Dock Custom Visual/Interaction Chips Reactivity, Unification & Default Reset (#365)', () => {
+  it('normalizes dockWidth cleanly and checks default state across all 5 visual/interaction tweak fields', () => {
+    assert.equal(DOCK_WIDTH_DEFAULT, 'auto');
+    assert.equal(normalizeDockWidth('auto'), 'auto');
+    assert.equal(normalizeDockWidth('standard'), 'standard');
+    assert.equal(normalizeDockWidth('compact'), 'compact');
+    assert.equal(normalizeDockWidth('mini'), 'mini');
+    assert.equal(normalizeDockWidth(''), 'auto');
+    assert.equal(normalizeDockWidth('invalid_width'), 'auto');
+
+    assert.equal(
+      isDockStyleTweaksDefault(DOCK_LABEL_MODE_DEFAULT, DOCK_WIDTH_DEFAULT, DOCK_ALIGN_DEFAULT, false, false),
+      true
+    );
+    assert.equal(isDockStyleTweaksDefault('unknown', 'unknown', 'unknown', false, false), true);
+
+    assert.equal(
+      isDockStyleTweaksDefault(DOCK_LABEL_MODE_ICON_ONLY, DOCK_WIDTH_DEFAULT, DOCK_ALIGN_DEFAULT, false, false),
+      false
+    );
+    assert.equal(
+      isDockStyleTweaksDefault(DOCK_LABEL_MODE_DEFAULT, 'standard', DOCK_ALIGN_DEFAULT, false, false),
+      false
+    );
+    assert.equal(
+      isDockStyleTweaksDefault(DOCK_LABEL_MODE_DEFAULT, 'compact', DOCK_ALIGN_DEFAULT, false, false),
+      false
+    );
+    assert.equal(
+      isDockStyleTweaksDefault(DOCK_LABEL_MODE_DEFAULT, 'mini', DOCK_ALIGN_DEFAULT, false, false),
+      false
+    );
+    assert.equal(
+      isDockStyleTweaksDefault(DOCK_LABEL_MODE_DEFAULT, DOCK_WIDTH_DEFAULT, 'right', false, false),
+      false
+    );
+    assert.equal(
+      isDockStyleTweaksDefault(DOCK_LABEL_MODE_DEFAULT, DOCK_WIDTH_DEFAULT, 'left', false, false),
+      false
+    );
+    assert.equal(
+      isDockStyleTweaksDefault(DOCK_LABEL_MODE_DEFAULT, DOCK_WIDTH_DEFAULT, 'split', false, false),
+      false
+    );
+    assert.equal(
+      isDockStyleTweaksDefault(DOCK_LABEL_MODE_DEFAULT, DOCK_WIDTH_DEFAULT, DOCK_ALIGN_DEFAULT, true, false),
+      false
+    );
+    assert.equal(
+      isDockStyleTweaksDefault(DOCK_LABEL_MODE_DEFAULT, DOCK_WIDTH_DEFAULT, DOCK_ALIGN_DEFAULT, false, true),
+      false
+    );
+  });
+
+  it('routes all 5 dock visual/interaction tweak fields strictly to general prefs domain', () => {
+    const fields = ['dockLabelMode', 'dockWidth', 'dockBarAlign', 'dockAutoHide', 'dockCustomSmartGrip'];
+    for (const f of fields) {
+      assert.equal(classifyPrefsFieldDomain(f), 'general', `${f} must stay in general domain`);
+    }
+    const base = defaultAppSettings();
+    const tweaked = {
+      ...base,
+      dockLabelMode: DOCK_LABEL_MODE_ICON_ONLY,
+      dockWidth: 'compact',
+      dockBarAlign: 'right',
+      dockAutoHide: true,
+      dockCustomSmartGrip: true
+    };
+    const diff = computeChangedPrefsDomains(base, tweaked);
+    assert.equal(diff.general, true);
+    assert.equal(diff.appearance, false);
+    assert.equal(diff.playback, false);
+    assert.equal(diff.danmaku, false);
+    assert.equal(diff.filter, false);
+  });
+
+  it('eliminates pass-by-value @Builder freezes across DockCustom, PlayerLayout, ShellTopBar, and PlayerPanelHeader', () => {
+    const dockPageSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsDockCustomPage.ets'),
+      'utf8'
+    );
+    const layoutPageSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerLayoutPage.ets'),
+      'utf8'
+    );
+    const widgetsSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsWidgets.ets'),
+      'utf8'
+    );
+    const prefsSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'),
+      'utf8'
+    );
+    const shellTopSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'entry/src/main/ets/feature/shell/ShellTopBar.ets'),
+      'utf8'
+    );
+    const panelHeaderSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPanelHeader.ets'),
+      'utf8'
+    );
+
+    assert.equal(dockPageSrc.includes('chipSelectorRow('), false);
+    assert.equal(dockPageSrc.includes("idPrefix: 'dock_chip_lblmode'"), true);
+    assert.equal(dockPageSrc.includes("idPrefix: 'dock_chip_dockw'"), true);
+    assert.equal(dockPageSrc.includes("idPrefix: 'dock_chip_align'"), true);
+    assert.equal(dockPageSrc.includes(".id('dock_style_reset_btn')"), true);
+    assert.equal(dockPageSrc.includes(".id('dock_custom_reset_btn')"), true);
+    assert.equal(dockPageSrc.includes(".id('dock_custom_master_card')"), true);
+    assert.equal(dockPageSrc.includes('resetStyleTweaksToDefault()'), true);
+
+    // Unified PlayerLayoutChipRow -> SettingsChipSelectorRow (eliminates duplicate component & unstable ForEach key)
+    assert.equal(layoutPageSrc.includes('struct PlayerLayoutChipRow'), false);
+    assert.equal(layoutPageSrc.includes('SettingsChipSelectorRow({'), true);
+
+    assert.equal(widgetsSrc.includes('export struct SettingsChipSelectorRow'), true);
+    assert.equal(widgetsSrc.includes('@Prop selectedId: string'), true);
+    assert.equal(widgetsSrc.includes('@Prop subtitle: string'), true);
+    assert.equal(widgetsSrc.includes('if (this.selectedId === opt.id)'), true);
+    assert.equal(widgetsSrc.includes('.animation(Motion.flagshipSnappy())'), true);
+
+    assert.equal(prefsSrc.includes("normalizeDockWidth(mergeStr('dockWidth', def.dockWidth))"), true);
+    assert.equal(prefsSrc.includes('normalizeDockWidth(next.dockWidth)'), true);
+
+    // Sibling multi-param @Builder reactivity fixes
+    assert.equal(shellTopSrc.includes('customTopBarActions(items: string[]'), false);
+    assert.equal(shellTopSrc.includes('customTopBarActions(tabTag: number)'), true);
+    assert.equal(panelHeaderSrc.includes('downloadAndDanmakuChips(showDanmakuLabel: boolean)'), false);
+    assert.equal(panelHeaderSrc.includes('private downloadAndDanmakuChips()'), true);
+  });
+});
+
+// ============================================================================
+// Suite 46: Slide-Up Speed Lock Single-Feedback Invariant, Hint Modes & Top-Bar Avoidance (#370)
+// ============================================================================
+describe('Suite 46: Slide-Up Speed Lock Single-Feedback Invariant, Hint Modes & Top-Bar Avoidance (#370)', () => {
+  it('migrates legacy speedLockPillAutoHide cleanly and normalizes all 3 SpeedLockHintMode values', () => {
+    assert.equal(normalizeSpeedLockHintMode(undefined, false), 'pill_keep');
+    assert.equal(normalizeSpeedLockHintMode(undefined, true), 'pill_auto_hide');
+    assert.equal(normalizeSpeedLockHintMode('', false), 'pill_keep');
+    assert.equal(normalizeSpeedLockHintMode('', true), 'pill_auto_hide');
+    assert.equal(normalizeSpeedLockHintMode('invalid_mode', true), 'pill_auto_hide');
+    assert.equal(normalizeSpeedLockHintMode('pill_keep', true), 'pill_keep');
+    assert.equal(normalizeSpeedLockHintMode('pill_auto_hide', false), 'pill_auto_hide');
+    assert.equal(normalizeSpeedLockHintMode('toast_only', false), 'toast_only');
+    assert.equal(normalizeSpeedLockHintMode('toast_only', true), 'toast_only');
+    assert.equal(SPEED_LOCK_PILL_AUTO_HIDE_MS, 900);
+  });
+
+  it('strictly enforces single-feedback mutual exclusion across every mode, gesture state, and edge case', () => {
+    const modes: SpeedLockHintMode[] = ['pill_keep', 'pill_auto_hide', 'toast_only'];
+    const bools: boolean[] = [false, true];
+    for (const hintMode of modes) {
+      for (const swipeUnlockMode of bools) {
+        for (const unlockArmed of bools) {
+          for (const lockArmed of bools) {
+            for (const wasLocked of bools) {
+              for (const speedChangedDuringHold of bools) {
+                const outcome = playerResolveLongPressEndOutcome({
+                  swipeUnlockMode,
+                  unlockArmed,
+                  lockArmed,
+                  slideUpLockEnabled: true,
+                  playbackSpeed: 2.0,
+                  speedBeforeBoost: 1.0,
+                  hintMode,
+                  wasLocked,
+                  speedChangedDuringHold
+                });
+                assert.equal(
+                  outcome.showSpeedLockPill && outcome.toastMessage !== '',
+                  false,
+                  `Duplicate feedback detected for mode=${hintMode} swipeUnlock=${swipeUnlockMode} unlock=${unlockArmed} lock=${lockArmed}`
+                );
+              }
+            }
+          }
+        }
+      }
+    }
+
+    const pillKeep = playerResolveLongPressEndOutcome({
+      swipeUnlockMode: false, unlockArmed: false, lockArmed: true, slideUpLockEnabled: true,
+      playbackSpeed: 2.0, speedBeforeBoost: 1.0, hintMode: 'pill_keep'
+    });
+    assert.equal(pillKeep.action, 'lock');
+    assert.equal(pillKeep.showSpeedLockPill, true);
+    assert.equal(pillKeep.pillAutoHide, false);
+    assert.equal(pillKeep.toastMessage, '');
+
+    const pillAuto = playerResolveLongPressEndOutcome({
+      swipeUnlockMode: false, unlockArmed: false, lockArmed: true, slideUpLockEnabled: true,
+      playbackSpeed: 2.0, speedBeforeBoost: 1.0, hintMode: 'pill_auto_hide'
+    });
+    assert.equal(pillAuto.action, 'lock');
+    assert.equal(pillAuto.showSpeedLockPill, true);
+    assert.equal(pillAuto.pillAutoHide, true);
+    assert.equal(pillAuto.toastMessage, '');
+
+    const toastOnly = playerResolveLongPressEndOutcome({
+      swipeUnlockMode: false, unlockArmed: false, lockArmed: true, slideUpLockEnabled: true,
+      playbackSpeed: 2.0, speedBeforeBoost: 1.0, hintMode: 'toast_only'
+    });
+    assert.equal(toastOnly.action, 'lock');
+    assert.equal(toastOnly.keepSpeedLocked, true);
+    assert.equal(toastOnly.showSpeedLockPill, false);
+    assert.equal(toastOnly.pillAutoHide, false);
+    assert.equal(toastOnly.toastMessage, '已锁定 2x 倍速');
+
+    const keepChanged = playerResolveLongPressEndOutcome({
+      swipeUnlockMode: true, unlockArmed: false, lockArmed: false, slideUpLockEnabled: true,
+      playbackSpeed: 3.0, speedBeforeBoost: 1.0, hintMode: 'toast_only', wasLocked: true, speedChangedDuringHold: true
+    });
+    assert.equal(keepChanged.action, 'keep_locked');
+    assert.equal(keepChanged.showSpeedLockPill, false);
+    assert.equal(keepChanged.toastMessage, '已锁定 3x 倍速');
+
+    const keepSame = playerResolveLongPressEndOutcome({
+      swipeUnlockMode: true, unlockArmed: false, lockArmed: false, slideUpLockEnabled: true,
+      playbackSpeed: 2.0, speedBeforeBoost: 1.0, hintMode: 'toast_only', wasLocked: true, speedChangedDuringHold: false
+    });
+    assert.equal(keepSame.action, 'keep_locked');
+    assert.equal(keepSame.showSpeedLockPill, false);
+    assert.equal(keepSame.toastMessage, '');
+
+    const restoreFromLocked = playerResolveLongPressEndOutcome({
+      swipeUnlockMode: false, unlockArmed: false, lockArmed: false, slideUpLockEnabled: true,
+      playbackSpeed: 2.0, speedBeforeBoost: 1.25, hintMode: 'toast_only', wasLocked: true
+    });
+    assert.equal(restoreFromLocked.action, 'restore');
+    assert.equal(restoreFromLocked.showSpeedLockPill, false);
+    assert.equal(restoreFromLocked.toastMessage, '已恢复 1.25x 倍速');
+
+    const restoreNormalBoost = playerResolveLongPressEndOutcome({
+      swipeUnlockMode: false, unlockArmed: false, lockArmed: false, slideUpLockEnabled: true,
+      playbackSpeed: 2.0, speedBeforeBoost: 1.0, hintMode: 'toast_only', wasLocked: false
+    });
+    assert.equal(restoreNormalBoost.action, 'restore');
+    assert.equal(restoreNormalBoost.toastMessage, '');
+  });
+
+  it('controls PlayerGestureHudModel pill visibility across all 3 modes and hides cleanly without unlocking', () => {
+    const hud = new PlayerGestureHudModel();
+    hud.speedLockedBySlide = true;
+    hud.speedLockPillVisible = true;
+    assert.equal(hud.isSpeedLockedPillShowing(false, 'pill_keep'), true);
+    assert.equal(hud.isSpeedLockedPillShowing(true, 'pill_auto_hide'), true);
+    assert.equal(hud.isSpeedLockedPillShowing(false, 'toast_only'), false);
+    assert.equal(hud.isSpeedLockedPillShowing(true, 'toast_only'), false);
+
+    hud.hideSpeedLockPillOnly();
+    assert.equal(hud.speedLockedBySlide, true);
+    assert.equal(hud.speedLockPillVisible, false);
+    assert.equal(hud.isSpeedLockedPillShowing(true, 'pill_auto_hide'), false);
+    assert.equal(hud.isSpeedLockedPillShowing(false, 'pill_keep'), true);
+    hud.disposeTimers();
+  });
+
+  it('avoids top-bar title overlap in fullscreen/wide-split while preserving portrait half-screen alignment', () => {
+    assert.equal(geoSpeedHudTopPad(true, true, true, true, 42, 0, true), 90);
+    assert.equal(geoSpeedHudTopPad(true, true, true, true, 42, 0, false), 90);
+    assert.equal(geoSpeedHudTopPad(true, true, false, false, 38, 34, true), 80);
+    assert.equal(geoSpeedHudTopPad(true, false, false, false, 4, 0, true), 8);
+    assert.equal(geoSpeedHudTopPad(false, true, true, true, 42, 0, true), 42);
+    assert.equal(geoSpeedHudTopPad(false, true, true, false, 48, 44, true), 52);
+
+    assert.equal(geoZoomResetPillTopY(true, true, true, true, 42, 0), 134);
+    assert.equal(geoZoomResetPillTopY(true, false, true, true, 42, 0), 94);
+    assert.equal(geoZoomResetPillTopY(false, true, true, true, 42, 0), 52);
+    assert.equal(geoZoomResetPillTopY(false, false, true, true, 42, 0), 8);
+  });
+
+  it('isolates speedLockHintMode in playback domain, exposes search keywords, and guards Player/Story/Settings contracts', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.speedLockHintMode, 'pill_keep');
+    assert.equal(def.speedLockPillAutoHide, false);
+    assert.equal(classifyPrefsFieldDomain('speedLockHintMode'), 'playback');
+
+    const modified = { ...def, speedLockHintMode: 'toast_only' };
+    const diff = computeChangedPrefsDomains(def, modified);
+    assert.equal(diff.playback, true);
+    assert.equal(diff.appearance, false);
+    assert.equal(diff.danmaku, false);
+    assert.equal(diff.filter, false);
+    assert.equal(diff.general, false);
+
+    const hits = SETTINGS_SEARCH_INDEX.filter(
+      it => matchSettingsSearchRank(it, '倍速锁定 关闭顶部框 仅底部轻提示', false, false) > 0
+    );
+    assert.ok(hits.some(it => it.route === 'settings_gesture' && it.anchorId === 'long_zoom'));
+
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const playerOverlaySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerGestureOverlay.ets'), 'utf8');
+    const storyOverlaySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryGestureOverlay.ets'), 'utf8');
+    const gestureSettingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsGesturePage.ets'), 'utf8');
+
+    assert.equal(playerSrc.includes("Toast.ok('已锁定"), false);
+    assert.equal(storySrc.includes("Toast.ok('已锁定"), false);
+    assert.equal(playerSrc.includes('outcome.showSpeedLockPill') && playerSrc.includes('SPEED_LOCK_PILL_AUTO_HIDE_MS'), true);
+    assert.equal(storySrc.includes('outcome.showSpeedLockPill') && storySrc.includes('SPEED_LOCK_PILL_AUTO_HIDE_MS'), true);
+    assert.equal(playerOverlaySrc.includes(".id('player_speed_locked_pill')"), true);
+    assert.equal(storyOverlaySrc.includes(".id('story_speed_locked_pill')"), true);
+    assert.equal(gestureSettingsSrc.includes(".id('settings_gesture_speed_lock_hint_row')"), true);
+    assert.equal(gestureSettingsSrc.includes(".id('settings_gesture_speed_lock_hint_sheet')"), true);
+  });
+});
+
+// ============================================================================
+// Suite 47: Player Comment Immersive Glass Hide/Show Stability (#416)
+// ============================================================================
+describe('Suite 47: Player Comment Immersive Glass Hide/Show Stability (#416)', () => {
+  it('computes monotonic theme-stable floating glass tint alpha for light and dark themes', () => {
+    const light60 = stableFloatingGlassTintAlpha(false, 60, false);
+    const light80 = stableFloatingGlassTintAlpha(false, 80, false);
+    const light100 = stableFloatingGlassTintAlpha(false, 100, false);
+    assert.ok(light60 > light80 && light80 > light100, 'light stable tint thins smoothly as strength increases');
+    assert.ok(light100 >= 0x26, 'even at 100% strength keeps minimal light backing for dark text');
+    assert.ok(stableFloatingGlassTintAlpha(false, 80, true) > light80, 'soft quality boosts light backing');
+    assert.ok(stableFloatingGlassTintAlpha(false, 40, true) <= 0x6E, 'light backing caps cleanly');
+    assert.equal(stableFloatingGlassTintAlpha(true, 80, false), darkFloatingGlassTintAlpha(80, false));
+  });
+
+  it('transitions comment floating header visibility with hysteresis, bounce cooldown, and immediate top reset', () => {
+    const st = createCommentHeaderScrollState();
+    assert.equal(st.hidden, false);
+
+    assert.equal(stepCommentHeaderScroll(st, COMMENT_HEADER_HIDE_FROM_TOP_VP - 2, 30, 1000), false);
+    assert.equal(st.hidden, false);
+
+    assert.equal(stepCommentHeaderScroll(st, 120, COMMENT_HEADER_HIDE_ACCUM_VP, 1100), true);
+    assert.equal(st.hidden, true);
+    assert.equal(st.downAccum, 0);
+    assert.equal(st.upAccum, 0);
+
+    assert.equal(stepCommentHeaderScroll(st, 120, -(COMMENT_HEADER_SHOW_ACCUM_VP + 8), 1100 + COMMENT_HEADER_TOGGLE_COOLDOWN_MS - 40), false);
+    assert.equal(st.hidden, true);
+
+    assert.equal(stepCommentHeaderScroll(st, 120, -COMMENT_HEADER_SHOW_ACCUM_VP, 1100 + COMMENT_HEADER_TOGGLE_COOLDOWN_MS + 10), true);
+    assert.equal(st.hidden, false);
+
+    assert.equal(stepCommentHeaderScroll(st, 200, COMMENT_HEADER_HIDE_ACCUM_VP, 2000), true);
+    assert.equal(st.hidden, true);
+    assert.equal(stepCommentHeaderScroll(st, COMMENT_HEADER_TOP_RESET_VP, -2, 2050), true);
+    assert.equal(st.hidden, false);
+
+    assert.equal(stepCommentHeaderScroll(st, 200, COMMENT_HEADER_HIDE_ACCUM_VP, 2500), true);
+    assert.equal(stepCommentHeaderScroll(st, 180, -10, 2800), false);
+    assert.equal(st.upAccum, 10);
+    clearCommentHeaderScrollAccum(st);
+    assert.equal(st.upAccum, 0);
+    assert.equal(st.hidden, true);
+
+    assert.equal(resetCommentHeaderScrollState(st), true);
+    assert.equal(st.hidden, false);
+    assert.equal(resetCommentHeaderScrollState(st), false);
+  });
+
+  it('guards against Navigation.hideTitleBar cross-video-stage slide and colorInvert flicker in PlayerPage & PlayerPanelHeader', () => {
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const headerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPanelHeader.ets'), 'utf8');
+    const matSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/Mat.ets'), 'utf8');
+
+    assert.equal(playerSrc.includes('hideTitleBar(this.isPlayerPanelHeaderHidden()'), false,
+      'PlayerPage must not use Navigation.hideTitleBar(_, true) which slides glass capsules into the black video stage');
+    assert.equal(playerSrc.includes('panelNavStack'), false,
+      'unused nested panelNavStack Navigation host should be removed');
+    assert.equal(playerSrc.includes('stepCommentHeaderScroll('), true,
+      'PlayerPage must route comment scroll hide/show through the pure state machine');
+    assert.equal(headerSrc.includes('stableGlass: true'), true,
+      'PlayerPanelFloatingHeader SlidingSegments must lock stable glass polarity to prevent black/white invert flicker');
+    assert.equal(headerSrc.includes('Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength, true)'), true,
+      'PanelGlassChip must use stablePolarity=true native ImmersiveMaterial');
+    assert.equal(matSrc.includes('stableCapsuleCache'), true,
+      'Mat must cache stable-polarity native capsules independently of auto-invert capsules');
   });
 });

@@ -17,6 +17,7 @@ import {
   DOCK_PRIMARY_IDS,
   DOCK_SEARCH_POS_DEFAULT,
   DOCK_STORY_POS_DEFAULT,
+  DOCK_WIDTH_DEFAULT,
   allocateSpacerToken,
   buildDefaultDockBottomSlots,
   countDockBottomOrbs,
@@ -31,6 +32,7 @@ import {
   isDockOrbToken,
   isDockPrimaryId,
   isDockSpacerToken,
+  isDockStyleTweaksDefault,
   makeDockOrbToken,
   needsFallbackTopSettings
 } from '../../common/DockConfig';
@@ -43,6 +45,7 @@ import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import {
   PickOption,
   SettingsBannerCard,
+  SettingsChipSelectorRow,
   SettingsDivider,
   SettingsGroupTitle,
   SettingsHeader,
@@ -528,7 +531,7 @@ export struct SettingsDockCustomPage {
       c.dockStoryPos = c.storyEntryOn ? 'dock_orb' : DOCK_STORY_POS_DEFAULT;
       c.dockBarAlign = DOCK_ALIGN_DEFAULT;
       c.dockLayout = 'center';
-      c.dockWidth = 'auto';
+      c.dockWidth = DOCK_WIDTH_DEFAULT;
       c.dockLabelMode = DOCK_LABEL_MODE_DEFAULT;
       c.listenEntryOn = true;
       c.dockCapsuleItems = DEFAULT_DOCK_CAPSULE_ITEMS.slice();
@@ -540,6 +543,28 @@ export struct SettingsDockCustomPage {
       c.dockCustomSmartGrip = false;
     });
     Toast.ok('已恢复默认导航栏布局');
+  }
+
+  private isStyleTweaksDefault(): boolean {
+    return isDockStyleTweaksDefault(
+      this.cfg.dockLabelMode,
+      this.cfg.dockWidth,
+      this.cfg.dockBarAlign,
+      this.cfg.dockAutoHide,
+      this.cfg.dockCustomSmartGrip
+    );
+  }
+
+  private resetStyleTweaksToDefault(): void {
+    this.save((c: AppSettings) => {
+      c.dockLabelMode = DOCK_LABEL_MODE_DEFAULT;
+      c.dockWidth = DOCK_WIDTH_DEFAULT;
+      c.dockBarAlign = DOCK_ALIGN_DEFAULT;
+      c.dockAutoHide = false;
+      c.dockCustomSmartGrip = false;
+    });
+    AppStorage.setOrCreate('dockHidden', false);
+    Toast.ok('已恢复视觉样式与交互微调默认项');
   }
 
   private applyPreset(presetId: string): void {
@@ -2046,6 +2071,7 @@ export struct SettingsDockCustomPage {
         Blank()
         if (this.cfg.dockCustomOn) {
           Text('恢复默认')
+            .id('dock_custom_reset_btn')
             .fontSize(11)
             .fontWeight(FontWeight.Medium)
             .fontColor(Tokens.accent)
@@ -2360,57 +2386,6 @@ export struct SettingsDockCustomPage {
   }
 
   @Builder
-  chipSelectorRow(
-    selectedVal: string,
-    keyPrefix: string,
-    title: string,
-    subtitle: string,
-    options: PickOption[],
-    onPick: (id: string) => void
-  ) {
-    Column({ space: 7 }) {
-      Column({ space: 2 }) {
-        Text(title)
-          .fontSize(Tokens.fsBody)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.fg)
-        if (subtitle !== '') {
-          Text(subtitle)
-            .fontSize(11.5)
-            .fontColor(Tokens.dim2)
-            .lineHeight(16)
-        }
-      }
-      .width('100%')
-      .alignItems(HorizontalAlign.Start)
-
-      Flex({ wrap: FlexWrap.Wrap }) {
-        ForEach(options, (opt: PickOption) => {
-          Text(opt.label)
-            .fontSize(Tokens.fsCaption)
-            .fontWeight(selectedVal === opt.id ? FontWeight.Bold : FontWeight.Medium)
-            .fontColor(selectedVal === opt.id ? Tokens.accentInk : Tokens.fg)
-            .padding({ left: 12, right: 12, top: 6.5, bottom: 6.5 })
-            .margin({ right: 8, bottom: 6 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor(selectedVal === opt.id ? Tokens.accent : Tokens.surface2)
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
-            .onClick(() => {
-              if (selectedVal === opt.id) {
-                return;
-              }
-              Haptics.tick();
-              onPick(opt.id);
-            })
-        }, (opt: PickOption) => keyPrefix + '_' + opt.id)
-      }
-      .width('100%')
-    }
-    .width('100%')
-    .padding({ left: 14, right: 14, top: 10, bottom: 6 })
-  }
-
-  @Builder
   presetCardView(item: DockPresetItem) {
     Column({ space: 6 }) {
       Row({ space: 8 }) {
@@ -2589,6 +2564,7 @@ export struct SettingsDockCustomPage {
                   }
                 })
               }
+              .id('dock_custom_master_card')
               .width('100%')
               .borderRadius(Tokens.rLg)
               .backgroundColor(Mat.cardBg(this.hdsOn))
@@ -2611,48 +2587,75 @@ export struct SettingsDockCustomPage {
                 this.componentTrayCard()
 
                 // 4. 自由视觉样式微调
-                SettingsGroupTitle({ label: '视觉样式与交互微调' })
+                Row({ space: 8 }) {
+                  Text('视觉样式与交互微调')
+                    .fontSize(Tokens.fsCaption)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.dim2)
+                    .layoutWeight(1)
+                  if (!this.isStyleTweaksDefault()) {
+                    Text('恢复默认')
+                      .id('dock_style_reset_btn')
+                      .fontSize(11)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.accent)
+                      .padding({ left: 9, right: 9, top: 3.5, bottom: 3.5 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(Tokens.accentSoft)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                      .onClick(() => {
+                        Haptics.tick();
+                        this.resetStyleTweaksToDefault();
+                      })
+                  }
+                }
+                .width('100%')
+                .padding({ left: 6, right: 2, top: 6, bottom: 2 })
+                .alignItems(VerticalAlign.Center)
+
                 Column() {
-                  this.chipSelectorRow(
-                    this.cfg.dockLabelMode,
-                    'lblmode',
-                    '主胶囊按键显示模式',
-                    '按钮较多时可切换「仅图标极简态」，保持底栏精致不拥挤',
-                    LABEL_MODE_OPTIONS,
-                    (id: string) => {
+                  SettingsChipSelectorRow({
+                    selectedId: this.cfg.dockLabelMode,
+                    idPrefix: 'dock_chip_lblmode',
+                    title: '主胶囊按键显示模式',
+                    subtitle: this.cfg.dockWidth === 'mini'
+                      ? '当前底栏尺寸为「迷你」，主胶囊自动以仅图标态展示（切回其他尺寸后恢复）'
+                      : '按钮较多时可切换「仅图标极简态」，保持底栏精致不拥挤',
+                    options: LABEL_MODE_OPTIONS,
+                    onPick: (id: string) => {
                       this.save((c: AppSettings) => {
                         c.dockLabelMode = id;
                       });
                     }
-                  )
+                  })
                   SettingsDivider()
-                  this.chipSelectorRow(
-                    this.cfg.dockWidth,
-                    'dockw',
-                    '底栏尺寸档位',
-                    '兼容全局沉浸光感强度与窄屏自适应防溢出',
-                    DOCK_WIDTH_OPTIONS,
-                    (id: string) => {
+                  SettingsChipSelectorRow({
+                    selectedId: this.cfg.dockWidth,
+                    idPrefix: 'dock_chip_dockw',
+                    title: '底栏尺寸档位',
+                    subtitle: '兼容全局沉浸光感强度与窄屏自适应防溢出',
+                    options: DOCK_WIDTH_OPTIONS,
+                    onPick: (id: string) => {
                       this.save((c: AppSettings) => {
                         c.dockWidth = id;
                       });
                     }
-                  )
+                  })
                   SettingsDivider()
-                  this.chipSelectorRow(
-                    this.cfg.dockBarAlign,
-                    'align',
-                    '底栏整体对齐（未插弹性间隔时生效）',
-                    hasDockSpacer(this.cfg.dockBottomSlots)
+                  SettingsChipSelectorRow({
+                    selectedId: this.cfg.dockBarAlign,
+                    idPrefix: 'dock_chip_align',
+                    title: '底栏整体对齐（未插弹性间隔时生效）',
+                    subtitle: hasDockSpacer(this.cfg.dockBottomSlots)
                       ? '当前底栏已含「弹性空白间隔」，正按间隔自动分布左右间距'
                       : '可整体靠右/靠左单手操作，或左右分开排布',
-                    ALIGN_OPTIONS,
-                    (id: string) => {
+                    options: ALIGN_OPTIONS,
+                    onPick: (id: string) => {
                       this.save((c: AppSettings) => {
                         c.dockBarAlign = id;
                       });
                     }
-                  )
+                  })
                   SettingsDivider()
                   SettingsToggleRow({
                     title: '底栏滚动自动隐藏',
@@ -2681,6 +2684,7 @@ export struct SettingsDockCustomPage {
                     }
                   })
                 }
+                .id('dock_style_tweaks_card')
                 .width('100%')
                 .borderRadius(Tokens.rLg)
                 .backgroundColor(Mat.cardBg(this.hdsOn))

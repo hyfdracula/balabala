@@ -430,6 +430,55 @@ export function geoTopControlsBarPadTop(
   return geoTopOverlaySafePad(vp) + 4;
 }
 
+/**
+ * 顶部长按倍速 / 锁定倍速胶囊的垂直安全偏移（vp）：
+ * - 当控制栏可见且顶栏展示视频标题（全屏 / 宽屏分栏）时，自动退让到顶栏行下方，防止与顶栏标题重叠；
+ * - 手机竖屏半屏控制栏居中无标题，保持顶栏居中对齐；
+ * - 控制栏隐藏时，横屏全屏锁定胶囊贴合 `topControlsBarPadTop` 避让系统下拉状态栏，其余走 `topOverlaySafePad + 8`。
+ */
+export function geoSpeedHudTopPad(
+  controlsVisible: boolean,
+  showTopBarTitle: boolean,
+  isFullscreen: boolean,
+  isLandscapeFullscreen: boolean,
+  topControlsBarPadTop: number,
+  topOverlaySafePad: number,
+  isLockedPill: boolean
+): number {
+  if (controlsVisible) {
+    if (showTopBarTitle) {
+      return topControlsBarPadTop + (isFullscreen ? 48 : 42);
+    }
+    return topControlsBarPadTop + 4;
+  }
+  if (isLockedPill && isLandscapeFullscreen) {
+    return topControlsBarPadTop;
+  }
+  return topOverlaySafePad + 8;
+}
+
+/**
+ * 双指缩放一键复位胶囊垂直坐标（vp）：
+ * 同时避让顶栏与位于顶栏下方的倍速锁定胶囊，杜绝全屏/竖屏叠加冲突。
+ */
+export function geoZoomResetPillTopY(
+  controlsVisible: boolean,
+  speedLockedPillShowing: boolean,
+  showTopBarTitle: boolean,
+  isFullscreen: boolean,
+  topControlsBarPadTop: number,
+  topOverlaySafePad: number
+): number {
+  const baseTop: number = controlsVisible ? topControlsBarPadTop : topOverlaySafePad;
+  if (controlsVisible && speedLockedPillShowing && showTopBarTitle) {
+    return baseTop + (isFullscreen ? 92 : 84);
+  }
+  if (controlsVisible || speedLockedPillShowing) {
+    return baseTop + (isFullscreen ? 52 : 46);
+  }
+  return baseTop + 8;
+}
+
 export function geoSafeWindowHeight(vp: PlayerViewport, fallback: number): number {
   return safeWinH(vp, fallback);
 }

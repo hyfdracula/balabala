@@ -27,6 +27,10 @@ export struct SlidingSegment {
   @Prop disabled: boolean = false;
   @Prop compact: boolean = false;
   @Prop floatingGlass: boolean = false;
+  @Prop stableGlass: boolean = false;
+  @Prop glassOpacity: number = 1;
+  @Prop glassScale: number = 1;
+  @Prop interactionDisabled: boolean = false;
   @Prop scrollable: boolean = false;
   @Prop inMaterialScope: boolean = true;
   @Prop capsuleWidth: number = 0;
@@ -368,7 +372,7 @@ export struct SlidingSegment {
                   .fontColor(this.visualSelectedId() === opt.id
                     ? Tokens.accentInk
                     : (this.floatingGlass
-                      ? Mat.floatingFg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength)
+                      ? Mat.floatingFg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength, this.stableGlass)
                       : (this.themeDark ? '#A0A9B8' : '#61666D')))
                   .animation(this.isThumbInstant() ? null : Motion.fadeOpts(140))
 
@@ -411,7 +415,7 @@ export struct SlidingSegment {
                 .fontColor(this.visualSelectedId() === opt.id
                   ? Tokens.accentInk
                   : (this.floatingGlass
-                    ? Mat.floatingFg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength)
+                    ? Mat.floatingFg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength, this.stableGlass)
                     : (this.themeDark ? '#A0A9B8' : '#61666D')))
                 .animation(this.isThumbInstant() ? null : Motion.fadeOpts(140))
                 .padding({
@@ -580,8 +584,11 @@ export struct SlidingSegment {
       .backgroundEffect(this.floatingGlass ? Mat.floatingEffect(this.hdsOn, this.inMaterialScope, false, this.themeDark, this.materialQuality, this.glassStrength) : undefined)
       .border(this.trackBorder())
       .shadow(this.floatingGlass ? Mat.floatingShadow(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality) : undefined)
-      .systemMaterial(this.floatingGlass ? Mat.capsule(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength) : Mat.empty())
-      .opacity(this.disabled ? 0.6 : 1)
+      .systemMaterial(this.floatingGlass ? Mat.capsule(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength, this.stableGlass) : Mat.empty())
+      .opacity(this.glassOpacity * (this.disabled ? 0.6 : 1))
+      .scale({ x: this.glassScale, y: this.glassScale, centerX: '50%', centerY: '50%' })
+      .hitTestBehavior(this.interactionDisabled ? HitTestMode.None : HitTestMode.Default)
+      .enabled(!this.disabled && !this.interactionDisabled)
     } else {
       Stack({ alignContent: Alignment.Start }) {
         this.segmentContent()
@@ -593,8 +600,11 @@ export struct SlidingSegment {
       .backgroundEffect(this.floatingGlass ? Mat.floatingEffect(this.hdsOn, this.inMaterialScope, false, this.themeDark, this.materialQuality, this.glassStrength) : undefined)
       .border(this.trackBorder())
       .shadow(this.floatingGlass ? Mat.floatingShadow(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality) : undefined)
-      .systemMaterial(this.floatingGlass ? Mat.capsule(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength) : Mat.empty())
-      .opacity(this.disabled ? 0.6 : 1)
+      .systemMaterial(this.floatingGlass ? Mat.capsule(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength, this.stableGlass) : Mat.empty())
+      .opacity(this.glassOpacity * (this.disabled ? 0.6 : 1))
+      .scale({ x: this.glassScale, y: this.glassScale, centerX: '50%', centerY: '50%' })
+      .hitTestBehavior(this.interactionDisabled ? HitTestMode.None : HitTestMode.Default)
+      .enabled(!this.disabled && !this.interactionDisabled)
     }
   }
 }

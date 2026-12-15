@@ -68,6 +68,28 @@ export function matchAnyPattern(text: string, patterns: string[]): boolean {
 }
 
 /**
+ * 判断动态条目是否属于「直播通知 / 直播卡片」：
+ * - 命中 B 站自动推送的开播通知（DYNAMIC_TYPE_LIVE_RCMD）、直播间动态（DYNAMIC_TYPE_LIVE）或直接携带 liveRoomId 的动态卡片；
+ * - 不误伤手动转发直播间的评论型转发动态（DYNAMIC_TYPE_FORWARD 外层无 liveRoomId）以及预约/抽奖动态（ADDITIONAL_TYPE_RESERVE）。
+ */
+export function isLiveNotificationDynamic(item: DynamicFeedItem): boolean {
+  return item.type === 'DYNAMIC_TYPE_LIVE_RCMD' ||
+    item.type === 'DYNAMIC_TYPE_LIVE' ||
+    (item.liveRoomId ?? 0) > 0;
+}
+
+/** 计算动态流过滤规则签名（供动态页感知筛选设置变更后清缓存并重载） */
+export function computeDynamicFilterSignature(cfg: AppSettings): string {
+  return (cfg.blockGoodsDyn ? '1' : '0') + '|' +
+    (cfg.blockChargeDyn ? '1' : '0') + '|' +
+    (cfg.blockDynVideo ? '1' : '0') + '|' +
+    (cfg.blockDynLive ? '1' : '0') + '|' +
+    cfg.dynBlockedKeywords.join('\u0001') + '|' +
+    String(cfg.homeFilter.blockedUps.length) + '|' +
+    String(cfg.homeFilter.whitelistUps.length);
+}
+
+/**
  * 全局统一内容屏蔽与筛选引擎（全面对齐 PiliNara）：
  * - 统一作用于首页推荐 / 热门 / 排行榜 / 相关推荐 / 搜索结果 / 动态流 / 评论区（含楼中楼）；
  * - 支持质量档位预设（淘沙/严选/轻度）、播放数/赞率/时长/时间窗、正则表达式屏蔽、充电专属屏蔽；
@@ -483,6 +505,9 @@ export class HomeFilterEngine {
         continue;
       }
       if (appCfg.blockChargeDyn && d.isChargeOnly === true) {
+        continue;
+      }
+      if (appCfg.blockDynLive && isLiveNotificationDynamic(d)) {
         continue;
       }
       if (!whitelisted && appCfg.blockDynVideo && d.type === 'DYNAMIC_TYPE_AV') {

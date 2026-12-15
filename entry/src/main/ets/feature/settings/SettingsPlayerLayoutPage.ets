@@ -49,6 +49,8 @@ import {
 } from '../player/PlayerControlLayout';
 import { makeSettingsAnchorParam } from './SettingsRegistry';
 import {
+  PickOption,
+  SettingsChipSelectorRow,
   SettingsDivider,
   SettingsGroupTitle,
   SettingsHeader,
@@ -56,64 +58,6 @@ import {
   SettingsToggleRow,
   settingsCardBorder
 } from './SettingsWidgets';
-
-interface ChipOption {
-  id: string;
-  label: string;
-}
-
-@Component
-struct PlayerLayoutChipRow {
-  @Prop title: string = '';
-  @Prop subtitle: string = '';
-  @Prop options: ChipOption[] = [];
-  @Prop selected: string = '';
-  @Prop idPrefix: string = '';
-  onPick: (id: string) => void = () => {};
-
-  @StorageLink('themeDark') themeDark: boolean = false;
-  @StorageLink('accentRev') accentRev: number = 0;
-
-  build() {
-    Column({ space: 8 }) {
-      Column({ space: 2 }) {
-        Text(this.title)
-          .fontSize(Tokens.fsBody)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.fg)
-        if (this.subtitle !== '') {
-          Text(this.subtitle)
-            .fontSize(11.5)
-            .fontColor(Tokens.dim2)
-        }
-      }
-      .width('100%')
-      .alignItems(HorizontalAlign.Start)
-
-      Flex({ wrap: FlexWrap.Wrap }) {
-        ForEach(this.options, (opt: ChipOption) => {
-          Text(opt.label)
-            .id(this.idPrefix + '_' + opt.id)
-            .fontSize(12)
-            .fontWeight(this.selected === opt.id ? FontWeight.Bold : FontWeight.Medium)
-            .fontColor(this.selected === opt.id ? Tokens.accentInk : Tokens.fg)
-            .padding({ left: 11, right: 11, top: 6, bottom: 6 })
-            .margin({ right: 8, bottom: 6 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor(this.selected === opt.id ? Tokens.accent : Tokens.surface2)
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-            .onClick(() => {
-              Haptics.tick();
-              this.onPick(opt.id);
-            })
-        }, (opt: ChipOption) => this.idPrefix + '_' + opt.id + '_' + (this.selected === opt.id ? '1' : '0'))
-      }
-      .width('100%')
-    }
-    .width('100%')
-    .padding({ left: 14, right: 14, top: 12, bottom: 8 })
-  }
-}
 
 const SECTION_TABS: SegmentOption[] = [
   { id: 'bars', label: '顶底栏' },
@@ -124,42 +68,42 @@ const SECTION_TABS: SegmentOption[] = [
 
 const PRESET_IDS: PlayerLayoutPresetId[] = ['default', 'compact_top', 'one_hand', 'classic_top'];
 
-const SLOT_4_OPTS: ChipOption[] = [
+const SLOT_4_OPTS: PickOption[] = [
   { id: 'auto', label: '自动' },
   { id: 'top', label: '顶栏' },
   { id: 'bottom', label: '底栏' },
   { id: 'hidden', label: '收纳' }
 ];
 
-const DM_COUNT_OPTS: ChipOption[] = [
+const DM_COUNT_OPTS: PickOption[] = [
   { id: 'auto', label: '自动' },
   { id: 'top', label: '顶栏' },
   { id: 'hidden', label: '隐藏' }
 ];
 
-const BOTTOM_ORDER_OPTS: ChipOption[] = [
+const BOTTOM_ORDER_OPTS: PickOption[] = [
   { id: 'progress_top', label: '进度条在上' },
   { id: 'actions_top', label: '操作栏在上' }
 ];
 
-const CTRL_STYLE_OPTS: ChipOption[] = [
+const CTRL_STYLE_OPTS: PickOption[] = [
   { id: 'clean', label: '简洁顶栏' },
   { id: 'classic', label: '经典顶栏' }
 ];
 
-const LOCK_SIDE_OPTS: ChipOption[] = [
+const LOCK_SIDE_OPTS: PickOption[] = [
   { id: 'auto', label: '跟随旧项' },
   { id: 'left', label: '仅左侧' },
   { id: 'right', label: '仅右侧' },
   { id: 'both', label: '两侧显示' }
 ];
 
-const SPONSOR_SIDE_OPTS: ChipOption[] = [
+const SPONSOR_SIDE_OPTS: PickOption[] = [
   { id: 'left', label: '画面左侧' },
   { id: 'right', label: '画面右侧' }
 ];
 
-const FS_STATUS_POS_OPTS: ChipOption[] = [
+const FS_STATUS_POS_OPTS: PickOption[] = [
   { id: 'auto', label: '自动' },
   { id: 'top_inline', label: '顶栏行内' },
   { id: 'top_second_right', label: '顶栏二行右' },
@@ -168,14 +112,14 @@ const FS_STATUS_POS_OPTS: ChipOption[] = [
   { id: 'bottom_left', label: '底栏左上方' }
 ];
 
-const FLOAT_CORNER_OPTS: ChipOption[] = [
+const FLOAT_CORNER_OPTS: PickOption[] = [
   { id: 'top_right', label: '右上角' },
   { id: 'top_left', label: '左上角' },
   { id: 'bottom_right', label: '右下角' },
   { id: 'bottom_left', label: '左下角' }
 ];
 
-const ONLINE_POS_OPTS: ChipOption[] = [
+const ONLINE_POS_OPTS: PickOption[] = [
   { id: 'auto', label: '自动' },
   { id: 'top_inline', label: '顶栏行内' },
   { id: 'top_second_left', label: '顶栏二行左' },
@@ -1121,11 +1065,11 @@ export struct SettingsPlayerLayoutPage {
 
               SettingsDivider()
 
-              PlayerLayoutChipRow({
+              SettingsChipSelectorRow({
                 title: '双行底栏上下排布顺序',
                 subtitle: '控制进度条与操作按钮行谁在上方（单手党可将进度条放最底边）',
                 options: BOTTOM_ORDER_OPTS,
-                selected: this.layout().fsBottomRowOrder,
+                selectedId: this.layout().fsBottomRowOrder,
                 idPrefix: 'pl_bot_order',
                 onPick: (id: string) => {
                   this.selectedZone = 'bottom';
@@ -1137,11 +1081,11 @@ export struct SettingsPlayerLayoutPage {
 
               SettingsDivider()
 
-              PlayerLayoutChipRow({
+              SettingsChipSelectorRow({
                 title: '基础控制栏风格',
                 subtitle: '所有未单独定制的按钮均按此基础风格自动分布',
                 options: CTRL_STYLE_OPTS,
-                selected: this.cfg.playerControlBarStyle === 'classic' ? 'classic' : 'clean',
+                selectedId: this.cfg.playerControlBarStyle === 'classic' ? 'classic' : 'clean',
                 idPrefix: 'pl_ctrl_style',
                 onPick: (id: string) => {
                   this.save((c: AppSettings) => {
@@ -1158,77 +1102,77 @@ export struct SettingsPlayerLayoutPage {
           } else if (this.activeTab === 'slots') {
             SettingsGroupTitle({ label: '全屏 / 宽屏按钮位置自由分配' })
             Column() {
-              PlayerLayoutChipRow({
+              SettingsChipSelectorRow({
                 title: '弹幕开关与样式设置',
                 subtitle: '选「底栏」将与发弹幕合并为一颗胶囊，选「顶栏」还原顶栏二合一按钮',
                 options: SLOT_4_OPTS,
-                selected: this.layout().danmakuCtrlPos,
+                selectedId: this.layout().danmakuCtrlPos,
                 idPrefix: 'pl_slot_dm',
                 onPick: (id: string) => {
                   this.mutateLayout((l: PlayerControlLayoutConfig) => { l.danmakuCtrlPos = id as ControlSlotPlacement; });
                 }
               })
               SettingsDivider()
-              PlayerLayoutChipRow({
+              SettingsChipSelectorRow({
                 title: '画质清晰度按钮',
                 subtitle: '选「收纳」仅在「更多」工具箱中切换画质',
                 options: SLOT_4_OPTS,
-                selected: this.layout().qualityBtnPos,
+                selectedId: this.layout().qualityBtnPos,
                 idPrefix: 'pl_slot_qn',
                 onPick: (id: string) => {
                   this.mutateLayout((l: PlayerControlLayoutConfig) => { l.qualityBtnPos = id as ControlSlotPlacement; });
                 }
               })
               SettingsDivider()
-              PlayerLayoutChipRow({
+              SettingsChipSelectorRow({
                 title: '播放倍速按钮',
                 subtitle: '自由摆放在顶栏、底栏或收纳进「更多」',
                 options: SLOT_4_OPTS,
-                selected: this.layout().speedBtnPos,
+                selectedId: this.layout().speedBtnPos,
                 idPrefix: 'pl_slot_sp',
                 onPick: (id: string) => {
                   this.mutateLayout((l: PlayerControlLayoutConfig) => { l.speedBtnPos = id as ControlSlotPlacement; });
                 }
               })
               SettingsDivider()
-              PlayerLayoutChipRow({
+              SettingsChipSelectorRow({
                 title: 'AI 字幕按钮',
                 subtitle: '在字幕按钮允许显示时，决定其停留在顶栏、底栏或收纳',
                 options: SLOT_4_OPTS,
-                selected: this.layout().subtitleBtnPos,
+                selectedId: this.layout().subtitleBtnPos,
                 idPrefix: 'pl_slot_sub',
                 onPick: (id: string) => {
                   this.mutateLayout((l: PlayerControlLayoutConfig) => { l.subtitleBtnPos = id as ControlSlotPlacement; });
                 }
               })
               SettingsDivider()
-              PlayerLayoutChipRow({
+              SettingsChipSelectorRow({
                 title: '画面比例切换按钮',
                 subtitle: '可在全屏顶栏或底栏一键循环切画面比例',
                 options: SLOT_4_OPTS,
-                selected: this.layout().aspectBtnPos,
+                selectedId: this.layout().aspectBtnPos,
                 idPrefix: 'pl_slot_aspect',
                 onPick: (id: string) => {
                   this.mutateLayout((l: PlayerControlLayoutConfig) => { l.aspectBtnPos = id as ControlSlotPlacement; });
                 }
               })
               SettingsDivider()
-              PlayerLayoutChipRow({
+              SettingsChipSelectorRow({
                 title: '投屏电视按钮',
                 subtitle: '选「收纳」时仅在投屏连接中自动亮起提示，平时不占空间',
                 options: SLOT_4_OPTS,
-                selected: this.layout().castBtnPos,
+                selectedId: this.layout().castBtnPos,
                 idPrefix: 'pl_slot_cast',
                 onPick: (id: string) => {
                   this.mutateLayout((l: PlayerControlLayoutConfig) => { l.castBtnPos = id as ControlSlotPlacement; });
                 }
               })
               SettingsDivider()
-              PlayerLayoutChipRow({
+              SettingsChipSelectorRow({
                 title: '弹幕数快捷入口',
                 subtitle: '在横屏宽屏顶栏展示弹幕总数并一键打开弹幕列表',
                 options: DM_COUNT_OPTS,
-                selected: this.layout().danmakuCountPos,
+                selectedId: this.layout().danmakuCountPos,
                 idPrefix: 'pl_slot_dmcnt',
                 onPick: (id: string) => {
                   this.mutateLayout((l: PlayerControlLayoutConfig) => { l.danmakuCountPos = id as DanmakuCountPlacement; });
@@ -1252,11 +1196,11 @@ export struct SettingsPlayerLayoutPage {
                 }
               })
               SettingsDivider()
-              PlayerLayoutChipRow({
+              SettingsChipSelectorRow({
                 title: '锁屏按钮所在侧边',
                 subtitle: '支持仅放左侧、仅放右侧或左右双侧对称',
                 options: LOCK_SIDE_OPTS,
-                selected: this.layout().lockBtnSide,
+                selectedId: this.layout().lockBtnSide,
                 idPrefix: 'pl_lock_side',
                 onPick: (id: string) => {
                   this.selectedZone = 'lock';
@@ -1343,11 +1287,11 @@ export struct SettingsPlayerLayoutPage {
 
             SettingsGroupTitle({ label: '空降跳过胶囊位置' })
             Column() {
-              PlayerLayoutChipRow({
+              SettingsChipSelectorRow({
                 title: '跳过胶囊停靠侧边',
                 subtitle: '全屏遇到广告/恰饭等手动跳过片段时，胶囊展示在左侧或右侧',
                 options: SPONSOR_SIDE_OPTS,
-                selected: this.layout().sponsorPillSide,
+                selectedId: this.layout().sponsorPillSide,
                 idPrefix: 'pl_sponsor_side',
                 onPick: (id: string) => {
                   this.selectedZone = 'sponsor';
@@ -1394,11 +1338,11 @@ export struct SettingsPlayerLayoutPage {
           } else {
             SettingsGroupTitle({ label: '全屏时间 / 电量 / 网络胶囊位置' })
             Column() {
-              PlayerLayoutChipRow({
+              SettingsChipSelectorRow({
                 title: '唤出控制栏时状态胶囊位置',
                 subtitle: '可强行单行并入顶栏、固定第二行或移至底栏上方，彻底避免顶栏额外换行',
                 options: FS_STATUS_POS_OPTS,
-                selected: this.layout().fsStatusPos,
+                selectedId: this.layout().fsStatusPos,
                 idPrefix: 'pl_status_pos',
                 onPick: (id: string) => {
                   this.selectedZone = 'status';
@@ -1408,11 +1352,11 @@ export struct SettingsPlayerLayoutPage {
                 }
               })
               SettingsDivider()
-              PlayerLayoutChipRow({
+              SettingsChipSelectorRow({
                 title: '全屏常驻轻透状态浮标角落',
                 subtitle: '开启「全屏常驻显示」且隐藏控制栏或锁屏时的停靠角落',
                 options: FLOAT_CORNER_OPTS,
-                selected: this.layout().fsClockFloatPos,
+                selectedId: this.layout().fsClockFloatPos,
                 idPrefix: 'pl_float_corner',
                 onPick: (id: string) => {
                   this.mutateLayout((l: PlayerControlLayoutConfig) => {
@@ -1486,11 +1430,11 @@ export struct SettingsPlayerLayoutPage {
                 }
               })
               SettingsDivider()
-              PlayerLayoutChipRow({
+              SettingsChipSelectorRow({
                 title: '全屏 / 宽屏在看人数胶囊位置',
                 subtitle: '简洁顶栏默认放第二行左对齐；改为「顶栏行内」可进一步压薄顶栏高度',
                 options: ONLINE_POS_OPTS,
-                selected: this.layout().onlinePillPos,
+                selectedId: this.layout().onlinePillPos,
                 idPrefix: 'pl_online_pos',
                 onPick: (id: string) => {
                   this.mutateLayout((l: PlayerControlLayoutConfig) => {

@@ -12,7 +12,7 @@ import {
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { ParsedBiliLink } from '../../common/BiliLinkParser';
 import { ChargeContentLabel } from '../../common/ChargeContentLabel';
-import { FloatingBarSpec, TopGradientBlurBackdrop } from '../../common/Chrome';
+import { TopGradientBlurBackdrop } from '../../common/Chrome';
 import { DiagLog } from '../../common/DiagLog';
 import { AppCtx } from '../../common/AppCtx';
 import { pickAndUploadCommentPics } from '../../common/CommentPicHelper';
@@ -258,6 +258,7 @@ import {
   BrightnessStepResult,
   LongPressEndOutcome,
   LongPressVerticalResult,
+  normalizeSpeedLockHintMode,
   PlayerGestureHudModel,
   playerClassifyPanIntent,
   playerComputeBrightnessStep,
@@ -265,7 +266,9 @@ import {
   playerComputeLongPressVerticalArm,
   playerFindNearestLongSlideSpeedIdx,
   playerIsInEdgeDeadzone,
-  playerResolveLongPressEndOutcome
+  playerResolveLongPressEndOutcome,
+  SPEED_LOCK_PILL_AUTO_HIDE_MS,
+  SpeedLockHintMode
 } from './PlayerGestureEngine';
 import { PlayerCenterGestureHudOverlay, PlayerSpeedHudOverlay } from './PlayerGestureOverlay';
 import {
@@ -292,10 +295,12 @@ import {
   geoShouldUseCompactDualRightTabs,
   geoShouldUseCompactPanelTabs,
   geoShowDualRightDanmakuLabel,
+  geoSpeedHudTopPad,
   geoSplitStageWidth,
   geoSplitSubReplySheetWidth,
   geoTopControlsBarPadTop,
   geoTopOverlaySafePad,
+  geoZoomResetPillTopY,
   normalizeWideSplitRatio,
   PlayerPanelMetrics,
   playerPanelMetricsEqual,
@@ -331,7 +336,16 @@ import {
   PlayerFsClockTopBarPill,
   PlayerFsStatusModel
 } from './PlayerFsStatus';
-import { panelHeaderSecondRow, PlayerDualBottomHeader, PlayerPanelFloatingHeader } from './PlayerPanelHeader';
+import {
+  clearCommentHeaderScrollAccum,
+  CommentHeaderScrollState,
+  createCommentHeaderScrollState,
+  panelHeaderSecondRow,
+  PlayerDualBottomHeader,
+  PlayerPanelFloatingHeader,
+  resetCommentHeaderScrollState,
+  stepCommentHeaderScroll
+} from './PlayerPanelHeader';
 import {
   PlayerPipSessionSnapshot,
   PlayerPipSessionStore,
@@ -554,7 +568,6 @@ export struct PlayerPage {
   private navDestCtx: NavDestinationContext | null = null;
   private boundRouteSig: string = '';
   private boundRouteToken: number = 0;
-  private panelNavStack: NavPathStack = new NavPathStack();
   private heroSource: HeroSourceSnapshot | null = null;
   private heroHandlerObj: HeroPlayerHandler | null = null;
   private heroPushDoneFn: (() => void) | null = null;
@@ -918,8 +931,7 @@ export struct PlayerPage {
   private videoCollapseChangedAt: number = 0;
   private commentCollapseDragAccum: number = 0;
   private commentExpandPullAccum: number = 0;
-  private commentHeaderScrollDownAccum: number = 0;
-  private commentHeaderScrollUpAccum: number = 0;
+  private commentHeaderScroll: CommentHeaderScrollState = createCommentHeaderScrollState();
   private commentScrolledDownAfterCollapse: boolean = false;
   private commentTouchStartX: number = 0;
   private commentTouchStartY: number = 0;
@@ -1332,8 +1344,7 @@ export struct PlayerPage {
   }
 
   private resetCommentPanelHeaderState(): void {
-    this.commentHeaderScrollDownAccum = 0;
-    this.commentHeaderScrollUpAccum = 0;
+    resetCommentHeaderScrollState(this.commentHeaderScroll);
     if (this.commentPanelHeaderHidden) {
       this.commentPanelHeaderHidden = false;
     }
@@ -4027,8 +4038,10 @@ export struct PlayerPage {
       this.longPressBoosting = false;
       this.gestureHud.clearLongPressActiveFlags();
       if (keepLocked) {
+        const cfg: AppSettings = PrefsStore.settings();
+        const hintMode: SpeedLockHintMode = normalizeSpeedLockHintMode(cfg.speedLockHintMode, cfg.speedLockPillAutoHide);
         this.gestureHud.speedLockedBySlide = true;
-        this.gestureHud.speedLockPillVisible = !PrefsStore.settings().speedLockPillAutoHide;
+        this.gestureHud.speedLockPillVisible = hintMode === 'pill_keep';
         if (this.avCtrl !== null) {
           this.avCtrl.setLongPressBoostActive(false);
         }
@@ -4488,20 +4501,8 @@ export struct PlayerPage {
     const fromTop: number = this.commentListScrolledFromTop();
     // 信息区沉浸光感单栏评论模式：下滑浏览评论时自动收起顶部悬浮胶囊行避免遮挡视野，上滑或回顶立即恢复（双栏保持固定）
     if (this.isPlayerPanelImmersiveActive() && !this.isBottomDualColumnPanel() && this.activeTab === 'comments') {
-      if (fromTop <= 16) {
-        this.resetCommentPanelHeaderState();
-      } else if (scrollOffset > 0.5) {
-        this.commentHeaderScrollUpAccum = 0;
-        this.commentHeaderScrollDownAccum += scrollOffset;
-        if (!this.commentPanelHeaderHidden && fromTop > 40 && this.commentHeaderScrollDownAccum >= 24) {
-          this.commentPanelHeaderHidden = true;
-        }
-      } else if (scrollOffset < -0.5) {
-        this.commentHeaderScrollDownAccum = 0;
-        this.commentHeaderScrollUpAccum += -scrollOffset;
-        if (this.commentPanelHeaderHidden && this.commentHeaderScrollUpAccum >= 16) {
-          this.commentPanelHeaderHidden = false;
-        }
+      if (stepCommentHeaderScroll(this.commentHeaderScroll, fromTop, scrollOffset, Date.now())) {
+        this.commentPanelHeaderHidden = this.commentHeaderScroll.hidden;
       }
     }
     if (this.videoCollapsed && scrollSource === ScrollSource.DRAG && fromTop > 80) {
@@ -6401,7 +6402,8 @@ export struct PlayerPage {
 
   private isSpeedLockedPillShowing(): boolean {
     const autoHide: boolean = this.playbackRev >= 0 ? PrefsStore.settings().speedLockPillAutoHide : false;
-    return this.gestureHud.isSpeedLockedPillShowing(autoHide);
+    const hintMode: string = this.playbackRev >= 0 ? PrefsStore.settings().speedLockHintMode : '';
+    return this.gestureHud.isSpeedLockedPillShowing(autoHide, hintMode);
   }
 
   private speedLockUnlockModeNow(): string {
@@ -6417,6 +6419,9 @@ export struct PlayerPage {
 
   private pickedDanmakuTopY(): number {
     if (this.controlsVisible) {
+      if (this.isSpeedLockedPillShowing() && this.showTopBarTitle()) {
+        return this.topControlsBarPadTop() + (this.isLandscapeFullscreen() ? 92 : 84);
+      }
       return this.topControlsBarPadTop() + (this.isLandscapeFullscreen() ? 50 : 46);
     }
     const baseTop: number = this.topOverlaySafePad();
@@ -16843,9 +16848,6 @@ export struct PlayerPage {
    * - 评论区下滑隐藏悬浮顶栏时：收缩为贴近视频底边的柔和羽化过渡带，避免评论文字直接硬撞视频底边。
    */
   private playerPanelTopMaskHeight(): number {
-    if (this.isPlayerPanelHeaderHidden()) {
-      return this.panelMetrics.wideSplit ? (this.panelMetrics.topInset + 36) : 40;
-    }
     return this.playerPanelHeaderHeight() + 2;
   }
 
@@ -16864,9 +16866,9 @@ export struct PlayerPage {
   }
 
   /**
-   * 播放页信息区悬浮沉浸光感顶栏（挂载于局部 Navigation.title BarStyle.STACK 作用域内）：
-   * - 100% 激活 API 26 原生硬件 ImmersiveMaterial 实时折射光感（与一级界面完全一致）；
-   * - 透明留白区域全透传触摸，下方简介 / 评论 / AI 内容区无缝穿透顶栏滚动。
+   * 播放页信息区悬浮沉浸光感顶栏（挂载于信息区顶部横向 Tabs BarPosition.End 作用域内）：
+   * - 100% 激活 API 26 原生硬件 ImmersiveMaterial 实时折射光感，严格锚定于 y >= 0 不跨入黑色视频舞台；
+   * - 透明留白与隐藏态全透传触摸，下方简介 / 评论 / AI 内容区无缝穿透顶栏滚动。
    */
   @Builder
   playerPanelFloatingHeader() {
@@ -16876,6 +16878,7 @@ export struct PlayerPage {
       materialQuality: this.materialQuality,
       glassStrength: this.glassStrength,
       topBarGlassMask: this.topBarGlassMask,
+      hidden: this.isPlayerPanelHeaderHidden(),
       dualColumn: this.panelMetrics.bottomDual,
       wideSplit: this.panelMetrics.wideSplit,
       topInset: this.panelMetrics.topInset,
@@ -16952,7 +16955,7 @@ export struct PlayerPage {
           .fontSize((this.isShortCommentViewport() && !this.isCompactPanelHeight()) ? 18 : 21)
         .fontColor([this.fabOrbKind === 'compose'
           ? (immersive
-            ? Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)
+            ? Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength, true)
             : Tokens.fg)
           : (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)])
     }
@@ -16972,7 +16975,7 @@ export struct PlayerPage {
       ? Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality)
       : Mat.glassFloatShadow(this.hdsOn))
     .systemMaterial(immersive
-      ? Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)
+      ? Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength, true)
       : Mat.empty())
     .animation(null)
     .opacity(this.fabVisualVisible ? 1 : 0)
@@ -17337,8 +17340,7 @@ export struct PlayerPage {
       onListScrollStop: () => {
         this.commentCollapseDragAccum = 0;
         this.commentExpandPullAccum = 0;
-        this.commentHeaderScrollDownAccum = 0;
-        this.commentHeaderScrollUpAccum = 0;
+        clearCommentHeaderScrollAccum(this.commentHeaderScroll);
       }
     })
   }
@@ -18084,13 +18086,18 @@ export struct PlayerPage {
                     })
                     .onActionEnd(() => {
                       if (this.longPressBoosting) {
+                        const cfg: AppSettings = PrefsStore.settings();
+                        const hintMode: SpeedLockHintMode = normalizeSpeedLockHintMode(cfg.speedLockHintMode, cfg.speedLockPillAutoHide);
                         const outcome: LongPressEndOutcome = playerResolveLongPressEndOutcome({
                           swipeUnlockMode: this.isSwipeUnlockActiveInLongPress(),
                           unlockArmed: this.gestureHud.longPressUnlockArmed,
                           lockArmed: this.gestureHud.longPressLockArmed,
-                          slideUpLockEnabled: PrefsStore.settings().longPressSlideUpLock,
+                          slideUpLockEnabled: cfg.longPressSlideUpLock,
                           playbackSpeed: this.playbackSpeed,
-                          speedBeforeBoost: this.speedBeforeBoost
+                          speedBeforeBoost: this.speedBeforeBoost,
+                          hintMode: hintMode,
+                          wasLocked: this.gestureHud.longPressEnteredFromLocked,
+                          speedChangedDuringHold: this.longPressCurrentSpeedIdx !== this.longPressBaseSpeedIdx
                         });
                         this.longPressBoosting = false;
                         this.gestureHud.clearLongPressActiveFlags();
@@ -18099,7 +18106,11 @@ export struct PlayerPage {
                         }
                         if (outcome.keepSpeedLocked) {
                           this.gestureHud.speedLockedBySlide = true;
-                          this.gestureHud.scheduleSpeedLockPillAutoHide(PrefsStore.settings().speedLockPillAutoHide);
+                          if (outcome.showSpeedLockPill) {
+                            this.gestureHud.scheduleSpeedLockPillAutoHide(outcome.pillAutoHide, SPEED_LOCK_PILL_AUTO_HIDE_MS);
+                          } else {
+                            this.gestureHud.hideSpeedLockPillOnly();
+                          }
                           if (outcome.action === 'lock') {
                             Haptics.success();
                           }
@@ -18129,8 +18140,10 @@ export struct PlayerPage {
                         this.longPressBoosting = false;
                         this.gestureHud.clearLongPressActiveFlags();
                         if (keepLocked) {
+                          const cfg: AppSettings = PrefsStore.settings();
+                          const hintMode: SpeedLockHintMode = normalizeSpeedLockHintMode(cfg.speedLockHintMode, cfg.speedLockPillAutoHide);
                           this.gestureHud.speedLockedBySlide = true;
-                          this.gestureHud.speedLockPillVisible = !PrefsStore.settings().speedLockPillAutoHide;
+                          this.gestureHud.speedLockPillVisible = hintMode === 'pill_keep';
                           if (this.avCtrl !== null) {
                             this.avCtrl.setLongPressBoostActive(false);
                           }
@@ -18642,8 +18655,24 @@ export struct PlayerPage {
             playbackSpeed: this.playbackSpeed,
             speedBeforeBoost: this.speedBeforeBoost,
             stageW: this.stageW,
-            topPadLongPress: this.controlsVisible ? (this.topControlsBarPadTop() + 4) : (this.topOverlaySafePad() + 8),
-            topPadLockedPill: this.controlsVisible ? (this.topControlsBarPadTop() + 4) : (this.isLandscapeFullscreen() ? this.topControlsBarPadTop() : (this.topOverlaySafePad() + 8)),
+            topPadLongPress: geoSpeedHudTopPad(
+              this.controlsVisible,
+              this.showTopBarTitle(),
+              this.isFullscreen,
+              this.isLandscapeFullscreen(),
+              this.topControlsBarPadTop(),
+              this.topOverlaySafePad(),
+              false
+            ),
+            topPadLockedPill: geoSpeedHudTopPad(
+              this.controlsVisible,
+              this.showTopBarTitle(),
+              this.isFullscreen,
+              this.isLandscapeFullscreen(),
+              this.topControlsBarPadTop(),
+              this.topOverlaySafePad(),
+              true
+            ),
             useNativeGlass: this.useNativeVideoCtrlGlass(),
             immersiveActive: this.isPlayerControlsImmersiveActive(),
             themeDark: this.themeDark,
@@ -19605,7 +19634,17 @@ export struct PlayerPage {
             }
             .width('100%')
             .justifyContent(FlexAlign.Center)
-            .position({ x: 0, y: (this.controlsVisible ? this.topControlsBarPadTop() : this.topOverlaySafePad()) + ((this.controlsVisible || this.isSpeedLockedPillShowing()) ? (this.isFullscreen ? 52 : 46) : 8) })
+            .position({
+              x: 0,
+              y: geoZoomResetPillTopY(
+                this.controlsVisible,
+                this.isSpeedLockedPillShowing(),
+                this.showTopBarTitle(),
+                this.isFullscreen,
+                this.topControlsBarPadTop(),
+                this.topOverlaySafePad()
+              )
+            })
             .hitTestBehavior(HitTestMode.Transparent)
           }
 
@@ -19720,42 +19759,56 @@ export struct PlayerPage {
         if (!this.isFullscreen || this.infoPanelMounted) {
           if (this.isPlayerPanelImmersiveActive()) {
             Stack({ alignContent: this.isFabAnchoredLeft() ? Alignment.BottomStart : Alignment.BottomEnd }) {
-              Navigation(this.panelNavStack) {
-                Stack({ alignContent: Alignment.Top }) {
-                  if (this.isBottomDualColumnPanel()) {
-                    this.playerDualBottomContent(true)
-                  } else {
-                    this.playerPanelSwiper(true)
-                  }
-                  if (this.topBarGlassMask) {
-                    TopGradientBlurBackdrop({
-                      maskHeightVp: this.playerPanelTopMaskHeight(),
-                      topInset: this.panelMetrics.wideSplit ? this.panelMetrics.topInset : 0,
-                      immersive: false
-                    })
-                      .zIndex(2)
-                  }
+              Stack({ alignContent: Alignment.Top }) {
+                if (this.isBottomDualColumnPanel()) {
+                  this.playerDualBottomContent(true)
+                } else {
+                  this.playerPanelSwiper(true)
                 }
+                if (this.topBarGlassMask) {
+                  TopGradientBlurBackdrop({
+                    maskHeightVp: this.playerPanelTopMaskHeight(),
+                    topInset: this.panelMetrics.wideSplit ? this.panelMetrics.topInset : 0,
+                    immersive: false
+                  })
+                    .zIndex(2)
+                    .animation(null)
+                    .opacity(this.isPlayerPanelHeaderHidden() ? 0 : 1)
+                    .animation({ duration: 180, curve: Motion.std })
+                }
+
+                // 信息区顶部悬浮沉浸光感栏：常驻横向 Tabs(BarPosition.End) 材质作用域并严格锚定于 y >= 0，
+                // 避免 Navigation.hideTitleBar(_, true) 上滑跨入黑色视频舞台及 Gone/Visible 重建导致液态玻璃黑白闪烁
+                Tabs({ barPosition: BarPosition.End }) {
+                  TabContent() {
+                    Column()
+                      .width('100%')
+                      .height('100%')
+                      .backgroundColor(Color.Transparent)
+                      .hitTestBehavior(HitTestMode.None)
+                  }
+                  .tabBar(this.playerPanelFloatingHeader())
+                }
+                .vertical(false)
+                .scrollable(false)
+                .barOverlap(true)
+                .barBackgroundColor(Color.Transparent)
+                .barBackgroundBlurStyle(BlurStyle.NONE)
+                .barWidth('100%')
+                .barHeight('100%')
+                .divider(null)
                 .width('100%')
-                .height('100%')
+                .height(this.playerPanelHeaderHeight())
+                .clip(false)
+                .backgroundColor(Color.Transparent)
+                .zIndex(3)
+                .hitTestBehavior(this.isPlayerPanelHeaderHidden() ? HitTestMode.None : HitTestMode.Transparent)
+                .enabled(!this.isPlayerPanelHeaderHidden())
               }
-              .mode(NavigationMode.Stack)
-              .title(
-                {
-                  builder: () => {
-                    this.playerPanelFloatingHeader();
-                  },
-                  height: this.playerPanelHeaderHeight()
-                },
-                FloatingBarSpec.titleOpts()
-              )
-              .hideBackButton(true)
-              .hideTitleBar(this.isPlayerPanelHeaderHidden(), true)
-              .hideToolBar(true)
-              .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
               .width('100%')
               .height('100%')
               .backgroundColor(Tokens.bg)
+              .clip(true)
 
               // 独立角标尺寸 Tabs 承载沉浸光感发评论圆钮：保留 API 26 原生 TabBar 材质作用域，
               // 离场时原地淡出后静默卸载（禁用 Stack 离场 transition），杜绝切页重排导致按钮漂移至评论模块左上角

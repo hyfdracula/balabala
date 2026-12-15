@@ -47,6 +47,7 @@ import {
   DOCK_LABEL_MODE_DEFAULT,
   DOCK_SEARCH_POS_DEFAULT,
   DOCK_STORY_POS_DEFAULT,
+  DOCK_WIDTH_DEFAULT,
   DockCustomSnapshot,
   NormalizedDockLayout,
   isDockItemPlacedAnywhere,
@@ -57,7 +58,8 @@ import {
   normalizeDockLayoutV2,
   normalizeDockSearchPos,
   normalizeDockSlotOrder,
-  normalizeDockStoryPos
+  normalizeDockStoryPos,
+  normalizeDockWidth
 } from '../../common/DockConfig';
 import {
   EXIT_CONFIRM_DIALOG,
@@ -471,7 +473,8 @@ export interface AppSettings extends DockCustomSnapshot {
   speedResetPerVideo: boolean; // 切视频重置为 1.0x
   fullscreenRightLock: boolean; // 全屏右侧也显示锁屏钮
   longPressSlideUpLock: boolean; // 长按倍速上滑锁定（PiliNara speed_lock_arrows）
-  speedLockPillAutoHide: boolean; // 锁定倍速后顶部「锁定 x · 恢复」按钮 1 秒内自动隐藏（默认关闭保持常驻）
+  speedLockPillAutoHide: boolean; // 兼容旧版布尔键：等同 speedLockHintMode === 'pill_auto_hide'
+  speedLockHintMode: string; // 'pill_keep' | 'pill_auto_hide' | 'toast_only'（上滑锁速单一提示样式，默认顶部常驻恢复按钮）
   speedLockUnlockMode: string; // 'long_press' | 'slide_up' | 'slide_down'（锁定倍速后的取消手势，默认保持原长按取消）
   sponsorSeekAutoSkip: boolean; // 手动拖动落入空降片段时自动跳过
 
@@ -542,6 +545,7 @@ export interface AppSettings extends DockCustomSnapshot {
   blockGoodsDyn: boolean;
   blockChargeDyn: boolean;
   blockDynVideo: boolean;
+  blockDynLive: boolean; // 不在动态流中显示 UP 开播通知与直播卡片（默认关闭，保留顶部「正在直播」栏与头像直播标识）
   dynBlockedKeywords: string[];
   blockGoodsComment: boolean;
   replyMinLevel: number; // 0-6，过滤低于该等级用户的评论
@@ -709,7 +713,7 @@ export function defaultAppSettings(): AppSettings {
     homeColumns: 2,
     topBarWidth: 'standard',
     topBarAutoHide: false,
-    dockWidth: 'auto',
+    dockWidth: DOCK_WIDTH_DEFAULT,
     dockLayout: 'center',
     dockAutoHide: false,
     dockCustomOn: false,
@@ -824,6 +828,7 @@ export function defaultAppSettings(): AppSettings {
     fullscreenRightLock: false,
     longPressSlideUpLock: true,
     speedLockPillAutoHide: false,
+    speedLockHintMode: 'pill_keep',
     speedLockUnlockMode: 'long_press',
     sponsorSeekAutoSkip: true,
 
@@ -890,6 +895,7 @@ export function defaultAppSettings(): AppSettings {
     blockGoodsDyn: false,
     blockChargeDyn: false,
     blockDynVideo: false,
+    blockDynLive: false,
     dynBlockedKeywords: [],
     blockGoodsComment: false,
     replyMinLevel: 0,
@@ -1363,7 +1369,7 @@ export class PrefsStore {
           ? rawTopBarW
           : def.topBarWidth;
         out.topBarAutoHide = mergeBool('topBarAutoHide', def.topBarAutoHide);
-        out.dockWidth = mergeStr('dockWidth', def.dockWidth);
+        out.dockWidth = normalizeDockWidth(mergeStr('dockWidth', def.dockWidth));
         out.dockLayout = mergeStr('dockLayout', def.dockLayout);
         out.dockAutoHide = mergeBool('dockAutoHide', def.dockAutoHide);
         out.defaultStartTab = Math.max(0, Math.min(3, Math.floor(mergeNum('defaultStartTab', def.defaultStartTab))));
@@ -1526,6 +1532,13 @@ export class PrefsStore {
         out.fullscreenRightLock = mergeBool('fullscreenRightLock', def.fullscreenRightLock);
         out.longPressSlideUpLock = mergeBool('longPressSlideUpLock', def.longPressSlideUpLock);
         out.speedLockPillAutoHide = mergeBool('speedLockPillAutoHide', def.speedLockPillAutoHide);
+        const rawSpeedHint: string = mergeStr('speedLockHintMode', '');
+        if (rawSpeedHint === 'pill_keep' || rawSpeedHint === 'pill_auto_hide' || rawSpeedHint === 'toast_only') {
+          out.speedLockHintMode = rawSpeedHint;
+        } else {
+          out.speedLockHintMode = out.speedLockPillAutoHide ? 'pill_auto_hide' : 'pill_keep';
+        }
+        out.speedLockPillAutoHide = out.speedLockHintMode === 'pill_auto_hide';
         const rawSpeedUnlock: string = mergeStr('speedLockUnlockMode', def.speedLockUnlockMode);
         out.speedLockUnlockMode = (rawSpeedUnlock === 'slide_up' || rawSpeedUnlock === 'slide_down')
           ? rawSpeedUnlock
@@ -1750,6 +1763,7 @@ export class PrefsStore {
         out.blockGoodsDyn = mergeBool('blockGoodsDyn', def.blockGoodsDyn);
         out.blockChargeDyn = mergeBool('blockChargeDyn', def.blockChargeDyn);
         out.blockDynVideo = mergeBool('blockDynVideo', def.blockDynVideo);
+        out.blockDynLive = mergeBool('blockDynLive', def.blockDynLive);
         const rawDynKws = parsed['dynBlockedKeywords'];
         if (Array.isArray(rawDynKws)) {
           const cleanDyn: string[] = [];
@@ -2112,6 +2126,7 @@ export class PrefsStore {
   static saveSettings(next: AppSettings): void {
     next.hdsOn = next.materialQuality !== 'smooth';
     next.dockGlassStrength = normalizeDockGlassStrength(next.dockGlassStrength);
+    next.dockWidth = normalizeDockWidth(next.dockWidth);
     const dockNorm: NormalizedDockLayout = next.dockCustomVersion >= DOCK_CUSTOM_VERSION_CURRENT
       ? normalizeDockLayoutV2(
         next.dockCapsuleItems,
@@ -2159,6 +2174,10 @@ export class PrefsStore {
     if (!next.storyTwoFingerImmersive) {
       next.storyHideImmersiveBtn = false;
     }
+    if (next.speedLockHintMode !== 'pill_keep' && next.speedLockHintMode !== 'pill_auto_hide' && next.speedLockHintMode !== 'toast_only') {
+      next.speedLockHintMode = next.speedLockPillAutoHide ? 'pill_auto_hide' : 'pill_keep';
+    }
+    next.speedLockPillAutoHide = next.speedLockHintMode === 'pill_auto_hide';
     if (next.speedLockUnlockMode !== 'slide_up' && next.speedLockUnlockMode !== 'slide_down') {
       next.speedLockUnlockMode = 'long_press';
     }
@@ -2309,6 +2328,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('dynLayout', cfg.dynLayout);
     AppStorage.setOrCreate('dynShowUpBar', cfg.dynShowUpBar);
     AppStorage.setOrCreate('dynSwipeDirectSwitch', cfg.dynSwipeDirectSwitch);
+    AppStorage.setOrCreate(StorageKeys.BLOCK_DYN_LIVE, cfg.blockDynLive);
     AppStorage.setOrCreate('showVipBadge', cfg.showVipBadge);
     AppStorage.setOrCreate('simpleSettingsMode', cfg.simpleSettingsMode);
     AppStorage.setOrCreate('simpleMineShowMessage', cfg.simpleMineVisibleIds.indexOf('mine_message') >= 0);
@@ -2379,6 +2399,11 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.IN_APP_PIP_SHOW_TIME_INFO, cfg.inAppPipShowTimeInfo);
     AppStorage.setOrCreate(StorageKeys.HOME_REFRESH_ROWS, normalizeHomeRefreshRows(cfg.homeRefreshRows));
     AppStorage.setOrCreate(StorageKeys.HOME_REFRESH_DIVIDER, cfg.keepOldRcmdOnRefresh && cfg.homeRefreshDivider);
+    const resolvedSpeedHint: string =
+      (cfg.speedLockHintMode === 'pill_keep' || cfg.speedLockHintMode === 'pill_auto_hide' || cfg.speedLockHintMode === 'toast_only')
+        ? cfg.speedLockHintMode
+        : (cfg.speedLockPillAutoHide ? 'pill_auto_hide' : 'pill_keep');
+    AppStorage.setOrCreate(StorageKeys.SPEED_LOCK_HINT_MODE, resolvedSpeedHint);
     const domainChanges: PrefsDomainChanges = computeChangedPrefsDomains(PrefsStore.lastSyncedSettingsSnap, cfg);
     try {
       PrefsStore.lastSyncedSettingsSnap = JSON.parse(JSON.stringify(cfg)) as AppSettings;

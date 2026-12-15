@@ -84,6 +84,12 @@ const PINCH_MODE_OPTS: PickOption[] = [
   { id: 'piliplus', label: 'PiliPlus（还原按钮）', desc: '缩小或放大画面后支持单指平移，并在屏幕常驻显示一键「还原」胶囊按钮' }
 ];
 
+const SPEED_LOCK_HINT_OPTS: PickOption[] = [
+  { id: 'pill_keep', label: '顶部恢复按钮（常驻）', desc: '默认：上滑锁定后顶部常驻「锁定 x · 恢复」胶囊（单提示），点按即可一键恢复原速' },
+  { id: 'pill_auto_hide', label: '顶部恢复按钮（1 秒后隐藏）', desc: '上滑锁定后顶部「锁定 x · 恢复」胶囊约 0.9 秒自动隐藏（单提示），减少画面遮挡' },
+  { id: 'toast_only', label: '仅底部轻提示（关闭顶部框）', desc: '关闭顶部「锁定 x · 恢复」浮层，仅弹出与点击选倍速一致的底部轻提示，不遮挡顶部区域' }
+];
+
 const SPEED_LOCK_UNLOCK_OPTS: PickOption[] = [
   { id: 'long_press', label: '长按松手取消（默认）', desc: '保留原有交互：锁定倍速后再次长按松手即可恢复原倍速，上滑可重新锁定' },
   { id: 'slide_up', label: '长按上滑取消锁定', desc: '与上滑锁速逻辑动效一致：锁定倍速后长按上滑松手恢复原倍速，仅长按左右滑仍保持锁定' },
@@ -292,6 +298,20 @@ export struct SettingsGesturePage {
           this.sheetOpen = false;
         }
       })
+    } else if (this.sheetKind === 'speedLockHint') {
+      OptionSheetContent({
+        title: '倍速锁定提示样式',
+        options: SPEED_LOCK_HINT_OPTS,
+        selectedId: this.cfg.speedLockHintMode,
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => {
+            c.speedLockHintMode = id;
+            c.speedLockPillAutoHide = id === 'pill_auto_hide';
+          }, false);
+          this.sheetOpen = false;
+        }
+      })
+        .id('settings_gesture_speed_lock_hint_sheet')
     } else if (this.sheetKind === 'speedLockUnlock') {
       OptionSheetContent({
         title: '倍速锁定取消方式',
@@ -527,13 +547,15 @@ export struct SettingsGesturePage {
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.longPressSlideUpLock = v; }); }
               })
               SettingsDivider()
-              SettingsToggleRow({
-                title: '锁定倍速按钮 1 秒后自动隐藏',
-                subtitle: '默认锁定后常驻顶部「锁定 x · 恢复」按钮；开启后约 0.9 秒自动隐藏按钮，减少画面遮挡',
-                isOn: this.cfg.speedLockPillAutoHide,
+              SettingsLinkRow({
+                title: '倍速锁定提示样式',
+                subtitle: '单提示防重：可选顶部常驻恢复按钮、1 秒自动隐藏，或关闭顶部框仅留底部轻提示',
+                valueText: optLabel(SPEED_LOCK_HINT_OPTS, this.cfg.speedLockHintMode),
+                showArrow: false,
                 disabled: !this.cfg.longPressBoostOn || !this.cfg.longPressSlideUpLock,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.speedLockPillAutoHide = v; }, false); }
+                onTap: () => { this.openSheet('speedLockHint'); }
               })
+                .id('settings_gesture_speed_lock_hint_row')
               SettingsDivider()
               SettingsLinkRow({
                 title: '倍速锁定取消方式',
@@ -667,7 +689,9 @@ export struct SettingsGesturePage {
                 ? (this.cfg.longPressSpeed + 'x · ' + (this.cfg.longPressDelayMs / 1000).toFixed(2).replace(/0$/, '') + ' 秒'
                   + (this.cfg.longPressSlideUpLock
                     ? (' · 上滑锁定'
-                      + (this.cfg.speedLockPillAutoHide ? '（1 秒后隐藏提示）' : '（常驻恢复按钮）')
+                      + (this.cfg.speedLockHintMode === 'toast_only'
+                        ? '（仅底部轻提示）'
+                        : (this.cfg.speedLockHintMode === 'pill_auto_hide' ? '（顶部提示 1 秒隐藏）' : '（顶部常驻恢复按钮）'))
                       + (this.cfg.speedLockUnlockMode === 'slide_up'
                         ? ' · 上滑取消'
                         : (this.cfg.speedLockUnlockMode === 'slide_down' ? ' · 下滑取消' : ' · 长按取消')))

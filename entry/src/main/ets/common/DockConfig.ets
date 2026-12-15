@@ -33,6 +33,7 @@ export const DOCK_ALL_SLOT_IDS: string[] = ['capsule', 'story', 'search'];
 export const DOCK_SEARCH_POS_DEFAULT: string = 'dock_orb';
 export const DOCK_STORY_POS_DEFAULT: string = 'hidden';
 export const DOCK_ALIGN_DEFAULT: string = 'center';
+export const DOCK_WIDTH_DEFAULT: string = 'auto';
 export const DOCK_LABEL_MODE_DEFAULT: string = 'icon_text';
 export const DOCK_LABEL_MODE_ICON_ONLY: string = 'icon_only';
 
@@ -158,6 +159,28 @@ export function normalizeDockLabelMode(raw: string): string {
     return DOCK_LABEL_MODE_ICON_ONLY;
   }
   return DOCK_LABEL_MODE_DEFAULT;
+}
+
+export function normalizeDockWidth(raw: string): string {
+  if (raw === 'auto' || raw === 'standard' || raw === 'compact' || raw === 'mini') {
+    return raw;
+  }
+  return DOCK_WIDTH_DEFAULT;
+}
+
+/** 判定导航栏「视觉样式与交互微调」5 项配置是否均处于默认状态 */
+export function isDockStyleTweaksDefault(
+  dockLabelMode: string,
+  dockWidth: string,
+  dockBarAlign: string,
+  dockAutoHide: boolean,
+  dockCustomSmartGrip: boolean
+): boolean {
+  return normalizeDockLabelMode(dockLabelMode) === DOCK_LABEL_MODE_DEFAULT &&
+    normalizeDockWidth(dockWidth) === DOCK_WIDTH_DEFAULT &&
+    normalizeDockBarAlign(dockBarAlign) === DOCK_ALIGN_DEFAULT &&
+    !dockAutoHide &&
+    !dockCustomSmartGrip;
 }
 
 export function normalizeDockSlotOrder(raw: string[]): string[] {

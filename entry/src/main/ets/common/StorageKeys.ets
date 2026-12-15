@@ -51,6 +51,7 @@ export class StorageKeys {
   static readonly CHARGE_VIDEO_REV: string = 'chargeVideoRev';
   static readonly DISLIKED_VIDEOS_TICK: string = 'dislikedVideosTick';
   static readonly DYN_RESET_UP_TICK: string = 'dynResetUpTick';
+  static readonly BLOCK_DYN_LIVE: string = 'blockDynLive';
 
   // ===================== 播放路由、大图预览与智感握持 =====================
   static readonly PLAYER_ROUTE_ACTIVE: string = 'playerRouteActive';
@@ -98,4 +99,5 @@ export class StorageKeys {
   static readonly HOME_REFRESH_DIVIDER: string = 'homeRefreshDivider';
   static readonly MINE_SHORTCUTS_KEY: string = 'mineShortcutsKey';
   static readonly BRIGHTNESS_HAPTICS: string = 'brightnessHaptics';
+  static readonly SPEED_LOCK_HINT_MODE: string = 'speedLockHintMode';
 }

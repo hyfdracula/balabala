@@ -113,10 +113,13 @@ import {
 import {
   LongPressEndOutcome,
   LongPressVerticalResult,
+  normalizeSpeedLockHintMode,
   PlayerGestureHudModel,
   playerComputeLongPressSpeedStep,
   playerComputeLongPressVerticalArm,
-  playerResolveLongPressEndOutcome
+  playerResolveLongPressEndOutcome,
+  SPEED_LOCK_PILL_AUTO_HIDE_MS,
+  SpeedLockHintMode
 } from '../player/PlayerGestureEngine';
 import { StoryCenterGestureHudOverlay, StorySpeedHudOverlay } from './StoryGestureOverlay';
 import { StoryCommentSheetController, StoryCommentSheetView } from './StoryCommentSheet';
@@ -5308,13 +5311,21 @@ export struct StoryPage {
                         })
                         .onActionEnd(() => {
                           if (this.gestureHud.longPressBoosting) {
+                            const cfg: AppSettings = PrefsStore.settings();
+                            const prefHintMode: SpeedLockHintMode = normalizeSpeedLockHintMode(cfg.speedLockHintMode, cfg.speedLockPillAutoHide);
+                            const effectiveHintMode: SpeedLockHintMode = (this.pureImmersiveMode && this.isPlaying)
+                              ? 'toast_only'
+                              : prefHintMode;
                             const outcome: LongPressEndOutcome = playerResolveLongPressEndOutcome({
                               swipeUnlockMode: this.isStorySwipeUnlockActive(),
                               unlockArmed: this.gestureHud.longPressUnlockArmed,
                               lockArmed: this.gestureHud.longPressLockArmed,
                               slideUpLockEnabled: true,
                               playbackSpeed: this.playbackSpeed,
-                              speedBeforeBoost: this.speedBeforeBoost
+                              speedBeforeBoost: this.speedBeforeBoost,
+                              hintMode: effectiveHintMode,
+                              wasLocked: this.gestureHud.longPressEnteredFromLocked,
+                              speedChangedDuringHold: this.longPressCurrentIdx !== this.longPressBaseIdx
                             });
                             this.gestureHud.clearLongPressActiveFlags();
                             const ctrl: AvPlayerController | null = this.activeCtrl();
@@ -5323,7 +5334,11 @@ export struct StoryPage {
                             }
                             if (outcome.keepSpeedLocked) {
                               this.gestureHud.speedLockedBySlide = true;
-                              this.gestureHud.scheduleSpeedLockPillAutoHide(PrefsStore.settings().speedLockPillAutoHide, 900);
+                              if (outcome.showSpeedLockPill) {
+                                this.gestureHud.scheduleSpeedLockPillAutoHide(outcome.pillAutoHide, SPEED_LOCK_PILL_AUTO_HIDE_MS);
+                              } else {
+                                this.gestureHud.hideSpeedLockPillOnly();
+                              }
                               if (outcome.action === 'lock') {
                                 Haptics.success();
                               }
@@ -5353,8 +5368,10 @@ export struct StoryPage {
                             this.gestureHud.clearLongPressActiveFlags();
                             const ctrl: AvPlayerController | null = this.activeCtrl();
                             if (keepLocked) {
+                              const cfg: AppSettings = PrefsStore.settings();
+                              const hintMode: SpeedLockHintMode = normalizeSpeedLockHintMode(cfg.speedLockHintMode, cfg.speedLockPillAutoHide);
                               this.gestureHud.speedLockedBySlide = true;
-                              this.gestureHud.speedLockPillVisible = !PrefsStore.settings().speedLockPillAutoHide;
+                              this.gestureHud.speedLockPillVisible = hintMode === 'pill_keep';
                               if (ctrl !== null) {
                                 ctrl.setLongPressBoostActive(false);
                               }

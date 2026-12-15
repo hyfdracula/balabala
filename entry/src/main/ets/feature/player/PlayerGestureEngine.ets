@@ -26,6 +26,21 @@ export interface LongPressVerticalResult {
   dragOffsetY: number;
 }
 
+export type SpeedLockHintMode = 'pill_keep' | 'pill_auto_hide' | 'toast_only';
+
+/** 顶部倍速锁定恢复胶囊开启自动隐藏后的统一延迟（毫秒，PlayerPage 与 StoryPage 共用）。 */
+export const SPEED_LOCK_PILL_AUTO_HIDE_MS: number = 900;
+
+export function normalizeSpeedLockHintMode(
+  raw: string | undefined,
+  legacyAutoHide: boolean = false
+): SpeedLockHintMode {
+  if (raw === 'pill_keep' || raw === 'pill_auto_hide' || raw === 'toast_only') {
+    return raw;
+  }
+  return legacyAutoHide ? 'pill_auto_hide' : 'pill_keep';
+}
+
 export interface LongPressEndInput {
   swipeUnlockMode: boolean;
   unlockArmed: boolean;
@@ -33,6 +48,12 @@ export interface LongPressEndInput {
   slideUpLockEnabled: boolean;
   playbackSpeed: number;
   speedBeforeBoost: number;
+  /** 倍速锁定提示样式（默认 'pill_keep' 保持顶部常驻恢复胶囊；'toast_only' 关闭顶部框仅留底部轻提示）。 */
+  hintMode?: SpeedLockHintMode;
+  /** 本次长按起手前是否已处于倍速锁定态（用于在无顶部胶囊时取消锁定仍给予单一轻提示）。 */
+  wasLocked?: boolean;
+  /** 本次长按期间是否左右滑动修改过倍速档位。 */
+  speedChangedDuringHold?: boolean;
 }
 
 export interface LongPressEndOutcome {
@@ -40,6 +61,7 @@ export interface LongPressEndOutcome {
   nextSpeed: number;
   keepSpeedLocked: boolean;
   showSpeedLockPill: boolean;
+  pillAutoHide: boolean;
   /** Non-empty only when no dedicated pill already communicates the state (prevents duplicate toasts). */
   toastMessage: string;
 }
@@ -270,10 +292,15 @@ export function playerComputeLongPressVerticalArm(
 
 /**
  * 长按倍速松手结算（单一反馈源铁律）：
- * - 上滑锁定时顶部「锁定 Xx · 恢复」胶囊即为唯一提示，绝不额外再弹 Toast.ok 造成双提示重叠；
+ * - 'pill_keep' / 'pill_auto_hide'：顶部「锁定 Xx · 恢复」胶囊即为唯一提示，绝不额外再弹 Toast 造成双提示重叠；
+ * - 'toast_only'：关闭顶部恢复胶囊，仅由单条底部轻提示告知已锁定倍速（与点击选倍速提示风格一致）；
  * - 解锁恢复原速时顶部胶囊已消失，由单条 Toast 告知已恢复原速。
  */
 export function playerResolveLongPressEndOutcome(input: LongPressEndInput): LongPressEndOutcome {
+  const mode: SpeedLockHintMode = normalizeSpeedLockHintMode(input.hintMode, false);
+  const pillEnabled: boolean = mode !== 'toast_only';
+  const pillAutoHide: boolean = mode === 'pill_auto_hide';
+
   if (input.swipeUnlockMode) {
     if (input.unlockArmed) {
       return {
@@ -281,6 +308,7 @@ export function playerResolveLongPressEndOutcome(input: LongPressEndInput): Long
         nextSpeed: input.speedBeforeBoost,
         keepSpeedLocked: false,
         showSpeedLockPill: false,
+        pillAutoHide: false,
         toastMessage: '已取消倍速锁定，恢复 ' + input.speedBeforeBoost + 'x'
       };
     }
@@ -288,8 +316,11 @@ export function playerResolveLongPressEndOutcome(input: LongPressEndInput): Long
       action: 'keep_locked',
       nextSpeed: input.playbackSpeed,
       keepSpeedLocked: true,
-      showSpeedLockPill: true,
-      toastMessage: ''
+      showSpeedLockPill: pillEnabled,
+      pillAutoHide: pillAutoHide,
+      toastMessage: (!pillEnabled && input.speedChangedDuringHold === true)
+        ? ('已锁定 ' + input.playbackSpeed + 'x 倍速')
+        : ''
     };
   }
   if (input.lockArmed && input.slideUpLockEnabled) {
@@ -297,8 +328,9 @@ export function playerResolveLongPressEndOutcome(input: LongPressEndInput): Long
       action: 'lock',
       nextSpeed: input.playbackSpeed,
       keepSpeedLocked: true,
-      showSpeedLockPill: true,
-      toastMessage: ''
+      showSpeedLockPill: pillEnabled,
+      pillAutoHide: pillAutoHide,
+      toastMessage: pillEnabled ? '' : ('已锁定 ' + input.playbackSpeed + 'x 倍速')
     };
   }
   return {
@@ -306,7 +338,10 @@ export function playerResolveLongPressEndOutcome(input: LongPressEndInput): Long
     nextSpeed: input.speedBeforeBoost,
     keepSpeedLocked: false,
     showSpeedLockPill: false,
-    toastMessage: ''
+    pillAutoHide: false,
+    toastMessage: (input.wasLocked === true && !pillEnabled)
+      ? ('已恢复 ' + input.speedBeforeBoost + 'x 倍速')
+      : ''
   };
 }
 
@@ -458,7 +493,7 @@ export class PlayerGestureHudModel {
     }
   }
 
-  scheduleSpeedLockPillAutoHide(autoHide: boolean, delayMs: number = 1200): void {
+  scheduleSpeedLockPillAutoHide(autoHide: boolean, delayMs: number = SPEED_LOCK_PILL_AUTO_HIDE_MS): void {
     this.clearSpeedLockPillHideTimer();
     this.speedLockPillVisible = true;
     if (autoHide) {
@@ -469,11 +504,20 @@ export class PlayerGestureHudModel {
     }
   }
 
-  isSpeedLockedPillShowing(autoHide: boolean): boolean {
+  hideSpeedLockPillOnly(): void {
+    this.clearSpeedLockPillHideTimer();
+    this.speedLockPillVisible = false;
+  }
+
+  isSpeedLockedPillShowing(autoHide: boolean, hintMode?: string): boolean {
     if (!this.speedLockedBySlide) {
       return false;
     }
-    if (autoHide) {
+    const resolved: SpeedLockHintMode = normalizeSpeedLockHintMode(hintMode, autoHide);
+    if (resolved === 'toast_only') {
+      return false;
+    }
+    if (resolved === 'pill_auto_hide') {
       return this.speedLockPillVisible;
     }
     return true;

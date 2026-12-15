@@ -419,18 +419,42 @@ export struct ShellTopBar {
     this.stack.pushPathByName(route, null);
   }
 
+  private topBtnSizeForTab(tabTag: number): number {
+    if (tabTag === 1) {
+      return this.dynTopBtnSize();
+    }
+    if (tabTag === 2) {
+      return this.mineTopBtnSize();
+    }
+    return this.homeTopBtnSize();
+  }
+
+  private topIconSizeForTab(tabTag: number): number {
+    if (tabTag === 1) {
+      return this.dynTopIconSize();
+    }
+    if (tabTag === 2) {
+      return this.mineTopIconSize();
+    }
+    return this.homeTopIconSize();
+  }
+
+  /**
+   * 仅传入静态编译期页签索引 tabTag，所有动态数组与尺寸均在内部直接读取 this.* 响应式状态，
+   * 避免 ArkUI 多参 @Builder 按值拷贝导致自定义顶栏增删或宽度切换后按钮滞留冻结。
+   */
   @Builder
-  customTopBarActions(items: string[], btnSize: number, iconSize: number, tabTag: number) {
-    ForEach(items, (id: string) => {
+  customTopBarActions(tabTag: number) {
+    ForEach(this.topBarCustomItemsForTab(tabTag), (id: string) => {
       if (id === 'search') {
         Row() {
           GlassSymbolButton({
             symbol: $r('sys.symbol.magnifyingglass'),
             label: '搜索',
-            btnSize: btnSize,
-            iconSize: iconSize,
+            btnSize: this.topBtnSizeForTab(tabTag),
+            iconSize: this.topIconSizeForTab(tabTag),
             onTap: () => {
-              this.openTopSearch(btnSize, this.topSearchNodeId + '_' + String(tabTag));
+              this.openTopSearch(this.topBtnSizeForTab(tabTag), this.topSearchNodeId + '_' + String(tabTag));
             }
           })
         }
@@ -439,12 +463,12 @@ export struct ShellTopBar {
         GlassSymbolButton({
           symbol: dockItemSymbol(id, isDockPrimaryId(id) && dockTabIdToIndex(id) === this.shellTab),
           label: dockItemTitle(id),
-          btnSize: btnSize,
-          iconSize: iconSize,
+          btnSize: this.topBtnSizeForTab(tabTag),
+          iconSize: this.topIconSizeForTab(tabTag),
           badgeCount: id === 'message' ? this.mineUnreadMsg : 0,
           accentTint: id === 'story' || (isDockPrimaryId(id) && dockTabIdToIndex(id) === this.shellTab),
           onTap: () => {
-            this.openTopAction(id, btnSize, this.topSearchNodeId + '_' + String(tabTag));
+            this.openTopAction(id, this.topBtnSizeForTab(tabTag), this.topSearchNodeId + '_' + String(tabTag));
           }
         })
       }
@@ -766,7 +790,7 @@ export struct ShellTopBar {
           .hitTestBehavior(HitTestMode.Transparent)
 
           if (this.topBarCustomItemsForTab(0).length > 0) {
-            this.customTopBarActions(this.topBarCustomItemsForTab(0), this.homeTopBtnSize(), this.homeTopIconSize(), 0)
+            this.customTopBarActions(0)
           }
         }
         .margin({ left: this.homeTopBtnGap() })
@@ -925,7 +949,7 @@ export struct ShellTopBar {
             }
           })
           if (this.topBarCustomItemsForTab(1).length > 0) {
-            this.customTopBarActions(this.topBarCustomItemsForTab(1), this.dynTopBtnSize(), this.dynTopIconSize(), 1)
+            this.customTopBarActions(1)
           }
         }
         .alignItems(VerticalAlign.Center)
@@ -956,13 +980,13 @@ export struct ShellTopBar {
             }
           })
           if (this.topBarCustomItemsForTab(1).length > 0) {
-            this.customTopBarActions(this.topBarCustomItemsForTab(1), this.dynTopBtnSize(), this.dynTopIconSize(), 1)
+            this.customTopBarActions(1)
           }
         }
         .alignItems(VerticalAlign.Center)
       } else if (this.topBarCustomItemsForTab(1).length > 0) {
         Row({ space: this.dynTopGap() }) {
-          this.customTopBarActions(this.topBarCustomItemsForTab(1), this.dynTopBtnSize(), this.dynTopIconSize(), 1)
+          this.customTopBarActions(1)
         }
         .alignItems(VerticalAlign.Center)
       }
@@ -998,7 +1022,7 @@ export struct ShellTopBar {
 
       if (this.topBarCustomItemsForTab(2).length > 0) {
         Row({ space: this.topBarCustomItemsForTab(2).length >= 2 ? 6 : 8 }) {
-          this.customTopBarActions(this.topBarCustomItemsForTab(2), this.mineTopBtnSize(), this.mineTopIconSize(), 2)
+          this.customTopBarActions(2)
         }
         .alignItems(VerticalAlign.Center)
         .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
@@ -1094,7 +1118,7 @@ export struct ShellTopBar {
           }
         })
         if (this.topBarCustomItemsForTab(3).length > 0) {
-          this.customTopBarActions(this.topBarCustomItemsForTab(3), this.homeTopBtnSize(), this.homeTopIconSize(), 3)
+          this.customTopBarActions(3)
         }
       }
       .alignItems(VerticalAlign.Center)

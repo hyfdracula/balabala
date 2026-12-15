@@ -91,7 +91,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
     title: '首页与动态',
     items: [
       { id: 'home_feed', title: '首页与推荐', subtitle: '推荐源、刷新行数与隔断、沉浸封面、Story 入口与底部独立「听」' },
-      { id: 'dyn_comment', title: '动态与评论', subtitle: '动态左右滑切 UP、动态过滤、未登录全量评论、楼中楼排序与升序、评论折叠与通用豁免' },
+      { id: 'dyn_comment', title: '动态与评论', subtitle: '动态左右滑切 UP、隐藏直播通知与动态过滤、未登录全量评论、楼中楼排序与升序、评论折叠与通用豁免' },
       { id: 'search_prefs', title: '搜索与发现', subtitle: '搜索发现/热搜开关、搜索直达、历史记录与联想建议' }
     ]
   },
@@ -519,9 +519,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_speed_lock_gesture',
-    title: '锁定倍速按钮自动隐藏 / 上滑或下滑取消倍速锁定',
+    title: '倍速锁定提示样式（顶部常驻 / 自动隐藏 / 仅底部轻提示）与取消方式',
     subtitle: '播放与手势 → 手势操控 → 长按与缩放',
-    keywords: '长按 倍速 锁定 倍速锁定 上滑锁定 锁定按钮 自动隐藏 自动消失 1秒 恢复 上滑取消 下滑取消 取消锁定 手势',
+    keywords: '长按 倍速 锁定 倍速锁定 上滑锁定 提示 提示样式 两个提示 双提示 重复提示 关闭顶部框 仅底部轻提示 底部轻提示 锁定按钮 自动隐藏 自动消失 1秒 恢复 上滑取消 下滑取消 取消锁定 手势',
     group: '播放与手势',
     route: 'settings_gesture',
     anchorId: 'long_zoom',
@@ -598,13 +598,24 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_dyn_comment',
-    title: '动态与评论（UP 列表 / 左右滑直接切换 / 带货充电过滤 / 未登录全量评论 / 排序折叠 / 回车发送 / 通用豁免）',
+    title: '动态与评论（UP 列表 / 左右滑直接切换 / 隐藏直播通知 / 带货充电过滤 / 未登录全量评论 / 排序折叠 / 通用豁免）',
     subtitle: '首页与动态 → 动态与评论',
-    keywords: '动态 评论 UP列表 左右滑 横滑 滑动 阻尼 松手切换 直接切换 带货 充电 动态视频 排序 楼中楼 楼中楼排序 升序 降序 正序 倒序 最早置顶 最早回复 未登录 游客 全部评论 完整评论 gRPC 折叠 行数 楼主 点赞点踩互换 回车 回车键 回车换行 回车发送 评论换行 隐藏评论 番剧评论 纯@ 等级 LV 正则 评论屏蔽词 豁免 置顶',
+    keywords: '动态 评论 UP列表 左右滑 横滑 滑动 阻尼 松手切换 直接切换 直播 直播通知 开播通知 不显示直播通知 隐藏直播通知 关闭直播通知 带货 充电 动态视频 排序 楼中楼 楼中楼排序 升序 降序 正序 倒序 最早置顶 最早回复 未登录 游客 全部评论 完整评论 gRPC 折叠 行数 楼主 点赞点踩互换 回车 回车键 回车换行 回车发送 评论换行 隐藏评论 番剧评论 纯@ 等级 LV 正则 评论屏蔽词 豁免 置顶',
     group: '首页与动态',
     route: 'settings_dyn_comment',
     anchorId: 'dyn_filter',
     basic: false,
+    simpleId: 'dyn_comment'
+  },
+  {
+    id: 'sr_dyn_block_live',
+    title: '隐藏动态中的直播通知（不显示动态流开播通知卡片，保留顶部正在直播栏）',
+    subtitle: '首页与动态 → 动态与评论 → 动态流交互与过滤',
+    keywords: '动态 动态页 动态流 直播 直播通知 开播 开播通知 关闭直播通知 不显示直播通知 隐藏直播通知 屏蔽直播通知 屏蔽直播 直播卡片 直播动态 重复直播 顶部直播',
+    group: '首页与动态',
+    route: 'settings_dyn_comment',
+    anchorId: 'dyn_filter',
+    basic: true,
     simpleId: 'dyn_comment'
   },
   {

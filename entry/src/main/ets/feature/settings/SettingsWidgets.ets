@@ -796,6 +796,104 @@ export struct OptionSheetContent {
   }
 }
 
+/**
+ * 通用响应式胶囊单选行组件（替代多参 @Builder 按值传递导致的选中态冻结与无法切回初始项缺陷）：
+ * 通过 @Prop 响应式同步 selectedId 与 subtitle，并绑定深浅色与强调色 revision，
+ * 确保点按特效、选中态高亮、外部模板/重置联动与重新选中初始项全链路即时生效。
+ */
+@Component
+export struct SettingsChipSelectorRow {
+  @Prop title: string = '';
+  @Prop subtitle: string = '';
+  @Prop options: PickOption[] = [];
+  @Prop selectedId: string = '';
+  @Prop idPrefix: string = '';
+  onPick: (id: string) => void = () => {};
+
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+
+  private resolvedChipId(optId: string): string {
+    return this.idPrefix !== '' ? (this.idPrefix + '_' + optId) : ('chip_' + optId);
+  }
+
+  private chipBgColor(selected: boolean): string {
+    const darkFlag: boolean = this.themeDark;
+    const revFlag: number = this.accentRev;
+    if ((darkFlag || !darkFlag) && revFlag >= 0) {
+      return selected ? Tokens.accent : Tokens.surface2;
+    }
+    return Tokens.surface2;
+  }
+
+  private chipFgColor(selected: boolean): string {
+    const darkFlag: boolean = this.themeDark;
+    const revFlag: number = this.accentRev;
+    if ((darkFlag || !darkFlag) && revFlag >= 0) {
+      return selected ? Tokens.accentInk : Tokens.fg;
+    }
+    return Tokens.fg;
+  }
+
+  private titleColor(): string {
+    const darkFlag: boolean = this.themeDark;
+    const revFlag: number = this.accentRev;
+    return (darkFlag || !darkFlag) && revFlag >= 0 ? Tokens.fg : Tokens.fg;
+  }
+
+  private subtitleColor(): string {
+    const darkFlag: boolean = this.themeDark;
+    const revFlag: number = this.accentRev;
+    return (darkFlag || !darkFlag) && revFlag >= 0 ? Tokens.dim2 : Tokens.dim2;
+  }
+
+  build() {
+    Column({ space: 7 }) {
+      Column({ space: 2 }) {
+        Text(this.title)
+          .fontSize(Tokens.fsBody)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.titleColor())
+        if (this.subtitle !== '') {
+          Text(this.subtitle)
+            .fontSize(11.5)
+            .fontColor(this.subtitleColor())
+            .lineHeight(16)
+        }
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+
+      Flex({ wrap: FlexWrap.Wrap }) {
+        ForEach(this.options, (opt: PickOption) => {
+          Text(opt.label)
+            .id(this.resolvedChipId(opt.id))
+            .fontSize(Tokens.fsCaption)
+            .fontWeight(this.selectedId === opt.id ? FontWeight.Bold : FontWeight.Medium)
+            .fontColor(this.chipFgColor(this.selectedId === opt.id))
+            .padding({ left: 12, right: 12, top: 6.5, bottom: 6.5 })
+            .margin({ right: 8, bottom: 6 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(this.chipBgColor(this.selectedId === opt.id))
+            .animation(Motion.flagshipSnappy())
+            .accessibilityText(opt.label + (this.selectedId === opt.id ? '，已选中' : ''))
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+            .onClick(() => {
+              if (this.selectedId === opt.id) {
+                return;
+              }
+              Haptics.tick();
+              this.onPick(opt.id);
+            })
+        }, (opt: PickOption) => this.resolvedChipId(opt.id))
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: 10, bottom: 6 })
+  }
+}
+
 export function qualityShortName(qn: number): string {
   if (qn === 127) {
     return '8K';

@@ -45,7 +45,8 @@ export struct PlayerSpeedHudOverlay {
 
   private isLockedPillVisibleNow(): boolean {
     const autoHide: boolean = this.settingsRev >= 0 ? PrefsStore.settings().speedLockPillAutoHide : false;
-    return this.hud.isSpeedLockedPillShowing(autoHide);
+    const hintMode: string = this.settingsRev >= 0 ? PrefsStore.settings().speedLockHintMode : '';
+    return this.hud.isSpeedLockedPillShowing(autoHide, hintMode);
   }
 
   @Builder
@@ -133,6 +134,7 @@ export struct PlayerSpeedHudOverlay {
     })
     .animation({ duration: 150, curve: Curve.EaseOut })
     .alignItems(HorizontalAlign.Center)
+    .id('player_long_press_speed_hud')
   }
 
   @Builder
@@ -169,6 +171,7 @@ export struct PlayerSpeedHudOverlay {
     .shadow(Mat.videoCtrlShadow(this.immersiveActive, inScope, this.materialQuality))
     .systemMaterial(Mat.videoCtrl(this.immersiveActive, true, inScope, this.themeDark, this.materialQuality))
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+    .id('player_speed_locked_pill')
     .onClick(() => {
       Haptics.soft();
       this.onRestoreLockedSpeed();

@@ -29,6 +29,9 @@ export interface DynamicFeedPage {
   offset: string;
   hasMore: boolean;
   error: string;
+  pageNum?: number;
+  rawCount?: number;
+  filteredAll?: boolean;
 }
 
 export interface DynamicReserveClickResult {
@@ -53,13 +56,82 @@ export interface DynamicUpListMoreResult {
   offset: string;
 }
 
-interface RawDynPageResult {
+export interface FilteredDynamicPageStep {
   items: DynamicFeedItem[];
   rawCount: number;
   offset: string;
   hasMore: boolean;
   error: string;
   noData: boolean;
+}
+
+export interface CollectedDynamicPagesResult {
+  items: DynamicFeedItem[];
+  rawCount: number;
+  offset: string;
+  hasMore: boolean;
+  pageNum: number;
+  error: string;
+  noData: boolean;
+  filteredAll: boolean;
+  attempts: number;
+}
+
+/**
+ * 动态流受控补页游标推进器（纯逻辑，支持 Node 单测）：
+ * - 服务端有数据但整页被本地规则（如隐藏直播通知/视频投稿/带货等）过滤完时，严格沿服务端 offset 最多补拉 maxAttempts 页；
+ * - 遇到报错、产出可见动态、服务端无更多数据、offset 为空或停滞时立刻终止，杜绝死循环与页码漂移。
+ */
+export async function collectFilteredDynamicPages(
+  initialOffset: string,
+  initialPageNum: number,
+  maxAttempts: number,
+  fetchPage: (offset: string, pageNum: number) => Promise<FilteredDynamicPageStep>
+): Promise<CollectedDynamicPagesResult> {
+  let curOffset: string = initialOffset;
+  let curPage: number = Math.max(1, initialPageNum);
+  let lastFetchedPage: number = curPage;
+  const safeMax: number = Math.max(1, maxAttempts);
+  let totalRawCount: number = 0;
+  let attempts: number = 0;
+  let lastPage: FilteredDynamicPageStep = {
+    items: [],
+    rawCount: 0,
+    offset: initialOffset,
+    hasMore: false,
+    error: '',
+    noData: false
+  };
+
+  for (let attempt = 0; attempt < safeMax; attempt++) {
+    attempts += 1;
+    lastFetchedPage = curPage;
+    lastPage = await fetchPage(curOffset, curPage);
+    totalRawCount += lastPage.rawCount;
+    if (lastPage.error !== '' || lastPage.items.length > 0 || lastPage.rawCount === 0) {
+      break;
+    }
+    if (!lastPage.hasMore || lastPage.offset === '' || lastPage.offset === curOffset) {
+      break;
+    }
+    if (attempt + 1 < safeMax) {
+      curOffset = lastPage.offset;
+      curPage += 1;
+    }
+  }
+
+  const filteredAll: boolean = lastPage.error === '' && lastPage.items.length === 0 && totalRawCount > 0;
+  return {
+    items: lastPage.error !== '' ? [] : lastPage.items,
+    rawCount: totalRawCount,
+    offset: lastPage.offset,
+    hasMore: lastPage.hasMore,
+    pageNum: lastFetchedPage,
+    error: lastPage.error,
+    noData: lastPage.noData,
+    filteredAll: filteredAll,
+    attempts: attempts
+  };
 }
 
 function hasRawDynamicItems(res: HttpJsonResult): boolean {
@@ -1252,7 +1324,7 @@ export class BiliDynamicApi {
     pageNum: number,
     fallbackAuthorName: string = '',
     fallbackAuthorFace: string = ''
-  ): Promise<RawDynPageResult> {
+  ): Promise<FilteredDynamicPageStep> {
     const resolvedType: string = hostMid > 0 ? 'all' : (type !== '' ? type : 'all');
     const params: Record<string, string> = {
       'timezone_offset': '-480',
@@ -1286,7 +1358,7 @@ export class BiliDynamicApi {
       );
       return {
         items: fb.items,
-        rawCount: fb.items.length,
+        rawCount: fb.rawCount !== undefined ? fb.rawCount : fb.items.length,
         offset: fb.offset,
         hasMore: fb.hasMore,
         error: fb.error,
@@ -1335,10 +1407,10 @@ export class BiliDynamicApi {
           fallbackAuthorName,
           fallbackAuthorFace
         );
-        if (fb.items.length > 0 || !res.ok) {
+        if (fb.items.length > 0 || (fb.rawCount ?? 0) > 0 || !res.ok) {
           return {
             items: fb.items,
-            rawCount: fb.items.length,
+            rawCount: fb.rawCount !== undefined ? fb.rawCount : fb.items.length,
             offset: fb.offset,
             hasMore: fb.hasMore,
             error: fb.error,
@@ -1399,73 +1471,64 @@ export class BiliDynamicApi {
     fallbackAuthorFace: string = ''
   ): Promise<DynamicFeedPage> {
     await BiliHttp.ensureBuvid();
-    let curOffset: string = offset;
-    let curPage: number = Math.max(1, pageNum);
-    let totalRawCount: number = 0;
-    let lastPage: RawDynPageResult = {
-      items: [],
-      rawCount: 0,
-      offset: '',
-      hasMore: false,
-      error: '',
-      noData: false
-    };
-
     // 若服务端返回了动态但整页被本地屏蔽规则过滤完，自动向后补拉最多 2 页（对齐 PiliPlus loadNext）
-    for (let attempt = 0; attempt < 3; attempt++) {
-      lastPage = await BiliDynamicApi.fetchDynamicFeedSinglePage(
-        hostMid,
-        type,
-        curOffset,
-        curPage,
-        fallbackAuthorName,
-        fallbackAuthorFace
-      );
-      totalRawCount += lastPage.rawCount;
-      if (lastPage.error !== '' || lastPage.items.length > 0 || lastPage.rawCount === 0) {
-        break;
+    const collected: CollectedDynamicPagesResult = await collectFilteredDynamicPages(
+      offset,
+      pageNum,
+      3,
+      async (reqOffset: string, reqPage: number): Promise<FilteredDynamicPageStep> => {
+        return await BiliDynamicApi.fetchDynamicFeedSinglePage(
+          hostMid,
+          type,
+          reqOffset,
+          reqPage,
+          fallbackAuthorName,
+          fallbackAuthorFace
+        );
       }
-      if (!lastPage.hasMore || lastPage.offset === '' || lastPage.offset === curOffset) {
-        break;
-      }
-      curOffset = lastPage.offset;
-      curPage += 1;
-    }
+    );
 
-    if (lastPage.error !== '') {
-      return { items: [], offset: lastPage.offset, hasMore: lastPage.hasMore, error: lastPage.error };
-    }
-    if (lastPage.items.length === 0 && totalRawCount > 0) {
-      DiagLog.record('DYN', 'feed filtered all raw=' + String(totalRawCount) + ' type=' + type);
+    if (collected.error !== '') {
       return {
         items: [],
-        offset: lastPage.offset,
-        hasMore: lastPage.hasMore,
+        offset: collected.offset,
+        hasMore: collected.hasMore,
+        pageNum: collected.pageNum,
+        rawCount: collected.rawCount,
+        filteredAll: false,
+        error: collected.error
+      };
+    }
+    if (collected.filteredAll) {
+      DiagLog.record('DYN', 'feed filtered all raw=' + String(collected.rawCount) + ' type=' + type);
+      return {
+        items: [],
+        offset: collected.offset,
+        hasMore: collected.hasMore,
+        pageNum: collected.pageNum,
+        rawCount: collected.rawCount,
+        filteredAll: true,
         error: '当前动态已被过滤规则隐藏，可在设置 → 动态与评论过滤中调整'
       };
     }
-    if (lastPage.items.length === 0 && offset === '' && totalRawCount === 0 && !lastPage.noData) {
+    if (collected.items.length === 0 && offset === '' && collected.rawCount === 0 && !collected.noData) {
       DiagLog.record('DYN', 'feed empty type=' + type + ' host=' + String(hostMid > 0));
     }
     return {
-      items: lastPage.items,
-      offset: lastPage.offset,
-      hasMore: lastPage.hasMore,
+      items: collected.items,
+      offset: collected.offset,
+      hasMore: collected.hasMore,
+      pageNum: collected.pageNum,
+      rawCount: collected.rawCount,
+      filteredAll: false,
       error: ''
     };
   }
 
-  /** 拉取指定 UP 主空间的动态列表（登录优先全量空间流，412/游客无缝降级至 opus 空间动态） */
-  static async fetchUpDynamics(
+  private static async fetchUpSpaceFeedSinglePage(
     hostMid: number,
-    offset: string = '',
-    fallbackAuthorName: string = '',
-    fallbackAuthorFace: string = ''
-  ): Promise<DynamicFeedPage> {
-    if (hostMid <= 0) {
-      return { items: [], offset: '', hasMore: false, error: '' };
-    }
-    const blockGoods: boolean = PrefsStore.settings().blockGoodsDyn;
+    offset: string
+  ): Promise<FilteredDynamicPageStep> {
     const params: Record<string, string> = {
       'host_mid': String(hostMid),
       'timezone_offset': '-480',
@@ -1480,27 +1543,62 @@ export class BiliDynamicApi {
       params,
       { 'referer': 'https://space.bilibili.com/' + String(hostMid) + '/dynamic' }
     );
-    if (res.ok && res.raw !== null) {
-      const data: Record<string, Object> | null = asObj(res.raw['data']);
-      const rawItems = data !== null ? data['items'] : undefined;
-      if (data !== null && Array.isArray(rawItems) && rawItems.length > 0) {
-        const out: DynamicFeedItem[] = [];
-        for (let i = 0; i < rawItems.length; i++) {
-          const obj: Record<string, Object> | null = asObj(rawItems[i] as Object);
-          if (obj !== null) {
-            const parsed: DynamicFeedItem | null = parseDynamicItem(obj);
-            if (parsed !== null) {
-              out.push(parsed);
-            }
-          }
+    if (!res.ok || res.raw === null) {
+      return { items: [], rawCount: 0, offset: '', hasMore: false, error: '', noData: true };
+    }
+    const data: Record<string, Object> | null = asObj(res.raw['data']);
+    const rawItems = data !== null ? data['items'] : undefined;
+    if (data === null || !Array.isArray(rawItems) || rawItems.length === 0) {
+      return { items: [], rawCount: 0, offset: '', hasMore: false, error: '', noData: true };
+    }
+    const out: DynamicFeedItem[] = [];
+    for (let i = 0; i < rawItems.length; i++) {
+      const obj: Record<string, Object> | null = asObj(rawItems[i] as Object);
+      if (obj !== null) {
+        const parsed: DynamicFeedItem | null = parseDynamicItem(obj);
+        if (parsed !== null) {
+          out.push(parsed);
         }
-        return {
-          items: HomeFilterEngine.filterDynamics(out, true),
-          offset: asStr(data['offset']),
-          hasMore: data['has_more'] === true,
-          error: ''
-        };
       }
+    }
+    return {
+      items: HomeFilterEngine.filterDynamics(out, true),
+      rawCount: out.length,
+      offset: asStr(data['offset']),
+      hasMore: data['has_more'] === true,
+      error: '',
+      noData: out.length === 0
+    };
+  }
+
+  /** 拉取指定 UP 主空间的动态列表（登录优先全量空间流，412/游客无缝降级至 opus 空间动态） */
+  static async fetchUpDynamics(
+    hostMid: number,
+    offset: string = '',
+    fallbackAuthorName: string = '',
+    fallbackAuthorFace: string = ''
+  ): Promise<DynamicFeedPage> {
+    if (hostMid <= 0) {
+      return { items: [], offset: '', hasMore: false, error: '' };
+    }
+    const collected: CollectedDynamicPagesResult = await collectFilteredDynamicPages(
+      offset,
+      1,
+      3,
+      async (reqOffset: string, _reqPage: number): Promise<FilteredDynamicPageStep> => {
+        return await BiliDynamicApi.fetchUpSpaceFeedSinglePage(hostMid, reqOffset);
+      }
+    );
+    if (collected.rawCount > 0) {
+      return {
+        items: collected.items,
+        offset: collected.offset,
+        hasMore: collected.hasMore,
+        pageNum: collected.pageNum,
+        rawCount: collected.rawCount,
+        filteredAll: collected.filteredAll,
+        error: ''
+      };
     }
 
     // 游客或 Web 空间流受 412 风控时，回退 B 站无风控 opus 空间动态接口（点击任意卡片由 detail 补全完整正文/图片/评论）

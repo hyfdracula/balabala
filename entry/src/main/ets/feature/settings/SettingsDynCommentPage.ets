@@ -357,6 +357,14 @@ export struct SettingsDynCommentPage {
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.blockDynVideo = v; }); }
                 })
                 SettingsDivider()
+                SettingsToggleRow({
+                  title: '隐藏动态中的直播通知',
+                  subtitle: '不在动态信息流中显示 UP 开播通知与直播卡片，顶部「正在直播」栏与头像直播标识仍保留',
+                  isOn: this.cfg.blockDynLive,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.blockDynLive = v; }); }
+                })
+                  .id('settings_block_dyn_live_toggle')
+                SettingsDivider()
                 SettingsLinkRow({
                   title: '动态屏蔽关键词 / 正则',
                   valueText: this.cfg.dynBlockedKeywords.length > 0 ? (this.cfg.dynBlockedKeywords.length + ' 条') : '',
