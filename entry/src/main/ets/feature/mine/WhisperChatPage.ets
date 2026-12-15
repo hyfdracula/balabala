@@ -11,14 +11,17 @@ import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
+  CommentJumpLink,
   PlayerRouteParam,
   UpSpaceRouteParam,
   WhisperCardPayload,
   WhisperChatRouteParam,
-  WhisperMessageItem
+  WhisperMessageItem,
+  WhisperSubCardItem
 } from '../../common/Types';
 import { BiliUserApi, WhisperMessagesFetchResult, WhisperSendResult } from '../../core/api/BiliUserApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
+import { avToBv } from '../../core/net/Md5';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 
 /**
@@ -170,9 +173,82 @@ export struct WhisperChatPage {
       return true;
     }
     if (card.kind === 'share') {
-      return card.bvid !== '' || card.aid > 0 || (card.epId !== undefined && card.epId > 0) || card.source === 5 || card.source === 16;
+      return card.bvid !== '' || card.aid > 0 ||
+        (card.epId !== undefined && card.epId > 0) ||
+        (card.seasonId !== undefined && card.seasonId > 0) ||
+        card.source === 5 || card.source === 7 || card.source === 9 || card.source === 16 || card.source === 17;
     }
     return false;
+  }
+
+  private openVideoFromWhisper(
+    bvidRaw: string,
+    aidRaw: number,
+    title: string,
+    cover: string,
+    authorName: string,
+    authorMid: number,
+    durationSec: number,
+    isUpOwnPush: boolean,
+    isMine: boolean
+  ): boolean {
+    const resolvedBvid: string = bvidRaw !== '' ? bvidRaw : (aidRaw > 0 ? avToBv(aidRaw) : '');
+    if (resolvedBvid === '') {
+      return false;
+    }
+    PlayPreloadCache.warmVideo(resolvedBvid, 0, undefined, true);
+    const ownerName: string = authorName !== '' ? authorName : (isUpOwnPush && !isMine ? this.param.uname : '');
+    const ownerMid: number = authorMid > 0
+      ? authorMid
+      : (isUpOwnPush && !isMine ? this.param.talkerId : 0);
+    const p: PlayerRouteParam = {
+      bvid: resolvedBvid,
+      aid: aidRaw > 0 ? aidRaw : 0,
+      cid: 0,
+      title: title,
+      cover: cover,
+      ownerName: ownerName,
+      ownerMid: ownerMid,
+      ownerFace: (isUpOwnPush && !isMine) ? this.param.face : '',
+      duration: durationSec > 0 ? durationSec : 0
+    };
+    HeroTransition.clearPendingPlayerSource();
+    pushFreshPlayerRoute(this.stack, p);
+    return true;
+  }
+
+  private handleTextLinkTap(link: CommentJumpLink): void {
+    if (Date.now() - this.lastCardLongPressAt < 650) {
+      return;
+    }
+    const target: string = link.url !== '' ? link.url : link.key;
+    if (target === '') {
+      return;
+    }
+    void BiliLinkNavigator.open({
+      stack: this.stack,
+      rawUrl: target,
+      titleHint: link.title
+    });
+  }
+
+  private handleSubCardTap(sub: WhisperSubCardItem, isMine: boolean): void {
+    if (Date.now() - this.lastCardLongPressAt < 650) {
+      return;
+    }
+    Haptics.tap();
+    if (this.openVideoFromWhisper(sub.bvid, sub.aid, sub.title, sub.cover, '', 0, 0, true, isMine)) {
+      return;
+    }
+    if (sub.url !== '') {
+      void BiliLinkNavigator.open({
+        stack: this.stack,
+        rawUrl: sub.url,
+        titleHint: sub.title
+      });
+      return;
+    }
+    Toast.info('该视频暂无可跳转链接');
   }
 
   private resolvedImageCardW(card: WhisperCardPayload, hasAvatar: boolean): number {
@@ -222,26 +298,37 @@ export struct WhisperChatPage {
       });
       return;
     }
-    if (this.isVideoCardPayload(card) && card.bvid !== '') {
-      PlayPreloadCache.warmVideo(card.bvid, 0, undefined, true);
-      const ownerName: string = card.author !== '' ? card.author : (!isMine ? this.param.uname : '');
-      const ownerMid: number = (card.authorMid !== undefined && card.authorMid > 0)
-        ? card.authorMid
-        : (!isMine ? this.param.talkerId : 0);
-      const p: PlayerRouteParam = {
-        bvid: card.bvid,
-        aid: card.aid > 0 ? card.aid : 0,
-        cid: 0,
-        title: card.title,
-        cover: card.cover,
-        ownerName: ownerName,
-        ownerMid: ownerMid,
-        ownerFace: !isMine ? this.param.face : '',
-        duration: card.durationSec ?? 0
-      };
-      HeroTransition.clearPendingPlayerSource();
-      pushFreshPlayerRoute(this.stack, p);
+    if (card.seasonId !== undefined && card.seasonId > 0) {
+      void BiliLinkNavigator.open({
+        stack: this.stack,
+        rawUrl: 'https://www.bilibili.com/bangumi/play/ss' + String(card.seasonId),
+        titleHint: card.title
+      });
       return;
+    }
+    if (card.kind === 'live' && card.roomId !== undefined && card.roomId > 0) {
+      void BiliLinkNavigator.open({
+        stack: this.stack,
+        rawUrl: card.url !== '' ? card.url : ('https://live.bilibili.com/' + String(card.roomId)),
+        titleHint: card.title
+      });
+      return;
+    }
+    if (this.isVideoCardPayload(card)) {
+      const opened: boolean = this.openVideoFromWhisper(
+        card.bvid,
+        card.aid,
+        card.title,
+        card.cover,
+        card.author,
+        card.authorMid ?? 0,
+        card.durationSec ?? 0,
+        card.kind === 'video_push',
+        isMine
+      );
+      if (opened) {
+        return;
+      }
     }
     if (card.url !== '') {
       void BiliLinkNavigator.open({
@@ -303,6 +390,126 @@ export struct WhisperChatPage {
             }
           })
       )
+    } else if (card.kind === 'video_list' && card.subCards !== undefined && card.subCards.length > 0) {
+      Column({ space: 8 }) {
+        Row({ space: 6 }) {
+          Text(card.badge)
+            .fontSize(10)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.accent)
+            .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.accentSoft)
+          Text(card.title)
+            .fontSize(Tokens.fsFoot)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.fg)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        ForEach(card.subCards, (sub: WhisperSubCardItem, sIdx: number) => {
+          Row({ space: 8 }) {
+            Stack({ alignContent: Alignment.Center }) {
+              if (sub.cover !== '') {
+                Image(sub.cover)
+                  .width('100%')
+                  .height('100%')
+                  .objectFit(ImageFit.Cover)
+                  .backgroundColor(Tokens.surface2)
+              } else {
+                SymbolGlyph($r('sys.symbol.play_video'))
+                  .fontSize(20)
+                  .fontColor([Tokens.accent])
+              }
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph($r('sys.symbol.play_fill'))
+                  .fontSize(11)
+                  .fontColor(['#FFFFFF'])
+                  .margin({ left: 1 })
+              }
+              .width(24)
+              .height(24)
+              .borderRadius(12)
+              .backgroundColor('#7A000000')
+              .hitTestBehavior(HitTestMode.None)
+            }
+            .width(96)
+            .height(54)
+            .borderRadius(Tokens.rSm)
+            .backgroundColor(Tokens.surface2)
+            .clip(true)
+            .flexShrink(0)
+
+            Column({ space: 3 }) {
+              Text(sub.title)
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.fg)
+                .lineHeight(17)
+                .maxLines(2)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .width('100%')
+
+              Row({ space: 6 }) {
+                if (sub.statPrimary !== '') {
+                  Text(sub.statPrimary)
+                    .fontSize(10)
+                    .fontColor(Tokens.dim2)
+                    .maxLines(1)
+                }
+                if (sub.statSecondary !== '') {
+                  Text(sub.statSecondary)
+                    .fontSize(10)
+                    .fontColor(Tokens.dim2)
+                    .maxLines(1)
+                }
+                if (sub.statPrimary === '' && sub.pubDate !== '') {
+                  Text(sub.pubDate)
+                    .fontSize(10)
+                    .fontColor(Tokens.dim2)
+                    .maxLines(1)
+                }
+              }
+              .width('100%')
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+          }
+          .id('whisper_subvideo_' + msg.msgKey + '_' + String(sIdx))
+          .width('100%')
+          .padding(6)
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(this.themeDark ? '#18FFFFFF' : '#08000000')
+          .alignItems(VerticalAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+          .onClick(() => {
+            this.handleSubCardTap(sub, isMine);
+          })
+        }, (sub: WhisperSubCardItem) => sub.bvid !== '' ? sub.bvid : (sub.aid > 0 ? ('av' + String(sub.aid)) : sub.url))
+
+        Row() {
+          Text('点击视频即可播放')
+            .fontSize(10)
+            .fontColor(Tokens.accent)
+          Blank()
+          Text(Format.relativeTime(msg.timestamp))
+            .fontSize(9.5)
+            .fontColor(Tokens.dim2)
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+      }
+      .id('whisper_card_vlist_' + msg.msgKey)
+      .width(this.cardBubbleWidth(hasAvatar))
+      .padding({ left: 11, right: 11, top: 10, bottom: 9 })
+      .borderRadius(Tokens.rCard)
+      .backgroundColor(this.whisperCardBg(isMine))
+      .border(this.whisperCardBorder(isMine))
+      .clip(true)
     } else if (this.isVideoCardPayload(card)) {
       Column({ space: 0 }) {
         // 16:9 视频封面窗口（缺封面精简包自动降级可点击占位视频卡，失效视频呈现灰态）
@@ -456,6 +663,7 @@ export struct WhisperChatPage {
         .width('100%')
         .padding({ left: 11, right: 11, top: 9, bottom: 9 })
       }
+      .id('whisper_card_video_' + msg.msgKey)
       .width(this.cardBubbleWidth(hasAvatar))
       .borderRadius(Tokens.rCard)
       .backgroundColor(this.whisperCardBg(isMine))
@@ -639,6 +847,23 @@ export struct WhisperChatPage {
                     .textAlign(TextAlign.Center)
                     .width('100%')
                     .padding({ top: 4, bottom: 4 })
+                } else if (msg.card !== undefined && msg.card.isSystemTip === true) {
+                  Text(msg.card.title)
+                    .fontSize(11)
+                    .fontColor(msg.card.url !== '' ? Tokens.accent : Tokens.dim2)
+                    .textAlign(TextAlign.Center)
+                    .width('100%')
+                    .padding({ left: 16, right: 16, top: 4, bottom: 4 })
+                    .onClick(() => {
+                      if (msg.card !== undefined && msg.card.url !== '') {
+                        Haptics.tap();
+                        void BiliLinkNavigator.open({
+                          stack: this.stack,
+                          rawUrl: msg.card.url,
+                          titleHint: msg.card.title
+                        });
+                      }
+                    })
                 } else if (msg.senderUid === this.myMid) {
                   Row({ space: 8 }) {
                     Blank()
@@ -650,9 +875,15 @@ export struct WhisperChatPage {
                           content: msg.content,
                           fontSizeVal: Tokens.fsBody,
                           fontColorVal: Tokens.accentInk,
+                          linkColorVal: Tokens.accentInk,
+                          underlineLinks: true,
                           lineHeightVal: 20,
                           fillWidth: false,
-                          maxWidthVal: this.bubbleContentMaxWidth(false)
+                          maxWidthVal: this.bubbleContentMaxWidth(false),
+                          enableLinks: true,
+                          onLinkClick: (link: CommentJumpLink) => {
+                            this.handleTextLinkTap(link);
+                          }
                         })
                         Text(Format.relativeTime(msg.timestamp) + ' · 长按可撤回')
                           .fontSize(9.5)
@@ -670,6 +901,7 @@ export struct WhisperChatPage {
                       .gesture(
                         LongPressGesture({ repeat: false, duration: 420 })
                           .onAction(() => {
+                            this.lastCardLongPressAt = Date.now();
                             this.handleRecall(msg);
                           })
                       )
@@ -705,7 +937,11 @@ export struct WhisperChatPage {
                           fontColorVal: Tokens.fg,
                           lineHeightVal: 20,
                           fillWidth: false,
-                          maxWidthVal: this.bubbleContentMaxWidth(this.param.face !== '')
+                          maxWidthVal: this.bubbleContentMaxWidth(this.param.face !== ''),
+                          enableLinks: true,
+                          onLinkClick: (link: CommentJumpLink) => {
+                            this.handleTextLinkTap(link);
+                          }
                         })
                         Text(Format.relativeTime(msg.timestamp))
                           .fontSize(9.5)

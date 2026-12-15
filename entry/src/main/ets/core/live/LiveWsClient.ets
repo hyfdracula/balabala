@@ -3,8 +3,10 @@ import { BusinessError, zlib } from '@kit.BasicServicesKit';
 import { webSocket } from '@kit.NetworkKit';
 import { DiagLog } from '../../common/DiagLog';
 import { Format } from '../../common/Format';
-import { LiveDanmakuMsg, LiveSuperChatMsg } from '../../common/Types';
+import { LiveDanmakuEmote, LiveDanmakuMsg, LiveSuperChatMsg } from '../../common/Types';
 import { BILI_API_BASE, BILI_LIVE_BASE, BILI_WEB_UA, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
+import { LiveEmoteApi } from './LiveEmoteApi';
+import { parseLiveWsDanmakuPayload, ParsedLiveWsEmoteData } from './LiveEmoteProtocol';
 
 function asObj(v: Object | undefined | null): Record<string, Object> | null {
   if (v !== null && v !== undefined && typeof v === 'object' && !Array.isArray(v)) {
@@ -970,8 +972,15 @@ export class LiveWsClient {
           return;
         }
         const info: Object[] = infoRaw as Object[];
-        const content: string = asStr(info[1]);
-        if (content === '') {
+        const emoteData: ParsedLiveWsEmoteData = parseLiveWsDanmakuPayload(
+          info,
+          (unique: string): LiveDanmakuEmote | undefined => LiveEmoteApi.lookupRoomSticker(this.realRoomId, unique)
+        );
+        let content: string = asStr(info[1]);
+        if (content === '' && emoteData.sticker !== undefined) {
+          content = emoteData.sticker.emoji;
+        }
+        if (content === '' && emoteData.sticker === undefined) {
           return;
         }
         let colorHex: string = '#FFFFFF';
@@ -1005,6 +1014,12 @@ export class LiveWsClient {
             uname = parsedName;
           }
         }
+        if (uid <= 0 && emoteData.fallbackUid > 0) {
+          uid = emoteData.fallbackUid;
+        }
+        if ((uname === '观众' || uname === '') && emoteData.fallbackUname !== '') {
+          uname = emoteData.fallbackUname;
+        }
         let medalLevel: number = 0;
         let medalName: string = '';
         const medalRaw: Object = info[3];
@@ -1013,9 +1028,16 @@ export class LiveWsClient {
           medalLevel = asNum(medalArr[0]);
           medalName = asStr(medalArr[1]);
         }
+        if (medalName === '' && emoteData.fallbackMedalName !== '') {
+          medalName = emoteData.fallbackMedalName;
+          medalLevel = emoteData.fallbackMedalLevel;
+        }
         this.seqCounter += 1;
+        const msgId: string = emoteData.idStr !== ''
+          ? ('ldm_' + emoteData.idStr)
+          : ('ldm_' + Date.now() + '_' + this.seqCounter);
         this.cb.onDanmaku({
-          id: 'ldm_' + Date.now() + '_' + this.seqCounter,
+          id: msgId,
           uname: uname,
           uid: uid,
           content: content,
@@ -1024,7 +1046,10 @@ export class LiveWsClient {
           medalLevel: medalLevel,
           timeSec: Math.floor(Date.now() / 1000),
           mode: dmMode,
-          fontSize: dmFontSize
+          fontSize: dmFontSize,
+          dmType: emoteData.dmType,
+          sticker: emoteData.sticker,
+          inlineEmotes: emoteData.inlineEmotes
         });
       } else if (cmd === 'SUPER_CHAT_MESSAGE' || cmd === 'SUPER_CHAT_MESSAGE_JPN') {
         const d: Record<string, Object> | null = asObj(obj['data']);

@@ -13925,8 +13925,15 @@ export struct PlayerPage {
       Toast.info('请先登录 B 站账号');
       return;
     }
-    const isBangumi: boolean = this.detail !== null && this.detail.isBangumi === true && this.currentEpId > 0;
-    const aidVal: number = this.currentAid > 0 ? this.currentAid : (this.detail !== null ? this.detail.aid : this.param.aid);
+    const seasonIdVal: number = (this.detail !== null && (this.detail.seasonId ?? 0) > 0)
+      ? Math.floor(this.detail.seasonId ?? 0)
+      : Math.floor(this.param.seasonId ?? 0);
+    const isBangumi: boolean = this.detail !== null && this.detail.isBangumi === true &&
+      (this.currentEpId > 0 || seasonIdVal > 0);
+    const rawAidVal: number = this.currentAid > 0
+      ? this.currentAid
+      : (this.detail !== null && this.detail.aid > 0 ? this.detail.aid : this.param.aid);
+    const aidVal: number = rawAidVal > 0 ? rawAidVal : bvToAv(this.currentBvid);
     const ownerMidVal: number = this.detail !== null && this.detail.ownerMid > 0 ? this.detail.ownerMid : this.param.ownerMid;
     const draftSnap: string = this.shareDraft;
     this.shareBusy = true;
@@ -13943,7 +13950,8 @@ export struct PlayerPage {
       draftSnap,
       isBangumi,
       this.currentEpId,
-      target.sessionType ?? 1
+      target.sessionType ?? 1,
+      seasonIdVal
     ).then((res: WhisperSendResult) => {
       if (this.pageDisposed) {
         return;

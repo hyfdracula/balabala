@@ -182,7 +182,7 @@ export function isBiliSiteUrlOrId(raw: string): boolean {
   if (/^(?:(?:www|m|space|live|t|bangumi|member)\.)?bilibili\.com\/\S+/i.test(s)) {
     return true;
   }
-  if (/^BV1[0-9A-Za-z]{9}$/.test(s)) {
+  if (/^BV1[0-9A-Za-z]{9}$/i.test(s)) {
     return true;
   }
   if (/^(?:av\d{4,12}|ep\d{3,10}|ss\d{3,10}|cv\d{3,10})$/i.test(s)) {

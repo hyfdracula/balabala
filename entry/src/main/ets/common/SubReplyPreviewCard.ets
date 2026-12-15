@@ -193,27 +193,32 @@ export struct SubReplyPreviewCard {
                   .width('100%')
               } else {
                 Row({ space: 4 }) {
-                  if (this.isSubUp(sr)) {
-                    Text('UP')
-                      .fontSize(8.5)
-                      .fontWeight(FontWeight.Bold)
-                      .fontColor('#FFFFFF')
-                      .padding({ left: 4, right: 4, top: 1, bottom: 1 })
-                      .borderRadius(3)
-                      .backgroundColor(this.accentColor())
-                      .margin({ top: this.compact ? 1.5 : 2 })
-                      .flexShrink(0)
-                  }
-                  if (shouldTagSubReplyPreview(sr, this.aiCommentFilterMode, this.aiCommentThreshold)) {
-                    Text(sr.aiBotRuleHit === true ? '大肥鱼' : '疑似AI')
-                      .fontSize(8.5)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(Tokens.warn)
-                      .padding({ left: 4, right: 4, top: 1, bottom: 1 })
-                      .borderRadius(3)
-                      .backgroundColor(this.warnTagBg())
-                      .margin({ top: this.compact ? 1.5 : 2 })
-                      .flexShrink(0)
+                  if (this.isSubUp(sr) || shouldTagSubReplyPreview(sr, this.aiCommentFilterMode, this.aiCommentThreshold)) {
+                    Row({ space: 4 }) {
+                      if (this.isSubUp(sr)) {
+                        Text('UP')
+                          .fontSize(8.5)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor('#FFFFFF')
+                          .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                          .borderRadius(3)
+                          .backgroundColor(this.accentColor())
+                          .flexShrink(0)
+                      }
+                      if (shouldTagSubReplyPreview(sr, this.aiCommentFilterMode, this.aiCommentThreshold)) {
+                        Text(sr.aiBotRuleHit === true ? '大肥鱼' : '疑似AI')
+                          .fontSize(8.5)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(Tokens.warn)
+                          .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                          .borderRadius(3)
+                          .backgroundColor(this.warnTagBg())
+                          .flexShrink(0)
+                      }
+                    }
+                    .height(String(this.compact ? 16.5 : 17.5) + 'fp')
+                    .alignItems(VerticalAlign.Center)
+                    .flexShrink(0)
                   }
                   Column() {
                     RichEmoteText({
@@ -224,6 +229,7 @@ export struct SubReplyPreviewCard {
                       fontSizeVal: this.compact ? 11.5 : 12,
                       fontColorVal: this.bodyColor(),
                       lineHeightVal: this.compact ? 16.5 : 17.5,
+                      halfLeadingVal: true,
                       maxLinesVal: 2,
                       enableLinks: true,
                       clickableLinks: false,

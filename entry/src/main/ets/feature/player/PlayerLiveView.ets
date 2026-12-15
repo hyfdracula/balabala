@@ -4,15 +4,29 @@ import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
-import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { Tokens } from '../../common/Tokens';
-import { LiveDanmakuMsg, LiveSuperChatMsg } from '../../common/Types';
+import { LiveDanmakuMsg, LiveEmoteItem, LiveEmotePackage, LiveSuperChatMsg } from '../../common/Types';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import {
   DANMAKU_SEND_COLORS,
   DanmakuSendColor,
   danmakuColorHexOf
 } from '../../core/danmaku/DanmakuSettingsPanel';
+import {
+  LiveChatMessageContent,
+  liveMsgStickerEmoji,
+  liveMsgStickerHeight,
+  liveMsgStickerUnique,
+  liveMsgStickerUrl,
+  liveMsgStickerWidth
+} from '../live/LiveChatMessageContent';
+import { LiveEmotePickerBar } from '../live/LiveEmotePickerBar';
+import {
+  formatLiveMedalBadge,
+  formatLiveSenderPrefix,
+  LiveChatRowMetrics,
+  resolveLiveChatRowMetrics
+} from '../live/LivePlayerHelpers';
 import { LivePanelDataStore } from './PlayerPanelDataStore';
 
 interface LiveDanmakuRow {
@@ -220,6 +234,8 @@ export struct PlayerLivePanelView {
 
   @Prop liveColorBarOpen: boolean = false;
   @Prop liveEmoteOpen: boolean = false;
+  @Prop liveRoomId: number = 0;
+  @Prop liveEmoteRev: number = 0;
   @Prop dmSendMode: number = 1;
   @Prop dmSendColorDec: number = 16777215;
   @Prop liveChatDraft: string = '';
@@ -250,6 +266,8 @@ export struct PlayerLivePanelView {
   onSetSendMode: (mode: number) => void = () => {};
   onSetSendColor: (dec: number) => void = () => {};
   onAppendEmote: (tok: string) => void = () => {};
+  onSendSticker: (item: LiveEmoteItem, pkg: LiveEmotePackage) => void = () => {};
+  onEmotesLoaded: () => void = () => {};
   onToggleColorBar: () => void = () => {};
   onToggleEmoteBar: () => void = () => {};
   onDraftChange: (v: string) => void = () => {};
@@ -277,6 +295,10 @@ export struct PlayerLivePanelView {
 
   private liveDanmakuList(): LiveDanmakuMsg[] {
     return this.liveDanmakuRev >= 0 ? this.liveData.liveDanmakus : this.liveData.liveDanmakus;
+  }
+
+  private liveChatMetrics(): LiveChatRowMetrics {
+    return resolveLiveChatRowMetrics(this.danmakuLiveChatFontSize, this.isCompactSplit);
   }
 
   private liveSuperChatList(): LiveSuperChatMsg[] {
@@ -410,42 +432,55 @@ export struct PlayerLivePanelView {
         List({ space: 6, scroller: this.liveChatScroller }) {
           LazyForEach(this.liveDanmakuSource, (row: LiveDanmakuRow) => {
             ListItem() {
-              Row({ space: 6 }) {
-                if (this.danmakuLiveShowMedal && row.dm.medalName !== '' && row.dm.medalLevel > 0) {
-                  Text(row.dm.medalName + ' ' + row.dm.medalLevel)
-                    .fontSize(9.5)
-                    .fontWeight(FontWeight.Bold)
-                    .fontColor(Tokens.accent)
-                    .padding({ left: 5, right: 5, top: 2, bottom: 2 })
-                    .borderRadius(4)
-                    .backgroundColor(Tokens.accentSoft)
-                    .flexShrink(0)
-                }
-                Text(row.dm.uname + '：')
-                  .fontSize(Math.max(10.5, this.danmakuLiveChatFontSize - 1))
-                  .fontWeight(row.dm.isSelf === true ? FontWeight.Bold : FontWeight.Medium)
-                  .fontColor(row.dm.isSelf === true ? Tokens.accent : Tokens.dim)
-                  .flexShrink(0)
-                Column() {
-                  if (row.dm.content.indexOf('[') >= 0) {
-                    RichEmoteText({
-                      content: row.dm.content,
-                      fontSizeVal: this.danmakuLiveChatFontSize,
-                      fontColorVal: Tokens.fg,
-                      lineHeightVal: Math.round(this.danmakuLiveChatFontSize * 1.42)
-                    })
-                  } else {
-                    Text(row.dm.content)
-                      .fontSize(this.danmakuLiveChatFontSize)
-                      .fontColor(Tokens.fg)
-                      .lineHeight(Math.round(this.danmakuLiveChatFontSize * 1.42))
-                      .width('100%')
+              Row({ space: this.liveChatMetrics().rowGap }) {
+                if (this.danmakuLiveShowMedal && formatLiveMedalBadge(row.dm.medalName, row.dm.medalLevel) !== '') {
+                  Row() {
+                    Text(formatLiveMedalBadge(row.dm.medalName, row.dm.medalLevel))
+                      .fontSize(this.liveChatMetrics().medalFontSize)
+                      .lineHeight(this.liveChatMetrics().medalHeight)
+                      .halfLeading(true)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(Tokens.accent)
+                      .maxLines(1)
+                      .height(String(this.liveChatMetrics().medalHeight) + 'fp')
+                      .padding({ left: this.liveChatMetrics().medalPadH, right: this.liveChatMetrics().medalPadH })
+                      .borderRadius(4)
+                      .backgroundColor(Tokens.accentSoft)
+                      .textAlign(TextAlign.Center)
                   }
+                  .height(String(this.liveChatMetrics().lineHeight) + 'fp')
+                  .alignItems(VerticalAlign.Center)
+                  .flexShrink(0)
+                }
+                Column() {
+                  LiveChatMessageContent({
+                    dmId: row.dm.id,
+                    senderPrefix: formatLiveSenderPrefix(row.dm.uname),
+                    isSelf: row.dm.isSelf === true,
+                    content: row.dm.content,
+                    dmType: row.dm.dmType ?? 0,
+                    stickerUrl: liveMsgStickerUrl(row.dm),
+                    stickerUnique: liveMsgStickerUnique(row.dm),
+                    stickerEmoji: liveMsgStickerEmoji(row.dm),
+                    stickerWidth: liveMsgStickerWidth(row.dm),
+                    stickerHeight: liveMsgStickerHeight(row.dm),
+                    fontSizeVal: this.liveChatMetrics().contentFontSize,
+                    lineHeightVal: this.liveChatMetrics().lineHeight,
+                    roomId: this.liveRoomId,
+                    liveEmoteRev: this.liveEmoteRev,
+                    inlineEmotes: row.dm.inlineEmotes
+                  })
                 }
                 .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
               }
               .width('100%')
-              .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+              .padding({
+                left: this.liveChatMetrics().rowPadH,
+                right: this.liveChatMetrics().rowPadH,
+                top: this.liveChatMetrics().rowPadV,
+                bottom: this.liveChatMetrics().rowPadV
+              })
               .borderRadius(Tokens.rSm)
               .backgroundColor(this.hasPickedMsg && this.pickedMsgId === row.dm.id
                 ? Tokens.accentSoft : Mat.cardBg(this.hdsOn))
@@ -564,9 +599,18 @@ export struct PlayerLivePanelView {
         .alignItems(VerticalAlign.Center)
       }
       if (this.liveEmoteOpen) {
-        EmotePickerBar({
-          onPick: (tok: string) => {
+        LiveEmotePickerBar({
+          roomId: this.liveRoomId,
+          compact: this.isCompactHeight,
+          glassActive: this.isLiveComposeGlassActive(),
+          onPickInline: (tok: string) => {
             this.onAppendEmote(tok);
+          },
+          onSendSticker: (item: LiveEmoteItem, pkg: LiveEmotePackage) => {
+            this.onSendSticker(item, pkg);
+          },
+          onLoaded: () => {
+            this.onEmotesLoaded();
           }
         })
       }
@@ -594,6 +638,8 @@ export struct PlayerLivePanelView {
             .fontSize(17)
             .fontColor([this.liveEmoteOpen ? Tokens.accent : (this.isLiveComposeGlassActive() ? (this.themeDark ? '#D8E0EC' : '#3A404D') : Tokens.dim)])
         }
+        .id('live_chat_emote_btn')
+        .accessibilityText('直播间表情')
         .width(32)
         .height(32)
         .borderRadius(16)
@@ -605,6 +651,7 @@ export struct PlayerLivePanelView {
         })
 
         TextInput({ text: this.liveChatDraft, placeholder: '发条实时直播弹幕互动...' })
+          .id('live_chat_input')
           .layoutWeight(1)
           .height(36)
           .fontSize(Tokens.fsBody)
@@ -628,6 +675,7 @@ export struct PlayerLivePanelView {
           })
 
         Text('发射')
+          .id('live_chat_send_btn')
           .fontSize(Tokens.fsCaption)
           .fontWeight(FontWeight.Medium)
           .fontColor(Tokens.accentInk)

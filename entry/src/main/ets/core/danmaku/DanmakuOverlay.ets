@@ -1,7 +1,15 @@
+import { image } from '@kit.ImageKit';
 import displaySync from '@ohos.graphics.displaySync';
 import { StorageKeys } from '../../common/StorageKeys';
 import { DanmakuItem } from '../../common/Types';
 import { matchAnyPattern } from '../filter/HomeFilterEngine';
+import {
+  computeLiveOverlayStickerSize,
+  LiveStickerDisplaySize,
+  LiveTextSegment,
+  tokenizeLiveDanmakuText
+} from '../live/LiveEmoteProtocol';
+import { BiliHttp } from '../net/BiliHttp';
 import { DANMAKU_FONT_DEFAULT, DanmakuFontManager } from './DanmakuFontManager';
 
 interface ActiveDanmaku {
@@ -19,6 +27,12 @@ interface ActiveDanmaku {
   durationMs: number;
   baseFontPx: number;
   fontPx: number;
+  isSticker: boolean;
+  stickerUrl: string;
+  stickerW: number;
+  stickerH: number;
+  stickerPrefix: string;
+  inlineSegments: LiveTextSegment[] | null;
 }
 
 interface DensitySpec {
@@ -310,6 +324,167 @@ export struct DanmakuOverlay {
   private needsRelayoutAfterTransition: boolean = false;
   private lastStyleFingerprint: string = '';
   private boundHitTest: ((x: number, y: number) => DanmakuItem | null) | null = null;
+  private emoteCache: Map<string, image.PixelMap> = new Map<string, image.PixelMap>();
+  private emoteLoading: Set<string> = new Set<string>();
+  private emoteFailed: Set<string> = new Set<string>();
+  private emoteReleaseTimers: Set<number> = new Set<number>();
+
+  private schedulePixelMapRelease(pm: image.PixelMap): void {
+    const tid: number = setTimeout(() => {
+      this.emoteReleaseTimers.delete(tid);
+      try {
+        void pm.release();
+      } catch (_e) {
+      }
+    }, 150);
+    this.emoteReleaseTimers.add(tid);
+  }
+
+  private clearEmoteCache(immediate: boolean): void {
+    this.emoteReleaseTimers.forEach((tid: number) => {
+      clearTimeout(tid);
+    });
+    this.emoteReleaseTimers.clear();
+    const toRelease: image.PixelMap[] = [];
+    this.emoteCache.forEach((pm: image.PixelMap) => {
+      toRelease.push(pm);
+    });
+    this.emoteCache.clear();
+    this.emoteLoading.clear();
+    this.emoteFailed.clear();
+    for (let i = 0; i < toRelease.length; i++) {
+      if (immediate) {
+        try {
+          void toRelease[i].release();
+        } catch (_e) {
+        }
+      } else {
+        this.schedulePixelMapRelease(toRelease[i]);
+      }
+    }
+  }
+
+  private ensureEmotePixelMap(url: string): void {
+    if (!this.mounted || url === '' || this.emoteCache.has(url) || this.emoteLoading.has(url) || this.emoteFailed.has(url)) {
+      return;
+    }
+    this.emoteLoading.add(url);
+    void (async () => {
+      let imgSrc: image.ImageSource | null = null;
+      let pm: image.PixelMap | null = null;
+      try {
+        const buf: ArrayBuffer | null = await BiliHttp.getBytesShort(url);
+        if (!this.mounted || buf === null || buf.byteLength <= 0) {
+          this.emoteFailed.add(url);
+          return;
+        }
+        imgSrc = image.createImageSource(buf);
+        pm = await imgSrc.createPixelMap();
+        if (!this.mounted) {
+          void pm.release();
+          pm = null;
+          return;
+        }
+        if (this.emoteCache.has(url)) {
+          const oldPm: image.PixelMap | undefined = this.emoteCache.get(url);
+          this.emoteCache.delete(url);
+          if (oldPm !== undefined) {
+            this.schedulePixelMapRelease(oldPm);
+          }
+        }
+        this.emoteCache.set(url, pm);
+        pm = null;
+        while (this.emoteCache.size > 48) {
+          const oldestKey: string | undefined = this.emoteCache.keys().next().value as string | undefined;
+          if (oldestKey === undefined) {
+            break;
+          }
+          const evicted: image.PixelMap | undefined = this.emoteCache.get(oldestKey);
+          this.emoteCache.delete(oldestKey);
+          if (evicted !== undefined) {
+            this.schedulePixelMapRelease(evicted);
+          }
+        }
+        if (this.mounted && this.dmEnabled && this.active.length > 0 && !this.isPlaying) {
+          this.renderCurrentFrame();
+        }
+      } catch (_e) {
+        this.emoteFailed.add(url);
+        if (pm !== null) {
+          try {
+            void pm.release();
+          } catch (_re) {
+          }
+        }
+      } finally {
+        this.emoteLoading.delete(url);
+        if (imgSrc !== null) {
+          try {
+            await imgSrc.release();
+          } catch (_ie) {
+          }
+        }
+      }
+    })();
+  }
+
+  private buildInlineSegments(item: DanmakuItem): LiveTextSegment[] | null {
+    if (!this.isLive || item.inlineEmoteUrls === undefined) {
+      return null;
+    }
+    const keys: string[] = Object.keys(item.inlineEmoteUrls);
+    if (keys.length === 0) {
+      return null;
+    }
+    const segs: LiveTextSegment[] = tokenizeLiveDanmakuText(item.content, undefined, item.inlineEmoteUrls);
+    let hasAnyEmote: boolean = false;
+    for (let i = 0; i < segs.length; i++) {
+      if (segs[i].isEmote && segs[i].url !== '') {
+        hasAnyEmote = true;
+        this.ensureEmotePixelMap(segs[i].url);
+      }
+    }
+    if (!hasAnyEmote) {
+      return null;
+    }
+    if (this.liveShowUser && item.senderName !== undefined && item.senderName.trim() !== '') {
+      const rawName: string = item.senderName.trim();
+      const shortName: string = rawName.length > 8 ? (rawName.substring(0, 8) + '\u2026') : rawName;
+      segs.unshift({ isEmote: false, text: shortName + ': ', url: '' });
+    }
+    return segs;
+  }
+
+  private measureInlineSegmentsWidth(segs: LiveTextSegment[], fontPx: number): number {
+    this.ctx.font = danmakuFontString(this.fontWeightMode, fontPx, this.fontFamily);
+    const iconSize: number = Math.round(fontPx * 1.32);
+    let total: number = 0;
+    for (let i = 0; i < segs.length; i++) {
+      if (segs[i].isEmote && segs[i].url !== '') {
+        total += iconSize + 3;
+      } else if (segs[i].text !== '') {
+        total += this.ctx.measureText(segs[i].text).width;
+      }
+    }
+    return Math.max(28, total + 8);
+  }
+
+  private formatStickerPrefix(item: DanmakuItem): string {
+    if (this.isLive && this.liveShowUser && item.senderName !== undefined && item.senderName.trim() !== '') {
+      const rawName: string = item.senderName.trim();
+      const shortName: string = rawName.length > 8 ? (rawName.substring(0, 8) + '\u2026') : rawName;
+      return shortName + ': ';
+    }
+    return '';
+  }
+
+  private isReadableStickerFallback(raw: string): boolean {
+    const clean: string = raw.trim();
+    if (clean === '') {
+      return false;
+    }
+    return !clean.startsWith('official_') && !clean.startsWith('room_') && !clean.startsWith('upower_');
+  }
 
   private computeStyleFingerprint(): string {
     return this.opacityLevel + '|' +
@@ -385,6 +560,7 @@ export struct DanmakuOverlay {
         this.recentCounts.clear();
         this.spawnedIds.clear();
         this.liveClockMs = 0;
+        this.clearEmoteCache(false);
         this.clearCanvas();
       };
       this.hitBridge.bindOverlay(
@@ -435,6 +611,7 @@ export struct DanmakuOverlay {
     this.recentTexts.clear();
     this.recentCounts.clear();
     this.spawnedIds.clear();
+    this.clearEmoteCache(true);
   }
 
   private rememberSpawnedId(id: string): void {
@@ -652,11 +829,31 @@ export struct DanmakuOverlay {
       }
       const nextBaseFont: number = a.item.fontSize <= 18 ? Math.max(8, baseFont - 2) : baseFont;
       a.baseFontPx = nextBaseFont;
-      a.baseText = this.formatBaseText(a.item);
-      a.displayText = (this.mergeDup && a.mergeCount > 1) ? (a.baseText + ' ×' + a.mergeCount) : a.baseText;
       a.fontPx = this.computeScaledFontPx(nextBaseFont, a.mergeCount);
-      this.ctx.font = danmakuFontString(this.fontWeightMode, a.fontPx, this.fontFamily);
-      a.width = Math.max(28, this.ctx.measureText(a.displayText).width + 8);
+      if (a.isSticker && a.stickerUrl !== '') {
+        const sz: LiveStickerDisplaySize = computeLiveOverlayStickerSize(
+          a.item.stickerUnique ?? '',
+          a.item.stickerWidth ?? 0,
+          a.item.stickerHeight ?? 0,
+          nextBaseFont
+        );
+        a.stickerW = sz.widthVp;
+        a.stickerH = sz.heightVp;
+        a.stickerPrefix = this.formatStickerPrefix(a.item);
+        this.ctx.font = danmakuFontString(this.fontWeightMode, a.fontPx, this.fontFamily);
+        const prefW: number = a.stickerPrefix !== '' ? this.ctx.measureText(a.stickerPrefix).width : 0;
+        a.width = Math.max(28, prefW + a.stickerW + 8);
+      } else {
+        a.baseText = this.formatBaseText(a.item);
+        a.displayText = (this.mergeDup && a.mergeCount > 1) ? (a.baseText + ' ×' + a.mergeCount) : a.baseText;
+        a.inlineSegments = this.buildInlineSegments(a.item);
+        if (a.inlineSegments !== null) {
+          a.width = this.measureInlineSegmentsWidth(a.inlineSegments, a.fontPx);
+        } else {
+          this.ctx.font = danmakuFontString(this.fontWeightMode, a.fontPx, this.fontFamily);
+          a.width = Math.max(28, this.ctx.measureText(a.displayText).width + 8);
+        }
+      }
       a.y = this.computeLaneY(a.item.mode, a.lane, lineHeight, a.fontPx);
       if (a.speedPxPerSec > 0) {
         a.speedPxPerSec = this.computeScrollSpeed(a.width);
@@ -844,9 +1041,12 @@ export struct DanmakuOverlay {
       return false;
     }
 
-    // Pakku 风格 6 秒滑窗相似弹幕合并 + 重复次数字号平滑缩放（自己刚发的弹幕直接独立展示）
-    const normKey: string = normalizePakkuKey(item.content);
-    if (!forceSpawn && this.mergeDup && normKey !== '') {
+    const isSticker: boolean = this.isLive && item.dmType === 1 &&
+      item.stickerUrl !== undefined && item.stickerUrl !== '';
+
+    // Pakku 风格 6 秒滑窗相似弹幕合并 + 重复次数字号平滑缩放（自己刚发的弹幕与直播贴纸直接独立展示）
+    const normKey: string = isSticker ? '' : normalizePakkuKey(item.content);
+    if (!forceSpawn && !isSticker && this.mergeDup && normKey !== '') {
       const lastAt: number | undefined = this.recentTexts.get(normKey);
       if (lastAt !== undefined && Math.abs(nowMs - lastAt) < 6000) {
         const prevCnt: number = this.recentCounts.get(normKey) ?? 1;
@@ -854,13 +1054,18 @@ export struct DanmakuOverlay {
         this.recentCounts.set(normKey, nextCnt);
         this.recentTexts.set(normKey, nowMs);
         for (let j = this.active.length - 1; j >= 0; j--) {
-          if (this.active[j].normKey === normKey) {
+          if (this.active[j].normKey === normKey && !this.active[j].isSticker) {
             this.active[j].mergeCount = nextCnt;
             this.active[j].displayText = this.active[j].baseText + ' ×' + nextCnt;
             const nextFont: number = this.computeScaledFontPx(this.active[j].baseFontPx, nextCnt);
             this.active[j].fontPx = nextFont;
-            this.ctx.font = danmakuFontString(this.fontWeightMode, nextFont, this.fontFamily);
-            this.active[j].width = Math.max(28, this.ctx.measureText(this.active[j].displayText).width + 10);
+            if (this.active[j].inlineSegments !== null) {
+              this.active[j].width = this.measureInlineSegmentsWidth(this.active[j].inlineSegments!, nextFont) +
+                this.ctx.measureText(' ×' + nextCnt).width;
+            } else {
+              this.ctx.font = danmakuFontString(this.fontWeightMode, nextFont, this.fontFamily);
+              this.active[j].width = Math.max(28, this.ctx.measureText(this.active[j].displayText).width + 10);
+            }
             break;
           }
         }
@@ -881,8 +1086,36 @@ export struct DanmakuOverlay {
 
     const fontPx: number = item.fontSize <= 18 ? Math.max(8, baseFont - 2) : baseFont;
     const baseText: string = this.formatBaseText(item);
-    this.ctx.font = danmakuFontString(this.fontWeightMode, fontPx, this.fontFamily);
-    const measuredW: number = Math.max(28, this.ctx.measureText(baseText).width + 8);
+    let stickerUrl: string = '';
+    let stickerW: number = 0;
+    let stickerH: number = 0;
+    let stickerPrefix: string = '';
+    let inlineSegments: LiveTextSegment[] | null = null;
+    let measuredW: number = 28;
+    if (isSticker && item.stickerUrl !== undefined) {
+      stickerUrl = item.stickerUrl;
+      this.ensureEmotePixelMap(stickerUrl);
+      const sz: LiveStickerDisplaySize = computeLiveOverlayStickerSize(
+        item.stickerUnique ?? '',
+        item.stickerWidth ?? 0,
+        item.stickerHeight ?? 0,
+        fontPx
+      );
+      stickerW = sz.widthVp;
+      stickerH = sz.heightVp;
+      stickerPrefix = this.formatStickerPrefix(item);
+      this.ctx.font = danmakuFontString(this.fontWeightMode, fontPx, this.fontFamily);
+      const prefW: number = stickerPrefix !== '' ? this.ctx.measureText(stickerPrefix).width : 0;
+      measuredW = Math.max(28, prefW + stickerW + 8);
+    } else {
+      inlineSegments = this.buildInlineSegments(item);
+      if (inlineSegments !== null) {
+        measuredW = this.measureInlineSegmentsWidth(inlineSegments, fontPx);
+      } else {
+        this.ctx.font = danmakuFontString(this.fontWeightMode, fontPx, this.fontFamily);
+        measuredW = Math.max(28, this.ctx.measureText(baseText).width + 8);
+      }
+    }
 
     if (item.mode === 4 || item.mode === 5) {
       let lane: number = this.pickFixedLane(item.mode, maxLanes);
@@ -907,7 +1140,13 @@ export struct DanmakuOverlay {
         spawnedAtMs: nowMs,
         durationMs: 3600,
         baseFontPx: fontPx,
-        fontPx: fontPx
+        fontPx: fontPx,
+        isSticker: isSticker,
+        stickerUrl: stickerUrl,
+        stickerW: stickerW,
+        stickerH: stickerH,
+        stickerPrefix: stickerPrefix,
+        inlineSegments: inlineSegments
       });
       return true;
     }
@@ -933,7 +1172,13 @@ export struct DanmakuOverlay {
       spawnedAtMs: nowMs,
       durationMs: 11000,
       baseFontPx: fontPx,
-      fontPx: fontPx
+      fontPx: fontPx,
+      isSticker: isSticker,
+      stickerUrl: stickerUrl,
+      stickerW: stickerW,
+      stickerH: stickerH,
+      stickerPrefix: stickerPrefix,
+      inlineSegments: inlineSegments
     });
     return true;
   }
@@ -1002,6 +1247,157 @@ export struct DanmakuOverlay {
     this.ctx.globalAlpha = Math.max(0.15, Math.min(1.0, Number.isFinite(this.opacityLevel) ? this.opacityLevel : 0.85));
     for (let i = 0; i < this.active.length; i++) {
       const a: ActiveDanmaku = this.active[i];
+      if (a.isSticker && a.stickerUrl !== '') {
+        const pm: image.PixelMap | undefined = this.emoteCache.get(a.stickerUrl);
+        if (pm !== undefined) {
+          const drawY: number = Math.max(2, Math.min(this.canvasH - a.stickerH - 2, a.y));
+          let imgX: number = a.x;
+          if (a.item.isSelf === true) {
+            const padX: number = 5;
+            const padY: number = 3;
+            this.ctx.save();
+            traceRoundedRect(this.ctx, a.x - padX, drawY - padY, a.width + padX * 2 - 4, a.stickerH + padY * 2, 10);
+            this.ctx.fillStyle = 'rgba(0,0,0,0.30)';
+            this.ctx.fill();
+            this.ctx.lineWidth = 1.1;
+            this.ctx.strokeStyle = 'rgba(255,255,255,0.82)';
+            this.ctx.stroke();
+            this.ctx.restore();
+          }
+          if (a.stickerPrefix !== '') {
+            const textY: number = drawY + Math.max(0, (a.stickerH - a.fontPx) * 0.5);
+            renderStyledDanmakuText(
+              this.ctx,
+              a.stickerPrefix,
+              imgX,
+              textY,
+              a.fontPx,
+              a.item.colorHex,
+              this.strokeStyle,
+              this.strokeWidth,
+              this.fontWeightMode,
+              this.uniformWhite,
+              false,
+              a.width,
+              this.fontFamily
+            );
+            this.ctx.font = danmakuFontString(this.fontWeightMode, a.fontPx, this.fontFamily);
+            imgX += this.ctx.measureText(a.stickerPrefix).width;
+          }
+          try {
+            this.ctx.drawImage(pm, imgX, drawY, a.stickerW, a.stickerH);
+          } catch (_de) {
+          }
+        } else if (this.emoteFailed.has(a.stickerUrl) && this.isReadableStickerFallback(a.displayText)) {
+          renderStyledDanmakuText(
+            this.ctx,
+            a.displayText,
+            a.x,
+            a.y,
+            a.fontPx,
+            a.item.colorHex,
+            this.strokeStyle,
+            this.strokeWidth,
+            this.fontWeightMode,
+            this.uniformWhite,
+            a.item.isSelf === true,
+            a.width,
+            this.fontFamily
+          );
+        }
+        continue;
+      }
+
+      if (a.inlineSegments !== null) {
+        if (a.item.isSelf === true) {
+          const padX: number = 6;
+          const padY: number = 2;
+          const pillW: number = Math.max(24, a.width + padX * 2 - 8);
+          const pillH: number = a.fontPx + padY * 2 + 2;
+          this.ctx.save();
+          traceRoundedRect(this.ctx, a.x - padX, a.y - padY, pillW, pillH, pillH * 0.5);
+          this.ctx.fillStyle = 'rgba(0,0,0,0.34)';
+          this.ctx.fill();
+          this.ctx.lineWidth = 1.1;
+          this.ctx.strokeStyle = 'rgba(255,255,255,0.82)';
+          this.ctx.stroke();
+          this.ctx.restore();
+        }
+        const iconSize: number = Math.round(a.fontPx * 1.32);
+        const iconY: number = a.y - Math.round((iconSize - a.fontPx) * 0.45);
+        let curX: number = a.x;
+        for (let s = 0; s < a.inlineSegments.length; s++) {
+          const seg: LiveTextSegment = a.inlineSegments[s];
+          if (seg.isEmote && seg.url !== '') {
+            const pm: image.PixelMap | undefined = this.emoteCache.get(seg.url);
+            if (pm !== undefined) {
+              try {
+                this.ctx.drawImage(pm, curX + 1, iconY, iconSize, iconSize);
+              } catch (_de) {
+              }
+              curX += iconSize + 3;
+            } else if (this.emoteFailed.has(seg.url)) {
+              renderStyledDanmakuText(
+                this.ctx,
+                seg.text,
+                curX,
+                a.y,
+                a.fontPx,
+                a.item.colorHex,
+                this.strokeStyle,
+                this.strokeWidth,
+                this.fontWeightMode,
+                this.uniformWhite,
+                false,
+                a.width,
+                this.fontFamily
+              );
+              this.ctx.font = danmakuFontString(this.fontWeightMode, a.fontPx, this.fontFamily);
+              curX += this.ctx.measureText(seg.text).width;
+            } else {
+              curX += iconSize + 3;
+            }
+          } else if (seg.text !== '') {
+            renderStyledDanmakuText(
+              this.ctx,
+              seg.text,
+              curX,
+              a.y,
+              a.fontPx,
+              a.item.colorHex,
+              this.strokeStyle,
+              this.strokeWidth,
+              this.fontWeightMode,
+              this.uniformWhite,
+              false,
+              a.width,
+              this.fontFamily
+            );
+            this.ctx.font = danmakuFontString(this.fontWeightMode, a.fontPx, this.fontFamily);
+            curX += this.ctx.measureText(seg.text).width;
+          }
+        }
+        if (this.mergeDup && a.mergeCount > 1) {
+          const suffix: string = ' ×' + a.mergeCount;
+          renderStyledDanmakuText(
+            this.ctx,
+            suffix,
+            curX,
+            a.y,
+            a.fontPx,
+            a.item.colorHex,
+            this.strokeStyle,
+            this.strokeWidth,
+            this.fontWeightMode,
+            this.uniformWhite,
+            false,
+            a.width,
+            this.fontFamily
+          );
+        }
+        continue;
+      }
+
       renderStyledDanmakuText(
         this.ctx,
         a.displayText,

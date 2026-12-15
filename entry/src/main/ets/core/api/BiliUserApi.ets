@@ -16,6 +16,8 @@ import {
   WhisperSessionItem
 } from '../../common/Types';
 import { BILI_API_BASE, BILI_LIVE_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
+import { LiveEmoteApi } from '../live/LiveEmoteApi';
+import { LiveSendDanmakuOutcome, parseLiveHistoryEmotePayload } from '../live/LiveEmoteProtocol';
 import { PrefsStore } from '../storage/PrefsStore';
 import { asNum, asObj, asStr } from './BiliApiJson';
 import {
@@ -83,6 +85,7 @@ export {
   WatchLaterPageResult
 } from './BiliFavoriteApi';
 export { SeasonSubscribeResult } from './BiliVideoActionApi';
+export { LiveSendDanmakuOutcome } from '../live/LiveEmoteProtocol';
 export {
   BiliMessageApi,
   MessageFeedFetchResult,
@@ -387,40 +390,39 @@ export class BiliUserApi {
 
   // ===================== Milestone 3: 直播弹幕 / 粉丝牌 =====================
 
-  /** 发送直播间实时弹幕（支持自定义颜色与滚动/顶部模式） */
+  /** 发送直播间实时弹幕（兼容布尔返回值，内部委托 LiveEmoteApi 统一协议） */
   static async sendLiveDanmaku(
     roomId: number,
     msg: string,
     color: number = 16777215,
-    mode: number = 1
+    mode: number = 1,
+    dmType: number = 0,
+    emoticonOptions?: string
   ): Promise<boolean> {
-    const csrf: string = BiliHttp.csrfToken();
-    const clean: string = msg.trim();
-    if (csrf === '' || roomId <= 0 || clean === '') {
-      return false;
-    }
-    const cleanMode: number = (mode === 4 || mode === 5) ? mode : 1;
-    const cleanColor: number = Number.isFinite(color) && color >= 0 ? (Math.floor(color) & 0xffffff) : 16777215;
-    const res: HttpJsonResult = await BiliHttp.postFormJson(
-      BILI_LIVE_BASE + '/msg/send',
-      {
-        'bubble': '0',
-        'msg': clean,
-        'color': String(cleanColor),
-        'mode': String(cleanMode),
-        'fontsize': '25',
-        'rnd': String(Math.floor(Date.now() / 1000)),
-        'roomid': String(roomId),
-        'csrf': csrf,
-        'csrf_token': csrf
-      },
-      undefined,
-      { 'referer': 'https://live.bilibili.com/' + String(roomId) }
+    const out: LiveSendDanmakuOutcome = await LiveEmoteApi.sendLiveDanmakuDetailed(
+      roomId,
+      msg,
+      color,
+      mode,
+      dmType,
+      emoticonOptions
     );
-    return res.ok;
+    return out.ok;
   }
 
-  /** 拉取直播间近期历史弹幕（进房即刻填充聊天流，避免空屏干等） */
+  /** 发送直播间实时弹幕或贴纸表情，返回完整结果与服务端拒发提示 */
+  static async sendLiveDanmakuDetailed(
+    roomId: number,
+    msg: string,
+    color: number = 16777215,
+    mode: number = 1,
+    dmType: number = 0,
+    emoticonOptions?: string
+  ): Promise<LiveSendDanmakuOutcome> {
+    return await LiveEmoteApi.sendLiveDanmakuDetailed(roomId, msg, color, mode, dmType, emoticonOptions);
+  }
+
+  /** 拉取直播间近期历史弹幕（进房即刻填充聊天流，完整解析贴纸 emoticon 与行内 emots 表情） */
   static async fetchLiveHistoryDanmaku(roomId: number): Promise<LiveDanmakuMsg[]> {
     if (roomId <= 0) {
       return [];
@@ -448,12 +450,17 @@ export class BiliUserApi {
         if (it === null) {
           continue;
         }
+        const emoteParsed = parseLiveHistoryEmotePayload(it);
         const text: string = asStr(it['text']).trim();
-        if (text === '') {
+        if (text === '' && emoteParsed.sticker === undefined) {
           continue;
         }
-        const uname: string = asStr(it['nickname']) !== '' ? asStr(it['nickname']) : '观众';
-        const uid: number = asNum(it['uid']);
+        const userObj: Record<string, Object> | null = asObj(it['user']);
+        const userBase: Record<string, Object> | null = userObj !== null ? asObj(userObj['base']) : null;
+        const rawNick: string = asStr(it['nickname']).trim();
+        const baseNick: string = userBase !== null ? asStr(userBase['name']).trim() : '';
+        const uname: string = rawNick !== '' ? rawNick : (baseNick !== '' ? baseNick : '观众');
+        const uid: number = asNum(it['uid'], userObj !== null ? asNum(userObj['uid'], 0) : 0);
         let medalLevel: number = 0;
         let medalName: string = '';
         const medalRaw = it['medal'];
@@ -461,18 +468,30 @@ export class BiliUserApi {
           const mArr: Object[] = medalRaw as Object[];
           medalLevel = asNum(mArr[0]);
           medalName = asStr(mArr[1]);
+        } else if (userObj !== null) {
+          const userMedal: Record<string, Object> | null = asObj(userObj['medal']);
+          if (userMedal !== null) {
+            medalLevel = asNum(userMedal['level'], 0);
+            medalName = asStr(userMedal['name']).trim();
+          }
         }
+        const msgId: string = emoteParsed.idStr !== ''
+          ? ('lhist_' + emoteParsed.idStr)
+          : ('lhist_' + roomId + '_' + i + '_' + uid);
         out.push({
-          id: 'lhist_' + roomId + '_' + i + '_' + uid,
+          id: msgId,
           uname: uname,
           uid: uid,
-          content: text,
+          content: text !== '' ? text : (emoteParsed.sticker !== undefined ? emoteParsed.sticker.emoji : ''),
           colorHex: '#FFFFFF',
           medalName: medalName,
           medalLevel: medalLevel,
           timeSec: Math.floor(Date.now() / 1000),
           mode: 1,
-          fontSize: 25
+          fontSize: 25,
+          dmType: emoteParsed.dmType,
+          sticker: emoteParsed.sticker,
+          inlineEmotes: emoteParsed.inlineEmotes
         });
       }
       return out;
@@ -892,7 +911,8 @@ export class BiliUserApi {
     extraText: string = '',
     isBangumi: boolean = false,
     epId: number = 0,
-    sessionType: number = 1
+    sessionType: number = 1,
+    seasonId: number = 0
   ): Promise<WhisperSendResult> {
     return await BiliMessageApi.sendWhisperVideoCardDetailed(
       receiverId,
@@ -905,7 +925,8 @@ export class BiliUserApi {
       extraText,
       isBangumi,
       epId,
-      sessionType
+      sessionType,
+      seasonId
     );
   }
 
@@ -920,7 +941,8 @@ export class BiliUserApi {
     extraText: string = '',
     isBangumi: boolean = false,
     epId: number = 0,
-    sessionType: number = 1
+    sessionType: number = 1,
+    seasonId: number = 0
   ): Promise<boolean> {
     return await BiliMessageApi.sendWhisperVideoCard(
       receiverId,
@@ -933,7 +955,8 @@ export class BiliUserApi {
       extraText,
       isBangumi,
       epId,
-      sessionType
+      sessionType,
+      seasonId
     );
   }
 

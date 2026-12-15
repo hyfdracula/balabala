@@ -33,6 +33,7 @@ export const IM_MSG_TYPE_RECALL: number = 5;
 export const IM_MSG_TYPE_SHARE_V2: number = 7;
 
 export const IM_SHARE_SOURCE_VIDEO: number = 5;
+export const IM_SHARE_SOURCE_BANGUMI_SEASON: number = 7;
 export const IM_SHARE_SOURCE_BANGUMI_EP: number = 16;
 
 export interface WhisperSendResult {
@@ -77,6 +78,7 @@ export interface WhisperVideoCardBuildInput {
   ownerMid: number;
   isBangumi: boolean;
   epId: number;
+  seasonId?: number;
 }
 
 export interface WhisperVideoCardBuildResult {
@@ -146,10 +148,17 @@ export function normalizeShareAvatarUrl(rawFace: string): string {
  * 构造 B 站私信视频/番剧分享卡片 JSON 负载（msg_type = 7 / EN_MSG_TYPE_SHARE_V2）：
  * - 投稿视频（source = 5）：当 aid 缺失时自动通过 bvToAv(bvid) 反推，bvid 缺失时通过 avToBv(aid) 补全；
  * - 番剧/影视剧集（source = 16）：使用 epId 作为 id，并补齐 source_desc 与官方播放链接；
+ * - 番剧整季兜底（source = 7）：无 epId 但有 seasonId 时使用 seasonId 作为 id 并生成 ss 链接；
  * - 封面剥离缩略后缀，确保收件方官方 App 与 BalaBala 均以富媒体视频卡片渲染。
  */
 export function buildWhisperVideoCardContent(input: WhisperVideoCardBuildInput): WhisperVideoCardBuildResult {
-  const isBangumiCard: boolean = input.isBangumi && Number.isFinite(input.epId) && Math.floor(input.epId) > 0;
+  const safeEpId: number = Number.isFinite(input.epId) && input.epId > 0 ? Math.floor(input.epId) : 0;
+  const safeSeasonId: number = (input.seasonId !== undefined && Number.isFinite(input.seasonId) && input.seasonId > 0)
+    ? Math.floor(input.seasonId)
+    : 0;
+  const isBangumiEp: boolean = input.isBangumi && safeEpId > 0;
+  const isBangumiSeason: boolean = input.isBangumi && !isBangumiEp && safeSeasonId > 0;
+  const isBangumiCard: boolean = isBangumiEp || isBangumiSeason;
   let cleanBv: string = input.bvid.trim();
   let resolvedAid: number = Number.isFinite(input.aid) && input.aid > 0 ? Math.floor(input.aid) : 0;
   if (!isBangumiCard) {
@@ -163,29 +172,35 @@ export function buildWhisperVideoCardContent(input: WhisperVideoCardBuildInput):
       cleanBv = avToBv(resolvedAid);
     }
   }
-  const cardId: number = isBangumiCard ? Math.floor(input.epId) : resolvedAid;
+  const source: number = isBangumiEp
+    ? IM_SHARE_SOURCE_BANGUMI_EP
+    : (isBangumiSeason ? IM_SHARE_SOURCE_BANGUMI_SEASON : IM_SHARE_SOURCE_VIDEO);
+  const cardId: number = isBangumiEp ? safeEpId : (isBangumiSeason ? safeSeasonId : resolvedAid);
   if (cardId <= 0) {
     return {
       ok: false,
       cardId: 0,
       bvid: cleanBv,
-      source: isBangumiCard ? IM_SHARE_SOURCE_BANGUMI_EP : IM_SHARE_SOURCE_VIDEO,
+      source: source,
       contentJson: '',
       errorMsg: '视频信息尚未就绪，请稍后重试'
     };
   }
   const cleanTitle: string = input.title.trim() !== ''
     ? input.title.trim()
-    : (cleanBv !== '' ? cleanBv : (isBangumiCard ? ('ep' + String(cardId)) : ('av' + String(cardId))));
+    : (cleanBv !== ''
+      ? cleanBv
+      : (isBangumiEp ? ('ep' + String(cardId)) : (isBangumiSeason ? ('ss' + String(cardId)) : ('av' + String(cardId)))));
   const cleanThumb: string = normalizeShareThumbUrl(input.cover);
   const cleanAuthor: string = input.ownerName.trim();
   const cleanOwnerMid: number = Number.isFinite(input.ownerMid) && input.ownerMid > 0
     ? Math.floor(input.ownerMid)
     : 0;
-  const source: number = isBangumiCard ? IM_SHARE_SOURCE_BANGUMI_EP : IM_SHARE_SOURCE_VIDEO;
-  const targetUrl: string = isBangumiCard
+  const targetUrl: string = isBangumiEp
     ? ('https://www.bilibili.com/bangumi/play/ep' + String(cardId))
-    : ('https://www.bilibili.com/video/' + (cleanBv !== '' ? cleanBv : ('av' + String(cardId))));
+    : (isBangumiSeason
+      ? ('https://www.bilibili.com/bangumi/play/ss' + String(cardId))
+      : ('https://www.bilibili.com/video/' + (cleanBv !== '' ? cleanBv : ('av' + String(cardId)))));
 
   const payload: Record<string, Object> = {};
   payload['id'] = cardId;

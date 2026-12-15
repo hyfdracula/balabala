@@ -15,14 +15,18 @@ export struct RichEmoteText {
   @Prop prefixText: string = '';
   @Prop prefixColorVal: string = '';
   @Prop prefixBold: boolean = false;
+  @Prop prefixStrongBold: boolean = false;
   @Prop fontSizeVal: number = Tokens.fsBody;
   @Prop fontColorVal: string = Tokens.fg;
   @Prop lineHeightVal: number = 21;
+  @Prop halfLeadingVal: boolean = false;
   @Prop maxLinesVal: number = 0;
   @Prop fillWidth: boolean = true;
   @Prop maxWidthVal: number = 0;
   @Prop enableLinks: boolean = false;
   @Prop clickableLinks: boolean = true;
+  @Prop linkColorVal: string = '';
+  @Prop underlineLinks: boolean = false;
   @Prop jumpLinks: CommentJumpLink[] = [];
   @Prop enableTimestamps: boolean = false;
   @Prop maxTimestampSec: number = 0;
@@ -47,6 +51,9 @@ export struct RichEmoteText {
   private linkAccentColor(): string {
     const _d: boolean = this.themeDark;
     const _a: number = this.accentRev;
+    if (this.linkColorVal !== '') {
+      return this.linkColorVal;
+    }
     if (_a < 0 && _d) {
       return Tokens.accent;
     }
@@ -90,7 +97,7 @@ export struct RichEmoteText {
       if (this.prefixText !== '') {
         Span(this.prefixText)
           .fontSize(this.fontSizeVal)
-          .fontWeight(this.prefixBold ? FontWeight.Medium : FontWeight.Normal)
+          .fontWeight(this.prefixStrongBold ? FontWeight.Bold : (this.prefixBold ? FontWeight.Medium : FontWeight.Normal))
           .fontColor(this.prefixColorVal !== '' ? this.prefixColorVal : this.fontColorVal)
       }
       ForEach(this.segments(), (seg: RichTextSegment) => {
@@ -110,6 +117,9 @@ export struct RichEmoteText {
             .fontSize(this.fontSizeVal)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.linkAccentColor())
+            .decoration(this.underlineLinks
+              ? { type: TextDecorationType.Underline, color: this.linkAccentColor() }
+              : { type: TextDecorationType.None })
             .onClick(() => {
               this.triggerLinkClick(seg);
             })
@@ -118,6 +128,9 @@ export struct RichEmoteText {
             .fontSize(this.fontSizeVal)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.linkAccentColor())
+            .decoration(this.underlineLinks
+              ? { type: TextDecorationType.Underline, color: this.linkAccentColor() }
+              : { type: TextDecorationType.None })
         } else if (seg.segKind === 'time_text' && this.onTimestampClick !== undefined && seg.timeSec >= 0) {
           Span(seg.text)
             .fontSize(this.fontSizeVal)
@@ -141,7 +154,9 @@ export struct RichEmoteText {
         }
       }, (seg: RichTextSegment, idx: number) => idx + '_' + seg.segKind + '_' + seg.linkKind + '_' + seg.timeSec + '_' + seg.text + '_' + seg.url + '_' + (this.themeDark ? 'd' : 'l') + '_' + this.accentRev)
     }
+    .fontSize(this.fontSizeVal)
     .lineHeight(this.lineHeightVal)
+    .halfLeading(this.halfLeadingVal)
     .maxLines(this.maxLinesVal > 0 ? this.maxLinesVal : 999)
     .textOverflow({ overflow: TextOverflow.Ellipsis })
     .wordBreak(WordBreak.BREAK_WORD)

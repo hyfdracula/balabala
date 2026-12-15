@@ -157,3 +157,54 @@ export function computeLiveAnchorSubtitle(
   }
   return anchorMid > 0 ? '点击查看主播个人主页' : '正在加载主播信息...';
 }
+
+export interface LiveChatRowMetrics {
+  contentFontSize: number;
+  lineHeight: number;
+  medalFontSize: number;
+  medalHeight: number;
+  medalPadH: number;
+  rowGap: number;
+  rowPadH: number;
+  rowPadV: number;
+}
+
+/**
+ * 统一直播聊天弹幕流单行排版几何度量：
+ * - 将粉丝勋章高度严格锚定在首行 `lineHeight` 之内（搭配 `fp` 槽位与正文 `halfLeading(true)`），
+ *   确保直板 / 折叠双栏 / 阔屏及不同字体档位（11-18）下粉丝牌、昵称与弹幕首行中心严格共线零错位。
+ */
+export function resolveLiveChatRowMetrics(
+  rawFontSize: number,
+  isCompactSplit: boolean
+): LiveChatRowMetrics {
+  const safeFs: number = Number.isFinite(rawFontSize) ? rawFontSize : 13;
+  const contentFontSize: number = Math.max(11, Math.min(18, Math.round(safeFs * 2) / 2));
+  const lineHeight: number = Math.max(contentFontSize + 5, Math.round(contentFontSize * 1.44));
+  const medalFontSize: number = Math.max(9, Math.min(11.5, Math.round((contentFontSize * 0.74) * 2) / 2));
+  const medalHeight: number = Math.max(14, Math.min(lineHeight - 2, Math.round(medalFontSize + 5.5)));
+  return {
+    contentFontSize: contentFontSize,
+    lineHeight: lineHeight,
+    medalFontSize: medalFontSize,
+    medalHeight: medalHeight,
+    medalPadH: isCompactSplit ? 4.5 : 5,
+    rowGap: isCompactSplit ? 5 : 6,
+    rowPadH: isCompactSplit ? 8 : 10,
+    rowPadV: 6
+  };
+}
+
+export function formatLiveMedalBadge(medalName: string, medalLevel: number): string {
+  const name: string = medalName.trim();
+  const level: number = Number.isFinite(medalLevel) ? Math.floor(medalLevel) : 0;
+  if (name === '' || level <= 0) {
+    return '';
+  }
+  return name + ' ' + String(level);
+}
+
+export function formatLiveSenderPrefix(uname: string): string {
+  const clean: string = uname.trim();
+  return (clean !== '' ? clean : '观众') + '：';
+}

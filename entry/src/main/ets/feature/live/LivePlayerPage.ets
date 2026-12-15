@@ -14,7 +14,10 @@ import {
   DanmakuItem,
   FansMedalItem,
   InAppPipPayload,
+  LiveDanmakuEmote,
   LiveDanmakuMsg,
+  LiveEmoteItem,
+  LiveEmotePackage,
   LivePlayInfo,
   LiveQualityOption,
   LiveSuperChatMsg,
@@ -27,6 +30,7 @@ import {
   VideoNotInterestedReason
 } from '../../common/VideoNotInterestedPolicy';
 import { applyVideoNotInterested, setNotInterestedAutoNextPref } from '../home/VideoCardLayoutHelper';
+import { BiliEmoteApi } from '../../core/api/BiliEmoteApi';
 import { BiliLiveApi } from '../../core/api/BiliLiveApi';
 import {
   BiliUpSpaceApi,
@@ -50,6 +54,16 @@ import {
   danmakuWritePrefsToSettings
 } from '../../core/danmaku/DanmakuPrefsModel';
 import { DanmakuQuickPanel, danmakuColorHexOf } from '../../core/danmaku/DanmakuSettingsPanel';
+import { LiveEmoteApi } from '../../core/live/LiveEmoteApi';
+import {
+  extractInlineEmoteUrlMap,
+  isLiveEmoteLocked,
+  isLiveSelfEchoMatch,
+  LiveRecentSentMark,
+  LiveSendDanmakuOutcome,
+  mergeLiveDanmakusWithSelfDedup,
+  resolveLiveEmoteLockHint
+} from '../../core/live/LiveEmoteProtocol';
 import { LiveWsClient } from '../../core/live/LiveWsClient';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { AvPlayerController, computeVideoRenderBox, PlayerCallbacks, VideoRenderBox } from '../../core/player/AvPlayerController';
@@ -213,6 +227,8 @@ export struct LivePlayerPage {
   @State private liveChatDraft: string = '';
   @State private liveColorBarOpen: boolean = false;
   @State private liveEmoteOpen: boolean = false;
+  @State private liveRealRoomId: number = 0;
+  @State private liveEmoteRev: number = 0;
   @State private pickedLiveMsg: LiveDanmakuMsg | null = null;
   @State private liveAnchorMid: number = 0;
   @State private liveAnchorName: string = '';
@@ -268,9 +284,9 @@ export struct LivePlayerPage {
   private exitingToMiniWindow: boolean = false;
   private surfaceId: string = '';
   private sessionSeq: number = 0;
-  private liveRealRoomId: number = 0;
   private liveMetaLoadedRoomId: number = 0;
   private liveHistoryLoadedRoomId: number = 0;
+  private liveEmotesPrefetchedRoomId: number = 0;
   private liveEosReconnectCount: number = 0;
   private liveDanmakuBatch: LiveDanmakuMsg[] = [];
   private liveScDismissedIds: Set<string> = new Set<string>();
@@ -278,8 +294,12 @@ export struct LivePlayerPage {
   private liveChatScrollingUp: boolean = false;
   private lastLiveChatSmoothScrollMs: number = 0;
   private lastLivePopUpdateTs: number = 0;
-  private lastLiveSentText: string = '';
-  private lastLiveSentAtMs: number = 0;
+  private lastLiveSentMark: LiveRecentSentMark = {
+    text: '',
+    emoticonUnique: '',
+    idStr: '',
+    sentAtMs: 0
+  };
   private ownerStatsSeq: number = 0;
   private gestureStartY: number = 0;
   private gestureStartX: number = 0;
@@ -814,6 +834,7 @@ export struct LivePlayerPage {
       this.liveMetaLoadedRoomId = brief.roomId > 0 ? brief.roomId : roomId;
       if (brief.roomId > 0 && this.liveRealRoomId <= 0) {
         this.liveRealRoomId = brief.roomId;
+        this.prefetchLiveRoomEmotes(brief.roomId);
       }
       if (brief.ownerMid > 0) {
         this.liveAnchorMid = Math.floor(brief.ownerMid);
@@ -1046,6 +1067,8 @@ export struct LivePlayerPage {
         this.liveScDismissedIds.clear();
         this.sessionScope.cancelSession('live_sc_expire');
         this.liveHistoryLoadedRoomId = 0;
+        this.liveEmotesPrefetchedRoomId = 0;
+        this.lastLiveSentMark = { text: '', emoticonUnique: '', idStr: '', sentAtMs: 0 };
         this.dmHitBridge.clearLive();
       } else {
         this.clearLiveDanmakuBatch();
@@ -1084,6 +1107,7 @@ export struct LivePlayerPage {
     }
     if (liveInfo.roomId > 0) {
       this.liveRealRoomId = liveInfo.roomId;
+      this.prefetchLiveRoomEmotes(liveInfo.roomId);
     }
     if ((liveInfo.ownerMid ?? 0) > 0 && this.liveAnchorMid <= 0) {
       this.liveAnchorMid = Math.floor(liveInfo.ownerMid!);
@@ -1283,6 +1307,30 @@ export struct LivePlayerPage {
     });
   }
 
+  private prefetchLiveRoomEmotes(roomId: number): void {
+    if (roomId <= 0 || this.pageDisposed || !BiliHttp.hasLoginCookie() || this.liveEmotesPrefetchedRoomId === roomId) {
+      return;
+    }
+    this.liveEmotesPrefetchedRoomId = roomId;
+    void LiveEmoteApi.fetchRoomEmoticons(roomId, false).then((res) => {
+      if (!this.pageDisposed && res.ok && res.packages.length > 0) {
+        this.liveEmoteRev += 1;
+      }
+    });
+  }
+
+  private appendLocalLiveChatMsg(localMsg: LiveDanmakuMsg): void {
+    const merged: LiveDanmakuMsg[] = mergeLiveDanmakusWithSelfDedup(this.liveDanmakus, [localMsg], 180);
+    this.liveDanmakus = merged;
+    if (!this.isFullscreen) {
+      if (!this.liveChatAutoScroll) {
+        this.scrollLiveChatToBottom();
+      } else {
+        this.scheduleLiveChatScrollToBottom(false, true);
+      }
+    }
+  }
+
   private flushLiveDanmakuBatch(): void {
     this.sessionScope.cancelSession('live_dm_flush');
     if (this.pageDisposed || this.liveDanmakuBatch.length === 0) {
@@ -1291,9 +1339,10 @@ export struct LivePlayerPage {
     const incoming: LiveDanmakuMsg[] = this.liveDanmakuBatch.slice();
     this.liveDanmakuBatch = [];
     const wasEmpty: boolean = this.liveDanmakus.length === 0;
-    const merged: LiveDanmakuMsg[] = this.liveDanmakus.concat(incoming);
-    const trimmedHead: boolean = merged.length > 180;
-    this.liveDanmakus = trimmedHead ? merged.slice(merged.length - 180) : merged;
+    const prevLen: number = this.liveDanmakus.length;
+    const merged: LiveDanmakuMsg[] = mergeLiveDanmakusWithSelfDedup(this.liveDanmakus, incoming, 180);
+    const trimmedHead: boolean = prevLen + incoming.length > 180;
+    this.liveDanmakus = merged;
     if (this.liveChatAutoScroll && !this.isFullscreen) {
       const now: number = Date.now();
       const useSmooth: boolean = !wasEmpty && !trimmedHead && incoming.length <= 2 &&
@@ -1315,6 +1364,7 @@ export struct LivePlayerPage {
       onRoomResolved: (realId: number) => {
         if (realId > 0) {
           this.liveRealRoomId = realId;
+          this.prefetchLiveRoomEmotes(realId);
           if (this.liveDanmakus.length === 0) {
             void this.loadLiveHistory(realId);
           }
@@ -1325,26 +1375,41 @@ export struct LivePlayerPage {
           return;
         }
         const myMid: number = BiliHttp.cookieMid();
-        const isEchoSelf: boolean = this.lastLiveSentText !== '' &&
-          msg.content === this.lastLiveSentText &&
-          (Date.now() - this.lastLiveSentAtMs) < 4500 &&
-          (myMid <= 0 || msg.uid === myMid);
+        const isEchoSelf: boolean = isLiveSelfEchoMatch(msg, this.lastLiveSentMark, Date.now(), myMid);
         if (isEchoSelf) {
           msg.isSelf = true;
         }
         if (!isEchoSelf) {
-          const overlayItem: DanmakuItem = {
-            id: msg.id,
-            progressMs: 0,
-            mode: msg.mode !== undefined ? msg.mode : 1,
-            fontSize: msg.fontSize !== undefined ? msg.fontSize : 25,
-            colorHex: msg.colorHex,
-            content: msg.content,
-            weight: 10,
-            senderHash: msg.uid > 0 ? ('live_' + msg.uid) : '',
-            senderName: msg.uname
-          };
-          this.dmHitBridge.pushLive(overlayItem);
+          const skipStickerOverlay: boolean = msg.sticker !== undefined && msg.sticker.inPlayerArea === 0;
+          if (!skipStickerOverlay) {
+            const rid: number = this.currentRoomId();
+            const inlineUrls: Record<string, string> | undefined = msg.sticker === undefined
+              ? extractInlineEmoteUrlMap(
+                msg.content,
+                msg.inlineEmotes,
+                LiveEmoteApi.getRoomInlineUrls(rid),
+                (tok: string): string => BiliEmoteApi.lookupUrl(tok)
+              )
+              : undefined;
+            const overlayItem: DanmakuItem = {
+              id: msg.id,
+              progressMs: 0,
+              mode: msg.mode !== undefined ? msg.mode : 1,
+              fontSize: msg.fontSize !== undefined ? msg.fontSize : 25,
+              colorHex: msg.colorHex,
+              content: msg.content,
+              weight: 10,
+              senderHash: msg.uid > 0 ? ('live_' + msg.uid) : '',
+              senderName: msg.uname,
+              dmType: msg.dmType,
+              stickerUrl: msg.sticker !== undefined ? msg.sticker.url : undefined,
+              stickerUnique: msg.sticker !== undefined ? msg.sticker.emoticonUnique : undefined,
+              stickerWidth: msg.sticker !== undefined ? msg.sticker.width : undefined,
+              stickerHeight: msg.sticker !== undefined ? msg.sticker.height : undefined,
+              inlineEmoteUrls: inlineUrls
+            };
+            this.dmHitBridge.pushLive(overlayItem);
+          }
         }
         this.liveDanmakuBatch.push(msg);
         if (this.liveDanmakuBatch.length > 120) {
@@ -1400,11 +1465,11 @@ export struct LivePlayerPage {
     Haptics.confirm();
     const sendColor: number = this.dmSendColorDec;
     const sendMode: number = this.dmSendMode === 5 ? 5 : 1;
-    void BiliUserApi.sendLiveDanmaku(rid, msg, sendColor, sendMode).then((ok: boolean) => {
+    void BiliUserApi.sendLiveDanmakuDetailed(rid, msg, sendColor, sendMode, 0).then((res: LiveSendDanmakuOutcome) => {
       if (this.pageDisposed) {
         return;
       }
-      if (ok) {
+      if (res.ok) {
         if (overrideText === undefined) {
           this.liveChatDraft = '';
         } else {
@@ -1415,10 +1480,22 @@ export struct LivePlayerPage {
         }
         this.liveEmoteOpen = false;
         this.liveColorBarOpen = false;
-        this.lastLiveSentText = msg;
-        this.lastLiveSentAtMs = Date.now();
+        const nowMs: number = Date.now();
+        this.lastLiveSentMark = {
+          text: msg,
+          emoticonUnique: '',
+          idStr: res.idStr,
+          sentAtMs: nowMs
+        };
+        const inlineUrls: Record<string, string> | undefined = extractInlineEmoteUrlMap(
+          msg,
+          res.inlineEmotes,
+          LiveEmoteApi.getRoomInlineUrls(rid),
+          (tok: string): string => BiliEmoteApi.lookupUrl(tok)
+        );
+        const selfId: string = res.idStr !== '' ? ('self_live_' + res.idStr) : ('self_live_' + String(nowMs));
         const selfOverlay: DanmakuItem = {
-          id: 'self_live_' + Date.now(),
+          id: selfId,
           progressMs: 0,
           mode: sendMode,
           fontSize: 25,
@@ -1426,16 +1503,123 @@ export struct LivePlayerPage {
           content: msg,
           weight: 10,
           senderName: '我',
-          isSelf: true
+          isSelf: true,
+          dmType: 0,
+          inlineEmoteUrls: inlineUrls
         };
         this.dmHitBridge.pushLocal(selfOverlay);
-        if (overrideText === undefined && !this.liveChatAutoScroll) {
-          this.scrollLiveChatToBottom();
-        }
+        this.appendLocalLiveChatMsg({
+          id: selfId,
+          uname: '我',
+          uid: BiliHttp.cookieMid(),
+          content: msg,
+          colorHex: danmakuColorHexOf(sendColor),
+          medalName: '',
+          medalLevel: 0,
+          timeSec: Math.floor(nowMs / 1000),
+          mode: sendMode,
+          fontSize: 25,
+          isSelf: true,
+          dmType: 0,
+          inlineEmotes: res.inlineEmotes
+        });
         Haptics.success();
         Toast.ok('直播弹幕已发送');
       } else {
-        Toast.err('发送直播弹幕失败');
+        Toast.err(res.errorMsg !== '' ? res.errorMsg : '发送直播弹幕失败');
+      }
+    });
+  }
+
+  private sendLiveStickerNow(item: LiveEmoteItem, pkg: LiveEmotePackage, closeCompose: boolean = false): void {
+    const rid: number = this.currentRoomId();
+    if (rid <= 0) {
+      Toast.info('直播间信息尚未就绪');
+      return;
+    }
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('登录后即可发送直播表情');
+      return;
+    }
+    if (isLiveEmoteLocked(item, pkg)) {
+      Haptics.soft();
+      Toast.info(resolveLiveEmoteLockHint(item, pkg));
+      return;
+    }
+    const unique: string = item.emoticonUnique.trim();
+    if (unique === '') {
+      Toast.err('该表情标识缺失，暂无法发送');
+      return;
+    }
+    Haptics.confirm();
+    const sendColor: number = this.dmSendColorDec;
+    const sendMode: number = this.dmSendMode === 5 ? 5 : 1;
+    void BiliUserApi.sendLiveDanmakuDetailed(rid, unique, sendColor, sendMode, 1, '[object Object]').then((res: LiveSendDanmakuOutcome) => {
+      if (this.pageDisposed) {
+        return;
+      }
+      if (res.ok) {
+        if (closeCompose) {
+          this.dmComposeSheetOpen = false;
+        }
+        this.liveEmoteOpen = false;
+        this.liveColorBarOpen = false;
+        const nowMs: number = Date.now();
+        this.lastLiveSentMark = {
+          text: item.emoji,
+          emoticonUnique: unique,
+          idStr: res.idStr,
+          sentAtMs: nowMs
+        };
+        const stickerData: LiveDanmakuEmote = {
+          url: item.url,
+          emoticonUnique: unique,
+          emoji: item.emoji,
+          width: item.width,
+          height: item.height,
+          isDynamic: item.isDynamic,
+          inPlayerArea: item.inPlayerArea,
+          bulgeDisplay: item.bulgeDisplay
+        };
+        const selfId: string = res.idStr !== '' ? ('self_live_' + res.idStr) : ('self_live_' + String(nowMs));
+        if (item.inPlayerArea !== 0) {
+          const selfOverlay: DanmakuItem = {
+            id: selfId,
+            progressMs: 0,
+            mode: sendMode,
+            fontSize: 25,
+            colorHex: danmakuColorHexOf(sendColor),
+            content: item.emoji,
+            weight: 10,
+            senderName: '我',
+            isSelf: true,
+            dmType: 1,
+            stickerUrl: item.url,
+            stickerUnique: unique,
+            stickerWidth: item.width,
+            stickerHeight: item.height
+          };
+          this.dmHitBridge.pushLocal(selfOverlay);
+        }
+        this.appendLocalLiveChatMsg({
+          id: selfId,
+          uname: '我',
+          uid: BiliHttp.cookieMid(),
+          content: item.emoji,
+          colorHex: danmakuColorHexOf(sendColor),
+          medalName: '',
+          medalLevel: 0,
+          timeSec: Math.floor(nowMs / 1000),
+          mode: sendMode,
+          fontSize: 25,
+          isSelf: true,
+          dmType: 1,
+          sticker: stickerData
+        });
+        Haptics.success();
+        Toast.ok('直播表情已发送');
+      } else {
+        Toast.err(res.errorMsg !== '' ? res.errorMsg : '发送直播表情失败');
       }
     });
   }
@@ -1675,6 +1859,8 @@ export struct LivePlayerPage {
     this.liveDanmakuBatch = [];
     this.liveDanmakus = [];
     this.liveSuperChats = [];
+    this.liveEmotesPrefetchedRoomId = 0;
+    this.lastLiveSentMark = { text: '', emoticonUnique: '', idStr: '', sentAtMs: 0 };
     this.dmHitBridge.clearLive();
     this.livePanelData.clear();
     if (this.castUnsub !== null) {
@@ -1813,6 +1999,7 @@ export struct LivePlayerPage {
   dmComposeSheet() {
     PlayerDanmakuComposeSheetView({
       isLive: true,
+      liveRoomId: this.currentRoomId(),
       danmakuOn: this.danmakuOn,
       dmSendMode: this.dmSendMode,
       dmSendFontSize: 25,
@@ -1839,6 +2026,12 @@ export struct LivePlayerPage {
       },
       onSend: () => {
         this.sendLiveDanmakuNow(this.dmDraft, true);
+      },
+      onSendLiveSticker: (item: LiveEmoteItem, pkg: LiveEmotePackage) => {
+        this.sendLiveStickerNow(item, pkg, true);
+      },
+      onLiveEmotesLoaded: () => {
+        this.liveEmoteRev += 1;
       }
     })
   }
@@ -2756,6 +2949,8 @@ export struct LivePlayerPage {
           liveChatUnread: this.liveChatUnread,
           liveColorBarOpen: this.liveColorBarOpen,
           liveEmoteOpen: this.liveEmoteOpen,
+          liveRoomId: this.currentRoomId(),
+          liveEmoteRev: this.liveEmoteRev,
           dmSendMode: this.dmSendMode,
           dmSendColorDec: this.dmSendColorDec,
           liveChatDraft: this.liveChatDraft,
@@ -2896,6 +3091,12 @@ export struct LivePlayerPage {
           },
           onAppendEmote: (tok: string) => {
             this.liveChatDraft = this.liveChatDraft + tok;
+          },
+          onSendSticker: (item: LiveEmoteItem, pkg: LiveEmotePackage) => {
+            this.sendLiveStickerNow(item, pkg, false);
+          },
+          onEmotesLoaded: () => {
+            this.liveEmoteRev += 1;
           },
           onToggleColorBar: () => {
             this.liveColorBarOpen = !this.liveColorBarOpen;

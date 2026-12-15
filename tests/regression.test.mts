@@ -94,6 +94,7 @@ import {
   IM_MSG_TYPE_SHARE_V2,
   IM_MSG_TYPE_TEXT,
   IM_SHARE_SOURCE_BANGUMI_EP,
+  IM_SHARE_SOURCE_BANGUMI_SEASON,
   IM_SHARE_SOURCE_VIDEO,
   isImAuthFailureCode,
   isImBusinessRejectCode,
@@ -101,6 +102,26 @@ import {
   mergeWhisperShareContacts,
   normalizeShareThumbUrl
 } from '../entry/src/main/ets/core/api/BiliImGrpcCodec.ets';
+import { parseWhisperMessageContent } from '../entry/src/main/ets/core/api/WhisperMessageParser.ets';
+import {
+  buildLiveSendDanmakuForm,
+  computeLiveOverlayStickerSize,
+  computeLiveStickerDisplaySize,
+  extractInlineEmoteUrlMap,
+  isLiveEmoteLocked,
+  isLiveEmoteWideBanner,
+  isLiveInlineEmotePkg,
+  isLiveSelfEchoMatch,
+  mapLiveSendRejectReason,
+  mergeLiveDanmakusWithSelfDedup,
+  normalizeLiveEmoteUrl,
+  parseGetEmoticonsPayload,
+  parseLiveHistoryEmotePayload,
+  parseLiveSendResponse,
+  parseLiveWsDanmakuPayload,
+  resolveLiveEmoteLockHint,
+  tokenizeLiveDanmakuText
+} from '../entry/src/main/ets/core/live/LiveEmoteProtocol.ets';
 
 import {
   BigImageSizeCache,
@@ -251,9 +272,12 @@ import { CommentThreadController } from '../entry/src/main/ets/core/comment/Comm
 import {
   computeLiveAnchorSubtitle,
   DEFAULT_LIVE_QUALITIES,
+  formatLiveMedalBadge,
+  formatLiveSenderPrefix,
   isLiveDanmakuBlocked,
   mergeLiveSuperChat,
   pruneExpiredLiveSuperChats,
+  resolveLiveChatRowMetrics,
   resolveLiveQualityBadge,
   resolveLiveQualityOptions
 } from '../entry/src/main/ets/feature/live/LivePlayerHelpers.ets';
@@ -14399,5 +14423,817 @@ describe('Suite 80: Collection / Series Video List Watch Progress & Cross-Playba
     assert.equal(pipSrc.includes('WatchProgressSync.recordLocalProgress('), true);
     assert.equal(audioSrc.includes('WatchProgressSync.recordLocalProgress('), true);
     assert.equal(audioSrc.includes('BiliVideoApi.reportHeartbeat(finishedTrack.bvid, finishedTrack.cid, -1, doneDurSec)'), true);
+  });
+});
+
+// ============================================================================
+// Suite 81: Live Chat Row Alignment & Unified LiveChatMessageContent Fusion (#390 x #391)
+// ============================================================================
+describe('Suite 81: Live Chat Row Alignment & Unified LiveChatMessageContent Fusion (#390 x #391)', () => {
+  it('computes strictly aligned live chat row metrics across font sizes (11-18) and split modes', () => {
+    for (const rawFs of [9, 11, 12, 13, 14, 15, 16, 18, 24, Number.NaN]) {
+      for (const compact of [false, true]) {
+        const m = resolveLiveChatRowMetrics(rawFs, compact);
+        assert.ok(m.contentFontSize >= 11 && m.contentFontSize <= 18);
+        assert.ok(m.lineHeight >= m.contentFontSize + 5);
+        assert.ok(m.medalHeight >= 14 && m.medalHeight <= m.lineHeight - 2,
+          `medalHeight(${m.medalHeight}) must stay inside first lineHeight(${m.lineHeight})`);
+        assert.ok(m.medalFontSize >= 9 && m.medalFontSize <= 11.5);
+        assert.equal(m.rowGap, compact ? 5 : 6);
+        assert.equal(m.rowPadH, compact ? 8 : 10);
+      }
+    }
+    assert.equal(resolveLiveChatRowMetrics(13, false).contentFontSize, 13);
+    assert.equal(resolveLiveChatRowMetrics(13, false).lineHeight, 19);
+    assert.equal(resolveLiveChatRowMetrics(18, false).contentFontSize, 18);
+    assert.equal(resolveLiveChatRowMetrics(11, true).contentFontSize, 11);
+  });
+
+  it('formats medal badge and sender prefix cleanly with fallback guards', () => {
+    assert.equal(formatLiveMedalBadge('舰长牌', 21), '舰长牌 21');
+    assert.equal(formatLiveMedalBadge('  测试牌 ', 5.8), '测试牌 5');
+    assert.equal(formatLiveMedalBadge('', 10), '');
+    assert.equal(formatLiveMedalBadge('   ', 10), '');
+    assert.equal(formatLiveMedalBadge('测试牌', 0), '');
+    assert.equal(formatLiveMedalBadge('测试牌', -3), '');
+
+    assert.equal(formatLiveSenderPrefix('观众A'), '观众A：');
+    assert.equal(formatLiveSenderPrefix('  小明  '), '小明：');
+    assert.equal(formatLiveSenderPrefix(''), '观众：');
+    assert.equal(formatLiveSenderPrefix('   '), '观众：');
+  });
+
+  it('locks down unified #390 x #391 alignment across PlayerLiveView, LiveChatMessageContent, RichEmoteText & brother SubReplyPreviewCard', () => {
+    const viewSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerLiveView.ets'), 'utf8');
+    const contentSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LiveChatMessageContent.ets'), 'utf8');
+    const richSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/RichEmoteText.ets'), 'utf8');
+    const subPreviewSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/SubReplyPreviewCard.ets'), 'utf8');
+
+    // No standalone misaligned nickname sibling in PlayerLiveView
+    assert.equal(viewSrc.includes("Text(row.dm.uname + '：')"), false,
+      'PlayerLiveView must NOT render standalone nickname Text sibling outside LiveChatMessageContent');
+    assert.equal(viewSrc.includes('resolveLiveChatRowMetrics('), true);
+    assert.equal(viewSrc.includes('formatLiveMedalBadge('), true);
+    assert.equal(viewSrc.includes('formatLiveSenderPrefix('), true);
+    assert.equal(viewSrc.includes("String(this.liveChatMetrics().lineHeight) + 'fp'"), true,
+      'Medal slot must use fp-unit lineHeight to track system font scale identically to first text line');
+    assert.equal(viewSrc.includes("String(this.liveChatMetrics().medalHeight) + 'fp'"), true);
+    assert.equal(viewSrc.includes('senderPrefix: formatLiveSenderPrefix(row.dm.uname)'), true);
+    assert.equal(viewSrc.includes('lineHeightVal: this.liveChatMetrics().lineHeight'), true);
+
+    // Unified LiveChatMessageContent merges senderPrefix + content with halfLeading(true) & capped inline emote height
+    assert.equal(contentSrc.includes('@Prop senderPrefix: string'), true);
+    assert.equal(contentSrc.includes('@Prop lineHeightVal: number'), true);
+    assert.equal(contentSrc.includes('Span(this.senderPrefix)'), true);
+    assert.equal(contentSrc.includes('.halfLeading(true)'), true);
+    assert.equal(contentSrc.includes('.fontSize(this.fontSizeVal)'), true);
+    assert.equal(contentSrc.includes('Math.min(this.effectiveLineHeight()'), true);
+
+    // RichEmoteText supports prefixStrongBold, halfLeadingVal & outer fontSize for accurate first-line strut
+    assert.equal(richSrc.includes('@Prop prefixStrongBold: boolean'), true);
+    assert.equal(richSrc.includes('@Prop halfLeadingVal: boolean'), true);
+    assert.equal(richSrc.includes('.halfLeading(this.halfLeadingVal)'), true);
+    assert.equal(richSrc.includes('.fontSize(this.fontSizeVal)\n    .lineHeight(this.lineHeightVal)') ||
+      richSrc.includes('.fontSize(this.fontSizeVal)\r\n    .lineHeight(this.lineHeightVal)'), true);
+
+    // Brother surface SubReplyPreviewCard shares fp badge slot + halfLeadingVal: true
+    assert.equal(subPreviewSrc.includes("String(this.compact ? 16.5 : 17.5) + 'fp'"), true);
+    assert.equal(subPreviewSrc.includes('halfLeadingVal: true'), true);
+  });
+});
+
+// ============================================================================
+// Suite 82: Live Room Emoticon Protocol, Collection/Upower Stickers & Send/Receive Pipeline (#391)
+// ============================================================================
+describe('Suite 82: Live Room Emoticon Protocol, Collection/Upower Stickers & Send/Receive Pipeline (#391)', () => {
+  it('parses GetEmoticons packages across inline (pkg_type=3), official, room, and collection/upower packs with lock metadata', () => {
+    const raw = {
+      code: 0,
+      data: {
+        data: [
+          {
+            pkg_id: 100,
+            pkg_name: '通用小表情',
+            pkg_type: 3,
+            pkg_perm: 1,
+            current_cover: '//i0.hdslb.com/bfs/live/cover_inline.png',
+            emoticons: [
+              {
+                emoticon_id: 278,
+                emoticon_unique: 'emoji_278',
+                emoji: '[热]',
+                descript: '[热]',
+                url: 'http://i0.hdslb.com/bfs/live/hot.png',
+                width: 20,
+                height: 20,
+                perm: 1,
+                is_dynamic: 0,
+                in_player_area: 1,
+                bulge_display: 0,
+                unlock_show_text: ''
+              }
+            ]
+          },
+          {
+            pkg_id: 1,
+            pkg_name: '通用表情',
+            pkg_type: 1,
+            pkg_perm: 1,
+            current_cover: 'http://i0.hdslb.com/bfs/live/official_cover.png',
+            emoticons: [
+              {
+                emoticon_id: 331,
+                emoticon_unique: 'official_331',
+                emoji: '啊',
+                url: 'http://i0.hdslb.com/bfs/live/official_331.png',
+                width: 200,
+                height: 60,
+                perm: 1,
+                is_dynamic: 1,
+                in_player_area: 1,
+                bulge_display: 0
+              }
+            ]
+          },
+          {
+            pkg_id: 888,
+            pkg_name: '星绘收藏集',
+            pkg_type: 5,
+            pkg_perm: 1,
+            current_cover: 'https://i0.hdslb.com/bfs/garb/coll_cover.png',
+            emoticons: [
+              {
+                emoticon_id: 901,
+                emoticon_unique: 'upower_[星绘·沐春灼华 应援装扮_腹黑]',
+                emoji: '[星绘·沐春灼华 应援装扮_腹黑]',
+                url: 'https://i0.hdslb.com/bfs/garb/coll_1.png',
+                width: 20,
+                height: 20,
+                perm: 1,
+                is_dynamic: 0,
+                in_player_area: 1,
+                bulge_display: 1
+              }
+            ]
+          },
+          {
+            pkg_id: 999,
+            pkg_name: '房间专属',
+            pkg_type: 2,
+            pkg_perm: 0,
+            top_show: { top_right: { text: '粉丝牌达到6级解锁' } },
+            emoticons: [
+              {
+                emoticon_id: 501,
+                emoticon_unique: 'room_12345_501',
+                emoji: '贴贴',
+                url: 'http://i0.hdslb.com/bfs/live/room_501.png',
+                width: 162,
+                height: 162,
+                perm: 0,
+                unlock_show_text: '需粉丝牌6级解锁'
+              }
+            ]
+          }
+        ]
+      }
+    };
+
+    const pkgs = parseGetEmoticonsPayload(raw as unknown as Record<string, Object>);
+    assert.equal(pkgs.length, 4);
+    assert.equal(isLiveInlineEmotePkg(pkgs[0].pkgType), true);
+    assert.equal(pkgs[0].currentCover, 'https://i0.hdslb.com/bfs/live/cover_inline.png');
+    assert.equal(pkgs[0].emoticons[0].url, 'https://i0.hdslb.com/bfs/live/hot.png');
+
+    assert.equal(isLiveInlineEmotePkg(pkgs[1].pkgType), false);
+    assert.equal(isLiveEmoteWideBanner(pkgs[1].emoticons[0]), true);
+
+    assert.equal(isLiveInlineEmotePkg(pkgs[2].pkgType), false);
+    assert.equal(isLiveEmoteWideBanner(pkgs[2].emoticons[0]), false);
+    assert.equal(pkgs[2].emoticons[0].emoticonUnique, 'upower_[星绘·沐春灼华 应援装扮_腹黑]');
+    assert.equal(isLiveEmoteLocked(pkgs[2].emoticons[0], pkgs[2]), false);
+
+    assert.equal(isLiveEmoteLocked(pkgs[3].emoticons[0], pkgs[3]), true);
+    assert.equal(resolveLiveEmoteLockHint(pkgs[3].emoticons[0], pkgs[3]), '需粉丝牌6级解锁');
+    assert.equal(normalizeLiveEmoteUrl('  http://i0.hdslb.com/a.png '), 'https://i0.hdslb.com/a.png');
+  });
+
+  it('builds distinct /msg/send form payloads for inline text (dm_type=0) vs sticker/collection emotes (dm_type=1) and parses soft rejections', () => {
+    const textForm = buildLiveSendDanmakuForm({
+      roomId: 21452505,
+      msg: '太强了[热]',
+      color: 16777215,
+      mode: 1,
+      csrf: 'tok123',
+      rndSec: 1700000000,
+      dmType: 0
+    });
+    assert.equal(textForm['dm_type'], '0');
+    assert.equal(textForm['msg'], '太强了[热]');
+    assert.equal(textForm['emoticonOptions'], undefined);
+    assert.equal(textForm['reply_mid'], '0');
+
+    const stickerForm = buildLiveSendDanmakuForm({
+      roomId: 21452505,
+      msg: 'upower_[星绘·沐春灼华 应援装扮_腹黑]',
+      color: 16777215,
+      mode: 5,
+      csrf: 'tok123',
+      rndSec: 1700000001,
+      dmType: 1
+    });
+    assert.equal(stickerForm['dm_type'], '1');
+    assert.equal(stickerForm['msg'], 'upower_[星绘·沐春灼华 应援装扮_腹黑]');
+    assert.equal(stickerForm['emoticonOptions'], '[object Object]');
+    assert.equal(stickerForm['mode'], '5');
+    assert.equal(stickerForm['reply_mid'], undefined);
+
+    const okRes = parseLiveSendResponse(true, 0, '0', {
+      code: 0,
+      msg: '',
+      message: '0',
+      data: {
+        mode_info: {
+          extra: JSON.stringify({
+            id_str: 'abc123456789',
+            dm_type: 0,
+            emots: {
+              '[热]': {
+                emoji: '[热]',
+                emoticon_unique: 'emoji_278',
+                url: 'http://i0.hdslb.com/bfs/live/hot.png',
+                width: 20,
+                height: 20
+              }
+            }
+          })
+        }
+      }
+    } as unknown as Record<string, Object>);
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.idStr, 'abc123456789');
+    assert.equal(okRes.inlineEmotes?.['[热]']?.url, 'https://i0.hdslb.com/bfs/live/hot.png');
+
+    const softF = parseLiveSendResponse(true, 0, '', { code: 0, msg: 'f', message: 'f' } as unknown as Record<string, Object>);
+    assert.equal(softF.ok, false);
+    assert.ok(softF.errorMsg.includes('审核'));
+
+    const softK = parseLiveSendResponse(true, 0, '', { code: 0, msg: 'k', message: 'k' } as unknown as Record<string, Object>);
+    assert.equal(softK.ok, false);
+    assert.ok(softK.errorMsg.includes('屏蔽词'));
+
+    const softRate = parseLiveSendResponse(true, 0, '', { code: 0, msg: 'msg in 1s' } as unknown as Record<string, Object>);
+    assert.equal(softRate.ok, false);
+    assert.ok(softRate.errorMsg.includes('频率'));
+    assert.ok(mapLiveSendRejectReason('', -101).includes('登录'));
+  });
+
+  it('parses WS DANMU_MSG info[0][13] stickers, info[0][15].extra.emots, and gethistory emoticon/emots payloads', () => {
+    const wsStickerMeta: unknown[] = new Array(16).fill(0);
+    wsStickerMeta[12] = 1;
+    wsStickerMeta[13] = {
+      url: 'http://i0.hdslb.com/bfs/garb/coll_1.png',
+      emoticon_unique: 'upower_[星绘·沐春灼华 应援装扮_腹黑]',
+      width: 20,
+      height: 20,
+      in_player_area: 1,
+      bulge_display: 1,
+      is_dynamic: 0
+    };
+    wsStickerMeta[15] = {
+      extra: JSON.stringify({
+        dm_type: 1,
+        id_str: 'dm_upower_001',
+        emoticon_unique: 'upower_[星绘·沐春灼华 应援装扮_腹黑]'
+      }),
+      user: {
+        uid: 9527,
+        base: { name: '星绘粉丝' },
+        medal: { name: '星绘', level: 12 }
+      }
+    };
+    const parsedSticker = parseLiveWsDanmakuPayload([wsStickerMeta, '[星绘·沐春灼华 应援装扮_腹黑]', [0, ''], []] as unknown as Object[]);
+    assert.equal(parsedSticker.dmType, 1);
+    assert.equal(parsedSticker.idStr, 'dm_upower_001');
+    assert.equal(parsedSticker.sticker?.url, 'https://i0.hdslb.com/bfs/garb/coll_1.png');
+    assert.equal(parsedSticker.sticker?.emoticonUnique, 'upower_[星绘·沐春灼华 应援装扮_腹黑]');
+    assert.equal(parsedSticker.fallbackUid, 9527);
+    assert.equal(parsedSticker.fallbackUname, '星绘粉丝');
+    assert.equal(parsedSticker.fallbackMedalName, '星绘');
+
+    const wsInlineMeta: unknown[] = new Array(16).fill(0);
+    wsInlineMeta[12] = 0;
+    wsInlineMeta[13] = '{}';
+    wsInlineMeta[15] = {
+      extra: JSON.stringify({
+        dm_type: 0,
+        id_str: 'dm_inline_002',
+        emots: {
+          '[热]': {
+            emoji: '[热]',
+            descript: '[热]',
+            emoticon_unique: 'emoji_278',
+            url: 'http://i0.hdslb.com/bfs/live/hot.png',
+            width: 20,
+            height: 20
+          }
+        }
+      })
+    };
+    const parsedInline = parseLiveWsDanmakuPayload([wsInlineMeta, '好家伙[热]', [1001, '观众A'], []] as unknown as Object[]);
+    assert.equal(parsedInline.dmType, 0);
+    assert.equal(parsedInline.sticker, undefined);
+    assert.equal(parsedInline.inlineEmotes?.['[热]']?.url, 'https://i0.hdslb.com/bfs/live/hot.png');
+
+    const histSticker = parseLiveHistoryEmotePayload({
+      text: '牛哇',
+      dm_type: 1,
+      id_str: 'hist_001',
+      emoticon: {
+        emoticon_unique: 'room_123_45',
+        text: '牛哇',
+        url: 'http://i0.hdslb.com/bfs/live/room_45.png',
+        width: 162,
+        height: 162,
+        in_player_area: 1
+      },
+      emots: null
+    } as unknown as Record<string, Object>);
+    assert.equal(histSticker.dmType, 1);
+    assert.equal(histSticker.idStr, 'hist_001');
+    assert.equal(histSticker.sticker?.url, 'https://i0.hdslb.com/bfs/live/room_45.png');
+
+    const histInline = parseLiveHistoryEmotePayload({
+      text: '冲冲冲[赞]',
+      dm_type: 0,
+      id_str: 'hist_002',
+      emoticon: { url: '', emoticon_unique: '' },
+      emots: {
+        '[赞]': {
+          emoji: '[赞]',
+          url: '//i0.hdslb.com/bfs/live/zan.png',
+          width: 20,
+          height: 20
+        }
+      }
+    } as unknown as Record<string, Object>);
+    assert.equal(histInline.dmType, 0);
+    assert.equal(histInline.sticker, undefined);
+    assert.equal(histInline.inlineEmotes?.['[赞]']?.url, 'https://i0.hdslb.com/bfs/live/zan.png');
+  });
+
+  it('computes accurate display sizes for upower 20x20 quirk, official wide banners, and room stickers, plus live tokenization & self-echo dedupe', () => {
+    const upowerSize = computeLiveStickerDisplaySize({
+      url: 'https://i0.hdslb.com/bfs/garb/coll_1.png',
+      emoticonUnique: 'upower_[星绘·沐春灼华 应援装扮_腹黑]',
+      emoji: '[星绘·沐春灼华 应援装扮_腹黑]',
+      width: 20,
+      height: 20,
+      isDynamic: false,
+      inPlayerArea: 1,
+      bulgeDisplay: 1
+    }, 13);
+    assert.ok(upowerSize.widthVp >= 48 && upowerSize.widthVp <= 60, `upower widthVp=${upowerSize.widthVp}`);
+    assert.ok(upowerSize.heightVp >= 48 && upowerSize.heightVp <= 60, `upower heightVp=${upowerSize.heightVp}`);
+
+    const officialSize = computeLiveStickerDisplaySize({
+      url: 'https://i0.hdslb.com/bfs/live/official_331.png',
+      emoticonUnique: 'official_331',
+      emoji: '啊',
+      width: 200,
+      height: 60,
+      isDynamic: true,
+      inPlayerArea: 1,
+      bulgeDisplay: 0
+    }, 13);
+    assert.ok(officialSize.widthVp > officialSize.heightVp * 2.5);
+    assert.ok(officialSize.heightVp >= 26);
+
+    const ovUpower = computeLiveOverlayStickerSize('upower_[测试收藏集_开心]', 20, 20, 15);
+    assert.ok(ovUpower.widthVp >= 30 && ovUpower.heightVp >= 30);
+
+    const longTok = '[超级无敌长名字联动数字收藏集专属典藏限定系列装扮_非常非常开心笑哭了表情]';
+    const segs = tokenizeLiveDanmakuText(
+      '哈哈[热]' + longTok + '[未知代号]',
+      {
+        '[热]': { url: 'https://live/hot.png', emoticonUnique: 'emoji_278', emoji: '[热]', width: 20, height: 20, isDynamic: false, inPlayerArea: 1, bulgeDisplay: 0 },
+        [longTok]: { url: 'https://garb/long.png', emoticonUnique: 'upower_long', emoji: longTok, width: 20, height: 20, isDynamic: false, inPlayerArea: 1, bulgeDisplay: 0 }
+      },
+      { '[热]': 'https://room/hot_override.png' },
+      () => ''
+    );
+    assert.equal(segs.length, 4);
+    assert.equal(segs[0].isEmote, false);
+    assert.equal(segs[0].text, '哈哈');
+    assert.equal(segs[1].isEmote, true);
+    assert.equal(segs[1].url, 'https://live/hot.png');
+    assert.equal(segs[2].isEmote, true);
+    assert.equal(segs[2].url, 'https://garb/long.png');
+    assert.equal(segs[3].isEmote, false);
+    assert.equal(segs[3].text, '[未知代号]');
+
+    const urlMap = extractInlineEmoteUrlMap('来[赞]', undefined, { '[赞]': 'https://live/zan.png' });
+    assert.equal(urlMap?.['[赞]'], 'https://live/zan.png');
+
+    const recentMark = {
+      text: '[星绘·沐春灼华 应援装扮_腹黑]',
+      emoticonUnique: 'upower_[星绘·沐春灼华 应援装扮_腹黑]',
+      idStr: 'id_987654321',
+      sentAtMs: 10000
+    };
+    const wsEcho = {
+      id: 'ldm_id_987654321',
+      uname: '我的昵称',
+      uid: 42,
+      content: '[星绘·沐春灼华 应援装扮_腹黑]',
+      colorHex: '#FFFFFF',
+      medalName: '粉丝牌',
+      medalLevel: 10,
+      timeSec: 10,
+      isSelf: true,
+      dmType: 1,
+      sticker: {
+        url: 'https://i0.hdslb.com/bfs/garb/coll_1.png',
+        emoticonUnique: 'upower_[星绘·沐春灼华 应援装扮_腹黑]',
+        emoji: '[星绘·沐春灼华 应援装扮_腹黑]',
+        width: 20,
+        height: 20,
+        isDynamic: false,
+        inPlayerArea: 1,
+        bulgeDisplay: 1
+      }
+    };
+    assert.equal(isLiveSelfEchoMatch(wsEcho, recentMark, 11200, 42), true);
+    assert.equal(isLiveSelfEchoMatch(wsEcho, recentMark, 11200, 999), false);
+    assert.equal(isLiveSelfEchoMatch(wsEcho, recentMark, 17000, 42), false);
+
+    const optimistic = {
+      id: 'self_live_id_987654321',
+      uname: '我',
+      uid: 42,
+      content: '[星绘·沐春灼华 应援装扮_腹黑]',
+      colorHex: '#FFFFFF',
+      medalName: '',
+      medalLevel: 0,
+      timeSec: 10,
+      isSelf: true,
+      dmType: 1,
+      sticker: wsEcho.sticker
+    };
+    const merged = mergeLiveDanmakusWithSelfDedup([optimistic], [wsEcho], 180);
+    assert.equal(merged.length, 1, 'WS echo must upgrade optimistic self sticker in place without duplicating');
+    assert.equal(merged[0].id, 'ldm_id_987654321');
+    assert.equal(merged[0].medalName, '粉丝牌');
+  });
+
+  it('locks down #391 live emote wiring across LiveEmoteApi, LiveWsClient, BiliUserApi, BiliEmoteApi, DanmakuOverlay, LivePlayerPage, PlayerLiveView & PlayerDanmakuSheets', () => {
+    const protocolSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/live/LiveEmoteProtocol.ets'), 'utf8');
+    const apiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/live/LiveEmoteApi.ets'), 'utf8');
+    const wsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/live/LiveWsClient.ets'), 'utf8');
+    const userApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliUserApi.ets'), 'utf8');
+    const emoteApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliEmoteApi.ets'), 'utf8');
+    const overlaySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/danmaku/DanmakuOverlay.ets'), 'utf8');
+    const livePageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const liveViewSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerLiveView.ets'), 'utf8');
+    const dmSheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerDanmakuSheets.ets'), 'utf8');
+    const pickerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LiveEmotePickerBar.ets'), 'utf8');
+    const contentSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LiveChatMessageContent.ets'), 'utf8');
+
+    assert.equal(apiSrc.includes('/xlive/web-ucenter/v2/emoticon/GetEmoticons'), true);
+    assert.equal(apiSrc.includes('/msg/send'), true);
+    assert.equal(wsSrc.includes('parseLiveWsDanmakuPayload('), true);
+    assert.equal(userApiSrc.includes('parseLiveHistoryEmotePayload('), true);
+    assert.equal(userApiSrc.includes('LiveEmoteApi.sendLiveDanmakuDetailed('), true);
+    assert.equal(emoteApiSrc.includes('loadedAuthKey'), true, 'BiliEmoteApi must refresh user collection packs after login');
+    assert.equal(emoteApiSrc.includes('parsePackagesFromRes(pair[0], parsed, 80)'), true);
+    assert.equal(overlaySrc.includes('drawImage('), true);
+    assert.equal(overlaySrc.includes('computeLiveOverlayStickerSize('), true);
+    assert.equal(overlaySrc.includes('this.clearEmoteCache(true)'), true);
+    assert.equal(liveViewSrc.includes('LiveEmotePickerBar('), true);
+    assert.equal(/\bEmotePickerBar\(/.test(liveViewSrc), false, 'Live chat must NOT reuse reply-only EmotePickerBar');
+    assert.equal(liveViewSrc.includes('LiveChatMessageContent('), true);
+    assert.equal(liveViewSrc.includes(".id('live_chat_emote_btn')"), true);
+    assert.equal(dmSheetSrc.includes('LiveEmotePickerBar('), true);
+    assert.equal(dmSheetSrc.includes(".id('live_fs_compose_emote_btn')"), true);
+    assert.equal(livePageSrc.includes('sendLiveStickerNow('), true);
+    assert.equal(livePageSrc.includes('@State private liveRealRoomId: number = 0;'), true);
+    assert.equal(pickerSrc.includes(".id('live_emote_picker')"), true);
+    assert.equal(pickerSrc.includes('aboutToDisappear(): void'), true);
+    assert.equal(contentSrc.includes('computeLiveStickerDisplaySize('), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['LiveEmoteProtocol', protocolSrc],
+      ['LiveEmoteApi', apiSrc],
+      ['LiveEmotePickerBar', pickerSrc],
+      ['LiveChatMessageContent', contentSrc],
+      ['LiveWsClient', wsSrc],
+      ['LivePlayerPage', livePageSrc],
+      ['PlayerLiveView', liveViewSrc],
+      ['PlayerDanmakuSheets', dmSheetSrc]
+    ] as const) {
+      assert.equal(emojiRe.test(src), false, `${name} must not contain literal emoji`);
+    }
+  });
+});
+
+// ============================================================================
+// Suite 83: Whisper Video Playback, Multi-Video Push, Clickable Links & #349 Coexistence (#395)
+// ============================================================================
+describe('Suite 83: Whisper Video Playback, Multi-Video Push, Clickable Links & #349 Coexistence (#395)', () => {
+  it('parses msg_type=7 share cards across video, guochuang, bangumi ep/ss, live (source=4 & legacy source=14), article & lowercase bv1', () => {
+    const avOnly = parseWhisperMessageContent(7, JSON.stringify({
+      author: 'UP-A',
+      headline: '',
+      id: 246551172,
+      source: 5,
+      thumb: 'http://i2.hdslb.com/bfs/archive/test.jpg',
+      title: 'Test Video Share'
+    }));
+    assert.ok(avOnly.card);
+    assert.equal(avOnly.card.kind, 'share');
+    assert.equal(avOnly.card.badge, '视频分享');
+    assert.equal(avOnly.card.bvid, avToBv(246551172));
+    assert.equal(avOnly.card.aid, 246551172);
+    assert.equal(avOnly.card.cover.startsWith('https://i2.hdslb.com/'), true);
+    assert.equal(avOnly.card.url, 'https://www.bilibili.com/video/' + avToBv(246551172));
+    assert.equal(avOnly.card.invalid, undefined);
+
+    const guochuang = parseWhisperMessageContent(7, JSON.stringify({
+      id: 740817783,
+      source: 9,
+      title: 'Guochuang Episode',
+      thumb: 'https://i0.hdslb.com/bfs/archive/gc.jpg'
+    }));
+    assert.ok(guochuang.card);
+    assert.equal(guochuang.card.badge, '国创分享');
+    assert.equal(guochuang.card.bvid, avToBv(740817783));
+    assert.equal(guochuang.card.aid, 740817783);
+    assert.equal(guochuang.card.invalid, undefined);
+
+    const bangumiSeason = parseWhisperMessageContent(7, JSON.stringify({
+      id: 42155,
+      source: 7,
+      title: 'Bangumi Season Card',
+      thumb: 'https://i0.hdslb.com/bfs/bangumi/ss.jpg'
+    }));
+    assert.ok(bangumiSeason.card);
+    assert.equal(bangumiSeason.card.seasonId, 42155);
+    assert.equal(bangumiSeason.card.epId, undefined);
+    assert.equal(bangumiSeason.card.url, 'https://www.bilibili.com/bangumi/play/ss42155');
+    assert.equal(bangumiSeason.card.invalid, undefined);
+
+    const bangumiEp = parseWhisperMessageContent(7, JSON.stringify({
+      id: 812345,
+      source: 16,
+      source_desc: '番剧',
+      title: 'Bangumi Ep 1',
+      thumb: 'https://i0.hdslb.com/bfs/bangumi/ep.jpg'
+    }));
+    assert.ok(bangumiEp.card);
+    assert.equal(bangumiEp.card.epId, 812345);
+    assert.equal(bangumiEp.card.seasonId, undefined);
+    assert.equal(bangumiEp.card.badge, '番剧');
+    assert.equal(bangumiEp.card.url, 'https://www.bilibili.com/bangumi/play/ep812345');
+
+    const liveShare = parseWhisperMessageContent(7, JSON.stringify({
+      id: 21738461,
+      source: 4,
+      title: 'Live Room Card',
+      author: 'Host'
+    }));
+    assert.ok(liveShare.card);
+    assert.equal(liveShare.card.kind, 'live');
+    assert.equal(liveShare.card.roomId, 21738461);
+    assert.equal(liveShare.card.url, 'https://live.bilibili.com/21738461');
+
+    const liveShareLegacy = parseWhisperMessageContent(7, JSON.stringify({
+      id: 21738462,
+      source: 14,
+      title: 'Legacy Live Room Card'
+    }));
+    assert.ok(liveShareLegacy.card);
+    assert.equal(liveShareLegacy.card.kind, 'live');
+    assert.equal(liveShareLegacy.card.roomId, 21738462);
+
+    const lowerUrl = parseWhisperMessageContent(7, JSON.stringify({
+      source: 5,
+      title: 'Lowercase BV URL',
+      url: 'https://www.bilibili.com/video/bv1qH1pzxEdg?share_source=bili_message'
+    }));
+    assert.ok(lowerUrl.card);
+    assert.equal(lowerUrl.card.bvid, 'BV1qH1pzxEdg');
+    assert.equal(lowerUrl.card.aid, bvToAv('BV1qH1pzxEdg'));
+  });
+
+  it('parses msg_type=11 attach_msg object cleanly without [object Object] and distinguishes deleted vs sparse payloads', () => {
+    const pushWithObjAttach = parseWhisperMessageContent(11, JSON.stringify({
+      title: 'Embedded Dev Video',
+      times: 308,
+      cover: 'http://i2.hdslb.com/bfs/archive/push.jpg',
+      rid: 740817783,
+      type_: 8,
+      desc: 'Video desc',
+      bvid: 'BV1Dk4y1E7MZ',
+      view: 13492,
+      danmaku: 5,
+      attach_msg: { id: 99, content: 'UP主赠言：欢迎来看新视频' }
+    }));
+    assert.ok(pushWithObjAttach.card);
+    assert.equal(pushWithObjAttach.card.kind, 'video_push');
+    assert.equal(pushWithObjAttach.card.bvid, 'BV1Dk4y1E7MZ');
+    assert.equal(pushWithObjAttach.card.subtitle, 'UP主赠言：欢迎来看新视频');
+    assert.equal(pushWithObjAttach.card.subtitle.includes('[object Object]'), false);
+    assert.equal(pushWithObjAttach.card.invalid, undefined);
+
+    const deletedPush = parseWhisperMessageContent(11, JSON.stringify({
+      title: '',
+      times: 0,
+      cover: '',
+      rid: 740817783,
+      type_: 8,
+      bvid: 'BV1Dk4y1E7MZ',
+      view: 0,
+      danmaku: 0,
+      attach_msg: null
+    }));
+    assert.ok(deletedPush.card);
+    assert.equal(deletedPush.card.invalid, true);
+
+    const sparsePush = parseWhisperMessageContent(11, JSON.stringify({
+      rid: 740817783,
+      type: 8,
+      attach_msg: { id: 100, content: 'UP主赠言：精简包也能看' }
+    }));
+    assert.ok(sparsePush.card);
+    assert.equal(sparsePush.card.invalid, undefined);
+    assert.equal(sparsePush.card.bvid, avToBv(740817783));
+    assert.equal(sparsePush.card.subtitle, 'UP主赠言：精简包也能看');
+  });
+
+  it('parses msg_type=16 multi-video sub_cards, msg_type=14 sourceID, msg_type=10 config, msg_type=18 tips & clickable lowercase bv1 links', () => {
+    const pushList = parseWhisperMessageContent(16, JSON.stringify({
+      main_title: '更多宝藏内容',
+      reply_content: '感谢关注，欢迎看看往期视频',
+      sub_cards: [
+        {
+          card_id: 379743801,
+          card_type: 1,
+          jump_url: 'https://b23.tv/BV1hZ4y197Cz',
+          cover_url: 'http://i2.hdslb.com/bfs/archive/sub1.jpg',
+          field1: '评测视频一',
+          field2: '2025-12-10',
+          field3: '20万',
+          icon3: 1,
+          field4: '479',
+          icon4: 3
+        },
+        {
+          card_id: 768716232,
+          card_type: 1,
+          jump_url: 'https://b23.tv/shortCodeOnly',
+          cover_url: 'http://i1.hdslb.com/bfs/archive/sub2.jpg',
+          field1: '评测视频二',
+          field2: '2025-12-12',
+          field3: '15万',
+          icon3: 1,
+          field4: '297',
+          icon4: 3
+        }
+      ]
+    }));
+    assert.ok(pushList.card);
+    assert.equal(pushList.card.kind, 'video_list');
+    assert.equal(pushList.card.title, '更多宝藏内容');
+    assert.equal(pushList.summary, '感谢关注，欢迎看看往期视频');
+    assert.ok(pushList.card.subCards);
+    assert.equal(pushList.card.subCards.length, 2);
+    assert.equal(pushList.card.subCards[0].bvid, 'BV1hZ4y197Cz');
+    assert.equal(pushList.card.subCards[0].statPrimary, '20万播放');
+    assert.equal(pushList.card.subCards[0].statSecondary, '479弹幕');
+    assert.equal(pushList.card.subCards[1].bvid, avToBv(768716232));
+
+    const liveCommon = parseWhisperMessageContent(14, JSON.stringify({
+      author: '主播甲',
+      cover: 'https://i1.hdslb.com/bfs/face/live.jpg',
+      desc: '正在直播',
+      source: '直播',
+      sourceID: '21738461',
+      title: '晚会直播'
+    }));
+    assert.ok(liveCommon.card);
+    assert.equal(liveCommon.card.kind, 'live');
+    assert.equal(liveCommon.card.roomId, 21738461);
+    assert.equal(liveCommon.card.url, 'https://live.bilibili.com/21738461');
+
+    const notify = parseWhisperMessageContent(10, JSON.stringify({
+      title: '直播开始提醒',
+      text: '你预约的直播已开始',
+      jump_uri: '',
+      jump_uri_config: { all_uri: 'https://live.bilibili.com/22747055', text: '进入直播间' },
+      biz_content: { cover: '', backup_cover: 'http://i0.hdslb.com/bfs/live/cover.jpg' }
+    }));
+    assert.ok(notify.card);
+    assert.equal(notify.card.kind, 'live');
+    assert.equal(notify.card.roomId, 22747055);
+    assert.equal(notify.card.cover.startsWith('https://i0.hdslb.com/'), true);
+
+    const tip = parseWhisperMessageContent(18, JSON.stringify({
+      content: JSON.stringify([
+        { text: '对方主动回复或关注你前，最多发送1条消息', color_day: '#9499A0', color_nig: '#9499A0' }
+      ])
+    }));
+    assert.ok(tip.card);
+    assert.equal(tip.card.isSystemTip, true);
+    assert.equal(tip.card.kind, 'tip');
+    assert.equal(tip.text, '对方主动回复或关注你前，最多发送1条消息');
+    assert.equal(tip.text.includes('color_day'), false);
+
+    const sticker = parseWhisperMessageContent(6, JSON.stringify({
+      url: 'https://i0.hdslb.com/bfs/garb/sticker.png',
+      width: 240,
+      height: 240
+    }));
+    assert.ok(sticker.card);
+    assert.equal(sticker.card.kind, 'image');
+    assert.equal(sticker.card.badge, '表情');
+
+    const linkSegs = tokenizeRichText('[充电消息] 点击蓝色链接即可观看：BV1S5CnzvE21 和 bv1qH1pzxEdg', [], true, false, 0);
+    const linkTexts = linkSegs.filter((s) => s.segKind === 'link_text');
+    assert.equal(linkTexts.length, 2);
+    assert.equal(linkTexts[0].text.trim(), 'BV1S5CnzvE21');
+    assert.equal(linkTexts[0].linkKey, 'BV1S5CnzvE21');
+    assert.equal(linkTexts[0].linkKind, 'video');
+    assert.equal(linkTexts[1].text.trim(), 'bv1qH1pzxEdg');
+    assert.equal(linkTexts[1].linkKey, 'bv1qH1pzxEdg');
+    assert.equal(linkTexts[1].linkKind, 'video');
+  });
+
+  it('round-trips buildWhisperVideoCardContent (including bangumi seasonId source=7) into WhisperMessageParser and preserves #349 contracts', () => {
+    const builtVideo = buildWhisperVideoCardContent({
+      aid: 0,
+      bvid: 'BV1qH1pzxEdg',
+      title: '鸿蒙互联测试',
+      cover: 'http://i0.hdslb.com/bfs/archive/abc.jpg@640w.webp',
+      ownerName: '老牛',
+      ownerMid: 12345,
+      isBangumi: false,
+      epId: 0
+    });
+    assert.equal(builtVideo.ok, true);
+    assert.equal(builtVideo.source, IM_SHARE_SOURCE_VIDEO);
+    const reparsedVideo = parseWhisperMessageContent(7, builtVideo.contentJson);
+    assert.ok(reparsedVideo.card);
+    assert.equal(reparsedVideo.card.bvid, 'BV1qH1pzxEdg');
+    assert.equal(reparsedVideo.card.aid, bvToAv('BV1qH1pzxEdg'));
+
+    const builtSeason = buildWhisperVideoCardContent({
+      aid: 0,
+      bvid: '',
+      title: '番剧整季',
+      cover: 'https://i0.hdslb.com/bfs/bangumi/ss.jpg@480w.webp',
+      ownerName: '',
+      ownerMid: 0,
+      isBangumi: true,
+      epId: 0,
+      seasonId: 42155
+    });
+    assert.equal(builtSeason.ok, true);
+    assert.equal(builtSeason.source, IM_SHARE_SOURCE_BANGUMI_SEASON);
+    assert.equal(builtSeason.cardId, 42155);
+    const reparsedSeason = parseWhisperMessageContent(7, builtSeason.contentJson);
+    assert.ok(reparsedSeason.card);
+    assert.equal(reparsedSeason.card.seasonId, 42155);
+    assert.equal(reparsedSeason.card.epId, undefined);
+    assert.equal(reparsedSeason.card.url, 'https://www.bilibili.com/bangumi/play/ss42155');
+
+    const msgApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliMessageApi.ets'), 'utf8');
+    const chatSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/WhisperChatPage.ets'), 'utf8');
+    const richSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/RichEmoteText.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+
+    assert.equal(msgApiSrc.includes("from './WhisperMessageParser'"), true);
+    assert.equal(msgApiSrc.includes('getVcJsonWithWbiRetry('), true);
+    assert.equal(msgApiSrc.includes('sendImGrpcMessage('), true, 'Must keep #349 pink-app gRPC transport');
+    assert.equal(msgApiSrc.includes('buildAppGrpcHeaders('), true, 'Must keep #349 android app_id=1 headers');
+
+    assert.equal(chatSrc.includes('enableLinks: true'), true);
+    assert.equal(chatSrc.includes('linkColorVal: Tokens.accentInk'), true);
+    assert.equal(chatSrc.includes('underlineLinks: true'), true);
+    assert.equal(chatSrc.includes('handleTextLinkTap('), true);
+    assert.equal(chatSrc.includes('handleSubCardTap('), true);
+    assert.equal(chatSrc.includes("card.kind === 'video_list'"), true);
+    assert.equal(chatSrc.includes('card.isSystemTip === true'), true);
+    assert.equal(chatSrc.includes('card.seasonId !== undefined && card.seasonId > 0'), true);
+    assert.equal(chatSrc.includes("card.kind === 'live' && card.roomId !== undefined && card.roomId > 0"), true);
+    assert.equal(chatSrc.includes('sendWhisperMessageDetailed('), true, 'Must keep #349 detailed send');
+    assert.equal(chatSrc.includes('recallWhisperMessageDetailed('), true, 'Must keep #349 detailed recall');
+
+    assert.equal(richSrc.includes('@Prop linkColorVal: string'), true);
+    assert.equal(richSrc.includes('@Prop underlineLinks: boolean'), true);
+
+    assert.equal(playerSrc.includes('bvToAv(this.currentBvid)'), true);
+    assert.equal(playerSrc.includes('seasonIdVal'), true);
+    assert.equal(playerSrc.includes('BiliUserApi.sendWhisperVideoCardDetailed('), true);
   });
 });

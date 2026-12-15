@@ -1,0 +1,873 @@
+import {
+  LiveDanmakuEmote,
+  LiveDanmakuMsg,
+  LiveEmoteItem,
+  LiveEmotePackage
+} from '../../common/Types';
+
+export interface LiveSendFormInput {
+  roomId: number;
+  msg: string;
+  color: number;
+  mode: number;
+  csrf: string;
+  rndSec: number;
+  dmType?: number;
+  emoticonOptions?: string;
+}
+
+export interface LiveSendDanmakuOutcome {
+  ok: boolean;
+  code: number;
+  errorMsg: string;
+  idStr: string;
+  dmType: number;
+  inlineEmotes?: Record<string, LiveDanmakuEmote>;
+}
+
+export interface ParsedLiveWsEmoteData {
+  dmType: number;
+  idStr: string;
+  sticker?: LiveDanmakuEmote;
+  inlineEmotes?: Record<string, LiveDanmakuEmote>;
+  fallbackUid: number;
+  fallbackUname: string;
+  fallbackMedalName: string;
+  fallbackMedalLevel: number;
+}
+
+export interface ParsedLiveHistoryEmoteData {
+  dmType: number;
+  idStr: string;
+  sticker?: LiveDanmakuEmote;
+  inlineEmotes?: Record<string, LiveDanmakuEmote>;
+}
+
+export interface LiveStickerDisplaySize {
+  widthVp: number;
+  heightVp: number;
+}
+
+export interface LiveTextSegment {
+  isEmote: boolean;
+  text: string;
+  url: string;
+}
+
+export interface LiveRecentSentMark {
+  text: string;
+  emoticonUnique: string;
+  idStr: string;
+  sentAtMs: number;
+}
+
+function asObj(v: Object | undefined | null): Record<string, Object> | null {
+  if (v !== null && v !== undefined && typeof v === 'object' && !Array.isArray(v)) {
+    return v as Record<string, Object>;
+  }
+  return null;
+}
+
+function asStr(v: Object | undefined | null): string {
+  if (v === null || v === undefined) {
+    return '';
+  }
+  return String(v);
+}
+
+function asNum(v: Object | undefined | null, fallback: number = 0): number {
+  if (typeof v === 'number' && Number.isFinite(v)) {
+    return v;
+  }
+  if (typeof v === 'string' && v.trim() !== '') {
+    const n: number = Number(v);
+    if (Number.isFinite(n)) {
+      return n;
+    }
+  }
+  return fallback;
+}
+
+function parseJsonObjectSafe(raw: Object | undefined | null): Record<string, Object> | null {
+  const direct: Record<string, Object> | null = asObj(raw);
+  if (direct !== null) {
+    return direct;
+  }
+  if (typeof raw !== 'string') {
+    return null;
+  }
+  const trimmed: string = raw.trim();
+  if (trimmed.length < 2 || !trimmed.startsWith('{') || !trimmed.endsWith('}')) {
+    return null;
+  }
+  try {
+    const parsed: Object = JSON.parse(trimmed) as Object;
+    return asObj(parsed);
+  } catch (_e) {
+    return null;
+  }
+}
+
+export function normalizeLiveEmoteUrl(raw: string): string {
+  const s: string = raw.trim();
+  if (s === '') {
+    return '';
+  }
+  if (s.startsWith('//')) {
+    return 'https:' + s;
+  }
+  if (s.startsWith('http://')) {
+    return 'https://' + s.substring(7);
+  }
+  return s;
+}
+
+/** 直播间 `pkg_type === 3` 为可混排在文本中的行内小表情（如 [热]/[赞]/[dog]），其余包类型为直发大表情/房间表情/收藏集表情（dm_type=1） */
+export function isLiveInlineEmotePkg(pkgType: number): boolean {
+  return pkgType === 3;
+}
+
+export function isLiveEmoteLocked(item: LiveEmoteItem, pkg?: LiveEmotePackage): boolean {
+  if (item.perm === 0) {
+    return true;
+  }
+  if (pkg !== undefined && pkg.pkgPerm === 0 && item.perm !== 1) {
+    return true;
+  }
+  return false;
+}
+
+export function resolveLiveEmoteLockHint(item: LiveEmoteItem, pkg?: LiveEmotePackage): string {
+  const itemTip: string = item.unlockShowText.trim();
+  if (itemTip !== '') {
+    return itemTip;
+  }
+  if (pkg !== undefined) {
+    const pkgTip: string = pkg.unlockShowText.trim();
+    if (pkgTip !== '') {
+      return pkgTip;
+    }
+  }
+  if (item.pkgType === 2) {
+    return '该房间专属表情暂未解锁，请提升粉丝勋章等级或完成解锁条件';
+  }
+  return '该表情暂未解锁或当前无权在该直播间发送';
+}
+
+export function isLiveEmoteWideBanner(item: LiveEmoteItem): boolean {
+  if (item.emoticonUnique.startsWith('upower_')) {
+    return false;
+  }
+  if (item.width > 0 && item.height > 0) {
+    return item.width > item.height * 1.35;
+  }
+  return false;
+}
+
+/** 解析 `/xlive/web-ucenter/v2/emoticon/GetEmoticons` 返回的全部直播表情包（含行内小表情、官方大表情、房间专属与收藏集/装扮表情） */
+export function parseGetEmoticonsPayload(raw: Record<string, Object> | null): LiveEmotePackage[] {
+  if (raw === null) {
+    return [];
+  }
+  const outerData: Record<string, Object> | null = asObj(raw['data']);
+  if (outerData === null) {
+    return [];
+  }
+  const listRaw: Object | undefined = outerData['data'];
+  if (!Array.isArray(listRaw) || listRaw.length === 0) {
+    return [];
+  }
+  const pkgs: LiveEmotePackage[] = [];
+  const seenPkgKeys: Set<string> = new Set<string>();
+  for (let i = 0; i < listRaw.length; i++) {
+    const pObj: Record<string, Object> | null = asObj(listRaw[i] as Object);
+    if (pObj === null) {
+      continue;
+    }
+    const pkgId: number = asNum(pObj['pkg_id'], i + 1);
+    const pkgType: number = asNum(pObj['pkg_type'], 1);
+    const pkgKey: string = String(pkgType) + '_' + String(pkgId);
+    if (seenPkgKeys.has(pkgKey)) {
+      continue;
+    }
+    const pkgNameRaw: string = asStr(pObj['pkg_name']).trim();
+    const pkgDescript: string = asStr(pObj['pkg_descript']).trim();
+    const pkgName: string = pkgNameRaw !== ''
+      ? pkgNameRaw
+      : (pkgType === 3 ? '小表情' : (pkgType === 2 ? '房间专属' : (pkgType === 1 ? '通用表情' : ('表情包' + String(i + 1)))));
+    const pkgPerm: number = asNum(pObj['pkg_perm'], 1);
+    const currentCover: string = normalizeLiveEmoteUrl(asStr(pObj['current_cover']));
+    const topShow: Record<string, Object> | null = asObj(pObj['top_show']);
+    const topRight: Record<string, Object> | null = topShow !== null ? asObj(topShow['top_right']) : null;
+    const pkgUnlockTip: string = topRight !== null ? asStr(topRight['text']).trim() : '';
+
+    const rawEmotes: Object | undefined = pObj['emoticons'];
+    if (!Array.isArray(rawEmotes) || rawEmotes.length === 0) {
+      continue;
+    }
+    const items: LiveEmoteItem[] = [];
+    const seenUniques: Set<string> = new Set<string>();
+    for (let j = 0; j < rawEmotes.length; j++) {
+      const eObj: Record<string, Object> | null = asObj(rawEmotes[j] as Object);
+      if (eObj === null) {
+        continue;
+      }
+      const url: string = normalizeLiveEmoteUrl(asStr(eObj['url']));
+      const unique: string = asStr(eObj['emoticon_unique']).trim();
+      const emoji: string = asStr(eObj['emoji']).trim();
+      const descript: string = asStr(eObj['descript']).trim();
+      if (url === '') {
+        continue;
+      }
+      const dedupeKey: string = unique !== '' ? unique : (emoji + '_' + String(j));
+      if (seenUniques.has(dedupeKey)) {
+        continue;
+      }
+      seenUniques.add(dedupeKey);
+      const rawPerm: Object | undefined = eObj['perm'];
+      const permVal: number = rawPerm !== undefined && rawPerm !== null ? asNum(rawPerm, pkgPerm) : pkgPerm;
+      items.push({
+        emoticonId: asNum(eObj['emoticon_id'], 0),
+        emoticonUnique: unique,
+        emoji: emoji !== '' ? emoji : (descript !== '' ? descript : unique),
+        descript: descript !== '' ? descript : emoji,
+        url: url,
+        width: asNum(eObj['width'], 0),
+        height: asNum(eObj['height'], 0),
+        perm: permVal,
+        isDynamic: asNum(eObj['is_dynamic'], 0) === 1,
+        inPlayerArea: asNum(eObj['in_player_area'], 1),
+        bulgeDisplay: asNum(eObj['bulge_display'], 0),
+        unlockShowText: asStr(eObj['unlock_show_text']).trim(),
+        pkgId: pkgId,
+        pkgType: pkgType,
+        pkgName: pkgName
+      });
+    }
+    if (items.length === 0) {
+      continue;
+    }
+    seenPkgKeys.add(pkgKey);
+    pkgs.push({
+      pkgId: pkgId,
+      pkgName: pkgName,
+      pkgDescript: pkgDescript,
+      pkgType: pkgType,
+      pkgPerm: pkgPerm,
+      currentCover: currentCover !== '' ? currentCover : items[0].url,
+      unlockShowText: pkgUnlockTip,
+      emoticons: items
+    });
+  }
+  return pkgs;
+}
+
+/** 构造直播间 `/msg/send` 表单参数（区分普通/行内表情弹幕 dm_type=0 与贴纸/房间/收藏集表情 dm_type=1） */
+export function buildLiveSendDanmakuForm(input: LiveSendFormInput): Record<string, string> {
+  const cleanMode: number = (input.mode === 4 || input.mode === 5) ? input.mode : 1;
+  const cleanColor: number = Number.isFinite(input.color) && input.color >= 0
+    ? (Math.floor(input.color) & 0xffffff)
+    : 16777215;
+  const isSticker: boolean = input.dmType === 1;
+  const form: Record<string, string> = {
+    'bubble': '0',
+    'msg': input.msg.trim(),
+    'color': String(cleanColor),
+    'mode': String(cleanMode),
+    'fontsize': '25',
+    'rnd': String(Math.floor(input.rndSec)),
+    'roomid': String(Math.floor(input.roomId)),
+    'csrf': input.csrf,
+    'csrf_token': input.csrf
+  };
+  if (isSticker) {
+    form['dm_type'] = '1';
+    form['emoticonOptions'] = input.emoticonOptions !== undefined && input.emoticonOptions !== ''
+      ? input.emoticonOptions
+      : '[object Object]';
+  } else {
+    form['dm_type'] = '0';
+    form['room_type'] = '0';
+    form['jumpfrom'] = '0';
+    form['reply_mid'] = '0';
+    form['reply_attr'] = '0';
+    form['replay_dmid'] = '';
+    form['statistics'] = '{"appId":100,"platform":5}';
+    form['reply_type'] = '0';
+    form['reply_uname'] = '';
+  }
+  return form;
+}
+
+export function mapLiveSendRejectReason(rawMsg: string, code: number): string {
+  const trimmed: string = rawMsg.trim();
+  const low: string = trimmed.toLowerCase();
+  if (low === 'f' || low === 'fire') {
+    return '弹幕未通过内容审核，已被直播间拦截';
+  }
+  if (low === 'k') {
+    return '弹幕包含当前直播间屏蔽词，未能发出';
+  }
+  if (low === 'msg in 1s' || code === 10031) {
+    return '发言频率过快，请稍后再试';
+  }
+  if (low === 'msg repeat') {
+    return '请勿短时间内重复发送相同弹幕';
+  }
+  if (low === 'max limit' || code === 1003212) {
+    return '弹幕字数超出当前直播间限制';
+  }
+  if (code === -101) {
+    return '登录状态已失效，请重新登录后发送';
+  }
+  if (code === -111) {
+    return '账号校验失败，请重新登录后重试';
+  }
+  if (code === 10030 || low.indexOf('禁言') >= 0) {
+    return trimmed !== '' ? trimmed : '当前账号在该直播间处于禁言状态';
+  }
+  if (trimmed !== '' && trimmed !== '0') {
+    return trimmed;
+  }
+  return '发送直播弹幕失败';
+}
+
+function parseSingleLiveEmoteObj(
+  obj: Record<string, Object> | null,
+  fallbackEmoji: string = ''
+): LiveDanmakuEmote | undefined {
+  if (obj === null) {
+    return undefined;
+  }
+  const url: string = normalizeLiveEmoteUrl(asStr(obj['url']));
+  if (url === '') {
+    return undefined;
+  }
+  const unique: string = asStr(obj['emoticon_unique'] ?? obj['emotion_unique']).trim();
+  const emojiRaw: string = asStr(obj['emoji'] ?? obj['text'] ?? obj['descript']).trim();
+  const emoji: string = emojiRaw !== '' ? emojiRaw : fallbackEmoji;
+  return {
+    url: url,
+    emoticonUnique: unique,
+    emoji: emoji,
+    width: asNum(obj['width'], 0),
+    height: asNum(obj['height'], 0),
+    isDynamic: asNum(obj['is_dynamic'], 0) === 1,
+    inPlayerArea: asNum(obj['in_player_area'], 1),
+    bulgeDisplay: asNum(obj['bulge_display'], 0)
+  };
+}
+
+export function parseInlineEmotsDict(rawEmots: Object | undefined | null): Record<string, LiveDanmakuEmote> | undefined {
+  const dict: Record<string, Object> | null = asObj(rawEmots);
+  if (dict === null) {
+    return undefined;
+  }
+  const keys: string[] = Object.keys(dict);
+  if (keys.length === 0) {
+    return undefined;
+  }
+  const out: Record<string, LiveDanmakuEmote> = {};
+  let count: number = 0;
+  for (let i = 0; i < keys.length; i++) {
+    const key: string = keys[i];
+    const entry: Record<string, Object> | null = asObj(dict[key]);
+    const parsed: LiveDanmakuEmote | undefined = parseSingleLiveEmoteObj(entry, key);
+    if (parsed !== undefined) {
+      if (key !== '') {
+        out[key] = parsed;
+        count += 1;
+      }
+      if (parsed.emoji !== '' && parsed.emoji !== key) {
+        out[parsed.emoji] = parsed;
+        count += 1;
+      }
+    }
+  }
+  return count > 0 ? out : undefined;
+}
+
+/** 解析 `/msg/send` 响应，识别 B 站 `code=0` 但 `msg="f"/"k"/"msg in 1s"` 的软拦截并提取服务端 `id_str` / `emots` */
+export function parseLiveSendResponse(
+  httpOk: boolean,
+  code: number,
+  message: string,
+  raw: Record<string, Object> | null
+): LiveSendDanmakuOutcome {
+  if (!httpOk || code !== 0) {
+    return {
+      ok: false,
+      code: code,
+      errorMsg: mapLiveSendRejectReason(message, code),
+      idStr: '',
+      dmType: 0
+    };
+  }
+  const msgField: string = raw !== null ? asStr(raw['msg']).trim() : '';
+  const messageField: string = raw !== null ? asStr(raw['message']).trim() : '';
+  const softTag: string = msgField !== '' ? msgField : (messageField !== '0' ? messageField : '');
+  const lowTag: string = softTag.toLowerCase();
+  if (
+    lowTag === 'f' ||
+    lowTag === 'fire' ||
+    lowTag === 'k' ||
+    lowTag === 'msg in 1s' ||
+    lowTag === 'msg repeat' ||
+    lowTag === 'max limit' ||
+    (softTag !== '' && softTag !== '0' && lowTag !== 'ok' && lowTag !== 'success')
+  ) {
+    return {
+      ok: false,
+      code: code,
+      errorMsg: mapLiveSendRejectReason(softTag, code),
+      idStr: '',
+      dmType: 0
+    };
+  }
+  let idStr: string = '';
+  let dmType: number = 0;
+  let inlineEmotes: Record<string, LiveDanmakuEmote> | undefined = undefined;
+  const dataObj: Record<string, Object> | null = raw !== null ? asObj(raw['data']) : null;
+  const modeInfo: Record<string, Object> | null = dataObj !== null ? asObj(dataObj['mode_info']) : null;
+  const extraObj: Record<string, Object> | null = modeInfo !== null ? parseJsonObjectSafe(modeInfo['extra']) : null;
+  if (extraObj !== null) {
+    idStr = asStr(extraObj['id_str']).trim();
+    dmType = asNum(extraObj['dm_type'], 0);
+    inlineEmotes = parseInlineEmotsDict(extraObj['emots']);
+  }
+  return {
+    ok: true,
+    code: 0,
+    errorMsg: '',
+    idStr: idStr,
+    dmType: dmType,
+    inlineEmotes: inlineEmotes
+  };
+}
+
+/** 解析实时 WebSocket `DANMU_MSG` 中的贴纸（`info[0][13]`）与行内表情映射（`info[0][15].extra.emots`） */
+export function parseLiveWsDanmakuPayload(
+  info: Object[],
+  roomStickerLookup?: (unique: string) => LiveDanmakuEmote | undefined
+): ParsedLiveWsEmoteData {
+  let dmType: number = 0;
+  let idStr: string = '';
+  let sticker: LiveDanmakuEmote | undefined = undefined;
+  let inlineEmotes: Record<string, LiveDanmakuEmote> | undefined = undefined;
+  let fallbackUid: number = 0;
+  let fallbackUname: string = '';
+  let fallbackMedalName: string = '';
+  let fallbackMedalLevel: number = 0;
+
+  const contentFallback: string = info.length > 1 ? asStr(info[1]).trim() : '';
+  const metaRaw: Object | undefined = info.length > 0 ? info[0] : undefined;
+  if (Array.isArray(metaRaw)) {
+    const metaArr: Object[] = metaRaw as Object[];
+    if (metaArr.length > 12) {
+      dmType = asNum(metaArr[12], 0);
+    }
+    if (metaArr.length > 13) {
+      const stickerObj: Record<string, Object> | null = parseJsonObjectSafe(metaArr[13]);
+      sticker = parseSingleLiveEmoteObj(stickerObj, contentFallback);
+      if (sticker !== undefined && dmType === 0) {
+        dmType = 1;
+      }
+    }
+    if (metaArr.length > 15) {
+      const extContainer: Record<string, Object> | null = asObj(metaArr[15]);
+      if (extContainer !== null) {
+        const extraObj: Record<string, Object> | null = parseJsonObjectSafe(extContainer['extra']);
+        if (extraObj !== null) {
+          const extraDmType: number = asNum(extraObj['dm_type'], dmType);
+          if (extraDmType > 0) {
+            dmType = extraDmType;
+          }
+          idStr = asStr(extraObj['id_str']).trim();
+          const extraUnique: string = asStr(extraObj['emoticon_unique']).trim();
+          if (sticker !== undefined && sticker.emoticonUnique === '' && extraUnique !== '') {
+            sticker.emoticonUnique = extraUnique;
+          } else if (sticker === undefined && extraUnique !== '' && dmType === 1 && roomStickerLookup !== undefined) {
+            const found: LiveDanmakuEmote | undefined = roomStickerLookup(extraUnique);
+            if (found !== undefined) {
+              sticker = found;
+            }
+          }
+          inlineEmotes = parseInlineEmotsDict(extraObj['emots']);
+        }
+        const userObj: Record<string, Object> | null = asObj(extContainer['user']);
+        if (userObj !== null) {
+          fallbackUid = asNum(userObj['uid'], 0);
+          const baseObj: Record<string, Object> | null = asObj(userObj['base']);
+          if (baseObj !== null) {
+            fallbackUname = asStr(baseObj['name']).trim();
+          }
+          const medalObj: Record<string, Object> | null = asObj(userObj['medal']);
+          if (medalObj !== null) {
+            fallbackMedalName = asStr(medalObj['name']).trim();
+            fallbackMedalLevel = asNum(medalObj['level'], 0);
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    dmType: dmType,
+    idStr: idStr,
+    sticker: sticker,
+    inlineEmotes: inlineEmotes,
+    fallbackUid: fallbackUid,
+    fallbackUname: fallbackUname,
+    fallbackMedalName: fallbackMedalName,
+    fallbackMedalLevel: fallbackMedalLevel
+  };
+}
+
+/** 解析历史弹幕 `/xlive/web-room/v1/dM/gethistory` 中的 `emoticon` 贴纸与 `emots` 行内表情 */
+export function parseLiveHistoryEmotePayload(itemObj: Record<string, Object>): ParsedLiveHistoryEmoteData {
+  let dmType: number = asNum(itemObj['dm_type'], 0);
+  const idStr: string = asStr(itemObj['id_str']).trim();
+  const contentFallback: string = asStr(itemObj['text']).trim();
+  const stickerObj: Record<string, Object> | null = parseJsonObjectSafe(itemObj['emoticon']);
+  const sticker: LiveDanmakuEmote | undefined = parseSingleLiveEmoteObj(stickerObj, contentFallback);
+  if (sticker !== undefined && dmType === 0) {
+    dmType = 1;
+  }
+  let inlineEmotes: Record<string, LiveDanmakuEmote> | undefined = parseInlineEmotsDict(itemObj['emots']);
+  if (inlineEmotes === undefined) {
+    const extraObj: Record<string, Object> | null = parseJsonObjectSafe(itemObj['extra']);
+    if (extraObj !== null) {
+      inlineEmotes = parseInlineEmotsDict(extraObj['emots']);
+      if (dmType === 0) {
+        dmType = asNum(extraObj['dm_type'], 0);
+      }
+    }
+  }
+  return {
+    dmType: dmType,
+    idStr: idStr,
+    sticker: sticker,
+    inlineEmotes: inlineEmotes
+  };
+}
+
+/**
+ * 计算直播聊天流中贴纸表情（`room_*` / `official_*` / `upower_*` 收藏集与装扮表情）的展示尺寸（单位 vp）：
+ * - `upower_[...]` 收藏集/装扮表情服务端常返回误导性 `20x20`，须按 `162px` 源尺寸换算，避免缩成噪点；
+ * - `official_*` 官方宽幅贴纸按 1.28x 经验补偿并保留宽高比，避免文字偏小看不清；
+ * - `room_*` 房间专属表情按物理像素除以 3 换算并收敛在舒适视觉区间。
+ */
+export function computeLiveStickerDisplaySize(
+  sticker: LiveDanmakuEmote,
+  chatFontSize: number = 13
+): LiveStickerDisplaySize {
+  const fontScale: number = Math.max(0.85, Math.min(1.35, (Number.isFinite(chatFontSize) ? chatFontSize : 13) / 13));
+  const unique: string = sticker.emoticonUnique;
+  const rawW: number = Number.isFinite(sticker.width) && sticker.width > 0 ? sticker.width : 0;
+  const rawH: number = Number.isFinite(sticker.height) && sticker.height > 0 ? sticker.height : 0;
+  const isUpower: boolean = unique.startsWith('upower_') ||
+    (sticker.url.indexOf('/bfs/garb/') >= 0 && rawW <= 48 && rawH <= 48);
+  const isOfficial: boolean = unique.startsWith('official_');
+
+  if (isUpower) {
+    const srcW: number = rawW > 48 ? rawW : 162;
+    const srcH: number = rawH > 48 ? rawH : 162;
+    const baseH: number = (srcH / 3) * fontScale;
+    const ratio: number = srcH > 0 ? (srcW / srcH) : 1;
+    const h: number = Math.max(44, Math.min(68, Math.round(baseH)));
+    const w: number = Math.max(44, Math.min(148, Math.round(h * ratio)));
+    return { widthVp: w, heightVp: h };
+  }
+
+  if (isOfficial && rawW > 0 && rawH > 0) {
+    const ratio: number = rawW / rawH;
+    let h: number = Math.round((rawH / 3) * 1.28 * fontScale);
+    let w: number = Math.round((rawW / 3) * 1.28 * fontScale);
+    const minH: number = Math.max(26, Math.round(chatFontSize * 2.0));
+    if (h < minH) {
+      h = minH;
+      w = Math.round(h * ratio);
+    }
+    if (w > 152) {
+      w = 152;
+      h = Math.max(24, Math.round(w / ratio));
+    }
+    if (h > 68) {
+      h = 68;
+      w = Math.max(32, Math.round(h * ratio));
+    }
+    return { widthVp: Math.max(32, w), heightVp: Math.max(24, h) };
+  }
+
+  if (rawW > 0 && rawH > 0) {
+    const ratio: number = rawW / rawH;
+    const srcW: number = rawW <= 48 && rawH <= 48 ? 162 : rawW;
+    const srcH: number = rawW <= 48 && rawH <= 48 ? 162 : rawH;
+    let h: number = Math.round((srcH / 3) * fontScale);
+    let w: number = Math.round((srcW / 3) * fontScale);
+    if (h < 28) {
+      h = 28;
+      w = Math.round(h * ratio);
+    }
+    if (w > 152) {
+      w = 152;
+      h = Math.max(24, Math.round(w / ratio));
+    }
+    if (h > 68) {
+      h = 68;
+      w = Math.max(32, Math.round(h * ratio));
+    }
+    return { widthVp: Math.max(32, w), heightVp: Math.max(24, h) };
+  }
+
+  const defSize: number = Math.round(52 * fontScale);
+  return { widthVp: defSize, heightVp: defSize };
+}
+
+/** 计算视频画布弹幕层中直播贴纸表情的绘制尺寸（与当前弹幕基准字号比例协调） */
+export function computeLiveOverlayStickerSize(
+  stickerUnique: string,
+  rawW: number,
+  rawH: number,
+  baseFontPx: number
+): LiveStickerDisplaySize {
+  const refFont: number = Math.max(10, Math.min(34, Number.isFinite(baseFontPx) ? baseFontPx : 15));
+  const isUpower: boolean = stickerUnique.startsWith('upower_');
+  const validW: number = (!isUpower || rawW > 48) && Number.isFinite(rawW) && rawW > 0 ? rawW : 162;
+  const validH: number = (!isUpower || rawH > 48) && Number.isFinite(rawH) && rawH > 0 ? rawH : 162;
+  const ratio: number = validH > 0 ? (validW / validH) : 1;
+  const isWide: boolean = ratio > 1.35;
+  const targetH: number = isWide
+    ? Math.max(20, Math.min(44, Math.round(refFont * 1.75)))
+    : Math.max(28, Math.min(54, Math.round(refFont * 2.4)));
+  const targetW: number = Math.max(24, Math.min(132, Math.round(targetH * ratio)));
+  return { widthVp: targetW, heightVp: targetH };
+}
+
+/**
+ * 将直播弹幕文本拆分为纯文本段与行内表情段：
+ * - 优先命中单条消息自带的 `inlineEmotes`（来自 `DANMU_MSG` `extra.emots` 或 `gethistory.emots`，完整覆盖直播小表情与收藏集行内表情）；
+ * - 其次命中当前直播间 `GetEmoticons` 缓存的 `roomInlineUrls`；
+ * - 最后回退全局表情字典（如常见 `[吃瓜]`/`[打call]`）。
+ */
+export function tokenizeLiveDanmakuText(
+  content: string,
+  inlineEmotes?: Record<string, LiveDanmakuEmote>,
+  roomInlineUrls?: Record<string, string>,
+  globalLookup?: (token: string) => string
+): LiveTextSegment[] {
+  if (content === '') {
+    return [];
+  }
+  const exactMap: Map<string, string> = new Map<string, string>();
+  if (inlineEmotes !== undefined) {
+    const keys: string[] = Object.keys(inlineEmotes);
+    for (let i = 0; i < keys.length; i++) {
+      const k: string = keys[i];
+      const u: string = normalizeLiveEmoteUrl(inlineEmotes[k].url);
+      if (k !== '' && u !== '') {
+        exactMap.set(k, u);
+      }
+    }
+  }
+  const hasBrackets: boolean = content.indexOf('[') >= 0;
+  if (!hasBrackets && exactMap.size === 0) {
+    return [{ isEmote: false, text: content, url: '' }];
+  }
+
+  const lookup = (tok: string): string => {
+    const localUrl: string | undefined = exactMap.get(tok);
+    if (localUrl !== undefined && localUrl !== '') {
+      return localUrl;
+    }
+    if (roomInlineUrls !== undefined) {
+      const roomUrl: string | undefined = roomInlineUrls[tok];
+      if (roomUrl !== undefined && roomUrl !== '') {
+        return roomUrl;
+      }
+    }
+    if (globalLookup !== undefined) {
+      const gUrl: string = globalLookup(tok);
+      if (gUrl !== '') {
+        return gUrl;
+      }
+    }
+    return '';
+  };
+
+  let hasNonBracketKey: boolean = false;
+  exactMap.forEach((_u: string, k: string) => {
+    if (!k.startsWith('[') || !k.endsWith(']') || k.length > 66) {
+      hasNonBracketKey = true;
+    }
+  });
+
+  if (!hasNonBracketKey) {
+    const out: LiveTextSegment[] = [];
+    const re: RegExp = /\[[^\[\]\r\n]{1,64}\]/g;
+    let last: number = 0;
+    let m: RegExpExecArray | null = re.exec(content);
+    while (m !== null) {
+      const token: string = m[0];
+      const url: string = lookup(token);
+      if (url !== '') {
+        if (m.index > last) {
+          out.push({ isEmote: false, text: content.substring(last, m.index), url: '' });
+        }
+        out.push({ isEmote: true, text: token, url: url });
+        last = m.index + token.length;
+      }
+      m = re.exec(content);
+    }
+    if (last < content.length) {
+      out.push({ isEmote: false, text: content.substring(last), url: '' });
+    }
+    return out.length > 0 ? out : [{ isEmote: false, text: content, url: '' }];
+  }
+
+  const exactKeys: string[] = Array.from(exactMap.keys());
+  exactKeys.sort((a: string, b: string) => b.length - a.length);
+  const out: LiveTextSegment[] = [];
+  let cursor: number = 0;
+  let plainStart: number = 0;
+  const flushPlain = (endIdx: number): void => {
+    if (endIdx > plainStart) {
+      out.push({ isEmote: false, text: content.substring(plainStart, endIdx), url: '' });
+    }
+  };
+  while (cursor < content.length) {
+    let matchedTok: string = '';
+    let matchedUrl: string = '';
+    for (let i = 0; i < exactKeys.length; i++) {
+      const k: string = exactKeys[i];
+      if (content.startsWith(k, cursor)) {
+        matchedTok = k;
+        matchedUrl = exactMap.get(k) ?? '';
+        break;
+      }
+    }
+    if (matchedUrl === '' && content.charAt(cursor) === '[') {
+      const closeIdx: number = content.indexOf(']', cursor + 1);
+      if (closeIdx > cursor + 1 && (closeIdx - cursor) <= 65) {
+        const cand: string = content.substring(cursor, closeIdx + 1);
+        if (cand.indexOf('[', 1) < 0 && cand.indexOf('\n') < 0 && cand.indexOf('\r') < 0) {
+          const u: string = lookup(cand);
+          if (u !== '') {
+            matchedTok = cand;
+            matchedUrl = u;
+          }
+        }
+      }
+    }
+    if (matchedUrl !== '' && matchedTok !== '') {
+      flushPlain(cursor);
+      out.push({ isEmote: true, text: matchedTok, url: matchedUrl });
+      cursor += matchedTok.length;
+      plainStart = cursor;
+    } else {
+      cursor += 1;
+    }
+  }
+  flushPlain(content.length);
+  return out.length > 0 ? out : [{ isEmote: false, text: content, url: '' }];
+}
+
+/** 提取单条弹幕在视频画布层所需的行内表情 URL 字典（仅保留当前文本实际命中的表情，零冗余拷贝） */
+export function extractInlineEmoteUrlMap(
+  content: string,
+  inlineEmotes?: Record<string, LiveDanmakuEmote>,
+  roomInlineUrls?: Record<string, string>,
+  globalLookup?: (token: string) => string
+): Record<string, string> | undefined {
+  const segs: LiveTextSegment[] = tokenizeLiveDanmakuText(content, inlineEmotes, roomInlineUrls, globalLookup);
+  const urls: Record<string, string> = {};
+  let count: number = 0;
+  for (let i = 0; i < segs.length; i++) {
+    if (segs[i].isEmote && segs[i].url !== '') {
+      urls[segs[i].text] = segs[i].url;
+      count += 1;
+    }
+  }
+  return count > 0 ? urls : undefined;
+}
+
+/** 判断 WebSocket 回推的弹幕是否匹配当前账号刚刚发出的文本或贴纸表情（防止重复上屏与双条聊天项） */
+export function isLiveSelfEchoMatch(
+  incoming: LiveDanmakuMsg,
+  recent: LiveRecentSentMark,
+  nowMs: number,
+  myMid: number
+): boolean {
+  if (recent.sentAtMs <= 0 || Math.abs(nowMs - recent.sentAtMs) > 5500) {
+    return false;
+  }
+  if (myMid > 0 && incoming.uid > 0 && incoming.uid !== myMid) {
+    return false;
+  }
+  if (recent.idStr !== '' && incoming.id.indexOf(recent.idStr) >= 0) {
+    return true;
+  }
+  if (recent.emoticonUnique !== '') {
+    const incomingUnique: string = incoming.sticker !== undefined ? incoming.sticker.emoticonUnique : '';
+    if (incomingUnique !== '' && incomingUnique === recent.emoticonUnique) {
+      return true;
+    }
+    if (recent.text !== '' && incoming.content === recent.text && incoming.dmType === 1) {
+      return true;
+    }
+    return false;
+  }
+  return recent.text !== '' && incoming.content === recent.text;
+}
+
+function stripLiveSelfIdPrefix(id: string): string {
+  if (id.startsWith('self_live_')) {
+    return id.substring(10);
+  }
+  if (id.startsWith('ldm_')) {
+    return id.substring(4);
+  }
+  if (id.startsWith('lhist_')) {
+    return id.substring(6);
+  }
+  return id;
+}
+
+/** 将 WS 回推的本人真实弹幕合并覆盖先前乐观插入的本地占位项，避免聊天流出现两条重复消息 */
+export function mergeLiveDanmakusWithSelfDedup(
+  existing: LiveDanmakuMsg[],
+  incoming: LiveDanmakuMsg[],
+  maxItems: number = 180
+): LiveDanmakuMsg[] {
+  const out: LiveDanmakuMsg[] = existing.slice();
+  for (let i = 0; i < incoming.length; i++) {
+    const item: LiveDanmakuMsg = incoming[i];
+    let replaced: boolean = false;
+    if (item.isSelf === true) {
+      const itemCoreId: string = stripLiveSelfIdPrefix(item.id);
+      for (let j = out.length - 1; j >= Math.max(0, out.length - 25); j--) {
+        const prev: LiveDanmakuMsg = out[j];
+        if (prev.isSelf !== true || !prev.id.startsWith('self_live_')) {
+          continue;
+        }
+        const prevCoreId: string = stripLiveSelfIdPrefix(prev.id);
+        const sameSticker: boolean = prev.sticker !== undefined && item.sticker !== undefined &&
+          prev.sticker.emoticonUnique !== '' &&
+          prev.sticker.emoticonUnique === item.sticker.emoticonUnique;
+        const sameText: boolean = prev.sticker === undefined && item.sticker === undefined &&
+          prev.content === item.content;
+        const sameId: boolean = prev.id === item.id ||
+          (itemCoreId.length >= 8 && prevCoreId === itemCoreId);
+        if (sameId || sameSticker || sameText) {
+          out[j] = item;
+          replaced = true;
+          break;
+        }
+      }
+    }
+    if (!replaced) {
+      out.push(item);
+    }
+  }
+  return out.length > maxItems ? out.slice(out.length - maxItems) : out;
+}

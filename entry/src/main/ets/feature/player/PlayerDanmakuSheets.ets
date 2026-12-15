@@ -3,15 +3,17 @@ import { Haptics } from '../../common/Haptics';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
-import { DanmakuItem } from '../../common/Types';
+import { DanmakuItem, LiveEmoteItem, LiveEmotePackage } from '../../common/Types';
 import { DANMAKU_SEND_COLORS, DanmakuSendColor } from '../../core/danmaku/DanmakuSettingsPanel';
 import { PrefsStore } from '../../core/storage/PrefsStore';
+import { LiveEmotePickerBar } from '../live/LiveEmotePickerBar';
 import { dmDotColor } from './PlayerModels';
 
 /** 播放页发射弹幕浮层（支持直播 / 点播弹幕位置、字号、色板与快捷跳转列表/设置，并支持高级视觉与光感玻璃材质适配） */
 @Component
 export struct PlayerDanmakuComposeSheetView {
   @Prop isLive: boolean = false;
+  @Prop liveRoomId: number = 0;
   @Prop danmakuOn: boolean = true;
   @Prop dmSendMode: number = 1;
   @Prop dmSendFontSize: number = 25;
@@ -26,6 +28,10 @@ export struct PlayerDanmakuComposeSheetView {
   onSelectColor: (dec: number) => void = () => {};
   onDraftChange: (v: string) => void = () => {};
   onSend: () => void = () => {};
+  onSendLiveSticker: (item: LiveEmoteItem, pkg: LiveEmotePackage) => void = () => {};
+  onLiveEmotesLoaded: () => void = () => {};
+
+  @State private liveEmotePickerOpen: boolean = false;
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -270,7 +276,43 @@ export struct PlayerDanmakuComposeSheetView {
       .width('100%')
       .justifyContent(FlexAlign.SpaceBetween)
 
+      if (this.isLive && this.liveRoomId > 0 && this.liveEmotePickerOpen) {
+        LiveEmotePickerBar({
+          roomId: this.liveRoomId,
+          compact: this.isCompactHeight(),
+          glassActive: this.isGlassActive(),
+          onPickInline: (tok: string) => {
+            this.onDraftChange(this.dmDraft + tok);
+          },
+          onSendSticker: (item: LiveEmoteItem, pkg: LiveEmotePackage) => {
+            this.onSendLiveSticker(item, pkg);
+          },
+          onLoaded: () => {
+            this.onLiveEmotesLoaded();
+          }
+        })
+      }
+
       Row({ space: 8 }) {
+        if (this.isLive && this.liveRoomId > 0) {
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.face_smiling'))
+              .fontSize(18)
+              .fontColor([this.liveEmotePickerOpen ? Tokens.accent : this.chipFg(false)])
+          }
+          .id('live_fs_compose_emote_btn')
+          .accessibilityText('直播间表情')
+          .width(this.isCompactHeight() ? 36 : 40)
+          .height(this.isCompactHeight() ? 36 : 40)
+          .borderRadius(20)
+          .backgroundColor(this.inputBg())
+          .border(this.inputBorder())
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+          .onClick(() => {
+            Haptics.tick();
+            this.liveEmotePickerOpen = !this.liveEmotePickerOpen;
+          })
+        }
         TextInput({
           text: this.dmDraft,
           placeholder: this.isLive ? '发条实时直播弹幕互动...' : '发条友善的弹幕见证当下...'

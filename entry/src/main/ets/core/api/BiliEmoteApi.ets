@@ -94,7 +94,7 @@ export class BiliEmoteApi {
   private static largeSet: Set<string> = new Set<string>();
   private static packages: EmotePackage[] = [];
   private static inited: boolean = false;
-  private static remoteLoaded: boolean = false;
+  private static loadedAuthKey: string = '';
   private static loadingTask: Promise<void> | null = null;
   private static revSeq: number = 1;
 
@@ -230,16 +230,27 @@ export class BiliEmoteApi {
     }
   }
 
+  private static currentAuthKey(): string {
+    if (!BiliHttp.hasLoginCookie()) {
+      return 'guest';
+    }
+    const mid: number = BiliHttp.cookieMid();
+    return mid > 0 ? ('u_' + String(mid)) : 'login';
+  }
+
   static async ensureRemoteLoaded(): Promise<EmotePackage[]> {
     BiliEmoteApi.ensureInit();
-    if (BiliEmoteApi.remoteLoaded) {
+    const authKey: string = BiliEmoteApi.currentAuthKey();
+    if (BiliEmoteApi.loadedAuthKey === authKey) {
       return BiliEmoteApi.packages;
     }
     if (BiliEmoteApi.loadingTask !== null) {
       await BiliEmoteApi.loadingTask;
-      return BiliEmoteApi.packages;
+      if (BiliEmoteApi.loadedAuthKey === BiliEmoteApi.currentAuthKey()) {
+        return BiliEmoteApi.packages;
+      }
     }
-    BiliEmoteApi.loadingTask = BiliEmoteApi.fetchRemoteInternal();
+    BiliEmoteApi.loadingTask = BiliEmoteApi.fetchRemoteInternal(authKey);
     await BiliEmoteApi.loadingTask;
     BiliEmoteApi.loadingTask = null;
     return BiliEmoteApi.packages;
@@ -277,7 +288,9 @@ export class BiliEmoteApi {
           continue;
         }
         const txt: string = asStr(eo['text']);
-        const url: string = normalizeEmoteUrl(asStr(eo['url']));
+        const rawUrl: string = normalizeEmoteUrl(asStr(eo['url']));
+        const gifUrl: string = normalizeEmoteUrl(asStr(eo['gif_url']));
+        const url: string = rawUrl !== '' ? rawUrl : gifUrl;
         if (txt !== '' && url !== '' && txt.startsWith('[')) {
           ems.push({ text: txt, url: url, pkgName: pkgName });
           if (BiliEmoteApi.map.get(txt) !== url) {
@@ -304,7 +317,7 @@ export class BiliEmoteApi {
     return addedAny;
   }
 
-  private static async fetchRemoteInternal(): Promise<void> {
+  private static async fetchRemoteInternal(authKey: string): Promise<void> {
     const parsed: EmotePackage[] = [];
     let changed: boolean = false;
     if (BiliHttp.hasLoginCookie()) {
@@ -312,18 +325,18 @@ export class BiliEmoteApi {
         BiliHttp.getJson(BILI_API_BASE + '/x/emote/user/panel/web', { 'business': 'reply' }),
         BiliHttp.getJson(BILI_API_BASE + '/x/emote/package', { 'business': 'reply', 'ids': '1,2,3,4' })
       ]);
-      changed = BiliEmoteApi.parsePackagesFromRes(pair[0], parsed, 12) || changed;
-      changed = BiliEmoteApi.parsePackagesFromRes(pair[1], parsed, 12) || changed;
+      changed = BiliEmoteApi.parsePackagesFromRes(pair[0], parsed, 80) || changed;
+      changed = BiliEmoteApi.parsePackagesFromRes(pair[1], parsed, 80) || changed;
     } else {
       const freeRes: HttpJsonResult = await BiliHttp.getJson(
         BILI_API_BASE + '/x/emote/package',
         { 'business': 'reply', 'ids': '1,2,3,4' }
       );
-      changed = BiliEmoteApi.parsePackagesFromRes(freeRes, parsed, 12) || changed;
+      changed = BiliEmoteApi.parsePackagesFromRes(freeRes, parsed, 80) || changed;
     }
     if (parsed.length > 0) {
       BiliEmoteApi.packages = parsed;
-      BiliEmoteApi.remoteLoaded = true;
+      BiliEmoteApi.loadedAuthKey = authKey;
       BiliEmoteApi.bumpRev();
     } else if (changed) {
       BiliEmoteApi.bumpRev();
@@ -337,7 +350,7 @@ export class BiliEmoteApi {
       return [{ isEmote: false, text: raw, url: '', large: false }];
     }
     const out: EmoteSegment[] = [];
-    const re: RegExp = /\[[^\[\]\r\n]{1,36}\]/g;
+    const re: RegExp = /\[[^\[\]\r\n]{1,64}\]/g;
     let last: number = 0;
     let m: RegExpExecArray | null = re.exec(raw);
     while (m !== null) {

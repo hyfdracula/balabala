@@ -493,6 +493,12 @@ export interface DanmakuItem {
   isSelf?: boolean;
   likeCount?: number;
   isLiked?: boolean;
+  dmType?: number;
+  stickerUrl?: string;
+  stickerUnique?: string;
+  stickerWidth?: number;
+  stickerHeight?: number;
+  inlineEmoteUrls?: Record<string, string>;
 }
 
 export interface SponsorSegment {
@@ -688,6 +694,46 @@ export interface EmotePackage {
   emotes: EmoteItem[];
 }
 
+export interface LiveDanmakuEmote {
+  url: string;
+  emoticonUnique: string;
+  emoji: string;
+  width: number;
+  height: number;
+  isDynamic: boolean;
+  inPlayerArea: number;
+  bulgeDisplay: number;
+}
+
+export interface LiveEmoteItem {
+  emoticonId: number;
+  emoticonUnique: string;
+  emoji: string;
+  descript: string;
+  url: string;
+  width: number;
+  height: number;
+  perm: number;
+  isDynamic: boolean;
+  inPlayerArea: number;
+  bulgeDisplay: number;
+  unlockShowText: string;
+  pkgId: number;
+  pkgType: number;
+  pkgName: string;
+}
+
+export interface LiveEmotePackage {
+  pkgId: number;
+  pkgName: string;
+  pkgDescript: string;
+  pkgType: number;
+  pkgPerm: number;
+  currentCover: string;
+  unlockShowText: string;
+  emoticons: LiveEmoteItem[];
+}
+
 export interface LiveDanmakuMsg {
   id: string;
   uname: string;
@@ -700,6 +746,9 @@ export interface LiveDanmakuMsg {
   mode?: number;
   fontSize?: number;
   isSelf?: boolean;
+  dmType?: number;
+  sticker?: LiveDanmakuEmote;
+  inlineEmotes?: Record<string, LiveDanmakuEmote>;
 }
 
 export interface LiveSuperChatMsg {
@@ -762,8 +811,19 @@ export interface WhisperSessionItem {
   isSystemAccount?: boolean;
 }
 
+export interface WhisperSubCardItem {
+  aid: number;
+  bvid: string;
+  title: string;
+  cover: string;
+  url: string;
+  pubDate: string;
+  statPrimary: string;
+  statSecondary: string;
+}
+
 export interface WhisperCardPayload {
-  kind: string; // 'video_push' | 'share' | 'image' | 'notice' | 'article' | 'live'
+  kind: string; // 'video_push' | 'video_list' | 'share' | 'image' | 'notice' | 'article' | 'live' | 'tip'
   badge: string;
   title: string;
   subtitle: string;
@@ -772,6 +832,7 @@ export interface WhisperCardPayload {
   bvid: string;
   aid: number;
   epId?: number;
+  seasonId?: number;
   roomId?: number;
   articleId?: string;
   dynamicId?: string;
@@ -785,6 +846,8 @@ export interface WhisperCardPayload {
   imageHeight?: number;
   source?: number;
   invalid?: boolean;
+  isSystemTip?: boolean;
+  subCards?: WhisperSubCardItem[];
 }
 
 export interface WhisperMessageItem {
