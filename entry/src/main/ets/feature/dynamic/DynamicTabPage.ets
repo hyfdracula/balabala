@@ -20,7 +20,7 @@ import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
-import { Motion, MOTION_VIVID } from '../../common/Motion';
+import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
@@ -47,6 +47,7 @@ import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { setDockHidden, setShellTabScrolled, setTopBarHidden, TopBarScrollTracker } from '../shell/ShellTopBar';
 import { DynBucketEntry, DynamicFeedCard, DynamicLayoutCalc, DynMasonryLayout } from './DynamicCardView';
+import { cloneDynamicItemWithStat, DynamicStatStore } from './DynamicStatStore';
 import {
   computeFollowNeighborOffsetX,
   computeFollowNeighborTopY,
@@ -98,6 +99,7 @@ export struct DynamicTabPage {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('dynLayout') @Watch('onExternalDynLayout') dynLayout: string = '';
   @StorageLink('dynShowUpBar') dynShowUpBar: boolean = true;
   @StorageLink('dynSwipeDirectSwitch') dynSwipeDirectSwitch: boolean = PrefsStore.settings().dynSwipeDirectSwitch;
@@ -220,6 +222,7 @@ export struct DynamicTabPage {
   private readonly upListDs: ArrayDataSource<DynUpEntry> = new ArrayDataSource<DynUpEntry>();
   private readonly commentsDs: ArrayDataSource<CommentItem> = new ArrayDataSource<CommentItem>();
   private readonly measuredCardH: Map<string, number> = new Map<string, number>();
+  private readonly likingDynIds: Set<string> = new Set<string>();
   private lastWindowScrollY: number = 0;
 
   private syncUpListDs(): void {
@@ -299,6 +302,7 @@ export struct DynamicTabPage {
 
   aboutToAppear(): void {
     this.loggedIn = BiliHttp.hasLoginCookie();
+    DynamicStatStore.syncAccountMid(BiliHttp.cookieMid());
     this.lastDynFilterSig = this.computeDynFilterSig(PrefsStore.settings());
     this.lastAppliedWinW = this.winWidthVp;
     this.recomputeLayout(false, false);
@@ -828,6 +832,9 @@ export struct DynamicTabPage {
         return null;
       }
       const resolvedPageNum: number = (page.pageNum !== undefined && page.pageNum >= 1) ? page.pageNum : 1;
+      if (page.items.length > 0) {
+        DynamicStatStore.recordServerItems(page.items);
+      }
       if (page.error === '' || page.filteredAll === true) {
         this.saveFeedToCache(targetMid, targetType, page.items, page.offset, page.hasMore, resolvedPageNum);
       }
@@ -999,11 +1006,11 @@ export struct DynamicTabPage {
       finalize();
       return;
     }
-    const scaledDur: number = Motion.scaleDuration(baseSnapDurMs, undefined, 110);
+    const scaledDur: number = Motion.scaleDuration(baseSnapDurMs, this.animationSpeed, 75);
     try {
       this.getUIContext().animateTo({
         duration: scaledDur,
-        curve: Motion.smoothDecel,
+        curve: Motion.smoothDecelFor(this.animationSpeed),
         expectedFrameRateRange: Motion.highPriorityFrameRate(),
         onFinish: () => {
           finalize();
@@ -1247,6 +1254,7 @@ export struct DynamicTabPage {
 
   aboutToDisappear(): void {
     this.pageDisposed = true;
+    this.likingDynIds.clear();
     this.resetDragVisualState();
     AiCommentGuard.invalidateScope(this.aiCmtScopeKey);
     if (this.hdrTimer >= 0) {
@@ -1344,11 +1352,13 @@ export struct DynamicTabPage {
     this.clearFeedCache();
     this.resetDragVisualState();
     this.loggedIn = BiliHttp.hasLoginCookie();
+    DynamicStatStore.syncAccountMid(BiliHttp.cookieMid());
     void this.initLoad();
   }
 
   private async initLoad(): Promise<void> {
     this.loggedIn = BiliHttp.hasLoginCookie();
+    DynamicStatStore.syncAccountMid(BiliHttp.cookieMid());
     this.syncTopBarState();
     if (!this.loggedIn) {
       this.topBarTracker.reset(0);
@@ -1399,6 +1409,7 @@ export struct DynamicTabPage {
       this.refreshing = false;
       return;
     }
+    DynamicStatStore.syncAccountMid(BiliHttp.cookieMid());
     this.clearFeedCache();
     this.portalLoading = true;
     try {
@@ -1495,6 +1506,9 @@ export struct DynamicTabPage {
       this.pageNum = resolvedPageNum;
     }
     this.errorMsg = reset ? page.error : (page.filteredAll === true ? '' : page.error);
+    if (page.items.length > 0) {
+      DynamicStatStore.recordServerItems(page.items);
+    }
     if (reset) {
       this.setDynamicItems(page.items);
       if (page.error === '') {
@@ -1682,77 +1696,79 @@ export struct DynamicTabPage {
     HeroTransition.openBigImage(this.getUIContext(), url, geoId, Tokens.rSm);
   }
 
-  private toggleLike(item: DynamicFeedItem, idx: number): void {
+  private applyLocalStatPatchById(
+    dynId: string,
+    likeCount: number,
+    isLiked: boolean,
+    commentCount: number,
+    forwardCount: number
+  ): void {
+    const idx: number | undefined = this.indexById.get(dynId);
+    if (idx === undefined || idx < 0 || idx >= this.items.length) {
+      return;
+    }
+    const cur: DynamicFeedItem = this.items[idx];
+    if (cur.id !== dynId) {
+      return;
+    }
+    const updated: DynamicFeedItem = cloneDynamicItemWithStat(cur, {
+      likeCount: likeCount,
+      commentCount: commentCount,
+      forwardCount: forwardCount,
+      isLiked: isLiked
+    });
+    const cloned: DynamicFeedItem[] = this.items.slice();
+    cloned[idx] = updated;
+    this.items = cloned;
+    this.itemById.set(updated.id, updated);
+    this.dynItemRev += 1;
+    this.saveCurrentFeedToCache();
+  }
+
+  private toggleLike(item: DynamicFeedItem, _idx: number): void {
     if (this.isSwipeClickBlocked()) {
       return;
     }
-    const nextLiked: boolean = !item.isLiked;
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('请先登录 B 站账号');
+      return;
+    }
+    const dynId: string = item.id;
+    if (dynId === '' || this.likingDynIds.has(dynId)) {
+      return;
+    }
+    const latestBase: DynamicFeedItem = this.itemById.get(dynId) ?? item;
+    const resolvedCur: DynamicFeedItem = DynamicStatStore.applyToItem(latestBase);
+    const nextLiked: boolean = !resolvedCur.isLiked;
+    const nextLikeCount: number = Math.max(0, resolvedCur.likeCount + (nextLiked ? 1 : -1));
+    this.likingDynIds.add(dynId);
     Haptics.tap();
-    void BiliUserApi.thumbDynamic(item.id, nextLiked).then((ok: boolean) => {
+    void BiliUserApi.thumbDynamic(dynId, nextLiked).then((ok: boolean) => {
+      this.likingDynIds.delete(dynId);
+      if (this.pageDisposed) {
+        return;
+      }
       if (ok) {
-        const cloned: DynamicFeedItem[] = this.items.slice();
-        if (idx >= 0 && idx < cloned.length) {
-          const cur: DynamicFeedItem = cloned[idx];
-          const updated: DynamicFeedItem = {
-            id: cur.id,
-            type: cur.type,
-            authorMid: cur.authorMid,
-            authorName: cur.authorName,
-            authorFace: cur.authorFace,
-            pubTime: cur.pubTime,
-            pubAction: cur.pubAction,
-            text: cur.text,
-            images: cur.images,
-            videoBvid: cur.videoBvid,
-            videoAid: cur.videoAid,
-            videoTitle: cur.videoTitle,
-            videoCover: cur.videoCover,
-            videoDurationText: cur.videoDurationText,
-            videoPlayText: cur.videoPlayText,
-            videoDanmakuText: cur.videoDanmakuText,
-            likeCount: Math.max(0, cur.likeCount + (nextLiked ? 1 : -1)),
-            commentCount: cur.commentCount,
-            forwardCount: cur.forwardCount,
-            isLiked: nextLiked,
-            commentOid: cur.commentOid,
-            commentType: cur.commentType,
-            origAuthorName: cur.origAuthorName,
-            origText: cur.origText,
-            origVideoBvid: cur.origVideoBvid,
-            origVideoTitle: cur.origVideoTitle,
-            origVideoCover: cur.origVideoCover,
-            isGoods: cur.isGoods,
-            isChargeOnly: cur.isChargeOnly,
-            liveRoomId: cur.liveRoomId,
-            liveTitle: cur.liveTitle,
-            liveCover: cur.liveCover,
-            liveArea: cur.liveArea,
-            liveStatus: cur.liveStatus,
-            reserve: cur.reserve,
-            origReserve: cur.origReserve,
-            origItem: cur.origItem,
-            contentNotice: cur.contentNotice,
-            contentNoticeLink: cur.contentNoticeLink,
-            isAigc: cur.isAigc,
-            jumpLinks: cur.jumpLinks,
-            upowerQa: cur.upowerQa,
-            pgcSeasonId: cur.pgcSeasonId,
-            pgcEpId: cur.pgcEpId,
-            pgcTitle: cur.pgcTitle,
-            pgcCover: cur.pgcCover,
-            pgcBadge: cur.pgcBadge,
-            pgcJumpUrl: cur.pgcJumpUrl,
-            isPgcAuthor: cur.isPgcAuthor
-          };
-          cloned[idx] = updated;
-          this.items = cloned;
-          this.itemById.set(updated.id, updated);
-          this.dynItemRev += 1;
-          this.saveCurrentFeedToCache();
-        }
+        DynamicStatStore.recordLikeMutation(
+          dynId,
+          nextLiked,
+          nextLikeCount,
+          resolvedCur.commentCount,
+          resolvedCur.forwardCount,
+          resolvedCur
+        );
+        this.applyLocalStatPatchById(
+          dynId,
+          nextLikeCount,
+          nextLiked,
+          resolvedCur.commentCount,
+          resolvedCur.forwardCount
+        );
       } else {
         Toast.err('点赞操作失败');
       }
+    }).catch(() => {
+      this.likingDynIds.delete(dynId);
     });
   }
 
@@ -1760,20 +1776,21 @@ export struct DynamicTabPage {
     if (this.isSwipeClickBlocked()) {
       return;
     }
+    const freshItem: DynamicFeedItem = DynamicStatStore.applyToItem(item);
     Haptics.tap();
-    if (!focusComment && item.type === 'DYNAMIC_TYPE_ARTICLE' && item.id !== '') {
+    if (!focusComment && freshItem.type === 'DYNAMIC_TYPE_ARTICLE' && freshItem.id !== '') {
       const ap: ArticleDetailRouteParam = {
-        id: item.id,
+        id: freshItem.id,
         isOpus: true,
-        title: item.videoTitle !== '' ? item.videoTitle : item.text.substring(0, 36),
-        cover: item.images.length > 0 ? item.images[0] : '',
-        authorName: item.authorName,
-        authorMid: item.authorMid
+        title: freshItem.videoTitle !== '' ? freshItem.videoTitle : freshItem.text.substring(0, 36),
+        cover: freshItem.images.length > 0 ? freshItem.images[0] : '',
+        authorName: freshItem.authorName,
+        authorMid: freshItem.authorMid
       };
       this.stack.pushPathByName('article_detail', ap);
       return;
     }
-    const p: DynamicDetailRouteParam = { item: item, focusComment: focusComment };
+    const p: DynamicDetailRouteParam = { item: freshItem, focusComment: focusComment };
     this.stack.pushPathByName('dynamic_detail', p);
   }
 
@@ -1954,16 +1971,28 @@ export struct DynamicTabPage {
     }
     this.composeSending = true;
     Haptics.confirm();
-    const task: Promise<boolean> = this.composeRepostTarget !== null
-      ? BiliUserApi.repostDynamic(this.composeRepostTarget.id, text)
+    const repostTarget: DynamicFeedItem | null = this.composeRepostTarget;
+    const task: Promise<boolean> = repostTarget !== null
+      ? BiliUserApi.repostDynamic(repostTarget.id, text)
       : (this.composePics.length > 0
         ? BiliUserApi.createRichDynamic(text, this.composePics)
         : BiliUserApi.createTextDynamic(text));
     void task.then((ok: boolean) => {
       this.composeSending = false;
       if (ok) {
+        if (repostTarget !== null && repostTarget.id !== '') {
+          const curTarget: DynamicFeedItem = DynamicStatStore.applyToItem(this.itemById.get(repostTarget.id) ?? repostTarget);
+          const nextForward: number = DynamicStatStore.recordForwardDelta(repostTarget.id, 1, curTarget);
+          this.applyLocalStatPatchById(
+            repostTarget.id,
+            curTarget.likeCount,
+            curTarget.isLiked,
+            curTarget.commentCount,
+            nextForward
+          );
+        }
         Haptics.success();
-        Toast.ok(this.composeRepostTarget !== null ? '转发成功' : '动态已发布');
+        Toast.ok(repostTarget !== null ? '转发成功' : '动态已发布');
         this.composeSheetOpen = false;
         this.composeDraft = '';
         this.composePics = [];
@@ -1972,7 +2001,7 @@ export struct DynamicTabPage {
         this.clearFeedCache();
         void this.loadFeed(true);
       } else {
-        Toast.err(this.composeRepostTarget !== null ? '转发失败，请检查登录状态' : '发布失败，请检查登录状态');
+        Toast.err(repostTarget !== null ? '转发失败，请检查登录状态' : '发布失败，请检查登录状态');
       }
     });
   }
@@ -2028,6 +2057,17 @@ export struct DynamicTabPage {
     Haptics.confirm();
     void BiliVideoApi.postComment(target.commentOid, target.commentType, msg, '', '', pics).then((ok: boolean) => {
       if (ok) {
+        if (target.id !== '') {
+          const curTarget: DynamicFeedItem = DynamicStatStore.applyToItem(this.itemById.get(target.id) ?? target);
+          const nextComment: number = DynamicStatStore.recordCommentDelta(target.id, 1, curTarget);
+          this.applyLocalStatPatchById(
+            target.id,
+            curTarget.likeCount,
+            curTarget.isLiked,
+            nextComment,
+            curTarget.forwardCount
+          );
+        }
         this.commentDraft = '';
         this.commentPics = [];
         Toast.ok(pics.length > 0 ? '带图评论已发送' : '评论已发送');
@@ -3191,7 +3231,7 @@ export struct DynamicTabPage {
                         x: this.selectedUpIdx === 0 ? 1.04 : 1,
                         y: this.selectedUpIdx === 0 ? 1.04 : 1
                       })
-                      .animation(Motion.flagshipSnappy())
+                      .animation(Motion.flagshipSnappy(0, this.animationSpeed))
 
                       Text('全部')
                         .fontSize(11.5)
@@ -3208,7 +3248,7 @@ export struct DynamicTabPage {
                         .height(3)
                         .borderRadius(1.5)
                         .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-                        .animation(Motion.flagshipSnappy())
+                        .animation(Motion.flagshipSnappy(0, this.animationSpeed))
                     }
                     .width(64)
                     .padding({ top: 3, bottom: 3 })
@@ -3248,7 +3288,7 @@ export struct DynamicTabPage {
                             x: this.selectedMid === upEntry.up.mid ? 1.04 : 1,
                             y: this.selectedMid === upEntry.up.mid ? 1.04 : 1
                           })
-                          .animation(Motion.flagshipSnappy())
+                          .animation(Motion.flagshipSnappy(0, this.animationSpeed))
 
                           if (upEntry.up.isLive) {
                             Row() {
@@ -3304,7 +3344,7 @@ export struct DynamicTabPage {
                           .height(3)
                           .borderRadius(1.5)
                           .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-                          .animation(Motion.flagshipSnappy())
+                          .animation(Motion.flagshipSnappy(0, this.animationSpeed))
                       }
                       .width(64)
                       .padding({ top: 3, bottom: 3 })
@@ -3437,7 +3477,7 @@ export struct DynamicTabPage {
                   .alignItems(HorizontalAlign.Center)
                   .translate({ x: paneKey === this.feedPaneKey ? this.dragOffsetX : this.exitingDragX })
                   .opacity(paneKey === this.feedPaneKey ? this.dragPaneOpacity() : 1)
-                  .transition(Motion.horizontalSlide(this.slideForward, this.motionMode))
+                  .transition(Motion.horizontalSlide(this.slideForward, this.motionMode, this.animationSpeed))
                 }, (k: string) => k)
 
                 this.followNeighborPane()

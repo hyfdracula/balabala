@@ -1,7 +1,7 @@
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
-import { Motion, MOTION_VIVID } from '../../common/Motion';
+import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { pushFreshStoryRoute } from '../../common/NavRouteHelper';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
@@ -38,6 +38,7 @@ export struct VideoCoverMoreButton {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
 
   @State private menuOpen: boolean = false;
   @State private dislikeMenuOpen: boolean = false;
@@ -294,7 +295,7 @@ export struct VideoCoverMoreButton {
           }
         },
         16,
-        Motion.popupMenuTransition(this.motionMode, true)
+        Motion.popupMenuTransition(this.motionMode, true, this.animationSpeed)
       )
     )
   }

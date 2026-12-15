@@ -9,7 +9,7 @@ import {
 } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
-import { Motion, MOTION_VIVID } from '../../common/Motion';
+import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { VividSpinIcon } from '../../common/MotionWidgets';
 import { Tokens } from '../../common/Tokens';
 
@@ -45,6 +45,7 @@ export struct SettingsHeader {
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
   @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
@@ -136,9 +137,9 @@ export struct SettingsHeader {
         })
       }
       .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
-      .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_BACK_DELAY, this.motionMode) : null)
+      .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_BACK_DELAY, this.motionMode, this.animationSpeed) : null)
       .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_BACK_X : 0 })
-      .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_BACK_DELAY, this.motionMode) : null)
+      .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_BACK_DELAY, this.motionMode, this.animationSpeed) : null)
 
       if (this.searchOpen) {
         // 悬浮液态玻璃搜索输入胶囊（原生标题栏作用域内，真实折射光感）
@@ -196,9 +197,9 @@ export struct SettingsHeader {
           })
         }
         .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
-        .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_TITLE_DELAY, this.motionMode) : null)
+        .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_TITLE_DELAY, this.motionMode, this.animationSpeed) : null)
         .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_TITLE_X : 0 })
-        .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_TITLE_DELAY, this.motionMode) : null)
+        .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_TITLE_DELAY, this.motionMode, this.animationSpeed) : null)
 
         Blank()
           .hitTestBehavior(HitTestMode.None)
@@ -220,9 +221,9 @@ export struct SettingsHeader {
             .geometryTransition(this.searchGeoId !== '' ? Motion.geoId(this.searchGeoId) : '', { follow: false })
           }
           .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
-          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode) : null)
+          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode, this.animationSpeed) : null)
           .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_RIGHT_X : 0 })
-          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode) : null)
+          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode, this.animationSpeed) : null)
         }
       }
     }
@@ -251,6 +252,7 @@ export struct SettingsGroupTitle {
   @Prop distanceVp: number = -1;
   @Prop baseDelay: number = Motion.BASE_DELAY_SECONDARY;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
 
   private useBloom(): boolean {
     return this.distanceVp >= 0 && Motion.isFlagship(this.motionMode);
@@ -265,14 +267,14 @@ export struct SettingsGroupTitle {
       .padding({ left: 6, top: 6, bottom: 2 })
       .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
       .animation(this.useBloom() && this.entered
-        ? Motion.bloomOpacityAnimByDist(this.distanceVp, this.motionMode, this.baseDelay)
+        ? Motion.bloomOpacityAnimByDist(this.distanceVp, this.motionMode, this.baseDelay, this.animationSpeed)
         : null)
       .scale({
         x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
         y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
       })
       .animation(this.useBloom() && this.entered
-        ? Motion.bloomTransformAnimByDist(this.distanceVp, this.motionMode, this.baseDelay)
+        ? Motion.bloomTransformAnimByDist(this.distanceVp, this.motionMode, this.baseDelay, this.animationSpeed)
         : null)
   }
 }
@@ -893,6 +895,7 @@ export struct SettingsChipSelectorRow {
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
 
   private resolvedChipId(optId: string): string {
     return this.idPrefix !== '' ? (this.idPrefix + '_' + optId) : ('chip_' + optId);
@@ -971,7 +974,7 @@ export struct SettingsChipSelectorRow {
             .margin({ right: 8, bottom: 6 })
             .borderRadius(Tokens.rPill)
             .backgroundColor(this.chipBgColor(this.selectedId === opt.id))
-            .animation(Motion.flagshipSnappy())
+            .animation(Motion.flagshipSnappy(0, this.animationSpeed))
             .accessibilityText(opt.label + (this.selectedId === opt.id ? '，已选中' : ''))
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
             .onClick(() => {

@@ -38,7 +38,7 @@ import {
 } from '../../common/DockConfig';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
-import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
+import { ANIM_SPEED_BALANCED, BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
@@ -141,6 +141,7 @@ export struct SettingsDockCustomPage {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
 
   @State private cfg: AppSettings = PrefsStore.settings();
@@ -225,7 +226,7 @@ export struct SettingsDockCustomPage {
   }
 
   private cardDelayOf(key: string, fallback: number): number {
-    return Motion.bloomDelayByDistance(this.cardDist(key, fallback), Motion.BASE_DELAY_SECONDARY);
+    return Motion.bloomDelayByDistance(this.cardDist(key, fallback), Motion.BASE_DELAY_SECONDARY, this.animationSpeed);
   }
 
   private syncFromStore(): void {
@@ -263,7 +264,7 @@ export struct SettingsDockCustomPage {
 
   private animateSnap(fn: () => void): void {
     try {
-      this.getUIContext().animateTo(Motion.flagshipSnappy(), fn);
+      this.getUIContext().animateTo(Motion.flagshipSnappy(0, this.animationSpeed), fn);
     } catch (_e) {
       fn();
     }
@@ -1442,7 +1443,7 @@ export struct SettingsDockCustomPage {
               x: this.dragActive && this.dragSource === 'top_item' && this.dragItemId === id ? 0.86 : 1,
               y: this.dragActive && this.dragSource === 'top_item' && this.dragItemId === id ? 0.86 : 1
             })
-            .animation(Motion.flagshipSnappy())
+            .animation(Motion.flagshipSnappy(0, this.animationSpeed))
             .onAreaChange((_o: Area, n: Area) => {
               this.recordItemRect('top:' + id, n);
             })
@@ -1535,7 +1536,7 @@ export struct SettingsDockCustomPage {
         style: this.dragHoverZone === 'top' ? BorderStyle.Dashed : BorderStyle.Solid,
         color: this.dragHoverZone === 'top' ? Tokens.accent : Tokens.lineSoft
       })
-      .animation(Motion.flagshipSnappy())
+      .animation(Motion.flagshipSnappy(0, this.animationSpeed))
       .alignItems(VerticalAlign.Center)
       .onAreaChange((_o: Area, n: Area) => {
         this.recordZone('top', n);
@@ -1648,7 +1649,7 @@ export struct SettingsDockCustomPage {
             x: this.dragActive && this.dragSource === 'capsule' && this.dragItemId === id ? 0.86 : 1,
             y: this.dragActive && this.dragSource === 'capsule' && this.dragItemId === id ? 0.86 : 1
           })
-          .animation(Motion.flagshipSnappy())
+          .animation(Motion.flagshipSnappy(0, this.animationSpeed))
           .onAreaChange((_o: Area, n: Area) => {
             this.recordItemRect('cap:' + id, n);
           })
@@ -1681,7 +1682,7 @@ export struct SettingsDockCustomPage {
         color: (this.dragHoverZone === 'capsule' || this.selectedZone === 'capsule_shell') ? Tokens.accent : Tokens.line
       })
       .opacity(this.dragActive && this.dragSource === 'bottom_slot' && this.dragSlotToken === 'capsule' ? 0.3 : 1)
-      .animation(Motion.flagshipSnappy())
+      .animation(Motion.flagshipSnappy(0, this.animationSpeed))
       .alignItems(VerticalAlign.Center)
       .onAreaChange((_o: Area, n: Area) => {
         this.recordZone('capsule', n);
@@ -1732,7 +1733,7 @@ export struct SettingsDockCustomPage {
         x: this.dragActive && this.dragSource === 'bottom_slot' && this.dragSlotToken === slotToken ? 0.86 : 1,
         y: this.dragActive && this.dragSource === 'bottom_slot' && this.dragSlotToken === slotToken ? 0.86 : 1
       })
-      .animation(Motion.flagshipSnappy())
+      .animation(Motion.flagshipSnappy(0, this.animationSpeed))
       .onAreaChange((_o: Area, n: Area) => {
         this.recordItemRect('slot:' + slotToken, n);
       })
@@ -1791,7 +1792,7 @@ export struct SettingsDockCustomPage {
       .constraintSize({ minWidth: this.previewSpacerMinW() })
       .height(this.previewDockDensity() >= 2 ? 30 : 34)
       .opacity(this.dragActive && this.dragSource === 'bottom_slot' && this.dragSlotToken === slotToken ? 0.25 : 1)
-      .animation(Motion.flagshipSnappy())
+      .animation(Motion.flagshipSnappy(0, this.animationSpeed))
       .onAreaChange((_o: Area, n: Area) => {
         this.recordItemRect('slot:' + slotToken, n);
       })
@@ -1888,7 +1889,7 @@ export struct SettingsDockCustomPage {
             : (this.displayDockAlign() === 'left' ? FlexAlign.Start : FlexAlign.Center))
       )
       .alignItems(VerticalAlign.Center)
-      .animation(Motion.flagshipSnappy())
+      .animation(Motion.flagshipSnappy(0, this.animationSpeed))
       .onAreaChange((_o: Area, n: Area) => {
         this.recordZone('bottom', n);
       })
@@ -2165,7 +2166,7 @@ export struct SettingsDockCustomPage {
     .shadow(Mat.cardShadow(this.hdsOn))
     .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
     .animation(this.useBloom() && this.entered
-      ? Motion.bloomOpacityAnimByDist(this.cardDist('dc_c_canvas', 100), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+      ? Motion.bloomOpacityAnimByDist(this.cardDist('dc_c_canvas', 100), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
       : null)
     .scale({
       x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
@@ -2173,7 +2174,7 @@ export struct SettingsDockCustomPage {
       centerY: this.wave.scaleCenterY('dc_c_canvas')
     })
     .animation(this.useBloom() && this.entered
-      ? Motion.bloomTransformAnimByDist(this.cardDist('dc_c_canvas', 100), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+      ? Motion.bloomTransformAnimByDist(this.cardDist('dc_c_canvas', 100), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
       : null)
     .onAreaChange((_o: Area, n: Area) => { this.wave.record('dc_c_canvas', n); })
   }
@@ -2291,7 +2292,7 @@ export struct SettingsDockCustomPage {
         .borderRadius(Tokens.rMd)
         .backgroundColor(this.dragHoverZone === 'remove' ? '#EF4444' : (this.themeDark ? '#2CEF4444' : '#1AEF4444'))
         .border({ width: 1.2, style: BorderStyle.Dashed, color: '#EF4444' })
-        .animation(Motion.flagshipSnappy())
+        .animation(Motion.flagshipSnappy(0, this.animationSpeed))
       } else {
         Row({ space: 8 }) {
           VividSpinIcon({
@@ -2444,7 +2445,7 @@ export struct SettingsDockCustomPage {
     .shadow(Mat.cardShadow(this.hdsOn))
     .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
     .animation(this.useBloom() && this.entered
-      ? Motion.bloomOpacityAnimByDist(this.cardDist('dc_c_tray', 300), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+      ? Motion.bloomOpacityAnimByDist(this.cardDist('dc_c_tray', 300), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
       : null)
     .scale({
       x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
@@ -2452,7 +2453,7 @@ export struct SettingsDockCustomPage {
       centerY: this.wave.scaleCenterY('dc_c_tray')
     })
     .animation(this.useBloom() && this.entered
-      ? Motion.bloomTransformAnimByDist(this.cardDist('dc_c_tray', 300), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+      ? Motion.bloomTransformAnimByDist(this.cardDist('dc_c_tray', 300), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
       : null)
     .onAreaChange((_o: Area, n: Area) => {
       this.wave.record('dc_c_tray', n);
@@ -2538,7 +2539,7 @@ export struct SettingsDockCustomPage {
     .width('100%')
     .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
     .animation(this.useBloom() && this.entered
-      ? Motion.bloomOpacityAnimByDist(this.cardDist('dc_c_tpl', 660), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+      ? Motion.bloomOpacityAnimByDist(this.cardDist('dc_c_tpl', 660), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
       : null)
     .scale({
       x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
@@ -2546,7 +2547,7 @@ export struct SettingsDockCustomPage {
       centerY: this.wave.scaleCenterY('dc_c_tpl')
     })
     .animation(this.useBloom() && this.entered
-      ? Motion.bloomTransformAnimByDist(this.cardDist('dc_c_tpl', 660), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+      ? Motion.bloomTransformAnimByDist(this.cardDist('dc_c_tpl', 660), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
       : null)
     .onAreaChange((_o: Area, n: Area) => { this.wave.record('dc_c_tpl', n); })
   }
@@ -2668,7 +2669,7 @@ export struct SettingsDockCustomPage {
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
-                ? Motion.bloomOpacityAnimByDist(this.cardDist('dc_c_master', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                ? Motion.bloomOpacityAnimByDist(this.cardDist('dc_c_master', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
                 : null)
               .scale({
                 x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
@@ -2676,7 +2677,7 @@ export struct SettingsDockCustomPage {
                 centerY: this.wave.scaleCenterY('dc_c_master')
               })
               .animation(this.useBloom() && this.entered
-                ? Motion.bloomTransformAnimByDist(this.cardDist('dc_c_master', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                ? Motion.bloomTransformAnimByDist(this.cardDist('dc_c_master', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
                 : null)
               .onAreaChange((_o: Area, n: Area) => { this.wave.record('dc_c_master', n); })
 
@@ -2726,7 +2727,7 @@ export struct SettingsDockCustomPage {
                 .alignItems(VerticalAlign.Center)
                 .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
                 .animation(this.useBloom() && this.entered
-                  ? Motion.bloomOpacityAnimByDist(this.cardDist('dc_g_tweaks', 420), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                  ? Motion.bloomOpacityAnimByDist(this.cardDist('dc_g_tweaks', 420), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
                   : null)
                 .onAreaChange((_o: Area, n: Area) => { this.wave.record('dc_g_tweaks', n); })
 
@@ -2825,7 +2826,7 @@ export struct SettingsDockCustomPage {
                 .clip(true)
                 .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
                 .animation(this.useBloom() && this.entered
-                  ? Motion.bloomOpacityAnimByDist(this.cardDist('dc_c_tweaks', 460), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                  ? Motion.bloomOpacityAnimByDist(this.cardDist('dc_c_tweaks', 460), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
                   : null)
                 .scale({
                   x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
@@ -2833,7 +2834,7 @@ export struct SettingsDockCustomPage {
                   centerY: this.wave.scaleCenterY('dc_c_tweaks')
                 })
                 .animation(this.useBloom() && this.entered
-                  ? Motion.bloomTransformAnimByDist(this.cardDist('dc_c_tweaks', 460), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                  ? Motion.bloomTransformAnimByDist(this.cardDist('dc_c_tweaks', 460), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
                   : null)
                 .onAreaChange((_o: Area, n: Area) => { this.wave.record('dc_c_tweaks', n); })
               }

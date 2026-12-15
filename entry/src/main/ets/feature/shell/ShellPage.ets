@@ -29,7 +29,7 @@ import {
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { DOCK_GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
-import { Motion, MOTION_VIVID } from '../../common/Motion';
+import { ANIM_SPEED_BALANCED, ANIM_SPEED_ELEGANT, ANIM_SPEED_FAST, Motion, MOTION_VIVID } from '../../common/Motion';
 import { SmartGrip } from '../../common/SmartGrip';
 import { Tokens } from '../../common/Tokens';
 import { StoryRouteParam } from '../../common/Types';
@@ -42,10 +42,20 @@ import { MineTabPage } from '../mine/MineTabPage';
 import { setDockHidden, setTopBarHidden } from './ShellTopBar';
 
 const DOCK_SWAP_ORB_SPRING: ICurve = curves.springMotion(0.46, 0.78);
+const DOCK_SWAP_ORB_ELEGANT: ICurve = curves.springMotion(0.78, 0.80);
+const DOCK_SWAP_ORB_FAST: ICurve = curves.springMotion(0.24, 0.88);
 const DOCK_SWAP_STORY_SPRING: ICurve = curves.springMotion(0.48, 0.80);
+const DOCK_SWAP_STORY_ELEGANT: ICurve = curves.springMotion(0.82, 0.82);
+const DOCK_SWAP_STORY_FAST: ICurve = curves.springMotion(0.25, 0.88);
 const DOCK_SWAP_CAPSULE_SPRING: ICurve = curves.springMotion(0.50, 0.84);
+const DOCK_SWAP_CAPSULE_ELEGANT: ICurve = curves.springMotion(0.84, 0.86);
+const DOCK_SWAP_CAPSULE_FAST: ICurve = curves.springMotion(0.26, 0.90);
 const DOCK_SWAP_CLASSIC_SPRING: ICurve = curves.springMotion(0.36, 0.86);
+const DOCK_SWAP_CLASSIC_ELEGANT: ICurve = curves.springMotion(0.62, 0.86);
+const DOCK_SWAP_CLASSIC_FAST: ICurve = curves.springMotion(0.19, 0.92);
 const DOCK_SWAP_ICON_SPRING: ICurve = curves.springMotion(0.36, 0.72);
+const DOCK_SWAP_ICON_ELEGANT: ICurve = curves.springMotion(0.62, 0.74);
+const DOCK_SWAP_ICON_FAST: ICurve = curves.springMotion(0.20, 0.82);
 
 /**
  * 自定义独立悬浮圆钮：
@@ -184,6 +194,7 @@ export struct ShellPage {
   @StorageLink('themeBg') themeBg: string = Tokens.bg;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('dockWidth') dockWidth: string = 'auto';
   @StorageLink('dockLayout') @Watch('onDockSlotsChanged') dockLayout: string = 'center';
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
@@ -479,12 +490,12 @@ export struct ShellPage {
       this.dockSwapStoryTilt = 0;
       this.dockSwapCapLiftY = 0;
       this.dockSwapCapScale = 1;
-    }, vivid ? 140 : 115);
+    }, Motion.scaleDuration(vivid ? 140 : 115, this.animationSpeed, 55));
 
     this.dockSwapEndTimer = setTimeout(() => {
       this.dockSwapEndTimer = -1;
       this.dockSwapElevated = false;
-    }, vivid ? 520 : 400);
+    }, Motion.scaleDuration(vivid ? 520 : 400, this.animationSpeed, 220));
   }
 
   private onListenEntryChanged(): void {
@@ -510,7 +521,7 @@ export struct ShellPage {
     };
     const dir: number = visualOrder(nextIdx) >= visualOrder(prevIdx) ? 1 : -1;
     const seq: number = ++this.tabAnimSeq;
-    const animOpts: AnimateParam = Motion.tabSwitchAnim();
+    const animOpts: AnimateParam = Motion.tabSwitchAnim(this.animationSpeed);
     const durMs: number = animOpts.duration !== undefined ? animOpts.duration : 220;
     Motion.beginTransitionPriority('shell_tab', durMs + 60);
     try {
@@ -715,27 +726,45 @@ export struct ShellPage {
   }
 
   private dockSwapAnim(slotId: string): AnimateParam {
+    const s: string = Motion.normalizeAnimSpeed(this.animationSpeed);
     if (!Motion.isFlagship(this.motionMode)) {
-      const classicOpts: AnimateParam = { curve: DOCK_SWAP_CLASSIC_SPRING };
+      const classicCurve: ICurve = s === ANIM_SPEED_ELEGANT
+        ? DOCK_SWAP_CLASSIC_ELEGANT
+        : (s === ANIM_SPEED_FAST ? DOCK_SWAP_CLASSIC_FAST : DOCK_SWAP_CLASSIC_SPRING);
+      const classicOpts: AnimateParam = { curve: classicCurve };
       return classicOpts;
     }
     if (slotId === 'search') {
-      const searchOpts: AnimateParam = { curve: DOCK_SWAP_ORB_SPRING };
+      const orbCurve: ICurve = s === ANIM_SPEED_ELEGANT
+        ? DOCK_SWAP_ORB_ELEGANT
+        : (s === ANIM_SPEED_FAST ? DOCK_SWAP_ORB_FAST : DOCK_SWAP_ORB_SPRING);
+      const searchOpts: AnimateParam = { curve: orbCurve };
       return searchOpts;
     }
     if (slotId === 'story') {
-      const storyOpts: AnimateParam = { delay: 14, curve: DOCK_SWAP_STORY_SPRING };
+      const storyCurve: ICurve = s === ANIM_SPEED_ELEGANT
+        ? DOCK_SWAP_STORY_ELEGANT
+        : (s === ANIM_SPEED_FAST ? DOCK_SWAP_STORY_FAST : DOCK_SWAP_STORY_SPRING);
+      const storyOpts: AnimateParam = { delay: Motion.scaleDelay(14, s), curve: storyCurve };
       return storyOpts;
     }
-    const capOpts: AnimateParam = { delay: 16, curve: DOCK_SWAP_CAPSULE_SPRING };
+    const capCurve: ICurve = s === ANIM_SPEED_ELEGANT
+      ? DOCK_SWAP_CAPSULE_ELEGANT
+      : (s === ANIM_SPEED_FAST ? DOCK_SWAP_CAPSULE_FAST : DOCK_SWAP_CAPSULE_SPRING);
+    const capOpts: AnimateParam = { delay: Motion.scaleDelay(16, s), curve: capCurve };
     return capOpts;
   }
 
   private dockSwapIconAnim(): AnimateParam {
-    const opts: AnimateParam = {
-      curve: Motion.isFlagship(this.motionMode) ? DOCK_SWAP_ICON_SPRING : Motion.springSnappy
-    };
-    return opts;
+    const s: string = Motion.normalizeAnimSpeed(this.animationSpeed);
+    if (Motion.isFlagship(this.motionMode)) {
+      const iconCurve: ICurve = s === ANIM_SPEED_ELEGANT
+        ? DOCK_SWAP_ICON_ELEGANT
+        : (s === ANIM_SPEED_FAST ? DOCK_SWAP_ICON_FAST : DOCK_SWAP_ICON_SPRING);
+      const opts: AnimateParam = { curve: iconCurve };
+      return opts;
+    }
+    return Motion.flagshipSnappy(0, s);
   }
 
   private dockSlotLeftVp(slotId: string): number {
@@ -1090,7 +1119,7 @@ export struct ShellPage {
     const totalParts: number = Math.max(1, this.resolvedVisualDockSlots().length);
     const maxRank: number = Math.max(0, totalParts - 1);
     const rank: number = hiding ? Math.max(0, maxRank - orderFromLeft) : orderFromLeft;
-    return Motion.oneByOneAnim(rank, this.motionMode, 34, 8);
+    return Motion.oneByOneAnim(rank, this.motionMode, 34, 8, this.animationSpeed);
   }
 
   private dockTabLabelFontSize(): number {

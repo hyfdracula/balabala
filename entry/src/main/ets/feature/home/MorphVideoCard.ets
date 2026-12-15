@@ -5,7 +5,7 @@ import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
-import { ENTER_ANIM_GLOW, Motion, MOTION_VIVID } from '../../common/Motion';
+import { ANIM_SPEED_BALANCED, ENTER_ANIM_GLOW, Motion, MOTION_VIVID } from '../../common/Motion';
 import { pushFreshStoryRoute } from '../../common/NavRouteHelper';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
@@ -65,6 +65,7 @@ export struct MorphVideoCard {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('itemEnterAnim') itemEnterAnim: string = 'scale';
   @StorageLink('showRcmdReason') showRcmdReason: boolean = true;
   @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
@@ -117,7 +118,7 @@ export struct MorphVideoCard {
       this.appendClearTimer = setTimeout(() => {
         this.appendClearTimer = -1;
         this.appendOrder = -1;
-      }, 950);
+      }, Motion.scaleDuration(950, this.animationSpeed, 520));
     }
   }
 
@@ -489,7 +490,7 @@ export struct MorphVideoCard {
     if (!this.morphArmed) {
       return null;
     }
-    return Motion.layoutMorphAnim(this.visibleRank(), this.motionMode);
+    return Motion.layoutMorphAnim(this.visibleRank(), this.motionMode, this.animationSpeed);
   }
 
   private enableBloom(): boolean {
@@ -672,7 +673,7 @@ export struct MorphVideoCard {
             }
           },
           16,
-          Motion.popupMenuTransition(this.motionMode, true)
+          Motion.popupMenuTransition(this.motionMode, true, this.animationSpeed)
         )
       )
     } else {
@@ -780,6 +781,8 @@ export struct MorphVideoCard {
         if (!this.item.isLive && this.item.bvid !== '') {
           this.menuActionRow($r('sys.symbol.play_circle_fill'), '竖屏沉浸连刷', Tokens.fg, () => {
             this.menuOpen = false;
+            HeroTransition.clearPendingStorySource();
+            this.captureCoverForPlayer(this.layoutMode === 'grid3' ? Tokens.rSm : Tokens.rMd);
             const sp: StoryRouteParam = { initialItems: [this.item], startIndex: 0 };
             pushFreshStoryRoute(this.stack, sp);
           })
@@ -874,7 +877,7 @@ export struct MorphVideoCard {
             .draggable(false)
             .syncLoad(this.shouldSyncLoadCover())
             .opacity(this.coverVisible ? 1 : 0)
-            .animation(this.coverNeedsFade && this.coverVisible ? Motion.fadeOpts(150) : null)
+            .animation(this.coverNeedsFade && this.coverVisible ? Motion.fadeOpts(150, this.animationSpeed) : null)
             .onComplete((ev) => {
               this.handleCoverComplete(ev !== undefined ? ev.loadingStatus : 1);
             })
@@ -955,7 +958,7 @@ export struct MorphVideoCard {
                   }
                   .alignItems(VerticalAlign.Center)
                   .opacity(this.layoutMode === 'grid3' ? 0 : 1)
-                  .animation(this.morphActive ? Motion.fadeOpts() : null)
+                  .animation(this.morphActive ? Motion.fadeOpts(Motion.fade, this.animationSpeed) : null)
                 }
               }
               .layoutWeight(1)
@@ -1207,7 +1210,7 @@ export struct MorphVideoCard {
             .rotate({ z: 1, angle: 18 })
             .translate({ x: this.isCardRevealed() ? '160%' : '-125%', y: '-25%' })
             .animation(this.isAnimatingEnter()
-              ? Motion.itemEnterGlowSweepAnim(this.enterAnimDistVp(), this.motionMode)
+              ? Motion.itemEnterGlowSweepAnim(this.enterAnimDistVp(), this.motionMode, 12, this.animationSpeed)
               : null)
             .linearGradient({
               angle: 90,
@@ -1217,7 +1220,7 @@ export struct MorphVideoCard {
             })
             .opacity(this.isCardRevealed() ? 0 : 0.96)
             .animation(this.isAnimatingEnter()
-              ? Motion.itemEnterGlowFadeAnim(this.enterAnimDistVp(), this.motionMode)
+              ? Motion.itemEnterGlowFadeAnim(this.enterAnimDistVp(), this.motionMode, 12, this.animationSpeed)
               : null)
             .hitTestBehavior(HitTestMode.None)
         }
@@ -1231,7 +1234,7 @@ export struct MorphVideoCard {
       .clip(true)
       .opacity(this.isCardRevealed() ? 1 : 0)
       .animation(this.isAnimatingEnter()
-        ? Motion.itemEnterOpacityAnim(this.enterAnimDistVp(), this.motionMode, this.itemEnterAnim)
+        ? Motion.itemEnterOpacityAnim(this.enterAnimDistVp(), this.motionMode, this.itemEnterAnim, 12, this.animationSpeed)
         : null)
       .scale({
         x: this.isCardRevealed() ? 1 : this.enterStartScale(),
@@ -1239,7 +1242,7 @@ export struct MorphVideoCard {
       })
       .translate({ y: this.isCardRevealed() ? 0 : this.enterStartLift() })
       .animation(this.isAnimatingEnter()
-        ? Motion.itemEnterTransformAnim(this.enterAnimDistVp(), this.motionMode, this.itemEnterAnim)
+        ? Motion.itemEnterTransformAnim(this.enterAnimDistVp(), this.motionMode, this.itemEnterAnim, 12, this.animationSpeed)
         : null)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
       .gesture(

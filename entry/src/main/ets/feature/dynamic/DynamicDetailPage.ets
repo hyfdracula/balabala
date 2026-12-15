@@ -37,7 +37,7 @@ import {
   VideoCardItem
 } from '../../common/Types';
 import { BiliUserApi } from '../../core/api/BiliUserApi';
-import { BiliVideoApi, CommentThreadResult } from '../../core/api/BiliVideoApi';
+import { BiliVideoApi, CommentFetchMeta, CommentThreadResult } from '../../core/api/BiliVideoApi';
 import { CommentAiSyncResult, CommentThreadController } from '../../core/comment/CommentThreadController';
 import {
   appendUniqueId,
@@ -61,6 +61,7 @@ import { VideoCoverMoreButton } from '../home/VideoCardView';
 import { VideoDetailPreview } from '../home/VideoDetailPreviewHost';
 import { DynamicUpowerQaCard } from './DynamicQaCard';
 import { DynamicReserveCard } from './DynamicReserveCard';
+import { cloneDynamicItemWithStat, DynamicStatStore } from './DynamicStatStore';
 
 /**
  * 动态详情页（完整对齐 PiliPlus 动态详情）：
@@ -132,6 +133,7 @@ export struct DynamicDetailPage {
   private subListScroller: Scroller = new Scroller();
   private commentReqSeq: number = 0;
   private pageDisposed: boolean = false;
+  private likingDyn: boolean = false;
   private readonly threadCtrl: CommentThreadController = new CommentThreadController('dynd');
   private readonly shortcutId: string = KeyboardShortcuts.allocId('dynd');
   private lastCommentLinkTapAt: number = 0;
@@ -193,7 +195,8 @@ export struct DynamicDetailPage {
   aboutToAppear(): void {
     SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg);
     this.commentSortMode = PrefsStore.settings().defaultCommentSort === 2 ? 2 : 3;
-    this.dyn = this.param.item;
+    DynamicStatStore.syncAccountMid(BiliHttp.cookieMid());
+    this.dyn = DynamicStatStore.applyToItem(this.param.item);
     if (this.param.commentJump !== undefined) {
       this.pendingCommentJump = this.param.commentJump;
       this.highlightMainRpid = this.param.commentJump.rootId !== ''
@@ -282,64 +285,7 @@ export struct DynamicDetailPage {
         return;
       }
       if (full !== null) {
-        const prev: DynamicFeedItem = this.dyn;
-        this.dyn = {
-          id: full.id !== '' ? full.id : prev.id,
-          type: full.type !== '' ? full.type : prev.type,
-          authorMid: full.isPgcAuthor === true ? 0 : (full.authorMid > 0 ? full.authorMid : prev.authorMid),
-          authorName: full.authorName !== '' ? full.authorName : prev.authorName,
-          authorFace: full.authorFace !== '' ? full.authorFace : prev.authorFace,
-          pubTime: full.pubTime !== '' ? full.pubTime : prev.pubTime,
-          pubAction: full.pubAction !== '' ? full.pubAction : prev.pubAction,
-          text: full.text !== '' ? full.text : prev.text,
-          images: full.images.length > 0 ? full.images : prev.images,
-          videoBvid: full.videoBvid !== '' ? full.videoBvid : prev.videoBvid,
-          videoAid: full.videoAid > 0 ? full.videoAid : prev.videoAid,
-          videoTitle: full.videoTitle !== '' ? full.videoTitle : prev.videoTitle,
-          videoCover: full.videoCover !== '' ? full.videoCover : prev.videoCover,
-          videoDurationText: full.videoDurationText !== '' ? full.videoDurationText : prev.videoDurationText,
-          videoPlayText: full.videoPlayText !== '' ? full.videoPlayText : prev.videoPlayText,
-          videoDanmakuText: (full.videoDanmakuText !== undefined && full.videoDanmakuText !== '')
-            ? full.videoDanmakuText
-            : prev.videoDanmakuText,
-          likeCount: Math.max(full.likeCount, prev.likeCount),
-          commentCount: Math.max(full.commentCount, prev.commentCount),
-          forwardCount: Math.max(full.forwardCount, prev.forwardCount),
-          isLiked: full.isLiked || prev.isLiked,
-          commentOid: full.commentOid !== '' ? full.commentOid : prev.commentOid,
-          commentType: full.commentType > 0 ? full.commentType : prev.commentType,
-          origAuthorName: full.origAuthorName !== '' ? full.origAuthorName : prev.origAuthorName,
-          origText: full.origText !== '' ? full.origText : prev.origText,
-          origVideoBvid: full.origVideoBvid !== '' ? full.origVideoBvid : prev.origVideoBvid,
-          origVideoTitle: full.origVideoTitle !== '' ? full.origVideoTitle : prev.origVideoTitle,
-          origVideoCover: full.origVideoCover !== '' ? full.origVideoCover : prev.origVideoCover,
-          isGoods: full.isGoods ?? prev.isGoods,
-          isChargeOnly: full.isChargeOnly ?? prev.isChargeOnly,
-          liveRoomId: (full.liveRoomId ?? 0) > 0 ? full.liveRoomId : prev.liveRoomId,
-          liveTitle: (full.liveTitle !== undefined && full.liveTitle !== '') ? full.liveTitle : prev.liveTitle,
-          liveCover: (full.liveCover !== undefined && full.liveCover !== '') ? full.liveCover : prev.liveCover,
-          liveArea: (full.liveArea !== undefined && full.liveArea !== '') ? full.liveArea : prev.liveArea,
-          liveStatus: full.liveStatus ?? prev.liveStatus,
-          reserve: full.reserve !== undefined ? full.reserve : prev.reserve,
-          origReserve: full.origReserve !== undefined ? full.origReserve : prev.origReserve,
-          origItem: full.origItem !== undefined ? full.origItem : prev.origItem,
-          contentNotice: (full.contentNotice !== undefined && full.contentNotice !== '')
-            ? full.contentNotice
-            : prev.contentNotice,
-          contentNoticeLink: (full.contentNoticeLink !== undefined && full.contentNoticeLink !== '')
-            ? full.contentNoticeLink
-            : prev.contentNoticeLink,
-          isAigc: (full.isAigc === true || prev.isAigc === true) ? true : undefined,
-          jumpLinks: (full.jumpLinks !== undefined && full.jumpLinks.length > 0) ? full.jumpLinks : prev.jumpLinks,
-          upowerQa: full.upowerQa !== undefined ? full.upowerQa : prev.upowerQa,
-          pgcSeasonId: (full.pgcSeasonId ?? 0) > 0 ? full.pgcSeasonId : prev.pgcSeasonId,
-          pgcEpId: (full.pgcEpId ?? 0) > 0 ? full.pgcEpId : prev.pgcEpId,
-          pgcTitle: (full.pgcTitle !== undefined && full.pgcTitle !== '') ? full.pgcTitle : prev.pgcTitle,
-          pgcCover: (full.pgcCover !== undefined && full.pgcCover !== '') ? full.pgcCover : prev.pgcCover,
-          pgcBadge: (full.pgcBadge !== undefined && full.pgcBadge !== '') ? full.pgcBadge : prev.pgcBadge,
-          pgcJumpUrl: (full.pgcJumpUrl !== undefined && full.pgcJumpUrl !== '') ? full.pgcJumpUrl : prev.pgcJumpUrl,
-          isPgcAuthor: (full.isPgcAuthor === true || prev.isPgcAuthor === true) ? true : undefined
-        };
+        this.dyn = DynamicStatStore.mergeDetailItem(this.dyn, full);
       }
     }
     await this.loadComments();
@@ -376,6 +322,11 @@ export struct DynamicDetailPage {
     }
     this.comments = list;
     this.commentsLoading = false;
+    const cmtMeta: CommentFetchMeta = BiliVideoApi.getLastCommentFetchMeta(oid, ctype);
+    if (cmtMeta.ok && cmtMeta.serverTotalCount > 0 && this.dyn.id !== '') {
+      DynamicStatStore.recordCommentServerTotal(this.dyn.id, cmtMeta.serverTotalCount, this.dyn);
+      this.dyn = DynamicStatStore.applyToItem(this.dyn);
+    }
     this.scheduleMainAvatarScan(list, true);
     if (this.pendingCommentJump !== null) {
       void this.consumePendingCommentJump(oid, ctype);
@@ -660,65 +611,39 @@ export struct DynamicDetailPage {
       Toast.info('请先登录 B 站账号');
       return;
     }
+    if (this.likingDyn || this.dyn.id === '') {
+      return;
+    }
     const cur: DynamicFeedItem = this.dyn;
     const nextLiked: boolean = !cur.isLiked;
+    const nextLikeCount: number = Math.max(0, cur.likeCount + (nextLiked ? 1 : -1));
+    this.likingDyn = true;
     Haptics.tap();
     void BiliUserApi.thumbDynamic(cur.id, nextLiked).then((ok: boolean) => {
+      this.likingDyn = false;
+      if (this.pageDisposed) {
+        return;
+      }
       if (ok) {
-        this.dyn = {
-          id: cur.id,
-          type: cur.type,
-          authorMid: cur.authorMid,
-          authorName: cur.authorName,
-          authorFace: cur.authorFace,
-          pubTime: cur.pubTime,
-          pubAction: cur.pubAction,
-          text: cur.text,
-          images: cur.images,
-          videoBvid: cur.videoBvid,
-          videoAid: cur.videoAid,
-          videoTitle: cur.videoTitle,
-          videoCover: cur.videoCover,
-          videoDurationText: cur.videoDurationText,
-          videoPlayText: cur.videoPlayText,
-          videoDanmakuText: cur.videoDanmakuText,
-          likeCount: Math.max(0, cur.likeCount + (nextLiked ? 1 : -1)),
+        DynamicStatStore.recordLikeMutation(
+          cur.id,
+          nextLiked,
+          nextLikeCount,
+          cur.commentCount,
+          cur.forwardCount,
+          cur
+        );
+        this.dyn = cloneDynamicItemWithStat(cur, {
+          likeCount: nextLikeCount,
           commentCount: cur.commentCount,
           forwardCount: cur.forwardCount,
-          isLiked: nextLiked,
-          commentOid: cur.commentOid,
-          commentType: cur.commentType,
-          origAuthorName: cur.origAuthorName,
-          origText: cur.origText,
-          origVideoBvid: cur.origVideoBvid,
-          origVideoTitle: cur.origVideoTitle,
-          origVideoCover: cur.origVideoCover,
-          isGoods: cur.isGoods,
-          isChargeOnly: cur.isChargeOnly,
-          liveRoomId: cur.liveRoomId,
-          liveTitle: cur.liveTitle,
-          liveCover: cur.liveCover,
-          liveArea: cur.liveArea,
-          liveStatus: cur.liveStatus,
-          reserve: cur.reserve,
-          origReserve: cur.origReserve,
-          origItem: cur.origItem,
-          contentNotice: cur.contentNotice,
-          contentNoticeLink: cur.contentNoticeLink,
-          isAigc: cur.isAigc,
-          jumpLinks: cur.jumpLinks,
-          upowerQa: cur.upowerQa,
-          pgcSeasonId: cur.pgcSeasonId,
-          pgcEpId: cur.pgcEpId,
-          pgcTitle: cur.pgcTitle,
-          pgcCover: cur.pgcCover,
-          pgcBadge: cur.pgcBadge,
-          pgcJumpUrl: cur.pgcJumpUrl,
-          isPgcAuthor: cur.isPgcAuthor
-        };
+          isLiked: nextLiked
+        });
       } else {
         Toast.err('点赞操作失败');
       }
+    }).catch(() => {
+      this.likingDyn = false;
     });
   }
 
@@ -729,7 +654,14 @@ export struct DynamicDetailPage {
     }
     Haptics.confirm();
     void BiliUserApi.repostDynamic(this.dyn.id, this.repostDraft).then((ok: boolean) => {
+      if (this.pageDisposed) {
+        return;
+      }
       if (ok) {
+        if (this.dyn.id !== '') {
+          DynamicStatStore.recordForwardDelta(this.dyn.id, 1, this.dyn);
+          this.dyn = DynamicStatStore.applyToItem(this.dyn);
+        }
         this.repostSheetOpen = false;
         this.repostDraft = '';
         Haptics.success();
@@ -784,6 +716,10 @@ export struct DynamicDetailPage {
     Haptics.confirm();
     this.threadCtrl.postComment(oid, ctype, msg, rootId, '', pics, (ok: boolean) => {
       if (ok) {
+        if (this.dyn.id !== '') {
+          DynamicStatStore.recordCommentDelta(this.dyn.id, 1, this.dyn);
+          this.dyn = DynamicStatStore.applyToItem(this.dyn);
+        }
         this.commentDraft = '';
         this.commentPics = [];
         this.replyToTarget = null;
@@ -879,6 +815,10 @@ export struct DynamicDetailPage {
       if (!ok) {
         return;
       }
+      if (this.dyn.id !== '') {
+        DynamicStatStore.recordCommentDelta(this.dyn.id, 1, this.dyn);
+        this.dyn = DynamicStatStore.applyToItem(this.dyn);
+      }
       const posted: CommentItem | null = BiliVideoApi.lastPostedComment;
       this.subReplyDraft = '';
       this.subReplyPics = [];
@@ -909,6 +849,10 @@ export struct DynamicDetailPage {
     AppCtx.confirm('删除评论', '确定要删除这条评论吗？删除后无法恢复。', '删除', () => {
       this.threadCtrl.deleteComment(c, this.dyn.commentOid, this.dyn.commentType, () => {
         this.comments = removeCommentByRpid(this.comments, c.rpid);
+        if (this.dyn.id !== '') {
+          DynamicStatStore.recordCommentDelta(this.dyn.id, -1, this.dyn);
+          this.dyn = DynamicStatStore.applyToItem(this.dyn);
+        }
         if (this.subTarget !== null && this.subTarget.rpid === c.rpid) {
           this.subSheetOpen = false;
           this.subTarget = null;
@@ -930,6 +874,10 @@ export struct DynamicDetailPage {
       const fallbackType: number = root !== null && root.type > 0 ? root.type : this.dyn.commentType;
       this.threadCtrl.deleteComment(c, fallbackOid, fallbackType, () => {
         this.subReplies = removeCommentByRpid(this.subReplies, c.rpid);
+        if (this.dyn.id !== '') {
+          DynamicStatStore.recordCommentDelta(this.dyn.id, -1, this.dyn);
+          this.dyn = DynamicStatStore.applyToItem(this.dyn);
+        }
         if (this.subReplyTarget !== null && this.subReplyTarget.rpid === c.rpid) {
           this.subReplyTarget = null;
         }

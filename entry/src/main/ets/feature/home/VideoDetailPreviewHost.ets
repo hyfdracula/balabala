@@ -6,7 +6,7 @@ import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
-import { Motion, MOTION_VIVID } from '../../common/Motion';
+import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { pushFreshPlayerRoute, pushFreshStoryRoute } from '../../common/NavRouteHelper';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
@@ -98,6 +98,7 @@ export struct VideoDetailPreviewModal {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('winHeightVp') winHeightVp: number = 844;
   @StorageLink('topInset') topInset: number = 40;
@@ -307,6 +308,8 @@ export struct VideoDetailPreviewModal {
       PlayPreloadCache.warmVideo(target.bvid, target.cid);
     }
     this.dismissAnimated(() => {
+      HeroTransition.clearPendingPlayerSource();
+      HeroTransition.clearPendingStorySource();
       if (req !== null && req.onPlay !== undefined) {
         req.onPlay(target);
         return;
@@ -367,6 +370,8 @@ export struct VideoDetailPreviewModal {
     Haptics.tap();
     const target: VideoCardItem = this.item;
     this.dismissAnimated(() => {
+      HeroTransition.clearPendingPlayerSource();
+      HeroTransition.clearPendingStorySource();
       const sp: StoryRouteParam = { initialItems: [target], startIndex: 0 };
       pushFreshStoryRoute(this.stack, sp);
     });
@@ -539,7 +544,7 @@ export struct VideoDetailPreviewModal {
           ? (this.themeDark ? '#8C000000' : '#660F172A')
           : (this.themeDark ? '#B3000000' : '#85000000'))
         .opacity(this.entered ? 1 : 0)
-        .animation({ duration: 170, curve: Curve.EaseOut })
+        .animation({ duration: Motion.scaleDuration(170, this.animationSpeed, 65), curve: Curve.EaseOut })
         .onClick(() => {
           Haptics.soft();
           this.dismissAnimated();
@@ -1062,7 +1067,7 @@ export struct VideoDetailPreviewModal {
       .opacity(this.entered ? 1 : 0)
       .scale({ x: this.entered ? 1 : 0.90, y: this.entered ? 1 : 0.90 })
       .translate({ y: this.entered ? 0 : 14 })
-      .animation(Motion.flagshipSnappy())
+      .animation(Motion.flagshipSnappy(0, this.animationSpeed))
     }
     .width('100%')
     .height('100%')

@@ -20,7 +20,7 @@ import {
   resolveCustomTopBarItems
 } from '../../common/DockConfig';
 import { HeroTransition } from '../../common/HeroTransition';
-import { Motion, MOTION_VIVID } from '../../common/Motion';
+import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Tokens } from '../../common/Tokens';
 import { StoryRouteParam } from '../../common/Types';
@@ -238,6 +238,7 @@ export struct ShellTopBar {
   @StorageLink('shellTopBarScrolled') shellTopBarScrolled: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('topBarWidth') topBarWidth: string = 'standard';
   @StorageLink('topBarAutoHide') topBarAutoHide: boolean = false;
   @StorageLink('topBarHidden') topBarHidden: boolean = false;
@@ -780,8 +781,8 @@ export struct ShellTopBar {
                 }
               })
                 .transition(
-                  TransitionEffect.OPACITY.animation({ duration: 160, curve: Motion.std })
-                    .combine(TransitionEffect.scale({ x: 0.88, y: 0.88 }).animation(Motion.flagshipSnappy()))
+                  TransitionEffect.OPACITY.animation(Motion.fadeOpts(160, this.animationSpeed))
+                    .combine(TransitionEffect.scale({ x: 0.88, y: 0.88 }).animation(Motion.flagshipSnappy(0, this.animationSpeed)))
                 )
             }
           }
@@ -818,7 +819,7 @@ export struct ShellTopBar {
           }
           .width('100%')
           .hitTestBehavior(HitTestMode.Transparent)
-          .transition(TransitionEffect.OPACITY.animation({ duration: 160, curve: Motion.std }))
+          .transition(TransitionEffect.OPACITY.animation(Motion.fadeOpts(160, this.animationSpeed)))
         }
         if (this.homeActiveTab === 'bangumi') {
           Row() {
@@ -838,7 +839,7 @@ export struct ShellTopBar {
           }
           .width('100%')
           .hitTestBehavior(HitTestMode.Transparent)
-          .transition(TransitionEffect.OPACITY.animation({ duration: 160, curve: Motion.std }))
+          .transition(TransitionEffect.OPACITY.animation(Motion.fadeOpts(160, this.animationSpeed)))
         }
         if (this.homeActiveTab === 'rank') {
           Row() {
@@ -858,7 +859,7 @@ export struct ShellTopBar {
           }
           .width('100%')
           .hitTestBehavior(HitTestMode.Transparent)
-          .transition(TransitionEffect.OPACITY.animation({ duration: 160, curve: Motion.std }))
+          .transition(TransitionEffect.OPACITY.animation(Motion.fadeOpts(160, this.animationSpeed)))
         }
         if (this.homeActiveTab === 'live') {
           Row() {
@@ -878,7 +879,7 @@ export struct ShellTopBar {
           }
           .width('100%')
           .hitTestBehavior(HitTestMode.Transparent)
-          .transition(TransitionEffect.OPACITY.animation({ duration: 160, curve: Motion.std }))
+          .transition(TransitionEffect.OPACITY.animation(Motion.fadeOpts(160, this.animationSpeed)))
         }
       }
       .width('100%')
@@ -909,9 +910,9 @@ export struct ShellTopBar {
         })
       }
       .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
-      .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_LEFT_DELAY, this.motionMode) : null)
+      .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_LEFT_DELAY, this.motionMode, this.animationSpeed) : null)
       .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_LEFT_X : 0 })
-      .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_LEFT_DELAY, this.motionMode) : null)
+      .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_LEFT_DELAY, this.motionMode, this.animationSpeed) : null)
 
       Blank()
         .hitTestBehavior(HitTestMode.None)
@@ -954,9 +955,9 @@ export struct ShellTopBar {
         }
         .alignItems(VerticalAlign.Center)
         .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
-        .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_RIGHT_OUTER_DELAY, this.motionMode) : null)
+        .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_RIGHT_OUTER_DELAY, this.motionMode, this.animationSpeed) : null)
         .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_RIGHT_OUTER_X : 0 })
-        .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_RIGHT_OUTER_DELAY, this.motionMode) : null)
+        .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_RIGHT_OUTER_DELAY, this.motionMode, this.animationSpeed) : null)
       } else if (this.dynSelectedMid > 0) {
         Row({ space: this.dynTopGap() }) {
           FloatingTextPill({
@@ -1013,9 +1014,9 @@ export struct ShellTopBar {
         })
       }
       .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
-      .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_LEFT_DELAY, this.motionMode) : null)
+      .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_LEFT_DELAY, this.motionMode, this.animationSpeed) : null)
       .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_LEFT_X : 0 })
-      .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_LEFT_DELAY, this.motionMode) : null)
+      .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_LEFT_DELAY, this.motionMode, this.animationSpeed) : null)
 
       Blank()
         .hitTestBehavior(HitTestMode.None)
@@ -1026,9 +1027,9 @@ export struct ShellTopBar {
         }
         .alignItems(VerticalAlign.Center)
         .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
-        .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_RIGHT_INNER_DELAY, this.motionMode) : null)
+        .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_RIGHT_INNER_DELAY, this.motionMode, this.animationSpeed) : null)
         .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_RIGHT_INNER_X : 0 })
-        .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_RIGHT_INNER_DELAY, this.motionMode) : null)
+        .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_RIGHT_INNER_DELAY, this.motionMode, this.animationSpeed) : null)
       }
 
       if (!this.hideMessageEntry && (!this.simpleSettingsMode || this.simpleMineShowMessage)) {
@@ -1046,9 +1047,9 @@ export struct ShellTopBar {
         }
         .id('shell_mine_msg_btn')
         .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
-        .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_RIGHT_INNER_DELAY, this.motionMode) : null)
+        .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_RIGHT_INNER_DELAY, this.motionMode, this.animationSpeed) : null)
         .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_RIGHT_INNER_X : 0 })
-        .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_RIGHT_INNER_DELAY, this.motionMode) : null)
+        .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_RIGHT_INNER_DELAY, this.motionMode, this.animationSpeed) : null)
       }
 
       Row() {
@@ -1064,9 +1065,9 @@ export struct ShellTopBar {
       }
       .id('shell_mine_settings_btn')
       .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
-      .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_RIGHT_OUTER_DELAY, this.motionMode) : null)
+      .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_RIGHT_OUTER_DELAY, this.motionMode, this.animationSpeed) : null)
       .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_RIGHT_OUTER_X : 0 })
-      .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_RIGHT_OUTER_DELAY, this.motionMode) : null)
+      .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_RIGHT_OUTER_DELAY, this.motionMode, this.animationSpeed) : null)
     }
     .width('100%')
     .hitTestBehavior(HitTestMode.Transparent)
@@ -1139,12 +1140,12 @@ export struct ShellTopBar {
   private topBarHideAnim(): AnimateParam {
     if (this.isTopBarCollapsed()) {
       return Motion.isFlagship(this.motionMode)
-        ? Motion.flagshipSpring()
-        : Motion.readingOpts();
+        ? Motion.flagshipSpring(0, this.animationSpeed)
+        : Motion.readingOpts(this.animationSpeed);
     }
     return Motion.isFlagship(this.motionMode)
-      ? Motion.baseElastic()
-      : Motion.flagshipSnappy();
+      ? Motion.baseElastic(0, this.animationSpeed)
+      : Motion.flagshipSnappy(0, this.animationSpeed);
   }
 
   build() {

@@ -1,6 +1,6 @@
 import { resolvePagePad } from '../../common/Adaptive';
 import { Haptics } from '../../common/Haptics';
-import { MOTION_VIVID } from '../../common/Motion';
+import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { SafeArea } from '../../common/SafeArea';
 import { SegmentOption } from '../../common/SlidingSegment';
 import { Toast } from '../../common/Toast';
@@ -41,6 +41,7 @@ export struct HomeTabPage {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('itemEnterAnim') itemEnterAnim: string = 'scale';
   @StorageLink('shellTab') @Watch('onShellTabChange') shellTab: number = 0;
   @StorageLink('homeEnterAnimPreviewTick') @Watch('onEnterAnimPreviewTick') homeEnterAnimPreviewTick: number = 0;
@@ -237,10 +238,11 @@ export struct HomeTabPage {
     this.clearProgrammaticTimer();
     if (animate) {
       this.programmaticTargetIdx = targetIdx;
+      const swiperDur: number = Motion.swiperDuration(260, this.animationSpeed);
       this.programmaticTimer = setTimeout(() => {
         this.programmaticTimer = -1;
         this.programmaticTargetIdx = -1;
-      }, 450);
+      }, swiperDur + 190);
     } else {
       this.programmaticTargetIdx = -1;
     }
@@ -490,8 +492,8 @@ export struct HomeTabPage {
       .indicator(false)
       .cachedCount(1)
       .effectMode(EdgeEffect.Spring)
-      .duration(260)
-      .curve(Curve.FastOutSlowIn)
+      .duration(Motion.swiperDuration(260, this.animationSpeed))
+      .curve(Motion.smoothDecelFor(this.animationSpeed))
       .disableSwipe(this.homeSwipeMode === 'off')
       .onGestureRecognizerJudgeBegin((event: BaseGestureEvent, current: GestureRecognizer) => {
         if (current.isBuiltIn() && current.getType() === GestureControl.GestureType.PAN_GESTURE) {

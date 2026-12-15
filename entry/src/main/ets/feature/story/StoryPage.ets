@@ -14,12 +14,13 @@ import {
   HeroPlayerHandler,
   HeroRectVp,
   HeroSearchSnapshot,
+  HeroSourceSnapshot,
   HeroTransition
 } from '../../common/HeroTransition';
 import { InAppPipManager } from '../../common/InAppPip';
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
-import { Motion } from '../../common/Motion';
+import { ANIM_SPEED_BALANCED, Motion } from '../../common/Motion';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import { SafeArea } from '../../common/SafeArea';
 import { SmartGrip } from '../../common/SmartGrip';
@@ -84,6 +85,7 @@ import {
   vrProjectionLabel
 } from '../../core/player/VrController';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
+import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
 import {
   applyFavDeltaToFolders,
   buildFavCommitToast,
@@ -102,6 +104,23 @@ import {
   storyPanSeekTargetMs,
   storyTwoFingerHoldBroken
 } from './StoryGestureRules';
+import {
+  STORY_HERO_MODE_CARD,
+  STORY_HERO_MODE_NONE,
+  STORY_HERO_MODE_ORB,
+  StoryCardFlyerPlan,
+  StoryHeroFlyModel,
+  StoryHeroFlyOverlay,
+  runStoryCardPopAnim,
+  runStoryCardPushAnim,
+  runStoryOrbPopAnim,
+  runStoryOrbPushAnim,
+  storyCanHeroPopToCard,
+  storyComputeCardFlyerPlan,
+  storyComputeHeroStageRect,
+  storyComputeSlideShiftUp,
+  storyResolveHeroEntryMatchKey
+} from './StoryHeroTransition';
 import {
   storyNeedsPreloadAfterAppend,
   storyPickFreshItems,
@@ -161,6 +180,7 @@ export struct StoryPage {
   @StorageLink('playerControlsImmersive') playerControlsImmersive: boolean = PrefsStore.settings().playerControlsImmersive;
   @StorageLink('danmakuComposeImmersive') danmakuComposeImmersive: boolean = PrefsStore.settings().danmakuComposeImmersive;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('smartGripOn') smartGripOn: boolean = false;
   @StorageLink('smartGripSide') smartGripSide: string = 'right';
   @StorageLink('danmakuRev') @Watch('onDanmakuSettingsRev') danmakuRev: number = 0;
@@ -265,8 +285,11 @@ export struct StoryPage {
   @State private activeAcceptQualities: number[] = [];
   @State private qualitySheetOpen: boolean = false;
   @State private storyFeedSourceLabel: string = '';
-  // 首页底部 Story 入口按键一镜到底展开与归位转场状态
+  // 首页底部 Story 入口圆钮与视频卡片一镜到底展开/归位转场状态
   @State private heroActive: boolean = false;
+  @State private heroMode: string = STORY_HERO_MODE_NONE;
+  @State private heroPushSurfaceDeferred: boolean = false;
+  @State private heroFly: StoryHeroFlyModel = new StoryHeroFlyModel();
   @State private heroScrimAlpha: number = 0;
   @State private heroBoxW: number = 390;
   @State private heroBoxH: number = 844;
@@ -289,6 +312,7 @@ export struct StoryPage {
   private lastCompletedHeartbeatId: string = '';
   private navDestId: string = '';
   private heroSource: HeroSearchSnapshot | null = null;
+  private heroCardSource: HeroSourceSnapshot | null = null;
   private heroHandlerObj: HeroPlayerHandler | null = null;
   private heroPushDoneFn: (() => void) | null = null;
   private heroPopDoneFn: (() => void) | null = null;
@@ -1989,8 +2013,12 @@ export struct StoryPage {
 
   private slideRenderBox(item: VideoCardItem, _rev: number): VideoRenderBox {
     const slot: StoryPlayerSlot | undefined = this.slots.get(item.id);
-    let vw: number = 9;
-    let vh: number = 16;
+    const isCardEntrySeed: boolean = this.heroCardSource !== null &&
+      this.initialIndex >= 0 &&
+      this.initialIndex < this.items.length &&
+      this.items[this.initialIndex].id === item.id;
+    let vw: number = isCardEntrySeed ? 16 : 9;
+    let vh: number = isCardEntrySeed ? 9 : 16;
     if (slot !== undefined && slot.videoW > 0 && slot.videoH > 0) {
       vw = slot.videoW;
       vh = slot.videoH;
@@ -2038,30 +2066,16 @@ export struct StoryPage {
 
   private slideShiftUp(item: VideoCardItem, rev: number): number {
     const mode: string = this.resolveSlideAspectMode(item, rev);
-    if (mode === 'fill' || mode === 'stretch' || this.pureImmersiveMode || this.isSlideVrActive(item.id, rev) || !Number.isFinite(this.stageH) || this.stageH <= 100) {
-      return 0;
-    }
     const box: VideoRenderBox = this.slideRenderBox(item, rev);
-    const slack: number = this.stageH - box.h;
-    if (slack <= 2) {
-      return 0;
-    }
-    const halfSlack: number = slack * 0.5;
-    const topSafeMin: number = Math.max(0, Number.isFinite(this.topInset) ? this.topInset : 0);
-    const maxShiftUp: number = Math.max(0, halfSlack - topSafeMin);
-    if (maxShiftUp <= 0) {
-      return 0;
-    }
-    // 顶部返回键底边约 topInset + 38，底部信息区 + 合并单排发弹幕与进度条约 bottomInset + 156
-    const topReserve: number = topSafeMin + 40;
-    const bottomSafe: number = Math.max(0, Number.isFinite(this.bottomInset) ? this.bottomInset : 0);
-    const bottomReserve: number = bottomSafe + 156;
-    const rawShiftUp: number = (bottomReserve - topReserve) * 0.5;
-    if (rawShiftUp <= 0) {
-      return 0;
-    }
-    const capByStage: number = this.stageH * 0.11;
-    return Math.floor(Math.min(rawShiftUp, maxShiftUp, capByStage));
+    return storyComputeSlideShiftUp(
+      this.stageH,
+      box.h,
+      this.topInset,
+      this.bottomInset,
+      mode,
+      this.pureImmersiveMode,
+      this.isSlideVrActive(item.id, rev)
+    );
   }
 
   private slideCenterY(item: VideoCardItem, rev: number): Length {
@@ -3175,13 +3189,63 @@ export struct StoryPage {
     }
   }
 
-  private settleHeroImmediate(): void {
-    this.clearHeroTimers();
-    this.heroPushRunning = false;
-    this.heroPushDoneFn = null;
-    this.heroActive = false;
-    const winW: number = this.winWidthVp > 100 ? this.winWidthVp : HeroTransition.currentWinW();
-    const winH: number = this.winHeightVp > 100 ? this.winHeightVp : HeroTransition.currentWinH();
+  private flushStartFrame(applyStart: () => void): void {
+    try {
+      this.getUIContext().animateToImmediately({ duration: 0 }, applyStart);
+    } catch (_e) {
+      applyStart();
+    }
+  }
+
+  private resolvedSlideCover(item: VideoCardItem): string {
+    if (item.cover === '') {
+      return '';
+    }
+    return HomeRcmdCache.resolveCover(item.cover);
+  }
+
+  private currentResolvedStoryCover(): string {
+    const cur: VideoCardItem | null = this.currentItem();
+    return cur !== null ? this.resolvedSlideCover(cur) : '';
+  }
+
+  private computeCardHeroStageRect(
+    item: VideoCardItem | null,
+    winW: number,
+    winH: number,
+    srcRect: HeroRectVp | null
+  ): HeroRectVp {
+    let vw: number = 0;
+    let vh: number = 0;
+    let mode: string = 'fit';
+    let vrOn: boolean = false;
+    if (item !== null) {
+      const slot: StoryPlayerSlot | undefined = this.slots.get(item.id);
+      if (slot !== undefined && slot.videoW > 0 && slot.videoH > 0) {
+        vw = slot.videoW;
+        vh = slot.videoH;
+      } else if (item.width !== undefined && item.width > 0 && item.height !== undefined && item.height > 0) {
+        vw = item.width;
+        vh = item.height;
+      }
+      mode = this.resolveSlideAspectMode(item, this.slotVisualRev);
+      vrOn = this.isSlideVrActive(item.id, this.slotVisualRev);
+    }
+    return storyComputeHeroStageRect(
+      winW,
+      winH,
+      this.topInset,
+      this.bottomInset,
+      vw,
+      vh,
+      mode,
+      this.pureImmersiveMode,
+      vrOn,
+      srcRect
+    );
+  }
+
+  private resetHeroShellFullWindow(winW: number, winH: number, scrim: number, contentOpacity: number, contentScale: number): void {
     this.heroWinW = winW;
     this.heroWinH = winH;
     this.heroBoxW = winW;
@@ -3190,11 +3254,23 @@ export struct StoryPage {
     this.heroTy = 0;
     this.heroRadius = 0;
     this.heroRimOpacity = 0;
-    this.heroShellOpacity = 1;
-    this.heroScrimAlpha = 0;
-    this.heroContentOpacity = 1;
-    this.heroContentScale = 1;
     this.heroOrbIconOpacity = 0;
+    this.heroShellOpacity = 1;
+    this.heroScrimAlpha = scrim;
+    this.heroContentOpacity = contentOpacity;
+    this.heroContentScale = contentScale;
+  }
+
+  private settleHeroImmediate(): void {
+    this.clearHeroTimers();
+    this.heroPushRunning = false;
+    this.heroPushDoneFn = null;
+    this.heroActive = false;
+    this.heroPushSurfaceDeferred = false;
+    this.heroFly.reset();
+    const winW: number = this.winWidthVp > 100 ? this.winWidthVp : HeroTransition.currentWinW();
+    const winH: number = this.winHeightVp > 100 ? this.winHeightVp : HeroTransition.currentWinH();
+    this.resetHeroShellFullWindow(winW, winH, 0, 1, 1);
   }
 
   private resolvePopTargetRect(snap: HeroSearchSnapshot, winW: number): HeroRectVp {
@@ -3219,7 +3295,7 @@ export struct StoryPage {
   }
 
   private canHeroPopToOrb(): boolean {
-    if (this.heroSource === null || !HeroTransition.isEnabled() || this.ownStackIndex !== 0) {
+    if (this.heroMode !== STORY_HERO_MODE_ORB || this.heroSource === null || !HeroTransition.isEnabled() || this.ownStackIndex !== 0) {
       return false;
     }
     const curW: number = this.winWidthVp > 100 ? this.winWidthVp : HeroTransition.currentWinW();
@@ -3228,6 +3304,27 @@ export struct StoryPage {
       return false;
     }
     return true;
+  }
+
+  private canHeroPopToCard(): boolean {
+    const cur: VideoCardItem | null = this.currentItem();
+    const curKey: string = cur !== null ? storyResolveHeroEntryMatchKey(cur.bvid, cur.aid, cur.roomId) : '';
+    const curW: number = this.winWidthVp > 100 ? this.winWidthVp : HeroTransition.currentWinW();
+    const curH: number = this.winHeightVp > 100 ? this.winHeightVp : HeroTransition.currentWinH();
+    return storyCanHeroPopToCard(
+      this.heroMode,
+      this.heroCardSource,
+      HeroTransition.isEnabled(),
+      this.currentIndex,
+      this.initialIndex,
+      curKey,
+      curW,
+      curH
+    );
+  }
+
+  private canHeroPop(): boolean {
+    return this.heroMode === STORY_HERO_MODE_CARD ? this.canHeroPopToCard() : this.canHeroPopToOrb();
   }
 
   private currentStoryCover(): string {
@@ -3348,6 +3445,15 @@ export struct StoryPage {
         this.stack.pop();
       }
     };
+    if (this.canHeroPopToCard()) {
+      if (this.currentResolvedStoryCover() !== '') {
+        this.heroPopFrozen = true;
+        commitPop();
+      } else {
+        this.prepareHeroPopVisualsAsync(commitPop);
+      }
+      return;
+    }
     if (this.canHeroPopToOrb()) {
       this.prepareHeroPopVisualsAsync(commitPop);
       return;
@@ -3356,18 +3462,64 @@ export struct StoryPage {
   }
 
   private armHeroPushIfAvailable(): void {
+    this.heroMode = STORY_HERO_MODE_NONE;
+    this.heroSource = null;
+    this.heroCardSource = null;
+    this.heroPushSurfaceDeferred = false;
+    this.heroFly.reset();
     this.heroShellOpacity = 1;
     this.heroPopFrozen = false;
     this.popCommitted = false;
     const hasInitialItems: boolean = this.param.initialItems !== undefined && this.param.initialItems.length > 0;
-    if (hasInitialItems || !HeroTransition.isEnabled()) {
+    if (!HeroTransition.isEnabled()) {
       HeroTransition.clearPendingStorySource();
+      HeroTransition.clearPendingPlayerSource();
       return;
     }
+    if (hasInitialItems) {
+      HeroTransition.clearPendingStorySource();
+      const initList: VideoCardItem[] = this.param.initialItems!;
+      const startIdx: number = this.param.startIndex !== undefined
+        ? Math.max(0, Math.min(initList.length - 1, this.param.startIndex))
+        : 0;
+      const first: VideoCardItem = initList[startIdx];
+      const matchKey: string = storyResolveHeroEntryMatchKey(first.bvid, first.aid, first.roomId);
+      const cardSnap: HeroSourceSnapshot | null = HeroTransition.consumePendingPlayerSource(matchKey);
+      if (cardSnap === null) {
+        DiagLog.record('HERO', 'story_card_arm miss key=' + matchKey);
+        return;
+      }
+      this.heroMode = STORY_HERO_MODE_CARD;
+      this.heroCardSource = cardSnap;
+      const winW: number = this.winWidthVp > 100 ? this.winWidthVp : cardSnap.winW;
+      const winH: number = this.winHeightVp > 100 ? this.winHeightVp : cardSnap.winH;
+      const dstRect: HeroRectVp = this.computeCardHeroStageRect(first, winW, winH, cardSnap.rect);
+      const plan: StoryCardFlyerPlan = storyComputeCardFlyerPlan(cardSnap.rect, cardSnap.radiusVp, dstRect);
+      const coverSrc: string = this.resolvedSlideCover(first);
+      this.resetHeroShellFullWindow(winW, winH, 0, 0, 0.96);
+      this.heroFly.armCardPushStart(coverSrc, cardSnap.rect, dstRect, plan);
+      this.heroPushSurfaceDeferred = true;
+      this.heroPushStarted = false;
+      this.heroPushRunning = false;
+      this.heroActive = true;
+      HeroTransition.registerPendingStory(this.ensureHeroHandler());
+      DiagLog.record('HERO', 'story_card_arm ok key=' + matchKey + ' morph=' + (plan.useBoxMorph ? '1' : '0'));
+
+      this.clearHeroTimers();
+      this.heroGuardTimer = setTimeout(() => {
+        this.heroGuardTimer = -1;
+        if (!this.heroPushStarted && this.heroActive) {
+          this.settleHeroImmediate();
+        }
+      }, 520);
+      return;
+    }
+    HeroTransition.clearPendingPlayerSource();
     const snap: HeroSearchSnapshot | null = HeroTransition.consumePendingStorySource();
     if (snap === null) {
       return;
     }
+    this.heroMode = STORY_HERO_MODE_ORB;
     this.heroSource = snap;
     const winW: number = this.winWidthVp > 100 ? this.winWidthVp : snap.winW;
     const winH: number = this.winHeightVp > 100 ? this.winHeightVp : snap.winH;
@@ -3405,9 +3557,10 @@ export struct StoryPage {
     }
     const handler: HeroPlayerHandler = {
       canPush: (): boolean => {
-        return this.heroSource !== null &&
-          HeroTransition.isEnabled() &&
-          !this.heroPushStarted;
+        const hasSource: boolean = this.heroMode === STORY_HERO_MODE_CARD
+          ? this.heroCardSource !== null
+          : this.heroSource !== null;
+        return hasSource && HeroTransition.isEnabled() && !this.heroPushStarted;
       },
       runPush: (proxy: NavigationTransitionProxy): void => {
         this.heroPushStarted = true;
@@ -3418,7 +3571,8 @@ export struct StoryPage {
         this.heroWinW = winW;
         this.heroWinH = winH;
         this.heroActive = true;
-        DiagLog.record('HERO', 'story_push start');
+        const isCardMode: boolean = this.heroMode === STORY_HERO_MODE_CARD;
+        DiagLog.record('HERO', isCardMode ? 'story_card_push start' : 'story_push start');
 
         let finished: boolean = false;
         const done = (): void => {
@@ -3429,7 +3583,7 @@ export struct StoryPage {
           this.heroPushDoneFn = null;
           HeroTransition.endNavTransition(done);
           this.settleHeroImmediate();
-          DiagLog.record('HERO', 'story_push done');
+          DiagLog.record('HERO', isCardMode ? 'story_card_push done' : 'story_push done');
           try {
             proxy.finishTransition();
           } catch (_e) {
@@ -3438,45 +3592,42 @@ export struct StoryPage {
         this.heroPushDoneFn = done;
         HeroTransition.beginNavTransition('push', done);
 
-        this.heroFallbackTimer = setTimeout(() => {
-          this.heroFallbackTimer = -1;
-          done();
-        }, Motion.scaleDuration(740, undefined, 480));
-
-        try {
-          this.getUIContext().animateTo({
-            curve: HeroTransition.searchOpenSpringFor(),
-            expectedFrameRateRange: Motion.highPriorityFrameRate(),
-            onFinish: () => {
+        if (isCardMode) {
+          const cardSnap: HeroSourceSnapshot | null = this.heroCardSource;
+          if (cardSnap === null) {
+            done();
+            return;
+          }
+          const curItem: VideoCardItem | null = this.currentItem();
+          const dstRect: HeroRectVp = this.computeCardHeroStageRect(curItem, winW, winH, cardSnap.rect);
+          this.heroBoxW = winW;
+          this.heroBoxH = winH;
+          this.heroFly.active = true;
+          const fallbackMs: number = runStoryCardPushAnim(this.getUIContext(), this.heroFly, dstRect, {
+            setScrim: (a: number) => { this.heroScrimAlpha = a; },
+            revealContent: () => { this.heroContentOpacity = 1; this.heroContentScale = 1; },
+            onDone: () => { done(); }
+          });
+          if (!finished) {
+            this.heroFallbackTimer = setTimeout(() => {
+              this.heroFallbackTimer = -1;
               done();
-            }
-          }, () => {
-            this.heroTx = 0;
-            this.heroTy = 0;
-            this.heroBoxW = winW;
-            this.heroBoxH = winH;
-            this.heroRadius = 0;
-          });
-          this.getUIContext().animateTo({
-            duration: Motion.scaleDuration(175, undefined, 110),
-            curve: Motion.smoothDecel,
-            expectedFrameRateRange: Motion.highPriorityFrameRate()
-          }, () => {
-            this.heroScrimAlpha = 0.45;
-            this.heroOrbIconOpacity = 0;
-            this.heroRimOpacity = 0;
-          });
-          this.getUIContext().animateTo({
-            duration: Motion.scaleDuration(220, undefined, 135),
-            delay: Motion.scaleDelay(65),
-            curve: Motion.smoothDecel,
-            expectedFrameRateRange: Motion.highPriorityFrameRate()
-          }, () => {
-            this.heroContentOpacity = 1;
-            this.heroContentScale = 1;
-          });
-        } catch (_e) {
-          done();
+            }, fallbackMs);
+          }
+          return;
+        }
+
+        const orbFallbackMs: number = runStoryOrbPushAnim(this.getUIContext(), {
+          expandBox: () => { this.heroTx = 0; this.heroTy = 0; this.heroBoxW = winW; this.heroBoxH = winH; this.heroRadius = 0; },
+          fadeChrome: () => { this.heroScrimAlpha = 0.45; this.heroOrbIconOpacity = 0; this.heroRimOpacity = 0; },
+          revealContent: () => { this.heroContentOpacity = 1; this.heroContentScale = 1; },
+          onDone: () => { done(); }
+        });
+        if (!finished) {
+          this.heroFallbackTimer = setTimeout(() => {
+            this.heroFallbackTimer = -1;
+            done();
+          }, orbFallbackMs);
         }
       },
       onPushEnded: (): void => {
@@ -3491,18 +3642,22 @@ export struct StoryPage {
         }
       },
       canPop: (): boolean => {
-        return this.canHeroPopToOrb();
+        return this.canHeroPop();
       },
       runPop: (proxy: NavigationTransitionProxy): void => {
         if (this.heroPushRunning) {
           this.finishActiveHeroPushIfAny();
         }
         this.clearHeroTimers();
+        const isCardMode: boolean = this.heroMode === STORY_HERO_MODE_CARD;
         if (!this.heroPopFrozen) {
-          this.prepareHeroPopVisualsSyncFallback();
+          if (isCardMode && this.currentResolvedStoryCover() !== '') {
+            this.heroPopFrozen = true;
+          } else {
+            this.prepareHeroPopVisualsSyncFallback();
+          }
         }
-        const snap: HeroSearchSnapshot | null = this.heroSource;
-        DiagLog.record('HERO', 'story_pop start');
+        DiagLog.record('HERO', isCardMode ? 'story_card_pop start' : 'story_pop start');
         let finished: boolean = false;
         const done = (): void => {
           if (finished || this.heroPopDoneFn !== done) {
@@ -3512,7 +3667,7 @@ export struct StoryPage {
           this.heroPopDoneFn = null;
           HeroTransition.endNavTransition(done);
           this.clearHeroTimers();
-          DiagLog.record('HERO', 'story_pop done');
+          DiagLog.record('HERO', isCardMode ? 'story_card_pop done' : 'story_pop done');
           try {
             proxy.finishTransition();
           } catch (_e) {
@@ -3520,6 +3675,44 @@ export struct StoryPage {
         };
         this.heroPopDoneFn = done;
         HeroTransition.beginNavTransition('pop', done);
+
+        if (isCardMode) {
+          const cardSnap: HeroSourceSnapshot | null = this.heroCardSource;
+          if (cardSnap === null) {
+            done();
+            return;
+          }
+          const winW: number = this.rootBoxW > 100 ? this.rootBoxW : (this.winWidthVp > 100 ? this.winWidthVp : cardSnap.winW);
+          const winH: number = this.rootBoxH > 100 ? this.rootBoxH : (this.winHeightVp > 100 ? this.winHeightVp : cardSnap.winH);
+          const liveRect: HeroRectVp | null = HeroTransition.measureRectById(this.getUIContext(), cardSnap.nodeId, true);
+          const targetRect: HeroRectVp = liveRect !== null ? liveRect : cardSnap.rect;
+          const targetRadius: number = cardSnap.radiusVp;
+          const curItem: VideoCardItem | null = this.currentItem();
+          const startRect: HeroRectVp = this.computeCardHeroStageRect(curItem, winW, winH, targetRect);
+          const plan: StoryCardFlyerPlan = storyComputeCardFlyerPlan(targetRect, targetRadius, startRect);
+          const coverSrc: string = this.currentResolvedStoryCover();
+
+          this.flushStartFrame(() => {
+            this.resetHeroShellFullWindow(winW, winH, 0.40, 1, 1);
+            this.heroFly.armCardPopStart(coverSrc, startRect, plan);
+            this.heroActive = true;
+          });
+
+          const fallbackMs: number = runStoryCardPopAnim(this.getUIContext(), this.heroFly, targetRect, targetRadius, plan, {
+            setScrim: (a: number) => { this.heroScrimAlpha = a; },
+            hideContent: () => { this.heroContentOpacity = 0; this.heroContentScale = 0.96; },
+            onDone: () => { done(); }
+          });
+          if (!finished) {
+            this.heroFallbackTimer = setTimeout(() => {
+              this.heroFallbackTimer = -1;
+              done();
+            }, fallbackMs);
+          }
+          return;
+        }
+
+        const snap: HeroSearchSnapshot | null = this.heroSource;
         if (snap === null) {
           done();
           return;
@@ -3530,80 +3723,59 @@ export struct StoryPage {
         const targetMaxR: number = Math.min(targetRect.width, targetRect.height) * 0.5;
         const targetRadius: number = snap.radiusVp > 0 ? Math.min(snap.radiusVp, targetMaxR) : targetMaxR;
 
-        this.heroWinW = winW;
-        this.heroWinH = winH;
-        this.heroBoxW = winW;
-        this.heroBoxH = winH;
-        this.heroTx = 0;
-        this.heroTy = 0;
-        this.heroRadius = 0;
-        this.heroRimOpacity = 0;
-        this.heroShellOpacity = 1;
-        this.heroScrimAlpha = 0.45;
-        this.heroContentOpacity = 1;
-        this.heroContentScale = 1;
-        this.heroOrbIconOpacity = 0;
+        this.resetHeroShellFullWindow(winW, winH, 0.45, 1, 1);
         this.heroActive = true;
 
-        const closeDurMs: number = Motion.scaleDuration(295, undefined, 195);
-        const tailDurMs: number = Math.max(50, Math.round(closeDurMs * 0.24));
-        this.heroFallbackTimer = setTimeout(() => {
-          this.heroFallbackTimer = -1;
-          done();
-        }, closeDurMs + 180);
-
-        try {
-          this.getUIContext().animateTo({
-            duration: closeDurMs,
-            curve: HeroTransition.playerCloseCurveFor(),
-            expectedFrameRateRange: Motion.highPriorityFrameRate(),
-            onFinish: () => {
-              done();
-            }
-          }, () => {
+        const orbPopFallbackMs: number = runStoryOrbPopAnim(this.getUIContext(), {
+          collapseBox: () => {
             this.heroTx = targetRect.left;
             this.heroTy = targetRect.top;
             this.heroBoxW = targetRect.width;
             this.heroBoxH = targetRect.height;
             this.heroRadius = targetRadius;
             this.heroScrimAlpha = 0;
-          });
-          this.getUIContext().animateTo({
-            duration: Math.max(80, Math.round(closeDurMs * 0.38)),
-            curve: Motion.smoothDecel,
-            expectedFrameRateRange: Motion.highPriorityFrameRate()
-          }, () => {
-            this.heroContentOpacity = 0;
-            this.heroContentScale = 0.9;
-          });
-          this.getUIContext().animateTo({
-            duration: Math.max(95, Math.round(closeDurMs * 0.46)),
-            delay: Math.max(35, Math.round(closeDurMs * 0.22)),
-            curve: Motion.std,
-            expectedFrameRateRange: Motion.highPriorityFrameRate()
-          }, () => {
-            this.heroOrbIconOpacity = 1;
-            this.heroRimOpacity = 1;
-          });
-          this.getUIContext().animateTo({
-            duration: tailDurMs,
-            delay: Math.max(0, closeDurMs - tailDurMs),
-            curve: Motion.std,
-            expectedFrameRateRange: Motion.highPriorityFrameRate()
-          }, () => {
-            this.heroShellOpacity = 0;
-          });
-        } catch (_e) {
-          done();
+          },
+          hideContent: () => { this.heroContentOpacity = 0; this.heroContentScale = 0.9; },
+          showOrbChrome: () => { this.heroOrbIconOpacity = 1; this.heroRimOpacity = 1; },
+          fadeShell: () => { this.heroShellOpacity = 0; },
+          onDone: () => { done(); }
+        });
+        if (!finished) {
+          this.heroFallbackTimer = setTimeout(() => {
+            this.heroFallbackTimer = -1;
+            done();
+          }, orbPopFallbackMs);
         }
       },
-      onPopEnded: (): void => {
+      onPopEnded: (ok?: boolean): void => {
         if (this.heroPopDoneFn !== null) {
           HeroTransition.endNavTransition(this.heroPopDoneFn);
           this.heroPopDoneFn = null;
         }
         this.clearHeroTimers();
+        if (ok === false && this.isStillTopDestination() && !this.pageDisposed) {
+          this.popCommitted = false;
+          this.heroPopFrozen = false;
+          this.pageActive = true;
+          this.releaseHeroPopSnap();
+          this.settleHeroImmediate();
+          return;
+        }
         this.heroShellOpacity = 0;
+        this.heroContentOpacity = 0;
+        this.heroScrimAlpha = 0;
+        this.heroFly.opacity = 0;
+        this.heroFly.active = false;
+        if (this.popCommitted) {
+          if (this.navDestId !== '' || this.heroHandlerObj !== null) {
+            HeroTransition.unregisterStory(this.navDestId, this.heroHandlerObj);
+          }
+          SafeArea.leaveImmersiveBars(this.immersiveBarToken);
+          SafeArea.leavePlayerOrientationScope(this.storyOrientToken);
+          SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
+          SafeArea.leaveWideGamut(this.wideGamutToken);
+          SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
+        }
       }
     };
     this.heroHandlerObj = handler;
@@ -3616,6 +3788,12 @@ export struct StoryPage {
 
   aboutToAppear(): void {
     this.pageDisposed = false;
+    const initWinW: number = this.winWidthVp > 100 ? this.winWidthVp : HeroTransition.currentWinW();
+    const initWinH: number = this.winHeightVp > 100 ? this.winHeightVp : HeroTransition.currentWinH();
+    if (!this.stageMeasured) {
+      this.stageW = initWinW;
+      this.stageH = initWinH;
+    }
     this.armHeroPushIfAvailable();
     if (InAppPipManager.isActive()) {
       InAppPipManager.close();
@@ -5378,7 +5556,7 @@ export struct StoryPage {
               Stack({ alignContent: Alignment.BottomStart }) {
                 // 单条独立 XComponent 硬件播放舞台（按该条视频真实分辨率自适应，随手指跟手滑动零拉伸；非满高画面适度上移避让底部信息与操作区）
                 Stack({ alignContent: Alignment.Center }) {
-                  if (!this.heroPopFrozen) {
+                  if (!this.heroPopFrozen && !this.heroPushSurfaceDeferred) {
                     StorySlideSurface({
                       itemId: item.id,
                       slideIndex: idx,
@@ -5415,13 +5593,16 @@ export struct StoryPage {
                     })
                   }
 
-                  // 该条首帧未出、退场冻结或发生错误时显示清晰封面（与播放舞台同容器等位对齐，出首帧即移除零跳变）
-                  if (!this.isSlideFrameVisible(item.id, idx, this.slotVisualRev) || this.heroPopFrozen || (idx === this.currentIndex && this.playError !== '')) {
-                    Image(item.cover)
+                  // 该条首帧未出、退场冻结或发生错误时显示清晰封面（卡片一镜到底飞行层覆盖期隐藏底图杜绝双影错位）
+                  if (
+                    (!this.isSlideFrameVisible(item.id, idx, this.slotVisualRev) || this.heroPopFrozen || (idx === this.currentIndex && this.playError !== '')) &&
+                    !(this.heroActive && this.heroMode === STORY_HERO_MODE_CARD && this.heroFly.active && idx === this.currentIndex)
+                  ) {
+                    Image(this.resolvedSlideCover(item))
                       .width('100%')
                       .height('100%')
                       .objectFit(this.slideCoverFit(item, this.slotVisualRev))
-                      .syncLoad(this.heroPopFrozen)
+                      .syncLoad(this.heroPopFrozen || this.heroActive || this.resolvedSlideCover(item).startsWith('file://'))
                       .backgroundColor('#000000')
                   }
 
@@ -6249,8 +6430,8 @@ export struct StoryPage {
           .loop(false)
           .disableSwipe(this.activeSlideVrOn && this.vrDragLocked)
           .cachedCount(1)
-          .curve(Curve.Ease)
-          .duration(280)
+          .curve(Motion.smoothDecelFor(this.animationSpeed))
+          .duration(Motion.swiperDuration(280, this.animationSpeed))
           .indicator(false)
           .width('100%')
           .height('100%')
@@ -6285,7 +6466,7 @@ export struct StoryPage {
             .scale({ x: hb.flying ? 1.38 : 0.45, y: hb.flying ? 1.38 : 0.45 })
             .translate({ y: hb.flying ? -84 : 0 })
             .opacity(hb.flying ? 0 : 1)
-            .animation({ duration: 640, curve: Curve.EaseOut })
+            .animation({ duration: Motion.scaleDuration(640, this.animationSpeed, 260), curve: Curve.EaseOut })
             .hitTestBehavior(HitTestMode.None)
         }, (hb: StoryHeartBurst) => 'hb_' + hb.id)
 
@@ -6311,7 +6492,8 @@ export struct StoryPage {
           useNativeGlass: this.useNativeStoryCtrlGlass(),
           immersiveActive: this.isStoryControlsImmersiveActive(),
           themeDark: this.themeDark,
-          materialQuality: this.materialQuality
+          materialQuality: this.materialQuality,
+          glassStrength: this.glassStrength
         })
 
         // 顶部倍速调速/锁速 HUD 浮层（严格居中适配任意屏幕宽度）
@@ -6325,6 +6507,7 @@ export struct StoryPage {
           immersiveActive: this.isStoryControlsImmersiveActive(),
           themeDark: this.themeDark,
           materialQuality: this.materialQuality,
+          glassStrength: this.glassStrength,
           settingsRev: this.playbackRev,
           onRestoreLockedSpeed: () => {
             this.resetStorySpeed();
@@ -6403,6 +6586,7 @@ export struct StoryPage {
         ? { x: this.heroContentScale, y: this.heroContentScale, centerX: '50%', centerY: '50%' }
         : { x: 1, y: 1 })
       .opacity(this.heroActive ? this.heroContentOpacity : 1)
+      .renderGroup(this.heroActive && this.heroMode === STORY_HERO_MODE_CARD)
       .clip(true)
       .backgroundColor('#000000')
       .onAreaChange((_o: Area, n: Area) => {
@@ -6429,7 +6613,7 @@ export struct StoryPage {
         }
       })
 
-          if (this.heroActive) {
+          if (this.heroActive && this.heroMode === STORY_HERO_MODE_ORB) {
             Stack({ alignContent: Alignment.Center }) {
               SymbolGlyph($r('sys.symbol.play_circle_fill'))
                 .fontSize(22)
@@ -6455,10 +6639,12 @@ export struct StoryPage {
         .width(this.heroActive ? this.heroBoxW : '100%')
         .height(this.heroActive ? this.heroBoxH : '100%')
         .borderRadius(this.heroActive ? this.heroRadius : 0)
-        .backgroundColor('#000000')
-        .clip(this.heroActive)
+        .backgroundColor(this.heroActive && this.heroMode === STORY_HERO_MODE_CARD ? Color.Transparent : '#000000')
+        .clip(this.heroActive && this.heroMode === STORY_HERO_MODE_ORB)
         .opacity(this.heroShellOpacity)
         .translate({ x: this.heroTx, y: this.heroTy })
+
+        StoryHeroFlyOverlay({ fly: this.heroFly, popSnap: this.heroPopSnap })
       }
       .width('100%')
       .height('100%')
@@ -6591,7 +6777,7 @@ export struct StoryPage {
         SafeArea.leaveImmersiveBars(this.immersiveBarToken);
         SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
         this.clearPendingNextPrefetch();
-        if (this.canHeroPopToOrb()) {
+        if (this.canHeroPop()) {
           this.triggerPopWithVisualPrep(hadPushInFlight);
           return true;
         }
@@ -6728,7 +6914,7 @@ export struct StoryPage {
       SafeArea.leaveImmersiveBars(this.immersiveBarToken);
       SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
       this.clearPendingNextPrefetch();
-      if (this.canHeroPopToOrb()) {
+      if (this.canHeroPop()) {
         this.triggerPopWithVisualPrep(hadPushInFlight);
         return true;
       }

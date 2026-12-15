@@ -17,7 +17,7 @@ import { Haptics } from '../../common/Haptics';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
-import { Motion, MOTION_VIVID } from '../../common/Motion';
+import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
@@ -73,6 +73,7 @@ export struct FavoritesPage {
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
 
   @State private activeTab: string = 'folder';
   @State private dragProgress: number = -1;
@@ -831,9 +832,9 @@ export struct FavoritesPage {
             })
           }
           .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
-          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_BACK_DELAY, this.motionMode) : null)
+          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_BACK_DELAY, this.motionMode, this.animationSpeed) : null)
           .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_BACK_X : 0 })
-          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_BACK_DELAY, this.motionMode) : null)
+          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_BACK_DELAY, this.motionMode, this.animationSpeed) : null)
 
           Row() {
             FloatingTitlePill({
@@ -843,9 +844,9 @@ export struct FavoritesPage {
             })
           }
           .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
-          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_TITLE_DELAY, this.motionMode) : null)
+          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_TITLE_DELAY, this.motionMode, this.animationSpeed) : null)
           .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_TITLE_X : 0 })
-          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_TITLE_DELAY, this.motionMode) : null)
+          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_TITLE_DELAY, this.motionMode, this.animationSpeed) : null)
 
           Blank()
             .hitTestBehavior(HitTestMode.None)
@@ -863,9 +864,9 @@ export struct FavoritesPage {
             }
             .id('fav_create_folder_btn')
             .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
-            .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode) : null)
+            .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode, this.animationSpeed) : null)
             .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_RIGHT_X : 0 })
-            .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode) : null)
+            .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode, this.animationSpeed) : null)
           }
         }
         .width('100%')
@@ -1405,8 +1406,8 @@ export struct FavoritesPage {
             .indicator(false)
             .cachedCount(2)
             .effectMode(EdgeEffect.Spring)
-            .duration(260)
-            .curve(Curve.FastOutSlowIn)
+            .duration(Motion.swiperDuration(260, this.animationSpeed))
+            .curve(Motion.smoothDecelFor(this.animationSpeed))
             .onAreaChange((_oldVal: Area, newVal: Area) => {
               const w: number = Number(newVal.width);
               if (Number.isFinite(w) && w > 100 && Math.abs(w - this.swiperWidthVp) > 0.5) {

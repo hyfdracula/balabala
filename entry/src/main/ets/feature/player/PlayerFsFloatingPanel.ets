@@ -1,6 +1,6 @@
 import { Haptics } from '../../common/Haptics';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
-import { Motion } from '../../common/Motion';
+import { ANIM_SPEED_BALANCED, Motion } from '../../common/Motion';
 import { SafeArea } from '../../common/SafeArea';
 import { Tokens } from '../../common/Tokens';
 import { LiveQualityOption, SubtitleTrackMeta } from '../../common/Types';
@@ -65,6 +65,7 @@ export struct PlayerFsFloatingPanel {
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
 
   private isGlassActive(): boolean {
     return this.glassStrength >= 0 && this.hdsOn && this.materialQuality !== 'smooth';
@@ -762,7 +763,7 @@ export struct PlayerFsFloatingPanel {
             TransitionEffect.OPACITY
               .combine(TransitionEffect.scale({ x: 0.94, y: 0.94 }))
               .combine(TransitionEffect.translate({ y: 10 }))
-              .animation({ curve: Motion.springSnappy })
+              .animation(Motion.flagshipSnappy(0, this.animationSpeed))
           )
         }
       } else {
@@ -777,7 +778,7 @@ export struct PlayerFsFloatingPanel {
           TransitionEffect.OPACITY
             .combine(TransitionEffect.scale({ x: 0.94, y: 0.94 }))
             .combine(TransitionEffect.translate({ y: 10 }))
-            .animation({ curve: Motion.springSnappy })
+            .animation(Motion.flagshipSnappy(0, this.animationSpeed))
         )
       }
     }

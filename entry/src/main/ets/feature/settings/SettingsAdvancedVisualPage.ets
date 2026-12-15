@@ -1,6 +1,7 @@
 import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { FloatingBarSpec } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
+import { HeroTransition } from '../../common/HeroTransition';
 import {
   GLASS_INVERT_THRESHOLD,
   GLASS_STRENGTH_DEFAULT,
@@ -51,10 +52,11 @@ const MOTION_OPTIONS: PickOption[] = [
 ];
 
 const ANIM_SPEED_OPTIONS: PickOption[] = [
-  { id: ANIM_SPEED_ELEGANT, label: '优雅', desc: '舒展非线性变速，充分呈现一镜到底与界面切入切出的细腻层次' },
-  { id: ANIM_SPEED_BALANCED, label: '均衡', desc: '默认推荐：细腻顺滑与跟手响应黄金平衡' },
-  { id: ANIM_SPEED_FAST, label: '快速', desc: '干脆利落，极速转场切换零拖沓' }
+  { id: ANIM_SPEED_ELEGANT, label: '优雅', desc: '1.7x 舒展非线性变速，充分呈现一镜到底与弹簧微动效' },
+  { id: ANIM_SPEED_BALANCED, label: '均衡', desc: '1.0x 默认推荐：细腻顺滑与跟手响应黄金平衡' },
+  { id: ANIM_SPEED_FAST, label: '快速', desc: '0.5x 干脆疾速，切页、弹窗与一镜到底瞬间响应' }
 ];
+const SPEED_PREVIEW_CARDS: number[] = [0, 1];
 
 const SKIN_OPTIONS: PickOption[] = [
   { id: 'glass', label: '沉浸光感', desc: '液态玻璃实时模糊与高光描边，通透轻盈' },
@@ -128,23 +130,25 @@ export struct SettingsAdvancedVisualPage {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
 
   @State private cfg: AppSettings = PrefsStore.settings();
-  @State private activeSheet: string = ''; // '' | 'material' | 'dockGlass' | 'anim' | 'topMask'
+  @State private activeSheet: string = ''; // '' | 'material' | 'dockGlass' | 'anim' | 'animSpeed' | 'topMask'
   @State private sheetOpen: boolean = false;
   @State private dockGlowSlider: number = GLASS_STRENGTH_DEFAULT;
   @State private motionPopupOpen: boolean = false;
-  @State private animSpeedPopupOpen: boolean = false;
   @State private skinPopupOpen: boolean = false;
   @State private playerCtrlPopupOpen: boolean = false;
   @State private entered: boolean = true;
+  @State private speedPreviewActive: boolean = true;
   @State private highlightAnchor: string = '';
 
   private scroller: Scroller = new Scroller();
   private wave: BloomWaveTracker = new BloomWaveTracker();
   private enterTimer: number = -1;
   private highlightTimer: number = -1;
+  private speedPreviewTimer: number = -1;
   private anchorScrolled: boolean = false;
   private lastRev: number = -1;
 
@@ -176,6 +180,10 @@ export struct SettingsAdvancedVisualPage {
     if (this.highlightTimer >= 0) {
       clearTimeout(this.highlightTimer);
       this.highlightTimer = -1;
+    }
+    if (this.speedPreviewTimer >= 0) {
+      clearTimeout(this.speedPreviewTimer);
+      this.speedPreviewTimer = -1;
     }
   }
 
@@ -236,7 +244,19 @@ export struct SettingsAdvancedVisualPage {
   }
 
   private cardDelayOf(key: string, fallback: number): number {
-    return Motion.bloomDelayByDistance(this.cardDist(key, fallback), Motion.BASE_DELAY_SECONDARY);
+    return Motion.bloomDelayByDistance(this.cardDist(key, fallback), Motion.BASE_DELAY_SECONDARY, this.animationSpeed);
+  }
+
+  private replaySpeedPreview(): void {
+    if (this.speedPreviewTimer >= 0) {
+      clearTimeout(this.speedPreviewTimer);
+      this.speedPreviewTimer = -1;
+    }
+    this.speedPreviewActive = false;
+    this.speedPreviewTimer = setTimeout(() => {
+      this.speedPreviewTimer = -1;
+      this.speedPreviewActive = true;
+    }, 56);
   }
 
   private dockGlowActive(): boolean {
@@ -249,6 +269,9 @@ export struct SettingsAdvancedVisualPage {
     }
     this.activeSheet = kind;
     this.sheetOpen = true;
+    if (kind === 'animSpeed') {
+      this.replaySpeedPreview();
+    }
   }
 
   private commitDockGlassStrength(nextVal: number, showTip: boolean = false): void {
@@ -435,22 +458,6 @@ export struct SettingsAdvancedVisualPage {
   }
 
   @Builder
-  animSpeedPopupBuilder() {
-    AnchorPopupOptions({
-      options: ANIM_SPEED_OPTIONS,
-      selectedId: Motion.normalizeAnimSpeed(this.cfg.animationSpeed),
-      onPick: (id: string) => {
-        this.animSpeedPopupOpen = false;
-        const normalized: string = Motion.normalizeAnimSpeed(id);
-        this.save((c: AppSettings) => {
-          c.animationSpeed = normalized;
-        });
-        Toast.ok('动画速度已切换为「' + Motion.animSpeedLabel(normalized) + '」');
-      }
-    })
-  }
-
-  @Builder
   pickerSheet() {
     if (this.activeSheet === 'material') {
       OptionSheetContent({
@@ -466,6 +473,189 @@ export struct SettingsAdvancedVisualPage {
           this.sheetOpen = false;
         }
       })
+    } else if (this.activeSheet === 'animSpeed') {
+      Column({ space: 12 }) {
+        Row({ space: 8 }) {
+          Column({ space: 2 }) {
+            Text('动画速度')
+              .fontSize(Tokens.fsSection)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(Tokens.fg)
+            Text('全站转场、页签滑动与物理弹簧立即按新速率生效')
+              .fontSize(11.5)
+              .fontColor(Tokens.dim2)
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+
+          Text('重播')
+            .id('anim_speed_preview_replay')
+            .fontSize(Tokens.fsCaption)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.accent)
+            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.accentSoft)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .onClick(() => {
+              Haptics.soft();
+              this.replaySpeedPreview();
+            })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        // 实时变速预览舞台（滑轨非线性转场 + 双卡错峰弹簧，点选任一档位即时重播）
+        Column({ space: 10 }) {
+          Row() {
+            Text('实时预览 · ' + Motion.animSpeedLabel(this.cfg.animationSpeed) + ' (' + Motion.animSpeedBadgeText(this.cfg.animationSpeed) + ')')
+              .id('anim_speed_preview_label')
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.accent)
+            Blank()
+            Text('转场 ' + HeroTransition.playerOpenDuration(this.cfg.animationSpeed) + 'ms · 切页 ' + Motion.swiperDuration(260, this.cfg.animationSpeed) + 'ms')
+              .id('anim_speed_preview_metrics')
+              .fontSize(11)
+              .fontColor(Tokens.dim2)
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          // 1. 非线性变速滑轨（同步验证一镜到底 / 页签滑动变速曲线）
+          Stack({ alignContent: Alignment.Start }) {
+            Row()
+              .width('100%')
+              .height(8)
+              .borderRadius(4)
+              .backgroundColor(this.themeDark ? '#24FFFFFF' : '#160F172A')
+            Row()
+              .width(this.speedPreviewActive ? '100%' : '18%')
+              .height(8)
+              .borderRadius(4)
+              .backgroundColor(Tokens.accent)
+              .animation(this.speedPreviewActive
+                ? {
+                  duration: HeroTransition.playerOpenDuration(this.cfg.animationSpeed),
+                  curve: HeroTransition.playerOpenCurveFor(this.cfg.animationSpeed),
+                  expectedFrameRateRange: Motion.highPriorityFrameRate()
+                }
+                : null)
+          }
+          .width('100%')
+          .height(8)
+
+          // 2. 双卡错峰弹簧入场预览（同步验证物理弹簧与错峰延时倍率）
+          Row({ space: 10 }) {
+            ForEach(SPEED_PREVIEW_CARDS, (idx: number) => {
+              Row({ space: 8 }) {
+                Row()
+                  .width(28)
+                  .height(28)
+                  .borderRadius(Tokens.rSm)
+                  .backgroundColor(idx === 0 ? Tokens.accentSoft : (this.themeDark ? '#26FFFFFF' : '#180F172A'))
+                Column({ space: 4 }) {
+                  Row()
+                    .width('78%')
+                    .height(6)
+                    .borderRadius(3)
+                    .backgroundColor(this.themeDark ? '#3DFFFFFF' : '#260F172A')
+                  Row()
+                    .width('50%')
+                    .height(5)
+                    .borderRadius(2.5)
+                    .backgroundColor(this.themeDark ? '#24FFFFFF' : '#160F172A')
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+              }
+              .layoutWeight(1)
+              .padding({ left: 8, right: 8, top: 8, bottom: 8 })
+              .borderRadius(Tokens.rMd)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(Mat.cardBorder(this.hdsOn))
+              .alignItems(VerticalAlign.Center)
+              .opacity(this.speedPreviewActive ? 1 : 0.15)
+              .scale({
+                x: this.speedPreviewActive ? 1 : 0.78,
+                y: this.speedPreviewActive ? 1 : 0.78
+              })
+              .translate({ y: this.speedPreviewActive ? 0 : 18 })
+              .animation(this.speedPreviewActive
+                ? Motion.flagshipSpring(idx * 90, this.cfg.animationSpeed)
+                : null)
+            }, (idx: number) => 'sp_card_' + idx)
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+        .borderRadius(Tokens.rCard)
+        .backgroundColor(Tokens.surface2)
+        .clip(true)
+
+        Column({ space: 8 }) {
+          ForEach(ANIM_SPEED_OPTIONS, (opt: PickOption) => {
+            Row({ space: 10 }) {
+              Column({ space: 3 }) {
+                Row({ space: 6 }) {
+                  Text(opt.label)
+                    .fontSize(Tokens.fsBody)
+                    .fontWeight(Motion.normalizeAnimSpeed(this.cfg.animationSpeed) === opt.id ? FontWeight.Bold : FontWeight.Medium)
+                    .fontColor(Motion.normalizeAnimSpeed(this.cfg.animationSpeed) === opt.id ? Tokens.accent : Tokens.fg)
+                  Text(Motion.animSpeedBadgeText(opt.id))
+                    .fontSize(10.5)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Motion.normalizeAnimSpeed(this.cfg.animationSpeed) === opt.id ? Tokens.accent : Tokens.dim)
+                    .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(Motion.normalizeAnimSpeed(this.cfg.animationSpeed) === opt.id ? Tokens.accentSoft : Tokens.surface)
+                }
+                .alignItems(VerticalAlign.Center)
+
+                if (opt.desc !== undefined && opt.desc !== '') {
+                  Text(opt.desc)
+                    .fontSize(11.5)
+                    .lineHeight(16)
+                    .fontColor(Tokens.dim2)
+                }
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+
+              if (Motion.normalizeAnimSpeed(this.cfg.animationSpeed) === opt.id) {
+                SymbolGlyph($r('sys.symbol.checkmark'))
+                  .fontSize(17)
+                  .fontColor([Tokens.accent])
+                  .symbolEffect(Motion.bounceEffect(EffectDirection.UP), true)
+              }
+            }
+            .id('anim_speed_opt_' + opt.id)
+            .width('100%')
+            .padding({ left: 14, right: 14, top: 11, bottom: 11 })
+            .borderRadius(Tokens.rMd)
+            .backgroundColor(Motion.normalizeAnimSpeed(this.cfg.animationSpeed) === opt.id ? Tokens.accentSoft : Tokens.surface2)
+            .border({
+              width: Motion.normalizeAnimSpeed(this.cfg.animationSpeed) === opt.id ? 1 : 0,
+              color: Motion.normalizeAnimSpeed(this.cfg.animationSpeed) === opt.id ? Tokens.accent : Color.Transparent
+            })
+            .alignItems(VerticalAlign.Center)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+            .onClick(() => {
+              Haptics.tick();
+              const normalized: string = Motion.normalizeAnimSpeed(opt.id);
+              this.save((c: AppSettings) => {
+                c.animationSpeed = normalized;
+              });
+              this.replaySpeedPreview();
+              Toast.ok('动画速度已切换为「' + Motion.animSpeedLabel(normalized) + '」');
+            })
+          }, (opt: PickOption) => 'as_' + opt.id)
+        }
+        .width('100%')
+      }
+      .width('100%')
+      .padding({ left: 20, right: 20, top: 8, bottom: 26 })
     } else if (this.activeSheet === 'anim') {
       OptionSheetContent({
         title: '条目入场动效',
@@ -1006,7 +1196,7 @@ export struct SettingsAdvancedVisualPage {
                     { x: -12, y: 2 },
                     (visible: boolean) => { this.skinPopupOpen = visible; },
                     18,
-                    Motion.popupMenuTransition(this.motionMode, true)
+                    Motion.popupMenuTransition(this.motionMode, true, this.animationSpeed)
                   )
                 )
               SettingsDivider()
@@ -1166,7 +1356,7 @@ export struct SettingsAdvancedVisualPage {
                     { x: -12, y: 2 },
                     (visible: boolean) => { this.playerCtrlPopupOpen = visible; },
                     18,
-                    Motion.popupMenuTransition(this.motionMode, true)
+                    Motion.popupMenuTransition(this.motionMode, true, this.animationSpeed)
                   )
                 )
               SettingsDivider()
@@ -1268,32 +1458,21 @@ export struct SettingsAdvancedVisualPage {
                     { x: -12, y: 2 },
                     (visible: boolean) => { this.motionPopupOpen = visible; },
                     18,
-                    Motion.popupMenuTransition(this.motionMode, true)
+                    Motion.popupMenuTransition(this.motionMode, true, this.animationSpeed)
                   )
                 )
               SettingsDivider()
               SettingsLinkRow({
                 icon: $r('sys.symbol.slider_horizontal_2'),
                 title: '动画速度',
-                subtitle: '统一调节一镜到底、全屏切屏与各界面切入切出的非线性变速节奏（优雅 / 均衡 / 快速）',
+                subtitle: '统一调节一镜到底、全屏切屏、页签滑动与物理弹簧的变速节奏（优雅 / 均衡 / 快速）',
                 valueText: Motion.animSpeedLabel(this.cfg.animationSpeed),
                 showArrow: false,
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('av_c_motion', 560),
-                onTap: () => { this.animSpeedPopupOpen = true; }
+                onTap: () => { this.openSheet('animSpeed'); }
               })
-                .bindPopup(
-                  this.animSpeedPopupOpen,
-                  Mat.popupOpts(
-                    this.hdsOn,
-                    () => { this.animSpeedPopupBuilder(); },
-                    Placement.BottomRight,
-                    { x: -12, y: 2 },
-                    (visible: boolean) => { this.animSpeedPopupOpen = visible; },
-                    18,
-                    Motion.popupMenuTransition(this.motionMode, true)
-                  )
-                )
+                .id('settings_av_anim_speed_row')
               SettingsDivider()
               SettingsLinkRow({
                 icon: $r('sys.symbol.bolt_fill'),

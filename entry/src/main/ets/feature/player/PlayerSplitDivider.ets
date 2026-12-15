@@ -1,4 +1,5 @@
 import { Haptics } from '../../common/Haptics';
+import { ANIM_SPEED_BALANCED, Motion } from '../../common/Motion';
 import { Tokens } from '../../common/Tokens';
 import {
   SplitDragStepResult,
@@ -20,6 +21,7 @@ export struct PlayerSplitResizeHandle {
   @Prop topInset: number = 38;
   @Prop themeDark: boolean = false;
   @Prop isDefaultRatio: boolean = true;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
 
   resolveDragStep: (startStageW: number, deltaX: number, hasLeftDefaultDetent: boolean) => SplitDragStepResult =
     (startStageW: number, _deltaX: number, hasLeftDefaultDetent: boolean): SplitDragStepResult => {
@@ -192,7 +194,7 @@ export struct PlayerSplitResizeHandle {
           offsetX: 0,
           offsetY: this.isActiveVisual() ? 2 : 1
         })
-        .animation({ duration: 140, curve: Curve.EaseOut })
+        .animation({ duration: Motion.scaleDuration(140, this.animationSpeed, 55), curve: Curve.EaseOut })
       }
       .id(this.handleId)
       .accessibilityText('分栏比例调节条，按住左右拖动可调整视频与评论区宽度，双击恢复默认比例')

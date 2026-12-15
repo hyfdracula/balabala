@@ -17,7 +17,7 @@ import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
-import { Motion, MOTION_VIVID } from '../../common/Motion';
+import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
@@ -66,6 +66,7 @@ export struct PersonalHubPage {
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('mineAssetsTick') @Watch('onOfflineSyncTick') mineAssetsTick: number = 0;
   @StorageLink('offlineQueueTick') @Watch('onOfflineSyncTick') offlineQueueTick: number = 0;
 
@@ -143,7 +144,7 @@ export struct PersonalHubPage {
     }
     const nextList: AiSummaryItem[] = PrefsStore.deleteAiSummary(item.bvid);
     try {
-      this.getUIContext().animateTo({ duration: 220, curve: Motion.std }, () => {
+      this.getUIContext().animateTo(Motion.fadeOpts(220, this.animationSpeed), () => {
         this.summaries = nextList;
       });
     } catch (_e) {
@@ -1230,7 +1231,7 @@ export struct PersonalHubPage {
           }
           .width('100%')
           .hitTestBehavior(HitTestMode.Transparent)
-          .transition(TransitionEffect.OPACITY.animation({ duration: 160, curve: Motion.std }))
+          .transition(TransitionEffect.OPACITY.animation(Motion.fadeOpts(160, this.animationSpeed)))
         }
       }
       .width('100%')

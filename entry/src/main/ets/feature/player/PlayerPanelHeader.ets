@@ -1,6 +1,6 @@
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
-import { Motion } from '../../common/Motion';
+import { ANIM_SPEED_BALANCED, Motion } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Tokens } from '../../common/Tokens';
 import { AI_SUB_TABS, COMMENT_SORT_TABS } from './PlayerModels';
@@ -229,6 +229,7 @@ export struct PlayerPanelFloatingHeader {
   onResummarize: () => void = () => {};
 
   @StorageLink('windowRotating') windowRotating: boolean = false;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @State private capsuleOpacity: number = 1;
   @State private capsuleScale: number = 1;
 
@@ -247,7 +248,7 @@ export struct PlayerPanelFloatingHeader {
     }
     try {
       this.getUIContext().animateTo({
-        duration: this.hidden ? 150 : 180,
+        duration: Motion.scaleDuration(this.hidden ? 150 : 180, this.animationSpeed, 55),
         curve: Motion.std
       }, () => {
         this.capsuleOpacity = nextOpacity;

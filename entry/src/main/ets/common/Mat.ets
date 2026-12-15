@@ -8,7 +8,10 @@ import {
   GLASS_STRENGTH_DEFAULT,
   GLASS_STRENGTH_MAX,
   GLASS_STRENGTH_MIN,
-  stableFloatingGlassTintAlpha
+  stableFloatingGlassTintAlpha,
+  videoStageBlurTintAlpha,
+  videoStageGlassInvertAllowed,
+  videoStageGlassTintAlpha
 } from './GlassPolicy';
 import { Tokens } from './Tokens';
 
@@ -19,7 +22,10 @@ export {
   GLASS_STRENGTH_DEFAULT,
   GLASS_STRENGTH_MAX,
   GLASS_STRENGTH_MIN,
-  stableFloatingGlassTintAlpha
+  stableFloatingGlassTintAlpha,
+  videoStageBlurTintAlpha,
+  videoStageGlassInvertAllowed,
+  videoStageGlassTintAlpha
 };
 
 export const DOCK_GLASS_STRENGTH_MIN: number = GLASS_STRENGTH_MIN;
@@ -434,7 +440,7 @@ export class Mat {
     return Mat.make(style, tint, interactive, true, lightColor, invert);
   }
 
-  /** 视频舞台浮层（Story 互动圆钮 / 播放控制按钮）原生沉浸光感材质构造器：始终暗色底衬防浅色主题泛白，响应 0%~100% 全局强度 */
+  /** 视频舞台浮层（Story 互动圆钮 / 播放控制按钮 / 手势 HUD）原生沉浸光感材质构造器：关闭失效反色并按烟熏暗底保底，确保白底与横屏高对比可读 */
   private static makeVideoStageGlass(
     isSoft: boolean,
     s: number,
@@ -442,30 +448,19 @@ export class Mat {
     darkRgbHex: string
   ): uiMaterial.Material {
     const lowCompute: boolean = Mat.isLowComputeLevel();
-    const invert: boolean = !lowCompute && s >= GLASS_INVERT_THRESHOLD;
-    const style: uiMaterial.ImmersiveStyle = Mat.resolveGlassStyle(isSoft, s);
+    const isHud: boolean = !interactive;
+    const invert: boolean = videoStageGlassInvertAllowed(s, lowCompute);
+    const style: uiMaterial.ImmersiveStyle = isHud
+      ? (s >= 45 ? uiMaterial.ImmersiveStyle.THIN : (s >= 20 ? uiMaterial.ImmersiveStyle.REGULAR : uiMaterial.ImmersiveStyle.THICK))
+      : Mat.resolveGlassStyle(isSoft, s);
 
-    let tint: string | undefined = undefined;
-    if (lowCompute) {
-      const tLow: number = s / 100;
-      const lowAlpha: number = 0xC8 - tLow * (0xC8 - 0x8C);
-      tint = '#' + Mat.hexAlpha(lowAlpha) + darkRgbHex;
-    } else if (s < 95) {
-      if (s >= GLASS_INVERT_THRESHOLD) {
-        const frac: number = (95 - s) / 35;
-        const baseAlpha: number = 0x0A + frac * (0x36 - 0x0A);
-        const softBoost: number = isSoft ? 0x14 : 0;
-        tint = '#' + Mat.hexAlpha(baseAlpha + softBoost) + darkRgbHex;
-      } else {
-        const frac: number = (GLASS_INVERT_THRESHOLD - s) / GLASS_INVERT_THRESHOLD;
-        const baseAlpha: number = 0x6B + frac * (0xB8 - 0x6B);
-        const softBoost: number = isSoft ? 0x0C : 0;
-        tint = '#' + Mat.hexAlpha(Math.min(0xCC, baseAlpha + softBoost)) + darkRgbHex;
-      }
-    }
+    const tintAlpha: number = videoStageGlassTintAlpha(s, isSoft, lowCompute, isHud);
+    const tint: string = '#' + Mat.hexAlpha(tintAlpha) + darkRgbHex;
 
     const t: number = s / 100;
-    const lightAlpha: number = 0x52 + t * (0xD9 - 0x52);
+    const lightAlpha: number = isHud
+      ? (0x45 + t * (0xA6 - 0x45))
+      : (0x52 + t * (0xCC - 0x52));
     const lightColor: string = '#' + Mat.hexAlpha(lightAlpha) + 'FFFFFF';
 
     return Mat.make(style, tint, interactive, true, lightColor, invert);
@@ -557,12 +552,12 @@ export class Mat {
     return floatingGlassInvertAllowed(dark, Mat.resolveGlassStrength(strength), Mat.isLowComputeLevel());
   }
 
-  /** 视频舞台浮层（Story 圆钮 / 播放控制按钮）是否启用原生反色：始终压在视频画面之上，与应用深浅主题无关 */
+  /** 视频舞台浮层（Story 圆钮 / 播放控制按钮 / 手势 HUD）是否启用原生反色：统一交由 videoStageGlassInvertAllowed 决策 */
   static videoStageUsesColorInvert(on: boolean, inScope: boolean = true, quality: string = '', strength?: number): boolean {
-    if (!Mat.useNativeGlass(on, inScope, quality) || Mat.isLowComputeLevel()) {
+    if (!Mat.useNativeGlass(on, inScope, quality)) {
       return false;
     }
-    return Mat.resolveGlassStrength(strength) >= GLASS_INVERT_THRESHOLD;
+    return videoStageGlassInvertAllowed(Mat.resolveGlassStrength(strength), Mat.isLowComputeLevel());
   }
 
   /** 顶部/底部/页内可交互悬浮圆钮与胶囊（导航标题栏 / 底部 TabBar 作用域内生效原生折射光感，统一响应 0%~100% 全局强度） */
@@ -710,14 +705,15 @@ export class Mat {
       return undefined;
     }
     const isSoft: boolean = q === 'soft';
-    const t: number = Mat.resolveGlassStrength(strength) / 100;
+    const s: number = Mat.resolveGlassStrength(strength);
+    const t: number = s / 100;
     const radius: number = Math.round((isSoft ? 22 : 28) - t * 8);
     const saturation: number = Number(((isSoft ? 1.06 : 1.12) + t * (isSoft ? 0.22 : 0.44)).toFixed(2));
-    const alpha: number = Math.round((isSoft ? 0xB8 : 0xAD) - t * ((isSoft ? 0xB8 : 0xAD) - (isSoft ? 0x45 : 0x29)));
+    const alpha: number = videoStageBlurTintAlpha(s, isSoft, false);
     const opts: BackgroundEffectOptions = {
       radius: radius,
       saturation: saturation,
-      brightness: 1.0,
+      brightness: 0.94,
       color: '#' + Mat.hexAlpha(alpha) + '101622',
       adaptiveColor: AdaptiveColor.AVERAGE,
       policy: BlurStyleActivePolicy.ALWAYS_ACTIVE
@@ -784,7 +780,7 @@ export class Mat {
       return Mat.videoCtrlCache as uiMaterial.Material;
     }
     if (Mat.videoCtrlStaticCache === undefined) {
-      Mat.videoCtrlStaticCache = Mat.makeVideoStageGlass(isSoft, s, false, '141A26');
+      Mat.videoCtrlStaticCache = Mat.makeVideoStageGlass(isSoft, s, false, '0F1420');
     }
     return Mat.videoCtrlStaticCache as uiMaterial.Material;
   }
@@ -870,7 +866,8 @@ export class Mat {
     on: boolean,
     inScope: boolean = true,
     quality: string = '',
-    strength?: number
+    strength?: number,
+    isHud: boolean = false
   ): BackgroundEffectOptions | undefined {
     if (!on || Mat.useNativeGlass(on, inScope, quality)) {
       return undefined;
@@ -880,15 +877,16 @@ export class Mat {
       return undefined;
     }
     const isSoft: boolean = q === 'soft';
-    const t: number = Mat.resolveGlassStrength(strength) / 100;
+    const s: number = Mat.resolveGlassStrength(strength);
+    const t: number = s / 100;
     const radius: number = Math.round((isSoft ? 22 : 28) - t * 8);
     const saturation: number = Number(((isSoft ? 1.06 : 1.12) + t * (isSoft ? 0.22 : 0.44)).toFixed(2));
-    const alpha: number = Math.round((isSoft ? 0xC2 : 0xB8) - t * ((isSoft ? 0xC2 : 0xB8) - (isSoft ? 0x54 : 0x3D)));
+    const alpha: number = videoStageBlurTintAlpha(s, isSoft, isHud);
     const opts: BackgroundEffectOptions = {
       radius: radius,
       saturation: saturation,
-      brightness: 0.96,
-      color: '#' + Mat.hexAlpha(alpha) + '141A26',
+      brightness: isHud ? 0.88 : 0.94,
+      color: '#' + Mat.hexAlpha(alpha) + (isHud ? '0F1420' : '141A26'),
       adaptiveColor: AdaptiveColor.AVERAGE,
       policy: BlurStyleActivePolicy.ALWAYS_ACTIVE
     };

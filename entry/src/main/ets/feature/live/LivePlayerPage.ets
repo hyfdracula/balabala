@@ -2545,12 +2545,15 @@ export struct LivePlayerPage {
           // 手势提示 HUD
           if (this.hudVisible && this.hudLabel !== '') {
             Text(this.hudLabel)
-              .fontSize(13)
-              .fontWeight(FontWeight.Medium)
+              .id('live_gesture_hud')
+              .fontSize(this.isFullscreen ? 14 : 13)
+              .fontWeight(FontWeight.Bold)
               .fontColor('#FFFFFF')
-              .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+              .textShadow({ radius: 3, color: '#CC000000', offsetY: 1 })
+              .padding({ left: 15, right: 15, top: 8, bottom: 8 })
               .borderRadius(Tokens.rPill)
-              .backgroundColor('#A6000000')
+              .backgroundColor('#BD000000')
+              .border({ width: 0.5, color: '#38FFFFFF' })
               .hitTestBehavior(HitTestMode.None)
           }
 

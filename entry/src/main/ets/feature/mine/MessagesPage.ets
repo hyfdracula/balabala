@@ -21,7 +21,7 @@ import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
-import { Motion, MOTION_VIVID } from '../../common/Motion';
+import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { SubReplyRootBlock } from '../../common/SubReplyRootBlock';
@@ -304,6 +304,7 @@ export struct MessagesPage {
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
   @StorageLink('msgUnreadWhisper') unreadWhisper: number = 0;
   @StorageLink('msgUnreadReply') unreadReply: number = 0;
@@ -3268,8 +3269,8 @@ export struct MessagesPage {
         .indicator(false)
         .cachedCount(3)
         .effectMode(EdgeEffect.Spring)
-        .duration(260)
-        .curve(Curve.FastOutSlowIn)
+        .duration(Motion.swiperDuration(260, this.animationSpeed))
+        .curve(Motion.smoothDecelFor(this.animationSpeed))
         .onGestureRecognizerJudgeBegin((event: BaseGestureEvent, current: GestureRecognizer) => {
           if (current.isBuiltIn() && current.getType() === GestureControl.GestureType.PAN_GESTURE) {
             if (event.fingerList !== undefined && event.fingerList.length > 0 && event.fingerList[0] !== undefined) {

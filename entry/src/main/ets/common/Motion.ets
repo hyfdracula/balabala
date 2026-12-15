@@ -129,7 +129,8 @@ export class BloomWaveTracker {
  * 全站统一物理动效引擎（非线性变速 + 120Hz 高优先级帧率提示 + 优雅/均衡/快速三档速度联动）：
  * - 通过 ExpectedFrameRateRange 主动向鸿蒙 LTPO 调度器申请 90~120Hz 高刷新率窗口，提升转场与交互动画优先级；
  * - 维护全局动画优先级门控（beginTransitionPriority / endTransitionPriority），在转场与全屏切换期间自动让后台预缓存让行；
- * - 全部物理弹簧、非对称浮层、页面切入切出与一镜到底均按三档速度（优雅 1.28x / 均衡 1.0x / 快速 0.72x）协调变速。
+ * - 全部物理弹簧、非对称浮层、页面切入切出、Swiper 切换与一镜到底均按三档速度（优雅 1.70x / 均衡 1.00x / 快速 0.52x）协调变速，
+ *   并支持传入组件级 @StorageProp('animationSpeed') 显式参数以驱动已挂载 ArkUI 节点即时热刷新。
  */
 export class Motion {
   static readonly fade: number = 160;
@@ -170,37 +171,49 @@ export class Motion {
   static readonly ICON_BEAT2_OFFSET_MS: number = 88;
 
   static readonly std: ICurve = curves.cubicBezierCurve(0.2, 0.72, 0.32, 1);
-  /** 非线性变速页面切入/切出曲线（快启柔和长尾减速，细腻无突兀顿挫） */
-  static readonly smoothDecel: ICurve = curves.cubicBezierCurve(0.18, 0.94, 0.26, 1.0);
+  /** 非线性变速页面切入/切出曲线（优雅档舒展柔和、均衡档顺滑平衡、快速档脆落直达） */
+  static readonly smoothDecel: ICurve = curves.cubicBezierCurve(0.22, 0.88, 0.30, 1.0);
+  static readonly smoothDecelElegant: ICurve = curves.cubicBezierCurve(0.24, 0.80, 0.30, 1.0);
+  static readonly smoothDecelFast: ICurve = curves.cubicBezierCurve(0.22, 0.90, 0.34, 1.0);
   static readonly unifiedElastic: ICurve = curves.springMotion(0.44, 0.82);
-  static readonly unifiedElasticElegant: ICurve = curves.springMotion(0.54, 0.84);
-  static readonly unifiedElasticFast: ICurve = curves.springMotion(0.32, 0.86);
+  static readonly unifiedElasticElegant: ICurve = curves.springMotion(0.76, 0.84);
+  static readonly unifiedElasticFast: ICurve = curves.springMotion(0.22, 0.90);
   static readonly unifiedElasticScroll: ICurve = curves.interpolatingSpring(0, 1, 203.917, 23.419);
   /** 主页一镜到底跨行列重组专用舒展物理弹簧（零晃动，清晰展现每张卡片优雅滑入目标卡位） */
   static readonly layoutMorphSpring: ICurve = curves.springMotion(0.50, 0.84);
-  static readonly layoutMorphElegant: ICurve = curves.springMotion(0.62, 0.86);
-  static readonly layoutMorphFast: ICurve = curves.springMotion(0.36, 0.88);
+  static readonly layoutMorphElegant: ICurve = curves.springMotion(0.86, 0.86);
+  static readonly layoutMorphFast: ICurve = curves.springMotion(0.26, 0.92);
   static readonly layoutMorphScroll: ICurve = curves.interpolatingSpring(0, 1, 157.914, 21.112);
   static readonly iconFlyScaleSpring: ICurve = curves.springMotion(0.34, 0.72);
+  static readonly iconFlyScaleElegant: ICurve = curves.springMotion(0.58, 0.74);
+  static readonly iconFlyScaleFast: ICurve = curves.springMotion(0.19, 0.80);
   static readonly iconFlyRotateSpring: ICurve = curves.springMotion(0.48, 0.66);
+  static readonly iconFlyRotateElegant: ICurve = curves.springMotion(0.82, 0.68);
+  static readonly iconFlyRotateFast: ICurve = curves.springMotion(0.26, 0.76);
   static readonly springPhysics: ICurve = curves.springMotion(0.34, 0.88);
-  static readonly springPhysicsElegant: ICurve = curves.springMotion(0.44, 0.88);
-  static readonly springPhysicsFast: ICurve = curves.springMotion(0.24, 0.90);
+  static readonly springPhysicsElegant: ICurve = curves.springMotion(0.60, 0.86);
+  static readonly springPhysicsFast: ICurve = curves.springMotion(0.18, 0.92);
   static readonly springSnappy: ICurve = curves.springMotion(0.24, 0.84);
-  static readonly springSnappyElegant: ICurve = curves.springMotion(0.32, 0.86);
-  static readonly springSnappyFast: ICurve = curves.springMotion(0.18, 0.88);
+  static readonly springSnappyElegant: ICurve = curves.springMotion(0.44, 0.86);
+  static readonly springSnappyFast: ICurve = curves.springMotion(0.13, 0.92);
   static readonly springFollow: ICurve = curves.responsiveSpringMotion(0.28, 0.88);
+  static readonly springFollowElegant: ICurve = curves.responsiveSpringMotion(0.48, 0.88);
+  static readonly springFollowFast: ICurve = curves.responsiveSpringMotion(0.16, 0.92);
   static readonly sheetSpringBalanced: ICurve = curves.springMotion(0.32, 0.88);
-  static readonly sheetSpringElegant: ICurve = curves.springMotion(0.42, 0.88);
-  static readonly sheetSpringFast: ICurve = curves.springMotion(0.23, 0.90);
+  static readonly sheetSpringElegant: ICurve = curves.springMotion(0.56, 0.86);
+  static readonly sheetSpringFast: ICurve = curves.springMotion(0.17, 0.92);
   static readonly parallaxSpringBalanced: ICurve = curves.springMotion(0.38, 0.90);
-  static readonly parallaxSpringElegant: ICurve = curves.springMotion(0.48, 0.90);
-  static readonly parallaxSpringFast: ICurve = curves.springMotion(0.27, 0.92);
+  static readonly parallaxSpringElegant: ICurve = curves.springMotion(0.66, 0.88);
+  static readonly parallaxSpringFast: ICurve = curves.springMotion(0.20, 0.92);
   /** 条目入场三套动效专属曲线（大幅增强感知度并拉开风格差异） */
   static readonly itemEnterScaleSpring: ICurve = curves.springMotion(0.46, 0.72);
+  static readonly itemEnterScaleElegant: ICurve = curves.springMotion(0.78, 0.74);
+  static readonly itemEnterScaleFast: ICurve = curves.springMotion(0.24, 0.82);
   static readonly itemEnterScaleClassic: ICurve = curves.springMotion(0.36, 0.78);
   static readonly itemEnterFloatSpring: ICurve = curves.springMotion(0.52, 0.84);
-  static readonly itemEnterGlowCurve: ICurve = curves.cubicBezierCurve(0.16, 0.84, 0.32, 1);
+  static readonly itemEnterFloatElegant: ICurve = curves.springMotion(0.88, 0.86);
+  static readonly itemEnterFloatFast: ICurve = curves.springMotion(0.27, 0.92);
+  static readonly itemEnterGlowCurve: ICurve = curves.cubicBezierCurve(0.20, 0.84, 0.32, 1);
 
   private static readonly HIGH_PRIORITY_FPS: ExpectedFrameRateRange = { expected: 120, min: 90, max: 120 };
   private static readonly SMOOTH_FPS: ExpectedFrameRateRange = { expected: 120, min: 60, max: 120 };
@@ -248,19 +261,42 @@ export class Motion {
     return '均衡';
   }
 
-  /** 将基础时长按当前三档动画速度（优雅 1.28x / 均衡 1.0x / 快速 0.72x）换算 */
+  static animSpeedBadgeText(speed?: string): string {
+    const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    if (s === ANIM_SPEED_ELEGANT) {
+      return '1.7x 舒展';
+    }
+    if (s === ANIM_SPEED_FAST) {
+      return '0.5x 疾速';
+    }
+    return '1.0x 默认';
+  }
+
+  /** 将基础时长按当前三档动画速度（优雅 1.70x / 均衡 1.00x / 快速 0.52x）换算，确保三档肉眼可清晰区分 */
   static speedFactor(speed?: string): number {
     const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
     if (s === ANIM_SPEED_ELEGANT) {
-      return 1.28;
+      return 1.70;
     }
     if (s === ANIM_SPEED_FAST) {
-      return 0.72;
+      return 0.52;
     }
     return 1.0;
   }
 
-  static scaleDuration(baseMs: number, speed?: string, minMs: number = 48): number {
+  /** 错峰延时三档倍率（优雅 1.65x / 均衡 1.00x / 快速 0.48x） */
+  static delayFactor(speed?: string): number {
+    const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    if (s === ANIM_SPEED_ELEGANT) {
+      return 1.65;
+    }
+    if (s === ANIM_SPEED_FAST) {
+      return 0.48;
+    }
+    return 1.0;
+  }
+
+  static scaleDuration(baseMs: number, speed?: string, minMs: number = 40): number {
     if (baseMs <= 0) {
       return 0;
     }
@@ -272,9 +308,28 @@ export class Motion {
     if (baseDelayMs <= 0) {
       return 0;
     }
+    return Math.max(0, Math.round(baseDelayMs * Motion.delayFactor(speed)));
+  }
+
+  /** 全站 Swiper 页签切换统一变速时长（快速 135ms / 均衡 260ms / 优雅 442ms） */
+  static swiperDuration(baseMs: number = 260, speed?: string): number {
+    return Motion.scaleDuration(baseMs, speed, 95);
+  }
+
+  /** Navigation 自定义转场系统超时上限（按速度档自适应延长，避免优雅档被系统超时提前截断） */
+  static navTransitionTimeoutMs(speed?: string): number {
+    return Motion.scaleDuration(950, speed, 650);
+  }
+
+  static smoothDecelFor(speed?: string): ICurve {
     const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
-    const factor: number = s === ANIM_SPEED_ELEGANT ? 1.18 : (s === ANIM_SPEED_FAST ? 0.68 : 1.0);
-    return Math.max(0, Math.round(baseDelayMs * factor));
+    if (s === ANIM_SPEED_ELEGANT) {
+      return Motion.smoothDecelElegant;
+    }
+    if (s === ANIM_SPEED_FAST) {
+      return Motion.smoothDecelFast;
+    }
+    return Motion.smoothDecel;
   }
 
   private static elasticCurveFor(speed?: string): ICurve {
@@ -310,6 +365,17 @@ export class Motion {
     return Motion.springSnappy;
   }
 
+  private static followCurveFor(speed?: string): ICurve {
+    const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    if (s === ANIM_SPEED_ELEGANT) {
+      return Motion.springFollowElegant;
+    }
+    if (s === ANIM_SPEED_FAST) {
+      return Motion.springFollowFast;
+    }
+    return Motion.springFollow;
+  }
+
   private static sheetCurveFor(speed?: string): ICurve {
     const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
     if (s === ANIM_SPEED_ELEGANT) {
@@ -341,6 +407,28 @@ export class Motion {
       return Motion.layoutMorphFast;
     }
     return Motion.layoutMorphSpring;
+  }
+
+  private static iconScaleCurveFor(speed?: string): ICurve {
+    const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    if (s === ANIM_SPEED_ELEGANT) {
+      return Motion.iconFlyScaleElegant;
+    }
+    if (s === ANIM_SPEED_FAST) {
+      return Motion.iconFlyScaleFast;
+    }
+    return Motion.iconFlyScaleSpring;
+  }
+
+  private static iconRotateCurveFor(speed?: string): ICurve {
+    const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    if (s === ANIM_SPEED_ELEGANT) {
+      return Motion.iconFlyRotateElegant;
+    }
+    if (s === ANIM_SPEED_FAST) {
+      return Motion.iconFlyRotateFast;
+    }
+    return Motion.iconFlyRotateSpring;
   }
 
   private static pruneExpiredPriorities(): boolean {
@@ -383,7 +471,7 @@ export class Motion {
       } else {
         Motion.schedulePrioritySweep();
       }
-    }, Math.max(40, Math.min(1800, maxRemain + 24)));
+    }, Math.max(40, Math.min(2400, maxRemain + 24)));
   }
 
   private static notifyTransitionIdle(): void {
@@ -398,7 +486,7 @@ export class Motion {
   /** 声明高优先级动画窗口：期间后台非关键预缓存与磁盘 IO 自动让行，结束后自动唤醒 */
   static beginTransitionPriority(token: string, maxHoldMs: number = 700): void {
     const key: string = token !== '' ? token : 'default';
-    const clampedHold: number = Math.max(120, Math.min(1800, maxHoldMs));
+    const clampedHold: number = Math.max(120, Math.min(2400, maxHoldMs));
     Motion.priorityDeadlines.set(key, Date.now() + clampedHold);
     Motion.schedulePrioritySweep();
   }
@@ -430,8 +518,8 @@ export class Motion {
   /** 主外壳页签平滑切入切出动画参数（非线性变速 + 120Hz 高优先级 + 三档速度联动） */
   static tabSwitchAnim(speed?: string): AnimateParam {
     const opts: AnimateParam = {
-      duration: Motion.scaleDuration(235, speed, 150),
-      curve: Motion.smoothDecel,
+      duration: Motion.scaleDuration(235, speed, 85),
+      curve: Motion.smoothDecelFor(speed),
       expectedFrameRateRange: Motion.HIGH_PRIORITY_FPS
     };
     return opts;
@@ -474,16 +562,16 @@ export class Motion {
     return 0;
   }
 
-  static itemEnterDelay(distanceVp: number, mode: string, baseDelay: number = 12): number {
+  static itemEnterDelay(distanceVp: number, mode: string, baseDelay: number = 12, speed?: string): number {
     const d: number = distanceVp > 0 ? distanceVp : 0;
     if (!Motion.isFlagship(mode)) {
       const classicRaw: number = Math.round(d * 0.22);
       const classicClamped: number = classicRaw > 220 ? 220 : classicRaw;
-      return Motion.scaleDelay(Math.min(8, baseDelay) + classicClamped);
+      return Motion.scaleDelay(Math.min(8, baseDelay) + classicClamped, speed);
     }
     const vividRaw: number = Math.round(d * 0.38);
     const vividClamped: number = vividRaw > 420 ? 420 : vividRaw;
-    return Motion.scaleDelay(baseDelay + vividClamped);
+    return Motion.scaleDelay(baseDelay + vividClamped, speed);
   }
 
   /** 条目入场透明度动画（快速显形以完整呈现缩放/上浮过程，微亮落位保留舒缓淡入） */
@@ -491,7 +579,8 @@ export class Motion {
     distanceVp: number,
     mode: string,
     style: string,
-    baseDelay: number = 12
+    baseDelay: number = 12,
+    speed?: string
   ): AnimateParam | undefined {
     const s: string = Motion.normalizeItemEnterAnim(style);
     if (s === ENTER_ANIM_OFF || distanceVp < 0) {
@@ -502,8 +591,8 @@ export class Motion {
       ? (flagship ? 280 : 220)
       : (s === ENTER_ANIM_FLOAT ? (flagship ? 145 : 125) : (flagship ? 150 : 130));
     const opts: AnimateParam = {
-      duration: Motion.scaleDuration(baseDur, undefined, 90),
-      delay: Motion.itemEnterDelay(distanceVp, mode, baseDelay),
+      duration: Motion.scaleDuration(baseDur, speed, 55),
+      delay: Motion.itemEnterDelay(distanceVp, mode, baseDelay, speed),
       curve: Motion.std,
       expectedFrameRateRange: Motion.SMOOTH_FPS
     };
@@ -515,18 +604,19 @@ export class Motion {
     distanceVp: number,
     mode: string,
     style: string,
-    baseDelay: number = 12
+    baseDelay: number = 12,
+    speed?: string
   ): AnimateParam | undefined {
     const s: string = Motion.normalizeItemEnterAnim(style);
     if (s === ENTER_ANIM_OFF || distanceVp < 0) {
       return undefined;
     }
     const flagship: boolean = Motion.isFlagship(mode);
-    const delayMs: number = Motion.itemEnterDelay(distanceVp, mode, baseDelay);
-    const speed: string = Motion.currentAnimSpeed();
+    const resolvedSpeed: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    const delayMs: number = Motion.itemEnterDelay(distanceVp, mode, baseDelay, resolvedSpeed);
     if (s === ENTER_ANIM_GLOW) {
       const glowOpts: AnimateParam = {
-        duration: Motion.scaleDuration(flagship ? 420 : 320, speed, 180),
+        duration: Motion.scaleDuration(flagship ? 420 : 320, resolvedSpeed, 130),
         delay: delayMs,
         curve: Motion.itemEnterGlowCurve,
         expectedFrameRateRange: Motion.SMOOTH_FPS
@@ -535,9 +625,9 @@ export class Motion {
     }
     if (s === ENTER_ANIM_FLOAT) {
       if (flagship) {
-        const floatCurve: ICurve = speed === ANIM_SPEED_ELEGANT
-          ? Motion.layoutMorphElegant
-          : (speed === ANIM_SPEED_FAST ? Motion.unifiedElasticFast : Motion.itemEnterFloatSpring);
+        const floatCurve: ICurve = resolvedSpeed === ANIM_SPEED_ELEGANT
+          ? Motion.itemEnterFloatElegant
+          : (resolvedSpeed === ANIM_SPEED_FAST ? Motion.itemEnterFloatFast : Motion.itemEnterFloatSpring);
         const floatSpring: AnimateParam = {
           delay: delayMs,
           curve: floatCurve,
@@ -546,17 +636,17 @@ export class Motion {
         return floatSpring;
       }
       const floatClassic: AnimateParam = {
-        duration: Motion.scaleDuration(360, speed, 180),
+        duration: Motion.scaleDuration(360, resolvedSpeed, 130),
         delay: delayMs,
-        curve: Motion.smoothDecel,
+        curve: Motion.smoothDecelFor(resolvedSpeed),
         expectedFrameRateRange: Motion.SMOOTH_FPS
       };
       return floatClassic;
     }
-    const scaleCurve: ICurve = speed === ANIM_SPEED_FAST
-      ? Motion.springPhysicsFast
-      : (speed === ANIM_SPEED_ELEGANT
-        ? Motion.unifiedElasticElegant
+    const scaleCurve: ICurve = resolvedSpeed === ANIM_SPEED_FAST
+      ? Motion.itemEnterScaleFast
+      : (resolvedSpeed === ANIM_SPEED_ELEGANT
+        ? Motion.itemEnterScaleElegant
         : (flagship ? Motion.itemEnterScaleSpring : Motion.itemEnterScaleClassic));
     const scaleOpts: AnimateParam = {
       delay: delayMs,
@@ -570,15 +660,16 @@ export class Motion {
   static itemEnterGlowSweepAnim(
     distanceVp: number,
     mode: string,
-    baseDelay: number = 12
+    baseDelay: number = 12,
+    speed?: string
   ): AnimateParam | undefined {
     if (distanceVp < 0) {
       return undefined;
     }
     const flagship: boolean = Motion.isFlagship(mode);
     const opts: AnimateParam = {
-      duration: Motion.scaleDuration(flagship ? 560 : 420, undefined, 260),
-      delay: Motion.itemEnterDelay(distanceVp, mode, baseDelay) + Motion.scaleDelay(70),
+      duration: Motion.scaleDuration(flagship ? 560 : 420, speed, 180),
+      delay: Motion.itemEnterDelay(distanceVp, mode, baseDelay, speed) + Motion.scaleDelay(70, speed),
       curve: Motion.itemEnterGlowCurve,
       expectedFrameRateRange: Motion.SMOOTH_FPS
     };
@@ -589,15 +680,16 @@ export class Motion {
   static itemEnterGlowFadeAnim(
     distanceVp: number,
     mode: string,
-    baseDelay: number = 12
+    baseDelay: number = 12,
+    speed?: string
   ): AnimateParam | undefined {
     if (distanceVp < 0) {
       return undefined;
     }
     const flagship: boolean = Motion.isFlagship(mode);
     const opts: AnimateParam = {
-      duration: Motion.scaleDuration(flagship ? 360 : 280, undefined, 180),
-      delay: Motion.itemEnterDelay(distanceVp, mode, baseDelay) + Motion.scaleDelay(240),
+      duration: Motion.scaleDuration(flagship ? 360 : 280, speed, 120),
+      delay: Motion.itemEnterDelay(distanceVp, mode, baseDelay, speed) + Motion.scaleDelay(240, speed),
       curve: Motion.std
     };
     return opts;
@@ -616,9 +708,9 @@ export class Motion {
     return until !== undefined && Date.now() < until;
   }
 
-  static baseElastic(delayMs: number = 0): AnimateParam {
-    const c: ICurve = Motion.elasticCurveFor();
-    const scaledDelay: number = Motion.scaleDelay(delayMs);
+  static baseElastic(delayMs: number = 0, speed?: string): AnimateParam {
+    const c: ICurve = Motion.elasticCurveFor(speed);
+    const scaledDelay: number = Motion.scaleDelay(delayMs, speed);
     if (scaledDelay > 0) {
       const delayed: AnimateParam = { delay: scaledDelay, curve: c, expectedFrameRateRange: Motion.SMOOTH_FPS };
       return delayed;
@@ -627,9 +719,9 @@ export class Motion {
     return opts;
   }
 
-  static flagshipSpring(delayMs: number = 0): AnimateParam {
-    const c: ICurve = Motion.physicsCurveFor();
-    const scaledDelay: number = Motion.scaleDelay(delayMs);
+  static flagshipSpring(delayMs: number = 0, speed?: string): AnimateParam {
+    const c: ICurve = Motion.physicsCurveFor(speed);
+    const scaledDelay: number = Motion.scaleDelay(delayMs, speed);
     if (scaledDelay > 0) {
       const delayed: AnimateParam = { delay: scaledDelay, curve: c, expectedFrameRateRange: Motion.SMOOTH_FPS };
       return delayed;
@@ -638,9 +730,9 @@ export class Motion {
     return opts;
   }
 
-  static flagshipSnappy(delayMs: number = 0): AnimateParam {
-    const c: ICurve = Motion.snappyCurveFor();
-    const scaledDelay: number = Motion.scaleDelay(delayMs);
+  static flagshipSnappy(delayMs: number = 0, speed?: string): AnimateParam {
+    const c: ICurve = Motion.snappyCurveFor(speed);
+    const scaledDelay: number = Motion.scaleDelay(delayMs, speed);
     if (scaledDelay > 0) {
       const delayed: AnimateParam = { delay: scaledDelay, curve: c, expectedFrameRateRange: Motion.SMOOTH_FPS };
       return delayed;
@@ -649,24 +741,24 @@ export class Motion {
     return opts;
   }
 
-  static flagshipFollow(): AnimateParam {
-    const opts: AnimateParam = { curve: Motion.springFollow, expectedFrameRateRange: Motion.HIGH_PRIORITY_FPS };
+  static flagshipFollow(speed?: string): AnimateParam {
+    const opts: AnimateParam = { curve: Motion.followCurveFor(speed), expectedFrameRateRange: Motion.HIGH_PRIORITY_FPS };
     return opts;
   }
 
-  static flagshipSheet(): AnimateParam {
-    const opts: AnimateParam = { curve: Motion.sheetCurveFor(), expectedFrameRateRange: Motion.HIGH_PRIORITY_FPS };
+  static flagshipSheet(speed?: string): AnimateParam {
+    const opts: AnimateParam = { curve: Motion.sheetCurveFor(speed), expectedFrameRateRange: Motion.HIGH_PRIORITY_FPS };
     return opts;
   }
 
-  static flagshipParallax(): AnimateParam {
-    const opts: AnimateParam = { curve: Motion.parallaxCurveFor(), expectedFrameRateRange: Motion.HIGH_PRIORITY_FPS };
+  static flagshipParallax(speed?: string): AnimateParam {
+    const opts: AnimateParam = { curve: Motion.parallaxCurveFor(speed), expectedFrameRateRange: Motion.HIGH_PRIORITY_FPS };
     return opts;
   }
 
-  static fadeOpts(durationMs: number = Motion.fade): AnimateParam {
+  static fadeOpts(durationMs: number = Motion.fade, speed?: string): AnimateParam {
     const opts: AnimateParam = {
-      duration: Motion.scaleDuration(durationMs, undefined, 70),
+      duration: Motion.scaleDuration(durationMs, speed, 45),
       curve: Motion.std,
       expectedFrameRateRange: Motion.SMOOTH_FPS
     };
@@ -674,34 +766,39 @@ export class Motion {
   }
 
   /** 阅读型容器展开/收起专用无回弹平滑非线性贝塞尔 */
-  static readingOpts(): AnimateParam {
+  static readingOpts(speed?: string): AnimateParam {
     const opts: AnimateParam = {
-      duration: Motion.scaleDuration(Motion.move, undefined, 120),
-      curve: Motion.smoothDecel,
+      duration: Motion.scaleDuration(Motion.move, speed, 75),
+      curve: Motion.smoothDecelFor(speed),
       expectedFrameRateRange: Motion.SMOOTH_FPS
     };
     return opts;
   }
 
   /** 按恒定空间波速（0.32 ms/vp，封顶 340ms）换算瀑布绽放延时 */
-  static bloomDelayByDistance(distanceVp: number, baseDelay: number = Motion.BASE_DELAY_PRIMARY): number {
+  static bloomDelayByDistance(
+    distanceVp: number,
+    baseDelay: number = Motion.BASE_DELAY_PRIMARY,
+    speed?: string
+  ): number {
     const d: number = distanceVp > 0 ? distanceVp : 0;
     const raw: number = Math.round(d * Motion.BLOOM_MS_PER_VP);
     const clamped: number = raw > Motion.BLOOM_MAX_STAGGER_MS ? Motion.BLOOM_MAX_STAGGER_MS : raw;
-    return Motion.scaleDelay(baseDelay + clamped);
+    return Motion.scaleDelay(baseDelay + clamped, speed);
   }
 
   static bloomOpacityAnimByDist(
     distanceVp: number,
     mode: string,
-    baseDelay: number = Motion.BASE_DELAY_PRIMARY
+    baseDelay: number = Motion.BASE_DELAY_PRIMARY,
+    speed?: string
   ): AnimateParam | undefined {
     if (!Motion.isFlagship(mode) || distanceVp < 0) {
       return undefined;
     }
     const opts: AnimateParam = {
-      duration: Motion.scaleDuration(175, undefined, 100),
-      delay: Motion.bloomDelayByDistance(distanceVp, baseDelay),
+      duration: Motion.scaleDuration(175, speed, 60),
+      delay: Motion.bloomDelayByDistance(distanceVp, baseDelay, speed),
       curve: Motion.std
     };
     return opts;
@@ -710,83 +807,84 @@ export class Motion {
   static bloomTransformAnimByDist(
     distanceVp: number,
     mode: string,
-    baseDelay: number = Motion.BASE_DELAY_PRIMARY
+    baseDelay: number = Motion.BASE_DELAY_PRIMARY,
+    speed?: string
   ): AnimateParam | undefined {
     if (!Motion.isFlagship(mode) || distanceVp < 0) {
       return undefined;
     }
     const opts: AnimateParam = {
-      delay: Motion.bloomDelayByDistance(distanceVp, baseDelay),
-      curve: Motion.elasticCurveFor(),
+      delay: Motion.bloomDelayByDistance(distanceVp, baseDelay, speed),
+      curve: Motion.elasticCurveFor(speed),
       expectedFrameRateRange: Motion.SMOOTH_FPS
     };
     return opts;
   }
 
   /** 图标二段式第一拍：快速饱满显形（cardDelay + 64ms） */
-  static iconOpacityAnim(cardDelay: number, mode: string): AnimateParam | undefined {
+  static iconOpacityAnim(cardDelay: number, mode: string, speed?: string): AnimateParam | undefined {
     if (!Motion.isFlagship(mode)) {
       return undefined;
     }
     const opts: AnimateParam = {
-      duration: Motion.scaleDuration(95, undefined, 60),
-      delay: cardDelay + Motion.scaleDelay(Motion.ICON_BEAT1_OFFSET_MS),
+      duration: Motion.scaleDuration(95, speed, 40),
+      delay: cardDelay + Motion.scaleDelay(Motion.ICON_BEAT1_OFFSET_MS, speed),
       curve: Motion.std
     };
     return opts;
   }
 
-  static iconScaleAnim(cardDelay: number, mode: string): AnimateParam | undefined {
+  static iconScaleAnim(cardDelay: number, mode: string, speed?: string): AnimateParam | undefined {
     if (!Motion.isFlagship(mode)) {
       return undefined;
     }
     const opts: AnimateParam = {
-      delay: cardDelay + Motion.scaleDelay(Motion.ICON_BEAT1_OFFSET_MS),
-      curve: Motion.iconFlyScaleSpring
+      delay: cardDelay + Motion.scaleDelay(Motion.ICON_BEAT1_OFFSET_MS, speed),
+      curve: Motion.iconScaleCurveFor(speed)
     };
     return opts;
   }
 
   /** 图标二段式第二拍：沿 Z 轴 180° 欠阻尼旋正回弹（cardDelay + 88ms） */
-  static iconRotateAnim(cardDelay: number, mode: string): AnimateParam | undefined {
+  static iconRotateAnim(cardDelay: number, mode: string, speed?: string): AnimateParam | undefined {
     if (!Motion.isFlagship(mode)) {
       return undefined;
     }
     const opts: AnimateParam = {
-      delay: cardDelay + Motion.scaleDelay(Motion.ICON_BEAT2_OFFSET_MS),
-      curve: Motion.iconFlyRotateSpring
+      delay: cardDelay + Motion.scaleDelay(Motion.ICON_BEAT2_OFFSET_MS, speed),
+      curve: Motion.iconRotateCurveFor(speed)
     };
     return opts;
   }
 
   /** 点击触发的瞬时 180° 欠阻尼旋正动画（供主页切列按钮等高频触发器使用） */
-  static iconTapSpinAnim(mode: string): AnimateParam {
+  static iconTapSpinAnim(mode: string, speed?: string): AnimateParam {
     const opts: AnimateParam = {
-      curve: Motion.isFlagship(mode) ? Motion.iconFlyRotateSpring : Motion.snappyCurveFor()
+      curve: Motion.isFlagship(mode) ? Motion.iconRotateCurveFor(speed) : Motion.snappyCurveFor(speed)
     };
     return opts;
   }
 
   /** 顶栏右 -> 左错峰横扫动画 */
-  static headerSweepAnim(delayMs: number, mode: string): AnimateParam | undefined {
+  static headerSweepAnim(delayMs: number, mode: string, speed?: string): AnimateParam | undefined {
     if (!Motion.isFlagship(mode)) {
       return undefined;
     }
     const opts: AnimateParam = {
-      delay: Motion.scaleDelay(delayMs),
-      curve: Motion.elasticCurveFor(),
+      delay: Motion.scaleDelay(delayMs, speed),
+      curve: Motion.elasticCurveFor(speed),
       expectedFrameRateRange: Motion.SMOOTH_FPS
     };
     return opts;
   }
 
-  static headerOpacityAnim(delayMs: number, mode: string): AnimateParam | undefined {
+  static headerOpacityAnim(delayMs: number, mode: string, speed?: string): AnimateParam | undefined {
     if (!Motion.isFlagship(mode)) {
       return undefined;
     }
     const opts: AnimateParam = {
-      duration: Motion.scaleDuration(160, undefined, 95),
-      delay: Motion.scaleDelay(delayMs),
+      duration: Motion.scaleDuration(160, speed, 55),
+      delay: Motion.scaleDelay(delayMs, speed),
       curve: Motion.std
     };
     return opts;
@@ -797,56 +895,58 @@ export class Motion {
     idx: number,
     mode: string,
     stepMs: number = 34,
-    baseDelay: number = 12
+    baseDelay: number = 12,
+    speed?: string
   ): AnimateParam {
     if (!Motion.isFlagship(mode)) {
-      return Motion.flagshipSpring();
+      return Motion.flagshipSpring(0, speed);
     }
     const clampedIdx: number = idx < 0 ? 0 : (idx > 10 ? 10 : idx);
     const opts: AnimateParam = {
-      delay: Motion.scaleDelay(baseDelay + clampedIdx * stepMs),
-      curve: Motion.elasticCurveFor(),
+      delay: Motion.scaleDelay(baseDelay + clampedIdx * stepMs, speed),
+      curve: Motion.elasticCurveFor(speed),
       expectedFrameRateRange: Motion.SMOOTH_FPS
     };
     return opts;
   }
 
   /** 主页一镜到底切列布局卡位错峰弹簧 */
-  static layoutMorphAnim(visibleRank: number, mode: string): AnimateParam {
+  static layoutMorphAnim(visibleRank: number, mode: string, speed?: string): AnimateParam {
     if (!Motion.isFlagship(mode)) {
-      const classicOpts: AnimateParam = { curve: Motion.physicsCurveFor(), expectedFrameRateRange: Motion.SMOOTH_FPS };
+      const classicOpts: AnimateParam = { curve: Motion.physicsCurveFor(speed), expectedFrameRateRange: Motion.SMOOTH_FPS };
       return classicOpts;
     }
     const rank: number = visibleRank < 0 ? 0 : (visibleRank > 10 ? 10 : visibleRank);
     const opts: AnimateParam = {
-      delay: Motion.scaleDelay(rank * 22),
-      curve: Motion.layoutMorphCurveFor(),
+      delay: Motion.scaleDelay(rank * 22, speed),
+      curve: Motion.layoutMorphCurveFor(speed),
       expectedFrameRateRange: Motion.HIGH_PRIORITY_FPS
     };
     return opts;
   }
 
   /** 动态页左右切 UP 主 / 频道同构页左右横推视差转场 */
-  static horizontalSlide(forward: boolean, mode: string): TransitionEffect {
+  static horizontalSlide(forward: boolean, mode: string, speed?: string): TransitionEffect {
+    const smooth: ICurve = Motion.smoothDecelFor(speed);
     if (!Motion.isFlagship(mode)) {
       return TransitionEffect.OPACITY.animation({
-        duration: Motion.scaleDuration(150, undefined, 90),
-        curve: Motion.smoothDecel,
+        duration: Motion.scaleDuration(150, speed, 55),
+        curve: smooth,
         expectedFrameRateRange: Motion.HIGH_PRIORITY_FPS
       });
     }
-    const anim: AnimateParam = Motion.flagshipParallax();
+    const anim: AnimateParam = Motion.flagshipParallax(speed);
     const enterX: string = forward ? '26%' : '-26%';
     const exitX: string = forward ? '-18%' : '18%';
     return TransitionEffect.asymmetric(
       TransitionEffect.OPACITY.animation({
-        duration: Motion.scaleDuration(170, undefined, 100),
-        curve: Motion.smoothDecel,
+        duration: Motion.scaleDuration(170, speed, 60),
+        curve: smooth,
         expectedFrameRateRange: Motion.HIGH_PRIORITY_FPS
       })
         .combine(TransitionEffect.translate({ x: enterX }).animation(anim)),
       TransitionEffect.OPACITY.animation({
-        duration: Motion.scaleDuration(130, undefined, 80),
+        duration: Motion.scaleDuration(130, speed, 50),
         curve: Motion.std,
         expectedFrameRateRange: Motion.HIGH_PRIORITY_FPS
       })
@@ -855,11 +955,16 @@ export class Motion {
   }
 
   /** 非对称浮层面板转场（入场弹性轻放、退场利落消失） */
-  static panelTransition(mode: string): TransitionEffect {
-    const enterAnim: AnimateParam = Motion.isFlagship(mode) ? Motion.flagshipSpring() : Motion.flagshipSnappy();
-    const exitDur: number = Motion.scaleDuration(120, undefined, 75);
+  static panelTransition(mode: string, speed?: string): TransitionEffect {
+    const enterAnim: AnimateParam = Motion.isFlagship(mode)
+      ? Motion.flagshipSpring(0, speed)
+      : Motion.flagshipSnappy(0, speed);
+    const exitDur: number = Motion.scaleDuration(120, speed, 45);
     return TransitionEffect.asymmetric(
-      TransitionEffect.OPACITY.animation({ duration: Motion.scaleDuration(150, undefined, 90), curve: Motion.smoothDecel })
+      TransitionEffect.OPACITY.animation({
+        duration: Motion.scaleDuration(150, speed, 55),
+        curve: Motion.smoothDecelFor(speed)
+      })
         .combine(TransitionEffect.scale({ x: 0.94, y: 0.94 }).animation(enterAnim))
         .combine(TransitionEffect.translate({ y: 10 }).animation(enterAnim)),
       TransitionEffect.OPACITY.animation({ duration: exitDur, curve: Motion.std })
@@ -868,12 +973,12 @@ export class Motion {
   }
 
   /** 非对称悬浮圆钮转场（如「评」快捷悬浮钮、沉底按钮） */
-  static fabTransition(mode: string): TransitionEffect {
-    const enterAnim: AnimateParam = Motion.flagshipSnappy();
+  static fabTransition(mode: string, speed?: string): TransitionEffect {
+    const enterAnim: AnimateParam = Motion.flagshipSnappy(0, speed);
     const startScale: number = Motion.isFlagship(mode) ? 0.78 : 0.90;
-    const exitDur: number = Motion.scaleDuration(120, undefined, 75);
+    const exitDur: number = Motion.scaleDuration(120, speed, 45);
     return TransitionEffect.asymmetric(
-      TransitionEffect.OPACITY.animation({ duration: Motion.scaleDuration(140, undefined, 85), curve: Motion.std })
+      TransitionEffect.OPACITY.animation({ duration: Motion.scaleDuration(140, speed, 50), curve: Motion.std })
         .combine(TransitionEffect.scale({ x: startScale, y: startScale }).animation(enterAnim))
         .combine(TransitionEffect.translate({ y: 14 }).animation(enterAnim)),
       TransitionEffect.OPACITY.animation({ duration: exitDur, curve: Motion.std })
@@ -882,37 +987,39 @@ export class Motion {
   }
 
   /** 新消息 / 评论 / 提示气泡非对称转场 */
-  static bubbleTransition(mode: string): TransitionEffect {
-    const anim: AnimateParam = Motion.isFlagship(mode) ? Motion.baseElastic() : Motion.flagshipSnappy();
+  static bubbleTransition(mode: string, speed?: string): TransitionEffect {
+    const anim: AnimateParam = Motion.isFlagship(mode)
+      ? Motion.baseElastic(0, speed)
+      : Motion.flagshipSnappy(0, speed);
     return TransitionEffect.asymmetric(
-      TransitionEffect.OPACITY.animation({ duration: Motion.scaleDuration(150, undefined, 90), curve: Motion.std })
+      TransitionEffect.OPACITY.animation({ duration: Motion.scaleDuration(150, speed, 55), curve: Motion.std })
         .combine(TransitionEffect.scale({ x: 0.92, y: 0.92 }).animation(anim))
         .combine(TransitionEffect.translate({ y: 12 }).animation(anim)),
-      TransitionEffect.OPACITY.animation({ duration: Motion.scaleDuration(120, undefined, 75), curve: Motion.std })
+      TransitionEffect.OPACITY.animation({ duration: Motion.scaleDuration(120, speed, 45), curve: Motion.std })
     );
   }
 
   /** 锚点液态玻璃弹窗菜单转场（按档位、速度与锚向缓存复用，避免高频卡片构建反复分配转场对象） */
-  static popupMenuTransition(mode: string, anchorRight: boolean = true): TransitionEffect {
+  static popupMenuTransition(mode: string, anchorRight: boolean = true, speed?: string): TransitionEffect {
     const flagship: boolean = Motion.isFlagship(mode);
-    const speed: string = Motion.currentAnimSpeed();
-    const cacheKey: string = (flagship ? '1' : '0') + '_' + (anchorRight ? '1' : '0') + '_' + speed;
+    const resolvedSpeed: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    const cacheKey: string = (flagship ? '1' : '0') + '_' + (anchorRight ? '1' : '0') + '_' + resolvedSpeed;
     const cached: TransitionEffect | undefined = Motion.cachedPopupTrans.get(cacheKey);
     if (cached !== undefined) {
       return cached;
     }
     const cx: string = anchorRight ? '94%' : '6%';
-    const snapCurve: ICurve = Motion.snappyCurveFor(speed);
-    const exitDur: number = Motion.scaleDuration(100, speed, 65);
+    const snapCurve: ICurve = Motion.snappyCurveFor(resolvedSpeed);
+    const exitDur: number = Motion.scaleDuration(100, resolvedSpeed, 45);
     const fx: TransitionEffect = !flagship
       ? TransitionEffect.asymmetric(
-        TransitionEffect.OPACITY.animation({ duration: Motion.scaleDuration(120, speed, 75), curve: Motion.std })
+        TransitionEffect.OPACITY.animation({ duration: Motion.scaleDuration(120, resolvedSpeed, 45), curve: Motion.std })
           .combine(TransitionEffect.scale({ x: 0.94, y: 0.94, centerX: cx, centerY: '0%' })
             .animation({ curve: snapCurve, expectedFrameRateRange: Motion.SMOOTH_FPS })),
         TransitionEffect.OPACITY.animation({ duration: exitDur, curve: Motion.std })
       )
       : TransitionEffect.asymmetric(
-        TransitionEffect.OPACITY.animation({ duration: Motion.scaleDuration(130, speed, 80), curve: Motion.std })
+        TransitionEffect.OPACITY.animation({ duration: Motion.scaleDuration(130, resolvedSpeed, 50), curve: Motion.std })
           .combine(TransitionEffect.scale({ x: 0.84, y: 0.84, centerX: cx, centerY: '0%' })
             .animation({ curve: snapCurve, expectedFrameRateRange: Motion.SMOOTH_FPS }))
           .combine(TransitionEffect.translate({ y: -5 }).animation({ curve: snapCurve, expectedFrameRateRange: Motion.SMOOTH_FPS })),
@@ -925,11 +1032,11 @@ export class Motion {
   }
 
   /** 悬浮胶囊（空降跳过按钮、回到顶部按钮等）进出场转场 */
-  static pillFloatTransition(): TransitionEffect {
-    const snap: ICurve = Motion.snappyCurveFor();
-    const exitDur: number = Motion.scaleDuration(120, undefined, 75);
+  static pillFloatTransition(speed?: string): TransitionEffect {
+    const snap: ICurve = Motion.snappyCurveFor(speed);
+    const exitDur: number = Motion.scaleDuration(120, speed, 45);
     return TransitionEffect.asymmetric(
-      TransitionEffect.OPACITY.animation({ duration: Motion.scaleDuration(150, undefined, 90), curve: Motion.std })
+      TransitionEffect.OPACITY.animation({ duration: Motion.scaleDuration(150, speed, 55), curve: Motion.std })
         .combine(TransitionEffect.scale({ x: 0.84, y: 0.84 }).animation({ curve: snap }))
         .combine(TransitionEffect.translate({ y: 12 }).animation({ curve: snap })),
       TransitionEffect.OPACITY.animation({ duration: exitDur, curve: Motion.std })
@@ -949,8 +1056,8 @@ export class Motion {
       };
     }
     return {
-      duration: Motion.scaleDuration(220, s, 140),
-      curve: Motion.smoothDecel,
+      duration: Motion.scaleDuration(220, s, 80),
+      curve: Motion.smoothDecelFor(s),
       expectedFrameRateRange: Motion.HIGH_PRIORITY_FPS,
       onFinish: onFinish
     };
@@ -961,8 +1068,8 @@ export class Motion {
     const flagship: boolean = Motion.isFlagship(mode);
     const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
     return {
-      duration: Motion.scaleDuration(flagship ? 250 : 200, s, 130),
-      curve: Motion.smoothDecel,
+      duration: Motion.scaleDuration(flagship ? 250 : 200, s, 75),
+      curve: Motion.smoothDecelFor(s),
       expectedFrameRateRange: Motion.HIGH_PRIORITY_FPS,
       onFinish: onFinish
     };
@@ -980,8 +1087,8 @@ export class Motion {
       };
     }
     return {
-      duration: Motion.scaleDuration(220, s, 140),
-      curve: Motion.smoothDecel,
+      duration: Motion.scaleDuration(220, s, 80),
+      curve: Motion.smoothDecelFor(s),
       expectedFrameRateRange: Motion.HIGH_PRIORITY_FPS,
       onFinish: onFinish
     };
@@ -992,8 +1099,8 @@ export class Motion {
     const flagship: boolean = Motion.isFlagship(mode);
     const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
     return {
-      duration: Motion.scaleDuration(flagship ? 240 : 190, s, 120),
-      curve: Motion.smoothDecel,
+      duration: Motion.scaleDuration(flagship ? 240 : 190, s, 70),
+      curve: Motion.smoothDecelFor(s),
       expectedFrameRateRange: Motion.HIGH_PRIORITY_FPS,
       onFinish: onFinish
     };
@@ -1003,7 +1110,7 @@ export class Motion {
   static subPanelCloseFallbackMs(mode?: string, speed?: string): number {
     const flagship: boolean = Motion.isFlagship(mode);
     const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
-    return Motion.scaleDuration(flagship ? 240 : 190, s, 120) + 120;
+    return Motion.scaleDuration(flagship ? 240 : 190, s, 70) + 120;
   }
 
   /** 鸿蒙原生正整数数字翻滚转场（仅允许绑定在纯正整数 > 0 的独立 Text 节点上） */

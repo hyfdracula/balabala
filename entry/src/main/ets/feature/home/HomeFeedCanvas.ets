@@ -23,7 +23,7 @@ import {
   resolveHomeRefreshBatchCount
 } from '../../common/HomeRefreshPolicy';
 import { Mat } from '../../common/Mat';
-import { Motion, MOTION_VIVID } from '../../common/Motion';
+import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { pushFreshPlayerRoute, pushFreshStoryRoute } from '../../common/NavRouteHelper';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
@@ -191,6 +191,7 @@ export struct HomeFeedCanvas {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('itemEnterAnim') itemEnterAnim: string = 'scale';
   @StorageLink('immersiveCoverOn') @Watch('onImmersiveCoverChange') immersiveCoverOn: boolean = false;
   @StorageLink('immersiveCoverAutoPlay') immersiveCoverAutoPlay: boolean = false;
@@ -1172,7 +1173,7 @@ export struct HomeFeedCanvas {
       this.morphActive = false;
       this.morphArmed = false;
       this.syncViewportWindow(this.lastScrollY, true);
-    }, 920);
+    }, Motion.scaleDuration(920, this.animationSpeed, 520));
   }
 
   private effectiveCols(): number {
@@ -1372,7 +1373,7 @@ export struct HomeFeedCanvas {
     this.bloomEndTimer = setTimeout(() => {
       this.bloomEndTimer = -1;
       this.bloomActive = false;
-    }, 1150);
+    }, Motion.scaleDuration(1150, this.animationSpeed, 620));
   }
 
   private supportsLoadMore(): boolean {
@@ -1733,7 +1734,6 @@ export struct HomeFeedCanvas {
           this.feedWinWidthVp < BREAKPOINT_SM_END &&
           isPortraitVideoCard(item)));
     if (enterStoryDirectly) {
-      HeroTransition.clearPendingPlayerSource();
       HeroTransition.clearPendingStorySource();
       const sp: StoryRouteParam = { initialItems: [item], startIndex: 0 };
       this.pushRouteAfterCleanNav('story', sp);
@@ -1891,7 +1891,7 @@ export struct HomeFeedCanvas {
     .width('100%')
     .height(HOME_REFRESH_DIVIDER_HEIGHT_VP)
     .alignItems(VerticalAlign.Center)
-    .animation(this.morphActive ? Motion.baseElastic() : null)
+    .animation(this.morphActive ? Motion.baseElastic(0, this.animationSpeed) : null)
     .onClick(() => {
       this.handleDividerRefreshClick();
     })
@@ -2020,7 +2020,7 @@ export struct HomeFeedCanvas {
                   .padding({ left: 4, right: 4, bottom: 12 })
                   .opacity((bIdx < Motion.BLOOM_MAX_ITEMS && this.bloomSession > 0 && Motion.isItemEnterAnimEnabled(this.itemEnterAnim) && !this.listEntered) ? 0 : 1)
                   .animation((bIdx < Motion.BLOOM_MAX_ITEMS && this.bloomSession > 0 && Motion.isItemEnterAnimEnabled(this.itemEnterAnim) && this.listEntered)
-                    ? Motion.itemEnterOpacityAnim(bIdx * 52, this.motionMode, this.itemEnterAnim)
+                    ? Motion.itemEnterOpacityAnim(bIdx * 52, this.motionMode, this.itemEnterAnim, 12, this.animationSpeed)
                     : null)
                   .scale({
                     x: (bIdx < Motion.BLOOM_MAX_ITEMS && this.bloomSession > 0 && Motion.isItemEnterAnimEnabled(this.itemEnterAnim) && !this.listEntered)
@@ -2033,7 +2033,7 @@ export struct HomeFeedCanvas {
                       ? Motion.itemEnterStartLift(this.itemEnterAnim) : 0
                   })
                   .animation((bIdx < Motion.BLOOM_MAX_ITEMS && this.bloomSession > 0 && Motion.isItemEnterAnimEnabled(this.itemEnterAnim) && this.listEntered)
-                    ? Motion.itemEnterTransformAnim(bIdx * 52, this.motionMode, this.itemEnterAnim)
+                    ? Motion.itemEnterTransformAnim(bIdx * 52, this.motionMode, this.itemEnterAnim, 12, this.animationSpeed)
                     : null)
                   .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                   .onTouch((ev: TouchEvent) => {
@@ -2304,7 +2304,7 @@ export struct HomeFeedCanvas {
                   this.effectiveFontScale,
                   this.dividerAfterIdx
                 ))
-                .animation(this.morphActive ? Motion.baseElastic() : null)
+                .animation(this.morphActive ? Motion.baseElastic(0, this.animationSpeed) : null)
                 .onSizeChange((_o: SizeOptions, n: SizeOptions) => {
                   if (this.isActive) {
                     const w: number = Number(n.width ?? 0);
@@ -2332,7 +2332,7 @@ export struct HomeFeedCanvas {
                   .borderRadius(Tokens.rPill)
                   .backgroundColor(Mat.cardBg(this.hdsOn))
                   .border(Mat.cardBorder(this.hdsOn))
-                  .transition(Motion.pillFloatTransition())
+                  .transition(Motion.pillFloatTransition(this.animationSpeed))
                 } else {
                   Text('上滑触底自动加载更多')
                     .fontSize(Tokens.fsCaption)
@@ -2540,6 +2540,7 @@ export struct HomeChannelPane {
   onFeedWidthMeasure: (w: number) => void = () => {};
 
   @Prop isActive: boolean = false;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
 
   @State private activeSubIdx: number = 0;
 
@@ -2739,8 +2740,8 @@ export struct HomeChannelPane {
       .indicator(false)
       .cachedCount(1)
       .effectMode(EdgeEffect.Spring)
-      .duration(280)
-      .curve(Curve.FastOutSlowIn)
+      .duration(Motion.swiperDuration(280, this.animationSpeed))
+      .curve(Motion.smoothDecelFor(this.animationSpeed))
       .disableSwipe(true)
       .onChange((idx: number) => {
         this.subSwiperInitIdx = idx;

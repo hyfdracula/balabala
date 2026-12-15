@@ -1,6 +1,6 @@
 import { BusinessError, commonEventManager } from '@kit.BasicServicesKit';
 import { connection } from '@kit.NetworkKit';
-import { Mat } from '../../common/Mat';
+import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { Tokens } from '../../common/Tokens';
 import { CompactNetworkKind, CompactNetworkStatus, NetUtil } from '../../core/net/NetUtil';
 import {
@@ -333,6 +333,7 @@ export struct PlayerFsClockTopBarPill {
   @Prop immersiveActive: boolean = false;
   @Prop themeDark: boolean = true;
   @Prop materialQuality: string = '';
+  @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
 
   private flags(): FsStatusItemFlags {
     return { time: this.showTime, battery: this.showBattery, network: this.showNetwork };
@@ -348,12 +349,12 @@ export struct PlayerFsClockTopBarPill {
         Row({ space: 3.5 }) {
           SymbolGlyph($r('sys.symbol.clock'))
             .fontSize(this.wideBar ? 13 : 12)
-            .fontColor([Mat.videoCtrlSubIcon(this.immersiveActive, this.inScope, this.materialQuality, '#D9FFFFFF')])
+            .fontColor([Mat.videoCtrlSubIcon(this.immersiveActive, this.inScope, this.materialQuality, '#D9FFFFFF', this.glassStrength)])
             .flexShrink(0)
           Text(this.status.timeText !== '' ? this.status.timeText : formatNowClockText())
             .fontSize(this.itemFont())
             .fontWeight(FontWeight.Medium)
-            .fontColor(Mat.videoCtrlFg(this.immersiveActive, this.inScope, this.materialQuality, '#FFFFFF'))
+            .fontColor(Mat.videoCtrlFg(this.immersiveActive, this.inScope, this.materialQuality, '#FFFFFF', this.glassStrength))
             .maxLines(1)
         }
         .alignItems(VerticalAlign.Center)
@@ -375,12 +376,12 @@ export struct PlayerFsClockTopBarPill {
             .fontSize(this.wideBar ? 13 : 12)
             .fontColor([this.status.networkKind === 'none'
               ? '#FBBF24'
-              : Mat.videoCtrlSubIcon(this.immersiveActive, this.inScope, this.materialQuality, '#D9FFFFFF')])
+              : Mat.videoCtrlSubIcon(this.immersiveActive, this.inScope, this.materialQuality, '#D9FFFFFF', this.glassStrength)])
             .flexShrink(0)
           Text(this.status.networkLabel !== '' ? this.status.networkLabel : '网络')
             .fontSize(this.itemFont())
             .fontWeight(FontWeight.Medium)
-            .fontColor(Mat.videoCtrlFg(this.immersiveActive, this.inScope, this.materialQuality, '#FFFFFF'))
+            .fontColor(Mat.videoCtrlFg(this.immersiveActive, this.inScope, this.materialQuality, '#FFFFFF', this.glassStrength))
             .maxLines(1)
         }
         .alignItems(VerticalAlign.Center)
@@ -404,12 +405,12 @@ export struct PlayerFsClockTopBarPill {
               ? '#34D399'
               : ((this.status.batteryAvailable && this.status.batterySoc <= 20)
                 ? '#FF6B6B'
-                : Mat.videoCtrlSubIcon(this.immersiveActive, this.inScope, this.materialQuality, '#D9FFFFFF'))])
+                : Mat.videoCtrlSubIcon(this.immersiveActive, this.inScope, this.materialQuality, '#D9FFFFFF', this.glassStrength))])
             .flexShrink(0)
           Text(this.status.batteryAvailable ? (this.status.batterySoc + '%') : '--%')
             .fontSize(this.itemFont())
             .fontWeight(FontWeight.Medium)
-            .fontColor(Mat.videoCtrlFg(this.immersiveActive, this.inScope, this.materialQuality, '#FFFFFF'))
+            .fontColor(Mat.videoCtrlFg(this.immersiveActive, this.inScope, this.materialQuality, '#FFFFFF', this.glassStrength))
             .maxLines(1)
         }
         .alignItems(VerticalAlign.Center)
@@ -426,10 +427,10 @@ export struct PlayerFsClockTopBarPill {
     })
     .borderRadius(Tokens.rPill)
     .backgroundColor(Mat.videoCtrlBg(this.immersiveActive, this.inScope, this.materialQuality, '#55000000'))
-    .backgroundEffect(Mat.videoCtrlEffect(this.immersiveActive, this.inScope, this.materialQuality))
-    .border(Mat.videoCtrlBorder(this.immersiveActive, this.inScope, this.materialQuality))
+    .backgroundEffect(Mat.videoCtrlEffect(this.immersiveActive, this.inScope, this.materialQuality, this.glassStrength, true))
+    .border(Mat.videoCtrlBorder(this.immersiveActive, this.inScope, this.materialQuality, undefined, this.glassStrength))
     .shadow(Mat.videoCtrlShadow(this.immersiveActive, this.inScope, this.materialQuality))
-    .systemMaterial(Mat.videoCtrl(this.immersiveActive, false, this.inScope, this.themeDark, this.materialQuality))
+    .systemMaterial(Mat.videoCtrl(this.immersiveActive, false, this.inScope, this.themeDark, this.materialQuality, this.glassStrength))
     .alignItems(VerticalAlign.Center)
     .flexShrink(0)
     .hitTestBehavior(HitTestMode.None)

@@ -55,7 +55,7 @@ import {
   KeyboardShortcuts
 } from '../../common/KeyboardShortcuts';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
-import { Motion, MOTION_VIVID } from '../../common/Motion';
+import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import {
   playerRouteSignature,
   pushFreshStoryRoute,
@@ -458,6 +458,7 @@ export struct PlayerPage {
   @StorageLink('darkCoverDim') darkCoverDim: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('itemEnterAnim') @Watch('onPlayerItemEnterAnimChange') itemEnterAnim: string = PrefsStore.settings().itemEnterAnim;
   @StorageLink('smartGripOn') @Watch('onPlayerBottomFabDepsChange') smartGripOn: boolean = false;
   @StorageLink('smartGripSide') smartGripSide: string = 'right';
@@ -1291,8 +1292,8 @@ export struct PlayerPage {
     if (animateStage && willExpandCollapsed) {
       try {
         this.getUIContext().animateTo({
-          duration: Motion.scaleDuration(220, undefined, 140),
-          curve: HeroTransition.switchCurveFor(),
+          duration: Motion.scaleDuration(220, this.animationSpeed, 80),
+          curve: HeroTransition.switchCurveFor(this.animationSpeed),
           expectedFrameRateRange: Motion.highPriorityFrameRate()
         }, applyRight);
         return;
@@ -1378,8 +1379,8 @@ export struct PlayerPage {
     if (animateStage && willExpandCollapsed) {
       try {
         this.getUIContext().animateTo({
-          duration: Motion.scaleDuration(220, undefined, 140),
-          curve: HeroTransition.switchCurveFor(),
+          duration: Motion.scaleDuration(220, this.animationSpeed, 80),
+          curve: HeroTransition.switchCurveFor(this.animationSpeed),
           expectedFrameRateRange: Motion.highPriorityFrameRate()
         }, applyTab);
         return;
@@ -3042,8 +3043,8 @@ export struct PlayerPage {
         HeroTransition.beginNavTransition('push', done);
 
         const pushDurMs: number = HeroTransition.playerOpenDuration();
-        const pageRevealDurMs: number = Math.max(150, Math.round(pushDurMs * 0.78));
-        const pageRevealDelayMs: number = Math.max(20, Math.round(pushDurMs * 0.12));
+        const pageRevealDurMs: number = Math.max(85, Math.round(pushDurMs * 0.78));
+        const pageRevealDelayMs: number = Math.max(12, Math.round(pushDurMs * 0.12));
         this.sessionScope.schedulePage('hero.fallback', pushDurMs + 240, () => {
           done();
         });
@@ -3068,7 +3069,7 @@ export struct PlayerPage {
           this.getUIContext().animateTo({
             duration: pageRevealDurMs,
             delay: pageRevealDelayMs,
-            curve: Motion.smoothDecel,
+            curve: Motion.smoothDecelFor(),
             expectedFrameRateRange: Motion.highPriorityFrameRate()
           }, () => {
             this.heroPageOpacity = 1;
@@ -3183,14 +3184,14 @@ export struct PlayerPage {
         });
 
         const closeDurMs: number = HeroTransition.playerCloseDuration(toPip);
-        const pageExitDurMs: number = Math.max(90, Math.round(closeDurMs * 0.48));
-        const flyTailDurMs: number = Math.max(45, Math.round(closeDurMs * 0.20));
+        const pageExitDurMs: number = Math.max(60, Math.round(closeDurMs * 0.48));
+        const flyTailDurMs: number = Math.max(36, Math.round(closeDurMs * 0.20));
         this.sessionScope.schedulePage('hero.fallback', closeDurMs + 180, () => {
           done();
         });
 
         if (toPip) {
-          this.sessionScope.schedulePage('hero.pipReveal', Math.max(140, closeDurMs - 55), () => {
+          this.sessionScope.schedulePage('hero.pipReveal', Math.max(80, closeDurMs - 55), () => {
             InAppPipManager.revealFromHero();
           });
         }
@@ -3214,7 +3215,7 @@ export struct PlayerPage {
           });
           this.getUIContext().animateTo({
             duration: pageExitDurMs,
-            curve: Motion.smoothDecel,
+            curve: Motion.smoothDecelFor(),
             expectedFrameRateRange: Motion.highPriorityFrameRate()
           }, () => {
             this.heroPageOpacity = 0;
@@ -4413,8 +4414,8 @@ export struct PlayerPage {
     if (animate) {
       try {
         this.getUIContext().animateTo({
-          duration: Motion.scaleDuration(240, undefined, 150),
-          curve: HeroTransition.switchCurveFor(),
+          duration: Motion.scaleDuration(240, this.animationSpeed, 90),
+          curve: HeroTransition.switchCurveFor(this.animationSpeed),
           expectedFrameRateRange: Motion.highPriorityFrameRate()
         }, apply);
         return;
@@ -5679,6 +5680,8 @@ export struct PlayerPage {
     if (this.avCtrl !== null) {
       this.avCtrl.silenceAndPauseNow(false);
     }
+    HeroTransition.clearPendingPlayerSource();
+    HeroTransition.clearPendingStorySource();
     const sp: StoryRouteParam = { initialItems: [card], startIndex: 0 };
     pushFreshStoryRoute(this.stack, sp);
   }
@@ -11739,9 +11742,9 @@ export struct PlayerPage {
     // 旋转切出全屏时以 120Hz 非线性柔缓淡入下方信息区，并将次要网络/弹幕刷新错峰延后至旋转收束后，消除切出丢帧
     try {
       this.getUIContext().animateTo({
-        duration: Motion.scaleDuration(210, undefined, 130),
-        delay: deferControlsMs > 0 ? 45 : 0,
-        curve: HeroTransition.fullscreenCurveFor(),
+        duration: Motion.scaleDuration(210, this.animationSpeed, 80),
+        delay: deferControlsMs > 0 ? Motion.scaleDelay(45, this.animationSpeed) : 0,
+        curve: HeroTransition.fullscreenCurveFor(this.animationSpeed),
         expectedFrameRateRange: Motion.highPriorityFrameRate()
       }, () => {
         this.panelFsOpacity = 1;
@@ -17146,7 +17149,7 @@ export struct PlayerPage {
       centerY: '50%'
     })
     .animation({
-      duration: this.fabVisualVisible ? 180 : 140,
+      duration: Motion.scaleDuration(this.fabVisualVisible ? 180 : 140, this.animationSpeed, 55),
       curve: Motion.std
     })
     .hitTestBehavior(this.fabVisualVisible ? HitTestMode.Default : HitTestMode.None)
@@ -17691,8 +17694,8 @@ export struct PlayerPage {
           .indicator(false)
           .cachedCount(1)
           .effectMode(EdgeEffect.Spring)
-          .duration(260)
-          .curve(Curve.FastOutSlowIn)
+          .duration(Motion.swiperDuration(260, this.animationSpeed))
+          .curve(Motion.smoothDecelFor(this.animationSpeed))
           .disableSwipe(this.shouldDisablePanelSwipe())
           .onGestureRecognizerJudgeBegin((_event: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
             if (current.isBuiltIn() && current.getType() === GestureControl.GestureType.PAN_GESTURE &&
@@ -17773,8 +17776,8 @@ export struct PlayerPage {
     .indicator(false)
     .cachedCount(this.heroPanelPreloadReady ? 1 : 0)
     .effectMode(EdgeEffect.Spring)
-    .duration(260)
-    .curve(Curve.FastOutSlowIn)
+    .duration(Motion.swiperDuration(260, this.animationSpeed))
+    .curve(Motion.smoothDecelFor(this.animationSpeed))
     .disableSwipe(this.shouldDisablePanelSwipe())
     .onGestureRecognizerJudgeBegin((_event: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
       if (current.isBuiltIn() && current.getType() === GestureControl.GestureType.PAN_GESTURE &&
@@ -17881,7 +17884,7 @@ export struct PlayerPage {
               })
                 .scale({ x: this.videoMirrored ? -this.videoScale : this.videoScale, y: this.videoScale })
                 .translate({ x: this.videoPanX, y: this.videoPanY })
-                .animation((this.isZoomInteracting || this.isOrientationTransitioning || this.windowRotating) ? null : Motion.flagshipSpring())
+                .animation((this.isZoomInteracting || this.isOrientationTransitioning || this.windowRotating) ? null : Motion.flagshipSpring(0, this.animationSpeed))
                 .width(this.renderVideoBox().w).height(this.renderVideoBox().h)
             } else if (this.colorPlan.surfaceKind === 'gl') {
               ColorSurfaceView({
@@ -17893,7 +17896,7 @@ export struct PlayerPage {
               })
                 .scale({ x: this.videoMirrored ? -this.videoScale : this.videoScale, y: this.videoScale })
                 .translate({ x: this.videoPanX, y: this.videoPanY })
-                .animation((this.isZoomInteracting || this.isOrientationTransitioning || this.windowRotating) ? null : Motion.flagshipSpring())
+                .animation((this.isZoomInteracting || this.isOrientationTransitioning || this.windowRotating) ? null : Motion.flagshipSpring(0, this.animationSpeed))
                 .width(this.renderVideoBox().w).height(this.renderVideoBox().h)
             } else {
               XComponent({
@@ -17906,7 +17909,7 @@ export struct PlayerPage {
                   y: this.videoScale
                 })
                 .translate({ x: this.videoPanX, y: this.videoPanY })
-                .animation((this.isZoomInteracting || this.isOrientationTransitioning || this.windowRotating) ? null : Motion.flagshipSpring())
+                .animation((this.isZoomInteracting || this.isOrientationTransitioning || this.windowRotating) ? null : Motion.flagshipSpring(0, this.animationSpeed))
                 .width(this.renderVideoBox().w)
                 .height(this.renderVideoBox().h)
                 .hdrBrightness(this.colorPlan.hdrBrightness, this.colorPlan.hdrType)
@@ -18003,7 +18006,7 @@ export struct PlayerPage {
               .height('100%')
               .padding({ top: this.topOverlaySafePad() })
               .opacity(this.heroPopFrozen ? 0 : (this.controlsVisible ? 0.55 : 1.0) * this.heroOverlayOpacity)
-              .animation((this.heroActive || this.heroPopFrozen || this.isOrientationTransitioning || this.windowRotating) ? null : { duration: 160, curve: Curve.EaseOut })
+              .animation((this.heroActive || this.heroPopFrozen || this.isOrientationTransitioning || this.windowRotating) ? null : Motion.fadeOpts(160, this.animationSpeed))
               .hitTestBehavior(HitTestMode.None)
           }
 
@@ -18840,6 +18843,7 @@ export struct PlayerPage {
             immersiveActive: this.isPlayerControlsImmersiveActive(),
             themeDark: this.themeDark,
             materialQuality: this.materialQuality,
+            glassStrength: this.glassStrength,
             settingsRev: this.playbackRev,
             onRestoreLockedSpeed: () => {
               this.restoreLockedPlaybackSpeed();
@@ -19040,6 +19044,8 @@ export struct PlayerPage {
             immersiveActive: this.isPlayerControlsImmersiveActive(),
             themeDark: this.themeDark,
             materialQuality: this.materialQuality,
+            glassStrength: this.glassStrength,
+            isFullscreen: this.isFullscreen,
             videoShotCache: this.videoShotCache
           })
 
@@ -19157,7 +19163,7 @@ export struct PlayerPage {
                 : Math.max(44, Math.min(140, Math.round(this.stageH - 44)))
             })
             .hitTestBehavior(HitTestMode.Transparent)
-            .transition(Motion.pillFloatTransition())
+            .transition(Motion.pillFloatTransition(this.animationSpeed))
           }
 
           // 空降片段自主打点进行中悬浮胶囊（先标起点后继续观看，结束时点一下自动记录终点并打开提交页）
@@ -19209,7 +19215,7 @@ export struct PlayerPage {
                 : Math.max(44, Math.min(138, Math.round(this.stageH - 44)))
             })
             .hitTestBehavior(HitTestMode.Transparent)
-            .transition(Motion.pillFloatTransition())
+            .transition(Motion.pillFloatTransition(this.animationSpeed))
           }
 
           // 隐藏控条时的底部极细进度线 + 空降助手彩色片段标记（按屏幕底部圆角自动水平内缩避让，竖屏全屏支持切换贴底/避让底部安全区）
@@ -19896,7 +19902,7 @@ export struct PlayerPage {
             .alignItems(VerticalAlign.Center)
             .zIndex(50)
             .onClick(() => {})
-            .transition(TransitionEffect.OPACITY.animation({ duration: 160, curve: Curve.EaseOut }))
+            .transition(TransitionEffect.OPACITY.animation(Motion.fadeOpts(160, this.animationSpeed)))
           }
         }
         .width(this.isWideSplitLayout() ? this.splitStageWidth() : '100%')
@@ -19937,7 +19943,7 @@ export struct PlayerPage {
                     .zIndex(2)
                     .animation(null)
                     .opacity(this.isPlayerPanelHeaderHidden() ? 0 : 1)
-                    .animation({ duration: 180, curve: Motion.std })
+                    .animation(Motion.fadeOpts(180, this.animationSpeed))
                 }
 
                 // 信息区顶部悬浮沉浸光感栏：常驻横向 Tabs(BarPosition.End) 材质作用域并严格锚定于 y >= 0，

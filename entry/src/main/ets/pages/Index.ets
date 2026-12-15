@@ -32,7 +32,7 @@ import { KeyboardShortcuts } from '../common/KeyboardShortcuts';
 import { LegalDocKind } from '../common/LegalDocs';
 import { LegalSheet } from '../common/LegalSheet';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../common/Mat';
-import { Motion, MOTION_VIVID } from '../common/Motion';
+import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../common/Motion';
 import { pushFreshPlayerRoute } from '../common/NavRouteHelper';
 import { SafeArea } from '../common/SafeArea';
 import { SmartGrip } from '../common/SmartGrip';
@@ -138,6 +138,7 @@ struct Index {
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeRev') themeRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') @Watch('onBigImgViewportChange') winWidthVp: number = 390;
@@ -952,7 +953,7 @@ struct Index {
           ? HeroTransition.computeImageTargetRect(this.bigImgNatW, this.bigImgNatH, winW, winH)
           : initTarget;
         try {
-          Motion.beginTransitionPriority('big_img', Motion.scaleDuration(420, undefined, 260));
+          Motion.beginTransitionPriority('big_img', Motion.scaleDuration(420, undefined, 200));
           this.getUIContext().animateTo({
             curve: HeroTransition.imageOpenSpringFor(),
             expectedFrameRateRange: Motion.highPriorityFrameRate()
@@ -964,14 +965,14 @@ struct Index {
             this.bigImgBoxRadius = 0;
           });
           this.getUIContext().animateTo({
-            duration: Motion.scaleDuration(220, undefined, 140),
-            curve: Motion.smoothDecel,
+            duration: Motion.scaleDuration(220, undefined, 85),
+            curve: Motion.smoothDecelFor(),
             expectedFrameRateRange: Motion.highPriorityFrameRate()
           }, () => {
             this.bigImgBgOpacity = 1;
           });
           this.getUIContext().animateTo({
-            duration: Motion.scaleDuration(200, undefined, 120),
+            duration: Motion.scaleDuration(200, undefined, 75),
             delay: Motion.scaleDelay(85),
             curve: Motion.std
           }, () => {
@@ -987,7 +988,7 @@ struct Index {
           this.bigImgBgOpacity = 1;
           this.bigImgChromeOpacity = 1;
         }
-        this.scheduleHeroToContentHandoff(seq, Motion.scaleDuration(290, undefined, 195));
+        this.scheduleHeroToContentHandoff(seq, Motion.scaleDuration(290, undefined, 130));
       }, 16);
     } else {
       this.bigImgBoxX = 0;
@@ -1007,8 +1008,8 @@ struct Index {
         }
         try {
           this.getUIContext().animateTo({
-            duration: Motion.scaleDuration(210, undefined, 130),
-            curve: Motion.smoothDecel,
+            duration: Motion.scaleDuration(210, undefined, 80),
+            curve: Motion.smoothDecelFor(),
             expectedFrameRateRange: Motion.highPriorityFrameRate()
           }, () => {
             this.bigImgBgOpacity = 1;
@@ -1473,7 +1474,7 @@ struct Index {
       return;
     }
     this.bigImgContentVisible = false;
-    const closeDur: number = Motion.scaleDuration(250, undefined, 170);
+    const closeDur: number = Motion.scaleDuration(250, undefined, 95);
     Motion.beginTransitionPriority('big_img', closeDur + 120);
     try {
       this.getUIContext().animateTo({
@@ -1529,7 +1530,7 @@ struct Index {
     // 兜底定时器，确保即使切后台打断 animateTo 也能安全关闭模态层
     this.scheduleBigImgTimer(() => {
       this.finalizeBigImgClosed(seq);
-    }, Motion.scaleDuration(400, undefined, 280));
+    }, Motion.scaleDuration(400, undefined, 220));
 
     if (canHeroClose && retRect !== null && this.bigImgSource !== null) {
       const retRadius: number = this.bigImgSource.radiusVp;
@@ -1558,8 +1559,8 @@ struct Index {
     } else {
       try {
         this.getUIContext().animateTo({
-          duration: Motion.scaleDuration(185, undefined, 120),
-          curve: Motion.smoothDecel,
+          duration: Motion.scaleDuration(185, undefined, 75),
+          curve: Motion.smoothDecelFor(),
           expectedFrameRateRange: Motion.highPriorityFrameRate(),
           onFinish: () => {
             this.finalizeBigImgClosed(seq);
@@ -1888,7 +1889,7 @@ struct Index {
                 : (Mat.floatingUsesColorInvert(this.isBigImgGlassActive(), inScope, this.materialQuality, this.glassStrength)
                   ? '#8C95A6'
                   : '#66FFFFFF'))
-              .animation(Motion.flagshipSnappy())
+              .animation(Motion.flagshipSnappy(0, this.animationSpeed))
           }, (_imgUrl: string, dotIdx: number) => 'dot_' + this.bigImgSessionId + '_' + dotIdx)
         }
         .padding({ left: 10, right: 10, top: 5, bottom: 5 })
@@ -2061,7 +2062,7 @@ struct Index {
           this.materialQuality,
           this.glassStrength
         ))
-        .transition(Motion.pillFloatTransition())
+        .transition(Motion.pillFloatTransition(this.animationSpeed))
       }
 
       Row({ space: 10 }) {
@@ -2462,7 +2463,7 @@ struct Index {
       .width('100%')
       .position({ left: 0, right: 0, top: this.topInset })
       .opacity(this.effectiveBigImgChromeOpacity())
-      .animation({ duration: 160, curve: Motion.std })
+      .animation(Motion.fadeOpts(160, this.animationSpeed))
       .hitTestBehavior(this.bigImgChromeHidden ? HitTestMode.None : HitTestMode.Transparent)
 
       // 底部悬浮操作栏（指示点 / 加载提示 / 清晰度切换 / 保存图片，沉浸光感皮肤接入原生 Mat.videoCtrl）
@@ -2501,7 +2502,7 @@ struct Index {
       .alignItems(HorizontalAlign.Center)
       .position({ left: 0, right: 0, bottom: Math.max(12, this.bottomInset + 6) })
       .opacity(this.effectiveBigImgChromeOpacity())
-      .animation({ duration: 160, curve: Motion.std })
+      .animation(Motion.fadeOpts(160, this.animationSpeed))
       .hitTestBehavior(this.bigImgChromeHidden ? HitTestMode.None : HitTestMode.Transparent)
     }
     .width('100%')
@@ -2866,7 +2867,7 @@ struct Index {
           const handler: HeroPlayerHandler | undefined = HeroTransition.getPlayerHandler(to.navDestinationId, true);
           if (handler !== undefined && handler.canPush()) {
             const anim: NavigationAnimatedTransition = {
-              timeout: 950,
+              timeout: Motion.navTransitionTimeoutMs(),
               transition: (proxy: NavigationTransitionProxy) => {
                 handler.runPush(proxy);
               },
@@ -2882,7 +2883,7 @@ struct Index {
           const handler: HeroPlayerHandler | undefined = HeroTransition.getPlayerHandler(from.navDestinationId, false);
           if (handler !== undefined && handler.canPop()) {
             const anim: NavigationAnimatedTransition = {
-              timeout: 950,
+              timeout: Motion.navTransitionTimeoutMs(),
               transition: (proxy: NavigationTransitionProxy) => {
                 handler.runPop(proxy);
               },
@@ -2898,7 +2899,7 @@ struct Index {
           const handler: HeroPlayerHandler | undefined = HeroTransition.getSearchHandler(to.navDestinationId, true);
           if (handler !== undefined && handler.canPush()) {
             const anim: NavigationAnimatedTransition = {
-              timeout: 950,
+              timeout: Motion.navTransitionTimeoutMs(),
               transition: (proxy: NavigationTransitionProxy) => {
                 handler.runPush(proxy);
               },
@@ -2914,7 +2915,7 @@ struct Index {
           const handler: HeroPlayerHandler | undefined = HeroTransition.getSearchHandler(from.navDestinationId, false);
           if (handler !== undefined && handler.canPop()) {
             const anim: NavigationAnimatedTransition = {
-              timeout: 950,
+              timeout: Motion.navTransitionTimeoutMs(),
               transition: (proxy: NavigationTransitionProxy) => {
                 handler.runPop(proxy);
               },
@@ -2930,7 +2931,7 @@ struct Index {
           const handler: HeroPlayerHandler | undefined = HeroTransition.getStoryHandler(to.navDestinationId, true);
           if (handler !== undefined && handler.canPush()) {
             const anim: NavigationAnimatedTransition = {
-              timeout: 950,
+              timeout: Motion.navTransitionTimeoutMs(),
               transition: (proxy: NavigationTransitionProxy) => {
                 handler.runPush(proxy);
               },
@@ -2946,12 +2947,12 @@ struct Index {
           const handler: HeroPlayerHandler | undefined = HeroTransition.getStoryHandler(from.navDestinationId, false);
           if (handler !== undefined && handler.canPop()) {
             const anim: NavigationAnimatedTransition = {
-              timeout: 950,
+              timeout: Motion.navTransitionTimeoutMs(),
               transition: (proxy: NavigationTransitionProxy) => {
                 handler.runPop(proxy);
               },
-              onTransitionEnd: (_ok: boolean) => {
-                handler.onPopEnded();
+              onTransitionEnd: (ok: boolean) => {
+                handler.onPopEnded(ok);
               }
             };
             return anim;

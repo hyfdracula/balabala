@@ -109,7 +109,6 @@ export function pushFreshPlayerRoute(stack: NavPathStack, param: PlayerRoutePara
     HeroTransition.flushActiveNavTransition();
   }
   if (shouldRedirectPlayerParamToStory(param)) {
-    HeroTransition.clearPendingPlayerSource();
     HeroTransition.clearPendingStorySource();
     const sp: StoryRouteParam = {
       initialItems: [buildStoryCardFromPlayerParam(param)],
@@ -143,6 +142,8 @@ export function pushFreshStoryRoute(stack: NavPathStack, param: StoryRouteParam,
 
 /** 强制以 LaunchMode.NEW_INSTANCE 替换栈顶为 Story 竖屏连刷页 */
 export function replaceFreshStoryRoute(stack: NavPathStack, param: StoryRouteParam, animated: boolean = true): void {
+  HeroTransition.clearPendingPlayerSource();
+  HeroTransition.clearPendingStorySource();
   param.routeToken = allocateRouteToken();
   const info: NavPathInfo = new NavPathInfo('story', param);
   const opts: NavigationOptions = {

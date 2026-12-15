@@ -20,7 +20,7 @@ import { Haptics } from '../../common/Haptics';
 import { LegalDocKind } from '../../common/LegalDocs';
 import { LegalSheet } from '../../common/LegalSheet';
 import { Mat } from '../../common/Mat';
-import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
+import { ANIM_SPEED_BALANCED, BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { BiliAuthApi } from '../../core/api/BiliAuthApi';
@@ -99,6 +99,7 @@ export struct SettingsPage {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('simpleSettingsMode') simpleSettingsMode: boolean = false;
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
 
@@ -186,7 +187,7 @@ export struct SettingsPage {
   }
 
   private toggleSearchBar(): void {
-    this.getUIContext().animateTo(Motion.flagshipSnappy(), () => {
+    this.getUIContext().animateTo(Motion.flagshipSnappy(0, this.animationSpeed), () => {
       this.searchOpen = !this.searchOpen;
       if (!this.searchOpen) {
         this.searchQuery = '';
@@ -273,7 +274,7 @@ export struct SettingsPage {
     this.cacheSheetOpen = false;
     this.aboutSheetOpen = false;
     this.linkGuideSheetOpen = false;
-    this.getUIContext().animateTo(Motion.readingOpts(), () => {
+    this.getUIContext().animateTo(Motion.readingOpts(this.animationSpeed), () => {
       this.simpleSettingsMode = v;
     });
     this.save((c: AppSettings) => {

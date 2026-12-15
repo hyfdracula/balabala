@@ -1,6 +1,6 @@
 import { CommonModifier } from '@kit.ArkUI';
 import { GLASS_STRENGTH_DEFAULT, Mat } from './Mat';
-import { Motion, MOTION_VIVID } from './Motion';
+import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from './Motion';
 import { Tokens } from './Tokens';
 
 /**
@@ -20,6 +20,7 @@ export struct GlassToastHost {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
 
   @State private shown: boolean = false;
   @State private iconTick: number = 0;
@@ -145,12 +146,12 @@ export struct GlassToastHost {
         .margin({ bottom: this.bottomInset + 96 })
         .transition(
           TransitionEffect.asymmetric(
-            TransitionEffect.OPACITY.animation({ duration: 160, curve: Motion.std })
-              .combine(TransitionEffect.scale({ x: 0.86, y: 0.86 }).animation(Motion.flagshipSnappy()))
-              .combine(TransitionEffect.translate({ y: 20 }).animation(Motion.flagshipSnappy())),
-            TransitionEffect.OPACITY.animation({ duration: 150, curve: Motion.std })
-              .combine(TransitionEffect.scale({ x: 0.92, y: 0.92 }).animation({ duration: 150, curve: Motion.std }))
-              .combine(TransitionEffect.translate({ y: 12 }).animation({ duration: 150, curve: Motion.std }))
+            TransitionEffect.OPACITY.animation(Motion.fadeOpts(160, this.animationSpeed))
+              .combine(TransitionEffect.scale({ x: 0.86, y: 0.86 }).animation(Motion.flagshipSnappy(0, this.animationSpeed)))
+              .combine(TransitionEffect.translate({ y: 20 }).animation(Motion.flagshipSnappy(0, this.animationSpeed))),
+            TransitionEffect.OPACITY.animation(Motion.fadeOpts(150, this.animationSpeed))
+              .combine(TransitionEffect.scale({ x: 0.92, y: 0.92 }).animation(Motion.fadeOpts(150, this.animationSpeed)))
+              .combine(TransitionEffect.translate({ y: 12 }).animation(Motion.fadeOpts(150, this.animationSpeed)))
           )
         )
       }

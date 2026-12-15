@@ -10,7 +10,7 @@ import {
 } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
-import { Motion, MOTION_VIVID } from '../../common/Motion';
+import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
@@ -59,6 +59,7 @@ export struct HistoryPage {
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('audioActive') audioActive: boolean = false;
   @StorageLink('audioPlayerSheetOpen') audioPlayerSheetOpen: boolean = false;
   @StorageLink('audioMiniRightMode') audioMiniRightMode: boolean = false;
@@ -1236,7 +1237,7 @@ export struct HistoryPage {
           .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
           .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
           .alignItems(VerticalAlign.Center)
-          .transition(TransitionEffect.OPACITY.animation({ duration: 160, curve: Motion.std }))
+          .transition(TransitionEffect.OPACITY.animation(Motion.fadeOpts(160, this.animationSpeed)))
         }
       }
       .width('100%')
@@ -1270,8 +1271,8 @@ export struct HistoryPage {
       .indicator(false)
       .cachedCount(2)
       .effectMode(EdgeEffect.Spring)
-      .duration(260)
-      .curve(Curve.FastOutSlowIn)
+      .duration(Motion.swiperDuration(260, this.animationSpeed))
+      .curve(Motion.smoothDecelFor(this.animationSpeed))
       .onGestureRecognizerJudgeBegin((event: BaseGestureEvent, current: GestureRecognizer) => {
         if (current.isBuiltIn() && current.getType() === GestureControl.GestureType.PAN_GESTURE) {
           if (event.fingerList !== undefined && event.fingerList.length > 0 && event.fingerList[0] !== undefined) {

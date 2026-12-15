@@ -2,7 +2,7 @@ import { CommonModifier } from '@kit.ArkUI';
 import { isCompactWidth, resolvePagePad } from '../../common/Adaptive';
 import { Haptics } from '../../common/Haptics';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
-import { Motion, MOTION_VIVID } from '../../common/Motion';
+import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
 import { AudioPlayerManager } from '../../core/player/AudioPlayerManager';
@@ -56,6 +56,7 @@ export struct AudioMiniBar {
   @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
 
   @State private miniExpanded: boolean = false;
   @State private draggingMini: boolean = false;
@@ -243,15 +244,16 @@ export struct AudioMiniBar {
   }
 
   private rightExpandTransition(): TransitionEffect {
-    const enterAnim: AnimateParam = Motion.flagshipSnappy();
+    const enterAnim: AnimateParam = Motion.flagshipSnappy(0, this.animationSpeed);
     const startScaleX: number = Motion.isFlagship(this.motionMode) ? 0.72 : 0.88;
+    const exitFade: AnimateParam = Motion.fadeOpts(110, this.animationSpeed);
     return TransitionEffect.asymmetric(
-      TransitionEffect.OPACITY.animation({ duration: 140, curve: Motion.std })
+      TransitionEffect.OPACITY.animation(Motion.fadeOpts(140, this.animationSpeed))
         .combine(TransitionEffect.scale({ x: startScaleX, y: 0.92, centerX: '100%', centerY: '50%' }).animation(enterAnim))
         .combine(TransitionEffect.translate({ x: Motion.isFlagship(this.motionMode) ? 10 : 4 }).animation(enterAnim)),
-      TransitionEffect.OPACITY.animation({ duration: 110, curve: Motion.std })
+      TransitionEffect.OPACITY.animation(exitFade)
         .combine(TransitionEffect.scale({ x: 0.84, y: 0.94, centerX: '100%', centerY: '50%' })
-          .animation({ duration: 110, curve: Motion.std }))
+          .animation(exitFade))
     );
   }
 
@@ -808,7 +810,7 @@ export struct AudioMiniBar {
             .backgroundColor(Color.Transparent)
             .hitTestBehavior(HitTestMode.BLOCK_HIERARCHY)
             .margin({ right: this.miniRightMargin(), bottom: this.miniResolvedBottom() })
-            .animation(Motion.isFlagship(this.motionMode) ? Motion.baseElastic() : Motion.readingOpts())
+            .animation(Motion.isFlagship(this.motionMode) ? Motion.baseElastic(0, this.animationSpeed) : Motion.readingOpts(this.animationSpeed))
             .transition(this.rightExpandTransition())
           } else {
             Stack() {
@@ -851,8 +853,8 @@ export struct AudioMiniBar {
             .margin({ right: this.miniRightMargin(), bottom: this.miniResolvedBottom() })
             .animation(this.draggingMini
               ? undefined
-              : (Motion.isFlagship(this.motionMode) ? Motion.baseElastic() : Motion.readingOpts()))
-            .transition(Motion.fabTransition(this.motionMode))
+              : (Motion.isFlagship(this.motionMode) ? Motion.baseElastic(0, this.animationSpeed) : Motion.readingOpts(this.animationSpeed)))
+            .transition(Motion.fabTransition(this.motionMode, this.animationSpeed))
             .gesture(
               GestureGroup(
                 GestureMode.Exclusive,
@@ -925,8 +927,8 @@ export struct AudioMiniBar {
           .clip(false)
           .backgroundColor(Color.Transparent)
           .margin({ bottom: this.resolvedBottomOffset() })
-          .animation(Motion.isFlagship(this.motionMode) ? Motion.baseElastic() : Motion.readingOpts())
-          .transition(Motion.pillFloatTransition())
+          .animation(Motion.isFlagship(this.motionMode) ? Motion.baseElastic(0, this.animationSpeed) : Motion.readingOpts(this.animationSpeed))
+          .transition(Motion.pillFloatTransition(this.animationSpeed))
         }
         .width('100%')
         .height('100%')

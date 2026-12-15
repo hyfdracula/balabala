@@ -14,7 +14,7 @@ import { Haptics } from '../../common/Haptics';
 import { HeroPlayerHandler, HeroRectVp, HeroSearchSnapshot, HeroTransition } from '../../common/HeroTransition';
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
-import { Motion, MOTION_VIVID } from '../../common/Motion';
+import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Toast } from '../../common/Toast';
@@ -96,6 +96,7 @@ export struct SearchPage {
   @StorageLink('searchResultImmersive') searchResultImmersive: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('winHeightVp') winHeightVp: number = 844;
   @StorageLink('audioActive') audioActive: boolean = false;
@@ -442,7 +443,7 @@ export struct SearchPage {
         this.heroFallbackTimer = setTimeout(() => {
           this.heroFallbackTimer = -1;
           done();
-        }, Motion.scaleDuration(740, undefined, 480));
+        }, Motion.scaleDuration(740, undefined, 360));
 
         try {
           // 合并同相动画闭包并申请 120Hz 高优先级帧率，显著降低转场丢帧率
@@ -460,8 +461,8 @@ export struct SearchPage {
             this.heroRadius = 0;
           });
           this.getUIContext().animateTo({
-            duration: Motion.scaleDuration(175, undefined, 110),
-            curve: Motion.smoothDecel,
+            duration: Motion.scaleDuration(175, undefined, 70),
+            curve: Motion.smoothDecelFor(),
             expectedFrameRateRange: Motion.highPriorityFrameRate()
           }, () => {
             this.heroScrimAlpha = this.themeDark ? 0.42 : 0.22;
@@ -469,9 +470,9 @@ export struct SearchPage {
             this.heroRimOpacity = 0;
           });
           this.getUIContext().animateTo({
-            duration: Motion.scaleDuration(210, undefined, 130),
+            duration: Motion.scaleDuration(210, undefined, 80),
             delay: Motion.scaleDelay(70),
-            curve: Motion.smoothDecel,
+            curve: Motion.smoothDecelFor(),
             expectedFrameRateRange: Motion.highPriorityFrameRate()
           }, () => {
             this.heroContentOpacity = 1;
@@ -581,8 +582,8 @@ export struct SearchPage {
             this.heroScrimAlpha = 0;
           });
           this.getUIContext().animateTo({
-            duration: Math.max(70, Math.round(closeDurMs * 0.36)),
-            curve: Motion.smoothDecel,
+            duration: Math.max(50, Math.round(closeDurMs * 0.36)),
+            curve: Motion.smoothDecelFor(),
             expectedFrameRateRange: Motion.highPriorityFrameRate()
           }, () => {
             this.heroContentOpacity = 0;
@@ -1899,7 +1900,7 @@ export struct SearchPage {
                 .fontSize(10)
                 .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
                 .rotate({ angle: this.tabPopupOpen ? 180 : 0 })
-                .animation({ duration: 180, curve: Motion.std })
+                .animation(Motion.fadeOpts(180, this.animationSpeed))
             }
             .height(28)
             .padding({ left: 2, right: 4 })
@@ -1920,7 +1921,7 @@ export struct SearchPage {
                 { x: -10, y: 10 },
                 (visible: boolean) => { this.tabPopupOpen = visible; },
                 18,
-                Motion.popupMenuTransition(this.motionMode, false)
+                Motion.popupMenuTransition(this.motionMode, false, this.animationSpeed)
               )
             )
 
@@ -2124,7 +2125,7 @@ export struct SearchPage {
         }
         .width('100%')
         .hitTestBehavior(HitTestMode.Transparent)
-        .transition(TransitionEffect.OPACITY.animation({ duration: 160, curve: Motion.std }))
+        .transition(TransitionEffect.OPACITY.animation(Motion.fadeOpts(160, this.animationSpeed)))
       }
 
       // 词过滤展开态悬浮液态玻璃输入胶囊
@@ -2207,7 +2208,7 @@ export struct SearchPage {
         .width('100%')
         .hitTestBehavior(HitTestMode.Transparent)
         .alignItems(VerticalAlign.Center)
-        .transition(TransitionEffect.OPACITY.animation({ duration: 160, curve: Motion.std }))
+        .transition(TransitionEffect.OPACITY.animation(Motion.fadeOpts(160, this.animationSpeed)))
       }
       }
       .width('100%')
@@ -2477,7 +2478,7 @@ export struct SearchPage {
                               ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
                               : (this.themeDark ? Tokens.dim : Tokens.dim)])
                             .rotate({ angle: this.discoverSpinAngle })
-                            .animation({ duration: 420, curve: Curve.EaseOut })
+                            .animation({ duration: Motion.scaleDuration(420, this.animationSpeed, 160), curve: Curve.EaseOut })
                           Text(this.discoverRefreshing ? '刷新中' : '换一换')
                             .fontSize(Tokens.fsCaption)
                             .fontColor(this.discoverRefreshing

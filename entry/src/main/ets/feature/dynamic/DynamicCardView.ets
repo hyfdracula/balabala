@@ -7,8 +7,9 @@ import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { RichEmoteText } from '../../common/RichEmoteText';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
-import { CommentJumpLink, DynamicFeedItem, DynamicQaJumpInfo, VideoCardItem } from '../../common/Types';
+import { CommentJumpLink, DynamicFeedItem, DynamicQaJumpInfo, DynamicReserveInfo, VideoCardItem } from '../../common/Types';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
@@ -16,6 +17,7 @@ import { VideoCoverMoreButton } from '../home/VideoCardView';
 import { VideoDetailPreview } from '../home/VideoDetailPreviewHost';
 import { DynamicUpowerQaCard } from './DynamicQaCard';
 import { DynamicReserveCard } from './DynamicReserveCard';
+import { DynamicStatStore } from './DynamicStatStore';
 
 export interface DynBucketEntry {
   item: DynamicFeedItem;
@@ -347,6 +349,7 @@ export struct DynamicFeedCard {
   @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
   @StorageLink('aiNoticeRev') aiNoticeRev: number = 0;
   @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
+  @StorageLink(StorageKeys.DYN_STAT_REV) dynStatRev: number = 0;
 
   private readonly heroPrefix: string = HeroTransition.allocId('dyn');
   private lastVideoLongPressAt: number = 0;
@@ -466,13 +469,19 @@ export struct DynamicFeedCard {
 
   private curItem(): DynamicFeedItem {
     const _rev: number = this.dynItemRev;
+    const _statRev: number = this.dynStatRev;
+    const seed: DynamicFeedItem = this.seedItem;
+    let base: DynamicFeedItem = seed;
     if (_rev >= 0 && this.itemId !== '') {
       const latest: DynamicFeedItem | null = this.lookupItem(this.itemId);
       if (latest !== null) {
-        return latest;
+        base = latest;
       }
     }
-    return this.seedItem;
+    if (_statRev >= 0) {
+      return DynamicStatStore.applyToItem(base);
+    }
+    return base;
   }
 
   private curIndex(): number {
@@ -481,6 +490,46 @@ export struct DynamicFeedCard {
       return this.lookupIndex(this.itemId);
     }
     return 0;
+  }
+
+  private curListPubTime(): string {
+    const pt: string = this.curItem().pubTime;
+    return pt !== '' ? ('· ' + pt) : '';
+  }
+
+  private curVerticalPubTime(compact: boolean): string {
+    const cur: DynamicFeedItem = this.curItem();
+    if (!compact && cur.pubTime !== '' && cur.pubAction !== '') {
+      return cur.pubTime + ' · ' + cur.pubAction;
+    }
+    return cur.pubTime !== '' ? cur.pubTime : cur.pubAction;
+  }
+
+  private curLiveOnline(): boolean {
+    return (this.curItem().liveStatus ?? 1) === 1;
+  }
+
+  private curOrigLiveOnline(): boolean {
+    const orig: DynamicFeedItem | undefined = this.curItem().origItem;
+    return ((orig !== undefined ? orig.liveStatus : undefined) ?? 1) === 1;
+  }
+
+  private curReserveInfo(fallback: DynamicReserveInfo): DynamicReserveInfo {
+    const cur: DynamicReserveInfo | undefined = this.curItem().reserve;
+    return cur !== undefined ? cur : fallback;
+  }
+
+  private curOrigReserveInfo(fallback: DynamicReserveInfo): DynamicReserveInfo {
+    const cur: DynamicReserveInfo | undefined = this.curItem().origReserve;
+    return cur !== undefined ? cur : fallback;
+  }
+
+  private actionDense(listCompact: boolean): boolean {
+    return listCompact ? false : this.isDenseCard();
+  }
+
+  private actionCompact(listCompact: boolean): boolean {
+    return listCompact ? true : this.isCompactCard();
   }
 
   private authorDisplayName(item: DynamicFeedItem): string {
@@ -838,59 +887,69 @@ export struct DynamicFeedCard {
   }
 
   @Builder
-  actionBar(item: DynamicFeedItem, idx: number, dense: boolean, compact: boolean) {
+  actionBar(listCompact: boolean) {
     Row() {
-      Row({ space: dense ? 3 : 5 }) {
-        SymbolGlyph(item.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
-          .fontSize(dense ? 13 : (compact ? 14 : 16))
-          .fontColor([item.isLiked ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent) : Tokens.dim2])
-          .symbolEffect(Motion.replaceEffect(), item.isLiked ? 1 : 0)
-        Text(Format.count(item.likeCount))
-          .fontSize(dense ? 10 : (compact ? 11 : Tokens.fsCaption))
-          .fontColor(item.isLiked ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent) : Tokens.dim2)
-          .contentTransition(Motion.numTransitionIfPos(item.likeCount))
+      Row({ space: this.actionDense(listCompact) ? 3 : 5 }) {
+        SymbolGlyph(this.curItem().isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
+          .fontSize(this.actionDense(listCompact) ? 13 : (this.actionCompact(listCompact) ? 14 : 16))
+          .fontColor([this.curItem().isLiked ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent) : Tokens.dim2])
+          .symbolEffect(Motion.replaceEffect(), this.curItem().isLiked ? 1 : 0)
+        Text(Format.count(this.curItem().likeCount))
+          .fontSize(this.actionDense(listCompact) ? 10 : (this.actionCompact(listCompact) ? 11 : Tokens.fsCaption))
+          .fontColor(this.curItem().isLiked ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent) : Tokens.dim2)
+          .contentTransition(Motion.numTransitionIfPos(this.curItem().likeCount))
       }
-      .padding({ right: dense ? 10 : (compact ? 12 : 20), top: dense ? 2 : 4, bottom: dense ? 2 : 4 })
+      .padding({
+        right: this.actionDense(listCompact) ? 10 : (this.actionCompact(listCompact) ? 12 : 20),
+        top: this.actionDense(listCompact) ? 2 : 4,
+        bottom: this.actionDense(listCompact) ? 2 : 4
+      })
       .onClick(() => {
-        this.onToggleLike(item, idx);
+        this.onToggleLike(this.curItem(), this.curIndex());
       })
 
-      Row({ space: dense ? 3 : 5 }) {
+      Row({ space: this.actionDense(listCompact) ? 3 : 5 }) {
         SymbolGlyph($r('sys.symbol.message'))
-          .fontSize(dense ? 13 : (compact ? 14 : 16))
+          .fontSize(this.actionDense(listCompact) ? 13 : (this.actionCompact(listCompact) ? 14 : 16))
           .fontColor([Tokens.dim2])
-        Text(Format.count(item.commentCount))
-          .fontSize(dense ? 10 : (compact ? 11 : Tokens.fsCaption))
+        Text(Format.count(this.curItem().commentCount))
+          .fontSize(this.actionDense(listCompact) ? 10 : (this.actionCompact(listCompact) ? 11 : Tokens.fsCaption))
           .fontColor(Tokens.dim2)
+          .contentTransition(Motion.numTransitionIfPos(this.curItem().commentCount))
       }
-      .padding({ right: dense ? 6 : (compact ? 12 : 20), top: dense ? 2 : 4, bottom: dense ? 2 : 4 })
+      .padding({
+        right: this.actionDense(listCompact) ? 6 : (this.actionCompact(listCompact) ? 12 : 20),
+        top: this.actionDense(listCompact) ? 2 : 4,
+        bottom: this.actionDense(listCompact) ? 2 : 4
+      })
       .onClick(() => {
-        this.onOpenDetail(item, true);
+        this.onOpenDetail(this.curItem(), true);
       })
 
-      if (!dense) {
-        Row({ space: compact ? 3 : 5 }) {
+      if (!this.actionDense(listCompact)) {
+        Row({ space: this.actionCompact(listCompact) ? 3 : 5 }) {
           SymbolGlyph($r('sys.symbol.arrowshape_turn_up_right'))
-            .fontSize(compact ? 13.5 : 15)
+            .fontSize(this.actionCompact(listCompact) ? 13.5 : 15)
             .fontColor([Tokens.dim2])
-          Text(Format.count(item.forwardCount))
-            .fontSize(compact ? 11 : Tokens.fsCaption)
+          Text(Format.count(this.curItem().forwardCount))
+            .fontSize(this.actionCompact(listCompact) ? 11 : Tokens.fsCaption)
             .fontColor(Tokens.dim2)
+            .contentTransition(Motion.numTransitionIfPos(this.curItem().forwardCount))
         }
-        .padding({ right: compact ? 8 : 16, top: 4, bottom: 4 })
+        .padding({ right: this.actionCompact(listCompact) ? 8 : 16, top: 4, bottom: 4 })
         .onClick(() => {
-          this.onOpenRepost(item);
+          this.onOpenRepost(this.curItem());
         })
       }
 
       Blank()
 
-      if (!dense && item.authorMid > 0 && item.authorMid === BiliHttp.cookieMid()) {
+      if (!this.actionDense(listCompact) && this.curItem().authorMid > 0 && this.curItem().authorMid === BiliHttp.cookieMid()) {
         Row({ space: 4 }) {
           SymbolGlyph($r('sys.symbol.trash'))
-            .fontSize(compact ? 13 : 14)
+            .fontSize(this.actionCompact(listCompact) ? 13 : 14)
             .fontColor([Tokens.dim2])
-          if (!compact) {
+          if (!this.actionCompact(listCompact)) {
             Text('删除')
               .fontSize(Tokens.fsCaption)
               .fontColor(Tokens.dim2)
@@ -898,7 +957,7 @@ export struct DynamicFeedCard {
         }
         .padding({ left: 6, top: 4, bottom: 4 })
         .onClick(() => {
-          this.onDelete(item);
+          this.onDelete(this.curItem());
         })
       }
     }
@@ -908,7 +967,7 @@ export struct DynamicFeedCard {
 
   /** 紧凑长条布局（list）：横向缩略图 + 右侧标题摘要 + 精简互动栏，单列/平板多列高效率扫读 */
   @Builder
-  listCardContent(item: DynamicFeedItem, idx: number) {
+  listCardContent(item: DynamicFeedItem) {
     Column({ space: 8 }) {
       // 紧凑作者头
       Row({ space: 7 }) {
@@ -925,8 +984,8 @@ export struct DynamicFeedCard {
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .constraintSize({ maxWidth: '52%' })
-        if (item.pubTime !== '') {
-          Text('· ' + item.pubTime)
+        if (this.curListPubTime() !== '') {
+          Text(this.curListPubTime())
             .fontSize(11)
             .fontColor(Tokens.dim2)
             .maxLines(1)
@@ -990,21 +1049,21 @@ export struct DynamicFeedCard {
             Column() {
               Row() {
                 if (this.listMediaKind(item) === 'live') {
-                  Text((item.liveStatus ?? 1) === 1 ? '直播中' : '未开播')
+                  Text(this.curLiveOnline() ? '直播中' : '未开播')
                     .fontSize(9)
                     .fontWeight(FontWeight.Bold)
                     .fontColor('#FFFFFF')
                     .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
                     .borderRadius(Tokens.rPill)
-                    .backgroundColor((item.liveStatus ?? 1) === 1 ? Tokens.accent : '#99000000')
+                    .backgroundColor(this.curLiveOnline() ? Tokens.accent : '#99000000')
                 } else if (this.listMediaKind(item) === 'orig_live' && item.origItem !== undefined) {
-                  Text((item.origItem.liveStatus ?? 1) === 1 ? '直播中' : '未开播')
+                  Text(this.curOrigLiveOnline() ? '直播中' : '未开播')
                     .fontSize(9)
                     .fontWeight(FontWeight.Bold)
                     .fontColor('#FFFFFF')
                     .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
                     .borderRadius(Tokens.rPill)
-                    .backgroundColor((item.origItem.liveStatus ?? 1) === 1 ? Tokens.accent : '#99000000')
+                    .backgroundColor(this.curOrigLiveOnline() ? Tokens.accent : '#99000000')
                 } else if (this.listMediaKind(item) === 'pgc') {
                   Text(this.pgcBadgeLabel(item))
                     .fontSize(9)
@@ -1229,10 +1288,10 @@ export struct DynamicFeedCard {
                 .width('100%')
             }
 
-            if (this.listSecondaryLine(item, this.listMediaKind(item)) !== '' || this.listMediaKind(item) === 'video') {
+            if (this.listSecondaryLine(this.curItem(), this.listMediaKind(item)) !== '' || this.listMediaKind(item) === 'video') {
               Row({ space: 4 }) {
-                if (this.listSecondaryLine(item, this.listMediaKind(item)) !== '') {
-                  Text(this.listSecondaryLine(item, this.listMediaKind(item)))
+                if (this.listSecondaryLine(this.curItem(), this.listMediaKind(item)) !== '') {
+                  Text(this.listSecondaryLine(this.curItem(), this.listMediaKind(item)))
                     .fontSize(11.5)
                     .fontColor(Tokens.dim)
                     .maxLines(1)
@@ -1264,7 +1323,7 @@ export struct DynamicFeedCard {
               if ((Date.now() - this.lastInlineLinkTapAt) < 280) {
                 return;
               }
-              this.onOpenDetail(item, false);
+              this.onOpenDetail(this.curItem(), false);
             }
           })
         }
@@ -1327,7 +1386,7 @@ export struct DynamicFeedCard {
             }
             if (item.origReserve !== undefined) {
               DynamicReserveCard({
-                reserve: item.origReserve,
+                reserve: this.curOrigReserveInfo(item.origReserve),
                 compact: true,
                 stacked: this.cardWidthVp < 255,
                 inRepost: true,
@@ -1366,7 +1425,7 @@ export struct DynamicFeedCard {
 
       if (item.reserve !== undefined) {
         DynamicReserveCard({
-          reserve: item.reserve,
+          reserve: this.curReserveInfo(item.reserve),
           compact: true,
           stacked: this.cardWidthVp < 240,
           authorName: item.authorName,
@@ -1377,7 +1436,7 @@ export struct DynamicFeedCard {
         })
       } else if (item.origReserve !== undefined && this.listMediaKind(item) !== 'none') {
         DynamicReserveCard({
-          reserve: item.origReserve,
+          reserve: this.curOrigReserveInfo(item.origReserve),
           compact: true,
           stacked: this.cardWidthVp < 240,
           authorName: item.origAuthorName !== '' ? item.origAuthorName : item.authorName,
@@ -1399,7 +1458,7 @@ export struct DynamicFeedCard {
         })
       }
 
-      this.actionBar(item, idx, false, true)
+      this.actionBar(true)
     }
     .width('100%')
     .padding(11)
@@ -1407,7 +1466,7 @@ export struct DynamicFeedCard {
 
   /** 完整卡片 / 瀑布流多列卡片（large / grid2 / grid3 统一宽度自适应渲染） */
   @Builder
-  verticalCardContent(item: DynamicFeedItem, idx: number, dense: boolean, compact: boolean, isLarge: boolean) {
+  verticalCardContent(item: DynamicFeedItem, dense: boolean, compact: boolean, isLarge: boolean) {
     Column({ space: dense ? 6 : (compact ? 8 : 10) }) {
       // 作者行
       Row({ space: dense ? 6 : (compact ? 8 : 10) }) {
@@ -1425,9 +1484,7 @@ export struct DynamicFeedCard {
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
           if (!dense) {
-            Text((!compact && item.pubTime !== '' && item.pubAction !== '')
-              ? (item.pubTime + ' · ' + item.pubAction)
-              : (item.pubTime !== '' ? item.pubTime : item.pubAction))
+            Text(this.curVerticalPubTime(compact))
               .fontSize(compact ? 10.5 : 11.5)
               .fontColor(Tokens.dim2)
               .maxLines(1)
@@ -1504,7 +1561,7 @@ export struct DynamicFeedCard {
                 .hitTestBehavior(HitTestMode.None)
             }
 
-            if (!dense && (this.hasVideoStat(item.videoPlayText) || this.hasVideoStat(item.videoDanmakuText))) {
+            if (!dense && (this.hasVideoStat(this.curItem().videoPlayText) || this.hasVideoStat(this.curItem().videoDanmakuText))) {
               Row()
                 .width('100%')
                 .height(34)
@@ -1530,16 +1587,16 @@ export struct DynamicFeedCard {
               Blank()
 
               if (item.videoDurationText !== '' ||
-                (!dense && (this.hasVideoStat(item.videoPlayText) || this.hasVideoStat(item.videoDanmakuText)))) {
+                (!dense && (this.hasVideoStat(this.curItem().videoPlayText) || this.hasVideoStat(this.curItem().videoDanmakuText)))) {
                 Row() {
                   Row({ space: isLarge ? 10 : 7 }) {
-                    if (!dense && this.hasVideoStat(item.videoPlayText)) {
+                    if (!dense && this.hasVideoStat(this.curItem().videoPlayText)) {
                       Row({ space: 2.5 }) {
                         SymbolGlyph($r('sys.symbol.play_circle'))
                           .fontSize(compact ? 10 : 11)
                           .maxFontScale(1.15)
                           .fontColor(['#F2FFFFFF'])
-                        Text(item.videoPlayText)
+                        Text(this.curItem().videoPlayText)
                           .fontSize(compact ? 9.5 : 10.5)
                           .maxFontScale(1.15)
                           .fontColor('#F2FFFFFF')
@@ -1548,13 +1605,13 @@ export struct DynamicFeedCard {
                       .alignItems(VerticalAlign.Center)
                       .flexShrink(0)
                     }
-                    if (!dense && this.hasVideoStat(item.videoDanmakuText)) {
+                    if (!dense && this.hasVideoStat(this.curItem().videoDanmakuText)) {
                       Row({ space: 2.5 }) {
                         SymbolGlyph($r('sys.symbol.list_bullet_square'))
                           .fontSize(compact ? 10 : 11)
                           .maxFontScale(1.15)
                           .fontColor(['#F2FFFFFF'])
-                        Text(item.videoDanmakuText ?? '')
+                        Text(this.curItem().videoDanmakuText ?? '')
                           .fontSize(compact ? 9.5 : 10.5)
                           .maxFontScale(1.15)
                           .fontColor('#F2FFFFFF')
@@ -1712,13 +1769,13 @@ export struct DynamicFeedCard {
 
               Row() {
                 Row({ space: isLarge ? 10 : 7 }) {
-                  if (!dense && this.hasVideoStat(item.videoPlayText)) {
+                  if (!dense && this.hasVideoStat(this.curItem().videoPlayText)) {
                     Row({ space: 2.5 }) {
                       SymbolGlyph($r('sys.symbol.play_circle'))
                         .fontSize(compact ? 10 : 11)
                         .maxFontScale(1.15)
                         .fontColor(['#F2FFFFFF'])
-                      Text(item.videoPlayText)
+                      Text(this.curItem().videoPlayText)
                         .fontSize(compact ? 9.5 : 10.5)
                         .maxFontScale(1.15)
                         .fontColor('#F2FFFFFF')
@@ -1727,13 +1784,13 @@ export struct DynamicFeedCard {
                     .alignItems(VerticalAlign.Center)
                     .flexShrink(0)
                   }
-                  if (!dense && this.hasVideoStat(item.videoDanmakuText)) {
+                  if (!dense && this.hasVideoStat(this.curItem().videoDanmakuText)) {
                     Row({ space: 2.5 }) {
                       SymbolGlyph($r('sys.symbol.list_bullet_square'))
                         .fontSize(compact ? 10 : 11)
                         .maxFontScale(1.15)
                         .fontColor(['#F2FFFFFF'])
-                      Text(item.videoDanmakuText ?? '')
+                      Text(this.curItem().videoDanmakuText ?? '')
                         .fontSize(compact ? 9.5 : 10.5)
                         .maxFontScale(1.15)
                         .fontColor('#F2FFFFFF')
@@ -1824,13 +1881,13 @@ export struct DynamicFeedCard {
             }
 
             Row({ space: 5 }) {
-              Text((item.liveStatus ?? 1) === 1 ? '直播中' : '未开播')
+              Text(this.curLiveOnline() ? '直播中' : '未开播')
                 .fontSize(dense ? 9 : 10.5)
                 .fontWeight(FontWeight.Bold)
                 .fontColor('#FFFFFF')
                 .padding({ left: dense ? 5 : 7, right: dense ? 5 : 7, top: 2, bottom: 2 })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor((item.liveStatus ?? 1) === 1 ? Tokens.accent : '#99000000')
+                .backgroundColor(this.curLiveOnline() ? Tokens.accent : '#99000000')
               if (!dense && item.liveArea !== undefined && item.liveArea !== '') {
                 Text(item.liveArea)
                   .fontSize(10)
@@ -2144,7 +2201,7 @@ export struct DynamicFeedCard {
       // 预约 / 预约抽奖活动卡片
       if (item.reserve !== undefined) {
         DynamicReserveCard({
-          reserve: item.reserve,
+          reserve: this.curReserveInfo(item.reserve),
           compact: compact,
           dense: dense,
           stacked: dense || this.cardWidthVp < 235,
@@ -2397,13 +2454,13 @@ export struct DynamicFeedCard {
                     .borderRadius(Tokens.rSm)
                     .objectFit(ImageFit.Cover)
                     .backgroundColor(Tokens.surface3)
-                  Text((item.origItem.liveStatus ?? 1) === 1 ? '直播中' : '未开播')
+                  Text(this.curOrigLiveOnline() ? '直播中' : '未开播')
                     .fontSize(9)
                     .fontWeight(FontWeight.Bold)
                     .fontColor('#FFFFFF')
                     .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
                     .borderRadius(Tokens.rPill)
-                    .backgroundColor((item.origItem.liveStatus ?? 1) === 1 ? Tokens.accent : '#99000000')
+                    .backgroundColor(this.curOrigLiveOnline() ? Tokens.accent : '#99000000')
                     .margin(5)
                 }
                 .width('100%')
@@ -2449,13 +2506,13 @@ export struct DynamicFeedCard {
                   .objectFit(ImageFit.Cover)
                   .backgroundColor(Tokens.surface3)
                 Column({ space: 4 }) {
-                  Text((item.origItem.liveStatus ?? 1) === 1 ? '直播中' : '未开播')
+                  Text(this.curOrigLiveOnline() ? '直播中' : '未开播')
                     .fontSize(9.5)
                     .fontWeight(FontWeight.Bold)
                     .fontColor('#FFFFFF')
                     .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
                     .borderRadius(Tokens.rPill)
-                    .backgroundColor((item.origItem.liveStatus ?? 1) === 1 ? Tokens.accent : '#99000000')
+                    .backgroundColor(this.curOrigLiveOnline() ? Tokens.accent : '#99000000')
                   Text((item.origItem.liveTitle !== undefined && item.origItem.liveTitle !== '')
                     ? item.origItem.liveTitle
                     : (item.origAuthorName + ' 的直播间'))
@@ -2779,7 +2836,7 @@ export struct DynamicFeedCard {
           }
           if (item.origReserve !== undefined) {
             DynamicReserveCard({
-              reserve: item.origReserve,
+              reserve: this.curOrigReserveInfo(item.origReserve),
               compact: compact,
               dense: dense,
               stacked: dense || this.cardWidthVp < 255,
@@ -2818,7 +2875,7 @@ export struct DynamicFeedCard {
       }
 
       // 底部互动栏
-      this.actionBar(item, idx, dense, compact)
+      this.actionBar(false)
     }
     .width('100%')
     .padding(dense ? 7 : (compact ? 10 : (isLarge ? 14 : 12)))
@@ -2827,14 +2884,27 @@ export struct DynamicFeedCard {
   build() {
     Column() {
       if (this.layoutMode === 'list') {
-        this.listCardContent(this.curItem(), this.curIndex())
+        this.listCardContent(this.curItem())
+      } else if (this.layoutMode === 'large') {
+        this.verticalCardContent(
+          this.curItem(),
+          false,
+          false,
+          true
+        )
+      } else if (this.layoutMode === 'grid3') {
+        this.verticalCardContent(
+          this.curItem(),
+          this.isDenseCard(),
+          this.isCompactCard(),
+          false
+        )
       } else {
         this.verticalCardContent(
           this.curItem(),
-          this.curIndex(),
           this.isDenseCard(),
           this.isCompactCard(),
-          this.layoutMode === 'large'
+          false
         )
       }
     }

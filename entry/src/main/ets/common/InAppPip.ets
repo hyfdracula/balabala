@@ -17,7 +17,7 @@ import {
   resolvePipSeekStepSec
 } from './InAppPipHelpers';
 import { GLASS_STRENGTH_DEFAULT, Mat } from './Mat';
-import { Motion } from './Motion';
+import { ANIM_SPEED_BALANCED, Motion } from './Motion';
 import { SafeArea } from './SafeArea';
 import { StorageKeys } from './StorageKeys';
 import { Toast } from './Toast';
@@ -332,6 +332,7 @@ export struct InAppPipOverlay {
   @StorageLink(StorageKeys.IN_APP_PIP_SHOW_SEEK_BTNS) showSeekBtns: boolean = PrefsStore.settings().inAppPipShowSeekBtns;
   @StorageLink(StorageKeys.IN_APP_PIP_SHOW_EPISODE_BTNS) showEpisodeBtns: boolean = PrefsStore.settings().inAppPipShowEpisodeBtns;
   @StorageLink(StorageKeys.IN_APP_PIP_SHOW_TIME_INFO) showTimeInfo: boolean = PrefsStore.settings().inAppPipShowTimeInfo;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
 
   @State private posX: number = 180;
   @State private posY: number = 560;
@@ -470,7 +471,7 @@ export struct InAppPipOverlay {
       if (this.heroHidden) {
         InAppPipManager.revealFromHero();
       }
-    }, 420);
+    }, Motion.scaleDuration(420, this.animationSpeed, 240));
   }
 
   private onHeroHiddenChanged(): void {
@@ -483,7 +484,7 @@ export struct InAppPipOverlay {
     this.clearHeroRevealGuardTimer();
     if (this.heroControlsOpacity < 1) {
       try {
-        this.getUIContext().animateTo({ duration: 110, curve: Motion.std }, () => {
+        this.getUIContext().animateTo(Motion.fadeOpts(110, this.animationSpeed), () => {
           this.heroControlsOpacity = 1;
         });
       } catch (_e) {
@@ -495,12 +496,13 @@ export struct InAppPipOverlay {
 
   private pipTransition(): TransitionEffect {
     if (!this.suppressEnterAnim) {
-      return Motion.pillFloatTransition();
+      return Motion.pillFloatTransition(this.animationSpeed);
     }
+    const exitFade: AnimateParam = Motion.fadeOpts(120, this.animationSpeed);
     return TransitionEffect.asymmetric(
       TransitionEffect.IDENTITY,
-      TransitionEffect.OPACITY.animation({ duration: 120, curve: Motion.std })
-        .combine(TransitionEffect.scale({ x: 0.9, y: 0.9 }).animation({ duration: 120, curve: Motion.std }))
+      TransitionEffect.OPACITY.animation(exitFade)
+        .combine(TransitionEffect.scale({ x: 0.9, y: 0.9 }).animation(exitFade))
     );
   }
 

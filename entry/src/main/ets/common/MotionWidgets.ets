@@ -1,4 +1,4 @@
-import { Motion, MOTION_VIVID } from './Motion';
+import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from './Motion';
 import { Tokens } from './Tokens';
 
 let aiGlowRoundCounter: number = 0;
@@ -21,6 +21,7 @@ export struct VividSpinIcon {
   @Prop customColor: string = '';
 
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
 
@@ -38,17 +39,17 @@ export struct VividSpinIcon {
         .maxFontScale(1.15)
         .fontColor([this.tintColor()])
         .opacity(Motion.isFlagship(this.motionMode) ? (this.entered ? 1 : 0) : 1)
-        .animation(this.entered ? Motion.iconOpacityAnim(this.cardDelay, this.motionMode) : null)
+        .animation(this.entered ? Motion.iconOpacityAnim(this.cardDelay, this.motionMode, this.animationSpeed) : null)
         .scale({
           x: Motion.isFlagship(this.motionMode) ? (this.entered ? 1 : 0.14) : 1,
           y: Motion.isFlagship(this.motionMode) ? (this.entered ? 1 : 0.14) : 1
         })
-        .animation(this.entered ? Motion.iconScaleAnim(this.cardDelay, this.motionMode) : null)
+        .animation(this.entered ? Motion.iconScaleAnim(this.cardDelay, this.motionMode, this.animationSpeed) : null)
         .rotate({
           z: 1,
           angle: Motion.isFlagship(this.motionMode) ? (this.entered ? 0 : 180) : 0
         })
-        .animation(this.entered ? Motion.iconRotateAnim(this.cardDelay, this.motionMode) : null)
+        .animation(this.entered ? Motion.iconRotateAnim(this.cardDelay, this.motionMode, this.animationSpeed) : null)
     }
     .width(this.slotSize)
     .height(this.slotSize)
@@ -65,6 +66,7 @@ export struct VividSpinIcon {
 export struct AiFlowGlow {
   @Prop radius: number = 16;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
 

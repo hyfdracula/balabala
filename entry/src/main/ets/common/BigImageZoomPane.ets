@@ -630,7 +630,7 @@ export struct BigImageZoomPane {
         this.panY > bounds.maxY;
       const animOpts: AnimateParam = overEdge
         ? Motion.flagshipFollow()
-        : { duration: 240, curve: FLING_CURVE };
+        : { duration: Motion.scaleDuration(240, undefined, 95), curve: FLING_CURVE };
       try {
         this.getUIContext().animateTo(animOpts, () => {
           this.panX = targetX;

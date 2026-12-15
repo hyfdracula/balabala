@@ -53,6 +53,7 @@ export class StorageKeys {
   static readonly GUEST_RCMD_MODE: string = 'guestRcmdMode';
   static readonly DISLIKED_VIDEOS_TICK: string = 'dislikedVideosTick';
   static readonly DYN_RESET_UP_TICK: string = 'dynResetUpTick';
+  static readonly DYN_STAT_REV: string = 'dynStatRev';
   static readonly BLOCK_DYN_LIVE: string = 'blockDynLive';
 
   // ===================== 播放路由、大图预览与智感握持 =====================

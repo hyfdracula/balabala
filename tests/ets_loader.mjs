@@ -32,6 +32,13 @@ globalThis.Scroller = class Scroller {};
 globalThis.TabsController = class TabsController {};
 globalThis.SwiperController = class SwiperController {};
 globalThis.CustomDialogController = class CustomDialogController {};
+globalThis.NavPathInfo = class NavPathInfo {
+  constructor(name, param) {
+    this.name = name;
+    this.param = param;
+  }
+};
+globalThis.LaunchMode = { STANDARD: 0, MOVE_TO_TOP_SINGLETON: 1, POP_TO_SINGLETON: 2, NEW_INSTANCE: 3 };
 globalThis.SheetType = { BOTTOM: 0, CENTER: 1, POPUP: 2 };
 globalThis.ImageFit = { Contain: 0, Cover: 1, Auto: 2, Fill: 3, ScaleDown: 4, None: 5 };
 globalThis.ThemeColorMode = { SYSTEM: 0, LIGHT: 1, DARK: 2 };

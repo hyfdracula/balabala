@@ -45,3 +45,77 @@ export function stableFloatingGlassTintAlpha(dark: boolean, strength: number, is
   const base: number = 0x26 + frac * (0x54 - 0x26);
   return Math.min(0x6E, base + (isSoft ? 0x0E : 0));
 }
+
+/**
+ * 视频舞台悬浮控件 / HUD 浮层（PlayerPage / StoryPage / InAppPip / 全屏大图）是否启用原生 colorInvert：
+ * - HarmonyOS API 26 官方表 1 中 `$r('sys.color.font_on_primary')` 浅/深色均为 `#FFFFFFFF`，
+ *   开启 `colorInvert` 不会将其反成深色；在 `WithTheme(DARK)` 下改用 `font_primary` 又会复现深色反色压灰与亮暗边界闪跳，
+ *   且亮度/音量/缩放进度轨道（`Row.backgroundColor`）不受 `colorInvert` 支持，在白底视频与横屏纯白画面下仍会消失。
+ * - 因此视频舞台玻璃统一关闭原生 `colorInvert`，改由固定高对比纯白前景 + 最低烟熏暗底保障全场景可读性。
+ */
+export function videoStageGlassInvertAllowed(_strength: number, _lowCompute: boolean): boolean {
+  return false;
+}
+
+/**
+ * 视频舞台原生沉浸光感暗底赋色透明度（0..255，搭配深炭色 RGB 如 #0F1420 / #141A26）：
+ * - `isHud = true`（亮度/音量/倍速/缩放/进度预览/全屏时钟等非交互读数浮层）：
+ *   即使全局光感拉满 100%，也保持 >= 0x96（约 59%）深烟熏暗底，在纯白视频画面（#FFFFFF）下对纯白数字仍达 WCAG AA（>= 4.5:1），
+ *   同时保留原生液态玻璃折射与高光轮廓；
+ * - `isHud = false`（播放控制按钮 / Story 互动圆钮）：
+ *   100% 强度保留 0x76（约 46%）轻烟熏暗底，在纯白画面与暗画面下均达 WCAG 图形对比度（>= 3.0:1）并兼顾通透光感。
+ */
+export function videoStageGlassTintAlpha(
+  strength: number,
+  isSoft: boolean,
+  lowCompute: boolean,
+  isHud: boolean = false
+): number {
+  const safe: number = Number.isFinite(strength) ? strength : GLASS_STRENGTH_DEFAULT;
+  const s: number = Math.max(GLASS_STRENGTH_MIN, Math.min(GLASS_STRENGTH_MAX, safe));
+  const t: number = s / GLASS_STRENGTH_MAX;
+
+  if (lowCompute) {
+    return isHud
+      ? Math.round(0xDC - t * (0xDC - 0xB8))
+      : Math.round(0xCC - t * (0xCC - 0x9E));
+  }
+
+  if (s >= GLASS_INVERT_THRESHOLD) {
+    const frac: number = (GLASS_STRENGTH_MAX - s) / (GLASS_STRENGTH_MAX - GLASS_INVERT_THRESHOLD);
+    if (isHud) {
+      const base: number = 0x96 + frac * (0xB8 - 0x96);
+      return Math.round(Math.min(0xC8, base + (isSoft ? 0x0C : 0)));
+    }
+    const base: number = 0x76 + frac * (0x98 - 0x76);
+    return Math.round(Math.min(0xAE, base + (isSoft ? 0x10 : 0)));
+  }
+
+  const frac: number = (GLASS_INVERT_THRESHOLD - s) / GLASS_INVERT_THRESHOLD;
+  if (isHud) {
+    const base: number = 0xB8 + frac * (0xD8 - 0xB8);
+    return Math.round(Math.min(0xE4, base + (isSoft ? 0x0A : 0)));
+  }
+  const base: number = 0x98 + frac * (0xC8 - 0x98);
+  return Math.round(Math.min(0xD6, base + (isSoft ? 0x0C : 0)));
+}
+
+/**
+ * 视频舞台非原生 Rosen 实时模糊回退（`Mat.videoCtrlEffect` / `Mat.storyOrbEffect`）暗底透明度（0..255）：
+ * 防止高光感强度下背景过透（旧值低至 0x3D / 24%），确保白底视频画面下文字与进度轨道始终清晰可读。
+ */
+export function videoStageBlurTintAlpha(
+  strength: number,
+  isSoft: boolean,
+  isHud: boolean = false
+): number {
+  const safe: number = Number.isFinite(strength) ? strength : GLASS_STRENGTH_DEFAULT;
+  const s: number = Math.max(GLASS_STRENGTH_MIN, Math.min(GLASS_STRENGTH_MAX, safe));
+  const t: number = s / GLASS_STRENGTH_MAX;
+  if (isHud) {
+    const base: number = 0xCE - t * (0xCE - 0xA0);
+    return Math.round(Math.min(0xDC, base + (isSoft ? 0x0C : 0)));
+  }
+  const base: number = 0xC2 - t * (0xC2 - 0x78);
+  return Math.round(Math.min(0xD4, base + (isSoft ? 0x10 : 0)));
+}

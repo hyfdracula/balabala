@@ -1,6 +1,6 @@
 import { Haptics } from './Haptics';
 import { GLASS_STRENGTH_DEFAULT, Mat } from './Mat';
-import { Motion, MOTION_VIVID } from './Motion';
+import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from './Motion';
 import { computeSegmentScrollTarget } from './SlidingSegmentHelpers';
 import { Tokens } from './Tokens';
 
@@ -47,6 +47,7 @@ export struct SlidingSegment {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('windowRotating') windowRotating: boolean = false;
 
   @State private thumbX: number = 0;
@@ -72,9 +73,13 @@ export struct SlidingSegment {
 
   private thumbAnimParam(): AnimateParam {
     if (Motion.isFlagship(this.motionMode)) {
-      return Motion.flagshipSnappy();
+      return Motion.flagshipSnappy(0, this.animationSpeed);
     }
-    return { duration: 240, curve: Curve.FastOutSlowIn };
+    return {
+      duration: Motion.scaleDuration(240, this.animationSpeed, 85),
+      curve: Motion.smoothDecelFor(this.animationSpeed),
+      expectedFrameRateRange: Motion.smoothFrameRate()
+    };
   }
 
   private currentScrollX(): number {
@@ -111,13 +116,16 @@ export struct SlidingSegment {
       Math.abs(targetX - this.lastScrollTargetX) <= 2) {
       return;
     }
+    const scrollDurMs: number = Motion.scaleDuration(240, this.animationSpeed, 95);
     this.lastScrollTargetX = targetX;
-    this.lastScrollAnimUntilMs = animate ? (now + 280) : 0;
+    this.lastScrollAnimUntilMs = animate ? (now + scrollDurMs + 40) : 0;
     try {
       this.barScroller.scrollTo({
         xOffset: targetX,
         yOffset: 0,
-        animation: animate ? { duration: 240, curve: Curve.FastOutSlowIn, canOverScroll: false } : false
+        animation: animate
+          ? { duration: scrollDurMs, curve: Motion.smoothDecelFor(this.animationSpeed), canOverScroll: false }
+          : false
       });
     } catch (_e) {
     }
@@ -408,7 +416,7 @@ export struct SlidingSegment {
                     : (this.floatingGlass
                       ? Mat.floatingFg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength, this.stableGlass)
                       : (this.themeDark ? '#A0A9B8' : '#61666D')))
-                  .animation(this.isThumbInstant() ? null : Motion.fadeOpts(140))
+                  .animation(this.isThumbInstant() ? null : Motion.fadeOpts(140, this.animationSpeed))
 
                 if (this.badgeRev >= 0 && this.badgeCountAt(idx) > 0) {
                   Text(this.badgeLabelAt(idx))
@@ -451,7 +459,7 @@ export struct SlidingSegment {
                   : (this.floatingGlass
                     ? Mat.floatingFg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength, this.stableGlass)
                     : (this.themeDark ? '#A0A9B8' : '#61666D')))
-                .animation(this.isThumbInstant() ? null : Motion.fadeOpts(140))
+                .animation(this.isThumbInstant() ? null : Motion.fadeOpts(140, this.animationSpeed))
                 .padding({
                   left: this.hPad(),
                   right: this.hPad(),

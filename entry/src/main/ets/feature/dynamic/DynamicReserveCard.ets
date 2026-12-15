@@ -359,10 +359,10 @@ export struct DynamicReserveCard {
   }
 
   @Builder
-  infoColumn(r: DynamicReserveInfo) {
+  infoColumn() {
     Column({ space: this.dense ? 2 : (this.compact ? 3 : 4) }) {
-      if (r.title !== '') {
-        Text(r.title)
+      if (this.resolved().title !== '') {
+        Text(this.resolved().title)
           .fontSize(this.dense ? 11.5 : (this.compact ? 12.5 : (this.isDetail ? Tokens.fsBody : 13.5)))
           .fontWeight(FontWeight.Medium)
           .fontColor(Tokens.fg)
@@ -372,19 +372,19 @@ export struct DynamicReserveCard {
           .width('100%')
       }
 
-      if (r.desc1 !== '' || (r.desc2Visible && r.desc2 !== '')) {
+      if (this.resolved().desc1 !== '' || (this.resolved().desc2Visible && this.resolved().desc2 !== '')) {
         Text() {
-          if (r.desc1 !== '') {
-            Span(r.desc1)
-              .fontColor(r.desc1Style === 1 ? this.accentColor() : Tokens.dim2)
-              .fontWeight(r.desc1Style === 1 ? FontWeight.Medium : FontWeight.Normal)
+          if (this.resolved().desc1 !== '') {
+            Span(this.resolved().desc1)
+              .fontColor(this.resolved().desc1Style === 1 ? this.accentColor() : Tokens.dim2)
+              .fontWeight(this.resolved().desc1Style === 1 ? FontWeight.Medium : FontWeight.Normal)
           }
-          if (r.desc1 !== '' && r.desc2Visible && r.desc2 !== '') {
+          if (this.resolved().desc1 !== '' && this.resolved().desc2Visible && this.resolved().desc2 !== '') {
             Span('  ')
               .fontColor(Tokens.dim2)
           }
-          if (r.desc2Visible && r.desc2 !== '') {
-            Span(r.desc2)
+          if (this.resolved().desc2Visible && this.resolved().desc2 !== '') {
+            Span(this.resolved().desc2)
               .fontColor(Tokens.dim2)
           }
         }
@@ -395,13 +395,13 @@ export struct DynamicReserveCard {
         .width('100%')
       }
 
-      if (r.desc3 !== '') {
+      if (this.resolved().desc3 !== '') {
         Row({ space: 4 }) {
           SymbolGlyph($r('sys.symbol.gift'))
             .fontSize(this.dense ? 11.5 : (this.compact ? 12.5 : 14))
             .fontColor([this.accentColor()])
             .flexShrink(0)
-          Text(r.desc3)
+          Text(this.resolved().desc3)
             .fontSize(this.dense ? 10.5 : (this.compact ? 11 : 12.5))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.accentColor())
@@ -409,7 +409,7 @@ export struct DynamicReserveCard {
             .maxLines(this.isDetail ? 2 : 1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1)
-          if (r.desc3JumpUrl !== '' && !this.dense) {
+          if (this.resolved().desc3JumpUrl !== '' && !this.dense) {
             SymbolGlyph($r('sys.symbol.chevron_right'))
               .fontSize(10.5)
               .fontColor([this.accentColor()])
@@ -420,15 +420,16 @@ export struct DynamicReserveCard {
         .width('100%')
         .alignItems(VerticalAlign.Center)
         .padding({ top: 1 })
-        .clickEffect(r.desc3JumpUrl !== ''
+        .clickEffect(this.resolved().desc3JumpUrl !== ''
           ? { level: ClickEffectLevel.LIGHT, scale: 0.98 }
           : { level: ClickEffectLevel.LIGHT, scale: 1 })
         .onClick(() => {
-          const targetUrl: string = r.desc3JumpUrl !== '' ? r.desc3JumpUrl : r.jumpUrl;
+          const cur: DynamicReserveInfo = this.resolved();
+          const targetUrl: string = cur.desc3JumpUrl !== '' ? cur.desc3JumpUrl : cur.jumpUrl;
           if (targetUrl !== '') {
             DynamicReserveStore.openJumpUrl(
               targetUrl,
-              r.title,
+              cur.title,
               this.authorName,
               this.authorMid,
               this.authorFace,
@@ -443,18 +444,18 @@ export struct DynamicReserveCard {
   }
 
   @Builder
-  actionButton(r: DynamicReserveInfo, fullWidth: boolean) {
+  actionButton(fullWidth: boolean) {
     Row({ space: 4 }) {
-      if (DynamicReserveStore.isPending(r)) {
+      if (DynamicReserveStore.isPending(this.resolved())) {
         LoadingProgress()
           .width(this.dense ? 11 : 12)
           .height(this.dense ? 11 : 12)
-          .color(this.buttonFgColor(r))
+          .color(this.buttonFgColor(this.resolved()))
       }
-      Text(this.buttonLabel(r, DynamicReserveStore.isPending(r)))
+      Text(this.buttonLabel(this.resolved(), DynamicReserveStore.isPending(this.resolved())))
         .fontSize(this.dense ? 11 : (this.compact ? 11.5 : Tokens.fsCaption))
         .fontWeight(FontWeight.Medium)
-        .fontColor(this.buttonFgColor(r))
+        .fontColor(this.buttonFgColor(this.resolved()))
         .maxLines(1)
     }
     .width(fullWidth ? '100%' : undefined)
@@ -468,14 +469,14 @@ export struct DynamicReserveCard {
       bottom: this.dense ? 5 : (this.compact ? 6 : 7.5)
     })
     .borderRadius(Tokens.rPill)
-    .backgroundColor(this.buttonBgColor(r))
-    .opacity(DynamicReserveStore.isPending(r) ? 0.72 : (r.btnDisable && !this.isCanJump(r) ? 0.65 : 1))
+    .backgroundColor(this.buttonBgColor(this.resolved()))
+    .opacity(DynamicReserveStore.isPending(this.resolved()) ? 0.72 : (this.resolved().btnDisable && !this.isCanJump(this.resolved()) ? 0.65 : 1))
     .flexShrink(0)
-    .clickEffect(r.btnDisable && !this.isCanJump(r)
+    .clickEffect(this.resolved().btnDisable && !this.isCanJump(this.resolved())
       ? { level: ClickEffectLevel.LIGHT, scale: 1 }
       : { level: ClickEffectLevel.LIGHT, scale: 0.94 })
     .onClick(() => {
-      this.handleButtonClick(r);
+      this.handleButtonClick(this.resolved());
     })
   }
 
@@ -483,13 +484,13 @@ export struct DynamicReserveCard {
     Column() {
       if (this.stacked || this.dense) {
         Column({ space: this.dense ? 6 : 8 }) {
-          this.infoColumn(this.resolved())
+          this.infoColumn()
           if (this.resolved().hasButton) {
             Row() {
               if (!this.dense) {
                 Blank()
               }
-              this.actionButton(this.resolved(), this.dense)
+              this.actionButton(this.dense)
             }
             .width('100%')
           }
@@ -498,13 +499,13 @@ export struct DynamicReserveCard {
       } else {
         Row({ space: this.compact ? 8 : 10 }) {
           Column() {
-            this.infoColumn(this.resolved())
+            this.infoColumn()
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start)
 
           if (this.resolved().hasButton) {
-            this.actionButton(this.resolved(), false)
+            this.actionButton(false)
           }
         }
         .width('100%')

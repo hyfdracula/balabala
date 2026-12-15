@@ -231,7 +231,7 @@ export struct StoryCommentSheetView {
 
   private animateReading(fn: () => void): void {
     try {
-      this.getUIContext().animateTo(Motion.readingOpts(), fn);
+      this.getUIContext().animateTo(Motion.readingOpts(this.animationSpeed), fn);
     } catch (_e) {
       fn();
     }
@@ -1514,7 +1514,7 @@ export struct StoryCommentSheetView {
             }
             .width('100%')
             .alignItems(VerticalAlign.Center)
-            .transition(Motion.panelTransition(this.motionMode))
+            .transition(Motion.panelTransition(this.motionMode, this.animationSpeed))
           }
           CommentPicStrip({
             pics: this.subReplyPics,
@@ -1535,7 +1535,7 @@ export struct StoryCommentSheetView {
               })
             }
             .width('100%')
-            .transition(Motion.panelTransition(this.motionMode))
+            .transition(Motion.panelTransition(this.motionMode, this.animationSpeed))
           }
           Row({ space: 8 }) {
             Stack({ alignContent: Alignment.Center }) {
@@ -2126,7 +2126,7 @@ export struct StoryCommentSheetView {
             })
           }
           .width('100%')
-          .transition(Motion.panelTransition(this.motionMode))
+          .transition(Motion.panelTransition(this.motionMode, this.animationSpeed))
         }
         Row({ space: 8 }) {
           Stack({ alignContent: Alignment.Center }) {

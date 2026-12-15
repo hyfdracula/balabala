@@ -21,6 +21,7 @@ import {
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import {
+  ANIM_SPEED_BALANCED,
   BloomWaveTracker,
   ENTER_ANIM_GLOW,
   ENTER_ANIM_OFF,
@@ -149,6 +150,7 @@ export struct SettingsAppearancePage {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('simpleSettingsMode') simpleSettingsMode: boolean = false;
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
   @StorageLink('sysFontScale') sysFontScale: number = 1.0;
@@ -1018,7 +1020,7 @@ export struct SettingsAppearancePage {
                     .rotate({ z: 1, angle: 18 })
                     .translate({ x: this.animPreviewEntered ? '160%' : '-125%' })
                     .animation(this.animPreviewEntered
-                      ? Motion.itemEnterGlowSweepAnim(idx * 120, this.motionMode)
+                      ? Motion.itemEnterGlowSweepAnim(idx * 120, this.motionMode, 12, this.animationSpeed)
                       : null)
                     .linearGradient({
                       angle: 90,
@@ -1028,7 +1030,7 @@ export struct SettingsAppearancePage {
                     })
                     .opacity(this.animPreviewEntered ? 0 : 0.96)
                     .animation(this.animPreviewEntered
-                      ? Motion.itemEnterGlowFadeAnim(idx * 120, this.motionMode)
+                      ? Motion.itemEnterGlowFadeAnim(idx * 120, this.motionMode, 12, this.animationSpeed)
                       : null)
                     .hitTestBehavior(HitTestMode.None)
                 }
@@ -1041,7 +1043,7 @@ export struct SettingsAppearancePage {
               .clip(true)
               .opacity(this.animPreviewEntered ? 1 : 0)
               .animation(this.animPreviewEntered
-                ? Motion.itemEnterOpacityAnim(idx * 120, this.motionMode, this.cfg.itemEnterAnim)
+                ? Motion.itemEnterOpacityAnim(idx * 120, this.motionMode, this.cfg.itemEnterAnim, 12, this.animationSpeed)
                 : null)
               .scale({
                 x: this.animPreviewEntered ? 1 : Motion.itemEnterStartScale(this.cfg.itemEnterAnim),
@@ -1051,7 +1053,7 @@ export struct SettingsAppearancePage {
                 y: this.animPreviewEntered ? 0 : Motion.itemEnterStartLift(this.cfg.itemEnterAnim)
               })
               .animation(this.animPreviewEntered
-                ? Motion.itemEnterTransformAnim(idx * 120, this.motionMode, this.cfg.itemEnterAnim)
+                ? Motion.itemEnterTransformAnim(idx * 120, this.motionMode, this.cfg.itemEnterAnim, 12, this.animationSpeed)
                 : null)
             }, (idx: number) => 'anim_prev_' + idx)
           }

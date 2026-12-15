@@ -124,11 +124,15 @@ import {
   resolvePipQueueStatus,
   resolvePipSeekStepSec
 } from '../entry/src/main/ets/common/InAppPipHelpers.ets';
+import { HeroTransition } from '../entry/src/main/ets/common/HeroTransition.ets';
 import { ANIM_SPEED_BALANCED, ANIM_SPEED_ELEGANT, ANIM_SPEED_FAST, BloomWaveTracker, Motion, MOTION_CLASSIC, MOTION_VIVID } from '../entry/src/main/ets/common/Motion.ets';
 import {
   darkFloatingGlassTintAlpha,
   floatingGlassInvertAllowed,
-  stableFloatingGlassTintAlpha
+  stableFloatingGlassTintAlpha,
+  videoStageBlurTintAlpha,
+  videoStageGlassInvertAllowed,
+  videoStageGlassTintAlpha
 } from '../entry/src/main/ets/common/GlassPolicy.ets';
 import { ArrayDataSource, computeVariableViewportWindow } from '../entry/src/main/ets/common/ArrayDataSource.ets';
 import {
@@ -262,6 +266,15 @@ import { isDolbyVisionCodec, isDolbyVisionQuality, isDolbyVisionTrack, isHdrCode
 import { asNum, asObj, asStr, parseDashTrack, signBiliAppParams } from '../entry/src/main/ets/core/api/BiliApiJson.ets';
 import { BiliUserApi, BiliDynamicApi, BiliMessageApi, BiliFavoriteApi, BiliUpSpaceApi } from '../entry/src/main/ets/core/api/BiliUserApi.ets';
 import { collectFilteredDynamicPages } from '../entry/src/main/ets/core/api/BiliDynamicApi.ets';
+import {
+  cloneDynamicItemWithStat,
+  DYN_STAT_MAX_ENTRIES,
+  DYN_STAT_MUTATION_GUARD_MS,
+  DynamicStatRegistry,
+  DynamicStatStore,
+  isPartialOpusDynamic,
+  isRelativeDynamicPubTime
+} from '../entry/src/main/ets/feature/dynamic/DynamicStatStore.ets';
 import {
   applyImportedFilterRulesToSettings,
   buildFilterRulesBundleJson
@@ -462,6 +475,21 @@ import {
   storySheetBodyStartOffsetVp,
   storySheetBodyStartOpacity
 } from '../entry/src/main/ets/feature/story/StoryCommentMotion.ets';
+import {
+  STORY_HERO_MODE_CARD,
+  STORY_HERO_MODE_NONE,
+  STORY_HERO_MODE_ORB,
+  StoryHeroFlyModel,
+  storyCanHeroPopToCard,
+  storyComputeCardFlyerPlan,
+  storyComputeHeroStageRect,
+  storyComputeSlideShiftUp,
+  storyResolveHeroEntryMatchKey
+} from '../entry/src/main/ets/feature/story/StoryHeroTransition.ets';
+import {
+  pushFreshPlayerRoute,
+  replaceFreshStoryRoute
+} from '../entry/src/main/ets/common/NavRouteHelper.ets';
 import {
   danmakuEffectiveArea,
   danmakuIsLiveMessageBlocked,
@@ -6790,7 +6818,7 @@ describe('Suite 45: Dock Custom Visual/Interaction Chips Reactivity, Unification
     assert.equal(widgetsSrc.includes('@Prop selectedId: string'), true);
     assert.equal(widgetsSrc.includes('@Prop subtitle: string'), true);
     assert.equal(widgetsSrc.includes('if (this.selectedId === opt.id)'), true);
-    assert.equal(widgetsSrc.includes('.animation(Motion.flagshipSnappy())'), true);
+    assert.equal(widgetsSrc.includes('.animation(Motion.flagshipSnappy('), true);
 
     assert.equal(prefsSrc.includes("normalizeDockWidth(mergeStr('dockWidth', def.dockWidth))"), true);
     assert.equal(prefsSrc.includes('normalizeDockWidth(next.dockWidth)'), true);
@@ -9522,5 +9550,774 @@ describe('Suite 59: Home Recommend Followed-UP Badge Extraction, Cache Reconcili
     const httpSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/net/BiliHttp.ets'), 'utf8');
     assert.equal(httpSrc.includes('FollowedUpLabel.clearAll()'), true, 'logout must clear in-memory follow cache');
     assert.equal(httpSrc.includes('PrefsStore.clearFollowedMids()'), true, 'logout must clear persisted follow cache');
+  });
+});
+
+// ============================================================================
+// Suite 60: Dynamic Feed Card Stat Reactivity, Cross-Page Sync & Anti-Freeze Guards (#379)
+// ============================================================================
+describe('Suite 60: Dynamic Feed Card Stat Reactivity, Cross-Page Sync & Anti-Freeze Guards (#379)', () => {
+  const makeDyn = (overrides: Record<string, unknown> = {}) => ({
+    id: '900001',
+    type: 'DYNAMIC_TYPE_DRAW',
+    authorMid: 10086,
+    authorName: 'UPTuber',
+    authorFace: 'https://example.com/face.jpg',
+    pubTime: '16分钟前',
+    pubAction: '发布了动态',
+    text: '测试动态正文',
+    images: ['https://example.com/1.jpg'],
+    videoBvid: '',
+    videoAid: 0,
+    videoTitle: '',
+    videoCover: '',
+    videoDurationText: '',
+    videoPlayText: '',
+    videoDanmakuText: '',
+    likeCount: 75,
+    commentCount: 37,
+    forwardCount: 3,
+    isLiked: false,
+    commentOid: '900001',
+    commentType: 11,
+    origAuthorName: '',
+    origText: '',
+    origVideoBvid: '',
+    origVideoTitle: '',
+    origVideoCover: '',
+    ...overrides
+  });
+
+  it('refreshes server counts bidirectionally along with pubTime, video stats, and live status', () => {
+    const reg = new DynamicStatRegistry();
+    reg.syncAccountMid(42);
+    const v1 = makeDyn({
+      pubTime: '16分钟前',
+      likeCount: 75,
+      commentCount: 37,
+      forwardCount: 3,
+      isLiked: false,
+      videoPlayText: '1.2万',
+      videoDanmakuText: '88',
+      liveStatus: 1,
+      origItem: makeDyn({ id: '900000', liveStatus: 1 })
+    });
+    assert.equal(reg.recordServerItem(v1 as never, 1000), true);
+
+    const v2 = makeDyn({
+      pubTime: '22分钟前',
+      likeCount: 118,
+      commentCount: 35,
+      forwardCount: 9,
+      isLiked: true,
+      videoPlayText: '1.8万',
+      videoDanmakuText: '120',
+      liveStatus: 0,
+      origItem: makeDyn({ id: '900000', liveStatus: 0 })
+    });
+    assert.equal(reg.recordServerItem(v2 as never, 60000), true);
+
+    const resolved = reg.applyToItem(v1 as never);
+    assert.notEqual(resolved, v1);
+    assert.equal(resolved.likeCount, 118);
+    assert.equal(resolved.commentCount, 35);
+    assert.equal(resolved.forwardCount, 9);
+    assert.equal(resolved.isLiked, true);
+    assert.equal(resolved.pubTime, '22分钟前');
+    assert.equal(resolved.videoPlayText, '1.8万');
+    assert.equal(resolved.videoDanmakuText, '120');
+    assert.equal(resolved.liveStatus, 0);
+    assert.equal(resolved.origItem?.liveStatus, 0);
+
+    const resolvedAgain = reg.applyToItem(v2 as never);
+    assert.equal(resolvedAgain, v2);
+  });
+
+  it('protects local like/comment/forward mutations for 15s against replica lag, then yields to server truth', () => {
+    const reg = new DynamicStatRegistry();
+    const base = makeDyn({ likeCount: 75, commentCount: 37, forwardCount: 3, isLiked: false });
+    reg.recordServerItem(base as never, 1000);
+
+    reg.recordLikeMutation('900001', true, 76, 37, 3, base as never, 2000);
+    assert.equal(reg.recordCommentDelta('900001', 1, base as never, 2000), 38);
+    assert.equal(reg.recordForwardDelta('900001', 1, base as never, 2000), 4);
+
+    const lagging = makeDyn({ likeCount: 75, commentCount: 37, forwardCount: 3, isLiked: false });
+    reg.recordServerItem(lagging as never, 5000);
+    const guarded = reg.applyToItem(base as never);
+    assert.equal(guarded.isLiked, true);
+    assert.equal(guarded.likeCount, 76);
+    assert.equal(guarded.commentCount, 38);
+    assert.equal(guarded.forwardCount, 4);
+
+    assert.equal(reg.recordCommentDelta('900001', -1, base as never, 6000), 37);
+    reg.recordCommentServerTotal('900001', 38, base as never, 8000);
+    assert.equal(reg.applyToItem(base as never).commentCount, 37);
+
+    const afterWindow = makeDyn({ likeCount: 99, commentCount: 52, forwardCount: 7, isLiked: false });
+    reg.recordServerItem(afterWindow as never, 6000 + DYN_STAT_MUTATION_GUARD_MS + 100);
+    const fresh = reg.applyToItem(base as never);
+    assert.equal(fresh.isLiked, false);
+    assert.equal(fresh.likeCount, 99);
+    assert.equal(fresh.commentCount, 52);
+    assert.equal(fresh.forwardCount, 7);
+  });
+
+  it('merges detail snapshots accurately, keeps relative feed pubTime intact, preserves stats over partial opus fallback, isolates accounts, and caps memory', () => {
+    assert.equal(isRelativeDynamicPubTime('刚刚'), true);
+    assert.equal(isRelativeDynamicPubTime('31分钟前'), true);
+    assert.equal(isRelativeDynamicPubTime('2小时前'), true);
+    assert.equal(isRelativeDynamicPubTime('昨天 18:20'), true);
+    assert.equal(isRelativeDynamicPubTime('2026年12月15日 10:20'), false);
+    assert.equal(isRelativeDynamicPubTime('2026-12-15 10:20'), false);
+
+    const reg = new DynamicStatRegistry();
+    reg.syncAccountMid(101);
+    const prevCard = makeDyn({
+      pubTime: '31分钟前',
+      likeCount: 80,
+      commentCount: 40,
+      forwardCount: 5,
+      isLiked: true,
+      text: 'short'
+    });
+    reg.recordServerItem(prevCard as never, 9000);
+    const detailFull = makeDyn({
+      pubTime: '2026年12月15日 10:20',
+      likeCount: 79,
+      commentCount: 42,
+      forwardCount: 6,
+      isLiked: false,
+      text: 'full detailed text'
+    });
+    const merged = reg.mergeDetailItem(prevCard as never, detailFull as never, 10000);
+    assert.equal(merged.text, 'full detailed text');
+    assert.equal(merged.pubTime, '2026年12月15日 10:20', 'detail page retains exact full.pubTime');
+    assert.equal(merged.likeCount, 79);
+    assert.equal(merged.isLiked, false);
+    assert.equal(merged.commentCount, 42);
+    assert.equal(merged.forwardCount, 6);
+    // Feed card keeps relative pubTime in shared registry instead of jumping to absolute date on back
+    const backToFeed = reg.applyToItem(prevCard as never);
+    assert.equal(backToFeed.pubTime, '31分钟前');
+    assert.equal(backToFeed.likeCount, 79);
+    assert.equal(backToFeed.commentCount, 42);
+
+    const opusPartial = makeDyn({
+      type: 'DYNAMIC_TYPE_OPUS',
+      commentOid: '',
+      likeCount: 81,
+      commentCount: 0,
+      forwardCount: 0,
+      isLiked: false
+    });
+    assert.equal(isPartialOpusDynamic(opusPartial as never), true);
+    reg.recordServerItem(opusPartial as never, 12000);
+    const afterOpus = reg.applyToItem(opusPartial as never);
+    assert.equal(afterOpus.likeCount, 81);
+    assert.equal(afterOpus.commentCount, 42);
+    assert.equal(afterOpus.forwardCount, 6);
+
+    assert.equal(reg.syncAccountMid(202), true);
+    assert.equal(reg.size(), 0);
+
+    for (let i = 0; i < DYN_STAT_MAX_ENTRIES + 25; i++) {
+      reg.recordServerItem(makeDyn({ id: 'dyn_' + String(i), likeCount: i }) as never, 20000 + i);
+    }
+    assert.equal(reg.size(), DYN_STAT_MAX_ENTRIES);
+    assert.equal(reg.getEntry('dyn_0'), undefined);
+    assert.ok(reg.getEntry('dyn_' + String(DYN_STAT_MAX_ENTRIES + 24)) !== undefined);
+
+    assert.equal(StorageKeys.DYN_STAT_REV, 'dynStatRev');
+    const revBefore = Number(AppStorage.get(StorageKeys.DYN_STAT_REV) ?? 0);
+    DynamicStatStore.clear();
+    DynamicStatStore.recordServerItem(makeDyn({ id: 'store_smoke', likeCount: 12, commentCount: 4 }) as never);
+    assert.ok(Number(AppStorage.get(StorageKeys.DYN_STAT_REV) ?? 0) > revBefore);
+    const cloned = cloneDynamicItemWithStat(makeDyn({ id: 'store_smoke' }) as never, {
+      likeCount: 15, commentCount: 6, forwardCount: 2, isLiked: true
+    });
+    assert.equal(cloned.likeCount, 15);
+    assert.equal(cloned.commentCount, 6);
+    assert.equal(cloned.forwardCount, 2);
+    assert.equal(cloned.isLiked, true);
+  });
+
+  it('guards DynamicCardView, DynamicReserveCard, DynamicTabPage, DynamicDetailPage & UpSpacePage against @Builder by-value freeze', () => {
+    const cardSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicCardView.ets'), 'utf8');
+    const reserveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicReserveCard.ets'), 'utf8');
+    const tabSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets'), 'utf8');
+    const detailSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets'), 'utf8');
+    const upSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/up/UpSpacePage.ets'), 'utf8');
+
+    assert.equal(cardSrc.includes('actionBar(listCompact: boolean)'), true);
+    assert.equal(cardSrc.includes('actionBar(item: DynamicFeedItem'), false);
+    assert.equal(cardSrc.includes('Format.count(this.curItem().likeCount)'), true);
+    assert.equal(cardSrc.includes('Format.count(this.curItem().commentCount)'), true);
+    assert.equal(cardSrc.includes('Format.count(this.curItem().forwardCount)'), true);
+    assert.equal(cardSrc.includes('this.onToggleLike(this.curItem(), this.curIndex())'), true);
+    assert.equal(cardSrc.includes('this.onOpenDetail(this.curItem(), true)'), true);
+    assert.equal(cardSrc.includes('StorageKeys.DYN_STAT_REV'), true);
+    assert.equal(cardSrc.includes('DynamicStatStore.applyToItem('), true);
+    assert.equal(cardSrc.includes('this.curListPubTime()'), true);
+    assert.equal(cardSrc.includes('this.curVerticalPubTime('), true);
+    assert.equal(cardSrc.includes('@Reusable'), false);
+
+    assert.equal(reserveSrc.includes('infoColumn()'), true);
+    assert.equal(reserveSrc.includes('actionButton(fullWidth: boolean)'), true);
+    assert.equal(reserveSrc.includes('infoColumn(r: DynamicReserveInfo)'), false);
+    assert.equal(reserveSrc.includes('actionButton(r: DynamicReserveInfo'), false);
+
+    assert.equal(tabSrc.includes('DynamicStatStore.recordServerItems('), true);
+    assert.equal(tabSrc.includes('this.likingDynIds.has(dynId)'), true);
+    assert.equal(tabSrc.includes('this.applyLocalStatPatchById('), true);
+    assert.equal(tabSrc.includes('DynamicStatStore.recordLikeMutation('), true);
+    assert.equal(tabSrc.includes('DynamicStatStore.recordForwardDelta('), true);
+
+    assert.equal(detailSrc.includes('DynamicStatStore.mergeDetailItem('), true);
+    assert.equal(detailSrc.includes('Math.max(full.likeCount, prev.likeCount)'), false);
+    assert.equal(detailSrc.includes('full.isLiked || prev.isLiked'), false);
+    assert.equal(detailSrc.includes('DynamicStatStore.recordCommentServerTotal('), true);
+    assert.equal(detailSrc.includes('DynamicStatStore.recordLikeMutation('), true);
+    assert.equal(detailSrc.includes('DynamicStatStore.recordCommentDelta('), true);
+    assert.equal(detailSrc.includes('DynamicStatStore.recordForwardDelta('), true);
+
+    assert.equal(upSrc.includes('StorageKeys.DYN_STAT_REV'), true);
+    assert.equal(upSrc.includes('DynamicStatStore.recordServerItems('), true);
+    assert.equal(upSrc.includes('this.resolvedDynItem(d).likeCount'), true);
+    assert.equal(upSrc.includes('this.resolvedDynItem(d).commentCount'), true);
+    assert.equal(upSrc.includes('this.resolvedDynItem(d).forwardCount'), true);
+  });
+});
+
+// ============================================================================
+// Suite 61: Animation Speed Full-Chain Reactivity, Perceptible Spread & Swiper/Hero Wiring (#380)
+// ============================================================================
+describe('Suite 61: Animation Speed Full-Chain Reactivity, Perceptible Spread & Swiper/Hero Wiring (#380)', () => {
+  it('enforces >= 3.0x perceptible duration/delay spread between fast and elegant while keeping balanced at 1.0x', () => {
+    assert.equal(Motion.speedFactor(ANIM_SPEED_BALANCED), 1.0);
+    assert.equal(Motion.delayFactor(ANIM_SPEED_BALANCED), 1.0);
+    assert.ok(Motion.speedFactor(ANIM_SPEED_FAST) <= 0.55);
+    assert.ok(Motion.speedFactor(ANIM_SPEED_ELEGANT) >= 1.65);
+    assert.ok(Motion.speedFactor(ANIM_SPEED_ELEGANT) / Motion.speedFactor(ANIM_SPEED_FAST) >= 3.0);
+    assert.ok(Motion.delayFactor(ANIM_SPEED_ELEGANT) / Motion.delayFactor(ANIM_SPEED_FAST) >= 3.0);
+
+    const tabF = Motion.tabSwitchAnim(ANIM_SPEED_FAST).duration as number;
+    const tabB = Motion.tabSwitchAnim(ANIM_SPEED_BALANCED).duration as number;
+    const tabE = Motion.tabSwitchAnim(ANIM_SPEED_ELEGANT).duration as number;
+    assert.ok(tabF < tabB && tabB < tabE, `tabSwitch ${tabF} / ${tabB} / ${tabE}`);
+    assert.ok(tabE / tabF >= 3.0, `expected tabSwitch ratio >= 3.0, got ${tabE / tabF}`);
+
+    const swF = Motion.swiperDuration(260, ANIM_SPEED_FAST);
+    const swB = Motion.swiperDuration(260, ANIM_SPEED_BALANCED);
+    const swE = Motion.swiperDuration(260, ANIM_SPEED_ELEGANT);
+    assert.ok(swF < swB && swB < swE, `swiper ${swF} / ${swB} / ${swE}`);
+    assert.equal(swB, 260);
+    assert.ok(swE / swF >= 3.0, `expected swiper ratio >= 3.0, got ${swE / swF}`);
+
+    // Cross-wave #367 Story comment sheet/sub-panel anims also achieve >= 3.0x spread
+    const scF = Motion.sheetCloseAnim(MOTION_VIVID, ANIM_SPEED_FAST).duration as number;
+    const scE = Motion.sheetCloseAnim(MOTION_VIVID, ANIM_SPEED_ELEGANT).duration as number;
+    assert.ok(scE / scF >= 3.0, `expected sheetClose ratio >= 3.0, got ${scE / scF}`);
+    const spF = Motion.subPanelCloseAnim(MOTION_VIVID, ANIM_SPEED_FAST).duration as number;
+    const spE = Motion.subPanelCloseAnim(MOTION_VIVID, ANIM_SPEED_ELEGANT).duration as number;
+    assert.ok(spE / spF >= 3.0, `expected subPanelClose ratio >= 3.0, got ${spE / spF}`);
+
+    const openF = HeroTransition.playerOpenDuration(ANIM_SPEED_FAST);
+    const openB = HeroTransition.playerOpenDuration(ANIM_SPEED_BALANCED);
+    const openE = HeroTransition.playerOpenDuration(ANIM_SPEED_ELEGANT);
+    assert.ok(openF < openB && openB < openE, `playerOpen ${openF} / ${openB} / ${openE}`);
+    assert.ok(openE / openF >= 3.0, `expected playerOpen ratio >= 3.0, got ${openE / openF}`);
+
+    const closeF = HeroTransition.playerCloseDuration(false, ANIM_SPEED_FAST);
+    const closeB = HeroTransition.playerCloseDuration(false, ANIM_SPEED_BALANCED);
+    const closeE = HeroTransition.playerCloseDuration(false, ANIM_SPEED_ELEGANT);
+    assert.ok(closeF < closeB && closeB < closeE);
+    assert.ok(closeE / closeF >= 3.0);
+
+    const fsF = HeroTransition.fullscreenDuration(ANIM_SPEED_FAST);
+    const fsB = HeroTransition.fullscreenDuration(ANIM_SPEED_BALANCED);
+    const fsE = HeroTransition.fullscreenDuration(ANIM_SPEED_ELEGANT);
+    assert.ok(fsF < fsB && fsB < fsE);
+    assert.ok(fsE / fsF >= 3.0);
+
+    assert.ok(Motion.navTransitionTimeoutMs(ANIM_SPEED_ELEGANT) > Motion.navTransitionTimeoutMs(ANIM_SPEED_BALANCED));
+    assert.ok(Motion.navTransitionTimeoutMs(ANIM_SPEED_ELEGANT) >= 1500);
+  });
+
+  it('reacts immediately to AppStorage animationSpeed changes and returns distinct curves per speed tier', () => {
+    const prev = AppStorage.get('animationSpeed');
+    try {
+      AppStorage.setOrCreate('animationSpeed', ANIM_SPEED_FAST);
+      assert.equal(Motion.currentAnimSpeed(), ANIM_SPEED_FAST);
+      const fastOpen = HeroTransition.playerOpenDuration();
+      const fastTab = Motion.tabSwitchAnim().duration as number;
+      const fastSnappy = Motion.flagshipSnappy().curve;
+      const fastFollow = Motion.flagshipFollow().curve;
+      const fastSpin = Motion.iconTapSpinAnim('vivid').curve;
+      const fastSmooth = Motion.smoothDecelFor();
+      const fastHeroCurve = HeroTransition.playerOpenCurveFor();
+      const fastSearchSpring = HeroTransition.searchOpenSpringFor();
+
+      AppStorage.setOrCreate('animationSpeed', ANIM_SPEED_ELEGANT);
+      assert.equal(Motion.currentAnimSpeed(), ANIM_SPEED_ELEGANT);
+      const elegOpen = HeroTransition.playerOpenDuration();
+      const elegTab = Motion.tabSwitchAnim().duration as number;
+      const elegSnappy = Motion.flagshipSnappy().curve;
+      const elegFollow = Motion.flagshipFollow().curve;
+      const elegSpin = Motion.iconTapSpinAnim('vivid').curve;
+      const elegSmooth = Motion.smoothDecelFor();
+      const elegHeroCurve = HeroTransition.playerOpenCurveFor();
+      const elegSearchSpring = HeroTransition.searchOpenSpringFor();
+
+      assert.ok(elegOpen > fastOpen * 3.0);
+      assert.ok(elegTab > fastTab * 3.0);
+      assert.notEqual(fastSnappy, elegSnappy);
+      assert.notEqual(fastFollow, elegFollow);
+      assert.notEqual(fastSpin, elegSpin);
+      assert.notEqual(fastSmooth, elegSmooth);
+      assert.notEqual(fastHeroCurve, elegHeroCurve);
+      assert.notEqual(fastSearchSpring, elegSearchSpring);
+
+      assert.equal(Motion.animSpeedLabel(ANIM_SPEED_FAST), '快速');
+      assert.equal(Motion.animSpeedLabel(ANIM_SPEED_BALANCED), '均衡');
+      assert.equal(Motion.animSpeedLabel(ANIM_SPEED_ELEGANT), '优雅');
+      assert.equal(Motion.normalizeAnimSpeed('unknown_tier'), ANIM_SPEED_BALANCED);
+    } finally {
+      if (prev === undefined) {
+        AppStorage.delete('animationSpeed');
+      } else {
+        AppStorage.setOrCreate('animationSpeed', prev);
+      }
+    }
+  });
+
+  it('routes animationSpeed strictly to appearance domain and guards reactive UI wiring, brother Swipers & live preview anchors', () => {
+    assert.equal(defaultAppSettings().animationSpeed, ANIM_SPEED_BALANCED);
+    assert.equal(classifyPrefsFieldDomain('animationSpeed'), 'appearance');
+    const base = defaultAppSettings();
+    const next = { ...base, animationSpeed: ANIM_SPEED_FAST };
+    assert.deepEqual(computeChangedPrefsDomains(base, next), {
+      appearance: true, danmaku: false, playback: false, filter: false, general: false, upRemarks: false, any: true
+    });
+
+    const hit = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_motion_anim');
+    assert.ok(hit !== undefined);
+    assert.ok(matchSettingsSearchRank(hit!, '动画速度', false, false) > 0);
+
+    const reactiveFiles = [
+      'entry/src/main/ets/common/SlidingSegment.ets',
+      'entry/src/main/ets/common/GlassToastHost.ets',
+      'entry/src/main/ets/common/Chrome.ets',
+      'entry/src/main/ets/common/MotionWidgets.ets',
+      'entry/src/main/ets/common/InAppPip.ets',
+      'entry/src/main/ets/feature/shell/ShellPage.ets',
+      'entry/src/main/ets/feature/shell/ShellTopBar.ets',
+      'entry/src/main/ets/feature/home/HomeTabPage.ets',
+      'entry/src/main/ets/feature/home/HomeFeedCanvas.ets',
+      'entry/src/main/ets/feature/home/MorphVideoCard.ets',
+      'entry/src/main/ets/feature/home/VideoCardView.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets',
+      'entry/src/main/ets/feature/listen/AudioMiniBar.ets',
+      'entry/src/main/ets/feature/player/PlayerPage.ets',
+      'entry/src/main/ets/feature/player/PlayerPanelHeader.ets',
+      'entry/src/main/ets/feature/player/PlayerFsFloatingPanel.ets',
+      'entry/src/main/ets/feature/story/StoryPage.ets',
+      'entry/src/main/ets/feature/story/StoryCommentSheet.ets',
+      'entry/src/main/ets/feature/search/SearchPage.ets',
+      'entry/src/main/ets/feature/up/UpSpacePage.ets',
+      'entry/src/main/ets/feature/mine/FavoritesPage.ets',
+      'entry/src/main/ets/feature/mine/HistoryPage.ets',
+      'entry/src/main/ets/feature/mine/MessagesPage.ets',
+      'entry/src/main/ets/feature/settings/SettingsWidgets.ets',
+      'entry/src/main/ets/feature/settings/SettingsAdvancedVisualPage.ets',
+      'entry/src/main/ets/pages/Index.ets'
+    ];
+    for (const rel of reactiveFiles) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(
+        src.includes("@StorageProp('animationSpeed')") || src.includes("@StorageLink('animationSpeed')"),
+        true,
+        `expected @StorageProp/@StorageLink('animationSpeed') in ${rel}`
+      );
+    }
+
+    const swiperFiles = [
+      'entry/src/main/ets/feature/home/HomeTabPage.ets',
+      'entry/src/main/ets/feature/home/HomeFeedCanvas.ets',
+      'entry/src/main/ets/feature/player/PlayerPage.ets',
+      'entry/src/main/ets/feature/story/StoryPage.ets',
+      'entry/src/main/ets/feature/up/UpSpacePage.ets',
+      'entry/src/main/ets/feature/mine/FavoritesPage.ets',
+      'entry/src/main/ets/feature/mine/HistoryPage.ets',
+      'entry/src/main/ets/feature/mine/MessagesPage.ets'
+    ];
+    for (const rel of swiperFiles) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(src.includes('Motion.swiperDuration('), true, `expected Motion.swiperDuration in ${rel}`);
+      assert.equal(/\.duration\((260|280)\)/.test(src), false, `found hardcoded Swiper duration in ${rel}`);
+    }
+
+    const storyCommentSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryCommentSheet.ets'), 'utf8');
+    assert.equal(storyCommentSrc.includes('Motion.readingOpts(this.animationSpeed)'), true);
+    assert.equal(storyCommentSrc.includes('Motion.panelTransition(this.motionMode, this.animationSpeed)'), true);
+
+    const storyHeroSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryHeroTransition.ets'), 'utf8');
+    assert.equal(storyHeroSrc.includes('Motion.smoothDecelFor()'), true);
+
+    const avSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsAdvancedVisualPage.ets'), 'utf8');
+    assert.equal(avSrc.includes("'settings_av_anim_speed_row'"), true);
+    assert.equal(avSrc.includes("'anim_speed_opt_'"), true);
+    assert.equal(avSrc.includes("'anim_speed_preview_replay'"), true);
+    assert.equal(avSrc.includes('Motion.animSpeedBadgeText('), true);
+    assert.equal(avSrc.includes("=> 'as_' + opt.id)"), true);
+
+    const indexSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/pages/Index.ets'), 'utf8');
+    assert.equal(indexSrc.includes('Motion.navTransitionTimeoutMs()'), true);
+  });
+});
+
+// ============================================================================
+// Suite 62: Card-to-Story Hero Transition when storyAutoAllVideos is enabled (#381)
+// ============================================================================
+describe('Suite 62: Card-to-Story Hero Transition when storyAutoAllVideos is enabled (#381)', () => {
+  it('computes slide shiftUp and stage target rects accurately across phone/foldable/tablet & landscape/portrait/unknown-dim/fill', () => {
+    const landRect = storyComputeHeroStageRect(390, 844, 40, 20, 1920, 1080, 'fit', false, false, {
+      left: 10, top: 280, width: 178, height: 103
+    });
+    assert.equal(landRect.left, 0);
+    assert.equal(landRect.width, 390);
+    assert.equal(landRect.height, 219);
+    const landShift = storyComputeSlideShiftUp(844, 219, 40, 20, 'fit', false, false);
+    assert.equal(landShift, 48);
+    assert.ok(Math.abs(landRect.top - ((844 - 219) * 0.5 - landShift)) < 0.01);
+
+    const portRect = storyComputeHeroStageRect(390, 844, 40, 20, 1080, 1920, 'fit', false, false, {
+      left: 202, top: 280, width: 178, height: 103
+    });
+    assert.equal(portRect.left, 0);
+    assert.equal(portRect.width, 390);
+    assert.equal(portRect.height, 693);
+    assert.ok(portRect.top >= 40, 'Portrait stage top must respect topInset');
+
+    const unknownRect = storyComputeHeroStageRect(390, 844, 40, 20, 0, 0, 'fit', false, false, {
+      left: 12, top: 300, width: 148, height: 92
+    });
+    assert.equal(unknownRect.left, 0);
+    assert.equal(unknownRect.width, 390);
+    assert.equal(unknownRect.height, 219);
+    assert.ok(Math.abs(unknownRect.top - landRect.top) < 0.01);
+
+    const fillRect = storyComputeHeroStageRect(390, 844, 40, 20, 1920, 1080, 'fill', false, false, null);
+    assert.deepEqual(fillRect, { left: 0, top: 0, width: 390, height: 844 });
+    assert.equal(storyComputeSlideShiftUp(844, 219, 40, 20, 'fill', false, false), 0);
+    assert.equal(storyComputeSlideShiftUp(844, 219, 40, 20, 'fit', true, false), 0);
+    assert.equal(storyComputeSlideShiftUp(844, 219, 40, 20, 'fit', false, true), 0);
+
+    const foldPort = storyComputeHeroStageRect(840, 760, 32, 16, 1080, 1920, 'fit', false, false, {
+      left: 20, top: 180, width: 240, height: 140
+    });
+    assert.equal(foldPort.height, 760);
+    assert.ok(foldPort.left > 180 && foldPort.left < 230);
+
+    const tabLand = storyComputeHeroStageRect(1200, 750, 28, 16, 1920, 1080, 'fit', false, false, {
+      left: 40, top: 200, width: 260, height: 150
+    });
+    assert.equal(tabLand.width, 1200);
+    assert.equal(tabLand.height, 675);
+  });
+
+  it('selects pure GPU scale for matching aspect and undistorted box-morph for aspect-mismatched portrait/fill stages', () => {
+    const src = { left: 10, top: 280, width: 178, height: 103 };
+    const landDst = { left: 0, top: 264.5, width: 390, height: 219 };
+    const gpuPlan = storyComputeCardFlyerPlan(src, 12, landDst);
+    assert.equal(gpuPlan.useBoxMorph, false);
+    assert.ok(Math.abs(gpuPlan.scaleX - 178 / 390) < 0.001);
+    assert.ok(Math.abs(gpuPlan.scaleY - 103 / 219) < 0.001);
+    assert.equal(gpuPlan.tx, 10);
+    assert.equal(gpuPlan.ty, 280);
+    assert.ok(gpuPlan.radius > 12 && gpuPlan.radius <= 56);
+
+    const portDst = { left: 0, top: 40.5, width: 390, height: 693 };
+    const morphPlan = storyComputeCardFlyerPlan(src, 12, portDst);
+    assert.equal(morphPlan.useBoxMorph, true);
+    assert.equal(morphPlan.scaleX, 1);
+    assert.equal(morphPlan.scaleY, 1);
+    assert.equal(morphPlan.tx, 10);
+    assert.equal(morphPlan.ty, 280);
+    assert.equal(morphPlan.radius, 12);
+  });
+
+  it('enforces card-pop eligibility across stack depths, swipe-away, rotation, and disabled toggle', () => {
+    const bvKey = storyResolveHeroEntryMatchKey('BV1xx411c7mD', 0, 0);
+    assert.equal(bvKey, 'bv:BV1xx411c7mD');
+    const aidKey = storyResolveHeroEntryMatchKey('', 170001, 0);
+    assert.ok(aidKey.startsWith('bv:BV'));
+
+    const snap = {
+      nodeId: 'hl_mvc_1',
+      matchKey: bvKey,
+      rect: { left: 10, top: 280, width: 178, height: 103 },
+      radiusVp: 12,
+      winW: 390,
+      winH: 844,
+      capturedAt: Date.now()
+    };
+    assert.equal(storyCanHeroPopToCard(STORY_HERO_MODE_CARD, snap, true, 0, 0, bvKey, 390, 844), true);
+    assert.equal(storyCanHeroPopToCard(STORY_HERO_MODE_CARD, snap, true, 1, 0, 'bv:BV1other00000', 390, 844), false);
+    assert.equal(storyCanHeroPopToCard(STORY_HERO_MODE_CARD, snap, true, 0, 0, 'bv:BV1other00000', 390, 844), false);
+    assert.equal(storyCanHeroPopToCard(STORY_HERO_MODE_CARD, snap, true, 0, 0, bvKey, 844, 390), false);
+    assert.equal(storyCanHeroPopToCard(STORY_HERO_MODE_CARD, snap, false, 0, 0, bvKey, 390, 844), false);
+    assert.equal(storyCanHeroPopToCard(STORY_HERO_MODE_ORB, snap, true, 0, 0, bvKey, 390, 844), false);
+    assert.equal(storyCanHeroPopToCard(STORY_HERO_MODE_NONE, snap, true, 0, 0, bvKey, 390, 844), false);
+
+    const flyModel = new StoryHeroFlyModel();
+    const srcRect = { left: 10, top: 280, width: 178, height: 103 };
+    const landDst = { left: 0, top: 264.5, width: 390, height: 219 };
+    const gpuPlan = storyComputeCardFlyerPlan(srcRect, 12, landDst);
+    flyModel.armCardPushStart('file:///local/cover.jpg', srcRect, landDst, gpuPlan);
+    assert.equal(flyModel.active, true);
+    assert.equal(flyModel.syncLoadCover, true);
+    assert.equal(flyModel.useBoxMorph, false);
+    assert.equal(flyModel.boxW, 390);
+    assert.equal(flyModel.boxH, 219);
+    assert.equal(flyModel.tx, 10);
+    flyModel.applyCardPushEnd(landDst);
+    assert.equal(flyModel.scaleX, 1);
+    assert.equal(flyModel.scaleY, 1);
+    assert.equal(flyModel.tx, 0);
+    assert.equal(flyModel.ty, 264.5);
+    assert.equal(flyModel.radius, 0);
+
+    const portDst = { left: 0, top: 40.5, width: 390, height: 693 };
+    const morphPlan = storyComputeCardFlyerPlan(srcRect, 12, portDst);
+    flyModel.armCardPopStart('https://example.com/cover.jpg', portDst, morphPlan);
+    assert.equal(flyModel.syncLoadCover, false);
+    assert.equal(flyModel.useBoxMorph, true);
+    assert.equal(flyModel.boxW, 390);
+    assert.equal(flyModel.boxH, 693);
+    flyModel.applyCardPopEnd(srcRect, 12, morphPlan);
+    assert.equal(flyModel.boxW, 178);
+    assert.equal(flyModel.boxH, 103);
+    assert.equal(flyModel.tx, 10);
+    assert.equal(flyModel.ty, 280);
+    assert.equal(flyModel.radius, 12);
+
+    flyModel.reset();
+    assert.equal(flyModel.active, false);
+    assert.equal(flyModel.coverSrc, '');
+    assert.equal(flyModel.useBoxMorph, false);
+  });
+
+  it('preserves pending card HeroSourceSnapshot when pushFreshPlayerRoute redirects to Story under storyAutoAllVideos', () => {
+    const prevCfg = { ...PrefsStore.settings() };
+    try {
+      const nextCfg = { ...prevCfg, storyAutoAllVideos: true, longTakeTransitionOn: true };
+      PrefsStore.saveSettings(nextCfg);
+      AppStorage.setOrCreate('playerWinWidthVp', 390);
+      AppStorage.setOrCreate('playerWinHeightVp', 844);
+
+      const mockUiCtx = {
+        getComponentUtils: () => ({
+          getRectangleById: (_id: string) => ({
+            size: { width: 534, height: 309 },
+            scale: { x: 1, y: 1 },
+            translate: { x: 0, y: 0 },
+            windowOffset: { x: 30, y: 840 }
+          })
+        }),
+        px2vp: (v: number) => v / 3
+      };
+
+      const targetBvid = 'BV1StoryHero381';
+      const matchKey = HeroTransition.playerMatchKey(targetBvid);
+      HeroTransition.captureForStory(mockUiCtx as never, 'dock_story_orb', 24);
+      HeroTransition.captureForPlayer(mockUiCtx as never, 'hl_mvc_381', 12, matchKey);
+
+      const pushed: Array<{ name: string; param: unknown }> = [];
+      const mockStack = {
+        pushPath: (info: { name: string; param: unknown }) => {
+          pushed.push(info);
+        },
+        replacePath: (_info: { name: string; param: unknown }) => {}
+      };
+
+      pushFreshPlayerRoute(mockStack as never, {
+        bvid: targetBvid,
+        aid: 0,
+        cid: 0,
+        title: 'Test Video',
+        cover: 'https://i0.hdslb.com/bfs/archive/test381.jpg',
+        ownerName: 'UP',
+        ownerMid: 1001,
+        ownerFace: '',
+        duration: 120,
+        videoWidth: 1920,
+        videoHeight: 1080
+      });
+
+      assert.equal(pushed.length, 1);
+      assert.equal(pushed[0].name, 'story');
+      assert.equal(HeroTransition.consumePendingStorySource(), null);
+      const claimed = HeroTransition.consumePendingPlayerSource(matchKey);
+      assert.ok(claimed !== null, 'pendingPlayer card snapshot must NOT be cleared on Story redirect');
+      assert.equal(claimed!.nodeId, 'hl_mvc_381');
+      assert.equal(claimed!.rect.left, 10);
+      assert.equal(claimed!.rect.top, 280);
+      assert.equal(claimed!.rect.width, 178);
+      assert.equal(claimed!.rect.height, 103);
+
+      HeroTransition.captureForPlayer(mockUiCtx as never, 'hl_mvc_381', 12, matchKey);
+      HeroTransition.captureForStory(mockUiCtx as never, 'dock_story_orb', 24);
+      replaceFreshStoryRoute(mockStack as never, { initialItems: [], startIndex: 0 });
+      assert.equal(HeroTransition.consumePendingPlayerSource(matchKey), null);
+      assert.equal(HeroTransition.consumePendingStorySource(), null);
+    } finally {
+      HeroTransition.clearPendingPlayerSource();
+      HeroTransition.clearPendingStorySource();
+      PrefsStore.saveSettings(prevCfg);
+    }
+  });
+
+  it('guards HomeFeedCanvas, NavRouteHelper, StoryPage (all back paths) & Index hero-handoff contracts (#381)', () => {
+    const homeCanvasSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/HomeFeedCanvas.ets'), 'utf8');
+    const navHelperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/NavRouteHelper.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const indexSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/pages/Index.ets'), 'utf8');
+
+    const homeDirectIdx = homeCanvasSrc.indexOf('if (enterStoryDirectly)');
+    assert.ok(homeDirectIdx > 0);
+    const homeDirectBlock = homeCanvasSrc.slice(homeDirectIdx, homeDirectIdx + 360);
+    assert.equal(homeDirectBlock.includes('HeroTransition.clearPendingPlayerSource()'), false);
+    assert.equal(homeDirectBlock.includes('HeroTransition.clearPendingStorySource()'), true);
+
+    const navDirectIdx = navHelperSrc.indexOf('if (shouldRedirectPlayerParamToStory(param))');
+    assert.ok(navDirectIdx > 0);
+    const navDirectBlock = navHelperSrc.slice(navDirectIdx, navDirectIdx + 360);
+    assert.equal(navDirectBlock.includes('HeroTransition.clearPendingPlayerSource()'), false);
+    assert.equal(navDirectBlock.includes('HeroTransition.clearPendingStorySource()'), true);
+
+    assert.equal(storySrc.includes('consumePendingPlayerSource('), true);
+    assert.equal(storySrc.includes('StoryHeroFlyOverlay('), true);
+    assert.equal(storySrc.includes('storyComputeHeroStageRect('), true);
+    assert.equal(storySrc.includes('storyCanHeroPopToCard('), true);
+    assert.equal(indexSrc.includes('handler.onPopEnded(ok);'), true);
+
+    // Both KeyboardShortcuts back handler and NavDestination.onBackPressed must call canHeroPop()
+    const canHeroPopMatches = storySrc.match(/if \(this\.canHeroPop\(\)\)/g) ?? [];
+    assert.equal(canHeroPopMatches.length, 2, 'Both StoryPage back handlers must use canHeroPop()');
+  });
+});
+
+// ============================================================================
+// Suite 63: Video-Stage Glass Contrast Policy & Brightness/Volume HUD Readability (#382)
+// ============================================================================
+function srgbRelativeLuminance(r8: number, g8: number, b8: number): number {
+  const linearize = (v: number): number => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * linearize(r8) + 0.7152 * linearize(g8) + 0.0722 * linearize(b8);
+}
+
+function contrastWhiteOverTintedWhite(alpha8: number, rTint: number, gTint: number, bTint: number): number {
+  const a = alpha8 / 255;
+  const r = 255 * (1 - a) + rTint * a;
+  const g = 255 * (1 - a) + gTint * a;
+  const b = 255 * (1 - a) + bTint * a;
+  const lBg = srgbRelativeLuminance(r, g, b);
+  return (1.0 + 0.05) / (lBg + 0.05);
+}
+
+describe('Suite 63: Video-Stage Glass Contrast Policy & Brightness/Volume HUD Readability (#382)', () => {
+  it('disables native colorInvert on video-stage glass across all strengths and compute tiers', () => {
+    for (const strength of [0, 25, 59, 60, 80, 95, 100]) {
+      assert.equal(videoStageGlassInvertAllowed(strength, false), false);
+      assert.equal(videoStageGlassInvertAllowed(strength, true), false);
+    }
+  });
+
+  it('maintains WCAG AA white-on-white contrast for HUD glass and graphic contrast for video controls even at 100% strength', () => {
+    const hud0 = videoStageGlassTintAlpha(0, false, false, true);
+    const hud50 = videoStageGlassTintAlpha(50, false, false, true);
+    const hud60 = videoStageGlassTintAlpha(60, false, false, true);
+    const hud80 = videoStageGlassTintAlpha(80, false, false, true);
+    const hud100 = videoStageGlassTintAlpha(100, false, false, true);
+    assert.ok(hud0 > hud50 && hud50 > hud60 && hud60 > hud80 && hud80 > hud100,
+      'HUD tint alpha must thin smoothly as strength rises');
+    assert.ok(hud100 >= 0x96, 'even at 100% strength HUD glass must retain >= 0x96 smoky obsidian backing');
+
+    const hudCr100 = contrastWhiteOverTintedWhite(hud100, 0x0F, 0x14, 0x20);
+    assert.ok(hudCr100 >= 4.5, `HUD 100% contrast ratio on white must be >= 4.5, got ${hudCr100.toFixed(2)}`);
+
+    const btn60 = videoStageGlassTintAlpha(60, false, false, false);
+    const btn80 = videoStageGlassTintAlpha(80, false, false, false);
+    const btn100 = videoStageGlassTintAlpha(100, false, false, false);
+    assert.ok(btn60 > btn80 && btn80 > btn100);
+    assert.ok(hud100 > btn100, 'numeric HUD pills must have stronger smoky backing than interactive icon buttons');
+    const btnCr100 = contrastWhiteOverTintedWhite(btn100, 0x14, 0x1A, 0x26);
+    assert.ok(btnCr100 >= 3.0, `button 100% contrast ratio on white must meet WCAG 3.0:1, got ${btnCr100.toFixed(2)}`);
+
+    assert.ok(videoStageGlassTintAlpha(80, true, false, true) > hud80);
+    assert.ok(videoStageGlassTintAlpha(100, false, true, true) >= 0xB8);
+    assert.equal(videoStageGlassTintAlpha(Number.NaN, false, false, true), hud80);
+    assert.equal(videoStageGlassTintAlpha(999, false, false, true), hud100);
+    assert.equal(videoStageGlassTintAlpha(-20, false, false, true), hud0);
+  });
+
+  it('keeps non-native Rosen blur fallback tint above contrast floor at 100% strength', () => {
+    const blurHud0 = videoStageBlurTintAlpha(0, false, true);
+    const blurHud80 = videoStageBlurTintAlpha(80, false, true);
+    const blurHud100 = videoStageBlurTintAlpha(100, false, true);
+    assert.ok(blurHud0 > blurHud80 && blurHud80 > blurHud100);
+    assert.ok(blurHud100 >= 0xA0, 'HUD Rosen blur fallback must keep >= 0xA0 smoky backing at 100%');
+    assert.ok(contrastWhiteOverTintedWhite(blurHud100, 0x0F, 0x14, 0x20) >= 5.0);
+
+    const blurBtn100 = videoStageBlurTintAlpha(100, false, false);
+    assert.ok(blurBtn100 >= 0x78, 'video button Rosen blur fallback must keep >= 0x78 backing at 100%');
+    assert.ok(videoStageBlurTintAlpha(80, true, true) > blurHud80);
+  });
+
+  it('locks down Mat, PlayerGestureOverlay, PlayerFsStatus, PlayerPage, StoryGestureOverlay, StoryPage & LivePlayerPage wiring', () => {
+    const matSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/Mat.ets'), 'utf8');
+    const playerOverlaySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerGestureOverlay.ets'), 'utf8');
+    const playerFsStatusSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerFsStatus.ets'), 'utf8');
+    const playerPageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const storyOverlaySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryGestureOverlay.ets'), 'utf8');
+    const storyPageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+
+    assert.equal(matSrc.includes('videoStageGlassInvertAllowed('), true);
+    assert.equal(matSrc.includes('videoStageGlassTintAlpha('), true);
+    assert.equal(matSrc.includes('videoStageBlurTintAlpha('), true);
+    const makeVideoBlock = matSrc.slice(
+      matSrc.indexOf('private static makeVideoStageGlass('),
+      matSrc.indexOf('static bar(')
+    );
+    assert.equal(makeVideoBlock.includes('tint: string | undefined = undefined'), false,
+      'makeVideoStageGlass must never leave materialColor undefined at high glassStrength');
+
+    assert.equal(playerOverlaySrc.includes('@Prop glassStrength: number = GLASS_STRENGTH_DEFAULT;'), true);
+    assert.equal(playerOverlaySrc.includes('@Prop isFullscreen: boolean = false;'), true);
+    assert.equal(playerOverlaySrc.includes(".id('player_gesture_hud')"), true);
+    assert.equal(playerOverlaySrc.includes(".id('player_gesture_hud_pct')"), true);
+    assert.equal(playerOverlaySrc.includes('const HUD_TEXT_SHADOW: Array<ShadowOptions>'), true);
+    assert.equal(playerOverlaySrc.includes('this.isFullscreen ? 248 : 228'), true);
+    assert.equal(playerOverlaySrc.includes('this.isFullscreen ? 14 : 13'), true);
+
+    const centerStart = playerPageSrc.indexOf('PlayerCenterGestureHudOverlay({');
+    const centerEnd = playerPageSrc.indexOf('})', centerStart);
+    assert.ok(centerStart > 0 && centerEnd > centerStart);
+    const centerOverlayCall = playerPageSrc.slice(centerStart, centerEnd + 2);
+    assert.equal(centerOverlayCall.includes('glassStrength: this.glassStrength'), true);
+    assert.equal(centerOverlayCall.includes('isFullscreen: this.isFullscreen'), true);
+
+    // Brother HUD overlays: PlayerFsStatus, Story & LivePlayerPage stay aligned
+    assert.equal(playerFsStatusSrc.includes("@StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;"), true);
+    assert.equal(playerFsStatusSrc.includes('this.glassStrength, true)'), true);
+    assert.equal(storyOverlaySrc.includes('@Prop glassStrength: number = GLASS_STRENGTH_DEFAULT;'), true);
+    assert.equal(storyOverlaySrc.includes('const STORY_HUD_TEXT_SHADOW: Array<ShadowOptions>'), true);
+    assert.equal(storyPageSrc.includes('glassStrength: this.glassStrength'), true);
+    assert.equal(liveSrc.includes(".id('live_gesture_hud')"), true);
+    assert.equal(liveSrc.includes(".backgroundColor('#BD000000')"), true);
   });
 });

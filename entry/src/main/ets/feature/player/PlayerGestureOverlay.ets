@@ -1,7 +1,7 @@
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
-import { Mat } from '../../common/Mat';
-import { Motion } from '../../common/Motion';
+import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
+import { ANIM_SPEED_BALANCED, Motion } from '../../common/Motion';
 import { Tokens } from '../../common/Tokens';
 import { VideoShotCache, VideoShotPreviewCanvas } from '../../core/player/VideoShotPreview';
 import { PrefsStore } from '../../core/storage/PrefsStore';
@@ -11,6 +11,11 @@ import {
   ZoomHudMetrics
 } from './PlayerGestureEngine';
 import { formatVideoScale, LONG_SLIDE_SPEEDS, VIDEO_SCALE_SNAP_EPS } from './PlayerModels';
+
+const HUD_TEXT_SHADOW: Array<ShadowOptions> = [
+  { radius: 2.5, color: '#CC000000', offsetX: 0, offsetY: 1 },
+  { radius: 6, color: '#66000000', offsetX: 0, offsetY: 0 }
+];
 
 /**
  * 独立顶部长按倍速 & 上滑锁定胶囊浮层组件：
@@ -29,7 +34,9 @@ export struct PlayerSpeedHudOverlay {
   @Prop immersiveActive: boolean = false;
   @Prop themeDark: boolean = true;
   @Prop materialQuality: string = '';
+  @Prop glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @Prop settingsRev: number = 0;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   onRestoreLockedSpeed: () => void = () => {};
 
   private speedLockUnlockModeNow(): string {
@@ -60,7 +67,7 @@ export struct PlayerSpeedHudOverlay {
           .maxFontScale(1.15)
           .fontColor([this.hud.longPressUnlockArmed || this.hud.longPressLockArmed
             ? Tokens.accent
-            : Mat.videoCtrlIcon(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF')])
+            : Mat.videoCtrlIcon(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF', this.glassStrength)])
         Text(this.isSwipeUnlockActiveInLongPress()
           ? (this.hud.longPressUnlockArmed
             ? ('松手恢复 ' + this.speedBeforeBoost + 'x')
@@ -72,8 +79,8 @@ export struct PlayerSpeedHudOverlay {
           .maxFontScale(1.15)
           .maxLines(1)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF'))
-          .textShadow({ radius: 3, color: '#73000000', offsetY: 1 })
+          .fontColor(Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF', this.glassStrength))
+          .textShadow(HUD_TEXT_SHADOW)
       }
       if (PrefsStore.settings().longPressSlideSpeed) {
         Row({ space: 6 }) {
@@ -85,7 +92,7 @@ export struct PlayerSpeedHudOverlay {
               .fontWeight(this.playbackSpeed === sp ? FontWeight.Bold : FontWeight.Normal)
               .fontColor(this.playbackSpeed === sp
                 ? Tokens.accent
-                : Mat.videoCtrlSubFg(this.immersiveActive, inScope, this.materialQuality, '#CCFFFFFF'))
+                : Mat.videoCtrlSubFg(this.immersiveActive, inScope, this.materialQuality, '#CCFFFFFF', this.glassStrength))
           }, (sp: number) => 'lps_' + sp)
         }
       }
@@ -97,7 +104,7 @@ export struct PlayerSpeedHudOverlay {
             .fontSize(11)
             .fontColor([(this.hud.longPressLockArmed || this.hud.longPressUnlockArmed)
               ? Tokens.accent
-              : Mat.videoCtrlSubIcon(this.immersiveActive, inScope, this.materialQuality, '#CCFFFFFF')])
+              : Mat.videoCtrlSubIcon(this.immersiveActive, inScope, this.materialQuality, '#CCFFFFFF', this.glassStrength)])
           Text(this.isSwipeUnlockActiveInLongPress()
             ? (this.hud.longPressUnlockArmed
               ? '已触发解锁区'
@@ -109,7 +116,7 @@ export struct PlayerSpeedHudOverlay {
             .fontSize(10.5)
             .fontColor((this.hud.longPressLockArmed || this.hud.longPressUnlockArmed)
               ? Tokens.accent
-              : Mat.videoCtrlSubFg(this.immersiveActive, inScope, this.materialQuality, '#CCFFFFFF'))
+              : Mat.videoCtrlSubFg(this.immersiveActive, inScope, this.materialQuality, '#CCFFFFFF', this.glassStrength))
         }
       }
     }
@@ -121,18 +128,18 @@ export struct PlayerSpeedHudOverlay {
       this.materialQuality,
       (this.hud.longPressLockArmed || this.hud.longPressUnlockArmed) ? '#CC111827' : '#B8000000'
     ))
-    .backgroundEffect(Mat.videoCtrlEffect(this.immersiveActive, inScope, this.materialQuality))
+    .backgroundEffect(Mat.videoCtrlEffect(this.immersiveActive, inScope, this.materialQuality, this.glassStrength, true))
     .border((this.hud.longPressLockArmed || this.hud.longPressUnlockArmed)
       ? { width: 1, color: Tokens.accent }
-      : Mat.videoCtrlBorder(this.immersiveActive, inScope, this.materialQuality, { width: 0.5, color: '#33FFFFFF' }))
+      : Mat.videoCtrlBorder(this.immersiveActive, inScope, this.materialQuality, { width: 0.5, color: '#33FFFFFF' }, this.glassStrength))
     .shadow(Mat.videoCtrlShadow(this.immersiveActive, inScope, this.materialQuality))
-    .systemMaterial(Mat.videoCtrl(this.immersiveActive, false, inScope, this.themeDark, this.materialQuality))
+    .systemMaterial(Mat.videoCtrl(this.immersiveActive, false, inScope, this.themeDark, this.materialQuality, this.glassStrength))
     .translate({ y: this.hud.longPressDragOffsetY })
     .scale({
       x: (this.hud.longPressLockArmed || this.hud.longPressUnlockArmed) ? 1.03 : 1.0,
       y: (this.hud.longPressLockArmed || this.hud.longPressUnlockArmed) ? 1.03 : 1.0
     })
-    .animation({ duration: 150, curve: Curve.EaseOut })
+    .animation({ duration: Motion.scaleDuration(150, this.animationSpeed, 55), curve: Curve.EaseOut })
     .alignItems(HorizontalAlign.Center)
     .id('player_long_press_speed_hud')
   }
@@ -160,16 +167,16 @@ export struct PlayerSpeedHudOverlay {
         .fontSize(11)
         .maxFontScale(1.15)
         .fontWeight(FontWeight.Medium)
-        .fontColor(Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF'))
-        .textShadow({ radius: 3, color: '#73000000', offsetY: 1 })
+        .fontColor(Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF', this.glassStrength))
+        .textShadow(HUD_TEXT_SHADOW)
     }
     .padding({ left: 12, right: 12, top: 6, bottom: 6 })
     .borderRadius(Tokens.rPill)
     .backgroundColor(Mat.videoCtrlBg(this.immersiveActive, inScope, this.materialQuality, '#B8000000'))
-    .backgroundEffect(Mat.videoCtrlEffect(this.immersiveActive, inScope, this.materialQuality))
-    .border(Mat.videoCtrlBorder(this.immersiveActive, inScope, this.materialQuality, { width: 0.5, color: '#33FFFFFF' }))
+    .backgroundEffect(Mat.videoCtrlEffect(this.immersiveActive, inScope, this.materialQuality, this.glassStrength))
+    .border(Mat.videoCtrlBorder(this.immersiveActive, inScope, this.materialQuality, { width: 0.5, color: '#33FFFFFF' }, this.glassStrength))
     .shadow(Mat.videoCtrlShadow(this.immersiveActive, inScope, this.materialQuality))
-    .systemMaterial(Mat.videoCtrl(this.immersiveActive, true, inScope, this.themeDark, this.materialQuality))
+    .systemMaterial(Mat.videoCtrl(this.immersiveActive, true, inScope, this.themeDark, this.materialQuality, this.glassStrength))
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
     .id('player_speed_locked_pill')
     .onClick(() => {
@@ -269,7 +276,7 @@ export struct PlayerSpeedHudOverlay {
       .padding({ top: this.topPadLockedPill })
       .alignItems(HorizontalAlign.Center)
       .position({ x: 0, y: 0 })
-      .transition(Motion.pillFloatTransition())
+      .transition(Motion.pillFloatTransition(this.animationSpeed))
       .hitTestBehavior(HitTestMode.Transparent)
     }
   }
@@ -301,6 +308,8 @@ export struct PlayerCenterGestureHudOverlay {
   @Prop immersiveActive: boolean = false;
   @Prop themeDark: boolean = true;
   @Prop materialQuality: string = '';
+  @Prop glassStrength: number = GLASS_STRENGTH_DEFAULT;
+  @Prop isFullscreen: boolean = false;
   videoShotCache: VideoShotCache = new VideoShotCache();
 
   private isVideoZoomedNow(): boolean {
@@ -311,47 +320,59 @@ export struct PlayerCenterGestureHudOverlay {
     return playerComputeZoomHudMetrics(this.videoScale);
   }
 
+  private gestureHudTrackWidth(): number {
+    return this.isFullscreen ? 116 : 104;
+  }
+
   @Builder
   private gestureHudInner(inScope: boolean) {
     Row({ space: 10 }) {
       SymbolGlyph(this.hud.gestureHudKind === 'brightness'
         ? $r('sys.symbol.sun_max')
         : (this.hud.gestureHudPct <= 0 ? $r('sys.symbol.speaker_slash') : $r('sys.symbol.speaker_wave_2')))
-        .fontSize(17)
-        .fontColor([Mat.videoCtrlIcon(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF')])
+        .fontSize(this.isFullscreen ? 19 : 17)
+        .fontColor([Mat.videoCtrlIcon(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF', this.glassStrength)])
 
       Stack({ alignContent: Alignment.Start }) {
         Row()
-          .width(104)
-          .height(4)
-          .borderRadius(2)
-          .backgroundColor('#66FFFFFF')
+          .width(this.gestureHudTrackWidth())
+          .height(4.5)
+          .borderRadius(2.25)
+          .backgroundColor('#6BFFFFFF')
+          .border({ width: 0.5, color: '#33000000' })
         Row()
-          .width(Math.max(0, Math.min(104, Math.round(104 * this.hud.gestureHudRatio))))
-          .height(4)
-          .borderRadius(2)
+          .width(Math.max(0, Math.min(this.gestureHudTrackWidth(), Math.round(this.gestureHudTrackWidth() * this.hud.gestureHudRatio))))
+          .height(4.5)
+          .borderRadius(2.25)
           .backgroundColor(Tokens.accent)
       }
-      .width(104)
-      .height(4)
+      .width(this.gestureHudTrackWidth())
+      .height(4.5)
 
       Text(this.hud.gestureHudPct + '%')
-        .fontSize(Tokens.fsCaption)
+        .id('player_gesture_hud_pct')
+        .fontSize(this.isFullscreen ? 14 : 13)
         .maxFontScale(1.15)
         .maxLines(1)
         .fontWeight(FontWeight.Bold)
-        .fontColor(Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF'))
-        .textShadow({ radius: 4, color: '#8C000000', offsetY: 1 })
-        .width(44)
+        .fontColor(Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF', this.glassStrength))
+        .textShadow(HUD_TEXT_SHADOW)
+        .width(this.isFullscreen ? 48 : 44)
         .textAlign(TextAlign.End)
     }
-    .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+    .id('player_gesture_hud')
+    .padding({
+      left: this.isFullscreen ? 16 : 14,
+      right: this.isFullscreen ? 16 : 14,
+      top: this.isFullscreen ? 11 : 10,
+      bottom: this.isFullscreen ? 11 : 10
+    })
     .borderRadius(Tokens.rPill)
     .backgroundColor(Mat.videoCtrlBg(this.immersiveActive, inScope, this.materialQuality, '#D4000000'))
-    .backgroundEffect(Mat.videoCtrlEffect(this.immersiveActive, inScope, this.materialQuality))
-    .border(Mat.videoCtrlBorder(this.immersiveActive, inScope, this.materialQuality, { width: 0.5, color: '#38FFFFFF' }))
+    .backgroundEffect(Mat.videoCtrlEffect(this.immersiveActive, inScope, this.materialQuality, this.glassStrength, true))
+    .border(Mat.videoCtrlBorder(this.immersiveActive, inScope, this.materialQuality, { width: 0.5, color: '#38FFFFFF' }, this.glassStrength))
     .shadow(Mat.videoCtrlShadow(this.immersiveActive, inScope, this.materialQuality))
-    .systemMaterial(Mat.videoCtrl(this.immersiveActive, false, inScope, this.themeDark, this.materialQuality))
+    .systemMaterial(Mat.videoCtrl(this.immersiveActive, false, inScope, this.themeDark, this.materialQuality, this.glassStrength))
     .alignItems(VerticalAlign.Center)
     .hitTestBehavior(HitTestMode.None)
   }
@@ -374,21 +395,21 @@ export struct PlayerCenterGestureHudOverlay {
     Row({ space: 6 }) {
       SymbolGlyph($r('sys.symbol.magnifyingglass'))
         .fontSize(14)
-        .fontColor([Mat.videoCtrlIcon(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF')])
+        .fontColor([Mat.videoCtrlIcon(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF', this.glassStrength)])
       Text('全景视场角 ' + Math.round(this.vrFovDeg) + '\u00B0')
         .fontSize(12.5)
         .maxFontScale(1.15)
         .fontWeight(FontWeight.Medium)
-        .fontColor(Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF'))
-        .textShadow({ radius: 3, color: '#73000000', offsetY: 1 })
+        .fontColor(Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF', this.glassStrength))
+        .textShadow(HUD_TEXT_SHADOW)
     }
     .padding({ left: 14, right: 14, top: 7, bottom: 7 })
     .borderRadius(Tokens.rPill)
     .backgroundColor(Mat.videoCtrlBg(this.immersiveActive, inScope, this.materialQuality, '#CC000000'))
-    .backgroundEffect(Mat.videoCtrlEffect(this.immersiveActive, inScope, this.materialQuality))
-    .border(Mat.videoCtrlBorder(this.immersiveActive, inScope, this.materialQuality, { width: 0.5, color: '#38FFFFFF' }))
+    .backgroundEffect(Mat.videoCtrlEffect(this.immersiveActive, inScope, this.materialQuality, this.glassStrength, true))
+    .border(Mat.videoCtrlBorder(this.immersiveActive, inScope, this.materialQuality, { width: 0.5, color: '#38FFFFFF' }, this.glassStrength))
     .shadow(Mat.videoCtrlShadow(this.immersiveActive, inScope, this.materialQuality))
-    .systemMaterial(Mat.videoCtrl(this.immersiveActive, false, inScope, this.themeDark, this.materialQuality))
+    .systemMaterial(Mat.videoCtrl(this.immersiveActive, false, inScope, this.themeDark, this.materialQuality, this.glassStrength))
     .hitTestBehavior(HitTestMode.None)
   }
 
@@ -410,19 +431,20 @@ export struct PlayerCenterGestureHudOverlay {
     Row({ space: 10 }) {
       SymbolGlyph($r('sys.symbol.magnifyingglass'))
         .fontSize(16)
-        .fontColor([Mat.videoCtrlIcon(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF')])
+        .fontColor([Mat.videoCtrlIcon(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF', this.glassStrength)])
 
       Stack({ alignContent: Alignment.Center }) {
         Row()
           .width(104)
           .height(4)
           .borderRadius(2)
-          .backgroundColor('#59FFFFFF')
+          .backgroundColor('#6BFFFFFF')
+          .border({ width: 0.5, color: '#33000000' })
         Row()
           .width(1.5)
           .height(8)
           .borderRadius(1)
-          .backgroundColor('#A6FFFFFF')
+          .backgroundColor('#C4FFFFFF')
         if (this.zoomMetrics().barWidth > 0) {
           Row()
             .width(this.zoomMetrics().barWidth)
@@ -436,23 +458,23 @@ export struct PlayerCenterGestureHudOverlay {
       .height(8)
 
       Text(formatVideoScale(this.videoScale))
-        .fontSize(Tokens.fsCaption)
+        .fontSize(this.isFullscreen ? 14 : 13)
         .maxFontScale(1.15)
         .fontWeight(FontWeight.Bold)
         .fontColor(!this.isVideoZoomedNow()
           ? Tokens.accent
-          : Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF'))
-        .textShadow({ radius: 3, color: '#80000000', offsetY: 1 })
+          : Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF', this.glassStrength))
+        .textShadow(HUD_TEXT_SHADOW)
         .width(46)
         .textAlign(TextAlign.End)
     }
     .padding({ left: 14, right: 14, top: 10, bottom: 10 })
     .borderRadius(Tokens.rPill)
     .backgroundColor(Mat.videoCtrlBg(this.immersiveActive, inScope, this.materialQuality, '#CC000000'))
-    .backgroundEffect(Mat.videoCtrlEffect(this.immersiveActive, inScope, this.materialQuality))
-    .border(Mat.videoCtrlBorder(this.immersiveActive, inScope, this.materialQuality, { width: 0.5, color: '#2EFFFFFF' }))
+    .backgroundEffect(Mat.videoCtrlEffect(this.immersiveActive, inScope, this.materialQuality, this.glassStrength, true))
+    .border(Mat.videoCtrlBorder(this.immersiveActive, inScope, this.materialQuality, { width: 0.5, color: '#2EFFFFFF' }, this.glassStrength))
     .shadow(Mat.videoCtrlShadow(this.immersiveActive, inScope, this.materialQuality))
-    .systemMaterial(Mat.videoCtrl(this.immersiveActive, false, inScope, this.themeDark, this.materialQuality))
+    .systemMaterial(Mat.videoCtrl(this.immersiveActive, false, inScope, this.themeDark, this.materialQuality, this.glassStrength))
     .alignItems(VerticalAlign.Center)
     .hitTestBehavior(HitTestMode.None)
   }
@@ -476,32 +498,32 @@ export struct PlayerCenterGestureHudOverlay {
       if (this.hud.dblSeekSide === 'left') {
         SymbolGlyph($r('sys.symbol.backward_end_fill'))
           .fontSize(15)
-          .fontColor([Mat.videoCtrlIcon(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF')])
+          .fontColor([Mat.videoCtrlIcon(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF', this.glassStrength)])
         Text('-' + this.hud.dblSeekAccumSec + 's')
           .fontSize(Tokens.fsSub)
           .maxFontScale(1.15)
           .fontWeight(FontWeight.Bold)
-          .fontColor(Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF'))
-          .textShadow({ radius: 3, color: '#80000000', offsetY: 1 })
+          .fontColor(Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF', this.glassStrength))
+          .textShadow(HUD_TEXT_SHADOW)
       } else {
         Text('+' + this.hud.dblSeekAccumSec + 's')
           .fontSize(Tokens.fsSub)
           .maxFontScale(1.15)
           .fontWeight(FontWeight.Bold)
-          .fontColor(Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF'))
-          .textShadow({ radius: 3, color: '#80000000', offsetY: 1 })
+          .fontColor(Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF', this.glassStrength))
+          .textShadow(HUD_TEXT_SHADOW)
         SymbolGlyph($r('sys.symbol.forward_end_fill'))
           .fontSize(15)
-          .fontColor([Mat.videoCtrlIcon(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF')])
+          .fontColor([Mat.videoCtrlIcon(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF', this.glassStrength)])
       }
     }
     .padding({ left: 14, right: 14, top: 8, bottom: 8 })
     .borderRadius(Tokens.rPill)
     .backgroundColor(Mat.videoCtrlBg(this.immersiveActive, inScope, this.materialQuality, '#CC000000'))
-    .backgroundEffect(Mat.videoCtrlEffect(this.immersiveActive, inScope, this.materialQuality))
-    .border(Mat.videoCtrlBorder(this.immersiveActive, inScope, this.materialQuality, { width: 0.5, color: '#38FFFFFF' }))
+    .backgroundEffect(Mat.videoCtrlEffect(this.immersiveActive, inScope, this.materialQuality, this.glassStrength, true))
+    .border(Mat.videoCtrlBorder(this.immersiveActive, inScope, this.materialQuality, { width: 0.5, color: '#38FFFFFF' }, this.glassStrength))
     .shadow(Mat.videoCtrlShadow(this.immersiveActive, inScope, this.materialQuality))
-    .systemMaterial(Mat.videoCtrl(this.immersiveActive, false, inScope, this.themeDark, this.materialQuality))
+    .systemMaterial(Mat.videoCtrl(this.immersiveActive, false, inScope, this.themeDark, this.materialQuality, this.glassStrength))
     .hitTestBehavior(HitTestMode.None)
   }
 
@@ -525,25 +547,25 @@ export struct PlayerCenterGestureHudOverlay {
         .fontSize(14)
         .fontColor([this.hud.fsSwipeArmed
           ? Tokens.accent
-          : Mat.videoCtrlIcon(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF')])
+          : Mat.videoCtrlIcon(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF', this.glassStrength)])
       Text(this.hud.fsSwipeHudText)
         .fontSize(Tokens.fsCaption)
         .maxFontScale(1.15)
         .fontWeight(FontWeight.Medium)
         .fontColor(this.hud.fsSwipeArmed
           ? Tokens.accent
-          : Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF'))
-        .textShadow({ radius: 3, color: '#80000000', offsetY: 1 })
+          : Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF', this.glassStrength))
+        .textShadow(HUD_TEXT_SHADOW)
     }
     .padding({ left: 14, right: 14, top: 9, bottom: 9 })
     .borderRadius(Tokens.rPill)
     .backgroundColor(Mat.videoCtrlBg(this.immersiveActive, inScope, this.materialQuality, '#CC000000'))
-    .backgroundEffect(Mat.videoCtrlEffect(this.immersiveActive, inScope, this.materialQuality))
+    .backgroundEffect(Mat.videoCtrlEffect(this.immersiveActive, inScope, this.materialQuality, this.glassStrength, true))
     .border(this.hud.fsSwipeArmed
       ? { width: 1, color: Tokens.accent }
-      : Mat.videoCtrlBorder(this.immersiveActive, inScope, this.materialQuality, { width: 0.5, color: '#33FFFFFF' }))
+      : Mat.videoCtrlBorder(this.immersiveActive, inScope, this.materialQuality, { width: 0.5, color: '#33FFFFFF' }, this.glassStrength))
     .shadow(Mat.videoCtrlShadow(this.immersiveActive, inScope, this.materialQuality))
-    .systemMaterial(Mat.videoCtrl(this.immersiveActive, false, inScope, this.themeDark, this.materialQuality))
+    .systemMaterial(Mat.videoCtrl(this.immersiveActive, false, inScope, this.themeDark, this.materialQuality, this.glassStrength))
     .hitTestBehavior(HitTestMode.None)
   }
 
@@ -589,8 +611,8 @@ export struct PlayerCenterGestureHudOverlay {
           .fontSize(Tokens.fsSub)
           .maxFontScale(1.15)
           .fontWeight(FontWeight.Bold)
-          .fontColor(Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF'))
-          .textShadow({ radius: 3, color: '#80000000', offsetY: 1 })
+          .fontColor(Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF', this.glassStrength))
+          .textShadow(HUD_TEXT_SHADOW)
         if (this.viewPointBadgeText !== '') {
           Row({ space: 4 }) {
             SymbolGlyph($r('sys.symbol.list_bullet'))
@@ -599,7 +621,7 @@ export struct PlayerCenterGestureHudOverlay {
             Text(this.viewPointBadgeText)
               .fontSize(11)
               .fontWeight(FontWeight.Medium)
-              .fontColor(Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF'))
+              .fontColor(Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF', this.glassStrength))
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .constraintSize({ maxWidth: 200 })
@@ -612,7 +634,7 @@ export struct PlayerCenterGestureHudOverlay {
         if (this.showSlideSeekCancelHint) {
           Text('上滑取消跳转')
             .fontSize(10.5)
-            .fontColor(Mat.videoCtrlSubFg(this.immersiveActive, inScope, this.materialQuality, '#B3FFFFFF'))
+            .fontColor(Mat.videoCtrlSubFg(this.immersiveActive, inScope, this.materialQuality, '#B3FFFFFF', this.glassStrength))
         }
       }
     }
@@ -623,16 +645,16 @@ export struct PlayerCenterGestureHudOverlay {
       : Mat.videoCtrlBg(this.immersiveActive, inScope, this.materialQuality, '#CC000000'))
     .backgroundEffect(this.hud.seekCancelArmed
       ? undefined
-      : Mat.videoCtrlEffect(this.immersiveActive, inScope, this.materialQuality))
+      : Mat.videoCtrlEffect(this.immersiveActive, inScope, this.materialQuality, this.glassStrength, true))
     .border(this.hud.seekCancelArmed
       ? { width: 1, color: '#EF4444' }
-      : Mat.videoCtrlBorder(this.immersiveActive, inScope, this.materialQuality, { width: 0.5, color: '#33FFFFFF' }))
+      : Mat.videoCtrlBorder(this.immersiveActive, inScope, this.materialQuality, { width: 0.5, color: '#33FFFFFF' }, this.glassStrength))
     .shadow(this.hud.seekCancelArmed
       ? undefined
       : Mat.videoCtrlShadow(this.immersiveActive, inScope, this.materialQuality))
     .systemMaterial(this.hud.seekCancelArmed
       ? Mat.empty()
-      : Mat.videoCtrl(this.immersiveActive, false, inScope, this.themeDark, this.materialQuality))
+      : Mat.videoCtrl(this.immersiveActive, false, inScope, this.themeDark, this.materialQuality, this.glassStrength))
     .alignItems(HorizontalAlign.Center)
     .hitTestBehavior(HitTestMode.None)
   }
@@ -674,8 +696,8 @@ export struct PlayerCenterGestureHudOverlay {
             .barWidth('100%')
             .barHeight('100%')
             .divider(null)
-            .width(222)
-            .height(48)
+            .width(this.isFullscreen ? 248 : 228)
+            .height(this.isFullscreen ? 52 : 48)
             .clip(false)
             .backgroundColor(Color.Transparent)
             .hitTestBehavior(HitTestMode.None)
@@ -744,8 +766,8 @@ export struct PlayerCenterGestureHudOverlay {
             .barWidth('100%')
             .barHeight('100%')
             .divider(null)
-            .width(222)
-            .height(48)
+            .width(this.isFullscreen ? 248 : 228)
+            .height(this.isFullscreen ? 52 : 48)
             .clip(false)
             .backgroundColor(Color.Transparent)
             .hitTestBehavior(HitTestMode.None)

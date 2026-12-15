@@ -5,7 +5,7 @@ import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
-import { ENTER_ANIM_GLOW, Motion, MOTION_VIVID } from '../../common/Motion';
+import { ANIM_SPEED_BALANCED, ENTER_ANIM_GLOW, Motion, MOTION_VIVID } from '../../common/Motion';
 import { pushFreshStoryRoute } from '../../common/NavRouteHelper';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
@@ -57,6 +57,7 @@ export struct VideoCardView {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('itemEnterAnim') itemEnterAnim: string = 'scale';
   @StorageLink('showRcmdReason') showRcmdReason: boolean = true;
   @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
@@ -489,7 +490,7 @@ export struct VideoCardView {
           }
         },
         16,
-        Motion.popupMenuTransition(this.motionMode, true)
+        Motion.popupMenuTransition(this.motionMode, true, this.animationSpeed)
       )
     )
   }
@@ -571,6 +572,8 @@ export struct VideoCardView {
         if (!this.item.isLive && this.item.bvid !== '') {
           this.menuActionRow($r('sys.symbol.play_circle_fill'), '竖屏沉浸连刷', Tokens.fg, () => {
             this.menuOpen = false;
+            HeroTransition.clearPendingStorySource();
+            this.captureCoverForPlayer(this.columns >= 3 ? Tokens.rSm : Tokens.rMd);
             const sp: StoryRouteParam = { initialItems: [this.item], startIndex: 0 };
             pushFreshStoryRoute(this.stack, sp);
           })
@@ -685,7 +688,7 @@ export struct VideoCardView {
             .rotate({ z: 1, angle: 18 })
             .translate({ x: this.entered ? '160%' : '-125%' })
             .animation(this.entered
-              ? Motion.itemEnterGlowSweepAnim(this.distanceVp, this.motionMode)
+              ? Motion.itemEnterGlowSweepAnim(this.distanceVp, this.motionMode, 12, this.animationSpeed)
               : null)
             .linearGradient({
               angle: 90,
@@ -695,7 +698,7 @@ export struct VideoCardView {
             })
             .opacity(this.entered ? 0 : 0.96)
             .animation(this.entered
-              ? Motion.itemEnterGlowFadeAnim(this.distanceVp, this.motionMode)
+              ? Motion.itemEnterGlowFadeAnim(this.distanceVp, this.motionMode, 12, this.animationSpeed)
               : null)
         }
         .width('100%')
@@ -938,7 +941,7 @@ export struct VideoCardView {
       .clip(true)
       .opacity(this.shouldUseBloom() ? (this.entered ? 1 : 0) : 1)
       .animation(this.shouldUseBloom() && this.entered
-        ? Motion.itemEnterOpacityAnim(this.distanceVp, this.motionMode, this.itemEnterAnim)
+        ? Motion.itemEnterOpacityAnim(this.distanceVp, this.motionMode, this.itemEnterAnim, 12, this.animationSpeed)
         : null)
       .scale({
         x: this.shouldUseBloom() && !this.entered ? this.enterStartScale() : 1,
@@ -946,7 +949,7 @@ export struct VideoCardView {
       })
       .translate({ y: this.shouldUseBloom() && !this.entered ? this.enterStartLift() : 0 })
       .animation(this.shouldUseBloom() && this.entered
-        ? Motion.itemEnterTransformAnim(this.distanceVp, this.motionMode, this.itemEnterAnim)
+        ? Motion.itemEnterTransformAnim(this.distanceVp, this.motionMode, this.itemEnterAnim, 12, this.animationSpeed)
         : null)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
       .gesture(
@@ -1081,7 +1084,7 @@ export struct VideoCardView {
       .clip(true)
       .opacity(this.shouldUseBloom() ? (this.entered ? 1 : 0) : 1)
       .animation(this.shouldUseBloom() && this.entered
-        ? Motion.itemEnterOpacityAnim(this.distanceVp, this.motionMode, this.itemEnterAnim)
+        ? Motion.itemEnterOpacityAnim(this.distanceVp, this.motionMode, this.itemEnterAnim, 12, this.animationSpeed)
         : null)
       .scale({
         x: this.shouldUseBloom() && !this.entered ? this.enterStartScale() : 1,
@@ -1089,7 +1092,7 @@ export struct VideoCardView {
       })
       .translate({ y: this.shouldUseBloom() && !this.entered ? this.enterStartLift() : 0 })
       .animation(this.shouldUseBloom() && this.entered
-        ? Motion.itemEnterTransformAnim(this.distanceVp, this.motionMode, this.itemEnterAnim)
+        ? Motion.itemEnterTransformAnim(this.distanceVp, this.motionMode, this.itemEnterAnim, 12, this.animationSpeed)
         : null)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
       .gesture(
@@ -1184,7 +1187,7 @@ export struct VideoCardView {
       .clip(true)
       .opacity(this.shouldUseBloom() ? (this.entered ? 1 : 0) : 1)
       .animation(this.shouldUseBloom() && this.entered
-        ? Motion.itemEnterOpacityAnim(this.distanceVp, this.motionMode, this.itemEnterAnim)
+        ? Motion.itemEnterOpacityAnim(this.distanceVp, this.motionMode, this.itemEnterAnim, 12, this.animationSpeed)
         : null)
       .scale({
         x: this.shouldUseBloom() && !this.entered ? this.enterStartScale() : 1,
@@ -1192,7 +1195,7 @@ export struct VideoCardView {
       })
       .translate({ y: this.shouldUseBloom() && !this.entered ? this.enterStartLift() : 0 })
       .animation(this.shouldUseBloom() && this.entered
-        ? Motion.itemEnterTransformAnim(this.distanceVp, this.motionMode, this.itemEnterAnim)
+        ? Motion.itemEnterTransformAnim(this.distanceVp, this.motionMode, this.itemEnterAnim, 12, this.animationSpeed)
         : null)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
       .gesture(

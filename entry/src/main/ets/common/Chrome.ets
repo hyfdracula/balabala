@@ -8,7 +8,7 @@ import {
   normalizeGlassStrength,
   normalizeTopBarMaskStyle
 } from './Mat';
-import { Motion, MOTION_VIVID } from './Motion';
+import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from './Motion';
 import { Tokens } from './Tokens';
 
 export { TopBarMaskStyle, TOP_BAR_MASK_DEFAULT, normalizeTopBarMaskStyle } from './Mat';
@@ -408,6 +408,7 @@ export struct TopGradientBlurBackdrop {
   @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
   @StorageLink('windowRotating') windowRotating: boolean = false;
   @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
 
   private effectiveStyle(): TopBarMaskStyle {
     if (this.immersive) {
@@ -530,7 +531,7 @@ export struct TopGradientBlurBackdrop {
                 width: { bottom: 0.5 },
                 color: FloatingBarSpec.stickyLineSoftColor(this.themeDark, this.pureBlackDark)
               })
-              .transition(TransitionEffect.OPACITY.animation({ duration: 200, curve: Motion.std }))
+              .transition(TransitionEffect.OPACITY.animation(Motion.fadeOpts(200, this.animationSpeed)))
               .hitTestBehavior(HitTestMode.None)
           } else {
             Row()
@@ -541,7 +542,7 @@ export struct TopGradientBlurBackdrop {
                 width: { bottom: 0.5 },
                 color: FloatingBarSpec.stickyLineSoftColor(this.themeDark, this.pureBlackDark)
               })
-              .transition(TransitionEffect.OPACITY.animation({ duration: 200, curve: Motion.std }))
+              .transition(TransitionEffect.OPACITY.animation(Motion.fadeOpts(200, this.animationSpeed)))
               .hitTestBehavior(HitTestMode.None)
           }
         }
@@ -629,6 +630,7 @@ export struct GlassSymbolButton {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
 
   @State private pressing: boolean = false;
 
@@ -666,7 +668,7 @@ export struct GlassSymbolButton {
               : Mat.floatingIcon(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength)])
             .symbolEffect(Motion.replaceEffect(), this.replaceTrigger)
             .rotate({ z: 1, angle: this.spinAngle })
-            .animation(Motion.iconTapSpinAnim(this.motionMode))
+            .animation(Motion.iconTapSpinAnim(this.motionMode, this.animationSpeed))
         } else {
           SymbolGlyph(this.symbol)
             .fontSize(this.iconSize)
@@ -675,7 +677,7 @@ export struct GlassSymbolButton {
               ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
               : Mat.floatingIcon(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength)])
             .rotate({ z: 1, angle: this.spinAngle })
-            .animation(Motion.iconTapSpinAnim(this.motionMode))
+            .animation(Motion.iconTapSpinAnim(this.motionMode, this.animationSpeed))
         }
       }
       .width(this.btnSize)
@@ -888,6 +890,7 @@ export struct SubPageHeader {
   @StorageLink('windowRotating') windowRotating: boolean = false;
   @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
 
   @State private hdrEntered: boolean = true;
   private sweepTimer: number = -1;
@@ -950,9 +953,9 @@ export struct SubPageHeader {
         })
       }
       .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
-      .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_BACK_DELAY, this.motionMode) : null)
+      .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_BACK_DELAY, this.motionMode, this.animationSpeed) : null)
       .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_BACK_X : 0 })
-      .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_BACK_DELAY, this.motionMode) : null)
+      .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_BACK_DELAY, this.motionMode, this.animationSpeed) : null)
 
       // 独立悬浮标题胶囊（中拍横扫：-110vp, 78ms）
       Row() {
@@ -963,9 +966,9 @@ export struct SubPageHeader {
         })
       }
       .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
-      .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_TITLE_DELAY, this.motionMode) : null)
+      .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_TITLE_DELAY, this.motionMode, this.animationSpeed) : null)
       .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_TITLE_X : 0 })
-      .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_TITLE_DELAY, this.motionMode) : null)
+      .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_TITLE_DELAY, this.motionMode, this.animationSpeed) : null)
 
       Blank()
         .hitTestBehavior(HitTestMode.None)
@@ -983,9 +986,9 @@ export struct SubPageHeader {
           })
         }
         .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
-        .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode) : null)
+        .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode, this.animationSpeed) : null)
         .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_RIGHT_X : 0 })
-        .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode) : null)
+        .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode, this.animationSpeed) : null)
       } else if (this.rightSymbol !== undefined) {
         Row() {
           GlassSymbolButton({
@@ -999,9 +1002,9 @@ export struct SubPageHeader {
           })
         }
         .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
-        .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode) : null)
+        .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode, this.animationSpeed) : null)
         .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_RIGHT_X : 0 })
-        .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode) : null)
+        .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode, this.animationSpeed) : null)
       }
     }
       .width('100%')

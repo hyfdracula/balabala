@@ -16,9 +16,11 @@ import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
+import { ANIM_SPEED_BALANCED, Motion } from '../../common/Motion';
 import { RichEmoteText } from '../../common/RichEmoteText';
 import { SafeArea } from '../../common/SafeArea';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
@@ -69,6 +71,7 @@ import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCardView } from '../home/VideoCardView';
 import { DynamicUpowerQaCard } from '../dynamic/DynamicQaCard';
 import { DynamicReserveCard } from '../dynamic/DynamicReserveCard';
+import { DynamicStatStore } from '../dynamic/DynamicStatStore';
 
 const UP_MAIN_TABS: SegmentOption[] = [
   { id: 'video', label: '视频' },
@@ -131,8 +134,10 @@ export struct UpSpacePage {
   @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
   @StorageLink('upSpaceImmersive') @Watch('onSpaceImmersiveToggle') upSpaceImmersive: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
   @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
+  @StorageLink(StorageKeys.DYN_STAT_REV) dynStatRev: number = 0;
   @StorageLink('seasonFavTick') @Watch('onSeasonFavTick') seasonFavTick: number = 0;
   @StorageLink('accountBlacklistTick') @Watch('onAccountBlacklistTick') accountBlacklistTick: number = 0;
   @StorageLink('audioActive') audioActive: boolean = false;
@@ -636,6 +641,7 @@ export struct UpSpacePage {
     const upName: string = this.rawUpName();
     const upFace: string = this.upFaceUrl();
     const reqSeq: number = ++this.dynReqSeq;
+    DynamicStatStore.syncAccountMid(BiliHttp.cookieMid());
     const page: DynamicFeedPage = await BiliUserApi.fetchUpDynamics(
       this.param.mid,
       reset ? '' : this.dynOffset,
@@ -645,6 +651,9 @@ export struct UpSpacePage {
     if (reqSeq !== this.dynReqSeq) {
       // 下拉刷新已取代进行中的加载更多，丢弃过期分页，防止旧 offset 分页拼接到新列表
       return;
+    }
+    if (page.items.length > 0) {
+      DynamicStatStore.recordServerItems(page.items);
     }
     this.dynOffset = page.offset;
     this.dynHasMore = page.hasMore;
@@ -1462,24 +1471,40 @@ export struct UpSpacePage {
     });
   }
 
+  private resolvedDynItem(d: DynamicFeedItem): DynamicFeedItem {
+    if (this.dynStatRev < 0) {
+      return d;
+    }
+    return DynamicStatStore.applyToItem(d);
+  }
+
+  private resolvedDynPubLine(d: DynamicFeedItem): string {
+    const cur: DynamicFeedItem = this.resolvedDynItem(d);
+    if (cur.pubTime !== '' && cur.pubAction !== '') {
+      return cur.pubTime + ' · ' + cur.pubAction;
+    }
+    return cur.pubTime !== '' ? cur.pubTime : cur.pubAction;
+  }
+
   private openDynamicDetail(d: DynamicFeedItem): void {
     if ((Date.now() - this.lastDynLinkTapAt) < 280) {
       return;
     }
+    const freshDyn: DynamicFeedItem = DynamicStatStore.applyToItem(d);
     Haptics.tap();
-    if (d.type === 'DYNAMIC_TYPE_ARTICLE' && d.id !== '') {
+    if (freshDyn.type === 'DYNAMIC_TYPE_ARTICLE' && freshDyn.id !== '') {
       const ap: ArticleDetailRouteParam = {
-        id: d.id,
+        id: freshDyn.id,
         isOpus: true,
-        title: d.videoTitle !== '' ? d.videoTitle : d.text.substring(0, 36),
-        cover: d.images.length > 0 ? d.images[0] : '',
-        authorName: d.authorName,
-        authorMid: d.authorMid
+        title: freshDyn.videoTitle !== '' ? freshDyn.videoTitle : freshDyn.text.substring(0, 36),
+        cover: freshDyn.images.length > 0 ? freshDyn.images[0] : '',
+        authorName: freshDyn.authorName,
+        authorMid: freshDyn.authorMid
       };
       this.stack.pushPathByName('article_detail', ap);
       return;
     }
-    const p: DynamicDetailRouteParam = { item: d, focusComment: false };
+    const p: DynamicDetailRouteParam = { item: freshDyn, focusComment: false };
     this.stack.pushPathByName('dynamic_detail', p);
   }
 
@@ -3056,9 +3081,7 @@ export struct UpSpacePage {
                       .fontSize(Tokens.fsFoot)
                       .fontWeight(FontWeight.Bold)
                       .fontColor(Tokens.fg)
-                    Text((d.pubTime !== '' && d.pubAction !== '')
-                      ? (d.pubTime + ' · ' + d.pubAction)
-                      : (d.pubTime !== '' ? d.pubTime : d.pubAction))
+                    Text(this.resolvedDynPubLine(d))
                       .fontSize(11)
                       .fontColor(Tokens.dim2)
                   }
@@ -3443,9 +3466,9 @@ export struct UpSpacePage {
                 }
 
                 Row({ space: 16 }) {
-                  Text('赞 ' + Format.count(d.likeCount)).fontSize(11).fontColor(Tokens.dim2)
-                  Text('评 ' + Format.count(d.commentCount)).fontSize(11).fontColor(Tokens.dim2)
-                  Text('转 ' + Format.count(d.forwardCount)).fontSize(11).fontColor(Tokens.dim2)
+                  Text('赞 ' + Format.count(this.resolvedDynItem(d).likeCount)).fontSize(11).fontColor(Tokens.dim2)
+                  Text('评 ' + Format.count(this.resolvedDynItem(d).commentCount)).fontSize(11).fontColor(Tokens.dim2)
+                  Text('转 ' + Format.count(this.resolvedDynItem(d).forwardCount)).fontSize(11).fontColor(Tokens.dim2)
                   Blank()
                   Text('查看详情').fontSize(11).fontColor(Tokens.accent)
                 }
@@ -4550,8 +4573,8 @@ export struct UpSpacePage {
     .indicator(false)
     .cachedCount(2)
     .effectMode(EdgeEffect.Spring)
-    .duration(260)
-    .curve(Curve.FastOutSlowIn)
+    .duration(Motion.swiperDuration(260, this.animationSpeed))
+    .curve(Motion.smoothDecelFor(this.animationSpeed))
     .onGestureRecognizerJudgeBegin((event: BaseGestureEvent, current: GestureRecognizer) => {
       if (current.isBuiltIn() && current.getType() === GestureControl.GestureType.PAN_GESTURE) {
         if (event.fingerList !== undefined && event.fingerList.length > 0 && event.fingerList[0] !== undefined) {
