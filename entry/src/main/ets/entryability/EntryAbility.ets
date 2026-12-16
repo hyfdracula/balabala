@@ -33,6 +33,7 @@ import { bvToAv } from '../core/net/Md5';
 import { AvPlayerController } from '../core/player/AvPlayerController';
 import { LocalMpdServer } from '../core/player/DashMpdBuilder';
 import { AvatarCache } from '../core/storage/AvatarCache';
+import { EmoteImageCache } from '../core/storage/EmoteImageCache';
 import { HomeRcmdCache } from '../core/storage/HomeRcmdCache';
 import { AppSettings, PrefsStore } from '../core/storage/PrefsStore';
 import { DanmakuFontManager } from '../core/danmaku/DanmakuFontManager';
@@ -82,6 +83,7 @@ export default class EntryAbility extends UIAbility {
     BiliHttp.initCookies();
     HomeRcmdCache.init(this.context);
     AvatarCache.init(this.context);
+    EmoteImageCache.init(this.context);
     if (PrefsStore.isPrivacyAccepted()) {
       void BiliHttp.ensureBuvid();
       void BiliHttp.getWbiMixinKey(false);

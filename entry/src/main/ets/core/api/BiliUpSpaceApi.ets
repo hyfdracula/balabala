@@ -1799,6 +1799,126 @@ export class BiliUpSpaceApi {
     };
   }
 
+  /** 在当前用户关注列表中按关键词服务端检索 UP 主（GET /x/relation/followings/search，支持翻页与风控 WBI 兜底） */
+  static async searchFollowings(
+    vmid: number,
+    keyword: string,
+    page: number = 1,
+    pageSize: number = 30
+  ): Promise<RelationsPageResult> {
+    if (vmid <= 0) {
+      return { items: [], total: 0, hasMore: false, ok: false, message: '无效用户' };
+    }
+    const cleanKw: string = keyword.replace(/\s+/g, ' ').trim();
+    if (cleanKw === '') {
+      return await BiliUpSpaceApi.fetchRelations(vmid, 'following', page, pageSize);
+    }
+    if (!BiliHttp.hasLoginCookie()) {
+      return { items: [], total: 0, hasMore: false, ok: false, message: '请先登录后搜索关注列表' };
+    }
+    await BiliHttp.ensureBuvid();
+    const cleanPage: number = Math.max(1, Math.floor(page));
+    const ps: number = Math.max(10, Math.min(50, Math.floor(pageSize)));
+    const params: Record<string, string> = {
+      'vmid': String(vmid),
+      'name': cleanKw,
+      'pn': String(cleanPage),
+      'ps': String(ps),
+      'order': 'desc'
+    };
+    const headers: Record<string, string> = {
+      'referer': 'https://space.bilibili.com/' + String(vmid) + '/fans/follow'
+    };
+    let res: HttpJsonResult = await BiliHttp.getJson(
+      BILI_API_BASE + '/x/relation/followings/search',
+      params,
+      headers
+    );
+    if (!res.ok && (res.code === -352 || res.code === -403 || res.code === -412 || res.statusCode === 412)) {
+      res = await BiliHttp.getWbiJson(
+        BILI_API_BASE + '/x/relation/followings/search',
+        params,
+        headers
+      );
+    }
+    if (!res.ok || res.raw === null) {
+      if (res.code === 22007 && cleanPage > 1) {
+        return {
+          items: [],
+          total: -1,
+          hasMore: false,
+          ok: true,
+          message: ''
+        };
+      }
+      return {
+        items: [],
+        total: -1,
+        hasMore: false,
+        ok: false,
+        message: res.code === -101
+          ? '请先登录后搜索关注列表'
+          : ((res.code === 22115 || res.code === 22118)
+            ? '对方已设置隐私，暂不可搜索'
+            : ((res.code === -352 || res.code === -412 || res.statusCode === 412)
+              ? '搜索关注列表触发风控，请稍后重试'
+              : (res.message !== '' ? res.message : '搜索关注列表失败')))
+      };
+    }
+    const data: Record<string, Object> | null = asObj(res.raw['data']);
+    const total: number = data !== null && data['total'] !== undefined && data['total'] !== null
+      ? Math.max(0, Math.floor(asNum(data['total'], -1)))
+      : -1;
+    const list = data !== null ? data['list'] : undefined;
+    if (!Array.isArray(list)) {
+      return { items: [], total: total >= 0 ? total : 0, hasMore: false, ok: true, message: '' };
+    }
+    const selfMid: number = BiliHttp.cookieMid();
+    const isSelf: boolean = selfMid > 0 && selfMid === vmid;
+    const out: RelationUserItem[] = [];
+    for (let i = 0; i < list.length; i++) {
+      const o: Record<string, Object> | null = asObj(list[i] as Object);
+      if (o === null) {
+        continue;
+      }
+      const mid: number = asNum(o['mid']);
+      if (mid <= 0) {
+        continue;
+      }
+      const attr: number = asNum(o['attribute']);
+      out.push({
+        mid: mid,
+        uname: asStr(o['uname']),
+        face: Format.imgUrl(asStr(o['face']), 120),
+        sign: asStr(o['sign']),
+        isFollowed: isSelf || attr === 2 || attr === 6,
+        isMutual: attr === 6
+      });
+    }
+    if (isSelf && out.length > 0) {
+      const authTag: string = BiliHttp.authIdentityTag();
+      const mids: number[] = [];
+      for (let i = 0; i < out.length; i++) {
+        if (out[i].isFollowed && out[i].mid > 0) {
+          mids.push(out[i].mid);
+        }
+      }
+      if (mids.length > 0) {
+        FollowedUpLabel.rememberFollowedMids(authTag, mids, false);
+        PrefsStore.saveFollowedMids(mids, authTag);
+      }
+    }
+    const reachedEndBySize: boolean = list.length < ps;
+    const reachedEndByTotal: boolean = total >= 0 && (cleanPage * ps >= total || total === 0);
+    return {
+      items: out,
+      total: total,
+      hasMore: list.length > 0 && !reachedEndBySize && !reachedEndByTotal,
+      ok: true,
+      message: ''
+    };
+  }
+
   /** 拉取我的关注分组列表 */
   static async fetchFollowGroups(): Promise<FollowGroupItem[]> {
     if (!BiliHttp.hasLoginCookie()) {

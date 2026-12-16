@@ -1,7 +1,9 @@
 import { ArrayDataSource } from '../../common/ArrayDataSource';
 import { ChargeContentLabel, ChargeCoverBadge } from '../../common/ChargeContentLabel';
+import { EmoteRichInput, EmoteRichInputController } from '../../common/EmoteRichInput';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import { EmotePickerBar } from '../../common/RichEmoteText';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
@@ -801,6 +803,9 @@ export struct PlayerShareSheetView {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
 
+  @State private shareEmoteOpen: boolean = false;
+  private readonly shareInputCtrl: EmoteRichInputController = new EmoteRichInputController();
+
   private selectedContact(): WhisperSessionItem | null {
     if (this.selectedContactMid <= 0) {
       return null;
@@ -913,20 +918,54 @@ export struct PlayerShareSheetView {
           .alignItems(VerticalAlign.Center)
 
           if (this.loggedIn) {
-            TextArea({ text: this.shareDraft, placeholder: '说说你对这个视频的看法（留空将直接以视频卡片转发）...' })
-              .width('100%')
-              .height(72)
-              .fontSize(Tokens.fsFoot)
-              .fontColor(Tokens.fg)
-              .placeholderColor(Tokens.dim2)
-              .backgroundColor(Tokens.surface2)
-              .borderRadius(Tokens.rMd)
-              .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-              .onChange((v: string) => {
+            EmoteRichInput({
+              text: this.shareDraft,
+              placeholder: '说说你对这个视频的看法（留空将直接以视频卡片转发）...',
+              inputId: 'player_share_repost_input',
+              fixedHeightVal: 72,
+              fontSizeVal: Tokens.fsFoot,
+              borderRadiusVal: Tokens.rMd,
+              padLeft: 10,
+              padRight: 10,
+              padTop: 8,
+              padBottom: 8,
+              enterKey: EnterKeyType.NEW_LINE,
+              inputController: this.shareInputCtrl,
+              onDraftChange: (v: string) => {
                 this.onDraftChange(v);
+              }
+            })
+              .width('100%')
+
+            if (this.shareEmoteOpen) {
+              EmotePickerBar({
+                onPick: (tok: string) => {
+                  this.shareInputCtrl.insertEmote(tok);
+                }
               })
+            }
 
             Row({ space: 8 }) {
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph($r('sys.symbol.face_smiling'))
+                  .fontSize(17)
+                  .fontColor([this.shareEmoteOpen ? Tokens.accent : Tokens.dim])
+              }
+              .id('player_share_repost_emote_btn')
+              .accessibilityText('选择表情')
+              .width(36)
+              .height(36)
+              .borderRadius(18)
+              .backgroundColor(this.shareEmoteOpen ? Tokens.accentSoft : Tokens.surface2)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                Haptics.tick();
+                if (!this.shareEmoteOpen) {
+                  this.shareInputCtrl.stopEditing();
+                }
+                this.shareEmoteOpen = !this.shareEmoteOpen;
+              })
+
               Text(this.busy ? '转发中...' : '立即转发到动态')
                 .id('player_share_repost_dyn_btn')
                 .fontSize(Tokens.fsFoot)

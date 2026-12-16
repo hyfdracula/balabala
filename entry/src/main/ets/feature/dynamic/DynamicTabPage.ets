@@ -16,6 +16,7 @@ import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
 import { DOCK_BOTTOM_OFFSET_DEFAULT, resolveDockContentReserveVp } from '../../common/DockConfig';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
+import { EmoteRichInput, EmoteRichInputController } from '../../common/EmoteRichInput';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
@@ -184,6 +185,7 @@ export struct DynamicTabPage {
   private lastDropFilterSig: string = AiCommentGuard.dropFilterSignature(PrefsStore.settings());
   private lastDynFilterSig: string = '';
   private readonly aiCmtScopeKey: string = 'dyntab_cmt_' + String(Date.now());
+  private readonly composeInputCtrl: EmoteRichInputController = new EmoteRichInputController();
 
   // 发动态 / 转发动态半模态（支持多图 BFS 上传 + B 站表情选择，对齐 PiliNara）
   @State private composeSheetOpen: boolean = false;
@@ -2196,20 +2198,24 @@ export struct DynamicTabPage {
         .alignItems(HorizontalAlign.Start)
       }
 
-      TextArea({
+      EmoteRichInput({
         text: this.composeDraft,
-        placeholder: this.composeRepostTarget !== null ? '说说你的看法（可选）...' : '分享此刻的想法、图片或日常...'
+        placeholder: this.composeRepostTarget !== null ? '说说你的看法（可选）...' : '分享此刻的想法、图片或日常...',
+        inputId: 'dyn_tab_compose_input',
+        fixedHeightVal: 120,
+        fontSizeVal: Tokens.fsBody,
+        borderRadiusVal: Tokens.rMd,
+        padLeft: 12,
+        padRight: 12,
+        padTop: 10,
+        padBottom: 10,
+        enterKey: EnterKeyType.NEW_LINE,
+        inputController: this.composeInputCtrl,
+        onDraftChange: (v: string) => {
+          this.composeDraft = v;
+        }
       })
         .width('100%')
-        .height(120)
-        .fontSize(Tokens.fsBody)
-        .fontColor(Tokens.fg)
-        .placeholderColor(Tokens.dim2)
-        .backgroundColor(Tokens.surface2)
-        .borderRadius(Tokens.rMd)
-        .onChange((v: string) => {
-          this.composeDraft = v;
-        })
 
       // 已上传图片预览条（支持点击移除）
       if (this.composeRepostTarget === null && this.composePics.length > 0) {
@@ -2271,11 +2277,15 @@ export struct DynamicTabPage {
             .fontSize(12)
             .fontColor(this.composeEmoteOpen ? Tokens.accent : Tokens.dim)
         }
+        .id('dyn_tab_compose_emote_btn')
         .padding({ left: 10, right: 10, top: 6, bottom: 6 })
         .borderRadius(Tokens.rPill)
         .backgroundColor(this.composeEmoteOpen ? Tokens.accentSoft : Tokens.surface2)
         .onClick(() => {
           Haptics.tick();
+          if (!this.composeEmoteOpen) {
+            this.composeInputCtrl.stopEditing();
+          }
           this.composeEmoteOpen = !this.composeEmoteOpen;
         })
       }
@@ -2284,7 +2294,7 @@ export struct DynamicTabPage {
       if (this.composeEmoteOpen) {
         EmotePickerBar({
           onPick: (tok: string) => {
-            this.composeDraft = this.composeDraft + tok;
+            this.composeInputCtrl.insertEmote(tok);
           }
         })
       }

@@ -3,6 +3,7 @@ import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chr
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
@@ -22,6 +23,17 @@ import { BlockUserCoordinator } from '../../core/filter/BlockUserCoordinator';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { makeSettingsAnchorParam } from '../settings/SettingsRegistry';
+import {
+  filterRelationUsersLocal,
+  mergeRelationSearchResults,
+  normalizeRelationSearchQuery,
+  RELATIONS_SEARCH_DEBOUNCE_MS,
+  RelationSearchStrategy,
+  RelationsEmptyCopy,
+  resolveRelationsEmptyCopy,
+  resolveRelationsFooterSummary,
+  resolveRelationSearchStrategy
+} from './RelationsSearchHelpers';
 
 const REL_TABS: SegmentOption[] = [
   { id: 'following', label: '关注' },
@@ -44,6 +56,7 @@ export struct RelationsPage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.UP_REMARK_REV) upRemarkRev: number = 0;
   @StorageLink('accountBlacklistTick') @Watch('onAccountBlacklistTick') accountBlacklistTick: number = 0;
 
   @State private mode: string = 'following';
@@ -56,6 +69,8 @@ export struct RelationsPage {
   @State private totalCount: number = -1;
   @State private groups: FollowGroupItem[] = [];
   @State private activeTagId: number = -1; // -1 = 全部关注
+  @State private searchDraft: string = '';
+  @State private appliedSearchQuery: string = '';
   @State private createGroupOpen: boolean = false;
   @State private newGroupDraft: string = '';
   @State private assignTarget: RelationUserItem | null = null;
@@ -66,8 +81,15 @@ export struct RelationsPage {
   private pageNum: number = 1;
   private loadSeq: number = 0;
   private lastBlacklistTick: number = -1;
+  private pageDisposed: boolean = false;
+  private latestSearchText: string = '';
+  private searchImeComposing: boolean = false;
+  private searchDebounceTimer: number = -1;
+  private searchInputCtrl: TextInputController = new TextInputController();
+  private followingBrowseCache: RelationUserItem[] = [];
 
   aboutToAppear(): void {
+    this.pageDisposed = false;
     if (this.param.mode === 'blacklist' && this.isSelfAccount()) {
       this.mode = 'blacklist';
     } else {
@@ -76,6 +98,141 @@ export struct RelationsPage {
     if (this.isSelfAccount()) {
       void this.loadGroups();
     }
+    void this.load(true);
+  }
+
+  aboutToDisappear(): void {
+    this.pageDisposed = true;
+    this.cancelSearchDebounce();
+  }
+
+  private activeGroupName(): string {
+    if (this.activeTagId < 0) {
+      return '';
+    }
+    for (let i = 0; i < this.groups.length; i++) {
+      if (this.groups[i].tagId === this.activeTagId) {
+        return this.groups[i].name;
+      }
+    }
+    return '';
+  }
+
+  private currentSearchStrategy(): RelationSearchStrategy {
+    return resolveRelationSearchStrategy(this.mode, this.isSelfAccount(), this.activeTagId, this.appliedSearchQuery);
+  }
+
+  private displayedList(): RelationUserItem[] {
+    if (this.currentSearchStrategy() === 'local_group') {
+      return filterRelationUsersLocal(this.list, this.appliedSearchQuery, (mid: number) => PrefsStore.getUpRemark(mid));
+    }
+    return this.list;
+  }
+
+  private cacheFollowingUsers(items: RelationUserItem[]): void {
+    if (items.length === 0) {
+      return;
+    }
+    const indexByMid: Map<number, number> = new Map<number, number>();
+    for (let i = 0; i < this.followingBrowseCache.length; i++) {
+      indexByMid.set(this.followingBrowseCache[i].mid, i);
+    }
+    for (let i = 0; i < items.length; i++) {
+      const u: RelationUserItem = items[i];
+      if (u.mid <= 0) {
+        continue;
+      }
+      const existingIdx: number | undefined = indexByMid.get(u.mid);
+      if (existingIdx !== undefined) {
+        this.followingBrowseCache[existingIdx] = u;
+      } else {
+        indexByMid.set(u.mid, this.followingBrowseCache.length);
+        this.followingBrowseCache.push(u);
+      }
+    }
+  }
+
+  private cancelSearchDebounce(): void {
+    if (this.searchDebounceTimer >= 0) {
+      clearTimeout(this.searchDebounceTimer);
+      this.searchDebounceTimer = -1;
+    }
+  }
+
+  private applySearchQuery(rawText: string): void {
+    const nextQ: string = normalizeRelationSearchQuery(rawText);
+    if (nextQ === this.appliedSearchQuery) {
+      return;
+    }
+    const prevStrategy: RelationSearchStrategy = this.currentSearchStrategy();
+    this.appliedSearchQuery = nextQ;
+    const nextStrategy: RelationSearchStrategy = this.currentSearchStrategy();
+    if (prevStrategy === 'server_all' || nextStrategy === 'server_all') {
+      void this.load(true);
+    }
+  }
+
+  private scheduleSearchApply(): void {
+    this.cancelSearchDebounce();
+    this.searchDebounceTimer = setTimeout(() => {
+      this.searchDebounceTimer = -1;
+      if (this.pageDisposed || this.searchImeComposing) {
+        return;
+      }
+      this.applySearchQuery(this.latestSearchText);
+    }, RELATIONS_SEARCH_DEBOUNCE_MS);
+  }
+
+  private handleSearchInputChange(v: string, previewText?: PreviewText): void {
+    this.latestSearchText = v;
+    const composing: boolean = previewText !== undefined && previewText.value.length > 0;
+    this.searchImeComposing = composing;
+    if (composing) {
+      // 输入法拼音组词/选字预上屏阶段不回写受控状态、不触发检索刷新，防止打断选字
+      this.cancelSearchDebounce();
+      return;
+    }
+    if (this.searchDraft !== v) {
+      this.searchDraft = v;
+    }
+    this.scheduleSearchApply();
+  }
+
+  private commitSearch(rawText: string, dismissKeyboard: boolean): void {
+    this.cancelSearchDebounce();
+    this.searchImeComposing = false;
+    this.latestSearchText = rawText;
+    if (this.searchDraft !== rawText) {
+      this.searchDraft = rawText;
+    }
+    if (dismissKeyboard) {
+      try {
+        this.searchInputCtrl.stopEditing();
+      } catch (_e) {
+      }
+    }
+    this.applySearchQuery(rawText);
+  }
+
+  private clearSearch(reloadIfNeeded: boolean): void {
+    this.cancelSearchDebounce();
+    this.searchImeComposing = false;
+    const hadServerSearch: boolean = this.currentSearchStrategy() === 'server_all';
+    this.latestSearchText = '';
+    this.searchDraft = '';
+    this.appliedSearchQuery = '';
+    try {
+      this.searchInputCtrl.stopEditing();
+    } catch (_e) {
+    }
+    if (reloadIfNeeded && hadServerSearch) {
+      void this.load(true);
+    }
+  }
+
+  private switchSearchToAllFollowings(): void {
+    Haptics.tick();
+    this.activeTagId = -1;
     void this.load(true);
   }
 
@@ -145,7 +302,10 @@ export struct RelationsPage {
       this.loadError = false;
     }
     const targetMid: number = this.param.mid > 0 ? this.param.mid : BiliHttp.cookieMid();
+    const searchStrategy: RelationSearchStrategy = this.currentSearchStrategy();
+    const usingServerSearch: boolean = searchStrategy === 'server_all';
     const usingGroup: boolean = this.mode === 'following' && this.activeTagId >= 0 && this.isSelfAccount();
+    const activeSearchQuery: string = this.appliedSearchQuery;
     let res: RelationsPageResult;
     if (this.mode === 'blacklist' && this.isSelfAccount()) {
       const blRes: AccountBlacklistPageResult = await BiliUserApi.fetchAccountBlacklist(this.pageNum, 50);
@@ -167,12 +327,14 @@ export struct RelationsPage {
         ok: blRes.ok,
         message: blRes.message
       };
+    } else if (usingServerSearch) {
+      res = await BiliUserApi.searchFollowings(targetMid, activeSearchQuery, this.pageNum);
     } else {
       res = usingGroup
         ? await BiliUserApi.fetchFollowGroupUsers(this.activeTagId, this.pageNum)
         : await BiliUserApi.fetchRelations(targetMid, this.mode, this.pageNum);
     }
-    if (seq !== this.loadSeq) {
+    if (this.pageDisposed || seq !== this.loadSeq) {
       return;
     }
     if (!res.ok) {
@@ -186,6 +348,9 @@ export struct RelationsPage {
       this.loadingMore = false;
       return;
     }
+    if (!usingServerSearch && this.mode === 'following' && this.isSelfAccount() && res.items.length > 0) {
+      this.cacheFollowingUsers(res.items);
+    }
     this.loadError = false;
     let addedCount: number = 0;
     let nextList: RelationUserItem[];
@@ -198,6 +363,14 @@ export struct RelationsPage {
           nextList.push(res.items[i]);
           addedCount += 1;
         }
+      }
+      if (usingServerSearch) {
+        nextList = mergeRelationSearchResults(
+          nextList,
+          this.followingBrowseCache,
+          activeSearchQuery,
+          (mid: number) => PrefsStore.getUpRemark(mid)
+        );
       }
     } else {
       const seen: Set<number> = new Set<number>();
@@ -226,7 +399,7 @@ export struct RelationsPage {
     if (!reset && addedCount === 0) {
       nextHasMore = false;
     }
-    if (this.totalCount >= 0 && nextList.length >= this.totalCount) {
+    if (!usingServerSearch && this.totalCount >= 0 && nextList.length >= this.totalCount) {
       nextHasMore = false;
     }
     this.hasMore = nextHasMore;
@@ -348,24 +521,40 @@ export struct RelationsPage {
         this.totalCount = Math.max(nextList.length, this.totalCount - 1);
       }
     }
+    if (this.followingBrowseCache.length > 0) {
+      this.followingBrowseCache = this.followingBrowseCache.filter((item: RelationUserItem) => item.mid !== mid);
+    }
   }
 
   private updateUserFollowState(mid: number, followed: boolean, mutual: boolean): void {
     const idx: number = this.findUserIndexByMid(mid);
-    if (idx < 0) {
-      return;
+    if (idx >= 0) {
+      const cur: RelationUserItem = this.list[idx];
+      const cloned: RelationUserItem[] = this.list.slice();
+      cloned[idx] = {
+        mid: cur.mid,
+        uname: cur.uname,
+        face: cur.face,
+        sign: cur.sign,
+        isFollowed: followed,
+        isMutual: mutual
+      };
+      this.list = cloned;
     }
-    const cur: RelationUserItem = this.list[idx];
-    const cloned: RelationUserItem[] = this.list.slice();
-    cloned[idx] = {
-      mid: cur.mid,
-      uname: cur.uname,
-      face: cur.face,
-      sign: cur.sign,
-      isFollowed: followed,
-      isMutual: mutual
-    };
-    this.list = cloned;
+    for (let i = 0; i < this.followingBrowseCache.length; i++) {
+      if (this.followingBrowseCache[i].mid === mid) {
+        const curC: RelationUserItem = this.followingBrowseCache[i];
+        this.followingBrowseCache[i] = {
+          mid: curC.mid,
+          uname: curC.uname,
+          face: curC.face,
+          sign: curC.sign,
+          isFollowed: followed,
+          isMutual: mutual
+        };
+        break;
+      }
+    }
   }
 
   private openManageSheet(u: RelationUserItem): void {
@@ -673,7 +862,11 @@ export struct RelationsPage {
             void this.load(false);
           })
       } else {
-        Text('已加载全部 · 共 ' + this.list.length + ' 人')
+        Text(resolveRelationsFooterSummary(
+          this.currentSearchStrategy(),
+          this.displayedList().length,
+          this.activeGroupName()
+        ))
           .fontSize(Tokens.fsCaption)
           .fontColor(Tokens.dim2)
       }
@@ -707,6 +900,7 @@ export struct RelationsPage {
             onSelect: (id: string) => {
               this.mode = id;
               this.activeTagId = -1;
+              this.clearSearch(false);
               void this.load(true);
             }
           })
@@ -740,6 +934,120 @@ export struct RelationsPage {
         }
         .width('100%')
         .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: 8 })
+
+        // 我的关注 UP 主搜索栏（全部关注走 B 站服务端检索 + 本地备注/UID 匹配，分组内支持本地筛选与一键切全量检索）
+        if (this.mode === 'following' && this.isSelfAccount()) {
+          Column({ space: 6 }) {
+            Row({ space: 8 }) {
+              SymbolGlyph($r('sys.symbol.magnifyingglass'))
+                .fontSize(15)
+                .maxFontScale(1.15)
+                .fontColor([Tokens.dim2])
+                .flexShrink(0)
+              TextInput({
+                text: this.searchDraft,
+                placeholder: '搜索已关注的 UP 主（昵称 / 备注 / UID）',
+                controller: this.searchInputCtrl
+              })
+                .id('relations_search_input')
+                .layoutWeight(1)
+                .height(36)
+                .fontSize(Tokens.fsFoot)
+                .placeholderFont({ size: Tokens.fsFoot })
+                .maxFontScale(1.18)
+                .padding({ left: 2, right: 2, top: 0, bottom: 0 })
+                .fontColor(Tokens.fg)
+                .placeholderColor(Tokens.dim2)
+                .backgroundColor(Color.Transparent)
+                .enterKeyType(EnterKeyType.Search)
+                .onChange((v: string, previewText?: PreviewText) => {
+                  this.handleSearchInputChange(v, previewText);
+                })
+                .onSubmit((_enterKey: EnterKeyType, event: SubmitEvent) => {
+                  Haptics.tap();
+                  const submitted: string = event !== undefined && event.text !== undefined
+                    ? event.text
+                    : this.latestSearchText;
+                  this.commitSearch(submitted, true);
+                })
+              if (this.loading && this.currentSearchStrategy() === 'server_all') {
+                LoadingProgress()
+                  .width(15)
+                  .height(15)
+                  .color(Tokens.accent)
+                  .flexShrink(0)
+              }
+              if (this.searchDraft !== '' || this.appliedSearchQuery !== '') {
+                Stack({ alignContent: Alignment.Center }) {
+                  SymbolGlyph($r('sys.symbol.xmark_circle_fill'))
+                    .fontSize(16)
+                    .fontColor([Tokens.dim2])
+                }
+                .id('relations_search_clear_btn')
+                .accessibilityText('清空搜索关键词')
+                .width(26)
+                .height(26)
+                .flexShrink(0)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                .onClick(() => {
+                  Haptics.tap();
+                  this.clearSearch(true);
+                })
+              }
+              if (this.searchDraft.trim() !== '') {
+                Text('搜索')
+                  .id('relations_search_submit_btn')
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.accent)
+                  .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.accentSoft)
+                  .flexShrink(0)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    Haptics.tap();
+                    this.commitSearch(this.latestSearchText, true);
+                  })
+              }
+            }
+            .width('100%')
+            .height(38)
+            .padding({ left: 12, right: this.searchDraft.trim() !== '' ? 8 : 12 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
+            .alignItems(VerticalAlign.Center)
+
+            if (this.currentSearchStrategy() === 'local_group') {
+              Row({ space: 8 }) {
+                Text('正在「' + (this.activeGroupName() !== '' ? this.activeGroupName() : '当前分组') + '」分组中筛选')
+                  .fontSize(11.5)
+                  .fontColor(Tokens.dim2)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .layoutWeight(1)
+                Text('搜全部关注')
+                  .id('relations_search_all_btn')
+                  .fontSize(11.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.accent)
+                  .padding({ left: 9, right: 9, top: 3, bottom: 3 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.accentSoft)
+                  .flexShrink(0)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    this.switchSearchToAllFollowings();
+                  })
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+            }
+          }
+          .width('100%')
+          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: 8 })
+        }
 
         // 关注分组筛选与长按删除条（本人账号）
         if (this.mode === 'following' && this.isSelfAccount() && this.groups.length > 0) {
@@ -799,25 +1107,41 @@ export struct RelationsPage {
           .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: 10 })
         }
 
-        if (this.loading && this.list.length === 0) {
+        if (this.loading && this.displayedList().length === 0) {
           Column() {
             LoadingProgress().width(30).height(30).color(Tokens.accent)
           }
           .layoutWeight(1)
           .justifyContent(FlexAlign.Center)
-        } else if (this.list.length === 0) {
+        } else if (this.displayedList().length === 0) {
           EmptyStateView({
-            symbol: this.mode === 'blacklist' ? $r('sys.symbol.nosign') : $r('sys.symbol.person_2'),
-            title: this.emptyHint !== ''
-              ? this.emptyHint
-              : (this.mode === 'blacklist'
-                ? 'B 站账号黑名单为空'
-                : (this.mode === 'follower' ? '暂无粉丝数据或已设隐私' : '暂无关注列表'))
+            symbol: this.mode === 'blacklist'
+              ? $r('sys.symbol.nosign')
+              : (this.currentSearchStrategy() !== 'none' ? $r('sys.symbol.magnifyingglass') : $r('sys.symbol.person_2')),
+            title: resolveRelationsEmptyCopy(
+              this.mode, this.emptyHint, this.currentSearchStrategy(), this.appliedSearchQuery, this.activeGroupName()
+            ).title,
+            desc: resolveRelationsEmptyCopy(
+              this.mode, this.emptyHint, this.currentSearchStrategy(), this.appliedSearchQuery, this.activeGroupName()
+            ).desc,
+            actionLabel: resolveRelationsEmptyCopy(
+              this.mode, this.emptyHint, this.currentSearchStrategy(), this.appliedSearchQuery, this.activeGroupName()
+            ).actionLabel,
+            onAction: () => {
+              const emptyCopy: RelationsEmptyCopy = resolveRelationsEmptyCopy(
+                this.mode, this.emptyHint, this.currentSearchStrategy(), this.appliedSearchQuery, this.activeGroupName()
+              );
+              if (emptyCopy.actionKind === 'search_all') {
+                this.switchSearchToAllFollowings();
+              } else if (emptyCopy.actionKind === 'clear_search') {
+                this.clearSearch(true);
+              }
+            }
           })
         } else {
           List({ space: 10 }) {
             ListItemGroup({ space: 10, footer: () => { this.relationsLoadMoreFooter(); } }) {
-              ForEach(this.list, (u: RelationUserItem) => {
+              ForEach(this.displayedList(), (u: RelationUserItem) => {
                 ListItem() {
                   Row({ space: 10 }) {
                     Image(u.face)
@@ -933,7 +1257,7 @@ export struct RelationsPage {
                     this.stack.pushPathByName('up_space', p);
                   })
                 }
-              }, (u: RelationUserItem) => this.mode + '_' + this.activeTagId + '_' + u.mid + '_' + (u.isFollowed ? '1' : '0') + '_' + (u.isMutual ? 'm' : 'n') + '_' + (this.actionBusyMid === u.mid ? 'b' : 'i'))
+              }, (u: RelationUserItem) => this.mode + '_' + this.activeTagId + '_' + this.upRemarkRev + '_' + u.mid + '_' + (u.isFollowed ? '1' : '0') + '_' + (u.isMutual ? 'm' : 'n') + '_' + (this.actionBusyMid === u.mid ? 'b' : 'i'))
             }
           }
           .lanes(resolveListColumns(this.winWidthVp), 10)

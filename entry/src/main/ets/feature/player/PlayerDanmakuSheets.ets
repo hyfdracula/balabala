@@ -1,3 +1,4 @@
+import { EmoteRichInput, EmoteRichInputController } from '../../common/EmoteRichInput';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
@@ -5,6 +6,7 @@ import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { DanmakuItem, LiveEmoteItem, LiveEmotePackage } from '../../common/Types';
 import { DANMAKU_SEND_COLORS, DanmakuSendColor } from '../../core/danmaku/DanmakuSettingsPanel';
+import { LiveEmoteApi } from '../../core/live/LiveEmoteApi';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { LiveEmotePickerBar } from '../live/LiveEmotePickerBar';
 import { dmDotColor } from './PlayerModels';
@@ -32,6 +34,8 @@ export struct PlayerDanmakuComposeSheetView {
   onLiveEmotesLoaded: () => void = () => {};
 
   @State private liveEmotePickerOpen: boolean = false;
+  @State private liveEmoteLoadedRev: number = 0;
+  private readonly dmInputCtrl: EmoteRichInputController = new EmoteRichInputController();
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -282,12 +286,13 @@ export struct PlayerDanmakuComposeSheetView {
           compact: this.isCompactHeight(),
           glassActive: this.isGlassActive(),
           onPickInline: (tok: string) => {
-            this.onDraftChange(this.dmDraft + tok);
+            this.dmInputCtrl.insertEmote(tok);
           },
           onSendSticker: (item: LiveEmoteItem, pkg: LiveEmotePackage) => {
             this.onSendLiveSticker(item, pkg);
           },
           onLoaded: () => {
+            this.liveEmoteLoadedRev += 1;
             this.onLiveEmotesLoaded();
           }
         })
@@ -310,28 +315,42 @@ export struct PlayerDanmakuComposeSheetView {
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
           .onClick(() => {
             Haptics.tick();
+            if (!this.liveEmotePickerOpen) {
+              this.dmInputCtrl.stopEditing();
+            }
             this.liveEmotePickerOpen = !this.liveEmotePickerOpen;
           })
         }
-        TextInput({
+        EmoteRichInput({
           text: this.dmDraft,
-          placeholder: this.isLive ? '发条实时直播弹幕互动...' : '发条友善的弹幕见证当下...'
+          placeholder: this.isLive ? '发条实时直播弹幕互动...' : '发条友善的弹幕见证当下...',
+          inputId: this.isLive ? 'live_fs_dm_input' : 'vod_dm_compose_input',
+          singleLineMode: true,
+          fixedHeightVal: this.isCompactHeight() ? 36 : 40,
+          fontSizeVal: Tokens.fsBody,
+          fontColorVal: this.inputFg(),
+          placeholderColorVal: this.inputPlaceholderFg(),
+          bgColorVal: this.inputBg(),
+          borderOpts: this.inputBorder(),
+          borderRadiusVal: Tokens.rPill,
+          padLeft: 14,
+          padRight: 14,
+          padTop: this.isCompactHeight() ? 8 : 10,
+          padBottom: this.isCompactHeight() ? 8 : 10,
+          enterKey: EnterKeyType.Send,
+          enableEmoteImages: this.isLive,
+          extraEmoteUrls: (this.isLive && this.liveRoomId > 0 && this.liveEmoteLoadedRev >= 0)
+            ? (LiveEmoteApi.getRoomInlineUrls(this.liveRoomId) ?? {})
+            : {},
+          inputController: this.dmInputCtrl,
+          onDraftChange: (v: string) => {
+            this.onDraftChange(v);
+          },
+          onSubmitInput: () => {
+            this.onSend();
+          }
         })
           .layoutWeight(1)
-          .height(this.isCompactHeight() ? 36 : 40)
-          .fontSize(Tokens.fsBody)
-          .fontColor(this.inputFg())
-          .placeholderColor(this.inputPlaceholderFg())
-          .backgroundColor(this.inputBg())
-          .border(this.inputBorder())
-          .borderRadius(Tokens.rPill)
-          .padding({ left: 14, right: 14 })
-          .onChange((v: string) => {
-            this.onDraftChange(v);
-          })
-          .onSubmit(() => {
-            this.onSend();
-          })
         Text('发射')
           .fontSize(Tokens.fsFoot)
           .fontWeight(FontWeight.Medium)

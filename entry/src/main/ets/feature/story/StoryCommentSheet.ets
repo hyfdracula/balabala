@@ -9,6 +9,7 @@ import {
   pickAndUploadCommentPics
 } from '../../common/CommentPicHelper';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
+import { EmoteRichInput, EmoteRichInputController } from '../../common/EmoteRichInput';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
@@ -286,6 +287,8 @@ export struct StoryCommentSheetView {
   private readonly hotListScroller: Scroller = new Scroller();
   private readonly timeListScroller: Scroller = new Scroller();
   private readonly sortSwiperCtrl: SwiperController = new SwiperController();
+  private readonly commentInputCtrl: EmoteRichInputController = new EmoteRichInputController();
+  private readonly subInputCtrl: EmoteRichInputController = new EmoteRichInputController();
   private swiperWidthVp: number = 390;
   private swiperDragging: boolean = false;
   private gestureSwipeActive: boolean = false;
@@ -1841,7 +1844,7 @@ export struct StoryCommentSheetView {
             Column() {
               EmotePickerBar({
                 onPick: (token: string) => {
-                  this.subReplyDraft = this.subReplyDraft + token;
+                  this.subInputCtrl.insertEmote(token);
                 }
               })
             }
@@ -1869,6 +1872,7 @@ export struct StoryCommentSheetView {
                 .fontSize(17)
                 .fontColor([this.subEmoteOpen ? Tokens.accent : this.dimColor()])
             }
+            .id('story_sub_emote_btn')
             .width(34)
             .height(34)
             .borderRadius(17)
@@ -1876,33 +1880,40 @@ export struct StoryCommentSheetView {
             .border(this.subEmoteOpen ? { width: 0, color: Color.Transparent } : this.glassBorder())
             .onClick(() => {
               Haptics.tick();
+              if (!this.subEmoteOpen) {
+                this.subInputCtrl.stopEditing();
+              }
               this.animateReading(() => {
                 this.subEmoteOpen = !this.subEmoteOpen;
               });
             })
 
-            TextArea({
+            EmoteRichInput({
               text: this.subReplyDraft,
-              placeholder: this.subReplyTarget !== null ? ('回复 @' + this.subReplyTarget.uname + '...') : '回复这条评论...'
-            })
-              .id('story_sub_input')
-              .layoutWeight(1)
-              .constraintSize({ minHeight: 38, maxHeight: 108 })
-              .fontSize(Tokens.fsBody)
-              .fontColor(Tokens.fg)
-              .placeholderColor(this.dim2Color())
-              .placeholderFont({ size: Tokens.fsBody })
-              .backgroundColor(this.ctrlBg())
-              .border(this.glassBorder())
-              .borderRadius(19)
-              .padding({ left: 14, right: 14, top: 9, bottom: 9 })
-              .enterKeyType(this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE)
-              .onChange((v: string) => { this.subReplyDraft = v; })
-              .onSubmit((enterKey: EnterKeyType) => {
+              placeholder: this.subReplyTarget !== null ? ('回复 @' + this.subReplyTarget.uname + '...') : '回复这条评论...',
+              inputId: 'story_sub_input',
+              minHeightVal: 38,
+              maxHeightVal: 108,
+              fontSizeVal: Tokens.fsBody,
+              fontColorVal: Tokens.fg,
+              placeholderColorVal: this.dim2Color(),
+              bgColorVal: this.ctrlBg(),
+              borderOpts: this.glassBorder(),
+              borderRadiusVal: 19,
+              padLeft: 14,
+              padRight: 14,
+              padTop: 9,
+              padBottom: 9,
+              enterKey: this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE,
+              inputController: this.subInputCtrl,
+              onDraftChange: (v: string) => { this.subReplyDraft = v; },
+              onSubmitInput: (enterKey: EnterKeyType) => {
                 if (this.commentEnterToSend && enterKey !== EnterKeyType.NEW_LINE) {
                   this.submitSubReply();
                 }
-              })
+              }
+            })
+              .layoutWeight(1)
             Text('发送')
               .fontSize(Tokens.fsFoot)
               .fontWeight(FontWeight.Medium)
@@ -2262,7 +2273,7 @@ export struct StoryCommentSheetView {
           Column() {
             EmotePickerBar({
               onPick: (token: string) => {
-                this.commentDraft = this.commentDraft + token;
+                this.commentInputCtrl.insertEmote(token);
               }
             })
           }
@@ -2290,6 +2301,7 @@ export struct StoryCommentSheetView {
               .fontSize(17)
               .fontColor([this.commentEmoteOpen ? Tokens.accent : this.dimColor()])
           }
+          .id('story_cmt_emote_btn')
           .width(34)
           .height(34)
           .borderRadius(17)
@@ -2297,30 +2309,40 @@ export struct StoryCommentSheetView {
           .border(this.commentEmoteOpen ? { width: 0, color: Color.Transparent } : this.glassBorder())
           .onClick(() => {
             Haptics.tick();
+            if (!this.commentEmoteOpen) {
+              this.commentInputCtrl.stopEditing();
+            }
             this.animateReading(() => {
               this.commentEmoteOpen = !this.commentEmoteOpen;
             });
           })
 
-          TextArea({ text: this.commentDraft, placeholder: '发一条友善的评论...' })
-            .id('story_cmt_input')
-            .layoutWeight(1)
-            .constraintSize({ minHeight: 38, maxHeight: 108 })
-            .fontSize(Tokens.fsBody)
-            .fontColor(Tokens.fg)
-            .placeholderColor(this.dim2Color())
-            .placeholderFont({ size: Tokens.fsBody })
-            .backgroundColor(this.ctrlBg())
-            .border(this.glassBorder())
-            .borderRadius(19)
-            .padding({ left: 14, right: 14, top: 9, bottom: 9 })
-            .enterKeyType(this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE)
-            .onChange((v: string) => { this.commentDraft = v; })
-            .onSubmit((enterKey: EnterKeyType) => {
+          EmoteRichInput({
+            text: this.commentDraft,
+            placeholder: '发一条友善的评论...',
+            inputId: 'story_cmt_input',
+            minHeightVal: 38,
+            maxHeightVal: 108,
+            fontSizeVal: Tokens.fsBody,
+            fontColorVal: Tokens.fg,
+            placeholderColorVal: this.dim2Color(),
+            bgColorVal: this.ctrlBg(),
+            borderOpts: this.glassBorder(),
+            borderRadiusVal: 19,
+            padLeft: 14,
+            padRight: 14,
+            padTop: 9,
+            padBottom: 9,
+            enterKey: this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE,
+            inputController: this.commentInputCtrl,
+            onDraftChange: (v: string) => { this.commentDraft = v; },
+            onSubmitInput: (enterKey: EnterKeyType) => {
               if (this.commentEnterToSend && enterKey !== EnterKeyType.NEW_LINE) {
                 this.submitComment();
               }
-            })
+            }
+          })
+            .layoutWeight(1)
           Text('发送')
             .fontSize(Tokens.fsFoot)
             .fontWeight(FontWeight.Medium)

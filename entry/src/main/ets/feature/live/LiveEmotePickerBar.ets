@@ -3,6 +3,7 @@ import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { LiveEmoteItem, LiveEmotePackage } from '../../common/Types';
 import { LiveEmoteApi, LiveEmotesFetchResult } from '../../core/live/LiveEmoteApi';
+import { EmoteImageCache } from '../../core/storage/EmoteImageCache';
 import {
   isLiveEmoteLocked,
   isLiveEmoteWideBanner,
@@ -163,6 +164,7 @@ export struct LiveEmotePickerBar {
         this.packages = cached;
         this.errorMsg = '';
         this.needLogin = false;
+        this.prefetchActiveInlineEmotes();
       }
     }
     const seq: number = ++this.loadSeq;
@@ -179,6 +181,7 @@ export struct LiveEmotePickerBar {
           this.activePkgIdx = 0;
         }
         this.errorMsg = '';
+        this.prefetchActiveInlineEmotes();
         this.onLoaded();
       } else {
         this.packages = [];
@@ -198,6 +201,13 @@ export struct LiveEmotePickerBar {
   private activeEmotes(): LiveEmoteItem[] {
     const pkg: LiveEmotePackage | null = this.activePkg();
     return pkg !== null ? pkg.emoticons : [];
+  }
+
+  private prefetchActiveInlineEmotes(): void {
+    const pkg: LiveEmotePackage | null = this.activePkg();
+    if (pkg !== null && isLiveInlineEmotePkg(pkg.pkgType)) {
+      EmoteImageCache.prefetchLiveInlineEmotes(pkg.emoticons);
+    }
   }
 
   private containerBg(): ResourceColor {
@@ -345,6 +355,7 @@ export struct LiveEmotePickerBar {
                 .onClick(() => {
                   Haptics.tick();
                   this.activePkgIdx = idx;
+                  this.prefetchActiveInlineEmotes();
                   this.gridScroller.scrollEdge(Edge.Top);
                 })
               }, (pkg: LiveEmotePackage) => 'lpkg_' + String(pkg.pkgType) + '_' + String(pkg.pkgId))

@@ -18,6 +18,7 @@ import {
   CommentPicStrip,
   pickAndUploadCommentPics
 } from '../../common/CommentPicHelper';
+import { EmoteRichInput, EmoteRichInputController } from '../../common/EmoteRichInput';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
@@ -378,6 +379,7 @@ export struct MessagesPage {
   @State private threadHighlightRpid: string = '';
   @State private threadReplyTarget: CommentItem | null = null;
   @State private threadDraft: string = '';
+  private readonly threadInputCtrl: EmoteRichInputController = new EmoteRichInputController();
   @State private threadPics: UploadedDynPic[] = [];
   @State private threadUploading: boolean = false;
   @State private threadEmoteOpen: boolean = false;
@@ -1693,7 +1695,7 @@ export struct MessagesPage {
           if (this.threadEmoteOpen) {
             EmotePickerBar({
               onPick: (tok: string) => {
-                this.threadDraft = this.threadDraft + tok;
+                this.threadInputCtrl.insertEmote(tok);
               }
             })
           }
@@ -1703,12 +1705,16 @@ export struct MessagesPage {
                 .fontSize(18)
                 .fontColor([this.threadEmoteOpen ? Tokens.accent : Tokens.dim])
             }
+            .id('msg_thread_emote_btn')
             .width(34)
             .height(34)
             .borderRadius(17)
             .backgroundColor(Tokens.surface2)
             .onClick(() => {
               Haptics.tick();
+              if (!this.threadEmoteOpen) {
+                this.threadInputCtrl.stopEditing();
+              }
               this.threadEmoteOpen = !this.threadEmoteOpen;
             })
 
@@ -1726,28 +1732,30 @@ export struct MessagesPage {
               void this.pickThreadPics();
             })
 
-            TextArea({
+            EmoteRichInput({
               text: this.threadDraft,
               placeholder: this.threadReplyTarget !== null
                 ? ('回复 @' + PrefsStore.formatUpName(this.threadReplyTarget.mid, this.threadReplyTarget.uname) + '...')
-                : ('回复 @' + PrefsStore.formatUpName(this.threadRoot.mid, this.threadRoot.uname) + '...')
-            })
-              .layoutWeight(1)
-              .constraintSize({ minHeight: 36, maxHeight: 108 })
-              .fontSize(Tokens.fsBody)
-              .fontColor(Tokens.fg)
-              .placeholderColor(Tokens.dim2)
-              .placeholderFont({ size: Tokens.fsBody })
-              .backgroundColor(Tokens.surface2)
-              .borderRadius(18)
-              .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-              .enterKeyType(this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE)
-              .onChange((v: string) => { this.threadDraft = v; })
-              .onSubmit((enterKey: EnterKeyType) => {
+                : ('回复 @' + PrefsStore.formatUpName(this.threadRoot.mid, this.threadRoot.uname) + '...'),
+              inputId: 'msg_thread_reply_input',
+              minHeightVal: 36,
+              maxHeightVal: 108,
+              fontSizeVal: Tokens.fsBody,
+              borderRadiusVal: 18,
+              padLeft: 12,
+              padRight: 12,
+              padTop: 8,
+              padBottom: 8,
+              enterKey: this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE,
+              inputController: this.threadInputCtrl,
+              onDraftChange: (v: string) => { this.threadDraft = v; },
+              onSubmitInput: (enterKey: EnterKeyType) => {
                 if (this.commentEnterToSend && enterKey !== EnterKeyType.NEW_LINE) {
                   this.submitThreadReply();
                 }
-              })
+              }
+            })
+              .layoutWeight(1)
 
             Text('发送')
               .fontSize(Tokens.fsCaption)

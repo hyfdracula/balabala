@@ -4,6 +4,7 @@ import { Haptics } from './Haptics';
 import { Tokens } from './Tokens';
 import { CommentJumpLink, EmoteItem, EmotePackage } from './Types';
 import { BiliEmoteApi } from '../core/api/BiliEmoteApi';
+import { EmoteImageCache } from '../core/storage/EmoteImageCache';
 
 /**
  * B 站表情与站内链接富文本组件（支持全量官方、装扮、UP 专属内联表情及 B 站站内链接高亮直达）：
@@ -176,9 +177,11 @@ export struct EmotePickerBar {
   @State private activePkgIdx: number = 0;
 
   aboutToAppear(): void {
+    EmoteImageCache.prefetchEmotes(this.activeEmotes());
     void BiliEmoteApi.ensureRemoteLoaded().then((pkgs: EmotePackage[]) => {
       if (pkgs.length > 0) {
         this.packages = pkgs;
+        EmoteImageCache.prefetchEmotes(this.activeEmotes());
       }
     });
   }
@@ -187,6 +190,7 @@ export struct EmotePickerBar {
     const pkgs: EmotePackage[] = BiliEmoteApi.getPackages();
     if (pkgs.length > 0) {
       this.packages = pkgs;
+      EmoteImageCache.prefetchEmotes(this.activeEmotes());
     }
   }
 
@@ -216,6 +220,7 @@ export struct EmotePickerBar {
               .onClick(() => {
                 Haptics.tick();
                 this.activePkgIdx = idx;
+                EmoteImageCache.prefetchEmotes(this.activeEmotes());
               })
           }, (pkg: EmotePackage, idx: number) => pkg.id + '_' + idx)
         }

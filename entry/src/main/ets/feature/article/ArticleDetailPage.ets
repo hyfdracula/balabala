@@ -7,10 +7,12 @@ import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
+import { EmoteRichInput, EmoteRichInputController } from '../../common/EmoteRichInput';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
+import { MainCommentEmptyStateView, MainCommentPaginationFooter } from '../../common/MainCommentStateViews';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
@@ -29,7 +31,7 @@ import {
   UploadedDynPic
 } from '../../common/Types';
 import { BiliUserApi } from '../../core/api/BiliUserApi';
-import { BiliVideoApi, CommentThreadResult } from '../../core/api/BiliVideoApi';
+import { BiliVideoApi, CommentFetchMeta, CommentThreadResult } from '../../core/api/BiliVideoApi';
 import { CommentAiSyncResult, CommentThreadController } from '../../core/comment/CommentThreadController';
 import {
   CardCommentSpacingMetrics,
@@ -44,13 +46,21 @@ import {
   CommentJumpMatch,
   formatSubReplyContent,
   hasOwnerReplied,
+  MAIN_COMMENT_SCROLL_PRELOAD_VP,
+  MainCommentFirstPageState,
+  MainCommentFooterKind,
+  MainCommentLoadMoreStep,
   prependCommentIfMissing,
   removeCommentByRpid,
   resolveCommentJumpMatch,
+  resolveMainCommentFirstPageState,
+  resolveMainCommentFooterKind,
+  shouldTriggerScrollLoadMore,
   SUB_REPLY_SORT_DEFAULT
 } from '../../core/comment/CommentThreadHelpers';
 import { BILI_API_BASE, BiliHttp, HttpJsonResult } from '../../core/net/BiliHttp';
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
+import { AvatarCache } from '../../core/storage/AvatarCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 
 interface ArticleBlock {
@@ -150,6 +160,13 @@ export struct ArticleDetailPage {
   @State private commentType: number = 12; // 12=专栏 11=图文 17=动态
   @State private commentSortMode: number = 3; // 3=按热度 2=按时间
   @State private commentsLoading: boolean = false;
+  @State private commentLoadingMore: boolean = false;
+  @State private commentHasMore: boolean = true;
+  @State private commentClosed: boolean = false;
+  @State private commentLoadError: string = '';
+  @State private commentLoadMoreError: string = '';
+  @State private commentFilteredOutCount: number = 0;
+  @State private commentServerTotal: number = 0;
   @State private comments: CommentItem[] = [];
   @State private commentDraft: string = '';
   @State private commentPics: UploadedDynPic[] = [];
@@ -173,12 +190,17 @@ export struct ArticleDetailPage {
   @State private highlightSubRpid: string = '';
   @State private commentBarMeasuredH: number = 0;
   private pendingCommentJump: CommentJumpTarget | null = null;
+  private pageScroller: Scroller = new Scroller();
+  private scrollViewH: number = 0;
+  private scrollContentH: number = 0;
   private subListScroller: Scroller = new Scroller();
   private pageDisposed: boolean = false;
   private commentReqSeq: number = 0;
   private readonly threadCtrl: CommentThreadController = new CommentThreadController('article');
   private readonly shortcutId: string = KeyboardShortcuts.allocId('art');
   private readonly commentBarModifier: CommonModifier = new CommonModifier().clip(false).hitTestBehavior(HitTestMode.None);
+  private readonly commentInputCtrl: EmoteRichInputController = new EmoteRichInputController();
+  private readonly subInputCtrl: EmoteRichInputController = new EmoteRichInputController();
   private lastCommentLinkTapAt: number = 0;
 
   private resolvedCommentBarHeight(): number {
@@ -226,7 +248,7 @@ export struct ArticleDetailPage {
 
   private onGlobalSettingsRev(): void {
     const res: CommentAiSyncResult = this.threadCtrl.syncAiFilterPrefs(
-      this.authorMid, this.comments, this.subReplies
+      this.authorMid, this.comments, this.subReplies, this.commentFilteredOutCount, this.commentLoadError
     );
     if (!res.changed) {
       return;
@@ -248,15 +270,27 @@ export struct ArticleDetailPage {
     }
   }
 
+  private resolvedArticleCommentDisplayCount(): number {
+    return Math.max(this.commentServerTotal, this.comments.length);
+  }
+
   private async loadArticleComments(mode?: number): Promise<void> {
     const targetOid: string = this.commentOid.trim();
     const targetType: number = this.commentType;
     const targetSort: number = mode !== undefined ? (mode === 2 ? 2 : 3) : this.commentSortMode;
     const reqSeq: number = ++this.commentReqSeq;
+    this.threadCtrl.resetMainPagination();
+    this.commentHasMore = true;
+    this.commentLoadingMore = false;
+    this.commentClosed = false;
+    this.commentLoadError = '';
+    this.commentLoadMoreError = '';
+    this.commentFilteredOutCount = 0;
     this.unfoldedAiCommentIds = [];
     this.threadCtrl.invalidateMainScope();
     if (targetOid === '' || targetOid === '0') {
       this.comments = [];
+      this.commentHasMore = false;
       this.commentsLoading = false;
       return;
     }
@@ -277,17 +311,112 @@ export struct ArticleDetailPage {
       if (this.pageDisposed || reqSeq !== this.commentReqSeq || this.commentOid.trim() !== targetOid) {
         return;
       }
+      const cmtMeta: CommentFetchMeta = BiliVideoApi.getLastCommentFetchMeta(targetOid, targetType, targetSort);
+      const firstState: MainCommentFirstPageState = resolveMainCommentFirstPageState(list, cmtMeta);
       this.comments = list;
+      this.commentClosed = firstState.closed;
+      this.commentLoadError = firstState.loadError;
+      this.commentFilteredOutCount = firstState.filteredOutCount;
+      this.commentHasMore = firstState.hasMore;
+      if (firstState.serverTotalCount > 0) {
+        this.commentServerTotal = firstState.serverTotalCount;
+      }
       this.commentsLoading = false;
+      AvatarCache.prefetchComments(list, 24);
       this.scheduleArticleAvatarScan(list, true);
       if (this.pendingCommentJump !== null) {
         void this.consumePendingCommentJump(targetOid, targetType);
       }
     } catch (_e) {
       if (!this.pageDisposed && reqSeq === this.commentReqSeq) {
+        this.commentLoadError = '评论加载异常';
+        this.commentHasMore = false;
         this.commentsLoading = false;
       }
     }
+  }
+
+  private async loadMoreArticleComments(manual: boolean = false): Promise<void> {
+    if (this.commentsLoading || this.commentLoadingMore || !this.commentHasMore || this.commentClosed) {
+      return;
+    }
+    const targetOid: string = this.commentOid.trim();
+    const targetType: number = this.commentType;
+    if (targetOid === '' || targetOid === '0') {
+      this.commentHasMore = false;
+      return;
+    }
+    const reqSeq: number = this.commentReqSeq;
+    const reqSort: number = this.commentSortMode;
+    await this.threadCtrl.loadMoreMainComments({
+      oid: targetOid,
+      type: targetType,
+      sort: reqSort,
+      fallbackUpMid: this.authorMid,
+      manual: manual,
+      isStillValid: (): boolean => !this.pageDisposed &&
+        reqSeq === this.commentReqSeq &&
+        reqSort === this.commentSortMode &&
+        this.commentOid.trim() === targetOid,
+      getCurrentList: (): CommentItem[] => this.comments,
+      getFilteredOutCount: (): number => this.commentFilteredOutCount,
+      onStart: (): void => {
+        this.commentLoadingMore = true;
+        this.commentLoadMoreError = '';
+      },
+      onStepApplied: (step: MainCommentLoadMoreStep, newlyFetched: CommentItem[]): void => {
+        this.commentLoadMoreError = '';
+        this.comments = step.merged;
+        this.commentFilteredOutCount = step.nextFilteredOutCount;
+        this.commentHasMore = step.hasMore;
+        if (step.serverTotalCount > 0) {
+          this.commentServerTotal = step.serverTotalCount;
+        }
+        if (newlyFetched.length > 0) {
+          this.scheduleArticleAvatarScan(newlyFetched, false);
+        }
+      },
+      onError: (errMsg: string): void => {
+        this.commentLoadMoreError = errMsg;
+        this.commentLoadingMore = false;
+      },
+      onFinish: (): void => {
+        this.commentLoadingMore = false;
+      }
+    });
+  }
+
+  private checkArticleCommentsAutoLoad(forceAtEnd: boolean): void {
+    if (this.commentOid.trim() === '' || this.commentsLoading || this.commentLoadingMore ||
+      !this.commentHasMore || this.commentClosed || this.comments.length === 0) {
+      return;
+    }
+    let atEnd: boolean = false;
+    let yOffset: number = 0;
+    try {
+      atEnd = this.pageScroller.isAtEnd();
+      const off = this.pageScroller.currentOffset();
+      if (off !== undefined && off !== null && Number.isFinite(off.yOffset)) {
+        yOffset = off.yOffset;
+      }
+    } catch (_e) {
+    }
+    if (shouldTriggerScrollLoadMore(
+      forceAtEnd, atEnd, yOffset, this.scrollViewH, this.scrollContentH, MAIN_COMMENT_SCROLL_PRELOAD_VP
+    )) {
+      void this.loadMoreArticleComments(false);
+    }
+  }
+
+  private articleCommentFooterKind(): MainCommentFooterKind {
+    return resolveMainCommentFooterKind(
+      this.commentLoadingMore,
+      this.commentLoadMoreError,
+      this.commentHasMore,
+      this.comments.length,
+      this.resolvedArticleCommentDisplayCount(),
+      BiliHttp.hasLoginCookie()
+    );
   }
 
   private async consumePendingCommentJump(resolvedOid: string, resolvedType: number): Promise<void> {
@@ -1427,7 +1556,7 @@ export struct ArticleDetailPage {
         if (this.subEmoteOpen) {
           EmotePickerBar({
             onPick: (tok: string) => {
-              this.subReplyDraft = this.subReplyDraft + tok;
+              this.subInputCtrl.insertEmote(tok);
             }
           })
         }
@@ -1437,12 +1566,16 @@ export struct ArticleDetailPage {
               .fontSize(18)
               .fontColor([this.subEmoteOpen ? Tokens.accent : Tokens.dim])
           }
+          .id('article_sub_emote_btn')
           .width(34)
           .height(34)
           .borderRadius(17)
           .backgroundColor(this.commentInputFieldBg())
           .onClick(() => {
             Haptics.tick();
+            if (!this.subEmoteOpen) {
+              this.subInputCtrl.stopEditing();
+            }
             this.subEmoteOpen = !this.subEmoteOpen;
           })
 
@@ -1460,28 +1593,31 @@ export struct ArticleDetailPage {
             void this.pickArticleSubCommentPics();
           })
 
-          TextArea({
+          EmoteRichInput({
             text: this.subReplyDraft,
             placeholder: this.subReplyTarget !== null
               ? ('回复 @' + PrefsStore.formatUpName(this.subReplyTarget.mid, this.subReplyTarget.uname) + '...')
-              : (this.subTarget !== null ? ('回复 @' + PrefsStore.formatUpName(this.subTarget.mid, this.subTarget.uname) + '...') : '发表友善回复...')
-          })
-            .layoutWeight(1)
-            .constraintSize({ minHeight: 36, maxHeight: 108 })
-            .fontSize(Tokens.fsBody)
-            .fontColor(Tokens.fg)
-            .placeholderColor(Tokens.dim2)
-            .placeholderFont({ size: Tokens.fsBody })
-            .backgroundColor(this.commentInputFieldBg())
-            .borderRadius(18)
-            .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-            .enterKeyType(this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE)
-            .onChange((v: string) => { this.subReplyDraft = v; })
-            .onSubmit((enterKey: EnterKeyType) => {
+              : (this.subTarget !== null ? ('回复 @' + PrefsStore.formatUpName(this.subTarget.mid, this.subTarget.uname) + '...') : '发表友善回复...'),
+            inputId: 'article_sub_input',
+            minHeightVal: 36,
+            maxHeightVal: 108,
+            fontSizeVal: Tokens.fsBody,
+            bgColorVal: this.commentInputFieldBg(),
+            borderRadiusVal: 18,
+            padLeft: 12,
+            padRight: 12,
+            padTop: 8,
+            padBottom: 8,
+            enterKey: this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE,
+            inputController: this.subInputCtrl,
+            onDraftChange: (v: string) => { this.subReplyDraft = v; },
+            onSubmitInput: (enterKey: EnterKeyType) => {
               if (this.commentEnterToSend && enterKey !== EnterKeyType.NEW_LINE) {
                 this.submitSubReplyNow();
               }
-            })
+            }
+          })
+            .layoutWeight(1)
 
           Text('发送')
             .fontSize(Tokens.fsCaption)
@@ -1539,7 +1675,7 @@ export struct ArticleDetailPage {
           .width('100%')
         } else {
           Stack({ alignContent: Alignment.Bottom }) {
-            Scroll() {
+            Scroll(this.pageScroller) {
             Column({ space: 14 }) {
               Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
               if (this.title !== '') {
@@ -1671,9 +1807,9 @@ export struct ArticleDetailPage {
                   Column() {
                     Row({ space: 8 }) {
                       Row({ space: 6 }) {
-                        Text(this.commentsLoading && this.comments.length === 0
+                        Text(this.commentsLoading && this.resolvedArticleCommentDisplayCount() === 0
                           ? '评论'
-                          : ('评论 (' + this.comments.length + ')'))
+                          : ('评论 ' + Format.count(this.resolvedArticleCommentDisplayCount())))
                           .fontSize(Tokens.fsSub)
                           .fontWeight(FontWeight.Bold)
                           .fontColor(Tokens.fg)
@@ -1739,10 +1875,18 @@ export struct ArticleDetailPage {
                     .padding({ top: 32, bottom: 32 })
                     .alignItems(HorizontalAlign.Center)
                   } else if (this.comments.length === 0) {
-                    EmptyStateView({
-                      symbol: $r('sys.symbol.message'),
-                      title: '暂无评论',
-                      desc: '发一条友善的评论吧'
+                    MainCommentEmptyStateView({
+                      commentClosed: this.commentClosed,
+                      closedTitle: '该专栏已关闭评论区',
+                      loadError: this.commentLoadError,
+                      filteredOutCount: this.commentFilteredOutCount,
+                      hasMore: this.commentHasMore,
+                      loadingMore: this.commentLoadingMore,
+                      padVertical: 36,
+                      reloadBtnId: 'article_comments_reload_btn',
+                      nextFilteredBtnId: 'article_comments_next_filtered_btn',
+                      onReload: () => { void this.loadArticleComments(this.commentSortMode); },
+                      onLoadNextFiltered: () => { void this.loadMoreArticleComments(true); }
                     })
                   } else {
                   Column({ space: this.mainCommentSpacing().listSpace }) {
@@ -1966,6 +2110,13 @@ export struct ArticleDetailPage {
                   }
                   .width('100%')
                   .opacity(this.commentsLoading ? 0.45 : 1)
+
+                  MainCommentPaginationFooter({
+                    footerKind: this.articleCommentFooterKind(),
+                    retryBtnId: 'article_comments_retry_more_btn',
+                    loadMoreBtnId: 'article_comments_load_more_btn',
+                    onManualLoadMore: () => { void this.loadMoreArticleComments(true); }
+                  })
                   }
                 }
                 .width('100%')
@@ -1976,12 +2127,35 @@ export struct ArticleDetailPage {
             .width('100%')
             .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
             .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 6 })
+            .onAreaChange((_oldArea: Area, newArea: Area) => {
+              const h: number = Number(newArea.height);
+              if (Number.isFinite(h) && h > 0) {
+                this.scrollContentH = h;
+              }
+            })
           }
           .width('100%')
           .height('100%')
           .align(Alignment.Top)
           .scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring)
+          .onAreaChange((_oldArea: Area, newArea: Area) => {
+            const h: number = Number(newArea.height);
+            if (Number.isFinite(h) && h > 0) {
+              this.scrollViewH = h;
+            }
+          })
+          .onDidScroll(() => {
+            this.checkArticleCommentsAutoLoad(false);
+          })
+          .onScrollStop(() => {
+            this.checkArticleCommentsAutoLoad(false);
+          })
+          .onScrollEdge((side: Edge) => {
+            if (side === Edge.Bottom) {
+              this.checkArticleCommentsAutoLoad(true);
+            }
+          })
 
           if (this.commentOid !== '') {
             // 专栏底部悬浮评论操作条（底层 Tabs BarPosition.End 激活 API 26 原生 Mat.bar 光感折射，滚动内容自底部通透穿透）
@@ -2036,7 +2210,7 @@ export struct ArticleDetailPage {
                   if (this.emoteOpen) {
                     EmotePickerBar({
                       onPick: (tok: string) => {
-                        this.commentDraft = this.commentDraft + tok;
+                        this.commentInputCtrl.insertEmote(tok);
                       }
                     })
                   }
@@ -2046,12 +2220,16 @@ export struct ArticleDetailPage {
                         .fontSize(18)
                         .fontColor([this.emoteOpen ? Tokens.accent : Tokens.dim])
                     }
+                    .id('article_cmt_emote_btn')
                     .width(34)
                     .height(34)
                     .borderRadius(17)
                     .backgroundColor(this.commentInputFieldBg())
                     .onClick(() => {
                       Haptics.tick();
+                      if (!this.emoteOpen) {
+                        this.commentInputCtrl.stopEditing();
+                      }
                       this.emoteOpen = !this.emoteOpen;
                     })
 
@@ -2069,23 +2247,29 @@ export struct ArticleDetailPage {
                       void this.pickArticleCommentPics();
                     })
 
-                    TextArea({ text: this.commentDraft, placeholder: '发表友善专栏评论...' })
-                      .layoutWeight(1)
-                      .constraintSize({ minHeight: 36, maxHeight: 108 })
-                      .fontSize(Tokens.fsBody)
-                      .fontColor(Tokens.fg)
-                      .placeholderColor(Tokens.dim2)
-                      .placeholderFont({ size: Tokens.fsBody })
-                      .backgroundColor(this.commentInputFieldBg())
-                      .borderRadius(18)
-                      .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-                      .enterKeyType(this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE)
-                      .onChange((v: string) => { this.commentDraft = v; })
-                      .onSubmit((enterKey: EnterKeyType) => {
+                    EmoteRichInput({
+                      text: this.commentDraft,
+                      placeholder: '发表友善专栏评论...',
+                      inputId: 'article_cmt_input',
+                      minHeightVal: 36,
+                      maxHeightVal: 108,
+                      fontSizeVal: Tokens.fsBody,
+                      bgColorVal: this.commentInputFieldBg(),
+                      borderRadiusVal: 18,
+                      padLeft: 12,
+                      padRight: 12,
+                      padTop: 8,
+                      padBottom: 8,
+                      enterKey: this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE,
+                      inputController: this.commentInputCtrl,
+                      onDraftChange: (v: string) => { this.commentDraft = v; },
+                      onSubmitInput: (enterKey: EnterKeyType) => {
                         if (this.commentEnterToSend && enterKey !== EnterKeyType.NEW_LINE) {
                           this.submitComment();
                         }
-                      })
+                      }
+                    })
+                      .layoutWeight(1)
 
                     Text('发送')
                       .fontSize(Tokens.fsCaption)

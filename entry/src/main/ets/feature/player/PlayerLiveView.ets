@@ -1,11 +1,13 @@
 import { CommonModifier } from '@kit.ArkUI';
 import { ArrayDataSource } from '../../common/ArrayDataSource';
+import { EmoteRichInput, EmoteRichInputController } from '../../common/EmoteRichInput';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { Tokens } from '../../common/Tokens';
 import { LiveDanmakuMsg, LiveEmoteItem, LiveEmotePackage, LiveSuperChatMsg } from '../../common/Types';
+import { LiveEmoteApi } from '../../core/live/LiveEmoteApi';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import {
   DANMAKU_SEND_COLORS,
@@ -242,6 +244,7 @@ export struct PlayerLivePanelView {
 
   liveData: LivePanelDataStore = new LivePanelDataStore();
   liveChatScroller: Scroller = new Scroller();
+  private readonly liveInputCtrl: EmoteRichInputController = new EmoteRichInputController();
 
   onOpenAnchorSpace: () => void = () => {};
   onOpenAnchorReplay: () => void = () => {};
@@ -604,7 +607,7 @@ export struct PlayerLivePanelView {
           compact: this.isCompactHeight,
           glassActive: this.isLiveComposeGlassActive(),
           onPickInline: (tok: string) => {
-            this.onAppendEmote(tok);
+            this.liveInputCtrl.insertEmote(tok);
           },
           onSendSticker: (item: LiveEmoteItem, pkg: LiveEmotePackage) => {
             this.onSendSticker(item, pkg);
@@ -647,32 +650,45 @@ export struct PlayerLivePanelView {
         .border(this.liveComposeFieldBorder())
         .onClick(() => {
           Haptics.tick();
+          if (!this.liveEmoteOpen) {
+            this.liveInputCtrl.stopEditing();
+          }
           this.onToggleEmoteBar();
         })
 
-        TextInput({ text: this.liveChatDraft, placeholder: '发条实时直播弹幕互动...' })
-          .id('live_chat_input')
-          .layoutWeight(1)
-          .height(36)
-          .fontSize(Tokens.fsBody)
-          .fontColor(this.liveComposeInputFg())
-          .placeholderColor(this.liveComposePlaceholderFg())
-          .backgroundColor(this.liveComposeFieldBg())
-          .border(this.liveComposeFieldBorder())
-          .borderRadius(Tokens.rPill)
-          .padding({ left: 12, right: 12 })
-          .onChange((v: string) => {
+        EmoteRichInput({
+          text: this.liveChatDraft,
+          placeholder: '发条实时直播弹幕互动...',
+          inputId: 'live_chat_input',
+          singleLineMode: true,
+          fixedHeightVal: 36,
+          fontSizeVal: Tokens.fsBody,
+          fontColorVal: this.liveComposeInputFg(),
+          placeholderColorVal: this.liveComposePlaceholderFg(),
+          bgColorVal: this.liveComposeFieldBg(),
+          borderOpts: this.liveComposeFieldBorder(),
+          borderRadiusVal: Tokens.rPill,
+          padLeft: 12,
+          padRight: 12,
+          padTop: 8,
+          padBottom: 8,
+          enterKey: EnterKeyType.Send,
+          extraEmoteUrls: this.liveEmoteRev >= 0 ? (LiveEmoteApi.getRoomInlineUrls(this.liveRoomId) ?? {}) : {},
+          inputController: this.liveInputCtrl,
+          onDraftChange: (v: string) => {
             this.onDraftChange(v);
-          })
-          .onFocus(() => {
+          },
+          onInputFocus: () => {
             KeyboardShortcuts.setTextInputFocused(this.liveInputFocusToken, true);
-          })
-          .onBlur(() => {
+          },
+          onInputBlur: () => {
             KeyboardShortcuts.setTextInputFocused(this.liveInputFocusToken, false);
-          })
-          .onSubmit(() => {
+          },
+          onSubmitInput: () => {
             this.onSendDanmaku();
-          })
+          }
+        })
+          .layoutWeight(1)
 
         Text('发射')
           .id('live_chat_send_btn')

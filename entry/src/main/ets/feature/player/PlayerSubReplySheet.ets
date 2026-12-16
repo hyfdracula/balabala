@@ -2,6 +2,7 @@ import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { AiCommentTagBadge } from '../../common/AiContentLabel';
 import { CachedAvatarImage } from '../../common/CachedAvatarImage';
 import { CommentImageStrip, CommentPicStrip } from '../../common/CommentPicHelper';
+import { EmoteRichInput, EmoteRichInputController } from '../../common/EmoteRichInput';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { CommentTimestampBar, EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
@@ -97,6 +98,7 @@ export struct PlayerSubReplySheetView {
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
   @State private lastJumpedKey: string = '';
   @State private lastJumpedSec: number = -1;
+  private readonly subInputCtrl: EmoteRichInputController = new EmoteRichInputController();
 
   private triggerTimestampJump(key: string, sec: number, label: string): void {
     this.lastJumpedKey = key;
@@ -1135,7 +1137,7 @@ export struct PlayerSubReplySheetView {
         if (this.subEmoteOpen) {
           EmotePickerBar({
             onPick: (tok: string) => {
-              this.onPickEmote(tok);
+              this.subInputCtrl.insertEmote(tok);
             }
           })
         }
@@ -1145,11 +1147,15 @@ export struct PlayerSubReplySheetView {
               .fontSize(18)
               .fontColor([this.subEmoteOpen ? Tokens.accent : Tokens.dim])
           }
+          .id('player_sub_reply_emote_btn')
           .width(36)
           .height(36)
           .borderRadius(18)
           .backgroundColor(Tokens.surface2)
           .onClick(() => {
+            if (!this.subEmoteOpen) {
+              this.subInputCtrl.stopEditing();
+            }
             this.onToggleEmote();
           })
 
@@ -1166,31 +1172,32 @@ export struct PlayerSubReplySheetView {
             this.onPickPics();
           })
 
-          TextArea({
+          EmoteRichInput({
             text: this.subReplyDraft,
             placeholder: this.hasReplyTarget
               ? ('回复 @' + this.subReplyTarget.uname + '...')
-              : (this.hasSubRoot ? ('回复 @' + this.subRoot.uname + '...') : '发表回复...')
-          })
-            .id('player_sub_reply_input')
-            .layoutWeight(1)
-            .constraintSize({ minHeight: 38, maxHeight: 108 })
-            .fontSize(Tokens.fsBody)
-            .fontColor(Tokens.fg)
-            .placeholderColor(Tokens.dim2)
-            .placeholderFont({ size: Tokens.fsBody })
-            .backgroundColor(Tokens.surface2)
-            .borderRadius(19)
-            .padding({ left: 14, right: 14, top: 9, bottom: 9 })
-            .enterKeyType(this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE)
-            .onChange((v: string) => {
+              : (this.hasSubRoot ? ('回复 @' + this.subRoot.uname + '...') : '发表回复...'),
+            inputId: 'player_sub_reply_input',
+            minHeightVal: 38,
+            maxHeightVal: 108,
+            fontSizeVal: Tokens.fsBody,
+            borderRadiusVal: 19,
+            padLeft: 14,
+            padRight: 14,
+            padTop: 9,
+            padBottom: 9,
+            enterKey: this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE,
+            inputController: this.subInputCtrl,
+            onDraftChange: (v: string) => {
               this.onDraftChange(v);
-            })
-            .onSubmit((enterKey: EnterKeyType) => {
+            },
+            onSubmitInput: (enterKey: EnterKeyType) => {
               if (this.commentEnterToSend && enterKey !== EnterKeyType.NEW_LINE) {
                 this.onSubmit();
               }
-            })
+            }
+          })
+            .layoutWeight(1)
 
           Text('发送')
             .fontSize(Tokens.fsFoot)

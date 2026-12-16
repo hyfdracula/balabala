@@ -789,3 +789,197 @@ export function buildSubReplyPreviewStateSig(
   }
   return sig;
 }
+
+// ============================================================================
+// Main Comment Feed Pagination (主评论分页与滚动触底加载) Pure Helpers
+// ============================================================================
+
+export const MAIN_COMMENT_LOAD_MORE_MAX_AUTO_SKIP: number = 3;
+export const MAIN_COMMENT_LOAD_MORE_ERR_COOLDOWN_MS: number = 1500;
+export const MAIN_COMMENT_SCROLL_PRELOAD_VP: number = 360;
+
+export interface CommentFetchMeta {
+  ok: boolean;
+  closed: boolean;
+  errorCode: number;
+  errorMsg: string;
+  rawCount: number;
+  filteredOutCount: number;
+  hasMore: boolean;
+  serverTotalCount: number;
+}
+
+export interface MainCommentFirstPageState {
+  closed: boolean;
+  loadError: string;
+  filteredOutCount: number;
+  hasMore: boolean;
+  serverTotalCount: number;
+}
+
+export interface MainCommentLoadMoreStep {
+  ok: boolean;
+  merged: CommentItem[];
+  added: number;
+  hasMore: boolean;
+  shouldAutoContinue: boolean;
+  nextFilteredOutCount: number;
+  serverTotalCount: number;
+  errorMsg: string;
+}
+
+export type MainCommentFooterKind = 'loading_more' | 'error' | 'load_more' | 'login_for_more' | 'end' | 'none';
+
+/**
+ * 结算主评论首屏加载状态（共享给 DynamicDetailPage / ArticleDetailPage）：
+ * 同步识别评论区关闭、接口失败、整页被本地筛选隐藏及 `hasMore` 游标状态。
+ */
+export function resolveMainCommentFirstPageState(
+  list: CommentItem[],
+  meta: CommentFetchMeta
+): MainCommentFirstPageState {
+  const closed: boolean = meta.closed === true;
+  const loadError: string = (!closed && !meta.ok)
+    ? (meta.errorMsg !== '' ? meta.errorMsg : '评论加载失败')
+    : '';
+  const filteredOutCount: number = (meta.ok && !closed && list.length === 0 && meta.rawCount > 0)
+    ? Math.max(0, meta.filteredOutCount)
+    : 0;
+  const hasMore: boolean = meta.ok && !closed && meta.hasMore;
+  const serverTotalCount: number = (!closed && meta.ok && meta.serverTotalCount > 0)
+    ? Math.floor(meta.serverTotalCount)
+    : 0;
+  return {
+    closed: closed,
+    loadError: loadError,
+    filteredOutCount: filteredOutCount,
+    hasMore: hasMore,
+    serverTotalCount: serverTotalCount
+  };
+}
+
+/**
+ * 结算主评论分页加载单步结果：
+ * - 去重合并新增评论，保持原有顺序；
+ * - 若当前页全部被本地过滤或与旧页完全重叠，且服务端仍标明 `meta.hasMore === true`，
+ *   返回 `shouldAutoContinue = true` 供调用方在上限内自动续拉下一页，避免假性断页。
+ */
+export function resolveMainCommentLoadMoreStep(
+  existing: CommentItem[],
+  fetched: CommentItem[],
+  meta: CommentFetchMeta,
+  prevFilteredOut: number
+): MainCommentLoadMoreStep {
+  if (!meta.ok) {
+    return {
+      ok: false,
+      merged: existing,
+      added: 0,
+      hasMore: true,
+      shouldAutoContinue: false,
+      nextFilteredOutCount: prevFilteredOut,
+      serverTotalCount: 0,
+      errorMsg: meta.errorMsg !== '' ? meta.errorMsg : '请稍后重试'
+    };
+  }
+  const serverTotal: number = meta.serverTotalCount > 0 ? Math.floor(meta.serverTotalCount) : 0;
+  if (fetched.length > 0) {
+    const mergedRes: CommentMergeResult = mergeUniqueComments(existing, fetched);
+    const hasMore: boolean = meta.hasMore;
+    return {
+      ok: true,
+      merged: mergedRes.merged,
+      added: mergedRes.added,
+      hasMore: hasMore,
+      shouldAutoContinue: mergedRes.added === 0 && hasMore,
+      nextFilteredOutCount: mergedRes.merged.length > 0 ? 0 : prevFilteredOut,
+      serverTotalCount: serverTotal,
+      errorMsg: ''
+    };
+  }
+  if (meta.hasMore) {
+    const nextFiltered: number = existing.length === 0
+      ? (Math.max(0, prevFilteredOut) + Math.max(0, meta.filteredOutCount))
+      : 0;
+    return {
+      ok: true,
+      merged: existing,
+      added: 0,
+      hasMore: true,
+      shouldAutoContinue: true,
+      nextFilteredOutCount: nextFiltered,
+      serverTotalCount: serverTotal,
+      errorMsg: ''
+    };
+  }
+  return {
+    ok: true,
+    merged: existing,
+    added: 0,
+    hasMore: false,
+    shouldAutoContinue: false,
+    nextFilteredOutCount: prevFilteredOut,
+    serverTotalCount: serverTotal,
+    errorMsg: ''
+  };
+}
+
+/**
+ * 判断 `Scroll` 容器是否应触发主评论下一页预拉取：
+ * - `forceAtEnd`（`onScrollEdge(Edge.Bottom)`）始终触发；
+ * - 内容高于视口且用户已向下滚动（`yOffset > 4`），距底部不超过 `thresholdVp` 或 `isAtEnd` 时提前触发；
+ * - 页面初始停留在顶部（`yOffset <= 4` 且未触底事件）不误触发多余请求。
+ */
+export function shouldTriggerScrollLoadMore(
+  forceAtEnd: boolean,
+  isAtEnd: boolean,
+  yOffset: number,
+  viewH: number,
+  contentH: number,
+  thresholdVp: number = MAIN_COMMENT_SCROLL_PRELOAD_VP
+): boolean {
+  if (forceAtEnd) {
+    return true;
+  }
+  if (!Number.isFinite(yOffset) || !Number.isFinite(viewH) || !Number.isFinite(contentH)) {
+    return false;
+  }
+  if (viewH <= 0 || contentH <= viewH + 16) {
+    return false;
+  }
+  if (yOffset <= 4) {
+    return false;
+  }
+  if (isAtEnd) {
+    return true;
+  }
+  const safeThreshold: number = Math.max(40, thresholdVp);
+  return (contentH - viewH - yOffset) <= safeThreshold;
+}
+
+/** 裁定主评论列表底部页脚展示形态（加载中 / 失败重试 / 点击加载更多 / 游客登录提示 / 全部加载完）。 */
+export function resolveMainCommentFooterKind(
+  loadingMore: boolean,
+  loadMoreError: string,
+  hasMore: boolean,
+  loadedCount: number,
+  totalCountHint: number,
+  isLoggedIn: boolean
+): MainCommentFooterKind {
+  if (loadingMore) {
+    return 'loading_more';
+  }
+  if (loadedCount <= 0) {
+    return 'none';
+  }
+  if (loadMoreError !== '' && hasMore) {
+    return 'error';
+  }
+  if (hasMore) {
+    return 'load_more';
+  }
+  if (!isLoggedIn && loadedCount <= 5 && totalCountHint > loadedCount) {
+    return 'login_for_more';
+  }
+  return 'end';
+}

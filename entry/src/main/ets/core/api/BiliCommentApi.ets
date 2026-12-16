@@ -30,6 +30,7 @@ import {
 } from './BiliReplyGrpcCodec';
 import { AiCommentGuard } from '../filter/AiCommentGuard';
 import {
+  CommentFetchMeta,
   computeReverseSubReplyPagePlan,
   mergeUniqueComments,
   resolveEffectiveSubReplySort,
@@ -44,16 +45,7 @@ import { PrefsStore } from '../storage/PrefsStore';
 import { BiliEmoteApi } from './BiliEmoteApi';
 import { asNum, asObj, asStr } from './BiliApiJson';
 
-export interface CommentFetchMeta {
-  ok: boolean;
-  closed: boolean;
-  errorCode: number;
-  errorMsg: string;
-  rawCount: number;
-  filteredOutCount: number;
-  hasMore: boolean;
-  serverTotalCount: number;
-}
+export { CommentFetchMeta } from '../comment/CommentThreadHelpers';
 
 export interface CommentThreadResult {
   ok: boolean;

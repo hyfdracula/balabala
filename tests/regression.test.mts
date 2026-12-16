@@ -295,6 +295,8 @@ import {
   hasOwnerReplied,
   isCommentByOwner,
   isLongCommentText,
+  MAIN_COMMENT_LOAD_MORE_MAX_AUTO_SKIP,
+  MAIN_COMMENT_SCROLL_PRELOAD_VP,
   MAX_CONSECUTIVE_EMPTY_SUB_PAGES,
   mergeUniqueComments,
   normalizeCommentSubPreviewCount,
@@ -304,6 +306,9 @@ import {
   resolveCommentDeleteTarget,
   resolveCommentJumpMatch,
   resolveEffectiveSubReplySort,
+  resolveMainCommentFirstPageState,
+  resolveMainCommentFooterKind,
+  resolveMainCommentLoadMoreStep,
   resolvePreferredSubReplyTimeSort,
   resolveSubReplyLoadMoreOutcome,
   resolveSubReplyPostedRefreshList,
@@ -312,6 +317,7 @@ import {
   revertOptimisticCommentLike,
   shouldFoldSubReplyPreview,
   shouldTagSubReplyPreview,
+  shouldTriggerScrollLoadMore,
   sortSubRepliesLocal,
   SUB_REPLY_SORT_DEFAULT,
   SUB_REPLY_SORT_HOT,
@@ -322,6 +328,31 @@ import {
   toggleIdInList,
   toggleSubReplyTimeSort
 } from '../entry/src/main/ets/core/comment/CommentThreadHelpers.ets';
+import {
+  filterRelationUsersLocal,
+  matchesRelationUser,
+  mergeRelationSearchResults,
+  normalizeRelationSearchQuery,
+  RELATIONS_SEARCH_DEBOUNCE_MS,
+  resolveRelationsEmptyCopy,
+  resolveRelationsFooterSummary,
+  resolveRelationSearchStrategy
+} from '../entry/src/main/ets/feature/mine/RelationsSearchHelpers.ets';
+import {
+  classifyExternalDraftChange,
+  computeClampedCaretOffset,
+  computeEditorSpansLength,
+  EmoteInputSpanLike,
+  EmoteTokenSourceRegistry,
+  extractAppendedDraftSuffix,
+  findInlineEmoteMatchesInText,
+  normalizeEmoteSourceKey,
+  parseEmoteInputParts,
+  resolveEmoteSpanSizeVp,
+  serializeEmoteInputSpans
+} from '../entry/src/main/ets/common/EmoteInputCodec.ets';
+import { EmoteRichInputController } from '../entry/src/main/ets/common/EmoteRichInput.ets';
+import { BiliEmoteApi } from '../entry/src/main/ets/core/api/BiliEmoteApi.ets';
 import {
   COMMENT_SPACING_COMPACT,
   COMMENT_SPACING_DEFAULT,
@@ -18242,7 +18273,7 @@ describe('Suite 100: Whisper Emote Face Version Protocol, e_infos Sync & Global 
     assert.equal(richSrc.includes("em.text + '_' + em.url.length"), false, 'Must not use colliding URL-length ForEach key in EmotePickerBar');
 
     assert.equal(chatSrc.includes(".id('whisper_emote_toggle_btn')"), true);
-    assert.equal(chatSrc.includes(".id('whisper_msg_input')"), true);
+    assert.equal(chatSrc.includes(".id('whisper_msg_input')") || chatSrc.includes("inputId: 'whisper_msg_input'"), true);
     assert.equal(chatSrc.includes(".id('whisper_send_btn')"), true);
   });
 });
@@ -19136,5 +19167,390 @@ describe('Suite 104: Clamped Vertical Drag Boundary Re-Anchoring for Volume & Br
     assert.equal(liveSrc.includes('this.gestureBaseVal = step.nextAnchorVal;'), true);
     assert.equal(liveSrc.includes('this.gestureStartY = step.nextAnchorOffsetY;'), true);
     assert.equal(liveSrc.includes("const minVal: number = this.gestureKind === 'bright' ? BRIGHTNESS_HAPTIC_MIN : 0.0;"), true);
+  });
+});
+
+// ============================================================================
+// Suite 105: Relations Following UP Search & Unified Dynamic/Article Main Comment Pagination (#426)
+// ============================================================================
+describe('Suite 105: Relations Following UP Search & Dynamic/Article Main Comment Pagination (#426)', () => {
+  const sampleUsers = [
+    { mid: 946974, uname: '影视飓风', face: '', sign: '无限进步', isFollowed: true, isMutual: false },
+    { mid: 123456, uname: 'TechGeekLab', face: '', sign: '数码评测', isFollowed: true, isMutual: true },
+    { mid: 778899, uname: '普通作者', face: '', sign: '日常vlog', isFollowed: true, isMutual: false }
+  ];
+
+  const makeCmt = (rpid: string, text: string) => ({
+    rpid,
+    oid: '998877',
+    type: 17,
+    mid: 1001,
+    uname: 'u_' + rpid,
+    avatar: '',
+    level: 5,
+    content: text,
+    likeCount: 10,
+    replyCount: 0,
+    isLiked: false,
+    ctime: 1700000000,
+    location: '',
+    isTop: false,
+    isUpOwner: false,
+    subReplies: [],
+    isGoods: false,
+    images: []
+  });
+
+  it('normalizes following search queries and matches by nickname, local UP remark, and numeric UID', () => {
+    assert.equal(RELATIONS_SEARCH_DEBOUNCE_MS, 280);
+    assert.equal(normalizeRelationSearchQuery('  影视   飓风  '), '影视 飓风');
+    assert.equal(matchesRelationUser(sampleUsers[0], '飓风', ''), true);
+    assert.equal(matchesRelationUser(sampleUsers[1], 'techgeek', ''), true);
+    assert.equal(matchesRelationUser(sampleUsers[2], '剪辑大佬', '我的剪辑大佬'), true);
+    assert.equal(matchesRelationUser(sampleUsers[0], '946974', ''), true);
+    assert.equal(matchesRelationUser(sampleUsers[0], '不匹配', '其他备注'), false);
+
+    const remarks: Record<number, string> = { 778899: '宝藏UP' };
+    const localHits = filterRelationUsersLocal(sampleUsers, '宝藏', (mid: number) => remarks[mid] ?? '');
+    assert.deepEqual(localHits.map((u) => u.mid), [778899]);
+  });
+
+  it('merges server following search results with cached local remark/UID hits without duplicates', () => {
+    const remarks: Record<number, string> = { 778899: '飓风剪辑参考' };
+    const merged = mergeRelationSearchResults(
+      [sampleUsers[0]],
+      sampleUsers,
+      '飓风',
+      (mid: number) => remarks[mid] ?? ''
+    );
+    assert.deepEqual(merged.map((u) => u.mid), [946974, 778899]);
+
+    const uidMerged = mergeRelationSearchResults([], sampleUsers, '123456');
+    assert.deepEqual(uidMerged.map((u) => u.mid), [123456]);
+  });
+
+  it('arbitrates search strategy, empty copy, and footer summaries across tabs, self/other, and groups', () => {
+    assert.equal(resolveRelationSearchStrategy('following', true, -1, '飓风'), 'server_all');
+    assert.equal(resolveRelationSearchStrategy('following', true, 55, '飓风'), 'local_group');
+    assert.equal(resolveRelationSearchStrategy('following', true, -1, '   '), 'none');
+    assert.equal(resolveRelationSearchStrategy('following', false, -1, '飓风'), 'none');
+    assert.equal(resolveRelationSearchStrategy('follower', true, -1, '飓风'), 'none');
+    assert.equal(resolveRelationSearchStrategy('blacklist', true, -1, '飓风'), 'none');
+
+    const grpEmpty = resolveRelationsEmptyCopy('following', '', 'local_group', '飓风', '数码');
+    assert.equal(grpEmpty.actionKind, 'search_all');
+    assert.equal(grpEmpty.title.includes('数码'), true);
+
+    const allEmpty = resolveRelationsEmptyCopy('following', '', 'server_all', '不存在UP', '');
+    assert.equal(allEmpty.actionKind, 'clear_search');
+
+    assert.equal(resolveRelationsFooterSummary('server_all', 12, ''), '已显示全部匹配结果 · 共 12 人');
+    assert.equal(resolveRelationsFooterSummary('local_group', 3, '特别关注'), '特别关注内匹配 3 人');
+    assert.equal(resolveRelationsFooterSummary('none', 45, ''), '已加载全部 · 共 45 人');
+  });
+
+  it('resolves main comment first-page state, multi-page merge, filtered auto-continue, and error retention', () => {
+    const page1 = [makeCmt('1', 'a'), makeCmt('2', 'b')];
+    const first = resolveMainCommentFirstPageState(page1, {
+      ok: true, closed: false, errorCode: 0, errorMsg: '', rawCount: 20, filteredOutCount: 0, hasMore: true, serverTotalCount: 105
+    });
+    assert.equal(first.hasMore, true);
+    assert.equal(first.closed, false);
+    assert.equal(first.loadError, '');
+    assert.equal(first.serverTotalCount, 105);
+
+    const closedState = resolveMainCommentFirstPageState([], {
+      ok: true, closed: true, errorCode: 12002, errorMsg: '评论区已关闭', rawCount: 0, filteredOutCount: 0, hasMore: false, serverTotalCount: 0
+    });
+    assert.equal(closedState.closed, true);
+    assert.equal(closedState.hasMore, false);
+    assert.equal(closedState.loadError, '');
+
+    const step2 = resolveMainCommentLoadMoreStep(
+      page1,
+      [makeCmt('2', 'dup'), makeCmt('3', 'c'), makeCmt('4', 'd')],
+      { ok: true, closed: false, errorCode: 0, errorMsg: '', rawCount: 20, filteredOutCount: 0, hasMore: true, serverTotalCount: 105 },
+      0
+    );
+    assert.equal(step2.ok, true);
+    assert.equal(step2.added, 2);
+    assert.deepEqual(step2.merged.map((c) => c.rpid), ['1', '2', '3', '4']);
+    assert.equal(step2.hasMore, true);
+    assert.equal(step2.shouldAutoContinue, false);
+
+    // Filtered empty page with server hasMore=true must auto-continue rather than prematurely terminating
+    const filteredStep = resolveMainCommentLoadMoreStep(
+      step2.merged,
+      [],
+      { ok: true, closed: false, errorCode: 0, errorMsg: '', rawCount: 20, filteredOutCount: 20, hasMore: true, serverTotalCount: 105 },
+      0
+    );
+    assert.equal(filteredStep.ok, true);
+    assert.equal(filteredStep.hasMore, true);
+    assert.equal(filteredStep.shouldAutoContinue, true);
+
+    // Network error during load-more must keep existing list and retain hasMore=true for retry
+    const errStep = resolveMainCommentLoadMoreStep(
+      step2.merged,
+      [],
+      { ok: false, closed: false, errorCode: -1, errorMsg: '网络连接异常', rawCount: 0, filteredOutCount: 0, hasMore: true, serverTotalCount: 105 },
+      0
+    );
+    assert.equal(errStep.ok, false);
+    assert.equal(errStep.hasMore, true);
+    assert.equal(errStep.merged.length, 4);
+    assert.equal(errStep.errorMsg, '网络连接异常');
+
+    // Final page with is_end sets hasMore=false cleanly
+    const endStep = resolveMainCommentLoadMoreStep(
+      step2.merged,
+      [makeCmt('5', 'e')],
+      { ok: true, closed: false, errorCode: 0, errorMsg: '', rawCount: 1, filteredOutCount: 0, hasMore: false, serverTotalCount: 105 },
+      0
+    );
+    assert.equal(endStep.hasMore, false);
+    assert.equal(endStep.merged.length, 5);
+  });
+
+  it('triggers scroll prefetch accurately and resolves all comment footer kinds', () => {
+    assert.equal(MAIN_COMMENT_LOAD_MORE_MAX_AUTO_SKIP, 3);
+    assert.equal(MAIN_COMMENT_SCROLL_PRELOAD_VP, 360);
+    assert.equal(shouldTriggerScrollLoadMore(false, false, 0, 800, 2400, 360), false);
+    assert.equal(shouldTriggerScrollLoadMore(false, false, 500, 800, 2400, 360), false);
+    assert.equal(shouldTriggerScrollLoadMore(false, false, 1300, 800, 2400, 360), true);
+    assert.equal(shouldTriggerScrollLoadMore(true, false, 0, 800, 600, 360), true);
+
+    assert.equal(resolveMainCommentFooterKind(true, '', true, 20, 100, true), 'loading_more');
+    assert.equal(resolveMainCommentFooterKind(false, '网络异常', true, 20, 100, true), 'error');
+    assert.equal(resolveMainCommentFooterKind(false, '', true, 20, 100, true), 'load_more');
+    assert.equal(resolveMainCommentFooterKind(false, '', false, 3, 100, false), 'login_for_more');
+    assert.equal(resolveMainCommentFooterKind(false, '', false, 42, 100, true), 'end');
+    assert.equal(resolveMainCommentFooterKind(false, '', false, 0, 0, true), 'none');
+  });
+
+  it('guards #426 whole-repo wiring across BiliUpSpaceApi, BiliUserApi, RelationsPage, CommentThreadController, MainCommentStateViews, DynamicDetailPage & ArticleDetailPage', () => {
+    const upApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliUpSpaceApi.ets'), 'utf8');
+    const userApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliUserApi.ets'), 'utf8');
+    const relSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/RelationsPage.ets'), 'utf8');
+    const ctrlSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/comment/CommentThreadController.ets'), 'utf8');
+    const viewsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/MainCommentStateViews.ets'), 'utf8');
+    const dynSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets'), 'utf8');
+    const artSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/article/ArticleDetailPage.ets'), 'utf8');
+
+    assert.equal(upApiSrc.includes('/x/relation/followings/search'), true);
+    assert.equal(userApiSrc.includes('static async searchFollowings('), true);
+    assert.equal(relSrc.includes('StorageKeys.UP_REMARK_REV'), true);
+    assert.equal(relSrc.includes(".id('relations_search_input')"), true);
+    assert.equal(relSrc.includes(".id('relations_search_clear_btn')"), true);
+    assert.equal(relSrc.includes(".id('relations_search_submit_btn')"), true);
+    assert.equal(relSrc.includes(".id('relations_search_all_btn')"), true);
+    assert.equal(relSrc.includes('BiliUserApi.searchFollowings('), true);
+    assert.equal(relSrc.includes('previewText?: PreviewText'), true, 'RelationsPage search input must guard IME composition');
+
+    // Architectural elevation: shared main comment pagination controller & reusable state/footer components
+    assert.equal(ctrlSrc.includes('resetMainPagination(): void'), true);
+    assert.equal(ctrlSrc.includes('async loadMoreMainComments(opts: MainCommentLoadMoreOpts)'), true);
+    assert.equal(ctrlSrc.includes('BiliVideoApi.getLastCommentFetchMeta(cleanOid, opts.type, opts.sort)'), true);
+    assert.equal(viewsSrc.includes('export struct MainCommentEmptyStateView'), true);
+    assert.equal(viewsSrc.includes('export struct MainCommentPaginationFooter'), true);
+
+    assert.equal(dynSrc.includes('this.threadCtrl.resetMainPagination();'), true);
+    assert.equal(dynSrc.includes('this.threadCtrl.loadMoreMainComments({'), true);
+    assert.equal(dynSrc.includes('BiliVideoApi.getLastCommentFetchMeta(oid, ctype, reqSort)'), true);
+    assert.equal(dynSrc.includes("loadMoreBtnId: 'dyn_comments_load_more_btn'"), true);
+    assert.equal(dynSrc.includes("retryBtnId: 'dyn_comments_retry_more_btn'"), true);
+    assert.equal(dynSrc.includes('onScrollEdge((side: Edge)'), true);
+
+    assert.equal(artSrc.includes('this.threadCtrl.resetMainPagination();'), true);
+    assert.equal(artSrc.includes('this.threadCtrl.loadMoreMainComments({'), true);
+    assert.equal(artSrc.includes('BiliVideoApi.getLastCommentFetchMeta(targetOid, targetType, targetSort)'), true);
+    assert.equal(artSrc.includes("loadMoreBtnId: 'article_comments_load_more_btn'"), true);
+    assert.equal(artSrc.includes("retryBtnId: 'article_comments_retry_more_btn'"), true);
+    assert.equal(artSrc.includes('onScrollEdge((side: Edge)'), true);
+  });
+});
+
+// ============================================================================
+// Suite 106: Rich Emote Input Rendering, Lossless Token Codec & Whole-Repo Sibling Wiring (#439)
+// ============================================================================
+describe('Suite 106: Rich Emote Input Rendering, Lossless Token Codec & Whole-Repo Wiring (#439)', () => {
+  it('parses mixed emote drafts and round-trips spans back to exact Bilibili protocol tokens without losing unknown brackets', () => {
+    const urlMap: Record<string, string> = {
+      '[doge]': 'https://i0.hdslb.com/bfs/emote/doge.png',
+      '[笑哭]': '//i0.hdslb.com/bfs/emote/xiaoku.png',
+      '[大表情]': 'http://i0.hdslb.com/bfs/emote/big.png'
+    };
+    const lookup = (tok: string): string => urlMap[tok] ?? '';
+    const isLarge = (tok: string): boolean => tok === '[大表情]';
+
+    assert.deepEqual(parseEmoteInputParts('', lookup, isLarge), []);
+    assert.deepEqual(parseEmoteInputParts('纯文本无表情', lookup, isLarge), [
+      { isEmote: false, text: '纯文本无表情', url: '', large: false }
+    ]);
+
+    const raw = '你好[未知码]世界[doge][笑哭]\n下一行[大表情]!';
+    const parts = parseEmoteInputParts(raw, lookup, isLarge);
+    assert.equal(parts.length, 6);
+    assert.deepEqual(parts[0], { isEmote: false, text: '你好[未知码]世界', url: '', large: false });
+    assert.deepEqual(parts[1], { isEmote: true, text: '[doge]', url: 'https://i0.hdslb.com/bfs/emote/doge.png', large: false });
+    assert.deepEqual(parts[2], { isEmote: true, text: '[笑哭]', url: 'https://i0.hdslb.com/bfs/emote/xiaoku.png', large: false });
+    assert.deepEqual(parts[3], { isEmote: false, text: '\n下一行', url: '', large: false });
+    assert.deepEqual(parts[4], { isEmote: true, text: '[大表情]', url: 'https://i0.hdslb.com/bfs/emote/big.png', large: true });
+    assert.deepEqual(parts[5], { isEmote: false, text: '!', url: '', large: false });
+
+    const reg = new EmoteTokenSourceRegistry();
+    reg.register('[doge]', 'file://com.balabala.app/cache/emote_cache/aaa.png', parts[1].url);
+    reg.register('[笑哭]', 'file://com.balabala.app/cache/emote_cache/bbb.png', parts[2].url);
+    reg.register('[大表情]', 'file://com.balabala.app/cache/emote_cache/ccc.png', parts[4].url);
+
+    const spans: EmoteInputSpanLike[] = parts.map((p) => {
+      if (p.isEmote) {
+        return { isImage: true, textValue: '', imageSource: reg.primarySourceOf(p.text) };
+      }
+      return { isImage: false, textValue: p.text, imageSource: '' };
+    });
+    assert.equal(computeEditorSpansLength(spans), '你好[未知码]世界'.length + 1 + 1 + '\n下一行'.length + 1 + 1);
+    assert.equal(serializeEmoteInputSpans(spans, (src) => reg.resolveToken(src)), raw);
+
+    // Strips accidental object replacement char \uFFFC and never leaks raw file:// URI on unknown image
+    const dirtySpans: EmoteInputSpanLike[] = [
+      { isImage: false, textValue: '前\uFFFC缀', imageSource: '' },
+      { isImage: true, textValue: '', imageSource: 'file://com.balabala.app/cache/emote_cache/aaa.png' },
+      { isImage: true, textValue: '', imageSource: 'file://com.balabala.app/cache/emote_cache/unknown.png' }
+    ];
+    assert.equal(serializeEmoteInputSpans(dirtySpans, (src) => reg.resolveToken(src)), '前缀[doge]');
+  });
+
+  it('maintains bijective source-to-token mapping with URL-collision detection, BiliEmoteApi reverse lookup & #458 anti-poisoning', () => {
+    const reg = new EmoteTokenSourceRegistry();
+    const sharedUrl = 'https://i0.hdslb.com/bfs/emote/shared.png';
+    const fileA = 'file://com.balabala.app/cache/emote_cache/hash_a.png';
+    const fileB = 'file://com.balabala.app/cache/emote_cache/hash_b.png';
+
+    reg.register('[别名A]', fileA, sharedUrl);
+    assert.equal(reg.hasDifferentTokenForSource(fileA, '[别名A]'), false);
+    assert.equal(reg.hasDifferentTokenForSource(fileA, '[别名B]'), true);
+
+    reg.register('[别名B]', fileB, sharedUrl);
+    assert.equal(reg.resolveToken(fileA), '[别名A]');
+    assert.equal(reg.resolveToken(fileB), '[别名B]');
+    assert.equal(reg.resolveToken('http://i0.hdslb.com/bfs/emote/shared.png'), '[别名A]');
+    assert.equal(normalizeEmoteSourceKey(' //i0.hdslb.com/a.png '), 'https://i0.hdslb.com/a.png');
+
+    // BiliEmoteApi built-in reverse lookup + custom map registration
+    const dogeUrl = BiliEmoteApi.lookupUrl('[doge]');
+    assert.ok(dogeUrl.startsWith('https://'));
+    assert.equal(BiliEmoteApi.lookupTokenByUrl(dogeUrl), '[doge]');
+    assert.equal(BiliEmoteApi.lookupTokenByUrl(dogeUrl.replace('https://', 'http://')), '[doge]');
+
+    // Cross-family anti-poisoning (#458) must also protect reverse urlToToken lookup
+    const tvDogeUrl = BiliEmoteApi.lookupUrl('[tv_doge]');
+    assert.ok(tvDogeUrl.startsWith('https://'));
+    BiliEmoteApi.registerMap({ '[伪造非电视]': tvDogeUrl });
+    assert.equal(BiliEmoteApi.lookupUrl('[伪造非电视]'), '');
+    assert.equal(BiliEmoteApi.lookupTokenByUrl(tvDogeUrl), '[tv_doge]');
+
+    BiliEmoteApi.registerMap({ '[测试装扮_开心]': 'https://i0.hdslb.com/bfs/emote/custom_happy_439.png' }, ['[测试装扮_开心]']);
+    assert.equal(BiliEmoteApi.lookupTokenByUrl('https://i0.hdslb.com/bfs/emote/custom_happy_439.png'), '[测试装扮_开心]');
+    assert.equal(BiliEmoteApi.isLargeEmote('[测试装扮_开心]'), true);
+  });
+
+  it('scans inline emote tokens, clamps carets, classifies external draft sync, sizes spans & queues controller inserts safely', () => {
+    const matches = findInlineEmoteMatchesInText(
+      '哈哈[未知][doge]太强了[tv_doge]',
+      5,
+      (tok) => BiliEmoteApi.lookupUrl(tok),
+      (tok) => BiliEmoteApi.isLargeEmote(tok)
+    );
+    assert.equal(matches.length, 2);
+    assert.equal(matches[0].token, '[doge]');
+    assert.equal(matches[0].start, 5 + 6);
+    assert.equal(matches[0].end, 5 + 12);
+    assert.equal(matches[1].token, '[tv_doge]');
+    assert.equal(matches[1].start, 5 + 15);
+    assert.equal(matches[1].end, 5 + 24);
+
+    assert.equal(computeClampedCaretOffset(true, 3, 8, 10), 3);
+    assert.equal(computeClampedCaretOffset(true, 99, 2, 10), 10);
+    assert.equal(computeClampedCaretOffset(false, 0, 4, 10), 4);
+    assert.equal(computeClampedCaretOffset(false, 0, -1, 10), 10);
+    assert.equal(computeClampedCaretOffset(false, -1, 20, 6), 6);
+
+    assert.equal(classifyExternalDraftChange('abc[doge]', 'abc[doge]'), 'noop');
+    assert.equal(classifyExternalDraftChange('', 'abc[doge]'), 'clear');
+    assert.equal(classifyExternalDraftChange('abc[doge][笑哭]', 'abc[doge]'), 'append');
+    assert.equal(extractAppendedDraftSuffix('abc[doge][笑哭]', 'abc[doge]'), '[笑哭]');
+    assert.equal(classifyExternalDraftChange('全新的草稿', 'abc[doge]'), 'replace');
+
+    assert.equal(resolveEmoteSpanSizeVp(14, false, false), 20);
+    assert.equal(resolveEmoteSpanSizeVp(14, true, false), 22);
+    assert.equal(resolveEmoteSpanSizeVp(14, true, true), 19);
+
+    const ctrl = new EmoteRichInputController();
+    ctrl.insertEmote('[doge]');
+    ctrl.insertEmote('[笑哭]');
+    const received: string[] = [];
+    let cleared = 0;
+    let stopped = 0;
+    const id1 = ctrl.attach((tok) => { received.push(tok); }, () => { cleared += 1; }, () => { stopped += 1; });
+    assert.deepEqual(received, ['[doge]', '[笑哭]']);
+    const id2 = ctrl.attach((tok) => { received.push('v2:' + tok); }, () => { cleared += 10; }, () => { stopped += 10; });
+    ctrl.detach(id1);
+    ctrl.insertEmote('[吃瓜]');
+    ctrl.clear();
+    ctrl.stopEditing();
+    assert.deepEqual(received, ['[doge]', '[笑哭]', 'v2:[吃瓜]']);
+    assert.equal(cleared, 10);
+    assert.equal(stopped, 10);
+    ctrl.detach(id2);
+  });
+
+  it('wires EmoteRichInput, clearEpoch race guard, stopEditing() & EmoteImageCache prefetch across all 13 sibling inputs (#439)', () => {
+    const richInputSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/EmoteRichInput.ets'), 'utf8');
+    const cacheSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/EmoteImageCache.ets'), 'utf8');
+    const pickerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/RichEmoteText.ets'), 'utf8');
+    const livePickerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LiveEmotePickerBar.ets'), 'utf8');
+    const entryAbilitySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/entryability/EntryAbility.ets'), 'utf8');
+
+    assert.equal(richInputSrc.includes('RichEditor(this.richOptions)'), true);
+    assert.equal(richInputSrc.includes('this.richCtrl.addImageSpan(imageUri'), true);
+    assert.equal(richInputSrc.includes('EmoteImageCache.resolveLocal('), true);
+    assert.equal(richInputSrc.includes('EmoteImageCache.ensure('), true);
+    assert.equal(richInputSrc.includes('serializeEmoteInputSpans('), true);
+    assert.equal(richInputSrc.includes('`${sz}vp`'), true, 'RichEditor imageStyle.size must use explicit vp unit (never bare px)');
+    assert.equal(richInputSrc.includes('expectedEpoch !== this.clearEpoch'), true, 'EmoteRichInput must guard stale async downloads across clear/replace');
+    assert.equal(richInputSrc.includes("@Watch('onExtraEmotesChange') extraEmoteUrls"), true, 'EmoteRichInput must upgrade room emotes when extraEmoteUrls updates');
+    assert.equal(cacheSrc.includes('NetUtil.registerCacheClearHook'), true, 'EmoteImageCache must integrate with cache-clear hook');
+    assert.equal(pickerSrc.includes('EmoteImageCache.prefetchEmotes('), true);
+    assert.equal(livePickerSrc.includes('EmoteImageCache.prefetchLiveInlineEmotes('), true);
+    assert.equal(entryAbilitySrc.includes('EmoteImageCache.init(this.context);'), true);
+
+    const wiredTargets: Array<[string, string, string]> = [
+      ['PlayerCommentSheets', 'entry/src/main/ets/feature/player/PlayerCommentSheets.ets', "'player_comment_compose_input'"],
+      ['PlayerSubReplySheet', 'entry/src/main/ets/feature/player/PlayerSubReplySheet.ets', "'player_sub_reply_input'"],
+      ['StoryCommentSheet', 'entry/src/main/ets/feature/story/StoryCommentSheet.ets', "'story_sub_input'"],
+      ['DynamicDetailPage(sub)', 'entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets', "'dyn_detail_sub_input'"],
+      ['DynamicDetailPage(repost)', 'entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets', "'dyn_detail_repost_input'"],
+      ['DynamicTabPage', 'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets', "'dyn_tab_compose_input'"],
+      ['ArticleDetailPage', 'entry/src/main/ets/feature/article/ArticleDetailPage.ets', "'article_sub_input'"],
+      ['MessagesPage', 'entry/src/main/ets/feature/mine/MessagesPage.ets', "'msg_thread_reply_input'"],
+      ['WhisperChatPage', 'entry/src/main/ets/feature/mine/WhisperChatPage.ets', "'whisper_msg_input'"],
+      ['PlayerLiveView', 'entry/src/main/ets/feature/player/PlayerLiveView.ets', "'live_chat_input'"],
+      ['PlayerDanmakuSheets', 'entry/src/main/ets/feature/player/PlayerDanmakuSheets.ets', "'live_fs_dm_input'"],
+      ['PlayerEpisodeShareSheets', 'entry/src/main/ets/feature/player/PlayerEpisodeShareSheets.ets', "'player_share_repost_input'"]
+    ];
+    for (const [label, relPath, expectedId] of wiredTargets) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, relPath), 'utf8');
+      assert.equal(src.includes('EmoteRichInput({'), true, `${label} must use EmoteRichInput`);
+      assert.equal(src.includes('.insertEmote('), true, `${label} must insert picked emotes via EmoteRichInputController`);
+      assert.equal(src.includes('.stopEditing();'), true, `${label} must dismiss soft keyboard via stopEditing() before opening emote picker`);
+      assert.equal(src.includes(expectedId), true, `${label} must preserve stable semantic inputId ${expectedId}`);
+    }
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(richInputSrc), false, 'EmoteRichInput.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(cacheSrc), false, 'EmoteImageCache.ets must contain zero literal Emoji');
+    const codecSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/EmoteInputCodec.ets'), 'utf8');
+    assert.equal(emojiRe.test(codecSrc), false, 'EmoteInputCodec.ets must contain zero literal Emoji');
   });
 });

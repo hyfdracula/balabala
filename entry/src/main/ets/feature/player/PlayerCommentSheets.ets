@@ -1,4 +1,5 @@
 import { CommentPicStrip } from '../../common/CommentPicHelper';
+import { EmoteRichInput, EmoteRichInputController } from '../../common/EmoteRichInput';
 import { EmotePickerBar } from '../../common/RichEmoteText';
 import { Tokens } from '../../common/Tokens';
 import { UploadedDynPic } from '../../common/Types';
@@ -25,6 +26,8 @@ export struct PlayerCommentComposeSheetView {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
+
+  private readonly composeInputCtrl: EmoteRichInputController = new EmoteRichInputController();
 
   build() {
     Column({ space: 12 }) {
@@ -64,7 +67,7 @@ export struct PlayerCommentComposeSheetView {
       if (this.commentEmoteOpen) {
         EmotePickerBar({
           onPick: (tok: string) => {
-            this.onPickEmote(tok);
+            this.composeInputCtrl.insertEmote(tok);
           }
         })
       }
@@ -75,11 +78,15 @@ export struct PlayerCommentComposeSheetView {
             .fontSize(19)
             .fontColor([this.commentEmoteOpen ? Tokens.accent : Tokens.dim])
         }
+        .id('player_comment_emote_btn')
         .width(38)
         .height(38)
         .borderRadius(19)
         .backgroundColor(Tokens.surface2)
         .onClick(() => {
+          if (!this.commentEmoteOpen) {
+            this.composeInputCtrl.stopEditing();
+          }
           this.onToggleEmote();
         })
 
@@ -96,27 +103,31 @@ export struct PlayerCommentComposeSheetView {
           this.onPickPics();
         })
 
-        TextArea({ text: this.commentDraft, placeholder: '发一条友善的评论...' })
-          .id('player_comment_compose_input')
-          .layoutWeight(1)
-          .constraintSize({ minHeight: 40, maxHeight: 116 })
-          .fontSize(Tokens.fsBody)
-          .fontColor(Tokens.fg)
-          .placeholderColor(Tokens.dim2)
-          .placeholderFont({ size: Tokens.fsBody })
-          .backgroundColor(Tokens.surface2)
-          .borderRadius(20)
-          .padding({ left: 14, right: 14, top: 10, bottom: 10 })
-          .enterKeyType(this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE)
-          .defaultFocus(true)
-          .onChange((v: string) => {
+        EmoteRichInput({
+          text: this.commentDraft,
+          placeholder: '发一条友善的评论...',
+          inputId: 'player_comment_compose_input',
+          minHeightVal: 40,
+          maxHeightVal: 116,
+          fontSizeVal: Tokens.fsBody,
+          borderRadiusVal: 20,
+          padLeft: 14,
+          padRight: 14,
+          padTop: 10,
+          padBottom: 10,
+          enterKey: this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE,
+          autoFocus: true,
+          inputController: this.composeInputCtrl,
+          onDraftChange: (v: string) => {
             this.onDraftChange(v);
-          })
-          .onSubmit((enterKey: EnterKeyType) => {
+          },
+          onSubmitInput: (enterKey: EnterKeyType) => {
             if (this.commentEnterToSend && enterKey !== EnterKeyType.NEW_LINE) {
               this.onSubmit();
             }
-          })
+          }
+        })
+          .layoutWeight(1)
 
         Text('发送')
           .fontSize(Tokens.fsFoot)

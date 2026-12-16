@@ -96,6 +96,7 @@ const BUILTIN_TV: EmoteItem[] = [
  */
 export class BiliEmoteApi {
   private static map: Map<string, string> = new Map<string, string>();
+  private static urlToToken: Map<string, string> = new Map<string, string>();
   private static largeSet: Set<string> = new Set<string>();
   private static classicTokens: Set<string> = new Set<string>();
   private static tvUrls: Set<string> = new Set<string>();
@@ -116,10 +117,16 @@ export class BiliEmoteApi {
     for (let i = 0; i < BUILTIN_CLASSIC.length; i++) {
       BiliEmoteApi.classicTokens.add(BUILTIN_CLASSIC[i].text);
       BiliEmoteApi.map.set(BUILTIN_CLASSIC[i].text, BUILTIN_CLASSIC[i].url);
+      if (!BiliEmoteApi.urlToToken.has(BUILTIN_CLASSIC[i].url)) {
+        BiliEmoteApi.urlToToken.set(BUILTIN_CLASSIC[i].url, BUILTIN_CLASSIC[i].text);
+      }
     }
     for (let i = 0; i < BUILTIN_TV.length; i++) {
       BiliEmoteApi.tvUrls.add(BUILTIN_TV[i].url);
       BiliEmoteApi.map.set(BUILTIN_TV[i].text, BUILTIN_TV[i].url);
+      if (!BiliEmoteApi.urlToToken.has(BUILTIN_TV[i].url)) {
+        BiliEmoteApi.urlToToken.set(BUILTIN_TV[i].url, BUILTIN_TV[i].text);
+      }
     }
   }
 
@@ -137,6 +144,16 @@ export class BiliEmoteApi {
     BiliEmoteApi.ensureInit();
     const u: string | undefined = BiliEmoteApi.map.get(token);
     return u !== undefined ? u : '';
+  }
+
+  static lookupTokenByUrl(url: string): string {
+    BiliEmoteApi.ensureInit();
+    const norm: string = normalizeEmoteUrl(url);
+    if (norm === '') {
+      return '';
+    }
+    const hit: string | undefined = BiliEmoteApi.urlToToken.get(norm);
+    return hit !== undefined ? hit : '';
   }
 
   static isLargeEmote(token: string): boolean {
@@ -161,6 +178,9 @@ export class BiliEmoteApi {
         if (prev !== u) {
           BiliEmoteApi.map.set(k, u);
           changed = true;
+        }
+        if (!BiliEmoteApi.urlToToken.has(u)) {
+          BiliEmoteApi.urlToToken.set(u, k);
         }
       }
     }
@@ -329,9 +349,14 @@ export class BiliEmoteApi {
           }
           const blockedClassicOverwrite: boolean = pkgId !== 1 && BiliEmoteApi.classicTokens.has(txt);
           const blockedTvPoison: boolean = !txt.startsWith('[tv_') && BiliEmoteApi.tvUrls.has(url);
-          if (!blockedClassicOverwrite && !blockedTvPoison && BiliEmoteApi.map.get(txt) !== url) {
-            BiliEmoteApi.map.set(txt, url);
-            addedAny = true;
+          if (!blockedClassicOverwrite && !blockedTvPoison) {
+            if (BiliEmoteApi.map.get(txt) !== url) {
+              BiliEmoteApi.map.set(txt, url);
+              addedAny = true;
+            }
+            if (!BiliEmoteApi.urlToToken.has(url)) {
+              BiliEmoteApi.urlToToken.set(url, txt);
+            }
           }
           const meta: Record<string, Object> | null = asObj(eo['meta']);
           if (meta !== null && asNum(meta['size'], 1) >= 2) {

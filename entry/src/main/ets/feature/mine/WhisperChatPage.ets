@@ -2,6 +2,7 @@ import { CommonModifier } from '@kit.ArkUI';
 import { resolvePagePad } from '../../common/Adaptive';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
+import { EmoteRichInput, EmoteRichInputController } from '../../common/EmoteRichInput';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
@@ -54,6 +55,7 @@ export struct WhisperChatPage {
   private latestAckSeqno: string = '';
   private lastCardLongPressAt: number = 0;
   private readonly inputBarModifier: CommonModifier = new CommonModifier().clip(false).hitTestBehavior(HitTestMode.None);
+  private readonly chatInputCtrl: EmoteRichInputController = new EmoteRichInputController();
 
   aboutToAppear(): void {
     this.myMid = BiliHttp.cookieMid();
@@ -1015,7 +1017,7 @@ export struct WhisperChatPage {
               if (this.emoteOpen) {
                 EmotePickerBar({
                   onPick: (tok: string) => {
-                    this.draft = this.draft + tok;
+                    this.chatInputCtrl.insertEmote(tok);
                   }
                 })
               }
@@ -1032,21 +1034,31 @@ export struct WhisperChatPage {
                 .backgroundColor(this.inputFieldBg())
                 .onClick(() => {
                   Haptics.tick();
+                  if (!this.emoteOpen) {
+                    this.chatInputCtrl.stopEditing();
+                  }
                   this.emoteOpen = !this.emoteOpen;
                 })
 
-                TextInput({ text: this.draft, placeholder: '发送私信消息...' })
-                  .id('whisper_msg_input')
+                EmoteRichInput({
+                  text: this.draft,
+                  placeholder: '发送私信消息...',
+                  inputId: 'whisper_msg_input',
+                  singleLineMode: true,
+                  fixedHeightVal: 38,
+                  fontSizeVal: Tokens.fsBody,
+                  bgColorVal: this.inputFieldBg(),
+                  borderRadiusVal: Tokens.rPill,
+                  padLeft: 14,
+                  padRight: 14,
+                  padTop: 9,
+                  padBottom: 9,
+                  enterKey: EnterKeyType.Send,
+                  inputController: this.chatInputCtrl,
+                  onDraftChange: (v: string) => { this.draft = v; },
+                  onSubmitInput: () => { void this.handleSend(); }
+                })
                   .layoutWeight(1)
-                  .height(38)
-                  .fontSize(Tokens.fsBody)
-                  .fontColor(Tokens.fg)
-                  .placeholderColor(Tokens.dim2)
-                  .backgroundColor(this.inputFieldBg())
-                  .borderRadius(Tokens.rPill)
-                  .padding({ left: 14, right: 14 })
-                  .onChange((v: string) => { this.draft = v; })
-                  .onSubmit(() => { void this.handleSend(); })
 
                 Text(this.sending ? '...' : '发送')
                   .id('whisper_send_btn')

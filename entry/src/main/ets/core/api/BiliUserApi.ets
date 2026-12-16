@@ -1113,6 +1113,15 @@ export class BiliUserApi {
     return await BiliUpSpaceApi.fetchRelations(vmid, mode, page, pageSize);
   }
 
+  static async searchFollowings(
+    vmid: number,
+    keyword: string,
+    page: number = 1,
+    pageSize: number = 30
+  ): Promise<RelationsPageResult> {
+    return await BiliUpSpaceApi.searchFollowings(vmid, keyword, page, pageSize);
+  }
+
   static async fetchFollowGroups(): Promise<FollowGroupItem[]> {
     return await BiliUpSpaceApi.fetchFollowGroups();
   }

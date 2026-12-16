@@ -6,15 +6,21 @@ import { AiCommentGuard } from '../filter/AiCommentGuard';
 import { BlockUserCoordinator } from '../filter/BlockUserCoordinator';
 import { HomeFilterEngine } from '../filter/HomeFilterEngine';
 import { BiliHttp } from '../net/BiliHttp';
+import { AvatarCache } from '../storage/AvatarCache';
 import { AppSettings, PrefsStore } from '../storage/PrefsStore';
 import {
   applyOptimisticCommentDislike,
   applyOptimisticCommentLike,
   CommentDislikeMutation,
+  CommentFetchMeta,
   CommentLikeMutation,
+  MAIN_COMMENT_LOAD_MORE_ERR_COOLDOWN_MS,
+  MAIN_COMMENT_LOAD_MORE_MAX_AUTO_SKIP,
+  MainCommentLoadMoreStep,
   normalizeSubReplySortMode,
   resolveCommentDeleteTarget,
   resolveEffectiveSubReplySort,
+  resolveMainCommentLoadMoreStep,
   resolveSubReplyLoadMoreOutcome,
   resolveSubReplyPostedRefreshList,
   revertOptimisticCommentDislike,
@@ -63,6 +69,22 @@ export interface SubReplyLoadMoreOpts {
   onFinish: () => void;
 }
 
+export interface MainCommentLoadMoreOpts {
+  oid: string;
+  type: number;
+  sort: number;
+  fallbackUpMid: number;
+  extraUpMids?: number[];
+  manual?: boolean;
+  isStillValid: () => boolean;
+  getCurrentList: () => CommentItem[];
+  getFilteredOutCount: () => number;
+  onStart: () => void;
+  onStepApplied: (step: MainCommentLoadMoreStep, newlyFetched: CommentItem[]) => void;
+  onError: (errorMsg: string) => void;
+  onFinish: () => void;
+}
+
 export interface SubReplyPostRefreshOpts {
   root: CommentItem;
   posted: CommentItem | null;
@@ -90,6 +112,8 @@ export class CommentThreadController {
   private subPage: number = 1;
   private subSortMode: number = SUB_REPLY_SORT_DEFAULT;
   private subEmptyStreak: number = 0;
+  private mainPage: number = 1;
+  private lastMainLoadMoreErrAt: number = 0;
 
   constructor(scopePrefix: string) {
     const stamp: string = String(Date.now()) + '_' + String(Math.floor(Math.random() * 10000));
@@ -130,6 +154,73 @@ export class CommentThreadController {
 
   getSubPage(): number {
     return this.subPage;
+  }
+
+  getMainPage(): number {
+    return this.mainPage;
+  }
+
+  /** 重置主评论分页游标与错误退避冷却（首屏重载或切换热度/时间排序时调用）。 */
+  resetMainPagination(): void {
+    this.mainPage = 1;
+    this.lastMainLoadMoreErrAt = 0;
+  }
+
+  /**
+   * 跨端统一主评论续拉执行器（供 DynamicDetailPage / ArticleDetailPage 共享）：
+   * 内置错误退避冷却、连续跳过全本地过滤页上限、代次取消守卫及评论头像自动预取。
+   */
+  async loadMoreMainComments(opts: MainCommentLoadMoreOpts): Promise<void> {
+    if (this.disposed) {
+      return;
+    }
+    if (opts.manual !== true && this.lastMainLoadMoreErrAt > 0 &&
+      (Date.now() - this.lastMainLoadMoreErrAt) < MAIN_COMMENT_LOAD_MORE_ERR_COOLDOWN_MS) {
+      return;
+    }
+    const cleanOid: string = opts.oid.trim();
+    if (cleanOid === '' || cleanOid === '0') {
+      return;
+    }
+    opts.onStart();
+    try {
+      for (let attempt = 0; attempt < MAIN_COMMENT_LOAD_MORE_MAX_AUTO_SKIP; attempt++) {
+        const nextPage: number = this.mainPage + 1;
+        const more: CommentItem[] = await BiliVideoApi.fetchComments(
+          cleanOid, opts.type, nextPage, opts.sort, opts.fallbackUpMid, opts.extraUpMids
+        );
+        if (this.disposed || !opts.isStillValid()) {
+          return;
+        }
+        const meta: CommentFetchMeta = BiliVideoApi.getLastCommentFetchMeta(cleanOid, opts.type, opts.sort);
+        const step: MainCommentLoadMoreStep = resolveMainCommentLoadMoreStep(
+          opts.getCurrentList(), more, meta, opts.getFilteredOutCount()
+        );
+        if (!step.ok) {
+          this.lastMainLoadMoreErrAt = Date.now();
+          opts.onError(step.errorMsg);
+          Toast.info('加载更多失败：' + step.errorMsg);
+          return;
+        }
+        this.lastMainLoadMoreErrAt = 0;
+        this.mainPage = nextPage;
+        opts.onStepApplied(step, more);
+        if (more.length > 0) {
+          AvatarCache.prefetchComments(more, 24);
+        }
+        if (!step.shouldAutoContinue) {
+          break;
+        }
+      }
+      if (!this.disposed && opts.isStillValid()) {
+        opts.onFinish();
+      }
+    } catch (_e) {
+      if (!this.disposed && opts.isStillValid()) {
+        this.lastMainLoadMoreErrAt = Date.now();
+        opts.onError('网络异常，请点击重试');
+      }
+    }
   }
 
   /**
