@@ -6,6 +6,10 @@ import {
   DOCK_ACTION_IDS,
   DOCK_ACTIVE_BG_DEFAULT,
   DOCK_ALIGN_DEFAULT,
+  DOCK_BOTTOM_OFFSET_DEFAULT,
+  DOCK_BOTTOM_OFFSET_MAX,
+  DOCK_BOTTOM_OFFSET_MIN,
+  DOCK_BOTTOM_OFFSET_PRESETS,
   DOCK_CUSTOM_VERSION_CURRENT,
   DOCK_LABEL_MODE_DEFAULT,
   DOCK_LABEL_MODE_ICON_ONLY,
@@ -19,12 +23,14 @@ import {
   DOCK_SEARCH_POS_DEFAULT,
   DOCK_STORY_POS_DEFAULT,
   DOCK_WIDTH_DEFAULT,
+  DockBottomOffsetPreset,
   allocateSpacerToken,
   buildDefaultDockBottomSlots,
   countDockBottomOrbs,
   countDockSpacers,
   countPlacedPrimaryTabs,
   detectDockPresetId,
+  dockBottomOffsetBadge,
   dockButtonLabel,
   dockItemSymbol,
   dockItemTitle,
@@ -36,6 +42,8 @@ import {
   isDockStyleTweaksDefault,
   makeDockOrbToken,
   needsFallbackTopSettings,
+  normalizeDockBottomOffset,
+  resolveDockBottomMarginVp,
   shouldInsertDockSplitPreviewSpacer,
   shouldShowDockActiveBg
 } from '../../common/DockConfig';
@@ -149,6 +157,7 @@ export struct SettingsDockCustomPage {
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
 
   @State private cfg: AppSettings = PrefsStore.settings();
+  @State private dockOffsetDraft: number = normalizeDockBottomOffset(PrefsStore.settings().dockBottomOffsetVp);
   @State private highlightAnchor: string = '';
   @State private entered: boolean = true;
 
@@ -219,6 +228,9 @@ export struct SettingsDockCustomPage {
       clearTimeout(this.highlightTimer);
       this.highlightTimer = -1;
     }
+    if (this.dockOffsetDraft !== this.cfg.dockBottomOffsetVp) {
+      this.commitDockOffset(this.dockOffsetDraft);
+    }
   }
 
   private useBloom(): boolean {
@@ -235,6 +247,7 @@ export struct SettingsDockCustomPage {
 
   private syncFromStore(): void {
     this.cfg = PrefsStore.settings();
+    this.dockOffsetDraft = normalizeDockBottomOffset(this.cfg.dockBottomOffsetVp);
     this.lastRev = this.settingsRev;
     this.validateSelection();
   }
@@ -578,11 +591,21 @@ export struct SettingsDockCustomPage {
       this.cfg.dockBarAlign,
       this.cfg.dockAutoHide,
       this.cfg.dockCustomSmartGrip,
-      this.cfg.dockActiveBg
+      this.cfg.dockActiveBg,
+      this.cfg.dockBottomOffsetVp
     );
   }
 
+  private commitDockOffset(nextVal: number): void {
+    const normalized: number = normalizeDockBottomOffset(nextVal);
+    this.dockOffsetDraft = normalized;
+    this.save((c: AppSettings) => {
+      c.dockBottomOffsetVp = normalized;
+    });
+  }
+
   private resetStyleTweaksToDefault(): void {
+    this.dockOffsetDraft = DOCK_BOTTOM_OFFSET_DEFAULT;
     this.save((c: AppSettings) => {
       c.dockLabelMode = DOCK_LABEL_MODE_DEFAULT;
       c.dockWidth = DOCK_WIDTH_DEFAULT;
@@ -590,6 +613,7 @@ export struct SettingsDockCustomPage {
       c.dockAutoHide = false;
       c.dockCustomSmartGrip = false;
       c.dockActiveBg = DOCK_ACTIVE_BG_DEFAULT;
+      c.dockBottomOffsetVp = DOCK_BOTTOM_OFFSET_DEFAULT;
     });
     AppStorage.setOrCreate('dockHidden', false);
     Toast.ok('已恢复视觉样式与交互微调默认项');
@@ -2155,6 +2179,23 @@ export struct SettingsDockCustomPage {
         .width('100%')
 
         this.canvasBottomDockZone()
+
+        // 模拟底部距屏底留白与手势条（随底栏位置高度偏移实时联动）
+        Column() {
+          Row()
+            .width(72)
+            .height(3.5)
+            .borderRadius(2)
+            .backgroundColor(this.themeDark ? '#58FFFFFF' : '#380F172A')
+        }
+        .width('100%')
+        .padding({
+          top: Math.max(2, Math.round(resolveDockBottomMarginVp(this.bottomInset, false, this.dockOffsetDraft) * 0.36)),
+          bottom: 2
+        })
+        .alignItems(HorizontalAlign.Center)
+        .animation(Motion.flagshipSnappy(0, this.animationSpeed))
+        .hitTestBehavior(HitTestMode.None)
       }
       .width('100%')
       .padding({ left: 10, right: 10, top: 8, bottom: 8 })
@@ -2789,6 +2830,137 @@ export struct SettingsDockCustomPage {
                       });
                     }
                   })
+                  SettingsDivider()
+                  Column({ space: 8 }) {
+                    Row({ space: 10 }) {
+                      VividSpinIcon({
+                        symbol: $r('sys.symbol.align_bottom'),
+                        entered: this.entered,
+                        cardDelay: this.cardDelayOf('dc_c_tweaks', 460),
+                        glyphSize: 22,
+                        slotSize: 24
+                      })
+                      Column({ space: 2 }) {
+                        Text('底部导航栏位置高度')
+                          .fontSize(Tokens.fsBody)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(Tokens.fg)
+                        Text('当前距屏底 ' + String(resolveDockBottomMarginVp(this.bottomInset, false, this.dockOffsetDraft)) +
+                          ' vp（系统安全区 ' + String(this.bottomInset) + ' vp），负值下移贴底、正值上移抬高')
+                          .fontSize(11.5)
+                          .fontColor(Tokens.dim2)
+                          .lineHeight(16)
+                      }
+                      .layoutWeight(1)
+                      .alignItems(HorizontalAlign.Start)
+
+                      if (this.dockOffsetDraft !== DOCK_BOTTOM_OFFSET_DEFAULT) {
+                        Text('默认')
+                          .id('dock_custom_offset_reset_btn')
+                          .fontSize(11)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(Tokens.accent)
+                          .padding({ left: 8, right: 8, top: 3.5, bottom: 3.5 })
+                          .borderRadius(Tokens.rPill)
+                          .backgroundColor(Tokens.accentSoft)
+                          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                          .onClick(() => {
+                            Haptics.tick();
+                            this.commitDockOffset(DOCK_BOTTOM_OFFSET_DEFAULT);
+                          })
+                      }
+                      Text(dockBottomOffsetBadge(this.dockOffsetDraft))
+                        .fontSize(11.5)
+                        .fontWeight(FontWeight.Bold)
+                        .fontColor(Tokens.accent)
+                        .flexShrink(0)
+                    }
+                    .width('100%')
+                    .alignItems(VerticalAlign.Center)
+
+                    Row({ space: 8 }) {
+                      Stack({ alignContent: Alignment.Center }) {
+                        SymbolGlyph($r('sys.symbol.minus'))
+                          .fontSize(14)
+                          .maxFontScale(1.1)
+                          .fontColor([Tokens.fg])
+                      }
+                      .id('dock_custom_offset_minus_btn')
+                      .width(30)
+                      .height(30)
+                      .borderRadius(15)
+                      .backgroundColor(Tokens.surface2)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                      .onClick(() => {
+                        Haptics.tick();
+                        this.commitDockOffset(this.dockOffsetDraft - 2);
+                      })
+
+                      Slider({
+                        value: this.dockOffsetDraft,
+                        min: DOCK_BOTTOM_OFFSET_MIN,
+                        max: DOCK_BOTTOM_OFFSET_MAX,
+                        step: 1,
+                        style: SliderStyle.OutSet
+                      })
+                        .id('dock_custom_offset_slider')
+                        .layoutWeight(1)
+                        .selectedColor(Tokens.accent)
+                        .blockColor('#FFFFFF')
+                        .trackColor(Tokens.surface3)
+                        .onChange((v: number, mode: SliderChangeMode) => {
+                          const snapped: number = normalizeDockBottomOffset(v);
+                          this.dockOffsetDraft = snapped;
+                          if (mode !== SliderChangeMode.Begin && mode !== SliderChangeMode.Moving) {
+                            Haptics.tick();
+                            this.commitDockOffset(snapped);
+                          }
+                        })
+
+                      Stack({ alignContent: Alignment.Center }) {
+                        SymbolGlyph($r('sys.symbol.plus'))
+                          .fontSize(14)
+                          .maxFontScale(1.1)
+                          .fontColor([Tokens.fg])
+                      }
+                      .id('dock_custom_offset_plus_btn')
+                      .width(30)
+                      .height(30)
+                      .borderRadius(15)
+                      .backgroundColor(Tokens.surface2)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                      .onClick(() => {
+                        Haptics.tick();
+                        this.commitDockOffset(this.dockOffsetDraft + 2);
+                      })
+                    }
+                    .width('100%')
+                    .alignItems(VerticalAlign.Center)
+
+                    Flex({ wrap: FlexWrap.Wrap }) {
+                      ForEach(DOCK_BOTTOM_OFFSET_PRESETS, (p: DockBottomOffsetPreset) => {
+                        Text(p.label + ' ' + (p.offsetVp > 0 ? '+' + String(p.offsetVp) : String(p.offsetVp)) + 'vp')
+                          .id('dock_custom_offset_preset_' + p.id)
+                          .fontSize(11)
+                          .maxFontScale(1.12)
+                          .fontWeight(this.dockOffsetDraft === p.offsetVp ? FontWeight.Bold : FontWeight.Medium)
+                          .fontColor(this.dockOffsetDraft === p.offsetVp ? Tokens.accentInk : Tokens.fg)
+                          .padding({ left: 10, right: 10, top: 5.5, bottom: 5.5 })
+                          .margin({ right: 6, bottom: 6 })
+                          .borderRadius(Tokens.rPill)
+                          .backgroundColor(this.dockOffsetDraft === p.offsetVp ? Tokens.accent : Tokens.surface2)
+                          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                          .onClick(() => {
+                            Haptics.tick();
+                            this.commitDockOffset(p.offsetVp);
+                          })
+                      }, (p: DockBottomOffsetPreset) => 'dock_c_off_p_' + p.id)
+                    }
+                    .width('100%')
+                  }
+                  .id('dock_custom_bottom_offset_row')
+                  .width('100%')
+                  .padding({ left: 14, right: 14, top: 11, bottom: 6 })
                   SettingsDivider()
                   SettingsToggleRow({
                     icon: $r('sys.symbol.paintpalette'),

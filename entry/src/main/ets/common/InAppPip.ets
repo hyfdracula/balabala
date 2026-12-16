@@ -1,3 +1,4 @@
+import { DOCK_BOTTOM_OFFSET_DEFAULT, normalizeDockBottomOffset } from './DockConfig';
 import { Format } from './Format';
 import { Haptics } from './Haptics';
 import { HeroRectVp } from './HeroTransition';
@@ -45,7 +46,7 @@ import {
   VideoColorStageHost
 } from '../core/player/VideoColorController';
 import { AppSettings, PrefsStore } from '../core/storage/PrefsStore';
-import { isWatchProgressCompleted } from '../core/storage/WatchProgressHelper';
+import { isResumePositionCompleted, isWatchProgressCompleted } from '../core/storage/WatchProgressHelper';
 import { WatchProgressSync } from '../core/storage/WatchProgressSync';
 import { PlayerPipSessionStore } from '../feature/player/PlayerPipSessionStore';
 
@@ -150,7 +151,11 @@ export class InAppPipManager {
     const clampX = (x: number): number => Math.max(8, Math.min(Math.max(8, safeW - w - 8), x));
     const clampY = (y: number): number => Math.max(topInset + 8, Math.min(Math.max(topInset + 8, safeH - h - bottomInset - 12), y));
     const left: number = savedX !== undefined ? clampX(savedX) : Math.max(12, safeW - w - 14);
-    const top: number = savedY !== undefined ? clampY(savedY) : Math.max(topInset + 20, safeH - h - bottomInset - 96);
+    const dockExtraLift: number = Math.max(
+      0,
+      normalizeDockBottomOffset(AppStorage.get<number>(StorageKeys.DOCK_BOTTOM_OFFSET_VP) ?? DOCK_BOTTOM_OFFSET_DEFAULT)
+    );
+    const top: number = savedY !== undefined ? clampY(savedY) : Math.max(topInset + 20, safeH - h - bottomInset - 96 - dockExtraLift);
     return {
       left: left,
       top: top,
@@ -1378,11 +1383,17 @@ export struct InAppPipOverlay {
     this.markControlInteraction();
     Haptics.tap();
     const livePos: number = this.avCtrl !== null ? this.avCtrl.getCurrentPosMs() : 0;
-    const resumeMs: number = livePos > 1000 ? livePos : (this.currentMs > 1000 ? this.currentMs : p.startMs);
+    const rawResumeMs: number = livePos > 1000 ? livePos : (this.currentMs > 1000 ? this.currentMs : p.startMs);
+    const liveDurMs: number = this.durationMs > 0 ? this.durationMs : (p.duration > 0 ? p.duration * 1000 : 0);
+    const wasCompletedInPip: boolean = this.avCtrl !== null && this.avCtrl.getState() === 'completed';
+    const pipEnded: boolean = p.isLive !== true && isResumePositionCompleted(rawResumeMs, liveDurMs, wasCompletedInPip);
+    const resumeMs: number | undefined = pipEnded ? undefined : (rawResumeMs > 0 ? rawResumeMs : undefined);
     this.clearHideTimer();
     this.resetSeekFeedbackState();
+    let seamlessAdopted: boolean = false;
     try {
-      if (this.avCtrl !== null && this.avCtrl.canSeamlessHandoff()) {
+      if (!pipEnded && this.avCtrl !== null && this.avCtrl.canSeamlessHandoff()) {
+        seamlessAdopted = true;
         const liveCtrl: AvPlayerController = this.avCtrl;
         const bundleSnap: PlayStreamBundle | null = this.handoffBundle;
         const hdrSnap: boolean = this.isHdrActive;
@@ -1415,6 +1426,7 @@ export struct InAppPipOverlay {
         ownerFace: p.ownerFace,
         duration: p.duration,
         startMs: resumeMs,
+        startMsIsAutoResume: !seamlessAdopted && resumeMs !== undefined ? true : undefined,
         pageIndex: resolvePipExpandPageIndex(p),
         isLive: p.isLive,
         roomId: p.roomId,

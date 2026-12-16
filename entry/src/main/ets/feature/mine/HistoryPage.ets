@@ -25,7 +25,7 @@ import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { WatchProgressSync } from '../../core/storage/WatchProgressSync';
 import { VideoCardView } from '../home/VideoCardView';
-import { pushVideoFromCard } from './MineNavHelper';
+import { mergeLocalWatchProgressCards, pushVideoFromCard } from './MineNavHelper';
 
 const HISTORY_FILTER_TABS: SegmentOption[] = [
   { id: 'all', label: '全部' },
@@ -646,45 +646,7 @@ export struct HistoryPage {
   }
 
   private refreshProgressInList(list: VideoCardItem[]): VideoCardItem[] | null {
-    if (list.length === 0) {
-      return null;
-    }
-    let changed: boolean = false;
-    const next: VideoCardItem[] = [];
-    for (let i = 0; i < list.length; i++) {
-      const cur: VideoCardItem = list[i];
-      if (!cur.isLive && cur.bvid !== '') {
-        const savedSec: number = PrefsStore.loadProgressSec(cur.bvid);
-        if (savedSec > 0 && Math.abs(savedSec - cur.progressSec) >= 1) {
-          const clone: VideoCardItem = {
-            id: cur.id, bvid: cur.bvid, aid: cur.aid, cid: cur.cid,
-            title: cur.title, cover: cur.cover, ownerName: cur.ownerName,
-            ownerMid: cur.ownerMid, ownerFace: cur.ownerFace,
-            viewCount: cur.viewCount, danmakuCount: cur.danmakuCount,
-            likeCount: cur.likeCount, duration: cur.duration,
-            pubdate: cur.pubdate, tname: cur.tname,
-            badgeText: cur.duration > 0 && savedSec >= (cur.duration - 3) ? '已看完' : '',
-            isLive: cur.isLive, roomId: cur.roomId,
-            progressSec: savedSec,
-            width: cur.width, height: cur.height,
-            isChargeOnly: cur.isChargeOnly,
-            historyBusiness: cur.historyBusiness,
-            liveStatus: cur.liveStatus,
-            isBangumi: cur.isBangumi,
-            seasonId: cur.seasonId,
-            epId: cur.epId,
-            argueMsg: cur.argueMsg,
-            argueLink: cur.argueLink,
-            isAigc: cur.isAigc
-          };
-          next.push(clone);
-          changed = true;
-          continue;
-        }
-      }
-      next.push(cur);
-    }
-    return changed ? next : null;
+    return mergeLocalWatchProgressCards(list);
   }
 
   private refreshVisibleProgress(): void {

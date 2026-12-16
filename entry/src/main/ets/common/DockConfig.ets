@@ -35,8 +35,27 @@ export const DOCK_STORY_POS_DEFAULT: string = 'hidden';
 export const DOCK_ALIGN_DEFAULT: string = 'center';
 export const DOCK_WIDTH_DEFAULT: string = 'auto';
 export const DOCK_ACTIVE_BG_DEFAULT: boolean = true;
+export const DOCK_BOTTOM_OFFSET_DEFAULT: number = 0;
+export const DOCK_BOTTOM_OFFSET_MIN: number = -28;
+export const DOCK_BOTTOM_OFFSET_MAX: number = 24;
+export const DOCK_BOTTOM_MARGIN_MIN_VP: number = 4;
 export const DOCK_LABEL_MODE_DEFAULT: string = 'icon_text';
 export const DOCK_LABEL_MODE_ICON_ONLY: string = 'icon_only';
+
+export interface DockBottomOffsetPreset {
+  id: string;
+  label: string;
+  offsetVp: number;
+  desc: string;
+}
+
+export const DOCK_BOTTOM_OFFSET_PRESETS: DockBottomOffsetPreset[] = [
+  { id: 'snug', label: '贴底', offsetVp: -24, desc: '紧贴手势条上方，释放更多底部画面' },
+  { id: 'low', label: '偏低', offsetVp: -16, desc: '适当下移，贴近主流悬浮底栏位置' },
+  { id: 'slight', label: '微降', offsetVp: -8, desc: '轻度下沉，兼顾视觉比例与防误触' },
+  { id: 'default', label: '默认', offsetVp: 0, desc: '保留原版默认位置与底部安全区间距' },
+  { id: 'high', label: '抬高', offsetVp: 12, desc: '适当上移，厚手机壳或单手握持更好点按' }
+];
 
 export const DEFAULT_DOCK_CAPSULE_ITEMS: string[] = ['home', 'dynamic', 'listen', 'mine'];
 export const DEFAULT_DOCK_SLOT_ORDER: string[] = ['capsule', 'story', 'search'];
@@ -174,6 +193,93 @@ export function shouldShowDockActiveBg(active: boolean, dockActiveBg: boolean): 
   return active && dockActiveBg;
 }
 
+/** 归一化底栏纵向位置偏移（vp）：负值下移贴底，0 保持原版默认，正值上移抬高 */
+export function normalizeDockBottomOffset(raw: number): number {
+  if (!Number.isFinite(raw)) {
+    return DOCK_BOTTOM_OFFSET_DEFAULT;
+  }
+  const rounded: number = Math.round(raw);
+  return Math.max(DOCK_BOTTOM_OFFSET_MIN, Math.min(DOCK_BOTTOM_OFFSET_MAX, rounded));
+}
+
+/** 计算原版默认底栏距屏幕底边距离（vp），兼容紧凑视口与多端安全区 */
+export function resolveDockBaseBottomMarginVp(bottomInset: number, compactViewport: boolean): number {
+  const safeInset: number = Number.isFinite(bottomInset) ? Math.max(0, bottomInset) : 20;
+  return compactViewport ? Math.max(6, safeInset + 4) : (safeInset + 10);
+}
+
+/**
+ * 计算应用用户高度偏移后的实际底栏距底距离（vp）：
+ * - offsetVp = 0 时严格等价于原版 `compact ? Math.max(6, bottomInset + 4) : (bottomInset + 10)`；
+ * - 下移受 DOCK_BOTTOM_MARGIN_MIN_VP 保底约束，杜绝在低安全区/分屏/折叠屏上裁切出屏。
+ */
+export function resolveDockBottomMarginVp(
+  bottomInset: number,
+  compactViewport: boolean,
+  offsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT
+): number {
+  const base: number = resolveDockBaseBottomMarginVp(bottomInset, compactViewport);
+  const offset: number = normalizeDockBottomOffset(offsetVp);
+  return Math.max(DOCK_BOTTOM_MARGIN_MIN_VP, base + offset);
+}
+
+/** 计算底栏滚动自动隐藏时的下移退出位移（vp），确保抬高底栏后仍能完整滑出底边 */
+export function resolveDockCollapseTranslateYVp(
+  bottomInset: number,
+  compactViewport: boolean,
+  orbSizeVp: number,
+  offsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT
+): number {
+  const margin: number = resolveDockBottomMarginVp(bottomInset, compactViewport, offsetVp);
+  const safeOrb: number = Number.isFinite(orbSizeVp) && orbSizeVp > 0 ? orbSizeVp : 58;
+  return Math.max(112, margin + safeOrb + 16);
+}
+
+/**
+ * 计算主壳内容区底部避让留白（vp），随底栏位置高度同步联动：
+ * - offsetVp = 0 时严格等于 `bottomInset + baseReserveVp + extraVp`（零回归）；
+ * - 上移底栏时同步扩大留白，防末尾卡片/按钮被抬高的底栏遮挡；
+ * - 下移底栏时按实际生效差值同步收紧留白，同时保底高于底栏顶沿。
+ */
+export function resolveDockContentReserveVp(
+  bottomInset: number,
+  baseReserveVp: number,
+  extraVp: number = 0,
+  offsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT,
+  compactViewport: boolean = false
+): number {
+  const safeInset: number = Number.isFinite(bottomInset) ? Math.max(0, bottomInset) : 20;
+  const safeBase: number = Number.isFinite(baseReserveVp) ? Math.max(0, baseReserveVp) : 94;
+  const safeExtra: number = Number.isFinite(extraVp) ? extraVp : 0;
+  const baseMargin: number = resolveDockBaseBottomMarginVp(safeInset, compactViewport);
+  const actualMargin: number = resolveDockBottomMarginVp(safeInset, compactViewport, offsetVp);
+  const effectiveDelta: number = actualMargin - baseMargin;
+  const minClear: number = actualMargin + (compactViewport ? 62 : 70);
+  return Math.max(minClear, safeInset + safeBase + safeExtra + effectiveDelta);
+}
+
+export function dockBottomOffsetSummary(offsetVp: number): string {
+  const v: number = normalizeDockBottomOffset(offsetVp);
+  if (v === 0) {
+    return '默认高度';
+  }
+  if (v < 0) {
+    return '下移 ' + String(Math.abs(v)) + ' vp';
+  }
+  return '上移 ' + String(v) + ' vp';
+}
+
+export function dockBottomOffsetBadge(offsetVp: number): string {
+  const v: number = normalizeDockBottomOffset(offsetVp);
+  if (v === 0) {
+    return '默认 0 vp';
+  }
+  if (v > 0) {
+    return '+' + String(v) + ' vp';
+  }
+  return String(v) + ' vp';
+}
+
 /** 判定导航栏「视觉样式与交互微调」配置是否均处于默认状态 */
 export function isDockStyleTweaksDefault(
   dockLabelMode: string,
@@ -181,14 +287,16 @@ export function isDockStyleTweaksDefault(
   dockBarAlign: string,
   dockAutoHide: boolean,
   dockCustomSmartGrip: boolean,
-  dockActiveBg: boolean = DOCK_ACTIVE_BG_DEFAULT
+  dockActiveBg: boolean = DOCK_ACTIVE_BG_DEFAULT,
+  dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT
 ): boolean {
   return normalizeDockLabelMode(dockLabelMode) === DOCK_LABEL_MODE_DEFAULT &&
     normalizeDockWidth(dockWidth) === DOCK_WIDTH_DEFAULT &&
     normalizeDockBarAlign(dockBarAlign) === DOCK_ALIGN_DEFAULT &&
     !dockAutoHide &&
     !dockCustomSmartGrip &&
-    dockActiveBg === DOCK_ACTIVE_BG_DEFAULT;
+    dockActiveBg === DOCK_ACTIVE_BG_DEFAULT &&
+    normalizeDockBottomOffset(dockBottomOffsetVp) === DOCK_BOTTOM_OFFSET_DEFAULT;
 }
 
 /**

@@ -4,6 +4,7 @@ import { FollowedUpLabel, TopLeftBadgePlan } from '../../common/FollowedUpLabel'
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
+import { shouldRunMorphPositionAnim } from '../../common/HomeRefreshPolicy';
 import { Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, ENTER_ANIM_GLOW, Motion, MOTION_VIVID } from '../../common/Motion';
 import { pushFreshStoryRoute } from '../../common/NavRouteHelper';
@@ -90,6 +91,7 @@ export struct MorphVideoCard {
   @State private coverVisible: boolean = true;
   @State private appendRevealed: boolean = true;
   @State private appendOrder: number = -1;
+  @State private reuseMorphSuppressed: boolean = false;
   private boundCoverRemote: string = '';
   private boundFaceRemote: string = '';
   private coverNeedsFade: boolean = false;
@@ -97,6 +99,7 @@ export struct MorphVideoCard {
   private coverFallbackTimer: number = -1;
   private appendRevealTimer: number = -1;
   private appendClearTimer: number = -1;
+  private reuseMorphClearTimer: number = -1;
   private popupArmTimer: number = -1;
   private cachedRectKey: string = '';
   private cachedRect: CardRect | null = null;
@@ -106,10 +109,9 @@ export struct MorphVideoCard {
   private lastLongPressAt: number = 0;
   private readonly heroCoverId: string = HeroTransition.allocId('mvc');
 
-  aboutToAppear(): void {
-    this.syncLatchedMedia(true, false);
+  private armAppendEnterIfNeeded(): void {
     const order: number = this.lookupAppendOrder(this.item.id);
-    if (order >= 0 && order < 8 && Motion.isItemEnterAnimEnabled(this.itemEnterAnim) && !Motion.isEnterSuppressed()) {
+    if (order >= 0 && order < 12 && Motion.isItemEnterAnimEnabled(this.itemEnterAnim) && !Motion.isEnterSuppressed()) {
       this.appendOrder = order;
       this.appendRevealed = false;
       this.appendRevealTimer = setTimeout(() => {
@@ -121,6 +123,11 @@ export struct MorphVideoCard {
         this.appendOrder = -1;
       }, Motion.scaleDuration(950, this.animationSpeed, 520));
     }
+  }
+
+  aboutToAppear(): void {
+    this.syncLatchedMedia(true, false);
+    this.armAppendEnterIfNeeded();
   }
 
   aboutToReuse(params: Record<string, Object>): void {
@@ -152,11 +159,20 @@ export struct MorphVideoCard {
     this.appendRevealed = true;
     this.cachedRectKey = '';
     this.cachedRect = null;
+    // 复用节点在原 RenderNode 上残留上一张被回收旧卡的绝对坐标；首帧必须禁掉 morph 隐式动画以瞬间贴位，
+    // 防止保留上次推荐刷新、删卡补位或切列扩容时卡片从旧位置（屏底/对列）跨屏飞行并引发大段空白回弹。
+    this.reuseMorphSuppressed = true;
+    this.reuseMorphClearTimer = setTimeout(() => {
+      this.reuseMorphClearTimer = -1;
+      this.reuseMorphSuppressed = false;
+    }, 48);
     this.syncLatchedMedia(true, true);
+    this.armAppendEnterIfNeeded();
   }
 
   aboutToRecycle(): void {
     this.clearAllTimers();
+    this.reuseMorphSuppressed = true;
     this.menuOpen = false;
     this.dislikeMenuOpen = false;
     this.touchWarmed = false;
@@ -174,6 +190,10 @@ export struct MorphVideoCard {
     if (this.appendClearTimer >= 0) {
       clearTimeout(this.appendClearTimer);
       this.appendClearTimer = -1;
+    }
+    if (this.reuseMorphClearTimer >= 0) {
+      clearTimeout(this.reuseMorphClearTimer);
+      this.reuseMorphClearTimer = -1;
     }
     if (this.popupArmTimer >= 0) {
       clearTimeout(this.popupArmTimer);
@@ -488,7 +508,7 @@ export struct MorphVideoCard {
   }
 
   private morphAnim(): AnimateParam | null {
-    if (!this.morphArmed) {
+    if (!shouldRunMorphPositionAnim(this.morphArmed, this.reuseMorphSuppressed)) {
       return null;
     }
     return Motion.layoutMorphAnim(this.visibleRank(), this.motionMode, this.animationSpeed);
@@ -964,7 +984,9 @@ export struct MorphVideoCard {
                   }
                   .alignItems(VerticalAlign.Center)
                   .opacity(this.layoutMode === 'grid3' ? 0 : 1)
-                  .animation(this.morphActive ? Motion.fadeOpts(Motion.fade, this.animationSpeed) : null)
+                  .animation(this.morphActive && !this.reuseMorphSuppressed
+                    ? Motion.fadeOpts(Motion.fade, this.animationSpeed)
+                    : null)
                 }
               }
               .layoutWeight(1)

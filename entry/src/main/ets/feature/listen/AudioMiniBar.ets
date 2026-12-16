@@ -1,5 +1,6 @@
 import { CommonModifier } from '@kit.ArkUI';
 import { isCompactWidth, resolvePagePad } from '../../common/Adaptive';
+import { DOCK_BOTTOM_OFFSET_DEFAULT, resolveDockBottomMarginVp } from '../../common/DockConfig';
 import { Haptics } from '../../common/Haptics';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
@@ -44,6 +45,7 @@ export struct AudioMiniBar {
   @StorageLink('dockWidth') dockWidth: string = 'auto';
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
   @StorageLink('dockHidden') dockHidden: boolean = false;
+  @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT;
 
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
@@ -135,7 +137,7 @@ export struct AudioMiniBar {
       return Math.max(10, this.bottomInset + 10);
     }
     const orbSize: number = (this.dockWidth === 'mini' || compact) ? 50 : 58;
-    const dockMargin: number = compact ? Math.max(6, this.bottomInset + 4) : (this.bottomInset + 10);
+    const dockMargin: number = resolveDockBottomMarginVp(this.bottomInset, compact, this.dockBottomOffsetVp);
     return dockMargin + orbSize + 10;
   }
 

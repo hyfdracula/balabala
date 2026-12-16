@@ -80,6 +80,7 @@ import {
   DEFAULT_DOCK_TOP_ITEMS,
   DOCK_ACTIVE_BG_DEFAULT,
   DOCK_ALIGN_DEFAULT,
+  DOCK_BOTTOM_OFFSET_DEFAULT,
   DOCK_CUSTOM_VERSION_CURRENT,
   DOCK_LABEL_MODE_DEFAULT,
   DOCK_SEARCH_POS_DEFAULT,
@@ -90,6 +91,7 @@ import {
   isDockItemPlacedAnywhere,
   migrateLegacyDockToV2,
   normalizeDockBarAlign,
+  normalizeDockBottomOffset,
   normalizeDockCapsuleItems,
   normalizeDockLabelMode,
   normalizeDockLayoutV2,
@@ -407,6 +409,7 @@ export interface AppSettings extends DockCustomSnapshot {
   dockLayout: string; // 'center' | 'split'
   dockAutoHide: boolean;
   dockActiveBg: boolean; // 底部导航栏选中项主题色柔和底色遮罩（默认开启，关闭后仅保留实心图标与主题色高亮）
+  dockBottomOffsetVp: number; // 底部导航栏纵向位置偏移（vp：-28..+24，0 为原版默认高度，负值下移贴底，正值上移抬高）
   dockCustomOn: boolean; // 导航栏自定义总开关（默认关闭，保持原有布局与交互）
   dockSearchPos: string; // 'dock_orb' | 'top_bar' | 'both' | 'dock_tab' | 'hidden'
   dockStoryPos: string; // 'hidden' | 'dock_orb' | 'dock_tab'
@@ -780,6 +783,7 @@ export function defaultAppSettings(): AppSettings {
     dockLayout: 'center',
     dockAutoHide: false,
     dockActiveBg: DOCK_ACTIVE_BG_DEFAULT,
+    dockBottomOffsetVp: DOCK_BOTTOM_OFFSET_DEFAULT,
     dockCustomOn: false,
     dockSearchPos: DOCK_SEARCH_POS_DEFAULT,
     dockStoryPos: DOCK_STORY_POS_DEFAULT,
@@ -1455,6 +1459,7 @@ export class PrefsStore {
         out.dockLayout = mergeStr('dockLayout', def.dockLayout);
         out.dockAutoHide = mergeBool('dockAutoHide', def.dockAutoHide);
         out.dockActiveBg = mergeBool('dockActiveBg', def.dockActiveBg);
+        out.dockBottomOffsetVp = normalizeDockBottomOffset(mergeNum('dockBottomOffsetVp', def.dockBottomOffsetVp));
         out.defaultStartTab = Math.max(0, Math.min(3, Math.floor(mergeNum('defaultStartTab', def.defaultStartTab))));
         out.defaultHomeTab = mergeStr('defaultHomeTab', def.defaultHomeTab);
         out.upSpaceDefaultTab = mergeStr('upSpaceDefaultTab', def.upSpaceDefaultTab);
@@ -2260,6 +2265,7 @@ export class PrefsStore {
     next.hdsOn = next.materialQuality !== 'smooth';
     next.dockGlassStrength = normalizeDockGlassStrength(next.dockGlassStrength);
     next.dockWidth = normalizeDockWidth(next.dockWidth);
+    next.dockBottomOffsetVp = normalizeDockBottomOffset(next.dockBottomOffsetVp);
     const dockNorm: NormalizedDockLayout = next.dockCustomVersion >= DOCK_CUSTOM_VERSION_CURRENT
       ? normalizeDockLayoutV2(
         next.dockCapsuleItems,
@@ -2446,6 +2452,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('dockLayout', cfg.dockLayout);
     AppStorage.setOrCreate('dockAutoHide', cfg.dockAutoHide);
     AppStorage.setOrCreate(StorageKeys.DOCK_ACTIVE_BG, cfg.dockActiveBg);
+    AppStorage.setOrCreate(StorageKeys.DOCK_BOTTOM_OFFSET_VP, normalizeDockBottomOffset(cfg.dockBottomOffsetVp));
     const dockNorm: NormalizedDockLayout = normalizeDockLayoutV2(
       cfg.dockCapsuleItems,
       cfg.dockBottomSlots,
@@ -3671,6 +3678,8 @@ export class PrefsStore {
         hist[i].progressSec = cleanSec;
         if (completed) {
           hist[i].badgeText = '已看完';
+        } else if (hist[i].badgeText === '已看完') {
+          hist[i].badgeText = '';
         }
         if (cleanCid > 0) {
           hist[i].cid = cleanCid;

@@ -14,6 +14,7 @@ import { AppCtx } from '../../common/AppCtx';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
+import { DOCK_BOTTOM_OFFSET_DEFAULT, resolveDockContentReserveVp } from '../../common/DockConfig';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
@@ -110,6 +111,7 @@ export struct DynamicTabPage {
   @StorageLink(StorageKeys.DYN_SWIPE_MODE) @Watch('onDynSwipeModeChange') dynSwipeMode: string = PrefsStore.settings().dynSwipeMode;
   @StorageLink('topBarAutoHide') topBarAutoHide: boolean = false;
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
+  @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
   @StorageLink('shellTab') @Watch('onShellTabChange') shellTab: number = 0;
   @StorageLink('tabReselectTick') @Watch('onTabReselect') tabReselectTick: string = '';
@@ -640,7 +642,12 @@ export struct DynamicTabPage {
   private followStackMinHeightVp(): number {
     const vh: number = this.scrollViewportH > 160 ? this.scrollViewportH : 760;
     const stackTop: number = this.feedStackTopY > 0 ? this.feedStackTopY : this.estimateHeaderOffsetVp();
-    const bottomReserve: number = this.bottomInset + Tokens.dockReserve + 28;
+    const bottomReserve: number = resolveDockContentReserveVp(
+      this.bottomInset,
+      Tokens.dockReserve,
+      28,
+      this.dockBottomOffsetVp
+    );
     return Math.max(320, vh - stackTop - bottomReserve);
   }
 
@@ -3534,7 +3541,7 @@ export struct DynamicTabPage {
                 }
               })
 
-              Blank().height(this.bottomInset + Tokens.dockReserve + 18)
+              Blank().height(resolveDockContentReserveVp(this.bottomInset, Tokens.dockReserve, 18, this.dockBottomOffsetVp))
             }
             .width('100%')
             .onAreaChange((_o: Area, n: Area) => {

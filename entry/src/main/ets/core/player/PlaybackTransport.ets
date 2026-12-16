@@ -152,8 +152,9 @@ export function evaluatePrematureCompletedState(input: PrematureCompletedInput):
     return Math.max(0, bestPos);
   }
 
-  // 情况 2：部分网络断流时底层会在进入 completed 瞬间将 currentTime 贴齐总时长，校验距上次有效进度的真实流逝时间是否可能抵达片尾
-  if ((input.firstFrameEmitted || knownPos > 0) && knownPos >= 0 && knownPos < endThresholdMs && input.lastPosWallTs > 0) {
+  // 情况 2：部分网络断流或起播首包截断时底层会在进入 completed 瞬间将 currentTime 贴齐总时长，
+  // 校验距上次有效进度/起播锚点的真实流逝时间是否可能抵达片尾（同时覆盖从未看过的视频在首帧前 knownPos===0 即异常跳尾的场景）
+  if (knownPos >= 0 && knownPos < endThresholdMs && input.lastPosWallTs > 0) {
     const elapsedWallMs: number = Math.max(0, nowTs - input.lastPosWallTs);
     const speedBound: number = Math.max(1.0, input.currentSpeed) * 1.25;
     const projectedMaxPosMs: number = knownPos + elapsedWallMs * speedBound + 3500;
@@ -162,6 +163,50 @@ export function evaluatePrematureCompletedState(input: PrematureCompletedInput):
     }
   }
   return -1;
+}
+
+export interface SuddenEofTimeJumpInput {
+  liveStreamMode: boolean;
+  seekPending: boolean;
+  timeMs: number;
+  totalDurMs: number;
+  lastKnownPosMs: number;
+  lastPosWallTs: number;
+  currentSpeed: number;
+  resumeAnchorPosMs: number;
+  resumeStartedTs: number;
+  resumeGuardUntilTs: number;
+  nowTs: number;
+}
+
+/**
+ * 拦截无 seek 情况下 timeUpdate 突然贴齐片尾的异常跳变（含从未看过的视频起播首帧前即跳至片尾）：
+ * - 须在 markFirstFrameRendered 与更新 lastKnownPosMs 之前执行，避免污染首帧状态并击穿 evaluatePrematureCompletedState。
+ */
+export function shouldIgnoreSuddenEofTimeJump(input: SuddenEofTimeJumpInput): boolean {
+  if (input.liveStreamMode || input.seekPending) {
+    return false;
+  }
+  if (!Number.isFinite(input.timeMs) || input.timeMs <= 0 || !Number.isFinite(input.totalDurMs) || input.totalDurMs < 6000) {
+    return false;
+  }
+  const endTolJump: number = input.totalDurMs < 8000
+    ? Math.max(2000, Math.floor(input.totalDurMs * 0.35))
+    : Math.min(8000, Math.max(4000, Math.floor(input.totalDurMs * 0.02)));
+  const endThrJump: number = Math.max(0, input.totalDurMs - endTolJump);
+  const inResumeGuard: boolean = input.resumeAnchorPosMs >= 0 && input.nowTs <= input.resumeGuardUntilTs;
+  const refPos: number = inResumeGuard
+    ? Math.min(input.lastKnownPosMs >= 0 ? input.lastKnownPosMs : input.resumeAnchorPosMs, input.resumeAnchorPosMs)
+    : input.lastKnownPosMs;
+  if (refPos < 0 || refPos >= endThrJump || input.timeMs < endThrJump) {
+    return false;
+  }
+  const refTs: number = (input.resumeStartedTs > 0 && input.nowTs <= input.resumeGuardUntilTs)
+    ? input.resumeStartedTs
+    : input.lastPosWallTs;
+  const elapsedTickMs: number = refTs > 0 ? Math.max(0, input.nowTs - refTs) : 0;
+  const maxReachableMs: number = refPos + elapsedTickMs * Math.max(1.0, input.currentSpeed) * 1.35 + 6000;
+  return input.timeMs > maxReachableMs;
 }
 
 /**

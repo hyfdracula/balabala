@@ -1,12 +1,14 @@
 import { BREAKPOINT_SM_END, resolvePagePad } from '../../common/Adaptive';
 import { ChargeContentLabel, ChargeCoverBadge } from '../../common/ChargeContentLabel';
 import { FloatingBarSpec } from '../../common/Chrome';
+import { DOCK_BOTTOM_OFFSET_DEFAULT, resolveDockContentReserveVp } from '../../common/DockConfig';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
@@ -39,6 +41,7 @@ import {
   mineShortcutSymbol
 } from './MineShortcutComponents';
 import { MineHistoryCard, MineHistoryEntry } from './MineHistoryCard';
+import { mergeLocalWatchProgressCards, resolveVideoCardAutoResumeMs } from './MineNavHelper';
 import {
   MINE_HISTORY_PREVIEW_LIMIT,
   mineHistoryCardStableKey,
@@ -86,6 +89,7 @@ export struct MineTabPage {
   @StorageLink('hideMessageEntry') hideMessageEntry: boolean = false;
   @StorageLink('simpleSettingsMode') simpleSettingsMode: boolean = false;
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
+  @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('shellTab') @Watch('onShellTabChange') shellTab: number = 0;
   @StorageLink('authRefreshTick') @Watch('onRefreshSignal') authRefreshTick: number = 0;
@@ -427,44 +431,8 @@ export struct MineTabPage {
   }
 
   private mergeLocalProgressIntoHistory(list: VideoCardItem[]): VideoCardItem[] {
-    if (list.length === 0) {
-      return list;
-    }
-    let changed: boolean = false;
-    const out: VideoCardItem[] = [];
-    for (let i = 0; i < list.length; i++) {
-      const cur: VideoCardItem = list[i];
-      if (!cur.isLive && cur.bvid !== '') {
-        const savedSec: number = PrefsStore.loadProgressSec(cur.bvid, cur.cid);
-        if (savedSec > 0 && Math.abs(savedSec - cur.progressSec) >= 1) {
-          out.push({
-            id: cur.id, bvid: cur.bvid, aid: cur.aid, cid: cur.cid,
-            title: cur.title, cover: cur.cover, ownerName: cur.ownerName,
-            ownerMid: cur.ownerMid, ownerFace: cur.ownerFace,
-            viewCount: cur.viewCount, danmakuCount: cur.danmakuCount,
-            likeCount: cur.likeCount, duration: cur.duration,
-            pubdate: cur.pubdate, tname: cur.tname,
-            badgeText: cur.duration > 0 && savedSec >= (cur.duration - 3) ? '已看完' : cur.badgeText,
-            isLive: cur.isLive, roomId: cur.roomId,
-            progressSec: savedSec,
-            width: cur.width, height: cur.height,
-            isChargeOnly: cur.isChargeOnly,
-            historyBusiness: cur.historyBusiness,
-            liveStatus: cur.liveStatus,
-            isBangumi: cur.isBangumi,
-            seasonId: cur.seasonId,
-            epId: cur.epId,
-            argueMsg: cur.argueMsg,
-            argueLink: cur.argueLink,
-            isAigc: cur.isAigc
-          });
-          changed = true;
-          continue;
-        }
-      }
-      out.push(cur);
-    }
-    return changed ? out : list;
+    const merged: VideoCardItem[] | null = mergeLocalWatchProgressCards(list);
+    return merged !== null ? merged : list;
   }
 
   /** 静默增量刷新「我的」页历史记录预览（不触发下拉刷新转圈，自动同步最新观看与删除/清空状态） */
@@ -1180,17 +1148,12 @@ export struct MineTabPage {
                         if (!v.isLive && v.bvid !== '') {
                           PlayPreloadCache.warmVideo(v.bvid, v.cid);
                         }
-                        let wlStartMs: number | undefined = undefined;
-                        if (!v.isLive && v.badgeText !== '已看完' && v.progressSec > 0) {
-                          const nearEnd: boolean = v.duration > 0 && v.progressSec >= (v.duration - 5);
-                          if (!nearEnd) {
-                            wlStartMs = Math.round(v.progressSec * 1000);
-                          }
-                        }
+                        const wlStartMs: number | undefined = resolveVideoCardAutoResumeMs(v);
                         const p: PlayerRouteParam = {
                           bvid: v.bvid, aid: v.aid, cid: v.cid, title: v.title, cover: v.cover,
                           ownerName: v.ownerName, ownerMid: v.ownerMid, ownerFace: v.ownerFace,
                           duration: v.duration, startMs: wlStartMs,
+                          startMsIsAutoResume: wlStartMs !== undefined ? true : undefined,
                           playlist: this.watchLaterItems, playlistIndex: idx,
                           videoWidth: v.width, videoHeight: v.height
                         };
@@ -1213,17 +1176,12 @@ export struct MineTabPage {
                 if (!item.isLive && item.bvid !== '') {
                   PlayPreloadCache.warmVideo(item.bvid, item.cid);
                 }
-                let wlStartMs: number | undefined = undefined;
-                if (!item.isLive && item.badgeText !== '已看完' && item.progressSec > 0) {
-                  const nearEnd: boolean = item.duration > 0 && item.progressSec >= (item.duration - 5);
-                  if (!nearEnd) {
-                    wlStartMs = Math.round(item.progressSec * 1000);
-                  }
-                }
+                const wlStartMs: number | undefined = resolveVideoCardAutoResumeMs(item);
                 const p: PlayerRouteParam = {
                   bvid: item.bvid, aid: item.aid, cid: item.cid, title: item.title, cover: item.cover,
                   ownerName: item.ownerName, ownerMid: item.ownerMid, ownerFace: item.ownerFace,
                   duration: item.duration, startMs: wlStartMs,
+                  startMsIsAutoResume: wlStartMs !== undefined ? true : undefined,
                   playlist: this.watchLaterItems, playlistIndex: idx,
                   videoWidth: item.width, videoHeight: item.height
                 };
@@ -2361,7 +2319,7 @@ export struct MineTabPage {
             }, (modId: string) => 'mine_mod_' + modId)
 
             // 留足悬浮底栏呼吸空间，首屏干净无遮挡
-            Blank().height(this.bottomInset + Tokens.dockReserve + 22)
+            Blank().height(resolveDockContentReserveVp(this.bottomInset, Tokens.dockReserve, 22, this.dockBottomOffsetVp))
           }
           .width('100%')
           .constraintSize(this.appliedWinWidthVp >= 1080 ? { maxWidth: 960 } : {})

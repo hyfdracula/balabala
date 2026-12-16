@@ -207,13 +207,24 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_dock_custom',
-    title: '导航栏自定义（自由拖拽画布 / 任意功能入口 / 圆钮胶囊编组 / 选中底色）',
+    title: '导航栏自定义（自由拖拽画布 / 任意功能入口 / 位置高度 / 圆钮胶囊编组 / 选中底色）',
     subtitle: '外观与显示 → 外观设置 → 顶栏与底栏 → 导航栏自定义',
-    keywords: '导航栏 自定义 拖拽 画布 自由 排序 编组 圆钮 胶囊 仅图标 极简 弹性间隔 空白 历史 收藏 稍后再看 追番 缓存 消息 设置 搜索 顶部搜索 单手 靠右 靠左 底部导航栏 底栏 按键 隐藏 互换 位置 浮岛 选中底色 选中遮罩 遮罩 粉色底色',
+    keywords: '导航栏 自定义 拖拽 画布 自由 排序 编组 圆钮 胶囊 仅图标 极简 弹性间隔 空白 历史 收藏 稍后再看 追番 缓存 消息 设置 搜索 顶部搜索 单手 靠右 靠左 底部导航栏 底栏 按键 隐藏 互换 位置 位置高度 底栏高度 下移 贴底 浮岛 选中底色 选中遮罩 遮罩 粉色底色',
     group: '外观与显示',
     route: 'settings_dock_custom',
     anchorId: 'dock_custom',
     basic: true,
+    simpleId: 'appearance'
+  },
+  {
+    id: 'sr_dock_bottom_offset',
+    title: '底部导航栏位置高度（自由下移贴底 / 上移抬高）',
+    subtitle: '外观与显示 → 外观设置 → 顶栏与底栏',
+    keywords: '底栏 底部导航栏 导航栏 底栏高度 底部导航栏高度 底栏位置 底部导航栏位置 位置高度 高度自定义 偏高 太高 下移 降低 贴底 靠下 上移 抬高 距底 安全区 底部安全区 手势条 底部间距 留白 微调 偏移',
+    group: '外观与显示',
+    route: 'settings_appearance',
+    anchorId: 'dock',
+    basic: false,
     simpleId: 'appearance'
   },
   {
@@ -229,9 +240,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_topbar_dock',
-    title: '顶栏与底栏（宽度 / 选中底色 / 滚动隐藏 / 启动页 / 首页频道 / 横滑 / 返回退出）',
+    title: '顶栏与底栏（宽度 / 位置高度 / 选中底色 / 滚动隐藏 / 启动页 / 首页频道 / 横滑 / 返回退出）',
     subtitle: '外观与显示 → 外观设置 → 顶栏与底栏',
-    keywords: '顶栏 顶部导航栏 顶部导航栏宽度 顶栏滚动隐藏 顶栏自动隐藏 上滑隐藏 自动隐藏 导航栏 铺满 底栏 底栏滚动隐藏 选中底色 选中遮罩 粉色底色 默认启动 启动页 首页子页 默认频道 UP空间 返回退出 横滑 防误触 页签 迷你栏',
+    keywords: '顶栏 顶部导航栏 顶部导航栏宽度 顶栏滚动隐藏 顶栏自动隐藏 上滑隐藏 自动隐藏 导航栏 铺满 底栏 底栏位置 底栏高度 下移 贴底 底栏滚动隐藏 选中底色 选中遮罩 粉色底色 默认启动 启动页 首页子页 默认频道 UP空间 返回退出 横滑 防误触 页签 迷你栏',
     group: '外观与显示',
     route: 'settings_appearance',
     anchorId: 'dock',

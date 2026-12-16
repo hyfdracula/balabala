@@ -1,0 +1,488 @@
+/**
+ * PlayerVolumeRules: pure volume-gesture math, stepless system+stream coordination,
+ * AVVolumePanel warm-mount lifecycle policy, streamVolumeChange arbitration, and
+ * stateful PlayerVolumeState controller.
+ *
+ * Pure ArkTS with zero HarmonyOS SDK imports so every invariant is covered by Node regression tests.
+ */
+
+export const VOL_MUTE_RATIO_EPS: number = 0.004;
+export const VOL_MAX_RATIO_EPS: number = 0.996;
+export const VOL_MIN_ACTIVE_FINE_GAIN: number = 0.04;
+export const VOL_FINE_GAIN_EPS: number = 0.004;
+export const VOL_EXTERNAL_SYNC_IDLE_MS: number = 800;
+export const VOL_WARMUP_READY_MS: number = 650;
+export const VOL_MAX_SYNC_RETRY_ATTEMPTS: number = 6;
+
+export interface SteplessVolumeTarget {
+  clampedRatio: number;
+  ceilStep: number;
+  fineGain: number;
+  hapticStep: number;
+}
+
+export interface VolPanelSyncCheckInput {
+  mounted: boolean;
+  sysVolReady: boolean;
+  actualSysVol: number;
+  targetSysVolStep: number;
+  isDragging: boolean;
+  panelConfirmedReady: boolean;
+  attempts: number;
+  maxAttempts: number;
+  sinceLastUpdateMs: number;
+}
+
+export type VolumePanelSyncDecision = 'already_synced' | 'nudge_now' | 'retry_later' | 'stop';
+
+export interface StreamVolumeEventInput {
+  isDraggingVolume: boolean;
+  updateUi: boolean;
+  eventVolume: number;
+  targetSysVolStep: number;
+  nowMs: number;
+  lastVolUpdateMs: number;
+  recentCommitWindowMs?: number;
+}
+
+export type StreamVolumeEventAction = 'confirm_drag_step' | 'confirm_commit_step' | 'sync_external' | 'ignore_stale';
+
+export interface VolPanelWarmPolicyInput {
+  pageDisposed: boolean;
+  pageActive: boolean;
+  appBackgrounded: boolean;
+  popCommitted: boolean;
+  enteringPip: boolean;
+  openingInAppPip: boolean;
+  exitingToMiniWindow: boolean;
+  sysVolReady: boolean;
+  verticalGestureMode: string;
+  rightSlideVolume: boolean;
+}
+
+export interface VolumeApplyOutcome {
+  clampedRatio: number;
+  useSystemPanel: boolean;
+  targetPanelLevel: number;
+  applyPlayerGain: boolean;
+  playerGain: number;
+  triggerHaptic: boolean;
+  needsColdSyncRetry: boolean;
+}
+
+export interface VolumeStreamOutcome {
+  action: StreamVolumeEventAction;
+  syncPanelLevel: boolean;
+  panelLevel: number;
+  applyPlayerGain: boolean;
+  playerGain: number;
+}
+
+export interface VolumeVerifyOutcome {
+  decision: VolumePanelSyncDecision;
+  actualSysVol: number;
+  targetStep: number;
+  applyPlayerGain: boolean;
+  playerGain: number;
+}
+
+/** 计算音量滑动手势满行程（0% -> 100% 所需竖直位移 vp）。 */
+export function playerComputeVolumeDragSpan(stageH: number, isFullscreen: boolean): number {
+  const safeH: number = Number.isFinite(stageH) && stageH > 0 ? stageH : 220;
+  if (isFullscreen) {
+    return Math.max(170, Math.min(250, safeH * 0.54));
+  }
+  return Math.max(132, Math.min(190, safeH * 0.72));
+}
+
+/** 将系统音量整数档位归一化到 [0, 1] 比例。 */
+export function playerSysVolToRatio(step: number, sysVolMin: number, sysVolMax: number): number {
+  const span: number = Math.max(1, sysVolMax - sysVolMin);
+  const clamped: number = Math.max(sysVolMin, Math.min(sysVolMax, step));
+  return Math.max(0.0, Math.min(1.0, (clamped - sysVolMin) / span));
+}
+
+/**
+ * 按「当前真实已生效的系统音量档位 actualSysVol」计算播放器流内精细增益：
+ * - 热态稳态（actual === ceilStep）：精确补足档位间无级过渡；
+ * - 上滑且系统档位尚未跟上（actual < ceilStep）：封顶 1.0，严禁反向压低流增益造成「越滑越小声 / 锯齿回落」；
+ * - 下滑且系统档位尚未跟上（actual > ceilStep）：立即按 continuousLevel / actualUnits 线性衰减，手感零等待。
+ */
+export function playerComputeFineGainForActualStep(
+  ratio: number,
+  actualSysVol: number,
+  sysVolMin: number,
+  sysVolMax: number
+): number {
+  const clampedRatio: number = Math.max(0.0, Math.min(1.0, ratio));
+  if (clampedRatio <= VOL_MUTE_RATIO_EPS) {
+    return 0.0;
+  }
+  const span: number = Math.max(1, sysVolMax - sysVolMin);
+  const continuousLevel: number = clampedRatio * span;
+  const clampedActual: number = Math.max(sysVolMin, Math.min(sysVolMax, actualSysVol));
+  const actualUnits: number = clampedActual - sysVolMin;
+  if (actualUnits <= 0) {
+    return 1.0;
+  }
+  return Math.max(VOL_MIN_ACTIVE_FINE_GAIN, Math.min(1.0, continuousLevel / actualUnits));
+}
+
+/** 计算无级音量调节的目标系统档位、流内精细增益与刻度震感步号。 */
+export function playerComputeSteplessVolumeTarget(
+  ratio: number,
+  sysVolMin: number,
+  sysVolMax: number,
+  actualSysVol: number
+): SteplessVolumeTarget {
+  const clampedRatio: number = Math.max(0.0, Math.min(1.0, ratio));
+  const span: number = Math.max(1, sysVolMax - sysVolMin);
+  const continuousLevel: number = clampedRatio * span;
+  if (clampedRatio <= VOL_MUTE_RATIO_EPS) {
+    return {
+      clampedRatio,
+      ceilStep: sysVolMin,
+      fineGain: 0.0,
+      hapticStep: -1
+    };
+  }
+  const ceilStep: number = Math.min(sysVolMax, Math.max(sysVolMin + 1, sysVolMin + Math.ceil(continuousLevel)));
+  const fineGain: number = playerComputeFineGainForActualStep(clampedRatio, actualSysVol, sysVolMin, sysVolMax);
+  const hapticStep: number = clampedRatio >= VOL_MAX_RATIO_EPS ? span + 1 : Math.round(continuousLevel);
+  return {
+    clampedRatio,
+    ceilStep,
+    fineGain,
+    hapticStep
+  };
+}
+
+/** 判断流内精细增益变化是否值得下发到 AVPlayer，过滤极微抖动同时保底 0 / 1 端点精确必达。 */
+export function playerShouldApplyFineGain(nextGain: number, lastGain: number): boolean {
+  return Math.abs(nextGain - lastGain) >= VOL_FINE_GAIN_EPS ||
+    (nextGain === 0 && lastGain !== 0) ||
+    (nextGain === 1 && lastGain !== 1);
+}
+
+/**
+ * 决策 AVVolumePanel 系统音量同步校验动作：
+ * - 旧逻辑只要手指还在滑动（sinceLastUpdateMs < 110）就一律跳过推齐，导致冷挂载窗口丢包后只能等松手才跳变；
+ * - 新逻辑在冷挂载尚未确认就绪（!panelConfirmedReady）或手指停留且实测仍落后目标时，立即在拖动过程中触发推齐。
+ */
+export function playerResolveVolPanelSyncDecision(input: VolPanelSyncCheckInput): VolumePanelSyncDecision {
+  if (!input.mounted || !input.sysVolReady) {
+    return 'stop';
+  }
+  if (input.actualSysVol === input.targetSysVolStep) {
+    return 'already_synced';
+  }
+  if (input.attempts >= input.maxAttempts) {
+    return 'stop';
+  }
+  if (input.isDragging) {
+    if (!input.panelConfirmedReady || input.sinceLastUpdateMs >= 80) {
+      return 'nudge_now';
+    }
+    return 'retry_later';
+  }
+  return 'nudge_now';
+}
+
+/**
+ * 仲裁系统 streamVolumeChange 回调归属，保证常驻热挂载期间同时兼顾：
+ * 1. 拖动中实时确认新档位并重算单调 fineGain；
+ * 2. 物理音量键 / 控制中心（updateUi === true）即时接管并复位流增益；
+ * 3. 刚松手 / 键盘调节的自发落地确认；
+ * 4. 忽略快速甩滑遗留的中间在途旧档位，不覆写最终目标。
+ */
+export function playerResolveStreamVolumeAction(input: StreamVolumeEventInput): StreamVolumeEventAction {
+  if (input.isDraggingVolume) {
+    return 'confirm_drag_step';
+  }
+  if (input.updateUi) {
+    return 'sync_external';
+  }
+  if (input.eventVolume === input.targetSysVolStep) {
+    return 'confirm_commit_step';
+  }
+  const windowMs: number = input.recentCommitWindowMs !== undefined && input.recentCommitWindowMs > 0
+    ? input.recentCommitWindowMs
+    : VOL_EXTERNAL_SYNC_IDLE_MS;
+  if (input.nowMs - input.lastVolUpdateMs > windowMs) {
+    return 'sync_external';
+  }
+  return 'ignore_stale';
+}
+
+/** 是否允许当前前台可见的播放页挂载 AVVolumePanel（不含手势开关限制，供键盘快捷键按需使用）。 */
+export function playerCanMountVolPanelNow(input: VolPanelWarmPolicyInput): boolean {
+  return !input.pageDisposed &&
+    input.pageActive &&
+    !input.appBackgrounded &&
+    !input.popCommitted &&
+    !input.enteringPip &&
+    !input.openingInAppPip &&
+    !input.exitingToMiniWindow &&
+    input.sysVolReady;
+}
+
+/** 是否应在当前播放页前台可见期间保持 AVVolumePanel 预热常驻（消除首次及每次冷挂载 400~550ms 延迟）。 */
+export function playerShouldKeepVolPanelWarm(input: VolPanelWarmPolicyInput): boolean {
+  return playerCanMountVolPanelNow(input) &&
+    input.verticalGestureMode !== 'off' &&
+    input.rightSlideVolume;
+}
+
+/**
+ * 播放页无级音量纯状态机（零 SDK 依赖）：
+ * 统一托管系统音量范围、实测已生效档位、冷热挂载就绪态、流内精细增益与防抖震感刻度。
+ */
+export class PlayerVolumeState {
+  volumeVal: number = 1.0;
+  volContinuousRatio: number = 0.5;
+  volStartRatio: number = 0.5;
+  volPanStartOffsetY: number = 0;
+  lastAppliedSysStep: number = -1;
+  targetSysVolStep: number = 7;
+  confirmedSysVol: number = 7;
+  lastFineVolGain: number = 1.0;
+  hasSteplessVol: boolean = false;
+  lastVolUpdateMs: number = 0;
+  volSyncRetryAttempts: number = 0;
+  panelConfirmedReady: boolean = false;
+  volLastHapticStep: number = -1;
+  sysVolMin: number = 0;
+  sysVolMax: number = 15;
+  sysVolReady: boolean = false;
+
+  clampStep(step: number): number {
+    return Math.max(this.sysVolMin, Math.min(this.sysVolMax, step));
+  }
+
+  currentRatio(): number {
+    return this.hasSteplessVol ? this.volContinuousRatio : this.volumeVal;
+  }
+
+  initSystem(minStep: number, maxStep: number, currentStep: number): number {
+    this.sysVolMin = minStep;
+    this.sysVolMax = Math.max(minStep + 1, maxStep);
+    const clamped: number = this.clampStep(currentStep);
+    this.confirmedSysVol = clamped;
+    this.targetSysVolStep = clamped;
+    this.lastAppliedSysStep = clamped;
+    this.volContinuousRatio = playerSysVolToRatio(clamped, this.sysVolMin, this.sysVolMax);
+    this.hasSteplessVol = false;
+    this.sysVolReady = true;
+    return clamped;
+  }
+
+  syncExternal(nextStep: number): number {
+    const clamped: number = this.clampStep(nextStep);
+    this.confirmedSysVol = clamped;
+    this.targetSysVolStep = clamped;
+    this.lastAppliedSysStep = clamped;
+    this.volContinuousRatio = playerSysVolToRatio(clamped, this.sysVolMin, this.sysVolMax);
+    this.hasSteplessVol = false;
+    this.volumeVal = 1.0;
+    this.lastFineVolGain = 1.0;
+    return clamped;
+  }
+
+  reconcileFreshStep(freshStep: number): boolean {
+    const clamped: number = this.clampStep(freshStep);
+    this.confirmedSysVol = clamped;
+    if (!this.hasSteplessVol || clamped !== this.lastAppliedSysStep) {
+      this.volContinuousRatio = playerSysVolToRatio(clamped, this.sysVolMin, this.sysVolMax);
+      this.lastAppliedSysStep = clamped;
+      this.targetSysVolStep = clamped;
+      return true;
+    }
+    return false;
+  }
+
+  beginGesture(freshSysStep: number, offsetY: number): number {
+    this.volPanStartOffsetY = offsetY;
+    if (this.sysVolReady) {
+      const clamped: number = this.clampStep(freshSysStep);
+      const span: number = Math.max(1, this.sysVolMax - this.sysVolMin);
+      this.reconcileFreshStep(clamped);
+      this.volStartRatio = this.volContinuousRatio;
+      this.volLastHapticStep = Math.round(this.volStartRatio * span);
+      return clamped;
+    }
+    this.volStartRatio = this.volumeVal;
+    this.volContinuousRatio = this.volumeVal;
+    this.volLastHapticStep = Math.floor(this.volStartRatio * 10);
+    return this.targetSysVolStep;
+  }
+
+  applyRatio(ratio: number, nowMs: number, allowHaptics: boolean, panelMounted: boolean): VolumeApplyOutcome {
+    const clampedRatio: number = Math.max(0.0, Math.min(1.0, ratio));
+    this.volContinuousRatio = clampedRatio;
+    this.hasSteplessVol = true;
+    this.lastVolUpdateMs = nowMs;
+
+    if (this.sysVolReady) {
+      const target: SteplessVolumeTarget = playerComputeSteplessVolumeTarget(
+        clampedRatio,
+        this.sysVolMin,
+        this.sysVolMax,
+        this.confirmedSysVol
+      );
+      const shouldApplyGain: boolean = playerShouldApplyFineGain(target.fineGain, this.lastFineVolGain);
+      if (shouldApplyGain) {
+        this.lastFineVolGain = target.fineGain;
+        this.volumeVal = target.fineGain;
+      }
+      this.targetSysVolStep = target.ceilStep;
+      this.lastAppliedSysStep = target.ceilStep;
+      let triggerHaptic: boolean = false;
+      if (allowHaptics && target.hapticStep !== this.volLastHapticStep) {
+        this.volLastHapticStep = target.hapticStep;
+        triggerHaptic = true;
+      }
+      return {
+        clampedRatio,
+        useSystemPanel: true,
+        targetPanelLevel: target.ceilStep,
+        applyPlayerGain: shouldApplyGain,
+        playerGain: target.fineGain,
+        triggerHaptic,
+        needsColdSyncRetry: !this.panelConfirmedReady && panelMounted
+      };
+    }
+
+    this.volumeVal = clampedRatio;
+    this.lastFineVolGain = clampedRatio;
+    const hapticBucket: number = clampedRatio <= VOL_MUTE_RATIO_EPS
+      ? -1
+      : (clampedRatio >= VOL_MAX_RATIO_EPS ? 11 : Math.floor(clampedRatio * 10));
+    let triggerHaptic: boolean = false;
+    if (allowHaptics && hapticBucket !== this.volLastHapticStep) {
+      this.volLastHapticStep = hapticBucket;
+      triggerHaptic = true;
+    }
+    return {
+      clampedRatio,
+      useSystemPanel: false,
+      targetPanelLevel: this.targetSysVolStep,
+      applyPlayerGain: true,
+      playerGain: clampedRatio,
+      triggerHaptic,
+      needsColdSyncRetry: false
+    };
+  }
+
+  handleStreamEvent(eventVolume: number, updateUi: boolean, isDraggingVolume: boolean, nowMs: number): VolumeStreamOutcome {
+    const nextSys: number = this.clampStep(eventVolume);
+    const action: StreamVolumeEventAction = playerResolveStreamVolumeAction({
+      isDraggingVolume,
+      updateUi,
+      eventVolume: nextSys,
+      targetSysVolStep: this.targetSysVolStep,
+      nowMs,
+      lastVolUpdateMs: this.lastVolUpdateMs
+    });
+    if (action === 'confirm_drag_step' || action === 'confirm_commit_step') {
+      this.confirmedSysVol = nextSys;
+      this.panelConfirmedReady = true;
+      if (action === 'confirm_drag_step' || this.hasSteplessVol) {
+        const nextGain: number = playerComputeFineGainForActualStep(
+          this.volContinuousRatio,
+          nextSys,
+          this.sysVolMin,
+          this.sysVolMax
+        );
+        const shouldApplyGain: boolean = playerShouldApplyFineGain(nextGain, this.lastFineVolGain);
+        if (shouldApplyGain) {
+          this.lastFineVolGain = nextGain;
+          this.volumeVal = nextGain;
+        }
+        return {
+          action,
+          syncPanelLevel: false,
+          panelLevel: nextSys,
+          applyPlayerGain: shouldApplyGain,
+          playerGain: nextGain
+        };
+      }
+      return {
+        action,
+        syncPanelLevel: false,
+        panelLevel: nextSys,
+        applyPlayerGain: false,
+        playerGain: this.lastFineVolGain
+      };
+    }
+    if (action === 'sync_external') {
+      const synced: number = this.syncExternal(nextSys);
+      return {
+        action,
+        syncPanelLevel: true,
+        panelLevel: synced,
+        applyPlayerGain: true,
+        playerGain: 1.0
+      };
+    }
+    this.confirmedSysVol = nextSys;
+    return {
+      action,
+      syncPanelLevel: false,
+      panelLevel: nextSys,
+      applyPlayerGain: false,
+      playerGain: this.lastFineVolGain
+    };
+  }
+
+  evaluateVerifyCheck(
+    mounted: boolean,
+    actualSysVol: number,
+    isDragging: boolean,
+    nowMs: number,
+    maxAttempts: number = VOL_MAX_SYNC_RETRY_ATTEMPTS
+  ): VolumeVerifyOutcome {
+    const clampedActual: number = this.clampStep(actualSysVol);
+    this.confirmedSysVol = clampedActual;
+    const decision: VolumePanelSyncDecision = playerResolveVolPanelSyncDecision({
+      mounted,
+      sysVolReady: this.sysVolReady,
+      actualSysVol: clampedActual,
+      targetSysVolStep: this.targetSysVolStep,
+      isDragging,
+      panelConfirmedReady: this.panelConfirmedReady,
+      attempts: this.volSyncRetryAttempts,
+      maxAttempts,
+      sinceLastUpdateMs: nowMs - this.lastVolUpdateMs
+    });
+    if (decision === 'already_synced') {
+      this.panelConfirmedReady = true;
+      if (this.hasSteplessVol) {
+        const nextGain: number = playerComputeFineGainForActualStep(
+          this.volContinuousRatio,
+          clampedActual,
+          this.sysVolMin,
+          this.sysVolMax
+        );
+        const shouldApplyGain: boolean = playerShouldApplyFineGain(nextGain, this.lastFineVolGain);
+        if (shouldApplyGain) {
+          this.lastFineVolGain = nextGain;
+          this.volumeVal = nextGain;
+        }
+        return {
+          decision,
+          actualSysVol: clampedActual,
+          targetStep: this.targetSysVolStep,
+          applyPlayerGain: shouldApplyGain,
+          playerGain: nextGain
+        };
+      }
+    }
+    return {
+      decision,
+      actualSysVol: clampedActual,
+      targetStep: this.targetSysVolStep,
+      applyPlayerGain: false,
+      playerGain: this.lastFineVolGain
+    };
+  }
+}

@@ -20,7 +20,7 @@ import {
 import { BiliVideoApi, PlayerV2Meta, qualityLabelOf } from '../api/BiliVideoApi';
 import { BiliHttp } from '../net/BiliHttp';
 import { PrefsStore } from '../storage/PrefsStore';
-import { isWatchProgressCompleted } from '../storage/WatchProgressHelper';
+import { isResumePositionCompleted, isWatchProgressCompleted } from '../storage/WatchProgressHelper';
 import { WatchProgressSync } from '../storage/WatchProgressSync';
 import { AvPlayerController, PlayerCallbacks } from './AvPlayerController';
 
@@ -632,6 +632,10 @@ export class AudioPlayerManager {
         break;
       }
     }
+    const audioDurMs: number = this.durMs > 0 ? this.durMs : (cur.durationSec > 0 ? cur.durationSec * 1000 : 0);
+    const audioHandoffStartMs: number | undefined = (this.posMs > 1000 && !isResumePositionCompleted(this.posMs, audioDurMs, false))
+      ? this.posMs
+      : undefined;
     return {
       bvid: cur.bvid,
       aid: cur.aid,
@@ -642,7 +646,8 @@ export class AudioPlayerManager {
       ownerMid: cur.artistMid,
       ownerFace: cur.artistFace,
       duration: cur.durationSec,
-      startMs: this.posMs > 1000 ? this.posMs : undefined,
+      startMs: audioHandoffStartMs,
+      startMsIsAutoResume: audioHandoffStartMs !== undefined ? true : undefined,
       playlist: cards.length > 1 ? cards : undefined,
       playlistIndex: cards.length > 1 ? idx : undefined,
       forceVideoMode: true
@@ -1005,8 +1010,11 @@ export class AudioPlayerManager {
     const seq: number = ++this.loadSeq;
     this.currentIdx = index;
     const track: AudioTrackItem = this.queue[index];
-    this.posMs = Math.max(0, Math.floor(startMs));
     this.durMs = track.durationSec > 0 ? track.durationSec * 1000 : 0;
+    const rawStartMs: number = Math.max(0, Math.floor(startMs));
+    this.posMs = (track.isLive !== true && rawStartMs > 0 && isResumePositionCompleted(rawStartMs, this.durMs, false))
+      ? 0
+      : rawStartMs;
     this.isBuffering = true;
     this.errorMsg = '';
     this.prewarmedKey = '';

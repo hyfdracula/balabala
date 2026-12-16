@@ -75,6 +75,7 @@ export interface PlayerV2Meta {
   viewPoints: VideoViewPoint[];
   lastPlayTimeMs?: number;
   lastPlayCid?: number;
+  lastPlayCompleted?: boolean;
   is360?: boolean;
 }
 
@@ -930,7 +931,9 @@ export class BiliVideoApi {
         vps[i].toSec = vps[i + 1].fromSec;
       }
     }
-    const lastPlayTimeMs: number = asNum(d['last_play_time']);
+    const hasLastPlayTime: boolean = d['last_play_time'] !== undefined && d['last_play_time'] !== null;
+    const lastPlayTimeMs: number = hasLastPlayTime ? asNum(d['last_play_time'], 0) : 0;
+    const lastPlayCompleted: boolean = hasLastPlayTime && lastPlayTimeMs < 0;
     const lastPlayCid: number = asNum(d['last_play_cid']);
     const opts: Record<string, Object> | null = asObj(d['options']);
     const is360Opt: boolean = opts !== null && (opts['is_360'] === true || asNum(opts['is_360']) === 1);
@@ -945,6 +948,7 @@ export class BiliVideoApi {
       viewPoints: vps,
       lastPlayTimeMs: lastPlayTimeMs > 0 ? lastPlayTimeMs : 0,
       lastPlayCid: lastPlayCid > 0 ? lastPlayCid : 0,
+      lastPlayCompleted: lastPlayCompleted ? true : undefined,
       is360: is360Opt
     };
   }

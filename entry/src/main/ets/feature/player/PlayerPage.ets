@@ -1,5 +1,5 @@
 import { LengthMetrics } from '@kit.ArkUI';
-import { audio, AVVolumePanel } from '@kit.AudioKit';
+import { audio } from '@kit.AudioKit';
 import { avSession } from '@kit.AVSessionKit';
 import { BusinessError, commonEventManager } from '@kit.BasicServicesKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
@@ -215,7 +215,17 @@ import {
 } from '../../core/player/VideoColorController';
 import { VrSurfaceView } from '../../core/player/VrSurfaceView';
 import { CastManager, CastMediaRequest, CastStateSnapshot } from '../../core/cast/CastManager';
-import { isWatchProgressCompleted } from '../../core/storage/WatchProgressHelper';
+import {
+  isResumePositionCompleted,
+  isWatchProgressCompleted,
+  reconcileResumeWithActualDuration,
+  resolveEffectiveVideoPartDurationMs,
+  resolveInitialResumeDecision,
+  ResumeStartDecision,
+  sharedWatchProgressIndex,
+  shouldApplyCloudV2Resume,
+  WatchProgressRecord
+} from '../../core/storage/WatchProgressHelper';
 import { WatchProgressSync } from '../../core/storage/WatchProgressSync';
 import { CastDevice } from '../../core/cast/DlnaCastClient';
 import { AvatarCache } from '../../core/storage/AvatarCache';
@@ -284,6 +294,19 @@ import {
   SpeedLockHintMode
 } from './PlayerGestureEngine';
 import { PlayerCenterGestureHudOverlay, PlayerSpeedHudOverlay } from './PlayerGestureOverlay';
+import { PlayerVolumePanelHost, PlayerVolumePanelModel } from './PlayerVolumePanelHost';
+import {
+  playerCanMountVolPanelNow,
+  playerComputeVolumeDragSpan,
+  playerShouldKeepVolPanelWarm,
+  PlayerVolumeState,
+  VOL_MAX_SYNC_RETRY_ATTEMPTS,
+  VOL_WARMUP_READY_MS,
+  VolPanelWarmPolicyInput,
+  VolumeApplyOutcome,
+  VolumeStreamOutcome,
+  VolumeVerifyOutcome
+} from './PlayerVolumeRules';
 import {
   computePlayerPanelMetrics,
   FsClockFloatingCornerInsets,
@@ -691,8 +714,7 @@ export struct PlayerPage {
   @State private videoPanY: number = 0;
   @State private isZoomInteracting: boolean = false;
   @State private gestureHud: PlayerGestureHudModel = new PlayerGestureHudModel();
-  @State private sysVolLevel: number = 7;
-  @State private volPanelMounted: boolean = false;
+  @State private volPanel: PlayerVolumePanelModel = new PlayerVolumePanelModel();
   @State private dataSaverHold: boolean = false;
   @State private cellularConfirmHold: boolean = false;
   @State private videoCollapsed: boolean = false;
@@ -1007,21 +1029,7 @@ export struct PlayerPage {
   private gestureStartBright: number = 0.5;
   private brightPanStartOffsetY: number = 0;
   private readonly brightHaptics: BrightnessHapticTracker = new BrightnessHapticTracker();
-  private volumeVal: number = 1.0;
-  private gestureStartSysVol: number = 7;
-  private volContinuousRatio: number = 0.5;
-  private volStartRatio: number = 0.5;
-  private volPanStartOffsetY: number = 0;
-  private lastAppliedSysStep: number = -1;
-  private targetSysVolStep: number = 7;
-  private lastFineVolGain: number = 1.0;
-  private hasSteplessVol: boolean = false;
-  private lastVolUpdateMs: number = 0;
-  private volSyncRetryAttempts: number = 0;
-  private volLastHapticStep: number = -1;
-  private sysVolMin: number = 0;
-  private sysVolMax: number = 15;
-  private sysVolReady: boolean = false;
+  private readonly volState: PlayerVolumeState = new PlayerVolumeState();
   private volManager: audio.AudioVolumeManager | null = null;
   private sysVolCb: ((ev: audio.StreamVolumeEvent) => void) | null = null;
   private dragMode: string = ''; // 'seek' | 'brightness' | 'volume' | 'pan'
@@ -1238,8 +1246,8 @@ export struct PlayerPage {
     if (this.deferredServicesBooted || !this.pageActive || this.pageDisposed || this.sessionScope.hasPageTimer('vol.deferredInit')) {
       return;
     }
-    // 延后错峰初始化 AudioKit 音量监听，避开首次开播与下滑全屏旋转关键帧，实际音量手势时仍按需立即就绪
-    this.sessionScope.schedulePage('vol.deferredInit', 900, () => {
+    // 延后错峰初始化 AudioKit 音量监听并预热 AVVolumePanel，避开一镜到底与全屏旋转关键帧，实际手势时亦可按需立即就绪
+    this.sessionScope.schedulePage('vol.deferredInit', 400, () => {
       if (this.deferredServicesBooted || !this.pageActive || this.pageDisposed) {
         return;
       }
@@ -1249,6 +1257,7 @@ export struct PlayerPage {
       }
       this.deferredServicesBooted = true;
       this.initSystemVolume();
+      this.ensureVolPanelWarmIfEligible();
     });
   }
 
@@ -2093,10 +2102,94 @@ export struct PlayerPage {
     this.scheduleAutoHideControls();
   }
 
-  private clearVolPanelTimers(): void {
+  private clearVolPanelSyncTimers(): void {
     this.sessionScope.cancelPage('vol.panelHide');
     this.sessionScope.cancelPage('vol.syncRetry');
     this.sessionScope.cancelPage('vol.syncNudge');
+  }
+
+  private clearVolPanelTimers(): void {
+    this.clearVolPanelSyncTimers();
+    this.sessionScope.cancelPage('vol.warmup');
+    this.sessionScope.cancelPage('vol.warmReady');
+  }
+
+  private canKeepVolPanelWarm(requireSlideGesture: boolean): boolean {
+    const cfg: AppSettings = PrefsStore.settings();
+    const input: VolPanelWarmPolicyInput = {
+      pageDisposed: this.pageDisposed,
+      pageActive: this.pageActive,
+      appBackgrounded: this.appBackgrounded,
+      popCommitted: this.popCommitted,
+      enteringPip: this.enteringPip,
+      openingInAppPip: this.openingInAppPip,
+      exitingToMiniWindow: this.exitingToMiniWindow,
+      sysVolReady: this.volState.sysVolReady,
+      verticalGestureMode: cfg.verticalGestureMode,
+      rightSlideVolume: cfg.rightSlideVolume
+    };
+    return requireSlideGesture ? playerShouldKeepVolPanelWarm(input) : playerCanMountVolPanelNow(input);
+  }
+
+  private mountVolPanelAt(step: number): boolean {
+    const wasMounted: boolean = this.volPanel.mounted;
+    if (!wasMounted) {
+      this.volState.panelConfirmedReady = false;
+      this.volPanel.mountAt(step);
+      this.sessionScope.schedulePage('vol.warmReady', VOL_WARMUP_READY_MS, () => {
+        if (!this.pageDisposed && this.volPanel.mounted) {
+          this.volState.panelConfirmedReady = true;
+        }
+      });
+    } else {
+      this.volPanel.setLevel(step);
+    }
+    return wasMounted;
+  }
+
+  private unmountVolPanel(): void {
+    this.clearVolPanelTimers();
+    this.volState.panelConfirmedReady = false;
+    this.volPanel.unmount();
+  }
+
+  private ensureVolPanelWarmIfEligible(): void {
+    if (!this.volState.sysVolReady) {
+      return;
+    }
+    if (!this.canKeepVolPanelWarm(true)) {
+      if (this.dragMode !== 'volume' && !this.sessionScope.hasPageTimer('vol.panelHide')) {
+        this.unmountVolPanel();
+      }
+      return;
+    }
+    const cur: number = this.readFreshSystemVolume();
+    if (this.volState.reconcileFreshStep(cur)) {
+      this.volState.syncExternal(cur);
+      if (this.avCtrl !== null) {
+        this.avCtrl.setVolume(1.0);
+      }
+    }
+    this.mountVolPanelAt(cur);
+  }
+
+  private scheduleVolPanelWarmup(delayMs: number): void {
+    if (this.pageDisposed) {
+      return;
+    }
+    this.sessionScope.schedulePage('vol.warmup', delayMs, () => {
+      if (this.pageDisposed || !this.pageActive || this.appBackgrounded) {
+        return;
+      }
+      if (this.isTransitionAnimationBusy()) {
+        this.scheduleVolPanelWarmup(240);
+        return;
+      }
+      if (!this.volState.sysVolReady) {
+        this.initSystemVolume();
+      }
+      this.ensureVolPanelWarmIfEligible();
+    });
   }
 
   private initSystemVolume(): void {
@@ -2106,149 +2199,129 @@ export struct PlayerPage {
     try {
       const vm: audio.AudioVolumeManager = audio.getAudioManager().getVolumeManager();
       this.volManager = vm;
-      this.sysVolMin = vm.getMinVolumeByStream(audio.StreamUsage.STREAM_USAGE_MUSIC);
-      this.sysVolMax = Math.max(this.sysVolMin + 1, vm.getMaxVolumeByStream(audio.StreamUsage.STREAM_USAGE_MUSIC));
+      const minStep: number = vm.getMinVolumeByStream(audio.StreamUsage.STREAM_USAGE_MUSIC);
+      const maxStep: number = vm.getMaxVolumeByStream(audio.StreamUsage.STREAM_USAGE_MUSIC);
       const cur: number = vm.getVolumeByStream(audio.StreamUsage.STREAM_USAGE_MUSIC);
-      const clampedCur: number = Math.max(this.sysVolMin, Math.min(this.sysVolMax, cur));
-      const span: number = Math.max(1, this.sysVolMax - this.sysVolMin);
-      this.sysVolLevel = clampedCur;
-      this.targetSysVolStep = clampedCur;
-      this.lastAppliedSysStep = clampedCur;
-      this.volContinuousRatio = Math.max(0.0, Math.min(1.0, (clampedCur - this.sysVolMin) / span));
-      this.hasSteplessVol = false;
-      this.sysVolReady = true;
+      const clampedCur: number = this.volState.initSystem(minStep, maxStep, cur);
+      this.volPanel.setLevel(clampedCur);
       this.sysVolCb = (ev: audio.StreamVolumeEvent) => {
-        if (this.dragMode !== 'volume' && !this.volPanelMounted) {
-          const nextSys: number = Math.max(this.sysVolMin, Math.min(this.sysVolMax, ev.volume));
-          const evSpan: number = Math.max(1, this.sysVolMax - this.sysVolMin);
-          this.sysVolLevel = nextSys;
-          this.targetSysVolStep = nextSys;
-          this.lastAppliedSysStep = nextSys;
-          this.volContinuousRatio = Math.max(0.0, Math.min(1.0, (nextSys - this.sysVolMin) / evSpan));
-          this.hasSteplessVol = false;
-          this.volumeVal = 1.0;
-          this.lastFineVolGain = 1.0;
-          if (this.avCtrl !== null) {
-            this.avCtrl.setVolume(1.0);
-          }
+        if (this.pageDisposed) {
+          return;
+        }
+        const out: VolumeStreamOutcome = this.volState.handleStreamEvent(
+          ev.volume,
+          ev.updateUi === true,
+          this.dragMode === 'volume',
+          Date.now()
+        );
+        if (out.syncPanelLevel) {
+          this.volPanel.setLevel(out.panelLevel);
+        }
+        if (out.applyPlayerGain && this.avCtrl !== null) {
+          this.avCtrl.setVolume(out.playerGain);
         }
       };
       vm.on('streamVolumeChange', audio.StreamUsage.STREAM_USAGE_MUSIC, this.sysVolCb);
     } catch (_e) {
-      this.sysVolReady = false;
+      this.volState.sysVolReady = false;
     }
   }
 
   private readFreshSystemVolume(): number {
     if (this.volManager !== null) {
       try {
-        const cur: number = this.volManager.getVolumeByStream(audio.StreamUsage.STREAM_USAGE_MUSIC);
-        return Math.max(this.sysVolMin, Math.min(this.sysVolMax, cur));
+        return this.volState.clampStep(this.volManager.getVolumeByStream(audio.StreamUsage.STREAM_USAGE_MUSIC));
       } catch (_e) {
       }
     }
-    return this.sysVolLevel;
+    return this.volPanel.level;
   }
 
   private volumeGestureDragSpan(): number {
-    const h: number = this.effectiveStageH();
-    if (this.isFullscreen) {
-      return Math.max(170, Math.min(250, h * 0.54));
-    }
-    return Math.max(132, Math.min(190, h * 0.72));
+    return playerComputeVolumeDragSpan(this.effectiveStageH(), this.isFullscreen);
   }
 
   private runVolPanelVerifyCheck(delayMs: number): void {
     this.sessionScope.schedulePage('vol.syncRetry', delayMs, () => {
-      if (this.pageDisposed || !this.volPanelMounted || !this.sysVolReady) {
+      if (this.pageDisposed || !this.volPanel.mounted || !this.volState.sysVolReady) {
         return;
       }
-      if (Date.now() - this.lastVolUpdateMs < 110) {
-        if (this.volSyncRetryAttempts < 4) {
-          this.runVolPanelVerifyCheck(140);
-        }
+      const res: VolumeVerifyOutcome = this.volState.evaluateVerifyCheck(
+        this.volPanel.mounted,
+        this.readFreshSystemVolume(),
+        this.dragMode === 'volume',
+        Date.now(),
+        VOL_MAX_SYNC_RETRY_ATTEMPTS
+      );
+      if (res.applyPlayerGain && this.avCtrl !== null) {
+        this.avCtrl.setVolume(res.playerGain);
+      }
+      if (res.decision === 'already_synced' || res.decision === 'stop') {
         return;
       }
-      const actual: number = this.readFreshSystemVolume();
-      if (actual === this.targetSysVolStep) {
+      if (res.decision === 'retry_later') {
+        this.runVolPanelVerifyCheck(90);
         return;
       }
-      // AVVolumePanel 首次冷挂载期间可能丢弃早期 volumeLevel 变更：先对齐当前真实档位再触发一次刷新确保必达
-      this.sysVolLevel = actual;
-      this.sessionScope.schedulePage('vol.syncNudge', 24, () => {
-        if (this.pageDisposed || !this.volPanelMounted) {
+      // 极早冷挂载窗口或跨进程偶发丢包：先对齐当前真实档位，再推齐最新实时目标档位（拖动中亦立即追平，无需等松手）
+      this.volPanel.setLevel(res.actualSysVol);
+      this.sessionScope.schedulePage('vol.syncNudge', 20, () => {
+        if (this.pageDisposed || !this.volPanel.mounted) {
           return;
         }
-        this.sysVolLevel = this.targetSysVolStep;
-        this.volSyncRetryAttempts += 1;
-        if (this.volSyncRetryAttempts < 3) {
-          this.runVolPanelVerifyCheck(220);
+        this.volPanel.setLevel(this.volState.targetSysVolStep);
+        this.volState.volSyncRetryAttempts += 1;
+        if (this.volState.volSyncRetryAttempts < VOL_MAX_SYNC_RETRY_ATTEMPTS) {
+          this.runVolPanelVerifyCheck(140);
         }
       });
     });
   }
 
-  private scheduleVolPanelVerifySync(): void {
-    if (!this.sysVolReady || !this.volPanelMounted) {
+  private scheduleVolPanelVerifySync(delayMs: number = 120): void {
+    if (!this.volState.sysVolReady || !this.volPanel.mounted) {
       return;
     }
-    this.volSyncRetryAttempts = 0;
-    this.runVolPanelVerifyCheck(150);
+    this.volState.volSyncRetryAttempts = 0;
+    this.runVolPanelVerifyCheck(delayMs);
   }
 
-  /** 无极连续音量调节：系统音量进档 + 播放器流内精细增益协同，实现 0%~100% 丝滑无级控制 */
-  private applySteplessVolume(ratio: number, allowHaptics: boolean): void {
-    const clampedRatio: number = Math.max(0.0, Math.min(1.0, ratio));
-    this.volContinuousRatio = clampedRatio;
-    this.hasSteplessVol = true;
-    this.lastVolUpdateMs = Date.now();
-    this.gestureHud.setVolumeHud(clampedRatio);
-
-    if (this.sysVolReady) {
-      const span: number = Math.max(1, this.sysVolMax - this.sysVolMin);
-      const continuousLevel: number = clampedRatio * span;
-      let ceilStep: number = this.sysVolMin;
-      let fineGain: number = 0.0;
-      if (clampedRatio > 0.004) {
-        ceilStep = Math.min(this.sysVolMax, Math.max(this.sysVolMin + 1, this.sysVolMin + Math.ceil(continuousLevel)));
-        const stepUnits: number = Math.max(1, ceilStep - this.sysVolMin);
-        fineGain = Math.max(0.04, Math.min(1.0, continuousLevel / stepUnits));
-      }
-      if (Math.abs(fineGain - this.lastFineVolGain) >= 0.004 ||
-        (fineGain === 0 && this.lastFineVolGain !== 0) ||
-        (fineGain === 1 && this.lastFineVolGain !== 1)) {
-        this.lastFineVolGain = fineGain;
-        this.volumeVal = fineGain;
-        if (this.avCtrl !== null) {
-          this.avCtrl.setVolume(fineGain);
+  private finishVolPanelSession(verifyNow: boolean): void {
+    if (!this.volPanel.mounted) {
+      return;
+    }
+    if (verifyNow) {
+      this.scheduleVolPanelVerifySync(120);
+    }
+    if (!this.canKeepVolPanelWarm(true)) {
+      this.sessionScope.schedulePage('vol.panelHide', 1200, () => {
+        if (!this.canKeepVolPanelWarm(true)) {
+          this.unmountVolPanel();
         }
+      });
+    }
+  }
+
+  /** 无极连续音量调节：常驻预热系统音量面板实时进档 + 按实测系统档位单调协同流内增益 */
+  private applySteplessVolume(ratio: number, allowHaptics: boolean): void {
+    const out: VolumeApplyOutcome = this.volState.applyRatio(ratio, Date.now(), allowHaptics, this.volPanel.mounted);
+    this.gestureHud.setVolumeHud(out.clampedRatio);
+    if (out.applyPlayerGain && this.avCtrl !== null) {
+      this.avCtrl.setVolume(out.playerGain);
+    }
+    if (out.useSystemPanel) {
+      this.volPanel.setLevel(out.targetPanelLevel);
+      if (out.needsColdSyncRetry && !this.sessionScope.hasPageTimer('vol.syncRetry')) {
+        this.scheduleVolPanelVerifySync(100);
       }
-      this.targetSysVolStep = ceilStep;
-      this.lastAppliedSysStep = ceilStep;
-      if (ceilStep !== this.sysVolLevel) {
-        this.sysVolLevel = ceilStep;
-      }
-      const hapticStep: number = clampedRatio <= 0.004 ? -1 : (clampedRatio >= 0.996 ? span + 1 : Math.round(continuousLevel));
-      if (allowHaptics && hapticStep !== this.volLastHapticStep) {
-        this.volLastHapticStep = hapticStep;
-        Haptics.tick();
-      }
-    } else {
-      this.volumeVal = clampedRatio;
-      this.lastFineVolGain = clampedRatio;
-      if (this.avCtrl !== null) {
-        this.avCtrl.setVolume(clampedRatio);
-      }
-      const hapticBucket: number = clampedRatio <= 0.004 ? -1 : (clampedRatio >= 0.996 ? 11 : Math.floor(clampedRatio * 10));
-      if (allowHaptics && hapticBucket !== this.volLastHapticStep) {
-        this.volLastHapticStep = hapticBucket;
-        Haptics.tick();
-      }
+    }
+    if (out.triggerHaptic) {
+      Haptics.tick();
     }
   }
 
   private releaseSystemVolume(): void {
-    this.clearVolPanelTimers();
+    this.unmountVolPanel();
     if (this.volManager !== null && this.sysVolCb !== null) {
       try {
         this.volManager.off('streamVolumeChange', this.sysVolCb);
@@ -2257,7 +2330,6 @@ export struct PlayerPage {
     }
     this.sysVolCb = null;
     this.volManager = null;
-    this.volPanelMounted = false;
   }
 
   aboutToDisappear(): void {
@@ -2682,8 +2754,19 @@ export struct PlayerPage {
     });
   }
 
+  private applySessionPos(posMs: number, bumpDanmaku: boolean = false): void {
+    const clean: number = posMs > 0 ? Math.floor(posMs) : 0;
+    this.currentMs = clean;
+    this.latestTimeUpdateMs = clean;
+    this.dmHitBridge.setTimeMs(clean);
+    this.lastHeartbeatSec = Math.floor(clean / 1000);
+    if (bumpDanmaku) {
+      this.danmakuSeekRev += 1;
+    }
+  }
+
   private persistCurrentProgressNow(): void {
-    if (this.param.isLive === true || this.currentBvid === '' || PrefsStore.settings().incognitoMode) {
+    if (this.param.isLive === true || this.currentBvid === '' || this.switchingVideoSession || PrefsStore.settings().incognitoMode) {
       return;
     }
     const sessionKey: string = this.currentBvid + ':' + String(this.currentCid);
@@ -2724,6 +2807,9 @@ export struct PlayerPage {
       this.pageActive = true;
       this.appBackgrounded = false;
       this.playError = '';
+      if (ctrl.getState() === 'completed') {
+        this.completedProgressKey = '';
+      }
       const ok: boolean = ctrl.play();
       if (!ok) {
         if (this.detail !== null && this.detail.isBangumi === true) {
@@ -2886,7 +2972,7 @@ export struct PlayerPage {
     const canProceed = (): boolean => !this.pageDisposed && this.pageActive && !this.popCommitted && !this.heroActive && !this.isTransitionAnimationBusy();
 
     // Stage 0：轻量瞬时同步（<1ms）
-    if (!this.isDraggingSlider && this.latestTimeUpdateMs > 0 && this.latestTimeUpdateMs !== this.currentMs) {
+    if (!this.isDraggingSlider && !this.switchingVideoSession && this.latestTimeUpdateMs > 0 && this.latestTimeUpdateMs !== this.currentMs) {
       this.currentMs = this.latestTimeUpdateMs;
     }
     if (this.pendingWideGamutAfterHero) {
@@ -2973,6 +3059,7 @@ export struct PlayerPage {
         this.deferredPipSyncAfterTransition = false;
         this.syncAutoSystemPiP();
       }
+      this.ensureDeferredPlayerServices();
     });
   }
 
@@ -3020,7 +3107,7 @@ export struct PlayerPage {
         this.deferredPostPushShownSync || this.pendingDetailAfterHero !== null || this.secondaryDeferredForHero ||
         this.pendingWideGamutAfterHero || this.pendingRelatedAfterTransition !== null ||
         this.pendingDanmakuSegAfterTransition !== null || this.deferredPipSyncAfterTransition ||
-        (this.latestTimeUpdateMs > 0 && this.latestTimeUpdateMs !== this.currentMs))) {
+        (!this.switchingVideoSession && this.latestTimeUpdateMs > 0 && this.latestTimeUpdateMs !== this.currentMs))) {
       this.sessionScope.schedulePage('hero.postSettle', 24, () => {
         this.flushPostHeroDeferredWork();
       });
@@ -3577,6 +3664,7 @@ export struct PlayerPage {
     if (this.avCtrl === null || this.avCtrl.isDisposed()) {
       this.ensureLiveAvCtrl();
     } else {
+      this.avCtrl.abortCurrentLoad();
       this.avCtrl.silenceAndPauseNow(false);
       const liveSidRebind: string = this.queryLiveSurfaceId();
       if (liveSidRebind !== '') {
@@ -3585,6 +3673,9 @@ export struct PlayerPage {
     }
 
     const cfg: AppSettings = PrefsStore.settings();
+    this.completedProgressKey = '';
+    this.sessionAppliedResumeMs = 0;
+    this.suppressCloudResume = false;
     this.currentBvid = incoming.bvid !== ''
       ? incoming.bvid
       : (incoming.aid > 0 ? avToBv(incoming.aid) : '');
@@ -4183,9 +4274,12 @@ export struct PlayerPage {
     this.dragMode = '';
     this.brightHaptics.reset();
     this.gestureHud.resetTransientOverlays();
-    if (this.volPanelMounted) {
-      this.clearVolPanelTimers();
-      this.volPanelMounted = false;
+    if (this.volPanel.mounted) {
+      if (this.canKeepVolPanelWarm(true)) {
+        this.clearVolPanelSyncTimers();
+      } else {
+        this.unmountVolPanel();
+      }
     }
     if (this.longPressBoosting) {
       const keepLocked: boolean = this.isSwipeUnlockActiveInLongPress();
@@ -4307,35 +4401,19 @@ export struct PlayerPage {
     }
     if (intent === 'volume') {
       this.dragMode = 'volume';
-      this.clearVolPanelTimers();
-      this.volPanStartOffsetY = offsetY;
-      if (!this.sysVolReady) {
+      this.clearVolPanelSyncTimers();
+      if (!this.volState.sysVolReady) {
         this.initSystemVolume();
       }
-      if (this.sysVolReady) {
-        const curVol: number = this.readFreshSystemVolume();
-        const span: number = Math.max(1, this.sysVolMax - this.sysVolMin);
-        if (!this.hasSteplessVol || curVol !== this.lastAppliedSysStep) {
-          this.volContinuousRatio = Math.max(0.0, Math.min(1.0, (curVol - this.sysVolMin) / span));
-          this.lastAppliedSysStep = curVol;
-          this.targetSysVolStep = curVol;
+      const curVol: number = this.volState.sysVolReady ? this.readFreshSystemVolume() : 0;
+      const startStep: number = this.volState.beginGesture(curVol, offsetY);
+      if (this.volState.sysVolReady) {
+        const wasMounted: boolean = this.mountVolPanelAt(startStep);
+        if (!wasMounted || !this.volState.panelConfirmedReady) {
+          this.scheduleVolPanelVerifySync(100);
         }
-        this.gestureStartSysVol = curVol;
-        this.volStartRatio = this.volContinuousRatio;
-        this.sysVolLevel = curVol;
-        const wasMounted: boolean = this.volPanelMounted;
-        this.volPanelMounted = true;
-        this.volLastHapticStep = Math.round(this.volStartRatio * span);
-        if (!wasMounted) {
-          this.scheduleVolPanelVerifySync();
-        }
-      } else {
-        this.gestureStartSysVol = this.volumeVal;
-        this.volStartRatio = this.volumeVal;
-        this.volContinuousRatio = this.volumeVal;
-        this.volLastHapticStep = Math.floor(this.volStartRatio * 10);
       }
-      this.gestureHud.setVolumeHud(this.volStartRatio);
+      this.gestureHud.setVolumeHud(this.volState.volStartRatio);
       return;
     }
     this.dragMode = intent;
@@ -4884,8 +4962,27 @@ export struct PlayerPage {
     return false;
   }
 
+  private prepareKeyboardVolumeSync(): void {
+    if (!this.volState.sysVolReady) {
+      this.initSystemVolume();
+    }
+    if (this.volState.sysVolReady && this.canKeepVolPanelWarm(false)) {
+      const curVol: number = this.readFreshSystemVolume();
+      this.volState.reconcileFreshStep(curVol);
+      this.mountVolPanelAt(curVol);
+    }
+  }
+
+  private finishKeyboardVolumeSync(): void {
+    if (!this.volState.sysVolReady) {
+      return;
+    }
+    this.finishVolPanelSession(true);
+  }
+
   private toggleKeyboardMute(): void {
-    const curRatio: number = this.hasSteplessVol ? this.volContinuousRatio : this.volumeVal;
+    this.prepareKeyboardVolumeSync();
+    const curRatio: number = this.volState.currentRatio();
     if (!this.isKeyboardMuted && curRatio > 0.01) {
       this.preMuteVolRatio = Math.max(0.15, curRatio);
       this.isKeyboardMuted = true;
@@ -4897,17 +4994,20 @@ export struct PlayerPage {
       this.applySteplessVolume(restore, false);
       Toast.info('已恢复音量 ' + Math.round(restore * 100) + '%');
     }
+    this.finishKeyboardVolumeSync();
     this.gestureHud.clearCenterBarHud();
   }
 
   private adjustKeyboardVolume(delta: number): void {
-    const base: number = this.hasSteplessVol ? this.volContinuousRatio : this.volumeVal;
+    this.prepareKeyboardVolumeSync();
+    const base: number = this.volState.currentRatio();
     const next: number = Math.max(0.0, Math.min(1.0, base + delta));
     this.isKeyboardMuted = next <= 0.005;
     if (next > 0.01) {
       this.preMuteVolRatio = next;
     }
     this.applySteplessVolume(next, false);
+    this.finishKeyboardVolumeSync();
     Toast.info('音量 ' + Math.round(next * 100) + '%');
     this.gestureHud.clearCenterBarHud();
   }
@@ -7679,10 +7779,7 @@ export struct PlayerPage {
     HeroTransition.clearPendingPlayerSource();
     this.currentEpId = ep.epId !== undefined ? ep.epId : 0;
     this.hasPlayerDuration = false;
-    this.currentMs = 0;
-    this.dmHitBridge.setTimeMs(0);
-    this.lastHeartbeatSec = 0;
-    this.danmakuSeekRev += 1;
+    this.applySessionPos(0, true);
     this.durationMs = ep.duration > 0 ? ep.duration * 1000 : 0;
     if (this.avCtrl !== null) {
       this.avCtrl.abortCurrentLoad();
@@ -8998,6 +9095,7 @@ export struct PlayerPage {
   ): Promise<void> {
     const sessionSeq: number = this.sessionScope.nextSession();
     this.videoSessionSeq = sessionSeq;
+    this.suppressCloudResume = overrideStartMs >= 0;
     this.silentPausedByDoubleTap = false;
     const adoptingLive: boolean = this.adoptedFromInAppPip;
     this.adoptedFromInAppPip = false;
@@ -9178,20 +9276,37 @@ export struct PlayerPage {
         this.isBuffering = true;
         this.avCtrl.setMetadata(detail.title, detail.ownerName, detail.cover, this.durationMs);
         if (stream !== null) {
+          if (stream.durationMs > 0 && (!this.hasPlayerDuration || this.durationMs <= 0)) {
+            this.durationMs = stream.durationMs;
+            this.onDurationUpdated();
+          }
           const bCfg: AppSettings = PrefsStore.settings();
           const allowAutoPlay: boolean = (forceAutoPlay || (bCfg.autoPlayOnEnter && (!bCfg.autoPlayWifiOnly || !NetUtil.isCellular()))) && this.isPlaybackPermitted();
-          const bgmSavedSec: number = detail.bvid !== '' ? PrefsStore.loadProgressSec(detail.bvid, detail.cid) : 0;
-          const bgmDurSec: number = detail.duration > 0 ? detail.duration : this.param.duration;
+          const bgmDurMs: number = resolveEffectiveVideoPartDurationMs(
+            this.durationMs, 0, stream.durationMs, 0,
+            detail.duration > 0 ? detail.duration : this.param.duration, 1
+          );
           const paramStartPos: number = (!this.switchedInPlace && this.param.startMs !== undefined && this.param.startMs > 0)
             ? this.param.startMs
             : 0;
-          const startPosMs: number = overrideStartMs > 0
-            ? overrideStartMs
-            : (paramStartPos > 0
-              ? paramStartPos
-              : (bgmSavedSec >= 3 && (bgmDurSec <= 0 || bgmSavedSec < (bgmDurSec - 5)) ? bgmSavedSec * 1000 : 0));
-          this.sessionAppliedResumeMs = startPosMs;
+          const bgmDecision: ResumeStartDecision = resolveInitialResumeDecision({
+            explicitStartMs: paramStartPos > 0 ? paramStartPos : undefined,
+            explicitIsAutoResume: !this.switchedInPlace && this.param.startMsIsAutoResume === true,
+            local: detail.bvid !== '' ? PrefsStore.loadProgressRecord(detail.bvid, detail.cid) : null,
+            cloud: BiliHttp.hasLoginCookie()
+              ? sharedWatchProgressIndex.lookupCloud(BiliHttp.authIdentityTag(), detail.bvid, detail.cid, activeEpId, false)
+              : null,
+            durationMs: bgmDurMs,
+            overrideResumeMs: overrideStartMs
+          });
+          const startPosMs: number = reconcileResumeWithActualDuration(bgmDecision.resumeMs, bgmDurMs, bgmDecision.isAutoResume);
+          if (bgmDecision.suppressCloudResume || (bgmDecision.resumeMs > 0 && startPosMs <= 0)) {
+            this.suppressCloudResume = true;
+          }
+          this.sessionAppliedResumeMs = startPosMs > 0 ? startPosMs : (this.suppressCloudResume ? -1 : 0);
+          this.applySessionPos(startPosMs, false);
           const bgmReqQn: number = this.currentQuality;
+          this.avCtrl.setNextStartAutoResume(startPosMs > 0 && bgmDecision.isAutoResume);
           const picked = await this.avCtrl.playBundle(stream, bgmReqQn, stream.durlFallbackUrl, startPosMs, allowAutoPlay, this.audioOnlyMode);
           if (this.pageDisposed || sessionSeq !== this.videoSessionSeq) {
             return;
@@ -9370,7 +9485,7 @@ export struct PlayerPage {
     }
     this.requestVideoShotMeta(bvid, cid, this.videoSessionSeq);
     void BiliVideoApi.fetchPlayerV2Meta(bvid, cid).then((meta: PlayerV2Meta) => {
-      if (this.pageDisposed || cid !== this.currentCid) {
+      if (this.pageDisposed || cid !== this.currentCid || (bvid !== '' && bvid !== this.currentBvid)) {
         return;
       }
       this.playerV2MetaLoadedCid = cid;
@@ -9400,38 +9515,68 @@ export struct PlayerPage {
       if (meta.is360 === true) {
         this.notifyDetectedVrVideo(bvid);
       }
-      // 云端进度兜底：当本地与路由均无续播点且刚起播在前 4 秒时，若云端存在有效断点则自动同步续播；
-      // 主动切换分 P 时禁止云端旧分 P 进度回拉，且多分 P 视频严格要求 cloudCid === cid
+      // 云端进度兜底：当本地与路由均无续播点且刚起播在前 4 秒时，若云端存在有效未完播断点则自动同步续播；
+      // 本地/云端已标记完播或真实时长尚未落定时严格禁止回拉，杜绝已看完或未看过视频被误拉至片尾
       const cloudPosMs: number = meta.lastPlayTimeMs ?? 0;
       const cloudCid: number = meta.lastPlayCid ?? 0;
-      if (cloudPosMs >= 1000 && bvid !== '') {
-        const metaDurSec: number = this.durationMs > 0
-          ? Math.floor(this.durationMs / 1000)
-          : (this.detail !== null && this.detail.duration > 0 ? this.detail.duration : 0);
+      const cloudCompleted: boolean = meta.lastPlayCompleted === true;
+      const detailLoadedForV2: boolean = this.detail !== null && this.detail.bvid === bvid;
+      let partDurSecV2: number = 0;
+      if (detailLoadedForV2 && this.detail !== null) {
+        for (let pi = 0; pi < this.detail.pages.length; pi++) {
+          if (this.detail.pages[pi].cid === cid && this.detail.pages[pi].duration > 0) {
+            partDurSecV2 = this.detail.pages[pi].duration;
+            break;
+          }
+        }
+      }
+      const effectiveDurMsV2: number = resolveEffectiveVideoPartDurationMs(
+        this.durationMs,
+        this.avCtrl !== null ? this.avCtrl.getCurrentDurationMs() : 0,
+        this.streamBundle !== null ? this.streamBundle.durationMs : 0,
+        partDurSecV2,
+        detailLoadedForV2 && this.detail !== null ? this.detail.duration : 0,
+        detailLoadedForV2 && this.detail !== null ? this.detail.pages.length : 2
+      );
+      if ((cloudCompleted || cloudPosMs >= 1000) && bvid !== '') {
+        const metaDurSec: number = effectiveDurMsV2 > 0 ? Math.floor(effectiveDurMsV2 / 1000) : 0;
         WatchProgressSync.ingestSingleCloudProgress(
           bvid,
           cloudCid > 0 ? cloudCid : cid,
-          cloudPosMs / 1000,
+          cloudCompleted ? (metaDurSec > 0 ? metaDurSec : -1) : (cloudPosMs / 1000),
           metaDurSec,
-          false,
+          cloudCompleted,
           this.currentEpId
         );
       }
-      const isMultiPartVideo: boolean = this.detail !== null && this.detail.pages.length > 1 && this.detail.isBangumi !== true;
-      const cloudCidMatched: boolean = isMultiPartVideo ? (cloudCid > 0 && cloudCid === cid) : (cloudCid <= 0 || cloudCid === cid);
-      if (!this.suppressCloudResume &&
-        this.sessionAppliedResumeMs === 0 &&
-        cloudPosMs > 3000 &&
-        cloudCidMatched &&
-        this.currentMs < 4000 &&
-        (this.durationMs <= 0 || cloudPosMs < (this.durationMs - 5000)) &&
-        this.avCtrl !== null &&
+      if (cloudCompleted && this.sessionAppliedResumeMs === 0) {
+        this.suppressCloudResume = true;
+        this.sessionAppliedResumeMs = -1;
+      }
+      const isMultiPartVideo: boolean = detailLoadedForV2 && this.detail !== null && this.detail.pages.length > 1 && this.detail.isBangumi !== true;
+      const localRecV2: WatchProgressRecord | null = bvid !== '' ? PrefsStore.loadProgressRecord(bvid, cid) : null;
+      const cloudIdxRecV2: WatchProgressRecord | null = BiliHttp.hasLoginCookie()
+        ? sharedWatchProgressIndex.lookupCloud(BiliHttp.authIdentityTag(), bvid, cid, this.currentEpId, false)
+        : null;
+      if (this.avCtrl !== null &&
         !this.pageDisposed &&
-        this.param.isLive !== true) {
+        this.param.isLive !== true &&
+        shouldApplyCloudV2Resume({
+          suppressCloudResume: this.suppressCloudResume,
+          sessionAppliedResumeMs: this.sessionAppliedResumeMs,
+          cloudPosMs: cloudPosMs,
+          cloudCompleted: cloudCompleted,
+          cloudCid: cloudCid,
+          currentCid: cid,
+          isMultiPartVideo: isMultiPartVideo,
+          detailLoaded: detailLoadedForV2,
+          currentPosMs: this.currentMs,
+          durationMs: effectiveDurMsV2,
+          localCompleted: localRecV2 !== null && localRecV2.completed,
+          cloudIndexCompleted: cloudIdxRecV2 !== null && cloudIdxRecV2.completed
+        })) {
         this.sessionAppliedResumeMs = cloudPosMs;
-        this.currentMs = cloudPosMs;
-        this.dmHitBridge.setTimeMs(cloudPosMs);
-        this.danmakuSeekRev += 1;
+        this.applySessionPos(cloudPosMs, true);
         this.avCtrl.seekTo(cloudPosMs);
         Toast.info('已同步上次进度 ' + Format.durationMs(cloudPosMs));
       }
@@ -9481,6 +9626,7 @@ export struct PlayerPage {
     this.heroPopTargetPip = willHeroPip;
     this.heroPopDeferTeardown = willHeroPip;
     this.popCommitted = true;
+    this.unmountVolPanel();
     SafeArea.stopGravityRotationWatch(this.playerOrientToken);
     if (this.avCtrl !== null) {
       this.avCtrl.setPipStateListener(null);
@@ -9493,6 +9639,10 @@ export struct PlayerPage {
     const effSeasonEps: VideoSeasonEpisode[] = this.effectiveSeasonEpisodes();
     const effSeasonTitle: string = this.effectiveSeasonTitle();
     const livePosNow: number = this.avCtrl !== null ? this.avCtrl.getCurrentPosMs() : 0;
+    const rawPipStartMs: number = livePosNow > 0 ? livePosNow : this.currentMs;
+    const pipEndedNow: boolean = this.completedProgressKey === (this.currentBvid + ':' + String(this.currentCid)) ||
+      (this.avCtrl !== null && this.avCtrl.getState() === 'completed');
+    const pipStartMs: number = isResumePositionCompleted(rawPipStartMs, this.durationMs, pipEndedNow) ? 0 : rawPipStartMs;
     this.progressPersistedOnExit = true;
     this.persistCurrentProgressNow();
     const payload: InAppPipPayload = {
@@ -9505,7 +9655,7 @@ export struct PlayerPage {
       ownerMid: d !== null ? d.ownerMid : this.param.ownerMid,
       ownerFace: d !== null ? d.ownerFace : this.param.ownerFace,
       duration: Math.floor(this.durationMs / 1000),
-      startMs: livePosNow > 0 ? livePosNow : this.currentMs,
+      startMs: pipStartMs,
       quality: this.currentQuality,
       isLive: false,
       roomId: 0,
@@ -9999,45 +10149,39 @@ export struct PlayerPage {
     }
 
     const activeCid: number = this.currentCid;
-    let resumeMs: number = 0;
-    if (forceStartZero) {
-      // 分 P / 选集主动切换：严格从 00:00 从头起播，绝不继承上一 P 的退出时间戳
-      resumeMs = 0;
-      this.sessionAppliedResumeMs = -1;
-      if (!adoptingLive) {
-        this.currentMs = 0;
-        this.dmHitBridge.setTimeMs(0);
-        this.lastHeartbeatSec = 0;
-        this.danmakuSeekRev += 1;
-      }
-    } else if (overrideResumeMs >= 0) {
-      // 页内返回上一视频：按离开前的精确进度续播，不受无痕模式或心跳上报间隔限制
-      resumeMs = overrideResumeMs;
-      this.sessionAppliedResumeMs = resumeMs > 0 ? resumeMs : -1;
-      if (!adoptingLive) {
-        this.currentMs = resumeMs;
-        this.dmHitBridge.setTimeMs(resumeMs);
-        this.lastHeartbeatSec = Math.floor(resumeMs / 1000);
-        this.danmakuSeekRev += 1;
-      }
-    } else {
-      const savedSec: number = PrefsStore.loadProgressSec(bvid, activeCid);
-      const matchesInitialParam: boolean = !isVideoChanged && (this.param.bvid === '' || this.param.bvid === bvid);
-      const paramStart: number = matchesInitialParam && this.param.startMs !== undefined && this.param.startMs > 0
-        ? this.param.startMs
-        : 0;
-      const durSecEst: number = this.durationMs > 0 ? (this.durationMs / 1000) : (matchesInitialParam ? this.param.duration : 0);
-      resumeMs = paramStart > 0
-        ? paramStart
-        : (savedSec >= 3 && (durSecEst <= 0 || savedSec < (durSecEst - 5)) ? savedSec * 1000 : 0);
-      this.sessionAppliedResumeMs = resumeMs;
-      if (resumeMs > 0 && !adoptingLive) {
-        this.currentMs = resumeMs;
-        this.dmHitBridge.setTimeMs(resumeMs);
-        if (paramStart > 0 && matchesInitialParam) {
-          Toast.info('已从上次进度 ' + Format.durationMs(resumeMs) + ' 续播');
+    const matchesInitialParam: boolean = !isVideoChanged && (this.param.bvid === '' || this.param.bvid === bvid);
+    const paramStart: number = matchesInitialParam && this.param.startMs !== undefined && this.param.startMs > 0
+      ? this.param.startMs
+      : 0;
+    let initDurMsEst: number = this.durationMs > 0 ? this.durationMs : (matchesInitialParam && this.param.duration > 0 ? this.param.duration * 1000 : 0);
+    if (this.detail !== null && this.detail.bvid === bvid && this.detail.pages.length > 1 && activeCid > 0) {
+      for (let pi = 0; pi < this.detail.pages.length; pi++) {
+        if (this.detail.pages[pi].cid === activeCid && this.detail.pages[pi].duration > 0) {
+          initDurMsEst = this.detail.pages[pi].duration * 1000;
+          break;
         }
       }
+    }
+    const resumeDecision: ResumeStartDecision = resolveInitialResumeDecision({
+      explicitStartMs: paramStart > 0 ? paramStart : undefined,
+      explicitIsAutoResume: matchesInitialParam && this.param.startMsIsAutoResume === true,
+      local: PrefsStore.loadProgressRecord(bvid, activeCid),
+      cloud: BiliHttp.hasLoginCookie()
+        ? sharedWatchProgressIndex.lookupCloud(BiliHttp.authIdentityTag(), bvid, activeCid, this.currentEpId, false)
+        : null,
+      durationMs: initDurMsEst,
+      forceStartZero: forceStartZero,
+      overrideResumeMs: overrideResumeMs
+    });
+    let resumeMs: number = resumeDecision.resumeMs;
+    let resumeIsAuto: boolean = resumeDecision.isAutoResume;
+    const shouldToastParamResume: boolean = paramStart > 0 && matchesInitialParam && !forceStartZero && overrideResumeMs < 0;
+    if (resumeDecision.suppressCloudResume) {
+      this.suppressCloudResume = true;
+    }
+    this.sessionAppliedResumeMs = resumeMs > 0 ? resumeMs : (this.suppressCloudResume ? -1 : 0);
+    if (!adoptingLive) {
+      this.applySessionPos(resumeMs, forceStartZero || overrideResumeMs >= 0);
     }
 
     const cfg: AppSettings = PrefsStore.settings();
@@ -10152,6 +10296,24 @@ export struct PlayerPage {
     }
 
     const resolvedCidNow: number = this.currentCid > 0 ? this.currentCid : activeCid;
+    const streamDurNow: number = (stream !== null && stream.durationMs > 0) ? stream.durationMs : this.durationMs;
+    if (resumeMs > 0 && streamDurNow > 0) {
+      const reconciledResumeMs: number = reconcileResumeWithActualDuration(resumeMs, streamDurNow, resumeIsAuto);
+      if (reconciledResumeMs !== resumeMs) {
+        resumeMs = reconciledResumeMs;
+        if (resumeMs <= 0) {
+          resumeIsAuto = false;
+          this.suppressCloudResume = true;
+          this.sessionAppliedResumeMs = -1;
+        } else {
+          this.sessionAppliedResumeMs = resumeMs;
+        }
+        this.applySessionPos(resumeMs, false);
+      }
+    }
+    if (resumeMs > 0 && shouldToastParamResume) {
+      Toast.info('已从上次进度 ' + Format.durationMs(resumeMs) + ' 续播');
+    }
     let willAutoPlay: boolean = false;
     if (this.avCtrl !== null) {
       const detailMatchesNow: boolean = this.detail !== null && this.detail.bvid === bvid;
@@ -10236,11 +10398,13 @@ export struct PlayerPage {
         if (this.currentQuality > 64) {
           this.currentQuality = 64;
         }
+        this.avCtrl.setNextStartAutoResume(resumeIsAuto);
         await this.avCtrl.loadDirectUrl(directMp4, resumeMs, allowAutoPlay, false, this.audioOnlyMode);
       } else if (stream !== null) {
         const reqQn: number = this.currentQuality;
         const fallbackQn: number = Math.min(reqQn, 64);
         const mp4Resolver = (): Promise<string> => BiliVideoApi.fetchDirectMp4Url(bvid, resolvedCidNow, fallbackQn);
+        this.avCtrl.setNextStartAutoResume(resumeIsAuto);
         const picked = await this.avCtrl.playBundle(
           stream,
           reqQn,
@@ -10264,6 +10428,7 @@ export struct PlayerPage {
           }
         }
       } else if (directMp4 !== '') {
+        this.avCtrl.setNextStartAutoResume(resumeIsAuto);
         await this.avCtrl.loadDirectUrl(directMp4, resumeMs, allowAutoPlay, false, this.audioOnlyMode);
       } else {
         this.isBuffering = false;
@@ -11083,6 +11248,7 @@ export struct PlayerPage {
     const clamped: number = Math.max(0, Math.min(this.durationMs > 0 ? this.durationMs : destMs, destMs));
     this.completedProgressKey = '';
     this.currentMs = clamped;
+    this.latestTimeUpdateMs = clamped;
     if (fromUserSeek && this.param.isLive !== true && this.currentBvid !== '' && clamped >= 1000) {
       const seekDurSec: number = this.durationMs > 0
         ? Math.floor(this.durationMs / 1000)
@@ -11126,8 +11292,10 @@ export struct PlayerPage {
     const livePos: number = this.avCtrl !== null ? this.avCtrl.getCurrentPosMs() : 0;
     const bestMs: number = Math.max(this.currentMs, livePos);
     const durMs: number = this.durationMs > 0 ? this.durationMs : (durationSec * 1000);
-    // 接近播完（距片尾 5 秒内）返回时从头起播，避免回退后瞬间触发播完自动连播
-    const savedResumeMs: number = (bestMs >= 2000 && (durMs <= 0 || bestMs < durMs - 5000)) ? bestMs : 0;
+    const curSessionKey: string = this.currentBvid + ':' + String(this.currentCid);
+    const doneNow: boolean = this.completedProgressKey === curSessionKey;
+    // 已看完或接近播完返回时从头起播，避免回退后瞬间停在片尾触发播完连播
+    const savedResumeMs: number = (bestMs >= 2000 && !isResumePositionCompleted(bestMs, durMs, doneNow)) ? bestMs : 0;
     const detailSnap: VideoDetailModel | null = (d !== null && (d.bvid === this.currentBvid || isBangumi)) ? d : null;
     return {
       bvid: this.currentBvid,
@@ -11227,10 +11395,7 @@ export struct PlayerPage {
     this.currentQuality = this.resolvePreferredSessionQuality();
     this.hasPlayerDuration = false;
     this.durationMs = entry.duration > 0 ? entry.duration * 1000 : 0;
-    this.currentMs = entry.resumeMs > 0 ? entry.resumeMs : 0;
-    this.dmHitBridge.setTimeMs(this.currentMs);
-    this.lastHeartbeatSec = Math.floor(this.currentMs / 1000);
-    this.danmakuSeekRev += 1;
+    this.applySessionPos(entry.resumeMs > 0 ? entry.resumeMs : 0, true);
     this.controlsVisible = true;
     this.scheduleAutoHideControls();
     this.scrollIntroToTop();
@@ -11352,10 +11517,7 @@ export struct PlayerPage {
     this.currentQuality = this.resolvePreferredSessionQuality();
     this.hasPlayerDuration = false;
     this.durationMs = 0;
-    this.currentMs = safeStart;
-    this.dmHitBridge.setTimeMs(safeStart);
-    this.lastHeartbeatSec = Math.floor(safeStart / 1000);
-    this.danmakuSeekRev += 1;
+    this.applySessionPos(safeStart, true);
     this.controlsVisible = true;
     this.scheduleAutoHideControls();
     this.scrollIntroToTop();
@@ -11561,10 +11723,7 @@ export struct PlayerPage {
     this.currentQuality = this.resolvePreferredSessionQuality();
     this.hasPlayerDuration = false;
     this.durationMs = item.duration > 0 ? item.duration * 1000 : 0;
-    this.currentMs = 0;
-    this.dmHitBridge.setTimeMs(0);
-    this.lastHeartbeatSec = 0;
-    this.danmakuSeekRev += 1;
+    this.applySessionPos(0, true);
     this.controlsVisible = true;
     this.scheduleAutoHideControls();
     this.scrollIntroToTop();
@@ -11587,10 +11746,7 @@ export struct PlayerPage {
     this.completedProgressKey = '';
     Haptics.tick();
     this.hasPlayerDuration = false;
-    this.currentMs = 0;
-    this.dmHitBridge.setTimeMs(0);
-    this.lastHeartbeatSec = 0;
-    this.danmakuSeekRev += 1;
+    this.applySessionPos(0, true);
     this.durationMs = part.duration > 0 ? part.duration * 1000 : 0;
     this.avCtrl?.abortCurrentLoad();
     void this.loadVideoSession(this.currentBvid, part.cid, this.currentAid, true, forceAutoPlay);
@@ -12020,7 +12176,7 @@ export struct PlayerPage {
     if (Math.abs(nextH - this.stageH) >= 1) {
       this.stageH = nextH;
     }
-    if (!this.isDraggingSlider && this.latestTimeUpdateMs > 0 && this.latestTimeUpdateMs !== this.currentMs) {
+    if (!this.isDraggingSlider && !this.switchingVideoSession && this.latestTimeUpdateMs > 0 && this.latestTimeUpdateMs !== this.currentMs) {
       this.currentMs = this.latestTimeUpdateMs;
     }
     if (!this.isFullscreen) {
@@ -12044,7 +12200,7 @@ export struct PlayerPage {
         if (Math.abs(nextH - this.stageH) >= 1) {
           this.stageH = nextH;
         }
-        if (!this.isDraggingSlider && this.latestTimeUpdateMs > 0 && this.latestTimeUpdateMs !== this.currentMs) {
+        if (!this.isDraggingSlider && !this.switchingVideoSession && this.latestTimeUpdateMs > 0 && this.latestTimeUpdateMs !== this.currentMs) {
           this.currentMs = this.latestTimeUpdateMs;
         }
         if (!this.isFullscreen) {
@@ -12857,6 +13013,7 @@ export struct PlayerPage {
       return;
     }
     this.enteringPip = true;
+    this.unmountVolPanel();
     SafeArea.stopGravityRotationWatch(this.playerOrientToken);
     void this.avCtrl.startPiP(this.xController, 'balabala_nav_root').then((ok: boolean) => {
       if (this.pageDisposed) {
@@ -12864,6 +13021,7 @@ export struct PlayerPage {
       }
       if (!ok) {
         this.enteringPip = false;
+        this.scheduleVolPanelWarmup(220);
         SafeArea.syncWindowBackground(this.isFullscreen ? '#000000' : Tokens.bg, false);
         if (PrefsStore.settings().inAppPipEnabled && this.canOpenInAppMiniWindow()) {
           void this.openInAppMiniWindow(false, '当前窗口暂不支持系统画中画，已切入应用内小窗');
@@ -19133,10 +19291,10 @@ export struct PlayerPage {
                         }
                         this.gestureHud.setBrightnessHud(bStep.brightness);
                       } else if (this.dragMode === 'volume') {
-                        // 灵敏无极连续音量映射（0%~100% 线性跟手 + 系统音量与流内增益协同，单次滑动一步到位）
+                        // 灵敏无极连续音量映射（0%~100% 线性跟手 + 预热系统音量面板实时同步）
                         const dragSpan: number = this.volumeGestureDragSpan();
-                        const ratioDelta: number = -(e.offsetY - this.volPanStartOffsetY) / dragSpan;
-                        this.applySteplessVolume(this.volStartRatio + ratioDelta, true);
+                        const ratioDelta: number = -(e.offsetY - this.volState.volPanStartOffsetY) / dragSpan;
+                        this.applySteplessVolume(this.volState.volStartRatio + ratioDelta, true);
                       }
                     })
                     .onActionEnd((e: GestureEvent) => {
@@ -19161,12 +19319,8 @@ export struct PlayerPage {
                           this.executeCenterFsSwipeAction(pendingAct);
                         }
                       }
-                      if (this.dragMode === 'volume' && this.volPanelMounted) {
-                        this.scheduleVolPanelVerifySync();
-                        this.sessionScope.schedulePage('vol.panelHide', 1200, () => {
-                          this.clearVolPanelTimers();
-                          this.volPanelMounted = false;
-                        });
+                      if (this.dragMode === 'volume') {
+                        this.finishVolPanelSession(true);
                       }
                       if (this.dragMode === 'pan' && !this.isPinching) {
                         this.isZoomInteracting = false;
@@ -19188,15 +19342,7 @@ export struct PlayerPage {
                       this.fsSwipeAlreadyTriggered = false;
                       this.fsSwipePendingAction = 'none';
                       this.gestureHud.resetTransientOverlays();
-                      if (this.volPanelMounted) {
-                        if (this.dragMode === 'volume') {
-                          this.scheduleVolPanelVerifySync();
-                        }
-                        this.sessionScope.schedulePage('vol.panelHide', 1200, () => {
-                          this.clearVolPanelTimers();
-                          this.volPanelMounted = false;
-                        });
-                      }
+                      this.finishVolPanelSession(this.dragMode === 'volume');
                       if (this.dragMode === 'pan' && !this.isPinching) {
                         this.isZoomInteracting = false;
                       }
@@ -20989,18 +21135,8 @@ export struct PlayerPage {
             .hitTestBehavior(HitTestMode.None)
         }
 
-        // 鸿蒙原生系统媒体音量面板（仅在音量滑动调节期间挂载，彻底与系统音量同步且不影响物理键原生面板）
-        if (this.volPanelMounted) {
-          AVVolumePanel({
-            volumeLevel: this.sysVolLevel,
-            volumeParameter: {
-              position: { x: -1, y: -1 }
-            }
-          })
-            .width(0)
-            .height(0)
-            .hitTestBehavior(HitTestMode.None)
-        }
+        // 独立隔离的鸿蒙系统媒体音量面板宿主（前台可见期预热常驻消除冷挂载延迟，离页/退后台立即卸载）
+        PlayerVolumePanelHost({ model: this.volPanel })
 
         // 各 bindSheet 按首次打开惰性挂载并锁存锚点（关闭态保活退场动画，彻底消除进页首帧挂载 16 个空闲弹窗耗时与 AceSheet 报错）
         if (this.qualitySheetOpen || (this.mountedSheetsMask & 1) !== 0) {
@@ -21444,6 +21580,11 @@ export struct PlayerPage {
       }
       this.ensureAutoHideArmedIfNeeded();
       this.syncFsClockTimer(true);
+      if (this.volState.sysVolReady || this.deferredServicesBooted) {
+        this.scheduleVolPanelWarmup(220);
+      } else {
+        this.ensureDeferredPlayerServices();
+      }
     })
     .onHidden((reason?: VisibilityChangeReason) => {
       if (reason !== VisibilityChangeReason.CONTENT_COVER) {
@@ -21465,6 +21606,7 @@ export struct PlayerPage {
       if (isAppBackground) {
         // 应用退至后台或息屏：区分「后台播放/听视频模式」与「站内路由跳转」，禁止误调用 silenceAndPauseNow
         this.appBackgrounded = true;
+        this.unmountVolPanel();
         this.clearFsClockTimer();
         SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
         SafeArea.stopGravityRotationWatch(this.playerOrientToken);
@@ -21483,6 +21625,7 @@ export struct PlayerPage {
         return;
       }
       this.pageActive = false;
+      this.unmountVolPanel();
       this.clearFsClockTimer();
       this.clearReopenSubSheetTimer();
       SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);

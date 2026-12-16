@@ -15,6 +15,53 @@ export const HOME_REFRESH_ROW_PRESETS: number[] = [0, 2, 3, 4, 5, 6, 8, 10];
 export const HOME_REFRESH_DIVIDER_HEIGHT_VP: number = 52;
 export const HOME_REFRESH_DIVIDER_TEXT: string = '刚刚看到这里，点击刷新';
 
+/**
+ * 判断「保留上次推荐（keepOld）」合并刷新时是否需要启动全局 morph 位移动画：
+ * - 仅当首轮推荐已加载且合并后首屏视窗 `[nextWinStart, nextWinEnd)` 内仍留存至少 1 张上屏旧卡时返回 true；
+ * - 若新推荐已完全填满首屏视窗（0 张旧卡留存），不应进入 920ms 全局 morph 态，避免阻塞视窗裁剪并阻断复用卡跨屏飞入。
+ */
+export function shouldAnimateKeepOldMerge(
+  firstRcmdLoaded: boolean,
+  prevVisibleGridIds: string[],
+  nextGridIds: string[],
+  nextWinStart: number,
+  nextWinEnd: number
+): boolean {
+  if (!firstRcmdLoaded || prevVisibleGridIds.length === 0 || nextGridIds.length === 0) {
+    return false;
+  }
+  const safeStart: number = Math.max(0, Math.min(Math.floor(nextWinStart), nextGridIds.length));
+  const safeEnd: number = Math.max(safeStart, Math.min(Math.floor(nextWinEnd), nextGridIds.length));
+  if (safeEnd <= safeStart) {
+    return false;
+  }
+  const prevSet: Set<string> = new Set<string>();
+  for (let i = 0; i < prevVisibleGridIds.length; i++) {
+    const id: string = prevVisibleGridIds[i];
+    if (id !== '') {
+      prevSet.add(id);
+    }
+  }
+  if (prevSet.size === 0) {
+    return false;
+  }
+  for (let i = safeStart; i < safeEnd; i++) {
+    if (prevSet.has(nextGridIds[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 判断 `MorphVideoCard` 当前帧是否允许执行一镜到底坐标/尺寸隐式动画：
+ * - 从 `@Reusable` 复用池重新绑定新条目后的首帧（`reuseMorphSuppressed === true`）必须强制返回 false，
+ *   让 `.position()` / `.width()` / `.height()` 以 `.animation(null)` 瞬间贴位，防止沿上一张回收旧卡的残余坐标跨屏飞行。
+ */
+export function shouldRunMorphPositionAnim(morphArmed: boolean, reuseMorphSuppressed: boolean): boolean {
+  return morphArmed && !reuseMorphSuppressed;
+}
+
 export interface GridSlotWithDivider {
   col: number;
   row: number;

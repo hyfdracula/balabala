@@ -5,11 +5,13 @@ import {
   resolvePagePad
 } from '../../common/Adaptive';
 import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
+import { DOCK_BOTTOM_OFFSET_DEFAULT, resolveDockContentReserveVp } from '../../common/DockConfig';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
@@ -64,6 +66,7 @@ export struct ListenTabPage {
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('topBarAutoHide') topBarAutoHide: boolean = false;
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
+  @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT;
   @StorageLink('authRev') @Watch('onAuthRev') authRev: number = 0;
   @StorageLink('shellTab') @Watch('onShellTabChanged') shellTab: number = 0;
   @StorageLink('tabReselectTick') @Watch('onTabReselect') tabReselectTick: string = '';
@@ -463,7 +466,12 @@ export struct ListenTabPage {
   }
 
   private bottomSafePadding(): number {
-    return Tokens.dockReserve + this.bottomInset + ((this.audioActive && !this.audioMiniRightMode) ? 74 : 18);
+    return resolveDockContentReserveVp(
+      this.bottomInset,
+      Tokens.dockReserve,
+      (this.audioActive && !this.audioMiniRightMode) ? 74 : 18,
+      this.dockBottomOffsetVp
+    );
   }
 
   private sleepPillText(): string {

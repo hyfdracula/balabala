@@ -3,6 +3,7 @@ import { BREAKPOINT_SM_END, isCompactWidth, resolvePagePad } from '../../common/
 import {
   DOCK_ACTIVE_BG_DEFAULT,
   DOCK_ALIGN_DEFAULT,
+  DOCK_BOTTOM_OFFSET_DEFAULT,
   DOCK_LABEL_MODE_DEFAULT,
   DOCK_LABEL_MODE_ICON_ONLY,
   DOCK_MAX_CAPSULE_ITEMS,
@@ -23,6 +24,8 @@ import {
   isDockSpacerToken,
   isDockValidItemId,
   parseDockKeyList,
+  resolveDockBottomMarginVp,
+  resolveDockCollapseTranslateYVp,
   resolveEffectiveBottomSlotsV2,
   resolveEffectiveDockAlign,
   resolveFirstVisiblePrimaryTab,
@@ -206,6 +209,7 @@ export struct ShellPage {
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
   @StorageLink('dockHidden') dockHidden: boolean = false;
   @StorageLink(StorageKeys.DOCK_ACTIVE_BG) dockActiveBg: boolean = DOCK_ACTIVE_BG_DEFAULT;
+  @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT;
   @StorageLink('dockCustomOn') @Watch('onDockConfigChanged') dockCustomOn: boolean = false;
   @StorageLink('dockSearchPos') @Watch('onDockSlotsChanged') dockSearchPos: string = DOCK_SEARCH_POS_DEFAULT;
   @StorageLink('dockStoryPos') @Watch('onDockSlotsChanged') dockStoryPos: string = DOCK_STORY_POS_DEFAULT;
@@ -621,7 +625,16 @@ export struct ShellPage {
   }
 
   private dockBottomMargin(): number {
-    return this.isCompactViewport() ? Math.max(6, this.bottomInset + 4) : (this.bottomInset + 10);
+    return resolveDockBottomMarginVp(this.bottomInset, this.isCompactViewport(), this.dockBottomOffsetVp);
+  }
+
+  private dockCollapseTranslateY(): number {
+    return resolveDockCollapseTranslateYVp(
+      this.bottomInset,
+      this.isCompactViewport(),
+      this.orbSize(),
+      this.dockBottomOffsetVp
+    );
   }
 
   private shouldHideCapsuleLabel(): boolean {
@@ -1311,7 +1324,7 @@ export struct ShellPage {
     }
     .clip(false)
     .backgroundColor(Color.Transparent)
-    .translate({ y: this.isDockCollapsed() ? 112 : 0 })
+    .translate({ y: this.isDockCollapsed() ? this.dockCollapseTranslateY() : 0 })
     .opacity(this.isDockCollapsed() ? 0 : 1)
     .animation(this.windowRotating ? null : this.dockPartAnim(this.dockSlotOrderOf('capsule')))
     .width(this.resolvedCapsuleWidth())
@@ -1378,7 +1391,7 @@ export struct ShellPage {
     }
     .clip(false)
     .backgroundColor(Color.Transparent)
-    .translate({ y: this.isDockCollapsed() ? 112 : 0 })
+    .translate({ y: this.isDockCollapsed() ? this.dockCollapseTranslateY() : 0 })
     .opacity(this.isDockCollapsed() ? 0 : 1)
     .animation(this.windowRotating ? null : this.dockPartAnim(this.dockSlotOrderOf('search')))
     .width(this.orbSize())
@@ -1445,7 +1458,7 @@ export struct ShellPage {
     }
     .clip(false)
     .backgroundColor(Color.Transparent)
-    .translate({ y: this.isDockCollapsed() ? 112 : 0 })
+    .translate({ y: this.isDockCollapsed() ? this.dockCollapseTranslateY() : 0 })
     .opacity(this.isDockCollapsed() ? 0 : 1)
     .animation(this.windowRotating ? null : this.dockPartAnim(this.dockSlotOrderOf('story')))
     .width(this.orbSize())
@@ -1495,7 +1508,7 @@ export struct ShellPage {
           }
           .clip(false)
           .backgroundColor(Color.Transparent)
-          .translate({ y: this.isDockCollapsed() ? 112 : 0 })
+          .translate({ y: this.isDockCollapsed() ? this.dockCollapseTranslateY() : 0 })
           .opacity(this.isDockCollapsed() ? 0 : 1)
           .animation(this.windowRotating ? null : this.dockPartAnim(this.dockSlotOrderOf(slotToken)))
           .width(this.orbSize())
@@ -1508,6 +1521,7 @@ export struct ShellPage {
         }, (slotToken: string) => slotToken)
       }
     }
+    .id('shell_floating_dock_bar')
     .width('100%')
     .height(this.orbSize())
     .margin({ bottom: this.dockBottomMargin() })

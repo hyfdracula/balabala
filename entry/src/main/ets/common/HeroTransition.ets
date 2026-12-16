@@ -3,6 +3,7 @@ import { AppCtx } from './AppCtx';
 import { BigImageSizeCache, BigImageSizeEntry } from './BigImageSizeRules';
 import { DiagLog } from './DiagLog';
 import { ANIM_SPEED_ELEGANT, ANIM_SPEED_FAST, Motion } from './Motion';
+import { StorageKeys } from './StorageKeys';
 import { PrefsStore } from '../core/storage/PrefsStore';
 
 /** 窗口坐标系下的组件矩形（单位：vp） */
@@ -553,12 +554,13 @@ export class HeroTransition {
     const topItemsKey: string = AppStorage.get<string>('dockTopItemsKey') ?? '';
     const labelMode: string = AppStorage.get<string>('dockLabelMode') ?? 'icon_text';
     const customGrip: boolean = AppStorage.get<boolean>('dockCustomSmartGrip') === true;
+    const bottomOffset: number = AppStorage.get<number>(StorageKeys.DOCK_BOTTOM_OFFSET_VP) ?? 0;
     const shellTab: number = AppStorage.get<number>('shellTab') ?? 0;
     return dockWidth + '|' + dockLayout + '|' + (storyOn ? '1' : '0') + '|' +
       (swapBtn ? '1' : '0') + '|' + (gripOn ? gripSide : 'off') + '|' +
       (customOn ? '1' : '0') + '|' + searchPos + '|' + storyPos + '|' + barAlign + '|' +
       capKey + '|' + slotKey + '|' + bottomSlotsKey + '|' + topItemsKey + '|' + labelMode + '|' +
-      (customGrip ? '1' : '0') + '|' + String(shellTab);
+      (customGrip ? '1' : '0') + '|' + String(bottomOffset) + '|' + String(shellTab);
   }
 
   /** 在点击底部悬浮搜索圆钮打开 SearchPage 前捕获圆钮静止态窗口坐标（忽略按压 clickEffect 瞬时微缩） */

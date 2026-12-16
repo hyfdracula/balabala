@@ -1,7 +1,19 @@
 import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { AppIconCatalog } from '../../common/AppIconCatalog';
 import { FloatingBarSpec } from '../../common/Chrome';
-import { summarizeDockCustom } from '../../common/DockConfig';
+import {
+  DOCK_BOTTOM_OFFSET_DEFAULT,
+  DOCK_BOTTOM_OFFSET_MAX,
+  DOCK_BOTTOM_OFFSET_MIN,
+  DOCK_BOTTOM_OFFSET_PRESETS,
+  DockBottomOffsetPreset,
+  dockBottomOffsetBadge,
+  dockBottomOffsetSummary,
+  normalizeDockBottomOffset,
+  resolveDockBottomMarginVp,
+  shouldShowDockActiveBg,
+  summarizeDockCustom
+} from '../../common/DockConfig';
 import {
   FONT_SCALE_DEFAULT,
   FONT_SCALE_MAX,
@@ -160,12 +172,14 @@ export struct SettingsAppearancePage {
   @StorageLink('uiScaleSupported') uiScaleSupported: boolean = true;
 
   @State private cfg: AppSettings = PrefsStore.settings();
-  @State private activeSheet: string = ''; // '' | 'theme' | 'accent' | 'fontScale' | 'uiScale' | 'layout' | 'dynLayout' | 'anim' | 'topBarW' | 'dockW' | 'dockL' | 'startTab' | 'homeTab' | 'homeSwipe' | 'upTab'
+  @State private activeSheet: string = ''; // '' | 'theme' | 'accent' | 'fontScale' | 'uiScale' | 'layout' | 'dynLayout' | 'anim' | 'topBarW' | 'dockW' | 'dockL' | 'dockHeight' | 'startTab' | 'homeTab' | 'homeSwipe' | 'upTab'
   @State private sheetOpen: boolean = false;
   @State private fontSliderPct: number = 100;
   @State private fontSliding: boolean = false;
   @State private uiSliderPct: number = 100;
   @State private uiSliding: boolean = false;
+  @State private dockOffsetSlider: number = DOCK_BOTTOM_OFFSET_DEFAULT;
+  @State private dockOffsetSliding: boolean = false;
   @State private entered: boolean = true;
   @State private animPreviewEntered: boolean = true;
   @State private highlightAnchor: string = '';
@@ -277,6 +291,9 @@ export struct SettingsAppearancePage {
       const base: number = this.cfg.uiScale === UI_SCALE_SYSTEM ? this.effectiveUiScale : this.cfg.uiScale;
       this.uiSliderPct = Math.max(75, Math.min(125, Math.round(base * 100)));
       this.uiSliding = false;
+    } else if (kind === 'dockHeight') {
+      this.dockOffsetSlider = normalizeDockBottomOffset(this.cfg.dockBottomOffsetVp);
+      this.dockOffsetSliding = false;
     }
     this.activeSheet = kind;
     this.sheetOpen = true;
@@ -309,6 +326,34 @@ export struct SettingsAppearancePage {
     if (showTip) {
       Toast.ok('界面缩放已设为「' + uiScaleSummary(normalized) + '」');
     }
+  }
+
+  private commitDockBottomOffset(nextVal: number, showTip: boolean = false): void {
+    const normalized: number = normalizeDockBottomOffset(nextVal);
+    this.dockOffsetSliding = false;
+    this.dockOffsetSlider = normalized;
+    this.save((c: AppSettings) => {
+      c.dockBottomOffsetVp = normalized;
+    });
+    if (showTip) {
+      Toast.ok('底部导航栏位置已设为「' + dockBottomOffsetSummary(normalized) + '」');
+    }
+  }
+
+  private dockOffsetDescOf(offsetVp: number): string {
+    const v: number = normalizeDockBottomOffset(offsetVp);
+    for (let i = 0; i < DOCK_BOTTOM_OFFSET_PRESETS.length; i++) {
+      if (DOCK_BOTTOM_OFFSET_PRESETS[i].offsetVp === v) {
+        return DOCK_BOTTOM_OFFSET_PRESETS[i].desc;
+      }
+    }
+    if (v < 0) {
+      return '自定义下移贴底，底部内容留白与迷你音频播控条同步联动';
+    }
+    if (v > 0) {
+      return '自定义上移抬高，底部内容留白与迷你音频播控条同步上移避让';
+    }
+    return '保留原版默认位置与底部安全区间距';
   }
 
   private fontPreviewMultiplier(): number {
@@ -1132,6 +1177,324 @@ export struct SettingsAppearancePage {
           this.sheetOpen = false;
         }
       })
+    } else if (this.activeSheet === 'dockHeight') {
+      Scroll() {
+        Column({ space: 14 }) {
+          Row({ space: 6 }) {
+            Text('底部导航栏位置高度')
+              .fontSize(Tokens.fsSection)
+              .minFontSize(13)
+              .maxFontSize(Tokens.fsSection)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(Tokens.fg)
+              .maxFontScale(1.12)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .constraintSize({ minWidth: 0 })
+              .layoutWeight(1)
+            if (this.dockOffsetSlider !== DOCK_BOTTOM_OFFSET_DEFAULT) {
+              Text('恢复默认')
+                .id('dock_offset_sheet_reset_btn')
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.accent)
+                .maxFontScale(1.1)
+                .maxLines(1)
+                .padding({ left: this.winWidthVp < 350 ? 8 : 10, right: this.winWidthVp < 350 ? 8 : 10, top: 5, bottom: 5 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Tokens.accentSoft)
+                .flexShrink(0)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  Haptics.tick();
+                  this.commitDockBottomOffset(DOCK_BOTTOM_OFFSET_DEFAULT, true);
+                })
+            }
+            Text(dockBottomOffsetBadge(this.dockOffsetSlider))
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(Tokens.accent)
+              .maxFontScale(1.1)
+              .maxLines(1)
+              .padding({ left: this.winWidthVp < 350 ? 8 : 10, right: this.winWidthVp < 350 ? 8 : 10, top: 5, bottom: 5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.surface2)
+              .flexShrink(0)
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          // 实时屏底位置预览舞台（1:1 映射距屏底间距与系统底部安全区参考线）
+          Column({ space: 8 }) {
+            Row({ space: 6 }) {
+              Text('实时屏底预览')
+                .fontSize(11)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.dim)
+                .maxFontScale(1.1)
+              Blank()
+              Text('距屏底 ' + String(resolveDockBottomMarginVp(this.bottomInset, false, this.dockOffsetSlider)) +
+                ' vp · 安全区 ' + String(this.bottomInset) + ' vp')
+                .fontSize(10.5)
+                .fontColor(Tokens.dim2)
+                .maxFontScale(1.1)
+                .maxLines(1)
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+
+            Stack({ alignContent: Alignment.Bottom }) {
+              // 顶部模拟首页双列内容卡片背景
+              Column({ space: 8 }) {
+                Row({ space: 8 }) {
+                  Column()
+                    .layoutWeight(1)
+                    .height(48)
+                    .borderRadius(Tokens.rSm)
+                    .backgroundColor(this.themeDark ? '#1AFFFFFF' : '#120F172A')
+                  Column()
+                    .layoutWeight(1)
+                    .height(48)
+                    .borderRadius(Tokens.rSm)
+                    .backgroundColor(this.themeDark ? '#1AFFFFFF' : '#120F172A')
+                }
+                .width('100%')
+
+                Row({ space: 8 }) {
+                  Column()
+                    .layoutWeight(1)
+                    .height(48)
+                    .borderRadius(Tokens.rSm)
+                    .backgroundColor(this.themeDark ? '#12FFFFFF' : '#0B0F172A')
+                  Column()
+                    .layoutWeight(1)
+                    .height(48)
+                    .borderRadius(Tokens.rSm)
+                    .backgroundColor(this.themeDark ? '#12FFFFFF' : '#0B0F172A')
+                }
+                .width('100%')
+              }
+              .width('100%')
+              .height('100%')
+              .padding({ left: 12, right: 12, top: 10 })
+              .justifyContent(FlexAlign.Start)
+              .hitTestBehavior(HitTestMode.None)
+
+              // 系统底部安全区上沿参考虚线
+              Row()
+                .width('100%')
+                .height(Math.min(60, Math.max(8, this.bottomInset)))
+                .border({
+                  width: { top: 0.7 },
+                  style: BorderStyle.Dashed,
+                  color: this.themeDark ? '#38FFFFFF' : '#2E0F172A'
+                })
+                .backgroundColor(this.themeDark ? '#0DFFFFFF' : '#080F172A')
+                .hitTestBehavior(HitTestMode.None)
+
+              // 模拟悬浮底栏（主胶囊 + 搜索圆钮）随偏移量实时上下滑动
+              Row({ space: 8 }) {
+                Row({ space: 4 }) {
+                  Row() {
+                    SymbolGlyph($r('sys.symbol.house_fill'))
+                      .fontSize(15)
+                      .fontColor([Tokens.accent])
+                  }
+                  .width(42)
+                  .height(34)
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(shouldShowDockActiveBg(true, this.cfg.dockActiveBg) ? Tokens.accentSoft : Color.Transparent)
+                  .justifyContent(FlexAlign.Center)
+
+                  Row() {
+                    SymbolGlyph($r('sys.symbol.bolt'))
+                      .fontSize(15)
+                      .fontColor([Tokens.dim])
+                  }
+                  .width(38)
+                  .height(34)
+                  .justifyContent(FlexAlign.Center)
+
+                  Row() {
+                    SymbolGlyph($r('sys.symbol.person'))
+                      .fontSize(15)
+                      .fontColor([Tokens.dim])
+                  }
+                  .width(38)
+                  .height(34)
+                  .justifyContent(FlexAlign.Center)
+                }
+                .height(42)
+                .padding({ left: 5, right: 5 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Mat.cardBg(this.hdsOn))
+                .border({ width: 0.8, color: Tokens.line })
+                .shadow({ radius: 10, color: this.themeDark ? '#55000000' : '#180F172A', offsetX: 0, offsetY: 3 })
+                .alignItems(VerticalAlign.Center)
+
+                Stack({ alignContent: Alignment.Center }) {
+                  SymbolGlyph($r('sys.symbol.magnifyingglass'))
+                    .fontSize(15)
+                    .fontColor([Tokens.fg])
+                }
+                .width(42)
+                .height(42)
+                .borderRadius(21)
+                .backgroundColor(Mat.cardBg(this.hdsOn))
+                .border({ width: 0.8, color: Tokens.line })
+                .shadow({ radius: 10, color: this.themeDark ? '#55000000' : '#180F172A', offsetX: 0, offsetY: 3 })
+              }
+              .margin({
+                bottom: Math.min(84, resolveDockBottomMarginVp(this.bottomInset, false, this.dockOffsetSlider))
+              })
+              .animation(this.dockOffsetSliding ? null : Motion.flagshipSnappy(0, this.animationSpeed))
+              .hitTestBehavior(HitTestMode.None)
+
+              // 模拟系统底部手势提示条
+              Row()
+                .width(96)
+                .height(4)
+                .borderRadius(2)
+                .backgroundColor(this.themeDark ? '#70FFFFFF' : '#4A0F172A')
+                .margin({ bottom: 7 })
+                .hitTestBehavior(HitTestMode.None)
+            }
+            .width('100%')
+            .height(152)
+            .borderRadius(Tokens.rMd)
+            .backgroundColor(Tokens.bg)
+            .border({ width: 0.6, color: Tokens.line })
+            .clip(true)
+
+            Text(this.dockOffsetDescOf(this.dockOffsetSlider))
+              .fontSize(11.5)
+              .lineHeight(17)
+              .fontColor(Tokens.dim2)
+              .maxFontScale(1.15)
+              .width('100%')
+          }
+          .width('100%')
+          .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+          .borderRadius(Tokens.rCard)
+          .backgroundColor(Tokens.surface2)
+          .border({ width: 0.5, color: Tokens.line })
+
+          // 精细滑动调节条 + 步进按钮
+          Column({ space: 6 }) {
+            Row({ space: 8 }) {
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph($r('sys.symbol.minus'))
+                  .fontSize(15)
+                  .maxFontScale(1.1)
+                  .fontColor([Tokens.fg])
+              }
+              .id('dock_offset_sheet_minus_btn')
+              .width(34)
+              .height(34)
+              .borderRadius(17)
+              .backgroundColor(Tokens.surface2)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+              .onClick(() => {
+                Haptics.tick();
+                this.commitDockBottomOffset(this.dockOffsetSlider - 2, false);
+              })
+
+              Slider({
+                value: this.dockOffsetSlider,
+                min: DOCK_BOTTOM_OFFSET_MIN,
+                max: DOCK_BOTTOM_OFFSET_MAX,
+                step: 1,
+                style: SliderStyle.OutSet
+              })
+                .id('dock_offset_sheet_slider')
+                .layoutWeight(1)
+                .selectedColor(Tokens.accent)
+                .blockColor('#FFFFFF')
+                .trackColor(Tokens.surface3)
+                .onChange((v: number, mode: SliderChangeMode) => {
+                  const snapped: number = normalizeDockBottomOffset(v);
+                  this.dockOffsetSlider = snapped;
+                  if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving) {
+                    this.dockOffsetSliding = true;
+                  } else {
+                    Haptics.tick();
+                    this.commitDockBottomOffset(snapped, false);
+                  }
+                })
+
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph($r('sys.symbol.plus'))
+                  .fontSize(15)
+                  .maxFontScale(1.1)
+                  .fontColor([Tokens.fg])
+              }
+              .id('dock_offset_sheet_plus_btn')
+              .width(34)
+              .height(34)
+              .borderRadius(17)
+              .backgroundColor(Tokens.surface2)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+              .onClick(() => {
+                Haptics.tick();
+                this.commitDockBottomOffset(this.dockOffsetSlider + 2, false);
+              })
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+
+            Row() {
+              Text(String(DOCK_BOTTOM_OFFSET_MIN) + ' vp 贴底')
+                .fontSize(11)
+                .fontColor(Tokens.dim2)
+                .maxFontScale(1.1)
+                .maxLines(1)
+              Blank()
+              Text('0 vp 默认')
+                .fontSize(11)
+                .fontColor(Tokens.dim2)
+                .maxFontScale(1.1)
+                .maxLines(1)
+              Blank()
+              Text('+' + String(DOCK_BOTTOM_OFFSET_MAX) + ' vp 抬高')
+                .fontSize(11)
+                .fontColor(Tokens.dim2)
+                .maxFontScale(1.1)
+                .maxLines(1)
+            }
+            .width('100%')
+            .padding({ left: this.winWidthVp < 350 ? 4 : 36, right: this.winWidthVp < 350 ? 4 : 36 })
+          }
+          .width('100%')
+
+          // 快捷高度档位胶囊
+          Flex({ wrap: FlexWrap.Wrap }) {
+            ForEach(DOCK_BOTTOM_OFFSET_PRESETS, (p: DockBottomOffsetPreset) => {
+              Text(p.label + ' ' + (p.offsetVp > 0 ? '+' + String(p.offsetVp) : String(p.offsetVp)) + 'vp')
+                .id('dock_offset_sheet_preset_' + p.id)
+                .fontSize(Tokens.fsCaption)
+                .maxFontScale(1.15)
+                .fontWeight(this.dockOffsetSlider === p.offsetVp ? FontWeight.Bold : FontWeight.Medium)
+                .fontColor(this.dockOffsetSlider === p.offsetVp ? Tokens.accentInk : Tokens.fg)
+                .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                .margin({ right: 8, bottom: 8 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.dockOffsetSlider === p.offsetVp ? Tokens.accent : Tokens.surface2)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                .onClick(() => {
+                  Haptics.tick();
+                  this.commitDockBottomOffset(p.offsetVp, false);
+                })
+            }, (p: DockBottomOffsetPreset) => 'dock_off_p_' + p.id)
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .padding({ left: 20, right: 20, top: 8, bottom: Math.max(26, this.bottomInset + 20) })
+      }
+      .width('100%')
+      .constraintSize({ maxHeight: Math.max(260, Math.min(560, Math.round(this.winHeightVp * 0.72))) })
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
     } else if (this.activeSheet === 'startTab') {
       OptionSheetContent({
         title: '默认启动页',
@@ -1497,6 +1860,18 @@ export struct SettingsAppearancePage {
                   })
                   SettingsDivider()
                   SettingsLinkRow({
+                    icon: $r('sys.symbol.align_bottom'),
+                    title: '底部导航栏位置高度',
+                    subtitle: '自由下移贴底或上移抬高，适配多端安全区与内容留白',
+                    valueText: dockBottomOffsetSummary(this.cfg.dockBottomOffsetVp),
+                    showArrow: false,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_dock', 540),
+                    onTap: () => { this.openSheet('dockHeight'); }
+                  })
+                    .id('settings_appearance_dock_bottom_offset_row')
+                  SettingsDivider()
+                  SettingsLinkRow({
                     icon: $r('sys.symbol.rectangle_split_2x1'),
                     title: '页签与迷你栏布局',
                     subtitle: this.cfg.dockCustomOn
@@ -1767,6 +2142,9 @@ export struct SettingsAppearancePage {
           .width(0)
           .height(0)
           .bindSheet($$this.sheetOpen, this.pickerSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            if (this.activeSheet === 'dockHeight' && this.dockOffsetSlider !== this.cfg.dockBottomOffsetVp) {
+              this.commitDockBottomOffset(this.dockOffsetSlider, false);
+            }
             this.sheetOpen = false;
           }))
       }

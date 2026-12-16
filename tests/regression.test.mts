@@ -143,24 +143,42 @@ import {
   countWatchedDisplays,
   formatSeasonWatchedHeader,
   formatWatchProgressPercentWidth,
+  isResumePositionCompleted,
   isWatchProgressCompleted,
   mergeWatchProgressRecords,
   normalizeWatchBvid,
-  resolveWatchProgressDisplay
+  reconcileResumeWithActualDuration,
+  resolveCardResumeStartMs,
+  resolveEffectiveVideoPartDurationMs,
+  resolveInitialResumeDecision,
+  resolveWatchProgressDisplay,
+  shouldApplyCloudV2Resume
 } from '../entry/src/main/ets/core/storage/WatchProgressHelper.ets';
 import {
   DOCK_ACTIVE_BG_DEFAULT,
   DOCK_ALIGN_DEFAULT,
+  DOCK_BOTTOM_MARGIN_MIN_VP,
+  DOCK_BOTTOM_OFFSET_DEFAULT,
+  DOCK_BOTTOM_OFFSET_MAX,
+  DOCK_BOTTOM_OFFSET_MIN,
+  DOCK_BOTTOM_OFFSET_PRESETS,
   DOCK_LABEL_MODE_DEFAULT,
   DOCK_LABEL_MODE_ICON_ONLY,
   DOCK_MAX_CAPSULE_ITEMS,
   DOCK_MAX_SPACERS,
   DOCK_MAX_TOP_ITEMS,
   DOCK_WIDTH_DEFAULT,
+  dockBottomOffsetBadge,
+  dockBottomOffsetSummary,
   isDockStyleTweaksDefault,
   migrateLegacyDockToV2,
+  normalizeDockBottomOffset,
   normalizeDockLayoutV2,
   normalizeDockWidth,
+  resolveDockBaseBottomMarginVp,
+  resolveDockBottomMarginVp,
+  resolveDockCollapseTranslateYVp,
+  resolveDockContentReserveVp,
   shouldInsertDockSplitPreviewSpacer,
   shouldShowDockActiveBg
 } from '../entry/src/main/ets/common/DockConfig.ets';
@@ -180,7 +198,9 @@ import {
   normalizeHomeRefreshRows,
   recomputeDividerCountAfterFilter,
   resolveEffectiveDividerIndex,
-  resolveHomeRefreshBatchCount
+  resolveHomeRefreshBatchCount,
+  shouldAnimateKeepOldMerge,
+  shouldRunMorphPositionAnim
 } from '../entry/src/main/ets/common/HomeRefreshPolicy.ets';
 import { InAppPipManager } from '../entry/src/main/ets/common/InAppPip.ets';
 import {
@@ -322,6 +342,7 @@ import {
   AVPLAYER_MAX_POOL_REUSE_RESETS,
   evaluatePrematureCompletedState,
   PlaybackTransport,
+  shouldIgnoreSuddenEofTimeJump,
   shouldRebuildAvPlayerAfterResets,
   shouldRecycleAvPlayerToPool
 } from '../entry/src/main/ets/core/player/PlaybackTransport.ets';
@@ -653,6 +674,18 @@ import {
   playerShouldAllowAutoStoryWithAudioOnly,
   playerShouldShowQuickAudioBtn
 } from '../entry/src/main/ets/feature/player/PlayerAudioModeRules.ets';
+import {
+  playerCanMountVolPanelNow,
+  playerComputeFineGainForActualStep,
+  playerComputeSteplessVolumeTarget,
+  playerComputeVolumeDragSpan,
+  playerResolveStreamVolumeAction,
+  playerResolveVolPanelSyncDecision,
+  playerShouldApplyFineGain,
+  playerShouldKeepVolPanelWarm,
+  PlayerVolumeState,
+  VOL_EXTERNAL_SYNC_IDLE_MS
+} from '../entry/src/main/ets/feature/player/PlayerVolumeRules.ets';
 import {
   STORY_SPEED_HYSTERESIS_VP,
   STORY_SPEED_STEP_VP,
@@ -15235,5 +15268,680 @@ describe('Suite 83: Whisper Video Playback, Multi-Video Push, Clickable Links & 
     assert.equal(playerSrc.includes('bvToAv(this.currentBvid)'), true);
     assert.equal(playerSrc.includes('seasonIdVal'), true);
     assert.equal(playerSrc.includes('BiliUserApi.sendWhisperVideoCardDetailed('), true);
+  });
+});
+
+// ============================================================================
+// Suite 84: Completed Video Auto-Restart & Startup Premature-EOF End-Jump Guards (#424)
+// ============================================================================
+describe('Suite 84: Completed Video Auto-Restart & Startup Premature-EOF End-Jump Guards (#424)', () => {
+  it('classifies completed and near-end resume positions uniformly across unknown, short, normal, and long durations', () => {
+    assert.equal(isResumePositionCompleted(120000, 0, true), true);
+    assert.equal(isResumePositionCompleted(0, 0, true), true);
+    assert.equal(isResumePositionCompleted(-1000, 180000, false), true);
+    assert.equal(isResumePositionCompleted(180000, 180000, false), true);
+    assert.equal(isResumePositionCompleted(185000, 180000, false), true);
+    assert.equal(isResumePositionCompleted(588000, 600000, false), true);
+    assert.equal(isResumePositionCompleted(585000, 600000, false), false);
+    assert.equal(isResumePositionCompleted(55500, 60000, false), true);
+    assert.equal(isResumePositionCompleted(54000, 60000, false), false);
+    assert.equal(isResumePositionCompleted(17500, 20000, false), true);
+    assert.equal(isResumePositionCompleted(10000, 20000, false), false);
+    assert.equal(isResumePositionCompleted(6800, 8000, false), true);
+    assert.equal(isResumePositionCompleted(4000, 8000, false), false);
+  });
+
+  it('restarts completed videos from 00:00 even with duration=0, multi-part total duration, or stale cloud/card progress', () => {
+    const d1 = resolveInitialResumeDecision({
+      local: { progressSec: 120, durationSec: 0, completed: true, updatedAtMs: 500000, source: 'local' },
+      durationMs: 0
+    });
+    assert.equal(d1.resumeMs, 0);
+    assert.equal(d1.suppressCloudResume, true);
+    assert.equal(d1.restartedFromCompleted, true);
+
+    const d2 = resolveInitialResumeDecision({
+      local: { progressSec: 120, durationSec: 0, completed: true, updatedAtMs: 500000, source: 'local' },
+      durationMs: 360000
+    });
+    assert.equal(d2.resumeMs, 0);
+    assert.equal(d2.suppressCloudResume, true);
+    assert.equal(d2.restartedFromCompleted, true);
+
+    const d3 = resolveInitialResumeDecision({
+      explicitStartMs: 112000,
+      explicitIsAutoResume: true,
+      local: { progressSec: 120, durationSec: 120, completed: true, updatedAtMs: 500000, source: 'local' },
+      cloud: { progressSec: 112, durationSec: 120, completed: false, updatedAtMs: 495000, source: 'cloud' },
+      durationMs: 120000
+    });
+    assert.equal(d3.resumeMs, 0);
+    assert.equal(d3.suppressCloudResume, true);
+    assert.equal(d3.restartedFromCompleted, true);
+
+    const d4 = resolveInitialResumeDecision({
+      cloud: { progressSec: 180, durationSec: 180, completed: true, updatedAtMs: 400000, source: 'cloud' },
+      durationMs: 180000
+    });
+    assert.equal(d4.resumeMs, 0);
+    assert.equal(d4.suppressCloudResume, true);
+    assert.equal(d4.restartedFromCompleted, true);
+
+    const d5 = resolveInitialResumeDecision({
+      local: { progressSec: 25, durationSec: 180, completed: false, updatedAtMs: 600000, source: 'local' },
+      cloud: { progressSec: 180, durationSec: 180, completed: true, updatedAtMs: 400000, source: 'cloud' },
+      durationMs: 180000
+    });
+    assert.equal(d5.resumeMs, 25000);
+    assert.equal(d5.isAutoResume, true);
+    assert.equal(d5.suppressCloudResume, true);
+
+    const d6 = resolveInitialResumeDecision({
+      explicitStartMs: 118000,
+      explicitIsAutoResume: false,
+      local: { progressSec: 120, durationSec: 120, completed: true, updatedAtMs: 500000, source: 'local' },
+      durationMs: 120000
+    });
+    assert.equal(d6.resumeMs, 118000);
+    assert.equal(d6.isAutoResume, false);
+    assert.equal(d6.suppressCloudResume, true);
+  });
+
+  it('reconciles auto-resume/explicit seeks and resolves effective multi-part duration strictly', () => {
+    assert.equal(reconcileResumeWithActualDuration(119000, 120000, true), 0);
+    assert.equal(reconcileResumeWithActualDuration(120000, 118000, true), 0);
+    assert.equal(reconcileResumeWithActualDuration(588000, 600000, true), 0);
+    assert.equal(reconcileResumeWithActualDuration(45000, 120000, true), 45000);
+    assert.equal(reconcileResumeWithActualDuration(125000, 120000, false), 119000);
+    assert.equal(reconcileResumeWithActualDuration(118000, 120000, false), 118000);
+    assert.equal(reconcileResumeWithActualDuration(2000, 1000, false), 0);
+
+    // Multi-part video must NEVER fall back to total detail duration when part duration is unknown
+    assert.equal(resolveEffectiveVideoPartDurationMs(0, 0, 0, 0, 900, 3), 0);
+    assert.equal(resolveEffectiveVideoPartDurationMs(0, 0, 0, 180, 900, 3), 180000);
+    assert.equal(resolveEffectiveVideoPartDurationMs(0, 0, 0, 0, 240, 1), 240000);
+    assert.equal(resolveEffectiveVideoPartDurationMs(0, 178500, 180000, 181, 181, 1), 178500);
+  });
+
+  it('blocks cloud player/v2 fallback seek when duration is unknown, video is completed, or cid mismatches', () => {
+    const validBase = {
+      suppressCloudResume: false,
+      sessionAppliedResumeMs: 0,
+      cloudPosMs: 45000,
+      cloudCompleted: false,
+      cloudCid: 1001,
+      currentCid: 1001,
+      isMultiPartVideo: false,
+      detailLoaded: true,
+      currentPosMs: 1200,
+      durationMs: 180000,
+      localCompleted: false,
+      cloudIndexCompleted: false
+    };
+    assert.equal(shouldApplyCloudV2Resume(validBase), true);
+    assert.equal(shouldApplyCloudV2Resume({ ...validBase, durationMs: 0 }), false);
+    assert.equal(shouldApplyCloudV2Resume({ ...validBase, localCompleted: true }), false);
+    assert.equal(shouldApplyCloudV2Resume({ ...validBase, cloudCompleted: true }), false);
+    assert.equal(shouldApplyCloudV2Resume({ ...validBase, cloudIndexCompleted: true }), false);
+    assert.equal(shouldApplyCloudV2Resume({ ...validBase, suppressCloudResume: true }), false);
+    assert.equal(shouldApplyCloudV2Resume({ ...validBase, sessionAppliedResumeMs: -1 }), false);
+    assert.equal(shouldApplyCloudV2Resume({ ...validBase, cloudPosMs: 590000, durationMs: 600000 }), false);
+    assert.equal(shouldApplyCloudV2Resume({ ...validBase, cloudPosMs: 176000, durationMs: 180000 }), false);
+    assert.equal(shouldApplyCloudV2Resume({ ...validBase, detailLoaded: false, cloudCid: 0 }), false);
+    assert.equal(shouldApplyCloudV2Resume({ ...validBase, isMultiPartVideo: true, cloudCid: 1002 }), false);
+  });
+
+  it('resolves card auto-resume startMs consistently for History, WatchLater, and Bangumi cards', () => {
+    assert.equal(resolveCardResumeStartMs({
+      isLive: false,
+      badgeText: '番剧',
+      embeddedProgressSec: 1400,
+      durationSec: 1440,
+      local: { progressSec: 1440, durationSec: 1440, completed: true, updatedAtMs: 500000, source: 'local' }
+    }), undefined);
+    assert.equal(resolveCardResumeStartMs({
+      isLive: false,
+      badgeText: '',
+      embeddedProgressSec: 590,
+      durationSec: 600
+    }), undefined);
+    assert.equal(resolveCardResumeStartMs({
+      isLive: false,
+      badgeText: '',
+      embeddedProgressSec: 95,
+      durationSec: 300
+    }), 95000);
+  });
+
+  it('catches pre-first-frame premature EOF and sudden end-jump on never-watched videos (#424)', () => {
+    assert.equal(
+      evaluatePrematureCompletedState({
+        liveStreamMode: false,
+        totalDurMs: 180000,
+        hadUpstreamErr: false,
+        nativeCurMs: 180000,
+        lastKnownPosMs: 0,
+        seekPending: false,
+        seekTargetMs: -1,
+        firstFrameEmitted: false,
+        lastPosWallTs: 100000,
+        currentSpeed: 1.0,
+        resumeAnchorPosMs: -1,
+        resumeStartedTs: 0,
+        resumeGuardUntilTs: 0,
+        nowTs: 100800
+      }),
+      0
+    );
+
+    assert.equal(
+      shouldIgnoreSuddenEofTimeJump({
+        liveStreamMode: false,
+        seekPending: false,
+        timeMs: 180000,
+        totalDurMs: 180000,
+        lastKnownPosMs: 0,
+        lastPosWallTs: 100000,
+        currentSpeed: 1.0,
+        resumeAnchorPosMs: -1,
+        resumeStartedTs: 0,
+        resumeGuardUntilTs: 0,
+        nowTs: 100500
+      }),
+      true
+    );
+
+    assert.equal(
+      shouldIgnoreSuddenEofTimeJump({
+        liveStreamMode: false,
+        seekPending: true,
+        timeMs: 179000,
+        totalDurMs: 180000,
+        lastKnownPosMs: 0,
+        lastPosWallTs: 100000,
+        currentSpeed: 1.0,
+        resumeAnchorPosMs: -1,
+        resumeStartedTs: 0,
+        resumeGuardUntilTs: 0,
+        nowTs: 100500
+      }),
+      false
+    );
+  });
+
+  it('enforces whole-repo #424 resume, deduplicated card helpers, and cross-video isolation wiring', () => {
+    const typesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/Types.ets'), 'utf8');
+    const apiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliVideoApi.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const avSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AvPlayerController.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const navSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/MineNavHelper.ets'), 'utf8');
+    const mineSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/MineTabPage.ets'), 'utf8');
+    const histSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/HistoryPage.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const audioSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AudioPlayerManager.ets'), 'utf8');
+    const pipSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/InAppPip.ets'), 'utf8');
+
+    assert.equal(typesSrc.includes('startMsIsAutoResume?: boolean;'), true);
+    assert.equal(apiSrc.includes('lastPlayCompleted?: boolean;'), true);
+    assert.equal(prefsSrc.includes("else if (hist[i].badgeText === '已看完')"), true);
+    assert.equal(avSrc.includes('reconcileResumeWithActualDuration('), true);
+    assert.equal(avSrc.includes('shouldIgnoreSuddenEofTimeJump('), true);
+    assert.equal(avSrc.includes('private pendingSeekIsAutoResume: boolean = false;'), true);
+    const jumpIdx = avSrc.indexOf('shouldIgnoreSuddenEofTimeJump({');
+    const ffIdx = avSrc.indexOf('this.markFirstFrameRendered(this.loadGen);', jumpIdx);
+    assert.ok(jumpIdx > 0 && ffIdx > jumpIdx, 'shouldIgnoreSuddenEofTimeJump must run before markFirstFrameRendered');
+
+    assert.equal(playerSrc.includes('resolveInitialResumeDecision({'), true);
+    assert.equal(playerSrc.includes('reconcileResumeWithActualDuration('), true);
+    assert.equal(playerSrc.includes('shouldApplyCloudV2Resume({'), true);
+    assert.equal(playerSrc.includes('resolveEffectiveVideoPartDurationMs('), true);
+    assert.equal(playerSrc.includes('isResumePositionCompleted(bestMs, durMs, doneNow)'), true);
+    assert.equal(playerSrc.includes('isResumePositionCompleted(rawPipStartMs, this.durationMs, pipEndedNow)'), true);
+    assert.equal(navSrc.includes('export function resolveVideoCardAutoResumeMs('), true);
+    assert.equal(navSrc.includes('export function mergeLocalWatchProgressCards('), true);
+    assert.equal(navSrc.includes('resolveCardResumeStartMs({'), true);
+    assert.equal(mineSrc.includes('resolveVideoCardAutoResumeMs('), true);
+    assert.equal(mineSrc.includes('mergeLocalWatchProgressCards('), true);
+    assert.equal(histSrc.includes('mergeLocalWatchProgressCards('), true);
+    assert.equal(storySrc.includes('isResumePositionCompleted(this.currentMs, storyEffDurMs, false)'), true);
+    assert.equal(audioSrc.includes('isResumePositionCompleted(this.posMs, audioDurMs, false)'), true);
+    assert.equal(audioSrc.includes('isResumePositionCompleted(rawStartMs, this.durMs, false)'), true);
+    assert.equal(pipSrc.includes('isResumePositionCompleted(rawResumeMs, liveDurMs, wasCompletedInPip)'), true);
+
+    const abortStart = avSrc.indexOf('abortCurrentLoad(): void {');
+    const abortEnd = avSrc.indexOf('this.cancelActiveDashSession();', abortStart);
+    const abortBody = avSrc.slice(abortStart, abortEnd);
+    assert.equal(abortBody.includes('this.currentDurationMs = 0;'), true);
+    assert.equal(abortBody.includes('this.lastKnownPosMs = 0;'), true);
+    assert.equal(abortBody.includes('this.firstFrameEmitted = false;'), true);
+    assert.equal(abortBody.includes('this.activeSourceBundle = null;'), true);
+    assert.equal(avSrc.includes('if (this.player !== null && this.sourceGen > 0 && this.sourceGen === this.loadGen)'), true);
+    assert.equal(playerSrc.includes("if (this.param.isLive === true || this.currentBvid === '' || this.switchingVideoSession || PrefsStore.settings().incognitoMode)"), true);
+    assert.equal(playerSrc.includes('if (!this.isDraggingSlider && !this.switchingVideoSession && this.latestTimeUpdateMs > 0 && this.latestTimeUpdateMs !== this.currentMs)'), true);
+    const swStart = playerSrc.indexOf('private switchToVideo(');
+    const swEnd = playerSrc.indexOf('void this.loadVideoSession(', swStart);
+    const swBody = playerSrc.slice(swStart, swEnd);
+    assert.equal(swBody.includes('this.applySessionPos(0, true);'), true);
+  });
+});
+
+// ============================================================================
+// Suite 85: Bottom Dock Vertical Height Customization, Safe Floor & Reserve Sync (#428)
+// ============================================================================
+describe('Suite 85: Bottom Dock Vertical Height Customization, Safe Floor & Reserve Sync (#428)', () => {
+  it('normalizes dock bottom offset strictly within bounds, formats labels, and preserves backward-compatible isDockStyleTweaksDefault', () => {
+    assert.equal(DOCK_BOTTOM_OFFSET_DEFAULT, 0);
+    assert.equal(DOCK_BOTTOM_OFFSET_MIN, -28);
+    assert.equal(DOCK_BOTTOM_OFFSET_MAX, 24);
+    assert.equal(DOCK_BOTTOM_MARGIN_MIN_VP, 4);
+
+    assert.equal(normalizeDockBottomOffset(0), 0);
+    assert.equal(normalizeDockBottomOffset(-15.6), -16);
+    assert.equal(normalizeDockBottomOffset(11.4), 11);
+    assert.equal(normalizeDockBottomOffset(-999), DOCK_BOTTOM_OFFSET_MIN);
+    assert.equal(normalizeDockBottomOffset(999), DOCK_BOTTOM_OFFSET_MAX);
+    assert.equal(normalizeDockBottomOffset(Number.NaN), 0);
+    assert.equal(normalizeDockBottomOffset(Number.POSITIVE_INFINITY), 0);
+
+    assert.ok(DOCK_BOTTOM_OFFSET_PRESETS.some((p) => p.offsetVp === 0));
+    assert.ok(DOCK_BOTTOM_OFFSET_PRESETS.some((p) => p.offsetVp < 0));
+    assert.ok(DOCK_BOTTOM_OFFSET_PRESETS.some((p) => p.offsetVp > 0));
+    for (let i = 1; i < DOCK_BOTTOM_OFFSET_PRESETS.length; i++) {
+      assert.ok(DOCK_BOTTOM_OFFSET_PRESETS[i].offsetVp > DOCK_BOTTOM_OFFSET_PRESETS[i - 1].offsetVp);
+    }
+
+    assert.equal(dockBottomOffsetSummary(0), '默认高度');
+    assert.equal(dockBottomOffsetSummary(-16), '下移 16 vp');
+    assert.equal(dockBottomOffsetSummary(12), '上移 12 vp');
+    assert.equal(dockBottomOffsetBadge(0), '默认 0 vp');
+    assert.equal(dockBottomOffsetBadge(-16), '-16 vp');
+    assert.equal(dockBottomOffsetBadge(12), '+12 vp');
+
+    assert.equal(
+      isDockStyleTweaksDefault(DOCK_LABEL_MODE_DEFAULT, DOCK_WIDTH_DEFAULT, DOCK_ALIGN_DEFAULT, false, false, true),
+      true
+    );
+    assert.equal(
+      isDockStyleTweaksDefault(DOCK_LABEL_MODE_DEFAULT, DOCK_WIDTH_DEFAULT, DOCK_ALIGN_DEFAULT, false, false, true, 0),
+      true
+    );
+    assert.equal(
+      isDockStyleTweaksDefault(DOCK_LABEL_MODE_DEFAULT, DOCK_WIDTH_DEFAULT, DOCK_ALIGN_DEFAULT, false, false, true, -16),
+      false
+    );
+    assert.equal(
+      isDockStyleTweaksDefault(DOCK_LABEL_MODE_DEFAULT, DOCK_WIDTH_DEFAULT, DOCK_ALIGN_DEFAULT, false, false, true, 12),
+      false
+    );
+  });
+
+  it('computes multi-form-factor bottom margin, safe lower floor, collapse travel, and synchronized content reserve without clipping', () => {
+    assert.equal(resolveDockBaseBottomMarginVp(28, false), 38);
+    assert.equal(resolveDockBottomMarginVp(28, false, 0), 38);
+    assert.equal(resolveDockBottomMarginVp(20, false, 0), 30);
+    assert.equal(resolveDockBottomMarginVp(20, true, 0), 24);
+    assert.equal(resolveDockBottomMarginVp(0, true, 0), 6);
+    assert.equal(resolveDockCollapseTranslateYVp(28, false, 58, 0), 112);
+    assert.equal(resolveDockContentReserveVp(28, 94, 18, 0), 140);
+    assert.equal(resolveDockContentReserveVp(28, 94, 22, 0), 144);
+    assert.equal(resolveDockContentReserveVp(28, 94, 74, 0), 196);
+
+    assert.equal(resolveDockBottomMarginVp(28, false, -16), 22);
+    assert.equal(resolveDockBottomMarginVp(28, false, -24), 14);
+    assert.equal(resolveDockBottomMarginVp(28, false, -28), 10);
+    assert.equal(resolveDockContentReserveVp(28, 94, 18, -16), 124);
+    assert.ok(resolveDockContentReserveVp(28, 94, 18, -28) > resolveDockBottomMarginVp(28, false, -28) + 58);
+
+    assert.equal(resolveDockBottomMarginVp(8, false, -28), DOCK_BOTTOM_MARGIN_MIN_VP);
+    assert.equal(resolveDockBottomMarginVp(12, true, -28), DOCK_BOTTOM_MARGIN_MIN_VP);
+    assert.equal(resolveDockContentReserveVp(8, 94, 18, -28), 8 + 94 + 18 - 14);
+
+    assert.equal(resolveDockBottomMarginVp(28, false, 24), 62);
+    assert.equal(resolveDockCollapseTranslateYVp(28, false, 58, 24), 136);
+    assert.equal(resolveDockContentReserveVp(28, 94, 18, 24), 164);
+    assert.ok(resolveDockContentReserveVp(28, 94, 18, 24) >= resolveDockBottomMarginVp(28, false, 24) + 58 + 30);
+  });
+
+  it('persists dockBottomOffsetVp in narrow general prefs domain and syncs StorageKeys.DOCK_BOTTOM_OFFSET_VP', () => {
+    assert.equal(StorageKeys.DOCK_BOTTOM_OFFSET_VP, 'dockBottomOffsetVp');
+    const def = defaultAppSettings();
+    assert.equal(def.dockBottomOffsetVp, 0);
+    assert.equal(classifyPrefsFieldDomain('dockBottomOffsetVp'), 'general');
+
+    const lowered = Object.assign({}, def, { dockBottomOffsetVp: -16 });
+    const diff = computeChangedPrefsDomains(def, lowered);
+    assert.equal(diff.general, true);
+    assert.equal(diff.appearance, false);
+    assert.equal(diff.playback, false);
+    assert.equal(diff.danmaku, false);
+    assert.equal(diff.filter, false);
+    assert.equal(diff.upRemarks, false);
+
+    PrefsStore.syncRuntimeAppStorage(def);
+    assert.equal(AppStorage.get(StorageKeys.DOCK_BOTTOM_OFFSET_VP), 0);
+    PrefsStore.syncRuntimeAppStorage(lowered);
+    assert.equal(AppStorage.get(StorageKeys.DOCK_BOTTOM_OFFSET_VP), -16);
+    PrefsStore.syncRuntimeAppStorage(Object.assign({}, def, { dockBottomOffsetVp: -999 }));
+    assert.equal(AppStorage.get(StorageKeys.DOCK_BOTTOM_OFFSET_VP), DOCK_BOTTOM_OFFSET_MIN);
+    PrefsStore.syncRuntimeAppStorage(def);
+    assert.equal(AppStorage.get(StorageKeys.DOCK_BOTTOM_OFFSET_VP), 0);
+  });
+
+  it('wires ShellPage, AudioMiniBar, GlassToastHost, InAppPip, HeroTransition, 4 shell tabs, Settings UI & search (#428)', () => {
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+    const heroSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/HeroTransition.ets'), 'utf8');
+    const shellSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/shell/ShellPage.ets'), 'utf8');
+    const audioBarSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/listen/AudioMiniBar.ets'), 'utf8');
+    const toastSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/GlassToastHost.ets'), 'utf8');
+    const pipSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/InAppPip.ets'), 'utf8');
+    const homeSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/HomeFeedCanvas.ets'), 'utf8');
+    const dynSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets'), 'utf8');
+    const mineSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/MineTabPage.ets'), 'utf8');
+    const listenSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/listen/ListenTabPage.ets'), 'utf8');
+    const appearSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsAppearancePages.ets'), 'utf8');
+    const dockCustomSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsDockCustomPage.ets'), 'utf8');
+
+    assert.equal(prefsSrc.includes('dockBottomOffsetVp: number;'), true);
+    assert.equal(prefsSrc.includes('dockBottomOffsetVp: DOCK_BOTTOM_OFFSET_DEFAULT,'), true);
+    assert.equal(prefsSrc.includes("out.dockBottomOffsetVp = normalizeDockBottomOffset(mergeNum('dockBottomOffsetVp', def.dockBottomOffsetVp));"), true);
+    assert.equal(prefsSrc.includes('next.dockBottomOffsetVp = normalizeDockBottomOffset(next.dockBottomOffsetVp);'), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.DOCK_BOTTOM_OFFSET_VP, normalizeDockBottomOffset(cfg.dockBottomOffsetVp));'), true);
+    assert.equal(backupSrc.includes("'dockBottomOffsetVp'"), true);
+    assert.equal(heroSrc.includes('StorageKeys.DOCK_BOTTOM_OFFSET_VP'), true);
+
+    assert.equal(shellSrc.includes('@StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT;'), true);
+    assert.equal(shellSrc.includes('resolveDockBottomMarginVp(this.bottomInset, this.isCompactViewport(), this.dockBottomOffsetVp)'), true);
+    assert.equal(shellSrc.includes('resolveDockCollapseTranslateYVp('), true);
+    assert.equal(shellSrc.includes(".id('shell_floating_dock_bar')"), true);
+    assert.equal(audioBarSrc.includes('resolveDockBottomMarginVp(this.bottomInset, compact, this.dockBottomOffsetVp)'), true);
+    assert.equal(toastSrc.includes('StorageKeys.DOCK_BOTTOM_OFFSET_VP'), true);
+    assert.equal(pipSrc.includes('StorageKeys.DOCK_BOTTOM_OFFSET_VP'), true);
+
+    assert.equal(homeSrc.includes('resolveDockContentReserveVp(this.bottomInset, Tokens.dockReserve, 18, this.dockBottomOffsetVp)'), true);
+    assert.equal(dynSrc.includes('resolveDockContentReserveVp(this.bottomInset, Tokens.dockReserve, 18, this.dockBottomOffsetVp)'), true);
+    assert.equal(mineSrc.includes('resolveDockContentReserveVp(this.bottomInset, Tokens.dockReserve, 22, this.dockBottomOffsetVp)'), true);
+    assert.equal(listenSrc.includes('resolveDockContentReserveVp('), true);
+
+    assert.equal(appearSrc.includes(".id('settings_appearance_dock_bottom_offset_row')"), true);
+    assert.equal(appearSrc.includes(".id('dock_offset_sheet_slider')"), true);
+    assert.equal(appearSrc.includes("this.activeSheet === 'dockHeight'"), true);
+    assert.equal(dockCustomSrc.includes(".id('dock_custom_bottom_offset_row')"), true);
+    assert.equal(dockCustomSrc.includes(".id('dock_custom_offset_slider')"), true);
+    assert.equal(dockCustomSrc.includes('c.dockBottomOffsetVp = DOCK_BOTTOM_OFFSET_DEFAULT;'), true);
+
+    const item = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_dock_bottom_offset');
+    assert.ok(item !== undefined, 'sr_dock_bottom_offset must exist in SettingsRegistry');
+    assert.equal(item.route, 'settings_appearance');
+    assert.equal(item.anchorId, 'dock');
+    assert.ok(matchSettingsSearchRank(item, '底部导航栏 位置', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(item, '偏高 下移', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(item, '底栏 贴底', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(item, '底栏高度', false, false) > 0);
+  });
+});
+
+// ============================================================================
+// Suite 86: Real-Time Slide Volume Tracking, Warm AVVolumePanel Lifecycle & Monotonic Fine Gain (#429)
+// ============================================================================
+describe('Suite 86: Real-Time Slide Volume Tracking, Warm AVVolumePanel Lifecycle & Monotonic Fine Gain (#429)', () => {
+  it('keeps upward fineGain monotonic when actualSysVol lags behind ceilStep and attenuates immediately on downward drag', () => {
+    const lagUp = playerComputeSteplessVolumeTarget(0.45, 0, 15, 3);
+    assert.equal(lagUp.ceilStep, 7);
+    assert.equal(lagUp.fineGain, 1.0);
+
+    const caughtUp = playerComputeSteplessVolumeTarget(0.45, 0, 15, 7);
+    assert.equal(caughtUp.ceilStep, 7);
+    assert.ok(Math.abs(caughtUp.fineGain - (6.75 / 7)) < 1e-6);
+
+    const lagDown = playerComputeSteplessVolumeTarget(0.40, 0, 15, 10);
+    assert.equal(lagDown.ceilStep, 6);
+    assert.ok(Math.abs(lagDown.fineGain - 0.60) < 1e-6);
+
+    const fromZero = playerComputeSteplessVolumeTarget(0.05, 0, 15, 0);
+    assert.equal(fromZero.ceilStep, 1);
+    assert.equal(fromZero.fineGain, 1.0);
+
+    const muteTarget = playerComputeSteplessVolumeTarget(0.002, 0, 15, 5);
+    assert.equal(muteTarget.ceilStep, 0);
+    assert.equal(muteTarget.fineGain, 0.0);
+    assert.equal(muteTarget.hapticStep, -1);
+
+    assert.equal(playerShouldApplyFineGain(0, 0.001), true);
+    assert.equal(playerShouldApplyFineGain(1, 0.999), true);
+    assert.equal(playerShouldApplyFineGain(0.501, 0.500), false);
+    assert.equal(playerComputeVolumeDragSpan(400, true), 216);
+    assert.equal(playerComputeVolumeDragSpan(220, false), 158.4);
+  });
+
+  it('nudges cold-mount AVVolumePanel mid-drag instead of deferring until finger release', () => {
+    assert.equal(playerResolveVolPanelSyncDecision({
+      mounted: true,
+      sysVolReady: true,
+      actualSysVol: 3,
+      targetSysVolStep: 9,
+      isDragging: true,
+      panelConfirmedReady: false,
+      attempts: 0,
+      maxAttempts: 6,
+      sinceLastUpdateMs: 12
+    }), 'nudge_now');
+
+    assert.equal(playerResolveVolPanelSyncDecision({
+      mounted: true,
+      sysVolReady: true,
+      actualSysVol: 8,
+      targetSysVolStep: 9,
+      isDragging: true,
+      panelConfirmedReady: true,
+      attempts: 0,
+      maxAttempts: 6,
+      sinceLastUpdateMs: 16
+    }), 'retry_later');
+
+    assert.equal(playerResolveVolPanelSyncDecision({
+      mounted: true,
+      sysVolReady: true,
+      actualSysVol: 8,
+      targetSysVolStep: 9,
+      isDragging: true,
+      panelConfirmedReady: true,
+      attempts: 0,
+      maxAttempts: 6,
+      sinceLastUpdateMs: 85
+    }), 'nudge_now');
+
+    assert.equal(playerResolveVolPanelSyncDecision({
+      mounted: true,
+      sysVolReady: true,
+      actualSysVol: 9,
+      targetSysVolStep: 9,
+      isDragging: false,
+      panelConfirmedReady: true,
+      attempts: 0,
+      maxAttempts: 6,
+      sinceLastUpdateMs: 120
+    }), 'already_synced');
+  });
+
+  it('arbitrates streamVolumeChange across active drags, hardware volume keys, trailing echoes, and idle device changes', () => {
+    assert.equal(playerResolveStreamVolumeAction({
+      isDraggingVolume: true,
+      updateUi: false,
+      eventVolume: 6,
+      targetSysVolStep: 7,
+      nowMs: 1000,
+      lastVolUpdateMs: 990
+    }), 'confirm_drag_step');
+
+    assert.equal(playerResolveStreamVolumeAction({
+      isDraggingVolume: false,
+      updateUi: true,
+      eventVolume: 8,
+      targetSysVolStep: 7,
+      nowMs: 1000,
+      lastVolUpdateMs: 950
+    }), 'sync_external');
+
+    assert.equal(playerResolveStreamVolumeAction({
+      isDraggingVolume: false,
+      updateUi: false,
+      eventVolume: 10,
+      targetSysVolStep: 10,
+      nowMs: 1100,
+      lastVolUpdateMs: 1050
+    }), 'confirm_commit_step');
+
+    assert.equal(playerResolveStreamVolumeAction({
+      isDraggingVolume: false,
+      updateUi: false,
+      eventVolume: 6,
+      targetSysVolStep: 10,
+      nowMs: 1200,
+      lastVolUpdateMs: 1050
+    }), 'ignore_stale');
+
+    assert.equal(playerResolveStreamVolumeAction({
+      isDraggingVolume: false,
+      updateUi: false,
+      eventVolume: 4,
+      targetSysVolStep: 10,
+      nowMs: 1050 + VOL_EXTERNAL_SYNC_IDLE_MS + 50,
+      lastVolUpdateMs: 1050
+    }), 'sync_external');
+  });
+
+  it('runs end-to-end PlayerVolumeState lifecycle: warm drag, fine-gain convergence, hardware key override, and foreground warm policy', () => {
+    const st = new PlayerVolumeState();
+    assert.equal(st.initSystem(0, 15, 3), 3);
+    st.panelConfirmedReady = true;
+
+    assert.equal(st.beginGesture(3, 0), 3);
+    const step1 = st.applyRatio(0.50, 1000, true, true);
+    assert.equal(step1.targetPanelLevel, 8);
+    assert.equal(step1.playerGain, 1.0);
+    assert.equal(step1.needsColdSyncRetry, false);
+
+    const confirm = st.handleStreamEvent(8, false, true, 1001);
+    assert.equal(confirm.action, 'confirm_drag_step');
+    assert.equal(confirm.applyPlayerGain, true);
+    assert.ok(Math.abs(confirm.playerGain - (7.5 / 8)) < 1e-6);
+    assert.equal(st.confirmedSysVol, 8);
+
+    const hwUp = st.handleStreamEvent(9, true, false, 1500);
+    assert.equal(hwUp.action, 'sync_external');
+    assert.equal(hwUp.syncPanelLevel, true);
+    assert.equal(hwUp.panelLevel, 9);
+    assert.equal(hwUp.applyPlayerGain, true);
+    assert.equal(hwUp.playerGain, 1.0);
+    assert.equal(st.hasSteplessVol, false);
+    assert.equal(st.targetSysVolStep, 9);
+
+    const echo = st.handleStreamEvent(9, false, false, 1517);
+    assert.equal(echo.action, 'confirm_commit_step');
+    assert.equal(echo.applyPlayerGain, false);
+
+    const basePolicy = {
+      pageDisposed: false,
+      pageActive: true,
+      appBackgrounded: false,
+      popCommitted: false,
+      enteringPip: false,
+      openingInAppPip: false,
+      exitingToMiniWindow: false,
+      sysVolReady: true,
+      verticalGestureMode: 'left_bright_right_vol',
+      rightSlideVolume: true
+    };
+    assert.equal(playerShouldKeepVolPanelWarm(basePolicy), true);
+    assert.equal(playerShouldKeepVolPanelWarm({ ...basePolicy, appBackgrounded: true }), false);
+    assert.equal(playerShouldKeepVolPanelWarm({ ...basePolicy, pageActive: false }), false);
+    assert.equal(playerShouldKeepVolPanelWarm({ ...basePolicy, enteringPip: true }), false);
+    assert.equal(playerShouldKeepVolPanelWarm({ ...basePolicy, openingInAppPip: true }), false);
+    assert.equal(playerShouldKeepVolPanelWarm({ ...basePolicy, rightSlideVolume: false }), false);
+    assert.equal(playerShouldKeepVolPanelWarm({ ...basePolicy, verticalGestureMode: 'off' }), false);
+    assert.equal(playerCanMountVolPanelNow({ ...basePolicy, rightSlideVolume: false }), true);
+    assert.equal(playerCanMountVolPanelNow({ ...basePolicy, appBackgrounded: true }), false);
+  });
+
+  it('guards PlayerVolumePanelHost isolation and PlayerPage foreground warm-mount / teardown wiring (#429)', () => {
+    const hostSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerVolumePanelHost.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+
+    assert.equal(hostSrc.includes('export class PlayerVolumePanelModel'), true);
+    assert.equal(hostSrc.includes('export struct PlayerVolumePanelHost'), true);
+    assert.equal(hostSrc.includes('AVVolumePanel({'), true);
+    assert.equal(hostSrc.includes('position: { x: -1, y: -1 }'), true);
+
+    assert.equal(playerSrc.includes('PlayerVolumePanelHost({ model: this.volPanel })'), true);
+    assert.equal(playerSrc.includes('AVVolumePanel({'), false, 'AVVolumePanel must stay isolated in PlayerVolumePanelHost');
+    assert.equal(playerSrc.includes('this.ensureVolPanelWarmIfEligible();'), true);
+    assert.equal(playerSrc.includes('this.scheduleVolPanelWarmup(220);'), true);
+    assert.equal(playerSrc.includes('this.unmountVolPanel();'), true);
+    assert.equal(playerSrc.includes('this.prepareKeyboardVolumeSync();'), true);
+    assert.equal(playerSrc.includes('this.finishKeyboardVolumeSync();'), true);
+  });
+});
+
+// ============================================================================
+// Suite 87: Home Pull-to-Refresh @Reusable Morph Guard & KeepOld Merge Strategy (#431)
+// ============================================================================
+describe('Suite 87: Home Pull-to-Refresh @Reusable Morph Guard & KeepOld Merge Strategy (#431)', () => {
+  it('disables global morph on keepOld refresh when fresh batch completely fills the visible window', () => {
+    const prevVisible: string[] = Array.from({ length: 16 }, (_, i) => `old_${i}`);
+    const fresh20: string[] = Array.from({ length: 20 }, (_, i) => `new_${i}`);
+    const merged: string[] = [...fresh20, ...prevVisible];
+
+    assert.equal(shouldAnimateKeepOldMerge(true, prevVisible, merged, 0, 16), false);
+    assert.equal(shouldAnimateKeepOldMerge(true, prevVisible, merged, 0, 20), false);
+    assert.equal(shouldAnimateKeepOldMerge(true, prevVisible, merged, 0, 25), true);
+    assert.equal(shouldAnimateKeepOldMerge(false, prevVisible, merged, 0, 25), false);
+  });
+
+  it('enables morph for surviving old cards on partial custom-row keepOld refresh and guards edge bounds', () => {
+    const prevVisible: string[] = Array.from({ length: 16 }, (_, i) => `old_${i}`);
+    const fresh4: string[] = ['new_0', 'new_1', 'new_2', 'new_3'];
+    const merged: string[] = [...fresh4, ...prevVisible];
+
+    assert.equal(shouldAnimateKeepOldMerge(true, prevVisible, merged, 0, 16), true);
+    assert.equal(shouldAnimateKeepOldMerge(true, [], merged, 0, 16), false);
+    assert.equal(shouldAnimateKeepOldMerge(true, prevVisible, [], 0, 16), false);
+    assert.equal(shouldAnimateKeepOldMerge(true, prevVisible, merged, 16, 16), false);
+    assert.equal(shouldAnimateKeepOldMerge(true, prevVisible, merged, 20, 10), false);
+    assert.equal(shouldAnimateKeepOldMerge(true, [''], merged, 0, 16), false);
+  });
+
+  it('blocks position morph animation on @Reusable reuse frame while allowing it on surviving cards', () => {
+    assert.equal(shouldRunMorphPositionAnim(false, false), false);
+    assert.equal(shouldRunMorphPositionAnim(false, true), false);
+    assert.equal(shouldRunMorphPositionAnim(true, true), false);
+    assert.equal(shouldRunMorphPositionAnim(true, false), true);
+  });
+
+  it('enforces MorphVideoCard reuse-morph suppression, append enter replay, and HomeFeedCanvas refresh settle + #428 fusion', () => {
+    const morphSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/MorphVideoCard.ets'), 'utf8');
+    const canvasSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/HomeFeedCanvas.ets'), 'utf8');
+
+    assert.equal(morphSrc.includes('shouldRunMorphPositionAnim(this.morphArmed, this.reuseMorphSuppressed)'), true);
+    const reuseIdx = morphSrc.indexOf('aboutToReuse(params: Record<string, Object>): void');
+    const recycleIdx = morphSrc.indexOf('aboutToRecycle(): void', reuseIdx);
+    const disappearIdx = morphSrc.indexOf('aboutToDisappear(): void', recycleIdx);
+    assert.ok(reuseIdx > 0 && recycleIdx > reuseIdx && disappearIdx > recycleIdx);
+
+    const reuseBody = morphSrc.slice(reuseIdx, recycleIdx);
+    assert.equal(reuseBody.includes('this.reuseMorphSuppressed = true;'), true);
+    assert.equal(reuseBody.includes('this.armAppendEnterIfNeeded();'), true);
+
+    const recycleBody = morphSrc.slice(recycleIdx, disappearIdx);
+    assert.equal(recycleBody.includes('this.reuseMorphSuppressed = true;'), true);
+    assert.equal(morphSrc.includes('clearTimeout(this.reuseMorphClearTimer)'), true);
+
+    assert.equal(canvasSrc.includes('shouldAnimateKeepOldMerge('), true);
+    const applyCalls = canvasSrc.match(/this\.applyKeepOldRcmdRefresh\(/g) ?? [];
+    assert.equal(applyCalls.length, 2, 'HomeFeedCanvas must unify both pooled and network keepOld refresh paths');
+    assert.equal(canvasSrc.includes('const deferRefreshEnd: boolean = isRefresh && triggerBloom && res.items.length > 0 && this.refreshing;'), true);
+    assert.equal(canvasSrc.includes('const deferBgmRefreshEnd: boolean = isRefresh && triggerBloom && list.length > 0 && this.refreshing;'), true);
+    assert.equal(canvasSrc.includes('resolveDockContentReserveVp(this.bottomInset, Tokens.dockReserve, 18, this.dockBottomOffsetVp)'), true);
   });
 });

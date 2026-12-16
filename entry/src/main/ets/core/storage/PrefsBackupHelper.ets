@@ -240,7 +240,7 @@ const FILTER_RULE_KEYS: string[] = [
 const FALLBACK_KNOWN_SETTING_KEYS: string[] = [
   'themeMode', 'pureBlackDark', 'accentId', 'fontScale', 'uiScale', 'hdsOn', 'materialQuality',
   'dockGlassStrength', 'motionMode', 'animationSpeed', 'homeLayout', 'homeColumns', 'topBarWidth',
-  'dockWidth', 'dockLayout', 'dockActiveBg', 'dockCustomOn', 'wifiQuality', 'cellularQuality',
+  'dockWidth', 'dockLayout', 'dockActiveBg', 'dockBottomOffsetVp', 'dockCustomOn', 'wifiQuality', 'cellularQuality',
   'hdrPlayEnabled', 'preferVideoCodec', 'playerEngine', 'cdnNode', 'gesturePreset', 'doubleTapAction',
   'longPressSpeed', 'sponsorBlockOn', 'homeFilter', 'dynLayout', 'dynSwipeMode', 'blockDynLive',
   'blockSoftAdDyn', 'blockSoftAdComment', 'commentCardSpacing', 'aiSummaryOn', 'danmakuOn',

@@ -87,6 +87,7 @@ import {
   vrProjectionLabel
 } from '../../core/player/VrController';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
+import { isResumePositionCompleted } from '../../core/storage/WatchProgressHelper';
 import { WatchProgressSync } from '../../core/storage/WatchProgressSync';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
 import {
@@ -4682,6 +4683,10 @@ export struct StoryPage {
     const dims: number[] = this.slideEffectiveDims(it, this.slotVisualRev);
     const vw: number = dims[0] > 16 ? dims[0] : (this.videoW > 16 ? this.videoW : 0);
     const vh: number = dims[1] > 16 ? dims[1] : (this.videoH > 16 ? this.videoH : 0);
+    const storyEffDurMs: number = this.durationMs > 0 ? this.durationMs : (it.duration > 0 ? it.duration * 1000 : 0);
+    const storyHandoffStartMs: number | undefined = (this.currentMs > 0 && !isResumePositionCompleted(this.currentMs, storyEffDurMs, false))
+      ? this.currentMs
+      : undefined;
     const p: PlayerRouteParam = {
       bvid: bv,
       aid: it.aid,
@@ -4693,7 +4698,8 @@ export struct StoryPage {
       ownerFace: this.slideOwnerFace(it, this.itemMetaRev),
       viewCount: this.slideViewCount(it, this.itemMetaRev),
       duration: it.duration,
-      startMs: this.currentMs,
+      startMs: storyHandoffStartMs,
+      startMsIsAutoResume: storyHandoffStartMs !== undefined ? true : undefined,
       videoWidth: vw > 0 ? vw : undefined,
       videoHeight: vh > 0 ? vh : undefined,
       is360: this.activeSlideIsVr || this.activeSlideVrOn,

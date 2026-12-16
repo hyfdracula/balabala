@@ -7,6 +7,7 @@ import { computeVariableViewportWindow, ViewportWindowSlice } from '../../common
 import { ChargeContentLabel, ChargeCoverBadge } from '../../common/ChargeContentLabel';
 import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
 import { DiagLog } from '../../common/DiagLog';
+import { DOCK_BOTTOM_OFFSET_DEFAULT, resolveDockContentReserveVp } from '../../common/DockConfig';
 import { FollowedUpLabel, TopLeftBadgePlan } from '../../common/FollowedUpLabel';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
@@ -20,7 +21,8 @@ import {
   normalizeHomeRefreshRows,
   recomputeDividerCountAfterFilter,
   resolveEffectiveDividerIndex,
-  resolveHomeRefreshBatchCount
+  resolveHomeRefreshBatchCount,
+  shouldAnimateKeepOldMerge
 } from '../../common/HomeRefreshPolicy';
 import { Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
@@ -209,6 +211,7 @@ export struct HomeFeedCanvas {
   @StorageLink(StorageKeys.GUEST_RCMD_MODE) guestRcmdMode: boolean = false;
   @StorageLink('showRcmdReason') showRcmdReason: boolean = true;
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
+  @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT;
   @StorageLink('effectiveFontScale') effectiveFontScale: number = 1.0;
   @StorageLink(StorageKeys.HOME_REFRESH_ROWS) homeRefreshRows: number = HOME_REFRESH_ROWS_DEFAULT;
   @StorageLink(StorageKeys.HOME_REFRESH_DIVIDER) @Watch('onRefreshDividerSettingChange') homeRefreshDivider: boolean = false;
@@ -750,6 +753,15 @@ export struct HomeFeedCanvas {
   }
 
   private computeWindowBounds(scrollY: number, layout: string, gridLen: number): number[] {
+    return this.computeWindowBoundsFor(scrollY, layout, gridLen, this.dividerAfterIdx);
+  }
+
+  private computeWindowBoundsFor(
+    scrollY: number,
+    layout: string,
+    gridLen: number,
+    dividerAfter: number
+  ): number[] {
     if (gridLen <= 0) {
       return [0, 24];
     }
@@ -768,7 +780,7 @@ export struct HomeFeedCanvas {
       this.cachedProbeCols,
       this.cachedProbeCardH,
       this.cachedProbeGapY,
-      this.dividerAfterIdx
+      dividerAfter
     );
   }
 
@@ -1036,6 +1048,10 @@ export struct HomeFeedCanvas {
       this.morphArmed = true;
       this.armMorphWindow();
     } else {
+      if (this.morphTimer >= 0) {
+        clearTimeout(this.morphTimer);
+        this.morphTimer = -1;
+      }
       this.morphArmed = false;
       this.morphActive = false;
     }
@@ -1296,6 +1312,56 @@ export struct HomeFeedCanvas {
     return { items: merged, freshCount: freshCount };
   }
 
+  /** 统一执行「保留上次推荐」合并刷新：仅在首屏视窗内确实留存旧卡时才启用 morph 推挤动画，避免整屏换新误触发 920ms 全局 morph */
+  private applyKeepOldRcmdRefresh(fresh: VideoCardItem[], triggerBloom: boolean, keepOld: boolean): void {
+    const existingKeys: Set<string> = this.buildDedupKeySet(this.items);
+    const prevVisibleGrid: VideoCardItem[] = this.visibleGridItems();
+    const prevVisibleIds: string[] = [];
+    for (let i = 0; i < prevVisibleGrid.length; i++) {
+      prevVisibleIds.push(prevVisibleGrid[i].id);
+    }
+    const mergedRes: MergedRcmdResult = this.mergeKeepOldRcmdWithSplit(fresh, this.items);
+    const nextDividerRaw: number = keepOld ? mergedRes.freshCount : 0;
+    const nextHero: number = (this.tabId === 'rcmd' && this.immersiveCoverOn && mergedRes.items.length >= 4)
+      ? (mergedRes.items.length >= 7 ? 5 : 3)
+      : 0;
+    const nextGridLen: number = mergedRes.items.length > nextHero ? (mergedRes.items.length - nextHero) : 0;
+    const nextDividerGrid: number = resolveEffectiveDividerIndex(
+      this.homeRefreshDivider,
+      nextDividerRaw,
+      nextHero,
+      mergedRes.items.length
+    );
+    const nextBounds: number[] = this.computeWindowBoundsFor(0, this.layoutMode, nextGridLen, nextDividerGrid);
+    const nextGridIds: string[] = [];
+    for (let i = nextHero; i < mergedRes.items.length; i++) {
+      nextGridIds.push(mergedRes.items[i].id);
+    }
+    const shouldAnimateMerge: boolean = shouldAnimateKeepOldMerge(
+      this.firstRcmdLoaded,
+      prevVisibleIds,
+      nextGridIds,
+      nextBounds[0],
+      nextBounds[1]
+    );
+    this.firstRcmdLoaded = true;
+    this.refreshDividerCount = nextDividerRaw;
+    if (triggerBloom) {
+      const freshGridAdded: VideoCardItem[] = [];
+      for (let i = nextHero; i < mergedRes.items.length; i++) {
+        const it: VideoCardItem = mergedRes.items[i];
+        const dk: string = BiliFeedApi.canonicalVideoKey(it);
+        if (!existingKeys.has(dk)) {
+          freshGridAdded.push(it);
+        }
+      }
+      if (freshGridAdded.length > 0) {
+        this.markAppendedCards(freshGridAdded);
+      }
+    }
+    this.setFeedItems(mergedRes.items, shouldAnimateMerge, true);
+  }
+
   private clearRefreshFinishTimer(): void {
     if (this.refreshFinishTimer >= 0) {
       clearTimeout(this.refreshFinishTimer);
@@ -1442,13 +1508,19 @@ export struct HomeFeedCanvas {
         return;
       }
       this.loading = false;
-      this.refreshing = false;
+      const deferBgmRefreshEnd: boolean = isRefresh && triggerBloom && list.length > 0 && this.refreshing;
+      if (!deferBgmRefreshEnd) {
+        this.refreshing = false;
+      }
       this.loadingMore = false;
       if (list.length > 0) {
         if (isRefresh) {
           this.bangumis = list;
           if (triggerBloom) {
             this.triggerWaveReveal();
+          }
+          if (deferBgmRefreshEnd) {
+            this.finishRefreshSmoothly();
           }
         } else {
           const mergedBgm: BangumiCardItem[] = this.bangumis.slice();
@@ -1488,22 +1560,7 @@ export struct HomeFeedCanvas {
           this.loadingMore = false;
           const keepOld: boolean = PrefsStore.settings().keepOldRcmdOnRefresh;
           if (this.items.length > 0 && (keepOld || (!triggerBloom && !this.firstRcmdLoaded))) {
-            const existingKeys: Set<string> = this.buildDedupKeySet(this.items);
-            const freshAdded: VideoCardItem[] = [];
-            for (let i = 0; i < pooled.length; i++) {
-              const dk: string = BiliFeedApi.canonicalVideoKey(pooled[i]);
-              if (!existingKeys.has(dk)) {
-                freshAdded.push(pooled[i]);
-              }
-            }
-            const mergedRes: MergedRcmdResult = this.mergeKeepOldRcmdWithSplit(pooled, this.items);
-            const shouldAnimateMerge: boolean = this.firstRcmdLoaded;
-            this.firstRcmdLoaded = true;
-            this.refreshDividerCount = keepOld ? mergedRes.freshCount : 0;
-            if (triggerBloom && freshAdded.length > 0) {
-              this.markAppendedCards(freshAdded);
-            }
-            this.setFeedItems(mergedRes.items, shouldAnimateMerge, true);
+            this.applyKeepOldRcmdRefresh(pooled, triggerBloom, keepOld);
           } else {
             this.firstRcmdLoaded = true;
             this.refreshDividerCount = 0;
@@ -1557,7 +1614,10 @@ export struct HomeFeedCanvas {
     }
 
     this.loading = false;
-    this.refreshing = false;
+    const deferRefreshEnd: boolean = isRefresh && triggerBloom && res.items.length > 0 && this.refreshing;
+    if (!deferRefreshEnd) {
+      this.refreshing = false;
+    }
     this.loadingMore = false;
     if (this.tabId === 'live' && numAtStart === -1) {
       this.followLiveHasMore = res.items.length >= 20;
@@ -1567,22 +1627,7 @@ export struct HomeFeedCanvas {
       if (isRefresh) {
         const keepOld: boolean = PrefsStore.settings().keepOldRcmdOnRefresh;
         if (this.tabId === 'rcmd' && this.items.length > 0 && (keepOld || (!triggerBloom && !this.firstRcmdLoaded))) {
-          const existingKeys: Set<string> = this.buildDedupKeySet(this.items);
-          const freshAdded: VideoCardItem[] = [];
-          for (let i = 0; i < res.items.length; i++) {
-            const dk: string = BiliFeedApi.canonicalVideoKey(res.items[i]);
-            if (!existingKeys.has(dk)) {
-              freshAdded.push(res.items[i]);
-            }
-          }
-          const mergedRes: MergedRcmdResult = this.mergeKeepOldRcmdWithSplit(res.items, this.items);
-          const shouldAnimateMerge: boolean = this.firstRcmdLoaded;
-          this.firstRcmdLoaded = true;
-          this.refreshDividerCount = keepOld ? mergedRes.freshCount : 0;
-          if (triggerBloom && freshAdded.length > 0) {
-            this.markAppendedCards(freshAdded);
-          }
-          this.setFeedItems(mergedRes.items, shouldAnimateMerge, true);
+          this.applyKeepOldRcmdRefresh(res.items, triggerBloom, keepOld);
         } else {
           if (this.tabId === 'rcmd') {
             this.firstRcmdLoaded = true;
@@ -1592,6 +1637,9 @@ export struct HomeFeedCanvas {
           if (triggerBloom) {
             this.triggerWaveReveal();
           }
+        }
+        if (deferRefreshEnd) {
+          this.finishRefreshSmoothly();
         }
         if (this.tabId === 'rcmd') {
           if (res.degradedToGuest !== true) {
@@ -2456,7 +2504,7 @@ export struct HomeFeedCanvas {
             .padding({ top: 4, bottom: 8 })
           }
 
-          Blank().height(this.bottomInset + Tokens.dockReserve + 18)
+          Blank().height(resolveDockContentReserveVp(this.bottomInset, Tokens.dockReserve, 18, this.dockBottomOffsetVp))
         }
         .width('100%')
         .onSizeChange((_o: SizeOptions, n: SizeOptions) => {
