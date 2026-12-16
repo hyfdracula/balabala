@@ -15,11 +15,12 @@ import {
   DynamicUpItem,
   UploadedDynPic
 } from '../../common/Types';
-import { BILI_API_BASE, BILI_LIVE_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
+import { BILI_API_BASE, BILI_LIVE_BASE, BILI_VC_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
 import { HomeFilterEngine } from '../filter/HomeFilterEngine';
 import { PrefsStore } from '../storage/PrefsStore';
 import { BiliEmoteApi } from './BiliEmoteApi';
 import { asNum, asObj, asStr } from './BiliApiJson';
+import { BiliVideoActionApi, VideoActionResult } from './BiliVideoActionApi';
 
 const DYN_FEED_FEATURES: string =
   'itemOpusStyle,listOnlyfans,opusBigCover,onlyfansVote,decorationCard,onlyfansAssetsV2,' +
@@ -43,6 +44,84 @@ export interface DynamicReserveClickResult {
   descUpdate: string;
   toast: string;
   message: string;
+}
+
+export interface DynamicThumbTarget {
+  dynId: string;
+  dynType?: string;
+  videoBvid?: string;
+  videoAid?: number;
+  isForward?: boolean;
+}
+
+export interface DynamicThumbResult {
+  ok: boolean;
+  code: number;
+  message: string;
+  liked: boolean;
+  alreadySynced?: boolean;
+  route?: 'archive' | 'dyn_web' | 'dyn_vc';
+}
+
+export function buildDynamicThumbTarget(item: DynamicFeedItem): DynamicThumbTarget {
+  return {
+    dynId: item.id,
+    dynType: item.type,
+    videoBvid: item.videoBvid,
+    videoAid: item.videoAid,
+    isForward: item.type === 'DYNAMIC_TYPE_FORWARD' || item.origItem !== undefined
+  };
+}
+
+/**
+ * 判定该动态点赞是否应直走视频稿件点赞链路（/x/web-interface/archive/like + App 端兜底）：
+ * - B 站视频投稿/动态视频（DYNAMIC_TYPE_AV）的 module_stat.like 与稿件点赞共用同一底层实体；
+ * - 实测对「发布了动态视频 / 充电专属视频」调用 /x/dynamic/feed/dyn/thumb 会返回 code=0 但服务端静默丢弃不落库，
+ *   直走稿件点赞接口可 100% 持久生效并同步动态流与播放页，同时复用 65006/65004 幂等自愈与 App 端风控兜底；
+ * - 转发动态（DYNAMIC_TYPE_FORWARD）与合集更新（DYNAMIC_TYPE_UGC_SEASON）仍走动态本体点赞，避免误赞原视频。
+ */
+export function shouldUseArchiveLikeForDynamic(target: DynamicThumbTarget): boolean {
+  if (target.isForward === true) {
+    return false;
+  }
+  const cleanType: string = (target.dynType ?? '').trim();
+  if (cleanType === 'DYNAMIC_TYPE_FORWARD' || cleanType === 'DYNAMIC_TYPE_UGC_SEASON') {
+    return false;
+  }
+  const hasBv: boolean = (target.videoBvid ?? '').trim() !== '';
+  const hasAid: boolean = target.videoAid !== undefined && Number.isFinite(target.videoAid) && target.videoAid > 0;
+  if (!hasBv && !hasAid) {
+    return false;
+  }
+  return cleanType === 'DYNAMIC_TYPE_AV' || cleanType === '';
+}
+
+export function mapDynamicThumbErrorMessage(res: HttpJsonResult | null): string {
+  if (res === null) {
+    return '点赞操作失败，请稍后重试';
+  }
+  if (res.code === -101) {
+    return '登录状态已过期，请重新登录';
+  }
+  if (res.code === -111) {
+    return '登录校验失效，请重新登录';
+  }
+  if (res.code === -352 || res.code === -412 || res.statusCode === 412) {
+    return '点赞触发风控校验，请稍后重试';
+  }
+  if (res.code === -509) {
+    return '操作太频繁，请稍后再试';
+  }
+  if (res.code === 4100001 || res.code === -400) {
+    return '动态参数异常，请刷新后重试';
+  }
+  if (res.code === 4101131 || res.code === 4101135) {
+    return '该动态不存在或已删除';
+  }
+  if (res.statusCode === 0) {
+    return '网络异常，请检查网络后重试';
+  }
+  return res.message !== '' ? res.message : '点赞操作失败，请稍后重试';
 }
 
 export interface DynamicPortalResult {
@@ -1840,18 +1919,132 @@ export class BiliDynamicApi {
     return itemObj !== null ? parseDynamicItem(itemObj) : null;
   }
 
-  static async thumbDynamic(dynId: string, like: boolean): Promise<boolean> {
-    const csrf: string = BiliHttp.csrfToken();
-    if (csrf === '' || dynId === '') {
-      return false;
+  private static delayThumbMs(ms: number): Promise<void> {
+    return new Promise<void>((resolve: () => void) => {
+      setTimeout(() => {
+        resolve();
+      }, ms);
+    });
+  }
+
+  /**
+   * 动态点赞 / 取消点赞（结构化结果）：
+   * - 视频投稿/动态视频（DYNAMIC_TYPE_AV）优先走稿件点赞链路（archive/like + 65006/65004 幂等 + App 端兜底），
+   *   彻底规避 /x/dynamic/feed/dyn/thumb 对动态视频返回 code=0 却服务端静默丢弃的问题；
+   * - 非视频动态走 /x/dynamic/feed/dyn/thumb（补齐 ensureBuvid + Origin/Referer + 瞬时重试），
+   *   若遇风控/网关异常自动兜底至 api.vc.bilibili.com/dynamic_like/v1/dynamic_like/thumb。
+   */
+  static async thumbDynamicDetailed(target: DynamicThumbTarget, like: boolean): Promise<DynamicThumbResult> {
+    if (!BiliHttp.hasLoginCookie()) {
+      return { ok: false, code: -101, message: '请先登录 B 站账号', liked: !like };
     }
-    const payload: DynThumbPayload = { dyn_id_str: dynId, up: like ? 1 : 2, spmid: '333.1365.0.0' };
-    const res: HttpJsonResult = await BiliHttp.postJson(
+    const cleanDynId: string = target.dynId.trim();
+    const cleanBv: string = (target.videoBvid ?? '').trim();
+    const cleanAid: number = (target.videoAid !== undefined && Number.isFinite(target.videoAid) && target.videoAid > 0)
+      ? Math.floor(target.videoAid)
+      : 0;
+
+    if (shouldUseArchiveLikeForDynamic(target)) {
+      const avRes: VideoActionResult = await BiliVideoActionApi.likeVideoDetailed(cleanBv, like, cleanAid);
+      if (avRes.ok) {
+        const finalLiked: boolean = avRes.liked !== undefined ? avRes.liked : like;
+        DiagLog.record('DYN_LIKE', 'archive_ok id=' + cleanDynId + ' bvid=' + cleanBv +
+          ' like=' + (finalLiked ? '1' : '0') + ' synced=' + (avRes.alreadySynced === true ? '1' : '0'));
+        return {
+          ok: true,
+          code: avRes.code,
+          message: '',
+          liked: finalLiked,
+          alreadySynced: avRes.alreadySynced === true,
+          route: 'archive'
+        };
+      }
+      if (avRes.code !== 10003 || cleanDynId === '') {
+        DiagLog.record('DYN_LIKE', 'archive_fail id=' + cleanDynId + ' bvid=' + cleanBv +
+          ' code=' + String(avRes.code) + ' msg=' + avRes.message);
+        return {
+          ok: false,
+          code: avRes.code,
+          message: avRes.message !== '' ? avRes.message : '点赞操作失败，请稍后重试',
+          liked: !like,
+          route: 'archive'
+        };
+      }
+    }
+
+    if (cleanDynId === '') {
+      return { ok: false, code: -400, message: '动态 ID 缺失，无法点赞', liked: !like };
+    }
+    await BiliHttp.ensureBuvid();
+    const csrf: string = BiliHttp.csrfToken();
+    if (csrf === '') {
+      DiagLog.record('DYN_LIKE', 'fail_no_csrf id=' + cleanDynId);
+      return { ok: false, code: -111, message: '登录校验失效，请重新登录', liked: !like };
+    }
+    const payload: DynThumbPayload = { dyn_id_str: cleanDynId, up: like ? 1 : 2, spmid: '333.1365.0.0' };
+    const dynHeaders: Record<string, string> = {
+      'referer': 'https://t.bilibili.com/',
+      'origin': 'https://t.bilibili.com'
+    };
+    let res: HttpJsonResult = await BiliHttp.postJson(
       BILI_API_BASE + '/x/dynamic/feed/dyn/thumb',
       payload,
       { 'csrf': csrf },
-      { 'referer': 'https://t.bilibili.com/' }
+      dynHeaders
     );
+    if (!res.ok && (res.statusCode === 0 || res.statusCode >= 500)) {
+      await BiliDynamicApi.delayThumbMs(250);
+      await BiliHttp.ensureBuvid();
+      res = await BiliHttp.postJson(
+        BILI_API_BASE + '/x/dynamic/feed/dyn/thumb',
+        payload,
+        { 'csrf': csrf },
+        dynHeaders
+      );
+    }
+    if (res.ok) {
+      return { ok: true, code: 0, message: '', liked: like, alreadySynced: false, route: 'dyn_web' };
+    }
+
+    const shouldTryVcFallback: boolean =
+      res.code === -352 ||
+      res.code === -412 ||
+      res.statusCode === 412 ||
+      res.code === 4100001 ||
+      res.statusCode === 0 ||
+      res.statusCode >= 500;
+    if (shouldTryVcFallback) {
+      const form: Record<string, string> = {
+        'dynamic_id': cleanDynId,
+        'up': like ? '1' : '2',
+        'csrf': csrf,
+        'csrf_token': csrf
+      };
+      const uid: number = BiliHttp.cookieMid();
+      if (uid > 0) {
+        form['uid'] = String(uid);
+      }
+      const vcRes: HttpJsonResult = await BiliHttp.postFormJson(
+        BILI_VC_BASE + '/dynamic_like/v1/dynamic_like/thumb',
+        form,
+        undefined,
+        dynHeaders
+      );
+      if (vcRes.ok) {
+        DiagLog.record('DYN_LIKE', 'vc_fallback_ok id=' + cleanDynId + ' like=' + (like ? '1' : '0') +
+          ' webCode=' + String(res.code));
+        return { ok: true, code: 0, message: '', liked: like, alreadySynced: false, route: 'dyn_vc' };
+      }
+    }
+
+    const errMsg: string = mapDynamicThumbErrorMessage(res);
+    DiagLog.record('DYN_LIKE', 'fail id=' + cleanDynId + ' like=' + (like ? '1' : '0') +
+      ' http=' + String(res.statusCode) + ' code=' + String(res.code) + ' msg=' + errMsg);
+    return { ok: false, code: res.code, message: errMsg, liked: !like, route: 'dyn_web' };
+  }
+
+  static async thumbDynamic(dynId: string, like: boolean): Promise<boolean> {
+    const res: DynamicThumbResult = await BiliDynamicApi.thumbDynamicDetailed({ dynId: dynId }, like);
     return res.ok;
   }
 

@@ -467,6 +467,12 @@ import {
   playerShouldShowQuickAudioBtn
 } from './PlayerAudioModeRules';
 import { makeSettingsAnchorParam } from '../settings/SettingsRegistry';
+import { DynamicStatStore } from '../dynamic/DynamicStatStore';
+import {
+  playerClampSliderValueMs,
+  resolveDeferredTimeSyncMs,
+  shouldAcceptPlayerSliderCommit
+} from './PlayerSliderClockRules';
 import { IDLE_SHEET_OPTS, FlyerTransform, CommentTimestampJumpPlan, playerComputeFlyerTransform, playerScalePresetLabel, playerComputeSlideSeekDeltaMs, playerResolveDefaultAspectMode, playerExportSubtitles, playerChapterIndexAtMs, playerBuildSponsorConfigSig, playerMergeDanmakuItems, playerResolveFullscreenTargetQuality, playerPickAsrAudioCandidates, playerResolveCurrentUserMid, playerCloneCommentWithVote, playerCloneCommentWithReplyDelta, playerPlanCommentTimestampJump } from './PlayerPureHelpers';
 
 /**
@@ -667,6 +673,7 @@ export struct PlayerPage {
   private pendingDanmakuSegAfterTransition: DanmakuItem[] | null = null;
   private pendingDanmakuCidAfterTransition: number = 0;
   private latestTimeUpdateMs: number = 0;
+  private latestTimeUpdateSessionSeq: number = 0;
   private lastContinueSyncTs: number = 0;
   private progressPersistedOnExit: boolean = false;
   private readonly panelData: PlayerPanelDataStore = new PlayerPanelDataStore();
@@ -1722,6 +1729,7 @@ export struct PlayerPage {
         }
         this.dmHitBridge.setTimeMs(ms);
         this.latestTimeUpdateMs = ms;
+        this.latestTimeUpdateSessionSeq = this.videoSessionSeq;
         // 转场与横竖屏旋转窗口内跳过 10Hz @State currentMs 刷新与 Canvas 重绘，过渡落定后自动补齐
         if (this.heroActive || this.isOrientationTransitioning || this.windowRotating || SafeArea.isRotationInProgress()) {
           return;
@@ -1949,6 +1957,7 @@ export struct PlayerPage {
     this.lastWinLandscape = this.winWidthVp > this.winHeightVp && this.winHeightVp > 0;
     this.progressPersistedOnExit = false;
     this.latestTimeUpdateMs = 0;
+    this.latestTimeUpdateSessionSeq = 0;
     SafeArea.enterPlayerOrientationScope(this.playerOrientToken);
     this.fromStoryLandscapeFs = this.param.fromStoryLandscapeFs === true;
     this.pendingPopToStoryOnPortrait = false;
@@ -2754,10 +2763,15 @@ export struct PlayerPage {
     });
   }
 
-  private applySessionPos(posMs: number, bumpDanmaku: boolean = false): void {
+  private applySessionPos(posMs: number, bumpDanmaku: boolean = false, sessionSeq: number = 0): void {
     const clean: number = posMs > 0 ? Math.floor(posMs) : 0;
     this.currentMs = clean;
     this.latestTimeUpdateMs = clean;
+    this.latestTimeUpdateSessionSeq = sessionSeq > 0 ? sessionSeq : 0;
+    this.dragPreviewMs = clean;
+    this.isDraggingSlider = false;
+    this.sliderBarTouchActive = false;
+    this.sliderClickCommitted = false;
     this.dmHitBridge.setTimeMs(clean);
     this.lastHeartbeatSec = Math.floor(clean / 1000);
     if (bumpDanmaku) {
@@ -2774,7 +2788,8 @@ export struct PlayerPage {
       return;
     }
     const livePos: number = this.avCtrl !== null ? this.avCtrl.getCurrentPosMs() : 0;
-    const bestMs: number = Math.max(this.currentMs, this.latestTimeUpdateMs, livePos);
+    const latestSessionPos: number = this.latestTimeUpdateSessionSeq === this.videoSessionSeq ? this.latestTimeUpdateMs : 0;
+    const bestMs: number = Math.max(this.currentMs, latestSessionPos, livePos);
     const durSec: number = this.durationMs > 0
       ? Math.floor(this.durationMs / 1000)
       : (this.detail !== null && this.detail.duration > 0 ? this.detail.duration : 0);
@@ -2972,8 +2987,17 @@ export struct PlayerPage {
     const canProceed = (): boolean => !this.pageDisposed && this.pageActive && !this.popCommitted && !this.heroActive && !this.isTransitionAnimationBusy();
 
     // Stage 0：轻量瞬时同步（<1ms）
-    if (!this.isDraggingSlider && !this.switchingVideoSession && this.latestTimeUpdateMs > 0 && this.latestTimeUpdateMs !== this.currentMs) {
-      this.currentMs = this.latestTimeUpdateMs;
+    const heroSyncPosMs: number = resolveDeferredTimeSyncMs(
+      this.latestTimeUpdateMs,
+      this.latestTimeUpdateSessionSeq,
+      this.videoSessionSeq,
+      this.currentMs,
+      this.durationMs,
+      this.isDraggingSlider,
+      this.switchingVideoSession
+    );
+    if (heroSyncPosMs >= 0) {
+      this.currentMs = heroSyncPosMs;
     }
     if (this.pendingWideGamutAfterHero) {
       this.pendingWideGamutAfterHero = false;
@@ -3107,7 +3131,15 @@ export struct PlayerPage {
         this.deferredPostPushShownSync || this.pendingDetailAfterHero !== null || this.secondaryDeferredForHero ||
         this.pendingWideGamutAfterHero || this.pendingRelatedAfterTransition !== null ||
         this.pendingDanmakuSegAfterTransition !== null || this.deferredPipSyncAfterTransition ||
-        (!this.switchingVideoSession && this.latestTimeUpdateMs > 0 && this.latestTimeUpdateMs !== this.currentMs))) {
+        resolveDeferredTimeSyncMs(
+          this.latestTimeUpdateMs,
+          this.latestTimeUpdateSessionSeq,
+          this.videoSessionSeq,
+          this.currentMs,
+          this.durationMs,
+          this.isDraggingSlider,
+          this.switchingVideoSession
+        ) >= 0)) {
       this.sessionScope.schedulePage('hero.postSettle', 24, () => {
         this.flushPostHeroDeferredWork();
       });
@@ -3684,13 +3716,9 @@ export struct PlayerPage {
     this.currentEpId = incoming.epId !== undefined ? incoming.epId : 0;
     this.durationMs = incoming.duration > 0 ? incoming.duration * 1000 : 0;
     this.hasPlayerDuration = false;
-    this.currentMs = 0;
-    this.latestTimeUpdateMs = 0;
-    this.lastHeartbeatSec = 0;
-    this.dmHitBridge.setTimeMs(0);
+    this.applySessionPos(0, true);
     this.dmHitBridge.setItems([]);
     this.danmakus = [];
-    this.danmakuSeekRev += 1;
     this.firstFrameReady = false;
     this.isPlaying = false;
     this.isBuffering = true;
@@ -7453,9 +7481,10 @@ export struct PlayerPage {
       return;
     }
     Haptics.tap();
-    if (this.param.isLive !== true && this.currentBvid !== '') {
+    if (this.param.isLive !== true && this.currentBvid !== '' && !this.switchingVideoSession) {
       const livePos: number = this.avCtrl !== null ? this.avCtrl.getCurrentPosMs() : 0;
-      const bestMs: number = Math.max(this.currentMs, this.latestTimeUpdateMs, livePos);
+      const latestSessionPos: number = this.latestTimeUpdateSessionSeq === this.videoSessionSeq ? this.latestTimeUpdateMs : 0;
+      const bestMs: number = Math.max(this.currentMs, latestSessionPos, livePos);
       if (bestMs >= 1000) {
         const durSec: number = this.durationMs > 0
           ? Math.floor(this.durationMs / 1000)
@@ -7623,6 +7652,8 @@ export struct PlayerPage {
     const maxMs: number = this.durationMs > 0 ? this.durationMs : Math.max(0, targetMs);
     const clamped: number = Math.max(0, Math.min(maxMs, Math.floor(targetMs)));
     this.currentMs = clamped;
+    this.latestTimeUpdateMs = clamped;
+    this.latestTimeUpdateSessionSeq = this.videoSessionSeq;
     this.dmHitBridge.setTimeMs(clamped);
     this.danmakuSeekRev += 1;
     if (this.danmakuOn && this.currentCid > 0) {
@@ -9304,7 +9335,7 @@ export struct PlayerPage {
             this.suppressCloudResume = true;
           }
           this.sessionAppliedResumeMs = startPosMs > 0 ? startPosMs : (this.suppressCloudResume ? -1 : 0);
-          this.applySessionPos(startPosMs, false);
+          this.applySessionPos(startPosMs, false, sessionSeq);
           const bgmReqQn: number = this.currentQuality;
           this.avCtrl.setNextStartAutoResume(startPosMs > 0 && bgmDecision.isAutoResume);
           const picked = await this.avCtrl.playBundle(stream, bgmReqQn, stream.durlFallbackUrl, startPosMs, allowAutoPlay, this.audioOnlyMode);
@@ -9338,7 +9369,7 @@ export struct PlayerPage {
         }
         if (detail.bvid !== '') {
           if (!hasRestoredSnap || this.playerV2MetaLoadedCid !== detail.cid) {
-            void this.loadAuxiliaryMeta(detail.bvid, detail.cid, detail.aid);
+            void this.loadAuxiliaryMeta(detail.bvid, detail.cid, detail.aid, sessionSeq);
           } else if (restoredSnap !== null && shouldRefreshPipVolatileMeta(restoredSnap.savedAt, Date.now())) {
             this.refreshVolatilePipMeta(detail.bvid, detail.cid, detail.aid, sessionSeq);
           }
@@ -9436,6 +9467,7 @@ export struct PlayerPage {
       }
       if (!this.likePending && !this.triplePending) {
         this.liked = rel.like;
+        DynamicStatStore.syncVideoLikeState(cleanBv, cleanAid, rel.like, undefined, false);
       }
       if (!this.coinPending && !this.triplePending) {
         this.coinedCount = Math.max(0, rel.coin);
@@ -9460,8 +9492,8 @@ export struct PlayerPage {
     });
   }
 
-  private async loadAuxiliaryMeta(bvid: string, cid: number, aid: number = 0): Promise<void> {
-    this.syncVideoRelation(bvid, aid, this.videoSessionSeq);
+  private async loadAuxiliaryMeta(bvid: string, cid: number, aid: number = 0, sessionSeq: number = this.videoSessionSeq): Promise<void> {
+    this.syncVideoRelation(bvid, aid, sessionSeq);
     if (this.detail !== null && this.detail.isBangumi !== true && this.detail.ownerMid > 0) {
       this.requestOwnerCardStats(this.detail.ownerMid);
     } else if (this.detail === null && this.param.isBangumi !== true && this.param.ownerMid > 0) {
@@ -9483,9 +9515,9 @@ export struct PlayerPage {
     } else if (heMode !== 'off') {
       this.fetchOfficialHighEnergy(bvid, cid, aid);
     }
-    this.requestVideoShotMeta(bvid, cid, this.videoSessionSeq);
+    this.requestVideoShotMeta(bvid, cid, sessionSeq);
     void BiliVideoApi.fetchPlayerV2Meta(bvid, cid).then((meta: PlayerV2Meta) => {
-      if (this.pageDisposed || cid !== this.currentCid || (bvid !== '' && bvid !== this.currentBvid)) {
+      if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || cid !== this.currentCid || (bvid !== '' && bvid !== this.currentBvid)) {
         return;
       }
       this.playerV2MetaLoadedCid = cid;
@@ -9560,6 +9592,8 @@ export struct PlayerPage {
         : null;
       if (this.avCtrl !== null &&
         !this.pageDisposed &&
+        !this.switchingVideoSession &&
+        sessionSeq === this.videoSessionSeq &&
         this.param.isLive !== true &&
         shouldApplyCloudV2Resume({
           suppressCloudResume: this.suppressCloudResume,
@@ -9576,7 +9610,7 @@ export struct PlayerPage {
           cloudIndexCompleted: cloudIdxRecV2 !== null && cloudIdxRecV2.completed
         })) {
         this.sessionAppliedResumeMs = cloudPosMs;
-        this.applySessionPos(cloudPosMs, true);
+        this.applySessionPos(cloudPosMs, true, sessionSeq);
         this.avCtrl.seekTo(cloudPosMs);
         Toast.info('已同步上次进度 ' + Format.durationMs(cloudPosMs));
       }
@@ -9755,7 +9789,12 @@ export struct PlayerPage {
       this.firstFrameReady = true;
       this.isBuffering = false;
       const livePos: number = adopted.ctrl.getCurrentPosMs();
-      if (livePos > 0) { this.currentMs = livePos; this.dmHitBridge.setTimeMs(livePos); }
+      if (livePos > 0) {
+        this.currentMs = livePos;
+        this.latestTimeUpdateMs = livePos;
+        this.latestTimeUpdateSessionSeq = this.videoSessionSeq;
+        this.dmHitBridge.setTimeMs(livePos);
+      }
       const liveDur: number = adopted.ctrl.getCurrentDurationMs();
       if (liveDur > 0) { this.durationMs = liveDur; this.hasPlayerDuration = true; }
       const vw: number = adopted.ctrl.getVideoWidth();
@@ -9923,7 +9962,7 @@ export struct PlayerPage {
       this.commentsLoading = false;
     }
     if (this.playerV2MetaLoadedCid !== activeCid && activeCid > 0) {
-      void this.loadAuxiliaryMeta(bvid, activeCid, aidForMeta);
+      void this.loadAuxiliaryMeta(bvid, activeCid, aidForMeta, sessionSeq);
     } else if (shouldRefreshPipVolatileMeta(snap.savedAt, Date.now())) {
       this.refreshVolatilePipMeta(bvid, activeCid, aidForMeta, sessionSeq);
     }
@@ -10181,7 +10220,7 @@ export struct PlayerPage {
     }
     this.sessionAppliedResumeMs = resumeMs > 0 ? resumeMs : (this.suppressCloudResume ? -1 : 0);
     if (!adoptingLive) {
-      this.applySessionPos(resumeMs, forceStartZero || overrideResumeMs >= 0);
+      this.applySessionPos(resumeMs, forceStartZero || overrideResumeMs >= 0, sessionSeq);
     }
 
     const cfg: AppSettings = PrefsStore.settings();
@@ -10308,7 +10347,7 @@ export struct PlayerPage {
         } else {
           this.sessionAppliedResumeMs = resumeMs;
         }
-        this.applySessionPos(resumeMs, false);
+        this.applySessionPos(resumeMs, false, sessionSeq);
       }
     }
     if (resumeMs > 0 && shouldToastParamResume) {
@@ -10763,7 +10802,7 @@ export struct PlayerPage {
       : (this.detail !== null && this.detail.bvid === bvid && this.detail.aid > 0
         ? this.detail.aid
         : (bvid === this.param.bvid ? this.param.aid : 0));
-    void this.loadAuxiliaryMeta(bvid, activeCid, aidForMeta);
+    void this.loadAuxiliaryMeta(bvid, activeCid, aidForMeta, sessionSeq);
     const aiActiveNow: boolean = this.isBottomDualColumnPanel()
       ? this.effectiveDualRightTab() === 'ai'
       : this.activeTab === 'ai';
@@ -11169,6 +11208,9 @@ export struct PlayerPage {
 
   private handleSliderChange(val: number, mode: SliderChangeMode): void {
     if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving) {
+      if (this.switchingVideoSession || this.durationMs <= 0) {
+        return;
+      }
       if (mode === SliderChangeMode.Begin) {
         this.gestureHud.seekCancelArmed = false;
         this.sliderClickCommitted = false;
@@ -11180,21 +11222,45 @@ export struct PlayerPage {
       this.syncActiveChapterIndex(val);
       this.syncDragPreviewFrame(val);
     } else if (mode === SliderChangeMode.Click) {
+      const nowTs: number = Date.now();
+      const acceptedClick: boolean = shouldAcceptPlayerSliderCommit({
+        isEndMode: false,
+        switchingVideoSession: this.switchingVideoSession,
+        durationMs: this.durationMs,
+        wasDraggingSlider: this.isDraggingSlider,
+        sliderBarTouchActive: this.sliderBarTouchActive,
+        sliderBarTouchTs: this.sliderBarTouchTs,
+        nowTs: nowTs
+      });
       this.sliderBarTouchActive = false;
       this.isDraggingSlider = false;
+      if (!acceptedClick) {
+        return;
+      }
       this.sliderClickCommitted = true;
-      const nowTs: number = Date.now();
       const targetMs: number = Math.round(val);
       this.lastSliderSeekTs = nowTs;
       this.lastSliderSeekMs = targetMs;
       this.seekAndSync(val, true);
       this.scheduleAutoHideControls();
     } else if (mode === SliderChangeMode.End) {
+      const nowTs: number = Date.now();
       const alreadyCommitted: boolean = this.sliderClickCommitted;
+      const acceptedEnd: boolean = shouldAcceptPlayerSliderCommit({
+        isEndMode: true,
+        switchingVideoSession: this.switchingVideoSession,
+        durationMs: this.durationMs,
+        wasDraggingSlider: this.isDraggingSlider,
+        sliderBarTouchActive: this.sliderBarTouchActive,
+        sliderBarTouchTs: this.sliderBarTouchTs,
+        nowTs: nowTs
+      });
       this.sliderClickCommitted = false;
       this.sliderBarTouchActive = false;
       this.isDraggingSlider = false;
-      const nowTs: number = Date.now();
+      if (!acceptedEnd) {
+        return;
+      }
       const targetMs: number = Math.round(val);
       if (alreadyCommitted && (nowTs - this.lastSliderSeekTs) < 200 && Math.abs(targetMs - this.lastSliderSeekMs) <= 250) {
         return;
@@ -11249,6 +11315,7 @@ export struct PlayerPage {
     this.completedProgressKey = '';
     this.currentMs = clamped;
     this.latestTimeUpdateMs = clamped;
+    this.latestTimeUpdateSessionSeq = this.videoSessionSeq;
     if (fromUserSeek && this.param.isLive !== true && this.currentBvid !== '' && clamped >= 1000) {
       const seekDurSec: number = this.durationMs > 0
         ? Math.floor(this.durationMs / 1000)
@@ -12176,8 +12243,17 @@ export struct PlayerPage {
     if (Math.abs(nextH - this.stageH) >= 1) {
       this.stageH = nextH;
     }
-    if (!this.isDraggingSlider && !this.switchingVideoSession && this.latestTimeUpdateMs > 0 && this.latestTimeUpdateMs !== this.currentMs) {
-      this.currentMs = this.latestTimeUpdateMs;
+    const rotSyncPosMs: number = resolveDeferredTimeSyncMs(
+      this.latestTimeUpdateMs,
+      this.latestTimeUpdateSessionSeq,
+      this.videoSessionSeq,
+      this.currentMs,
+      this.durationMs,
+      this.isDraggingSlider,
+      this.switchingVideoSession
+    );
+    if (rotSyncPosMs >= 0) {
+      this.currentMs = rotSyncPosMs;
     }
     if (!this.isFullscreen) {
       this.syncPanelViewportIfVisible();
@@ -12200,8 +12276,17 @@ export struct PlayerPage {
         if (Math.abs(nextH - this.stageH) >= 1) {
           this.stageH = nextH;
         }
-        if (!this.isDraggingSlider && !this.switchingVideoSession && this.latestTimeUpdateMs > 0 && this.latestTimeUpdateMs !== this.currentMs) {
-          this.currentMs = this.latestTimeUpdateMs;
+        const settleSyncPosMs: number = resolveDeferredTimeSyncMs(
+          this.latestTimeUpdateMs,
+          this.latestTimeUpdateSessionSeq,
+          this.videoSessionSeq,
+          this.currentMs,
+          this.durationMs,
+          this.isDraggingSlider,
+          this.switchingVideoSession
+        );
+        if (settleSyncPosMs >= 0) {
+          this.currentMs = settleSyncPosMs;
         }
         if (!this.isFullscreen) {
           this.syncPanelViewportIfVisible();
@@ -14274,6 +14359,7 @@ export struct PlayerPage {
         if (res.alreadySynced !== true && finalLiked !== prevLiked) {
           this.likeCount = Math.max(0, this.likeCount + (finalLiked ? 1 : -1));
         }
+        DynamicStatStore.syncVideoLikeState(targetBvid, targetAid, finalLiked, this.likeCount, true);
         if (res.alreadySynced === true) {
           Toast.info(finalLiked ? '你已赞过该视频' : '已取消点赞');
         } else if (finalLiked) {
@@ -14324,6 +14410,7 @@ export struct PlayerPage {
             this.liked = true;
             this.likeCount = Math.max(0, this.likeCount + 1);
           }
+          DynamicStatStore.syncVideoLikeState(targetBvid, targetAid, true, this.likeCount, true);
         }
         Haptics.success();
         Toast.ok('投币 +' + String(finalCount) + ' 成功');
@@ -14373,6 +14460,7 @@ export struct PlayerPage {
         if (!wasLiked) {
           this.likeCount = Math.max(0, this.likeCount + 1);
         }
+        DynamicStatStore.syncVideoLikeState(targetBvid, targetAid, true, this.likeCount, true);
         Haptics.success();
         Toast.ok('一键三连成功！');
       } else {
@@ -20267,7 +20355,7 @@ export struct PlayerPage {
                         }
 
                         Slider({
-                          value: this.isDraggingSlider ? this.dragPreviewMs : this.currentMs,
+                          value: playerClampSliderValueMs(this.isDraggingSlider ? this.dragPreviewMs : this.currentMs, this.durationMs),
                           min: 0,
                           max: Math.max(1000, this.durationMs),
                           style: SliderStyle.OutSet
@@ -20427,7 +20515,7 @@ export struct PlayerPage {
                         }
 
                         Slider({
-                          value: this.isDraggingSlider ? this.dragPreviewMs : this.currentMs,
+                          value: playerClampSliderValueMs(this.isDraggingSlider ? this.dragPreviewMs : this.currentMs, this.durationMs),
                           min: 0,
                           max: Math.max(1000, this.durationMs),
                           style: SliderStyle.OutSet

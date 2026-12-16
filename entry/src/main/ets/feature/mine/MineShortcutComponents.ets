@@ -68,6 +68,7 @@ export struct MineShortcutTile {
   @Prop tileId: string = '';
   @Prop title: string = '';
   @Prop symbol: Resource = $r('sys.symbol.clock_fill');
+  @Prop showCount: boolean = true;
   @Prop count: number = 0;
   @Prop plusSign: boolean = false;
   @Prop unitText: string = '';
@@ -95,42 +96,75 @@ export struct MineShortcutTile {
       })
 
       if (this.wide || this.stacked) {
-        Column({ space: 2 }) {
-          Text(this.title)
-            .fontSize(Tokens.fsBody)
-            .minFontSize(11)
-            .maxFontSize(Tokens.fsBody)
-            .maxFontScale(1.25)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.fg)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Row({ space: 2 }) {
-            Row({ space: 0 }) {
-              Text(String(this.count))
-                .fontSize(Tokens.fsCaption)
-                .maxFontScale(1.2)
-                .fontColor(Tokens.dim2)
-                .maxLines(1)
-                .contentTransition(Motion.numTransitionIfPos(this.count))
-              if (this.plusSign) {
-                Text('+')
+        if (this.showCount) {
+          Column({ space: 2 }) {
+            Text(this.title)
+              .fontSize(Tokens.fsBody)
+              .minFontSize(11)
+              .maxFontSize(Tokens.fsBody)
+              .maxFontScale(1.25)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.fg)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Row({ space: 2 }) {
+              Row({ space: 0 }) {
+                Text(String(this.count))
                   .fontSize(Tokens.fsCaption)
                   .maxFontScale(1.2)
                   .fontColor(Tokens.dim2)
                   .maxLines(1)
+                  .contentTransition(Motion.numTransitionIfPos(this.count))
+                if (this.plusSign) {
+                  Text('+')
+                    .fontSize(Tokens.fsCaption)
+                    .maxFontScale(1.2)
+                    .fontColor(Tokens.dim2)
+                    .maxLines(1)
+                }
               }
+              Text(this.unitText)
+                .fontSize(Tokens.fsCaption)
+                .maxFontScale(1.2)
+                .fontColor(Tokens.dim2)
+                .maxLines(1)
             }
-            Text(this.unitText)
-              .fontSize(Tokens.fsCaption)
-              .maxFontScale(1.2)
-              .fontColor(Tokens.dim2)
-              .maxLines(1)
           }
+          .alignItems(HorizontalAlign.Start)
+          .constraintSize({ minWidth: 0 })
+          .layoutWeight(1)
+        } else {
+          Stack({ alignContent: Alignment.Start }) {
+            // 隐形双行占位，保证宽屏/大字模式下与同行带计数卡片严格等高并随字体缩放同步，同时标题垂直居中
+            Column({ space: 2 }) {
+              Text('\u3000')
+                .fontSize(Tokens.fsBody)
+                .minFontSize(11)
+                .maxFontSize(Tokens.fsBody)
+                .maxFontScale(1.25)
+                .maxLines(1)
+              Text('\u3000')
+                .fontSize(Tokens.fsCaption)
+                .maxFontScale(1.2)
+                .maxLines(1)
+            }
+            .visibility(Visibility.Hidden)
+            .hitTestBehavior(HitTestMode.None)
+
+            Text(this.title)
+              .fontSize(Tokens.fsBody)
+              .minFontSize(11)
+              .maxFontSize(Tokens.fsBody)
+              .maxFontScale(1.25)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.fg)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%')
+          }
+          .constraintSize({ minWidth: 0 })
+          .layoutWeight(1)
         }
-        .alignItems(HorizontalAlign.Start)
-        .constraintSize({ minWidth: 0 })
-        .layoutWeight(1)
       } else {
         Row({ space: 4 }) {
           Text(this.title)
@@ -141,26 +175,28 @@ export struct MineShortcutTile {
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .constraintSize({ minWidth: 0 })
             .layoutWeight(1)
-          Row({ space: 2 }) {
-            Row({ space: 0 }) {
-              Text(String(this.count))
-                .fontSize(Tokens.fsCaption)
-                .fontColor(Tokens.dim2)
-                .maxLines(1)
-                .contentTransition(Motion.numTransitionIfPos(this.count))
-              if (this.plusSign) {
-                Text('+')
+          if (this.showCount) {
+            Row({ space: 2 }) {
+              Row({ space: 0 }) {
+                Text(String(this.count))
                   .fontSize(Tokens.fsCaption)
                   .fontColor(Tokens.dim2)
                   .maxLines(1)
+                  .contentTransition(Motion.numTransitionIfPos(this.count))
+                if (this.plusSign) {
+                  Text('+')
+                    .fontSize(Tokens.fsCaption)
+                    .fontColor(Tokens.dim2)
+                    .maxLines(1)
+                }
               }
+              Text(this.unitText)
+                .fontSize(Tokens.fsCaption)
+                .fontColor(Tokens.dim2)
+                .maxLines(1)
             }
-            Text(this.unitText)
-              .fontSize(Tokens.fsCaption)
-              .fontColor(Tokens.dim2)
-              .maxLines(1)
+            .flexShrink(0)
           }
-          .flexShrink(0)
         }
         .constraintSize({ minWidth: 0 })
         .layoutWeight(1)

@@ -37,7 +37,7 @@ import {
   UploadedDynPic,
   VideoCardItem
 } from '../../common/Types';
-import { BiliUserApi } from '../../core/api/BiliUserApi';
+import { BiliUserApi, DynamicThumbResult } from '../../core/api/BiliUserApi';
 import { BiliVideoApi, CommentFetchMeta, CommentThreadResult } from '../../core/api/BiliVideoApi';
 import { CommentAiSyncResult, CommentThreadController } from '../../core/comment/CommentThreadController';
 import {
@@ -68,7 +68,7 @@ import { VideoCoverMoreButton } from '../home/VideoCardView';
 import { VideoDetailPreview } from '../home/VideoDetailPreviewHost';
 import { DynamicUpowerQaCard } from './DynamicQaCard';
 import { DynamicReserveCard } from './DynamicReserveCard';
-import { cloneDynamicItemWithStat, DynamicStatStore } from './DynamicStatStore';
+import { cloneDynamicItemWithStat, computeResolvedLikeCount, DynamicStatStore } from './DynamicStatStore';
 
 /**
  * 动态详情页（完整对齐 PiliPlus 动态详情）：
@@ -107,6 +107,7 @@ export struct DynamicDetailPage {
   @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
+  @StorageLink(StorageKeys.DYN_STAT_REV) @Watch('onDynStatRevChange') dynStatRev: number = 0;
 
   private mainCommentSpacing(): CardCommentSpacingMetrics {
     return resolveCardCommentSpacing(this.commentCardSpacing, 12, 10, 34, 4);
@@ -212,6 +213,9 @@ export struct DynamicDetailPage {
     SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg);
     this.commentSortMode = PrefsStore.settings().defaultCommentSort === 2 ? 2 : 3;
     DynamicStatStore.syncAccountMid(BiliHttp.cookieMid());
+    if (this.param.item.id !== '') {
+      DynamicStatStore.recordServerItem(this.param.item);
+    }
     this.dyn = DynamicStatStore.applyToItem(this.param.item);
     if (this.param.commentJump !== undefined) {
       this.pendingCommentJump = this.param.commentJump;
@@ -226,6 +230,16 @@ export struct DynamicDetailPage {
     this.pageDisposed = true;
     KeyboardShortcuts.unregisterBackHandler(this.shortcutId);
     this.threadCtrl.dispose();
+  }
+
+  private onDynStatRevChange(): void {
+    if (this.pageDisposed || this.dyn.id === '' || this.likingDyn) {
+      return;
+    }
+    const synced: DynamicFeedItem = DynamicStatStore.applyToDetailItem(this.dyn);
+    if (synced !== this.dyn) {
+      this.dyn = synced;
+    }
   }
 
   private onGlobalSettingsRev(): void {
@@ -630,36 +644,76 @@ export struct DynamicDetailPage {
     if (this.likingDyn || this.dyn.id === '') {
       return;
     }
-    const cur: DynamicFeedItem = this.dyn;
-    const nextLiked: boolean = !cur.isLiked;
-    const nextLikeCount: number = Math.max(0, cur.likeCount + (nextLiked ? 1 : -1));
+    const cur: DynamicFeedItem = DynamicStatStore.applyToDetailItem(this.dyn);
+    const prevLiked: boolean = cur.isLiked;
+    const prevLikeCount: number = cur.likeCount;
+    const prevMutAt: number = DynamicStatStore.getLikeMutatedAt(cur.id);
+    const nextLiked: boolean = !prevLiked;
+    const optimisticCount: number = computeResolvedLikeCount(prevLiked, prevLikeCount, nextLiked, false);
     this.likingDyn = true;
     Haptics.tap();
-    void BiliUserApi.thumbDynamic(cur.id, nextLiked).then((ok: boolean) => {
+    DynamicStatStore.recordLikeMutation(
+      cur.id,
+      nextLiked,
+      optimisticCount,
+      cur.commentCount,
+      cur.forwardCount,
+      cur
+    );
+    this.dyn = cloneDynamicItemWithStat(cur, {
+      likeCount: optimisticCount,
+      commentCount: cur.commentCount,
+      forwardCount: cur.forwardCount,
+      isLiked: nextLiked
+    });
+    void BiliUserApi.thumbDynamicDetailed(cur, nextLiked).then((res: DynamicThumbResult) => {
       this.likingDyn = false;
       if (this.pageDisposed) {
         return;
       }
-      if (ok) {
+      if (res.ok) {
+        const finalLiked: boolean = res.liked;
+        const finalCount: number = computeResolvedLikeCount(prevLiked, prevLikeCount, finalLiked, res.alreadySynced === true);
         DynamicStatStore.recordLikeMutation(
           cur.id,
-          nextLiked,
-          nextLikeCount,
+          finalLiked,
+          finalCount,
           cur.commentCount,
           cur.forwardCount,
           cur
         );
-        this.dyn = cloneDynamicItemWithStat(cur, {
-          likeCount: nextLikeCount,
-          commentCount: cur.commentCount,
-          forwardCount: cur.forwardCount,
-          isLiked: nextLiked
+        this.dyn = cloneDynamicItemWithStat(this.dyn, {
+          likeCount: finalCount,
+          commentCount: this.dyn.commentCount,
+          forwardCount: this.dyn.forwardCount,
+          isLiked: finalLiked
         });
+        if (res.alreadySynced === true) {
+          Toast.info(finalLiked ? '你已赞过该内容' : '已取消点赞');
+        }
       } else {
-        Toast.err('点赞操作失败');
+        DynamicStatStore.revertLikeMutation(cur.id, prevLiked, prevLikeCount, prevMutAt);
+        this.dyn = cloneDynamicItemWithStat(this.dyn, {
+          likeCount: prevLikeCount,
+          commentCount: this.dyn.commentCount,
+          forwardCount: this.dyn.forwardCount,
+          isLiked: prevLiked
+        });
+        Toast.err(res.message !== '' ? res.message : '点赞操作失败');
       }
     }).catch(() => {
       this.likingDyn = false;
+      if (this.pageDisposed) {
+        return;
+      }
+      DynamicStatStore.revertLikeMutation(cur.id, prevLiked, prevLikeCount, prevMutAt);
+      this.dyn = cloneDynamicItemWithStat(this.dyn, {
+        likeCount: prevLikeCount,
+        commentCount: this.dyn.commentCount,
+        forwardCount: this.dyn.forwardCount,
+        isLiked: prevLiked
+      });
+      Toast.err('网络异常，请检查网络后重试');
     });
   }
 
@@ -2485,11 +2539,18 @@ export struct DynamicDetailPage {
                     SymbolGlyph(this.dyn.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
                       .fontSize(17)
                       .fontColor([this.dyn.isLiked ? Tokens.accent : Tokens.dim2])
+                      .symbolEffect(Motion.replaceEffect(), this.dyn.isLiked ? 1 : 0)
                     Text(Format.count(this.dyn.likeCount))
                       .fontSize(Tokens.fsCaption)
                       .fontColor(this.dyn.isLiked ? Tokens.accent : Tokens.dim2)
+                      .contentTransition(Motion.numTransitionIfPos(this.dyn.likeCount))
                   }
-                  .padding({ right: 22, top: 6, bottom: 2 })
+                  .id('dynd_like_btn')
+                  .padding({ right: 22, top: 8, bottom: 6 })
+                  .constraintSize({ minHeight: 34 })
+                  .alignItems(VerticalAlign.Center)
+                  .accessibilityText(this.dyn.isLiked ? '取消点赞动态' : '点赞动态')
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
                   .onClick(() => {
                     this.toggleDynLike();
                   })

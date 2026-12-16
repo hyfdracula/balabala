@@ -6,6 +6,7 @@ import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
 import { CoverWatchProgressOverlay, WatchProgressInlineTag } from '../../common/WatchProgressBar';
 import {
@@ -24,6 +25,16 @@ import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCardView, VideoNotInterestedReason } from '../home/VideoCardView';
 import { PlayerActionBarView } from './PlayerActionBar';
 import { PlayerPanelDataStore } from './PlayerPanelDataStore';
+import {
+  buildPlayerSeasonCompactViewModel,
+  formatPlayerSeasonProgressText,
+  PlayerSeasonCompactAction,
+  resolvePlayerSeasonBadgeText,
+  resolvePlayerSeasonCompactRowAction,
+  resolvePlayerSeasonCompactTrailing,
+  resolvePlayerSeasonDisplayTitle,
+  shouldBuildSeasonCarouselItems
+} from './PlayerSeasonCardHelpers';
 
 interface RelatedRowEntry {
   key: string;
@@ -268,6 +279,8 @@ export struct PlayerIntroTabView {
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
+  @StorageLink(StorageKeys.PLAYER_SEASON_SHOW_PREVIEW) @Watch('onSeasonShowPreviewChange') playerSeasonShowPreview: boolean =
+    PrefsStore.settings().playerSeasonShowPreview;
 
   private relatedSource: RelatedRowDataSource = new RelatedRowDataSource('intro_rel_');
   private seasonEpSource: ArrayDataSource<SeasonEpCarouselItem> = new ArrayDataSource<SeasonEpCarouselItem>();
@@ -284,6 +297,10 @@ export struct PlayerIntroTabView {
   private onCurrentCidChange(): void {
     this.syncSeasonSource();
     this.syncPagesSource();
+  }
+
+  private onSeasonShowPreviewChange(): void {
+    this.syncSeasonSource();
   }
 
   private syncRelatedSource(): void {
@@ -311,6 +328,17 @@ export struct PlayerIntroTabView {
   }
 
   private syncSeasonSource(): void {
+    if (!shouldBuildSeasonCarouselItems(this.playerSeasonShowPreview, this.panelData.seasonEpisodes.length)) {
+      if (this.lastSeasonItems.length > 0) {
+        this.lastSeasonItems = [];
+        this.seasonEpSource.sync(
+          [],
+          (it: SeasonEpCarouselItem) => it.key,
+          (a: SeasonEpCarouselItem, b: SeasonEpCarouselItem) => a === b
+        );
+      }
+      return;
+    }
     const out: SeasonEpCarouselItem[] = buildStableSeasonCarouselItems(
       this.lastSeasonItems,
       this.panelData.seasonEpisodes,
@@ -890,8 +918,9 @@ export struct PlayerIntroTabView {
           .alignItems(HorizontalAlign.Start)
         }
 
-        // 官方风格视频合集 / 番剧正片剧集卡片（独立强调色卡片 + 合集角标 + 订阅合集按钮 + 第 X/N 集 + 右箭头）
+        // 官方风格视频合集 / 番剧正片剧集卡片（支持展开预览卡片与官方精简单行横条双模式切换）
         if (shouldShowPlayerSeasonCard(this.hasDetail, this.introSeasonEpisodes().length, this.seasonCanSubscribe)) {
+          if (this.playerSeasonShowPreview) {
           Column({ space: 10 }) {
             // 顶部合集/系列横条（UGC 合集标题独占首行确保小屏/分栏不截断，订阅与排序置于下方独立操作行避免误触）
             Row({ space: 8 }) {
@@ -1253,12 +1282,175 @@ export struct PlayerIntroTabView {
             .width('100%')
             .height(this.seasonHasCover ? 128 : 40)
           }
+          .id('player_season_preview_card')
           .width('100%')
           .padding(12)
           .borderRadius(Tokens.rCard)
           .backgroundColor(Tokens.accentTintCard)
           .border({ width: 1, color: Tokens.accentTintBorder })
           .alignItems(HorizontalAlign.Start)
+          } else {
+            // 官方精简单行合集横条：不挂载内层横向预览 List，避免左滑进入评论区时误滑合集视频
+            Row({ space: this.isCompactSplit ? 6 : 8 }) {
+              SymbolGlyph($r('sys.symbol.rectangle_stack'))
+                .fontSize(14.5)
+                .fontColor([Tokens.accent])
+                .flexShrink(0)
+              Text(resolvePlayerSeasonBadgeText(this.seasonBadgeText, this.isBangumi))
+                .fontSize(10)
+                .maxFontScale(1.15)
+                .maxLines(1)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(Tokens.accentInk)
+                .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                .borderRadius(5)
+                .backgroundColor(Tokens.accent)
+                .flexShrink(0)
+              Text(resolvePlayerSeasonDisplayTitle(this.seasonTitle, this.isBangumi))
+                .fontSize(Tokens.fsFoot)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.fg)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
+                .constraintSize({ minWidth: 0 })
+
+              if (resolvePlayerSeasonCompactTrailing(
+                this.introSeasonEpisodes().length,
+                this.seasonCanOpenAll,
+                this.seasonCanSubscribe
+              ) === 'all') {
+                Row({ space: 2 }) {
+                  Text('全部')
+                    .fontSize(11)
+                    .maxFontScale(1.15)
+                    .maxLines(1)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.accent)
+                  SymbolGlyph($r('sys.symbol.chevron_right'))
+                    .fontSize(11)
+                    .fontColor([Tokens.accent])
+                }
+                .id('player_season_compact_all_btn')
+                .padding({ left: 7, right: 6, top: 3, bottom: 3 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Tokens.accentSoft)
+                .alignItems(VerticalAlign.Center)
+                .flexShrink(0)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  Haptics.tap();
+                  this.onOpenSeasonFullList();
+                })
+              } else if (resolvePlayerSeasonCompactTrailing(
+                this.introSeasonEpisodes().length,
+                this.seasonCanOpenAll,
+                this.seasonCanSubscribe
+              ) === 'progress') {
+                Row({ space: 3 }) {
+                  if (!this.isCompactSplit) {
+                    SymbolGlyph($r('sys.symbol.list_bullet'))
+                      .fontSize(11.5)
+                      .maxFontScale(1.15)
+                      .fontColor([Tokens.accent])
+                  }
+                  Text(formatPlayerSeasonProgressText(this.currentSeasonEpIdx, this.introSeasonEpisodes().length))
+                    .fontSize(12)
+                    .maxFontScale(1.15)
+                    .maxLines(1)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.accent)
+                  SymbolGlyph($r('sys.symbol.chevron_right'))
+                    .fontSize(12.5)
+                    .fontColor([Tokens.accent])
+                }
+                .alignItems(VerticalAlign.Center)
+                .flexShrink(0)
+              } else if (resolvePlayerSeasonCompactTrailing(
+                this.introSeasonEpisodes().length,
+                this.seasonCanOpenAll,
+                this.seasonCanSubscribe
+              ) === 'subscribe') {
+                Row({ space: 4 }) {
+                  if (this.seasonSubPending) {
+                    LoadingProgress()
+                      .width(12)
+                      .height(12)
+                      .color(this.seasonSubscribed ? Tokens.dim : Tokens.accentInk)
+                  } else {
+                    SymbolGlyph(this.seasonSubscribed ? $r('sys.symbol.checkmark') : $r('sys.symbol.plus'))
+                      .fontSize(11.5)
+                      .maxFontScale(1.15)
+                      .fontColor([this.seasonSubscribed ? Tokens.dim : Tokens.accentInk])
+                  }
+                  Text(formatSeasonSubscribeLabel(this.seasonSubscribed, true))
+                    .fontSize(11.5)
+                    .maxFontScale(1.15)
+                    .maxLines(1)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.seasonSubscribed ? Tokens.dim : Tokens.accentInk)
+                }
+                .id('player_season_compact_subscribe_btn')
+                .accessibilityText(this.seasonSubscribed ? '取消订阅合集' : '订阅关注合集')
+                .padding({ left: 8, right: 9, top: 4, bottom: 4 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.seasonSubscribed ? Tokens.surface2 : Tokens.accent)
+                .border({
+                  width: this.seasonSubscribed ? 0.5 : 0,
+                  color: Tokens.line
+                })
+                .alignItems(VerticalAlign.Center)
+                .flexShrink(0)
+                .opacity(this.seasonSubPending ? 0.72 : 1)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  this.onToggleSeasonSubscribe();
+                })
+              } else {
+                Text('共 ' + String(this.introSeasonEpisodes().length) + ' 集')
+                  .fontSize(11.5)
+                  .maxFontScale(1.15)
+                  .maxLines(1)
+                  .fontColor(Tokens.dim2)
+                  .flexShrink(0)
+              }
+            }
+            .id('player_season_compact_bar')
+            .accessibilityText(buildPlayerSeasonCompactViewModel(
+              this.seasonBadgeText,
+              this.seasonTitle,
+              this.isBangumi,
+              this.introSeasonEpisodes().length,
+              this.currentSeasonEpIdx,
+              this.seasonCanOpenAll,
+              this.seasonCanSubscribe
+            ).accessibilityLabel)
+            .width('100%')
+            .padding({
+              left: this.isCompactSplit ? 10 : 12,
+              right: this.isCompactSplit ? 8 : 10,
+              top: 10,
+              bottom: 10
+            })
+            .borderRadius(Tokens.rMd)
+            .backgroundColor(Tokens.accentTintCard)
+            .border({ width: 0.5, color: Tokens.accentTintBorder })
+            .alignItems(VerticalAlign.Center)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.985 })
+            .onClick(() => {
+              const act: PlayerSeasonCompactAction = resolvePlayerSeasonCompactRowAction(
+                this.introSeasonEpisodes().length,
+                this.seasonCanOpenAll,
+                this.seasonCanSubscribe
+              );
+              if (act === 'open_picker') {
+                this.onOpenEpisodePicker('season');
+              } else if (act === 'open_full_list') {
+                Haptics.tap();
+                this.onOpenSeasonFullList();
+              }
+            })
+          }
         }
 
         // UP 主合集与系列快捷入口（直达 UP 主合集/系列/直播回放，解决视频页无法直接查看合集与直播回放的痛点）

@@ -17,6 +17,8 @@ import {
   computeVideoRenderBox,
   evaluatePrematureCompletedState,
   PlaybackTransport,
+  sanitizeStartupStartPosMs,
+  shouldDropStartupSeekNearEnd,
   shouldIgnoreSuddenEofTimeJump,
   shouldRebuildAvPlayerAfterResets,
   shouldRecycleAvPlayerToPool,
@@ -3015,7 +3017,11 @@ export class AvPlayerController implements SystemMediaHost {
           this.pendingSeekMs = 0;
           this.pendingSeekIsAutoResume = false;
           const nativeDurMs: number = this.resolveNativeOrTotalDurationMs(av);
-          const targetSeekMs: number = reconcileResumeWithActualDuration(rawPendingMs, nativeDurMs, wasAutoResume);
+          const reconciledMs: number = reconcileResumeWithActualDuration(rawPendingMs, nativeDurMs, wasAutoResume);
+          const dropNearEnd: boolean = !this.firstFrameEmitted &&
+            !this.recoveringMidPlayback &&
+            shouldDropStartupSeekNearEnd(reconciledMs, nativeDurMs);
+          const targetSeekMs: number = dropNearEnd ? 0 : reconciledMs;
           if (targetSeekMs <= 500) {
             this.initialSeekTargetMs = 0;
             this.postPlayVerifySeekMs = 0;
@@ -3025,9 +3031,10 @@ export class AvPlayerController implements SystemMediaHost {
               'PLAYER',
               'prepared reset end-seek raw=' + String(rawPendingMs) +
                 ' dur=' + String(nativeDurMs) +
-                ' auto=' + (wasAutoResume ? '1' : '0') + ' -> 0'
+                ' auto=' + (wasAutoResume ? '1' : '0') +
+                ' dropNearEnd=' + (dropNearEnd ? '1' : '0') + ' -> 0'
             );
-            if (wasAutoResume) {
+            if (wasAutoResume || dropNearEnd) {
               this.callbacks.onTimeUpdate(0);
             }
           } else {
@@ -3917,7 +3924,10 @@ export class AvPlayerController implements SystemMediaHost {
     this.initialSeekTargetMs = 0;
     this.postPlayVerifySeekMs = 0;
     this.currentDurationMs = bundle.durationMs > 0 ? Math.floor(bundle.durationMs) : 0;
-    this.lastKnownPosMs = Math.max(0, Math.floor(startMs));
+    const effectiveStartMs: number = this.recoveringMidPlayback
+      ? Math.max(0, Math.floor(startMs))
+      : sanitizeStartupStartPosMs(startMs, this.currentDurationMs);
+    this.lastKnownPosMs = effectiveStartMs;
     this.lastPosWallTs = Date.now();
     this.userPausedAtTs = 0;
     this.pausedPosSnapshotMs = -1;
@@ -3960,8 +3970,8 @@ export class AvPlayerController implements SystemMediaHost {
     this.fallbackAltBundle = null;
     this.fallbackAltTrack = null;
     this.fallbackAltAudio = null;
-    this.pendingSeekMs = startMs;
-    this.pendingSeekIsAutoResume = effectiveAutoResume && startMs > 0;
+    this.pendingSeekMs = effectiveStartMs;
+    this.pendingSeekIsAutoResume = effectiveAutoResume && effectiveStartMs > 0;
 
     // 仅音频模式（听视频 / 独立听）：只拉取 DASH 音频轨，大幅省流并支持后台持续播放
     if (audioOnly && bundle.dashAudios.length > 0) {
@@ -3989,7 +3999,7 @@ export class AvPlayerController implements SystemMediaHost {
         this.activeSourceFallbackDirectUrl = backupAudioUrl;
       }
       this.activeSourceDirectUrl = audioUrl;
-      await this.loadDirectUrlInternal(gen, attempt, audioUrl, startMs, effectiveRebuild, false, effectiveAutoResume);
+      await this.loadDirectUrlInternal(gen, attempt, audioUrl, effectiveStartMs, effectiveRebuild, false, effectiveAutoResume);
       return pickedAudioOnly;
     }
 
@@ -4041,7 +4051,7 @@ export class AvPlayerController implements SystemMediaHost {
           if (this.callbacks.onQualityChanged !== undefined) {
             this.callbacks.onQualityChanged(this.activeQualityId, String(this.activeQualityId) + 'P');
           }
-          await this.loadDirectUrlInternal(gen, attempt, sdrMp4Url, startMs, effectiveRebuild, false, effectiveAutoResume);
+          await this.loadDirectUrlInternal(gen, attempt, sdrMp4Url, effectiveStartMs, effectiveRebuild, false, effectiveAutoResume);
           return null;
         }
       }
@@ -4121,7 +4131,7 @@ export class AvPlayerController implements SystemMediaHost {
         this.fallbackStage = 3;
       }
       this.activeQualityId = Math.min(effectiveTarget, 64);
-      await this.loadDirectUrlInternal(gen, attempt, directUrl, startMs, effectiveRebuild, false, effectiveAutoResume);
+      await this.loadDirectUrlInternal(gen, attempt, directUrl, effectiveStartMs, effectiveRebuild, false, effectiveAutoResume);
       return (targetTrack !== null && targetTrack.id <= 64) ? targetTrack : null;
     }
 
@@ -4147,7 +4157,7 @@ export class AvPlayerController implements SystemMediaHost {
       const directUrl: string = this.fallbackDirectUrl;
       this.activeSourceDirectUrl = directUrl;
       this.fallbackDirectUrl = '';
-      await this.loadDirectUrlInternal(gen, attempt, directUrl, startMs, effectiveRebuild, false, effectiveAutoResume);
+      await this.loadDirectUrlInternal(gen, attempt, directUrl, effectiveStartMs, effectiveRebuild, false, effectiveAutoResume);
       return null;
     }
     this.notifyHdrState(false);
@@ -4507,7 +4517,10 @@ export class AvPlayerController implements SystemMediaHost {
     this.initialSeekTargetMs = 0;
     this.postPlayVerifySeekMs = 0;
     this.currentDurationMs = 0;
-    this.lastKnownPosMs = Math.max(0, Math.floor(startMs));
+    const effectiveDirectStartMs: number = this.recoveringMidPlayback
+      ? Math.max(0, Math.floor(startMs))
+      : sanitizeStartupStartPosMs(startMs, this.currentDurationMs);
+    this.lastKnownPosMs = effectiveDirectStartMs;
     this.lastPosWallTs = Date.now();
     this.userPausedAtTs = 0;
     this.pausedPosSnapshotMs = -1;
@@ -4562,7 +4575,7 @@ export class AvPlayerController implements SystemMediaHost {
     this.fallbackAltBundle = null;
     this.fallbackAltTrack = null;
     this.fallbackAltAudio = null;
-    await this.loadDirectUrlInternal(gen, attempt, url, startMs, forceRebuild, false, effectiveAutoResume);
+    await this.loadDirectUrlInternal(gen, attempt, url, effectiveDirectStartMs, forceRebuild, false, effectiveAutoResume);
   }
 
   getState(): string {
@@ -4884,6 +4897,19 @@ export class AvPlayerController implements SystemMediaHost {
     const stuckBuffering: boolean = this.isBufferingNow &&
       this.bufferingStartTs > 0 &&
       (Date.now() - this.bufferingStartTs) >= 3500;
+
+    // 冷启动装载首帧窗口内处于 idle/initialized 且未出错时，仅更新 pendingSeekMs 交由 prepared 态定位，避免误拆在途 AVPlayer 触发 user-seek-bad-state
+    const inActiveColdStartup: boolean = !this.firstFrameEmitted &&
+      !this.hadFatalError &&
+      !proxyDead &&
+      !stuckBuffering &&
+      this.loadStartTs > 0 &&
+      (Date.now() - this.loadStartTs) < 5000 &&
+      (st === 'idle' || st === 'initialized');
+    if (inActiveColdStartup) {
+      this.pendingSeekMs = clamped;
+      return;
+    }
 
     // 若播放器已陷入持续卡加载 (>=3.5s)、代理通道已失活或底层进入异常态，拖拽进度条直接触发原位重建脱困
     if (this.hasRecoverableSource() &&

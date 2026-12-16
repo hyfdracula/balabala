@@ -160,6 +160,7 @@ const PLAYBACK_FIELDS: Set<string> = new Set<string>([
   'landscapeFsSwipeDownPortrait',
   'exitFullscreenOnComplete',
   'defaultExpandDesc',
+  'playerSeasonShowPreview',
   'showRelatedVideos',
   'showFullscreenLockBtn',
   'fullscreenClockMode',

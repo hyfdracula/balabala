@@ -22,6 +22,8 @@ import { BiliVideoApi, qualityLabelOf, VideoActionResult, VideoRelationState } f
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { AudioPlayerManager, audioQualityShortLabel } from '../../core/player/AudioPlayerManager';
 import { PrefsStore } from '../../core/storage/PrefsStore';
+import { DynamicStatStore } from '../dynamic/DynamicStatStore';
+import { playerClampSliderValueMs, shouldAcceptSimpleSliderEnd } from '../player/PlayerSliderClockRules';
 
 const PHONE_VIEW_TABS: SegmentOption[] = [
   { id: 'disc', label: '唱片' },
@@ -195,6 +197,7 @@ export struct AudioPlayerPage {
       }
       if (!this.likePending) {
         this.liked = rel.like;
+        DynamicStatStore.syncVideoLikeState(cur.bvid, cur.aid, rel.like, undefined, false);
       }
     });
   }
@@ -349,6 +352,7 @@ export struct AudioPlayerPage {
       if (res.ok) {
         const finalLiked: boolean = res.liked !== undefined ? res.liked : next;
         this.liked = finalLiked;
+        DynamicStatStore.syncVideoLikeState(cur.bvid, cur.aid, finalLiked, undefined, true);
         if (res.alreadySynced === true) {
           Toast.info(finalLiked ? '你已赞过该稿件' : '已取消点赞');
         } else {
@@ -1193,7 +1197,7 @@ export struct AudioPlayerPage {
       if (!this.audioIsLive) {
         Column({ space: 2 }) {
           Slider({
-            value: this.dragging ? this.dragMs : this.audioPosMs,
+            value: playerClampSliderValueMs(this.dragging ? this.dragMs : this.audioPosMs, this.audioDurMs, 100),
             min: 0,
             max: this.audioDurMs > 0 ? this.audioDurMs : 100,
             step: 500,
@@ -1209,7 +1213,11 @@ export struct AudioPlayerPage {
                 this.dragging = true;
                 this.dragMs = Math.floor(val);
               } else {
+                const wasDragging: boolean = this.dragging;
                 this.dragging = false;
+                if (mode === SliderChangeMode.End && !shouldAcceptSimpleSliderEnd(wasDragging)) {
+                  return;
+                }
                 AudioPlayerManager.shared().seekTo(Math.floor(val));
               }
             })

@@ -38,7 +38,7 @@ import {
   UploadedDynPic,
   UpSpaceRouteParam
 } from '../../common/Types';
-import { BiliUserApi, DynamicFeedPage, DynamicPortalResult, DynamicUpListMoreResult } from '../../core/api/BiliUserApi';
+import { BiliUserApi, DynamicFeedPage, DynamicPortalResult, DynamicThumbResult, DynamicUpListMoreResult } from '../../core/api/BiliUserApi';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import {
   FlatCommentSpacingMetrics,
@@ -52,7 +52,7 @@ import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { setDockHidden, setShellTabScrolled, setTopBarHidden, TopBarScrollTracker } from '../shell/ShellTopBar';
 import { DynBucketEntry, DynamicFeedCard, DynamicLayoutCalc, DynMasonryLayout } from './DynamicCardView';
-import { cloneDynamicItemWithStat, DynamicStatStore } from './DynamicStatStore';
+import { cloneDynamicItemWithStat, computeResolvedLikeCount, DynamicStatStore } from './DynamicStatStore';
 import {
   computeFollowNeighborOffsetX,
   computeFollowNeighborTopY,
@@ -1752,36 +1752,80 @@ export struct DynamicTabPage {
     }
     const latestBase: DynamicFeedItem = this.itemById.get(dynId) ?? item;
     const resolvedCur: DynamicFeedItem = DynamicStatStore.applyToItem(latestBase);
-    const nextLiked: boolean = !resolvedCur.isLiked;
-    const nextLikeCount: number = Math.max(0, resolvedCur.likeCount + (nextLiked ? 1 : -1));
+    const prevLiked: boolean = resolvedCur.isLiked;
+    const prevLikeCount: number = resolvedCur.likeCount;
+    const prevMutAt: number = DynamicStatStore.getLikeMutatedAt(dynId);
+    const nextLiked: boolean = !prevLiked;
+    const optimisticCount: number = computeResolvedLikeCount(prevLiked, prevLikeCount, nextLiked, false);
     this.likingDynIds.add(dynId);
     Haptics.tap();
-    void BiliUserApi.thumbDynamic(dynId, nextLiked).then((ok: boolean) => {
+    // 先行乐观更新本地状态与共享注册表，消除网络往返等待造成的「点击无响应」观感，失败时精准回滚
+    DynamicStatStore.recordLikeMutation(
+      dynId,
+      nextLiked,
+      optimisticCount,
+      resolvedCur.commentCount,
+      resolvedCur.forwardCount,
+      resolvedCur
+    );
+    this.applyLocalStatPatchById(
+      dynId,
+      optimisticCount,
+      nextLiked,
+      resolvedCur.commentCount,
+      resolvedCur.forwardCount
+    );
+    void BiliUserApi.thumbDynamicDetailed(resolvedCur, nextLiked).then((res: DynamicThumbResult) => {
       this.likingDynIds.delete(dynId);
       if (this.pageDisposed) {
         return;
       }
-      if (ok) {
+      if (res.ok) {
+        const finalLiked: boolean = res.liked;
+        const finalCount: number = computeResolvedLikeCount(prevLiked, prevLikeCount, finalLiked, res.alreadySynced === true);
         DynamicStatStore.recordLikeMutation(
           dynId,
-          nextLiked,
-          nextLikeCount,
+          finalLiked,
+          finalCount,
           resolvedCur.commentCount,
           resolvedCur.forwardCount,
           resolvedCur
         );
         this.applyLocalStatPatchById(
           dynId,
-          nextLikeCount,
-          nextLiked,
+          finalCount,
+          finalLiked,
           resolvedCur.commentCount,
           resolvedCur.forwardCount
         );
+        if (res.alreadySynced === true) {
+          Toast.info(finalLiked ? '你已赞过该内容' : '已取消点赞');
+        }
       } else {
-        Toast.err('点赞操作失败');
+        DynamicStatStore.revertLikeMutation(dynId, prevLiked, prevLikeCount, prevMutAt);
+        this.applyLocalStatPatchById(
+          dynId,
+          prevLikeCount,
+          prevLiked,
+          resolvedCur.commentCount,
+          resolvedCur.forwardCount
+        );
+        Toast.err(res.message !== '' ? res.message : '点赞操作失败');
       }
     }).catch(() => {
       this.likingDynIds.delete(dynId);
+      if (this.pageDisposed) {
+        return;
+      }
+      DynamicStatStore.revertLikeMutation(dynId, prevLiked, prevLikeCount, prevMutAt);
+      this.applyLocalStatPatchById(
+        dynId,
+        prevLikeCount,
+        prevLiked,
+        resolvedCur.commentCount,
+        resolvedCur.forwardCount
+      );
+      Toast.err('网络异常，请检查网络后重试');
     });
   }
 

@@ -98,6 +98,11 @@ import {
   mergeFavFolderCovers,
   PlayerFavPickSheetView
 } from '../player/PlayerMediaSheets';
+import { DynamicStatStore } from '../dynamic/DynamicStatStore';
+import {
+  playerClampSliderValueMs,
+  shouldAcceptSimpleSliderEnd
+} from '../player/PlayerSliderClockRules';
 import { STORY_SPEEDS, STORY_TWO_FINGER_HOLD_MS, STORY_TWO_FINGER_MAX_MOVE_VP, STORY_TWO_FINGER_MAX_PINCH_DELTA_VP, STORY_TWO_FINGER_SUPPRESS_MS, storyQualityLabel, StoryQualityOption, StoryHeartBurst, StoryPlayerSlot, StoryFeedDataSource, StorySlideSurface, storyTouchPointX, storyTouchPointY, storyCollectActiveTouches, storyShouldSkipNextPreload, storyResolveItemBvid, storyEffectiveSlotSurfaceId, storyMarkItemSeen, storyMergeDanmakus, storySpeedUnlockModeNow, storySyncSlotIndices, storyResolveCurrentUserMid } from './StorySlideAndHelpers';
 import {
   planStoryNotInterested,
@@ -4519,6 +4524,7 @@ export struct StoryPage {
         } else if (!rel.like && this.likedIds.indexOf(key) >= 0) {
           this.likedIds = this.likedIds.filter((k: string) => k !== key);
         }
+        DynamicStatStore.syncVideoLikeState(bvid, item.aid, rel.like, undefined, false);
       }
       if (rel.favorite && this.favedIds.indexOf(key) < 0) {
         this.favedIds = this.favedIds.concat([key]);
@@ -4624,6 +4630,7 @@ export struct StoryPage {
         if (likeDelta !== 0) {
           this.applyLocalLikeDelta(it, likeDelta);
         }
+        DynamicStatStore.syncVideoLikeState(bvid, it.aid, finalLiked, undefined, true);
       } else {
         Toast.err(res.message !== '' ? res.message : '点赞失败，请稍后重试');
       }
@@ -6765,7 +6772,10 @@ export struct StoryPage {
                         .maxLines(1)
                         .flexShrink(0)
                       Slider({
-                        value: (this.isSeeking || this.isPanSeeking) ? this.seekPreviewMs : this.currentMs,
+                        value: playerClampSliderValueMs(
+                          (this.isSeeking || this.isPanSeeking) ? this.seekPreviewMs : this.currentMs,
+                          this.durationMs
+                        ),
                         min: 0,
                         max: Math.max(1000, this.durationMs),
                         style: SliderStyle.OutSet
@@ -6782,7 +6792,11 @@ export struct StoryPage {
                             this.isSeeking = true;
                             this.seekPreviewMs = val;
                           } else {
+                            const wasSeeking: boolean = this.isSeeking;
                             this.isSeeking = false;
+                            if (mode === SliderChangeMode.End && !shouldAcceptSimpleSliderEnd(wasSeeking)) {
+                              return;
+                            }
                             this.currentMs = val;
                             this.dmHitBridge.setTimeMs(val);
                             this.danmakuSeekRev += 1;

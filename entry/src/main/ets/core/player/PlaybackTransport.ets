@@ -210,6 +210,36 @@ export function shouldIgnoreSuddenEofTimeJump(input: SuddenEofTimeJumpInput): bo
 }
 
 /**
+ * 判定起播阶段待执行的初始定位点（pendingSeekMs / startMs）是否贴死或越过片尾：
+ * - 若新视频起播即携带 >= duration - endGuardMs 的定位点，原生 AVPlayer 会在首帧瞬间滑入 completed 态；
+ * - 常规视频（>= 4s）保留 1.5s 片尾安全裕度，极短视频保留 20%（至少 400ms）裕度。
+ */
+export function shouldDropStartupSeekNearEnd(targetSeekMs: number, totalDurationMs: number): boolean {
+  if (!Number.isFinite(targetSeekMs) || targetSeekMs <= 0) {
+    return false;
+  }
+  if (!Number.isFinite(totalDurationMs) || totalDurationMs <= 0) {
+    return false;
+  }
+  const endGuardMs: number = totalDurationMs >= 4000
+    ? 1500
+    : Math.max(400, Math.floor(totalDurationMs * 0.2));
+  return targetSeekMs >= (totalDurationMs - endGuardMs);
+}
+
+/** 在起播装填流前校验初始 startMs：贴近/越过片尾时归零从头起播，避免直接进入已播完态 */
+export function sanitizeStartupStartPosMs(startMs: number, durationMs: number): number {
+  const safeMs: number = Number.isFinite(startMs) && startMs > 0 ? Math.floor(startMs) : 0;
+  if (safeMs <= 0) {
+    return 0;
+  }
+  if (shouldDropStartupSeekNearEnd(safeMs, durationMs)) {
+    return 0;
+  }
+  return safeMs;
+}
+
+/**
  * 传输层纯逻辑选轨、CDN 优选、多码率阶梯与杜比视界/HDR 降级引擎（零 HarmonyOS SDK 依赖）：
  * 全链路严格坚守 `126 (杜比视界) -> 125 (HDR 真彩) -> 120 (4K SDR)` 降级顺序与 Stage 1 125 保留不误降 AVC。
  */

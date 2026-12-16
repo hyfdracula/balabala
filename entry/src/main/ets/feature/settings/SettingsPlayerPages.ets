@@ -2861,6 +2861,20 @@ export struct SettingsPlayerPage {
                 })
                 .id('settings_action_bar_entry_simple')
                 SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.rectangle_stack'),
+                  title: '详情页合集显示视频预览',
+                  subtitle: '默认在简介页展开合集视频预览条；关闭后改为官方精简横条，点击再展开选集，减少左滑进评论区误滑合集',
+                  isOn: this.cfg.playerSeasonShowPreview,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.playerSeasonShowPreview = v; });
+                    Toast.ok(v ? '已开启详情页合集视频预览' : '已切换为官方精简合集横条');
+                  }
+                })
+                .id('settings_player_season_preview_toggle_simple')
+                SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.AI_subtitles'),
                   title: '播放控件显示 AI 字幕按钮',
@@ -2902,7 +2916,8 @@ export struct SettingsPlayerPage {
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(settingsCardBorder(
               this.hdsOn,
-              this.highlightAnchor === 'behavior' || (this.simpleSettingsMode && this.highlightAnchor === 'action_bar')
+              this.highlightAnchor === 'behavior' ||
+                (this.simpleSettingsMode && (this.highlightAnchor === 'action_bar' || this.highlightAnchor === 'season_preview'))
             ))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
@@ -2922,6 +2937,7 @@ export struct SettingsPlayerPage {
               this.recordAnchor('behavior', n);
               if (this.simpleSettingsMode) {
                 this.recordAnchor('action_bar', n);
+                this.recordAnchor('season_preview', n);
               }
             })
 
@@ -3348,6 +3364,20 @@ export struct SettingsPlayerPage {
                 })
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.rectangle_stack'),
+                  title: '详情页合集显示视频预览',
+                  subtitle: '默认在简介页直接展开合集视频横向预览；关闭后改为官方精简横条，点击再展开完整选集列表，减少左滑进评论区时误滑合集',
+                  isOn: this.cfg.playerSeasonShowPreview,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_panel', 400),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.playerSeasonShowPreview = v; });
+                    Toast.ok(v ? '已开启详情页合集视频预览' : '已切换为官方精简合集横条');
+                  }
+                })
+                  .id('settings_player_season_preview_toggle')
+                SettingsDivider()
+                SettingsToggleRow({
                   icon: $r('sys.symbol.square_grid_2x2'),
                   title: '视频页显示相关推荐',
                   subtitle: '关闭后隐藏简介页底部的相关视频列表，专注当前内容',
@@ -3371,7 +3401,9 @@ export struct SettingsPlayerPage {
               .backgroundColor(Mat.cardBg(this.hdsOn))
               .border(settingsCardBorder(
                 this.hdsOn,
-                this.highlightAnchor === 'panel_tabs' || this.highlightAnchor === 'action_bar'
+                this.highlightAnchor === 'panel_tabs' ||
+                  this.highlightAnchor === 'action_bar' ||
+                  this.highlightAnchor === 'season_preview'
               ))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
@@ -3390,6 +3422,7 @@ export struct SettingsPlayerPage {
                 this.wave.record('c_panel', n);
                 this.recordAnchor('panel_tabs', n);
                 this.recordAnchor('action_bar', n);
+                this.recordAnchor('season_preview', n);
               })
             }
 

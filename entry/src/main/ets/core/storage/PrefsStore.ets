@@ -471,6 +471,7 @@ export interface AppSettings extends DockCustomSnapshot {
   landscapeFsSwipeDownPortrait: boolean; // 横屏全屏中区下滑切换为竖屏全屏，再次下滑退出全屏（默认关闭，保持原下滑直接退出全屏）
   exitFullscreenOnComplete: boolean;
   defaultExpandDesc: boolean; // 默认展开视频简介
+  playerSeasonShowPreview: boolean; // 视频详情页合集列表直接显示横向视频预览（默认开启；关闭后改为官方精简单行横条）
   showRelatedVideos: boolean; // 视频页显示相关推荐
   showFullscreenLockBtn: boolean; // 全屏显示锁屏按钮
   fullscreenClockMode: string; // 'off' | 'controls_only' | 'always'（全屏状态信息显示时机，默认关闭保持现有界面）
@@ -844,6 +845,7 @@ export function defaultAppSettings(): AppSettings {
     landscapeFsSwipeDownPortrait: false,
     exitFullscreenOnComplete: false,
     defaultExpandDesc: false,
+    playerSeasonShowPreview: true,
     showRelatedVideos: true,
     showFullscreenLockBtn: true,
     fullscreenClockMode: 'off',
@@ -1540,6 +1542,7 @@ export class PrefsStore {
         out.landscapeFsSwipeDownPortrait = mergeBool('landscapeFsSwipeDownPortrait', def.landscapeFsSwipeDownPortrait);
         out.exitFullscreenOnComplete = mergeBool('exitFullscreenOnComplete', def.exitFullscreenOnComplete);
         out.defaultExpandDesc = mergeBool('defaultExpandDesc', def.defaultExpandDesc);
+        out.playerSeasonShowPreview = mergeBool('playerSeasonShowPreview', def.playerSeasonShowPreview);
         out.showRelatedVideos = mergeBool('showRelatedVideos', def.showRelatedVideos);
         out.showFullscreenLockBtn = mergeBool('showFullscreenLockBtn', def.showFullscreenLockBtn);
         const rawFsClockMode: string = mergeStr('fullscreenClockMode', def.fullscreenClockMode);
@@ -2416,6 +2419,16 @@ export class PrefsStore {
     PrefsStore.saveSettings(s);
   }
 
+  static setPlayerSeasonShowPreview(showPreview: boolean): void {
+    const s: AppSettings = PrefsStore.settings();
+    if (s.playerSeasonShowPreview === showPreview) {
+      AppStorage.setOrCreate(StorageKeys.PLAYER_SEASON_SHOW_PREVIEW, showPreview);
+      return;
+    }
+    s.playerSeasonShowPreview = showPreview;
+    PrefsStore.saveSettings(s);
+  }
+
   static saveAudioMiniRightYRatio(ratio: number): void {
     const safe: number = Number.isFinite(ratio) ? Math.max(0, Math.min(1, ratio)) : 0.12;
     const rounded: number = Math.round(safe * 1000) / 1000;
@@ -2509,6 +2522,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('playerWideSplitRatio', normalizeWideSplitRatio(cfg.playerWideSplitRatio));
     AppStorage.setOrCreate(StorageKeys.PLAYER_SPLIT_DRAG_RESIZE_ON, cfg.playerSplitDragResizeOn);
     AppStorage.setOrCreate(StorageKeys.PLAYER_DUAL_SPLIT_RATIO, normalizeDualSplitRatio(cfg.playerDualSplitRatio));
+    AppStorage.setOrCreate(StorageKeys.PLAYER_SEASON_SHOW_PREVIEW, cfg.playerSeasonShowPreview);
     AppStorage.setOrCreate('centerPlayBtn', cfg.centerPlayBtn);
     AppStorage.setOrCreate('centerPlayBtnMinimal', cfg.centerPlayBtnMinimal);
     AppStorage.setOrCreate('doubleTapSilentPause', cfg.doubleTapSilentPause);

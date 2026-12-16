@@ -18,6 +18,8 @@ export interface DynamicStatPatch {
 
 export interface DynamicStatEntry {
   dynId: string;
+  videoBvid: string;
+  videoAid: number;
   likeCount: number;
   commentCount: number;
   forwardCount: number;
@@ -35,6 +37,43 @@ export interface DynamicStatEntry {
   commentMutDir: number; // 1 = post, -1 = delete, 0 = none
   forwardMutatedAt: number;
   hasFullStat: boolean;
+}
+
+export function computeResolvedLikeCount(
+  prevLiked: boolean,
+  prevCount: number,
+  nextLiked: boolean,
+  alreadySynced: boolean
+): number {
+  const safePrev: number = Math.max(0, Number.isFinite(prevCount) ? Math.floor(prevCount) : 0);
+  if (alreadySynced || prevLiked === nextLiked) {
+    return safePrev;
+  }
+  return Math.max(0, safePrev + (nextLiked ? 1 : -1));
+}
+
+function isArchiveBackedDynamicItem(item?: DynamicFeedItem): boolean {
+  if (item === undefined) {
+    return false;
+  }
+  if (item.type === 'DYNAMIC_TYPE_FORWARD' || item.type === 'DYNAMIC_TYPE_UGC_SEASON' || item.origItem !== undefined) {
+    return false;
+  }
+  return item.videoBvid.trim() !== '' || (Number.isFinite(item.videoAid) && item.videoAid > 0);
+}
+
+function resolveEntryVideoBvid(prev: DynamicStatEntry | undefined, item?: DynamicFeedItem): string {
+  if (isArchiveBackedDynamicItem(item) && item !== undefined && item.videoBvid.trim() !== '') {
+    return item.videoBvid.trim();
+  }
+  return prev !== undefined ? prev.videoBvid : '';
+}
+
+function resolveEntryVideoAid(prev: DynamicStatEntry | undefined, item?: DynamicFeedItem): number {
+  if (isArchiveBackedDynamicItem(item) && item !== undefined && Number.isFinite(item.videoAid) && item.videoAid > 0) {
+    return Math.floor(item.videoAid);
+  }
+  return prev !== undefined ? prev.videoAid : 0;
 }
 
 export function isPartialOpusDynamic(item: DynamicFeedItem): boolean {
@@ -301,6 +340,8 @@ export class DynamicStatRegistry {
 
     const nextEntry: DynamicStatEntry = {
       dynId: id,
+      videoBvid: resolveEntryVideoBvid(prev, item),
+      videoAid: resolveEntryVideoAid(prev, item),
       likeCount: nextLikeCount,
       commentCount: nextCommentCount,
       forwardCount: nextForwardCount,
@@ -353,6 +394,8 @@ export class DynamicStatRegistry {
     const prev: DynamicStatEntry | undefined = this.entries.get(dynId);
     const nextEntry: DynamicStatEntry = {
       dynId: dynId,
+      videoBvid: resolveEntryVideoBvid(prev, baseItem),
+      videoAid: resolveEntryVideoAid(prev, baseItem),
       likeCount: Math.max(0, nextLikeCount),
       commentCount: prev !== undefined ? prev.commentCount : Math.max(0, fallbackCommentCount),
       forwardCount: prev !== undefined ? prev.forwardCount : Math.max(0, fallbackForwardCount),
@@ -407,6 +450,8 @@ export class DynamicStatRegistry {
     const nextCommentCount: number = Math.max(0, curBase + delta);
     const nextEntry: DynamicStatEntry = {
       dynId: dynId,
+      videoBvid: resolveEntryVideoBvid(prev, baseItem),
+      videoAid: resolveEntryVideoAid(prev, baseItem),
       likeCount: prev !== undefined ? prev.likeCount : (baseItem !== undefined ? Math.max(0, baseItem.likeCount) : 0),
       commentCount: nextCommentCount,
       forwardCount: prev !== undefined
@@ -483,6 +528,8 @@ export class DynamicStatRegistry {
 
     const nextEntry: DynamicStatEntry = {
       dynId: dynId,
+      videoBvid: resolveEntryVideoBvid(prev, baseItem),
+      videoAid: resolveEntryVideoAid(prev, baseItem),
       likeCount: prev !== undefined ? prev.likeCount : (baseItem !== undefined ? Math.max(0, baseItem.likeCount) : 0),
       commentCount: resolvedCount,
       forwardCount: prev !== undefined
@@ -539,6 +586,8 @@ export class DynamicStatRegistry {
     const nextForwardCount: number = Math.max(0, curBase + delta);
     const nextEntry: DynamicStatEntry = {
       dynId: dynId,
+      videoBvid: resolveEntryVideoBvid(prev, baseItem),
+      videoAid: resolveEntryVideoAid(prev, baseItem),
       likeCount: prev !== undefined ? prev.likeCount : (baseItem !== undefined ? Math.max(0, baseItem.likeCount) : 0),
       commentCount: prev !== undefined
         ? prev.commentCount
@@ -576,6 +625,176 @@ export class DynamicStatRegistry {
     }
     this.entries.set(dynId, nextEntry);
     return nextForwardCount;
+  }
+
+  getLikeMutatedAt(dynId: string): number {
+    const entry: DynamicStatEntry | undefined = dynId !== '' ? this.entries.get(dynId) : undefined;
+    return entry !== undefined ? entry.likeMutatedAt : 0;
+  }
+
+  /** 乐观点赞请求失败时精准回滚本地状态与 15s 写保护时间戳，避免残留假状态或假锁 */
+  revertLikeMutation(
+    dynId: string,
+    prevLiked: boolean,
+    prevLikeCount: number,
+    prevLikeMutatedAt: number,
+    nowMs: number = Date.now()
+  ): boolean {
+    if (dynId === '') {
+      return false;
+    }
+    const prev: DynamicStatEntry | undefined = this.entries.get(dynId);
+    if (prev === undefined) {
+      return false;
+    }
+    const nextCount: number = Math.max(0, Number.isFinite(prevLikeCount) ? Math.floor(prevLikeCount) : 0);
+    const nextMutAt: number = Math.max(0, Number.isFinite(prevLikeMutatedAt) ? Math.floor(prevLikeMutatedAt) : 0);
+    const changed: boolean = prev.isLiked !== prevLiked ||
+      prev.likeCount !== nextCount ||
+      prev.likeMutatedAt !== nextMutAt;
+    if (!changed) {
+      return false;
+    }
+    const nextEntry: DynamicStatEntry = {
+      dynId: prev.dynId,
+      videoBvid: prev.videoBvid,
+      videoAid: prev.videoAid,
+      likeCount: nextCount,
+      commentCount: prev.commentCount,
+      forwardCount: prev.forwardCount,
+      isLiked: prevLiked,
+      pubTime: prev.pubTime,
+      videoPlayText: prev.videoPlayText,
+      videoDanmakuText: prev.videoDanmakuText,
+      hasLiveStatus: prev.hasLiveStatus,
+      liveStatus: prev.liveStatus,
+      hasOrigLiveStatus: prev.hasOrigLiveStatus,
+      origLiveStatus: prev.origLiveStatus,
+      updatedAt: nowMs,
+      likeMutatedAt: nextMutAt,
+      commentMutatedAt: prev.commentMutatedAt,
+      commentMutDir: prev.commentMutDir,
+      forwardMutatedAt: prev.forwardMutatedAt,
+      hasFullStat: prev.hasFullStat
+    };
+    this.entries.set(dynId, nextEntry);
+    return true;
+  }
+
+  /**
+   * 播放页 / Story 页 / 听视频页视频点赞或关系态回同步到对应的视频动态条目（仅匹配非转发的稿件动态）：
+   * - isLocalMutation=true：用户主动点赞/投币带赞/三连，立即覆盖并开启 15s 读库延迟保护；
+   * - isLocalMutation=false：被动 fetchVideoRelation 拉取，若 15s 本地写保护仍在生效则不反向回弹。
+   */
+  syncVideoLikeState(
+    bvid: string,
+    aid: number,
+    liked: boolean,
+    exactLikeCount?: number,
+    isLocalMutation: boolean = true,
+    nowMs: number = Date.now()
+  ): boolean {
+    const cleanBv: string = bvid.trim();
+    const cleanAid: number = (Number.isFinite(aid) && aid > 0) ? Math.floor(aid) : 0;
+    if (cleanBv === '' && cleanAid <= 0) {
+      return false;
+    }
+    const hasExact: boolean = exactLikeCount !== undefined && Number.isFinite(exactLikeCount) && exactLikeCount >= 0;
+    const safeExact: number = hasExact ? Math.floor(exactLikeCount as number) : 0;
+    let anyChanged: boolean = false;
+    const updates: DynamicStatEntry[] = [];
+    this.entries.forEach((prev: DynamicStatEntry) => {
+      const bvMatch: boolean = cleanBv !== '' && prev.videoBvid !== '' && prev.videoBvid === cleanBv;
+      const aidMatch: boolean = cleanAid > 0 && prev.videoAid > 0 && prev.videoAid === cleanAid;
+      if (!bvMatch && !aidMatch) {
+        return;
+      }
+      const likeGuardActive: boolean = prev.likeMutatedAt > 0 &&
+        (nowMs - prev.likeMutatedAt) >= 0 &&
+        (nowMs - prev.likeMutatedAt) < DYN_STAT_MUTATION_GUARD_MS;
+      if (!isLocalMutation && likeGuardActive && prev.isLiked !== liked) {
+        return;
+      }
+      const nextCount: number = hasExact
+        ? safeExact
+        : (prev.isLiked !== liked ? Math.max(0, prev.likeCount + (liked ? 1 : -1)) : prev.likeCount);
+      const nextMutAt: number = isLocalMutation ? nowMs : 0;
+      if (prev.isLiked === liked && prev.likeCount === nextCount && prev.likeMutatedAt === nextMutAt) {
+        return;
+      }
+      updates.push({
+        dynId: prev.dynId,
+        videoBvid: prev.videoBvid !== '' ? prev.videoBvid : cleanBv,
+        videoAid: prev.videoAid > 0 ? prev.videoAid : cleanAid,
+        likeCount: nextCount,
+        commentCount: prev.commentCount,
+        forwardCount: prev.forwardCount,
+        isLiked: liked,
+        pubTime: prev.pubTime,
+        videoPlayText: prev.videoPlayText,
+        videoDanmakuText: prev.videoDanmakuText,
+        hasLiveStatus: prev.hasLiveStatus,
+        liveStatus: prev.liveStatus,
+        hasOrigLiveStatus: prev.hasOrigLiveStatus,
+        origLiveStatus: prev.origLiveStatus,
+        updatedAt: nowMs,
+        likeMutatedAt: nextMutAt,
+        commentMutatedAt: prev.commentMutatedAt,
+        commentMutDir: prev.commentMutDir,
+        forwardMutatedAt: prev.forwardMutatedAt,
+        hasFullStat: prev.hasFullStat
+      });
+    });
+    for (let i = 0; i < updates.length; i++) {
+      this.entries.set(updates[i].dynId, updates[i]);
+      anyChanged = true;
+    }
+    return anyChanged;
+  }
+
+  applyToDetailItem(item: DynamicFeedItem): DynamicFeedItem {
+    if (item.id === '') {
+      return item;
+    }
+    const snap: DynamicStatEntry | undefined = this.entries.get(item.id);
+    if (snap === undefined) {
+      return item;
+    }
+    const nextPubTime: string = item.pubTime !== '' ? item.pubTime : snap.pubTime;
+    const nextPlayText: string = snap.videoPlayText !== '' ? snap.videoPlayText : item.videoPlayText;
+    const nextDanmakuText: string | undefined = snap.videoDanmakuText !== ''
+      ? snap.videoDanmakuText
+      : item.videoDanmakuText;
+    const nextLiveStatus: number | undefined = snap.hasLiveStatus ? snap.liveStatus : item.liveStatus;
+    const origLiveChanged: boolean = item.origItem !== undefined &&
+      snap.hasOrigLiveStatus &&
+      item.origItem.liveStatus !== snap.origLiveStatus;
+
+    if (
+      item.likeCount === snap.likeCount &&
+      item.commentCount === snap.commentCount &&
+      item.forwardCount === snap.forwardCount &&
+      item.isLiked === snap.isLiked &&
+      item.pubTime === nextPubTime &&
+      item.videoPlayText === nextPlayText &&
+      item.videoDanmakuText === nextDanmakuText &&
+      item.liveStatus === nextLiveStatus &&
+      !origLiveChanged
+    ) {
+      return item;
+    }
+
+    return cloneDynamicItemWithStat(item, {
+      likeCount: snap.likeCount,
+      commentCount: snap.commentCount,
+      forwardCount: snap.forwardCount,
+      isLiked: snap.isLiked,
+      pubTime: nextPubTime,
+      videoPlayText: nextPlayText,
+      videoDanmakuText: nextDanmakuText,
+      liveStatus: nextLiveStatus,
+      origLiveStatus: snap.hasOrigLiveStatus ? snap.origLiveStatus : undefined
+    });
   }
 
   applyToItem(item: DynamicFeedItem): DynamicFeedItem {
@@ -829,8 +1048,39 @@ export class DynamicStatStore {
     return next;
   }
 
+  static getLikeMutatedAt(dynId: string): number {
+    return DynamicStatStore.registry.getLikeMutatedAt(dynId);
+  }
+
+  static revertLikeMutation(
+    dynId: string,
+    prevLiked: boolean,
+    prevLikeCount: number,
+    prevLikeMutatedAt: number
+  ): void {
+    if (DynamicStatStore.registry.revertLikeMutation(dynId, prevLiked, prevLikeCount, prevLikeMutatedAt, Date.now())) {
+      DynamicStatStore.bumpRev();
+    }
+  }
+
+  static syncVideoLikeState(
+    bvid: string,
+    aid: number,
+    liked: boolean,
+    exactLikeCount?: number,
+    isLocalMutation: boolean = true
+  ): void {
+    if (DynamicStatStore.registry.syncVideoLikeState(bvid, aid, liked, exactLikeCount, isLocalMutation, Date.now())) {
+      DynamicStatStore.bumpRev();
+    }
+  }
+
   static applyToItem(item: DynamicFeedItem): DynamicFeedItem {
     return DynamicStatStore.registry.applyToItem(item);
+  }
+
+  static applyToDetailItem(item: DynamicFeedItem): DynamicFeedItem {
+    return DynamicStatStore.registry.applyToDetailItem(item);
   }
 
   static mergeDetailItem(prev: DynamicFeedItem, full: DynamicFeedItem): DynamicFeedItem {

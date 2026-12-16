@@ -900,10 +900,14 @@ export struct DynamicFeedCard {
           .contentTransition(Motion.numTransitionIfPos(this.curItem().likeCount))
       }
       .padding({
-        right: this.actionDense(listCompact) ? 10 : (this.actionCompact(listCompact) ? 12 : 20),
-        top: this.actionDense(listCompact) ? 2 : 4,
-        bottom: this.actionDense(listCompact) ? 2 : 4
+        right: this.actionDense(listCompact) ? 10 : (this.actionCompact(listCompact) ? 14 : 20),
+        top: this.actionDense(listCompact) ? 6 : 8,
+        bottom: this.actionDense(listCompact) ? 6 : 8
       })
+      .constraintSize({ minHeight: this.actionDense(listCompact) ? 28 : 34 })
+      .alignItems(VerticalAlign.Center)
+      .accessibilityText(this.curItem().isLiked ? '取消点赞' : '点赞')
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
       .onClick(() => {
         this.onToggleLike(this.curItem(), this.curIndex());
       })
@@ -918,10 +922,14 @@ export struct DynamicFeedCard {
           .contentTransition(Motion.numTransitionIfPos(this.curItem().commentCount))
       }
       .padding({
-        right: this.actionDense(listCompact) ? 6 : (this.actionCompact(listCompact) ? 12 : 20),
-        top: this.actionDense(listCompact) ? 2 : 4,
-        bottom: this.actionDense(listCompact) ? 2 : 4
+        left: this.actionDense(listCompact) ? 2 : 4,
+        right: this.actionDense(listCompact) ? 6 : (this.actionCompact(listCompact) ? 14 : 20),
+        top: this.actionDense(listCompact) ? 6 : 8,
+        bottom: this.actionDense(listCompact) ? 6 : 8
       })
+      .constraintSize({ minHeight: this.actionDense(listCompact) ? 28 : 34 })
+      .alignItems(VerticalAlign.Center)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
       .onClick(() => {
         this.onOpenDetail(this.curItem(), true);
       })
@@ -936,7 +944,10 @@ export struct DynamicFeedCard {
             .fontColor(Tokens.dim2)
             .contentTransition(Motion.numTransitionIfPos(this.curItem().forwardCount))
         }
-        .padding({ right: this.actionCompact(listCompact) ? 8 : 16, top: 4, bottom: 4 })
+        .padding({ left: 4, right: this.actionCompact(listCompact) ? 10 : 16, top: 8, bottom: 8 })
+        .constraintSize({ minHeight: 34 })
+        .alignItems(VerticalAlign.Center)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
         .onClick(() => {
           this.onOpenRepost(this.curItem());
         })
@@ -955,7 +966,10 @@ export struct DynamicFeedCard {
               .fontColor(Tokens.dim2)
           }
         }
-        .padding({ left: 6, top: 4, bottom: 4 })
+        .padding({ left: 6, right: 4, top: 8, bottom: 8 })
+        .constraintSize({ minHeight: 34 })
+        .alignItems(VerticalAlign.Center)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
         .onClick(() => {
           this.onDelete(this.curItem());
         })

@@ -117,6 +117,7 @@ export class StorageKeys {
   static readonly REMEMBER_AUDIO_ONLY_MODE: string = 'rememberAudioOnlyMode';
   static readonly PLAYER_SPLIT_DRAG_RESIZE_ON: string = 'playerSplitDragResizeOn';
   static readonly PLAYER_DUAL_SPLIT_RATIO: string = 'playerDualSplitRatio';
+  static readonly PLAYER_SEASON_SHOW_PREVIEW: string = 'playerSeasonShowPreview';
   static readonly SEASON_FAV_TICK: string = 'seasonFavTick';
   static readonly SEASON_FAV_LAST_CHANGE: string = 'seasonFavLastChange';
   static readonly PLAYER_FS_ORIENT_SWITCH_BTN: string = 'playerFsOrientSwitchBtn';

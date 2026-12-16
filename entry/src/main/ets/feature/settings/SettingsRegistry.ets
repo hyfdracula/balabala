@@ -432,11 +432,23 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     id: 'sr_player_panel_tabs',
     title: '信息面板标签页、左右滑动调节评论区大小、大屏分栏与下方双栏布局',
     subtitle: '播放与手势 → 播放设置 → 详情页与信息面板',
-    keywords: '默认页面 标签页 信息面板 信息面板标签页 顶栏标签 面板标签 AI总结 AI 总结 AI总结标签 评论标签 推荐标签 排序 双栏 下方双栏 下方双栏比例 折叠屏 三折叠 三折叠屏 平板分栏 分栏比例 评论区占比 评论区宽度 评论区大小 左右滑动 滑动调节 调节评论区 拖拽调节 拖拽手柄 恢复默认 视频区比例 拖动调节 左简介右评论 展开简介 相关推荐 在看人数',
+    keywords: '默认页面 标签页 信息面板 信息面板标签页 顶栏标签 面板标签 AI总结 AI 总结 AI总结标签 评论标签 推荐标签 排序 双栏 下方双栏 下方双栏比例 折叠屏 三折叠 三折叠屏 平板分栏 分栏比例 评论区占比 评论区宽度 评论区大小 左右滑动 滑动调节 调节评论区 拖拽调节 拖拽手柄 恢复默认 视频区比例 拖动调节 左简介右评论 展开简介 合集 合集预览 精简横条 相关推荐 在看人数',
     group: '播放与手势',
     route: 'settings_player',
     anchorId: 'panel_tabs',
     basic: false,
+    simpleId: 'play_settings'
+  },
+  {
+    id: 'sr_player_season_preview',
+    title: '详情页合集显示视频预览（关闭切换为官方精简横条）',
+    simpleTitle: '详情页合集精简横条 / 视频预览',
+    subtitle: '播放与手势 → 播放设置 → 详情页与信息面板',
+    keywords: '合集 合集列表 合集预览 合集视频预览 视频预览 精简横条 官方样式 官方形式 折叠合集 收起合集 选集 左滑 评论区 误滑 误触 简介页 详情页',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'season_preview',
+    basic: true,
     simpleId: 'play_settings'
   },
   {

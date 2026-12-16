@@ -22,9 +22,12 @@ import { PrefsStore } from '../storage/PrefsStore';
 import { asNum, asObj, asStr } from './BiliApiJson';
 import {
   BiliDynamicApi,
+  buildDynamicThumbTarget,
   DynamicFeedPage,
   DynamicPortalResult,
   DynamicReserveClickResult,
+  DynamicThumbResult,
+  DynamicThumbTarget,
   DynamicUpListMoreResult,
   RepostVideoResult
 } from './BiliDynamicApi';
@@ -70,6 +73,8 @@ export {
   DynamicFeedPage,
   DynamicPortalResult,
   DynamicReserveClickResult,
+  DynamicThumbResult,
+  DynamicThumbTarget,
   DynamicUpListMoreResult,
   RepostVideoResult
 } from './BiliDynamicApi';
@@ -604,6 +609,10 @@ export class BiliUserApi {
 
   static async fetchDynamicDetail(dynId: string): Promise<DynamicFeedItem | null> {
     return await BiliDynamicApi.fetchDynamicDetail(dynId);
+  }
+
+  static async thumbDynamicDetailed(item: DynamicFeedItem, like: boolean): Promise<DynamicThumbResult> {
+    return await BiliDynamicApi.thumbDynamicDetailed(buildDynamicThumbTarget(item), like);
   }
 
   static async thumbDynamic(dynId: string, like: boolean): Promise<boolean> {

@@ -41,6 +41,7 @@ export interface MineShortcutMeta {
   desc: string;
   simpleGateId: string;
   unit: string;
+  showCount: boolean;
 }
 
 export const MINE_SHORTCUT_CATALOG: MineShortcutMeta[] = [
@@ -49,63 +50,72 @@ export const MINE_SHORTCUT_CATALOG: MineShortcutMeta[] = [
     title: '历史记录',
     desc: '观看视频与直播历史，支持断点续播',
     simpleGateId: 'mine_history',
-    unit: '条'
+    unit: '',
+    showCount: false
   },
   {
     id: MINE_SHORTCUT_OFFLINE,
     title: '离线缓存',
     desc: '本机已缓存视频与离线播放管理',
     simpleGateId: 'mine_offline',
-    unit: '个'
+    unit: '个',
+    showCount: true
   },
   {
     id: MINE_SHORTCUT_AI,
     title: 'AI 总结',
     desc: '已保存的视频 AI 总结库',
     simpleGateId: 'mine_ai',
-    unit: '篇'
+    unit: '篇',
+    showCount: true
   },
   {
     id: MINE_SHORTCUT_NOTES,
     title: '视频笔记',
     desc: '本地视频时间戳笔记库',
     simpleGateId: 'mine_notes',
-    unit: '条'
+    unit: '条',
+    showCount: true
   },
   {
     id: MINE_SHORTCUT_FAVORITES,
     title: '我的收藏',
     desc: '直达全部收藏夹与已收藏视频',
     simpleGateId: '',
-    unit: '个'
+    unit: '个',
+    showCount: true
   },
   {
     id: MINE_SHORTCUT_WATCH_LATER,
     title: '稍后再看',
     desc: '直达稍后再看待播队列与全部连播',
     simpleGateId: '',
-    unit: '个'
+    unit: '个',
+    showCount: true
   },
   {
     id: MINE_SHORTCUT_BANGUMI,
     title: '追番影视',
     desc: '直达我的追番、国创与追剧列表',
     simpleGateId: '',
-    unit: '部'
+    unit: '部',
+    showCount: true
   },
   {
     id: MINE_SHORTCUT_MESSAGES,
     title: '消息中心',
     desc: '回复、私信、@ 与获赞通知',
     simpleGateId: '',
-    unit: '条'
+    unit: '条',
+    showCount: true
   },
   {
     id: MINE_SHORTCUT_FOLLOWING,
     title: '我的关注',
     desc: '查看已关注 UP 主与分组列表',
     simpleGateId: '',
-    unit: '人'
+    unit: '人',
+    showCount: true
   }
 ];
 
@@ -115,6 +125,7 @@ export interface MineShortcutRowSpec {
 }
 
 export interface MineShortcutCountDisplay {
+  showCount: boolean;
   count: number;
   plusSign: boolean;
   unitText: string;
@@ -194,6 +205,10 @@ export function mineShortcutDesc(id: string): string {
 
 export function mineShortcutSimpleGateId(id: string): string {
   return getMineShortcutMeta(id).simpleGateId;
+}
+
+export function mineShortcutShowCount(id: string): boolean {
+  return getMineShortcutMeta(id).showCount;
 }
 
 export function simpleMineIdToShortcutId(simpleId: string): string {
@@ -322,31 +337,38 @@ export function sumFavoriteMediaCounts(mediaCounts: number[]): number {
   return total;
 }
 
-/** 构造快捷按钮纯数字、+ 后缀与单位文本（确保独立数字 Text 始终只含纯整数，满足 NumericTextTransition 规范） */
+/**
+ * 构造快捷按钮计数展示规格：
+ * - 历史记录（游标分页接口无真实总数）按元数据 showCount = false 显式隐藏条数，杜绝泄露首屏分页上限（如 12+ 条）；
+ * - 其余具备真实总数的入口保持独立纯整数 Text，满足 NumericTextTransition 规范。
+ */
 export function formatMineShortcutCountDisplay(
   id: string,
   rawCount: number,
   hasMore: boolean = false
 ): MineShortcutCountDisplay {
+  const meta: MineShortcutMeta = getMineShortcutMeta(id);
+  if (!meta.showCount) {
+    return {
+      showCount: false,
+      count: 0,
+      plusSign: false,
+      unitText: ''
+    };
+  }
   const safe: number = Number.isFinite(rawCount) && rawCount > 0 ? Math.floor(rawCount) : 0;
   if (id === MINE_SHORTCUT_MESSAGES) {
     return {
+      showCount: true,
       count: safe,
       plusSign: false,
       unitText: safe > 0 ? '未读' : '条'
     };
   }
-  const baseUnit: string = getMineShortcutMeta(id).unit;
-  if (id === MINE_SHORTCUT_HISTORY && hasMore && safe > 0) {
-    return {
-      count: safe,
-      plusSign: true,
-      unitText: baseUnit
-    };
-  }
   return {
+    showCount: true,
     count: safe,
-    plusSign: false,
-    unitText: baseUnit
+    plusSign: hasMore && safe > 0,
+    unitText: meta.unit
   };
 }

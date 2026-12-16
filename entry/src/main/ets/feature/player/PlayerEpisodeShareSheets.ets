@@ -3,6 +3,7 @@ import { ChargeContentLabel, ChargeCoverBadge } from '../../common/ChargeContent
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { StorageKeys } from '../../common/StorageKeys';
+import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { CoverWatchProgressOverlay, WatchProgressInlineTag } from '../../common/WatchProgressBar';
 import {
@@ -17,6 +18,7 @@ import { PrefsStore } from '../../core/storage/PrefsStore';
 import { WatchProgressSummary, formatSeasonWatchedHeader } from '../../core/storage/WatchProgressHelper';
 import { WatchProgressSync } from '../../core/storage/WatchProgressSync';
 import { PlayerPanelDataStore } from './PlayerPanelDataStore';
+import { formatPlayerSeasonPreviewToggleLabel } from './PlayerSeasonCardHelpers';
 
 interface OrderedSeasonEpisode {
   ep: VideoSeasonEpisode;
@@ -74,6 +76,8 @@ export struct PlayerEpisodeListSheetView {
   @StorageLink('darkCoverDim') darkCoverDim: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink(StorageKeys.WATCH_PROGRESS_REV) watchProgressRev: number = 0;
+  @StorageLink(StorageKeys.PLAYER_SEASON_SHOW_PREVIEW) playerSeasonShowPreview: boolean =
+    PrefsStore.settings().playerSeasonShowPreview;
 
   private seasonListScroller: ListScroller = new ListScroller();
   private seasonEpSource: ArrayDataSource<OrderedSeasonEpisode> = new ArrayDataSource<OrderedSeasonEpisode>();
@@ -266,53 +270,100 @@ export struct PlayerEpisodeListSheetView {
       .padding({ left: 16, right: 16, top: 20, bottom: 6 })
       .alignItems(VerticalAlign.Center)
 
-      if (this.activeKind === 'season' && this.canSubscribeSeason) {
+      if (this.activeKind === 'season') {
         Row({ space: 10 }) {
-          Row({ space: 4 }) {
-            if (this.seasonSubPending) {
-              LoadingProgress()
-                .width(12)
-                .height(12)
-                .color(this.seasonSubscribed ? Tokens.dim : Tokens.accentInk)
-            } else {
-              SymbolGlyph(this.seasonSubscribed ? $r('sys.symbol.checkmark') : $r('sys.symbol.plus'))
+          if (this.canSubscribeSeason) {
+            Row({ space: 4 }) {
+              if (this.seasonSubPending) {
+                LoadingProgress()
+                  .width(12)
+                  .height(12)
+                  .color(this.seasonSubscribed ? Tokens.dim : Tokens.accentInk)
+              } else {
+                SymbolGlyph(this.seasonSubscribed ? $r('sys.symbol.checkmark') : $r('sys.symbol.plus'))
+                  .fontSize(12)
+                  .maxFontScale(1.15)
+                  .fontColor([this.seasonSubscribed ? Tokens.dim : Tokens.accentInk])
+              }
+              Text(formatSeasonSubscribeLabel(this.seasonSubscribed, false))
                 .fontSize(12)
                 .maxFontScale(1.15)
-                .fontColor([this.seasonSubscribed ? Tokens.dim : Tokens.accentInk])
+                .maxLines(1)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.seasonSubscribed ? Tokens.dim : Tokens.accentInk)
             }
-            Text(formatSeasonSubscribeLabel(this.seasonSubscribed, false))
-              .fontSize(12)
+            .id('player_episode_sheet_season_sub_btn')
+            .accessibilityText(this.seasonSubscribed ? '取消订阅合集' : '订阅关注合集')
+            .height(30)
+            .padding({ left: 11, right: 12 })
+            .borderRadius(15)
+            .backgroundColor(this.seasonSubscribed ? Tokens.surface2 : Tokens.accent)
+            .border({
+              width: this.seasonSubscribed ? 0.5 : 0,
+              color: Tokens.line
+            })
+            .alignItems(VerticalAlign.Center)
+            .flexShrink(0)
+            .opacity(this.seasonSubPending ? 0.72 : 1)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .onClick(() => {
+              this.onToggleSeasonSubscribe();
+            })
+
+            Text(this.seasonFavCount > 0
+              ? (Format.count(this.seasonFavCount) + '人已订阅')
+              : '订阅后可在「我的收藏 - 订阅」查看')
+              .fontSize(11.5)
+              .fontColor(Tokens.dim2)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+              .constraintSize({ minWidth: 0 })
+          } else {
+            Text('详情页合集显示')
+              .fontSize(11.5)
+              .fontColor(Tokens.dim2)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+              .constraintSize({ minWidth: 0 })
+          }
+
+          Row({ space: 4 }) {
+            SymbolGlyph(this.playerSeasonShowPreview
+              ? $r('sys.symbol.rectangle_stack')
+              : $r('sys.symbol.list_bullet'))
+              .fontSize(11.5)
+              .maxFontScale(1.15)
+              .fontColor([this.playerSeasonShowPreview ? Tokens.accent : Tokens.dim])
+            Text(formatPlayerSeasonPreviewToggleLabel(this.playerSeasonShowPreview))
+              .fontSize(11.5)
               .maxFontScale(1.15)
               .maxLines(1)
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.seasonSubscribed ? Tokens.dim : Tokens.accentInk)
+              .fontColor(this.playerSeasonShowPreview ? Tokens.accent : Tokens.dim)
           }
-          .id('player_episode_sheet_season_sub_btn')
-          .accessibilityText(this.seasonSubscribed ? '取消订阅合集' : '订阅关注合集')
-          .height(30)
-          .padding({ left: 11, right: 12 })
-          .borderRadius(15)
-          .backgroundColor(this.seasonSubscribed ? Tokens.surface2 : Tokens.accent)
+          .id('player_episode_sheet_preview_toggle')
+          .accessibilityText(this.playerSeasonShowPreview
+            ? '当前详情页直接显示合集视频预览，点击切换为精简横条'
+            : '当前详情页使用官方精简合集横条，点击恢复显示合集视频预览')
+          .height(28)
+          .padding({ left: 9, right: 10 })
+          .borderRadius(14)
+          .backgroundColor(this.playerSeasonShowPreview ? Tokens.accentSoft : Tokens.surface2)
           .border({
-            width: this.seasonSubscribed ? 0.5 : 0,
-            color: Tokens.line
+            width: 0.5,
+            color: this.playerSeasonShowPreview ? Tokens.accentTintBorder : Tokens.lineSoft
           })
           .alignItems(VerticalAlign.Center)
           .flexShrink(0)
-          .opacity(this.seasonSubPending ? 0.72 : 1)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
           .onClick(() => {
-            this.onToggleSeasonSubscribe();
+            const next: boolean = !this.playerSeasonShowPreview;
+            Haptics.tick();
+            PrefsStore.setPlayerSeasonShowPreview(next);
+            Toast.ok(next ? '已开启详情页合集视频预览' : '已切换为官方精简合集横条');
           })
-
-          Text(this.seasonFavCount > 0
-            ? (Format.count(this.seasonFavCount) + '人已订阅')
-            : '订阅后可在「我的收藏 - 订阅」查看')
-            .fontSize(11.5)
-            .fontColor(Tokens.dim2)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1)
         }
         .width('100%')
         .padding({ left: 16, right: 16, bottom: 2 })

@@ -107,8 +107,6 @@ export struct MineTabPage {
   @State private profile: AccountProfile = emptyAccountProfile();
   @State private historyItems: VideoCardItem[] = [];
   @State private historyEntries: MineHistoryEntry[] = [];
-  @State private historyCount: number = 0;
-  @State private historyHasMore: boolean = false;
   @State private watchLaterItems: VideoCardItem[] = [];
   @State private watchLaterCount: number = 0;
   @State private favFolders: FavFolderItem[] = [];
@@ -404,11 +402,9 @@ export struct MineTabPage {
     this.historyEntries = nextEntries;
   }
 
-  private applyHistoryItems(items: VideoCardItem[], hasMore: boolean): void {
+  private applyHistoryItems(items: VideoCardItem[]): void {
     this.historyItems = items;
     this.syncHistoryEntries(items);
-    this.historyCount = items.length;
-    this.historyHasMore = hasMore && items.length > 0;
   }
 
   private applyFavFolders(folders: FavFolderItem[]): void {
@@ -442,7 +438,7 @@ export struct MineTabPage {
     }
     if (!BiliHttp.hasLoginCookie()) {
       this.pendingHistoryReload = false;
-      this.applyHistoryItems(PrefsStore.loadLocalHistory(), false);
+      this.applyHistoryItems(PrefsStore.loadLocalHistory());
       return;
     }
     const now: number = Date.now();
@@ -460,15 +456,15 @@ export struct MineTabPage {
       if (this.historyItems.length === 0) {
         const localFallback: VideoCardItem[] = PrefsStore.loadLocalHistory();
         if (localFallback.length > 0) {
-          this.applyHistoryItems(localFallback, false);
+          this.applyHistoryItems(localFallback);
         }
       }
       return;
     }
     if (res.items.length > 0) {
-      this.applyHistoryItems(this.mergeLocalProgressIntoHistory(res.items), res.hasMore);
+      this.applyHistoryItems(this.mergeLocalProgressIntoHistory(res.items));
     } else {
-      this.applyHistoryItems(PrefsStore.loadLocalHistory(), false);
+      this.applyHistoryItems(PrefsStore.loadLocalHistory());
     }
   }
 
@@ -535,7 +531,7 @@ export struct MineTabPage {
 
   private shortcutRawCount(id: string): number {
     if (id === MINE_SHORTCUT_HISTORY) {
-      return this.historyCount;
+      return 0;
     }
     if (id === MINE_SHORTCUT_OFFLINE) {
       return this.offlineCount;
@@ -564,19 +560,20 @@ export struct MineTabPage {
     return 0;
   }
 
+  private shortcutShowCount(id: string): boolean {
+    return formatMineShortcutCountDisplay(id, this.shortcutRawCount(id)).showCount;
+  }
+
   private shortcutCount(id: string): number {
-    const hasMore: boolean = id === MINE_SHORTCUT_HISTORY ? this.historyHasMore : false;
-    return formatMineShortcutCountDisplay(id, this.shortcutRawCount(id), hasMore).count;
+    return formatMineShortcutCountDisplay(id, this.shortcutRawCount(id)).count;
   }
 
   private shortcutPlusSign(id: string): boolean {
-    const hasMore: boolean = id === MINE_SHORTCUT_HISTORY ? this.historyHasMore : false;
-    return formatMineShortcutCountDisplay(id, this.shortcutRawCount(id), hasMore).plusSign;
+    return formatMineShortcutCountDisplay(id, this.shortcutRawCount(id)).plusSign;
   }
 
   private shortcutUnitText(id: string): string {
-    const hasMore: boolean = id === MINE_SHORTCUT_HISTORY ? this.historyHasMore : false;
-    return formatMineShortcutCountDisplay(id, this.shortcutRawCount(id), hasMore).unitText;
+    return formatMineShortcutCountDisplay(id, this.shortcutRawCount(id)).unitText;
   }
 
   private shortcutCardDelay(rowIndex: number, colIndex: number): number {
@@ -636,7 +633,7 @@ export struct MineTabPage {
     if (!BiliHttp.hasLoginCookie() || this.historyItems.length === 0) {
       const localHist: VideoCardItem[] = PrefsStore.loadLocalHistory();
       if (!BiliHttp.hasLoginCookie() || localHist.length > 0) {
-        this.applyHistoryItems(localHist, false);
+        this.applyHistoryItems(localHist);
       }
     }
   }
@@ -746,7 +743,7 @@ export struct MineTabPage {
     if (!BiliHttp.hasLoginCookie()) {
       this.profileNeedsRetry = false;
       this.profile = emptyAccountProfile();
-      this.applyHistoryItems(PrefsStore.loadLocalHistory(), false);
+      this.applyHistoryItems(PrefsStore.loadLocalHistory());
       this.watchLaterItems = [];
       this.watchLaterCount = 0;
       this.applyFavFolders([]);
@@ -785,16 +782,16 @@ export struct MineTabPage {
           if (this.historyItems.length === 0) {
             const localFallback: VideoCardItem[] = PrefsStore.loadLocalHistory();
             if (localFallback.length > 0) {
-              this.applyHistoryItems(localFallback, false);
+              this.applyHistoryItems(localFallback);
             }
           }
           return;
         }
         this.lastHistoryRefreshAt = Date.now();
         if (hRes.items.length > 0) {
-          this.applyHistoryItems(this.mergeLocalProgressIntoHistory(hRes.items), hRes.hasMore);
+          this.applyHistoryItems(this.mergeLocalProgressIntoHistory(hRes.items));
         } else {
-          this.applyHistoryItems(PrefsStore.loadLocalHistory(), false);
+          this.applyHistoryItems(PrefsStore.loadLocalHistory());
         }
       });
       const wlTask: Promise<void> = BiliUserApi.fetchWatchLaterWithCount(1, 50).then((wlRes: WatchLaterPageResult) => {
@@ -843,7 +840,7 @@ export struct MineTabPage {
       if (this.historyItems.length === 0) {
         const localFallback: VideoCardItem[] = PrefsStore.loadLocalHistory();
         if (localFallback.length > 0) {
-          this.applyHistoryItems(localFallback, false);
+          this.applyHistoryItems(localFallback);
         }
       }
       await Promise.all([
@@ -853,7 +850,7 @@ export struct MineTabPage {
           }
           this.lastHistoryRefreshAt = Date.now();
           if (hRes.items.length > 0) {
-            this.applyHistoryItems(this.mergeLocalProgressIntoHistory(hRes.items), hRes.hasMore);
+            this.applyHistoryItems(this.mergeLocalProgressIntoHistory(hRes.items));
           }
         }),
         BiliUserApi.fetchWatchLaterWithCount(1, 50).then((wlRes: WatchLaterPageResult) => {
@@ -870,7 +867,7 @@ export struct MineTabPage {
     } else {
       this.profileNeedsRetry = false;
       this.profile = emptyAccountProfile();
-      this.applyHistoryItems(PrefsStore.loadLocalHistory(), false);
+      this.applyHistoryItems(PrefsStore.loadLocalHistory());
       this.watchLaterItems = [];
       this.watchLaterCount = 0;
       this.applyFavFolders([]);
@@ -1373,7 +1370,7 @@ export struct MineTabPage {
           .constraintSize({ minWidth: 0 })
           .layoutWeight(1)
         Row({ space: 2 }) {
-          Text(this.historyCount > 0 ? ('全部 ' + this.historyCount + (this.historyHasMore ? '+' : '')) : '全部')
+          Text('全部')
             .fontSize(Tokens.fsCaption)
             .fontColor(Tokens.dim2)
             .maxLines(1)
@@ -2272,6 +2269,7 @@ export struct MineTabPage {
                           tileId: tileId,
                           title: mineShortcutTitle(tileId),
                           symbol: mineShortcutSymbol(tileId),
+                          showCount: this.shortcutShowCount(tileId),
                           count: this.shortcutCount(tileId),
                           plusSign: this.shortcutPlusSign(tileId),
                           unitText: this.shortcutUnitText(tileId),

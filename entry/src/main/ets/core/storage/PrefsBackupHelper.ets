@@ -246,7 +246,8 @@ const FALLBACK_KNOWN_SETTING_KEYS: string[] = [
   'blockSoftAdDyn', 'blockSoftAdComment', 'commentCardSpacing', 'aiSummaryOn', 'danmakuOn',
   'danmakuOpacity', 'danmakuFontScale', 'subtitleOn', 'webDavUrl', 'webDavRemoteDir',
   'simpleSettingsMode', 'exitConfirmMode', 'upRemarks', 'playerLayout', 'playerActionBar',
-  'mineModules', 'audioOnlyMode', 'playerFsOrientSwitchBtn', 'landscapeFsSwipeDownPortrait'
+  'mineModules', 'audioOnlyMode', 'playerFsOrientSwitchBtn', 'landscapeFsSwipeDownPortrait',
+  'playerSeasonShowPreview'
 ];
 
 function emptyInspectResult(errorMsg: string): BackupInspectResult {

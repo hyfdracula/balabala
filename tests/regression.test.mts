@@ -342,6 +342,8 @@ import {
   AVPLAYER_MAX_POOL_REUSE_RESETS,
   evaluatePrematureCompletedState,
   PlaybackTransport,
+  sanitizeStartupStartPosMs,
+  shouldDropStartupSeekNearEnd,
   shouldIgnoreSuddenEofTimeJump,
   shouldRebuildAvPlayerAfterResets,
   shouldRecycleAvPlayerToPool
@@ -407,9 +409,12 @@ import { isDolbyVisionCodec, isDolbyVisionQuality, isDolbyVisionTrack, isHdrCode
 import { asNum, asObj, asStr, parseDashTrack, signBiliAppParams } from '../entry/src/main/ets/core/api/BiliApiJson.ets';
 import { BiliUserApi, BiliDynamicApi, BiliMessageApi, BiliFavoriteApi, BiliUpSpaceApi } from '../entry/src/main/ets/core/api/BiliUserApi.ets';
 import {
+  buildDynamicThumbTarget,
   collectFilteredDynamicPages,
   detectRawDynamicIsGoods,
-  hasRichTextGoodsNode
+  hasRichTextGoodsNode,
+  mapDynamicThumbErrorMessage,
+  shouldUseArchiveLikeForDynamic
 } from '../entry/src/main/ets/core/api/BiliDynamicApi.ets';
 import {
   extractCommentJumpMeta,
@@ -421,6 +426,7 @@ import {
 import { AiCommentGuard } from '../entry/src/main/ets/core/filter/AiCommentGuard.ets';
 import {
   cloneDynamicItemWithStat,
+  computeResolvedLikeCount,
   DYN_STAT_MAX_ENTRIES,
   DYN_STAT_MUTATION_GUARD_MS,
   DynamicStatRegistry,
@@ -840,6 +846,7 @@ import {
   MINE_SHORTCUT_NOTES,
   MINE_SHORTCUT_OFFLINE,
   MINE_SHORTCUT_WATCH_LATER,
+  mineShortcutShowCount,
   moveMineShortcut,
   normalizeMineShortcuts,
   orderedMineShortcutIds,
@@ -965,6 +972,23 @@ import {
   updateSearchHistoryItem
 } from '../entry/src/main/ets/feature/search/SearchHistoryHelpers.ets';
 import { computeSegmentScrollTarget } from '../entry/src/main/ets/common/SlidingSegmentHelpers.ets';
+import {
+  playerClampSliderValueMs,
+  resolveDeferredTimeSyncMs,
+  shouldAcceptPlayerSliderCommit,
+  shouldAcceptSimpleSliderEnd
+} from '../entry/src/main/ets/feature/player/PlayerSliderClockRules.ets';
+import {
+  buildPlayerSeasonCompactViewModel,
+  formatPlayerSeasonPreviewToggleLabel,
+  formatPlayerSeasonProgressText,
+  resolvePlayerSeasonBadgeText,
+  resolvePlayerSeasonCardMode,
+  resolvePlayerSeasonCompactRowAction,
+  resolvePlayerSeasonCompactTrailing,
+  resolvePlayerSeasonDisplayTitle,
+  shouldBuildSeasonCarouselItems
+} from '../entry/src/main/ets/feature/player/PlayerSeasonCardHelpers.ets';
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 
@@ -6160,16 +6184,17 @@ describe('Suite 39: Mine Top Shortcuts Customization, Balanced Multi-Device Grid
   });
 
   it('formats pure-integer counts safely for NumericTextTransition and routes mineShortcuts strictly to general domain', () => {
-    assert.deepEqual(formatMineShortcutCountDisplay(MINE_SHORTCUT_HISTORY, 0, false), { count: 0, plusSign: false, unitText: '条' });
-    assert.deepEqual(formatMineShortcutCountDisplay(MINE_SHORTCUT_HISTORY, 12, false), { count: 12, plusSign: false, unitText: '条' });
-    assert.deepEqual(formatMineShortcutCountDisplay(MINE_SHORTCUT_HISTORY, 12, true), { count: 12, plusSign: true, unitText: '条' });
-    assert.deepEqual(formatMineShortcutCountDisplay(MINE_SHORTCUT_HISTORY, 0, true), { count: 0, plusSign: false, unitText: '条' });
-    assert.deepEqual(formatMineShortcutCountDisplay(MINE_SHORTCUT_FAVORITES, 42, false), { count: 42, plusSign: false, unitText: '个' });
-    assert.deepEqual(formatMineShortcutCountDisplay(MINE_SHORTCUT_WATCH_LATER, 15, false), { count: 15, plusSign: false, unitText: '个' });
-    assert.deepEqual(formatMineShortcutCountDisplay(MINE_SHORTCUT_BANGUMI, 28, false), { count: 28, plusSign: false, unitText: '部' });
-    assert.deepEqual(formatMineShortcutCountDisplay(MINE_SHORTCUT_MESSAGES, 0, false), { count: 0, plusSign: false, unitText: '条' });
-    assert.deepEqual(formatMineShortcutCountDisplay(MINE_SHORTCUT_MESSAGES, 5, false), { count: 5, plusSign: false, unitText: '未读' });
-    assert.deepEqual(formatMineShortcutCountDisplay(MINE_SHORTCUT_FOLLOWING, 108, false), { count: 108, plusSign: false, unitText: '人' });
+    assert.equal(mineShortcutShowCount(MINE_SHORTCUT_HISTORY), false);
+    assert.deepEqual(formatMineShortcutCountDisplay(MINE_SHORTCUT_HISTORY, 0, false), { showCount: false, count: 0, plusSign: false, unitText: '' });
+    assert.deepEqual(formatMineShortcutCountDisplay(MINE_SHORTCUT_HISTORY, 12, false), { showCount: false, count: 0, plusSign: false, unitText: '' });
+    assert.deepEqual(formatMineShortcutCountDisplay(MINE_SHORTCUT_HISTORY, 12, true), { showCount: false, count: 0, plusSign: false, unitText: '' });
+    assert.deepEqual(formatMineShortcutCountDisplay(MINE_SHORTCUT_HISTORY, 0, true), { showCount: false, count: 0, plusSign: false, unitText: '' });
+    assert.deepEqual(formatMineShortcutCountDisplay(MINE_SHORTCUT_FAVORITES, 42, false), { showCount: true, count: 42, plusSign: false, unitText: '个' });
+    assert.deepEqual(formatMineShortcutCountDisplay(MINE_SHORTCUT_WATCH_LATER, 15, false), { showCount: true, count: 15, plusSign: false, unitText: '个' });
+    assert.deepEqual(formatMineShortcutCountDisplay(MINE_SHORTCUT_BANGUMI, 28, false), { showCount: true, count: 28, plusSign: false, unitText: '部' });
+    assert.deepEqual(formatMineShortcutCountDisplay(MINE_SHORTCUT_MESSAGES, 0, false), { showCount: true, count: 0, plusSign: false, unitText: '条' });
+    assert.deepEqual(formatMineShortcutCountDisplay(MINE_SHORTCUT_MESSAGES, 5, false), { showCount: true, count: 5, plusSign: false, unitText: '未读' });
+    assert.deepEqual(formatMineShortcutCountDisplay(MINE_SHORTCUT_FOLLOWING, 108, false), { showCount: true, count: 108, plusSign: false, unitText: '人' });
     assert.equal(sumFavoriteMediaCounts([12, 0, -3, 30, Number.NaN]), 42);
 
     assert.equal(classifyPrefsFieldDomain('mineShortcuts'), 'general');
@@ -15518,7 +15543,7 @@ describe('Suite 84: Completed Video Auto-Restart & Startup Premature-EOF End-Jum
     assert.equal(abortBody.includes('this.activeSourceBundle = null;'), true);
     assert.equal(avSrc.includes('if (this.player !== null && this.sourceGen > 0 && this.sourceGen === this.loadGen)'), true);
     assert.equal(playerSrc.includes("if (this.param.isLive === true || this.currentBvid === '' || this.switchingVideoSession || PrefsStore.settings().incognitoMode)"), true);
-    assert.equal(playerSrc.includes('if (!this.isDraggingSlider && !this.switchingVideoSession && this.latestTimeUpdateMs > 0 && this.latestTimeUpdateMs !== this.currentMs)'), true);
+    assert.equal(playerSrc.includes('resolveDeferredTimeSyncMs('), true);
     const swStart = playerSrc.indexOf('private switchToVideo(');
     const swEnd = playerSrc.indexOf('void this.loadVideoSession(', swStart);
     const swBody = playerSrc.slice(swStart, swEnd);
@@ -15943,5 +15968,510 @@ describe('Suite 87: Home Pull-to-Refresh @Reusable Morph Guard & KeepOld Merge S
     assert.equal(canvasSrc.includes('const deferRefreshEnd: boolean = isRefresh && triggerBloom && res.items.length > 0 && this.refreshing;'), true);
     assert.equal(canvasSrc.includes('const deferBgmRefreshEnd: boolean = isRefresh && triggerBloom && list.length > 0 && this.refreshing;'), true);
     assert.equal(canvasSrc.includes('resolveDockContentReserveVp(this.bottomInset, Tokens.dockReserve, 18, this.dockBottomOffsetVp)'), true);
+  });
+});
+
+// ============================================================================
+// Suite 88: Player Slider Clamp / Synthetic End Guard, Session Clock Isolation & Near-EOF Startup Protection (#434)
+// ============================================================================
+describe('Suite 88: Player Slider Clamp / Synthetic End Guard, Session Clock Isolation & Near-EOF Startup Protection (#434)', () => {
+  it('clamps Slider bound values to [0, max] and blocks synthetic SliderChangeMode.End without drag or recent touch', () => {
+    // Reproduces #434: switching from 94s video to 28s video would bind value=94000 > max=28000 if unclamped
+    assert.equal(playerClampSliderValueMs(94000, 28000), 28000);
+    assert.equal(playerClampSliderValueMs(5000, 0), 1000);
+    assert.equal(playerClampSliderValueMs(5000, 0, 100), 100);
+    assert.equal(playerClampSliderValueMs(5000, 0, 1), 1);
+    assert.equal(playerClampSliderValueMs(-500, 28000), 0);
+    assert.equal(playerClampSliderValueMs(Number.NaN, 28000), 0);
+    assert.equal(playerClampSliderValueMs(12500, 28000), 12500);
+
+    // Rejects synthetic End fired by ArkUI internal clamp (no Begin/Moving drag, no active/recent touch)
+    assert.equal(shouldAcceptPlayerSliderCommit({
+      isEndMode: true,
+      switchingVideoSession: false,
+      durationMs: 28000,
+      wasDraggingSlider: false,
+      sliderBarTouchActive: false,
+      sliderBarTouchTs: 0,
+      nowTs: 10000
+    }), false);
+    assert.equal(shouldAcceptPlayerSliderCommit({
+      isEndMode: true,
+      switchingVideoSession: false,
+      durationMs: 28000,
+      wasDraggingSlider: false,
+      sliderBarTouchActive: false,
+      sliderBarTouchTs: 9000,
+      nowTs: 10000
+    }), false);
+
+    // Rejects commits during video switch or zero duration
+    assert.equal(shouldAcceptPlayerSliderCommit({
+      isEndMode: false,
+      switchingVideoSession: true,
+      durationMs: 28000,
+      wasDraggingSlider: true,
+      sliderBarTouchActive: true,
+      sliderBarTouchTs: 9990,
+      nowTs: 10000
+    }), false);
+    assert.equal(shouldAcceptPlayerSliderCommit({
+      isEndMode: false,
+      switchingVideoSession: false,
+      durationMs: 0,
+      wasDraggingSlider: true,
+      sliderBarTouchActive: true,
+      sliderBarTouchTs: 9990,
+      nowTs: 10000
+    }), false);
+
+    // Accepts genuine drag End, active touch End, recent touch End (<600ms), and normal Click
+    assert.equal(shouldAcceptPlayerSliderCommit({
+      isEndMode: true,
+      switchingVideoSession: false,
+      durationMs: 28000,
+      wasDraggingSlider: true,
+      sliderBarTouchActive: false,
+      sliderBarTouchTs: 0,
+      nowTs: 10000
+    }), true);
+    assert.equal(shouldAcceptPlayerSliderCommit({
+      isEndMode: true,
+      switchingVideoSession: false,
+      durationMs: 28000,
+      wasDraggingSlider: false,
+      sliderBarTouchActive: true,
+      sliderBarTouchTs: 0,
+      nowTs: 10000
+    }), true);
+    assert.equal(shouldAcceptPlayerSliderCommit({
+      isEndMode: true,
+      switchingVideoSession: false,
+      durationMs: 28000,
+      wasDraggingSlider: false,
+      sliderBarTouchActive: false,
+      sliderBarTouchTs: 9600,
+      nowTs: 10000
+    }), true);
+    assert.equal(shouldAcceptPlayerSliderCommit({
+      isEndMode: false,
+      switchingVideoSession: false,
+      durationMs: 28000,
+      wasDraggingSlider: false,
+      sliderBarTouchActive: false,
+      sliderBarTouchTs: 0,
+      nowTs: 10000
+    }), true);
+
+    assert.equal(shouldAcceptSimpleSliderEnd(false), false);
+    assert.equal(shouldAcceptSimpleSliderEnd(true), true);
+  });
+
+  it('isolates deferred latestTimeUpdateMs strictly by videoSessionSeq and drops near-EOF cold startup seeks', () => {
+    // Previous video's 94s timestamp (seq 1) must NEVER overwrite newly switched 28s video (seq 2)
+    assert.equal(resolveDeferredTimeSyncMs(94000, 1, 2, 0, 28000, false, false), -1);
+    assert.equal(resolveDeferredTimeSyncMs(94000, 0, 2, 0, 28000, false, false), -1);
+    assert.equal(resolveDeferredTimeSyncMs(12000, 2, 2, 0, 28000, true, false), -1);
+    assert.equal(resolveDeferredTimeSyncMs(12000, 2, 2, 0, 28000, false, true), -1);
+    assert.equal(resolveDeferredTimeSyncMs(12000, 2, 2, 12000, 28000, false, false), -1);
+    assert.equal(resolveDeferredTimeSyncMs(12000, 2, 2, 0, 28000, false, false), 12000);
+    assert.equal(resolveDeferredTimeSyncMs(35000, 2, 2, 0, 28000, false, false), 28000);
+
+    // Near-EOF startup seek guard: #434 27s on 27.213s video drops to 0, while #424 explicit 118s on 120s video survives
+    assert.equal(shouldDropStartupSeekNearEnd(27000, 27213), true);
+    assert.equal(shouldDropStartupSeekNearEnd(28000, 28000), true);
+    assert.equal(shouldDropStartupSeekNearEnd(94000, 28000), true);
+    assert.equal(shouldDropStartupSeekNearEnd(26000, 27213), true);
+    assert.equal(shouldDropStartupSeekNearEnd(118000, 120000), false);
+    assert.equal(shouldDropStartupSeekNearEnd(10000, 28000), false);
+    assert.equal(shouldDropStartupSeekNearEnd(0, 28000), false);
+    assert.equal(shouldDropStartupSeekNearEnd(27000, 0), false);
+
+    assert.equal(sanitizeStartupStartPosMs(27000, 27213), 0);
+    assert.equal(sanitizeStartupStartPosMs(118000, 120000), 118000);
+    assert.equal(sanitizeStartupStartPosMs(-100, 28000), 0);
+    assert.equal(sanitizeStartupStartPosMs(15000, 0), 15000);
+  });
+
+  it('enforces #434 slider/clock/cold-startup guards across PlayerPage, AvPlayerController, StoryPage, AudioPlayerPage & PlayerCastSheet', () => {
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const avSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AvPlayerController.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const audioSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/listen/AudioPlayerPage.ets'), 'utf8');
+    const castSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerCastSheet.ets'), 'utf8');
+
+    assert.equal(playerSrc.includes('private latestTimeUpdateSessionSeq: number = 0;'), true);
+    assert.equal(playerSrc.includes('shouldAcceptPlayerSliderCommit({'), true);
+    assert.equal(playerSrc.includes('playerClampSliderValueMs(this.isDraggingSlider ? this.dragPreviewMs : this.currentMs, this.durationMs)'), true);
+    assert.equal(playerSrc.includes('resolveDeferredTimeSyncMs('), true);
+    assert.equal(playerSrc.includes('private async loadAuxiliaryMeta(bvid: string, cid: number, aid: number = 0, sessionSeq: number = this.videoSessionSeq)'), true);
+
+    assert.equal(avSrc.includes('sanitizeStartupStartPosMs('), true);
+    assert.equal(avSrc.includes('shouldDropStartupSeekNearEnd(reconciledMs, nativeDurMs)'), true);
+    assert.equal(avSrc.includes('inActiveColdStartup'), true);
+
+    assert.equal(storySrc.includes('playerClampSliderValueMs('), true);
+    assert.equal(storySrc.includes('shouldAcceptSimpleSliderEnd(wasSeeking)'), true);
+
+    assert.equal(audioSrc.includes('playerClampSliderValueMs('), true);
+    assert.equal(audioSrc.includes('shouldAcceptSimpleSliderEnd(wasDragging)'), true);
+
+    assert.equal(castSrc.includes('playerClampSliderValueMs('), true);
+    assert.equal(castSrc.includes('shouldAcceptSimpleSliderEnd(wasDragging)'), true);
+  });
+});
+
+// ============================================================================
+// Suite 89: Dynamic Like Archive Routing, Anti-Risk-Control Fallback, Rollback & Player Sync (#435)
+// ============================================================================
+describe('Suite 89: Dynamic Like Archive Routing, Anti-Risk-Control Fallback, Rollback & Player Sync (#435)', () => {
+  const makeDyn = (overrides: Record<string, unknown> = {}) => ({
+    id: '1100001',
+    type: 'DYNAMIC_TYPE_AV',
+    authorMid: 12345,
+    authorName: 'TestUP',
+    authorFace: 'https://example.com/face.jpg',
+    pubTime: '30分钟前',
+    pubAction: '发布了动态视频',
+    text: '测试视频动态',
+    images: [],
+    videoBvid: 'BV1skyAz7EaS',
+    videoAid: 11223344,
+    videoTitle: '测试视频标题',
+    videoCover: 'https://example.com/cover.jpg',
+    videoDurationText: '04:45',
+    videoPlayText: '1.9万',
+    videoDanmakuText: '17',
+    likeCount: 954,
+    commentCount: 91,
+    forwardCount: 6,
+    isLiked: false,
+    commentOid: '11223344',
+    commentType: 1,
+    origAuthorName: '',
+    origText: '',
+    origVideoBvid: '',
+    origVideoTitle: '',
+    origVideoCover: '',
+    ...overrides
+  });
+
+  it('routes DYNAMIC_TYPE_AV (including dynamic/charge videos) to archive/like while keeping forwards, draws & seasons on dynamic thumb', () => {
+    assert.equal(shouldUseArchiveLikeForDynamic(buildDynamicThumbTarget(makeDyn() as never)), true);
+    assert.equal(shouldUseArchiveLikeForDynamic(buildDynamicThumbTarget(makeDyn({ isChargeOnly: true }) as never)), true);
+    assert.equal(shouldUseArchiveLikeForDynamic(buildDynamicThumbTarget(makeDyn({ videoBvid: '', videoAid: 98765 }) as never)), true);
+    assert.equal(shouldUseArchiveLikeForDynamic({ dynId: '1100002', dynType: 'DYNAMIC_TYPE_AV', videoBvid: 'BV1BiCXz6Esh' }), true);
+
+    assert.equal(shouldUseArchiveLikeForDynamic(buildDynamicThumbTarget(makeDyn({
+      type: 'DYNAMIC_TYPE_DRAW',
+      videoBvid: '',
+      videoAid: 0
+    }) as never)), false);
+    assert.equal(shouldUseArchiveLikeForDynamic(buildDynamicThumbTarget(makeDyn({
+      type: 'DYNAMIC_TYPE_FORWARD',
+      videoBvid: '',
+      videoAid: 0,
+      origVideoBvid: 'BV1skyAz7EaS',
+      origItem: makeDyn({ id: '1100000' })
+    }) as never)), false);
+    assert.equal(shouldUseArchiveLikeForDynamic({
+      dynId: '1100003',
+      dynType: 'DYNAMIC_TYPE_FORWARD',
+      videoBvid: 'BV1skyAz7EaS',
+      videoAid: 11223344,
+      isForward: true
+    }), false);
+    assert.equal(shouldUseArchiveLikeForDynamic({
+      dynId: '1100004',
+      dynType: 'DYNAMIC_TYPE_UGC_SEASON',
+      videoBvid: 'BV1skyAz7EaS',
+      videoAid: 11223344
+    }), false);
+    assert.equal(shouldUseArchiveLikeForDynamic({
+      dynId: '1100005',
+      dynType: 'DYNAMIC_TYPE_OPUS',
+      videoBvid: '',
+      videoAid: 0
+    }), false);
+  });
+
+  it('maps dynamic thumb error codes cleanly and resolves counts without double-counting on idempotent responses', () => {
+    assert.equal(mapDynamicThumbErrorMessage({ ok: false, statusCode: 200, code: -101, message: '', raw: null }), '登录状态已过期，请重新登录');
+    assert.equal(mapDynamicThumbErrorMessage({ ok: false, statusCode: 200, code: -111, message: '', raw: null }), '登录校验失效，请重新登录');
+    assert.equal(mapDynamicThumbErrorMessage({ ok: false, statusCode: 412, code: -412, message: '', raw: null }), '点赞触发风控校验，请稍后重试');
+    assert.equal(mapDynamicThumbErrorMessage({ ok: false, statusCode: 200, code: -352, message: '', raw: null }), '点赞触发风控校验，请稍后重试');
+    assert.equal(mapDynamicThumbErrorMessage({ ok: false, statusCode: 200, code: -509, message: '', raw: null }), '操作太频繁，请稍后再试');
+    assert.equal(mapDynamicThumbErrorMessage({ ok: false, statusCode: 200, code: 4100001, message: '', raw: null }), '动态参数异常，请刷新后重试');
+    assert.equal(mapDynamicThumbErrorMessage({ ok: false, statusCode: 200, code: 4101131, message: '', raw: null }), '该动态不存在或已删除');
+    assert.equal(mapDynamicThumbErrorMessage({ ok: false, statusCode: 0, code: -1, message: '', raw: null }), '网络异常，请检查网络后重试');
+    assert.equal(mapDynamicThumbErrorMessage({ ok: false, statusCode: 200, code: 99999, message: '自定义风控提示', raw: null }), '自定义风控提示');
+
+    assert.equal(computeResolvedLikeCount(false, 954, true, false), 955);
+    assert.equal(computeResolvedLikeCount(true, 955, false, false), 954);
+    assert.equal(computeResolvedLikeCount(true, 0, false, false), 0);
+    assert.equal(computeResolvedLikeCount(false, 954, true, true), 954);
+    assert.equal(computeResolvedLikeCount(true, 954, false, true), 954);
+    assert.equal(computeResolvedLikeCount(true, 954, true, false), 954);
+  });
+
+  it('supports optimistic like rollback, PlayerPage/StoryPage/AudioPlayerPage bidirectional video sync, 15s guard & detail pubTime preservation', () => {
+    const reg = new DynamicStatRegistry();
+    reg.syncAccountMid(77);
+    const avDyn = makeDyn({ id: 'dyn_av_1', videoBvid: 'BV1skyAz7EaS', videoAid: 11223344, likeCount: 954, isLiked: false });
+    const fwdDyn = makeDyn({
+      id: 'dyn_fwd_1',
+      type: 'DYNAMIC_TYPE_FORWARD',
+      videoBvid: '',
+      videoAid: 0,
+      origVideoBvid: 'BV1skyAz7EaS',
+      origItem: avDyn,
+      likeCount: 12,
+      isLiked: false
+    });
+    const drawDyn = makeDyn({ id: 'dyn_draw_1', type: 'DYNAMIC_TYPE_DRAW', videoBvid: '', videoAid: 0, likeCount: 30, isLiked: false });
+    reg.recordServerItems([avDyn, fwdDyn, drawDyn] as never, 1000);
+
+    const prevMutAt = reg.getLikeMutatedAt('dyn_draw_1');
+    assert.equal(prevMutAt, 0);
+    reg.recordLikeMutation('dyn_draw_1', true, 31, 91, 6, drawDyn as never, 2000);
+    assert.equal(reg.applyToItem(drawDyn as never).isLiked, true);
+    assert.equal(reg.revertLikeMutation('dyn_draw_1', false, 30, prevMutAt, 2500), true);
+    assert.equal(reg.applyToItem(drawDyn as never).isLiked, false);
+    assert.equal(reg.applyToItem(drawDyn as never).likeCount, 30);
+    assert.equal(reg.getLikeMutatedAt('dyn_draw_1'), 0);
+
+    assert.equal(reg.syncVideoLikeState('BV1skyAz7EaS', 11223344, true, 1130, true, 5000), true);
+    const syncedAv = reg.applyToItem(avDyn as never);
+    assert.equal(syncedAv.isLiked, true);
+    assert.equal(syncedAv.likeCount, 1130);
+    assert.equal(reg.applyToItem(fwdDyn as never).isLiked, false);
+    assert.equal(reg.applyToItem(drawDyn as never).isLiked, false);
+
+    assert.equal(reg.syncVideoLikeState('BV1skyAz7EaS', 11223344, false, undefined, false, 8000), false);
+    assert.equal(reg.applyToItem(avDyn as never).isLiked, true);
+
+    assert.equal(reg.syncVideoLikeState('BV1skyAz7EaS', 11223344, false, undefined, false, 5000 + DYN_STAT_MUTATION_GUARD_MS + 100), true);
+    const afterPassive = reg.applyToItem(avDyn as never);
+    assert.equal(afterPassive.isLiked, false);
+    assert.equal(afterPassive.likeCount, 1129);
+
+    const detailDyn = makeDyn({ id: 'dyn_av_1', pubTime: '2026年12月15日 08:10', likeCount: 954, isLiked: false });
+    const detailApplied = reg.applyToDetailItem(detailDyn as never);
+    assert.equal(detailApplied.pubTime, '2026年12月15日 08:10');
+    assert.equal(detailApplied.likeCount, 1129);
+    assert.equal(detailApplied.isLiked, false);
+  });
+
+  it('locks down #435 wiring across BiliDynamicApi, BiliUserApi, DynamicTabPage, DynamicDetailPage, DynamicCardView, PlayerPage, StoryPage & AudioPlayerPage', () => {
+    const dynApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliDynamicApi.ets'), 'utf8');
+    const userApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliUserApi.ets'), 'utf8');
+    const tabSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets'), 'utf8');
+    const detailSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets'), 'utf8');
+    const cardSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicCardView.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const audioSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/listen/AudioPlayerPage.ets'), 'utf8');
+
+    assert.equal(dynApiSrc.includes('shouldUseArchiveLikeForDynamic('), true);
+    assert.equal(dynApiSrc.includes('BiliVideoActionApi.likeVideoDetailed('), true);
+    assert.equal(dynApiSrc.includes('await BiliHttp.ensureBuvid();'), true);
+    assert.equal(dynApiSrc.includes("'origin': 'https://t.bilibili.com'"), true);
+    assert.equal(dynApiSrc.includes("BILI_VC_BASE + '/dynamic_like/v1/dynamic_like/thumb'"), true);
+    assert.equal(userApiSrc.includes('static async thumbDynamicDetailed('), true);
+
+    assert.equal(tabSrc.includes('BiliUserApi.thumbDynamicDetailed('), true);
+    assert.equal(tabSrc.includes('DynamicStatStore.revertLikeMutation('), true);
+    assert.equal(tabSrc.includes('computeResolvedLikeCount('), true);
+
+    assert.equal(detailSrc.includes('BiliUserApi.thumbDynamicDetailed('), true);
+    assert.equal(detailSrc.includes('DynamicStatStore.revertLikeMutation('), true);
+    assert.equal(detailSrc.includes('DynamicStatStore.applyToDetailItem('), true);
+    assert.equal(detailSrc.includes('StorageKeys.DYN_STAT_REV'), true);
+    assert.equal(detailSrc.includes(".id('dynd_like_btn')"), true);
+
+    assert.equal(cardSrc.includes('minHeight: this.actionDense(listCompact) ? 28 : 34'), true);
+    assert.equal(cardSrc.includes("accessibilityText(this.curItem().isLiked ? '取消点赞' : '点赞')"), true);
+
+    assert.equal(playerSrc.includes('DynamicStatStore.syncVideoLikeState('), true);
+    assert.equal(storySrc.includes('DynamicStatStore.syncVideoLikeState('), true);
+    assert.equal(audioSrc.includes('DynamicStatStore.syncVideoLikeState('), true);
+  });
+});
+
+// ============================================================================
+// Suite 90: Player Detail Season Compact Bar & Preview Toggle (#443)
+// ============================================================================
+describe('Suite 90: Player Detail Season Compact Bar & Preview Toggle (#443)', () => {
+  it('resolves card mode, carousel skip guard, badge/title fallbacks and clamped progress text', () => {
+    assert.equal(resolvePlayerSeasonCardMode(true), 'preview');
+    assert.equal(resolvePlayerSeasonCardMode(false), 'compact');
+
+    assert.equal(shouldBuildSeasonCarouselItems(true, 190), true);
+    assert.equal(shouldBuildSeasonCarouselItems(true, 1), true);
+    assert.equal(shouldBuildSeasonCarouselItems(true, 0), false);
+    assert.equal(shouldBuildSeasonCarouselItems(true, Number.NaN), false);
+    assert.equal(shouldBuildSeasonCarouselItems(false, 190), false);
+    assert.equal(shouldBuildSeasonCarouselItems(false, 1), false);
+
+    assert.equal(resolvePlayerSeasonBadgeText('', false), '合集');
+    assert.equal(resolvePlayerSeasonBadgeText('  ', true), '正片');
+    assert.equal(resolvePlayerSeasonBadgeText('直播回放', false), '直播回放');
+
+    assert.equal(resolvePlayerSeasonDisplayTitle('', false), '视频合集');
+    assert.equal(resolvePlayerSeasonDisplayTitle('   ', true), '番剧正片');
+    assert.equal(resolvePlayerSeasonDisplayTitle('《飞车萌新避坑最新资讯》', false), '《飞车萌新避坑最新资讯》');
+
+    assert.equal(formatPlayerSeasonProgressText(188, 190), '189/190');
+    assert.equal(formatPlayerSeasonProgressText(-3, 190), '1/190');
+    assert.equal(formatPlayerSeasonProgressText(999, 190), '190/190');
+    assert.equal(formatPlayerSeasonProgressText(Number.NaN, 12), '1/12');
+    assert.equal(formatPlayerSeasonProgressText(0, 0), '');
+
+    assert.equal(formatPlayerSeasonPreviewToggleLabel(true), '简介预览：开');
+    assert.equal(formatPlayerSeasonPreviewToggleLabel(false), '简介预览：关');
+  });
+
+  it('builds official compact bar view-model and click routing across UGC, Bangumi, Series and single-episode subscribe', () => {
+    const ugcMulti = buildPlayerSeasonCompactViewModel('合集', '《飞车萌新避坑最新资讯》', false, 190, 188, false, true);
+    assert.equal(ugcMulti.badge, '合集');
+    assert.equal(ugcMulti.title, '《飞车萌新避坑最新资讯》');
+    assert.equal(ugcMulti.progressText, '189/190');
+    assert.equal(ugcMulti.trailing, 'progress');
+    assert.equal(ugcMulti.rowAction, 'open_picker');
+    assert.equal(ugcMulti.showInlineSubscribe, false);
+    assert.ok(ugcMulti.accessibilityLabel.includes('189/190'));
+    assert.ok(ugcMulti.accessibilityLabel.includes('展开选集列表'));
+
+    const ugcSingle = buildPlayerSeasonCompactViewModel('合集', '单集追更合集', false, 1, 0, false, true);
+    assert.equal(ugcSingle.trailing, 'subscribe');
+    assert.equal(ugcSingle.rowAction, 'none');
+    assert.equal(ugcSingle.showInlineSubscribe, true);
+    assert.equal(ugcSingle.progressText, '共 1 集');
+
+    const seriesMulti = buildPlayerSeasonCompactViewModel('直播回放', '每日开黑回放', false, 24, 2, true, false);
+    assert.equal(seriesMulti.trailing, 'all');
+    assert.equal(seriesMulti.rowAction, 'open_picker');
+    assert.equal(seriesMulti.showInlineSubscribe, false);
+
+    const seriesSingle = buildPlayerSeasonCompactViewModel('系列', '单条系列', false, 1, 0, true, false);
+    assert.equal(seriesSingle.trailing, 'all');
+    assert.equal(seriesSingle.rowAction, 'open_full_list');
+
+    const bangumi = buildPlayerSeasonCompactViewModel('', '葬送的芙莉莲', true, 28, 11, false, false);
+    assert.equal(bangumi.badge, '正片');
+    assert.equal(bangumi.progressText, '12/28');
+    assert.equal(bangumi.trailing, 'progress');
+    assert.equal(bangumi.rowAction, 'open_picker');
+
+    assert.equal(resolvePlayerSeasonCompactTrailing(1, false, false), 'count');
+    assert.equal(resolvePlayerSeasonCompactRowAction(1, false, false), 'none');
+  });
+
+  it('defaults playerSeasonShowPreview to true in playback domain, syncs AppStorage & cloud backup, and enforces UI & search contracts (#443)', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.playerSeasonShowPreview, true, 'must preserve existing preview card by default');
+    assert.equal(classifyPrefsFieldDomain('playerSeasonShowPreview'), 'playback');
+    const changed = computeChangedPrefsDomains(def, { ...def, playerSeasonShowPreview: false });
+    assert.equal(changed.playback, true);
+    assert.equal(changed.appearance, false);
+    assert.equal(changed.danmaku, false);
+    assert.equal(changed.filter, false);
+    assert.equal(changed.general, false);
+    assert.equal(changed.upRemarks, false);
+
+    const item = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_player_season_preview');
+    assert.ok(item !== undefined, 'SettingsRegistry must register sr_player_season_preview');
+    assert.equal(item!.route, 'settings_player');
+    assert.equal(item!.anchorId, 'season_preview');
+    assert.equal(item!.basic, true);
+    assert.ok(matchSettingsSearchRank(item!, '合集预览', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(item!, '精简横条', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(item!, '误滑', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(item!, '官方样式', false, false) > 0);
+
+    const keysSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/StorageKeys.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+    const introSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerIntroTab.ets'), 'utf8');
+    const epSheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerEpisodeShareSheets.ets'), 'utf8');
+    const settingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+
+    assert.equal(keysSrc.includes("PLAYER_SEASON_SHOW_PREVIEW: string = 'playerSeasonShowPreview'"), true);
+    assert.equal(prefsSrc.includes("mergeBool('playerSeasonShowPreview', def.playerSeasonShowPreview)"), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.PLAYER_SEASON_SHOW_PREVIEW, cfg.playerSeasonShowPreview)'), true);
+    assert.equal(prefsSrc.includes('static setPlayerSeasonShowPreview('), true);
+    assert.equal(backupSrc.includes("'playerSeasonShowPreview'"), true);
+
+    assert.equal(introSrc.includes('@StorageLink(StorageKeys.PLAYER_SEASON_SHOW_PREVIEW)'), true);
+    assert.equal(introSrc.includes('shouldBuildSeasonCarouselItems(this.playerSeasonShowPreview'), true);
+    assert.equal(introSrc.includes('if (this.playerSeasonShowPreview)'), true);
+    assert.equal(introSrc.includes("'player_season_preview_card'"), true);
+    assert.equal(introSrc.includes("'player_season_compact_bar'"), true);
+    assert.equal(introSrc.includes("'player_season_compact_all_btn'"), true);
+    assert.equal(introSrc.includes("'player_season_compact_subscribe_btn'"), true);
+
+    assert.equal(epSheetSrc.includes('@StorageLink(StorageKeys.PLAYER_SEASON_SHOW_PREVIEW)'), true);
+    assert.equal(epSheetSrc.includes("'player_episode_sheet_preview_toggle'"), true);
+    assert.equal(epSheetSrc.includes('PrefsStore.setPlayerSeasonShowPreview('), true);
+
+    assert.equal(settingsSrc.includes("'settings_player_season_preview_toggle'"), true);
+    assert.equal(settingsSrc.includes("'settings_player_season_preview_toggle_simple'"), true);
+    assert.equal(settingsSrc.includes("this.recordAnchor('season_preview', n)"), true);
+  });
+});
+
+// ============================================================================
+// Suite 91: Mine Page History Count Suppression (Shortcut Tile & Module Header, #453)
+// ============================================================================
+describe('Suite 91: Mine Page History Count Suppression (Shortcut Tile & Module Header, #453)', () => {
+  it('suppresses history count display for all counts/hasMore while preserving exact counts on all other 8 shortcuts', () => {
+    assert.equal(mineShortcutShowCount(MINE_SHORTCUT_HISTORY), false);
+    for (const raw of [0, 1, 12, 100, -5, Number.NaN]) {
+      for (const more of [false, true]) {
+        assert.deepEqual(
+          formatMineShortcutCountDisplay(MINE_SHORTCUT_HISTORY, raw, more),
+          { showCount: false, count: 0, plusSign: false, unitText: '' }
+        );
+      }
+    }
+    const countedIds = [
+      MINE_SHORTCUT_OFFLINE,
+      MINE_SHORTCUT_AI,
+      MINE_SHORTCUT_NOTES,
+      MINE_SHORTCUT_FAVORITES,
+      MINE_SHORTCUT_WATCH_LATER,
+      MINE_SHORTCUT_BANGUMI,
+      MINE_SHORTCUT_MESSAGES,
+      MINE_SHORTCUT_FOLLOWING
+    ];
+    for (const id of countedIds) {
+      assert.equal(mineShortcutShowCount(id), true, `shortcut ${id} should still show real total count`);
+      const res = formatMineShortcutCountDisplay(id, 7, false);
+      assert.equal(res.showCount, true);
+      assert.equal(res.count, 7);
+      assert.ok(res.unitText.length > 0);
+    }
+  });
+
+  it('locks down MineShortcutTile showCount gating, wide/stacked equal-height strut, and MineTabPage historyModuleSection plain header', () => {
+    const compSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/MineShortcutComponents.ets'), 'utf8');
+    const mineSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/MineTabPage.ets'), 'utf8');
+
+    assert.equal(compSrc.includes('@Prop showCount: boolean = true;'), true);
+    assert.equal(compSrc.includes('if (this.showCount)'), true);
+    assert.equal(compSrc.includes('Stack({ alignContent: Alignment.Start })'), true);
+    assert.equal(compSrc.includes('.visibility(Visibility.Hidden)'), true);
+
+    assert.equal(mineSrc.includes('showCount: this.shortcutShowCount(tileId),'), true);
+    assert.equal(mineSrc.includes('historyCount'), false, 'MineTabPage must not retain fake preview-slice historyCount state');
+    assert.equal(mineSrc.includes('historyHasMore'), false, 'MineTabPage must not retain fake historyHasMore count suffix state');
+
+    const secStart = mineSrc.indexOf('historyModuleSection()');
+    assert.ok(secStart >= 0);
+    const secEnd = mineSrc.indexOf('bangumiModuleSection()', secStart);
+    assert.ok(secEnd > secStart);
+    const histSectionSrc = mineSrc.slice(secStart, secEnd);
+    assert.equal(histSectionSrc.includes("Text('全部')"), true);
+    assert.equal(histSectionSrc.includes("'全部 '"), false, 'historyModuleSection header must not append count/12+ after 全部');
   });
 });

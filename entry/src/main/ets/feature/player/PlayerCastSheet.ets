@@ -5,6 +5,7 @@ import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { CastManager, CastStateSnapshot } from '../../core/cast/CastManager';
 import { CastDevice } from '../../core/cast/DlnaCastClient';
+import { playerClampSliderValueMs, shouldAcceptSimpleSliderEnd } from './PlayerSliderClockRules';
 import { SystemCastPickerCardView } from './PlayerWidgets';
 
 const EMPTY_CAST_STATE: CastStateSnapshot = {
@@ -36,6 +37,8 @@ export struct PlayerCastSheetView {
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+
+  private castSliderDragging: boolean = false;
 
   @Builder
   private systemPickerCardBuilder() {
@@ -85,7 +88,7 @@ export struct PlayerCastSheetView {
                 .fontSize(11)
                 .fontColor(Tokens.dim2)
               Slider({
-                value: this.castState.positionSec,
+                value: playerClampSliderValueMs(this.castState.positionSec, this.castState.durationSec, 1),
                 min: 0,
                 max: Math.max(1, this.castState.durationSec),
                 style: SliderStyle.OutSet
@@ -93,8 +96,17 @@ export struct PlayerCastSheetView {
                 .layoutWeight(1)
                 .selectedColor(Tokens.accent)
                 .onChange((val: number, mode: SliderChangeMode) => {
-                  if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
-                    void CastManager.shared().seekToSec(val);
+                  if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving) {
+                    this.castSliderDragging = true;
+                  } else {
+                    const wasDragging: boolean = this.castSliderDragging;
+                    this.castSliderDragging = false;
+                    if (mode === SliderChangeMode.End && !shouldAcceptSimpleSliderEnd(wasDragging)) {
+                      return;
+                    }
+                    if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+                      void CastManager.shared().seekToSec(val);
+                    }
                   }
                 })
               Text(Format.duration(this.castState.durationSec))
