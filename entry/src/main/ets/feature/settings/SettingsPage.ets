@@ -1648,6 +1648,13 @@ export struct SettingsPage {
     .onShown(() => {
       this.syncFromStore();
     })
+    .onBackPressed(() => {
+      if (this.searchOpen) {
+        this.toggleSearchBar();
+        return true;
+      }
+      return false;
+    })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
   }

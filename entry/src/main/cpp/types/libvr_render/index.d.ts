@@ -43,3 +43,32 @@ export const transcodeAudioToAac: (
   targetBitrateBps: number,
   maxOutputBytes: number
 ) => Promise<AudioTranscodeResult>;
+
+export interface PitchAudioStatus {
+  state: number;
+  ready: boolean;
+  healthy: boolean;
+  positionMs: number;
+  driftMs: number;
+  sampleRate: number;
+  channels: number;
+  error: string;
+}
+
+export const createPitchAudioSession: () => number;
+export const openPitchAudioUri: (
+  sessionId: number,
+  uri: string,
+  startPosMs: number,
+  speed: number,
+  volume: number,
+  usageMode: number
+) => boolean;
+export const setPitchAudioPlaying: (sessionId: number, playing: boolean) => void;
+export const setPitchAudioSpeed: (sessionId: number, speed: number) => void;
+export const setPitchAudioVolume: (sessionId: number, volume: number) => void;
+export const seekPitchAudio: (sessionId: number, targetMs: number) => void;
+export const syncPitchAudioMasterTime: (sessionId: number, masterPosMs: number, masterPlaying: boolean) => void;
+export const getPitchAudioStatus: (sessionId: number) => PitchAudioStatus;
+export const stopPitchAudioSession: (sessionId: number) => void;
+export const destroyPitchAudioSession: (sessionId: number) => void;

@@ -1,5 +1,10 @@
 import { EmoteItem, EmotePackage } from '../../common/Types';
 import { BILI_API_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
+import {
+  buildSafeWhisperEmoteRegistration,
+  ImEmotionInfo,
+  WhisperEmoteRegPayload
+} from './BiliImGrpcCodec';
 
 export interface EmoteSegment {
   isEmote: boolean;
@@ -92,6 +97,8 @@ const BUILTIN_TV: EmoteItem[] = [
 export class BiliEmoteApi {
   private static map: Map<string, string> = new Map<string, string>();
   private static largeSet: Set<string> = new Set<string>();
+  private static classicTokens: Set<string> = new Set<string>();
+  private static tvUrls: Set<string> = new Set<string>();
   private static packages: EmotePackage[] = [];
   private static inited: boolean = false;
   private static loadedAuthKey: string = '';
@@ -107,9 +114,11 @@ export class BiliEmoteApi {
     const p2: EmotePackage = { id: 2, name: '小电视', url: BUILTIN_TV[0].url, emotes: BUILTIN_TV };
     BiliEmoteApi.packages = [p1, p2];
     for (let i = 0; i < BUILTIN_CLASSIC.length; i++) {
+      BiliEmoteApi.classicTokens.add(BUILTIN_CLASSIC[i].text);
       BiliEmoteApi.map.set(BUILTIN_CLASSIC[i].text, BUILTIN_CLASSIC[i].url);
     }
     for (let i = 0; i < BUILTIN_TV.length; i++) {
+      BiliEmoteApi.tvUrls.add(BUILTIN_TV[i].url);
       BiliEmoteApi.map.set(BUILTIN_TV[i].text, BUILTIN_TV[i].url);
     }
   }
@@ -142,6 +151,12 @@ export class BiliEmoteApi {
       const k: string = keys[i];
       const u: string = normalizeEmoteUrl(pairs[k]);
       if (k !== '' && u !== '') {
+        if (k.startsWith('[tv_')) {
+          BiliEmoteApi.tvUrls.add(u);
+        } else if (BiliEmoteApi.tvUrls.has(u)) {
+          // 全局跨家族防污染守卫：统一收口拦截评论、动态、专栏及私信等全部来源用小电视 URL 覆写非 [tv_*] 表情词条
+          continue;
+        }
         const prev: string | undefined = BiliEmoteApi.map.get(k);
         if (prev !== u) {
           BiliEmoteApi.map.set(k, u);
@@ -230,6 +245,18 @@ export class BiliEmoteApi {
     }
   }
 
+  /** 注册私信接口（fetch_session_msgs / SendMsg / web_im/send_msg）返回的权威 `e_infos` 表情表 */
+  static registerFromWhisperEInfos(eInfos: ImEmotionInfo[]): void {
+    if (eInfos.length === 0) {
+      return;
+    }
+    BiliEmoteApi.ensureInit();
+    const reg: WhisperEmoteRegPayload = buildSafeWhisperEmoteRegistration(eInfos, BiliEmoteApi.tvUrls);
+    if (Object.keys(reg.pairs).length > 0 || reg.largeTokens.length > 0) {
+      BiliEmoteApi.registerMap(reg.pairs, reg.largeTokens);
+    }
+  }
+
   private static currentAuthKey(): string {
     if (!BiliHttp.hasLoginCookie()) {
       return 'guest';
@@ -282,6 +309,7 @@ export class BiliEmoteApi {
         continue;
       }
       const ems: EmoteItem[] = [];
+      const seenTexts: Set<string> = new Set<string>();
       for (let j = 0; j < rawEmotes.length; j++) {
         const eo: Record<string, Object> | null = asObj(rawEmotes[j] as Object);
         if (eo === null) {
@@ -291,9 +319,17 @@ export class BiliEmoteApi {
         const rawUrl: string = normalizeEmoteUrl(asStr(eo['url']));
         const gifUrl: string = normalizeEmoteUrl(asStr(eo['gif_url']));
         const url: string = rawUrl !== '' ? rawUrl : gifUrl;
-        if (txt !== '' && url !== '' && txt.startsWith('[')) {
+        if (txt !== '' && url !== '' && txt.startsWith('[') && !seenTexts.has(txt)) {
+          seenTexts.add(txt);
           ems.push({ text: txt, url: url, pkgName: pkgName });
-          if (BiliEmoteApi.map.get(txt) !== url) {
+          if (pkgId === 1) {
+            BiliEmoteApi.classicTokens.add(txt);
+          } else if (pkgId === 2) {
+            BiliEmoteApi.tvUrls.add(url);
+          }
+          const blockedClassicOverwrite: boolean = pkgId !== 1 && BiliEmoteApi.classicTokens.has(txt);
+          const blockedTvPoison: boolean = !txt.startsWith('[tv_') && BiliEmoteApi.tvUrls.has(url);
+          if (!blockedClassicOverwrite && !blockedTvPoison && BiliEmoteApi.map.get(txt) !== url) {
             BiliEmoteApi.map.set(txt, url);
             addedAny = true;
           }

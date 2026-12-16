@@ -14,6 +14,8 @@ import { NetUtil } from '../net/NetUtil';
 import { AppSettings, PrefsStore } from '../storage/PrefsStore';
 import { reconcileResumeWithActualDuration } from '../storage/WatchProgressHelper';
 import { LocalMpdServer } from './DashMpdBuilder';
+import { PitchAudioSidecar, PitchSidecarSyncContext } from './PitchAudioSidecar';
+import { computeEffectiveAvVolume } from './PitchAudioSyncRules';
 import {
   computeVideoRenderBox,
   evaluatePrematureCompletedState,
@@ -479,11 +481,61 @@ export class AvPlayerController implements SystemMediaHost {
   private liveStallTimestamps: number[] = [];
   private liveAutoRotateCount: number = 0;
   private lastLiveRotateTs: number = 0;
+  private pitchSidecar: PitchAudioSidecar;
   private callbacks: PlayerCallbacks;
 
   constructor(callbacks: PlayerCallbacks) {
     AvPlayerController.ensureBridgeBound();
     this.callbacks = callbacks;
+    this.pitchSidecar = new PitchAudioSidecar((_ownsAudio: boolean) => {
+      if (this.player !== null && !this.disposed) {
+        this.applyAvOutputVolume(this.player);
+      }
+    });
+  }
+
+  private applyAvOutputVolume(av: media.AVPlayer): void {
+    const targetVol: number = computeEffectiveAvVolume(this.currentVolume, this.pitchSidecar.isAudibleOwner());
+    try {
+      av.setVolume(targetVol);
+    } catch (_ve) {
+    }
+  }
+
+  private syncPitchAudioSidecar(): void {
+    const nativeSt: string = this.player !== null ? this.getNativeState(this.player) : this.currentState;
+    const backupUrls: string[] = [];
+    if (this.activeSourceAudio !== null && this.activeSourceAudio.backupUrls.length > 0) {
+      for (let i = 0; i < this.activeSourceAudio.backupUrls.length; i++) {
+        const bu: string = this.activeSourceAudio.backupUrls[i];
+        if (bu !== '') {
+          backupUrls.push(bu);
+        }
+      }
+    } else if (this.activeSourceFallbackDirectUrl !== '' && this.activeSourceFallbackDirectUrl !== this.activeSourceDirectUrl) {
+      backupUrls.push(this.activeSourceFallbackDirectUrl);
+    }
+    const ctx: PitchSidecarSyncContext = {
+      sourceKey: String(this.loadGen) + ':' + String(this.attemptGen),
+      disposed: this.disposed,
+      liveStreamMode: this.liveStreamMode,
+      remoteCastActive: this.remoteCastActive,
+      pureAudioStream: this.pureAudioStream,
+      speed: this.currentSpeed,
+      volume: this.currentVolume,
+      nativeState: nativeSt,
+      isBuffering: this.isBufferingNow,
+      userPausedIntent: this.userPausedIntent,
+      seekPending: this.seekPending,
+      currentPosMs: this.getBestResumePosMs(),
+      activeDashSid: this.activeDashSid,
+      directAudioUrl: this.activeSourceDirectUrl,
+      directBackupUrls: backupUrls,
+      directMimeType: this.activeSourceAudio !== null && this.activeSourceAudio.mimeType !== ''
+        ? this.activeSourceAudio.mimeType
+        : 'audio/mp4'
+    };
+    this.pitchSidecar.syncState(ctx);
   }
 
   isDisposed(): boolean {
@@ -1678,10 +1730,8 @@ export class AvPlayerController implements SystemMediaHost {
     }
 
     if (decision.action === 'sync_playing_active') {
-      try {
-        av.setVolume(this.currentVolume);
-      } catch (_ve) {
-      }
+      this.applyAvOutputVolume(av);
+      this.syncPitchAudioSidecar();
       this.callbacks.onStateChange('playing');
       if (this.avSessionEnabled && this.canPlayInBackground()) {
         if (!SystemMediaBridge.isBgTaskHealthy()) {
@@ -1781,6 +1831,7 @@ export class AvPlayerController implements SystemMediaHost {
     if (SystemMediaBridge.getSharedSession() !== null && this.avSessionEnabled) {
       void this.syncAvSessionBackgroundMode();
     }
+    this.pitchSidecar.pauseImmediate();
     if (this.player !== null) {
       const st: string = this.getNativeState(this.player);
       if (st === 'playing') {
@@ -2159,6 +2210,7 @@ export class AvPlayerController implements SystemMediaHost {
         }
       }
     }
+    this.pitchSidecar.resetForNewSource();
     this.cancelActiveDashSession();
   }
 
@@ -2228,7 +2280,10 @@ export class AvPlayerController implements SystemMediaHost {
       }
     }
     if (stopping) {
+      this.pitchSidecar.resetForNewSource();
       this.cancelActiveDashSession();
+    } else {
+      this.pitchSidecar.pauseImmediate();
     }
     if (wasOwner && SystemMediaBridge.getSharedSession() !== null && this.avSessionEnabled && !stopping) {
       void this.syncAvSessionState(false, this.getBestResumePosMs());
@@ -2708,11 +2763,8 @@ export class AvPlayerController implements SystemMediaHost {
     }
     this.claimAudioFocus();
     this.lastPosWallTs = Date.now();
-    try {
-      // 防止复用的热池实例或中断恢复前残留 setVolume(0) 导致偶发无声
-      av.setVolume(this.currentVolume);
-    } catch (_ve) {
-    }
+    // 防止复用的热池实例或中断恢复前残留 setVolume(0) 导致偶发无声；侧路保调引擎接管时保持 AVPlayer 静音
+    this.applyAvOutputVolume(av);
     this.armPostPrepareWatchdog(boundGen, boundAttempt);
     av.play().catch((err: BusinessError) => {
       if (this.disposed || this.player !== av || boundGen !== this.loadGen || boundAttempt !== this.attemptGen) {
@@ -2755,10 +2807,7 @@ export class AvPlayerController implements SystemMediaHost {
       }
       const realSt: string = this.getNativeState(av);
       if (realSt === 'paused') {
-        try {
-          av.setVolume(this.currentVolume);
-        } catch (_ve) {
-        }
+        this.applyAvOutputVolume(av);
         await av.play();
         DiagLog.record('BG', 'auto-recover play ok');
         return;
@@ -3009,7 +3058,7 @@ export class AvPlayerController implements SystemMediaHost {
             this.pendingSeekMs = 0;
             this.pendingSeekIsAutoResume = false;
           }
-          av.setVolume(this.currentVolume);
+          this.applyAvOutputVolume(av);
         } catch (_pe) {
         }
         if (!this.liveStreamMode && this.pendingSeekMs > 500) {
@@ -3075,6 +3124,7 @@ export class AvPlayerController implements SystemMediaHost {
             }
           }
         }
+        this.syncPitchAudioSidecar();
         if (this.autoPlayNextPrepare) {
           if (!deferredPlayForSeek) {
             this.startPreparedPlayback(av, boundGen, boundAttempt);
@@ -3098,10 +3148,8 @@ export class AvPlayerController implements SystemMediaHost {
         this.bufferingStartTs = 0;
         this.clearMidRecoveryWatchdogs();
         this.callbacks.onBuffering(false);
-        try {
-          av.setVolume(this.currentVolume);
-        } catch (_pve) {
-        }
+        this.applyAvOutputVolume(av);
+        this.syncPitchAudioSidecar();
         // 兜底校验：仅当流彻底忽略 prepared 态 seek 跌回片头 (<1.5s) 时补发一次精确跳转，避免长 GOP 误差触发二次向前回退
         if (!this.liveStreamMode && this.postPlayVerifySeekMs > 3000) {
           const verifyTarget: number = this.postPlayVerifySeekMs;
@@ -3143,6 +3191,7 @@ export class AvPlayerController implements SystemMediaHost {
           this.armProgressStallWatchdog(boundGen, boundAttempt);
         }
       } else if (state === 'paused') {
+        this.pitchSidecar.pauseImmediate();
         this.clearStartupWatchdog();
         this.resetBufferingTracking();
         if (this.liveStreamMode) {
@@ -3164,10 +3213,7 @@ export class AvPlayerController implements SystemMediaHost {
         if (isForegroundFalsePause) {
           this.bgAutoRecoverCount += 1;
           DiagLog.record('PLAYER', 'fg false-pause auto-resume reason=' + String(reason) + ' #' + String(this.bgAutoRecoverCount));
-          try {
-            av.setVolume(this.currentVolume);
-          } catch (_fve) {
-          }
+          this.applyAvOutputVolume(av);
           const basePos: number = this.getBestResumePosMs();
           this.armResumeVerifyWatchdog(boundGen, boundAttempt, basePos);
           void av.play().catch(() => {
@@ -3195,11 +3241,14 @@ export class AvPlayerController implements SystemMediaHost {
           this.needsForegroundRecover = true;
         }
         void this.syncAvSessionState(false, av.currentTime);
+        this.syncPitchAudioSidecar();
         if (!this.remoteCastActive && !this.recoveringMidPlayback &&
           (AvPlayerController.activeOwner === this || AvPlayerController.activeOwner === null)) {
           AvPlayerController.scheduleReleaseBackgroundTask(2500);
         }
       } else if (state === 'stopped') {
+        this.pitchSidecar.pauseImmediate();
+        this.syncPitchAudioSidecar();
         this.clearStartupWatchdog();
         this.resetBufferingTracking();
         this.callbacks.onBuffering(false);
@@ -3224,6 +3273,8 @@ export class AvPlayerController implements SystemMediaHost {
         }
         void this.syncAvSessionState(false, this.getBestResumePosMs());
       } else if (state === 'completed') {
+        this.pitchSidecar.pauseImmediate();
+        this.syncPitchAudioSidecar();
         this.clearStartupWatchdog();
         this.resetBufferingTracking();
         void this.syncAvSessionState(false, this.currentDurationMs);
@@ -3329,7 +3380,9 @@ export class AvPlayerController implements SystemMediaHost {
         this.bufferingStartTs = 0;
         this.clearMidRecoveryWatchdogs();
         this.callbacks.onBuffering(false);
+        this.syncPitchAudioSidecar();
       }
+      this.pitchSidecar.onTimeUpdate(timeMs, this.currentState === 'playing');
       this.callbacks.onTimeUpdate(timeMs);
     });
 
@@ -3374,6 +3427,8 @@ export class AvPlayerController implements SystemMediaHost {
         this.seekTo(nextMs);
       } else {
         if (syncedDonePos) {
+          this.pitchSidecar.onSeek(this.lastKnownPosMs);
+          this.syncPitchAudioSidecar();
           this.callbacks.onTimeUpdate(this.lastKnownPosMs);
         }
         if (this.isBufferingNow && this.currentState === 'playing') {
@@ -3454,6 +3509,8 @@ export class AvPlayerController implements SystemMediaHost {
           this.bufferingStartTs = now;
           this.bufferingProgressBaseMs = this.lastKnownPosMs;
         }
+        this.pitchSidecar.pauseImmediate();
+        this.syncPitchAudioSidecar();
         this.callbacks.onBuffering(true);
         if (this.firstFrameEmitted && this.currentState === 'playing') {
           this.armMidStallWatchdog(this.loadGen, this.attemptGen, false);
@@ -3509,6 +3566,7 @@ export class AvPlayerController implements SystemMediaHost {
           clearTimeout(this.midStallWatchdogTimer);
           this.midStallWatchdogTimer = -1;
         }
+        this.syncPitchAudioSidecar();
         this.callbacks.onBuffering(false);
       }
     });
@@ -3558,6 +3616,7 @@ export class AvPlayerController implements SystemMediaHost {
           // 遵循鸿蒙音频焦点规范：收到 INTERRUPT_FORCE 强打断时 AVPlayer 状态可能仍停在 playing，必须主动 pause 并同步内部态避免 UI/原生脱节
           const targetSt: string = realSt === 'stopped' ? 'stopped' : 'paused';
           this.currentState = targetSt;
+          this.pitchSidecar.pauseImmediate();
           if (realSt === 'playing') {
             try {
               void av.pause().catch(() => {});
@@ -3633,6 +3692,7 @@ export class AvPlayerController implements SystemMediaHost {
       return;
     }
     this.handledAttemptGen = attempt;
+    this.pitchSidecar.pauseImmediate();
     this.clearUpgradeTimer();
     this.clearStartupWatchdog();
     this.clearFgHealthTimer();
@@ -4217,6 +4277,7 @@ export class AvPlayerController implements SystemMediaHost {
         return;
       }
       try {
+        this.pitchSidecar.resetForNewSource();
         this.cancelActiveDashSession();
         this.currentDashMode = dashMode === 'proxy' ? 'proxy' : 'direct';
         const av: media.AVPlayer | null = await this.prepareIdlePlayer(forceRebuild);
@@ -4323,6 +4384,7 @@ export class AvPlayerController implements SystemMediaHost {
         return;
       }
       try {
+        this.pitchSidecar.resetForNewSource();
         this.cancelActiveDashSession();
         this.currentDashMode = isLiveStream ? 'live' : 'mp4';
         this.activePrimaryVideoUrl = url;
@@ -4609,6 +4671,7 @@ export class AvPlayerController implements SystemMediaHost {
   }
 
   pause(): void {
+    this.pitchSidecar.pauseImmediate();
     this.clearFgHealthTimer();
     this.clearResumeVerifyWatchdog();
     this.pausedByAudioInterrupt = false;
@@ -4700,10 +4763,8 @@ export class AvPlayerController implements SystemMediaHost {
     }
     if (st === 'playing') {
       this.claimAudioFocus();
-      try {
-        av.setVolume(this.currentVolume);
-      } catch (_ve) {
-      }
+      this.applyAvOutputVolume(av);
+      this.syncPitchAudioSidecar();
       if (!this.isBufferingNow) {
         this.callbacks.onBuffering(false);
         if (!this.liveStreamMode && this.lastProgressAdvanceTs > 0 &&
@@ -4756,9 +4817,10 @@ export class AvPlayerController implements SystemMediaHost {
         if (!this.liveStreamMode && this.currentSpeed !== 1.0 && st !== 'completed') {
           this.applyNativeSpeed(av, this.currentSpeed, false);
         }
-        av.setVolume(this.currentVolume);
+        this.applyAvOutputVolume(av);
       } catch (_ve) {
       }
+      this.syncPitchAudioSidecar();
       const basePosBeforePlay: number = st === 'completed' ? 0 : this.getBestResumePosMs();
       if (st === 'completed') {
         this.lastKnownPosMs = 0;
@@ -4949,6 +5011,8 @@ export class AvPlayerController implements SystemMediaHost {
         }
         return;
       }
+      this.pitchSidecar.onSeek(clamped);
+      this.syncPitchAudioSidecar();
       this.armSeekWatchdog(this.loadGen, this.attemptGen, clamped, st !== 'paused');
     }
   }
@@ -4959,6 +5023,7 @@ export class AvPlayerController implements SystemMediaHost {
       if (this.activeDashSid > 0) {
         LocalMpdServer.shared().setSessionPlaybackSpeed(this.activeDashSid, 1.0);
       }
+      this.syncPitchAudioSidecar();
       return;
     }
     const cleanSpeed: number = Number.isFinite(speed) && speed > 0 ? speed : 1.0;
@@ -4972,14 +5037,16 @@ export class AvPlayerController implements SystemMediaHost {
         this.applyNativeSpeed(this.player, cleanSpeed, true);
       }
     }
+    this.syncPitchAudioSidecar();
   }
 
   setVolume(vol: number): void {
     const clamped: number = Math.max(0.0, Math.min(1.0, vol));
     this.currentVolume = clamped;
+    this.pitchSidecar.setVolume(clamped);
     if (this.player !== null && (this.currentState === 'prepared' || this.currentState === 'playing' ||
       this.currentState === 'paused' || this.currentState === 'completed')) {
-      this.player.setVolume(clamped);
+      this.applyAvOutputVolume(this.player);
     }
   }
 
@@ -5032,6 +5099,7 @@ export class AvPlayerController implements SystemMediaHost {
       return;
     }
     this.remoteCastActive = active;
+    this.syncPitchAudioSidecar();
     if (active) {
       void AvPlayerController.acquireBackgroundTask(true);
     } else if (!this.canPlayInBackground()) {
@@ -5562,6 +5630,7 @@ export class AvPlayerController implements SystemMediaHost {
     this.clearMetadataSyncTimer();
     this.detachCallbacks();
     this.silenceAndPauseNow(true);
+    this.pitchSidecar.destroy();
     this.cancelActiveDashSession();
     this.fallbackDirectUrl = '';
     this.fallbackDirectResolver = null;

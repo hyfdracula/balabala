@@ -11,6 +11,7 @@ import {
 import { BILI_API_BASE, BILI_VC_BASE, BiliHttp, HttpBytesResult, HttpJsonResult } from '../net/BiliHttp';
 import { asNum, asObj, asStr } from './BiliApiJson';
 import { BiliAuthApi } from './BiliAuthApi';
+import { BiliEmoteApi } from './BiliEmoteApi';
 import {
   BILI_GRPC_IM_SEND_MSG,
   BILI_GRPC_IM_SHARE_LIST,
@@ -26,11 +27,14 @@ import {
   IM_MSG_TYPE_RECALL,
   IM_MSG_TYPE_SHARE_V2,
   IM_MSG_TYPE_TEXT,
+  IM_NEW_FACE_VERSION,
+  ImEmotionInfo,
   ImSendMsgReplyDecoded,
   ImShareSessionRaw,
   isImAuthFailureCode,
   isImBusinessRejectCode,
   mergeWhisperShareContacts,
+  parseWhisperEInfosJson,
   WhisperSendResult,
   WhisperVideoCardBuildResult
 } from './BiliImGrpcCodec';
@@ -885,6 +889,12 @@ export class BiliMessageApi {
       return { items: [], maxSeqno: '' };
     }
     const data: Record<string, Object> | null = asObj(res.raw['data']);
+    if (data !== null) {
+      const eInfos: ImEmotionInfo[] = parseWhisperEInfosJson(data['e_infos']);
+      if (eInfos.length > 0) {
+        BiliEmoteApi.registerFromWhisperEInfos(eInfos);
+      }
+    }
     let maxSeqno: string = data !== null ? asStr(data['max_seqno']).trim() : '';
     if (maxSeqno === '0') {
       maxSeqno = '';
@@ -1044,7 +1054,7 @@ export class BiliMessageApi {
         content: content,
         timestampSec: Math.floor(Date.now() / 1000),
         devId: generateImDevId(),
-        newFaceVersion: 1
+        newFaceVersion: IM_NEW_FACE_VERSION
       });
       if (reqBytes === null) {
         return { ok: false, code: -400, message: '私信消息编码失败', msgKey: '', via: 'grpc' };
@@ -1058,6 +1068,9 @@ export class BiliMessageApi {
           if (unframed.ok && unframed.payload !== null) {
             const decoded: ImSendMsgReplyDecoded = decodeImSendMsgReply(unframed.payload);
             msgKey = decoded.msgKey;
+            if (decoded.eInfos.length > 0) {
+              BiliEmoteApi.registerFromWhisperEInfos(decoded.eInfos);
+            }
           }
         }
         hilog.info(0x0000, IM_LOG_TAG, 'im_grpc_send ok type=%{public}d hasKey=%{public}d', msgType, msgKey !== '' ? 1 : 0);
@@ -1122,7 +1135,7 @@ export class BiliMessageApi {
       'msg[msg_status]': '0',
       'msg[content]': content,
       'msg[timestamp]': String(Math.floor(Date.now() / 1000)),
-      'msg[new_face_version]': '1',
+      'msg[new_face_version]': String(IM_NEW_FACE_VERSION),
       'msg[dev_id]': devId,
       'from_firework': '0',
       'build': '0',
@@ -1158,6 +1171,12 @@ export class BiliMessageApi {
     }
     if (res.ok) {
       const dataObj: Record<string, Object> | null = res.raw !== null ? asObj(res.raw['data']) : null;
+      if (dataObj !== null) {
+        const eInfos: ImEmotionInfo[] = parseWhisperEInfosJson(dataObj['e_infos']);
+        if (eInfos.length > 0) {
+          BiliEmoteApi.registerFromWhisperEInfos(eInfos);
+        }
+      }
       const msgKey: string = dataObj !== null ? asStr(dataObj['msg_key']).trim() : '';
       return { ok: true, code: 0, message: '', msgKey: msgKey, via: 'web' };
     }

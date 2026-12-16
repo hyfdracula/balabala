@@ -1,5 +1,6 @@
 import { WhisperSessionItem } from '../../common/Types';
 import { avToBv, bvToAv } from '../net/Md5';
+import { asNum, asObj, asStr } from './BiliApiJson';
 import {
   appendBytesField,
   appendIntField,
@@ -32,6 +33,10 @@ export const IM_MSG_TYPE_PIC: number = 2;
 export const IM_MSG_TYPE_RECALL: number = 5;
 export const IM_MSG_TYPE_SHARE_V2: number = 7;
 
+// B 站私信表情协议版本：0 或缺省会触发服务端旧版兼容逻辑，将 [doge]/[微笑]/[大哭] 等小黄脸（黄豆）自动改写为 [tv_*] 小电视；
+// 文本消息必须固定传 1（新版表情协议），与官方 App gRPC 及 message.bilibili.com Web 端保持一致。
+export const IM_NEW_FACE_VERSION: number = 1;
+
 export const IM_SHARE_SOURCE_VIDEO: number = 5;
 export const IM_SHARE_SOURCE_BANGUMI_SEASON: number = 7;
 export const IM_SHARE_SOURCE_BANGUMI_EP: number = 16;
@@ -56,10 +61,23 @@ export interface ImSendMsgReqParams {
   newFaceVersion?: number;
 }
 
+export interface ImEmotionInfo {
+  text: string;
+  url: string;
+  size: number;
+  gifUrl: string;
+}
+
+export interface WhisperEmoteRegPayload {
+  pairs: Record<string, string>;
+  largeTokens: string[];
+}
+
 export interface ImSendMsgReplyDecoded {
   msgKey: string;
   msgContent: string;
   seqno: string;
+  eInfos: ImEmotionInfo[];
 }
 
 export interface ImShareSessionRaw {
@@ -249,9 +267,13 @@ export function encodeImSendMsgReq(params: ImSendMsgReqParams): Uint8Array | nul
   const tsSec: number = Number.isFinite(params.timestampSec) && params.timestampSec > 0
     ? Math.floor(params.timestampSec)
     : Math.floor(Date.now() / 1000);
-  const faceVer: number = params.newFaceVersion !== undefined && params.newFaceVersion >= 0
+  const rawFaceVer: number = params.newFaceVersion !== undefined && Number.isFinite(params.newFaceVersion)
     ? Math.floor(params.newFaceVersion)
-    : 1;
+    : IM_NEW_FACE_VERSION;
+  // 文本私信强制启用新版表情版本 (>= 1)，杜绝传 0/缺省导致服务端将小黄脸（黄豆）改写为小电视
+  const faceVer: number = Math.floor(params.msgType) === IM_MSG_TYPE_TEXT
+    ? (rawFaceVer > 0 ? rawFaceVer : IM_NEW_FACE_VERSION)
+    : (rawFaceVer >= 0 ? rawFaceVer : IM_NEW_FACE_VERSION);
   const cleanDevId: string = params.devId.trim() !== '' ? params.devId.trim() : generateImDevId();
 
   // bilibili.im.type.Msg
@@ -273,11 +295,81 @@ export function encodeImSendMsgReq(params: ImSendMsgReqParams): Uint8Array | nul
   return new Uint8Array(reqBytes);
 }
 
-/** 解码 `bilibili.im.interface.v1.RspSendMsg` Protobuf 字节流 */
+/** 规范化私信服务端返回的表情地址（补齐 https，保留原尺寸与动态路径） */
+export function normalizeImEmoteUrl(raw: string): string {
+  const s: string = raw.trim();
+  if (s === '') {
+    return '';
+  }
+  if (s.startsWith('//')) {
+    return 'https:' + s;
+  }
+  if (s.startsWith('http://')) {
+    return 'https://' + s.substring(7);
+  }
+  return s;
+}
+
+function decodeEmotionInfo(buf: Uint8Array, start: number, end: number): ImEmotionInfo | null {
+  let text: string = '';
+  let url: string = '';
+  let size: number = 1;
+  let gifUrl: string = '';
+  let pos: number = start;
+  while (pos < end) {
+    const tagRes: VarintReadResult = readVarint(buf, pos, end);
+    if (!tagRes.ok) {
+      break;
+    }
+    pos = tagRes.nextPos;
+    const fnum: number = Number(tagRes.val >> 3n);
+    const wire: number = Number(tagRes.val & 7n);
+    if (fnum === 1 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      if (sl.ok) {
+        text = decodeUtf8Pure(buf, sl.start, sl.end).trim();
+      }
+      pos = sl.nextPos;
+    } else if (fnum === 2 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      if (sl.ok) {
+        url = normalizeImEmoteUrl(decodeUtf8Pure(buf, sl.start, sl.end));
+      }
+      pos = sl.nextPos;
+    } else if (fnum === 3 && wire === 0) {
+      const v: VarintReadResult = readVarint(buf, pos, end);
+      const parsedSize: number = toSafeNumber(v.val);
+      if (parsedSize > 0) {
+        size = parsedSize;
+      }
+      pos = v.nextPos;
+    } else if (fnum === 4 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      if (sl.ok) {
+        gifUrl = normalizeImEmoteUrl(decodeUtf8Pure(buf, sl.start, sl.end));
+      }
+      pos = sl.nextPos;
+    } else {
+      pos = skipWireField(buf, pos, wire, end);
+    }
+  }
+  if (text === '' || !text.startsWith('[') || (url === '' && gifUrl === '')) {
+    return null;
+  }
+  return {
+    text: text,
+    url: url,
+    size: size,
+    gifUrl: gifUrl
+  };
+}
+
+/** 解码 `bilibili.im.interface.v1.RspSendMsg` Protobuf 字节流（含 field 2 `e_infos` 服务端权威表情表） */
 export function decodeImSendMsgReply(buf: Uint8Array): ImSendMsgReplyDecoded {
   let msgKey: string = '';
   let msgContent: string = '';
   let seqno: string = '';
+  const eInfos: ImEmotionInfo[] = [];
   let pos: number = 0;
   const end: number = buf.byteLength;
   while (pos < end) {
@@ -294,6 +386,15 @@ export function decodeImSendMsgReply(buf: Uint8Array): ImSendMsgReplyDecoded {
         msgKey = v.val.toString();
       }
       pos = v.nextPos;
+    } else if (fnum === 2 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      if (sl.ok) {
+        const em: ImEmotionInfo | null = decodeEmotionInfo(buf, sl.start, sl.end);
+        if (em !== null) {
+          eInfos.push(em);
+        }
+      }
+      pos = sl.nextPos;
     } else if (fnum === 3 && wire === 2) {
       const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
       if (sl.ok) {
@@ -313,7 +414,83 @@ export function decodeImSendMsgReply(buf: Uint8Array): ImSendMsgReplyDecoded {
   return {
     msgKey: msgKey,
     msgContent: msgContent,
-    seqno: seqno
+    seqno: seqno,
+    eInfos: eInfos
+  };
+}
+
+/** 解析私信 HTTP 接口（fetch_session_msgs / web_im/send_msg）返回的 `data.e_infos` 数组 */
+export function parseWhisperEInfosJson(rawEInfos: Object | undefined | null): ImEmotionInfo[] {
+  if (!Array.isArray(rawEInfos) || rawEInfos.length === 0) {
+    return [];
+  }
+  const out: ImEmotionInfo[] = [];
+  const seen: Set<string> = new Set<string>();
+  const arr: Object[] = rawEInfos as Object[];
+  for (let i = 0; i < arr.length; i++) {
+    const entry: Record<string, Object> | null = asObj(arr[i]);
+    if (entry === null) {
+      continue;
+    }
+    const text: string = asStr(entry['text']).trim();
+    if (text === '' || !text.startsWith('[') || seen.has(text)) {
+      continue;
+    }
+    const rawPrimary: string = asStr(entry['url']).trim() !== ''
+      ? asStr(entry['url'])
+      : asStr(entry['uri']);
+    const url: string = normalizeImEmoteUrl(rawPrimary);
+    const gifUrl: string = normalizeImEmoteUrl(asStr(entry['gif_url']));
+    if (url === '' && gifUrl === '') {
+      continue;
+    }
+    const rawSize: number = Math.floor(asNum(entry['size'], 1));
+    const size: number = rawSize > 0 ? rawSize : 1;
+    seen.add(text);
+    out.push({
+      text: text,
+      url: url,
+      size: size,
+      gifUrl: gifUrl
+    });
+  }
+  return out;
+}
+
+/**
+ * 将私信 `e_infos` 转换为全局表情注册表增量载荷：
+ * - 优先静态 `url`（缺省回落 `gifUrl`），按 `size >= 2` 标记大表情；
+ * - 跨家族防污染守卫：禁止非 `[tv_*]` 表情词条（如 `[doge]`/`[微笑]` 小黄脸）被已知小电视资源 URL 反向覆盖。
+ */
+export function buildSafeWhisperEmoteRegistration(
+  eInfos: ImEmotionInfo[],
+  tvUrlSet?: Set<string>
+): WhisperEmoteRegPayload {
+  const pairs: Record<string, string> = {};
+  const largeTokens: string[] = [];
+  const largeSeen: Set<string> = new Set<string>();
+  for (let i = 0; i < eInfos.length; i++) {
+    const item: ImEmotionInfo = eInfos[i];
+    const token: string = item.text.trim();
+    if (token === '' || !token.startsWith('[') || !token.endsWith(']')) {
+      continue;
+    }
+    const chosenUrl: string = normalizeImEmoteUrl(item.url !== '' ? item.url : item.gifUrl);
+    if (chosenUrl === '') {
+      continue;
+    }
+    if (!token.startsWith('[tv_') && tvUrlSet !== undefined && tvUrlSet.has(chosenUrl)) {
+      continue;
+    }
+    pairs[token] = chosenUrl;
+    if (item.size >= 2 && !largeSeen.has(token)) {
+      largeSeen.add(token);
+      largeTokens.push(token);
+    }
+  }
+  return {
+    pairs: pairs,
+    largeTokens: largeTokens
   };
 }
 

@@ -1783,11 +1783,27 @@ export class LocalMpdServer {
     const sid: number = ++this.seq;
     const prefix: string = 'http://127.0.0.1:' + String(this.port);
     const mpdXml: string = buildBiliDashMpdMulti(bundle, videoTracks, selectedAudio);
+    let aTarget: ProxyTrackTarget | null = null;
+    if (selectedAudio !== null && selectedAudio.baseUrl !== '') {
+      const aMime: string = selectedAudio.mimeType !== '' ? selectedAudio.mimeType : 'audio/mp4';
+      aTarget = {
+        primaryUrl: selectedAudio.baseUrl,
+        backupUrls: selectedAudio.backupUrls,
+        mimeType: aMime,
+        head: null,
+        redirectSegments: false,
+        isAudio: true,
+        bandwidth: selectedAudio.bandwidth,
+        qualityId: selectedAudio.id,
+        width: 0,
+        height: 0
+      };
+    }
     this.registerSession(sid, {
       boundPort: this.port,
       mpdXml: mpdXml,
       videoTargets: [],
-      audioTarget: null,
+      audioTarget: aTarget,
       primaryHit: false,
       backupHit: false,
       ramHits: 0,
@@ -1797,6 +1813,62 @@ export class LocalMpdServer {
       playbackSpeed: 1.0
     });
     return prefix + '/stream_' + String(sid) + '.mpd';
+  }
+
+  /** 返回指定会话的非重定向本机音频代理 URL，供原生保调音频侧路引擎直接读取（自动注入 Referer/UA 与多 CDN 容灾） */
+  getSessionAudioProxyUrl(sid: number): string {
+    if (!this.started || this.port <= 0 || sid <= 0) {
+      return '';
+    }
+    const sess: DashProxySession | undefined = this.sessions.get(sid);
+    if (sess === undefined || sess.boundPort !== this.port ||
+      sess.audioTarget === null || sess.audioTarget.primaryUrl === '') {
+      return '';
+    }
+    return 'http://127.0.0.1:' + String(this.port) + '/seg/' + String(sid) + '/a_proxy.m4s';
+  }
+
+  /** 为直链 MP4 或纯音频流发布独立本机音频代理会话，供原生保调侧路引擎以普通 HTTP Range 读取 */
+  async publishStandaloneAudioProxy(
+    primaryUrl: string,
+    backupUrls: string[] = [],
+    mimeType: string = 'audio/mp4'
+  ): Promise<number> {
+    if (primaryUrl === '') {
+      return 0;
+    }
+    await this.ensureHealthy();
+    if (!this.started || this.port <= 0) {
+      return 0;
+    }
+    const sid: number = ++this.seq;
+    const cleanMime: string = mimeType !== '' ? mimeType : 'audio/mp4';
+    const aTarget: ProxyTrackTarget = {
+      primaryUrl: primaryUrl,
+      backupUrls: backupUrls,
+      mimeType: cleanMime,
+      head: null,
+      redirectSegments: false,
+      isAudio: true,
+      bandwidth: 0,
+      qualityId: 0,
+      width: 0,
+      height: 0
+    };
+    this.registerSession(sid, {
+      boundPort: this.port,
+      mpdXml: '',
+      videoTargets: [],
+      audioTarget: aTarget,
+      primaryHit: false,
+      backupHit: false,
+      ramHits: 0,
+      upstreamErrors: 0,
+      lastVideoUrl: '',
+      lastAudioUrl: '',
+      playbackSpeed: 1.0
+    });
+    return sid;
   }
 
   /** 混合模式（保留兼容接口） */
@@ -3706,10 +3778,14 @@ export class LocalMpdServer {
           const kind: string = segParts[1];
           const sess: DashProxySession | undefined = Number.isFinite(sid) ? this.sessions.get(sid) : undefined;
           let target: ProxyTrackTarget | null = null;
+          let forceNoRedirect: boolean = false;
           if (sess !== undefined) {
             this.touchSession(sid);
             if (kind === 'a.m4s') {
               target = sess.audioTarget;
+            } else if (kind === 'a_proxy.m4s') {
+              target = sess.audioTarget;
+              forceNoRedirect = true;
             } else if (kind === 'v.m4s') {
               target = sess.videoTargets.length > 0 ? sess.videoTargets[0] : null;
             } else if (kind.startsWith('v_') && kind.endsWith('.m4s')) {
@@ -3741,7 +3817,7 @@ export class LocalMpdServer {
             return;
           }
 
-          if (target.redirectSegments) {
+          if (target.redirectSegments && !forceNoRedirect) {
             const resolvedUrl: string = (target.head !== null && target.head.resolvedUrl !== '')
               ? target.head.resolvedUrl
               : target.primaryUrl;

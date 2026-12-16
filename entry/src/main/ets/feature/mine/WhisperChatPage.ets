@@ -1025,6 +1025,7 @@ export struct WhisperChatPage {
                     .fontSize(19)
                     .fontColor([this.emoteOpen ? Tokens.accent : Tokens.dim])
                 }
+                .id('whisper_emote_toggle_btn')
                 .width(36)
                 .height(36)
                 .borderRadius(18)
@@ -1035,6 +1036,7 @@ export struct WhisperChatPage {
                 })
 
                 TextInput({ text: this.draft, placeholder: '发送私信消息...' })
+                  .id('whisper_msg_input')
                   .layoutWeight(1)
                   .height(38)
                   .fontSize(Tokens.fsBody)
@@ -1047,6 +1049,7 @@ export struct WhisperChatPage {
                   .onSubmit(() => { void this.handleSend(); })
 
                 Text(this.sending ? '...' : '发送')
+                  .id('whisper_send_btn')
                   .fontSize(Tokens.fsFoot)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(Tokens.accentInk)

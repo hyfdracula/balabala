@@ -43,6 +43,15 @@ import {
   VideoNotInterestedReason
 } from '../home/VideoCardView';
 import {
+  buildSearchLandingResetPlan,
+  isStaleSearchResponse,
+  resolveInitialSearchLandingVisited,
+  resolveSearchBackAction,
+  SearchBackAction,
+  SearchBackState,
+  SearchLandingResetPlan
+} from './SearchBackRules';
+import {
   computeSearchHistoryTextMaxWidth,
   resolveHistoryEditModeAfterMutation,
   SearchHistoryUpdateResult,
@@ -166,6 +175,7 @@ export struct SearchPage {
   private pendingBackPop: boolean = false;
   private pageShown: boolean = false;
   private pageDisposed: boolean = false;
+  private enteredFromLanding: boolean = true;
   private searchReqSeq: number = 0;
   private discoverRefreshIdx: number = 0;
   private discoverReqSeq: number = 0;
@@ -203,6 +213,7 @@ export struct SearchPage {
 
   aboutToAppear(): void {
     this.pageDisposed = false;
+    this.enteredFromLanding = resolveInitialSearchLandingVisited(this.initialKeyword);
     const cfg = PrefsStore.settings();
     this.hideDiscover = cfg.hideSearchDiscover;
     this.hideHot = cfg.hideSearchHot;
@@ -239,11 +250,15 @@ export struct SearchPage {
     }
     this.heroPushDoneFn = null;
     this.heroPopDoneFn = null;
+    this.clearSuggestTimer();
+    this.clearFocusTimers();
+  }
+
+  private clearSuggestTimer(): void {
     if (this.suggestTimer >= 0) {
       clearTimeout(this.suggestTimer);
       this.suggestTimer = -1;
     }
-    this.clearFocusTimers();
   }
 
   private clearHeroTimers(): void {
@@ -264,15 +279,103 @@ export struct SearchPage {
     }
   }
 
-  private handleBackTap(): void {
-    this.tabPopupOpen = false;
-    if (this.historyActionSheetOpen) {
+  private currentBackState(): SearchBackState {
+    return {
+      historyActionSheetOpen: this.historyActionSheetOpen,
+      historyEditMode: this.historyEditMode,
+      tabPopupOpen: this.tabPopupOpen,
+      searched: this.searched,
+      enteredFromLanding: this.enteredFromLanding
+    };
+  }
+
+  private returnToSearchLanding(clearQuery: boolean, blurInput: boolean): void {
+    this.clearSuggestTimer();
+    const hasActiveSearchOrResults: boolean = this.searched ||
+      this.loading ||
+      this.videos.length > 0 ||
+      this.bangumis.length > 0 ||
+      this.lives.length > 0 ||
+      this.ups.length > 0;
+    const plan: SearchLandingResetPlan = buildSearchLandingResetPlan(
+      hasActiveSearchOrResults,
+      clearQuery,
+      blurInput
+    );
+    this.enteredFromLanding = plan.nextEnteredFromLanding;
+    if (plan.shouldBumpSearchSeq) {
+      this.searchReqSeq += 1;
+    }
+    this.searched = plan.nextSearched;
+    this.loading = plan.nextLoading;
+    this.errorMsg = plan.nextErrorMsg;
+    this.tabPopupOpen = plan.nextTabPopupOpen;
+    this.filterBarOpen = plan.nextFilterBarOpen;
+    if (this.includeKw !== plan.nextIncludeKw) {
+      this.includeKw = plan.nextIncludeKw;
+    }
+    if (this.excludeKw !== plan.nextExcludeKw) {
+      this.excludeKw = plan.nextExcludeKw;
+    }
+    this.activeTab = plan.nextActiveTab;
+    this.videoOrder = plan.nextVideoOrder;
+    this.videoDuration = plan.nextVideoDuration;
+    this.pageNum = plan.nextPageNum;
+    if (plan.clearResults) {
+      this.videos = [];
+      this.bangumis = [];
+      this.lives = [];
+      this.ups = [];
+    }
+    if (this.suggestions.length > 0) {
+      this.suggestions = [];
+    }
+    if (plan.shouldClearQuery && this.query !== '') {
+      this.query = '';
+    }
+    if (plan.shouldBlurInput) {
+      this.autoFocusInput = false;
+      this.blurSearchInput();
+    }
+    if (hasActiveSearchOrResults) {
+      const latestHistory: string[] = PrefsStore.loadSearchHistory();
+      this.history = latestHistory;
+      this.historyEditMode = resolveHistoryEditModeAfterMutation(latestHistory, this.historyEditMode);
+      if (!this.hideDiscover && this.discoverWords.length === 0 && !this.discoverRefreshing) {
+        void this.loadDiscoverWords();
+      }
+      if (!this.hideHot && this.hotWords.length === 0) {
+        void this.loadHotWords();
+      }
+    }
+  }
+
+  private tryConsumeInPageBack(): boolean {
+    const action: SearchBackAction = resolveSearchBackAction(this.currentBackState());
+    if (action === 'close_history_sheet') {
       this.historyActionSheetOpen = false;
       Haptics.soft();
-      return;
+      return true;
     }
-    if (this.historyEditMode) {
+    if (action === 'exit_history_edit') {
       this.exitHistoryEditMode();
+      return true;
+    }
+    if (action === 'close_tab_popup') {
+      this.tabPopupOpen = false;
+      Haptics.soft();
+      return true;
+    }
+    if (action === 'return_to_landing') {
+      Haptics.soft();
+      this.returnToSearchLanding(true, true);
+      return true;
+    }
+    return false;
+  }
+
+  private handleBackTap(): void {
+    if (this.tryConsumeInPageBack()) {
       return;
     }
     if (this.pendingBackPop) {
@@ -744,10 +847,7 @@ export struct SearchPage {
   }
 
   private scheduleSuggest(raw: string): void {
-    if (this.suggestTimer >= 0) {
-      clearTimeout(this.suggestTimer);
-      this.suggestTimer = -1;
-    }
+    this.clearSuggestTimer();
     const clean: string = raw.trim();
     if (clean === '' || !PrefsStore.settings().showSearchSuggest) {
       this.suggestions = [];
@@ -756,7 +856,7 @@ export struct SearchPage {
     this.suggestTimer = setTimeout(() => {
       this.suggestTimer = -1;
       void BiliFeedApi.fetchSearchSuggest(clean).then((list: string[]) => {
-        if (this.query.trim() === clean && !this.searched) {
+        if (!this.pageDisposed && this.query.trim() === clean && !this.searched) {
           this.suggestions = list;
         }
       });
@@ -902,13 +1002,14 @@ export struct SearchPage {
       // 首屏/换词搜索尚未返回时忽略触底加载，避免加载更多抢先改写序号导致新结果被丢弃
       return;
     }
+    const reqSeq: number = ++this.searchReqSeq;
     if (reset) {
       const parsedLink: ParsedBiliLink | null = parseBiliLink(clean);
       if (parsedLink !== null) {
         if (parsedLink.kind === 'shortlink' && parsedLink.shortUrl !== '') {
           Toast.info('正在解析短链...');
           const resolved: string = await BiliHttp.resolveRedirectUrl(parsedLink.shortUrl);
-          if (this.pageDisposed) {
+          if (this.pageDisposed || reqSeq !== this.searchReqSeq) {
             return;
           }
           if (resolved !== '' && parseBiliLink(resolved) !== null) {
@@ -939,6 +1040,8 @@ export struct SearchPage {
         return;
       }
     }
+    this.clearSuggestTimer();
+    this.autoFocusInput = false;
     this.query = clean;
     this.suggestions = [];
     this.tabPopupOpen = false;
@@ -954,10 +1057,9 @@ export struct SearchPage {
         this.history = PrefsStore.addSearchHistory(clean);
       }
     }
-    const reqSeq: number = ++this.searchReqSeq;
     const res: SearchResultBundle = await BiliFeedApi.searchAll(clean, this.pageNum, this.videoOrder, this.videoDuration);
-    if (this.pageDisposed || reqSeq !== this.searchReqSeq) {
-      // 已被更新的搜索（换词 / 换排序 / 换时长）取代，丢弃过期响应，防止旧词结果覆盖新词
+    if (isStaleSearchResponse(this.pageDisposed, reqSeq, this.searchReqSeq, this.searched)) {
+      // 已被更新的搜索（换词 / 换排序 / 换时长 / 退回搜索主页）取代，丢弃过期响应，防止旧词结果回写
       return;
     }
     this.loading = false;
@@ -1901,6 +2003,7 @@ export struct SearchPage {
             this.handleBackTap();
           }
         })
+          .id('search_back_btn')
 
         Row({ space: this.searched ? 6 : 8 }) {
           if (this.searched) {
@@ -1916,6 +2019,7 @@ export struct SearchPage {
                 .rotate({ angle: this.tabPopupOpen ? 180 : 0 })
                 .animation(Motion.fadeOpts(180, this.animationSpeed))
             }
+            .id('search_result_tab_btn')
             .height(28)
             .padding({ left: 2, right: 4 })
             .borderRadius(Tokens.rPill)
@@ -1975,9 +2079,7 @@ export struct SearchPage {
             .onChange((v: string) => {
               this.query = v;
               if (v.trim() === '') {
-                this.searched = false;
-                this.tabPopupOpen = false;
-                this.suggestions = [];
+                this.returnToSearchLanding(false, false);
               } else {
                 if (this.historyEditMode) {
                   this.historyEditMode = false;
@@ -1994,15 +2096,13 @@ export struct SearchPage {
 
           if (this.query !== '') {
             SymbolGlyph($r('sys.symbol.xmark_circle_fill'))
+              .id('search_clear_btn')
               .fontSize(16)
               .maxFontScale(1.15)
               .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
               .onClick(() => {
                 Haptics.tap();
-                this.query = '';
-                this.searched = false;
-                this.tabPopupOpen = false;
-                this.suggestions = [];
+                this.returnToSearchLanding(true, false);
               })
           }
         }
@@ -2557,6 +2657,7 @@ export struct SearchPage {
                     }
                     .width('100%')
                   }
+                  .id('search_discover_section')
                   .width('100%')
                 }
 
@@ -2606,6 +2707,7 @@ export struct SearchPage {
                             .textOverflow({ overflow: TextOverflow.Ellipsis })
                             .layoutWeight(1)
                         }
+                        .id('search_hot_item_' + idx)
                         .width(this.winWidthVp >= 640 ? '50%' : '100%')
                         .padding({ left: 12, right: 12, top: 11, bottom: 11 })
                         .borderRadius(Tokens.rMd)
@@ -2622,6 +2724,7 @@ export struct SearchPage {
                     .backgroundColor(Mat.cardBg(this.hdsOn))
                     .border(Mat.cardBorder(this.hdsOn))
                   }
+                  .id('search_hot_section')
                   .width('100%')
                 }
               }
@@ -2974,13 +3077,10 @@ export struct SearchPage {
       }
     })
     .onBackPressed(() => {
-      if (this.historyActionSheetOpen) {
-        this.historyActionSheetOpen = false;
-        Haptics.soft();
+      if (this.tryConsumeInPageBack()) {
         return true;
       }
-      if (this.historyEditMode) {
-        this.exitHistoryEditMode();
+      if (this.pendingBackPop) {
         return true;
       }
       return false;

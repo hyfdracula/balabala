@@ -1,5 +1,6 @@
 #include "napi/native_api.h"
 #include "audio_transcoder.h"
+#include "pitch_audio_engine.h"
 #include "video_color_enhancer.h"
 #include "vr_renderer.h"
 
@@ -358,6 +359,191 @@ napi_value TranscodeAudioToAacNapi(napi_env env, napi_callback_info info) {
     return promise;
 }
 
+napi_value CreatePitchAudioSessionNapi(napi_env env, napi_callback_info /*info*/) {
+    const int32_t sid = balabala_pitch::PitchAudioSessionManager::Instance().CreateSession();
+    napi_value result = nullptr;
+    napi_create_int32(env, sid, &result);
+    return result;
+}
+
+napi_value OpenPitchAudioUriNapi(napi_env env, napi_callback_info info) {
+    size_t argc = 6;
+    napi_value args[6] = {nullptr};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    bool ok = false;
+    if (argc >= 6) {
+        int32_t sid = 0;
+        double startPosMs = 0.0;
+        double speed = 1.0;
+        double volume = 1.0;
+        int32_t usageMode = 0;
+        napi_get_value_int32(env, args[0], &sid);
+        const std::string uri = ReadNapiString(env, args[1]);
+        napi_get_value_double(env, args[2], &startPosMs);
+        napi_get_value_double(env, args[3], &speed);
+        napi_get_value_double(env, args[4], &volume);
+        napi_get_value_int32(env, args[5], &usageMode);
+        if (sid > 0 && !uri.empty()) {
+            ok = balabala_pitch::PitchAudioSessionManager::Instance().OpenUri(
+                sid,
+                uri,
+                static_cast<int64_t>(startPosMs),
+                speed,
+                static_cast<float>(volume),
+                usageMode
+            );
+        }
+    }
+    napi_value result = nullptr;
+    napi_get_boolean(env, ok, &result);
+    return result;
+}
+
+napi_value SetPitchAudioPlayingNapi(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value args[2] = {nullptr};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    if (argc >= 2) {
+        int32_t sid = 0;
+        bool playing = false;
+        napi_get_value_int32(env, args[0], &sid);
+        napi_get_value_bool(env, args[1], &playing);
+        balabala_pitch::PitchAudioSessionManager::Instance().SetPlaying(sid, playing);
+    }
+    return nullptr;
+}
+
+napi_value SetPitchAudioSpeedNapi(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value args[2] = {nullptr};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    if (argc >= 2) {
+        int32_t sid = 0;
+        double speed = 1.0;
+        napi_get_value_int32(env, args[0], &sid);
+        napi_get_value_double(env, args[1], &speed);
+        balabala_pitch::PitchAudioSessionManager::Instance().SetSpeed(sid, speed);
+    }
+    return nullptr;
+}
+
+napi_value SetPitchAudioVolumeNapi(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value args[2] = {nullptr};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    if (argc >= 2) {
+        int32_t sid = 0;
+        double volume = 1.0;
+        napi_get_value_int32(env, args[0], &sid);
+        napi_get_value_double(env, args[1], &volume);
+        balabala_pitch::PitchAudioSessionManager::Instance().SetVolume(sid, static_cast<float>(volume));
+    }
+    return nullptr;
+}
+
+napi_value SeekPitchAudioNapi(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value args[2] = {nullptr};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    if (argc >= 2) {
+        int32_t sid = 0;
+        double targetMs = 0.0;
+        napi_get_value_int32(env, args[0], &sid);
+        napi_get_value_double(env, args[1], &targetMs);
+        balabala_pitch::PitchAudioSessionManager::Instance().Seek(sid, static_cast<int64_t>(targetMs));
+    }
+    return nullptr;
+}
+
+napi_value SyncPitchAudioMasterTimeNapi(napi_env env, napi_callback_info info) {
+    size_t argc = 3;
+    napi_value args[3] = {nullptr};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    if (argc >= 3) {
+        int32_t sid = 0;
+        double masterPosMs = 0.0;
+        bool masterPlaying = false;
+        napi_get_value_int32(env, args[0], &sid);
+        napi_get_value_double(env, args[1], &masterPosMs);
+        napi_get_value_bool(env, args[2], &masterPlaying);
+        balabala_pitch::PitchAudioSessionManager::Instance().SyncMasterTime(
+            sid, static_cast<int64_t>(masterPosMs), masterPlaying
+        );
+    }
+    return nullptr;
+}
+
+napi_value GetPitchAudioStatusNapi(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1] = {nullptr};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    balabala_pitch::PitchAudioStatus st;
+    if (argc >= 1) {
+        int32_t sid = 0;
+        napi_get_value_int32(env, args[0], &sid);
+        st = balabala_pitch::PitchAudioSessionManager::Instance().GetStatus(sid);
+    }
+    napi_value obj = nullptr;
+    napi_create_object(env, &obj);
+
+    napi_value vState = nullptr;
+    napi_create_int32(env, st.state, &vState);
+    napi_set_named_property(env, obj, "state", vState);
+
+    napi_value vReady = nullptr;
+    napi_get_boolean(env, st.ready, &vReady);
+    napi_set_named_property(env, obj, "ready", vReady);
+
+    napi_value vHealthy = nullptr;
+    napi_get_boolean(env, st.healthy, &vHealthy);
+    napi_set_named_property(env, obj, "healthy", vHealthy);
+
+    napi_value vPos = nullptr;
+    napi_create_double(env, static_cast<double>(st.positionMs), &vPos);
+    napi_set_named_property(env, obj, "positionMs", vPos);
+
+    napi_value vDrift = nullptr;
+    napi_create_double(env, static_cast<double>(st.driftMs), &vDrift);
+    napi_set_named_property(env, obj, "driftMs", vDrift);
+
+    napi_value vSr = nullptr;
+    napi_create_int32(env, st.sampleRate, &vSr);
+    napi_set_named_property(env, obj, "sampleRate", vSr);
+
+    napi_value vCh = nullptr;
+    napi_create_int32(env, st.channels, &vCh);
+    napi_set_named_property(env, obj, "channels", vCh);
+
+    napi_value vErr = nullptr;
+    napi_create_string_utf8(env, st.error.c_str(), st.error.size(), &vErr);
+    napi_set_named_property(env, obj, "error", vErr);
+    return obj;
+}
+
+napi_value StopPitchAudioSessionNapi(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1] = {nullptr};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    if (argc >= 1) {
+        int32_t sid = 0;
+        napi_get_value_int32(env, args[0], &sid);
+        balabala_pitch::PitchAudioSessionManager::Instance().StopSession(sid);
+    }
+    return nullptr;
+}
+
+napi_value DestroyPitchAudioSessionNapi(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1] = {nullptr};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    if (argc >= 1) {
+        int32_t sid = 0;
+        napi_get_value_int32(env, args[0], &sid);
+        balabala_pitch::PitchAudioSessionManager::Instance().DestroySession(sid);
+    }
+    return nullptr;
+}
+
 EXTERN_C_START
 static napi_value Init(napi_env env, napi_value exports) {
     napi_property_descriptor desc[] = {
@@ -372,7 +558,17 @@ static napi_value Init(napi_env env, napi_value exports) {
         {"setColorPaused", nullptr, SetColorPausedNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"hasColorSessionError", nullptr, HasColorSessionErrorNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"destroyColorSession", nullptr, DestroyColorSessionNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
-        {"transcodeAudioToAac", nullptr, TranscodeAudioToAacNapi, nullptr, nullptr, nullptr, napi_default, nullptr}
+        {"transcodeAudioToAac", nullptr, TranscodeAudioToAacNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"createPitchAudioSession", nullptr, CreatePitchAudioSessionNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"openPitchAudioUri", nullptr, OpenPitchAudioUriNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"setPitchAudioPlaying", nullptr, SetPitchAudioPlayingNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"setPitchAudioSpeed", nullptr, SetPitchAudioSpeedNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"setPitchAudioVolume", nullptr, SetPitchAudioVolumeNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"seekPitchAudio", nullptr, SeekPitchAudioNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"syncPitchAudioMasterTime", nullptr, SyncPitchAudioMasterTimeNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"getPitchAudioStatus", nullptr, GetPitchAudioStatusNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"stopPitchAudioSession", nullptr, StopPitchAudioSessionNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"destroyPitchAudioSession", nullptr, DestroyPitchAudioSessionNapi, nullptr, nullptr, nullptr, napi_default, nullptr}
     };
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
     return exports;

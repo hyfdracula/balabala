@@ -195,6 +195,11 @@ export struct EmotePickerBar {
     return this.packages.length > 0 ? this.packages[idx].emotes : [];
   }
 
+  private activePkgId(): number {
+    const idx: number = Math.max(0, Math.min(this.packages.length - 1, this.activePkgIdx));
+    return this.packages.length > 0 ? this.packages[idx].id : 0;
+  }
+
   build() {
     Column({ space: 8 }) {
       // 表情包分组切换
@@ -239,7 +244,7 @@ export struct EmotePickerBar {
               Haptics.tick();
               this.onPick(em.text);
             })
-          }, (em: EmoteItem) => em.text + '_' + em.url.length)
+          }, (em: EmoteItem) => String(this.activePkgId()) + '_' + em.text)
         }
         .width('100%')
       }

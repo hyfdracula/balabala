@@ -83,6 +83,7 @@ import {
   BILI_GRPC_IM_SHARE_LIST,
   BILI_IM_GRPC_FALLBACK_BASE,
   BILI_IM_GRPC_PRIMARY_BASE,
+  buildSafeWhisperEmoteRegistration,
   buildWhisperVideoCardContent,
   decodeImSendMsgReply,
   decodeImShareListReply,
@@ -93,6 +94,7 @@ import {
   IM_MSG_TYPE_RECALL,
   IM_MSG_TYPE_SHARE_V2,
   IM_MSG_TYPE_TEXT,
+  IM_NEW_FACE_VERSION,
   IM_SHARE_SOURCE_BANGUMI_EP,
   IM_SHARE_SOURCE_BANGUMI_SEASON,
   IM_SHARE_SOURCE_VIDEO,
@@ -100,9 +102,33 @@ import {
   isImBusinessRejectCode,
   isShareableWhisperSession,
   mergeWhisperShareContacts,
-  normalizeShareThumbUrl
+  normalizeImEmoteUrl,
+  normalizeShareThumbUrl,
+  parseWhisperEInfosJson
 } from '../entry/src/main/ets/core/api/BiliImGrpcCodec.ets';
 import { parseWhisperMessageContent } from '../entry/src/main/ets/core/api/WhisperMessageParser.ets';
+import {
+  classifyLocalOrProxyAudioUri,
+  computeEffectiveAvVolume,
+  computePitchDriftAction,
+  isPitchEligibleNativeState,
+  isVariablePlaybackSpeed,
+  normalizePitchPlaybackSpeed,
+  PITCH_OPEN_TIMEOUT_MS,
+  PITCH_STATE_ERROR,
+  PITCH_STATE_OPENING,
+  PITCH_STATE_PLAYING,
+  shouldActivatePitchAudioSidecar,
+  shouldFallbackOnSidecarStatus,
+  shouldSidecarPlayNow
+} from '../entry/src/main/ets/core/player/PitchAudioSyncRules.ets';
+import {
+  buildSearchLandingResetPlan,
+  isStaleSearchResponse,
+  resolveInitialSearchLandingVisited,
+  resolveSearchBackAction,
+  shouldConsumeSearchBackAction
+} from '../entry/src/main/ets/feature/search/SearchBackRules.ets';
 import {
   buildLiveSendDanmakuForm,
   computeLiveOverlayStickerSize,
@@ -17864,5 +17890,466 @@ describe('Suite 98: Keep-Screen-On Hardening, Coalescing Race Fix & Cross-Player
     assert.equal(settingsSrc.includes("'settings_player_right_lock_toggle'"), true);
     assert.equal(settingsSrc.includes("'settings_player_lock_btn_toggle_simple'"), true);
     assert.equal(settingsSrc.includes("'settings_player_right_lock_toggle_simple'"), true);
+  });
+});
+
+// ============================================================================
+// Suite 99: SearchPage Result-to-Landing Back State Machine & Settings Sibling (#444)
+// ============================================================================
+describe('Suite 99: SearchPage Result-to-Landing Back State Machine & Settings Sibling (#444)', () => {
+  it('arbitrates SearchPage back priority across sheet, edit mode, tab popup, landing return, and page pop', () => {
+    assert.equal(resolveInitialSearchLandingVisited(''), true);
+    assert.equal(resolveInitialSearchLandingVisited('   '), true);
+    assert.equal(resolveInitialSearchLandingVisited('HarmonyOS'), false);
+    assert.equal(resolveInitialSearchLandingVisited(' AI '), false);
+
+    assert.equal(resolveSearchBackAction({
+      historyActionSheetOpen: true,
+      historyEditMode: true,
+      tabPopupOpen: true,
+      searched: true,
+      enteredFromLanding: true
+    }), 'close_history_sheet');
+
+    assert.equal(resolveSearchBackAction({
+      historyActionSheetOpen: false,
+      historyEditMode: true,
+      tabPopupOpen: true,
+      searched: true,
+      enteredFromLanding: true
+    }), 'exit_history_edit');
+
+    assert.equal(resolveSearchBackAction({
+      historyActionSheetOpen: false,
+      historyEditMode: false,
+      tabPopupOpen: true,
+      searched: true,
+      enteredFromLanding: true
+    }), 'close_tab_popup');
+
+    const fromResults = resolveSearchBackAction({
+      historyActionSheetOpen: false,
+      historyEditMode: false,
+      tabPopupOpen: false,
+      searched: true,
+      enteredFromLanding: true
+    });
+    assert.equal(fromResults, 'return_to_landing');
+    assert.equal(shouldConsumeSearchBackAction(fromResults), true);
+
+    const fromLanding = resolveSearchBackAction({
+      historyActionSheetOpen: false,
+      historyEditMode: false,
+      tabPopupOpen: false,
+      searched: false,
+      enteredFromLanding: true
+    });
+    assert.equal(fromLanding, 'pop_page');
+    assert.equal(shouldConsumeSearchBackAction(fromLanding), false);
+
+    const fromDirectTag = resolveSearchBackAction({
+      historyActionSheetOpen: false,
+      historyEditMode: false,
+      tabPopupOpen: false,
+      searched: true,
+      enteredFromLanding: false
+    });
+    assert.equal(fromDirectTag, 'pop_page');
+    assert.equal(shouldConsumeSearchBackAction(fromDirectTag), false);
+
+    assert.equal(resolveSearchBackAction({
+      historyActionSheetOpen: false,
+      historyEditMode: false,
+      tabPopupOpen: true,
+      searched: true,
+      enteredFromLanding: false
+    }), 'close_tab_popup');
+  });
+
+  it('produces atomic landing reset plans and rejects stale in-flight search responses', () => {
+    const backPlan = buildSearchLandingResetPlan(true, true, true);
+    assert.equal(backPlan.shouldBumpSearchSeq, true);
+    assert.equal(backPlan.nextSearched, false);
+    assert.equal(backPlan.nextLoading, false);
+    assert.equal(backPlan.nextErrorMsg, '');
+    assert.equal(backPlan.nextTabPopupOpen, false);
+    assert.equal(backPlan.nextFilterBarOpen, false);
+    assert.equal(backPlan.nextIncludeKw, '');
+    assert.equal(backPlan.nextExcludeKw, '');
+    assert.equal(backPlan.nextActiveTab, 'video');
+    assert.equal(backPlan.nextVideoOrder, 'totalrank');
+    assert.equal(backPlan.nextVideoDuration, 0);
+    assert.equal(backPlan.nextPageNum, 1);
+    assert.equal(backPlan.clearResults, true);
+    assert.equal(backPlan.nextEnteredFromLanding, true);
+    assert.equal(backPlan.shouldClearQuery, true);
+    assert.equal(backPlan.shouldBlurInput, true);
+
+    const clearBtnPlan = buildSearchLandingResetPlan(true, true, false);
+    assert.equal(clearBtnPlan.shouldBumpSearchSeq, true);
+    assert.equal(clearBtnPlan.clearResults, true);
+    assert.equal(clearBtnPlan.shouldClearQuery, true);
+    assert.equal(clearBtnPlan.shouldBlurInput, false);
+    assert.equal(clearBtnPlan.nextEnteredFromLanding, true);
+
+    const idlePlan = buildSearchLandingResetPlan(false, false, false);
+    assert.equal(idlePlan.shouldBumpSearchSeq, false);
+    assert.equal(idlePlan.clearResults, false);
+    assert.equal(idlePlan.shouldClearQuery, false);
+    assert.equal(idlePlan.nextEnteredFromLanding, true);
+
+    assert.equal(isStaleSearchResponse(false, 5, 5, true), false);
+    assert.equal(isStaleSearchResponse(true, 5, 5, true), true);
+    assert.equal(isStaleSearchResponse(false, 4, 5, true), true);
+    assert.equal(isStaleSearchResponse(false, 5, 5, false), true);
+  });
+
+  it('locks down unified SearchPage back wiring, shortlink race guard, SettingsPage search back sibling, QA anchors & zero emoji', () => {
+    const searchSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/search/SearchPage.ets'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/search/SearchBackRules.ets'), 'utf8');
+    const settingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPage.ets'), 'utf8');
+
+    assert.equal(searchSrc.includes('resolveInitialSearchLandingVisited(this.initialKeyword)'), true);
+    assert.equal(searchSrc.includes('resolveSearchBackAction(this.currentBackState())'), true);
+    assert.equal(searchSrc.includes('buildSearchLandingResetPlan('), true);
+    assert.equal(searchSrc.includes('isStaleSearchResponse(this.pageDisposed, reqSeq, this.searchReqSeq, this.searched)'), true);
+    assert.equal(searchSrc.includes('const parsedLink: ParsedBiliLink | null = parseBiliLink(clean);'), true, 'SearchPage must preserve BiliLinkParser integration');
+    assert.equal(searchSrc.includes('if (this.pageDisposed || reqSeq !== this.searchReqSeq)'), true, 'Shortlink resolve must guard against stale reqSeq');
+
+    const handleBackStart = searchSrc.indexOf('private handleBackTap(): void');
+    const handleBackEnd = searchSrc.indexOf('private resolvePopTargetRect(', handleBackStart);
+    assert.ok(handleBackStart > 0 && handleBackEnd > handleBackStart);
+    assert.equal(searchSrc.slice(handleBackStart, handleBackEnd).includes('if (this.tryConsumeInPageBack())'), true);
+
+    const onBackStart = searchSrc.indexOf('.onBackPressed(() => {');
+    assert.ok(onBackStart > 0);
+    const onBackBlock = searchSrc.slice(onBackStart);
+    assert.equal(onBackBlock.includes('if (this.tryConsumeInPageBack())'), true);
+    assert.equal(onBackBlock.includes('if (this.pendingBackPop)'), true);
+
+    assert.equal(searchSrc.includes('this.handleBackTap();'), true);
+    assert.equal(searchSrc.includes('this.returnToSearchLanding(false, false);'), true);
+    assert.equal(searchSrc.includes('this.returnToSearchLanding(true, false);'), true);
+    assert.equal(searchSrc.includes('this.returnToSearchLanding(true, true);'), true);
+
+    for (const anchor of [
+      'search_back_btn',
+      'search_result_tab_btn',
+      'search_clear_btn',
+      'search_discover_section',
+      'search_hot_section',
+      'search_hot_item_'
+    ]) {
+      assert.equal(searchSrc.includes(`'${anchor}'`), true, `SearchPage missing QA anchor: ${anchor}`);
+    }
+
+    // Sibling SettingsPage search bar must also close cleanly on system swipe-back
+    const settingsOnBack = settingsSrc.indexOf('.onBackPressed(() => {');
+    assert.ok(settingsOnBack > 0, 'SettingsPage must register .onBackPressed to close active searchOpen');
+    const settingsBackSlice = settingsSrc.slice(settingsOnBack);
+    assert.equal(settingsBackSlice.includes('if (this.searchOpen)'), true);
+    assert.equal(settingsBackSlice.includes('this.toggleSearchBar();'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(rulesSrc), false, 'SearchBackRules must not contain literal emoji');
+    assert.equal(emojiRe.test(searchSrc), false, 'SearchPage must not contain literal emoji');
+  });
+});
+
+// ============================================================================
+// Suite 100: Whisper Emote Face Version Protocol, e_infos Sync & Global Anti-Poisoning (#450)
+// ============================================================================
+describe('Suite 100: Whisper Emote Face Version Protocol, e_infos Sync & Global Anti-Poisoning (#450)', () => {
+  const extractMsgField16 = (reqBytes: Uint8Array): string => {
+    let pos = 0;
+    let msgSlice: Uint8Array | null = null;
+    while (pos < reqBytes.byteLength) {
+      const tag = readVarint(reqBytes, pos, reqBytes.byteLength);
+      pos = tag.nextPos;
+      const fnum = Number(tag.val >> 3n);
+      const sl = readLengthDelimited(reqBytes, pos, reqBytes.byteLength);
+      if (fnum === 1 && sl.ok) {
+        msgSlice = reqBytes.subarray(sl.start, sl.end);
+      }
+      pos = sl.nextPos;
+    }
+    assert.ok(msgSlice !== null);
+    let mp = 0;
+    while (mp < msgSlice!.byteLength) {
+      const tag = readVarint(msgSlice!, mp, msgSlice!.byteLength);
+      mp = tag.nextPos;
+      const fnum = Number(tag.val >> 3n);
+      const wire = Number(tag.val & 7n);
+      if (wire === 0) {
+        const v = readVarint(msgSlice!, mp, msgSlice!.byteLength);
+        if (fnum === 16) {
+          return v.val.toString();
+        }
+        mp = v.nextPos;
+      } else {
+        const sl = readLengthDelimited(msgSlice!, mp, msgSlice!.byteLength);
+        mp = sl.nextPos;
+      }
+    }
+    return '';
+  };
+
+  it('enforces new_face_version=1 for text whisper gRPC sends even if caller omits or passes 0', () => {
+    assert.equal(IM_NEW_FACE_VERSION, 1);
+    for (const rawVer of [undefined, 0, -1, 1]) {
+      const encoded = encodeImSendMsgReq({
+        senderUid: 10086,
+        receiverId: 20099,
+        receiverType: 1,
+        msgType: IM_MSG_TYPE_TEXT,
+        content: '{"content":"你好[doge][微笑]"}',
+        timestampSec: 1734000100,
+        devId: generateImDevId(),
+        newFaceVersion: rawVer
+      });
+      assert.ok(encoded !== null);
+      assert.equal(
+        extractMsgField16(encoded!),
+        '1',
+        `IM_MSG_TYPE_TEXT with newFaceVersion=${String(rawVer)} must encode field 16 = 1 so server never rewrites yellow-face emotes to [tv_*]`
+      );
+    }
+  });
+
+  it('decodes RspSendMsg field 2 repeated EmotionInfo e_infos alongside msgKey/msgContent/seqno', () => {
+    const em1: number[] = [];
+    appendStringField(em1, 1, '[doge]');
+    appendStringField(em1, 2, 'http://i0.hdslb.com/bfs/emote/3087d273a78ccaff4bb1e9972e2ba2a7583c9f11.png');
+    appendIntField(em1, 3, 1);
+
+    const em2: number[] = [];
+    appendStringField(em2, 1, '[热词系列_吹爆]');
+    appendStringField(em2, 2, '//i0.hdslb.com/bfs/emote/large_sticker.png');
+    appendIntField(em2, 3, 2);
+    appendStringField(em2, 4, 'http://i0.hdslb.com/bfs/emote/large_sticker.gif');
+
+    const rspOut: number[] = [];
+    appendVarintField(rspOut, 1, 7456789012345678999n);
+    appendBytesField(rspOut, 2, new Uint8Array(em1));
+    appendBytesField(rspOut, 2, new Uint8Array(em2));
+    appendStringField(rspOut, 3, '{"content":"[doge][热词系列_吹爆]"}');
+    appendVarintField(rspOut, 6, 123456789n);
+
+    const decoded = decodeImSendMsgReply(new Uint8Array(rspOut));
+    assert.equal(decoded.msgKey, '7456789012345678999');
+    assert.equal(decoded.msgContent, '{"content":"[doge][热词系列_吹爆]"}');
+    assert.equal(decoded.seqno, '123456789');
+    assert.equal(decoded.eInfos.length, 2);
+    assert.equal(decoded.eInfos[0].text, '[doge]');
+    assert.equal(decoded.eInfos[0].url, 'https://i0.hdslb.com/bfs/emote/3087d273a78ccaff4bb1e9972e2ba2a7583c9f11.png');
+    assert.equal(decoded.eInfos[0].size, 1);
+    assert.equal(decoded.eInfos[1].text, '[热词系列_吹爆]');
+    assert.equal(decoded.eInfos[1].url, 'https://i0.hdslb.com/bfs/emote/large_sticker.png');
+    assert.equal(decoded.eInfos[1].gifUrl, 'https://i0.hdslb.com/bfs/emote/large_sticker.gif');
+    assert.equal(decoded.eInfos[1].size, 2);
+  });
+
+  it('parses HTTP e_infos (url/uri/gif_url/size) and blocks cross-family tv_ URL poisoning on yellow-face tokens', () => {
+    assert.equal(normalizeImEmoteUrl('//i0.hdslb.com/bfs/emote/a.png'), 'https://i0.hdslb.com/bfs/emote/a.png');
+    assert.equal(normalizeImEmoteUrl('http://i0.hdslb.com/bfs/emote/b.png'), 'https://i0.hdslb.com/bfs/emote/b.png');
+
+    const tvDogeUrl = 'https://i0.hdslb.com/bfs/emote/6ea59c827c414b4a2955fe79e0f6fd3dcd515e24.png';
+    const yellowDogeUrl = 'https://i0.hdslb.com/bfs/emote/3087d273a78ccaff4bb1e9972e2ba2a7583c9f11.png';
+    const parsed = parseWhisperEInfosJson([
+      { text: '[doge]', url: 'http://i0.hdslb.com/bfs/emote/3087d273a78ccaff4bb1e9972e2ba2a7583c9f11.png', size: 1 },
+      { text: '[doge]', url: tvDogeUrl, size: 1 },
+      { text: '[tv_doge]', uri: tvDogeUrl, size: 1 },
+      { text: '[奥比岛_点赞]', uri: '//i0.hdslb.com/bfs/emote/aobi_like.png', size: 2 },
+      { text: '[动图表情]', gif_url: 'http://i0.hdslb.com/bfs/emote/anim.gif', size: 2 },
+      { text: 'not_bracketed', url: 'https://i0.hdslb.com/bfs/emote/bad.png', size: 1 },
+      { text: '[empty_url]', url: '', size: 1 }
+    ]);
+    assert.equal(parsed.length, 4);
+    assert.equal(parsed[0].text, '[doge]');
+    assert.equal(parsed[0].url, yellowDogeUrl);
+    assert.equal(parsed[1].text, '[tv_doge]');
+    assert.equal(parsed[1].url, tvDogeUrl);
+    assert.equal(parsed[2].text, '[奥比岛_点赞]');
+    assert.equal(parsed[2].url, 'https://i0.hdslb.com/bfs/emote/aobi_like.png');
+    assert.equal(parsed[2].size, 2);
+    assert.equal(parsed[3].text, '[动图表情]');
+    assert.equal(parsed[3].gifUrl, 'https://i0.hdslb.com/bfs/emote/anim.gif');
+
+    const tvUrls = new Set<string>([tvDogeUrl]);
+    const poisoned = buildSafeWhisperEmoteRegistration([
+      { text: '[微笑]', url: tvDogeUrl, size: 1, gifUrl: '' },
+      { text: '[tv_doge]', url: tvDogeUrl, size: 1, gifUrl: '' },
+      { text: '[奥比岛_点赞]', url: 'https://i0.hdslb.com/bfs/emote/aobi_like.png', size: 2, gifUrl: '' },
+      { text: '[动图表情]', url: '', size: 2, gifUrl: 'https://i0.hdslb.com/bfs/emote/anim.gif' }
+    ], tvUrls);
+    assert.equal(poisoned.pairs['[微笑]'], undefined, 'Yellow-face token must never be poisoned by a tv_ URL');
+    assert.equal(poisoned.pairs['[tv_doge]'], tvDogeUrl);
+    assert.equal(poisoned.pairs['[奥比岛_点赞]'], 'https://i0.hdslb.com/bfs/emote/aobi_like.png');
+    assert.equal(poisoned.pairs['[动图表情]'], 'https://i0.hdslb.com/bfs/emote/anim.gif');
+    assert.deepEqual(poisoned.largeTokens, ['[奥比岛_点赞]', '[动图表情]']);
+  });
+
+  it('locks down #450 wiring across BiliMessageApi, global BiliEmoteApi.registerMap anti-poisoning, RichEmoteText & WhisperChatPage', () => {
+    const msgApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliMessageApi.ets'), 'utf8');
+    const emoteApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliEmoteApi.ets'), 'utf8');
+    const richSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/RichEmoteText.ets'), 'utf8');
+    const chatSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/WhisperChatPage.ets'), 'utf8');
+
+    assert.equal(msgApiSrc.includes("'msg[new_face_version]': '0'"), false, 'Must never regress to legacy new_face_version=0');
+    assert.equal(msgApiSrc.includes('newFaceVersion: IM_NEW_FACE_VERSION'), true);
+    assert.equal(msgApiSrc.includes("'msg[new_face_version]': String(IM_NEW_FACE_VERSION)"), true);
+    assert.equal(msgApiSrc.includes("parseWhisperEInfosJson(data['e_infos'])"), true);
+    assert.equal(msgApiSrc.includes("parseWhisperEInfosJson(dataObj['e_infos'])"), true);
+    assert.equal(msgApiSrc.includes('BiliEmoteApi.registerFromWhisperEInfos(decoded.eInfos)'), true);
+
+    assert.equal(emoteApiSrc.includes('static registerFromWhisperEInfos('), true);
+    assert.equal(emoteApiSrc.includes('buildSafeWhisperEmoteRegistration('), true);
+    assert.equal(emoteApiSrc.includes('blockedClassicOverwrite'), true);
+    assert.equal(emoteApiSrc.includes('blockedTvPoison'), true);
+
+    // Global anti-poisoning choke-point inside BiliEmoteApi.registerMap (protects comments/dynamics/articles/whispers uniformly)
+    const regMapStart = emoteApiSrc.indexOf('static registerMap(');
+    const regMapEnd = emoteApiSrc.indexOf('static registerFromReplyContent(', regMapStart);
+    assert.ok(regMapStart > 0 && regMapEnd > regMapStart);
+    const regMapBlock = emoteApiSrc.slice(regMapStart, regMapEnd);
+    assert.equal(regMapBlock.includes("k.startsWith('[tv_')"), true);
+    assert.equal(regMapBlock.includes('BiliEmoteApi.tvUrls.has(u)'), true, 'registerMap must guard all callers against tv_ URL poisoning');
+
+    assert.equal(richSrc.includes("String(this.activePkgId()) + '_' + em.text"), true);
+    assert.equal(richSrc.includes("em.text + '_' + em.url.length"), false, 'Must not use colliding URL-length ForEach key in EmotePickerBar');
+
+    assert.equal(chatSrc.includes(".id('whisper_emote_toggle_btn')"), true);
+    assert.equal(chatSrc.includes(".id('whisper_msg_input')"), true);
+    assert.equal(chatSrc.includes(".id('whisper_send_btn')"), true);
+  });
+});
+
+// ============================================================================
+// Suite 101: Variable-Speed Pitch-Preserving Native WSOLA Audio Engine (#454)
+// ============================================================================
+describe('Suite 101: Variable-Speed Pitch-Preserving Native WSOLA Audio Engine (#454)', () => {
+  it('gates activation strictly to non-1.0x VOD/audio playback and bypasses 1.0x, live, cast, and failed sources', () => {
+    assert.equal(isVariablePlaybackSpeed(1.0), false);
+    assert.equal(isVariablePlaybackSpeed(1.005), false);
+    assert.equal(isVariablePlaybackSpeed(0.5), true);
+    assert.equal(isVariablePlaybackSpeed(0.75), true);
+    assert.equal(isVariablePlaybackSpeed(1.25), true);
+    assert.equal(isVariablePlaybackSpeed(1.5), true);
+    assert.equal(isVariablePlaybackSpeed(1.75), true);
+    assert.equal(isVariablePlaybackSpeed(2.0), true);
+    assert.equal(isVariablePlaybackSpeed(3.0), true);
+    assert.equal(isVariablePlaybackSpeed(Number.NaN), false);
+    assert.equal(normalizePitchPlaybackSpeed(0.1), 0.5);
+    assert.equal(normalizePitchPlaybackSpeed(5.0), 3.0);
+    assert.equal(normalizePitchPlaybackSpeed(Number.NaN), 1.0);
+
+    const base = {
+      disposed: false,
+      liveStreamMode: false,
+      remoteCastActive: false,
+      speed: 2.0,
+      nativeState: 'playing',
+      failedForCurrentSource: false,
+      hasAudioSource: true
+    };
+    assert.equal(shouldActivatePitchAudioSidecar(base), true);
+    assert.equal(shouldActivatePitchAudioSidecar({ ...base, speed: 0.5 }), true);
+    assert.equal(shouldActivatePitchAudioSidecar({ ...base, speed: 3.0 }), true);
+    assert.equal(shouldActivatePitchAudioSidecar({ ...base, nativeState: 'prepared' }), true);
+    assert.equal(shouldActivatePitchAudioSidecar({ ...base, nativeState: 'paused' }), true);
+    assert.equal(shouldActivatePitchAudioSidecar({ ...base, speed: 1.0 }), false);
+    assert.equal(shouldActivatePitchAudioSidecar({ ...base, liveStreamMode: true }), false);
+    assert.equal(shouldActivatePitchAudioSidecar({ ...base, remoteCastActive: true }), false);
+    assert.equal(shouldActivatePitchAudioSidecar({ ...base, disposed: true }), false);
+    assert.equal(shouldActivatePitchAudioSidecar({ ...base, failedForCurrentSource: true }), false);
+    assert.equal(shouldActivatePitchAudioSidecar({ ...base, hasAudioSource: false }), false);
+    assert.equal(shouldActivatePitchAudioSidecar({ ...base, nativeState: 'idle' }), false);
+    assert.equal(shouldActivatePitchAudioSidecar({ ...base, nativeState: 'completed' }), false);
+    assert.equal(isPitchEligibleNativeState('initialized'), false);
+  });
+
+  it('arbitrates AVPlayer muting, play gating, URI routing, clock drift correction, and automatic fallback', () => {
+    assert.equal(computeEffectiveAvVolume(0.85, true), 0.0, 'AVPlayer must be muted while sidecar owns audio output');
+    assert.equal(computeEffectiveAvVolume(0.85, false), 0.85);
+    assert.equal(computeEffectiveAvVolume(1.5, false), 1.0);
+    assert.equal(computeEffectiveAvVolume(-0.2, false), 0.0);
+
+    assert.equal(shouldSidecarPlayNow('playing', false, false, false), true);
+    assert.equal(shouldSidecarPlayNow('playing', true, false, false), false, 'must pause sidecar while buffering');
+    assert.equal(shouldSidecarPlayNow('playing', false, true, false), false);
+    assert.equal(shouldSidecarPlayNow('playing', false, false, true), false);
+    assert.equal(shouldSidecarPlayNow('paused', false, false, false), false);
+
+    assert.deepEqual(
+      classifyLocalOrProxyAudioUri('https://cdn.example/a.m4s', 'http://127.0.0.1:12345/seg/1/a_proxy.m4s'),
+      { kind: 'ready_uri', uri: 'http://127.0.0.1:12345/seg/1/a_proxy.m4s' }
+    );
+    assert.deepEqual(
+      classifyLocalOrProxyAudioUri('file:///data/storage/el2/base/cache/a.mp4', ''),
+      { kind: 'ready_uri', uri: 'file:///data/storage/el2/base/cache/a.mp4' }
+    );
+    assert.deepEqual(
+      classifyLocalOrProxyAudioUri('https://upos-sz-mirrorcos.bilivideo.com/audio.m4s', ''),
+      { kind: 'needs_proxy', uri: 'https://upos-sz-mirrorcos.bilivideo.com/audio.m4s' }
+    );
+    assert.deepEqual(classifyLocalOrProxyAudioUri('', ''), { kind: 'none', uri: '' });
+
+    const hold = computePitchDriftAction(2.0, 50);
+    assert.equal(hold.mode, 'hold');
+    assert.equal(hold.effectiveTempo, 2.0);
+    const nudgeFast = computePitchDriftAction(2.0, 240);
+    assert.equal(nudgeFast.mode, 'nudge');
+    assert.ok(nudgeFast.effectiveTempo > 2.0 && nudgeFast.effectiveTempo <= 2.10);
+    const nudgeSlow = computePitchDriftAction(2.0, -240);
+    assert.equal(nudgeSlow.mode, 'nudge');
+    assert.ok(nudgeSlow.effectiveTempo < 2.0 && nudgeSlow.effectiveTempo >= 1.90);
+    const nudge3x = computePitchDriftAction(3.0, 600);
+    assert.equal(nudge3x.mode, 'nudge');
+    const resync = computePitchDriftAction(2.0, 900);
+    assert.equal(resync.mode, 'resync');
+
+    assert.equal(shouldFallbackOnSidecarStatus(PITCH_STATE_ERROR, false, false, 100), true);
+    assert.equal(shouldFallbackOnSidecarStatus(PITCH_STATE_OPENING, true, false, PITCH_OPEN_TIMEOUT_MS), true);
+    assert.equal(shouldFallbackOnSidecarStatus(PITCH_STATE_OPENING, true, false, 500), false);
+    assert.equal(shouldFallbackOnSidecarStatus(PITCH_STATE_PLAYING, true, true, 10000), false);
+  });
+
+  it('enforces native C++ WSOLA build wiring, libsonic bypass invariant, bg-disabled pause guard, and zero unguarded AVPlayer unmute calls', () => {
+    const cmakeSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/cpp/CMakeLists.txt'), 'utf8');
+    const engineSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/cpp/pitch_audio_engine.cpp'), 'utf8');
+    const napiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/cpp/napi_init.cpp'), 'utf8');
+    const dtsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/cpp/types/libvr_render/index.d.ts'), 'utf8');
+    const mpdSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/DashMpdBuilder.ets'), 'utf8');
+    const avSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AvPlayerController.ets'), 'utf8');
+    const audioMgrSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AudioPlayerManager.ets'), 'utf8');
+
+    assert.equal(cmakeSrc.includes('wsola_stretcher.cpp'), true);
+    assert.equal(cmakeSrc.includes('pitch_audio_engine.cpp'), true);
+    assert.equal(cmakeSrc.includes('libohaudio.so'), true);
+
+    assert.equal(engineSrc.includes('AUDIOSTREAM_INTERRUPT_MODE_SHARE'), true, 'sidecar must share audio focus with AVPlayer');
+    assert.equal(engineSrc.includes('OH_AudioRenderer_SetSpeed('), false, 'sidecar must never invoke OH_AudioRenderer_SetSpeed (bypasses HarmonyOS libsonic)');
+    assert.equal(engineSrc.includes('OH_AudioRenderer_GetLatency('), false, 'sidecar must stay within API 10/12 OHAudio symbols so libvr_render.so loads on all HarmonyOS NEXT devices');
+    assert.equal(engineSrc.includes('OH_AudioCodec_Flush(') && engineSrc.includes('OH_AudioCodec_Start('), true);
+
+    assert.equal(napiSrc.includes('"createPitchAudioSession"') && napiSrc.includes('"openPitchAudioUri"'), true);
+    assert.equal(dtsSrc.includes('export const openPitchAudioUri:') && dtsSrc.includes('export interface PitchAudioStatus'), true);
+
+    assert.equal(mpdSrc.includes('getSessionAudioProxyUrl(') && mpdSrc.includes('publishStandaloneAudioProxy('), true);
+    assert.equal(mpdSrc.includes("kind === 'a_proxy.m4s'"), true);
+
+    assert.equal(avSrc.includes('this.pitchSidecar = new PitchAudioSidecar('), true);
+    assert.equal(avSrc.includes('this.pitchSidecar.destroy()'), true);
+    assert.equal(avSrc.includes('av.setVolume(this.currentVolume)'), false, 'all AVPlayer volume restores must route through applyAvOutputVolume to prevent double audio');
+    assert.equal(avSrc.includes('this.player.setVolume(clamped)'), false, 'setVolume must route through applyAvOutputVolume to keep AVPlayer muted while sidecar owns audio');
+
+    // Background-disabled direct pause path must immediately pause native OHAudio sidecar
+    const bgPauseStart = avSrc.indexOf('pauseForBackgroundDisabled(): void');
+    const bgPauseEnd = avSrc.indexOf('private flushDeferredAvSession(', bgPauseStart);
+    assert.ok(bgPauseStart > 0 && bgPauseEnd > bgPauseStart);
+    assert.equal(avSrc.slice(bgPauseStart, bgPauseEnd).includes('this.pitchSidecar.pauseImmediate();'), true, 'pauseForBackgroundDisabled must silence pitchSidecar immediately');
+
+    // Independent Listen mode delegates playback to AvPlayerController so it inherits pitch preservation automatically
+    assert.equal(audioMgrSrc.includes('new AvPlayerController('), true);
   });
 });
