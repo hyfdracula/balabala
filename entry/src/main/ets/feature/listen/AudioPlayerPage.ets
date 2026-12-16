@@ -21,6 +21,7 @@ import {
 import { BiliVideoApi, qualityLabelOf, VideoActionResult, VideoRelationState } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { AudioPlayerManager, audioQualityShortLabel } from '../../core/player/AudioPlayerManager';
+import { AvPlayerController } from '../../core/player/AvPlayerController';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { DynamicStatStore } from '../dynamic/DynamicStatStore';
 import { playerClampSliderValueMs, shouldAcceptSimpleSliderEnd } from '../player/PlayerSliderClockRules';
@@ -76,6 +77,7 @@ export struct AudioPlayerPage {
   @StorageLink('audioMetaRev') @Watch('syncManagerData') audioMetaRev: number = 0;
   @StorageLink('audioSleepMode') audioSleepMode: number = 0;
   @StorageLink('audioSleepRemainSec') audioSleepRemainSec: number = 0;
+  @StorageLink('appForegroundResumeTick') @Watch('onAppForegroundResume') appForegroundResumeTick: number = 0;
 
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
@@ -216,8 +218,15 @@ export struct AudioPlayerPage {
     this.syncTrackLikeRelation(false);
   }
 
-  private onPosMsUpdate(): void {
+  private onAppForegroundResume(): void {
+    AudioPlayerManager.shared().syncForegroundState();
     if (!this.dragging) {
+      this.updateActiveLyricIndex();
+    }
+  }
+
+  private onPosMsUpdate(): void {
+    if (!this.dragging && !AvPlayerController.isAppInBackground()) {
       this.updateActiveLyricIndex();
     }
   }
@@ -961,8 +970,11 @@ export struct AudioPlayerPage {
             .fontSize(28)
             .maxFontScale(1.15)
             .fontColor([Tokens.accentInk])
+            .symbolEffect(Motion.replaceEffect(), this.audioPlaying ? 1 : 0)
         }
       }
+      .id('audio_player_play_btn')
+      .accessibilityText(this.audioPlaying ? '暂停' : '播放')
       .width(64)
       .height(64)
       .borderRadius(32)

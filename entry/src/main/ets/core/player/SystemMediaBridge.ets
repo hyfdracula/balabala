@@ -7,6 +7,8 @@ import { DiagLog } from '../../common/DiagLog';
 import { Format } from '../../common/Format';
 import { PrefsStore } from '../storage/PrefsStore';
 
+export { decidePauseAction, PauseNativeAction } from './PlayPauseTransition';
+
 // =========================================================================
 // Pure, zero-SDK state-machine rules (directly unit-tested in Node)
 // =========================================================================
@@ -83,6 +85,50 @@ export function decideForegroundReturn(input: ForegroundReturnInput): Foreground
     return { action: 'prepare_initialized', wantResume: wantResume };
   }
   return { action: 'noop', wantResume: wantResume };
+}
+
+export type AudioToggleAction = 'reload_track' | 'pause' | 'play';
+
+/**
+ * 独立音频引擎（听音乐页 / 迷你播控条 / 听 Tab）的播放/暂停意图仲裁：
+ * - 以 UI 当前可见态 `uiPlaying` 为唯一权威驱动暂停/播放，避免异步 `pause()` 落定前或音频焦点打断后 UI 与底层 `av.state` 反相。
+ */
+export function decideAudioUiToggleIntent(
+  uiPlaying: boolean,
+  nativeState: string,
+  hasLiveController: boolean
+): AudioToggleAction {
+  if (uiPlaying) {
+    return 'pause';
+  }
+  if (!hasLiveController) {
+    return 'reload_track';
+  }
+  if (nativeState === 'idle' || nativeState === 'error' || nativeState === 'released') {
+    return 'reload_track';
+  }
+  return 'play';
+}
+
+/**
+ * 控制后台/前台播放进度是否向 ArkUI 响应式状态（`@State` / `AppStorage`）广播：
+ * - 退后台期间（`appInBackground=true`）严格静默，避免 10Hz 进度风暴在离屏窗口堆积脏树导致切回前台卡屏与按钮失灵；
+ * - 前台按 `minIntervalMs` 节流刷新，兼顾进度条顺滑与重型模糊/玻璃页面帧率稳定。
+ */
+export function shouldDispatchUiProgressUpdate(
+  appInBackground: boolean,
+  nowMs: number,
+  lastDispatchMs: number,
+  minIntervalMs: number
+): boolean {
+  if (appInBackground) {
+    return false;
+  }
+  if (minIntervalMs <= 0 || lastDispatchMs <= 0) {
+    return true;
+  }
+  const elapsed: number = nowMs - lastDispatchMs;
+  return elapsed < 0 || elapsed >= minIntervalMs;
 }
 
 /**

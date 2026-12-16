@@ -1519,6 +1519,9 @@ export struct StoryPage {
           return;
         }
         slot.currentMs = ms;
+        if (this.appBackgrounded || AvPlayerController.isAppInBackground()) {
+          return;
+        }
         if (this.activeSlotId === itemId) {
           this.dmHitBridge.setTimeMs(ms);
           this.subCtrl.syncAtMs(ms);
@@ -3113,14 +3116,18 @@ export struct StoryPage {
       }
       const slot: StoryPlayerSlot | null = this.activeSlot();
       if (slot !== null) {
-        const wasPlaying: boolean = slot.ctrl.getState() === 'playing';
-        slot.wantPlay = !wasPlaying;
-        if (slot.wantPlay) {
+        const wantPlay: boolean = !this.isPlaying;
+        slot.wantPlay = wantPlay;
+        if (wantPlay) {
           slot.ctrl.setAvSessionEnabled(true);
-        }
-        const ok: boolean = slot.ctrl.togglePlayPause();
-        if (!ok) {
-          this.activateSlide(this.currentIndex, true);
+          const ok: boolean = slot.ctrl.play();
+          if (!ok) {
+            this.activateSlide(this.currentIndex, true);
+          }
+        } else {
+          this.isPlaying = false;
+          this.isBuffering = false;
+          slot.ctrl.pause();
         }
       }
     }, 220);
@@ -6883,6 +6890,7 @@ export struct StoryPage {
                       .markAnchor({ x: 48, y: 48 })
                       .opacity(this.commentChromeOpacity)
                       .hitTestBehavior(HitTestMode.Transparent)
+                      .transition(Motion.playOrbOpacityTransition(this.animationSpeed))
                     }
                   } else {
                     Row() {
@@ -6891,6 +6899,7 @@ export struct StoryPage {
                     .position({ x: '50%', y: this.slideCenterY(item, this.slotVisualRev) })
                     .markAnchor({ x: 36, y: 36 })
                     .opacity(this.commentChromeOpacity)
+                    .transition(Motion.playOrbTransition(this.animationSpeed))
                   }
                 }
 
@@ -7538,11 +7547,17 @@ export struct StoryPage {
         active.colorCtrl.setPaused(false);
       }
       if (ctrl !== null) {
-        const st: string = ctrl.getState();
-        this.isPlaying = st === 'playing';
-        if (st === 'paused' || st === 'prepared' || st === 'stopped') {
+        const effectivePlaying: boolean = ctrl.isEffectiveUiPlaying();
+        this.isPlaying = effectivePlaying;
+        if (!effectivePlaying) {
           this.isBuffering = false;
         }
+        if (active !== null && active.currentMs >= 0 && !this.isSeeking && !this.isPanSeeking) {
+          this.currentMs = active.currentMs;
+          this.dmHitBridge.setTimeMs(active.currentMs);
+          this.subCtrl.syncAtMs(active.currentMs);
+        }
+        ctrl.reconcileUiStateNow();
         const curItemForRet: VideoCardItem | null = this.currentItem();
         const curBvForRet: string = curItemForRet !== null ? this.resolveItemBvid(curItemForRet) : '';
         const fsReturn: StoryFsReturnPayload | null = curBvForRet !== ''

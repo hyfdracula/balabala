@@ -23,6 +23,7 @@ import { PrefsStore } from '../storage/PrefsStore';
 import { isResumePositionCompleted, isWatchProgressCompleted } from '../storage/WatchProgressHelper';
 import { WatchProgressSync } from '../storage/WatchProgressSync';
 import { AvPlayerController, PlayerCallbacks } from './AvPlayerController';
+import { AudioToggleAction, decideAudioUiToggleIntent, shouldDispatchUiProgressUpdate } from './SystemMediaBridge';
 
 interface CachedAudioBundle {
   bundle: PlayStreamBundle;
@@ -137,6 +138,7 @@ export class AudioPlayerManager {
   private prewarmedKey: string = '';
   private streamCache: Map<string, CachedAudioBundle> = new Map<string, CachedAudioBundle>();
   private lastPersistTs: number = 0;
+  private lastUiPosSyncTs: number = 0;
   private lastHeartbeatSec: number = -1;
 
   private sleepMode: number = 0; // 0 关闭 | -1 播完当前曲 | >0 分钟数
@@ -236,7 +238,11 @@ export class AudioPlayerManager {
           return;
         }
         this.posMs = Math.floor(timeMs);
-        AppStorage.setOrCreate('audioPosMs', this.posMs);
+        const nowTs: number = Date.now();
+        if (shouldDispatchUiProgressUpdate(AvPlayerController.isAppInBackground(), nowTs, this.lastUiPosSyncTs, 250)) {
+          this.lastUiPosSyncTs = nowTs;
+          AppStorage.setOrCreate('audioPosMs', this.posMs);
+        }
         this.handlePlaybackTick();
       },
       onDuration: (durationMs: number) => {
@@ -269,7 +275,8 @@ export class AudioPlayerManager {
           return false;
         }
         this.streamCache.delete(cur.key);
-        await this.loadTrackAt(this.currentIdx, resumeMs, true, true);
+        const wantAutoPlay: boolean = this.ctrl === null || !this.ctrl.isUserPaused();
+        await this.loadTrackAt(this.currentIdx, resumeMs, wantAutoPlay, true);
         return true;
       },
       onPlayNext: () => {
@@ -280,7 +287,10 @@ export class AudioPlayerManager {
       },
       onExternalSeek: (targetMs: number) => {
         this.posMs = Math.max(0, Math.floor(targetMs));
-        AppStorage.setOrCreate('audioPosMs', this.posMs);
+        if (!AvPlayerController.isAppInBackground()) {
+          this.lastUiPosSyncTs = Date.now();
+          AppStorage.setOrCreate('audioPosMs', this.posMs);
+        }
       }
     };
     this.ctrl = new AvPlayerController(cbs);
@@ -754,27 +764,56 @@ export class AudioPlayerManager {
     await this.loadTrackAt(prevIdx, 0, true, false);
   }
 
+  /** 应用切回前台时立即补刷最新播放进度并对齐权威播放按钮态，消除后台期间静默同步导致的进度与图标滞后 */
+  syncForegroundState(): void {
+    if (this.queue.length === 0 || this.currentIdx < 0) {
+      return;
+    }
+    this.lastUiPosSyncTs = Date.now();
+    AppStorage.setOrCreate('audioPosMs', this.posMs);
+    if (this.ctrl !== null && !this.ctrl.isDisposed()) {
+      const effectivePlaying: boolean = this.ctrl.isEffectiveUiPlaying();
+      if (this.isPlaying !== effectivePlaying) {
+        this.isPlaying = effectivePlaying;
+        AppStorage.setOrCreate('audioPlaying', effectivePlaying);
+      }
+      if (!effectivePlaying && this.isBuffering) {
+        this.isBuffering = false;
+        AppStorage.setOrCreate('audioBuffering', false);
+      }
+      this.ctrl.reconcileUiStateNow();
+    }
+  }
+
   togglePlayPause(): void {
     if (this.queue.length === 0 || this.currentIdx < 0) {
       return;
     }
-    if (this.ctrl === null || this.ctrl.isDisposed()) {
-      // 冷启动恢复后首次点击播放：拉取最新流从断点续听
-      void this.loadTrackAt(this.currentIdx, this.posMs, true, false);
-      return;
-    }
-    const st: string = this.ctrl.getState();
-    if (st === 'idle' || st === 'error' || st === 'released') {
-      void this.loadTrackAt(this.currentIdx, this.posMs, true, true);
-      return;
-    }
-    if (st === 'playing') {
+    const hasLiveCtrl: boolean = this.ctrl !== null && !this.ctrl.isDisposed();
+    const st: string = hasLiveCtrl && this.ctrl !== null ? this.ctrl.getState() : 'idle';
+    const action: AudioToggleAction = decideAudioUiToggleIntent(this.isPlaying, st, hasLiveCtrl);
+    if (action === 'pause') {
       this.pause();
-    } else {
+      return;
+    }
+    if (action === 'reload_track') {
       if (InAppPipManager.isActive()) {
         InAppPipManager.close();
       }
-      this.ctrl.play();
+      void this.loadTrackAt(this.currentIdx, this.posMs, true, hasLiveCtrl);
+      return;
+    }
+    if (InAppPipManager.isActive()) {
+      InAppPipManager.close();
+    }
+    if (this.ctrl !== null && !this.ctrl.isDisposed()) {
+      const started: boolean = this.ctrl.play();
+      if (started) {
+        this.isPlaying = true;
+        this.errorMsg = '';
+        AppStorage.setOrCreate('audioPlaying', true);
+        AppStorage.setOrCreate('audioError', '');
+      }
     }
   }
 
@@ -783,7 +822,9 @@ export class AudioPlayerManager {
       this.ctrl.pause();
     }
     this.isPlaying = false;
+    this.isBuffering = false;
     AppStorage.setOrCreate('audioPlaying', false);
+    AppStorage.setOrCreate('audioBuffering', false);
     this.persistSnapshot();
   }
 
@@ -794,6 +835,7 @@ export class AudioPlayerManager {
     }
     const clamped: number = Math.max(0, this.durMs > 0 ? Math.min(this.durMs, Math.floor(ms)) : Math.floor(ms));
     this.posMs = clamped;
+    this.lastUiPosSyncTs = Date.now();
     AppStorage.setOrCreate('audioPosMs', clamped);
     if (this.ctrl !== null && !this.ctrl.isDisposed()) {
       this.ctrl.seekTo(clamped);

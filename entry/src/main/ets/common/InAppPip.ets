@@ -607,6 +607,16 @@ export struct InAppPipOverlay {
     if (this.colorHost.wantWideGamut()) {
       SafeArea.enterWideGamut(this.wideGamutToken);
     }
+    const effectivePlaying: boolean = this.avCtrl.isEffectiveUiPlaying();
+    this.isPlaying = effectivePlaying;
+    if (!effectivePlaying) {
+      this.isBuffering = false;
+    }
+    const freshPos: number = this.avCtrl.getBestResumePosMs();
+    if (freshPos >= 0) {
+      this.currentMs = freshPos;
+    }
+    this.avCtrl.reconcileUiStateNow();
     void this.avCtrl.handleForegroundReturn(liveSid);
     this.syncAutoSystemPiP();
     this.syncKeepScreenOnState(true);
@@ -1010,6 +1020,10 @@ export struct InAppPipOverlay {
         }
         if (this.seekPendingTargetMs >= 0 && Math.abs(ms - this.seekPendingTargetMs) <= 2500) {
           this.seekGuardUntilTs = 0;
+        }
+        if (AvPlayerController.isAppInBackground()) {
+          this.checkSponsorSkip(ms);
+          return;
         }
         this.currentMs = ms;
         this.checkSponsorSkip(ms);
@@ -1862,6 +1876,7 @@ export struct InAppPipOverlay {
             '#FFFFFF',
             this.glassStrength
           )])
+          .symbolEffect(Motion.replaceEffect(), this.isPlaying ? 1 : 0)
       }
     }
     .id('pip_play_pause_btn')
@@ -1906,7 +1921,14 @@ export struct InAppPipOverlay {
       this.markControlInteraction();
       Haptics.tap();
       if (this.avCtrl !== null) {
-        this.avCtrl.togglePlayPause();
+        const wantPlay: boolean = !this.isPlaying;
+        if (wantPlay) {
+          this.avCtrl.play();
+        } else {
+          this.isPlaying = false;
+          this.isBuffering = false;
+          this.avCtrl.pause();
+        }
       }
       this.scheduleHideControls();
     })

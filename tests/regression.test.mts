@@ -430,13 +430,30 @@ import {
   shouldRecycleAvPlayerToPool
 } from '../entry/src/main/ets/core/player/PlaybackTransport.ets';
 import {
+  decidePauseAction,
+  FRESH_POS_CACHE_MAX_AGE_MS,
+  isTerminalOrLifecycleState,
+  MAX_PENDING_PLAY_REISSUE,
+  PAUSE_VERIFY_WATCHDOG_MS,
+  PLAY_PAUSE_INTENT_TIMEOUT_MS,
+  reconcilePlayPauseStateChange,
+  resolveEffectiveToggleAction,
+  resolveEffectiveUiPlaying,
+  resolveFastPositionMs,
+  shouldEmitOptimisticPause,
+  shouldEmitOptimisticPlay,
+  shouldSyncPlayingOnFirstFrame
+} from '../entry/src/main/ets/core/player/PlayPauseTransition.ets';
+import {
   computeAvSessionCommandMask,
+  decideAudioUiToggleIntent,
   decideAvSessionInitType,
   decideBgTask9800005Recovery,
   decideForegroundReturn,
   isSameMediaMetadata,
   resolveAvSessionCoverUrl,
   resolveAvSessionSkipIntervalMs,
+  shouldDispatchUiProgressUpdate,
   shouldDowngradeSessionToAudio,
   shouldRebuildSessionForCast
 } from '../entry/src/main/ets/core/player/SystemMediaBridge.ets';
@@ -17912,7 +17929,11 @@ describe('Suite 98: Keep-Screen-On Hardening, Coalescing Race Fix & Cross-Player
     assert.equal(playerSrc.includes('keepScreenOnEnabled: PrefsStore.settings().keepScreenOn'), true);
     assert.equal(playerSrc.includes("'player_lock_btn_left'"), true);
     assert.equal(playerSrc.includes("'player_lock_btn_right'"), true);
-    assert.equal(playerSrc.includes('!this.screenLocked && !this.isPlaying'), true, 'PlayerPage center play orb must stay hidden while screen is locked');
+    assert.equal(
+      playerSrc.includes('!this.screenLocked && !this.isUiPlaying()') || playerSrc.includes('!this.screenLocked && !this.isPlaying'),
+      true,
+      'PlayerPage center play orb must stay hidden while screen is locked'
+    );
     assert.equal(playerSrc.includes('if (this.isFullscreen) {\r\n      void SafeArea.setPlayerScreenLockOrientation(') ||
       playerSrc.includes('if (this.isFullscreen) {\n      void SafeArea.setPlayerScreenLockOrientation('), true);
 
@@ -19552,5 +19573,335 @@ describe('Suite 106: Rich Emote Input Rendering, Lossless Token Codec & Whole-Re
     assert.equal(emojiRe.test(cacheSrc), false, 'EmoteImageCache.ets must contain zero literal Emoji');
     const codecSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/EmoteInputCodec.ets'), 'utf8');
     assert.equal(emojiRe.test(codecSrc), false, 'EmoteInputCodec.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 107: Instant Optimistic Play/Pause Response, First-Frame Sync & Rapid-Tap Arbitration (#356)
+// ============================================================================
+describe('Suite 107: Instant Optimistic Play/Pause Response, First-Frame Sync & Rapid-Tap Arbitration (#356)', () => {
+  it('enforces optimistic play/pause guards, pre-first-frame cover protection, pure-audio 0ms resume & first-frame playing sync', () => {
+    assert.equal(shouldEmitOptimisticPause('playing', ''), true);
+    assert.equal(shouldEmitOptimisticPause('paused', 'play'), true);
+    assert.equal(shouldEmitOptimisticPause('prepared', 'play'), true);
+    assert.equal(shouldEmitOptimisticPause('paused', ''), false);
+    assert.equal(shouldEmitOptimisticPause('idle', ''), false);
+
+    // Video mode: never drop pre-first-frame cover prematurely
+    assert.equal(shouldEmitOptimisticPlay('prepared', false, false, true, false, false, false), false);
+    assert.equal(shouldEmitOptimisticPlay('paused', false, false, true, false, false, false), false);
+    // Video mode after first frame: 0ms optimistic play
+    assert.equal(shouldEmitOptimisticPlay('paused', true, false, true, false, false, false), true);
+    assert.equal(shouldEmitOptimisticPlay('prepared', true, false, true, false, false, false), true);
+    assert.equal(shouldEmitOptimisticPlay('completed', true, false, true, false, false, false), true);
+    assert.equal(shouldEmitOptimisticPlay('playing', true, false, true, false, false, false), true);
+    // Pure-audio / audio-only mode: no video frame black-flash risk -> 0ms optimistic play even when !firstFrameEmitted
+    assert.equal(shouldEmitOptimisticPlay('paused', false, false, true, false, false, true), true);
+    assert.equal(shouldEmitOptimisticPlay('prepared', false, false, true, false, false, true), true);
+    // Rejections on rebuild / live stale / midway EOF / missing player / error state
+    assert.equal(shouldEmitOptimisticPlay('paused', true, true, true, false, false, false), false);
+    assert.equal(shouldEmitOptimisticPlay('paused', true, false, false, false, false, false), false);
+    assert.equal(shouldEmitOptimisticPlay('paused', true, false, true, true, false, false), false);
+    assert.equal(shouldEmitOptimisticPlay('completed', true, false, true, false, true, false), false);
+    assert.equal(shouldEmitOptimisticPlay('stopped', true, false, true, false, false, false), false);
+    assert.equal(shouldEmitOptimisticPlay('error', true, false, true, false, false, true), false);
+
+    // First-frame startRenderFrame sync
+    assert.equal(shouldSyncPlayingOnFirstFrame(false, true, '', 'prepared'), true);
+    assert.equal(shouldSyncPlayingOnFirstFrame(false, false, 'play', 'paused'), true);
+    assert.equal(shouldSyncPlayingOnFirstFrame(true, true, 'play', 'prepared'), false);
+    assert.equal(shouldSyncPlayingOnFirstFrame(false, true, 'play', 'playing'), false);
+    assert.equal(shouldSyncPlayingOnFirstFrame(false, false, '', 'prepared'), false);
+  });
+
+  it('arbitrates rapid-tap out-of-order stateChange events, fast position cache & terminal lifecycle states', () => {
+    // Rapid-tap inversion within pending window
+    assert.equal(resolveEffectiveToggleAction('playing', '', -1), 'pause');
+    assert.equal(resolveEffectiveToggleAction('playing', 'pause', 50), 'play');
+    assert.equal(resolveEffectiveToggleAction('paused', 'play', 80), 'pause');
+    assert.equal(resolveEffectiveToggleAction('playing', 'pause', PLAY_PAUSE_INTENT_TIMEOUT_MS + 10), 'pause');
+    assert.equal(resolveEffectiveToggleAction('paused', 'play', PLAY_PAUSE_INTENT_TIMEOUT_MS + 10), 'play');
+
+    // Authoritative effective UI playing state
+    assert.equal(resolveEffectiveUiPlaying('playing', true, '', -1), false);
+    assert.equal(resolveEffectiveUiPlaying('playing', false, 'pause', 120), false);
+    assert.equal(resolveEffectiveUiPlaying('paused', false, 'play', 120), true);
+    assert.equal(resolveEffectiveUiPlaying('paused', false, 'play', PLAY_PAUSE_INTENT_TIMEOUT_MS + 1), false);
+    assert.equal(resolveEffectiveUiPlaying('playing', false, '', -1), true);
+
+    // Terminal / lifecycle states always clear pending intent and pass through
+    for (const st of ['idle', 'initialized', 'prepared', 'stopped', 'completed', 'error', 'released']) {
+      assert.equal(isTerminalOrLifecycleState(st), true);
+      assert.equal(
+        reconcilePlayPauseStateChange({
+          incomingState: st,
+          isUserOrNormalReason: true,
+          pendingIntent: 'play',
+          intentAgeMs: 40,
+          userPausedIntent: false,
+          appInBackground: false,
+          pausedByAudioInterrupt: false,
+          pausedForBgDisabled: false,
+          reissuePlayCount: 0
+        }),
+        'emit_clear'
+      );
+    }
+
+    // Stale 'playing' arriving after user paused -> suppress & reissue pause
+    assert.equal(
+      reconcilePlayPauseStateChange({
+        incomingState: 'playing',
+        isUserOrNormalReason: true,
+        pendingIntent: 'pause',
+        intentAgeMs: 60,
+        userPausedIntent: true,
+        appInBackground: false,
+        pausedByAudioInterrupt: false,
+        pausedForBgDisabled: false,
+        reissuePlayCount: 0
+      }),
+      'suppress_and_reissue_pause'
+    );
+
+    // Stale 'paused' arriving after user clicked play (rapid tap) -> suppress & reissue play up to MAX_PENDING_PLAY_REISSUE
+    assert.equal(
+      reconcilePlayPauseStateChange({
+        incomingState: 'paused',
+        isUserOrNormalReason: true,
+        pendingIntent: 'play',
+        intentAgeMs: 90,
+        userPausedIntent: false,
+        appInBackground: false,
+        pausedByAudioInterrupt: false,
+        pausedForBgDisabled: false,
+        reissuePlayCount: 0
+      }),
+      'suppress_and_reissue_play'
+    );
+    assert.equal(
+      reconcilePlayPauseStateChange({
+        incomingState: 'paused',
+        isUserOrNormalReason: true,
+        pendingIntent: 'play',
+        intentAgeMs: 90,
+        userPausedIntent: false,
+        appInBackground: false,
+        pausedByAudioInterrupt: false,
+        pausedForBgDisabled: false,
+        reissuePlayCount: MAX_PENDING_PLAY_REISSUE
+      }),
+      'emit_clear',
+      'reissue cap prevents infinite play retry loops'
+    );
+    // Background / audio interrupt / non-user reason must never suppress genuine pauses
+    assert.equal(
+      reconcilePlayPauseStateChange({
+        incomingState: 'paused',
+        isUserOrNormalReason: false,
+        pendingIntent: 'play',
+        intentAgeMs: 50,
+        userPausedIntent: false,
+        appInBackground: false,
+        pausedByAudioInterrupt: false,
+        pausedForBgDisabled: false,
+        reissuePlayCount: 0
+      }),
+      'emit_clear'
+    );
+    assert.equal(
+      reconcilePlayPauseStateChange({
+        incomingState: 'paused',
+        isUserOrNormalReason: true,
+        pendingIntent: 'play',
+        intentAgeMs: 50,
+        userPausedIntent: false,
+        appInBackground: true,
+        pausedByAudioInterrupt: false,
+        pausedForBgDisabled: false,
+        reissuePlayCount: 0
+      }),
+      'emit_clear'
+    );
+    assert.equal(
+      reconcilePlayPauseStateChange({
+        incomingState: 'paused',
+        isUserOrNormalReason: true,
+        pendingIntent: 'play',
+        intentAgeMs: 50,
+        userPausedIntent: false,
+        appInBackground: false,
+        pausedByAudioInterrupt: true,
+        pausedForBgDisabled: false,
+        reissuePlayCount: 0
+      }),
+      'emit_clear'
+    );
+
+    // Fast position cache skips native IPC within 350ms
+    let nativeReads = 0;
+    const hitPos = resolveFastPositionMs(12345.8, 1000, 1000 + FRESH_POS_CACHE_MAX_AGE_MS, () => {
+      nativeReads += 1;
+      return 99999;
+    });
+    assert.equal(hitPos, 12345);
+    assert.equal(nativeReads, 0);
+
+    const missPos = resolveFastPositionMs(12345, 1000, 1000 + FRESH_POS_CACHE_MAX_AGE_MS + 1, () => {
+      nativeReads += 1;
+      return 12800.4;
+    });
+    assert.equal(missPos, 12800);
+    assert.equal(nativeReads, 1);
+
+    const fallbackPos = resolveFastPositionMs(12345, 1000, 2000, () => NaN);
+    assert.equal(fallbackPos, 12345);
+  });
+
+  it('wires IPC-first dispatch, PiP WMS dedup, Motion playOrb transitions & ReplaceSymbolEffect across playback surfaces (#356)', () => {
+    const avCtrlSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AvPlayerController.ets'), 'utf8');
+    const motionSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/Motion.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const pipSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/InAppPip.ets'), 'utf8');
+    const audioPageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/listen/AudioPlayerPage.ets'), 'utf8');
+    const miniBarSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/listen/AudioMiniBar.ets'), 'utf8');
+
+    // AvPlayerController hot-path contracts & #454 WSOLA preservation
+    const pauseIdx = avCtrlSrc.indexOf('  pause(): void {');
+    const playIdx = avCtrlSrc.indexOf('  play(): boolean {');
+    assert.ok(pauseIdx > 0 && playIdx > pauseIdx);
+    const pauseBody = avCtrlSrc.slice(pauseIdx, playIdx);
+    const sidecarPauseIdx = pauseBody.indexOf('this.pitchSidecar.pauseImmediate();');
+    const avPauseIdx = pauseBody.indexOf('void avRef.pause()');
+    const fastPosIdx = pauseBody.indexOf('const snapPos: number = this.getFastResumePosMs();');
+    const disarmPipIdx = pauseBody.indexOf('this.disarmAutoPiPNow();');
+    assert.ok(sidecarPauseIdx >= 0 && sidecarPauseIdx < avPauseIdx, 'pause() must stop #454 pitchSidecar immediately');
+    assert.ok(avPauseIdx > 0 && avPauseIdx < fastPosIdx && avPauseIdx < disarmPipIdx, 'pause() must dispatch av.pause() before pos/PiP IPC');
+
+    assert.equal(avCtrlSrc.includes('private pipAutoStartWrittenTrue: boolean = false;'), true);
+    assert.equal(avCtrlSrc.includes('shouldSyncPlayingOnFirstFrame('), true);
+    assert.equal(avCtrlSrc.includes('this.pureAudioStream || this.audioOnlyActive'), true);
+    assert.equal(avCtrlSrc.includes('this.applyAvOutputVolume(av);'), true, '#454 WSOLA applyAvOutputVolume must remain intact');
+    assert.equal(avCtrlSrc.includes('this.syncPitchAudioSidecar();'), true, '#454 WSOLA syncPitchAudioSidecar must remain intact');
+
+    // Motion cached play-orb transitions
+    assert.equal(motionSrc.includes('static playOrbTransition('), true);
+    assert.equal(motionSrc.includes('static playOrbOpacityTransition('), true);
+
+    // PlayerPage unified button IDs, playStartPending cover guard, ReplaceSymbolEffect & responseRegion
+    assert.equal(playerSrc.includes('@State private playStartPending: boolean = false;'), true);
+    assert.equal(playerSrc.includes('private isUiPlaying(): boolean'), true);
+    assert.equal(playerSrc.includes(".id('player_bottom_play_pause_btn')"), true);
+    assert.equal(playerSrc.includes(".id('player_classic_play_pause_btn')"), true);
+    assert.equal(playerSrc.includes('.symbolEffect(Motion.replaceEffect(), this.isUiPlaying() ? 1 : 0)'), true);
+    assert.equal(playerSrc.includes('Motion.playOrbTransition(this.animationSpeed)'), true);
+    assert.equal(playerSrc.includes('Motion.playOrbOpacityTransition(this.animationSpeed)'), true);
+
+    // Whole-repo sibling parity
+    assert.equal(storySrc.includes('Motion.playOrbTransition(this.animationSpeed)'), true);
+    assert.equal(storySrc.includes('Motion.playOrbOpacityTransition(this.animationSpeed)'), true);
+    assert.equal(liveSrc.includes('.symbolEffect(Motion.replaceEffect(), this.isPlaying ? 1 : 0)'), true);
+    assert.equal(liveSrc.includes('private handleLiveUserPlayPause(): void'), true);
+    assert.equal(pipSrc.includes('.symbolEffect(Motion.replaceEffect(), this.isPlaying ? 1 : 0)'), true);
+    assert.equal(audioPageSrc.includes(".id('audio_player_play_btn')"), true);
+    assert.equal(audioPageSrc.includes('.symbolEffect(Motion.replaceEffect(), this.audioPlaying ? 1 : 0)'), true);
+    assert.equal(miniBarSrc.includes('.symbolEffect(Motion.replaceEffect(), this.audioPlaying ? 1 : 0)'), true);
+  });
+});
+
+// ============================================================================
+// Suite 108: Listen-Video / Listen-Music Background-Return Desync, Pause Convergence & UI Silence (#396)
+// ============================================================================
+describe('Suite 108: Listen-Video / Listen-Music Background-Return Desync, Pause Convergence & UI Silence (#396)', () => {
+  it('converges pause native actions, UI-authoritative audio toggles & background progress silencing', () => {
+    assert.equal(PAUSE_VERIFY_WATCHDOG_MS, 1200);
+    assert.equal(decidePauseAction(false, 'playing'), 'emit_paused_only');
+    assert.equal(decidePauseAction(true, 'playing'), 'call_native_pause');
+    assert.equal(decidePauseAction(true, 'initialized'), 'cancel_pending_prepare_and_emit_paused');
+    assert.equal(decidePauseAction(true, 'prepared'), 'cancel_pending_prepare_and_emit_paused');
+    assert.equal(decidePauseAction(true, 'paused'), 'emit_paused_only');
+    assert.equal(decidePauseAction(true, 'stopped'), 'emit_paused_only');
+    assert.equal(decidePauseAction(true, 'error'), 'emit_paused_only');
+
+    // UI-authoritative audio toggle: if UI shows playing, tapping always pauses even if native drifted
+    assert.equal(decideAudioUiToggleIntent(true, 'playing', true), 'pause');
+    assert.equal(decideAudioUiToggleIntent(true, 'paused', true), 'pause');
+    assert.equal(decideAudioUiToggleIntent(true, 'stopped', true), 'pause');
+    assert.equal(decideAudioUiToggleIntent(true, 'idle', false), 'pause');
+    // If UI shows paused: reload_track on missing/idle/error/released, play otherwise
+    assert.equal(decideAudioUiToggleIntent(false, 'paused', false), 'reload_track');
+    assert.equal(decideAudioUiToggleIntent(false, 'idle', true), 'reload_track');
+    assert.equal(decideAudioUiToggleIntent(false, 'error', true), 'reload_track');
+    assert.equal(decideAudioUiToggleIntent(false, 'released', true), 'reload_track');
+    assert.equal(decideAudioUiToggleIntent(false, 'paused', true), 'play');
+    assert.equal(decideAudioUiToggleIntent(false, 'prepared', true), 'play');
+    assert.equal(decideAudioUiToggleIntent(false, 'completed', true), 'play');
+    assert.equal(decideAudioUiToggleIntent(false, 'stopped', true), 'play');
+    assert.equal(decideAudioUiToggleIntent(false, 'playing', true), 'play');
+
+    // Background offscreen UI progress silencing + foreground throttling
+    assert.equal(shouldDispatchUiProgressUpdate(true, 10000, 0, 0), false);
+    assert.equal(shouldDispatchUiProgressUpdate(true, 10000, 1000, 250), false);
+    assert.equal(shouldDispatchUiProgressUpdate(false, 10000, 9990, 0), true);
+    assert.equal(shouldDispatchUiProgressUpdate(false, 10000, 0, 250), true);
+    assert.equal(shouldDispatchUiProgressUpdate(false, 10200, 10000, 250), false);
+    assert.equal(shouldDispatchUiProgressUpdate(false, 10250, 10000, 250), true);
+    assert.equal(shouldDispatchUiProgressUpdate(false, 9500, 10000, 250), true, 'clock skew must not freeze UI progress');
+  });
+
+  it('enforces single unified state machine, 1.2s pause-verify watchdog & foreground reconciliation across all playback hosts (#396)', () => {
+    const avCtrlSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AvPlayerController.ets'), 'utf8');
+    const audioMgrSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AudioPlayerManager.ets'), 'utf8');
+    const entryAbilitySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/entryability/EntryAbility.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const audioPageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/listen/AudioPlayerPage.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const pipSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/InAppPip.ets'), 'utf8');
+    const transitionSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/PlayPauseTransition.ets'), 'utf8');
+
+    // Single authoritative pending-intent state machine (no split duplicate pendingPlayPauseTarget)
+    assert.equal(avCtrlSrc.includes('pendingPlayPauseTarget'), false, 'AvPlayerController must not duplicate pending play/pause state machines');
+    assert.equal(avCtrlSrc.includes('reconcilePlayPauseStateChange('), true);
+    assert.equal(avCtrlSrc.includes('isUserPaused(): boolean'), true);
+    assert.equal(avCtrlSrc.includes('isEffectiveUiPlaying(): boolean'), true);
+    assert.equal(avCtrlSrc.includes('reconcileUiStateNow(): void'), true);
+    assert.equal(avCtrlSrc.includes('armPauseVerifyWatchdog('), true);
+    assert.equal(avCtrlSrc.includes('const effectiveAutoPlay: boolean = autoPlay && !this.userPausedIntent;'), true);
+    assert.equal(avCtrlSrc.includes("!(this.pureAudioStream && this.currentDashMode !== 'proxy')"), true);
+    assert.equal(avCtrlSrc.includes('this.activeIsHdr || this.pureAudioStream || this.audioOnlyActive'), true);
+
+    // AudioPlayerManager & EntryAbility foreground sync
+    assert.equal(audioMgrSrc.includes('shouldDispatchUiProgressUpdate(AvPlayerController.isAppInBackground()'), true);
+    assert.equal(audioMgrSrc.includes('decideAudioUiToggleIntent(this.isPlaying, st, hasLiveCtrl)'), true);
+    assert.equal(audioMgrSrc.includes('syncForegroundState(): void'), true);
+    assert.equal(audioMgrSrc.includes('!this.ctrl.isUserPaused()'), true);
+    assert.equal(entryAbilitySrc.includes('AudioPlayerManager.shared().syncForegroundState();'), true);
+
+    // All 5 playback pages silence background 10Hz writes and reconcile on foreground resume / onShown
+    assert.equal(playerSrc.includes('this.onProgressTick(ms, true);'), true);
+    assert.equal(playerSrc.includes('this.avCtrl.isEffectiveUiPlaying()'), true);
+    assert.equal(playerSrc.includes('this.avCtrl.reconcileUiStateNow();'), true);
+    assert.equal(playerSrc.includes('const wantAutoPlay: boolean = !ctrl.isUserPaused();'), true);
+
+    assert.equal(audioPageSrc.includes("@StorageLink('appForegroundResumeTick') @Watch('onAppForegroundResume')"), true);
+    assert.equal(audioPageSrc.includes('!AvPlayerController.isAppInBackground()'), true);
+
+    assert.equal(liveSrc.includes('this.avCtrl.isEffectiveUiPlaying()'), true);
+    assert.equal(liveSrc.includes('this.avCtrl.reconcileUiStateNow();'), true);
+
+    assert.equal(storySrc.includes('if (this.appBackgrounded || AvPlayerController.isAppInBackground())'), true);
+    assert.equal(storySrc.includes('ctrl.isEffectiveUiPlaying()'), true);
+    assert.equal(storySrc.includes('ctrl.reconcileUiStateNow();'), true);
+
+    assert.equal(pipSrc.includes('if (AvPlayerController.isAppInBackground())'), true);
+    assert.equal(pipSrc.includes('this.avCtrl.isEffectiveUiPlaying()'), true);
+    assert.equal(pipSrc.includes('this.avCtrl.reconcileUiStateNow();'), true);
+
+    // Zero literal Emoji in newly introduced pure module
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(transitionSrc), false, 'PlayPauseTransition.ets must contain zero literal Emoji');
   });
 });

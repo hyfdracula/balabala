@@ -30,6 +30,7 @@ import { Tokens } from '../common/Tokens';
 import { ActiveContinuePayload } from '../common/Types';
 import { BiliHttp } from '../core/net/BiliHttp';
 import { bvToAv } from '../core/net/Md5';
+import { AudioPlayerManager } from '../core/player/AudioPlayerManager';
 import { AvPlayerController } from '../core/player/AvPlayerController';
 import { LocalMpdServer } from '../core/player/DashMpdBuilder';
 import { AvatarCache } from '../core/storage/AvatarCache';
@@ -116,6 +117,7 @@ export default class EntryAbility extends UIAbility {
     DisplayScale.onForeground();
     LocalMpdServer.shared().markNeedsHealthCheck();
     AvPlayerController.notifyAppBackground(false);
+    AudioPlayerManager.shared().syncForegroundState();
     AppStorage.setOrCreate(StorageKeys.APP_IN_BACKGROUND, false);
     AppStorage.setOrCreate('appForegroundResumeTick', Date.now());
     SafeArea.syncWindowBackground(Tokens.bg, true);
@@ -403,6 +405,7 @@ export default class EntryAbility extends UIAbility {
         if (AvPlayerController.isAppInBackground()) {
           LocalMpdServer.shared().markNeedsHealthCheck();
           AvPlayerController.notifyAppBackground(false);
+          AudioPlayerManager.shared().syncForegroundState();
           AppStorage.setOrCreate(StorageKeys.APP_IN_BACKGROUND, false);
           AppStorage.setOrCreate('appForegroundResumeTick', Date.now());
         } else {

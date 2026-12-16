@@ -191,6 +191,7 @@ import {
 } from '../../core/player/AvPlayerController';
 import { LocalMpdServer } from '../../core/player/DashMpdBuilder';
 import { PlayPreloadCache, WarmBangumiEntry, WarmVideoEntry } from '../../core/player/PlayPreloadCache';
+import { shouldDispatchUiProgressUpdate } from '../../core/player/SystemMediaBridge';
 import {
   resolveVideoShotFrame,
   VideoShotCache,
@@ -579,6 +580,7 @@ export struct PlayerPage {
   @State @Watch('onKeepScreenOnDepChange') private isPlaying: boolean = false;
   @State @Watch('onKeepScreenOnDepChange') private isBuffering: boolean = true;
   @State private firstFrameReady: boolean = false;
+  @State private playStartPending: boolean = false;
   @State @Watch('onKeepScreenOnDepChange') private playError: string = '';
   @State private currentMs: number = 0;
   @State private durationMs: number = 0;
@@ -1718,11 +1720,14 @@ export struct PlayerPage {
       onStateChange: (st: string) => {
         if (this.switchingVideoSession && st !== 'playing') {
           this.isPlaying = false;
+          this.playStartPending = false;
           this.syncAutoSystemPiP();
           return;
         }
-        this.isPlaying = st === 'playing';
-        if (st === 'playing') {
+        const nextPlaying: boolean = st === 'playing';
+        this.isPlaying = nextPlaying;
+        if (nextPlaying) {
+          this.playStartPending = false;
           this.silentPausedByDoubleTap = false;
           this.switchingVideoSession = false;
           this.firstFrameReady = true;
@@ -1733,12 +1738,21 @@ export struct PlayerPage {
           }
           this.flushPendingSecondaryLoads();
           this.scheduleAutoHideControls();
+        } else if (st === 'paused' || st === 'stopped' || st === 'completed' || st === 'error' || st === 'idle') {
+          this.playStartPending = false;
+          if (st !== 'idle') {
+            this.isBuffering = false;
+          }
         }
         this.syncKeepScreenOnState(false);
         this.syncAutoSystemPiP();
       },
       onFirstFrame: () => {
         this.firstFrameReady = true;
+        if (this.playStartPending) {
+          this.playStartPending = false;
+          this.isPlaying = true;
+        }
         this.isBuffering = false;
         this.playError = '';
         this.flushPendingSecondaryLoads();
@@ -1758,9 +1772,16 @@ export struct PlayerPage {
         if (this.param.isLive === true || this.switchingVideoSession) {
           return;
         }
-        this.dmHitBridge.setTimeMs(ms);
         this.latestTimeUpdateMs = ms;
         this.latestTimeUpdateSessionSeq = this.videoSessionSeq;
+        // 退后台期间（含听视频/后台播放）静默跳过 10Hz 离屏 ArkUI @State 刷新与弹幕时间同步，仅保留断点心跳与空降自动跳，避免主线程积压导致切回前台假死
+        if (this.appBackgrounded || AvPlayerController.isAppInBackground()) {
+          this.onProgressTick(ms, true);
+          return;
+        }
+        if (!this.audioOnlyMode) {
+          this.dmHitBridge.setTimeMs(ms);
+        }
         // 转场与横竖屏旋转窗口内跳过 10Hz @State currentMs 刷新与 Canvas 重绘，过渡落定后自动补齐
         if (this.heroActive || this.isOrientationTransitioning || this.windowRotating || SafeArea.isRotationInProgress()) {
           return;
@@ -1768,17 +1789,19 @@ export struct PlayerPage {
         if (!this.isDraggingSlider) {
           const nowTs: number = Date.now();
           let minGapMs: number = 0;
-          if (!this.controlsVisible) {
+          if (this.audioOnlyMode) {
+            minGapMs = this.controlsVisible ? 250 : 500;
+          } else if (!this.controlsVisible) {
             minGapMs = this.shouldShowHiddenBottomProgress() ? 250 : 500;
           } else if (this.longPressBoosting) {
             minGapMs = 250;
           }
-          if (minGapMs <= 0 || (nowTs - this.lastUiTimeSyncTs) >= minGapMs) {
+          if (shouldDispatchUiProgressUpdate(false, nowTs, this.lastUiTimeSyncTs, minGapMs)) {
             this.lastUiTimeSyncTs = nowTs;
             this.currentMs = ms;
           }
         }
-        this.onProgressTick(ms);
+        this.onProgressTick(ms, false);
         this.ensureAutoHideArmedIfNeeded();
       },
       onDuration: (durMs: number) => {
@@ -1800,6 +1823,7 @@ export struct PlayerPage {
       onCompleted: () => {
         this.recordCompletedProgressNow();
         this.isPlaying = false;
+        this.playStartPending = false;
         this.silentPausedByDoubleTap = false;
         this.controlsVisible = true;
         this.syncKeepScreenOnState(false);
@@ -1832,6 +1856,7 @@ export struct PlayerPage {
         }
       },
       onError: (msg: string) => {
+        this.playStartPending = false;
         this.isBuffering = false;
         this.playError = msg;
         this.flushPendingSecondaryLoads();
@@ -2837,13 +2862,18 @@ export struct PlayerPage {
     }
   }
 
+  /** UI 播放态（含首帧前待播乐观态）：用于按钮图标与中央圆钮 0ms 即时响应，同时不提前撤掉封面防闪黑 */
+  private isUiPlaying(): boolean {
+    return this.isPlaying || this.playStartPending;
+  }
+
   /**
    * 用户主动播放/暂停统一入口：
    * - 以 UI 当前所见态（或强制播放意图）驱动显式 play() / pause()，杜绝音频打断/恢复竞态导致的 UI 与原生状态反相（点播放反被暂停）；
    * - 当底层播放器无源或已失效导致 play() 返回 false 时，自动重载当前视频/番剧/直播会话恢复播放。
    */
   private handleUserPlayPause(forcePlay: boolean = false, silentPause: boolean = false): void {
-    const wantPlay: boolean = forcePlay || !this.isPlaying;
+    const wantPlay: boolean = forcePlay || !this.isUiPlaying();
     if (wantPlay) {
       const ctrl: AvPlayerController = this.ensureLiveAvCtrl();
       this.silentPausedByDoubleTap = false;
@@ -2857,7 +2887,19 @@ export struct PlayerPage {
         this.completedProgressKey = '';
       }
       const ok: boolean = ctrl.play();
-      if (!ok) {
+      if (ok) {
+        if (!this.isPlaying) {
+          if (this.audioOnlyMode || this.firstFrameReady) {
+            this.isPlaying = true;
+            this.playStartPending = false;
+          } else {
+            // 首帧尚未上屏的视频会话：立即以 playStartPending 切换按钮与中央圆钮，保持封面直到首帧落屏防闪黑
+            this.playStartPending = true;
+          }
+        }
+        this.scheduleAutoHideControls();
+      } else {
+        this.playStartPending = false;
         if (this.detail !== null && this.detail.isBangumi === true) {
           void this.loadBangumiSession(this.detail.seasonId ?? (this.param.seasonId ?? 0), this.currentEpId, this.currentAid);
         } else if (this.currentBvid !== '') {
@@ -2865,11 +2907,15 @@ export struct PlayerPage {
         }
       }
     } else {
-      if (this.avCtrl === null) {
-        return;
-      }
+      this.playStartPending = false;
+      this.isPlaying = false;
+      this.isBuffering = false;
       this.silentPausedByDoubleTap = silentPause;
-      this.avCtrl.pause();
+      if (this.avCtrl !== null) {
+        this.avCtrl.pause();
+      }
+      this.syncKeepScreenOnState(false);
+      this.syncAutoSystemPiP();
     }
   }
 
@@ -3759,6 +3805,7 @@ export struct PlayerPage {
     this.dmHitBridge.setItems([]);
     this.danmakus = [];
     this.firstFrameReady = false;
+    this.playStartPending = false;
     this.isPlaying = false;
     this.isBuffering = true;
     this.playError = '';
@@ -3995,6 +4042,7 @@ export struct PlayerPage {
       return false;
     }
     const latestPos: number = this.currentMs > 0 ? this.currentMs : resumeMs;
+    const wantAutoPlay: boolean = !ctrl.isUserPaused();
     if (freshStream !== null && (freshStream.dashVideos.length > 0 || freshStream.durlFallbackUrl !== '')) {
       this.streamBundle = freshStream;
       const fallbackQn: number = Math.min(targetQn, 64);
@@ -4006,7 +4054,7 @@ export struct PlayerPage {
         targetQn,
         freshStream.durlFallbackUrl,
         latestPos,
-        true,
+        wantAutoPlay,
         this.audioOnlyMode,
         false,
         false,
@@ -4019,7 +4067,7 @@ export struct PlayerPage {
     if (!isBangumi && bvid !== '' && cid > 0) {
       const freshMp4: string = await BiliVideoApi.fetchDirectMp4Url(bvid, cid, Math.min(targetQn, 64));
       if (this.isPlaybackPermitted() && sessionSeq === this.videoSessionSeq && this.avCtrl === ctrl && freshMp4 !== '') {
-        await ctrl.loadDirectUrl(freshMp4, latestPos, true, true);
+        await ctrl.loadDirectUrl(freshMp4, latestPos, wantAutoPlay, true);
         return true;
       }
     }
@@ -5208,13 +5256,13 @@ export struct PlayerPage {
       return true;
     }
     if (action === 'play') {
-      if (!this.isPlaying) {
+      if (!this.isUiPlaying()) {
         return this.handlePlayerShortcutAction('play_pause');
       }
       return true;
     }
     if (action === 'pause') {
-      if (this.isPlaying) {
+      if (this.isUiPlaying()) {
         return this.handlePlayerShortcutAction('play_pause');
       }
       return true;
@@ -6729,13 +6777,40 @@ export struct PlayerPage {
       return;
     }
     this.appBackgrounded = false;
+    this.resetTransientGestureState();
     if (!this.heroActive && this.heroPageOpacity < 1) {
       this.heroPageOpacity = 1;
       this.heroPageScale = 1;
       this.heroPageTy = 0;
     }
-    if (this.avCtrl !== null && !this.avCtrl.isPipActive()) {
-      this.enteringPip = false;
+    if (!this.switchingVideoSession && !this.isDraggingSlider &&
+      this.latestTimeUpdateSessionSeq === this.videoSessionSeq && this.latestTimeUpdateMs >= 0) {
+      this.lastUiTimeSyncTs = Date.now();
+      this.currentMs = this.latestTimeUpdateMs;
+      if (!this.audioOnlyMode) {
+        this.dmHitBridge.setTimeMs(this.latestTimeUpdateMs);
+      }
+      this.syncSubtitleAtMs(this.latestTimeUpdateMs);
+      if (this.viewPoints.length > 0) {
+        this.syncActiveChapterIndex(this.latestTimeUpdateMs);
+      }
+    }
+    if (this.avCtrl !== null) {
+      if (!this.avCtrl.isPipActive()) {
+        this.enteringPip = false;
+      }
+      const liveSid: string = this.queryLiveSurfaceId();
+      const effectivePlaying: boolean = this.avCtrl.isEffectiveUiPlaying();
+      this.isPlaying = effectivePlaying;
+      if (effectivePlaying || this.avCtrl.isUserPaused()) {
+        this.playStartPending = false;
+        this.silentPausedByDoubleTap = false;
+      }
+      if (!effectivePlaying) {
+        this.isBuffering = false;
+      }
+      this.avCtrl.reconcileUiStateNow();
+      void this.avCtrl.handleForegroundReturn(liveSid);
     }
     SafeArea.syncWindowBackground(this.isFullscreen ? '#000000' : Tokens.bg, false);
     SafeArea.scheduleSettledInsetsRefresh();
@@ -9266,6 +9341,7 @@ export struct PlayerPage {
     if (!adoptingLive) {
       this.isBuffering = true;
       this.firstFrameReady = false;
+      this.playStartPending = false;
       this.syncHdrDisplayState(false);
       this.hasPlayerDuration = false;
     }
@@ -10169,6 +10245,7 @@ export struct PlayerPage {
     if (!adoptingLive) {
       this.isBuffering = true;
       this.firstFrameReady = false;
+      this.playStartPending = false;
       this.syncHdrDisplayState(false);
       this.hasPlayerDuration = false;
     }
@@ -11183,10 +11260,10 @@ export struct PlayerPage {
     })
   }
 
-  private checkSponsorAtMs(ms: number): void {
+  private checkSponsorAtMs(ms: number, backgroundOnly: boolean = false): void {
     const cfg: AppSettings = PrefsStore.settings();
     if (!cfg.sponsorBlockOn || this.sponsorSegments.length === 0) {
-      if (this.activeSponsorSeg !== null) {
+      if (!backgroundOnly && this.activeSponsorSeg !== null) {
         this.activeSponsorSeg = null;
       }
       return;
@@ -11208,13 +11285,17 @@ export struct PlayerPage {
     }
     if (hit !== null && hitAction === 'auto' && !hit.skipped) {
       hit.skipped = true;
-      this.activeSponsorSeg = null;
+      if (!backgroundOnly) {
+        this.activeSponsorSeg = null;
+      }
       this.seekAndSync(hit.endSec * 1000);
-      Haptics.soft();
-      Toast.info('空降助手已跳过：' + hit.label);
-    } else if (hit !== null && hitAction === 'manual' && !hit.skipped) {
+      if (!backgroundOnly) {
+        Haptics.soft();
+        Toast.info('空降助手已跳过：' + hit.label);
+      }
+    } else if (!backgroundOnly && hit !== null && hitAction === 'manual' && !hit.skipped) {
       this.activeSponsorSeg = hit;
-    } else {
+    } else if (!backgroundOnly) {
       this.activeSponsorSeg = null;
     }
   }
@@ -11311,15 +11392,17 @@ export struct PlayerPage {
     this.tryBuildLocalHighEnergy();
   }
 
-  private onProgressTick(ms: number): void {
+  private onProgressTick(ms: number, backgroundOnly: boolean = false): void {
     const sec: number = ms / 1000;
-    this.syncSubtitleAtMs(ms);
-    if (this.viewPoints.length > 0 && !this.isDraggingSlider) {
-      this.syncActiveChapterIndex(ms);
-    }
-    // 动态拉取当前 6 分钟弹幕分片并提前 90 秒预加载下一分片（仅开启弹幕时拉取，避免关闭弹幕时白白消耗主线程解析 protobuf）
-    if (this.danmakuOn && this.currentCid > 0) {
-      this.ensureDanmakuForMs(ms, true);
+    if (!backgroundOnly) {
+      this.syncSubtitleAtMs(ms);
+      if (this.viewPoints.length > 0 && !this.isDraggingSlider) {
+        this.syncActiveChapterIndex(ms);
+      }
+      // 动态拉取当前 6 分钟弹幕分片并提前 90 秒预加载下一分片（仅开启弹幕且非纯听视频模式时拉取，避免无谓消耗主线程解析 protobuf）
+      if (this.danmakuOn && !this.audioOnlyMode && this.currentCid > 0) {
+        this.ensureDanmakuForMs(ms, true);
+      }
     }
 
     // 每 12 秒保存一次断点进度并上报云端心跳（无痕模式下静默跳过）
@@ -11336,31 +11419,33 @@ export struct PlayerPage {
       }
     }
 
-    // 节流同步当前播放上下文至鸿蒙应用接续（Continuation）状态（1.5s 一次，消除 10Hz 对象分配与 AppStorage 广播）
-    const nowTickMs: number = Date.now();
-    if (this.episodeSheetOpen && this.currentBvid !== '' && sec >= 1 && (nowTickMs - this.lastLiveProgressSyncTs) >= 2000) {
-      this.lastLiveProgressSyncTs = nowTickMs;
-      WatchProgressSync.updateLiveProgress(this.currentBvid, this.currentCid, sec, tickDurSec, false, this.currentEpId);
-    }
-    if (this.currentBvid !== '' && (nowTickMs - this.lastContinueSyncTs) >= 1500) {
-      this.lastContinueSyncTs = nowTickMs;
-      const cont: ActiveContinuePayload = {
-        bvid: this.currentBvid,
-        aid: this.detail !== null ? this.detail.aid : this.param.aid,
-        cid: this.currentCid,
-        title: this.detail !== null ? this.detail.title : this.param.title,
-        cover: this.detail !== null ? this.detail.cover : this.param.cover,
-        ownerName: this.detail !== null ? this.detail.ownerName : this.param.ownerName,
-        ownerMid: this.detail !== null ? this.detail.ownerMid : this.param.ownerMid,
-        ownerFace: this.detail !== null ? this.detail.ownerFace : this.param.ownerFace,
-        duration: Math.floor(this.durationMs / 1000),
-        progressMs: ms
-      };
-      AppStorage.setOrCreate('activeContinuePlay', cont);
+    if (!backgroundOnly) {
+      // 节流同步当前播放上下文至鸿蒙应用接续（Continuation）状态（1.5s 一次，消除 10Hz 对象分配与 AppStorage 广播）
+      const nowTickMs: number = Date.now();
+      if (this.episodeSheetOpen && this.currentBvid !== '' && sec >= 1 && (nowTickMs - this.lastLiveProgressSyncTs) >= 2000) {
+        this.lastLiveProgressSyncTs = nowTickMs;
+        WatchProgressSync.updateLiveProgress(this.currentBvid, this.currentCid, sec, tickDurSec, false, this.currentEpId);
+      }
+      if (this.currentBvid !== '' && (nowTickMs - this.lastContinueSyncTs) >= 1500) {
+        this.lastContinueSyncTs = nowTickMs;
+        const cont: ActiveContinuePayload = {
+          bvid: this.currentBvid,
+          aid: this.detail !== null ? this.detail.aid : this.param.aid,
+          cid: this.currentCid,
+          title: this.detail !== null ? this.detail.title : this.param.title,
+          cover: this.detail !== null ? this.detail.cover : this.param.cover,
+          ownerName: this.detail !== null ? this.detail.ownerName : this.param.ownerName,
+          ownerMid: this.detail !== null ? this.detail.ownerMid : this.param.ownerMid,
+          ownerFace: this.detail !== null ? this.detail.ownerFace : this.param.ownerFace,
+          duration: Math.floor(this.durationMs / 1000),
+          progressMs: ms
+        };
+        AppStorage.setOrCreate('activeContinuePlay', cont);
+      }
     }
 
     // 空降助手 9 类独立策略检测（auto / manual / bar / off）
-    this.checkSponsorAtMs(ms);
+    this.checkSponsorAtMs(ms, backgroundOnly);
   }
 
   private handleSliderChange(val: number, mode: SliderChangeMode): void {
@@ -11612,6 +11697,7 @@ export struct PlayerPage {
     this.videoCollapsed = false;
     this.videoCollapsedKeepWhilePlaying = false;
     this.isPlaying = false;
+    this.playStartPending = false;
     this.isBuffering = true;
     this.firstFrameReady = false;
     if (this.avCtrl !== null) {
@@ -11761,6 +11847,7 @@ export struct PlayerPage {
     this.videoCollapsed = false;
     this.videoCollapsedKeepWhilePlaying = false;
     this.isPlaying = false;
+    this.playStartPending = false;
     this.isBuffering = true;
     this.firstFrameReady = false;
     if (this.avCtrl !== null) {
@@ -11992,6 +12079,7 @@ export struct PlayerPage {
     this.videoCollapsed = false;
     this.videoCollapsedKeepWhilePlaying = false;
     this.isPlaying = false;
+    this.playStartPending = false;
     this.isBuffering = true;
     this.firstFrameReady = false;
     if (this.avCtrl !== null) {
@@ -16912,7 +17000,7 @@ export struct PlayerPage {
   }
 
   private shouldShowCenterPlayOrb(): boolean {
-    return !this.screenLocked && !this.isPlaying && !this.isBuffering && this.playError === '' && !this.audioOnlyMode &&
+    return !this.screenLocked && !this.isUiPlaying() && !this.isBuffering && this.playError === '' && !this.audioOnlyMode &&
       !this.dataSaverHold && !this.cellularConfirmHold &&
       this.centerPlayBtn && !(this.silentPausedByDoubleTap && this.doubleTapSilentPause && !this.controlsVisible);
   }
@@ -16934,6 +17022,7 @@ export struct PlayerPage {
       .clip(false)
       .backgroundColor(Color.Transparent)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.88 })
+      .transition(Motion.playOrbTransition(this.animationSpeed))
       .onClick(() => {
         Haptics.tap();
         this.handleUserPlayPause(true);
@@ -16956,6 +17045,7 @@ export struct PlayerPage {
       .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
       .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.90 })
+      .transition(inScope ? TransitionEffect.IDENTITY : Motion.playOrbTransition(this.animationSpeed))
       .onClick(() => {
         Haptics.tap();
         this.handleUserPlayPause(true);
@@ -17663,14 +17753,19 @@ export struct PlayerPage {
   playerTwoRowBottomActionsInner(inScope: boolean) {
     Row({ space: (this.isWideFullscreenBar() && this.stageW >= 660) ? ((this.shouldShowControlBarOrientSwitch() && this.canSwitchEpisodeList()) ? 7 : 10) : 6 }) {
       Stack({ alignContent: Alignment.Center }) {
-        SymbolGlyph(this.isPlaying ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
+        SymbolGlyph(this.isUiPlaying() ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
           .fontSize(this.ctrlBotPlayIcon())
           .maxFontScale(1.15)
           .fontColor(['#FFFFFF'])
+          .symbolEffect(Motion.replaceEffect(), this.isUiPlaying() ? 1 : 0)
       }
+      .id('player_bottom_play_pause_btn')
+      .accessibilityText(this.isUiPlaying() ? '暂停' : '播放')
       .width(this.ctrlBotPlaySize())
       .height(this.ctrlBotPlaySize())
       .flexShrink(0)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.86 })
+      .responseRegion({ x: -6, y: -6, width: this.ctrlBotPlaySize() + 12, height: this.ctrlBotPlaySize() + 12 })
       .onClick(() => {
         Haptics.tap();
         this.handleUserPlayPause(false);
@@ -19371,7 +19466,7 @@ export struct PlayerPage {
                           return;
                         }
                       }
-                      const wantPause: boolean = this.isPlaying;
+                      const wantPause: boolean = this.isUiPlaying();
                       if (cfg.doubleTapSilentPause) {
                         if (wantPause) {
                           this.clearHideTimer();
@@ -19969,6 +20064,7 @@ export struct PlayerPage {
                 .clip(false)
                 .backgroundColor(Color.Transparent)
                 .hitTestBehavior(HitTestMode.Transparent)
+                .transition(Motion.playOrbOpacityTransition(this.animationSpeed))
               }
             } else {
               this.playerCenterPlayOrb(false)
@@ -20746,14 +20842,19 @@ export struct PlayerPage {
                 } else {
                   Row({ space: this.isWideFullscreenBar() ? 10 : 8 }) {
                     Stack({ alignContent: Alignment.Center }) {
-                      SymbolGlyph(this.isPlaying ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
+                      SymbolGlyph(this.isUiPlaying() ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
                         .fontSize(this.ctrlBotPlayIcon())
                         .maxFontScale(1.15)
                         .fontColor(['#FFFFFF'])
+                        .symbolEffect(Motion.replaceEffect(), this.isUiPlaying() ? 1 : 0)
                     }
+                    .id('player_classic_play_pause_btn')
+                    .accessibilityText(this.isUiPlaying() ? '暂停' : '播放')
                     .width(this.ctrlBotPlaySize())
                     .height(this.ctrlBotPlaySize())
                     .flexShrink(0)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.86 })
+                    .responseRegion({ x: -6, y: -6, width: this.ctrlBotPlaySize() + 12, height: this.ctrlBotPlaySize() + 12 })
                     .onClick(() => {
                       Haptics.tap();
                       this.handleUserPlayPause(false);
@@ -21084,10 +21185,11 @@ export struct PlayerPage {
               })
 
               Row({ space: 5 }) {
-                SymbolGlyph(this.isPlaying ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
+                SymbolGlyph(this.isUiPlaying() ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
                   .fontSize(12.5)
                   .fontColor(['#FFFFFF'])
-                Text(this.isPlaying
+                  .symbolEffect(Motion.replaceEffect(), this.isUiPlaying() ? 1 : 0)
+                Text(this.isUiPlaying()
                   ? '暂停播放'
                   : (this.dataSaverHold || this.cellularConfirmHold || !this.firstFrameReady ? '立即播放' : '继续播放'))
                   .fontSize(12.5)
@@ -21098,12 +21200,12 @@ export struct PlayerPage {
               .id('player_collapsed_play_btn')
               .padding({ left: 12, right: 14, top: 6.5, bottom: 6.5 })
               .borderRadius(Tokens.rPill)
-              .backgroundColor(this.isPlaying ? '#33FFFFFF' : Tokens.accent)
+              .backgroundColor(this.isUiPlaying() ? '#33FFFFFF' : Tokens.accent)
               .alignItems(VerticalAlign.Center)
               .flexShrink(0)
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
               .onClick(() => {
-                if (this.isPlaying) {
+                if (this.isUiPlaying()) {
                   Haptics.tap();
                   this.handleUserPlayPause(false);
                 } else {
@@ -21872,21 +21974,29 @@ export struct PlayerPage {
       }
       this.colorHost.setPausedIfActive(this.audioOnlyMode);
       if (this.avCtrl !== null) {
+        if (!this.switchingVideoSession && !this.isDraggingSlider &&
+          this.latestTimeUpdateSessionSeq === this.videoSessionSeq && this.latestTimeUpdateMs >= 0) {
+          this.lastUiTimeSyncTs = Date.now();
+          this.currentMs = this.latestTimeUpdateMs;
+        }
         const liveSid: string = this.queryLiveSurfaceId();
-        const st: string = this.avCtrl.getState();
-        this.isPlaying = st === 'playing';
-        if (st === 'playing') {
+        const effectivePlaying: boolean = this.avCtrl.isEffectiveUiPlaying();
+        this.isPlaying = effectivePlaying;
+        if (effectivePlaying || this.avCtrl.isUserPaused()) {
+          this.playStartPending = false;
           this.silentPausedByDoubleTap = false;
         }
-        if (st === 'paused' || st === 'prepared' || st === 'stopped') {
+        if (!effectivePlaying) {
           this.isBuffering = false;
         }
+        this.avCtrl.reconcileUiStateNow();
         void this.avCtrl.handleForegroundReturn(liveSid);
         const shouldResumeNavReturn: boolean = this.resumeOnNavReturn;
         this.resumeOnNavReturn = false;
         if (shouldResumeNavReturn && !this.pageDisposed && !this.popCommitted && !this.enteringPip &&
+          !this.avCtrl.isUserPaused() &&
           !this.dataSaverHold && !this.cellularConfirmHold && this.castState.protocol === 'none') {
-          if (this.avCtrl.getState() !== 'playing') {
+          if (!this.avCtrl.isEffectiveUiPlaying()) {
             const resumed: boolean = this.avCtrl.play();
             if (!resumed) {
               this.handleUserPlayPause(true);

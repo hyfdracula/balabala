@@ -340,6 +340,7 @@ export struct AudioMiniBar {
                 .fontSize(17)
                 .maxFontScale(1.15)
                 .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
+                .symbolEffect(Motion.replaceEffect(), this.audioPlaying ? 1 : 0)
             }
           }
           .width(34)
@@ -645,6 +646,7 @@ export struct AudioMiniBar {
                 .fontSize(16)
                 .maxFontScale(1.14)
                 .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
+                .symbolEffect(Motion.replaceEffect(), this.audioPlaying ? 1 : 0)
             }
           }
           .width(32)

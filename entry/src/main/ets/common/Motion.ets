@@ -222,6 +222,8 @@ export class Motion {
   private static cachedReplaceFx: ReplaceSymbolEffect | undefined = undefined;
   private static cachedHdsVisual: boolean | undefined = undefined;
   private static cachedPopupTrans: Map<string, TransitionEffect> = new Map<string, TransitionEffect>();
+  private static cachedPlayOrbTrans: Map<string, TransitionEffect> = new Map<string, TransitionEffect>();
+  private static cachedPlayOrbOpacityTrans: Map<string, TransitionEffect> = new Map<string, TransitionEffect>();
 
   // 全局动画优先级租约（转场/全屏切换期间让后台缓存/低优先级 IO 主动让行，杜绝抢占主线程掉帧）
   private static priorityDeadlines: Map<string, number> = new Map<string, number>();
@@ -1042,6 +1044,42 @@ export class Motion {
       TransitionEffect.OPACITY.animation({ duration: exitDur, curve: Motion.std })
         .combine(TransitionEffect.scale({ x: 0.9, y: 0.9 }).animation({ duration: exitDur, curve: Motion.std }))
     );
+  }
+
+  /** 播放页暂停中央圆钮轻量非对称进出场转场（按动画速度缓存复用，入场利落轻弹、退场零滞留快速淡出） */
+  static playOrbTransition(speed?: string): TransitionEffect {
+    const resolvedSpeed: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    const cached: TransitionEffect | undefined = Motion.cachedPlayOrbTrans.get(resolvedSpeed);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const enterFadeDur: number = Motion.scaleDuration(110, resolvedSpeed, 45);
+    const exitDur: number = Motion.scaleDuration(90, resolvedSpeed, 40);
+    const fx: TransitionEffect = TransitionEffect.asymmetric(
+      TransitionEffect.OPACITY.animation({ duration: enterFadeDur, curve: Motion.std })
+        .combine(TransitionEffect.scale({ x: 0.86, y: 0.86 }).animation(Motion.flagshipSnappy(0, resolvedSpeed))),
+      TransitionEffect.OPACITY.animation({ duration: exitDur, curve: Motion.std })
+        .combine(TransitionEffect.scale({ x: 0.90, y: 0.90 }).animation({ duration: exitDur, curve: Motion.std }))
+    );
+    Motion.cachedPlayOrbTrans.set(resolvedSpeed, fx);
+    return fx;
+  }
+
+  /** 原生 ImmersiveMaterial Tabs 作用域内中央圆钮纯透明度轻量淡入淡出（避免对实时玻璃宿主施加缩放矩阵抖动） */
+  static playOrbOpacityTransition(speed?: string): TransitionEffect {
+    const resolvedSpeed: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    const cached: TransitionEffect | undefined = Motion.cachedPlayOrbOpacityTrans.get(resolvedSpeed);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const enterDur: number = Motion.scaleDuration(110, resolvedSpeed, 45);
+    const exitDur: number = Motion.scaleDuration(90, resolvedSpeed, 40);
+    const fx: TransitionEffect = TransitionEffect.asymmetric(
+      TransitionEffect.OPACITY.animation({ duration: enterDur, curve: Motion.std }),
+      TransitionEffect.OPACITY.animation({ duration: exitDur, curve: Motion.std })
+    );
+    Motion.cachedPlayOrbOpacityTrans.set(resolvedSpeed, fx);
+    return fx;
   }
 
   /** 半模态抽屉打开协同动效（视频舞台让位/抽屉展开承接），与全站动效档位及三档动画速度严格联动 */

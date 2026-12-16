@@ -6,6 +6,7 @@ import { HeroTransition } from '../../common/HeroTransition';
 import { InAppPipHandoff, InAppPipManager } from '../../common/InAppPip';
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
+import { Motion } from '../../common/Motion';
 import { parseCutoutSnapshot, SafeArea } from '../../common/SafeArea';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
@@ -556,6 +557,16 @@ export struct LivePlayerPage {
     if (!this.pageActive || this.pageDisposed) {
       return;
     }
+    this.gestureKind = '';
+    if (this.avCtrl !== null) {
+      const effectivePlaying: boolean = this.avCtrl.isEffectiveUiPlaying();
+      this.isPlaying = effectivePlaying;
+      if (!effectivePlaying) {
+        this.isBuffering = false;
+      }
+      this.avCtrl.reconcileUiStateNow();
+      void this.avCtrl.handleForegroundReturn(this.surfaceId);
+    }
     SafeArea.syncWindowBackground(this.isFullscreen ? '#000000' : Tokens.bg, false);
     this.colorHost.setPausedIfActive(this.audioOnlyMode);
     if (this.colorHost.wantWideGamut()) {
@@ -563,6 +574,27 @@ export struct LivePlayerPage {
     }
     this.syncKeepScreenOn(true);
     this.syncFsStatusTimer();
+  }
+
+  private handleLiveUserPlayPause(): void {
+    if (this.avCtrl === null) {
+      return;
+    }
+    const wantPlay: boolean = !this.isPlaying;
+    if (wantPlay) {
+      this.playError = '';
+      const ok: boolean = this.avCtrl.play();
+      if (!ok) {
+        const rid: number = this.currentRoomId();
+        if (rid > 0) {
+          void this.startLivePlayback(rid, true, true);
+        }
+      }
+    } else {
+      this.isPlaying = false;
+      this.isBuffering = false;
+      this.avCtrl.pause();
+    }
   }
 
   private syncColorDisplayState(): void {
@@ -1975,7 +2007,7 @@ export struct LivePlayerPage {
         return false;
       }
       if (action === 'play_pause' && this.avCtrl !== null) {
-        this.avCtrl.togglePlayPause();
+        this.handleLiveUserPlayPause();
         return true;
       }
       if (action === 'fullscreen') {
@@ -2495,6 +2527,7 @@ export struct LivePlayerPage {
             SymbolGlyph(this.isPlaying ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
               .fontSize(18)
               .fontColor(['#FFFFFF'])
+              .symbolEffect(Motion.replaceEffect(), this.isPlaying ? 1 : 0)
           }
           .id('live_play_pause_btn')
           .accessibilityText(this.isPlaying ? '暂停' : '播放')
@@ -2502,11 +2535,11 @@ export struct LivePlayerPage {
           .height(34)
           .borderRadius(17)
           .backgroundColor('#66000000')
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.88 })
+          .responseRegion({ x: -6, y: -6, width: 46, height: 46 })
           .onClick(() => {
             Haptics.tap();
-            if (this.avCtrl !== null) {
-              this.avCtrl.togglePlayPause();
-            }
+            this.handleLiveUserPlayPause();
           })
 
           Stack({ alignContent: Alignment.Center }) {
@@ -2797,7 +2830,7 @@ export struct LivePlayerPage {
                 TapGesture({ count: 2 }).onAction(() => {
                   if (!this.screenLocked && this.avCtrl !== null) {
                     Haptics.tick();
-                    this.avCtrl.togglePlayPause();
+                    this.handleLiveUserPlayPause();
                   }
                 }),
                 PanGesture({ direction: PanDirection.Vertical, distance: 12 })
@@ -3279,6 +3312,16 @@ export struct LivePlayerPage {
     .backgroundColor(this.isFullscreen ? '#000000' : Tokens.bg)
     .onShown(() => {
       this.pageActive = true;
+      this.gestureKind = '';
+      if (this.avCtrl !== null) {
+        const effectivePlaying: boolean = this.avCtrl.isEffectiveUiPlaying();
+        this.isPlaying = effectivePlaying;
+        if (!effectivePlaying) {
+          this.isBuffering = false;
+        }
+        this.avCtrl.reconcileUiStateNow();
+        void this.avCtrl.handleForegroundReturn(this.surfaceId);
+      }
       SafeArea.enterDarkSurface(this.darkBarToken);
       this.colorHost.setPausedIfActive(this.audioOnlyMode);
       if (this.colorHost.wantWideGamut()) {
