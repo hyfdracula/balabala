@@ -341,6 +341,18 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     simpleId: 'play_settings'
   },
   {
+    id: 'sr_story_quick_swipe_history',
+    title: 'Story 竖向流历史记录与 1 秒内快划上报（正常看满 1 秒默认保存）',
+    simpleTitle: 'Story 竖向流历史记录与快划上报',
+    subtitle: '播放与手势 → 播放设置 → 播放行为',
+    keywords: 'Story story 竖屏 竖向流 竖屏流 连刷 历史 历史记录 观看历史 观看记录 不保存历史 没有历史 无记录 快划 1秒 观看进度 上报进度 去重 重复',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'story_quick_swipe',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
     id: 'sr_player_audio_mode',
     title: '仅音频播放与听音乐快捷开关（顶栏耳机快键 / 默认落点 / 记忆听视频）',
     subtitle: '播放与手势 → 播放设置 → 播放行为',

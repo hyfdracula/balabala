@@ -67,10 +67,20 @@ export interface LongPressEndOutcome {
   toastMessage: string;
 }
 
+export interface ClampedVerticalDragStep {
+  value: number;
+  nextAnchorVal: number;
+  nextAnchorOffsetY: number;
+  clampedLow: boolean;
+  clampedHigh: boolean;
+}
+
 export interface BrightnessStepResult {
   brightness: number;
   pct: number;
   hudText: string;
+  nextAnchorVal: number;
+  nextAnchorOffsetY: number;
 }
 
 export const BRIGHTNESS_HAPTIC_MIN: number = 0.02;
@@ -346,6 +356,56 @@ export function playerResolveLongPressEndOutcome(input: LongPressEndInput): Long
   };
 }
 
+/**
+ * 有界竖向滑动步进计算（音量 / 亮度共用）：
+ * - 正常区间 (minVal, maxVal) 内保持原锚点 (anchorVal, anchorOffsetY) 不变，避免多帧浮点累计误差；
+ * - 触达或越过下界 minVal / 上界 maxVal 时，立即将锚点重锚至当前手势偏移 (minVal | maxVal, offsetY)，
+ *   消除触底/触顶继续拖动后再反向滑动需先消耗空行程的死区问题，反向起滑首像素即刻生效。
+ */
+export function playerComputeClampedVerticalStep(
+  anchorVal: number,
+  offsetY: number,
+  anchorOffsetY: number,
+  dragSpan: number,
+  minVal: number,
+  maxVal: number
+): ClampedVerticalDragStep {
+  const safeMin: number = Number.isFinite(minVal) ? minVal : 0.0;
+  const safeMax: number = Number.isFinite(maxVal) && maxVal >= safeMin ? maxVal : safeMin;
+  const safeAnchorOffset: number = Number.isFinite(anchorOffsetY) ? anchorOffsetY : 0;
+  const safeOffsetY: number = Number.isFinite(offsetY) ? offsetY : safeAnchorOffset;
+  const rawAnchor: number = Number.isFinite(anchorVal) ? anchorVal : safeMin;
+  const clampedAnchor: number = Math.max(safeMin, Math.min(safeMax, rawAnchor));
+  const safeSpan: number = Number.isFinite(dragSpan) && dragSpan > 1 ? dragSpan : 1;
+
+  const raw: number = clampedAnchor - (safeOffsetY - safeAnchorOffset) / safeSpan;
+  if (raw <= safeMin) {
+    return {
+      value: safeMin,
+      nextAnchorVal: safeMin,
+      nextAnchorOffsetY: safeOffsetY,
+      clampedLow: true,
+      clampedHigh: false
+    };
+  }
+  if (raw >= safeMax) {
+    return {
+      value: safeMax,
+      nextAnchorVal: safeMax,
+      nextAnchorOffsetY: safeOffsetY,
+      clampedLow: false,
+      clampedHigh: true
+    };
+  }
+  return {
+    value: raw,
+    nextAnchorVal: clampedAnchor,
+    nextAnchorOffsetY: safeAnchorOffset,
+    clampedLow: false,
+    clampedHigh: false
+  };
+}
+
 export function playerComputeBrightnessStep(
   startBright: number,
   offsetY: number,
@@ -356,13 +416,21 @@ export function playerComputeBrightnessStep(
   const dragSpan: number = isFullscreen
     ? Math.max(220, Math.min(300, stageH * 0.66))
     : Math.max(165, Math.min(220, stageH * 0.85));
-  const ratioDelta: number = -(offsetY - startOffsetY) / Math.max(1, dragSpan);
-  const brightness: number = Math.max(0.02, Math.min(1.0, startBright + ratioDelta));
-  const pct: number = Math.round(brightness * 100);
+  const step: ClampedVerticalDragStep = playerComputeClampedVerticalStep(
+    startBright,
+    offsetY,
+    startOffsetY,
+    dragSpan,
+    BRIGHTNESS_HAPTIC_MIN,
+    BRIGHTNESS_HAPTIC_MAX
+  );
+  const pct: number = Math.round(step.value * 100);
   return {
-    brightness,
+    brightness: step.value,
     pct,
-    hudText: '亮度 ' + pct + '%'
+    hudText: '亮度 ' + pct + '%',
+    nextAnchorVal: step.nextAnchorVal,
+    nextAnchorOffsetY: step.nextAnchorOffsetY
   };
 }
 

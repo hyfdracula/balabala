@@ -12,6 +12,7 @@ import { Haptics } from '../../common/Haptics';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { VideoCardItem } from '../../common/Types';
@@ -22,9 +23,19 @@ import {
   LiveRoomsStatusBatchResult
 } from '../../core/api/BiliUserApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
-import { PrefsStore } from '../../core/storage/PrefsStore';
+import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { WatchProgressSync } from '../../core/storage/WatchProgressSync';
 import { VideoCardView } from '../home/VideoCardView';
+import { makeSettingsAnchorParam } from '../settings/SettingsRegistry';
+import {
+  HISTORY_DELETE_GUARD_MS,
+  HISTORY_LOCAL_MERGE_WINDOW_SEC,
+  HistoryEmptyActionKind,
+  HistoryEmptyGuide,
+  historyItemKey,
+  mergeCloudHistoryWithRecentLocal,
+  resolveHistoryEmptyGuide
+} from './HistoryHelpers';
 import { mergeLocalWatchProgressCards, pushVideoFromCard } from './MineNavHelper';
 
 const HISTORY_FILTER_TABS: SegmentOption[] = [
@@ -64,6 +75,9 @@ export struct HistoryPage {
   @StorageLink('audioActive') audioActive: boolean = false;
   @StorageLink('audioPlayerSheetOpen') audioPlayerSheetOpen: boolean = false;
   @StorageLink('audioMiniRightMode') audioMiniRightMode: boolean = false;
+  @StorageLink(StorageKeys.MINE_HISTORY_TICK) @Watch('onHistoryTick') mineHistoryTick: number = 0;
+  @StorageLink(StorageKeys.GENERAL_REV) @Watch('onGeneralPrefsChanged') generalRev: number = 0;
+  @StorageLink(StorageKeys.AUTH_REFRESH_TICK) @Watch('onAuthRefreshChanged') authRefreshTick: number = 0;
 
   @State private allItems: VideoCardItem[] = [];
   @State private archiveItems: VideoCardItem[] = [];
@@ -84,6 +98,8 @@ export struct HistoryPage {
   @State private dragProgress: number = -1;
   @State private liveStatusRefreshing: boolean = false;
   @State private hdrEntered: boolean = true;
+  @State private incognitoMode: boolean = PrefsStore.settings().incognitoMode;
+  @State private loggedIn: boolean = BiliHttp.hasLoginCookie();
 
   private searchInputCtrl: TextInputController = new TextInputController();
   private searchDebounceTimer: number = -1;
@@ -104,10 +120,19 @@ export struct HistoryPage {
   private liveStatusRefreshSeq: number = 0;
   private lastLiveStatusRefreshMs: number = 0;
   private sweepTimer: number = -1;
+  private historyTickTimer: number = -1;
+  private selfEmitTick: number = 0;
+  private pageVisible: boolean = true;
+  private pendingHistoryReload: boolean = false;
+  private deletedKeyUntilMs: Map<string, number> = new Map<string, number>();
+  private clearedAllUntilMs: number = 0;
   private pageDisposed: boolean = false;
 
   aboutToAppear(): void {
     this.pageDisposed = false;
+    this.pageVisible = true;
+    this.incognitoMode = PrefsStore.settings().incognitoMode;
+    this.loggedIn = BiliHttp.hasLoginCookie();
     this.searchRowVisible = PrefsStore.loadLocalHistory().length > 0;
     if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
       this.hdrEntered = false;
@@ -123,11 +148,90 @@ export struct HistoryPage {
 
   aboutToDisappear(): void {
     this.pageDisposed = true;
+    this.pageVisible = false;
     this.cancelSearchDebounce();
     if (this.sweepTimer >= 0) {
       clearTimeout(this.sweepTimer);
       this.sweepTimer = -1;
     }
+    if (this.historyTickTimer >= 0) {
+      clearTimeout(this.historyTickTimer);
+      this.historyTickTimer = -1;
+    }
+  }
+
+  private emitSelfHistoryTick(): void {
+    const tick: number = Date.now();
+    this.selfEmitTick = tick;
+    AppStorage.setOrCreate(StorageKeys.MINE_HISTORY_TICK, tick);
+  }
+
+  private onGeneralPrefsChanged(): void {
+    this.incognitoMode = PrefsStore.settings().incognitoMode;
+  }
+
+  private onAuthRefreshChanged(): void {
+    const nextLogin: boolean = BiliHttp.hasLoginCookie();
+    if (nextLogin === this.loggedIn) {
+      return;
+    }
+    this.loggedIn = nextLogin;
+    this.tabLoaded['all'] = false;
+    this.tabLoaded['archive'] = false;
+    this.tabLoaded['live'] = false;
+    if (this.pageVisible && !this.pageDisposed) {
+      void this.loadTab(this.historyTab, true);
+    } else {
+      this.pendingHistoryReload = true;
+    }
+  }
+
+  private onHistoryTick(): void {
+    if (this.pageDisposed || this.mineHistoryTick === 0 || this.mineHistoryTick === this.selfEmitTick) {
+      return;
+    }
+    if (!this.pageVisible) {
+      this.pendingHistoryReload = true;
+      return;
+    }
+    if (this.historyTickTimer >= 0) {
+      clearTimeout(this.historyTickTimer);
+    }
+    this.historyTickTimer = setTimeout(() => {
+      this.historyTickTimer = -1;
+      if (this.pageDisposed || !this.pageVisible) {
+        return;
+      }
+      this.reloadCurrentTabSilently();
+    }, 160);
+  }
+
+  private reloadCurrentTabSilently(): void {
+    const activeTab: string = this.historyTab;
+    for (let i = 0; i < HISTORY_FILTER_TABS.length; i++) {
+      const id: string = HISTORY_FILTER_TABS[i].id;
+      if (id !== activeTab) {
+        this.tabLoaded[id] = false;
+      }
+    }
+    const hasShownItems: boolean = this.itemsOf(activeTab).length > 0;
+    void this.loadTab(activeTab, true, hasShownItems);
+  }
+
+  private activeDeletedKeys(nowMs: number): Set<string> {
+    const out: Set<string> = new Set<string>();
+    const expired: string[] = [];
+    this.deletedKeyUntilMs.forEach((untilMs: number, key: string) => {
+      if (untilMs > nowMs) {
+        out.add(key);
+      } else {
+        expired.push(key);
+      }
+    });
+    for (let i = 0; i < expired.length; i++) {
+      this.deletedKeyUntilMs.delete(expired[i]);
+    }
+    return out;
   }
 
   private tabIndexOf(tabId: string): number {
@@ -271,19 +375,7 @@ export struct HistoryPage {
   }
 
   private historyKeyOf(it: VideoCardItem): string {
-    if (it.isLive) {
-      return 'live_' + String(it.roomId > 0 ? it.roomId : it.aid);
-    }
-    if (it.isBangumi === true && (it.seasonId ?? 0) > 0) {
-      return 'pgc_' + String(it.seasonId);
-    }
-    if (it.bvid !== '') {
-      return 'v_' + it.bvid;
-    }
-    if (it.isBangumi === true && (it.epId ?? 0) > 0) {
-      return 'ep_' + String(it.epId);
-    }
-    return 'v_' + String(it.aid);
+    return historyItemKey(it);
   }
 
   private localHistoryForTab(tab: string): VideoCardItem[] {
@@ -297,33 +389,17 @@ export struct HistoryPage {
     return allLocal;
   }
 
-  private mergeFirstPageWithLocal(cloudItems: VideoCardItem[], tab: string): VideoCardItem[] {
-    const localList: VideoCardItem[] = this.localHistoryForTab(tab);
-    if (cloudItems.length === 0) {
-      return localList;
-    }
-    const seen: Set<string> = new Set<string>();
-    for (let i = 0; i < cloudItems.length; i++) {
-      seen.add(this.historyKeyOf(cloudItems[i]));
-    }
-    const recentLocalLive: VideoCardItem[] = [];
-    for (let i = 0; i < localList.length; i++) {
-      const loc: VideoCardItem = localList[i];
-      if (!loc.isLive) {
-        continue;
-      }
-      const key: string = this.historyKeyOf(loc);
-      if (!seen.has(key)) {
-        seen.add(key);
-        recentLocalLive.push(loc);
-      }
-    }
-    if (recentLocalLive.length === 0) {
-      return cloudItems;
-    }
-    const combined: VideoCardItem[] = recentLocalLive.concat(cloudItems);
-    combined.sort((a: VideoCardItem, b: VideoCardItem) => (b.pubdate ?? 0) - (a.pubdate ?? 0));
-    return combined;
+  private mergeFirstPageWithLocal(cloudItems: VideoCardItem[], tab: string, cloudOk: boolean): VideoCardItem[] {
+    const nowMs: number = Date.now();
+    return mergeCloudHistoryWithRecentLocal(
+      cloudItems,
+      this.localHistoryForTab(tab),
+      Math.floor(nowMs / 1000),
+      this.activeDeletedKeys(nowMs),
+      HISTORY_LOCAL_MERGE_WINDOW_SEC,
+      cloudOk,
+      nowMs < this.clearedAllUntilMs
+    );
   }
 
   private liveBadgeTextOf(status: number): string {
@@ -557,14 +633,16 @@ export struct HistoryPage {
     void this.loadTab(tab, false);
   }
 
-  private async loadTab(tab: string, reset: boolean): Promise<void> {
+  private async loadTab(tab: string, reset: boolean, silent: boolean = false): Promise<void> {
     if (!reset && (this.loadingOf(tab) || this.loadingMoreOf(tab) || !this.hasMoreOf(tab))) {
       return;
     }
     const seq: number = (this.tabLoadSeq[tab] ?? 0) + 1;
     this.tabLoadSeq[tab] = seq;
     if (reset) {
-      this.setLoadingOf(tab, true);
+      if (!silent) {
+        this.setLoadingOf(tab, true);
+      }
       this.setLoadingMoreOf(tab, false);
       this.tabNextMax[tab] = 0;
       this.tabNextViewAt[tab] = 0;
@@ -583,6 +661,7 @@ export struct HistoryPage {
       const initialCount: number = merged.length;
       let rounds: number = 0;
       let hasMoreNow: boolean = false;
+      let anyCloudOk: boolean = false;
       while (rounds < 2) {
         rounds += 1;
         const res: HistoryPageResult = await BiliUserApi.fetchHistory(
@@ -594,6 +673,9 @@ export struct HistoryPage {
         );
         if (this.pageDisposed || seq !== this.tabLoadSeq[tab]) {
           return;
+        }
+        if (res.ok !== false) {
+          anyCloudOk = true;
         }
         this.tabNextMax[tab] = res.nextMax;
         this.tabNextViewAt[tab] = res.nextViewAt;
@@ -614,9 +696,13 @@ export struct HistoryPage {
         }
       }
       this.setHasMoreOf(tab, hasMoreNow);
-      nextItems = reset ? this.mergeFirstPageWithLocal(merged, tab) : merged;
+      nextItems = reset ? this.mergeFirstPageWithLocal(merged, tab, anyCloudOk) : merged;
     } else {
-      nextItems = this.localHistoryForTab(tab);
+      const nowMs: number = Date.now();
+      const deletedSet: Set<string> = this.activeDeletedKeys(nowMs);
+      nextItems = nowMs < this.clearedAllUntilMs
+        ? []
+        : this.localHistoryForTab(tab).filter((v: VideoCardItem) => !deletedSet.has(this.historyKeyOf(v)));
       this.setHasMoreOf(tab, false);
     }
 
@@ -679,6 +765,7 @@ export struct HistoryPage {
   private deleteOne(item: VideoCardItem): void {
     Haptics.soft();
     const targetKey: string = this.historyKeyOf(item);
+    this.deletedKeyUntilMs.set(targetKey, Date.now() + HISTORY_DELETE_GUARD_MS);
     PrefsStore.deleteLocalHistoryEntry(item);
     WatchProgressSync.onHistoryItemDeleted(item.bvid, item.epId ?? 0);
     this.allItems = this.allItems.filter((v: VideoCardItem) => this.historyKeyOf(v) !== targetKey);
@@ -691,10 +778,10 @@ export struct HistoryPage {
     const oid: number = item.isLive
       ? (item.roomId > 0 ? item.roomId : item.aid)
       : (biz === 'pgc' && (item.seasonId ?? 0) > 0 ? (item.seasonId ?? item.aid) : item.aid);
-    AppStorage.setOrCreate('mineHistoryTick', Date.now());
+    this.emitSelfHistoryTick();
     if (BiliHttp.hasLoginCookie() && oid > 0) {
       void BiliUserApi.deleteHistoryItem(oid, biz).then(() => {
-        AppStorage.setOrCreate('mineHistoryTick', Date.now());
+        this.emitSelfHistoryTick();
       });
     }
     Toast.ok('已删除该条历史');
@@ -715,6 +802,8 @@ export struct HistoryPage {
     this.tabLoadSeq['all'] = (this.tabLoadSeq['all'] ?? 0) + 1;
     this.tabLoadSeq['archive'] = (this.tabLoadSeq['archive'] ?? 0) + 1;
     this.tabLoadSeq['live'] = (this.tabLoadSeq['live'] ?? 0) + 1;
+    this.clearedAllUntilMs = Date.now() + HISTORY_DELETE_GUARD_MS;
+    this.deletedKeyUntilMs.clear();
     PrefsStore.clearLocalHistory();
     WatchProgressSync.onHistoryCleared();
     this.allItems = [];
@@ -727,13 +816,57 @@ export struct HistoryPage {
     this.archiveLoadingMore = false;
     this.liveLoadingMore = false;
     this.syncSearchRowVisible();
-    AppStorage.setOrCreate('mineHistoryTick', Date.now());
+    this.emitSelfHistoryTick();
     if (BiliHttp.hasLoginCookie()) {
       void BiliUserApi.clearHistory().then(() => {
-        AppStorage.setOrCreate('mineHistoryTick', Date.now());
+        this.emitSelfHistoryTick();
       });
     }
     Toast.ok('已清空观看历史');
+  }
+
+  private emptyGuideOf(tab: string): HistoryEmptyGuide {
+    return resolveHistoryEmptyGuide(
+      tab,
+      this.itemsOf(tab).length,
+      this.appliedKeyword.trim() !== '',
+      this.incognitoMode,
+      this.loggedIn
+    );
+  }
+
+  private emptySymbolOf(tab: string): Resource {
+    const kind: string = this.emptyGuideOf(tab).iconKind;
+    if (kind === 'incognito') {
+      return $r('sys.symbol.eye_slash');
+    }
+    if (kind === 'search') {
+      return $r('sys.symbol.magnifyingglass');
+    }
+    return $r('sys.symbol.play_circle');
+  }
+
+  private handleEmptyGuideAction(kind: HistoryEmptyActionKind): void {
+    if (kind === 'clear_search') {
+      this.clearSearch();
+      return;
+    }
+    if (kind === 'disable_incognito') {
+      const cfg: AppSettings = PrefsStore.settings();
+      cfg.incognitoMode = false;
+      PrefsStore.saveSettings(cfg);
+      this.incognitoMode = false;
+      Haptics.success();
+      Toast.ok('已关闭无痕观看模式，后续观看将自动记录历史');
+      return;
+    }
+    if (kind === 'open_login') {
+      this.stack.pushPathByName('login', null);
+      return;
+    }
+    if (kind === 'open_story_settings') {
+      this.stack.pushPathByName('settings_player', makeSettingsAnchorParam('story_quick_swipe'));
+    }
   }
 
   private sweepOn(): boolean {
@@ -957,12 +1090,38 @@ export struct HistoryPage {
       } else if (this.filteredItemsOf(tab).length === 0) {
         Column() {
           EmptyStateView({
-            symbol: $r('sys.symbol.play_circle'),
-            title: this.itemsOf(tab).length === 0
-              ? (tab === 'live' ? '暂无直播观看历史' : (tab === 'archive' ? '暂无视频观看历史' : '暂无观看历史'))
-              : '没有匹配的历史记录',
-            desc: ''
+            symbol: this.emptySymbolOf(tab),
+            title: this.emptyGuideOf(tab).title,
+            desc: this.emptyGuideOf(tab).desc,
+            actionLabel: this.emptyGuideOf(tab).actionLabel,
+            onAction: () => {
+              this.handleEmptyGuideAction(this.emptyGuideOf(tab).actionKind);
+            }
           })
+            .id('history_empty_view_' + tab)
+
+          if (this.emptyGuideOf(tab).secondaryLabel !== '') {
+            Row({ space: 4 }) {
+              Text(this.emptyGuideOf(tab).secondaryLabel)
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.accent)
+              SymbolGlyph($r('sys.symbol.chevron_right'))
+                .fontSize(12)
+                .fontColor([Tokens.accent])
+            }
+            .id('history_empty_secondary_' + tab)
+            .padding({ left: 14, right: 12, top: 7, bottom: 7 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.accentSoft)
+            .margin({ top: -46 })
+            .alignItems(VerticalAlign.Center)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .onClick(() => {
+              Haptics.tap();
+              this.handleEmptyGuideAction(this.emptyGuideOf(tab).secondaryKind);
+            })
+          }
         }
         .width('100%')
         .height('100%')
@@ -1313,14 +1472,23 @@ export struct HistoryPage {
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
     .onShown(() => {
+      this.pageVisible = true;
+      this.incognitoMode = PrefsStore.settings().incognitoMode;
+      this.loggedIn = BiliHttp.hasLoginCookie();
       this.refreshVisibleProgress();
-      if (this.tabLoaded['live'] && !this.loadingOf('live') && !this.liveStatusRefreshing) {
+      if (this.pendingHistoryReload) {
+        this.pendingHistoryReload = false;
+        this.reloadCurrentTabSilently();
+      } else if (this.tabLoaded['live'] && !this.loadingOf('live') && !this.liveStatusRefreshing) {
         if (this.liveItems.length > 0) {
           void this.refreshLiveStatusesInPlace(false);
         } else {
           void this.loadTab('live', true);
         }
       }
+    })
+    .onHidden(() => {
+      this.pageVisible = false;
     })
   }
 }

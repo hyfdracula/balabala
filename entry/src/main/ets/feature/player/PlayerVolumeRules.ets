@@ -310,10 +310,21 @@ export class PlayerVolumeState {
       this.volLastHapticStep = Math.round(this.volStartRatio * span);
       return clamped;
     }
-    this.volStartRatio = this.volumeVal;
-    this.volContinuousRatio = this.volumeVal;
+    const clampedFallback: number = Math.max(0.0, Math.min(1.0, this.volumeVal));
+    this.volStartRatio = clampedFallback;
+    this.volContinuousRatio = clampedFallback;
     this.volLastHapticStep = Math.floor(this.volStartRatio * 10);
     return this.targetSysVolStep;
+  }
+
+  reanchorGesture(nextAnchorRatio: number, nextAnchorOffsetY: number): void {
+    const safeRatio: number = Number.isFinite(nextAnchorRatio)
+      ? Math.max(0.0, Math.min(1.0, nextAnchorRatio))
+      : 0.0;
+    this.volStartRatio = safeRatio;
+    if (Number.isFinite(nextAnchorOffsetY)) {
+      this.volPanStartOffsetY = nextAnchorOffsetY;
+    }
   }
 
   applyRatio(ratio: number, nowMs: number, allowHaptics: boolean, panelMounted: boolean): VolumeApplyOutcome {

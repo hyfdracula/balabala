@@ -574,14 +574,22 @@ import {
   formatVideoScale,
   MAX_HEAVY_VIDEO_HISTORY_SNAPSHOTS,
   PlayerHistoryEntry,
-  pruneVideoHistorySnapshots
+  pruneVideoHistorySnapshots,
+  resolveEffectiveDetailSnapshot,
+  resolveEffectiveRelatedSnapshot,
+  resolveHistoryScrollRestoreY,
+  shouldPreservePendingRelatedOnSecondaryClear,
+  shouldSkipRelatedFetchOnSecondaryLoad
 } from '../entry/src/main/ets/feature/player/PlayerModels.ets';
 import {
+  BRIGHTNESS_HAPTIC_MAX,
+  BRIGHTNESS_HAPTIC_MIN,
   BrightnessHapticTracker,
   normalizeSpeedLockHintMode,
   PlayerGestureHudModel,
   playerClassifyPanIntent,
   playerComputeBrightnessStep,
+  playerComputeClampedVerticalStep,
   playerComputeLongPressSpeedStep,
   playerComputeLongPressVerticalArm,
   playerComputeZoomHudMetrics,
@@ -593,6 +601,7 @@ import {
   SPEED_LOCK_PILL_AUTO_HIDE_MS,
   SpeedLockHintMode
 } from '../entry/src/main/ets/feature/player/PlayerGestureEngine.ets';
+import type { VideoCardItem, VideoDetailModel } from '../entry/src/main/ets/common/Types.ets';
 import { Format } from '../entry/src/main/ets/common/Format.ets';
 import { tokenizeRichText } from '../entry/src/main/ets/common/CommentLinkHelper.ets';
 import { parseMarkdownInlines } from '../entry/src/main/ets/common/MarkdownText.ets';
@@ -757,19 +766,33 @@ import {
 import {
   STORY_CURSOR_IDLE_RESET_MS,
   STORY_FEED_PREFETCH_WINDOW,
+  STORY_HEARTBEAT_DEDUP_WINDOW_MS,
+  STORY_HISTORY_MIN_WATCH_MS,
+  STORY_PERIODIC_HEARTBEAT_INTERVAL_SEC,
+  storyBuildLocalHistoryItem,
   storyDecideOnCompleted,
   storyDeduplicateInitialItems,
   storyNeedsPreloadAfterAppend,
   storyNormalizeVideoKey,
   storyPickFreshItems,
+  storyResolveHistoryReport,
   storySelectStaleFallback,
   storyShouldDrainDeferredLoadMore,
   storyShouldReleaseEntryAnchor,
   storyShouldResetCursorSession,
   storyShouldRetryOnAllDuplicates,
   storyShouldRetryOnEmptyResponse,
-  storyShouldTopUpFeed
+  storyShouldTopUpFeed,
+  storyShouldTriggerPeriodicHeartbeat
 } from '../entry/src/main/ets/feature/story/StoryFeedRules.ets';
+import {
+  HISTORY_DELETE_GUARD_MS,
+  HISTORY_LOCAL_MERGE_WINDOW_SEC,
+  historyEffectiveWatchTs,
+  historyItemKey,
+  mergeCloudHistoryWithRecentLocal,
+  resolveHistoryEmptyGuide
+} from '../entry/src/main/ets/feature/mine/HistoryHelpers.ets';
 import { STORY_SPEEDS } from '../entry/src/main/ets/feature/story/StorySlideAndHelpers.ets';
 import {
   StoryCommentSheetController,
@@ -18351,5 +18374,767 @@ describe('Suite 101: Variable-Speed Pitch-Preserving Native WSOLA Audio Engine (
 
     // Independent Listen mode delegates playback to AvPlayerController so it inherits pitch preservation automatically
     assert.equal(audioMgrSrc.includes('new AvPlayerController('), true);
+  });
+});
+
+// ============================================================================
+// Suite 102: Story Dual-Track History, Recent-Local Merge & Empty-State Guide (#394)
+// ============================================================================
+describe('Suite 102: Story Dual-Track History, Recent-Local Merge & Empty-State Guide (#394)', () => {
+  const makeCard = (overrides: Record<string, unknown> = {}): VideoCardItem => ({
+    id: 'card_1',
+    bvid: 'BV1TestStory01',
+    aid: 1001,
+    cid: 2001,
+    title: 'Vertical Story Demo',
+    cover: 'https://i0.hdslb.com/bfs/archive/demo.jpg',
+    ownerName: 'DemoUP',
+    ownerMid: 42,
+    ownerFace: 'https://i0.hdslb.com/bfs/face/demo.jpg',
+    viewCount: 1200,
+    danmakuCount: 15,
+    likeCount: 88,
+    duration: 30,
+    pubdate: 1700000000,
+    tname: '竖屏',
+    badgeText: 'Story',
+    isLive: false,
+    roomId: 0,
+    progressSec: 0,
+    ...overrides
+  } as VideoCardItem);
+
+  it('resolves Story history decisions across >=1s watch, completion, quick swipe, incognito, guest, handoff & dedup', () => {
+    assert.equal(STORY_HISTORY_MIN_WATCH_MS, 1000);
+    assert.equal(STORY_PERIODIC_HEARTBEAT_INTERVAL_SEC, 12);
+    assert.equal(STORY_HEARTBEAT_DEDUP_WINDOW_MS, 5000);
+
+    const normal = storyResolveHistoryReport({
+      incognitoMode: false,
+      hasLoginCookie: true,
+      storyReportQuickSwipe: false,
+      handedOffToDetail: false,
+      bvid: 'bv1StoryNormal1',
+      cid: 9001,
+      posMs: 3400,
+      durationMs: 30000,
+      completed: false,
+      alreadyCompletedReported: false,
+      isPeriodicTick: false,
+      reportKey: 'slide_1',
+      lastCloudReportKey: '',
+      lastCloudReportSec: -1,
+      lastCloudReportTsMs: 0,
+      nowMs: 100000
+    });
+    assert.equal(normal.cleanBvid, 'BV1StoryNormal1');
+    assert.equal(normal.shouldMarkWatched, true);
+    assert.equal(normal.persistWatched, true);
+    assert.equal(normal.shouldRecordProgress, true);
+    assert.equal(normal.progressSec, 3);
+    assert.equal(normal.shouldPushLocalHistory, true);
+    assert.equal(normal.localProgressSec, 3);
+    assert.equal(normal.localCompleted, false);
+    assert.equal(normal.shouldReportCloud, true);
+    assert.equal(normal.cloudPlayedSec, 3);
+
+    const quickOff = storyResolveHistoryReport({
+      incognitoMode: false,
+      hasLoginCookie: true,
+      storyReportQuickSwipe: false,
+      handedOffToDetail: false,
+      bvid: 'BV1QuickOff',
+      cid: 9002,
+      posMs: 450,
+      durationMs: 20000,
+      completed: false,
+      alreadyCompletedReported: false,
+      isPeriodicTick: false,
+      reportKey: 'slide_2',
+      lastCloudReportKey: '',
+      lastCloudReportSec: -1,
+      lastCloudReportTsMs: 0,
+      nowMs: 100000
+    });
+    assert.equal(quickOff.shouldPushLocalHistory, false);
+    assert.equal(quickOff.shouldReportCloud, false);
+    assert.equal(quickOff.shouldRecordProgress, false);
+
+    const quickOn = storyResolveHistoryReport({
+      incognitoMode: false,
+      hasLoginCookie: true,
+      storyReportQuickSwipe: true,
+      handedOffToDetail: false,
+      bvid: 'BV1QuickOn',
+      cid: 9003,
+      posMs: 400,
+      durationMs: 20000,
+      completed: false,
+      alreadyCompletedReported: false,
+      isPeriodicTick: false,
+      reportKey: 'slide_3',
+      lastCloudReportKey: '',
+      lastCloudReportSec: -1,
+      lastCloudReportTsMs: 0,
+      nowMs: 100000
+    });
+    assert.equal(quickOn.shouldPushLocalHistory, true);
+    assert.equal(quickOn.localProgressSec, 1);
+    assert.equal(quickOn.shouldReportCloud, true);
+    assert.equal(quickOn.cloudPlayedSec, 1);
+    assert.equal(quickOn.shouldRecordProgress, false);
+
+    const incog = storyResolveHistoryReport({
+      incognitoMode: true,
+      hasLoginCookie: true,
+      storyReportQuickSwipe: true,
+      handedOffToDetail: false,
+      bvid: 'BV1Incog',
+      cid: 9004,
+      posMs: 18000,
+      durationMs: 18000,
+      completed: true,
+      alreadyCompletedReported: false,
+      isPeriodicTick: false,
+      reportKey: 'slide_4',
+      lastCloudReportKey: '',
+      lastCloudReportSec: -1,
+      lastCloudReportTsMs: 0,
+      nowMs: 100000
+    });
+    assert.equal(incog.shouldMarkWatched, true);
+    assert.equal(incog.persistWatched, false);
+    assert.equal(incog.shouldPushLocalHistory, false);
+    assert.equal(incog.shouldReportCloud, false);
+    assert.equal(incog.shouldRecordProgress, false);
+    assert.equal(incog.markCompletedId, false);
+
+    const guestDone = storyResolveHistoryReport({
+      incognitoMode: false,
+      hasLoginCookie: false,
+      storyReportQuickSwipe: false,
+      handedOffToDetail: false,
+      bvid: 'BV1GuestDone',
+      cid: 9005,
+      posMs: 15000,
+      durationMs: 15000,
+      completed: true,
+      alreadyCompletedReported: false,
+      isPeriodicTick: false,
+      reportKey: 'slide_5',
+      lastCloudReportKey: '',
+      lastCloudReportSec: -1,
+      lastCloudReportTsMs: 0,
+      nowMs: 100000
+    });
+    assert.equal(guestDone.shouldPushLocalHistory, true);
+    assert.equal(guestDone.localCompleted, true);
+    assert.equal(guestDone.localProgressSec, 15);
+    assert.equal(guestDone.shouldReportCloud, false);
+    assert.equal(guestDone.markCompletedId, true);
+
+    const postDoneDepart = storyResolveHistoryReport({
+      incognitoMode: false,
+      hasLoginCookie: true,
+      storyReportQuickSwipe: false,
+      handedOffToDetail: false,
+      bvid: 'BV1GuestDone',
+      cid: 9005,
+      posMs: 14900,
+      durationMs: 15000,
+      completed: false,
+      alreadyCompletedReported: true,
+      isPeriodicTick: false,
+      reportKey: 'slide_5',
+      lastCloudReportKey: 'slide_5',
+      lastCloudReportSec: -1,
+      lastCloudReportTsMs: 99950,
+      nowMs: 100000
+    });
+    assert.equal(postDoneDepart.shouldPushLocalHistory, false);
+    assert.equal(postDoneDepart.shouldRecordProgress, false);
+    assert.equal(postDoneDepart.shouldReportCloud, false);
+
+    const deduped = storyResolveHistoryReport({
+      incognitoMode: false,
+      hasLoginCookie: true,
+      storyReportQuickSwipe: false,
+      handedOffToDetail: false,
+      bvid: 'BV1Dedup',
+      cid: 9006,
+      posMs: 5200,
+      durationMs: 40000,
+      completed: false,
+      alreadyCompletedReported: false,
+      isPeriodicTick: false,
+      reportKey: 'slide_6',
+      lastCloudReportKey: 'slide_6',
+      lastCloudReportSec: 5,
+      lastCloudReportTsMs: 99800,
+      nowMs: 100000
+    });
+    assert.equal(deduped.shouldPushLocalHistory, true);
+    assert.equal(deduped.shouldReportCloud, false);
+
+    const handedOff = storyResolveHistoryReport({
+      incognitoMode: false,
+      hasLoginCookie: true,
+      storyReportQuickSwipe: true,
+      handedOffToDetail: true,
+      bvid: 'BV1HandedOff',
+      cid: 9007,
+      posMs: 8000,
+      durationMs: 40000,
+      completed: false,
+      alreadyCompletedReported: false,
+      isPeriodicTick: false,
+      reportKey: 'slide_7',
+      lastCloudReportKey: '',
+      lastCloudReportSec: -1,
+      lastCloudReportTsMs: 0,
+      nowMs: 100000
+    });
+    assert.equal(handedOff.shouldPushLocalHistory, false);
+    assert.equal(handedOff.shouldReportCloud, false);
+  });
+
+  it('triggers 12s periodic Story heartbeat cleanly and builds normalized local history items', () => {
+    assert.equal(storyShouldTriggerPeriodicHeartbeat(11999, 0), false);
+    assert.equal(storyShouldTriggerPeriodicHeartbeat(12000, 0), true);
+    assert.equal(storyShouldTriggerPeriodicHeartbeat(20000, 12), false);
+    assert.equal(storyShouldTriggerPeriodicHeartbeat(24000, 12), true);
+    assert.equal(storyShouldTriggerPeriodicHeartbeat(12000, 25), true);
+
+    const item = storyBuildLocalHistoryItem({
+      item: makeCard({ bvid: 'bv1LowerCase1', aid: 0, badgeText: 'Story' }),
+      bvid: 'bv1LowerCase1',
+      aid: 778899,
+      cid: 5566,
+      ownerFace: 'https://i0.hdslb.com/bfs/face/new.jpg',
+      viewCount: 9999,
+      durationSec: 45,
+      progressSec: 12,
+      completed: false,
+      nowSec: 1730000000,
+      width: 1080,
+      height: 1920
+    });
+    assert.equal(item.id, 'lh_story_BV1LowerCase1');
+    assert.equal(item.bvid, 'BV1LowerCase1');
+    assert.equal(item.aid, 778899);
+    assert.equal(item.cid, 5566);
+    assert.equal(item.pubdate, 1730000000);
+    assert.equal(item.localWatchedAtSec, 1730000000);
+    assert.equal(item.badgeText, '');
+    assert.equal(item.historyBusiness, 'archive');
+    assert.equal(item.progressSec, 12);
+
+    const doneItem = storyBuildLocalHistoryItem({
+      item: makeCard({ badgeText: 'Story' }),
+      bvid: 'BV1DoneCard',
+      aid: 1002,
+      cid: 2002,
+      ownerFace: '',
+      viewCount: 0,
+      durationSec: 25,
+      progressSec: 24,
+      completed: true,
+      nowSec: 1730000050
+    });
+    assert.equal(doneItem.badgeText, '已看完');
+    assert.equal(doneItem.progressSec, 25);
+  });
+
+  it('merges recent <=5min local Story/VOD history into cloud list without resurrecting stale cloud-deleted items', () => {
+    assert.equal(HISTORY_LOCAL_MERGE_WINDOW_SEC, 300);
+    assert.equal(HISTORY_DELETE_GUARD_MS, 20000);
+
+    const nowSec = 1730001000;
+    const cloudOld = makeCard({ id: 'his_c1', bvid: 'BV1CloudOld', pubdate: nowSec - 600, badgeText: '' });
+    const cloudDup = makeCard({ id: 'his_c2', bvid: 'BV1FreshStory', pubdate: nowSec - 20, badgeText: '' });
+    const localFreshStory = makeCard({
+      id: 'lh_story_BV1Fresh2',
+      bvid: 'BV1Fresh2',
+      pubdate: nowSec - 15,
+      localWatchedAtSec: nowSec - 15,
+      badgeText: ''
+    });
+    const localFreshVodOldPubdate = makeCard({
+      id: 'lh_BV1OldUpload',
+      bvid: 'BV1OldUpload',
+      pubdate: 1600000000,
+      localWatchedAtSec: nowSec - 5,
+      badgeText: ''
+    });
+    const localStaleDeletedOnWeb = makeCard({
+      id: 'lh_story_BV1Stale',
+      bvid: 'BV1Stale',
+      pubdate: nowSec - 400,
+      localWatchedAtSec: nowSec - 400,
+      badgeText: ''
+    });
+    const localLive = makeCard({
+      id: 'local_live_888',
+      bvid: '',
+      aid: 888,
+      roomId: 888,
+      isLive: true,
+      pubdate: nowSec - 1200,
+      badgeText: '直播中'
+    });
+    const localFreshDup = makeCard({
+      id: 'lh_story_BV1FreshStory',
+      bvid: 'bv1FreshStory',
+      pubdate: nowSec - 10,
+      localWatchedAtSec: nowSec - 10,
+      badgeText: ''
+    });
+
+    assert.equal(historyItemKey(localFreshDup), 'v_BV1FreshStory');
+    assert.equal(historyEffectiveWatchTs(localFreshVodOldPubdate), nowSec - 5);
+
+    const merged = mergeCloudHistoryWithRecentLocal(
+      [cloudDup, cloudOld],
+      [localFreshVodOldPubdate, localFreshStory, localFreshDup, localStaleDeletedOnWeb, localLive],
+      nowSec,
+      new Set<string>(),
+      HISTORY_LOCAL_MERGE_WINDOW_SEC,
+      true,
+      false
+    );
+    const bvidsOrRooms = merged.map((v) => (v.isLive ? `live_${v.roomId}` : v.bvid));
+    assert.deepEqual(bvidsOrRooms, ['BV1OldUpload', 'BV1Fresh2', 'BV1FreshStory', 'BV1CloudOld', 'live_888']);
+
+    const withDeleteGuard = mergeCloudHistoryWithRecentLocal(
+      [cloudDup, cloudOld],
+      [localFreshStory],
+      nowSec,
+      new Set<string>(['v_BV1FreshStory', 'v_BV1Fresh2']),
+      HISTORY_LOCAL_MERGE_WINDOW_SEC,
+      true,
+      false
+    );
+    assert.deepEqual(withDeleteGuard.map((v) => v.bvid), ['BV1CloudOld']);
+
+    const afterClear = mergeCloudHistoryWithRecentLocal(
+      [cloudDup],
+      [localFreshStory],
+      nowSec,
+      undefined,
+      HISTORY_LOCAL_MERGE_WINDOW_SEC,
+      true,
+      true
+    );
+    assert.equal(afterClear.length, 0);
+
+    const cloudEmptyWithStale = mergeCloudHistoryWithRecentLocal(
+      [],
+      [localStaleDeletedOnWeb],
+      nowSec,
+      undefined,
+      HISTORY_LOCAL_MERGE_WINDOW_SEC,
+      true,
+      false
+    );
+    assert.equal(cloudEmptyWithStale.length, 0);
+
+    const cloudEmptyWithFresh = mergeCloudHistoryWithRecentLocal(
+      [],
+      [localFreshStory, localStaleDeletedOnWeb],
+      nowSec,
+      undefined,
+      HISTORY_LOCAL_MERGE_WINDOW_SEC,
+      true,
+      false
+    );
+    assert.deepEqual(cloudEmptyWithFresh.map((v) => v.bvid), ['BV1Fresh2']);
+
+    const offline = mergeCloudHistoryWithRecentLocal(
+      [],
+      [localFreshStory, localStaleDeletedOnWeb],
+      nowSec,
+      undefined,
+      HISTORY_LOCAL_MERGE_WINDOW_SEC,
+      false,
+      false
+    );
+    assert.deepEqual(offline.map((v) => v.bvid), ['BV1Fresh2', 'BV1Stale']);
+  });
+
+  it('builds actionable empty-state guides across search, incognito, guest, and logged-in history views', () => {
+    const searchEmpty = resolveHistoryEmptyGuide('all', 5, true, false, true);
+    assert.equal(searchEmpty.actionKind, 'clear_search');
+    assert.equal(searchEmpty.iconKind, 'search');
+
+    const incogGuide = resolveHistoryEmptyGuide('archive', 0, false, true, true);
+    assert.equal(incogGuide.actionKind, 'disable_incognito');
+    assert.equal(incogGuide.secondaryKind, 'open_story_settings');
+    assert.equal(incogGuide.iconKind, 'incognito');
+    assert.ok(incogGuide.desc.includes('无痕观看模式'));
+
+    const guestGuide = resolveHistoryEmptyGuide('all', 0, false, false, false);
+    assert.equal(guestGuide.actionKind, 'open_login');
+    assert.equal(guestGuide.secondaryKind, 'open_story_settings');
+    assert.ok(guestGuide.desc.includes('1 秒'));
+
+    const loggedInGuide = resolveHistoryEmptyGuide('archive', 0, false, false, true);
+    assert.equal(loggedInGuide.actionKind, 'open_story_settings');
+    assert.equal(loggedInGuide.secondaryKind, 'none');
+    assert.ok(loggedInGuide.desc.includes('竖向流'));
+
+    const liveGuide = resolveHistoryEmptyGuide('live', 0, false, false, true);
+    assert.equal(liveGuide.title, '暂无直播观看历史');
+    assert.equal(liveGuide.actionKind, 'open_story_settings');
+  });
+
+  it('locks down #394 wiring across StoryPage, BiliVideoActionApi, HistoryPage, MineTabPage, SettingsPlayerPages & SettingsRegistry', () => {
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const actionApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliVideoActionApi.ets'), 'utf8');
+    const histSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/HistoryPage.ets'), 'utf8');
+    const mineSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/MineTabPage.ets'), 'utf8');
+    const playerSetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+
+    assert.equal(storySrc.includes('storyResolveHistoryReport({'), true);
+    assert.equal(storySrc.includes('storyShouldTriggerPeriodicHeartbeat('), true);
+    assert.equal(storySrc.includes('storyBuildLocalHistoryItem({'), true);
+    assert.equal(storySrc.includes('PrefsStore.pushLocalHistory(card);'), true);
+    assert.equal(storySrc.includes('PrefsStore.flushLocalHistoryNow();'), true);
+    assert.equal(storySrc.includes('StorageKeys.MINE_ASSETS_TICK'), true);
+    assert.equal(storySrc.includes('StorageKeys.MINE_HISTORY_TICK'), true);
+
+    const hbStart = actionApiSrc.indexOf('static async reportHeartbeat(');
+    const hbEnd = actionApiSrc.indexOf('static async fetchBiliAiSummary(', hbStart);
+    assert.ok(hbStart > 0 && hbEnd > hbStart);
+    const hbBody = actionApiSrc.slice(hbStart, hbEnd);
+    assert.equal(hbBody.includes('await BiliHttp.ensureBuvid();'), true);
+    assert.equal(hbBody.includes('BiliVideoActionApi.buildWebVideoHeaders(cleanBv)'), true);
+
+    assert.equal(histSrc.includes('StorageKeys.MINE_HISTORY_TICK'), true);
+    assert.equal(histSrc.includes('StorageKeys.GENERAL_REV'), true);
+    assert.equal(histSrc.includes('mergeCloudHistoryWithRecentLocal('), true);
+    assert.equal(histSrc.includes('resolveHistoryEmptyGuide('), true);
+    assert.equal(histSrc.includes(".id('history_empty_view_' + tab)"), true);
+    assert.equal(histSrc.includes(".id('history_empty_secondary_' + tab)"), true);
+    assert.equal(histSrc.includes("makeSettingsAnchorParam('story_quick_swipe')"), true);
+
+    assert.equal(mineSrc.includes('mergeCloudHistoryWithRecentLocal('), true);
+    assert.equal(mineSrc.includes('this.applyHistoryItems(this.mergeCloudPreviewWithRecentLocal(res.items));'), true);
+    assert.equal(mineSrc.includes('this.applyHistoryItems(this.mergeCloudPreviewWithRecentLocal(hRes.items));'), true);
+    assert.equal(prefsSrc.includes('static flushLocalHistoryNow(): void'), true);
+    assert.equal(prefsSrc.includes('item.localWatchedAtSec = Math.floor(Date.now() / 1000);'), true);
+
+    assert.equal(playerSetSrc.includes(".id('settings_story_report_quick_swipe')"), true);
+    assert.equal(playerSetSrc.includes('正常观看竖屏流（满 1 秒）默认保存观看历史'), true);
+    assert.equal(playerSetSrc.includes("this.anchorId === 'story_quick_swipe'"), true);
+    assert.equal(playerSetSrc.includes("this.highlightAnchor === 'season_preview'"), true, 'Must preserve simple-mode season_preview highlight');
+    assert.equal(playerSetSrc.includes("this.highlightAnchor === 'screen_panel'"), true, 'Must preserve simple-mode screen_panel highlight');
+
+    const searchQueries = ['竖向流历史', 'Story 历史', '不保存历史', '快划'];
+    for (const q of searchQueries) {
+      const hits = SETTINGS_SEARCH_INDEX.filter((it) => matchSettingsSearchRank(it, q, false, false) > 0);
+      assert.equal(
+        hits.some((it) => it.id === 'sr_story_quick_swipe_history' && it.anchorId === 'story_quick_swipe'),
+        true,
+        `Settings search must surface sr_story_quick_swipe_history for query "${q}"`
+      );
+    }
+  });
+});
+
+// ============================================================================
+// Suite 103: Player Back-to-Previous-Video Related List Preservation & Zero-Reload Restore (#433)
+// ============================================================================
+describe('Suite 103: Player Back-to-Previous-Video Related List Preservation & Zero-Reload Restore (#433)', () => {
+  function makeRelCard(bvid: string, idx: number): VideoCardItem {
+    return {
+      id: `rel_${bvid}_${idx}`,
+      bvid: bvid,
+      aid: 10000 + idx,
+      cid: 20000 + idx,
+      title: `Related ${bvid}`,
+      cover: `https://i0.hdslb.com/${bvid}.jpg`,
+      ownerName: `UP_${idx}`,
+      ownerMid: 500 + idx,
+      ownerFace: '',
+      viewCount: 1000 + idx,
+      danmakuCount: 10,
+      likeCount: 50,
+      duration: 120,
+      pubdate: 1700000000,
+      tname: 'tech',
+      badgeText: '',
+      isLive: false,
+      roomId: 0,
+      progressSec: 0
+    };
+  }
+
+  function makeDetail(bvid: string, title: string, pagesCount: number): VideoDetailModel {
+    return {
+      bvid: bvid,
+      aid: 1001,
+      cid: 2001,
+      title: title,
+      desc: 'desc',
+      cover: '',
+      ownerName: 'UP',
+      ownerMid: 1,
+      ownerFace: '',
+      viewCount: 10,
+      danmakuCount: 1,
+      likeCount: 2,
+      coinCount: 1,
+      favoriteCount: 1,
+      shareCount: 1,
+      replyCount: 3,
+      duration: 180,
+      pubdate: 1700000000,
+      tname: 'tech',
+      pages: pagesCount > 0 ? [{ cid: 2001, page: 1, part: 'P1', duration: 180 }] : []
+    };
+  }
+
+  it('captures effective related & detail snapshots even while transition deferred buffers are in flight', () => {
+    const activeRel = [makeRelCard('BV1A1', 0), makeRelCard('BV1A2', 1)];
+    const pendingRel = [makeRelCard('BV1P1', 0), makeRelCard('BV1P2', 1)];
+
+    const snap1 = resolveEffectiveRelatedSnapshot(activeRel, pendingRel, 'BV1CUR', 7, 'BV1CUR', 7);
+    assert.deepEqual(snap1.map((v) => v.bvid), ['BV1A1', 'BV1A2']);
+    assert.notEqual(snap1, activeRel);
+
+    const snap2 = resolveEffectiveRelatedSnapshot([], pendingRel, 'BV1CUR', 7, 'BV1CUR', 7);
+    assert.deepEqual(snap2.map((v) => v.bvid), ['BV1P1', 'BV1P2']);
+    assert.notEqual(snap2, pendingRel);
+
+    assert.deepEqual(resolveEffectiveRelatedSnapshot([], pendingRel, 'BV1OTHER', 7, 'BV1CUR', 7), []);
+    assert.deepEqual(resolveEffectiveRelatedSnapshot([], pendingRel, 'BV1CUR', 6, 'BV1CUR', 7), []);
+    assert.deepEqual(resolveEffectiveRelatedSnapshot([], null, 'BV1CUR', 7, 'BV1CUR', 7), []);
+
+    const stub = makeDetail('BV1CUR', 'stub', 0);
+    const full = makeDetail('BV1CUR', 'full', 1);
+    assert.equal(resolveEffectiveDetailSnapshot(stub, full, 7, 'BV1CUR', 7, false), full);
+    assert.equal(resolveEffectiveDetailSnapshot(stub, full, 6, 'BV1CUR', 7, false), stub);
+    assert.equal(resolveEffectiveDetailSnapshot(makeDetail('BV1OLD', 'old', 1), null, 7, 'BV1CUR', 7, false), null);
+    assert.equal(resolveEffectiveDetailSnapshot(stub, full, 7, '', 7, true), full);
+  });
+
+  it('preserves same-session pending related on clearPendingSecondaryLoads(false) and skips redundant fetchRelated', () => {
+    const saved = [makeRelCard('BV1R1', 0), makeRelCard('BV1R2', 1), makeRelCard('BV1R3', 2)];
+
+    assert.equal(shouldPreservePendingRelatedOnSecondaryClear(false, saved, 'BV1PREV', 12, 'BV1PREV', 12), true);
+    assert.equal(shouldPreservePendingRelatedOnSecondaryClear(true, saved, 'BV1PREV', 12, 'BV1PREV', 12), false);
+    assert.equal(shouldPreservePendingRelatedOnSecondaryClear(false, saved, 'BV1OTHER', 12, 'BV1PREV', 12), false);
+    assert.equal(shouldPreservePendingRelatedOnSecondaryClear(false, saved, 'BV1PREV', 11, 'BV1PREV', 12), false);
+    assert.equal(shouldPreservePendingRelatedOnSecondaryClear(false, [], 'BV1PREV', 12, 'BV1PREV', 12), false);
+    assert.equal(shouldPreservePendingRelatedOnSecondaryClear(false, null, 'BV1PREV', 12, 'BV1PREV', 12), false);
+
+    assert.equal(shouldSkipRelatedFetchOnSecondaryLoad('BV1PREV', 12, 'BV1PREV', saved.length, null, '', 0), true);
+    assert.equal(shouldSkipRelatedFetchOnSecondaryLoad('BV1PREV', 12, 'BV1PREV', 0, saved, 'BV1PREV', 12), true);
+    assert.equal(shouldSkipRelatedFetchOnSecondaryLoad('BV1PREV', 12, '', 0, saved, 'BV1PREV', 12), true);
+
+    assert.equal(shouldSkipRelatedFetchOnSecondaryLoad('BV1PREV', 12, 'BV1PREV', 0, null, '', 0), false);
+    assert.equal(shouldSkipRelatedFetchOnSecondaryLoad('BV1NEXT', 13, 'BV1PREV', saved.length, null, '', 0), false);
+    assert.equal(shouldSkipRelatedFetchOnSecondaryLoad('BV1PREV', 12, '', 0, saved, 'BV1PREV', 11), false);
+    assert.equal(shouldSkipRelatedFetchOnSecondaryLoad('', 12, '', saved.length, saved, '', 12), false);
+
+    assert.equal(resolveHistoryScrollRestoreY(520, true), 520);
+    assert.equal(resolveHistoryScrollRestoreY(520, false), 0);
+    assert.equal(resolveHistoryScrollRestoreY(0, true), 0);
+    assert.equal(resolveHistoryScrollRestoreY(-10, true), 0);
+    assert.equal(resolveHistoryScrollRestoreY(undefined, true), 0);
+    assert.equal(resolveHistoryScrollRestoreY(Number.NaN, true), 0);
+  });
+
+  it('locks down #433 immediate zero-reload related restore, PiP detail/related protection, scroll preservation & wiring', () => {
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const introSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerIntroTab.ets'), 'utf8');
+
+    const clearStart = playerSrc.indexOf('private clearPendingSecondaryLoads(');
+    assert.ok(clearStart >= 0);
+    const clearBody = playerSrc.slice(clearStart, clearStart + 900);
+    assert.equal(clearBody.includes('shouldPreservePendingRelatedOnSecondaryClear('), true);
+
+    const secStart = playerSrc.indexOf('private triggerSecondaryLoads(');
+    assert.ok(secStart >= 0);
+    const secBody = playerSrc.slice(secStart, secStart + 1200);
+    assert.equal(secBody.includes('shouldSkipRelatedFetchOnSecondaryLoad('), true);
+
+    const popStart = playerSrc.indexOf('private popVideoHistory(');
+    assert.ok(popStart >= 0);
+    const popEnd = playerSrc.indexOf('private switchToBangumiInPlace(', popStart);
+    assert.ok(popEnd > popStart);
+    const popBody = playerSrc.slice(popStart, popEnd);
+    assert.equal(popBody.includes('this.related = entry.relatedSnapshot.slice();'), true);
+    assert.equal(popBody.includes('this.relatedEntered = true;'), true);
+    assert.equal(popBody.includes("this.sessionScope.cancelSession('session.relatedEnter');"), true);
+    assert.equal(popBody.includes('this.pendingRelatedAfterTransition = entry.relatedSnapshot.slice();'), false);
+
+    const loadCallPos = popBody.indexOf('void this.loadVideoSession(');
+    const restoreScrollPos = popBody.indexOf("scheduleSession('session.restoreScroll'");
+    assert.ok(loadCallPos > 0 && restoreScrollPos > loadCallPos);
+
+    const capStart = playerSrc.indexOf('private captureCurrentVideoHistoryEntry(');
+    const capEnd = playerSrc.indexOf('private pushVideoHistoryEntry(', capStart);
+    assert.ok(capStart >= 0 && capEnd > capStart);
+    const capBody = playerSrc.slice(capStart, capEnd);
+    assert.equal(capBody.includes('resolveEffectiveDetailSnapshot('), true);
+    assert.equal(capBody.includes('resolveEffectiveRelatedSnapshot('), true);
+    assert.equal(capBody.includes('introScrollY:'), true);
+    assert.equal(capBody.includes('relatedScrollY:'), true);
+    assert.equal(capBody.includes('dualRightTab:'), true);
+
+    const pipSnapStart = playerSrc.indexOf('private capturePipSessionSnapshot(');
+    const pipSnapEnd = playerSrc.indexOf('private applyRestoredPipSnapshot(', pipSnapStart);
+    assert.ok(pipSnapStart > 0 && pipSnapEnd > pipSnapStart);
+    const pipSnapBody = playerSrc.slice(pipSnapStart, pipSnapEnd);
+    assert.equal(pipSnapBody.includes('resolveEffectiveDetailSnapshot('), true, 'PiP snapshot must preserve pendingDetailAfterHero');
+    assert.equal(pipSnapBody.includes('resolveEffectiveRelatedSnapshot('), true, 'PiP snapshot must preserve pendingRelatedAfterTransition');
+
+    const extPrevStart = playerSrc.indexOf('private handleExternalPlayPrevious(');
+    const extPrevEnd = playerSrc.indexOf('private handleExternalPlayNext(', extPrevStart);
+    assert.ok(extPrevStart >= 0 && extPrevEnd > extPrevStart);
+    const extPrevBody = playerSrc.slice(extPrevStart, extPrevEnd);
+    assert.equal(extPrevBody.includes('this.popVideoHistory(true, true)'), true);
+
+    const relTabStart = introSrc.indexOf('export struct PlayerRelatedTabView');
+    assert.ok(relTabStart >= 0);
+    const relTabBody = introSrc.slice(relTabStart);
+    assert.equal(relTabBody.includes('scroller: Scroller = new Scroller();'), true);
+    assert.equal(relTabBody.includes('List({ space: 10, scroller: this.scroller })'), true);
+    assert.equal(relTabBody.includes('onRelatedScroll'), true);
+  });
+});
+
+// ============================================================================
+// Suite 104: Clamped Vertical Drag Boundary Re-Anchoring for Volume & Brightness (#436)
+// ============================================================================
+describe('Suite 104: Clamped Vertical Drag Boundary Re-Anchoring for Volume & Brightness (#436)', () => {
+  it('re-anchors volume immediately after overshooting 0% downward or 100% upward without dead travel', () => {
+    const dragSpan = 200;
+    const volState = new PlayerVolumeState();
+    volState.volumeVal = 0.4;
+    volState.beginGesture(0, 12);
+    assert.equal(volState.volStartRatio, 0.4);
+    assert.equal(volState.volPanStartOffsetY, 12);
+
+    const s1 = playerComputeClampedVerticalStep(volState.volStartRatio, 52, volState.volPanStartOffsetY, dragSpan, 0.0, 1.0);
+    assert.ok(Math.abs(s1.value - 0.2) < 1e-9);
+    assert.equal(s1.clampedLow, false);
+    assert.equal(s1.clampedHigh, false);
+    assert.equal(s1.nextAnchorVal, 0.4);
+    assert.equal(s1.nextAnchorOffsetY, 12);
+    volState.reanchorGesture(s1.nextAnchorVal, s1.nextAnchorOffsetY);
+
+    const s2 = playerComputeClampedVerticalStep(volState.volStartRatio, 92, volState.volPanStartOffsetY, dragSpan, 0.0, 1.0);
+    assert.equal(s2.value, 0.0);
+    assert.equal(s2.clampedLow, true);
+    assert.equal(s2.nextAnchorVal, 0.0);
+    assert.equal(s2.nextAnchorOffsetY, 92);
+    volState.reanchorGesture(s2.nextAnchorVal, s2.nextAnchorOffsetY);
+
+    // Continue overshooting downward far past 0% (offsetY = 260, +168vp past 0%)
+    const s3 = playerComputeClampedVerticalStep(volState.volStartRatio, 260, volState.volPanStartOffsetY, dragSpan, 0.0, 1.0);
+    assert.equal(s3.value, 0.0);
+    assert.equal(s3.clampedLow, true);
+    assert.equal(s3.nextAnchorVal, 0.0);
+    assert.equal(s3.nextAnchorOffsetY, 260);
+    volState.reanchorGesture(s3.nextAnchorVal, s3.nextAnchorOffsetY);
+
+    // Reverse upward by just 4vp without lifting finger: volume rises IMMEDIATELY to 2%
+    const s4 = playerComputeClampedVerticalStep(volState.volStartRatio, 256, volState.volPanStartOffsetY, dragSpan, 0.0, 1.0);
+    assert.ok(Math.abs(s4.value - 0.02) < 1e-9, `expected immediate rise to 0.02, got ${s4.value}`);
+    assert.equal(s4.clampedLow, false);
+    assert.equal(s4.nextAnchorVal, 0.0);
+    assert.equal(s4.nextAnchorOffsetY, 260);
+    volState.reanchorGesture(s4.nextAnchorVal, s4.nextAnchorOffsetY);
+
+    const s5 = playerComputeClampedVerticalStep(volState.volStartRatio, -40, volState.volPanStartOffsetY, dragSpan, 0.0, 1.0);
+    assert.equal(s5.value, 1.0);
+    assert.equal(s5.clampedHigh, true);
+    assert.equal(s5.nextAnchorVal, 1.0);
+    assert.equal(s5.nextAnchorOffsetY, -40);
+    volState.reanchorGesture(s5.nextAnchorVal, s5.nextAnchorOffsetY);
+
+    const s6 = playerComputeClampedVerticalStep(volState.volStartRatio, -180, volState.volPanStartOffsetY, dragSpan, 0.0, 1.0);
+    assert.equal(s6.value, 1.0);
+    assert.equal(s6.clampedHigh, true);
+    assert.equal(s6.nextAnchorOffsetY, -180);
+    volState.reanchorGesture(s6.nextAnchorVal, s6.nextAnchorOffsetY);
+
+    // Reverse downward by 6vp without lifting finger: volume drops IMMEDIATELY to 97%
+    const s7 = playerComputeClampedVerticalStep(volState.volStartRatio, -174, volState.volPanStartOffsetY, dragSpan, 0.0, 1.0);
+    assert.ok(Math.abs(s7.value - 0.97) < 1e-9, `expected immediate drop to 0.97, got ${s7.value}`);
+    assert.equal(s7.clampedHigh, false);
+    assert.equal(s7.nextAnchorVal, 1.0);
+    assert.equal(s7.nextAnchorOffsetY, -180);
+  });
+
+  it('re-anchors brightness at both 2% floor and 100% ceiling, clamps sub-floor start, and keeps haptics spam-free', () => {
+    const tracker = new BrightnessHapticTracker();
+    let anchorBright = 0.0;
+    let anchorY = 0;
+    tracker.begin(anchorBright);
+
+    const b1 = playerComputeBrightnessStep(anchorBright, 120, anchorY, 400, true);
+    assert.equal(b1.brightness, BRIGHTNESS_HAPTIC_MIN);
+    assert.equal(b1.pct, 2);
+    assert.equal(b1.nextAnchorVal, BRIGHTNESS_HAPTIC_MIN);
+    assert.equal(b1.nextAnchorOffsetY, 120);
+    assert.equal(tracker.update(b1.brightness, true, true), false);
+    anchorBright = b1.nextAnchorVal;
+    anchorY = b1.nextAnchorOffsetY;
+
+    const b2 = playerComputeBrightnessStep(anchorBright, 110, anchorY, 400, true);
+    assert.ok(b2.brightness > BRIGHTNESS_HAPTIC_MIN + 0.03, `expected immediate brightness increase, got ${b2.brightness}`);
+    assert.equal(b2.nextAnchorVal, BRIGHTNESS_HAPTIC_MIN);
+    assert.equal(b2.nextAnchorOffsetY, 120);
+    assert.equal(tracker.update(b2.brightness, true, true), true);
+    anchorBright = b2.nextAnchorVal;
+    anchorY = b2.nextAnchorOffsetY;
+
+    const b3 = playerComputeBrightnessStep(anchorBright, -500, anchorY, 400, true);
+    assert.equal(b3.brightness, BRIGHTNESS_HAPTIC_MAX);
+    assert.equal(b3.pct, 100);
+    assert.equal(b3.nextAnchorVal, BRIGHTNESS_HAPTIC_MAX);
+    assert.equal(b3.nextAnchorOffsetY, -500);
+    assert.equal(tracker.update(b3.brightness, true, true), true);
+    anchorBright = b3.nextAnchorVal;
+    anchorY = b3.nextAnchorOffsetY;
+
+    const b4 = playerComputeBrightnessStep(anchorBright, -650, anchorY, 400, true);
+    assert.equal(b4.brightness, BRIGHTNESS_HAPTIC_MAX);
+    assert.equal(b4.nextAnchorOffsetY, -650);
+    assert.equal(tracker.update(b4.brightness, true, true), false);
+    anchorBright = b4.nextAnchorVal;
+    anchorY = b4.nextAnchorOffsetY;
+
+    const b5 = playerComputeBrightnessStep(anchorBright, -640, anchorY, 400, true);
+    assert.ok(b5.brightness < BRIGHTNESS_HAPTIC_MAX - 0.03, `expected immediate brightness decrease, got ${b5.brightness}`);
+    assert.equal(b5.nextAnchorVal, BRIGHTNESS_HAPTIC_MAX);
+    assert.equal(b5.nextAnchorOffsetY, -650);
+  });
+
+  it('handles non-finite inputs and zero dragSpan defensively without NaN poisoning', () => {
+    const res = playerComputeClampedVerticalStep(Number.NaN, Number.NaN, Number.NaN, 0, 0.0, 1.0);
+    assert.equal(Number.isFinite(res.value), true);
+    assert.equal(Number.isFinite(res.nextAnchorVal), true);
+    assert.equal(Number.isFinite(res.nextAnchorOffsetY), true);
+    assert.equal(res.value, 0.0);
+  });
+
+  it('wires boundary re-anchoring consistently across PlayerPage (via PlayerVolumeState) and sibling LivePlayerPage', () => {
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+
+    assert.equal(playerSrc.includes('this.gestureStartBright = bStep.nextAnchorVal;'), true);
+    assert.equal(playerSrc.includes('this.brightPanStartOffsetY = bStep.nextAnchorOffsetY;'), true);
+    assert.equal(playerSrc.includes('playerComputeClampedVerticalStep('), true);
+    assert.equal(playerSrc.includes('this.volState.reanchorGesture(vStep.nextAnchorVal, vStep.nextAnchorOffsetY);'), true);
+
+    assert.equal(liveSrc.includes('playerComputeClampedVerticalStep('), true);
+    assert.equal(liveSrc.includes('this.gestureBaseVal = step.nextAnchorVal;'), true);
+    assert.equal(liveSrc.includes('this.gestureStartY = step.nextAnchorOffsetY;'), true);
+    assert.equal(liveSrc.includes("const minVal: number = this.gestureKind === 'bright' ? BRIGHTNESS_HAPTIC_MIN : 0.0;"), true);
   });
 });

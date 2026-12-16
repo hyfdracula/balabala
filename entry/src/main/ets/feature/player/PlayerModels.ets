@@ -85,12 +85,131 @@ export interface PlayerHistoryEntry {
   epId: number;
   playlistIdx: number;
   activeTab: string;
+  dualRightTab?: string;
+  introScrollY?: number;
+  relatedScrollY?: number;
   wasRootVideo: boolean;
   detailSnapshot: VideoDetailModel | null;
   relatedSnapshot: VideoCardItem[];
 }
 
 export const MAX_HEAVY_VIDEO_HISTORY_SNAPSHOTS: number = 6;
+
+/**
+ * 捕获当前视频用于压入页内返回栈的有效相关推荐快照：
+ * - 优先取当前已上屏的 `currentRelated`；
+ * - 若页面尚在转场动画中、最新拉取或还原的推荐列表仍暂存在 `pendingRelated` 且与当前 `(bvid, sessionSeq)` 匹配，
+ *   则直接接管该待提交快照，避免快切或连返丢弃相关推荐。
+ */
+export function resolveEffectiveRelatedSnapshot(
+  currentRelated: VideoCardItem[],
+  pendingRelated: VideoCardItem[] | null,
+  pendingBvid: string,
+  pendingSeq: number,
+  currentBvid: string,
+  currentSeq: number
+): VideoCardItem[] {
+  if (currentRelated.length > 0) {
+    return currentRelated.slice();
+  }
+  if (pendingRelated !== null &&
+    pendingRelated.length > 0 &&
+    currentBvid !== '' &&
+    pendingBvid === currentBvid &&
+    pendingSeq === currentSeq) {
+    return pendingRelated.slice();
+  }
+  return [];
+}
+
+/**
+ * 捕获当前视频的有效详情快照：
+ * - 若并发拉回的完整详情仍暂存在 `pendingDetail`（等待转场结束提交）且属于当前视频会话，优先保存该完整详情，
+ *   避免退回上一视频时只留下缺失分P/合集/简介的占位详情。
+ */
+export function resolveEffectiveDetailSnapshot(
+  currentDetail: VideoDetailModel | null,
+  pendingDetail: VideoDetailModel | null,
+  pendingSeq: number,
+  currentBvid: string,
+  currentSeq: number,
+  isBangumi: boolean
+): VideoDetailModel | null {
+  if (pendingDetail !== null &&
+    pendingSeq === currentSeq &&
+    ((currentBvid !== '' && pendingDetail.bvid === currentBvid) || isBangumi)) {
+    return pendingDetail;
+  }
+  if (currentDetail !== null &&
+    ((currentBvid !== '' && currentDetail.bvid === currentBvid) || isBangumi)) {
+    return currentDetail;
+  }
+  return null;
+}
+
+/**
+ * 判断同一视频会话内排期次要加载（`clearPendingSecondaryLoads(false)`）时是否必须保留待提交的推荐列表：
+ * - 切新视频/退出页面（`clearDeferredDetail === true`）始终清空；
+ * - 同会话内（`clearDeferredDetail === false`）若 `pendingRelated` 属于当前 `(bvid, sessionSeq)` 且非空，
+ *   严禁误清，防止历史返回或并发预取的相关推荐被清空后触发二次网络重拉。
+ */
+export function shouldPreservePendingRelatedOnSecondaryClear(
+  clearDeferredDetail: boolean,
+  pendingRelated: VideoCardItem[] | null,
+  pendingBvid: string,
+  pendingSeq: number,
+  currentBvid: string,
+  currentSeq: number
+): boolean {
+  if (clearDeferredDetail) {
+    return false;
+  }
+  return pendingRelated !== null &&
+    pendingRelated.length > 0 &&
+    currentBvid !== '' &&
+    pendingBvid === currentBvid &&
+    pendingSeq === currentSeq;
+}
+
+/**
+ * 判断次要加载阶段是否应跳过 `/x/web-interface/archive/related` 网络重拉：
+ * - 当返回上一视频已还原 `relatedSnapshot`（无论已立即上屏还是尚处于同会话 `pendingRelated` 暂存态）时一律跳过重拉，
+ *   彻底保留原推荐列表顺序与条目，避免二次请求、重排卡顿及想看的视频被刷新丢失。
+ */
+export function shouldSkipRelatedFetchOnSecondaryLoad(
+  bvid: string,
+  sessionSeq: number,
+  restoredRelatedBvid: string,
+  currentRelatedLen: number,
+  pendingRelated: VideoCardItem[] | null,
+  pendingBvid: string,
+  pendingSeq: number
+): boolean {
+  if (bvid === '') {
+    return false;
+  }
+  if (restoredRelatedBvid === bvid && currentRelatedLen > 0) {
+    return true;
+  }
+  if (pendingRelated !== null &&
+    pendingRelated.length > 0 &&
+    pendingBvid === bvid &&
+    pendingSeq === sessionSeq) {
+    return true;
+  }
+  return false;
+}
+
+/** 计算返回上一视频时是否可恢复列表滚动位置（仅在快照完整且偏移有效时恢复，裁剪/空快照安全回顶） */
+export function resolveHistoryScrollRestoreY(
+  savedY: number | undefined,
+  hasRestoredSnapshot: boolean
+): number {
+  if (!hasRestoredSnapshot || savedY === undefined || !Number.isFinite(savedY) || savedY <= 0) {
+    return 0;
+  }
+  return savedY;
+}
 
 /**
  * 裁剪页内视频浏览返回栈深层条目的重型详情与相关推荐快照，仅保留栈顶最近 N 条以兼顾瞬时返回与有界旧生代内存：

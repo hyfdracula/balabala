@@ -123,7 +123,13 @@ import { PlayerLivePanelView, PlayerLiveSuperChatBanner } from '../player/Player
 import { PlayerFansMedalSheetView, PlayerQualitySheetView } from '../player/PlayerMediaSheets';
 import { PlayerMoreOptionsSheetView } from '../player/PlayerMoreOptionsSheet';
 import { PlayerSessionScope } from '../player/PlayerSessionScope';
-import { BrightnessHapticTracker } from '../player/PlayerGestureEngine';
+import {
+  BRIGHTNESS_HAPTIC_MAX,
+  BRIGHTNESS_HAPTIC_MIN,
+  BrightnessHapticTracker,
+  ClampedVerticalDragStep,
+  playerComputeClampedVerticalStep
+} from '../player/PlayerGestureEngine';
 import {
   computeLiveAnchorSubtitle,
   isLiveDanmakuBlocked,
@@ -2803,10 +2809,14 @@ export struct LivePlayerPage {
                     this.gestureStartY = ev.offsetY;
                     this.gestureKind = this.gestureStartX < this.stageW * 0.5 ? 'bright' : 'vol';
                     if (this.gestureKind === 'bright') {
-                      this.brightnessVal = SafeArea.getScreenBrightness(this.brightnessVal);
+                      this.brightnessVal = Math.max(
+                        BRIGHTNESS_HAPTIC_MIN,
+                        Math.min(BRIGHTNESS_HAPTIC_MAX, SafeArea.getScreenBrightness(this.brightnessVal))
+                      );
                       this.gestureBaseVal = this.brightnessVal;
                       this.brightHaptics.begin(this.brightnessVal);
                     } else {
+                      this.volumeVal = Math.max(0.0, Math.min(1.0, this.volumeVal));
                       this.gestureBaseVal = this.volumeVal;
                     }
                   })
@@ -2814,8 +2824,18 @@ export struct LivePlayerPage {
                     if (this.screenLocked || this.gestureKind === '') {
                       return;
                     }
-                    const dy: number = this.gestureStartY - ev.offsetY;
-                    const nextVal: number = Math.max(0.02, Math.min(1.0, this.gestureBaseVal + dy / Math.max(180, this.stageH * 0.75)));
+                    const minVal: number = this.gestureKind === 'bright' ? BRIGHTNESS_HAPTIC_MIN : 0.0;
+                    const step: ClampedVerticalDragStep = playerComputeClampedVerticalStep(
+                      this.gestureBaseVal,
+                      ev.offsetY,
+                      this.gestureStartY,
+                      Math.max(180, this.stageH * 0.75),
+                      minVal,
+                      1.0
+                    );
+                    this.gestureBaseVal = step.nextAnchorVal;
+                    this.gestureStartY = step.nextAnchorOffsetY;
+                    const nextVal: number = step.value;
                     if (this.gestureKind === 'bright') {
                       this.brightnessVal = nextVal;
                       void SafeArea.setScreenBrightness(nextVal);

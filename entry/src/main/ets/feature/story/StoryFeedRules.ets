@@ -1,7 +1,16 @@
+import { VideoCardItem } from '../../common/Types';
+
 /**
- * Story 竖屏连刷推荐流规则纯函数（规范化视频键、去重、跨重进游标延续、入口锚点释放、空批重试、到底补拉、冷却兜底），由单测锁死，
- * 防止“刷到重复视频 / 刷到底循环复播 / 重进回到首页游标 / 本地历史绕过冷却 / 一直困在入口视频的小推荐池”回归。
+ * Story 竖屏连刷推荐流与观看历史规则纯函数（规范化视频键、去重、跨重进游标延续、入口锚点释放、空批重试、到底补拉、冷却兜底、历史双轨写入判定），由单测锁死，
+ * 防止“刷到重复视频 / 刷到底循环复播 / 重进回到首页游标 / 本地历史绕过冷却 / 一直困在入口视频的小推荐池 / 竖向流漏写观看历史”回归。
  */
+
+/** Story 正常观看计入历史记录的最小播放时长（毫秒）。 */
+export const STORY_HISTORY_MIN_WATCH_MS: number = 1000;
+/** Story 播中周期性上报云端心跳的间隔（秒，与普通播放页保持一致）。 */
+export const STORY_PERIODIC_HEARTBEAT_INTERVAL_SEC: number = 12;
+/** 退场与 onHidden 连发时的云端心跳防重发窗口（毫秒）。 */
+export const STORY_HEARTBEAT_DEDUP_WINDOW_MS: number = 5000;
 
 /** 单次加载最多自动重试的轮数（空批或全被去重时）。 */
 export const STORY_FEED_MAX_RETRY: number = 2;
@@ -244,4 +253,217 @@ export function storySelectStaleFallback<T>(
     emergency.push(deduped[i]);
   }
   return emergency;
+}
+
+export interface StoryHistoryReportInput {
+  incognitoMode: boolean;
+  hasLoginCookie: boolean;
+  storyReportQuickSwipe: boolean;
+  handedOffToDetail: boolean;
+  bvid: string;
+  cid: number;
+  posMs: number;
+  durationMs: number;
+  completed: boolean;
+  alreadyCompletedReported: boolean;
+  isPeriodicTick: boolean;
+  reportKey: string;
+  lastCloudReportKey: string;
+  lastCloudReportSec: number;
+  lastCloudReportTsMs: number;
+  nowMs: number;
+}
+
+export interface StoryHistoryReportDecision {
+  cleanBvid: string;
+  shouldMarkWatched: boolean;
+  persistWatched: boolean;
+  shouldRecordProgress: boolean;
+  progressSec: number;
+  progressCompleted: boolean;
+  shouldPushLocalHistory: boolean;
+  localProgressSec: number;
+  localCompleted: boolean;
+  shouldReportCloud: boolean;
+  cloudPlayedSec: number;
+  durationSec: number;
+  markCompletedId: boolean;
+}
+
+/** 判断 Story 播中是否到达 12 秒周期性心跳触发点（与 PlayerPage 12s 周期一致）。 */
+export function storyShouldTriggerPeriodicHeartbeat(
+  posMs: number,
+  lastPeriodicSec: number,
+  intervalSec: number = STORY_PERIODIC_HEARTBEAT_INTERVAL_SEC
+): boolean {
+  if (!Number.isFinite(posMs) || posMs < intervalSec * 1000) {
+    return false;
+  }
+  const curSec: number = Math.floor(posMs / 1000);
+  const safeLast: number = Number.isFinite(lastPeriodicSec) && lastPeriodicSec > 0 ? Math.floor(lastPeriodicSec) : 0;
+  return Math.abs(curSec - safeLast) >= intervalSec;
+}
+
+/**
+ * 统一裁决 Story 竖向流单条视频的本地历史写入、断点保存与 B 站云端心跳上报：
+ * - 正常观看满 1 秒或播完（且未开无痕）：始终写入本地历史，登录且有有效 cid 时同步上报云端进度；
+ * - 1 秒内快划（且未开无痕）：仅在用户显式开启 storyReportQuickSwipe 时写入本地历史并上报 1 秒轻量进度；
+ * - 无痕模式：永不写本地历史、永不存断点、永不上报云端，仅保留内存态当次防重；
+ * - 已移交详情页/横屏全屏/听音乐的条目：禁止用移交前旧 posMs 覆盖下游进度；
+ * - onHidden 与 aboutToDisappear 紧邻触发时自动去重，避免重复发出相同云端 POST。
+ */
+export function storyResolveHistoryReport(input: StoryHistoryReportInput): StoryHistoryReportDecision {
+  const cleanBvid: string = storyNormalizeVideoKey(input.bvid);
+  const safePosMs: number = Number.isFinite(input.posMs) && input.posMs > 0 ? Math.floor(input.posMs) : 0;
+  const safeDurMs: number = Number.isFinite(input.durationMs) && input.durationMs > 0 ? Math.floor(input.durationMs) : 0;
+  const durationSec: number = safeDurMs > 0 ? Math.floor(safeDurMs / 1000) : 0;
+  const posSec: number = Math.floor(safePosMs / 1000);
+
+  const empty: StoryHistoryReportDecision = {
+    cleanBvid: cleanBvid,
+    shouldMarkWatched: false,
+    persistWatched: false,
+    shouldRecordProgress: false,
+    progressSec: 0,
+    progressCompleted: false,
+    shouldPushLocalHistory: false,
+    localProgressSec: 0,
+    localCompleted: false,
+    shouldReportCloud: false,
+    cloudPlayedSec: 0,
+    durationSec: durationSec,
+    markCompletedId: false
+  };
+
+  if (cleanBvid === '') {
+    return empty;
+  }
+  if (!input.completed && input.handedOffToDetail) {
+    return empty;
+  }
+  if (input.alreadyCompletedReported) {
+    return empty;
+  }
+
+  const watchedEnough: boolean = input.completed || safePosMs >= STORY_HISTORY_MIN_WATCH_MS;
+  const quickSwipeAllowed: boolean = !input.isPeriodicTick &&
+    input.storyReportQuickSwipe &&
+    !input.alreadyCompletedReported;
+  const qualifiesForHistory: boolean = !input.incognitoMode && (watchedEnough || quickSwipeAllowed);
+
+  const shouldMarkWatched: boolean = watchedEnough;
+  const persistWatched: boolean = watchedEnough && !input.incognitoMode;
+  const shouldRecordProgress: boolean = !input.incognitoMode && (input.completed || safePosMs >= 2000);
+  const progressSec: number = input.completed
+    ? (durationSec > 0 ? durationSec : Math.max(1, posSec))
+    : posSec;
+
+  const shouldPushLocalHistory: boolean = qualifiesForHistory;
+  const localCompleted: boolean = input.completed;
+  const localProgressSec: number = input.completed
+    ? (durationSec > 0 ? durationSec : Math.max(1, posSec))
+    : (safePosMs >= STORY_HISTORY_MIN_WATCH_MS ? Math.max(1, posSec) : 1);
+
+  let shouldReportCloud: boolean = false;
+  let cloudPlayedSec: number = 0;
+  const markCompletedId: boolean = input.completed && qualifiesForHistory;
+
+  if (qualifiesForHistory && input.hasLoginCookie && input.cid > 0) {
+    if (input.completed) {
+      shouldReportCloud = true;
+      cloudPlayedSec = -1;
+    } else {
+      const targetSec: number = safePosMs >= STORY_HISTORY_MIN_WATCH_MS ? Math.max(1, posSec) : 1;
+      const sameKey: boolean = input.reportKey !== '' && input.lastCloudReportKey === input.reportKey;
+      const withinDedupWindow: boolean = sameKey &&
+        input.lastCloudReportTsMs > 0 &&
+        input.nowMs >= input.lastCloudReportTsMs &&
+        (input.nowMs - input.lastCloudReportTsMs) < STORY_HEARTBEAT_DEDUP_WINDOW_MS &&
+        Math.abs(targetSec - input.lastCloudReportSec) < 2;
+      if (!withinDedupWindow) {
+        shouldReportCloud = true;
+        cloudPlayedSec = targetSec;
+      }
+    }
+  }
+
+  return {
+    cleanBvid: cleanBvid,
+    shouldMarkWatched: shouldMarkWatched,
+    persistWatched: persistWatched,
+    shouldRecordProgress: shouldRecordProgress,
+    progressSec: progressSec,
+    progressCompleted: input.completed,
+    shouldPushLocalHistory: shouldPushLocalHistory,
+    localProgressSec: localProgressSec,
+    localCompleted: localCompleted,
+    shouldReportCloud: shouldReportCloud,
+    cloudPlayedSec: cloudPlayedSec,
+    durationSec: durationSec,
+    markCompletedId: markCompletedId
+  };
+}
+
+export interface StoryLocalHistoryBuildInput {
+  item: VideoCardItem;
+  bvid: string;
+  aid: number;
+  cid: number;
+  ownerFace: string;
+  viewCount: number;
+  durationSec: number;
+  progressSec: number;
+  completed: boolean;
+  nowSec: number;
+  width?: number;
+  height?: number;
+  argueMsg?: string;
+}
+
+/** 构造 Story 本地观看历史条目（采用真实观看时间戳 view_at，清理 Story 角标避免在历史页显示异常）。 */
+export function storyBuildLocalHistoryItem(input: StoryLocalHistoryBuildInput): VideoCardItem {
+  const src: VideoCardItem = input.item;
+  const cleanBv: string = storyNormalizeVideoKey(input.bvid);
+  const resolvedAid: number = input.aid > 0 ? Math.floor(input.aid) : src.aid;
+  const resolvedCid: number = input.cid > 0 ? Math.floor(input.cid) : src.cid;
+  const resolvedDur: number = input.durationSec > 0 ? Math.floor(input.durationSec) : src.duration;
+  const resolvedProg: number = input.completed && resolvedDur > 0
+    ? resolvedDur
+    : Math.max(0, Math.floor(input.progressSec));
+  const watchTs: number = Number.isFinite(input.nowSec) && input.nowSec > 0 ? Math.floor(input.nowSec) : 0;
+  const effW: number | undefined = (input.width !== undefined && input.width > 0) ? input.width : src.width;
+  const effH: number | undefined = (input.height !== undefined && input.height > 0) ? input.height : src.height;
+  const effArgue: string | undefined = (input.argueMsg !== undefined && input.argueMsg !== '')
+    ? input.argueMsg
+    : src.argueMsg;
+  return {
+    id: 'lh_story_' + cleanBv,
+    bvid: cleanBv,
+    aid: resolvedAid,
+    cid: resolvedCid,
+    title: src.title,
+    cover: src.cover,
+    ownerName: src.ownerName,
+    ownerMid: src.ownerMid,
+    ownerFace: input.ownerFace !== '' ? input.ownerFace : src.ownerFace,
+    viewCount: input.viewCount > 0 ? input.viewCount : src.viewCount,
+    danmakuCount: src.danmakuCount,
+    likeCount: src.likeCount,
+    duration: resolvedDur,
+    pubdate: watchTs,
+    localWatchedAtSec: watchTs,
+    tname: src.tname,
+    badgeText: input.completed ? '已看完' : '',
+    isLive: false,
+    roomId: 0,
+    progressSec: resolvedProg,
+    width: effW,
+    height: effH,
+    isChargeOnly: src.isChargeOnly,
+    historyBusiness: 'archive',
+    tid: src.tid,
+    argueMsg: effArgue,
+    argueLink: src.argueLink,
+    isAigc: src.isAigc
+  };
 }

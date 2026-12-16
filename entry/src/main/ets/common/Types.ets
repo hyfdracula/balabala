@@ -154,6 +154,7 @@ export interface VideoCardItem {
   argueLink?: string;
   isAigc?: boolean;
   isFollowed?: boolean;
+  localWatchedAtSec?: number;
 }
 
 export interface AccountProfile {

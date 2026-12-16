@@ -62,6 +62,7 @@ import {
   danmakuColorHexOf
 } from '../../core/danmaku/DanmakuSettingsPanel';
 import { BiliHttp } from '../../core/net/BiliHttp';
+import { bvToAv } from '../../core/net/Md5';
 import { HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
 import { NetUtil } from '../../core/net/NetUtil';
 import { AudioPlayerManager } from '../../core/player/AudioPlayerManager';
@@ -140,16 +141,21 @@ import {
   storyResolveHeroEntryMatchKey
 } from './StoryHeroTransition';
 import {
+  STORY_HISTORY_MIN_WATCH_MS,
   StoryDedupInitialResult,
+  StoryHistoryReportDecision,
+  storyBuildLocalHistoryItem,
   storyDecideOnCompleted,
   storyDeduplicateInitialItems,
   storyNeedsPreloadAfterAppend,
   storyPickFreshItems,
+  storyResolveHistoryReport,
   storyShouldDrainDeferredLoadMore,
   storyShouldReleaseEntryAnchor,
   storyShouldRetryOnAllDuplicates,
   storyShouldRetryOnEmptyResponse,
-  storyShouldTopUpFeed
+  storyShouldTopUpFeed,
+  storyShouldTriggerPeriodicHeartbeat
 } from './StoryFeedRules';
 import {
   LongPressEndOutcome,
@@ -359,6 +365,12 @@ export struct StoryPage {
   private storyEntrySeedBvid: string = '';
   private storySessionPage: number = 0;
   private lastCompletedHeartbeatId: string = '';
+  private lastLocalHistoryKey: string = '';
+  private lastPeriodicHeartbeatKey: string = '';
+  private lastPeriodicHeartbeatSec: number = 0;
+  private lastCloudHeartbeatKey: string = '';
+  private lastCloudHeartbeatSec: number = -1;
+  private lastCloudHeartbeatTsMs: number = 0;
   private handedOffToDetailItemId: string = '';
   private navDestId: string = '';
   private heroSource: HeroSearchSnapshot | null = null;
@@ -745,6 +757,12 @@ export struct StoryPage {
     let changed: boolean = false;
     if (detail.aid > 0 && item.aid <= 0) {
       item.aid = detail.aid;
+    }
+    if (detail.bvid !== '' && item.bvid === '') {
+      item.bvid = detail.bvid;
+    }
+    if (detail.cid > 0 && item.cid <= 0) {
+      item.cid = detail.cid;
     }
     if (detail.ownerFace !== '' && item.ownerFace !== detail.ownerFace) {
       item.ownerFace = detail.ownerFace;
@@ -1506,6 +1524,9 @@ export struct StoryPage {
           this.subCtrl.syncAtMs(ms);
           if (this.storyDanmakuOn && this.currentCid > 0) {
             this.ensureStoryDanmakuForMs(ms, this.sessionSeq);
+          }
+          if (this.pageActive && !this.isSeeking && !this.isPanSeeking) {
+            this.maybeTickStoryHistory(itemId, ms);
           }
           // 旋转或一镜到底转场窗口内暂停 10Hz @State currentMs 刷新，避免与系统旋转动画抢占主线程；落定后自动补齐
           if (this.heroActive || this.windowRotating || SafeArea.isRotationInProgress()) {
@@ -2508,6 +2529,12 @@ export struct StoryPage {
 
     slot.bvid = bvid;
     slot.cid = cid;
+    if (item.bvid === '' && bvid !== '') {
+      item.bvid = bvid;
+    }
+    if (item.cid <= 0 && cid > 0) {
+      item.cid = cid;
+    }
     // 若当前条尚未核验是否 360° 全景视频（如由 feed 直出 cid 跳过 fetchDetail），并发异步核验并复用在途详情请求，绝不阻塞首帧起播
     if (!slot.is360Checked && bvid !== '') {
       slot.is360Checked = true;
@@ -2635,7 +2662,72 @@ export struct StoryPage {
    */
   private markStoryItemSeen(item: VideoCardItem | null): void { storyMarkItemSeen(item); }
 
-  private reportActiveStoryHeartbeat(completed: boolean = false): void {
+  private pushStoryLocalHistoryItem(
+    item: VideoCardItem,
+    bvid: string,
+    cid: number,
+    progressSec: number,
+    durationSec: number,
+    completed: boolean,
+    nowMs: number
+  ): void {
+    const resolvedAid: number = item.aid > 0 ? item.aid : bvToAv(bvid);
+    const dims: number[] = this.slideEffectiveDims(item, this.slotVisualRev);
+    const argueMsg: string = this.slideArgueMsg(item, this.itemMetaRev);
+    const card: VideoCardItem = storyBuildLocalHistoryItem({
+      item: item,
+      bvid: bvid,
+      aid: resolvedAid,
+      cid: cid,
+      ownerFace: this.slideOwnerFace(item, this.itemMetaRev),
+      viewCount: this.slideViewCount(item, this.itemMetaRev),
+      durationSec: durationSec,
+      progressSec: progressSec,
+      completed: completed,
+      nowSec: Math.floor(nowMs / 1000),
+      width: dims[0] > 0 ? dims[0] : undefined,
+      height: dims[1] > 0 ? dims[1] : undefined,
+      argueMsg: argueMsg !== '' ? argueMsg : undefined
+    });
+    PrefsStore.pushLocalHistory(card);
+    AppStorage.setOrCreate(StorageKeys.MINE_ASSETS_TICK, nowMs);
+    AppStorage.setOrCreate(StorageKeys.MINE_HISTORY_TICK, nowMs);
+  }
+
+  private maybeTickStoryHistory(itemId: string, ms: number): void {
+    if (ms < STORY_HISTORY_MIN_WATCH_MS || PrefsStore.settings().incognitoMode) {
+      return;
+    }
+    const curItem: VideoCardItem | null = this.currentItem();
+    if (curItem === null || curItem.id !== itemId) {
+      return;
+    }
+    if (this.lastLocalHistoryKey !== itemId) {
+      const active: StoryPlayerSlot | null = this.activeSlot();
+      const bvid: string = (active !== null && active.bvid !== '') ? active.bvid : this.resolveItemBvid(curItem);
+      if (bvid !== '') {
+        const cid: number = (active !== null && active.cid > 0)
+          ? active.cid
+          : (curItem.cid > 0 ? curItem.cid : this.currentCid);
+        const durMs: number = active !== null
+          ? Math.max(active.durationMs, this.durationMs)
+          : (curItem.duration > 0 ? curItem.duration * 1000 : this.durationMs);
+        const durSec: number = durMs > 0 ? Math.floor(durMs / 1000) : curItem.duration;
+        this.lastLocalHistoryKey = itemId;
+        this.pushStoryLocalHistoryItem(curItem, bvid, cid, Math.max(1, Math.floor(ms / 1000)), durSec, false, Date.now());
+      }
+    }
+    if (this.lastPeriodicHeartbeatKey !== itemId) {
+      this.lastPeriodicHeartbeatKey = itemId;
+      this.lastPeriodicHeartbeatSec = 0;
+    }
+    if (storyShouldTriggerPeriodicHeartbeat(ms, this.lastPeriodicHeartbeatSec)) {
+      this.lastPeriodicHeartbeatSec = Math.floor(ms / 1000);
+      this.reportActiveStoryHeartbeat(false, true);
+    }
+  }
+
+  private reportActiveStoryHeartbeat(completed: boolean = false, isPeriodicTick: boolean = false): void {
     const departingItem: VideoCardItem | null = this.currentItem();
     const active: StoryPlayerSlot | null = this.activeSlot();
     const cfg: AppSettings = PrefsStore.settings();
@@ -2644,52 +2736,75 @@ export struct StoryPage {
       ? active.bvid
       : (departingItem !== null ? this.resolveItemBvid(departingItem) : '');
     // 无论停留时长是否满 1 秒、是否已起播，划走瞬间均无条件记入本地跨流硬去重，杜绝快划反复回推
-    if (departingItem !== null) {
-      this.markStoryItemSeen(departingItem);
-    } else if (bvid !== '') {
-      PrefsStore.markVideoWatched(BiliHttp.authIdentityTag(), bvid, !incognito);
+    if (!isPeriodicTick) {
+      if (departingItem !== null) {
+        this.markStoryItemSeen(departingItem);
+      } else if (bvid !== '') {
+        PrefsStore.markVideoWatched(BiliHttp.authIdentityTag(), bvid, !incognito);
+      }
     }
     const cid: number = (active !== null && active.cid > 0)
       ? active.cid
-      : (departingItem !== null ? departingItem.cid : 0);
-    const posMs: number = active !== null ? Math.max(active.currentMs, active.ctrl.getCurrentPosMs()) : 0;
+      : (departingItem !== null && departingItem.cid > 0 ? departingItem.cid : this.currentCid);
+    const posMs: number = active !== null
+      ? Math.max(active.currentMs, active.ctrl.getCurrentPosMs())
+      : this.currentMs;
     const durMs: number = active !== null
       ? Math.max(active.durationMs, this.durationMs)
       : (departingItem !== null ? departingItem.duration * 1000 : this.durationMs);
     const reportKey: string = active !== null ? active.itemId : (departingItem !== null ? departingItem.id : bvid);
-    // 已通过「详情」「横屏全屏切换」或「转听音乐」移交给下游播放器续播的同一条视频，后续退场/销毁严禁再用 Story 移交前的陈旧 posMs 覆盖新进度
-    if (!completed && this.handedOffToDetailItemId !== '' && reportKey === this.handedOffToDetailItemId) {
-      return;
+    const nowMs: number = Date.now();
+    const decision: StoryHistoryReportDecision = storyResolveHistoryReport({
+      incognitoMode: incognito,
+      hasLoginCookie: BiliHttp.hasLoginCookie(),
+      storyReportQuickSwipe: cfg.storyReportQuickSwipe,
+      handedOffToDetail: this.handedOffToDetailItemId !== '' && reportKey === this.handedOffToDetailItemId,
+      bvid: bvid,
+      cid: cid,
+      posMs: posMs,
+      durationMs: durMs,
+      completed: completed,
+      alreadyCompletedReported: this.lastCompletedHeartbeatId === reportKey && reportKey !== '',
+      isPeriodicTick: isPeriodicTick,
+      reportKey: reportKey,
+      lastCloudReportKey: this.lastCloudHeartbeatKey,
+      lastCloudReportSec: this.lastCloudHeartbeatSec,
+      lastCloudReportTsMs: this.lastCloudHeartbeatTsMs,
+      nowMs: nowMs
+    });
+    if (decision.shouldMarkWatched) {
+      PrefsStore.markVideoWatched(BiliHttp.authIdentityTag(), decision.cleanBvid, decision.persistWatched);
     }
-    if (bvid !== '' && (completed || posMs >= 1000)) {
-      PrefsStore.markVideoWatched(BiliHttp.authIdentityTag(), bvid, !incognito);
-      if (!incognito) {
-        const durSec: number = durMs > 0 ? Math.floor(durMs / 1000) : 0;
-        if (completed) {
-          WatchProgressSync.recordLocalProgress(bvid, cid, durSec > 0 ? durSec : Math.floor(posMs / 1000), durSec, true);
-        } else if (posMs >= 2000) {
-          WatchProgressSync.recordLocalProgress(bvid, cid, Math.floor(posMs / 1000), durSec, false);
-        }
-      }
+    if (decision.shouldRecordProgress) {
+      WatchProgressSync.recordLocalProgress(
+        decision.cleanBvid,
+        cid,
+        decision.progressSec,
+        decision.durationSec,
+        decision.progressCompleted
+      );
     }
-    if (incognito || !BiliHttp.hasLoginCookie() || bvid === '' || cid <= 0) {
-      return;
+    if (decision.shouldPushLocalHistory && departingItem !== null) {
+      this.lastLocalHistoryKey = reportKey;
+      this.pushStoryLocalHistoryItem(
+        departingItem,
+        decision.cleanBvid,
+        cid,
+        decision.localProgressSec,
+        decision.durationSec,
+        decision.localCompleted,
+        nowMs
+      );
     }
-    if (completed) {
+    if (decision.markCompletedId) {
       this.lastCompletedHeartbeatId = reportKey;
-      void BiliVideoApi.reportHeartbeat(bvid, cid, -1, Math.floor(durMs / 1000)).then(() => {
-        AppStorage.setOrCreate('mineHistoryTick', Date.now());
-      });
-    } else if (posMs >= 1000) {
-      if (this.lastCompletedHeartbeatId !== reportKey) {
-        void BiliVideoApi.reportHeartbeat(bvid, cid, Math.floor(posMs / 1000), Math.floor(durMs / 1000)).then(() => {
-          AppStorage.setOrCreate('mineHistoryTick', Date.now());
-        });
-      }
-    } else if (cfg.storyReportQuickSwipe && this.lastCompletedHeartbeatId !== reportKey) {
-      // 用户显式开启「Story 快划上报观看进度」时，1 秒内直接划过也补报轻量进度以加强服务端过滤
-      void BiliVideoApi.reportHeartbeat(bvid, cid, 1, Math.floor(durMs / 1000)).then(() => {
-        AppStorage.setOrCreate('mineHistoryTick', Date.now());
+    }
+    if (decision.shouldReportCloud) {
+      this.lastCloudHeartbeatKey = reportKey;
+      this.lastCloudHeartbeatSec = decision.cloudPlayedSec;
+      this.lastCloudHeartbeatTsMs = nowMs;
+      void BiliVideoApi.reportHeartbeat(decision.cleanBvid, cid, decision.cloudPlayedSec, decision.durationSec).then(() => {
+        AppStorage.setOrCreate(StorageKeys.MINE_HISTORY_TICK, Date.now());
       });
     }
   }
@@ -2719,6 +2834,9 @@ export struct StoryPage {
     this.pendingAutoAdvanceOnAppend = false;
     this.pendingAdvanceAfterDislikeIdx = -1;
     this.activeSlotId = targetItem.id;
+    if (this.lastCompletedHeartbeatId === targetItem.id) {
+      this.lastCompletedHeartbeatId = '';
+    }
     this.ensureSlideMeta(targetItem);
     this.syncSlideRelation(targetItem);
     this.syncCommentsForSlideSwitch(targetItem);
@@ -4035,6 +4153,12 @@ export struct StoryPage {
     this.deferredLoadMore = false;
     this.pendingAutoAdvanceOnAppend = false;
     this.lastCompletedHeartbeatId = '';
+    this.lastLocalHistoryKey = '';
+    this.lastPeriodicHeartbeatKey = '';
+    this.lastPeriodicHeartbeatSec = 0;
+    this.lastCloudHeartbeatKey = '';
+    this.lastCloudHeartbeatSec = -1;
+    this.lastCloudHeartbeatTsMs = 0;
     this.handedOffToDetailItemId = '';
 
     if (this.param.initialItems !== undefined && this.param.initialItems.length > 0) {
@@ -4092,7 +4216,8 @@ export struct StoryPage {
   aboutToDisappear(): void {
     this.flushStoryFavSelectionOnDismiss();
     KeyboardShortcuts.unregisterBackHandler(this.shortcutId);
-    this.reportActiveStoryHeartbeat();
+    this.reportActiveStoryHeartbeat(false, false);
+    PrefsStore.flushLocalHistoryNow();
     PrefsStore.flushRecentSeenImmediate();
     this.pageActive = false;
     this.pageDisposed = true;
@@ -7532,6 +7657,8 @@ export struct StoryPage {
       if (reason === VisibilityChangeReason.CONTENT_COVER) {
         return;
       }
+      this.reportActiveStoryHeartbeat(false, false);
+      PrefsStore.flushLocalHistoryNow();
       const isNavTransition: boolean = reason === VisibilityChangeReason.TRANSITION;
       const isAppBackground: boolean = reason === VisibilityChangeReason.APP_STATE ||
         (!isNavTransition && AvPlayerController.isAppInBackground()) ||

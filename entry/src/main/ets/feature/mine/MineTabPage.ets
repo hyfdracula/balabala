@@ -42,6 +42,7 @@ import {
 } from './MineShortcutComponents';
 import { MineHistoryCard, MineHistoryEntry } from './MineHistoryCard';
 import { mergeLocalWatchProgressCards, resolveVideoCardAutoResumeMs } from './MineNavHelper';
+import { HISTORY_LOCAL_MERGE_WINDOW_SEC, mergeCloudHistoryWithRecentLocal } from './HistoryHelpers';
 import {
   MINE_HISTORY_PREVIEW_LIMIT,
   mineHistoryCardStableKey,
@@ -431,6 +432,18 @@ export struct MineTabPage {
     return merged !== null ? merged : list;
   }
 
+  private mergeCloudPreviewWithRecentLocal(cloudItems: VideoCardItem[]): VideoCardItem[] {
+    const merged: VideoCardItem[] = mergeCloudHistoryWithRecentLocal(
+      cloudItems,
+      PrefsStore.loadLocalHistory(),
+      Math.floor(Date.now() / 1000),
+      undefined,
+      HISTORY_LOCAL_MERGE_WINDOW_SEC,
+      true
+    );
+    return this.mergeLocalProgressIntoHistory(merged);
+  }
+
   /** 静默增量刷新「我的」页历史记录预览（不触发下拉刷新转圈，自动同步最新观看与删除/清空状态） */
   private async refreshHistoryPreview(force: boolean = false): Promise<void> {
     if (this.pageDisposed || this.refreshing) {
@@ -461,11 +474,7 @@ export struct MineTabPage {
       }
       return;
     }
-    if (res.items.length > 0) {
-      this.applyHistoryItems(this.mergeLocalProgressIntoHistory(res.items));
-    } else {
-      this.applyHistoryItems(PrefsStore.loadLocalHistory());
-    }
+    this.applyHistoryItems(this.mergeCloudPreviewWithRecentLocal(res.items));
   }
 
   private onMineSettingsChange(): void {
@@ -788,11 +797,7 @@ export struct MineTabPage {
           return;
         }
         this.lastHistoryRefreshAt = Date.now();
-        if (hRes.items.length > 0) {
-          this.applyHistoryItems(this.mergeLocalProgressIntoHistory(hRes.items));
-        } else {
-          this.applyHistoryItems(PrefsStore.loadLocalHistory());
-        }
+        this.applyHistoryItems(this.mergeCloudPreviewWithRecentLocal(hRes.items));
       });
       const wlTask: Promise<void> = BiliUserApi.fetchWatchLaterWithCount(1, 50).then((wlRes: WatchLaterPageResult) => {
         if (this.pageDisposed || seq !== this.reloadSeq || !BiliHttp.hasLoginCookie() || !wlRes.ok) {
@@ -849,9 +854,7 @@ export struct MineTabPage {
             return;
           }
           this.lastHistoryRefreshAt = Date.now();
-          if (hRes.items.length > 0) {
-            this.applyHistoryItems(this.mergeLocalProgressIntoHistory(hRes.items));
-          }
+          this.applyHistoryItems(this.mergeCloudPreviewWithRecentLocal(hRes.items));
         }),
         BiliUserApi.fetchWatchLaterWithCount(1, 50).then((wlRes: WatchLaterPageResult) => {
           if (this.pageDisposed || seq !== this.reloadSeq || !BiliHttp.hasLoginCookie() || !wlRes.ok) {

@@ -437,6 +437,8 @@ export struct SettingsPlayerPage {
   private enterTimer: number = -1;
   private opWallSeq: number = 0;
   private anchorScrolled: boolean = false;
+  private behaviorCardY: number = -1;
+  private storyQuickSwipeRowY: number = -1;
   private highlightTimer: number = -1;
   private lastRev: number = -1;
   private pageDisposed: boolean = false;
@@ -565,6 +567,16 @@ export struct SettingsPlayerPage {
     if (Number.isFinite(y) && y >= 0 && !this.anchorScrolled && this.anchorId === id) {
       this.anchorScrolled = true;
       const targetY: number = Math.max(0, y - FloatingBarSpec.contentTopPad(this.topInset, false) - 12);
+      this.scroller.scrollTo({ xOffset: 0, yOffset: targetY, animation: { curve: Motion.unifiedElasticScroll } });
+    }
+  }
+
+  private tryScrollStoryQuickSwipeAnchor(): void {
+    if (!this.anchorScrolled && this.anchorId === 'story_quick_swipe' &&
+      this.behaviorCardY >= 0 && this.storyQuickSwipeRowY >= 0) {
+      this.anchorScrolled = true;
+      const absY: number = this.behaviorCardY + this.storyQuickSwipeRowY;
+      const targetY: number = Math.max(0, absY - FloatingBarSpec.contentTopPad(this.topInset, false) - 24);
       this.scroller.scrollTo({ xOffset: 0, yOffset: targetY, animation: { curve: Motion.unifiedElasticScroll } });
     }
   }
@@ -2731,12 +2743,21 @@ export struct SettingsPlayerPage {
               SettingsToggleRow({
                 icon: $r('sys.symbol.clock_arrow_2_circlepath'),
                 title: 'Story 快划上报观看进度',
-                subtitle: '开启后 1 秒内直接划过的竖屏视频也会上报 B 站进度以加强服务端去重，但会写入观看历史（默认关闭，仅本地强去重）',
+                subtitle: '正常观看竖屏流（满 1 秒）默认保存观看历史；开启本项后，1 秒内直接划过的视频也会上报进度并写入历史以加强服务端去重（默认关闭，仅本地去重）',
                 isOn: this.cfg.storyReportQuickSwipe,
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_behavior', 40),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.storyReportQuickSwipe = v; }); }
               })
+                .id('settings_story_report_quick_swipe')
+                .backgroundColor(this.highlightAnchor === 'story_quick_swipe' ? Tokens.accentSoft : Color.Transparent)
+                .onAreaChange((_o: Area, n: Area) => {
+                  const rowY: number = Number(n.position.y);
+                  if (Number.isFinite(rowY) && rowY >= 0) {
+                    this.storyQuickSwipeRowY = rowY;
+                    this.tryScrollStoryQuickSwipeAnchor();
+                  }
+                })
               SettingsDivider()
               SettingsLinkRow({
                 icon: $r('sys.symbol.hand_raised_fingers_spread'),
@@ -2954,6 +2975,7 @@ export struct SettingsPlayerPage {
             .border(settingsCardBorder(
               this.hdsOn,
               this.highlightAnchor === 'behavior' ||
+                this.highlightAnchor === 'story_quick_swipe' ||
                 (this.simpleSettingsMode && (this.highlightAnchor === 'action_bar' ||
                   this.highlightAnchor === 'season_preview' ||
                   this.highlightAnchor === 'screen_panel'))
@@ -2974,6 +2996,11 @@ export struct SettingsPlayerPage {
             .onAreaChange((_o: Area, n: Area) => {
               this.wave.record('c_behavior', n);
               this.recordAnchor('behavior', n);
+              const cardY: number = Number(n.position.y);
+              if (Number.isFinite(cardY) && cardY >= 0) {
+                this.behaviorCardY = cardY;
+                this.tryScrollStoryQuickSwipeAnchor();
+              }
               if (this.simpleSettingsMode) {
                 this.recordAnchor('action_bar', n);
                 this.recordAnchor('season_preview', n);

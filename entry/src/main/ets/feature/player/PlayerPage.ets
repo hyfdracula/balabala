@@ -268,7 +268,12 @@ import {
   pruneVideoHistorySnapshots,
   readCompactBatteryStatus,
   resolveAutoRotateMode,
+  resolveEffectiveDetailSnapshot,
+  resolveEffectiveRelatedSnapshot,
+  resolveHistoryScrollRestoreY,
   sampleHighEnergyBars,
+  shouldPreservePendingRelatedOnSecondaryClear,
+  shouldSkipRelatedFetchOnSecondaryLoad,
   SLEEP_MINUTES,
   LONG_SLIDE_SPEEDS,
   VIDEO_SCALE_MAX,
@@ -278,14 +283,18 @@ import {
 import { ChapterTrackMarkersView, HighEnergyWaveView } from './PlayerWidgets';
 import { PlayerSessionScope } from './PlayerSessionScope';
 import {
+  BRIGHTNESS_HAPTIC_MAX,
+  BRIGHTNESS_HAPTIC_MIN,
   BrightnessHapticTracker,
   BrightnessStepResult,
+  ClampedVerticalDragStep,
   LongPressEndOutcome,
   LongPressVerticalResult,
   normalizeSpeedLockHintMode,
   PlayerGestureHudModel,
   playerClassifyPanIntent,
   playerComputeBrightnessStep,
+  playerComputeClampedVerticalStep,
   playerComputeLongPressSpeedStep,
   playerComputeLongPressVerticalArm,
   playerFindNearestLongSlideSpeedIdx,
@@ -679,6 +688,7 @@ export struct PlayerPage {
   private pendingRelatedAfterTransition: VideoCardItem[] | null = null;
   private pendingRelatedBvidAfterTransition: string = '';
   private pendingRelatedSeqAfterTransition: number = 0;
+  private pendingRelatedSkipEnterAnim: boolean = false;
   private pendingDanmakuSegAfterTransition: DanmakuItem[] | null = null;
   private pendingDanmakuCidAfterTransition: number = 0;
   private latestTimeUpdateMs: number = 0;
@@ -994,6 +1004,9 @@ export struct PlayerPage {
   private readonly sheetOptsCache: Map<string, SheetOptions> = new Map<string, SheetOptions>();
 
   private introScroller: Scroller = new Scroller();
+  private relatedTabScroller: Scroller = new Scroller();
+  private introScrollOffsetY: number = 0;
+  private relatedTabScrollOffsetY: number = 0;
   private xController: XComponentController = new XComponentController();
   private vrCtrl: VrController = new VrController();
   private vrVideoSurfaceId: string = '';
@@ -1208,9 +1221,19 @@ export struct PlayerPage {
       this.deferredPipSyncAfterTransition = false;
       this.sessionScope.cancelPage('vol.deferredInit');
     }
-    this.pendingRelatedAfterTransition = null;
-    this.pendingRelatedBvidAfterTransition = '';
-    this.pendingRelatedSeqAfterTransition = 0;
+    if (!shouldPreservePendingRelatedOnSecondaryClear(
+      clearDeferredDetail,
+      this.pendingRelatedAfterTransition,
+      this.pendingRelatedBvidAfterTransition,
+      this.pendingRelatedSeqAfterTransition,
+      this.currentBvid,
+      this.videoSessionSeq
+    )) {
+      this.pendingRelatedAfterTransition = null;
+      this.pendingRelatedBvidAfterTransition = '';
+      this.pendingRelatedSeqAfterTransition = 0;
+      this.pendingRelatedSkipEnterAnim = false;
+    }
     this.pendingDanmakuSegAfterTransition = null;
     this.pendingDanmakuCidAfterTransition = 0;
     this.sessionScope.cancelSession('session.secondaryFallback');
@@ -1381,7 +1404,7 @@ export struct PlayerPage {
     applyRight();
   }
 
-  private selectDualRightTab(id: string, animate: boolean = true): void {
+  private selectDualRightTab(id: string, animate: boolean = true, suppressRelatedAnim: boolean = false): void {
     const idx: number = this.dualRightTabIndexOf(id);
     if (idx < 0 || idx >= this.dualRightTabDisplay.length) {
       return;
@@ -1398,7 +1421,7 @@ export struct PlayerPage {
     if (targetId === 'comments' && this.pendingSecondaryLoad !== null) {
       this.flushPendingSecondaryLoads();
     }
-    if (targetId === 'related' && this.related.length > 0) {
+    if (!suppressRelatedAnim && targetId === 'related' && this.related.length > 0) {
       this.triggerRelatedEnterAnim(60);
     }
     if (targetId === 'ai') {
@@ -1469,18 +1492,17 @@ export struct PlayerPage {
     applyTab();
   }
 
-  private selectPanelTab(id: string, animate: boolean = true): void {
+  private selectPanelTab(id: string, animate: boolean = true, suppressRelatedAnimAndReset: boolean = false): void {
     if (this.isBottomDualColumnPanel()) {
       if (id === 'intro') {
         this.activeTab = 'intro';
         this.panelSwiperInitIdx = this.panelTabIndexOf('intro');
-        try {
-          this.introScroller.scrollEdge(Edge.Top);
-        } catch (_e) {
+        if (!suppressRelatedAnimAndReset) {
+          this.scrollIntroToTop();
         }
         return;
       }
-      this.selectDualRightTab(id, animate);
+      this.selectDualRightTab(id, animate, suppressRelatedAnimAndReset);
       return;
     }
     const idx: number = this.panelTabIndexOf(id);
@@ -1502,7 +1524,7 @@ export struct PlayerPage {
       if (this.activeTab === 'comments' && this.pendingSecondaryLoad !== null) {
         this.flushPendingSecondaryLoads();
       }
-      if (this.activeTab === 'related' && this.related.length > 0) {
+      if (!suppressRelatedAnimAndReset && this.activeTab === 'related' && this.related.length > 0) {
         this.triggerRelatedEnterAnim(60);
       }
       if (this.activeTab === 'ai') {
@@ -3045,13 +3067,20 @@ export struct PlayerPage {
       const deferredRelated: VideoCardItem[] | null = this.pendingRelatedAfterTransition;
       const deferredRelBvid: string = this.pendingRelatedBvidAfterTransition;
       const deferredRelSeq: number = this.pendingRelatedSeqAfterTransition;
+      const skipRelEnterAnim: boolean = this.pendingRelatedSkipEnterAnim;
       this.pendingRelatedAfterTransition = null;
       this.pendingRelatedBvidAfterTransition = '';
       this.pendingRelatedSeqAfterTransition = 0;
+      this.pendingRelatedSkipEnterAnim = false;
       if (deferredRelated !== null && deferredRelSeq === this.videoSessionSeq && deferredRelBvid === this.currentBvid) {
         this.related = deferredRelated;
         if (deferredRelated.length > 0 && !this.isFullscreen) {
-          this.triggerRelatedEnterAnim(72);
+          if (skipRelEnterAnim) {
+            this.sessionScope.cancelSession('session.relatedEnter');
+            this.relatedEntered = true;
+          } else {
+            this.triggerRelatedEnterAnim(72);
+          }
         }
       }
       const deferredDm: DanmakuItem[] | null = this.pendingDanmakuSegAfterTransition;
@@ -3814,6 +3843,7 @@ export struct PlayerPage {
     }
     this.aspectMode = this.resolveDefaultAspectMode(this.isPortraitVideo());
     this.scrollIntroToTop();
+    this.scrollRelatedTabToTop();
     this.scheduleAutoHideControls();
     if (incoming.fromInAppPip === true) {
       const reuseKey: string = InAppPipManager.makeMediaKey(
@@ -4429,7 +4459,10 @@ export struct PlayerPage {
     if (intent === 'brightness') {
       this.dragMode = 'brightness';
       if (!this.hasCustomBrightness) {
-        this.brightnessVal = SafeArea.getScreenBrightness(0.5);
+        this.brightnessVal = Math.max(
+          BRIGHTNESS_HAPTIC_MIN,
+          Math.min(BRIGHTNESS_HAPTIC_MAX, SafeArea.getScreenBrightness(0.5))
+        );
       }
       this.gestureStartBright = this.brightnessVal;
       this.brightPanStartOffsetY = offsetY;
@@ -7806,7 +7839,16 @@ export struct PlayerPage {
         return;
       }
     }
-    // 4. 页内已播放历史回退
+    // 4. 页内已播放历史回退（优先复用完整视频返回栈，完整保留上一视频的相关推荐与浏览进度）
+    if (this.videoHistoryStack.length > 0) {
+      const prevTitle: string = this.videoHistoryStack[this.videoHistoryStack.length - 1].title;
+      if (this.popVideoHistory(true, true)) {
+        if (prevTitle !== '') {
+          Toast.info('返回上一视频：' + prevTitle);
+        }
+        return;
+      }
+    }
     if (this.playedVideoHistory.length > 0) {
       const prevVideo: VideoCardItem | undefined = this.playedVideoHistory.pop();
       if (prevVideo !== undefined) {
@@ -9759,6 +9801,14 @@ export struct PlayerPage {
     const pipStartMs: number = isResumePositionCompleted(rawPipStartMs, this.durationMs, pipEndedNow) ? 0 : rawPipStartMs;
     this.progressPersistedOnExit = true;
     this.persistCurrentProgressNow();
+    const effPipRelated: VideoCardItem[] = resolveEffectiveRelatedSnapshot(
+      this.related,
+      this.pendingRelatedAfterTransition,
+      this.pendingRelatedBvidAfterTransition,
+      this.pendingRelatedSeqAfterTransition,
+      this.currentBvid,
+      this.videoSessionSeq
+    );
     const payload: InAppPipPayload = {
       bvid: this.currentBvid,
       aid: d !== null ? d.aid : this.param.aid,
@@ -9784,7 +9834,7 @@ export struct PlayerPage {
       seasonTitle: effSeasonTitle !== '' ? effSeasonTitle : undefined,
       playlist: this.playlistItems.length > 1 ? this.playlistItems.slice() : undefined,
       playlistIndex: this.playlistItems.length > 1 ? this.playlistIdx : undefined,
-      related: this.related.length > 0 ? this.related.slice(0, 20) : undefined,
+      related: effPipRelated.length > 0 ? effPipRelated.slice(0, 20) : undefined,
       history: this.playedVideoHistory.length > 0 ? this.playedVideoHistory.slice(-20) : undefined,
       playLoopMode: this.playLoopMode
     };
@@ -9901,9 +9951,27 @@ export struct PlayerPage {
     const cfg: AppSettings = PrefsStore.settings();
     const segs: number[] = [];
     this.loadedDmSegments.forEach((seg: number) => { segs.push(seg); });
+    const isBangumiNow: boolean = (this.detail !== null && this.detail.isBangumi === true) ||
+      (this.detail === null && this.param.isBangumi === true && !this.switchedInPlace);
     return {
       key: key, savedAt: Date.now(), bvid: this.currentBvid, aid: this.currentAid, cid: this.currentCid, epId: this.currentEpId,
-      detail: this.detail, related: this.related.slice(), comments: this.comments.slice(),
+      detail: resolveEffectiveDetailSnapshot(
+        this.detail,
+        this.pendingDetailAfterHero,
+        this.pendingDetailSeqAfterHero,
+        this.currentBvid,
+        this.videoSessionSeq,
+        isBangumiNow
+      ),
+      related: resolveEffectiveRelatedSnapshot(
+        this.related,
+        this.pendingRelatedAfterTransition,
+        this.pendingRelatedBvidAfterTransition,
+        this.pendingRelatedSeqAfterTransition,
+        this.currentBvid,
+        this.videoSessionSeq
+      ),
+      comments: this.comments.slice(),
       commentServerTotal: this.commentServerTotal, commentSortMode: this.commentSortMode,
       commentHasMore: this.commentHasMore, commentClosed: this.commentClosed,
       commentFilteredOutCount: this.commentFilteredOutCount, commentPage: this.commentPage, loadedCommentOid: this.loadedCommentOid,
@@ -10850,7 +10918,15 @@ export struct PlayerPage {
       return;
     }
     this.secondaryDispatchedSessionSeq = sessionSeq;
-    if (this.restoredRelatedBvid === bvid && this.related.length > 0) {
+    if (shouldSkipRelatedFetchOnSecondaryLoad(
+      bvid,
+      sessionSeq,
+      this.restoredRelatedBvid,
+      this.related.length,
+      this.pendingRelatedAfterTransition,
+      this.pendingRelatedBvidAfterTransition,
+      this.pendingRelatedSeqAfterTransition
+    )) {
       this.restoredRelatedBvid = '';
     } else {
       this.restoredRelatedBvid = '';
@@ -10860,6 +10936,7 @@ export struct PlayerPage {
             this.pendingRelatedAfterTransition = list;
             this.pendingRelatedBvidAfterTransition = bvid;
             this.pendingRelatedSeqAfterTransition = sessionSeq;
+            this.pendingRelatedSkipEnterAnim = false;
             return;
           }
           this.related = list;
@@ -11419,6 +11496,15 @@ export struct PlayerPage {
     } catch (_e) {
     }
     this.introScrolled = false;
+    this.introScrollOffsetY = 0;
+  }
+
+  private scrollRelatedTabToTop(): void {
+    try {
+      this.relatedTabScroller.scrollEdge(Edge.Top);
+    } catch (_e) {
+    }
+    this.relatedTabScrollOffsetY = 0;
   }
 
   private captureCurrentVideoHistoryEntry(overridePlaylistIdx?: number): PlayerHistoryEntry | null {
@@ -11443,22 +11529,38 @@ export struct PlayerPage {
     const doneNow: boolean = this.completedProgressKey === curSessionKey;
     // 已看完或接近播完返回时从头起播，避免回退后瞬间停在片尾触发播完连播
     const savedResumeMs: number = (bestMs >= 2000 && !isResumePositionCompleted(bestMs, durMs, doneNow)) ? bestMs : 0;
-    const detailSnap: VideoDetailModel | null = (d !== null && (d.bvid === this.currentBvid || isBangumi)) ? d : null;
+    const detailSnap: VideoDetailModel | null = resolveEffectiveDetailSnapshot(
+      d,
+      this.pendingDetailAfterHero,
+      this.pendingDetailSeqAfterHero,
+      this.currentBvid,
+      this.videoSessionSeq,
+      isBangumi
+    );
+    const relatedSnap: VideoCardItem[] = resolveEffectiveRelatedSnapshot(
+      this.related,
+      this.pendingRelatedAfterTransition,
+      this.pendingRelatedBvidAfterTransition,
+      this.pendingRelatedSeqAfterTransition,
+      this.currentBvid,
+      this.videoSessionSeq
+    );
+    const metaDetail: VideoDetailModel | null = detailSnap !== null ? detailSnap : d;
     return {
       bvid: this.currentBvid,
-      aid: this.currentAid > 0 ? this.currentAid : (d !== null ? d.aid : this.param.aid),
-      cid: this.currentCid > 0 ? this.currentCid : (d !== null ? d.cid : this.param.cid),
-      title: d !== null && d.title !== '' ? d.title : this.param.title,
-      cover: d !== null && d.cover !== '' ? d.cover : this.param.cover,
-      ownerName: d !== null && d.ownerName !== '' ? d.ownerName : this.param.ownerName,
-      ownerMid: d !== null && d.ownerMid > 0 ? d.ownerMid : this.param.ownerMid,
-      ownerFace: d !== null && d.ownerFace !== '' ? d.ownerFace : this.param.ownerFace,
+      aid: this.currentAid > 0 ? this.currentAid : (metaDetail !== null ? metaDetail.aid : this.param.aid),
+      cid: this.currentCid > 0 ? this.currentCid : (metaDetail !== null ? metaDetail.cid : this.param.cid),
+      title: metaDetail !== null && metaDetail.title !== '' ? metaDetail.title : this.param.title,
+      cover: metaDetail !== null && metaDetail.cover !== '' ? metaDetail.cover : this.param.cover,
+      ownerName: metaDetail !== null && metaDetail.ownerName !== '' ? metaDetail.ownerName : this.param.ownerName,
+      ownerMid: metaDetail !== null && metaDetail.ownerMid > 0 ? metaDetail.ownerMid : this.param.ownerMid,
+      ownerFace: metaDetail !== null && metaDetail.ownerFace !== '' ? metaDetail.ownerFace : this.param.ownerFace,
       duration: durationSec,
-      viewCount: d !== null ? d.viewCount : (this.param.viewCount ?? 0),
-      danmakuCount: d !== null ? d.danmakuCount : 0,
-      likeCount: this.likeCount > 0 ? this.likeCount : (d !== null ? d.likeCount : 0),
-      pubdate: d !== null ? d.pubdate : 0,
-      tname: d !== null ? d.tname : '',
+      viewCount: metaDetail !== null ? metaDetail.viewCount : (this.param.viewCount ?? 0),
+      danmakuCount: metaDetail !== null ? metaDetail.danmakuCount : 0,
+      likeCount: this.likeCount > 0 ? this.likeCount : (metaDetail !== null ? metaDetail.likeCount : 0),
+      pubdate: metaDetail !== null ? metaDetail.pubdate : 0,
+      tname: metaDetail !== null ? metaDetail.tname : '',
       resumeMs: savedResumeMs,
       videoWidth: this.videoW,
       videoHeight: this.videoH,
@@ -11468,9 +11570,12 @@ export struct PlayerPage {
       epId: epId,
       playlistIdx: overridePlaylistIdx !== undefined ? overridePlaylistIdx : this.playlistIdx,
       activeTab: this.activeTab,
+      dualRightTab: this.dualRightTab,
+      introScrollY: Math.max(0, this.introScrollOffsetY),
+      relatedScrollY: Math.max(0, this.relatedTabScrollOffsetY),
       wasRootVideo: !this.switchedInPlace,
       detailSnapshot: detailSnap,
-      relatedSnapshot: this.related.slice()
+      relatedSnapshot: relatedSnap
     };
   }
 
@@ -11486,7 +11591,7 @@ export struct PlayerPage {
     this.videoHistoryDepth = this.videoHistoryStack.length;
   }
 
-  private popVideoHistory(): boolean {
+  private popVideoHistory(forceAutoPlay: boolean = false, keepTab: boolean = false): boolean {
     if (this.videoHistoryStack.length === 0) {
       return false;
     }
@@ -11494,6 +11599,11 @@ export struct PlayerPage {
     this.videoHistoryDepth = this.videoHistoryStack.length;
     if (entry === undefined) {
       return false;
+    }
+    if (this.playedVideoHistory.length > 0 &&
+      entry.bvid !== '' &&
+      this.playedVideoHistory[this.playedVideoHistory.length - 1].bvid === entry.bvid) {
+      this.playedVideoHistory.pop();
     }
     const prevCoverForAnim: string = this.resolvedStageCover();
     this.persistCurrentProgressNow();
@@ -11545,27 +11655,86 @@ export struct PlayerPage {
     this.applySessionPos(entry.resumeMs > 0 ? entry.resumeMs : 0, true);
     this.controlsVisible = true;
     this.scheduleAutoHideControls();
-    this.scrollIntroToTop();
     this.sessionForceShowAiTab = false;
     this.panelTabs = buildPlayerPanelTabs(PrefsStore.settings(), entry.isBangumi);
-    this.selectPanelTab(entry.activeTab, false);
-    this.related = [];
-    this.restoredRelatedBvid = entry.relatedSnapshot.length > 0 ? entry.bvid : '';
-    // 先启动纯 GPU 返回过渡动画使 isTransitionAnimationBusy=true，再加载上一视频并错峰回填相关推荐，消除切回首帧卡顿
+
+    const hasRestoredRelated: boolean = entry.relatedSnapshot.length > 0;
+    const restoreIntroY: number = resolveHistoryScrollRestoreY(
+      entry.introScrollY,
+      hasRestoredRelated && entry.detailSnapshot !== null
+    );
+    const restoreRelatedY: number = resolveHistoryScrollRestoreY(
+      entry.relatedScrollY,
+      hasRestoredRelated
+    );
+
+    // 立即零重拉还原上一视频的相关推荐快照并保持卡片稳态可见：
+    // 消除此前“先清空再错峰回填 -> 被 clearPendingSecondaryLoads 误清 -> 二次拉网重排并丢失原推荐卡片”的卡顿与刷丢问题
+    this.sessionScope.cancelSession('session.relatedEnter');
+    if (hasRestoredRelated) {
+      this.relatedEntered = true;
+      this.related = entry.relatedSnapshot.slice();
+      this.restoredRelatedBvid = entry.bvid;
+    } else {
+      this.related = [];
+      this.restoredRelatedBvid = '';
+    }
+
+    if (!keepTab) {
+      if (this.isBottomDualColumnPanel()) {
+        const targetRightTab: string = (entry.dualRightTab !== undefined && entry.dualRightTab !== '')
+          ? entry.dualRightTab
+          : (entry.activeTab !== 'intro' ? entry.activeTab : this.effectiveDualRightTab());
+        this.selectDualRightTab(targetRightTab, false, hasRestoredRelated);
+        if (entry.activeTab === 'intro') {
+          this.activeTab = 'intro';
+          this.panelSwiperInitIdx = this.panelTabIndexOf('intro');
+        }
+      } else {
+        this.selectPanelTab(entry.activeTab, false, true);
+      }
+    }
+
+    if (restoreIntroY <= 0) {
+      this.scrollIntroToTop();
+    } else {
+      this.introScrollOffsetY = restoreIntroY;
+      this.introScrolled = restoreIntroY > 140;
+    }
+    if (restoreRelatedY <= 0) {
+      this.scrollRelatedTabToTop();
+    } else {
+      this.relatedTabScrollOffsetY = restoreRelatedY;
+    }
+
+    // 启动纯 GPU 返回过渡动画使 isTransitionAnimationBusy=true，再加载上一视频流与评论
     this.startBackVideoSwitchAnim(prevCoverForAnim);
     if (entry.isBangumi && (entry.seasonId > 0 || entry.epId > 0)) {
-      void this.loadBangumiSession(entry.seasonId, entry.epId, entry.aid);
+      void this.loadBangumiSession(entry.seasonId, entry.epId, entry.aid, forceAutoPlay);
     } else {
-      void this.loadVideoSession(entry.bvid, entry.cid, entry.aid, false, false, entry.resumeMs);
+      void this.loadVideoSession(entry.bvid, entry.cid, entry.aid, false, forceAutoPlay, entry.resumeMs);
     }
-    if (entry.relatedSnapshot.length > 0) {
-      if (this.inPlaceSwitchRunning) {
-        this.pendingRelatedAfterTransition = entry.relatedSnapshot.slice();
-        this.pendingRelatedBvidAfterTransition = entry.bvid;
-        this.pendingRelatedSeqAfterTransition = this.videoSessionSeq;
-      } else {
-        this.related = entry.relatedSnapshot.slice();
-      }
+
+    // 在新 videoSessionSeq 建立后的下一帧恢复浏览滚动位置（避免被 loadVideoSession 内的 nextSession 取消）
+    if (restoreIntroY > 0 || restoreRelatedY > 0) {
+      const expectedSeq: number = this.videoSessionSeq;
+      this.sessionScope.scheduleSession('session.restoreScroll', 16, () => {
+        if (this.pageDisposed || expectedSeq !== this.videoSessionSeq) {
+          return;
+        }
+        if (restoreIntroY > 0) {
+          try {
+            this.introScroller.scrollTo({ xOffset: 0, yOffset: restoreIntroY, animation: false });
+          } catch (_e) {
+          }
+        }
+        if (restoreRelatedY > 0) {
+          try {
+            this.relatedTabScroller.scrollTo({ xOffset: 0, yOffset: restoreRelatedY, animation: false });
+          } catch (_e) {
+          }
+        }
+      });
     }
     return true;
   }
@@ -11668,6 +11837,7 @@ export struct PlayerPage {
     this.controlsVisible = true;
     this.scheduleAutoHideControls();
     this.scrollIntroToTop();
+    this.scrollRelatedTabToTop();
     this.sessionForceShowAiTab = false;
     this.panelTabs = buildPlayerPanelTabs(PrefsStore.settings(), true);
     this.selectPanelTab('intro', false);
@@ -11874,6 +12044,7 @@ export struct PlayerPage {
     this.controlsVisible = true;
     this.scheduleAutoHideControls();
     this.scrollIntroToTop();
+    this.scrollRelatedTabToTop();
     if (this.avCtrl !== null) {
       this.avCtrl.setMetadata(item.title, item.ownerName, item.cover, this.durationMs);
     }
@@ -18404,6 +18575,7 @@ export struct PlayerPage {
         this.handleRelatedNotInterested(v, reason);
       },
       onIntroScroll: (yOffset: number) => {
+        this.introScrollOffsetY = Number.isFinite(yOffset) && yOffset > 0 ? yOffset : 0;
         const sc: boolean = yOffset > 140;
         if (sc !== this.introScrolled) {
           this.introScrolled = sc;
@@ -18539,6 +18711,7 @@ export struct PlayerPage {
       contentTopPad: this.playerPanelContentTopPadFor('related'),
       bottomInset: this.panelMetrics.bottomInset,
       panelData: this.panelData,
+      scroller: this.relatedTabScroller,
       onOpenVideo: (v: VideoCardItem) => {
         this.switchToVideo(v);
       },
@@ -18547,6 +18720,9 @@ export struct PlayerPage {
       },
       onNotInterested: (v: VideoCardItem, reason: VideoNotInterestedReason) => {
         this.handleRelatedNotInterested(v, reason);
+      },
+      onRelatedScroll: (yOffset: number) => {
+        this.relatedTabScrollOffsetY = Number.isFinite(yOffset) && yOffset > 0 ? yOffset : 0;
       }
     })
   }
@@ -19476,6 +19652,8 @@ export struct PlayerPage {
                           this.effectiveStageH(),
                           this.isFullscreen
                         );
+                        this.gestureStartBright = bStep.nextAnchorVal;
+                        this.brightPanStartOffsetY = bStep.nextAnchorOffsetY;
                         this.brightnessVal = bStep.brightness;
                         this.hasCustomBrightness = true;
                         void SafeArea.setScreenBrightness(bStep.brightness);
@@ -19485,10 +19663,18 @@ export struct PlayerPage {
                         }
                         this.gestureHud.setBrightnessHud(bStep.brightness);
                       } else if (this.dragMode === 'volume') {
-                        // 灵敏无极连续音量映射（0%~100% 线性跟手 + 预热系统音量面板实时同步）
+                        // 灵敏无极连续音量映射（0%~100% 线性跟手 + 边界重锚零死区 + 预热系统音量面板实时同步）
                         const dragSpan: number = this.volumeGestureDragSpan();
-                        const ratioDelta: number = -(e.offsetY - this.volState.volPanStartOffsetY) / dragSpan;
-                        this.applySteplessVolume(this.volState.volStartRatio + ratioDelta, true);
+                        const vStep: ClampedVerticalDragStep = playerComputeClampedVerticalStep(
+                          this.volState.volStartRatio,
+                          e.offsetY,
+                          this.volState.volPanStartOffsetY,
+                          dragSpan,
+                          0.0,
+                          1.0
+                        );
+                        this.volState.reanchorGesture(vStep.nextAnchorVal, vStep.nextAnchorOffsetY);
+                        this.applySteplessVolume(vStep.value, true);
                       }
                     })
                     .onActionEnd((e: GestureEvent) => {

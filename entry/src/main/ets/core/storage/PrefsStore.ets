@@ -3751,6 +3751,7 @@ export class PrefsStore {
         if (cleanCid > 0) {
           hist[i].cid = cleanCid;
         }
+        hist[i].localWatchedAtSec = nowSec;
         histChanged = true;
         break;
       }
@@ -3864,6 +3865,9 @@ export class PrefsStore {
     if (!item.isLive && item.bvid === '' && !hasBangumiId) {
       return;
     }
+    if (item.localWatchedAtSec === undefined || !Number.isFinite(item.localWatchedAtSec) || item.localWatchedAtSec <= 0) {
+      item.localWatchedAtSec = Math.floor(Date.now() / 1000);
+    }
     const list: VideoCardItem[] = PrefsStore.getLocalHistoryCache();
     const next: VideoCardItem[] = [item];
     for (let i = 0; i < list.length && next.length < 60; i++) {
@@ -3873,6 +3877,10 @@ export class PrefsStore {
     }
     PrefsStore.cachedLocalHistory = next;
     PrefsStore.scheduleFlushLocalHistory();
+  }
+
+  static flushLocalHistoryNow(): void {
+    PrefsStore.flushLocalHistoryImmediate();
   }
 
   static deleteLocalHistoryEntry(item: VideoCardItem): void {

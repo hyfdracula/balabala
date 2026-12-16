@@ -654,22 +654,25 @@ export class BiliVideoActionApi {
     playedSec: number,
     durationSec: number = 0
   ): Promise<void> {
+    const cleanBv: string = bvid.trim();
     const incognito: boolean = PrefsStore.settings().incognitoMode;
-    if (bvid !== '') {
+    if (cleanBv !== '') {
       // 同步记入本地已看去重表（无痕模式仅驻留当次内存不落盘），防止刚看过的视频在 Story / 首页推荐中立即复现
-      PrefsStore.markVideoWatched(BiliHttp.authIdentityTag(), bvid, !incognito);
+      PrefsStore.markVideoWatched(BiliHttp.authIdentityTag(), cleanBv, !incognito);
     }
     if (incognito) {
       return;
     }
     const csrf: string = BiliHttp.csrfToken();
-    if (csrf === '' || bvid === '' || cid <= 0) {
+    if (csrf === '' || cleanBv === '' || cid <= 0) {
       return;
     }
+    await BiliHttp.ensureBuvid();
+    const webHeaders: Record<string, string> = BiliVideoActionApi.buildWebVideoHeaders(cleanBv);
     const safePlayed: number = Math.max(0, Math.floor(playedSec));
     const isFinished: boolean = playedSec < 0 || (durationSec > 0 && (safePlayed + 5) >= Math.floor(durationSec));
     const progressVal: number = isFinished ? -1 : safePlayed;
-    const aid: number = bvToAv(bvid);
+    const aid: number = BiliVideoActionApi.resolveVideoAid(cleanBv);
     if (aid > 0) {
       // 优先走 B 站官方观看进度接口 /x/v2/history/report（服务端推荐系统依赖该接口过滤已看视频）
       const histRes: HttpJsonResult = await BiliHttp.postFormJson(
@@ -680,14 +683,16 @@ export class BiliVideoActionApi {
           'progress': String(progressVal),
           'platform': 'android',
           'csrf': csrf
-        }
+        },
+        undefined,
+        webHeaders
       );
       if (histRes.ok) {
         return;
       }
     }
     const hbForm: Record<string, string> = {
-      'bvid': bvid,
+      'bvid': cleanBv,
       'cid': String(cid),
       'played_time': String(progressVal),
       'csrf': csrf
@@ -695,10 +700,15 @@ export class BiliVideoActionApi {
     if (aid > 0) {
       hbForm['aid'] = String(aid);
     }
-    await BiliHttp.postFormJson(
+    const hbRes: HttpJsonResult = await BiliHttp.postFormJson(
       BILI_API_BASE + '/x/click-interface/web/heartbeat',
-      hbForm
+      hbForm,
+      undefined,
+      webHeaders
     );
+    if (!hbRes.ok) {
+      DiagLog.record('HIST', 'heartbeat fail bv=' + cleanBv + ' code=' + String(hbRes.code) + ' msg=' + hbRes.message);
+    }
   }
 
   /** B 站官方 AI 视频总结（零配置开箱即用，非常适合小白） */

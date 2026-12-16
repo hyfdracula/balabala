@@ -1657,9 +1657,11 @@ export struct PlayerRelatedTabView {
   @Prop bottomInset: number = 0;
 
   panelData: PlayerPanelDataStore = new PlayerPanelDataStore();
+  scroller: Scroller = new Scroller();
   onOpenVideo: (v: VideoCardItem) => void = () => {};
   onBlockUp: (v: VideoCardItem) => void = () => {};
   onNotInterested: (v: VideoCardItem, reason: VideoNotInterestedReason) => void = () => {};
+  onRelatedScroll: (yOffset: number) => void = () => {};
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -1675,7 +1677,7 @@ export struct PlayerRelatedTabView {
   }
 
   build() {
-    List({ space: 10 }) {
+    List({ space: 10, scroller: this.scroller }) {
       LazyForEach(this.relatedSource, (row: RelatedRowEntry) => {
         ListItem() {
           VideoCardView({
@@ -1711,5 +1713,11 @@ export struct PlayerRelatedTabView {
     .cachedCount(3)
     .scrollBar(BarState.Off)
     .edgeEffect(EdgeEffect.Spring)
+    .onDidScroll(() => {
+      try {
+        this.onRelatedScroll(this.scroller.currentOffset().yOffset);
+      } catch (_e) {
+      }
+    })
   }
 }
