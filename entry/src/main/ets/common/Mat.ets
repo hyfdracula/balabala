@@ -9,9 +9,11 @@ import {
   GLASS_STRENGTH_MAX,
   GLASS_STRENGTH_MIN,
   stableFloatingGlassTintAlpha,
+  videoMinimalSymbolShadowSpec,
   videoStageBlurTintAlpha,
   videoStageGlassInvertAllowed,
-  videoStageGlassTintAlpha
+  videoStageGlassTintAlpha,
+  VideoSymbolShadowSpec
 } from './GlassPolicy';
 import { Tokens } from './Tokens';
 
@@ -23,9 +25,11 @@ export {
   GLASS_STRENGTH_MAX,
   GLASS_STRENGTH_MIN,
   stableFloatingGlassTintAlpha,
+  videoMinimalSymbolShadowSpec,
   videoStageBlurTintAlpha,
   videoStageGlassInvertAllowed,
-  videoStageGlassTintAlpha
+  videoStageGlassTintAlpha,
+  VideoSymbolShadowSpec
 };
 
 export const DOCK_GLASS_STRENGTH_MIN: number = GLASS_STRENGTH_MIN;
@@ -930,6 +934,21 @@ export class Mat {
       color: '#47000000',
       offsetX: 0,
       offsetY: 4
+    };
+    return s;
+  }
+
+  /**
+   * 极简无外圈视频符号（如仅保留三角的中央播放键）的字形轮廓阴影，专供 `SymbolGlyph.symbolShadow(...)` 消费。
+   * 严禁传给 `SymbolGlyph.shadow(...)`，否则 Rosen 会按符号矩形占位框绘制方形黑边。
+   */
+  static videoMinimalSymbolShadow(): ShadowOptions {
+    const spec: VideoSymbolShadowSpec = videoMinimalSymbolShadowSpec();
+    const s: ShadowOptions = {
+      radius: spec.radius,
+      color: spec.color,
+      offsetX: spec.offsetX,
+      offsetY: spec.offsetY
     };
     return s;
   }

@@ -402,6 +402,7 @@ export struct SubtitlePreviewCard {
 @Component
 export struct PlayerSubtitleSheetView {
   @Prop @Watch('onInitialTabChange') initialTab: string = 'tracks'; // 'tracks' | 'style'
+  @Prop isStory: boolean = false;
   @Prop subtitleTracks: SubtitleTrackMeta[] = [];
   @Prop hasSubtitleCues: boolean = false;
   @Prop subtitleOn: boolean = false;
@@ -548,6 +549,7 @@ export struct PlayerSubtitleSheetView {
             if (this.subtitleTracks.length > 0) {
               Flex({ wrap: FlexWrap.Wrap }) {
                 Text('关闭字幕')
+                  .id(this.isStory ? 'story_sub_sheet_close_btn' : 'sub_sheet_close_btn')
                   .fontSize(Tokens.fsCaption)
                   .fontWeight((!this.subtitleOn || this.activeSubIdx < 0) ? FontWeight.Bold : FontWeight.Normal)
                   .fontColor((!this.subtitleOn || this.activeSubIdx < 0) ? Tokens.accentInk : Tokens.fg)
@@ -775,11 +777,13 @@ export struct PlayerSubtitleSheetView {
           // 4. 默认自动开启策略快捷开关
           Row({ space: 10 }) {
             Column({ space: 2 }) {
-              Text('新视频默认自动开启字幕')
+              Text(this.isStory ? 'Story 连刷默认自动开启字幕' : '新视频默认自动开启字幕')
                 .fontSize(Tokens.fsFoot)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(Tokens.fg)
-              Text('关闭后进入视频默认不叠放字幕，适合含硬字幕视频，随时点控件按钮手动开启')
+              Text(this.isStory
+                ? '与 Story 内开关字幕自动同步记忆；关闭后新刷视频默认不叠放字幕，随时点顶栏按钮或「更多」手动开启'
+                : '与播放内开关字幕自动同步记忆；关闭后新视频默认不叠放字幕，随时点控件按钮手动开启')
                 .fontSize(11)
                 .fontColor(Tokens.dim2)
                 .lineHeight(15.5)
@@ -787,14 +791,22 @@ export struct PlayerSubtitleSheetView {
             .layoutWeight(1)
             .alignItems(HorizontalAlign.Start)
 
-            Toggle({ type: ToggleType.Switch, isOn: this.cfg.subtitleOn })
+            Toggle({ type: ToggleType.Switch, isOn: this.isStory ? this.cfg.storySubtitleOn : this.cfg.subtitleOn })
+              .id(this.isStory ? 'story_sub_sheet_auto_toggle' : 'sub_sheet_auto_on_toggle')
               .selectedColor(Tokens.accent)
               .onChange((val: boolean) => {
-                if (val === this.cfg.subtitleOn) {
+                const cur: boolean = this.isStory ? this.cfg.storySubtitleOn : this.cfg.subtitleOn;
+                if (val === cur) {
                   return;
                 }
                 Haptics.toggle(val);
-                this.mutate((c: AppSettings) => { c.subtitleOn = val; });
+                this.mutate((c: AppSettings) => {
+                  if (this.isStory) {
+                    c.storySubtitleOn = val;
+                  } else {
+                    c.subtitleOn = val;
+                  }
+                });
               })
           }
           .width('100%')
@@ -890,7 +902,7 @@ export struct PlayerSubtitleSheetView {
             .width('100%')
 
             Row() {
-              Text('竖屏 / 半屏距底位置')
+              Text('竖屏 / 半屏 / Story 距底位置')
                 .fontSize(Tokens.fsFoot)
                 .fontColor(Tokens.fg)
               Blank()
@@ -1305,6 +1317,15 @@ export async function playerExecuteAsrSubtitleFlow(ctx: PlayerAsrSubtitleFlowCtx
       return;
     }
     if (asrRes.ok && asrRes.cues.length > 0) {
+      AiClientApi.saveAsrSubtitleCache({
+        bvid: ctx.bvid,
+        cid: ctx.cid,
+        model: cfg.asrModel.trim(),
+        updatedAt: Date.now(),
+        truncated: asrRes.truncated === true,
+        estimatedTimestamps: asrRes.estimatedTimestamps === true,
+        cues: asrRes.cues
+      });
       ctx.onError('');
       ctx.onMountCues(asrRes.cues);
     } else {
@@ -1333,6 +1354,7 @@ export struct PlayerSubtitleCtrlPill {
   @Prop fontSize: number = 13;
   @Prop padH: number = 9;
   @Prop padV: number = 6;
+  @Prop pillHeight: number = 0;
   @Prop immersive: boolean = false;
   @Prop inScope: boolean = false;
   @Prop themeDark: boolean = false;
@@ -1340,7 +1362,9 @@ export struct PlayerSubtitleCtrlPill {
 
   onTap: () => void = () => {};
   onLongTap: () => void = () => {};
+  onTouchActive: (active: boolean) => void = () => {};
   onMeasureX: (x: number, w: number) => void = () => {};
+  private lastLongPressAt: number = 0;
 
   build() {
     Text(this.label)
@@ -1353,8 +1377,12 @@ export struct PlayerSubtitleCtrlPill {
         ? Tokens.accent
         : Mat.videoCtrlFg(this.immersive, this.inScope, this.materialQuality, this.available ? '#FFFFFF' : '#CCFFFFFF'))
       .maxLines(1)
-      .padding({ left: this.padH, right: this.padH, top: this.padV, bottom: this.padV })
-      .borderRadius(Tokens.rPill)
+      .textAlign(TextAlign.Center)
+      .height(this.pillHeight > 0 ? this.pillHeight : 'auto')
+      .padding(this.pillHeight > 0
+        ? { left: this.padH, right: this.padH }
+        : { left: this.padH, right: this.padH, top: this.padV, bottom: this.padV })
+      .borderRadius(this.pillHeight > 0 ? (this.pillHeight / 2) : Tokens.rPill)
       .backgroundColor(Mat.videoCtrlBg(this.immersive, this.inScope, this.materialQuality, '#66000000'))
       .backgroundEffect(Mat.videoCtrlEffect(this.immersive, this.inScope, this.materialQuality))
       .border(this.active
@@ -1371,12 +1399,24 @@ export struct PlayerSubtitleCtrlPill {
           this.onMeasureX(x, w);
         }
       })
+      .hitTestBehavior(HitTestMode.Block)
+      .onTouch((ev: TouchEvent) => {
+        if (ev.type === TouchType.Down) {
+          this.onTouchActive(true);
+        } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+          this.onTouchActive(false);
+        }
+      })
       .onClick(() => {
+        if (Date.now() - this.lastLongPressAt < 500) {
+          return;
+        }
         this.onTap();
       })
-      .gesture(
-        LongPressGesture({ repeat: false, duration: 350 })
+      .priorityGesture(
+        LongPressGesture({ repeat: false, duration: 300 })
           .onAction(() => {
+            this.lastLongPressAt = Date.now();
             this.onLongTap();
           })
       )
@@ -1402,7 +1442,7 @@ export async function playerRunAsrSubtitleTranscribe(
     audioCands = playerPickAsrAudioCandidates(fetchedBundle);
   }
   const durSec: number = durationMs > 0 ? Math.round(durationMs / 1000) : fallbackDurationSec;
-  return await AiClientApi.transcribeVideoAudio(cfg, [], durSec, onStage, false, audioCands);
+  return await AiClientApi.transcribeVideoAudio(cfg, [], durSec, onStage, true, audioCands);
 }
 
 /**

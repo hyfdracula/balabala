@@ -123,4 +123,5 @@ export class StorageKeys {
   static readonly PLAYER_FS_ORIENT_SWITCH_BTN: string = 'playerFsOrientSwitchBtn';
   static readonly LANDSCAPE_FS_SWIPE_DOWN_PORTRAIT: string = 'landscapeFsSwipeDownPortrait';
   static readonly WATCH_PROGRESS_REV: string = 'watchProgressRev';
+  static readonly STORY_SUBTITLE_ON: string = 'storySubtitleOn';
 }

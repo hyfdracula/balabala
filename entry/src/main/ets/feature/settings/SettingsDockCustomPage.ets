@@ -62,7 +62,11 @@ import {
   SettingsHeader,
   SettingsToggleRow,
   VividSpinIcon,
-  settingsCardBorder
+  settingsCardBorder,
+  settingsReactiveChipBg,
+  settingsReactiveChipFg,
+  settingsReactiveOptionLabelColor,
+  settingsReactiveToken
 } from './SettingsWidgets';
 
 interface DockPresetItem {
@@ -250,6 +254,14 @@ export struct SettingsDockCustomPage {
     this.dockOffsetDraft = normalizeDockBottomOffset(this.cfg.dockBottomOffsetVp);
     this.lastRev = this.settingsRev;
     this.validateSelection();
+  }
+
+  private tweakChipBg(selected: boolean): string {
+    return settingsReactiveChipBg(selected, this.themeDark, this.pureBlackDark, this.accentRev);
+  }
+
+  private tweakChipFg(selected: boolean, dimInactive: boolean = false): string {
+    return settingsReactiveChipFg(selected, this.themeDark, this.pureBlackDark, this.accentRev, dimInactive);
   }
 
   private onSettingsRev(): void {
@@ -2362,10 +2374,12 @@ export struct SettingsDockCustomPage {
               Text(opt.label)
                 .fontSize(10.5)
                 .fontWeight(this.addTarget === opt.id ? FontWeight.Bold : FontWeight.Medium)
-                .fontColor(this.addTarget === opt.id ? Tokens.accentInk : Tokens.dim)
+                .fontColor(this.tweakChipFg(this.addTarget === opt.id, true))
                 .padding({ left: 8, right: 8, top: 3.5, bottom: 3.5 })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(this.addTarget === opt.id ? Tokens.accent : Tokens.surface2)
+                .backgroundColor(this.tweakChipBg(this.addTarget === opt.id))
+                .animation(Motion.flagshipSnappy(0, this.animationSpeed))
+                .accessibilityText(opt.label + (this.addTarget === opt.id ? '，已选中' : ''))
                 .onClick(() => {
                   Haptics.tick();
                   this.addTarget = opt.id;
@@ -2515,24 +2529,40 @@ export struct SettingsDockCustomPage {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph(item.symbol)
             .fontSize(15)
-            .fontColor([this.currentPresetId() === item.id ? Tokens.accentInk : Tokens.accent])
+            .fontColor([settingsReactiveToken(
+              this.currentPresetId() === item.id ? Tokens.accentInk : Tokens.accent,
+              this.themeDark,
+              this.pureBlackDark,
+              this.accentRev
+            )])
         }
         .width(30)
         .height(30)
         .borderRadius(15)
-        .backgroundColor(this.currentPresetId() === item.id ? Tokens.accent : Tokens.accentSoft)
+        .backgroundColor(settingsReactiveToken(
+          this.currentPresetId() === item.id ? Tokens.accent : Tokens.accentSoft,
+          this.themeDark,
+          this.pureBlackDark,
+          this.accentRev
+        ))
+        .animation(Motion.flagshipSnappy(0, this.animationSpeed))
 
         Text(item.title)
           .fontSize(Tokens.fsCaption)
           .fontWeight(this.currentPresetId() === item.id ? FontWeight.Bold : FontWeight.Medium)
-          .fontColor(this.currentPresetId() === item.id ? Tokens.accent : Tokens.fg)
+          .fontColor(settingsReactiveOptionLabelColor(
+            this.currentPresetId() === item.id,
+            this.themeDark,
+            this.pureBlackDark,
+            this.accentRev
+          ))
           .layoutWeight(1)
           .maxLines(1)
 
         if (this.currentPresetId() === item.id) {
           SymbolGlyph($r('sys.symbol.checkmark'))
             .fontSize(14)
-            .fontColor([Tokens.accent])
+            .fontColor([settingsReactiveToken(Tokens.accent, this.themeDark, this.pureBlackDark, this.accentRev)])
         }
       }
       .width('100%')
@@ -2552,8 +2582,15 @@ export struct SettingsDockCustomPage {
     .backgroundColor(Mat.cardBg(this.hdsOn))
     .border({
       width: this.currentPresetId() === item.id ? 1.2 : 0.6,
-      color: this.currentPresetId() === item.id ? Tokens.accent : Tokens.line
+      color: settingsReactiveToken(
+        this.currentPresetId() === item.id ? Tokens.accent : Tokens.line,
+        this.themeDark,
+        this.pureBlackDark,
+        this.accentRev
+      )
     })
+    .animation(Motion.flagshipSnappy(0, this.animationSpeed))
+    .accessibilityText(item.title + (this.currentPresetId() === item.id ? '，已选中' : ''))
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
     .onClick(() => {
       this.applyPreset(item.id);
@@ -2944,11 +2981,13 @@ export struct SettingsDockCustomPage {
                           .fontSize(11)
                           .maxFontScale(1.12)
                           .fontWeight(this.dockOffsetDraft === p.offsetVp ? FontWeight.Bold : FontWeight.Medium)
-                          .fontColor(this.dockOffsetDraft === p.offsetVp ? Tokens.accentInk : Tokens.fg)
+                          .fontColor(this.tweakChipFg(this.dockOffsetDraft === p.offsetVp))
                           .padding({ left: 10, right: 10, top: 5.5, bottom: 5.5 })
                           .margin({ right: 6, bottom: 6 })
                           .borderRadius(Tokens.rPill)
-                          .backgroundColor(this.dockOffsetDraft === p.offsetVp ? Tokens.accent : Tokens.surface2)
+                          .backgroundColor(this.tweakChipBg(this.dockOffsetDraft === p.offsetVp))
+                          .animation(Motion.flagshipSnappy(0, this.animationSpeed))
+                          .accessibilityText(p.label + (this.dockOffsetDraft === p.offsetVp ? '，已选中' : ''))
                           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                           .onClick(() => {
                             Haptics.tick();

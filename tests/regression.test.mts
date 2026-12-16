@@ -168,6 +168,7 @@ import {
   DOCK_MAX_SPACERS,
   DOCK_MAX_TOP_ITEMS,
   DOCK_WIDTH_DEFAULT,
+  detectDockPresetId,
   dockBottomOffsetBadge,
   dockBottomOffsetSummary,
   isDockStyleTweaksDefault,
@@ -222,6 +223,7 @@ import {
   darkFloatingGlassTintAlpha,
   floatingGlassInvertAllowed,
   stableFloatingGlassTintAlpha,
+  videoMinimalSymbolShadowSpec,
   videoStageBlurTintAlpha,
   videoStageGlassInvertAllowed,
   videoStageGlassTintAlpha
@@ -924,6 +926,8 @@ import {
   playerPickChineseTrackIndex,
   playerPickPreferredSubtitleTrack,
   playerResolveSubtitleBtnAction,
+  playerResolveSubtitleExternalSync,
+  playerResolveSubtitleGlobalPersistence,
   playerShouldOverflowPortraitTopSubtitle,
   playerShouldShowSubtitleCtrlBtn,
   playerShouldShowSubtitlePillInTopBar,
@@ -947,6 +951,15 @@ import {
   storyResolveActionCount,
   storyResolveCommentSheetTotal
 } from '../entry/src/main/ets/feature/story/StoryActionCountRules.ets';
+import {
+  StorySubtitleCache,
+  storyComputeSubtitlePlacement,
+  storyResolveSubtitleBtnAction,
+  storyShouldShowTopSubtitlePill,
+  storySubtitleStatusText,
+  storyTopBarFitsSubtitlePill,
+  storyTopSubtitlePillLabel
+} from '../entry/src/main/ets/feature/story/StorySubtitleRules.ets';
 import {
   FAV_SWIPE_CLICK_GUARD_MS,
   FAV_SWIPE_DIR_RATIO,
@@ -16473,5 +16486,645 @@ describe('Suite 91: Mine Page History Count Suppression (Shortcut Tile & Module 
     const histSectionSrc = mineSrc.slice(secStart, secEnd);
     assert.equal(histSectionSrc.includes("Text('全部')"), true);
     assert.equal(histSectionSrc.includes("'全部 '"), false, 'historyModuleSection header must not append count/12+ after 全部');
+  });
+});
+
+// ============================================================================
+// Suite 92: Bottom-Bar Style Selection Reactivity, Theme Sync, OptionSheet & Sibling Parity (#442)
+// ============================================================================
+describe('Suite 92: Bottom-Bar Style Selection Reactivity, Theme Sync, OptionSheet & Sibling Parity (#442)', () => {
+  it('tracks dock preset selection across all 4 built-in templates and custom states accurately', () => {
+    const base = defaultAppSettings();
+    assert.equal(detectDockPresetId(base), 'default');
+
+    assert.equal(
+      detectDockPresetId({
+        ...base,
+        dockCustomOn: true,
+        dockBarAlign: 'split',
+        dockTopItems: [],
+        dockBottomSlots: ['orb:search', 'capsule']
+      }),
+      'right_hand'
+    );
+    assert.equal(
+      detectDockPresetId({
+        ...base,
+        dockCustomOn: true,
+        dockBarAlign: 'center',
+        dockTopItems: ['search'],
+        dockBottomSlots: ['capsule']
+      }),
+      'top_search'
+    );
+    assert.equal(
+      detectDockPresetId({
+        ...base,
+        dockCustomOn: true,
+        dockBarAlign: 'right',
+        dockTopItems: ['search'],
+        dockBottomSlots: ['capsule']
+      }),
+      'right_top_search'
+    );
+    assert.equal(
+      detectDockPresetId({
+        ...base,
+        dockCustomOn: true,
+        dockLabelMode: DOCK_LABEL_MODE_ICON_ONLY,
+        dockBarAlign: 'right',
+        dockTopItems: ['search'],
+        dockBottomSlots: ['capsule']
+      }),
+      'custom'
+    );
+  });
+
+  it('locks reactive theme/accent sync, shared helpers, spring animation & a11y across dock style & sibling visual settings (#442)', () => {
+    const widgetsSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsWidgets.ets'),
+      'utf8'
+    );
+    const appearSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsAppearancePages.ets'),
+      'utf8'
+    );
+    const dockCustomSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsDockCustomPage.ets'),
+      'utf8'
+    );
+    const advVisualSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsAdvancedVisualPage.ets'),
+      'utf8'
+    );
+
+    // 1. Shared reactive token/chip helpers + AnchorPopupOptions & OptionSheetContent parity
+    assert.equal(widgetsSrc.includes('export function settingsReactiveChipBg('), true);
+    assert.equal(widgetsSrc.includes('export function settingsReactiveChipFg('), true);
+    assert.equal(widgetsSrc.includes('export function settingsReactiveOptionLabelColor('), true);
+    assert.equal(widgetsSrc.includes('export function settingsReactiveOptionBg('), true);
+
+    const popupStart = widgetsSrc.indexOf('export struct AnchorPopupOptions');
+    const sheetStart = widgetsSrc.indexOf('export struct OptionSheetContent');
+    const chipStart = widgetsSrc.indexOf('export struct SettingsChipSelectorRow');
+    assert.ok(popupStart > 0 && sheetStart > popupStart && chipStart > sheetStart);
+
+    const popupStruct = widgetsSrc.slice(popupStart, sheetStart);
+    assert.equal(popupStruct.includes("@StorageLink('pureBlackDark') pureBlackDark: boolean = false;"), true);
+    assert.equal(popupStruct.includes('this.labelColor(this.selectedId === opt.id)'), true);
+    assert.equal(popupStruct.includes(".accessibilityText(opt.label + (this.selectedId === opt.id ? '，已选中' : ''))"), true);
+
+    const sheetStruct = widgetsSrc.slice(sheetStart, chipStart);
+    assert.equal(sheetStruct.includes("@StorageLink('themeDark') themeDark: boolean = false;"), true);
+    assert.equal(sheetStruct.includes("@StorageLink('pureBlackDark') pureBlackDark: boolean = false;"), true);
+    assert.equal(sheetStruct.includes("@StorageLink('accentRev') accentRev: number = 0;"), true);
+    assert.equal(sheetStruct.includes('this.rowLabelColor(this.selectedId === opt.id)'), true);
+    assert.equal(sheetStruct.includes('this.rowBgColor(this.selectedId === opt.id)'), true);
+    assert.equal(sheetStruct.includes(".accessibilityText(opt.label + (this.selectedId === opt.id ? '，已选中' : ''))"), true);
+
+    // 2. SettingsAppearancePages keeps pureBlackDark + dockOffsetSlider resync + reactive animated offset/font/ui chips
+    assert.equal(appearSrc.includes("@StorageLink('pureBlackDark') pureBlackDark: boolean = false;"), true);
+    assert.equal(appearSrc.includes('if (!this.dockOffsetSliding) {'), true);
+    assert.equal(appearSrc.includes('this.presetChipBg(this.dockOffsetSlider === p.offsetVp)'), true);
+    assert.equal(appearSrc.includes('this.presetChipFg(this.dockOffsetSlider === p.offsetVp)'), true);
+    assert.equal(appearSrc.includes('this.presetChipBg(this.cfg.fontScale !== FONT_SCALE_SYSTEM'), true);
+    assert.equal(appearSrc.includes('this.presetChipBg(this.cfg.uiScale !== UI_SCALE_SYSTEM'), true);
+    assert.equal(appearSrc.includes(".accessibilityText(p.label + (this.dockOffsetSlider === p.offsetVp ? '，已选中' : ''))"), true);
+
+    // 3. SettingsDockCustomPage keeps zero pass-by-value chipSelectorRow and upgrades offset/target/preset chips
+    assert.equal(dockCustomSrc.includes('chipSelectorRow('), false);
+    assert.equal(dockCustomSrc.includes('this.tweakChipBg(this.dockOffsetDraft === p.offsetVp)'), true);
+    assert.equal(dockCustomSrc.includes('this.tweakChipFg(this.dockOffsetDraft === p.offsetVp)'), true);
+    assert.equal(dockCustomSrc.includes('this.tweakChipBg(this.addTarget === opt.id)'), true);
+    assert.equal(dockCustomSrc.includes(".accessibilityText(p.label + (this.dockOffsetDraft === p.offsetVp ? '，已选中' : ''))"), true);
+    assert.equal(dockCustomSrc.includes(".accessibilityText(item.title + (this.currentPresetId() === item.id ? '，已选中' : ''))"), true);
+
+    // 4. Sibling SettingsAdvancedVisualPage shares the exact same reactive chip + pureBlackDark + slider resync contract
+    assert.equal(advVisualSrc.includes("@StorageLink('pureBlackDark') pureBlackDark: boolean = false;"), true);
+    assert.equal(advVisualSrc.includes('if (!this.dockGlowSliding) {'), true);
+    assert.equal(advVisualSrc.includes('this.glowPresetChipBg(this.dockGlowSlider === p.strength)'), true);
+    assert.equal(advVisualSrc.includes('this.glowPresetChipFg(this.dockGlowSlider === p.strength)'), true);
+    assert.equal(advVisualSrc.includes(".accessibilityText(p.label + (this.dockGlowSlider === p.strength ? '，已选中' : ''))"), true);
+  });
+});
+
+// ============================================================================
+// Suite 93: Minimal Center Play Button Glyph-Contour Shadow & Zero Box-Shadow Guard (#451)
+// ============================================================================
+describe('Suite 93: Minimal Center Play Button Glyph-Contour Shadow & Zero Box-Shadow Guard (#451)', () => {
+  it('defines a valid vp-unit glyph shadow spec with only SDK-supported symbolShadow keys', () => {
+    const spec = videoMinimalSymbolShadowSpec();
+    assert.equal(Number.isFinite(spec.radius) && spec.radius > 0 && spec.radius <= 10, true);
+    assert.equal(spec.offsetX, 0);
+    assert.equal(Number.isFinite(spec.offsetY) && spec.offsetY >= 0 && spec.offsetY <= 4, true);
+    assert.match(spec.color, /^#[0-9A-Fa-f]{8}$/);
+    const keys = Object.keys(spec).sort();
+    assert.deepEqual(keys, ['color', 'offsetX', 'offsetY', 'radius'],
+      'SymbolGlyph.symbolShadow only supports radius/color/offsetX/offsetY (no fill/type/ColoringStrategy)');
+  });
+
+  it('wires PlayerPage and StoryPage minimal center play buttons to .symbolShadow(Mat.videoMinimalSymbolShadow()) without box shadow', () => {
+    const matSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/Mat.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+
+    assert.equal(matSrc.includes('static videoMinimalSymbolShadow(): ShadowOptions'), true);
+    assert.equal(matSrc.includes('videoMinimalSymbolShadowSpec()'), true);
+
+    const pStart = playerSrc.indexOf('playerCenterPlayOrb(inScope: boolean)');
+    const pEnd = playerSrc.indexOf('playerCenterPlayTabBar()', pStart);
+    assert.ok(pStart >= 0 && pEnd > pStart);
+    const pBlock = playerSrc.slice(pStart, pEnd);
+    const pMinEnd = pBlock.indexOf('} else {');
+    assert.ok(pMinEnd > 0);
+    const pMinimalBlock = pBlock.slice(0, pMinEnd);
+    const pOrbBlock = pBlock.slice(pMinEnd);
+    assert.equal(pMinimalBlock.includes('.symbolShadow(Mat.videoMinimalSymbolShadow())'), true);
+    assert.equal(pMinimalBlock.includes('.shadow('), false, 'PlayerPage minimal play triangle must never call box .shadow()');
+    assert.equal(pMinimalBlock.includes('.clip(false)'), true);
+    assert.equal(pMinimalBlock.includes("'player_center_play_minimal'"), true);
+    assert.equal(pOrbBlock.includes("'player_center_play_orb'"), true);
+    assert.equal(pOrbBlock.includes('.borderRadius(31)'), true, 'PlayerPage default orb must remain circular');
+
+    const sStart = storySrc.indexOf('storyCenterPlayOrb(inScope: boolean)');
+    const sEnd = storySrc.indexOf('storyCenterPlayTabBar()', sStart);
+    assert.ok(sStart >= 0 && sEnd > sStart);
+    const sBlock = storySrc.slice(sStart, sEnd);
+    const sMinEnd = sBlock.indexOf('} else {');
+    assert.ok(sMinEnd > 0);
+    const sMinimalBlock = sBlock.slice(0, sMinEnd);
+    const sOrbBlock = sBlock.slice(sMinEnd);
+    assert.equal(sMinimalBlock.includes('.symbolShadow(Mat.videoMinimalSymbolShadow())'), true);
+    assert.equal(sMinimalBlock.includes('.shadow('), false, 'StoryPage minimal play triangle must never call box .shadow()');
+    assert.equal(sMinimalBlock.includes('.clip(false)'), true);
+    assert.equal(sMinimalBlock.includes("'story_center_play_minimal'"), true);
+    assert.equal(sOrbBlock.includes("'story_center_play_orb'"), true);
+    assert.equal(sOrbBlock.includes('.borderRadius(36)'), true, 'StoryPage default orb must remain circular');
+  });
+
+  it('forbids calling rectangular box .shadow() directly on any SymbolGlyph across entry/src/main/ets (#451)', () => {
+    const violations: string[] = [];
+    const walk = (dir: string): void => {
+      for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, ent.name);
+        if (ent.isDirectory()) {
+          walk(full);
+        } else if (ent.isFile() && ent.name.endsWith('.ets')) {
+          const lines = fs.readFileSync(full, 'utf8').split(/\r?\n/);
+          for (let i = 0; i < lines.length; i++) {
+            if (!lines[i].includes('SymbolGlyph(')) {
+              continue;
+            }
+            for (let j = i + 1; j < lines.length; j++) {
+              const trimmed = lines[j].trim();
+              if (trimmed === '') {
+                continue;
+              }
+              if (!trimmed.startsWith('.')) {
+                break;
+              }
+              if (trimmed.startsWith('.shadow(')) {
+                violations.push(`${path.relative(REPO_ROOT, full)}:${j + 1}`);
+              }
+            }
+          }
+        }
+      }
+    };
+    walk(path.join(REPO_ROOT, 'entry/src/main/ets'));
+    assert.deepEqual(violations, [], 'SymbolGlyph must use .symbolShadow(...) instead of rectangular .shadow(...)');
+  });
+});
+
+// ============================================================================
+// Suite 94: Cross-Video CC Subtitle On/Off Persistence & External Sync Across Player & Story (#452)
+// ============================================================================
+describe('Suite 94: Cross-Video CC Subtitle On/Off Persistence & External Sync Across Player & Story (#452)', () => {
+  const sampleTracks = [
+    { id: 'sub_zh', lan: 'ai-zh', lanDoc: '中文（自动生成）', url: 'https://example.com/zh.json' },
+    { id: 'sub_en', lan: 'en-US', lanDoc: 'English', url: 'https://example.com/en.json' }
+  ];
+
+  it('persists global subtitleOn=false on explicit close and subtitleOn=true on valid track selection, while guarding OOB and missing ASR cache', () => {
+    assert.deepEqual(
+      playerResolveSubtitleGlobalPersistence(-1, 2, false, false, true),
+      { nextGlobalSubtitleOn: false, shouldPersist: true }
+    );
+    assert.deepEqual(
+      playerResolveSubtitleGlobalPersistence(-1, 2, false, false, false),
+      { nextGlobalSubtitleOn: false, shouldPersist: false }
+    );
+    assert.deepEqual(
+      playerResolveSubtitleGlobalPersistence(-1, 0, false, false, true),
+      { nextGlobalSubtitleOn: false, shouldPersist: true }
+    );
+
+    assert.deepEqual(
+      playerResolveSubtitleGlobalPersistence(1, 2, false, false, false),
+      { nextGlobalSubtitleOn: true, shouldPersist: true }
+    );
+    assert.deepEqual(
+      playerResolveSubtitleGlobalPersistence(0, 2, false, false, true),
+      { nextGlobalSubtitleOn: true, shouldPersist: false }
+    );
+
+    assert.deepEqual(
+      playerResolveSubtitleGlobalPersistence(2, 3, true, true, false),
+      { nextGlobalSubtitleOn: true, shouldPersist: true }
+    );
+    assert.deepEqual(
+      playerResolveSubtitleGlobalPersistence(2, 3, true, false, false),
+      { nextGlobalSubtitleOn: false, shouldPersist: false }
+    );
+    assert.deepEqual(
+      playerResolveSubtitleGlobalPersistence(2, 3, true, false, true),
+      { nextGlobalSubtitleOn: true, shouldPersist: false }
+    );
+
+    assert.deepEqual(
+      playerResolveSubtitleGlobalPersistence(5, 2, false, false, true),
+      { nextGlobalSubtitleOn: true, shouldPersist: false }
+    );
+    assert.deepEqual(
+      playerResolveSubtitleGlobalPersistence(0, 0, false, false, false),
+      { nextGlobalSubtitleOn: false, shouldPersist: false }
+    );
+  });
+
+  it('suppresses self-triggered playbackRev re-entrancy while syncing external global subtitle changes and resetting userPickedManually', () => {
+    const selfClose = playerResolveSubtitleExternalSync(false, 'zh', false, -1, true, true, false, 'zh');
+    assert.equal(selfClose.subOnChanged, false);
+    assert.equal(selfClose.shouldClearCurrent, false);
+    assert.equal(selfClose.shouldAutoApply, false);
+    assert.equal(selfClose.nextUserPickedManually, true);
+
+    const selfPickEn = playerResolveSubtitleExternalSync(true, 'zh', true, 1, true, true, true, 'zh');
+    assert.equal(selfPickEn.subOnChanged, false);
+    assert.equal(selfPickEn.shouldAutoApply, false);
+    assert.equal(selfPickEn.nextSubtitleOn, true);
+
+    const extOff = playerResolveSubtitleExternalSync(true, 'zh', true, 0, false, true, false, 'zh');
+    assert.deepEqual(extOff, {
+      subOnChanged: true,
+      subPrefChanged: false,
+      nextSubtitleOn: false,
+      nextLastGlobalSubtitleOn: false,
+      nextLastSubtitlePref: 'zh',
+      nextUserPickedManually: false,
+      shouldClearCurrent: true,
+      shouldAutoApply: false
+    });
+
+    const extOnLoaded = playerResolveSubtitleExternalSync(false, 'zh', false, -1, true, true, true, 'zh');
+    assert.deepEqual(extOnLoaded, {
+      subOnChanged: true,
+      subPrefChanged: false,
+      nextSubtitleOn: true,
+      nextLastGlobalSubtitleOn: true,
+      nextLastSubtitlePref: 'zh',
+      nextUserPickedManually: false,
+      shouldClearCurrent: false,
+      shouldAutoApply: true
+    });
+
+    const extOnPending = playerResolveSubtitleExternalSync(false, 'zh', false, -1, true, false, true, 'zh');
+    assert.equal(extOnPending.nextUserPickedManually, false);
+    assert.equal(extOnPending.shouldAutoApply, false);
+    assert.equal(shouldApplyAutoSubtitleOnMeta(extOnPending.nextUserPickedManually, extOnPending.nextSubtitleOn, -1), true);
+
+    const prefAuto = playerResolveSubtitleExternalSync(true, 'zh', true, 0, false, true, true, 'first');
+    assert.equal(prefAuto.subPrefChanged, true);
+    assert.equal(prefAuto.shouldAutoApply, true);
+    const prefManual = playerResolveSubtitleExternalSync(true, 'zh', true, 1, true, true, true, 'first');
+    assert.equal(prefManual.shouldAutoApply, false);
+  });
+
+  it('simulates full cross-video CC close -> next video stays closed -> manual re-open -> respects subtitlePref=manual', () => {
+    let persistedSubtitleOn = true;
+    let persistedPref = 'zh';
+
+    assert.equal(shouldApplyAutoSubtitleOnMeta(false, persistedSubtitleOn, -1), true);
+    assert.equal(BiliVideoApi.pickAutoSubtitleIndex(sampleTracks, persistedPref), 0);
+
+    const closeDec = playerResolveSubtitleGlobalPersistence(-1, sampleTracks.length, false, false, persistedSubtitleOn);
+    assert.equal(closeDec.shouldPersist, true);
+    persistedSubtitleOn = closeDec.nextGlobalSubtitleOn;
+    assert.equal(persistedSubtitleOn, false);
+
+    assert.equal(shouldApplyAutoSubtitleOnMeta(false, persistedSubtitleOn, -1), false);
+
+    const openDec = playerResolveSubtitleGlobalPersistence(1, sampleTracks.length, false, false, persistedSubtitleOn);
+    assert.equal(openDec.shouldPersist, true);
+    persistedSubtitleOn = openDec.nextGlobalSubtitleOn;
+    assert.equal(persistedSubtitleOn, true);
+
+    assert.equal(shouldApplyAutoSubtitleOnMeta(false, persistedSubtitleOn, -1), true);
+    assert.equal(BiliVideoApi.pickAutoSubtitleIndex(sampleTracks, persistedPref), 0);
+
+    persistedPref = 'manual';
+    assert.equal(BiliVideoApi.pickAutoSubtitleIndex(sampleTracks, persistedPref), -1);
+  });
+
+  it('locks down #452 unified persistence wiring, ASR early-return guards, toast copy & QA IDs across PlayerPage and StorySubtitleView', () => {
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const storySubViewSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StorySubtitleView.ets'), 'utf8');
+    const subSheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerSubtitleSheet.ets'), 'utf8');
+    const dmSettingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsDanmakuPage.ets'), 'utf8');
+    const regSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+
+    assert.equal(prefsSrc.includes('static setSubtitleOn(enabled: boolean): void'), true);
+    assert.equal(prefsSrc.includes('static setStorySubtitleOn(enabled: boolean): void'), true);
+
+    // PlayerPage wiring & self-reentrancy ordering
+    assert.equal(playerSrc.includes('playerResolveSubtitleGlobalPersistence'), true);
+    assert.equal(playerSrc.includes('playerResolveSubtitleExternalSync'), true);
+    assert.equal(playerSrc.includes('PrefsStore.setSubtitleOn('), true);
+    assert.equal(playerSrc.includes("'已关闭当前视频字幕'"), false, 'closing CC subtitles now persists globally and must not say current-video-only');
+
+    const helperStart = playerSrc.indexOf('private persistGlobalSubtitleOn(');
+    assert.ok(helperStart >= 0, 'PlayerPage must define persistGlobalSubtitleOn helper');
+    const helperBlock = playerSrc.slice(helperStart, helperStart + 360);
+    const assignIdx = helperBlock.indexOf('this.lastGlobalSubtitleOn = enabled;');
+    const saveIdx = helperBlock.indexOf('PrefsStore.setSubtitleOn(enabled);');
+    assert.ok(assignIdx >= 0 && saveIdx > assignIdx, 'lastGlobalSubtitleOn must be aligned before PrefsStore.setSubtitleOn');
+
+    const selStart = playerSrc.indexOf('private async selectSubtitleTrack(');
+    assert.ok(selStart >= 0);
+    const selEnd = playerSrc.indexOf('private async selectSecondarySubtitleTrack(', selStart);
+    const selBlock = playerSrc.slice(selStart, selEnd);
+    const asrCheckIdx = selBlock.indexOf('if (cues.length === 0)');
+    const asrToastIdx = selBlock.indexOf('本地转写缓存不可用');
+    assert.ok(asrCheckIdx >= 0 && asrToastIdx > asrCheckIdx);
+    const beforeAsrCheck = selBlock.slice(0, asrCheckIdx);
+    assert.equal(beforeAsrCheck.includes('this.subtitleOn = true;'), false, 'must not flip subtitleOn=true before verifying ASR cues exist');
+
+    // Cross-ticket #452 + #455 fusion: StorySubtitleController shares the exact same state machine & ASR guard
+    assert.equal(storySubViewSrc.includes('playerResolveSubtitleGlobalPersistence'), true);
+    assert.equal(storySubViewSrc.includes('playerResolveSubtitleExternalSync'), true);
+    assert.equal(storySubViewSrc.includes('PrefsStore.setStorySubtitleOn('), true);
+    assert.equal(storySubViewSrc.includes("'已关闭当前视频字幕'"), false, 'Story subtitle sheet close must persist storySubtitleOn too');
+
+    const stHelperStart = storySubViewSrc.indexOf('private persistStorySubtitlePref(');
+    assert.ok(stHelperStart >= 0);
+    const stHelperBlock = storySubViewSrc.slice(stHelperStart, stHelperStart + 260);
+    assert.ok(
+      stHelperBlock.indexOf('this.lastPrefsStorySubtitleOn = on;') >= 0 &&
+      stHelperBlock.indexOf('PrefsStore.setStorySubtitleOn(on);') > stHelperBlock.indexOf('this.lastPrefsStorySubtitleOn = on;')
+    );
+
+    const stSelStart = storySubViewSrc.indexOf('async selectPrimaryTrack(');
+    const stSelEnd = storySubViewSrc.indexOf('async selectSecondaryTrack(', stSelStart);
+    const stSelBlock = storySubViewSrc.slice(stSelStart, stSelEnd);
+    const stAsrCheckIdx = stSelBlock.indexOf('if (cues.length === 0)');
+    assert.ok(stAsrCheckIdx >= 0);
+    assert.equal(stSelBlock.slice(0, stAsrCheckIdx).includes('this.model.subtitleOn = true;'), false);
+
+    // Stable cross-page unique QA IDs and settings search keywords
+    assert.equal(subSheetSrc.includes("story_sub_sheet_close_btn") && subSheetSrc.includes("sub_sheet_close_btn"), true);
+    assert.equal(subSheetSrc.includes("story_sub_sheet_auto_toggle") && subSheetSrc.includes("sub_sheet_auto_on_toggle"), true);
+    assert.equal(dmSettingsSrc.includes(".id('settings_danmaku_subtitle_on')"), true);
+    assert.equal(regSrc.includes('关闭字幕'), true);
+  });
+});
+
+// ============================================================================
+// Suite 95: Story Mode CC Subtitle Placement, Entry Arbitration, LRU Cache & Settings Wiring (#455)
+// ============================================================================
+describe('Suite 95: Story Mode CC Subtitle Placement, Entry Arbitration, LRU Cache & Settings Wiring (#455)', () => {
+  it('computes collision-free subtitle placement across 9:16 portrait, 16:9 letterbox, 1:1 square, pure immersive, Pura X, foldable & tablet', () => {
+    const phonePortrait = storyComputeSubtitlePlacement({
+      stageW: 390,
+      stageH: 844,
+      renderW: 390,
+      renderH: 693,
+      shiftUpVp: 35,
+      topInset: 40,
+      bottomInset: 20,
+      aspectMode: 'fit',
+      vrActive: false,
+      pureImmersiveMode: false,
+      compactViewport: false,
+      ultraShortViewport: false,
+      hasBottomNotice: false,
+      actionRailBottomVp: 102,
+      actionRailHeightVp: 264,
+      actionRailWidthVp: 58,
+      actionRailLeftSide: false,
+      subtitleBottomOffset: 6,
+      subtitleBottomOffsetFs: 9
+    });
+    assert.equal(phonePortrait.anchoredToVideoFrame, false);
+    assert.ok(phonePortrait.bottomPadVp >= 180, 'Must clear bottom metadata + progress bar on 9:16 portrait');
+    assert.equal(phonePortrait.leftPadVp, 12);
+    assert.ok(phonePortrait.rightPadVp >= 64, 'Must reserve right side padding to avoid right action rail overlap');
+    assert.equal(phonePortrait.fontBoostVp, 0);
+
+    const phonePortraitLeftGrip = storyComputeSubtitlePlacement({
+      stageW: 390,
+      stageH: 844,
+      renderW: 390,
+      renderH: 693,
+      shiftUpVp: 35,
+      topInset: 40,
+      bottomInset: 20,
+      aspectMode: 'fit',
+      vrActive: false,
+      pureImmersiveMode: false,
+      compactViewport: false,
+      ultraShortViewport: false,
+      hasBottomNotice: true,
+      actionRailBottomVp: 102,
+      actionRailHeightVp: 264,
+      actionRailWidthVp: 58,
+      actionRailLeftSide: true,
+      subtitleBottomOffset: 6,
+      subtitleBottomOffsetFs: 9
+    });
+    assert.ok(phonePortraitLeftGrip.bottomPadVp > phonePortrait.bottomPadVp, 'Extra notice badge lifts floor cleanly');
+    assert.ok(phonePortraitLeftGrip.leftPadVp >= 64);
+    assert.equal(phonePortraitLeftGrip.rightPadVp, 12);
+
+    const fillLow = storyComputeSubtitlePlacement({
+      stageW: 390, stageH: 844, renderW: 390, renderH: 844, shiftUpVp: 0,
+      topInset: 40, bottomInset: 20, aspectMode: 'fill', vrActive: false,
+      pureImmersiveMode: false, compactViewport: false, ultraShortViewport: false,
+      hasBottomNotice: false, actionRailBottomVp: 102, actionRailHeightVp: 264,
+      actionRailWidthVp: 58, actionRailLeftSide: false, subtitleBottomOffset: 6, subtitleBottomOffsetFs: 9
+    });
+    const fillHigh = storyComputeSubtitlePlacement({
+      stageW: 390, stageH: 844, renderW: 390, renderH: 844, shiftUpVp: 0,
+      topInset: 40, bottomInset: 20, aspectMode: 'fill', vrActive: false,
+      pureImmersiveMode: false, compactViewport: false, ultraShortViewport: false,
+      hasBottomNotice: false, actionRailBottomVp: 102, actionRailHeightVp: 264,
+      actionRailWidthVp: 58, actionRailLeftSide: false, subtitleBottomOffset: 24, subtitleBottomOffsetFs: 9
+    });
+    assert.ok(fillHigh.bottomPadVp > fillLow.bottomPadVp + 80, 'User subtitleBottomOffset slider must visibly lift Story subtitles');
+    assert.ok(fillHigh.bottomPadVp <= 844 - 40 - 52 - 56, 'Must never invade top bar');
+
+    const phoneLandscapeVid = storyComputeSubtitlePlacement({
+      stageW: 390, stageH: 844, renderW: 390, renderH: 219.4, shiftUpVp: 48,
+      topInset: 40, bottomInset: 20, aspectMode: 'fit', vrActive: false,
+      pureImmersiveMode: false, compactViewport: false, ultraShortViewport: false,
+      hasBottomNotice: false, actionRailBottomVp: 86, actionRailHeightVp: 264,
+      actionRailWidthVp: 58, actionRailLeftSide: false, subtitleBottomOffset: 6, subtitleBottomOffsetFs: 9
+    });
+    assert.equal(phoneLandscapeVid.anchoredToVideoFrame, true);
+    assert.ok(phoneLandscapeVid.bottomPadVp >= 365, 'Must float inside 16:9 frame bottom (above action rail at 350 and landscape fs btn)');
+    assert.equal(phoneLandscapeVid.leftPadVp, 12, 'No asymmetric squeeze when sitting above action rail');
+    assert.equal(phoneLandscapeVid.rightPadVp, 12);
+
+    const pureImm = storyComputeSubtitlePlacement({
+      stageW: 390, stageH: 844, renderW: 390, renderH: 844, shiftUpVp: 0,
+      topInset: 40, bottomInset: 20, aspectMode: 'fill', vrActive: false,
+      pureImmersiveMode: true, compactViewport: false, ultraShortViewport: false,
+      hasBottomNotice: false, actionRailBottomVp: 102, actionRailHeightVp: 264,
+      actionRailWidthVp: 58, actionRailLeftSide: false, subtitleBottomOffset: 6, subtitleBottomOffsetFs: 9
+    });
+    assert.ok(pureImm.bottomPadVp < 80 && pureImm.bottomPadVp >= 36);
+    assert.equal(pureImm.leftPadVp, 12);
+    assert.equal(pureImm.rightPadVp, 12);
+
+    const puraX = storyComputeSubtitlePlacement({
+      stageW: 326, stageH: 326, renderW: 326, renderH: 326, shiftUpVp: 0,
+      topInset: 28, bottomInset: 12, aspectMode: 'fit', vrActive: false,
+      pureImmersiveMode: false, compactViewport: true, ultraShortViewport: true,
+      hasBottomNotice: false, actionRailBottomVp: 66, actionRailHeightVp: 162,
+      actionRailWidthVp: 50, actionRailLeftSide: false, subtitleBottomOffset: 6, subtitleBottomOffsetFs: 9
+    });
+    assert.ok(puraX.bottomPadVp >= 120 && puraX.bottomPadVp <= 190);
+    assert.ok(puraX.rightPadVp >= 56);
+
+    const foldable = storyComputeSubtitlePlacement({
+      stageW: 710, stageH: 760, renderW: 427.5, renderH: 760, shiftUpVp: 0,
+      topInset: 36, bottomInset: 20, aspectMode: 'fit', vrActive: false,
+      pureImmersiveMode: false, compactViewport: false, ultraShortViewport: false,
+      hasBottomNotice: false, actionRailBottomVp: 102, actionRailHeightVp: 264,
+      actionRailWidthVp: 58, actionRailLeftSide: false, subtitleBottomOffset: 6, subtitleBottomOffsetFs: 9
+    });
+    assert.equal(foldable.leftPadVp, foldable.rightPadVp, 'Large screen (>=600vp) must stay symmetrically centered');
+    assert.ok(foldable.leftPadVp >= 64);
+
+    const tablet = storyComputeSubtitlePlacement({
+      stageW: 1100, stageH: 720, renderW: 1100, renderH: 618.75, shiftUpVp: 40,
+      topInset: 32, bottomInset: 18, aspectMode: 'fit', vrActive: false,
+      pureImmersiveMode: false, compactViewport: false, ultraShortViewport: false,
+      hasBottomNotice: false, actionRailBottomVp: 100, actionRailHeightVp: 264,
+      actionRailWidthVp: 58, actionRailLeftSide: false, subtitleBottomOffset: 6, subtitleBottomOffsetFs: 14
+    });
+    assert.equal(tablet.fontBoostVp, 2);
+    assert.equal(tablet.leftPadVp, tablet.rightPadVp);
+  });
+
+  it('arbitrates Story top-bar subtitle pill visibility, width overflow, tap/long-press actions & status labels', () => {
+    assert.equal(storyTopBarFitsSubtitlePill(390, false, false, true), true);
+    assert.equal(storyTopBarFitsSubtitlePill(360, false, false, true), true);
+    assert.equal(storyTopBarFitsSubtitlePill(326, false, false, true), true);
+    assert.equal(storyTopBarFitsSubtitlePill(326, true, true, true), false, 'Extreme narrow + VR + Audio overflows cleanly to More sheet');
+
+    assert.equal(storyShouldShowTopSubtitlePill('off', true, 390, false, false, true), false);
+    assert.equal(storyShouldShowTopSubtitlePill('has_sub', false, 390, false, false, true), false);
+    assert.equal(storyShouldShowTopSubtitlePill('has_sub', true, 390, false, false, true), true);
+    assert.equal(storyShouldShowTopSubtitlePill('all', false, 390, false, false, true), true);
+    assert.equal(storyShouldShowTopSubtitlePill('fullscreen', false, 390, false, false, true), true);
+
+    assert.equal(storyTopSubtitlePillLabel(true, 390), '转写中');
+    assert.equal(storyTopSubtitlePillLabel(false, 326), 'CC');
+    assert.equal(storyTopSubtitlePillLabel(false, 390), '字幕');
+
+    const tracks = [
+      { id: '1', lan: 'en-US', lanDoc: '英语', url: 'https://sub/en.json' },
+      { id: '2', lan: 'zh-CN', lanDoc: '中文（简体）', url: 'https://sub/zh.json' }
+    ];
+    const tapOn = storyResolveSubtitleBtnAction('tap', 'toggle', false, false, -1, tracks, 'zh', -1, false);
+    assert.equal(tapOn.kind, 'turn_on');
+    assert.equal(tapOn.trackIdx, 1);
+
+    const tapOff = storyResolveSubtitleBtnAction('tap', 'toggle', false, true, 1, tracks, 'zh', 1, false);
+    assert.equal(tapOff.kind, 'turn_off');
+
+    const longPressMenu = storyResolveSubtitleBtnAction('long_press', 'toggle', false, true, 1, tracks, 'zh', 1, false);
+    assert.equal(longPressMenu.kind, 'open_menu');
+
+    const noTrackTap = storyResolveSubtitleBtnAction('tap', 'toggle', false, false, -1, [], 'zh', -1, true);
+    assert.equal(noTrackTap.kind, 'open_menu');
+
+    assert.equal(storySubtitleStatusText(false, '', true, 1, tracks, true), '已开启 · 中文（简体）');
+    assert.equal(storySubtitleStatusText(false, '', false, -1, tracks, false), '已关闭 · 发现 2 条字幕轨');
+    assert.ok(storySubtitleStatusText(true, '识别中...', false, -1, [], true).includes('识别中'));
+  });
+
+  it('bounds StorySubtitleCache LRU eviction and preserves zero-network hit on swipe-back', () => {
+    const cache = new StorySubtitleCache(4, 4);
+    for (let i = 0; i < 6; i++) {
+      cache.setMeta('BV' + i + '_1', { tracks: [{ id: String(i), lan: 'zh-CN', lanDoc: '中文', url: 'u' + i }], is360: false });
+      cache.setCues('u' + i, [{ fromSec: 0, toSec: 2, content: 'line ' + i }]);
+    }
+    assert.equal(cache.metaSize(), 4);
+    assert.equal(cache.cueSize(), 4);
+    assert.equal(cache.getMeta('BV0_1'), null);
+    assert.equal(cache.getMeta('BV1_1'), null);
+    assert.ok(cache.getMeta('BV2_1') !== null);
+    cache.setMeta('BV6_1', { tracks: [], is360: true });
+    assert.ok(cache.getMeta('BV2_1') !== null);
+    assert.equal(cache.getMeta('BV3_1'), null);
+    cache.clear();
+    assert.equal(cache.metaSize(), 0);
+    assert.equal(cache.cueSize(), 0);
+  });
+
+  it('enforces whole-repo Story CC subtitle wiring across PrefsStore, PrefsDomains, PrefsBackupHelper, StoryPage, StoryMoreSheet, PlayerSubtitleSheet & Settings (#455)', () => {
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const domainSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsDomains.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+    const keysSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/StorageKeys.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const moreSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryMoreSheet.ets'), 'utf8');
+    const subViewSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StorySubtitleView.ets'), 'utf8');
+    const subSheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerSubtitleSheet.ets'), 'utf8');
+    const dmSettingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsDanmakuPage.ets'), 'utf8');
+    const regSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+
+    assert.equal(prefsSrc.includes('storySubtitleOn: boolean;'), true);
+    assert.equal(prefsSrc.includes('storySubtitleOn: true,'), true);
+    assert.equal(prefsSrc.includes("mergeBool('storySubtitleOn', out.subtitleOn)"), true);
+    assert.equal(prefsSrc.includes('StorageKeys.STORY_SUBTITLE_ON'), true);
+    assert.equal(domainSrc.includes("'storySubtitleOn'"), true);
+    assert.equal(backupSrc.includes("'storySubtitleOn'"), true);
+    assert.equal(keysSrc.includes("STORY_SUBTITLE_ON: string = 'storySubtitleOn'"), true);
+
+    assert.equal(storySrc.includes('StoryTopSubtitlePill({'), true);
+    assert.equal(storySrc.includes('StorySubtitleOverlay({'), true);
+    assert.equal(storySrc.includes('StorySubtitleSheetHost({'), true);
+    assert.equal(storySrc.includes('this.subCtrl.syncAtMs('), true);
+    assert.equal(storySrc.includes('this.subCtrl.resetForSlide('), true);
+    assert.equal(storySrc.includes('this.subCtrl.dispose();'), true);
+    assert.equal(storySrc.includes('this.subtitleSheetOpen'), true);
+
+    // Ensure isAnyStorySheetOpen includes subtitleSheetOpen & #434 slider guard remains intact
+    const anySheetStart = storySrc.indexOf('private isAnyStorySheetOpen(): boolean');
+    assert.ok(anySheetStart >= 0);
+    assert.equal(storySrc.slice(anySheetStart, anySheetStart + 260).includes('this.subtitleSheetOpen'), true);
+    assert.equal(storySrc.includes('shouldAcceptSimpleSliderEnd(wasSeeking)'), true);
+
+    assert.equal(moreSrc.includes("id('story_more_subtitle_btn')"), true);
+    assert.equal(subViewSrc.includes("btnId: 'story_subtitle_btn'"), true);
+    assert.equal(subViewSrc.includes("id('story_subtitle_overlay')"), true);
+    assert.equal(subViewSrc.includes('BiliVideoApi.fetchPlayerV2Meta('), true);
+    assert.equal(subViewSrc.includes('BiliVideoApi.pickAutoSubtitleIndex('), true);
+    assert.equal(subViewSrc.includes('HitTestMode.None'), true);
+
+    assert.equal(subSheetSrc.includes('@Prop isStory: boolean = false;'), true);
+    assert.equal(subSheetSrc.includes("story_sub_sheet_auto_toggle"), true);
+    assert.equal(subSheetSrc.includes('@Prop pillHeight: number = 0;'), true);
+    assert.equal(subSheetSrc.includes('lastLongPressAt'), true, 'PlayerSubtitleCtrlPill must guard onClick after priorityGesture LongPress inside Tabs.tabBar');
+    assert.equal(subSheetSrc.includes('.priorityGesture('), true, 'PlayerSubtitleCtrlPill must use priorityGesture so Tabs.tabBar liquid-glass container does not swallow long-press');
+    assert.equal(subSheetSrc.includes('HitTestMode.Block'), true, 'PlayerSubtitleCtrlPill must block hit-test pass-through over transparent top-bar hosts');
+    assert.equal(subSheetSrc.includes('AiClientApi.saveAsrSubtitleCache('), true, 'playerExecuteAsrSubtitleFlow must persist ASR cache for cross-page reuse');
+    assert.equal(storySrc.includes('onTouchActive: (active: boolean) => { this.actionRailTouchActive = active; }'), true, 'StoryTopSubtitlePill must suppress underlying 320ms speed-boost gesture during long-press');
+
+    assert.equal(dmSettingsSrc.includes("id('settings_danmaku_story_subtitle_on')"), true);
+    assert.equal(dmSettingsSrc.includes('!this.cfg.subtitleOn && !this.cfg.storySubtitleOn'), true);
+    assert.equal(regSrc.includes("id: 'sr_story_subtitle'"), true);
   });
 });

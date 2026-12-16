@@ -44,7 +44,9 @@ import {
   SettingsLinkRow,
   SettingsToggleRow,
   VividSpinIcon,
-  settingsCardBorder
+  settingsCardBorder,
+  settingsReactiveChipBg,
+  settingsReactiveChipFg
 } from './SettingsWidgets';
 
 const MOTION_OPTIONS: PickOption[] = [
@@ -129,6 +131,7 @@ export struct SettingsAdvancedVisualPage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
@@ -138,6 +141,7 @@ export struct SettingsAdvancedVisualPage {
   @State private activeSheet: string = ''; // '' | 'material' | 'dockGlass' | 'anim' | 'animSpeed' | 'topMask'
   @State private sheetOpen: boolean = false;
   @State private dockGlowSlider: number = GLASS_STRENGTH_DEFAULT;
+  private dockGlowSliding: boolean = false;
   @State private motionPopupOpen: boolean = false;
   @State private skinPopupOpen: boolean = false;
   @State private playerCtrlPopupOpen: boolean = false;
@@ -190,7 +194,18 @@ export struct SettingsAdvancedVisualPage {
 
   private syncFromStore(): void {
     this.cfg = PrefsStore.settings();
+    if (!this.dockGlowSliding) {
+      this.dockGlowSlider = normalizeGlassStrength(this.cfg.dockGlassStrength);
+    }
     this.lastRev = this.settingsRev;
+  }
+
+  private glowPresetChipBg(selected: boolean): string {
+    return settingsReactiveChipBg(selected, this.themeDark, this.pureBlackDark, this.accentRev);
+  }
+
+  private glowPresetChipFg(selected: boolean): string {
+    return settingsReactiveChipFg(selected, this.themeDark, this.pureBlackDark, this.accentRev, false);
   }
 
   private onSettingsRev(): void {
@@ -1012,11 +1027,15 @@ export struct SettingsAdvancedVisualPage {
                     Math.min(GLASS_STRENGTH_MAX, Math.round(v / 5) * 5)
                   );
                   this.dockGlowSlider = snapped;
-                  if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+                  if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving) {
+                    this.dockGlowSliding = true;
+                    if (mode === SliderChangeMode.Moving) {
+                      AppStorage.setOrCreate('dockGlassStrength', snapped);
+                    }
+                  } else if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+                    this.dockGlowSliding = false;
                     Haptics.tick();
                     this.commitDockGlassStrength(snapped, false);
-                  } else if (mode === SliderChangeMode.Moving) {
-                    AppStorage.setOrCreate('dockGlassStrength', snapped);
                   }
                 })
 
@@ -1058,11 +1077,13 @@ export struct SettingsAdvancedVisualPage {
                 .fontSize(Tokens.fsCaption)
                 .maxFontScale(1.15)
                 .fontWeight(this.dockGlowSlider === p.strength ? FontWeight.Bold : FontWeight.Medium)
-                .fontColor(this.dockGlowSlider === p.strength ? Tokens.accentInk : Tokens.fg)
+                .fontColor(this.glowPresetChipFg(this.dockGlowSlider === p.strength))
                 .padding({ left: 12, right: 12, top: 8, bottom: 8 })
                 .margin({ right: 8, bottom: 8 })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(this.dockGlowSlider === p.strength ? Tokens.accent : Tokens.surface2)
+                .backgroundColor(this.glowPresetChipBg(this.dockGlowSlider === p.strength))
+                .animation(Motion.flagshipSnappy(0, this.animationSpeed))
+                .accessibilityText(p.label + (this.dockGlowSlider === p.strength ? '，已选中' : ''))
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
                 .onClick(() => {
                   Haptics.tick();
@@ -1538,6 +1559,7 @@ export struct SettingsAdvancedVisualPage {
           .width(0)
           .height(0)
           .bindSheet($$this.sheetOpen, this.pickerSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.dockGlowSliding = false;
             if (this.activeSheet === 'dockGlass' && this.dockGlowSlider !== this.cfg.dockGlassStrength) {
               this.commitDockGlassStrength(this.dockGlowSlider, false);
             }

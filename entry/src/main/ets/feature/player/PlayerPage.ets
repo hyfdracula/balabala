@@ -453,7 +453,15 @@ import { PlayerIntroTabView, PlayerRelatedTabView } from './PlayerIntroTab';
 import { PlayerAiTabView } from './PlayerAiTab';
 import { formatSpeedBadgeText, PlayerFsFloatingPanel } from './PlayerFsFloatingPanel';
 import { playerAdjustSubtitlePosFs, playerComputeSubtitleBottomPad, playerComputeSubtitleFloorPad, playerSetSubtitleBtnMode, playerSetSubtitleBtnTapMode, playerShouldShowSubtitleCtrlBtn, playerShouldShowSubtitlePillInTopBar, playerSubtitleCtrlBtnLabel, PlayerSubtitleCtrlPill, PlayerSubtitleOverlay, PlayerSubtitleSheetHost, playerToggleCenterPlayBtn } from './PlayerSubtitleSheet';
-import { SubtitleBtnActionResult, playerResolveSubtitleBtnAction, playerShouldOverflowPortraitTopSubtitle } from './PlayerSubtitleRules';
+import {
+  SubtitleBtnActionResult,
+  SubtitleExternalSyncResult,
+  SubtitleSelectionPersistenceResult,
+  playerResolveSubtitleBtnAction,
+  playerResolveSubtitleExternalSync,
+  playerResolveSubtitleGlobalPersistence,
+  playerShouldOverflowPortraitTopSubtitle
+} from './PlayerSubtitleRules';
 import {
   AudioHandoffQueueResult,
   PlayerQuickAudioAction,
@@ -6628,26 +6636,33 @@ export struct PlayerPage {
     if (cfg.aiSummaryOn && this.aiError.indexOf('已在设置中关闭') >= 0) {
       this.aiError = '';
     }
-    const subOnChanged: boolean = this.lastGlobalSubtitleOn !== cfg.subtitleOn;
-    const subPrefChanged: boolean = this.lastSubtitlePref !== cfg.subtitlePref;
-    if (subPrefChanged) {
-      this.lastSubtitlePref = cfg.subtitlePref;
-    }
-    if (subOnChanged) {
-      this.lastGlobalSubtitleOn = cfg.subtitleOn;
-      this.subtitleOn = cfg.subtitleOn;
-      if (!this.subtitleOn) {
+    const officialTracksForSync: SubtitleTrackMeta[] = this.officialSubtitleTracks();
+    const subSync: SubtitleExternalSyncResult = playerResolveSubtitleExternalSync(
+      this.lastGlobalSubtitleOn,
+      this.lastSubtitlePref,
+      this.subtitleOn,
+      this.activeSubIdx,
+      this.userPickedSubtitleManually,
+      officialTracksForSync.length > 0,
+      cfg.subtitleOn,
+      cfg.subtitlePref
+    );
+    this.lastGlobalSubtitleOn = subSync.nextLastGlobalSubtitleOn;
+    this.lastSubtitlePref = subSync.nextLastSubtitlePref;
+    this.userPickedSubtitleManually = subSync.nextUserPickedManually;
+    if (subSync.subOnChanged) {
+      this.subtitleOn = subSync.nextSubtitleOn;
+      if (subSync.shouldClearCurrent) {
         this.activeSubIdx = -1;
         this.secondarySubIdx = -1;
         this.subtitleCues = [];
         this.secondarySubtitleCues = [];
         this.activeSubtitleText = '';
         this.activeSecondarySubText = '';
-      } else if (this.officialSubtitleTracks().length > 0 && this.activeSubIdx < 0) {
-        this.applyAutoSubtitlePreference(this.officialSubtitleTracks(), this.currentCid);
       }
-    } else if (subPrefChanged && !this.userPickedSubtitleManually && this.subtitleOn && this.officialSubtitleTracks().length > 0) {
-      this.applyAutoSubtitlePreference(this.officialSubtitleTracks(), this.currentCid);
+    }
+    if (subSync.shouldAutoApply) {
+      this.applyAutoSubtitlePreference(officialTracksForSync, this.currentCid);
     }
     this.autoRotateMode = resolveAutoRotateMode(cfg);
     this.autoRotateLargeScreenFs = cfg.autoRotateLargeScreenFullscreen;
@@ -7091,6 +7106,7 @@ export struct PlayerPage {
     const cfg: AppSettings = PrefsStore.settings();
     this.subtitleOn = cfg.subtitleOn;
     this.lastGlobalSubtitleOn = cfg.subtitleOn;
+    this.lastSubtitlePref = cfg.subtitlePref;
     this.aiContextCues = [];
     this.aiContextSource = '';
     this.aiAsrLoading = false;
@@ -7202,9 +7218,15 @@ export struct PlayerPage {
     }
   }
 
+  private persistGlobalSubtitleOn(enabled: boolean): void {
+    this.lastGlobalSubtitleOn = enabled;
+    PrefsStore.setSubtitleOn(enabled);
+  }
+
   private async selectSubtitleTrack(idx: number, hintLongPressMenu: boolean = false): Promise<void> {
     this.userPickedSubtitleManually = true;
     const hintSuffix: string = hintLongPressMenu ? ' · 长按选轨与样式' : '';
+    const curGlobalSubOn: boolean = PrefsStore.settings().subtitleOn;
     if (idx < 0 || idx >= this.subtitleTracks.length) {
       if (this.activeSubIdx >= 0 && this.activeSubIdx < this.subtitleTracks.length) {
         this.lastManualSubIdx = this.activeSubIdx;
@@ -7216,20 +7238,23 @@ export struct PlayerPage {
       this.secondarySubtitleCues = [];
       this.activeSubtitleText = '';
       this.activeSecondarySubText = '';
-      Toast.info('已关闭当前视频字幕' + hintSuffix);
+      const closePersist: SubtitleSelectionPersistenceResult = playerResolveSubtitleGlobalPersistence(
+        idx,
+        this.subtitleTracks.length,
+        false,
+        false,
+        curGlobalSubOn
+      );
+      if (closePersist.shouldPersist) {
+        this.persistGlobalSubtitleOn(closePersist.nextGlobalSubtitleOn);
+      }
+      Toast.info('已关闭字幕' + hintSuffix);
       return;
     }
     const reqCid: number = this.currentCid;
-    this.subtitleOn = true;
-    this.activeSubIdx = idx;
-    this.lastManualSubIdx = idx;
     const track: SubtitleTrackMeta = this.subtitleTracks[idx];
-    if (this.secondarySubIdx === idx) {
-      this.secondarySubIdx = -1;
-      this.secondarySubtitleCues = [];
-      this.activeSecondarySubText = '';
-    }
-    if (track.id === ASR_LOCAL_TRACK_ID || track.url === '__asr__') {
+    const isAsrTrack: boolean = track.id === ASR_LOCAL_TRACK_ID || track.url === '__asr__';
+    if (isAsrTrack) {
       let cues: SubtitleCue[] = this.asrSubtitleCues;
       if (cues.length === 0) {
         const cached: AsrCachedSubtitleRecord | null = AiClientApi.loadAsrSubtitleCache(this.currentBvid, reqCid);
@@ -7244,6 +7269,24 @@ export struct PlayerPage {
         Toast.info('本地转写缓存不可用，请重新发起语音转写');
         return;
       }
+      this.subtitleOn = true;
+      this.activeSubIdx = idx;
+      this.lastManualSubIdx = idx;
+      if (this.secondarySubIdx === idx) {
+        this.secondarySubIdx = -1;
+        this.secondarySubtitleCues = [];
+        this.activeSecondarySubText = '';
+      }
+      const asrPersist: SubtitleSelectionPersistenceResult = playerResolveSubtitleGlobalPersistence(
+        idx,
+        this.subtitleTracks.length,
+        true,
+        true,
+        curGlobalSubOn
+      );
+      if (asrPersist.shouldPersist) {
+        this.persistGlobalSubtitleOn(asrPersist.nextGlobalSubtitleOn);
+      }
       this.subtitleCues = cues;
       this.syncSubtitleAtMs(this.currentMs);
       this.aiContextCues = cues;
@@ -7254,6 +7297,24 @@ export struct PlayerPage {
         Toast.ok('主字幕：' + track.lanDoc + hintSuffix);
       }
       return;
+    }
+    this.subtitleOn = true;
+    this.activeSubIdx = idx;
+    this.lastManualSubIdx = idx;
+    if (this.secondarySubIdx === idx) {
+      this.secondarySubIdx = -1;
+      this.secondarySubtitleCues = [];
+      this.activeSecondarySubText = '';
+    }
+    const openPersist: SubtitleSelectionPersistenceResult = playerResolveSubtitleGlobalPersistence(
+      idx,
+      this.subtitleTracks.length,
+      false,
+      false,
+      curGlobalSubOn
+    );
+    if (openPersist.shouldPersist) {
+      this.persistGlobalSubtitleOn(openPersist.nextGlobalSubtitleOn);
     }
     const cues: SubtitleCue[] = await BiliVideoApi.fetchSubtitleCuesByUrl(track.url);
     if (this.pageDisposed || reqCid !== this.currentCid || this.activeSubIdx !== idx) {
@@ -7277,8 +7338,6 @@ export struct PlayerPage {
       return;
     }
     const reqCid: number = this.currentCid;
-    this.subtitleOn = true;
-    this.secondarySubIdx = idx;
     const track: SubtitleTrackMeta = this.subtitleTracks[idx];
     if (track.id === ASR_LOCAL_TRACK_ID || track.url === '__asr__') {
       let cues: SubtitleCue[] = this.asrSubtitleCues;
@@ -7291,11 +7350,21 @@ export struct PlayerPage {
           this.asrSubtitleEstimatedTs = cached.estimatedTimestamps;
         }
       }
+      if (cues.length === 0) {
+        Toast.info('本地转写缓存不可用，请重新发起语音转写');
+        return;
+      }
+      this.subtitleOn = true;
+      this.secondarySubIdx = idx;
+      this.persistGlobalSubtitleOn(true);
       this.secondarySubtitleCues = cues;
       this.syncSubtitleAtMs(this.currentMs);
       Toast.ok('双语副字幕：' + track.lanDoc);
       return;
     }
+    this.subtitleOn = true;
+    this.secondarySubIdx = idx;
+    this.persistGlobalSubtitleOn(true);
     const cues: SubtitleCue[] = await BiliVideoApi.fetchSubtitleCuesByUrl(track.url);
     if (this.pageDisposed || reqCid !== this.currentCid || this.secondarySubIdx !== idx) {
       return;
@@ -16655,10 +16724,13 @@ export struct PlayerPage {
           .fontSize(42)
           .maxFontScale(1.15)
           .fontColor(['#F2FFFFFF'])
-          .shadow({ radius: 10, color: '#8C000000', offsetX: 0, offsetY: 2 })
+          .symbolShadow(Mat.videoMinimalSymbolShadow())
       }
+      .id('player_center_play_minimal')
+      .accessibilityText('播放')
       .width(62)
       .height(62)
+      .clip(false)
       .backgroundColor(Color.Transparent)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.88 })
       .onClick(() => {
@@ -16672,6 +16744,8 @@ export struct PlayerPage {
           .maxFontScale(1.15)
           .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#F2FFFFFF')])
       }
+      .id('player_center_play_orb')
+      .accessibilityText('播放')
       .width(62)
       .height(62)
       .borderRadius(31)

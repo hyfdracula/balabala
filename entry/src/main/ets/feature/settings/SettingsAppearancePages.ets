@@ -59,7 +59,9 @@ import {
   SettingsLinkRow,
   SettingsSwitch,
   SettingsToggleRow,
-  settingsCardBorder
+  settingsCardBorder,
+  settingsReactiveChipBg,
+  settingsReactiveChipFg
 } from './SettingsWidgets';
 
 export {
@@ -160,6 +162,7 @@ export struct SettingsAppearancePage {
   @StorageLink('winHeightVp') winHeightVp: number = 844;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
@@ -213,7 +216,18 @@ export struct SettingsAppearancePage {
 
   private syncFromStore(): void {
     this.cfg = PrefsStore.settings();
+    if (!this.dockOffsetSliding) {
+      this.dockOffsetSlider = normalizeDockBottomOffset(this.cfg.dockBottomOffsetVp);
+    }
     this.lastRev = this.settingsRev;
+  }
+
+  private presetChipBg(selected: boolean): string {
+    return settingsReactiveChipBg(selected, this.themeDark, this.pureBlackDark, this.accentRev);
+  }
+
+  private presetChipFg(selected: boolean): string {
+    return settingsReactiveChipFg(selected, this.themeDark, this.pureBlackDark, this.accentRev, false);
   }
 
   private onSettingsRev(): void {
@@ -680,15 +694,13 @@ export struct SettingsAppearancePage {
                 .fontWeight(this.cfg.fontScale !== FONT_SCALE_SYSTEM && Math.abs(this.cfg.fontScale - p.scale) < 0.005
                   ? FontWeight.Bold
                   : FontWeight.Medium)
-                .fontColor(this.cfg.fontScale !== FONT_SCALE_SYSTEM && Math.abs(this.cfg.fontScale - p.scale) < 0.005
-                  ? Tokens.accentInk
-                  : Tokens.fg)
+                .fontColor(this.presetChipFg(this.cfg.fontScale !== FONT_SCALE_SYSTEM && Math.abs(this.cfg.fontScale - p.scale) < 0.005))
                 .padding({ left: 12, right: 12, top: 8, bottom: 8 })
                 .margin({ right: 8, bottom: 8 })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(this.cfg.fontScale !== FONT_SCALE_SYSTEM && Math.abs(this.cfg.fontScale - p.scale) < 0.005
-                  ? Tokens.accent
-                  : Tokens.surface2)
+                .backgroundColor(this.presetChipBg(this.cfg.fontScale !== FONT_SCALE_SYSTEM && Math.abs(this.cfg.fontScale - p.scale) < 0.005))
+                .animation(Motion.flagshipSnappy(0, this.animationSpeed))
+                .accessibilityText(p.label + (this.cfg.fontScale !== FONT_SCALE_SYSTEM && Math.abs(this.cfg.fontScale - p.scale) < 0.005 ? '，已选中' : ''))
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
                 .onClick(() => {
                   Haptics.tick();
@@ -927,15 +939,13 @@ export struct SettingsAppearancePage {
                 .fontWeight(this.cfg.uiScale !== UI_SCALE_SYSTEM && Math.abs(this.cfg.uiScale - p.scale) < 0.005
                   ? FontWeight.Bold
                   : FontWeight.Medium)
-                .fontColor(this.cfg.uiScale !== UI_SCALE_SYSTEM && Math.abs(this.cfg.uiScale - p.scale) < 0.005
-                  ? Tokens.accentInk
-                  : Tokens.fg)
+                .fontColor(this.presetChipFg(this.cfg.uiScale !== UI_SCALE_SYSTEM && Math.abs(this.cfg.uiScale - p.scale) < 0.005))
                 .padding({ left: 12, right: 12, top: 8, bottom: 8 })
                 .margin({ right: 8, bottom: 8 })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(this.cfg.uiScale !== UI_SCALE_SYSTEM && Math.abs(this.cfg.uiScale - p.scale) < 0.005
-                  ? Tokens.accent
-                  : Tokens.surface2)
+                .backgroundColor(this.presetChipBg(this.cfg.uiScale !== UI_SCALE_SYSTEM && Math.abs(this.cfg.uiScale - p.scale) < 0.005))
+                .animation(Motion.flagshipSnappy(0, this.animationSpeed))
+                .accessibilityText(p.label + (this.cfg.uiScale !== UI_SCALE_SYSTEM && Math.abs(this.cfg.uiScale - p.scale) < 0.005 ? '，已选中' : ''))
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
                 .onClick(() => {
                   Haptics.tick();
@@ -1474,11 +1484,13 @@ export struct SettingsAppearancePage {
                 .fontSize(Tokens.fsCaption)
                 .maxFontScale(1.15)
                 .fontWeight(this.dockOffsetSlider === p.offsetVp ? FontWeight.Bold : FontWeight.Medium)
-                .fontColor(this.dockOffsetSlider === p.offsetVp ? Tokens.accentInk : Tokens.fg)
+                .fontColor(this.presetChipFg(this.dockOffsetSlider === p.offsetVp))
                 .padding({ left: 12, right: 12, top: 8, bottom: 8 })
                 .margin({ right: 8, bottom: 8 })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(this.dockOffsetSlider === p.offsetVp ? Tokens.accent : Tokens.surface2)
+                .backgroundColor(this.presetChipBg(this.dockOffsetSlider === p.offsetVp))
+                .animation(Motion.flagshipSnappy(0, this.animationSpeed))
+                .accessibilityText(p.label + (this.dockOffsetSlider === p.offsetVp ? '，已选中' : ''))
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
                 .onClick(() => {
                   Haptics.tick();

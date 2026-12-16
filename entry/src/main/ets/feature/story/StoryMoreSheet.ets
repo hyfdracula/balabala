@@ -51,12 +51,15 @@ export struct StoryMoreSheetView {
   @Prop hasValidVideo: boolean = true;
   @Prop alreadyMarked: boolean = false;
   @Prop autoNextEnabled: boolean = true;
+  @Prop subtitleActive: boolean = false;
+  @Prop subtitleStatusText: string = '';
   @Prop bottomInset: number = 0;
 
   onWatchLater: () => void = () => {};
   onCopyLink: () => void = () => {};
   onOpenDetail: () => void = () => {};
   onOpenQuality: () => void = () => {};
+  onOpenSubtitle: () => void = () => {};
   onOpenMusicPlayer: () => void = () => {};
   onToggleAutoNext: (enabled: boolean) => void = () => {};
   onSelectNotInterested: (reason: VideoNotInterestedReason) => void = () => {};
@@ -123,6 +126,43 @@ export struct StoryMoreSheetView {
             })
           }
           .width('100%')
+
+          Row({ space: 10 }) {
+            SymbolGlyph($r('sys.symbol.AI_subtitles'))
+              .fontSize(17)
+              .fontColor([this.subtitleActive ? Tokens.accent : Tokens.fg])
+            Column({ space: 1 }) {
+              Text('AI / CC 字幕')
+                .fontSize(Tokens.fsFoot)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.fg)
+              Text(this.subtitleStatusText !== '' ? this.subtitleStatusText : '管理当前视频字幕轨、双语副字幕与样式')
+                .fontSize(11)
+                .fontColor(this.subtitleActive ? Tokens.accent : Tokens.dim2)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+            Text(this.subtitleActive ? '已开启' : '选轨/样式')
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.subtitleActive ? Tokens.accentInk : Tokens.accent)
+              .padding({ left: 11, right: 11, top: 5, bottom: 5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.subtitleActive ? Tokens.accent : Tokens.accentSoft)
+          }
+          .id('story_more_subtitle_btn')
+          .width('100%')
+          .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(Tokens.surface2)
+          .alignItems(VerticalAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+          .onClick(() => {
+            Haptics.tap();
+            this.onOpenSubtitle();
+          })
 
           Row({ space: 10 }) {
             SymbolGlyph($r('sys.symbol.headphones'))

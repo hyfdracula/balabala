@@ -244,7 +244,7 @@ const FALLBACK_KNOWN_SETTING_KEYS: string[] = [
   'hdrPlayEnabled', 'preferVideoCodec', 'playerEngine', 'cdnNode', 'gesturePreset', 'doubleTapAction',
   'longPressSpeed', 'sponsorBlockOn', 'homeFilter', 'dynLayout', 'dynSwipeMode', 'blockDynLive',
   'blockSoftAdDyn', 'blockSoftAdComment', 'commentCardSpacing', 'aiSummaryOn', 'danmakuOn',
-  'danmakuOpacity', 'danmakuFontScale', 'subtitleOn', 'webDavUrl', 'webDavRemoteDir',
+  'danmakuOpacity', 'danmakuFontScale', 'subtitleOn', 'storySubtitleOn', 'webDavUrl', 'webDavRemoteDir',
   'simpleSettingsMode', 'exitConfirmMode', 'upRemarks', 'playerLayout', 'playerActionBar',
   'mineModules', 'audioOnlyMode', 'playerFsOrientSwitchBtn', 'landscapeFsSwipeDownPortrait',
   'playerSeasonShowPreview'

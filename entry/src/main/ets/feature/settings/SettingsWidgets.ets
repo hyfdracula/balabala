@@ -757,6 +757,67 @@ export struct SettingsBannerCard {
 }
 
 /**
+ * 响应式设置芯片 / 选项配色解析器（通过入参显式读取 `themeDark` / `pureBlackDark` / `accentRev`
+ * 保证 ArkUI 细粒度依赖追踪在深浅色、纯黑 OLED 与自定义强调色切换时实时重绘）。
+ */
+export function settingsReactiveToken(
+  tokenColor: string,
+  themeDark: boolean,
+  pureBlackDark: boolean,
+  accentRev: number
+): string {
+  return (themeDark || !themeDark) && (pureBlackDark || !pureBlackDark) && accentRev >= 0
+    ? tokenColor
+    : tokenColor;
+}
+
+export function settingsReactiveChipBg(
+  selected: boolean,
+  themeDark: boolean,
+  pureBlackDark: boolean,
+  accentRev: number
+): string {
+  return settingsReactiveToken(selected ? Tokens.accent : Tokens.surface2, themeDark, pureBlackDark, accentRev);
+}
+
+export function settingsReactiveChipFg(
+  selected: boolean,
+  themeDark: boolean,
+  pureBlackDark: boolean,
+  accentRev: number,
+  dimInactive: boolean = false
+): string {
+  return settingsReactiveToken(
+    selected ? Tokens.accentInk : (dimInactive ? Tokens.dim : Tokens.fg),
+    themeDark,
+    pureBlackDark,
+    accentRev
+  );
+}
+
+export function settingsReactiveOptionLabelColor(
+  selected: boolean,
+  themeDark: boolean,
+  pureBlackDark: boolean,
+  accentRev: number
+): string {
+  return settingsReactiveToken(selected ? Tokens.accent : Tokens.fg, themeDark, pureBlackDark, accentRev);
+}
+
+export function settingsReactiveOptionBg(
+  selected: boolean,
+  themeDark: boolean,
+  pureBlackDark: boolean,
+  accentRev: number,
+  transparentInactive: boolean = false
+): ResourceColor {
+  if ((themeDark || !themeDark) && (pureBlackDark || !pureBlackDark) && accentRev >= 0) {
+    return selected ? Tokens.accentSoft : (transparentInactive ? Color.Transparent : Tokens.surface2);
+  }
+  return transparentInactive ? Color.Transparent : Tokens.surface2;
+}
+
+/**
  * 锚点液态玻璃多选一下拉卡内容（用于 bindPopup + springSnappy 轻弹 + 勾选形变 + 刻度触感）。
  */
 @Component
@@ -766,7 +827,24 @@ export struct AnchorPopupOptions {
   onPick: (id: string) => void = () => {};
 
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+
+  private labelColor(selected: boolean): string {
+    return settingsReactiveOptionLabelColor(selected, this.themeDark, this.pureBlackDark, this.accentRev);
+  }
+
+  private descColor(): string {
+    return settingsReactiveToken(Tokens.dim2, this.themeDark, this.pureBlackDark, this.accentRev);
+  }
+
+  private rowBg(selected: boolean): ResourceColor {
+    return settingsReactiveOptionBg(selected, this.themeDark, this.pureBlackDark, this.accentRev, true);
+  }
+
+  private checkColor(): string {
+    return settingsReactiveToken(Tokens.accent, this.themeDark, this.pureBlackDark, this.accentRev);
+  }
 
   build() {
     Column({ space: 4 }) {
@@ -776,11 +854,11 @@ export struct AnchorPopupOptions {
             Text(opt.label)
               .fontSize(Tokens.fsBody)
               .fontWeight(this.selectedId === opt.id ? FontWeight.Bold : FontWeight.Normal)
-              .fontColor(this.selectedId === opt.id ? Tokens.accent : Tokens.fg)
+              .fontColor(this.labelColor(this.selectedId === opt.id))
             if (opt.desc !== undefined && opt.desc !== '') {
               Text(opt.desc)
                 .fontSize(11)
-                .fontColor(Tokens.dim2)
+                .fontColor(this.descColor())
                 .maxLines(2)
             }
           }
@@ -790,14 +868,15 @@ export struct AnchorPopupOptions {
           if (this.selectedId === opt.id) {
             SymbolGlyph($r('sys.symbol.checkmark'))
               .fontSize(16)
-              .fontColor([Tokens.accent])
+              .fontColor([this.checkColor()])
               .symbolEffect(Motion.bounceEffect(EffectDirection.UP), true)
           }
         }
         .width('100%')
         .padding({ left: 12, right: 12, top: 10, bottom: 10 })
         .borderRadius(Tokens.rMd)
-        .backgroundColor(this.selectedId === opt.id ? Tokens.accentSoft : Color.Transparent)
+        .backgroundColor(this.rowBg(this.selectedId === opt.id))
+        .accessibilityText(opt.label + (this.selectedId === opt.id ? '，已选中' : ''))
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
         .onClick(() => {
           Haptics.tick();
@@ -818,12 +897,36 @@ export struct OptionSheetContent {
   @Prop selectedId: string = '';
   onPick: (id: string) => void = () => {};
 
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+
+  private titleColor(): string {
+    return settingsReactiveToken(Tokens.fg, this.themeDark, this.pureBlackDark, this.accentRev);
+  }
+
+  private rowLabelColor(selected: boolean): string {
+    return settingsReactiveOptionLabelColor(selected, this.themeDark, this.pureBlackDark, this.accentRev);
+  }
+
+  private rowDescColor(): string {
+    return settingsReactiveToken(Tokens.dim2, this.themeDark, this.pureBlackDark, this.accentRev);
+  }
+
+  private rowBgColor(selected: boolean): ResourceColor {
+    return settingsReactiveOptionBg(selected, this.themeDark, this.pureBlackDark, this.accentRev, false);
+  }
+
+  private checkIconColor(): string {
+    return settingsReactiveToken(Tokens.accent, this.themeDark, this.pureBlackDark, this.accentRev);
+  }
+
   build() {
     Column({ space: 8 }) {
       Text(this.title)
         .fontSize(Tokens.fsSection)
         .fontWeight(FontWeight.Bold)
-        .fontColor(Tokens.fg)
+        .fontColor(this.titleColor())
         .width('100%')
         .padding({ left: 4, bottom: 6 })
 
@@ -835,11 +938,11 @@ export struct OptionSheetContent {
                 Text(opt.label)
                   .fontSize(Tokens.fsBody)
                   .fontWeight(this.selectedId === opt.id ? FontWeight.Bold : FontWeight.Normal)
-                  .fontColor(this.selectedId === opt.id ? Tokens.accent : Tokens.fg)
+                  .fontColor(this.rowLabelColor(this.selectedId === opt.id))
                 if (opt.desc !== undefined && opt.desc !== '') {
                   Text(opt.desc)
                     .fontSize(11.5)
-                    .fontColor(Tokens.dim2)
+                    .fontColor(this.rowDescColor())
                 }
               }
               .layoutWeight(1)
@@ -848,14 +951,15 @@ export struct OptionSheetContent {
               if (this.selectedId === opt.id) {
                 SymbolGlyph($r('sys.symbol.checkmark'))
                   .fontSize(17)
-                  .fontColor([Tokens.accent])
+                  .fontColor([this.checkIconColor()])
                   .symbolEffect(Motion.bounceEffect(EffectDirection.UP), true)
               }
             }
             .width('100%')
             .padding({ left: 14, right: 14, top: 12, bottom: 12 })
             .borderRadius(Tokens.rMd)
-            .backgroundColor(this.selectedId === opt.id ? Tokens.accentSoft : Tokens.surface2)
+            .backgroundColor(this.rowBgColor(this.selectedId === opt.id))
+            .accessibilityText(opt.label + (this.selectedId === opt.id ? '，已选中' : ''))
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
             .onClick(() => {
               Haptics.tick();
@@ -903,37 +1007,19 @@ export struct SettingsChipSelectorRow {
   }
 
   private chipBgColor(selected: boolean): string {
-    const darkFlag: boolean = this.themeDark;
-    const blackFlag: boolean = this.pureBlackDark;
-    const revFlag: number = this.accentRev;
-    if ((darkFlag || !darkFlag) && (blackFlag || !blackFlag) && revFlag >= 0) {
-      return selected ? Tokens.accent : Tokens.surface2;
-    }
-    return Tokens.surface2;
+    return settingsReactiveChipBg(selected, this.themeDark, this.pureBlackDark, this.accentRev);
   }
 
   private chipFgColor(selected: boolean): string {
-    const darkFlag: boolean = this.themeDark;
-    const blackFlag: boolean = this.pureBlackDark;
-    const revFlag: number = this.accentRev;
-    if ((darkFlag || !darkFlag) && (blackFlag || !blackFlag) && revFlag >= 0) {
-      return selected ? Tokens.accentInk : Tokens.fg;
-    }
-    return Tokens.fg;
+    return settingsReactiveChipFg(selected, this.themeDark, this.pureBlackDark, this.accentRev, false);
   }
 
   private titleColor(): string {
-    const darkFlag: boolean = this.themeDark;
-    const blackFlag: boolean = this.pureBlackDark;
-    const revFlag: number = this.accentRev;
-    return (darkFlag || !darkFlag) && (blackFlag || !blackFlag) && revFlag >= 0 ? Tokens.fg : Tokens.fg;
+    return settingsReactiveToken(Tokens.fg, this.themeDark, this.pureBlackDark, this.accentRev);
   }
 
   private subtitleColor(): string {
-    const darkFlag: boolean = this.themeDark;
-    const blackFlag: boolean = this.pureBlackDark;
-    const revFlag: number = this.accentRev;
-    return (darkFlag || !darkFlag) && (blackFlag || !blackFlag) && revFlag >= 0 ? Tokens.dim2 : Tokens.dim2;
+    return settingsReactiveToken(Tokens.dim2, this.themeDark, this.pureBlackDark, this.accentRev);
   }
 
   build() {

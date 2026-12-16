@@ -280,6 +280,7 @@ const PLAYBACK_FIELDS: Set<string> = new Set<string>([
   'asrModel',
   'asrApiKey',
   'subtitleOn',
+  'storySubtitleOn',
   'subtitlePref',
   'subtitleFontSize',
   'secondarySubFontSize',

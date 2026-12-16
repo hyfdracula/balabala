@@ -175,6 +175,15 @@ import {
   storyComputeCommentStagePose
 } from './StoryCommentMotion';
 import { StoryCommentSheetController, StoryCommentSheetView } from './StoryCommentSheet';
+import { makeSettingsAnchorParam } from '../settings/SettingsRegistry';
+import { storyShouldShowTopSubtitlePill } from './StorySubtitleRules';
+import {
+  StorySubtitleController,
+  StorySubtitleModel,
+  StorySubtitleOverlay,
+  StorySubtitleSheetHost,
+  StoryTopSubtitlePill
+} from './StorySubtitleView';
 import {
   StoryActionCountStore,
   storyBuildActionAccessibility,
@@ -315,6 +324,9 @@ export struct StoryPage {
   @State private activeAcceptQualities: number[] = [];
   @State private qualitySheetOpen: boolean = false;
   @State private moreSheetOpen: boolean = false;
+  @State private subtitleSheetOpen: boolean = false;
+  @State private subModel: StorySubtitleModel = new StorySubtitleModel();
+  private subCtrl: StorySubtitleController = new StorySubtitleController(this.subModel);
   @State private storyFeedSourceLabel: string = '';
   private pendingAdvanceAfterDislikeIdx: number = -1;
   // 首页底部 Story 入口圆钮与视频卡片一镜到底展开/归位转场状态
@@ -379,6 +391,7 @@ export struct StoryPage {
     const active: StoryPlayerSlot | null = this.activeSlot();
     if (active !== null && !this.isSeeking && !this.isPanSeeking && active.currentMs > 0 && active.currentMs !== this.currentMs) {
       this.currentMs = active.currentMs;
+      this.subCtrl.syncAtMs(active.currentMs);
     }
     if (this.commentSheetOpen && !this.commentHost.dismissing) {
       this.syncStoryCommentStagePose(true, this.commentSheetExpanded, false);
@@ -521,6 +534,7 @@ export struct StoryPage {
     slot.currentMs = targetMs;
     this.currentMs = targetMs;
     this.dmHitBridge.setTimeMs(targetMs);
+    this.subCtrl.syncAtMs(targetMs);
     this.danmakuSeekRev += 1;
     if (this.storyDanmakuOn && this.currentCid > 0) {
       this.ensureStoryDanmakuForMs(targetMs, this.sessionSeq);
@@ -820,6 +834,49 @@ export struct StoryPage {
       slot.colorGlFailed = false;
     });
     this.syncActiveColorState();
+    this.subCtrl.onPlaybackPrefsChanged(() => this.currentMs);
+  }
+
+  private loadStorySubtitlesForActive(bvid: string, cid: number): void {
+    if (bvid === '' || cid <= 0) {
+      return;
+    }
+    this.subCtrl.loadMetaForActive(bvid, cid, () => this.currentMs, () => {
+      const slot: StoryPlayerSlot | null = this.activeSlot();
+      if (slot !== null && slot.bvid === bvid && slot.cid === cid) {
+        this.markSlotAsVr(slot);
+      }
+    });
+  }
+
+  private shouldShowStoryTopSubtitlePill(): boolean {
+    const revTouch: number = this.playbackRev + this.subModel.tracks.length + (this.subModel.hasCues ? 1 : 0);
+    if (revTouch < 0) {
+      return false;
+    }
+    return storyShouldShowTopSubtitlePill(
+      PrefsStore.settings().playerSubtitleBtnMode,
+      this.subCtrl.hasSubtitleOrAsrAvailable(),
+      this.stageW,
+      this.activeSlideIsVr || this.activeSlideVrOn,
+      this.playerQuickAudioBtn,
+      !(this.storyTwoFingerImmersive && this.storyHideImmersiveBtn)
+    );
+  }
+
+  private openAsrSettingsFromStory(): void {
+    this.subtitleSheetOpen = false;
+    this.moreSheetOpen = false;
+    this.stack.pushPathByName('settings_ai', makeSettingsAnchorParam('asr_section'));
+  }
+
+  private handleStorySubtitleBtnTrigger(trigger: 'tap' | 'long_press'): void {
+    this.subCtrl.handleTopBarTrigger(
+      trigger,
+      () => this.currentMs,
+      () => { this.subtitleSheetOpen = true; },
+      () => { this.openAsrSettingsFromStory(); }
+    );
   }
 
   private resolveSlideColorKind(itemId: string, _rev: number): ColorSurfaceKind {
@@ -905,7 +962,8 @@ export struct StoryPage {
       this.dmComposeOpen ||
       this.dmSettingsSheetOpen ||
       this.qualitySheetOpen ||
-      this.moreSheetOpen;
+      this.moreSheetOpen ||
+      this.subtitleSheetOpen;
   }
 
   private shouldBlockSingleFingerForTwoFinger(): boolean {
@@ -1383,6 +1441,7 @@ export struct StoryPage {
         slot.currentMs = ms;
         if (this.activeSlotId === itemId) {
           this.dmHitBridge.setTimeMs(ms);
+          this.subCtrl.syncAtMs(ms);
           if (this.storyDanmakuOn && this.currentCid > 0) {
             this.ensureStoryDanmakuForMs(ms, this.sessionSeq);
           }
@@ -1410,6 +1469,7 @@ export struct StoryPage {
         }
         if (this.activeSlotId === itemId) {
           this.durationMs = durMs;
+          this.subCtrl.updateDurationMs(durMs);
         }
       },
       onBuffering: (buf: boolean) => {
@@ -1537,6 +1597,7 @@ export struct StoryPage {
         if (this.activeSlotId === itemId) {
           this.currentMs = targetMs;
           this.dmHitBridge.setTimeMs(targetMs);
+          this.subCtrl.syncAtMs(targetMs);
           this.danmakuSeekRev += 1;
           if (this.storyDanmakuOn && this.currentCid > 0) {
             this.ensureStoryDanmakuForMs(targetMs, this.sessionSeq);
@@ -1575,6 +1636,7 @@ export struct StoryPage {
             slot.currentMs = 0;
             this.currentMs = 0;
             this.dmHitBridge.setTimeMs(0);
+            this.subCtrl.syncAtMs(0);
             this.danmakuSeekRev += 1;
             slot.ctrl.seekTo(0);
             slot.ctrl.syncExternalSeekPosition(0);
@@ -2117,6 +2179,7 @@ export struct StoryPage {
       this.dmSettingsSheetOpen = false;
       this.qualitySheetOpen = false;
       this.moreSheetOpen = false;
+      this.subtitleSheetOpen = false;
       SafeArea.enterImmersiveBars(this.immersiveBarToken);
       Toast.info(this.storyTwoFingerImmersive
         ? '纯净沉浸模式：双指长按、暂停或按返回键退出'
@@ -2409,6 +2472,7 @@ export struct StoryPage {
       if (this.storyDanmakuOn && this.danmakus.length === 0) {
         void this.loadDanmakuFor(cid, this.sessionSeq);
       }
+      this.loadStorySubtitlesForActive(bvid, cid);
     }
 
     if (stream === null) {
@@ -2608,6 +2672,12 @@ export struct StoryPage {
     this.loadingDmSegments.clear();
     this.dmSegFailAt.clear();
     this.danmakuSeekRev += 1;
+    const subInitBv: string = (existingSlot !== undefined && existingSlot.bvid !== '') ? existingSlot.bvid : this.resolveItemBvid(targetItem);
+    const subInitCid: number = (existingSlot !== undefined && existingSlot.cid > 0) ? existingSlot.cid : targetItem.cid;
+    this.subCtrl.resetForSlide(subInitBv, subInitCid, targetItem.duration * 1000, targetItem.duration);
+    if (subInitBv !== '' && subInitCid > 0) {
+      this.loadStorySubtitlesForActive(subInitBv, subInitCid);
+    }
     this.isSeeking = false;
     this.isPanSeeking = false;
     this.gestureHud.seekCancelArmed = false;
@@ -2711,6 +2781,7 @@ export struct StoryPage {
       }
       this.currentMs = existingSlot.currentMs;
       this.dmHitBridge.setTimeMs(existingSlot.currentMs);
+      this.subCtrl.syncAtMs(existingSlot.currentMs);
       this.playError = '';
       this.firstFrameReady = existingSlot.firstFrameReady || existingSlot.ctrl.isFirstFrameEmitted();
       this.isBuffering = false;
@@ -3880,6 +3951,7 @@ export struct StoryPage {
     SafeArea.enterPlayerOrientationScope(this.storyOrientToken);
     this.syncKeepScreenOnState(true);
     this.storyDanmakuOn = PrefsStore.settings().storyDanmakuOn;
+    this.subCtrl.initFromPrefs();
     this.syncDanmakuFromPrefs();
     this.commentCtrl.sortMode = PrefsStore.settings().defaultCommentSort === 2 ? 2 : 3;
     this.commentSheetExpanded = this.resolveRememberedStoryCommentExpanded();
@@ -3970,6 +4042,7 @@ export struct StoryPage {
     }
     this.clearSingleTapTimer();
     this.commentHost.dispose();
+    this.subCtrl.dispose();
     this.gestureHud.disposeTimers();
     this.resetTwoFingerImmersiveState();
     this.clearStallWatchdog();
@@ -4790,6 +4863,7 @@ export struct StoryPage {
     Haptics.tap();
     this.qualitySheetOpen = false;
     this.moreSheetOpen = false;
+    this.subtitleSheetOpen = false;
     this.commentSheetOpen = false;
     this.favSheetOpen = false;
     this.dmComposeOpen = false;
@@ -5281,11 +5355,15 @@ export struct StoryPage {
       Stack({ alignContent: Alignment.Center }) {
         SymbolGlyph($r('sys.symbol.play_fill'))
           .fontSize(48)
+          .maxFontScale(1.15)
           .fontColor(['#F2FFFFFF'])
-          .shadow({ radius: 10, color: '#8C000000', offsetX: 0, offsetY: 2 })
+          .symbolShadow(Mat.videoMinimalSymbolShadow())
       }
+      .id('story_center_play_minimal')
+      .accessibilityText('播放')
       .width(72)
       .height(72)
+      .clip(false)
       .backgroundColor(Color.Transparent)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.88 })
       .onClick(() => {
@@ -5295,8 +5373,11 @@ export struct StoryPage {
       Stack({ alignContent: Alignment.Center }) {
         SymbolGlyph($r('sys.symbol.play_fill'))
           .fontSize(38)
+          .maxFontScale(1.15)
           .fontColor([Mat.videoCtrlIcon(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF')])
       }
+      .id('story_center_play_orb')
+      .accessibilityText('播放')
       .width(72)
       .height(72)
       .borderRadius(36)
@@ -5534,6 +5615,20 @@ export struct StoryPage {
             Haptics.tap();
             this.qualitySheetOpen = true;
           })
+
+          if (this.shouldShowStoryTopSubtitlePill()) {
+            StoryTopSubtitlePill({
+              subModel: this.subModel,
+              stageW: this.stageW,
+              immersive: this.isStoryControlsImmersiveActive(),
+              inScope: inScope,
+              themeDark: this.themeDark,
+              materialQuality: this.materialQuality,
+              onTap: () => { this.handleStorySubtitleBtnTrigger('tap'); },
+              onLongTap: () => { this.handleStorySubtitleBtnTrigger('long_press'); },
+              onTouchActive: (active: boolean) => { this.actionRailTouchActive = active; }
+            })
+          }
 
           if (this.playerQuickAudioBtn) {
             Stack({ alignContent: Alignment.Center }) {
@@ -5809,6 +5904,8 @@ export struct StoryPage {
       hasValidVideo: this.currentItem() !== null,
       alreadyMarked: this.isCurrentStoryDisliked(),
       autoNextEnabled: this.playbackRev >= 0 ? PrefsStore.settings().notInterestedAutoNext : true,
+      subtitleActive: this.subModel.asrLoading || (this.subModel.subtitleOn && this.subModel.activeSubIdx >= 0 && this.subModel.tracks.length > 0),
+      subtitleStatusText: this.playbackRev >= 0 && this.subModel.tracks.length >= 0 ? this.subCtrl.statusText() : '',
       bottomInset: this.bottomInset,
       onWatchLater: () => {
         const it: VideoCardItem | null = this.currentItem();
@@ -5823,6 +5920,7 @@ export struct StoryPage {
       onOpenDetail: () => { this.moreSheetOpen = false; this.openDetailCurrent(); },
       onOpenMusicPlayer: () => { this.moreSheetOpen = false; this.handoffCurrentToMusicPlayer(); },
       onOpenQuality: () => { this.moreSheetOpen = false; this.qualitySheetOpen = true; },
+      onOpenSubtitle: () => { this.moreSheetOpen = false; this.subtitleSheetOpen = true; },
       onToggleAutoNext: (enabled: boolean) => { setNotInterestedAutoNextPref(enabled); },
       onSelectNotInterested: (reason: VideoNotInterestedReason) => { this.handleStoryNotInterested(reason); }
     })
@@ -6085,6 +6183,32 @@ export struct StoryPage {
                     .hitTestBehavior(HitTestMode.None)
                 }
 
+                // 竖屏 CC / AI 双语字幕叠加层（置于视频与弹幕之上、按键与互动栏之下，HitTestMode.None 不抢手势）
+                if (idx === this.currentIndex && !this.heroPopFrozen) {
+                  StorySubtitleOverlay({
+                    subModel: this.subModel,
+                    stageW: this.stageW,
+                    stageH: this.stageH,
+                    renderW: this.slideRenderBox(item, this.slotVisualRev).w,
+                    renderH: this.slideRenderBox(item, this.slotVisualRev).h,
+                    shiftUpVp: this.slideShiftUp(item, this.slotVisualRev),
+                    topInset: this.topInset,
+                    bottomInset: this.bottomInset,
+                    aspectMode: this.resolveSlideAspectMode(item, this.slotVisualRev),
+                    vrActive: this.isSlideVrActive(item.id, this.slotVisualRev),
+                    pureImmersiveMode: this.pureImmersiveMode,
+                    compactViewport: this.isCompactStoryViewport(),
+                    ultraShortViewport: this.isUltraShortStoryViewport(),
+                    hasBottomNotice: this.shouldShowStoryNotice(item, this.itemMetaRev) ||
+                      (this.itemMetaRev >= 0 && this.chargeVideoRev >= 0 && ChargeContentLabel.isCardChargeOnly(item)),
+                    actionRailBottomVp: this.storyActionRailBottomOffset(item, this.slotVisualRev),
+                    actionRailHeightVp: this.storyRailEstimatedHeight(),
+                    actionRailWidthVp: this.storyOrbSize() + 18,
+                    actionRailLeftSide: SmartGrip.isLeft(this.smartGripOn, this.smartGripSide),
+                    overlayOpacity: this.commentChromeOpacity
+                  })
+                }
+
                 // 全屏竖屏交互热区：单击暂停、双击飘心点赞、单指长按 2x 调速/上滑锁定、横滑调进度(+上滑取消)、双指捏合铺满、可选双指长按切换沉浸
                 Row()
                   .width('100%')
@@ -6336,6 +6460,7 @@ export struct StoryPage {
                           } else {
                             this.currentMs = this.seekPreviewMs;
                             this.dmHitBridge.setTimeMs(this.seekPreviewMs);
+                            this.subCtrl.syncAtMs(this.seekPreviewMs);
                             this.danmakuSeekRev += 1;
                             if (this.storyDanmakuOn && this.currentCid > 0) {
                               this.ensureStoryDanmakuForMs(this.seekPreviewMs, this.sessionSeq);
@@ -6799,6 +6924,7 @@ export struct StoryPage {
                             }
                             this.currentMs = val;
                             this.dmHitBridge.setTimeMs(val);
+                            this.subCtrl.syncAtMs(val);
                             this.danmakuSeekRev += 1;
                             if (this.storyDanmakuOn && this.currentCid > 0) {
                               this.ensureStoryDanmakuForMs(val, this.sessionSeq);
@@ -7032,6 +7158,29 @@ export struct StoryPage {
           .bindSheet($$this.moreSheetOpen, this.storyMoreSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
             this.moreSheetOpen = false;
           }, false, true, true))
+        StorySubtitleSheetHost({
+          open: $subtitleSheetOpen,
+          subModel: this.subModel,
+          bottomInset: this.bottomInset,
+          buildSheetOpts: () => this.storyToolSheetOpts(() => {
+            this.subtitleSheetOpen = false;
+          }, true),
+          onSelectSubtitleTrack: (idx: number) => {
+            void this.subCtrl.selectPrimaryTrack(idx, () => this.currentMs, false);
+          },
+          onSelectSecondarySubtitleTrack: (idx: number) => {
+            void this.subCtrl.selectSecondaryTrack(idx, () => this.currentMs);
+          },
+          onGenerateAsrSubtitle: () => {
+            void this.subCtrl.triggerAsr(() => this.currentMs, () => { this.openAsrSettingsFromStory(); });
+          },
+          onOpenAsrSettings: () => {
+            this.openAsrSettingsFromStory();
+          },
+          onExportSubtitles: (fmt: 'srt' | 'vtt') => {
+            this.subCtrl.exportSubtitles(fmt);
+          }
+        })
       }
       .width(this.heroActive ? this.heroWinW : '100%')
       .height(this.heroActive ? this.heroWinH : '100%')
@@ -7192,6 +7341,7 @@ export struct StoryPage {
         if (fsReturn !== null) {
           this.currentMs = fsReturn.posMs;
           this.dmHitBridge.setTimeMs(fsReturn.posMs);
+          this.subCtrl.syncAtMs(fsReturn.posMs);
           this.danmakuSeekRev += 1;
         }
         const liveSidNow: string = active !== null ? this.effectiveSlotSurfaceId(active) : '';
@@ -7237,6 +7387,10 @@ export struct StoryPage {
         }
         if (this.dmSettingsSheetOpen) {
           this.dmSettingsSheetOpen = false;
+          return true;
+        }
+        if (this.subtitleSheetOpen) {
+          this.subtitleSheetOpen = false;
           return true;
         }
         if (this.pureImmersiveMode) {
@@ -7379,6 +7533,10 @@ export struct StoryPage {
       }
       if (this.dmSettingsSheetOpen) {
         this.dmSettingsSheetOpen = false;
+        return true;
+      }
+      if (this.subtitleSheetOpen) {
+        this.subtitleSheetOpen = false;
         return true;
       }
       if (this.pureImmersiveMode) {

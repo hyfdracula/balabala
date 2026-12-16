@@ -544,9 +544,21 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_subtitle',
-    title: 'CC / AI 字幕位置与样式自定义（横屏距底位置 / 字号 / 颜色 / 底框 / 描边 / 双语）',
+    title: 'CC / AI 字幕位置与样式自定义（横屏距底位置 / 字号 / 颜色 / 底框 / 描边 / 双语 / Story 字幕）',
     subtitle: '播放与手势 → 弹幕与字幕 → AI / CC 字幕与自定义样式',
-    keywords: '字幕 CC AI字幕 横屏字幕 字幕位置 字幕靠下 距底 距离 高度 垂直位置 水平对齐 行宽 字幕字号 字体粗细 颜色 黄字 描边 投影 阴影 底框 背景 透明 无底框 圆角 预设 双语字幕 副字幕 行距 自动字幕 字幕按钮',
+    keywords: '字幕 CC AI字幕 横屏字幕 Story字幕 story字幕 竖屏字幕 字幕位置 字幕靠下 距底 距离 高度 垂直位置 水平对齐 行宽 字幕字号 字体粗细 颜色 黄字 描边 投影 阴影 底框 背景 透明 无底框 圆角 预设 双语字幕 副字幕 行距 自动字幕 字幕按钮 关闭字幕 字幕开关 记住字幕 字幕记忆 默认关闭',
+    group: '播放与手势',
+    route: 'settings_danmaku',
+    anchorId: 'subtitle',
+    basic: true,
+    simpleId: 'danmaku'
+  },
+  {
+    id: 'sr_story_subtitle',
+    title: 'Story 竖屏连刷开启 CC 字幕（自动挂载 / 顶栏开关 / 双语与样式联动）',
+    simpleTitle: 'Story 竖屏连刷开启 CC 字幕',
+    subtitle: '播放与手势 → 弹幕与字幕 → AI / CC 字幕与自定义样式',
+    keywords: 'Story story 竖屏 连刷 CC 字幕 cc字幕 AI字幕 竖屏字幕 顶栏字幕 字幕开关 记住字幕 关闭字幕 字幕位置',
     group: '播放与手势',
     route: 'settings_danmaku',
     anchorId: 'subtitle',

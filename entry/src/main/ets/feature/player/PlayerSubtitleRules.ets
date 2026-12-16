@@ -249,3 +249,99 @@ export function playerResolveSubtitleBtnAction(
   }
   return { kind: 'open_menu', trackIdx: -1 };
 }
+
+export interface SubtitleSelectionPersistenceResult {
+  nextGlobalSubtitleOn: boolean;
+  shouldPersist: boolean;
+}
+
+/**
+ * 决策播放页 / Story 页手动切换或关闭字幕轨后是否同步持久化对应全局开关偏好（#452 / #455 共享）：
+ * - 用户显式关闭字幕（`idx < 0`）：同步持久化全局开关为 `false`，切视频/连刷/连播/重启后均不再自动开启；
+ * - 用户显式选择有效官方轨或有效缓存 ASR 轨：同步持久化全局开关为 `true`，后续视频沿用户上次选择（若全局偏好为 `manual` 仍仅手动挂载）；
+ * - 越界索引或本地 ASR 缓存缺失导致提前中止时，保持原有全局开关不变，避免误写状态。
+ */
+export function playerResolveSubtitleGlobalPersistence(
+  idx: number,
+  trackCount: number,
+  isAsrTrack: boolean,
+  asrHasCues: boolean,
+  currentGlobalSubtitleOn: boolean
+): SubtitleSelectionPersistenceResult {
+  if (idx < 0) {
+    return {
+      nextGlobalSubtitleOn: false,
+      shouldPersist: currentGlobalSubtitleOn !== false
+    };
+  }
+  if (idx >= trackCount) {
+    return {
+      nextGlobalSubtitleOn: currentGlobalSubtitleOn,
+      shouldPersist: false
+    };
+  }
+  if (isAsrTrack && !asrHasCues) {
+    return {
+      nextGlobalSubtitleOn: currentGlobalSubtitleOn,
+      shouldPersist: false
+    };
+  }
+  return {
+    nextGlobalSubtitleOn: true,
+    shouldPersist: currentGlobalSubtitleOn !== true
+  };
+}
+
+export interface SubtitleExternalSyncResult {
+  subOnChanged: boolean;
+  subPrefChanged: boolean;
+  nextSubtitleOn: boolean;
+  nextLastGlobalSubtitleOn: boolean;
+  nextLastSubtitlePref: string;
+  nextUserPickedManually: boolean;
+  shouldClearCurrent: boolean;
+  shouldAutoApply: boolean;
+}
+
+/**
+ * 结算全局 `playbackRev` 触发时播放页 / Story 页字幕状态的增量同步（#452 / #455 共享）：
+ * - 当当前页自身刚写入全局开关并预先对齐 `lastGlobalSubtitleOn` 时，`subOnChanged === false`，
+ *   避免误触发自动选轨覆盖用户手动挑选的指定轨道；
+ * - 当外部页面（设置页 / 字幕抽屉开关 / 另一播放实例）变更全局开关时，立即同步本页开关并复位 `userPickedManually`，
+ *   与 `resolvePipSubtitleRestore` 状态机契约保持一致。
+ */
+export function playerResolveSubtitleExternalSync(
+  lastGlobalSubtitleOn: boolean,
+  lastSubtitlePref: string,
+  curSubtitleOn: boolean,
+  activeSubIdx: number,
+  userPickedManually: boolean,
+  hasOfficialTracks: boolean,
+  cfgSubtitleOn: boolean,
+  cfgSubtitlePref: string
+): SubtitleExternalSyncResult {
+  const subOnChanged: boolean = lastGlobalSubtitleOn !== cfgSubtitleOn;
+  const subPrefChanged: boolean = lastSubtitlePref !== cfgSubtitlePref;
+  if (subOnChanged) {
+    return {
+      subOnChanged: true,
+      subPrefChanged: subPrefChanged,
+      nextSubtitleOn: cfgSubtitleOn,
+      nextLastGlobalSubtitleOn: cfgSubtitleOn,
+      nextLastSubtitlePref: cfgSubtitlePref,
+      nextUserPickedManually: false,
+      shouldClearCurrent: !cfgSubtitleOn,
+      shouldAutoApply: cfgSubtitleOn && hasOfficialTracks && activeSubIdx < 0
+    };
+  }
+  return {
+    subOnChanged: false,
+    subPrefChanged: subPrefChanged,
+    nextSubtitleOn: curSubtitleOn,
+    nextLastGlobalSubtitleOn: lastGlobalSubtitleOn,
+    nextLastSubtitlePref: cfgSubtitlePref,
+    nextUserPickedManually: userPickedManually,
+    shouldClearCurrent: false,
+    shouldAutoApply: subPrefChanged && !userPickedManually && curSubtitleOn && hasOfficialTracks
+  };
+}

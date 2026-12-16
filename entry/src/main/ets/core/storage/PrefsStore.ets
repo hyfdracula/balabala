@@ -593,6 +593,7 @@ export interface AppSettings extends DockCustomSnapshot {
   audioQualityPref: number; // 0 跟随默认音质 | 30251 Hi-Res | 30250 杜比 | 30280 192K | 30232 132K | 30216 64K
   autoStoryForPortraitVideo: boolean; // 兼容旧字段（已与 storyAutoVertical 合并同步）
   storyDanmakuOn: boolean; // Story 竖屏连刷弹幕开关
+  storySubtitleOn: boolean; // Story 竖屏连刷默认开启 CC / AI 字幕（默认跟随 subtitleOn）
   storyTwoFingerImmersive: boolean; // Story 模式双指长按切换纯净沉浸（默认关闭保持现有行为，开启后与顶部沉浸按钮并存）
   storyHideImmersiveBtn: boolean; // Story 模式隐藏右上角沉浸按钮（需开启双指长按切换沉浸后可用，默认保留原按钮）
   storyCommentExpandMode: string; // 'auto' | 'full' | 'half'（Story 评论区是否铺满记忆）
@@ -963,6 +964,7 @@ export function defaultAppSettings(): AppSettings {
     audioQualityPref: 0,
     autoStoryForPortraitVideo: true,
     storyDanmakuOn: false,
+    storySubtitleOn: true,
     storyTwoFingerImmersive: false,
     storyHideImmersiveBtn: false,
     storyCommentExpandMode: 'auto',
@@ -2162,6 +2164,7 @@ export class PrefsStore {
         }
 
         out.subtitleOn = mergeBool('subtitleOn', def.subtitleOn);
+        out.storySubtitleOn = mergeBool('storySubtitleOn', out.subtitleOn);
         out.subtitlePref = mergeStr('subtitlePref', def.subtitlePref);
         out.subtitleFontSize = Math.max(11, Math.min(30, Math.round(mergeNum('subtitleFontSize', def.subtitleFontSize))));
         out.secondarySubFontSize = Math.max(10, Math.min(24, Math.round(mergeNum('secondarySubFontSize', def.secondarySubFontSize))));
@@ -2429,6 +2432,25 @@ export class PrefsStore {
     PrefsStore.saveSettings(s);
   }
 
+  static setSubtitleOn(enabled: boolean): void {
+    const s: AppSettings = PrefsStore.settings();
+    if (s.subtitleOn === enabled) {
+      return;
+    }
+    s.subtitleOn = enabled;
+    PrefsStore.saveSettings(s);
+  }
+
+  static setStorySubtitleOn(enabled: boolean): void {
+    const s: AppSettings = PrefsStore.settings();
+    if (s.storySubtitleOn === enabled) {
+      AppStorage.setOrCreate(StorageKeys.STORY_SUBTITLE_ON, enabled);
+      return;
+    }
+    s.storySubtitleOn = enabled;
+    PrefsStore.saveSettings(s);
+  }
+
   static saveAudioMiniRightYRatio(ratio: number): void {
     const safe: number = Number.isFinite(ratio) ? Math.max(0, Math.min(1, ratio)) : 0.12;
     const rounded: number = Math.round(safe * 1000) / 1000;
@@ -2571,6 +2593,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('storyTwoFingerImmersive', cfg.storyTwoFingerImmersive);
     AppStorage.setOrCreate('storyHideImmersiveBtn', cfg.storyTwoFingerImmersive && cfg.storyHideImmersiveBtn);
     AppStorage.setOrCreate('storyReportQuickSwipe', cfg.storyReportQuickSwipe);
+    AppStorage.setOrCreate(StorageKeys.STORY_SUBTITLE_ON, cfg.storySubtitleOn);
     AppStorage.setOrCreate('hideMessageEntry', cfg.hideMessageEntry);
     AppStorage.setOrCreate('searchResultImmersive', cfg.searchResultImmersive);
     AppStorage.setOrCreate('aiCommentFilterMode', cfg.aiCommentFilterMode);

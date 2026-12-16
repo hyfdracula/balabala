@@ -100,6 +100,28 @@ export function videoStageGlassTintAlpha(
   return Math.round(Math.min(0xD6, base + (isSoft ? 0x0C : 0)));
 }
 
+export interface VideoSymbolShadowSpec {
+  radius: number;
+  color: string;
+  offsetX: number;
+  offsetY: number;
+}
+
+/**
+ * 视频舞台极简无底圈符号（如「中央播放按钮仅保留三角」）的字形轮廓阴影参数（单位：vp）：
+ * - ArkUI 通用 `.shadow(...)` 依据组件矩形边界盒与 `borderRadius` 投影，直接挂在无底圈 `SymbolGlyph` 上会在图标四周画出尖角方形黑边；
+ * - 必须改走 API 20+ `SymbolGlyph.symbolShadow(...)` 沿三角字形轮廓投影，且按 SDK 约定仅使用 `radius` / `color` / `offsetX` / `offsetY`（单位 vp）。
+ */
+export function videoMinimalSymbolShadowSpec(): VideoSymbolShadowSpec {
+  const spec: VideoSymbolShadowSpec = {
+    radius: 5,
+    color: '#80000000',
+    offsetX: 0,
+    offsetY: 1.5
+  };
+  return spec;
+}
+
 /**
  * 视频舞台非原生 Rosen 实时模糊回退（`Mat.videoCtrlEffect` / `Mat.storyOrbEffect`）暗底透明度（0..255）：
  * 防止高光感强度下背景过透（旧值低至 0x3D / 24%），确保白底视频画面下文字与进度轨道始终清晰可读。

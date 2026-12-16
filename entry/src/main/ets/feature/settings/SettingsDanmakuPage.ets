@@ -1490,12 +1490,24 @@ export struct SettingsDanmakuPage {
               SettingsToggleRow({
                 icon: $r('sys.symbol.AI_subtitles'),
                 title: '默认开启 CC / AI 字幕',
-                subtitle: '视频包含字幕轨时自动挂载渲染；关闭后仍可通过播放控件 AI 字幕按钮随时手动开启',
+                subtitle: '视频包含字幕轨时自动挂载渲染；在播放页开关字幕会自动记忆此状态',
                 isOn: this.cfg.subtitleOn,
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_subtitle', 720),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.subtitleOn = v; }); }
               })
+              .id('settings_danmaku_subtitle_on')
+              SettingsDivider()
+              SettingsToggleRow({
+                icon: $r('sys.symbol.rectangle_portrait_on_rectangle_portrait'),
+                title: 'Story 竖屏连刷开启 CC 字幕',
+                subtitle: '在 Story 连刷页自动挂载官方 CC / AI 字幕，顶栏与面板开关字幕均自动记忆此状态',
+                isOn: this.cfg.storySubtitleOn,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_subtitle', 720),
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.storySubtitleOn = v; }); }
+              })
+              .id('settings_danmaku_story_subtitle_on')
               SettingsDivider()
               SettingsLinkRow({
                 icon: $r('sys.symbol.AI_text_tv'),
@@ -1528,7 +1540,7 @@ export struct SettingsDanmakuPage {
                   title: '自动字幕选择偏好',
                   valueText: optLabelOf(SUB_PREF_OPTS, this.cfg.subtitlePref),
                   showArrow: false,
-                  disabled: !this.cfg.subtitleOn,
+                  disabled: !this.cfg.subtitleOn && !this.cfg.storySubtitleOn,
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_subtitle', 720),
                   onTap: () => { this.openSheet('subPref'); }
@@ -1580,7 +1592,7 @@ export struct SettingsDanmakuPage {
                       glyphSize: 20,
                       slotSize: 22
                     })
-                    Text('竖屏 / 半屏字幕距底位置').fontSize(Tokens.fsBody).fontColor(Tokens.fg)
+                    Text('竖屏 / 半屏 / Story 字幕距底位置').fontSize(Tokens.fsBody).fontColor(Tokens.fg)
                     Blank()
                     Text(this.cfg.subtitleBottomOffset + '%').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
                   }.width('100%').alignItems(VerticalAlign.Center)
