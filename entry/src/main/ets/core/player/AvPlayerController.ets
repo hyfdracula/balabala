@@ -6,6 +6,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { AppCtx } from '../../common/AppCtx';
 import { DiagLog } from '../../common/DiagLog';
 import { SafeArea } from '../../common/SafeArea';
+import { StorageKeys } from '../../common/StorageKeys';
 import { PlayStreamBundle, VideoStreamTrack } from '../../common/Types';
 import { isDolbyVisionQuality, isDolbyVisionTrack, isHdrTrack } from '../api/BiliVideoApi';
 import { BILI_REFERER, BILI_WEB_UA } from '../net/BiliHttp';
@@ -246,6 +247,7 @@ export class AvPlayerController implements SystemMediaHost {
     AvPlayerController.ensureBridgeBound();
     const wasInBg: boolean = AvPlayerController.appInBackground;
     AvPlayerController.appInBackground = inBg;
+    AppStorage.setOrCreate(StorageKeys.APP_IN_BACKGROUND, inBg);
     SystemMediaBridge.setAppInBackground(inBg);
     const owner: AvPlayerController | null = AvPlayerController.activeOwner;
     if (inBg) {

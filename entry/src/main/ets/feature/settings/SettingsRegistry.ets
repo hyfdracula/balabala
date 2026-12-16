@@ -81,7 +81,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
   {
     title: '播放与手势',
     items: [
-      { id: 'play_settings', title: '播放设置', subtitle: '后台播放、仅音频/听音乐、自动播放、控件位置、大屏分栏与评论区调节、Story 连刷、小窗播控、画质与线路' },
+      { id: 'play_settings', title: '播放设置', subtitle: '后台播放、屏幕常亮、锁屏、仅音频/听音乐、自动播放、控件位置、大屏分栏与评论区调节、Story 连刷、小窗播控、画质与线路' },
       { id: 'danmaku', title: '弹幕与字幕', subtitle: '弹幕外观、高能进度条、Pakku、屏蔽词与双语字幕' },
       { id: 'gesture', title: '手势操控', subtitle: '9 套预设、双击/滑动/亮度震感/长按倍速、双指缩放、Story 双指长按沉浸与智感握姿' },
       { id: 'sponsor', title: '空降助手', subtitle: '9 大类别跳过策略、自主提交与服务器状态' }
@@ -207,9 +207,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_dock_custom',
-    title: '导航栏自定义（自由拖拽画布 / 任意功能入口 / 位置高度 / 圆钮胶囊编组 / 选中底色）',
+    title: '导航栏自定义（自由拖拽画布 / 任意功能入口 / 位置高度 / 圆钮胶囊编组 / 选中底色 / 动态角标）',
     subtitle: '外观与显示 → 外观设置 → 顶栏与底栏 → 导航栏自定义',
-    keywords: '导航栏 自定义 拖拽 画布 自由 排序 编组 圆钮 胶囊 仅图标 极简 弹性间隔 空白 历史 收藏 稍后再看 追番 缓存 消息 设置 搜索 顶部搜索 单手 靠右 靠左 底部导航栏 底栏 按键 隐藏 互换 位置 位置高度 底栏高度 下移 贴底 浮岛 选中底色 选中遮罩 遮罩 粉色底色',
+    keywords: '导航栏 自定义 拖拽 画布 自由 排序 编组 圆钮 胶囊 仅图标 极简 弹性间隔 空白 历史 收藏 稍后再看 追番 缓存 消息 设置 搜索 顶部搜索 单手 靠右 靠左 底部导航栏 底栏 按键 隐藏 互换 位置 位置高度 底栏高度 下移 贴底 浮岛 选中底色 选中遮罩 遮罩 粉色底色 动态角标 未读数 红点 新动态',
     group: '外观与显示',
     route: 'settings_dock_custom',
     anchorId: 'dock_custom',
@@ -239,10 +239,21 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     simpleId: 'appearance'
   },
   {
-    id: 'sr_topbar_dock',
-    title: '顶栏与底栏（宽度 / 位置高度 / 选中底色 / 滚动隐藏 / 启动页 / 首页频道 / 横滑 / 返回退出）',
+    id: 'sr_dock_dyn_badge',
+    title: '动态标签新动态角标（默认关闭 / 数字角标 99+ / 精简红点）',
     subtitle: '外观与显示 → 外观设置 → 顶栏与底栏',
-    keywords: '顶栏 顶部导航栏 顶部导航栏宽度 顶栏滚动隐藏 顶栏自动隐藏 上滑隐藏 自动隐藏 导航栏 铺满 底栏 底栏位置 底栏高度 下移 贴底 底栏滚动隐藏 选中底色 选中遮罩 粉色底色 默认启动 启动页 首页子页 默认频道 UP空间 返回退出 横滑 防误触 页签 迷你栏',
+    keywords: '动态 动态标签 新动态 新增动态 动态角标 角标 红点 小红点 未读 未读数 数量 99+ 提示 导航栏 底栏 底部导航栏 清零 开关',
+    group: '外观与显示',
+    route: 'settings_appearance',
+    anchorId: 'dock',
+    basic: true,
+    simpleId: 'appearance'
+  },
+  {
+    id: 'sr_topbar_dock',
+    title: '顶栏与底栏（宽度 / 位置高度 / 选中底色 / 动态角标 / 滚动隐藏 / 启动页 / 首页频道 / 横滑 / 返回退出）',
+    subtitle: '外观与显示 → 外观设置 → 顶栏与底栏',
+    keywords: '顶栏 顶部导航栏 顶部导航栏宽度 顶栏滚动隐藏 顶栏自动隐藏 上滑隐藏 自动隐藏 导航栏 铺满 底栏 底栏位置 底栏高度 下移 贴底 底栏滚动隐藏 选中底色 选中遮罩 粉色底色 动态角标 新动态 未读红点 默认启动 启动页 首页子页 默认频道 UP空间 返回退出 横滑 防误触 页签 迷你栏',
     group: '外观与显示',
     route: 'settings_appearance',
     anchorId: 'dock',
@@ -403,6 +414,28 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     group: '播放与手势',
     route: 'settings_player_layout',
     anchorId: 'bars',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
+    id: 'sr_player_keep_screen_on',
+    title: '播放时保持屏幕常亮（视频 / 竖屏 / 直播 / 小窗不黑屏）',
+    subtitle: '播放与手势 → 播放设置 → 播放行为',
+    keywords: '不黑屏 息屏 熄屏 灭屏 黑屏 常亮 保持常亮 屏幕常亮 屏幕不灭 保持亮屏 自动锁屏 亮屏 省电 小窗常亮 播放常亮',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'behavior',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
+    id: 'sr_player_screen_lock',
+    title: '防误触锁屏按钮（全屏左右锁屏键与工具箱一键锁屏）',
+    subtitle: '播放与手势 → 播放设置 → 画面与全屏',
+    keywords: '锁屏 锁定屏幕 锁屏按钮 全屏锁屏 左右锁屏 右侧锁屏 防误触 误触 锁定画面 解锁 竖屏锁屏 Story锁屏',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'screen_panel',
     basic: true,
     simpleId: 'play_settings'
   },

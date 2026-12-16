@@ -125,6 +125,7 @@ import {
   PlayerV2Meta,
   qualityBadgeText,
   qualityLabelOf,
+  resolveBangumiUnitByTypeLabel,
   resolveCommentDialogId,
   SeasonSubscribeResult,
   VideoActionResult,
@@ -3085,6 +3086,7 @@ export struct PlayerPage {
         }
         this.syncGravitySensorWatch();
         this.syncAutoSystemPiP();
+        this.syncKeepScreenOnState(true);
         this.ensurePlayerKeyFocus();
       }
       if (this.deferredPipSyncAfterTransition) {
@@ -5289,7 +5291,9 @@ export struct PlayerPage {
         return true;
       }
       if (this.screenLocked) {
-        Toast.info('请先点击左侧锁屏图标解锁');
+        this.controlsVisible = true;
+        this.scheduleAutoHideControls();
+        Toast.info('屏幕已锁定，请先点击锁屏图标解锁');
         return true;
       }
       this.handleBackAction();
@@ -5675,7 +5679,7 @@ export struct PlayerPage {
         bParts.push(this.detail.tname);
       }
       if (this.detail.seasonEpisodes !== undefined && this.detail.seasonEpisodes.length > 0) {
-        bParts.push('全' + this.detail.seasonEpisodes.length + '话');
+        bParts.push('全' + this.detail.seasonEpisodes.length + resolveBangumiUnitByTypeLabel(this.detail.tname));
       }
       return bParts.join(' · ');
     }
@@ -6193,7 +6197,12 @@ export struct PlayerPage {
 
   private lockBtnVisibility(): LockButtonVisibility {
     const cfg: AppSettings = this.playbackRev >= 0 ? PrefsStore.settings() : PrefsStore.settings();
-    return resolveLockButtonVisibility(cfg.showFullscreenLockBtn, cfg.fullscreenRightLock, cfg.playerLayout.lockBtnSide);
+    return resolveLockButtonVisibility(
+      cfg.showFullscreenLockBtn,
+      cfg.fullscreenRightLock,
+      cfg.playerLayout.lockBtnSide,
+      this.screenLocked
+    );
   }
 
   private shouldShowFsClockFloating(): boolean {
@@ -6537,6 +6546,7 @@ export struct PlayerPage {
 
   private shouldKeepScreenOn(): boolean {
     return playerShouldKeepScreenOn({
+      keepScreenOnEnabled: PrefsStore.settings().keepScreenOn,
       pageDisposed: this.pageDisposed,
       pageActive: this.pageActive,
       appBackgrounded: this.appBackgrounded,
@@ -6676,6 +6686,7 @@ export struct PlayerPage {
     }
     this.syncPanelTabsFromPrefs(cfg, this.pageActive && !this.isFullscreen);
     this.syncDualColumnLayoutState();
+    this.syncKeepScreenOnState(true);
     this.colorHost.resetFailuresIfPrefChanged(cfg.sdrFullColorMode);
     this.syncColorDisplayState();
   }
@@ -12752,19 +12763,25 @@ export struct PlayerPage {
   private toggleScreenLock(): void {
     this.fsFloatingPanel = '';
     this.layoutAdjustOpen = false;
+    this.resetTransientGestureState();
     Haptics.toggle(!this.screenLocked);
     this.screenLocked = !this.screenLocked;
+    if (this.screenLocked) {
+      this.controlsVisible = true;
+    }
     const cfg: AppSettings = PrefsStore.settings();
-    void SafeArea.setPlayerScreenLockOrientation(
-      this.screenLocked,
-      cfg.autoRotatePlayer,
-      this.isPortraitFullscreen()
-    );
+    if (this.isFullscreen) {
+      void SafeArea.setPlayerScreenLockOrientation(
+        this.screenLocked,
+        cfg.autoRotatePlayer,
+        this.isPortraitFullscreen()
+      );
+    }
     if (!this.screenLocked) {
       this.gravitySuppressedTarget = this.isFullscreen && !this.isPortraitFullscreen() ? 'portrait' : '';
       SafeArea.resetGravityStableState(this.playerOrientToken);
     }
-    Toast.info(this.screenLocked ? '屏幕已锁定，点击解锁恢复操控' : '已解除屏幕锁定');
+    Toast.info(this.screenLocked ? '屏幕已锁定，点击锁屏图标解锁' : '已解除屏幕锁定');
     this.scheduleAutoHideControls();
   }
 
@@ -16229,6 +16246,8 @@ export struct PlayerPage {
       videoH: this.videoH,
       aspectMode: this.aspectMode,
       audioOnlyMode: this.audioOnlyMode,
+      screenLocked: this.screenLocked,
+      keepScreenOn: this.playbackRev >= 0 ? PrefsStore.settings().keepScreenOn : true,
       vrModeActive: this.vrModeActive,
       isVideoZoomed: this.isVideoZoomed(),
       videoScale: this.videoScale,
@@ -16331,6 +16350,17 @@ export struct PlayerPage {
         this.videoMirrored = !this.videoMirrored;
         this.vrCtrl.setMirrored(this.videoMirrored);
         Toast.info(this.videoMirrored ? '已开启画面水平镜像' : '已关闭画面镜像');
+      },
+      onToggleScreenLock: () => {
+        this.moreSheetOpen = false;
+        this.toggleScreenLock();
+      },
+      onToggleKeepScreenOn: () => {
+        const nextOn: boolean = !PrefsStore.settings().keepScreenOn;
+        Haptics.toggle(nextOn);
+        PrefsStore.setKeepScreenOn(nextOn);
+        this.syncKeepScreenOnState(true);
+        Toast.ok(nextOn ? '已开启播放时保持屏幕常亮' : '已关闭播放常亮，将按系统时间息屏');
       },
       onOpenDmSettings: () => {
         this.moreSheetOpen = false;
@@ -16711,7 +16741,7 @@ export struct PlayerPage {
   }
 
   private shouldShowCenterPlayOrb(): boolean {
-    return !this.isPlaying && !this.isBuffering && this.playError === '' && !this.audioOnlyMode &&
+    return !this.screenLocked && !this.isPlaying && !this.isBuffering && this.playError === '' && !this.audioOnlyMode &&
       !this.dataSaverHold && !this.cellularConfirmHold &&
       this.centerPlayBtn && !(this.silentPausedByDoubleTap && this.doubleTapSilentPause && !this.controlsVisible);
   }
@@ -16778,7 +16808,7 @@ export struct PlayerPage {
   }
 
   @Builder
-  playerLockOrb(inScope: boolean) {
+  playerLockOrb(inScope: boolean, side: 'left' | 'right') {
     Stack({ alignContent: Alignment.Center }) {
       SymbolGlyph(this.screenLocked ? $r('sys.symbol.lock_fill') : $r('sys.symbol.lock_open'))
         .fontSize(22)
@@ -16787,6 +16817,8 @@ export struct PlayerPage {
           ? Tokens.accent
           : Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
     }
+    .id(side === 'right' ? 'player_lock_btn_right' : 'player_lock_btn_left')
+    .accessibilityText(this.screenLocked ? '解锁屏幕' : '锁定屏幕')
     .width(46)
     .height(46)
     .borderRadius(23)
@@ -16802,10 +16834,10 @@ export struct PlayerPage {
   }
 
   @Builder
-  playerLockOrbTabBar() {
+  playerLockOrbTabBar(side: 'left' | 'right') {
     WithTheme({ colorMode: ThemeColorMode.DARK }) {
       Stack({ alignContent: Alignment.Center }) {
-        this.playerLockOrb(true)
+        this.playerLockOrb(true, side)
       }
       .width('100%')
       .height('100%')
@@ -20038,8 +20070,8 @@ export struct PlayerPage {
             videoShotCache: this.videoShotCache
           })
 
-          // 全屏防误触锁屏钮（支持自定义左/右/两侧方位、纵向百分比与距边距离）
-          if (this.isFullscreen && this.controlsVisible && (this.lockBtnVisibility().showLeft || this.lockBtnVisibility().showRight)) {
+          // 全屏/已锁屏防误触锁屏钮（支持自定义左/右/两侧方位、纵向百分比与距边距离；已锁屏时始终保底展示解锁键防死锁）
+          if (this.controlsVisible && (this.isFullscreen || this.screenLocked) && (this.lockBtnVisibility().showLeft || this.lockBtnVisibility().showRight)) {
             if (this.useNativeVideoCtrlGlass()) {
               if (this.lockBtnVisibility().showLeft) {
                 WithTheme({ colorMode: ThemeColorMode.DARK }) {
@@ -20051,7 +20083,7 @@ export struct PlayerPage {
                         .backgroundColor(Color.Transparent)
                         .hitTestBehavior(HitTestMode.None)
                     }
-                    .tabBar(this.playerLockOrbTabBar())
+                    .tabBar(this.playerLockOrbTabBar('left'))
                   }
                   .vertical(false)
                   .scrollable(false)
@@ -20065,8 +20097,11 @@ export struct PlayerPage {
                   .height(70)
                   .clip(false)
                   .backgroundColor(Color.Transparent)
-                  .position({ x: Math.max(0, this.playerLayout().lockBtnEdgePadVp - 12), y: this.playerLayout().lockBtnPosY + '%' })
-                  .translate({ y: -12 })
+                  .position({
+                    x: Math.max(0, this.playerLayout().lockBtnEdgePadVp - 12),
+                    y: this.isFullscreen ? (this.playerLayout().lockBtnPosY + '%') : '50%'
+                  })
+                  .translate({ y: this.isFullscreen ? -12 : -35 })
                   .hitTestBehavior(HitTestMode.Transparent)
                 }
               }
@@ -20081,7 +20116,7 @@ export struct PlayerPage {
                         .backgroundColor(Color.Transparent)
                         .hitTestBehavior(HitTestMode.None)
                     }
-                    .tabBar(this.playerLockOrbTabBar())
+                    .tabBar(this.playerLockOrbTabBar('right'))
                   }
                   .vertical(false)
                   .scrollable(false)
@@ -20095,25 +20130,35 @@ export struct PlayerPage {
                   .height(70)
                   .clip(false)
                   .backgroundColor(Color.Transparent)
-                  .position({ x: '100%', y: this.playerLayout().lockBtnPosY + '%' })
-                  .translate({ x: -(58 + this.playerLayout().lockBtnEdgePadVp), y: -12 })
+                  .position({
+                    x: '100%',
+                    y: this.isFullscreen ? (this.playerLayout().lockBtnPosY + '%') : '50%'
+                  })
+                  .translate({ x: -(58 + this.playerLayout().lockBtnEdgePadVp), y: this.isFullscreen ? -12 : -35 })
                   .hitTestBehavior(HitTestMode.Transparent)
                 }
               }
             } else {
               if (this.lockBtnVisibility().showLeft) {
                 Row() {
-                  this.playerLockOrb(false)
+                  this.playerLockOrb(false, 'left')
                 }
-                .position({ x: this.playerLayout().lockBtnEdgePadVp, y: this.playerLayout().lockBtnPosY + '%' })
+                .position({
+                  x: this.playerLayout().lockBtnEdgePadVp,
+                  y: this.isFullscreen ? (this.playerLayout().lockBtnPosY + '%') : '50%'
+                })
+                .translate({ y: this.isFullscreen ? 0 : -23 })
               }
 
               if (this.lockBtnVisibility().showRight) {
                 Row() {
-                  this.playerLockOrb(false)
+                  this.playerLockOrb(false, 'right')
                 }
-                .position({ x: '100%', y: this.playerLayout().lockBtnPosY + '%' })
-                .translate({ x: -(46 + this.playerLayout().lockBtnEdgePadVp) })
+                .position({
+                  x: '100%',
+                  y: this.isFullscreen ? (this.playerLayout().lockBtnPosY + '%') : '50%'
+                })
+                .translate({ x: -(46 + this.playerLayout().lockBtnEdgePadVp), y: this.isFullscreen ? 0 : -23 })
               }
             }
           }
@@ -21787,6 +21832,7 @@ export struct PlayerPage {
         return;
       }
       this.pageActive = false;
+      this.screenLocked = false;
       this.unmountVolPanel();
       this.clearFsClockTimer();
       this.clearReopenSubSheetTimer();
@@ -21837,7 +21883,9 @@ export struct PlayerPage {
         return true;
       }
       if (this.screenLocked) {
-        Toast.info('请先点击左侧锁屏图标解锁');
+        this.controlsVisible = true;
+        this.scheduleAutoHideControls();
+        Toast.info('屏幕已锁定，请先点击锁屏图标解锁');
         return true;
       }
       if (this.isFullscreen) {

@@ -2653,6 +2653,20 @@ export struct SettingsPlayerPage {
                 cardDelay: this.cardDelayOf('c_behavior', 40),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoPlayOnEnter = v; }); }
               })
+              SettingsDivider()
+              SettingsToggleRow({
+                icon: $r('sys.symbol.sun_max'),
+                title: '播放时保持屏幕常亮',
+                subtitle: '视频、竖屏连刷、直播与悬浮小窗播放期间防止自动息屏（纯音频听视频与暂停时自动释放省电）',
+                isOn: this.cfg.keepScreenOn,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_behavior', 40),
+                onChanged: (v: boolean) => {
+                  this.save((c: AppSettings) => { c.keepScreenOn = v; });
+                  Toast.ok(v ? '已开启播放时保持屏幕常亮' : '已关闭播放常亮，将按系统时间息屏');
+                }
+              })
+              .id('settings_player_keep_screen_on_toggle')
               if (!this.simpleSettingsMode) {
                 SettingsDivider()
                 SettingsToggleRow({
@@ -2909,6 +2923,29 @@ export struct SettingsPlayerPage {
                   cardDelay: this.cardDelayOf('c_behavior', 40),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.centerPlayBtn = v; }); }
                 })
+                SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.lock_fill'),
+                  title: '全屏显示锁屏按钮',
+                  subtitle: '全屏状态下显示防误触锁定按钮（视频工具箱「更多」中亦可随时一键锁屏）',
+                  isOn: this.cfg.showFullscreenLockBtn,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.showFullscreenLockBtn = v; }); }
+                })
+                .id('settings_player_lock_btn_toggle_simple')
+                SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.rectangle_split_2x1'),
+                  title: '全屏右侧也显示锁屏按钮',
+                  subtitle: '全屏时在屏幕左右两侧同时展示防误触锁屏键，方便单手操作',
+                  isOn: this.cfg.fullscreenRightLock,
+                  disabled: !this.cfg.showFullscreenLockBtn,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.fullscreenRightLock = v; }); }
+                })
+                .id('settings_player_right_lock_toggle_simple')
               }
             }
             .width('100%')
@@ -2917,7 +2954,9 @@ export struct SettingsPlayerPage {
             .border(settingsCardBorder(
               this.hdsOn,
               this.highlightAnchor === 'behavior' ||
-                (this.simpleSettingsMode && (this.highlightAnchor === 'action_bar' || this.highlightAnchor === 'season_preview'))
+                (this.simpleSettingsMode && (this.highlightAnchor === 'action_bar' ||
+                  this.highlightAnchor === 'season_preview' ||
+                  this.highlightAnchor === 'screen_panel'))
             ))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
@@ -2938,6 +2977,7 @@ export struct SettingsPlayerPage {
               if (this.simpleSettingsMode) {
                 this.recordAnchor('action_bar', n);
                 this.recordAnchor('season_preview', n);
+                this.recordAnchor('screen_panel', n);
               }
             })
 
@@ -3036,12 +3076,13 @@ export struct SettingsPlayerPage {
                 SettingsToggleRow({
                   icon: $r('sys.symbol.lock_fill'),
                   title: '全屏显示锁屏按钮',
-                  subtitle: '全屏状态下显示防误触锁定按钮',
+                  subtitle: '全屏状态下显示防误触锁定按钮（视频工具箱「更多」中亦可随时一键锁屏）',
                   isOn: this.cfg.showFullscreenLockBtn,
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_screen', 240),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.showFullscreenLockBtn = v; }); }
                 })
+                .id('settings_player_lock_btn_toggle')
                 SettingsDivider()
                 SettingsToggleRow({
                   icon: $r('sys.symbol.rectangle_split_2x1'),
@@ -3053,6 +3094,7 @@ export struct SettingsPlayerPage {
                   cardDelay: this.cardDelayOf('c_screen', 240),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.fullscreenRightLock = v; }); }
                 })
+                .id('settings_player_right_lock_toggle')
                 SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.clock'),

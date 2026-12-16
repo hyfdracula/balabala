@@ -36,6 +36,10 @@ export class StorageKeys {
   static readonly DOCK_AUTO_HIDE: string = 'dockAutoHide';
   static readonly DOCK_ACTIVE_BG: string = 'dockActiveBg';
   static readonly DOCK_BOTTOM_OFFSET_VP: string = 'dockBottomOffsetVp';
+  static readonly DOCK_DYNAMIC_BADGE_MODE: string = 'dockDynamicBadgeMode';
+  static readonly DYN_UNREAD_COUNT: string = 'dynUnreadCount';
+  static readonly DYN_UNREAD_DOT: string = 'dynUnreadDot';
+  static readonly APP_IN_BACKGROUND: string = 'appInBackground';
   static readonly TOP_BAR_HIDDEN: string = 'topBarHidden';
   static readonly TOP_BAR_AUTO_HIDE: string = 'topBarAutoHide';
 
@@ -124,4 +128,5 @@ export class StorageKeys {
   static readonly LANDSCAPE_FS_SWIPE_DOWN_PORTRAIT: string = 'landscapeFsSwipeDownPortrait';
   static readonly WATCH_PROGRESS_REV: string = 'watchProgressRev';
   static readonly STORY_SUBTITLE_ON: string = 'storySubtitleOn';
+  static readonly KEEP_SCREEN_ON: string = 'keepScreenOn';
 }

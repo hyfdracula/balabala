@@ -15,6 +15,15 @@ import {
   summarizeDockCustom
 } from '../../common/DockConfig';
 import {
+  DOCK_DYNAMIC_BADGE_COUNT,
+  DOCK_DYNAMIC_BADGE_DOT,
+  DOCK_DYNAMIC_BADGE_OFF,
+  DockDynamicBadgeMode,
+  dockDynamicBadgeModeDesc,
+  dockDynamicBadgeModeLabel,
+  normalizeDockDynamicBadgeMode
+} from '../../common/DynamicUnreadPolicy';
+import {
   FONT_SCALE_DEFAULT,
   FONT_SCALE_MAX,
   FONT_SCALE_MIN,
@@ -51,6 +60,7 @@ import {
 } from './SettingsAdvancedVisualPage';
 import { SettingsAppIconPage } from './SettingsAppIconPage';
 import {
+  DockDynamicPreviewBadge,
   OptionSheetContent,
   PickOption,
   SettingsDivider,
@@ -117,6 +127,12 @@ const DOCK_WIDTH_OPTIONS: PickOption[] = [
 const DOCK_LAYOUT_OPTIONS: PickOption[] = [
   { id: 'center', label: '居中', desc: '导航胶囊与右侧功能圆钮整体居中紧邻（默认）' },
   { id: 'split', label: '分开', desc: '导航胶囊靠左、快捷按钮靠右两端分布' }
+];
+
+const DOCK_DYNAMIC_BADGE_OPTIONS: PickOption[] = [
+  { id: DOCK_DYNAMIC_BADGE_OFF, label: '关闭（默认）', desc: '保持原版清爽导航栏，不显示动态标签角标，也不发起后台更新检测' },
+  { id: DOCK_DYNAMIC_BADGE_COUNT, label: '数字角标', desc: '显示关注 UP 主新增动态数量（上限 99+），进入动态页自动清零' },
+  { id: DOCK_DYNAMIC_BADGE_DOT, label: '精简红点', desc: '有新动态时仅在动态图标右上角显示红点提示，弱化数字干扰' }
 ];
 
 const START_TAB_OPTIONS: PickOption[] = [
@@ -1317,9 +1333,13 @@ export struct SettingsAppearancePage {
                   .justifyContent(FlexAlign.Center)
 
                   Row() {
-                    SymbolGlyph($r('sys.symbol.bolt'))
-                      .fontSize(15)
-                      .fontColor([Tokens.dim])
+                    Stack({ alignContent: Alignment.TopEnd }) {
+                      SymbolGlyph($r('sys.symbol.bolt'))
+                        .fontSize(15)
+                        .fontColor([Tokens.dim])
+                      DockDynamicPreviewBadge({ mode: this.cfg.dockDynamicBadgeMode })
+                    }
+                    .clip(false)
                   }
                   .width(38)
                   .height(34)
@@ -1507,6 +1527,18 @@ export struct SettingsAppearancePage {
       .constraintSize({ maxHeight: Math.max(260, Math.min(560, Math.round(this.winHeightVp * 0.72))) })
       .scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.Spring)
+    } else if (this.activeSheet === 'dockDynBadge') {
+      OptionSheetContent({
+        title: '动态标签新动态角标',
+        options: DOCK_DYNAMIC_BADGE_OPTIONS,
+        selectedId: normalizeDockDynamicBadgeMode(this.cfg.dockDynamicBadgeMode),
+        onPick: (id: string) => {
+          const nextMode: DockDynamicBadgeMode = normalizeDockDynamicBadgeMode(id);
+          this.save((c: AppSettings) => { c.dockDynamicBadgeMode = nextMode; });
+          this.sheetOpen = false;
+          Toast.ok('动态标签角标已设为「' + dockDynamicBadgeModeLabel(nextMode) + '」');
+        }
+      })
     } else if (this.activeSheet === 'startTab') {
       OptionSheetContent({
         title: '默认启动页',
@@ -1911,6 +1943,18 @@ export struct SettingsAppearancePage {
                     }
                   })
                     .id('settings_appearance_dock_active_bg_toggle')
+                  SettingsDivider()
+                  SettingsLinkRow({
+                    icon: $r('sys.symbol.bolt_fill'),
+                    title: '动态标签新动态角标',
+                    subtitle: dockDynamicBadgeModeDesc(this.cfg.dockDynamicBadgeMode),
+                    valueText: dockDynamicBadgeModeLabel(this.cfg.dockDynamicBadgeMode),
+                    showArrow: false,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_dock', 540),
+                    onTap: () => { this.openSheet('dockDynBadge'); }
+                  })
+                    .id('settings_appearance_dock_dyn_badge_row')
                   SettingsDivider()
                   SettingsToggleRow({
                     icon: $r('sys.symbol.chevron_up'),

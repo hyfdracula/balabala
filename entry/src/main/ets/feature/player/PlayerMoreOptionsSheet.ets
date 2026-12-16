@@ -67,6 +67,8 @@ export struct PlayerMoreOptionsSheetView {
   @Prop videoH: number = 0;
   @Prop aspectMode: string = 'contain';
   @Prop audioOnlyMode: boolean = false;
+  @Prop screenLocked: boolean = false;
+  @Prop keepScreenOn: boolean = true;
   @Prop vrModeActive: boolean = false;
   @Prop isVideoZoomed: boolean = false;
   @Prop videoScale: number = 1.0;
@@ -139,6 +141,8 @@ export struct PlayerMoreOptionsSheetView {
   onOpenMusicPlayer: () => void = () => {};
   onToggleVrMode: () => void = () => {};
   onToggleMirror: () => void = () => {};
+  onToggleScreenLock: () => void = () => {};
+  onToggleKeepScreenOn: () => void = () => {};
   onOpenDmSettings: () => void = () => {};
   onOpenLiveAnchorSpace: () => void = () => {};
   onOpenDanmakuList: () => void = () => {};
@@ -554,6 +558,15 @@ export struct PlayerMoreOptionsSheetView {
               this.onToggleMirror();
             }
           })
+          PlayerMoreToolTile({
+            sym: this.screenLocked ? $r('sys.symbol.lock_fill') : $r('sys.symbol.lock_open'),
+            label: this.screenLocked ? '解除锁屏' : '锁定屏幕',
+            active: this.screenLocked,
+            onTap: () => {
+              this.onToggleScreenLock();
+            }
+          })
+          .id(this.isLive ? 'live_more_lock_tile' : 'player_more_lock_tile')
           PlayerMoreToolTile({
             sym: $r('sys.symbol.gearshape'),
             label: '弹幕设置',
@@ -1024,6 +1037,27 @@ export struct PlayerMoreOptionsSheetView {
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
             .onClick(() => {
               this.onToggleCenterPlayBtn();
+            })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        Row({ space: 8 }) {
+          Text('播放时保持屏幕常亮')
+            .fontSize(12)
+            .fontColor(Tokens.dim)
+          Blank()
+          Text(this.keepScreenOn ? '已开启（默认）' : '已关闭')
+            .id(this.isLive ? 'live_more_keep_screen_on_toggle' : 'player_more_keep_screen_on_toggle')
+            .fontSize(Tokens.fsCaption)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.keepScreenOn ? Tokens.accentInk : Tokens.fg)
+            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(this.keepScreenOn ? Tokens.accent : Tokens.surface2)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .onClick(() => {
+              this.onToggleKeepScreenOn();
             })
         }
         .width('100%')

@@ -10,6 +10,7 @@ import {
   mergeDetailIntoPipPayload,
   PipAutoCompleteDecision,
   PipQueueStatus,
+  pipShouldKeepScreenOn,
   PipSwitchResult,
   resolvePipAutoComplete,
   resolvePipEpisodeSwitch,
@@ -326,6 +327,7 @@ export struct InAppPipOverlay {
   @StorageLink('inAppPipRev') @Watch('onPayloadChanged') rev: number = 0;
   @StorageLink('inAppPipHeroHidden') @Watch('onHeroHiddenChanged') heroHidden: boolean = false;
   @StorageLink('appForegroundResumeTick') @Watch('onAppForegroundResume') fgResumeTick: number = 0;
+  @StorageLink(StorageKeys.APP_IN_BACKGROUND) @Watch('onKeepScreenOnDepChange') appInBackground: boolean = false;
   @StorageLink('playbackRev') @Watch('onSettingsRev') playbackRev: number = 0;
   @StorageLink('topInset') @Watch('onViewportChanged') topInset: number = 40;
   @StorageLink('bottomInset') @Watch('onViewportChanged') bottomInset: number = 20;
@@ -346,14 +348,14 @@ export struct InAppPipOverlay {
   @State private pipScale: number = 1.0;
   @State private videoW: number = 16;
   @State private videoH: number = 9;
-  @State private isPlaying: boolean = false;
-  @State private isBuffering: boolean = true;
+  @State @Watch('onKeepScreenOnDepChange') private isPlaying: boolean = false;
+  @State @Watch('onKeepScreenOnDepChange') private isBuffering: boolean = true;
   @State private currentMs: number = 0;
   @State private durationMs: number = 0;
   @State private controlsShown: boolean = true;
   @State private isHdrActive: boolean = false;
   @State private colorPlan: EffectiveColorPlan = createDefaultColorPlan();
-  @State private systemPipActive: boolean = false;
+  @State @Watch('onKeepScreenOnDepChange') private systemPipActive: boolean = false;
   @State private suppressEnterAnim: boolean = false;
   @State private heroControlsOpacity: number = 1;
   @State private seekStepSec: number = resolvePipSeekStepSec(PrefsStore.settings().doubleTapSeekSec);
@@ -361,6 +363,7 @@ export struct InAppPipOverlay {
   @State private queueStatus: PipQueueStatus = resolvePipQueueStatus(undefined);
 
   private readonly wideGamutToken: string = SafeArea.newDarkToken('pip_hdr');
+  private readonly keepScreenOnToken: string = SafeArea.newDarkToken('pip_kso');
   private readonly colorHost: VideoColorStageHost = new VideoColorStageHost(PrefsStore.settings().sdrFullColorMode);
 
   private xController: XComponentController = new XComponentController();
@@ -395,6 +398,7 @@ export struct InAppPipOverlay {
       this.handleColorPipelineFallback(kind);
     });
     this.syncColorDisplayState();
+    this.syncKeepScreenOnState(true);
     if (this.heroHidden) {
       this.suppressEnterAnim = true;
       this.heroControlsOpacity = 0;
@@ -407,7 +411,32 @@ export struct InAppPipOverlay {
     this.clearHeroRevealGuardTimer();
     this.resetSeekFeedbackState();
     this.colorHost.dispose();
+    SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
     void this.releasePlayer(true);
+  }
+
+  private syncKeepScreenOnState(force: boolean = false): void {
+    const wantOn: boolean = pipShouldKeepScreenOn({
+      keepScreenOnEnabled: PrefsStore.settings().keepScreenOn,
+      hasPayload: this.payload !== undefined,
+      appBackgrounded: this.appInBackground,
+      systemPipActive: this.systemPipActive,
+      expanding: this.expanding,
+      isPlaying: this.isPlaying,
+      isBuffering: this.isBuffering
+    });
+    if (wantOn) {
+      SafeArea.enterKeepScreenOn(this.keepScreenOnToken);
+      if (force) {
+        void SafeArea.syncKeepScreenOnAsync(true);
+      }
+    } else {
+      SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
+    }
+  }
+
+  private onKeepScreenOnDepChange(): void {
+    this.syncKeepScreenOnState(false);
   }
 
   private effectiveSurfaceId(): string {
@@ -580,6 +609,7 @@ export struct InAppPipOverlay {
     }
     void this.avCtrl.handleForegroundReturn(liveSid);
     this.syncAutoSystemPiP();
+    this.syncKeepScreenOnState(true);
   }
 
   private onSettingsRev(): void {
@@ -591,6 +621,7 @@ export struct InAppPipOverlay {
     this.colorHost.resetFailures();
     this.syncColorDisplayState();
     this.syncAutoSystemPiP();
+    this.syncKeepScreenOnState(true);
   }
 
   private bindAvPipStateListener(ctrl: AvPlayerController, seq: number): void {
@@ -887,6 +918,7 @@ export struct InAppPipOverlay {
       this.queueStatus = resolvePipQueueStatus(undefined);
       this.suppressEnterAnim = false;
       this.heroControlsOpacity = 1;
+      SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
       void this.releasePlayer(true);
       return;
     }
@@ -922,6 +954,7 @@ export struct InAppPipOverlay {
       this.onViewportChanged();
     }
     this.syncColorDisplayState();
+    this.syncKeepScreenOnState(true);
     const nextKey: string = this.makePayloadSessionKey(p);
     if (nextKey !== this.activeKey && this.effectiveSurfaceId() !== '') {
       this.activeKey = nextKey;
@@ -945,6 +978,7 @@ export struct InAppPipOverlay {
     this.isBuffering = false;
     this.isHdrActive = false;
     this.systemPipActive = false;
+    SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
     if (invalidateSeq) {
       this.colorPlan = this.colorHost.detach(true);
       SafeArea.leaveWideGamut(this.wideGamutToken);
@@ -1380,6 +1414,7 @@ export struct InAppPipOverlay {
       return;
     }
     this.expanding = true;
+    SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
     this.markControlInteraction();
     Haptics.tap();
     const livePos: number = this.avCtrl !== null ? this.avCtrl.getCurrentPosMs() : 0;

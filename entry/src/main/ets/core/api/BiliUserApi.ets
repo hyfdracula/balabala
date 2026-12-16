@@ -1,3 +1,4 @@
+import { DynamicUpdateParseResult } from '../../common/DynamicUnreadPolicy';
 import { Format } from '../../common/Format';
 import {
   DynamicFeedItem,
@@ -68,6 +69,7 @@ import {
   UserRelationStatusResult
 } from './BiliUpSpaceApi';
 
+export { DynamicUpdateParseResult } from '../../common/DynamicUnreadPolicy';
 export {
   BiliDynamicApi,
   DynamicFeedPage,
@@ -574,6 +576,10 @@ export class BiliUserApi {
 
   static async fetchDynamicPortal(): Promise<DynamicPortalResult> {
     return await BiliDynamicApi.fetchDynamicPortal();
+  }
+
+  static async fetchDynamicUpdateCount(savedBaseline: string): Promise<DynamicUpdateParseResult> {
+    return await BiliDynamicApi.fetchDynamicUpdateCount(savedBaseline);
   }
 
   static async fetchDynamicUpListMore(

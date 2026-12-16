@@ -618,6 +618,8 @@ export struct GlassSymbolButton {
   @Prop btnSize: number = 40;
   @Prop iconSize: number = 20;
   @Prop badgeCount: number = 0;
+  @Prop badgeDotOnly: boolean = false;
+  @Prop badgeTestId: string = '';
   @Prop accentTint: boolean = false;
   @Prop spinAngle: number = 0;
   @Prop replaceTrigger: number = -1;
@@ -639,6 +641,31 @@ export struct GlassSymbolButton {
       return '';
     }
     return this.badgeCount > 99 ? '99+' : String(this.badgeCount);
+  }
+
+  @Builder
+  private badgeInner() {
+    if (this.badgeDotOnly) {
+      Row()
+        .width(8)
+        .height(8)
+        .borderRadius(4)
+        .backgroundColor('#EF4444')
+        .offset({ x: 2, y: -1 })
+        .hitTestBehavior(HitTestMode.None)
+    } else if (this.badgeCount > 0) {
+      Text(this.badgeText())
+        .fontSize(9.5)
+        .maxFontScale(1.15)
+        .fontWeight(FontWeight.Bold)
+        .fontColor('#FFFFFF')
+        .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+        .borderRadius(Tokens.rPill)
+        .backgroundColor('#EF4444')
+        .contentTransition(this.badgeCount <= 99 ? Motion.numTransitionIfPos(this.badgeCount) : undefined)
+        .offset({ x: 4, y: -3 })
+        .hitTestBehavior(HitTestMode.None)
+    }
   }
 
   private rimBorder(): BorderOptions {
@@ -689,17 +716,21 @@ export struct GlassSymbolButton {
       .shadow(Mat.floatingShadow(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
       .systemMaterial(Mat.capsule(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength))
 
-      if (this.badgeCount > 0) {
-        Text(this.badgeText())
-          .fontSize(9.5)
-          .maxFontScale(1.15)
-          .fontWeight(FontWeight.Bold)
-          .fontColor('#FFFFFF')
-          .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor('#EF4444')
-          .contentTransition(this.badgeCount <= 99 ? Motion.numTransitionIfPos(this.badgeCount) : undefined)
-          .offset({ x: 4, y: -3 })
+      if (this.badgeDotOnly || this.badgeCount > 0) {
+        if (this.badgeTestId !== '') {
+          Stack() {
+            this.badgeInner()
+          }
+          .id(this.badgeTestId)
+          .clip(false)
+          .hitTestBehavior(HitTestMode.None)
+        } else {
+          Stack() {
+            this.badgeInner()
+          }
+          .clip(false)
+          .hitTestBehavior(HitTestMode.None)
+        }
       }
     }
     .width(this.btnSize)

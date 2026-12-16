@@ -430,9 +430,10 @@ export interface LockButtonVisibility {
 export function resolveLockButtonVisibility(
   showFullscreenLockBtn: boolean,
   legacyRightLock: boolean,
-  side: LockBtnSideMode
+  side: LockBtnSideMode,
+  screenLocked: boolean = false
 ): LockButtonVisibility {
-  if (!showFullscreenLockBtn) {
+  if (!showFullscreenLockBtn && !screenLocked) {
     return { showLeft: false, showRight: false };
   }
   if (side === 'left') {

@@ -53,6 +53,7 @@ import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { setDockHidden, setShellTabScrolled, setTopBarHidden, TopBarScrollTracker } from '../shell/ShellTopBar';
 import { DynBucketEntry, DynamicFeedCard, DynamicLayoutCalc, DynMasonryLayout } from './DynamicCardView';
 import { cloneDynamicItemWithStat, computeResolvedLikeCount, DynamicStatStore } from './DynamicStatStore';
+import { DynamicUnreadCoordinator } from './DynamicUnreadCoordinator';
 import {
   computeFollowNeighborOffsetX,
   computeFollowNeighborTopY,
@@ -315,6 +316,10 @@ export struct DynamicTabPage {
     this.lastAppliedWinW = this.winWidthVp;
     this.recomputeLayout(false, false);
     this.syncTopBarState();
+    if (this.shellTab === 1) {
+      DynamicUnreadCoordinator.onEnterDynamicTab();
+      DynamicUnreadCoordinator.consumePendingAutoRefresh();
+    }
     void this.initLoad();
     if (this.shellTab === 1) {
       this.onDynVisibilityDepChange();
@@ -1307,6 +1312,8 @@ export struct DynamicTabPage {
       return;
     }
     if (this.shellTab === 1) {
+      DynamicUnreadCoordinator.onEnterDynamicTab();
+      const shouldAutoRefreshOnUnread: boolean = DynamicUnreadCoordinator.consumePendingAutoRefresh();
       this.onDynVisibilityDepChange();
       this.triggerHeaderSweep();
       const nowLogged: boolean = BiliHttp.hasLoginCookie();
@@ -1314,6 +1321,9 @@ export struct DynamicTabPage {
       this.loggedIn = nowLogged;
       if (nowLogged && (authChanged || (this.items.length === 0 && !this.loading))) {
         void this.initLoad();
+      } else if (nowLogged && shouldAutoRefreshOnUnread && !this.loading && !this.refreshing && this.selectedMid === 0 && !this.scrolled) {
+        this.refreshing = true;
+        void this.refreshPortalAndFeed();
       } else if (nowLogged && this.upList.length === 0 && !this.portalLoading) {
         void this.reloadPortalOnly();
       } else if (nowLogged && this.selectedUpIdx > 0) {
@@ -1526,6 +1536,12 @@ export struct DynamicTabPage {
       this.setDynamicItems(page.items);
       if (page.error === '') {
         this.saveFeedToCache(targetMid, targetType, page.items, this.nextOffset, this.hasMore, this.pageNum);
+      }
+      if (targetMid === 0 && targetType === 'all' && (page.error === '' || page.filteredAll === true)) {
+        const topBaseline: string = (page.updateBaseline !== undefined && page.updateBaseline !== '')
+          ? page.updateBaseline
+          : (page.items.length > 0 ? page.items[0].id : '');
+        DynamicUnreadCoordinator.recordFeedTopBaseline(topBaseline);
       }
       if (targetMid === 0 && this.upList.length === 0 && page.items.length > 0) {
         this.seedUpsFromFeedIfEmpty(page.items);

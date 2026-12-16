@@ -162,6 +162,7 @@ const PLAYBACK_FIELDS: Set<string> = new Set<string>([
   'defaultExpandDesc',
   'playerSeasonShowPreview',
   'showRelatedVideos',
+  'keepScreenOn',
   'showFullscreenLockBtn',
   'fullscreenClockMode',
   'fullscreenClockShowTime',

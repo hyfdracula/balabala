@@ -74,6 +74,12 @@ import { publishThemeAppearancePatch } from '../../common/ThemeAppearance';
 import { computeChangedPrefsDomains, PrefsDomainChanges } from './PrefsDomains';
 import { normalizeWatchBvid, WatchProgressRecord } from './WatchProgressHelper';
 import {
+  DOCK_DYNAMIC_BADGE_DEFAULT,
+  DockDynamicBadgeMode,
+  normalizeDockDynamicBadgeMode,
+  normalizeDynamicBaselineId
+} from '../../common/DynamicUnreadPolicy';
+import {
   DEFAULT_DOCK_BOTTOM_SLOTS,
   DEFAULT_DOCK_CAPSULE_ITEMS,
   DEFAULT_DOCK_SLOT_ORDER,
@@ -410,6 +416,7 @@ export interface AppSettings extends DockCustomSnapshot {
   dockAutoHide: boolean;
   dockActiveBg: boolean; // 底部导航栏选中项主题色柔和底色遮罩（默认开启，关闭后仅保留实心图标与主题色高亮）
   dockBottomOffsetVp: number; // 底部导航栏纵向位置偏移（vp：-28..+24，0 为原版默认高度，负值下移贴底，正值上移抬高）
+  dockDynamicBadgeMode: DockDynamicBadgeMode; // 导航栏动态标签新动态角标模式：'off' 关闭（默认） | 'count' 数字角标 | 'dot' 精简红点
   dockCustomOn: boolean; // 导航栏自定义总开关（默认关闭，保持原有布局与交互）
   dockSearchPos: string; // 'dock_orb' | 'top_bar' | 'both' | 'dock_tab' | 'hidden'
   dockStoryPos: string; // 'hidden' | 'dock_orb' | 'dock_tab'
@@ -473,6 +480,7 @@ export interface AppSettings extends DockCustomSnapshot {
   defaultExpandDesc: boolean; // 默认展开视频简介
   playerSeasonShowPreview: boolean; // 视频详情页合集列表直接显示横向视频预览（默认开启；关闭后改为官方精简单行横条）
   showRelatedVideos: boolean; // 视频页显示相关推荐
+  keepScreenOn: boolean; // 视频/竖屏/直播/小窗播放期间保持屏幕常亮不息屏（默认开启）
   showFullscreenLockBtn: boolean; // 全屏显示锁屏按钮
   fullscreenClockMode: string; // 'off' | 'controls_only' | 'always'（全屏状态信息显示时机，默认关闭保持现有界面）
   fullscreenClockShowTime: boolean; // 全屏状态信息：显示系统时间（默认 true）
@@ -786,6 +794,7 @@ export function defaultAppSettings(): AppSettings {
     dockAutoHide: false,
     dockActiveBg: DOCK_ACTIVE_BG_DEFAULT,
     dockBottomOffsetVp: DOCK_BOTTOM_OFFSET_DEFAULT,
+    dockDynamicBadgeMode: DOCK_DYNAMIC_BADGE_DEFAULT,
     dockCustomOn: false,
     dockSearchPos: DOCK_SEARCH_POS_DEFAULT,
     dockStoryPos: DOCK_STORY_POS_DEFAULT,
@@ -848,6 +857,7 @@ export function defaultAppSettings(): AppSettings {
     defaultExpandDesc: false,
     playerSeasonShowPreview: true,
     showRelatedVideos: true,
+    keepScreenOn: true,
     showFullscreenLockBtn: true,
     fullscreenClockMode: 'off',
     fullscreenClockShowTime: true,
@@ -1464,6 +1474,9 @@ export class PrefsStore {
         out.dockAutoHide = mergeBool('dockAutoHide', def.dockAutoHide);
         out.dockActiveBg = mergeBool('dockActiveBg', def.dockActiveBg);
         out.dockBottomOffsetVp = normalizeDockBottomOffset(mergeNum('dockBottomOffsetVp', def.dockBottomOffsetVp));
+        out.dockDynamicBadgeMode = normalizeDockDynamicBadgeMode(
+          mergeStr('dockDynamicBadgeMode', def.dockDynamicBadgeMode)
+        );
         out.defaultStartTab = Math.max(0, Math.min(3, Math.floor(mergeNum('defaultStartTab', def.defaultStartTab))));
         out.defaultHomeTab = mergeStr('defaultHomeTab', def.defaultHomeTab);
         out.upSpaceDefaultTab = mergeStr('upSpaceDefaultTab', def.upSpaceDefaultTab);
@@ -1546,6 +1559,7 @@ export class PrefsStore {
         out.defaultExpandDesc = mergeBool('defaultExpandDesc', def.defaultExpandDesc);
         out.playerSeasonShowPreview = mergeBool('playerSeasonShowPreview', def.playerSeasonShowPreview);
         out.showRelatedVideos = mergeBool('showRelatedVideos', def.showRelatedVideos);
+        out.keepScreenOn = mergeBool('keepScreenOn', def.keepScreenOn);
         out.showFullscreenLockBtn = mergeBool('showFullscreenLockBtn', def.showFullscreenLockBtn);
         const rawFsClockMode: string = mergeStr('fullscreenClockMode', def.fullscreenClockMode);
         out.fullscreenClockMode = (rawFsClockMode === 'controls_only' || rawFsClockMode === 'always')
@@ -2272,6 +2286,7 @@ export class PrefsStore {
     next.dockGlassStrength = normalizeDockGlassStrength(next.dockGlassStrength);
     next.dockWidth = normalizeDockWidth(next.dockWidth);
     next.dockBottomOffsetVp = normalizeDockBottomOffset(next.dockBottomOffsetVp);
+    next.dockDynamicBadgeMode = normalizeDockDynamicBadgeMode(next.dockDynamicBadgeMode);
     const dockNorm: NormalizedDockLayout = next.dockCustomVersion >= DOCK_CUSTOM_VERSION_CURRENT
       ? normalizeDockLayoutV2(
         next.dockCapsuleItems,
@@ -2451,6 +2466,16 @@ export class PrefsStore {
     PrefsStore.saveSettings(s);
   }
 
+  static setKeepScreenOn(enabled: boolean): void {
+    const s: AppSettings = PrefsStore.settings();
+    if (s.keepScreenOn === enabled) {
+      AppStorage.setOrCreate(StorageKeys.KEEP_SCREEN_ON, enabled);
+      return;
+    }
+    s.keepScreenOn = enabled;
+    PrefsStore.saveSettings(s);
+  }
+
   static saveAudioMiniRightYRatio(ratio: number): void {
     const safe: number = Number.isFinite(ratio) ? Math.max(0, Math.min(1, ratio)) : 0.12;
     const rounded: number = Math.round(safe * 1000) / 1000;
@@ -2488,6 +2513,10 @@ export class PrefsStore {
     AppStorage.setOrCreate('dockAutoHide', cfg.dockAutoHide);
     AppStorage.setOrCreate(StorageKeys.DOCK_ACTIVE_BG, cfg.dockActiveBg);
     AppStorage.setOrCreate(StorageKeys.DOCK_BOTTOM_OFFSET_VP, normalizeDockBottomOffset(cfg.dockBottomOffsetVp));
+    AppStorage.setOrCreate(
+      StorageKeys.DOCK_DYNAMIC_BADGE_MODE,
+      normalizeDockDynamicBadgeMode(cfg.dockDynamicBadgeMode)
+    );
     const dockNorm: NormalizedDockLayout = normalizeDockLayoutV2(
       cfg.dockCapsuleItems,
       cfg.dockBottomSlots,
@@ -2545,6 +2574,7 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.PLAYER_SPLIT_DRAG_RESIZE_ON, cfg.playerSplitDragResizeOn);
     AppStorage.setOrCreate(StorageKeys.PLAYER_DUAL_SPLIT_RATIO, normalizeDualSplitRatio(cfg.playerDualSplitRatio));
     AppStorage.setOrCreate(StorageKeys.PLAYER_SEASON_SHOW_PREVIEW, cfg.playerSeasonShowPreview);
+    AppStorage.setOrCreate(StorageKeys.KEEP_SCREEN_ON, cfg.keepScreenOn);
     AppStorage.setOrCreate('centerPlayBtn', cfg.centerPlayBtn);
     AppStorage.setOrCreate('centerPlayBtnMinimal', cfg.centerPlayBtnMinimal);
     AppStorage.setOrCreate('doubleTapSilentPause', cfg.doubleTapSilentPause);
@@ -4615,6 +4645,32 @@ export class PrefsStore {
   static clearFollowedMids(): void {
     PrefsStore.putStr('followed_mids_auth', '');
     PrefsStore.putStr('followed_mids_cache', '[]');
+  }
+
+  private static dynamicBaselineStorageKey(identity: string): string {
+    const clean: string = identity.trim().replace(/[^A-Za-z0-9_]/g, '_');
+    return 'dyn_unread_baseline_v1_' + (clean !== '' ? clean : 'guest');
+  }
+
+  static loadDynamicUnreadBaseline(identity: string): string {
+    const cleanId: string = identity.trim();
+    if (cleanId === '' || cleanId === 'guest') {
+      return '';
+    }
+    return normalizeDynamicBaselineId(PrefsStore.getStr(PrefsStore.dynamicBaselineStorageKey(cleanId), ''));
+  }
+
+  static saveDynamicUnreadBaseline(identity: string, baseline: string): void {
+    const cleanId: string = identity.trim();
+    const norm: string = normalizeDynamicBaselineId(baseline);
+    if (cleanId === '' || cleanId === 'guest' || norm === '') {
+      return;
+    }
+    const key: string = PrefsStore.dynamicBaselineStorageKey(cleanId);
+    if (PrefsStore.getStr(key, '') === norm) {
+      return;
+    }
+    PrefsStore.putStr(key, norm);
   }
 
   // ===================== 离线缓存文件夹 & AI 字幕多轮对话持久化（对齐 PiliNara） =====================

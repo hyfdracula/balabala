@@ -19,11 +19,18 @@ import {
   needsFallbackTopSettings,
   resolveCustomTopBarItems
 } from '../../common/DockConfig';
+import {
+  DOCK_DYNAMIC_BADGE_DEFAULT,
+  DynamicBadgeRenderState,
+  resolveDynamicBadgeRenderState
+} from '../../common/DynamicUnreadPolicy';
 import { HeroTransition } from '../../common/HeroTransition';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
 import { StoryRouteParam } from '../../common/Types';
+import { DynamicUnreadCoordinator } from '../dynamic/DynamicUnreadCoordinator';
 
 const HOME_TABS: SegmentOption[] = [
   { id: 'rcmd', label: '推荐' },
@@ -264,6 +271,9 @@ export struct ShellTopBar {
   @StorageLink('dynSelectedUpName') dynSelectedUpName: string = '';
   @StorageLink('dynFilterType') dynFilterType: string = 'all';
   @StorageLink('dynLayout') dynLayout: string = '';
+  @StorageLink(StorageKeys.DYN_UNREAD_COUNT) dynUnreadCount: number = 0;
+  @StorageLink(StorageKeys.DYN_UNREAD_DOT) dynUnreadDot: boolean = false;
+  @StorageLink(StorageKeys.DOCK_DYNAMIC_BADGE_MODE) dockDynamicBadgeMode: string = DOCK_DYNAMIC_BADGE_DEFAULT;
 
   // 我的状态同步
   @StorageLink('mineLoggedIn') mineLoggedIn: boolean = false;
@@ -391,6 +401,9 @@ export struct ShellTopBar {
       if (targetIdx === this.shellTab) {
         AppStorage.setOrCreate('tabReselectTick', targetIdx + '|' + Date.now());
       } else if (targetIdx >= 0) {
+        if (targetIdx === 1) {
+          DynamicUnreadCoordinator.onEnterDynamicTab();
+        }
         this.shellTab = targetIdx;
         setTopBarHidden(false);
         setDockHidden(false);
@@ -440,6 +453,15 @@ export struct ShellTopBar {
     return this.homeTopIconSize();
   }
 
+  private dynamicTopBadgeState(): DynamicBadgeRenderState {
+    return resolveDynamicBadgeRenderState(
+      this.dockDynamicBadgeMode,
+      this.dynUnreadCount,
+      this.dynUnreadDot,
+      this.shellTab === 1
+    );
+  }
+
   /**
    * 仅传入静态编译期页签索引 tabTag，所有动态数组与尺寸均在内部直接读取 this.* 响应式状态，
    * 避免 ArkUI 多参 @Builder 按值拷贝导致自定义顶栏增删或宽度切换后按钮滞留冻结。
@@ -466,7 +488,13 @@ export struct ShellTopBar {
           label: dockItemTitle(id),
           btnSize: this.topBtnSizeForTab(tabTag),
           iconSize: this.topIconSizeForTab(tabTag),
-          badgeCount: id === 'message' ? this.mineUnreadMsg : 0,
+          badgeCount: id === 'message'
+            ? this.mineUnreadMsg
+            : (id === 'dynamic' ? this.dynamicTopBadgeState().numericCount : 0),
+          badgeDotOnly: id === 'dynamic' &&
+            this.dynamicTopBadgeState().visible &&
+            this.dynamicTopBadgeState().dotOnly,
+          badgeTestId: id === 'dynamic' ? ('top_bar_dynamic_badge_' + String(tabTag)) : '',
           accentTint: id === 'story' || (isDockPrimaryId(id) && dockTabIdToIndex(id) === this.shellTab),
           onTap: () => {
             this.openTopAction(id, this.topBtnSizeForTab(tabTag), this.topSearchNodeId + '_' + String(tabTag));

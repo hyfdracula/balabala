@@ -112,7 +112,7 @@ import {
   resolveLiveFsTopPad
 } from '../player/PlayerControlLayout';
 import { PlayerSplitResizeHandle } from '../player/PlayerSplitDivider';
-import { playerShouldShowSplitResizeHandle } from '../player/PlayerWatchRules';
+import { liveShouldKeepScreenOn, playerShouldShowSplitResizeHandle } from '../player/PlayerWatchRules';
 import { LivePanelDataStore } from '../player/PlayerPanelDataStore';
 import {
   LivePipSessionSnapshot,
@@ -175,6 +175,7 @@ export struct LivePlayerPage {
   @StorageLink('playbackRev') @Watch('onPlaybackSettingsRev') playbackRev: number = 0;
   @StorageLink('dislikedVideosTick') dislikedVideosTick: number = 0;
   @StorageLink('appForegroundResumeTick') @Watch('onAppForegroundResume') appForegroundResumeTick: number = 0;
+  @StorageLink(StorageKeys.APP_IN_BACKGROUND) @Watch('onAppBgStateChange') appInBackground: boolean = false;
 
   @State private isPlaying: boolean = false;
   @State private isBuffering: boolean = true;
@@ -536,8 +537,13 @@ export struct LivePlayerPage {
 
   private onPlaybackSettingsRev(): void {
     this.syncFsStatusTimer();
+    this.syncKeepScreenOn(true);
     this.colorHost.resetFailuresIfPrefChanged(PrefsStore.settings().sdrFullColorMode);
     this.syncColorDisplayState();
+  }
+
+  private onAppBgStateChange(): void {
+    this.syncKeepScreenOn(!this.appInBackground);
   }
 
   private onAppForegroundResume(): void {
@@ -549,7 +555,7 @@ export struct LivePlayerPage {
     if (this.colorHost.wantWideGamut()) {
       SafeArea.enterWideGamut(this.wideGamutToken);
     }
-    this.syncKeepScreenOn();
+    this.syncKeepScreenOn(true);
     this.syncFsStatusTimer();
   }
 
@@ -594,10 +600,22 @@ export struct LivePlayerPage {
     Toast.info(formatSdrColorApplyToast(normalized, this.colorPlan.effectiveMode, false));
   }
 
-  private syncKeepScreenOn(): void {
-    const wantOn: boolean = !this.pageDisposed && this.pageActive && (this.isPlaying || this.isBuffering);
+  private syncKeepScreenOn(force: boolean = false): void {
+    const wantOn: boolean = liveShouldKeepScreenOn({
+      keepScreenOnEnabled: PrefsStore.settings().keepScreenOn,
+      pageDisposed: this.pageDisposed,
+      pageActive: this.pageActive,
+      appBackgrounded: this.appInBackground,
+      audioOnlyMode: this.audioOnlyMode,
+      isPlaying: this.isPlaying,
+      isBuffering: this.isBuffering,
+      isFullscreen: this.isFullscreen
+    });
     if (wantOn) {
       SafeArea.enterKeepScreenOn(this.keepScreenOnToken);
+      if (force) {
+        void SafeArea.syncKeepScreenOnAsync(true);
+      }
     } else {
       SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
     }
@@ -655,10 +673,12 @@ export struct LivePlayerPage {
 
   private scheduleHideControls(): void {
     this.sessionScope.cancelPage('live_hide_ctrl');
-    if (!this.controlsVisible || this.screenLocked || !this.isPlaying) {
+    if (!this.controlsVisible || !this.isPlaying) {
       return;
     }
-    const delayMs: number = PrefsStore.settings().extendControlsDuration ? 12000 : 4500;
+    const delayMs: number = this.screenLocked
+      ? 3200
+      : (PrefsStore.settings().extendControlsDuration ? 12000 : 4500);
     this.sessionScope.schedulePage('live_hide_ctrl', delayMs, () => {
       if (!this.pageDisposed && this.isPlaying && !this.hasAnySheetOpen()) {
         this.controlsVisible = false;
@@ -667,16 +687,30 @@ export struct LivePlayerPage {
     });
   }
 
+  private toggleScreenLock(): void {
+    this.gestureKind = '';
+    this.brightHaptics.reset();
+    Haptics.toggle(!this.screenLocked);
+    this.screenLocked = !this.screenLocked;
+    this.controlsVisible = true;
+    if (this.isFullscreen) {
+      const isPortraitStream: boolean = this.videoH > this.videoW * 1.05;
+      void SafeArea.setPlayerScreenLockOrientation(
+        this.screenLocked,
+        PrefsStore.settings().autoRotatePlayer,
+        isPortraitStream
+      );
+    }
+    this.showHudTip(this.screenLocked ? '已锁定画面' : '已解锁画面');
+    this.scheduleHideControls();
+  }
+
   private hasAnySheetOpen(): boolean {
     return this.qualitySheetOpen || this.moreSheetOpen || this.dmSettingsSheetOpen ||
       this.dmComposeSheetOpen || this.medalSheetOpen || this.castSheetOpen;
   }
 
   private toggleControls(): void {
-    if (this.screenLocked) {
-      this.controlsVisible = !this.controlsVisible;
-      return;
-    }
     this.controlsVisible = !this.controlsVisible;
     this.syncFsStatusTimer();
     if (this.controlsVisible) {
@@ -703,6 +737,7 @@ export struct LivePlayerPage {
     this.controlsVisible = true;
     const isPortraitStream: boolean = this.videoH > this.videoW * 1.05;
     void SafeArea.setFullscreenPlayer(nextFs, isPortraitStream, false, true);
+    this.syncKeepScreenOn(false);
     this.syncFsStatusTimer();
     if (nextFs) {
       this.scheduleHideControls();
@@ -1839,6 +1874,8 @@ export struct LivePlayerPage {
       return true;
     }
     if (this.screenLocked) {
+      this.controlsVisible = true;
+      this.scheduleHideControls();
       Toast.info('画面已锁定，请先点击锁图标解锁');
       return true;
     }
@@ -2113,6 +2150,8 @@ export struct LivePlayerPage {
       videoH: this.videoH,
       aspectMode: this.aspectMode,
       audioOnlyMode: this.audioOnlyMode,
+      screenLocked: this.screenLocked,
+      keepScreenOn: this.playbackRev >= 0 ? PrefsStore.settings().keepScreenOn : true,
       vrModeActive: false,
       isVideoZoomed: Math.abs(this.videoScale - 1.0) > 0.02,
       videoScale: this.videoScale,
@@ -2161,6 +2200,7 @@ export struct LivePlayerPage {
         this.moreSheetOpen = false;
         this.audioOnlyMode = !this.audioOnlyMode;
         this.syncColorDisplayState();
+        this.syncKeepScreenOn(false);
         if (this.avCtrl !== null) {
           void this.avCtrl.enableBackgroundAudio(this.audioOnlyMode);
         }
@@ -2170,6 +2210,17 @@ export struct LivePlayerPage {
         Haptics.tick();
         this.videoMirrored = !this.videoMirrored;
         Toast.info(this.videoMirrored ? '已开启画面水平镜像' : '已关闭画面镜像');
+      },
+      onToggleScreenLock: () => {
+        this.moreSheetOpen = false;
+        this.toggleScreenLock();
+      },
+      onToggleKeepScreenOn: () => {
+        const nextOn: boolean = !PrefsStore.settings().keepScreenOn;
+        Haptics.toggle(nextOn);
+        PrefsStore.setKeepScreenOn(nextOn);
+        this.syncKeepScreenOn(true);
+        Toast.ok(nextOn ? '已开启播放时保持屏幕常亮' : '已关闭播放常亮，将按系统时间息屏');
       },
       onOpenDmSettings: () => {
         this.moreSheetOpen = false;
@@ -2519,9 +2570,7 @@ export struct LivePlayerPage {
             .borderRadius(17)
             .backgroundColor('#66000000')
             .onClick(() => {
-              Haptics.tick();
-              this.screenLocked = !this.screenLocked;
-              this.showHudTip(this.screenLocked ? '已锁定画面' : '已解锁画面');
+              this.toggleScreenLock();
             })
           }
 
@@ -2884,6 +2933,7 @@ export struct LivePlayerPage {
                 .fontColor(['#FFFFFF'])
             }
             .id('live_unlock_floating_btn')
+            .accessibilityText('解锁屏幕')
             .width(40)
             .height(40)
             .borderRadius(20)
@@ -2891,9 +2941,7 @@ export struct LivePlayerPage {
             .position({ x: 18, y: '50%' })
             .translate({ y: -20 })
             .onClick(() => {
-              Haptics.tick();
-              this.screenLocked = false;
-              this.showHudTip('已解锁画面');
+              this.toggleScreenLock();
             })
           }
         }
@@ -3216,16 +3264,17 @@ export struct LivePlayerPage {
       if (this.colorHost.wantWideGamut()) {
         SafeArea.enterWideGamut(this.wideGamutToken);
       }
-      this.syncKeepScreenOn();
+      this.syncKeepScreenOn(true);
       this.syncFsStatusTimer();
     })
     .onHidden(() => {
       this.pageActive = false;
+      this.screenLocked = false;
       this.gestureKind = '';
       this.brightHaptics.reset();
       this.colorHost.setPausedIfActive(true);
       SafeArea.leaveWideGamut(this.wideGamutToken);
-      this.syncKeepScreenOn();
+      this.syncKeepScreenOn(false);
       this.syncFsStatusTimer();
     })
     .onBackPressed(() => {

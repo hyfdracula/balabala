@@ -53,6 +53,7 @@ export struct StoryMoreSheetView {
   @Prop autoNextEnabled: boolean = true;
   @Prop subtitleActive: boolean = false;
   @Prop subtitleStatusText: string = '';
+  @Prop screenLocked: boolean = false;
   @Prop bottomInset: number = 0;
 
   onWatchLater: () => void = () => {};
@@ -61,6 +62,7 @@ export struct StoryMoreSheetView {
   onOpenQuality: () => void = () => {};
   onOpenSubtitle: () => void = () => {};
   onOpenMusicPlayer: () => void = () => {};
+  onToggleScreenLock: () => void = () => {};
   onToggleAutoNext: (enabled: boolean) => void = () => {};
   onSelectNotInterested: (reason: VideoNotInterestedReason) => void = () => {};
 
@@ -197,6 +199,41 @@ export struct StoryMoreSheetView {
           .onClick(() => {
             Haptics.tap();
             this.onOpenMusicPlayer();
+          })
+
+          Row({ space: 10 }) {
+            SymbolGlyph(this.screenLocked ? $r('sys.symbol.lock_fill') : $r('sys.symbol.lock_open'))
+              .fontSize(17)
+              .fontColor([Tokens.accent])
+            Column({ space: 1 }) {
+              Text('防误触锁屏')
+                .fontSize(Tokens.fsFoot)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.fg)
+              Text('锁定上下滑切、进度条与屏幕手势，轻触屏幕点解锁键恢复')
+                .fontSize(11)
+                .fontColor(Tokens.dim2)
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+            Text(this.screenLocked ? '解除锁屏' : '锁定屏幕')
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.accentInk)
+              .padding({ left: 11, right: 11, top: 5, bottom: 5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accent)
+          }
+          .id('story_more_lock_btn')
+          .width('100%')
+          .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(Tokens.surface2)
+          .alignItems(VerticalAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+          .onClick(() => {
+            Haptics.tap();
+            this.onToggleScreenLock();
           })
 
           Divider()

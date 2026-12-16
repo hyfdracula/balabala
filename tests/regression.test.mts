@@ -184,6 +184,26 @@ import {
   shouldShowDockActiveBg
 } from '../entry/src/main/ets/common/DockConfig.ets';
 import {
+  compareDynamicBaselineId,
+  DOCK_DYNAMIC_BADGE_COUNT,
+  DOCK_DYNAMIC_BADGE_DEFAULT,
+  DOCK_DYNAMIC_BADGE_DOT,
+  DOCK_DYNAMIC_BADGE_OFF,
+  dockDynamicBadgeModeDesc,
+  dockDynamicBadgeModeLabel,
+  DYN_UNREAD_CLEAR_GUARD_MS,
+  DYN_UNREAD_POLL_MIN_INTERVAL_MS,
+  DynamicUnreadStateTracker,
+  formatDynamicUnreadBadgeText,
+  isNewerDynamicBaseline,
+  normalizeDockDynamicBadgeMode,
+  normalizeDynamicBaselineId,
+  parseDynamicPortalUpdateFallback,
+  parseDynamicUpdateApiResult,
+  resolveDynamicBadgeRenderState,
+  shouldPollDynamicUnread
+} from '../entry/src/main/ets/common/DynamicUnreadPolicy.ets';
+import {
   computeAnchorIndexWithDivider,
   computeDividerY,
   computeGridSlotWithDivider,
@@ -210,6 +230,7 @@ import {
   formatPipControlsSummary,
   formatPipSeekDeltaLabel,
   mergeDetailIntoPipPayload,
+  pipShouldKeepScreenOn,
   resolvePipAutoComplete,
   resolvePipControlsPresetId,
   resolvePipEpisodeSwitch,
@@ -217,6 +238,7 @@ import {
   resolvePipQueueStatus,
   resolvePipSeekStepSec
 } from '../entry/src/main/ets/common/InAppPipHelpers.ets';
+import { KeepScreenOnCoordinator } from '../entry/src/main/ets/common/KeepScreenOnGuard.ets';
 import { HeroTransition } from '../entry/src/main/ets/common/HeroTransition.ets';
 import { ANIM_SPEED_BALANCED, ANIM_SPEED_ELEGANT, ANIM_SPEED_FAST, BloomWaveTracker, Motion, MOTION_CLASSIC, MOTION_VIVID } from '../entry/src/main/ets/common/Motion.ets';
 import {
@@ -407,7 +429,7 @@ import {
   resolveAsrSourceDownloadCapBytes,
   shouldAcceptTranscodedOutput
 } from '../entry/src/main/ets/core/api/AsrAudioPolicy.ets';
-import { isDolbyVisionCodec, isDolbyVisionQuality, isDolbyVisionTrack, isHdrCodec, isHdrQuality, isHdrTrack, BiliVideoApi, BiliCommentApi, canViewSubDialog, resolveCommentDialogId } from '../entry/src/main/ets/core/api/BiliVideoApi.ets';
+import { isDolbyVisionCodec, isDolbyVisionQuality, isDolbyVisionTrack, isHdrCodec, isHdrQuality, isHdrTrack, BiliVideoApi, BiliCommentApi, canViewSubDialog, resolveCommentDialogId, formatBangumiDetailTitle, formatBangumiEpisodeTitle, isPureBangumiEpisodeNumber, resolveBangumiEpisodeUnit, resolveBangumiUnitByTypeLabel } from '../entry/src/main/ets/core/api/BiliVideoApi.ets';
 import { asNum, asObj, asStr, parseDashTrack, signBiliAppParams } from '../entry/src/main/ets/core/api/BiliApiJson.ets';
 import { BiliUserApi, BiliDynamicApi, BiliMessageApi, BiliFavoriteApi, BiliUpSpaceApi } from '../entry/src/main/ets/core/api/BiliUserApi.ets';
 import {
@@ -658,6 +680,7 @@ import {
   playerCommentTabCount,
   playerCommentTabLabel,
   playerEffectiveDualRightTab,
+  liveShouldKeepScreenOn,
   playerPanelTabDisplayChanged,
   playerShouldBlockInfoPanelHitTest,
   playerShouldDisablePanelSwipe,
@@ -702,6 +725,7 @@ import {
   storyPanSeekCancelArmed,
   storyPanSeekDeltaMs,
   storyPanSeekTargetMs,
+  storyShouldKeepScreenOn,
   storyTwoFingerHoldBroken
 } from '../entry/src/main/ets/feature/story/StoryGestureRules.ets';
 import {
@@ -17126,5 +17150,719 @@ describe('Suite 95: Story Mode CC Subtitle Placement, Entry Arbitration, LRU Cac
     assert.equal(dmSettingsSrc.includes("id('settings_danmaku_story_subtitle_on')"), true);
     assert.equal(dmSettingsSrc.includes('!this.cfg.subtitleOn && !this.cfg.storySubtitleOn'), true);
     assert.equal(regSrc.includes("id: 'sr_story_subtitle'"), true);
+  });
+});
+
+// ============================================================================
+// Suite 96: PGC Bangumi Episode Title Formatting & Sibling Subtitle Unit (#446)
+// ============================================================================
+describe('Suite 96: PGC Bangumi Episode Title Formatting & Sibling Subtitle Unit (#446)', () => {
+  it('detects pure numeric episode indices and selects type-appropriate Chinese units', () => {
+    assert.equal(isPureBangumiEpisodeNumber('1'), true);
+    assert.equal(isPureBangumiEpisodeNumber('001'), true);
+    assert.equal(isPureBangumiEpisodeNumber('12.5'), true);
+    assert.equal(isPureBangumiEpisodeNumber('  42 '), true);
+
+    assert.equal(isPureBangumiEpisodeNumber(''), false);
+    assert.equal(isPureBangumiEpisodeNumber('精彩全程上'), false);
+    assert.equal(isPureBangumiEpisodeNumber('第2期 加更版'), false);
+    assert.equal(isPureBangumiEpisodeNumber('第1集'), false);
+    assert.equal(isPureBangumiEpisodeNumber('1上'), false);
+    assert.equal(isPureBangumiEpisodeNumber('普通话'), false);
+    assert.equal(isPureBangumiEpisodeNumber('SP'), false);
+
+    assert.equal(resolveBangumiEpisodeUnit(1), '话');
+    assert.equal(resolveBangumiEpisodeUnit(4), '话');
+    assert.equal(resolveBangumiEpisodeUnit(7), '期');
+    assert.equal(resolveBangumiEpisodeUnit(2), '集');
+    assert.equal(resolveBangumiEpisodeUnit(3), '集');
+    assert.equal(resolveBangumiEpisodeUnit(5), '集');
+    assert.equal(resolveBangumiEpisodeUnit(0), '集');
+
+    // Sibling helper for PlayerPage ownerSubtitleText (label -> unit)
+    assert.equal(resolveBangumiUnitByTypeLabel('番剧'), '话');
+    assert.equal(resolveBangumiUnitByTypeLabel('国创'), '话');
+    assert.equal(resolveBangumiUnitByTypeLabel('综艺'), '期');
+    assert.equal(resolveBangumiUnitByTypeLabel('电影'), '集');
+    assert.equal(resolveBangumiUnitByTypeLabel('纪录片'), '集');
+    assert.equal(resolveBangumiUnitByTypeLabel('电视剧'), '集');
+    assert.equal(resolveBangumiUnitByTypeLabel('影视'), '集');
+    assert.equal(resolveBangumiUnitByTypeLabel(''), '集');
+  });
+
+  it('prefers authoritative show_title and never prepends spurious 第/话 to non-numeric PGC titles', () => {
+    assert.equal(
+      formatBangumiEpisodeTitle('精彩全程上', '精彩全程上', '', 7, true, '第1期'),
+      '精彩全程上'
+    );
+    assert.equal(
+      formatBangumiEpisodeTitle(
+        '第2期 加更版 大张伟符龙飞带来“垫子”音乐',
+        '第2期 加更版',
+        '大张伟符龙飞带来“垫子”音乐',
+        7,
+        true,
+        '第4期'
+      ),
+      '第2期 加更版 大张伟符龙飞带来“垫子”音乐'
+    );
+    assert.equal(
+      formatBangumiEpisodeTitle(
+        '第3期 前方核能！腾格尔酱香版《乌梅子酱》',
+        '第3期',
+        '前方核能！腾格尔酱香版《乌梅子酱》',
+        7,
+        true,
+        '第5期'
+      ),
+      '第3期 前方核能！腾格尔酱香版《乌梅子酱》'
+    );
+    assert.equal(formatBangumiEpisodeTitle('普通话', '普通话', '', 2, true, '第1集'), '普通话');
+    assert.equal(formatBangumiEpisodeTitle('四川话', '四川话', '', 2, true, '第2集'), '四川话');
+    assert.equal(formatBangumiEpisodeTitle('正片', '正片', '', 2, true, '第1集'), '正片');
+    assert.equal(
+      formatBangumiEpisodeTitle('1上 某人的梦（上）', '1上', '某人的梦（上）', 1, true, '第1话'),
+      '1上 某人的梦（上）'
+    );
+    assert.equal(
+      formatBangumiEpisodeTitle('番外篇 比武招亲', '番外篇', '比武招亲', 4, true, '第1话'),
+      '番外篇 比武招亲'
+    );
+    assert.equal(
+      formatBangumiEpisodeTitle('第12.5话 回忆', '12.5', '回忆', 1, true, '第1话'),
+      '第12.5话 回忆'
+    );
+    assert.equal(
+      formatBangumiEpisodeTitle('第1集 守护不止解放西', '1', '守护不止解放西', 3, true, '第1集'),
+      '第1集 守护不止解放西'
+    );
+    assert.equal(
+      formatBangumiEpisodeTitle('说唱新世代    出圈歌曲集锦（上）', '说唱新世代   ', '出圈歌曲集锦（上）', 7, true, '第1期'),
+      '说唱新世代 出圈歌曲集锦（上）'
+    );
+  });
+
+  it('wraps pure-numeric show_title/title with season-appropriate unit and handles missing show_title fallbacks cleanly', () => {
+    assert.equal(formatBangumiEpisodeTitle('1', '1', '', 5, true, '第1集'), '第1集');
+    assert.equal(formatBangumiEpisodeTitle('001', '001', '', 4, true, '第1话'), '第001话');
+    assert.equal(formatBangumiEpisodeTitle('3', '3', '副标题', 1, true, '第3话'), '第3话 副标题');
+    assert.equal(formatBangumiEpisodeTitle('1', '1', '', 4, false, '预告'), '1');
+
+    assert.equal(formatBangumiEpisodeTitle('', '精彩全程上', '', 7, true, '第1期'), '精彩全程上');
+    assert.equal(
+      formatBangumiEpisodeTitle('', '第2期 加更版', '大张伟符龙飞', 7, true, '第4期'),
+      '第2期 加更版 大张伟符龙飞'
+    );
+    assert.equal(formatBangumiEpisodeTitle('', '正片', '正片', 2, true, '第1集'), '正片');
+    assert.equal(formatBangumiEpisodeTitle('', '1', '为了消灭鬼舞辻无惨', 1, true, '第1话'), '第1话 为了消灭鬼舞辻无惨');
+    assert.equal(formatBangumiEpisodeTitle('', '5', '桃园三结义', 5, true, '第5集'), '第5集 桃园三结义');
+    assert.equal(formatBangumiEpisodeTitle('', '2', '', 7, true, '第2期'), '第2期');
+    assert.equal(formatBangumiEpisodeTitle('', '', '特别回顾', 7, true, '第1期'), '特别回顾');
+    assert.equal(formatBangumiEpisodeTitle('', '', '', 7, true, '第1期'), '第1期');
+    assert.equal(formatBangumiEpisodeTitle('', '', '', 1, false, '花絮'), '花絮');
+  });
+
+  it('formats bangumi detail title without duplicate season prefix and locks down BiliBangumiApi + PlayerPage sibling wiring', () => {
+    assert.equal(
+      formatBangumiDetailTitle('中央广播电视总台2021网络春晚', '精彩全程上'),
+      '中央广播电视总台2021网络春晚 精彩全程上'
+    );
+    assert.equal(
+      formatBangumiDetailTitle('说唱新世代', '说唱新世代 出圈歌曲集锦（下）'),
+      '说唱新世代 出圈歌曲集锦（下）'
+    );
+    assert.equal(formatBangumiDetailTitle('流浪地球2', ''), '流浪地球2');
+    assert.equal(formatBangumiDetailTitle('', '正片'), '正片');
+
+    const bgmSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliBangumiApi.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    assert.equal(
+      bgmSrc.includes("'第' + titlePart + '话'"),
+      false,
+      'BiliBangumiApi must not unconditionally wrap episode title with 第...话'
+    );
+    assert.equal(bgmSrc.includes('formatBangumiEpisodeTitle('), true);
+    assert.equal(bgmSrc.includes('formatBangumiDetailTitle('), true);
+    assert.equal(
+      playerSrc.includes("this.detail.seasonEpisodes.length + '话'"),
+      false,
+      'PlayerPage.ownerSubtitleText must not hardcode 话 for variety/drama PGC seasons'
+    );
+    assert.equal(playerSrc.includes('resolveBangumiUnitByTypeLabel(this.detail.tname)'), true);
+  });
+});
+
+// ============================================================================
+// Suite 97: Dock Dynamic Unread Badge Policy, Default-Off Switch & Shared Preview (#456)
+// ============================================================================
+describe('Suite 97: Dock Dynamic Unread Badge Policy, Default-Off Switch & Shared Preview (#456)', () => {
+  it('defaults to off to preserve existing clean dock behavior while normalizing opt-in count/dot modes cleanly', () => {
+    assert.equal(DOCK_DYNAMIC_BADGE_DEFAULT, DOCK_DYNAMIC_BADGE_OFF);
+    assert.equal(normalizeDockDynamicBadgeMode(''), DOCK_DYNAMIC_BADGE_OFF);
+    assert.equal(normalizeDockDynamicBadgeMode('unknown'), DOCK_DYNAMIC_BADGE_OFF);
+    assert.equal(normalizeDockDynamicBadgeMode('off'), DOCK_DYNAMIC_BADGE_OFF);
+    assert.equal(normalizeDockDynamicBadgeMode(' COUNT '), DOCK_DYNAMIC_BADGE_COUNT);
+    assert.equal(normalizeDockDynamicBadgeMode('dot'), DOCK_DYNAMIC_BADGE_DOT);
+
+    assert.equal(dockDynamicBadgeModeLabel('off'), '关闭');
+    assert.equal(dockDynamicBadgeModeLabel('count'), '数字角标');
+    assert.equal(dockDynamicBadgeModeLabel('dot'), '精简红点');
+    assert.ok(dockDynamicBadgeModeDesc('off').includes('默认'));
+
+    const offRender = resolveDynamicBadgeRenderState('off', 12, true, false);
+    assert.equal(offRender.visible, false);
+    assert.equal(offRender.numericCount, 0);
+    assert.equal(
+      shouldPollDynamicUnread({
+        loggedIn: true,
+        mode: 'off',
+        isDynamicTabActive: false,
+        inFlight: false,
+        appInBackground: false,
+        playerRouteActive: false,
+        nowMs: 100000,
+        lastAttemptAt: 0,
+        clearGuardUntil: 0,
+        force: true
+      }),
+      false
+    );
+
+    assert.equal(
+      isDockStyleTweaksDefault(
+        DOCK_LABEL_MODE_DEFAULT,
+        DOCK_WIDTH_DEFAULT,
+        DOCK_ALIGN_DEFAULT,
+        false,
+        false,
+        DOCK_ACTIVE_BG_DEFAULT,
+        DOCK_BOTTOM_OFFSET_DEFAULT,
+        DOCK_DYNAMIC_BADGE_OFF
+      ),
+      true
+    );
+    assert.equal(
+      isDockStyleTweaksDefault(
+        DOCK_LABEL_MODE_DEFAULT,
+        DOCK_WIDTH_DEFAULT,
+        DOCK_ALIGN_DEFAULT,
+        false,
+        false,
+        DOCK_ACTIVE_BG_DEFAULT,
+        DOCK_BOTTOM_OFFSET_DEFAULT,
+        DOCK_DYNAMIC_BADGE_COUNT
+      ),
+      false
+    );
+    assert.equal(
+      isDockStyleTweaksDefault(
+        DOCK_LABEL_MODE_DEFAULT,
+        DOCK_WIDTH_DEFAULT,
+        DOCK_ALIGN_DEFAULT,
+        false,
+        false,
+        DOCK_ACTIVE_BG_DEFAULT,
+        DOCK_BOTTOM_OFFSET_DEFAULT,
+        DOCK_DYNAMIC_BADGE_DOT
+      ),
+      false
+    );
+  });
+
+  it('formats 1..99 and 99+ cap safely, guards NumericTextTransition to pure 1..99, and hides on active Dynamic tab', () => {
+    assert.equal(formatDynamicUnreadBadgeText(0), '');
+    assert.equal(formatDynamicUnreadBadgeText(-3), '');
+    assert.equal(formatDynamicUnreadBadgeText(Number.NaN), '');
+    assert.equal(formatDynamicUnreadBadgeText(1), '1');
+    assert.equal(formatDynamicUnreadBadgeText(99), '99');
+    assert.equal(formatDynamicUnreadBadgeText(100), '99+');
+    assert.equal(formatDynamicUnreadBadgeText(512), '99+');
+
+    const count99 = resolveDynamicBadgeRenderState('count', 99, false, false);
+    assert.deepEqual(count99, {
+      visible: true,
+      dotOnly: false,
+      text: '99',
+      numericCount: 99,
+      allowNumericTransition: true
+    });
+
+    const count100 = resolveDynamicBadgeRenderState('count', 100, false, false);
+    assert.deepEqual(count100, {
+      visible: true,
+      dotOnly: false,
+      text: '99+',
+      numericCount: 100,
+      allowNumericTransition: false
+    });
+
+    const redDotFallback = resolveDynamicBadgeRenderState('count', 0, true, false);
+    assert.deepEqual(redDotFallback, {
+      visible: true,
+      dotOnly: true,
+      text: '',
+      numericCount: 0,
+      allowNumericTransition: false
+    });
+
+    const dotMode = resolveDynamicBadgeRenderState('dot', 18, false, false);
+    assert.deepEqual(dotMode, {
+      visible: true,
+      dotOnly: true,
+      text: '',
+      numericCount: 0,
+      allowNumericTransition: false
+    });
+
+    const activeDyn = resolveDynamicBadgeRenderState('count', 15, true, true);
+    assert.equal(activeDyn.visible, false);
+  });
+
+  it('compares 19-digit Snowflake baseline IDs without precision loss and parses feed/all/update, entrance, and portal fallback', () => {
+    assert.equal(normalizeDynamicBaselineId(''), '');
+    assert.equal(normalizeDynamicBaselineId('0'), '');
+    assert.equal(normalizeDynamicBaselineId('00012345'), '12345');
+
+    const idA = '1158923456789012345';
+    const idB = '1158923456789012346';
+    assert.equal(compareDynamicBaselineId(idB, idA), 1);
+    assert.equal(compareDynamicBaselineId(idA, idB), -1);
+    assert.equal(compareDynamicBaselineId(idA, idA), 0);
+    assert.equal(isNewerDynamicBaseline(idB, idA), true);
+    assert.equal(isNewerDynamicBaseline(idA, idB), false);
+
+    const updOk = parseDynamicUpdateApiResult(
+      { data: { update_num: 7, update_baseline: idB } },
+      idA,
+      'feed_all_update'
+    );
+    assert.deepEqual(updOk, {
+      ok: true,
+      count: 7,
+      hasRedDot: false,
+      latestBaseline: idB,
+      source: 'feed_all_update'
+    });
+
+    const updMissing = parseDynamicUpdateApiResult(
+      { data: { update_baseline: idB } },
+      idA,
+      'feed_all_update'
+    );
+    assert.equal(updMissing.ok, false);
+
+    const updStale = parseDynamicUpdateApiResult(
+      { data: { update_num: 5, update_baseline: idA } },
+      idB,
+      'feed_all_update'
+    );
+    assert.equal(updStale.ok, true);
+    assert.equal(updStale.count, 0);
+
+    const entCount = parseDynamicUpdateApiResult(
+      {
+        data: {
+          update_info: { type: 'count', item: { count: 4 } },
+          dyn_basic_infos: [{ dyn_id: idB }]
+        }
+      },
+      idA,
+      'entrance'
+    );
+    assert.equal(entCount.ok, true);
+    assert.equal(entCount.count, 4);
+    assert.equal(entCount.latestBaseline, idB);
+
+    const entStale = parseDynamicUpdateApiResult(
+      {
+        data: {
+          update_info: { type: 'count', item: { count: 4 } },
+          dyn_basic_infos: [{ dyn_id: idA }]
+        }
+      },
+      idB,
+      'entrance'
+    );
+    assert.equal(entStale.ok, true);
+    assert.equal(entStale.count, 0);
+    assert.equal(entStale.hasRedDot, false);
+
+    const entDot = parseDynamicUpdateApiResult(
+      { data: { update_info: { type: 'red_dot' } } },
+      '',
+      'entrance'
+    );
+    assert.equal(entDot.ok, true);
+    assert.equal(entDot.count, 0);
+    assert.equal(entDot.hasRedDot, true);
+
+    const portalRes = parseDynamicPortalUpdateFallback({
+      data: {
+        up_list: [
+          { mid: 1, has_update: true },
+          { mid: 2, has_update: false },
+          { mid: 3, has_update: true }
+        ]
+      }
+    });
+    assert.deepEqual(portalRes, {
+      ok: true,
+      count: 2,
+      hasRedDot: false,
+      latestBaseline: '',
+      source: 'portal_up_updates'
+    });
+  });
+
+  it('enforces poll throttling, per-account isolation, 20s anti-rebound clear guard, and one-shot auto-refresh in tracker', () => {
+    const tracker = new DynamicUnreadStateTracker();
+    tracker.syncAccount('acc_1', '1000000000000000010');
+
+    assert.equal(
+      shouldPollDynamicUnread({
+        loggedIn: true,
+        mode: 'count',
+        isDynamicTabActive: false,
+        inFlight: false,
+        appInBackground: true,
+        playerRouteActive: false,
+        nowMs: 100000,
+        lastAttemptAt: 0,
+        clearGuardUntil: 0,
+        force: true
+      }),
+      false
+    );
+    assert.equal(
+      shouldPollDynamicUnread({
+        loggedIn: true,
+        mode: 'count',
+        isDynamicTabActive: false,
+        inFlight: false,
+        appInBackground: false,
+        playerRouteActive: false,
+        nowMs: 100000 + DYN_UNREAD_POLL_MIN_INTERVAL_MS - 1,
+        lastAttemptAt: 100000,
+        clearGuardUntil: 0,
+        force: false
+      }),
+      false
+    );
+
+    const changed = tracker.applyPollResult(
+      'acc_1',
+      { ok: true, count: 6, hasRedDot: false, latestBaseline: '1000000000000000025', source: 'feed_all_update' },
+      false,
+      200000
+    );
+    assert.equal(changed, true);
+    assert.equal(tracker.getSnapshot().unreadCount, 6);
+
+    const persisted = tracker.onEnterDynamicTab(201000);
+    assert.equal(persisted, '1000000000000000025');
+    assert.equal(tracker.getSnapshot().unreadCount, 0);
+    assert.equal(tracker.getClearGuardUntil(), 201000 + DYN_UNREAD_CLEAR_GUARD_MS);
+
+    assert.equal(tracker.onEnterDynamicTab(201100), '');
+    assert.equal(tracker.consumePendingAutoRefresh(), true);
+    assert.equal(tracker.consumePendingAutoRefresh(), false);
+
+    const rebound = tracker.applyPollResult(
+      'acc_1',
+      { ok: true, count: 6, hasRedDot: false, latestBaseline: '1000000000000000030', source: 'feed_all_update' },
+      false,
+      201000 + 5000
+    );
+    assert.equal(rebound, false);
+    assert.equal(tracker.getSnapshot().unreadCount, 0);
+
+    assert.equal(tracker.syncAccount('acc_2', '2000000000000000001'), true);
+    assert.equal(
+      tracker.applyPollResult(
+        'acc_1',
+        { ok: true, count: 9, hasRedDot: false, latestBaseline: '1000000000000000099', source: 'feed_all_update' },
+        false,
+        300000
+      ),
+      false
+    );
+    assert.equal(tracker.getSnapshot().unreadCount, 0);
+    assert.equal(tracker.recordFeedTopBaseline('acc_2', '2000000000000000050', 301000), '2000000000000000050');
+    assert.equal(tracker.getSavedBaseline(), '2000000000000000050');
+  });
+
+  it('locks down PrefsStore, Settings shared DockDynamicPreviewBadge, Chrome zero-empty-id, and decoupled coordinator wiring (#456)', () => {
+    const keysSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/StorageKeys.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+    const coordSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicUnreadCoordinator.ets'), 'utf8');
+    const shellSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/shell/ShellPage.ets'), 'utf8');
+    const topSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/shell/ShellTopBar.ets'), 'utf8');
+    const chromeSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/Chrome.ets'), 'utf8');
+    const widgetsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsWidgets.ets'), 'utf8');
+    const advVisSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsAdvancedVisualPage.ets'), 'utf8');
+    const appSetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsAppearancePages.ets'), 'utf8');
+    const dockSetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsDockCustomPage.ets'), 'utf8');
+    const regSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+
+    assert.equal(keysSrc.includes("DOCK_DYNAMIC_BADGE_MODE: string = 'dockDynamicBadgeMode'"), true);
+    assert.equal(keysSrc.includes("DYN_UNREAD_COUNT: string = 'dynUnreadCount'"), true);
+    assert.equal(keysSrc.includes("DYN_UNREAD_DOT: string = 'dynUnreadDot'"), true);
+    assert.equal(keysSrc.includes("APP_IN_BACKGROUND: string = 'appInBackground'"), true);
+
+    assert.equal(prefsSrc.includes('dockDynamicBadgeMode: DOCK_DYNAMIC_BADGE_DEFAULT'), true);
+    assert.equal(prefsSrc.includes("mergeStr('dockDynamicBadgeMode', def.dockDynamicBadgeMode)"), true);
+    assert.equal(prefsSrc.includes('StorageKeys.DOCK_DYNAMIC_BADGE_MODE'), true);
+    assert.equal(backupSrc.includes("'dockDynamicBadgeMode'"), true);
+
+    assert.equal(coordSrc.includes('AvPlayerController'), false);
+    assert.equal(coordSrc.includes('BiliUserApi'), false);
+    assert.equal(coordSrc.includes('StorageKeys.APP_IN_BACKGROUND'), true);
+
+    // Deduplicated shared DockDynamicPreviewBadge across all 3 settings preview pages
+    assert.equal(widgetsSrc.includes('export struct DockDynamicPreviewBadge'), true);
+    assert.equal(advVisSrc.includes('DockDynamicPreviewBadge({'), true);
+    assert.equal(appSetSrc.includes('DockDynamicPreviewBadge({'), true);
+    assert.equal(dockSetSrc.includes('DockDynamicPreviewBadge({'), true);
+
+    assert.equal(shellSrc.includes(".id('dock_tab_dynamic_badge')"), true);
+    assert.equal(shellSrc.includes(".id('dock_orb_' + this.itemId + '_badge')"), true);
+    assert.equal(topSrc.includes("'top_bar_dynamic_badge_' + String(tabTag)"), true);
+    assert.equal(chromeSrc.includes("if (this.badgeTestId !== '')"), true);
+    assert.equal(appSetSrc.includes(".id('settings_appearance_dock_dyn_badge_row')"), true);
+    assert.equal(dockSetSrc.includes(".id('dock_custom_dyn_badge_row')"), true);
+    assert.equal(dockSetSrc.includes("idPrefix: 'dock_chip_dynbadge'"), true);
+    assert.equal(regSrc.includes("id: 'sr_dock_dyn_badge'"), true);
+  });
+});
+
+// ============================================================================
+// Suite 98: Keep-Screen-On Hardening, Coalescing Race Fix & Cross-Player Lock (#458)
+// ============================================================================
+describe('Suite 98: Keep-Screen-On Hardening, Coalescing Race Fix & Cross-Player Lock (#458)', () => {
+  it('converges single-flight KeepScreenOnCoordinator cleanly under enter->leave and leave->enter async races', async () => {
+    const coord = new KeepScreenOnCoordinator();
+    const calls: boolean[] = [];
+    const resolvers: Array<() => void> = [];
+    const applyFn = (wantOn: boolean): Promise<void> => {
+      calls.push(wantOn);
+      return new Promise<void>((resolve) => {
+        resolvers.push(resolve);
+      });
+    };
+
+    coord.enter('player_1');
+    const p1 = coord.sync(applyFn, false);
+    assert.deepEqual(calls, [true]);
+    coord.leave('player_1');
+    const p2 = coord.sync(applyFn, false);
+    assert.deepEqual(calls, [true], 'must serialize instead of launching overlapping IPC');
+    resolvers.shift()!();
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.deepEqual(calls, [true, false], 'must drain leave after enter finishes so window never sticks ON');
+    resolvers.shift()!();
+    await Promise.all([p1, p2]);
+    assert.equal(coord.isApplied(), false);
+    assert.equal(coord.wantOn(), false);
+
+    coord.enter('player_a');
+    const pOn = coord.sync(applyFn, false);
+    resolvers.shift()!();
+    await pOn;
+    assert.equal(coord.isApplied(), true);
+
+    coord.leave('player_a');
+    const pLeave = coord.sync(applyFn, false);
+    coord.enter('pip_1');
+    const pReenter = coord.sync(applyFn, false);
+    resolvers.shift()!();
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(calls[calls.length - 1], true, 'must re-enable keep-screen-on after handoff leave settles');
+    resolvers.shift()!();
+    await Promise.all([pLeave, pReenter]);
+    assert.equal(coord.isApplied(), true);
+    assert.equal(coord.tokenCount(), 1);
+
+    coord.markWindowChanged();
+    assert.equal(coord.wantOn(), true);
+    assert.equal(coord.isApplied(), false);
+    const pAttach = coord.sync(applyFn, true);
+    resolvers.shift()!();
+    await pAttach;
+    assert.equal(coord.isApplied(), true);
+
+    coord.reset();
+    assert.equal(coord.wantOn(), false);
+    assert.equal(coord.isApplied(), false);
+  });
+
+  it('enforces keepScreenOnEnabled across Player, Live, Story, and In-App PiP rules', () => {
+    const baseVod = {
+      keepScreenOnEnabled: true,
+      pageDisposed: false,
+      pageActive: true,
+      appBackgrounded: false,
+      popCommitted: false,
+      enteringPip: false,
+      openingInAppPip: false,
+      audioOnlyMode: false,
+      playError: '',
+      dataSaverHold: false,
+      cellularConfirmHold: false,
+      isPlaying: true,
+      isBuffering: false,
+      isFullscreen: false
+    };
+    assert.equal(playerShouldKeepScreenOn(baseVod), true);
+    assert.equal(playerShouldKeepScreenOn({ ...baseVod, keepScreenOnEnabled: false }), false);
+    assert.equal(playerShouldKeepScreenOn({ ...baseVod, keepScreenOnEnabled: false, isFullscreen: true }), false);
+
+    const baseLive = {
+      keepScreenOnEnabled: true,
+      pageDisposed: false,
+      pageActive: true,
+      appBackgrounded: false,
+      audioOnlyMode: false,
+      isPlaying: true,
+      isBuffering: false,
+      isFullscreen: false
+    };
+    assert.equal(liveShouldKeepScreenOn(baseLive), true);
+    assert.equal(liveShouldKeepScreenOn({ ...baseLive, keepScreenOnEnabled: false }), false);
+    assert.equal(liveShouldKeepScreenOn({ ...baseLive, audioOnlyMode: true }), false, 'audio-only live must release screen-on');
+    assert.equal(liveShouldKeepScreenOn({ ...baseLive, appBackgrounded: true }), false);
+    assert.equal(liveShouldKeepScreenOn({ ...baseLive, isPlaying: false, isFullscreen: true }), true);
+
+    const baseStory = {
+      keepScreenOnEnabled: true,
+      pageDisposed: false,
+      pageActive: true,
+      appBackgrounded: false,
+      playError: '',
+      isPlaying: true,
+      isBuffering: false
+    };
+    assert.equal(storyShouldKeepScreenOn(baseStory), true);
+    assert.equal(storyShouldKeepScreenOn({ ...baseStory, keepScreenOnEnabled: false }), false);
+    assert.equal(storyShouldKeepScreenOn({ ...baseStory, isPlaying: false }), false);
+    assert.equal(storyShouldKeepScreenOn({ ...baseStory, playError: 'err' }), false);
+
+    const basePip = {
+      keepScreenOnEnabled: true,
+      hasPayload: true,
+      appBackgrounded: false,
+      systemPipActive: false,
+      expanding: false,
+      isPlaying: true,
+      isBuffering: false
+    };
+    assert.equal(pipShouldKeepScreenOn(basePip), true);
+    assert.equal(pipShouldKeepScreenOn({ ...basePip, isPlaying: false, isBuffering: true }), true);
+    assert.equal(pipShouldKeepScreenOn({ ...basePip, isPlaying: false, isBuffering: false }), false);
+    assert.equal(pipShouldKeepScreenOn({ ...basePip, keepScreenOnEnabled: false }), false);
+    assert.equal(pipShouldKeepScreenOn({ ...basePip, appBackgrounded: true }), false);
+    assert.equal(pipShouldKeepScreenOn({ ...basePip, systemPipActive: true }), false);
+    assert.equal(pipShouldKeepScreenOn({ ...basePip, expanding: true }), false);
+    assert.equal(pipShouldKeepScreenOn({ ...basePip, hasPayload: false }), false);
+  });
+
+  it('prevents lock-screen trap in resolveLockButtonVisibility when showFullscreenLockBtn is off', () => {
+    assert.deepEqual(resolveLockButtonVisibility(false, false, 'auto', false), { showLeft: false, showRight: false });
+    assert.deepEqual(resolveLockButtonVisibility(false, false, 'auto', true), { showLeft: true, showRight: false });
+    assert.deepEqual(resolveLockButtonVisibility(false, true, 'auto', true), { showLeft: true, showRight: true });
+    assert.deepEqual(resolveLockButtonVisibility(false, false, 'right', true), { showLeft: false, showRight: true });
+    assert.deepEqual(resolveLockButtonVisibility(false, false, 'both', true), { showLeft: true, showRight: true });
+  });
+
+  it('persists keepScreenOn in playback domain, exposes search keywords, and wires all player surfaces + #455 Story fusion (#458)', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.keepScreenOn, true, 'keepScreenOn must default to true preserving existing behavior');
+    assert.equal(def.showFullscreenLockBtn, true, 'showFullscreenLockBtn must default to true');
+    assert.equal(def.fullscreenRightLock, false, 'fullscreenRightLock must default to false preserving left-only default');
+    assert.equal(classifyPrefsFieldDomain('keepScreenOn'), 'playback');
+    const changed = computeChangedPrefsDomains(def, { ...def, keepScreenOn: false });
+    assert.equal(changed.playback, true);
+    assert.equal(changed.appearance, false);
+    assert.equal(changed.danmaku, false);
+    assert.equal(changed.filter, false);
+    assert.equal(changed.general, false);
+    assert.equal(changed.upRemarks, false);
+
+    const ksoItem = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_player_keep_screen_on');
+    assert.ok(ksoItem !== undefined, 'SettingsRegistry must register sr_player_keep_screen_on');
+    assert.equal(ksoItem!.route, 'settings_player');
+    assert.equal(ksoItem!.basic, true);
+    assert.ok(matchSettingsSearchRank(ksoItem!, '不黑屏', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(ksoItem!, '常亮', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(ksoItem!, '息屏', false, false) > 0);
+
+    const lockItem = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_player_screen_lock');
+    assert.ok(lockItem !== undefined, 'SettingsRegistry must register sr_player_screen_lock');
+    assert.equal(lockItem!.route, 'settings_player');
+    assert.equal(lockItem!.basic, true);
+    assert.ok(matchSettingsSearchRank(lockItem!, '锁屏', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(lockItem!, '左右锁屏', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(lockItem!, 'Story锁屏', false, false) > 0);
+
+    const keysSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/StorageKeys.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+    const safeSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/SafeArea.ets'), 'utf8');
+    const abilitySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/entryability/EntryAbility.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const moreSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const pipSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/InAppPip.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const storyMoreSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryMoreSheet.ets'), 'utf8');
+    const storyLockSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryLockOverlay.ets'), 'utf8');
+    const settingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+
+    assert.equal(keysSrc.includes("KEEP_SCREEN_ON: string = 'keepScreenOn'"), true);
+    assert.equal(keysSrc.includes("APP_IN_BACKGROUND: string = 'appInBackground'"), true);
+    assert.equal(prefsSrc.includes("mergeBool('keepScreenOn', def.keepScreenOn)"), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.KEEP_SCREEN_ON, cfg.keepScreenOn)'), true);
+    assert.equal(prefsSrc.includes('static setKeepScreenOn('), true);
+    assert.equal(backupSrc.includes("'keepScreenOn'"), true);
+    assert.equal(safeSrc.includes('KeepScreenOnCoordinator'), true);
+    assert.equal(abilitySrc.includes('StorageKeys.APP_IN_BACKGROUND'), true);
+
+    assert.equal(playerSrc.includes('keepScreenOnEnabled: PrefsStore.settings().keepScreenOn'), true);
+    assert.equal(playerSrc.includes("'player_lock_btn_left'"), true);
+    assert.equal(playerSrc.includes("'player_lock_btn_right'"), true);
+    assert.equal(playerSrc.includes('!this.screenLocked && !this.isPlaying'), true, 'PlayerPage center play orb must stay hidden while screen is locked');
+    assert.equal(playerSrc.includes('if (this.isFullscreen) {\r\n      void SafeArea.setPlayerScreenLockOrientation(') ||
+      playerSrc.includes('if (this.isFullscreen) {\n      void SafeArea.setPlayerScreenLockOrientation('), true);
+
+    assert.equal(moreSrc.includes("'player_more_lock_tile'"), true);
+    assert.equal(moreSrc.includes("'live_more_lock_tile'"), true);
+    assert.equal(moreSrc.includes("'player_more_keep_screen_on_toggle'"), true);
+    assert.equal(moreSrc.includes("'live_more_keep_screen_on_toggle'"), true);
+
+    assert.equal(liveSrc.includes('liveShouldKeepScreenOn({'), true);
+    assert.equal(liveSrc.includes('onToggleScreenLock:'), true);
+    assert.equal(liveSrc.includes('onToggleKeepScreenOn:'), true);
+
+    assert.equal(pipSrc.includes('pipShouldKeepScreenOn({'), true);
+    assert.equal(pipSrc.includes("SafeArea.newDarkToken('pip_kso')"), true);
+    assert.equal(pipSrc.includes('StorageKeys.APP_IN_BACKGROUND'), true);
+
+    assert.equal(storySrc.includes('storyShouldKeepScreenOn({'), true);
+    assert.equal(storySrc.includes('StoryLockOverlay({'), true);
+    assert.equal(storySrc.includes('.disableSwipe(this.screenLocked ||'), true);
+    assert.equal(storySrc.includes('pureImmersiveMode: this.pureImmersiveMode || this.screenLocked'), true, 'StorySubtitleOverlay must drop to full-width bottom when Story is screen-locked');
+    assert.equal(storySrc.includes('this.subtitleSheetOpen = false;'), true);
+    assert.equal(storyMoreSrc.includes("'story_more_lock_btn'"), true);
+    assert.equal(storyMoreSrc.includes("'story_more_subtitle_btn'"), true);
+    assert.equal(storyLockSrc.includes("'story_unlock_btn'"), true);
+    assert.equal(storyLockSrc.includes('ThemeColorMode.DARK'), true);
+
+    assert.equal(settingsSrc.includes("'settings_player_keep_screen_on_toggle'"), true);
+    assert.equal(settingsSrc.includes("'settings_player_lock_btn_toggle'"), true);
+    assert.equal(settingsSrc.includes("'settings_player_right_lock_toggle'"), true);
+    assert.equal(settingsSrc.includes("'settings_player_lock_btn_toggle_simple'"), true);
+    assert.equal(settingsSrc.includes("'settings_player_right_lock_toggle_simple'"), true);
   });
 });

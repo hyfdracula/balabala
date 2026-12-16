@@ -7,6 +7,11 @@ import {
   TopBarMaskStyle,
   TopGradientBlurBackdrop
 } from '../../common/Chrome';
+import {
+  DOCK_DYNAMIC_BADGE_DOT,
+  DOCK_DYNAMIC_BADGE_OFF,
+  normalizeDockDynamicBadgeMode
+} from '../../common/DynamicUnreadPolicy';
 import { Haptics } from '../../common/Haptics';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
@@ -1081,6 +1086,50 @@ export struct SettingsChipSelectorRow {
     }
     .width('100%')
     .padding({ left: 14, right: 14, top: 10, bottom: 6 })
+  }
+}
+
+/**
+ * 设置页底栏/顶栏预览画布共用的「动态新动态角标」示例徽标（跨外观设置、高级视觉与导航栏自定义复用，消除重复模板）：
+ * - 默认 'off' 态不渲染，'dot' 渲染精简红点，'count' 渲染示例数字 '3'。
+ */
+@Component
+export struct DockDynamicPreviewBadge {
+  @Prop mode: string = DOCK_DYNAMIC_BADGE_OFF;
+  @Prop dotSize: number = 5.5;
+  @Prop countFontSize: number = 7;
+  @Prop countMinWidth: number = 11;
+  @Prop countPadH: number = 2.5;
+  @Prop dotOffsetX: number = 3;
+  @Prop dotOffsetY: number = -1.5;
+  @Prop countOffsetX: number = 6;
+  @Prop countOffsetY: number = -4;
+
+  build() {
+    if (normalizeDockDynamicBadgeMode(this.mode) !== DOCK_DYNAMIC_BADGE_OFF) {
+      if (normalizeDockDynamicBadgeMode(this.mode) === DOCK_DYNAMIC_BADGE_DOT) {
+        Row()
+          .width(this.dotSize)
+          .height(this.dotSize)
+          .borderRadius(this.dotSize / 2)
+          .backgroundColor('#EF4444')
+          .offset({ x: this.dotOffsetX, y: this.dotOffsetY })
+          .hitTestBehavior(HitTestMode.None)
+      } else {
+        Text('3')
+          .fontSize(this.countFontSize)
+          .maxFontScale(1.05)
+          .fontWeight(FontWeight.Bold)
+          .fontColor('#FFFFFF')
+          .textAlign(TextAlign.Center)
+          .constraintSize({ minWidth: this.countMinWidth })
+          .padding({ left: this.countPadH, right: this.countPadH, top: 0.5, bottom: 0.5 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor('#EF4444')
+          .offset({ x: this.countOffsetX, y: this.countOffsetY })
+          .hitTestBehavior(HitTestMode.None)
+      }
+    }
   }
 }
 

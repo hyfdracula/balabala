@@ -91,3 +91,24 @@ export function storyPanSeekTargetMs(startMs: number, dx: number, stageW: number
 export function storyPanSeekCancelArmed(offsetY: number): boolean {
   return offsetY <= -STORY_PAN_SEEK_CANCEL_VP;
 }
+
+export interface StoryKeepScreenOnInput {
+  keepScreenOnEnabled?: boolean;
+  pageDisposed: boolean;
+  pageActive: boolean;
+  appBackgrounded: boolean;
+  playError: string;
+  isPlaying: boolean;
+  isBuffering: boolean;
+}
+
+/**
+ * Story 竖屏连刷屏幕常亮策略：跟随「播放时保持屏幕常亮」全局开关，暂停/报错/退后台时自动释放。
+ */
+export function storyShouldKeepScreenOn(input: StoryKeepScreenOnInput): boolean {
+  if (input.keepScreenOnEnabled === false || input.pageDisposed || !input.pageActive ||
+    input.appBackgrounded || input.playError !== '') {
+    return false;
+  }
+  return input.isPlaying || input.isBuffering;
+}

@@ -47,6 +47,14 @@ import {
   shouldInsertDockSplitPreviewSpacer,
   shouldShowDockActiveBg
 } from '../../common/DockConfig';
+import {
+  DOCK_DYNAMIC_BADGE_COUNT,
+  DOCK_DYNAMIC_BADGE_DEFAULT,
+  DOCK_DYNAMIC_BADGE_DOT,
+  DOCK_DYNAMIC_BADGE_OFF,
+  dockDynamicBadgeModeDesc,
+  normalizeDockDynamicBadgeMode
+} from '../../common/DynamicUnreadPolicy';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
@@ -54,6 +62,7 @@ import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import {
+  DockDynamicPreviewBadge,
   PickOption,
   SettingsBannerCard,
   SettingsChipSelectorRow,
@@ -128,6 +137,12 @@ const ALIGN_OPTIONS: PickOption[] = [
   { id: 'right', label: '靠右' },
   { id: 'left', label: '靠左' },
   { id: 'split', label: '左右分开' }
+];
+
+const DYNAMIC_BADGE_OPTIONS: PickOption[] = [
+  { id: DOCK_DYNAMIC_BADGE_OFF, label: '关闭' },
+  { id: DOCK_DYNAMIC_BADGE_COUNT, label: '数字角标' },
+  { id: DOCK_DYNAMIC_BADGE_DOT, label: '精简红点' }
 ];
 
 const ADD_TARGET_OPTIONS: PickOption[] = [
@@ -596,6 +611,19 @@ export struct SettingsDockCustomPage {
     Toast.ok('已恢复默认导航栏布局');
   }
 
+  private shouldShowDynamicPreviewBadge(zone: string, id: string): boolean {
+    if (id !== 'dynamic') {
+      return false;
+    }
+    if (normalizeDockDynamicBadgeMode(this.cfg.dockDynamicBadgeMode) === DOCK_DYNAMIC_BADGE_OFF) {
+      return false;
+    }
+    if (this.cfg.dockCustomOn && !this.dragActive && this.canRemoveItem(zone, id)) {
+      return false;
+    }
+    return true;
+  }
+
   private isStyleTweaksDefault(): boolean {
     return isDockStyleTweaksDefault(
       this.cfg.dockLabelMode,
@@ -604,7 +632,8 @@ export struct SettingsDockCustomPage {
       this.cfg.dockAutoHide,
       this.cfg.dockCustomSmartGrip,
       this.cfg.dockActiveBg,
-      this.cfg.dockBottomOffsetVp
+      this.cfg.dockBottomOffsetVp,
+      this.cfg.dockDynamicBadgeMode
     );
   }
 
@@ -626,6 +655,7 @@ export struct SettingsDockCustomPage {
       c.dockCustomSmartGrip = false;
       c.dockActiveBg = DOCK_ACTIVE_BG_DEFAULT;
       c.dockBottomOffsetVp = DOCK_BOTTOM_OFFSET_DEFAULT;
+      c.dockDynamicBadgeMode = DOCK_DYNAMIC_BADGE_DEFAULT;
     });
     AppStorage.setOrCreate('dockHidden', false);
     Toast.ok('已恢复视觉样式与交互微调默认项');
@@ -1464,6 +1494,20 @@ export struct SettingsDockCustomPage {
                 this.selectedId = this.selectedZone === 'top' ? id : '';
               })
 
+              if (this.shouldShowDynamicPreviewBadge('top', id)) {
+                DockDynamicPreviewBadge({
+                  mode: this.cfg.dockDynamicBadgeMode,
+                  dotSize: 6.5,
+                  countFontSize: 7.5,
+                  countMinWidth: 12,
+                  countPadH: 3,
+                  dotOffsetX: 1,
+                  dotOffsetY: -1,
+                  countOffsetX: 3,
+                  countOffsetY: -3
+                })
+              }
+
               this.cornerDeleteBadge('top', id)
             }
             .width(32)
@@ -1674,6 +1718,20 @@ export struct SettingsDockCustomPage {
               this.selectedId = this.selectedZone === 'capsule' ? id : '';
             })
 
+            if (this.shouldShowDynamicPreviewBadge('capsule', id)) {
+              DockDynamicPreviewBadge({
+                mode: this.cfg.dockDynamicBadgeMode,
+                dotSize: 6,
+                countFontSize: 7,
+                countMinWidth: 11,
+                countPadH: 2.5,
+                dotOffsetX: -3,
+                dotOffsetY: 3,
+                countOffsetX: -2,
+                countOffsetY: 1
+              })
+            }
+
             this.cornerDeleteBadge('capsule', id)
           }
           .opacity(this.dragActive && this.dragSource === 'capsule' && this.dragItemId === id ? 0.25 : 1)
@@ -1765,6 +1823,20 @@ export struct SettingsDockCustomPage {
           this.selectedZone = (this.selectedZone === 'orb' && this.selectedId === oid) ? '' : 'orb';
           this.selectedId = this.selectedZone === 'orb' ? oid : '';
         })
+
+        if (this.shouldShowDynamicPreviewBadge('orb', dockOrbItemId(slotToken))) {
+          DockDynamicPreviewBadge({
+            mode: this.cfg.dockDynamicBadgeMode,
+            dotSize: 6.5,
+            countFontSize: 7.5,
+            countMinWidth: 12,
+            countPadH: 3,
+            dotOffsetX: 1,
+            dotOffsetY: -1,
+            countOffsetX: 2,
+            countOffsetY: -2
+          })
+        }
 
         this.cornerDeleteBadge('orb', dockOrbItemId(slotToken))
       }
@@ -3017,6 +3089,23 @@ export struct SettingsDockCustomPage {
                     }
                   })
                     .id('dock_custom_active_bg_toggle')
+                  SettingsDivider()
+                  SettingsChipSelectorRow({
+                    icon: $r('sys.symbol.bolt_fill'),
+                    selectedId: normalizeDockDynamicBadgeMode(this.cfg.dockDynamicBadgeMode),
+                    idPrefix: 'dock_chip_dynbadge',
+                    title: '动态标签新动态角标',
+                    subtitle: dockDynamicBadgeModeDesc(this.cfg.dockDynamicBadgeMode),
+                    options: DYNAMIC_BADGE_OPTIONS,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('dc_c_tweaks', 460),
+                    onPick: (id: string) => {
+                      this.save((c: AppSettings) => {
+                        c.dockDynamicBadgeMode = normalizeDockDynamicBadgeMode(id);
+                      });
+                    }
+                  })
+                    .id('dock_custom_dyn_badge_row')
                   SettingsDivider()
                   SettingsToggleRow({
                     icon: $r('sys.symbol.chevron_down'),

@@ -25,6 +25,8 @@ export interface PanelTabDisplayResult {
 }
 
 export interface KeepScreenOnInput {
+  /** 设置开关「播放时保持屏幕常亮」；缺省按 true 兼容历史调用与单测，业务端显式传入 `keepScreenOn`。 */
+  keepScreenOnEnabled?: boolean;
   pageDisposed: boolean;
   pageActive: boolean;
   appBackgrounded: boolean;
@@ -35,6 +37,17 @@ export interface KeepScreenOnInput {
   playError: string;
   dataSaverHold: boolean;
   cellularConfirmHold: boolean;
+  isPlaying: boolean;
+  isBuffering: boolean;
+  isFullscreen: boolean;
+}
+
+export interface LiveKeepScreenOnInput {
+  keepScreenOnEnabled?: boolean;
+  pageDisposed: boolean;
+  pageActive: boolean;
+  appBackgrounded: boolean;
+  audioOnlyMode: boolean;
   isPlaying: boolean;
   isBuffering: boolean;
   isFullscreen: boolean;
@@ -184,15 +197,29 @@ export function playerTabIndexOf(tabs: SegmentOption[], id: string): number {
 }
 
 /**
- * 屏幕常亮：仅在页面前台可见、真正在看视频时保持；
- * 听视频、出错、省流/流量确认拦截、退后台、进画中画、正在退出页面时一律释放，避免息屏失效耗电。
+ * 屏幕常亮：仅在用户开启常亮、页面前台可见且真正在看视频时保持；
+ * 关闭常亮开关、听视频、出错、省流/流量确认拦截、退后台、进画中画、正在退出页面时一律释放，避免息屏失效耗电。
  */
 export function playerShouldKeepScreenOn(input: KeepScreenOnInput): boolean {
+  if (input.keepScreenOnEnabled === false) {
+    return false;
+  }
   if (input.pageDisposed || !input.pageActive || input.appBackgrounded || input.popCommitted ||
     input.enteringPip || input.openingInAppPip) {
     return false;
   }
   if (input.audioOnlyMode || input.playError !== '' || input.dataSaverHold || input.cellularConfirmHold) {
+    return false;
+  }
+  return input.isPlaying || input.isBuffering || input.isFullscreen;
+}
+
+/**
+ * 直播间屏幕常亮：与点播共用同一设置开关，并在切至「听直播」纯音频或退后台时自动释放常亮省电。
+ */
+export function liveShouldKeepScreenOn(input: LiveKeepScreenOnInput): boolean {
+  if (input.keepScreenOnEnabled === false || input.pageDisposed || !input.pageActive ||
+    input.appBackgrounded || input.audioOnlyMode) {
     return false;
   }
   return input.isPlaying || input.isBuffering || input.isFullscreen;

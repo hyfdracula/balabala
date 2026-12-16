@@ -24,6 +24,97 @@ export interface BangumiUserStatus {
   followStatus: number;
 }
 
+const PURE_BANGUMI_EP_NUM_RE: RegExp = /^\d+(?:\.\d+)?$/;
+
+/** 判断 PGC 分集短标题是否为纯数字编号（如 "1" / "001" / "12.5"） */
+export function isPureBangumiEpisodeNumber(raw: string): boolean {
+  const clean: string = raw.trim();
+  return clean !== '' && PURE_BANGUMI_EP_NUM_RE.test(clean);
+}
+
+/** 按 PGC season_type 推导纯数字分集量词（番剧/国创用「话」，综艺用「期」，其余影视剧/纪录片用「集」） */
+export function resolveBangumiEpisodeUnit(seasonTypeNum: number): string {
+  if (seasonTypeNum === 1 || seasonTypeNum === 4) {
+    return '话';
+  }
+  if (seasonTypeNum === 7) {
+    return '期';
+  }
+  return '集';
+}
+
+/** 按 PGC 分类中文标签（detail.tname）推导总集数量词（供播放页副标题等下游视图统一复用） */
+export function resolveBangumiUnitByTypeLabel(seasonTypeLabel: string): string {
+  const clean: string = seasonTypeLabel.trim();
+  if (clean === '番剧' || clean === '国创') {
+    return '话';
+  }
+  if (clean === '综艺') {
+    return '期';
+  }
+  return '集';
+}
+
+/**
+ * 格式化 PGC（番剧/国创/综艺/影视/纪录片）单集展示标题：
+ * - 优先使用 B 站服务端已按内容类型排好的权威 `show_title`，杜绝对非数字标题盲拼「第...话」；
+ * - 若 `show_title` 为纯数字编号且允许补量词（如部分无副标题电视剧/国创仅返回 "1"/"001"），按类型补全为「第1集」/「第001话」；
+ * - 若 `show_title` 缺失，则仅在 `title` 为纯数字编号时补量词，否则直接保留原短标题并按需拼接 `long_title`；
+ * - 全部字段均为空时回退至 `fallbackLabel`。
+ */
+export function formatBangumiEpisodeTitle(
+  showTitleRaw: string,
+  titleRaw: string,
+  longTitleRaw: string,
+  seasonTypeNum: number = 0,
+  wrapPureNumeric: boolean = true,
+  fallbackLabel: string = ''
+): string {
+  const showTitle: string = showTitleRaw.trim().replace(/\s+/g, ' ');
+  const titlePart: string = titleRaw.trim().replace(/\s+/g, ' ');
+  const longTitle: string = longTitleRaw.trim().replace(/\s+/g, ' ');
+  const unit: string = resolveBangumiEpisodeUnit(seasonTypeNum);
+
+  if (showTitle !== '') {
+    if (wrapPureNumeric && isPureBangumiEpisodeNumber(showTitle)) {
+      const numbered: string = '第' + showTitle + unit;
+      return longTitle !== '' ? (numbered + ' ' + longTitle) : numbered;
+    }
+    return showTitle;
+  }
+
+  if (titlePart !== '') {
+    const head: string = (wrapPureNumeric && isPureBangumiEpisodeNumber(titlePart))
+      ? ('第' + titlePart + unit)
+      : titlePart;
+    if (longTitle !== '' && longTitle !== head && longTitle !== titlePart) {
+      return head + ' ' + longTitle;
+    }
+    return head;
+  }
+
+  if (longTitle !== '') {
+    return longTitle;
+  }
+  return fallbackLabel.trim().replace(/\s+/g, ' ');
+}
+
+/** 拼接 PGC 播放页主标题（季标题 + 当前分集标题，避免空分集尾空格或重复季标题前缀） */
+export function formatBangumiDetailTitle(seasonTitle: string, epTitle: string): string {
+  const s: string = seasonTitle.trim().replace(/\s+/g, ' ');
+  const e: string = epTitle.trim().replace(/\s+/g, ' ');
+  if (s === '') {
+    return e;
+  }
+  if (e === '') {
+    return s;
+  }
+  if (e === s || e.indexOf(s + ' ') === 0 || e.indexOf(s + '\uFF1A') === 0 || e.indexOf(s + ':') === 0) {
+    return e;
+  }
+  return s + ' ' + e;
+}
+
 export class BiliBangumiApi {
   /** 拉取番剧 / 影视 PGC 剧集详情与全部正片分集 */
   static async fetchBangumiDetail(seasonId: number, epId: number = 0): Promise<VideoDetailModel | null> {
@@ -44,6 +135,7 @@ export class BiliBangumiApi {
       return null;
     }
     const stat: Record<string, Object> | null = asObj(r['stat']);
+    const seasonTypeNum: number = asNum(r['type'] ?? r['season_type'] ?? r['show_season_type'], 0);
     const eps: VideoSeasonEpisode[] = [];
     const pages: VideoPagePart[] = [];
     const rawEps = r['episodes'];
@@ -57,9 +149,17 @@ export class BiliBangumiApi {
           continue;
         }
         const eid: number = asNum(eo['id']);
+        const showTitle: string = asStr(eo['show_title']);
         const titlePart: string = asStr(eo['title']);
         const longTitle: string = asStr(eo['long_title']);
-        const label: string = longTitle !== '' ? ('第' + titlePart + '话 ' + longTitle) : ('第' + titlePart + '话');
+        const label: string = formatBangumiEpisodeTitle(
+          showTitle,
+          titlePart,
+          longTitle,
+          seasonTypeNum,
+          true,
+          '第' + String(i + 1) + resolveBangumiEpisodeUnit(seasonTypeNum)
+        );
         const rawBgmCover: string = asStr(eo['cover']) !== '' ? asStr(eo['cover']) : asStr(r['cover']);
         const epObj: VideoSeasonEpisode = {
           bvid: asStr(eo['bvid']),
@@ -114,14 +214,17 @@ export class BiliBangumiApi {
               continue;
             }
             const seid: number = asNum(seo['id']);
-            const showTitle: string = asStr(seo['show_title']).trim();
-            const sTitlePart: string = asStr(seo['title']).trim();
-            const sLongTitle: string = asStr(seo['long_title']).trim();
-            const sLabel: string = showTitle !== ''
-              ? showTitle
-              : (sTitlePart !== '' && sLongTitle !== ''
-                ? (sTitlePart + ' ' + sLongTitle)
-                : (sTitlePart !== '' ? sTitlePart : (sLongTitle !== '' ? sLongTitle : (secTitle !== '' ? secTitle : '预告'))));
+            const showTitle: string = asStr(seo['show_title']);
+            const sTitlePart: string = asStr(seo['title']);
+            const sLongTitle: string = asStr(seo['long_title']);
+            const sLabel: string = formatBangumiEpisodeTitle(
+              showTitle,
+              sTitlePart,
+              sLongTitle,
+              seasonTypeNum,
+              false,
+              secTitle !== '' ? secTitle : '预告'
+            );
             const rawSecCover: string = asStr(seo['cover']) !== '' ? asStr(seo['cover']) : asStr(r['cover']);
             const rawBadge: string = asStr(seo['badge']).trim();
             const secEp: VideoSeasonEpisode = {
@@ -174,7 +277,6 @@ export class BiliBangumiApi {
     }
     const sid: number = asNum(r['season_id'], seasonId);
     const sTitle: string = asStr(r['season_title'] ?? r['title']);
-    const seasonTypeNum: number = asNum(r['type'] ?? r['season_type'] ?? r['show_season_type'], 0);
     let seasonTypeLabel: string = '影视';
     if (seasonTypeNum === 1) {
       seasonTypeLabel = '番剧';
@@ -204,7 +306,7 @@ export class BiliBangumiApi {
       bvid: curEp !== null ? curEp.bvid : '',
       aid: curEp !== null ? curEp.aid : 0,
       cid: curEp !== null ? curEp.cid : 0,
-      title: curEp !== null ? (sTitle + ' ' + curEp.title) : sTitle,
+      title: curEp !== null ? formatBangumiDetailTitle(sTitle, curEp.title) : sTitle,
       desc: asStr(r['evaluate']),
       cover: Format.imgUrl(asStr(r['cover']), 960),
       duration: curEp !== null ? curEp.duration : 0,

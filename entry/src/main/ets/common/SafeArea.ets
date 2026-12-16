@@ -7,6 +7,7 @@ import { videoProcessing } from '@kit.MediaKit';
 import { sensor } from '@kit.SensorServiceKit';
 import { AppCtx } from './AppCtx';
 import { DiagLog } from './DiagLog';
+import { KeepScreenOnCoordinator } from './KeepScreenOnGuard';
 import { StorageKeys } from './StorageKeys';
 
 const INSET_PREF_STORE: string = 'balabala_cfg';
@@ -151,9 +152,7 @@ export class SafeArea {
   private static immersiveBarTokens: Set<string> = new Set<string>();
   private static wideGamutActive: boolean = false;
   private static wideGamutTokens: Set<string> = new Set<string>();
-  private static keepScreenOnTokens: Set<string> = new Set<string>();
-  private static keepScreenOnApplied: boolean = false;
-  private static keepScreenOnReqSeq: number = 0;
+  private static readonly keepScreenOnCoord: KeepScreenOnCoordinator = new KeepScreenOnCoordinator();
   private static fullscreenReqSeq: number = 0;
   private static forcedLandscapeFromLargePortrait: boolean = false;
   private static playerPortraitLocked: boolean = false;
@@ -626,36 +625,27 @@ export class SafeArea {
   }
 
   static enterKeepScreenOn(token: string): void {
-    if (token !== '') {
-      SafeArea.keepScreenOnTokens.add(token);
-    }
+    SafeArea.keepScreenOnCoord.enter(token);
     void SafeArea.syncKeepScreenOnAsync(false);
   }
 
   static leaveKeepScreenOn(token: string): void {
-    if (token !== '') {
-      SafeArea.keepScreenOnTokens.delete(token);
-    }
+    SafeArea.keepScreenOnCoord.leave(token);
     void SafeArea.syncKeepScreenOnAsync(false);
   }
 
   static async syncKeepScreenOnAsync(force: boolean = false): Promise<void> {
-    if (SafeArea.mainWin === null) {
+    const win: window.Window | null = SafeArea.mainWin;
+    if (win === null) {
       return;
     }
-    const wantOn: boolean = SafeArea.keepScreenOnTokens.size > 0;
-    if (!force && wantOn === SafeArea.keepScreenOnApplied) {
-      return;
-    }
-    const seq: number = ++SafeArea.keepScreenOnReqSeq;
-    const win: window.Window = SafeArea.mainWin;
-    try {
-      await win.setWindowKeepScreenOn(wantOn);
-      if (seq === SafeArea.keepScreenOnReqSeq && SafeArea.mainWin === win) {
-        SafeArea.keepScreenOnApplied = wantOn;
+    await SafeArea.keepScreenOnCoord.sync(async (wantOn: boolean): Promise<void> => {
+      const liveWin: window.Window | null = SafeArea.mainWin;
+      if (liveWin === null) {
+        return;
       }
-    } catch (_e) {
-    }
+      await liveWin.setWindowKeepScreenOn(wantOn);
+    }, force);
   }
 
   static newDarkToken(prefix: string): string {
@@ -1330,7 +1320,7 @@ export class SafeArea {
       }
     }
     SafeArea.mainWin = win;
-    SafeArea.keepScreenOnApplied = false;
+    SafeArea.keepScreenOnCoord.markWindowChanged();
     SafeArea.refreshInsets(win, true);
     if (!SafeArea.avoidBound) {
       try {
@@ -1358,7 +1348,7 @@ export class SafeArea {
     if (SafeArea.wideGamutTokens.size > 0) {
       void SafeArea.syncWideGamutAsync();
     }
-    if (SafeArea.keepScreenOnTokens.size > 0) {
+    if (SafeArea.keepScreenOnCoord.wantOn()) {
       void SafeArea.syncKeepScreenOnAsync(true);
     }
   }
@@ -1392,8 +1382,7 @@ export class SafeArea {
     AppStorage.setOrCreate('immersiveBarsActive', false);
     AppStorage.setOrCreate('playerFullscreenActive', false);
     SafeArea.wideGamutActive = false;
-    SafeArea.keepScreenOnApplied = false;
-    SafeArea.keepScreenOnTokens.clear();
+    SafeArea.keepScreenOnCoord.reset();
     SafeArea.forcedLandscapeFromLargePortrait = false;
     SafeArea.playerPortraitLocked = false;
     SafeArea.playerScreenLocked = false;

@@ -18,6 +18,7 @@ import { DisplayScale } from '../common/DisplayScale';
 import { Haptics } from '../common/Haptics';
 import { InAppPipManager } from '../common/InAppPip';
 import { SafeArea } from '../common/SafeArea';
+import { StorageKeys } from '../common/StorageKeys';
 import {
   applyAccentColor,
   applyTheme,
@@ -113,6 +114,7 @@ export default class EntryAbility extends UIAbility {
     DisplayScale.onForeground();
     LocalMpdServer.shared().markNeedsHealthCheck();
     AvPlayerController.notifyAppBackground(false);
+    AppStorage.setOrCreate(StorageKeys.APP_IN_BACKGROUND, false);
     AppStorage.setOrCreate('appForegroundResumeTick', Date.now());
     SafeArea.syncWindowBackground(Tokens.bg, true);
     if (SafeArea.shouldHideSystemBars() || SafeArea.isInDarkSurface()) {
@@ -135,12 +137,14 @@ export default class EntryAbility extends UIAbility {
     DiagLog.record('APP', 'onWillBackground');
     PrefsStore.flushRecentSeenImmediate();
     AvPlayerController.notifyAppBackground(true);
+    AppStorage.setOrCreate(StorageKeys.APP_IN_BACKGROUND, true);
   }
 
   onBackground(): void {
     DiagLog.record('APP', 'onBackground');
     PrefsStore.flushRecentSeenImmediate();
     AvPlayerController.notifyAppBackground(true);
+    AppStorage.setOrCreate(StorageKeys.APP_IN_BACKGROUND, true);
   }
 
   onBackPressed(): boolean {
@@ -389,6 +393,7 @@ export default class EntryAbility extends UIAbility {
         DiagLog.record('APP', 'windowStage HIDDEN');
         PrefsStore.flushRecentSeenImmediate();
         AvPlayerController.notifyAppBackground(true);
+        AppStorage.setOrCreate(StorageKeys.APP_IN_BACKGROUND, true);
       } else if (ev === window.WindowStageEventType.SHOWN ||
         ev === window.WindowStageEventType.ACTIVE ||
         ev === window.WindowStageEventType.RESUMED) {
@@ -396,9 +401,11 @@ export default class EntryAbility extends UIAbility {
         if (AvPlayerController.isAppInBackground()) {
           LocalMpdServer.shared().markNeedsHealthCheck();
           AvPlayerController.notifyAppBackground(false);
+          AppStorage.setOrCreate(StorageKeys.APP_IN_BACKGROUND, false);
           AppStorage.setOrCreate('appForegroundResumeTick', Date.now());
         } else {
           AvPlayerController.notifyAppBackground(false);
+          AppStorage.setOrCreate(StorageKeys.APP_IN_BACKGROUND, false);
         }
         SafeArea.scheduleSettledInsetsRefresh();
         void SafeArea.syncKeepScreenOnAsync(true);

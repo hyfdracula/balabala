@@ -1,9 +1,16 @@
 import { fileIo } from '@kit.CoreFileKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AiContentLabel, ContentNoticeInfo } from '../../common/AiContentLabel';
 import { ParsedBiliLink, parseBiliLink } from '../../common/BiliLinkParser';
 import { ChargeContentLabel } from '../../common/ChargeContentLabel';
 import { hasCommercialUrlInText, isCommercialUrl } from '../../common/CommentLinkHelper';
 import { DiagLog } from '../../common/DiagLog';
+import {
+  DynamicUpdateParseResult,
+  normalizeDynamicBaselineId,
+  parseDynamicPortalUpdateFallback,
+  parseDynamicUpdateApiResult
+} from '../../common/DynamicUnreadPolicy';
 import { FollowedUpLabel } from '../../common/FollowedUpLabel';
 import { Format } from '../../common/Format';
 import {
@@ -35,6 +42,7 @@ export interface DynamicFeedPage {
   pageNum?: number;
   rawCount?: number;
   filteredAll?: boolean;
+  updateBaseline?: string;
 }
 
 export interface DynamicReserveClickResult {
@@ -144,6 +152,7 @@ export interface FilteredDynamicPageStep {
   hasMore: boolean;
   error: string;
   noData: boolean;
+  updateBaseline?: string;
 }
 
 export interface CollectedDynamicPagesResult {
@@ -156,6 +165,7 @@ export interface CollectedDynamicPagesResult {
   noData: boolean;
   filteredAll: boolean;
   attempts: number;
+  updateBaseline?: string;
 }
 
 /**
@@ -175,6 +185,7 @@ export async function collectFilteredDynamicPages(
   const safeMax: number = Math.max(1, maxAttempts);
   let totalRawCount: number = 0;
   let attempts: number = 0;
+  let firstUpdateBaseline: string = '';
   let lastPage: FilteredDynamicPageStep = {
     items: [],
     rawCount: 0,
@@ -188,6 +199,9 @@ export async function collectFilteredDynamicPages(
     attempts += 1;
     lastFetchedPage = curPage;
     lastPage = await fetchPage(curOffset, curPage);
+    if (firstUpdateBaseline === '' && lastPage.updateBaseline !== undefined && lastPage.updateBaseline !== '') {
+      firstUpdateBaseline = lastPage.updateBaseline;
+    }
     totalRawCount += lastPage.rawCount;
     if (lastPage.error !== '' || lastPage.items.length > 0 || lastPage.rawCount === 0) {
       break;
@@ -211,7 +225,8 @@ export async function collectFilteredDynamicPages(
     error: lastPage.error,
     noData: lastPage.noData,
     filteredAll: filteredAll,
-    attempts: attempts
+    attempts: attempts,
+    updateBaseline: firstUpdateBaseline !== '' ? firstUpdateBaseline : undefined
   };
 }
 
@@ -1612,14 +1627,187 @@ export class BiliDynamicApi {
         }
       }
     }
+    const rawBaseline: string = normalizeDynamicBaselineId(asStr(data['update_baseline']));
+    const topRawId: string = out.length > 0 ? normalizeDynamicBaselineId(out[0].id) : '';
+    const resolvedBaseline: string = rawBaseline !== '' ? rawBaseline : topRawId;
     return {
       items: HomeFilterEngine.filterDynamics(out, hostMid > 0),
       rawCount: out.length,
       offset: asStr(data['offset']),
       hasMore: data['has_more'] === true,
       error: '',
-      noData: out.length === 0
+      noData: out.length === 0,
+      updateBaseline: resolvedBaseline !== '' ? resolvedBaseline : undefined
     };
+  }
+
+  /**
+   * 轻量查询关注动态新增条数（不修改服务端已读态、不拉取完整卡片列表）：
+   * - 已有本地已读基线时优先调用 `/x/polymer/web-dynamic/v1/feed/all/update`（精准统计基线之后的新动态数）；
+   * - 首次开启无本地基线或主接口降级时走 `/x/web-interface/dynamic/entrance`，并在空基线零计数时用只读 `portal` 有更新 UP 数作一次性引导提示。
+   */
+  static async fetchDynamicUpdateCount(savedBaseline: string): Promise<DynamicUpdateParseResult> {
+    if (!BiliHttp.hasLoginCookie()) {
+      return { ok: false, count: 0, hasRedDot: false, latestBaseline: '', source: 'entrance' };
+    }
+    await BiliHttp.ensureBuvid();
+    const normBase: string = normalizeDynamicBaselineId(savedBaseline);
+
+    if (normBase !== '') {
+      const updateParams: Record<string, string> = {
+        'type': 'all',
+        'update_baseline': normBase,
+        'web_location': '333.1365'
+      };
+      const updateHeaders: Record<string, string> = {
+        'referer': 'https://t.bilibili.com/',
+        'origin': 'https://t.bilibili.com'
+      };
+      let res: HttpJsonResult = await BiliHttp.getJson(
+        BILI_API_BASE + '/x/polymer/web-dynamic/v1/feed/all/update',
+        updateParams,
+        updateHeaders
+      );
+      if (!res.ok || res.raw === null) {
+        res = await BiliHttp.getWbiJson(
+          BILI_API_BASE + '/x/polymer/web-dynamic/v1/feed/all/update',
+          updateParams,
+          updateHeaders
+        );
+      }
+      if (res.ok && res.raw !== null) {
+        const parsed: DynamicUpdateParseResult = parseDynamicUpdateApiResult(res.raw, normBase, 'feed_all_update');
+        hilog.info(
+          0x0000,
+          'BalaBala',
+          'dynUnread feed/all/update http=%{public}d code=%{public}d ok=%{public}d count=%{public}d',
+          res.statusCode,
+          res.code,
+          parsed.ok ? 1 : 0,
+          parsed.count
+        );
+        if (parsed.ok) {
+          DiagLog.record(
+            'DYN',
+            'unread feed/all/update ok count=' + String(parsed.count) + ' baseLen=' + String(normBase.length)
+          );
+          return parsed;
+        }
+      } else {
+        hilog.warn(
+          0x0000,
+          'BalaBala',
+          'dynUnread feed/all/update fail http=%{public}d code=%{public}d',
+          res.statusCode,
+          res.code
+        );
+      }
+    }
+
+    const entranceParams: Record<string, string> = normBase !== ''
+      ? {
+        'alltype_offset': normBase,
+        'video_offset': normBase,
+        'article_offset': '0',
+        'web_location': '333.1007'
+      }
+      : {
+        'web_location': '333.1007'
+      };
+    const entranceHeaders: Record<string, string> = {
+      'referer': 'https://www.bilibili.com/',
+      'origin': 'https://www.bilibili.com'
+    };
+    let eRes: HttpJsonResult = await BiliHttp.getJson(
+      BILI_API_BASE + '/x/web-interface/dynamic/entrance',
+      entranceParams,
+      entranceHeaders
+    );
+    if (!eRes.ok || eRes.raw === null) {
+      eRes = await BiliHttp.getWbiJson(
+        BILI_API_BASE + '/x/web-interface/dynamic/entrance',
+        entranceParams,
+        entranceHeaders
+      );
+    }
+    if (eRes.ok && eRes.raw !== null) {
+      const parsed: DynamicUpdateParseResult = parseDynamicUpdateApiResult(eRes.raw, normBase, 'entrance');
+      const dObj: Record<string, Object> | null = asObj(eRes.raw['data']);
+      const uInfo: Record<string, Object> | null = dObj !== null ? asObj(dObj['update_info']) : null;
+      const uType: string = uInfo !== null ? asStr(uInfo['type']) : '';
+      const dKeys: string = dObj !== null ? Object.keys(dObj).join(',') : 'null';
+      hilog.info(
+        0x0000,
+        'BalaBala',
+        'dynUnread entrance http=%{public}d code=%{public}d count=%{public}d dot=%{public}d infoType=%{public}s base=%{public}d keys=%{public}s',
+        eRes.statusCode,
+        eRes.code,
+        parsed.count,
+        parsed.hasRedDot ? 1 : 0,
+        uType,
+        parsed.latestBaseline !== '' ? 1 : 0,
+        dKeys
+      );
+      if (parsed.ok && (parsed.count > 0 || parsed.hasRedDot || normBase !== '')) {
+        DiagLog.record(
+          'DYN',
+          'unread entrance ok count=' + String(parsed.count) + ' dot=' + String(parsed.hasRedDot)
+        );
+        return parsed;
+      }
+    }
+
+    // 首次开启尚无本地已读基线且 entrance 未返回未读数时，只读探测 portal 有更新的关注 UP 数作为引导提示
+    if (normBase === '') {
+      const portalParams: Record<string, string> = { 'web_location': '333.1365' };
+      const portalHeaders: Record<string, string> = {
+        'referer': 'https://t.bilibili.com/',
+        'origin': 'https://t.bilibili.com'
+      };
+      let pRes: HttpJsonResult = await BiliHttp.getJson(
+        BILI_API_BASE + '/x/polymer/web-dynamic/v1/portal',
+        portalParams,
+        portalHeaders
+      );
+      if (!pRes.ok || pRes.raw === null) {
+        pRes = await BiliHttp.getWbiJson(
+          BILI_API_BASE + '/x/polymer/web-dynamic/v1/portal',
+          portalParams,
+          portalHeaders
+        );
+      }
+      if (pRes.ok && pRes.raw !== null) {
+        const portalParsed: DynamicUpdateParseResult = parseDynamicPortalUpdateFallback(pRes.raw);
+        hilog.info(
+          0x0000,
+          'BalaBala',
+          'dynUnread portal_bootstrap http=%{public}d code=%{public}d count=%{public}d',
+          pRes.statusCode,
+          pRes.code,
+          portalParsed.count
+        );
+        if (portalParsed.ok) {
+          DiagLog.record('DYN', 'unread portal bootstrap count=' + String(portalParsed.count));
+          return portalParsed;
+        }
+      }
+    }
+
+    if (eRes.ok && eRes.raw !== null) {
+      return parseDynamicUpdateApiResult(eRes.raw, normBase, 'entrance');
+    }
+    hilog.warn(
+      0x0000,
+      'BalaBala',
+      'dynUnread entrance fail http=%{public}d code=%{public}d',
+      eRes.statusCode,
+      eRes.code
+    );
+    DiagLog.record(
+      'DYN',
+      'unread fetch fail http=' + String(eRes.statusCode) + ' code=' + String(eRes.code)
+    );
+    return { ok: false, count: 0, hasRedDot: false, latestBaseline: '', source: 'entrance' };
   }
 
   static async fetchDynamicFeed(
@@ -1668,6 +1856,7 @@ export class BiliDynamicApi {
         pageNum: collected.pageNum,
         rawCount: collected.rawCount,
         filteredAll: true,
+        updateBaseline: collected.updateBaseline,
         error: '当前动态已被过滤规则隐藏，可在设置 → 动态与评论过滤中调整'
       };
     }
@@ -1681,6 +1870,7 @@ export class BiliDynamicApi {
       pageNum: collected.pageNum,
       rawCount: collected.rawCount,
       filteredAll: false,
+      updateBaseline: collected.updateBaseline,
       error: ''
     };
   }

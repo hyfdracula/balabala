@@ -110,6 +110,7 @@ import {
   VideoNotInterestedReason
 } from '../../common/VideoNotInterestedPolicy';
 import { applyVideoNotInterested, setNotInterestedAutoNextPref } from '../home/VideoCardLayoutHelper';
+import { StoryLockOverlay } from './StoryLockOverlay';
 import { StoryMoreSheetView, storyCopyVideoLink, storyRunWatchLaterAction } from './StoryMoreSheet';
 import {
   STORY_SPEED_HYSTERESIS_VP,
@@ -118,6 +119,7 @@ import {
   storyLongPressStartSpeed,
   storyPanSeekCancelArmed,
   storyPanSeekTargetMs,
+  storyShouldKeepScreenOn,
   storyTwoFingerHoldBroken
 } from './StoryGestureRules';
 import {
@@ -281,6 +283,9 @@ export struct StoryPage {
   private vrPinching: boolean = false;
   private vrAutoToastIds: Set<string> = new Set<string>();
   @State private pureImmersiveMode: boolean = false;
+  @State private screenLocked: boolean = false;
+  @State private lockHintVisible: boolean = false;
+  private lockHintTimer: number = -1;
 
   // 竖屏长按倍速 / 上滑锁定 / 横滑取消 / 全景 FOV 浮层（复用 PlayerGestureHudModel 隔离高频刷新与定时器）
   @State private playbackSpeed: number = 1.0;
@@ -399,11 +404,15 @@ export struct StoryPage {
   }
 
   private syncKeepScreenOnState(force: boolean = false): void {
-    const keepOn: boolean = !this.pageDisposed &&
-      this.pageActive &&
-      !this.appBackgrounded &&
-      this.playError === '' &&
-      (this.isPlaying || this.isBuffering);
+    const keepOn: boolean = storyShouldKeepScreenOn({
+      keepScreenOnEnabled: PrefsStore.settings().keepScreenOn,
+      pageDisposed: this.pageDisposed,
+      pageActive: this.pageActive,
+      appBackgrounded: this.appBackgrounded,
+      playError: this.playError,
+      isPlaying: this.isPlaying,
+      isBuffering: this.isBuffering
+    });
     if (keepOn) {
       SafeArea.enterKeepScreenOn(this.keepScreenOnToken);
       if (force) {
@@ -411,6 +420,52 @@ export struct StoryPage {
       }
     } else {
       SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
+    }
+  }
+
+  private clearLockHintTimer(): void {
+    if (this.lockHintTimer >= 0) {
+      clearTimeout(this.lockHintTimer);
+      this.lockHintTimer = -1;
+    }
+  }
+
+  private scheduleHideLockHint(): void {
+    this.clearLockHintTimer();
+    if (!this.screenLocked || this.pageDisposed) {
+      return;
+    }
+    this.lockHintTimer = setTimeout(() => {
+      this.lockHintTimer = -1;
+      if (!this.pageDisposed && this.screenLocked) {
+        this.lockHintVisible = false;
+      }
+    }, 3200);
+  }
+
+  private setStoryScreenLocked(locked: boolean, notify: boolean = true): void {
+    this.clearLockHintTimer();
+    if (locked) {
+      this.moreSheetOpen = false;
+      this.subtitleSheetOpen = false;
+      this.qualitySheetOpen = false;
+      this.dmSettingsSheetOpen = false;
+      this.dmComposeOpen = false;
+      this.clearSingleTapTimer();
+      this.resetTwoFingerImmersiveState();
+      this.isPanSeeking = false;
+      this.isSeeking = false;
+      this.gestureHud.seekCancelArmed = false;
+      this.gestureHud.clearLongPressActiveFlags();
+    }
+    this.screenLocked = locked;
+    this.lockHintVisible = locked;
+    if (locked) {
+      this.scheduleHideLockHint();
+    }
+    if (notify) {
+      Haptics.toggle(locked);
+      Toast.info(locked ? '屏幕已锁定，轻触屏幕点击锁屏图标解锁' : '已解除屏幕锁定');
     }
   }
 
@@ -835,6 +890,7 @@ export struct StoryPage {
     });
     this.syncActiveColorState();
     this.subCtrl.onPlaybackPrefsChanged(() => this.currentMs);
+    this.syncKeepScreenOnState(true);
   }
 
   private loadStorySubtitlesForActive(bvid: string, cid: number): void {
@@ -989,7 +1045,7 @@ export struct StoryPage {
    * - 一旦间距变化达到捏合阈值或单指位移超限立即让位于双指捏合 / 滑屏，并与单指长按倍速、横滑进度、单击/双击点赞严格互斥。
    */
   private handleTwoFingerImmersiveTouch(ev: TouchEvent): void {
-    if (!this.storyTwoFingerImmersive) {
+    if (this.screenLocked || !this.storyTwoFingerImmersive) {
       if (this.twoFingerHoldTimer >= 0 || this.activeFingerCount > 0 || this.twoFingerActive || this.twoFingerTriggered) {
         this.resetTwoFingerImmersiveState();
       }
@@ -1110,6 +1166,12 @@ export struct StoryPage {
 
   private judgeStoryStageGesture(event: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult {
     const gType: GestureControl.GestureType = current.getType();
+    if (this.screenLocked &&
+      (gType === GestureControl.GestureType.LONG_PRESS_GESTURE ||
+        gType === GestureControl.GestureType.PAN_GESTURE ||
+        gType === GestureControl.GestureType.PINCH_GESTURE)) {
+      return GestureJudgeResult.REJECT;
+    }
     if (this.actionRailTouchActive &&
       (gType === GestureControl.GestureType.LONG_PRESS_GESTURE || gType === GestureControl.GestureType.PAN_GESTURE)) {
       return GestureJudgeResult.REJECT;
@@ -2883,6 +2945,15 @@ export struct StoryPage {
   }
 
   private handleStageTap(): void {
+    if (this.screenLocked) {
+      this.lockHintVisible = !this.lockHintVisible;
+      if (this.lockHintVisible) {
+        this.scheduleHideLockHint();
+      } else {
+        this.clearLockHintTimer();
+      }
+      return;
+    }
     if (this.shouldBlockSingleFingerForTwoFinger()) {
       return;
     }
@@ -4041,6 +4112,7 @@ export struct StoryPage {
       this.heroPopDoneFn = null;
     }
     this.clearSingleTapTimer();
+    this.clearLockHintTimer();
     this.commentHost.dispose();
     this.subCtrl.dispose();
     this.gestureHud.disposeTimers();
@@ -5906,6 +5978,7 @@ export struct StoryPage {
       autoNextEnabled: this.playbackRev >= 0 ? PrefsStore.settings().notInterestedAutoNext : true,
       subtitleActive: this.subModel.asrLoading || (this.subModel.subtitleOn && this.subModel.activeSubIdx >= 0 && this.subModel.tracks.length > 0),
       subtitleStatusText: this.playbackRev >= 0 && this.subModel.tracks.length >= 0 ? this.subCtrl.statusText() : '',
+      screenLocked: this.screenLocked,
       bottomInset: this.bottomInset,
       onWatchLater: () => {
         const it: VideoCardItem | null = this.currentItem();
@@ -5921,6 +5994,7 @@ export struct StoryPage {
       onOpenMusicPlayer: () => { this.moreSheetOpen = false; this.handoffCurrentToMusicPlayer(); },
       onOpenQuality: () => { this.moreSheetOpen = false; this.qualitySheetOpen = true; },
       onOpenSubtitle: () => { this.moreSheetOpen = false; this.subtitleSheetOpen = true; },
+      onToggleScreenLock: () => { this.setStoryScreenLocked(!this.screenLocked, true); },
       onToggleAutoNext: (enabled: boolean) => { setNotInterestedAutoNextPref(enabled); },
       onSelectNotInterested: (reason: VideoNotInterestedReason) => { this.handleStoryNotInterested(reason); }
     })
@@ -6196,7 +6270,7 @@ export struct StoryPage {
                     bottomInset: this.bottomInset,
                     aspectMode: this.resolveSlideAspectMode(item, this.slotVisualRev),
                     vrActive: this.isSlideVrActive(item.id, this.slotVisualRev),
-                    pureImmersiveMode: this.pureImmersiveMode,
+                    pureImmersiveMode: this.pureImmersiveMode || this.screenLocked,
                     compactViewport: this.isCompactStoryViewport(),
                     ultraShortViewport: this.isUltraShortStoryViewport(),
                     hasBottomNotice: this.shouldShowStoryNotice(item, this.itemMetaRev) ||
@@ -6655,7 +6729,7 @@ export struct StoryPage {
                 }
 
                 // 暂停大播放按钮（受「暂停时显示中央暂停图标」开关控制；跟随画面中心挂载并绑定点击，点按 0ms 立即续播）
-                if (idx === this.currentIndex && this.centerPlayBtn && !this.isPlaying && !this.isBuffering && this.playError === '') {
+                if (idx === this.currentIndex && !this.screenLocked && this.centerPlayBtn && !this.isPlaying && !this.isBuffering && this.playError === '') {
                   if (!this.centerPlayBtnMinimal && this.useNativeStoryCtrlGlass()) {
                     WithTheme({ colorMode: ThemeColorMode.DARK }) {
                       Tabs({ barPosition: BarPosition.End }) {
@@ -6739,7 +6813,7 @@ export struct StoryPage {
                 }
 
                 // 底部渐变信息 + 可拖动进度条 + 精简底栏（发弹幕 / 进度条），与右侧沉浸光感互动栏分层叠放，避免底栏暗渐变遮挡互动按钮实时映射
-                if (!this.pureImmersiveMode) {
+                if (!this.pureImmersiveMode && !this.screenLocked) {
                 Column({ space: this.isUltraShortStoryViewport() ? 4 : 6 }) {
                   Column({ space: 5 }) {
                     if (this.itemMetaRev >= 0 && this.chargeVideoRev >= 0 && ChargeContentLabel.isCardChargeOnly(item)) {
@@ -7003,7 +7077,7 @@ export struct StoryPage {
           .index(this.initialIndex)
           .vertical(true)
           .loop(false)
-          .disableSwipe(this.activeSlideVrOn && this.vrDragLocked)
+          .disableSwipe(this.screenLocked || (this.activeSlideVrOn && this.vrDragLocked))
           .cachedCount(1)
           .curve(Motion.smoothDecelFor(this.animationSpeed))
           .duration(Motion.swiperDuration(280, this.animationSpeed))
@@ -7077,7 +7151,7 @@ export struct StoryPage {
           playbackSpeed: this.playbackSpeed,
           speedBeforeBoost: this.speedBeforeBoost,
           topPad: this.topInset + 44,
-          suppressLockedPill: this.pureImmersiveMode && this.isPlaying,
+          suppressLockedPill: (this.pureImmersiveMode || this.screenLocked) && this.isPlaying,
           useNativeGlass: this.useNativeStoryCtrlGlass(),
           immersiveActive: this.isStoryControlsImmersiveActive(),
           themeDark: this.themeDark,
@@ -7091,7 +7165,7 @@ export struct StoryPage {
         })
 
         // 顶部返回按钮与右上角弹幕设置/清晰度/纯净沉浸控制栏（支持可选沉浸光感，默认原始黑色模糊）
-        if (!this.pureImmersiveMode || !this.isPlaying || this.playError !== '') {
+        if (!this.screenLocked && (!this.pureImmersiveMode || !this.isPlaying || this.playError !== '')) {
           if (this.useNativeStoryCtrlGlass()) {
             WithTheme({ colorMode: ThemeColorMode.DARK }) {
               Tabs({ barPosition: BarPosition.End }) {
@@ -7131,6 +7205,17 @@ export struct StoryPage {
             .hitTestBehavior(HitTestMode.Transparent)
           }
         }
+
+        StoryLockOverlay({
+          screenLocked: this.screenLocked,
+          hintVisible: this.lockHintVisible,
+          immersiveActive: this.isStoryControlsImmersiveActive(),
+          themeDark: this.themeDark,
+          materialQuality: this.materialQuality,
+          onUnlock: () => {
+            this.setStoryScreenLocked(false, true);
+          }
+        })
 
         // 独立 0x0 锚点挂载 Story 评论、收藏、清晰度、发弹幕与弹幕样式抽屉
         if (this.commentSheetOpen || this.commentSheetMounted) {
@@ -7393,6 +7478,12 @@ export struct StoryPage {
           this.subtitleSheetOpen = false;
           return true;
         }
+        if (this.screenLocked) {
+          this.lockHintVisible = true;
+          this.scheduleHideLockHint();
+          Toast.info('屏幕已锁定，请先点击锁屏图标解锁');
+          return true;
+        }
         if (this.pureImmersiveMode) {
           this.setPureImmersiveMode(false);
           return true;
@@ -7411,6 +7502,7 @@ export struct StoryPage {
         }
         this.popCommitted = true;
         this.pageActive = false;
+        this.setStoryScreenLocked(false, false);
         SafeArea.leaveImmersiveBars(this.immersiveBarToken);
         SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
         this.clearPendingNextPrefetch();
@@ -7451,6 +7543,7 @@ export struct StoryPage {
         SafeArea.leaveImmersiveBars(this.immersiveBarToken);
         SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
         this.clearSingleTapTimer();
+        this.clearLockHintTimer();
         this.resetTwoFingerImmersiveState();
         this.clearStallWatchdog();
         this.clearPendingNextPrefetch();
@@ -7490,6 +7583,7 @@ export struct StoryPage {
       PrefsStore.flushRecentSeenImmediate();
       this.needsRelationResyncOnShow = true;
       this.pageActive = false;
+      this.setStoryScreenLocked(false, false);
       SafeArea.leaveImmersiveBars(this.immersiveBarToken);
       SafeArea.leavePlayerOrientationScope(this.storyOrientToken);
       SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
@@ -7539,6 +7633,12 @@ export struct StoryPage {
         this.subtitleSheetOpen = false;
         return true;
       }
+      if (this.screenLocked) {
+        this.lockHintVisible = true;
+        this.scheduleHideLockHint();
+        Toast.info('屏幕已锁定，请先点击锁屏图标解锁');
+        return true;
+      }
       if (this.pureImmersiveMode) {
         this.setPureImmersiveMode(false);
         return true;
@@ -7557,6 +7657,7 @@ export struct StoryPage {
       }
       this.popCommitted = true;
       this.pageActive = false;
+      this.setStoryScreenLocked(false, false);
       SafeArea.leaveImmersiveBars(this.immersiveBarToken);
       SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
       this.clearPendingNextPrefetch();

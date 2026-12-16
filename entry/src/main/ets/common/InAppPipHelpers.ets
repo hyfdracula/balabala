@@ -1127,3 +1127,26 @@ export function resolvePipExpandPageIndex(p: InAppPipPayload): number | undefine
   const pt: VideoPagePart = p.pages[idx];
   return pt.page > 0 ? pt.page : (idx + 1);
 }
+
+export interface PipKeepScreenOnInput {
+  keepScreenOnEnabled?: boolean;
+  hasPayload: boolean;
+  appBackgrounded: boolean;
+  systemPipActive: boolean;
+  expanding: boolean;
+  isPlaying: boolean;
+  isBuffering: boolean;
+}
+
+/**
+ * 应用内悬浮小窗屏幕常亮策略：
+ * - 跟随「播放时保持屏幕常亮」全局开关，仅在前台小窗播放或缓冲时申请常亮；
+ * - 暂停、关闭、展开回主播放页、接管进系统画中画或应用退后台时立刻释放，杜绝异常常亮耗电。
+ */
+export function pipShouldKeepScreenOn(input: PipKeepScreenOnInput): boolean {
+  if (input.keepScreenOnEnabled === false || !input.hasPayload || input.appBackgrounded ||
+    input.systemPipActive || input.expanding) {
+    return false;
+  }
+  return input.isPlaying || input.isBuffering;
+}

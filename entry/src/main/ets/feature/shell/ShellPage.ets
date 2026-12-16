@@ -32,6 +32,15 @@ import {
   resolveVisiblePrimaryTabIndices,
   shouldShowDockActiveBg
 } from '../../common/DockConfig';
+import {
+  DOCK_DYNAMIC_BADGE_DEFAULT,
+  DOCK_DYNAMIC_BADGE_OFF,
+  DYN_UNREAD_POLL_PERIOD_MS,
+  DynamicBadgeRenderState,
+  formatDynamicUnreadBadgeText,
+  normalizeDockDynamicBadgeMode,
+  resolveDynamicBadgeRenderState
+} from '../../common/DynamicUnreadPolicy';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
@@ -44,6 +53,7 @@ import { StoryRouteParam } from '../../common/Types';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { AudioPlayerManager } from '../../core/player/AudioPlayerManager';
 import { DynamicTabPage } from '../dynamic/DynamicTabPage';
+import { DynamicUnreadCoordinator } from '../dynamic/DynamicUnreadCoordinator';
 import { HomeTabPage } from '../home/HomeTabPage';
 import { ListenTabPage } from '../listen/ListenTabPage';
 import { MineTabPage } from '../mine/MineTabPage';
@@ -76,6 +86,7 @@ struct CustomDockOrb {
   @Prop active: boolean = false;
   @Prop orbSize: number = 58;
   @Prop unreadCount: number = 0;
+  @Prop badgeDotOnly: boolean = false;
   @Prop heroNodeId: string = '';
   onTap: () => void = () => {};
 
@@ -99,7 +110,7 @@ struct CustomDockOrb {
   }
 
   private badgeText(): string {
-    return this.unreadCount > 99 ? '99+' : String(this.unreadCount);
+    return formatDynamicUnreadBadgeText(this.unreadCount);
   }
 
   @Builder
@@ -163,17 +174,31 @@ struct CustomDockOrb {
       .expandSafeArea([], [])
       .backgroundColor(Color.Transparent)
 
-      if (this.itemId === 'message' && this.unreadCount > 0) {
-        Text(this.badgeText())
-          .fontSize(9)
-          .maxFontScale(1.1)
-          .fontWeight(FontWeight.Bold)
-          .fontColor('#FFFFFF')
-          .padding({ left: 4.5, right: 4.5, top: 1, bottom: 1 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor('#EF4444')
-          .offset({ x: 2, y: -2 })
-          .hitTestBehavior(HitTestMode.None)
+      if ((this.itemId === 'message' || this.itemId === 'dynamic') && (this.badgeDotOnly || this.unreadCount > 0)) {
+        Stack() {
+          if (this.badgeDotOnly) {
+            Row()
+              .width(9)
+              .height(9)
+              .borderRadius(4.5)
+              .backgroundColor('#EF4444')
+              .offset({ x: 1, y: -1 })
+          } else {
+            Text(this.badgeText())
+              .fontSize(9)
+              .maxFontScale(1.1)
+              .fontWeight(FontWeight.Bold)
+              .fontColor('#FFFFFF')
+              .padding({ left: 4.5, right: 4.5, top: 1, bottom: 1 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor('#EF4444')
+              .contentTransition(this.unreadCount <= 99 ? Motion.numTransitionIfPos(this.unreadCount) : undefined)
+              .offset({ x: 2, y: -2 })
+          }
+        }
+        .id('dock_orb_' + this.itemId + '_badge')
+        .clip(false)
+        .hitTestBehavior(HitTestMode.None)
       }
     }
     .width('100%')
@@ -210,6 +235,13 @@ export struct ShellPage {
   @StorageLink('dockHidden') dockHidden: boolean = false;
   @StorageLink(StorageKeys.DOCK_ACTIVE_BG) dockActiveBg: boolean = DOCK_ACTIVE_BG_DEFAULT;
   @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT;
+  @StorageLink(StorageKeys.DOCK_DYNAMIC_BADGE_MODE) @Watch('onDockDynamicBadgeModeChanged')
+  dockDynamicBadgeMode: string = DOCK_DYNAMIC_BADGE_DEFAULT;
+  @StorageLink(StorageKeys.DYN_UNREAD_COUNT) dynUnreadCount: number = 0;
+  @StorageLink(StorageKeys.DYN_UNREAD_DOT) dynUnreadDot: boolean = false;
+  @StorageLink('appForegroundResumeTick') @Watch('onAppForegroundResume') appForegroundResumeTick: number = 0;
+  @StorageLink('authRefreshTick') @Watch('onAuthRefreshTick') authRefreshTick: number = 0;
+  @StorageLink('playerRouteActive') playerRouteActive: boolean = false;
   @StorageLink('dockCustomOn') @Watch('onDockConfigChanged') dockCustomOn: boolean = false;
   @StorageLink('dockSearchPos') @Watch('onDockSlotsChanged') dockSearchPos: string = DOCK_SEARCH_POS_DEFAULT;
   @StorageLink('dockStoryPos') @Watch('onDockSlotsChanged') dockStoryPos: string = DOCK_STORY_POS_DEFAULT;
@@ -261,9 +293,13 @@ export struct ShellPage {
   private dockReadyTimer: number = -1;
   private dockSwapMidTimer: number = -1;
   private dockSwapEndTimer: number = -1;
+  private dynUnreadInitTimer: number = -1;
+  private dynUnreadPollTimer: number = -1;
+  private shellDisappeared: boolean = false;
   private lastDockSlotSig: string = '';
 
   aboutToDisappear(): void {
+    this.shellDisappeared = true;
     if (this.deferredPushTimer >= 0) {
       clearTimeout(this.deferredPushTimer);
       this.deferredPushTimer = -1;
@@ -278,6 +314,78 @@ export struct ShellPage {
       Motion.endTransitionPriority('shell_tab');
     }
     this.clearDockSwapTimers();
+    this.clearDynamicUnreadTimers();
+  }
+
+  private clearDynamicUnreadTimers(): void {
+    if (this.dynUnreadInitTimer >= 0) {
+      clearTimeout(this.dynUnreadInitTimer);
+      this.dynUnreadInitTimer = -1;
+    }
+    if (this.dynUnreadPollTimer >= 0) {
+      clearInterval(this.dynUnreadPollTimer);
+      this.dynUnreadPollTimer = -1;
+    }
+  }
+
+  private armDynamicUnreadPolling(): void {
+    if (normalizeDockDynamicBadgeMode(this.dockDynamicBadgeMode) === DOCK_DYNAMIC_BADGE_OFF) {
+      if (this.dynUnreadPollTimer >= 0) {
+        clearInterval(this.dynUnreadPollTimer);
+        this.dynUnreadPollTimer = -1;
+      }
+      return;
+    }
+    if (this.dynUnreadPollTimer >= 0) {
+      return;
+    }
+    this.dynUnreadPollTimer = setInterval(() => {
+      if (!this.shellDisappeared && this.tabIdx !== 1 && !this.playerRouteActive) {
+        void DynamicUnreadCoordinator.refreshIfNeeded('poll', false);
+      }
+    }, DYN_UNREAD_POLL_PERIOD_MS);
+  }
+
+  private onDockDynamicBadgeModeChanged(): void {
+    this.armDynamicUnreadPolling();
+    DynamicUnreadCoordinator.onBadgeModeChanged(this.dockDynamicBadgeMode);
+  }
+
+  private onAppForegroundResume(): void {
+    if (
+      !this.shellDisappeared &&
+      this.appForegroundResumeTick > 0 &&
+      this.tabIdx !== 1 &&
+      !this.playerRouteActive &&
+      normalizeDockDynamicBadgeMode(this.dockDynamicBadgeMode) !== DOCK_DYNAMIC_BADGE_OFF
+    ) {
+      void DynamicUnreadCoordinator.refreshIfNeeded('foreground', false);
+    }
+  }
+
+  private onAuthRefreshTick(): void {
+    if (!this.shellDisappeared && this.authRefreshTick > 0) {
+      DynamicUnreadCoordinator.onAuthChanged();
+    }
+  }
+
+  private dynamicBadgeRenderState(): DynamicBadgeRenderState {
+    return resolveDynamicBadgeRenderState(
+      this.dockDynamicBadgeMode,
+      this.dynUnreadCount,
+      this.dynUnreadDot,
+      this.tabIdx === 1
+    );
+  }
+
+  private dynamicBadgeOffsetX(text: string): number {
+    if (text.length >= 3) {
+      return 11;
+    }
+    if (text.length === 2) {
+      return 9;
+    }
+    return 7;
   }
 
   private markTabVisited(i: number): void {
@@ -306,9 +414,22 @@ export struct ShellPage {
       this.tabIdx = defTab;
       AppStorage.setOrCreate('shellTab', defTab);
     }
+    this.shellDisappeared = false;
     this.markTabVisited(this.tabIdx);
     this.lastDockSlotSig = this.resolvedDockSlots().join(',');
     this.armDockPositionAnimSoon();
+    this.armDynamicUnreadPolling();
+    if (this.tabIdx === 1) {
+      DynamicUnreadCoordinator.onEnterDynamicTab();
+    } else if (normalizeDockDynamicBadgeMode(this.dockDynamicBadgeMode) !== DOCK_DYNAMIC_BADGE_OFF) {
+      // 开启角标模式时冷启动延后拉取关注动态未读数，避免与首页首屏推荐流抢占网络与主线程
+      this.dynUnreadInitTimer = setTimeout(() => {
+        this.dynUnreadInitTimer = -1;
+        if (!this.shellDisappeared && this.tabIdx !== 1 && !this.playerRouteActive) {
+          void DynamicUnreadCoordinator.refreshIfNeeded('cold_start', false);
+        }
+      }, 1800);
+    }
   }
 
   private ensureCurrentTabVisible(): void {
@@ -578,6 +699,9 @@ export struct ShellPage {
     );
     if (visibleTabs.indexOf(this.externalShellTab) >= 0 && this.externalShellTab !== this.tabIdx) {
       const prev: number = this.tabIdx;
+      if (this.externalShellTab === 1) {
+        DynamicUnreadCoordinator.onEnterDynamicTab();
+      }
       this.markTabVisited(this.externalShellTab);
       this.tabIdx = this.externalShellTab;
       this.animateTabTransition(prev, this.externalShellTab);
@@ -594,6 +718,9 @@ export struct ShellPage {
     }
     Haptics.tap();
     const prev: number = this.tabIdx;
+    if (i === 1) {
+      DynamicUnreadCoordinator.onEnterDynamicTab();
+    }
     this.markTabVisited(i);
     this.tabIdx = i;
     this.tabSwitchTick = this.tabSwitchTick < 0 ? 1 : (this.tabSwitchTick + 1);
@@ -1179,13 +1306,47 @@ export struct ShellPage {
   @Builder
   dockTabButton(i: number, label: string) {
     Column({ space: (this.dockWidth === 'mini' || this.isCompactViewport()) ? 1 : 3 }) {
-      SymbolGlyph(this.tabSymbol(i, this.tabIdx === i))
-        .fontSize(this.dockTabIconFontSize())
-        .maxFontScale(1.15)
-        .fontColor([this.tabIdx === i
-          ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-          : Mat.dockTabIcon(this.themeDark, this.hdsOn, this.materialQuality, this.dockGlassStrength)])
-        .symbolEffect(Motion.replaceEffect(), this.tabSwitchTick)
+      Stack({ alignContent: Alignment.TopEnd }) {
+        SymbolGlyph(this.tabSymbol(i, this.tabIdx === i))
+          .fontSize(this.dockTabIconFontSize())
+          .maxFontScale(1.15)
+          .fontColor([this.tabIdx === i
+            ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+            : Mat.dockTabIcon(this.themeDark, this.hdsOn, this.materialQuality, this.dockGlassStrength)])
+          .symbolEffect(Motion.replaceEffect(), this.tabSwitchTick)
+
+        if (i === 1 && this.dynamicBadgeRenderState().visible) {
+          Stack() {
+            if (this.dynamicBadgeRenderState().dotOnly) {
+              Row()
+                .width(7.5)
+                .height(7.5)
+                .borderRadius(4)
+                .backgroundColor('#EF4444')
+                .offset({ x: 3.5, y: -2 })
+            } else {
+              Text(this.dynamicBadgeRenderState().text)
+                .fontSize(8.5)
+                .maxFontScale(1.1)
+                .fontWeight(FontWeight.Bold)
+                .fontColor('#FFFFFF')
+                .textAlign(TextAlign.Center)
+                .constraintSize({ minWidth: 14 })
+                .padding({ left: 3.5, right: 3.5, top: 0.5, bottom: 0.5 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor('#EF4444')
+                .contentTransition(this.dynamicBadgeRenderState().allowNumericTransition
+                  ? Motion.numTransitionIfPos(this.dynamicBadgeRenderState().numericCount)
+                  : undefined)
+                .offset({ x: this.dynamicBadgeOffsetX(this.dynamicBadgeRenderState().text), y: -5 })
+            }
+          }
+          .id('dock_tab_dynamic_badge')
+          .clip(false)
+          .hitTestBehavior(HitTestMode.None)
+        }
+      }
+      .clip(false)
       if (!this.shouldHideCapsuleLabel()) {
         Text(label)
           .fontSize(this.dockTabLabelFontSize())
@@ -1200,13 +1361,20 @@ export struct ShellPage {
     .id('dock_tab_' + dockIndexToTabId(i))
     .layoutWeight(1)
     .height('100%')
+    .clip(false)
     .borderRadius(Tokens.rPill)
     .backgroundColor(shouldShowDockActiveBg(this.tabIdx === i, this.dockActiveBg)
       ? (this.accentRev >= 0 ? Tokens.accentSoft : Tokens.accentSoft)
       : Color.Transparent)
     .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Center)
-    .accessibilityText(label)
+    .accessibilityText(
+      i === 1 && this.dynamicBadgeRenderState().visible
+        ? (this.dynamicBadgeRenderState().dotOnly
+          ? (label + '，有新动态')
+          : (label + '，' + this.dynamicBadgeRenderState().text + '条新动态'))
+        : label
+    )
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
     .onClick(() => {
       this.switchTab(i);
@@ -1493,7 +1661,12 @@ export struct ShellPage {
               itemId: dockOrbItemId(slotToken),
               active: isDockPrimaryId(dockOrbItemId(slotToken)) && dockTabIdToIndex(dockOrbItemId(slotToken)) === this.tabIdx,
               orbSize: this.orbSize(),
-              unreadCount: dockOrbItemId(slotToken) === 'message' ? this.mineUnreadMsg : 0,
+              unreadCount: dockOrbItemId(slotToken) === 'message'
+                ? this.mineUnreadMsg
+                : (dockOrbItemId(slotToken) === 'dynamic' ? this.dynamicBadgeRenderState().numericCount : 0),
+              badgeDotOnly: dockOrbItemId(slotToken) === 'dynamic' &&
+                this.dynamicBadgeRenderState().visible &&
+                this.dynamicBadgeRenderState().dotOnly,
               heroNodeId: dockOrbItemId(slotToken) === 'search'
                 ? this.searchOrbNodeId
                 : (dockOrbItemId(slotToken) === 'story' ? this.storyOrbNodeId : ''),

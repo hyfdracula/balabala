@@ -52,7 +52,15 @@ export {
   qualityBadgeText,
   qualityLabelOf
 } from './BiliApiJson';
-export { BangumiUserStatus, BiliBangumiApi } from './BiliBangumiApi';
+export {
+  BangumiUserStatus,
+  BiliBangumiApi,
+  formatBangumiDetailTitle,
+  formatBangumiEpisodeTitle,
+  isPureBangumiEpisodeNumber,
+  resolveBangumiEpisodeUnit,
+  resolveBangumiUnitByTypeLabel
+} from './BiliBangumiApi';
 export {
   BiliCommentApi,
   canViewSubDialog,

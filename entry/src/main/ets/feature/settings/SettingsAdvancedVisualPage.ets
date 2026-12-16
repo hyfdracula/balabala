@@ -36,6 +36,7 @@ import { Tokens } from '../../common/Tokens';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import {
   AnchorPopupOptions,
+  DockDynamicPreviewBadge,
   OptionSheetContent,
   PickOption,
   SettingsDivider,
@@ -906,7 +907,11 @@ export struct SettingsAdvancedVisualPage {
                 .alignItems(HorizontalAlign.Center)
 
                 Column({ space: 2 }) {
-                  SymbolGlyph($r('sys.symbol.bolt')).fontSize(15).maxFontScale(1.1).fontColor([this.dockPreviewTabFg(this.dockGlowSlider)])
+                  Stack({ alignContent: Alignment.TopEnd }) {
+                    SymbolGlyph($r('sys.symbol.bolt')).fontSize(15).maxFontScale(1.1).fontColor([this.dockPreviewTabFg(this.dockGlowSlider)])
+                    DockDynamicPreviewBadge({ mode: this.cfg.dockDynamicBadgeMode })
+                  }
+                  .clip(false)
                   Text('动态').fontSize(9.5).maxFontScale(1.1).fontWeight(FontWeight.Medium).fontColor(this.dockPreviewTabFg(this.dockGlowSlider))
                 }
                 .layoutWeight(1)

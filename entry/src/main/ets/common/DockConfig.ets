@@ -1,3 +1,8 @@
+import {
+  DOCK_DYNAMIC_BADGE_DEFAULT,
+  normalizeDockDynamicBadgeMode
+} from './DynamicUnreadPolicy';
+
 export const DOCK_CUSTOM_VERSION_CURRENT: number = 2;
 
 export const DOCK_PRIMARY_IDS: string[] = ['home', 'dynamic', 'listen', 'mine'];
@@ -288,7 +293,8 @@ export function isDockStyleTweaksDefault(
   dockAutoHide: boolean,
   dockCustomSmartGrip: boolean,
   dockActiveBg: boolean = DOCK_ACTIVE_BG_DEFAULT,
-  dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT
+  dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT,
+  dockDynamicBadgeMode: string = DOCK_DYNAMIC_BADGE_DEFAULT
 ): boolean {
   return normalizeDockLabelMode(dockLabelMode) === DOCK_LABEL_MODE_DEFAULT &&
     normalizeDockWidth(dockWidth) === DOCK_WIDTH_DEFAULT &&
@@ -296,7 +302,8 @@ export function isDockStyleTweaksDefault(
     !dockAutoHide &&
     !dockCustomSmartGrip &&
     dockActiveBg === DOCK_ACTIVE_BG_DEFAULT &&
-    normalizeDockBottomOffset(dockBottomOffsetVp) === DOCK_BOTTOM_OFFSET_DEFAULT;
+    normalizeDockBottomOffset(dockBottomOffsetVp) === DOCK_BOTTOM_OFFSET_DEFAULT &&
+    normalizeDockDynamicBadgeMode(dockDynamicBadgeMode) === DOCK_DYNAMIC_BADGE_DEFAULT;
 }
 
 /**
