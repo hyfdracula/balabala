@@ -5,7 +5,7 @@ import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { InAppPipHandoff, InAppPipManager } from '../../common/InAppPip';
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
-import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
+import { GLASS_STRENGTH_DEFAULT, Mat, PLAYER_GLASS_TIER_DEFAULT, PlayerGlassTier } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
 import { parseCutoutSnapshot, SafeArea } from '../../common/SafeArea';
 import { StorageKeys } from '../../common/StorageKeys';
@@ -172,6 +172,7 @@ export struct LivePlayerPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
+  @StorageLink(StorageKeys.PLAYER_GLASS_TIER) playerGlassTier: PlayerGlassTier = PLAYER_GLASS_TIER_DEFAULT;
   @StorageLink('playerControlsImmersive') playerControlsImmersive: boolean = PrefsStore.settings().playerControlsImmersive;
   @StorageLink('playerWideSplitRatio') @Watch('onWideSplitRatioChange') playerWideSplitRatio: number = PrefsStore.settings().playerWideSplitRatio;
   @StorageLink(StorageKeys.PLAYER_SPLIT_DRAG_RESIZE_ON) @Watch('onSplitDragResizeSettingChange') playerSplitDragResizeOn: boolean = PrefsStore.settings().playerSplitDragResizeOn;
@@ -469,7 +470,7 @@ export struct LivePlayerPage {
   }
 
   private isControlsImmersiveActive(): boolean {
-    return this.glassStrength >= 0 && this.playerControlsImmersive && this.hdsOn && this.materialQuality !== 'smooth';
+    return this.glassStrength >= 0 && this.playerGlassTier.length > 0 && this.playerControlsImmersive && this.hdsOn && this.materialQuality !== 'smooth';
   }
 
   private refreshLivePanelMetrics(force: boolean = false): void {

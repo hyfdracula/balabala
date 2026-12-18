@@ -276,6 +276,53 @@ export function togglePlayerActionBarItem(
   return next;
 }
 
+export function isPlayerActionBarTripleHidden(cfg: PlayerActionBarConfig): boolean {
+  const norm: PlayerActionBarConfig = normalizePlayerActionBarConfig(cfg);
+  return norm.items.indexOf(ACTION_BAR_TRIPLE) < 0;
+}
+
+/**
+ * 专门切换独立「一键三连」按钮的隐藏/显示状态：
+ * - hide=true 时仅移除独立三连按钮，完整保留其余按钮（如点赞/投币/收藏/转发/稍后再看）与原顺序；
+ * - hide=false 时智能插回原版语义槽位（紧跟「收藏」之后，依次回退至「投币」后、「点赞」后、「转发」前或末尾），
+ *   避免反复开关把三连错位甩到列表末尾。
+ */
+export function setPlayerActionBarTripleHidden(
+  current: PlayerActionBarItemId[],
+  hide: boolean
+): PlayerActionBarItemId[] {
+  const clean: PlayerActionBarItemId[] = normalizePlayerActionBarItems(current);
+  if (hide) {
+    return clean.filter((x: PlayerActionBarItemId) => x !== ACTION_BAR_TRIPLE);
+  }
+  if (clean.indexOf(ACTION_BAR_TRIPLE) >= 0) {
+    return clean;
+  }
+  const next: PlayerActionBarItemId[] = clean.slice();
+  const favIdx: number = next.indexOf(ACTION_BAR_FAV);
+  if (favIdx >= 0) {
+    next.splice(favIdx + 1, 0, ACTION_BAR_TRIPLE);
+    return next;
+  }
+  const coinIdx: number = next.indexOf(ACTION_BAR_COIN);
+  if (coinIdx >= 0) {
+    next.splice(coinIdx + 1, 0, ACTION_BAR_TRIPLE);
+    return next;
+  }
+  const likeIdx: number = next.indexOf(ACTION_BAR_LIKE);
+  if (likeIdx >= 0) {
+    next.splice(likeIdx + 1, 0, ACTION_BAR_TRIPLE);
+    return next;
+  }
+  const shareIdx: number = next.indexOf(ACTION_BAR_SHARE);
+  if (shareIdx >= 0) {
+    next.splice(shareIdx, 0, ACTION_BAR_TRIPLE);
+    return next;
+  }
+  next.push(ACTION_BAR_TRIPLE);
+  return next;
+}
+
 export function movePlayerActionBarItem(
   current: PlayerActionBarItemId[],
   id: PlayerActionBarItemId,
@@ -368,9 +415,14 @@ export function playerActionBarSummaryText(cfg: PlayerActionBarConfig): string {
   if (preset === 'grid_large') {
     return '双行大热区 · 6 项';
   }
-  const suffix: string = norm.tripleLongPressOnly && norm.items.indexOf(ACTION_BAR_TRIPLE) >= 0
-    ? ' · 三连长按'
-    : '';
+  const tripleHidden: boolean = norm.items.indexOf(ACTION_BAR_TRIPLE) < 0;
+  if (tripleHidden) {
+    if (norm.spacing === 'standard') {
+      return norm.items.length + ' 项 · 已隐藏三连';
+    }
+    return norm.items.length + ' 项 · ' + playerActionBarSpacingLabel(norm.spacing) + ' · 无三连';
+  }
+  const suffix: string = norm.tripleLongPressOnly ? ' · 三连长按' : '';
   return norm.items.length + ' 项 · ' + playerActionBarSpacingLabel(norm.spacing) + suffix;
 }
 

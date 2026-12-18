@@ -8,6 +8,20 @@ import {
   GLASS_STRENGTH_DEFAULT,
   GLASS_STRENGTH_MAX,
   GLASS_STRENGTH_MIN,
+  normalizePlayerGlassTier,
+  PLAYER_GLASS_TIER_BALANCED,
+  PLAYER_GLASS_TIER_CRYSTAL,
+  PLAYER_GLASS_TIER_DEFAULT,
+  PLAYER_GLASS_TIER_OPTIONS,
+  PLAYER_GLASS_TIER_STABLE,
+  PlayerGlassTier,
+  PlayerGlassTierMeta,
+  playerGlassTierLabel,
+  playerGlassTierMeta,
+  playerGlassTierShortLabel,
+  playerPanelGlassInvertAllowed,
+  playerPanelGlassTintAlpha,
+  playerPanelGlassUsesStablePolarity,
   stableFloatingGlassTintAlpha,
   videoMinimalSymbolShadowSpec,
   videoStageBlurTintAlpha,
@@ -15,6 +29,7 @@ import {
   videoStageGlassTintAlpha,
   VideoSymbolShadowSpec
 } from './GlassPolicy';
+import { StorageKeys } from './StorageKeys';
 import { Tokens } from './Tokens';
 
 export {
@@ -24,13 +39,27 @@ export {
   GLASS_STRENGTH_DEFAULT,
   GLASS_STRENGTH_MAX,
   GLASS_STRENGTH_MIN,
+  normalizePlayerGlassTier,
+  PLAYER_GLASS_TIER_BALANCED,
+  PLAYER_GLASS_TIER_CRYSTAL,
+  PLAYER_GLASS_TIER_DEFAULT,
+  PLAYER_GLASS_TIER_OPTIONS,
+  PLAYER_GLASS_TIER_STABLE,
+  PlayerGlassTier,
+  PlayerGlassTierMeta,
+  playerGlassTierLabel,
+  playerGlassTierMeta,
+  playerGlassTierShortLabel,
+  playerPanelGlassInvertAllowed,
+  playerPanelGlassTintAlpha,
+  playerPanelGlassUsesStablePolarity,
   stableFloatingGlassTintAlpha,
   videoMinimalSymbolShadowSpec,
   videoStageBlurTintAlpha,
   videoStageGlassInvertAllowed,
   videoStageGlassTintAlpha,
   VideoSymbolShadowSpec
-};
+} from './GlassPolicy';
 
 export const DOCK_GLASS_STRENGTH_MIN: number = GLASS_STRENGTH_MIN;
 export const DOCK_GLASS_STRENGTH_MAX: number = GLASS_STRENGTH_MAX;
@@ -233,6 +262,7 @@ export class Mat {
   private static cachedQuality: string = '';
   private static cachedDark: boolean = false;
   private static cachedGlassStrength: number = -1;
+  private static cachedPlayerGlassTier: string = '';
 
   private static hwImmersive: boolean | undefined = undefined;
   private static hwMaterial: boolean | undefined = undefined;
@@ -254,6 +284,7 @@ export class Mat {
     Mat.dmComposeOverVideoCache = undefined;
     Mat.cachedQuality = '';
     Mat.cachedGlassStrength = -1;
+    Mat.cachedPlayerGlassTier = '';
   }
 
   private static hexAlpha(alpha: number): string {
@@ -274,14 +305,33 @@ export class Mat {
     return Mat.resolveGlassStrength(strength);
   }
 
+  static resolvePlayerGlassTier(tier?: string): PlayerGlassTier {
+    if (tier !== undefined && tier !== '') {
+      return normalizePlayerGlassTier(tier);
+    }
+    const stored: string | undefined = AppStorage.get<string>(StorageKeys.PLAYER_GLASS_TIER);
+    return normalizePlayerGlassTier(stored);
+  }
+
   private static resolveQuality(quality: string = ''): string {
     return quality !== '' ? quality : (AppStorage.get<string>('materialQuality') ?? 'exquisite');
   }
 
-  private static syncCache(dark: boolean = Tokens.isDark, quality: string = '', strength?: number): string {
+  private static syncCache(
+    dark: boolean = Tokens.isDark,
+    quality: string = '',
+    strength?: number,
+    playerTier?: string
+  ): string {
     const q: string = Mat.resolveQuality(quality);
     const s: number = Mat.resolveGlassStrength(strength);
-    if (q !== Mat.cachedQuality || dark !== Mat.cachedDark || s !== Mat.cachedGlassStrength) {
+    const pt: PlayerGlassTier = Mat.resolvePlayerGlassTier(playerTier);
+    if (
+      q !== Mat.cachedQuality ||
+      dark !== Mat.cachedDark ||
+      s !== Mat.cachedGlassStrength ||
+      pt !== Mat.cachedPlayerGlassTier
+    ) {
       Mat.barCache = undefined;
       Mat.capsuleCache = undefined;
       Mat.stableCapsuleCache = undefined;
@@ -298,6 +348,7 @@ export class Mat {
       Mat.cachedQuality = q;
       Mat.cachedDark = dark;
       Mat.cachedGlassStrength = s;
+      Mat.cachedPlayerGlassTier = pt;
     }
     return q;
   }
@@ -398,25 +449,38 @@ export class Mat {
     return uiMaterial.ImmersiveStyle.THICK;
   }
 
-  /** 全局统一的悬浮胶囊/圆钮/标题胶囊原生沉浸光感材质构造器（0%~100% 实时响应强度） */
+  /** 全局统一的悬浮胶囊/圆钮/标题胶囊原生沉浸光感材质构造器（0%~100% 实时响应强度，播放页信息区按 playerGlassTier 分档控制通透与反色） */
   private static makeFloatingGlass(
     dark: boolean,
     isSoft: boolean,
     s: number,
     interactive: boolean,
     lightScale: number = 1.0,
-    allowInvert: boolean = true
+    allowInvert: boolean = true,
+    playerPanelTier?: PlayerGlassTier
   ): uiMaterial.Material {
-    const invert: boolean = allowInvert && floatingGlassInvertAllowed(dark, s, Mat.isLowComputeLevel());
+    const lowCompute: boolean = Mat.isLowComputeLevel();
+    const isPlayerPanel: boolean = !allowInvert;
+    const resolvedPanelTier: PlayerGlassTier = playerPanelTier !== undefined
+      ? normalizePlayerGlassTier(playerPanelTier)
+      : Mat.resolvePlayerGlassTier();
+    const invert: boolean = isPlayerPanel
+      ? playerPanelGlassInvertAllowed(dark, s, lowCompute, resolvedPanelTier)
+      : floatingGlassInvertAllowed(dark, s, lowCompute);
     const style: uiMaterial.ImmersiveStyle = Mat.resolveGlassStyle(isSoft, s);
 
     let tint: string | undefined = undefined;
-    if (Mat.isLowComputeLevel()) {
+    if (lowCompute) {
       const tLow: number = s / 100;
       const lowAlpha: number = dark
         ? (0xE6 - tLow * (0xE6 - 0xB8))
         : (0xEB - tLow * (0xEB - 0xC2));
       tint = '#' + Mat.hexAlpha(lowAlpha) + (dark ? '161B26' : 'FFFFFF');
+    } else if (isPlayerPanel && s >= GLASS_INVERT_THRESHOLD) {
+      const panelAlpha: number = playerPanelGlassTintAlpha(dark, s, isSoft, resolvedPanelTier);
+      if (panelAlpha >= 0) {
+        tint = '#' + Mat.hexAlpha(panelAlpha) + (dark ? '141A26' : 'FFFFFF');
+      }
     } else if (!invert && s >= GLASS_INVERT_THRESHOLD) {
       tint = '#' + Mat.hexAlpha(stableFloatingGlassTintAlpha(dark, s, isSoft)) + (dark ? '141A26' : 'FFFFFF');
     } else if (s < 95) {
@@ -444,22 +508,24 @@ export class Mat {
     return Mat.make(style, tint, interactive, true, lightColor, invert);
   }
 
-  /** 视频舞台浮层（Story 互动圆钮 / 播放控制按钮 / 手势 HUD）原生沉浸光感材质构造器：关闭失效反色并按烟熏暗底保底，确保白底与横屏高对比可读 */
+  /** 视频舞台浮层（Story 互动圆钮 / 播放控制按钮 / 手势 HUD）原生沉浸光感材质构造器：默认稳态高对比烟熏暗底，支持按 playerGlassTier 分档切换通透与反色 */
   private static makeVideoStageGlass(
     isSoft: boolean,
     s: number,
     interactive: boolean,
-    darkRgbHex: string
+    darkRgbHex: string,
+    tier?: PlayerGlassTier
   ): uiMaterial.Material {
     const lowCompute: boolean = Mat.isLowComputeLevel();
     const isHud: boolean = !interactive;
-    const invert: boolean = videoStageGlassInvertAllowed(s, lowCompute);
+    const resolvedTier: PlayerGlassTier = Mat.resolvePlayerGlassTier(tier);
+    const invert: boolean = videoStageGlassInvertAllowed(s, lowCompute, resolvedTier, isHud);
     const style: uiMaterial.ImmersiveStyle = isHud
       ? (s >= 45 ? uiMaterial.ImmersiveStyle.THIN : (s >= 20 ? uiMaterial.ImmersiveStyle.REGULAR : uiMaterial.ImmersiveStyle.THICK))
       : Mat.resolveGlassStyle(isSoft, s);
 
-    const tintAlpha: number = videoStageGlassTintAlpha(s, isSoft, lowCompute, isHud);
-    const tint: string = '#' + Mat.hexAlpha(tintAlpha) + darkRgbHex;
+    const tintAlpha: number = videoStageGlassTintAlpha(s, isSoft, lowCompute, isHud, resolvedTier);
+    const resolvedTint: string | undefined = tintAlpha >= 0 ? ('#' + Mat.hexAlpha(tintAlpha) + darkRgbHex) : undefined;
 
     const t: number = s / 100;
     const lightAlpha: number = isHud
@@ -467,7 +533,7 @@ export class Mat {
       : (0x52 + t * (0xCC - 0x52));
     const lightColor: string = '#' + Mat.hexAlpha(lightAlpha) + 'FFFFFF';
 
-    return Mat.make(style, tint, interactive, true, lightColor, invert);
+    return Mat.make(style, resolvedTint, interactive, true, lightColor, invert);
   }
 
   static bar(dark: boolean = Tokens.isDark, quality: string = '', strength?: number): uiMaterial.Material {
@@ -541,27 +607,45 @@ export class Mat {
     return Mat.glassEffect(true, true, dark, q, strength);
   }
 
-  /** 当前悬浮胶囊/圆钮/底栏是否启用原生随底色自动变深反色（需原生沉浸光感开启、浅色主题、非低算力档且全局光感强度 ≥ 60%） */
+  /** 当前悬浮胶囊/圆钮/底栏是否启用原生随底色自动变深反色（播放页信息区 stablePolarity=true 时按 playerGlassTier 分档决策） */
   static floatingUsesColorInvert(
     on: boolean,
     inScope: boolean = true,
     quality: string = '',
     strength?: number,
     dark: boolean = Tokens.isDark,
-    stablePolarity: boolean = false
+    stablePolarity: boolean = false,
+    playerTier?: string
   ): boolean {
-    if (stablePolarity || !Mat.useNativeGlass(on, inScope, quality)) {
-      return false;
-    }
-    return floatingGlassInvertAllowed(dark, Mat.resolveGlassStrength(strength), Mat.isLowComputeLevel());
-  }
-
-  /** 视频舞台浮层（Story 圆钮 / 播放控制按钮 / 手势 HUD）是否启用原生反色：统一交由 videoStageGlassInvertAllowed 决策 */
-  static videoStageUsesColorInvert(on: boolean, inScope: boolean = true, quality: string = '', strength?: number): boolean {
     if (!Mat.useNativeGlass(on, inScope, quality)) {
       return false;
     }
-    return videoStageGlassInvertAllowed(Mat.resolveGlassStrength(strength), Mat.isLowComputeLevel());
+    const s: number = Mat.resolveGlassStrength(strength);
+    const lowCompute: boolean = Mat.isLowComputeLevel();
+    if (stablePolarity) {
+      return playerPanelGlassInvertAllowed(dark, s, lowCompute, Mat.resolvePlayerGlassTier(playerTier));
+    }
+    return floatingGlassInvertAllowed(dark, s, lowCompute);
+  }
+
+  /** 视频舞台浮层（Story 圆钮 / 播放控制按钮 / 手势 HUD）是否启用原生反色：统一交由 videoStageGlassInvertAllowed 决策 */
+  static videoStageUsesColorInvert(
+    on: boolean,
+    inScope: boolean = true,
+    quality: string = '',
+    strength?: number,
+    playerTier?: string,
+    isHud: boolean = false
+  ): boolean {
+    if (!Mat.useNativeGlass(on, inScope, quality)) {
+      return false;
+    }
+    return videoStageGlassInvertAllowed(
+      Mat.resolveGlassStrength(strength),
+      Mat.isLowComputeLevel(),
+      Mat.resolvePlayerGlassTier(playerTier),
+      isHud
+    );
   }
 
   /** 顶部/底部/页内可交互悬浮圆钮与胶囊（导航标题栏 / 底部 TabBar 作用域内生效原生折射光感，统一响应 0%~100% 全局强度） */
@@ -571,16 +655,25 @@ export class Mat {
     dark: boolean = Tokens.isDark,
     quality: string = '',
     strength?: number,
-    stablePolarity: boolean = false
+    stablePolarity: boolean = false,
+    playerTier?: string
   ): uiMaterial.Material {
     if (!Mat.useNativeGlass(on, inScope, quality)) {
       return uiMaterial.Material.empty;
     }
-    const q: string = Mat.syncCache(dark, quality, strength);
+    const q: string = Mat.syncCache(dark, quality, strength, playerTier);
     if (stablePolarity) {
       if (Mat.stableCapsuleCache === undefined) {
         const s: number = Mat.resolveGlassStrength(strength);
-        Mat.stableCapsuleCache = Mat.makeFloatingGlass(dark, q === 'soft', s, true, 1.0, false);
+        Mat.stableCapsuleCache = Mat.makeFloatingGlass(
+          dark,
+          q === 'soft',
+          s,
+          true,
+          1.0,
+          false,
+          Mat.resolvePlayerGlassTier(playerTier)
+        );
       }
       return Mat.stableCapsuleCache as uiMaterial.Material;
     }
@@ -659,22 +752,41 @@ export class Mat {
     inScope: boolean = true,
     dark: boolean = Tokens.isDark,
     quality: string = '',
-    strength?: number
+    strength?: number,
+    playerTier?: string
   ): uiMaterial.Material {
     if (!Mat.useNativeGlass(on, inScope, quality)) {
       return uiMaterial.Material.empty;
     }
-    const q: string = Mat.syncCache(dark, quality, strength);
+    const q: string = Mat.syncCache(dark, quality, strength, playerTier);
     if (Mat.storyOrbCache === undefined) {
       const s: number = Mat.resolveGlassStrength(strength);
-      Mat.storyOrbCache = Mat.makeVideoStageGlass(q === 'soft', s, true, '101622');
+      Mat.storyOrbCache = Mat.makeVideoStageGlass(
+        q === 'soft',
+        s,
+        true,
+        '101622',
+        Mat.resolvePlayerGlassTier(playerTier)
+      );
     }
     return Mat.storyOrbCache as uiMaterial.Material;
   }
 
-  /** Story 浮层互动圆钮默认图标色：高强度原生光感开启自动反色时采用系统可反色 font_on_primary，低强度磨砂/低算力下固定纯白 */
-  static storyOrbIcon(on: boolean, inScope: boolean = true, quality: string = '', strength?: number): ResourceColor {
-    if (Mat.videoStageUsesColorInvert(on, inScope, quality, strength)) {
+  /**
+   * Story 浮层互动圆钮默认图标色：
+   * - 实测鸿蒙 API 26 在 WithTheme(DARK) + 透明 TabContent 的 Story 黑色信箱边（#000000）上，
+   *   若传入 sys.color.icon_primary 且开启 colorInvert，会退化为黑底黑字（#E5000000）导致图标隐身；
+   * - 因此视频舞台圆钮严格遵守 AGENTS/DEVELOPMENT 约束，启用高通透/反色档时使用 $r('sys.color.font_on_primary')，
+   *   稳态或低算力下固定 '#FFFFFF'，彻底杜绝黑边隐身（信息区浮窗则通过 floatingFg/floatingIcon 走 font_primary/icon_primary 实现浅色自动反色）。
+   */
+  static storyOrbIcon(
+    on: boolean,
+    inScope: boolean = true,
+    quality: string = '',
+    strength?: number,
+    playerTier?: string
+  ): ResourceColor {
+    if (Mat.videoStageUsesColorInvert(on, inScope, quality, strength, playerTier, false)) {
       return $r('sys.color.font_on_primary');
     }
     return '#FFFFFF';
@@ -691,12 +803,13 @@ export class Mat {
     return Color.Transparent;
   }
 
-  /** Story 浮层互动圆钮 Rosen GPU 实时背景映射模糊回退（非原生设备开启沉浸光感时同步响应 0%~100% 全局强度，原生时返回 undefined 严防双重模糊） */
+  /** Story 浮层互动圆钮 Rosen GPU 实时背景映射模糊回退（非原生设备开启沉浸光感时同步响应 0%~100% 全局强度与播放页光感档次，原生时返回 undefined 严防双重模糊） */
   static storyOrbEffect(
     on: boolean,
     inScope: boolean = true,
     quality: string = '',
-    strength?: number
+    strength?: number,
+    playerTier?: string
   ): BackgroundEffectOptions | undefined {
     if (Mat.useNativeGlass(on, inScope, quality)) {
       return undefined;
@@ -713,7 +826,7 @@ export class Mat {
     const t: number = s / 100;
     const radius: number = Math.round((isSoft ? 22 : 28) - t * 8);
     const saturation: number = Number(((isSoft ? 1.06 : 1.12) + t * (isSoft ? 0.22 : 0.44)).toFixed(2));
-    const alpha: number = videoStageBlurTintAlpha(s, isSoft, false);
+    const alpha: number = videoStageBlurTintAlpha(s, isSoft, false, Mat.resolvePlayerGlassTier(playerTier));
     const opts: BackgroundEffectOptions = {
       radius: radius,
       saturation: saturation,
@@ -769,22 +882,24 @@ export class Mat {
     inScope: boolean = true,
     dark: boolean = Tokens.isDark,
     quality: string = '',
-    strength?: number
+    strength?: number,
+    playerTier?: string
   ): uiMaterial.Material {
     if (!Mat.useNativeGlass(on, inScope, quality)) {
       return uiMaterial.Material.empty;
     }
-    const q: string = Mat.syncCache(dark, quality, strength);
+    const q: string = Mat.syncCache(dark, quality, strength, playerTier);
     const isSoft: boolean = q === 'soft';
     const s: number = Mat.resolveGlassStrength(strength);
+    const resolvedTier: PlayerGlassTier = Mat.resolvePlayerGlassTier(playerTier);
     if (interactive) {
       if (Mat.videoCtrlCache === undefined) {
-        Mat.videoCtrlCache = Mat.makeVideoStageGlass(isSoft, s, true, '141A26');
+        Mat.videoCtrlCache = Mat.makeVideoStageGlass(isSoft, s, true, '141A26', resolvedTier);
       }
       return Mat.videoCtrlCache as uiMaterial.Material;
     }
     if (Mat.videoCtrlStaticCache === undefined) {
-      Mat.videoCtrlStaticCache = Mat.makeVideoStageGlass(isSoft, s, false, '0F1420');
+      Mat.videoCtrlStaticCache = Mat.makeVideoStageGlass(isSoft, s, false, '0F1420', resolvedTier);
     }
     return Mat.videoCtrlStaticCache as uiMaterial.Material;
   }
@@ -794,9 +909,11 @@ export class Mat {
     inScope: boolean = true,
     quality: string = '',
     fallback: string = '#FFFFFF',
-    strength?: number
+    strength?: number,
+    playerTier?: string,
+    isHud: boolean = false
   ): ResourceColor {
-    if (Mat.videoStageUsesColorInvert(on, inScope, quality, strength)) {
+    if (Mat.videoStageUsesColorInvert(on, inScope, quality, strength, playerTier, isHud)) {
       return $r('sys.color.font_on_primary');
     }
     return fallback;
@@ -807,9 +924,11 @@ export class Mat {
     inScope: boolean = true,
     quality: string = '',
     fallback: string = '#CCFFFFFF',
-    strength?: number
+    strength?: number,
+    playerTier?: string,
+    isHud: boolean = false
   ): ResourceColor {
-    if (Mat.videoStageUsesColorInvert(on, inScope, quality, strength)) {
+    if (Mat.videoStageUsesColorInvert(on, inScope, quality, strength, playerTier, isHud)) {
       return $r('sys.color.font_on_primary');
     }
     return fallback;
@@ -820,9 +939,11 @@ export class Mat {
     inScope: boolean = true,
     quality: string = '',
     fallback: string = '#FFFFFF',
-    strength?: number
+    strength?: number,
+    playerTier?: string,
+    isHud: boolean = false
   ): ResourceColor {
-    if (Mat.videoStageUsesColorInvert(on, inScope, quality, strength)) {
+    if (Mat.videoStageUsesColorInvert(on, inScope, quality, strength, playerTier, isHud)) {
       return $r('sys.color.font_on_primary');
     }
     return fallback;
@@ -833,9 +954,11 @@ export class Mat {
     inScope: boolean = true,
     quality: string = '',
     fallback: string = '#CCFFFFFF',
-    strength?: number
+    strength?: number,
+    playerTier?: string,
+    isHud: boolean = false
   ): ResourceColor {
-    if (Mat.videoStageUsesColorInvert(on, inScope, quality, strength)) {
+    if (Mat.videoStageUsesColorInvert(on, inScope, quality, strength, playerTier, isHud)) {
       return $r('sys.color.font_on_primary');
     }
     return fallback;
@@ -871,7 +994,8 @@ export class Mat {
     inScope: boolean = true,
     quality: string = '',
     strength?: number,
-    isHud: boolean = false
+    isHud: boolean = false,
+    playerTier?: string
   ): BackgroundEffectOptions | undefined {
     if (!on || Mat.useNativeGlass(on, inScope, quality)) {
       return undefined;
@@ -885,7 +1009,7 @@ export class Mat {
     const t: number = s / 100;
     const radius: number = Math.round((isSoft ? 22 : 28) - t * 8);
     const saturation: number = Number(((isSoft ? 1.06 : 1.12) + t * (isSoft ? 0.22 : 0.44)).toFixed(2));
-    const alpha: number = videoStageBlurTintAlpha(s, isSoft, isHud);
+    const alpha: number = videoStageBlurTintAlpha(s, isSoft, isHud, Mat.resolvePlayerGlassTier(playerTier));
     const opts: BackgroundEffectOptions = {
       radius: radius,
       saturation: saturation,
@@ -1120,9 +1244,10 @@ export class Mat {
     dark: boolean = Tokens.isDark,
     quality: string = '',
     strength?: number,
-    stablePolarity: boolean = false
+    stablePolarity: boolean = false,
+    playerTier?: string
   ): ResourceColor {
-    if (Mat.floatingUsesColorInvert(glass, inScope, quality, strength, dark, stablePolarity)) {
+    if (Mat.floatingUsesColorInvert(glass, inScope, quality, strength, dark, stablePolarity, playerTier)) {
       return $r('sys.color.font_primary');
     }
     return dark ? '#F2F4F8' : '#18191C';
@@ -1135,9 +1260,10 @@ export class Mat {
     dark: boolean = Tokens.isDark,
     quality: string = '',
     strength?: number,
-    stablePolarity: boolean = false
+    stablePolarity: boolean = false,
+    playerTier?: string
   ): ResourceColor {
-    if (Mat.floatingUsesColorInvert(glass, inScope, quality, strength, dark, stablePolarity)) {
+    if (Mat.floatingUsesColorInvert(glass, inScope, quality, strength, dark, stablePolarity, playerTier)) {
       return $r('sys.color.font_secondary');
     }
     return dark ? '#A0A9B8' : '#61666D';
@@ -1150,9 +1276,10 @@ export class Mat {
     dark: boolean = Tokens.isDark,
     quality: string = '',
     strength?: number,
-    stablePolarity: boolean = false
+    stablePolarity: boolean = false,
+    playerTier?: string
   ): ResourceColor {
-    if (Mat.floatingUsesColorInvert(glass, inScope, quality, strength, dark, stablePolarity)) {
+    if (Mat.floatingUsesColorInvert(glass, inScope, quality, strength, dark, stablePolarity, playerTier)) {
       return $r('sys.color.icon_primary');
     }
     return dark ? '#F2F4F8' : '#18191C';
@@ -1165,9 +1292,10 @@ export class Mat {
     dark: boolean = Tokens.isDark,
     quality: string = '',
     strength?: number,
-    stablePolarity: boolean = false
+    stablePolarity: boolean = false,
+    playerTier?: string
   ): ResourceColor {
-    if (Mat.floatingUsesColorInvert(glass, inScope, quality, strength, dark, stablePolarity)) {
+    if (Mat.floatingUsesColorInvert(glass, inScope, quality, strength, dark, stablePolarity, playerTier)) {
       return $r('sys.color.icon_secondary');
     }
     return dark ? '#A0A9B8' : '#61666D';

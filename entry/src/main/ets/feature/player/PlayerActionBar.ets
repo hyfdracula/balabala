@@ -29,6 +29,7 @@ import {
   clonePlayerActionBarConfig,
   defaultPlayerActionBarConfig,
   detectPlayerActionBarPreset,
+  isPlayerActionBarTripleHidden,
   movePlayerActionBarItem,
   normalizePlayerActionBarConfig,
   orderedPlayerActionBarItemIds,
@@ -37,6 +38,7 @@ import {
   playerActionBarSpacingDesc,
   playerActionBarSpacingLabel,
   resolvePlayerActionBarLayout,
+  setPlayerActionBarTripleHidden,
   togglePlayerActionBarItem
 } from './PlayerActionBarConfig';
 
@@ -524,8 +526,45 @@ export struct PlayerActionBarCustomizeContent {
 
   private setItemEnabled(id: PlayerActionBarItemId, enable: boolean): void {
     this.save((ab: PlayerActionBarConfig) => {
-      ab.items = togglePlayerActionBarItem(ab.items, id, enable);
+      if (id === ACTION_BAR_TRIPLE) {
+        ab.items = setPlayerActionBarTripleHidden(ab.items, !enable);
+      } else {
+        ab.items = togglePlayerActionBarItem(ab.items, id, enable);
+      }
     });
+  }
+
+  private setTripleHidden(hide: boolean): void {
+    this.save((ab: PlayerActionBarConfig) => {
+      ab.items = setPlayerActionBarTripleHidden(ab.items, hide);
+    });
+    Toast.ok(hide
+      ? '已隐藏独立「一键三连」按钮（长按「点赞」仍可三连）'
+      : '已恢复显示独立「一键三连」按钮');
+  }
+
+  private actionBarItemIcon(id: PlayerActionBarItemId): Resource {
+    if (id === ACTION_BAR_LIKE) {
+      return $r('sys.symbol.hand_thumbsup');
+    }
+    if (id === ACTION_BAR_COIN) {
+      return $r('sys.symbol.coins_circle');
+    }
+    if (id === ACTION_BAR_FAV) {
+      return $r('sys.symbol.star');
+    }
+    if (id === ACTION_BAR_TRIPLE) {
+      return $r('sys.symbol.bolt_fill');
+    }
+    if (id === ACTION_BAR_SHARE) {
+      return $r('sys.symbol.arrowshape_turn_up_right');
+    }
+    return $r('sys.symbol.clock');
+  }
+
+  private shouldShowOrderedItemDivider(id: PlayerActionBarItemId): boolean {
+    const ordered: PlayerActionBarItemId[] = orderedPlayerActionBarItemIds(this.cfg.items);
+    return ordered.length > 0 && ordered[0] !== id;
   }
 
   private moveItem(id: PlayerActionBarItemId, delta: number): void {
@@ -632,7 +671,53 @@ export struct PlayerActionBarCustomizeContent {
   @Builder
   private presetAndSpacingControls() {
     Column({ space: 12 }) {
-      // 1. 快捷方案预设（2x2 均衡栅格）
+      // 1. 一键三连防误触（首屏直达：一键隐藏独立三连按钮或改为长按触发）
+      Column({ space: 6 }) {
+        Text('一键三连防误触')
+          .fontSize(Tokens.fsCaption)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.dim2)
+          .padding({ left: 2 })
+
+        Column() {
+          SettingsToggleRow({
+            icon: $r('sys.symbol.bolt_fill'),
+            title: '隐藏独立「一键三连」按钮',
+            subtitle: isPlayerActionBarTripleHidden(this.cfg)
+              ? '已从视频详情页与工具箱隐藏独立「三连」按钮（长按「点赞」仍可随时一键三连），避免点收藏时误触'
+              : '关闭详情页与工具箱中的独立「三连」按钮，保留其余互动按钮，避免点收藏时误触（长按「点赞」仍可三连）',
+            isOn: isPlayerActionBarTripleHidden(this.cfg),
+            onChanged: (v: boolean) => {
+              this.setTripleHidden(v);
+            }
+          })
+            .id('action_bar_hide_triple_toggle')
+          SettingsDivider()
+          SettingsToggleRow({
+            icon: $r('sys.symbol.hand_tap'),
+            title: '独立「三连」键改长按触发',
+            subtitle: !isPlayerActionBarTripleHidden(this.cfg)
+              ? '开启后轻点独立「三连」键仅提示不扣币，长按充能才执行一键三连'
+              : '当前已隐藏独立「三连」键（长按「点赞」仍可随时一键三连）；开启本项将在重新显示后生效',
+            isOn: this.cfg.tripleLongPressOnly,
+            onChanged: (v: boolean) => {
+              this.save((ab: PlayerActionBarConfig) => {
+                ab.tripleLongPressOnly = v;
+              });
+            }
+          })
+            .id('action_bar_triple_lp_toggle')
+        }
+        .width('100%')
+        .borderRadius(Tokens.rLg)
+        .backgroundColor(Mat.cardBg(this.hdsOn))
+        .border(Mat.cardBorder(this.hdsOn))
+        .clip(true)
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+
+      // 2. 快捷方案预设（2x2 均衡栅格）
       Column({ space: 6 }) {
         Text('快捷防误触方案')
           .fontSize(Tokens.fsCaption)
@@ -657,7 +742,7 @@ export struct PlayerActionBarCustomizeContent {
       .width('100%')
       .alignItems(HorizontalAlign.Start)
 
-      // 2. 布局间距与双行大热区
+      // 3. 布局间距与双行大热区
       Column({ space: 8 }) {
         Text('布局间距与排布')
           .fontSize(Tokens.fsCaption)
@@ -703,28 +788,6 @@ export struct PlayerActionBarCustomizeContent {
       .width('100%')
       .alignItems(HorizontalAlign.Start)
 
-      // 3. 独立三连键防误触开关
-      Column() {
-        SettingsToggleRow({
-          title: '独立「三连」键改长按触发',
-          subtitle: this.cfg.items.indexOf(ACTION_BAR_TRIPLE) >= 0
-            ? '开启后轻点独立「三连」键仅提示不扣币，长按充能才执行一键三连'
-            : '当前已隐藏独立「三连」键（长按「点赞」仍可随时一键三连）；开启本项将在重新显示后生效',
-          isOn: this.cfg.tripleLongPressOnly,
-          onChanged: (v: boolean) => {
-            this.save((ab: PlayerActionBarConfig) => {
-              ab.tripleLongPressOnly = v;
-            });
-          }
-        })
-          .id('action_bar_triple_lp_toggle')
-      }
-      .width('100%')
-      .borderRadius(Tokens.rLg)
-      .backgroundColor(Mat.cardBg(this.hdsOn))
-      .border(Mat.cardBorder(this.hdsOn))
-      .clip(true)
-
       // 4. 按钮显示项与顺序
       Column({ space: 6 }) {
         Row() {
@@ -741,11 +804,12 @@ export struct PlayerActionBarCustomizeContent {
         .width('100%')
 
         Column() {
-          ForEach(orderedPlayerActionBarItemIds(this.cfg.items), (itemId: PlayerActionBarItemId, idx: number) => {
-            if (idx > 0) {
+          ForEach(orderedPlayerActionBarItemIds(this.cfg.items), (itemId: PlayerActionBarItemId) => {
+            if (this.shouldShowOrderedItemDivider(itemId)) {
               SettingsDivider()
             }
             SettingsReorderToggleRow({
+              icon: this.actionBarItemIcon(itemId),
               title: playerActionBarItemTitle(itemId),
               subtitle: playerActionBarItemDesc(itemId),
               isOn: this.cfg.items.indexOf(itemId) >= 0,

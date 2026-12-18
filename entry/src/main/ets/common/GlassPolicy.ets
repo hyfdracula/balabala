@@ -10,6 +10,141 @@ export const GLASS_STRENGTH_DEFAULT: number = 80;
 export const GLASS_INVERT_THRESHOLD: number = 60;
 
 /**
+ * 播放页光感通透与反色档次（覆盖播放画面控制按钮、竖屏连刷互动圆钮与播放页信息区悬浮胶囊）：
+ * - 'stable'   : 稳态高对比（默认，保持 #382 / #416 现有策略：视频舞台关闭反色并保留烟熏暗底，信息区锁定极性防滚动闪跳）
+ * - 'balanced' : 均衡通透反色（恢复浅色信息区胶囊原生自动反色并减轻薄纱，视频与连刷按钮改用轻透薄纱，兼顾通透与亮画面可读性）
+ * - 'crystal'  : 极致纯透反色（高光感强度下移除赋色薄纱，还原零赋色纯原生超薄液态玻璃折射，浅色信息区实时自动反色，视频按钮保持高对比浅色前景防黑边隐身）
+ */
+export type PlayerGlassTier = 'stable' | 'balanced' | 'crystal';
+
+export const PLAYER_GLASS_TIER_STABLE: PlayerGlassTier = 'stable';
+export const PLAYER_GLASS_TIER_BALANCED: PlayerGlassTier = 'balanced';
+export const PLAYER_GLASS_TIER_CRYSTAL: PlayerGlassTier = 'crystal';
+export const PLAYER_GLASS_TIER_DEFAULT: PlayerGlassTier = PLAYER_GLASS_TIER_STABLE;
+
+export interface PlayerGlassTierMeta {
+  id: PlayerGlassTier;
+  label: string;
+  shortLabel: string;
+  badge: string;
+  desc: string;
+}
+
+export const PLAYER_GLASS_TIER_OPTIONS: PlayerGlassTierMeta[] = [
+  {
+    id: PLAYER_GLASS_TIER_STABLE,
+    label: '稳态高对比',
+    shortLabel: '稳态高对比',
+    badge: '默认推荐',
+    desc: '保持现有高对比稳态方案：播放画面按钮与手势浮层保留烟熏暗底防白屏发白，信息区胶囊锁定极性防滚动闪跳'
+  },
+  {
+    id: PLAYER_GLASS_TIER_BALANCED,
+    label: '均衡通透反色',
+    shortLabel: '均衡通透',
+    badge: '通透 + 浅色反色',
+    desc: '恢复浅色信息区胶囊原生自动反色并减轻底纱，视频与连刷按钮改用轻透薄纱，兼顾通透光感与亮画面可读性'
+  },
+  {
+    id: PLAYER_GLASS_TIER_CRYSTAL,
+    label: '极致纯透反色',
+    shortLabel: '极致纯透',
+    badge: '零赋色折射',
+    desc: '高光感强度下移除赋色薄纱，还原纯原生超薄液态玻璃折射，浅色信息区实时自动反色，视频按钮保持清晰浅色前景'
+  }
+];
+
+export function normalizePlayerGlassTier(raw: string | undefined): PlayerGlassTier {
+  if (raw === PLAYER_GLASS_TIER_BALANCED) {
+    return PLAYER_GLASS_TIER_BALANCED;
+  }
+  if (raw === PLAYER_GLASS_TIER_CRYSTAL) {
+    return PLAYER_GLASS_TIER_CRYSTAL;
+  }
+  return PLAYER_GLASS_TIER_DEFAULT;
+}
+
+export function playerGlassTierMeta(raw: string | undefined): PlayerGlassTierMeta {
+  const id: PlayerGlassTier = normalizePlayerGlassTier(raw);
+  for (let i = 0; i < PLAYER_GLASS_TIER_OPTIONS.length; i++) {
+    if (PLAYER_GLASS_TIER_OPTIONS[i].id === id) {
+      return PLAYER_GLASS_TIER_OPTIONS[i];
+    }
+  }
+  return PLAYER_GLASS_TIER_OPTIONS[0];
+}
+
+export function playerGlassTierLabel(raw: string | undefined): string {
+  return playerGlassTierMeta(raw).label;
+}
+
+export function playerGlassTierShortLabel(raw: string | undefined): string {
+  return playerGlassTierMeta(raw).shortLabel;
+}
+
+/** 播放页信息区悬浮胶囊是否锁定稳态极性（仅默认 'stable' 档关闭反色并保留白纱/暗纱防闪跳）。 */
+export function playerPanelGlassUsesStablePolarity(tier: PlayerGlassTier = PLAYER_GLASS_TIER_DEFAULT): boolean {
+  return normalizePlayerGlassTier(tier) === PLAYER_GLASS_TIER_STABLE;
+}
+
+/**
+ * 播放页信息区悬浮光感胶囊（PlayerPanelHeader / 右下发布圆钮）是否允许原生随底色自动反色：
+ * - 'stable'（默认）：沿用 #416 锁定策略返回 false，杜绝隐藏再呼出或贴近黑边时的黑白闪跳；
+ * - 'balanced' / 'crystal'：与全局悬浮胶囊对齐，浅色主题且强度 >= 60%、非低算力档时恢复原生自动反色。
+ */
+export function playerPanelGlassInvertAllowed(
+  dark: boolean,
+  strength: number,
+  lowCompute: boolean,
+  tier: PlayerGlassTier = PLAYER_GLASS_TIER_DEFAULT
+): boolean {
+  if (playerPanelGlassUsesStablePolarity(tier)) {
+    return false;
+  }
+  return floatingGlassInvertAllowed(dark, strength, lowCompute);
+}
+
+/**
+ * 播放页信息区高强度悬浮玻璃赋色透明度（0..255，返回 -1 表示零赋色 `materialColor = undefined` 纯原生折射）：
+ * - 'stable'（默认）：沿用 `stableFloatingGlassTintAlpha`；
+ * - 'balanced'：浅色主题轻薄白纱（0x10..0x34），深色主题轻柔暗纱（0x32..0x5A）；
+ * - 'crystal'：浅色主题 >=80%（轻柔档 >=90%）零赋色纯原生液态玻璃折射，深色主题保持极轻暗纱（0x20..0x44）。
+ */
+export function playerPanelGlassTintAlpha(
+  dark: boolean,
+  strength: number,
+  isSoft: boolean,
+  tier: PlayerGlassTier = PLAYER_GLASS_TIER_DEFAULT
+): number {
+  const safe: number = Number.isFinite(strength) ? strength : GLASS_STRENGTH_DEFAULT;
+  const s: number = Math.max(GLASS_INVERT_THRESHOLD, Math.min(GLASS_STRENGTH_MAX, safe));
+  const resolved: PlayerGlassTier = normalizePlayerGlassTier(tier);
+  if (resolved === PLAYER_GLASS_TIER_STABLE) {
+    return Math.round(stableFloatingGlassTintAlpha(dark, s, isSoft));
+  }
+  const frac: number = (GLASS_STRENGTH_MAX - s) / (GLASS_STRENGTH_MAX - GLASS_INVERT_THRESHOLD);
+  if (resolved === PLAYER_GLASS_TIER_BALANCED) {
+    if (dark) {
+      const base: number = 0x32 + frac * (0x5A - 0x32);
+      return Math.round(Math.min(0x6E, base + (isSoft ? 0x0E : 0)));
+    }
+    const base: number = 0x10 + frac * (0x34 - 0x10);
+    return Math.round(Math.min(0x46, base + (isSoft ? 0x0C : 0)));
+  }
+  if (dark) {
+    const base: number = 0x20 + frac * (0x44 - 0x20);
+    return Math.round(Math.min(0x58, base + (isSoft ? 0x0C : 0)));
+  }
+  const zeroFloor: number = isSoft ? 90 : 80;
+  if (s >= zeroFloor) {
+    return -1;
+  }
+  const cFrac: number = (zeroFloor - s) / (zeroFloor - GLASS_INVERT_THRESHOLD);
+  const base: number = 0x06 + cFrac * (0x1C - 0x06);
+  return Math.round(Math.min(0x2A, base + (isSoft ? 0x08 : 0)));
+}
+
+/**
  * 悬浮胶囊 / 标题胶囊 / 底部导航胶囊（页面内容之上，而非视频舞台之上）是否允许原生随底色自动反色：
  * - 深色主题下页面底色本身为深色，系统反色会把前景压成中灰，导致暗底灰字对比度过低，因此深色主题一律关闭反色、改用固定高对比浅色前景；
  * - 浅色主题且强度 >= 60%（默认 80%）、非低算力档时保留原生反色。
@@ -48,56 +183,119 @@ export function stableFloatingGlassTintAlpha(dark: boolean, strength: number, is
 
 /**
  * 视频舞台悬浮控件 / HUD 浮层（PlayerPage / StoryPage / InAppPip / 全屏大图）是否启用原生 colorInvert：
- * - HarmonyOS API 26 官方表 1 中 `$r('sys.color.font_on_primary')` 浅/深色均为 `#FFFFFFFF`，
- *   开启 `colorInvert` 不会将其反成深色；在 `WithTheme(DARK)` 下改用 `font_primary` 又会复现深色反色压灰与亮暗边界闪跳，
- *   且亮度/音量/缩放进度轨道（`Row.backgroundColor`）不受 `colorInvert` 支持，在白底视频与横屏纯白画面下仍会消失。
- * - 因此视频舞台玻璃统一关闭原生 `colorInvert`，改由固定高对比纯白前景 + 最低烟熏暗底保障全场景可读性。
+ * - 默认 `'stable'`（稳态高对比）：保持 #382 策略关闭反色，避免白底视频/亮度音量轨道发白；
+ * - `'balanced'` / `'crystal'`（用户主动切换通透反色档位）：
+ *   - 交互式播放按钮与 Story 互动圆钮（`isHud = false`）在高/中算力且光感强度 >= 60% 时启用原生 `colorInvert`，
+ *     并在 `WithTheme(DARK)` 视频舞台配合 `$r('sys.color.font_on_primary')` 防黑边隐身；
+ *   - 亮度/音量/倍速/进度等非交互读数 HUD（`isHud = true`）因 `Row` 进度条不支持反色，仍保持关闭反色与高对比可读底衬。
  */
-export function videoStageGlassInvertAllowed(_strength: number, _lowCompute: boolean): boolean {
-  return false;
+export function videoStageGlassInvertAllowed(
+  strength: number,
+  lowCompute: boolean,
+  tier: PlayerGlassTier = PLAYER_GLASS_TIER_DEFAULT,
+  isHud: boolean = false
+): boolean {
+  const resolved: PlayerGlassTier = normalizePlayerGlassTier(tier);
+  if (resolved === PLAYER_GLASS_TIER_STABLE || lowCompute || isHud) {
+    return false;
+  }
+  const safe: number = Number.isFinite(strength) ? strength : GLASS_STRENGTH_DEFAULT;
+  return safe >= GLASS_INVERT_THRESHOLD;
 }
 
 /**
- * 视频舞台原生沉浸光感暗底赋色透明度（0..255，搭配深炭色 RGB 如 #0F1420 / #141A26）：
- * - `isHud = true`（亮度/音量/倍速/缩放/进度预览/全屏时钟等非交互读数浮层）：
- *   即使全局光感拉满 100%，也保持 >= 0x96（约 59%）深烟熏暗底，在纯白视频画面（#FFFFFF）下对纯白数字仍达 WCAG AA（>= 4.5:1），
- *   同时保留原生液态玻璃折射与高光轮廓；
- * - `isHud = false`（播放控制按钮 / Story 互动圆钮）：
- *   100% 强度保留 0x76（约 46%）轻烟熏暗底，在纯白画面与暗画面下均达 WCAG 图形对比度（>= 3.0:1）并兼顾通透光感。
+ * 视频舞台原生沉浸光感暗底赋色透明度（0..255，返回 -1 表示零赋色 `materialColor = undefined` 纯原生折射）：
+ * - `'stable'`（默认，沿用 #382）：HUD 100% 保留 >= 0x96（WCAG AA >= 4.5:1），按钮 100% 保留 >= 0x76（>= 3.0:1）；
+ * - `'balanced'`（均衡通透反色）：按钮高强度降至 0x26..0x4C（轻暗纱），HUD 降至 0x6A..0x8E；
+ * - `'crystal'`（极致纯透反色）：按钮 >= 90%（轻柔档 >= 95%）零赋色（-1）纯原生折射，60..89% 极轻 0x08..0x26，HUD 降至 0x48..0x6E。
  */
 export function videoStageGlassTintAlpha(
   strength: number,
   isSoft: boolean,
   lowCompute: boolean,
-  isHud: boolean = false
+  isHud: boolean = false,
+  tier: PlayerGlassTier = PLAYER_GLASS_TIER_DEFAULT
 ): number {
   const safe: number = Number.isFinite(strength) ? strength : GLASS_STRENGTH_DEFAULT;
   const s: number = Math.max(GLASS_STRENGTH_MIN, Math.min(GLASS_STRENGTH_MAX, safe));
   const t: number = s / GLASS_STRENGTH_MAX;
+  const resolved: PlayerGlassTier = normalizePlayerGlassTier(tier);
 
+  if (resolved === PLAYER_GLASS_TIER_STABLE) {
+    if (lowCompute) {
+      return isHud
+        ? Math.round(0xDC - t * (0xDC - 0xB8))
+        : Math.round(0xCC - t * (0xCC - 0x9E));
+    }
+    if (s >= GLASS_INVERT_THRESHOLD) {
+      const frac: number = (GLASS_STRENGTH_MAX - s) / (GLASS_STRENGTH_MAX - GLASS_INVERT_THRESHOLD);
+      if (isHud) {
+        const base: number = 0x96 + frac * (0xB8 - 0x96);
+        return Math.round(Math.min(0xC8, base + (isSoft ? 0x0C : 0)));
+      }
+      const base: number = 0x76 + frac * (0x98 - 0x76);
+      return Math.round(Math.min(0xAE, base + (isSoft ? 0x10 : 0)));
+    }
+    const frac: number = (GLASS_INVERT_THRESHOLD - s) / GLASS_INVERT_THRESHOLD;
+    if (isHud) {
+      const base: number = 0xB8 + frac * (0xD8 - 0xB8);
+      return Math.round(Math.min(0xE4, base + (isSoft ? 0x0A : 0)));
+    }
+    const base: number = 0x98 + frac * (0xC8 - 0x98);
+    return Math.round(Math.min(0xD6, base + (isSoft ? 0x0C : 0)));
+  }
+
+  if (resolved === PLAYER_GLASS_TIER_BALANCED) {
+    if (lowCompute) {
+      return isHud
+        ? Math.round(0xCC - t * (0xCC - 0x9E))
+        : Math.round(0xBA - t * (0xBA - 0x88));
+    }
+    if (s >= GLASS_INVERT_THRESHOLD) {
+      const frac: number = (GLASS_STRENGTH_MAX - s) / (GLASS_STRENGTH_MAX - GLASS_INVERT_THRESHOLD);
+      if (isHud) {
+        const base: number = 0x6A + frac * (0x8E - 0x6A);
+        return Math.round(Math.min(0x9E, base + (isSoft ? 0x0A : 0)));
+      }
+      const base: number = 0x26 + frac * (0x4C - 0x26);
+      return Math.round(Math.min(0x5E, base + (isSoft ? 0x0C : 0)));
+    }
+    const frac: number = (GLASS_INVERT_THRESHOLD - s) / GLASS_INVERT_THRESHOLD;
+    if (isHud) {
+      const base: number = 0x8E + frac * (0xC8 - 0x8E);
+      return Math.round(Math.min(0xD6, base + (isSoft ? 0x0A : 0)));
+    }
+    const base: number = 0x4C + frac * (0xB4 - 0x4C);
+    return Math.round(Math.min(0xC4, base + (isSoft ? 0x0C : 0)));
+  }
+
+  // PLAYER_GLASS_TIER_CRYSTAL
   if (lowCompute) {
     return isHud
-      ? Math.round(0xDC - t * (0xDC - 0xB8))
-      : Math.round(0xCC - t * (0xCC - 0x9E));
+      ? Math.round(0xBC - t * (0xBC - 0x8C))
+      : Math.round(0xA8 - t * (0xA8 - 0x76));
   }
-
   if (s >= GLASS_INVERT_THRESHOLD) {
-    const frac: number = (GLASS_STRENGTH_MAX - s) / (GLASS_STRENGTH_MAX - GLASS_INVERT_THRESHOLD);
     if (isHud) {
-      const base: number = 0x96 + frac * (0xB8 - 0x96);
-      return Math.round(Math.min(0xC8, base + (isSoft ? 0x0C : 0)));
+      const frac: number = (GLASS_STRENGTH_MAX - s) / (GLASS_STRENGTH_MAX - GLASS_INVERT_THRESHOLD);
+      const base: number = 0x48 + frac * (0x6E - 0x48);
+      return Math.round(Math.min(0x7E, base + (isSoft ? 0x0A : 0)));
     }
-    const base: number = 0x76 + frac * (0x98 - 0x76);
-    return Math.round(Math.min(0xAE, base + (isSoft ? 0x10 : 0)));
+    const zeroFloor: number = isSoft ? 95 : 90;
+    if (s >= zeroFloor) {
+      return -1;
+    }
+    const frac: number = (zeroFloor - s) / (zeroFloor - GLASS_INVERT_THRESHOLD);
+    const base: number = 0x08 + frac * (0x26 - 0x08);
+    return Math.round(Math.min(0x36, base + (isSoft ? 0x0A : 0)));
   }
-
   const frac: number = (GLASS_INVERT_THRESHOLD - s) / GLASS_INVERT_THRESHOLD;
   if (isHud) {
-    const base: number = 0xB8 + frac * (0xD8 - 0xB8);
-    return Math.round(Math.min(0xE4, base + (isSoft ? 0x0A : 0)));
+    const base: number = 0x6E + frac * (0xB8 - 0x6E);
+    return Math.round(Math.min(0xC6, base + (isSoft ? 0x0A : 0)));
   }
-  const base: number = 0x98 + frac * (0xC8 - 0x98);
-  return Math.round(Math.min(0xD6, base + (isSoft ? 0x0C : 0)));
+  const base: number = 0x26 + frac * (0xA4 - 0x26);
+  return Math.round(Math.min(0xB4, base + (isSoft ? 0x0C : 0)));
 }
 
 export interface VideoSymbolShadowSpec {
@@ -124,20 +322,40 @@ export function videoMinimalSymbolShadowSpec(): VideoSymbolShadowSpec {
 
 /**
  * 视频舞台非原生 Rosen 实时模糊回退（`Mat.videoCtrlEffect` / `Mat.storyOrbEffect`）暗底透明度（0..255）：
- * 防止高光感强度下背景过透（旧值低至 0x3D / 24%），确保白底视频画面下文字与进度轨道始终清晰可读。
+ * - `'stable'`（默认）：沿用 #382 高对比下限（HUD >= 0xA0，按钮 >= 0x78）；
+ * - `'balanced'`：中度提透（HUD >= 0x7C，按钮 >= 0x4C）；
+ * - `'crystal'`：还原高通透回退（HUD >= 0x5A，按钮 >= 0x29）。
  */
 export function videoStageBlurTintAlpha(
   strength: number,
   isSoft: boolean,
-  isHud: boolean = false
+  isHud: boolean = false,
+  tier: PlayerGlassTier = PLAYER_GLASS_TIER_DEFAULT
 ): number {
   const safe: number = Number.isFinite(strength) ? strength : GLASS_STRENGTH_DEFAULT;
   const s: number = Math.max(GLASS_STRENGTH_MIN, Math.min(GLASS_STRENGTH_MAX, safe));
   const t: number = s / GLASS_STRENGTH_MAX;
-  if (isHud) {
-    const base: number = 0xCE - t * (0xCE - 0xA0);
-    return Math.round(Math.min(0xDC, base + (isSoft ? 0x0C : 0)));
+  const resolved: PlayerGlassTier = normalizePlayerGlassTier(tier);
+  if (resolved === PLAYER_GLASS_TIER_STABLE) {
+    if (isHud) {
+      const base: number = 0xCE - t * (0xCE - 0xA0);
+      return Math.round(Math.min(0xDC, base + (isSoft ? 0x0C : 0)));
+    }
+    const base: number = 0xC2 - t * (0xC2 - 0x78);
+    return Math.round(Math.min(0xD4, base + (isSoft ? 0x10 : 0)));
   }
-  const base: number = 0xC2 - t * (0xC2 - 0x78);
-  return Math.round(Math.min(0xD4, base + (isSoft ? 0x10 : 0)));
+  if (resolved === PLAYER_GLASS_TIER_BALANCED) {
+    if (isHud) {
+      const base: number = 0xC4 - t * (0xC4 - 0x7C);
+      return Math.round(Math.min(0xD2, base + (isSoft ? 0x0A : 0)));
+    }
+    const base: number = 0xB4 - t * (0xB4 - 0x4C);
+    return Math.round(Math.min(0xC6, base + (isSoft ? 0x0E : 0)));
+  }
+  if (isHud) {
+    const base: number = 0xBA - t * (0xBA - 0x5A);
+    return Math.round(Math.min(0xC8, base + (isSoft ? 0x0A : 0)));
+  }
+  const base: number = 0xA6 - t * (0xA6 - 0x29);
+  return Math.round(Math.min(0xBA, base + (isSoft ? 0x0E : 0)));
 }

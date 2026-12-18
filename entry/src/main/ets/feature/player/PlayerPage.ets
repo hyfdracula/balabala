@@ -54,7 +54,7 @@ import {
   KEY_SPACE,
   KeyboardShortcuts
 } from '../../common/KeyboardShortcuts';
-import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
+import { GLASS_STRENGTH_DEFAULT, Mat, PLAYER_GLASS_TIER_DEFAULT, PlayerGlassTier } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import {
   playerRouteSignature,
@@ -147,6 +147,10 @@ import {
   resolveSponsorAction
 } from '../../core/api/SponsorBlockApi';
 import { DanmakuHitBridge, DanmakuOverlay } from '../../core/danmaku/DanmakuOverlay';
+import {
+  decideStageTapWithPickedDanmaku,
+  PickedDanmakuStageTapAction
+} from '../../core/danmaku/DanmakuPinRules';
 import {
   DanmakuPrefsSnapshot,
   danmakuEffectiveArea,
@@ -463,6 +467,7 @@ import { PlayerCommentTabView } from './PlayerCommentTab';
 import { PlayerIntroTabView, PlayerRelatedTabView } from './PlayerIntroTab';
 import { PlayerAiTabView } from './PlayerAiTab';
 import { formatSpeedBadgeText, PlayerFsFloatingPanel } from './PlayerFsFloatingPanel';
+import { PlayerPickedDanmakuOverlay } from './PlayerPickedDanmakuOverlay';
 import { playerAdjustSubtitlePosFs, playerComputeSubtitleBottomPad, playerComputeSubtitleFloorPad, playerSetSubtitleBtnMode, playerSetSubtitleBtnTapMode, playerShouldShowSubtitleCtrlBtn, playerShouldShowSubtitlePillInTopBar, playerSubtitleCtrlBtnLabel, PlayerSubtitleCtrlPill, PlayerSubtitleOverlay, PlayerSubtitleSheetHost, playerToggleCenterPlayBtn } from './PlayerSubtitleSheet';
 import {
   SubtitleBtnActionResult,
@@ -518,6 +523,7 @@ export struct PlayerPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
+  @StorageLink(StorageKeys.PLAYER_GLASS_TIER) playerGlassTier: PlayerGlassTier = PLAYER_GLASS_TIER_DEFAULT;
   @StorageLink('topBarGlassMask') topBarGlassMask: boolean = PrefsStore.settings().topBarGlassMask;
   @StorageLink('playerPanelImmersive') playerPanelImmersive: boolean = false;
   @StorageLink('playerControlsImmersive') playerControlsImmersive: boolean = PrefsStore.settings().playerControlsImmersive;
@@ -2440,6 +2446,7 @@ export struct PlayerPage {
     this.related = [];
     this.comments = [];
     this.danmakus = [];
+    this.dismissPickedDanmaku();
     this.dmHitBridge.setItems([]);
     this.streamBundle = null;
     this.panelData.clear();
@@ -4757,6 +4764,7 @@ export struct PlayerPage {
     this.commentCollapseDragAccum = 0;
     this.commentExpandPullAccum = 0;
     if (collapsed) {
+      this.dismissPickedDanmaku();
       this.commentScrolledDownAfterCollapse = false;
       this.videoCollapsedKeepWhilePlaying = allowKeepWhilePlaying;
     } else {
@@ -4983,6 +4991,10 @@ export struct PlayerPage {
   }
 
   private closeTopOpenSheet(): boolean {
+    if (this.pickedDanmaku !== null) {
+      this.dismissPickedDanmaku();
+      return true;
+    }
     if (this.layoutAdjustOpen) {
       this.layoutAdjustOpen = false;
       this.scheduleAutoHideControls();
@@ -5133,6 +5145,9 @@ export struct PlayerPage {
 
   private toggleKeyboardDanmaku(): void {
     this.danmakuOn = !this.danmakuOn;
+    if (!this.danmakuOn) {
+      this.dismissPickedDanmaku();
+    }
     Haptics.toggle(this.danmakuOn);
     this.saveDanmakuPrefs();
     if (this.danmakuOn && this.currentCid > 0) {
@@ -5495,6 +5510,7 @@ export struct PlayerPage {
   private effectiveSubtitleBottomPad(): number { return playerComputeSubtitleBottomPad(this.effectiveStageH(), this.isFullscreen || this.isWideSplitLayout(), this.controlsVisible && !this.screenLocked && !this.isVideoCollapsedActive(), this.subtitleControlsFloorPad(), PrefsStore.settings()); }
 
   private openSubtitleSheet(tab: string = 'tracks'): void {
+    this.dismissPickedDanmaku();
     this.fsFloatingPanel = ''; this.moreSheetOpen = false;
     this.subtitleSheetInitialTab = tab === 'style' ? 'style' : 'tracks';
     this.subtitleSheetOpen = true; this.clearHideTimer();
@@ -5551,6 +5567,7 @@ export struct PlayerPage {
 
   private openQualityControl(): void {
     Haptics.tap();
+    this.dismissPickedDanmaku();
     if (this.canShowFsFloatingPanel()) {
       this.layoutAdjustOpen = false;
       this.fsFloatingPanel = this.fsFloatingPanel === 'quality' ? '' : 'quality';
@@ -5566,6 +5583,7 @@ export struct PlayerPage {
 
   private openSpeedControl(): void {
     Haptics.tap();
+    this.dismissPickedDanmaku();
     if (this.canShowFsFloatingPanel()) {
       this.layoutAdjustOpen = false;
       this.fsFloatingPanel = this.fsFloatingPanel === 'speed' ? '' : 'speed';
@@ -5581,6 +5599,7 @@ export struct PlayerPage {
 
   private openSubtitleControl(preferTab: string = 'tracks'): void {
     Haptics.tap();
+    this.dismissPickedDanmaku();
     if (this.canShowFsFloatingPanel() && preferTab !== 'style') {
       this.layoutAdjustOpen = false;
       this.fsFloatingPanel = this.fsFloatingPanel === 'subtitle' ? '' : 'subtitle';
@@ -5615,6 +5634,9 @@ export struct PlayerPage {
 
   private toggleDanmakuQuick(): void {
     this.danmakuOn = !this.danmakuOn;
+    if (!this.danmakuOn) {
+      this.dismissPickedDanmaku();
+    }
     Haptics.toggle(this.danmakuOn);
     this.saveDanmakuPrefs();
     if (this.danmakuOn && this.currentCid > 0) {
@@ -6468,6 +6490,7 @@ export struct PlayerPage {
     }
     this.playError = '';
     if (next) {
+      this.dismissPickedDanmaku();
       this.resetVideoZoom(false);
     }
     this.syncAutoSystemPiP();
@@ -6966,8 +6989,7 @@ export struct PlayerPage {
     this.dmStatsFetched.clear();
     this.dmListQuery = '';
     this.dmListAnchorMs = 0;
-    this.pickedDanmaku = null;
-    this.sessionScope.cancelSession('session.pickedDmHide');
+    this.dismissPickedDanmaku();
     this.dmLikeRev += 1;
   }
 
@@ -7001,12 +7023,6 @@ export struct PlayerPage {
 
   private pickedDanmakuSidePad(): number {
     return this.isLandscapeFullscreen() ? 22 : 12;
-  }
-
-  private pickedDanmakuCardWidth(): number {
-    const sidePad: number = this.pickedDanmakuSidePad();
-    const avail: number = Math.max(220, this.effectiveStageW() - sidePad * 2);
-    return Math.min(392, avail);
   }
 
   private isSpeedLockedPillShowing(): boolean {
@@ -7046,11 +7062,12 @@ export struct PlayerPage {
   private dismissPickedDanmaku(): void {
     this.pickedDanmaku = null;
     this.sessionScope.cancelSession('session.pickedDmHide');
+    this.dmHitBridge.setPinnedDanmaku(null);
   }
 
   private schedulePickedDmAutoHide(delayMs: number = 5500): void {
     this.sessionScope.scheduleSession('session.pickedDmHide', delayMs, () => {
-      this.pickedDanmaku = null;
+      this.dismissPickedDanmaku();
     });
   }
 
@@ -7141,6 +7158,7 @@ export struct PlayerPage {
 
   private showPickedDanmaku(dm: DanmakuItem): void {
     this.pickedDanmaku = dm;
+    this.dmHitBridge.setPinnedDanmaku(dm);
     this.schedulePickedDmAutoHide(5500);
     if (this.canLikeDanmaku(dm)) {
       this.fetchDanmakuLikeStatsBatch([dm], false);
@@ -10265,7 +10283,7 @@ export struct PlayerPage {
       this.sponsorSubmitting = false;
       this.sponsorVotingUuid = '';
       this.resetSubtitleAndAiContext();
-      this.pickedDanmaku = null;
+      this.dismissPickedDanmaku();
       this.fsFloatingPanel = '';
       this.gestureHud.clearSpeedLockState();
       this.resetTransientGestureState();
@@ -10289,7 +10307,7 @@ export struct PlayerPage {
       this.aiLoadingHint = '';
       this.aiError = '';
     } else {
-      this.pickedDanmaku = null;
+      this.dismissPickedDanmaku();
       this.fsFloatingPanel = '';
       this.gestureHud.clearSpeedLockState();
       this.resetTransientGestureState();
@@ -11565,6 +11583,9 @@ export struct PlayerPage {
       WatchProgressSync.updateLiveProgress(this.currentBvid, this.currentCid, clamped / 1000, seekDurSec, false, this.currentEpId);
     }
     this.dmHitBridge.setTimeMs(clamped);
+    if (this.pickedDanmaku !== null) {
+      this.dismissPickedDanmaku();
+    }
     this.syncActiveChapterIndex(clamped);
     this.danmakuSeekRev += 1;
     if (this.danmakuOn && this.currentCid > 0) {
@@ -13020,6 +13041,7 @@ export struct PlayerPage {
   }
 
   private toggleScreenLock(): void {
+    this.dismissPickedDanmaku();
     this.fsFloatingPanel = '';
     this.layoutAdjustOpen = false;
     this.resetTransientGestureState();
@@ -15780,6 +15802,9 @@ export struct PlayerPage {
       onToggleDanmaku: (on: boolean) => {
         Haptics.toggle(on);
         this.danmakuOn = on;
+        if (!on) {
+          this.dismissPickedDanmaku();
+        }
         this.saveDanmakuPrefs();
         if (on && this.currentCid > 0) {
           const curSeg: number = Math.floor(this.currentMs / 360000) + 1;
@@ -16848,7 +16873,7 @@ export struct PlayerPage {
 
   /** 是否启用播放画面悬浮控制按钮沉浸光感（默认关闭保留原始黑色模糊，需外观皮肤为沉浸光感且非流畅档） */
   private isPlayerControlsImmersiveActive(): boolean {
-    return this.glassStrength >= 0 && this.playerControlsImmersive && this.hdsOn && this.materialQuality !== 'smooth';
+    return this.glassStrength >= 0 && this.playerGlassTier.length > 0 && this.playerControlsImmersive && this.hdsOn && this.materialQuality !== 'smooth';
   }
 
   /** 是否在视频画面控制区域挂载 API 26 原生 ImmersiveMaterial TabBar 作用域 */
@@ -16886,7 +16911,7 @@ export struct PlayerPage {
         .fontSize(this.isWideFullscreenBar() ? 13 : (this.isFullscreen ? 12 : 10.5))
         .maxFontScale(1.15)
         .fontWeight(FontWeight.Medium)
-        .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF'))
+        .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF', this.glassStrength, this.playerGlassTier, true))
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .constraintSize({ minWidth: 0 })
@@ -16900,10 +16925,10 @@ export struct PlayerPage {
     })
     .borderRadius(Tokens.rPill)
     .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#55000000'))
-    .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
+    .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, this.glassStrength, true, this.playerGlassTier))
     .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
     .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-    .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), false, inScope, this.themeDark, this.materialQuality))
+    .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), false, inScope, this.themeDark, this.materialQuality, this.glassStrength, this.playerGlassTier))
     .alignItems(VerticalAlign.Center)
     .constraintSize({ minWidth: 0, maxWidth: this.isWideFullscreenBar() ? 152 : 112 })
     .flexShrink(allowShrink ? 1 : 0)
@@ -18403,7 +18428,7 @@ export struct PlayerPage {
           .fontSize((this.isShortCommentViewport() && !this.isCompactPanelHeight()) ? 18 : 21)
         .fontColor([this.fabOrbKind === 'compose'
           ? (immersive
-            ? Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength, true)
+            ? Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength, true, this.playerGlassTier)
             : Tokens.fg)
           : (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)])
     }
@@ -18423,7 +18448,7 @@ export struct PlayerPage {
       ? Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality)
       : Mat.glassFloatShadow(this.hdsOn))
     .systemMaterial(immersive
-      ? Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength, true)
+      ? Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength, true, this.playerGlassTier)
       : Mat.empty())
     .animation(null)
     .opacity(this.fabVisualVisible ? 1 : 0)
@@ -19490,18 +19515,26 @@ export struct PlayerPage {
                       if (this.isPinching) {
                         return;
                       }
-                      const singleFinger: FingerInfo | undefined = (e.fingerList !== undefined && e.fingerList.length > 0) ? e.fingerList[0] : undefined;
-                      if (!this.screenLocked && PrefsStore.settings().danmakuClickEnabled && this.danmakuOn && !this.audioOnlyMode && singleFinger !== undefined) {
-                        const tx: number = singleFinger.localX;
-                        const ty: number = singleFinger.localY - this.topOverlaySafePad();
-                        const hitDm: DanmakuItem | null = this.dmHitBridge.hitTest(tx, ty);
-                        if (hitDm !== null) {
-                          Haptics.tick();
-                          this.showPickedDanmaku(hitDm);
-                          return;
+                      const hadPickedDm: boolean = this.pickedDanmaku !== null;
+                      let hitDm: DanmakuItem | null = null;
+                      if (!hadPickedDm && !this.screenLocked && PrefsStore.settings().danmakuClickEnabled && this.danmakuOn && !this.audioOnlyMode) {
+                        const singleFinger: FingerInfo | undefined = (e.fingerList !== undefined && e.fingerList.length > 0) ? e.fingerList[0] : undefined;
+                        if (singleFinger !== undefined) {
+                          const tx: number = singleFinger.localX;
+                          const ty: number = singleFinger.localY - this.topOverlaySafePad();
+                          hitDm = this.dmHitBridge.hitTest(tx, ty);
                         }
                       }
-                      this.pickedDanmaku = null;
+                      const tapAction: PickedDanmakuStageTapAction = decideStageTapWithPickedDanmaku(hadPickedDm, hitDm !== null);
+                      if (tapAction === 'dismiss_only') {
+                        this.dismissPickedDanmaku();
+                        return;
+                      }
+                      if (tapAction === 'pick_danmaku' && hitDm !== null) {
+                        Haptics.tick();
+                        this.showPickedDanmaku(hitDm);
+                        return;
+                      }
                       this.toggleControls();
                     }),
                   LongPressGesture({ repeat: false, duration: PrefsStore.settings().longPressDelayMs })
@@ -20152,180 +20185,6 @@ export struct PlayerPage {
               this.restoreLockedPlaybackSpeed();
             }
           })
-
-          // 点选弹幕快捷互动浮卡（支持弹幕点赞 / 复制 / 屏蔽词 / 屏蔽发送者 / 打开弹幕列表，自适应窄屏与全屏）
-          if (this.pickedDanmaku !== null) {
-            Column({ space: 7 }) {
-              Row({ space: 6 }) {
-                if (this.param.isLive !== true) {
-                  Text(Format.durationMs(this.pickedDanmaku.progressMs))
-                    .fontSize(10)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor('#FFE4EC')
-                    .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
-                    .borderRadius(Tokens.rSm)
-                    .backgroundColor('#59FB7299')
-                    .flexShrink(0)
-                }
-                Text((this.pickedDanmaku.senderName !== undefined && this.pickedDanmaku.senderName !== ''
-                  ? (this.pickedDanmaku.senderName + ': ') : '') + this.pickedDanmaku.content)
-                  .fontSize(12)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor('#FFFFFF')
-                  .maxLines(2)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .layoutWeight(1)
-                Stack({ alignContent: Alignment.Center }) {
-                  SymbolGlyph($r('sys.symbol.xmark'))
-                    .fontSize(11)
-                    .fontColor(['#B3FFFFFF'])
-                }
-                .width(22)
-                .height(22)
-                .borderRadius(11)
-                .backgroundColor('#24FFFFFF')
-                .flexShrink(0)
-                .onClick(() => {
-                  this.pickedDanmaku = null;
-                })
-              }
-              .width('100%')
-              .alignItems(VerticalAlign.Center)
-
-              Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
-                if (this.canLikeDanmaku(this.pickedDanmaku)) {
-                  Row({ space: 4 }) {
-                    SymbolGlyph(this.isDanmakuLiked(this.pickedDanmaku)
-                      ? $r('sys.symbol.hand_thumbsup_fill')
-                      : $r('sys.symbol.hand_thumbsup'))
-                      .fontSize(12.5)
-                      .fontColor(['#FFFFFF'])
-                    Text(this.danmakuLikeCount(this.pickedDanmaku) > 0
-                      ? Format.count(this.danmakuLikeCount(this.pickedDanmaku))
-                      : (this.isDanmakuLiked(this.pickedDanmaku) ? '已赞' : '点赞'))
-                      .fontSize(11)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor('#FFFFFF')
-                  }
-                  .padding({ left: 9, right: 9, top: 4.5, bottom: 4.5 })
-                  .margin({ right: 6, bottom: 4 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(this.isDanmakuLiked(this.pickedDanmaku) ? Tokens.accent : '#42FFFFFF')
-                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-                  .onClick(() => {
-                    if (this.pickedDanmaku !== null) {
-                      this.toggleDanmakuLike(this.pickedDanmaku);
-                    }
-                  })
-                }
-                Text('复制')
-                  .fontSize(11)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor('#FFFFFF')
-                  .padding({ left: 9, right: 9, top: 4.5, bottom: 4.5 })
-                  .margin({ right: 6, bottom: 4 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor('#38FFFFFF')
-                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-                  .onClick(() => {
-                    if (this.pickedDanmaku !== null && Format.copyText(this.pickedDanmaku.content)) {
-                      Haptics.success();
-                      Toast.ok('已复制弹幕');
-                    }
-                    this.pickedDanmaku = null;
-                  })
-                Text('屏蔽词')
-                  .fontSize(11)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor('#FFFFFF')
-                  .padding({ left: 9, right: 9, top: 4.5, bottom: 4.5 })
-                  .margin({ right: 6, bottom: 4 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor('#80EF4444')
-                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-                  .onClick(() => {
-                    if (this.pickedDanmaku !== null) {
-                      const nextPrefs: DanmakuPrefsSnapshot | null = danmakuWithBlockedWord(this.dmPrefs, this.pickedDanmaku.content);
-                      if (nextPrefs !== null) {
-                        this.dmPrefs = nextPrefs;
-                        this.saveDanmakuPrefs();
-                        Haptics.soft();
-                        Toast.ok('已屏蔽该弹幕词');
-                      }
-                    }
-                    this.pickedDanmaku = null;
-                  })
-                if (this.pickedDanmaku.senderHash !== undefined && this.pickedDanmaku.senderHash !== '') {
-                  Text('屏蔽TA')
-                    .fontSize(11)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor('#FFFFFF')
-                    .padding({ left: 9, right: 9, top: 4.5, bottom: 4.5 })
-                    .margin({ right: 6, bottom: 4 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor('#99DC2626')
-                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-                    .onClick(() => {
-                      if (this.pickedDanmaku !== null && this.pickedDanmaku.senderHash !== undefined) {
-                        const nextPrefs: DanmakuPrefsSnapshot | null = danmakuWithBlockedHash(this.dmPrefs, this.pickedDanmaku.senderHash);
-                        if (nextPrefs !== null) {
-                          this.dmPrefs = nextPrefs;
-                          this.saveDanmakuPrefs();
-                          Haptics.soft();
-                          Toast.ok('已屏蔽该弹幕发送者');
-                        }
-                      }
-                      this.pickedDanmaku = null;
-                    })
-                }
-                if (this.param.isLive !== true) {
-                  Text('列表')
-                    .fontSize(11)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor('#E6FFFFFF')
-                    .padding({ left: 9, right: 9, top: 4.5, bottom: 4.5 })
-                    .margin({ right: 6, bottom: 4 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor('#2EFFFFFF')
-                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-                    .onClick(() => {
-                      this.pickedDanmaku = null;
-                      this.openDanmakuListSheet();
-                    })
-                }
-                Text('关闭点选')
-                  .fontSize(11)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor('#CCFFFFFF')
-                  .padding({ left: 9, right: 9, top: 4.5, bottom: 4.5 })
-                  .margin({ bottom: 4 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor('#24FFFFFF')
-                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-                  .onClick(() => {
-                    const nextCfg: AppSettings = PrefsStore.settings();
-                    nextCfg.danmakuClickEnabled = false;
-                    PrefsStore.saveSettings(nextCfg);
-                    this.dismissPickedDanmaku();
-                    Haptics.soft();
-                    Toast.ok('已关闭点击弹幕操作，可在弹幕设置中重新开启');
-                  })
-              }
-              .width('100%')
-            }
-            .width(this.pickedDanmakuCardWidth())
-            .alignItems(HorizontalAlign.Start)
-            .clip(true)
-            .padding({ left: 12, right: 10, top: 8, bottom: 8 })
-            .borderRadius(Tokens.rCard)
-            .backgroundColor('#E0111827')
-            .border({ width: 0.6, color: '#45FFFFFF' })
-            .shadow({ radius: 14, color: '#59000000', offsetY: 4 })
-            .position({ x: this.pickedDanmakuSidePad(), y: this.pickedDanmakuTopY() })
-            .onClick(() => {
-              this.schedulePickedDmAutoHide(5500);
-            })
-          }
 
           PlayerCenterGestureHudOverlay({
             hud: this.gestureHud,
@@ -21037,6 +20896,81 @@ export struct PlayerPage {
             })
           }
 
+          // 点选弹幕快捷互动浮卡与全舞台外部点击关闭层（置于顶底播控之上，点击别处即刻关闭并恢复该条弹幕继续滚动）
+          if (this.pickedDanmaku !== null && !this.screenLocked && !this.isVideoCollapsedActive()) {
+            PlayerPickedDanmakuOverlay({
+              progressMs: this.pickedDanmaku.progressMs,
+              isLive: this.param.isLive === true,
+              senderName: this.pickedDanmaku.senderName ?? '',
+              content: this.pickedDanmaku.content,
+              hasSenderHash: this.pickedDanmaku.senderHash !== undefined && this.pickedDanmaku.senderHash !== '',
+              canLike: this.canLikeDanmaku(this.pickedDanmaku),
+              isLiked: this.isDanmakuLiked(this.pickedDanmaku),
+              likeCount: this.danmakuLikeCount(this.pickedDanmaku),
+              stageW: this.effectiveStageW(),
+              stageH: this.effectiveStageH(),
+              sidePad: this.pickedDanmakuSidePad(),
+              topY: this.pickedDanmakuTopY(),
+              animationSpeed: this.animationSpeed,
+              onDismiss: () => {
+                this.dismissPickedDanmaku();
+              },
+              onKeepAlive: () => {
+                this.schedulePickedDmAutoHide(5500);
+              },
+              onToggleLike: () => {
+                if (this.pickedDanmaku !== null) {
+                  this.toggleDanmakuLike(this.pickedDanmaku);
+                }
+              },
+              onCopy: () => {
+                if (this.pickedDanmaku !== null && Format.copyText(this.pickedDanmaku.content)) {
+                  Haptics.success();
+                  Toast.ok('已复制弹幕');
+                }
+                this.dismissPickedDanmaku();
+              },
+              onBlockWord: () => {
+                if (this.pickedDanmaku !== null) {
+                  const nextPrefs: DanmakuPrefsSnapshot | null = danmakuWithBlockedWord(this.dmPrefs, this.pickedDanmaku.content);
+                  if (nextPrefs !== null) {
+                    this.dmPrefs = nextPrefs;
+                    this.saveDanmakuPrefs();
+                    Haptics.soft();
+                    Toast.ok('已屏蔽该弹幕词');
+                  }
+                }
+                this.dismissPickedDanmaku();
+              },
+              onBlockUser: () => {
+                if (this.pickedDanmaku !== null && this.pickedDanmaku.senderHash !== undefined) {
+                  const nextPrefs: DanmakuPrefsSnapshot | null = danmakuWithBlockedHash(this.dmPrefs, this.pickedDanmaku.senderHash);
+                  if (nextPrefs !== null) {
+                    this.dmPrefs = nextPrefs;
+                    this.saveDanmakuPrefs();
+                    Haptics.soft();
+                    Toast.ok('已屏蔽该弹幕发送者');
+                  }
+                }
+                this.dismissPickedDanmaku();
+              },
+              onOpenList: () => {
+                this.dismissPickedDanmaku();
+                this.openDanmakuListSheet();
+              },
+              onDisableClick: () => {
+                const nextCfg: AppSettings = PrefsStore.settings();
+                nextCfg.danmakuClickEnabled = false;
+                PrefsStore.saveSettings(nextCfg);
+                this.dismissPickedDanmaku();
+                Haptics.soft();
+                Toast.ok('已关闭点击弹幕操作，可在弹幕设置中重新开启');
+              }
+            })
+              .width('100%')
+              .height('100%')
+          }
+
           // 全屏/宽屏磨砂玻璃悬浮控制面板（倍速 / 分辨率 / 字幕，锚定底栏对应按钮正上方）
           if (this.fsFloatingPanel !== '' && this.canShowFsFloatingPanel() && !this.screenLocked && !this.isVideoCollapsedActive()) {
             PlayerFsFloatingPanel({
@@ -21365,6 +21299,11 @@ export struct PlayerPage {
             .opacity(this.switchPanelOpacity * this.panelFsOpacity)
             .translate({ x: this.switchPanelTx, y: this.switchPanelTy })
             .hitTestBehavior(this.shouldBlockInfoPanelHitTest() ? HitTestMode.BLOCK_DESCENDANTS : HitTestMode.Default)
+            .onTouch((ev: TouchEvent) => {
+              if (ev.type === TouchType.Down && this.pickedDanmaku !== null) {
+                this.dismissPickedDanmaku();
+              }
+            })
             .visibility(this.isFullscreen ? Visibility.None : Visibility.Visible)
           } else {
             Stack({ alignContent: this.isFabAnchoredLeft() ? Alignment.BottomStart : Alignment.BottomEnd }) {
@@ -21485,6 +21424,11 @@ export struct PlayerPage {
             .opacity(this.switchPanelOpacity * this.panelFsOpacity)
             .translate({ x: this.switchPanelTx, y: this.switchPanelTy })
             .hitTestBehavior(this.shouldBlockInfoPanelHitTest() ? HitTestMode.BLOCK_DESCENDANTS : HitTestMode.Default)
+            .onTouch((ev: TouchEvent) => {
+              if (ev.type === TouchType.Down && this.pickedDanmaku !== null) {
+                this.dismissPickedDanmaku();
+              }
+            })
             .visibility(this.isFullscreen ? Visibility.None : Visibility.Visible)
           }
         }
@@ -21512,7 +21456,7 @@ export struct PlayerPage {
             },
             onResizeStart: () => {
               this.fsFloatingPanel = '';
-              this.pickedDanmaku = null;
+              this.dismissPickedDanmaku();
             },
             onResizeUpdate: (nextW: number, _ratio: number, _snapped: boolean) => {
               this.splitDragStageW = nextW;
@@ -21556,7 +21500,7 @@ export struct PlayerPage {
               },
               onResizeStart: () => {
                 this.fsFloatingPanel = '';
-                this.pickedDanmaku = null;
+                this.dismissPickedDanmaku();
               },
               onResizeUpdate: (nextW: number, _ratio: number, _snapped: boolean) => {
                 this.dualDragLeftW = nextW;
@@ -21810,7 +21754,7 @@ export struct PlayerPage {
                 this.panelFsOpacity = 1;
                 void SafeArea.setFullscreenPlayer(false, false, false, true);
               }
-              this.stack.pushPathByName('settings_player', makeSettingsAnchorParam('panel_tabs'));
+              this.stack.pushPathByName('settings_player', makeSettingsAnchorParam('action_bar'));
             }
           }).onAppear(() => {
             this.mountedSheetsMask |= 262144;
@@ -22101,6 +22045,7 @@ export struct PlayerPage {
         return;
       }
       this.resetTransientGestureState();
+      this.dismissPickedDanmaku();
       const isNavTransition: boolean = reason === VisibilityChangeReason.TRANSITION;
       const isAppBackground: boolean = reason === VisibilityChangeReason.APP_STATE ||
         (!isNavTransition && AvPlayerController.isAppInBackground()) ||
@@ -22176,6 +22121,11 @@ export struct PlayerPage {
       const openImg: string | undefined = AppStorage.get<string>('bigImg');
       if (openImg !== undefined && openImg !== '') {
         AppStorage.setOrCreate('bigImgCloseReq', Date.now());
+        return true;
+      }
+      if (this.pickedDanmaku !== null) {
+        Haptics.soft();
+        this.dismissPickedDanmaku();
         return true;
       }
       if (this.screenLocked) {

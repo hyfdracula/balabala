@@ -41,6 +41,7 @@ const APPEARANCE_FIELDS: Set<string> = new Set<string>([
   'upSpaceImmersive',
   'playerPanelImmersive',
   'playerControlsImmersive',
+  'playerGlassTier',
   'danmakuComposeImmersive',
   'searchResultImmersive',
   'immersiveCoverOn',

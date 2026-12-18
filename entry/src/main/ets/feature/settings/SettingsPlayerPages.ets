@@ -12,7 +12,11 @@ import {
   resolvePipControlsPresetId,
   resolvePipSeekStepSec
 } from '../../common/InAppPipHelpers';
-import { Mat } from '../../common/Mat';
+import {
+  Mat,
+  PLAYER_GLASS_TIER_DEFAULT,
+  playerGlassTierShortLabel
+} from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { SafeArea } from '../../common/SafeArea';
 import { Toast } from '../../common/Toast';
@@ -54,7 +58,14 @@ import {
 } from '../player/PlayerSubtitleSheet';
 import { clonePlayerControlLayout, playerLayoutSummaryText } from '../player/PlayerControlLayout';
 import { PlayerActionBarSheetHost } from '../player/PlayerActionBar';
-import { playerActionBarSummaryText } from '../player/PlayerActionBarConfig';
+import {
+  PlayerActionBarConfig,
+  clonePlayerActionBarConfig,
+  isPlayerActionBarTripleHidden,
+  normalizePlayerActionBarConfig,
+  playerActionBarSummaryText,
+  setPlayerActionBarTripleHidden
+} from '../player/PlayerActionBarConfig';
 import {
   PLAYER_AUDIO_QUICK_TARGET_IN_PLAYER,
   PLAYER_AUDIO_QUICK_TARGET_MUSIC_PAGE,
@@ -550,6 +561,17 @@ export struct SettingsPlayerPage {
       return;
     }
     this.syncFromStore();
+  }
+
+  private toggleHideTripleActionButton(hide: boolean): void {
+    this.save((c: AppSettings) => {
+      const nextBar: PlayerActionBarConfig = clonePlayerActionBarConfig(normalizePlayerActionBarConfig(c.playerActionBar));
+      nextBar.items = setPlayerActionBarTripleHidden(nextBar.items, hide);
+      c.playerActionBar = nextBar;
+    });
+    Toast.ok(hide
+      ? '已隐藏详情页与工具箱的独立「一键三连」按钮（长按「点赞」仍可三连）'
+      : '已恢复显示独立「一键三连」按钮');
   }
 
   private scheduleHighlightClear(): void {
@@ -2897,6 +2919,19 @@ export struct SettingsPlayerPage {
                 .id('settings_action_bar_entry_simple')
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.bolt_fill'),
+                  title: '隐藏详情页一键三连按钮',
+                  subtitle: '隐藏视频详情页与工具箱的独立「三连」按钮，避免点收藏时误触（长按「点赞」仍可三连）',
+                  isOn: isPlayerActionBarTripleHidden(this.cfg.playerActionBar),
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
+                  onChanged: (v: boolean) => {
+                    this.toggleHideTripleActionButton(v);
+                  }
+                })
+                .id('settings_hide_triple_btn_toggle_simple')
+                SettingsDivider()
+                SettingsToggleRow({
                   icon: $r('sys.symbol.rectangle_stack'),
                   title: '详情页合集显示视频预览',
                   subtitle: '默认在简介页展开合集视频预览条；关闭后改为官方精简横条，点击再展开选集，减少左滑进评论区误滑合集',
@@ -3353,6 +3388,19 @@ export struct SettingsPlayerPage {
                   .id('settings_action_bar_row')
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.bolt_fill'),
+                  title: '隐藏详情页一键三连按钮',
+                  subtitle: '隐藏视频详情页与播放工具箱中的独立「三连」按钮，防止点收藏时误触扣币（长按「点赞」仍可一键三连）',
+                  isOn: isPlayerActionBarTripleHidden(this.cfg.playerActionBar),
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_panel', 400),
+                  onChanged: (v: boolean) => {
+                    this.toggleHideTripleActionButton(v);
+                  }
+                })
+                  .id('settings_hide_triple_btn_toggle')
+                SettingsDivider()
+                SettingsToggleRow({
                   icon: $r('sys.symbol.uiwindow_split_1x2'),
                   title: '大屏 / 折叠屏下方双栏布局',
                   subtitle: '展开屏或宽视口下视频区下方采用双栏：左简介与推荐、右评论区（默认关闭，单屏窄视口与横屏左右分栏不受影响）',
@@ -3406,8 +3454,8 @@ export struct SettingsPlayerPage {
                 SettingsLinkRow({
                   icon: $r('sys.symbol.sun_max'),
                   title: '播放页光感与高级视觉',
-                  subtitle: '播放画面控制按钮样式、信息区沉浸光感与发弹幕界面玻璃材质已统一收纳至「高级视觉与光感」',
-                  valueText: (this.cfg.playerControlsImmersive && this.cfg.playerPanelImmersive && this.cfg.danmakuComposeImmersive)
+                  subtitle: '播放画面控制按钮样式、信息区沉浸光感、通透反色档次与发弹幕界面玻璃材质已统一收纳至「高级视觉与光感」',
+                  valueText: ((this.cfg.playerControlsImmersive && this.cfg.playerPanelImmersive && this.cfg.danmakuComposeImmersive)
                     ? '播放区光感全开'
                     : ((this.cfg.playerControlsImmersive ? 1 : 0) + (this.cfg.playerPanelImmersive ? 1 : 0) + (this.cfg.danmakuComposeImmersive ? 1 : 0) > 1
                       ? ('已开 ' + ((this.cfg.playerControlsImmersive ? 1 : 0) + (this.cfg.playerPanelImmersive ? 1 : 0) + (this.cfg.danmakuComposeImmersive ? 1 : 0)) + ' 项光感')
@@ -3415,7 +3463,10 @@ export struct SettingsPlayerPage {
                         ? '画面按钮光感'
                         : (this.cfg.playerPanelImmersive
                           ? '信息区光感'
-                          : (this.cfg.danmakuComposeImmersive ? '发弹幕玻璃' : '原始黑色模糊')))),
+                          : (this.cfg.danmakuComposeImmersive ? '发弹幕玻璃' : '原始黑色模糊'))))) +
+                    (this.cfg.playerGlassTier !== PLAYER_GLASS_TIER_DEFAULT
+                      ? (' · ' + playerGlassTierShortLabel(this.cfg.playerGlassTier))
+                      : ''),
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_panel', 400),
                   onTap: () => {

@@ -11,6 +11,13 @@ import {
   GLASS_STRENGTH_PRESETS,
   GlassStrengthPreset,
   Mat,
+  PLAYER_GLASS_TIER_BALANCED,
+  PLAYER_GLASS_TIER_CRYSTAL,
+  PLAYER_GLASS_TIER_DEFAULT,
+  PLAYER_GLASS_TIER_OPTIONS,
+  PLAYER_GLASS_TIER_STABLE,
+  PlayerGlassTier,
+  PlayerGlassTierMeta,
   TOP_BAR_MASK_DEFAULT,
   TOP_BAR_MASK_STYLES,
   TopBarMaskStyle,
@@ -19,7 +26,13 @@ import {
   glassStrengthTierLabel,
   isTopBarMaskPowerHeavy,
   normalizeGlassStrength,
-  topBarMaskStyleMeta
+  normalizePlayerGlassTier,
+  playerGlassTierLabel,
+  playerGlassTierShortLabel,
+  playerPanelGlassInvertAllowed,
+  playerPanelGlassTintAlpha,
+  topBarMaskStyleMeta,
+  videoStageGlassTintAlpha
 } from '../../common/Mat';
 import {
   ANIM_SPEED_BALANCED,
@@ -139,7 +152,7 @@ export struct SettingsAdvancedVisualPage {
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
 
   @State private cfg: AppSettings = PrefsStore.settings();
-  @State private activeSheet: string = ''; // '' | 'material' | 'dockGlass' | 'anim' | 'animSpeed' | 'topMask'
+  @State private activeSheet: string = ''; // '' | 'material' | 'dockGlass' | 'anim' | 'animSpeed' | 'topMask' | 'playerGlassTier'
   @State private sheetOpen: boolean = false;
   @State private dockGlowSlider: number = GLASS_STRENGTH_DEFAULT;
   private dockGlowSliding: boolean = false;
@@ -389,6 +402,84 @@ export struct SettingsAdvancedVisualPage {
       return base + '（当前实色/流畅档仅显示渐变或实栏）';
     }
     return base;
+  }
+
+  private currentPlayerGlassTier(): PlayerGlassTier {
+    return normalizePlayerGlassTier(this.cfg.playerGlassTier);
+  }
+
+  private playerGlassTierRowSubtitle(): string {
+    if (!this.dockGlowActive()) {
+      return '当前为经典实色 / 流畅档，切回「沉浸光感」且非流畅档后生效';
+    }
+    const tier: PlayerGlassTier = this.currentPlayerGlassTier();
+    if (tier === PLAYER_GLASS_TIER_CRYSTAL) {
+      return '极致纯透反色：高强度零赋色液态玻璃折射 + 浅色信息区实时自动反色（需全局光感 >= 60%）';
+    }
+    if (tier === PLAYER_GLASS_TIER_BALANCED) {
+      return '均衡通透反色：恢复浅色信息区自动反色并减轻薄纱，视频按钮切换轻透薄纱，兼顾通透与可读性';
+    }
+    return '稳态高对比（默认）：视频按钮保留烟熏暗底防白屏发白，信息区胶囊锁定极性防滚动闪跳；可切换通透反色档位';
+  }
+
+  private playerGlassPreviewPanelBg(tier: PlayerGlassTier): string {
+    const s: number = normalizeGlassStrength(this.cfg.dockGlassStrength);
+    if (s < GLASS_INVERT_THRESHOLD) {
+      return this.themeDark ? '#99141A26' : '#A6FFFFFF';
+    }
+    const alpha: number = playerPanelGlassTintAlpha(this.themeDark, s, this.cfg.materialQuality === 'soft', tier);
+    if (alpha < 0) {
+      return this.themeDark ? '#14141A26' : '#14FFFFFF';
+    }
+    const h: string = Math.max(0, Math.min(255, Math.round(alpha))).toString(16).toUpperCase().padStart(2, '0');
+    return '#' + h + (this.themeDark ? '141A26' : 'FFFFFF');
+  }
+
+  private playerGlassPreviewPanelFg(tier: PlayerGlassTier): string {
+    const s: number = normalizeGlassStrength(this.cfg.dockGlassStrength);
+    if (playerPanelGlassInvertAllowed(this.themeDark, s, false, tier)) {
+      return '#F8FAFC';
+    }
+    return this.themeDark ? '#F2F4F8' : '#18191C';
+  }
+
+  private playerGlassPreviewStageBg(tier: PlayerGlassTier): string {
+    const s: number = normalizeGlassStrength(this.cfg.dockGlassStrength);
+    const alpha: number = videoStageGlassTintAlpha(s, this.cfg.materialQuality === 'soft', false, false, tier);
+    if (alpha < 0) {
+      return '#16FFFFFF';
+    }
+    const h: string = Math.max(0, Math.min(255, Math.round(alpha))).toString(16).toUpperCase().padStart(2, '0');
+    return '#' + h + '141A26';
+  }
+
+  private playerGlassPreviewStageFg(_tier: PlayerGlassTier): string {
+    return '#FFFFFF';
+  }
+
+  private playerGlassPreviewPanelBadge(tier: PlayerGlassTier): string {
+    const s: number = normalizeGlassStrength(this.cfg.dockGlassStrength);
+    if (tier === PLAYER_GLASS_TIER_STABLE) {
+      return '信息区 · 稳态锁极性';
+    }
+    if (this.themeDark) {
+      return tier === PLAYER_GLASS_TIER_CRYSTAL ? '信息区 · 轻透暗纱' : '信息区 · 柔透暗纱';
+    }
+    if (s < GLASS_INVERT_THRESHOLD) {
+      return '信息区 · 低于60%不反色';
+    }
+    return tier === PLAYER_GLASS_TIER_CRYSTAL ? '信息区 · 零赋色反色' : '信息区 · 浅色自动反色';
+  }
+
+  private playerGlassPreviewStageBadge(tier: PlayerGlassTier): string {
+    const s: number = normalizeGlassStrength(this.cfg.dockGlassStrength);
+    if (tier === PLAYER_GLASS_TIER_STABLE) {
+      return '画面钮 · 烟熏高对比';
+    }
+    if (s < GLASS_INVERT_THRESHOLD) {
+      return '画面钮 · 低强度磨砂';
+    }
+    return tier === PLAYER_GLASS_TIER_CRYSTAL ? '画面钮 · 零赋色纯透' : '画面钮 · 轻透薄纱';
   }
 
   private topMaskPowerFg(tone: 'low' | 'mid' | 'high'): string {
@@ -769,6 +860,286 @@ export struct SettingsAdvancedVisualPage {
       }
       .width('100%')
       .padding({ left: 20, right: 20, top: 8, bottom: 26 })
+    } else if (this.activeSheet === 'playerGlassTier') {
+      Scroll() {
+        Column({ space: 12 }) {
+          Row({ space: 8 }) {
+            Column({ space: 2 }) {
+              Text('播放页光感通透与反色档次')
+                .fontSize(Tokens.fsSection)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(Tokens.fg)
+                .maxFontScale(1.15)
+              Text('调节播放画面控制按钮、竖屏连刷圆钮与信息区悬浮胶囊的通透程度及自动反色策略')
+                .fontSize(11.5)
+                .lineHeight(16)
+                .fontColor(Tokens.dim2)
+                .maxFontScale(1.15)
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+
+            if (this.currentPlayerGlassTier() !== PLAYER_GLASS_TIER_DEFAULT) {
+              Text('恢复默认')
+                .id('player_glass_tier_reset_btn')
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.accent)
+                .maxFontScale(1.15)
+                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Tokens.accentSoft)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  Haptics.tick();
+                  Mat.invalidate();
+                  this.save((c: AppSettings) => {
+                    c.playerGlassTier = PLAYER_GLASS_TIER_DEFAULT;
+                  });
+                  Toast.ok('已恢复「稳态高对比」默认档次');
+                })
+            }
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          // 双区实时对照预览舞台：左半模拟播放页信息区悬浮胶囊，右半模拟亮面视频上播放控制圆钮
+          Row({ space: 8 }) {
+            Stack({ alignContent: Alignment.Bottom }) {
+              Column() {
+                Row().width('100%').layoutWeight(1)
+                  .linearGradient({
+                    angle: 135,
+                    colors: this.themeDark
+                      ? [['#0B1220', 0.0], ['#1E293B', 1.0]]
+                      : [['#1E293B', 0.0], ['#334155', 0.65], ['#E2E8F0', 1.0]]
+                  })
+              }
+              .width('100%')
+              .height('100%')
+
+              Text(this.playerGlassPreviewPanelBadge(this.currentPlayerGlassTier()))
+                .id('player_glass_tier_panel_badge')
+                .fontSize(9.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#FFFFFF')
+                .maxLines(1)
+                .padding({ left: 7, right: 7, top: 3, bottom: 3 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor('#730F172A')
+                .position({ x: 8, y: 8 })
+
+              Row({ space: 6 }) {
+                Text('简介')
+                  .fontSize(10.5)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(Tokens.accentInk)
+                  .padding({ left: 8, right: 8, top: 3.5, bottom: 3.5 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.accent)
+                Text('评论')
+                  .fontSize(10.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.playerGlassPreviewPanelFg(this.currentPlayerGlassTier()))
+                  .padding({ left: 4, right: 6, top: 3.5, bottom: 3.5 })
+              }
+              .height(30)
+              .padding({ left: 4, right: 4 })
+              .margin({ bottom: 14 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.playerGlassPreviewPanelBg(this.currentPlayerGlassTier()))
+              .border({ width: 0.8, color: '#8CFFFFFF' })
+              .alignItems(VerticalAlign.Center)
+            }
+            .layoutWeight(1)
+            .height(104)
+            .borderRadius(Tokens.rCard)
+            .border({ width: 0.5, color: Tokens.line })
+            .clip(true)
+
+            Stack({ alignContent: Alignment.Bottom }) {
+              Row()
+                .width('100%')
+                .height('100%')
+                .linearGradient({
+                  angle: 135,
+                  colors: [['#0F172A', 0.0], ['#334155', 0.52], ['#94A3B8', 1.0]]
+                })
+
+              Text(this.playerGlassPreviewStageBadge(this.currentPlayerGlassTier()))
+                .id('player_glass_tier_stage_badge')
+                .fontSize(9.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#FFFFFF')
+                .maxLines(1)
+                .padding({ left: 7, right: 7, top: 3, bottom: 3 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor('#730F172A')
+                .position({ x: 8, y: 8 })
+
+              Row({ space: 10 }) {
+                Stack({ alignContent: Alignment.Center }) {
+                  SymbolGlyph($r('sys.symbol.play_fill'))
+                    .fontSize(15)
+                    .fontColor([this.playerGlassPreviewStageFg(this.currentPlayerGlassTier())])
+                }
+                .width(34)
+                .height(34)
+                .borderRadius(17)
+                .backgroundColor(this.playerGlassPreviewStageBg(this.currentPlayerGlassTier()))
+                .border({ width: 0.8, color: '#99FFFFFF' })
+
+                Stack({ alignContent: Alignment.Center }) {
+                  SymbolGlyph($r('sys.symbol.hand_thumbsup_fill'))
+                    .fontSize(15)
+                    .fontColor([this.playerGlassPreviewStageFg(this.currentPlayerGlassTier())])
+                }
+                .width(34)
+                .height(34)
+                .borderRadius(17)
+                .backgroundColor(this.playerGlassPreviewStageBg(this.currentPlayerGlassTier()))
+                .border({ width: 0.8, color: '#99FFFFFF' })
+              }
+              .margin({ bottom: 12 })
+              .alignItems(VerticalAlign.Center)
+            }
+            .layoutWeight(1)
+            .height(104)
+            .borderRadius(Tokens.rCard)
+            .border({ width: 0.5, color: Tokens.line })
+            .clip(true)
+          }
+          .width('100%')
+
+          if (!this.dockGlowActive()) {
+            Row({ space: 10 }) {
+              Text('当前为经典实色 / 流畅档，切回「沉浸光感」皮肤后即时生效。')
+                .fontSize(11.5)
+                .lineHeight(16)
+                .fontColor(Tokens.warn)
+                .layoutWeight(1)
+              Text('立即启用')
+                .fontSize(11.5)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(Tokens.accentInk)
+                .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Tokens.accent)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  Haptics.tick();
+                  Mat.invalidate();
+                  this.save((c: AppSettings) => {
+                    c.hdsOn = true;
+                    c.materialQuality = 'exquisite';
+                  });
+                  Toast.ok('已切换至「沉浸光感 · 液态玻璃」皮肤');
+                })
+            }
+            .width('100%')
+            .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+            .borderRadius(Tokens.rMd)
+            .backgroundColor(Tokens.surface2)
+            .alignItems(VerticalAlign.Center)
+          } else if (this.currentPlayerGlassTier() !== PLAYER_GLASS_TIER_STABLE && this.cfg.dockGlassStrength < GLASS_INVERT_THRESHOLD) {
+            Row({ space: 10 }) {
+              Text('当前全局沉浸光感强度为 ' + String(this.cfg.dockGlassStrength) + '%，调至 60% 以上可触发原生自动反色。')
+                .fontSize(11.5)
+                .lineHeight(16)
+                .fontColor(Tokens.warn)
+                .layoutWeight(1)
+              Text('调至 80%')
+                .fontSize(11.5)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(Tokens.accentInk)
+                .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Tokens.accent)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  Haptics.tick();
+                  this.commitDockGlassStrength(GLASS_STRENGTH_DEFAULT, true);
+                })
+            }
+            .width('100%')
+            .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+            .borderRadius(Tokens.rMd)
+            .backgroundColor(Tokens.surface2)
+            .alignItems(VerticalAlign.Center)
+          }
+
+          Column({ space: 8 }) {
+            ForEach(PLAYER_GLASS_TIER_OPTIONS, (opt: PlayerGlassTierMeta) => {
+              Row({ space: 10 }) {
+                Column({ space: 3 }) {
+                  Row({ space: 6 }) {
+                    Text(opt.label)
+                      .fontSize(Tokens.fsBody)
+                      .fontWeight(this.currentPlayerGlassTier() === opt.id ? FontWeight.Bold : FontWeight.Medium)
+                      .fontColor(this.currentPlayerGlassTier() === opt.id ? Tokens.accent : Tokens.fg)
+                    Text(opt.badge)
+                      .fontSize(10.5)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.currentPlayerGlassTier() === opt.id ? Tokens.accent : Tokens.dim)
+                      .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(this.currentPlayerGlassTier() === opt.id ? Tokens.accentSoft : Tokens.surface)
+                  }
+                  .alignItems(VerticalAlign.Center)
+
+                  Text(opt.desc)
+                    .fontSize(11.5)
+                    .lineHeight(16.5)
+                    .fontColor(Tokens.dim2)
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+
+                if (this.currentPlayerGlassTier() === opt.id) {
+                  SymbolGlyph($r('sys.symbol.checkmark'))
+                    .fontSize(17)
+                    .fontColor([Tokens.accent])
+                    .symbolEffect(Motion.bounceEffect(EffectDirection.UP), true)
+                }
+              }
+              .id('player_glass_tier_opt_' + opt.id)
+              .width('100%')
+              .padding({ left: 14, right: 14, top: 11, bottom: 11 })
+              .borderRadius(Tokens.rMd)
+              .backgroundColor(this.currentPlayerGlassTier() === opt.id ? Tokens.accentSoft : Tokens.surface2)
+              .border({
+                width: this.currentPlayerGlassTier() === opt.id ? 1 : 0,
+                color: this.currentPlayerGlassTier() === opt.id ? Tokens.accent : Color.Transparent
+              })
+              .alignItems(VerticalAlign.Center)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+              .accessibilityText(opt.label + (this.currentPlayerGlassTier() === opt.id ? '，已选中' : ''))
+              .onClick(() => {
+                Haptics.tick();
+                Mat.invalidate();
+                const picked: PlayerGlassTier = opt.id;
+                this.save((c: AppSettings) => {
+                  c.playerGlassTier = picked;
+                });
+                Toast.ok('播放页光感档次已切换为「' + playerGlassTierLabel(picked) + '」');
+              })
+            }, (opt: PlayerGlassTierMeta) => 'pgt_' + opt.id)
+          }
+          .width('100%')
+
+          Text('提示：对竖屏连刷互动圆钮即时生效；开启「播放画面控制按钮样式 -> 沉浸光感」或「播放页信息区按钮沉浸光感」后，点播播放页同步按该档次生效。')
+            .fontSize(11)
+            .lineHeight(16)
+            .fontColor(Tokens.dim2)
+            .width('100%')
+        }
+        .width('100%')
+        .padding({ left: 20, right: 20, top: 8, bottom: 26 })
+      }
+      .width('100%')
+      .constraintSize({ maxHeight: 580 })
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
     } else {
       Scroll() {
         Column({ space: 14 }) {
@@ -1409,6 +1780,20 @@ export struct SettingsAdvancedVisualPage {
                   }
                 }
               })
+              SettingsDivider()
+              SettingsLinkRow({
+                icon: $r('sys.symbol.circle_lefthalf_inset_filled'),
+                title: '播放页光感通透与反色档次',
+                subtitle: this.playerGlassTierRowSubtitle(),
+                valueText: this.dockGlowActive()
+                  ? playerGlassTierShortLabel(this.cfg.playerGlassTier)
+                  : '实色模式未启用',
+                showArrow: true,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('av_c_player', 420),
+                onTap: () => { this.openSheet('playerGlassTier'); }
+              })
+                .id('settings_av_player_glass_tier_row')
               SettingsDivider()
               SettingsToggleRow({
                 icon: $r('sys.symbol.message_fill'),

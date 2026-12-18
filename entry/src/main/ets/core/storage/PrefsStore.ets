@@ -123,10 +123,13 @@ import {
 import { Haptics } from '../../common/Haptics';
 import {
   DOCK_GLASS_STRENGTH_DEFAULT,
+  PLAYER_GLASS_TIER_DEFAULT,
+  PlayerGlassTier,
   TOP_BAR_MASK_DEFAULT,
   TopBarMaskStyle,
   isValidTopBarMaskStyle,
   normalizeDockGlassStrength,
+  normalizePlayerGlassTier,
   normalizeTopBarMaskStyle
 } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, MOTION_CLASSIC, MOTION_VIVID, Motion } from '../../common/Motion';
@@ -444,6 +447,7 @@ export interface AppSettings extends DockCustomSnapshot {
   upSpaceImmersive: boolean; // 用户主页与账号主页光感效果，强度与全局统一（默认关闭，开启增加渲染功耗）
   playerPanelImmersive: boolean; // 播放页信息区按钮与右下发布键沉浸光感实时反射（可选，默认关闭，开启增加额外功耗）
   playerControlsImmersive: boolean; // 播放界面控制按钮（播放页 & Story 竖屏连刷）沉浸光感（默认关闭即原始黑色模糊，开启增加额外功耗）
+  playerGlassTier: PlayerGlassTier; // 播放页光感通透与反色档次：'stable'（默认稳态高对比）| 'balanced'（均衡通透反色）| 'crystal'（极致纯透反色）
   danmakuComposeImmersive: boolean; // 发弹幕界面（视频与直播 / 竖屏连刷）玻璃材质效果，强度与全局光感统一（默认关闭，开启增加额外功耗）
   haptics: boolean;
   likeHaptics: boolean;
@@ -822,6 +826,7 @@ export function defaultAppSettings(): AppSettings {
     upSpaceImmersive: false,
     playerPanelImmersive: false,
     playerControlsImmersive: false,
+    playerGlassTier: PLAYER_GLASS_TIER_DEFAULT,
     danmakuComposeImmersive: false,
     haptics: true,
     likeHaptics: true,
@@ -1505,6 +1510,7 @@ export class PrefsStore {
         out.upSpaceImmersive = mergeBool('upSpaceImmersive', def.upSpaceImmersive);
         out.playerPanelImmersive = mergeBool('playerPanelImmersive', def.playerPanelImmersive);
         out.playerControlsImmersive = mergeBool('playerControlsImmersive', def.playerControlsImmersive);
+        out.playerGlassTier = normalizePlayerGlassTier(mergeStr('playerGlassTier', def.playerGlassTier));
         out.danmakuComposeImmersive = mergeBool('danmakuComposeImmersive', def.danmakuComposeImmersive);
         out.haptics = mergeBool('haptics', def.haptics);
         out.likeHaptics = mergeBool('likeHaptics', def.likeHaptics);
@@ -2284,6 +2290,7 @@ export class PrefsStore {
   static saveSettings(next: AppSettings): void {
     next.hdsOn = next.materialQuality !== 'smooth';
     next.dockGlassStrength = normalizeDockGlassStrength(next.dockGlassStrength);
+    next.playerGlassTier = normalizePlayerGlassTier(next.playerGlassTier);
     next.dockWidth = normalizeDockWidth(next.dockWidth);
     next.dockBottomOffsetVp = normalizeDockBottomOffset(next.dockBottomOffsetVp);
     next.dockDynamicBadgeMode = normalizeDockDynamicBadgeMode(next.dockDynamicBadgeMode);
@@ -2568,6 +2575,8 @@ export class PrefsStore {
     AppStorage.setOrCreate('upSpaceImmersive', cfg.upSpaceImmersive);
     AppStorage.setOrCreate('playerPanelImmersive', cfg.playerPanelImmersive);
     AppStorage.setOrCreate('playerControlsImmersive', cfg.playerControlsImmersive);
+    const resolvedPlayerGlassTier: PlayerGlassTier = normalizePlayerGlassTier(cfg.playerGlassTier);
+    AppStorage.setOrCreate(StorageKeys.PLAYER_GLASS_TIER, resolvedPlayerGlassTier);
     AppStorage.setOrCreate('danmakuComposeImmersive', cfg.danmakuComposeImmersive);
     AppStorage.setOrCreate('playerBottomDualColumn', cfg.playerBottomDualColumn);
     AppStorage.setOrCreate('playerWideSplitRatio', normalizeWideSplitRatio(cfg.playerWideSplitRatio));
@@ -2665,6 +2674,7 @@ export class PrefsStore {
       darkCoverDim: cfg.darkCoverDim,
       materialQuality: cfg.materialQuality,
       dockGlassStrength: normalizeDockGlassStrength(cfg.dockGlassStrength),
+      playerGlassTier: resolvedPlayerGlassTier,
       accentId: cfg.accentId,
       topBarMaskStyle: resolvedMaskStyle
     });

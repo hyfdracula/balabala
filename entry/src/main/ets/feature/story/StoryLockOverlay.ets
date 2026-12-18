@@ -1,4 +1,5 @@
-import { Mat } from '../../common/Mat';
+import { Mat, PLAYER_GLASS_TIER_DEFAULT, PlayerGlassTier } from '../../common/Mat';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
 
 /**
@@ -13,6 +14,7 @@ export struct StoryLockOverlay {
   @Prop immersiveActive: boolean = false;
   @Prop themeDark: boolean = false;
   @Prop materialQuality: string = 'exquisite';
+  @StorageLink(StorageKeys.PLAYER_GLASS_TIER) playerGlassTier: PlayerGlassTier = PLAYER_GLASS_TIER_DEFAULT;
 
   onUnlock: () => void = () => {};
 
@@ -31,7 +33,7 @@ export struct StoryLockOverlay {
         .height(46)
         .borderRadius(23)
         .backgroundColor(Mat.videoCtrlBg(this.immersiveActive, false, this.materialQuality, '#73000000'))
-        .backgroundEffect(Mat.videoCtrlEffect(this.immersiveActive, false, this.materialQuality))
+        .backgroundEffect(Mat.videoCtrlEffect(this.immersiveActive, false, this.materialQuality, undefined, false, this.playerGlassTier))
         .border(Mat.videoCtrlBorder(this.immersiveActive, false, this.materialQuality))
         .shadow(Mat.videoCtrlShadow(this.immersiveActive, false, this.materialQuality))
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })

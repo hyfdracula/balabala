@@ -208,6 +208,7 @@ export class DiagLog {
       return 'auth=' + (loggedIn ? 'in' : 'out') +
         ' | theme=' + s.themeMode + '/' + (dark ? (s.pureBlackDark ? 'amoled' : 'dark') : 'light') +
         ' | skin=' + (s.hdsOn ? 'glass' : 'solid') + '/' + s.materialQuality + '/glow=' + String(s.dockGlassStrength) +
+        (s.playerGlassTier !== 'stable' ? ('/pgt=' + s.playerGlassTier) : '') +
         ' | motion=' + s.motionMode + '/' + s.animationSpeed +
         ' | player=' + s.playerEngine + '/' + s.preferVideoCodec +
         '/wifi=' + String(s.wifiQuality) + '/cell=' + String(s.cellularQuality) +

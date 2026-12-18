@@ -4,7 +4,8 @@ import { EmoteRichInput, EmoteRichInputController } from '../../common/EmoteRich
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
-import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
+import { GLASS_STRENGTH_DEFAULT, Mat, PLAYER_GLASS_TIER_DEFAULT, PlayerGlassTier } from '../../common/Mat';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
 import { LiveDanmakuMsg, LiveEmoteItem, LiveEmotePackage, LiveSuperChatMsg } from '../../common/Types';
 import { LiveEmoteApi } from '../../core/live/LiveEmoteApi';
@@ -51,10 +52,11 @@ export struct PlayerLiveSuperChatBanner {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
+  @StorageLink(StorageKeys.PLAYER_GLASS_TIER) playerGlassTier: PlayerGlassTier = PLAYER_GLASS_TIER_DEFAULT;
   @StorageLink('playerControlsImmersive') playerControlsImmersive: boolean = PrefsStore.settings().playerControlsImmersive;
 
   private isLiveCtrlImmersiveActive(): boolean {
-    return this.glassStrength >= 0 && this.playerControlsImmersive && this.hdsOn && this.materialQuality !== 'smooth';
+    return this.glassStrength >= 0 && this.playerGlassTier.length > 0 && this.playerControlsImmersive && this.hdsOn && this.materialQuality !== 'smooth';
   }
 
   private useNativeLiveCtrlGlass(): boolean {
@@ -71,7 +73,8 @@ export struct PlayerLiveSuperChatBanner {
           inScope,
           this.materialQuality,
           '#CCFFFFFF',
-          this.glassStrength
+          this.glassStrength,
+          this.playerGlassTier
         )])
     }
     .id('live_fs_sc_banner_close')
@@ -89,7 +92,9 @@ export struct PlayerLiveSuperChatBanner {
       this.isLiveCtrlImmersiveActive(),
       inScope,
       this.materialQuality,
-      this.glassStrength
+      this.glassStrength,
+      false,
+      this.playerGlassTier
     ))
     .border(Mat.videoCtrlBorder(
       this.isLiveCtrlImmersiveActive(),
@@ -109,7 +114,8 @@ export struct PlayerLiveSuperChatBanner {
       inScope,
       this.themeDark,
       this.materialQuality,
-      this.glassStrength
+      this.glassStrength,
+      this.playerGlassTier
     ))
     .onClick(() => {
       Haptics.soft();

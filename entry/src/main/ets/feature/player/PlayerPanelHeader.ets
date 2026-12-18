@@ -1,7 +1,8 @@
 import { Haptics } from '../../common/Haptics';
-import { Mat } from '../../common/Mat';
+import { Mat, PLAYER_GLASS_TIER_DEFAULT, PlayerGlassTier } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
 import { AI_SUB_TABS, COMMENT_SORT_TABS } from './PlayerModels';
 
@@ -137,6 +138,7 @@ struct PanelGlassChip {
   @Prop visualOpacity: number = 1;
   @Prop visualScale: number = 1;
   @Prop interactionDisabled: boolean = false;
+  @StorageLink(StorageKeys.PLAYER_GLASS_TIER) playerGlassTier: PlayerGlassTier = PLAYER_GLASS_TIER_DEFAULT;
   onTap: () => void = () => {};
   @BuilderParam content: () => void;
 
@@ -155,7 +157,7 @@ struct PanelGlassChip {
     .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
     .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
     .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-    .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength, true))
+    .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength, true, this.playerGlassTier))
     .opacity(this.visualOpacity)
     .scale({ x: this.visualScale, y: this.visualScale, centerX: '50%', centerY: '50%' })
     .hitTestBehavior(this.interactionDisabled ? HitTestMode.None : HitTestMode.Default)
@@ -231,6 +233,7 @@ export struct PlayerPanelFloatingHeader {
 
   @StorageLink('windowRotating') windowRotating: boolean = false;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
+  @StorageLink(StorageKeys.PLAYER_GLASS_TIER) playerGlassTier: PlayerGlassTier = PLAYER_GLASS_TIER_DEFAULT;
   @State private capsuleOpacity: number = 1;
   @State private capsuleScale: number = 1;
 
@@ -263,11 +266,11 @@ export struct PlayerPanelFloatingHeader {
   }
 
   private fg(): ResourceColor {
-    return Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength, true);
+    return Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength, true, this.playerGlassTier);
   }
 
   private icon(): ResourceColor {
-    return Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength, true);
+    return Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength, true, this.playerGlassTier);
   }
 
   /** 无参响应式判定（消除多参 @Builder 按值传递在折叠展开/分栏比例变化时的标签冻结风险） */

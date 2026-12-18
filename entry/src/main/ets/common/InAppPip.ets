@@ -18,7 +18,7 @@ import {
   resolvePipQueueStatus,
   resolvePipSeekStepSec
 } from './InAppPipHelpers';
-import { GLASS_STRENGTH_DEFAULT, Mat } from './Mat';
+import { GLASS_STRENGTH_DEFAULT, Mat, PLAYER_GLASS_TIER_DEFAULT, PlayerGlassTier } from './Mat';
 import { ANIM_SPEED_BALANCED, Motion } from './Motion';
 import { SafeArea } from './SafeArea';
 import { StorageKeys } from './StorageKeys';
@@ -337,6 +337,7 @@ export struct InAppPipOverlay {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
+  @StorageLink(StorageKeys.PLAYER_GLASS_TIER) playerGlassTier: PlayerGlassTier = PLAYER_GLASS_TIER_DEFAULT;
   @StorageLink('playerControlsImmersive') playerControlsImmersive: boolean = PrefsStore.settings().playerControlsImmersive;
   @StorageLink(StorageKeys.IN_APP_PIP_SHOW_SEEK_BTNS) showSeekBtns: boolean = PrefsStore.settings().inAppPipShowSeekBtns;
   @StorageLink(StorageKeys.IN_APP_PIP_SHOW_EPISODE_BTNS) showEpisodeBtns: boolean = PrefsStore.settings().inAppPipShowEpisodeBtns;
@@ -1496,7 +1497,7 @@ export struct InAppPipOverlay {
   }
 
   private isPipCtrlImmersiveActive(): boolean {
-    return this.glassStrength >= 0 && this.playerControlsImmersive && this.hdsOn && this.materialQuality !== 'smooth';
+    return this.glassStrength >= 0 && this.playerGlassTier.length > 0 && this.playerControlsImmersive && this.hdsOn && this.materialQuality !== 'smooth';
   }
 
   private useNativePipCtrlGlass(): boolean {

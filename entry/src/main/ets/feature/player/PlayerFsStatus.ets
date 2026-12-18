@@ -1,6 +1,7 @@
 import { BusinessError, commonEventManager } from '@kit.BasicServicesKit';
 import { connection } from '@kit.NetworkKit';
-import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
+import { GLASS_STRENGTH_DEFAULT, Mat, PLAYER_GLASS_TIER_DEFAULT, PlayerGlassTier } from '../../common/Mat';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
 import { CompactNetworkKind, CompactNetworkStatus, NetUtil } from '../../core/net/NetUtil';
 import {
@@ -334,6 +335,7 @@ export struct PlayerFsClockTopBarPill {
   @Prop themeDark: boolean = true;
   @Prop materialQuality: string = '';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
+  @StorageLink(StorageKeys.PLAYER_GLASS_TIER) playerGlassTier: PlayerGlassTier = PLAYER_GLASS_TIER_DEFAULT;
 
   private flags(): FsStatusItemFlags {
     return { time: this.showTime, battery: this.showBattery, network: this.showNetwork };
@@ -349,12 +351,12 @@ export struct PlayerFsClockTopBarPill {
         Row({ space: 3.5 }) {
           SymbolGlyph($r('sys.symbol.clock'))
             .fontSize(this.wideBar ? 13 : 12)
-            .fontColor([Mat.videoCtrlSubIcon(this.immersiveActive, this.inScope, this.materialQuality, '#D9FFFFFF', this.glassStrength)])
+            .fontColor([Mat.videoCtrlSubIcon(this.immersiveActive, this.inScope, this.materialQuality, '#D9FFFFFF', this.glassStrength, this.playerGlassTier, true)])
             .flexShrink(0)
           Text(this.status.timeText !== '' ? this.status.timeText : formatNowClockText())
             .fontSize(this.itemFont())
             .fontWeight(FontWeight.Medium)
-            .fontColor(Mat.videoCtrlFg(this.immersiveActive, this.inScope, this.materialQuality, '#FFFFFF', this.glassStrength))
+            .fontColor(Mat.videoCtrlFg(this.immersiveActive, this.inScope, this.materialQuality, '#FFFFFF', this.glassStrength, this.playerGlassTier, true))
             .maxLines(1)
         }
         .alignItems(VerticalAlign.Center)
@@ -376,12 +378,12 @@ export struct PlayerFsClockTopBarPill {
             .fontSize(this.wideBar ? 13 : 12)
             .fontColor([this.status.networkKind === 'none'
               ? '#FBBF24'
-              : Mat.videoCtrlSubIcon(this.immersiveActive, this.inScope, this.materialQuality, '#D9FFFFFF', this.glassStrength)])
+              : Mat.videoCtrlSubIcon(this.immersiveActive, this.inScope, this.materialQuality, '#D9FFFFFF', this.glassStrength, this.playerGlassTier, true)])
             .flexShrink(0)
           Text(this.status.networkLabel !== '' ? this.status.networkLabel : '网络')
             .fontSize(this.itemFont())
             .fontWeight(FontWeight.Medium)
-            .fontColor(Mat.videoCtrlFg(this.immersiveActive, this.inScope, this.materialQuality, '#FFFFFF', this.glassStrength))
+            .fontColor(Mat.videoCtrlFg(this.immersiveActive, this.inScope, this.materialQuality, '#FFFFFF', this.glassStrength, this.playerGlassTier, true))
             .maxLines(1)
         }
         .alignItems(VerticalAlign.Center)
@@ -405,12 +407,12 @@ export struct PlayerFsClockTopBarPill {
               ? '#34D399'
               : ((this.status.batteryAvailable && this.status.batterySoc <= 20)
                 ? '#FF6B6B'
-                : Mat.videoCtrlSubIcon(this.immersiveActive, this.inScope, this.materialQuality, '#D9FFFFFF', this.glassStrength))])
+                : Mat.videoCtrlSubIcon(this.immersiveActive, this.inScope, this.materialQuality, '#D9FFFFFF', this.glassStrength, this.playerGlassTier, true))])
             .flexShrink(0)
           Text(this.status.batteryAvailable ? (this.status.batterySoc + '%') : '--%')
             .fontSize(this.itemFont())
             .fontWeight(FontWeight.Medium)
-            .fontColor(Mat.videoCtrlFg(this.immersiveActive, this.inScope, this.materialQuality, '#FFFFFF', this.glassStrength))
+            .fontColor(Mat.videoCtrlFg(this.immersiveActive, this.inScope, this.materialQuality, '#FFFFFF', this.glassStrength, this.playerGlassTier, true))
             .maxLines(1)
         }
         .alignItems(VerticalAlign.Center)
@@ -427,10 +429,10 @@ export struct PlayerFsClockTopBarPill {
     })
     .borderRadius(Tokens.rPill)
     .backgroundColor(Mat.videoCtrlBg(this.immersiveActive, this.inScope, this.materialQuality, '#55000000'))
-    .backgroundEffect(Mat.videoCtrlEffect(this.immersiveActive, this.inScope, this.materialQuality, this.glassStrength, true))
+    .backgroundEffect(Mat.videoCtrlEffect(this.immersiveActive, this.inScope, this.materialQuality, this.glassStrength, true, this.playerGlassTier))
     .border(Mat.videoCtrlBorder(this.immersiveActive, this.inScope, this.materialQuality, undefined, this.glassStrength))
     .shadow(Mat.videoCtrlShadow(this.immersiveActive, this.inScope, this.materialQuality))
-    .systemMaterial(Mat.videoCtrl(this.immersiveActive, false, this.inScope, this.themeDark, this.materialQuality, this.glassStrength))
+    .systemMaterial(Mat.videoCtrl(this.immersiveActive, false, this.inScope, this.themeDark, this.materialQuality, this.glassStrength, this.playerGlassTier))
     .alignItems(VerticalAlign.Center)
     .flexShrink(0)
     .hitTestBehavior(HitTestMode.None)

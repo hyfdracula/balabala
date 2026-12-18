@@ -1,9 +1,12 @@
 import {
   GLASS_STRENGTH_DEFAULT,
   Mat,
+  PLAYER_GLASS_TIER_DEFAULT,
+  PlayerGlassTier,
   TOP_BAR_MASK_DEFAULT,
   TopBarMaskStyle,
   normalizeGlassStrength,
+  normalizePlayerGlassTier,
   normalizeTopBarMaskStyle
 } from './Mat';
 import { StorageKeys } from './StorageKeys';
@@ -23,6 +26,7 @@ export interface ThemeAppearanceSnapshot {
   hdsOn: boolean;
   materialQuality: string;
   dockGlassStrength: number;
+  playerGlassTier: PlayerGlassTier;
   accentId: string;
   accentHex: string;
   topBarMaskStyle: TopBarMaskStyle;
@@ -37,6 +41,7 @@ export interface ThemeAppearanceInput {
   darkCoverDim?: boolean;
   materialQuality?: string;
   dockGlassStrength?: number;
+  playerGlassTier?: PlayerGlassTier;
   accentId?: string;
   accentHex?: string;
   topBarMaskStyle?: TopBarMaskStyle;
@@ -74,6 +79,7 @@ export function buildThemeAppearanceSnapshot(
   const baseDarkCoverDim: boolean = prev !== null ? prev.darkCoverDim : true;
   const baseQuality: string = prev !== null ? prev.materialQuality : 'exquisite';
   const baseGlass: number = prev !== null ? prev.dockGlassStrength : GLASS_STRENGTH_DEFAULT;
+  const basePlayerGlassTier: PlayerGlassTier = prev !== null ? prev.playerGlassTier : PLAYER_GLASS_TIER_DEFAULT;
   const baseAccentId: string = prev !== null ? prev.accentId : Tokens.accentId;
   const baseAccentHex: string = prev !== null ? prev.accentHex : Tokens.accent;
   const baseMask: TopBarMaskStyle = prev !== null ? prev.topBarMaskStyle : TOP_BAR_MASK_DEFAULT;
@@ -92,6 +98,9 @@ export function buildThemeAppearanceSnapshot(
   const dockGlassStrength: number = patch.dockGlassStrength !== undefined
     ? normalizeGlassStrength(patch.dockGlassStrength)
     : baseGlass;
+  const playerGlassTier: PlayerGlassTier = patch.playerGlassTier !== undefined
+    ? normalizePlayerGlassTier(patch.playerGlassTier)
+    : basePlayerGlassTier;
   const accentId: string = patch.accentId !== undefined && patch.accentId.trim() !== ''
     ? patch.accentId.trim()
     : baseAccentId;
@@ -113,6 +122,7 @@ export function buildThemeAppearanceSnapshot(
     prev.hdsOn !== hdsOn ||
     prev.materialQuality !== materialQuality ||
     prev.dockGlassStrength !== dockGlassStrength ||
+    prev.playerGlassTier !== playerGlassTier ||
     prev.accentId !== accentId ||
     prev.accentHex !== accentHex ||
     prev.topBarMaskStyle !== topBarMaskStyle ||
@@ -126,6 +136,7 @@ export function buildThemeAppearanceSnapshot(
     hdsOn: hdsOn,
     materialQuality: materialQuality,
     dockGlassStrength: dockGlassStrength,
+    playerGlassTier: playerGlassTier,
     accentId: accentId,
     accentHex: accentHex,
     topBarMaskStyle: topBarMaskStyle,
@@ -145,6 +156,7 @@ export function themeAppearanceEqual(a: ThemeAppearanceSnapshot | null, b: Theme
     a.hdsOn === b.hdsOn &&
     a.materialQuality === b.materialQuality &&
     a.dockGlassStrength === b.dockGlassStrength &&
+    a.playerGlassTier === b.playerGlassTier &&
     a.accentId === b.accentId &&
     a.accentHex === b.accentHex &&
     a.topBarMaskStyle === b.topBarMaskStyle &&
@@ -183,7 +195,8 @@ export function publishThemeAppearancePatch(patch: ThemeAppearanceInput): boolea
       prev.pureBlackDark !== next.pureBlackDark ||
       prev.materialQuality !== next.materialQuality ||
       prev.hdsOn !== next.hdsOn ||
-      prev.dockGlassStrength !== next.dockGlassStrength
+      prev.dockGlassStrength !== next.dockGlassStrength ||
+      prev.playerGlassTier !== next.playerGlassTier
     )) {
       Mat.invalidate();
     }

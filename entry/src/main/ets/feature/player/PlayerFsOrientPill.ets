@@ -1,5 +1,6 @@
 import { Haptics } from '../../common/Haptics';
-import { Mat } from '../../common/Mat';
+import { Mat, PLAYER_GLASS_TIER_DEFAULT, PlayerGlassTier } from '../../common/Mat';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
@@ -27,6 +28,7 @@ export struct VerticalFsLandscapePill {
   @Prop immersive: boolean = false;
   @Prop themeDark: boolean = false;
   @Prop materialQuality: string = 'exquisite';
+  @StorageLink(StorageKeys.PLAYER_GLASS_TIER) playerGlassTier: PlayerGlassTier = PLAYER_GLASS_TIER_DEFAULT;
 
   onTap: () => void = () => {};
   onTouchActive: (active: boolean) => void = () => {};
@@ -37,12 +39,12 @@ export struct VerticalFsLandscapePill {
         SymbolGlyph($r('sys.symbol.arrow_up_left_and_arrow_down_right'))
           .fontSize(13.5)
           .maxFontScale(1.15)
-          .fontColor([Mat.videoCtrlIcon(this.immersive, false, this.materialQuality, '#F2FFFFFF')])
+          .fontColor([Mat.videoCtrlIcon(this.immersive, false, this.materialQuality, '#F2FFFFFF', undefined, this.playerGlassTier)])
         Text(this.label)
           .fontSize(13)
           .maxFontScale(1.15)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Mat.videoCtrlFg(this.immersive, false, this.materialQuality, '#F2FFFFFF'))
+          .fontColor(Mat.videoCtrlFg(this.immersive, false, this.materialQuality, '#F2FFFFFF', undefined, this.playerGlassTier))
           .maxLines(1)
       }
       .id(this.btnId)
@@ -51,7 +53,7 @@ export struct VerticalFsLandscapePill {
       .padding({ left: 15, right: 16 })
       .borderRadius(VERTICAL_FS_PILL_HEIGHT_VP / 2)
       .backgroundColor(Mat.videoCtrlBg(this.immersive, false, this.materialQuality, '#CC202124'))
-      .backgroundEffect(Mat.videoCtrlEffect(this.immersive, false, this.materialQuality))
+      .backgroundEffect(Mat.videoCtrlEffect(this.immersive, false, this.materialQuality, undefined, false, this.playerGlassTier))
       .border(Mat.videoCtrlBorder(this.immersive, false, this.materialQuality, { width: 0.6, color: '#3DFFFFFF' }))
       .shadow(Mat.videoCtrlShadow(this.immersive, false, this.materialQuality))
       .alignItems(VerticalAlign.Center)
@@ -132,6 +134,7 @@ export struct PlayerFsOrientCtrlBtn {
   @Prop inScope: boolean = false;
   @Prop themeDark: boolean = false;
   @Prop materialQuality: string = 'exquisite';
+  @StorageLink(StorageKeys.PLAYER_GLASS_TIER) playerGlassTier: PlayerGlassTier = PLAYER_GLASS_TIER_DEFAULT;
 
   onTap: () => void = () => {};
 
@@ -141,12 +144,12 @@ export struct PlayerFsOrientCtrlBtn {
         SymbolGlyph($r('sys.symbol.rectangle_portrait_rotate'))
           .fontSize(this.iconSize)
           .maxFontScale(1.15)
-          .fontColor([Mat.videoCtrlIcon(this.immersive, this.inScope, this.materialQuality, '#FFFFFF')])
+          .fontColor([Mat.videoCtrlIcon(this.immersive, this.inScope, this.materialQuality, '#FFFFFF', undefined, this.playerGlassTier)])
         Text(this.targetPortrait ? '竖屏' : '横屏')
           .fontSize(this.fontSize)
           .maxFontScale(1.15)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Mat.videoCtrlFg(this.immersive, this.inScope, this.materialQuality, '#FFFFFF'))
+          .fontColor(Mat.videoCtrlFg(this.immersive, this.inScope, this.materialQuality, '#FFFFFF', undefined, this.playerGlassTier))
           .maxLines(1)
       }
       .id(this.btnId)
@@ -154,10 +157,10 @@ export struct PlayerFsOrientCtrlBtn {
       .padding({ left: this.padH, right: this.padH, top: this.padV, bottom: this.padV })
       .borderRadius(Tokens.rPill)
       .backgroundColor(Mat.videoCtrlBg(this.immersive, this.inScope, this.materialQuality, '#66000000'))
-      .backgroundEffect(Mat.videoCtrlEffect(this.immersive, this.inScope, this.materialQuality))
+      .backgroundEffect(Mat.videoCtrlEffect(this.immersive, this.inScope, this.materialQuality, undefined, false, this.playerGlassTier))
       .border(Mat.videoCtrlBorder(this.immersive, this.inScope, this.materialQuality))
       .shadow(Mat.videoCtrlShadow(this.immersive, this.inScope, this.materialQuality))
-      .systemMaterial(Mat.videoCtrl(this.immersive, true, this.inScope, this.themeDark, this.materialQuality))
+      .systemMaterial(Mat.videoCtrl(this.immersive, true, this.inScope, this.themeDark, this.materialQuality, undefined, this.playerGlassTier))
       .alignItems(VerticalAlign.Center)
       .flexShrink(0)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.93 })
@@ -169,7 +172,7 @@ export struct PlayerFsOrientCtrlBtn {
         SymbolGlyph($r('sys.symbol.rectangle_portrait_rotate'))
           .fontSize(this.iconSize)
           .maxFontScale(1.15)
-          .fontColor([Mat.videoCtrlIcon(this.immersive, this.inScope, this.materialQuality, '#FFFFFF')])
+          .fontColor([Mat.videoCtrlIcon(this.immersive, this.inScope, this.materialQuality, '#FFFFFF', undefined, this.playerGlassTier)])
       }
       .id(this.btnId)
       .accessibilityText(this.targetPortrait ? '切换竖屏全屏' : '切换横屏全屏')
@@ -177,10 +180,10 @@ export struct PlayerFsOrientCtrlBtn {
       .height(this.btnSize)
       .borderRadius(this.btnSize / 2)
       .backgroundColor(Mat.videoCtrlBg(this.immersive, this.inScope, this.materialQuality, '#66000000'))
-      .backgroundEffect(Mat.videoCtrlEffect(this.immersive, this.inScope, this.materialQuality))
+      .backgroundEffect(Mat.videoCtrlEffect(this.immersive, this.inScope, this.materialQuality, undefined, false, this.playerGlassTier))
       .border(Mat.videoCtrlBorder(this.immersive, this.inScope, this.materialQuality))
       .shadow(Mat.videoCtrlShadow(this.immersive, this.inScope, this.materialQuality))
-      .systemMaterial(Mat.videoCtrl(this.immersive, true, this.inScope, this.themeDark, this.materialQuality))
+      .systemMaterial(Mat.videoCtrl(this.immersive, true, this.inScope, this.themeDark, this.materialQuality, undefined, this.playerGlassTier))
       .flexShrink(0)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
       .onClick(() => {

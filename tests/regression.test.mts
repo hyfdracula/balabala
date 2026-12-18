@@ -270,6 +270,17 @@ import { ANIM_SPEED_BALANCED, ANIM_SPEED_ELEGANT, ANIM_SPEED_FAST, BloomWaveTrac
 import {
   darkFloatingGlassTintAlpha,
   floatingGlassInvertAllowed,
+  normalizePlayerGlassTier,
+  PLAYER_GLASS_TIER_BALANCED,
+  PLAYER_GLASS_TIER_CRYSTAL,
+  PLAYER_GLASS_TIER_DEFAULT,
+  PLAYER_GLASS_TIER_OPTIONS,
+  PLAYER_GLASS_TIER_STABLE,
+  playerGlassTierLabel,
+  playerGlassTierShortLabel,
+  playerPanelGlassInvertAllowed,
+  playerPanelGlassTintAlpha,
+  playerPanelGlassUsesStablePolarity,
   stableFloatingGlassTintAlpha,
   videoMinimalSymbolShadowSpec,
   videoStageBlurTintAlpha,
@@ -901,6 +912,13 @@ import {
   danmakuWithBlockedWord,
   danmakuWritePrefsToSettings
 } from '../entry/src/main/ets/core/danmaku/DanmakuPrefsModel.ets';
+import {
+  computePickedDanmakuCardFrame,
+  computePickedDanmakuFixedElapsedMs,
+  decideStageTapWithPickedDanmaku,
+  isActiveDanmakuPinned,
+  stepDanmakuMotion
+} from '../entry/src/main/ets/core/danmaku/DanmakuPinRules.ets';
 import { shouldDeferBackgroundViewport } from '../entry/src/main/ets/common/Adaptive.ets';
 import { buildStableSeasonCarouselItems } from '../entry/src/main/ets/feature/player/PlayerIntroTab.ets';
 import {
@@ -1017,12 +1035,14 @@ import {
   buildPlayerActionBarPreset,
   defaultPlayerActionBarConfig,
   detectPlayerActionBarPreset,
+  isPlayerActionBarTripleHidden,
   movePlayerActionBarItem,
   normalizePlayerActionBarConfig,
   orderedPlayerActionBarItemIds,
   playerActionBarConfigSignature,
   playerActionBarSummaryText,
   resolvePlayerActionBarLayout,
+  setPlayerActionBarTripleHidden,
   togglePlayerActionBarItem
 } from '../entry/src/main/ets/feature/player/PlayerActionBarConfig.ets';
 import {
@@ -7690,8 +7710,8 @@ describe('Suite 47: Player Comment Immersive Glass Hide/Show Stability (#416)', 
       'PlayerPage must route comment scroll hide/show through the pure state machine');
     assert.equal(headerSrc.includes('stableGlass: true'), true,
       'PlayerPanelFloatingHeader SlidingSegments must lock stable glass polarity to prevent black/white invert flicker');
-    assert.equal(headerSrc.includes('Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength, true)'), true,
-      'PanelGlassChip must use stablePolarity=true native ImmersiveMaterial');
+    assert.equal(headerSrc.includes('Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength, true, this.playerGlassTier)'), true,
+      'PanelGlassChip must use stablePolarity=true native ImmersiveMaterial with reactive playerGlassTier');
     assert.equal(matSrc.includes('stableCapsuleCache'), true,
       'Mat must cache stable-polarity native capsules independently of auto-invert capsules');
   });
@@ -10939,7 +10959,7 @@ describe('Suite 63: Video-Stage Glass Contrast Policy & Brightness/Volume HUD Re
 
     // Brother HUD overlays: PlayerFsStatus, Story & LivePlayerPage stay aligned
     assert.equal(playerFsStatusSrc.includes("@StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;"), true);
-    assert.equal(playerFsStatusSrc.includes('this.glassStrength, true)'), true);
+    assert.equal(playerFsStatusSrc.includes('Mat.videoCtrlEffect(this.immersiveActive, this.inScope, this.materialQuality, this.glassStrength, true, this.playerGlassTier)'), true);
     assert.equal(storyOverlaySrc.includes('@Prop glassStrength: number = GLASS_STRENGTH_DEFAULT;'), true);
     assert.equal(storyOverlaySrc.includes('const STORY_HUD_TEXT_SHADOW: Array<ShadowOptions>'), true);
     assert.equal(storyPageSrc.includes('glassStrength: this.glassStrength'), true);
@@ -19903,5 +19923,504 @@ describe('Suite 108: Listen-Video / Listen-Music Background-Return Desync, Pause
     // Zero literal Emoji in newly introduced pure module
     const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
     assert.equal(emojiRe.test(transitionSrc), false, 'PlayPauseTransition.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 109: Player Glass Transparency & Auto-Invert Tier Policy (#461)
+// ============================================================================
+describe('Suite 109: Player Glass Transparency & Auto-Invert Tier Policy (#461)', () => {
+  it('defaults to stable tier, normalizes arbitrary inputs, and exposes 3 complete tier descriptors', () => {
+    assert.equal(PLAYER_GLASS_TIER_DEFAULT, PLAYER_GLASS_TIER_STABLE);
+    assert.equal(defaultAppSettings().playerGlassTier, PLAYER_GLASS_TIER_STABLE);
+    assert.equal(normalizePlayerGlassTier(undefined), PLAYER_GLASS_TIER_STABLE);
+    assert.equal(normalizePlayerGlassTier(''), PLAYER_GLASS_TIER_STABLE);
+    assert.equal(normalizePlayerGlassTier('invalid'), PLAYER_GLASS_TIER_STABLE);
+    assert.equal(normalizePlayerGlassTier('stable'), PLAYER_GLASS_TIER_STABLE);
+    assert.equal(normalizePlayerGlassTier('balanced'), PLAYER_GLASS_TIER_BALANCED);
+    assert.equal(normalizePlayerGlassTier('crystal'), PLAYER_GLASS_TIER_CRYSTAL);
+
+    assert.equal(PLAYER_GLASS_TIER_OPTIONS.length, 3);
+    assert.deepEqual(
+      PLAYER_GLASS_TIER_OPTIONS.map((o) => o.id),
+      [PLAYER_GLASS_TIER_STABLE, PLAYER_GLASS_TIER_BALANCED, PLAYER_GLASS_TIER_CRYSTAL]
+    );
+    assert.equal(playerGlassTierLabel('stable'), '稳态高对比');
+    assert.equal(playerGlassTierShortLabel('balanced'), '均衡通透');
+    assert.equal(playerGlassTierShortLabel('crystal'), '极致纯透');
+    assert.equal(playerPanelGlassUsesStablePolarity(PLAYER_GLASS_TIER_STABLE), true);
+    assert.equal(playerPanelGlassUsesStablePolarity(PLAYER_GLASS_TIER_BALANCED), false);
+    assert.equal(playerPanelGlassUsesStablePolarity(PLAYER_GLASS_TIER_CRYSTAL), false);
+  });
+
+  it('restores light-mode auto colorInvert and tiered transparency on player panel glass while keeping dark/low-compute safe', () => {
+    // Default stable tier stays identical to #416
+    assert.equal(playerPanelGlassInvertAllowed(false, 80, false, PLAYER_GLASS_TIER_STABLE), false);
+    assert.equal(playerPanelGlassInvertAllowed(false, 100, false, PLAYER_GLASS_TIER_STABLE), false);
+    assert.equal(
+      playerPanelGlassTintAlpha(false, 80, false, PLAYER_GLASS_TIER_STABLE),
+      Math.round(stableFloatingGlassTintAlpha(false, 80, false))
+    );
+
+    // Balanced & crystal restore light-mode native colorInvert at >=60% on non-low-compute devices
+    assert.equal(playerPanelGlassInvertAllowed(false, 59, false, PLAYER_GLASS_TIER_BALANCED), false);
+    assert.equal(playerPanelGlassInvertAllowed(false, 60, false, PLAYER_GLASS_TIER_BALANCED), true);
+    assert.equal(playerPanelGlassInvertAllowed(false, 100, false, PLAYER_GLASS_TIER_CRYSTAL), true);
+    // Dark theme and low-compute devices never enable native invert on panel glass
+    assert.equal(playerPanelGlassInvertAllowed(true, 100, false, PLAYER_GLASS_TIER_CRYSTAL), false);
+    assert.equal(playerPanelGlassInvertAllowed(false, 100, true, PLAYER_GLASS_TIER_CRYSTAL), false);
+
+    // Strict transparency ordering at light mode 60%, 80%, 100%: stable > balanced > crystal (treating -1 as 0)
+    const normA = (v: number): number => (v < 0 ? 0 : v);
+    for (const s of [60, 80, 100]) {
+      const aStable = normA(playerPanelGlassTintAlpha(false, s, false, PLAYER_GLASS_TIER_STABLE));
+      const aBalanced = normA(playerPanelGlassTintAlpha(false, s, false, PLAYER_GLASS_TIER_BALANCED));
+      const aCrystal = normA(playerPanelGlassTintAlpha(false, s, false, PLAYER_GLASS_TIER_CRYSTAL));
+      assert.ok(aStable > aBalanced && aBalanced > aCrystal,
+        `light panel tint at ${s}% must strictly decrease: stable(${aStable}) > balanced(${aBalanced}) > crystal(${aCrystal})`);
+    }
+    // Crystal light mode yields zero-tint (-1 => materialColor undefined) at 80% and 100%
+    assert.equal(playerPanelGlassTintAlpha(false, 80, false, PLAYER_GLASS_TIER_CRYSTAL), -1);
+    assert.equal(playerPanelGlassTintAlpha(false, 100, false, PLAYER_GLASS_TIER_CRYSTAL), -1);
+    assert.ok(playerPanelGlassTintAlpha(false, 80, true, PLAYER_GLASS_TIER_CRYSTAL) > 0);
+    assert.equal(playerPanelGlassTintAlpha(false, 90, true, PLAYER_GLASS_TIER_CRYSTAL), -1);
+
+    // Dark theme panel glass also becomes monotonically lighter across tiers while staying readable
+    for (const s of [60, 80, 100]) {
+      const dStable = playerPanelGlassTintAlpha(true, s, false, PLAYER_GLASS_TIER_STABLE);
+      const dBalanced = playerPanelGlassTintAlpha(true, s, false, PLAYER_GLASS_TIER_BALANCED);
+      const dCrystal = playerPanelGlassTintAlpha(true, s, false, PLAYER_GLASS_TIER_CRYSTAL);
+      assert.ok(dStable > dBalanced && dBalanced > dCrystal && dCrystal >= 0x20);
+    }
+  });
+
+  it('unlocks bidirectional auto colorInvert & zero-tint crystal glass on video buttons while protecting HUD readability', () => {
+    // Default stable tier stays locked off
+    assert.equal(videoStageGlassInvertAllowed(100, false, PLAYER_GLASS_TIER_STABLE, false), false);
+    // Balanced & crystal enable native invert for interactive buttons >= 60%, never for lowCompute or HUD
+    assert.equal(videoStageGlassInvertAllowed(59, false, PLAYER_GLASS_TIER_BALANCED, false), false);
+    assert.equal(videoStageGlassInvertAllowed(60, false, PLAYER_GLASS_TIER_BALANCED, false), true);
+    assert.equal(videoStageGlassInvertAllowed(100, false, PLAYER_GLASS_TIER_CRYSTAL, false), true);
+    assert.equal(videoStageGlassInvertAllowed(100, true, PLAYER_GLASS_TIER_CRYSTAL, false), false);
+    assert.equal(videoStageGlassInvertAllowed(100, false, PLAYER_GLASS_TIER_BALANCED, true), false);
+    assert.equal(videoStageGlassInvertAllowed(100, false, PLAYER_GLASS_TIER_CRYSTAL, true), false);
+
+    // Interactive button tint ordering at 60%, 80%, 100%: stable > balanced > crystal
+    const normA = (v: number): number => (v < 0 ? 0 : v);
+    for (const s of [60, 80, 100]) {
+      const bStable = normA(videoStageGlassTintAlpha(s, false, false, false, PLAYER_GLASS_TIER_STABLE));
+      const bBalanced = normA(videoStageGlassTintAlpha(s, false, false, false, PLAYER_GLASS_TIER_BALANCED));
+      const bCrystal = normA(videoStageGlassTintAlpha(s, false, false, false, PLAYER_GLASS_TIER_CRYSTAL));
+      assert.ok(bStable > bBalanced && bBalanced > bCrystal,
+        `video button tint at ${s}% must strictly decrease: stable(${bStable}) > balanced(${bBalanced}) > crystal(${bCrystal})`);
+    }
+    // Crystal tier achieves zero-tint (-1 => materialColor undefined) at >= 90% exquisite and >= 95% soft
+    assert.equal(videoStageGlassTintAlpha(90, false, false, false, PLAYER_GLASS_TIER_CRYSTAL), -1);
+    assert.equal(videoStageGlassTintAlpha(100, false, false, false, PLAYER_GLASS_TIER_CRYSTAL), -1);
+    assert.ok(videoStageGlassTintAlpha(90, true, false, false, PLAYER_GLASS_TIER_CRYSTAL) > 0);
+    assert.equal(videoStageGlassTintAlpha(95, true, false, false, PLAYER_GLASS_TIER_CRYSTAL), -1);
+
+    // HUD pills never drop to zero-tint even in crystal tier, and stay strictly lighter across tiers
+    const hStable = videoStageGlassTintAlpha(100, false, false, true, PLAYER_GLASS_TIER_STABLE);
+    const hBalanced = videoStageGlassTintAlpha(100, false, false, true, PLAYER_GLASS_TIER_BALANCED);
+    const hCrystal = videoStageGlassTintAlpha(100, false, false, true, PLAYER_GLASS_TIER_CRYSTAL);
+    assert.ok(hStable > hBalanced && hBalanced > hCrystal && hCrystal >= 0x48);
+
+    // Non-native Rosen blur fallback mirrors the 3-tier progression cleanly
+    assert.ok(
+      videoStageBlurTintAlpha(100, false, false, PLAYER_GLASS_TIER_STABLE) >
+      videoStageBlurTintAlpha(100, false, false, PLAYER_GLASS_TIER_BALANCED)
+    );
+    assert.ok(
+      videoStageBlurTintAlpha(100, false, false, PLAYER_GLASS_TIER_BALANCED) >
+      videoStageBlurTintAlpha(100, false, false, PLAYER_GLASS_TIER_CRYSTAL)
+    );
+    assert.equal(videoStageBlurTintAlpha(100, false, false, PLAYER_GLASS_TIER_CRYSTAL), 0x29);
+  });
+
+  it('isolates playerGlassTier to appearance domain and locks down full-repo wiring across Mat, Prefs, Player, Story & Settings', () => {
+    const a = defaultAppSettings();
+    const b = defaultAppSettings();
+    b.playerGlassTier = PLAYER_GLASS_TIER_CRYSTAL;
+    const diff = computeChangedPrefsDomains(a, b);
+    assert.equal(diff.appearance, true);
+    assert.equal(diff.playback, false);
+    assert.equal(diff.danmaku, false);
+    assert.equal(diff.filter, false);
+    assert.equal(diff.general, false);
+
+    const matSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/Mat.ets'), 'utf8');
+    const storageKeysSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/StorageKeys.ets'), 'utf8');
+    const themeAppSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/ThemeAppearance.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+    const headerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPanelHeader.ets'), 'utf8');
+    const fsStatusSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerFsStatus.ets'), 'utf8');
+    const gestureOvSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerGestureOverlay.ets'), 'utf8');
+    const liveViewSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerLiveView.ets'), 'utf8');
+    const segSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/SlidingSegment.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const avSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsAdvancedVisualPage.ets'), 'utf8');
+    const regSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+    const policySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/GlassPolicy.ets'), 'utf8');
+
+    // Panel glass uses bidirectional sys.color.font_primary / icon_primary for light-mode auto-invert,
+    // while video-stage buttons strictly keep sys.color.font_on_primary inside WithTheme(DARK) to prevent black-on-black on #000000 letterbox
+    assert.equal(matSrc.includes("return $r('sys.color.icon_primary');"), true);
+    assert.equal(matSrc.includes("return $r('sys.color.font_primary');"), true);
+    assert.equal(matSrc.includes("return $r('sys.color.font_on_primary');"), true);
+    const storyOrbIconIdx = matSrc.indexOf('static storyOrbIcon(');
+    const storyOrbBgIdx = matSrc.indexOf('static storyOrbBg(');
+    assert.ok(storyOrbIconIdx > 0 && storyOrbBgIdx > storyOrbIconIdx);
+    const storyOrbIconBody = matSrc.slice(storyOrbIconIdx, storyOrbBgIdx);
+    assert.equal(storyOrbIconBody.includes("return $r('sys.color.font_on_primary');"), true);
+    assert.equal(storyOrbIconBody.includes("sys.color.icon_primary"), false);
+    const videoCtrlIconIdx = matSrc.indexOf('static videoCtrlIcon(');
+    const videoCtrlDividerIdx = matSrc.indexOf('static videoCtrlDivider(');
+    assert.ok(videoCtrlIconIdx > 0 && videoCtrlDividerIdx > videoCtrlIconIdx);
+    const videoCtrlFgBody = matSrc.slice(videoCtrlIconIdx, videoCtrlDividerIdx);
+    assert.equal(videoCtrlFgBody.includes("return $r('sys.color.font_on_primary');"), true);
+    assert.equal(videoCtrlFgBody.includes("sys.color.icon_primary"), false);
+    assert.equal(videoCtrlFgBody.includes("sys.color.font_primary"), false);
+    assert.equal(matSrc.includes('cachedPlayerGlassTier'), true);
+    assert.equal(matSrc.includes('playerPanelGlassInvertAllowed('), true);
+    assert.equal(matSrc.includes('playerPanelGlassTintAlpha('), true);
+
+    // Closed-loop persistence + ThemeAppearance + Backup + reactive StorageLink consumers
+    assert.equal(storageKeysSrc.includes("PLAYER_GLASS_TIER: string = 'playerGlassTier'"), true);
+    assert.equal(themeAppSrc.includes('playerGlassTier: PlayerGlassTier'), true);
+    assert.equal(prefsSrc.includes('out.playerGlassTier = normalizePlayerGlassTier('), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.PLAYER_GLASS_TIER, resolvedPlayerGlassTier)'), true);
+    assert.equal(backupSrc.includes("'playerGlassTier'"), true);
+
+    assert.equal(headerSrc.includes('@StorageLink(StorageKeys.PLAYER_GLASS_TIER)'), true);
+    assert.equal(headerSrc.includes('Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength, true, this.playerGlassTier)'), true);
+    assert.equal(fsStatusSrc.includes('Mat.videoCtrlEffect(this.immersiveActive, this.inScope, this.materialQuality, this.glassStrength, true, this.playerGlassTier)'), true);
+    assert.equal(playerSrc.includes('Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, this.glassStrength, true, this.playerGlassTier)'), true);
+    assert.equal(playerSrc.includes('Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), false, inScope, this.themeDark, this.materialQuality, this.glassStrength, this.playerGlassTier)'), true);
+    assert.equal(gestureOvSrc.includes("Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF', this.glassStrength)"), false, 'all HUD videoCtrlFg calls in PlayerGestureOverlay must pass playerGlassTier + isHud=true');
+    assert.equal(liveViewSrc.includes('this.playerGlassTier'), true);
+    assert.equal(segSrc.includes('@StorageLink(StorageKeys.PLAYER_GLASS_TIER)'), true);
+    assert.equal(playerSrc.includes('@StorageLink(StorageKeys.PLAYER_GLASS_TIER)'), true);
+    assert.equal(storySrc.includes('@StorageLink(StorageKeys.PLAYER_GLASS_TIER)'), true);
+
+    // Settings UI & search index
+    assert.equal(avSrc.includes(".id('settings_av_player_glass_tier_row')"), true);
+    assert.equal(avSrc.includes(".id('player_glass_tier_opt_' + opt.id)"), true);
+    assert.equal(avSrc.includes("this.activeSheet === 'playerGlassTier'"), true);
+    assert.equal(regSrc.includes('浅色反色'), true);
+    assert.equal(regSrc.includes('极致纯透'), true);
+
+    // Zero literal Emoji in updated GlassPolicy & SettingsAdvancedVisualPage
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(policySrc), false, 'GlassPolicy.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(avSrc), false, 'SettingsAdvancedVisualPage.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 110: Picked Danmaku Outside-Tap Auto-Dismiss & Single-Danmaku Freeze/Resume (#467)
+// ============================================================================
+describe('Suite 110: Picked Danmaku Outside-Tap Auto-Dismiss & Single-Danmaku Freeze/Resume (#467)', () => {
+  it('freezes only the pinned rolling or fixed danmaku and smoothly resumes scrolling on release', () => {
+    // Active UID primary matching prevents empty-id collision
+    assert.equal(isActiveDanmakuPinned(7, 7, '', ''), true);
+    assert.equal(isActiveDanmakuPinned(8, 7, '', ''), false);
+    assert.equal(isActiveDanmakuPinned(8, 7, 'dm_1', 'dm_1'), false, 'activeUid takes precedence over itemId');
+    assert.equal(isActiveDanmakuPinned(8, -1, 'dm_1', 'dm_1'), true, 'fallback by non-empty itemId when uid unset');
+    assert.equal(isActiveDanmakuPinned(8, -1, '', ''), false, 'never matches empty ids when unpinned');
+
+    // Rolling danmaku freezes exact x while pinned (even near left edge) and resumes smoothly on unpin
+    const frozenScroll = stepDanmakuMotion({
+      isPinned: true,
+      x: 240,
+      width: 120,
+      speedPxPerSec: 150,
+      dtSec: 0.05,
+      clockMs: 12000,
+      spawnedAtMs: 9000,
+      durationMs: 11000,
+      pinnedFixedElapsedMs: 0
+    });
+    assert.equal(frozenScroll.alive, true);
+    assert.equal(frozenScroll.nextX, 240);
+
+    const frozenNearLeftEdge = stepDanmakuMotion({
+      isPinned: true,
+      x: -160,
+      width: 120,
+      speedPxPerSec: 150,
+      dtSec: 0.05,
+      clockMs: 14000,
+      spawnedAtMs: 9000,
+      durationMs: 11000,
+      pinnedFixedElapsedMs: 0
+    });
+    assert.equal(frozenNearLeftEdge.alive, true, 'pinned scrolling danmaku must not vanish while menu is open');
+    assert.equal(frozenNearLeftEdge.nextX, -160);
+
+    const resumedScroll = stepDanmakuMotion({
+      isPinned: false,
+      x: 240,
+      width: 120,
+      speedPxPerSec: 150,
+      dtSec: 0.05,
+      clockMs: 12050,
+      spawnedAtMs: 9000,
+      durationMs: 11000,
+      pinnedFixedElapsedMs: 0
+    });
+    assert.equal(resumedScroll.alive, true);
+    assert.equal(resumedScroll.nextX, 232.5);
+
+    const expiredScroll = stepDanmakuMotion({
+      isPinned: false,
+      x: -145,
+      width: 120,
+      speedPxPerSec: 150,
+      dtSec: 0.05,
+      clockMs: 18000,
+      spawnedAtMs: 9000,
+      durationMs: 11000,
+      pinnedFixedElapsedMs: 0
+    });
+    assert.equal(expiredScroll.alive, false);
+
+    // Fixed top/bottom danmaku freezes remaining lifetime across playback speed and resumes naturally
+    const elapsed = computePickedDanmakuFixedElapsedMs(11200, 10000, 3600);
+    assert.equal(elapsed, 1200);
+    assert.equal(computePickedDanmakuFixedElapsedMs(9000, 10000, 3600), 0);
+    assert.equal(computePickedDanmakuFixedElapsedMs(20000, 10000, 3600), 3600);
+
+    const frozenFixed = stepDanmakuMotion({
+      isPinned: true,
+      x: 180,
+      width: 140,
+      speedPxPerSec: 0,
+      dtSec: 0.016,
+      clockMs: 19200,
+      spawnedAtMs: 10000,
+      durationMs: 3600,
+      pinnedFixedElapsedMs: elapsed
+    });
+    assert.equal(frozenFixed.alive, true);
+    assert.equal(frozenFixed.nextSpawnedAtMs, 18000, 'spawnedAtMs shifts to keep remaining 2400ms frozen');
+
+    const resumedFixedStillAlive = stepDanmakuMotion({
+      isPinned: false,
+      x: 180,
+      width: 140,
+      speedPxPerSec: 0,
+      dtSec: 0.016,
+      clockMs: 20000,
+      spawnedAtMs: frozenFixed.nextSpawnedAtMs,
+      durationMs: 3600,
+      pinnedFixedElapsedMs: 0
+    });
+    assert.equal(resumedFixedStillAlive.alive, true);
+
+    const resumedFixedExpired = stepDanmakuMotion({
+      isPinned: false,
+      x: 180,
+      width: 140,
+      speedPxPerSec: 0,
+      dtSec: 0.016,
+      clockMs: 21700,
+      spawnedAtMs: frozenFixed.nextSpawnedAtMs,
+      durationMs: 3600,
+      pinnedFixedElapsedMs: 0
+    });
+    assert.equal(resumedFixedExpired.alive, false);
+  });
+
+  it('arbitrates outside taps cleanly and clamps picked card frame across phone/foldable/tablet stages', () => {
+    // When picked menu is open, any stage tap dismisses ONLY (never re-picks or toggles controls)
+    assert.equal(decideStageTapWithPickedDanmaku(true, true), 'dismiss_only');
+    assert.equal(decideStageTapWithPickedDanmaku(true, false), 'dismiss_only');
+    // When closed, normal pick vs controls toggle applies
+    assert.equal(decideStageTapWithPickedDanmaku(false, true), 'pick_danmaku');
+    assert.equal(decideStageTapWithPickedDanmaku(false, false), 'toggle_controls');
+
+    // Landscape phone fullscreen (823x374) -> explicit <=392 width, inside safe bounds
+    const land = computePickedDanmakuCardFrame(823, 374, 22, 68);
+    assert.equal(land.width, 392);
+    assert.equal(land.x, 22);
+    assert.equal(land.y, 68);
+
+    // Portrait phone stage (360x202) -> explicit width fits stageW - 2*sidePad, y clamped above bottom
+    const port = computePickedDanmakuCardFrame(360, 202, 12, 160);
+    assert.equal(port.width, 336);
+    assert.equal(port.x, 12);
+    assert.equal(port.y <= 202 - 96 - 10, true, 'clamps y inside portrait stage height');
+
+    // Pura X compact stage (326x180)
+    const pura = computePickedDanmakuCardFrame(326, 180, 12, 120);
+    assert.equal(pura.width, 302);
+    assert.equal(pura.x, 12);
+    assert.equal(pura.y, 74);
+  });
+
+  it('locks down #467 backdrop auto-dismiss, Z-order above controls & danmaku pin/resume wiring across PlayerPage and DanmakuOverlay', () => {
+    const pinRulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/danmaku/DanmakuPinRules.ets'), 'utf8');
+    const dmOverlaySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/danmaku/DanmakuOverlay.ets'), 'utf8');
+    const pickedOverlaySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPickedDanmakuOverlay.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+
+    // DanmakuOverlay pin/freeze/resume & lane avoidance
+    assert.equal(dmOverlaySrc.includes('setPinnedDanmaku(item: DanmakuItem | null): void'), true);
+    assert.equal(dmOverlaySrc.includes('onBridgePinnedChange('), true);
+    assert.equal(dmOverlaySrc.includes('stepDanmakuMotion({'), true);
+    assert.equal(dmOverlaySrc.includes('drawPinnedDanmakuBackdrop('), true);
+    assert.equal(dmOverlaySrc.includes('if (this.isActivePinned(a) && (a.x + a.width) > 0)'), true);
+    assert.equal(dmOverlaySrc.includes('this.clearPinnedState();'), true);
+
+    // PlayerPickedDanmakuOverlay dedicated backdrop, WithTheme(DARK), explicit width, semantic IDs & hit target
+    assert.equal(pickedOverlaySrc.includes('WithTheme({ colorMode: ThemeColorMode.DARK })'), true);
+    assert.equal(pickedOverlaySrc.includes(".id('player_picked_dm_backdrop')"), true);
+    assert.equal(pickedOverlaySrc.includes(".id('player_picked_dm_card')"), true);
+    assert.equal(pickedOverlaySrc.includes(".id('player_picked_dm_close')"), true);
+    assert.equal(pickedOverlaySrc.includes('.width(this.cardFrame().width)'), true);
+    assert.equal(pickedOverlaySrc.includes('.responseRegion({ x: -8, y: -8, width: 40, height: 40 })'), true);
+    assert.equal(pickedOverlaySrc.includes('PanGesture({ fingers: 1, direction: PanDirection.All, distance: 12 })'), true);
+
+    // PlayerPage mounts PlayerPickedDanmakuOverlay ABOVE controls bar (after controlsVisible block)
+    const controlsIdx = playerSrc.indexOf('if (this.controlsVisible && !this.screenLocked && !this.isVideoCollapsedActive())');
+    const pickedOverlayIdx = playerSrc.indexOf('PlayerPickedDanmakuOverlay({');
+    assert.equal(controlsIdx > 0 && pickedOverlayIdx > controlsIdx, true, 'PlayerPickedDanmakuOverlay must render above controls overlay so outside taps always dismiss cleanly');
+
+    // Single-exit dismissal: only dismissPickedDanmaku assigns this.pickedDanmaku = null
+    const rawNullAssigns = playerSrc.match(/this\.pickedDanmaku\s*=\s*null;/g) ?? [];
+    assert.equal(rawNullAssigns.length, 1, 'all dismissals in PlayerPage must route through dismissPickedDanmaku()');
+    assert.equal(playerSrc.includes('this.dmHitBridge.setPinnedDanmaku(dm);'), true);
+    assert.equal(playerSrc.includes('this.dmHitBridge.setPinnedDanmaku(null);'), true);
+    assert.equal(playerSrc.includes('decideStageTapWithPickedDanmaku(hadPickedDm, hitDm !== null)'), true);
+    assert.equal(playerSrc.includes('if (this.pickedDanmaku !== null) {\r\n      this.dismissPickedDanmaku();\r\n      return true;') ||
+      playerSrc.includes('if (this.pickedDanmaku !== null) {\n      this.dismissPickedDanmaku();\n      return true;'), true, 'closeTopOpenSheet must close pickedDanmaku first');
+
+    // Additional lifecycle guards: collapsing video or entering audio-only mode must also unpin picked danmaku
+    const collapseIdx = playerSrc.indexOf('private setVideoCollapsed(');
+    const collapseEndIdx = playerSrc.indexOf('const apply = (): void => {', collapseIdx);
+    assert.ok(collapseIdx > 0 && collapseEndIdx > collapseIdx);
+    assert.equal(playerSrc.slice(collapseIdx, collapseEndIdx).includes('this.dismissPickedDanmaku();'), true);
+
+    const audioOnlyIdx = playerSrc.indexOf('private async toggleAudioOnlyMode(');
+    const audioOnlyEndIdx = playerSrc.indexOf('this.syncAutoSystemPiP();', audioOnlyIdx);
+    assert.ok(audioOnlyIdx > 0 && audioOnlyEndIdx > audioOnlyIdx);
+    assert.equal(playerSrc.slice(audioOnlyIdx, audioOnlyEndIdx).includes('this.dismissPickedDanmaku();'), true);
+
+    // Zero literal Emoji in newly introduced modules
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(pinRulesSrc), false, 'DanmakuPinRules.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(pickedOverlaySrc), false, 'PlayerPickedDanmakuOverlay.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 111: Hide Standalone Triple Button Direct Toggle, Search & Divider Guard (#468)
+// ============================================================================
+describe('Suite 111: Hide Standalone Triple Button Direct Toggle, Search & Divider Guard (#468)', () => {
+  it('hides standalone triple cleanly while preserving remaining 5 items and restores triple to semantic slot', () => {
+    const def = defaultPlayerActionBarConfig();
+    assert.equal(isPlayerActionBarTripleHidden(def), false);
+
+    // Hiding triple from default 6 items preserves exact order of the other 5 items
+    const fiveItems = setPlayerActionBarTripleHidden(def.items, true);
+    assert.deepEqual(fiveItems, [
+      ACTION_BAR_LIKE,
+      ACTION_BAR_COIN,
+      ACTION_BAR_FAV,
+      ACTION_BAR_SHARE,
+      ACTION_BAR_WATCH_LATER
+    ]);
+    const hiddenCfg = { items: fiveItems, spacing: 'standard' as const, tripleLongPressOnly: false };
+    assert.equal(isPlayerActionBarTripleHidden(hiddenCfg), true);
+    assert.equal(playerActionBarSummaryText(hiddenCfg), '5 项 · 已隐藏三连');
+    assert.equal(
+      playerActionBarSummaryText({ items: fiveItems, spacing: 'relaxed' as const, tripleLongPressOnly: false }),
+      '5 项 · 宽松 · 无三连'
+    );
+
+    // Hiding triple on standard 358vp phone widens remaining 5 buttons cleanly without wrapping
+    const plan5 = resolvePlayerActionBarLayout(hiddenCfg, 358, false);
+    const plan6 = resolvePlayerActionBarLayout(def, 358, false);
+    assert.equal(plan5.rows.length, 1);
+    assert.equal(plan5.rows[0].ids.length, 5);
+    assert.ok(plan5.estimatedItemWidthVp > plan6.estimatedItemWidthVp + 8);
+
+    // Re-enabling triple inserts it directly back after fav (restoring exact default order)
+    const restored = setPlayerActionBarTripleHidden(fiveItems, false);
+    assert.deepEqual(restored, DEFAULT_PLAYER_ACTION_BAR_ITEMS);
+    assert.equal(detectPlayerActionBarPreset({ items: restored, spacing: 'standard', tripleLongPressOnly: false }), 'default');
+
+    // Idempotent when already hidden or already visible
+    assert.deepEqual(setPlayerActionBarTripleHidden(fiveItems, true), fiveItems);
+    assert.deepEqual(setPlayerActionBarTripleHidden(restored, false), restored);
+
+    // Fallback insertion order when fav / coin / like are missing
+    assert.deepEqual(
+      setPlayerActionBarTripleHidden([ACTION_BAR_LIKE, ACTION_BAR_COIN, ACTION_BAR_SHARE], false),
+      [ACTION_BAR_LIKE, ACTION_BAR_COIN, ACTION_BAR_TRIPLE, ACTION_BAR_SHARE]
+    );
+    assert.deepEqual(
+      setPlayerActionBarTripleHidden([ACTION_BAR_LIKE, ACTION_BAR_WATCH_LATER], false),
+      [ACTION_BAR_LIKE, ACTION_BAR_TRIPLE, ACTION_BAR_WATCH_LATER]
+    );
+    assert.deepEqual(
+      setPlayerActionBarTripleHidden([ACTION_BAR_SHARE, ACTION_BAR_WATCH_LATER], false),
+      [ACTION_BAR_TRIPLE, ACTION_BAR_SHARE, ACTION_BAR_WATCH_LATER]
+    );
+    assert.deepEqual(
+      setPlayerActionBarTripleHidden([ACTION_BAR_WATCH_LATER], false),
+      [ACTION_BAR_WATCH_LATER, ACTION_BAR_TRIPLE]
+    );
+    assert.deepEqual(setPlayerActionBarTripleHidden([], false), [ACTION_BAR_TRIPLE]);
+  });
+
+  it('matches contiguous Chinese search queries for hiding triple button in standard and simple settings modes', () => {
+    const queries = ['隐藏三连', '隐藏一键三连', '隐藏三连按钮', '关闭三连', '关闭一键三连', '去掉三连', '收藏误触'];
+    for (const q of queries) {
+      const stdHits = SETTINGS_SEARCH_INDEX.filter(
+        it => matchSettingsSearchRank(it, q, false, false) > 0
+      );
+      assert.ok(
+        stdHits.some(it => it.id === 'sr_player_action_bar' && it.route === 'settings_player' && it.anchorId === 'action_bar'),
+        `standard search must match sr_player_action_bar for query: ${q}`
+      );
+      const simpleHits = SETTINGS_SEARCH_INDEX.filter(
+        it => matchSettingsSearchRank(it, q, true, true) > 0
+      );
+      assert.ok(
+        simpleHits.some(it => it.id === 'sr_player_action_bar' && it.route === 'settings_player' && it.anchorId === 'action_bar'),
+        `simple mode search must match sr_player_action_bar for query: ${q}`
+      );
+    }
+  });
+
+  it('wires direct hide-triple toggles, reactive ForEach divider guard, accurate anchor, and zero Emoji (#468)', () => {
+    const barSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerActionBar.ets'), 'utf8');
+    const cfgSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerActionBarConfig.ets'), 'utf8');
+    const settingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+
+    // Sheet top-level hide-triple toggle & reactive divider guard (never relies on stale ForEach idx)
+    assert.equal(barSrc.includes("id('action_bar_hide_triple_toggle')"), true);
+    assert.equal(barSrc.includes('isPlayerActionBarTripleHidden(this.cfg)'), true);
+    assert.equal(barSrc.includes('setPlayerActionBarTripleHidden('), true);
+    assert.equal(barSrc.includes('this.shouldShowOrderedItemDivider(itemId)'), true);
+    assert.equal(barSrc.includes('if (idx > 0)'), false, 'stable-key ForEach must not gate SettingsDivider on stale idx');
+
+    // Direct hide-triple switches in both full and simple SettingsPlayerPage sharing single source of truth
+    assert.equal(settingsSrc.includes("id('settings_hide_triple_btn_toggle')"), true);
+    assert.equal(settingsSrc.includes("id('settings_hide_triple_btn_toggle_simple')"), true);
+    assert.equal(settingsSrc.includes('toggleHideTripleActionButton('), true);
+
+    // Action bar sheet "more settings" link targets action_bar anchor (works in both full & simple modes)
+    assert.equal(playerSrc.includes("makeSettingsAnchorParam('action_bar')"), true);
+
+    // Zero literal Emoji in touched modules
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(barSrc), false, 'PlayerActionBar.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(cfgSrc), false, 'PlayerActionBarConfig.ets must contain zero literal Emoji');
   });
 });

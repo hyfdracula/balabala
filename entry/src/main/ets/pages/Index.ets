@@ -31,11 +31,12 @@ import { InAppPipManager, InAppPipOverlay } from '../common/InAppPip';
 import { KeyboardShortcuts } from '../common/KeyboardShortcuts';
 import { LegalDocKind } from '../common/LegalDocs';
 import { LegalSheet } from '../common/LegalSheet';
-import { GLASS_STRENGTH_DEFAULT, Mat } from '../common/Mat';
+import { GLASS_STRENGTH_DEFAULT, Mat, PLAYER_GLASS_TIER_DEFAULT, PlayerGlassTier } from '../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../common/Motion';
 import { pushFreshPlayerRoute } from '../common/NavRouteHelper';
 import { SafeArea } from '../common/SafeArea';
 import { SmartGrip } from '../common/SmartGrip';
+import { StorageKeys } from '../common/StorageKeys';
 import { applyTheme, bumpThemeRevNow, markThemeTransition, resolveDark, THEME_AUTO } from '../common/Theme';
 import { Toast } from '../common/Toast';
 import { Tokens } from '../common/Tokens';
@@ -136,6 +137,7 @@ struct Index {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
+  @StorageLink(StorageKeys.PLAYER_GLASS_TIER) playerGlassTier: PlayerGlassTier = PLAYER_GLASS_TIER_DEFAULT;
   @StorageLink('themeRev') themeRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
@@ -1639,7 +1641,7 @@ struct Index {
   }
 
   private isBigImgGlassActive(): boolean {
-    return this.glassStrength >= 0 && this.hdsOn && this.materialQuality !== 'smooth';
+    return this.glassStrength >= 0 && this.playerGlassTier.length > 0 && this.hdsOn && this.materialQuality !== 'smooth';
   }
 
   private useNativeBigImgGlass(): boolean {

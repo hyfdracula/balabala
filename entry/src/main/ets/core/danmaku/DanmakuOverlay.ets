@@ -11,8 +11,15 @@ import {
 } from '../live/LiveEmoteProtocol';
 import { BiliHttp } from '../net/BiliHttp';
 import { DANMAKU_FONT_DEFAULT, DanmakuFontManager } from './DanmakuFontManager';
+import {
+  computePickedDanmakuFixedElapsedMs,
+  DanmakuMotionStepResult,
+  isActiveDanmakuPinned,
+  stepDanmakuMotion
+} from './DanmakuPinRules';
 
 interface ActiveDanmaku {
+  activeUid: number;
   item: DanmakuItem;
   normKey: string;
   baseText: string;
@@ -51,29 +58,54 @@ export class DanmakuHitBridge {
   private latestItems: DanmakuItem[] = [];
   private latestTimeMs: number = 0;
   private latestSpeed: number = 1.0;
+  private pinnedItem: DanmakuItem | null = null;
   private itemsListener: ((items: DanmakuItem[]) => void) | null = null;
   private speedListener: ((speed: number) => void) | null = null;
+  private pinnedListener: ((item: DanmakuItem | null) => void) | null = null;
 
   bindOverlay(
     onItems: (items: DanmakuItem[]) => void,
-    onSpeed: (speed: number) => void
+    onSpeed: (speed: number) => void,
+    onPinned?: (item: DanmakuItem | null) => void
   ): void {
     this.itemsListener = onItems;
     this.speedListener = onSpeed;
+    this.pinnedListener = onPinned ?? null;
     onItems(this.latestItems);
     onSpeed(this.latestSpeed);
+    if (this.pinnedListener !== null) {
+      this.pinnedListener(this.pinnedItem);
+    }
   }
 
   unbindOverlay(): void {
     this.itemsListener = null;
     this.speedListener = null;
+    this.pinnedListener = null;
   }
 
   setItems(items: DanmakuItem[]): void {
     this.latestItems = items;
+    if (items.length === 0 && this.pinnedItem !== null) {
+      this.pinnedItem = null;
+      if (this.pinnedListener !== null) {
+        this.pinnedListener(null);
+      }
+    }
     if (this.itemsListener !== null) {
       this.itemsListener(items);
     }
+  }
+
+  setPinnedDanmaku(item: DanmakuItem | null): void {
+    this.pinnedItem = item;
+    if (this.pinnedListener !== null) {
+      this.pinnedListener(item);
+    }
+  }
+
+  getPinnedDanmaku(): DanmakuItem | null {
+    return this.pinnedItem;
   }
 
   setTimeMs(ms: number): void {
@@ -324,6 +356,12 @@ export struct DanmakuOverlay {
   private needsRelayoutAfterTransition: boolean = false;
   private lastStyleFingerprint: string = '';
   private boundHitTest: ((x: number, y: number) => DanmakuItem | null) | null = null;
+  private nextActiveUid: number = 1;
+  private lastHitActiveUid: number = -1;
+  private lastHitItem: DanmakuItem | null = null;
+  private pinnedActiveUid: number = -1;
+  private pinnedItemId: string = '';
+  private pinnedFixedElapsedMs: number = 0;
   private emoteCache: Map<string, image.PixelMap> = new Map<string, image.PixelMap>();
   private emoteLoading: Set<string> = new Set<string>();
   private emoteFailed: Set<string> = new Set<string>();
@@ -556,6 +594,7 @@ export struct DanmakuOverlay {
       this.hitBridge.clearLive = (): void => {
         this.pendingLive = [];
         this.active = [];
+        this.clearPinnedState();
         this.recentTexts.clear();
         this.recentCounts.clear();
         this.spawnedIds.clear();
@@ -569,6 +608,9 @@ export struct DanmakuOverlay {
         },
         (speed: number) => {
           this.onBridgeSpeedChange(speed);
+        },
+        (item: DanmakuItem | null) => {
+          this.onBridgePinnedChange(item);
         }
       );
     }
@@ -608,6 +650,7 @@ export struct DanmakuOverlay {
     }
     this.active = [];
     this.pendingLive = [];
+    this.clearPinnedState();
     this.recentTexts.clear();
     this.recentCounts.clear();
     this.spawnedIds.clear();
@@ -696,6 +739,69 @@ export struct DanmakuOverlay {
     return (this.canvasW + measuredW) / (baseDurSec / spScale) * speedFactor;
   }
 
+  private clearPinnedState(): void {
+    this.pinnedActiveUid = -1;
+    this.pinnedItemId = '';
+    this.pinnedFixedElapsedMs = 0;
+    this.lastHitActiveUid = -1;
+    this.lastHitItem = null;
+  }
+
+  private isActivePinned(a: ActiveDanmaku): boolean {
+    return isActiveDanmakuPinned(a.activeUid, this.pinnedActiveUid, a.item.id, this.pinnedItemId);
+  }
+
+  private onBridgePinnedChange(item: DanmakuItem | null): void {
+    if (item === null) {
+      const wasPinned: boolean = this.pinnedActiveUid > 0 || this.pinnedItemId !== '';
+      this.clearPinnedState();
+      if (wasPinned && this.mounted && this.dmEnabled && this.canvasW > 0 && this.canvasH > 0) {
+        this.renderCurrentFrame();
+      }
+      return;
+    }
+    let matched: ActiveDanmaku | null = null;
+    if (this.lastHitActiveUid > 0 && this.lastHitItem === item) {
+      for (let i = this.active.length - 1; i >= 0; i--) {
+        if (this.active[i].activeUid === this.lastHitActiveUid) {
+          matched = this.active[i];
+          break;
+        }
+      }
+    }
+    if (matched === null) {
+      for (let i = this.active.length - 1; i >= 0; i--) {
+        if (this.active[i].item === item) {
+          matched = this.active[i];
+          break;
+        }
+      }
+    }
+    if (matched === null && item.id !== '') {
+      for (let i = this.active.length - 1; i >= 0; i--) {
+        if (this.active[i].item.id === item.id) {
+          matched = this.active[i];
+          break;
+        }
+      }
+    }
+    if (matched !== null) {
+      this.pinnedActiveUid = matched.activeUid;
+      this.pinnedItemId = item.id;
+      const nowMs: number = this.isLive ? this.liveClockMs : this.effectiveCurrentMs();
+      this.pinnedFixedElapsedMs = matched.speedPxPerSec <= 0
+        ? computePickedDanmakuFixedElapsedMs(nowMs, matched.spawnedAtMs, matched.durationMs)
+        : 0;
+    } else {
+      this.pinnedActiveUid = -1;
+      this.pinnedItemId = item.id;
+      this.pinnedFixedElapsedMs = 0;
+    }
+    if (this.mounted && this.dmEnabled && this.canvasW > 0 && this.canvasH > 0) {
+      this.renderCurrentFrame();
+    }
+  }
+
   private findDanmakuAt(tapX: number, tapY: number): DanmakuItem | null {
     if (!this.dmEnabled || this.active.length === 0) {
       return null;
@@ -705,6 +811,8 @@ export struct DanmakuOverlay {
       const topY: number = a.y - 8;
       const botY: number = a.y + a.fontPx + 10;
       if (tapX >= a.x - 10 && tapX <= a.x + a.width + 14 && tapY >= topY && tapY <= botY) {
+        this.lastHitActiveUid = a.activeUid;
+        this.lastHitItem = a.item;
         return a.item;
       }
     }
@@ -774,6 +882,7 @@ export struct DanmakuOverlay {
     if (!this.dmEnabled) {
       this.active = [];
       this.pendingLive = [];
+      this.clearPinnedState();
       this.spawnedIds.clear();
       this.clearCanvas();
     }
@@ -783,6 +892,7 @@ export struct DanmakuOverlay {
   private onSeekRevision(): void {
     const curMs: number = this.effectiveCurrentMs();
     this.active = [];
+    this.clearPinnedState();
     this.recentTexts.clear();
     this.recentCounts.clear();
     this.spawnedIds.clear();
@@ -965,6 +1075,7 @@ export struct DanmakuOverlay {
     const jumpThreshold: number = Math.max(2500, Math.round(2400 * Math.max(1.0, this.livePlaybackSpeed)));
     if (Math.abs(curMs - this.lastVideoMs) > jumpThreshold) {
       this.active = [];
+      this.clearPinnedState();
       this.recentTexts.clear();
       this.recentCounts.clear();
       this.spawnedIds.clear();
@@ -1126,7 +1237,9 @@ export struct DanmakuOverlay {
         lane = 0;
       }
       const y: number = this.computeLaneY(item.mode, lane, lineHeight, fontPx);
+      const uid: number = this.nextActiveUid++;
       this.active.push({
+        activeUid: uid,
         item: item,
         normKey: normKey,
         baseText: baseText,
@@ -1158,7 +1271,9 @@ export struct DanmakuOverlay {
       }
       lane = 0;
     }
+    const uid: number = this.nextActiveUid++;
     this.active.push({
+      activeUid: uid,
       item: item,
       normKey: normKey,
       baseText: baseText,
@@ -1190,6 +1305,10 @@ export struct DanmakuOverlay {
         const a: ActiveDanmaku = this.active[i];
         if (a.speedPxPerSec <= 0 || a.lane !== lane) {
           continue;
+        }
+        if (this.isActivePinned(a) && (a.x + a.width) > 0) {
+          conflict = true;
+          break;
         }
         const tailX: number = a.x + a.width + gapPx;
         if (tailX > this.canvasW) {
@@ -1231,133 +1350,125 @@ export struct DanmakuOverlay {
     return -1;
   }
 
-  private renderCurrentFrame(): void {
-    if (this.canvasW <= 0 || this.canvasH <= 0) {
-      return;
-    }
-    if (!this.dmEnabled || this.active.length === 0) {
-      if (this.canvasDirty) {
-        this.ctx.clearRect(0, 0, this.canvasW, this.canvasH);
-        this.canvasDirty = false;
-      }
-      return;
-    }
-    this.ctx.clearRect(0, 0, this.canvasW, this.canvasH);
-    this.canvasDirty = true;
-    this.ctx.globalAlpha = Math.max(0.15, Math.min(1.0, Number.isFinite(this.opacityLevel) ? this.opacityLevel : 0.85));
-    for (let i = 0; i < this.active.length; i++) {
-      const a: ActiveDanmaku = this.active[i];
-      if (a.isSticker && a.stickerUrl !== '') {
-        const pm: image.PixelMap | undefined = this.emoteCache.get(a.stickerUrl);
-        if (pm !== undefined) {
-          const drawY: number = Math.max(2, Math.min(this.canvasH - a.stickerH - 2, a.y));
-          let imgX: number = a.x;
-          if (a.item.isSelf === true) {
-            const padX: number = 5;
-            const padY: number = 3;
-            this.ctx.save();
-            traceRoundedRect(this.ctx, a.x - padX, drawY - padY, a.width + padX * 2 - 4, a.stickerH + padY * 2, 10);
-            this.ctx.fillStyle = 'rgba(0,0,0,0.30)';
-            this.ctx.fill();
-            this.ctx.lineWidth = 1.1;
-            this.ctx.strokeStyle = 'rgba(255,255,255,0.82)';
-            this.ctx.stroke();
-            this.ctx.restore();
-          }
-          if (a.stickerPrefix !== '') {
-            const textY: number = drawY + Math.max(0, (a.stickerH - a.fontPx) * 0.5);
-            renderStyledDanmakuText(
-              this.ctx,
-              a.stickerPrefix,
-              imgX,
-              textY,
-              a.fontPx,
-              a.item.colorHex,
-              this.strokeStyle,
-              this.strokeWidth,
-              this.fontWeightMode,
-              this.uniformWhite,
-              false,
-              a.width,
-              this.fontFamily
-            );
-            this.ctx.font = danmakuFontString(this.fontWeightMode, a.fontPx, this.fontFamily);
-            imgX += this.ctx.measureText(a.stickerPrefix).width;
-          }
-          try {
-            this.ctx.drawImage(pm, imgX, drawY, a.stickerW, a.stickerH);
-          } catch (_de) {
-          }
-        } else if (this.emoteFailed.has(a.stickerUrl) && this.isReadableStickerFallback(a.displayText)) {
-          renderStyledDanmakuText(
-            this.ctx,
-            a.displayText,
-            a.x,
-            a.y,
-            a.fontPx,
-            a.item.colorHex,
-            this.strokeStyle,
-            this.strokeWidth,
-            this.fontWeightMode,
-            this.uniformWhite,
-            a.item.isSelf === true,
-            a.width,
-            this.fontFamily
-          );
-        }
-        continue;
-      }
+  private drawPinnedDanmakuBackdrop(x: number, y: number, w: number, h: number, radius: number): void {
+    this.ctx.save();
+    traceRoundedRect(this.ctx, x, y, w, h, radius);
+    this.ctx.fillStyle = 'rgba(17,24,39,0.72)';
+    this.ctx.fill();
+    this.ctx.lineWidth = 1.4;
+    this.ctx.strokeStyle = 'rgba(251,114,153,0.92)';
+    this.ctx.stroke();
+    this.ctx.restore();
+  }
 
-      if (a.inlineSegments !== null) {
-        if (a.item.isSelf === true) {
-          const padX: number = 6;
-          const padY: number = 2;
-          const pillW: number = Math.max(24, a.width + padX * 2 - 8);
-          const pillH: number = a.fontPx + padY * 2 + 2;
+  private drawActiveDanmaku(a: ActiveDanmaku, isPinned: boolean): void {
+    if (a.isSticker && a.stickerUrl !== '') {
+      const pm: image.PixelMap | undefined = this.emoteCache.get(a.stickerUrl);
+      if (pm !== undefined) {
+        const drawY: number = Math.max(2, Math.min(this.canvasH - a.stickerH - 2, a.y));
+        let imgX: number = a.x;
+        if (isPinned) {
+          const padX: number = 7;
+          const padY: number = 4;
+          this.drawPinnedDanmakuBackdrop(a.x - padX, drawY - padY, a.width + padX * 2 - 4, a.stickerH + padY * 2, 10);
+        } else if (a.item.isSelf === true) {
+          const padX: number = 5;
+          const padY: number = 3;
           this.ctx.save();
-          traceRoundedRect(this.ctx, a.x - padX, a.y - padY, pillW, pillH, pillH * 0.5);
-          this.ctx.fillStyle = 'rgba(0,0,0,0.34)';
+          traceRoundedRect(this.ctx, a.x - padX, drawY - padY, a.width + padX * 2 - 4, a.stickerH + padY * 2, 10);
+          this.ctx.fillStyle = 'rgba(0,0,0,0.30)';
           this.ctx.fill();
           this.ctx.lineWidth = 1.1;
           this.ctx.strokeStyle = 'rgba(255,255,255,0.82)';
           this.ctx.stroke();
           this.ctx.restore();
         }
-        const iconSize: number = Math.round(a.fontPx * 1.32);
-        const iconY: number = a.y - Math.round((iconSize - a.fontPx) * 0.45);
-        let curX: number = a.x;
-        for (let s = 0; s < a.inlineSegments.length; s++) {
-          const seg: LiveTextSegment = a.inlineSegments[s];
-          if (seg.isEmote && seg.url !== '') {
-            const pm: image.PixelMap | undefined = this.emoteCache.get(seg.url);
-            if (pm !== undefined) {
-              try {
-                this.ctx.drawImage(pm, curX + 1, iconY, iconSize, iconSize);
-              } catch (_de) {
-              }
-              curX += iconSize + 3;
-            } else if (this.emoteFailed.has(seg.url)) {
-              renderStyledDanmakuText(
-                this.ctx,
-                seg.text,
-                curX,
-                a.y,
-                a.fontPx,
-                a.item.colorHex,
-                this.strokeStyle,
-                this.strokeWidth,
-                this.fontWeightMode,
-                this.uniformWhite,
-                false,
-                a.width,
-                this.fontFamily
-              );
-              this.ctx.font = danmakuFontString(this.fontWeightMode, a.fontPx, this.fontFamily);
-              curX += this.ctx.measureText(seg.text).width;
-            } else {
-              curX += iconSize + 3;
+        if (a.stickerPrefix !== '') {
+          const textY: number = drawY + Math.max(0, (a.stickerH - a.fontPx) * 0.5);
+          renderStyledDanmakuText(
+            this.ctx,
+            a.stickerPrefix,
+            imgX,
+            textY,
+            a.fontPx,
+            a.item.colorHex,
+            this.strokeStyle,
+            this.strokeWidth,
+            this.fontWeightMode,
+            this.uniformWhite,
+            false,
+            a.width,
+            this.fontFamily
+          );
+          this.ctx.font = danmakuFontString(this.fontWeightMode, a.fontPx, this.fontFamily);
+          imgX += this.ctx.measureText(a.stickerPrefix).width;
+        }
+        try {
+          this.ctx.drawImage(pm, imgX, drawY, a.stickerW, a.stickerH);
+        } catch (_de) {
+        }
+      } else if (this.emoteFailed.has(a.stickerUrl) && this.isReadableStickerFallback(a.displayText)) {
+        if (isPinned) {
+          const padX: number = 8;
+          const padY: number = 3;
+          const pillW: number = Math.max(28, a.width + padX * 2 - 6);
+          const pillH: number = a.fontPx + padY * 2 + 2;
+          this.drawPinnedDanmakuBackdrop(a.x - padX, a.y - padY, pillW, pillH, pillH * 0.5);
+        }
+        renderStyledDanmakuText(
+          this.ctx,
+          a.displayText,
+          a.x,
+          a.y,
+          a.fontPx,
+          a.item.colorHex,
+          this.strokeStyle,
+          this.strokeWidth,
+          this.fontWeightMode,
+          this.uniformWhite,
+          !isPinned && a.item.isSelf === true,
+          a.width,
+          this.fontFamily
+        );
+      }
+      return;
+    }
+
+    if (a.inlineSegments !== null) {
+      if (isPinned) {
+        const padX: number = 8;
+        const padY: number = 3;
+        const pillW: number = Math.max(28, a.width + padX * 2 - 6);
+        const pillH: number = a.fontPx + padY * 2 + 2;
+        this.drawPinnedDanmakuBackdrop(a.x - padX, a.y - padY, pillW, pillH, pillH * 0.5);
+      } else if (a.item.isSelf === true) {
+        const padX: number = 6;
+        const padY: number = 2;
+        const pillW: number = Math.max(24, a.width + padX * 2 - 8);
+        const pillH: number = a.fontPx + padY * 2 + 2;
+        this.ctx.save();
+        traceRoundedRect(this.ctx, a.x - padX, a.y - padY, pillW, pillH, pillH * 0.5);
+        this.ctx.fillStyle = 'rgba(0,0,0,0.34)';
+        this.ctx.fill();
+        this.ctx.lineWidth = 1.1;
+        this.ctx.strokeStyle = 'rgba(255,255,255,0.82)';
+        this.ctx.stroke();
+        this.ctx.restore();
+      }
+      const iconSize: number = Math.round(a.fontPx * 1.32);
+      const iconY: number = a.y - Math.round((iconSize - a.fontPx) * 0.45);
+      let curX: number = a.x;
+      for (let s = 0; s < a.inlineSegments.length; s++) {
+        const seg: LiveTextSegment = a.inlineSegments[s];
+        if (seg.isEmote && seg.url !== '') {
+          const pm: image.PixelMap | undefined = this.emoteCache.get(seg.url);
+          if (pm !== undefined) {
+            try {
+              this.ctx.drawImage(pm, curX + 1, iconY, iconSize, iconSize);
+            } catch (_de) {
             }
-          } else if (seg.text !== '') {
+            curX += iconSize + 3;
+          } else if (this.emoteFailed.has(seg.url)) {
             renderStyledDanmakuText(
               this.ctx,
               seg.text,
@@ -1375,13 +1486,13 @@ export struct DanmakuOverlay {
             );
             this.ctx.font = danmakuFontString(this.fontWeightMode, a.fontPx, this.fontFamily);
             curX += this.ctx.measureText(seg.text).width;
+          } else {
+            curX += iconSize + 3;
           }
-        }
-        if (this.mergeDup && a.mergeCount > 1) {
-          const suffix: string = ' ×' + a.mergeCount;
+        } else if (seg.text !== '') {
           renderStyledDanmakuText(
             this.ctx,
-            suffix,
+            seg.text,
             curX,
             a.y,
             a.fontPx,
@@ -1394,25 +1505,84 @@ export struct DanmakuOverlay {
             a.width,
             this.fontFamily
           );
+          this.ctx.font = danmakuFontString(this.fontWeightMode, a.fontPx, this.fontFamily);
+          curX += this.ctx.measureText(seg.text).width;
         }
+      }
+      if (this.mergeDup && a.mergeCount > 1) {
+        const suffix: string = ' ×' + a.mergeCount;
+        renderStyledDanmakuText(
+          this.ctx,
+          suffix,
+          curX,
+          a.y,
+          a.fontPx,
+          a.item.colorHex,
+          this.strokeStyle,
+          this.strokeWidth,
+          this.fontWeightMode,
+          this.uniformWhite,
+          false,
+          a.width,
+          this.fontFamily
+        );
+      }
+      return;
+    }
+
+    if (isPinned) {
+      const padX: number = 8;
+      const padY: number = 3;
+      const pillW: number = Math.max(28, a.width + padX * 2 - 6);
+      const pillH: number = a.fontPx + padY * 2 + 2;
+      this.drawPinnedDanmakuBackdrop(a.x - padX, a.y - padY, pillW, pillH, pillH * 0.5);
+    }
+
+    renderStyledDanmakuText(
+      this.ctx,
+      a.displayText,
+      a.x,
+      a.y,
+      a.fontPx,
+      a.item.colorHex,
+      this.strokeStyle,
+      this.strokeWidth,
+      this.fontWeightMode,
+      this.uniformWhite,
+      !isPinned && a.item.isSelf === true,
+      a.width,
+      this.fontFamily
+    );
+  }
+
+  private renderCurrentFrame(): void {
+    if (this.canvasW <= 0 || this.canvasH <= 0) {
+      return;
+    }
+    if (!this.dmEnabled || this.active.length === 0) {
+      if (this.canvasDirty) {
+        this.ctx.clearRect(0, 0, this.canvasW, this.canvasH);
+        this.canvasDirty = false;
+      }
+      return;
+    }
+    this.ctx.clearRect(0, 0, this.canvasW, this.canvasH);
+    this.canvasDirty = true;
+    const baseAlpha: number = Math.max(0.15, Math.min(1.0, Number.isFinite(this.opacityLevel) ? this.opacityLevel : 0.85));
+    this.ctx.globalAlpha = baseAlpha;
+    let pinnedEntry: ActiveDanmaku | null = null;
+    for (let i = 0; i < this.active.length; i++) {
+      const a: ActiveDanmaku = this.active[i];
+      if (this.isActivePinned(a)) {
+        pinnedEntry = a;
         continue;
       }
-
-      renderStyledDanmakuText(
-        this.ctx,
-        a.displayText,
-        a.x,
-        a.y,
-        a.fontPx,
-        a.item.colorHex,
-        this.strokeStyle,
-        this.strokeWidth,
-        this.fontWeightMode,
-        this.uniformWhite,
-        a.item.isSelf === true,
-        a.width,
-        this.fontFamily
-      );
+      this.drawActiveDanmaku(a, false);
+    }
+    if (pinnedEntry !== null) {
+      this.ctx.globalAlpha = 1.0;
+      this.drawActiveDanmaku(pinnedEntry, true);
+      this.ctx.globalAlpha = baseAlpha;
     }
   }
 
@@ -1420,16 +1590,22 @@ export struct DanmakuOverlay {
     const survivors: ActiveDanmaku[] = [];
     for (let i = 0; i < this.active.length; i++) {
       const a: ActiveDanmaku = this.active[i];
-      if (a.speedPxPerSec > 0) {
-        a.x -= a.speedPxPerSec * dtSec;
-        if (a.x + a.width < -24) {
-          continue;
-        }
-      } else {
-        if (Math.abs(clockMs - a.spawnedAtMs) > a.durationMs) {
-          continue;
-        }
+      const step: DanmakuMotionStepResult = stepDanmakuMotion({
+        isPinned: this.isActivePinned(a),
+        x: a.x,
+        width: a.width,
+        speedPxPerSec: a.speedPxPerSec,
+        dtSec: dtSec,
+        clockMs: clockMs,
+        spawnedAtMs: a.spawnedAtMs,
+        durationMs: a.durationMs,
+        pinnedFixedElapsedMs: this.pinnedFixedElapsedMs
+      });
+      if (!step.alive) {
+        continue;
       }
+      a.x = step.nextX;
+      a.spawnedAtMs = step.nextSpawnedAtMs;
       survivors.push(a);
     }
     this.active = survivors;

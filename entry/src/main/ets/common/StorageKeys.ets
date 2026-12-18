@@ -15,6 +15,7 @@ export class StorageKeys {
   static readonly ANIMATION_SPEED: string = 'animationSpeed';
   static readonly ITEM_ENTER_ANIM: string = 'itemEnterAnim';
   static readonly DOCK_GLASS_STRENGTH: string = 'dockGlassStrength';
+  static readonly PLAYER_GLASS_TIER: string = 'playerGlassTier';
   static readonly TOP_BAR_MASK_STYLE: string = 'topBarMaskStyle';
   static readonly EFFECTIVE_FONT_SCALE: string = 'effectiveFontScale';
   static readonly SYS_FONT_SCALE: string = 'sysFontScale';
