@@ -877,6 +877,10 @@ export class AiCommentGuard {
         if (c.aiBotRuleHit === true || (c.aiBotScore !== undefined && c.aiBotScore >= threshold)) {
           continue;
         }
+        // 本地已拉黑用户跳过灰区采样
+        if (c.mid > 0 && PrefsStore.isBlockedUp(c.mid)) {
+          continue;
+        }
         // 豁免项跳过
         const isAuthor: boolean = c.isUpOwner === true || (upMid > 0 && c.mid === upMid);
         const isExempt: boolean =
@@ -1241,7 +1245,11 @@ export class AiCommentGuard {
       if (c.subReplies.length > 0) {
         const nextSubs: CommentItem[] = AiCommentGuard.removeMidFromList(c.subReplies, mid);
         if (nextSubs.length !== c.subReplies.length) {
-          out.push(AiCommentGuard.cloneCommentWithAi(c, c.aiBotScore, c.aiBotReason, nextSubs, c.aiBotRuleHit));
+          const dropped: number = c.subReplies.length - nextSubs.length;
+          const nextReplyCount: number = c.replyCount > 0
+            ? Math.max(nextSubs.length, c.replyCount - dropped)
+            : c.replyCount;
+          out.push(AiCommentGuard.cloneCommentWithAi(c, c.aiBotScore, c.aiBotReason, nextSubs, c.aiBotRuleHit, nextReplyCount));
           continue;
         }
       }
@@ -1266,7 +1274,11 @@ export class AiCommentGuard {
         if (c.subReplies.length > 0) {
           const nextSubs: CommentItem[] = filterRec(c.subReplies);
           if (nextSubs.length !== c.subReplies.length) {
-            out.push(AiCommentGuard.cloneCommentWithAi(c, c.aiBotScore, c.aiBotReason, nextSubs, c.aiBotRuleHit));
+            const dropped: number = c.subReplies.length - nextSubs.length;
+            const nextReplyCount: number = c.replyCount > 0
+              ? Math.max(nextSubs.length, c.replyCount - dropped)
+              : c.replyCount;
+            out.push(AiCommentGuard.cloneCommentWithAi(c, c.aiBotScore, c.aiBotReason, nextSubs, c.aiBotRuleHit, nextReplyCount));
             continue;
           }
         }

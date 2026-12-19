@@ -138,7 +138,11 @@ import {
   PLAYER_TOAST_HINTS_DEFAULT,
   normalizePlayerToastHintsOn
 } from '../../common/PlaybackToastPolicy';
-import { storyNormalizeVideoKey } from '../../feature/story/StoryFeedRules';
+import {
+  STORY_COMPLETE_MODE_DEFAULT,
+  normalizeStoryCompleteMode,
+  storyNormalizeVideoKey
+} from '../../feature/story/StoryFeedRules';
 import { StoryContinuationStore } from '../../feature/story/StoryProtocolHelpers';
 import { normalizeSdrFullColorMode } from '../player/VideoColorRules';
 import {
@@ -620,6 +624,7 @@ export interface AppSettings extends DockCustomSnapshot {
   storyHideImmersiveBtn: boolean; // Story 模式隐藏右上角沉浸按钮（需开启双指长按切换沉浸后可用，默认保留原按钮）
   storyCommentExpandMode: string; // 'auto' | 'full' | 'half'（Story 评论区是否铺满记忆）
   storyReportQuickSwipe: boolean; // Story 模式 1 秒内快划时向 B 站上报轻量观看进度（默认关闭，不污染观看历史）
+  storyCompleteMode: string; // 'follow' | 'next' | 'single' | 'pause'（Story 播完行为，默认 follow 跟随播放设置）
   homeFilter: HomeFilterConfig;
 
   // 动态与评论（全面对齐 PiliNara dynamics_setting / reply_setting）
@@ -995,6 +1000,7 @@ export function defaultAppSettings(): AppSettings {
     storyHideImmersiveBtn: false,
     storyCommentExpandMode: 'auto',
     storyReportQuickSwipe: false,
+    storyCompleteMode: STORY_COMPLETE_MODE_DEFAULT,
     homeFilter: defaultHomeFilterConfig(),
 
     dynLayout: '',
@@ -1172,6 +1178,7 @@ export class PrefsStore {
   private static lastSettingsRev: number = 0;
   private static cachedDislikedKeys: string[] | null = null;
   private static cachedDislikedSet: Set<string> | null = null;
+  private static cachedBlockedMids: number[] | null = null;
   private static cachedHomeSnap: VideoCardItem[] | null = null;
   private static cachedHomeSnapCtx: string = '';
   private static cachedProgressMap: Record<string, number> | null = null;
@@ -1222,6 +1229,7 @@ export class PrefsStore {
     }
     PrefsStore.cachedProgressMap = null;
     PrefsStore.cachedLocalHistory = null;
+    PrefsStore.cachedBlockedMids = null;
     PrefsStore.ready = PrefsStore.authPref !== null || PrefsStore.pref !== null || PrefsStore.authBackupPath !== '';
   }
 
@@ -1867,11 +1875,27 @@ export class PrefsStore {
           ? rawStoryCmtExp
           : 'auto';
         out.storyReportQuickSwipe = mergeBool('storyReportQuickSwipe', def.storyReportQuickSwipe);
+        out.storyCompleteMode = normalizeStoryCompleteMode(mergeStr('storyCompleteMode', def.storyCompleteMode));
 
         const rawFilter = parsed['homeFilter'];
         if (rawFilter !== undefined && rawFilter !== null && typeof rawFilter === 'object') {
           const fObj = rawFilter as HomeFilterConfig;
           const fd: HomeFilterConfig = defaultHomeFilterConfig();
+          const cleanBlockedUps: BlockedUpEntry[] = [];
+          if (Array.isArray(fObj.blockedUps)) {
+            for (let bi = 0; bi < fObj.blockedUps.length; bi++) {
+              const rawEntry: BlockedUpEntry = fObj.blockedUps[bi];
+              if (rawEntry === undefined || rawEntry === null) {
+                continue;
+              }
+              const parsedMid: number = Number(rawEntry.mid);
+              const cleanMid: number = Number.isFinite(parsedMid) && parsedMid > 0 ? Math.floor(parsedMid) : 0;
+              const cleanName: string = typeof rawEntry.name === 'string' ? rawEntry.name.trim() : '';
+              if (cleanMid > 0 || cleanName !== '') {
+                cleanBlockedUps.push({ mid: cleanMid, name: cleanName });
+              }
+            }
+          }
           out.homeFilter = {
             enabled: typeof fObj.enabled === 'boolean' ? fObj.enabled : fd.enabled,
             strictMode: typeof fObj.strictMode === 'boolean' ? fObj.strictMode : fd.strictMode,
@@ -1881,7 +1905,7 @@ export class PrefsStore {
             minDurationSec: typeof fObj.minDurationSec === 'number' ? fObj.minDurationSec : fd.minDurationSec,
             maxDurationSec: typeof fObj.maxDurationSec === 'number' ? fObj.maxDurationSec : fd.maxDurationSec,
             maxPubAgeDays: typeof fObj.maxPubAgeDays === 'number' ? fObj.maxPubAgeDays : fd.maxPubAgeDays,
-            blockedUps: Array.isArray(fObj.blockedUps) ? fObj.blockedUps : [],
+            blockedUps: cleanBlockedUps,
             whitelistUps: Array.isArray(fObj.whitelistUps) ? fObj.whitelistUps : [],
             onlyUps: Array.isArray(fObj.onlyUps) ? fObj.onlyUps : [],
             blockedKeywords: Array.isArray(fObj.blockedKeywords) ? fObj.blockedKeywords : [],
@@ -2354,6 +2378,7 @@ export class PrefsStore {
     if (!next.storyTwoFingerImmersive) {
       next.storyHideImmersiveBtn = false;
     }
+    next.storyCompleteMode = normalizeStoryCompleteMode(next.storyCompleteMode);
     if (next.speedLockHintMode !== 'pill_keep' && next.speedLockHintMode !== 'pill_auto_hide' && next.speedLockHintMode !== 'toast_only') {
       next.speedLockHintMode = next.speedLockPillAutoHide ? 'pill_auto_hide' : 'pill_keep';
     }
@@ -2504,6 +2529,17 @@ export class PrefsStore {
       return;
     }
     s.playerToastHintsOn = safe;
+    PrefsStore.saveSettings(s);
+  }
+
+  static setStoryCompleteMode(mode: string): void {
+    const safe: string = normalizeStoryCompleteMode(mode);
+    const s: AppSettings = PrefsStore.settings();
+    if (s.storyCompleteMode === safe) {
+      AppStorage.setOrCreate(StorageKeys.STORY_COMPLETE_MODE, safe);
+      return;
+    }
+    s.storyCompleteMode = safe;
     PrefsStore.saveSettings(s);
   }
 
@@ -2658,6 +2694,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('storyHideImmersiveBtn', cfg.storyTwoFingerImmersive && cfg.storyHideImmersiveBtn);
     AppStorage.setOrCreate('storyReportQuickSwipe', cfg.storyReportQuickSwipe);
     AppStorage.setOrCreate(StorageKeys.STORY_SUBTITLE_ON, cfg.storySubtitleOn);
+    AppStorage.setOrCreate(StorageKeys.STORY_COMPLETE_MODE, normalizeStoryCompleteMode(cfg.storyCompleteMode));
     AppStorage.setOrCreate('hideMessageEntry', cfg.hideMessageEntry);
     AppStorage.setOrCreate('searchResultImmersive', cfg.searchResultImmersive);
     AppStorage.setOrCreate('aiCommentFilterMode', cfg.aiCommentFilterMode);
@@ -3066,35 +3103,74 @@ export class PrefsStore {
   }
 
   static loadBlockedMids(): number[] {
+    if (PrefsStore.cachedBlockedMids !== null) {
+      return PrefsStore.cachedBlockedMids.slice();
+    }
     const raw: string = PrefsStore.getStr('blocked_mids', '');
     if (raw === '') {
+      PrefsStore.cachedBlockedMids = [];
       return [];
     }
     try {
-      const arr = JSON.parse(raw) as number[];
-      return Array.isArray(arr) ? arr : [];
+      const arr = JSON.parse(raw) as Object[];
+      if (!Array.isArray(arr)) {
+        PrefsStore.cachedBlockedMids = [];
+        return [];
+      }
+      const out: number[] = [];
+      for (let i = 0; i < arr.length; i++) {
+        const m: number = Number(arr[i]);
+        if (Number.isFinite(m) && m > 0) {
+          const clean: number = Math.floor(m);
+          if (out.indexOf(clean) < 0) {
+            out.push(clean);
+          }
+        }
+      }
+      PrefsStore.cachedBlockedMids = out;
+      return out.slice();
     } catch (_e) {
+      PrefsStore.cachedBlockedMids = [];
       return [];
     }
   }
 
   static addBlockedMid(mid: number): void {
-    if (mid <= 0) {
+    const cleanMid: number = Number.isFinite(mid) ? Math.floor(mid) : 0;
+    if (cleanMid <= 0) {
       return;
     }
     const list: number[] = PrefsStore.loadBlockedMids();
-    if (list.indexOf(mid) < 0) {
-      list.push(mid);
+    if (list.indexOf(cleanMid) < 0) {
+      list.push(cleanMid);
+      PrefsStore.cachedBlockedMids = list.slice();
       PrefsStore.putStr('blocked_mids', JSON.stringify(list));
+      PrefsStore.flushPrefSync();
     }
   }
 
   static saveBlockedMids(list: number[]): void {
-    PrefsStore.putStr('blocked_mids', JSON.stringify(list));
+    const cleanList: number[] = [];
+    for (let i = 0; i < list.length; i++) {
+      const m: number = Number(list[i]);
+      if (Number.isFinite(m) && m > 0) {
+        const clean: number = Math.floor(m);
+        if (cleanList.indexOf(clean) < 0) {
+          cleanList.push(clean);
+        }
+      }
+    }
+    PrefsStore.cachedBlockedMids = cleanList.slice();
+    PrefsStore.putStr('blocked_mids', JSON.stringify(cleanList));
+    PrefsStore.flushPrefSync();
   }
 
   static removeBlockedMid(mid: number): void {
-    const next: number[] = PrefsStore.loadBlockedMids().filter((m: number) => m !== mid);
+    const cleanMid: number = Number.isFinite(mid) ? Math.floor(mid) : 0;
+    if (cleanMid <= 0) {
+      return;
+    }
+    const next: number[] = PrefsStore.loadBlockedMids().filter((m: number) => m !== cleanMid);
     PrefsStore.saveBlockedMids(next);
   }
 
@@ -4686,15 +4762,17 @@ export class PrefsStore {
   }
 
   static isBlockedUp(mid: number): boolean {
-    if (mid <= 0) {
+    const cleanMid: number = Number.isFinite(mid) ? Math.floor(mid) : 0;
+    if (cleanMid <= 0) {
       return false;
     }
-    if (PrefsStore.loadBlockedMids().indexOf(mid) >= 0) {
+    if (PrefsStore.loadBlockedMids().indexOf(cleanMid) >= 0) {
       return true;
     }
     const ups: BlockedUpEntry[] = PrefsStore.settings().homeFilter.blockedUps;
     for (let i = 0; i < ups.length; i++) {
-      if (ups[i].mid === mid) {
+      const m: number = Number(ups[i].mid);
+      if (Number.isFinite(m) && Math.floor(m) === cleanMid) {
         return true;
       }
     }
@@ -4702,36 +4780,47 @@ export class PrefsStore {
   }
 
   static addLocalBlockedUp(mid: number, name: string): void {
-    if (mid <= 0 && name.trim() === '') {
+    const cleanMid: number = Number.isFinite(mid) && mid > 0 ? Math.floor(mid) : 0;
+    const cleanName: string = name.trim();
+    if (cleanMid <= 0 && cleanName === '') {
       return;
     }
-    if (mid > 0) {
-      PrefsStore.addBlockedMid(mid);
+    if (cleanMid > 0) {
+      PrefsStore.addBlockedMid(cleanMid);
     }
     const cfg: AppSettings = PrefsStore.settings();
-    let exists: boolean = false;
+    let existingIdx: number = -1;
+    const lowerName: string = cleanName.toLowerCase();
     for (let i = 0; i < cfg.homeFilter.blockedUps.length; i++) {
-      if ((mid > 0 && cfg.homeFilter.blockedUps[i].mid === mid) ||
-        (mid <= 0 && cfg.homeFilter.blockedUps[i].name === name.trim())) {
-        exists = true;
+      const entry: BlockedUpEntry = cfg.homeFilter.blockedUps[i];
+      const em: number = Number(entry.mid);
+      const entryMid: number = Number.isFinite(em) && em > 0 ? Math.floor(em) : 0;
+      if ((cleanMid > 0 && entryMid === cleanMid) ||
+        (cleanMid <= 0 && entryMid <= 0 && (entry.name ?? '').trim().toLowerCase() === lowerName)) {
+        existingIdx = i;
         break;
       }
     }
-    if (!exists) {
-      cfg.homeFilter.blockedUps.push({ mid: mid, name: name.trim() });
+    if (existingIdx < 0) {
+      cfg.homeFilter.blockedUps.push({ mid: cleanMid, name: cleanName });
+      PrefsStore.saveSettings(cfg);
+    } else if (cleanMid > 0 && (cfg.homeFilter.blockedUps[existingIdx].name ?? '').trim() === '' && cleanName !== '') {
+      cfg.homeFilter.blockedUps[existingIdx] = { mid: cleanMid, name: cleanName };
       PrefsStore.saveSettings(cfg);
     }
   }
 
   static removeLocalBlockedUp(mid: number): void {
-    if (mid <= 0) {
+    const cleanMid: number = Number.isFinite(mid) ? Math.floor(mid) : 0;
+    if (cleanMid <= 0) {
       return;
     }
-    PrefsStore.removeBlockedMid(mid);
+    PrefsStore.removeBlockedMid(cleanMid);
     const cfg: AppSettings = PrefsStore.settings();
     const next: BlockedUpEntry[] = [];
     for (let i = 0; i < cfg.homeFilter.blockedUps.length; i++) {
-      if (cfg.homeFilter.blockedUps[i].mid !== mid) {
+      const em: number = Number(cfg.homeFilter.blockedUps[i].mid);
+      if (!(Number.isFinite(em) && Math.floor(em) === cleanMid)) {
         next.push(cfg.homeFilter.blockedUps[i]);
       }
     }

@@ -11,9 +11,13 @@ import { AppSettings, PrefsStore } from '../storage/PrefsStore';
 import {
   applyOptimisticCommentDislike,
   applyOptimisticCommentLike,
+  buildLocalBlocklistSnapshot,
   CommentDislikeMutation,
   CommentFetchMeta,
   CommentLikeMutation,
+  diffLocalBlocklistSnapshots,
+  LocalBlocklistDiff,
+  LocalBlocklistSnapshot,
   MAIN_COMMENT_LOAD_MORE_ERR_COOLDOWN_MS,
   MAIN_COMMENT_LOAD_MORE_MAX_AUTO_SKIP,
   MainCommentLoadMoreStep,
@@ -35,6 +39,8 @@ export interface CommentAiSyncResult {
   needReload: boolean;
   nextMain: CommentItem[] | null;
   nextSub: CommentItem[] | null;
+  blockOnlyChanged?: boolean;
+  subRootBlocked?: boolean;
 }
 
 export interface SubReplyFirstPageOpts {
@@ -45,7 +51,7 @@ export interface SubReplyFirstPageOpts {
   explicitSort?: number;
   getActiveRootRpid: () => string;
   onStart: (effectiveSort: number) => void;
-  onResult: (items: CommentItem[], hasMore: boolean, effectiveSort: number) => void;
+  onResult: (items: CommentItem[], hasMore: boolean, effectiveSort: number, fetchOk?: boolean) => void;
 }
 
 export interface SubReplySwitchSortOpts {
@@ -107,6 +113,7 @@ export class CommentThreadController {
   private lastAiFilterMode: string;
   private lastAiConfigSig: string;
   private lastDropFilterSig: string;
+  private lastBlocklistSnap: LocalBlocklistSnapshot;
   private disposed: boolean = false;
   private subReqSeq: number = 0;
   private subPage: number = 1;
@@ -123,6 +130,7 @@ export class CommentThreadController {
     this.lastAiFilterMode = cfg.aiCommentFilterMode;
     this.lastAiConfigSig = AiCommentGuard.configSignature(cfg);
     this.lastDropFilterSig = AiCommentGuard.dropFilterSignature(cfg);
+    this.lastBlocklistSnap = buildLocalBlocklistSnapshot(cfg.homeFilter.blockedUps, PrefsStore.loadBlockedMids());
   }
 
   isDisposed(): boolean {
@@ -271,7 +279,8 @@ export class CommentThreadController {
         return;
       }
       const hasMore: boolean = BiliVideoApi.getLastSubCommentsHasMore(root.oid, root.type, root.rpid, effectiveSort);
-      opts.onResult(list, hasMore, effectiveSort);
+      const fetchOk: boolean = BiliVideoApi.getLastSubCommentsOk(root.oid, root.type, root.rpid, effectiveSort);
+      opts.onResult(list, hasMore, effectiveSort, fetchOk);
     });
   }
 
@@ -343,42 +352,96 @@ export class CommentThreadController {
   }
 
   /**
-   * Synchronize AI comment guard and drop-filter preferences.
-   * Returns `changed=false` when settings are unchanged, `needReload=true` when the caller must
-   * re-fetch from network (e.g. leaving 'hide' mode or changing hard-drop keywords), or locally
-   * refiltered arrays otherwise.
+   * Synchronize AI comment guard, drop-filter, and local user blocklist preferences.
+   * - Unchanged preferences/blocklist -> `changed=false`;
+   * - Monotonic local blocklist additions -> `needReload=false, blockOnlyChanged=true` (in-place removal preserving scroll);
+   * - Leaving 'hide' mode, changing hard-drop rules, or removing a locally blocked user -> `needReload=true`.
    */
   syncAiFilterPrefs(
     ownerMid: number,
     currentMain: CommentItem[],
     currentSub: CommentItem[],
     filteredOutCount: number = 0,
-    loadError: string = ''
+    loadError: string = '',
+    currentSubRoot: CommentItem | null = null
   ): CommentAiSyncResult {
     const cfg: AppSettings = PrefsStore.settings();
     const prevMode: string = this.lastAiFilterMode;
+    const prevAiSig: string = this.lastAiConfigSig;
     const prevDropSig: string = this.lastDropFilterSig;
     const nextSig: string = AiCommentGuard.configSignature(cfg);
     const nextDropSig: string = AiCommentGuard.dropFilterSignature(cfg);
-    if (nextSig === this.lastAiConfigSig && nextDropSig === prevDropSig) {
-      return { changed: false, needReload: false, nextMain: null, nextSub: null };
+    const nextBlockSnap: LocalBlocklistSnapshot = buildLocalBlocklistSnapshot(
+      cfg.homeFilter.blockedUps, PrefsStore.loadBlockedMids()
+    );
+    const blockDiff: LocalBlocklistDiff = diffLocalBlocklistSnapshots(this.lastBlocklistSnap, nextBlockSnap);
+    if (nextSig === prevAiSig && nextDropSig === prevDropSig && blockDiff === 'unchanged') {
+      return {
+        changed: false,
+        needReload: false,
+        nextMain: null,
+        nextSub: null,
+        blockOnlyChanged: false,
+        subRootBlocked: false
+      };
     }
     this.lastAiFilterMode = cfg.aiCommentFilterMode;
     this.lastAiConfigSig = nextSig;
     this.lastDropFilterSig = nextDropSig;
+    this.lastBlocklistSnap = nextBlockSnap;
 
-    if (shouldReloadCommentsOnFilterChange(
-      prevMode, prevDropSig, nextDropSig, currentMain.length, filteredOutCount, loadError
-    )) {
-      return { changed: true, needReload: true, nextMain: null, nextSub: null };
+    const aiOrDropChanged: boolean = nextSig !== prevAiSig || nextDropSig !== prevDropSig;
+    const subRootBlocked: boolean = currentSubRoot !== null &&
+      HomeFilterEngine.isCommentBlockedByLocalUser(currentSubRoot);
+
+    const needReload: boolean = aiOrDropChanged
+      ? shouldReloadCommentsOnFilterChange(
+        prevMode, prevDropSig, nextDropSig, currentMain.length, filteredOutCount, loadError, blockDiff
+      )
+      : (blockDiff === 'removed' || (currentMain.length === 0 && (filteredOutCount > 0 || loadError !== '')));
+
+    if (needReload) {
+      return {
+        changed: true,
+        needReload: true,
+        nextMain: null,
+        nextSub: null,
+        blockOnlyChanged: !aiOrDropChanged,
+        subRootBlocked: subRootBlocked
+      };
     }
+
+    if (!aiOrDropChanged && blockDiff === 'added_only') {
+      const nextMain: CommentItem[] | null = currentMain.length > 0
+        ? HomeFilterEngine.filterLocalBlockedComments(currentMain)
+        : null;
+      const nextSub: CommentItem[] | null = currentSub.length > 0
+        ? HomeFilterEngine.filterLocalBlockedComments(currentSub)
+        : null;
+      return {
+        changed: true,
+        needReload: false,
+        nextMain: nextMain,
+        nextSub: nextSub,
+        blockOnlyChanged: true,
+        subRootBlocked: subRootBlocked
+      };
+    }
+
     const nextMain: CommentItem[] | null = currentMain.length > 0
       ? HomeFilterEngine.reapplyCommentFilter(currentMain, ownerMid, false)
       : null;
     const nextSub: CommentItem[] | null = currentSub.length > 0
       ? HomeFilterEngine.reapplyCommentFilter(currentSub, ownerMid, true)
       : null;
-    return { changed: true, needReload: false, nextMain: nextMain, nextSub: nextSub };
+    return {
+      changed: true,
+      needReload: false,
+      nextMain: nextMain,
+      nextSub: nextSub,
+      blockOnlyChanged: false,
+      subRootBlocked: subRootBlocked
+    };
   }
 
   scheduleMainAvatarScan(

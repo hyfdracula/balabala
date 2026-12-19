@@ -5,9 +5,10 @@ import { Mat } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
-import { COMMON_BILI_ZONES, HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
+import { COMMON_BILI_ZONES, HomeFilterEngine, parseBlockedUpInput } from '../../core/filter/HomeFilterEngine';
 import {
   AppSettings,
+  BlockedUpEntry,
   HomeFilterConfig,
   HomeFilterProfile,
   PrefsStore,
@@ -261,8 +262,25 @@ export struct SettingsHomeFilterPage {
     }
     const next: HomeFilterConfig = HomeFilterEngine.cloneConfig(this.filter);
     if (this.sheetKind === 'blockedUps') {
-      const asNum: number = Number(val);
-      next.blockedUps.push({ mid: Number.isFinite(asNum) && asNum > 0 ? Math.floor(asNum) : 0, name: val });
+      const parsed: BlockedUpEntry | null = parseBlockedUpInput(val);
+      if (parsed !== null) {
+        const lowerName: string = parsed.name.toLowerCase();
+        let dup: boolean = false;
+        for (let i = 0; i < next.blockedUps.length; i++) {
+          const cur: BlockedUpEntry = next.blockedUps[i];
+          if ((parsed.mid > 0 && cur.mid === parsed.mid) ||
+            (parsed.mid <= 0 && cur.mid <= 0 && cur.name.trim().toLowerCase() === lowerName)) {
+            dup = true;
+            break;
+          }
+        }
+        if (parsed.mid > 0) {
+          PrefsStore.addBlockedMid(parsed.mid);
+        }
+        if (!dup) {
+          next.blockedUps.push(parsed);
+        }
+      }
     } else if (this.sheetKind === 'whitelistUps') {
       const asNum: number = Number(val);
       next.whitelistUps.push({ mid: Number.isFinite(asNum) && asNum > 0 ? Math.floor(asNum) : 0, name: val });
@@ -285,7 +303,13 @@ export struct SettingsHomeFilterPage {
   private removeTagAt(idx: number): void {
     const next: HomeFilterConfig = HomeFilterEngine.cloneConfig(this.filter);
     if (this.sheetKind === 'blockedUps') {
+      const removed: BlockedUpEntry | undefined = idx >= 0 && idx < next.blockedUps.length
+        ? next.blockedUps[idx]
+        : undefined;
       next.blockedUps.splice(idx, 1);
+      if (removed !== undefined && removed.mid > 0) {
+        PrefsStore.removeBlockedMid(removed.mid);
+      }
     } else if (this.sheetKind === 'whitelistUps') {
       next.whitelistUps.splice(idx, 1);
     } else if (this.sheetKind === 'onlyUps') {

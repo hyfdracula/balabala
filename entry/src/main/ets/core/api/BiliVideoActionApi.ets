@@ -1,7 +1,8 @@
 import { DiagLog } from '../../common/DiagLog';
+import { StorageKeys } from '../../common/StorageKeys';
 import { AiOutlinePart, AiOutlinePoint, AiSummaryItem } from '../../common/Types';
 import { BILI_API_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
-import { bvToAv, md5Hex } from '../net/Md5';
+import { avToBv, bvToAv, md5Hex } from '../net/Md5';
 import { PrefsStore } from '../storage/PrefsStore';
 import { BiliAuthApi } from './BiliAuthApi';
 import {
@@ -22,8 +23,18 @@ import {
   parseSeasonFavFromRelation,
   sharedSeasonSubscribeCache
 } from './SeasonSubscribeHelper';
+import {
+  API_PATH_WATCH_LATER_ADD,
+  API_PATH_WATCH_LATER_DEL_LEGACY,
+  API_PATH_WATCH_LATER_DELS,
+  WatchLaterActionResult,
+  isWatchLaterIdempotentSuccess,
+  mapWatchLaterErrorMessage,
+  sharedWatchLaterStore
+} from './WatchLaterStateHelper';
 
 export { SeasonSubscribeResult } from './SeasonSubscribeHelper';
+export { WatchLaterActionResult } from './WatchLaterStateHelper';
 
 export interface DealFavoriteResult {
   ok: boolean;
@@ -430,15 +441,124 @@ export class BiliVideoActionApi {
     return res.ok;
   }
 
-  static async addWatchLater(bvid: string): Promise<boolean> {
+  /** 加入稍后再看（补齐 buvid3/Origin/Referer、瞬断重试与全站共享状态同步） */
+  static async addWatchLaterDetailed(bvid: string, aid: number = 0): Promise<WatchLaterActionResult> {
+    if (!BiliHttp.hasLoginCookie()) {
+      return { ok: false, code: -101, added: false, alreadySynced: false, message: '请先登录 B 站账号后再加入稍后再看' };
+    }
     const csrf: string = BiliHttp.csrfToken();
     if (csrf === '') {
-      return false;
+      return { ok: false, code: -111, added: false, alreadySynced: false, message: '登录校验失效，请重新登录' };
     }
-    const res: HttpJsonResult = await BiliHttp.postFormJson(
-      BILI_API_BASE + '/x/v2/history/toview/add',
-      { 'bvid': bvid, 'csrf': csrf }
+    const cleanAid: number = BiliVideoActionApi.resolveVideoAid(bvid, aid);
+    const cleanBv: string = bvid.trim() !== '' ? bvid.trim() : (cleanAid > 0 ? avToBv(cleanAid) : '');
+    if (cleanBv === '' && cleanAid <= 0) {
+      return { ok: false, code: -400, added: false, alreadySynced: false, message: '未能解析视频 ID，暂无法加入稍后再看' };
+    }
+    await BiliHttp.ensureBuvid();
+    const form: Record<string, string> = { 'csrf': csrf };
+    if (cleanBv !== '') {
+      form['bvid'] = cleanBv;
+    } else {
+      form['aid'] = String(cleanAid);
+    }
+    const headers: Record<string, string> = BiliVideoActionApi.buildWebVideoHeaders(cleanBv);
+    let res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_API_BASE + API_PATH_WATCH_LATER_ADD,
+      form,
+      undefined,
+      headers
     );
+    if (!res.ok && BiliVideoActionApi.isTransientActionFailure(res)) {
+      await BiliVideoActionApi.delayActionMs(250);
+      await BiliHttp.ensureBuvid();
+      res = await BiliHttp.postFormJson(
+        BILI_API_BASE + API_PATH_WATCH_LATER_ADD,
+        form,
+        undefined,
+        headers
+      );
+    }
+    if (res.ok || isWatchLaterIdempotentSuccess(true, res.code, res.message)) {
+      sharedWatchLaterStore.rememberUserAction(BiliHttp.authIdentityTag(), cleanBv, cleanAid, true);
+      AppStorage.setOrCreate(StorageKeys.WATCH_LATER_REV, Date.now());
+      return {
+        ok: true,
+        code: res.code,
+        added: true,
+        alreadySynced: !res.ok,
+        message: ''
+      };
+    }
+    const errMsg: string = mapWatchLaterErrorMessage(res.code, res.statusCode, res.message, true);
+    DiagLog.record('WATCH_LATER', 'add_fail bv=' + cleanBv + ' aid=' + String(cleanAid) +
+      ' http=' + String(res.statusCode) + ' code=' + String(res.code) + ' msg=' + errMsg);
+    return { ok: false, code: res.code, added: false, alreadySynced: false, message: errMsg };
+  }
+
+  /** 移出稍后再看（优先 /toview/v2/dels，异常回退 /toview/del，并同步全站共享状态） */
+  static async removeWatchLaterDetailed(bvid: string, aid: number = 0): Promise<WatchLaterActionResult> {
+    if (!BiliHttp.hasLoginCookie()) {
+      return { ok: false, code: -101, added: true, alreadySynced: false, message: '请先登录 B 站账号后再操作' };
+    }
+    const csrf: string = BiliHttp.csrfToken();
+    if (csrf === '') {
+      return { ok: false, code: -111, added: true, alreadySynced: false, message: '登录校验失效，请重新登录' };
+    }
+    const cleanAid: number = BiliVideoActionApi.resolveVideoAid(bvid, aid);
+    const cleanBv: string = bvid.trim() !== '' ? bvid.trim() : (cleanAid > 0 ? avToBv(cleanAid) : '');
+    if (cleanAid <= 0) {
+      return { ok: false, code: -400, added: true, alreadySynced: false, message: '未能解析视频 ID，暂无法移出稍后再看' };
+    }
+    await BiliHttp.ensureBuvid();
+    const headers: Record<string, string> = BiliVideoActionApi.buildWebVideoHeaders(cleanBv);
+    let res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_API_BASE + API_PATH_WATCH_LATER_DELS,
+      { 'csrf': csrf, 'resources': String(cleanAid) },
+      undefined,
+      headers
+    );
+    if (!res.ok && BiliVideoActionApi.isTransientActionFailure(res)) {
+      await BiliVideoActionApi.delayActionMs(250);
+      await BiliHttp.ensureBuvid();
+      res = await BiliHttp.postFormJson(
+        BILI_API_BASE + API_PATH_WATCH_LATER_DELS,
+        { 'csrf': csrf, 'resources': String(cleanAid) },
+        undefined,
+        headers
+      );
+    }
+    if (!res.ok && !isWatchLaterIdempotentSuccess(false, res.code, res.message) &&
+      res.code !== -101 && res.code !== -111 && res.code !== -352 && res.code !== -412 && res.statusCode !== 412) {
+      const legacyRes: HttpJsonResult = await BiliHttp.postFormJson(
+        BILI_API_BASE + API_PATH_WATCH_LATER_DEL_LEGACY,
+        { 'aid': String(cleanAid), 'csrf': csrf },
+        undefined,
+        headers
+      );
+      if (legacyRes.ok || isWatchLaterIdempotentSuccess(false, legacyRes.code, legacyRes.message)) {
+        res = legacyRes;
+      }
+    }
+    if (res.ok || isWatchLaterIdempotentSuccess(false, res.code, res.message)) {
+      sharedWatchLaterStore.rememberUserAction(BiliHttp.authIdentityTag(), cleanBv, cleanAid, false);
+      AppStorage.setOrCreate(StorageKeys.WATCH_LATER_REV, Date.now());
+      return {
+        ok: true,
+        code: res.code,
+        added: false,
+        alreadySynced: !res.ok,
+        message: ''
+      };
+    }
+    const errMsg: string = mapWatchLaterErrorMessage(res.code, res.statusCode, res.message, false);
+    DiagLog.record('WATCH_LATER', 'remove_fail bv=' + cleanBv + ' aid=' + String(cleanAid) +
+      ' http=' + String(res.statusCode) + ' code=' + String(res.code) + ' msg=' + errMsg);
+    return { ok: false, code: res.code, added: true, alreadySynced: false, message: errMsg };
+  }
+
+  static async addWatchLater(bvid: string, aid: number = 0): Promise<boolean> {
+    const res: WatchLaterActionResult = await BiliVideoActionApi.addWatchLaterDetailed(bvid, aid);
     return res.ok;
   }
 

@@ -62,6 +62,7 @@ export interface CommentDialogPage {
   nextOffset: string;
   hasMore: boolean;
   totalMaxFloor: number;
+  ok?: boolean;
 }
 
 export function resolveCommentDialogId(c: CommentItem, rootRpid: string): string {
@@ -124,6 +125,7 @@ interface SubReplyCursorState {
   grpcMode: boolean;
   grpcOffset: string;
   hasMore: boolean;
+  ok: boolean;
 }
 
 interface GrpcTransportResult {
@@ -620,6 +622,27 @@ export class BiliCommentApi {
     const key: string = String(type) + '_' + effectiveOid + '_' + rootRpid + '_' + String(effectiveSort) + '_' + channelTag;
     const found: SubReplyCursorState | undefined = BiliCommentApi.subReplyCursorMap.get(key);
     return found !== undefined ? found.hasMore : false;
+  }
+
+  /** 查询最近一次拉取指定楼中楼分页是否成功（用于区分全量被屏蔽过滤成空数组 vs 网络失败）。 */
+  static getLastSubCommentsOk(
+    oid: string,
+    type: number,
+    rootRpid: string,
+    sortOverride?: number
+  ): boolean {
+    const effectiveOid: string = normalizeReplyOid(oid);
+    if (effectiveOid === '' || effectiveOid === '0' || rootRpid.trim() === '') {
+      return false;
+    }
+    const cfg = PrefsStore.settings();
+    const effectiveSort: number = resolveEffectiveSubReplySort(
+      cfg.subReplySortMode, cfg.subReplyTimeAsc, sortOverride
+    );
+    const channelTag: string = replyCursorChannelTag(BiliHttp.hasLoginCookie(), cfg.guestFullComments);
+    const key: string = String(type) + '_' + effectiveOid + '_' + rootRpid + '_' + String(effectiveSort) + '_' + channelTag;
+    const found: SubReplyCursorState | undefined = BiliCommentApi.subReplyCursorMap.get(key);
+    return found !== undefined ? found.ok : false;
   }
 
   private static isCommentClosedCode(code: number): boolean {
@@ -1735,6 +1758,41 @@ export class BiliCommentApi {
       return out;
     };
 
+    const finalizeThread = (
+      rootItem: CommentItem,
+      subItems: CommentItem[],
+      detectedUpMid: number,
+      totalCnt: number,
+      hasMoreSubs: boolean
+    ): CommentThreadResult => {
+      if (HomeFilterEngine.isCommentBlockedByLocalUser(rootItem)) {
+        return {
+          ok: false,
+          root: null,
+          replies: [],
+          totalCount: 0,
+          hasMore: false,
+          errorMsg: '该评论作者已在本地黑名单中'
+        };
+      }
+      const cleanRootList: CommentItem[] = HomeFilterEngine.filterLocalBlockedComments([rootItem]);
+      const cleanRoot: CommentItem = cleanRootList.length > 0 ? cleanRootList[0] : rootItem;
+      const outcome: CommentFilterOutcome = HomeFilterEngine.filterCommentsWithStats(subItems, detectedUpMid, true);
+      AiCommentGuard.mergeScopeStats(effectiveOid, type, outcome.stats, false);
+      const dropped: number = Math.max(0, subItems.length - outcome.items.length);
+      const nextTotal: number = dropped > 0 && totalCnt > 0
+        ? Math.max(outcome.items.length, totalCnt - dropped)
+        : Math.max(totalCnt, outcome.items.length);
+      return {
+        ok: true,
+        root: cleanRoot,
+        replies: outcome.items,
+        totalCount: nextTotal,
+        hasMore: hasMoreSubs,
+        errorMsg: ''
+      };
+    };
+
     const tryDetailApi = async (rId: string, anchorId: string): Promise<CommentThreadResult | null> => {
       const params: Record<string, string> = {
         'type': String(type),
@@ -1754,6 +1812,8 @@ export class BiliCommentApi {
         return null;
       }
       const upperObj: Record<string, Object> | null = asObj(data['upper']);
+      const apiUpMid: number = upperObj !== null ? asNum(upperObj['mid_str'] ?? upperObj['mid']) : 0;
+      const detectedUpMid: number = apiUpMid > 0 ? apiUpMid : (fallbackUpMid > 0 ? fallbackUpMid : 0);
       const upMidSet: Set<string> = buildUpMidSet(upperObj, fallbackUpMid, extraUpMids);
       const rootObj: Record<string, Object> | null = asObj(data['root']);
       const rootItem: CommentItem | null = rootObj !== null ? parseCommentObj(rootObj, effectiveOid, type, false, upMidSet) : null;
@@ -1762,14 +1822,7 @@ export class BiliCommentApi {
       }
       const subItems: CommentItem[] = parseReplyArray(rootObj !== null ? rootObj['replies'] : undefined, upMidSet);
       const totalCnt: number = Math.max(rootItem.replyCount, subItems.length);
-      return {
-        ok: true,
-        root: rootItem,
-        replies: subItems,
-        totalCount: totalCnt,
-        hasMore: totalCnt > subItems.length,
-        errorMsg: ''
-      };
+      return finalizeThread(rootItem, subItems, detectedUpMid, totalCnt, totalCnt > subItems.length);
     };
 
     // 0. 未登录且开启「未登录查看全部评论」时，优先走 gRPC DetailList 锚定根评论与目标子回复
@@ -1784,6 +1837,7 @@ export class BiliCommentApi {
       if (tr.ok && tr.payload !== null) {
         const decoded: GrpcDetailListDecoded = decodeDetailListReply(tr.payload);
         if (decoded.root !== null) {
+          const detectedUpMid: number = decoded.upMid > 0 ? decoded.upMid : (fallbackUpMid > 0 ? fallbackUpMid : 0);
           const upMidSet: Set<string> = BiliCommentApi.buildGrpcUpMidSet(
             decoded.upMidStr, decoded.upMid, fallbackUpMid, extraUpMids
           );
@@ -1814,17 +1868,11 @@ export class BiliCommentApi {
                 reverseNextPn: 0,
                 grpcMode: true,
                 grpcOffset: decoded.nextOffset,
-                hasMore: true
+                hasMore: true,
+                ok: true
               });
             }
-            return {
-              ok: true,
-              root: rootItem,
-              replies: subItems,
-              totalCount: totalCnt,
-              hasMore: hasMoreSubs,
-              errorMsg: ''
-            };
+            return finalizeThread(rootItem, subItems, detectedUpMid, totalCnt, hasMoreSubs);
           }
         }
       }
@@ -1833,7 +1881,7 @@ export class BiliCommentApi {
     // 1. 若明确是楼中楼子回复，优先走 /x/v2/reply/detail + rpid 直接锚定目标子评论附近 20 条
     if (cleanRoot !== '' && cleanTarget !== '' && cleanTarget !== cleanRoot) {
       const detailRes: CommentThreadResult | null = await tryDetailApi(cleanRoot, cleanTarget);
-      if (detailRes !== null && (hasRpid(detailRes.replies, cleanTarget) || detailRes.replies.length > 0 || detailRes.totalCount === 0)) {
+      if (detailRes !== null && (!detailRes.ok || hasRpid(detailRes.replies, cleanTarget) || detailRes.replies.length > 0 || detailRes.totalCount === 0)) {
         return detailRes;
       }
     }
@@ -1854,6 +1902,8 @@ export class BiliCommentApi {
       const data: Record<string, Object> | null = asObj(replyRes.raw['data']);
       if (data !== null) {
         const upperObj: Record<string, Object> | null = asObj(data['upper']);
+        const apiUpMid: number = upperObj !== null ? asNum(upperObj['mid_str'] ?? upperObj['mid']) : 0;
+        const detectedUpMid: number = apiUpMid > 0 ? apiUpMid : (fallbackUpMid > 0 ? fallbackUpMid : 0);
         const upMidSet: Set<string> = buildUpMidSet(upperObj, fallbackUpMid, extraUpMids);
         const rootObj: Record<string, Object> | null = asObj(data['root']);
         const rootItem: CommentItem | null = rootObj !== null ? parseCommentObj(rootObj, effectiveOid, type, false, upMidSet) : null;
@@ -1887,14 +1937,7 @@ export class BiliCommentApi {
               }
             }
           }
-          return {
-            ok: true,
-            root: rootItem,
-            replies: subItems,
-            totalCount: totalCnt,
-            hasMore: totalCnt > subItems.length,
-            errorMsg: ''
-          };
+          return finalizeThread(rootItem, subItems, detectedUpMid, totalCnt, totalCnt > subItems.length);
         }
       }
     } else {
@@ -1925,6 +1968,8 @@ export class BiliCommentApi {
       if (data !== null && Array.isArray(replies) && replies.length > 0) {
         const firstObj: Record<string, Object> | null = asObj(replies[0] as Object);
         const upperObj: Record<string, Object> | null = asObj(data['upper']);
+        const apiUpMid: number = upperObj !== null ? asNum(upperObj['mid_str'] ?? upperObj['mid']) : 0;
+        const detectedUpMid: number = apiUpMid > 0 ? apiUpMid : (fallbackUpMid > 0 ? fallbackUpMid : 0);
         const upMidSet: Set<string> = buildUpMidSet(upperObj, fallbackUpMid, extraUpMids);
         const rootItem: CommentItem | null = firstObj !== null ? parseCommentObj(firstObj, effectiveOid, type, false, upMidSet) : null;
         if (rootItem !== null) {
@@ -1936,14 +1981,13 @@ export class BiliCommentApi {
                 return resolvedDetail;
               }
             }
-            return {
-              ok: true,
-              root: rootItem,
-              replies: previewSubs,
-              totalCount: Math.max(rootItem.replyCount, previewSubs.length),
-              hasMore: rootItem.replyCount > previewSubs.length,
-              errorMsg: ''
-            };
+            return finalizeThread(
+              rootItem,
+              previewSubs,
+              detectedUpMid,
+              Math.max(rootItem.replyCount, previewSubs.length),
+              rootItem.replyCount > previewSubs.length
+            );
           }
         }
       }
@@ -2126,7 +2170,8 @@ export class BiliCommentApi {
           reverseNextPn: 0,
           grpcMode: true,
           grpcOffset: nextOff,
-          hasMore: hasMore
+          hasMore: hasMore,
+          ok: true
         });
         return finalize(orderedList, detectedUpMid);
       };
@@ -2153,7 +2198,8 @@ export class BiliCommentApi {
             reverseNextPn: 0,
             grpcMode: true,
             grpcOffset: '',
-            hasMore: false
+            hasMore: false,
+            ok: false
           });
           return [];
         }
@@ -2173,7 +2219,8 @@ export class BiliCommentApi {
             reverseNextPn: 0,
             grpcMode: false,
             grpcOffset: '',
-            hasMore: hasMore
+            hasMore: hasMore,
+            ok: true
           });
           return finalize(dPage.items, dPage.detectedUpMid);
         }
@@ -2192,7 +2239,8 @@ export class BiliCommentApi {
               reverseNextPn: 0,
               grpcMode: false,
               grpcOffset: '',
-              hasMore: false
+              hasMore: false,
+              ok: false
             });
             return [];
           }
@@ -2204,7 +2252,8 @@ export class BiliCommentApi {
             reverseNextPn: 0,
             grpcMode: false,
             grpcOffset: '',
-            hasMore: hasMore
+            hasMore: hasMore,
+            ok: true
           });
           return finalize(dNext.items, dNext.detectedUpMid);
         }
@@ -2212,14 +2261,14 @@ export class BiliCommentApi {
       const fallbackHot: ParsedSubReplyPage | null = await fetchReplyPage(page);
       if (fallbackHot === null) {
         BiliCommentApi.putSubReplyCursor(cursorKey, {
-          sortMode: subSort, detailMode: false, detailNext: 0, reverseNextPn: 0, grpcMode: false, grpcOffset: '', hasMore: false
+          sortMode: subSort, detailMode: false, detailNext: 0, reverseNextPn: 0, grpcMode: false, grpcOffset: '', hasMore: false, ok: false
         });
         return [];
       }
       const sortedHot: CommentItem[] = sortSubRepliesLocal(fallbackHot.items, SUB_REPLY_SORT_HOT);
       const hotHasMore: boolean = sortedHot.length > 0 && (fallbackHot.totalCount > 0 ? (page * pageSize < fallbackHot.totalCount) : sortedHot.length >= pageSize);
       BiliCommentApi.putSubReplyCursor(cursorKey, {
-        sortMode: subSort, detailMode: false, detailNext: 0, reverseNextPn: 0, grpcMode: false, grpcOffset: '', hasMore: hotHasMore
+        sortMode: subSort, detailMode: false, detailNext: 0, reverseNextPn: 0, grpcMode: false, grpcOffset: '', hasMore: hotHasMore, ok: true
       });
       return finalize(sortedHot, fallbackHot.detectedUpMid);
     }
@@ -2230,7 +2279,7 @@ export class BiliCommentApi {
         const p1: ParsedSubReplyPage | null = await fetchReplyPage(1);
         if (p1 === null) {
           BiliCommentApi.putSubReplyCursor(cursorKey, {
-            sortMode: subSort, detailMode: false, detailNext: 0, reverseNextPn: 0, grpcMode: false, grpcOffset: '', hasMore: false
+            sortMode: subSort, detailMode: false, detailNext: 0, reverseNextPn: 0, grpcMode: false, grpcOffset: '', hasMore: false, ok: false
           });
           return [];
         }
@@ -2238,7 +2287,7 @@ export class BiliCommentApi {
         if (plan.totalPages <= 1) {
           const sortedSingle: CommentItem[] = sortSubRepliesLocal(p1.items, SUB_REPLY_SORT_TIME_DESC);
           BiliCommentApi.putSubReplyCursor(cursorKey, {
-            sortMode: subSort, detailMode: false, detailNext: 0, reverseNextPn: 0, grpcMode: false, grpcOffset: '', hasMore: false
+            sortMode: subSort, detailMode: false, detailNext: 0, reverseNextPn: 0, grpcMode: false, grpcOffset: '', hasMore: false, ok: true
           });
           return finalize(sortedSingle, p1.detectedUpMid);
         }
@@ -2271,7 +2320,7 @@ export class BiliCommentApi {
           nextPn = 0;
         }
         BiliCommentApi.putSubReplyCursor(cursorKey, {
-          sortMode: subSort, detailMode: false, detailNext: 0, reverseNextPn: nextPn, grpcMode: false, grpcOffset: '', hasMore: nextPn >= 1
+          sortMode: subSort, detailMode: false, detailNext: 0, reverseNextPn: nextPn, grpcMode: false, grpcOffset: '', hasMore: nextPn >= 1, ok: true
         });
         return finalize(combined, upMid);
       }
@@ -2280,7 +2329,7 @@ export class BiliCommentApi {
       if (prevDesc !== undefined) {
         if (!prevDesc.hasMore || prevDesc.reverseNextPn < 1) {
           BiliCommentApi.putSubReplyCursor(cursorKey, {
-            sortMode: subSort, detailMode: false, detailNext: 0, reverseNextPn: 0, grpcMode: false, grpcOffset: '', hasMore: false
+            sortMode: subSort, detailMode: false, detailNext: 0, reverseNextPn: 0, grpcMode: false, grpcOffset: '', hasMore: false, ok: true
           });
           return [];
         }
@@ -2290,7 +2339,7 @@ export class BiliCommentApi {
         const probeP1: ParsedSubReplyPage | null = await fetchReplyPage(1);
         if (probeP1 === null) {
           BiliCommentApi.putSubReplyCursor(cursorKey, {
-            sortMode: subSort, detailMode: false, detailNext: 0, reverseNextPn: 0, grpcMode: false, grpcOffset: '', hasMore: false
+            sortMode: subSort, detailMode: false, detailNext: 0, reverseNextPn: 0, grpcMode: false, grpcOffset: '', hasMore: false, ok: false
           });
           return [];
         }
@@ -2298,7 +2347,7 @@ export class BiliCommentApi {
         targetPn = recoveredPlan.targetPn;
         if (targetPn < 1) {
           BiliCommentApi.putSubReplyCursor(cursorKey, {
-            sortMode: subSort, detailMode: false, detailNext: 0, reverseNextPn: 0, grpcMode: false, grpcOffset: '', hasMore: false
+            sortMode: subSort, detailMode: false, detailNext: 0, reverseNextPn: 0, grpcMode: false, grpcOffset: '', hasMore: false, ok: true
           });
           return [];
         }
@@ -2313,13 +2362,13 @@ export class BiliCommentApi {
       }
       if (pNext === null) {
         BiliCommentApi.putSubReplyCursor(cursorKey, {
-          sortMode: subSort, detailMode: false, detailNext: 0, reverseNextPn: 0, grpcMode: false, grpcOffset: '', hasMore: false
+          sortMode: subSort, detailMode: false, detailNext: 0, reverseNextPn: 0, grpcMode: false, grpcOffset: '', hasMore: false, ok: false
         });
         return [];
       }
       const sortedNext: CommentItem[] = sortSubRepliesLocal(pNext.items, SUB_REPLY_SORT_TIME_DESC);
       BiliCommentApi.putSubReplyCursor(cursorKey, {
-        sortMode: subSort, detailMode: false, detailNext: 0, reverseNextPn: nextPn, grpcMode: false, grpcOffset: '', hasMore: nextPn >= 1
+        sortMode: subSort, detailMode: false, detailNext: 0, reverseNextPn: nextPn, grpcMode: false, grpcOffset: '', hasMore: nextPn >= 1, ok: true
       });
       return finalize(sortedNext, pNext.detectedUpMid);
     }
@@ -2328,7 +2377,7 @@ export class BiliCommentApi {
     const pAsc: ParsedSubReplyPage | null = await fetchReplyPage(page);
     if (pAsc === null) {
       BiliCommentApi.putSubReplyCursor(cursorKey, {
-        sortMode: subSort, detailMode: false, detailNext: 0, reverseNextPn: 0, grpcMode: false, grpcOffset: '', hasMore: false
+        sortMode: subSort, detailMode: false, detailNext: 0, reverseNextPn: 0, grpcMode: false, grpcOffset: '', hasMore: false, ok: false
       });
       return [];
     }
@@ -2337,7 +2386,7 @@ export class BiliCommentApi {
       : pAsc.items;
     const ascHasMore: boolean = ordered.length > 0 && (pAsc.totalCount > 0 ? (page * pageSize < pAsc.totalCount) : ordered.length >= pageSize);
     BiliCommentApi.putSubReplyCursor(cursorKey, {
-      sortMode: subSort, detailMode: false, detailNext: 0, reverseNextPn: 0, grpcMode: false, grpcOffset: '', hasMore: ascHasMore
+      sortMode: subSort, detailMode: false, detailNext: 0, reverseNextPn: 0, grpcMode: false, grpcOffset: '', hasMore: ascHasMore, ok: true
     });
     return finalize(ordered, pAsc.detectedUpMid);
   }
@@ -2359,7 +2408,8 @@ export class BiliCommentApi {
       nextMinFloor: 0,
       nextOffset: '',
       hasMore: false,
-      totalMaxFloor: 0
+      totalMaxFloor: 0,
+      ok: false
     };
     const effectiveOid: string = normalizeReplyOid(oid);
     const cleanRoot: string = rootRpid.trim();
@@ -2399,7 +2449,8 @@ export class BiliCommentApi {
           nextMinFloor: decoded.nextCursor,
           nextOffset: nextOff,
           hasMore: hasMore,
-          totalMaxFloor: 0
+          totalMaxFloor: 0,
+          ok: true
         };
       }
       if (cleanOffset !== '') {
@@ -2487,7 +2538,8 @@ export class BiliCommentApi {
       nextMinFloor: nextMinFloor,
       nextOffset: nextOffset,
       hasMore: hasMore,
-      totalMaxFloor: totalMaxFloor
+      totalMaxFloor: totalMaxFloor,
+      ok: true
     };
   }
 

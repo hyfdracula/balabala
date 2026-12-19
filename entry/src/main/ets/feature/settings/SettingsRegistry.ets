@@ -353,6 +353,18 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     simpleId: 'play_settings'
   },
   {
+    id: 'sr_story_complete_mode',
+    title: 'Story 播完行为（自动连播 / 单集循环 / 播完暂停 / 跟随播放设置）',
+    simpleTitle: 'Story 播完行为（关闭播完自动连播 / 单集循环 / 播完暂停）',
+    subtitle: '播放与手势 → 播放设置 → 播放行为',
+    keywords: 'Story story 竖屏 连刷 播完 播完行为 播完暂停 自动连播 自动播放 下一个 下一个视频 关闭连播 停止连播 不连播 单集循环 循环 重播',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'story_complete_mode',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
     id: 'sr_player_audio_mode',
     title: '仅音频播放与听音乐快捷开关（顶栏耳机快键 / 默认落点 / 记忆听视频）',
     subtitle: '播放与手势 → 播放设置 → 播放行为',

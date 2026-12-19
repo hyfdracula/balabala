@@ -358,6 +358,80 @@ export function formatCommentHeaderTitle(serverTotal: number, loadedCount: numbe
   return '评论 ';
 }
 
+export interface BlockedUserEntryLike {
+  mid: number;
+  name: string;
+}
+
+export interface LocalBlocklistSnapshot {
+  mids: number[];
+  names: string[];
+  sig: string;
+}
+
+export type LocalBlocklistDiff = 'unchanged' | 'added_only' | 'removed';
+
+/**
+ * 构建规范化的本地黑名单快照（同时涵盖 `homeFilter.blockedUps` 与遗留 `blocked_mids`）：
+ * - 对正整数 `mid` 与仅按昵称屏蔽条目（`mid <= 0`）去重并稳定排序；
+ * - 供评论线程控制器区分「仅新增拉黑（原地零闪烁移除、不丢滚动位）」与「解除拉黑（需重载恢复）」。
+ */
+export function buildLocalBlocklistSnapshot(
+  blockedUps: BlockedUserEntryLike[],
+  legacyBlockedMids: number[]
+): LocalBlocklistSnapshot {
+  const midSet: Set<number> = new Set<number>();
+  for (let i = 0; i < legacyBlockedMids.length; i++) {
+    const m: number = Number(legacyBlockedMids[i]);
+    if (Number.isFinite(m) && m > 0) {
+      midSet.add(Math.floor(m));
+    }
+  }
+  const nameSet: Set<string> = new Set<string>();
+  for (let i = 0; i < blockedUps.length; i++) {
+    const entry: BlockedUserEntryLike = blockedUps[i];
+    const m: number = Number(entry.mid);
+    if (Number.isFinite(m) && m > 0) {
+      midSet.add(Math.floor(m));
+    } else {
+      const nm: string = (entry.name ?? '').trim().toLowerCase();
+      if (nm !== '') {
+        nameSet.add(nm);
+      }
+    }
+  }
+  const mids: number[] = Array.from(midSet).sort((a: number, b: number) => a - b);
+  const names: string[] = Array.from(nameSet).sort();
+  return {
+    mids: mids,
+    names: names,
+    sig: mids.join(',') + '#' + names.join('\u0002')
+  };
+}
+
+/** 比较前后两次本地黑名单快照的变更方向：无变化 / 单调新增 / 存在移除（解除拉黑）。 */
+export function diffLocalBlocklistSnapshots(
+  prev: LocalBlocklistSnapshot,
+  next: LocalBlocklistSnapshot
+): LocalBlocklistDiff {
+  if (prev.sig === next.sig) {
+    return 'unchanged';
+  }
+  const nextMidSet: Set<number> = new Set<number>(next.mids);
+  for (let i = 0; i < prev.mids.length; i++) {
+    if (!nextMidSet.has(prev.mids[i])) {
+      return 'removed';
+    }
+  }
+  const nextNameSet: Set<string> = new Set<string>(next.names);
+  for (let i = 0; i < prev.names.length; i++) {
+    if (!nextNameSet.has(prev.names[i])) {
+      return 'removed';
+    }
+  }
+  return 'added_only';
+}
+
 /** Decide whether a comment filter preference change requires a fresh network reload instead of local refilter. */
 export function shouldReloadCommentsOnFilterChange(
   prevMode: string,
@@ -365,10 +439,12 @@ export function shouldReloadCommentsOnFilterChange(
   nextDropSig: string,
   loadedCount: number,
   filteredOutCount: number,
-  loadError: string
+  loadError: string,
+  blocklistDiff: LocalBlocklistDiff = 'unchanged'
 ): boolean {
   return prevMode === 'hide' ||
     prevDropSig !== nextDropSig ||
+    blocklistDiff === 'removed' ||
     (loadedCount === 0 && (filteredOutCount > 0 || loadError !== ''));
 }
 

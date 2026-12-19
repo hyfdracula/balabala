@@ -71,6 +71,10 @@ import {
   normalizePlayerAudioQuickTarget,
   playerAudioQuickTargetShortLabel
 } from '../player/PlayerAudioModeRules';
+import {
+  normalizeStoryCompleteMode,
+  storyCompleteModeSummary
+} from '../story/StoryFeedRules';
 import { SettingsGesturePage } from './SettingsGesturePage';
 import { makeSettingsAnchorParam } from './SettingsRegistry';
 import { SettingsSponsorPage } from './SettingsSponsorPage';
@@ -181,6 +185,13 @@ const LOOP_MODE_OPTS: PickOption[] = [
   { id: 'list', label: '列表连播', desc: '自动顺序播放下一分 P / 合集 / 播放列表 / 相关推荐' },
   { id: 'reverse', label: '倒序连播', desc: '按倒序自动播放上一集' },
   { id: 'random', label: '随机连播', desc: '在分 P / 合集 / 播放列表中随机挑选下一集' }
+];
+
+const STORY_COMPLETE_MODE_OPTS: PickOption[] = [
+  { id: 'follow', label: '跟随播放设置（推荐）', desc: '与播放页一致，随「播完循环模式」和「播完自动连播」联动生效' },
+  { id: 'next', label: '自动连播下一条', desc: '当前 Story 视频播完后自动滑至下一条推荐' },
+  { id: 'single', label: '单集循环', desc: '当前 Story 视频播完后原地循环重播，不自动切下一条' },
+  { id: 'pause', label: '播完暂停', desc: '当前 Story 视频播完后停在末尾，需手动点击重播或上滑切换' }
 ];
 
 const SMOOTH_OPTS: PickOption[] = [
@@ -444,6 +455,7 @@ export struct SettingsPlayerPage {
   private anchorScrolled: boolean = false;
   private behaviorCardY: number = -1;
   private storyQuickSwipeRowY: number = -1;
+  private storyCompleteModeRowY: number = -1;
   private highlightTimer: number = -1;
   private lastRev: number = -1;
   private pageDisposed: boolean = false;
@@ -588,10 +600,18 @@ export struct SettingsPlayerPage {
   }
 
   private tryScrollStoryQuickSwipeAnchor(): void {
-    if (!this.anchorScrolled && this.anchorId === 'story_quick_swipe' &&
-      this.behaviorCardY >= 0 && this.storyQuickSwipeRowY >= 0) {
+    if (this.anchorScrolled || this.behaviorCardY < 0) {
+      return;
+    }
+    let rowY: number = -1;
+    if (this.anchorId === 'story_quick_swipe' && this.storyQuickSwipeRowY >= 0) {
+      rowY = this.storyQuickSwipeRowY;
+    } else if (this.anchorId === 'story_complete_mode' && this.storyCompleteModeRowY >= 0) {
+      rowY = this.storyCompleteModeRowY;
+    }
+    if (rowY >= 0) {
       this.anchorScrolled = true;
-      const absY: number = this.behaviorCardY + this.storyQuickSwipeRowY;
+      const absY: number = this.behaviorCardY + rowY;
       const targetY: number = Math.max(0, absY - FloatingBarSpec.contentTopPad(this.topInset, false) - 24);
       this.scroller.scrollTo({ xOffset: 0, yOffset: targetY, animation: { curve: Motion.unifiedElasticScroll } });
     }
@@ -1155,6 +1175,16 @@ export struct SettingsPlayerPage {
         selectedId: this.cfg.playLoopMode,
         onPick: (id: string) => {
           this.save((c: AppSettings) => { c.playLoopMode = id; });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'storyCompleteMode') {
+      OptionSheetContent({
+        title: 'Story 播完行为',
+        options: STORY_COMPLETE_MODE_OPTS,
+        selectedId: normalizeStoryCompleteMode(this.cfg.storyCompleteMode),
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.storyCompleteMode = normalizeStoryCompleteMode(id); });
           this.sheetOpen = false;
         }
       })
@@ -2790,6 +2820,26 @@ export struct SettingsPlayerPage {
                 })
               SettingsDivider()
               SettingsLinkRow({
+                icon: $r('sys.symbol.repeat'),
+                title: 'Story 播完行为',
+                subtitle: '控制 Story 竖屏视频播完后自动连播、单集循环或暂停；默认跟随下方播完循环与自动连播设置',
+                valueText: storyCompleteModeSummary(this.cfg.storyCompleteMode, this.cfg.playLoopMode, this.cfg.autoPlayNext),
+                showArrow: false,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_behavior', 40),
+                onTap: () => { this.openSheet('storyCompleteMode'); }
+              })
+                .id('settings_story_complete_mode')
+                .backgroundColor(this.highlightAnchor === 'story_complete_mode' ? Tokens.accentSoft : Color.Transparent)
+                .onAreaChange((_o: Area, n: Area) => {
+                  const rowY: number = Number(n.position.y);
+                  if (Number.isFinite(rowY) && rowY >= 0) {
+                    this.storyCompleteModeRowY = rowY;
+                    this.tryScrollStoryQuickSwipeAnchor();
+                  }
+                })
+              SettingsDivider()
+              SettingsLinkRow({
                 icon: $r('sys.symbol.hand_raised_fingers_spread'),
                 title: 'Story 双指长按切换沉浸',
                 subtitle: '前往「手势操控」开启双指长按切换纯净沉浸，或按需隐藏右上角眼睛按钮',
@@ -2837,12 +2887,13 @@ export struct SettingsPlayerPage {
               SettingsToggleRow({
                 icon: $r('sys.symbol.forward_end_fill'),
                 title: '播完自动连播',
-                subtitle: '视频结束后自动播放下一个相关推荐',
+                subtitle: '视频结束后自动播放下一个相关推荐（同时控制 Story 默认自动连播）',
                 isOn: this.cfg.autoPlayNext,
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_behavior', 40),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoPlayNext = v; }); }
               })
+                .id('settings_auto_play_next_toggle')
               SettingsDivider()
               SettingsToggleRow({
                 icon: $r('sys.symbol.hand_thumbsdown'),

@@ -18,7 +18,13 @@ import {
   VideoCardItem,
   VideoDetailModel
 } from '../../common/Types';
-import { BiliVideoApi } from '../../core/api/BiliVideoApi';
+import { BiliUserApi } from '../../core/api/BiliUserApi';
+import { BiliVideoApi, WatchLaterActionResult } from '../../core/api/BiliVideoApi';
+import {
+  formatWatchLaterAccessibility,
+  formatWatchLaterActionLabel,
+  sharedWatchLaterStore
+} from '../../core/api/WatchLaterStateHelper';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { AudioPlayerManager } from '../../core/player/AudioPlayerManager';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
@@ -98,6 +104,7 @@ export struct VideoDetailPreviewModal {
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink(StorageKeys.WATCH_LATER_REV) watchLaterRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
@@ -148,6 +155,9 @@ export struct VideoDetailPreviewModal {
       this.whitelisted = req.item.ownerMid > 0 && PrefsStore.isWhitelistedUp(req.item.ownerMid);
       if (!req.item.isLive && req.item.bvid !== '') {
         this.loadExtraDetail(req.item.bvid);
+        if (BiliHttp.hasLoginCookie()) {
+          void BiliUserApi.ensureWatchLaterSynced();
+        }
       }
     }
     this.entered = false;
@@ -341,6 +351,13 @@ export struct VideoDetailPreviewModal {
     });
   }
 
+  private isWatchLaterActive(): boolean {
+    if (this.watchLaterRev < 0 || !BiliHttp.hasLoginCookie()) {
+      return false;
+    }
+    return sharedWatchLaterStore.isInWatchLater(BiliHttp.authIdentityTag(), this.item.bvid, this.item.aid);
+  }
+
   private handleWatchLater(): void {
     Haptics.tap();
     const req: VideoPreviewRequest | null = this.activeReq;
@@ -357,16 +374,25 @@ export struct VideoDetailPreviewModal {
       Toast.info('请先登录 B 站账号后再加入稍后再看');
       return;
     }
-    this.dismissAnimated(() => {
-      void BiliVideoApi.addWatchLater(target.bvid).then((ok: boolean) => {
-        if (ok) {
+    const wasAdded: boolean = this.isWatchLaterActive();
+    const task: Promise<WatchLaterActionResult> = wasAdded
+      ? BiliVideoApi.removeWatchLaterDetailed(target.bvid, target.aid)
+      : BiliVideoApi.addWatchLaterDetailed(target.bvid, target.aid);
+    void task.then((res: WatchLaterActionResult) => {
+      if (res.ok) {
+        if (res.added) {
           Haptics.success();
           Toast.ok('已加入稍后再看');
-          AppStorage.setOrCreate('mineAssetsTick', Date.now());
         } else {
-          Toast.err('加入稍后再看失败');
+          Haptics.soft();
+          Toast.ok('已移出稍后再看');
         }
-      });
+        AppStorage.setOrCreate('mineAssetsTick', Date.now());
+      } else {
+        Toast.err(res.message !== ''
+          ? res.message
+          : (wasAdded ? '移出稍后再看失败' : '加入稍后再看失败'));
+      }
     });
   }
 
@@ -944,20 +970,27 @@ export struct VideoDetailPreviewModal {
 
               if (!this.hideWatchLater && !this.item.isLive && this.item.bvid !== '') {
                 Row({ space: 5 }) {
-                  SymbolGlyph($r('sys.symbol.clock'))
+                  SymbolGlyph(this.isWatchLaterActive() ? $r('sys.symbol.clock_fill') : $r('sys.symbol.clock'))
                     .fontSize(14)
-                    .fontColor([Tokens.fg])
-                  Text('稍后再看')
+                    .fontColor([this.isWatchLaterActive() ? Tokens.accent : Tokens.fg])
+                    .symbolEffect(Motion.replaceEffect(), this.isWatchLaterActive() ? 1 : 0)
+                  Text(formatWatchLaterActionLabel(this.isWatchLaterActive(), false))
                     .fontSize(Tokens.fsFoot)
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(Tokens.fg)
+                    .fontColor(this.isWatchLaterActive() ? Tokens.accent : Tokens.fg)
                 }
+                .id('video_detail_preview_watch_later_btn')
+                .accessibilityText(formatWatchLaterAccessibility(this.isWatchLaterActive()))
                 .height(38)
                 .padding({ left: 14, right: 14 })
                 .justifyContent(FlexAlign.Center)
                 .alignItems(VerticalAlign.Center)
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(this.cardInnerSurfaceBg())
+                .backgroundColor(this.isWatchLaterActive() ? Tokens.accentSoft : this.cardInnerSurfaceBg())
+                .border({
+                  width: this.isWatchLaterActive() ? 0.5 : 0,
+                  color: this.isWatchLaterActive() ? Tokens.accent : '#00000000'
+                })
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
                 .onClick(() => {
                   this.handleWatchLater();

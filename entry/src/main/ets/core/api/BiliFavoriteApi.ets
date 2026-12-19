@@ -4,9 +4,17 @@ import { Format } from '../../common/Format';
 import { StorageKeys } from '../../common/StorageKeys';
 import { FavFolderItem, VideoCardItem } from '../../common/Types';
 import { BILI_API_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
+import { avToBv } from '../net/Md5';
 import { PrefsStore } from '../storage/PrefsStore';
 import { WatchProgressIngestItem, sharedWatchProgressIndex } from '../storage/WatchProgressHelper';
 import { asNum, asObj, asStr } from './BiliApiJson';
+import {
+  API_PATH_WATCH_LATER_DEL_LEGACY,
+  API_PATH_WATCH_LATER_DELS,
+  WatchLaterItemRef,
+  isWatchLaterIdempotentSuccess,
+  sharedWatchLaterStore
+} from './WatchLaterStateHelper';
 import {
   API_PATH_COLLECTED_LIST,
   API_PATH_FAV_SEASON_LIST,
@@ -82,6 +90,9 @@ export interface FavFoldersResult {
 }
 
 export class BiliFavoriteApi {
+  private static inflightWatchLaterSync: Promise<boolean> | null = null;
+  private static inflightWatchLaterSyncTag: string = '';
+
   static async fetchHistory(
     max: number = 0,
     viewAt: number = 0,
@@ -272,9 +283,16 @@ export class BiliFavoriteApi {
     const list = data !== null ? data['list'] : undefined;
     const rawCount: number = data !== null ? asNum(data['count'], -1) : -1;
     if (!Array.isArray(list)) {
-      return { items: [], totalCount: rawCount > 0 ? Math.floor(rawCount) : 0, ok: true };
+      const emptyTotal: number = rawCount > 0 ? Math.floor(rawCount) : 0;
+      if (BiliHttp.hasLoginCookie()) {
+        if (sharedWatchLaterStore.ingestServerPage(BiliHttp.authIdentityTag(), page, [], emptyTotal)) {
+          AppStorage.setOrCreate(StorageKeys.WATCH_LATER_REV, Date.now());
+        }
+      }
+      return { items: [], totalCount: emptyTotal, ok: true };
     }
     const out: VideoCardItem[] = [];
+    const wlRefs: WatchLaterItemRef[] = [];
     const wlProgressIngest: WatchProgressIngestItem[] = [];
     for (let i = 0; i < list.length; i++) {
       const obj: Record<string, Object> | null = asObj(list[i] as Object);
@@ -295,10 +313,12 @@ export class BiliFavoriteApi {
       const wlProgRaw: number = asNum(obj['progress']);
       const wlDur: number = asNum(obj['duration']);
       const wlCid: number = asNum(obj['cid']);
+      const wlAid: number = asNum(obj['aid']);
+      wlRefs.push({ bvid: bvid, aid: wlAid });
       out.push({
         id: 'wl_' + bvid + '_' + i,
         bvid: bvid,
-        aid: asNum(obj['aid']),
+        aid: wlAid,
         cid: wlCid,
         title: asStr(obj['title']),
         cover: Format.imgUrl(asStr(obj['pic']), 480),
@@ -327,13 +347,46 @@ export class BiliFavoriteApi {
         });
       }
     }
-    if (wlProgressIngest.length > 0 && BiliHttp.hasLoginCookie()) {
-      if (sharedWatchProgressIndex.ingestCloudItems(BiliHttp.authIdentityTag(), wlProgressIngest)) {
-        PrefsStore.bumpWatchProgressRev();
+    const resolvedTotal: number = rawCount >= out.length ? Math.floor(rawCount) : out.length;
+    if (BiliHttp.hasLoginCookie()) {
+      const authTag: string = BiliHttp.authIdentityTag();
+      if (wlProgressIngest.length > 0) {
+        if (sharedWatchProgressIndex.ingestCloudItems(authTag, wlProgressIngest)) {
+          PrefsStore.bumpWatchProgressRev();
+        }
+      }
+      if (sharedWatchLaterStore.ingestServerPage(authTag, page, wlRefs, resolvedTotal)) {
+        AppStorage.setOrCreate(StorageKeys.WATCH_LATER_REV, Date.now());
       }
     }
-    const resolvedTotal: number = rawCount >= out.length ? Math.floor(rawCount) : out.length;
     return { items: out, totalCount: resolvedTotal, ok: true };
+  }
+
+  /** 按登录账号懒同步服务端稍后再看集合（带 60 秒 TTL 与并发单飞合并，零重复请求） */
+  static async ensureWatchLaterSynced(force: boolean = false): Promise<boolean> {
+    if (!BiliHttp.hasLoginCookie()) {
+      sharedWatchLaterStore.syncAccountTag('');
+      return false;
+    }
+    const authTag: string = BiliHttp.authIdentityTag();
+    if (!force && !sharedWatchLaterStore.needsServerSync(authTag)) {
+      return true;
+    }
+    if (BiliFavoriteApi.inflightWatchLaterSync !== null && BiliFavoriteApi.inflightWatchLaterSyncTag === authTag) {
+      return await BiliFavoriteApi.inflightWatchLaterSync;
+    }
+    const task: Promise<boolean> = BiliFavoriteApi.fetchWatchLaterWithCount(1, 100)
+      .then((res: WatchLaterPageResult): boolean => res.ok)
+      .catch((): boolean => false)
+      .finally(() => {
+        if (BiliFavoriteApi.inflightWatchLaterSync === task) {
+          BiliFavoriteApi.inflightWatchLaterSync = null;
+          BiliFavoriteApi.inflightWatchLaterSyncTag = '';
+        }
+      });
+    BiliFavoriteApi.inflightWatchLaterSync = task;
+    BiliFavoriteApi.inflightWatchLaterSyncTag = authTag;
+    return await task;
   }
 
   static async fetchWatchLater(page: number = 1, ps: number = 24): Promise<VideoCardItem[]> {
@@ -343,14 +396,42 @@ export class BiliFavoriteApi {
 
   static async removeWatchLater(aid: number): Promise<boolean> {
     const csrf: string = BiliHttp.csrfToken();
-    if (csrf === '' || aid <= 0) {
+    const cleanAid: number = Number.isFinite(aid) && aid > 0 ? Math.floor(aid) : 0;
+    if (csrf === '' || cleanAid <= 0) {
       return false;
     }
-    const res: HttpJsonResult = await BiliHttp.postFormJson(
-      BILI_API_BASE + '/x/v2/history/toview/v2/dels',
-      { 'csrf': csrf, 'resources': String(aid) }
+    await BiliHttp.ensureBuvid();
+    const cleanBv: string = avToBv(cleanAid);
+    const headers: Record<string, string> = {
+      'origin': 'https://www.bilibili.com',
+      'referer': cleanBv !== '' ? ('https://www.bilibili.com/video/' + cleanBv + '/') : 'https://www.bilibili.com/watchlater/'
+    };
+    let res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_API_BASE + API_PATH_WATCH_LATER_DELS,
+      { 'csrf': csrf, 'resources': String(cleanAid) },
+      undefined,
+      headers
     );
-    return res.ok;
+    if (!res.ok && !isWatchLaterIdempotentSuccess(false, res.code, res.message) &&
+      res.code !== -101 && res.code !== -111 && res.code !== -352 && res.code !== -412 && res.statusCode !== 412) {
+      const legacyRes: HttpJsonResult = await BiliHttp.postFormJson(
+        BILI_API_BASE + API_PATH_WATCH_LATER_DEL_LEGACY,
+        { 'aid': String(cleanAid), 'csrf': csrf },
+        undefined,
+        headers
+      );
+      if (legacyRes.ok || isWatchLaterIdempotentSuccess(false, legacyRes.code, legacyRes.message)) {
+        res = legacyRes;
+      }
+    }
+    if (res.ok || isWatchLaterIdempotentSuccess(false, res.code, res.message)) {
+      if (BiliHttp.hasLoginCookie()) {
+        sharedWatchLaterStore.rememberUserAction(BiliHttp.authIdentityTag(), cleanBv, cleanAid, false);
+        AppStorage.setOrCreate(StorageKeys.WATCH_LATER_REV, Date.now());
+      }
+      return true;
+    }
+    return false;
   }
 
   /**

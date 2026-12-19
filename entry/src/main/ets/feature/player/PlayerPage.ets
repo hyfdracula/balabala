@@ -133,7 +133,8 @@ import {
   resolveCommentDialogId,
   SeasonSubscribeResult,
   VideoActionResult,
-  VideoRelationState
+  VideoRelationState,
+  WatchLaterActionResult
 } from '../../core/api/BiliVideoApi';
 import {
   SeasonFavChangeEvent,
@@ -143,6 +144,7 @@ import {
   encodeSeasonFavChange,
   sharedSeasonSubscribeCache
 } from '../../core/api/SeasonSubscribeHelper';
+import { sharedWatchLaterStore } from '../../core/api/WatchLaterStateHelper';
 import {
   SponsorBlockApi,
   SponsorSubmitResult,
@@ -583,6 +585,7 @@ export struct PlayerPage {
   @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
   @StorageLink('authRefreshTick') @Watch('onAuthRefresh') authRefreshTick: number = 0;
   @StorageLink('seasonFavTick') @Watch('onSeasonFavTick') seasonFavTick: number = 0;
+  @StorageLink(StorageKeys.WATCH_LATER_REV) @Watch('onWatchLaterRevChange') watchLaterRev: number = 0;
   @StorageLink('bigImg') bigImg: string = '';
   @StorageLink('kbdTextInputFocused') kbdTextInputFocused: boolean = false;
 
@@ -885,12 +888,15 @@ export struct PlayerPage {
   @State private coinedCount: number = 0;
   @State private coinCountDelta: number = 0;
   @State private faved: boolean = false;
+  @State private watchLater: boolean = false;
   private likePending: boolean = false;
   private likeReqSeq: number = 0;
   private coinPending: boolean = false;
   private coinReqSeq: number = 0;
   private triplePending: boolean = false;
   private tripleReqSeq: number = 0;
+  private watchLaterPending: boolean = false;
+  private watchLaterReqSeq: number = 0;
   private relationSyncSeq: number = 0;
   @State private likeCount: number = 0;
   @State private shareCount: number = 0;
@@ -2078,6 +2084,7 @@ export struct PlayerPage {
     this.currentAid = this.param.aid > 0 ? Math.floor(this.param.aid) : bvToAv(this.currentBvid);
     this.currentCid = this.param.cid;
     this.durationMs = this.param.duration * 1000;
+    this.syncWatchLaterFromCache(this.currentBvid, this.currentAid);
 
     // 若由应用内悬浮小窗无缝还原，直接接管活跃 AvPlayerController（热换绑 Surface，零卡顿、不从头重启）
     const expandKey: string = InAppPipManager.makeMediaKey(
@@ -3838,9 +3845,11 @@ export struct PlayerPage {
     this.coinedCount = 0;
     this.coinCountDelta = 0;
     this.faved = false;
+    this.watchLater = false;
     this.likePending = false;
     this.coinPending = false;
     this.triplePending = false;
+    this.watchLaterPending = false;
     this.resetSeasonSubscribeState();
     this.likeCount = 0;
     this.shareCount = 0;
@@ -6883,16 +6892,23 @@ export struct PlayerPage {
     const prevLen: number = this.comments.length;
     const upMid: number = this.resolveCurrentOwnerMid();
     const res: CommentAiSyncResult = this.commentCtrl.syncAiFilterPrefs(
-      upMid, this.comments, this.subReplies, this.commentFilteredOutCount, this.commentLoadError
+      upMid, this.comments, this.subReplies, this.commentFilteredOutCount, this.commentLoadError, this.subRoot
     );
     if (!res.changed) {
       return;
     }
-    this.unfoldedAiCommentIds = [];
+    const blockOnly: boolean = res.blockOnlyChanged === true;
+    if (!blockOnly) {
+      this.unfoldedAiCommentIds = [];
+    }
+    if (res.subRootBlocked === true) {
+      this.reopenSubSheetOnReturn = false;
+      this.closeSubReplySheet(true);
+    }
     const targetOid: string = this.loadedCommentOid !== '' ? this.loadedCommentOid : this.resolveCommentOid(this.currentBvid);
     if (res.needReload && targetOid !== '') {
       void this.loadVideoComments(targetOid, this.commentSortMode, this.videoSessionSeq);
-      if (this.subSheetOpen && !this.subSheetDismissing && this.subRoot !== null) {
+      if (res.subRootBlocked !== true && this.subSheetOpen && !this.subSheetDismissing && this.subRoot !== null) {
         this.openSubReplies(this.subRoot, true, true);
       }
       return;
@@ -6902,14 +6918,20 @@ export struct PlayerPage {
       if (res.nextMain.length === 0 && prevLen > 0) {
         this.commentFilteredOutCount = prevLen;
       }
-      this.scheduleMainAvatarScan(this.comments, true);
+      if (!blockOnly) {
+        this.scheduleMainAvatarScan(this.comments, true);
+      }
     }
-    if (res.nextSub !== null) {
+    if (res.subRootBlocked !== true && res.nextSub !== null) {
       this.subReplies = res.nextSub;
-      this.scheduleSubAvatarScan(this.subReplies, true);
+      if (!blockOnly) {
+        this.scheduleSubAvatarScan(this.subReplies, true);
+      }
     }
-    if (this.subDialogReplies.length > 0) {
-      this.subDialogReplies = HomeFilterEngine.reapplyCommentFilter(this.subDialogReplies, upMid, true);
+    if (res.subRootBlocked !== true && this.subDialogReplies.length > 0) {
+      this.subDialogReplies = blockOnly
+        ? HomeFilterEngine.filterLocalBlockedComments(this.subDialogReplies)
+        : HomeFilterEngine.reapplyCommentFilter(this.subDialogReplies, upMid, true);
     }
   }
 
@@ -6930,6 +6952,10 @@ export struct PlayerPage {
       this.comments = AiCommentGuard.removeMidFromList(this.comments, mid);
       this.subReplies = AiCommentGuard.removeMidFromList(this.subReplies, mid);
       this.subDialogReplies = AiCommentGuard.removeMidFromList(this.subDialogReplies, mid);
+      if (this.subRoot !== null && this.subRoot.mid > 0 && this.subRoot.mid === mid) {
+        this.reopenSubSheetOnReturn = false;
+        this.closeSubReplySheet(true);
+      }
     }, forceAsk);
   }
 
@@ -8074,9 +8100,11 @@ export struct PlayerPage {
     this.coinedCount = 0;
     this.coinCountDelta = 0;
     this.faved = false;
+    this.watchLater = false;
     this.likePending = false;
     this.coinPending = false;
     this.triplePending = false;
+    this.watchLaterPending = false;
     this.seasonRelationSyncedBvid = '';
     this.stopCoinCharge();
     this.coinSheetOpen = false;
@@ -9653,12 +9681,15 @@ export struct PlayerPage {
     this.likePending = false;
     this.coinPending = false;
     this.triplePending = false;
+    this.watchLaterPending = false;
     if (!BiliHttp.hasLoginCookie()) {
       this.liked = false;
       this.coined = false;
       this.coinedCount = 0;
       this.coinCountDelta = 0;
       this.faved = false;
+      this.watchLater = false;
+      sharedWatchLaterStore.syncAccountTag('');
       this.bangumiFollowed = false;
       this.bangumiFollowServerSyncedSid = 0;
       this.resetSeasonSubscribeState();
@@ -9697,6 +9728,33 @@ export struct PlayerPage {
     });
   }
 
+  private syncWatchLaterFromCache(bvid: string, aid: number): void {
+    if (this.pageDisposed || this.param.isLive === true || this.watchLaterPending) {
+      return;
+    }
+    if (!BiliHttp.hasLoginCookie()) {
+      this.watchLater = false;
+      return;
+    }
+    const cleanBv: string = bvid.trim();
+    const cleanAid: number = aid > 0 ? Math.floor(aid) : 0;
+    if (cleanBv === '' && cleanAid <= 0) {
+      return;
+    }
+    const authTag: string = BiliHttp.authIdentityTag();
+    if (sharedWatchLaterStore.hasKnownState(authTag, cleanBv, cleanAid)) {
+      this.watchLater = sharedWatchLaterStore.isInWatchLater(authTag, cleanBv, cleanAid);
+    }
+  }
+
+  private onWatchLaterRevChange(): void {
+    if (this.pageDisposed || this.param.isLive === true || this.watchLaterPending) {
+      return;
+    }
+    const targetAid: number = this.currentAid > 0 ? this.currentAid : (this.detail !== null ? this.detail.aid : 0);
+    this.syncWatchLaterFromCache(this.currentBvid, targetAid);
+  }
+
   private syncVideoRelation(bvid: string, aid: number, sessionSeq: number): void {
     if (this.pageDisposed || this.param.isLive === true || !BiliHttp.hasLoginCookie()) {
       return;
@@ -9707,6 +9765,16 @@ export struct PlayerPage {
       return;
     }
     const reqSeq: number = ++this.relationSyncSeq;
+    this.syncWatchLaterFromCache(cleanBv, cleanAid);
+    void BiliUserApi.ensureWatchLaterSynced().then((synced: boolean) => {
+      if (!synced || this.pageDisposed || reqSeq !== this.relationSyncSeq || sessionSeq !== this.videoSessionSeq) {
+        return;
+      }
+      if (cleanBv !== '' && cleanBv !== this.currentBvid) {
+        return;
+      }
+      this.syncWatchLaterFromCache(cleanBv, cleanAid);
+    });
     void BiliVideoApi.fetchVideoRelation(cleanBv, cleanAid).then((rel: VideoRelationState | null) => {
       if (rel === null || this.pageDisposed || reqSeq !== this.relationSyncSeq || sessionSeq !== this.videoSessionSeq) {
         return;
@@ -10103,7 +10171,7 @@ export struct PlayerPage {
       commentHasMore: this.commentHasMore, commentClosed: this.commentClosed,
       commentFilteredOutCount: this.commentFilteredOutCount, commentPage: this.commentPage, loadedCommentOid: this.loadedCommentOid,
       liked: this.liked, coined: this.coined, coinedCount: this.coinedCount, coinCountDelta: this.coinCountDelta,
-      faved: this.faved, likeCount: this.likeCount, shareCount: this.shareCount,
+      faved: this.faved, watchLater: this.watchLater, likeCount: this.likeCount, shareCount: this.shareCount,
       bangumiFollowed: this.bangumiFollowed, bangumiFollowedSeasonId: this.bangumiFollowedSeasonId,
       bangumiFollowServerSyncedSid: this.bangumiFollowServerSyncedSid,
       ownerFollowed: this.ownerFollowed, ownerFans: this.ownerFans, ownerVideos: this.ownerVideos, ownerStatsMid: this.ownerStatsMid,
@@ -10137,7 +10205,7 @@ export struct PlayerPage {
     this.related = snap.related.slice();
     this.relatedEntered = this.related.length > 0;
     this.restoredRelatedBvid = this.related.length > 0 ? snap.bvid : '';
-    this.comments = snap.comments.slice();
+    this.comments = HomeFilterEngine.filterLocalBlockedComments(snap.comments.slice());
     this.commentServerTotal = snap.commentServerTotal; this.commentSortMode = snap.commentSortMode;
     this.commentHasMore = snap.commentHasMore; this.commentClosed = snap.commentClosed;
     this.commentFilteredOutCount = snap.commentFilteredOutCount; this.commentPage = snap.commentPage;
@@ -10145,6 +10213,10 @@ export struct PlayerPage {
     this.commentsLoading = snap.comments.length === 0 && !snap.commentClosed && snap.loadedCommentOid === '';
     this.liked = snap.liked; this.coined = snap.coined; this.coinedCount = snap.coinedCount;
     this.coinCountDelta = snap.coinCountDelta; this.faved = snap.faved;
+    const wlTag: string = BiliHttp.hasLoginCookie() ? BiliHttp.authIdentityTag() : '';
+    this.watchLater = wlTag !== '' && sharedWatchLaterStore.hasKnownState(wlTag, snap.bvid, snap.aid)
+      ? sharedWatchLaterStore.isInWatchLater(wlTag, snap.bvid, snap.aid)
+      : (snap.watchLater === true);
     this.likeCount = snap.likeCount; this.shareCount = snap.shareCount;
     this.bangumiFollowed = snap.bangumiFollowed; this.bangumiFollowedSeasonId = snap.bangumiFollowedSeasonId;
     this.bangumiFollowServerSyncedSid = snap.bangumiFollowServerSyncedSid;
@@ -11785,9 +11857,11 @@ export struct PlayerPage {
     this.coinedCount = 0;
     this.coinCountDelta = 0;
     this.faved = false;
+    this.watchLater = false;
     this.likePending = false;
     this.coinPending = false;
     this.triplePending = false;
+    this.watchLaterPending = false;
     this.resetSeasonSubscribeState();
     this.stopCoinCharge();
     this.coinSheetOpen = false;
@@ -11936,9 +12010,11 @@ export struct PlayerPage {
     this.coinedCount = 0;
     this.coinCountDelta = 0;
     this.faved = false;
+    this.watchLater = false;
     this.likePending = false;
     this.coinPending = false;
     this.triplePending = false;
+    this.watchLaterPending = false;
     this.resetSeasonSubscribeState();
     this.stopCoinCharge();
     this.coinSheetOpen = false;
@@ -12173,9 +12249,11 @@ export struct PlayerPage {
     this.coinedCount = 0;
     this.coinCountDelta = 0;
     this.faved = false;
+    this.watchLater = false;
     this.likePending = false;
     this.coinPending = false;
     this.triplePending = false;
+    this.watchLaterPending = false;
     this.resetSeasonSubscribeState();
     this.stopCoinCharge();
     this.coinSheetOpen = false;
@@ -14887,6 +14965,54 @@ export struct PlayerPage {
     });
   }
 
+  private handleWatchLater(): void {
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('登录后即可加入稍后再看');
+      return;
+    }
+    if (this.watchLaterPending) {
+      return;
+    }
+    const targetBvid: string = this.currentBvid;
+    const targetAid: number = this.currentAid > 0 ? this.currentAid : (this.detail !== null ? this.detail.aid : 0);
+    if (targetBvid === '' && targetAid <= 0) {
+      Toast.err('未能解析视频 ID，暂无法操作稍后再看');
+      return;
+    }
+    const sessionSeq: number = this.videoSessionSeq;
+    const nextAdd: boolean = !this.watchLater;
+    this.watchLaterPending = true;
+    const reqSeq: number = ++this.watchLaterReqSeq;
+    const task: Promise<WatchLaterActionResult> = nextAdd
+      ? BiliVideoApi.addWatchLaterDetailed(targetBvid, targetAid)
+      : BiliVideoApi.removeWatchLaterDetailed(targetBvid, targetAid);
+    void task.then((res: WatchLaterActionResult) => {
+      if (this.pageDisposed || sessionSeq !== this.videoSessionSeq ||
+        (targetBvid !== '' && targetBvid !== this.currentBvid)) {
+        return;
+      }
+      if (res.ok) {
+        this.watchLater = res.added;
+        if (res.added) {
+          Haptics.success();
+          Toast.ok('已加入稍后再看');
+        } else {
+          Haptics.soft();
+          Toast.ok('已移出稍后再看');
+        }
+        AppStorage.setOrCreate('mineAssetsTick', Date.now());
+      } else {
+        Toast.err(res.message !== ''
+          ? res.message
+          : (nextAdd ? '加入稍后再看失败，请稍后重试' : '移出稍后再看失败，请稍后重试'));
+      }
+    }).finally(() => {
+      if (reqSeq === this.watchLaterReqSeq) {
+        this.watchLaterPending = false;
+      }
+    });
+  }
+
   private currentTargetMatchesAid(aid: number): boolean {
     if (aid <= 0) {
       return false;
@@ -15363,8 +15489,8 @@ export struct PlayerPage {
     this.subReplyPics = [];
     this.subReplyUploading = false;
     this.subEmoteOpen = false;
-    this.subReplies = c.subReplies.slice();
-    AvatarCache.prefetchComments([c].concat(c.subReplies), 16);
+    this.subReplies = HomeFilterEngine.filterLocalBlockedComments(c.subReplies.slice());
+    AvatarCache.prefetchComments([c].concat(this.subReplies), 16);
     if (!this.subSheetOpen) {
       this.subSheetSessionGen++;
     }
@@ -15381,11 +15507,13 @@ export struct PlayerPage {
         this.subLoadingMore = false;
         this.subLoading = true;
       },
-      onResult: (list: CommentItem[], hasMore: boolean) => {
-        if (list.length > 0) {
+      onResult: (list: CommentItem[], hasMore: boolean, _effectiveSort: number, fetchOk?: boolean) => {
+        if (list.length > 0 || fetchOk === true) {
           this.subReplies = list;
-          AvatarCache.prefetchComments(list, 20);
-          this.scheduleSubAvatarScan(list, true);
+          if (list.length > 0) {
+            AvatarCache.prefetchComments(list, 20);
+            this.scheduleSubAvatarScan(list, true);
+          }
         }
         this.subHasMore = hasMore;
         this.subLoading = false;
@@ -15456,7 +15584,7 @@ export struct PlayerPage {
     this.subDialogOpen = true;
     this.subDialogId = dlgId;
     this.subDialogAnchorRpid = c.rpid;
-    this.subDialogReplies = localSeed;
+    this.subDialogReplies = HomeFilterEngine.filterLocalBlockedComments(localSeed);
     this.subDialogLoading = true;
     this.subDialogLoadingMore = false;
     this.subDialogHasMore = false;
@@ -15470,13 +15598,15 @@ export struct PlayerPage {
         this.subRoot === null || this.subRoot.rpid !== root.rpid) {
         return;
       }
-      if (page.items.length > 0) {
+      if (page.items.length > 0 || page.ok === true) {
         this.subDialogReplies = page.items;
         this.subDialogNextMinFloor = page.nextMinFloor;
         this.subDialogNextOffset = page.nextOffset;
         this.subDialogHasMore = page.hasMore;
-        AvatarCache.prefetchComments(page.items, 20);
-        this.scheduleSubAvatarScan(page.items, false);
+        if (page.items.length > 0) {
+          AvatarCache.prefetchComments(page.items, 20);
+          this.scheduleSubAvatarScan(page.items, false);
+        }
         let anchorIdx: number = -1;
         for (let i = 0; i < page.items.length; i++) {
           if (page.items[i].rpid === c.rpid) {
@@ -15495,7 +15625,7 @@ export struct PlayerPage {
             }
           });
         }
-      } else if (this.subDialogReplies.length === 0) {
+      } else if (this.subDialogReplies.length === 0 && !HomeFilterEngine.isCommentBlockedByLocalUser(c)) {
         this.subDialogReplies = [c];
       }
       this.subDialogLoading = false;
@@ -16634,6 +16764,7 @@ export struct PlayerPage {
       coinedCount: this.coinedCount,
       coinCharging: this.coinCharging,
       faved: this.faved,
+      watchLater: this.watchLater,
       tripleCharging: this.tripleCharging,
       likeCount: this.likeCount,
       coinCount: (this.detail !== null ? this.detail.coinCount : 0) + this.coinCountDelta,
@@ -16804,17 +16935,7 @@ export struct PlayerPage {
         this.handleTriple();
       },
       onAddWatchLater: () => {
-        if (!BiliHttp.hasLoginCookie()) {
-          Toast.info('登录后即可加入稍后再看');
-          return;
-        }
-        void BiliVideoApi.addWatchLater(this.currentBvid).then((ok: boolean) => {
-          if (ok) {
-            Haptics.success();
-            Toast.ok('已加入稍后再看');
-            AppStorage.setOrCreate('mineAssetsTick', Date.now());
-          }
-        });
+        this.handleWatchLater();
       },
       onBatchBlockAiMids: (mids: number[]) => {
         this.batchBlockAiCommentMids(mids);
@@ -18645,6 +18766,7 @@ export struct PlayerPage {
       coinedCount: this.coinedCount,
       coinCharging: this.coinCharging,
       faved: this.faved,
+      watchLater: this.watchLater,
       tripleCharging: this.tripleCharging,
       likeCount: this.likeCount,
       coinCount: (this.detail !== null ? this.detail.coinCount : 0) + this.coinCountDelta,
@@ -18748,17 +18870,7 @@ export struct PlayerPage {
         this.handleTriple();
       },
       onAddWatchLater: () => {
-        if (!BiliHttp.hasLoginCookie()) {
-          Toast.info('登录后即可加入稍后再看');
-          return;
-        }
-        void BiliVideoApi.addWatchLater(this.currentBvid).then((ok: boolean) => {
-          if (ok) {
-            Haptics.success();
-            Toast.ok('已加入稍后再看');
-            AppStorage.setOrCreate('mineAssetsTick', Date.now());
-          }
-        });
+        this.handleWatchLater();
       },
       onOpenShareSheet: () => {
         this.openShareSheet();

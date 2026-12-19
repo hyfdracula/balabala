@@ -206,6 +206,7 @@ export struct PlayerIntroTabView {
   @Prop coinedCount: number = 0;
   @Prop coinCharging: boolean = false;
   @Prop faved: boolean = false;
+  @Prop watchLater: boolean = false;
   @Prop tripleCharging: boolean = false;
   @Prop likeCount: number = 0;
   @Prop coinCount: number = 0;
@@ -644,6 +645,7 @@ export struct PlayerIntroTabView {
             coinedCount: this.coinedCount,
             coinCharging: this.coinCharging,
             faved: this.faved,
+            watchLater: this.watchLater,
             tripleCharging: this.tripleCharging,
             likeCount: this.likeCount,
             coinCount: this.coinCount,

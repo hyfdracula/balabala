@@ -269,6 +269,7 @@ const PLAYBACK_FIELDS: Set<string> = new Set<string>([
   'storyHideImmersiveBtn',
   'storyCommentExpandMode',
   'storyReportQuickSwipe',
+  'storyCompleteMode',
   'aiSummaryOn',
   'aiAutoGenerate',
   'aiPreferOfficial',

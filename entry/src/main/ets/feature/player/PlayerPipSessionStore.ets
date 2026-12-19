@@ -60,6 +60,7 @@ export interface PlayerPipSessionSnapshot {
   coinedCount: number;
   coinCountDelta: number;
   faved: boolean;
+  watchLater?: boolean;
   likeCount: number;
   shareCount: number;
   bangumiFollowed: boolean;

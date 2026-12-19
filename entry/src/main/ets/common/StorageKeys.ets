@@ -125,10 +125,12 @@ export class StorageKeys {
   static readonly PLAYER_SEASON_SHOW_PREVIEW: string = 'playerSeasonShowPreview';
   static readonly SEASON_FAV_TICK: string = 'seasonFavTick';
   static readonly SEASON_FAV_LAST_CHANGE: string = 'seasonFavLastChange';
+  static readonly WATCH_LATER_REV: string = 'watchLaterRev';
   static readonly PLAYER_FS_ORIENT_SWITCH_BTN: string = 'playerFsOrientSwitchBtn';
   static readonly LANDSCAPE_FS_SWIPE_DOWN_PORTRAIT: string = 'landscapeFsSwipeDownPortrait';
   static readonly WATCH_PROGRESS_REV: string = 'watchProgressRev';
   static readonly STORY_SUBTITLE_ON: string = 'storySubtitleOn';
+  static readonly STORY_COMPLETE_MODE: string = 'storyCompleteMode';
   static readonly KEEP_SCREEN_ON: string = 'keepScreenOn';
   static readonly PLAYER_TOAST_HINTS_ON: string = 'playerToastHintsOn';
 }

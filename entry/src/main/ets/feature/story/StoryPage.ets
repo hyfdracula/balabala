@@ -112,7 +112,7 @@ import {
 } from '../../common/VideoNotInterestedPolicy';
 import { applyVideoNotInterested, setNotInterestedAutoNextPref } from '../home/VideoCardLayoutHelper';
 import { StoryLockOverlay } from './StoryLockOverlay';
-import { StoryMoreSheetView, storyCopyVideoLink, storyRunWatchLaterAction } from './StoryMoreSheet';
+import { StoryMoreSheetView, storyCopyVideoLink, storyToggleWatchLaterAction } from './StoryMoreSheet';
 import { StoryContinuationSnapshot, StoryContinuationStore } from './StoryProtocolHelpers';
 import {
   STORY_SPEED_HYSTERESIS_VP,
@@ -144,12 +144,15 @@ import {
 import {
   STORY_HISTORY_MIN_WATCH_MS,
   StoryDedupInitialResult,
+  StoryEffectiveCompleteAction,
   StoryHistoryReportDecision,
+  StoryOnCompletedDecision,
   storyBuildLocalHistoryItem,
   storyDecideOnCompleted,
   storyDeduplicateInitialItems,
   storyNeedsPreloadAfterAppend,
   storyPickFreshItems,
+  storyResolveEffectiveCompleteAction,
   storyResolveHistoryReport,
   storyShouldDrainDeferredLoadMore,
   storyShouldReleaseEntryAnchor,
@@ -920,9 +923,39 @@ export struct StoryPage {
     this.slots.forEach((slot: StoryPlayerSlot) => {
       slot.colorVpeFailed = false;
     });
+    const cfg: AppSettings = PrefsStore.settings();
+    const effComplete: StoryEffectiveCompleteAction = storyResolveEffectiveCompleteAction(
+      cfg.storyCompleteMode,
+      cfg.playLoopMode,
+      cfg.autoPlayNext
+    );
+    if (effComplete !== 'next') {
+      this.pendingAutoAdvanceOnAppend = false;
+    }
     this.syncActiveColorState();
     this.subCtrl.onPlaybackPrefsChanged(() => this.currentMs);
     this.syncKeepScreenOnState(true);
+  }
+
+  private replayStorySlotFromStart(slot: StoryPlayerSlot): void {
+    slot.wantPlay = true;
+    slot.currentMs = 0;
+    if (this.activeSlotId === slot.itemId) {
+      this.currentMs = 0;
+      this.dmHitBridge.setTimeMs(0);
+      this.subCtrl.syncAtMs(0);
+      this.danmakuSeekRev += 1;
+      this.playError = '';
+      if (this.storyDanmakuOn && this.currentCid > 0) {
+        this.ensureStoryDanmakuForMs(0, this.sessionSeq);
+      }
+    }
+    slot.ctrl.setAvSessionEnabled(true);
+    slot.ctrl.seekTo(0);
+    const started: boolean = slot.ctrl.play();
+    if (!started && this.activeSlotId === slot.itemId) {
+      this.activateSlide(this.currentIndex, true);
+    }
   }
 
   private loadStorySubtitlesForActive(bvid: string, cid: number): void {
@@ -1495,7 +1528,7 @@ export struct StoryPage {
           slot.firstFrameReady = true;
           slot.errorMsg = '';
           this.bumpSlotVisualRev();
-        } else if (st === 'paused' || st === 'stopped') {
+        } else if (st === 'paused' || st === 'stopped' || st === 'completed') {
           if (slot.loadState === 'playing') {
             slot.loadState = 'paused';
           }
@@ -1511,7 +1544,7 @@ export struct StoryPage {
           this.playError = '';
           this.clearStallWatchdog();
           this.flushPendingNextPrefetch();
-        } else if (st === 'paused' || st === 'stopped') {
+        } else if (st === 'paused' || st === 'stopped' || st === 'completed') {
           this.isBuffering = false;
         } else if (st === 'prepared' && !slot.wantPlay) {
           this.isBuffering = false;
@@ -1592,7 +1625,37 @@ export struct StoryPage {
           return;
         }
         this.reportActiveStoryHeartbeat(true);
-        const action: 'advance' | 'load_and_loop' = storyDecideOnCompleted(this.currentIndex, this.items.length);
+        const cfg: AppSettings = PrefsStore.settings();
+        const action: StoryOnCompletedDecision = storyDecideOnCompleted(
+          this.currentIndex,
+          this.items.length,
+          cfg.storyCompleteMode,
+          cfg.playLoopMode,
+          cfg.autoPlayNext
+        );
+        if (action === 'pause') {
+          this.pendingAutoAdvanceOnAppend = false;
+          if (slot !== undefined) {
+            slot.wantPlay = false;
+            slot.loadState = 'paused';
+            if (slot.durationMs > 0) {
+              slot.currentMs = slot.durationMs;
+            }
+          }
+          if (this.durationMs > 0) {
+            this.currentMs = this.durationMs;
+          }
+          this.isPlaying = false;
+          this.isBuffering = false;
+          return;
+        }
+        if (action === 'replay') {
+          this.pendingAutoAdvanceOnAppend = false;
+          if (slot !== undefined) {
+            this.replayStorySlotFromStart(slot);
+          }
+          return;
+        }
         if (action === 'advance') {
           const nextIdx: number = this.currentIndex + 1;
           if (this.appBackgrounded) {
@@ -1605,8 +1668,7 @@ export struct StoryPage {
           this.pendingAutoAdvanceOnAppend = true;
           void this.loadMoreFeed(this.storyEntrySeedAid, this.storyEntrySeedBvid, false);
           if (slot !== undefined) {
-            slot.ctrl.seekTo(0);
-            slot.ctrl.play();
+            this.replayStorySlotFromStart(slot);
           }
         }
       },
@@ -3077,6 +3139,14 @@ export struct StoryPage {
       this.activateSlide(this.currentIndex, true);
       return;
     }
+    const nativeSt: string = slot.ctrl.getState();
+    const nearEndOnCompleted: boolean = nativeSt === 'completed' &&
+      (this.durationMs <= 0 || this.currentMs >= Math.max(0, this.durationMs - 1500));
+    if (nearEndOnCompleted) {
+      this.replayStorySlotFromStart(slot);
+      this.scheduleNextPreload(this.currentIndex, this.sessionSeq);
+      return;
+    }
     slot.wantPlay = true;
     slot.ctrl.setAvSessionEnabled(true);
     const resumed: boolean = slot.ctrl.play();
@@ -3139,14 +3209,10 @@ export struct StoryPage {
       const slot: StoryPlayerSlot | null = this.activeSlot();
       if (slot !== null) {
         const wantPlay: boolean = !this.isPlaying;
-        slot.wantPlay = wantPlay;
         if (wantPlay) {
-          slot.ctrl.setAvSessionEnabled(true);
-          const ok: boolean = slot.ctrl.play();
-          if (!ok) {
-            this.activateSlide(this.currentIndex, true);
-          }
+          this.resumeCurrentPlayback();
         } else {
+          slot.wantPlay = false;
           this.isPlaying = false;
           this.isBuffering = false;
           slot.ctrl.pause();
@@ -6204,6 +6270,8 @@ export struct StoryPage {
   @Builder
   storyMoreSheet() {
     StoryMoreSheetView({
+      videoBvid: this.itemMetaRev >= 0 && this.currentItem() !== null ? this.resolveItemBvid(this.currentItem() as VideoCardItem) : '',
+      videoAid: this.itemMetaRev >= 0 && this.currentItem() !== null ? (this.currentItem() as VideoCardItem).aid : 0,
       videoTitle: this.itemMetaRev >= 0 && this.currentItem() !== null ? (this.currentItem() as VideoCardItem).title : '',
       ownerName: this.itemMetaRev >= 0 && this.currentItem() !== null ? (this.currentItem() as VideoCardItem).ownerName : '',
       ownerMid: this.itemMetaRev >= 0 && this.currentItem() !== null ? (this.currentItem() as VideoCardItem).ownerMid : 0,
@@ -6217,8 +6285,7 @@ export struct StoryPage {
       bottomInset: this.bottomInset,
       onWatchLater: () => {
         const it: VideoCardItem | null = this.currentItem();
-        this.moreSheetOpen = false;
-        if (it !== null) { storyRunWatchLaterAction(this.resolveItemBvid(it)); }
+        if (it !== null) { storyToggleWatchLaterAction(this.resolveItemBvid(it), it.aid); }
       },
       onCopyLink: () => {
         const it: VideoCardItem | null = this.currentItem();

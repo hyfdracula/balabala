@@ -1,5 +1,6 @@
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import { Motion } from '../../common/Motion';
 import {
   formatPlayerToastHintsStatusLabel,
   PLAYER_TOAST_HINTS_DEFAULT
@@ -9,27 +10,61 @@ import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { VideoNotInterestedPanel } from '../../common/VideoNotInterestedPanel';
 import { VideoNotInterestedReason } from '../../common/VideoNotInterestedPolicy';
-import { BiliVideoApi } from '../../core/api/BiliVideoApi';
+import { BiliUserApi } from '../../core/api/BiliUserApi';
+import { BiliVideoApi, WatchLaterActionResult } from '../../core/api/BiliVideoApi';
+import {
+  formatWatchLaterAccessibility,
+  formatWatchLaterActionLabel,
+  sharedWatchLaterStore
+} from '../../core/api/WatchLaterStateHelper';
 import { BiliHttp } from '../../core/net/BiliHttp';
-import { PrefsStore } from '../../core/storage/PrefsStore';
+import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
+import {
+  STORY_COMPLETE_MODES,
+  STORY_COMPLETE_MODE_DEFAULT,
+  StoryCompleteMode,
+  normalizeStoryCompleteMode,
+  storyCompleteModeLabel,
+  storyCompleteModeSummary
+} from './StoryFeedRules';
 
-/** Story 抽屉快捷「加入稍后再看」（从 StoryPage 抽离防大文件膨胀） */
-export function storyRunWatchLaterAction(bvid: string): void {
+/** Story 抽屉快捷「加入稍后再看」（向后兼容导出） */
+export function storyRunWatchLaterAction(bvid: string, aid: number = 0): void {
+  storyToggleWatchLaterAction(bvid, aid, false);
+}
+
+/** Story 抽屉快捷「加入/移出稍后再看」（对齐播放页与工具箱共享状态仓） */
+export function storyToggleWatchLaterAction(bvid: string, aid: number = 0, currentlyAdded?: boolean): void {
   if (!BiliHttp.hasLoginCookie()) {
     Toast.info('请先登录 B 站账号后再加入稍后再看');
     return;
   }
-  if (bvid === '') {
+  const cleanBv: string = bvid.trim();
+  const cleanAid: number = Number.isFinite(aid) && aid > 0 ? Math.floor(aid) : 0;
+  if (cleanBv === '' && cleanAid <= 0) {
     Toast.err('未能解析视频 BV 号');
     return;
   }
-  void BiliVideoApi.addWatchLater(bvid).then((ok: boolean) => {
-    if (ok) {
-      Haptics.success();
-      Toast.ok('已加入稍后再看');
+  const isAdded: boolean = currentlyAdded !== undefined
+    ? currentlyAdded
+    : sharedWatchLaterStore.isInWatchLater(BiliHttp.authIdentityTag(), cleanBv, cleanAid);
+  const task: Promise<WatchLaterActionResult> = isAdded
+    ? BiliVideoApi.removeWatchLaterDetailed(cleanBv, cleanAid)
+    : BiliVideoApi.addWatchLaterDetailed(cleanBv, cleanAid);
+  void task.then((res: WatchLaterActionResult) => {
+    if (res.ok) {
+      if (res.added) {
+        Haptics.success();
+        Toast.ok('已加入稍后再看');
+      } else {
+        Haptics.soft();
+        Toast.ok('已移出稍后再看');
+      }
       AppStorage.setOrCreate('mineAssetsTick', Date.now());
     } else {
-      Toast.err('加入失败，请稍后重试');
+      Toast.err(res.message !== ''
+        ? res.message
+        : (isAdded ? '移出稍后再看失败，请稍后重试' : '加入稍后再看失败，请稍后重试'));
     }
   });
 }
@@ -50,6 +85,8 @@ export function storyCopyVideoLink(bvid: string): void {
  */
 @Component
 export struct StoryMoreSheetView {
+  @Prop videoBvid: string = '';
+  @Prop videoAid: number = 0;
   @Prop videoTitle: string = '';
   @Prop ownerName: string = '';
   @Prop ownerMid: number = 0;
@@ -74,7 +111,32 @@ export struct StoryMoreSheetView {
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink(StorageKeys.PLAYBACK_REV) playbackRev: number = 0;
+  @StorageLink(StorageKeys.STORY_COMPLETE_MODE) storyCompleteMode: string = STORY_COMPLETE_MODE_DEFAULT;
+  @StorageLink(StorageKeys.WATCH_LATER_REV) watchLaterRev: number = 0;
   @StorageLink(StorageKeys.PLAYER_TOAST_HINTS_ON) playerToastHintsOn: boolean = PLAYER_TOAST_HINTS_DEFAULT;
+
+  aboutToAppear(): void {
+    if (BiliHttp.hasLoginCookie()) {
+      void BiliUserApi.ensureWatchLaterSynced();
+    }
+  }
+
+  private isWatchLaterActive(): boolean {
+    if (this.watchLaterRev < 0 || !BiliHttp.hasLoginCookie()) {
+      return false;
+    }
+    return sharedWatchLaterStore.isInWatchLater(BiliHttp.authIdentityTag(), this.videoBvid, this.videoAid);
+  }
+
+  private completeModeStatusText(): string {
+    const revGuard: number = this.playbackRev;
+    if (revGuard < 0) {
+      return '';
+    }
+    const cfg: AppSettings = PrefsStore.settings();
+    return storyCompleteModeSummary(this.storyCompleteMode, cfg.playLoopMode, cfg.autoPlayNext);
+  }
 
   @Builder
   quickTile(sym: Resource, label: string, tileId: string, action: () => void) {
@@ -121,7 +183,33 @@ export struct StoryMoreSheetView {
 
         if (this.hasValidVideo) {
           Row({ space: 6 }) {
-            this.quickTile($r('sys.symbol.clock'), '稍后再看', 'story_more_watch_later_btn', () => {
+            Column({ space: 6 }) {
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph(this.isWatchLaterActive() ? $r('sys.symbol.clock_fill') : $r('sys.symbol.clock'))
+                  .fontSize(19)
+                  .fontColor([this.isWatchLaterActive() ? Tokens.accent : Tokens.fg])
+                  .symbolEffect(Motion.replaceEffect(), this.isWatchLaterActive() ? 1 : 0)
+              }
+              .width(42)
+              .height(42)
+              .borderRadius(21)
+              .backgroundColor(this.isWatchLaterActive() ? Tokens.accentSoft : Tokens.surface2)
+              .border({ width: 0.5, color: this.isWatchLaterActive() ? Tokens.accent : Tokens.lineSoft })
+
+              Text(formatWatchLaterActionLabel(this.isWatchLaterActive(), false))
+                .fontSize(11)
+                .fontWeight(this.isWatchLaterActive() ? FontWeight.Medium : FontWeight.Normal)
+                .fontColor(this.isWatchLaterActive() ? Tokens.accent : Tokens.fg)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .id('story_more_watch_later_btn')
+            .accessibilityText(formatWatchLaterAccessibility(this.isWatchLaterActive()))
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Center)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .onClick(() => {
+              Haptics.tap();
               this.onWatchLater();
             })
             this.quickTile($r('sys.symbol.link'), '复制链接', 'story_more_copy_link_btn', () => {
@@ -242,6 +330,57 @@ export struct StoryMoreSheetView {
             Haptics.tap();
             this.onToggleScreenLock();
           })
+
+          Column({ space: 8 }) {
+            Row({ space: 8 }) {
+              Row({ space: 6 }) {
+                SymbolGlyph($r('sys.symbol.repeat'))
+                  .fontSize(15)
+                  .fontColor([Tokens.accent])
+                Text('播完行为')
+                  .fontSize(Tokens.fsFoot)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.fg)
+              }
+              .alignItems(VerticalAlign.Center)
+              Blank()
+              Text(this.completeModeStatusText())
+                .fontSize(11)
+                .fontColor(Tokens.accent)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+
+            Flex({ wrap: FlexWrap.Wrap }) {
+              ForEach(STORY_COMPLETE_MODES, (mode: StoryCompleteMode) => {
+                Text(storyCompleteModeLabel(mode))
+                  .id('story_more_complete_mode_' + mode)
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(normalizeStoryCompleteMode(this.storyCompleteMode) === mode ? FontWeight.Bold : FontWeight.Normal)
+                  .fontColor(normalizeStoryCompleteMode(this.storyCompleteMode) === mode ? Tokens.accentInk : Tokens.fg)
+                  .padding({ left: 10, right: 10, top: 6.5, bottom: 6.5 })
+                  .margin({ right: 6, bottom: 6 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(normalizeStoryCompleteMode(this.storyCompleteMode) === mode ? Tokens.accent : Tokens.surface)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    Haptics.tick();
+                    PrefsStore.setStoryCompleteMode(mode);
+                    const nextCfg: AppSettings = PrefsStore.settings();
+                    Toast.playerInfo('Story 播完行为：' + storyCompleteModeSummary(mode, nextCfg.playLoopMode, nextCfg.autoPlayNext));
+                  })
+              }, (mode: StoryCompleteMode) => mode)
+            }
+            .width('100%')
+          }
+          .id('story_more_complete_mode_row')
+          .width('100%')
+          .padding({ left: 12, right: 12, top: 10, bottom: 6 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(Tokens.surface2)
+          .alignItems(HorizontalAlign.Start)
 
           Row({ space: 10 }) {
             SymbolGlyph($r('sys.symbol.info_circle'))

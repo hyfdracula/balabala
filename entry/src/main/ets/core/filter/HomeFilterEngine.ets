@@ -131,15 +131,40 @@ export function isSoftAdText(rawText: string): boolean {
   return false;
 }
 
+/**
+ * 解析「屏蔽 UP（UID 或昵称）」输入文本：
+ * - 支持纯数字 UID（如 `123456`）与带前缀写法（如 `UID:123456`、`UID 123456`、`uid：123456`）；
+ * - 非纯 UID 文本按昵称条目存储（`mid: 0`），并在视频/动态/评论区全量生效。
+ */
+export function parseBlockedUpInput(raw: string): BlockedUpEntry | null {
+  const val: string = raw.trim();
+  if (val === '') {
+    return null;
+  }
+  const uidMatch: RegExpMatchArray | null = val.match(/^(?:uid[\s:：\uFF1A]*)?(\d+)$/i);
+  if (uidMatch !== null && uidMatch[1] !== '') {
+    const parsedMid: number = Number(uidMatch[1]);
+    if (Number.isSafeInteger(parsedMid) && parsedMid > 0) {
+      return { mid: Math.floor(parsedMid), name: '' };
+    }
+  }
+  return { mid: 0, name: val };
+}
+
 /** 计算动态流过滤规则签名（供动态页感知筛选设置变更后清缓存并重载） */
 export function computeDynamicFilterSignature(cfg: AppSettings): string {
+  const blockedSig: string[] = [];
+  for (let i = 0; i < cfg.homeFilter.blockedUps.length; i++) {
+    const b: BlockedUpEntry = cfg.homeFilter.blockedUps[i];
+    blockedSig.push(String(b.mid) + ':' + (b.name ?? '').trim().toLowerCase());
+  }
   return (cfg.blockGoodsDyn ? '1' : '0') + '|' +
     (cfg.blockSoftAdDyn ? '1' : '0') + '|' +
     (cfg.blockChargeDyn ? '1' : '0') + '|' +
     (cfg.blockDynVideo ? '1' : '0') + '|' +
     (cfg.blockDynLive ? '1' : '0') + '|' +
     cfg.dynBlockedKeywords.join('\u0001') + '|' +
-    String(cfg.homeFilter.blockedUps.length) + '|' +
+    blockedSig.join('\u0002') + '|' +
     String(cfg.homeFilter.whitelistUps.length);
 }
 
@@ -239,10 +264,17 @@ export class HomeFilterEngine {
   }
 
   private static buildBlockedMidSet(cfg: HomeFilterConfig, legacyBlockedMids: number[]): Set<number> {
-    const s: Set<number> = new Set<number>(legacyBlockedMids);
+    const s: Set<number> = new Set<number>();
+    for (let i = 0; i < legacyBlockedMids.length; i++) {
+      const m: number = Number(legacyBlockedMids[i]);
+      if (Number.isFinite(m) && m > 0) {
+        s.add(Math.floor(m));
+      }
+    }
     for (let i = 0; i < cfg.blockedUps.length; i++) {
-      if (cfg.blockedUps[i].mid > 0) {
-        s.add(cfg.blockedUps[i].mid);
+      const m: number = Number(cfg.blockedUps[i].mid);
+      if (Number.isFinite(m) && m > 0) {
+        s.add(Math.floor(m));
       }
     }
     return s;
@@ -251,12 +283,94 @@ export class HomeFilterEngine {
   private static buildBlockedUpNames(cfg: HomeFilterConfig): string[] {
     const out: string[] = [];
     for (let i = 0; i < cfg.blockedUps.length; i++) {
-      const nm: string = cfg.blockedUps[i].name.trim().toLowerCase();
-      if (nm !== '' && cfg.blockedUps[i].mid <= 0) {
+      const m: number = Number(cfg.blockedUps[i].mid);
+      const nm: string = (cfg.blockedUps[i].name ?? '').trim().toLowerCase();
+      if (nm !== '' && !(Number.isFinite(m) && m > 0)) {
         out.push(nm);
       }
     }
     return out;
+  }
+
+  private static isUserBlockedLocal(
+    mid: number,
+    uname: string,
+    blockedMidSet: Set<number>,
+    blockedUpNames: string[]
+  ): boolean {
+    const cleanMid: number = Number(mid);
+    if (Number.isFinite(cleanMid) && cleanMid > 0 && blockedMidSet.has(Math.floor(cleanMid))) {
+      return true;
+    }
+    if (blockedUpNames.length > 0 && uname !== '') {
+      const low: string = uname.trim().toLowerCase();
+      if (low !== '') {
+        for (let i = 0; i < blockedUpNames.length; i++) {
+          if (low.indexOf(blockedUpNames[i]) >= 0) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  private static stripLocalBlockedComments(
+    items: CommentItem[],
+    blockedMidSet: Set<number>,
+    blockedUpNames: string[]
+  ): CommentItem[] {
+    if (items.length === 0 || (blockedMidSet.size === 0 && blockedUpNames.length === 0)) {
+      return items;
+    }
+    let changed: boolean = false;
+    const out: CommentItem[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const c: CommentItem = items[i];
+      if (HomeFilterEngine.isUserBlockedLocal(c.mid, c.uname, blockedMidSet, blockedUpNames)) {
+        changed = true;
+        continue;
+      }
+      if (c.subReplies.length > 0) {
+        const nextSubs: CommentItem[] = HomeFilterEngine.stripLocalBlockedComments(
+          c.subReplies, blockedMidSet, blockedUpNames
+        );
+        if (nextSubs !== c.subReplies) {
+          changed = true;
+          const droppedSubs: number = Math.max(0, c.subReplies.length - nextSubs.length);
+          const nextReplyCount: number = droppedSubs > 0 && c.replyCount > 0
+            ? Math.max(nextSubs.length, c.replyCount - droppedSubs)
+            : c.replyCount;
+          out.push(AiCommentGuard.cloneCommentWithAi(
+            c, c.aiBotScore, c.aiBotReason, nextSubs, c.aiBotRuleHit, nextReplyCount
+          ));
+          continue;
+        }
+      }
+      out.push(c);
+    }
+    return changed ? out : items;
+  }
+
+  /** 判断单条评论作者是否命中本地黑名单（同时支持 UID 与仅昵称屏蔽条目） */
+  static isCommentBlockedByLocalUser(c: CommentItem): boolean {
+    const hf: HomeFilterConfig = PrefsStore.settings().homeFilter;
+    const blockedMidSet: Set<number> = HomeFilterEngine.buildBlockedMidSet(hf, PrefsStore.loadBlockedMids());
+    const blockedUpNames: string[] = HomeFilterEngine.buildBlockedUpNames(hf);
+    return HomeFilterEngine.isUserBlockedLocal(c.mid, c.uname, blockedMidSet, blockedUpNames);
+  }
+
+  /**
+   * 仅按本地黑名单（UID + 仅昵称）原地过滤评论与楼中楼预览，不重置 AI 评分/统计也不触发网络重载。
+   */
+  static filterLocalBlockedComments(items: CommentItem[]): CommentItem[] {
+    if (items.length === 0) {
+      return items;
+    }
+    const hf: HomeFilterConfig = PrefsStore.settings().homeFilter;
+    const blockedMidSet: Set<number> = HomeFilterEngine.buildBlockedMidSet(hf, PrefsStore.loadBlockedMids());
+    const blockedUpNames: string[] = HomeFilterEngine.buildBlockedUpNames(hf);
+    return HomeFilterEngine.stripLocalBlockedComments(items, blockedMidSet, blockedUpNames);
   }
 
   private static buildWhitelistMidSet(cfg: HomeFilterConfig): Set<number> {
@@ -546,12 +660,15 @@ export class HomeFilterEngine {
     const blockedMidSet: Set<number> = ignoreUpBlacklist
       ? new Set<number>()
       : HomeFilterEngine.buildBlockedMidSet(hf, PrefsStore.loadBlockedMids());
+    const blockedUpNames: string[] = ignoreUpBlacklist
+      ? []
+      : HomeFilterEngine.buildBlockedUpNames(hf);
     const wlMidSet: Set<number> = HomeFilterEngine.buildWhitelistMidSet(hf);
     const out: DynamicFeedItem[] = [];
 
     for (let i = 0; i < items.length; i++) {
       const d: DynamicFeedItem = items[i];
-      if (!ignoreUpBlacklist && d.authorMid > 0 && blockedMidSet.has(d.authorMid)) {
+      if (!ignoreUpBlacklist && HomeFilterEngine.isUserBlockedLocal(d.authorMid, d.authorName, blockedMidSet, blockedUpNames)) {
         continue;
       }
       const whitelisted: boolean = d.authorMid > 0 && wlMidSet.has(d.authorMid);
@@ -637,6 +754,7 @@ export class HomeFilterEngine {
     const appCfg: AppSettings = PrefsStore.settings();
     const hf: HomeFilterConfig = appCfg.homeFilter;
     const blockedMidSet: Set<number> = HomeFilterEngine.buildBlockedMidSet(hf, PrefsStore.loadBlockedMids());
+    const blockedUpNames: string[] = HomeFilterEngine.buildBlockedUpNames(hf);
     const wlMidSet: Set<number> = HomeFilterEngine.buildWhitelistMidSet(hf);
     const aiMode: string = appCfg.aiCommentFilterMode;
     const useSmart: boolean = aiMode !== 'off' && DafeiyuRuleEngine.usesSmartEngine(appCfg.aiCommentEngine);
@@ -644,7 +762,7 @@ export class HomeFilterEngine {
       ? AiCommentGuard.buildPageMidCounts(items)
       : new Map<number, number>();
     const filtered: CommentItem[] = HomeFilterEngine.filterCommentsInternal(
-      items, upMid, appCfg, blockedMidSet, wlMidSet, midCounts, recordOffense, cloneOnAiChange, isSubLevel, stats
+      items, upMid, appCfg, blockedMidSet, blockedUpNames, wlMidSet, midCounts, recordOffense, cloneOnAiChange, isSubLevel, stats
     );
     return { items: filtered, stats: stats };
   }
@@ -654,6 +772,7 @@ export class HomeFilterEngine {
     upMid: number,
     appCfg: AppSettings,
     blockedMidSet: Set<number>,
+    blockedUpNames: string[],
     wlMidSet: Set<number>,
     midCounts: Map<number, number>,
     recordOffense: boolean,
@@ -671,7 +790,7 @@ export class HomeFilterEngine {
 
     for (let i = 0; i < items.length; i++) {
       const c: CommentItem = items[i];
-      if (c.mid > 0 && blockedMidSet.has(c.mid)) {
+      if (HomeFilterEngine.isUserBlockedLocal(c.mid, c.uname, blockedMidSet, blockedUpNames)) {
         continue;
       }
       if (appCfg.blockGoodsComment && c.isGoods === true) {
@@ -774,13 +893,24 @@ export class HomeFilterEngine {
             continue;
           }
           if (aiMode === 'fold') {
-            // fold 模式：整条主楼/楼中楼折叠为灰条，不重复过滤楼中楼避免重复计数
+            // fold 模式：整条主楼/楼中楼折叠为灰条，不重复做 AI 评分，但仍须剥离本地拉黑用户的楼中楼预览
+            const foldSubs: CommentItem[] = (!isSubLevel && c.subReplies.length > 0)
+              ? HomeFilterEngine.stripLocalBlockedComments(c.subReplies, blockedMidSet, blockedUpNames)
+              : c.subReplies;
+            const foldDropped: number = (!isSubLevel && foldSubs.length < c.subReplies.length)
+              ? (c.subReplies.length - foldSubs.length)
+              : 0;
+            const foldReplyCount: number = foldDropped > 0 && c.replyCount > 0
+              ? Math.max(foldSubs.length, c.replyCount - foldDropped)
+              : c.replyCount;
             if (cloneOnAiChange) {
-              out.push(AiCommentGuard.cloneCommentWithAi(c, nextAiScore, nextAiReason, c.subReplies, nextAiRuleHit));
+              out.push(AiCommentGuard.cloneCommentWithAi(c, nextAiScore, nextAiReason, foldSubs, nextAiRuleHit, foldReplyCount));
             } else {
               c.aiBotScore = nextAiScore;
               c.aiBotReason = nextAiReason;
               c.aiBotRuleHit = nextAiRuleHit;
+              c.subReplies = foldSubs;
+              c.replyCount = foldReplyCount;
               out.push(c);
             }
             continue;
@@ -794,7 +924,7 @@ export class HomeFilterEngine {
         let firstSubReason: string = '';
         for (let j = 0; j < c.subReplies.length; j++) {
           const sr: CommentItem = c.subReplies[j];
-          if (sr.mid > 0 && blockedMidSet.has(sr.mid)) {
+          if (HomeFilterEngine.isUserBlockedLocal(sr.mid, sr.uname, blockedMidSet, blockedUpNames)) {
             continue;
           }
           if (appCfg.blockGoodsComment && sr.isGoods === true) {
@@ -830,12 +960,19 @@ export class HomeFilterEngine {
             continue;
           }
           const wholeReason: string = '楼中楼命中·' + firstSubReason;
+          const wholeSubs: CommentItem[] = HomeFilterEngine.stripLocalBlockedComments(c.subReplies, blockedMidSet, blockedUpNames);
+          const wholeDropped: number = Math.max(0, c.subReplies.length - wholeSubs.length);
+          const wholeReplyCount: number = wholeDropped > 0 && c.replyCount > 0
+            ? Math.max(wholeSubs.length, c.replyCount - wholeDropped)
+            : c.replyCount;
           if (cloneOnAiChange) {
-            out.push(AiCommentGuard.cloneCommentWithAi(c, 100, wholeReason, c.subReplies, true));
+            out.push(AiCommentGuard.cloneCommentWithAi(c, 100, wholeReason, wholeSubs, true, wholeReplyCount));
           } else {
             c.aiBotScore = 100;
             c.aiBotReason = wholeReason;
             c.aiBotRuleHit = true;
+            c.subReplies = wholeSubs;
+            c.replyCount = wholeReplyCount;
             out.push(c);
           }
           continue;
@@ -845,10 +982,10 @@ export class HomeFilterEngine {
       // 4. 递归过滤楼中楼子评论（only / none / 豁免主楼 / smart 模式）
       const nextSubs: CommentItem[] = (!isSubLevel && c.subReplies.length > 0)
         ? HomeFilterEngine.filterCommentsInternal(
-          c.subReplies, upMid, appCfg, blockedMidSet, wlMidSet, midCounts, recordOffense, cloneOnAiChange, true, stats
+          c.subReplies, upMid, appCfg, blockedMidSet, blockedUpNames, wlMidSet, midCounts, recordOffense, cloneOnAiChange, true, stats
         )
         : c.subReplies;
-      const droppedSubs: number = (!isSubLevel && aiMode === 'hide' && nextSubs.length < c.subReplies.length)
+      const droppedSubs: number = (!isSubLevel && nextSubs.length < c.subReplies.length)
         ? (c.subReplies.length - nextSubs.length)
         : 0;
       const nextReplyCount: number = droppedSubs > 0 && c.replyCount > 0

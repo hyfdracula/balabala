@@ -45,7 +45,13 @@ import {
   FlatCommentSpacingMetrics,
   resolveFlatCommentSpacing
 } from '../../core/comment/CommentSpacingPolicy';
-import { buildCommentUpSpaceRoute } from '../../core/comment/CommentThreadHelpers';
+import {
+  buildCommentUpSpaceRoute,
+  buildLocalBlocklistSnapshot,
+  diffLocalBlocklistSnapshots,
+  LocalBlocklistDiff,
+  LocalBlocklistSnapshot
+} from '../../core/comment/CommentThreadHelpers';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { computeDynamicFilterSignature, HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
@@ -199,6 +205,9 @@ export struct DynamicTabPage {
   private lastAiFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
   private lastAiConfigSig: string = AiCommentGuard.configSignature(PrefsStore.settings());
   private lastDropFilterSig: string = AiCommentGuard.dropFilterSignature(PrefsStore.settings());
+  private lastBlocklistSnap: LocalBlocklistSnapshot = buildLocalBlocklistSnapshot(
+    PrefsStore.settings().homeFilter.blockedUps, PrefsStore.loadBlockedMids()
+  );
   private lastDynFilterSig: string = '';
   private readonly aiCmtScopeKey: string = 'dyntab_cmt_' + String(Date.now());
   private readonly composeInputCtrl: EmoteRichInputController = new EmoteRichInputController();
@@ -2255,22 +2264,39 @@ export struct DynamicTabPage {
     if (nextDynSig !== this.lastDynFilterSig) {
       this.lastDynFilterSig = nextDynSig;
       this.clearFeedCache();
+      if (!this.dragActive && !this.followSnapping) {
+        this.clearFollowNeighborState();
+      }
       if (this.loggedIn) {
         void this.loadFeed(true);
       }
     }
     const prevMode: string = this.lastAiFilterMode;
+    const prevAiSig: string = this.lastAiConfigSig;
     const prevDropSig: string = this.lastDropFilterSig;
     const nextSig: string = AiCommentGuard.configSignature(cfg);
     const nextDropSig: string = AiCommentGuard.dropFilterSignature(cfg);
-    if (nextSig === this.lastAiConfigSig && nextDropSig === prevDropSig) {
+    const nextBlockSnap: LocalBlocklistSnapshot = buildLocalBlocklistSnapshot(
+      cfg.homeFilter.blockedUps, PrefsStore.loadBlockedMids()
+    );
+    const blockDiff: LocalBlocklistDiff = diffLocalBlocklistSnapshots(this.lastBlocklistSnap, nextBlockSnap);
+    if (nextSig === prevAiSig && nextDropSig === prevDropSig && blockDiff === 'unchanged') {
       return;
     }
     this.lastAiFilterMode = cfg.aiCommentFilterMode;
     this.lastAiConfigSig = nextSig;
     this.lastDropFilterSig = nextDropSig;
+    this.lastBlocklistSnap = nextBlockSnap;
+    const aiOrDropChanged: boolean = nextSig !== prevAiSig || nextDropSig !== prevDropSig;
+    if (!aiOrDropChanged && blockDiff === 'added_only') {
+      if (this.comments.length > 0) {
+        this.comments = HomeFilterEngine.filterLocalBlockedComments(this.comments);
+      }
+      return;
+    }
     this.unfoldedAiCommentIds = [];
-    if ((prevMode === 'hide' || prevDropSig !== nextDropSig) && this.commentTarget !== null) {
+    if (((aiOrDropChanged && (prevMode === 'hide' || prevDropSig !== nextDropSig)) || blockDiff === 'removed') &&
+      this.commentTarget !== null) {
       this.reloadDynComments(this.commentTarget);
       return;
     }

@@ -39,7 +39,8 @@ import {
   DealFavoriteResult,
   SeasonSubscribeResult,
   VideoActionResult,
-  VideoRelationState
+  VideoRelationState,
+  WatchLaterActionResult
 } from './BiliVideoActionApi';
 
 export {
@@ -75,7 +76,8 @@ export {
   DealFavoriteResult,
   SeasonSubscribeResult,
   VideoActionResult,
-  VideoRelationState
+  VideoRelationState,
+  WatchLaterActionResult
 } from './BiliVideoActionApi';
 
 export interface PlayerV2Meta {
@@ -1363,8 +1365,16 @@ export class BiliVideoApi {
     return await BiliVideoActionApi.tripleVideo(bvid, aid);
   }
 
-  static async addWatchLater(bvid: string): Promise<boolean> {
-    return await BiliVideoActionApi.addWatchLater(bvid);
+  static async addWatchLaterDetailed(bvid: string, aid: number = 0): Promise<WatchLaterActionResult> {
+    return await BiliVideoActionApi.addWatchLaterDetailed(bvid, aid);
+  }
+
+  static async removeWatchLaterDetailed(bvid: string, aid: number = 0): Promise<WatchLaterActionResult> {
+    return await BiliVideoActionApi.removeWatchLaterDetailed(bvid, aid);
+  }
+
+  static async addWatchLater(bvid: string, aid: number = 0): Promise<boolean> {
+    return await BiliVideoActionApi.addWatchLater(bvid, aid);
   }
 
   static async favoriteVideo(aid: number, addMediaId: number, remove: boolean = false): Promise<boolean> {
@@ -1493,6 +1503,15 @@ export class BiliVideoApi {
     sortOverride?: number
   ): boolean {
     return BiliCommentApi.getLastSubCommentsHasMore(oid, type, rootRpid, sortOverride);
+  }
+
+  static getLastSubCommentsOk(
+    oid: string,
+    type: number,
+    rootRpid: string,
+    sortOverride?: number
+  ): boolean {
+    return BiliCommentApi.getLastSubCommentsOk(oid, type, rootRpid, sortOverride);
   }
 
   static async fetchSubCommentDialog(

@@ -50,6 +50,7 @@ import {
   toggleIdInList
 } from '../../core/comment/CommentThreadHelpers';
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
+import { HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { AvatarCache } from '../../core/storage/AvatarCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
@@ -591,16 +592,22 @@ export struct StoryCommentSheetView {
     const otherFeed: StoryCommentSortFeedModel = this.feedFor(this.inactiveSortMode());
     const prevLen: number = activeFeed.comments.length;
     const res: CommentAiSyncResult = this.threadCtrl.syncAiFilterPrefs(
-      this.ownerMid, activeFeed.comments, this.subReplies, activeFeed.filteredOutCount, activeFeed.loadError
+      this.ownerMid, activeFeed.comments, this.subReplies, activeFeed.filteredOutCount, activeFeed.loadError, this.subRoot
     );
     if (!res.changed) {
       return;
     }
-    this.unfoldedAiCommentIds = [];
+    const blockOnly: boolean = res.blockOnlyChanged === true;
+    if (!blockOnly) {
+      this.unfoldedAiCommentIds = [];
+    }
+    if (res.subRootBlocked === true) {
+      this.closeSubReplies();
+    }
     if (res.needReload && this.commentOid !== '') {
       otherFeed.invalidateForReload();
       void this.loadCommentsForSort(activeSort, true);
-      if (this.subRoot !== null) {
+      if (res.subRootBlocked !== true && this.subRoot !== null) {
         this.openSubReplies(this.subRoot, true);
       }
       return;
@@ -611,14 +618,22 @@ export struct StoryCommentSheetView {
         activeFeed.filteredOutCount = prevLen;
       }
       this.syncActiveLoadedCount();
-      if (otherFeed.loaded) {
+      if (!blockOnly) {
+        this.scheduleMainAvatarScan(activeSort, activeFeed.comments, true);
+      }
+    }
+    if (otherFeed.loaded) {
+      if (blockOnly) {
+        otherFeed.comments = HomeFilterEngine.filterLocalBlockedComments(otherFeed.comments);
+      } else {
         otherFeed.invalidateForReload();
       }
-      this.scheduleMainAvatarScan(activeSort, activeFeed.comments, true);
     }
-    if (res.nextSub !== null) {
+    if (res.subRootBlocked !== true && res.nextSub !== null) {
       this.subReplies = res.nextSub;
-      this.scheduleSubAvatarScan(this.subReplies, true);
+      if (!blockOnly) {
+        this.scheduleSubAvatarScan(this.subReplies, true);
+      }
     }
   }
 
@@ -688,6 +703,9 @@ export struct StoryCommentSheetView {
       this.hotFeed.comments = AiCommentGuard.removeMidFromList(this.hotFeed.comments, mid);
       this.timeFeed.comments = AiCommentGuard.removeMidFromList(this.timeFeed.comments, mid);
       this.subReplies = AiCommentGuard.removeMidFromList(this.subReplies, mid);
+      if (this.subRoot !== null && this.subRoot.mid > 0 && this.subRoot.mid === mid) {
+        this.closeSubReplies();
+      }
       this.syncActiveLoadedCount();
     }, forceAsk);
   }
@@ -1095,7 +1113,7 @@ export struct StoryCommentSheetView {
       this.subReplyPics = [];
       this.subReplyUploading = false;
       this.subEmoteOpen = false;
-      this.subReplies = c.subReplies.slice();
+      this.subReplies = HomeFilterEngine.filterLocalBlockedComments(c.subReplies.slice());
       if (!wasOpen) {
         this.subSlideProgress = 0;
       }
@@ -1125,11 +1143,13 @@ export struct StoryCommentSheetView {
         this.subLoadingMore = false;
         this.subLoading = true;
       },
-      onResult: (list: CommentItem[], hasMore: boolean) => {
-        if (list.length > 0) {
+      onResult: (list: CommentItem[], hasMore: boolean, _effectiveSort: number, fetchOk?: boolean) => {
+        if (list.length > 0 || fetchOk === true) {
           this.subReplies = list;
-          AvatarCache.prefetchComments(list, 20);
-          this.scheduleSubAvatarScan(list, true);
+          if (list.length > 0) {
+            AvatarCache.prefetchComments(list, 20);
+            this.scheduleSubAvatarScan(list, true);
+          }
         }
         this.subHasMore = hasMore;
         this.subLoading = false;

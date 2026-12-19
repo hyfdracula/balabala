@@ -175,8 +175,127 @@ export function storyShouldDrainDeferredLoadMore(
   return pageActive && deferredRequested && currentIndex >= totalCount - prefetchWindow;
 }
 
-/** 单条视频播完回调决策：有下一条直接切下一条；已在队尾则立即触发补拉并暂缓重播，待新条抵达后自动前进。 */
-export function storyDecideOnCompleted(currentIndex: number, totalCount: number): 'advance' | 'load_and_loop' {
+/** Story 竖屏连刷播完行为设置值：跟随播放设置 / 自动连播下一条 / 单集循环 / 播完暂停。 */
+export type StoryCompleteMode = 'follow' | 'next' | 'single' | 'pause';
+export type StoryEffectiveCompleteAction = 'next' | 'single' | 'pause';
+export type StoryOnCompletedDecision = 'advance' | 'load_and_loop' | 'replay' | 'pause';
+
+export const STORY_COMPLETE_MODE_FOLLOW: StoryCompleteMode = 'follow';
+export const STORY_COMPLETE_MODE_NEXT: StoryCompleteMode = 'next';
+export const STORY_COMPLETE_MODE_SINGLE: StoryCompleteMode = 'single';
+export const STORY_COMPLETE_MODE_PAUSE: StoryCompleteMode = 'pause';
+export const STORY_COMPLETE_MODE_DEFAULT: StoryCompleteMode = STORY_COMPLETE_MODE_FOLLOW;
+export const STORY_COMPLETE_MODES: StoryCompleteMode[] = [
+  STORY_COMPLETE_MODE_FOLLOW,
+  STORY_COMPLETE_MODE_NEXT,
+  STORY_COMPLETE_MODE_SINGLE,
+  STORY_COMPLETE_MODE_PAUSE
+];
+
+export function normalizeStoryCompleteMode(raw: string | undefined | null): StoryCompleteMode {
+  if (raw === STORY_COMPLETE_MODE_NEXT ||
+    raw === STORY_COMPLETE_MODE_SINGLE ||
+    raw === STORY_COMPLETE_MODE_PAUSE ||
+    raw === STORY_COMPLETE_MODE_FOLLOW) {
+    return raw;
+  }
+  return STORY_COMPLETE_MODE_DEFAULT;
+}
+
+/**
+ * 解析 Story 当前实际生效的播完策略（与 PlayerPage / InAppPip 的 playLoopMode + autoPlayNext 契约保持一致）：
+ * - 显式设为 next / single / pause 时优先按 Story 独立模式执行；
+ * - 默认 follow（跟随播放设置）：
+ *   - playLoopMode === 'single' -> 单集循环（'single'）；
+ *   - playLoopMode === 'pause' -> 播完暂停（'pause'）；
+ *   - 其余模式（list / reverse / random）下受 autoPlayNext 开关控制：关闭时播完暂停，开启时自动连播下一条。
+ */
+export function storyResolveEffectiveCompleteAction(
+  storyCompleteMode: string | undefined | null,
+  playLoopMode: string | undefined | null,
+  autoPlayNext: boolean | undefined | null
+): StoryEffectiveCompleteAction {
+  const mode: StoryCompleteMode = normalizeStoryCompleteMode(storyCompleteMode);
+  if (mode === STORY_COMPLETE_MODE_NEXT) {
+    return 'next';
+  }
+  if (mode === STORY_COMPLETE_MODE_SINGLE) {
+    return 'single';
+  }
+  if (mode === STORY_COMPLETE_MODE_PAUSE) {
+    return 'pause';
+  }
+  if (playLoopMode === 'single') {
+    return 'single';
+  }
+  if (playLoopMode === 'pause') {
+    return 'pause';
+  }
+  return autoPlayNext === false ? 'pause' : 'next';
+}
+
+export function storyCompleteModeLabel(mode: string | undefined | null): string {
+  const norm: StoryCompleteMode = normalizeStoryCompleteMode(mode);
+  if (norm === STORY_COMPLETE_MODE_NEXT) {
+    return '自动连播';
+  }
+  if (norm === STORY_COMPLETE_MODE_SINGLE) {
+    return '单集循环';
+  }
+  if (norm === STORY_COMPLETE_MODE_PAUSE) {
+    return '播完暂停';
+  }
+  return '跟随设置';
+}
+
+export function storyEffectiveCompleteActionLabel(action: StoryEffectiveCompleteAction): string {
+  if (action === 'single') {
+    return '单集循环';
+  }
+  if (action === 'pause') {
+    return '播完暂停';
+  }
+  return '自动连播';
+}
+
+export function storyCompleteModeSummary(
+  storyCompleteMode: string | undefined | null,
+  playLoopMode: string | undefined | null,
+  autoPlayNext: boolean | undefined | null
+): string {
+  const norm: StoryCompleteMode = normalizeStoryCompleteMode(storyCompleteMode);
+  const eff: StoryEffectiveCompleteAction = storyResolveEffectiveCompleteAction(norm, playLoopMode, autoPlayNext);
+  if (norm === STORY_COMPLETE_MODE_FOLLOW) {
+    const shortEff: string = eff === 'single' ? '循环' : (eff === 'pause' ? '暂停' : '连播');
+    return '跟随 · ' + shortEff;
+  }
+  return storyEffectiveCompleteActionLabel(eff);
+}
+
+/**
+ * 单条视频播完回调决策：
+ * - 生效策略为 single 时原地重播（'replay'）；
+ * - 生效策略为 pause 时停在末尾（'pause'），不切下一条也不触发自动补拉连播；
+ * - 生效策略为 next 时：有下一条直接切下一条（'advance'），已在队尾则触发补拉并等待新条抵达后前进（'load_and_loop'）。
+ */
+export function storyDecideOnCompleted(
+  currentIndex: number,
+  totalCount: number,
+  storyCompleteMode: string = STORY_COMPLETE_MODE_FOLLOW,
+  playLoopMode: string = 'list',
+  autoPlayNext: boolean = true
+): StoryOnCompletedDecision {
+  const eff: StoryEffectiveCompleteAction = storyResolveEffectiveCompleteAction(
+    storyCompleteMode,
+    playLoopMode,
+    autoPlayNext
+  );
+  if (eff === 'single') {
+    return 'replay';
+  }
+  if (eff === 'pause') {
+    return 'pause';
+  }
   return (currentIndex + 1 < totalCount) ? 'advance' : 'load_and_loop';
 }
 

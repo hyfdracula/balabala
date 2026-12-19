@@ -59,6 +59,7 @@ import {
   resolveFlatCommentSpacing
 } from '../../core/comment/CommentSpacingPolicy';
 import { buildCommentUpSpaceRoute, SUB_REPLY_SORT_DEFAULT } from '../../core/comment/CommentThreadHelpers';
+import { HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { avToBv, bvToAv } from '../../core/net/Md5';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
@@ -314,6 +315,7 @@ export struct MessagesPage {
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
+  @StorageLink('filterRev') @Watch('onFilterSettingsRev') filterRev: number = 0;
   @StorageLink('msgUnreadWhisper') unreadWhisper: number = 0;
   @StorageLink('msgUnreadReply') unreadReply: number = 0;
   @StorageLink('msgUnreadAt') unreadAt: number = 0;
@@ -406,6 +408,29 @@ export struct MessagesPage {
     }
     void this.refreshUnreadCounts();
     this.ensureTabLoaded(this.tab);
+  }
+
+  private onFilterSettingsRev(): void {
+    if (this.pageDisposed || this.filterRev < 0) {
+      return;
+    }
+    if (this.threadRoot !== null && HomeFilterEngine.isCommentBlockedByLocalUser(this.threadRoot)) {
+      this.threadSheetOpen = false;
+      this.threadRoot = null;
+      this.threadReplies = [];
+      this.threadReplyTarget = null;
+      this.threadCtrl.invalidateSubSession();
+      return;
+    }
+    if (this.threadReplies.length > 0) {
+      const filtered: CommentItem[] = HomeFilterEngine.filterLocalBlockedComments(this.threadReplies);
+      if (filtered !== this.threadReplies) {
+        this.threadReplies = filtered;
+        if (this.threadReplyTarget !== null && HomeFilterEngine.isCommentBlockedByLocalUser(this.threadReplyTarget)) {
+          this.threadReplyTarget = null;
+        }
+      }
+    }
   }
 
   private totalUnreadCount(): number {

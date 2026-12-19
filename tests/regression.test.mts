@@ -298,6 +298,7 @@ import { ArrayDataSource, computeVariableViewportWindow } from '../entry/src/mai
 import {
   applyOptimisticCommentDislike,
   applyOptimisticCommentLike,
+  buildLocalBlocklistSnapshot,
   buildSubReplyPreviewStateSig,
   COMMENT_SUB_PREVIEW_DEFAULT,
   COMMENT_SUB_PREVIEW_MAX,
@@ -306,6 +307,7 @@ import {
   computeReverseSubReplyPagePlan,
   decrementSubReplyCount,
   deduplicateRowKeys,
+  diffLocalBlocklistSnapshots,
   formatSubReplyAiFoldText,
   formatSubReplyContent,
   formatSubReplyEntryLabel,
@@ -601,6 +603,15 @@ import {
   shouldShowPlayerSeasonCard
 } from '../entry/src/main/ets/core/api/SeasonSubscribeHelper.ets';
 import {
+  WATCH_LATER_LOCAL_GUARD_MS,
+  WATCH_LATER_SYNC_TTL_MS,
+  WatchLaterStateStore,
+  formatWatchLaterAccessibility,
+  formatWatchLaterActionLabel,
+  isWatchLaterIdempotentSuccess,
+  mapWatchLaterErrorMessage
+} from '../entry/src/main/ets/core/api/WatchLaterStateHelper.ets';
+import {
   buildWebSmsLoginForm,
   buildWebSmsSendForm,
   evaluateWebSmsLoginResponse,
@@ -620,7 +631,8 @@ import {
   isLiveNotificationDynamic,
   isSoftAdText,
   matchAnyPattern,
-  matchFilterPattern
+  matchFilterPattern,
+  parseBlockedUpInput
 } from '../entry/src/main/ets/core/filter/HomeFilterEngine.ets';
 import { avToBv, bvToAv } from '../entry/src/main/ets/core/net/Md5.ets';
 import { NetUtil } from '../entry/src/main/ets/core/net/NetUtil.ets';
@@ -842,17 +854,28 @@ import {
   storyTwoFingerHoldBroken
 } from '../entry/src/main/ets/feature/story/StoryGestureRules.ets';
 import {
+  STORY_COMPLETE_MODES,
+  STORY_COMPLETE_MODE_DEFAULT,
+  STORY_COMPLETE_MODE_FOLLOW,
+  STORY_COMPLETE_MODE_NEXT,
+  STORY_COMPLETE_MODE_PAUSE,
+  STORY_COMPLETE_MODE_SINGLE,
   STORY_CURSOR_IDLE_RESET_MS,
   STORY_FEED_PREFETCH_WINDOW,
   STORY_HEARTBEAT_DEDUP_WINDOW_MS,
   STORY_HISTORY_MIN_WATCH_MS,
   STORY_PERIODIC_HEARTBEAT_INTERVAL_SEC,
+  normalizeStoryCompleteMode,
   storyBuildLocalHistoryItem,
+  storyCompleteModeLabel,
+  storyCompleteModeSummary,
   storyDecideOnCompleted,
   storyDeduplicateInitialItems,
+  storyEffectiveCompleteActionLabel,
   storyNeedsPreloadAfterAppend,
   storyNormalizeVideoKey,
   storyPickFreshItems,
+  storyResolveEffectiveCompleteAction,
   storyResolveHistoryReport,
   storySelectStaleFallback,
   storyShouldDrainDeferredLoadMore,
@@ -21921,5 +21944,544 @@ describe('Suite 120: Portrait Story Comment & Favorite Count Display, Placeholde
     ]) {
       assert.equal(emojiRe.test(src), false, `${name} must contain zero literal Emoji`);
     }
+  });
+});
+
+// ============================================================================
+// Suite 121: Story Playback Completion Mode, Global Playback Pref Alignment & In-Player Control (#477)
+// ============================================================================
+describe('Suite 121: Story Playback Completion Mode, Global Playback Pref Alignment & In-Player Control (#477)', () => {
+  it('normalizes storyCompleteMode and resolves effective completion action consistently with PlayerPage/InAppPip', () => {
+    assert.equal(STORY_COMPLETE_MODE_DEFAULT, STORY_COMPLETE_MODE_FOLLOW);
+    assert.deepEqual(STORY_COMPLETE_MODES, ['follow', 'next', 'single', 'pause']);
+    assert.equal(normalizeStoryCompleteMode(undefined), 'follow');
+    assert.equal(normalizeStoryCompleteMode(null), 'follow');
+    assert.equal(normalizeStoryCompleteMode('invalid'), 'follow');
+    assert.equal(normalizeStoryCompleteMode('pause'), 'pause');
+    assert.equal(normalizeStoryCompleteMode('single'), 'single');
+    assert.equal(normalizeStoryCompleteMode('next'), 'next');
+
+    // Default follow mode: preserves original auto-advance when playLoopMode=list & autoPlayNext=true
+    assert.equal(storyResolveEffectiveCompleteAction('follow', 'list', true), 'next');
+    assert.equal(storyDecideOnCompleted(2, 10, 'follow', 'list', true), 'advance');
+    assert.equal(storyDecideOnCompleted(9, 10, 'follow', 'list', true), 'load_and_loop');
+
+    // Reporter's exact settings (playLoopMode='pause', autoPlayNext=false): must pause, never advance or queue-end load
+    assert.equal(storyResolveEffectiveCompleteAction('follow', 'pause', false), 'pause');
+    assert.equal(storyDecideOnCompleted(2, 10, 'follow', 'pause', false), 'pause');
+    assert.equal(storyDecideOnCompleted(9, 10, 'follow', 'pause', false), 'pause');
+
+    // Turning off autoPlayNext alone (e.g. Simple Mode) stops Story auto-advance when playLoopMode is list/reverse/random
+    assert.equal(storyResolveEffectiveCompleteAction('follow', 'list', false), 'pause');
+    assert.equal(storyResolveEffectiveCompleteAction('follow', 'reverse', false), 'pause');
+    assert.equal(storyResolveEffectiveCompleteAction('follow', 'random', false), 'pause');
+    assert.equal(storyDecideOnCompleted(0, 5, 'follow', 'list', false), 'pause');
+
+    // playLoopMode='pause' pauses even if autoPlayNext=true; playLoopMode='single' loops regardless of autoPlayNext
+    assert.equal(storyResolveEffectiveCompleteAction('follow', 'pause', true), 'pause');
+    assert.equal(storyResolveEffectiveCompleteAction('follow', 'single', true), 'single');
+    assert.equal(storyResolveEffectiveCompleteAction('follow', 'single', false), 'single');
+    assert.equal(storyDecideOnCompleted(2, 10, 'follow', 'single', false), 'replay');
+    assert.equal(storyDecideOnCompleted(9, 10, 'follow', 'single', true), 'replay');
+
+    // Explicit Story overrides take priority over global playback settings without mutating PlayerPage
+    assert.equal(storyResolveEffectiveCompleteAction(STORY_COMPLETE_MODE_NEXT, 'pause', false), 'next');
+    assert.equal(storyDecideOnCompleted(2, 10, STORY_COMPLETE_MODE_NEXT, 'pause', false), 'advance');
+    assert.equal(storyDecideOnCompleted(9, 10, STORY_COMPLETE_MODE_NEXT, 'pause', false), 'load_and_loop');
+    assert.equal(storyResolveEffectiveCompleteAction(STORY_COMPLETE_MODE_SINGLE, 'list', true), 'single');
+    assert.equal(storyDecideOnCompleted(2, 10, STORY_COMPLETE_MODE_SINGLE, 'list', true), 'replay');
+    assert.equal(storyResolveEffectiveCompleteAction(STORY_COMPLETE_MODE_PAUSE, 'list', true), 'pause');
+    assert.equal(storyDecideOnCompleted(2, 10, STORY_COMPLETE_MODE_PAUSE, 'list', true), 'pause');
+
+    // Human-readable labels and dynamic follow summaries
+    assert.equal(storyCompleteModeLabel('follow'), '跟随设置');
+    assert.equal(storyCompleteModeLabel('next'), '自动连播');
+    assert.equal(storyCompleteModeLabel('single'), '单集循环');
+    assert.equal(storyCompleteModeLabel('pause'), '播完暂停');
+    assert.equal(storyEffectiveCompleteActionLabel('single'), '单集循环');
+    assert.equal(storyEffectiveCompleteActionLabel('pause'), '播完暂停');
+    assert.equal(storyEffectiveCompleteActionLabel('next'), '自动连播');
+    assert.equal(storyCompleteModeSummary('follow', 'pause', false), '跟随 · 暂停');
+    assert.equal(storyCompleteModeSummary('follow', 'list', false), '跟随 · 暂停');
+    assert.equal(storyCompleteModeSummary('follow', 'single', true), '跟随 · 循环');
+    assert.equal(storyCompleteModeSummary('follow', 'list', true), '跟随 · 连播');
+    assert.equal(storyCompleteModeSummary('pause', 'list', true), '播完暂停');
+    assert.equal(storyCompleteModeSummary('single', 'pause', false), '单集循环');
+  });
+
+  it('classifies storyCompleteMode strictly under playback domain and surfaces it in settings search', () => {
+    assert.equal(classifyPrefsFieldDomain('storyCompleteMode'), 'playback');
+    const diff = computeChangedPrefsDomains(
+      { storyCompleteMode: 'follow', playLoopMode: 'list' },
+      { storyCompleteMode: 'pause', playLoopMode: 'list' }
+    );
+    assert.equal(diff.any, true);
+    assert.equal(diff.playback, true);
+    assert.equal(diff.appearance, false);
+    assert.equal(diff.danmaku, false);
+    assert.equal(diff.filter, false);
+    assert.equal(diff.general, false);
+    assert.equal(diff.upRemarks, false);
+
+    const item = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_story_complete_mode');
+    assert.ok(item !== undefined, 'sr_story_complete_mode must exist in SettingsRegistry');
+    assert.equal(item!.route, 'settings_player');
+    assert.equal(item!.anchorId, 'story_complete_mode');
+    assert.equal(item!.basic, true);
+    assert.ok(matchSettingsSearchRank(item!, 'Story 播完', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(item!, '关闭连播', true, false) > 0);
+    assert.ok(matchSettingsSearchRank(item!, 'Story 单集循环', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(item!, '播完暂停', false, false) > 0);
+  });
+
+  it('closes the full PrefsStore -> StorageKeys -> StoryPage -> StoryMoreSheet -> SettingsPlayerPages loop with zero Emoji (#477)', () => {
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const keysSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/StorageKeys.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const moreSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryMoreSheet.ets'), 'utf8');
+    const settingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryFeedRules.ets'), 'utf8');
+
+    assert.equal(keysSrc.includes("STORY_COMPLETE_MODE: string = 'storyCompleteMode'"), true);
+    assert.equal(backupSrc.includes("'storyCompleteMode'"), true);
+    assert.equal(prefsSrc.includes('storyCompleteMode: string;'), true);
+    assert.equal(prefsSrc.includes('static setStoryCompleteMode(mode: string): void'), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.STORY_COMPLETE_MODE'), true);
+
+    assert.equal(storySrc.includes('cfg.storyCompleteMode'), true);
+    assert.equal(storySrc.includes('cfg.playLoopMode'), true);
+    assert.equal(storySrc.includes('cfg.autoPlayNext'), true);
+    assert.equal(storySrc.includes("if (action === 'pause')"), true);
+    assert.equal(storySrc.includes("if (action === 'replay')"), true);
+    assert.equal(storySrc.includes('this.replayStorySlotFromStart(slot)'), true);
+    assert.equal(storySrc.includes("if (effComplete !== 'next')"), true);
+    assert.equal(storySrc.includes("const nearEndOnCompleted: boolean = nativeSt === 'completed'"), true);
+
+    assert.equal(moreSrc.includes('@StorageLink(StorageKeys.STORY_COMPLETE_MODE) storyCompleteMode'), true);
+    assert.equal(moreSrc.includes("id('story_more_complete_mode_row')"), true);
+    assert.equal(moreSrc.includes("id('story_more_complete_mode_' + mode)"), true);
+    assert.equal(moreSrc.includes('PrefsStore.setStoryCompleteMode(mode)'), true);
+
+    assert.equal(settingsSrc.includes("this.sheetKind === 'storyCompleteMode'"), true);
+    assert.equal(settingsSrc.includes("id('settings_story_complete_mode')"), true);
+    assert.equal(settingsSrc.includes("this.anchorId === 'story_complete_mode'"), true);
+    assert.equal(settingsSrc.includes("id('settings_auto_play_next_toggle')"), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(rulesSrc), false, 'StoryFeedRules.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(moreSrc), false, 'StoryMoreSheet.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(settingsSrc), false, 'SettingsPlayerPages.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 122: Local Blocklist Comment Filtering, Cross-Page Live Sync & Sibling Guard (#485)
+// ============================================================================
+describe('Suite 122: Local Blocklist Comment Filtering, Cross-Page Live Sync & Sibling Guard (#485)', () => {
+  const makeComment = (overrides: Record<string, unknown> = {}) => ({
+    rpid: 'r_1',
+    oid: '10086',
+    type: 1,
+    mid: 10001,
+    uname: '普通用户',
+    avatar: '',
+    level: 5,
+    content: '正常评论正文',
+    likeCount: 10,
+    replyCount: 0,
+    isLiked: false,
+    isDisliked: false,
+    ctime: 1700000000,
+    location: '',
+    isTop: false,
+    isUpOwner: false,
+    subReplies: [] as any[],
+    isGoods: false,
+    ...overrides
+  });
+
+  it('parses numeric UID, prefixed UID:xxx / UID xxx, and nickname inputs cleanly for local blocklist', () => {
+    assert.equal(parseBlockedUpInput('   '), null);
+    assert.deepEqual(parseBlockedUpInput('123456'), { mid: 123456, name: '' });
+    assert.deepEqual(parseBlockedUpInput('UID:654321'), { mid: 654321, name: '' });
+    assert.deepEqual(parseBlockedUpInput('uid 778899'), { mid: 778899, name: '' });
+    assert.deepEqual(parseBlockedUpInput('UID：3546590293068000'), { mid: 3546590293068000, name: '' });
+    assert.deepEqual(parseBlockedUpInput('某个黑粉昵称'), { mid: 0, name: '某个黑粉昵称' });
+  });
+
+  it('blocks comments, nested sub-reply previews (including AI fold/whole modes), and dynamics by UID and name-only entries', () => {
+    const prevSettings = PrefsStore.settings();
+    const prevBlockedMids = PrefsStore.loadBlockedMids();
+    try {
+      const cfg = defaultAppSettings();
+      cfg.aiCommentFilterMode = 'fold';
+      cfg.aiCommentEngine = 'both';
+      cfg.dafeiyuSubMode = 'whole';
+      cfg.exemptTopComment = true;
+      cfg.exemptUpOwnerComment = true;
+      cfg.exemptUpLikedComment = true;
+      cfg.exemptUpRepliedComment = true;
+      cfg.homeFilter.blockedUps = [
+        { mid: 20001, name: '拉黑UID用户' },
+        { mid: 0, name: '营销黑粉' }
+      ];
+      cfg.homeFilter.whitelistUps = [{ mid: 20001, name: '拉黑UID用户' }];
+      PrefsStore.saveSettings(cfg);
+      PrefsStore.saveBlockedMids([20002]);
+
+      const blockedByUidPinned = makeComment({
+        rpid: 'r_uid_top',
+        mid: 20001,
+        uname: '已改名用户',
+        isTop: true,
+        isUpOwner: true,
+        upLiked: true,
+        content: '置顶评论也要被本地拉黑拦截'
+      });
+      const blockedByLegacyMid = makeComment({
+        rpid: 'r_legacy',
+        mid: 20002,
+        uname: '历史拉黑用户',
+        content: '历史 blocked_mids 拦截'
+      });
+      const blockedByNameOnly = makeComment({
+        rpid: 'r_name',
+        mid: 30003,
+        uname: '某某营销黑粉小号',
+        content: '仅按昵称拉黑也必须拦住'
+      });
+      const normalWithBlockedSub = makeComment({
+        rpid: 'r_normal_parent',
+        mid: 10001,
+        uname: '正常路人',
+        replyCount: 2,
+        subReplies: [
+          makeComment({ rpid: 'sr_blocked_name', mid: 30004, uname: '营销黑粉分身', content: '楼中楼黑名单' }),
+          makeComment({ rpid: 'sr_ok', mid: 10002, uname: '正常回复者', content: '楼中楼正常回复' })
+        ]
+      });
+      const aiFoldedWithBlockedSub = makeComment({
+        rpid: 'r_ai_fold',
+        mid: 40001,
+        uname: '小肥鱼娘',
+        content: '本鲸来给主人汇报啦',
+        replyCount: 1,
+        subReplies: [
+          makeComment({ rpid: 'sr_in_fold_blocked', mid: 20001, uname: '已改名用户', content: '折叠楼里的拉黑回复' })
+        ]
+      });
+
+      const out = HomeFilterEngine.filterComments(
+        [blockedByUidPinned, blockedByLegacyMid, blockedByNameOnly, normalWithBlockedSub, aiFoldedWithBlockedSub],
+        20001,
+        false
+      );
+      assert.deepEqual(out.map(c => c.rpid), ['r_normal_parent', 'r_ai_fold']);
+      assert.deepEqual(out[0].subReplies.map(s => s.rpid), ['sr_ok']);
+      assert.equal(out[0].replyCount, 1, 'dropping 1 blocked sub-reply from 2 must decrement replyCount to 1');
+      assert.equal(out[1].subReplies.length, 0, 'AI-folded root must still strip locally blocked sub-reply previews');
+      assert.equal(out[1].replyCount, 0, 'dropping the sole blocked sub-reply must prevent ghost reply entry');
+
+      assert.equal(HomeFilterEngine.isCommentBlockedByLocalUser(blockedByUidPinned), true);
+      assert.equal(HomeFilterEngine.isCommentBlockedByLocalUser(blockedByNameOnly), true);
+      assert.equal(HomeFilterEngine.isCommentBlockedByLocalUser(normalWithBlockedSub), false);
+
+      const dynBlockedName = {
+        id: 'd_name_blk', type: 'DYNAMIC_TYPE_DRAW', authorMid: 30003, authorName: '某某营销黑粉小号', authorFace: '',
+        pubTime: '刚刚', pubAction: '发布了动态', text: '正常文案', images: [],
+        videoBvid: '', videoAid: 0, videoTitle: '', videoCover: '', videoDurationText: '', videoPlayText: '',
+        likeCount: 1, commentCount: 0, forwardCount: 0, isLiked: false, commentOid: '1', commentType: 11,
+        origAuthorName: '', origText: '', origVideoBvid: '', origVideoTitle: '', origVideoCover: ''
+      };
+      const dynClean = { ...dynBlockedName, id: 'd_ok', authorMid: 10001, authorName: '正常UP' };
+      const dynOut = HomeFilterEngine.filterDynamics([dynBlockedName, dynClean], false);
+      assert.deepEqual(dynOut.map(d => d.id), ['d_ok']);
+
+      const parentForDirectBlock = makeComment({
+        rpid: 'r_direct',
+        mid: 10001,
+        replyCount: 1,
+        subReplies: [makeComment({ rpid: 'sr_direct', mid: 55555, uname: '待拉黑', content: 'hi' })]
+      });
+      const afterDirect = AiCommentGuard.removeMidFromList([parentForDirectBlock], 55555);
+      assert.equal(afterDirect.length, 1);
+      assert.equal(afterDirect[0].subReplies.length, 0);
+      assert.equal(afterDirect[0].replyCount, 0);
+    } finally {
+      PrefsStore.saveSettings(prevSettings);
+      PrefsStore.saveBlockedMids(prevBlockedMids);
+    }
+  });
+
+  it('diffs local blocklist monotonically in CommentThreadController: in-place removal on add, reload on unblock, and flags blocked subRoot', () => {
+    const prevSettings = PrefsStore.settings();
+    const prevBlockedMids = PrefsStore.loadBlockedMids();
+    try {
+      const s0 = buildLocalBlocklistSnapshot([{ mid: 100, name: 'A' }], [200]);
+      const sSame = buildLocalBlocklistSnapshot([{ mid: 200, name: 'B' }, { mid: 100, name: 'A' }], []);
+      const sAdd = buildLocalBlocklistSnapshot([{ mid: 100, name: 'A' }, { mid: 200, name: 'B' }, { mid: 0, name: '黑粉' }], []);
+      const sRem = buildLocalBlocklistSnapshot([{ mid: 100, name: 'A' }], []);
+      assert.equal(diffLocalBlocklistSnapshots(s0, sSame), 'unchanged');
+      assert.equal(diffLocalBlocklistSnapshots(s0, sAdd), 'added_only');
+      assert.equal(diffLocalBlocklistSnapshots(sAdd, sRem), 'removed');
+
+      const base = defaultAppSettings();
+      base.aiCommentFilterMode = 'hide';
+      PrefsStore.saveSettings(base);
+      PrefsStore.saveBlockedMids([]);
+
+      const ctrl = new CommentThreadController('unit_block_sync');
+      const rootBlockedLater = makeComment({
+        rpid: 'r_target',
+        mid: 777001,
+        uname: '将被拉黑',
+        content: '主楼评论'
+      });
+      const rootSafe = makeComment({
+        rpid: 'r_safe',
+        mid: 888001,
+        uname: '正常人',
+        replyCount: 2,
+        subReplies: [
+          makeComment({ rpid: 'sr_target', mid: 777001, uname: '将被拉黑', content: '楼中楼' }),
+          makeComment({ rpid: 'sr_safe', mid: 888002, uname: '正常人2', content: '楼中楼正常' })
+        ]
+      });
+      const openSubs = [
+        makeComment({ rpid: 'sr_open_blk', mid: 777001, uname: '将被拉黑', content: '展开楼中楼' }),
+        makeComment({ rpid: 'sr_open_ok', mid: 888002, uname: '正常人2', content: '展开楼中楼正常' })
+      ];
+
+      const noop = ctrl.syncAiFilterPrefs(999, [rootBlockedLater, rootSafe], openSubs, 0, '', rootBlockedLater);
+      assert.equal(noop.changed, false);
+
+      PrefsStore.addLocalBlockedUp(777001, '将被拉黑');
+      const onAdd = ctrl.syncAiFilterPrefs(999, [rootBlockedLater, rootSafe], openSubs, 0, '', rootBlockedLater);
+      assert.equal(onAdd.changed, true);
+      assert.equal(onAdd.needReload, false, 'adding a local block must refilter in-place without dropping scroll position');
+      assert.equal(onAdd.blockOnlyChanged, true);
+      assert.equal(onAdd.subRootBlocked, true, 'must flag open subRoot when its author is locally blocked');
+      assert.deepEqual(onAdd.nextMain?.map(c => c.rpid), ['r_safe']);
+      assert.deepEqual(onAdd.nextMain?.[0].subReplies.map(s => s.rpid), ['sr_safe']);
+      assert.equal(onAdd.nextMain?.[0].replyCount, 1);
+      assert.deepEqual(onAdd.nextSub?.map(c => c.rpid), ['sr_open_ok']);
+
+      const noop2 = ctrl.syncAiFilterPrefs(999, onAdd.nextMain ?? [], onAdd.nextSub ?? [], 0, '', null);
+      assert.equal(noop2.changed, false);
+
+      PrefsStore.removeLocalBlockedUp(777001);
+      const onRemove = ctrl.syncAiFilterPrefs(999, onAdd.nextMain ?? [], onAdd.nextSub ?? [], 0, '', null);
+      assert.equal(onRemove.changed, true);
+      assert.equal(onRemove.needReload, true);
+    } finally {
+      PrefsStore.saveSettings(prevSettings);
+      PrefsStore.saveBlockedMids(prevBlockedMids);
+    }
+  });
+
+  it('guards whole-repo #485 wiring across BiliCommentApi, CommentThreadController, 6 comment/dynamic pages, #465 neighbor cache, SettingsFilterAiPages & zero Emoji', () => {
+    const cmtApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliCommentApi.ets'), 'utf8');
+    const videoApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliVideoApi.ets'), 'utf8');
+    const ctrlSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/comment/CommentThreadController.ets'), 'utf8');
+    const engineSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/filter/HomeFilterEngine.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryCommentSheet.ets'), 'utf8');
+    const dynDetailSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets'), 'utf8');
+    const artDetailSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/article/ArticleDetailPage.ets'), 'utf8');
+    const dynTabSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets'), 'utf8');
+    const msgSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/MessagesPage.ets'), 'utf8');
+    const filterSettingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsFilterAiPages.ets'), 'utf8');
+
+    const threadIdx = cmtApiSrc.indexOf('static async fetchCommentThread(');
+    const subIdx = cmtApiSrc.indexOf('static async fetchSubComments(');
+    assert.ok(threadIdx > 0 && subIdx > threadIdx);
+    const threadChunk = cmtApiSrc.slice(threadIdx, subIdx);
+    assert.equal(threadChunk.includes('HomeFilterEngine.isCommentBlockedByLocalUser('), true);
+    assert.equal(threadChunk.includes('HomeFilterEngine.filterCommentsWithStats('), true);
+
+    assert.equal(cmtApiSrc.includes('static getLastSubCommentsOk('), true);
+    assert.equal(videoApiSrc.includes('static getLastSubCommentsOk('), true);
+    assert.equal(ctrlSrc.includes('diffLocalBlocklistSnapshots('), true);
+    assert.equal(ctrlSrc.includes('BiliVideoApi.getLastSubCommentsOk('), true);
+
+    for (const [label, src] of [
+      ['PlayerPage', playerSrc],
+      ['StoryCommentSheet', storySrc],
+      ['DynamicDetailPage', dynDetailSrc],
+      ['ArticleDetailPage', artDetailSrc]
+    ] as [string, string][]) {
+      assert.equal(src.includes('HomeFilterEngine.filterLocalBlockedComments(c.subReplies.slice())'), true, `${label} must filter openSubReplies initial seed`);
+      assert.equal(src.includes('if (list.length > 0 || fetchOk === true)'), true, `${label} must clear stale preview when filtered page-1 sub-replies is empty`);
+      assert.equal(src.includes('res.subRootBlocked === true'), true, `${label} must close sub-reply drawer when active root author is locally blocked`);
+    }
+    assert.equal(playerSrc.includes('HomeFilterEngine.filterLocalBlockedComments(snap.comments.slice())'), true, 'PlayerPage PiP restore must strip locally blocked comments');
+    assert.equal(dynTabSrc.includes('diffLocalBlocklistSnapshots('), true, 'DynamicTabPage must live-sync local blocklist changes');
+    const dynRevIdx = dynTabSrc.indexOf('private onGlobalSettingsRev(): void');
+    assert.ok(dynRevIdx > 0);
+    const dynRevChunk = dynTabSrc.slice(dynRevIdx, dynRevIdx + 1200);
+    assert.equal(dynRevChunk.includes('this.clearFollowNeighborState()'), true,
+      'DynamicTabPage must invalidate #465 follow-neighbor swipe cache when local blocklist/filter changes');
+    assert.equal(msgSrc.includes("@StorageLink('filterRev') @Watch('onFilterSettingsRev')"), true, 'MessagesPage quickCommentDrawer must react to filterRev');
+    assert.equal(msgSrc.includes('HomeFilterEngine.filterLocalBlockedComments(this.threadReplies)'), true, 'MessagesPage quickCommentDrawer must strip locally blocked replies');
+    assert.equal(filterSettingsSrc.includes('parseBlockedUpInput('), true, 'SettingsFilterAiPages must parse UID/nickname cleanly');
+    assert.equal(filterSettingsSrc.includes('PrefsStore.removeBlockedMid(removed.mid)'), true, 'SettingsFilterAiPages must keep blocked_mids synced on removal');
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [label, src] of [
+      ['HomeFilterEngine.ets', engineSrc],
+      ['CommentThreadController.ets', ctrlSrc],
+      ['BiliCommentApi.ets', cmtApiSrc],
+      ['MessagesPage.ets', msgSrc],
+      ['SettingsFilterAiPages.ets', filterSettingsSrc]
+    ] as [string, string][]) {
+      assert.equal(emojiRe.test(src), false, `${label} must contain zero literal Emoji`);
+    }
+  });
+});
+
+// ============================================================================
+// Suite 123: Watch-Later Active Highlight, Toggle & Cross-Page Elevation (#486 + #477 + VideoDetailPreviewHost)
+// ============================================================================
+describe('Suite 123: Player & Sibling Watch-Later Active Highlight, Toggle & Cross-Page Sync (#486)', () => {
+  it('tracks add/remove across bvid and aid, protects against stale server bounce for 20s, and reconciles after guard expires', () => {
+    const store = new WatchLaterStateStore(64, WATCH_LATER_LOCAL_GUARD_MS);
+    const t0 = 100000;
+
+    assert.equal(store.needsServerSync('u_1001', t0), true);
+    assert.equal(store.resolveState('u_1001', 'BV1xx411c7mD', 170001, t0), undefined);
+
+    const changed1 = store.ingestServerPage(
+      'u_1001',
+      1,
+      [{ bvid: 'BV1aa1111111', aid: 101 }],
+      1,
+      t0
+    );
+    assert.equal(changed1, true);
+    assert.equal(store.needsServerSync('u_1001', t0 + 10000, WATCH_LATER_SYNC_TTL_MS), false);
+    assert.equal(store.needsServerSync('u_1001', t0 + WATCH_LATER_SYNC_TTL_MS, WATCH_LATER_SYNC_TTL_MS), true);
+    assert.equal(store.isInWatchLater('u_1001', 'BV1aa1111111', 101, t0 + 100), true);
+    assert.equal(store.resolveState('u_1001', 'BV1bb2222222', 202, t0 + 100), false);
+
+    assert.equal(store.rememberUserAction('u_1001', 'BV1bb2222222', 0, true, t0 + 1000), true);
+    assert.equal(store.isInWatchLater('u_1001', 'BV1bb2222222', 202, t0 + 1500), true);
+
+    store.ingestServerPage('u_1001', 1, [{ bvid: 'BV1aa1111111', aid: 101 }], 1, t0 + 6000);
+    assert.equal(store.isInWatchLater('u_1001', 'BV1bb2222222', 202, t0 + 6100), true);
+
+    assert.equal(store.rememberUserAction('u_1001', '', 101, false, t0 + 7000), true);
+    assert.equal(store.isInWatchLater('u_1001', 'BV1aa1111111', 101, t0 + 7100), false);
+
+    store.ingestServerPage('u_1001', 1, [{ bvid: 'BV1aa1111111', aid: 101 }], 1, t0 + 11000);
+    assert.equal(store.isInWatchLater('u_1001', 'BV1aa1111111', 101, t0 + 11100), false);
+
+    store.ingestServerPage('u_1001', 1, [{ bvid: 'BV1bb2222222', aid: 202 }], 1, t0 + 30000);
+    assert.equal(store.isInWatchLater('u_1001', 'BV1bb2222222', 202, t0 + 30100), true);
+    assert.equal(store.isInWatchLater('u_1001', 'BV1aa1111111', 101, t0 + 30100), false);
+  });
+
+  it('handles partial server lists, page 2+ union, and strict account isolation on switch/logout', () => {
+    const store = new WatchLaterStateStore(64, WATCH_LATER_LOCAL_GUARD_MS);
+    const t0 = 500000;
+
+    store.ingestServerPage('u_1001', 1, [{ bvid: 'BV1p1', aid: 11 }], 150, t0);
+    assert.equal(store.isInWatchLater('u_1001', 'BV1p1', 11, t0 + 10), true);
+    assert.equal(store.resolveState('u_1001', 'BV1unknown', 99, t0 + 10), undefined);
+
+    store.ingestServerPage('u_1001', 2, [{ bvid: 'BV1p2', aid: 22 }], 150, t0 + 20);
+    assert.equal(store.isInWatchLater('u_1001', 'BV1p1', 11, t0 + 30), true);
+    assert.equal(store.isInWatchLater('u_1001', 'BV1p2', 22, t0 + 30), true);
+
+    assert.equal(store.resolveState('u_2002', 'BV1p1', 11, t0 + 40), undefined);
+    assert.equal(store.needsServerSync('u_2002', t0 + 40), true);
+    assert.equal(store.syncAccountTag('u_2002'), true);
+    assert.equal(store.isInWatchLater('u_1001', 'BV1p1', 11, t0 + 50), false);
+
+    assert.equal(store.rememberUserAction('u_2002', 'BV1z', 88, true, t0 + 60), true);
+    assert.equal(store.isInWatchLater('u_2002', 'BV1z', 88, t0 + 70), true);
+    assert.equal(store.syncAccountTag('guest'), true);
+    assert.equal(store.isInWatchLater('guest', 'BV1z', 88, t0 + 80), false);
+    assert.equal(store.resolveState('u_2002', 'BV1z', 88, t0 + 80), undefined);
+  });
+
+  it('formats action labels, accessibility text, idempotent states, and Bilibili toview error codes accurately', () => {
+    assert.equal(formatWatchLaterActionLabel(false, false), '稍后再看');
+    assert.equal(formatWatchLaterActionLabel(false, true), '稍后');
+    assert.equal(formatWatchLaterActionLabel(true, false), '已加入');
+    assert.equal(formatWatchLaterActionLabel(true, true), '已加入');
+    assert.equal(formatWatchLaterAccessibility(false), '稍后再看');
+    assert.equal(formatWatchLaterAccessibility(true), '已加入稍后再看，点击移出');
+
+    assert.equal(isWatchLaterIdempotentSuccess(true, 0, ''), true);
+    assert.equal(isWatchLaterIdempotentSuccess(true, -400, '已加入稍后再看'), true);
+    assert.equal(isWatchLaterIdempotentSuccess(false, 0, ''), true);
+    assert.equal(isWatchLaterIdempotentSuccess(false, -400, '记录不存在'), true);
+    assert.equal(isWatchLaterIdempotentSuccess(true, 90001, '列表已满'), false);
+
+    assert.ok(mapWatchLaterErrorMessage(90001, 200, '', true).includes('列表已满'));
+    assert.ok(mapWatchLaterErrorMessage(90003, 200, '', true).includes('已失效'));
+    assert.ok(mapWatchLaterErrorMessage(-101, 200, '', true).includes('重新登录'));
+    assert.ok(mapWatchLaterErrorMessage(-111, 200, '', false).includes('校验失效'));
+    assert.ok(mapWatchLaterErrorMessage(-352, 200, '', true).includes('风控'));
+    assert.ok(mapWatchLaterErrorMessage(0, 0, '', false).includes('网络异常'));
+  });
+
+  it('guards end-to-end watchLater wiring across Player, StoryMoreSheet, VideoDetailPreviewHost, APIs & zero Emoji (#486)', () => {
+    const helperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/WatchLaterStateHelper.ets'), 'utf8');
+    const actionBarSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerActionBar.ets'), 'utf8');
+    const introSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerIntroTab.ets'), 'utf8');
+    const moreSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'), 'utf8');
+    const pipSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPipSessionStore.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const storyMoreSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryMoreSheet.ets'), 'utf8');
+    const storyPageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const previewSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/VideoDetailPreviewHost.ets'), 'utf8');
+    const actionApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliVideoActionApi.ets'), 'utf8');
+    const favApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliFavoriteApi.ets'), 'utf8');
+
+    assert.equal(actionBarSrc.includes('@Prop watchLater: boolean = false;'), true);
+    assert.equal(actionBarSrc.includes("this.watchLater ? $r('sys.symbol.clock_fill') : $r('sys.symbol.clock')"), true);
+    assert.equal(actionBarSrc.includes('this.watchLater ? Tokens.accent : Tokens.fg'), true);
+    assert.equal(actionBarSrc.includes('this.watchLater ? Tokens.accent : Tokens.dim'), true);
+    assert.equal(actionBarSrc.includes('formatWatchLaterActionLabel(this.watchLater,'), true);
+
+    assert.equal(introSrc.includes('@Prop watchLater: boolean = false;'), true);
+    assert.equal(introSrc.includes('watchLater: this.watchLater,'), true);
+    assert.equal(moreSrc.includes('@Prop watchLater: boolean = false;'), true);
+    assert.equal(moreSrc.includes('watchLater: this.watchLater,'), true);
+    assert.equal(pipSrc.includes('watchLater?: boolean;'), true);
+
+    assert.equal(playerSrc.includes('StorageKeys.WATCH_LATER_REV'), true);
+    assert.equal(playerSrc.includes('@State private watchLater: boolean = false;'), true);
+    assert.equal(playerSrc.includes('private handleWatchLater(): void'), true);
+    assert.equal(playerSrc.includes('BiliVideoApi.addWatchLaterDetailed('), true);
+    assert.equal(playerSrc.includes('BiliVideoApi.removeWatchLaterDetailed('), true);
+    assert.equal(playerSrc.includes('BiliUserApi.ensureWatchLaterSynced()'), true);
+    assert.equal(playerSrc.includes('BiliVideoApi.addWatchLater(this.currentBvid)'), false,
+      'PlayerPage must not keep duplicated fire-and-forget addWatchLater calls');
+
+    // Whole-repo sibling elevations: StoryMoreSheet & VideoDetailPreviewHost share the same WatchLaterStateStore & toggle UX
+    assert.equal(storyMoreSrc.includes('@StorageLink(StorageKeys.WATCH_LATER_REV) watchLaterRev'), true);
+    assert.equal(storyMoreSrc.includes('sharedWatchLaterStore.isInWatchLater('), true);
+    assert.equal(storyMoreSrc.includes('export function storyToggleWatchLaterAction('), true);
+    assert.equal(storyMoreSrc.includes('BiliUserApi.ensureWatchLaterSynced()'), true);
+    assert.equal(storyPageSrc.includes('storyToggleWatchLaterAction(this.resolveItemBvid(it), it.aid)'), true);
+
+    assert.equal(previewSrc.includes('@StorageLink(StorageKeys.WATCH_LATER_REV) watchLaterRev'), true);
+    assert.equal(previewSrc.includes('sharedWatchLaterStore.isInWatchLater('), true);
+    assert.equal(previewSrc.includes('BiliVideoApi.addWatchLaterDetailed('), true);
+    assert.equal(previewSrc.includes('BiliVideoApi.removeWatchLaterDetailed('), true);
+    assert.equal(previewSrc.includes('BiliUserApi.ensureWatchLaterSynced()'), true);
+
+    assert.equal(actionApiSrc.includes('sharedWatchLaterStore.rememberUserAction('), true);
+    assert.equal(favApiSrc.includes('sharedWatchLaterStore.ingestServerPage('), true);
+    assert.equal(favApiSrc.includes('static async ensureWatchLaterSynced('), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(helperSrc), false, 'WatchLaterStateHelper.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(actionBarSrc), false, 'PlayerActionBar.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(storyMoreSrc), false, 'StoryMoreSheet.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(previewSrc), false, 'VideoDetailPreviewHost.ets must contain zero literal Emoji');
   });
 });

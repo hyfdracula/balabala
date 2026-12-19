@@ -674,6 +674,10 @@ export class BiliUserApi {
     return await BiliFavoriteApi.fetchWatchLaterWithCount(page, ps);
   }
 
+  static async ensureWatchLaterSynced(force: boolean = false): Promise<boolean> {
+    return await BiliFavoriteApi.ensureWatchLaterSynced(force);
+  }
+
   static async fetchWatchLater(page: number = 1, ps: number = 24): Promise<VideoCardItem[]> {
     return await BiliFavoriteApi.fetchWatchLater(page, ps);
   }

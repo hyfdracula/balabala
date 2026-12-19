@@ -5,6 +5,10 @@ import { Motion } from '../../common/Motion';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
+import {
+  formatWatchLaterAccessibility,
+  formatWatchLaterActionLabel
+} from '../../core/api/WatchLaterStateHelper';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import {
   SettingsDivider,
@@ -73,6 +77,7 @@ export struct PlayerActionBarView {
   @Prop coinedCount: number = 0;
   @Prop coinCharging: boolean = false;
   @Prop faved: boolean = false;
+  @Prop watchLater: boolean = false;
   @Prop tripleCharging: boolean = false;
   @Prop likeCount: number = 0;
   @Prop coinCount: number = 0;
@@ -180,7 +185,7 @@ export struct PlayerActionBarView {
     if (id === ACTION_BAR_SHARE) {
       return '转发分享';
     }
-    return '稍后再看';
+    return formatWatchLaterAccessibility(this.watchLater);
   }
 
   private handlePreviewTap(id: PlayerActionBarItemId): void {
@@ -261,14 +266,15 @@ export struct PlayerActionBarView {
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
     } else {
-      SymbolGlyph($r('sys.symbol.clock'))
+      SymbolGlyph(this.watchLater ? $r('sys.symbol.clock_fill') : $r('sys.symbol.clock'))
         .fontSize(this.activePlan().iconSizeVp)
         .maxFontScale(1.15)
-        .fontColor([Tokens.fg])
-      Text(this.activePlan().useShortLabels ? '稍后' : '稍后再看')
+        .fontColor([this.watchLater ? Tokens.accent : Tokens.fg])
+        .symbolEffect(Motion.replaceEffect(), this.watchLater ? 1 : 0)
+      Text(formatWatchLaterActionLabel(this.watchLater, this.activePlan().useShortLabels))
         .fontSize(this.activePlan().labelFontVp)
         .maxFontScale(1.15)
-        .fontColor(Tokens.dim)
+        .fontColor(this.watchLater ? Tokens.accent : Tokens.dim)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
     }

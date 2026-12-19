@@ -61,6 +61,7 @@ import {
 } from '../../core/comment/CommentThreadHelpers';
 import { BILI_API_BASE, BiliHttp, HttpJsonResult } from '../../core/net/BiliHttp';
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
+import { HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
 import { AvatarCache } from '../../core/storage/AvatarCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 
@@ -249,24 +250,35 @@ export struct ArticleDetailPage {
 
   private onGlobalSettingsRev(): void {
     const res: CommentAiSyncResult = this.threadCtrl.syncAiFilterPrefs(
-      this.authorMid, this.comments, this.subReplies, this.commentFilteredOutCount, this.commentLoadError
+      this.authorMid, this.comments, this.subReplies, this.commentFilteredOutCount, this.commentLoadError, this.subTarget
     );
     if (!res.changed) {
       return;
     }
-    this.unfoldedAiCommentIds = [];
+    const blockOnly: boolean = res.blockOnlyChanged === true;
+    if (!blockOnly) {
+      this.unfoldedAiCommentIds = [];
+    }
+    if (res.subRootBlocked === true) {
+      this.subSheetOpen = false;
+      this.subTarget = null;
+      this.subReplies = [];
+      this.threadCtrl.invalidateSubSession();
+    }
     if (res.needReload && this.commentOid !== '') {
       void this.loadArticleComments(this.commentSortMode);
-      if (this.subSheetOpen && this.subTarget !== null) {
+      if (res.subRootBlocked !== true && this.subSheetOpen && this.subTarget !== null) {
         this.openSubReplies(this.subTarget, true);
       }
       return;
     }
     if (res.nextMain !== null) {
       this.comments = res.nextMain;
-      this.scheduleArticleAvatarScan(this.comments, true);
+      if (!blockOnly) {
+        this.scheduleArticleAvatarScan(this.comments, true);
+      }
     }
-    if (res.nextSub !== null) {
+    if (res.subRootBlocked !== true && res.nextSub !== null) {
       this.subReplies = res.nextSub;
     }
   }
@@ -513,6 +525,12 @@ export struct ArticleDetailPage {
     this.threadCtrl.blockAiCommentUser(c, this.commentOid, this.commentType, (mid: number) => {
       this.comments = AiCommentGuard.removeMidFromList(this.comments, mid);
       this.subReplies = AiCommentGuard.removeMidFromList(this.subReplies, mid);
+      if (this.subTarget !== null && this.subTarget.mid > 0 && this.subTarget.mid === mid) {
+        this.subSheetOpen = false;
+        this.subTarget = null;
+        this.subReplies = [];
+        this.threadCtrl.invalidateSubSession();
+      }
     }, forceAsk);
   }
 
@@ -1050,7 +1068,7 @@ export struct ArticleDetailPage {
     this.subReplyPics = [];
     this.subReplyUploading = false;
     this.subEmoteOpen = false;
-    this.subReplies = c.subReplies.slice();
+    this.subReplies = HomeFilterEngine.filterLocalBlockedComments(c.subReplies.slice());
     this.subSheetOpen = true;
     this.threadCtrl.loadSubRepliesFirstPage({
       root: c,
@@ -1063,8 +1081,8 @@ export struct ArticleDetailPage {
         this.subLoadingMore = false;
         this.subLoading = true;
       },
-      onResult: (list: CommentItem[], hasMore: boolean) => {
-        if (list.length > 0) {
+      onResult: (list: CommentItem[], hasMore: boolean, _effectiveSort: number, fetchOk?: boolean) => {
+        if (list.length > 0 || fetchOk === true) {
           this.subReplies = list;
         }
         this.subHasMore = hasMore;
