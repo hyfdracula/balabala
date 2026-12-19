@@ -7,6 +7,8 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstring>
+#include <ctime>
+#include <deque>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <thread>
@@ -30,17 +32,26 @@ namespace balabala_pitch {
 
 namespace {
 
-constexpr unsigned int kLogDomain = 0xD00B111;
+constexpr unsigned int kLogDomain = 0x0000;
 constexpr const char* kLogTag = "BalaPitchAudio";
 
 constexpr int64_t kCodecQueryTimeoutUs = 15000;     // 15 ms per poll
 constexpr int32_t kMaxCodecTimeouts = 120;          // ~1.8 s watchdog during active decode
-constexpr int32_t kRingCapacityMs = 1200;           // 1.2 s ring buffer capacity
-constexpr int32_t kPrerollTargetMs = 110;           // ~110 ms stretched PCM pre-roll
-constexpr int32_t kDecodeHighWaterMs = 240;         // throttle decode above 240 ms buffered (snappy speed switch)
-constexpr int32_t kFadeInMs = 6;                    // 6 ms click-free fade-in ramp
+constexpr int32_t kRingCapacityMs = 1500;           // 1.5 s ring buffer capacity
+constexpr int32_t kMinStartMarginMs = 24;           // extra margin above 2 initial OHAudio startup callbacks
+constexpr int32_t kMinStartFloorMs = 120;           // floor preroll before starting renderer
+constexpr int32_t kHighWaterExtraMs = 96;           // headroom above minStartFrames to prevent callback underruns
+constexpr int32_t kHighWaterFloorMs = 240;          // floor high-water decode throttle
+constexpr int32_t kRawHistoryMaxMs = 1800;          // ~1.8 s rolling decoded raw PCM for instant RAM speed re-stretch
+constexpr int32_t kSpeedKeepCushionMs = 24;         // keep 24 ms front cushion on speed switch before re-stretched audio
+constexpr int32_t kHandoffFadeInMs = 10;            // 10 ms raised-cosine fade-in after pause/underrun
+constexpr float kPrestartSilentVolume = 0.0001f;    // -80 dB: inaudible while keeping HpaeGainNode hot with real PCM
+constexpr int32_t kUnderrunFadeOutMs = 3;           // 3 ms soft ramp on partial callback underrun
+constexpr double kInitialSeekLeadWallMs = 220.0;    // startup lead for seek + decode + OHAudio spin-up
 constexpr double kSyncWallDeadbandMs = 35.0;        // <= 35 ms wall-clock A/V offset: zero adjustment
 constexpr double kSyncWallHardResyncMs = 350.0;     // > 350 ms wall-clock offset: hard demuxer seek
+constexpr double kSyncWallCatastrophicMs = 900.0;   // > 900 ms offset: allowed even during speed-switch settle window
+constexpr int64_t kSpeedSwitchSettleMs = 650;       // suppress normal hard resync for 650 ms after speed switch/handoff
 constexpr double kSyncMaxCorrection = 0.05;         // +/- 5% gentle pitch-invariant tempo nudge
 constexpr int64_t kResyncCooldownMs = 1500;         // avoid seek chatter under high speed or network jitter
 constexpr int64_t kMaxSkipAheadFramesLimit = 48000 * 6; // safety cap when skipping pre-seek frames
@@ -186,10 +197,17 @@ void AppendDecodedPcmAsS16(
     }
 }
 
+struct RingTimelineSegment {
+    int32_t frames = 0;
+    double startMediaUs = 0.0;
+    double tempo = 1.0;
+};
+
 class PcmRingBuffer {
 public:
-    void Configure(int32_t capacityFrames, int32_t channels) {
+    void Configure(int32_t capacityFrames, int32_t channels, int32_t sampleRate = 48000) {
         channels_ = (channels == 1) ? 1 : 2;
+        sampleRate_ = std::max(8000, sampleRate > 0 ? sampleRate : 48000);
         capacityFrames_ = std::max(1024, capacityFrames);
         data_.assign(static_cast<size_t>(capacityFrames_) * static_cast<size_t>(channels_), 0);
         Clear();
@@ -199,14 +217,19 @@ public:
         readPos_ = 0;
         writePos_ = 0;
         sizeFrames_ = 0;
+        segments_.clear();
         tailMediaUs_ = 0;
         tailTempo_ = 1.0;
         hasTailPts_ = false;
+        lastReadMediaUs_ = 0.0;
+        lastReadTempo_ = 1.0;
+        hasLastReadPts_ = false;
     }
 
     int32_t AvailableFrames() const { return sizeFrames_; }
     int32_t FreeFrames() const { return capacityFrames_ - sizeFrames_; }
     int32_t Channels() const { return channels_; }
+    int64_t TotalFramesRead() const { return totalFramesRead_; }
 
     int32_t Write(const int16_t* src, int32_t frames, int64_t endMediaUs, double tempo) {
         if (src == nullptr || frames <= 0 || capacityFrames_ <= 0) {
@@ -233,9 +256,33 @@ public:
         }
         writePos_ = (writePos_ + toWrite) % capacityFrames_;
         sizeFrames_ += toWrite;
+
+        const double safeTempo = std::max(0.45, std::min(3.25, std::isfinite(tempo) && tempo > 0.0 ? tempo : 1.0));
+        const double usPerOutFrame = 1000000.0 / static_cast<double>(std::max(8000, sampleRate_));
+        double segStartUs = 0.0;
+        bool hasSegPts = false;
         if (endMediaUs >= 0) {
-            tailMediaUs_ = endMediaUs;
-            tailTempo_ = tempo;
+            const double fullBatchMediaUs = static_cast<double>(frames) * usPerOutFrame * safeTempo;
+            segStartUs = std::max(0.0, static_cast<double>(endMediaUs) - fullBatchMediaUs);
+            hasSegPts = true;
+        } else if (!segments_.empty()) {
+            const RingTimelineSegment& back = segments_.back();
+            segStartUs = back.startMediaUs + static_cast<double>(back.frames) * usPerOutFrame * back.tempo;
+            hasSegPts = true;
+        } else if (hasLastReadPts_) {
+            segStartUs = lastReadMediaUs_;
+            hasSegPts = true;
+        }
+
+        if (hasSegPts) {
+            RingTimelineSegment seg;
+            seg.frames = toWrite;
+            seg.startMediaUs = segStartUs;
+            seg.tempo = safeTempo;
+            segments_.push_back(seg);
+            const double writtenEndUs = segStartUs + static_cast<double>(toWrite) * usPerOutFrame * safeTempo;
+            tailMediaUs_ = static_cast<int64_t>(std::llround(writtenEndUs));
+            tailTempo_ = safeTempo;
             hasTailPts_ = true;
         }
         return toWrite;
@@ -263,6 +310,8 @@ public:
         }
         readPos_ = (readPos_ + toRead) % capacityFrames_;
         sizeFrames_ -= toRead;
+        totalFramesRead_ += toRead;
+        ConsumeSegmentsFront(toRead);
         return toRead;
     }
 
@@ -273,30 +322,255 @@ public:
         const int32_t toDrop = std::min(frames, sizeFrames_);
         readPos_ = (readPos_ + toDrop) % capacityFrames_;
         sizeFrames_ -= toDrop;
+        totalFramesRead_ += toDrop;
+        ConsumeSegmentsFront(toDrop);
         return toDrop;
     }
 
+    bool PeekAndInspectAt(
+        int32_t offsetFrames,
+        int32_t countFrames,
+        std::vector<int16_t>& outSamples,
+        int64_t& outMediaUs
+    ) const {
+        if (offsetFrames < 0 || countFrames <= 0 || offsetFrames + countFrames > sizeFrames_ || capacityFrames_ <= 0) {
+            return false;
+        }
+        const double usPerOutFrame = 1000000.0 / static_cast<double>(std::max(8000, sampleRate_));
+        int32_t rem = offsetFrames;
+        bool foundPts = false;
+        for (const auto& seg : segments_) {
+            if (rem < seg.frames) {
+                const double pts = seg.startMediaUs + static_cast<double>(rem) * usPerOutFrame * seg.tempo;
+                outMediaUs = pts > 0.0 ? static_cast<int64_t>(std::llround(pts)) : 0;
+                foundPts = true;
+                break;
+            }
+            rem -= seg.frames;
+        }
+        if (!foundPts) {
+            if (!hasTailPts_) {
+                return false;
+            }
+            outMediaUs = tailMediaUs_;
+        }
+
+        outSamples.resize(static_cast<size_t>(countFrames) * static_cast<size_t>(channels_));
+        const int32_t startPos = (readPos_ + offsetFrames) % capacityFrames_;
+        const int32_t firstPart = std::min(countFrames, capacityFrames_ - startPos);
+        const int32_t secondPart = countFrames - firstPart;
+        std::memcpy(
+            outSamples.data(),
+            data_.data() + static_cast<size_t>(startPos) * static_cast<size_t>(channels_),
+            static_cast<size_t>(firstPart) * static_cast<size_t>(channels_) * sizeof(int16_t)
+        );
+        if (secondPart > 0) {
+            std::memcpy(
+                outSamples.data() + static_cast<size_t>(firstPart) * static_cast<size_t>(channels_),
+                data_.data(),
+                static_cast<size_t>(secondPart) * static_cast<size_t>(channels_) * sizeof(int16_t)
+            );
+        }
+        return true;
+    }
+
+    void TruncateToFront(int32_t keepFrames) {
+        if (capacityFrames_ <= 0) {
+            return;
+        }
+        const int32_t clamped = std::max(0, std::min(keepFrames, sizeFrames_));
+        sizeFrames_ = clamped;
+        writePos_ = (readPos_ + clamped) % capacityFrames_;
+
+        const double usPerOutFrame = 1000000.0 / static_cast<double>(std::max(8000, sampleRate_));
+        int32_t remaining = clamped;
+        auto it = segments_.begin();
+        while (it != segments_.end() && remaining > 0) {
+            if (it->frames <= remaining) {
+                remaining -= it->frames;
+                ++it;
+            } else {
+                it->frames = remaining;
+                remaining = 0;
+                ++it;
+                break;
+            }
+        }
+        if (it != segments_.end()) {
+            segments_.erase(it, segments_.end());
+        }
+        if (!segments_.empty()) {
+            const RingTimelineSegment& back = segments_.back();
+            const double endUs = back.startMediaUs + static_cast<double>(back.frames) * usPerOutFrame * back.tempo;
+            tailMediaUs_ = static_cast<int64_t>(std::llround(endUs));
+            tailTempo_ = back.tempo;
+            hasTailPts_ = true;
+        } else if (hasLastReadPts_) {
+            tailMediaUs_ = static_cast<int64_t>(std::llround(lastReadMediaUs_));
+            tailTempo_ = lastReadTempo_;
+            hasTailPts_ = true;
+        }
+    }
+
     bool EstimateHeadMediaUs(int32_t sampleRate, double hwLatencyMs, int64_t& outMediaUs) const {
-        if (!hasTailPts_ || sampleRate <= 0) {
+        if (sampleRate <= 0) {
+            return false;
+        }
+        const double latencyUs = std::max(0.0, hwLatencyMs) * 1000.0;
+        if (!segments_.empty()) {
+            const RingTimelineSegment& front = segments_.front();
+            const double hwTempo = hasLastReadPts_ ? lastReadTempo_ : front.tempo;
+            const double estUs = front.startMediaUs - latencyUs * hwTempo;
+            outMediaUs = estUs > 0.0 ? static_cast<int64_t>(std::llround(estUs)) : 0;
+            return true;
+        }
+        if (hasLastReadPts_) {
+            const double estUs = lastReadMediaUs_ - latencyUs * lastReadTempo_;
+            outMediaUs = estUs > 0.0 ? static_cast<int64_t>(std::llround(estUs)) : 0;
+            return true;
+        }
+        if (!hasTailPts_) {
             return false;
         }
         const double bufferedOutUs = (static_cast<double>(sizeFrames_) * 1000000.0) / static_cast<double>(sampleRate);
-        const double latencyUs = hwLatencyMs * 1000.0;
         const double estUs = static_cast<double>(tailMediaUs_) - (bufferedOutUs + latencyUs) * tailTempo_;
         outMediaUs = estUs > 0.0 ? static_cast<int64_t>(std::llround(estUs)) : 0;
         return true;
     }
 
 private:
+    void ConsumeSegmentsFront(int32_t count) {
+        const double usPerOutFrame = 1000000.0 / static_cast<double>(std::max(8000, sampleRate_));
+        int32_t rem = count;
+        while (rem > 0 && !segments_.empty()) {
+            RingTimelineSegment& front = segments_.front();
+            if (front.frames <= rem) {
+                rem -= front.frames;
+                lastReadMediaUs_ = front.startMediaUs + static_cast<double>(front.frames) * usPerOutFrame * front.tempo;
+                lastReadTempo_ = front.tempo;
+                hasLastReadPts_ = true;
+                segments_.pop_front();
+            } else {
+                const double advUs = static_cast<double>(rem) * usPerOutFrame * front.tempo;
+                front.startMediaUs += advUs;
+                front.frames -= rem;
+                lastReadMediaUs_ = front.startMediaUs;
+                lastReadTempo_ = front.tempo;
+                hasLastReadPts_ = true;
+                rem = 0;
+            }
+        }
+    }
+
     int32_t channels_ = 2;
+    int32_t sampleRate_ = 48000;
     int32_t capacityFrames_ = 0;
     int32_t readPos_ = 0;
     int32_t writePos_ = 0;
     int32_t sizeFrames_ = 0;
+    int64_t totalFramesRead_ = 0;
     int64_t tailMediaUs_ = 0;
     double tailTempo_ = 1.0;
     bool hasTailPts_ = false;
+    double lastReadMediaUs_ = 0.0;
+    double lastReadTempo_ = 1.0;
+    bool hasLastReadPts_ = false;
+    std::deque<RingTimelineSegment> segments_;
     std::vector<int16_t> data_;
+};
+
+class RawPcmHistory {
+public:
+    void Configure(int32_t sampleRate, int32_t channels, int32_t maxMs) {
+        sampleRate_ = std::max(8000, sampleRate > 0 ? sampleRate : 48000);
+        channels_ = (channels == 1) ? 1 : 2;
+        maxFrames_ = std::max(4096, (sampleRate_ * std::max(300, maxMs)) / 1000);
+        Clear();
+    }
+
+    void Clear() {
+        samples_.clear();
+        headPtsUs_ = 0.0;
+        hasPts_ = false;
+    }
+
+    int32_t BufferedFrames() const {
+        if (channels_ <= 0) {
+            return 0;
+        }
+        return static_cast<int32_t>(samples_.size() / static_cast<size_t>(channels_));
+    }
+
+    void Append(const int16_t* pcm, int32_t frames, int64_t firstFramePtsUs) {
+        if (pcm == nullptr || frames <= 0 || channels_ <= 0 || sampleRate_ <= 0) {
+            return;
+        }
+        const int32_t existing = BufferedFrames();
+        if (firstFramePtsUs >= 0) {
+            const double existingUs = (static_cast<double>(existing) * 1000000.0) / static_cast<double>(sampleRate_);
+            if (!hasPts_) {
+                headPtsUs_ = std::max(0.0, static_cast<double>(firstFramePtsUs) - existingUs);
+                hasPts_ = true;
+            } else {
+                const double predictedUs = headPtsUs_ + existingUs;
+                if (std::fabs(static_cast<double>(firstFramePtsUs) - predictedUs) > 40000.0) {
+                    headPtsUs_ = std::max(0.0, static_cast<double>(firstFramePtsUs) - existingUs);
+                }
+            }
+        }
+        const size_t sampleCount = static_cast<size_t>(frames) * static_cast<size_t>(channels_);
+        samples_.insert(samples_.end(), pcm, pcm + sampleCount);
+
+        const int32_t total = BufferedFrames();
+        if (total > maxFrames_) {
+            const int32_t drop = total - maxFrames_;
+            const size_t dropSamples = static_cast<size_t>(drop) * static_cast<size_t>(channels_);
+            samples_.erase(samples_.begin(), samples_.begin() + static_cast<std::ptrdiff_t>(dropSamples));
+            if (hasPts_) {
+                headPtsUs_ += (static_cast<double>(drop) * 1000000.0) / static_cast<double>(sampleRate_);
+            }
+        }
+    }
+
+    bool ExtractFromMediaUs(
+        int64_t targetMediaUs,
+        int32_t preContextFrames,
+        std::vector<int16_t>& outPcm,
+        int64_t& outStartPtsUs,
+        double& outNominalOffset
+    ) const {
+        if (!hasPts_ || sampleRate_ <= 0 || channels_ <= 0) {
+            return false;
+        }
+        const int32_t total = BufferedFrames();
+        if (total <= 0) {
+            return false;
+        }
+        const double relFrames = ((static_cast<double>(targetMediaUs) - headPtsUs_) * static_cast<double>(sampleRate_)) / 1000000.0;
+        if (relFrames < -1024.0 || relFrames >= static_cast<double>(total)) {
+            return false;
+        }
+        const double clampedTarget = std::max(0.0, std::min(static_cast<double>(total - 1), relFrames));
+        const int32_t startFrame = std::max(0, static_cast<int32_t>(std::floor(clampedTarget)) - std::max(0, preContextFrames));
+        const int32_t copyFrames = total - startFrame;
+        if (copyFrames <= 0) {
+            return false;
+        }
+        const size_t startSample = static_cast<size_t>(startFrame) * static_cast<size_t>(channels_);
+        outPcm.assign(samples_.begin() + static_cast<std::ptrdiff_t>(startSample), samples_.end());
+        const double startPts = headPtsUs_ + (static_cast<double>(startFrame) * 1000000.0) / static_cast<double>(sampleRate_);
+        outStartPtsUs = startPts > 0.0 ? static_cast<int64_t>(std::llround(startPts)) : 0;
+        outNominalOffset = clampedTarget - static_cast<double>(startFrame);
+        return true;
+    }
+
+private:
+    int32_t sampleRate_ = 48000;
+    int32_t channels_ = 2;
+    int32_t maxFrames_ = 86400;
+    double headPtsUs_ = 0.0;
+    bool hasPts_ = false;
+    std::vector<int16_t> samples_;
 };
 
 class StreamRun : public std::enable_shared_from_this<StreamRun> {
@@ -328,6 +602,7 @@ public:
 
     void RequestStop() {
         mutedForStop_.store(true, std::memory_order_release);
+        handoffActive_.store(false, std::memory_order_release);
         stopRequested_.store(true, std::memory_order_release);
         cv_.notify_all();
     }
@@ -338,16 +613,36 @@ public:
             desiredPlaying_ = playing;
             if (playing) {
                 interruptedBySystem_ = false;
+                masterPlaying_ = true;
+                volumeDirty_ = true;
+            } else {
+                masterPlaying_ = false;
             }
         }
-        rendererShouldPlay_.store(playing, std::memory_order_release);
+        if (playing) {
+            handoffActive_.store(true, std::memory_order_release);
+            rendererShouldPlay_.store(true, std::memory_order_release);
+        } else {
+            rendererShouldPlay_.store(false, std::memory_order_release);
+        }
         cv_.notify_all();
     }
 
     void SetSpeed(double speed) {
+        const int64_t nowMs = MonotonicNowMs();
+        const double clean = ClampSpeed(speed);
         {
             std::lock_guard<std::mutex> lock(ctrlMutex_);
-            targetSpeed_ = ClampSpeed(speed);
+            if (std::fabs(clean - targetSpeed_) > 1.0e-4) {
+                // Piecewise-integrate master position at OLD speed up to nowMs before switching targetSpeed_
+                if (hasMasterSync_ && masterPlaying_) {
+                    const double dt = std::min(450.0, static_cast<double>(std::max<int64_t>(0, nowMs - lastMasterWallMs_)));
+                    lastMasterPosMs_ += static_cast<int64_t>(std::llround(dt * targetSpeed_));
+                    lastMasterWallMs_ = nowMs;
+                }
+                targetSpeed_ = clean;
+                speedChangeGen_++;
+            }
         }
         cv_.notify_all();
     }
@@ -434,9 +729,7 @@ private:
             return 0;
         }
         auto* self = static_cast<StreamRun*>(userData);
-        if (self == nullptr ||
-            self->mutedForStop_.load(std::memory_order_acquire) ||
-            !self->rendererShouldPlay_.load(std::memory_order_acquire)) {
+        if (self == nullptr) {
             std::memset(audioData, 0, static_cast<size_t>(audioDataSize));
             return 0;
         }
@@ -493,6 +786,30 @@ private:
             return;
         }
 
+        const bool mutedStop = mutedForStop_.load(std::memory_order_acquire);
+        const bool shouldPlay = rendererShouldPlay_.load(std::memory_order_acquire);
+        if (mutedStop || !shouldPlay) {
+            std::memset(dst, 0, static_cast<size_t>(byteLen));
+            // Smooth 2 ms decay from last output sample to zero so pause/stop never clicks
+            if (lastSampleL_ != 0 || lastSampleR_ != 0) {
+                const int32_t decayFrames = std::min(reqFrames, std::max(32, (outSampleRate_ * 2) / 1000));
+                for (int32_t f = 0; f < decayFrames; ++f) {
+                    const float w = 1.0f - (static_cast<float>(f + 1) / static_cast<float>(decayFrames));
+                    if (ch == 2) {
+                        const size_t idx = static_cast<size_t>(f) * 2U;
+                        dst[idx] = static_cast<int16_t>(std::lrintf(static_cast<float>(lastSampleL_) * w));
+                        dst[idx + 1U] = static_cast<int16_t>(std::lrintf(static_cast<float>(lastSampleR_) * w));
+                    } else {
+                        dst[f] = static_cast<int16_t>(std::lrintf(static_cast<float>(lastSampleL_) * w));
+                    }
+                }
+                lastSampleL_ = 0;
+                lastSampleR_ = 0;
+            }
+            handoffGain_ = 0.0f;
+            return;
+        }
+
         int32_t gotFrames = 0;
         {
             std::lock_guard<std::mutex> lock(ringMutex_);
@@ -500,19 +817,35 @@ private:
         }
 
         if (gotFrames < reqFrames) {
+            // Apply soft 3 ms fade-out on partial underrun tail to prevent audible click/pop
+            if (gotFrames > 0) {
+                const int32_t tailRamp = std::min(gotFrames, std::max(32, (outSampleRate_ * kUnderrunFadeOutMs) / 1000));
+                const int32_t tailStart = gotFrames - tailRamp;
+                for (int32_t i = 0; i < tailRamp; ++i) {
+                    const float w = 1.0f - (static_cast<float>(i + 1) / static_cast<float>(tailRamp));
+                    const int32_t f = tailStart + i;
+                    if (ch == 2) {
+                        const size_t idx = static_cast<size_t>(f) * 2U;
+                        dst[idx] = static_cast<int16_t>(std::lrintf(static_cast<float>(dst[idx]) * w));
+                        dst[idx + 1U] = static_cast<int16_t>(std::lrintf(static_cast<float>(dst[idx + 1U]) * w));
+                    } else {
+                        dst[f] = static_cast<int16_t>(std::lrintf(static_cast<float>(dst[f]) * w));
+                    }
+                }
+            }
             const size_t zeroOffset = static_cast<size_t>(gotFrames) * static_cast<size_t>(ch);
             const size_t zeroCount = static_cast<size_t>(reqFrames - gotFrames) * static_cast<size_t>(ch);
             std::memset(dst + zeroOffset, 0, zeroCount * sizeof(int16_t));
-            if (gotFrames == 0) {
-                fadeInCursor_ = 0;
-                fadeInActive_ = true;
-            }
+            handoffGain_ = 0.0f;
+            lastSampleL_ = 0;
+            lastSampleR_ = 0;
         }
 
-        if (fadeInActive_ && gotFrames > 0) {
-            const int32_t rampLen = std::max(1, fadeInTotalFrames_);
-            for (int32_t f = 0; f < gotFrames && fadeInCursor_ < rampLen; ++f, ++fadeInCursor_) {
-                const float gain = static_cast<float>(fadeInCursor_) / static_cast<float>(rampLen);
+        if (gotFrames > 0 && handoffGain_ < 0.999f) {
+            const float step = 1.0f / static_cast<float>(std::max(64, fadeInTotalFrames_));
+            for (int32_t f = 0; f < gotFrames && handoffGain_ < 1.0f; ++f) {
+                handoffGain_ = std::min(1.0f, handoffGain_ + step);
+                const float gain = 0.5f * (1.0f - std::cos(3.14159265f * handoffGain_));
                 if (ch == 2) {
                     const size_t idx = static_cast<size_t>(f) * 2U;
                     dst[idx] = static_cast<int16_t>(std::lrintf(static_cast<float>(dst[idx]) * gain));
@@ -521,11 +854,20 @@ private:
                     dst[f] = static_cast<int16_t>(std::lrintf(static_cast<float>(dst[f]) * gain));
                 }
             }
-            if (fadeInCursor_ >= rampLen) {
-                fadeInActive_ = false;
+        }
+
+        if (gotFrames == reqFrames && gotFrames > 0) {
+            if (ch == 2) {
+                const size_t lastIdx = static_cast<size_t>(gotFrames - 1) * 2U;
+                lastSampleL_ = dst[lastIdx];
+                lastSampleR_ = dst[lastIdx + 1U];
+            } else {
+                lastSampleL_ = dst[gotFrames - 1];
+                lastSampleR_ = lastSampleL_;
             }
         }
 
+        callbackTicksWhileRunning_.fetch_add(1, std::memory_order_release);
         if (gotFrames > 0) {
             cv_.notify_one();
         }
@@ -642,12 +984,34 @@ private:
             return false;
         }
 
-        if (initialStartPosMs_ > 20) {
-            OH_AVErrCode skRet = OH_AVDemuxer_SeekToTime(demuxer_, initialStartPosMs_, SEEK_MODE_PREVIOUS_SYNC);
-            if (skRet != AV_ERR_OK) {
-                OH_AVDemuxer_SeekToTime(demuxer_, initialStartPosMs_, SEEK_MODE_CLOSEST_SYNC);
+        int64_t initialSeekMs = initialStartPosMs_;
+        {
+            const int64_t nowMs = MonotonicNowMs();
+            std::lock_guard<std::mutex> lock(ctrlMutex_);
+            if (hasMasterSync_) {
+                double target = static_cast<double>(lastMasterPosMs_);
+                if (masterPlaying_) {
+                    const double elapsed = std::min(450.0, static_cast<double>(std::max<int64_t>(0, nowMs - lastMasterWallMs_)));
+                    target += (elapsed + kInitialSeekLeadWallMs) * std::max(0.5, targetSpeed_);
+                }
+                initialSeekMs = std::max<int64_t>(0, static_cast<int64_t>(std::llround(target)));
             }
-            skipBeforeUs_ = std::max<int64_t>(0, (initialStartPosMs_ - 15) * 1000LL);
+        }
+        if (sourceDurationUs_ > 600000) {
+            const int64_t maxSafeMs = std::max<int64_t>(0, (sourceDurationUs_ / 1000LL) - 500);
+            if (initialSeekMs > maxSafeMs) {
+                initialSeekMs = maxSafeMs;
+            }
+        }
+        lastKnownMediaMs_ = initialSeekMs;
+        lastDecodedPtsUs_ = initialSeekMs * 1000LL;
+
+        if (initialSeekMs > 20) {
+            OH_AVErrCode skRet = OH_AVDemuxer_SeekToTime(demuxer_, initialSeekMs, SEEK_MODE_PREVIOUS_SYNC);
+            if (skRet != AV_ERR_OK) {
+                OH_AVDemuxer_SeekToTime(demuxer_, initialSeekMs, SEEK_MODE_CLOSEST_SYNC);
+            }
+            skipBeforeUs_ = std::max<int64_t>(0, (initialSeekMs - 15) * 1000LL);
             skippedPreSeekFrames_ = 0;
         }
 
@@ -750,11 +1114,13 @@ private:
             decimateFactor_ = 1;
         }
         outChannels_ = (decChannels_ == 1) ? 1 : 2;
-        fadeInTotalFrames_ = std::max(64, (outSampleRate_ * kFadeInMs) / 1000);
-        fadeInCursor_ = 0;
-        fadeInActive_ = true;
+        fadeInTotalFrames_ = std::max(64, (outSampleRate_ * kHandoffFadeInMs) / 1000);
+        handoffGain_ = 0.0f;
+        lastSampleL_ = 0;
+        lastSampleR_ = 0;
 
         stretcher_.Configure(outSampleRate_, outChannels_);
+        rawHistory_.Configure(outSampleRate_, outChannels_, kRawHistoryMaxMs);
         double initSpeed = 1.0;
         float initVol = 1.0f;
         {
@@ -762,6 +1128,7 @@ private:
             initSpeed = targetSpeed_;
             initVol = volume_;
             volumeDirty_ = false;
+            handledSpeedGen_ = speedChangeGen_;
         }
         effectiveTempo_ = initSpeed;
         stretcher_.SetTempo(effectiveTempo_);
@@ -769,7 +1136,7 @@ private:
         const int32_t ringCapFrames = (outSampleRate_ * kRingCapacityMs) / 1000;
         {
             std::lock_guard<std::mutex> lock(ringMutex_);
-            ring_.Configure(ringCapFrames, outChannels_);
+            ring_.Configure(ringCapFrames, outChannels_, outSampleRate_);
         }
 
         OH_AudioStreamBuilder* builder = nullptr;
@@ -810,8 +1177,32 @@ private:
             return false;
         }
 
-        OH_AudioRenderer_SetVolume(renderer_, initVol);
-        rendererLatencyMs_ = 45.0;
+        // Start renderer at -80 dB so HpaeGainNode stays hot with real aligned PCM before handoff ramp
+        rendererAudibleVolumeApplied_ = false;
+        OH_AudioRenderer_SetVolume(renderer_, kPrestartSilentVolume);
+
+        // Query real callback block size (API 10); OH_AudioRenderer_Start bursts 2 initial callbacks to prefill
+        // its client buffer, so startup preroll must exceed 2 * callbackFrames_ + margin to avoid any silent frames.
+        int32_t cbFrames = 0;
+        if (OH_AudioRenderer_GetFrameSizeInCallback(renderer_, &cbFrames) == AUDIOSTREAM_SUCCESS &&
+            cbFrames >= 240 && cbFrames <= (outSampleRate_ / 4)) {
+            callbackFrames_ = cbFrames;
+        } else {
+            callbackFrames_ = std::max(240, (outSampleRate_ * 40) / 1000);
+        }
+        const int32_t minStartFloor = (outSampleRate_ * kMinStartFloorMs) / 1000;
+        const int32_t minStartMargin = (outSampleRate_ * kMinStartMarginMs) / 1000;
+        minStartFrames_ = std::max(minStartFloor, callbackFrames_ * 2 + minStartMargin);
+
+        const int32_t highWaterFloor = (outSampleRate_ * kHighWaterFloorMs) / 1000;
+        const int32_t highWaterExtra = (outSampleRate_ * kHighWaterExtraMs) / 1000;
+        highWaterFrames_ = std::min(
+            std::max(minStartFrames_ + 1024, (ringCapFrames * 3) / 4),
+            std::max(highWaterFloor, minStartFrames_ + highWaterExtra)
+        );
+
+        const double cbMs = (static_cast<double>(callbackFrames_) * 1000.0) / static_cast<double>(std::max(8000, outSampleRate_));
+        rendererLatencyMs_ = std::max(45.0, std::min(140.0, cbMs * 0.75 + 25.0));
 
         // Explicitly NEVER call OH_AudioRenderer_SetSpeed so HarmonyOS AudioSpeed/libsonic is completely bypassed.
         OH_LOG_Print(
@@ -819,17 +1210,150 @@ private:
             LOG_INFO,
             kLogDomain,
             kLogTag,
-            "WSOLA renderer ready sid=%{public}d sr=%{public}d ch=%{public}d speed=%.2f usage=%{public}d latMs=%.0f nativeRate=1.0x",
+            "WSOLA renderer ready sid=%{public}d sr=%{public}d ch=%{public}d speed=%.2f usage=%{public}d cbF=%{public}d minF=%{public}d hiF=%{public}d latMs=%.0f nativeRate=1.0x",
             sessionId_,
             outSampleRate_,
             outChannels_,
             initSpeed,
             usageMode_,
+            callbackFrames_,
+            minStartFrames_,
+            highWaterFrames_,
             rendererLatencyMs_
         );
 
         outputPipelineReady_ = true;
         return true;
+    }
+
+    void MeasureRendererLatencyMs(int64_t nowMs) {
+        if (renderer_ == nullptr || !rendererRunning_ || outSampleRate_ <= 0) {
+            return;
+        }
+        if ((nowMs - lastLatencyProbeMonoMs_) < 250) {
+            return;
+        }
+        lastLatencyProbeMonoMs_ = nowMs;
+        int64_t framesWritten = 0;
+        int64_t framePos = 0;
+        int64_t tsNs = 0;
+        if (OH_AudioRenderer_GetFramesWritten(renderer_, &framesWritten) != AUDIOSTREAM_SUCCESS ||
+            OH_AudioRenderer_GetTimestamp(renderer_, CLOCK_MONOTONIC, &framePos, &tsNs) != AUDIOSTREAM_SUCCESS) {
+            return;
+        }
+        if (framesWritten <= 0 || framePos <= 0 || tsNs <= 0) {
+            return;
+        }
+        struct timespec nowTs {};
+        if (clock_gettime(CLOCK_MONOTONIC, &nowTs) != 0) {
+            return;
+        }
+        const int64_t nowNs = static_cast<int64_t>(nowTs.tv_sec) * 1000000000LL + static_cast<int64_t>(nowTs.tv_nsec);
+        const double dtSec = std::max(0.0, std::min(0.25, static_cast<double>(nowNs - tsNs) / 1000000000.0));
+        const double estPlayedNow = static_cast<double>(framePos) + dtSec * static_cast<double>(outSampleRate_);
+        const double queuedFrames = static_cast<double>(framesWritten) - estPlayedNow;
+        if (queuedFrames > 0.0 && queuedFrames < static_cast<double>(outSampleRate_) * 0.35) {
+            const double measuredMs = std::max(20.0, std::min(180.0, (queuedFrames * 1000.0) / static_cast<double>(outSampleRate_)));
+            rendererLatencyMs_ = rendererLatencyMs_ * 0.75 + measuredMs * 0.25;
+        }
+    }
+
+    void RestretchRingInPlace(double newSpeed) {
+        if (!outputPipelineReady_ || outSampleRate_ <= 0) {
+            return;
+        }
+        const int32_t ch = std::max(1, outChannels_);
+        const int32_t ovFrames = stretcher_.OverlapFrames();
+        const int32_t keepFrames = std::max(256, (outSampleRate_ * kSpeedKeepCushionMs) / 1000);
+        const int32_t minExcessFrames = (outSampleRate_ * 20) / 1000;
+
+        int64_t snapRead = 0;
+        int64_t cutMediaUs = 0;
+        std::vector<int16_t> tailPcm;
+        {
+            std::lock_guard<std::mutex> lock(ringMutex_);
+            const int32_t avail = ring_.AvailableFrames();
+            if (avail <= keepFrames + ovFrames + minExcessFrames) {
+                return;
+            }
+            snapRead = ring_.TotalFramesRead();
+            if (!ring_.PeekAndInspectAt(keepFrames, ovFrames, tailPcm, cutMediaUs)) {
+                return;
+            }
+        }
+
+        std::vector<int16_t> rawSlice;
+        int64_t rawStartPtsUs = 0;
+        double nominalOffset = 0.0;
+        if (!rawHistory_.ExtractFromMediaUs(
+                cutMediaUs,
+                stretcher_.SeekRadiusFrames() + 128,
+                rawSlice,
+                rawStartPtsUs,
+                nominalOffset)) {
+            return;
+        }
+        const int32_t rawFrames = static_cast<int32_t>(rawSlice.size() / static_cast<size_t>(ch));
+        if (rawFrames < ovFrames * 2) {
+            return;
+        }
+
+        pendingStretched_.clear();
+        pendingStretchedOffsetFrames_ = 0;
+        stretcher_.PrimeFromOverlapTail(tailPcm.data(), ovFrames, nominalOffset);
+        stretcher_.SetTempo(newSpeed);
+        stretcher_.PushInput(rawSlice.data(), rawFrames, rawStartPtsUs);
+
+        std::vector<int16_t> freshStretched;
+        int64_t freshEndMediaUs = cutMediaUs;
+        const int32_t freshFrames = stretcher_.Process(freshStretched, &freshEndMediaUs);
+        if (freshFrames <= 0) {
+            return;
+        }
+
+        int32_t written = 0;
+        int32_t startOffset = 0;
+        {
+            std::lock_guard<std::mutex> lock(ringMutex_);
+            const int64_t consumed = ring_.TotalFramesRead() - snapRead;
+            if (consumed <= static_cast<int64_t>(keepFrames)) {
+                ring_.TruncateToFront(keepFrames - static_cast<int32_t>(consumed));
+            } else {
+                ring_.TruncateToFront(0);
+                startOffset = std::min(freshFrames, static_cast<int32_t>(consumed - static_cast<int64_t>(keepFrames)));
+            }
+            const int32_t remFresh = freshFrames - startOffset;
+            if (remFresh > 0) {
+                written = ring_.Write(
+                    freshStretched.data() + static_cast<size_t>(startOffset) * static_cast<size_t>(ch),
+                    remFresh,
+                    freshEndMediaUs,
+                    newSpeed
+                );
+            }
+        }
+
+        const int32_t consumedFresh = startOffset + written;
+        if (consumedFresh < freshFrames) {
+            pendingStretched_.assign(
+                freshStretched.begin() + static_cast<std::ptrdiff_t>(static_cast<size_t>(consumedFresh) * static_cast<size_t>(ch)),
+                freshStretched.end()
+            );
+            pendingStretchedOffsetFrames_ = 0;
+            pendingStretchedEndMediaUs_ = freshEndMediaUs;
+        }
+
+        OH_LOG_Print(
+            LOG_APP,
+            LOG_INFO,
+            kLogDomain,
+            kLogTag,
+            "Instant speed restretch sid=%{public}d speed=%.2f keptMs=%{public}d freshFrames=%{public}d",
+            sessionId_,
+            newSpeed,
+            kSpeedKeepCushionMs,
+            freshFrames
+        );
     }
 
     void PerformSeekLocked(int64_t targetMs) {
@@ -849,14 +1373,14 @@ private:
         OH_AudioCodec_Start(decoder_);
 
         stretcher_.Reset();
+        rawHistory_.Clear();
         {
             std::lock_guard<std::mutex> lock(ringMutex_);
             ring_.Clear();
         }
         pendingStretched_.clear();
         pendingStretchedOffsetFrames_ = 0;
-        fadeInCursor_ = 0;
-        fadeInActive_ = true;
+        callbackTicksWhileRunning_.store(0, std::memory_order_release);
         demuxEos_ = false;
         decoderEos_ = false;
         flushedStretcher_ = false;
@@ -969,6 +1493,7 @@ private:
                                 skipBeforeUs_ = -1;
                             }
 
+                            rawHistory_.Append(pcmTmp.data(), frames, framePtsUs);
                             stretcher_.SetTempo(effectiveTempo_);
                             stretcher_.PushInput(pcmTmp.data(), frames, framePtsUs);
                             int64_t endMediaUs = lastDecodedPtsUs_;
@@ -1041,6 +1566,184 @@ private:
         return true;
     }
 
+    void UpdateOpeningPrestart() {
+        double targetSpeed = 1.0;
+        bool desiredPlaying = false;
+        bool interrupted = false;
+        bool hasMaster = false;
+        int64_t masterPosMs = 0;
+        int64_t masterWallMs = 0;
+        bool masterPlaying = false;
+
+        {
+            std::lock_guard<std::mutex> lock(ctrlMutex_);
+            targetSpeed = targetSpeed_;
+            desiredPlaying = desiredPlaying_;
+            interrupted = interruptedBySystem_;
+            hasMaster = hasMasterSync_;
+            masterPosMs = lastMasterPosMs_;
+            masterWallMs = lastMasterWallMs_;
+            masterPlaying = masterPlaying_;
+        }
+
+        int64_t headMediaUs = -1;
+        int32_t bufferedFrames = 0;
+        {
+            std::lock_guard<std::mutex> lock(ringMutex_);
+            bufferedFrames = ring_.AvailableFrames();
+            if (!ring_.EstimateHeadMediaUs(outSampleRate_, rendererLatencyMs_, headMediaUs)) {
+                headMediaUs = -1;
+            }
+        }
+        if (headMediaUs >= 0) {
+            lastKnownMediaMs_ = headMediaUs / 1000LL;
+        }
+        const int64_t headMediaMs = lastKnownMediaMs_;
+        const int64_t nowMs = MonotonicNowMs();
+        const double safeSpeed = std::max(0.5, targetSpeed);
+
+        double predictedMasterMs = static_cast<double>(headMediaMs);
+        double wallDriftMs = 0.0;
+        if (hasMaster && headMediaUs >= 0) {
+            const double elapsedMs = masterPlaying
+                ? std::min(450.0, static_cast<double>(std::max<int64_t>(0, nowMs - masterWallMs)))
+                : 0.0;
+            predictedMasterMs = static_cast<double>(masterPosMs) + elapsedMs * targetSpeed;
+            wallDriftMs = (predictedMasterMs - static_cast<double>(headMediaMs)) / safeSpeed;
+        }
+        const int64_t driftMs = static_cast<int64_t>(std::llround(wallDriftMs));
+
+        const bool wantPrestart = (masterPlaying || desiredPlaying) &&
+            !interrupted && !stopRequested_.load(std::memory_order_acquire);
+
+        if (!wantPrestart) {
+            if (rendererRunning_ && renderer_ != nullptr) {
+                rendererShouldPlay_.store(false, std::memory_order_release);
+                OH_AudioRenderer_Pause(renderer_);
+                rendererRunning_ = false;
+            }
+            if (bufferedFrames >= minStartFrames_ || decoderEos_) {
+                lastResyncMonoMs_ = nowMs;
+                lastSpeedChangeMonoMs_ = nowMs;
+                readyFlag_ = true;
+                OH_LOG_Print(LOG_APP, LOG_INFO, kLogDomain, kLogTag,
+                    "Preroll complete (paused) sid=%{public}d bufferedFrames=%{public}d eos=%{public}d",
+                    sessionId_, bufferedFrames, decoderEos_ ? 1 : 0);
+                UpdateStatus(PITCH_STATE_READY, true, true, headMediaMs, driftMs);
+            } else {
+                UpdateStatus(PITCH_STATE_OPENING, false, true, headMediaMs, driftMs);
+            }
+            return;
+        }
+
+        if (!rendererRunning_) {
+            if (bufferedFrames < minStartFrames_ && !decoderEos_) {
+                UpdateStatus(PITCH_STATE_OPENING, false, true, headMediaMs, driftMs);
+                return;
+            }
+            if (hasMaster && headMediaUs >= 0 && !decoderEos_) {
+                // If cold open took unusually long and fell behind master, re-seek ONCE while AVPlayer is still audible
+                if (wallDriftMs > kSyncWallHardResyncMs && prestartResyncCount_ < 1) {
+                    prestartResyncCount_++;
+                    leadWaitStartMonoMs_ = 0;
+                    const int64_t targetMs = std::max<int64_t>(
+                        0, static_cast<int64_t>(std::llround(predictedMasterMs + kInitialSeekLeadWallMs * safeSpeed))
+                    );
+                    PerformSeekLocked(targetMs);
+                    UpdateStatus(PITCH_STATE_OPENING, false, true, targetMs, 0);
+                    return;
+                }
+                // If lead-compensated buffer is still > 120 ms ahead of master, wait briefly for master to approach
+                if (wallDriftMs < -120.0) {
+                    if (leadWaitStartMonoMs_ <= 0) {
+                        leadWaitStartMonoMs_ = nowMs;
+                    }
+                    if ((nowMs - leadWaitStartMonoMs_) < 420) {
+                        UpdateStatus(PITCH_STATE_OPENING, false, true, headMediaMs, driftMs);
+                        return;
+                    }
+                }
+                // Trim modest positive lag before starting renderer while keeping >= minStartFrames_
+                if (wallDriftMs > 45.0 && bufferedFrames > minStartFrames_) {
+                    const int32_t dropOutFrames = static_cast<int32_t>(
+                        (wallDriftMs * static_cast<double>(outSampleRate_)) / 1000.0
+                    );
+                    const int32_t maxDrop = bufferedFrames - minStartFrames_;
+                    const int32_t actualDrop = std::min(dropOutFrames, maxDrop);
+                    if (actualDrop > 0) {
+                        std::lock_guard<std::mutex> lock(ringMutex_);
+                        ring_.DropFront(actualDrop);
+                    }
+                }
+            }
+
+            if (renderer_ != nullptr) {
+                callbackTicksWhileRunning_.store(0, std::memory_order_release);
+                preStartMonoMs_ = nowMs;
+                rendererShouldPlay_.store(true, std::memory_order_release);
+                OH_AudioStream_Result stRet = OH_AudioRenderer_Start(renderer_);
+                if (stRet == AUDIOSTREAM_SUCCESS) {
+                    rendererRunning_ = true;
+                } else {
+                    OH_LOG_Print(LOG_APP, LOG_WARN, kLogDomain, kLogTag,
+                        "OH_AudioRenderer_Start prestart failed sid=%{public}d ret=%{public}d",
+                        sessionId_, static_cast<int32_t>(stRet));
+                    rendererErrored_.store(true, std::memory_order_release);
+                }
+            }
+            UpdateStatus(PITCH_STATE_OPENING, false, true, headMediaMs, driftMs);
+            return;
+        }
+
+        // Renderer is pre-started at -80 dB with real PCM; wait until AudioServer has actually started rendering
+        // frames (framePos > 0) so zero-drain gap on HpaeGainNode handoff is 0 ms.
+        MeasureRendererLatencyMs(nowMs);
+        const int32_t ticks = callbackTicksWhileRunning_.load(std::memory_order_acquire);
+        const int64_t preElapsed = preStartMonoMs_ > 0 ? std::max<int64_t>(0, nowMs - preStartMonoMs_) : 0;
+        int64_t renderedFramePos = 0;
+        int64_t renderedTsNs = 0;
+        const bool hasRenderedPos = renderer_ != nullptr &&
+            OH_AudioRenderer_GetTimestamp(renderer_, CLOCK_MONOTONIC, &renderedFramePos, &renderedTsNs) == AUDIOSTREAM_SUCCESS &&
+            renderedFramePos > 0;
+        const bool pipelineLive = (hasRenderedPos && ticks >= 1) || decoderEos_ || (ticks >= 2 && preElapsed >= 260) || preElapsed >= 360;
+        if (!pipelineLive) {
+            UpdateStatus(PITCH_STATE_OPENING, false, true, headMediaMs, driftMs);
+            return;
+        }
+
+        // Final micro-trim right before promoting so handoff drift is near zero
+        if (hasMaster && headMediaUs >= 0 && wallDriftMs > 45.0 && bufferedFrames > minStartFrames_) {
+            const int32_t dropOutFrames = static_cast<int32_t>(
+                (wallDriftMs * static_cast<double>(outSampleRate_)) / 1000.0
+            );
+            const int32_t maxDrop = bufferedFrames - minStartFrames_;
+            const int32_t actualDrop = std::min(dropOutFrames, maxDrop);
+            if (actualDrop > 0) {
+                std::lock_guard<std::mutex> lock(ringMutex_);
+                ring_.DropFront(actualDrop);
+                bufferedFrames = ring_.AvailableFrames();
+            }
+        }
+
+        lastResyncMonoMs_ = nowMs;
+        lastSpeedChangeMonoMs_ = nowMs;
+        readyFlag_ = true;
+        OH_LOG_Print(
+            LOG_APP,
+            LOG_INFO,
+            kLogDomain,
+            kLogTag,
+            "Preroll+prestart ready sid=%{public}d ticks=%{public}d preMs=%{public}lld driftMs=%{public}lld buffered=%{public}d latMs=%.0f",
+            sessionId_,
+            ticks,
+            static_cast<long long>(preElapsed),
+            static_cast<long long>(driftMs),
+            bufferedFrames,
+            rendererLatencyMs_
+        );
+        UpdateStatus(PITCH_STATE_READY, true, true, headMediaMs, driftMs);
+    }
+
     void UpdateClockSyncAndRenderer() {
         double targetSpeed = 1.0;
         bool desiredPlaying = false;
@@ -1066,9 +1769,22 @@ private:
             masterPlaying = masterPlaying_;
         }
 
-        if (volDirty && renderer_ != nullptr) {
-            OH_AudioRenderer_SetVolume(renderer_, vol);
+        const bool isAudibleHandedOff = handoffActive_.load(std::memory_order_acquire);
+        if (renderer_ != nullptr) {
+            if (isAudibleHandedOff && !rendererAudibleVolumeApplied_) {
+                rendererAudibleVolumeApplied_ = true;
+                // Use immediate SetVolume IPC (~1 ms, matching AVPlayer.setVolume(0.0)) instead of SetVolumeWithRamp:
+                // empirically verified on HarmonyOS AudioFramework that SetVolumeWithRamp only steps on client write
+                // callbacks (~2*cbMs = 198 ms delay), whereas direct SetVolume lets HpaeGainNode cross-switch both
+                // streams smoothly inside the exact same 20 ms mixer cycle with 0 ms silence gap.
+                OH_AudioRenderer_SetVolume(renderer_, vol);
+            } else if (volDirty && rendererAudibleVolumeApplied_) {
+                OH_AudioRenderer_SetVolume(renderer_, vol);
+            }
         }
+
+        const int64_t nowMs = MonotonicNowMs();
+        MeasureRendererLatencyMs(nowMs);
 
         int64_t headMediaUs = -1;
         int32_t bufferedFrames = 0;
@@ -1086,7 +1802,6 @@ private:
         }
         const int64_t headMediaMs = lastKnownMediaMs_;
         int64_t driftMs = 0;
-        const int64_t nowMs = MonotonicNowMs();
 
         if (hasMaster && outputPipelineReady_ && hasHeadMedia) {
             const double elapsedMs = masterPlaying
@@ -1098,26 +1813,33 @@ private:
             const double wallDriftMs = rawMediaDrift / safeSpeed;
             driftMs = static_cast<int64_t>(std::llround(wallDriftMs));
 
-            // Instant zero-seek initial alignment before starting renderer: drop extra pre-roll frames if slightly behind
+            // Instant zero-seek alignment before starting renderer after a pause/resume
             if (!rendererRunning_ && desiredPlaying && !interrupted && wallDriftMs > 40.0 && wallDriftMs <= 300.0 &&
-                bufferedFrames > 0) {
+                bufferedFrames > minStartFrames_) {
                 const int32_t dropOutFrames = static_cast<int32_t>(
                     (wallDriftMs * static_cast<double>(outSampleRate_)) / 1000.0
                 );
-                const int32_t minKeepFrames = std::max(256, (outSampleRate_ * 40) / 1000);
-                if (dropOutFrames > 0 && (bufferedFrames - dropOutFrames) >= minKeepFrames) {
+                const int32_t maxDrop = bufferedFrames - minStartFrames_;
+                const int32_t actualDrop = std::min(dropOutFrames, maxDrop);
+                if (actualDrop > 0) {
                     std::lock_guard<std::mutex> lock(ringMutex_);
-                    ring_.DropFront(dropOutFrames);
+                    ring_.DropFront(actualDrop);
                     bufferedFrames = ring_.AvailableFrames();
                 }
             }
 
-            if (std::fabs(wallDriftMs) <= kSyncWallDeadbandMs) {
+            const double absWallDrift = std::fabs(wallDriftMs);
+            const int64_t sinceSpeedMs = lastSpeedChangeMonoMs_ > 0 ? std::max<int64_t>(0, nowMs - lastSpeedChangeMonoMs_) : kSpeedSwitchSettleMs;
+            const int64_t sinceResyncMs = lastResyncMonoMs_ > 0 ? std::max<int64_t>(0, nowMs - lastResyncMonoMs_) : kResyncCooldownMs;
+            const bool allowHardResync = desiredPlaying &&
+                isAudibleHandedOff &&
+                absWallDrift > kSyncWallHardResyncMs &&
+                sinceResyncMs >= kResyncCooldownMs &&
+                (sinceSpeedMs >= kSpeedSwitchSettleMs || absWallDrift > kSyncWallCatastrophicMs);
+
+            if (absWallDrift <= kSyncWallDeadbandMs) {
                 effectiveTempo_ = targetSpeed;
-            } else if (std::fabs(wallDriftMs) <= kSyncWallHardResyncMs) {
-                const double corr = std::max(-kSyncMaxCorrection, std::min(kSyncMaxCorrection, wallDriftMs / 1800.0));
-                effectiveTempo_ = std::max(0.45, std::min(3.25, targetSpeed * (1.0 + corr)));
-            } else if (desiredPlaying && (nowMs - lastResyncMonoMs_) >= kResyncCooldownMs) {
+            } else if (allowHardResync) {
                 // Large wall-clock drift (e.g. after network stall or loop wrap): hard resync demuxer with turnaround lead
                 const double leadMediaMs = 95.0 * safeSpeed;
                 const int64_t resyncTarget = std::max<int64_t>(0, static_cast<int64_t>(std::llround(predictedMasterMs + leadMediaMs)));
@@ -1125,19 +1847,19 @@ private:
                 effectiveTempo_ = targetSpeed;
                 return;
             } else {
-                effectiveTempo_ = targetSpeed;
+                const double corr = std::max(-kSyncMaxCorrection, std::min(kSyncMaxCorrection, wallDriftMs / 1800.0));
+                effectiveTempo_ = std::max(0.45, std::min(3.25, targetSpeed * (1.0 + corr)));
             }
         } else {
             effectiveTempo_ = targetSpeed;
         }
 
-        const bool wantRun = desiredPlaying && !interrupted && !stopRequested_.load(std::memory_order_acquire);
+        // Before JS completes promotion (!isAudibleHandedOff), keep pre-started renderer spinning if master is playing
+        const bool wantRun = (isAudibleHandedOff ? desiredPlaying : (desiredPlaying || masterPlaying)) &&
+            !interrupted && !stopRequested_.load(std::memory_order_acquire);
         if (renderer_ != nullptr) {
             if (wantRun && !rendererRunning_) {
-                const int32_t minStartFrames = (outSampleRate_ * 45) / 1000;
-                if (bufferedFrames >= minStartFrames || decoderEos_) {
-                    fadeInCursor_ = 0;
-                    fadeInActive_ = true;
+                if (bufferedFrames >= minStartFrames_ || decoderEos_) {
                     rendererShouldPlay_.store(true, std::memory_order_release);
                     OH_AudioStream_Result stRet = OH_AudioRenderer_Start(renderer_);
                     if (stRet == AUDIOSTREAM_SUCCESS) {
@@ -1160,18 +1882,19 @@ private:
         PitchAudioState st = PITCH_STATE_READY;
         if (isEnded) {
             st = PITCH_STATE_ENDED;
-        } else if (rendererRunning_) {
+        } else if (rendererRunning_ && isAudibleHandedOff) {
             st = PITCH_STATE_PLAYING;
         } else if (readyFlag_) {
             st = desiredPlaying ? PITCH_STATE_READY : PITCH_STATE_PAUSED;
         } else {
             st = PITCH_STATE_OPENING;
         }
-        UpdateStatus(st, readyFlag_, true, headMediaMs, driftMs);
+        UpdateStatus(st, readyFlag_, !rendererErrored_.load(std::memory_order_acquire), headMediaMs, driftMs);
     }
 
     void CleanupResources() {
         mutedForStop_.store(true, std::memory_order_release);
+        handoffActive_.store(false, std::memory_order_release);
         rendererShouldPlay_.store(false, std::memory_order_release);
 
         if (renderer_ != nullptr) {
@@ -1224,15 +1947,31 @@ private:
 
             // 1. Handle explicit seek requests immediately
             int64_t seekTarget = -1;
+            int64_t observedSpeedGen = 0;
+            double observedTargetSpeed = 1.0;
             {
                 std::lock_guard<std::mutex> lock(ctrlMutex_);
                 if (pendingSeekMs_ >= 0) {
                     seekTarget = pendingSeekMs_;
                     pendingSeekMs_ = -1;
                 }
+                observedSpeedGen = speedChangeGen_;
+                observedTargetSpeed = targetSpeed_;
             }
             if (seekTarget >= 0) {
                 PerformSeekLocked(seekTarget);
+            }
+
+            // 1.5 Handle instant RAM speed re-stretch whenever targetSpeed changes on a warm pipeline
+            if (observedSpeedGen != handledSpeedGen_) {
+                handledSpeedGen_ = observedSpeedGen;
+                lastSpeedChangeMonoMs_ = MonotonicNowMs();
+                effectiveTempo_ = observedTargetSpeed;
+                if (outputPipelineReady_ && readyFlag_) {
+                    RestretchRingInPlace(observedTargetSpeed);
+                } else if (outputPipelineReady_) {
+                    stretcher_.SetTempo(observedTargetSpeed);
+                }
             }
 
             // 2. Push any overflow stretched samples into ring buffer
@@ -1247,19 +1986,7 @@ private:
                 bufferedFrames = ring_.AvailableFrames();
             }
 
-            const int32_t highWaterFrames = outputPipelineReady_
-                ? (outSampleRate_ * kDecodeHighWaterMs) / 1000
-                : 16384;
-            const int32_t prerollFrames = outputPipelineReady_
-                ? (outSampleRate_ * kPrerollTargetMs) / 1000
-                : 6144;
-
-            if (!readyFlag_ && outputPipelineReady_ && (bufferedFrames >= prerollFrames || decoderEos_)) {
-                readyFlag_ = true;
-                OH_LOG_Print(LOG_APP, LOG_INFO, kLogDomain, kLogTag,
-                    "Preroll complete sid=%{public}d bufferedFrames=%{public}d eos=%{public}d",
-                    sessionId_, bufferedFrames, decoderEos_ ? 1 : 0);
-            }
+            const int32_t highWaterFrames = outputPipelineReady_ ? highWaterFrames_ : 16384;
 
             bool didWork = false;
             if (!decoderEos_ && pendingStretched_.empty() && bufferedFrames < highWaterFrames) {
@@ -1287,19 +2014,20 @@ private:
                     PushPendingStretchedToRing();
                 }
                 flushedStretcher_ = true;
-                if (!readyFlag_) {
-                    readyFlag_ = true;
-                }
             }
 
-            // 4. Synchronize clock & renderer play/pause state
-            if (readyFlag_) {
-                UpdateClockSyncAndRenderer();
+            // 4. Advance silent pre-start priming or active clock sync & renderer state
+            if (outputPipelineReady_) {
+                if (!readyFlag_) {
+                    UpdateOpeningPrestart();
+                } else {
+                    UpdateClockSyncAndRenderer();
+                }
             }
 
             if (!didWork) {
                 std::unique_lock<std::mutex> waitLock(waitMutex_);
-                cv_.wait_for(waitLock, std::chrono::milliseconds(8));
+                cv_.wait_for(waitLock, std::chrono::milliseconds(6));
             }
         }
 
@@ -1326,37 +2054,50 @@ private:
     int32_t outSampleRate_ = 48000;
     int32_t outChannels_ = 2;
     int32_t decimateFactor_ = 1;
-    double rendererLatencyMs_ = 45.0;
+    int32_t callbackFrames_ = 1920;
+    int32_t minStartFrames_ = 5280;
+    int32_t highWaterFrames_ = 10560;
+    double rendererLatencyMs_ = 55.0;
 
     bool outputPipelineReady_ = false;
     bool readyFlag_ = false;
     bool rendererRunning_ = false;
+    bool rendererAudibleVolumeApplied_ = false;
     bool demuxEos_ = false;
     bool decoderEos_ = false;
     bool flushedStretcher_ = false;
     int32_t codecTimeoutCount_ = 0;
+    int32_t prestartResyncCount_ = 0;
     int64_t skipBeforeUs_ = -1;
     int64_t skippedPreSeekFrames_ = 0;
     int64_t lastDecodedPtsUs_ = 0;
     int64_t lastKnownMediaMs_ = 0;
     int64_t lastResyncMonoMs_ = 0;
+    int64_t lastSpeedChangeMonoMs_ = 0;
+    int64_t lastLatencyProbeMonoMs_ = 0;
+    int64_t preStartMonoMs_ = 0;
+    int64_t leadWaitStartMonoMs_ = 0;
+    int64_t handledSpeedGen_ = 0;
 
     WsolaStretcher stretcher_;
+    RawPcmHistory rawHistory_;
     double effectiveTempo_ = 1.0;
     std::vector<int16_t> pendingStretched_;
     int32_t pendingStretchedOffsetFrames_ = 0;
     int64_t pendingStretchedEndMediaUs_ = 0;
 
-    // Audio callback fade-in state (touched on callback + reset while paused)
-    int32_t fadeInTotalFrames_ = 288;
-    int32_t fadeInCursor_ = 0;
-    bool fadeInActive_ = true;
+    // Audio callback ramp & de-click state (touched exclusively on OHAudio callback thread once started)
+    int32_t fadeInTotalFrames_ = 864;
+    float handoffGain_ = 0.0f;
+    int16_t lastSampleL_ = 0;
+    int16_t lastSampleR_ = 0;
 
     std::mutex ringMutex_;
     PcmRingBuffer ring_;
 
     std::mutex ctrlMutex_;
     double targetSpeed_ = 1.0;
+    int64_t speedChangeGen_ = 0;
     float volume_ = 1.0f;
     bool volumeDirty_ = false;
     int32_t usageMode_ = 0;
@@ -1370,8 +2111,10 @@ private:
 
     std::atomic<bool> stopRequested_{false};
     std::atomic<bool> mutedForStop_{false};
+    std::atomic<bool> handoffActive_{false};
     std::atomic<bool> rendererShouldPlay_{false};
     std::atomic<bool> rendererErrored_{false};
+    std::atomic<int32_t> callbackTicksWhileRunning_{0};
 
     std::mutex statusMutex_;
     PitchAudioStatus status_;

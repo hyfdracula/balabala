@@ -338,6 +338,7 @@ import {
   geoBottomDualAreaTop,
   geoBottomDualLeftWidth,
   geoBottomDualRightWidth,
+  geoDanmakuTopSafePad,
   geoEffectiveStageH,
   geoEffectiveStageW,
   geoEstimatedPortraitPanelHeight,
@@ -5605,6 +5606,9 @@ export struct PlayerPage {
   private openSpeedControl(): void {
     Haptics.tap();
     this.dismissPickedDanmaku();
+    if (this.avCtrl !== null && this.param.isLive !== true) {
+      this.avCtrl.prewarmPitchAudio();
+    }
     if (this.canShowFsFloatingPanel()) {
       this.layoutAdjustOpen = false;
       this.fsFloatingPanel = this.fsFloatingPanel === 'speed' ? '' : 'speed';
@@ -6046,6 +6050,14 @@ export struct PlayerPage {
 
   private topOverlaySafePad(): number {
     return geoTopOverlaySafePad(this.layoutVp());
+  }
+
+  /** 弹幕画布与顶部居中交互浮层安全顶距（叠加状态栏与平板/大屏顶部物理刘海/挖孔实时避让） */
+  private danmakuTopSafePad(): number {
+    return geoDanmakuTopSafePad({
+      vp: this.layoutVp(),
+      cutout: parseCutoutSnapshot(this.cutoutBoundsVp)
+    });
   }
 
   /** 横屏全屏顶部控制栏避让系统下拉状态栏（SCBStatusBar 覆盖在窗口顶部且不触发 avoidAreaChange） */
@@ -7107,7 +7119,7 @@ export struct PlayerPage {
       }
       return this.topControlsBarPadTop() + (this.isLandscapeFullscreen() ? 50 : 46);
     }
-    const baseTop: number = this.topOverlaySafePad();
+    const baseTop: number = this.danmakuTopSafePad();
     if (this.isSpeedLockedPillShowing()) {
       return baseTop + (this.isLandscapeFullscreen() ? 56 : 46);
     }
@@ -19535,7 +19547,7 @@ export struct PlayerPage {
             })
               .width('100%')
               .height('100%')
-              .padding({ top: this.topOverlaySafePad() })
+              .padding({ top: this.danmakuTopSafePad() })
               .opacity(this.heroPopFrozen ? 0 : (this.controlsVisible ? 0.55 : 1.0) * this.heroOverlayOpacity)
               .animation((this.heroActive || this.heroPopFrozen || this.isOrientationTransitioning || this.windowRotating) ? null : Motion.fadeOpts(160, this.animationSpeed))
               .hitTestBehavior(HitTestMode.None)
@@ -19740,7 +19752,7 @@ export struct PlayerPage {
                         const singleFinger: FingerInfo | undefined = (e.fingerList !== undefined && e.fingerList.length > 0) ? e.fingerList[0] : undefined;
                         if (singleFinger !== undefined) {
                           const tx: number = singleFinger.localX;
-                          const ty: number = singleFinger.localY - this.topOverlaySafePad();
+                          const ty: number = singleFinger.localY - this.danmakuTopSafePad();
                           hitDm = this.dmHitBridge.hitTest(tx, ty);
                         }
                       }
@@ -20382,7 +20394,7 @@ export struct PlayerPage {
               this.isFullscreen,
               this.isLandscapeFullscreen(),
               this.topControlsBarPadTop(),
-              this.topOverlaySafePad(),
+              this.danmakuTopSafePad(),
               false
             ),
             topPadLockedPill: geoSpeedHudTopPad(
@@ -20391,7 +20403,7 @@ export struct PlayerPage {
               this.isFullscreen,
               this.isLandscapeFullscreen(),
               this.topControlsBarPadTop(),
-              this.topOverlaySafePad(),
+              this.danmakuTopSafePad(),
               true
             ),
             useNativeGlass: this.useNativeVideoCtrlGlass(),
@@ -21200,7 +21212,9 @@ export struct PlayerPage {
               panelKind: this.fsFloatingPanel,
               stageW: this.effectiveStageW(),
               stageH: this.effectiveStageH(),
-              topSafePad: this.isLandscapeFullscreen() ? this.topControlsBarPadTop() : this.topOverlaySafePad(),
+              topSafePad: this.isLandscapeFullscreen()
+                ? Math.max(this.topControlsBarPadTop(), this.danmakuTopSafePad())
+                : this.danmakuTopSafePad(),
               bottomOffset: this.fsFloatingPanelBottomOffset(),
               anchorCenterX: this.fsFloatingPanelAnchorX(),
               isLive: false,
@@ -21315,7 +21329,7 @@ export struct PlayerPage {
                 this.showTopBarTitle(),
                 this.isFullscreen,
                 this.topControlsBarPadTop(),
-                this.topOverlaySafePad()
+                this.danmakuTopSafePad()
               )
             })
             .hitTestBehavior(HitTestMode.Transparent)

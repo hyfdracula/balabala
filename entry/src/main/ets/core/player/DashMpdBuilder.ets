@@ -7,6 +7,27 @@ import { PlayStreamBundle, VideoStreamTrack } from '../../common/Types';
 import { BILI_REFERER, BILI_WEB_UA } from '../net/BiliHttp';
 import { CDN_PRESET_NODES, NetUtil } from '../net/NetUtil';
 import { AppSettings, PrefsStore } from '../storage/PrefsStore';
+import {
+  ByteSpan,
+  ChunkSpeedVerdict,
+  computeMissingReadAheadSpans,
+  evaluateChunkThroughput,
+  findCoveringBlockIndex,
+  GLOBAL_ROLLING_CACHE_CELL_BYTES,
+  GLOBAL_ROLLING_CACHE_WIFI_BYTES,
+  MAX_ROLLING_DEMAND_BYTES,
+  MPD_MIN_BUFFER_TIME_TAG,
+  pickRoundRobinCandidates,
+  planReadAheadSpans,
+  resolveRollingCachePlan,
+  RollingBlockMeta,
+  RollingCachePlan,
+  selectEvictionBlockIndexes,
+  shouldAbortDistantBlock,
+  shouldAllowRollingReadAhead,
+  shouldBreakSlowPrewarmWait,
+  shouldPromoteRollingForegroundSession
+} from './DashStreamCachePolicy';
 
 function xmlEscape(s: string): string {
   return s.replace(/&/g, '&amp;')
@@ -182,7 +203,7 @@ export function computeTrackSidxEnd(track: VideoStreamTrack): number {
 /**
  * 将多档同编码 B 站 DASH 视频轨 + 音频轨合成为标准 W3C MPEG-DASH .mpd XML：
  * - 多 Representation 共用同一 AdaptationSet，支持鸿蒙 AVPlayer 低清极速出首帧 + selectTrack(SMOOTH) 无缝升清；
- * - minBufferTime 设为 PT0.1S，最大限度压缩 HiStreamer 首帧起播等待。
+ * - minBufferTime 设为 PT0.5S，配合 AVPlayer 显式复播水线压缩首帧与拖动进度条后的重缓冲等待。
  */
 export function buildBiliDashMpdMulti(
   bundle: PlayStreamBundle,
@@ -197,7 +218,7 @@ export function buildBiliDashMpdMulti(
 
   let mpd: string = '<?xml version="1.0" encoding="UTF-8"?>\n' +
     '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" ' +
-    'mediaPresentationDuration="PT' + durSec.toFixed(3) + 'S" minBufferTime="PT1.5S" ' +
+    'mediaPresentationDuration="PT' + durSec.toFixed(3) + 'S" minBufferTime="' + MPD_MIN_BUFFER_TIME_TAG + '" ' +
     'profiles="urn:mpeg:dash:profile:isoff-on-demand:2011">\n' +
     '  <Period duration="PT' + durSec.toFixed(3) + 'S">\n' +
     '    <AdaptationSet mimeType="' + xmlEscape(vMime) + '" contentType="video" segmentAlignment="true" startWithSAP="1">\n';
@@ -280,6 +301,38 @@ interface TrackHeadSlot {
   waiters: Array<() => void>;
 }
 
+interface RollingCacheBlock extends RollingBlockMeta {
+  chunks: Uint8Array[];
+  accountedBytes: number;
+  activeUrl: string;
+  resolvedUrl: string;
+  contentType: string;
+  totalSize: number;
+  headerReady: boolean;
+  priorityDemand: boolean;
+  cancelAttemptFn: (() => void) | null;
+  cancelWorkerFn: (() => void) | null;
+  waiters: Array<() => void>;
+}
+
+interface RollingAttemptOutcome {
+  receivedBytes: number;
+  upstreamStatus: number;
+  sawRemoteError: boolean;
+  abortedExternally: boolean;
+  completedBlock: boolean;
+  elapsedMs: number;
+}
+
+interface RollingHedgeState {
+  winnerId: number;
+  cancelPrimary: (() => void) | null;
+  cancelBackup: (() => void) | null;
+  p0Done: boolean;
+  hedgeTimer: number;
+  backupPromise: Promise<RollingAttemptOutcome> | null;
+}
+
 interface ProxyTrackTarget {
   primaryUrl: string;
   backupUrls: string[];
@@ -291,6 +344,12 @@ interface ProxyTrackTarget {
   qualityId: number;
   width: number;
   height: number;
+  totalSize: number;
+  contentType: string;
+  rollingBlocks: RollingCacheBlock[];
+  rollingSeq: number;
+  lastReadOffset: number;
+  readAheadAnchor: number;
 }
 
 interface DashProxySession {
@@ -305,6 +364,10 @@ interface DashProxySession {
   lastVideoUrl: string;
   lastAudioUrl: string;
   playbackSpeed: number;
+  compactBufferMode: boolean;
+  isStandaloneAudio: boolean;
+  lastDeliveryMs: number;
+  activeUpstreamFetches: number;
 }
 
 interface BtrTailOutcome {
@@ -593,6 +656,9 @@ export class LocalMpdServer {
   private headCache: Map<string, TrackHeadSlot> = new Map<string, TrackHeadSlot>();
   private headCacheOrder: string[] = [];
   private totalCachedBytes: number = 0;
+  private totalRollingBytes: number = 0;
+  private rollingBlockIdSeq: number = 0;
+  private activeForegroundSid: number = 0;
   private seq: number = 0;
   private started: boolean = false;
   private startPromise: Promise<void> | null = null;
@@ -639,6 +705,21 @@ export class LocalMpdServer {
   hasSessionUpstreamError(sid: number): boolean {
     const sess: DashProxySession | undefined = this.sessions.get(sid);
     return sess !== undefined && sess.upstreamErrors > 0;
+  }
+
+  /** 返回指定代理会话距离最近一次向播放器写出字节的毫秒数（尚未写出过则返回 -1） */
+  getSessionLastDeliveryAgeMs(sid: number): number {
+    const sess: DashProxySession | undefined = this.sessions.get(sid);
+    if (sess === undefined || sess.lastDeliveryMs <= 0) {
+      return -1;
+    }
+    return Math.max(0, Date.now() - sess.lastDeliveryMs);
+  }
+
+  /** 返回指定代理会话当前在途的上游媒体拉取请求数量 */
+  getSessionActiveFetchCount(sid: number): number {
+    const sess: DashProxySession | undefined = this.sessions.get(sid);
+    return sess !== undefined ? Math.max(0, sess.activeUpstreamFetches) : 0;
   }
 
   /** 返回指定代理会话近期实际使用的上游音视频 URL，供卡顿自愈精准降权故障节点 */
@@ -725,11 +806,18 @@ export class LocalMpdServer {
     if (ordIdx >= 0) {
       this.sessionOrder.splice(ordIdx, 1);
     }
+    if (this.activeForegroundSid === sid) {
+      this.activeForegroundSid = 0;
+    }
     if (sess === undefined) {
       return;
     }
     const releaseTarget = (target: ProxyTrackTarget | null): void => {
-      if (target === null || target.head === null) {
+      if (target === null) {
+        return;
+      }
+      this.clearTargetRollingBlocks(target);
+      if (target.head === null) {
         return;
       }
       const slot: TrackHeadSlot = target.head;
@@ -781,17 +869,23 @@ export class LocalMpdServer {
     if (this.headCache.size === 0) {
       this.totalCachedBytes = 0;
     }
+    this.totalRollingBytes = 0;
+    this.activeForegroundSid = 0;
     this.recycleMediaSession();
   }
 
-  /** 卡顿原位重建前驱逐该会话关联的预热 RAM 槽，防止复用到半拉/失速节点的旧槽位 */
+  /** 卡顿原位重建前驱逐该会话关联的预热 RAM 槽与滑动预读块，防止复用到半拉/失速节点的旧缓冲 */
   clearSessionHeadSlots(sid: number): void {
     const sess: DashProxySession | undefined = this.sessions.get(sid);
     if (sess === undefined) {
       return;
     }
     const evictTarget = (target: ProxyTrackTarget | null): void => {
-      if (target === null || target.head === null) {
+      if (target === null) {
+        return;
+      }
+      this.clearTargetRollingBlocks(target);
+      if (target.head === null) {
         return;
       }
       const slot: TrackHeadSlot = target.head;
@@ -1018,8 +1112,18 @@ export class LocalMpdServer {
     this.started = false;
     this.port = 0;
     this.lastHealthyCheckMs = 0;
+    this.sessions.forEach((sess: DashProxySession) => {
+      for (let i = 0; i < sess.videoTargets.length; i++) {
+        this.clearTargetRollingBlocks(sess.videoTargets[i]);
+      }
+      if (sess.audioTarget !== null) {
+        this.clearTargetRollingBlocks(sess.audioTarget);
+      }
+    });
     this.sessions.clear();
     this.sessionOrder = [];
+    this.totalRollingBytes = 0;
+    this.activeForegroundSid = 0;
     this.recycleMediaSession();
     if (oldSrv !== null) {
       try {
@@ -1106,7 +1210,7 @@ export class LocalMpdServer {
     return trackKbps * speed;
   }
 
-  /** 根据实测视频大块吞吐与当前码率×倍速需求判定节点快慢：高速晋升热节点，限速软降权，避免慢节点锁死高清/倍速播放 */
+  /** 根据实测视频大块吞吐与当前码率x倍速需求判定节点快慢：高速晋升热节点，限速软降权，避免慢节点锁死高清/倍速播放 */
   private evaluateVideoChunkSpeed(
     url: string,
     bytes: number,
@@ -1118,26 +1222,25 @@ export class LocalMpdServer {
     if (bytes < VIDEO_SPEED_SAMPLE_MIN_BYTES || elapsedMs < 150) {
       return false;
     }
-    const kbps: number = (bytes / 1024) / (elapsedMs / 1000);
     const isCell: boolean = NetUtil.isCellular();
     const totalDemandKbps: number = this.estimateDemandKbps(sess, target);
     const safeWorkers: number = Math.max(1, Math.floor(workerCount));
-    const perWorkerDemandKbps: number = totalDemandKbps / safeWorkers;
-    const fastThreshold: number = isCell
-      ? VIDEO_FAST_HOST_KBPS
-      : Math.max(VIDEO_FAST_HOST_KBPS, Math.min(3200, Math.round(perWorkerDemandKbps * 1.15)));
-    if (kbps >= fastThreshold) {
+    const verdict: ChunkSpeedVerdict = evaluateChunkThroughput({
+      bytes: bytes,
+      elapsedMs: elapsedMs,
+      isCellular: isCell,
+      demandKbps: totalDemandKbps,
+      workerCount: safeWorkers
+    });
+    if (verdict === 'fast') {
       NetUtil.reportHostSuccess(url, true);
       return false;
     }
-    const baseSlow: number = isCell ? VIDEO_SLOW_HOST_CELL_KBPS : VIDEO_SLOW_HOST_WIFI_KBPS;
-    const slowThreshold: number = isCell
-      ? baseSlow
-      : Math.max(baseSlow, Math.min(2200, Math.round(perWorkerDemandKbps * 0.8)));
-    if (kbps < slowThreshold) {
+    if (verdict === 'slow') {
+      const kbps: number = (bytes / 1024) / (elapsedMs / 1000);
       NetUtil.reportHostSlow(url);
       DiagLog.record('PROXY', 'slow-cdn rotate host=' + NetUtil.extractHost(url) + ' kbps=' + String(Math.round(kbps)) +
-        ' need=' + String(Math.round(slowThreshold)) + (safeWorkers > 1 ? (' w=' + String(safeWorkers)) : ''));
+        (safeWorkers > 1 ? (' w=' + String(safeWorkers)) : ''));
       return true;
     }
     return false;
@@ -1796,7 +1899,13 @@ export class LocalMpdServer {
         bandwidth: selectedAudio.bandwidth,
         qualityId: selectedAudio.id,
         width: 0,
-        height: 0
+        height: 0,
+        totalSize: -1,
+        contentType: aMime,
+        rollingBlocks: [],
+        rollingSeq: 0,
+        lastReadOffset: 0,
+        readAheadAnchor: 0
       };
     }
     this.registerSession(sid, {
@@ -1810,7 +1919,11 @@ export class LocalMpdServer {
       upstreamErrors: 0,
       lastVideoUrl: '',
       lastAudioUrl: '',
-      playbackSpeed: 1.0
+      playbackSpeed: 1.0,
+      compactBufferMode: false,
+      isStandaloneAudio: false,
+      lastDeliveryMs: 0,
+      activeUpstreamFetches: 0
     });
     return prefix + '/stream_' + String(sid) + '.mpd';
   }
@@ -1853,7 +1966,13 @@ export class LocalMpdServer {
       bandwidth: 0,
       qualityId: 0,
       width: 0,
-      height: 0
+      height: 0,
+      totalSize: -1,
+      contentType: cleanMime,
+      rollingBlocks: [],
+      rollingSeq: 0,
+      lastReadOffset: 0,
+      readAheadAnchor: 0
     };
     this.registerSession(sid, {
       boundPort: this.port,
@@ -1866,7 +1985,11 @@ export class LocalMpdServer {
       upstreamErrors: 0,
       lastVideoUrl: '',
       lastAudioUrl: '',
-      playbackSpeed: 1.0
+      playbackSpeed: 1.0,
+      compactBufferMode: false,
+      isStandaloneAudio: true,
+      lastDeliveryMs: 0,
+      activeUpstreamFetches: 0
     });
     return sid;
   }
@@ -1876,24 +1999,26 @@ export class LocalMpdServer {
     bundle: PlayStreamBundle,
     videoTracks: VideoStreamTrack[],
     selectedAudio: VideoStreamTrack | null,
-    initialSpeed: number = 1.0
+    initialSpeed: number = 1.0,
+    compactBufferMode: boolean = false
   ): Promise<string> {
-    return this.publishLocalMpdSession(bundle, videoTracks, selectedAudio, true, false, initialSpeed);
+    return this.publishLocalMpdSession(bundle, videoTracks, selectedAudio, true, false, initialSpeed, compactBufferMode);
   }
 
   /**
-   * 旗舰流式 RAM 预热加速代理模式：
-   * - 复用 PlayPreloadCache 已在转场期间预热好的 256~512KB 视频 + 64KB 音频 RAM 缓冲；
-   * - 支持流式增量唤醒、HTTP 206 前缀无缝拼接、合并回环写入泵与多 CDN 自动故障转移。
+   * 旗舰流式 RAM 预热 + 滑动预读加速代理模式：
+   * - 复用 PlayPreloadCache 已在转场期间预热好的首段 RAM 缓冲，并无缝衔接多镜像 640KB 视频 / 1MB 音频滑动预读；
+   * - 支持流式增量唤醒、HTTP 206 前缀无缝拼接、冷跳双镜像对冲、合并回环写入泵与多 CDN 自动故障转移。
    */
   async publishProxyDashSession(
     bundle: PlayStreamBundle,
     videoTracks: VideoStreamTrack[],
     selectedAudio: VideoStreamTrack | null,
     seekStart: boolean = false,
-    initialSpeed: number = 1.0
+    initialSpeed: number = 1.0,
+    compactBufferMode: boolean = false
   ): Promise<string> {
-    return this.publishLocalMpdSession(bundle, videoTracks, selectedAudio, false, seekStart, initialSpeed);
+    return this.publishLocalMpdSession(bundle, videoTracks, selectedAudio, false, seekStart, initialSpeed, compactBufferMode);
   }
 
   private async publishLocalMpdSession(
@@ -1902,7 +2027,8 @@ export class LocalMpdServer {
     selectedAudio: VideoStreamTrack | null,
     redirectSegments: boolean,
     seekStart: boolean = false,
-    initialSpeed: number = 1.0
+    initialSpeed: number = 1.0,
+    compactBufferMode: boolean = false
   ): Promise<string> {
     if (videoTracks.length === 0) {
       return '';
@@ -1960,7 +2086,13 @@ export class LocalMpdServer {
         bandwidth: vt.bandwidth,
         qualityId: vt.id,
         width: vt.width,
-        height: vt.height
+        height: vt.height,
+        totalSize: head !== null && head.totalSize > 0 ? head.totalSize : -1,
+        contentType: mime,
+        rollingBlocks: [],
+        rollingSeq: 0,
+        lastReadOffset: 0,
+        readAheadAnchor: 0
       });
     }
     let aProxy: string = '';
@@ -1981,7 +2113,13 @@ export class LocalMpdServer {
         bandwidth: selectedAudio.bandwidth,
         qualityId: selectedAudio.id,
         width: 0,
-        height: 0
+        height: 0,
+        totalSize: aHead !== null && aHead.totalSize > 0 ? aHead.totalSize : -1,
+        contentType: aMime,
+        rollingBlocks: [],
+        rollingSeq: 0,
+        lastReadOffset: 0,
+        readAheadAnchor: 0
       };
     }
     const mpdXml: string = buildBiliDashMpdMulti(bundle, videoTracks, selectedAudio, vOverrides, aProxy);
@@ -1997,7 +2135,11 @@ export class LocalMpdServer {
       upstreamErrors: 0,
       lastVideoUrl: '',
       lastAudioUrl: '',
-      playbackSpeed: cleanInitSpeed
+      playbackSpeed: cleanInitSpeed,
+      compactBufferMode: compactBufferMode,
+      isStandaloneAudio: false,
+      lastDeliveryMs: 0,
+      activeUpstreamFetches: 0
     });
     return prefix + '/stream_' + String(sid) + '.mpd';
   }
@@ -2047,7 +2189,11 @@ export class LocalMpdServer {
       upstreamErrors: 0,
       lastVideoUrl: '',
       lastAudioUrl: '',
-      playbackSpeed: 1.0
+      playbackSpeed: 1.0,
+      compactBufferMode: false,
+      isStandaloneAudio: false,
+      lastDeliveryMs: 0,
+      activeUpstreamFetches: 0
     });
     return 'http://127.0.0.1:' + String(this.port) + '/stream_' + String(sid) + '.mpd';
   }
@@ -2060,14 +2206,100 @@ export class LocalMpdServer {
     }
   }
 
+  private resolveActiveRollingSessionId(): number {
+    if (this.activeForegroundSid > 0) {
+      const cur: DashProxySession | undefined = this.sessions.get(this.activeForegroundSid);
+      if (cur !== undefined && !cur.isStandaloneAudio) {
+        return this.activeForegroundSid;
+      }
+      this.activeForegroundSid = 0;
+    }
+    for (let i = this.sessionOrder.length - 1; i >= 0; i--) {
+      const candId: number = this.sessionOrder[i];
+      const cand: DashProxySession | undefined = this.sessions.get(candId);
+      if (cand !== undefined && !cand.isStandaloneAudio) {
+        this.activeForegroundSid = candId;
+        return candId;
+      }
+    }
+    return 0;
+  }
+
+  private promoteRollingForegroundSession(sid: number): void {
+    this.sessions.forEach((oldSess: DashProxySession, oldSid: number) => {
+      if (oldSid !== sid && !oldSess.isStandaloneAudio) {
+        this.abortInFlightBackgroundBlocksForSession(oldSess);
+      }
+    });
+    this.activeForegroundSid = sid;
+  }
+
+  private abortInFlightBackgroundBlocksForSession(sess: DashProxySession): void {
+    const abortTrack = (target: ProxyTrackTarget | null): void => {
+      if (target === null || target.rollingBlocks.length === 0) {
+        return;
+      }
+      for (let i = target.rollingBlocks.length - 1; i >= 0; i--) {
+        const b: RollingCacheBlock = target.rollingBlocks[i];
+        if (!b.done && b.activeReaders === 0) {
+          b.aborted = true;
+          b.done = true;
+          if (b.cancelWorkerFn !== null) {
+            try {
+              b.cancelWorkerFn();
+            } catch (_cw) {
+            }
+          }
+          if (b.cancelAttemptFn !== null) {
+            try {
+              b.cancelAttemptFn();
+            } catch (_ca) {
+            }
+          }
+          this.wakeRollingBlockWaiters(b);
+          this.releaseRollingBlockBytes(b);
+          target.rollingBlocks.splice(i, 1);
+        }
+      }
+    };
+    for (let i = 0; i < sess.videoTargets.length; i++) {
+      abortTrack(sess.videoTargets[i]);
+    }
+    abortTrack(sess.audioTarget);
+  }
+
   private registerSession(sid: number, sess: DashProxySession): void {
+    const curFgSid: number = this.resolveActiveRollingSessionId();
+    const curFgAgeMs: number = curFgSid > 0 ? this.getSessionLastDeliveryAgeMs(curFgSid) : -1;
+    const promoteFg: boolean = shouldPromoteRollingForegroundSession(
+      sess.isStandaloneAudio,
+      sess.compactBufferMode,
+      curFgSid,
+      curFgAgeMs
+    );
+    if (promoteFg) {
+      // 新前台播放会话注册时，立即中止旧后台会话（如退居栈底的 StoryPage）仍在运行的后台滑动预读，避免抢占当前视频带宽
+      this.promoteRollingForegroundSession(sid);
+    }
     this.sessions.set(sid, sess);
     this.sessionOrder.push(sid);
     while (this.sessionOrder.length > MAX_PROXY_SESSIONS) {
       const oldId: number | undefined = this.sessionOrder.shift();
       if (oldId !== undefined) {
         this.abortConnectionsForSession(oldId);
+        const evicted: DashProxySession | undefined = this.sessions.get(oldId);
+        if (evicted !== undefined) {
+          for (let i = 0; i < evicted.videoTargets.length; i++) {
+            this.clearTargetRollingBlocks(evicted.videoTargets[i]);
+          }
+          if (evicted.audioTarget !== null) {
+            this.clearTargetRollingBlocks(evicted.audioTarget);
+          }
+        }
         this.sessions.delete(oldId);
+        if (this.activeForegroundSid === oldId) {
+          this.activeForegroundSid = 0;
+        }
       }
     }
   }
@@ -2142,6 +2374,7 @@ export class LocalMpdServer {
    */
   private async tryServeFromHeadCache(
     conn: socket.TCPSocketConnection,
+    sid: number,
     sess: DashProxySession | undefined,
     target: ProxyTrackTarget,
     rangeHdr: string,
@@ -2183,6 +2416,12 @@ export class LocalMpdServer {
           }
           return false;
         }
+        if (target.totalSize <= 0) {
+          target.totalSize = slot.totalSize;
+        }
+        if (slot.contentType !== '') {
+          target.contentType = slot.contentType;
+        }
         let serveEnd: number = parsed.end;
         if (serveEnd >= slot.receivedBytes) {
           if (slot.done && slot.receivedBytes === slot.totalSize && parsed.start < slot.receivedBytes) {
@@ -2207,6 +2446,9 @@ export class LocalMpdServer {
         merged.set(hdrBytes, 0);
         merged.set(bodySlice, hdrBytes.byteLength);
         await this.sendBytesChunked(conn, merged);
+        if (sess !== undefined) {
+          sess.lastDeliveryMs = Date.now();
+        }
         this.recordSlotHit(sess, target, slot);
         return true;
       }
@@ -2231,12 +2473,19 @@ export class LocalMpdServer {
         return false;
       }
 
+      if (target.totalSize <= 0) {
+        target.totalSize = slot.totalSize;
+      }
+      if (slot.contentType !== '') {
+        target.contentType = slot.contentType;
+      }
       const actualEnd: number = parsed.end >= 0
         ? Math.min(parsed.end, slot.totalSize - 1)
         : (slot.totalSize - 1);
       if (actualEnd < parsed.start) {
         return false;
       }
+      target.lastReadOffset = parsed.start;
       const totalRespLen: number = actualEnd - parsed.start + 1;
       const enc: util.TextEncoder = util.TextEncoder.create('utf-8');
       const statusLine: string = isRangeReq ? '206 Partial Content' : '200 OK';
@@ -2262,10 +2511,15 @@ export class LocalMpdServer {
       });
       try {
         writer.enqueue(enc.encodeInto(respHdr));
+        if (sess !== undefined) {
+          sess.lastDeliveryMs = Date.now();
+        }
         this.recordSlotHit(sess, target, slot);
 
         let cursor: number = parsed.start;
         const slotCapEnd: number = Math.min(actualEnd, slot.maxEnd);
+        let rateWinStartMs: number = Date.now();
+        let rateWinStartBytes: number = cursor;
         while (cursor <= slotCapEnd && !isConnDead() && !writerDead && !writer.hasError()) {
           if (slot.receivedBytes > cursor) {
             if (slot.chunks.length === 0) {
@@ -2273,7 +2527,23 @@ export class LocalMpdServer {
             }
             const chunkEnd: number = Math.min(slotCapEnd, slot.receivedBytes - 1);
             writer.enqueue(this.copySlotRange(slot, cursor, chunkEnd));
+            if (sess !== undefined) {
+              sess.lastDeliveryMs = Date.now();
+            }
             cursor = chunkEnd + 1;
+            const nowWin: number = Date.now();
+            if ((nowWin - rateWinStartMs) >= 1200) {
+              if (!slot.done && shouldBreakSlowPrewarmWait(cursor - rateWinStartBytes, nowWin - rateWinStartMs, NetUtil.isCellular())) {
+                const stalledUrl: string = slot.resolvedUrl !== '' ? slot.resolvedUrl : slot.activeUrl;
+                if (stalledUrl !== '') {
+                  NetUtil.reportHostSlow(stalledUrl);
+                }
+                slot.resolvedUrl = '';
+                break;
+              }
+              rateWinStartMs = nowWin;
+              rateWinStartBytes = cursor;
+            }
             if (writer.isBackpressured()) {
               await writer.waitForDrain();
             }
@@ -2283,12 +2553,23 @@ export class LocalMpdServer {
             break;
           }
           const prevBytes: number = slot.receivedBytes;
+          const waitStartMs: number = Date.now();
+          const isCellNow: boolean = NetUtil.isCellular();
           const cfgNow: AppSettings = PrefsStore.settings();
           const btrFastBreak: boolean = !target.isAudio &&
-            (cfgNow.btrEnabled || (!NetUtil.isCellular() && cfgNow.smoothPriority !== 'on' && this.isUltraHighResTarget(target)));
-          await this.waitForSlotProgress(slot, cursor + 1, false, btrFastBreak ? 900 : 2500, isConnDead);
-          if (!slot.done && slot.receivedBytes === prevBytes) {
-            // 预热槽 2.5s 零字节推进：该上游节点已卡顿，立即软降权并清掉 resolvedUrl，让尾段续传直接切健康云节点
+            (cfgNow.btrEnabled || (!isCellNow && cfgNow.smoothPriority !== 'on' && this.isUltraHighResTarget(target)));
+          const waitBudgetMs: number = btrFastBreak ? 900 : (isCellNow ? 2200 : 1400);
+          await this.waitForSlotProgress(slot, cursor + 1, false, waitBudgetMs, isConnDead);
+          const nowAfterWait: number = Date.now();
+          const deltaBytes: number = slot.receivedBytes - prevBytes;
+          const waitElapsedMs: number = nowAfterWait - waitStartMs;
+          const winElapsedMs: number = nowAfterWait - rateWinStartMs;
+          const winDeltaBytes: number = Math.max(0, slot.receivedBytes - rateWinStartBytes);
+          const zeroProgress: boolean = deltaBytes <= 0;
+          const windowTrickle: boolean = winElapsedMs >= 1200 &&
+            shouldBreakSlowPrewarmWait(winDeltaBytes, winElapsedMs, isCellNow);
+          if (!slot.done && (zeroProgress || shouldBreakSlowPrewarmWait(deltaBytes, waitElapsedMs, isCellNow) || windowTrickle)) {
+            // 预热槽零推进或 Wi-Fi 滑动窗口滴流（<64KB/s）：立刻软降权并清掉 resolvedUrl，杜绝单慢节点锁死 9~10 秒
             const stalledUrl: string = slot.resolvedUrl !== '' ? slot.resolvedUrl : slot.activeUrl;
             if (stalledUrl !== '') {
               NetUtil.reportHostSlow(stalledUrl);
@@ -2316,6 +2597,11 @@ export class LocalMpdServer {
           await writer.finish();
         }
       }
+      if (sess !== undefined && !target.redirectSegments && !isConnDead() && !writer.hasError() && target.totalSize > 0) {
+        const nextAnchor: number = Math.max(actualEnd + 1, slot.maxEnd + 1);
+        target.readAheadAnchor = nextAnchor;
+        this.pumpRollingReadAhead(sid, sess, target, nextAnchor);
+      }
       return true;
     } finally {
       setActiveCancel(null);
@@ -2325,6 +2611,1252 @@ export class LocalMpdServer {
         slot.receivedBytes = 0;
       }
     }
+  }
+
+  private toRollingMetas(blocks: RollingCacheBlock[]): RollingBlockMeta[] {
+    const out: RollingBlockMeta[] = [];
+    for (let i = 0; i < blocks.length; i++) {
+      const b: RollingCacheBlock = blocks[i];
+      out.push({
+        id: b.id,
+        start: b.start,
+        end: b.end,
+        receivedBytes: b.receivedBytes,
+        done: b.done,
+        failed: b.failed,
+        aborted: b.aborted,
+        activeReaders: b.activeReaders,
+        lastAccessTs: b.lastAccessTs
+      });
+    }
+    return out;
+  }
+
+  private wakeRollingBlockWaiters(block: RollingCacheBlock): void {
+    if (block.waiters.length === 0) {
+      return;
+    }
+    const list: Array<() => void> = block.waiters;
+    block.waiters = [];
+    for (let i = 0; i < list.length; i++) {
+      list[i]();
+    }
+  }
+
+  private waitForRollingBlockProgress(
+    block: RollingCacheBlock,
+    minBytes: number,
+    needTotalSize: boolean,
+    maxWaitMs: number,
+    isConnDead: () => boolean
+  ): Promise<void> {
+    const satisfied = (): boolean => {
+      if (isConnDead() || block.done || block.failed || block.aborted) {
+        return true;
+      }
+      if (block.receivedBytes >= minBytes && (!needTotalSize || block.totalSize > 0)) {
+        return true;
+      }
+      return false;
+    };
+    if (satisfied()) {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve: () => void) => {
+      let finished: boolean = false;
+      const doneOnce = (): void => {
+        if (finished) {
+          return;
+        }
+        finished = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const onTick = (): void => {
+        if (satisfied()) {
+          doneOnce();
+        } else if (!finished) {
+          block.waiters.push(onTick);
+        }
+      };
+      const timer: number = setTimeout(() => {
+        doneOnce();
+      }, maxWaitMs);
+      block.waiters.push(onTick);
+    });
+  }
+
+  private copyRollingBlockRange(block: RollingCacheBlock, startOffset: number, endOffset: number): Uint8Array {
+    const relStart: number = startOffset - block.start;
+    const relEnd: number = endOffset - block.start;
+    const outLen: number = relEnd - relStart + 1;
+    const out: Uint8Array = new Uint8Array(outLen);
+    let cursor: number = 0;
+    let outPos: number = 0;
+    for (let i = 0; i < block.chunks.length && outPos < outLen; i++) {
+      const c: Uint8Array = block.chunks[i];
+      const cEnd: number = cursor + c.byteLength;
+      if (cEnd > relStart && cursor <= relEnd) {
+        const sOff: number = Math.max(0, relStart - cursor);
+        const eOff: number = Math.min(c.byteLength, relEnd - cursor + 1);
+        const take: number = eOff - sOff;
+        if (take > 0) {
+          out.set(c.subarray(sOff, eOff), outPos);
+          outPos += take;
+        }
+      }
+      cursor = cEnd;
+    }
+    return out;
+  }
+
+  private releaseRollingBlockBytes(block: RollingCacheBlock): void {
+    if (block.accountedBytes > 0) {
+      this.totalRollingBytes = Math.max(0, this.totalRollingBytes - block.accountedBytes);
+      block.accountedBytes = 0;
+    }
+    if (block.activeReaders === 0) {
+      block.chunks = [];
+      block.receivedBytes = 0;
+    }
+  }
+
+  private clearTargetRollingBlocks(target: ProxyTrackTarget): void {
+    if (target.rollingBlocks.length === 0) {
+      return;
+    }
+    const blocks: RollingCacheBlock[] = target.rollingBlocks;
+    target.rollingBlocks = [];
+    for (let i = 0; i < blocks.length; i++) {
+      const b: RollingCacheBlock = blocks[i];
+      b.aborted = true;
+      b.done = true;
+      if (b.cancelWorkerFn !== null) {
+        try {
+          b.cancelWorkerFn();
+        } catch (_cw) {
+        }
+      }
+      if (b.cancelAttemptFn !== null) {
+        try {
+          b.cancelAttemptFn();
+        } catch (_ca) {
+        }
+      }
+      this.wakeRollingBlockWaiters(b);
+      this.releaseRollingBlockBytes(b);
+    }
+  }
+
+  private abortDistantRollingBlocks(target: ProxyTrackTarget, demandStart: number, plan: RollingCachePlan): void {
+    if (target.rollingBlocks.length === 0) {
+      return;
+    }
+    for (let i = target.rollingBlocks.length - 1; i >= 0; i--) {
+      const b: RollingCacheBlock = target.rollingBlocks[i];
+      if (b.activeReaders > 0) {
+        continue;
+      }
+      const isDead: boolean = b.failed || b.aborted;
+      const isDistantInFlight: boolean = !b.done &&
+        shouldAbortDistantBlock(b.start, b.end, demandStart, plan.keepBehindBytes, plan.readAheadBytes);
+      if (isDead || isDistantInFlight) {
+        b.aborted = true;
+        b.done = true;
+        if (b.cancelWorkerFn !== null) {
+          try {
+            b.cancelWorkerFn();
+          } catch (_cw) {
+          }
+        }
+        if (b.cancelAttemptFn !== null) {
+          try {
+            b.cancelAttemptFn();
+          } catch (_ca) {
+          }
+        }
+        this.wakeRollingBlockWaiters(b);
+        this.releaseRollingBlockBytes(b);
+        target.rollingBlocks.splice(i, 1);
+      }
+    }
+  }
+
+  private evictRollingCache(target: ProxyTrackTarget, plan: RollingCachePlan): boolean {
+    let evictedOnCurrentTarget: boolean = false;
+    if (target.rollingBlocks.length > 0 && plan.maxTrackBytes > 0) {
+      // 同时保护 [lastReadOffset - keepBehind .. readAheadAnchor + readAheadBytes] 完整窗口，
+      // 严禁把刚预读完的活跃预读块误判为 outside 立即淘汰导致「淘汰 -> 重拉 -> 淘汰」死循环
+      const protectAnchor: number = Math.max(target.lastReadOffset, target.readAheadAnchor);
+      const effectiveKeepBehind: number = plan.keepBehindBytes + Math.max(0, protectAnchor - target.lastReadOffset);
+      const victims: number[] = selectEvictionBlockIndexes(
+        this.toRollingMetas(target.rollingBlocks),
+        protectAnchor,
+        effectiveKeepBehind,
+        plan.readAheadBytes,
+        plan.maxTrackBytes
+      );
+      if (victims.length > 0) {
+        victims.sort((a: number, b: number) => b - a);
+        for (let i = 0; i < victims.length; i++) {
+          const idx: number = victims[i];
+          if (idx >= 0 && idx < target.rollingBlocks.length) {
+            const b: RollingCacheBlock = target.rollingBlocks[idx];
+            if (b.activeReaders > 0) {
+              continue;
+            }
+            b.aborted = true;
+            b.done = true;
+            if (b.cancelWorkerFn !== null) {
+              try {
+                b.cancelWorkerFn();
+              } catch (_ce) {
+              }
+            }
+            this.wakeRollingBlockWaiters(b);
+            this.releaseRollingBlockBytes(b);
+            target.rollingBlocks.splice(idx, 1);
+            evictedOnCurrentTarget = true;
+          }
+        }
+      }
+    }
+
+    const globalCap: number = NetUtil.isCellular() ? GLOBAL_ROLLING_CACHE_CELL_BYTES : GLOBAL_ROLLING_CACHE_WIFI_BYTES;
+    let guard: number = 0;
+    while (this.totalRollingBytes > globalCap && guard < 32) {
+      guard += 1;
+      let victimTarget: ProxyTrackTarget | null = null;
+      let victimIdx: number = -1;
+      let oldestTs: number = Number.MAX_SAFE_INTEGER;
+      let foundNonCurrent: boolean = false;
+      const scanTarget = (t: ProxyTrackTarget, isOtherTrack: boolean): void => {
+        for (let i = 0; i < t.rollingBlocks.length; i++) {
+          const b: RollingCacheBlock = t.rollingBlocks[i];
+          if (b.activeReaders > 0 || (!b.done && !b.failed && !b.aborted)) {
+            continue;
+          }
+          if (isOtherTrack && !foundNonCurrent) {
+            foundNonCurrent = true;
+            oldestTs = b.lastAccessTs;
+            victimTarget = t;
+            victimIdx = i;
+          } else if (isOtherTrack === foundNonCurrent && b.lastAccessTs < oldestTs) {
+            oldestTs = b.lastAccessTs;
+            victimTarget = t;
+            victimIdx = i;
+          }
+        }
+      };
+      this.sessions.forEach((s: DashProxySession) => {
+        for (let i = 0; i < s.videoTargets.length; i++) {
+          scanTarget(s.videoTargets[i], s.videoTargets[i] !== target);
+        }
+        if (s.audioTarget !== null) {
+          scanTarget(s.audioTarget, s.audioTarget !== target);
+        }
+      });
+      if (victimTarget === null || victimIdx < 0) {
+        break;
+      }
+      const chosenTarget: ProxyTrackTarget = victimTarget;
+      const victimBlock: RollingCacheBlock = chosenTarget.rollingBlocks[victimIdx];
+      victimBlock.aborted = true;
+      victimBlock.done = true;
+      this.wakeRollingBlockWaiters(victimBlock);
+      this.releaseRollingBlockBytes(victimBlock);
+      chosenTarget.rollingBlocks.splice(victimIdx, 1);
+      if (chosenTarget === target) {
+        evictedOnCurrentTarget = true;
+      }
+    }
+    return evictedOnCurrentTarget;
+  }
+
+  private buildRollingCachePlan(sess: DashProxySession, target: ProxyTrackTarget): RollingCachePlan {
+    const cfg: AppSettings = PrefsStore.settings();
+    return resolveRollingCachePlan({
+      isAudio: target.isAudio,
+      isCellular: NetUtil.isCellular(),
+      smoothPriority: cfg.smoothPriority,
+      dataSaverReadMode: cfg.dataSaverReadMode,
+      compactBufferMode: sess.compactBufferMode,
+      qualityId: target.qualityId,
+      width: target.width,
+      height: target.height,
+      bandwidth: target.bandwidth,
+      playbackSpeed: sess.playbackSpeed,
+      btrEnabled: cfg.btrEnabled
+    });
+  }
+
+  private buildRollingCandidateUrls(target: ProxyTrackTarget, plan: RollingCachePlan, blockSeq: number): string[] {
+    const resolved: string = target.head !== null ? target.head.resolvedUrl : '';
+    const baseUrls: string[] = this.buildCandidateUrls(target.primaryUrl, target.backupUrls, resolved);
+    const expanded: string[] = plan.rotateMultiCdn ? NetUtil.expandBtrCdnUrls(baseUrls) : baseUrls;
+    const pool: string[] = expanded.length > 0 ? expanded : baseUrls;
+    const healthy: string[] = [];
+    const slow: string[] = [];
+    const degraded: string[] = [];
+    for (let i = 0; i < pool.length; i++) {
+      const u: string = pool[i];
+      if (NetUtil.isHostBlacklisted(u)) {
+        degraded.push(u);
+      } else if (NetUtil.isHostSlow(u)) {
+        slow.push(u);
+      } else {
+        healthy.push(u);
+      }
+    }
+    const ordered: string[] = pickRoundRobinCandidates(healthy, slow, degraded, blockSeq, plan.rotateMultiCdn);
+    return ordered.length > 8 ? ordered.slice(0, 8) : ordered;
+  }
+
+  private countActiveRollingWorkers(target: ProxyTrackTarget): number {
+    let count: number = 0;
+    for (let i = 0; i < target.rollingBlocks.length; i++) {
+      const b: RollingCacheBlock = target.rollingBlocks[i];
+      if (!b.done && !b.failed && !b.aborted) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  private spawnRollingBlock(
+    sid: number,
+    sess: DashProxySession,
+    target: ProxyTrackTarget,
+    start: number,
+    end: number,
+    priorityDemand: boolean,
+    plan: RollingCachePlan
+  ): RollingCacheBlock {
+    const blockSeq: number = target.rollingSeq++;
+    const block: RollingCacheBlock = {
+      id: ++this.rollingBlockIdSeq,
+      start: start,
+      end: end,
+      receivedBytes: 0,
+      done: false,
+      failed: false,
+      aborted: false,
+      activeReaders: 0,
+      lastAccessTs: Date.now(),
+      chunks: [],
+      accountedBytes: 0,
+      activeUrl: '',
+      resolvedUrl: '',
+      contentType: target.contentType !== '' ? target.contentType : target.mimeType,
+      totalSize: target.totalSize,
+      headerReady: target.totalSize > 0,
+      priorityDemand: priorityDemand,
+      cancelAttemptFn: null,
+      cancelWorkerFn: null,
+      waiters: []
+    };
+    target.rollingBlocks.push(block);
+    void this.runRollingBlockWorker(sid, sess, target, block, plan, blockSeq);
+    return block;
+  }
+
+  private async fetchRollingBlockAttempt(
+    sess: DashProxySession,
+    target: ProxyTrackTarget,
+    block: RollingCacheBlock,
+    targetUrl: string,
+    expectedStart: number,
+    claimGate: (() => boolean) | null,
+    registerCancel: (fn: (() => void) | null) => void
+  ): Promise<RollingAttemptOutcome> {
+    const holder: RefCountedRcpSession = this.acquireMediaSession();
+    const rcpSess: rcp.Session = holder.session;
+    sess.activeUpstreamFetches += 1;
+    const rangeHdr: string = 'bytes=' + String(expectedStart) + '-' + String(block.end);
+    const attemptStartMs: number = Date.now();
+    let reqAborted: boolean = false;
+    let abortedExternally: boolean = false;
+    let upstreamStatus: number = 0;
+    let inRedirectResponse: boolean = false;
+    let rangeVerified: boolean = false;
+    let attemptReceived: number = 0;
+    let mergedHeaders: Record<string, string> = {};
+    let cachedContentRange: string = '';
+    let cachedContentType: string = '';
+    let sawRemoteError: boolean = false;
+
+    const req: rcp.Request = new rcp.Request(targetUrl, 'GET', this.buildUpstreamHeaders(rangeHdr));
+    const cancelReqInternal = (external: boolean): void => {
+      if (external) {
+        abortedExternally = true;
+      }
+      if (reqAborted) {
+        return;
+      }
+      reqAborted = true;
+      try {
+        rcpSess.cancel(req);
+      } catch (_ce) {
+      }
+    };
+    registerCancel(() => {
+      cancelReqInternal(true);
+    });
+
+    const events: rcp.HttpEventsHandler = {
+      onStatusCodeReceive: (code: number) => {
+        upstreamStatus = code;
+        if (code >= 300 && code < 400) {
+          inRedirectResponse = true;
+          mergedHeaders = {};
+          cachedContentRange = '';
+          cachedContentType = '';
+          return;
+        }
+        if (code === 206) {
+          inRedirectResponse = false;
+          return;
+        }
+        if (code >= 400 || (code >= 200 && code < 300 && code !== 206)) {
+          sawRemoteError = true;
+          cancelReqInternal(false);
+        }
+      },
+      onHeaderReceive: (rawHdr: rcp.ResponseHeaders) => {
+        if (reqAborted || block.aborted || rangeVerified) {
+          return;
+        }
+        if (upstreamStatus >= 400 || (upstreamStatus >= 200 && upstreamStatus < 300 && upstreamStatus !== 206)) {
+          sawRemoteError = true;
+          cancelReqInternal(false);
+          return;
+        }
+        const hm: Record<string, string> = this.normalizeHeaderMap(rawHdr);
+        const hasLocation: boolean = (hm['location'] ?? '') !== '';
+        const hasCr: boolean = (hm['content-range'] ?? '') !== '';
+        if (hasCr) {
+          inRedirectResponse = false;
+          cachedContentRange = hm['content-range'];
+        }
+        if ((hm['content-type'] ?? '') !== '') {
+          cachedContentType = hm['content-type'];
+        }
+        if ((inRedirectResponse && !hasCr) || (hasLocation && !hasCr)) {
+          mergedHeaders = {};
+          return;
+        }
+        this.mergeNormalizedHeaders(mergedHeaders, hm);
+      },
+      onDataReceive: (incomingData: ArrayBuffer): number => {
+        const len: number = incomingData.byteLength;
+        if (reqAborted || block.aborted || block.done || upstreamStatus >= 400 || len === 0) {
+          if (block.aborted && !reqAborted) {
+            cancelReqInternal(true);
+          }
+          return len;
+        }
+        if (!rangeVerified) {
+          if (this.isRejectedErrorHeader(mergedHeaders, rangeHdr)) {
+            sawRemoteError = true;
+            cancelReqInternal(false);
+            return len;
+          }
+          const crStr: string = (mergedHeaders['content-range'] ?? '') !== ''
+            ? mergedHeaders['content-range']
+            : cachedContentRange;
+          const crBounds: ParsedByteRange | null = crStr !== '' ? parseContentRangeBounds(crStr) : null;
+          const crTotal: number = crStr !== '' ? parseContentRangeTotal(crStr) : -1;
+          if (crBounds === null || crBounds.start !== expectedStart || crTotal <= 0) {
+            sawRemoteError = true;
+            cancelReqInternal(false);
+            return len;
+          }
+          if (claimGate !== null && !claimGate()) {
+            cancelReqInternal(true);
+            return len;
+          }
+          rangeVerified = true;
+          block.totalSize = crTotal;
+          if (target.totalSize <= 0) {
+            target.totalSize = crTotal;
+          }
+          if (crBounds.end < block.end) {
+            block.end = crBounds.end;
+          }
+          const ct: string = (mergedHeaders['content-type'] ?? '') !== ''
+            ? mergedHeaders['content-type']
+            : cachedContentType;
+          if (ct !== '') {
+            block.contentType = ct;
+            target.contentType = ct;
+          }
+          block.headerReady = true;
+          block.activeUrl = targetUrl;
+          this.recordSessionActiveUrl(sess, target, targetUrl);
+        }
+        const expectedBlockLen: number = block.end - block.start + 1;
+        const remain: number = expectedBlockLen - block.receivedBytes;
+        if (remain <= 0) {
+          block.done = true;
+          block.failed = false;
+          this.wakeRollingBlockWaiters(block);
+          return len;
+        }
+        const take: number = Math.min(len, remain);
+        block.chunks.push(new Uint8Array(incomingData.slice(0, take)));
+        block.receivedBytes += take;
+        block.accountedBytes += take;
+        this.totalRollingBytes += take;
+        attemptReceived += take;
+        if (block.receivedBytes >= expectedBlockLen) {
+          block.done = true;
+          block.failed = false;
+        }
+        this.wakeRollingBlockWaiters(block);
+        return len;
+      }
+    };
+
+    req.configuration = {
+      transfer: {
+        autoRedirect: true,
+        timeout: {
+          connectMs: 2800,
+          transferMs: target.isAudio ? 8500 : 11000,
+          inactivityMs: 4500
+        }
+      },
+      tracing: {
+        httpEventsHandler: events
+      }
+    };
+
+    try {
+      const resp: rcp.Response = await rcpSess.fetch(req);
+      if (upstreamStatus === 0 && resp.statusCode > 0) {
+        upstreamStatus = resp.statusCode;
+      }
+    } catch (_re) {
+      if (!block.aborted && !reqAborted) {
+        sawRemoteError = true;
+      }
+    } finally {
+      registerCancel(null);
+      sess.activeUpstreamFetches = Math.max(0, sess.activeUpstreamFetches - 1);
+      this.releaseMediaSession(holder);
+    }
+
+    const expectedBlockLen: number = block.end - block.start + 1;
+    const completedBlock: boolean = !block.aborted && block.receivedBytes >= expectedBlockLen && expectedBlockLen > 0;
+    return {
+      receivedBytes: attemptReceived,
+      upstreamStatus: upstreamStatus,
+      sawRemoteError: sawRemoteError,
+      abortedExternally: abortedExternally,
+      completedBlock: completedBlock,
+      elapsedMs: Date.now() - attemptStartMs
+    };
+  }
+
+  private async runRollingBlockWorker(
+    sid: number,
+    sess: DashProxySession,
+    target: ProxyTrackTarget,
+    block: RollingCacheBlock,
+    plan: RollingCachePlan,
+    blockSeq: number
+  ): Promise<void> {
+    let finishedOk: boolean = false;
+    let lastWinUrl: string = '';
+    try {
+      for (let round = 0; round < 2 && !block.aborted && !block.done; round++) {
+        if (this.sessions.get(sid) !== sess) {
+          block.aborted = true;
+          break;
+        }
+        const candidates: string[] = this.buildRollingCandidateUrls(target, plan, blockSeq + round);
+        if (candidates.length === 0) {
+          break;
+        }
+        for (let ui = 0; ui < candidates.length && !block.aborted && !block.done; ui++) {
+          if (this.sessions.get(sid) !== sess) {
+            block.aborted = true;
+            break;
+          }
+          const expectedStart: number = block.start + block.receivedBytes;
+          if (expectedStart > block.end) {
+            finishedOk = true;
+            break;
+          }
+
+          // 冷跳首需求块启用双镜像对冲：主节点 800ms 未出首字节立即并发打向第二健康镜像，谁先出字节谁接管
+          const useHedge: boolean = round === 0 &&
+            ui === 0 &&
+            block.priorityDemand &&
+            block.receivedBytes === 0 &&
+            candidates.length > 1 &&
+            plan.hedgeDelayMs > 0;
+          if (useHedge) {
+            const hedge: RollingHedgeState = {
+              winnerId: -1,
+              cancelPrimary: null,
+              cancelBackup: null,
+              p0Done: false,
+              hedgeTimer: -1,
+              backupPromise: null
+            };
+
+            const cancelBoth = (): void => {
+              if (hedge.hedgeTimer >= 0) {
+                clearTimeout(hedge.hedgeTimer);
+                hedge.hedgeTimer = -1;
+              }
+              if (hedge.cancelPrimary !== null) {
+                hedge.cancelPrimary();
+              }
+              if (hedge.cancelBackup !== null) {
+                hedge.cancelBackup();
+              }
+            };
+            block.cancelWorkerFn = cancelBoth;
+            block.cancelAttemptFn = () => {
+              if (hedge.winnerId === 1 && hedge.cancelBackup !== null) {
+                hedge.cancelBackup();
+              } else if (hedge.cancelPrimary !== null) {
+                hedge.cancelPrimary();
+              }
+            };
+
+            const claimPrimary = (): boolean => {
+              if (block.aborted) {
+                return false;
+              }
+              if (hedge.winnerId === -1) {
+                hedge.winnerId = 0;
+                if (hedge.hedgeTimer >= 0) {
+                  clearTimeout(hedge.hedgeTimer);
+                  hedge.hedgeTimer = -1;
+                }
+                if (hedge.cancelBackup !== null) {
+                  hedge.cancelBackup();
+                }
+                return true;
+              }
+              return hedge.winnerId === 0;
+            };
+            const claimBackup = (): boolean => {
+              if (block.aborted) {
+                return false;
+              }
+              if (hedge.winnerId === -1) {
+                hedge.winnerId = 1;
+                if (hedge.cancelPrimary !== null) {
+                  hedge.cancelPrimary();
+                }
+                return true;
+              }
+              return hedge.winnerId === 1;
+            };
+
+            const p0: Promise<RollingAttemptOutcome> = this.fetchRollingBlockAttempt(
+              sess,
+              target,
+              block,
+              candidates[0],
+              expectedStart,
+              claimPrimary,
+              (fn: (() => void) | null) => {
+                hedge.cancelPrimary = fn;
+              }
+            ).finally(() => {
+              hedge.p0Done = true;
+            });
+
+            hedge.hedgeTimer = setTimeout(() => {
+              hedge.hedgeTimer = -1;
+              if (hedge.winnerId < 0 && !hedge.p0Done && !block.aborted && !block.done && this.sessions.get(sid) === sess) {
+                hedge.backupPromise = this.fetchRollingBlockAttempt(
+                  sess,
+                  target,
+                  block,
+                  candidates[1],
+                  expectedStart,
+                  claimBackup,
+                  (fn: (() => void) | null) => {
+                    hedge.cancelBackup = fn;
+                  }
+                );
+              }
+            }, plan.hedgeDelayMs);
+
+            const r0: RollingAttemptOutcome = await p0;
+            if (hedge.hedgeTimer >= 0) {
+              clearTimeout(hedge.hedgeTimer);
+              hedge.hedgeTimer = -1;
+            }
+            const r1: RollingAttemptOutcome | null = hedge.backupPromise !== null ? await hedge.backupPromise : null;
+            block.cancelAttemptFn = null;
+            if (block.aborted) {
+              break;
+            }
+
+            if (hedge.winnerId === 0 || hedge.winnerId === 1) {
+              const winUrl: string = hedge.winnerId === 1 ? candidates[1] : candidates[0];
+              const winRes: RollingAttemptOutcome = (hedge.winnerId === 1 && r1 !== null) ? r1 : r0;
+              if (hedge.winnerId === 1) {
+                NetUtil.reportHostSlow(candidates[0]);
+                this.clearStaleResolvedUrl(target, candidates[0]);
+              }
+              if (winRes.completedBlock || block.done) {
+                finishedOk = true;
+                lastWinUrl = winUrl;
+                let isSlowWin: boolean = false;
+                if (!target.isAudio && winRes.receivedBytes >= VIDEO_SPEED_SAMPLE_MIN_BYTES) {
+                  isSlowWin = this.evaluateVideoChunkSpeed(
+                    winUrl,
+                    winRes.receivedBytes,
+                    winRes.elapsedMs,
+                    sess,
+                    target,
+                    Math.max(1, plan.maxConcurrentWorkers)
+                  );
+                }
+                if (isSlowWin) {
+                  this.clearStaleResolvedUrl(target, winUrl);
+                } else {
+                  NetUtil.reportHostSuccess(winUrl, false);
+                  if (target.head !== null && target.head.resolvedUrl === '' && !NetUtil.isHostSlow(winUrl)) {
+                    target.head.resolvedUrl = winUrl;
+                  }
+                }
+                break;
+              }
+              if (!winRes.abortedExternally && (winRes.sawRemoteError || winRes.upstreamStatus >= 400)) {
+                this.reportUpstreamErrorUrl(winUrl, winRes.upstreamStatus);
+                this.clearStaleResolvedUrl(target, winUrl);
+              }
+            } else {
+              if (r0.sawRemoteError || r0.upstreamStatus >= 400) {
+                this.reportUpstreamErrorUrl(candidates[0], r0.upstreamStatus);
+                this.clearStaleResolvedUrl(target, candidates[0]);
+              }
+              if (r1 !== null && (r1.sawRemoteError || r1.upstreamStatus >= 400)) {
+                this.reportUpstreamErrorUrl(candidates[1], r1.upstreamStatus);
+                this.clearStaleResolvedUrl(target, candidates[1]);
+              }
+            }
+            if (r1 !== null) {
+              ui = 1;
+            }
+            continue;
+          }
+
+          const url: string = candidates[ui];
+          let cancelSingle: (() => void) | null = null;
+          block.cancelWorkerFn = () => {
+            if (cancelSingle !== null) {
+              cancelSingle();
+            }
+          };
+          block.cancelAttemptFn = () => {
+            if (cancelSingle !== null) {
+              cancelSingle();
+            }
+          };
+          const res: RollingAttemptOutcome = await this.fetchRollingBlockAttempt(
+            sess,
+            target,
+            block,
+            url,
+            expectedStart,
+            null,
+            (fn: (() => void) | null) => {
+              cancelSingle = fn;
+            }
+          );
+          block.cancelAttemptFn = null;
+          if (block.aborted) {
+            break;
+          }
+          if (res.completedBlock || block.done) {
+            finishedOk = true;
+            lastWinUrl = url;
+            let isSlowNode: boolean = false;
+            if (!target.isAudio && res.receivedBytes >= VIDEO_SPEED_SAMPLE_MIN_BYTES) {
+              isSlowNode = this.evaluateVideoChunkSpeed(
+                url,
+                res.receivedBytes,
+                res.elapsedMs,
+                sess,
+                target,
+                Math.max(1, plan.maxConcurrentWorkers)
+              );
+            }
+            if (isSlowNode) {
+              this.clearStaleResolvedUrl(target, url);
+            } else {
+              NetUtil.reportHostSuccess(url, false);
+              if (target.head !== null && target.head.resolvedUrl === '' && !NetUtil.isHostSlow(url)) {
+                target.head.resolvedUrl = url;
+              }
+            }
+            break;
+          }
+          if (!res.abortedExternally && (res.sawRemoteError || res.upstreamStatus >= 400)) {
+            this.reportUpstreamErrorUrl(url, res.upstreamStatus);
+            this.clearStaleResolvedUrl(target, url);
+          }
+        }
+      }
+
+      if (finishedOk && !block.aborted) {
+        block.done = true;
+        block.failed = false;
+        block.resolvedUrl = lastWinUrl;
+        this.consecutiveUpstreamFailures = 0;
+        sess.upstreamErrors = 0;
+        if (lastWinUrl !== '') {
+          if (lastWinUrl === target.primaryUrl) {
+            sess.primaryHit = true;
+          } else {
+            sess.backupHit = true;
+          }
+        }
+        this.wakeRollingBlockWaiters(block);
+        if (this.sessions.get(sid) === sess) {
+          const evictedCurrent: boolean = this.evictRollingCache(target, plan);
+          const topSid: number = this.resolveActiveRollingSessionId();
+          const ageMs: number = sess.lastDeliveryMs > 0 ? Math.max(0, Date.now() - sess.lastDeliveryMs) : -1;
+          if (shouldAllowRollingReadAhead(sid, topSid, ageMs, evictedCurrent) &&
+            target.readAheadAnchor > 0 && target.totalSize > 0 && target.readAheadAnchor < target.totalSize) {
+            this.pumpRollingReadAhead(sid, sess, target, target.readAheadAnchor);
+          }
+        }
+        return;
+      }
+    } finally {
+      block.cancelAttemptFn = null;
+      block.cancelWorkerFn = null;
+      if (!block.done) {
+        block.done = true;
+        block.failed = true;
+      }
+      this.wakeRollingBlockWaiters(block);
+    }
+  }
+
+  private pumpRollingReadAhead(
+    sid: number,
+    sess: DashProxySession,
+    target: ProxyTrackTarget,
+    anchorOffset: number
+  ): void {
+    if (this.sessions.get(sid) !== sess || target.totalSize <= 0 || anchorOffset < 0 || anchorOffset >= target.totalSize) {
+      return;
+    }
+    const topSid: number = this.resolveActiveRollingSessionId();
+    const ageMs: number = sess.lastDeliveryMs > 0 ? Math.max(0, Date.now() - sess.lastDeliveryMs) : -1;
+    if (!shouldAllowRollingReadAhead(sid, topSid, ageMs, false)) {
+      return;
+    }
+    const plan: RollingCachePlan = this.buildRollingCachePlan(sess, target);
+    if (!plan.enabled || plan.chunkBytes <= 0 || plan.readAheadBytes <= 0 || plan.maxConcurrentWorkers <= 0) {
+      return;
+    }
+    const activeCount: number = this.countActiveRollingWorkers(target);
+    const slotsLeft: number = plan.maxConcurrentWorkers - activeCount;
+    if (slotsLeft <= 0) {
+      return;
+    }
+    const spans: ByteSpan[] = planReadAheadSpans(
+      this.toRollingMetas(target.rollingBlocks),
+      anchorOffset,
+      target.totalSize,
+      plan.chunkBytes,
+      plan.readAheadBytes,
+      slotsLeft
+    );
+    if (spans.length === 0) {
+      return;
+    }
+    this.evictRollingCache(target, plan);
+    for (let i = 0; i < spans.length; i++) {
+      this.spawnRollingBlock(sid, sess, target, spans[i].start, spans[i].end, false, plan);
+    }
+  }
+
+  /**
+   * 有界滑动预读与冷跳双镜像对冲服务引擎：
+   * - 针对 HiStreamer 逐 sidx 分片串行 Range 请求，将后续 6~8MB 视频（640KB 块多镜像并发）与 1MB 音频提前读入有界 RAM；
+   * - 命中预读块时 <1ms 回环直出，彻底消除播中分片间网络抖动与音频高频小包往返；
+   * - 拖动进度条冷跳时 0ms 中止远距旧预读、并行并发拉取目标分片并启用 800ms 双镜像对冲，大幅缩短拖动加载时长；
+   * - 开放区间或超大分片优先直出已缓存前缀再无缝衔接尾段代理，兼容原生保调侧路与 BTR。
+   */
+  private async tryServeViaRollingCache(
+    conn: socket.TCPSocketConnection,
+    sid: number,
+    sess: DashProxySession,
+    target: ProxyTrackTarget,
+    rangeHdr: string,
+    isConnDead: () => boolean,
+    setActiveCancel: (fn: (() => void) | null) => void
+  ): Promise<boolean> {
+    const plan: RollingCachePlan = this.buildRollingCachePlan(sess, target);
+    if (!plan.enabled || plan.chunkBytes <= 0) {
+      return false;
+    }
+    const isRangeReq: boolean = rangeHdr !== '';
+    const parsed: ParsedByteRange | null = isRangeReq
+      ? parseHttpRangeHeader(rangeHdr)
+      : { start: 0, end: -1 };
+    if (parsed === null) {
+      return false;
+    }
+    if (target.totalSize <= 0 && target.head !== null && target.head.totalSize > 0) {
+      target.totalSize = target.head.totalSize;
+    }
+    if (target.totalSize > 0 && parsed.start >= target.totalSize) {
+      return false;
+    }
+
+    const reqStart: number = parsed.start;
+    const reqEnd: number = parsed.end;
+    const isDemandManaged: boolean = reqEnd >= reqStart && (reqEnd - reqStart + 1) <= MAX_ROLLING_DEMAND_BYTES;
+    if (!isDemandManaged) {
+      if (target.totalSize <= 0) {
+        return false;
+      }
+      const existingIdx: number = findCoveringBlockIndex(this.toRollingMetas(target.rollingBlocks), reqStart);
+      if (existingIdx < 0) {
+        return false;
+      }
+    }
+
+    if (!sess.isStandaloneAudio && !target.isAudio && this.activeForegroundSid !== sid) {
+      this.promoteRollingForegroundSession(sid);
+    }
+
+    target.lastReadOffset = reqStart;
+    this.abortDistantRollingBlocks(target, reqStart, plan);
+
+    let demandEnd: number = reqEnd >= reqStart
+      ? (target.totalSize > 0 ? Math.min(reqEnd, target.totalSize - 1) : reqEnd)
+      : (target.totalSize > 0 ? Math.min(target.totalSize - 1, reqStart + plan.chunkBytes - 1) : (reqStart + plan.chunkBytes - 1));
+    if (demandEnd < reqStart) {
+      return false;
+    }
+
+    let firstBlockIdx: number = findCoveringBlockIndex(this.toRollingMetas(target.rollingBlocks), reqStart);
+    const wasImmediateRamHit: boolean = firstBlockIdx >= 0 &&
+      target.rollingBlocks[firstBlockIdx].receivedBytes > (reqStart - target.rollingBlocks[firstBlockIdx].start);
+
+    if (isDemandManaged) {
+      const metasNow: RollingBlockMeta[] = this.toRollingMetas(target.rollingBlocks);
+      const uncoveredDemand: ByteSpan[] = computeMissingReadAheadSpans(
+        metasNow,
+        reqStart,
+        demandEnd,
+        plan.chunkBytes,
+        target.isAudio ? 1 : 3
+      );
+      if (uncoveredDemand.length > 0) {
+        let launchWindowEnd: number = demandEnd;
+        if (target.totalSize > 0) {
+          const spanLen: number = demandEnd - reqStart + 1;
+          const alignedLen: number = Math.ceil(spanLen / plan.chunkBytes) * plan.chunkBytes;
+          launchWindowEnd = Math.min(target.totalSize - 1, reqStart + alignedLen - 1);
+        } else {
+          launchWindowEnd = Math.min(demandEnd, reqStart + plan.chunkBytes - 1);
+        }
+        const maxDemandSpans: number = target.isAudio ? 1 : Math.min(3, Math.max(plan.maxConcurrentWorkers, 2));
+        const missingSpans: ByteSpan[] = computeMissingReadAheadSpans(
+          metasNow,
+          reqStart,
+          launchWindowEnd,
+          plan.chunkBytes,
+          maxDemandSpans
+        );
+        if (missingSpans.length > 0) {
+          this.evictRollingCache(target, plan);
+          for (let i = 0; i < missingSpans.length; i++) {
+            this.spawnRollingBlock(sid, sess, target, missingSpans[i].start, missingSpans[i].end, true, plan);
+          }
+        }
+      }
+      firstBlockIdx = findCoveringBlockIndex(this.toRollingMetas(target.rollingBlocks), reqStart);
+    }
+
+    if (firstBlockIdx < 0) {
+      return false;
+    }
+    const firstBlock: RollingCacheBlock = target.rollingBlocks[firstBlockIdx];
+    firstBlock.lastAccessTs = Date.now();
+    firstBlock.activeReaders += 1;
+    let firstReady: boolean = false;
+    setActiveCancel(() => {
+      this.wakeRollingBlockWaiters(firstBlock);
+    });
+    try {
+      const needRelBytes: number = (reqStart - firstBlock.start) + 1;
+      const isCellNow: boolean = NetUtil.isCellular();
+      const maxInitialWaitMs: number = isCellNow ? 5200 : 3800;
+      const waitDeadline: number = Date.now() + maxInitialWaitMs;
+      while (
+        !isConnDead() &&
+        !firstBlock.failed &&
+        !firstBlock.aborted &&
+        (firstBlock.receivedBytes < needRelBytes || target.totalSize <= 0)
+      ) {
+        if (firstBlock.done) {
+          break;
+        }
+        const leftMs: number = waitDeadline - Date.now();
+        if (leftMs <= 0) {
+          break;
+        }
+        await this.waitForRollingBlockProgress(firstBlock, needRelBytes, true, Math.min(1200, leftMs), isConnDead);
+        if (firstBlock.totalSize > 0 && target.totalSize <= 0) {
+          target.totalSize = firstBlock.totalSize;
+        }
+      }
+      if (firstBlock.totalSize > 0 && target.totalSize <= 0) {
+        target.totalSize = firstBlock.totalSize;
+      }
+      if (isConnDead()) {
+        return true;
+      }
+      firstReady = !firstBlock.failed &&
+        !firstBlock.aborted &&
+        target.totalSize > 0 &&
+        firstBlock.receivedBytes >= needRelBytes;
+    } finally {
+      firstBlock.activeReaders = Math.max(0, firstBlock.activeReaders - 1);
+      setActiveCancel(null);
+    }
+
+    if (!firstReady) {
+      return false;
+    }
+
+    const actualEnd: number = reqEnd >= 0
+      ? Math.min(reqEnd, target.totalSize - 1)
+      : (target.totalSize - 1);
+    if (actualEnd < reqStart) {
+      return false;
+    }
+
+    if (isDemandManaged && target.totalSize > 0) {
+      // 仅当当前请求区间 [reqStart..actualEnd] 仍有未覆盖字节时才补发需求块，严禁全量 RAM 命中时向尾部派生零碎小块
+      const metasAfterFirst: RollingBlockMeta[] = this.toRollingMetas(target.rollingBlocks);
+      const stillMissingDemand: ByteSpan[] = computeMissingReadAheadSpans(
+        metasAfterFirst,
+        reqStart,
+        actualEnd,
+        plan.chunkBytes,
+        target.isAudio ? 1 : 3
+      );
+      if (stillMissingDemand.length > 0) {
+        const spanLen: number = actualEnd - reqStart + 1;
+        const alignedLen: number = Math.ceil(spanLen / plan.chunkBytes) * plan.chunkBytes;
+        const alignedWindowEnd: number = Math.min(target.totalSize - 1, reqStart + alignedLen - 1);
+        const remainSpans: ByteSpan[] = computeMissingReadAheadSpans(
+          metasAfterFirst,
+          reqStart,
+          alignedWindowEnd,
+          plan.chunkBytes,
+          target.isAudio ? 1 : 3
+        );
+        for (let i = 0; i < remainSpans.length; i++) {
+          this.spawnRollingBlock(sid, sess, target, remainSpans[i].start, remainSpans[i].end, true, plan);
+        }
+      }
+    }
+
+    const totalRespLen: number = actualEnd - reqStart + 1;
+    const contentType: string = target.contentType !== '' ? target.contentType : target.mimeType;
+    const enc: util.TextEncoder = util.TextEncoder.create('utf-8');
+    const statusLine: string = isRangeReq ? '206 Partial Content' : '200 OK';
+    let respHdr: string =
+      'HTTP/1.1 ' + statusLine + '\r\n' +
+      'Content-Type: ' + contentType + '\r\n' +
+      'Accept-Ranges: bytes\r\n' +
+      'Access-Control-Allow-Origin: *\r\n';
+    if (isRangeReq) {
+      respHdr += 'Content-Range: bytes ' + String(reqStart) + '-' + String(actualEnd) + '/' + String(target.totalSize) + '\r\n';
+    }
+    respHdr += 'Content-Length: ' + String(totalRespLen) + '\r\n' +
+      'Connection: close\r\n\r\n';
+
+    let writerDead: boolean = false;
+    let watchedBlock: RollingCacheBlock | null = null;
+    const writer: CoalescedTcpWriter = this.createWriterForTarget(conn, target, isConnDead, () => {
+      writerDead = true;
+      if (watchedBlock !== null) {
+        this.wakeRollingBlockWaiters(watchedBlock);
+      }
+    });
+    setActiveCancel(() => {
+      writer.abort();
+      if (watchedBlock !== null) {
+        this.wakeRollingBlockWaiters(watchedBlock);
+      }
+    });
+
+    try {
+      writer.enqueue(enc.encodeInto(respHdr));
+      sess.lastDeliveryMs = Date.now();
+      if (wasImmediateRamHit) {
+        sess.ramHits += 1;
+      }
+
+      let cursor: number = reqStart;
+      let spawnGuardCursor: number = -1;
+      let spawnGuardCount: number = 0;
+      while (cursor <= actualEnd && !isConnDead() && !writerDead && !writer.hasError()) {
+        let bIdx: number = findCoveringBlockIndex(this.toRollingMetas(target.rollingBlocks), cursor);
+        if (bIdx < 0) {
+          if (!isDemandManaged) {
+            break;
+          }
+          if (spawnGuardCursor === cursor) {
+            spawnGuardCount += 1;
+          } else {
+            spawnGuardCursor = cursor;
+            spawnGuardCount = 1;
+          }
+          if (spawnGuardCount > 2) {
+            break;
+          }
+          const spanEnd: number = Math.min(target.totalSize - 1, cursor + plan.chunkBytes - 1);
+          this.evictRollingCache(target, plan);
+          this.spawnRollingBlock(sid, sess, target, cursor, spanEnd, true, plan);
+          bIdx = findCoveringBlockIndex(this.toRollingMetas(target.rollingBlocks), cursor);
+          if (bIdx < 0) {
+            break;
+          }
+        }
+
+        const block: RollingCacheBlock = target.rollingBlocks[bIdx];
+        block.lastAccessTs = Date.now();
+        block.activeReaders += 1;
+        watchedBlock = block;
+        let fellBackFromBlock: boolean = false;
+        let stallBreaks: number = 0;
+        let rateWinStartMs: number = Date.now();
+        let rateWinStartBytes: number = cursor;
+        try {
+          const blockCapEnd: number = Math.min(actualEnd, block.end);
+          while (cursor <= blockCapEnd && !isConnDead() && !writerDead && !writer.hasError()) {
+            const availEnd: number = block.start + block.receivedBytes - 1;
+            if (availEnd >= cursor && block.chunks.length > 0) {
+              const sendEnd: number = Math.min(blockCapEnd, availEnd);
+              writer.enqueue(this.copyRollingBlockRange(block, cursor, sendEnd));
+              sess.lastDeliveryMs = Date.now();
+              cursor = sendEnd + 1;
+              const nowWin: number = Date.now();
+              const winElapsed: number = nowWin - rateWinStartMs;
+              if (winElapsed >= 1200) {
+                const winBytes: number = cursor - rateWinStartBytes;
+                if (!block.done && !block.failed && !block.aborted &&
+                  shouldBreakSlowPrewarmWait(winBytes, winElapsed, NetUtil.isCellular())) {
+                  stallBreaks += 1;
+                  const slowUrl: string = block.activeUrl !== '' ? block.activeUrl : block.resolvedUrl;
+                  if (slowUrl !== '') {
+                    NetUtil.reportHostSlow(slowUrl);
+                    this.clearStaleResolvedUrl(target, slowUrl);
+                  }
+                  if (block.cancelAttemptFn !== null) {
+                    block.cancelAttemptFn();
+                  }
+                  rateWinStartMs = nowWin;
+                  rateWinStartBytes = cursor;
+                  if (stallBreaks >= 2) {
+                    fellBackFromBlock = true;
+                    break;
+                  }
+                } else {
+                  stallBreaks = 0;
+                  rateWinStartMs = nowWin;
+                  rateWinStartBytes = cursor;
+                }
+              }
+              if (writer.isBackpressured()) {
+                await writer.waitForDrain();
+              }
+              continue;
+            }
+            if (block.done || block.failed || block.aborted) {
+              fellBackFromBlock = true;
+              break;
+            }
+            const prevBytes: number = block.receivedBytes;
+            const waitStartMs: number = Date.now();
+            const isCellNow: boolean = NetUtil.isCellular();
+            const waitSliceMs: number = isCellNow ? 2200 : 1200;
+            const needBytesInBlock: number = (cursor - block.start) + 1;
+            await this.waitForRollingBlockProgress(block, needBytesInBlock, false, waitSliceMs, isConnDead);
+            const nowAfterWait: number = Date.now();
+            const deltaBytes: number = block.receivedBytes - prevBytes;
+            const waitElapsedMs: number = nowAfterWait - waitStartMs;
+            const winElapsedMs: number = nowAfterWait - rateWinStartMs;
+            const winDeltaBytes: number = Math.max(0, (block.start + block.receivedBytes) - rateWinStartBytes);
+            const windowTrickle: boolean = winElapsedMs >= 1200 &&
+              shouldBreakSlowPrewarmWait(winDeltaBytes, winElapsedMs, isCellNow);
+            if (!block.done && !block.failed && !block.aborted &&
+              (shouldBreakSlowPrewarmWait(deltaBytes, waitElapsedMs, isCellNow) || windowTrickle)) {
+              stallBreaks += 1;
+              const slowUrl: string = block.activeUrl !== '' ? block.activeUrl : block.resolvedUrl;
+              if (slowUrl !== '') {
+                NetUtil.reportHostSlow(slowUrl);
+                this.clearStaleResolvedUrl(target, slowUrl);
+              }
+              if (block.cancelAttemptFn !== null) {
+                block.cancelAttemptFn();
+              }
+              rateWinStartMs = nowAfterWait;
+              rateWinStartBytes = Math.max(cursor, block.start + block.receivedBytes);
+              if (stallBreaks >= 2) {
+                fellBackFromBlock = true;
+                break;
+              }
+            }
+          }
+        } finally {
+          block.activeReaders = Math.max(0, block.activeReaders - 1);
+          watchedBlock = null;
+        }
+        if (fellBackFromBlock && cursor <= actualEnd) {
+          break;
+        }
+      }
+
+      if (cursor <= actualEnd && !isConnDead() && !writerDead && !writer.hasError()) {
+        const resolved: string = target.head !== null ? target.head.resolvedUrl : '';
+        const urls: string[] = this.buildCandidateUrls(target.primaryUrl, target.backupUrls, resolved);
+        await this.streamBoundedTailWithFailover(
+          writer,
+          sess,
+          target,
+          urls,
+          cursor,
+          actualEnd,
+          isConnDead,
+          setActiveCancel
+        );
+      }
+    } finally {
+      if (!isConnDead() && !writer.hasError()) {
+        await writer.finish();
+      }
+      setActiveCancel(null);
+    }
+
+    this.evictRollingCache(target, plan);
+    if (!isConnDead() && !writer.hasError() && target.totalSize > 0 && actualEnd + 1 < target.totalSize) {
+      target.readAheadAnchor = actualEnd + 1;
+      this.pumpRollingReadAhead(sid, sess, target, actualEnd + 1);
+    }
+    return true;
   }
 
   private clearStaleResolvedUrl(target: ProxyTrackTarget, failedUrl: string): void {
@@ -2654,6 +4186,9 @@ export class LocalMpdServer {
                 if (job.idx === nextCommitIdx) {
                   flushJobBufferToWriter(job);
                   writer.enqueue(copy);
+                  if (sess !== undefined) {
+                    sess.lastDeliveryMs = Date.now();
+                  }
                   job.writtenToDownstream += take;
                   totalBytesDelivered += take;
                 } else {
@@ -3054,6 +4589,9 @@ export class LocalMpdServer {
             }
             const take: number = Math.min(len, remain);
             writer.enqueue(new Uint8Array(incomingData.slice(0, take)));
+            if (sess !== undefined) {
+              sess.lastDeliveryMs = Date.now();
+            }
             attemptSent += take;
             curStart += take;
             return len;
@@ -3074,6 +4612,9 @@ export class LocalMpdServer {
           }
         };
 
+        if (sess !== undefined) {
+          sess.activeUpstreamFetches += 1;
+        }
         try {
           await rcpSess.fetch(req);
         } catch (_re) {
@@ -3081,6 +4622,9 @@ export class LocalMpdServer {
             sawRemoteError = true;
           }
         } finally {
+          if (sess !== undefined) {
+            sess.activeUpstreamFetches = Math.max(0, sess.activeUpstreamFetches - 1);
+          }
           writer.setOnWriteError(() => {});
           setActiveCancel(() => {
             writer.abort();
@@ -3230,19 +4774,29 @@ export class LocalMpdServer {
         }
         for (let ui = 0; ui < urls.length; ui++) {
           this.recordSessionActiveUrl(sess, target, urls[ui]);
-          const res: BoundedChunkResult = await this.fetchBoundedFirstChunk(
-            writer,
-            urls[ui],
-            isRangeReq,
-            reqStart,
-            reqEnd,
-            chunkWindowBytes,
-            target.mimeType,
-            target.isAudio,
-            isConnDead,
-            setActiveCancel
-          );
+          sess.activeUpstreamFetches += 1;
+          let res: BoundedChunkResult;
+          try {
+            res = await this.fetchBoundedFirstChunk(
+              writer,
+              urls[ui],
+              isRangeReq,
+              reqStart,
+              reqEnd,
+              chunkWindowBytes,
+              target.mimeType,
+              target.isAudio,
+              isConnDead,
+              setActiveCancel
+            );
+          } finally {
+            sess.activeUpstreamFetches = Math.max(0, sess.activeUpstreamFetches - 1);
+          }
           if (res.headersSent) {
+            sess.lastDeliveryMs = Date.now();
+            if (res.totalSize > 0 && target.totalSize <= 0) {
+              target.totalSize = res.totalSize;
+            }
             const firstChunkTargetLen: number = res.actualEnd >= reqStart
               ? (Math.min(res.actualEnd, reqStart + chunkWindowBytes - 1) - reqStart + 1)
               : -1;
@@ -3252,13 +4806,15 @@ export class LocalMpdServer {
             if (firstChunkHealthy) {
               this.consecutiveUpstreamFailures = 0;
               sess.upstreamErrors = 0;
-              NetUtil.reportHostSuccess(urls[ui], false);
               if (!target.isAudio && res.sentBytes >= VIDEO_SPEED_SAMPLE_MIN_BYTES) {
                 firstChunkSlow = this.evaluateVideoChunkSpeed(urls[ui], res.sentBytes, res.elapsedMs, sess, target);
               }
+              if (!firstChunkSlow) {
+                NetUtil.reportHostSuccess(urls[ui], false);
+              }
               if (firstChunkSlow && urls.length > 1) {
                 this.clearStaleResolvedUrl(target, urls[ui]);
-              } else if (target.head !== null && target.head.resolvedUrl === '') {
+              } else if (!firstChunkSlow && target.head !== null && target.head.resolvedUrl === '' && !NetUtil.isHostSlow(urls[ui])) {
                 target.head.resolvedUrl = urls[ui];
               }
               if (urls[ui] === target.primaryUrl) {
@@ -3691,6 +5247,10 @@ export class LocalMpdServer {
         }
         if (resp.statusCode >= 200 && resp.statusCode < 300) {
           NetUtil.reportHostSuccess(urls[ui], false);
+          const uLenNum: number = uLen !== '' ? Number(uLen) : -1;
+          if (Number.isFinite(uLenNum) && uLenNum > 0 && target.totalSize <= 0) {
+            target.totalSize = Math.floor(uLenNum);
+          }
           let hdr: string =
             'HTTP/1.1 200 OK\r\n' +
             'Content-Type: ' + (hm['content-type'] ?? target.mimeType) + '\r\n' +
@@ -3807,6 +5367,7 @@ export class LocalMpdServer {
 
           const hit: boolean = await this.tryServeFromHeadCache(
             conn,
+            sid,
             sess,
             target,
             rangeHdr,
@@ -3826,6 +5387,21 @@ export class LocalMpdServer {
           }
 
           if (sess !== undefined) {
+            const rollingHit: boolean = await this.tryServeViaRollingCache(
+              conn,
+              sid,
+              sess,
+              target,
+              rangeHdr,
+              isConnDead,
+              setActiveCancel
+            );
+            if (rollingHit) {
+              return;
+            }
+            if (!sess.isStandaloneAudio && !target.isAudio && this.activeForegroundSid !== sid) {
+              this.promoteRollingForegroundSession(sid);
+            }
             await this.proxySegmentWithFailover(conn, sess, target, rangeHdr, isConnDead, setActiveCancel);
           }
           return;

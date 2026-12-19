@@ -14,8 +14,14 @@ import { NetUtil } from '../net/NetUtil';
 import { AppSettings, PrefsStore } from '../storage/PrefsStore';
 import { reconcileResumeWithActualDuration } from '../storage/WatchProgressHelper';
 import { LocalMpdServer } from './DashMpdBuilder';
+import {
+  DashBufferStrategy,
+  resolveDashPlaybackBufferStrategy,
+  shouldExtendMidStallGraceForProxy,
+  shouldPenalizeCdnOnProxyError
+} from './DashStreamCachePolicy';
 import { PitchAudioSidecar, PitchSidecarSyncContext } from './PitchAudioSidecar';
-import { computeEffectiveAvVolume } from './PitchAudioSyncRules';
+import { computeEffectiveAvVolume, resolveDirectFallbackAudioUrl } from './PitchAudioSyncRules';
 import {
   computeVideoRenderBox,
   evaluatePrematureCompletedState,
@@ -524,8 +530,15 @@ export class AvPlayerController implements SystemMediaHost {
     }
   }
 
-  private syncPitchAudioSidecar(): void {
-    const nativeSt: string = this.player !== null ? this.getNativeState(this.player) : this.currentState;
+  private buildPitchAudioSyncContext(knownNativeState?: string): PitchSidecarSyncContext {
+    const nativeSt: string = knownNativeState !== undefined && knownNativeState !== ''
+      ? knownNativeState
+      : (this.player !== null ? this.getNativeState(this.player) : this.currentState);
+    const directUrl: string = resolveDirectFallbackAudioUrl(
+      this.liveStreamMode,
+      this.activeSourceDirectUrl,
+      this.activePrimaryVideoUrl
+    );
     const backupUrls: string[] = [];
     if (this.activeSourceAudio !== null && this.activeSourceAudio.backupUrls.length > 0) {
       for (let i = 0; i < this.activeSourceAudio.backupUrls.length; i++) {
@@ -534,10 +547,10 @@ export class AvPlayerController implements SystemMediaHost {
           backupUrls.push(bu);
         }
       }
-    } else if (this.activeSourceFallbackDirectUrl !== '' && this.activeSourceFallbackDirectUrl !== this.activeSourceDirectUrl) {
+    } else if (this.activeSourceFallbackDirectUrl !== '' && this.activeSourceFallbackDirectUrl !== directUrl) {
       backupUrls.push(this.activeSourceFallbackDirectUrl);
     }
-    const ctx: PitchSidecarSyncContext = {
+    return {
       sourceKey: String(this.loadGen) + ':' + String(this.attemptGen),
       disposed: this.disposed,
       liveStreamMode: this.liveStreamMode,
@@ -551,13 +564,31 @@ export class AvPlayerController implements SystemMediaHost {
       seekPending: this.seekPending,
       currentPosMs: this.getBestResumePosMs(),
       activeDashSid: this.activeDashSid,
-      directAudioUrl: this.activeSourceDirectUrl,
+      directAudioUrl: directUrl,
       directBackupUrls: backupUrls,
       directMimeType: this.activeSourceAudio !== null && this.activeSourceAudio.mimeType !== ''
         ? this.activeSourceAudio.mimeType
         : 'audio/mp4'
     };
-    this.pitchSidecar.syncState(ctx);
+  }
+
+  private syncPitchAudioSidecar(knownNativeState?: string): void {
+    this.pitchSidecar.syncState(this.buildPitchAudioSyncContext(knownNativeState));
+  }
+
+  /** 在用户打开倍速选择面板时提前热身保调侧路（以 1.0x 原速直通就绪），消除首次倍速切换时的冷启停顿与变调瞬变 */
+  prewarmPitchAudio(): void {
+    if (this.disposed || this.liveStreamMode || this.remoteCastActive || this.player === null) {
+      return;
+    }
+    if (this.pitchSidecar.isOpenOrActive()) {
+      return;
+    }
+    const nativeSt: string = this.getNativeState(this.player);
+    if (nativeSt !== 'prepared' && nativeSt !== 'playing' && nativeSt !== 'paused') {
+      return;
+    }
+    this.pitchSidecar.prewarm(this.buildPitchAudioSyncContext(nativeSt));
   }
 
   isDisposed(): boolean {
@@ -1444,8 +1475,17 @@ export class AvPlayerController implements SystemMediaHost {
           return;
         }
         const curRate: number = Number(info[media.PlaybackInfoKey.DOWNLOAD_RATE] ?? 0);
-        if (curRate >= 64000) {
-          // 弱网高码率确有实时下载流量，再给 1 次宽限期防误杀，超时仍卡死则切线/原位自愈（不采信历史平均速率防掩盖瞬时断流）
+        const isProxyNow: boolean = this.currentDashMode === 'proxy' && !this.liveStreamMode && this.activeDashSid > 0;
+        const proxyGraceOk: boolean = isProxyNow && shouldExtendMidStallGraceForProxy({
+          isProxyMode: true,
+          graceExtended: graceExtended,
+          proxyDead: proxyDead,
+          proxyErr: proxyErr,
+          lastDeliveryAgeMs: LocalMpdServer.shared().getSessionLastDeliveryAgeMs(this.activeDashSid),
+          activeFetches: LocalMpdServer.shared().getSessionActiveFetchCount(this.activeDashSid)
+        });
+        if (curRate >= 64000 || proxyGraceOk) {
+          // 弱网高码率确有实时下载流量，或本机代理近期仍在持续投递/活跃拉流时，再给 1 次宽限期防误杀重载
           this.armMidStallWatchdog(gen, attempt, true);
         } else {
           if (this.liveStreamMode && this.activePrimaryVideoUrl !== '') {
@@ -3775,6 +3815,9 @@ export class AvPlayerController implements SystemMediaHost {
       this.appliedNativeSpeedEnum = speedEnum;
       this.speedChangePending = false;
       this.clearSpeedDoneGuardTimer();
+      if (this.pitchSidecar.isOpenOrActive()) {
+        this.pitchSidecar.onTimeUpdate(this.getBestResumePosMs(), this.currentState === 'playing');
+      }
       const queued: number = this.pendingNativeSpeed;
       this.pendingNativeSpeed = -1;
       if (queued > 0 && this.mapSpeed(queued) !== this.appliedNativeSpeedEnum) {
@@ -4057,7 +4100,16 @@ export class AvPlayerController implements SystemMediaHost {
         NetUtil.reportHostFailure(this.activePrimaryVideoUrl);
       }
     } else if (this.currentDashMode === 'proxy' && !this.liveStreamMode) {
-      this.reportActiveHostsFailed('proxy-error-stage' + String(this.fallbackStage));
+      const hasProxyErr: boolean = this.activeDashSid > 0 && LocalMpdServer.shared().hasSessionUpstreamError(this.activeDashSid);
+      const ramHits: number = this.activeDashSid > 0 ? LocalMpdServer.shared().getSessionRamHitCount(this.activeDashSid) : 0;
+      if (shouldPenalizeCdnOnProxyError({
+        hasUpstreamError: hasProxyErr,
+        ramHits: ramHits,
+        firstFrameEmitted: this.firstFrameEmitted,
+        errorMsg: msg
+      })) {
+        this.reportActiveHostsFailed('proxy-error-stage' + String(this.fallbackStage));
+      }
     }
     DiagLog.record('PLAYER', 'error stage=' + String(this.fallbackStage) + ' mode=' + this.currentDashMode + ' qn=' + String(this.activeQualityId) + ' msg=' + msg);
 
@@ -4630,16 +4682,36 @@ export class AvPlayerController implements SystemMediaHost {
         await LocalMpdServer.shared().ensureHealthy();
         let mpdUrl: string = '';
         if (dashMode === 'hybrid') {
-          mpdUrl = await LocalMpdServer.shared().publishHybridDashSession(bundle, videoLadder, audioTrack, this.currentSpeed);
+          mpdUrl = await LocalMpdServer.shared().publishHybridDashSession(
+            bundle,
+            videoLadder,
+            audioTrack,
+            this.currentSpeed,
+            this.compactBufferMode
+          );
         } else if (dashMode === 'proxy') {
-          mpdUrl = await LocalMpdServer.shared().publishProxyDashSession(bundle, videoLadder, audioTrack, isSeekStart, this.currentSpeed);
+          mpdUrl = await LocalMpdServer.shared().publishProxyDashSession(
+            bundle,
+            videoLadder,
+            audioTrack,
+            isSeekStart,
+            this.currentSpeed,
+            this.compactBufferMode
+          );
         } else {
           mpdUrl = await LocalMpdServer.shared().publishDirectDashSession(bundle, videoLadder, audioTrack);
         }
         if (mpdUrl === '') {
           await LocalMpdServer.shared().restart();
           if (dashMode === 'proxy') {
-            mpdUrl = await LocalMpdServer.shared().publishProxyDashSession(bundle, videoLadder, audioTrack, isSeekStart, this.currentSpeed);
+            mpdUrl = await LocalMpdServer.shared().publishProxyDashSession(
+              bundle,
+              videoLadder,
+              audioTrack,
+              isSeekStart,
+              this.currentSpeed,
+              this.compactBufferMode
+            );
           } else {
             mpdUrl = await LocalMpdServer.shared().publishDirectDashSession(bundle, videoLadder, audioTrack);
           }
@@ -4659,30 +4731,27 @@ export class AvPlayerController implements SystemMediaHost {
         const startTrack: VideoStreamTrack = quickStartTrack !== null
           ? quickStartTrack
           : videoLadder[videoLadder.length - 1];
-        // 按华为官方流媒体优化标准：preferredBufferDuration 控制环形缓冲上限（N*1MB）；
-        // 1080P+/60fps/4K/HDR/8K 等高码率轨给满 20MB 环形缓冲以承载长按 2x/3x 倍速吞吐；
-        // Story 紧凑缓冲模式在高分辨率轨同样放宽至 14MB / 0.5s 复播水位，避免 0.2s 过低水位引发倍速高频微卡顿循环
-        const isHighResTrack: boolean = startTrack.id >= 112 || startTrack.height >= 1440 ||
-          startTrack.width >= 2560 || startTrack.bandwidth >= 4500000;
-        const bufDur: number = this.compactBufferMode
-          ? (isHighResTrack ? 14 : (startTrack.id >= 80 ? 10 : 5))
-          : (cfgNow.smoothPriority === 'on'
-            ? Math.min(12, Math.max(6, cfgNow.bufferDurationSec * 2))
-            : (isHighResTrack
-              ? 20
-              : (startTrack.id >= 80
-                ? Math.min(20, Math.max(18, cfgNow.bufferDurationSec * 3))
-                : Math.min(20, Math.max(12, cfgNow.bufferDurationSec * 2)))));
+        // 按华为官方流媒体优化标准：同时显式配置 preferredBufferDuration（环形缓冲上限）与
+        // preferredBufferDurationForPlaying（起播/拖动复播水位线），彻底消除未设置复播水线时
+        // HiStreamer 在拖动进度条后退回 5~15 秒重缓冲等待的卡顿问题
+        const bufPlan: DashBufferStrategy = resolveDashPlaybackBufferStrategy({
+          trackId: startTrack.id,
+          width: startTrack.width,
+          height: startTrack.height,
+          bandwidth: startTrack.bandwidth,
+          bufferDurationSec: cfgNow.bufferDurationSec,
+          compactBufferMode: this.compactBufferMode,
+          smoothPriority: cfgNow.smoothPriority,
+          isCellular: NetUtil.isCellular()
+        });
         const src: media.MediaSource = media.createMediaSourceWithUrl(mpdUrl, this.buildHeaders());
         const wantHdr: boolean = this.activeIsHdr && SafeArea.isDisplayHdrSupported();
         const strategy: media.PlaybackStrategy = {
-          preferredBufferDuration: bufDur,
+          preferredBufferDuration: bufPlan.preferredBufferDuration,
+          preferredBufferDurationForPlaying: bufPlan.preferredBufferDurationForPlaying,
           showFirstFrameOnPrepare: !isSeekStart,
           preferredHdr: wantHdr
         };
-        if (this.compactBufferMode) {
-          strategy.preferredBufferDurationForPlaying = isHighResTrack ? 0.5 : 0.2;
-        }
         if (startTrack.width > 0 && startTrack.height > 0) {
           strategy.preferredWidth = startTrack.width;
           strategy.preferredHeight = startTrack.height;
@@ -5495,13 +5564,15 @@ export class AvPlayerController implements SystemMediaHost {
     if (this.activeDashSid > 0) {
       LocalMpdServer.shared().setSessionPlaybackSpeed(this.activeDashSid, cleanSpeed);
     }
+    let knownSt: string | undefined = undefined;
     if (this.player !== null) {
       const st: string = this.getNativeState(this.player);
+      knownSt = st;
       if (st === 'prepared' || st === 'playing' || st === 'paused') {
         this.applyNativeSpeed(this.player, cleanSpeed, true);
       }
     }
-    this.syncPitchAudioSidecar();
+    this.syncPitchAudioSidecar(knownSt);
   }
 
   setVolume(vol: number): void {

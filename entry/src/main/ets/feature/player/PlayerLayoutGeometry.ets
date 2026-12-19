@@ -812,6 +812,101 @@ export function geoFsClockFloatingCornerInsets(input: FsClockFloatingCornerInput
   return { top: curTop, left: curLeft, right: baseSide };
 }
 
+/** 播放舞台顶部弹幕安全避让计算入参（融合状态栏安全区与物理摄像头刘海/挖孔实时坐标）。 */
+export interface DanmakuTopSafePadInput {
+  vp: PlayerViewport;
+  /** 当前窗口坐标系下的物理挖孔快照（来自 `SafeArea` 订阅 `TYPE_CUTOUT`） */
+  cutout: WindowCutoutSnapshot | null;
+  /** 检测到顶部物理刘海/挖孔侵入舞台时追加的呼吸间距（vp，默认 4） */
+  cutoutGapVp?: number;
+}
+
+/**
+ * 计算当前视频舞台顶边需要为物理摄像头刘海/挖孔让出的垂直安全高度（vp）：
+ * - 基于舞台在窗口坐标系中的真实区域 `[0, stageW] x [stageTopY, stageTopY + stageH]` 与 `TYPE_CUTOUT` 做 2D 相交判定；
+ * - 优先检测 `snap.top`（覆盖 MatePad Pro 13.2 等平板横屏顶部居中刘海与顶边打孔）；
+ * - 在平板/展开折叠屏等大屏形态（`vp.largeScreen` 或 `stageH >= 480`）下同步检测紧贴顶边的 `snap.left` / `snap.right`
+ *   （规避 HarmonyOS 按对角线象限将宽屏角落摄像头归入 `leftRect`/`rightRect` 导致的漏避让）；
+ * - 直板手机横屏全屏时摄像头位于左/右居中（`localTop >> 32`）且无顶边刘海，严格返回 0 保持零回归；
+ * - 竖屏非全屏时外层黑色顶衬已将舞台下推 `vp.topInset`，若刘海完全位于舞台顶边之上同样返回 0；
+ * - 平板倒置 180 度（刘海位于 `snap.bottom`）、无刘海平板、多窗未触顶或过渡期旧快照均返回 0。
+ */
+export function geoStageTopCutoutAvoidPad(input: DanmakuTopSafePadInput): number {
+  const snap: WindowCutoutSnapshot | null = input.cutout;
+  if (snap === null || !isCutoutSnapshotFreshForVp(snap, input.vp)) {
+    return 0;
+  }
+
+  const winW: number = snap.winW;
+  const winH: number = snap.winH;
+  const stagePinnedToTop: boolean = input.vp.isFullscreen || geoIsWideSplitLayout(input.vp);
+  const safeTopInset: number = Number.isFinite(input.vp.topInset) && input.vp.topInset > 0 ? input.vp.topInset : 0;
+  const stageTopY: number = stagePinnedToTop ? 0 : safeTopInset;
+  const stageRightX: number = Math.min(winW, Math.max(0, geoEffectiveStageW(input.vp)));
+  const stageH: number = Math.max(120, geoEffectiveStageH(input.vp));
+  if (stageRightX <= 0) {
+    return 0;
+  }
+
+  const rawGap: number = input.cutoutGapVp !== undefined && Number.isFinite(input.cutoutGapVp)
+    ? input.cutoutGapVp
+    : 4;
+  const gapVp: number = Math.max(0, Math.min(16, Math.round(rawGap)));
+  const maxAvoidVp: number = Math.max(0, Math.min(96, Math.floor(stageH * 0.25)));
+  if (maxAvoidVp <= 0) {
+    return 0;
+  }
+
+  const allowSideCornerCheck: boolean = input.vp.largeScreen || stageH >= 480;
+  const candidates: CutoutRectVp[] = allowSideCornerCheck
+    ? [snap.top, snap.left, snap.right]
+    : [snap.top];
+
+  let avoidVp: number = 0;
+  for (let i = 0; i < candidates.length; i++) {
+    const r: CutoutRectVp = candidates[i];
+    if (!Number.isFinite(r.width) || !Number.isFinite(r.height) || r.width <= 0 || r.height <= 0) {
+      continue;
+    }
+    const rLeft: number = Math.max(0, Number.isFinite(r.left) ? r.left : 0);
+    const rTop: number = Math.max(0, Number.isFinite(r.top) ? r.top : 0);
+    const rRight: number = Math.min(winW, rLeft + r.width);
+    const rBottom: number = Math.min(winH, rTop + r.height);
+    if (rRight <= rLeft || rBottom <= rTop) {
+      continue;
+    }
+    // 水平方向须与当前视频舞台相交（左右分栏时自动忽略落在右栏上方的右上角挖孔）
+    if (rLeft >= stageRightX || rRight <= 0) {
+      continue;
+    }
+    const localTop: number = rTop - stageTopY;
+    const localBottom: number = rBottom - stageTopY;
+    if (localBottom <= 0) {
+      continue;
+    }
+    const maxTopOffset: number = i === 0 ? 36 : 32;
+    if (localTop > maxTopOffset || localBottom > 96) {
+      continue;
+    }
+    const needed: number = Math.min(maxAvoidVp, Math.ceil(localBottom) + gapVp);
+    if (needed > avoidVp) {
+      avoidVp = needed;
+    }
+  }
+  return avoidVp;
+}
+
+/**
+ * 播放页 / 直播页弹幕画布最终顶部安全内边距（vp）：
+ * 统一合并状态栏避让（`geoTopOverlaySafePad`）与舞台顶边物理刘海/挖孔避让（`geoStageTopCutoutAvoidPad`），
+ * 确保平板横屏全屏、宽屏左右分栏及竖屏全屏下弹幕始终从摄像头刘海下方起排，且不破坏直板机横屏与无刘海设备的全屏贴顶体验。
+ */
+export function geoDanmakuTopSafePad(input: DanmakuTopSafePadInput): number {
+  const baseOverlayPad: number = geoTopOverlaySafePad(input.vp);
+  const cutoutAvoidPad: number = geoStageTopCutoutAvoidPad(input);
+  return Math.max(baseOverlayPad, cutoutAvoidPad);
+}
+
 /**
  * 播放页 / 直播页信息面板冻结布局快照：
  * - 非全屏可见态统一计算一次并写入单一快照对象；

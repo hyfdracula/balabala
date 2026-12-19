@@ -1076,6 +1076,7 @@ export struct AudioPlayerPage {
         .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
         .onClick(() => {
+          AudioPlayerManager.shared().prewarmSpeedAudio();
           this.openSheet('speed');
         })
       }

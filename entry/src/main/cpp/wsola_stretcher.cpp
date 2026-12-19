@@ -60,6 +60,7 @@ void WsolaStretcher::Reset() {
     inputBuf_.clear();
     prevTail_.clear();
     hasPrevTail_ = false;
+    passthroughAligned_ = false;
     nominalInputFrame_ = 0.0;
     hasPtsAnchor_ = false;
     inputHeadPtsUs_ = 0.0;
@@ -67,12 +68,39 @@ void WsolaStretcher::Reset() {
     totalInputFramesDropped_ = 0;
 }
 
+void WsolaStretcher::PrimeFromOverlapTail(
+    const int16_t* tailSamples,
+    int32_t tailFrames,
+    double initialNominalFrame
+) {
+    inputBuf_.clear();
+    hasPtsAnchor_ = false;
+    inputHeadPtsUs_ = 0.0;
+    totalInputFramesFed_ = 0;
+    totalInputFramesDropped_ = 0;
+    passthroughAligned_ = false;
+    nominalInputFrame_ = std::max(0.0, initialNominalFrame);
+
+    if (tailSamples != nullptr && tailFrames >= overlapFrames_ && overlapFrames_ > 0 && channels_ > 0) {
+        const size_t ovSamples = static_cast<size_t>(overlapFrames_) * static_cast<size_t>(channels_);
+        prevTail_.assign(tailSamples, tailSamples + ovSamples);
+        hasPrevTail_ = true;
+    } else {
+        prevTail_.clear();
+        hasPrevTail_ = false;
+    }
+}
+
 void WsolaStretcher::SetTempo(double tempo) {
     if (!std::isfinite(tempo) || tempo <= 0.0) {
         tempo_ = 1.0;
         return;
     }
-    tempo_ = std::max(kMinTempo, std::min(kMaxTempo, tempo));
+    const double clamped = std::max(kMinTempo, std::min(kMaxTempo, tempo));
+    if (std::fabs(clamped - 1.0) > 1.0e-4) {
+        passthroughAligned_ = false;
+    }
+    tempo_ = clamped;
 }
 
 int32_t WsolaStretcher::BufferedInputFrames() const {
@@ -221,24 +249,37 @@ int32_t WsolaStretcher::FindBestOffset(int32_t idealFramePos, int32_t availableF
 
 int32_t WsolaStretcher::Process(std::vector<int16_t>& outSamples, int64_t* outEndMediaUs) {
     const int32_t grainLen = hopFrames_ + overlapFrames_;
+    const bool isUnityTempo = std::fabs(tempo_ - 1.0) <= 1.0e-4;
     int32_t totalOutFrames = 0;
 
     while (true) {
         const int32_t availFrames = BufferedInputFrames();
 
         if (!hasPrevTail_) {
-            if (availFrames < grainLen) {
+            const int32_t startPos = std::max(0, static_cast<int32_t>(std::llround(nominalInputFrame_)));
+            if (availFrames < startPos + grainLen) {
                 break;
             }
+            const size_t startSamples = static_cast<size_t>(startPos) * static_cast<size_t>(channels_);
             const size_t hopSamples = static_cast<size_t>(hopFrames_) * static_cast<size_t>(channels_);
             const size_t ovSamples = static_cast<size_t>(overlapFrames_) * static_cast<size_t>(channels_);
-            outSamples.insert(outSamples.end(), inputBuf_.begin(), inputBuf_.begin() + static_cast<std::ptrdiff_t>(hopSamples));
+            outSamples.insert(
+                outSamples.end(),
+                inputBuf_.begin() + static_cast<std::ptrdiff_t>(startSamples),
+                inputBuf_.begin() + static_cast<std::ptrdiff_t>(startSamples + hopSamples)
+            );
             prevTail_.assign(
-                inputBuf_.begin() + static_cast<std::ptrdiff_t>(hopSamples),
-                inputBuf_.begin() + static_cast<std::ptrdiff_t>(hopSamples + ovSamples)
+                inputBuf_.begin() + static_cast<std::ptrdiff_t>(startSamples + hopSamples),
+                inputBuf_.begin() + static_cast<std::ptrdiff_t>(startSamples + hopSamples + ovSamples)
             );
             hasPrevTail_ = true;
-            nominalInputFrame_ = static_cast<double>(hopFrames_) * tempo_;
+            if (isUnityTempo) {
+                nominalInputFrame_ = static_cast<double>(startPos + hopFrames_);
+                passthroughAligned_ = true;
+            } else {
+                nominalInputFrame_ = static_cast<double>(startPos) + static_cast<double>(hopFrames_) * tempo_;
+                passthroughAligned_ = false;
+            }
             totalOutFrames += hopFrames_;
 
             const int32_t drop = static_cast<int32_t>(std::floor(nominalInputFrame_)) - seekRadiusFrames_;
@@ -249,6 +290,33 @@ int32_t WsolaStretcher::Process(std::vector<int16_t>& outSamples, int64_t* outEn
         }
 
         const int32_t idealPos = static_cast<int32_t>(std::llround(nominalInputFrame_));
+
+        // Bit-exact zero-CPU 1.0x passthrough once aligned with the natural raw PCM stream
+        if (isUnityTempo && passthroughAligned_) {
+            if (idealPos < 0 || availFrames < idealPos + grainLen) {
+                break;
+            }
+            const size_t baseSamples = static_cast<size_t>(idealPos) * static_cast<size_t>(channels_);
+            const size_t hopSamples = static_cast<size_t>(hopFrames_) * static_cast<size_t>(channels_);
+            const size_t ovSamples = static_cast<size_t>(overlapFrames_) * static_cast<size_t>(channels_);
+            outSamples.insert(
+                outSamples.end(),
+                inputBuf_.begin() + static_cast<std::ptrdiff_t>(baseSamples),
+                inputBuf_.begin() + static_cast<std::ptrdiff_t>(baseSamples + hopSamples)
+            );
+            prevTail_.assign(
+                inputBuf_.begin() + static_cast<std::ptrdiff_t>(baseSamples + hopSamples),
+                inputBuf_.begin() + static_cast<std::ptrdiff_t>(baseSamples + hopSamples + ovSamples)
+            );
+            nominalInputFrame_ = static_cast<double>(idealPos + hopFrames_);
+            totalOutFrames += hopFrames_;
+
+            const int32_t drop = static_cast<int32_t>(std::floor(nominalInputFrame_)) - seekRadiusFrames_;
+            if (drop > 0) {
+                CompactInputBuffer(drop);
+            }
+            continue;
+        }
         const int32_t neededEnd = idealPos + seekRadiusFrames_ + grainLen;
         if (availFrames < neededEnd) {
             break;
@@ -291,8 +359,14 @@ int32_t WsolaStretcher::Process(std::vector<int16_t>& outSamples, int64_t* outEn
         const size_t ovSamples = static_cast<size_t>(overlapFrames_) * static_cast<size_t>(channels_);
         prevTail_.assign(candBase + hopSamples, candBase + hopSamples + ovSamples);
 
-        // 4. Advance drift-free double-precision nominal analysis position
-        nominalInputFrame_ += static_cast<double>(hopFrames_) * tempo_;
+        // 4. Advance analysis cursor; when entering 1.0x snap directly to bestPos + hopFrames_ for bit-exact passthrough
+        if (isUnityTempo) {
+            nominalInputFrame_ = static_cast<double>(bestPos + hopFrames_);
+            passthroughAligned_ = true;
+        } else {
+            nominalInputFrame_ += static_cast<double>(hopFrames_) * tempo_;
+            passthroughAligned_ = false;
+        }
         totalOutFrames += hopFrames_;
 
         const int32_t drop = static_cast<int32_t>(std::floor(nominalInputFrame_)) - seekRadiusFrames_;

@@ -8,6 +8,17 @@ import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
 import { AudioPlayerManager } from '../../core/player/AudioPlayerManager';
 import { PrefsStore } from '../../core/storage/PrefsStore';
+import {
+  AudioMiniOrbBounds,
+  AudioMiniOrbCommitResult,
+  AudioMiniOrbDragSession,
+  beginAudioMiniOrbDrag,
+  commitAudioMiniOrbDrag,
+  computeAudioMiniOrbBounds,
+  computeAudioMiniRestingBottom,
+  createIdleAudioMiniOrbDragSession,
+  updateAudioMiniOrbDrag
+} from './AudioMiniOrbDragHelper';
 
 const MINI_AUTO_COLLAPSE_MS: number = 6500;
 
@@ -35,22 +46,22 @@ export struct AudioMiniBar {
   @StorageLink('audioPlayerSheetOpen') @Watch('onMiniContextChanged') audioPlayerSheetOpen: boolean = false;
   @StorageLink(StorageKeys.AUDIO_MINI_RIGHT_MODE) @Watch('onMiniContextChanged') audioMiniRightMode: boolean =
     PrefsStore.settings().audioMiniRightMode;
-  @StorageLink(StorageKeys.AUDIO_MINI_RIGHT_Y_RATIO) audioMiniRightYRatio: number =
+  @StorageLink(StorageKeys.AUDIO_MINI_RIGHT_Y_RATIO) @Watch('onMiniRatioChanged') audioMiniRightYRatio: number =
     PrefsStore.settings().audioMiniRightYRatio;
 
   @StorageLink('navStackDepth') @Watch('onMiniContextChanged') navStackDepth: number = 0;
   @StorageLink('navTopRoute') @Watch('onMiniContextChanged') navTopRoute: string = '';
   @StorageLink('playerFullscreenActive') @Watch('onMiniContextChanged') playerFullscreenActive: boolean = false;
   @StorageLink('bigImg') @Watch('onMiniContextChanged') bigImg: string = '';
-  @StorageLink('dockWidth') dockWidth: string = 'auto';
-  @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
-  @StorageLink('dockHidden') dockHidden: boolean = false;
-  @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT;
+  @StorageLink('dockWidth') @Watch('onDockLayoutChanged') dockWidth: string = 'auto';
+  @StorageLink('dockAutoHide') @Watch('onDockLayoutChanged') dockAutoHide: boolean = false;
+  @StorageLink('dockHidden') @Watch('onDockLayoutChanged') dockHidden: boolean = false;
+  @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) @Watch('onDockLayoutChanged') dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT;
 
-  @StorageLink('topInset') topInset: number = 40;
-  @StorageLink('bottomInset') bottomInset: number = 20;
-  @StorageLink('winWidthVp') winWidthVp: number = 390;
-  @StorageLink('winHeightVp') winHeightVp: number = 844;
+  @StorageLink('topInset') @Watch('onViewportMetricsChanged') topInset: number = 40;
+  @StorageLink('bottomInset') @Watch('onViewportMetricsChanged') bottomInset: number = 20;
+  @StorageLink('winWidthVp') @Watch('onViewportMetricsChanged') winWidthVp: number = 390;
+  @StorageLink('winHeightVp') @Watch('onViewportMetricsChanged') winHeightVp: number = 844;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
@@ -62,7 +73,9 @@ export struct AudioMiniBar {
 
   @State private miniExpanded: boolean = false;
   @State private draggingMini: boolean = false;
-  @State private dragDeltaY: number = 0;
+  @State private pressingMini: boolean = false;
+  @State private dragTranslateY: number = 0;
+  @State private orbRestingBottomVp: number = -1;
 
   private readonly miniBarModifier: CommonModifier = new CommonModifier().clip(false);
   private readonly miniOrbModifier: CommonModifier = new CommonModifier().clip(false);
@@ -70,11 +83,18 @@ export struct AudioMiniBar {
   private collapseTimer: number = -1;
   private dragResetTimer: number = -1;
   private dragMoved: boolean = false;
-  private dragStartBottom: number = 0;
+  private dragSession: AudioMiniOrbDragSession = createIdleAudioMiniOrbDragSession();
+  private touchDownGlobalY: number = Number.NaN;
+  private dockAnimUntilMs: number = 0;
+
+  aboutToAppear(): void {
+    this.orbRestingBottomVp = this.miniRestingBottom();
+  }
 
   aboutToDisappear(): void {
     this.clearCollapseTimer();
     this.clearDragResetTimer();
+    this.resetTransientDragState();
   }
 
   private clearCollapseTimer(): void {
@@ -91,14 +111,67 @@ export struct AudioMiniBar {
     }
   }
 
+  private resetTransientDragState(): void {
+    this.clearDragResetTimer();
+    this.dragSession = createIdleAudioMiniOrbDragSession();
+    this.draggingMini = false;
+    this.pressingMini = false;
+    this.dragTranslateY = 0;
+    this.dragMoved = false;
+    this.touchDownGlobalY = Number.NaN;
+  }
+
   private onMiniContextChanged(): void {
     if (this.miniExpanded) {
       this.miniExpanded = false;
     }
-    this.draggingMini = false;
-    this.dragDeltaY = 0;
-    this.dragMoved = false;
+    this.resetTransientDragState();
     this.clearCollapseTimer();
+    this.dockAnimUntilMs = 0;
+    this.orbRestingBottomVp = this.miniRestingBottom();
+  }
+
+  private onMiniRatioChanged(): void {
+    if (this.draggingMini) {
+      return;
+    }
+    this.dockAnimUntilMs = 0;
+    this.orbRestingBottomVp = this.miniRestingBottom();
+  }
+
+  private onViewportMetricsChanged(): void {
+    if (this.draggingMini) {
+      this.resetTransientDragState();
+    }
+    this.dockAnimUntilMs = 0;
+    this.orbRestingBottomVp = this.miniRestingBottom();
+  }
+
+  private onDockLayoutChanged(): void {
+    if (this.draggingMini) {
+      return;
+    }
+    const nextBottom: number = this.miniRestingBottom();
+    if (this.orbRestingBottomVp < 0 || !this.shouldShow() || !this.audioMiniRightMode) {
+      this.dockAnimUntilMs = 0;
+      this.orbRestingBottomVp = nextBottom;
+      return;
+    }
+    if (nextBottom === this.orbRestingBottomVp) {
+      return;
+    }
+    const anim: AnimateParam = Motion.isFlagship(this.motionMode)
+      ? Motion.baseElastic(0, this.animationSpeed)
+      : Motion.readingOpts(this.animationSpeed);
+    this.dockAnimUntilMs = Date.now() + Motion.scaleDuration(480, this.animationSpeed, 220);
+    try {
+      this.getUIContext().animateTo(anim, () => {
+        this.orbRestingBottomVp = nextBottom;
+      });
+    } catch (_e) {
+      this.dockAnimUntilMs = 0;
+      this.orbRestingBottomVp = nextBottom;
+    }
   }
 
   private scheduleAutoCollapse(): void {
@@ -197,37 +270,131 @@ export struct AudioMiniBar {
     return this.resolvedBottomOffset() + 8;
   }
 
-  private miniSafeMaxBottom(): number {
-    const minB: number = this.miniSafeMinBottom();
-    const topClear: number = this.topInset + 76;
-    const itemH: number = Math.max(this.miniOrbSize(), 56);
-    return Math.max(minB, this.winHeightVp - topClear - itemH);
+  private miniOrbBounds(): AudioMiniOrbBounds {
+    return computeAudioMiniOrbBounds(
+      this.winHeightVp,
+      this.topInset,
+      this.miniOrbSize(),
+      this.miniSafeMinBottom()
+    );
   }
 
-  private miniResolvedBottom(): number {
-    const minB: number = this.miniSafeMinBottom();
-    const maxB: number = this.miniSafeMaxBottom();
-    if (this.draggingMini) {
-      return Math.max(minB, Math.min(maxB, Math.round(this.dragStartBottom - this.dragDeltaY)));
+  private miniRestingBottom(): number {
+    return computeAudioMiniRestingBottom(this.miniOrbBounds(), this.audioMiniRightYRatio);
+  }
+
+  private orbLayoutBottom(): number {
+    if (this.orbRestingBottomVp >= 0) {
+      return this.orbRestingBottomVp;
     }
-    const ratio: number = Number.isFinite(this.audioMiniRightYRatio)
-      ? Math.max(0, Math.min(1, this.audioMiniRightYRatio))
-      : 0.12;
-    const base: number = minB + (maxB - minB) * ratio;
-    return Math.max(minB, Math.min(maxB, Math.round(base)));
+    return this.miniRestingBottom();
   }
 
-  private commitMiniDrag(): void {
-    const minB: number = this.miniSafeMinBottom();
-    const maxB: number = this.miniSafeMaxBottom();
-    const finalB: number = Math.max(minB, Math.min(maxB, Math.round(this.dragStartBottom - this.dragDeltaY)));
-    const ratio: number = maxB > minB ? (finalB - minB) / (maxB - minB) : 0.12;
-    const didMove: boolean = this.dragMoved;
+  private miniOrbVisualScale(): number {
+    if (this.draggingMini) {
+      return 1.07;
+    }
+    if (this.pressingMini) {
+      return 0.94;
+    }
+    return 1.0;
+  }
+
+  private extractTouchWindowY(ev: TouchEvent): number {
+    if (ev.touches !== undefined && ev.touches.length > 0) {
+      const t: TouchObject | undefined = ev.touches[0];
+      if (t !== undefined && Number.isFinite(t.windowY) && (t.windowX > 0 || t.windowY > 0)) {
+        return t.windowY;
+      }
+    }
+    return Number.NaN;
+  }
+
+  private extractGestureGlobalY(e: GestureEvent): number {
+    if (e.fingerList !== undefined && e.fingerList.length > 0) {
+      const f: FingerInfo | undefined = e.fingerList[0];
+      if (f !== undefined && Number.isFinite(f.globalY) && (f.globalX > 0 || f.globalY > 0)) {
+        return f.globalY;
+      }
+    }
+    return Number.NaN;
+  }
+
+  private startMiniDrag(e: GestureEvent): void {
+    const bounds: AudioMiniOrbBounds = this.miniOrbBounds();
+    // 严格先按静止位置公式求当前真实起点，严禁先置 draggingMini=true 再读位置
+    const startBottom: number = computeAudioMiniRestingBottom(bounds, this.audioMiniRightYRatio);
+    if (Date.now() < this.dockAnimUntilMs || this.orbRestingBottomVp !== startBottom) {
+      this.dockAnimUntilMs = 0;
+      try {
+        this.getUIContext().animateTo({ duration: 0 }, () => {
+          this.orbRestingBottomVp = startBottom;
+        });
+      } catch (_err) {
+        this.orbRestingBottomVp = startBottom;
+      }
+    }
+    const eventGlobalY: number = this.extractGestureGlobalY(e);
+    const eventOffsetY: number = Number.isFinite(e.offsetY) ? e.offsetY : 0;
+    const session: AudioMiniOrbDragSession = beginAudioMiniOrbDrag(
+      bounds,
+      startBottom,
+      this.touchDownGlobalY,
+      eventGlobalY,
+      eventOffsetY
+    );
+    this.dragSession = session;
+    this.dragTranslateY = session.translateY;
+    this.dragMoved = session.moved;
+    this.draggingMini = true;
+  }
+
+  private updateMiniDrag(e: GestureEvent): void {
+    if (!this.dragSession.active) {
+      return;
+    }
+    const bounds: AudioMiniOrbBounds = this.miniOrbBounds();
+    const eventGlobalY: number = this.extractGestureGlobalY(e);
+    const eventOffsetY: number = Number.isFinite(e.offsetY) ? e.offsetY : Number.NaN;
+    const next: AudioMiniOrbDragSession = updateAudioMiniOrbDrag(
+      this.dragSession,
+      bounds,
+      eventGlobalY,
+      eventOffsetY
+    );
+    this.dragSession = next;
+    this.dragTranslateY = next.translateY;
+    this.dragMoved = next.moved;
+  }
+
+  private commitMiniDrag(e?: GestureEvent): void {
+    if (!this.dragSession.active) {
+      this.resetTransientDragState();
+      return;
+    }
+    const bounds: AudioMiniOrbBounds = this.miniOrbBounds();
+    const eventGlobalY: number = e !== undefined ? this.extractGestureGlobalY(e) : Number.NaN;
+    const eventOffsetY: number = (e !== undefined && Number.isFinite(e.offsetY)) ? e.offsetY : Number.NaN;
+    const commit: AudioMiniOrbCommitResult = commitAudioMiniOrbDrag(
+      this.dragSession,
+      bounds,
+      eventGlobalY,
+      eventOffsetY
+    );
+    // 同一帧内将 GPU translateY 无动画回零并同步落地布局底边距，视觉位置 0vp 跳变、零弹簧回弹
+    this.dragSession = createIdleAudioMiniOrbDragSession();
+    this.dockAnimUntilMs = 0;
     this.draggingMini = false;
-    this.dragDeltaY = 0;
-    if (didMove) {
+    this.pressingMini = false;
+    this.touchDownGlobalY = Number.NaN;
+    this.dragTranslateY = 0;
+    this.orbRestingBottomVp = commit.finalBottom;
+    if (commit.didMove) {
       Haptics.soft();
-      PrefsStore.saveAudioMiniRightYRatio(ratio);
+      if (commit.positionChanged) {
+        PrefsStore.saveAudioMiniRightYRatio(commit.ratio);
+      }
+      this.dragMoved = true;
       this.clearDragResetTimer();
       this.dragResetTimer = setTimeout(() => {
         this.dragResetTimer = -1;
@@ -236,6 +403,12 @@ export struct AudioMiniBar {
     } else {
       this.dragMoved = false;
     }
+  }
+
+  private cancelMiniDrag(): void {
+    this.resetTransientDragState();
+    this.dockAnimUntilMs = 0;
+    this.orbRestingBottomVp = this.miniRestingBottom();
   }
 
   private orbBadgeRingColor(): string {
@@ -813,34 +986,43 @@ export struct AudioMiniBar {
             .clip(false)
             .backgroundColor(Color.Transparent)
             .hitTestBehavior(HitTestMode.BLOCK_HIERARCHY)
-            .margin({ right: this.miniRightMargin(), bottom: this.miniResolvedBottom() })
-            .animation(Motion.isFlagship(this.motionMode) ? Motion.baseElastic(0, this.animationSpeed) : Motion.readingOpts(this.animationSpeed))
+            .margin({ right: this.miniRightMargin(), bottom: this.orbLayoutBottom() })
             .transition(this.rightExpandTransition())
           } else {
-            Stack() {
-              Tabs({ barPosition: BarPosition.End, barModifier: this.miniOrbModifier }) {
-                TabContent() {
-                  Column()
-                    .width('100%')
-                    .height('100%')
-                    .backgroundColor(Color.Transparent)
-                    .hitTestBehavior(HitTestMode.None)
+            Stack({ alignContent: Alignment.Center }) {
+              // 内层纯视觉缩放容器：与外层手势宿主及位移节点彻底解耦，避免 scale 干扰 PanGesture 坐标与距离判定
+              Stack() {
+                Tabs({ barPosition: BarPosition.End, barModifier: this.miniOrbModifier }) {
+                  TabContent() {
+                    Column()
+                      .width('100%')
+                      .height('100%')
+                      .backgroundColor(Color.Transparent)
+                      .hitTestBehavior(HitTestMode.None)
+                  }
+                  .tabBar(this.rightMiniOrb())
                 }
-                .tabBar(this.rightMiniOrb())
+                .vertical(false)
+                .scrollable(false)
+                .barOverlap(true)
+                .barBackgroundColor(Color.Transparent)
+                .barBackgroundBlurStyle(BlurStyle.NONE)
+                .barWidth('100%')
+                .barHeight('100%')
+                .divider(null)
+                .width('100%')
+                .height('100%')
+                .clip(false)
+                .expandSafeArea([], [])
+                .backgroundColor(Color.Transparent)
+                .hitTestBehavior(HitTestMode.None)
               }
-              .vertical(false)
-              .scrollable(false)
-              .barOverlap(true)
-              .barBackgroundColor(Color.Transparent)
-              .barBackgroundBlurStyle(BlurStyle.NONE)
-              .barWidth('100%')
-              .barHeight('100%')
-              .divider(null)
               .width('100%')
               .height('100%')
               .clip(false)
-              .expandSafeArea([], [])
               .backgroundColor(Color.Transparent)
+              .scale({ x: this.miniOrbVisualScale(), y: this.miniOrbVisualScale() })
+              .animation(Motion.flagshipSnappy(0, this.animationSpeed))
               .hitTestBehavior(HitTestMode.None)
             }
             .id('audio_mini_right_orb')
@@ -852,36 +1034,35 @@ export struct AudioMiniBar {
             .accessibilityText(this.audioTitle !== ''
               ? ('音频悬浮球，' + this.audioTitle + '，点击展开播控，上下拖动调整位置')
               : '音频悬浮球，点击展开播控，上下拖动调整位置')
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.93 })
-            .scale({ x: this.draggingMini ? 1.07 : 1.0, y: this.draggingMini ? 1.07 : 1.0 })
-            .margin({ right: this.miniRightMargin(), bottom: this.miniResolvedBottom() })
-            .animation(this.draggingMini
-              ? undefined
-              : (Motion.isFlagship(this.motionMode) ? Motion.baseElastic(0, this.animationSpeed) : Motion.readingOpts(this.animationSpeed)))
+            .margin({ right: this.miniRightMargin(), bottom: this.orbLayoutBottom() })
+            .translate({ x: 0, y: this.dragTranslateY })
             .transition(Motion.fabTransition(this.motionMode, this.animationSpeed))
+            .onTouch((ev: TouchEvent) => {
+              if (ev.type === TouchType.Down) {
+                this.pressingMini = true;
+                this.touchDownGlobalY = this.extractTouchWindowY(ev);
+              } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+                this.pressingMini = false;
+                if (!this.draggingMini) {
+                  this.touchDownGlobalY = Number.NaN;
+                }
+              }
+            })
             .gesture(
               GestureGroup(
                 GestureMode.Exclusive,
-                PanGesture({ direction: PanDirection.Vertical, distance: 6 })
-                  .onActionStart(() => {
-                    this.draggingMini = true;
-                    this.dragMoved = false;
-                    this.dragStartBottom = this.miniResolvedBottom();
-                    this.dragDeltaY = 0;
+                PanGesture({ direction: PanDirection.Vertical, distance: 4 })
+                  .onActionStart((e: GestureEvent) => {
+                    this.startMiniDrag(e);
                   })
                   .onActionUpdate((e: GestureEvent) => {
-                    if (Math.abs(e.offsetY) > 4) {
-                      this.dragMoved = true;
-                    }
-                    this.dragDeltaY = e.offsetY;
+                    this.updateMiniDrag(e);
                   })
-                  .onActionEnd(() => {
-                    this.commitMiniDrag();
+                  .onActionEnd((e: GestureEvent) => {
+                    this.commitMiniDrag(e);
                   })
                   .onActionCancel(() => {
-                    this.draggingMini = false;
-                    this.dragDeltaY = 0;
-                    this.dragMoved = false;
+                    this.cancelMiniDrag();
                   }),
                 TapGesture({ count: 1 })
                   .onAction(() => {

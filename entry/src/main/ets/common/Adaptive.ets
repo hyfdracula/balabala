@@ -426,6 +426,10 @@ export class Adaptive {
       DisplayScale.onDisplayOrFoldChanged();
     }
     Adaptive.refreshFromWindow(foldOrFormChanged, foldOrFormChanged);
+    if (!foldOrFormChanged && !SafeArea.isRotationInProgress()) {
+      // 平板/大屏 180 度翻转时宽高与折叠态均未变化，需独立刷新物理刘海朝向（顶边 <-> 底边）
+      SafeArea.refreshCutout();
+    }
   };
 
   private static clearFoldSettleTimer(): void {

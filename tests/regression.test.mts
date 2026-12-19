@@ -108,20 +108,66 @@ import {
 } from '../entry/src/main/ets/core/api/BiliImGrpcCodec.ets';
 import { parseWhisperMessageContent } from '../entry/src/main/ets/core/api/WhisperMessageParser.ets';
 import {
+  AUDIO_MINI_ORB_DEFAULT_Y_RATIO,
+  beginAudioMiniOrbDrag,
+  clampAudioMiniYRatio,
+  commitAudioMiniOrbDrag,
+  computeAudioMiniOrbBounds,
+  computeAudioMiniRestingBottom,
+  createIdleAudioMiniOrbDragSession,
+  roundAudioMiniYRatio,
+  updateAudioMiniOrbDrag
+} from '../entry/src/main/ets/feature/listen/AudioMiniOrbDragHelper.ets';
+import {
   classifyLocalOrProxyAudioUri,
   computeEffectiveAvVolume,
   computePitchDriftAction,
+  computePitchHighWaterFrames,
+  computePitchInitialSeekTargetMs,
+  computePitchMinStartFrames,
   isPitchEligibleNativeState,
   isVariablePlaybackSpeed,
   normalizePitchPlaybackSpeed,
+  PITCH_ACTIVE_POLL_MS,
+  PITCH_OPEN_POLL_MS,
   PITCH_OPEN_TIMEOUT_MS,
+  PITCH_RESYNC_COOLDOWN_MS,
+  PITCH_SPEED_SWITCH_SETTLE_MS,
   PITCH_STATE_ERROR,
   PITCH_STATE_OPENING,
   PITCH_STATE_PLAYING,
+  resolveDirectFallbackAudioUrl,
   shouldActivatePitchAudioSidecar,
+  shouldAllowHardPitchResync,
   shouldFallbackOnSidecarStatus,
+  shouldKeepPitchAudioSidecarActive,
   shouldSidecarPlayNow
 } from '../entry/src/main/ets/core/player/PitchAudioSyncRules.ets';
+import {
+  COMPACT_PRELOAD_PROTECT_MS,
+  computeMissingReadAheadSpans,
+  evaluateChunkThroughput,
+  findCoveringBlockIndex,
+  GLOBAL_ROLLING_CACHE_CELL_BYTES,
+  GLOBAL_ROLLING_CACHE_WIFI_BYTES,
+  isHighResDashTrack,
+  isUltraHighResDashTrack,
+  MAX_ROLLING_DEMAND_BYTES,
+  MPD_MIN_BUFFER_TIME_TAG,
+  pickRoundRobinCandidates,
+  planReadAheadSpans,
+  PREWARM_TRICKLE_MIN_KBPS,
+  PROXY_MID_STALL_DELIVERY_GRACE_MS,
+  resolveDashPlaybackBufferStrategy,
+  resolveRollingCachePlan,
+  selectEvictionBlockIndexes,
+  shouldAbortDistantBlock,
+  shouldAllowRollingReadAhead,
+  shouldBreakSlowPrewarmWait,
+  shouldExtendMidStallGraceForProxy,
+  shouldPenalizeCdnOnProxyError,
+  shouldPromoteRollingForegroundSession
+} from '../entry/src/main/ets/core/player/DashStreamCachePolicy.ets';
 import {
   buildSearchLandingResetPlan,
   isStaleSearchResponse,
@@ -719,6 +765,7 @@ import {
   geoBottomDualBounds,
   geoBottomDualLeftWidth,
   geoBottomDualRightWidth,
+  geoDanmakuTopSafePad,
   geoEffectiveStageH,
   geoEffectiveStageW,
   geoFormatSplitRatioText,
@@ -746,6 +793,7 @@ import {
   geoSplitStageBounds,
   geoSplitStageWidth,
   geoSplitSubReplySheetWidth,
+  geoStageTopCutoutAvoidPad,
   geoTopControlsBarPadTop,
   geoTopOverlaySafePad,
   geoZoomResetPillTopY,
@@ -22483,5 +22531,716 @@ describe('Suite 123: Player & Sibling Watch-Later Active Highlight, Toggle & Cro
     assert.equal(emojiRe.test(actionBarSrc), false, 'PlayerActionBar.ets must contain zero literal Emoji');
     assert.equal(emojiRe.test(storyMoreSrc), false, 'StoryMoreSheet.ets must contain zero literal Emoji');
     assert.equal(emojiRe.test(previewSrc), false, 'VideoDetailPreviewHost.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 124: AudioMiniOrbDragHelper & AudioMiniBar Right Orb Drag (#464)
+// ============================================================================
+describe('Suite 124: AudioMiniOrbDragHelper & AudioMiniBar Right Orb Drag (#464)', () => {
+  it('computes resting bounds and ratios across portrait, landscape, compact outer, and tablet viewports', () => {
+    assert.equal(clampAudioMiniYRatio(Number.NaN), AUDIO_MINI_ORB_DEFAULT_Y_RATIO);
+    assert.equal(clampAudioMiniYRatio(-0.5), 0);
+    assert.equal(clampAudioMiniYRatio(1.8), 1);
+    assert.equal(roundAudioMiniYRatio(0.3904), 0.39);
+    assert.equal(roundAudioMiniYRatio(0.3906), 0.391);
+
+    const portrait = computeAudioMiniOrbBounds(844, 40, 52, 124);
+    assert.deepEqual(portrait, { minBottom: 124, maxBottom: 672 });
+    assert.equal(computeAudioMiniRestingBottom(portrait, 0), 124);
+    assert.equal(computeAudioMiniRestingBottom(portrait, 0.12), 190);
+    assert.equal(computeAudioMiniRestingBottom(portrait, 1), 672);
+
+    const landscape = computeAudioMiniOrbBounds(390, 24, 48, 100);
+    assert.deepEqual(landscape, { minBottom: 100, maxBottom: 234 });
+    assert.equal(computeAudioMiniRestingBottom(landscape, 0.5), 167);
+
+    const outer = computeAudioMiniOrbBounds(326, 36, 48, 110);
+    assert.deepEqual(outer, { minBottom: 110, maxBottom: 158 });
+    assert.equal(computeAudioMiniRestingBottom(outer, 0.5), 134);
+
+    const tight = computeAudioMiniOrbBounds(200, 40, 48, 120);
+    assert.deepEqual(tight, { minBottom: 120, maxBottom: 120 });
+    assert.equal(computeAudioMiniRestingBottom(tight, 0.7), 120);
+
+    const tablet = computeAudioMiniOrbBounds(800, 36, 54, 38);
+    assert.deepEqual(tablet, { minBottom: 38, maxBottom: 632 });
+  });
+
+  it('starts every consecutive drag from exact resting bottom instead of snapping to minBottom (#464)', () => {
+    const bounds = computeAudioMiniOrbBounds(844, 40, 52, 124);
+    let persistedRatio = AUDIO_MINI_ORB_DEFAULT_Y_RATIO;
+
+    const start1 = computeAudioMiniRestingBottom(bounds, persistedRatio);
+    assert.equal(start1, 190);
+    let s1 = beginAudioMiniOrbDrag(bounds, start1, 628, 623, -5);
+    assert.equal(s1.startBottom, 190);
+    assert.equal(s1.currentBottom, 195);
+    assert.equal(s1.translateY, -5);
+    assert.equal(s1.startBottom - s1.translateY, s1.currentBottom);
+
+    s1 = updateAudioMiniOrbDrag(s1, bounds, 448, -180);
+    assert.equal(s1.currentBottom, 370);
+    assert.equal(s1.translateY, -180);
+    assert.equal(s1.startBottom - s1.translateY, 370);
+
+    const c1 = commitAudioMiniOrbDrag(s1, bounds, Number.NaN, 0);
+    assert.equal(c1.finalBottom, 370);
+    assert.equal(c1.didMove, true);
+    assert.equal(c1.positionChanged, true);
+    persistedRatio = c1.ratio;
+    assert.equal(computeAudioMiniRestingBottom(bounds, persistedRatio), 370);
+
+    const start2 = computeAudioMiniRestingBottom(bounds, persistedRatio);
+    assert.equal(start2, 370);
+    let s2 = beginAudioMiniOrbDrag(bounds, start2, 448, 442, -6);
+    assert.equal(s2.startBottom, 370);
+    assert.equal(s2.currentBottom, 376);
+    assert.equal(s2.translateY, -6);
+
+    s2 = updateAudioMiniOrbDrag(s2, bounds, 328, -120);
+    assert.equal(s2.currentBottom, 490);
+    assert.equal(s2.translateY, -120);
+    const c2 = commitAudioMiniOrbDrag(s2, bounds, 328, -120);
+    assert.equal(c2.finalBottom, 490);
+    persistedRatio = c2.ratio;
+    assert.equal(computeAudioMiniRestingBottom(bounds, persistedRatio), 490);
+
+    const start3 = computeAudioMiniRestingBottom(bounds, persistedRatio);
+    assert.equal(start3, 490);
+    let s3 = beginAudioMiniOrbDrag(bounds, start3, 328, 334, 6);
+    assert.equal(s3.startBottom, 490);
+    assert.equal(s3.translateY, 6);
+    s3 = updateAudioMiniOrbDrag(s3, bounds, 418, 90);
+    assert.equal(s3.currentBottom, 400);
+    assert.equal(s3.translateY, 90);
+    const c3 = commitAudioMiniOrbDrag(s3, bounds, 418, 90);
+    assert.equal(c3.finalBottom, 400);
+    assert.equal(computeAudioMiniRestingBottom(bounds, c3.ratio), 400);
+  });
+
+  it('handles missing touchDown anchor, stale touchDown guard, offsetY fallback, and min/max boundary clamping', () => {
+    const bounds = computeAudioMiniOrbBounds(844, 40, 52, 124);
+
+    let s = beginAudioMiniOrbDrag(bounds, 300, Number.NaN, 510, -8);
+    assert.equal(s.anchorGlobalY, 518);
+    assert.equal(s.currentBottom, 308);
+    assert.equal(s.translateY, -8);
+    s = updateAudioMiniOrbDrag(s, bounds, 418, -100);
+    assert.equal(s.currentBottom, 400);
+    assert.equal(s.translateY, -100);
+
+    const stale = beginAudioMiniOrbDrag(bounds, 300, 100, 510, -8);
+    assert.equal(stale.anchorGlobalY, 518);
+    assert.equal(stale.currentBottom, 308);
+
+    let off = beginAudioMiniOrbDrag(bounds, 300, Number.NaN, Number.NaN, -10);
+    assert.equal(Number.isNaN(off.anchorGlobalY), true);
+    assert.equal(off.currentBottom, 310);
+    off = updateAudioMiniOrbDrag(off, bounds, Number.NaN, -150);
+    assert.equal(off.currentBottom, 450);
+    assert.equal(off.translateY, -150);
+
+    let topClamp = beginAudioMiniOrbDrag(bounds, 600, 220, 214, -6);
+    topClamp = updateAudioMiniOrbDrag(topClamp, bounds, -100, -320);
+    assert.equal(topClamp.currentBottom, 672);
+    assert.equal(topClamp.translateY, -72);
+    const cTop = commitAudioMiniOrbDrag(topClamp, bounds, Number.NaN, Number.NaN);
+    assert.equal(cTop.finalBottom, 672);
+    assert.equal(cTop.ratio, 1);
+
+    let botClamp = beginAudioMiniOrbDrag(bounds, 124, 700, 706, 6);
+    botClamp = updateAudioMiniOrbDrag(botClamp, bounds, 780, 80);
+    assert.equal(botClamp.currentBottom, 124);
+    assert.equal(botClamp.translateY, 0);
+    const cBot = commitAudioMiniOrbDrag(botClamp, bounds, 780, 80);
+    assert.equal(cBot.finalBottom, 124);
+    assert.equal(cBot.ratio, 0);
+    assert.equal(cBot.didMove, true);
+    assert.equal(cBot.positionChanged, false);
+
+    const idle = createIdleAudioMiniOrbDragSession();
+    assert.deepEqual(updateAudioMiniOrbDrag(idle, bounds, 300, -50), idle);
+  });
+
+  it('locks down AudioMiniBar drag/animation architecture and zero-Emoji invariants (#464)', () => {
+    const barSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/listen/AudioMiniBar.ets'), 'utf8');
+    const helperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/listen/AudioMiniOrbDragHelper.ets'), 'utf8');
+
+    assert.equal(barSrc.includes('this.dragStartBottom = this.miniResolvedBottom()'), false);
+    assert.equal(/\.animation\(\s*this\.draggingMini\s*\?\s*undefined/.test(barSrc), false);
+
+    const startIdx = barSrc.indexOf('const startBottom: number = computeAudioMiniRestingBottom(');
+    const flagIdx = barSrc.indexOf('this.draggingMini = true;');
+    assert.equal(startIdx > 0 && flagIdx > startIdx, true, 'startBottom must be resolved before draggingMini=true');
+    assert.equal(barSrc.includes('beginAudioMiniOrbDrag('), true);
+    assert.equal(barSrc.includes('updateAudioMiniOrbDrag('), true);
+    assert.equal(barSrc.includes('commitAudioMiniOrbDrag('), true);
+
+    const orbHostSlice = barSrc.slice(barSrc.indexOf(".id('audio_mini_right_orb')"), barSrc.indexOf('PanGesture({ direction: PanDirection.Vertical'));
+    assert.equal(orbHostSlice.includes('.margin({ right: this.miniRightMargin(), bottom: this.orbLayoutBottom() })'), true);
+    assert.equal(orbHostSlice.includes('.translate({ x: 0, y: this.dragTranslateY })'), true);
+    assert.equal(orbHostSlice.includes('.scale('), false, 'outer PanGesture host must not carry .scale()');
+    assert.equal(orbHostSlice.includes('.clickEffect('), false, 'outer PanGesture host must not carry .clickEffect()');
+    assert.equal(orbHostSlice.includes('.animation('), false, 'outer drag host must not carry implicit .animation()');
+    assert.equal(barSrc.includes('.scale({ x: this.miniOrbVisualScale(), y: this.miniOrbVisualScale() })'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(barSrc), false, 'AudioMiniBar.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(helperSrc), false, 'AudioMiniOrbDragHelper.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 125: Seamless Playback Speed Switching & WSOLA Sidecar Zero-Gap Transition (#483)
+// ============================================================================
+describe('Suite 125: Seamless Playback Speed Switching & WSOLA Sidecar Zero-Gap Transition (#483)', () => {
+  it('keeps sidecar warm at 1.0x after activation or prewarm while strictly blocking live, cast, failed, and completed states', () => {
+    const base = {
+      disposed: false,
+      liveStreamMode: false,
+      remoteCastActive: false,
+      speed: 1.0,
+      nativeState: 'playing',
+      failedForCurrentSource: false,
+      hasAudioSource: true
+    };
+    assert.equal(shouldKeepPitchAudioSidecarActive(base, false, false), false, 'untouched 1.0x video must stay on native AVPlayer');
+    assert.equal(shouldKeepPitchAudioSidecarActive(base, true, false), true, 'returning to 1.0x after variable speed must stay in sticky 1.0x passthrough');
+    assert.equal(shouldKeepPitchAudioSidecarActive(base, false, true), true, 'opening speed menu prewarm must activate sidecar at 1.0x');
+    assert.equal(shouldKeepPitchAudioSidecarActive({ ...base, speed: 1.5 }, false, false), true);
+    assert.equal(shouldKeepPitchAudioSidecarActive({ ...base, liveStreamMode: true }, true, true), false);
+    assert.equal(shouldKeepPitchAudioSidecarActive({ ...base, remoteCastActive: true }, true, true), false);
+    assert.equal(shouldKeepPitchAudioSidecarActive({ ...base, failedForCurrentSource: true }, true, true), false);
+    assert.equal(shouldKeepPitchAudioSidecarActive({ ...base, disposed: true }, true, true), false);
+    assert.equal(shouldKeepPitchAudioSidecarActive({ ...base, nativeState: 'completed' }, true, true), false);
+    assert.equal(shouldKeepPitchAudioSidecarActive({ ...base, hasAudioSource: false }, true, true), false);
+
+    assert.equal(resolveDirectFallbackAudioUrl(false, 'https://cdn/audio.m4s', 'https://cdn/fallback.mp4'), 'https://cdn/audio.m4s');
+    assert.equal(resolveDirectFallbackAudioUrl(false, '', 'https://cdn/fallback.mp4'), 'https://cdn/fallback.mp4');
+    assert.equal(resolveDirectFallbackAudioUrl(true, 'https://cdn/live.flv', 'https://cdn/live.flv'), '');
+  });
+
+  it('computes lead-compensated initial seek, callback-aware preroll watermarks, and speed-switch resync settling window', () => {
+    const seekPlaying = computePitchInitialSeekTargetMs(10000, true, 1.5, 120, 300000);
+    assert.equal(seekPlaying, 10510);
+    assert.equal(computePitchInitialSeekTargetMs(10000, false, 2.0, 200, 300000), 10000);
+    assert.equal(computePitchInitialSeekTargetMs(299600, true, 2.0, 100, 300000), 299500);
+
+    const emuMin = computePitchMinStartFrames(48000, 4458);
+    const emuHigh = computePitchHighWaterFrames(48000, 4458);
+    assert.ok(emuMin >= 4458 * 2 + 1152);
+    assert.ok(emuHigh >= emuMin + 4608);
+    const phoneMin = computePitchMinStartFrames(48000, 960);
+    assert.equal(phoneMin, 5760);
+
+    assert.equal(shouldAllowHardPitchResync(450, 120, PITCH_RESYNC_COOLDOWN_MS + 100), false);
+    assert.equal(shouldAllowHardPitchResync(-500, PITCH_SPEED_SWITCH_SETTLE_MS - 1, 2000), false);
+    assert.equal(shouldAllowHardPitchResync(1200, 120, 2000), true);
+    assert.equal(shouldAllowHardPitchResync(450, PITCH_SPEED_SWITCH_SETTLE_MS, 2000), true);
+    assert.equal(shouldAllowHardPitchResync(450, 2000, 500), false);
+    assert.ok(PITCH_OPEN_POLL_MS <= 20 && PITCH_ACTIVE_POLL_MS >= 300);
+  });
+
+  it('enforces C++ per-segment timeline, RAM re-stretch, 1.0x passthrough, silent prestart handoff, and sibling prewarm wiring (#483)', () => {
+    const wsolaH = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/cpp/wsola_stretcher.h'), 'utf8');
+    const wsolaCpp = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/cpp/wsola_stretcher.cpp'), 'utf8');
+    const engineCpp = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/cpp/pitch_audio_engine.cpp'), 'utf8');
+    const sidecarTs = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/PitchAudioSidecar.ets'), 'utf8');
+    const avCtrlTs = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AvPlayerController.ets'), 'utf8');
+    const audioMgrTs = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AudioPlayerManager.ets'), 'utf8');
+    const playerTs = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const audioPageTs = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/listen/AudioPlayerPage.ets'), 'utf8');
+
+    assert.equal(wsolaH.includes('PrimeFromOverlapTail('), true);
+    assert.equal(wsolaCpp.includes('passthroughAligned_'), true);
+    assert.equal(wsolaCpp.includes('isUnityTempo'), true);
+
+    assert.equal(engineCpp.includes('struct RingTimelineSegment'), true);
+    assert.equal(engineCpp.includes('class RawPcmHistory'), true);
+    assert.equal(engineCpp.includes('RestretchRingInPlace('), true);
+    assert.equal(engineCpp.includes('UpdateOpeningPrestart('), true);
+    assert.equal(engineCpp.includes('OH_AudioRenderer_GetFrameSizeInCallback('), true);
+    assert.equal(engineCpp.includes('OH_AudioRenderer_GetTimestamp('), true);
+    assert.equal(engineCpp.includes('kPrestartSilentVolume'), true);
+    assert.equal(engineCpp.includes('OH_AudioRenderer_SetVolumeWithRamp('), false);
+    assert.equal(engineCpp.includes('OH_AudioRenderer_SetSpeed('), false);
+    assert.equal(engineCpp.includes('OH_AudioRenderer_GetLatency('), false);
+
+    assert.equal(sidecarTs.includes('shouldKeepPitchAudioSidecarActive('), true);
+    assert.equal(sidecarTs.includes('prewarm(ctx: PitchSidecarSyncContext)'), true);
+    assert.equal(avCtrlTs.includes('prewarmPitchAudio(): void'), true);
+    assert.equal(avCtrlTs.includes('resolveDirectFallbackAudioUrl('), true);
+    assert.equal(audioMgrTs.includes('prewarmSpeedAudio(): void'), true);
+    assert.equal(playerTs.includes('this.avCtrl.prewarmPitchAudio();'), true);
+    assert.equal(audioPageTs.includes('AudioPlayerManager.shared().prewarmSpeedAudio();'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const src of [wsolaH, wsolaCpp, engineCpp, sidecarTs]) {
+      assert.equal(emojiRe.test(src), false);
+    }
+  });
+});
+
+// ============================================================================
+// Suite 126: Tablet Landscape & Cutout-Aware Danmaku Top Avoidance (#488)
+// ============================================================================
+describe('Suite 126: Tablet Landscape & Cutout-Aware Danmaku Top Avoidance (#488)', () => {
+  it('avoids top center notch and top corner punch-holes in tablet & foldable landscape fullscreen', () => {
+    const matePadFs = makeVp({
+      winW: 1280,
+      winH: 853,
+      stageW: 1280,
+      stageH: 853,
+      topInset: 34,
+      isFullscreen: true,
+      largeScreen: true
+    });
+    const centerNotch = {
+      winW: 1280,
+      winH: 853,
+      top: { left: 535, top: 0, width: 210, height: 32 },
+      right: emptyCutoutRect(),
+      left: emptyCutoutRect(),
+      bottom: emptyCutoutRect()
+    };
+    assert.equal(geoTopOverlaySafePad(matePadFs), 0, 'legacy status-bar overlay pad stays 0 in landscape fs');
+    assert.equal(geoStageTopCutoutAvoidPad({ vp: matePadFs, cutout: centerNotch }), 36);
+    assert.equal(geoDanmakuTopSafePad({ vp: matePadFs, cutout: centerNotch }), 36);
+
+    const topLeftPunch = {
+      winW: 1280,
+      winH: 800,
+      top: emptyCutoutRect(),
+      right: emptyCutoutRect(),
+      left: { left: 16, top: 14, width: 24, height: 24 },
+      bottom: emptyCutoutRect()
+    };
+    const tablet1610 = makeVp({
+      winW: 1280,
+      winH: 800,
+      stageW: 1280,
+      stageH: 800,
+      topInset: 30,
+      isFullscreen: true,
+      largeScreen: true
+    });
+    assert.equal(geoDanmakuTopSafePad({ vp: tablet1610, cutout: topLeftPunch }), 42);
+
+    const topRightPunch = {
+      winW: 1280,
+      winH: 800,
+      top: emptyCutoutRect(),
+      right: { left: 1240, top: 12, width: 24, height: 24 },
+      left: emptyCutoutRect(),
+      bottom: emptyCutoutRect()
+    };
+    assert.equal(geoDanmakuTopSafePad({ vp: tablet1610, cutout: topRightPunch }), 40);
+
+    const invertedNotch = {
+      winW: 1280,
+      winH: 853,
+      top: emptyCutoutRect(),
+      right: emptyCutoutRect(),
+      left: emptyCutoutRect(),
+      bottom: { left: 535, top: 821, width: 210, height: 32 }
+    };
+    assert.equal(geoDanmakuTopSafePad({ vp: matePadFs, cutout: invertedNotch }), 0);
+    assert.equal(geoDanmakuTopSafePad({ vp: matePadFs, cutout: null }), 0);
+  });
+
+  it('handles tablet wide-split horizontal intersection, straight phone zero-regression, portrait bar & guards', () => {
+    const tabletSplit = makeVp({
+      winW: 1280,
+      winH: 853,
+      stageW: 864,
+      stageH: 853,
+      topInset: 28,
+      isFullscreen: false,
+      largeScreen: true
+    });
+    const centerNotch = {
+      winW: 1280,
+      winH: 853,
+      top: { left: 535, top: 0, width: 210, height: 32 },
+      right: emptyCutoutRect(),
+      left: emptyCutoutRect(),
+      bottom: emptyCutoutRect()
+    };
+    assert.equal(geoDanmakuTopSafePad({ vp: tabletSplit, cutout: centerNotch }), 36);
+
+    const farRightCam = {
+      winW: 1280,
+      winH: 853,
+      top: emptyCutoutRect(),
+      right: { left: 1230, top: 14, width: 24, height: 24 },
+      left: emptyCutoutRect(),
+      bottom: emptyCutoutRect()
+    };
+    assert.equal(geoStageTopCutoutAvoidPad({ vp: tabletSplit, cutout: farRightCam }), 0);
+    assert.equal(geoDanmakuTopSafePad({ vp: tabletSplit, cutout: farRightCam }), 28);
+
+    const phoneLandFs = makeVp({
+      winW: 844,
+      winH: 390,
+      stageW: 844,
+      stageH: 390,
+      topInset: 40,
+      isFullscreen: true,
+      largeScreen: false
+    });
+    const phoneLeftCenterCam = {
+      winW: 844,
+      winH: 390,
+      top: emptyCutoutRect(),
+      right: emptyCutoutRect(),
+      left: { left: 0, top: 155, width: 38, height: 80 },
+      bottom: emptyCutoutRect()
+    };
+    assert.equal(geoDanmakuTopSafePad({ vp: phoneLandFs, cutout: phoneLeftCenterCam }), 0);
+
+    const phonePort = makeVp({
+      winW: 390,
+      winH: 844,
+      stageW: 390,
+      stageH: 219,
+      topInset: 40,
+      isFullscreen: false,
+      largeScreen: false
+    });
+    const phoneTopCam = {
+      winW: 390,
+      winH: 844,
+      top: { left: 165, top: 8, width: 60, height: 28 },
+      right: emptyCutoutRect(),
+      left: emptyCutoutRect(),
+      bottom: emptyCutoutRect()
+    };
+    assert.equal(geoStageTopCutoutAvoidPad({ vp: phonePort, cutout: phoneTopCam }), 0);
+    assert.equal(geoDanmakuTopSafePad({ vp: phonePort, cutout: phoneTopCam }), 0);
+
+    const phonePortFs = makeVp({
+      winW: 390,
+      winH: 844,
+      stageW: 390,
+      stageH: 844,
+      topInset: 40,
+      isFullscreen: true,
+      largeScreen: false
+    });
+    assert.equal(geoDanmakuTopSafePad({ vp: phonePortFs, cutout: phoneTopCam }), 40);
+
+    const stalePortraitSnap = {
+      winW: 853,
+      winH: 1280,
+      top: { left: 320, top: 0, width: 210, height: 34 },
+      right: emptyCutoutRect(),
+      left: emptyCutoutRect(),
+      bottom: emptyCutoutRect()
+    };
+    const matePadFs = makeVp({ winW: 1280, winH: 853, stageW: 1280, stageH: 853, isFullscreen: true, largeScreen: true });
+    assert.equal(geoDanmakuTopSafePad({ vp: matePadFs, cutout: stalePortraitSnap }), 0);
+
+    const bogusNotch = {
+      winW: 1280,
+      winH: 853,
+      top: { left: 500, top: 0, width: 280, height: 220 },
+      right: emptyCutoutRect(),
+      left: emptyCutoutRect(),
+      bottom: emptyCutoutRect()
+    };
+    assert.equal(geoDanmakuTopSafePad({ vp: matePadFs, cutout: bogusNotch }), 0);
+  });
+
+  it('wires geoDanmakuTopSafePad across PlayerPage (canvas + hitTest + picked card + floating panel), LivePlayerPage, SafeArea & Adaptive with zero Emoji (#488)', () => {
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const geoSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerLayoutGeometry.ets'), 'utf8');
+    const safeAreaSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/SafeArea.ets'), 'utf8');
+    const adaptiveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/Adaptive.ets'), 'utf8');
+
+    assert.equal(playerSrc.includes('geoDanmakuTopSafePad({'), true);
+    assert.equal(playerSrc.includes('.padding({ top: this.danmakuTopSafePad() })'), true);
+    assert.equal(playerSrc.includes('const ty: number = singleFinger.localY - this.danmakuTopSafePad();'), true);
+    assert.equal(playerSrc.includes('const baseTop: number = this.danmakuTopSafePad();'), true);
+    assert.equal(playerSrc.includes('Math.max(this.topControlsBarPadTop(), this.danmakuTopSafePad())'), true,
+      'PlayerFsFloatingPanel must also respect tablet physical top cutout');
+
+    assert.equal(liveSrc.includes('geoDanmakuTopSafePad({'), true);
+    assert.equal(liveSrc.includes('.padding({ top: this.danmakuTopSafePad() })'), true);
+
+    const rotFinishIdx = safeAreaSrc.indexOf('private static markRotationFinished()');
+    assert.ok(rotFinishIdx > 0);
+    assert.equal(safeAreaSrc.slice(rotFinishIdx, rotFinishIdx + 1600).includes('SafeArea.scheduleSettledInsetsRefresh();'), true);
+
+    const dispChangeIdx = adaptiveSrc.indexOf('private static readonly handleDisplayChange');
+    assert.ok(dispChangeIdx > 0);
+    assert.equal(adaptiveSrc.slice(dispChangeIdx, dispChangeIdx + 1100).includes('SafeArea.refreshCutout();'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(geoSrc), false);
+    assert.equal(emojiRe.test(playerSrc), false);
+    assert.equal(emojiRe.test(liveSrc), false);
+    assert.equal(emojiRe.test(safeAreaSrc), false);
+    assert.equal(emojiRe.test(adaptiveSrc), false);
+  });
+});
+
+// ============================================================================
+// Suite 127: DASH Rolling Read-Ahead Cache, Seek Waterline, CDN Guard & #483/Story Arbitration (#508)
+// ============================================================================
+describe('Suite 127: DASH Rolling Read-Ahead Cache, Seek Waterline, CDN Guard & #483/Story Arbitration (#508)', () => {
+  it('computes explicit AVPlayer preferredBufferDuration & preferredBufferDurationForPlaying across all modes', () => {
+    const wifi1080 = resolveDashPlaybackBufferStrategy({
+      trackId: 80, width: 1920, height: 1080, bandwidth: 2800000,
+      bufferDurationSec: 5, compactBufferMode: false, smoothPriority: 'off', isCellular: false
+    });
+    assert.equal(wifi1080.preferredBufferDuration, 20);
+    assert.equal(wifi1080.preferredBufferDurationForPlaying, 0.45);
+    assert.equal(wifi1080.isHighResTrack, false);
+
+    const wifi4k = resolveDashPlaybackBufferStrategy({
+      trackId: 120, width: 3840, height: 2160, bandwidth: 10000000,
+      bufferDurationSec: 5, compactBufferMode: false, smoothPriority: 'off', isCellular: false
+    });
+    assert.equal(wifi4k.preferredBufferDuration, 20);
+    assert.equal(wifi4k.preferredBufferDurationForPlaying, 0.75);
+    assert.equal(wifi4k.isHighResTrack, true);
+
+    const story1080 = resolveDashPlaybackBufferStrategy({
+      trackId: 80, width: 1920, height: 1080, bandwidth: 2500000,
+      bufferDurationSec: 5, compactBufferMode: true, smoothPriority: 'off', isCellular: false
+    });
+    assert.equal(story1080.preferredBufferDuration, 12);
+    assert.equal(story1080.preferredBufferDurationForPlaying, 0.25);
+
+    const storyHighRes = resolveDashPlaybackBufferStrategy({
+      trackId: 116, width: 1920, height: 1080, bandwidth: 6000000,
+      bufferDurationSec: 5, compactBufferMode: true, smoothPriority: 'off', isCellular: false
+    });
+    assert.equal(storyHighRes.preferredBufferDuration, 16);
+    assert.equal(storyHighRes.preferredBufferDurationForPlaying, 0.5);
+
+    const cell1080 = resolveDashPlaybackBufferStrategy({
+      trackId: 80, width: 1920, height: 1080, bandwidth: 2500000,
+      bufferDurationSec: 5, compactBufferMode: false, smoothPriority: 'off', isCellular: true
+    });
+    assert.equal(cell1080.preferredBufferDurationForPlaying, 0.6);
+
+    const longBuf = resolveDashPlaybackBufferStrategy({
+      trackId: 112, width: 1920, height: 1080, bandwidth: 5000000,
+      bufferDurationSec: 15, compactBufferMode: false, smoothPriority: 'off', isCellular: false
+    });
+    assert.equal(longBuf.preferredBufferDuration, 20);
+    assert.equal(longBuf.preferredBufferDurationForPlaying, 1.2);
+
+    const smooth = resolveDashPlaybackBufferStrategy({
+      trackId: 80, width: 1920, height: 1080, bandwidth: 2500000,
+      bufferDurationSec: 5, compactBufferMode: false, smoothPriority: 'on', isCellular: false
+    });
+    assert.equal(smooth.preferredBufferDuration, 10);
+    assert.equal(smooth.preferredBufferDurationForPlaying, 0.4);
+  });
+
+  it('plans bounded rolling read-ahead sizes for video/audio while honoring cellular data-saver & smoothPriority', () => {
+    assert.equal(GLOBAL_ROLLING_CACHE_WIFI_BYTES, 16 * 1024 * 1024);
+    assert.equal(GLOBAL_ROLLING_CACHE_CELL_BYTES, 8 * 1024 * 1024);
+    assert.equal(MAX_ROLLING_DEMAND_BYTES, 8 * 1024 * 1024);
+    assert.equal(MPD_MIN_BUFFER_TIME_TAG, 'PT0.5S');
+
+    const wifiVid = resolveRollingCachePlan({
+      isAudio: false, isCellular: false, smoothPriority: 'off', dataSaverReadMode: false,
+      compactBufferMode: false, qualityId: 80, width: 1920, height: 1080, bandwidth: 2800000,
+      playbackSpeed: 1.0, btrEnabled: false
+    });
+    assert.equal(wifiVid.enabled, true);
+    assert.equal(wifiVid.chunkBytes, 640 * 1024);
+    assert.equal(wifiVid.readAheadBytes, 6 * 1024 * 1024);
+    assert.equal(wifiVid.maxConcurrentWorkers, 2);
+    assert.equal(wifiVid.rotateMultiCdn, true);
+    assert.equal(wifiVid.hedgeDelayMs, 800);
+
+    const wifi2x = resolveRollingCachePlan({
+      isAudio: false, isCellular: false, smoothPriority: 'off', dataSaverReadMode: false,
+      compactBufferMode: false, qualityId: 80, width: 1920, height: 1080, bandwidth: 2800000,
+      playbackSpeed: 2.0, btrEnabled: false
+    });
+    assert.equal(wifi2x.maxConcurrentWorkers, 3);
+    assert.equal(wifi2x.readAheadBytes, 8 * 1024 * 1024);
+    assert.equal(wifi2x.maxTrackBytes, 10 * 1024 * 1024);
+
+    const wifiAud = resolveRollingCachePlan({
+      isAudio: true, isCellular: false, smoothPriority: 'off', dataSaverReadMode: false,
+      compactBufferMode: false, qualityId: 30280, width: 0, height: 0, bandwidth: 192000,
+      playbackSpeed: 1.0, btrEnabled: false
+    });
+    assert.equal(wifiAud.enabled, true);
+    assert.equal(wifiAud.chunkBytes, 1024 * 1024);
+    assert.equal(wifiAud.maxTrackBytes, 2 * 1024 * 1024);
+    assert.equal(wifiAud.maxConcurrentWorkers, 1);
+
+    const cellSaver = resolveRollingCachePlan({
+      isAudio: false, isCellular: true, smoothPriority: 'off', dataSaverReadMode: true,
+      compactBufferMode: false, qualityId: 80, width: 1920, height: 1080, bandwidth: 2500000,
+      playbackSpeed: 1.0, btrEnabled: false
+    });
+    assert.equal(cellSaver.enabled, false);
+
+    const smoothOff = resolveRollingCachePlan({
+      isAudio: false, isCellular: false, smoothPriority: 'on', dataSaverReadMode: false,
+      compactBufferMode: false, qualityId: 80, width: 1920, height: 1080, bandwidth: 2500000,
+      playbackSpeed: 1.0, btrEnabled: false
+    });
+    assert.equal(smoothOff.enabled, false);
+
+    assert.equal(isHighResDashTrack(112, 1920, 1080, 3000000), true);
+    assert.equal(isHighResDashTrack(80, 1920, 1080, 2000000), false);
+    assert.equal(isUltraHighResDashTrack(120, 3840, 2160, 8000000), true);
+  });
+
+  it('detects slow CDN pacing, trickle-stalls, non-network codec errors, and active-proxy mid-stall grace', () => {
+    assert.equal(evaluateChunkThroughput({
+      bytes: 840 * 1024, elapsedMs: 2400, isCellular: false, demandKbps: 350, workerCount: 1
+    }), 'slow');
+    assert.equal(evaluateChunkThroughput({
+      bytes: 640 * 1024, elapsedMs: 256, isCellular: false, demandKbps: 350, workerCount: 1
+    }), 'fast');
+    assert.equal(evaluateChunkThroughput({
+      bytes: 400 * 1024, elapsedMs: 2000, isCellular: true, demandKbps: 350, workerCount: 1
+    }), 'normal');
+
+    assert.equal(PREWARM_TRICKLE_MIN_KBPS, 64);
+    assert.equal(shouldBreakSlowPrewarmWait(0, 1200, false), true);
+    assert.equal(shouldBreakSlowPrewarmWait(32 * 1024, 1400, false), true);
+    assert.equal(shouldBreakSlowPrewarmWait(256 * 1024, 1400, false), false);
+    assert.equal(shouldBreakSlowPrewarmWait(32 * 1024, 1400, true), false);
+    assert.equal(shouldBreakSlowPrewarmWait(16 * 1024, 500, false), false);
+
+    assert.equal(shouldPenalizeCdnOnProxyError({
+      hasUpstreamError: false, ramHits: 3, firstFrameEmitted: false, errorMsg: 'AVPlayer error 5400106: unsupported format'
+    }), false);
+    assert.equal(shouldPenalizeCdnOnProxyError({
+      hasUpstreamError: true, ramHits: 3, firstFrameEmitted: false, errorMsg: '5400106'
+    }), true);
+    assert.equal(shouldPenalizeCdnOnProxyError({
+      hasUpstreamError: false, ramHits: 0, firstFrameEmitted: false, errorMsg: 'prepare failed'
+    }), true);
+    assert.equal(shouldPenalizeCdnOnProxyError({
+      hasUpstreamError: false, ramHits: 5, firstFrameEmitted: true, errorMsg: 'unexpected interrupt'
+    }), true);
+    assert.equal(shouldPenalizeCdnOnProxyError({
+      hasUpstreamError: false, ramHits: 2, firstFrameEmitted: false, errorMsg: 'HTTP 403 forbidden'
+    }), true);
+
+    assert.equal(PROXY_MID_STALL_DELIVERY_GRACE_MS, 2800);
+    assert.equal(shouldExtendMidStallGraceForProxy({
+      isProxyMode: true, graceExtended: false, proxyDead: false, proxyErr: false, lastDeliveryAgeMs: 900, activeFetches: 1
+    }), true);
+    assert.equal(shouldExtendMidStallGraceForProxy({
+      isProxyMode: true, graceExtended: true, proxyDead: false, proxyErr: false, lastDeliveryAgeMs: 200, activeFetches: 2
+    }), false);
+    assert.equal(shouldExtendMidStallGraceForProxy({
+      isProxyMode: true, graceExtended: false, proxyDead: true, proxyErr: false, lastDeliveryAgeMs: 200, activeFetches: 1
+    }), false);
+    assert.equal(shouldExtendMidStallGraceForProxy({
+      isProxyMode: true, graceExtended: false, proxyDead: false, proxyErr: false, lastDeliveryAgeMs: 6000, activeFetches: 0
+    }), false);
+  });
+
+  it('handles non-overlapping spans, anti-sliver planning, distant abort, LRU eviction, CDN round-robin, and #483/Story foreground arbitration', () => {
+    const blocks = [
+      { id: 1, start: 0, end: 999, receivedBytes: 1000, done: true, failed: false, aborted: false, activeReaders: 0, lastAccessTs: 100 },
+      { id: 2, start: 1000, end: 1999, receivedBytes: 400, done: false, failed: false, aborted: false, activeReaders: 1, lastAccessTs: 200 },
+      { id: 3, start: 3000, end: 3999, receivedBytes: 1000, done: true, failed: false, aborted: false, activeReaders: 0, lastAccessTs: 150 },
+      { id: 4, start: 5000, end: 5999, receivedBytes: 0, done: true, failed: true, aborted: false, activeReaders: 0, lastAccessTs: 50 }
+    ];
+
+    assert.equal(findCoveringBlockIndex(blocks, 500), 0);
+    assert.equal(findCoveringBlockIndex(blocks, 1200), 1);
+    assert.equal(findCoveringBlockIndex(blocks, 1800), 1);
+    assert.equal(findCoveringBlockIndex(blocks, 2500), -1);
+    assert.equal(findCoveringBlockIndex(blocks, 5100), -1);
+
+    const spans = computeMissingReadAheadSpans(blocks, 0, 5999, 600, 5);
+    assert.deepEqual(spans, [
+      { start: 2000, end: 2599 },
+      { start: 2600, end: 2999 },
+      { start: 4000, end: 4599 },
+      { start: 4600, end: 5199 },
+      { start: 5200, end: 5799 }
+    ]);
+
+    assert.equal(shouldAbortDistantBlock(0, 655359, 15000000, 2000000, 6000000), true);
+    assert.equal(shouldAbortDistantBlock(14000000, 14655359, 15000000, 2000000, 6000000), false);
+    assert.equal(shouldAbortDistantBlock(18000000, 18655359, 15000000, 2000000, 6000000), false);
+
+    const victims = selectEvictionBlockIndexes(blocks, 1500, 200, 2000, 1400);
+    assert.equal(victims.includes(1), false);
+    assert.equal(victims[0], 3);
+    assert.equal(victims[1], 0);
+
+    assert.deepEqual(pickRoundRobinCandidates(['h1', 'h2', 'h3'], ['s1'], ['d1'], 0, true), ['h1', 'h2', 'h3', 's1', 'd1']);
+    assert.deepEqual(pickRoundRobinCandidates(['h1', 'h2', 'h3'], ['s1'], ['d1'], 1, true), ['h2', 'h3', 'h1', 's1', 'd1']);
+    assert.deepEqual(pickRoundRobinCandidates(['h1', 'h2', 'h3'], ['s1'], ['d1'], 1, false), ['h1', 'h2', 'h3', 's1', 'd1']);
+
+    const audioBlock = [
+      { id: 10, start: 3362235, end: 4410810, receivedBytes: 1048576, done: true, failed: false, aborted: false, activeReaders: 0, lastAccessTs: 500 }
+    ];
+    assert.deepEqual(planReadAheadSpans(audioBlock, 3482664, 8000000, 1048576, 1048576, 1), []);
+    assert.deepEqual(planReadAheadSpans(audioBlock, 3980000, 8000000, 1048576, 1048576, 1), [{ start: 4410811, end: 5459386 }]);
+    assert.deepEqual(planReadAheadSpans(audioBlock, 3980000, 4600000, 1048576, 1048576, 1), [{ start: 4410811, end: 4599999 }]);
+
+    assert.equal(shouldAllowRollingReadAhead(7, 7, 500, false), true);
+    assert.equal(shouldAllowRollingReadAhead(3, 7, 500, false), false);
+    assert.equal(shouldAllowRollingReadAhead(7, 7, 500, true), false);
+    assert.equal(shouldAllowRollingReadAhead(7, 7, 16000, false), false);
+    assert.equal(shouldAllowRollingReadAhead(7, 7, -1, false), false);
+
+    // Cross-ticket (#508 x #483) & StoryPage preload foreground arbitration:
+    // 1. Standalone audio proxy (#483 PitchAudioSidecar) must NEVER hijack or abort active video rolling cache
+    assert.equal(shouldPromoteRollingForegroundSession(true, false, 7, 200), false);
+    assert.equal(shouldPromoteRollingForegroundSession(true, false, 0, -1), false);
+    // 2. PlayerPage (non-compact) always promotes immediately over background StoryPage
+    assert.equal(shouldPromoteRollingForegroundSession(false, false, 3, 200), true);
+    // 3. StoryPage preloadNextSlide (compact) must NOT hijack an actively delivering slide (<= COMPACT_PRELOAD_PROTECT_MS)
+    assert.equal(shouldPromoteRollingForegroundSession(false, true, 5, 400), false);
+    assert.equal(shouldPromoteRollingForegroundSession(false, true, 5, COMPACT_PRELOAD_PROTECT_MS), false);
+    // 4. StoryPage session promotes when no active video or previous foreground went idle
+    assert.equal(shouldPromoteRollingForegroundSession(false, true, 0, -1), true);
+    assert.equal(shouldPromoteRollingForegroundSession(false, true, 5, COMPACT_PRELOAD_PROTECT_MS + 1), true);
+    assert.equal(shouldPromoteRollingForegroundSession(false, true, 5, -1), true);
+  });
+
+  it('verifies DashMpdBuilder & AvPlayerController wiring, cleanup hooks, foreground arbitration, and zero Emoji (#508)', () => {
+    const policySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/DashStreamCachePolicy.ets'), 'utf8');
+    const mpdSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/DashMpdBuilder.ets'), 'utf8');
+    const avSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AvPlayerController.ets'), 'utf8');
+
+    assert.equal(avSrc.includes('resolveDashPlaybackBufferStrategy('), true);
+    assert.equal(avSrc.includes('preferredBufferDurationForPlaying: bufPlan.preferredBufferDurationForPlaying'), true);
+    assert.equal(avSrc.includes('shouldPenalizeCdnOnProxyError('), true);
+    assert.equal(avSrc.includes('shouldExtendMidStallGraceForProxy('), true);
+    assert.equal(avSrc.includes('getSessionLastDeliveryAgeMs(this.activeDashSid)'), true);
+    assert.equal(avSrc.includes('getSessionActiveFetchCount(this.activeDashSid)'), true);
+
+    assert.equal(mpdSrc.includes('minBufferTime="PT1.5S"'), false);
+    assert.equal(mpdSrc.includes('MPD_MIN_BUFFER_TIME_TAG'), true);
+    assert.equal(mpdSrc.includes('tryServeViaRollingCache('), true);
+    assert.equal(mpdSrc.includes('pumpRollingReadAhead('), true);
+    assert.equal(mpdSrc.includes('planReadAheadSpans('), true);
+    assert.equal(mpdSrc.includes('shouldAllowRollingReadAhead('), true);
+    assert.equal(mpdSrc.includes('shouldPromoteRollingForegroundSession('), true);
+    assert.equal(mpdSrc.includes('resolveActiveRollingSessionId()'), true);
+    assert.equal(mpdSrc.includes('abortInFlightBackgroundBlocksForSession('), true);
+    assert.equal(mpdSrc.includes('shouldBreakSlowPrewarmWait('), true);
+    assert.equal(mpdSrc.includes('evaluateChunkThroughput('), true);
+    assert.equal(mpdSrc.includes('clearTargetRollingBlocks('), true);
+    assert.equal(mpdSrc.includes('getSessionLastDeliveryAgeMs('), true);
+    assert.equal(mpdSrc.includes('getSessionActiveFetchCount('), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(policySrc), false, 'DashStreamCachePolicy.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(mpdSrc), false, 'DashMpdBuilder.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(avSrc), false, 'AvPlayerController.ets must contain zero literal Emoji');
   });
 });

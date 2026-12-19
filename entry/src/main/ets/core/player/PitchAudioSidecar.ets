@@ -5,9 +5,11 @@ import { LocalMpdServer } from './DashMpdBuilder';
 import {
   classifyLocalOrProxyAudioUri,
   normalizePitchPlaybackSpeed,
+  PITCH_ACTIVE_POLL_MS,
+  PITCH_OPEN_POLL_MS,
   PitchAudioUriPlan,
-  shouldActivatePitchAudioSidecar,
   shouldFallbackOnSidecarStatus,
+  shouldKeepPitchAudioSidecarActive,
   shouldSidecarPlayNow
 } from './PitchAudioSyncRules';
 
@@ -42,6 +44,8 @@ export class PitchAudioSidecar {
   private standaloneProxySid: number = 0;
   private activeSourceKey: string = '';
   private failedSourceKey: string = '';
+  private stickyActiveForSource: boolean = false;
+  private prewarmRequestedSourceKey: string = '';
   private openedUri: string = '';
   private openingToken: number = 0;
   private openStartedTs: number = 0;
@@ -61,6 +65,18 @@ export class PitchAudioSidecar {
 
   isAudibleOwner(): boolean {
     return this.ownsAudioOutput && !this.destroyed;
+  }
+
+  isOpenOrActive(): boolean {
+    return (this.isOpen || this.ownsAudioOutput) && !this.destroyed;
+  }
+
+  prewarm(ctx: PitchSidecarSyncContext): void {
+    if (this.destroyed || ctx.disposed || ctx.sourceKey === '') {
+      return;
+    }
+    this.prewarmRequestedSourceKey = ctx.sourceKey;
+    this.syncState(ctx);
   }
 
   private setOwnership(nextOwns: boolean): void {
@@ -108,6 +124,8 @@ export class PitchAudioSidecar {
     this.clearPollTimer();
     const hadOpen: boolean = this.isOpen;
     this.isOpen = false;
+    this.stickyActiveForSource = false;
+    this.prewarmRequestedSourceKey = '';
     this.openedUri = '';
     this.openStartedTs = 0;
     this.lastPlayingCmd = false;
@@ -155,11 +173,16 @@ export class PitchAudioSidecar {
 
     if (ctx.sourceKey !== this.activeSourceKey) {
       this.activeSourceKey = ctx.sourceKey;
+      const keepPrewarm: boolean = this.prewarmRequestedSourceKey !== '' && this.prewarmRequestedSourceKey === ctx.sourceKey;
       this.stopActiveRun(false);
+      if (keepPrewarm) {
+        this.prewarmRequestedSourceKey = ctx.sourceKey;
+      }
     }
 
     const uriPlan: PitchAudioUriPlan = this.resolveAudioSourcePlan(ctx);
-    const shouldActivate: boolean = shouldActivatePitchAudioSidecar({
+    const prewarmForSource: boolean = this.prewarmRequestedSourceKey !== '' && this.prewarmRequestedSourceKey === ctx.sourceKey;
+    const shouldActivate: boolean = shouldKeepPitchAudioSidecarActive({
       disposed: ctx.disposed,
       liveStreamMode: ctx.liveStreamMode,
       remoteCastActive: ctx.remoteCastActive,
@@ -167,7 +190,7 @@ export class PitchAudioSidecar {
       nativeState: ctx.nativeState,
       failedForCurrentSource: this.failedSourceKey !== '' && this.failedSourceKey === ctx.sourceKey,
       hasAudioSource: uriPlan.kind !== 'none'
-    });
+    }, this.stickyActiveForSource, prewarmForSource);
 
     if (!shouldActivate) {
       if (this.isOpen || this.ownsAudioOutput) {
@@ -175,6 +198,8 @@ export class PitchAudioSidecar {
       }
       return;
     }
+
+    this.stickyActiveForSource = true;
 
     const cleanSpeed: number = normalizePitchPlaybackSpeed(ctx.speed);
     const cleanVol: number = Math.max(0.0, Math.min(1.0, Number.isFinite(ctx.volume) ? ctx.volume : 1.0));
@@ -207,6 +232,11 @@ export class PitchAudioSidecar {
       }
       if (this.ownsAudioOutput) {
         this.applyPlayingState(wantPlay, ctx.currentPosMs);
+      } else if (ctx.currentPosMs >= 0) {
+        try {
+          vrRender.syncPitchAudioMasterTime(this.nativeSessionId, Math.max(0, Math.floor(ctx.currentPosMs)), wantPlay);
+        } catch (_ms) {
+        }
       }
     }
   }
@@ -288,11 +318,15 @@ export class PitchAudioSidecar {
       ? this.lastCtx
       : ctx;
     const startMs: number = Math.max(0, Math.floor(latestCtx.currentPosMs));
+    const latestSpeed: number = normalizePitchPlaybackSpeed(latestCtx.speed);
+    const latestVol: number = Math.max(0.0, Math.min(1.0, Number.isFinite(latestCtx.volume) ? latestCtx.volume : cleanVol));
     const usageMode: number = latestCtx.pureAudioStream ? 1 : 0;
+    this.lastAppliedSpeed = latestSpeed;
+    this.lastAppliedVolume = latestVol;
 
     let openOk: boolean = false;
     try {
-      openOk = vrRender.openPitchAudioUri(sid, targetUri, startMs, cleanSpeed, cleanVol, usageMode);
+      openOk = vrRender.openPitchAudioUri(sid, targetUri, startMs, latestSpeed, latestVol, usageMode);
     } catch (err) {
       DiagLog.record('AUDIO', 'pitch openUri err=' + String(err));
       openOk = false;
@@ -303,13 +337,23 @@ export class PitchAudioSidecar {
     }
 
     this.openedUri = targetUri;
+    const wantPlayOnOpen: boolean = shouldSidecarPlayNow(
+      latestCtx.nativeState,
+      latestCtx.isBuffering,
+      latestCtx.userPausedIntent,
+      latestCtx.seekPending
+    );
+    try {
+      vrRender.syncPitchAudioMasterTime(sid, startMs, wantPlayOnOpen);
+    } catch (_me) {
+    }
     const openMsg: string = 'pitch sidecar open sid=' + String(sid) +
-      ' speed=' + String(cleanSpeed) +
+      ' speed=' + String(latestSpeed) +
       ' startMs=' + String(startMs) +
       ' usage=' + String(usageMode);
     DiagLog.record('AUDIO', openMsg);
     hilog.info(0x0000, 'BalaPitch', '%{public}s', openMsg);
-    this.scheduleStatusPoll(token, sourceKey, 35);
+    this.scheduleStatusPoll(token, sourceKey, PITCH_OPEN_POLL_MS);
   }
 
   private scheduleStatusPoll(token: number, sourceKey: string, delayMs: number): void {
@@ -364,11 +408,11 @@ export class PitchAudioSidecar {
         ' openMs=' + String(elapsedMs);
       DiagLog.record('AUDIO', actMsg);
       hilog.info(0x0000, 'BalaPitch', '%{public}s', actMsg);
-      this.scheduleStatusPoll(token, sourceKey, 450);
+      this.scheduleStatusPoll(token, sourceKey, PITCH_ACTIVE_POLL_MS);
       return;
     }
 
-    this.scheduleStatusPoll(token, sourceKey, this.ownsAudioOutput ? 450 : 35);
+    this.scheduleStatusPoll(token, sourceKey, this.ownsAudioOutput ? PITCH_ACTIVE_POLL_MS : PITCH_OPEN_POLL_MS);
   }
 
   onTimeUpdate(timeMs: number, avPlaying: boolean): void {
@@ -379,13 +423,13 @@ export class PitchAudioSidecar {
     if (this.lastCtx !== null) {
       this.lastCtx.currentPosMs = cleanMs;
     }
+    const wantPlay: boolean = avPlaying &&
+      (this.lastCtx === null || (!this.lastCtx.isBuffering && !this.lastCtx.userPausedIntent && !this.lastCtx.seekPending));
     try {
-      vrRender.syncPitchAudioMasterTime(this.nativeSessionId, cleanMs, avPlaying);
+      vrRender.syncPitchAudioMasterTime(this.nativeSessionId, cleanMs, wantPlay);
     } catch (_e) {
     }
     if (this.ownsAudioOutput) {
-      const wantPlay: boolean = avPlaying &&
-        (this.lastCtx === null || (!this.lastCtx.isBuffering && !this.lastCtx.userPausedIntent && !this.lastCtx.seekPending));
       if (this.lastPlayingCmd !== wantPlay) {
         this.lastPlayingCmd = wantPlay;
         try {
@@ -450,6 +494,8 @@ export class PitchAudioSidecar {
     this.openingToken += 1;
     this.clearPollTimer();
     this.isOpen = false;
+    this.stickyActiveForSource = false;
+    this.prewarmRequestedSourceKey = '';
     this.openedUri = '';
     this.lastPlayingCmd = false;
     this.lastCtx = null;

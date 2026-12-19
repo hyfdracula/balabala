@@ -852,6 +852,12 @@ export class AudioPlayerManager {
     this.persistSnapshot();
   }
 
+  prewarmSpeedAudio(): void {
+    if (this.ctrl !== null && !this.ctrl.isDisposed()) {
+      this.ctrl.prewarmPitchAudio();
+    }
+  }
+
   cycleLoopMode(): string {
     if (this.loopMode === 'list') {
       this.setLoopMode('single');

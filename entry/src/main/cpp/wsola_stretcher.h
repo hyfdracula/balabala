@@ -26,6 +26,13 @@ public:
     double GetTempo() const { return tempo_; }
 
     /**
+     * Resets input FIFO while seeding prevTail_ with an existing overlap continuation
+     * tail so mid-stream tempo changes (re-stretched from raw PCM history in RAM)
+     * crossfade C1-continuously with zero click or syllable repetition.
+     */
+    void PrimeFromOverlapTail(const int16_t* tailSamples, int32_t tailFrames, double initialNominalFrame);
+
+    /**
      * Feeds interleaved S16LE PCM frames into the analysis buffer.
      * @param samples Interleaved int16_t PCM data (frameCount * channels samples).
      * @param frameCount Number of audio frames (samples per channel).
@@ -50,6 +57,8 @@ public:
 
     int32_t SampleRate() const { return sampleRate_; }
     int32_t Channels() const { return channels_; }
+    int32_t OverlapFrames() const { return overlapFrames_; }
+    int32_t SeekRadiusFrames() const { return seekRadiusFrames_; }
     int32_t BufferedInputFrames() const;
     int64_t CurrentMediaPtsUs() const;
 
@@ -62,6 +71,7 @@ private:
     int32_t sampleRate_ = 48000;
     int32_t channels_ = 2;
     double tempo_ = 1.0;
+    bool passthroughAligned_ = false;
 
     int32_t overlapFrames_ = 576;     // ~12 ms raised-cosine crossfade
     int32_t hopFrames_ = 1152;        // ~24 ms synthesis hop (12 ms fade + 12 ms pure PCM)

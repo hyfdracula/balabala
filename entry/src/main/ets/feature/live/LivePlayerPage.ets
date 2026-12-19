@@ -94,6 +94,7 @@ import {
 import {
   computePlayerPanelMetrics,
   FsClockFloatingInsets,
+  geoDanmakuTopSafePad,
   geoEffectiveStageH,
   geoEffectiveStageW,
   geoFsClockFloatingInsets,
@@ -731,6 +732,14 @@ export struct LivePlayerPage {
       right: insets.right,
       top: insets.top
     };
+  }
+
+  /** 直播弹幕画布安全顶距（平板横屏全屏 / 宽屏分栏 / 竖屏全屏避让状态栏与顶部摄像头刘海/挖孔） */
+  private danmakuTopSafePad(): number {
+    return geoDanmakuTopSafePad({
+      vp: this.viewportSnapshot(),
+      cutout: parseCutoutSnapshot(this.cutoutBoundsVp)
+    });
   }
 
   private syncFsStatusTimer(): void {
@@ -2894,6 +2903,7 @@ export struct LivePlayerPage {
           })
             .width('100%')
             .height('100%')
+            .padding({ top: this.danmakuTopSafePad() })
             .hitTestBehavior(HitTestMode.None)
 
           // 触控与亮度/音量手势层

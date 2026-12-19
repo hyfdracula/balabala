@@ -7,7 +7,17 @@ export const PITCH_SPEED_EPSILON: number = 0.01;
 export const PITCH_OPEN_TIMEOUT_MS: number = 4500;
 export const PITCH_DRIFT_DEADBAND_MS: number = 35;
 export const PITCH_DRIFT_HARD_RESYNC_MS: number = 350;
+export const PITCH_DRIFT_CATASTROPHIC_RESYNC_MS: number = 900;
+export const PITCH_SPEED_SWITCH_SETTLE_MS: number = 650;
+export const PITCH_RESYNC_COOLDOWN_MS: number = 1500;
 export const PITCH_DRIFT_MAX_CORRECTION: number = 0.05;
+export const PITCH_OPEN_POLL_MS: number = 16;
+export const PITCH_ACTIVE_POLL_MS: number = 450;
+export const PITCH_INITIAL_SEEK_LEAD_WALL_MS: number = 220;
+export const PITCH_MIN_START_MARGIN_MS: number = 24;
+export const PITCH_MIN_START_FLOOR_MS: number = 120;
+export const PITCH_HIGH_WATER_EXTRA_MS: number = 96;
+export const PITCH_HIGH_WATER_FLOOR_MS: number = 240;
 
 export const PITCH_STATE_IDLE: number = 0;
 export const PITCH_STATE_OPENING: number = 1;
@@ -74,6 +84,112 @@ export function shouldActivatePitchAudioSidecar(input: PitchActivationInput): bo
     return false;
   }
   return isPitchEligibleNativeState(input.nativeState);
+}
+
+/**
+ * 同一片源一旦开启过保调侧路或用户打开倍速面板触发预热，切回 1.0x 时保持侧路原速直通（零重开/零切流停顿），
+ * 仅在切源、直播、投屏、完播、销毁或异常回退时退出。
+ */
+export function shouldKeepPitchAudioSidecarActive(
+  input: PitchActivationInput,
+  stickyActive: boolean,
+  prewarmRequested: boolean
+): boolean {
+  if (input.disposed || input.liveStreamMode || input.remoteCastActive || input.failedForCurrentSource) {
+    return false;
+  }
+  if (!input.hasAudioSource || !isPitchEligibleNativeState(input.nativeState)) {
+    return false;
+  }
+  if (stickyActive || prewarmRequested) {
+    return true;
+  }
+  return isVariablePlaybackSpeed(input.speed);
+}
+
+/** 解析侧路直链音频兜底地址：MP4 兜底流未写入 directSourceUrl 时回退使用当前主点播地址，直播严格返回空串 */
+export function resolveDirectFallbackAudioUrl(
+  liveStreamMode: boolean,
+  directSourceUrl: string,
+  primaryVideoUrl: string
+): string {
+  if (liveStreamMode) {
+    return '';
+  }
+  const cleanDirect: string = directSourceUrl.trim();
+  if (cleanDirect !== '') {
+    return cleanDirect;
+  }
+  return primaryVideoUrl.trim();
+}
+
+/** 计算侧路首次打开解封装定位目标：播放态按实测主时钟与启播前置余量补偿，避免冷开后落后主时钟触发二次 seek 停顿 */
+export function computePitchInitialSeekTargetMs(
+  masterPosMs: number,
+  masterPlaying: boolean,
+  speed: number,
+  openElapsedMs: number,
+  durationMs: number
+): number {
+  const basePos: number = Number.isFinite(masterPosMs) && masterPosMs > 0 ? masterPosMs : 0;
+  const cleanSpeed: number = normalizePitchPlaybackSpeed(speed);
+  let target: number = basePos;
+  if (masterPlaying) {
+    const elapsedClamped: number = Number.isFinite(openElapsedMs) && openElapsedMs > 0
+      ? Math.min(450, openElapsedMs)
+      : 0;
+    const leadMediaMs: number = (elapsedClamped + PITCH_INITIAL_SEEK_LEAD_WALL_MS) * cleanSpeed;
+    target = basePos + leadMediaMs;
+  }
+  if (Number.isFinite(durationMs) && durationMs > 600) {
+    const maxSafe: number = Math.max(0, durationMs - 500);
+    if (target > maxSafe) {
+      target = maxSafe;
+    }
+  }
+  return Math.max(0, Math.round(target));
+}
+
+/** 动态计算起播最小缓冲帧数：严格大于 OHAudio 启动瞬时连拉 2 次回调块长 + 24ms 余量，杜绝预热阶段欠载静音 */
+export function computePitchMinStartFrames(sampleRate: number, callbackFrames: number): number {
+  const sr: number = Number.isFinite(sampleRate) && sampleRate >= 8000 ? Math.floor(sampleRate) : 48000;
+  const cb: number = Number.isFinite(callbackFrames) && callbackFrames > 0
+    ? Math.min(Math.floor(sr * 0.25), Math.floor(callbackFrames))
+    : Math.floor((sr * 40) / 1000);
+  const floorFrames: number = Math.floor((sr * PITCH_MIN_START_FLOOR_MS) / 1000);
+  const marginFrames: number = Math.floor((sr * PITCH_MIN_START_MARGIN_MS) / 1000);
+  return Math.max(floorFrames, cb * 2 + marginFrames);
+}
+
+/** 动态计算解码高水位帧数：始终高于起播水位 96ms，防止大回调块设备刚启播即打空环形缓冲 */
+export function computePitchHighWaterFrames(sampleRate: number, callbackFrames: number): number {
+  const sr: number = Number.isFinite(sampleRate) && sampleRate >= 8000 ? Math.floor(sampleRate) : 48000;
+  const minStart: number = computePitchMinStartFrames(sr, callbackFrames);
+  const floorHigh: number = Math.floor((sr * PITCH_HIGH_WATER_FLOOR_MS) / 1000);
+  const extraFrames: number = Math.floor((sr * PITCH_HIGH_WATER_EXTRA_MS) / 1000);
+  return Math.max(floorHigh, minStart + extraFrames);
+}
+
+/** 倍速切换后 650ms 稳定窗内抑制常规 350ms 硬重定位（仅放行 >900ms 循环回绕/大跳变），消除变速瞬间误 seek 停顿 */
+export function shouldAllowHardPitchResync(
+  wallDriftMs: number,
+  elapsedSinceSpeedChangeMs: number,
+  elapsedSinceLastResyncMs: number
+): boolean {
+  if (!Number.isFinite(wallDriftMs)) {
+    return false;
+  }
+  const absDrift: number = Math.abs(wallDriftMs);
+  if (absDrift <= PITCH_DRIFT_HARD_RESYNC_MS) {
+    return false;
+  }
+  if (elapsedSinceLastResyncMs >= 0 && elapsedSinceLastResyncMs < PITCH_RESYNC_COOLDOWN_MS) {
+    return false;
+  }
+  if (elapsedSinceSpeedChangeMs >= 0 && elapsedSinceSpeedChangeMs < PITCH_SPEED_SWITCH_SETTLE_MS) {
+    return absDrift > PITCH_DRIFT_CATASTROPHIC_RESYNC_MS;
+  }
+  return true;
 }
 
 export function shouldSidecarPlayNow(

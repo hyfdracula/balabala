@@ -841,6 +841,7 @@ export class SafeArea {
       } else {
         SafeArea.syncWindowBackground('#000000', false);
         SafeArea.refreshCutout(win);
+        SafeArea.scheduleSettledInsetsRefresh();
         void SafeArea.setFullscreenSystemBars(win, true, false);
       }
     } else if (wasRotating && !SafeArea.shouldHideSystemBars()) {
@@ -850,6 +851,7 @@ export class SafeArea {
       SafeArea.syncWindowBackground('#000000', false);
       SafeArea.refreshScreenCorners(win);
       SafeArea.refreshCutout(win);
+      SafeArea.scheduleSettledInsetsRefresh();
       void SafeArea.setFullscreenSystemBars(win, true, false);
     }
     if (SafeArea.pendingPostRotateOrient !== null) {
