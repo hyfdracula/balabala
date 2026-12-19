@@ -441,6 +441,18 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     simpleId: 'play_settings'
   },
   {
+    id: 'sr_player_toast_hints',
+    title: '播放时显示提示信息（续播 / 连播 / 空降跳过 / 倍速 / 画质 / 弹幕轻提示开关）',
+    simpleTitle: '播放时显示提示信息',
+    subtitle: '播放与手势 → 播放设置 → 播放行为',
+    keywords: '提示 提示信息 播放提示 播放时提示 轻提示 Toast toast 弹窗提示 浮窗提示 底部提示 续播提示 连播提示 空降提示 倍速提示 画质提示 弹幕提示 字幕提示 关闭提示 隐藏提示 纯净播放 开关',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'behavior',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
     id: 'sr_player_screen_lock',
     title: '防误触锁屏按钮（全屏左右锁屏键与工具箱一键锁屏）',
     subtitle: '播放与手势 → 播放设置 → 画面与全屏',

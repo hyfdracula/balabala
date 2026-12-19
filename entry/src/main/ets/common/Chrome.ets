@@ -212,8 +212,11 @@ export class FloatingBarSpec {
     return [['#ECF4F6F9', 0.0], ['#B8F4F6F9', 0.44], ['#4DF4F6F9', 0.76], ['#00F4F6F9', 1.0]];
   }
 
-  /** 样式 3（浓雾玻璃遮罩）：高度覆盖胶囊下方 +6vp */
-  static denseFogMaskHeightVp(totalHeightVp: number): number {
+  /** 样式 3（浓雾玻璃遮罩）：高度覆盖胶囊下方 +6vp；边缘过渡态（edgeOnly）严格贴合目标高度 */
+  static denseFogMaskHeightVp(totalHeightVp: number, edgeOnly: boolean = false): number {
+    if (edgeOnly) {
+      return Math.max(36, totalHeightVp);
+    }
     return Math.max(42, totalHeightVp + 6);
   }
 
@@ -266,8 +269,11 @@ export class FloatingBarSpec {
     };
   }
 
-  /** 样式 4（紧凑单层柔焦）：总高严格收紧止步于胶囊底边，不压下方卡片 */
+  /** 样式 4（紧凑单层柔焦）：总高严格收紧止步于胶囊底边，不压下方卡片；窄边缘过渡态不反向撑高 */
   static compactMaskHeightVp(topInset: number, doubleRow: boolean, totalHeightVp: number): number {
+    if (totalHeightVp < topInset + 52) {
+      return Math.max(24, totalHeightVp);
+    }
     if (doubleRow && totalHeightVp <= topInset + FloatingBarSpec.DOUBLE_H + 2) {
       return topInset + 90;
     }
@@ -277,9 +283,16 @@ export class FloatingBarSpec {
     return Math.max(topInset + 52, totalHeightVp - 10);
   }
 
-  /** 样式 4（紧凑单层柔焦）：状态栏窄带柔焦高度（参考 23b2918） */
-  static compactBlurHeightVp(topInset: number): number {
-    return Math.max(24, topInset + 4);
+  /** 样式 4（紧凑单层柔焦）：状态栏窄带柔焦高度（参考 23b2918；无状态栏局部窄边按比例收束防底边硬切漏出） */
+  static compactBlurHeightVp(topInset: number, resolvedMaskHeightVp: number = 0): number {
+    const base: number = Math.max(24, topInset + 4);
+    if (resolvedMaskHeightVp > 0) {
+      if (topInset <= 0) {
+        return Math.max(16, Math.min(base, Math.round(resolvedMaskHeightVp * 0.48)));
+      }
+      return Math.min(resolvedMaskHeightVp, base);
+    }
+    return base;
   }
 
   /** 样式 4（紧凑单层柔焦）：4 段中度渐变色标（参考 23b2918） */
@@ -380,6 +393,54 @@ export class FloatingBarSpec {
     }
     return '#EDF0F5';
   }
+
+  /**
+   * 解析顶部遮罩实际生效样式：
+   * - 局部边缘过渡态（edgeOnly=true，如播放页评论区下滑隐藏悬浮胶囊后）将吸顶实栏（sticky_frosted）
+   *   自动转为无底边线羽化模糊（feathered），避免悬空带 0.5vp 硬底边的空工具栏，同时保留全场景顶部柔化。
+   */
+  static resolveEffectiveMaskStyle(
+    rawStyle: string | undefined,
+    immersive: boolean = false,
+    forceFeathered: boolean = false,
+    edgeOnly: boolean = false
+  ): TopBarMaskStyle {
+    if (immersive) {
+      return 'feathered';
+    }
+    const s: TopBarMaskStyle = normalizeTopBarMaskStyle(rawStyle);
+    if (s === 'none') {
+      return forceFeathered ? 'feathered' : 'none';
+    }
+    if (edgeOnly && s === 'sticky_frosted') {
+      return 'feathered';
+    }
+    return s;
+  }
+
+  /** 按样式与边缘模式计算遮罩最终高度（供 TopGradientBlurBackdrop 与回归单测共用单一真源） */
+  static resolveBackdropHeightVp(
+    style: TopBarMaskStyle,
+    topInset: number,
+    doubleRow: boolean,
+    maskHeightVp: number,
+    edgeOnly: boolean = false
+  ): number {
+    if (style === 'none') {
+      return 0;
+    }
+    const safeH: number = Math.max(36, maskHeightVp);
+    if (style === 'dense_fog') {
+      return FloatingBarSpec.denseFogMaskHeightVp(safeH, edgeOnly);
+    }
+    if (style === 'compact_glass') {
+      return FloatingBarSpec.compactMaskHeightVp(topInset, doubleRow, safeH);
+    }
+    if (style === 'sticky_frosted') {
+      return FloatingBarSpec.stickyMaskHeightVp(topInset, doubleRow, safeH);
+    }
+    return safeH;
+  }
 }
 
 /**
@@ -400,6 +461,7 @@ export struct TopGradientBlurBackdrop {
   @Prop immersive: boolean = false;
   @Prop forceFeathered: boolean = false;
   @Prop stickyScrolled: boolean = true;
+  @Prop edgeOnly: boolean = false;
 
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
@@ -411,14 +473,9 @@ export struct TopGradientBlurBackdrop {
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
 
   private effectiveStyle(): TopBarMaskStyle {
-    if (this.immersive) {
-      return 'feathered';
-    }
-    const s: TopBarMaskStyle = normalizeTopBarMaskStyle(this.topBarMaskStyle);
-    if (s === 'none' && this.forceFeathered) {
-      return 'feathered';
-    }
-    return s;
+    return FloatingBarSpec.resolveEffectiveMaskStyle(
+      this.topBarMaskStyle, this.immersive, this.forceFeathered, this.edgeOnly
+    );
   }
 
   private outerBlurEffect(): BackgroundEffectOptions | undefined {
@@ -456,20 +513,9 @@ export struct TopGradientBlurBackdrop {
   }
 
   private resolvedBackdropHeight(): number {
-    const s: TopBarMaskStyle = this.effectiveStyle();
-    if (s === 'none') {
-      return 0;
-    }
-    if (s === 'dense_fog') {
-      return FloatingBarSpec.denseFogMaskHeightVp(this.safeHeight());
-    }
-    if (s === 'compact_glass') {
-      return FloatingBarSpec.compactMaskHeightVp(this.topInset, this.doubleRow, this.safeHeight());
-    }
-    if (s === 'sticky_frosted') {
-      return FloatingBarSpec.stickyMaskHeightVp(this.topInset, this.doubleRow, this.safeHeight());
-    }
-    return this.safeHeight();
+    return FloatingBarSpec.resolveBackdropHeightVp(
+      this.effectiveStyle(), this.topInset, this.doubleRow, this.maskHeightVp, this.edgeOnly
+    );
   }
 
   build() {
@@ -506,7 +552,7 @@ export struct TopGradientBlurBackdrop {
         if (!this.windowRotating && this.compactBlur() !== undefined) {
           Row()
             .width('100%')
-            .height(FloatingBarSpec.compactBlurHeightVp(this.topInset))
+            .height(FloatingBarSpec.compactBlurHeightVp(this.topInset, this.resolvedBackdropHeight()))
             .backgroundEffect(this.compactBlur())
             .hitTestBehavior(HitTestMode.None)
         }

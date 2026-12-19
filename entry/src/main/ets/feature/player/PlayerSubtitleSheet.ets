@@ -1215,7 +1215,7 @@ export function playerAdjustSubtitlePosFs(deltaPct: number): void {
   const nextPct: number = Math.max(2, Math.min(45, cfg.subtitleBottomOffsetFs + deltaPct));
   cfg.subtitleBottomOffsetFs = nextPct;
   PrefsStore.saveSettings(cfg);
-  Toast.info('横屏字幕距底 ' + nextPct + '%');
+  Toast.playerInfo('横屏字幕距底 ' + nextPct + '%');
 }
 
 export function playerSetSubtitleBtnMode(mode: string): void {
@@ -1228,7 +1228,7 @@ export function playerSetSubtitleBtnMode(mode: string): void {
   }
   PrefsStore.saveSettings(cfg);
   Haptics.tick();
-  Toast.info('AI 字幕控件按钮：' + subtitleCtrlBtnModeShortLabel(next));
+  Toast.playerInfo('AI 字幕控件按钮：' + subtitleCtrlBtnModeShortLabel(next));
 }
 
 export function playerSetSubtitleBtnTapMode(mode: string): void {
@@ -1237,7 +1237,7 @@ export function playerSetSubtitleBtnTapMode(mode: string): void {
   cfg.playerSubtitleBtnTapMode = next;
   PrefsStore.saveSettings(cfg);
   Haptics.tick();
-  Toast.info('AI 字幕按钮点击动作：' + subtitleCtrlBtnTapModeShortLabel(next));
+  Toast.playerInfo('AI 字幕按钮点击动作：' + subtitleCtrlBtnTapModeShortLabel(next));
 }
 
 export function playerToggleCenterPlayBtn(): void {
@@ -1245,7 +1245,7 @@ export function playerToggleCenterPlayBtn(): void {
   cfg.centerPlayBtn = !cfg.centerPlayBtn;
   PrefsStore.saveSettings(cfg);
   Haptics.toggle(cfg.centerPlayBtn);
-  Toast.info(cfg.centerPlayBtn ? '已开启暂停中央图标' : '已隐藏暂停中央图标');
+  Toast.playerInfo(cfg.centerPlayBtn ? '已开启暂停中央图标' : '已隐藏暂停中央图标');
 }
 
 export function playerComputeSubtitleFloorPad(

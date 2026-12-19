@@ -1,5 +1,5 @@
 import { avSession } from '@kit.AVSessionKit';
-import { isCompactHeight } from '../../common/Adaptive';
+import { Adaptive, isCompactHeight } from '../../common/Adaptive';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
@@ -94,8 +94,12 @@ import {
 import {
   computePlayerPanelMetrics,
   FsClockFloatingInsets,
+  geoEffectiveStageH,
+  geoEffectiveStageW,
   geoFsClockFloatingInsets,
   geoIsLandscapeFullscreen,
+  geoIsPortraitFullscreen,
+  geoIsPortraitVideo,
   geoIsWideSplitLayout,
   geoPortraitStageHeight,
   geoResolveSplitDragStep,
@@ -106,6 +110,8 @@ import {
   PlayerViewport,
   SplitDragStepResult
 } from '../player/PlayerLayoutGeometry';
+import { aspectLabelOf } from '../player/PlayerModels';
+import { playerResolveDefaultAspectMode } from '../player/PlayerPureHelpers';
 import {
   resolveFsBottomPad,
   resolveFsBottomSidePad,
@@ -176,8 +182,10 @@ export struct LivePlayerPage {
   @StorageLink('playerControlsImmersive') playerControlsImmersive: boolean = PrefsStore.settings().playerControlsImmersive;
   @StorageLink('playerWideSplitRatio') @Watch('onWideSplitRatioChange') playerWideSplitRatio: number = PrefsStore.settings().playerWideSplitRatio;
   @StorageLink(StorageKeys.PLAYER_SPLIT_DRAG_RESIZE_ON) @Watch('onSplitDragResizeSettingChange') playerSplitDragResizeOn: boolean = PrefsStore.settings().playerSplitDragResizeOn;
-  @StorageLink('winWidthVp') @Watch('onWinSizeChange') winWidthVp: number = 390;
-  @StorageLink('winHeightVp') @Watch('onWinSizeChange') winHeightVp: number = 844;
+  @StorageLink(StorageKeys.PLAYER_WIN_WIDTH_VP) winWidthVp: number = Adaptive.currentWidthVp();
+  @StorageLink(StorageKeys.PLAYER_WIN_HEIGHT_VP) winHeightVp: number = Adaptive.currentHeightVp();
+  @StorageLink('playerWinMetricsRev') @Watch('onWinSizeChange') winMetricsRev: number = 0;
+  @StorageLink('foldChangeRev') @Watch('onFoldChange') foldChangeRev: number = 0;
   @StorageLink('windowRotating') @Watch('onWindowRotatingChange') windowRotating: boolean = false;
   @StorageLink('danmakuRev') @Watch('onDanmakuSettingsRev') danmakuRev: number = 0;
   @StorageLink('playbackRev') @Watch('onPlaybackSettingsRev') playbackRev: number = 0;
@@ -191,13 +199,13 @@ export struct LivePlayerPage {
   @State private playError: string = '';
   @State private videoW: number = 16;
   @State private videoH: number = 9;
-  @State private stageW: number = 390;
-  @State private stageH: number = 220;
+  @State private stageW: number = Adaptive.currentWidthVp();
+  @State private stageH: number = geoPortraitStageHeight(Adaptive.currentWidthVp(), Adaptive.currentHeightVp(), 40);
   @State private splitDragStageW: number = -1;
   @State private isFullscreen: boolean = false;
   @State private livePanelMetrics: PlayerPanelMetrics = computePlayerPanelMetrics({
-    winW: 390,
-    winH: 844,
+    winW: Adaptive.currentWidthVp(),
+    winH: Adaptive.currentHeightVp(),
     topInset: 40,
     bottomInset: 20,
     isLive: true,
@@ -212,7 +220,7 @@ export struct LivePlayerPage {
   @State private screenLocked: boolean = false;
   @State private audioOnlyMode: boolean = false;
   @State private videoMirrored: boolean = false;
-  @State private aspectMode: string = PrefsStore.settings().landscapeAspectRatio || 'fit';
+  @State private aspectMode: string = playerResolveDefaultAspectMode(false);
   @State private videoScale: number = 1.0;
 
   // 弹幕状态
@@ -291,6 +299,7 @@ export struct LivePlayerPage {
   private pageActive: boolean = true;
   private popCommitted: boolean = false;
   private exitingToMiniWindow: boolean = false;
+  private userOverrodeAspectInVideo: boolean = false;
   private surfaceId: string = '';
   private sessionSeq: number = 0;
   private liveMetaLoadedRoomId: number = 0;
@@ -416,7 +425,7 @@ export struct LivePlayerPage {
       this.stageW = nextW;
     }
     this.refreshLivePanelMetrics(false);
-    Toast.info('已恢复默认分栏比例');
+    Toast.playerInfo('已恢复默认分栏比例');
   }
 
   private onSplitDragResizeSettingChange(): void {
@@ -454,6 +463,10 @@ export struct LivePlayerPage {
     return geoIsLandscapeFullscreen(this.viewportSnapshot());
   }
 
+  private isPortraitFullscreen(): boolean {
+    return geoIsPortraitFullscreen(this.viewportSnapshot());
+  }
+
   private portraitStageHeight(): number {
     return geoPortraitStageHeight(this.winWidthVp, this.winHeightVp, this.topInset);
   }
@@ -462,11 +475,29 @@ export struct LivePlayerPage {
     return geoSplitStageWidth(this.viewportSnapshot());
   }
 
+  /** 同步计算当前舞台逻辑宽度（锚定实时 playerWinWidthVp，消除旋转首帧及全屏/分栏切换滞后） */
+  private effectiveStageW(): number {
+    return geoEffectiveStageW(this.viewportSnapshot());
+  }
+
+  /** 同步计算当前舞台逻辑高度（与舞台容器尺寸表达式严格对齐，避免旋转或无旋转全屏沿用旧 stageH） */
+  private effectiveStageH(): number {
+    return geoEffectiveStageH(this.viewportSnapshot());
+  }
+
+  private syncStageDimensions(): void {
+    const nextW: number = this.effectiveStageW();
+    const nextH: number = this.effectiveStageH();
+    if (Math.abs(nextW - this.stageW) >= 1) {
+      this.stageW = nextW;
+    }
+    if (Math.abs(nextH - this.stageH) >= 1) {
+      this.stageH = nextH;
+    }
+  }
+
   private renderVideoBox(): VideoRenderBox {
-    const effW: number = (!this.isFullscreen && this.isWideSplitLayout())
-      ? this.splitStageWidth()
-      : this.stageW;
-    return computeVideoRenderBox(effW, this.stageH, this.videoW, this.videoH, this.aspectMode);
+    return computeVideoRenderBox(this.effectiveStageW(), this.effectiveStageH(), this.videoW, this.videoH, this.aspectMode);
   }
 
   private isControlsImmersiveActive(): boolean {
@@ -512,24 +543,43 @@ export struct LivePlayerPage {
       this.brightHaptics.reset();
       return;
     }
-    this.onWinSizeChange();
+    this.syncStageDimensions();
     if (!this.isFullscreen) {
       this.refreshLivePanelMetrics(false);
     }
   }
 
   private onWinSizeChange(): void {
+    if (this.pageDisposed || !this.pageActive) {
+      return;
+    }
     if (this.splitDragStageW > 0) {
       this.splitDragStageW = -1;
     }
+    this.syncStageDimensions();
     if (!this.isFullscreen) {
-      this.stageW = this.isWideSplitLayout() ? this.splitStageWidth() : this.winWidthVp;
-      this.stageH = this.isWideSplitLayout() ? this.winHeightVp : this.portraitStageHeight();
       this.refreshLivePanelMetrics(false);
-    } else {
-      this.stageW = this.winWidthVp;
-      this.stageH = this.winHeightVp;
     }
+  }
+
+  private onFoldChange(): void {
+    if (this.pageDisposed || !this.pageActive) {
+      return;
+    }
+    if (this.splitDragStageW > 0) {
+      this.splitDragStageW = -1;
+    }
+    this.syncStageDimensions();
+    if (!this.isFullscreen) {
+      this.refreshLivePanelMetrics(false);
+    }
+    const isPortraitStream: boolean = geoIsPortraitVideo(this.videoW, this.videoH);
+    void SafeArea.reconcilePlayerOrientationOnFoldChange(
+      this.isFullscreen,
+      isPortraitStream,
+      PrefsStore.settings().autoRotatePlayer,
+      this.screenLocked
+    );
   }
 
   private onDanmakuSettingsRev(): void {
@@ -625,7 +675,7 @@ export struct LivePlayerPage {
     }
     this.colorHost.markFailed(kind);
     this.syncColorDisplayState();
-    Toast.info(formatSdrColorFallbackToast(kind, this.colorPlan.effectiveMode));
+    Toast.playerInfo(formatSdrColorFallbackToast(kind, this.colorPlan.effectiveMode));
   }
 
   private applySdrFullColorMode(mode: string): void {
@@ -636,7 +686,7 @@ export struct LivePlayerPage {
     nextCfg.sdrFullColorMode = normalized;
     PrefsStore.saveSettings(nextCfg);
     this.syncColorDisplayState();
-    Toast.info(formatSdrColorApplyToast(normalized, this.colorPlan.effectiveMode, false));
+    Toast.playerInfo(formatSdrColorApplyToast(normalized, this.colorPlan.effectiveMode, false));
   }
 
   private syncKeepScreenOn(force: boolean = false): void {
@@ -769,12 +819,13 @@ export struct LivePlayerPage {
       this.splitDragStageW = -1;
     }
     this.isFullscreen = nextFs;
+    this.syncStageDimensions();
     AppStorage.setOrCreate('playerFullscreenActive', nextFs);
     if (nextFs) {
       SafeArea.refreshCutout();
     }
     this.controlsVisible = true;
-    const isPortraitStream: boolean = this.videoH > this.videoW * 1.05;
+    const isPortraitStream: boolean = geoIsPortraitVideo(this.videoW, this.videoH);
     void SafeArea.setFullscreenPlayer(nextFs, isPortraitStream, false, true);
     this.syncKeepScreenOn(false);
     this.syncFsStatusTimer();
@@ -818,9 +869,7 @@ export struct LivePlayerPage {
       },
       onVideoSize: (w: number, h: number) => {
         if (!this.pageDisposed && w > 0 && h > 0) {
-          this.videoW = w;
-          this.videoH = h;
-          this.syncColorDisplayState();
+          this.updateLiveVideoDimensions(w, h);
         }
       },
       onCompleted: () => {
@@ -830,7 +879,7 @@ export struct LivePlayerPage {
         const rid: number = this.currentRoomId();
         if (rid > 0 && this.liveEosReconnectCount < 3) {
           this.liveEosReconnectCount += 1;
-          Toast.info('直播流波动，正在自动重连...');
+          Toast.playerInfo('直播流波动，正在自动重连...');
           void this.startLivePlayback(rid, true, true);
         } else {
           this.isPlaying = false;
@@ -1080,6 +1129,7 @@ export struct LivePlayerPage {
     this.danmakuOn = snap.danmakuOn;
     if (snap.aspectMode !== '') {
       this.aspectMode = snap.aspectMode;
+      this.userOverrodeAspectInVideo = true;
     }
     this.videoMirrored = snap.videoMirrored;
     this.audioOnlyMode = snap.audioOnlyMode;
@@ -1111,6 +1161,11 @@ export struct LivePlayerPage {
         const sid: string = this.queryLiveSurfaceId();
         if (sid !== '') {
           this.avCtrl.updateSurface(sid, true);
+        }
+        const vw: number = adoptedHandoff.ctrl.getVideoWidth();
+        const vh: number = adoptedHandoff.ctrl.getVideoHeight();
+        if (vw > 0 && vh > 0) {
+          this.updateLiveVideoDimensions(vw, vh);
         }
         this.firstFrameReady = true;
         this.isBuffering = false;
@@ -1224,7 +1279,7 @@ export struct LivePlayerPage {
     }
     this.currentLiveQn = qn;
     Haptics.tick();
-    Toast.info('切换直播画质：' + resolveLiveQualityBadge(this.liveQualities, this.currentLiveQn));
+    Toast.playerInfo('切换直播画质：' + resolveLiveQualityBadge(this.liveQualities, this.currentLiveQn));
     await this.startLivePlayback(rid, true, true);
   }
 
@@ -1708,7 +1763,7 @@ export struct LivePlayerPage {
     Haptics.tick();
     this.danmakuOn = !this.danmakuOn;
     this.saveDanmakuPrefs();
-    Toast.info(this.danmakuOn ? '弹幕已开启' : '弹幕已关闭');
+    Toast.playerInfo(this.danmakuOn ? '弹幕已开启' : '弹幕已关闭');
   }
 
   private toggleOwnerFollow(): void {
@@ -1853,7 +1908,7 @@ export struct LivePlayerPage {
     this.colorPlan = this.colorHost.detachForHandoff(handoffCtrl);
     SafeArea.leaveWideGamut(this.wideGamutToken);
     InAppPipManager.open(payload, handoffCtrl, null, false, false);
-    Toast.ok('已切入应用内悬浮小窗');
+    Toast.playerOk('已切入应用内悬浮小窗');
     if (!this.pageDisposed) {
       this.stack.pop();
     }
@@ -1864,11 +1919,11 @@ export struct LivePlayerPage {
     this.sleepModeMin = mins;
     if (mins <= 0) {
       this.sleepRemainSec = 0;
-      Toast.info('已关闭定时关闭');
+      Toast.playerInfo('已关闭定时关闭');
       return;
     }
     this.sleepRemainSec = mins * 60;
-    Toast.ok('将在 ' + mins + ' 分钟后自动暂停直播');
+    Toast.playerOk('将在 ' + mins + ' 分钟后自动暂停直播');
     this.sessionScope.schedulePageInterval('live_sleep_tick', 1000, () => {
       if (this.pageDisposed) {
         return;
@@ -1880,7 +1935,7 @@ export struct LivePlayerPage {
         if (this.avCtrl !== null) {
           this.avCtrl.pause();
         }
-        Toast.info('定时关闭已生效，直播已暂停');
+        Toast.playerInfo('定时关闭已生效，直播已暂停');
       } else {
         this.sleepRemainSec -= 1;
       }
@@ -1915,7 +1970,7 @@ export struct LivePlayerPage {
     if (this.screenLocked) {
       this.controlsVisible = true;
       this.scheduleHideControls();
-      Toast.info('画面已锁定，请先点击锁图标解锁');
+      Toast.playerInfo('画面已锁定，请先点击锁图标解锁');
       return true;
     }
     if (this.isFullscreen) {
@@ -1972,20 +2027,42 @@ export struct LivePlayerPage {
     SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
   }
 
+  private updateLiveVideoDimensions(w: number, h: number): void {
+    if (w <= 0 || h <= 0) {
+      return;
+    }
+    this.videoW = w;
+    this.videoH = h;
+    if (!this.userOverrodeAspectInVideo) {
+      const defAspect: string = playerResolveDefaultAspectMode(geoIsPortraitVideo(w, h));
+      if (this.aspectMode !== defAspect) {
+        this.aspectMode = defAspect;
+      }
+    }
+    this.syncColorDisplayState();
+  }
+
   aboutToAppear(): void {
     this.pageDisposed = false;
     this.pageActive = true;
+    this.userOverrodeAspectInVideo = false;
     HeroTransition.clearPendingPlayerSource();
     this.liveAnchorMid = this.param.ownerMid > 0 ? Math.floor(this.param.ownerMid) : 0;
     this.liveAnchorName = this.param.ownerName;
     this.liveAnchorFace = this.param.ownerFace;
     this.liveRoomTitle = this.param.title;
     this.liveRoomCover = this.param.cover;
-    this.stageW = this.isWideSplitLayout() ? this.splitStageWidth() : this.winWidthVp;
-    this.stageH = this.isWideSplitLayout() ? this.winHeightVp : this.portraitStageHeight();
-    this.refreshLivePanelMetrics(true);
+    if (this.param.videoWidth !== undefined && this.param.videoWidth > 0 &&
+      this.param.videoHeight !== undefined && this.param.videoHeight > 0) {
+      this.videoW = this.param.videoWidth;
+      this.videoH = this.param.videoHeight;
+    }
+    this.aspectMode = playerResolveDefaultAspectMode(geoIsPortraitVideo(this.videoW, this.videoH));
     SafeArea.enterDarkSurface(this.darkBarToken);
     SafeArea.enterPlayerOrientationScope(this.playerOrientToken);
+    Adaptive.refreshFromWindow(true);
+    this.syncStageDimensions();
+    this.refreshLivePanelMetrics(true);
     this.colorHost.setOnRuntimeError((kind: 'vpe' | 'gl') => {
       this.handleColorPipelineFallback(kind);
     });
@@ -2218,8 +2295,20 @@ export struct LivePlayerPage {
       },
       onApplyAspectMode: (m: string) => {
         Haptics.tick();
+        this.userOverrodeAspectInVideo = true;
         this.aspectMode = m;
         this.videoScale = 1.0;
+        const cfg: AppSettings = PrefsStore.settings();
+        if (cfg.lockAspectRatio) {
+          if (geoIsPortraitVideo(this.videoW, this.videoH)) {
+            cfg.portraitAspectRatio = m;
+          } else {
+            cfg.landscapeAspectRatio = m;
+            cfg.savedAspectRatio = m;
+          }
+          PrefsStore.saveSettings(cfg);
+        }
+        Toast.playerInfo('画面比例：' + aspectLabelOf(m));
       },
       onSetSdrFullColorMode: (mode: string) => {
         this.applySdrFullColorMode(mode);
@@ -2243,12 +2332,12 @@ export struct LivePlayerPage {
         if (this.avCtrl !== null) {
           void this.avCtrl.enableBackgroundAudio(this.audioOnlyMode);
         }
-        Toast.info(this.audioOnlyMode ? '已切至听直播模式' : '已恢复直播画面');
+        Toast.playerInfo(this.audioOnlyMode ? '已切至听直播模式' : '已恢复直播画面');
       },
       onToggleMirror: () => {
         Haptics.tick();
         this.videoMirrored = !this.videoMirrored;
-        Toast.info(this.videoMirrored ? '已开启画面水平镜像' : '已关闭画面镜像');
+        Toast.playerInfo(this.videoMirrored ? '已开启画面水平镜像' : '已关闭画面镜像');
       },
       onToggleScreenLock: () => {
         this.moreSheetOpen = false;
@@ -2259,7 +2348,7 @@ export struct LivePlayerPage {
         Haptics.toggle(nextOn);
         PrefsStore.setKeepScreenOn(nextOn);
         this.syncKeepScreenOn(true);
-        Toast.ok(nextOn ? '已开启播放时保持屏幕常亮' : '已关闭播放常亮，将按系统时间息屏');
+        Toast.playerOk(nextOn ? '已开启播放时保持屏幕常亮' : '已关闭播放常亮，将按系统时间息屏');
       },
       onOpenDmSettings: () => {
         this.moreSheetOpen = false;
@@ -2635,7 +2724,14 @@ export struct LivePlayerPage {
           left: resolveFsBottomSidePad(this.isFullscreen, this.isLandscapeFullscreen(), SafeArea.isCurrentMultiWindow(), 0, this.playbackRev >= 0 ? PrefsStore.settings().playerLayout : PrefsStore.settings().playerLayout),
           right: resolveFsBottomSidePad(this.isFullscreen, this.isLandscapeFullscreen(), SafeArea.isCurrentMultiWindow(), 0, this.playbackRev >= 0 ? PrefsStore.settings().playerLayout : PrefsStore.settings().playerLayout),
           top: 8,
-          bottom: this.isFullscreen ? resolveFsBottomPad(false, this.isLandscapeFullscreen(), this.bottomInset, this.playbackRev >= 0 ? PrefsStore.settings().playerLayout : PrefsStore.settings().playerLayout) : 10
+          bottom: (this.isFullscreen || this.isWideSplitLayout())
+            ? resolveFsBottomPad(
+              this.isPortraitFullscreen() || this.isWideSplitLayout(),
+              this.isLandscapeFullscreen(),
+              this.bottomInset,
+              this.playbackRev >= 0 ? PrefsStore.settings().playerLayout : PrefsStore.settings().playerLayout
+            )
+            : 10
         })
         .linearGradient({
           angle: 180,
@@ -2841,7 +2937,7 @@ export struct LivePlayerPage {
                     }
                     this.gestureStartX = ev.fingerList.length > 0 ? ev.fingerList[0].localX : 0;
                     this.gestureStartY = ev.offsetY;
-                    this.gestureKind = this.gestureStartX < this.stageW * 0.5 ? 'bright' : 'vol';
+                    this.gestureKind = this.gestureStartX < this.effectiveStageW() * 0.5 ? 'bright' : 'vol';
                     if (this.gestureKind === 'bright') {
                       this.brightnessVal = Math.max(
                         BRIGHTNESS_HAPTIC_MIN,
@@ -2863,7 +2959,7 @@ export struct LivePlayerPage {
                       this.gestureBaseVal,
                       ev.offsetY,
                       this.gestureStartY,
-                      Math.max(180, this.stageH * 0.75),
+                      Math.max(180, this.effectiveStageH() * 0.75),
                       minVal,
                       1.0
                     );
@@ -3004,6 +3100,9 @@ export struct LivePlayerPage {
         .backgroundColor('#000000')
         .clip(true)
         .onAreaChange((_o: Area, n: Area) => {
+          if (this.windowRotating) {
+            return;
+          }
           const nw: number = Math.max(100, Number(n.width));
           const nh: number = Math.max(100, Number(n.height));
           if (Math.abs(nw - this.stageW) >= 1) {
@@ -3324,6 +3423,12 @@ export struct LivePlayerPage {
         void this.avCtrl.handleForegroundReturn(this.surfaceId);
       }
       SafeArea.enterDarkSurface(this.darkBarToken);
+      SafeArea.enterPlayerOrientationScope(this.playerOrientToken);
+      Adaptive.refreshFromWindow(true);
+      this.syncStageDimensions();
+      if (!this.isFullscreen) {
+        this.refreshLivePanelMetrics(false);
+      }
       this.colorHost.setPausedIfActive(this.audioOnlyMode);
       if (this.colorHost.wantWideGamut()) {
         SafeArea.enterWideGamut(this.wideGamutToken);

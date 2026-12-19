@@ -384,7 +384,7 @@ export class AudioPlayerManager {
       this.clearSleepTimer();
       this.isPlaying = false;
       AppStorage.setOrCreate('audioPlaying', false);
-      Toast.info('本曲已播完，定时关闭生效');
+      Toast.playerInfo('本曲已播完，定时关闭生效');
       return;
     }
     if (this.loopMode === 'single') {
@@ -743,7 +743,7 @@ export class AudioPlayerManager {
   async playNext(fromAutoComplete: boolean = false): Promise<void> {
     const nextIdx: number = this.computeNextIndex(fromAutoComplete);
     if (nextIdx < 0) {
-      Toast.info('已到听单末尾');
+      Toast.playerInfo('已到听单末尾');
       return;
     }
     AvPlayerController.extendBackgroundSwitchGrace(8000);
@@ -908,7 +908,7 @@ export class AudioPlayerManager {
       if (this.sleepRemainSec <= 1) {
         this.clearSleepTimer();
         this.pause();
-        Toast.info('定时关闭时间到，已暂停音频');
+        Toast.playerInfo('定时关闭时间到，已暂停音频');
         return;
       }
       this.sleepRemainSec -= 1;

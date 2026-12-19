@@ -478,7 +478,7 @@ export struct StoryPage {
     }
     if (notify) {
       Haptics.toggle(locked);
-      Toast.info(locked ? '屏幕已锁定，轻触屏幕点击锁屏图标解锁' : '已解除屏幕锁定');
+      Toast.playerInfo(locked ? '屏幕已锁定，轻触屏幕点击锁屏图标解锁' : '已解除屏幕锁定');
     }
   }
 
@@ -612,7 +612,7 @@ export struct StoryPage {
       ctrl.play();
     }
     const suffix: string = label.trim() !== '' ? (' · ' + label.trim()) : '';
-    Toast.info('已空降至 ' + Format.duration(clampedSec) + suffix);
+    Toast.playerInfo('已空降至 ' + Format.duration(clampedSec) + suffix);
   }
 
   private bumpSlotVisualRev(): void {
@@ -1316,9 +1316,9 @@ export struct StoryPage {
     cfg.storyQualityMigratedV2 = true;
     PrefsStore.saveSettings(cfg);
     if (qn === 126 && !SafeArea.isDisplayDolbyVisionSupported()) {
-      Toast.info('当前设备暂不支持杜比视界色彩映射，将自动降级播放');
+      Toast.playerInfo('当前设备暂不支持杜比视界色彩映射，将自动降级播放');
     } else {
-      Toast.info(qn > 0 ? ('竖屏画质已切换为 ' + storyQualityLabel(qn)) : '竖屏画质已设为跟随默认');
+      Toast.playerInfo(qn > 0 ? ('竖屏画质已切换为 ' + storyQualityLabel(qn)) : '竖屏画质已设为跟随默认');
     }
     const active: StoryPlayerSlot | null = this.activeSlot();
     if (active !== null && this.pageActive) {
@@ -1704,7 +1704,7 @@ export struct StoryPage {
         } else {
           this.pendingAutoAdvanceOnAppend = true;
           void this.loadMoreFeed(this.storyEntrySeedAid, this.storyEntrySeedBvid, false);
-          Toast.info('正在加载更多视频');
+          Toast.playerInfo('正在加载更多视频');
         }
       },
       onPlayPrevious: () => {
@@ -1797,11 +1797,11 @@ export struct StoryPage {
       if (autoTriggered) {
         if (!this.vrAutoToastIds.has(slot.itemId)) {
           this.vrAutoToastIds.add(slot.itemId);
-          Toast.info('已开启 360° 全景视角，横滑或转动手机环顾');
+          Toast.playerInfo('已开启 360° 全景视角，横滑或转动手机环顾');
         }
       } else {
         Haptics.tick();
-        Toast.ok('已开启 360° 全景视角');
+        Toast.playerOk('已开启 360° 全景视角');
       }
     }
   }
@@ -1828,7 +1828,7 @@ export struct StoryPage {
       this.gestureHud.hideVrFovHudNow();
       if (userManual) {
         Haptics.tick();
-        Toast.info('已切换为普通平面画面');
+        Toast.playerInfo('已切换为普通平面画面');
       }
     }
   }
@@ -1852,11 +1852,11 @@ export struct StoryPage {
     const slot: StoryPlayerSlot | null = this.activeSlot();
     const ok: boolean = (slot !== null && slot.vrCtrl !== null) ? slot.vrCtrl.setGyroEnabled(next) : next;
     if (!next) {
-      Toast.info('已关闭陀螺仪');
+      Toast.playerInfo('已关闭陀螺仪');
     } else if (!ok) {
-      Toast.info('当前设备不支持陀螺仪，可拖曳旋转视角');
+      Toast.playerInfo('当前设备不支持陀螺仪，可拖曳旋转视角');
     } else {
-      Toast.info('已开启陀螺仪体感视角');
+      Toast.playerInfo('已开启陀螺仪体感视角');
     }
   }
 
@@ -1868,7 +1868,7 @@ export struct StoryPage {
     Haptics.tick();
     slot.vrCtrl.recenterAnimated();
     this.vrFovDeg = VR_FOV_DEFAULT;
-    Toast.info('已回正全景视角');
+    Toast.playerInfo('已回正全景视角');
   }
 
   private setCurrentVrProjection(mode: number): void {
@@ -1878,7 +1878,7 @@ export struct StoryPage {
       slot.vrCtrl.setProjectionMode(mode);
     }
     Haptics.tick();
-    Toast.info('全景视图：' + vrProjectionLabel(mode));
+    Toast.playerInfo('全景视图：' + vrProjectionLabel(mode));
   }
 
   private toggleVrDragLock(): void {
@@ -1887,7 +1887,7 @@ export struct StoryPage {
     }
     this.vrDragLocked = !this.vrDragLocked;
     Haptics.tick();
-    Toast.info(this.vrDragLocked ? '已锁定上下切屏，可单指 360° 全向自由拖曳' : '已恢复上下滑切换视频');
+    Toast.playerInfo(this.vrDragLocked ? '已锁定上下切屏，可单指 360° 全向自由拖曳' : '已恢复上下滑切换视频');
   }
 
   private handleSlideSurfaceLoaded(idx: number, itemId: string, surfaceId: string): void {
@@ -2268,12 +2268,12 @@ export struct StoryPage {
       this.moreSheetOpen = false;
       this.subtitleSheetOpen = false;
       SafeArea.enterImmersiveBars(this.immersiveBarToken);
-      Toast.info(this.storyTwoFingerImmersive
+      Toast.playerInfo(this.storyTwoFingerImmersive
         ? '纯净沉浸模式：双指长按、暂停或按返回键退出'
         : '纯净沉浸模式：暂停或按返回键退出');
     } else {
       SafeArea.leaveImmersiveBars(this.immersiveBarToken);
-      Toast.info('已退出纯净沉浸模式');
+      Toast.playerInfo('已退出纯净沉浸模式');
     }
   }
 
@@ -3392,7 +3392,7 @@ export struct StoryPage {
     const cfg: AppSettings = PrefsStore.settings();
     cfg.storyDanmakuOn = on;
     PrefsStore.saveSettings(cfg);
-    Toast.info(on ? '已开启竖屏弹幕' : '已关闭竖屏弹幕');
+    Toast.playerInfo(on ? '已开启竖屏弹幕' : '已关闭竖屏弹幕');
     if (on && this.currentCid > 0) {
       this.ensureStoryDanmakuForMs(Math.max(0, this.currentMs), this.sessionSeq);
     }
@@ -5109,7 +5109,7 @@ export struct StoryPage {
       progressSec: 0
     };
     AudioPlayerManager.shared().openVideoCardInMusicPlayer(card, '竖屏转听', this.currentMs);
-    Toast.ok('已转入「听音乐」模式');
+    Toast.playerOk('已转入「听音乐」模式');
     this.stack.pop();
   }
 
@@ -6556,7 +6556,7 @@ export struct StoryPage {
                               }
                             }
                             if (outcome.toastMessage !== '') {
-                              Toast.info(outcome.toastMessage);
+                              Toast.playerInfo(outcome.toastMessage);
                             }
                             const liveMs: number = this.dmHitBridge.getTimeMs();
                             if (liveMs > 0 && !this.isSeeking && !this.isPanSeeking) {
@@ -6663,7 +6663,7 @@ export struct StoryPage {
                           this.isPanSeeking = false;
                           this.gestureHud.seekCancelArmed = false;
                           if (cancelled) {
-                            Toast.info('已取消进度跳转');
+                            Toast.playerInfo('已取消进度跳转');
                           } else {
                             this.currentMs = this.seekPreviewMs;
                             this.dmHitBridge.setTimeMs(this.seekPreviewMs);
@@ -6739,12 +6739,12 @@ export struct StoryPage {
                             this.storyManualFillOverride = true;
                             this.storyFillMode = true;
                             Haptics.tick();
-                            Toast.info('已切换为全屏铺满');
+                            Toast.playerInfo('已切换为全屏铺满');
                           } else if (e.scale < 0.88 && curFilled) {
                             this.storyManualFillOverride = true;
                             this.storyFillMode = false;
                             Haptics.tick();
-                            Toast.info('已恢复完整画面');
+                            Toast.playerInfo('已恢复完整画面');
                           }
                         })
                         .onActionCancel(() => {
@@ -7295,7 +7295,7 @@ export struct StoryPage {
           settingsRev: this.playbackRev,
           onRestoreLockedSpeed: () => {
             this.resetStorySpeed();
-            Toast.info('已恢复 1.0x 原速');
+            Toast.playerInfo('已恢复 1.0x 原速');
           }
         })
 
@@ -7622,7 +7622,7 @@ export struct StoryPage {
         if (this.screenLocked) {
           this.lockHintVisible = true;
           this.scheduleHideLockHint();
-          Toast.info('屏幕已锁定，请先点击锁屏图标解锁');
+          Toast.playerInfo('屏幕已锁定，请先点击锁屏图标解锁');
           return true;
         }
         if (this.pureImmersiveMode) {
@@ -7631,7 +7631,7 @@ export struct StoryPage {
         }
         if (this.vrDragLocked) {
           this.vrDragLocked = false;
-          Toast.info('已恢复上下滑切换视频');
+          Toast.playerInfo('已恢复上下滑切换视频');
           return true;
         }
         if (this.popCommitted) {
@@ -7779,7 +7779,7 @@ export struct StoryPage {
       if (this.screenLocked) {
         this.lockHintVisible = true;
         this.scheduleHideLockHint();
-        Toast.info('屏幕已锁定，请先点击锁屏图标解锁');
+        Toast.playerInfo('屏幕已锁定，请先点击锁屏图标解锁');
         return true;
       }
       if (this.pureImmersiveMode) {
@@ -7788,7 +7788,7 @@ export struct StoryPage {
       }
       if (this.vrDragLocked) {
         this.vrDragLocked = false;
-        Toast.info('已恢复上下滑切换视频');
+        Toast.playerInfo('已恢复上下滑切换视频');
         return true;
       }
       if (this.popCommitted) {

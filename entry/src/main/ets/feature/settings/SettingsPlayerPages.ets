@@ -2701,6 +2701,20 @@ export struct SettingsPlayerPage {
                 }
               })
               .id('settings_player_keep_screen_on_toggle')
+              SettingsDivider()
+              SettingsToggleRow({
+                icon: $r('sys.symbol.info_circle'),
+                title: '播放时显示提示信息',
+                subtitle: '开启后（默认）在播放页、竖屏连刷、直播与小窗显示续播、连播、空降跳过、倍速、画质、弹幕与字幕等轻提示；关闭后观影更纯净，仅保留报错与互动操作反馈',
+                isOn: this.cfg.playerToastHintsOn,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_behavior', 40),
+                onChanged: (v: boolean) => {
+                  this.save((c: AppSettings) => { c.playerToastHintsOn = v; });
+                  Toast.ok(v ? '已开启播放时提示信息' : '已关闭播放提示，仅保留报错与互动反馈');
+                }
+              })
+              .id('settings_player_toast_hints_toggle')
               if (!this.simpleSettingsMode) {
                 SettingsDivider()
                 SettingsToggleRow({

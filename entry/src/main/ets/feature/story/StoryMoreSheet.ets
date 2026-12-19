@@ -1,11 +1,17 @@
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import {
+  formatPlayerToastHintsStatusLabel,
+  PLAYER_TOAST_HINTS_DEFAULT
+} from '../../common/PlaybackToastPolicy';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { VideoNotInterestedPanel } from '../../common/VideoNotInterestedPanel';
 import { VideoNotInterestedReason } from '../../common/VideoNotInterestedPolicy';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
+import { PrefsStore } from '../../core/storage/PrefsStore';
 
 /** Story 抽屉快捷「加入稍后再看」（从 StoryPage 抽离防大文件膨胀） */
 export function storyRunWatchLaterAction(bvid: string): void {
@@ -68,6 +74,7 @@ export struct StoryMoreSheetView {
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink(StorageKeys.PLAYER_TOAST_HINTS_ON) playerToastHintsOn: boolean = PLAYER_TOAST_HINTS_DEFAULT;
 
   @Builder
   quickTile(sym: Resource, label: string, tileId: string, action: () => void) {
@@ -234,6 +241,47 @@ export struct StoryMoreSheetView {
           .onClick(() => {
             Haptics.tap();
             this.onToggleScreenLock();
+          })
+
+          Row({ space: 10 }) {
+            SymbolGlyph($r('sys.symbol.info_circle'))
+              .fontSize(17)
+              .fontColor([this.playerToastHintsOn ? Tokens.accent : Tokens.dim])
+            Column({ space: 1 }) {
+              Text('播放时提示信息')
+                .fontSize(Tokens.fsFoot)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.fg)
+              Text('控制续播、倍速、画质、弹幕与字幕等轻提示（始终保留报错）')
+                .fontSize(11)
+                .fontColor(Tokens.dim2)
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+            Text(formatPlayerToastHintsStatusLabel(this.playerToastHintsOn))
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.playerToastHintsOn ? Tokens.accentInk : Tokens.fg)
+              .padding({ left: 11, right: 11, top: 5, bottom: 5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.playerToastHintsOn ? Tokens.accent : Tokens.surface)
+          }
+          .id('story_more_toast_hints_btn')
+          .width('100%')
+          .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(Tokens.surface2)
+          .alignItems(VerticalAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+          .onClick(() => {
+            const nextOn: boolean = !this.playerToastHintsOn;
+            Haptics.toggle(nextOn);
+            PrefsStore.setPlayerToastHintsOn(nextOn);
+            if (nextOn) {
+              Toast.ok('已开启播放时提示信息');
+            } else {
+              Toast.dismiss();
+            }
           })
 
           Divider()

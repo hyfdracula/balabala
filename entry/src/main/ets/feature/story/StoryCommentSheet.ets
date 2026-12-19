@@ -1,3 +1,4 @@
+import { Adaptive } from '../../common/Adaptive';
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { AiCommentTagBadge } from '../../common/AiContentLabel';
 import { AppCtx } from '../../common/AppCtx';
@@ -235,7 +236,7 @@ export struct StoryCommentSheetView {
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
-  @StorageLink('winWidthVp') winWidthVp: number = 390;
+  @StorageLink(StorageKeys.PLAYER_WIN_WIDTH_VP) winWidthVp: number = Adaptive.currentWidthVp();
 
   @State private hotFeed: StoryCommentSortFeedModel = new StoryCommentSortFeedModel(STORY_COMMENT_SORT_HOT);
   @State private timeFeed: StoryCommentSortFeedModel = new StoryCommentSortFeedModel(STORY_COMMENT_SORT_TIME);

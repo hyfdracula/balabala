@@ -1,7 +1,12 @@
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import {
+  formatPlayerToastHintsStatusLabel,
+  PLAYER_TOAST_HINTS_DEFAULT
+} from '../../common/PlaybackToastPolicy';
 import { StorageKeys } from '../../common/StorageKeys';
+import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { SubtitleTrackMeta } from '../../common/Types';
 import { VideoNotInterestedPanel } from '../../common/VideoNotInterestedPanel';
@@ -203,6 +208,7 @@ export struct PlayerMoreOptionsSheetView {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink(StorageKeys.PLAYER_ACTION_BAR_KEY) actionBarKey: string = '';
+  @StorageLink(StorageKeys.PLAYER_TOAST_HINTS_ON) playerToastHintsOn: boolean = PLAYER_TOAST_HINTS_DEFAULT;
   @State private notInterestedOpen: boolean = false;
 
   private onCurrentVideoKeyChange(): void {
@@ -1058,6 +1064,34 @@ export struct PlayerMoreOptionsSheetView {
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
             .onClick(() => {
               this.onToggleKeepScreenOn();
+            })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        Row({ space: 8 }) {
+          Text('播放时提示信息')
+            .fontSize(12)
+            .fontColor(Tokens.dim)
+          Blank()
+          Text(formatPlayerToastHintsStatusLabel(this.playerToastHintsOn))
+            .id(this.isLive ? 'live_more_toast_hints_toggle' : 'player_more_toast_hints_toggle')
+            .fontSize(Tokens.fsCaption)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.playerToastHintsOn ? Tokens.accentInk : Tokens.fg)
+            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(this.playerToastHintsOn ? Tokens.accent : Tokens.surface2)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .onClick(() => {
+              const nextOn: boolean = !this.playerToastHintsOn;
+              Haptics.toggle(nextOn);
+              PrefsStore.setPlayerToastHintsOn(nextOn);
+              if (nextOn) {
+                Toast.ok('已开启播放时提示信息');
+              } else {
+                Toast.dismiss();
+              }
             })
         }
         .width('100%')

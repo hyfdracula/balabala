@@ -130,4 +130,5 @@ export class StorageKeys {
   static readonly WATCH_PROGRESS_REV: string = 'watchProgressRev';
   static readonly STORY_SUBTITLE_ON: string = 'storySubtitleOn';
   static readonly KEEP_SCREEN_ON: string = 'keepScreenOn';
+  static readonly PLAYER_TOAST_HINTS_ON: string = 'playerToastHintsOn';
 }

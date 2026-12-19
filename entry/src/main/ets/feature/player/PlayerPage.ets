@@ -12,7 +12,11 @@ import {
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { ParsedBiliLink } from '../../common/BiliLinkParser';
 import { ChargeContentLabel } from '../../common/ChargeContentLabel';
-import { TopGradientBlurBackdrop } from '../../common/Chrome';
+import {
+  TopBarMaskStyle,
+  TopGradientBlurBackdrop,
+  normalizeTopBarMaskStyle
+} from '../../common/Chrome';
 import { DiagLog } from '../../common/DiagLog';
 import { AppCtx } from '../../common/AppCtx';
 import { pickAndUploadCommentPics } from '../../common/CommentPicHelper';
@@ -408,7 +412,9 @@ import {
   panelHeaderSecondRow,
   PlayerDualBottomHeader,
   PlayerPanelFloatingHeader,
+  PlayerPanelTopMaskSpec,
   resetCommentHeaderScrollState,
+  resolvePlayerPanelTopMaskSpec,
   stepCommentHeaderScroll
 } from './PlayerPanelHeader';
 import {
@@ -524,7 +530,7 @@ export struct PlayerPage {
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink(StorageKeys.PLAYER_GLASS_TIER) playerGlassTier: PlayerGlassTier = PLAYER_GLASS_TIER_DEFAULT;
-  @StorageLink('topBarGlassMask') topBarGlassMask: boolean = PrefsStore.settings().topBarGlassMask;
+  @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = PrefsStore.settings().topBarMaskStyle;
   @StorageLink('playerPanelImmersive') playerPanelImmersive: boolean = false;
   @StorageLink('playerControlsImmersive') playerControlsImmersive: boolean = PrefsStore.settings().playerControlsImmersive;
   @StorageLink('danmakuComposeImmersive') danmakuComposeImmersive: boolean = PrefsStore.settings().danmakuComposeImmersive;
@@ -1836,7 +1842,7 @@ export struct PlayerPage {
         this.syncAutoSystemPiP();
         if (this.sleepModeMin === -1) {
           this.sleepModeMin = 0;
-          Toast.info('定时关闭：当前视频已播完，已停止连播');
+          Toast.playerInfo('定时关闭：当前视频已播完，已停止连播');
           return;
         }
         if (this.playLoopMode === 'single') {
@@ -1857,7 +1863,7 @@ export struct PlayerPage {
           const pickIdx: number = this.playLoopMode === 'random'
             ? Math.floor(Math.random() * this.related.length)
             : 0;
-          Toast.info(this.playLoopMode === 'random' ? '随机连播推荐视频' : '即将自动连播下一个视频');
+          Toast.playerInfo(this.playLoopMode === 'random' ? '随机连播推荐视频' : '即将自动连播下一个视频');
           this.switchToVideo(this.related[pickIdx], true);
         }
       },
@@ -3968,7 +3974,7 @@ export struct PlayerPage {
     this.colorHost.markFailed(kind);
     DiagLog.record('COLOR', 'player fallback kind=' + kind + ' rt=' + (runtimeError ? '1' : '0'));
     this.syncColorDisplayState();
-    Toast.info(formatSdrColorFallbackToast(kind, this.colorPlan.effectiveMode));
+    Toast.playerInfo(formatSdrColorFallbackToast(kind, this.colorPlan.effectiveMode));
   }
 
   private applySdrFullColorMode(mode: string): void {
@@ -3979,7 +3985,7 @@ export struct PlayerPage {
     nextCfg.sdrFullColorMode = normalized;
     PrefsStore.saveSettings(nextCfg);
     this.syncColorDisplayState();
-    Toast.info(formatSdrColorApplyToast(normalized, this.colorPlan.effectiveMode, this.isHdrActive));
+    Toast.playerInfo(formatSdrColorApplyToast(normalized, this.colorPlan.effectiveMode, this.isHdrActive));
   }
 
   private hasTrackForQuality(qn: number): boolean {
@@ -4001,7 +4007,7 @@ export struct PlayerPage {
         const nextQn: number = (cfg.hdrPlayEnabled && SafeArea.isDisplayHdrSupported() && this.hasTrackForQuality(125))
           ? 125
           : 120;
-        Toast.info('检测到连续卡顿，已自动降至 ' + qualityLabelOf(nextQn));
+        Toast.playerInfo('检测到连续卡顿，已自动降至 ' + qualityLabelOf(nextQn));
         void this.switchQuality(nextQn);
       }
       return;
@@ -4017,7 +4023,7 @@ export struct PlayerPage {
       }
     }
     if (nextQn > 0 && this.currentBvid !== '') {
-      Toast.info('检测到连续卡顿，已自动降至 ' + qualityLabelOf(nextQn));
+      Toast.playerInfo('检测到连续卡顿，已自动降至 ' + qualityLabelOf(nextQn));
       void this.switchQuality(nextQn);
     }
   }
@@ -4235,7 +4241,7 @@ export struct PlayerPage {
     }
     this.refreshPanelMetrics(false);
     this.clampVideoPan();
-    Toast.info('已恢复默认分栏比例');
+    Toast.playerInfo('已恢复默认分栏比例');
   }
 
   private onSplitDragResizeSettingChange(): void {
@@ -4340,7 +4346,7 @@ export struct PlayerPage {
     if (Math.abs(clamped - 1.0) <= VIDEO_SCALE_SNAP_EPS) {
       Haptics.soft();
       this.resetVideoZoom(true);
-      Toast.info('已还原 1.0x 画面');
+      Toast.playerInfo('已还原 1.0x 画面');
       return;
     }
     const alreadyActive: boolean = this.isScalePresetActive(clamped);
@@ -4351,11 +4357,11 @@ export struct PlayerPage {
       this.videoPanX = 0;
       this.videoPanY = 0;
       Haptics.soft();
-      Toast.info('已居中复位画面位置');
+      Toast.playerInfo('已居中复位画面位置');
     } else {
       this.clampVideoPan(clamped);
       Haptics.tick();
-      Toast.info('已缩放至 ' + this.scalePresetLabel(clamped) + '，可单指拖动平移');
+      Toast.playerInfo('已缩放至 ' + this.scalePresetLabel(clamped) + '，可单指拖动平移');
     }
     this.gestureHud.showZoomHud(900);
   }
@@ -4380,7 +4386,7 @@ export struct PlayerPage {
     if (this.avCtrl !== null) {
       this.avCtrl.setSpeed(this.speedBeforeBoost);
     }
-    Toast.info('已恢复 ' + this.speedBeforeBoost + 'x 倍速');
+    Toast.playerInfo('已恢复 ' + this.speedBeforeBoost + 'x 倍速');
   }
 
   private cancelDragForPinch(): void {
@@ -5118,12 +5124,12 @@ export struct PlayerPage {
       this.preMuteVolRatio = Math.max(0.15, curRatio);
       this.isKeyboardMuted = true;
       this.applySteplessVolume(0.0, false);
-      Toast.info('已静音');
+      Toast.playerInfo('已静音');
     } else {
       this.isKeyboardMuted = false;
       const restore: number = Math.max(0.2, Math.min(1.0, this.preMuteVolRatio));
       this.applySteplessVolume(restore, false);
-      Toast.info('已恢复音量 ' + Math.round(restore * 100) + '%');
+      Toast.playerInfo('已恢复音量 ' + Math.round(restore * 100) + '%');
     }
     this.finishKeyboardVolumeSync();
     this.gestureHud.clearCenterBarHud();
@@ -5139,7 +5145,7 @@ export struct PlayerPage {
     }
     this.applySteplessVolume(next, false);
     this.finishKeyboardVolumeSync();
-    Toast.info('音量 ' + Math.round(next * 100) + '%');
+    Toast.playerInfo('音量 ' + Math.round(next * 100) + '%');
     this.gestureHud.clearCenterBarHud();
   }
 
@@ -5153,7 +5159,7 @@ export struct PlayerPage {
     if (this.danmakuOn && this.currentCid > 0) {
       this.ensureDanmakuForMs(this.currentMs, true);
     }
-    Toast.info(this.danmakuOn ? '已开启弹幕' : '已关闭弹幕');
+    Toast.playerInfo(this.danmakuOn ? '已开启弹幕' : '已关闭弹幕');
   }
 
   private clearKeyFocusTimer(): void {
@@ -5205,7 +5211,7 @@ export struct PlayerPage {
     if (Math.abs(targetSp - this.playbackSpeed) > 0.01) {
       this.applySpeed(targetSp);
     } else {
-      Toast.info('倍速 ' + targetSp + 'x');
+      Toast.playerInfo('倍速 ' + targetSp + 'x');
     }
   }
 
@@ -5216,7 +5222,7 @@ export struct PlayerPage {
     const target: number = Math.max(0, Math.min(this.durationMs, this.currentMs + deltaMs));
     this.seekAndSync(target, true);
     const secLabel: number = Math.round(Math.abs(deltaMs) / 1000);
-    Toast.info((deltaMs >= 0 ? '前进 ' : '后退 ') + secLabel + ' 秒 · ' + Format.durationMs(target));
+    Toast.playerInfo((deltaMs >= 0 ? '前进 ' : '后退 ') + secLabel + ' 秒 · ' + Format.durationMs(target));
     return true;
   }
 
@@ -5225,7 +5231,7 @@ export struct PlayerPage {
       return false;
     }
     if (this.screenLocked) {
-      Toast.info('请先点击左侧锁屏图标解锁');
+      Toast.playerInfo('请先点击左侧锁屏图标解锁');
       return true;
     }
     if (action === 'fullscreen') {
@@ -5341,7 +5347,7 @@ export struct PlayerPage {
       return this.handlePlayerShortcutAction('danmaku') ? markHandled() : false;
     }
     if (this.screenLocked) {
-      Toast.info('请先点击左侧锁屏图标解锁');
+      Toast.playerInfo('请先点击左侧锁屏图标解锁');
       return markHandled();
     }
     if (code === KEY_DPAD_LEFT || code === KEY_J || code === KEY_MEDIA_REWIND) {
@@ -5389,7 +5395,7 @@ export struct PlayerPage {
       if (this.screenLocked) {
         this.controlsVisible = true;
         this.scheduleAutoHideControls();
-        Toast.info('屏幕已锁定，请先点击锁屏图标解锁');
+        Toast.playerInfo('屏幕已锁定，请先点击锁屏图标解锁');
         return true;
       }
       this.handleBackAction();
@@ -5642,7 +5648,7 @@ export struct PlayerPage {
     if (this.danmakuOn && this.currentCid > 0) {
       this.ensureDanmakuForMs(this.currentMs, true);
     }
-    Toast.info(this.danmakuOn ? '已开启弹幕' : '已关闭弹幕');
+    Toast.playerInfo(this.danmakuOn ? '已开启弹幕' : '已关闭弹幕');
     this.scheduleAutoHideControls();
   }
 
@@ -6130,7 +6136,7 @@ export struct PlayerPage {
       PrefsStore.saveSettings(cfg);
     }
     Haptics.tick();
-    Toast.info('画面比例：' + aspectLabelOf(next));
+    Toast.playerInfo('画面比例：' + aspectLabelOf(next));
   }
 
   private cycleAspectRatio(): void {
@@ -6152,7 +6158,7 @@ export struct PlayerPage {
     cfg.playLoopMode = mode;
     PrefsStore.saveSettings(cfg);
     Haptics.tick();
-    Toast.info('播放模式：' + loopModeLabel(mode));
+    Toast.playerInfo('播放模式：' + loopModeLabel(mode));
   }
 
   private currentProgressBarMode(): string {
@@ -6228,11 +6234,11 @@ export struct PlayerPage {
     }
     PrefsStore.saveSettings(cfg);
     if (normalized === 'hidden') {
-      Toast.ok('已隐藏播放进度条（仍支持横滑调进度）');
+      Toast.playerOk('已隐藏播放进度条（仍支持横滑调进度）');
     } else if (normalized === 'controls_only') {
-      Toast.ok('已隐藏底部常驻细进度条（唤出控制栏时显示）');
+      Toast.playerOk('已隐藏底部常驻细进度条（唤出控制栏时显示）');
     } else {
-      Toast.ok('已恢复显示播放进度条');
+      Toast.playerOk('已恢复显示播放进度条');
     }
   }
 
@@ -6389,11 +6395,11 @@ export struct PlayerPage {
       this.isFsStatusNetworkEnabled()
     );
     if (normalized === 'always') {
-      Toast.ok('已开启全屏常驻显示（' + itemsDesc + '）');
+      Toast.playerOk('已开启全屏常驻显示（' + itemsDesc + '）');
     } else if (normalized === 'controls_only') {
-      Toast.ok('已开启全屏控条显示（' + itemsDesc + '）');
+      Toast.playerOk('已开启全屏控条显示（' + itemsDesc + '）');
     } else {
-      Toast.ok('已关闭全屏状态信息显示');
+      Toast.playerOk('已关闭全屏状态信息显示');
     }
   }
 
@@ -6423,7 +6429,7 @@ export struct PlayerPage {
     cfg.fullscreenClockShowNetwork = nextNet;
     PrefsStore.saveSettings(cfg);
     this.syncFsClockTimer(true);
-    Toast.ok('已更新全屏显示：' + fullscreenStatusItemsSummary(nextTime, nextBat, nextNet));
+    Toast.playerOk('已更新全屏显示：' + fullscreenStatusItemsSummary(nextTime, nextBat, nextNet));
   }
 
   private clearSleepTimer(): void {
@@ -6436,15 +6442,15 @@ export struct PlayerPage {
     this.sleepModeMin = minutes;
     Haptics.tick();
     if (minutes === 0) {
-      Toast.info('已关闭定时暂停');
+      Toast.playerInfo('已关闭定时暂停');
       return;
     }
     if (minutes === -1) {
-      Toast.info('定时关闭：播完当前集后暂停');
+      Toast.playerInfo('定时关闭：播完当前集后暂停');
       return;
     }
     this.sleepRemainSec = minutes * 60;
-    Toast.info('已设置 ' + minutes + ' 分钟后自动暂停');
+    Toast.playerInfo('已设置 ' + minutes + ' 分钟后自动暂停');
     this.sessionScope.schedulePageInterval('ui.sleep', 1000, () => {
       if (this.sleepRemainSec > 1) {
         this.sleepRemainSec -= 1;
@@ -6454,7 +6460,7 @@ export struct PlayerPage {
         if (this.avCtrl !== null) {
           this.avCtrl.pause();
         }
-        Toast.info('定时时间已到，已暂停播放');
+        Toast.playerInfo('定时时间已到，已暂停播放');
       }
     });
   }
@@ -6519,9 +6525,9 @@ export struct PlayerPage {
       if (this.pageDisposed || this.audioOnlyMode !== next) {
         return;
       }
-      Toast.ok(next ? '已切换「听视频」纯音频省流模式' : '已恢复视频画面');
+      Toast.playerOk(next ? '已切换「听视频」纯音频省流模式' : '已恢复视频画面');
     } else {
-      Toast.ok(next ? '已切换「听视频」模式' : '已恢复视频画面');
+      Toast.playerOk(next ? '已切换「听视频」模式' : '已恢复视频画面');
     }
   }
 
@@ -6642,9 +6648,9 @@ export struct PlayerPage {
           }
         }, delayMs);
       }
-      Toast.ok('已转入「听音乐」模式');
+      Toast.playerOk('已转入「听音乐」模式');
     } else {
-      Toast.ok('已转入全局「听」后台收听');
+      Toast.playerOk('已转入全局「听」后台收听');
     }
   }
 
@@ -7385,7 +7391,7 @@ export struct PlayerPage {
       if (closePersist.shouldPersist) {
         this.persistGlobalSubtitleOn(closePersist.nextGlobalSubtitleOn);
       }
-      Toast.info('已关闭字幕' + hintSuffix);
+      Toast.playerInfo('已关闭字幕' + hintSuffix);
       return;
     }
     const reqCid: number = this.currentCid;
@@ -7429,9 +7435,9 @@ export struct PlayerPage {
       this.aiContextCues = cues;
       this.aiContextSource = 'asr';
       if (this.asrSubtitleEstimatedTs) {
-        Toast.ok('主字幕：' + track.lanDoc + '（时间轴按语速估算，建议换用 Whisper 模型）');
+        Toast.playerOk('主字幕：' + track.lanDoc + '（时间轴按语速估算，建议换用 Whisper 模型）');
       } else {
-        Toast.ok('主字幕：' + track.lanDoc + hintSuffix);
+        Toast.playerOk('主字幕：' + track.lanDoc + hintSuffix);
       }
       return;
     }
@@ -7463,7 +7469,7 @@ export struct PlayerPage {
       this.aiContextCues = cues;
       this.aiContextSource = 'official';
     }
-    Toast.ok('主字幕：' + track.lanDoc + hintSuffix);
+    Toast.playerOk('主字幕：' + track.lanDoc + hintSuffix);
   }
 
   private async selectSecondarySubtitleTrack(idx: number): Promise<void> {
@@ -7471,7 +7477,7 @@ export struct PlayerPage {
       this.secondarySubIdx = -1;
       this.secondarySubtitleCues = [];
       this.activeSecondarySubText = '';
-      Toast.info('已关闭副字幕');
+      Toast.playerInfo('已关闭副字幕');
       return;
     }
     const reqCid: number = this.currentCid;
@@ -7496,7 +7502,7 @@ export struct PlayerPage {
       this.persistGlobalSubtitleOn(true);
       this.secondarySubtitleCues = cues;
       this.syncSubtitleAtMs(this.currentMs);
-      Toast.ok('双语副字幕：' + track.lanDoc);
+      Toast.playerOk('双语副字幕：' + track.lanDoc);
       return;
     }
     this.subtitleOn = true;
@@ -7508,7 +7514,7 @@ export struct PlayerPage {
     }
     this.secondarySubtitleCues = cues;
     this.syncSubtitleAtMs(this.currentMs);
-    Toast.ok('双语副字幕：' + track.lanDoc);
+    Toast.playerOk('双语副字幕：' + track.lanDoc);
   }
 
   private syncSubtitleAtMs(ms: number): void {
@@ -7543,7 +7549,7 @@ export struct PlayerPage {
       if (nextIdx >= 0) {
         const prevIdx: number = this.playlistIdx;
         this.playlistIdx = nextIdx;
-        Toast.info((mode === 'random' ? '随机连播' : '正在连播') + '列表第 ' + (nextIdx + 1) + ' 项');
+        Toast.playerInfo((mode === 'random' ? '随机连播' : '正在连播') + '列表第 ' + (nextIdx + 1) + ' 项');
         this.switchToVideo(this.playlistItems[nextIdx], true, true, false, prevIdx);
         return true;
       }
@@ -7564,7 +7570,7 @@ export struct PlayerPage {
           this.switchSeasonEpisode(this.detail.seasonEpisodes[nextP]);
           return true;
         }
-        Toast.info((mode === 'random' ? '随机连播' : '自动连播') + ' P' + targetPart.page);
+        Toast.playerInfo((mode === 'random' ? '随机连播' : '自动连播') + ' P' + targetPart.page);
         this.switchPart(targetPart);
         return true;
       }
@@ -7748,11 +7754,11 @@ export struct PlayerPage {
       const idx: number = this.currentPartIndex();
       if (idx > 0) {
         const pt: VideoPagePart = this.detail.pages[idx - 1];
-        Toast.info('上一P：P' + pt.page + (pt.part !== '' ? (' ' + pt.part) : ''));
+        Toast.playerInfo('上一P：P' + pt.page + (pt.part !== '' ? (' ' + pt.part) : ''));
         this.switchPart(pt);
         this.scheduleAutoHideControls();
       } else {
-        Toast.info('已经是第 1 P 了');
+        Toast.playerInfo('已经是第 1 P 了');
       }
       return;
     }
@@ -7761,11 +7767,11 @@ export struct PlayerPage {
       const idx: number = this.currentSeasonEpisodeIndex();
       if (idx > 0) {
         const ep: VideoSeasonEpisode = eps[idx - 1];
-        Toast.info('上一集：' + ep.title);
+        Toast.playerInfo('上一集：' + ep.title);
         this.switchSeasonEpisode(ep);
         this.scheduleAutoHideControls();
       } else {
-        Toast.info('已经是第 1 集了');
+        Toast.playerInfo('已经是第 1 集了');
       }
     }
   }
@@ -7775,11 +7781,11 @@ export struct PlayerPage {
       const idx: number = this.currentPartIndex();
       if (idx >= 0 && idx < this.detail.pages.length - 1) {
         const pt: VideoPagePart = this.detail.pages[idx + 1];
-        Toast.info('下一P：P' + pt.page + (pt.part !== '' ? (' ' + pt.part) : ''));
+        Toast.playerInfo('下一P：P' + pt.page + (pt.part !== '' ? (' ' + pt.part) : ''));
         this.switchPart(pt);
         this.scheduleAutoHideControls();
       } else {
-        Toast.info('已经是最后一 P 了');
+        Toast.playerInfo('已经是最后一 P 了');
       }
       return;
     }
@@ -7788,11 +7794,11 @@ export struct PlayerPage {
       const idx: number = this.currentSeasonEpisodeIndex();
       if (idx >= 0 && idx < eps.length - 1) {
         const ep: VideoSeasonEpisode = eps[idx + 1];
-        Toast.info('下一集：' + ep.title);
+        Toast.playerInfo('下一集：' + ep.title);
         this.switchSeasonEpisode(ep);
         this.scheduleAutoHideControls();
       } else {
-        Toast.info('已经是最后一集了');
+        Toast.playerInfo('已经是最后一集了');
       }
     }
   }
@@ -7900,7 +7906,7 @@ export struct PlayerPage {
         : (this.playLoopMode === 'list' ? (this.playlistItems.length - 1) : -1);
       if (prevIdx >= 0) {
         this.playlistIdx = prevIdx;
-        Toast.info('上一项：' + this.playlistItems[prevIdx].title);
+        Toast.playerInfo('上一项：' + this.playlistItems[prevIdx].title);
         this.switchToVideo(this.playlistItems[prevIdx], true, false, true);
         return;
       }
@@ -7913,7 +7919,7 @@ export struct PlayerPage {
         : (this.playLoopMode === 'list' ? (this.detail.pages.length - 1) : -1);
       if (prevIdx >= 0) {
         const pt: VideoPagePart = this.detail.pages[prevIdx];
-        Toast.info('上一P：P' + pt.page + (pt.part !== '' ? (' ' + pt.part) : ''));
+        Toast.playerInfo('上一P：P' + pt.page + (pt.part !== '' ? (' ' + pt.part) : ''));
         this.switchPart(pt, true);
         return;
       }
@@ -7927,7 +7933,7 @@ export struct PlayerPage {
         : (this.playLoopMode === 'list' ? (prevSeasonEps.length - 1) : -1);
       if (prevIdx >= 0) {
         const ep: VideoSeasonEpisode = prevSeasonEps[prevIdx];
-        Toast.info('上一集：' + ep.title);
+        Toast.playerInfo('上一集：' + ep.title);
         this.switchSeasonEpisode(ep, true);
         return;
       }
@@ -7937,7 +7943,7 @@ export struct PlayerPage {
       const prevTitle: string = this.videoHistoryStack[this.videoHistoryStack.length - 1].title;
       if (this.popVideoHistory(true, true)) {
         if (prevTitle !== '') {
-          Toast.info('返回上一视频：' + prevTitle);
+          Toast.playerInfo('返回上一视频：' + prevTitle);
         }
         return;
       }
@@ -7945,7 +7951,7 @@ export struct PlayerPage {
     if (this.playedVideoHistory.length > 0) {
       const prevVideo: VideoCardItem | undefined = this.playedVideoHistory.pop();
       if (prevVideo !== undefined) {
-        Toast.info('返回上一视频：' + prevVideo.title);
+        Toast.playerInfo('返回上一视频：' + prevVideo.title);
         this.switchToVideo(prevVideo, true, false, true);
         return;
       }
@@ -7958,7 +7964,7 @@ export struct PlayerPage {
         this.avCtrl.play();
       }
     }
-    Toast.info('已回到本集开头');
+    Toast.playerInfo('已回到本集开头');
   }
 
   private handleExternalPlayNext(): void {
@@ -7972,7 +7978,7 @@ export struct PlayerPage {
         : (this.playLoopMode === 'list' ? 0 : -1);
       if (nextIdx >= 0) {
         this.playlistIdx = nextIdx;
-        Toast.info('下一项：' + this.playlistItems[nextIdx].title);
+        Toast.playerInfo('下一项：' + this.playlistItems[nextIdx].title);
         this.switchToVideo(this.playlistItems[nextIdx], true, false, true);
         return;
       }
@@ -7985,7 +7991,7 @@ export struct PlayerPage {
         : (this.playLoopMode === 'list' ? 0 : -1);
       if (nextIdx >= 0) {
         const pt: VideoPagePart = this.detail.pages[nextIdx];
-        Toast.info('下一P：P' + pt.page + (pt.part !== '' ? (' ' + pt.part) : ''));
+        Toast.playerInfo('下一P：P' + pt.page + (pt.part !== '' ? (' ' + pt.part) : ''));
         this.switchPart(pt, true);
         return;
       }
@@ -7999,7 +8005,7 @@ export struct PlayerPage {
         : (this.playLoopMode === 'list' ? 0 : -1);
       if (nextIdx >= 0) {
         const ep: VideoSeasonEpisode = nextSeasonEps[nextIdx];
-        Toast.info('下一集：' + ep.title);
+        Toast.playerInfo('下一集：' + ep.title);
         this.switchSeasonEpisode(ep, true);
         return;
       }
@@ -8009,12 +8015,12 @@ export struct PlayerPage {
       const cand: VideoCardItem = this.related[i];
       const candBv: string = cand.bvid !== '' ? cand.bvid : (cand.aid > 0 ? avToBv(cand.aid) : '');
       if (candBv !== '' && candBv !== this.currentBvid) {
-        Toast.info('下一个视频：' + cand.title);
+        Toast.playerInfo('下一个视频：' + cand.title);
         this.switchToVideo(cand, true, true, true);
         return;
       }
     }
-    Toast.info('已经是最后一集了');
+    Toast.playerInfo('已经是最后一集了');
   }
 
   private switchSeasonEpisode(ep: VideoSeasonEpisode, forceAutoPlay: boolean = false): void {
@@ -8887,7 +8893,7 @@ export struct PlayerPage {
       this.episodeSheetOpen = false;
     }
     this.seekAndSync(vp.fromSec * 1000, true);
-    Toast.info('跳转章节：' + vp.content);
+    Toast.playerInfo('跳转章节：' + vp.content);
     this.scheduleAutoHideControls();
   }
 
@@ -8898,7 +8904,7 @@ export struct PlayerPage {
     const baseIdx: number = this.activeChapterIdx >= 0 ? this.activeChapterIdx : 0;
     const targetIdx: number = Math.max(0, Math.min(this.viewPoints.length - 1, baseIdx + delta));
     if (targetIdx === baseIdx && this.activeChapterIdx >= 0) {
-      Toast.info(delta < 0 ? '已在第一节' : '已在最后一节');
+      Toast.playerInfo(delta < 0 ? '已在第一节' : '已在最后一节');
       return;
     }
     this.seekToChapter(this.viewPoints[targetIdx], false);
@@ -9180,11 +9186,11 @@ export struct PlayerPage {
     if (autoTriggered) {
       if (this.vrAutoToastBvid !== this.currentBvid) {
         this.vrAutoToastBvid = this.currentBvid;
-        Toast.info('已开启 360° 全景模式，拖曳或转动手机环顾视角');
+        Toast.playerInfo('已开启 360° 全景模式，拖曳或转动手机环顾视角');
       }
     } else {
       Haptics.tick();
-      Toast.ok('已开启 360° 全景视角');
+      Toast.playerOk('已开启 360° 全景视角');
     }
   }
 
@@ -9192,7 +9198,7 @@ export struct PlayerPage {
     if (userManual) {
       this.vrUserDisabledBvid = this.currentBvid;
       Haptics.tick();
-      Toast.info('已切换为普通平面画面');
+      Toast.playerInfo('已切换为普通平面画面');
     }
     this.gestureHud.hideVrFovHudNow();
     const oldVrSid: string = this.vrVideoSurfaceId;
@@ -9221,11 +9227,11 @@ export struct PlayerPage {
     Haptics.tick();
     const ok: boolean = this.vrCtrl.setGyroEnabled(next);
     if (!next) {
-      Toast.info('已关闭陀螺仪，可手势拖曳环顾');
+      Toast.playerInfo('已关闭陀螺仪，可手势拖曳环顾');
     } else if (!ok) {
-      Toast.info('当前设备不支持陀螺仪，请手势拖曳视角');
+      Toast.playerInfo('当前设备不支持陀螺仪，请手势拖曳视角');
     } else {
-      Toast.info('已开启陀螺仪体感视角');
+      Toast.playerInfo('已开启陀螺仪体感视角');
     }
     this.scheduleAutoHideControls();
   }
@@ -9234,7 +9240,7 @@ export struct PlayerPage {
     Haptics.tick();
     this.vrCtrl.recenterAnimated();
     this.vrFovDeg = VR_FOV_DEFAULT;
-    Toast.info('已回正全景视角');
+    Toast.playerInfo('已回正全景视角');
     this.scheduleAutoHideControls();
   }
 
@@ -9242,7 +9248,7 @@ export struct PlayerPage {
     Haptics.tick();
     this.vrProjectionMode = mode;
     this.vrCtrl.setProjectionMode(mode);
-    Toast.info('全景视图：' + vrProjectionLabel(mode));
+    Toast.playerInfo('全景视图：' + vrProjectionLabel(mode));
     this.scheduleAutoHideControls();
   }
 
@@ -9564,7 +9570,7 @@ export struct PlayerPage {
               !SafeArea.isDisplayDolbyVisionSupported() && this.hasTrackForQuality(126)) {
               const no125: boolean = picked.id !== 125 && PrefsStore.settings().hdrPlayEnabled &&
                 SafeArea.isDisplayHdrSupported() && !this.hasTrackForQuality(125);
-              Toast.info(no125
+              Toast.playerInfo(no125
                 ? ('当前设备暂不支持杜比视界且该片源无 HDR 真彩轨，已自动降级至 ' + qualityLabelOf(picked.id))
                 : ('当前设备暂不支持杜比视界色彩映射，已自动降级至 ' + qualityLabelOf(picked.id)));
             }
@@ -9828,7 +9834,7 @@ export struct PlayerPage {
         this.sessionAppliedResumeMs = cloudPosMs;
         this.applySessionPos(cloudPosMs, true, sessionSeq);
         this.avCtrl.seekTo(cloudPosMs);
-        Toast.info('已同步上次进度 ' + Format.durationMs(cloudPosMs));
+        Toast.playerInfo('已同步上次进度 ' + Format.durationMs(cloudPosMs));
       }
       if (shouldApplyAutoSubtitleOnMeta(this.userPickedSubtitleManually, this.subtitleOn, this.activeSubIdx)) {
         this.applyAutoSubtitlePreference(officialTracks, cid);
@@ -9957,9 +9963,9 @@ export struct PlayerPage {
       SafeArea.leaveWideGamut(this.wideGamutToken);
       InAppPipManager.open(payload, handoffCtrl, this.streamBundle, this.isHdrActive, willHeroPip);
       if (customToast !== '') {
-        Toast.info(customToast);
+        Toast.playerInfo(customToast);
       } else if (!silentAuto) {
-        Toast.ok('已切入应用内悬浮小窗（可拖曳 / 双指缩放）');
+        Toast.playerOk('已切入应用内悬浮小窗（可拖曳 / 双指缩放）');
       }
       if (!this.pageDisposed) {
         popped = true;
@@ -10594,7 +10600,7 @@ export struct PlayerPage {
       }
     }
     if (resumeMs > 0 && shouldToastParamResume) {
-      Toast.info('已从上次进度 ' + Format.durationMs(resumeMs) + ' 续播');
+      Toast.playerInfo('已从上次进度 ' + Format.durationMs(resumeMs) + ' 续播');
     }
     let willAutoPlay: boolean = false;
     if (this.avCtrl !== null) {
@@ -10704,7 +10710,7 @@ export struct PlayerPage {
             !SafeArea.isDisplayDolbyVisionSupported() && this.hasTrackForQuality(126)) {
             const no125: boolean = picked.id !== 125 && PrefsStore.settings().hdrPlayEnabled &&
               SafeArea.isDisplayHdrSupported() && !this.hasTrackForQuality(125);
-            Toast.info(no125
+            Toast.playerInfo(no125
               ? ('当前设备暂不支持杜比视界且该片源无 HDR 真彩轨，已自动降级至 ' + qualityLabelOf(picked.id))
               : ('当前设备暂不支持杜比视界色彩映射，已自动降级至 ' + qualityLabelOf(picked.id)));
           }
@@ -11256,7 +11262,7 @@ export struct PlayerPage {
       },
       onSeekToSec: (sec: number) => {
         this.seekAndSync(Math.round(sec * 1000), false);
-        Toast.info('已跳转至 ' + Format.duration(Math.round(sec)));
+        Toast.playerInfo('已跳转至 ' + Format.duration(Math.round(sec)));
       },
       onVoteSegment: (uuid: string, voteType: number) => {
         void this.voteSponsorSegmentNow(uuid, voteType);
@@ -11309,7 +11315,7 @@ export struct PlayerPage {
       this.seekAndSync(hit.endSec * 1000);
       if (!backgroundOnly) {
         Haptics.soft();
-        Toast.info('空降助手已跳过：' + hit.label);
+        Toast.playerInfo('空降助手已跳过：' + hit.label);
       }
     } else if (!backgroundOnly && hit !== null && hitAction === 'manual' && !hit.skipped) {
       this.activeSponsorSeg = hit;
@@ -11566,7 +11572,7 @@ export struct PlayerPage {
           s.skipped = true;
           destMs = s.endSec * 1000;
           Haptics.soft();
-          Toast.info('拖入空降片段，已自动跳过：' + s.label);
+          Toast.playerInfo('拖入空降片段，已自动跳过：' + s.label);
           break;
         }
       }
@@ -11857,7 +11863,7 @@ export struct PlayerPage {
       safeEp > 0 && safeEp === this.currentEpId;
     if (isSameEp && safeStart > 0) {
       this.seekAndSync(safeStart);
-      Toast.info('已跳转至 ' + Format.duration(Math.floor(safeStart / 1000)));
+      Toast.playerInfo('已跳转至 ' + Format.duration(Math.floor(safeStart / 1000)));
       return true;
     }
     const prevCoverForBgmAnim: string = this.resolvedStageCover();
@@ -11997,7 +12003,7 @@ export struct PlayerPage {
         this.avCtrl.play();
       }
     }
-    Toast.info(plan.toastText);
+    Toast.playerInfo(plan.toastText);
   }
 
   private openCommentLink(link: CommentJumpLink, closeSubSheet: boolean = false): void {
@@ -12024,7 +12030,7 @@ export struct PlayerPage {
         const isSame: boolean = parsed.bvid === this.currentBvid && (safeCid <= 0 || safeCid === this.currentCid) && safePage <= 1;
         if (isSame && safeStart > 0) {
           this.seekAndSync(safeStart);
-          Toast.info('已跳转至 ' + Format.duration(Math.floor(safeStart / 1000)));
+          Toast.playerInfo('已跳转至 ' + Format.duration(Math.floor(safeStart / 1000)));
           return true;
         }
         const card: VideoCardItem = {
@@ -12257,25 +12263,25 @@ export struct PlayerPage {
       this.currentQuality = picked.id;
       if (picked.id === qn) {
         if (isHdrQuality(qn) && !SafeArea.isDisplayHdrSupported()) {
-          Toast.ok('已切换至 ' + qualityLabelOf(qn) + '（当前屏幕以 SDR 映射显示）');
+          Toast.playerOk('已切换至 ' + qualityLabelOf(qn) + '（当前屏幕以 SDR 映射显示）');
         } else {
-          Toast.ok('已切换至 ' + qualityLabelOf(qn));
+          Toast.playerOk('已切换至 ' + qualityLabelOf(qn));
         }
       } else if (isDolbyVisionQuality(qn) && !SafeArea.isDisplayDolbyVisionSupported()) {
         const no125: boolean = picked.id !== 125 && PrefsStore.settings().hdrPlayEnabled &&
           SafeArea.isDisplayHdrSupported() && !this.hasTrackForQuality(125);
-        Toast.info(this.hasTrackForQuality(126)
+        Toast.playerInfo(this.hasTrackForQuality(126)
           ? (no125
             ? ('当前设备暂不支持杜比视界且该片源无 HDR 真彩轨，已自动降级至 ' + qualityLabelOf(picked.id))
             : ('当前设备暂不支持杜比视界色彩映射，已自动降级至 ' + qualityLabelOf(picked.id)))
           : ('当前设备暂不支持杜比视界，已自动播放 ' + qualityLabelOf(picked.id)));
       } else {
-        Toast.info('当前账号或片源暂不支持 ' + qualityLabelOf(qn) + '，当前为 ' + qualityLabelOf(picked.id));
+        Toast.playerInfo('当前账号或片源暂不支持 ' + qualityLabelOf(qn) + '，当前为 ' + qualityLabelOf(picked.id));
       }
     } else if (isDolbyVisionQuality(qn) && !SafeArea.isDisplayDolbyVisionSupported()) {
-      Toast.info('当前设备暂不支持杜比视界色彩映射，已自动降级播放');
+      Toast.playerInfo('当前设备暂不支持杜比视界色彩映射，已自动降级播放');
     } else {
-      Toast.ok('已切换至 ' + qualityLabelOf(qn));
+      Toast.playerOk('已切换至 ' + qualityLabelOf(qn));
     }
   }
 
@@ -12289,7 +12295,7 @@ export struct PlayerPage {
     if (this.avCtrl !== null) {
       this.avCtrl.setSpeed(sp);
     }
-    Toast.info('倍速 ' + sp + 'x');
+    Toast.playerInfo('倍速 ' + sp + 'x');
   }
 
   private setAutoRotateMode(mode: string): void {
@@ -12309,7 +12315,7 @@ export struct PlayerPage {
     PrefsStore.saveSettings(cfg);
     void SafeArea.syncPlayerAutoRotatePolicy(cfg.autoRotatePlayer, this.isFullscreen, this.isPortraitVideo());
     this.syncGravitySensorWatch();
-    Toast.info('横屏自动全屏：' + autoRotateModeLabel(this.autoRotateMode));
+    Toast.playerInfo('横屏自动全屏：' + autoRotateModeLabel(this.autoRotateMode));
   }
 
   private toggleAutoRotateLargeScreenFs(): void {
@@ -12324,7 +12330,7 @@ export struct PlayerPage {
     this.gravitySuppressedTarget = '';
     PrefsStore.saveSettings(cfg);
     this.syncGravitySensorWatch();
-    Toast.info(cfg.autoRotateLargeScreenFullscreen
+    Toast.playerInfo(cfg.autoRotateLargeScreenFullscreen
       ? '大屏/折叠屏展开态：横置旋转自动全屏已开启'
       : '大屏/折叠屏展开态：已恢复横屏左右分栏');
   }
@@ -12335,7 +12341,7 @@ export struct PlayerPage {
     cfg.autoRotateReturnComments = !cfg.autoRotateReturnComments;
     this.autoRotateReturnComments = cfg.autoRotateReturnComments;
     PrefsStore.saveSettings(cfg);
-    Toast.info(cfg.autoRotateReturnComments
+    Toast.playerInfo(cfg.autoRotateReturnComments
       ? '旋转退出全屏将自动切至评论区'
       : '旋转退出全屏将保留原详情页签');
   }
@@ -12819,7 +12825,7 @@ export struct PlayerPage {
     this.controlsVisible = false;
     void SafeArea.setFullscreenPlayer(true, isPortTarget, false, PrefsStore.settings().autoRotatePlayer);
     this.scheduleFsControlsReveal(300);
-    Toast.info(isPortTarget ? '已切换竖屏全屏' : '已切换横屏全屏');
+    Toast.playerInfo(isPortTarget ? '已切换竖屏全屏' : '已切换横屏全屏');
   }
 
   private executeCenterFsSwipeAction(action: PlayerCenterFsSwipeAction): void {
@@ -13062,7 +13068,7 @@ export struct PlayerPage {
       this.gravitySuppressedTarget = this.isFullscreen && !this.isPortraitFullscreen() ? 'portrait' : '';
       SafeArea.resetGravityStableState(this.playerOrientToken);
     }
-    Toast.info(this.screenLocked ? '屏幕已锁定，点击锁屏图标解锁' : '已解除屏幕锁定');
+    Toast.playerInfo(this.screenLocked ? '屏幕已锁定，点击锁屏图标解锁' : '已解除屏幕锁定');
     this.scheduleAutoHideControls();
   }
 
@@ -13445,7 +13451,7 @@ export struct PlayerPage {
       AvPlayerController.disarmAnyAutoPiPNow();
     }
     this.syncAutoSystemPiP();
-    Toast.info(cfg.autoSystemPipOnBackground
+    Toast.playerInfo(cfg.autoSystemPipOnBackground
       ? '已开启退后台自动系统画中画（需系统智慧多窗允许）'
       : '已关闭退后台自动系统画中画');
   }
@@ -16392,7 +16398,7 @@ export struct PlayerPage {
       onSeekToMs: (ms: number) => {
         Haptics.tick();
         this.seekAndSync(ms, false);
-        Toast.info('已跳转至 ' + Format.durationMs(ms));
+        Toast.playerInfo('已跳转至 ' + Format.durationMs(ms));
       },
       onToggleLike: (dm: DanmakuItem) => {
         this.toggleDanmakuLike(dm);
@@ -16633,7 +16639,7 @@ export struct PlayerPage {
         Haptics.tick();
         this.videoMirrored = !this.videoMirrored;
         this.vrCtrl.setMirrored(this.videoMirrored);
-        Toast.info(this.videoMirrored ? '已开启画面水平镜像' : '已关闭画面镜像');
+        Toast.playerInfo(this.videoMirrored ? '已开启画面水平镜像' : '已关闭画面镜像');
       },
       onToggleScreenLock: () => {
         this.moreSheetOpen = false;
@@ -16644,7 +16650,7 @@ export struct PlayerPage {
         Haptics.toggle(nextOn);
         PrefsStore.setKeepScreenOn(nextOn);
         this.syncKeepScreenOnState(true);
-        Toast.ok(nextOn ? '已开启播放时保持屏幕常亮' : '已关闭播放常亮，将按系统时间息屏');
+        Toast.playerOk(nextOn ? '已开启播放时保持屏幕常亮' : '已关闭播放常亮，将按系统时间息屏');
       },
       onOpenDmSettings: () => {
         this.moreSheetOpen = false;
@@ -18314,13 +18320,33 @@ export struct PlayerPage {
     return topPad + 54;
   }
 
+  private hasTopBarMask(): boolean {
+    return normalizeTopBarMaskStyle(this.topBarMaskStyle) !== 'none';
+  }
+
+  private playerPanelHeaderSecondRow(): string {
+    return panelHeaderSecondRow(
+      this.isBottomDualColumnPanel(),
+      this.effectiveDualRightTab(),
+      this.activeTab,
+      this.shouldUseScrollableCommentSortBar()
+    );
+  }
+
   /**
-   * 播放页信息区顶部渐进羽化模糊遮罩高度（受「高级视觉与光感 → 顶部栏羽化模糊遮罩」控制）：
+   * 播放页信息区顶部模糊/渐变遮罩几何与模式（受「高级视觉与光感 → 顶部栏遮罩样式」控制）：
    * - 顶栏悬浮可见时：完整覆盖视频下沿至悬浮胶囊底部的空隙与羽化收尾带，消除文字从胶囊上方硬切露头；
-   * - 评论区下滑隐藏悬浮顶栏时：收缩为贴近视频底边的柔和羽化过渡带，避免评论文字直接硬撞视频底边。
+   * - 评论区下滑隐藏悬浮顶栏时：保持遮罩常显并收缩为贴近视频底边/状态栏的柔和边缘过渡带（edgeOnly=true），避免评论图文硬撞视频底边。
    */
-  private playerPanelTopMaskHeight(): number {
-    return this.playerPanelHeaderHeight() + 2;
+  private playerPanelTopMaskSpec(): PlayerPanelTopMaskSpec {
+    return resolvePlayerPanelTopMaskSpec(
+      this.topBarMaskStyle,
+      this.playerPanelHeaderHeight(),
+      this.isPlayerPanelHeaderHidden(),
+      this.panelMetrics.wideSplit,
+      this.panelMetrics.topInset,
+      this.playerPanelHeaderSecondRow() !== 'none'
+    );
   }
 
   private playerPanelContentTopPadFor(tabId: string): number {
@@ -18349,7 +18375,7 @@ export struct PlayerPage {
       themeDark: this.themeDark,
       materialQuality: this.materialQuality,
       glassStrength: this.glassStrength,
-      topBarGlassMask: this.topBarGlassMask,
+      topBarGlassMask: this.hasTopBarMask(),
       hidden: this.isPlayerPanelHeaderHidden(),
       dualColumn: this.panelMetrics.bottomDual,
       dualLeftWidth: this.bottomDualLeftWidth(),
@@ -18369,12 +18395,7 @@ export struct PlayerPage {
       showDualRightDanmakuLabel: this.showDualRightDanmakuLabel(),
       showRelatedHint: PrefsStore.settings().showRelatedVideos && this.related.length > 0 && !this.isCompactDualLeft(),
       caching: this.cachingOffline || this.offlineCacheBusy,
-      secondRow: panelHeaderSecondRow(
-        this.isBottomDualColumnPanel(),
-        this.effectiveDualRightTab(),
-        this.activeTab,
-        this.shouldUseScrollableCommentSortBar()
-      ),
+      secondRow: this.playerPanelHeaderSecondRow(),
       commentSortMode: this.commentSortMode,
       canToggleCollapse: this.canShowVideoCollapseToggle(),
       collapsedActive: this.isPanelVideoCollapsedActive(),
@@ -18660,7 +18681,7 @@ export struct PlayerPage {
       onJumpViewPoint: (vp: VideoViewPoint) => {
         Haptics.tick();
         this.seekAndSync(vp.fromSec * 1000);
-        Toast.info('跳转分段：' + vp.content);
+        Toast.playerInfo('跳转分段：' + vp.content);
       },
       onSeekToChapter: (vp: VideoViewPoint) => {
         this.seekToChapter(vp, false);
@@ -19478,7 +19499,7 @@ export struct PlayerPage {
                           if (cfg.doubleTapStackSeek) {
                             this.triggerStackDoubleSeek('left', seekSec);
                           } else {
-                            Toast.info('快退 ' + seekSec + ' 秒');
+                            Toast.playerInfo('快退 ' + seekSec + ' 秒');
                           }
                           return;
                         } else if (tapX > this.stageW * 0.67) {
@@ -19486,7 +19507,7 @@ export struct PlayerPage {
                           if (cfg.doubleTapStackSeek) {
                             this.triggerStackDoubleSeek('right', seekSec);
                           } else {
-                            Toast.info('快进 ' + seekSec + ' 秒');
+                            Toast.playerInfo('快进 ' + seekSec + ' 秒');
                           }
                           return;
                         }
@@ -19612,7 +19633,7 @@ export struct PlayerPage {
                           }
                         }
                         if (outcome.toastMessage !== '') {
-                          Toast.info(outcome.toastMessage);
+                          Toast.playerInfo(outcome.toastMessage);
                         }
                         const liveMs: number = this.dmHitBridge.getTimeMs();
                         if (liveMs > 0 && !this.isDraggingSlider) {
@@ -19813,7 +19834,7 @@ export struct PlayerPage {
                         this.isDraggingSlider = false;
                         this.gestureHud.seekCancelArmed = false;
                         if (cancelled) {
-                          Toast.info('已取消进度跳转');
+                          Toast.playerInfo('已取消进度跳转');
                         } else {
                           this.seekAndSync(this.dragPreviewMs, true);
                         }
@@ -20372,7 +20393,7 @@ export struct PlayerPage {
                   Haptics.soft();
                   this.sponsorDraftStartSec = -1;
                   this.sponsorDraftEndSec = -1;
-                  Toast.info('已取消空降打点');
+                  Toast.playerInfo('已取消空降打点');
                 })
               }
               .padding({ left: 11, right: 7, top: 6.5, bottom: 6.5 })
@@ -21216,16 +21237,15 @@ export struct PlayerPage {
                 } else {
                   this.playerPanelSwiper(true)
                 }
-                if (this.topBarGlassMask) {
+                if (this.hasTopBarMask()) {
                   TopGradientBlurBackdrop({
-                    maskHeightVp: this.playerPanelTopMaskHeight(),
-                    topInset: this.panelMetrics.wideSplit ? this.panelMetrics.topInset : 0,
-                    immersive: false
+                    maskHeightVp: this.playerPanelTopMaskSpec().maskHeightVp,
+                    topInset: this.playerPanelTopMaskSpec().topInset,
+                    doubleRow: this.playerPanelTopMaskSpec().doubleRow,
+                    immersive: false,
+                    edgeOnly: this.playerPanelTopMaskSpec().edgeOnly
                   })
                     .zIndex(2)
-                    .animation(null)
-                    .opacity(this.isPlayerPanelHeaderHidden() ? 0 : 1)
-                    .animation(Motion.fadeOpts(180, this.animationSpeed))
                 }
 
                 // 信息区顶部悬浮沉浸光感栏：常驻横向 Tabs(BarPosition.End) 材质作用域并严格锚定于 y >= 0，
@@ -22131,7 +22151,7 @@ export struct PlayerPage {
       if (this.screenLocked) {
         this.controlsVisible = true;
         this.scheduleAutoHideControls();
-        Toast.info('屏幕已锁定，请先点击锁屏图标解锁');
+        Toast.playerInfo('屏幕已锁定，请先点击锁屏图标解锁');
         return true;
       }
       if (this.isFullscreen) {

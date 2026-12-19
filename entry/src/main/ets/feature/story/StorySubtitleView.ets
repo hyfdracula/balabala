@@ -378,7 +378,7 @@ export class StorySubtitleController {
       if (closePersist.shouldPersist) {
         this.persistStorySubtitlePref(closePersist.nextGlobalSubtitleOn);
       }
-      Toast.info('已关闭 Story 字幕' + hintSuffix);
+      Toast.playerInfo('已关闭 Story 字幕' + hintSuffix);
       return;
     }
     const reqToken: number = this.sessionToken;
@@ -421,9 +421,9 @@ export class StorySubtitleController {
       this.model.hasCues = cues.length > 0;
       this.syncAtMs(getCurrentMs());
       if (this.asrEstimatedTs) {
-        Toast.ok('Story 字幕：' + track.lanDoc + '（时间轴按语速估算）');
+        Toast.playerOk('Story 字幕：' + track.lanDoc + '（时间轴按语速估算）');
       } else {
-        Toast.ok('Story 字幕：' + track.lanDoc + hintSuffix);
+        Toast.playerOk('Story 字幕：' + track.lanDoc + hintSuffix);
       }
       return;
     }
@@ -450,7 +450,7 @@ export class StorySubtitleController {
       this.primaryCues = cachedCues;
       this.model.hasCues = cachedCues.length > 0;
       this.syncAtMs(getCurrentMs());
-      Toast.ok('Story 字幕：' + track.lanDoc + hintSuffix);
+      Toast.playerOk('Story 字幕：' + track.lanDoc + hintSuffix);
       return;
     }
     const cues: SubtitleCue[] = await BiliVideoApi.fetchSubtitleCuesByUrl(track.url);
@@ -463,7 +463,7 @@ export class StorySubtitleController {
     this.primaryCues = cues;
     this.model.hasCues = cues.length > 0;
     this.syncAtMs(getCurrentMs());
-    Toast.ok('Story 字幕：' + track.lanDoc + hintSuffix);
+    Toast.playerOk('Story 字幕：' + track.lanDoc + hintSuffix);
   }
 
   async selectSecondaryTrack(idx: number, getCurrentMs: () => number): Promise<void> {
@@ -471,7 +471,7 @@ export class StorySubtitleController {
       this.model.secondarySubIdx = -1;
       this.secondaryCues = [];
       this.model.activeSecondaryText = '';
-      Toast.info('已关闭副字幕');
+      Toast.playerInfo('已关闭副字幕');
       return;
     }
     const reqToken: number = this.sessionToken;
@@ -496,7 +496,7 @@ export class StorySubtitleController {
       this.persistStorySubtitlePref(true);
       this.secondaryCues = cues;
       this.syncAtMs(getCurrentMs());
-      Toast.ok('双语副字幕：' + track.lanDoc);
+      Toast.playerOk('双语副字幕：' + track.lanDoc);
       return;
     }
     this.model.subtitleOn = true;
@@ -506,7 +506,7 @@ export class StorySubtitleController {
     if (cachedCues !== null) {
       this.secondaryCues = cachedCues;
       this.syncAtMs(getCurrentMs());
-      Toast.ok('双语副字幕：' + track.lanDoc);
+      Toast.playerOk('双语副字幕：' + track.lanDoc);
       return;
     }
     const cues: SubtitleCue[] = await BiliVideoApi.fetchSubtitleCuesByUrl(track.url);
@@ -518,7 +518,7 @@ export class StorySubtitleController {
     }
     this.secondaryCues = cues;
     this.syncAtMs(getCurrentMs());
-    Toast.ok('双语副字幕：' + track.lanDoc);
+    Toast.playerOk('双语副字幕：' + track.lanDoc);
   }
 
   handleTopBarTrigger(

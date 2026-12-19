@@ -12,7 +12,7 @@ export function playerToggleFsOrientSwitchSetting(): void {
   cfg.playerFsOrientSwitchBtn = !cfg.playerFsOrientSwitchBtn;
   PrefsStore.saveSettings(cfg);
   Haptics.tick();
-  Toast.info(cfg.playerFsOrientSwitchBtn ? '已开启横竖屏全屏切换按钮' : '已隐藏横竖屏全屏切换按钮');
+  Toast.playerInfo(cfg.playerFsOrientSwitchBtn ? '已开启横竖屏全屏切换按钮' : '已隐藏横竖屏全屏切换按钮');
 }
 
 /**

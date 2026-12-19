@@ -21,7 +21,7 @@ export function persistDualSplitRatioPref(finalRatio: number, snappedToDefault: 
   }
   if (notifyReset) {
     Haptics.soft();
-    Toast.info('已恢复默认下方双栏比例（48% : 52%）');
+    Toast.playerInfo('已恢复默认下方双栏比例（48% : 52%）');
   }
   return nextRatio;
 }

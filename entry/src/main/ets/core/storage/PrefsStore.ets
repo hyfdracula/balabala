@@ -134,6 +134,10 @@ import {
 } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, MOTION_CLASSIC, MOTION_VIVID, Motion } from '../../common/Motion';
 import { StorageKeys } from '../../common/StorageKeys';
+import {
+  PLAYER_TOAST_HINTS_DEFAULT,
+  normalizePlayerToastHintsOn
+} from '../../common/PlaybackToastPolicy';
 import { storyNormalizeVideoKey } from '../../feature/story/StoryFeedRules';
 import {
   THEME_AUTO,
@@ -485,6 +489,7 @@ export interface AppSettings extends DockCustomSnapshot {
   playerSeasonShowPreview: boolean; // 视频详情页合集列表直接显示横向视频预览（默认开启；关闭后改为官方精简单行横条）
   showRelatedVideos: boolean; // 视频页显示相关推荐
   keepScreenOn: boolean; // 视频/竖屏/直播/小窗播放期间保持屏幕常亮不息屏（默认开启）
+  playerToastHintsOn: boolean; // 播放期间显示续播、连播、空降跳过、倍速、画质、字幕与手势等轻提示（默认开启）
   showFullscreenLockBtn: boolean; // 全屏显示锁屏按钮
   fullscreenClockMode: string; // 'off' | 'controls_only' | 'always'（全屏状态信息显示时机，默认关闭保持现有界面）
   fullscreenClockShowTime: boolean; // 全屏状态信息：显示系统时间（默认 true）
@@ -863,6 +868,7 @@ export function defaultAppSettings(): AppSettings {
     playerSeasonShowPreview: true,
     showRelatedVideos: true,
     keepScreenOn: true,
+    playerToastHintsOn: PLAYER_TOAST_HINTS_DEFAULT,
     showFullscreenLockBtn: true,
     fullscreenClockMode: 'off',
     fullscreenClockShowTime: true,
@@ -1566,6 +1572,7 @@ export class PrefsStore {
         out.playerSeasonShowPreview = mergeBool('playerSeasonShowPreview', def.playerSeasonShowPreview);
         out.showRelatedVideos = mergeBool('showRelatedVideos', def.showRelatedVideos);
         out.keepScreenOn = mergeBool('keepScreenOn', def.keepScreenOn);
+        out.playerToastHintsOn = normalizePlayerToastHintsOn(mergeBool('playerToastHintsOn', def.playerToastHintsOn));
         out.showFullscreenLockBtn = mergeBool('showFullscreenLockBtn', def.showFullscreenLockBtn);
         const rawFsClockMode: string = mergeStr('fullscreenClockMode', def.fullscreenClockMode);
         out.fullscreenClockMode = (rawFsClockMode === 'controls_only' || rawFsClockMode === 'always')
@@ -2483,6 +2490,17 @@ export class PrefsStore {
     PrefsStore.saveSettings(s);
   }
 
+  static setPlayerToastHintsOn(enabled: boolean): void {
+    const safe: boolean = normalizePlayerToastHintsOn(enabled);
+    const s: AppSettings = PrefsStore.settings();
+    if (s.playerToastHintsOn === safe) {
+      AppStorage.setOrCreate(StorageKeys.PLAYER_TOAST_HINTS_ON, safe);
+      return;
+    }
+    s.playerToastHintsOn = safe;
+    PrefsStore.saveSettings(s);
+  }
+
   static saveAudioMiniRightYRatio(ratio: number): void {
     const safe: number = Number.isFinite(ratio) ? Math.max(0, Math.min(1, ratio)) : 0.12;
     const rounded: number = Math.round(safe * 1000) / 1000;
@@ -2584,6 +2602,7 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.PLAYER_DUAL_SPLIT_RATIO, normalizeDualSplitRatio(cfg.playerDualSplitRatio));
     AppStorage.setOrCreate(StorageKeys.PLAYER_SEASON_SHOW_PREVIEW, cfg.playerSeasonShowPreview);
     AppStorage.setOrCreate(StorageKeys.KEEP_SCREEN_ON, cfg.keepScreenOn);
+    AppStorage.setOrCreate(StorageKeys.PLAYER_TOAST_HINTS_ON, normalizePlayerToastHintsOn(cfg.playerToastHintsOn));
     AppStorage.setOrCreate('centerPlayBtn', cfg.centerPlayBtn);
     AppStorage.setOrCreate('centerPlayBtnMinimal', cfg.centerPlayBtnMinimal);
     AppStorage.setOrCreate('doubleTapSilentPause', cfg.doubleTapSilentPause);

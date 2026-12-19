@@ -73,7 +73,7 @@ export struct PlayerLayoutQuickOverlay {
         c.fullscreenRightLock = true;
       }
     });
-    Toast.ok('已切换「' + spec.title + '」');
+    Toast.playerOk('已切换「' + spec.title + '」');
   }
 
   private cardWidth(): number {
@@ -120,7 +120,7 @@ export struct PlayerLayoutQuickOverlay {
                   c.playerControlBarStyle = 'clean';
                   c.playerLayout = defaultPlayerControlLayout();
                 });
-                Toast.info('已恢复默认控件位置');
+                Toast.playerInfo('已恢复默认控件位置');
               })
             Text('完成')
               .id('player_layout_quick_done_btn')

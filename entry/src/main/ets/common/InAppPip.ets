@@ -882,7 +882,7 @@ export struct InAppPipOverlay {
     this.controlsShown = true;
     this.syncColorDisplayState();
     if (toastText !== '') {
-      Toast.info(toastText);
+      Toast.playerInfo(toastText);
     }
     this.scheduleHideControls();
     if (this.effectiveSurfaceId() !== '') {
@@ -903,7 +903,7 @@ export struct InAppPipOverlay {
         Haptics.soft();
       }
       if (res.toastText !== '') {
-        Toast.info(res.toastText);
+        Toast.playerInfo(res.toastText);
       }
       if (this.controlsShown) {
         this.scheduleHideControls();
@@ -1414,7 +1414,7 @@ export struct InAppPipOverlay {
       if (act === 'auto' && !s.skipped && isSponsorSegmentHit(sec, s)) {
         s.skipped = true;
         this.avCtrl.seekTo(s.endSec * 1000);
-        Toast.info('小窗空降已跳过：' + s.label);
+        Toast.playerInfo('小窗空降已跳过：' + s.label);
         break;
       }
     }

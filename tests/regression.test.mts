@@ -181,6 +181,12 @@ import {
   shouldApplyCloudV2Resume
 } from '../entry/src/main/ets/core/storage/WatchProgressHelper.ets';
 import {
+  formatPlayerToastHintsStatusLabel,
+  normalizePlayerToastHintsOn,
+  PLAYER_TOAST_HINTS_DEFAULT,
+  shouldDispatchToast
+} from '../entry/src/main/ets/common/PlaybackToastPolicy.ets';
+import {
   DOCK_ACTIVE_BG_DEFAULT,
   DOCK_ALIGN_DEFAULT,
   DOCK_BOTTOM_MARGIN_MIN_VP,
@@ -705,6 +711,7 @@ import {
   geoIsCompactPanelHeight,
   geoIsCompactSplitPanelRaw,
   geoIsLandscapeFullscreen,
+  geoIsPortraitFullscreen,
   geoIsPortraitSplitLayout,
   geoIsShortCommentViewport,
   geoIsVideoCollapsedActive,
@@ -765,9 +772,13 @@ import {
   createCommentHeaderScrollState,
   panelHeaderSecondRow,
   panelHeaderSortModeOf,
+  PLAYER_PANEL_HIDDEN_EDGE_MASK_PORTRAIT_VP,
+  PLAYER_PANEL_HIDDEN_EDGE_MASK_WIDE_EXTRA_VP,
   resetCommentHeaderScrollState,
+  resolvePlayerPanelTopMaskSpec,
   stepCommentHeaderScroll
 } from '../entry/src/main/ets/feature/player/PlayerPanelHeader.ets';
+import { FloatingBarSpec } from '../entry/src/main/ets/common/Chrome.ets';
 import {
   playerBottomFabKind,
   playerBuildPanelTabDisplay,
@@ -20422,5 +20433,382 @@ describe('Suite 111: Hide Standalone Triple Button Direct Toggle, Search & Divid
     const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
     assert.equal(emojiRe.test(barSrc), false, 'PlayerActionBar.ets must contain zero literal Emoji');
     assert.equal(emojiRe.test(cfgSrc), false, 'PlayerActionBarConfig.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 112: Player Comment Upper Blur Persistence & Full-Style Edge Transition (#469)
+// ============================================================================
+describe('Suite 112: Player Comment Upper Blur Persistence & Full-Style Edge Transition (#469)', () => {
+  it('keeps top edge blur visible and shrunk when comment floating header hides across portrait and wideSplit', () => {
+    const offSpec = resolvePlayerPanelTopMaskSpec('none', 56, true, false, 40, false);
+    assert.equal(offSpec.visible, false);
+    assert.equal(offSpec.maskHeightVp, 0);
+
+    // Portrait single-row visible -> full header + 2vp feather tail
+    const portVis = resolvePlayerPanelTopMaskSpec('feathered', 56, false, false, 40, false);
+    assert.deepEqual(portVis, {
+      visible: true,
+      maskHeightVp: 58,
+      topInset: 0,
+      doubleRow: false,
+      edgeOnly: false
+    });
+
+    // Portrait scrolled down (header hidden, playing or collapsed video) -> stays visible as 40vp edge transition
+    const portHidden = resolvePlayerPanelTopMaskSpec('feathered', 56, true, false, 40, false);
+    assert.deepEqual(portHidden, {
+      visible: true,
+      maskHeightVp: PLAYER_PANEL_HIDDEN_EDGE_MASK_PORTRAIT_VP,
+      topInset: 0,
+      doubleRow: false,
+      edgeOnly: true
+    });
+
+    // Bottom dual-column or pinned sort bar visible -> doubleRow=true
+    const dualVis = resolvePlayerPanelTopMaskSpec('compact_glass', 106, false, false, 40, true);
+    assert.equal(dualVis.visible, true);
+    assert.equal(dualVis.maskHeightVp, 108);
+    assert.equal(dualVis.doubleRow, true);
+    assert.equal(dualVis.edgeOnly, false);
+
+    // WideSplit (tablet / unfolded fold / tri-fold) hidden -> preserves status bar + 36vp feather band
+    const wideHidden = resolvePlayerPanelTopMaskSpec('feathered', 96, true, true, 42, false);
+    assert.deepEqual(wideHidden, {
+      visible: true,
+      maskHeightVp: 42 + PLAYER_PANEL_HIDDEN_EDGE_MASK_WIDE_EXTRA_VP,
+      topInset: 42,
+      doubleRow: false,
+      edgeOnly: true
+    });
+
+    // All 5 non-none mask styles stay visible when header hides
+    const enabledStyles = ['gradient', 'dense_fog', 'compact_glass', 'feathered', 'sticky_frosted'];
+    for (const style of enabledStyles) {
+      const hiddenSpec = resolvePlayerPanelTopMaskSpec(style, 56, true, false, 40, false);
+      assert.equal(hiddenSpec.visible, true, `${style} must remain visible when comment header hides`);
+      assert.equal(hiddenSpec.edgeOnly, true, `${style} must switch to edgeOnly mode when comment header hides`);
+      assert.equal(hiddenSpec.maskHeightVp, 40);
+    }
+  });
+
+  it('resolves all 6 TopGradientBlurBackdrop styles cleanly in edgeOnly mode without inflating compact or leaving bordered sticky bar', () => {
+    // sticky_frosted stays sticky_frosted when header is visible, degrades to borderless feathered in edgeOnly
+    assert.equal(FloatingBarSpec.resolveEffectiveMaskStyle('sticky_frosted', false, false, false), 'sticky_frosted');
+    assert.equal(FloatingBarSpec.resolveEffectiveMaskStyle('sticky_frosted', false, false, true), 'feathered');
+    assert.equal(FloatingBarSpec.resolveEffectiveMaskStyle('none', false, false, true), 'none');
+    assert.equal(FloatingBarSpec.resolveEffectiveMaskStyle('none', false, true, true), 'feathered');
+    assert.equal(FloatingBarSpec.resolveEffectiveMaskStyle('compact_glass', false, false, true), 'compact_glass');
+    assert.equal(FloatingBarSpec.resolveEffectiveMaskStyle('dense_fog', false, false, true), 'dense_fog');
+    assert.equal(FloatingBarSpec.resolveEffectiveMaskStyle('gradient', false, false, true), 'gradient');
+
+    // compact_glass preserves ShellTopBar heights while never inflating portrait 40vp or wideSplit 76vp edgeOnly masks
+    assert.equal(FloatingBarSpec.compactMaskHeightVp(40, false, 102), 92);
+    assert.equal(FloatingBarSpec.compactMaskHeightVp(40, true, 142), 130);
+    assert.equal(FloatingBarSpec.compactMaskHeightVp(0, false, 40), 40);
+    assert.equal(FloatingBarSpec.compactMaskHeightVp(40, false, 76), 76);
+
+    // compactBlurHeightVp keeps ShellTopBar (44vp) intact and veils portrait 40vp edge blur cleanly inside gradient
+    assert.equal(FloatingBarSpec.compactBlurHeightVp(40), 44);
+    assert.equal(FloatingBarSpec.compactBlurHeightVp(40, 92), 44);
+    assert.equal(FloatingBarSpec.compactBlurHeightVp(0, 40), 19);
+    assert.equal(FloatingBarSpec.compactBlurHeightVp(40, 76), 44);
+
+    // dense_fog adds +6vp under visible capsules and stays flush at target height in edgeOnly
+    assert.equal(FloatingBarSpec.resolveBackdropHeightVp('dense_fog', 0, false, 58, false), 64);
+    assert.equal(FloatingBarSpec.resolveBackdropHeightVp('dense_fog', 0, false, 40, true), 40);
+
+    // sticky_frosted in edgeOnly resolves via feathered -> 40vp portrait / 76vp wideSplit
+    const effStickyEdge = FloatingBarSpec.resolveEffectiveMaskStyle('sticky_frosted', false, false, true);
+    assert.equal(FloatingBarSpec.resolveBackdropHeightVp(effStickyEdge, 0, false, 40, true), 40);
+    assert.equal(FloatingBarSpec.resolveBackdropHeightVp(effStickyEdge, 40, false, 76, true), 76);
+  });
+
+  it('guards PlayerPage, PlayerPanelHeader & Chrome wiring against comment-scroll blur disappearance (#469)', () => {
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const headerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPanelHeader.ets'), 'utf8');
+    const chromeSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/Chrome.ets'), 'utf8');
+
+    assert.equal(
+      playerSrc.includes('.opacity(this.isPlayerPanelHeaderHidden() ? 0 : 1)'),
+      false,
+      'PlayerPage must never zero TopGradientBlurBackdrop opacity when comment header hides'
+    );
+    assert.equal(
+      playerSrc.includes("@StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle"),
+      true,
+      'PlayerPage must subscribe directly to topBarMaskStyle single source of truth'
+    );
+    assert.equal(playerSrc.includes('resolvePlayerPanelTopMaskSpec('), true);
+    assert.equal(playerSrc.includes('edgeOnly: this.playerPanelTopMaskSpec().edgeOnly'), true);
+    assert.equal(playerSrc.includes('doubleRow: this.playerPanelTopMaskSpec().doubleRow'), true);
+    assert.equal(chromeSrc.includes('@Prop edgeOnly: boolean = false;'), true);
+    assert.equal(chromeSrc.includes('FloatingBarSpec.resolveEffectiveMaskStyle('), true);
+    assert.equal(chromeSrc.includes('FloatingBarSpec.resolveBackdropHeightVp('), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(headerSrc), false, 'PlayerPanelHeader.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(chromeSrc), false, 'Chrome.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 113: Playback Toast Hints Switch & Channel Gating (#473)
+// ============================================================================
+describe('Suite 113: Playback Toast Hints Switch & Channel Gating (#473)', () => {
+  it('defaults to enabled, gates playback info/ok toasts cleanly, and never suppresses errors or general toasts', () => {
+    assert.equal(PLAYER_TOAST_HINTS_DEFAULT, true);
+    assert.equal(normalizePlayerToastHintsOn(true), true);
+    assert.equal(normalizePlayerToastHintsOn(false), false);
+    assert.equal(normalizePlayerToastHintsOn(undefined), true);
+    assert.equal(normalizePlayerToastHintsOn(null), true);
+
+    assert.equal(formatPlayerToastHintsStatusLabel(true), '显示（默认）');
+    assert.equal(formatPlayerToastHintsStatusLabel(false), '已关闭');
+
+    // Playback channel: info/ok obey switch; err always passes
+    assert.equal(shouldDispatchToast('playback', 'info', true), true);
+    assert.equal(shouldDispatchToast('playback', 'ok', true), true);
+    assert.equal(shouldDispatchToast('playback', 'err', true), true);
+    assert.equal(shouldDispatchToast('playback', 'info', false), false);
+    assert.equal(shouldDispatchToast('playback', 'ok', false), false);
+    assert.equal(shouldDispatchToast('playback', 'err', false), true);
+    // Uninitialized AppStorage defaults to enabled
+    assert.equal(shouldDispatchToast('playback', 'info', undefined), true);
+    assert.equal(shouldDispatchToast('playback', 'ok', null), true);
+
+    // General channel: always passes regardless of switch state
+    assert.equal(shouldDispatchToast('general', 'info', false), true);
+    assert.equal(shouldDispatchToast('general', 'ok', false), true);
+    assert.equal(shouldDispatchToast('general', 'err', false), true);
+    assert.equal(shouldDispatchToast('general', 'info', true), true);
+  });
+
+  it('classifies playerToastHintsOn strictly under playback prefs domain without cascading unrelated domains', () => {
+    assert.equal(classifyPrefsFieldDomain('playerToastHintsOn'), 'playback');
+    const diff = computeChangedPrefsDomains(
+      { playerToastHintsOn: true, hdsOn: true, danmakuOn: true },
+      { playerToastHintsOn: false, hdsOn: true, danmakuOn: true }
+    );
+    assert.equal(diff.any, true);
+    assert.equal(diff.playback, true);
+    assert.equal(diff.appearance, false);
+    assert.equal(diff.danmaku, false);
+    assert.equal(diff.filter, false);
+    assert.equal(diff.general, false);
+    assert.equal(diff.upRemarks, false);
+  });
+
+  it('closes the full settings -> AppStorage -> Toast -> playback hosts & toolbox loop (#473 + #475 cross-ticket fusion)', () => {
+    const policySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/PlaybackToastPolicy.ets'), 'utf8');
+    const keysSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/StorageKeys.ets'), 'utf8');
+    const toastSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/Toast.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+    const settingsPlayerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+    const registrySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+    const moreSheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'), 'utf8');
+    const storyMoreSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryMoreSheet.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const pipSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/InAppPip.ets'), 'utf8');
+    const audioMgrSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AudioPlayerManager.ets'), 'utf8');
+    const audioPageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/listen/AudioPlayerPage.ets'), 'utf8');
+
+    // Storage key + PrefsStore full persistence & AppStorage broadcast loop
+    assert.equal(keysSrc.includes("PLAYER_TOAST_HINTS_ON: string = 'playerToastHintsOn'"), true);
+    assert.equal(prefsSrc.includes('playerToastHintsOn: boolean;'), true);
+    assert.equal(prefsSrc.includes('playerToastHintsOn: PLAYER_TOAST_HINTS_DEFAULT'), true);
+    assert.equal(prefsSrc.includes("out.playerToastHintsOn = normalizePlayerToastHintsOn(mergeBool('playerToastHintsOn', def.playerToastHintsOn))"), true);
+    assert.equal(prefsSrc.includes('static setPlayerToastHintsOn(enabled: boolean): void'), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.PLAYER_TOAST_HINTS_ON,'), true);
+    assert.equal(backupSrc.includes("'playerToastHintsOn'"), true);
+
+    // Toast playback channel consumes AppStorage key via pure policy
+    assert.equal(toastSrc.includes('static playerOk('), true);
+    assert.equal(toastSrc.includes('static playerInfo('), true);
+    assert.equal(toastSrc.includes('AppStorage.get<boolean>(StorageKeys.PLAYER_TOAST_HINTS_ON)'), true);
+    assert.equal(toastSrc.includes('shouldDispatchToast(channel, kind, hintsOn)'), true);
+
+    // Settings page + search registry + VOD/Live/Story toolbox toggles with stable unique IDs
+    assert.equal(settingsPlayerSrc.includes(".id('settings_player_toast_hints_toggle')"), true);
+    assert.equal(settingsPlayerSrc.includes('c.playerToastHintsOn = v;'), true);
+    assert.equal(registrySrc.includes("id: 'sr_player_toast_hints'"), true);
+    assert.equal(moreSheetSrc.includes("@StorageLink(StorageKeys.PLAYER_TOAST_HINTS_ON)"), true);
+    assert.equal(moreSheetSrc.includes("'player_more_toast_hints_toggle'"), true);
+    assert.equal(moreSheetSrc.includes("'live_more_toast_hints_toggle'"), true);
+    assert.equal(storyMoreSrc.includes("@StorageLink(StorageKeys.PLAYER_TOAST_HINTS_ON)"), true);
+    assert.equal(storyMoreSrc.includes(".id('story_more_toast_hints_btn')"), true);
+
+    // All playback surfaces route playback status/control prompts through playback channel
+    assert.equal(playerSrc.includes("Toast.playerInfo('已从上次进度 '"), true);
+    assert.equal(playerSrc.includes("Toast.playerInfo('空降助手已跳过：'"), true);
+    assert.equal(playerSrc.includes("Toast.playerInfo('倍速 '"), true);
+    assert.equal(playerSrc.includes("Toast.playerInfo(this.danmakuOn ? '已开启弹幕' : '已关闭弹幕')"), true);
+    assert.equal(storySrc.includes("Toast.playerInfo(on ? '已开启竖屏弹幕' : '已关闭竖屏弹幕')"), true);
+    assert.equal(liveSrc.includes("Toast.playerInfo('直播流波动，正在自动重连...')"), true);
+    assert.equal(liveSrc.includes("Toast.playerInfo('画面比例：' + aspectLabelOf(m))"), true, '#475 aspect-ratio toast in LivePlayerPage must obey #473 playback toast channel');
+    assert.equal(pipSrc.includes("Toast.playerInfo('小窗空降已跳过：' + s.label)"), true);
+    assert.equal(audioMgrSrc.includes("Toast.playerInfo('定时关闭时间到，已暂停音频')"), true);
+    assert.equal(audioPageSrc.includes("Toast.playerOk('倍速已设为 ' + String(sp) + 'x')"), true);
+
+    // Zero literal Emoji in newly introduced pure module
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(policySrc), false, 'PlaybackToastPolicy.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 114: LivePlayerPage & StoryCommentSheet Real-Time Viewport Sync, Aspect Ratio & Multi-Device Sizing (#475)
+// ============================================================================
+describe('Suite 114: LivePlayerPage & StoryCommentSheet Real-Time Viewport Sync, Aspect Ratio & Multi-Device Sizing (#475)', () => {
+  it('computes full-height landscape, portrait-stream, and tablet wide-split live video render boxes accurately', () => {
+    const defLayout = defaultPlayerControlLayout();
+
+    // 1. Mate 80 Pro Max portrait (391x844) -> non-fullscreen 16:9 live stage
+    const portraitVp = {
+      winW: 391,
+      winH: 844,
+      stageW: 391,
+      stageH: 220,
+      panelWinW: 391,
+      panelWinH: 844,
+      topInset: 40,
+      isFullscreen: false,
+      isLive: true,
+      videoW: 1920,
+      videoH: 1080,
+      largeScreen: false
+    };
+    assert.equal(geoEffectiveStageW(portraitVp), 391);
+    assert.equal(geoEffectiveStageH(portraitVp), 220);
+    const portFit = computeVideoRenderBox(geoEffectiveStageW(portraitVp), geoEffectiveStageH(portraitVp), 1920, 1080, 'fit');
+    assert.deepEqual(portFit, { w: 391, h: 220 });
+
+    // 2. Mate 80 Pro Max landscape fullscreen (844x391) — even if stageW/stageH lagged at portrait (391x220),
+    // geoEffectiveStageW/H anchors to real-time playerWinWidthVp/HeightVp so video fills 100% height (695x391) instead of shrinking to 391x220
+    const landFsVp = {
+      winW: 844,
+      winH: 391,
+      stageW: 391,
+      stageH: 220,
+      panelWinW: 844,
+      panelWinH: 391,
+      topInset: 40,
+      isFullscreen: true,
+      isLive: true,
+      videoW: 1920,
+      videoH: 1080,
+      largeScreen: false
+    };
+    assert.equal(geoIsLandscapeFullscreen(landFsVp), true);
+    assert.equal(geoIsPortraitFullscreen(landFsVp), false);
+    assert.equal(geoEffectiveStageW(landFsVp), 844);
+    assert.equal(geoEffectiveStageH(landFsVp), 391);
+    assert.deepEqual(computeVideoRenderBox(geoEffectiveStageW(landFsVp), geoEffectiveStageH(landFsVp), 1920, 1080, 'fit'), { w: 695, h: 391 });
+    assert.deepEqual(computeVideoRenderBox(geoEffectiveStageW(landFsVp), geoEffectiveStageH(landFsVp), 1920, 1080, 'fill'), { w: 844, h: 475 });
+    assert.deepEqual(computeVideoRenderBox(geoEffectiveStageW(landFsVp), geoEffectiveStageH(landFsVp), 1920, 1080, 'stretch'), { w: 844, h: 391 });
+    assert.deepEqual(computeVideoRenderBox(geoEffectiveStageW(landFsVp), geoEffectiveStageH(landFsVp), 1920, 1080, '4:3'), { w: 521, h: 391 });
+    assert.deepEqual(computeVideoRenderBox(geoEffectiveStageW(landFsVp), geoEffectiveStageH(landFsVp), 1920, 1080, '1:1'), { w: 391, h: 391 });
+    assert.equal(resolveLiveFsTopPad(true, geoIsLandscapeFullscreen(landFsVp), 40, defLayout), 14);
+    assert.equal(resolveFsBottomPad(geoIsPortraitFullscreen(landFsVp), geoIsLandscapeFullscreen(landFsVp), 20, defLayout), 14);
+
+    // 3. Vertical 9:16 live stream (1080x1920) in portrait fullscreen (391x844, no rotation):
+    // must immediately occupy full 391x695 (fit) / 475x844 (fill) and respect topInset/bottomInset
+    const vertFsVp = {
+      winW: 391,
+      winH: 844,
+      stageW: 391,
+      stageH: 220,
+      panelWinW: 391,
+      panelWinH: 844,
+      topInset: 40,
+      isFullscreen: true,
+      isLive: true,
+      videoW: 1080,
+      videoH: 1920,
+      largeScreen: false
+    };
+    assert.equal(geoIsLandscapeFullscreen(vertFsVp), false);
+    assert.equal(geoIsPortraitFullscreen(vertFsVp), true);
+    assert.equal(geoEffectiveStageW(vertFsVp), 391);
+    assert.equal(geoEffectiveStageH(vertFsVp), 844);
+    assert.deepEqual(computeVideoRenderBox(geoEffectiveStageW(vertFsVp), geoEffectiveStageH(vertFsVp), 1080, 1920, 'fit'), { w: 391, h: 695 });
+    assert.deepEqual(computeVideoRenderBox(geoEffectiveStageW(vertFsVp), geoEffectiveStageH(vertFsVp), 1080, 1920, 'fill'), { w: 475, h: 844 });
+    assert.equal(resolveLiveFsTopPad(true, geoIsLandscapeFullscreen(vertFsVp), 40, defLayout), 46);
+    assert.equal(resolveFsBottomPad(geoIsPortraitFullscreen(vertFsVp), geoIsLandscapeFullscreen(vertFsVp), 20, defLayout), 30);
+
+    // 4. Tablet / expanded foldable (1280x800, largeScreen=true): split mode vs fullscreen vs split-drag
+    const tabletSplitVp = {
+      winW: 1280,
+      winH: 800,
+      stageW: 391,
+      stageH: 220,
+      panelWinW: 1280,
+      panelWinH: 800,
+      topInset: 36,
+      isFullscreen: false,
+      isLive: true,
+      videoW: 1920,
+      videoH: 1080,
+      largeScreen: true
+    };
+    assert.equal(geoIsWideSplitLayout(tabletSplitVp), true);
+    assert.equal(geoEffectiveStageW(tabletSplitVp), 864);
+    assert.equal(geoEffectiveStageH(tabletSplitVp), 800);
+    assert.deepEqual(computeVideoRenderBox(geoEffectiveStageW(tabletSplitVp), geoEffectiveStageH(tabletSplitVp), 1920, 1080, 'fit'), { w: 864, h: 486 });
+
+    const tabletDragVp = { ...tabletSplitVp, dragStageWidthVp: 720 };
+    assert.equal(geoEffectiveStageW(tabletDragVp), 720);
+    assert.deepEqual(computeVideoRenderBox(geoEffectiveStageW(tabletDragVp), geoEffectiveStageH(tabletDragVp), 1920, 1080, 'fit'), { w: 720, h: 405 });
+
+    const tabletFsVp = { ...tabletSplitVp, isFullscreen: true };
+    assert.equal(geoIsWideSplitLayout(tabletFsVp), false);
+    assert.equal(geoEffectiveStageW(tabletFsVp), 1280);
+    assert.equal(geoEffectiveStageH(tabletFsVp), 800);
+    assert.deepEqual(computeVideoRenderBox(geoEffectiveStageW(tabletFsVp), geoEffectiveStageH(tabletFsVp), 1920, 1080, 'fit'), { w: 1280, h: 720 });
+  });
+
+  it('locks down LivePlayerPage and sibling StoryCommentSheet real-time playerWinWidthVp/HeightVp contracts (#475)', () => {
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const storyCmtSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryCommentSheet.ets'), 'utf8');
+
+    // Verify Adaptive defers background winWidthVp/winHeightVp while player orientation scope is active
+    assert.equal(shouldDeferBackgroundViewport(false, false, true, true), true);
+
+    // LivePlayerPage enters player orientation scope -> MUST NOT subscribe to deferred winWidthVp/winHeightVp
+    assert.equal(liveSrc.includes('SafeArea.enterPlayerOrientationScope(this.playerOrientToken)'), true);
+    assert.equal(/@StorageLink\(['"]winWidthVp['"]\)/.test(liveSrc), false, 'LivePlayerPage must not subscribe to deferred winWidthVp');
+    assert.equal(/@StorageLink\(['"]winHeightVp['"]\)/.test(liveSrc), false, 'LivePlayerPage must not subscribe to deferred winHeightVp');
+    assert.equal(liveSrc.includes('StorageKeys.WIN_WIDTH_VP'), false, 'LivePlayerPage must not reference deferred WIN_WIDTH_VP');
+    assert.equal(liveSrc.includes('StorageKeys.WIN_HEIGHT_VP'), false, 'LivePlayerPage must not reference deferred WIN_HEIGHT_VP');
+
+    // LivePlayerPage MUST bind real-time player viewport channels and fold change notifications
+    assert.equal(liveSrc.includes('@StorageLink(StorageKeys.PLAYER_WIN_WIDTH_VP) winWidthVp: number = Adaptive.currentWidthVp();'), true);
+    assert.equal(liveSrc.includes('@StorageLink(StorageKeys.PLAYER_WIN_HEIGHT_VP) winHeightVp: number = Adaptive.currentHeightVp();'), true);
+    assert.equal(liveSrc.includes("@StorageLink('playerWinMetricsRev') @Watch('onWinSizeChange') winMetricsRev: number = 0;"), true);
+    assert.equal(liveSrc.includes("@StorageLink('foldChangeRev') @Watch('onFoldChange') foldChangeRev: number = 0;"), true);
+
+    // Sibling StoryCommentSheet (mounted inside StoryPage orientation scope) MUST also bind real-time PLAYER_WIN_WIDTH_VP
+    assert.equal(/@StorageLink\(['"]winWidthVp['"]\)/.test(storyCmtSrc), false, 'StoryCommentSheet must not subscribe to deferred winWidthVp');
+    assert.equal(storyCmtSrc.includes('@StorageLink(StorageKeys.PLAYER_WIN_WIDTH_VP) winWidthVp: number = Adaptive.currentWidthVp();'), true);
+
+    // Stage geometry, renderVideoBox, fullscreen transition, rotation guard & PiP dimension restoration
+    assert.equal(liveSrc.includes('return geoEffectiveStageW(this.viewportSnapshot());'), true);
+    assert.equal(liveSrc.includes('return geoEffectiveStageH(this.viewportSnapshot());'), true);
+    assert.equal(liveSrc.includes('computeVideoRenderBox(this.effectiveStageW(), this.effectiveStageH(), this.videoW, this.videoH, this.aspectMode)'), true);
+    assert.equal(liveSrc.includes('this.syncStageDimensions();'), true);
+    assert.equal(liveSrc.includes('Adaptive.refreshFromWindow(true);'), true);
+    assert.equal(liveSrc.includes('adoptedHandoff.ctrl.getVideoWidth()'), true);
+    assert.equal(liveSrc.includes('adoptedHandoff.ctrl.getVideoHeight()'), true);
+    assert.equal(liveSrc.includes('playerResolveDefaultAspectMode(geoIsPortraitVideo('), true);
+    assert.equal(liveSrc.includes('this.isPortraitFullscreen() || this.isWideSplitLayout()'), true);
+    assert.equal(liveSrc.includes('SafeArea.reconcilePlayerOrientationOnFoldChange('), true);
+
+    // Zero literal Emoji in modified LivePlayerPage.ets & StoryCommentSheet.ets
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(liveSrc), false, 'LivePlayerPage.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(storyCmtSrc), false, 'StoryCommentSheet.ets must contain zero literal Emoji');
   });
 });

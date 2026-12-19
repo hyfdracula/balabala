@@ -1,5 +1,11 @@
 import { Haptics } from '../../common/Haptics';
-import { Mat, PLAYER_GLASS_TIER_DEFAULT, PlayerGlassTier } from '../../common/Mat';
+import {
+  Mat,
+  PLAYER_GLASS_TIER_DEFAULT,
+  PlayerGlassTier,
+  TopBarMaskStyle,
+  normalizeTopBarMaskStyle
+} from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { StorageKeys } from '../../common/StorageKeys';
@@ -12,6 +18,65 @@ export const COMMENT_HEADER_HIDE_FROM_TOP_VP: number = 40;
 export const COMMENT_HEADER_HIDE_ACCUM_VP: number = 24;
 export const COMMENT_HEADER_SHOW_ACCUM_VP: number = 16;
 export const COMMENT_HEADER_TOGGLE_COOLDOWN_MS: number = 220;
+
+/** 播放页信息区顶栏隐藏后保留的顶部边缘柔化过渡带高度常量 */
+export const PLAYER_PANEL_HIDDEN_EDGE_MASK_PORTRAIT_VP: number = 40;
+export const PLAYER_PANEL_HIDDEN_EDGE_MASK_WIDE_EXTRA_VP: number = 36;
+
+export interface PlayerPanelTopMaskSpec {
+  visible: boolean;
+  maskHeightVp: number;
+  topInset: number;
+  doubleRow: boolean;
+  edgeOnly: boolean;
+}
+
+/**
+ * 解析播放页信息区顶部模糊/渐变遮罩几何与模式（覆盖全场景：竖屏播放展开态/收起视频态、平板宽屏分栏、折叠屏双栏、全部 6 种遮罩样式）：
+ * - topBarMaskStyle === 'none' 时不渲染遮罩；
+ * - 悬浮顶栏可见时覆盖顶栏胶囊区（单行/双行）及羽化尾带；
+ * - 评论区下滑隐藏悬浮顶栏时保持遮罩可见（严禁 opacity 归零），改为收缩至贴近视频底边/状态栏的柔和边缘过渡带（edgeOnly=true），
+ *   避免评论图文硬撞视频底边或穿透宽屏状态栏。
+ */
+export function resolvePlayerPanelTopMaskSpec(
+  topBarMaskStyle: string | undefined,
+  headerHeightVp: number,
+  headerHidden: boolean,
+  wideSplit: boolean,
+  topInsetVp: number,
+  hasSecondRow: boolean
+): PlayerPanelTopMaskSpec {
+  const style: TopBarMaskStyle = normalizeTopBarMaskStyle(topBarMaskStyle);
+  const safeTopInset: number = wideSplit ? Math.max(0, Math.round(topInsetVp)) : 0;
+  if (style === 'none') {
+    return {
+      visible: false,
+      maskHeightVp: 0,
+      topInset: safeTopInset,
+      doubleRow: false,
+      edgeOnly: false
+    };
+  }
+  if (headerHidden) {
+    return {
+      visible: true,
+      maskHeightVp: wideSplit
+        ? (safeTopInset + PLAYER_PANEL_HIDDEN_EDGE_MASK_WIDE_EXTRA_VP)
+        : PLAYER_PANEL_HIDDEN_EDGE_MASK_PORTRAIT_VP,
+      topInset: safeTopInset,
+      doubleRow: false,
+      edgeOnly: true
+    };
+  }
+  const safeHeaderH: number = Math.max(36, Math.round(headerHeightVp));
+  return {
+    visible: true,
+    maskHeightVp: safeHeaderH + 2,
+    topInset: safeTopInset,
+    doubleRow: hasSecondRow,
+    edgeOnly: false
+  };
+}
 
 export interface CommentHeaderScrollState {
   hidden: boolean;

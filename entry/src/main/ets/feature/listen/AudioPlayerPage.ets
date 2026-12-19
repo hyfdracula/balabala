@@ -932,7 +932,7 @@ export struct AudioPlayerPage {
       .onClick(() => {
         Haptics.tick();
         const nextMode: string = AudioPlayerManager.shared().cycleLoopMode();
-        Toast.info(nextMode === 'single' ? '单曲循环' : (nextMode === 'random' ? '随机播放' : '列表循环'));
+        Toast.playerInfo(nextMode === 'single' ? '单曲循环' : (nextMode === 'random' ? '随机播放' : '列表循环'));
       })
 
       Blank()
@@ -1353,7 +1353,7 @@ export struct AudioPlayerPage {
             .backgroundColor(PrefsStore.settings().audioQualityPref === item.qn ? Tokens.accentSoft : Tokens.surface2)
             .onClick(() => {
               this.sheetOpen = false;
-              Toast.ok('已切换音质偏好：' + audioQualityShortLabel(item.qn));
+              Toast.playerOk('已切换音质偏好：' + audioQualityShortLabel(item.qn));
               void AudioPlayerManager.shared().setAudioQualityPref(item.qn);
             })
           }, (item: QualityChoiceItem) => 'aqc_' + String(item.qn))
@@ -1380,7 +1380,7 @@ export struct AudioPlayerPage {
                 Haptics.tick();
                 AudioPlayerManager.shared().setSpeed(sp);
                 this.sheetOpen = false;
-                Toast.ok('倍速已设为 ' + String(sp) + 'x');
+                Toast.playerOk('倍速已设为 ' + String(sp) + 'x');
               })
           }, (sp: number) => 'sp_' + String(sp))
         }
@@ -1412,7 +1412,7 @@ export struct AudioPlayerPage {
               Haptics.tick();
               AudioPlayerManager.shared().setSleepTimer(minVal);
               this.sheetOpen = false;
-              Toast.ok(minVal === 0 ? '已关闭定时' : (minVal === -1 ? '将在本曲播完后暂停' : ('已设定 ' + String(minVal) + ' 分钟后暂停')));
+              Toast.playerOk(minVal === 0 ? '已关闭定时' : (minVal === -1 ? '将在本曲播完后暂停' : ('已设定 ' + String(minVal) + ' 分钟后暂停')));
             })
           }, (minVal: number) => 'slp_' + String(minVal))
         }
