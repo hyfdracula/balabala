@@ -199,7 +199,11 @@ import {
   storyFavCountDelta,
   storyFormatActionLabel,
   storyLikeCountDelta,
-  storyNormalizeCount
+  storyNormalizeCount,
+  storyRailEstimatedHeightVp,
+  storyRailHostWidthVp,
+  storyShouldPreloadFirstSlideMeta,
+  storyShouldShowActionCountLabel
 } from './StoryActionCountRules';
 
 /**
@@ -700,7 +704,12 @@ export struct StoryPage {
       return Promise.resolve(null);
     }
     const task: Promise<VideoDetailModel | null> = (warmTask !== null
-      ? warmTask.catch(() => null)
+      ? warmTask.catch(() => null).then((d: VideoDetailModel | null): Promise<VideoDetailModel | null> => {
+          if (d !== null || fallbackId === '' || this.pageDisposed) {
+            return Promise.resolve(d);
+          }
+          return BiliVideoApi.fetchDetail(fallbackId).catch(() => null);
+        })
       : BiliVideoApi.fetchDetail(fallbackId).catch(() => null)
     ).then((detail: VideoDetailModel | null) => {
       if (!this.pageDisposed && detail !== null) {
@@ -1382,8 +1391,14 @@ export struct StoryPage {
     const nxt: VideoCardItem = this.items[nextIdx];
     const bvid: string = this.resolveItemBvid(nxt);
     const storyQn: number = this.resolveStoryQuality();
+    const needNextMeta: boolean = storyShouldPreloadFirstSlideMeta(nxt, this.actionCounts.needsDetailMeta(nxt));
     if (bvid !== '') {
-      PlayPreloadCache.warmVideo(bvid, nxt.cid, storyQn, false, true);
+      const warmNext: WarmVideoEntry | null = PlayPreloadCache.warmVideo(bvid, nxt.cid, storyQn, needNextMeta, true);
+      if (needNextMeta) {
+        this.ensureSlideMeta(nxt, warmNext !== null ? warmNext.detailTask : null);
+      }
+    } else if (needNextMeta) {
+      this.ensureSlideMeta(nxt);
     }
     const nextSlot: StoryPlayerSlot | undefined = this.slots.get(nxt.id);
     if (nextSlot !== undefined && this.effectiveSlotSurfaceId(nextSlot) !== '') {
@@ -2331,17 +2346,11 @@ export struct StoryPage {
   }
 
   private storyRailEstimatedHeight(): number {
-    if (this.isUltraShortStoryViewport()) {
-      return 162;
-    }
-    if (this.isCompactStoryViewport()) {
-      return 232;
-    }
-    return 264;
+    return storyRailEstimatedHeightVp(this.isUltraShortStoryViewport(), this.isCompactStoryViewport());
   }
 
   private storyRailHostWidth(): number {
-    return this.storyOrbSize() + 24;
+    return storyRailHostWidthVp(this.storyOrbSize());
   }
 
   private storyRailHostHeight(): number {
@@ -4210,13 +4219,13 @@ export struct StoryPage {
         this.videoW = first.width;
         this.videoH = first.height;
       }
-      // 进页瞬间不等 XComponent 挂载即启动首条 playurl + 首段 RAM 预热；若首条缺少作者头像/播放量，顺带并发补齐
+      // 进页瞬间不等 XComponent 挂载即启动首条 playurl + 首段 RAM 预热；若首条缺少作者头像/播放量或评论/收藏计数，顺带并发补齐
       const firstBv: string = this.resolveItemBvid(first);
       this.storyEntrySeedAid = first.aid;
       this.storyEntrySeedCid = first.cid;
       this.storyEntrySeedBvid = firstBv;
       this.storyEntrySeedTrackId = first.trackId !== undefined ? first.trackId : '';
-      const needFirstMeta: boolean = first.ownerFace === '' || first.viewCount <= 0 || first.ownerMid <= 0 || first.ownerName === '';
+      const needFirstMeta: boolean = storyShouldPreloadFirstSlideMeta(first, this.actionCounts.needsDetailMeta(first));
       if (firstBv !== '') {
         const warmFirst: WarmVideoEntry | null = PlayPreloadCache.warmVideo(
           firstBv,
@@ -4264,7 +4273,7 @@ export struct StoryPage {
           this.videoH = first.height;
         }
         const firstBv: string = this.resolveItemBvid(first);
-        const needFirstMeta: boolean = first.ownerFace === '' || first.viewCount <= 0 || first.ownerMid <= 0 || first.ownerName === '';
+        const needFirstMeta: boolean = storyShouldPreloadFirstSlideMeta(first, this.actionCounts.needsDetailMeta(first));
         if (firstBv !== '') {
           const warmRestored: WarmVideoEntry | null = PlayPreloadCache.warmVideo(
             firstBv,
@@ -4419,7 +4428,7 @@ export struct StoryPage {
     if (wasEmpty) {
       this.markStoryItemSeen(added[0]);
       const firstBv: string = this.resolveItemBvid(added[0]);
-      const needFirstMeta: boolean = added[0].ownerFace === '' || added[0].viewCount <= 0 || added[0].ownerMid <= 0 || added[0].ownerName === '';
+      const needFirstMeta: boolean = storyShouldPreloadFirstSlideMeta(added[0], this.actionCounts.needsDetailMeta(added[0]));
       if (firstBv !== '') {
         const warmAdded: WarmVideoEntry | null = PlayPreloadCache.warmVideo(
           firstBv,
@@ -5492,7 +5501,7 @@ export struct StoryPage {
         .shadow(Mat.storyOrbShadow(this.hdsOn, inMaterialScope, this.materialQuality))
         .systemMaterial(Mat.storyOrb(this.hdsOn, inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength, this.playerGlassTier))
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-        if (!this.isUltraShortStoryViewport() || this.slideLikeCount(item, this.itemMetaRev) > 0) {
+        if (storyShouldShowActionCountLabel(this.isUltraShortStoryViewport(), this.slideLikeCount(item, this.itemMetaRev))) {
           Text(storyFormatActionLabel(this.slideLikeCount(item, this.itemMetaRev), '点赞'))
             .fontSize(this.isCompactStoryViewport() ? 9.5 : 11)
             .minFontSize(8)
@@ -5524,7 +5533,7 @@ export struct StoryPage {
         .shadow(Mat.storyOrbShadow(this.hdsOn, inMaterialScope, this.materialQuality))
         .systemMaterial(Mat.storyOrb(this.hdsOn, inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength, this.playerGlassTier))
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-        if (!this.isUltraShortStoryViewport()) {
+        if (storyShouldShowActionCountLabel(this.isUltraShortStoryViewport(), this.slideReplyCount(item, this.itemMetaRev))) {
           Text(storyFormatActionLabel(this.slideReplyCount(item, this.itemMetaRev), '评论'))
             .fontSize(this.isCompactStoryViewport() ? 9.5 : 11)
             .minFontSize(8)
@@ -5558,7 +5567,7 @@ export struct StoryPage {
         .shadow(Mat.storyOrbShadow(this.hdsOn, inMaterialScope, this.materialQuality))
         .systemMaterial(Mat.storyOrb(this.hdsOn, inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength, this.playerGlassTier))
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-        if (!this.isUltraShortStoryViewport()) {
+        if (storyShouldShowActionCountLabel(this.isUltraShortStoryViewport(), this.slideFavoriteCount(item, this.itemMetaRev))) {
           Text(storyFormatActionLabel(this.slideFavoriteCount(item, this.itemMetaRev), '收藏'))
             .fontSize(this.isCompactStoryViewport() ? 9.5 : 11)
             .minFontSize(8)
@@ -6118,7 +6127,7 @@ export struct StoryPage {
       }
       .width('100%')
       .height('100%')
-      .padding(12)
+      .padding({ left: 6, right: 6, top: 12, bottom: 12 })
       .clip(false)
       .backgroundColor(Color.Transparent)
     }
@@ -6158,7 +6167,7 @@ export struct StoryPage {
       }
       .width(this.storyRailHostWidth())
       .height(this.storyRailHostHeight())
-      .padding(12)
+      .padding({ left: 6, right: 6, top: 12, bottom: 12 })
       .clip(false)
       .backgroundColor(Color.Transparent)
       .transition(SmartGrip.edgeTransition(SmartGrip.isLeft(this.smartGripOn, this.smartGripSide)))

@@ -35,6 +35,7 @@ import {
 import { CommentAiSyncResult, CommentThreadController } from '../../core/comment/CommentThreadController';
 import {
   appendUniqueId,
+  buildCommentUpSpaceRoute,
   buildSubReplyPreviewStateSig,
   CommentMergeResult,
   formatCommentHeaderTitle,
@@ -1328,6 +1329,16 @@ export struct StoryCommentSheetView {
     this.onJumpTimestamp(sec, label);
   }
 
+  private openCommentAuthorSpace(c: CommentItem): void {
+    const up: UpSpaceRouteParam | null = buildCommentUpSpaceRoute(c);
+    if (up === null) {
+      return;
+    }
+    Haptics.tap();
+    this.onRequestClose();
+    this.getStack().pushPathByName('up_space', up);
+  }
+
   @Builder
   private subReplyView() {
     Column({ space: 0 }) {
@@ -1478,12 +1489,7 @@ export struct StoryCommentSheetView {
                   maxTimestampSec: this.maxTimestampSec,
                   externalActiveSec: this.lastJumpedKey === (this.oid + '_root_' + this.subRoot.rpid) ? this.lastJumpedSec : -1,
                   onOpenUpSpace: (rc: CommentItem) => {
-                    if (rc.mid > 0) {
-                      Haptics.tap();
-                      this.onRequestClose();
-                      const up: UpSpaceRouteParam = { mid: rc.mid, name: rc.uname, face: rc.avatar };
-                      this.getStack().pushPathByName('up_space', up);
-                    }
+                    this.openCommentAuthorSpace(rc);
                   },
                   onOpenLink: (link: CommentJumpLink) => {
                     void BiliLinkNavigator.open({
@@ -1546,12 +1552,7 @@ export struct StoryCommentSheetView {
                       srcUrl: sc.avatar,
                       avatarSize: this.subSpacing().avatarSize,
                       onTap: () => {
-                        if (sc.mid > 0) {
-                          Haptics.tap();
-                          this.onRequestClose();
-                          const up: UpSpaceRouteParam = { mid: sc.mid, name: sc.uname, face: sc.avatar };
-                          this.getStack().pushPathByName('up_space', up);
-                        }
+                        this.openCommentAuthorSpace(sc);
                       }
                     })
                     Column({ space: this.subSpacing().contentGap }) {
@@ -1564,6 +1565,9 @@ export struct StoryCommentSheetView {
                             .maxLines(1)
                             .textOverflow({ overflow: TextOverflow.Ellipsis })
                             .flexShrink(1)
+                            .onClick(() => {
+                              this.openCommentAuthorSpace(sc);
+                            })
                           if (this.isUpComment(sc)) {
                             Text('UP')
                               .fontSize(9.5)
@@ -2502,6 +2506,19 @@ struct StoryCommentSortPane {
     return this.oid !== '' && !this.feed.loaded && !this.isClosedNow() && this.feed.loadError === '';
   }
 
+  private openMainCommentAuthorSpace(c: CommentItem): void {
+    if (this.isSwipeClickBlocked()) {
+      return;
+    }
+    const up: UpSpaceRouteParam | null = buildCommentUpSpaceRoute(c);
+    if (up === null) {
+      return;
+    }
+    Haptics.tap();
+    this.onRequestClose();
+    this.getStack().pushPathByName('up_space', up);
+  }
+
   build() {
     Column({ space: 0 }) {
       if (this.isPendingInitialLoad()) {
@@ -2612,15 +2629,7 @@ struct StoryCommentSortPane {
                     srcUrl: c.avatar,
                     avatarSize: this.mainSpacing().avatarSize,
                     onTap: () => {
-                      if (this.isSwipeClickBlocked()) {
-                        return;
-                      }
-                      if (c.mid > 0) {
-                        Haptics.tap();
-                        this.onRequestClose();
-                        const up: UpSpaceRouteParam = { mid: c.mid, name: c.uname, face: c.avatar };
-                        this.getStack().pushPathByName('up_space', up);
-                      }
+                      this.openMainCommentAuthorSpace(c);
                     }
                   })
                   Column({ space: this.mainSpacing().contentGap }) {
@@ -2633,6 +2642,9 @@ struct StoryCommentSortPane {
                           .maxLines(1)
                           .textOverflow({ overflow: TextOverflow.Ellipsis })
                           .flexShrink(1)
+                          .onClick(() => {
+                            this.openMainCommentAuthorSpace(c);
+                          })
                         if (this.isUpComment(c)) {
                           Text('UP')
                             .fontSize(9.5)

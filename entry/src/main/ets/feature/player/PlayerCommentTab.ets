@@ -559,6 +559,12 @@ export struct PlayerCommentTabView {
                           .maxLines(1)
                           .textOverflow({ overflow: TextOverflow.Ellipsis })
                           .flexShrink(1)
+                          .onClick(() => {
+                            if (row.item.mid > 0) {
+                              Haptics.tap();
+                              this.onOpenUpSpace(row.item);
+                            }
+                          })
                         if (this.isUpCommentFn(row.item)) {
                           Text('UP')
                             .fontSize(9.5)

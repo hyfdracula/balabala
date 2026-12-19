@@ -2,9 +2,12 @@
  * 动态页左右滑动切换 UP 主策略与手势物理纯逻辑（零 HarmonyOS SDK 依赖，支持 Node 单测）：
  * - direct（默认，延续 #271 既有默认行为）：去阻尼 1:1 轻滑过阈值即刻切换，边界保留提示；
  * - damped（原版阻尼预览）：保留弹性阻尼与边缘「上一位 / 下一位」液态玻璃图标浮标，松手切换、拉回取消；
- * - follow（#351 官方风格卡片跟手接续）：当前与相邻 UP 动态页左右紧贴接续、1:1 随手指连续平移，松手按位移与速度回弹吸附或回弹复位。
+ * - follow（#351/#465 卡片跟手平滑接续）：当前与相邻 UP 动态页左右紧贴接续、1:1 随手指连续平移，
+ *   双槽原地晋升零闪烁、去除震感反馈、去除边界橡皮筋回弹与弹簧过冲。
  */
 export type DynamicSwipeMode = 'direct' | 'damped' | 'follow';
+
+export type FollowCommitCacheAction = 'use_cache' | 'use_stale_and_refresh' | 'keep_empty' | 'fetch_loading';
 
 export const DYN_SWIPE_DIRECT: DynamicSwipeMode = 'direct';
 export const DYN_SWIPE_DAMPED: DynamicSwipeMode = 'damped';
@@ -19,7 +22,7 @@ export interface DynamicSwipeDragEval {
   commitFromDragX: number;
   showNeighborPane: boolean; // 仅 follow 模式且存在相邻 UP 时置 true
   neighborOffsetX: number;
-  showEdgeOverlay: boolean; // damped 模式有效拖拽，或 direct/follow 处于边界时显示
+  showEdgeOverlay: boolean; // damped 模式有效拖拽，或 direct/damped 处于边界时显示
   paneOpacity: number;
   shouldLoadMoreUps: boolean;
   shouldPrefetchTarget: boolean;
@@ -32,6 +35,38 @@ export interface DynamicSwipeReleaseDecision {
   finalDragOffsetX: number;
   snapDurationMs: number;
   legacyFromDragX: number;
+  playHaptic: boolean;
+}
+
+/**
+ * 卡片跟手模式不触发线性马达震感（避免与去阻尼直接切换/阻尼预览的刻度触感混淆）；
+ * 去阻尼直接切换与阻尼预览保留原有震感反馈。
+ */
+export function shouldPlayDynamicSwipeHaptic(mode: DynamicSwipeMode): boolean {
+  return mode !== DYN_SWIPE_FOLLOW;
+}
+
+/** 双槽 ping-pong 互换：在 0 / 1 之间切换非活跃槽位索引 */
+export function resolveOtherFollowSlot(activeSlot: number): number {
+  return activeSlot === 0 ? 1 : 0;
+}
+
+/**
+ * 卡片跟手滑入到位后的缓存与加载态承接策略（防切页瞬间清空画面或骨架屏切转圈导致的闪烁）：
+ * - 命中有效缓存：直接原地晋升，不发请求；
+ * - 命中过期缓存（拖拽期已展示该批卡片）：保持已展示卡片原地晋升并后台静默刷新，严禁清空为 loading；
+ * - 拖拽期预取已完成且确认 0 条动态：直接保持空态，避免重复拉取造成二次闪烁；
+ * - 尚未拉回数据：延续同一骨架屏占位直至预取完成。
+ */
+export function resolveFollowCommitCacheAction(
+  hasCachedItems: boolean,
+  cacheFresh: boolean,
+  neighborAlreadyLoadedEmpty: boolean
+): FollowCommitCacheAction {
+  if (hasCachedItems) {
+    return cacheFresh ? 'use_cache' : 'use_stale_and_refresh';
+  }
+  return neighborAlreadyLoadedEmpty ? 'keep_empty' : 'fetch_loading';
 }
 
 /**
@@ -61,7 +96,7 @@ export function dynamicSwipeModeShortLabel(mode: DynamicSwipeMode): string {
 
 export function dynamicSwipeModeSubtitle(mode: DynamicSwipeMode): string {
   if (mode === DYN_SWIPE_FOLLOW) {
-    return '相邻 UP 动态卡片左右紧贴接续，1:1 随手指滑动并在松手后回弹吸附';
+    return '相邻 UP 动态卡片左右紧贴接续，1:1 随手指平滑切换，无震感与回弹';
   }
   if (mode === DYN_SWIPE_DAMPED) {
     return '保留阻尼手感与边缘「上一位/下一位」预览浮标，松手切换、拉回可取消';
@@ -71,7 +106,7 @@ export function dynamicSwipeModeSubtitle(mode: DynamicSwipeMode): string {
 
 export function dynamicSwipeModeToastFeedback(mode: DynamicSwipeMode): string {
   if (mode === DYN_SWIPE_FOLLOW) {
-    return '已切换为「卡片跟手接续滑动」';
+    return '已切换为「卡片跟手平滑滑动」';
   }
   if (mode === DYN_SWIPE_DAMPED) {
     return '已切换为「阻尼预览与松手切换」';
@@ -113,7 +148,7 @@ export function directSwipeCommitThresholdVp(strideVp: number): number {
 
 export function followSwipeCommitThresholdVp(strideVp: number): number {
   const safeW: number = resolveFollowPageStrideVp(strideVp, 390);
-  return Math.min(156, Math.max(84, safeW * 0.27));
+  return Math.min(108, Math.max(54, safeW * 0.16));
 }
 
 export function computeFollowNeighborOffsetX(dragOffsetX: number, dir: number, strideVp: number): number {
@@ -187,8 +222,24 @@ export function evaluateDynamicSwipeDrag(
     (targetIdx < 0 || targetIdx >= Math.max(1, upCount - 3));
 
   if (targetIdx < 0) {
-    const rubberMax: number = mode === DYN_SWIPE_FOLLOW ? 44 : (mode === DYN_SWIPE_DIRECT ? 28 : 34);
-    const rubberGain: number = mode === DYN_SWIPE_FOLLOW ? 0.24 : 0.22;
+    if (mode === DYN_SWIPE_FOLLOW) {
+      return {
+        dragOffsetX: 0,
+        dragDirection: dir,
+        targetIdx: -1,
+        armed: false,
+        shouldCommitImmediately: false,
+        commitFromDragX: 0,
+        showNeighborPane: false,
+        neighborOffsetX: dir > 0 ? safeStride : -safeStride,
+        showEdgeOverlay: false,
+        paneOpacity: 1,
+        shouldLoadMoreUps: nearEndLoadMore,
+        shouldPrefetchTarget: false
+      };
+    }
+    const rubberMax: number = mode === DYN_SWIPE_DIRECT ? 28 : 34;
+    const rubberGain: number = 0.22;
     const rubber: number = Math.min(rubberMax, absX * rubberGain);
     const signedRubber: number = safeX < 0 ? -rubber : rubber;
     return {
@@ -266,7 +317,7 @@ export function evaluateDynamicSwipeDrag(
 }
 
 /**
- * 评估松手（或手势取消）时的切换 / 回弹决策与跟手吸附时长。
+ * 评估松手（或手势取消）时的切换 / 复位决策与平滑过渡时长。
  */
 export function evaluateDynamicSwipeRelease(
   mode: DynamicSwipeMode,
@@ -285,7 +336,8 @@ export function evaluateDynamicSwipeRelease(
   const safeStride: number = resolveFollowPageStrideVp(strideVp, 390);
   const dir: number = safeX < -4 ? 1 : (safeX > 4 ? -1 : prevDir);
   const targetIdx: number = resolveDynamicSwipeTarget(selectedUpIdx, upCount, dir);
-  const reversedFlick: boolean = (dir > 0 && safeVx > 260) || (dir < 0 && safeVx < -260);
+  const revThreshold: number = mode === DYN_SWIPE_FOLLOW ? 220 : 260;
+  const reversedFlick: boolean = (dir > 0 && safeVx > revThreshold) || (dir < 0 && safeVx < -revThreshold);
 
   let commitDist: number = dampedSwipeCommitThresholdVp(safeStride);
   let minFlickVx: number = 300;
@@ -296,8 +348,8 @@ export function evaluateDynamicSwipeRelease(
     minFlickDist = 16;
   } else if (mode === DYN_SWIPE_FOLLOW) {
     commitDist = followSwipeCommitThresholdVp(safeStride);
-    minFlickVx = 320;
-    minFlickDist = 22;
+    minFlickVx = 160;
+    minFlickDist = 12;
   }
 
   const distHit: boolean = Math.abs(safeX) >= commitDist && !reversedFlick;
@@ -312,7 +364,14 @@ export function evaluateDynamicSwipeRelease(
   const remainingVp: number = Math.abs(finalDragOffsetX - safeCurDrag);
   const remFrac: number = Math.min(1, remainingVp / Math.max(120, safeStride));
   const velBoost: number = Math.min(85, Math.abs(safeVx) / 22);
-  const snapDurationMs: number = Math.round(Math.max(140, Math.min(290, 155 + remFrac * 135 - velBoost)));
+  let snapDurationMs: number = 0;
+  if (mode === DYN_SWIPE_FOLLOW) {
+    snapDurationMs = remainingVp < 1
+      ? 0
+      : Math.round(Math.max(95, Math.min(200, 105 + remFrac * 95 - velBoost)));
+  } else {
+    snapDurationMs = Math.round(Math.max(140, Math.min(290, 155 + remFrac * 135 - velBoost)));
+  }
 
   return {
     commit: commit,
@@ -320,6 +379,7 @@ export function evaluateDynamicSwipeRelease(
     dir: dir,
     finalDragOffsetX: finalDragOffsetX,
     snapDurationMs: snapDurationMs,
-    legacyFromDragX: Math.max(-96, Math.min(96, safeCurDrag))
+    legacyFromDragX: Math.max(-96, Math.min(96, safeCurDrag)),
+    playHaptic: commit && shouldPlayDynamicSwipeHaptic(mode)
   };
 }

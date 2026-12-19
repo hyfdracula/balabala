@@ -45,6 +45,7 @@ import {
   FlatCommentSpacingMetrics,
   resolveFlatCommentSpacing
 } from '../../core/comment/CommentSpacingPolicy';
+import { buildCommentUpSpaceRoute } from '../../core/comment/CommentThreadHelpers';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { computeDynamicFilterSignature, HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
@@ -67,9 +68,12 @@ import {
   DynamicSwipeReleaseDecision,
   evaluateDynamicSwipeDrag,
   evaluateDynamicSwipeRelease,
+  FollowCommitCacheAction,
   normalizeDynamicSwipeMode,
   resolveDynamicSwipeTarget,
-  resolveFollowPageStrideVp
+  resolveFollowCommitCacheAction,
+  resolveFollowPageStrideVp,
+  resolveOtherFollowSlot
 } from './DynamicSwipePolicy';
 
 interface DynFeedCacheEntry {
@@ -151,7 +155,17 @@ export struct DynamicTabPage {
   @State private errorMsg: string = '';
   @State private scrolled: boolean = false;
   @State private slideForward: boolean = true;
-  @State private feedPaneKey: string = 'dyn_0_all';
+  @State private activeSlot: number = 0; // 0 | 1 双槽原地晋升，杜绝跟手切 UP 时卡片重建与图片闪烁
+  @State private slot0Mounted: boolean = true;
+  @State private slot1Mounted: boolean = false;
+  @State private slot0X: number = 0;
+  @State private slot1X: number = 0;
+  @State private slot0Y: number = 0;
+  @State private slot1Y: number = 0;
+  @State private slot0PaneKey: string = 'dyn_0_all';
+  @State private slot1PaneKey: string = 'dyn_s1_init';
+  @State private paneSlideTransitionOn: boolean = false;
+  @State private followLoadingSkeletonOn: boolean = false;
   @State private hdrEntered: boolean = true;
   @State private dragOffsetX: number = 0;
   @State private exitingDragX: number = 0;
@@ -166,6 +180,8 @@ export struct DynamicTabPage {
   @State private followNeighborError: string = '';
   @State private followNeighborItems: DynamicFeedItem[] = [];
   @State private followNeighborBuckets: DynBucketEntry[][] = [];
+  @State private followNeighborWindows: ViewportWindowSlice[] = [];
+  @State private followNeighborHasMore: boolean = false;
   @State private followSnapping: boolean = false;
 
   // 动态评论浮层
@@ -223,6 +239,13 @@ export struct DynamicTabPage {
   private followSnapTimer: number = -1;
   private followAnimGen: number = 0;
   private followSnapTargetIdx: number = -1;
+  private followCenteredTargetIdx: number = -1;
+  private followNeighborItemById: Map<string, DynamicFeedItem> = new Map<string, DynamicFeedItem>();
+  private followNeighborIndexById: Map<string, number> = new Map<string, number>();
+  private followNeighborEstMaxColH: number = 0;
+  private followNeighborFetchedReady: boolean = false;
+  private followNeighborOffset: string = '';
+  private followNeighborPageNum: number = 1;
   private feedStackWidthVp: number = 0;
   private feedStackTopY: number = 0;
   private prefetchEpoch: number = 0;
@@ -256,35 +279,57 @@ export struct DynamicTabPage {
     return this.layoutMode + ':' + String(Math.round(this.cardWidthVp)) + ':' + itemId;
   }
 
-  private syncMasonryWindows(scrollY: number, force: boolean): void {
-    if (!force && Math.abs(scrollY - this.lastWindowScrollY) < 140) {
-      return;
-    }
-    this.lastWindowScrollY = scrollY;
-    const cols: number = this.columnBuckets.length;
+  private buildMasonryWindowsForBuckets(
+    buckets: DynBucketEntry[][],
+    scrollY: number,
+    previewTightOverscan: boolean
+  ): ViewportWindowSlice[] {
+    const cols: number = buckets.length;
     const vh: number = this.scrollViewportH > 120 ? this.scrollViewportH : 844;
-    const overscan: number = Math.max(vh * 1.15, 760);
-    const localY: number = Math.max(0, scrollY - this.estimateHeaderOffsetVp());
+    const overscan: number = previewTightOverscan ? Math.max(vh * 0.4, 240) : Math.max(vh * 1.15, 760);
+    const localY: number = previewTightOverscan ? 0 : Math.max(0, scrollY - this.estimateHeaderOffsetVp());
     const rowGap: number = DynamicLayoutCalc.rowGap(this.layoutMode, this.cardWidthVp);
+    const minVirtualize: number = previewTightOverscan
+      ? Math.max(2, Math.ceil(computeFollowPreviewItemLimit(cols) / Math.max(1, cols)))
+      : 14;
     const nextWins: ViewportWindowSlice[] = [];
-    let changed: boolean = nextWins.length !== this.colWindows.length;
     for (let c = 0; c < cols; c++) {
-      const bucket: DynBucketEntry[] = this.columnBuckets[c];
+      const bucket: DynBucketEntry[] = buckets[c];
       const hs: number[] = new Array<number>(bucket.length);
       for (let i = 0; i < bucket.length; i++) {
         const it: DynamicFeedItem = bucket[i].item;
         const measured: number | undefined = this.measuredCardH.get(this.cardMeasureKey(it.id));
         hs[i] = measured !== undefined ? measured : DynamicLayoutCalc.estimateCardHeight(it, this.layoutMode, this.cardWidthVp);
       }
-      const slice: ViewportWindowSlice = computeVariableViewportWindow(hs, rowGap, localY, vh, overscan, 14);
-      nextWins.push(slice);
-      if (!changed && c < this.colWindows.length) {
-        const prev: ViewportWindowSlice = this.colWindows[c];
-        if (prev.startIdx !== slice.startIdx || prev.endIdx !== slice.endIdx ||
-          Math.abs(prev.topSpacerVp - slice.topSpacerVp) >= 2 ||
-          Math.abs(prev.bottomSpacerVp - slice.bottomSpacerVp) >= 2) {
-          changed = true;
-        }
+      const slice: ViewportWindowSlice = computeVariableViewportWindow(hs, rowGap, localY, vh, overscan, minVirtualize);
+      if (previewTightOverscan && slice.bottomSpacerVp > 0) {
+        nextWins.push({
+          startIdx: slice.startIdx,
+          endIdx: slice.endIdx,
+          topSpacerVp: slice.topSpacerVp,
+          bottomSpacerVp: 0
+        });
+      } else {
+        nextWins.push(slice);
+      }
+    }
+    return nextWins;
+  }
+
+  private syncMasonryWindows(scrollY: number, force: boolean): void {
+    if (!force && Math.abs(scrollY - this.lastWindowScrollY) < 140) {
+      return;
+    }
+    this.lastWindowScrollY = scrollY;
+    const nextWins: ViewportWindowSlice[] = this.buildMasonryWindowsForBuckets(this.columnBuckets, scrollY, false);
+    let changed: boolean = nextWins.length !== this.colWindows.length;
+    for (let c = 0; !changed && c < nextWins.length; c++) {
+      const prev: ViewportWindowSlice = this.colWindows[c];
+      const slice: ViewportWindowSlice = nextWins[c];
+      if (prev.startIdx !== slice.startIdx || prev.endIdx !== slice.endIdx ||
+        Math.abs(prev.topSpacerVp - slice.topSpacerVp) >= 2 ||
+        Math.abs(prev.bottomSpacerVp - slice.bottomSpacerVp) >= 2) {
+        changed = true;
       }
     }
     if (force || changed || nextWins.length !== this.colWindows.length) {
@@ -292,9 +337,106 @@ export struct DynamicTabPage {
     }
   }
 
-  private resolveColumnWindow(colIdx: number, total: number): ViewportWindowSlice {
-    if (colIdx < this.colWindows.length) {
-      const w: ViewportWindowSlice = this.colWindows[colIdx];
+  private isSlotActive(slotId: number): boolean {
+    return this.activeSlot === slotId;
+  }
+
+  private isSlotMounted(slotId: number): boolean {
+    return slotId === 0 ? this.slot0Mounted : this.slot1Mounted;
+  }
+
+  private setSlotMounted(slotId: number, mounted: boolean): void {
+    if (slotId === 0) {
+      this.slot0Mounted = mounted;
+    } else {
+      this.slot1Mounted = mounted;
+    }
+  }
+
+  private slotXOf(slotId: number): number {
+    return slotId === 0 ? this.slot0X : this.slot1X;
+  }
+
+  private setSlotX(slotId: number, x: number): void {
+    if (slotId === 0) {
+      this.slot0X = x;
+    } else {
+      this.slot1X = x;
+    }
+  }
+
+  private slotYOf(slotId: number): number {
+    return slotId === 0 ? this.slot0Y : this.slot1Y;
+  }
+
+  private setSlotY(slotId: number, y: number): void {
+    if (slotId === 0) {
+      this.slot0Y = y;
+    } else {
+      this.slot1Y = y;
+    }
+  }
+
+  private slotPaneKeyOf(slotId: number): string {
+    return slotId === 0 ? this.slot0PaneKey : this.slot1PaneKey;
+  }
+
+  private setSlotPaneKey(slotId: number, key: string): void {
+    if (slotId === 0) {
+      this.slot0PaneKey = key;
+    } else {
+      this.slot1PaneKey = key;
+    }
+  }
+
+  private slotUpIdx(slotId: number): number {
+    return this.isSlotActive(slotId) ? this.selectedUpIdx : this.followNeighborIdx;
+  }
+
+  private slotMid(slotId: number): number {
+    return this.isSlotActive(slotId) ? this.selectedMid : this.followNeighborMid;
+  }
+
+  private slotItemsLen(slotId: number): number {
+    return this.isSlotActive(slotId) ? this.items.length : this.followNeighborItems.length;
+  }
+
+  private slotLoading(slotId: number): boolean {
+    return this.isSlotActive(slotId) ? this.loading : this.followNeighborLoading;
+  }
+
+  private slotError(slotId: number): string {
+    return this.isSlotActive(slotId) ? this.errorMsg : this.followNeighborError;
+  }
+
+  private slotHasMore(slotId: number): boolean {
+    return this.isSlotActive(slotId) ? this.hasMore : this.followNeighborHasMore;
+  }
+
+  private slotBucketsOf(slotId: number): DynBucketEntry[][] {
+    return this.isSlotActive(slotId) ? this.columnBuckets : this.followNeighborBuckets;
+  }
+
+  private slotWindowsOf(slotId: number): ViewportWindowSlice[] {
+    return this.isSlotActive(slotId) ? this.colWindows : this.followNeighborWindows;
+  }
+
+  private lookupSlotItemById(slotId: number, id: string): DynamicFeedItem | null {
+    const map: Map<string, DynamicFeedItem> = this.isSlotActive(slotId) ? this.itemById : this.followNeighborItemById;
+    const found: DynamicFeedItem | undefined = map.get(id);
+    return found !== undefined ? found : null;
+  }
+
+  private lookupSlotIndexById(slotId: number, id: string): number {
+    const map: Map<string, number> = this.isSlotActive(slotId) ? this.indexById : this.followNeighborIndexById;
+    const idx: number | undefined = map.get(id);
+    return idx !== undefined ? idx : 0;
+  }
+
+  private resolveSlotColumnWindow(slotId: number, colIdx: number, total: number): ViewportWindowSlice {
+    const wins: ViewportWindowSlice[] = this.slotWindowsOf(slotId);
+    if (colIdx < wins.length) {
+      const w: ViewportWindowSlice = wins[colIdx];
       if (w.endIdx <= total && w.startIdx <= w.endIdx) {
         return w;
       }
@@ -302,13 +444,22 @@ export struct DynamicTabPage {
     return { startIdx: 0, endIdx: total, topSpacerVp: 0, bottomSpacerVp: 0 };
   }
 
-  private visibleColumnEntries(colIdx: number): DynBucketEntry[] {
-    const bucket: DynBucketEntry[] = this.columnBuckets.length > colIdx ? this.columnBuckets[colIdx] : [];
-    const w: ViewportWindowSlice = this.resolveColumnWindow(colIdx, bucket.length);
+  private visibleSlotColumnEntries(slotId: number, colIdx: number): DynBucketEntry[] {
+    const buckets: DynBucketEntry[][] = this.slotBucketsOf(slotId);
+    const bucket: DynBucketEntry[] = buckets.length > colIdx ? buckets[colIdx] : [];
+    const w: ViewportWindowSlice = this.resolveSlotColumnWindow(slotId, colIdx, bucket.length);
     if (w.startIdx === 0 && w.endIdx === bucket.length) {
       return bucket;
     }
     return bucket.slice(w.startIdx, w.endIdx);
+  }
+
+  private flushImmediate(fn: () => void): void {
+    try {
+      this.getUIContext().animateToImmediately({ duration: 0 }, fn);
+    } catch (_e) {
+      fn();
+    }
   }
 
   aboutToAppear(): void {
@@ -482,16 +633,6 @@ export struct DynamicTabPage {
     }
   }
 
-  private lookupItemById(id: string): DynamicFeedItem | null {
-    const found: DynamicFeedItem | undefined = this.itemById.get(id);
-    return found !== undefined ? found : null;
-  }
-
-  private lookupIndexById(id: string): number {
-    const idx: number | undefined = this.indexById.get(id);
-    return idx !== undefined ? idx : 0;
-  }
-
   private estimateHeaderOffsetVp(): number {
     let h: number = FloatingBarSpec.contentTopPad(this.topInset, false);
     if (this.dynShowUpBar && this.upList.length > 0) {
@@ -655,7 +796,13 @@ export struct DynamicTabPage {
       28,
       this.dockBottomOffsetVp
     );
-    return Math.max(320, vh - stackTop - bottomReserve);
+    const baseMinH: number = Math.max(320, vh - stackTop - bottomReserve);
+    if (this.followNeighborTopY > 0) {
+      const contentTop: number = FloatingBarSpec.contentTopPad(this.topInset, false);
+      const viewportBodyH: number = Math.max(320, vh - contentTop - bottomReserve);
+      return Math.max(baseMinH, this.followNeighborTopY + viewportBodyH);
+    }
+    return baseMinH;
   }
 
   private onCycleLayoutTick(): void {
@@ -755,8 +902,13 @@ export struct DynamicTabPage {
 
   private clearFollowNeighborState(): void {
     this.clearFollowSnapTimer();
+    const inactiveSlot: number = resolveOtherFollowSlot(this.activeSlot);
+    this.setSlotMounted(inactiveSlot, false);
+    this.setSlotX(inactiveSlot, 0);
+    this.setSlotY(inactiveSlot, 0);
     this.followSnapping = false;
     this.followSnapTargetIdx = -1;
+    this.followCenteredTargetIdx = -1;
     this.followNeighborIdx = -1;
     this.followNeighborDir = 0;
     this.followNeighborMid = -1;
@@ -765,11 +917,23 @@ export struct DynamicTabPage {
     this.followNeighborError = '';
     this.followNeighborItems = [];
     this.followNeighborBuckets = [];
+    this.followNeighborWindows = [];
+    this.followNeighborItemById = new Map<string, DynamicFeedItem>();
+    this.followNeighborIndexById = new Map<string, number>();
+    this.followNeighborEstMaxColH = 0;
+    this.followNeighborFetchedReady = false;
+    this.followNeighborOffset = '';
+    this.followNeighborHasMore = false;
+    this.followNeighborPageNum = 1;
   }
 
   private resetDragVisualState(): void {
     this.followAnimGen += 1;
     this.clearFollowNeighborState();
+    this.setSlotMounted(this.activeSlot, true);
+    this.setSlotX(this.activeSlot, 0);
+    this.setSlotY(this.activeSlot, 0);
+    this.paneSlideTransitionOn = false;
     this.dragActive = false;
     this.dragArmed = false;
     this.dragCommittedInGesture = false;
@@ -809,21 +973,40 @@ export struct DynamicTabPage {
     return Math.max(0.74, 1 - Math.abs(this.dragOffsetX) / 480);
   }
 
-  private setFollowNeighborPreviewItems(items: DynamicFeedItem[]): void {
-    const limit: number = computeFollowPreviewItemLimit(this.resolvedCols);
-    const sliced: DynamicFeedItem[] = items.length > limit ? items.slice(0, limit) : items.slice();
-    this.followNeighborItems = sliced;
-    if (sliced.length === 0) {
+  private setFollowNeighborPreviewItems(
+    items: DynamicFeedItem[],
+    offset: string = '',
+    hasMore: boolean = false,
+    pageNum: number = 1
+  ): void {
+    const next: DynamicFeedItem[] = items.slice();
+    const itemMap: Map<string, DynamicFeedItem> = new Map<string, DynamicFeedItem>();
+    const idxMap: Map<string, number> = new Map<string, number>();
+    for (let i = 0; i < next.length; i++) {
+      itemMap.set(next[i].id, next[i]);
+      idxMap.set(next[i].id, i);
+    }
+    this.followNeighborItemById = itemMap;
+    this.followNeighborIndexById = idxMap;
+    this.followNeighborItems = next;
+    this.followNeighborOffset = offset;
+    this.followNeighborHasMore = hasMore;
+    this.followNeighborPageNum = pageNum;
+    if (next.length === 0) {
       this.followNeighborBuckets = [];
+      this.followNeighborWindows = [];
+      this.followNeighborEstMaxColH = 0;
       return;
     }
     const masonry: DynMasonryLayout = DynamicLayoutCalc.distribute(
-      sliced,
+      next,
       this.resolvedCols,
       this.layoutMode,
       this.cardWidthVp
     );
     this.followNeighborBuckets = masonry.buckets;
+    this.followNeighborEstMaxColH = masonry.maxColHeight;
+    this.followNeighborWindows = this.buildMasonryWindowsForBuckets(masonry.buckets, 0, true);
   }
 
   private prefetchUpFeedForKey(
@@ -860,13 +1043,15 @@ export struct DynamicTabPage {
       }
       if (this.followNeighborIdx === targetIdx && this.followNeighborMid === targetMid) {
         this.followNeighborLoading = false;
+        this.followNeighborFetchedReady = true;
         this.followNeighborError = page.filteredAll === true ? '' : page.error;
-        this.setFollowNeighborPreviewItems(page.items);
+        this.setFollowNeighborPreviewItems(page.items, page.offset, page.hasMore, resolvedPageNum);
       }
       return page;
     }).catch(() => {
       if (!this.pageDisposed && this.followNeighborIdx === targetIdx && this.followNeighborMid === targetMid) {
         this.followNeighborLoading = false;
+        this.followNeighborFetchedReady = true;
       }
       return null;
     }).finally(() => {
@@ -897,12 +1082,20 @@ export struct DynamicTabPage {
       this.followNeighborDir = dir;
       this.followNeighborMid = targetMid;
       this.followNeighborError = '';
+      this.followNeighborFetchedReady = false;
       if (cached !== undefined && cached.items.length > 0) {
         this.followNeighborLoading = false;
-        this.setFollowNeighborPreviewItems(cached.items);
+        this.setFollowNeighborPreviewItems(cached.items, cached.offset, cached.hasMore, cached.pageNum);
       } else {
+        this.followNeighborItemById = new Map<string, DynamicFeedItem>();
+        this.followNeighborIndexById = new Map<string, number>();
         this.followNeighborItems = [];
         this.followNeighborBuckets = [];
+        this.followNeighborWindows = [];
+        this.followNeighborEstMaxColH = 0;
+        this.followNeighborOffset = '';
+        this.followNeighborHasMore = false;
+        this.followNeighborPageNum = 1;
         this.followNeighborLoading = true;
       }
     }
@@ -913,11 +1106,40 @@ export struct DynamicTabPage {
     }
   }
 
-  private commitFollowSwitch(nextIdx: number): void {
+  private applyDeferredFollowPage(
+    page: DynamicFeedPage | null,
+    reqSeq: number,
+    nextMid: number,
+    nextType: string,
+    keepExistingOnNull: boolean
+  ): void {
+    if (this.pageDisposed || reqSeq !== this.feedReqSeq || this.selectedMid !== nextMid ||
+      (nextMid === 0 && this.filterType !== nextType)) {
+      return;
+    }
+    if (page !== null) {
+      this.loading = false;
+      this.followLoadingSkeletonOn = false;
+      this.refreshing = false;
+      this.loadingMore = false;
+      const resolvedPageNum: number = (page.pageNum !== undefined && page.pageNum >= 1) ? page.pageNum : 1;
+      this.nextOffset = page.offset;
+      this.hasMore = page.hasMore;
+      this.pageNum = resolvedPageNum;
+      this.errorMsg = page.filteredAll === true ? '' : page.error;
+      this.setDynamicItems(page.items);
+    } else if (!keepExistingOnNull) {
+      void this.loadFeed(true);
+    }
+  }
+
+  private commitFollowSwitch(nextIdx: number, forceSyncPos: boolean = false): void {
     const total: number = this.upList.length + 1;
     if (nextIdx < 0 || nextIdx >= total || nextIdx === this.selectedUpIdx) {
       this.dragOffsetX = 0;
       this.dragDirection = 0;
+      this.setSlotX(this.activeSlot, 0);
+      this.setSlotY(this.activeSlot, 0);
       this.clearFollowNeighborState();
       return;
     }
@@ -929,123 +1151,236 @@ export struct DynamicTabPage {
     const nextType: string = nextMid > 0 ? 'all' : this.filterType;
     const cacheKey: string = this.feedCacheKey(nextMid, nextType);
     const cached: DynFeedCacheEntry | undefined = this.feedCache.get(cacheKey);
-    const cacheFresh: boolean = cached !== undefined && cached.items.length > 0 && (Date.now() - cached.savedAt) < 120000;
+    const hasCachedItems: boolean = cached !== undefined && cached.items.length > 0;
+    const cacheFresh: boolean = hasCachedItems && cached !== undefined && (Date.now() - cached.savedAt) < 120000;
     const reqSeq: number = ++this.feedReqSeq;
 
-    // 卡片跟手接续滑入到位后零过渡原地落盘（不改 feedPaneKey，杜绝二次 horizontalSlide 跳闪）
+    const oldSlot: number = this.activeSlot;
+    const promotedSlot: number = resolveOtherFollowSlot(oldSlot);
+    const sameNeighborSlot: boolean = this.isSlotMounted(promotedSlot) &&
+      this.followNeighborIdx === nextIdx &&
+      this.followNeighborMid === nextMid;
+
+    // 抢在 clearFollowNeighborState 之前捕获已渲染的相邻槽位数据，供原地晋升零重建复用
+    const prevNeighborItems: DynamicFeedItem[] = this.followNeighborItems;
+    const prevNeighborBuckets: DynBucketEntry[][] = this.followNeighborBuckets;
+    const prevNeighborItemMap: Map<string, DynamicFeedItem> = this.followNeighborItemById;
+    const prevNeighborIdxMap: Map<string, number> = this.followNeighborIndexById;
+    const prevNeighborMaxH: number = this.followNeighborEstMaxColH;
+    const prevNeighborReady: boolean = sameNeighborSlot && this.followNeighborFetchedReady && !this.followNeighborLoading;
+    const prevNeighborError: string = this.followNeighborError;
+    const prevNeighborOffset: string = this.followNeighborOffset;
+    const prevNeighborHasMore: boolean = this.followNeighborHasMore;
+    const prevNeighborPageNum: number = this.followNeighborPageNum;
+    const alreadyCenteredTarget: boolean = this.followCenteredTargetIdx === nextIdx;
+
+    const cacheAction: FollowCommitCacheAction = resolveFollowCommitCacheAction(
+      hasCachedItems,
+      cacheFresh,
+      prevNeighborReady && prevNeighborItems.length === 0
+    );
+
+    // 双槽原地晋升：滑入到位的相邻槽位直接成为活跃槽位，旧槽位已在屏外静默卸载，卡片与图片零重建零闪烁
+    this.paneSlideTransitionOn = false;
     this.dragActive = false;
     this.dragArmed = false;
     this.dragDirection = 0;
     this.dragOffsetX = 0;
     this.exitingDragX = 0;
-    this.clearFollowNeighborState();
+
+    if (sameNeighborSlot) {
+      this.activeSlot = promotedSlot;
+      if (forceSyncPos || Math.abs(this.slotXOf(promotedSlot)) > 0.5) {
+        this.setSlotX(promotedSlot, 0);
+      }
+      if (this.slotYOf(promotedSlot) !== 0) {
+        this.setSlotY(promotedSlot, 0);
+      }
+    } else {
+      this.setSlotX(this.activeSlot, 0);
+      this.setSlotY(this.activeSlot, 0);
+    }
+
     this.selectedUpIdx = nextIdx;
     this.selectedMid = nextMid;
     this.errorMsg = '';
     this.refreshing = false;
     this.loadingMore = false;
-    if (cacheFresh && cached !== undefined) {
+
+    if ((cacheAction === 'use_cache' || cacheAction === 'use_stale_and_refresh') && cached !== undefined) {
       this.loading = false;
+      this.followLoadingSkeletonOn = false;
       this.nextOffset = cached.offset;
       this.hasMore = cached.hasMore;
       this.pageNum = cached.pageNum;
-      this.setDynamicItems(cached.items.slice());
+      const canAdoptBuckets: boolean = sameNeighborSlot &&
+        prevNeighborBuckets.length === this.resolvedCols &&
+        prevNeighborItems.length === cached.items.length &&
+        prevNeighborItems.length > 0 &&
+        prevNeighborItems[0].id === cached.items[0].id;
+      if (canAdoptBuckets) {
+        this.itemById = prevNeighborItemMap;
+        this.indexById = prevNeighborIdxMap;
+        this.items = prevNeighborItems;
+        this.columnBuckets = prevNeighborBuckets;
+        this.estMaxColH = prevNeighborMaxH;
+        this.dynItemRev += 1;
+        this.lastWindowScrollY = 0;
+        this.colWindows = this.buildMasonryWindowsForBuckets(this.columnBuckets, 0, false);
+      } else {
+        this.setDynamicItems(cached.items.slice());
+      }
+    } else if (cacheAction === 'keep_empty') {
+      this.loading = false;
+      this.followLoadingSkeletonOn = false;
+      this.nextOffset = prevNeighborOffset;
+      this.hasMore = prevNeighborHasMore;
+      this.pageNum = prevNeighborPageNum;
+      this.errorMsg = prevNeighborError;
+      this.setDynamicItems([]);
     } else {
       this.loading = true;
+      this.followLoadingSkeletonOn = true;
       this.nextOffset = '';
       this.hasMore = false;
       this.pageNum = 1;
       this.setDynamicItems([]);
     }
 
-    this.centerSelectedUp(nextIdx, true);
+    // clearFollowNeighborState 会卸载非活跃槽位（即刚才移出屏外的 oldSlot）并重置临时状态
+    this.clearFollowNeighborState();
+
+    if (!alreadyCenteredTarget) {
+      this.centerSelectedUp(nextIdx, true);
+    }
     this.syncTopBarState();
     this.topBarTracker.reset(0);
     setTopBarHidden(false);
     setDockHidden(false);
+
+    let curScrollY: number = 0;
     try {
-      this.scroller.scrollTo({ xOffset: 0, yOffset: 0, animation: false });
+      const off = this.scroller.currentOffset();
+      curScrollY = off !== undefined && Number.isFinite(off.yOffset) ? off.yOffset : 0;
     } catch (_e) {
-      this.scroller.scrollEdge(Edge.Top);
     }
-    this.syncMasonryWindows(0, true);
+    if (curScrollY > 1) {
+      try {
+        this.scroller.scrollTo({ xOffset: 0, yOffset: 0, animation: false });
+      } catch (_e) {
+        this.scroller.scrollEdge(Edge.Top);
+      }
+      this.syncMasonryWindows(0, true);
+    }
+
     if (this.upHasMore && !this.loadingMoreUps && nextIdx >= Math.max(1, this.upList.length - 3)) {
       void this.loadMoreUps();
     }
-    if (!cacheFresh) {
+
+    if (cacheAction === 'fetch_loading') {
       const inflight: Promise<DynamicFeedPage | null> | undefined = this.prefetchInFlight.get(cacheKey);
       if (inflight !== undefined) {
         void inflight.then((page: DynamicFeedPage | null) => {
-          if (this.pageDisposed || reqSeq !== this.feedReqSeq || this.selectedMid !== nextMid ||
-            (nextMid === 0 && this.filterType !== nextType)) {
-            return;
-          }
-          if (page !== null) {
-            this.loading = false;
-            this.refreshing = false;
-            this.loadingMore = false;
-            const resolvedPageNum: number = (page.pageNum !== undefined && page.pageNum >= 1) ? page.pageNum : 1;
-            this.nextOffset = page.offset;
-            this.hasMore = page.hasMore;
-            this.pageNum = resolvedPageNum;
-            this.errorMsg = page.filteredAll === true ? '' : page.error;
-            this.setDynamicItems(page.items);
-          } else {
-            void this.loadFeed(true);
-          }
+          this.applyDeferredFollowPage(page, reqSeq, nextMid, nextType, false);
         });
       } else {
         void this.loadFeed(true);
       }
+    } else if (cacheAction === 'use_stale_and_refresh' && BiliHttp.hasLoginCookie()) {
+      // 过期缓存保持当前已渲染卡片零清空，后台静默拉取最新动态后平滑覆盖
+      const bgTask: Promise<DynamicFeedPage | null> = this.prefetchUpFeedForKey(nextIdx, nextMid, nextType);
+      void bgTask.then((page: DynamicFeedPage | null) => {
+        this.applyDeferredFollowPage(page, reqSeq, nextMid, nextType, true);
+      });
     }
   }
 
-  private runFollowSnapAnimation(targetOffsetX: number, commitTargetIdx: number, baseSnapDurMs: number): void {
+  private runFollowSnapAnimation(
+    targetOffsetX: number,
+    commitTargetIdx: number,
+    baseSnapDurMs: number,
+    swipeDir: number = 0
+  ): void {
     this.clearFollowSnapTimer();
     const gen: number = ++this.followAnimGen;
     this.followSnapping = true;
     this.followSnapTargetIdx = commitTargetIdx;
+    const activeS: number = this.activeSlot;
+    const neighborS: number = resolveOtherFollowSlot(activeS);
+    const stride: number = this.followPageStrideVp();
+    const dir: number = swipeDir !== 0 ? swipeDir : this.followNeighborDir;
+    const neighborTargetX: number = commitTargetIdx >= 0 ? 0 : (dir > 0 ? stride : -stride);
+
     if (commitTargetIdx >= 0) {
-      Haptics.tick();
+      // 卡片跟手模式去除震感反馈（#465），仅同步顶部 UP 栏平滑居中
+      this.followCenteredTargetIdx = commitTargetIdx;
       this.centerSelectedUp(commitTargetIdx, true);
     }
-    const finalize = (): void => {
+
+    const finalize = (forceFlush: boolean): void => {
       if (this.pageDisposed || gen !== this.followAnimGen) {
         return;
       }
       this.clearFollowSnapTimer();
       if (commitTargetIdx >= 0) {
-        this.commitFollowSwitch(commitTargetIdx);
+        if (forceFlush) {
+          this.flushImmediate(() => {
+            this.commitFollowSwitch(commitTargetIdx, true);
+          });
+        } else {
+          this.commitFollowSwitch(commitTargetIdx, false);
+        }
       } else {
-        this.dragOffsetX = 0;
-        this.dragDirection = 0;
-        this.clearFollowNeighborState();
+        const applyCancel = (): void => {
+          this.dragOffsetX = 0;
+          this.dragDirection = 0;
+          this.setSlotX(activeS, 0);
+          this.setSlotY(activeS, 0);
+          this.clearFollowNeighborState();
+        };
+        if (forceFlush) {
+          this.flushImmediate(applyCancel);
+        } else {
+          applyCancel();
+        }
       }
     };
-    if (commitTargetIdx < 0 && Math.abs(this.dragOffsetX - targetOffsetX) < 0.5) {
-      finalize();
+
+    const curActiveX: number = this.slotXOf(activeS);
+    if (baseSnapDurMs <= 0 || Math.abs(curActiveX - targetOffsetX) < 0.5) {
+      this.dragOffsetX = targetOffsetX;
+      this.setSlotX(activeS, targetOffsetX);
+      if (this.isSlotMounted(neighborS)) {
+        this.setSlotX(neighborS, neighborTargetX);
+      }
+      finalize(false);
       return;
     }
-    const scaledDur: number = Motion.scaleDuration(baseSnapDurMs, this.animationSpeed, 75);
+
+    const scaledDur: number = Motion.scaleDuration(baseSnapDurMs, this.animationSpeed, 60);
     try {
       this.getUIContext().animateTo({
         duration: scaledDur,
         curve: Motion.smoothDecelFor(this.animationSpeed),
         expectedFrameRateRange: Motion.highPriorityFrameRate(),
         onFinish: () => {
-          finalize();
+          finalize(false);
         }
       }, () => {
         this.dragOffsetX = targetOffsetX;
+        this.setSlotX(activeS, targetOffsetX);
+        if (this.isSlotMounted(neighborS)) {
+          this.setSlotX(neighborS, neighborTargetX);
+        }
       });
     } catch (_e) {
-      finalize();
+      finalize(true);
       return;
     }
     this.followSnapTimer = setTimeout(() => {
       this.followSnapTimer = -1;
-      finalize();
-    }, scaledDur + 90);
+      finalize(true);
+    }, scaledDur + 140);
   }
 
   private canJudgeHorizUpSwipe(event: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult {
@@ -1081,18 +1416,23 @@ export struct DynamicTabPage {
       return;
     }
     if (this.followSnapping) {
-      // 连续快滑中断上一轮吸附动画：立刻同步落盘目标 UP，确保连滑不丢手势
+      // 连续快滑中断上一轮平滑滑入：立即 0ms 落盘目标槽位，确保连滑不丢手势且零跳闪
       const pendingTarget: number = this.followSnapTargetIdx;
       this.followAnimGen += 1;
       this.clearFollowSnapTimer();
-      if (pendingTarget >= 0 && pendingTarget !== this.selectedUpIdx) {
-        this.commitFollowSwitch(pendingTarget);
-      } else {
-        this.dragOffsetX = 0;
-        this.dragDirection = 0;
-        this.clearFollowNeighborState();
-      }
+      this.flushImmediate(() => {
+        if (pendingTarget >= 0 && pendingTarget !== this.selectedUpIdx) {
+          this.commitFollowSwitch(pendingTarget, true);
+        } else {
+          this.dragOffsetX = 0;
+          this.dragDirection = 0;
+          this.setSlotX(this.activeSlot, 0);
+          this.setSlotY(this.activeSlot, 0);
+          this.clearFollowNeighborState();
+        }
+      });
     }
+    this.paneSlideTransitionOn = false;
     this.dragCommittedInGesture = false;
     this.dragActive = true;
     this.dragArmed = false;
@@ -1135,6 +1475,7 @@ export struct DynamicTabPage {
     }
     this.dragDirection = evalRes.dragDirection;
     this.dragOffsetX = evalRes.dragOffsetX;
+    this.setSlotX(this.activeSlot, evalRes.dragOffsetX);
 
     if (evalRes.shouldCommitImmediately && evalRes.targetIdx >= 0) {
       this.dragArmed = false;
@@ -1148,16 +1489,14 @@ export struct DynamicTabPage {
 
     if (mode === DYN_SWIPE_FOLLOW) {
       this.dragArmed = false;
+      const neighborSlot: number = resolveOtherFollowSlot(this.activeSlot);
       if (evalRes.showNeighborPane && evalRes.targetIdx >= 0 && evalRes.dragDirection !== 0) {
         this.prepareFollowNeighbor(evalRes.targetIdx, evalRes.dragDirection, evalRes.shouldPrefetchTarget);
-      } else if (this.followNeighborIdx >= 0) {
-        this.followNeighborIdx = -1;
-        this.followNeighborDir = 0;
-        this.followNeighborMid = -1;
-        this.followNeighborLoading = false;
-        this.followNeighborError = '';
-        this.followNeighborItems = [];
-        this.followNeighborBuckets = [];
+        this.setSlotY(neighborSlot, this.followNeighborTopY);
+        this.setSlotX(neighborSlot, evalRes.neighborOffsetX);
+        this.setSlotMounted(neighborSlot, true);
+      } else if (this.followNeighborIdx >= 0 || this.isSlotMounted(neighborSlot)) {
+        this.clearFollowNeighborState();
       }
       return;
     }
@@ -1202,10 +1541,19 @@ export struct DynamicTabPage {
 
     if (mode === DYN_SWIPE_FOLLOW) {
       if (decision.commit && decision.targetIdx >= 0) {
+        const neighborSlot: number = resolveOtherFollowSlot(this.activeSlot);
         this.prepareFollowNeighbor(decision.targetIdx, decision.dir, true);
-        this.runFollowSnapAnimation(decision.finalDragOffsetX, decision.targetIdx, decision.snapDurationMs);
+        if (!this.isSlotMounted(neighborSlot)) {
+          this.setSlotY(neighborSlot, this.followNeighborTopY);
+          this.setSlotX(
+            neighborSlot,
+            computeFollowNeighborOffsetX(this.slotXOf(this.activeSlot), decision.dir, this.followPageStrideVp())
+          );
+          this.setSlotMounted(neighborSlot, true);
+        }
+        this.runFollowSnapAnimation(decision.finalDragOffsetX, decision.targetIdx, decision.snapDurationMs, decision.dir);
       } else {
-        this.runFollowSnapAnimation(0, -1, decision.snapDurationMs);
+        this.runFollowSnapAnimation(0, -1, decision.snapDurationMs, decision.dir);
       }
       return;
     }
@@ -1219,10 +1567,12 @@ export struct DynamicTabPage {
     try {
       this.getUIContext().animateTo(Motion.flagshipSpring(), () => {
         this.dragOffsetX = 0;
+        this.setSlotX(this.activeSlot, 0);
         this.dragDirection = 0;
       });
     } catch (_e) {
       this.dragOffsetX = 0;
+      this.setSlotX(this.activeSlot, 0);
       this.dragDirection = 0;
     }
   }
@@ -1239,6 +1589,7 @@ export struct DynamicTabPage {
       const cached: DynFeedCacheEntry | undefined = this.feedCache.get(nextKey);
       const cacheFresh: boolean = cached !== undefined && cached.items.length > 0 && (Date.now() - cached.savedAt) < 120000;
       this.feedReqSeq += 1;
+      this.followLoadingSkeletonOn = false;
       if (cacheFresh && cached !== undefined) {
         this.loading = false;
         this.refreshing = false;
@@ -1253,7 +1604,8 @@ export struct DynamicTabPage {
       }
       this.exitingDragX = 0;
       this.dragOffsetX = 0;
-      this.feedPaneKey = 'dyn_' + this.selectedMid + '_' + this.filterType + '_' + Date.now();
+      this.setSlotX(this.activeSlot, 0);
+      this.setSlotPaneKey(this.activeSlot, 'dyn_' + this.selectedMid + '_' + this.filterType + '_' + Date.now());
       if (!cacheFresh) {
         void this.loadFeed(true);
       }
@@ -1403,6 +1755,7 @@ export struct DynamicTabPage {
       this.errorMsg = '';
       this.setDynamicItems([]);
       this.loading = false;
+      this.followLoadingSkeletonOn = false;
       this.refreshing = false;
       this.loadingMore = false;
       return;
@@ -1482,6 +1835,7 @@ export struct DynamicTabPage {
   private async loadFeed(reset: boolean): Promise<void> {
     if (!BiliHttp.hasLoginCookie()) {
       this.loading = false;
+      this.followLoadingSkeletonOn = false;
       this.refreshing = false;
       this.loadingMore = false;
       return;
@@ -1522,6 +1876,7 @@ export struct DynamicTabPage {
       return;
     }
     this.loading = false;
+    this.followLoadingSkeletonOn = false;
     this.refreshing = false;
     this.loadingMore = false;
     const resolvedPageNum: number = (page.pageNum !== undefined && page.pageNum >= reqPage) ? page.pageNum : reqPage;
@@ -1613,6 +1968,8 @@ export struct DynamicTabPage {
 
     this.followAnimGen += 1;
     this.clearFollowNeighborState();
+    this.paneSlideTransitionOn = true;
+    this.followLoadingSkeletonOn = false;
     this.dragActive = false;
     this.dragArmed = false;
     this.dragDirection = 0;
@@ -1621,6 +1978,8 @@ export struct DynamicTabPage {
 
     const applySwitch = (): void => {
       this.dragOffsetX = 0;
+      this.setSlotX(this.activeSlot, 0);
+      this.setSlotY(this.activeSlot, 0);
       this.slideForward = forward;
       this.selectedUpIdx = nextIdx;
       this.selectedMid = nextMid;
@@ -1640,7 +1999,7 @@ export struct DynamicTabPage {
         this.pageNum = 1;
         this.setDynamicItems([]);
       }
-      this.feedPaneKey = 'dyn_' + nextMid + '_' + nextType + '_' + Date.now();
+      this.setSlotPaneKey(this.activeSlot, 'dyn_' + nextMid + '_' + nextType + '_' + Date.now());
     };
 
     try {
@@ -1867,6 +2226,16 @@ export struct DynamicTabPage {
     }
     const p: DynamicDetailRouteParam = { item: freshItem, focusComment: focusComment };
     this.stack.pushPathByName('dynamic_detail', p);
+  }
+
+  private openCommentSheetAuthorSpace(c: CommentItem): void {
+    const up: UpSpaceRouteParam | null = buildCommentUpSpaceRoute(c);
+    if (up === null) {
+      return;
+    }
+    Haptics.tap();
+    this.commentSheetOpen = false;
+    this.stack.pushPathByName('up_space', up);
   }
 
   private openCommentDrawer(item: DynamicFeedItem): void {
@@ -2397,21 +2766,29 @@ export struct DynamicTabPage {
               } else {
               Row({ space: this.commentSheetSpacing().rowGap }) {
                 Image(c.avatar)
+                  .id('dyntab_comment_avatar_' + c.rpid)
+                  .accessibilityText('查看 ' + PrefsStore.formatUpName(c.mid, c.uname) + ' 的主页')
                   .width(this.commentSheetSpacing().avatarSize)
                   .height(this.commentSheetSpacing().avatarSize)
                   .borderRadius(this.commentSheetSpacing().avatarSize / 2)
                   .objectFit(ImageFit.Cover)
                   .backgroundColor(Tokens.surface2)
+                  .onClick(() => {
+                    this.openCommentSheetAuthorSpace(c);
+                  })
                 Column({ space: this.commentSheetSpacing().contentGap }) {
                   Row({ space: 6 }) {
                     Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
-                      Text(c.uname)
+                      Text(PrefsStore.formatUpName(c.mid, c.uname))
                         .fontSize(Tokens.fsCaption)
                         .fontWeight(FontWeight.Medium)
                         .fontColor(Tokens.dim)
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
                         .flexShrink(1)
+                        .onClick(() => {
+                          this.openCommentSheetAuthorSpace(c);
+                        })
                       if (this.isDynTabUpComment(c)) {
                         Text('UP')
                           .fontSize(9.5)
@@ -2665,42 +3042,72 @@ export struct DynamicTabPage {
     }
   }
 
+  private slotColLen(slotId: number, colIdx: number): number {
+    const buckets: DynBucketEntry[][] = this.slotBucketsOf(slotId);
+    return buckets.length > colIdx ? buckets[colIdx].length : 0;
+  }
+
+  private upBarHighlightAnim(): AnimateParam {
+    if (this.activeDynSwipeMode() === DYN_SWIPE_FOLLOW) {
+      return Motion.fadeOpts(150, this.animationSpeed);
+    }
+    return Motion.flagshipSnappy(0, this.animationSpeed);
+  }
+
   @Builder
-  masonryColumn(colIdx: number) {
+  slotMasonryColumn(slotId: number, colIdx: number) {
     Column({ space: DynamicLayoutCalc.rowGap(this.layoutMode, this.cardWidthVp) }) {
-      if (this.resolveColumnWindow(colIdx, this.columnBuckets.length > colIdx ? this.columnBuckets[colIdx].length : 0).topSpacerVp > 0) {
+      if (this.resolveSlotColumnWindow(slotId, colIdx, this.slotColLen(slotId, colIdx)).topSpacerVp > 0) {
         Blank()
-          .height(this.resolveColumnWindow(colIdx, this.columnBuckets.length > colIdx ? this.columnBuckets[colIdx].length : 0).topSpacerVp)
+          .height(this.resolveSlotColumnWindow(slotId, colIdx, this.slotColLen(slotId, colIdx)).topSpacerVp)
       }
       ForEach(
-        this.visibleColumnEntries(colIdx),
+        this.visibleSlotColumnEntries(slotId, colIdx),
         (entry: DynBucketEntry) => {
           Column() {
             DynamicFeedCard({
               itemId: entry.item.id,
               seedItem: entry.item,
-              lookupItem: (id: string) => this.lookupItemById(id),
-              lookupIndex: (id: string) => this.lookupIndexById(id),
+              lookupItem: (id: string) => this.lookupSlotItemById(slotId, id),
+              lookupIndex: (id: string) => this.lookupSlotIndexById(slotId, id),
               onOpenDetail: (d: DynamicFeedItem, focusComment: boolean) => {
+                if (!this.isSlotActive(slotId)) {
+                  return;
+                }
                 this.openDynamicDetail(d, focusComment);
               },
               onOpenAuthor: (d: DynamicFeedItem) => {
+                if (!this.isSlotActive(slotId)) {
+                  return;
+                }
                 this.openAuthorSpace(d);
               },
               onOpenVideo: (bvid: string, aid: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => {
+                if (!this.isSlotActive(slotId)) {
+                  return;
+                }
                 this.openVideoCard(bvid, aid, title, cover, upName, upMid, upFace);
               },
               onOpenBangumi: (seasonId: number, epId: number, title: string, cover: string, badge: string, showName: string, showFace: string) => {
+                if (!this.isSlotActive(slotId)) {
+                  return;
+                }
                 this.openBangumiCard(seasonId, epId, title, cover, badge, showName, showFace);
               },
               onOpenLive: (roomId: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => {
+                if (!this.isSlotActive(slotId)) {
+                  return;
+                }
                 this.openLiveRoom(roomId, title, cover, upName, upMid, upFace);
               },
               onOpenImage: (url: string, geoId: string) => {
+                if (!this.isSlotActive(slotId)) {
+                  return;
+                }
                 this.openBigImage(url, geoId);
               },
               onOpenLink: (link: CommentJumpLink) => {
-                if (this.isSwipeClickBlocked()) {
+                if (!this.isSlotActive(slotId) || this.isSwipeClickBlocked()) {
                   return;
                 }
                 void BiliLinkNavigator.open({
@@ -2710,15 +3117,24 @@ export struct DynamicTabPage {
                 });
               },
               onToggleLike: (d: DynamicFeedItem, idx: number) => {
+                if (!this.isSlotActive(slotId)) {
+                  return;
+                }
                 this.toggleLike(d, idx);
               },
               onOpenRepost: (d: DynamicFeedItem) => {
+                if (!this.isSlotActive(slotId)) {
+                  return;
+                }
                 this.openComposeSheet(d);
               },
               onDelete: (d: DynamicFeedItem) => {
+                if (!this.isSlotActive(slotId)) {
+                  return;
+                }
                 this.handleDeleteDynamic(d);
               },
-              isSwipeClickBlocked: () => this.isSwipeClickBlocked()
+              isSwipeClickBlocked: () => !this.isSlotActive(slotId) || this.isSwipeClickBlocked()
             })
           }
           .width('100%')
@@ -2731,9 +3147,9 @@ export struct DynamicTabPage {
         },
         (entry: DynBucketEntry) => entry.item.id
       )
-      if (this.resolveColumnWindow(colIdx, this.columnBuckets.length > colIdx ? this.columnBuckets[colIdx].length : 0).bottomSpacerVp > 0) {
+      if (this.resolveSlotColumnWindow(slotId, colIdx, this.slotColLen(slotId, colIdx)).bottomSpacerVp > 0) {
         Blank()
-          .height(this.resolveColumnWindow(colIdx, this.columnBuckets.length > colIdx ? this.columnBuckets[colIdx].length : 0).bottomSpacerVp)
+          .height(this.resolveSlotColumnWindow(slotId, colIdx, this.slotColLen(slotId, colIdx)).bottomSpacerVp)
       }
     }
     .layoutWeight(1)
@@ -2744,8 +3160,8 @@ export struct DynamicTabPage {
     return resolveFlatCommentSpacing(this.commentCardSpacing, 16, 10, 4, 4, 34, 34, 6);
   }
 
-  private liveBannerUp(previewOnly: boolean): DynamicUpItem | null {
-    const upIdx: number = previewOnly ? this.followNeighborIdx : this.selectedUpIdx;
+  private liveBannerUpForSlot(slotId: number): DynamicUpItem | null {
+    const upIdx: number = this.slotUpIdx(slotId);
     if (upIdx <= 0 || (upIdx - 1) >= this.upList.length) {
       return null;
     }
@@ -2756,8 +3172,8 @@ export struct DynamicTabPage {
     return null;
   }
 
-  private liveBannerTitle(previewOnly: boolean): string {
-    const up: DynamicUpItem | null = this.liveBannerUp(previewOnly);
+  private liveBannerTitleForSlot(slotId: number): string {
+    const up: DynamicUpItem | null = this.liveBannerUpForSlot(slotId);
     if (up === null) {
       return '';
     }
@@ -2765,8 +3181,8 @@ export struct DynamicTabPage {
   }
 
   @Builder
-  upLiveBannerFor(previewOnly: boolean) {
-    if (this.liveBannerUp(previewOnly) !== null) {
+  upLiveBannerFor(slotId: number) {
+    if (this.liveBannerUpForSlot(slotId) !== null) {
       Row({ space: 8 }) {
         Row()
           .width(7)
@@ -2777,7 +3193,7 @@ export struct DynamicTabPage {
           .fontSize(Tokens.fsCaption)
           .fontWeight(FontWeight.Bold)
           .fontColor(Tokens.accent)
-        Text(this.liveBannerTitle(previewOnly))
+        Text(this.liveBannerTitleForSlot(slotId))
           .fontSize(Tokens.fsCaption)
           .fontColor(Tokens.fg)
           .maxLines(1)
@@ -2795,10 +3211,10 @@ export struct DynamicTabPage {
       .border(Mat.cardBorder(this.hdsOn))
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
       .onClick(() => {
-        if (previewOnly || this.isSwipeClickBlocked()) {
+        if (!this.isSlotActive(slotId) || this.isSwipeClickBlocked()) {
           return;
         }
-        const up: DynamicUpItem | null = this.liveBannerUp(false);
+        const up: DynamicUpItem | null = this.liveBannerUpForSlot(slotId);
         if (up === null) {
           return;
         }
@@ -2811,7 +3227,7 @@ export struct DynamicTabPage {
   }
 
   @Builder
-  liveUpsStripView(previewOnly: boolean) {
+  liveUpsStripView(slotId: number) {
     Column({ space: 6 }) {
       Row({ space: 6 }) {
         Row()
@@ -2828,7 +3244,7 @@ export struct DynamicTabPage {
           .fontSize(11.5)
           .fontColor(Tokens.accent)
           .onClick(() => {
-            if (previewOnly || this.isSwipeClickBlocked()) {
+            if (!this.isSlotActive(slotId) || this.isSwipeClickBlocked()) {
               return;
             }
             Haptics.tap();
@@ -2842,7 +3258,7 @@ export struct DynamicTabPage {
 
       Scroll() {
         Row({ space: 10 }) {
-          ForEach(previewOnly ? this.liveUps.slice(0, 6) : this.liveUps, (lu: DynamicLiveUpItem) => {
+          ForEach(this.isSlotActive(slotId) ? this.liveUps : this.liveUps.slice(0, 6), (lu: DynamicLiveUpItem) => {
             Row({ space: 9 }) {
               Stack({ alignContent: Alignment.Bottom }) {
                 Image(lu.face)
@@ -2890,13 +3306,13 @@ export struct DynamicTabPage {
             .border(Mat.cardBorder(this.hdsOn))
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
             .onClick(() => {
-              if (previewOnly || this.isSwipeClickBlocked()) {
+              if (!this.isSlotActive(slotId) || this.isSwipeClickBlocked()) {
                 return;
               }
               HeroTransition.clearPendingPlayerSource();
               this.openLiveRoom(lu.roomId, lu.title, lu.cover, lu.uname, lu.mid, lu.face);
             })
-          }, (lu: DynamicLiveUpItem) => (previewOnly ? 'dlive_nbr_' : 'dlive_') + lu.roomId)
+          }, (lu: DynamicLiveUpItem) => 'dlive_' + lu.roomId)
         }
         .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2, bottom: 2 })
       }
@@ -2905,33 +3321,12 @@ export struct DynamicTabPage {
       .scrollBar(BarState.Off)
       .width('100%')
       .onTouch((ev: TouchEvent) => {
-        if (!previewOnly) {
+        if (this.isSlotActive(slotId)) {
           this.markHorizBarTouch(ev);
         }
       })
     }
     .width('100%')
-  }
-
-  @Builder
-  followNeighborColumn(colIdx: number) {
-    Column({ space: DynamicLayoutCalc.rowGap(this.layoutMode, this.cardWidthVp) }) {
-      ForEach(
-        this.followNeighborBuckets.length > colIdx ? this.followNeighborBuckets[colIdx] : [],
-        (entry: DynBucketEntry) => {
-          DynamicFeedCard({
-            itemId: entry.item.id,
-            seedItem: entry.item,
-            lookupItem: (_id: string) => null,
-            lookupIndex: (_id: string) => entry.index,
-            isSwipeClickBlocked: () => true
-          })
-        },
-        (entry: DynBucketEntry) => 'nbr_' + String(this.followNeighborMid) + '_' + entry.item.id
-      )
-    }
-    .layoutWeight(1)
-    .alignItems(HorizontalAlign.Start)
   }
 
   @Builder
@@ -2985,10 +3380,10 @@ export struct DynamicTabPage {
   }
 
   @Builder
-  followNeighborSkeleton() {
+  followNeighborSkeleton(slotId: number) {
     Column({ space: 10 }) {
       Row({ space: 10 }) {
-        if (this.followNeighborIdx === 0) {
+        if (this.slotUpIdx(slotId) === 0) {
           Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph($r('sys.symbol.wand_and_stars'))
               .fontSize(16)
@@ -2998,8 +3393,8 @@ export struct DynamicTabPage {
           .height(34)
           .borderRadius(17)
           .backgroundColor(Tokens.accentSoft)
-        } else if (this.followNeighborIdx > 0 && (this.followNeighborIdx - 1) < this.upList.length) {
-          Image(this.upList[this.followNeighborIdx - 1].face)
+        } else if (this.slotUpIdx(slotId) > 0 && (this.slotUpIdx(slotId) - 1) < this.upList.length) {
+          Image(this.upList[this.slotUpIdx(slotId) - 1].face)
             .width(34)
             .height(34)
             .borderRadius(17)
@@ -3008,15 +3403,15 @@ export struct DynamicTabPage {
         }
 
         Column({ space: 2 }) {
-          Text(this.followNeighborIdx === 0
+          Text(this.slotUpIdx(slotId) === 0
             ? '全部动态'
-            : ((this.followNeighborIdx > 0 && (this.followNeighborIdx - 1) < this.upList.length)
+            : ((this.slotUpIdx(slotId) > 0 && (this.slotUpIdx(slotId) - 1) < this.upList.length)
               ? (this.upRemarkRev >= 0
                 ? PrefsStore.formatUpName(
-                  this.upList[this.followNeighborIdx - 1].mid,
-                  this.upList[this.followNeighborIdx - 1].uname
+                  this.upList[this.slotUpIdx(slotId) - 1].mid,
+                  this.upList[this.slotUpIdx(slotId) - 1].uname
                 )
-                : this.upList[this.followNeighborIdx - 1].uname)
+                : this.upList[this.slotUpIdx(slotId) - 1].uname)
               : '动态'))
             .fontSize(Tokens.fsFoot)
             .fontWeight(FontWeight.Bold)
@@ -3075,64 +3470,118 @@ export struct DynamicTabPage {
     )
   }
 
-  /** 卡片跟手接续模式下，紧贴当前页左/右侧实时同步平移的相邻 UP 动态卡片页 */
+  /** 双槽 ping-pong 动态内容面板：卡片跟手切换时直接原地晋升，杜绝重建 DynamicFeedCard 与图片闪烁 */
   @Builder
-  followNeighborPane() {
-    if (this.followNeighborIdx >= 0 && this.followNeighborDir !== 0) {
-      Column({ space: 10 }) {
-        if (this.followNeighborIdx === 0 && this.dynShowUpBar && this.liveUps.length > 0) {
-          this.liveUpsStripView(true)
-        }
+  feedSlotPane(slotId: number) {
+    if (this.isSlotMounted(slotId)) {
+      Column() {
+        ForEach([this.slotPaneKeyOf(slotId)], (paneKey: string) => {
+          Column({ space: 10 }) {
+            // 正在直播横滑栏随「全部」动态页一同平移，消除切到单个 UP 时的纵向跳变
+            if (this.dynShowUpBar && this.slotUpIdx(slotId) === 0 && this.liveUps.length > 0) {
+              this.liveUpsStripView(slotId)
+            }
 
-        Column({ space: 10 }) {
-          this.upLiveBannerFor(true)
+            Column({ space: 10 }) {
+              this.upLiveBannerFor(slotId)
 
-          if (this.followNeighborItems.length > 0) {
-            Column() {
-              Row({ space: DynamicLayoutCalc.colGap(this.layoutMode, this.cardWidthVp) }) {
-                this.followNeighborColumn(0)
-                if (this.resolvedCols >= 2) {
-                  this.followNeighborColumn(1)
+              if (this.slotLoading(slotId) && this.slotItemsLen(slotId) === 0) {
+                if (!this.isSlotActive(slotId) || this.followLoadingSkeletonOn) {
+                  this.followNeighborSkeleton(slotId)
+                } else {
+                  Column({ space: 10 }) {
+                    LoadingProgress().width(30).height(30).color(Tokens.accent)
+                    Text('正在加载动态...').fontSize(Tokens.fsCaption).fontColor(Tokens.dim2)
+                  }
+                  .width('100%')
+                  .padding({ top: 80, bottom: 80 })
+                  .alignItems(HorizontalAlign.Center)
                 }
-                if (this.resolvedCols >= 3) {
-                  this.followNeighborColumn(2)
+              } else if (this.slotItemsLen(slotId) === 0) {
+                EmptyStateView({
+                  symbol: $r('sys.symbol.bolt'),
+                  title: this.slotMid(slotId) > 0 ? '该 UP 主暂时没有动态' : '暂时没有动态',
+                  desc: this.slotError(slotId),
+                  actionLabel: '重新加载',
+                  onAction: () => {
+                    if (!this.isSlotActive(slotId) || this.isSwipeClickBlocked()) {
+                      return;
+                    }
+                    void this.loadFeed(true);
+                  }
+                })
+              } else {
+                Column() {
+                  Row({ space: DynamicLayoutCalc.colGap(this.layoutMode, this.cardWidthVp) }) {
+                    this.slotMasonryColumn(slotId, 0)
+                    if (this.resolvedCols >= 2) {
+                      this.slotMasonryColumn(slotId, 1)
+                    }
+                    if (this.resolvedCols >= 3) {
+                      this.slotMasonryColumn(slotId, 2)
+                    }
+                    if (this.resolvedCols >= 4) {
+                      this.slotMasonryColumn(slotId, 3)
+                    }
+                    if (this.resolvedCols >= 5) {
+                      this.slotMasonryColumn(slotId, 4)
+                    }
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Top)
                 }
-                if (this.resolvedCols >= 4) {
-                  this.followNeighborColumn(3)
-                }
-                if (this.resolvedCols >= 5) {
-                  this.followNeighborColumn(4)
+                .width('100%')
+                .constraintSize(
+                  this.layoutMode === 'large' && DynamicLayoutCalc.largeReadingMaxWidth(this.winWidthVp) > 0
+                    ? { maxWidth: DynamicLayoutCalc.largeReadingMaxWidth(this.winWidthVp) }
+                    : {}
+                )
+
+                if (this.slotHasMore(slotId)) {
+                  Row({ space: 8 }) {
+                    if (this.isSlotActive(slotId) && this.loadingMore) {
+                      LoadingProgress().width(18).height(18).color(Tokens.accent)
+                      Text('正在加载更多...').fontSize(Tokens.fsCaption).fontColor(Tokens.dim2)
+                    } else {
+                      Text('加载更多动态')
+                        .fontSize(Tokens.fsCaption)
+                        .fontColor(Tokens.dim2)
+                        .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor(Tokens.surface2)
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                        .onClick(() => {
+                          if (!this.isSlotActive(slotId) || this.isSwipeClickBlocked()) {
+                            return;
+                          }
+                          Haptics.tap();
+                          void this.loadFeed(false);
+                        })
+                    }
+                  }
+                  .width('100%')
+                  .justifyContent(FlexAlign.Center)
+                  .padding({ top: 6 })
                 }
               }
-              .width('100%')
-              .alignItems(VerticalAlign.Top)
             }
             .width('100%')
-            .constraintSize(
-              this.layoutMode === 'large' && DynamicLayoutCalc.largeReadingMaxWidth(this.winWidthVp) > 0
-                ? { maxWidth: DynamicLayoutCalc.largeReadingMaxWidth(this.winWidthVp) }
-                : {}
-            )
-          } else if (this.followNeighborLoading) {
-            this.followNeighborSkeleton()
-          } else {
-            EmptyStateView({
-              symbol: $r('sys.symbol.bolt'),
-              title: this.followNeighborMid > 0 ? '该 UP 主暂时没有动态' : '暂时没有动态',
-              desc: this.followNeighborError
-            })
+            .alignItems(HorizontalAlign.Center)
+            .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
           }
-        }
-        .width('100%')
-        .alignItems(HorizontalAlign.Center)
-        .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+          .width('100%')
+          .alignItems(HorizontalAlign.Center)
+          .translate({ x: paneKey === this.slotPaneKeyOf(slotId) ? 0 : this.exitingDragX })
+          .opacity(this.isSlotActive(slotId) && paneKey === this.slotPaneKeyOf(slotId) ? this.dragPaneOpacity() : 1)
+          .transition(this.paneSlideTransitionOn && this.isSlotActive(slotId)
+            ? Motion.horizontalSlide(this.slideForward, this.motionMode, this.animationSpeed)
+            : TransitionEffect.IDENTITY)
+        }, (k: string) => k)
       }
-      .id('dyn_follow_neighbor_pane')
       .width('100%')
       .alignItems(HorizontalAlign.Center)
-      .position({ x: 0, y: this.followNeighborTopY })
-      .translate({ x: computeFollowNeighborOffsetX(this.dragOffsetX, this.followNeighborDir, this.followPageStrideVp()) })
-      .hitTestBehavior(HitTestMode.None)
+      .translate({ x: this.slotXOf(slotId), y: this.slotYOf(slotId) })
+      .hitTestBehavior(this.isSlotActive(slotId) ? HitTestMode.Default : HitTestMode.None)
     }
   }
 
@@ -3259,7 +3708,7 @@ export struct DynamicTabPage {
   /** 跟手左右滑屏时的边缘液态玻璃目标预览浮标（横向 Tabs BarPosition.End 作用域激活 API 26 原生 ImmersiveMaterial） */
   @Builder
   swipePreviewOverlay() {
-    if (this.dragActive && this.dragDirection !== 0 && Math.abs(this.dragOffsetX) >= 12 &&
+    if (this.activeDynSwipeMode() !== DYN_SWIPE_FOLLOW && this.dragActive && this.dragDirection !== 0 && Math.abs(this.dragOffsetX) >= 12 &&
       (this.activeDynSwipeMode() === DYN_SWIPE_DAMPED || this.targetIndexForDragDir(this.dragDirection) < 0)) {
       Tabs({ barPosition: BarPosition.End, barModifier: this.swipePreviewBarModifier }) {
         TabContent() {
@@ -3345,7 +3794,7 @@ export struct DynamicTabPage {
                         x: this.selectedUpIdx === 0 ? 1.04 : 1,
                         y: this.selectedUpIdx === 0 ? 1.04 : 1
                       })
-                      .animation(Motion.flagshipSnappy(0, this.animationSpeed))
+                      .animation(this.upBarHighlightAnim())
 
                       Text('全部')
                         .fontSize(11.5)
@@ -3362,7 +3811,7 @@ export struct DynamicTabPage {
                         .height(3)
                         .borderRadius(1.5)
                         .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-                        .animation(Motion.flagshipSnappy(0, this.animationSpeed))
+                        .animation(this.upBarHighlightAnim())
                     }
                     .width(64)
                     .padding({ top: 3, bottom: 3 })
@@ -3402,7 +3851,7 @@ export struct DynamicTabPage {
                             x: this.selectedMid === upEntry.up.mid ? 1.04 : 1,
                             y: this.selectedMid === upEntry.up.mid ? 1.04 : 1
                           })
-                          .animation(Motion.flagshipSnappy(0, this.animationSpeed))
+                          .animation(this.upBarHighlightAnim())
 
                           if (upEntry.up.isLive) {
                             Row() {
@@ -3458,7 +3907,7 @@ export struct DynamicTabPage {
                           .height(3)
                           .borderRadius(1.5)
                           .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-                          .animation(Motion.flagshipSnappy(0, this.animationSpeed))
+                          .animation(this.upBarHighlightAnim())
                       }
                       .width(64)
                       .padding({ top: 3, bottom: 3 })
@@ -3498,103 +3947,17 @@ export struct DynamicTabPage {
                 })
               }
 
-              // 带跟手卡片接续 / 水平视差与方向性弹簧过渡的动态流主体（外层 Stack 同位叠加进出场，杜绝过渡期纵向跳动）
+              // 双槽 ping-pong 动态流主体：卡片跟手切 UP 原地晋升零闪烁；direct/damped 保留原有视差过渡
               Stack({ alignContent: Alignment.Top }) {
-                ForEach([this.feedPaneKey], (paneKey: string) => {
-                  Column({ space: 10 }) {
-                    // 正在直播横滑栏随「全部」动态页一同平移，消除切到单个 UP 时的纵向跳变
-                    if (this.dynShowUpBar && this.selectedUpIdx === 0 && this.liveUps.length > 0) {
-                      this.liveUpsStripView(false)
-                    }
-
-                    Column({ space: 10 }) {
-                      this.upLiveBannerFor(false)
-
-                      if (this.loading && this.items.length === 0) {
-                        Column({ space: 10 }) {
-                          LoadingProgress().width(30).height(30).color(Tokens.accent)
-                          Text('正在加载动态...').fontSize(Tokens.fsCaption).fontColor(Tokens.dim2)
-                        }
-                        .width('100%')
-                        .padding({ top: 80, bottom: 80 })
-                        .alignItems(HorizontalAlign.Center)
-                      } else if (this.items.length === 0) {
-                        EmptyStateView({
-                          symbol: $r('sys.symbol.bolt'),
-                          title: this.selectedMid > 0 ? '该 UP 主暂时没有动态' : '暂时没有动态',
-                          desc: this.errorMsg,
-                          actionLabel: '重新加载',
-                          onAction: () => {
-                            void this.loadFeed(true);
-                          }
-                        })
-                      } else {
-                        Column() {
-                          Row({ space: DynamicLayoutCalc.colGap(this.layoutMode, this.cardWidthVp) }) {
-                            this.masonryColumn(0)
-                            if (this.resolvedCols >= 2) {
-                              this.masonryColumn(1)
-                            }
-                            if (this.resolvedCols >= 3) {
-                              this.masonryColumn(2)
-                            }
-                            if (this.resolvedCols >= 4) {
-                              this.masonryColumn(3)
-                            }
-                            if (this.resolvedCols >= 5) {
-                              this.masonryColumn(4)
-                            }
-                          }
-                          .width('100%')
-                          .alignItems(VerticalAlign.Top)
-                        }
-                        .width('100%')
-                        .constraintSize(
-                          this.layoutMode === 'large' && DynamicLayoutCalc.largeReadingMaxWidth(this.winWidthVp) > 0
-                            ? { maxWidth: DynamicLayoutCalc.largeReadingMaxWidth(this.winWidthVp) }
-                            : {}
-                        )
-
-                        if (this.hasMore) {
-                          Row({ space: 8 }) {
-                            if (this.loadingMore) {
-                              LoadingProgress().width(18).height(18).color(Tokens.accent)
-                              Text('正在加载更多...').fontSize(Tokens.fsCaption).fontColor(Tokens.dim2)
-                            } else {
-                              Text('加载更多动态')
-                                .fontSize(Tokens.fsCaption)
-                                .fontColor(Tokens.dim2)
-                                .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-                                .borderRadius(Tokens.rPill)
-                                .backgroundColor(Tokens.surface2)
-                                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
-                                .onClick(() => {
-                                  if (this.isSwipeClickBlocked()) {
-                                    return;
-                                  }
-                                  Haptics.tap();
-                                  void this.loadFeed(false);
-                                })
-                            }
-                          }
-                          .width('100%')
-                          .justifyContent(FlexAlign.Center)
-                          .padding({ top: 6 })
-                        }
-                      }
-                    }
-                    .width('100%')
-                    .alignItems(HorizontalAlign.Center)
-                    .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
-                  }
-                  .width('100%')
-                  .alignItems(HorizontalAlign.Center)
-                  .translate({ x: paneKey === this.feedPaneKey ? this.dragOffsetX : this.exitingDragX })
-                  .opacity(paneKey === this.feedPaneKey ? this.dragPaneOpacity() : 1)
-                  .transition(Motion.horizontalSlide(this.slideForward, this.motionMode, this.animationSpeed))
-                }, (k: string) => k)
-
-                this.followNeighborPane()
+                this.feedSlotPane(0)
+                this.feedSlotPane(1)
+                if (this.followNeighborIdx >= 0 && this.followNeighborDir !== 0) {
+                  Row()
+                    .id('dyn_follow_neighbor_pane')
+                    .width(0)
+                    .height(0)
+                    .hitTestBehavior(HitTestMode.None)
+                }
               }
               .id('dyn_feed_swipe_stage')
               .width('100%')

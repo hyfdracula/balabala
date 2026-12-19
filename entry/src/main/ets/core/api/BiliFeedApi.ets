@@ -206,6 +206,44 @@ function parseOptionalCount(v: Object | undefined | null): number | undefined {
   return parseCountText(v);
 }
 
+/**
+ * 从多个候选统计节点（如 `stat` -> `player_args` -> 卡片顶层对象）提取可选计数字段：
+ * - 优先命中首个正数值，避免 `stat` 对象存在但缺键或填占位 `0` 时遮蔽 `player_args`/顶层的真实数量；
+ * - 若所有节点均无正数，则回退首个显式非空值（供后续判定是否存在字段）。
+ */
+function pickRawOptionalStat(
+  primary: Record<string, Object> | null,
+  secondary: Record<string, Object> | null,
+  tertiary: Record<string, Object> | null,
+  key: string,
+  altKey: string = ''
+): Object | undefined {
+  const sources: Array<Record<string, Object> | null> = [primary, secondary, tertiary];
+  let fallback: Object | undefined = undefined;
+  for (let i = 0; i < sources.length; i++) {
+    const src: Record<string, Object> | null = sources[i];
+    if (src === null) {
+      continue;
+    }
+    const candidates: Array<Object | undefined> = altKey !== ''
+      ? [src[key], src[altKey]]
+      : [src[key]];
+    for (let j = 0; j < candidates.length; j++) {
+      const val: Object | undefined = candidates[j];
+      const parsed: number | undefined = parseOptionalCount(val);
+      if (parsed !== undefined) {
+        if (parsed > 0) {
+          return val;
+        }
+        if (fallback === undefined) {
+          fallback = val;
+        }
+      }
+    }
+  }
+  return fallback;
+}
+
 function isBlockedVideo(item: VideoCardItem, blockedMids: number[], blockedKws: string[]): boolean {
   if (item.ownerMid > 0 && blockedMids.indexOf(item.ownerMid) >= 0) {
     return true;
@@ -276,10 +314,8 @@ function parseStandardVideo(
   const effStdMsg: string = stdNotice.msg !== '' ? stdNotice.msg : (cachedStdNotice !== null ? cachedStdNotice.msg : '');
   const effStdLink: string = stdNotice.link !== '' ? stdNotice.link : (cachedStdNotice !== null ? cachedStdNotice.link : '');
   const videoKey: string = bvid !== '' ? bvid : String(aid);
-  const rawReply: Object | undefined = stat !== null ? stat['reply'] : raw['reply'];
-  const rawFav: Object | undefined = stat !== null
-    ? (stat['favorite'] ?? stat['favorites'])
-    : (raw['favorite'] ?? raw['favorites']);
+  const rawReply: Object | undefined = pickRawOptionalStat(stat, raw, null, 'reply');
+  const rawFav: Object | undefined = pickRawOptionalStat(stat, raw, null, 'favorite', 'favorites');
   const item: VideoCardItem = {
     id: stableByVideoKey ? (idxPrefix + '_' + videoKey) : (idxPrefix + '_' + videoKey + '_' + idx),
     bvid: bvid,
@@ -561,11 +597,12 @@ export class BiliFeedApi {
       const coverIcon2: number = asNum(obj['cover_left_icon_2']);
       const coverDesc2: string = asStr(obj['cover_left_2_content_description']);
       const appStat: Record<string, Object> | null = asObj(obj['stat']);
-      const appLike: number = appStat !== null ? parseCountText(appStat['like']) : 0;
-      const appReply: number | undefined = appStat !== null ? parseOptionalCount(appStat['reply']) : undefined;
-      const appFavorite: number | undefined = appStat !== null
-        ? parseOptionalCount(appStat['favorite'] ?? appStat['favorites'])
-        : undefined;
+      const appLikeRaw: Object | undefined = pickRawOptionalStat(appStat, playerArgs, obj, 'like');
+      const appLike: number = appLikeRaw !== undefined ? parseCountText(appLikeRaw) : 0;
+      const appReply: number | undefined = parseOptionalCount(pickRawOptionalStat(appStat, playerArgs, obj, 'reply'));
+      const appFavorite: number | undefined = parseOptionalCount(
+        pickRawOptionalStat(appStat, playerArgs, obj, 'favorite', 'favorites')
+      );
       let appDanmaku: number = appStat !== null ? parseCountText(appStat['danmaku'] ?? appStat['danmakus']) : 0;
       if (appDanmaku <= 0 && coverTxt2 !== '') {
         const isDanmakuSlot: boolean = coverDesc2.indexOf('弹幕') >= 0 ||
@@ -1202,10 +1239,8 @@ export class BiliFeedApi {
       const isChargeStory: boolean = rawChargeStory || (bvid !== '' && ChargeContentLabel.getCachedVideoCharge(bvid));
       const rawStoryTname: string = asStr(obj['tname']) !== '' ? asStr(obj['tname']) : asStr(obj['tname_v2']);
       const rawStoryTid: number = asNum(obj['tid']) > 0 ? asNum(obj['tid']) : asNum(obj['tid_v2']);
-      const rawStoryReply: Object | undefined = stat !== null ? stat['reply'] : obj['reply'];
-      const rawStoryFav: Object | undefined = stat !== null
-        ? (stat['favorite'] ?? stat['favorites'])
-        : (obj['favorite'] ?? obj['favorites']);
+      const rawStoryReply: Object | undefined = pickRawOptionalStat(stat, playerArgs, obj, 'reply');
+      const rawStoryFav: Object | undefined = pickRawOptionalStat(stat, playerArgs, obj, 'favorite', 'favorites');
       out.push({
         id: 'story_' + (bvid !== '' ? bvid : String(aid)) + '_' + Date.now() + '_' + i,
         bvid: bvid,

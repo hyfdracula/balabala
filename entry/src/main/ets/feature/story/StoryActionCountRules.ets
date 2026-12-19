@@ -157,7 +157,51 @@ export function storyResolveCommentSheetTotal(
   return -1;
 }
 
-/** 判断某条 Story 卡片是否仍缺少评论数/收藏数元数据（已核实过详情或源数据齐全则返回 false）。 */
+/**
+ * 判断超矮屏（小窗 / 分屏 / 折叠屏外屏 / 阔折叠矮态，`stageH <= 380vp`）下某项互动按钮下方是否应展示文字/计数：
+ * - 非超矮屏始终显示（有计数显示计数，否则回退中文标签）；
+ * - 超矮屏下点赞、评论、收藏三项统一遵循「有正计数即显示计数、无计数时隐藏文字节省高度」，
+ *   彻底修复此前仅点赞保留计数而评论与收藏计数被直接隐藏的不对称缺陷。
+ */
+export function storyShouldShowActionCountLabel(ultraShortViewport: boolean, count: number): boolean {
+  if (!ultraShortViewport) {
+    return true;
+  }
+  return storyNormalizeCount(count) > 0;
+}
+
+/** 计算 Story 右侧互动栏估算高度（vp），确保超矮屏显示点赞/评论/收藏三项计数及大字体下不裁切。 */
+export function storyRailEstimatedHeightVp(ultraShortViewport: boolean, compactViewport: boolean): number {
+  if (ultraShortViewport) {
+    return 188;
+  }
+  if (compactViewport) {
+    return 242;
+  }
+  return 276;
+}
+
+/** 计算 Story 互动栏宿主宽度（vp），配合水平 6vp 内边距在保持圆钮视觉锚位不变前提下为多位数计数预留宽裕空间。 */
+export function storyRailHostWidthVp(orbSize: number): number {
+  const safeOrb: number = Number.isFinite(orbSize) && orbSize > 0 ? Math.round(orbSize) : 40;
+  return Math.max(58, safeOrb + 24);
+}
+
+/** 判断 Story 首条卡片是否需要立即并发预热/补齐详情元数据（含评论与收藏计数）。 */
+export function storyShouldPreloadFirstSlideMeta(item: VideoCardItem, needsActionMeta: boolean): boolean {
+  return item.ownerFace === '' ||
+    item.viewCount <= 0 ||
+    item.ownerMid <= 0 ||
+    item.ownerName === '' ||
+    needsActionMeta;
+}
+
+/**
+ * 判断某条 Story 卡片是否仍缺少或未核实评论数/收藏数元数据：
+ * - 一旦已完成权威详情回填（detailMetaLoaded === true），即便真实评论/收藏数为 0 也不再重复请求；
+ * - 详情尚未核实前，不仅 `undefined`，列表/占位接口返回的 `0`（如未填字段占位 0 或 PlayerPage 占位详情）
+ *   在未获得权威结果前同样触发一次去重详情校验，避免评论/收藏长期停留在占位 0 而无法显示真实数量。
+ */
 export function storyHasPendingActionMeta(
   item: VideoCardItem,
   hasResolvedReply: boolean,
@@ -167,8 +211,8 @@ export function storyHasPendingActionMeta(
   if (detailMetaLoaded) {
     return false;
   }
-  const missingReply: boolean = item.replyCount === undefined && !hasResolvedReply;
-  const missingFav: boolean = item.favoriteCount === undefined && !hasResolvedFavorite;
+  const missingReply: boolean = storyNormalizeCount(item.replyCount) <= 0 && !hasResolvedReply;
+  const missingFav: boolean = storyNormalizeCount(item.favoriteCount) <= 0 && !hasResolvedFavorite;
   return missingReply || missingFav;
 }
 

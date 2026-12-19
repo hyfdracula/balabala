@@ -344,7 +344,8 @@ import {
   subReplySortSettingValueText,
   subReplySortStatusLabel,
   toggleIdInList,
-  toggleSubReplyTimeSort
+  toggleSubReplyTimeSort,
+  buildCommentUpSpaceRoute
 } from '../entry/src/main/ets/core/comment/CommentThreadHelpers.ets';
 import {
   filterRelationUsersLocal,
@@ -637,13 +638,16 @@ import { AvPlayerController, computeVideoRenderBox } from '../entry/src/main/ets
 import { defaultHomeFilterConfig, PrefsStore } from '../entry/src/main/ets/core/storage/PrefsStore.ets';
 import {
   buildPlayerPanelTabs,
+  buildStubDetailForCard,
   formatVideoScale,
+  isAuthoritativeVideoDetail,
   MAX_HEAVY_VIDEO_HISTORY_SNAPSHOTS,
   PlayerHistoryEntry,
   pruneVideoHistorySnapshots,
   resolveEffectiveDetailSnapshot,
   resolveEffectiveRelatedSnapshot,
   resolveHistoryScrollRestoreY,
+  resolveStoryHandoffDetail,
   shouldPreservePendingRelatedOnSecondaryClear,
   shouldSkipRelatedFetchOnSecondaryLoad
 } from '../entry/src/main/ets/feature/player/PlayerModels.ets';
@@ -667,7 +671,7 @@ import {
   SPEED_LOCK_PILL_AUTO_HIDE_MS,
   SpeedLockHintMode
 } from '../entry/src/main/ets/feature/player/PlayerGestureEngine.ets';
-import type { VideoCardItem, VideoDetailModel } from '../entry/src/main/ets/common/Types.ets';
+import type { CommentItem, VideoCardItem, VideoDetailModel } from '../entry/src/main/ets/common/Types.ets';
 import { Format } from '../entry/src/main/ets/common/Format.ets';
 import { tokenizeRichText } from '../entry/src/main/ets/common/CommentLinkHelper.ets';
 import { parseMarkdownInlines } from '../entry/src/main/ets/common/MarkdownText.ets';
@@ -1056,7 +1060,10 @@ import {
   followSwipeCommitThresholdVp,
   normalizeDynamicSwipeMode,
   resolveDynamicSwipeTarget,
-  resolveFollowPageStrideVp
+  resolveFollowCommitCacheAction,
+  resolveFollowPageStrideVp,
+  resolveOtherFollowSlot,
+  shouldPlayDynamicSwipeHaptic
 } from '../entry/src/main/ets/feature/dynamic/DynamicSwipePolicy.ets';
 import {
   ACTION_BAR_COIN,
@@ -1124,8 +1131,12 @@ import {
   storyLikeCountDelta,
   storyMergeDetailCount,
   storyNormalizeCount,
+  storyRailEstimatedHeightVp,
+  storyRailHostWidthVp,
   storyResolveActionCount,
-  storyResolveCommentSheetTotal
+  storyResolveCommentSheetTotal,
+  storyShouldPreloadFirstSlideMeta,
+  storyShouldShowActionCountLabel
 } from '../entry/src/main/ets/feature/story/StoryActionCountRules.ets';
 import {
   StorySubtitleCache,
@@ -7852,18 +7863,20 @@ describe('Suite 48: Dynamic Feed Card-Following Horizontal Swipe, UP Bar Mid-Bin
     assert.equal(rightDrag.dragOffsetX - rightDrag.neighborOffsetX, 390);
     assert.equal(computeFollowNeighborOffsetX(150, -1, 390), -240);
 
-    // Boundary (index 0 dragging right, or last index dragging left) uses rubber-band + boundary hint pill
+    // Boundary (index 0 dragging right, or last index dragging left) in follow mode (#465):
+    // zero rubber-band bounce-back and zero edge pill, while still triggering loadMoreUps at right boundary
     const leftBound = evaluateDynamicSwipeDrag(DYN_SWIPE_FOLLOW, 200, 0, 5, 390, false, false);
     assert.equal(leftBound.targetIdx, -1);
     assert.equal(leftBound.showNeighborPane, false);
-    assert.equal(leftBound.showEdgeOverlay, true);
-    assert.ok(leftBound.dragOffsetX > 0 && leftBound.dragOffsetX <= 44);
+    assert.equal(leftBound.showEdgeOverlay, false);
+    assert.equal(leftBound.dragOffsetX, 0);
 
     const rightBound = evaluateDynamicSwipeDrag(DYN_SWIPE_FOLLOW, -200, 5, 5, 390, true, false);
     assert.equal(rightBound.targetIdx, -1);
     assert.equal(rightBound.showNeighborPane, false);
+    assert.equal(rightBound.showEdgeOverlay, false);
     assert.equal(rightBound.shouldLoadMoreUps, true);
-    assert.ok(rightBound.dragOffsetX < 0 && rightBound.dragOffsetX >= -44);
+    assert.equal(rightBound.dragOffsetX, 0);
 
     // Viewport-aligned neighbor top Y handles both top-of-list (0) and scrolled-down feeds
     assert.equal(computeFollowNeighborTopY(0, 92, 206), 0);
@@ -7877,37 +7890,40 @@ describe('Suite 48: Dynamic Feed Card-Following Horizontal Swipe, UP Bar Mid-Bin
     assert.equal(resolveDynamicSwipeTarget(3, 3, 1), -1);
   });
 
-  it('decides follow-mode release snap vs bounce-back across thresholds, fast flicks, reversed flicks & wide screens', () => {
+  it('decides follow-mode release glide vs cancel across thresholds, fast flicks, reversed flicks & wide screens', () => {
     const phoneThr = followSwipeCommitThresholdVp(390);
     const tabletThr = followSwipeCommitThresholdVp(1024);
-    assert.ok(phoneThr >= 84 && phoneThr <= 156);
-    assert.equal(tabletThr, 156);
+    assert.ok(phoneThr >= 54 && phoneThr <= 108);
+    assert.equal(tabletThr, 108);
 
-    // Past threshold -> snaps cleanly to -stride
+    // Past threshold -> glides cleanly to -stride with zero haptic feedback (#465)
     const commitDist = evaluateDynamicSwipeRelease(DYN_SWIPE_FOLLOW, -130, -80, -130, 1, 0, 5, 390, false);
     assert.equal(commitDist.commit, true);
     assert.equal(commitDist.targetIdx, 1);
     assert.equal(commitDist.finalDragOffsetX, -390);
-    assert.ok(commitDist.snapDurationMs >= 140 && commitDist.snapDurationMs <= 290);
+    assert.equal(commitDist.playHaptic, false);
+    assert.ok(commitDist.snapDurationMs >= 95 && commitDist.snapDurationMs <= 200);
 
-    // Pulled past threshold but flicked back toward origin -> cancels and bounces back to 0
+    // Pulled past threshold but flicked back toward origin -> cancels cleanly to 0
     const reversedCancel = evaluateDynamicSwipeRelease(DYN_SWIPE_FOLLOW, -140, 380, -140, 1, 0, 5, 390, false);
     assert.equal(reversedCancel.commit, false);
     assert.equal(reversedCancel.targetIdx, -1);
     assert.equal(reversedCancel.finalDragOffsetX, 0);
+    assert.equal(reversedCancel.playHaptic, false);
 
     // Short fast flick in same direction -> commits smoothly
     const fastFlick = evaluateDynamicSwipeRelease(DYN_SWIPE_FOLLOW, -36, -650, -36, 1, 1, 5, 390, false);
     assert.equal(fastFlick.commit, true);
     assert.equal(fastFlick.targetIdx, 2);
     assert.equal(fastFlick.finalDragOffsetX, -390);
+    assert.equal(fastFlick.playHaptic, false);
 
-    // Small slow drag below threshold -> bounces back to 0
-    const smallBounce = evaluateDynamicSwipeRelease(DYN_SWIPE_FOLLOW, -45, -40, -45, 1, 1, 5, 390, false);
-    assert.equal(smallBounce.commit, false);
-    assert.equal(smallBounce.finalDragOffsetX, 0);
+    // Small slow drag below threshold -> returns cleanly to 0 without overshoot
+    const smallCancel = evaluateDynamicSwipeRelease(DYN_SWIPE_FOLLOW, -30, -40, -30, 1, 1, 5, 390, false);
+    assert.equal(smallCancel.commit, false);
+    assert.equal(smallCancel.finalDragOffsetX, 0);
 
-    // Cancelled gesture always bounces back even past threshold
+    // Cancelled gesture always resets even past threshold
     const cancelled = evaluateDynamicSwipeRelease(DYN_SWIPE_FOLLOW, -220, -200, -220, 1, 1, 5, 390, true);
     assert.equal(cancelled.commit, false);
     assert.equal(cancelled.finalDragOffsetX, 0);
@@ -12444,8 +12460,8 @@ describe('Suite 70: Dock Custom Split-Preview Token Reactivity, OLED Pure-Black 
     assert.equal(reserveSrc.includes('actionButton()'), true);
 
     assert.equal(dynTabSrc.includes('upLiveBannerFor(upIdx: number'), false);
-    assert.equal(dynTabSrc.includes('upLiveBannerFor(previewOnly: boolean)'), true);
-    assert.equal(dynTabSrc.includes('this.liveBannerUp(previewOnly)'), true);
+    assert.equal(dynTabSrc.includes('upLiveBannerFor(slotId: number)'), true);
+    assert.equal(dynTabSrc.includes('this.liveBannerUpForSlot(slotId)'), true);
 
     assert.equal(mediaSheetsSrc.includes('coinOptionCard(amount: number, subtitle: string, enabled: boolean)'), false);
     assert.equal(mediaSheetsSrc.includes('coinOptionCard(amount: number)'), true);
@@ -21488,5 +21504,422 @@ describe('Suite 117: High UI Scale (>100%) Player Controls Non-Offset & Non-Clip
     assert.equal(emojiRe.test(geoSrc), false, 'PlayerLayoutGeometry.ets must contain zero literal Emoji');
     assert.equal(emojiRe.test(appCtxSrc), false, 'AppCtx.ets must contain zero literal Emoji');
     assert.equal(emojiRe.test(liveSrc), false, 'LivePlayerPage.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 118: Dynamic Card-Following Zero-Flash Ping-Pong Promotion, Zero Haptics & Zero Bounce (#465)
+// ============================================================================
+describe('Suite 118: Dynamic Card-Following Zero-Flash Ping-Pong Promotion, Zero Haptics & Zero Bounce (#465)', () => {
+  it('silences haptics exclusively in follow mode while preserving direct & damped tactile feedback', () => {
+    assert.equal(shouldPlayDynamicSwipeHaptic(DYN_SWIPE_FOLLOW), false);
+    assert.equal(shouldPlayDynamicSwipeHaptic(DYN_SWIPE_DIRECT), true);
+    assert.equal(shouldPlayDynamicSwipeHaptic(DYN_SWIPE_DAMPED), true);
+
+    const followCommit = evaluateDynamicSwipeRelease(DYN_SWIPE_FOLLOW, -90, -100, -90, 1, 0, 5, 390, false);
+    assert.equal(followCommit.commit, true);
+    assert.equal(followCommit.playHaptic, false);
+
+    const directCommit = evaluateDynamicSwipeRelease(DYN_SWIPE_DIRECT, -70, -100, -70, 1, 0, 5, 390, false);
+    assert.equal(directCommit.commit, true);
+    assert.equal(directCommit.playHaptic, true);
+
+    const dampedCommit = evaluateDynamicSwipeRelease(DYN_SWIPE_DAMPED, -90, -100, -90, 1, 0, 5, 390, false);
+    assert.equal(dampedCommit.commit, true);
+    assert.equal(dampedCommit.playHaptic, true);
+
+    // Full-stride follow drag settles in 0ms without any post-release snap animation
+    const fullDrag = evaluateDynamicSwipeRelease(DYN_SWIPE_FOLLOW, -390, -10, -390, 1, 0, 5, 390, false);
+    assert.equal(fullDrag.commit, true);
+    assert.equal(fullDrag.finalDragOffsetX, -390);
+    assert.equal(fullDrag.snapDurationMs, 0);
+
+    // Boundary drag in follow mode stays at 0 with 0ms settle (no rubber-band rebound)
+    const boundaryDrag = evaluateDynamicSwipeDrag(DYN_SWIPE_FOLLOW, 180, 0, 5, 390, false, false);
+    assert.equal(boundaryDrag.dragOffsetX, 0);
+    assert.equal(boundaryDrag.showEdgeOverlay, false);
+    const boundaryRelease = evaluateDynamicSwipeRelease(DYN_SWIPE_FOLLOW, 180, 100, 0, -1, 0, 5, 390, false);
+    assert.equal(boundaryRelease.commit, false);
+    assert.equal(boundaryRelease.finalDragOffsetX, 0);
+    assert.equal(boundaryRelease.snapDurationMs, 0);
+
+    // Legacy direct & damped modes keep boundary rubber-band & hint pill intact
+    const directBound = evaluateDynamicSwipeDrag(DYN_SWIPE_DIRECT, 180, 0, 5, 390, false, false);
+    assert.ok(directBound.dragOffsetX > 0 && directBound.dragOffsetX <= 28);
+    assert.equal(directBound.showEdgeOverlay, true);
+    const dampedBound = evaluateDynamicSwipeDrag(DYN_SWIPE_DAMPED, 180, 0, 5, 390, false, false);
+    assert.ok(dampedBound.dragOffsetX > 0 && dampedBound.dragOffsetX <= 34);
+    assert.equal(dampedBound.showEdgeOverlay, true);
+  });
+
+  it('resolves ping-pong slot alternation and zero-flash cache/loading handoff actions across all states', () => {
+    assert.equal(resolveOtherFollowSlot(0), 1);
+    assert.equal(resolveOtherFollowSlot(1), 0);
+
+    assert.equal(resolveFollowCommitCacheAction(true, true, false), 'use_cache');
+    assert.equal(resolveFollowCommitCacheAction(true, false, false), 'use_stale_and_refresh');
+    assert.equal(resolveFollowCommitCacheAction(false, false, true), 'keep_empty');
+    assert.equal(resolveFollowCommitCacheAction(false, false, false), 'fetch_loading');
+  });
+
+  it('locks down #465 zero-flash ping-pong wiring, silent glide, non-bouncy UP bar & copy across DynamicTabPage & Settings', () => {
+    const dynSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets'), 'utf8');
+    const polSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicSwipePolicy.ets'), 'utf8');
+    const setSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsDynCommentPage.ets'), 'utf8');
+
+    // Ping-pong dual-slot in-place promotion (unified card/live keys, zero separate nbr_ teardown)
+    assert.equal(dynSrc.includes('this.feedSlotPane(0)'), true);
+    assert.equal(dynSrc.includes('this.feedSlotPane(1)'), true);
+    assert.equal(dynSrc.includes('resolveOtherFollowSlot('), true);
+    assert.equal(dynSrc.includes('resolveFollowCommitCacheAction('), true);
+    assert.equal(dynSrc.includes('followLoadingSkeletonOn'), true);
+    assert.equal(dynSrc.includes("'nbr_' + String(this.followNeighborMid)"), false, 'must not split neighbor card keys that force remount flash');
+    assert.equal(dynSrc.includes("'dlive_nbr_'"), false, 'must not split neighbor live strip keys that force remount flash');
+
+    // runFollowSnapAnimation must NOT invoke Haptics.* and must NOT use spring curves
+    const runStart = dynSrc.indexOf('private runFollowSnapAnimation(');
+    const runEnd = dynSrc.indexOf('private canJudgeHorizUpSwipe(', runStart);
+    assert.ok(runStart > 0 && runEnd > runStart);
+    const runBody = dynSrc.slice(runStart, runEnd);
+    assert.equal(runBody.includes('Haptics.'), false, 'runFollowSnapAnimation must be completely silent (zero haptics)');
+    assert.equal(runBody.includes('flagshipSpring'), false, 'runFollowSnapAnimation must not use spring bounce');
+    assert.equal(runBody.includes('Motion.smoothDecelFor('), true, 'runFollowSnapAnimation must use monotonic non-overshooting decel curve');
+
+    // Top UP bar highlight switches to non-bouncy fadeOpts in follow mode
+    assert.equal(dynSrc.includes('private upBarHighlightAnim(): AnimateParam'), true);
+    assert.equal(dynSrc.includes('this.upBarHighlightAnim()'), true);
+
+    // Settings copy accurately reflects no haptics and no snap/bounce-back
+    assert.equal(dynamicSwipeModeSubtitle(DYN_SWIPE_FOLLOW).includes('无震感与回弹'), true);
+    assert.equal(dynamicSwipeModeSubtitle(DYN_SWIPE_FOLLOW).includes('回弹吸附'), false);
+    assert.equal(setSrc.includes('无震感与吸附回弹'), true);
+    assert.equal(setSrc.includes('自动吸附或回弹'), false);
+
+    // Zero literal Emoji in touched files
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(polSrc), false);
+    assert.equal(emojiRe.test(dynSrc), false);
+  });
+});
+
+// ============================================================================
+// Suite 119: Comment & Sub-Reply Avatar / Nickname UpSpace Navigation Wiring (#466)
+// ============================================================================
+describe('Suite 119: Comment & Sub-Reply Avatar / Nickname UpSpace Navigation Wiring (#466)', () => {
+  const mkComment = (mid: number, uname: string = '测试用户', avatar: string = 'https://i0.hdslb.com/a.jpg'): CommentItem => ({
+    rpid: '10001',
+    oid: '20001',
+    type: 1,
+    mid,
+    uname,
+    avatar,
+    level: 5,
+    content: '测试评论内容',
+    likeCount: 1,
+    replyCount: 0,
+    isLiked: false,
+    ctime: 1700000000,
+    location: '',
+    isTop: false,
+    isUpOwner: false,
+    subReplies: []
+  });
+
+  it('validates and normalizes comment author UpSpaceRouteParam safely across valid, 16-digit & invalid mids', () => {
+    assert.equal(buildCommentUpSpaceRoute(null), null);
+    assert.equal(buildCommentUpSpaceRoute(undefined), null);
+    assert.equal(buildCommentUpSpaceRoute(mkComment(0)), null);
+    assert.equal(buildCommentUpSpaceRoute(mkComment(-42)), null);
+    assert.equal(buildCommentUpSpaceRoute(mkComment(Number.NaN)), null);
+    assert.equal(buildCommentUpSpaceRoute(mkComment(Number.POSITIVE_INFINITY)), null);
+    assert.equal(buildCommentUpSpaceRoute(mkComment(0.8)), null);
+
+    assert.deepEqual(buildCommentUpSpaceRoute(mkComment(123456.9, '小电视', 'https://i0.hdslb.com/tv.jpg')), {
+      mid: 123456,
+      name: '小电视',
+      face: 'https://i0.hdslb.com/tv.jpg'
+    });
+
+    // 16-digit modern Bilibili UID stays intact under IEEE-754 safe integer range
+    const modernMid = 3546612345678901;
+    assert.deepEqual(buildCommentUpSpaceRoute(mkComment(modernMid, '新用户', '')), {
+      mid: modernMid,
+      name: '新用户',
+      face: ''
+    });
+  });
+
+  it('wires avatar and nickname UpSpace navigation across DynamicDetail, DynamicTab, ArticleDetail, Messages, Story, Player & SubReplyRootBlock (#466)', () => {
+    const dynDetailSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets'), 'utf8');
+    const dynTabSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets'), 'utf8');
+    const artDetailSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/article/ArticleDetailPage.ets'), 'utf8');
+    const msgSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/MessagesPage.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryCommentSheet.ets'), 'utf8');
+    const playerTabSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerCommentTab.ets'), 'utf8');
+    const playerSubSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerSubReplySheet.ets'), 'utf8');
+    const playerPageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const rootBlockSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/SubReplyRootBlock.ets'), 'utf8');
+
+    // Primary #466 bug: DynamicDetailPage sub-reply sheet avatars & nicknames must close subSheet and push up_space
+    assert.equal(dynDetailSrc.includes('private openCommentAuthorSpace(c: CommentItem, closeSubSheet: boolean = false): void'), true);
+    assert.equal(dynDetailSrc.includes(".id('dyn_sub_avatar_' + c.rpid)"), true);
+    assert.equal(dynDetailSrc.includes(".id('dyn_comment_avatar_' + c.rpid)"), true);
+    assert.ok((dynDetailSrc.match(/this\.openCommentAuthorSpace\(c, true\)/g) ?? []).length >= 2,
+      'DynamicDetailPage sub-reply avatar and nickname must both call openCommentAuthorSpace(c, true)');
+    assert.ok((dynDetailSrc.match(/this\.openCommentAuthorSpace\(c, false\)/g) ?? []).length >= 2,
+      'DynamicDetailPage main comment avatar and nickname must both call openCommentAuthorSpace(c, false)');
+
+    // Sibling DynamicTabPage quick comment sheet must close sheet and push up_space on avatar/nickname tap
+    assert.equal(dynTabSrc.includes(".id('dyntab_comment_avatar_' + c.rpid)"), true);
+    assert.ok((dynTabSrc.match(/this\.openCommentSheetAuthorSpace\(c\)/g) ?? []).length >= 2);
+
+    // Sibling ArticleDetailPage main & sub-reply comments must both wire avatar and nickname clicks
+    assert.equal(artDetailSrc.includes(".id('article_comment_avatar_' + c.rpid)"), true);
+    assert.equal(artDetailSrc.includes(".id('article_sub_avatar_' + c.rpid)"), true);
+    assert.ok((artDetailSrc.match(/this\.openCommentAuthorSpace\(c, true\)/g) ?? []).length >= 2);
+    assert.ok((artDetailSrc.match(/this\.openCommentAuthorSpace\(c, false\)/g) ?? []).length >= 2);
+
+    // Sibling MessagesPage quick thread drawer must wire both avatar and nickname clicks
+    assert.equal(msgSrc.includes(".id('msg_sub_avatar_' + c.rpid)"), true);
+    assert.ok((msgSrc.match(/this\.openThreadCommentAuthorSpace\(c\)/g) ?? []).length >= 2);
+
+    // Sibling StoryCommentSheet must wire both avatar and nickname clicks in sub-reply and main list
+    assert.ok((storySrc.match(/this\.openCommentAuthorSpace\(sc\)/g) ?? []).length >= 2);
+    assert.ok((storySrc.match(/this\.openMainCommentAuthorSpace\(c\)/g) ?? []).length >= 2);
+
+    // PlayerPage / PlayerCommentTab / PlayerSubReplySheet must keep unified buildCommentUpSpaceRoute + fullscreen exit + avatar/nickname wiring
+    assert.ok((playerPageSrc.match(/buildCommentUpSpaceRoute\(c\)/g) ?? []).length >= 2,
+      'PlayerPage must use buildCommentUpSpaceRoute(c) on both PlayerSubReplySheetView and PlayerCommentTabView');
+    assert.ok((playerTabSrc.match(/this\.onOpenUpSpace\(row\.item\)/g) ?? []).length >= 2);
+    assert.ok((playerSubSrc.match(/this\.onOpenUpSpace\(c\)/g) ?? []).length >= 3);
+    assert.ok((playerSubSrc.match(/this\.onOpenUpSpace\(dc\)/g) ?? []).length >= 2);
+
+    // Shared SubReplyRootBlock must also handle taps when root.avatar is empty (fallback placeholder)
+    assert.ok((rootBlockSrc.match(/this\.onOpenUpSpace\(this\.root\)/g) ?? []).length >= 3,
+      'SubReplyRootBlock must invoke onOpenUpSpace on CachedAvatarImage, empty-avatar fallback, and username Text');
+
+    // Zero literal Emoji across all modified files
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['DynamicDetailPage', dynDetailSrc],
+      ['DynamicTabPage', dynTabSrc],
+      ['ArticleDetailPage', artDetailSrc],
+      ['MessagesPage', msgSrc],
+      ['StoryCommentSheet', storySrc],
+      ['PlayerCommentTab', playerTabSrc],
+      ['PlayerPage', playerPageSrc],
+      ['SubReplyRootBlock', rootBlockSrc]
+    ]) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 120: Portrait Story Comment & Favorite Count Reliability + #481 Restored Preload (#470)
+// ============================================================================
+describe('Suite 120: Portrait Story Comment & Favorite Count Display, Placeholder-Zero Backfill & Player Handoff (#470)', () => {
+  it('treats unverified placeholder-zero reply/favorite counts as pending detail verification and locks once verified', () => {
+    const store = new StoryActionCountStore();
+    const zeroStubCard = {
+      id: 'story_zero_placeholder',
+      bvid: 'BV1ZERO470',
+      aid: 470001,
+      cid: 1001,
+      title: 'Placeholder zero card',
+      cover: 'https://i0.hdslb.com/a.jpg',
+      ownerName: 'UP',
+      ownerMid: 10,
+      ownerFace: 'https://i0.hdslb.com/face.jpg',
+      viewCount: 52000,
+      danmakuCount: 120,
+      likeCount: 3400,
+      replyCount: 0,
+      favoriteCount: 0,
+      duration: 60,
+      pubdate: 0,
+      tname: '竖屏',
+      badgeText: 'Story',
+      isLive: false,
+      roomId: 0,
+      progressSec: 0
+    };
+    const partialZeroCard = {
+      ...zeroStubCard,
+      id: 'story_partial_zero',
+      bvid: 'BV1PART470',
+      aid: 470002,
+      replyCount: 88,
+      favoriteCount: 0
+    };
+    const trueZeroCard = {
+      ...zeroStubCard,
+      id: 'story_true_zero',
+      bvid: 'BV1TRUE0',
+      aid: 470003,
+      replyCount: 0,
+      favoriteCount: 0
+    };
+
+    // Unverified placeholder 0s must trigger ONE detail fetch instead of staying stuck at '评论'/'收藏'
+    assert.equal(storyHasPendingActionMeta(zeroStubCard as never, false, false, false), true);
+    assert.equal(store.needsDetailMeta(zeroStubCard as never), true);
+    assert.equal(store.needsDetailMeta(partialZeroCard as never), true);
+    assert.equal(storyShouldPreloadFirstSlideMeta(zeroStubCard as never, store.needsDetailMeta(zeroStubCard as never)), true);
+
+    // Detail backfill updates placeholder zeros to real counts and clears pending flag
+    const realDetail = {
+      bvid: 'BV1ZERO470',
+      aid: 470001,
+      cid: 1001,
+      title: 'Placeholder zero card',
+      desc: 'real desc',
+      cover: '',
+      duration: 60,
+      pubdate: 0,
+      tname: '生活',
+      ownerMid: 10,
+      ownerName: 'UP',
+      ownerFace: '',
+      viewCount: 52000,
+      danmakuCount: 120,
+      replyCount: 412,
+      favoriteCount: 1850,
+      coinCount: 300,
+      shareCount: 95,
+      likeCount: 3400,
+      pages: [{ cid: 1001, page: 1, part: 'P1', duration: 60 }]
+    };
+    assert.equal(store.applyDetail(zeroStubCard as never, realDetail as never), true);
+    assert.equal(store.getReplyCount(zeroStubCard as never), 412);
+    assert.equal(store.getFavoriteCount(zeroStubCard as never), 1850);
+    assert.equal(store.needsDetailMeta(zeroStubCard as never), false);
+
+    // Truly zero-comment / zero-fav brand-new video must NOT refetch after detailMetaLoaded = true
+    const trueZeroDetail = {
+      ...realDetail,
+      bvid: 'BV1TRUE0',
+      aid: 470003,
+      replyCount: 0,
+      favoriteCount: 0
+    };
+    store.applyDetail(trueZeroCard as never, trueZeroDetail as never);
+    assert.equal(store.needsDetailMeta(trueZeroCard as never), false);
+    assert.equal(store.getReplyCount(trueZeroCard as never), 0);
+    assert.equal(store.getFavoriteCount(trueZeroCard as never), 0);
+  });
+
+  it('shows positive comment and favorite counts consistently on ultra-short viewports with sufficient rail geometry', () => {
+    // Non-ultra-short always displays label or count
+    assert.equal(storyShouldShowActionCountLabel(false, 0), true);
+    assert.equal(storyShouldShowActionCountLabel(false, 128), true);
+
+    // Ultra-short (<= 380vp: fold cover / floating window / split screen): positive counts MUST be visible for all 3 buttons
+    assert.equal(storyShouldShowActionCountLabel(true, 0), false);
+    assert.equal(storyShouldShowActionCountLabel(true, -3), false);
+    assert.equal(storyShouldShowActionCountLabel(true, 1), true);
+    assert.equal(storyShouldShowActionCountLabel(true, 12500), true);
+
+    // Rail host dimensions provide enough vertical room for 3 count rows on ultra-short & horizontal room for wide labels
+    assert.equal(storyRailEstimatedHeightVp(true, true) >= 184, true);
+    assert.equal(storyRailEstimatedHeightVp(false, true) >= 240, true);
+    assert.equal(storyRailEstimatedHeightVp(false, false) >= 272, true);
+    assert.equal(storyRailHostWidthVp(32) >= 58, true);
+    assert.equal(storyRailHostWidthVp(40) >= 64, true);
+  });
+
+  it('filters stub details and rescues Hero-deferred pendingDetail during PlayerPage -> StoryPage handoff', () => {
+    const relatedCard = {
+      id: 'rel_1',
+      bvid: 'BV1REL470',
+      aid: 470100,
+      cid: 2001,
+      title: 'Related card',
+      cover: '',
+      ownerName: 'UP',
+      ownerMid: 20,
+      ownerFace: '',
+      viewCount: 9000,
+      danmakuCount: 30,
+      likeCount: 500,
+      replyCount: 77,
+      favoriteCount: 166,
+      duration: 45,
+      pubdate: 0,
+      tname: '',
+      badgeText: '',
+      isLive: false,
+      roomId: 0,
+      progressSec: 0
+    };
+    const stubWithCounts = buildStubDetailForCard(relatedCard as never, 'BV1REL470');
+    assert.equal(stubWithCounts.replyCount, 77);
+    assert.equal(stubWithCounts.favoriteCount, 166);
+    assert.equal(isAuthoritativeVideoDetail(stubWithCounts), false, 'stub without pages/desc/coin/share must not be treated as authoritative');
+
+    const stubZero = buildStubDetailForCard({ ...relatedCard, replyCount: undefined, favoriteCount: undefined } as never, 'BV1REL470');
+    assert.equal(stubZero.replyCount, 0);
+    assert.equal(stubZero.favoriteCount, 0);
+    assert.equal(isAuthoritativeVideoDetail(stubZero), false);
+
+    const realDetail = {
+      ...stubZero,
+      replyCount: 310,
+      favoriteCount: 920,
+      pages: [{ cid: 2001, page: 1, part: 'P1', duration: 45 }]
+    };
+    assert.equal(isAuthoritativeVideoDetail(realDetail), true);
+
+    // Rescues Hero-deferred pendingDetail when currentDetail is null or stub
+    assert.equal(
+      resolveStoryHandoffDetail(stubZero, realDetail, 5, 'BV1REL470', 5, null),
+      realDetail
+    );
+    // Rejects stale pendingDetail from different sessionSeq and returns null when currentDetail is stub
+    assert.equal(
+      resolveStoryHandoffDetail(stubZero, realDetail, 4, 'BV1REL470', 5, null),
+      null
+    );
+    // Prefers freshly fetched localDetail even when Hero deferred applyLoadedDetail
+    assert.equal(
+      resolveStoryHandoffDetail(null, null, 0, 'BV1REL470', 5, realDetail),
+      realDetail
+    );
+  });
+
+  it('wires StoryPage preload/fallback (including #481 restored queue branch), BiliFeedApi multi-slot stat extraction, BiliVideoApi non-WBI fallback, and PlayerPage handoff (#470)', () => {
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryActionCountRules.ets'), 'utf8');
+    const feedSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliFeedApi.ets'), 'utf8');
+    const videoApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliVideoApi.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const modelsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerModels.ets'), 'utf8');
+
+    // All three first-slide entry paths (initialItems, #481 StoryContinuationStore restored, and loadMoreFeed wasEmpty)
+    // plus preloadNextSlide must check storyShouldPreloadFirstSlideMeta
+    assert.ok((storySrc.match(/storyShouldPreloadFirstSlideMeta\(first, this\.actionCounts\.needsDetailMeta\(first\)\)/g) ?? []).length >= 2,
+      'both initialItems and #481 restored continuation branches must preload action counts via storyShouldPreloadFirstSlideMeta');
+    assert.equal(storySrc.includes('storyShouldPreloadFirstSlideMeta(added[0], this.actionCounts.needsDetailMeta(added[0]))'), true);
+    assert.equal(storySrc.includes('storyShouldPreloadFirstSlideMeta(nxt, this.actionCounts.needsDetailMeta(nxt))'), true);
+    assert.equal(storySrc.includes('storyShouldShowActionCountLabel(this.isUltraShortStoryViewport(), this.slideReplyCount(item, this.itemMetaRev))'), true);
+    assert.equal(storySrc.includes('storyShouldShowActionCountLabel(this.isUltraShortStoryViewport(), this.slideFavoriteCount(item, this.itemMetaRev))'), true);
+    assert.equal(storySrc.includes('storyRailEstimatedHeightVp(this.isUltraShortStoryViewport(), this.isCompactStoryViewport())'), true);
+    assert.equal(storySrc.includes('storyRailHostWidthVp(this.storyOrbSize())'), true);
+    assert.equal(feedSrc.includes("pickRawOptionalStat(stat, playerArgs, obj, 'reply')"), true);
+    assert.equal(feedSrc.includes("pickRawOptionalStat(stat, playerArgs, obj, 'favorite', 'favorites')"), true);
+    assert.equal(videoApiSrc.includes("BILI_API_BASE + '/x/web-interface/view'"), true);
+    assert.equal(playerSrc.includes('resolveStoryHandoffDetail('), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['StoryPage.ets', storySrc],
+      ['StoryActionCountRules.ets', rulesSrc],
+      ['BiliFeedApi.ets', feedSrc],
+      ['BiliVideoApi.ets', videoApiSrc],
+      ['PlayerPage.ets', playerSrc],
+      ['PlayerModels.ets', modelsSrc]
+    ]) {
+      assert.equal(emojiRe.test(src), false, `${name} must contain zero literal Emoji`);
+    }
   });
 });

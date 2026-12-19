@@ -176,6 +176,7 @@ import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { CommentAiSyncResult, CommentThreadController } from '../../core/comment/CommentThreadController';
 import {
   appendUniqueId,
+  buildCommentUpSpaceRoute,
   CommentJumpMatch,
   CommentMergeResult,
   formatSubReplyContent,
@@ -280,6 +281,7 @@ import {
   resolveEffectiveDetailSnapshot,
   resolveEffectiveRelatedSnapshot,
   resolveHistoryScrollRestoreY,
+  resolveStoryHandoffDetail,
   sampleHighEnergyBars,
   shouldPreservePendingRelatedOnSecondaryClear,
   shouldSkipRelatedFetchOnSecondaryLoad,
@@ -6084,7 +6086,22 @@ export struct PlayerPage {
       return;
     }
     Haptics.tap();
-    const d: VideoDetailModel | null = this.detail;
+    const authDetail: VideoDetailModel | null = resolveStoryHandoffDetail(
+      this.detail,
+      this.pendingDetailAfterHero,
+      this.pendingDetailSeqAfterHero,
+      this.currentBvid,
+      this.videoSessionSeq,
+      null
+    );
+    const d: VideoDetailModel | null = authDetail ?? resolveEffectiveDetailSnapshot(
+      this.detail,
+      this.pendingDetailAfterHero,
+      this.pendingDetailSeqAfterHero,
+      this.currentBvid,
+      this.videoSessionSeq,
+      false
+    );
     const card: VideoCardItem = {
       id: 'story_from_player_' + this.currentBvid,
       bvid: this.currentBvid,
@@ -6097,9 +6114,13 @@ export struct PlayerPage {
       ownerFace: d !== null && d.ownerFace !== '' ? d.ownerFace : this.param.ownerFace,
       viewCount: d !== null && d.viewCount > 0 ? d.viewCount : (this.param.viewCount ?? 0),
       danmakuCount: d !== null ? d.danmakuCount : 0,
-      likeCount: this.likeCount,
-      replyCount: this.commentServerTotal > 0 ? this.commentServerTotal : (d !== null ? d.replyCount : undefined),
-      favoriteCount: d !== null ? d.favoriteCount : undefined,
+      likeCount: this.likeCount > 0 ? this.likeCount : (d !== null ? d.likeCount : 0),
+      replyCount: this.commentServerTotal > 0
+        ? this.commentServerTotal
+        : (authDetail !== null ? authDetail.replyCount : (d !== null && d.replyCount > 0 ? d.replyCount : undefined)),
+      favoriteCount: authDetail !== null
+        ? authDetail.favoriteCount
+        : (d !== null && d.favoriteCount > 0 ? d.favoriteCount : undefined),
       duration: Math.round(this.durationMs / 1000),
       pubdate: d !== null ? d.pubdate : 0,
       tname: d !== null ? d.tname : '',
@@ -8317,6 +8338,7 @@ export struct PlayerPage {
       this.commentServerTotal = meta.serverTotalCount;
       this.loadingCommentOid = '';
       this.commentsLoading = false;
+      this.syncCommentTabLabel();
       AvatarCache.prefetchComments(list, 24);
       this.scheduleMainAvatarScan(list, true);
       if (this.pendingCommentJump !== null) {
@@ -10634,7 +10656,14 @@ export struct PlayerPage {
         stream.dashVideos.length > 0) {
         const probeTr = stream.dashVideos[0];
         if (probeTr.width > 0 && probeTr.height > probeTr.width * 1.15) {
-          let dNow: VideoDetailModel | null = this.detail;
+          let dNow: VideoDetailModel | null = resolveStoryHandoffDetail(
+            this.detail,
+            this.pendingDetailAfterHero,
+            this.pendingDetailSeqAfterHero,
+            bvid,
+            sessionSeq,
+            detail
+          );
           if (dNow === null && this.param.ownerFace === '' && detailTaskInFlight !== null) {
             const waited: VideoDetailModel | null = await Promise.race<VideoDetailModel | null>([
               detailTaskInFlight.catch(() => null),
@@ -10648,8 +10677,15 @@ export struct PlayerPage {
             if (waited !== null) {
               dNow = waited;
               this.detail = waited;
-            } else if (this.detail !== null) {
-              dNow = this.detail;
+            } else {
+              dNow = resolveStoryHandoffDetail(
+                this.detail,
+                this.pendingDetailAfterHero,
+                this.pendingDetailSeqAfterHero,
+                bvid,
+                sessionSeq,
+                detail
+              );
             }
           }
           const singleCard: VideoCardItem = {
@@ -16053,11 +16089,16 @@ export struct PlayerPage {
         this.blockAiCommentUser(c, true);
       },
       onOpenUpSpace: (c: CommentItem) => {
-        if (c.mid > 0) {
+        const up: UpSpaceRouteParam | null = buildCommentUpSpaceRoute(c);
+        if (up !== null) {
           Haptics.tap();
           this.reopenSubSheetOnReturn = this.subSheetOpen && !this.subSheetDismissing && this.subRoot !== null;
           this.closeSubReplySheet(false);
-          const up: UpSpaceRouteParam = { mid: c.mid, name: c.uname, face: c.avatar };
+          if (this.isFullscreen) {
+            this.isFullscreen = false;
+            this.infoPanelMounted = true;
+            void SafeArea.setFullscreenPlayer(false, false, false, true);
+          }
           this.stack.pushPathByName('up_space', up);
         }
       },
@@ -18838,8 +18879,15 @@ export struct PlayerPage {
         this.blockAiCommentUser(c, true);
       },
       onOpenUpSpace: (c: CommentItem) => {
-        const up: UpSpaceRouteParam = { mid: c.mid, name: c.uname, face: c.avatar };
-        this.stack.pushPathByName('up_space', up);
+        const up: UpSpaceRouteParam | null = buildCommentUpSpaceRoute(c);
+        if (up !== null) {
+          if (this.isFullscreen) {
+            this.isFullscreen = false;
+            this.infoPanelMounted = true;
+            void SafeArea.setFullscreenPlayer(false, false, false, true);
+          }
+          this.stack.pushPathByName('up_space', up);
+        }
       },
       onOpenCommentLink: (link: CommentJumpLink) => {
         this.openCommentLink(link, false);

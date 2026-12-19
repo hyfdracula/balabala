@@ -140,6 +140,11 @@ export struct SubReplyRootBlock {
           .height(this.spacingMetrics().avatarSize)
           .borderRadius(this.spacingMetrics().avatarSize / 2)
           .backgroundColor(Tokens.surface2)
+          .onClick(() => {
+            if (this.root.mid > 0 && this.onOpenUpSpace !== undefined) {
+              this.onOpenUpSpace(this.root);
+            }
+          })
         }
 
         Column({ space: this.spacingMetrics().contentGap }) {

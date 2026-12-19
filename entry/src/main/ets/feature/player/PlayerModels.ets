@@ -148,6 +148,51 @@ export function resolveEffectiveDetailSnapshot(
 }
 
 /**
+ * 判断视频详情对象是否为接口返回的完整权威详情（而非 `buildStubDetailForCard` / `buildStubDetailForHistory` 构造的临时占位对象）：
+ * - 真实 `/x/web-interface/view` 或番剧详情必然具备分 P 列表（`pages.length > 0`）、简介或投币/分享计数；
+ * - 占位详情固定为 `pages=[]`、`desc=''`、`coinCount=0`、`shareCount=0`，严禁将其当成权威详情移交 StoryPage
+ *   或写入 `PlayPreloadCache.putReady`，避免把评论/收藏计数锁死在 0。
+ */
+export function isAuthoritativeVideoDetail(detail: VideoDetailModel | null): boolean {
+  if (detail === null) {
+    return false;
+  }
+  return detail.pages.length > 0 ||
+    detail.desc !== '' ||
+    detail.coinCount > 0 ||
+    detail.shareCount > 0;
+}
+
+/**
+ * 为 PlayerPage -> StoryPage 移交（一键「竖屏刷」与竖屏视频自动跳转）解析最佳可用权威详情：
+ * - 依次检查局部刚拉回详情、Hero 期间暂存的 `pendingDetail` 与当前已提交的 `currentDetail`；
+ * - 自动过滤临时占位详情（stub），防止把 `replyCount=0 / favoriteCount=0` 当成已验证值透传给 StoryPage。
+ */
+export function resolveStoryHandoffDetail(
+  currentDetail: VideoDetailModel | null,
+  pendingDetail: VideoDetailModel | null,
+  pendingSeq: number,
+  currentBvid: string,
+  currentSeq: number,
+  localDetail: VideoDetailModel | null = null
+): VideoDetailModel | null {
+  if (localDetail !== null &&
+    (currentBvid === '' || localDetail.bvid === currentBvid) &&
+    isAuthoritativeVideoDetail(localDetail)) {
+    return localDetail;
+  }
+  const effective: VideoDetailModel | null = resolveEffectiveDetailSnapshot(
+    currentDetail,
+    pendingDetail,
+    pendingSeq,
+    currentBvid,
+    currentSeq,
+    false
+  );
+  return isAuthoritativeVideoDetail(effective) ? effective : null;
+}
+
+/**
  * 判断同一视频会话内排期次要加载（`clearPendingSecondaryLoads(false)`）时是否必须保留待提交的推荐列表：
  * - 切新视频/退出页面（`clearDeferredDetail === true`）始终清空；
  * - 同会话内（`clearDeferredDetail === false`）若 `pendingRelated` 属于当前 `(bvid, sessionSeq)` 且非空，
@@ -496,8 +541,12 @@ export function buildStubDetailForCard(item: VideoCardItem, targetBvid: string):
     ownerFace: item.ownerFace,
     viewCount: item.viewCount,
     danmakuCount: item.danmakuCount,
-    replyCount: 0,
-    favoriteCount: 0,
+    replyCount: item.replyCount !== undefined && Number.isFinite(item.replyCount) && item.replyCount > 0
+      ? Math.floor(item.replyCount)
+      : 0,
+    favoriteCount: item.favoriteCount !== undefined && Number.isFinite(item.favoriteCount) && item.favoriteCount > 0
+      ? Math.floor(item.favoriteCount)
+      : 0,
     coinCount: 0,
     shareCount: 0,
     likeCount: item.likeCount,

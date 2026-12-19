@@ -58,7 +58,7 @@ import {
   FlatCommentSpacingMetrics,
   resolveFlatCommentSpacing
 } from '../../core/comment/CommentSpacingPolicy';
-import { SUB_REPLY_SORT_DEFAULT } from '../../core/comment/CommentThreadHelpers';
+import { buildCommentUpSpaceRoute, SUB_REPLY_SORT_DEFAULT } from '../../core/comment/CommentThreadHelpers';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { avToBv, bvToAv } from '../../core/net/Md5';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
@@ -1323,6 +1323,16 @@ export struct MessagesPage {
     });
   }
 
+  private openThreadCommentAuthorSpace(c: CommentItem): void {
+    const up: UpSpaceRouteParam | null = buildCommentUpSpaceRoute(c);
+    if (up === null) {
+      return;
+    }
+    Haptics.tap();
+    this.threadSheetOpen = false;
+    this.stack.pushPathByName('up_space', up);
+  }
+
   @Builder
   quickCommentDrawer() {
     Column({ space: 0 }) {
@@ -1417,12 +1427,7 @@ export struct MessagesPage {
               thumbSize: 72,
               keyPrefix: 'msg_root_',
               onOpenUpSpace: (rc: CommentItem) => {
-                if (rc.mid > 0) {
-                  Haptics.tap();
-                  this.threadSheetOpen = false;
-                  const up: UpSpaceRouteParam = { mid: rc.mid, name: rc.uname, face: rc.avatar };
-                  this.stack.pushPathByName('up_space', up);
-                }
+                this.openThreadCommentAuthorSpace(rc);
               },
               onOpenLink: (link: CommentJumpLink) => {
                 void BiliLinkNavigator.open({
@@ -1469,18 +1474,15 @@ export struct MessagesPage {
             ListItem() {
               Row({ space: this.threadCommentSpacing().rowGap }) {
                 Image(c.avatar)
+                  .id('msg_sub_avatar_' + c.rpid)
+                  .accessibilityText('查看 ' + PrefsStore.formatUpName(c.mid, c.uname) + ' 的主页')
                   .width(this.threadCommentSpacing().avatarSize)
                   .height(this.threadCommentSpacing().avatarSize)
                   .borderRadius(this.threadCommentSpacing().avatarSize / 2)
                   .objectFit(ImageFit.Cover)
                   .backgroundColor(Tokens.surface2)
                   .onClick(() => {
-                    if (c.mid > 0) {
-                      Haptics.tap();
-                      this.threadSheetOpen = false;
-                      const up: UpSpaceRouteParam = { mid: c.mid, name: c.uname, face: c.avatar };
-                      this.stack.pushPathByName('up_space', up);
-                    }
+                    this.openThreadCommentAuthorSpace(c);
                   })
                 Column({ space: this.threadCommentSpacing().contentGap }) {
                   Row({ space: 6 }) {
@@ -1492,6 +1494,9 @@ export struct MessagesPage {
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
                         .flexShrink(1)
+                        .onClick(() => {
+                          this.openThreadCommentAuthorSpace(c);
+                        })
                       if (this.threadHighlightRpid !== '' && c.rpid === this.threadHighlightRpid) {
                         Text('定位回复')
                           .fontSize(9.5)

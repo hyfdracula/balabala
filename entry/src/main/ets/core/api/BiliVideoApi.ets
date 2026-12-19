@@ -107,16 +107,24 @@ export class BiliVideoApi {
     } else {
       params['bvid'] = clean;
     }
-    const res: HttpJsonResult = await BiliHttp.getWbiJson(
+    let res: HttpJsonResult = await BiliHttp.getWbiJson(
       BILI_API_BASE + '/x/web-interface/wbi/view',
       params
     );
-    if (!res.ok || res.raw === null) {
-      return null;
-    }
-    const d: Record<string, Object> | null = asObj(res.raw['data']);
+    let d: Record<string, Object> | null = (res.ok && res.raw !== null) ? asObj(res.raw['data']) : null;
     if (d === null) {
-      return null;
+      // WBI 详情接口偶发风控/签名抖动时静默回退经典 /x/web-interface/view，避免播放页与竖屏 Story 丢失评论/收藏等核心统计
+      res = await BiliHttp.getJson(
+        BILI_API_BASE + '/x/web-interface/view',
+        params
+      );
+      if (!res.ok || res.raw === null) {
+        return null;
+      }
+      d = asObj(res.raw['data']);
+      if (d === null) {
+        return null;
+      }
     }
     const owner: Record<string, Object> | null = asObj(d['owner']);
     const stat: Record<string, Object> | null = asObj(d['stat']);

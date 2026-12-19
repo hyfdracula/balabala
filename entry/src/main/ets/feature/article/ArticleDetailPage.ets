@@ -41,6 +41,7 @@ import {
 } from '../../core/comment/CommentSpacingPolicy';
 import {
   appendUniqueId,
+  buildCommentUpSpaceRoute,
   buildSubReplyPreviewStateSig,
   cloneCommentWithUpdates,
   CommentJumpMatch,
@@ -1213,6 +1214,18 @@ export struct ArticleDetailPage {
     });
   }
 
+  private openCommentAuthorSpace(c: CommentItem, closeSubSheet: boolean = false): void {
+    const up: UpSpaceRouteParam | null = buildCommentUpSpaceRoute(c);
+    if (up === null) {
+      return;
+    }
+    Haptics.tap();
+    if (closeSubSheet) {
+      this.subSheetOpen = false;
+    }
+    this.stack.pushPathByName('up_space', up);
+  }
+
   @Builder
   subReplyDrawer() {
     Column({ space: 0 }) {
@@ -1281,12 +1294,7 @@ export struct ArticleDetailPage {
                 thumbSize: 72,
                 keyPrefix: 'asubr_',
                 onOpenUpSpace: (rc: CommentItem) => {
-                  if (rc.mid > 0) {
-                    Haptics.tap();
-                    this.subSheetOpen = false;
-                    const up: UpSpaceRouteParam = { mid: rc.mid, name: rc.uname, face: rc.avatar };
-                    this.stack.pushPathByName('up_space', up);
-                  }
+                  this.openCommentAuthorSpace(rc, true);
                 },
                 onOpenLink: (link: CommentJumpLink) => {
                   this.openCommentLink(link, true);
@@ -1325,18 +1333,15 @@ export struct ArticleDetailPage {
             ListItem() {
               Row({ space: this.subCommentSpacing().rowGap }) {
                 Image(c.avatar)
+                  .id('article_sub_avatar_' + c.rpid)
+                  .accessibilityText('查看 ' + PrefsStore.formatUpName(c.mid, c.uname) + ' 的主页')
                   .width(this.subCommentSpacing().avatarSize)
                   .height(this.subCommentSpacing().avatarSize)
                   .borderRadius(this.subCommentSpacing().avatarSize / 2)
                   .objectFit(ImageFit.Cover)
                   .backgroundColor(Tokens.surface2)
                   .onClick(() => {
-                    if (c.mid > 0) {
-                      Haptics.tap();
-                      this.subSheetOpen = false;
-                      const up: UpSpaceRouteParam = { mid: c.mid, name: c.uname, face: c.avatar };
-                      this.stack.pushPathByName('up_space', up);
-                    }
+                    this.openCommentAuthorSpace(c, true);
                   })
                 Column({ space: this.subCommentSpacing().contentGap }) {
                   Row({ space: 6 }) {
@@ -1348,6 +1353,9 @@ export struct ArticleDetailPage {
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
                         .flexShrink(1)
+                        .onClick(() => {
+                          this.openCommentAuthorSpace(c, true);
+                        })
                       if (this.highlightSubRpid !== '' && c.rpid === this.highlightSubRpid) {
                         Text('定位回复')
                           .fontSize(9.5)
@@ -1903,11 +1911,16 @@ export struct ArticleDetailPage {
                     } else {
                     Row({ space: this.mainCommentSpacing().rowGap }) {
                       Image(c.avatar)
+                        .id('article_comment_avatar_' + c.rpid)
+                        .accessibilityText('查看 ' + PrefsStore.formatUpName(c.mid, c.uname) + ' 的主页')
                         .width(this.mainCommentSpacing().avatarSize)
                         .height(this.mainCommentSpacing().avatarSize)
                         .borderRadius(this.mainCommentSpacing().avatarSize / 2)
                         .objectFit(ImageFit.Cover)
                         .backgroundColor(Tokens.surface2)
+                        .onClick(() => {
+                          this.openCommentAuthorSpace(c, false);
+                        })
                       Column({ space: this.mainCommentSpacing().contentGap }) {
                         Row({ space: 6 }) {
                           Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
@@ -1918,6 +1931,9 @@ export struct ArticleDetailPage {
                               .maxLines(1)
                               .textOverflow({ overflow: TextOverflow.Ellipsis })
                               .flexShrink(1)
+                              .onClick(() => {
+                                this.openCommentAuthorSpace(c, false);
+                              })
                             if (c.isUpOwner || (this.authorMid > 0 && c.mid > 0 && c.mid === this.authorMid)) {
                               Text('UP')
                                 .fontSize(9.5)

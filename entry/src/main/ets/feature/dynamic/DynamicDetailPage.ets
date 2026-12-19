@@ -50,6 +50,7 @@ import {
 } from '../../core/comment/CommentSpacingPolicy';
 import {
   appendUniqueId,
+  buildCommentUpSpaceRoute,
   buildSubReplyPreviewStateSig,
   cloneCommentWithUpdates,
   CommentJumpMatch,
@@ -742,6 +743,18 @@ export struct DynamicDetailPage {
     this.stack.pushPathByName('up_space', p);
   }
 
+  private openCommentAuthorSpace(c: CommentItem, closeSubSheet: boolean = false): void {
+    const up: UpSpaceRouteParam | null = buildCommentUpSpaceRoute(c);
+    if (up === null) {
+      return;
+    }
+    Haptics.tap();
+    if (closeSubSheet) {
+      this.subSheetOpen = false;
+    }
+    this.stack.pushPathByName('up_space', up);
+  }
+
   private openVideo(bvid: string, aid: number, title: string, cover: string, upName: string, upMid: number, upFace: string): void {
     if (bvid === '') {
       return;
@@ -1311,11 +1324,7 @@ export struct DynamicDetailPage {
                 keyPrefix: 'dsubr_',
                 canDelete: BiliVideoApi.canDeleteComment(this.subTarget, this.dyn.authorMid),
                 onOpenUpSpace: (rc: CommentItem) => {
-                  if (rc.mid > 0) {
-                    Haptics.tap();
-                    this.subSheetOpen = false;
-                    this.openUp(rc.mid, rc.uname, rc.avatar);
-                  }
+                  this.openCommentAuthorSpace(rc, true);
                 },
                 onOpenLink: (link: CommentJumpLink) => {
                   this.openCommentLink(link, true);
@@ -1372,21 +1381,29 @@ export struct DynamicDetailPage {
               } else {
               Row({ space: this.subCommentSpacing().rowGap }) {
                 Image(c.avatar)
+                  .id('dyn_sub_avatar_' + c.rpid)
+                  .accessibilityText('查看 ' + PrefsStore.formatUpName(c.mid, c.uname) + ' 的主页')
                   .width(this.subCommentSpacing().avatarSize)
                   .height(this.subCommentSpacing().avatarSize)
                   .borderRadius(this.subCommentSpacing().avatarSize / 2)
                   .objectFit(ImageFit.Cover)
                   .backgroundColor(Tokens.surface2)
+                  .onClick(() => {
+                    this.openCommentAuthorSpace(c, true);
+                  })
                 Column({ space: this.subCommentSpacing().contentGap }) {
                   Row({ space: 6 }) {
                     Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
-                      Text(c.uname)
+                      Text(PrefsStore.formatUpName(c.mid, c.uname))
                         .fontSize(Tokens.fsCaption)
                         .fontWeight(FontWeight.Medium)
                         .fontColor(Tokens.dim)
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
                         .flexShrink(1)
+                        .onClick(() => {
+                          this.openCommentAuthorSpace(c, true);
+                        })
                       if (this.isDynUpComment(c)) {
                         Text('UP')
                           .fontSize(9.5)
@@ -2893,24 +2910,29 @@ export struct DynamicDetailPage {
                     Column({ space: 8 }) {
                       Row({ space: this.mainCommentSpacing().rowGap }) {
                         Image(c.avatar)
+                          .id('dyn_comment_avatar_' + c.rpid)
+                          .accessibilityText('查看 ' + PrefsStore.formatUpName(c.mid, c.uname) + ' 的主页')
                           .width(this.mainCommentSpacing().avatarSize)
                           .height(this.mainCommentSpacing().avatarSize)
                           .borderRadius(this.mainCommentSpacing().avatarSize / 2)
                           .objectFit(ImageFit.Cover)
                           .backgroundColor(Tokens.surface2)
                           .onClick(() => {
-                            this.openUp(c.mid, c.uname, c.avatar);
+                            this.openCommentAuthorSpace(c, false);
                           })
                         Column({ space: this.mainCommentSpacing().contentGap }) {
                           Row({ space: 6 }) {
                             Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
-                              Text(c.uname)
+                              Text(PrefsStore.formatUpName(c.mid, c.uname))
                                 .fontSize(Tokens.fsCaption)
                                 .fontWeight(FontWeight.Medium)
                                 .fontColor(Tokens.dim)
                                 .maxLines(1)
                                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                                 .flexShrink(1)
+                                .onClick(() => {
+                                  this.openCommentAuthorSpace(c, false);
+                                })
                               if (this.isDynUpComment(c)) {
                                 Text('UP')
                                   .fontSize(9.5)

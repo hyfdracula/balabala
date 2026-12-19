@@ -1,5 +1,5 @@
 import { Format } from '../../common/Format';
-import { CommentItem } from '../../common/Types';
+import { CommentItem, UpSpaceRouteParam } from '../../common/Types';
 
 /**
  * Pure comment thread data transformations shared across PlayerPage, StoryCommentSheet,
@@ -982,4 +982,28 @@ export function resolveMainCommentFooterKind(
     return 'login_for_more';
   }
   return 'end';
+}
+
+/**
+ * 统一校验并构造评论/楼中楼作者主页跳转参数（供播放页、Story、动态、专栏与消息评论抽屉共享）：
+ * 仅当 mid 为有限正整数时返回规范化路由参数，防止无效 mid 误触发跳转或各端重复手写漏绑。
+ */
+export function buildCommentUpSpaceRoute(
+  c: CommentItem | null | undefined
+): UpSpaceRouteParam | null {
+  if (c === null || c === undefined) {
+    return null;
+  }
+  if (!Number.isFinite(c.mid) || c.mid <= 0) {
+    return null;
+  }
+  const safeMid: number = Math.floor(c.mid);
+  if (safeMid <= 0) {
+    return null;
+  }
+  return {
+    mid: safeMid,
+    name: c.uname,
+    face: c.avatar
+  };
 }

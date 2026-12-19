@@ -848,7 +848,7 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     id: 'sr_dyn_swipe_direct',
     title: '动态左右滑切换 UP 方式（去阻尼直接切换 / 阻尼预览浮标 / 卡片跟手接续）',
     subtitle: '首页与动态 → 动态与评论 → 动态流交互与过滤',
-    keywords: '动态 UP 动态页 左右滑 横滑 滑动 阻尼 阻尼感 去阻尼 阻尼预览 松手 松手切换 直接切换 切UP 切换UP 预览浮标 上一位 下一位 卡片跟手 卡片接续 跟手 跟手滑动 连续滑动 回弹 吸附 官方风格 灵敏度',
+    keywords: '动态 UP 动态页 左右滑 横滑 滑动 阻尼 阻尼感 去阻尼 阻尼预览 松手 松手切换 直接切换 切UP 切换UP 预览浮标 上一位 下一位 卡片跟手 卡片接续 跟手 跟手滑动 连续滑动 平滑 无震感 无回弹 震感 回弹 吸附 官方风格 灵敏度',
     group: '首页与动态',
     route: 'settings_dyn_comment',
     anchorId: 'dyn_filter',

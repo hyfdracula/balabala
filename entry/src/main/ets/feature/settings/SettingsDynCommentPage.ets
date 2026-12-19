@@ -93,7 +93,7 @@ const DYN_SWIPE_MODE_OPTS: PickOption[] = [
   {
     id: DYN_SWIPE_FOLLOW,
     label: '卡片跟手接续滑动（官方风格）',
-    desc: '相邻 UP 动态卡片左右紧贴接续，1:1 随手指连续滑动，松手自动吸附或回弹'
+    desc: '相邻 UP 动态卡片左右紧贴接续，1:1 随手指平滑切换，无震感与吸附回弹'
   }
 ];
 
