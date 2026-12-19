@@ -13,11 +13,33 @@ import { HomeFilterEngine } from '../filter/HomeFilterEngine';
 import { BILI_API_BASE, BILI_LIVE_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
 import { avToBv, bvToAv, md5Hex } from '../net/Md5';
 import { AppSettings, PrefsStore } from '../storage/PrefsStore';
+import { WatchProgressSync } from '../storage/WatchProgressSync';
 import {
   storyNormalizeVideoKey,
   storySelectStaleFallback,
   storyShouldResetCursorSession
 } from '../../feature/story/StoryFeedRules';
+import {
+  AppFeedCursorRequest,
+  AppFeedCursorState,
+  AppFeedIdxBounds,
+  RcmdPartitionResult,
+  StoryContinuationStore,
+  StoryDegradationKind,
+  advanceAppFeedCursor,
+  buildAppDisplayIdHeader,
+  buildAppTraceId,
+  buildNativeStoryQueryParams,
+  buildNativeStoryRelateParams,
+  classifyStoryResponseDegradation,
+  createAppFeedCursor,
+  extractAppFeedIdxBounds,
+  extractStoryBatchTrackId,
+  partitionRcmdCandidates,
+  resolveAppFeedRequestCursor,
+  sanitizeStoryTrackId,
+  selectRcmdBackfill
+} from '../../feature/story/StoryProtocolHelpers';
 import { BiliAuthApi } from './BiliAuthApi';
 import { BiliUpSpaceApi } from './BiliUpSpaceApi';
 
@@ -33,14 +55,20 @@ function generateAppSessionId(): string {
 }
 
 function buildAppFeedHeaders(accessKey: string, mid: number, sessionId: string = ''): Record<string, string> {
+  const appBuvid: string = BiliHttp.appBuvid();
   const headers: Record<string, string> = {
     '__no_cookie__': '1',
     'user-agent': LIVE_APP_UA,
-    'buvid': BiliHttp.appBuvid(),
+    'buvid': appBuvid,
     'env': 'prod',
     'app-key': 'android64',
-    'x-bili-aurora-zone': 'sh001'
+    'x-bili-aurora-zone': 'sh001',
+    'x-bili-trace-id': buildAppTraceId()
   };
+  const dispHeader: string = buildAppDisplayIdHeader(appBuvid);
+  if (dispHeader !== '') {
+    headers['display-id'] = dispHeader;
+  }
   if (sessionId !== '') {
     headers['session_id'] = sessionId;
   }
@@ -98,6 +126,8 @@ interface StoryBatchOutcome {
   fresh: VideoCardItem[];
   stale: VideoCardItem[];
   degraded?: boolean;
+  lastTrackId?: string;
+  lastAid?: number;
 }
 
 const STORY_STALE_COOLDOWN_SEC: number = 6 * 60 * 60;
@@ -302,12 +332,13 @@ export class BiliFeedApi {
   private static webFetchRow: number = 1;
   private static webFeedStarted: boolean = false;
   private static recentShownAids: string[] = [];
-  private static lastAppFeedIdx: number = 0;
-  private static appFeedStarted: boolean = false;
-  private static appSessionId: string = '';
+  private static homeAppCursor: AppFeedCursorState = createAppFeedCursor();
+  private static storyAppCursor: AppFeedCursorState = createAppFeedCursor();
   private static storySessionId: string = '';
   private static storyGlobalDisplaySeq: number = 0;
   private static storyLastFetchAtMs: number = 0;
+  private static storyLastTrackId: string = '';
+  private static storyLastSeedAid: number = 0;
 
   /** 账号身份指纹（用于隔离近期推荐去重记录，与 HomeRcmdCache 保持一致） */
   static currentAuthIdentity(): string {
@@ -327,11 +358,11 @@ export class BiliFeedApi {
     return item.id.trim();
   }
 
-  private static ensureAppSessionId(): string {
-    if (BiliFeedApi.appSessionId === '') {
-      BiliFeedApi.appSessionId = generateAppSessionId();
+  private static ensureAppCursorSessionId(cursor: AppFeedCursorState): string {
+    if (cursor.sessionId === '') {
+      cursor.sessionId = generateAppSessionId();
     }
-    return BiliFeedApi.appSessionId;
+    return cursor.sessionId;
   }
 
   private static ensureStorySessionId(): string {
@@ -341,10 +372,28 @@ export class BiliFeedApi {
     return BiliFeedApi.storySessionId;
   }
 
+  static getStoryLastTrackId(): string {
+    return BiliFeedApi.storyLastTrackId;
+  }
+
+  static getStoryLastSeedAid(): number {
+    return BiliFeedApi.storyLastSeedAid;
+  }
+
+  static restoreStoryCursorHints(trackId: string, anchorAid: number): void {
+    const cleanTrack: string = sanitizeStoryTrackId(trackId);
+    if (cleanTrack !== '') {
+      BiliFeedApi.storyLastTrackId = cleanTrack;
+    }
+    if (Number.isFinite(anchorAid) && anchorAid > 0) {
+      BiliFeedApi.storyLastSeedAid = Math.floor(anchorAid);
+    }
+  }
+
   /**
    * 进入 Story 页面时决定是否轮换服务端 session_id 与归零 display_id：
    * - 仅在冷启动、闲置超 15 分钟、时钟回拨或游标触顶时重置，首拉发 pull='1'；
-   * - 同账号短时退出重进延续原 session_id 并继续单调递增 display_id（pull='0'），杜绝重进后反复拉回第 1 页旧视频。
+   * - 同账号短时退出重进延续原 session_id / trackid 并继续单调递增 display_id（pull='0'），杜绝重进后反复拉回第 1 页旧视频。
    */
   static beginNewStorySession(): void {
     const nowMs: number = Date.now();
@@ -352,6 +401,7 @@ export class BiliFeedApi {
       storyShouldResetCursorSession(BiliFeedApi.storyLastFetchAtMs, nowMs, BiliFeedApi.storyGlobalDisplaySeq)) {
       BiliFeedApi.storySessionId = generateAppSessionId();
       BiliFeedApi.storyGlobalDisplaySeq = 0;
+      BiliFeedApi.storyLastTrackId = '';
     }
   }
 
@@ -363,14 +413,16 @@ export class BiliFeedApi {
     BiliFeedApi.webFetchRow = 1;
     BiliFeedApi.webFeedStarted = false;
     BiliFeedApi.recentShownAids = [];
-    BiliFeedApi.lastAppFeedIdx = 0;
-    BiliFeedApi.appFeedStarted = false;
-    BiliFeedApi.appSessionId = generateAppSessionId();
+    BiliFeedApi.homeAppCursor = createAppFeedCursor(generateAppSessionId());
+    BiliFeedApi.storyAppCursor = createAppFeedCursor(generateAppSessionId());
     BiliFeedApi.storySessionId = generateAppSessionId();
     BiliFeedApi.storyGlobalDisplaySeq = 0;
     BiliFeedApi.storyLastFetchAtMs = 0;
+    BiliFeedApi.storyLastTrackId = '';
+    BiliFeedApi.storyLastSeedAid = 0;
     BiliFeedApi.storyFreshIdx = 0;
     BiliFeedApi.storyWebFreshIdx = 0;
+    StoryContinuationStore.shared.clear();
   }
 
   private static rememberShownItems(items: VideoCardItem[]): void {
@@ -394,7 +446,8 @@ export class BiliFeedApi {
   private static async fetchAppRecommendRaw(
     freshIdx: number,
     guestOnly: boolean = false,
-    isRefresh: boolean = false
+    isRefresh: boolean = false,
+    cursorOverride?: AppFeedCursorState
   ): Promise<VideoCardItem[]> {
     const wantsAuth: boolean = !guestOnly && BiliHttp.hasLoginCookie();
     let accessKey: string = wantsAuth ? await BiliAuthApi.ensureAppAccessKey() : '';
@@ -403,31 +456,29 @@ export class BiliFeedApi {
       DiagLog.record('RCMD', 'app_skip_no_ak');
       return [];
     }
+    const cursor: AppFeedCursorState = cursorOverride !== undefined ? cursorOverride : BiliFeedApi.homeAppCursor;
 
     const executeAppRequest = async (ak: string): Promise<HttpJsonResult> => {
-      // 对齐官方 Android PegasusViewModel 游标规则：
-      // 仅冷启动尚无游标（lastAppFeedIdx<=0）时传 idx=0 / flush=0；
-      // 下拉刷新必须继续传上批最后一张卡的 idx 配合 pull=true / flush=6（PULL_DOWN），
-      // 上拉加载传 idx=lastAppFeedIdx / pull=false / flush=8（PULL_UP），严禁刷新回零导致重推顶部旧卡
-      const isColdStart: boolean = BiliFeedApi.lastAppFeedIdx <= 0;
-      const pullFlag: boolean = isColdStart || isRefresh;
-      const flushVal: string = isColdStart ? '0' : (isRefresh ? '6' : '8');
+      // 对齐官方 Android PegasusViewModel 双端游标规则：
+      // 下拉刷新传首卡最大 idx（topIdx）+ flush=6 上行推进；上拉加载传末卡最小 idx（bottomIdx）+ flush=8 下行推进；
+      // 严禁刷新误传末卡最小 idx 导致游标倒退重扫已返回区间。
+      const reqCursor: AppFeedCursorRequest = resolveAppFeedRequestCursor(cursor, isRefresh);
       const baseParams: Record<string, string> = {
         'c_locale': 'zh_CN',
         'channel': 'master',
         'column': '2',
         'device': 'phone',
         'disable_rcmd': '0',
-        'flush': flushVal,
+        'flush': reqCursor.flush,
         'fnval': '976',
         'fnver': '0',
         'force_host': '2',
         'fourk': '1',
-        'idx': isColdStart ? '0' : String(BiliFeedApi.lastAppFeedIdx),
-        'login_event': BiliFeedApi.appFeedStarted ? '2' : '1',
+        'idx': reqCursor.idx,
+        'login_event': reqCursor.loginEvent,
         'network': 'wifi',
         'player_net': '1',
-        'pull': pullFlag ? 'true' : 'false',
+        'pull': reqCursor.pull,
         'qn': '32',
         'recsys_mode': '0',
         's_locale': 'zh_CN',
@@ -439,7 +490,7 @@ export class BiliFeedApi {
       }
       const reqParams: Record<string, string> = signLiveAppParams(baseParams);
       const reqMid: number = wantsAuth ? BiliHttp.cookieMid() : 0;
-      const headers: Record<string, string> = buildAppFeedHeaders(ak, reqMid, BiliFeedApi.ensureAppSessionId());
+      const headers: Record<string, string> = buildAppFeedHeaders(ak, reqMid, BiliFeedApi.ensureAppCursorSessionId(cursor));
       return await BiliHttp.getJson(
         'https://app.bilibili.com/x/v2/feed/index',
         reqParams,
@@ -450,15 +501,19 @@ export class BiliFeedApi {
     let res: HttpJsonResult = await executeAppRequest(accessKey);
     const reqMidCheck: number = wantsAuth ? BiliHttp.cookieMid() : 0;
     const authErr1: boolean = (!res.ok || res.raw === null) && (res.code === -101 || res.code === -663) && wantsAuth && accessKey !== '';
-    const guestDeg1: boolean = res.ok && wantsAuth && accessKey !== '' && reqMidCheck > 0 &&
-      BiliFeedApi.isNativeStoryGuestDegraded(res.raw, reqMidCheck);
+    const degKind1: StoryDegradationKind = (res.ok && wantsAuth && accessKey !== '' && reqMidCheck > 0)
+      ? classifyStoryResponseDegradation(res.raw, reqMidCheck)
+      : 'ok';
+    const guestDeg1: boolean = degKind1 === 'guest_auth_degraded';
     if (authErr1 || guestDeg1) {
       const refreshedKey: string = await BiliAuthApi.ensureAppAccessKey(true);
       if (refreshedKey !== '') {
         accessKey = refreshedKey;
         res = await executeAppRequest(accessKey);
-        const stillDeg: boolean = !res.ok || res.raw === null ||
-          (reqMidCheck > 0 && BiliFeedApi.isNativeStoryGuestDegraded(res.raw, reqMidCheck));
+        const retryDeg: StoryDegradationKind = (res.ok && res.raw !== null && reqMidCheck > 0)
+          ? classifyStoryResponseDegradation(res.raw, reqMidCheck)
+          : 'ok';
+        const stillDeg: boolean = !res.ok || res.raw === null || retryDeg === 'guest_auth_degraded';
         if (stillDeg) {
           BiliAuthApi.invalidateAppAccessKey(guestDeg1 ? 'app_rcmd_mid0_retry' : ('app_rcmd code=' + String(res.code)));
           return [];
@@ -479,16 +534,12 @@ export class BiliFeedApi {
     if (!Array.isArray(rawList)) {
       return [];
     }
-    let lastValidIdx: number = 0;
+    const bounds: AppFeedIdxBounds = extractAppFeedIdxBounds(rawList as Object[]);
     const out: VideoCardItem[] = [];
     for (let i = 0; i < rawList.length; i++) {
       const obj: Record<string, Object> | null = asObj(rawList[i] as Object);
       if (obj === null) {
         continue;
-      }
-      const itemIdx: number = asNum(obj['idx']);
-      if (itemIdx > 0) {
-        lastValidIdx = itemIdx;
       }
       const cardGoto: string = asStr(obj['card_goto']);
       if (cardGoto !== 'av' && cardGoto !== 'vertical_av') {
@@ -608,11 +659,8 @@ export class BiliFeedApi {
         isFollowed: appFollowExt.explicitFollowed
       });
     }
-    if (lastValidIdx > 0) {
-      BiliFeedApi.lastAppFeedIdx = lastValidIdx;
-    }
+    advanceAppFeedCursor(cursor, bounds, isRefresh, out.length > 0);
     if (out.length > 0) {
-      BiliFeedApi.appFeedStarted = true;
       BiliFeedApi.rememberShownItems(out);
       if (wantsAuth) {
         const authTag: string = BiliFeedApi.currentAuthIdentity();
@@ -842,14 +890,18 @@ export class BiliFeedApi {
     const targetCount: number = exactLimit
       ? Math.max(2, Math.min(30, safePs))
       : Math.max(20, Math.min(30, safePs));
-    const maxRounds: number = mode === 'merge' ? 3 : 4;
+    const maxRounds: number = mode === 'merge' ? 4 : 5;
     const authId: string = BiliFeedApi.currentAuthIdentity();
-    const recentSeen: Set<string> = PrefsStore.getRecentSeenKeys('rcmd', authId);
+    WatchProgressSync.syncCloudHistoryForDedup();
+    const recentImpression: Set<string> = PrefsStore.getRecentSeenKeys('rcmd', authId);
+    const watchedKeys: Set<string> = PrefsStore.getWatchedKeys(authId);
 
     const collected: VideoCardItem[] = [];
     const seenKeys: Set<string> = new Set<string>();
-    const softFallback: VideoCardItem[] = [];
-    const softFallbackKeys: Set<string> = new Set<string>();
+    const reImpressionPool: VideoCardItem[] = [];
+    const reImpressionKeys: Set<string> = new Set<string>();
+    const watchedPool: VideoCardItem[] = [];
+    const watchedPoolKeys: Set<string> = new Set<string>();
     let lastErr: string = '';
     let hasPersonalizedRound: boolean = false;
     let sawDegradedRound: boolean = false;
@@ -876,32 +928,31 @@ export class BiliFeedApi {
         hasPersonalizedRound = true;
       }
       const filteredPass: VideoCardItem[] = HomeFilterEngine.filterVideosForScope(passRes.items, 'rcmd');
-      let addedFresh: number = 0;
-      let addedSoft: number = 0;
-      for (let i = 0; i < filteredPass.length; i++) {
-        const it: VideoCardItem = filteredPass[i];
-        const k: string = BiliFeedApi.canonicalVideoKey(it);
-        if (seenKeys.has(k) || (excludeKeys !== undefined && excludeKeys.has(k))) {
-          continue;
-        }
-        if (recentSeen.has(k)) {
-          if (!softFallbackKeys.has(k)) {
-            softFallbackKeys.add(k);
-            softFallback.push(it);
-            addedSoft += 1;
-          }
-          continue;
-        }
-        seenKeys.add(k);
-        collected.push(it);
-        addedFresh += 1;
+      const parted: RcmdPartitionResult<VideoCardItem> = partitionRcmdCandidates<VideoCardItem>(
+        filteredPass,
+        (it: VideoCardItem) => BiliFeedApi.canonicalVideoKey(it),
+        excludeKeys,
+        watchedKeys,
+        recentImpression,
+        seenKeys,
+        reImpressionKeys,
+        watchedPoolKeys
+      );
+      for (let i = 0; i < parted.fresh.length; i++) {
+        collected.push(parted.fresh[i]);
+      }
+      for (let i = 0; i < parted.reImpression.length; i++) {
+        reImpressionPool.push(parted.reImpression[i]);
+      }
+      for (let i = 0; i < parted.watched.length; i++) {
+        watchedPool.push(parted.watched[i]);
       }
       if (sawDegradedRound && !hasPersonalizedRound) {
         break;
       }
-      if (addedFresh === 0) {
+      if (parted.fresh.length === 0) {
         emptyFreshStreak += 1;
-        if (addedSoft === 0 || emptyFreshStreak >= 2) {
+        if ((parted.reImpression.length === 0 && parted.watched.length === 0) || emptyFreshStreak >= 2) {
           break;
         }
       } else {
@@ -909,23 +960,22 @@ export class BiliFeedApi {
       }
     }
 
-    // 极端窄池兜底：若连续补拉后未见过的新视频仍过少，按“最早曝光优先”从软去重候选中补齐，绝不呈现空白页
+    // 两级去重回补：仅用「曾滑过未点开（reImpression）」按最早曝光优先补齐，绝不把「已看过（watched）」混入非空推荐列表
     const minNeeded: number = Math.min(8, targetCount);
-    if (collected.length < minNeeded && softFallback.length > 0) {
-      softFallback.sort((a: VideoCardItem, b: VideoCardItem) => {
-        const ta: number = PrefsStore.getRecentSeenTimestamp('rcmd', authId, BiliFeedApi.canonicalVideoKey(a));
-        const tb: number = PrefsStore.getRecentSeenTimestamp('rcmd', authId, BiliFeedApi.canonicalVideoKey(b));
-        return ta - tb;
-      });
-      const capAfterFallback: number = Math.min(targetCount, 12);
-      for (let i = 0; i < softFallback.length && collected.length < capAfterFallback; i++) {
-        const it: VideoCardItem = softFallback[i];
-        const k: string = BiliFeedApi.canonicalVideoKey(it);
-        if (!seenKeys.has(k)) {
-          seenKeys.add(k);
-          collected.push(it);
-        }
-      }
+    const capAfterFallback: number = Math.min(targetCount, 12);
+    const backfilled: VideoCardItem[] = selectRcmdBackfill<VideoCardItem>(
+      collected.length,
+      minNeeded,
+      capAfterFallback,
+      reImpressionPool,
+      watchedPool,
+      (it: VideoCardItem) => BiliFeedApi.canonicalVideoKey(it),
+      seenKeys,
+      (k: string) => PrefsStore.getWatchedTimestamp(authId, k),
+      6
+    );
+    for (let i = 0; i < backfilled.length; i++) {
+      collected.push(backfilled[i]);
     }
 
     const allDegraded: boolean = sawDegradedRound && !hasPersonalizedRound;
@@ -1073,14 +1123,15 @@ export class BiliFeedApi {
     return filtered;
   }
 
-  /** 解析原生 app.bilibili.com/x/v2/feed/index/story 响应列表 */
+  /** 解析原生 app.bilibili.com/x/v2/feed/index/story 与 relate/story 响应列表 */
   private static parseNativeStoryItems(raw: Record<string, Object> | null): VideoCardItem[] {
     const out: VideoCardItem[] = [];
     if (raw === null) {
       return out;
     }
-    const data: Record<string, Object> | null = asObj(raw['data']);
-    const list = data !== null ? data['items'] : undefined;
+    const rawData: Object | undefined = raw['data'];
+    const data: Record<string, Object> | null = asObj(rawData);
+    const list: Object | undefined = data !== null ? data['items'] : (Array.isArray(rawData) ? rawData : undefined);
     if (!Array.isArray(list)) {
       return out;
     }
@@ -1193,105 +1244,27 @@ export class BiliFeedApi {
     return out;
   }
 
-  /**
-   * 检测原生 Story 响应是否被服务端静默降级为未登录访客/热门兜底流：
-   * /x/v2/feed/index/story 在 access_key 被拒时仍返回 code=0，但 uri 的 player_preload 中会显式带上 mid=0，
-   * 或全部 track_id 退化为 gateway_fallback_*。
-   */
-  private static isNativeStoryGuestDegraded(raw: Record<string, Object> | null, expectedMid: number): boolean {
-    if (expectedMid <= 0 || raw === null) {
-      return false;
-    }
-    const data: Record<string, Object> | null = asObj(raw['data']);
-    const list = data !== null ? data['items'] : undefined;
-    if (!Array.isArray(list) || list.length === 0) {
-      return false;
-    }
-    let zeroMidCount: number = 0;
-    let matchedMidCount: number = 0;
-    let trackCount: number = 0;
-    let fallbackTrackCount: number = 0;
-    for (let i = 0; i < list.length; i++) {
-      const obj: Record<string, Object> | null = asObj(list[i] as Object);
-      if (obj === null) {
-        continue;
-      }
-      const uriStr: string = asStr(obj['uri']);
-      if (uriStr !== '') {
-        // 严格按参数边界扫描全部 mid 出现位置（兼容 URL 编码后的 %5Cu0026mid%3D0 / &mid=0，避免误匹配 up_mid/vmid 等非用户字段）
-        const midRe: RegExp = /(?:^|[?&;]|%26|%3F|u0026)mid(?:%3D|=)(\d+)/gi;
-        let itemMatchedExpected: boolean = false;
-        let itemSawZero: boolean = false;
-        let m: RegExpExecArray | null = midRe.exec(uriStr);
-        while (m !== null) {
-          const uMid: number = Number(m[1]);
-          if (uMid === expectedMid) {
-            itemMatchedExpected = true;
-            break;
-          } else if (uMid === 0) {
-            itemSawZero = true;
-          }
-          m = midRe.exec(uriStr);
-        }
-        if (itemMatchedExpected) {
-          matchedMidCount += 1;
-        } else if (itemSawZero) {
-          zeroMidCount += 1;
-        }
-      }
-      const tr: string = asStr(obj['track_id']);
-      if (tr !== '') {
-        trackCount += 1;
-        if (tr.indexOf('gateway_fallback_') === 0) {
-          fallbackTrackCount += 1;
-        }
-      }
-    }
-    if (zeroMidCount > 0 && matchedMidCount === 0) {
-      return true;
-    }
-    if (trackCount > 0 && fallbackTrackCount === trackCount) {
-      return true;
-    }
-    return false;
-  }
-
   private static async fetchNativeStoryRaw(
     displayId: number,
     anchorAid: number,
+    anchorCid: number,
     anchorBvid: string,
+    trackId: string,
     accessKey: string,
     mid: number,
     isInitialPull: boolean = false
   ): Promise<HttpJsonResult> {
-    const safeDisplayId: number = displayId > 0 ? displayId : 1;
-    const baseParams: Record<string, string> = {
-      'bvid': anchorAid > 0 ? anchorBvid : '',
-      'c_locale': 'zh_CN',
-      'channel': 'master',
-      'device': 'phone',
-      'disable_rcmd': '0',
-      'display_id': String(safeDisplayId),
-      'fnval': '976',
-      'fnver': '0',
-      'force_host': '2',
-      'fourk': '1',
-      'network': 'wifi',
-      'player_net': '1',
-      'ps': '10',
-      'pull': (isInitialPull || safeDisplayId <= 1) ? '1' : '0',
-      'qn': '80',
-      'recsys_mode': '0',
-      's_locale': 'zh_CN',
-      'statistics': LIVE_APP_STATISTICS,
-      'vm': '1'
-    };
-    if (anchorAid > 0) {
-      baseParams['aid'] = String(anchorAid);
-    }
-    if (accessKey !== '') {
-      baseParams['access_key'] = accessKey;
-    }
+    const baseParams: Record<string, string> = buildNativeStoryQueryParams({
+      displayId: displayId,
+      isInitialPull: isInitialPull,
+      anchorAid: anchorAid,
+      anchorCid: anchorCid,
+      anchorBvid: anchorBvid,
+      trackId: trackId,
+      accessKey: accessKey,
+      statistics: LIVE_APP_STATISTICS,
+      ps: 10
+    });
     const signed: Record<string, string> = signLiveAppParams(baseParams);
     const headers: Record<string, string> = buildAppFeedHeaders(accessKey, mid, BiliFeedApi.ensureStorySessionId());
     return await BiliHttp.getJson(
@@ -1301,10 +1274,91 @@ export class BiliFeedApi {
     );
   }
 
+  /** 拉取原生竖屏关联扩充流 `/x/v2/feed/index/relate/story`（单批至多 20 条原生 `vertical_av` 推荐） */
+  private static async fetchNativeStoryRelateBatch(
+    anchorAid: number,
+    displayId: number,
+    accessKey: string,
+    expectedMid: number,
+    cfg: AppSettings,
+    hardExclude?: Set<string>,
+    softExclude?: Set<string>
+  ): Promise<StoryBatchOutcome> {
+    if (anchorAid <= 0) {
+      return { fresh: [], stale: [] };
+    }
+    const baseParams: Record<string, string> = buildNativeStoryRelateParams({
+      anchorAid: anchorAid,
+      displayId: displayId,
+      accessKey: accessKey,
+      statistics: LIVE_APP_STATISTICS
+    });
+    const signed: Record<string, string> = signLiveAppParams(baseParams);
+    const headers: Record<string, string> = buildAppFeedHeaders(accessKey, expectedMid, BiliFeedApi.ensureStorySessionId());
+    const res: HttpJsonResult = await BiliHttp.getJson(
+      'https://app.bilibili.com/x/v2/feed/index/relate/story',
+      signed,
+      headers
+    );
+    if (!res.ok || res.raw === null) {
+      return { fresh: [], stale: [] };
+    }
+    if (accessKey !== '' && expectedMid > 0 &&
+      classifyStoryResponseDegradation(res.raw, expectedMid) === 'guest_auth_degraded') {
+      return { fresh: [], stale: [], degraded: true };
+    }
+    const rawParsed: VideoCardItem[] = BiliFeedApi.parseNativeStoryItems(res.raw);
+    if (rawParsed.length === 0) {
+      return { fresh: [], stale: [] };
+    }
+    BiliFeedApi.storyLastFetchAtMs = Date.now();
+    const relTrack: string = extractStoryBatchTrackId(rawParsed);
+    if (relTrack !== '') {
+      BiliFeedApi.storyLastTrackId = relTrack;
+    }
+    let lastAid: number = 0;
+    for (let i = rawParsed.length - 1; i >= 0; i--) {
+      if (rawParsed[i].aid > 0) {
+        lastAid = rawParsed[i].aid;
+        break;
+      }
+    }
+    if (lastAid > 0) {
+      BiliFeedApi.storyLastSeedAid = lastAid;
+    }
+    const parsed: VideoCardItem[] = BiliFeedApi.applyRecommendPostFilters(rawParsed, cfg);
+    const fresh: VideoCardItem[] = [];
+    const seen: Set<string> = new Set<string>();
+    const stale: VideoCardItem[] = [];
+    const staleKeys: Set<string> = new Set<string>();
+    for (let i = 0; i < parsed.length; i++) {
+      const it: VideoCardItem = parsed[i];
+      const k: string = BiliFeedApi.canonicalVideoKey(it);
+      if (k === '' || seen.has(k) || (hardExclude !== undefined && hardExclude.has(k))) {
+        continue;
+      }
+      if (softExclude !== undefined && softExclude.has(k)) {
+        if (!staleKeys.has(k)) {
+          staleKeys.add(k);
+          stale.push(it);
+        }
+        continue;
+      }
+      seen.add(k);
+      fresh.push(it);
+    }
+    if (fresh.length > 0) {
+      BiliFeedApi.rememberShownItems(fresh);
+    }
+    return { fresh: fresh, stale: stale, lastTrackId: relTrack, lastAid: lastAid };
+  }
+
   private static async fetchNativeStoryBatch(
     _startDisplayId: number,
     anchorAid: number,
+    anchorCid: number,
     anchorBvid: string,
+    anchorTrackId: string,
     accessKey: string,
     expectedMid: number,
     cfg: AppSettings,
@@ -1316,11 +1370,15 @@ export class BiliFeedApi {
     const softFallback: VideoCardItem[] = [];
     const softFallbackKeys: Set<string> = new Set<string>();
     let activeKey: string = accessKey;
+    let currentTrackId: string = sanitizeStoryTrackId(
+      anchorTrackId !== '' ? anchorTrackId : BiliFeedApi.storyLastTrackId
+    );
+    let lastAid: number = anchorAid > 0 ? anchorAid : BiliFeedApi.storyLastSeedAid;
     let emptyPassStreak: number = 0;
     const startedContinuingSession: boolean = BiliFeedApi.storyGlobalDisplaySeq > 0;
     let rotatedStaleSession: boolean = false;
 
-    for (let pass = 0; pass < 5 && collected.length < 8; pass++) {
+    for (let pass = 0; pass < 6 && collected.length < 8; pass++) {
       // 带入口锚点连续两轮新视频偏少时，自动释放锚点切回常规个性化 Story 流，避免卡死在单一视频关联小池
       const dropSeedForExhaustion: boolean = anchorAid > 0 && pass >= 2 && collected.length < 3;
       const useAnchor: boolean = anchorAid > 0 && !dropSeedForExhaustion;
@@ -1331,26 +1389,55 @@ export class BiliFeedApi {
       const idxNow: number = BiliFeedApi.storyGlobalDisplaySeq;
       const isInitPull: boolean = idxNow === 1;
       const reqAid: number = useAnchor ? anchorAid : 0;
+      const reqCid: number = useAnchor ? anchorCid : 0;
       const reqBv: string = useAnchor ? anchorBvid : '';
-      let res: HttpJsonResult = await BiliFeedApi.fetchNativeStoryRaw(idxNow, reqAid, reqBv, activeKey, expectedMid, isInitPull);
+      let res: HttpJsonResult = await BiliFeedApi.fetchNativeStoryRaw(
+        idxNow,
+        reqAid,
+        reqCid,
+        reqBv,
+        currentTrackId,
+        activeKey,
+        expectedMid,
+        isInitPull
+      );
       const authError: boolean = !res.ok && (res.code === -101 || res.code === -663) && activeKey !== '';
-      const guestDegraded: boolean = res.ok && activeKey !== '' && expectedMid > 0 &&
-        BiliFeedApi.isNativeStoryGuestDegraded(res.raw, expectedMid);
+      const degKind: StoryDegradationKind = (res.ok && activeKey !== '' && expectedMid > 0)
+        ? classifyStoryResponseDegradation(res.raw, expectedMid)
+        : 'ok';
+      const guestDegraded: boolean = degKind === 'guest_auth_degraded';
+      if (degKind === 'router_fallback') {
+        // 服务端临时路由兜底（gateway_fallback_* 但无 mid=0）不代表 access_key 失效，仅清空降级 trackid 严禁作废登录凭据
+        DiagLog.record('STORY', 'router_fallback_keep_ak pass=' + String(pass) + ' page=' + String(idxNow));
+        currentTrackId = '';
+        BiliFeedApi.storyLastTrackId = '';
+      }
       if (authError || guestDegraded) {
         if (pass === 0) {
           const refreshedKey: string = await BiliAuthApi.ensureAppAccessKey(true);
           if (refreshedKey !== '') {
             activeKey = refreshedKey;
-            res = await BiliFeedApi.fetchNativeStoryRaw(idxNow, reqAid, reqBv, activeKey, expectedMid, isInitPull);
-            const stillDegraded: boolean = !res.ok ||
-              BiliFeedApi.isNativeStoryGuestDegraded(res.raw, expectedMid);
+            res = await BiliFeedApi.fetchNativeStoryRaw(
+              idxNow,
+              reqAid,
+              reqCid,
+              reqBv,
+              currentTrackId,
+              activeKey,
+              expectedMid,
+              isInitPull
+            );
+            const retryDeg: StoryDegradationKind = (res.ok && res.raw !== null && expectedMid > 0)
+              ? classifyStoryResponseDegradation(res.raw, expectedMid)
+              : 'ok';
+            const stillDegraded: boolean = !res.ok || retryDeg === 'guest_auth_degraded';
             if (stillDegraded) {
               BiliAuthApi.invalidateAppAccessKey(guestDegraded ? 'story_mid0_guest_retry' : 'story_auth_retry');
-              return { fresh: [], stale: [] };
+              return { fresh: [], stale: [], lastTrackId: currentTrackId, lastAid: lastAid };
             }
           } else {
             BiliAuthApi.invalidateAppAccessKey(guestDegraded ? 'story_mid0_guest' : 'story_auth_fail');
-            return { fresh: [], stale: [] };
+            return { fresh: [], stale: [], lastTrackId: currentTrackId, lastAid: lastAid };
           }
         } else {
           if (guestDegraded) {
@@ -1364,6 +1451,8 @@ export class BiliFeedApi {
           rotatedStaleSession = true;
           BiliFeedApi.storySessionId = generateAppSessionId();
           BiliFeedApi.storyGlobalDisplaySeq = 0;
+          currentTrackId = '';
+          BiliFeedApi.storyLastTrackId = '';
           continue;
         }
         break;
@@ -1374,11 +1463,25 @@ export class BiliFeedApi {
           rotatedStaleSession = true;
           BiliFeedApi.storySessionId = generateAppSessionId();
           BiliFeedApi.storyGlobalDisplaySeq = 0;
+          currentTrackId = '';
+          BiliFeedApi.storyLastTrackId = '';
           continue;
         }
         break;
       }
       BiliFeedApi.storyLastFetchAtMs = Date.now();
+      const batchTrack: string = extractStoryBatchTrackId(rawParsed);
+      if (batchTrack !== '') {
+        currentTrackId = batchTrack;
+        BiliFeedApi.storyLastTrackId = batchTrack;
+      }
+      for (let i = rawParsed.length - 1; i >= 0; i--) {
+        if (rawParsed[i].aid > 0) {
+          lastAid = rawParsed[i].aid;
+          BiliFeedApi.storyLastSeedAid = lastAid;
+          break;
+        }
+      }
       const parsed: VideoCardItem[] = BiliFeedApi.applyRecommendPostFilters(rawParsed, cfg);
       let addedFresh: number = 0;
       let addedSoft: number = 0;
@@ -1407,6 +1510,8 @@ export class BiliFeedApi {
           rotatedStaleSession = true;
           BiliFeedApi.storySessionId = generateAppSessionId();
           BiliFeedApi.storyGlobalDisplaySeq = 0;
+          currentTrackId = '';
+          BiliFeedApi.storyLastTrackId = '';
           emptyPassStreak = 0;
           continue;
         }
@@ -1421,23 +1526,20 @@ export class BiliFeedApi {
     if (collected.length > 0) {
       BiliFeedApi.rememberShownItems(collected);
     }
-    return { fresh: collected, stale: softFallback };
+    return { fresh: collected, stale: softFallback, lastTrackId: currentTrackId, lastAid: lastAid };
   }
 
-  /** 联合 Story 曝光表、首页推荐曝光表与本地观看历史构建跨流去重集合 */
+  /** 联合 Story 曝光表、首页推荐曝光表与 30 天已看总表（含本地历史、本地断点、云端历史）构建跨流去重集合 */
   private static buildStoryCombinedSeen(authId: string): Set<string> {
     const combined: Set<string> = PrefsStore.getRecentSeenKeys('story', authId);
     const rcmdSeen: Set<string> = PrefsStore.getRecentSeenKeys('rcmd', authId);
     rcmdSeen.forEach((k: string) => {
       combined.add(k);
     });
-    const localHist: VideoCardItem[] = PrefsStore.loadLocalHistory();
-    for (let i = 0; i < localHist.length; i++) {
-      const hk: string = BiliFeedApi.canonicalVideoKey(localHist[i]);
-      if (hk !== '') {
-        combined.add(hk);
-      }
-    }
+    const watchedKeys: Set<string> = PrefsStore.getWatchedKeys(authId);
+    watchedKeys.forEach((wk: string) => {
+      combined.add(wk);
+    });
     return combined;
   }
 
@@ -1458,7 +1560,7 @@ export class BiliFeedApi {
     }
   }
 
-  /** 全源均无任何新视频时的极端保底：委托纯函数严格执行 6h 冷却并阻止本地观看历史以 ts===0 绕过冷却 */
+  /** 全源均无任何新视频时的极端保底：委托纯函数严格执行 6h 冷却并阻止 30 天已看总表/历史以 ts===0 绕过冷却 */
   private static pickStoryStaleFallback(
     candidates: VideoCardItem[],
     authId: string,
@@ -1468,20 +1570,13 @@ export class BiliFeedApi {
     if (candidates.length === 0) {
       return [];
     }
-    const localHist: VideoCardItem[] = PrefsStore.loadLocalHistory();
-    const localHistKeys: Set<string> = new Set<string>();
-    for (let i = 0; i < localHist.length; i++) {
-      const hk: string = BiliFeedApi.canonicalVideoKey(localHist[i]);
-      if (hk !== '') {
-        localHistKeys.add(hk);
-      }
-    }
+    const watchedBlockKeys: Set<string> = PrefsStore.getWatchedKeys(authId);
     const nowSec: number = Math.floor(Date.now() / 1000);
     return storySelectStaleFallback<VideoCardItem>(
       candidates,
       (it: VideoCardItem) => BiliFeedApi.canonicalVideoKey(it),
       (k: string) => PrefsStore.getCombinedSeenTimestamp(authId, k),
-      localHistKeys,
+      watchedBlockKeys,
       excludeKeys,
       nowSec,
       STORY_STALE_COOLDOWN_SEC,
@@ -1550,7 +1645,12 @@ export class BiliFeedApi {
     const stale: VideoCardItem[] = [];
     const staleKeys: Set<string> = new Set<string>();
     for (let round = 0; round < 3 && fresh.length < 10; round++) {
-      const appFeedRaw: VideoCardItem[] = await BiliFeedApi.fetchAppRecommendRaw(displayId + round, false, false);
+      const appFeedRaw: VideoCardItem[] = await BiliFeedApi.fetchAppRecommendRaw(
+        displayId + round,
+        false,
+        false,
+        BiliFeedApi.storyAppCursor
+      );
       if (appFeedRaw.length === 0) {
         break;
       }
@@ -1593,18 +1693,21 @@ export class BiliFeedApi {
     anchorBvid: string = '',
     blendRelated: boolean = false,
     sessionPage: number = 0,
-    excludeKeys?: Set<string>
+    excludeKeys?: Set<string>,
+    anchorCid: number = 0,
+    anchorTrackId: string = ''
   ): Promise<FeedResult> {
     const cfg: AppSettings = PrefsStore.settings();
     BiliFeedApi.storyFreshIdx = BiliFeedApi.storyFreshIdx >= 9999 ? 1 : (BiliFeedApi.storyFreshIdx + 1);
     const displayId: number = sessionPage > 0 ? sessionPage : BiliFeedApi.storyFreshIdx;
     const loggedIn: boolean = BiliHttp.hasLoginCookie() && !cfg.guestRcmdMode;
     const authId: string = BiliFeedApi.currentAuthIdentity();
+    WatchProgressSync.syncCloudHistoryForDedup();
     const combinedSeen: Set<string> = BiliFeedApi.buildStoryCombinedSeen(authId);
     const allStale: VideoCardItem[] = [];
     const allStaleKeys: Set<string> = new Set<string>();
 
-    // 1. 登录态优先走经真实验证的 Android App access_key 原生竖屏 Story 个性化流
+    // 1. 登录态优先走经真实验证的 Android App access_key 原生竖屏 Story 个性化流（回传 trackid 路由链 + 不误杀有效 access_key）
     if (loggedIn) {
       const accessKey: string = await BiliAuthApi.ensureAppAccessKey();
       const mid: number = BiliHttp.cookieMid();
@@ -1612,14 +1715,16 @@ export class BiliFeedApi {
         const nativeOut: StoryBatchOutcome = await BiliFeedApi.fetchNativeStoryBatch(
           displayId,
           anchorAid,
+          anchorCid,
           anchorBvid,
+          anchorTrackId,
           accessKey,
           mid,
           cfg,
           excludeKeys,
           combinedSeen
         );
-        if (nativeOut.fresh.length > 0) {
+        if (nativeOut.fresh.length >= 3) {
           DiagLog.record('STORY', 'source=app_story_auth fresh=' + String(nativeOut.fresh.length) + ' page=' + String(displayId) + ' aid=' + String(anchorAid));
           return {
             items: nativeOut.fresh,
@@ -1630,6 +1735,57 @@ export class BiliFeedApi {
           };
         }
         BiliFeedApi.appendStaleCandidates(allStale, allStaleKeys, nativeOut.stale, excludeKeys);
+
+        // 1.5 原生主竖屏流本轮新条不足 3 条时，接入官方原生竖屏关联扩充接口 `/x/v2/feed/index/relate/story`（单批至多 20 条原生竖屏视频）
+        const relateSeedAid: number = anchorAid > 0
+          ? anchorAid
+          : ((nativeOut.lastAid !== undefined && nativeOut.lastAid > 0) ? nativeOut.lastAid : BiliFeedApi.storyLastSeedAid);
+        if (relateSeedAid > 0) {
+          const relateExclude: Set<string> = new Set<string>();
+          if (excludeKeys !== undefined) {
+            excludeKeys.forEach((k: string) => { relateExclude.add(k); });
+          }
+          for (let i = 0; i < nativeOut.fresh.length; i++) {
+            relateExclude.add(BiliFeedApi.canonicalVideoKey(nativeOut.fresh[i]));
+          }
+          const relateOut: StoryBatchOutcome = await BiliFeedApi.fetchNativeStoryRelateBatch(
+            relateSeedAid,
+            displayId,
+            accessKey,
+            mid,
+            cfg,
+            relateExclude,
+            combinedSeen
+          );
+          BiliFeedApi.appendStaleCandidates(allStale, allStaleKeys, relateOut.stale, excludeKeys);
+          if (relateOut.fresh.length > 0) {
+            const mergedNative: VideoCardItem[] = nativeOut.fresh.concat(relateOut.fresh);
+            DiagLog.record(
+              'STORY',
+              'source=app_story_relate fresh=' + String(mergedNative.length) +
+                ' main=' + String(nativeOut.fresh.length) +
+                ' relate=' + String(relateOut.fresh.length) +
+                ' seedAid=' + String(relateSeedAid)
+            );
+            return {
+              items: mergedNative,
+              error: '',
+              sourceLabel: nativeOut.fresh.length > 0 ? '个性化原生竖屏流' : '个性化竖屏关联流',
+              degradedToGuest: false,
+              freshCount: mergedNative.length
+            };
+          }
+        }
+        if (nativeOut.fresh.length > 0) {
+          DiagLog.record('STORY', 'source=app_story_auth fresh=' + String(nativeOut.fresh.length) + ' page=' + String(displayId) + ' aid=' + String(anchorAid));
+          return {
+            items: nativeOut.fresh,
+            error: '',
+            sourceLabel: '个性化原生竖屏流',
+            degradedToGuest: false,
+            freshCount: nativeOut.fresh.length
+          };
+        }
       }
 
       // 2. 原生 Story 无可用新条时：按「首页推荐源（rcmdSourceMode）」编排 App/Web 个性化降级顺序，失败再跨源兜底
@@ -1776,18 +1932,20 @@ export class BiliFeedApi {
       }
     }
 
-    // 3. 游客模式或个性化源全空时：尝试签名原生访客 Story 流（仅采纳未看过的新条）
+    // 3. 游客模式或个性化源全空时：尝试签名原生访客 Story 流 + 原生竖屏关联流（仅采纳未看过的新条）
     const guestStoryOut: StoryBatchOutcome = await BiliFeedApi.fetchNativeStoryBatch(
       displayId,
       anchorAid,
+      anchorCid,
       anchorBvid,
+      anchorTrackId,
       '',
       0,
       cfg,
       excludeKeys,
       combinedSeen
     );
-    if (guestStoryOut.fresh.length > 0) {
+    if (guestStoryOut.fresh.length >= 3) {
       DiagLog.record('STORY', 'source=app_story_guest fresh=' + String(guestStoryOut.fresh.length) + ' page=' + String(displayId) + ' aid=' + String(anchorAid));
       return {
         items: guestStoryOut.fresh,
@@ -1798,6 +1956,50 @@ export class BiliFeedApi {
       };
     }
     BiliFeedApi.appendStaleCandidates(allStale, allStaleKeys, guestStoryOut.stale, excludeKeys);
+
+    const guestRelateAid: number = anchorAid > 0
+      ? anchorAid
+      : ((guestStoryOut.lastAid !== undefined && guestStoryOut.lastAid > 0) ? guestStoryOut.lastAid : BiliFeedApi.storyLastSeedAid);
+    if (guestRelateAid > 0) {
+      const guestRelExclude: Set<string> = new Set<string>();
+      if (excludeKeys !== undefined) {
+        excludeKeys.forEach((k: string) => { guestRelExclude.add(k); });
+      }
+      for (let i = 0; i < guestStoryOut.fresh.length; i++) {
+        guestRelExclude.add(BiliFeedApi.canonicalVideoKey(guestStoryOut.fresh[i]));
+      }
+      const guestRelOut: StoryBatchOutcome = await BiliFeedApi.fetchNativeStoryRelateBatch(
+        guestRelateAid,
+        displayId,
+        '',
+        0,
+        cfg,
+        guestRelExclude,
+        combinedSeen
+      );
+      BiliFeedApi.appendStaleCandidates(allStale, allStaleKeys, guestRelOut.stale, excludeKeys);
+      if (guestRelOut.fresh.length > 0) {
+        const mergedGuest: VideoCardItem[] = guestStoryOut.fresh.concat(guestRelOut.fresh);
+        DiagLog.record('STORY', 'source=app_story_guest_relate fresh=' + String(mergedGuest.length) + ' seedAid=' + String(guestRelateAid));
+        return {
+          items: mergedGuest,
+          error: '',
+          sourceLabel: loggedIn ? '访客兜底竖屏流' : '访客原生竖屏流',
+          degradedToGuest: loggedIn,
+          freshCount: mergedGuest.length
+        };
+      }
+    }
+    if (guestStoryOut.fresh.length > 0) {
+      DiagLog.record('STORY', 'source=app_story_guest fresh=' + String(guestStoryOut.fresh.length) + ' page=' + String(displayId) + ' aid=' + String(anchorAid));
+      return {
+        items: guestStoryOut.fresh,
+        error: '',
+        sourceLabel: loggedIn ? '访客兜底竖屏流' : '访客原生竖屏流',
+        degradedToGuest: loggedIn,
+        freshCount: guestStoryOut.fresh.length
+      };
+    }
 
     // 4. 兜底：平滑降级到首页推荐流，严格剔除已看过条目
     const fallback: FeedResult = await BiliFeedApi.fetchRecommend(displayId, 20, false, excludeKeys);

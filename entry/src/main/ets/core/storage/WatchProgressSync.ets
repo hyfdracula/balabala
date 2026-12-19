@@ -1,7 +1,7 @@
 import { VideoCardItem, VideoPagePart, VideoSeasonEpisode } from '../../common/Types';
 import { BiliFavoriteApi, HistoryPageResult } from '../api/BiliFavoriteApi';
 import { BiliHttp } from '../net/BiliHttp';
-import { PrefsStore } from './PrefsStore';
+import { AppSettings, PrefsStore } from './PrefsStore';
 import {
   EMPTY_WATCH_PROGRESS_DISPLAY,
   WATCH_PROGRESS_CLOUD_TTL_MS,
@@ -18,6 +18,7 @@ import {
 
 const MAX_CLOUD_HISTORY_SYNC_PAGES: number = 4;
 const CLOUD_HISTORY_SYNC_PAGE_SIZE: number = 30;
+const DEDUP_CLOUD_HISTORY_TTL_MS: number = 10 * 60 * 1000;
 
 /**
  * 全站观看进度同步与解析协调器：
@@ -28,6 +29,8 @@ const CLOUD_HISTORY_SYNC_PAGE_SIZE: number = 30;
 export class WatchProgressSync {
   private static inFlightSync: Promise<boolean> | null = null;
   private static inFlightIdentity: string = '';
+  private static lastDedupSyncAtMs: number = 0;
+  private static lastDedupSyncId: string = '';
 
   static resolveForVideo(
     bvid: string,
@@ -255,6 +258,7 @@ export class WatchProgressSync {
       let viewAtCursor: number = 0;
       let bizCursor: string = '';
       let syncedAnyPage: boolean = false;
+      const syncedBvids: string[] = [];
       const reqType: string = historyType !== '' ? historyType : 'archive';
 
       for (let page = 0; page < MAX_CLOUD_HISTORY_SYNC_PAGES; page++) {
@@ -275,6 +279,12 @@ export class WatchProgressSync {
           break;
         }
         syncedAnyPage = true;
+        for (let i = 0; i < res.items.length; i++) {
+          const itemBv: string = normalizeWatchBvid(res.items[i].bvid);
+          if (itemBv !== '') {
+            syncedBvids.push(itemBv);
+          }
+        }
         if (targets.length > 0 && sharedWatchProgressIndex.hasAllTargets(startIdentity, targets)) {
           break;
         }
@@ -288,6 +298,13 @@ export class WatchProgressSync {
 
       if (syncedAnyPage && BiliHttp.hasLoginCookie() && BiliHttp.authIdentityTag() === startIdentity) {
         sharedWatchProgressIndex.markCloudSyncDone(startIdentity, Date.now());
+        if (!PrefsStore.settings().incognitoMode && !PrefsStore.settings().guestRcmdMode) {
+          const knownFromIdx: string[] = sharedWatchProgressIndex.getKnownBvids(startIdentity);
+          const mergedKeys: string[] = syncedBvids.concat(knownFromIdx);
+          if (mergedKeys.length > 0) {
+            PrefsStore.ingestCloudWatchedKeys(startIdentity, mergedKeys, true);
+          }
+        }
       }
       return syncedAnyPage;
     })();
@@ -344,8 +361,38 @@ export class WatchProgressSync {
     }
   }
 
+  /**
+   * 信息流 / Story 静默触发云端观看历史同步（单飞 + 10 分钟节流，非阻塞），
+   * 确保在官方客户端或其他设备上已看过的视频也自动进入本地 30 天已看去重表。
+   */
+  static syncCloudHistoryForDedup(): void {
+    if (!BiliHttp.hasLoginCookie()) {
+      return;
+    }
+    const cfg: AppSettings = PrefsStore.settings();
+    if (cfg.guestRcmdMode || cfg.incognitoMode) {
+      return;
+    }
+    const id: string = BiliHttp.authIdentityTag();
+    if (id === '' || id === 'guest') {
+      return;
+    }
+    const now: number = Date.now();
+    if (WatchProgressSync.lastDedupSyncId === id &&
+      WatchProgressSync.lastDedupSyncAtMs > 0 &&
+      (now - WatchProgressSync.lastDedupSyncAtMs) < DEDUP_CLOUD_HISTORY_TTL_MS) {
+      return;
+    }
+    WatchProgressSync.lastDedupSyncId = id;
+    WatchProgressSync.lastDedupSyncAtMs = now;
+    void WatchProgressSync.ensureCloudSyncedForBvids([], 'archive', false).catch(() => {
+    });
+  }
+
   static onHistoryCleared(): void {
     sharedWatchProgressIndex.clearAll();
     PrefsStore.clearProgressMap();
+    WatchProgressSync.lastDedupSyncAtMs = 0;
+    WatchProgressSync.lastDedupSyncId = '';
   }
 }

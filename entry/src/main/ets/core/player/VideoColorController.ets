@@ -14,7 +14,6 @@ import {
   resolvePureColorPlan,
   resolveScopedSdrColorMode,
   SDR_FULL_COLOR_AI_HDR,
-  SDR_FULL_COLOR_GL_VIVID,
   SDR_FULL_COLOR_MODES,
   SDR_FULL_COLOR_OFF,
   SDR_FULL_COLOR_VPE_BT2020,
@@ -36,7 +35,6 @@ export {
   resolvePureColorPlan,
   resolveScopedSdrColorMode,
   SDR_FULL_COLOR_AI_HDR,
-  SDR_FULL_COLOR_GL_VIVID,
   SDR_FULL_COLOR_MODES,
   SDR_FULL_COLOR_OFF,
   SDR_FULL_COLOR_VPE_BT2020,
@@ -44,17 +42,16 @@ export {
   sdrFullColorStatusHint,
   VPE_SDR2HDR_MAX_EDGE,
   VPE_SDR2HDR_MIN_EDGE
-};
+} from './VideoColorRules';
 
 const NATIVE_COLOR_MODE_VPE: number = 1;
-const NATIVE_COLOR_MODE_GL: number = 2;
 
 export interface EffectiveColorPlan {
   surfaceKind: ColorSurfaceKind;
   hdrBrightness: number;
   hdrType: HdrType;
   wantWideGamut: boolean;
-  effectiveMode: string; // 'native_hdr' | 'ai_hdr' | 'vpe_bt2020' | 'gl_vivid' | 'off'
+  effectiveMode: string; // 'native_hdr' | 'ai_hdr' | 'vpe_bt2020' | 'off'
 }
 
 export function createDefaultColorPlan(): EffectiveColorPlan {
@@ -118,8 +115,7 @@ export function resolveEffectiveColorPlan(
   audioOnly: boolean,
   videoW: number,
   videoH: number,
-  vpeRuntimeFailed: boolean,
-  glRuntimeFailed: boolean
+  vpeRuntimeFailed: boolean
 ): EffectiveColorPlan {
   const normalized: string = normalizeSdrFullColorMode(rawMode);
   const vpeSupported: boolean = normalized === SDR_FULL_COLOR_VPE_BT2020
@@ -134,8 +130,7 @@ export function resolveEffectiveColorPlan(
     videoH: videoH,
     aiHdrSupported: SafeArea.isDisplayAiHdrSupported(),
     vpeHardwareSupported: vpeSupported,
-    vpeRuntimeFailed: vpeRuntimeFailed,
-    glRuntimeFailed: glRuntimeFailed
+    vpeRuntimeFailed: vpeRuntimeFailed
   });
   return {
     surfaceKind: plan.surfaceKind,
@@ -147,21 +142,21 @@ export function resolveEffectiveColorPlan(
 }
 
 /**
- * SDR 全彩视频原生增强桥接控制器（支持硬件 VPE BT.2020 HLG 与通用 GL 鲜艳着色器）：
+ * SDR 全彩视频原生增强桥接控制器（硬件 VPE BT.2020 HLG）：
  * - 隔离独立 XComponent Display Surface，返回供 AVPlayer 渲染的中间 videoSurfaceId；
  * - VPE 运行期间自动监听错误标志，触发运行时异常时立即回调上层无缝回退直连 Surface，杜绝黑屏。
  */
 export class VideoColorController {
   private sessionId: number = 0;
-  private activeKind: 'vpe' | 'gl' | '' = '';
+  private activeKind: 'vpe' | '' = '';
   private displaySurfaceId: string = '';
   private videoSurfaceId: string = '';
   private paused: boolean = false;
   private errPollTimer: number = -1;
   private errNotified: boolean = false;
-  private onRuntimeErrorCb: ((kind: 'vpe' | 'gl') => void) | null = null;
+  private onRuntimeErrorCb: ((kind: 'vpe') => void) | null = null;
 
-  setOnRuntimeError(cb: ((kind: 'vpe' | 'gl') => void) | null): void {
+  setOnRuntimeError(cb: ((kind: 'vpe') => void) | null): void {
     this.onRuntimeErrorCb = cb;
   }
 
@@ -169,7 +164,7 @@ export class VideoColorController {
     return this.sessionId > 0 && this.videoSurfaceId !== '';
   }
 
-  getActiveKind(): 'vpe' | 'gl' | '' {
+  getActiveKind(): 'vpe' | '' {
     return this.activeKind;
   }
 
@@ -185,7 +180,7 @@ export class VideoColorController {
     displaySurfaceId: string,
     widthPx: number,
     heightPx: number,
-    kind: 'vpe' | 'gl'
+    kind: 'vpe'
   ): string {
     if (displaySurfaceId === '') {
       return '';
@@ -198,7 +193,7 @@ export class VideoColorController {
     this.detach();
     const safeW: number = Math.max(64, Math.round(Number.isFinite(widthPx) ? widthPx : 1080));
     const safeH: number = Math.max(64, Math.round(Number.isFinite(heightPx) ? heightPx : 608));
-    const nativeMode: number = kind === 'vpe' ? NATIVE_COLOR_MODE_VPE : NATIVE_COLOR_MODE_GL;
+    const nativeMode: number = NATIVE_COLOR_MODE_VPE;
     try {
       const handle: VrSessionHandle = vrRender.createColorSession(displaySurfaceId, safeW, safeH, nativeMode);
       if (handle.sessionId > 0 && handle.videoSurfaceId !== '') {
@@ -267,7 +262,7 @@ export class VideoColorController {
   private startErrorWatch(): void {
     this.stopErrorWatch();
     const sid: number = this.sessionId;
-    const kind: 'vpe' | 'gl' | '' = this.activeKind;
+    const kind: 'vpe' | '' = this.activeKind;
     if (sid <= 0 || kind === '') {
       return;
     }
@@ -309,14 +304,13 @@ export class VideoColorStageHost {
   private videoSurfaceId: string = '';
   private displaySurfaceId: string = '';
   private vpeFailed: boolean = false;
-  private glFailed: boolean = false;
   private lastPrefMode: string = SDR_FULL_COLOR_OFF;
 
   constructor(initialPrefMode: string = SDR_FULL_COLOR_OFF) {
     this.lastPrefMode = normalizeSdrFullColorMode(initialPrefMode);
   }
 
-  setOnRuntimeError(cb: ((kind: 'vpe' | 'gl') => void) | null): void {
+  setOnRuntimeError(cb: ((kind: 'vpe') => void) | null): void {
     this.ctrl.setOnRuntimeError(cb);
   }
 
@@ -334,7 +328,6 @@ export class VideoColorStageHost {
 
   resetFailures(): void {
     this.vpeFailed = false;
-    this.glFailed = false;
   }
 
   resetVpeFailure(): void {
@@ -345,15 +338,12 @@ export class VideoColorStageHost {
     const norm: string = normalizeSdrFullColorMode(rawMode);
     if (norm !== this.lastPrefMode) {
       this.vpeFailed = false;
-      this.glFailed = false;
     }
   }
 
-  markFailed(kind: 'vpe' | 'gl'): void {
+  markFailed(kind: 'vpe'): void {
     if (kind === 'vpe') {
       this.vpeFailed = true;
-    } else {
-      this.glFailed = true;
     }
   }
 
@@ -367,8 +357,7 @@ export class VideoColorStageHost {
       input.audioOnly,
       input.videoW,
       input.videoH,
-      this.vpeFailed,
-      this.glFailed
+      this.vpeFailed
     );
     const prevPlan: EffectiveColorPlan = this.plan;
     const surfaceKindChanged: boolean = nextPlan.surfaceKind !== prevPlan.surfaceKind;
@@ -435,7 +424,6 @@ export class VideoColorStageHost {
     if (resetState) {
       this.plan = createDefaultColorPlan();
       this.vpeFailed = false;
-      this.glFailed = false;
     }
     return this.plan;
   }

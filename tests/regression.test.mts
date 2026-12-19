@@ -178,6 +178,7 @@ import {
   resolveEffectiveVideoPartDurationMs,
   resolveInitialResumeDecision,
   resolveWatchProgressDisplay,
+  sharedWatchProgressIndex,
   shouldApplyCloudV2Resume
 } from '../entry/src/main/ets/core/storage/WatchProgressHelper.ets';
 import {
@@ -484,7 +485,7 @@ import {
   resolvePureColorPlan,
   resolveScopedSdrColorMode,
   SDR_FULL_COLOR_AI_HDR,
-  SDR_FULL_COLOR_GL_VIVID,
+  SDR_FULL_COLOR_MODES,
   SDR_FULL_COLOR_OFF,
   SDR_FULL_COLOR_VPE_BT2020,
   sdrFullColorShortLabel,
@@ -716,6 +717,9 @@ import {
   geoIsShortCommentViewport,
   geoIsVideoCollapsedActive,
   geoIsWideSplitLayout,
+  geoLandscapeFsTopBarSafePad,
+  geoPlayerBottomRow2Layout,
+  geoPlayerControlVerticalMetrics,
   geoPortraitStageHeight,
   geoResolveBottomDualDragStep,
   geoResolveSplitDragStep,
@@ -855,6 +859,26 @@ import {
   storyShouldTopUpFeed,
   storyShouldTriggerPeriodicHeartbeat
 } from '../entry/src/main/ets/feature/story/StoryFeedRules.ets';
+import {
+  STORY_CONTINUATION_MAX_ITEMS,
+  STORY_CONTINUATION_TTL_MS,
+  STORY_DEGRADED_TRACK_PREFIX,
+  StoryContinuationStore,
+  advanceAppFeedCursor,
+  buildAppDisplayIdHeader,
+  buildAppTraceId,
+  buildNativeStoryQueryParams,
+  buildNativeStoryRelateParams,
+  classifyStoryResponseDegradation,
+  createAppFeedCursor,
+  extractAppFeedIdxBounds,
+  extractStoryBatchTrackId,
+  isStoryDegradedTrackId,
+  partitionRcmdCandidates,
+  resolveAppFeedRequestCursor,
+  sanitizeStoryTrackId,
+  selectRcmdBackfill
+} from '../entry/src/main/ets/feature/story/StoryProtocolHelpers.ets';
 import {
   HISTORY_DELETE_GUARD_MS,
   HISTORY_LOCAL_MERGE_WINDOW_SEC,
@@ -6410,23 +6434,27 @@ describe('Suite 39: Mine Top Shortcuts Customization, Balanced Multi-Device Grid
 });
 
 // ============================================================================
-// Suite 40: SDR Full-Color Video Enhancement Rules, Unified Stage Host & Multi-Surface Wiring (#340)
+// Suite 40: SDR Full-Color Video Enhancement Rules, Unified Stage Host & Multi-Surface Wiring (#340 / #463)
 // ============================================================================
-describe('Suite 40: SDR Full-Color Video Enhancement Rules, Unified Stage Host & Multi-Surface Wiring (#340)', () => {
-  it('normalizes modes, enforces VPE 300..3000 edge bounds, formats apply/fallback toasts, and preserves off default', () => {
+describe('Suite 40: SDR Full-Color Video Enhancement Rules, Unified Stage Host & Multi-Surface Wiring (#340 / #463)', () => {
+  it('normalizes modes (retiring legacy gl_vivid -> off), enforces VPE 300..3000 edge bounds, formats toasts, and preserves off default', () => {
+    assert.deepEqual(SDR_FULL_COLOR_MODES, [SDR_FULL_COLOR_OFF, SDR_FULL_COLOR_AI_HDR, SDR_FULL_COLOR_VPE_BT2020]);
+    assert.equal(SDR_FULL_COLOR_MODES.includes('gl_vivid'), false);
+
     assert.equal(normalizeSdrFullColorMode(''), SDR_FULL_COLOR_OFF);
     assert.equal(normalizeSdrFullColorMode('unknown'), SDR_FULL_COLOR_OFF);
     assert.equal(normalizeSdrFullColorMode('ai_hdr'), SDR_FULL_COLOR_AI_HDR);
     assert.equal(normalizeSdrFullColorMode('vpe_bt2020'), SDR_FULL_COLOR_VPE_BT2020);
-    assert.equal(normalizeSdrFullColorMode('gl_vivid'), SDR_FULL_COLOR_GL_VIVID);
+    assert.equal(normalizeSdrFullColorMode('gl_vivid'), SDR_FULL_COLOR_OFF);
 
     assert.equal(sdrFullColorShortLabel('off'), '关闭');
     assert.equal(sdrFullColorShortLabel('ai_hdr'), '系统 AI-HDR');
     assert.equal(sdrFullColorShortLabel('vpe_bt2020'), 'VPE BT.2020');
-    assert.equal(sdrFullColorShortLabel('gl_vivid'), 'GL 全彩模拟');
+    assert.equal(sdrFullColorShortLabel('gl_vivid'), '关闭');
 
-    assert.equal(resolveScopedSdrColorMode('gl_vivid', false), SDR_FULL_COLOR_OFF);
-    assert.equal(resolveScopedSdrColorMode('gl_vivid', true), SDR_FULL_COLOR_GL_VIVID);
+    assert.equal(resolveScopedSdrColorMode('vpe_bt2020', false), SDR_FULL_COLOR_OFF);
+    assert.equal(resolveScopedSdrColorMode('vpe_bt2020', true), SDR_FULL_COLOR_VPE_BT2020);
+    assert.equal(resolveScopedSdrColorMode('gl_vivid', true), SDR_FULL_COLOR_OFF);
 
     assert.equal(isVpeResolutionEligible(0, 0), true);
     assert.equal(isVpeResolutionEligible(1920, 1080), true);
@@ -6436,15 +6464,15 @@ describe('Suite 40: SDR Full-Color Video Enhancement Rules, Unified Stage Host &
     assert.equal(isVpeResolutionEligible(299, 1080), false);
 
     assert.equal(formatSdrColorApplyToast('off', 'off', false), '已关闭全彩视频增强');
+    assert.equal(formatSdrColorApplyToast('gl_vivid', 'off', false), '已关闭全彩视频增强');
     assert.equal(formatSdrColorApplyToast('vpe_bt2020', 'native_hdr', true), '已保存设置（当前为原生 HDR，保持原生画质）');
     assert.equal(formatSdrColorApplyToast('vpe_bt2020', 'ai_hdr', false), '当前视频/设备不支持所选管线，已自动回退：系统 AI-HDR');
-    assert.equal(formatSdrColorApplyToast('gl_vivid', 'gl_vivid', false), '已开启全彩增强：GL 全彩模拟');
+    assert.equal(formatSdrColorApplyToast('ai_hdr', 'ai_hdr', false), '已开启全彩增强：系统 AI-HDR');
     assert.equal(formatSdrColorFallbackToast('vpe', 'ai_hdr'), '硬件 VPE 升转不可用，已回退系统 AI-HDR');
     assert.equal(formatSdrColorFallbackToast('vpe', 'off'), '硬件 VPE 升转不可用，已回退原生画面');
-    assert.equal(formatSdrColorFallbackToast('gl', 'off'), 'GL 全彩增强不可用，已回退原生画面');
   });
 
-  it('resolves AI-HDR, VPE BT.2020 (with 4K/hw/runtime fallback), GL Vivid, native HDR priority & VR/audio isolation', () => {
+  it('resolves AI-HDR, VPE BT.2020 (with 4K/hw/runtime fallback), retires GL Vivid to direct off, and keeps native HDR priority & VR/audio isolation', () => {
     const base = {
       rawMode: SDR_FULL_COLOR_OFF,
       nativeHdrActive: false,
@@ -6454,8 +6482,7 @@ describe('Suite 40: SDR Full-Color Video Enhancement Rules, Unified Stage Host &
       videoH: 1080,
       aiHdrSupported: true,
       vpeHardwareSupported: true,
-      vpeRuntimeFailed: false,
-      glRuntimeFailed: false
+      vpeRuntimeFailed: false
     };
 
     const offPlan = resolvePureColorPlan(base);
@@ -6490,17 +6517,15 @@ describe('Suite 40: SDR Full-Color Video Enhancement Rules, Unified Stage Host &
     assert.equal(vpeRuntimeFallbackOff.surfaceKind, 'direct');
     assert.equal(vpeRuntimeFallbackOff.effectiveMode, 'off');
 
-    const glOk = resolvePureColorPlan({
-      ...base, rawMode: SDR_FULL_COLOR_GL_VIVID, aiHdrSupported: false, vpeHardwareSupported: false
+    // Legacy gl_vivid must always fall back cleanly to direct SDR off (#463)
+    const legacyGl = resolvePureColorPlan({
+      ...base, rawMode: 'gl_vivid', aiHdrSupported: true, vpeHardwareSupported: true
     });
-    assert.deepEqual(glOk, {
-      surfaceKind: 'gl', hdrBrightness: 0.0, hdrKind: 'default', wantWideGamut: true, effectiveMode: 'gl_vivid'
+    assert.deepEqual(legacyGl, {
+      surfaceKind: 'direct', hdrBrightness: 0.0, hdrKind: 'default', wantWideGamut: false, effectiveMode: 'off'
     });
-    const glFail = resolvePureColorPlan({ ...base, rawMode: SDR_FULL_COLOR_GL_VIVID, glRuntimeFailed: true });
-    assert.equal(glFail.surfaceKind, 'direct');
-    assert.equal(glFail.effectiveMode, 'off');
 
-    const nativeWin = resolvePureColorPlan({ ...base, rawMode: SDR_FULL_COLOR_GL_VIVID, nativeHdrActive: true });
+    const nativeWin = resolvePureColorPlan({ ...base, rawMode: SDR_FULL_COLOR_VPE_BT2020, nativeHdrActive: true });
     assert.deepEqual(nativeWin, {
       surfaceKind: 'direct', hdrBrightness: 1.0, hdrKind: 'default', wantWideGamut: true, effectiveMode: 'native_hdr'
     });
@@ -6511,7 +6536,8 @@ describe('Suite 40: SDR Full-Color Video Enhancement Rules, Unified Stage Host &
     assert.equal(audioIso.surfaceKind, 'direct');
     assert.equal(audioIso.effectiveMode, 'off');
 
-    assert.equal(sdrFullColorStatusHint('gl_vivid', 'gl_vivid', true), '原生 HDR 优先生效中');
+    assert.equal(sdrFullColorStatusHint('gl_vivid', 'off', true), '原生 HDR 优先生效中');
+    assert.equal(sdrFullColorStatusHint('gl_vivid', 'off', false), '默认关闭 · 原生 SDR');
     assert.equal(sdrFullColorStatusHint('vpe_bt2020', 'ai_hdr', false), '当前回退：系统 AI-HDR');
     assert.equal(sdrFullColorStatusHint('off', 'off', false), '默认关闭 · 原生 SDR');
   });
@@ -6521,7 +6547,7 @@ describe('Suite 40: SDR Full-Color Video Enhancement Rules, Unified Stage Host &
     assert.equal(classifyPrefsFieldDomain('sdrFullColorStory'), 'playback');
     assert.equal(classifyPrefsFieldDomain('sdrFullColorPip'), 'playback');
     const prevObj = { sdrFullColorMode: 'off', sdrFullColorStory: true, sdrFullColorPip: true };
-    const nextObj = { sdrFullColorMode: 'gl_vivid', sdrFullColorStory: true, sdrFullColorPip: true };
+    const nextObj = { sdrFullColorMode: 'vpe_bt2020', sdrFullColorStory: true, sdrFullColorPip: true };
     const domains = computeChangedPrefsDomains(prevObj, nextObj);
     assert.equal(domains.playback, true);
     assert.equal(domains.general, false);
@@ -8720,7 +8746,9 @@ describe('Suite 52: Story Action Rail Reply & Favorite Counts, Comment Sync & De
 
     assert.equal(feedSrc.includes('parseOptionalCount(rawStoryReply)'), true);
     assert.equal(feedSrc.includes('parseOptionalCount(rawStoryFav)'), true);
-    assert.equal(feedSrc.includes("'pull': (isInitialPull || safeDisplayId <= 1) ? '1' : '0'"), true);
+    assert.equal(feedSrc.includes('buildNativeStoryQueryParams('), true);
+    const storyProtoSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryProtocolHelpers.ets'), 'utf8');
+    assert.equal(storyProtoSrc.includes("'pull': initPull ? '1' : '0'"), true);
 
     assert.equal(cacheSrc.includes('replyCount: src.replyCount'), true);
     assert.equal(cacheSrc.includes('favoriteCount: src.favoriteCount'), true);
@@ -20810,5 +20838,655 @@ describe('Suite 114: LivePlayerPage & StoryCommentSheet Real-Time Viewport Sync,
     const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
     assert.equal(emojiRe.test(liveSrc), false, 'LivePlayerPage.ets must contain zero literal Emoji');
     assert.equal(emojiRe.test(storyCmtSrc), false, 'StoryCommentSheet.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 115: Retire GL Full-Color Simulation Mode & Legacy Migration Guard (#463)
+// ============================================================================
+describe('Suite 115: Retire GL Full-Color Simulation Mode & Legacy Migration Guard (#463)', () => {
+  it('removes GL mode from UI/registry/stages/native C++ and normalizes legacy gl_vivid prefs to off across all paths', () => {
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/VideoColorRules.ets'), 'utf8');
+    const ctrlSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/VideoColorController.ets'), 'utf8');
+    const surfSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/ColorSurfaceView.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const setSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+    const regSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+    const moreSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const slideSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StorySlideAndHelpers.ets'), 'utf8');
+    const pipSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/InAppPip.ets'), 'utf8');
+    const cppSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/cpp/video_color_enhancer.cpp'), 'utf8');
+    const hppSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/cpp/video_color_enhancer.h'), 'utf8');
+
+    // Pure rules & prefs migration: legacy gl_vivid always falls back to off on load & save
+    assert.deepEqual(SDR_FULL_COLOR_MODES, ['off', 'ai_hdr', 'vpe_bt2020']);
+    assert.equal(normalizeSdrFullColorMode('gl_vivid'), 'off');
+    assert.equal(rulesSrc.includes('SDR_FULL_COLOR_GL_VIVID'), false, 'VideoColorRules must retire SDR_FULL_COLOR_GL_VIVID');
+    assert.equal(prefsSrc.includes("rawSdrColor === 'gl_vivid'"), false, 'PrefsStore load must not keep legacy gl_vivid');
+    assert.equal(prefsSrc.includes('out.sdrFullColorMode = normalizeSdrFullColorMode(rawSdrColor);'), true);
+    assert.equal(prefsSrc.includes('next.sdrFullColorMode = normalizeSdrFullColorMode(next.sdrFullColorMode);'), true);
+
+    // Settings UI, Search Registry & More Options Sheet must not expose GL simulation option
+    assert.equal(setSrc.includes('GL 全彩模拟'), false, 'SettingsPlayerPages must remove GL option');
+    assert.equal(setSrc.includes('SDR_FULL_COLOR_GL_VIVID'), false, 'SettingsPlayerPages must remove SDR_FULL_COLOR_GL_VIVID');
+    assert.equal(regSrc.includes('GL 全彩模拟'), false, 'SettingsRegistry must remove GL title');
+    assert.equal(moreSrc.includes('SDR_FULL_COLOR_MODES'), true, 'PlayerMoreOptionsSheet drives pills from SDR_FULL_COLOR_MODES');
+
+    // All 4 playback surfaces + controller + surface view must not mount or dispatch GL color surface
+    assert.equal(ctrlSrc.includes('NATIVE_COLOR_MODE_GL'), false);
+    assert.equal(surfSrc.includes("'gl'"), false);
+    assert.equal(playerSrc.includes('balabala_color_gl'), false);
+    assert.equal(playerSrc.includes('VPE / GL 全彩增强'), false);
+    assert.equal(liveSrc.includes('live_color_gl'), false);
+    assert.equal(slideSrc.includes('story_gl_'), false);
+    assert.equal(storySrc.includes('colorGlFailed'), false);
+    assert.equal(pipSrc.includes('balabala_inapp_pip_gl'), false);
+
+    // Native C++ layer must reject non-VPE modes and retire GlColorSession
+    assert.equal(cppSrc.includes('GlColorSession'), false);
+    assert.equal(hppSrc.includes('GlColorSession'), false);
+    assert.equal(hppSrc.includes('kColorModeGlVivid'), false);
+    assert.equal(cppSrc.includes('mode != kColorModeVpeBt2020'), true);
+
+    // Zero literal Emoji in all modified modules
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['VideoColorRules.ets', rulesSrc],
+      ['VideoColorController.ets', ctrlSrc],
+      ['ColorSurfaceView.ets', surfSrc],
+      ['video_color_enhancer.cpp', cppSrc],
+      ['video_color_enhancer.h', hppSrc]
+    ]) {
+      assert.equal(emojiRe.test(src), false, `${name} must contain zero literal Emoji`);
+    }
+  });
+});
+
+// ============================================================================
+// Suite 116: Story Protocol Alignment, Dual-End App Cursor, Continuation Queue, 30-Day Watched Dedup & PlayerPage Heartbeat track_id (#481)
+// ============================================================================
+describe('Suite 116: Story Protocol Alignment, Dual-End App Cursor, Continuation Queue, 30-Day Watched Dedup & PlayerPage Heartbeat track_id (#481)', () => {
+  it('builds official-aligned /x/v2/feed/index/story & relate/story params, carries trackid, and strips gateway_fallback', () => {
+    const initNoSeed = buildNativeStoryQueryParams({
+      displayId: 1,
+      isInitialPull: true,
+      anchorAid: 0,
+      anchorCid: 0,
+      anchorBvid: '',
+      trackId: '',
+      accessKey: 'ak_123',
+      statistics: '{"appId":1}'
+    });
+    assert.equal(initNoSeed['pull'], '1');
+    assert.equal(initNoSeed['video_mode'], '1');
+    assert.equal(initNoSeed['vm'], undefined, 'bogus vm param must be removed in favor of video_mode=1');
+    assert.equal(initNoSeed['contain'], 'false');
+    assert.equal(initNoSeed['request_from'], '0');
+    assert.equal(initNoSeed['voice_balance'], '1');
+    assert.equal(initNoSeed['open_event'], 'cold');
+    assert.equal(initNoSeed['from'], '6');
+    assert.equal(initNoSeed['spmid'], 'main.switch-mode.story.0');
+    assert.equal(initNoSeed['access_key'], 'ak_123');
+    assert.equal(initNoSeed['trackid'], undefined);
+
+    const nextSeeded = buildNativeStoryQueryParams({
+      displayId: 3,
+      isInitialPull: false,
+      anchorAid: 112233,
+      anchorCid: 445566,
+      anchorBvid: 'BV1xx411c7mD',
+      trackId: 'story_0.router-story-123.1700000000.1',
+      accessKey: 'ak_123',
+      statistics: '{"appId":1}'
+    });
+    assert.equal(nextSeeded['pull'], '0');
+    assert.equal(nextSeeded['request_from'], '1');
+    assert.equal(nextSeeded['aid'], '112233');
+    assert.equal(nextSeeded['cid'], '445566');
+    assert.equal(nextSeeded['bvid'], 'BV1xx411c7mD');
+    assert.equal(nextSeeded['trackid'], 'story_0.router-story-123.1700000000.1');
+    assert.equal(nextSeeded['open_event'], undefined, 'subsequent pages must not repeat open_event=cold');
+
+    // gateway_fallback_* track_ids must NEVER be echoed back as trackid
+    const degradedTrackReq = buildNativeStoryQueryParams({
+      displayId: 2,
+      isInitialPull: false,
+      anchorAid: 0,
+      anchorCid: 0,
+      anchorBvid: '',
+      trackId: STORY_DEGRADED_TRACK_PREFIX + '1700000000.0',
+      accessKey: 'ak_123',
+      statistics: '{"appId":1}'
+    });
+    assert.equal(degradedTrackReq['trackid'], undefined);
+    assert.equal(isStoryDegradedTrackId('gateway_fallback_999'), true);
+    assert.equal(sanitizeStoryTrackId('gateway_fallback_999'), '');
+    assert.equal(sanitizeStoryTrackId('story_normal_123'), 'story_normal_123');
+
+    // extractStoryBatchTrackId picks last non-degraded track_id
+    const extracted = extractStoryBatchTrackId([
+      { id: '1', bvid: 'BV1a', aid: 1, cid: 1, title: '', cover: '', ownerName: '', ownerMid: 1, ownerFace: '', viewCount: 0, danmakuCount: 0, likeCount: 0, duration: 10, pubdate: 0, tname: '', badgeText: '', isLive: false, roomId: 0, progressSec: 0, trackId: 'story_good_1' },
+      { id: '2', bvid: 'BV1b', aid: 2, cid: 2, title: '', cover: '', ownerName: '', ownerMid: 1, ownerFace: '', viewCount: 0, danmakuCount: 0, likeCount: 0, duration: 10, pubdate: 0, tname: '', badgeText: '', isLive: false, roomId: 0, progressSec: 0, trackId: 'gateway_fallback_2' }
+    ]);
+    assert.equal(extracted, 'story_good_1');
+
+    // relate/story params & trace/display-id headers
+    const rel = buildNativeStoryRelateParams({ anchorAid: 98765, displayId: 2, accessKey: 'ak_x', statistics: '{"appId":1}' });
+    assert.equal(rel['aid'], '98765');
+    assert.equal(rel['video_mode'], '1');
+    assert.equal(rel['pull'], '1');
+    assert.equal(rel['access_key'], 'ak_x');
+    assert.match(buildAppTraceId(), /^[0-9a-f]{16}:[0-9a-f]{8}:0:0$/);
+    assert.equal(buildAppDisplayIdHeader('XY123456', 1700000000), 'XY123456-1700000000');
+  });
+
+  it('distinguishes guest_auth_degraded (mid=0) from router_fallback (gateway_fallback_* without mid=0) so valid access_key is preserved', () => {
+    const authFailRaw = {
+      data: {
+        items: [
+          { uri: 'bilibili://story/1001?mid=0&player_preload=1', track_id: 'story_x' },
+          { uri: 'bilibili://story/1002?player_preload=%5Cu0026mid%3D0', track_id: 'story_y' }
+        ]
+      }
+    };
+    assert.equal(classifyStoryResponseDegradation(authFailRaw as never, 42000), 'guest_auth_degraded');
+
+    const routerFallbackRaw = {
+      data: {
+        items: [
+          { uri: 'bilibili://story/1001?mid=42000', track_id: 'gateway_fallback_1001' },
+          { uri: 'bilibili://story/1002', track_id: 'gateway_fallback_1002' }
+        ]
+      }
+    };
+    assert.equal(classifyStoryResponseDegradation(routerFallbackRaw as never, 42000), 'router_fallback');
+
+    const healthyRaw = {
+      data: {
+        items: [
+          { uri: 'bilibili://story/1001?mid=42000', track_id: 'story_0.router.1' }
+        ]
+      }
+    };
+    assert.equal(classifyStoryResponseDegradation(healthyRaw as never, 42000), 'ok');
+  });
+
+  it('advances dual-end /x/v2/feed/index cursors monotonically without backward overlap on refresh or loadMore', () => {
+    const cursor = createAppFeedCursor('sess_home');
+    const reqCold = resolveAppFeedRequestCursor(cursor, true);
+    assert.equal(reqCold.idx, '0');
+    assert.equal(reqCold.pull, 'true');
+    assert.equal(reqCold.flush, '0');
+    assert.equal(reqCold.loginEvent, '1');
+
+    const coldBounds = extractAppFeedIdxBounds([
+      { card_goto: 'ad_web', idx: 1797592897 },
+      { card_goto: 'av', idx: 1797592892 },
+      { card_goto: 'live', idx: 1797592887 }
+    ]);
+    assert.equal(coldBounds.firstIdx, 1797592897);
+    assert.equal(coldBounds.lastIdx, 1797592887);
+    advanceAppFeedCursor(cursor, coldBounds, true, true);
+    assert.equal(cursor.topIdx, 1797592897);
+    assert.equal(cursor.bottomIdx, 1797592887);
+    assert.equal(cursor.started, true);
+
+    const reqRefresh = resolveAppFeedRequestCursor(cursor, true);
+    assert.equal(reqRefresh.idx, '1797592897');
+    assert.equal(reqRefresh.pull, 'true');
+    assert.equal(reqRefresh.flush, '6');
+    assert.equal(reqRefresh.loginEvent, '2');
+    advanceAppFeedCursor(cursor, extractAppFeedIdxBounds([{ idx: 1797592910 }, { idx: 1797592901 }]), true, true);
+    assert.equal(cursor.topIdx, 1797592910);
+    assert.equal(cursor.bottomIdx, 1797592887, 'refresh must not raise bottomIdx');
+
+    const reqMore = resolveAppFeedRequestCursor(cursor, false);
+    assert.equal(reqMore.idx, '1797592887');
+    assert.equal(reqMore.pull, 'false');
+    assert.equal(reqMore.flush, '8');
+    advanceAppFeedCursor(cursor, extractAppFeedIdxBounds([{ idx: 1797592886 }, { idx: 1797592877 }]), false, true);
+    assert.equal(cursor.topIdx, 1797592910, 'loadMore must not lower topIdx');
+    assert.equal(cursor.bottomIdx, 1797592877);
+  });
+
+  it('partitions Home Recommend strictly into fresh / reImpression / watched and never leaks watched into non-empty backfill', () => {
+    const items = [
+      { key: 'BV1fresh1' },
+      { key: 'BV1watchedOld' },
+      { key: 'BV1impOld' },
+      { key: 'BV1impNew' },
+      { key: 'BV1watchedNew' }
+    ];
+    const watched = new Set<string>(['BV1watchedOld', 'BV1watchedNew']);
+    const impressions = new Set<string>(['BV1impOld', 'BV1impNew', 'BV1watchedOld']);
+    const part = partitionRcmdCandidates(
+      items,
+      (x) => x.key,
+      undefined,
+      watched,
+      impressions,
+      new Set<string>(),
+      new Set<string>(),
+      new Set<string>()
+    );
+    assert.deepEqual(part.fresh.map((x) => x.key), ['BV1fresh1']);
+    assert.deepEqual(part.reImpression.map((x) => x.key), ['BV1impOld', 'BV1impNew']);
+    assert.deepEqual(part.watched.map((x) => x.key), ['BV1watchedOld', 'BV1watchedNew']);
+
+    const tsMap: Record<string, number> = {
+      BV1impOld: 100,
+      BV1impNew: 500,
+      BV1watchedOld: 50,
+      BV1watchedNew: 900
+    };
+    const already = new Set<string>(['BV1fresh1']);
+    const filled = selectRcmdBackfill(
+      1, 8, 12,
+      part.reImpression,
+      part.watched,
+      (x) => x.key,
+      already,
+      (k) => tsMap[k] ?? 0,
+      6
+    );
+    assert.deepEqual(filled.map((x) => x.key), ['BV1impOld', 'BV1impNew']);
+
+    const filledNoImp = selectRcmdBackfill(
+      1, 8, 12,
+      [],
+      part.watched,
+      (x) => x.key,
+      new Set<string>(['BV1fresh1']),
+      (k) => tsMap[k] ?? 0,
+      6
+    );
+    assert.deepEqual(filledNoImp, []);
+
+    const emergency = selectRcmdBackfill(
+      0, 8, 12,
+      [],
+      part.watched,
+      (x) => x.key,
+      new Set<string>(),
+      (k) => tsMap[k] ?? 0,
+      1
+    );
+    assert.deepEqual(emergency.map((x) => x.key), ['BV1watchedOld']);
+  });
+
+  it('preserves Story unseen tail in StoryContinuationStore across short exits with account isolation, TTL, and live filter', () => {
+    const store = new StoryContinuationStore();
+    const makeItem = (n: number) => ({
+      id: 'st_' + n, bvid: 'BV1Tail0000' + n, aid: 1000 + n, cid: 2000 + n,
+      title: 'T' + n, cover: '', ownerName: 'U', ownerMid: n, ownerFace: '',
+      viewCount: 1, danmakuCount: 0, likeCount: 0, duration: 30, pubdate: 0,
+      tname: '', badgeText: '', isLive: false, roomId: 0, progressSec: 0
+    });
+    const list = [makeItem(0), makeItem(1), makeItem(2), makeItem(3), makeItem(4)];
+    const t0 = 1_700_000_000_000;
+    store.save('u_88', list, 1, 'story_track_ok', 1004, t0);
+
+    assert.equal(store.claim('u_99', () => false, t0 + 5000), null);
+
+    store.save('u_88', list, 1, 'gateway_fallback_bad', 1004, t0);
+    const snap = store.claim('u_88', (it) => it.bvid === 'BV1Tail00003', t0 + 60_000);
+    assert.ok(snap !== null);
+    assert.deepEqual(snap.items.map((x) => x.bvid), ['BV1Tail00002', 'BV1Tail00004']);
+    assert.equal(snap.lastTrackId, '', 'degraded trackId must be stripped on save');
+    assert.equal(snap.lastAnchorAid, 1004);
+
+    assert.equal(store.claim('u_88', () => false, t0 + 61_000), null);
+
+    store.save('u_88', list, 0, 'story_track_ok', 1004, t0);
+    assert.equal(store.claim('u_88', () => false, t0 + STORY_CONTINUATION_TTL_MS + 1), null);
+    assert.equal(STORY_CONTINUATION_MAX_ITEMS, 40);
+  });
+
+  it('isolates 30-day PrefsStore recentWatched from Home rcmd impression overflow, merges cloud/progress history, and keeps guest isolated', () => {
+    const store = new Map<string, string>();
+    const mockPref = {
+      getSync(key: string, def: string) { return store.has(key) ? store.get(key)! : def; },
+      putSync(key: string, val: string) { store.set(key, String(val)); },
+      flushSync() {},
+      flush() { return Promise.resolve(); }
+    };
+    const ps = PrefsStore as unknown as Record<string, unknown>;
+    const origPref = ps['pref'];
+    const origLoaded = ps['recentSeenLoaded'];
+    const origId = ps['recentSeenIdentity'];
+    const origDirty = ps['recentSeenDirty'];
+    const origStory = new Map(ps['recentSeenStory'] as Map<string, number>);
+    const origRcmd = new Map(ps['recentSeenRcmd'] as Map<string, number>);
+    const origWatched = new Map(ps['recentWatched'] as Map<string, number>);
+    const origProg = ps['cachedProgressMap'];
+    const origHist = ps['cachedLocalHistory'];
+
+    try {
+      ps['pref'] = mockPref;
+      ps['cachedProgressMap'] = { 'BV1LocalProg1': 45, '__done_BV1LocalDone1': 1, 'BV1PartOnly:999': 12 };
+      ps['cachedLocalHistory'] = [{ id: 'h1', bvid: 'BV1LocalHist1', aid: 111 }];
+      PrefsStore.clearRecentSeen();
+      sharedWatchProgressIndex.clearAll();
+
+      PrefsStore.markVideoWatched('u_481', 'bv1WatchedHero', true);
+      const flood: string[] = [];
+      for (let i = 0; i < 900; i++) {
+        flood.push('BV1FloodImp' + String(i));
+      }
+      PrefsStore.markRecentSeen('rcmd', 'u_481', flood, false);
+      const rcmdAfterFlood = PrefsStore.getRecentSeenKeys('rcmd', 'u_481');
+      assert.equal(rcmdAfterFlood.has('BV1WatchedHero'), false, 'rcmd impression ring buffer evicts old entries at 800');
+
+      sharedWatchProgressIndex.ingestCloudItems('u_481', [
+        { bvid: 'bv1CloudOtherDev', cid: 1, progressSec: 30, durationSec: 120, completed: false }
+      ]);
+      assert.equal(sharedWatchProgressIndex.getKnownBvids('u_481').includes('BV1CloudOtherDev'), true);
+
+      PrefsStore.ingestCloudWatchedKeys('u_481', ['bv1CloudIngested1'], true);
+      PrefsStore.flushRecentSeenImmediate();
+
+      const watchedUser = PrefsStore.getWatchedKeys('u_481');
+      assert.equal(watchedUser.has('BV1WatchedHero'), true, '30-day recentWatched must survive Home impression overflow');
+      assert.equal(watchedUser.has('BV1CloudIngested1'), true);
+      assert.equal(watchedUser.has('BV1CloudOtherDev'), true);
+      assert.equal(watchedUser.has('BV1LocalProg1'), true);
+      assert.equal(watchedUser.has('BV1LocalDone1'), true);
+      assert.equal(watchedUser.has('BV1LocalHist1'), true);
+
+      const watchedGuest = PrefsStore.getWatchedKeys('guest');
+      assert.equal(watchedGuest.has('BV1WatchedHero'), false);
+      assert.equal(watchedGuest.has('BV1CloudOtherDev'), false);
+      assert.equal(watchedGuest.has('BV1LocalHist1'), false);
+      assert.equal(watchedGuest.has('BV1LocalProg1'), false);
+
+      ps['recentSeenLoaded'] = false;
+      ps['recentSeenIdentity'] = '';
+      (ps['recentSeenStory'] as Map<string, number>).clear();
+      (ps['recentSeenRcmd'] as Map<string, number>).clear();
+      (ps['recentWatched'] as Map<string, number>).clear();
+      const restoredWatched = PrefsStore.getWatchedKeys('u_481');
+      assert.equal(restoredWatched.has('BV1WatchedHero'), true);
+      assert.equal(restoredWatched.has('BV1CloudIngested1'), true);
+    } finally {
+      if ((ps['recentSeenFlushTimer'] as number) >= 0) {
+        clearTimeout(ps['recentSeenFlushTimer'] as number);
+        ps['recentSeenFlushTimer'] = -1;
+      }
+      ps['pref'] = origPref;
+      ps['recentSeenLoaded'] = origLoaded;
+      ps['recentSeenIdentity'] = origId;
+      ps['recentSeenDirty'] = origDirty;
+      ps['recentSeenStory'] = origStory;
+      ps['recentSeenRcmd'] = origRcmd;
+      ps['recentWatched'] = origWatched;
+      ps['cachedProgressMap'] = origProg;
+      ps['cachedLocalHistory'] = origHist;
+      sharedWatchProgressIndex.clearAll();
+    }
+  });
+
+  it('enforces whole-repo #481 wiring across BiliFeedApi, HomeRcmdCache, WatchProgressSync, BiliVideoActionApi, StorySlideAndHelpers, StoryPage & sibling PlayerPage heartbeat track_id', () => {
+    const protoSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryProtocolHelpers.ets'), 'utf8');
+    const feedSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliFeedApi.ets'), 'utf8');
+    const cacheSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/HomeRcmdCache.ets'), 'utf8');
+    const syncSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/WatchProgressSync.ets'), 'utf8');
+    const actionSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliVideoActionApi.ets'), 'utf8');
+    const slideSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StorySlideAndHelpers.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+
+    assert.equal(feedSrc.includes('buildNativeStoryQueryParams('), true);
+    assert.equal(feedSrc.includes('/x/v2/feed/index/relate/story'), true);
+    assert.equal(feedSrc.includes('classifyStoryResponseDegradation('), true);
+    assert.equal(feedSrc.includes('homeAppCursor: AppFeedCursorState'), true);
+    assert.equal(feedSrc.includes('storyAppCursor: AppFeedCursorState'), true);
+    assert.equal(feedSrc.includes('resolveAppFeedRequestCursor('), true);
+    assert.equal(feedSrc.includes('extractAppFeedIdxBounds('), true);
+    assert.equal(feedSrc.includes('advanceAppFeedCursor('), true);
+    assert.equal(feedSrc.includes('partitionRcmdCandidates<VideoCardItem>('), true);
+    assert.equal(feedSrc.includes('selectRcmdBackfill<VideoCardItem>('), true);
+    assert.equal(feedSrc.includes('WatchProgressSync.syncCloudHistoryForDedup()'), true);
+    assert.equal(feedSrc.includes("headers['display-id']"), true);
+    assert.equal(feedSrc.includes("'x-bili-trace-id'"), true);
+
+    assert.equal(cacheSrc.includes('PrefsStore.getWatchedKeys('), true);
+    assert.equal(cacheSrc.includes('WatchProgressSync.syncCloudHistoryForDedup()'), true);
+    assert.equal(syncSrc.includes('PrefsStore.ingestCloudWatchedKeys('), true);
+    assert.equal(syncSrc.includes('static syncCloudHistoryForDedup(): void'), true);
+    assert.equal(actionSrc.includes("hbForm['track_id'] = cleanTrack"), true);
+    assert.equal(slideSrc.includes('PrefsStore.markVideoWatched(identity, key, persist)'), true);
+    assert.equal(storySrc.includes('StoryContinuationStore.shared.claim('), true);
+    assert.equal(storySrc.includes('StoryContinuationStore.shared.save('), true);
+    assert.equal(playerSrc.includes('BiliVideoApi.reportHeartbeat(this.currentBvid, this.currentCid, -1, durSec, this.currentTrackId)'), true);
+    assert.equal(playerSrc.includes('BiliVideoApi.reportHeartbeat(this.currentBvid, this.currentCid, reportSec, durSec, this.currentTrackId)'), true);
+    assert.equal(playerSrc.includes('BiliVideoApi.reportHeartbeat(this.currentBvid, this.currentCid, sec, tickDurSec, this.currentTrackId)'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(protoSrc), false, 'StoryProtocolHelpers.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 117: High UI Scale (>100%) Player Controls Non-Offset & Non-Clipping + LivePlayerPage #475 Coexistence (#495)
+// ============================================================================
+describe('Suite 117: High UI Scale (>100%) Player Controls Non-Offset & Non-Clipping + LivePlayerPage #475 Coexistence (#495)', () => {
+  it('fits vertical portrait and landscape control budgets across 105%-125% uiScale while keeping 100% unchanged', () => {
+    const normPort = geoPlayerControlVerticalMetrics({
+      stageH: 210,
+      isFullscreen: false,
+      isWideFullscreenBar: false,
+      topPadVp: 4,
+      bottomPadVp: 8,
+      ctrlTopRowH: 32,
+      hasTopSecondRow: true,
+      hasVrRow: false,
+      hasChapters: false,
+      hasHighEnergy: false,
+      useTwoRowBottomBar: true,
+      hideProgressBar: false,
+      useNativeGlass: true,
+      ctrlBotPlaySize: 32,
+      ctrlBotFsHeight: 34
+    });
+    assert.equal(normPort.tightStage, false);
+    assert.equal(normPort.topPadBottom, 10);
+    assert.equal(normPort.bottomPadTop, 10);
+    assert.equal(normPort.bottomPadBottom, 8);
+    assert.equal(normPort.sliderRowHeight, 28);
+    assert.equal(normPort.row2HostHeight, 46);
+
+    for (const stageH of [180, 184, 191, 196]) {
+      const m = geoPlayerControlVerticalMetrics({
+        stageH,
+        isFullscreen: false,
+        isWideFullscreenBar: false,
+        topPadVp: 4,
+        bottomPadVp: 8,
+        ctrlTopRowH: 32,
+        hasTopSecondRow: true,
+        hasVrRow: false,
+        hasChapters: true,
+        hasHighEnergy: true,
+        useTwoRowBottomBar: true,
+        hideProgressBar: false,
+        useNativeGlass: true,
+        ctrlBotPlaySize: 32,
+        ctrlBotFsHeight: 34
+      });
+      assert.equal(m.tightStage, true, `portrait stageH=${stageH} must enter tightStage`);
+      assert.ok(
+        m.estimatedTotalHeight <= stageH,
+        `portrait stageH=${stageH} total controls (${m.estimatedTotalHeight}vp) must fit within stageH`
+      );
+    }
+
+    for (const stageH of [288, 300, 312, 327]) {
+      const topPad = geoLandscapeFsTopBarSafePad(
+        makeVp({ winW: 640, winH: stageH, isFullscreen: true, topInset: 29 }),
+        29,
+        false
+      );
+      assert.equal(topPad, 33, 'scaled landscape status bar (29vp) must not be inflated to 38vp');
+      const m = geoPlayerControlVerticalMetrics({
+        stageH,
+        isFullscreen: true,
+        isWideFullscreenBar: true,
+        topPadVp: topPad,
+        bottomPadVp: 14,
+        ctrlTopRowH: 42,
+        hasTopSecondRow: true,
+        hasVrRow: false,
+        hasChapters: true,
+        hasHighEnergy: true,
+        useTwoRowBottomBar: true,
+        hideProgressBar: false,
+        useNativeGlass: true,
+        ctrlBotPlaySize: 44,
+        ctrlBotFsHeight: 42
+      });
+      assert.equal(m.tightStage, true, `landscape stageH=${stageH} must enter tightStage`);
+      assert.ok(
+        m.estimatedTotalHeight <= stageH,
+        `landscape stageH=${stageH} total controls (${m.estimatedTotalHeight}vp) must fit within stageH`
+      );
+    }
+  });
+
+  it('prevents Row 2 horizontal overflow and fs-toggle clipping across 110%-125% landscape and portrait fullscreen', () => {
+    const ls100 = geoPlayerBottomRow2Layout({
+      stageW: 823,
+      sidePadLeft: 22,
+      sidePadRight: 22,
+      isFullscreen: true,
+      isWideFullscreenBar: true,
+      canSwitchEpisode: true,
+      episodeBadgeLen: '选集 1/52'.length,
+      hasMergedDanmaku: true,
+      hasSendDmOnly: false,
+      hasQuality: true,
+      qualityBadgeLen: '1080P'.length,
+      hasSpeed: true,
+      hasSubtitle: true,
+      hasAspect: false,
+      hasCast: false,
+      hasOrientSwitch: false,
+      orientHasLabel: false
+    });
+    assert.equal(ls100.compactTier, 0);
+    assert.equal(ls100.rowSpace, 10);
+    assert.equal(ls100.pillPadH, 13);
+    assert.equal(ls100.showSendDmLabel, true);
+    assert.equal(ls100.compactSubtitleLabel, false);
+    assert.ok(ls100.estimatedWidth <= ls100.usableWidth);
+
+    const ls120 = geoPlayerBottomRow2Layout({
+      stageW: 720,
+      sidePadLeft: 22,
+      sidePadRight: 22,
+      isFullscreen: true,
+      isWideFullscreenBar: true,
+      canSwitchEpisode: true,
+      episodeBadgeLen: '选集 1/52'.length,
+      hasMergedDanmaku: true,
+      hasSendDmOnly: false,
+      hasQuality: true,
+      qualityBadgeLen: '1080P'.length,
+      hasSpeed: true,
+      hasSubtitle: true,
+      hasAspect: false,
+      hasCast: false,
+      hasOrientSwitch: false,
+      orientHasLabel: false
+    });
+    assert.equal(ls120.compactTier, 1);
+    assert.equal(ls120.showSendDmLabel, true);
+    assert.equal(ls120.fsBtnWidth, 44);
+    assert.ok(ls120.estimatedWidth <= ls120.usableWidth, `720vp row2 (${ls120.estimatedWidth}) must fit usable (${ls120.usableWidth})`);
+
+    for (const stageW of [667, 640]) {
+      const m = geoPlayerBottomRow2Layout({
+        stageW,
+        sidePadLeft: 22,
+        sidePadRight: 22,
+        isFullscreen: true,
+        isWideFullscreenBar: true,
+        canSwitchEpisode: true,
+        episodeBadgeLen: '选集 12/56'.length,
+        hasMergedDanmaku: true,
+        hasSendDmOnly: false,
+        hasQuality: true,
+        qualityBadgeLen: '4K HDR'.length,
+        hasSpeed: true,
+        hasSubtitle: true,
+        hasAspect: false,
+        hasCast: false,
+        hasOrientSwitch: true,
+        orientHasLabel: true
+      });
+      assert.ok(m.fsBtnWidth >= 36, `stageW=${stageW} must preserve clickable fs toggle width`);
+      assert.ok(m.estimatedWidth <= m.usableWidth, `stageW=${stageW} row2 (${m.estimatedWidth}) must fit usable (${m.usableWidth})`);
+    }
+
+    for (const stageW of [327, 288]) {
+      const m = geoPlayerBottomRow2Layout({
+        stageW,
+        sidePadLeft: 10,
+        sidePadRight: 10,
+        isFullscreen: true,
+        isWideFullscreenBar: false,
+        canSwitchEpisode: true,
+        episodeBadgeLen: '选集 1/52'.length,
+        hasMergedDanmaku: true,
+        hasSendDmOnly: false,
+        hasQuality: false,
+        qualityBadgeLen: 0,
+        hasSpeed: true,
+        hasSubtitle: true,
+        hasAspect: false,
+        hasCast: false,
+        hasOrientSwitch: false,
+        orientHasLabel: false
+      });
+      assert.equal(m.compactTier, 3);
+      assert.ok(m.fsBtnWidth >= 34);
+      assert.ok(m.estimatedWidth <= m.usableWidth, `portrait fs stageW=${stageW} row2 (${m.estimatedWidth}) must fit usable (${m.usableWidth})`);
+    }
+  });
+
+  it('guards Stack top/bottom anchoring in PlayerPage & LivePlayerPage (preserving #475 bottom safe padding), custom density fallback in AppCtx/SafeArea, and zero Emoji (#495)', () => {
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const geoSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerLayoutGeometry.ets'), 'utf8');
+    const appCtxSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/AppCtx.ets'), 'utf8');
+    const safeAreaSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/SafeArea.ets'), 'utf8');
+
+    assert.equal(playerSrc.includes('geoPlayerControlVerticalMetrics('), true);
+    assert.equal(playerSrc.includes('geoPlayerBottomRow2Layout('), true);
+    const ctrlOverlayStart = playerSrc.indexOf('if (this.controlsVisible && !this.screenLocked && !this.isVideoCollapsedActive())');
+    assert.ok(ctrlOverlayStart > 0);
+    const ctrlOverlayChunk = playerSrc.slice(ctrlOverlayStart, ctrlOverlayStart + 900);
+    assert.equal(ctrlOverlayChunk.includes('Stack({ alignContent: Alignment.Top })'), true);
+    assert.equal(ctrlOverlayChunk.includes('Stack({ alignContent: Alignment.Bottom })'), true);
+    assert.equal(ctrlOverlayChunk.includes('FlexAlign.SpaceBetween'), false, 'controls overlay must not use SpaceBetween Column that pushes BottomBar past stageH');
+
+    const liveStart = liveSrc.indexOf('stageControlsOverlay()');
+    assert.ok(liveStart > 0);
+    const liveChunk = liveSrc.slice(liveStart, liveStart + 5200);
+    assert.equal(liveChunk.includes('Stack({ alignContent: Alignment.Top })'), true);
+    assert.equal(liveChunk.includes('Stack({ alignContent: Alignment.Bottom })'), true);
+    // Preserve #475 wide-split & portrait-fullscreen bottom padding inside #495 Stack anchor
+    assert.equal(liveChunk.includes('(this.isFullscreen || this.isWideSplitLayout())'), true);
+    assert.equal(liveChunk.includes('this.isPortraitFullscreen() || this.isWideSplitLayout()'), true);
+
+    assert.equal(appCtxSrc.includes('DisplayScale.activeCustomDensity()'), true);
+    assert.equal(safeAreaSrc.includes('DisplayScale.activeCustomDensity()'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(geoSrc), false, 'PlayerLayoutGeometry.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(appCtxSrc), false, 'AppCtx.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(liveSrc), false, 'LivePlayerPage.ets must contain zero literal Emoji');
   });
 });

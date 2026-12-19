@@ -544,9 +544,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_sdr_full_color',
-    title: 'SDR 全彩视频增强（系统 AI-HDR / VPE BT.2020 / GL 全彩模拟）',
+    title: 'SDR 全彩视频增强（系统 AI-HDR / VPE BT.2020）',
     subtitle: '播放与手势 → 播放设置 → 画质',
-    keywords: '全彩 全彩视频 Mate 90 Mate90 SDR AI-HDR AIHDR VPE BT2020 BT.2020 HLG GL 鲜艳 色彩增强 广色域 Story 小窗',
+    keywords: '全彩 全彩视频 Mate 90 Mate90 SDR AI-HDR AIHDR VPE BT2020 BT.2020 HLG 鲜艳 色彩增强 广色域 Story 小窗',
     group: '播放与手势',
     route: 'settings_player',
     anchorId: 'quality',

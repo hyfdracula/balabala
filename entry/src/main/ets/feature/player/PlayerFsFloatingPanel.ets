@@ -83,7 +83,8 @@ export struct PlayerFsFloatingPanel {
   private panelMaxHeight(): number {
     const topReserve: number = Math.max(12, this.topSafePad + 8);
     const botReserve: number = Math.max(54, this.bottomOffset + 8);
-    return Math.max(144, Math.min(332, this.stageH - topReserve - botReserve));
+    const avail: number = Math.max(88, this.stageH - topReserve - botReserve);
+    return Math.min(332, avail);
   }
 
   private estimatedContentHeight(): number {

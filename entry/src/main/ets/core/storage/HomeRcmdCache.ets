@@ -11,6 +11,7 @@ import { BiliHttp, HttpBytesResult } from '../net/BiliHttp';
 import { md5Hex } from '../net/Md5';
 import { NetUtil } from '../net/NetUtil';
 import { AppSettings, HomeFilterConfig, PrefsStore } from './PrefsStore';
+import { WatchProgressSync } from './WatchProgressSync';
 
 export interface RcmdPoolSet {
   id: string;
@@ -695,7 +696,10 @@ export class HomeRcmdCache {
       HomeRcmdCache.carryoverItems = [];
       HomeRcmdCache.carryoverContextKey = '';
     }
-    const recentSeen: Set<string> = PrefsStore.getRecentSeenKeys('rcmd', BiliHttp.authIdentityTag());
+    WatchProgressSync.syncCloudHistoryForDedup();
+    const authId: string = BiliHttp.authIdentityTag();
+    const recentSeen: Set<string> = PrefsStore.getRecentSeenKeys('rcmd', authId);
+    const watchedKeys: Set<string> = PrefsStore.getWatchedKeys(authId);
 
     if (desiredCount > 0) {
       const safeTarget: number = Math.max(2, Math.min(MAX_ITEMS_PER_SET, Math.floor(desiredCount)));
@@ -717,7 +721,7 @@ export class HomeRcmdCache {
           if (excludeKeys !== undefined && excludeKeys.has(k)) {
             continue;
           }
-          if (recentSeen.has(k)) {
+          if (recentSeen.has(k) || watchedKeys.has(k)) {
             continue;
           }
           batchKeys.add(k);
@@ -818,7 +822,7 @@ export class HomeRcmdCache {
         if (excludeKeys !== undefined && excludeKeys.has(k)) {
           continue;
         }
-        if (recentSeen.has(k)) {
+        if (recentSeen.has(k) || watchedKeys.has(k)) {
           continue;
         }
         localSeen.add(k);
@@ -1228,9 +1232,14 @@ export class HomeRcmdCache {
     }, 480);
   }
 
-  /** 收集当前屏幕、最近消费批次、缓存池与持久化近期已看记录中的全部去重键 */
+  /** 收集当前屏幕、最近消费批次、缓存池、持久化近期曝光与 30 天已看记录中的全部去重键 */
   private static collectActiveDedupKeys(extraItems?: VideoCardItem[]): Set<string> {
-    const seen: Set<string> = PrefsStore.getRecentSeenKeys('rcmd', BiliHttp.authIdentityTag());
+    const authId: string = BiliHttp.authIdentityTag();
+    const seen: Set<string> = PrefsStore.getRecentSeenKeys('rcmd', authId);
+    const watched: Set<string> = PrefsStore.getWatchedKeys(authId);
+    watched.forEach((wk: string) => {
+      seen.add(wk);
+    });
     const addList = (arr: VideoCardItem[]): void => {
       for (let i = 0; i < arr.length; i++) {
         seen.add(itemDedupKey(arr[i]));

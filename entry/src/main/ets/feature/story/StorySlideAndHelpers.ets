@@ -98,7 +98,6 @@ export interface StoryPlayerSlot {
   colorVideoSurfaceId: string;
   colorCtrl: VideoColorController | null;
   colorVpeFailed: boolean;
-  colorGlFailed: boolean;
 }
 
 /** LazyForEach 专用数据源：增量 append 仅发 onDataAdd，绝不打断正在播放的当前滑块 XComponent */
@@ -181,9 +180,9 @@ export struct StorySlideSurface {
   @Prop vrActive: boolean = false;
   onSurfaceLoaded: (idx: number, itemId: string, surfaceId: string) => void = () => {};
   onNormalSurfaceDetached: (itemId: string, surfaceId: string) => void = () => {};
-  onColorSurfaceLoaded: (idx: number, itemId: string, videoSurfaceId: string, kind: 'vpe' | 'gl', colorCtrl: VideoColorController) => void = () => {};
+  onColorSurfaceLoaded: (idx: number, itemId: string, videoSurfaceId: string, kind: 'vpe', colorCtrl: VideoColorController) => void = () => {};
   onColorSurfaceDetached: (itemId: string, videoSurfaceId: string) => void = () => {};
-  onColorInitFailed: (itemId: string, kind: 'vpe' | 'gl') => void = () => {};
+  onColorInitFailed: (itemId: string, kind: 'vpe') => void = () => {};
   onVrSurfaceLoaded: (idx: number, itemId: string, videoSurfaceId: string, vrCtrl: VrController) => void = () => {};
   onVrSurfaceDetached: (itemId: string, videoSurfaceId: string) => void = () => {};
   onVrInitFailed: (itemId: string) => void = () => {};
@@ -227,23 +226,12 @@ export struct StorySlideSurface {
       ColorSurfaceView({
         surfaceKey: 'story_vpe_' + this.itemId, colorCtrl: this.slideColorCtrl, surfaceKind: 'vpe',
         hdrBrightnessVal: this.hdrBrightnessVal, hdrTypeVal: this.hdrTypeVal,
-        onVideoSurfaceReady: (vSid: string, _dSid: string, kind: 'vpe' | 'gl') => {
+        onVideoSurfaceReady: (vSid: string, _dSid: string, kind: 'vpe') => {
           this.disappearedNotified = false;
           this.onColorSurfaceLoaded(this.slideIndex, this.itemId, vSid, kind, this.slideColorCtrl);
         },
         onVideoSurfaceDestroyed: (vSid: string) => { this.onColorSurfaceDetached(this.itemId, vSid); },
-        onColorInitFailed: (kind: 'vpe' | 'gl') => { this.onColorInitFailed(this.itemId, kind); }
-      }).width(this.renderW).height(this.renderH)
-    } else if (this.colorSurfaceKind === 'gl') {
-      ColorSurfaceView({
-        surfaceKey: 'story_gl_' + this.itemId, colorCtrl: this.slideColorCtrl, surfaceKind: 'gl',
-        hdrBrightnessVal: this.hdrBrightnessVal, hdrTypeVal: this.hdrTypeVal,
-        onVideoSurfaceReady: (vSid: string, _dSid: string, kind: 'vpe' | 'gl') => {
-          this.disappearedNotified = false;
-          this.onColorSurfaceLoaded(this.slideIndex, this.itemId, vSid, kind, this.slideColorCtrl);
-        },
-        onVideoSurfaceDestroyed: (vSid: string) => { this.onColorSurfaceDetached(this.itemId, vSid); },
-        onColorInitFailed: (kind: 'vpe' | 'gl') => { this.onColorInitFailed(this.itemId, kind); }
+        onColorInitFailed: (kind: 'vpe') => { this.onColorInitFailed(this.itemId, kind); }
       }).width(this.renderW).height(this.renderH)
     } else {
       XComponent({
@@ -339,8 +327,7 @@ export function storyMarkItemSeen(item: VideoCardItem | null): void {
   }
   const persist: boolean = !PrefsStore.settings().incognitoMode;
   const identity: string = BiliHttp.authIdentityTag();
-  PrefsStore.markRecentSeen('story', identity, [key], persist);
-  PrefsStore.markRecentSeen('rcmd', identity, [key], persist);
+  PrefsStore.markVideoWatched(identity, key, persist);
 }
 
 export function storyMergeDanmakus(existing: DanmakuItem[], incoming: DanmakuItem[]): DanmakuItem[] {

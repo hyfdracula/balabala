@@ -494,13 +494,16 @@ export function geoTopOverlaySafePad(vp: PlayerViewport): number {
   return (geoIsPortraitFullscreen(vp) || geoIsWideSplitLayout(vp)) ? vp.topInset : 0;
 }
 
-/** 横屏全屏顶部控制栏避让系统下拉状态栏（SCBStatusBar 不触发 avoidAreaChange，需预留状态栏高度）。 */
+/** 横屏全屏顶部控制栏避让系统下拉状态栏（SCBStatusBar 不触发 avoidAreaChange，需预留状态栏高度；高界面缩放下随真实逻辑状态栏等比收敛，避免顶栏整体下移）。 */
 export function geoLandscapeFsTopBarSafePad(vp: PlayerViewport, sysStatusBarVp: number, multiWindow: boolean): number {
   if (!geoIsLandscapeFullscreen(vp) || multiWindow) {
     return 0;
   }
   const rawStatus: number = sysStatusBarVp > 0 ? sysStatusBarVp : vp.topInset;
-  const clampedStatus: number = Math.max(34, Math.min(54, Math.ceil(rawStatus)));
+  if (!Number.isFinite(rawStatus) || rawStatus <= 0) {
+    return 38;
+  }
+  const clampedStatus: number = Math.max(24, Math.min(54, Math.ceil(rawStatus)));
   return clampedStatus + 4;
 }
 
@@ -905,4 +908,458 @@ export function playerPanelMetricsEqual(a: PlayerPanelMetrics, b: PlayerPanelMet
     a.scrollableSortBar === b.scrollableSortBar &&
     a.relatedCols === b.relatedCols &&
     a.singleAvailW === b.singleAvailW;
+}
+
+/**
+ * 播放舞台顶/底控制条纵向预算入参（零 SDK 依赖，供 #495 高界面缩放防下移裁切与多端短舞台复用）。
+ */
+export interface PlayerControlVerticalInput {
+  stageH: number;
+  isFullscreen: boolean;
+  isWideFullscreenBar: boolean;
+  topPadVp: number;
+  bottomPadVp: number;
+  ctrlTopRowH: number;
+  hasTopSecondRow: boolean;
+  hasVrRow: boolean;
+  hasChapters: boolean;
+  hasHighEnergy: boolean;
+  useTwoRowBottomBar: boolean;
+  hideProgressBar: boolean;
+  useNativeGlass: boolean;
+  ctrlBotPlaySize: number;
+  ctrlBotFsHeight: number;
+}
+
+/** 播放舞台顶/底控制条纵向排版结果。 */
+export interface PlayerControlVerticalMetrics {
+  /** 是否进入矮舞台紧凑纵向排版（uiScale > 100% 导致逻辑舞台高度收紧，或小折叠/分屏短舞台） */
+  tightStage: boolean;
+  topPadBottom: number;
+  topColumnSpace: number;
+  topHostHeight: number;
+  bottomPadTop: number;
+  bottomPadBottom: number;
+  bottomColumnSpace: number;
+  chapterHostHeight: number;
+  chapterBottomGap: number;
+  sliderRowHeight: number;
+  highEnergyWaveHeight: number;
+  row2HostHeight: number;
+  row2HostNegMargin: number;
+  estimatedTotalHeight: number;
+}
+
+/**
+ * 计算播放控制条的纵向宿主高度与安全间距：
+ * - 100% 常规比例（竖屏 >= 200vp、横屏全屏 >= 340vp）保持既有宽松视觉，仅剔除顶栏宿主冗余透明死区与竖屏底栏虚高；
+ * - 界面缩放 > 100% 导致逻辑舞台收紧（如竖屏 180~196vp、横屏 288~335vp）时，自动收紧内边距、章节条与高能轨高度，
+ *   配合外层 Stack 顶/底独立锚定，杜绝底栏被顶栏向下挤出舞台底边造成控件遮挡裁切。
+ */
+export function geoPlayerControlVerticalMetrics(input: PlayerControlVerticalInput): PlayerControlVerticalMetrics {
+  const safeStageH: number = Number.isFinite(input.stageH) && input.stageH > 80
+    ? input.stageH
+    : (input.isFullscreen ? 390 : 210);
+  const safeTopPad: number = Number.isFinite(input.topPadVp) && input.topPadVp >= 0 ? input.topPadVp : 4;
+  const safeBotPad: number = Number.isFinite(input.bottomPadVp) && input.bottomPadVp >= 0
+    ? input.bottomPadVp
+    : (input.isFullscreen ? 14 : 8);
+  const safeTopRowH: number = Number.isFinite(input.ctrlTopRowH) && input.ctrlTopRowH > 0
+    ? input.ctrlTopRowH
+    : (input.isWideFullscreenBar ? 42 : 32);
+  const tightStage: boolean = (!input.isFullscreen && safeStageH < 200) ||
+    (input.isFullscreen && safeStageH < 340);
+
+  const topColumnSpace: number = input.isFullscreen ? (tightStage ? 4 : 6) : (tightStage ? 2 : 4);
+  const topPadBottom: number = input.isFullscreen ? (tightStage ? 6 : 14) : (tightStage ? 4 : 10);
+  const row1AllocH: number = safeTopRowH + (tightStage ? 2 : 4);
+  const onlineRowH: number = input.hasTopSecondRow
+    ? (topColumnSpace + (input.isWideFullscreenBar ? (tightStage ? 24 : 28) : (tightStage ? 19 : 22)))
+    : 0;
+  const vrRowH: number = input.hasVrRow
+    ? (topColumnSpace + (input.isFullscreen ? (tightStage ? 28 : 34) : (tightStage ? 24 : 28)))
+    : 0;
+  const topHaloExtra: number = tightStage ? 2 : 4;
+  const topHostHeight: number = safeTopPad + row1AllocH + onlineRowH + vrRowH + topPadBottom + topHaloExtra;
+
+  const bottomColumnSpace: number = (input.isFullscreen && input.useTwoRowBottomBar && !input.hideProgressBar)
+    ? (tightStage ? 2 : 4)
+    : 0;
+  const bottomPadTop: number = (input.useTwoRowBottomBar && !input.hideProgressBar)
+    ? (tightStage ? 4 : 10)
+    : (tightStage ? 8 : 14);
+  const bottomPadBottom: number = (!input.isFullscreen && tightStage)
+    ? Math.min(safeBotPad, 4)
+    : safeBotPad;
+  const chapterHostHeight: number = input.useNativeGlass ? (tightStage ? 28 : 34) : 26;
+  const chapterBottomGap: number = input.useNativeGlass ? (tightStage ? 1 : 2) : (tightStage ? 2 : 4);
+
+  let sliderRowHeight: number;
+  if (input.useTwoRowBottomBar) {
+    if (input.isFullscreen) {
+      sliderRowHeight = input.hasHighEnergy ? (tightStage ? 38 : 46) : (tightStage ? 28 : 34);
+    } else {
+      sliderRowHeight = input.hasHighEnergy ? (tightStage ? 34 : 40) : (tightStage ? 22 : 28);
+    }
+  } else {
+    sliderRowHeight = input.isFullscreen ? (tightStage ? 40 : 46) : (tightStage ? 34 : 40);
+  }
+  const highEnergyWaveHeight: number = input.isFullscreen ? (tightStage ? 16 : 21) : (tightStage ? 15 : 19);
+
+  const row2NetH: number = Math.max(
+    Number.isFinite(input.ctrlBotPlaySize) && input.ctrlBotPlaySize > 0 ? input.ctrlBotPlaySize : 32,
+    Number.isFinite(input.ctrlBotFsHeight) && input.ctrlBotFsHeight > 0 ? input.ctrlBotFsHeight : 34
+  );
+  const row2HostNegMargin: number = tightStage ? 4 : 6;
+  const row2HostHeight: number = row2NetH + row2HostNegMargin * 2;
+
+  const estChapterH: number = input.hasChapters ? (chapterHostHeight + chapterBottomGap + bottomColumnSpace) : 0;
+  const estSliderH: number = !input.hideProgressBar ? sliderRowHeight : 0;
+  const estRow2H: number = input.useTwoRowBottomBar ? (row2NetH + (!input.hideProgressBar ? bottomColumnSpace : 0)) : 0;
+  const estBottomCoreH: number = input.useTwoRowBottomBar
+    ? (estSliderH + estRow2H)
+    : Math.max(estSliderH, row2NetH);
+  const estBottomH: number = bottomPadTop + estChapterH + estBottomCoreH + bottomPadBottom;
+
+  return {
+    tightStage: tightStage,
+    topPadBottom: topPadBottom,
+    topColumnSpace: topColumnSpace,
+    topHostHeight: topHostHeight,
+    bottomPadTop: bottomPadTop,
+    bottomPadBottom: bottomPadBottom,
+    bottomColumnSpace: bottomColumnSpace,
+    chapterHostHeight: chapterHostHeight,
+    chapterBottomGap: chapterBottomGap,
+    sliderRowHeight: sliderRowHeight,
+    highEnergyWaveHeight: highEnergyWaveHeight,
+    row2HostHeight: row2HostHeight,
+    row2HostNegMargin: row2HostNegMargin,
+    estimatedTotalHeight: topHostHeight + estBottomH
+  };
+}
+
+/** 播放底栏第二行横向预算入参（零 SDK 依赖，精确计入 Blank 额外间隙，防高缩放下全屏切换键与右侧胶囊被挤出裁切）。 */
+export interface PlayerBottomRow2Input {
+  stageW: number;
+  sidePadLeft: number;
+  sidePadRight: number;
+  isFullscreen: boolean;
+  isWideFullscreenBar: boolean;
+  canSwitchEpisode: boolean;
+  episodeBadgeLen: number;
+  hasMergedDanmaku: boolean;
+  hasSendDmOnly: boolean;
+  hasQuality: boolean;
+  qualityBadgeLen: number;
+  hasSpeed: boolean;
+  hasSubtitle: boolean;
+  hasAspect: boolean;
+  hasCast: boolean;
+  hasOrientSwitch: boolean;
+  orientHasLabel: boolean;
+}
+
+/** 播放底栏第二行渐进紧凑排版方案。 */
+export interface PlayerBottomRow2Layout {
+  /** 0 = 原生宽松, 1 = 收紧间隙/胶囊内边距, 2 = 精简字幕或发弹幕文案, 3 = 窄屏极限紧缩 */
+  compactTier: number;
+  rowSpace: number;
+  pillPadH: number;
+  pillPadV: number;
+  pillFont: number;
+  pillIcon: number;
+  playSize: number;
+  playIcon: number;
+  epBtnSize: number;
+  epIcon: number;
+  fsBtnWidth: number;
+  fsBtnHeight: number;
+  fsIcon: number;
+  showSendDmLabel: boolean;
+  showMergedDmGear: boolean;
+  mergedDmPadLeft: number;
+  mergedDmPadRight: number;
+  mergedDmGearSize: number;
+  mergedDmMsgPadLeft: number;
+  mergedDmMsgPadRight: number;
+  compactSubtitleLabel: boolean;
+  compactEpisodeLabel: boolean;
+  showEpisodePrevNext: boolean;
+  showOrientLabel: boolean;
+  estimatedWidth: number;
+  usableWidth: number;
+}
+
+function estimateBottomRow2Width(
+  input: PlayerBottomRow2Input,
+  rowSpace: number,
+  pillPadH: number,
+  pillFont: number,
+  pillIcon: number,
+  playSize: number,
+  epBtnSize: number,
+  fsBtnWidth: number,
+  showSendDmLabel: boolean,
+  showMergedDmGear: boolean,
+  mergedDmPadLeft: number,
+  mergedDmPadRight: number,
+  mergedDmGearSize: number,
+  mergedDmMsgPadLeft: number,
+  mergedDmMsgPadRight: number,
+  compactSubtitleLabel: boolean,
+  compactEpisodeLabel: boolean,
+  showEpisodePrevNext: boolean,
+  showOrientLabel: boolean
+): number {
+  let width: number = playSize + fsBtnWidth;
+  // 含 play、Blank()、fs 三个必驻子项（ArkUI Row 内 Blank() 即使缩至 0vp 仍占一份 space）
+  let childCount: number = 3;
+
+  if (input.canSwitchEpisode && showEpisodePrevNext) {
+    width += epBtnSize * 2;
+    childCount += 2;
+  }
+  if (input.hasMergedDanmaku) {
+    let dmW: number = Math.ceil(pillFont * 1.15) + mergedDmPadLeft + mergedDmPadRight;
+    if (showMergedDmGear) {
+      dmW += 1 + mergedDmGearSize;
+    }
+    dmW += mergedDmMsgPadLeft + pillIcon + (showSendDmLabel ? (5 + Math.ceil(pillFont * 3.1)) : 0) + mergedDmMsgPadRight;
+    width += dmW;
+    childCount += 1;
+  } else if (input.hasSendDmOnly) {
+    width += pillPadH * 2 + pillIcon + (showSendDmLabel ? (6 + Math.ceil(pillFont * 3.1)) : 0);
+    childCount += 1;
+  }
+  if (input.canSwitchEpisode) {
+    const epLen: number = Math.max(2, input.episodeBadgeLen);
+    const epTextW: number = compactEpisodeLabel
+      ? Math.ceil(pillFont * 2.1)
+      : Math.ceil(pillFont * (2.15 + Math.max(0, epLen - 2) * 0.48));
+    width += pillPadH * 2 + pillIcon + (input.isFullscreen ? 5 : 4) + epTextW;
+    childCount += 1;
+  }
+  if (input.hasQuality) {
+    const qLen: number = Math.max(3, input.qualityBadgeLen);
+    width += pillPadH * 2 + Math.ceil(pillFont * qLen * 0.62);
+    childCount += 1;
+  }
+  if (input.hasSpeed) {
+    width += pillPadH * 2 + Math.ceil(pillFont * 2.05);
+    childCount += 1;
+  }
+  if (input.hasSubtitle) {
+    const subTextW: number = compactSubtitleLabel ? Math.ceil(pillFont * 2.1) : Math.ceil(pillFont * 3.15);
+    width += pillPadH * 2 + subTextW;
+    childCount += 1;
+  }
+  if (input.hasAspect) {
+    width += pillPadH * 2 + Math.ceil(pillFont * 2.1);
+    childCount += 1;
+  }
+  if (input.hasCast) {
+    width += epBtnSize;
+    childCount += 1;
+  }
+  if (input.hasOrientSwitch) {
+    width += showOrientLabel
+      ? (pillPadH * 2 + pillIcon + 5 + Math.ceil(pillFont * 2.1))
+      : epBtnSize;
+    childCount += 1;
+  }
+  return Math.ceil(width + Math.max(0, childCount - 1) * rowSpace);
+}
+
+/**
+ * 为播放底栏第二行按当前逻辑舞台宽度渐进分配间距、内边距与胶囊文案：
+ * - 100% 常规宽横屏命中 Tier 0，完全保留既有宽松布局与完整文案；
+ * - 界面缩放 > 100% 导致逻辑舞台收窄（如 720vp / 667vp / 640vp 横屏全屏或 288~340vp 竖屏全屏）时，
+ *   按「收紧间距与胶囊内边距 -> 精简 AI字幕/发弹幕文案 -> 极窄屏紧凑按钮」顺序回退，
+ *   始终确保最右侧退出/进入全屏键完整可见不被裁切。
+ */
+export function geoPlayerBottomRow2Layout(input: PlayerBottomRow2Input): PlayerBottomRow2Layout {
+  const safeW: number = Number.isFinite(input.stageW) && input.stageW > 100
+    ? input.stageW
+    : (input.isFullscreen ? 800 : 390);
+  const safeLeft: number = Number.isFinite(input.sidePadLeft) && input.sidePadLeft >= 0 ? input.sidePadLeft : 10;
+  const safeRight: number = Number.isFinite(input.sidePadRight) && input.sidePadRight >= 0 ? input.sidePadRight : 10;
+  const usableW: number = Math.max(180, Math.floor(safeW - safeLeft - safeRight));
+  const wideBar: boolean = input.isWideFullscreenBar;
+
+  const baseRowSpace: number = (wideBar && safeW >= 660)
+    ? ((input.hasOrientSwitch && input.canSwitchEpisode) ? 7 : 10)
+    : 6;
+  const basePillPadH: number = safeW >= 660
+    ? (wideBar ? 13 : (input.isFullscreen ? 10 : 8))
+    : (input.isFullscreen ? 9 : 8);
+  const basePillPadV: number = wideBar ? 7.5 : (input.isFullscreen ? 6.5 : 5);
+  const basePillFont: number = wideBar ? 14 : (input.isFullscreen ? 13 : 11);
+  const basePillIcon: number = wideBar ? 16 : (input.isFullscreen ? 14.5 : 12);
+  const basePlaySize: number = wideBar ? 44 : (input.isFullscreen ? 40 : 32);
+  const basePlayIcon: number = wideBar ? 25 : (input.isFullscreen ? 23 : 19);
+  const baseEpSize: number = wideBar ? 40 : (input.isFullscreen ? 36 : 30);
+  const baseEpIcon: number = wideBar ? 20 : (input.isFullscreen ? 18 : 16);
+  const baseFsW: number = wideBar ? 44 : (input.isFullscreen ? 42 : 40);
+  const baseFsH: number = input.isFullscreen ? 42 : 34;
+  const baseFsIcon: number = wideBar ? 23 : (input.isFullscreen ? 21 : 18);
+  const baseShowSendDmLabel: boolean = input.hasMergedDanmaku ? (safeW >= 540) : (safeW >= 520);
+  const baseMergedLeft: number = wideBar ? 11 : 9;
+  const baseMergedRight: number = wideBar ? 8 : 6;
+  const baseMergedGear: number = wideBar ? 32 : 26;
+  const baseMergedMsgLeft: number = wideBar ? 10 : 8;
+  const baseMergedMsgRight: number = wideBar ? 12 : 9;
+  const baseCompactSub: boolean = safeW < 540;
+  const baseShowOrientLabel: boolean = input.orientHasLabel;
+
+  const build = (
+    tier: number,
+    rowSpace: number,
+    pillPadH: number,
+    pillPadV: number,
+    pillFont: number,
+    pillIcon: number,
+    playSize: number,
+    playIcon: number,
+    epBtnSize: number,
+    epIcon: number,
+    fsBtnWidth: number,
+    fsBtnHeight: number,
+    fsIcon: number,
+    showSendDmLabel: boolean,
+    showMergedDmGear: boolean,
+    mergedDmPadLeft: number,
+    mergedDmPadRight: number,
+    mergedDmGearSize: number,
+    mergedDmMsgPadLeft: number,
+    mergedDmMsgPadRight: number,
+    compactSubtitleLabel: boolean,
+    compactEpisodeLabel: boolean,
+    showEpisodePrevNext: boolean,
+    showOrientLabel: boolean
+  ): PlayerBottomRow2Layout => {
+    const est: number = estimateBottomRow2Width(
+      input, rowSpace, pillPadH, pillFont, pillIcon, playSize, epBtnSize, fsBtnWidth,
+      showSendDmLabel, showMergedDmGear, mergedDmPadLeft, mergedDmPadRight, mergedDmGearSize,
+      mergedDmMsgPadLeft, mergedDmMsgPadRight, compactSubtitleLabel, compactEpisodeLabel,
+      showEpisodePrevNext, showOrientLabel
+    );
+    return {
+      compactTier: tier,
+      rowSpace: rowSpace,
+      pillPadH: pillPadH,
+      pillPadV: pillPadV,
+      pillFont: pillFont,
+      pillIcon: pillIcon,
+      playSize: playSize,
+      playIcon: playIcon,
+      epBtnSize: epBtnSize,
+      epIcon: epIcon,
+      fsBtnWidth: fsBtnWidth,
+      fsBtnHeight: fsBtnHeight,
+      fsIcon: fsIcon,
+      showSendDmLabel: showSendDmLabel,
+      showMergedDmGear: showMergedDmGear,
+      mergedDmPadLeft: mergedDmPadLeft,
+      mergedDmPadRight: mergedDmPadRight,
+      mergedDmGearSize: mergedDmGearSize,
+      mergedDmMsgPadLeft: mergedDmMsgPadLeft,
+      mergedDmMsgPadRight: mergedDmMsgPadRight,
+      compactSubtitleLabel: compactSubtitleLabel,
+      compactEpisodeLabel: compactEpisodeLabel,
+      showEpisodePrevNext: showEpisodePrevNext,
+      showOrientLabel: showOrientLabel,
+      estimatedWidth: est,
+      usableWidth: usableW
+    };
+  };
+
+  // Tier 0: 原生宽松配置（100% 缩放及宽屏保持 100% 一致）
+  const t0: PlayerBottomRow2Layout = build(
+    0, baseRowSpace, basePillPadH, basePillPadV, basePillFont, basePillIcon,
+    basePlaySize, basePlayIcon, baseEpSize, baseEpIcon, baseFsW, baseFsH, baseFsIcon,
+    baseShowSendDmLabel, true, baseMergedLeft, baseMergedRight, baseMergedGear,
+    baseMergedMsgLeft, baseMergedMsgRight, baseCompactSub, false, true, baseShowOrientLabel
+  );
+  if (t0.estimatedWidth <= usableW - 4) {
+    return t0;
+  }
+
+  // Tier 1: 收紧间隙与胶囊水平内边距（完整保留发弹幕 / 选集 / AI字幕文字）
+  const t1Space: number = Math.min(baseRowSpace, 6);
+  const t1PadH: number = Math.min(basePillPadH, wideBar ? 8.5 : 7);
+  const t1MergedLeft: number = wideBar ? 8.5 : 7;
+  const t1MergedRight: number = wideBar ? 6 : 5;
+  const t1MergedGear: number = wideBar ? 28 : 24;
+  const t1MergedMsgLeft: number = wideBar ? 7.5 : 6;
+  const t1MergedMsgRight: number = wideBar ? 9 : 7;
+  const t1: PlayerBottomRow2Layout = build(
+    1, t1Space, t1PadH, basePillPadV, basePillFont, basePillIcon,
+    basePlaySize, basePlayIcon, baseEpSize, baseEpIcon, baseFsW, baseFsH, baseFsIcon,
+    baseShowSendDmLabel, true, t1MergedLeft, t1MergedRight, t1MergedGear,
+    t1MergedMsgLeft, t1MergedMsgRight, baseCompactSub, false, true, false
+  );
+  if (t1.estimatedWidth <= usableW - 4) {
+    return t1;
+  }
+
+  // Tier 2a: 先将「AI字幕」精简为「字幕」，仍尽量保留「发弹幕」文案
+  const t2a: PlayerBottomRow2Layout = build(
+    2, 5, Math.min(t1PadH, 7.5), basePillPadV, basePillFont, basePillIcon,
+    basePlaySize, basePlayIcon, baseEpSize, baseEpIcon, baseFsW, baseFsH, baseFsIcon,
+    baseShowSendDmLabel, true, t1MergedLeft, t1MergedRight, t1MergedGear,
+    t1MergedMsgLeft, t1MergedMsgRight, true, false, true, false
+  );
+  if (t2a.estimatedWidth <= usableW - 4) {
+    return t2a;
+  }
+
+  // Tier 2b: 将发弹幕收起为消息图标并同步精简「字幕」，保留完整按钮触控尺寸
+  const t2b: PlayerBottomRow2Layout = build(
+    2, 5, Math.min(t1PadH, 7), basePillPadV, basePillFont, basePillIcon,
+    basePlaySize, basePlayIcon, baseEpSize, baseEpIcon, baseFsW, baseFsH, baseFsIcon,
+    false, true, t1MergedLeft, t1MergedRight, t1MergedGear,
+    wideBar ? 8 : 6, wideBar ? 9 : 7, true, false, true, false
+  );
+  if (t2b.estimatedWidth <= usableW - 4) {
+    return t2b;
+  }
+
+  // Tier 3a: 极限窄屏紧缩（小字号 + 紧凑按钮 + 选集精简文案）
+  const t3Font: number = input.isFullscreen ? 11.5 : 10.5;
+  const t3Icon: number = input.isFullscreen ? 13 : 11.5;
+  const t3Play: number = input.isFullscreen ? 34 : 30;
+  const t3PlayIcon: number = input.isFullscreen ? 19 : 17;
+  const t3Ep: number = input.isFullscreen ? 30 : 28;
+  const t3EpIcon: number = input.isFullscreen ? 16 : 14;
+  const t3FsW: number = input.isFullscreen ? 36 : 34;
+  const t3FsH: number = input.isFullscreen ? 36 : 32;
+  const t3FsIcon: number = input.isFullscreen ? 19 : 17;
+  const t3a: PlayerBottomRow2Layout = build(
+    3, 4, 6, input.isFullscreen ? 5 : 4, t3Font, t3Icon,
+    t3Play, t3PlayIcon, t3Ep, t3EpIcon, t3FsW, t3FsH, t3FsIcon,
+    false, true, 6.5, 4.5, 22, 6, 6.5, true, true, true, false
+  );
+  if (t3a.estimatedWidth <= usableW - 2) {
+    return t3a;
+  }
+
+  // Tier 3b: 全屏超窄宽度（如竖屏全屏 288~340vp 且含选集）隐藏冗余上一集/下一集圆钮（相邻「选集」直达列表）
+  if (input.isFullscreen && input.canSwitchEpisode) {
+    const t3b: PlayerBottomRow2Layout = build(
+      3, 4, 6, 5, t3Font, t3Icon,
+      t3Play, t3PlayIcon, t3Ep, t3EpIcon, t3FsW, t3FsH, t3FsIcon,
+      false, true, 6.5, 4.5, 22, 6, 6.5, true, true, false, false
+    );
+    if (t3b.estimatedWidth <= usableW - 2) {
+      return t3b;
+    }
+  }
+
+  // Tier 3c: 最终兜底（保留弹幕开关+发弹幕，长按「弹」可开样式面板）
+  return build(
+    3, 3.5, 5.5, input.isFullscreen ? 5 : 4, t3Font, t3Icon,
+    Math.min(t3Play, 32), t3PlayIcon, t3Ep, t3EpIcon, t3FsW, t3FsH, t3FsIcon,
+    false, false, 6, 4.5, 0, 5.5, 6, true, true, !(input.isFullscreen && input.canSwitchEpisode), false
+  );
 }

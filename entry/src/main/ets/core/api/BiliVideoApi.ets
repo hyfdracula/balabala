@@ -1405,9 +1405,10 @@ export class BiliVideoApi {
     bvid: string,
     cid: number,
     playedSec: number,
-    durationSec: number = 0
+    durationSec: number = 0,
+    trackId: string = ''
   ): Promise<void> {
-    return await BiliVideoActionApi.reportHeartbeat(bvid, cid, playedSec, durationSec);
+    return await BiliVideoActionApi.reportHeartbeat(bvid, cid, playedSec, durationSec, trackId);
   }
 
   static async fetchBiliAiSummary(

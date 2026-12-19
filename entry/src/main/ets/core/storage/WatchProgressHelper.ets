@@ -954,6 +954,31 @@ export class WatchProgressMemoryIndex {
     this.lastCloudSyncAtMs = Math.floor(nowMs);
   }
 
+  /** 返回当前账号已缓存的云端与实时观看 BV 列表（自动剔除分 P 复合键与番剧 ep 键，供信息流与 Story 跨端去重使用） */
+  getKnownBvids(identity: string): string[] {
+    const cleanId: string = (identity ?? '').trim();
+    if (cleanId === '' || this.boundIdentity !== cleanId) {
+      return [];
+    }
+    const out: string[] = [];
+    const seen: Set<string> = new Set<string>();
+    const collectFrom = (map: Map<string, WatchProgressRecord>): void => {
+      map.forEach((_rec: WatchProgressRecord, key: string) => {
+        if (key === '' || key.indexOf(':') >= 0) {
+          return;
+        }
+        const norm: string = normalizeWatchBvid(key);
+        if (norm !== '' && !seen.has(norm)) {
+          seen.add(norm);
+          out.push(norm);
+        }
+      });
+    };
+    collectFrom(this.cloudByKey);
+    collectFrom(this.liveByKey);
+    return out;
+  }
+
   size(): number {
     return this.cloudByKey.size;
   }

@@ -395,7 +395,7 @@ export struct InAppPipOverlay {
     this.showTimeInfo = cfg.inAppPipShowTimeInfo;
     this.queueStatus = resolvePipQueueStatus(this.payload);
     this.syncPositionForOpen();
-    this.colorHost.setOnRuntimeError((kind: 'vpe' | 'gl') => {
+    this.colorHost.setOnRuntimeError((kind: 'vpe') => {
       this.handleColorPipelineFallback(kind);
     });
     this.syncColorDisplayState();
@@ -474,7 +474,7 @@ export struct InAppPipOverlay {
     }
   }
 
-  private handleColorPipelineFallback(kind: 'vpe' | 'gl'): void {
+  private handleColorPipelineFallback(kind: 'vpe'): void {
     this.colorHost.markFailed(kind);
     this.syncColorDisplayState();
   }
@@ -2130,29 +2130,7 @@ export struct InAppPipOverlay {
               onVideoSurfaceDestroyed: (vSid: string) => {
                 this.colorHost.onVideoSurfaceDestroyed(vSid, this.avCtrl);
               },
-              onColorInitFailed: (kind: 'vpe' | 'gl') => {
-                this.handleColorPipelineFallback(kind);
-              }
-            })
-              .width(this.renderVideoBox().w)
-              .height(this.renderVideoBox().h)
-          } else if (this.colorPlan.surfaceKind === 'gl') {
-            ColorSurfaceView({
-              surfaceKey: 'balabala_inapp_pip_gl',
-              colorCtrl: this.colorHost.ctrl,
-              surfaceKind: 'gl',
-              hdrBrightnessVal: this.colorPlan.hdrBrightness,
-              hdrTypeVal: this.colorPlan.hdrType,
-              onVideoSurfaceReady: (vSid: string, dSid: string) => {
-                this.colorHost.onVideoSurfaceReady(vSid, dSid);
-                if (this.colorPlan.surfaceKind === 'gl') {
-                  this.handleSurfaceAttached(vSid);
-                }
-              },
-              onVideoSurfaceDestroyed: (vSid: string) => {
-                this.colorHost.onVideoSurfaceDestroyed(vSid, this.avCtrl);
-              },
-              onColorInitFailed: (kind: 'vpe' | 'gl') => {
+              onColorInitFailed: (kind: 'vpe') => {
                 this.handleColorPipelineFallback(kind);
               }
             })

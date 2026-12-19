@@ -1,25 +1,24 @@
 /**
  * SDR 全彩视频增强纯逻辑规则模块（零 HarmonyOS SDK 依赖，支持 Node 回归单测）：
- * - 统一管理 4 档增强模式（off / ai_hdr / vpe_bt2020 / gl_vivid）、VPE 分辨率边界（300..3000）
- *   与安全回退决策树（原生 HDR 优先、VR/纯音频隔离、VPE 超 4K/失败自动回退 AI-HDR 或原 SDR）。
+ * - 统一管理 3 档增强模式（off / ai_hdr / vpe_bt2020）、VPE 分辨率边界（300..3000）
+ *   与安全回退决策树（原生 HDR 优先、VR/纯音频隔离、VPE 超 4K/失败自动回退 AI-HDR 或原 SDR）；
+ * - 历史已下线的 `gl_vivid` 配置在归一化时自动安全回退为 `off`。
  */
 
 export const SDR_FULL_COLOR_OFF: string = 'off';
 export const SDR_FULL_COLOR_AI_HDR: string = 'ai_hdr';
 export const SDR_FULL_COLOR_VPE_BT2020: string = 'vpe_bt2020';
-export const SDR_FULL_COLOR_GL_VIVID: string = 'gl_vivid';
 
 export const SDR_FULL_COLOR_MODES: string[] = [
   SDR_FULL_COLOR_OFF,
   SDR_FULL_COLOR_AI_HDR,
-  SDR_FULL_COLOR_VPE_BT2020,
-  SDR_FULL_COLOR_GL_VIVID
+  SDR_FULL_COLOR_VPE_BT2020
 ];
 
 export const VPE_SDR2HDR_MIN_EDGE: number = 300;
 export const VPE_SDR2HDR_MAX_EDGE: number = 3000;
 
-export type ColorSurfaceKind = 'direct' | 'vpe' | 'gl';
+export type ColorSurfaceKind = 'direct' | 'vpe';
 export type ColorHdrKind = 'default' | 'aihdr';
 
 export interface PureColorPlanInput {
@@ -32,7 +31,6 @@ export interface PureColorPlanInput {
   aiHdrSupported: boolean;
   vpeHardwareSupported: boolean;
   vpeRuntimeFailed: boolean;
-  glRuntimeFailed: boolean;
 }
 
 export interface PureColorPlan {
@@ -40,11 +38,11 @@ export interface PureColorPlan {
   hdrBrightness: number;
   hdrKind: ColorHdrKind;
   wantWideGamut: boolean;
-  effectiveMode: string; // 'native_hdr' | 'ai_hdr' | 'vpe_bt2020' | 'gl_vivid' | 'off'
+  effectiveMode: string; // 'native_hdr' | 'ai_hdr' | 'vpe_bt2020' | 'off'
 }
 
 export function normalizeSdrFullColorMode(raw: string): string {
-  if (raw === SDR_FULL_COLOR_AI_HDR || raw === SDR_FULL_COLOR_VPE_BT2020 || raw === SDR_FULL_COLOR_GL_VIVID) {
+  if (raw === SDR_FULL_COLOR_AI_HDR || raw === SDR_FULL_COLOR_VPE_BT2020) {
     return raw;
   }
   return SDR_FULL_COLOR_OFF;
@@ -72,9 +70,6 @@ export function sdrFullColorShortLabel(mode: string): string {
   }
   if (m === SDR_FULL_COLOR_VPE_BT2020) {
     return 'VPE BT.2020';
-  }
-  if (m === SDR_FULL_COLOR_GL_VIVID) {
-    return 'GL 全彩模拟';
   }
   return '关闭';
 }
@@ -116,7 +111,7 @@ export function formatSdrColorApplyToast(
 }
 
 export function formatSdrColorFallbackToast(
-  failedKind: 'vpe' | 'gl',
+  failedKind: 'vpe',
   effectiveMode: string
 ): string {
   if (failedKind === 'vpe') {
@@ -124,7 +119,7 @@ export function formatSdrColorFallbackToast(
       ? '硬件 VPE 升转不可用，已回退系统 AI-HDR'
       : '硬件 VPE 升转不可用，已回退原生画面';
   }
-  return 'GL 全彩增强不可用，已回退原生画面';
+  return '硬件 VPE 升转不可用，已回退原生画面';
 }
 
 export function isVpeResolutionEligible(videoW: number, videoH: number): boolean {
@@ -203,16 +198,6 @@ export function resolvePureColorPlan(input: PureColorPlanInput): PureColorPlan {
       hdrKind: 'default',
       wantWideGamut: false,
       effectiveMode: SDR_FULL_COLOR_OFF
-    };
-  }
-
-  if (mode === SDR_FULL_COLOR_GL_VIVID && !input.glRuntimeFailed) {
-    return {
-      surfaceKind: 'gl',
-      hdrBrightness: 0.0,
-      hdrKind: 'default',
-      wantWideGamut: true,
-      effectiveMode: SDR_FULL_COLOR_GL_VIVID
     };
   }
 

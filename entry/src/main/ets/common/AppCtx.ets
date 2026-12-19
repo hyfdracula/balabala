@@ -1,6 +1,7 @@
 import { bundleManager, common, Want } from '@kit.AbilityKit';
 import { display, promptAction, UIContext, window } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { DisplayScale } from './DisplayScale';
 
 /**
  * 全局 Ability 与 UI 上下文桥接中心（API 26）：
@@ -107,6 +108,10 @@ export class AppCtx {
         }
       } catch (_e) {
       }
+    }
+    const customD: number = DisplayScale.activeCustomDensity();
+    if (customD > 0) {
+      return px / customD;
     }
     try {
       const d: display.Display = display.getDefaultDisplaySync();

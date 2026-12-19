@@ -30,7 +30,7 @@ class ColorNativeXController extends XComponentController {
 }
 
 /**
- * 独立 SDR 全彩增强渲染舞台组件（支持 VPE 硬件 BT.2020 HLG 与通用 GL 鲜艳着色器）：
+ * 独立 SDR 全彩增强渲染舞台组件（VPE 硬件 BT.2020 HLG）：
  * - 独立持有 XComponent displaySurface，与直连播放 Surface 及 VR Surface 完全隔离，杜绝生产者争用；
  * - 自动感知 px 尺寸变化适配横竖屏、平板与折叠屏展开，异常或初始化失败时回调上层无缝回退。
  */
@@ -38,12 +38,12 @@ class ColorNativeXController extends XComponentController {
 export struct ColorSurfaceView {
   surfaceKey: string = 'color_stage';
   colorCtrl: VideoColorController = new VideoColorController();
-  surfaceKind: 'vpe' | 'gl' = 'gl';
+  surfaceKind: 'vpe' = 'vpe';
   @Prop hdrBrightnessVal: number = 0.0;
   @Prop hdrTypeVal: HdrType = HdrType.DEFAULT;
-  onVideoSurfaceReady: (videoSurfaceId: string, displaySurfaceId: string, kind: 'vpe' | 'gl') => void = () => {};
+  onVideoSurfaceReady: (videoSurfaceId: string, displaySurfaceId: string, kind: 'vpe') => void = () => {};
   onVideoSurfaceDestroyed: (videoSurfaceId: string) => void = () => {};
-  onColorInitFailed: (kind: 'vpe' | 'gl') => void = () => {};
+  onColorInitFailed: (kind: 'vpe') => void = () => {};
 
   private latestWidthPx: number = 1080;
   private latestHeightPx: number = 608;

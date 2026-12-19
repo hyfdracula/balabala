@@ -72,7 +72,7 @@ import {
 import { mergeRestoredWebDavConfig, WebDavRestoredConfig } from '../net/WebDavPathHelper';
 import { publishThemeAppearancePatch } from '../../common/ThemeAppearance';
 import { computeChangedPrefsDomains, PrefsDomainChanges } from './PrefsDomains';
-import { normalizeWatchBvid, WatchProgressRecord } from './WatchProgressHelper';
+import { normalizeWatchBvid, sharedWatchProgressIndex, WatchProgressRecord } from './WatchProgressHelper';
 import {
   DOCK_DYNAMIC_BADGE_DEFAULT,
   DockDynamicBadgeMode,
@@ -139,6 +139,8 @@ import {
   normalizePlayerToastHintsOn
 } from '../../common/PlaybackToastPolicy';
 import { storyNormalizeVideoKey } from '../../feature/story/StoryFeedRules';
+import { StoryContinuationStore } from '../../feature/story/StoryProtocolHelpers';
+import { normalizeSdrFullColorMode } from '../player/VideoColorRules';
 import {
   THEME_AUTO,
   applyAccentColor,
@@ -319,6 +321,7 @@ interface RecentSeenPayload {
   id: string;
   story: RecentSeenEntry[];
   rcmd: RecentSeenEntry[];
+  watched?: RecentSeenEntry[];
 }
 
 const RECENT_FEED_SEEN_KEY: string = 'recent_feed_seen_v1';
@@ -326,8 +329,10 @@ const RECENT_FEED_SEEN_PREFIX: string = 'recent_feed_seen_v2_';
 const RECENT_FEED_SEEN_IDS_KEY: string = 'recent_feed_seen_v2_ids';
 const MAX_RECENT_SEEN_STORY: number = 2000;
 const MAX_RECENT_SEEN_RCMD: number = 800;
+const MAX_RECENT_WATCHED: number = 3000;
 const RECENT_SEEN_STORY_TTL_SEC: number = 7 * 24 * 60 * 60;
 const RECENT_SEEN_RCMD_TTL_SEC: number = 24 * 60 * 60;
+const RECENT_WATCHED_TTL_SEC: number = 30 * 24 * 60 * 60;
 
 export interface HomeFilterProfile {
   id: string;
@@ -518,7 +523,7 @@ export interface AppSettings extends DockCustomSnapshot {
   wifiQuality: number; // 127 | 126 | 125 | 120 | 116 | 112 | 80 | 64 | 32
   fullscreenQuality: number; // 0 跟随默认 | 127 | 126 | 125 | 120 | 116 | 112 | 80 | 64（竖屏/全屏独立默认画质）
   hdrPlayEnabled: boolean; // HDR 高动态范围播放（广色域 + 峰值提亮 + Wi-Fi 优先 HDR 真彩）
-  sdrFullColorMode: string; // 'off' | 'ai_hdr' | 'vpe_bt2020' | 'gl_vivid'（SDR 全彩视频增强，默认关闭）
+  sdrFullColorMode: string; // 'off' | 'ai_hdr' | 'vpe_bt2020'（SDR 全彩视频增强，默认关闭）
   sdrFullColorStory: boolean; // Story 竖屏连刷是否同步启用 SDR 全彩视频增强
   sdrFullColorPip: boolean; // 应用内悬浮小窗是否同步启用 SDR 全彩视频增强
   cellularQuality: number; // 127 | 126 | 125 | 120 | 116 | 112 | 80 | 64 | 32 | 16
@@ -1178,6 +1183,7 @@ export class PrefsStore {
   private static recentSeenIdentity: string = '';
   private static recentSeenStory: Map<string, number> = new Map<string, number>();
   private static recentSeenRcmd: Map<string, number> = new Map<string, number>();
+  private static recentWatched: Map<string, number> = new Map<string, number>();
   private static recentSeenFlushTimer: number = -1;
   private static recentSeenDirty: boolean = false;
 
@@ -1609,8 +1615,7 @@ export class PrefsStore {
         out.fullscreenQuality = mergeNum('fullscreenQuality', def.fullscreenQuality);
         out.hdrPlayEnabled = mergeBool('hdrPlayEnabled', def.hdrPlayEnabled);
         const rawSdrColor: string = mergeStr('sdrFullColorMode', def.sdrFullColorMode);
-        out.sdrFullColorMode = (rawSdrColor === 'ai_hdr' || rawSdrColor === 'vpe_bt2020' || rawSdrColor === 'gl_vivid')
-          ? rawSdrColor : 'off';
+        out.sdrFullColorMode = normalizeSdrFullColorMode(rawSdrColor);
         out.sdrFullColorStory = mergeBool('sdrFullColorStory', def.sdrFullColorStory);
         out.sdrFullColorPip = mergeBool('sdrFullColorPip', def.sdrFullColorPip);
         out.defaultQuality = mergeNum('defaultQuality', out.wifiQuality);
@@ -2336,6 +2341,7 @@ export class PrefsStore {
     next.uiScale = normalizeUiScale(next.uiScale);
     next.homeColumns = next.homeLayout === 'grid3' ? 3 : (next.homeLayout === 'grid2' ? 2 : 1);
     next.defaultQuality = next.wifiQuality;
+    next.sdrFullColorMode = normalizeSdrFullColorMode(next.sdrFullColorMode);
     next.reduceMotion = next.motionMode === MOTION_CLASSIC;
     next.animationSpeed = Motion.normalizeAnimSpeed(next.animationSpeed);
     next.autoStoryForPortraitVideo = next.storyAutoVertical;
@@ -3278,13 +3284,28 @@ export class PrefsStore {
           }
         }
       }
+      if (Array.isArray(parsed.watched)) {
+        for (let i = 0; i < parsed.watched.length; i++) {
+          const e: RecentSeenEntry = parsed.watched[i];
+          if (e !== null && typeof e === 'object' && typeof e.k === 'string' &&
+            typeof e.t === 'number' && Number.isFinite(e.t)) {
+            const nk: string = storyNormalizeVideoKey(e.k);
+            if (nk !== '') {
+              const prevTs: number = PrefsStore.recentWatched.get(nk) ?? 0;
+              PrefsStore.recentWatched.set(nk, Math.max(prevTs, Math.floor(e.t)));
+            }
+          }
+        }
+      }
       PrefsStore.pruneRecentSeenMap(PrefsStore.recentSeenStory, RECENT_SEEN_STORY_TTL_SEC, MAX_RECENT_SEEN_STORY, nowSec);
       PrefsStore.pruneRecentSeenMap(PrefsStore.recentSeenRcmd, RECENT_SEEN_RCMD_TTL_SEC, MAX_RECENT_SEEN_RCMD, nowSec);
+      PrefsStore.pruneRecentSeenMap(PrefsStore.recentWatched, RECENT_WATCHED_TTL_SEC, MAX_RECENT_WATCHED, nowSec);
       return true;
     } catch (_e) {
       if (!mergeExisting) {
         PrefsStore.recentSeenStory.clear();
         PrefsStore.recentSeenRcmd.clear();
+        PrefsStore.recentWatched.clear();
       }
       return false;
     }
@@ -3296,6 +3317,7 @@ export class PrefsStore {
     PrefsStore.recentSeenDirty = false;
     PrefsStore.recentSeenStory.clear();
     PrefsStore.recentSeenRcmd.clear();
+    PrefsStore.recentWatched.clear();
     const scopedRaw: string = PrefsStore.getStr(PrefsStore.recentSeenStorageKey(normId), '');
     if (scopedRaw !== '' && PrefsStore.parseRecentSeenIntoMaps(scopedRaw, normId)) {
       return;
@@ -3384,10 +3406,15 @@ export class PrefsStore {
     PrefsStore.recentSeenRcmd.forEach((ts: number, k: string) => {
       rcmdArr.push({ k: k, t: ts });
     });
+    const watchedArr: RecentSeenEntry[] = [];
+    PrefsStore.recentWatched.forEach((ts: number, k: string) => {
+      watchedArr.push({ k: k, t: ts });
+    });
     const payload: RecentSeenPayload = {
       id: bucketId,
       story: storyArr,
-      rcmd: rcmdArr
+      rcmd: rcmdArr,
+      watched: watchedArr
     };
     try {
       PrefsStore.pref.putSync(PrefsStore.recentSeenStorageKey(bucketId), JSON.stringify(payload));
@@ -3452,7 +3479,7 @@ export class PrefsStore {
     return map.get(clean) ?? 0;
   }
 
-  /** 读取单条视频在 Story 与首页推荐去重表中的最近曝光时间戳（取较新值，供跨流冷却判断） */
+  /** 读取单条视频在 Story、首页推荐与独立已看表中的最近时间戳（取较新值，供跨流冷却判断） */
   static getCombinedSeenTimestamp(identity: string, key: string): number {
     const clean: string = storyNormalizeVideoKey(key);
     if (clean === '') {
@@ -3461,7 +3488,8 @@ export class PrefsStore {
     PrefsStore.ensureRecentSeenLoaded(identity);
     const storyTs: number = PrefsStore.recentSeenStory.get(clean) ?? 0;
     const rcmdTs: number = PrefsStore.recentSeenRcmd.get(clean) ?? 0;
-    return Math.max(storyTs, rcmdTs);
+    const watchedTs: number = PrefsStore.recentWatched.get(clean) ?? 0;
+    return Math.max(storyTs, rcmdTs, watchedTs);
   }
 
   /** 记录已曝光或已消费的推荐视频键（按账号隔离、规范化 BV 键、自动 TTL 淘汰与异步节流/退页同步落盘） */
@@ -3499,14 +3527,138 @@ export class PrefsStore {
     }
   }
 
-  /** 记录已播放视频：同时写入 Story 与首页推荐去重表，避免刚看完的视频立刻重复推送 */
+  /** 记录已播放视频：写入 30 天独立已看表（防被首页曝光挤出）并同步写入 Story 与首页推荐去重表 */
   static markVideoWatched(identity: string, key: string, persist: boolean = true): void {
     const clean: string = storyNormalizeVideoKey(key);
     if (clean === '') {
       return;
     }
+    PrefsStore.ensureRecentSeenLoaded(identity);
+    const nowSec: number = Math.floor(Date.now() / 1000);
+    if (PrefsStore.recentWatched.has(clean)) {
+      PrefsStore.recentWatched.delete(clean);
+    }
+    PrefsStore.recentWatched.set(clean, nowSec);
+    PrefsStore.pruneRecentSeenMap(PrefsStore.recentWatched, RECENT_WATCHED_TTL_SEC, MAX_RECENT_WATCHED, nowSec);
+    if (persist) {
+      PrefsStore.schedulePersistRecentSeen();
+    }
     PrefsStore.markRecentSeen('story', identity, [clean], persist);
     PrefsStore.markRecentSeen('rcmd', identity, [clean], persist);
+  }
+
+  /** 将云端观看历史 BV 合并入当前登录账号的 30 天独立已看表（不覆盖较新本地观看时间，游客/无痕不落盘） */
+  static ingestCloudWatchedKeys(identity: string, keys: string[], persist: boolean = true): void {
+    const rawId: string = identity.trim();
+    if (keys.length === 0 || rawId === '' || rawId === 'guest' || PrefsStore.settings().guestRcmdMode) {
+      return;
+    }
+    PrefsStore.ensureRecentSeenLoaded(rawId);
+    if (PrefsStore.recentSeenIdentity === 'guest') {
+      return;
+    }
+    const nowSec: number = Math.floor(Date.now() / 1000);
+    let changed: boolean = false;
+    for (let i = 0; i < keys.length; i++) {
+      const clean: string = storyNormalizeVideoKey(keys[i]);
+      if (clean === '' || PrefsStore.recentWatched.has(clean)) {
+        continue;
+      }
+      PrefsStore.recentWatched.set(clean, nowSec);
+      changed = true;
+    }
+    if (changed) {
+      PrefsStore.pruneRecentSeenMap(PrefsStore.recentWatched, RECENT_WATCHED_TTL_SEC, MAX_RECENT_WATCHED, nowSec);
+      if (persist && !PrefsStore.settings().incognitoMode) {
+        PrefsStore.schedulePersistRecentSeen();
+      }
+    }
+  }
+
+  private static getLocalProgressBvids(): string[] {
+    const map: Record<string, number> = PrefsStore.getProgressMapCache();
+    const out: string[] = [];
+    const seen: Set<string> = new Set<string>();
+    const rawKeys: string[] = Object.keys(map);
+    for (let i = 0; i < rawKeys.length; i++) {
+      const k: string = rawKeys[i];
+      const val: number = map[k];
+      let candidate: string = '';
+      if (k.startsWith('__done_')) {
+        if (val === 1) {
+          const suffix: string = k.substring(7);
+          if (suffix.indexOf(':') < 0) {
+            candidate = suffix;
+          }
+        }
+      } else if (!k.startsWith('__') && k.indexOf(':') < 0) {
+        if (typeof val === 'number' && Number.isFinite(val) && val >= 1) {
+          candidate = k;
+        }
+      }
+      if (candidate !== '') {
+        const clean: string = storyNormalizeVideoKey(candidate);
+        if (clean !== '' && !seen.has(clean)) {
+          seen.add(clean);
+          out.push(clean);
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
+   * 汇总当前身份下全部「已真实看过」视频键集合：
+   * - 始终包含按身份隔离的 30 天独立已看表 `recentWatched`；
+   * - 登录且非游客模式下额外融合本地历史、本地断点续播与云端观看历史索引（游客态严格隔离不继承登录历史）。
+   */
+  static getWatchedKeys(identity: string): Set<string> {
+    PrefsStore.ensureRecentSeenLoaded(identity);
+    const nowSec: number = Math.floor(Date.now() / 1000);
+    PrefsStore.pruneRecentSeenMap(PrefsStore.recentWatched, RECENT_WATCHED_TTL_SEC, MAX_RECENT_WATCHED, nowSec);
+    const out: Set<string> = new Set<string>();
+    PrefsStore.recentWatched.forEach((_ts: number, k: string) => {
+      out.add(k);
+    });
+    const normId: string = PrefsStore.recentSeenIdentity;
+    if (normId !== '' && normId !== 'guest' && !PrefsStore.settings().guestRcmdMode) {
+      const localHist: VideoCardItem[] = PrefsStore.getLocalHistoryCache();
+      for (let i = 0; i < localHist.length; i++) {
+        const it: VideoCardItem = localHist[i];
+        const cleanBv: string = storyNormalizeVideoKey(it.bvid);
+        if (cleanBv !== '') {
+          out.add(cleanBv);
+        } else if (it.aid > 0) {
+          out.add('aid_' + String(it.aid));
+        }
+      }
+      const progBvids: string[] = PrefsStore.getLocalProgressBvids();
+      for (let i = 0; i < progBvids.length; i++) {
+        out.add(progBvids[i]);
+      }
+      const cloudBvids: string[] = sharedWatchProgressIndex.getKnownBvids(normId);
+      for (let i = 0; i < cloudBvids.length; i++) {
+        const cleanCloud: string = storyNormalizeVideoKey(cloudBvids[i]);
+        if (cleanCloud !== '') {
+          out.add(cleanCloud);
+        }
+      }
+    }
+    return out;
+  }
+
+  /** 读取单条视频在独立已看表及曝光表中的最近时间戳（秒，未命中返回 0） */
+  static getWatchedTimestamp(identity: string, key: string): number {
+    const clean: string = storyNormalizeVideoKey(key);
+    if (clean === '') {
+      return 0;
+    }
+    PrefsStore.ensureRecentSeenLoaded(identity);
+    const wTs: number = PrefsStore.recentWatched.get(clean) ?? 0;
+    if (wTs > 0) {
+      return wTs;
+    }
+    return PrefsStore.getCombinedSeenTimestamp(identity, clean);
   }
 
   /** 清空近期推荐曝光去重表（供「清除缓存」或手动重置调用） */
@@ -3520,6 +3672,8 @@ export class PrefsStore {
     PrefsStore.recentSeenDirty = false;
     PrefsStore.recentSeenStory.clear();
     PrefsStore.recentSeenRcmd.clear();
+    PrefsStore.recentWatched.clear();
+    StoryContinuationStore.shared.clear();
     if (PrefsStore.pref !== null) {
       try {
         PrefsStore.pref.putSync(RECENT_FEED_SEEN_KEY, '');

@@ -652,7 +652,8 @@ export class BiliVideoActionApi {
     bvid: string,
     cid: number,
     playedSec: number,
-    durationSec: number = 0
+    durationSec: number = 0,
+    trackId: string = ''
   ): Promise<void> {
     const cleanBv: string = bvid.trim();
     const incognito: boolean = PrefsStore.settings().incognitoMode;
@@ -699,6 +700,10 @@ export class BiliVideoActionApi {
     };
     if (aid > 0) {
       hbForm['aid'] = String(aid);
+    }
+    const cleanTrack: string = trackId.trim();
+    if (cleanTrack !== '') {
+      hbForm['track_id'] = cleanTrack;
     }
     const hbRes: HttpJsonResult = await BiliHttp.postFormJson(
       BILI_API_BASE + '/x/click-interface/web/heartbeat',

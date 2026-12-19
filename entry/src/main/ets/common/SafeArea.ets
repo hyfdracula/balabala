@@ -7,6 +7,7 @@ import { videoProcessing } from '@kit.MediaKit';
 import { sensor } from '@kit.SensorServiceKit';
 import { AppCtx } from './AppCtx';
 import { DiagLog } from './DiagLog';
+import { DisplayScale } from './DisplayScale';
 import { KeepScreenOnCoordinator } from './KeepScreenOnGuard';
 import { StorageKeys } from './StorageKeys';
 
@@ -1514,7 +1515,8 @@ export class SafeArea {
         }
       }
       const disp: display.Display = display.getDefaultDisplaySync();
-      const density: number = disp.densityPixels;
+      const customD: number = DisplayScale.activeCustomDensity();
+      const density: number = customD > 0 ? customD : disp.densityPixels;
       if (density > 0 && disp.width > 0 && disp.height > 0) {
         const shortEdgeVp: number = Math.min(disp.width, disp.height) / density;
         if (shortEdgeVp >= 600) {

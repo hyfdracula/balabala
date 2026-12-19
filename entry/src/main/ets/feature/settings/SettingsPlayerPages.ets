@@ -35,7 +35,6 @@ import {
   isVpeSdr2HdrHardwareSupported,
   normalizeSdrFullColorMode,
   SDR_FULL_COLOR_AI_HDR,
-  SDR_FULL_COLOR_GL_VIVID,
   SDR_FULL_COLOR_OFF,
   SDR_FULL_COLOR_VPE_BT2020,
   sdrFullColorShortLabel
@@ -340,11 +339,6 @@ const SDR_FULL_COLOR_OPTS: PickOption[] = [
     id: SDR_FULL_COLOR_VPE_BT2020,
     label: 'VPE 硬件 BT.2020 HLG（真转换）',
     desc: '调用鸿蒙 VPE 硬件管线将 SDR 实时升转为 BT.2020 HLG 10-bit 并开启 HDR 峰值提亮；超 3000×3000（如 4K）或不支持设备自动回退系统 AI-HDR / 原 SDR'
-  },
-  {
-    id: SDR_FULL_COLOR_GL_VIVID,
-    label: 'GL 全彩模拟（全机型通用）',
-    desc: '通过 OpenGL ES 着色器实时增强线性光动态范围、饱和度与广色域观感（带肤色保护），不挑机型，无硬件峰值提亮'
   }
 ];
 
@@ -537,7 +531,7 @@ export struct SettingsPlayerPage {
     const mode: string = normalizeSdrFullColorMode(this.cfg.sdrFullColorMode);
     const hw: string = this.sdrColorHardwareSummary();
     if (mode === SDR_FULL_COLOR_OFF) {
-      return '适配类全彩视频观感（可选系统 AI-HDR / 硬件 VPE BT.2020 / GL 全彩模拟，默认关闭不改原画）；' + hw;
+      return '适配类全彩视频观感（可选系统 AI-HDR / 硬件 VPE BT.2020，默认关闭不改原画）；' + hw;
     }
     const scopes: string[] = ['播放页/直播'];
     if (this.cfg.sdrFullColorStory) {
@@ -2057,7 +2051,7 @@ export struct SettingsPlayerPage {
             .backgroundColor(Tokens.surface2)
             .border({ width: 0.5, color: Tokens.lineSoft })
 
-            // 4 种增强方案选择
+            // 3 种增强方案选择
             Column({ space: 8 }) {
               Text('增强方案')
                 .fontSize(12)

@@ -2,28 +2,20 @@
 #define BALABALA_VIDEO_COLOR_ENHANCER_H
 
 #include <atomic>
-#include <condition_variable>
 #include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
-#include <thread>
 #include <unordered_map>
 
-#include <EGL/egl.h>
-#include <EGL/eglext.h>
-#include <GLES2/gl2.h>
-#include <GLES2/gl2ext.h>
 #include <multimedia/video_processing_engine/video_processing.h>
 #include <multimedia/video_processing_engine/video_processing_types.h>
 #include <native_buffer/native_buffer.h>
-#include <native_image/native_image.h>
 #include <native_window/external_window.h>
 
 namespace balabala_color {
 
 constexpr int32_t kColorModeVpeBt2020 = 1;
-constexpr int32_t kColorModeGlVivid = 2;
 
 class IColorSession {
 public:
@@ -64,67 +56,6 @@ private:
     OHNativeWindow* inWindow_ = nullptr;
     OH_VideoProcessing* processor_ = nullptr;
     VideoProcessing_Callback* callback_ = nullptr;
-};
-
-class GlColorSession final : public IColorSession {
-public:
-    GlColorSession(uint64_t displaySurfaceId, int32_t widthPx, int32_t heightPx);
-    ~GlColorSession() override;
-
-    bool Start(std::string& outVideoSurfaceId) override;
-    void Resize(int32_t widthPx, int32_t heightPx) override;
-    void SetPaused(bool paused) override;
-    bool HasError() const override;
-    void StopAndCleanup() override;
-
-private:
-    static void OnFrameAvailableStatic(void* context);
-    void OnFrameAvailable();
-    void RenderLoop();
-    bool InitEglAndGl(std::string& outVideoSurfaceId);
-    void CleanupEglAndGl();
-    bool CompileProgram();
-    void DrawFrame();
-
-    uint64_t displaySurfaceId_ = 0;
-    int32_t widthPx_ = 1080;
-    int32_t heightPx_ = 608;
-
-    std::mutex mu_;
-    std::condition_variable cv_;
-    std::condition_variable initCv_;
-    bool initDone_ = false;
-    bool initOk_ = false;
-    std::string initVideoSurfaceId_;
-
-    bool stopRequested_ = false;
-    bool paused_ = false;
-    bool frameAvailable_ = false;
-    bool dirty_ = true;
-    bool resizePending_ = false;
-
-    std::thread renderThread_;
-    std::atomic<bool> threadStarted_{false};
-    std::atomic<bool> hasError_{false};
-
-    OHNativeWindow* displayWindow_ = nullptr;
-    EGLDisplay eglDisplay_ = EGL_NO_DISPLAY;
-    EGLConfig eglConfig_ = nullptr;
-    EGLContext eglContext_ = EGL_NO_CONTEXT;
-    EGLSurface eglSurface_ = EGL_NO_SURFACE;
-    GLuint program_ = 0;
-    GLint locPos_ = -1;
-    GLint locTex_ = -1;
-    GLint locTexMat_ = -1;
-    GLuint oesTexId_ = 0;
-    OH_NativeImage* nativeImage_ = nullptr;
-    bool hasValidFrame_ = false;
-    float texMatrix_[16] = {
-        1.0f, 0.0f, 0.0f, 0.0f,
-        0.0f, 1.0f, 0.0f, 0.0f,
-        0.0f, 0.0f, 1.0f, 0.0f,
-        0.0f, 0.0f, 0.0f, 1.0f
-    };
 };
 
 class ColorSessionManager {

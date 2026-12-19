@@ -113,6 +113,7 @@ import {
 import { applyVideoNotInterested, setNotInterestedAutoNextPref } from '../home/VideoCardLayoutHelper';
 import { StoryLockOverlay } from './StoryLockOverlay';
 import { StoryMoreSheetView, storyCopyVideoLink, storyRunWatchLaterAction } from './StoryMoreSheet';
+import { StoryContinuationSnapshot, StoryContinuationStore } from './StoryProtocolHelpers';
 import {
   STORY_SPEED_HYSTERESIS_VP,
   STORY_SPEED_STEP_VP,
@@ -363,7 +364,11 @@ export struct StoryPage {
   @State private heroPopSnap: image.PixelMap | null = null;
   private sessionQualityOverride: number = 0;
   private storyEntrySeedAid: number = 0;
+  private storyEntrySeedCid: number = 0;
   private storyEntrySeedBvid: string = '';
+  private storyEntrySeedTrackId: string = '';
+  private startedWithInitialItems: boolean = false;
+  private furthestVisitedIndex: number = 0;
   private storySessionPage: number = 0;
   private lastCompletedHeartbeatId: string = '';
   private lastLocalHistoryKey: string = '';
@@ -905,7 +910,6 @@ export struct StoryPage {
   private onPlaybackSettingsRev(): void {
     this.slots.forEach((slot: StoryPlayerSlot) => {
       slot.colorVpeFailed = false;
-      slot.colorGlFailed = false;
     });
     this.syncActiveColorState();
     this.subCtrl.onPlaybackPrefsChanged(() => this.currentMs);
@@ -979,7 +983,7 @@ export struct StoryPage {
     const plan: EffectiveColorPlan = resolveEffectiveColorPlan(
       rawMode, this.isHdrActive, active !== null ? active.vrActive : false, false,
       active !== null ? active.videoW : this.videoW, active !== null ? active.videoH : this.videoH,
-      active !== null ? active.colorVpeFailed : false, active !== null ? active.colorGlFailed : false
+      active !== null ? active.colorVpeFailed : false
     );
     if (!colorPlanEqual(this.colorPlan, plan)) {
       this.colorPlan = plan;
@@ -1948,8 +1952,7 @@ export struct StoryPage {
         colorSurfaceKind: 'direct',
         colorVideoSurfaceId: '',
         colorCtrl: null,
-        colorVpeFailed: false,
-        colorGlFailed: false
+        colorVpeFailed: false
       };
       this.slots.set(itemId, slot);
       void ctrl.init(surfaceId);
@@ -2004,8 +2007,7 @@ export struct StoryPage {
         colorSurfaceKind: 'direct',
         colorVideoSurfaceId: '',
         colorCtrl: null,
-        colorVpeFailed: false,
-        colorGlFailed: false
+        colorVpeFailed: false
       };
       this.slots.set(itemId, slot);
     } else {
@@ -2052,7 +2054,7 @@ export struct StoryPage {
   }
 
   private handleSlideColorSurfaceLoaded(
-    idx: number, itemId: string, videoSurfaceId: string, kind: 'vpe' | 'gl', colorCtrl: VideoColorController
+    idx: number, itemId: string, videoSurfaceId: string, kind: 'vpe', colorCtrl: VideoColorController
   ): void {
     if (!this.pageActive || videoSurfaceId === '') {
       return;
@@ -2064,7 +2066,7 @@ export struct StoryPage {
     slot.idx = this.findIndexById(itemId, idx);
     slot.colorVideoSurfaceId = videoSurfaceId;
     slot.colorCtrl = colorCtrl;
-    colorCtrl.setOnRuntimeError((errKind: 'vpe' | 'gl') => { this.handleSlideColorInitFailed(itemId, errKind); });
+    colorCtrl.setOnRuntimeError((errKind: 'vpe') => { this.handleSlideColorInitFailed(itemId, errKind); });
     const isActive: boolean = this.activeSlotId === itemId || slot.idx === this.currentIndex;
     colorCtrl.setPaused(!isActive || this.appBackgrounded);
     if (isActive && slot.wantPlay) {
@@ -2094,15 +2096,13 @@ export struct StoryPage {
     }
   }
 
-  private handleSlideColorInitFailed(itemId: string, kind: 'vpe' | 'gl'): void {
+  private handleSlideColorInitFailed(itemId: string, kind: 'vpe'): void {
     const slot: StoryPlayerSlot | undefined = this.slots.get(itemId);
     if (slot === undefined) {
       return;
     }
     if (kind === 'vpe') {
       slot.colorVpeFailed = true;
-    } else {
-      slot.colorGlFailed = true;
     }
     DiagLog.record('COLOR', 'story fallback kind=' + kind + ' id=' + itemId);
     this.syncActiveColorState();
@@ -2807,7 +2807,16 @@ export struct StoryPage {
       this.lastCloudHeartbeatKey = reportKey;
       this.lastCloudHeartbeatSec = decision.cloudPlayedSec;
       this.lastCloudHeartbeatTsMs = nowMs;
-      void BiliVideoApi.reportHeartbeat(decision.cleanBvid, cid, decision.cloudPlayedSec, decision.durationSec).then(() => {
+      const hbTrackId: string = (departingItem !== null && departingItem.trackId !== undefined)
+        ? departingItem.trackId
+        : '';
+      void BiliVideoApi.reportHeartbeat(
+        decision.cleanBvid,
+        cid,
+        decision.cloudPlayedSec,
+        decision.durationSec,
+        hbTrackId
+      ).then(() => {
         AppStorage.setOrCreate(StorageKeys.MINE_HISTORY_TICK, Date.now());
       });
     }
@@ -2835,6 +2844,9 @@ export struct StoryPage {
     const seq: number = ++this.sessionSeq;
     this.initialIndex = idx;
     this.currentIndex = idx;
+    if (idx > this.furthestVisitedIndex) {
+      this.furthestVisitedIndex = idx;
+    }
     this.pendingAutoAdvanceOnAppend = false;
     this.pendingAdvanceAfterDislikeIdx = -1;
     this.activeSlotId = targetItem.id;
@@ -4157,7 +4169,11 @@ export struct StoryPage {
     BiliFeedApi.beginNewStorySession();
     this.storySessionPage = 0;
     this.storyEntrySeedAid = 0;
+    this.storyEntrySeedCid = 0;
     this.storyEntrySeedBvid = '';
+    this.storyEntrySeedTrackId = '';
+    this.startedWithInitialItems = false;
+    this.furthestVisitedIndex = 0;
     this.deferredLoadMore = false;
     this.pendingAutoAdvanceOnAppend = false;
     this.lastCompletedHeartbeatId = '';
@@ -4170,6 +4186,7 @@ export struct StoryPage {
     this.handedOffToDetailItemId = '';
 
     if (this.param.initialItems !== undefined && this.param.initialItems.length > 0) {
+      this.startedWithInitialItems = true;
       const initRes: StoryDedupInitialResult<VideoCardItem> = storyDeduplicateInitialItems<VideoCardItem>(
         this.param.initialItems,
         this.param.startIndex !== undefined ? this.param.startIndex : 0,
@@ -4184,6 +4201,7 @@ export struct StoryPage {
       this.heroEntrySeedIdx = startIdx;
       this.initialIndex = startIdx;
       this.currentIndex = startIdx;
+      this.furthestVisitedIndex = startIdx;
       this.dataSource.setInitial(initList);
       this.items = initList;
       const first: VideoCardItem = initList[startIdx];
@@ -4195,7 +4213,9 @@ export struct StoryPage {
       // 进页瞬间不等 XComponent 挂载即启动首条 playurl + 首段 RAM 预热；若首条缺少作者头像/播放量，顺带并发补齐
       const firstBv: string = this.resolveItemBvid(first);
       this.storyEntrySeedAid = first.aid;
+      this.storyEntrySeedCid = first.cid;
       this.storyEntrySeedBvid = firstBv;
+      this.storyEntrySeedTrackId = first.trackId !== undefined ? first.trackId : '';
       const needFirstMeta: boolean = first.ownerFace === '' || first.viewCount <= 0 || first.ownerMid <= 0 || first.ownerName === '';
       if (firstBv !== '') {
         const warmFirst: WarmVideoEntry | null = PlayPreloadCache.warmVideo(
@@ -4217,7 +4237,55 @@ export struct StoryPage {
         void this.loadMoreFeed(first.aid, firstBv, true);
       }
     } else {
-      void this.loadMoreFeed(0, '', false);
+      const authId: string = BiliFeedApi.currentAuthIdentity();
+      const watchedSet: Set<string> = PrefsStore.getWatchedKeys(authId);
+      const restored: StoryContinuationSnapshot | null = StoryContinuationStore.shared.claim(
+        authId,
+        (it: VideoCardItem): boolean => {
+          const k: string = BiliFeedApi.canonicalVideoKey(it);
+          return watchedSet.has(k) ||
+            PrefsStore.isDislikedVideo(it) ||
+            (it.ownerMid > 0 && PrefsStore.isBlockedUp(it.ownerMid));
+        }
+      );
+      if (restored !== null && restored.items.length > 0) {
+        BiliFeedApi.restoreStoryCursorHints(restored.lastTrackId, restored.lastAnchorAid);
+        this.storyFeedSourceLabel = '续接未看竖屏流';
+        this.heroEntrySeedIdx = 0;
+        this.initialIndex = 0;
+        this.currentIndex = 0;
+        this.furthestVisitedIndex = 0;
+        this.dataSource.setInitial(restored.items);
+        this.items = restored.items;
+        const first: VideoCardItem = restored.items[0];
+        this.markStoryItemSeen(first);
+        if (first.width !== undefined && first.width > 0 && first.height !== undefined && first.height > 0) {
+          this.videoW = first.width;
+          this.videoH = first.height;
+        }
+        const firstBv: string = this.resolveItemBvid(first);
+        const needFirstMeta: boolean = first.ownerFace === '' || first.viewCount <= 0 || first.ownerMid <= 0 || first.ownerName === '';
+        if (firstBv !== '') {
+          const warmRestored: WarmVideoEntry | null = PlayPreloadCache.warmVideo(
+            firstBv,
+            first.cid,
+            this.resolveStoryQuality(),
+            needFirstMeta,
+            true
+          );
+          if (needFirstMeta) {
+            this.ensureSlideMeta(first, warmRestored !== null ? warmRestored.detailTask : null);
+          }
+        } else if (needFirstMeta) {
+          this.ensureSlideMeta(first);
+        }
+        this.syncSlideRelation(first);
+        if (restored.items.length < 4) {
+          void this.loadMoreFeed(0, '', false);
+        }
+      } else {
+        void this.loadMoreFeed(0, '', false);
+      }
     }
   }
 
@@ -4225,6 +4293,15 @@ export struct StoryPage {
     this.flushStoryFavSelectionOnDismiss();
     KeyboardShortcuts.unregisterBackHandler(this.shortcutId);
     this.reportActiveStoryHeartbeat(false, false);
+    if (!this.startedWithInitialItems && this.items.length > 0) {
+      StoryContinuationStore.shared.save(
+        BiliFeedApi.currentAuthIdentity(),
+        this.items,
+        Math.max(this.furthestVisitedIndex, this.currentIndex),
+        BiliFeedApi.getStoryLastTrackId(),
+        BiliFeedApi.getStoryLastSeedAid()
+      );
+    }
     PrefsStore.flushLocalHistoryNow();
     PrefsStore.flushRecentSeenImmediate();
     this.pageActive = false;
@@ -4279,7 +4356,15 @@ export struct StoryPage {
     for (let i = 0; i < this.items.length; i++) {
       excludeKeys.add(BiliFeedApi.canonicalVideoKey(this.items[i]));
     }
-    const res: FeedResult = await BiliFeedApi.fetchStoryFeed(anchorAid, anchorBvid, blendRelated, reqPage, excludeKeys);
+    const res: FeedResult = await BiliFeedApi.fetchStoryFeed(
+      anchorAid,
+      anchorBvid,
+      blendRelated,
+      reqPage,
+      excludeKeys,
+      anchorAid > 0 ? this.storyEntrySeedCid : 0,
+      anchorAid > 0 ? this.storyEntrySeedTrackId : ''
+    );
     this.loadingFeed = false;
     if (res.sourceLabel !== undefined && res.sourceLabel !== '') {
       this.storyFeedSourceLabel = res.sourceLabel;
@@ -4288,7 +4373,9 @@ export struct StoryPage {
     if (!this.pageActive || res.items.length === 0) {
       if (storyShouldRetryOnEmptyResponse(anchorAid, retryCount, this.pageActive, nearQueueEnd)) {
         this.storyEntrySeedAid = 0;
+        this.storyEntrySeedCid = 0;
         this.storyEntrySeedBvid = '';
+        this.storyEntrySeedTrackId = '';
         void this.loadMoreFeed(0, '', false, retryCount + 1);
       } else if (retryCount < 1 && storyShouldDrainDeferredLoadMore(this.pageActive, this.deferredLoadMore, this.currentIndex, this.items.length)) {
         this.deferredLoadMore = false;
@@ -4308,12 +4395,16 @@ export struct StoryPage {
     const freshNum: number = res.freshCount !== undefined ? res.freshCount : added.length;
     if (storyShouldReleaseEntryAnchor(anchorAid, reqPage, added.length, freshNum)) {
       this.storyEntrySeedAid = 0;
+      this.storyEntrySeedCid = 0;
       this.storyEntrySeedBvid = '';
+      this.storyEntrySeedTrackId = '';
     }
     if (added.length === 0) {
       if (storyShouldRetryOnAllDuplicates(retryCount, this.pageActive)) {
         this.storyEntrySeedAid = 0;
+        this.storyEntrySeedCid = 0;
         this.storyEntrySeedBvid = '';
+        this.storyEntrySeedTrackId = '';
         void this.loadMoreFeed(0, '', false, retryCount + 1);
       } else {
         this.deferredLoadMore = false;
@@ -5132,7 +5223,9 @@ export struct StoryPage {
     );
     if (plan.shouldClearEntrySeed) {
       this.storyEntrySeedAid = 0;
+      this.storyEntrySeedCid = 0;
       this.storyEntrySeedBvid = '';
+      this.storyEntrySeedTrackId = '';
     }
     if (plan.removeFutureIndicesDesc.length > 0) {
       const nextItems: VideoCardItem[] = this.items.slice();
@@ -6300,11 +6393,11 @@ export struct StoryPage {
                       onNormalSurfaceDetached: (id: string, sid: string) => {
                         this.handleNormalSurfaceDetached(id, sid);
                       },
-                      onColorSurfaceLoaded: (sIdx: number, id: string, vSid: string, kind: 'vpe' | 'gl', cCtrl: VideoColorController) => {
+                      onColorSurfaceLoaded: (sIdx: number, id: string, vSid: string, kind: 'vpe', cCtrl: VideoColorController) => {
                         this.handleSlideColorSurfaceLoaded(sIdx, id, vSid, kind, cCtrl);
                       },
                       onColorSurfaceDetached: (id: string, vSid: string) => { this.handleColorSurfaceDetached(id, vSid); },
-                      onColorInitFailed: (id: string, kind: 'vpe' | 'gl') => { this.handleSlideColorInitFailed(id, kind); },
+                      onColorInitFailed: (id: string, kind: 'vpe') => { this.handleSlideColorInitFailed(id, kind); },
                       onVrSurfaceLoaded: (sIdx: number, id: string, vSid: string, vrCtrl: VrController) => {
                         this.handleSlideVrSurfaceLoaded(sIdx, id, vSid, vrCtrl);
                       },
