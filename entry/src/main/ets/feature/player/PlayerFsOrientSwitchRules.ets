@@ -45,6 +45,8 @@ export interface PlayerPortraitToLandscapePillInput {
   canSwitchOrientation: boolean;
   videoW: number;
   videoH: number;
+  fsFloatingPanelOpen?: boolean;
+  layoutAdjustOpen?: boolean;
 }
 
 export interface PlayerControlBarOrientSwitchInput {
@@ -56,6 +58,8 @@ export interface PlayerControlBarOrientSwitchInput {
   canSwitchOrientation: boolean;
   videoW: number;
   videoH: number;
+  fsFloatingPanelOpen?: boolean;
+  layoutAdjustOpen?: boolean;
 }
 
 export interface StoryLandscapeFsBtnInput {
@@ -82,6 +86,7 @@ export interface StoryLandscapeFsBtnPosInput {
   vrActive: boolean;
   compactViewport: boolean;
   ultraShortViewport: boolean;
+  hasBottomNotice?: boolean;
 }
 
 export interface PlayerPortraitFsBtnPosInput {
@@ -123,6 +128,7 @@ export interface StoryFsReturnPayload {
 
 export const STORY_FS_RETURN_TTL_MS: number = 15000;
 export const VERTICAL_FS_PILL_HEIGHT_VP: number = 34;
+export const VERTICAL_LANDSCAPE_FS_BTN_DEFAULT: boolean = true;
 
 /** 判定视频是否为横向画面（与 `geoIsPortraitVideo` 的 1.05 比例阈值严格对称）。 */
 export function playerIsLandscapeVideo(videoW: number, videoH: number): boolean {
@@ -186,6 +192,9 @@ export function playerCanShowPortraitToLandscapePill(input: PlayerPortraitToLand
   if (input.isLive || input.audioOnlyMode || !input.controlsVisible || input.screenLocked) {
     return false;
   }
+  if (input.fsFloatingPanelOpen === true || input.layoutAdjustOpen === true) {
+    return false;
+  }
   if (!input.canSwitchOrientation) {
     return false;
   }
@@ -236,7 +245,19 @@ export function playerShouldShowOrientBtnLabel(
   return bottomExtraCount <= 4;
 }
 
-/** Story 竖屏连刷播放横屏视频时，是否显示居中「全屏播放」胶囊按钮（默认随总开关关闭保持原界面）。 */
+/** Story 竖屏连刷「更多操作」抽屉内是否展示一键「全屏播放」入口（仅当前为横屏视频时显示，含平板/外屏兜底）。 */
+export function storyCanShowMoreLandscapeFsAction(
+  hasValidVideo: boolean,
+  videoW: number,
+  videoH: number
+): boolean {
+  if (!hasValidVideo) {
+    return false;
+  }
+  return playerIsLandscapeVideo(videoW, videoH);
+}
+
+/** Story 竖屏连刷播放横屏视频时，是否显示居中「全屏播放」胶囊按钮（受独立开关 verticalLandscapeFsBtn 控制，默认开启）。 */
 export function storyShouldShowLandscapeFsBtn(input: StoryLandscapeFsBtnInput): boolean {
   if (!input.switchEnabled) {
     return false;
@@ -265,9 +286,10 @@ export function storyComputeLandscapeFsBtnTopY(input: StoryLandscapeFsBtnPosInpu
   const bottomInset: number = Number.isFinite(input.bottomInset) && input.bottomInset >= 0 ? input.bottomInset : 0;
   const pillH: number = VERTICAL_FS_PILL_HEIGHT_VP;
   const minTopY: number = topInset + 56;
-  const bottomReserve: number = input.ultraShortViewport
+  const noticeExtra: number = input.hasBottomNotice === true ? 24 : 0;
+  const bottomReserve: number = (input.ultraShortViewport
     ? (bottomInset + 108)
-    : (input.compactViewport ? (bottomInset + 138) : (bottomInset + 178));
+    : (input.compactViewport ? (bottomInset + 138) : (bottomInset + 178))) + noticeExtra;
   const maxTopY: number = stageH - bottomReserve - pillH;
   if (maxTopY < minTopY) {
     return -1;

@@ -305,6 +305,8 @@ export struct PlayerCenterGestureHudOverlay {
   @Prop previewShotBoxW: number = 160;
   @Prop previewShotBoxH: number = 90;
   @Prop viewPointBadgeText: string = '';
+  @Prop sponsorBadgeText: string = '';
+  @Prop sponsorBadgeColor: string = '';
   @Prop showSlideSeekCancelHint: boolean = false;
   @Prop useNativeGlass: boolean = false;
   @Prop immersiveActive: boolean = false;
@@ -622,6 +624,27 @@ export struct PlayerCenterGestureHudOverlay {
               .fontSize(11)
               .fontColor([Tokens.accent])
             Text(this.viewPointBadgeText)
+              .fontSize(11)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF', this.glassStrength, this.playerGlassTier, true))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .constraintSize({ maxWidth: 200 })
+          }
+          .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor('#33FFFFFF')
+          .alignItems(VerticalAlign.Center)
+        }
+        if (this.sponsorBadgeText !== '') {
+          Row({ space: 5 }) {
+            Row()
+              .width(7)
+              .height(7)
+              .borderRadius(3.5)
+              .backgroundColor(this.sponsorBadgeColor !== '' ? this.sponsorBadgeColor : '#10B981')
+              .flexShrink(0)
+            Text(this.sponsorBadgeText)
               .fontSize(11)
               .fontWeight(FontWeight.Medium)
               .fontColor(Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF', this.glassStrength, this.playerGlassTier, true))

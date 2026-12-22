@@ -91,7 +91,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
     title: '首页与动态',
     items: [
       { id: 'home_feed', title: '首页与推荐', subtitle: '推荐源、封面发布时间、刷新行数与隔断、沉浸封面、Story 入口与底部独立「听」' },
-      { id: 'dyn_comment', title: '动态与评论', subtitle: '动态左右滑切 UP（含卡片跟手）、带货与口令软广过滤、隐藏直播通知、未登录全量评论、评论长按复制、评论信息框间距、楼中楼预览、排序与升序、评论折叠与通用豁免' },
+      { id: 'dyn_comment', title: '动态与评论', subtitle: '动态左右滑切 UP（含卡片跟手）、带货与口令软广过滤、隐藏直播通知、未登录全量评论、评论长按复制、评论信息框间距、楼中楼预览、回复栏样式与排序、评论折叠与通用豁免' },
       { id: 'search_prefs', title: '搜索与发现', subtitle: '搜索发现/热搜开关、搜索直达、历史记录与联想建议' }
     ]
   },
@@ -399,9 +399,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_player_fullscreen_clock',
-    title: '全屏显示时间与状态（时间 / 电量 / 网络自由组合）',
+    title: '全屏显示时间与状态（右上角 / 左上角 · 时间 / 电量 / 网络）',
     subtitle: '播放与手势 → 播放设置 → 画面与全屏',
-    keywords: '系统时间 时间 时钟 电量 电池 电池电量 网络 网络状态 WiFi 5G 4G 信号 全屏时间 全屏状态 全屏显示时间 全屏时钟 看时间 看电量 状态栏 顶栏 常驻 右上角时间',
+    keywords: '系统时间 时间 时钟 电量 电池 电池电量 网络 网络状态 WiFi 5G 4G 信号 全屏时间 全屏状态 全屏显示时间 全屏时钟 看时间 看电量 状态栏 顶栏 常驻 右上角时间 左上角 左上角时间 左上角电量 时间位置 电量位置 状态位置',
     group: '播放与手势',
     route: 'settings_player',
     anchorId: 'screen_panel',
@@ -500,8 +500,19 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     simpleId: 'play_settings'
   },
   {
+    id: 'sr_vertical_landscape_fs_btn',
+    title: '竖屏横屏视频全屏按钮（Story 全屏播放 / 竖屏全屏切横屏）',
+    subtitle: '播放与手势 → 播放设置 → 画面与全屏',
+    keywords: '竖屏播放 横屏视频 全屏播放 全屏按钮 Story全屏 竖屏全屏 横屏全屏 竖屏容器 一键全屏 竖屏连刷 全屏入口',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'screen_panel',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
     id: 'sr_player_fs_orient_switch',
-    title: '横竖屏全屏切换按钮（Story 全屏播放 / 横屏全屏切竖屏全屏）',
+    title: '横竖屏全屏切换按钮（播放页全屏底栏切竖屏 / 切横屏）',
     subtitle: '播放与手势 → 播放设置 → 画面与全屏',
     keywords: '全屏播放 全屏按钮 切换全屏 横屏全屏 竖屏全屏 切竖屏 切横屏 竖屏容器 横屏视频 Story全屏 竖屏浏览 全屏开关 方向切换',
     group: '播放与手势',
@@ -738,9 +749,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_sponsor',
-    title: '空降助手（9 大类别策略 / 拖动自动跳过 / 自主提交 / 服务器状态）',
+    title: '空降助手（9 大类别策略 / 进度条彩色标注 / 拖动自动跳过 / 自主提交 / 服务器状态）',
     subtitle: '播放与手势 → 空降助手',
-    keywords: '空降助手 恰饭 赞助 跳过 手动 拖动 自动跳过 片头 片尾 bsbsb 服务器 私人用户ID',
+    keywords: '空降助手 恰饭 赞助 广告 跳过 手动 拖动 自动跳过 进度条 颜色 彩色 标色 色段 区分 片段 片头 片尾 bsbsb 服务器 私人用户ID',
     group: '播放与手势',
     route: 'settings_sponsor',
     anchorId: 'sponsor_main',
@@ -806,9 +817,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_dyn_comment',
-    title: '动态与评论（UP 列表 / 左右滑切 UP 与卡片跟手 / 隐藏直播通知 / 带货与软广过滤 / 未登录全量评论 / 评论长按复制 / 评论信息框间距 / 楼中楼预览与排序 / 折叠 / 通用豁免）',
+    title: '动态与评论（UP 列表 / 左右滑切 UP 与卡片跟手 / 隐藏直播通知 / 带货与软广过滤 / 未登录全量评论 / 评论长按复制 / 评论信息框间距 / 楼中楼预览、回复栏与排序 / 折叠 / 通用豁免）',
     subtitle: '首页与动态 → 动态与评论',
-    keywords: '动态 评论 UP列表 左右滑 横滑 滑动 阻尼 阻尼预览 松手切换 直接切换 卡片跟手 卡片接续 跟手滑动 官方风格 回弹吸附 直播 直播通知 开播通知 不显示直播通知 隐藏直播通知 关闭直播通知 带货 软广 广告 口令 淘口令 密令 外卖 闪购 商业短链 置顶广告 充电 动态视频 排序 评论长按复制 长按复制 复制评论 自由复制 漫游 选字复制 评论间距 评论信息框间距 信息框 留白 内边距 外边距 紧凑 极紧凑 宽松 密度 楼中楼 楼中楼预览 外层预览 回复预览 楼中楼排序 升序 降序 正序 倒序 最早置顶 最早回复 未登录 游客 全部评论 完整评论 gRPC 折叠 行数 楼主 点赞点踩互换 回车 回车键 回车换行 回车发送 评论换行 隐藏评论 番剧评论 纯@ 等级 LV 正则 评论屏蔽词 豁免 置顶',
+    keywords: '动态 评论 UP列表 左右滑 横滑 滑动 阻尼 阻尼预览 松手切换 直接切换 卡片跟手 卡片接续 跟手滑动 官方风格 回弹吸附 直播 直播通知 开播通知 不显示直播通知 隐藏直播通知 关闭直播通知 带货 软广 广告 口令 淘口令 密令 外卖 闪购 商业短链 置顶广告 充电 动态视频 排序 评论长按复制 长按复制 复制评论 自由复制 漫游 选字复制 评论间距 评论信息框间距 信息框 留白 内边距 外边距 紧凑 极紧凑 宽松 密度 楼中楼 楼中楼预览 外层预览 回复预览 楼中楼回复栏 回复栏 挡视野 悬浮按钮 按钮弹出 收起回复栏 楼中楼排序 升序 降序 正序 倒序 最早置顶 最早回复 未登录 游客 全部评论 完整评论 gRPC 折叠 行数 楼主 点赞点踩互换 回车 回车键 回车换行 回车发送 评论换行 隐藏评论 番剧评论 纯@ 等级 LV 正则 评论屏蔽词 豁免 置顶',
     group: '首页与动态',
     route: 'settings_dyn_comment',
     anchorId: 'dyn_filter',
@@ -901,6 +912,17 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     route: 'settings_dyn_comment',
     anchorId: 'comment_ui',
     basic: false,
+    simpleId: 'dyn_comment'
+  },
+  {
+    id: 'sr_sub_reply_input_mode',
+    title: '楼中楼回复栏样式（底部常驻回复栏 / 悬浮按钮点击弹出）',
+    subtitle: '首页与动态 → 动态与评论 → 评论区显示与交互',
+    keywords: '楼中楼 回复栏 回复框 输入栏 输入框 挡视野 遮挡 遮挡视野 视野 悬浮按钮 按钮弹出 弹出回复栏 收起回复栏 隐藏回复栏 评论区按钮 评论按钮 写评论 按钮 视频评论 竖屏评论 动态评论 专栏评论 消息回复',
+    group: '首页与动态',
+    route: 'settings_dyn_comment',
+    anchorId: 'comment_ui',
+    basic: true,
     simpleId: 'dyn_comment'
   },
   {

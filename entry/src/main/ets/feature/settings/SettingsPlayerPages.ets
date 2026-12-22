@@ -55,7 +55,14 @@ import {
   subtitleCtrlBtnTapModeShortLabel,
   subtitleStyleSummaryText
 } from '../player/PlayerSubtitleSheet';
-import { clonePlayerControlLayout, playerLayoutSummaryText } from '../player/PlayerControlLayout';
+import {
+  FsStatusQuickSide,
+  applyFsStatusQuickSide,
+  clonePlayerControlLayout,
+  fsStatusQuickSideShortLabel,
+  playerLayoutSummaryText,
+  resolveFsStatusQuickSide
+} from '../player/PlayerControlLayout';
 import { PlayerActionBarSheetHost } from '../player/PlayerActionBar';
 import {
   PlayerActionBarConfig,
@@ -331,8 +338,8 @@ const PLAYER_PROGRESS_BAR_MODE_OPTS: PickOption[] = [
 
 const FULLSCREEN_CLOCK_MODE_OPTS: PickOption[] = [
   { id: 'off', label: '关闭（默认）', desc: '保持现有全屏界面，不额外显示状态信息' },
-  { id: 'controls_only', label: '仅唤出控制栏时显示', desc: '全屏轻点唤出顶部控制栏时，在右上角显示已选状态信息' },
-  { id: 'always', label: '全屏常驻显示', desc: '唤出控制栏时融入顶栏，隐藏控制栏或锁屏时在右上角安全区轻透常驻' }
+  { id: 'controls_only', label: '仅唤出控制栏时显示', desc: '全屏轻点唤出顶部控制栏时，在所选位置（默认右上角，可切至左上角）显示已选状态信息' },
+  { id: 'always', label: '全屏常驻显示', desc: '唤出控制栏时融入顶栏，隐藏控制栏或锁屏时在所选角落安全区轻透常驻' }
 ];
 
 const SDR_FULL_COLOR_OPTS: PickOption[] = [
@@ -649,6 +656,24 @@ export struct SettingsPlayerPage {
     return this.cfg.fullscreenClockShowTime;
   }
 
+  private fsStatusQuickSide(): FsStatusQuickSide {
+    return resolveFsStatusQuickSide(this.cfg.playerLayout);
+  }
+
+  private setFsStatusQuickSide(side: 'top_right' | 'top_left'): void {
+    Haptics.tick();
+    this.save((c: AppSettings) => {
+      c.playerLayout = applyFsStatusQuickSide(c.playerLayout, side);
+    });
+  }
+
+  private toggleFsStatusTopLeft(toLeft: boolean): void {
+    this.setFsStatusQuickSide(toLeft ? 'top_left' : 'top_right');
+    Toast.ok(toLeft
+      ? '已将全屏时间与状态切至左上角'
+      : '已恢复全屏时间与状态在右上角显示');
+  }
+
   private fullscreenClockModeValueText(): string {
     const mode: string = this.fullscreenClockModeId();
     if (mode === 'off') {
@@ -660,7 +685,9 @@ export struct SettingsPlayerPage {
     const items: string = (showTime && showBat && showNet)
       ? '全部3项'
       : fullscreenStatusItemsSummary(showTime, showBat, showNet);
-    return (mode === 'always' ? '常驻 · ' : '仅控条 · ') + items;
+    const side: FsStatusQuickSide = this.fsStatusQuickSide();
+    const sideSuffix: string = side === 'top_right' ? '' : (' · ' + fsStatusQuickSideShortLabel(side));
+    return (mode === 'always' ? '常驻 · ' : '仅控条 · ') + items + sideSuffix;
   }
 
   private refreshFsStatusPreview(): void {
@@ -699,6 +726,61 @@ export struct SettingsPlayerPage {
       c.fullscreenClockShowBattery = nextBat;
       c.fullscreenClockShowNetwork = nextNet;
     });
+  }
+
+  @Builder
+  private fsStatusPreviewPill() {
+    Row({ space: 5 }) {
+      if (this.fsStatusShowTime()) {
+        Row({ space: 3 }) {
+          SymbolGlyph($r('sys.symbol.clock'))
+            .fontSize(11.5)
+            .fontColor(['#D9FFFFFF'])
+          Text(this.fsPreviewTime)
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#F2FFFFFF')
+        }
+        .alignItems(VerticalAlign.Center)
+      }
+      if (this.fsStatusShowTime() && (this.cfg.fullscreenClockShowNetwork || this.cfg.fullscreenClockShowBattery)) {
+        Row().width(1).height(9.5).borderRadius(0.5).backgroundColor('#40FFFFFF')
+      }
+      if (this.cfg.fullscreenClockShowNetwork) {
+        Row({ space: 3 }) {
+          SymbolGlyph(networkSymbolOf(this.fsPreviewNetKind))
+            .fontSize(11.5)
+            .fontColor([this.fsPreviewNetKind === 'none' ? '#FBBF24' : '#D9FFFFFF'])
+          Text(this.fsPreviewNetLabel)
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#F2FFFFFF')
+        }
+        .alignItems(VerticalAlign.Center)
+      }
+      if (this.cfg.fullscreenClockShowNetwork && this.cfg.fullscreenClockShowBattery) {
+        Row().width(1).height(9.5).borderRadius(0.5).backgroundColor('#40FFFFFF')
+      }
+      if (this.cfg.fullscreenClockShowBattery) {
+        Row({ space: 3 }) {
+          SymbolGlyph(batterySymbolOf(this.fsPreviewBatAvailable, this.fsPreviewBatSoc, this.fsPreviewBatCharging))
+            .fontSize(12.5)
+            .fontColor([this.fsPreviewBatCharging
+              ? '#34D399'
+              : ((this.fsPreviewBatAvailable && this.fsPreviewBatSoc <= 20) ? '#FF6B6B' : '#D9FFFFFF')])
+          Text(this.fsPreviewBatAvailable ? (this.fsPreviewBatSoc + '%') : '--%')
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#F2FFFFFF')
+        }
+        .alignItems(VerticalAlign.Center)
+      }
+    }
+    .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+    .borderRadius(Tokens.rPill)
+    .backgroundColor('#66000000')
+    .border({ width: 0.5, color: '#2EFFFFFF' })
+    .alignItems(VerticalAlign.Center)
   }
 
   private storyImmersiveTriggerSummary(): string {
@@ -1440,68 +1522,28 @@ export struct SettingsPlayerPage {
 
         Scroll() {
           Column({ space: 12 }) {
-            // 实时效果预览条（模拟深色全屏视频右上角状态胶囊）
+            // 实时效果预览条（随所选方位在深色全屏顶栏左 / 右实时切换对齐）
             Row({ space: 8 }) {
-              Text('全屏预览')
-                .fontSize(11.5)
-                .fontColor('#B3FFFFFF')
-              Blank()
               if (this.fullscreenClockModeId() === 'off') {
+                Text('全屏预览')
+                  .fontSize(11.5)
+                  .fontColor('#B3FFFFFF')
+                Blank()
                 Text('已关闭（保持原全屏界面）')
                   .fontSize(12)
                   .fontColor('#8CFFFFFF')
+              } else if (this.fsStatusQuickSide() === 'top_left') {
+                this.fsStatusPreviewPill()
+                Blank()
+                Text('全屏预览 · 左上角')
+                  .fontSize(11.5)
+                  .fontColor('#B3FFFFFF')
               } else {
-                Row({ space: 5 }) {
-                  if (this.fsStatusShowTime()) {
-                    Row({ space: 3 }) {
-                      SymbolGlyph($r('sys.symbol.clock'))
-                        .fontSize(11.5)
-                        .fontColor(['#D9FFFFFF'])
-                      Text(this.fsPreviewTime)
-                        .fontSize(12)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor('#F2FFFFFF')
-                    }
-                    .alignItems(VerticalAlign.Center)
-                  }
-                  if (this.fsStatusShowTime() && (this.cfg.fullscreenClockShowNetwork || this.cfg.fullscreenClockShowBattery)) {
-                    Row().width(1).height(9.5).borderRadius(0.5).backgroundColor('#40FFFFFF')
-                  }
-                  if (this.cfg.fullscreenClockShowNetwork) {
-                    Row({ space: 3 }) {
-                      SymbolGlyph(networkSymbolOf(this.fsPreviewNetKind))
-                        .fontSize(11.5)
-                        .fontColor([this.fsPreviewNetKind === 'none' ? '#FBBF24' : '#D9FFFFFF'])
-                      Text(this.fsPreviewNetLabel)
-                        .fontSize(12)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor('#F2FFFFFF')
-                    }
-                    .alignItems(VerticalAlign.Center)
-                  }
-                  if (this.cfg.fullscreenClockShowNetwork && this.cfg.fullscreenClockShowBattery) {
-                    Row().width(1).height(9.5).borderRadius(0.5).backgroundColor('#40FFFFFF')
-                  }
-                  if (this.cfg.fullscreenClockShowBattery) {
-                    Row({ space: 3 }) {
-                      SymbolGlyph(batterySymbolOf(this.fsPreviewBatAvailable, this.fsPreviewBatSoc, this.fsPreviewBatCharging))
-                        .fontSize(12.5)
-                        .fontColor([this.fsPreviewBatCharging
-                          ? '#34D399'
-                          : ((this.fsPreviewBatAvailable && this.fsPreviewBatSoc <= 20) ? '#FF6B6B' : '#D9FFFFFF')])
-                      Text(this.fsPreviewBatAvailable ? (this.fsPreviewBatSoc + '%') : '--%')
-                        .fontSize(12)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor('#F2FFFFFF')
-                    }
-                    .alignItems(VerticalAlign.Center)
-                  }
-                }
-                .padding({ left: 9, right: 9, top: 4, bottom: 4 })
-                .borderRadius(Tokens.rPill)
-                .backgroundColor('#66000000')
-                .border({ width: 0.5, color: '#2EFFFFFF' })
-                .alignItems(VerticalAlign.Center)
+                Text('全屏预览 · ' + fsStatusQuickSideShortLabel(this.fsStatusQuickSide()))
+                  .fontSize(11.5)
+                  .fontColor('#B3FFFFFF')
+                Blank()
+                this.fsStatusPreviewPill()
               }
             }
             .width('100%')
@@ -1703,6 +1745,131 @@ export struct SettingsPlayerPage {
               }
               .width('100%')
               .opacity(this.fullscreenClockModeId() === 'off' ? 0.72 : 1)
+            }
+            .width('100%')
+
+            // 三、显示位置（保留右上角默认行为，支持一键切换左上角；更细位置仍可在播放界面按键大小与位置页微调）
+            Column({ space: 8 }) {
+              Row() {
+                Text('显示位置')
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.dim)
+                Blank()
+                Text(this.fsStatusQuickSide() === 'top_left'
+                  ? '左上角'
+                  : (this.fsStatusQuickSide() === 'custom' ? '自定义位置' : '右上角（默认）'))
+                  .fontSize(11.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.accent)
+              }
+              .width('100%')
+              .padding({ left: 2, right: 2 })
+
+              Row({ space: 8 }) {
+                Column({ space: 4 }) {
+                  Row() {
+                    Text('右上角（默认）')
+                      .fontSize(13)
+                      .fontWeight(this.fsStatusQuickSide() === 'top_right' ? FontWeight.Bold : FontWeight.Medium)
+                      .fontColor(this.fsStatusQuickSide() === 'top_right' ? Tokens.accent : Tokens.fg)
+                      .layoutWeight(1)
+                    SymbolGlyph(this.fsStatusQuickSide() === 'top_right'
+                      ? $r('sys.symbol.checkmark_circle_fill')
+                      : $r('sys.symbol.circle'))
+                      .fontSize(15)
+                      .fontColor([this.fsStatusQuickSide() === 'top_right' ? Tokens.accent : Tokens.dim2])
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
+
+                  Text('顶栏右侧 / 常驻右上角')
+                    .fontSize(11)
+                    .fontColor(Tokens.dim2)
+                    .maxLines(1)
+                    .width('100%')
+                }
+                .id('fs_status_side_top_right')
+                .layoutWeight(1)
+                .padding({ left: 11, right: 11, top: 10, bottom: 10 })
+                .borderRadius(Tokens.rMd)
+                .backgroundColor(this.fsStatusQuickSide() === 'top_right' ? Tokens.accentSoft : Tokens.surface2)
+                .border({
+                  width: this.fsStatusQuickSide() === 'top_right' ? 1.2 : 0.5,
+                  color: this.fsStatusQuickSide() === 'top_right' ? Tokens.accent : Tokens.lineSoft
+                })
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                .onClick(() => {
+                  this.setFsStatusQuickSide('top_right');
+                })
+
+                Column({ space: 4 }) {
+                  Row() {
+                    Text('左上角')
+                      .fontSize(13)
+                      .fontWeight(this.fsStatusQuickSide() === 'top_left' ? FontWeight.Bold : FontWeight.Medium)
+                      .fontColor(this.fsStatusQuickSide() === 'top_left' ? Tokens.accent : Tokens.fg)
+                      .layoutWeight(1)
+                    SymbolGlyph(this.fsStatusQuickSide() === 'top_left'
+                      ? $r('sys.symbol.checkmark_circle_fill')
+                      : $r('sys.symbol.circle'))
+                      .fontSize(15)
+                      .fontColor([this.fsStatusQuickSide() === 'top_left' ? Tokens.accent : Tokens.dim2])
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
+
+                  Text('顶栏左侧 / 常驻左上角')
+                    .fontSize(11)
+                    .fontColor(Tokens.dim2)
+                    .maxLines(1)
+                    .width('100%')
+                }
+                .id('fs_status_side_top_left')
+                .layoutWeight(1)
+                .padding({ left: 11, right: 11, top: 10, bottom: 10 })
+                .borderRadius(Tokens.rMd)
+                .backgroundColor(this.fsStatusQuickSide() === 'top_left' ? Tokens.accentSoft : Tokens.surface2)
+                .border({
+                  width: this.fsStatusQuickSide() === 'top_left' ? 1.2 : 0.5,
+                  color: this.fsStatusQuickSide() === 'top_left' ? Tokens.accent : Tokens.lineSoft
+                })
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                .onClick(() => {
+                  this.setFsStatusQuickSide('top_left');
+                })
+              }
+              .width('100%')
+              .opacity(this.fullscreenClockModeId() === 'off' ? 0.72 : 1)
+
+              Row({ space: 6 }) {
+                SymbolGlyph($r('sys.symbol.slider_horizontal_2'))
+                  .fontSize(13)
+                  .fontColor([Tokens.dim])
+                Text(this.fsStatusQuickSide() === 'custom'
+                  ? '当前为自定义底角/二行位置，点此精细微调'
+                  : '更多四角与距边微调 → 播放界面按键大小与位置')
+                  .fontSize(11.5)
+                  .fontColor(Tokens.dim)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .layoutWeight(1)
+                SymbolGlyph($r('sys.symbol.chevron_right'))
+                  .fontSize(13)
+                  .fontColor([Tokens.dim2])
+              }
+              .id('fs_status_open_layout_custom')
+              .width('100%')
+              .padding({ left: 11, right: 10, top: 8, bottom: 8 })
+              .borderRadius(Tokens.rMd)
+              .backgroundColor(Tokens.surface2)
+              .alignItems(VerticalAlign.Center)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+              .onClick(() => {
+                Haptics.tick();
+                this.sheetOpen = false;
+                this.stack.pushPathByName('settings_player_layout', null);
+              })
             }
             .width('100%')
           }
@@ -2789,9 +2956,20 @@ export struct SettingsPlayerPage {
               if (this.simpleSettingsMode) {
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
+                  title: '竖屏横屏视频全屏按钮',
+                  subtitle: '在 Story 竖屏连刷与播放页竖屏全屏观看横屏视频时，于画面下方显示「全屏播放 / 横屏全屏」按钮（默认开启）',
+                  isOn: this.cfg.verticalLandscapeFsBtn,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.verticalLandscapeFsBtn = v; }); }
+                })
+                .id('settings_vertical_landscape_fs_btn_simple')
+                SettingsDivider()
+                SettingsToggleRow({
                   icon: $r('sys.symbol.rectangle_portrait_rotate'),
                   title: '横竖屏全屏切换按钮',
-                  subtitle: '开启后在 Story 横屏视频下方显示「全屏播放」按钮，并在播放页全屏显示横/竖屏全屏切换按钮（默认关闭）',
+                  subtitle: '开启后在播放页全屏控制栏显示横/竖屏全屏切换按钮（默认关闭）',
                   isOn: this.cfg.playerFsOrientSwitchBtn,
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_behavior', 40),
@@ -2942,13 +3120,30 @@ export struct SettingsPlayerPage {
                 SettingsLinkRow({
                   icon: $r('sys.symbol.clock'),
                   title: '全屏显示时间与状态',
-                  subtitle: '可选仅唤出控制栏或全屏常驻，自由组合系统时间、电量与网络状态（默认关闭）',
+                  subtitle: '可选仅唤出控制栏或全屏常驻，支持右上角/左上角显示及时间、电量、网络自由组合（默认关闭）',
                   valueText: this.fullscreenClockModeValueText(),
                   showArrow: false,
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_behavior', 40),
                   onTap: () => { this.openSheet('fullscreenClockMode'); }
                 })
+                .id('settings_fs_clock_row_simple')
+                SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.align_top'),
+                  title: '全屏时间与状态显示在左上角',
+                  subtitle: this.fullscreenClockModeId() === 'off'
+                    ? '默认显示在右上角；先在上方开启「全屏显示时间与状态」即可切至左上角'
+                    : '默认关闭（保持右上角原位置）；开启后将时间、电量与网络移至顶栏左上角与常驻左上角',
+                  isOn: this.fsStatusQuickSide() === 'top_left',
+                  disabled: this.fullscreenClockModeId() === 'off',
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
+                  onChanged: (v: boolean) => {
+                    this.toggleFsStatusTopLeft(v);
+                  }
+                })
+                .id('settings_fs_clock_left_toggle_simple')
                 SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.slider_horizontal_2'),
@@ -3148,9 +3343,20 @@ export struct SettingsPlayerPage {
                 })
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
+                  title: '竖屏横屏视频全屏按钮',
+                  subtitle: '在 Story 竖屏连刷与播放页竖屏全屏观看横屏视频时，于画面下方显示「全屏播放 / 横屏全屏」按钮（默认开启）',
+                  isOn: this.cfg.verticalLandscapeFsBtn,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_screen', 240),
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.verticalLandscapeFsBtn = v; }); }
+                })
+                .id('settings_vertical_landscape_fs_btn')
+                SettingsDivider()
+                SettingsToggleRow({
                   icon: $r('sys.symbol.rectangle_portrait_on_rectangle_portrait'),
                   title: '横竖屏全屏切换按钮',
-                  subtitle: '开启后在 Story 竖屏连刷的横屏视频下方显示「全屏播放」按钮，并在播放页全屏时显示横/竖屏全屏切换按钮（默认关闭，保持原有界面）',
+                  subtitle: '开启后在播放页全屏底栏显示横/竖屏全屏切换按钮（默认关闭，保持原有底栏布局）',
                   isOn: this.cfg.playerFsOrientSwitchBtn,
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_screen', 240),
@@ -3236,13 +3442,30 @@ export struct SettingsPlayerPage {
                 SettingsLinkRow({
                   icon: $r('sys.symbol.clock'),
                   title: '全屏显示时间与状态',
-                  subtitle: '可选仅唤出控制栏或全屏常驻，自由组合系统时间、电量与网络状态（默认关闭保持原界面）',
+                  subtitle: '可选仅唤出控制栏或全屏常驻，支持右上角/左上角显示及时间、电量、网络自由组合（默认关闭保持原界面）',
                   valueText: this.fullscreenClockModeValueText(),
                   showArrow: false,
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_screen', 240),
                   onTap: () => { this.openSheet('fullscreenClockMode'); }
                 })
+                .id('settings_fs_clock_row')
+                SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.align_top'),
+                  title: '全屏时间与状态显示在左上角',
+                  subtitle: this.fullscreenClockModeId() === 'off'
+                    ? '默认显示在右上角；先在上方开启「全屏显示时间与状态」即可切至左上角'
+                    : '默认关闭（保持右上角原位置）；开启后将时间、电量与网络移至顶栏左上角与常驻左上角',
+                  isOn: this.fsStatusQuickSide() === 'top_left',
+                  disabled: this.fullscreenClockModeId() === 'off',
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_screen', 240),
+                  onChanged: (v: boolean) => {
+                    this.toggleFsStatusTopLeft(v);
+                  }
+                })
+                .id('settings_fs_clock_left_toggle')
                 SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.uiwindow_split_2x1_fill'),

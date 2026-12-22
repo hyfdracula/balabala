@@ -19,6 +19,8 @@ import {
 } from '../../core/api/WatchLaterStateHelper';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
+import { playerToggleVerticalLandscapeFsSetting } from '../player/PlayerFsOrientPill';
+import { VERTICAL_LANDSCAPE_FS_BTN_DEFAULT } from '../player/PlayerFsOrientSwitchRules';
 import {
   STORY_COMPLETE_MODES,
   STORY_COMPLETE_MODE_DEFAULT,
@@ -92,6 +94,7 @@ export struct StoryMoreSheetView {
   @Prop ownerMid: number = 0;
   @Prop zoneName: string = '';
   @Prop hasValidVideo: boolean = true;
+  @Prop isLandscapeVideo: boolean = false;
   @Prop alreadyMarked: boolean = false;
   @Prop autoNextEnabled: boolean = true;
   @Prop subtitleActive: boolean = false;
@@ -102,6 +105,7 @@ export struct StoryMoreSheetView {
   onWatchLater: () => void = () => {};
   onCopyLink: () => void = () => {};
   onOpenDetail: () => void = () => {};
+  onOpenLandscapeFullscreen: () => void = () => {};
   onOpenQuality: () => void = () => {};
   onOpenSubtitle: () => void = () => {};
   onOpenMusicPlayer: () => void = () => {};
@@ -115,6 +119,7 @@ export struct StoryMoreSheetView {
   @StorageLink(StorageKeys.STORY_COMPLETE_MODE) storyCompleteMode: string = STORY_COMPLETE_MODE_DEFAULT;
   @StorageLink(StorageKeys.WATCH_LATER_REV) watchLaterRev: number = 0;
   @StorageLink(StorageKeys.PLAYER_TOAST_HINTS_ON) playerToastHintsOn: boolean = PLAYER_TOAST_HINTS_DEFAULT;
+  @StorageLink(StorageKeys.VERTICAL_LANDSCAPE_FS_BTN) verticalLandscapeFsBtn: boolean = VERTICAL_LANDSCAPE_FS_BTN_DEFAULT;
 
   aboutToAppear(): void {
     if (BiliHttp.hasLoginCookie()) {
@@ -223,6 +228,43 @@ export struct StoryMoreSheetView {
             })
           }
           .width('100%')
+
+          if (this.isLandscapeVideo) {
+            Row({ space: 10 }) {
+              SymbolGlyph($r('sys.symbol.arrow_up_left_and_arrow_down_right'))
+                .fontSize(17)
+                .fontColor([Tokens.accent])
+              Column({ space: 1 }) {
+                Text('全屏播放')
+                  .fontSize(Tokens.fsFoot)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.fg)
+                Text('一键进入横屏全屏观看，退出自动返回竖屏续播')
+                  .fontSize(11)
+                  .fontColor(Tokens.dim2)
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+              Text('横屏全屏')
+                .fontSize(11.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.accentInk)
+                .padding({ left: 11, right: 11, top: 5, bottom: 5 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Tokens.accent)
+            }
+            .id('story_more_landscape_fs_btn')
+            .width('100%')
+            .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+            .borderRadius(Tokens.rMd)
+            .backgroundColor(Tokens.surface2)
+            .alignItems(VerticalAlign.Center)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+            .onClick(() => {
+              Haptics.tap();
+              this.onOpenLandscapeFullscreen();
+            })
+          }
 
           Row({ space: 10 }) {
             SymbolGlyph($r('sys.symbol.AI_subtitles'))
@@ -421,6 +463,40 @@ export struct StoryMoreSheetView {
             } else {
               Toast.dismiss();
             }
+          })
+
+          Row({ space: 10 }) {
+            SymbolGlyph($r('sys.symbol.arrow_up_left_and_arrow_down_right'))
+              .fontSize(17)
+              .fontColor([this.verticalLandscapeFsBtn ? Tokens.accent : Tokens.dim])
+            Column({ space: 1 }) {
+              Text('横屏视频全屏按钮')
+                .fontSize(Tokens.fsFoot)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.fg)
+              Text('竖屏播放横屏视频时，在画面下方显示「全屏播放」快捷按钮')
+                .fontSize(11)
+                .fontColor(Tokens.dim2)
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+            Text(this.verticalLandscapeFsBtn ? '已开启' : '已隐藏')
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.verticalLandscapeFsBtn ? Tokens.accentInk : Tokens.fg)
+              .padding({ left: 11, right: 11, top: 5, bottom: 5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.verticalLandscapeFsBtn ? Tokens.accent : Tokens.surface)
+          }
+          .id('story_more_vertical_fs_btn_toggle')
+          .width('100%')
+          .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(Tokens.surface2)
+          .alignItems(VerticalAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+          .onClick(() => {
+            playerToggleVerticalLandscapeFsSetting();
           })
 
           Divider()

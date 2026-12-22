@@ -210,6 +210,15 @@ import {
   resolveLiveEmoteLockHint,
   tokenizeLiveDanmakuText
 } from '../entry/src/main/ets/core/live/LiveEmoteProtocol.ets';
+import {
+  buildSponsorBarSegments,
+  buildSponsorCanvasSpans,
+  findSponsorSegmentAtMs,
+  formatDragSponsorBadgeText,
+  shouldShowSponsorSegmentOnBar,
+  sponsorBarPercentRange,
+  sponsorBarSegmentsSignature
+} from '../entry/src/main/ets/feature/player/PlayerSponsorBarRules.ets';
 
 import {
   BigImageSizeCache,
@@ -485,6 +494,27 @@ import {
   shouldEnableCommentTextSelection,
   shouldEnableWholeCommentLongPress
 } from '../entry/src/main/ets/core/comment/CommentCopyPolicy.ets';
+import {
+  hasSubReplyPendingDraft,
+  isSubReplyFabMode,
+  normalizeSubReplyInputMode,
+  resolveSubReplyBackStep,
+  resolveSubReplyEmptyHint,
+  resolveSubReplyFabAnchorLeft,
+  resolveSubReplyFabSizeVp,
+  resolveSubReplyListBottomPadVp,
+  shouldShowSubReplyFab,
+  shouldShowSubReplyInlineBar,
+  shouldShowSubReplyPopupComposer,
+  SUB_REPLY_INPUT_BAR,
+  SUB_REPLY_INPUT_DEFAULT,
+  SUB_REPLY_INPUT_FAB,
+  SUB_REPLY_INPUT_OPTIONS,
+  subReplyInputModeLabel,
+  subReplyInputModeShortLabel,
+  subReplyInputModeSubtitle,
+  subReplyInputModeToastFeedback
+} from '../entry/src/main/ets/core/comment/SubReplyInputPolicy.ets';
 import { CommentThreadController } from '../entry/src/main/ets/core/comment/CommentThreadController.ets';
 import {
   computeLiveAnchorSubtitle,
@@ -804,9 +834,11 @@ import {
   playerResolveEffectivePortraitFs,
   playerShouldShowOrientBtnLabel,
   STORY_FS_RETURN_TTL_MS,
+  storyCanShowMoreLandscapeFsAction,
   storyComputeLandscapeFsBtnTopY,
   StoryFsReturnBridge,
-  storyShouldShowLandscapeFsBtn
+  storyShouldShowLandscapeFsBtn,
+  VERTICAL_LANDSCAPE_FS_BTN_DEFAULT
 } from '../entry/src/main/ets/feature/player/PlayerFsOrientSwitchRules.ets';
 import {
   DUAL_SPLIT_DEFAULT_RATIO,
@@ -834,6 +866,7 @@ import {
   geoIsVideoCollapsedActive,
   geoIsWideSplitLayout,
   geoLandscapeFsTopBarSafePad,
+  geoLiveFsClockFloatingEdges,
   geoPlayerBottomRow2Layout,
   geoPlayerControlVerticalMetrics,
   geoPortraitStageHeight,
@@ -859,12 +892,14 @@ import {
   WIDE_SPLIT_DRAG_MIN_RIGHT_VP
 } from '../entry/src/main/ets/feature/player/PlayerLayoutGeometry.ets';
 import {
+  applyFsStatusQuickSide,
   buildPlayerLayoutPreset,
   CTRL_SCALE_PCT_DEFAULT,
   CTRL_SCALE_PCT_MAX,
   CTRL_SCALE_PCT_MIN,
   defaultPlayerControlLayout,
   detectPlayerLayoutPreset,
+  fsStatusQuickSideShortLabel,
   isPlayerControlLayoutDefault,
   normalizeControlChromeStyle,
   normalizeControlScalePct,
@@ -874,6 +909,7 @@ import {
   resolveFsBottomSidePad,
   resolveFsClockFloatEdgePad,
   resolveFsStatusPlacement,
+  resolveFsStatusQuickSide,
   resolveFsTopSidePad,
   resolveLiveControlMetrics,
   resolveLiveFsTopPad,
@@ -6140,7 +6176,7 @@ describe('Suite 37: Foldable Fullscreen Status Cutout Avoidance x #400 4-Corner 
     assert.equal(playerSrc.includes('StorageKeys.CUTOUT_BOUNDS_VP'), true);
     assert.equal(playerSrc.includes('geoFsClockFloatingCornerInsets('), true);
     assert.equal(liveSrc.includes('StorageKeys.CUTOUT_BOUNDS_VP'), true);
-    assert.equal(liveSrc.includes('geoFsClockFloatingInsets('), true);
+    assert.equal(liveSrc.includes('geoLiveFsClockFloatingEdges('), true);
   });
 });
 
@@ -25296,6 +25332,664 @@ describe('Suite 138: FavFolderHelper, Created Favorite Folder Deletion & Cross-T
       ['MineTabPage.ets', mineSrc],
       ['ListenTabPage.ets', listenSrc],
       ['PlayerMediaSheets.ets', mediaSheetsSrc]
+    ];
+    for (const [name, src] of files) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 139: Fullscreen Clock/Battery Status Top-Left/Top-Right Switch & Live Room Parity (#479 x #482)
+// ============================================================================
+describe('Suite 139: Fullscreen clock/battery status top-left / top-right switch & live room parity (#479)', () => {
+  it('supports top_inline_left normalization, narrow-screen fallback to topSecondLeft, and strict slot mutual exclusion', () => {
+    const def = defaultPlayerControlLayout();
+    assert.equal(def.fsStatusPos, 'auto');
+    assert.equal(def.fsClockFloatPos, 'top_right');
+
+    const normLeft = normalizePlayerControlLayout({ fsStatusPos: 'top_inline_left', fsClockFloatPos: 'top_left' });
+    assert.equal(normLeft.fsStatusPos, 'top_inline_left');
+    assert.equal(normLeft.fsClockFloatPos, 'top_left');
+
+    const normBad = normalizePlayerControlLayout({ fsStatusPos: 'bogus_pos', fsClockFloatPos: 'center' });
+    assert.equal(normBad.fsStatusPos, 'auto');
+    assert.equal(normBad.fsClockFloatPos, 'top_right');
+
+    const hidden = resolveFsStatusPlacement(false, true, normLeft);
+    assert.deepEqual(hidden, {
+      topInline: false,
+      topInlineLeft: false,
+      topSecondRight: false,
+      topSecondLeft: false,
+      bottomRight: false,
+      bottomLeft: false
+    });
+
+    const inlineLeft = resolveFsStatusPlacement(true, true, normLeft);
+    assert.equal(inlineLeft.topInlineLeft, true);
+    assert.equal(inlineLeft.topInline, false);
+    assert.equal(inlineLeft.topSecondLeft, false);
+    assert.equal(inlineLeft.topSecondRight, false);
+    assert.equal(inlineLeft.bottomLeft, false);
+    assert.equal(inlineLeft.bottomRight, false);
+
+    const fallbackSecondLeft = resolveFsStatusPlacement(true, false, normLeft);
+    assert.equal(fallbackSecondLeft.topInlineLeft, false);
+    assert.equal(fallbackSecondLeft.topSecondLeft, true);
+    assert.equal(fallbackSecondLeft.topInline, false);
+    assert.equal(fallbackSecondLeft.topSecondRight, false);
+
+    const defWide = resolveFsStatusPlacement(true, true, def);
+    assert.equal(defWide.topInline, true);
+    assert.equal(defWide.topInlineLeft, false);
+    const defNarrow = resolveFsStatusPlacement(true, false, def);
+    assert.equal(defNarrow.topSecondRight, true);
+    assert.equal(defNarrow.topInlineLeft, false);
+  });
+
+  it('keeps quick side helpers synchronized with playerLayout single source of truth without mutating input', () => {
+    const def = defaultPlayerControlLayout();
+    assert.equal(resolveFsStatusQuickSide(def), 'top_right');
+    assert.equal(fsStatusQuickSideShortLabel('top_right'), '右上角');
+    assert.equal(fsStatusQuickSideShortLabel('top_left'), '左上角');
+    assert.equal(fsStatusQuickSideShortLabel('custom'), '自定义');
+
+    const toLeft = applyFsStatusQuickSide(def, 'top_left');
+    assert.equal(def.fsStatusPos, 'auto', 'input layout must not be mutated');
+    assert.equal(def.fsClockFloatPos, 'top_right');
+    assert.equal(toLeft.fsStatusPos, 'top_inline_left');
+    assert.equal(toLeft.fsClockFloatPos, 'top_left');
+    assert.equal(resolveFsStatusQuickSide(toLeft), 'top_left');
+
+    const secondLeft = normalizePlayerControlLayout({ fsStatusPos: 'top_second_left', fsClockFloatPos: 'top_left' });
+    assert.equal(resolveFsStatusQuickSide(secondLeft), 'top_left');
+
+    const bottomCorner = normalizePlayerControlLayout({ fsStatusPos: 'bottom_left', fsClockFloatPos: 'bottom_left' });
+    assert.equal(resolveFsStatusQuickSide(bottomCorner), 'custom');
+    const mixed = normalizePlayerControlLayout({ fsStatusPos: 'top_inline_left', fsClockFloatPos: 'top_right' });
+    assert.equal(resolveFsStatusQuickSide(mixed), 'custom');
+
+    const backRight = applyFsStatusQuickSide(toLeft, 'top_right');
+    assert.equal(backRight.fsStatusPos, 'auto');
+    assert.equal(backRight.fsClockFloatPos, 'top_right');
+    assert.equal(resolveFsStatusQuickSide(backRight), 'top_right');
+  });
+
+  it('resolves live fullscreen floating edges across all 4 corners with controls clearance and foldable cutout avoidance', () => {
+    const landscapeVp = {
+      winW: 880,
+      winH: 390,
+      stageW: 880,
+      stageH: 390,
+      topInset: 0,
+      isFullscreen: true,
+      largeScreen: false,
+      multiWindow: false,
+      videoW: 1920,
+      videoH: 1080
+    };
+    const portraitVp = {
+      winW: 390,
+      winH: 844,
+      stageW: 390,
+      stageH: 844,
+      topInset: 42,
+      isFullscreen: true,
+      largeScreen: false,
+      multiWindow: false,
+      videoW: 1080,
+      videoH: 1920
+    };
+
+    const trCtrl = geoLiveFsClockFloatingEdges({
+      vp: landscapeVp,
+      foldable: false,
+      cutout: null,
+      itemCount: 3,
+      wideBar: true,
+      corner: 'top_right',
+      controlsVisible: true,
+      liveTopPadVp: 14,
+      edgePadVp: 10,
+      baseSideVp: 22,
+      bottomInsetVp: 0
+    });
+    assert.deepEqual(trCtrl, { right: 22, top: 56 });
+
+    const tlFoldCutout = geoLiveFsClockFloatingEdges({
+      vp: landscapeVp,
+      foldable: true,
+      cutout: {
+        winW: 880,
+        winH: 390,
+        top: { left: 16, top: 8, width: 32, height: 32 },
+        left: { left: 0, top: 0, width: 0, height: 0 },
+        right: { left: 0, top: 0, width: 0, height: 0 },
+        bottom: { left: 0, top: 0, width: 0, height: 0 }
+      },
+      itemCount: 2,
+      wideBar: true,
+      corner: 'top_left',
+      controlsVisible: false,
+      liveTopPadVp: 14,
+      edgePadVp: 10,
+      baseSideVp: 22,
+      bottomInsetVp: 0
+    });
+    assert.equal(tlFoldCutout.right, undefined);
+    assert.equal(tlFoldCutout.top, 10);
+    assert.ok((tlFoldCutout.left ?? 0) >= 56, 'top_left badge must shift right past foldable top-left cutout');
+
+    const blPortrait = geoLiveFsClockFloatingEdges({
+      vp: portraitVp,
+      foldable: false,
+      cutout: null,
+      itemCount: 2,
+      wideBar: false,
+      corner: 'bottom_left',
+      controlsVisible: true,
+      liveTopPadVp: 48,
+      edgePadVp: 6,
+      baseSideVp: 12,
+      bottomInsetVp: 24
+    });
+    assert.deepEqual(blPortrait, { left: 12, bottom: 98 });
+
+    const brHidden = geoLiveFsClockFloatingEdges({
+      vp: landscapeVp,
+      foldable: false,
+      cutout: null,
+      itemCount: 1,
+      wideBar: true,
+      corner: 'bottom_right',
+      controlsVisible: false,
+      liveTopPadVp: 14,
+      edgePadVp: 10,
+      baseSideVp: 22,
+      bottomInsetVp: 0
+    });
+    assert.deepEqual(brHidden, { right: 22, bottom: 10 });
+  });
+
+  it('locks down #479 wiring and #479 x #482 minimalChrome/controlScale fusion across PlayerPage, LivePlayerPage, Settings & Registry', () => {
+    const layoutSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerControlLayout.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const moreSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'), 'utf8');
+    const setPlayerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+    const setLayoutSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerLayoutPage.ets'), 'utf8');
+    const regSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+
+    const topLeftIdx = playerSrc.indexOf('if (this.fsStatusPlacement().topInlineLeft)');
+    assert.ok(topLeftIdx > 0, 'PlayerPage must render topInlineLeft status pill');
+    const topLeftSlice = playerSrc.slice(topLeftIdx, topLeftIdx + 900);
+    assert.equal(topLeftSlice.includes('minimalChrome: this.isMinimalControlChrome()'), true, '#479 x #482: topInlineLeft pill must propagate minimalChrome');
+    assert.equal(topLeftSlice.includes('controlScale: this.ctrlMetrics().scale'), true, '#479 x #482: topInlineLeft pill must propagate controlScale');
+    assert.equal(playerSrc.includes('onSetFullscreenStatusSide:'), true);
+    assert.equal(liveSrc.includes('geoLiveFsClockFloatingEdges('), true);
+    assert.equal(liveSrc.includes('geoFsClockFloatingInsets('), false, 'LivePlayerPage must not hardcode top-right geoFsClockFloatingInsets');
+    assert.equal(liveSrc.includes('onSetFullscreenStatusSide:'), true);
+    assert.equal(moreSrc.includes("id('more_fs_status_side_top_right')"), true);
+    assert.equal(moreSrc.includes("id('more_fs_status_side_top_left')"), true);
+    assert.equal(setPlayerSrc.includes("id('fs_status_side_top_right')"), true);
+    assert.equal(setPlayerSrc.includes("id('fs_status_side_top_left')"), true);
+    assert.equal(setPlayerSrc.includes("id('fs_status_open_layout_custom')"), true);
+    assert.equal(setPlayerSrc.includes('更多四角与距边微调 → 播放界面按键大小与位置'), true, '#479 x #482: status sheet hint aligns with updated layout page title');
+    assert.equal(setPlayerSrc.includes("id('settings_fs_clock_row')"), true);
+    assert.equal(setPlayerSrc.includes("id('settings_fs_clock_row_simple')"), true);
+    assert.equal(setPlayerSrc.includes("id('settings_fs_clock_left_toggle')"), true);
+    assert.equal(setPlayerSrc.includes("id('settings_fs_clock_left_toggle_simple')"), true);
+    assert.equal(setLayoutSrc.includes("id: 'top_inline_left'"), true);
+    assert.equal(setLayoutSrc.includes('.topInlineLeft'), true);
+    assert.equal(regSrc.includes('左上角时间'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const src of [layoutSrc, playerSrc, liveSrc, moreSrc, setPlayerSrc, setLayoutSrc, regSrc]) {
+      assert.equal(emojiRe.test(src), false, 'Touched #479 files must remain zero-Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 140: SubReplyInputPolicy & Floating Sub-Reply Composer Across All 5 Hosts (#492)
+// ============================================================================
+describe('Suite 140: SubReplyInputPolicy & floating sub-reply composer (#492)', () => {
+  it('normalizes modes with bar default and returns distinct labels, subtitles, toasts, and empty hints', () => {
+    assert.equal(SUB_REPLY_INPUT_DEFAULT, SUB_REPLY_INPUT_BAR);
+    assert.equal(SUB_REPLY_INPUT_OPTIONS.length, 2);
+    assert.equal(normalizeSubReplyInputMode(undefined), SUB_REPLY_INPUT_BAR);
+    assert.equal(normalizeSubReplyInputMode(null), SUB_REPLY_INPUT_BAR);
+    assert.equal(normalizeSubReplyInputMode(''), SUB_REPLY_INPUT_BAR);
+    assert.equal(normalizeSubReplyInputMode('invalid'), SUB_REPLY_INPUT_BAR);
+    assert.equal(normalizeSubReplyInputMode('bar'), SUB_REPLY_INPUT_BAR);
+    assert.equal(normalizeSubReplyInputMode('fab'), SUB_REPLY_INPUT_FAB);
+
+    assert.equal(isSubReplyFabMode('bar'), false);
+    assert.equal(isSubReplyFabMode('fab'), true);
+    assert.equal(isSubReplyFabMode(undefined), false);
+
+    assert.equal(subReplyInputModeShortLabel('bar'), '底部常驻');
+    assert.equal(subReplyInputModeShortLabel('fab'), '按钮弹出');
+    assert.equal(subReplyInputModeLabel('bar').includes('底部常驻'), true);
+    assert.equal(subReplyInputModeLabel('fab').includes('悬浮按钮'), true);
+    assert.notEqual(subReplyInputModeSubtitle('bar'), subReplyInputModeSubtitle('fab'));
+    assert.notEqual(subReplyInputModeToastFeedback('bar'), subReplyInputModeToastFeedback('fab'));
+
+    assert.equal(resolveSubReplyEmptyHint('bar', false).includes('下方'), true);
+    assert.equal(resolveSubReplyEmptyHint('fab', false).includes('右下角'), true);
+    assert.equal(resolveSubReplyEmptyHint('fab', true).includes('左下角'), true);
+  });
+
+  it('computes inline bar / popup composer / FAB visibility, geometry, SmartGrip mirror, and draft indicator', () => {
+    assert.equal(shouldShowSubReplyInlineBar('bar'), true);
+    assert.equal(shouldShowSubReplyPopupComposer('bar', false), false);
+    assert.equal(shouldShowSubReplyPopupComposer('bar', true), false);
+    assert.equal(shouldShowSubReplyFab('bar', false, true), false);
+    assert.equal(shouldShowSubReplyFab('bar', true, true), false);
+
+    assert.equal(shouldShowSubReplyInlineBar('fab'), false);
+    assert.equal(shouldShowSubReplyFab('fab', false, true), true);
+    assert.equal(shouldShowSubReplyFab('fab', false, false), false);
+    assert.equal(shouldShowSubReplyFab('fab', true, true), false);
+    assert.equal(shouldShowSubReplyPopupComposer('fab', false), false);
+    assert.equal(shouldShowSubReplyPopupComposer('fab', true), true);
+
+    assert.equal(resolveSubReplyFabSizeVp(false), 52);
+    assert.equal(resolveSubReplyFabSizeVp(true), 46);
+    assert.equal(resolveSubReplyListBottomPadVp('bar', false, 28), 8);
+    assert.equal(resolveSubReplyListBottomPadVp('bar', true, 28), 4);
+    assert.equal(resolveSubReplyListBottomPadVp('fab', false, 0), 78);
+    assert.equal(resolveSubReplyListBottomPadVp('fab', false, 28), 96);
+    assert.equal(resolveSubReplyListBottomPadVp('fab', true, 20), 80);
+
+    assert.equal(resolveSubReplyFabAnchorLeft(false, 'left'), false);
+    assert.equal(resolveSubReplyFabAnchorLeft(true, 'right'), false);
+    assert.equal(resolveSubReplyFabAnchorLeft(true, 'left'), true);
+    assert.equal(hasSubReplyPendingDraft('', 0), false);
+    assert.equal(hasSubReplyPendingDraft('   ', 0), false);
+    assert.equal(hasSubReplyPendingDraft('你好', 0), true);
+    assert.equal(hasSubReplyPendingDraft('', 1), true);
+  });
+
+  it('orders back-step unwinding as emote > popup composer > dialog > sheet across Player and Story (#492)', () => {
+    assert.equal(resolveSubReplyBackStep(true, true, 'fab', true), 'close_emote');
+    assert.equal(resolveSubReplyBackStep(false, true, 'fab', true), 'close_composer');
+    assert.equal(resolveSubReplyBackStep(false, true, 'bar', true), 'close_dialog');
+    assert.equal(resolveSubReplyBackStep(false, false, 'fab', true), 'close_dialog');
+    assert.equal(resolveSubReplyBackStep(false, false, 'fab', false), 'close_sheet');
+
+    assert.equal(storyResolveCommentBackStep(true, true, true, false, true), 'close_sub_emote');
+    assert.equal(storyResolveCommentBackStep(true, false, true, false, true), 'close_sub_composer');
+    assert.equal(storyResolveCommentBackStep(true, false, true, false, false), 'close_sub_dialog');
+    assert.equal(storyResolveCommentBackStep(true, false, false, false, false), 'close_sub_panel');
+    assert.equal(storyResolveCommentBackStep(false, false, false, true, true), 'close_main_emote');
+  });
+
+  it('routes subReplyInputMode to PrefsDomains filter channel, registers SettingsRegistry, and guards all 5 sub-reply hosts including MessagesPage back unwinding (#492)', () => {
+    assert.equal(classifyPrefsFieldDomain('subReplyInputMode'), 'filter');
+    const domainChange = computeChangedPrefsDomains(
+      { subReplyInputMode: 'bar' },
+      { subReplyInputMode: 'fab' }
+    );
+    assert.equal(domainChange.filter, true);
+    assert.equal(domainChange.appearance, false);
+    assert.equal(domainChange.playback, false);
+    assert.equal(domainChange.danmaku, false);
+    assert.equal(domainChange.general, false);
+    assert.equal(domainChange.upRemarks, false);
+
+    const searchEntry = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_sub_reply_input_mode');
+    assert.ok(searchEntry !== undefined, 'sr_sub_reply_input_mode must be registered in SettingsRegistry');
+    assert.equal(searchEntry!.route, 'settings_dyn_comment');
+    assert.equal(searchEntry!.anchorId, 'comment_ui');
+    assert.ok(matchSettingsSearchRank(searchEntry!, '楼中楼回复栏', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(searchEntry!, '挡视野', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(searchEntry!, '悬浮按钮', false, false) > 0);
+
+    const readSrc = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const policySrc = readSrc('entry/src/main/ets/core/comment/SubReplyInputPolicy.ets');
+    const uiSrc = readSrc('entry/src/main/ets/common/SubReplyComposerUi.ets');
+    const storageKeysSrc = readSrc('entry/src/main/ets/common/StorageKeys.ets');
+    const prefsSrc = readSrc('entry/src/main/ets/core/storage/PrefsStore.ets');
+    const backupSrc = readSrc('entry/src/main/ets/core/storage/PrefsBackupHelper.ets');
+    const settingsSrc = readSrc('entry/src/main/ets/feature/settings/SettingsDynCommentPage.ets');
+    const registrySrc = readSrc('entry/src/main/ets/feature/settings/SettingsRegistry.ets');
+    const playerSubSrc = readSrc('entry/src/main/ets/feature/player/PlayerSubReplySheet.ets');
+    const playerSrc = readSrc('entry/src/main/ets/feature/player/PlayerPage.ets');
+    const storySubSrc = readSrc('entry/src/main/ets/feature/story/StoryCommentSheet.ets');
+    const storyDlgSrc = readSrc('entry/src/main/ets/feature/story/StorySubDialogView.ets');
+    const dynSrc = readSrc('entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets');
+    const artSrc = readSrc('entry/src/main/ets/feature/article/ArticleDetailPage.ets');
+    const msgSrc = readSrc('entry/src/main/ets/feature/mine/MessagesPage.ets');
+
+    assert.equal(storageKeysSrc.includes("SUB_REPLY_INPUT_MODE: string = 'subReplyInputMode'"), true);
+    assert.equal(prefsSrc.includes('subReplyInputMode: SubReplyInputMode;'), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.SUB_REPLY_INPUT_MODE'), true);
+    assert.equal(backupSrc.includes("'subReplyInputMode'"), true);
+    assert.equal(settingsSrc.includes("id('settings_sub_reply_input_mode_row')"), true);
+    assert.equal(settingsSrc.includes("id('settings_sub_reply_input_mode_sheet')"), true);
+    assert.equal(registrySrc.includes("id: 'sr_sub_reply_input_mode'"), true);
+
+    assert.equal(playerSubSrc.includes("btnId: 'player_sub_reply_fab_btn'"), true);
+    assert.equal(playerSubSrc.includes("closeBtnId: 'player_sub_composer_close_btn'"), true);
+    assert.equal(playerSrc.includes('subComposerOpen: this.subComposerOpen'), true);
+    assert.equal(storySubSrc.includes("btnId: 'story_sub_reply_fab_btn'"), true);
+    assert.equal(storySubSrc.includes("closeBtnId: 'story_sub_composer_close_btn'"), true);
+    assert.equal(storyDlgSrc.includes('resolveSubReplyListBottomPadVp('), true);
+    assert.equal(dynSrc.includes("btnId: 'dyn_sub_reply_fab_btn'"), true);
+    assert.equal(dynSrc.includes("closeBtnId: 'dyn_sub_composer_close_btn'"), true);
+    assert.equal(artSrc.includes("btnId: 'article_sub_reply_fab_btn'"), true);
+    assert.equal(artSrc.includes("closeBtnId: 'article_sub_composer_close_btn'"), true);
+    assert.equal(msgSrc.includes("btnId: 'msg_sub_reply_fab_btn'"), true);
+    assert.equal(msgSrc.includes("closeBtnId: 'msg_sub_composer_close_btn'"), true);
+    assert.equal(msgSrc.includes('resolveSubReplyBackStep('), true, 'MessagesPage elevation: back press must unwind emote -> popup composer -> thread sheet');
+    assert.equal(uiSrc.includes('Mat.capsule('), false,
+      'SubReplyFloatingFab lives inside bindSheet content where child ImmersiveMaterial does not paint a glass disc; must use Rosen glassEffect/border/shadow');
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const pair of [
+      ['SubReplyInputPolicy.ets', policySrc],
+      ['SubReplyComposerUi.ets', uiSrc],
+      ['PlayerSubReplySheet.ets', playerSubSrc]
+    ]) {
+      assert.equal(emojiRe.test(pair[1]), false, `${pair[0]} must contain zero literal Emoji`);
+    }
+  });
+});
+
+// ============================================================================
+// Suite 141: SponsorBlock Progress Bar Colored Segments, Thumb Cutout & #482 Scale Sync (#493)
+// ============================================================================
+describe('Suite 141: SponsorBlock Progress Bar Colored Segments, Thumb Cutout & Settings Closed-Loop (#493)', () => {
+  const mkSeg = (
+    uuid: string,
+    startSec: number,
+    endSec: number,
+    category: string,
+    label: string,
+    color: string
+  ) => ({
+    uuid,
+    startSec,
+    endSec,
+    category,
+    label,
+    color,
+    skipped: false
+  });
+
+  it('enforces 4-state action x sponsorShowBarSegments visibility matrix (#493)', () => {
+    assert.equal(shouldShowSponsorSegmentOnBar('auto', true), true);
+    assert.equal(shouldShowSponsorSegmentOnBar('manual', true), true);
+    assert.equal(shouldShowSponsorSegmentOnBar('bar', true), true);
+    assert.equal(shouldShowSponsorSegmentOnBar('off', true), false);
+    assert.equal(shouldShowSponsorSegmentOnBar('unknown', true), false);
+
+    assert.equal(shouldShowSponsorSegmentOnBar('auto', false), false);
+    assert.equal(shouldShowSponsorSegmentOnBar('manual', false), false);
+    assert.equal(shouldShowSponsorSegmentOnBar('bar', false), true);
+    assert.equal(shouldShowSponsorSegmentOnBar('off', false), false);
+  });
+
+  it('filters, clamps, and layers overlapping SponsorBlock segments with sponsor/short priority (#493)', () => {
+    const actions: Record<string, string> = {
+      sponsor: 'auto',
+      selfpromo: 'manual',
+      preview: 'bar',
+      filler: 'auto',
+      interaction: 'off'
+    };
+    const raw = [
+      mkSeg('u_filler', 60, 180, 'filler', '填充内容', '#8B5CF6'),
+      mkSeg('u_sponsor', 90, 120, 'sponsor', '赞助/恰饭', '#10B981'),
+      mkSeg('u_self', 200, 230, 'selfpromo', '无偿/自我推广', '#F59E0B'),
+      mkSeg('u_preview', 10, 25, 'preview', '回顾/概要', '#0EA5E9'),
+      mkSeg('u_off', 130, 145, 'interaction', '三连提醒', '#EC4899'),
+      mkSeg('u_clamp', 290, 340, 'sponsor', '赞助/恰饭', '#10B981'),
+      mkSeg('u_oob', 310, 350, 'sponsor', '越界', '#10B981'),
+      mkSeg('u_bad', 50, 40, 'sponsor', '倒置', '#10B981')
+    ];
+
+    assert.deepEqual(buildSponsorBarSegments(raw, 300000, actions, true, false), []);
+    assert.deepEqual(buildSponsorBarSegments(raw, 0, actions, true, true), []);
+
+    const allVis = buildSponsorBarSegments(raw, 300000, actions, true, true);
+    assert.equal(allVis.length, 5);
+    assert.equal(allVis[0].uuid, 'u_filler');
+    const idxSelf = allVis.findIndex((s) => s.uuid === 'u_self');
+    const idxSponsor = allVis.findIndex((s) => s.uuid === 'u_sponsor');
+    assert.equal(idxSelf >= 0 && idxSponsor > idxSelf, true, 'sponsor must render above equal-length selfpromo');
+    const clamped = allVis.find((s) => s.uuid === 'u_clamp');
+    assert.ok(clamped);
+    assert.equal(clamped.endRatio, 1.0);
+    assert.ok(Math.abs(clamped.startRatio - 290 / 300) < 1e-6);
+
+    const barOnly = buildSponsorBarSegments(raw, 300000, actions, false, true);
+    assert.deepEqual(barOnly.map((s) => s.uuid), ['u_preview']);
+  });
+
+  it('guarantees minimum visible width and cleanly cuts around slider thumb without overlap (#493)', () => {
+    const actions: Record<string, string> = { sponsor: 'auto', selfpromo: 'manual' };
+    const segs = buildSponsorBarSegments(
+      [
+        mkSeg('tiny_head', 0, 8, 'sponsor', '赞助/恰饭', '#10B981'),
+        mkSeg('mid_wide', 600, 840, 'selfpromo', '自我推广', '#F59E0B'),
+        mkSeg('tiny_tail', 2398, 2400, 'sponsor', '赞助/恰饭', '#10B981')
+      ],
+      2400000,
+      actions,
+      true,
+      true
+    );
+
+    const plain = buildSponsorCanvasSpans(segs, 300, 0, 0, 4.0);
+    assert.equal(plain.length, 3);
+    const headSpan = plain.find((s) => s.x <= 0.01);
+    const tailSpan = plain.find((s) => Math.abs(s.x + s.w - 300) < 0.01);
+    assert.ok(headSpan && Math.abs(headSpan.w - 4.0) < 0.01);
+    assert.ok(tailSpan && Math.abs(tailSpan.w - 4.0) < 0.01 && tailSpan.x >= 295.99);
+
+    const wideOnly = segs.filter((s) => s.uuid === 'mid_wide');
+    const split = buildSponsorCanvasSpans(wideOnly, 300, 90, 7.2, 4.0);
+    assert.equal(split.length, 2);
+    assert.ok(Math.abs(split[0].x - 75) < 0.01 && Math.abs(split[0].w - 7.8) < 0.01);
+    assert.equal(split[0].roundLeft, true);
+    assert.equal(split[0].roundRight, false);
+    assert.ok(Math.abs(split[1].x - 97.2) < 0.01 && Math.abs(split[1].w - 7.8) < 0.01);
+    assert.equal(split[1].roundLeft, false);
+    assert.equal(split[1].roundRight, true);
+
+    const tinyOnly = segs.filter((s) => s.uuid === 'tiny_head');
+    const covered = buildSponsorCanvasSpans(tinyOnly, 300, 2, 7.2, 4.0);
+    assert.equal(covered.length, 0);
+
+    const pct = sponsorBarPercentRange(tinyOnly[0], 0.8);
+    assert.equal(pct.startPct, '0.00%');
+    assert.equal(pct.widthPct, '0.80%');
+    assert.ok(sponsorBarSegmentsSignature(segs).includes('mid_wide:'));
+  });
+
+  it('resolves drag-preview SponsorBlock HUD hit with priority and formats badge text (#493)', () => {
+    const actions: Record<string, string> = { sponsor: 'auto', filler: 'manual', preview: 'bar' };
+    const raw = [
+      mkSeg('f1', 50, 150, 'filler', '填充内容', '#8B5CF6'),
+      mkSeg('s1', 80, 110, 'sponsor', '赞助/恰饭', '#10B981'),
+      mkSeg('p1', 160, 180, 'preview', '回顾/概要', '#0EA5E9')
+    ];
+
+    const hitOverlap = findSponsorSegmentAtMs(raw, 95000, actions, true, true);
+    assert.equal(hitOverlap?.uuid, 's1');
+    assert.equal(formatDragSponsorBadgeText(hitOverlap, actions), '赞助/恰饭 · 自动跳过');
+
+    const hitFiller = findSponsorSegmentAtMs(raw, 60000, actions, true, true);
+    assert.equal(hitFiller?.uuid, 'f1');
+    assert.equal(formatDragSponsorBadgeText(hitFiller, actions), '填充内容 · 手动跳过');
+
+    assert.equal(findSponsorSegmentAtMs(raw, 95000, actions, false, true), null);
+    const hitBar = findSponsorSegmentAtMs(raw, 170000, actions, false, true);
+    assert.equal(hitBar?.uuid, 'p1');
+    assert.equal(formatDragSponsorBadgeText(hitBar, actions), '回顾/概要 · 进度标注');
+  });
+
+  it('guards full PrefsStore closed-loop, #493 x #482 scaled track/thumb alignment, multi-surface player wiring, settings UI & zero Emoji (#493)', () => {
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerSponsorBarRules.ets'), 'utf8');
+    const viewSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/SponsorTrackSegmentsView.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const hudSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerGestureOverlay.ets'), 'utf8');
+    const pipSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/InAppPip.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const domainsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsDomains.ets'), 'utf8');
+    const keysSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/StorageKeys.ets'), 'utf8');
+    const regSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+    const sponsorSettingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsSponsorPage.ets'), 'utf8');
+    const widgetsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsWidgets.ets'), 'utf8');
+
+    assert.equal(keysSrc.includes("SPONSOR_SHOW_BAR_SEGMENTS: string = 'sponsorShowBarSegments'"), true);
+    assert.equal(prefsSrc.includes('sponsorShowBarSegments: boolean;'), true);
+    assert.equal(prefsSrc.includes('sponsorShowBarSegments: true,'), true);
+    assert.equal(prefsSrc.includes("out.sponsorShowBarSegments = mergeBool('sponsorShowBarSegments', def.sponsorShowBarSegments);"), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.SPONSOR_SHOW_BAR_SEGMENTS, cfg.sponsorShowBarSegments);'), true);
+    assert.equal(domainsSrc.includes("'sponsorShowBarSegments'"), true);
+    assert.equal(classifyPrefsFieldDomain('sponsorShowBarSegments'), 'playback');
+    assert.equal(regSrc.includes('进度条彩色标注'), true);
+
+    assert.equal(sponsorSettingsSrc.includes("id('settings_sponsor_show_bar_toggle')"), true);
+    assert.equal(sponsorSettingsSrc.includes('c.sponsorShowBarSegments = v'), true);
+    assert.equal(sponsorSettingsSrc.includes('shouldShowSponsorSegmentOnBar('), true);
+    assert.equal(widgetsSrc.includes("@Prop valueDotColor: string = '';"), true);
+
+    assert.equal(playerSrc.includes('@StorageLink(StorageKeys.SPONSOR_SHOW_BAR_SEGMENTS) sponsorShowBarSegments'), true);
+    assert.equal(playerSrc.includes("id('player_sponsor_track_two_row')"), true);
+    assert.equal(playerSrc.includes("id('player_sponsor_track_classic')"), true);
+    assert.equal(playerSrc.includes("id('player_sponsor_track_mini')"), true);
+    assert.equal(playerSrc.includes('trackThickness: this.ctrlMetrics().sliderTrackThickness'), true, '#493 x #482: SponsorTrackSegmentsView must track scaled sliderTrackThickness');
+    assert.equal(playerSrc.includes('thumbRadius: this.ctrlMetrics().sliderBlockSize / 2'), true, '#493 x #482: SponsorTrackSegmentsView must track scaled sliderBlockSize / 2');
+    assert.equal(playerSrc.includes('sponsorBadgeText: this.isDraggingSlider ? this.dragSponsorBadgeText()'), true);
+    assert.equal(hudSrc.includes("@Prop sponsorBadgeText: string = '';"), true);
+    assert.equal(hudSrc.includes("@Prop sponsorBadgeColor: string = '';"), true);
+
+    assert.equal(pipSrc.includes('@State private sponsorSegs: SponsorSegment[] = [];'), true);
+    assert.equal(pipSrc.includes("id('pip_sponsor_track_mini')"), true);
+    assert.equal(pipSrc.includes('visiblePipSponsorBarSegments()'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const src of [rulesSrc, viewSrc, sponsorSettingsSrc, hudSrc]) {
+      assert.equal(emojiRe.test(src), false, 'sponsor bar sources must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 142: Vertical-Mode Landscape Video Fullscreen Button & Story More Entry (#497)
+// ============================================================================
+describe('Suite 142: Vertical-Mode Landscape Video Fullscreen Button & Story More Entry (#497)', () => {
+  it('defaults verticalLandscapeFsBtn to true independently from playerFsOrientSwitchBtn, routes to playback domain, and syncs AppStorage', () => {
+    const def = defaultAppSettings();
+    assert.equal(VERTICAL_LANDSCAPE_FS_BTN_DEFAULT, true);
+    assert.equal(def.verticalLandscapeFsBtn, true, 'verticalLandscapeFsBtn must default true so Story & portrait FS show fullscreen button on landscape videos out of the box');
+    assert.equal(def.playerFsOrientSwitchBtn, false, 'playerFsOrientSwitchBtn must remain false by default to preserve landscape control bar layout');
+
+    assert.equal(classifyPrefsFieldDomain('verticalLandscapeFsBtn'), 'playback');
+    const diff = computeChangedPrefsDomains(
+      { ...def, verticalLandscapeFsBtn: true },
+      { ...def, verticalLandscapeFsBtn: false }
+    );
+    assert.equal(diff.playback, true);
+    assert.equal(diff.appearance, false);
+    assert.equal(diff.danmaku, false);
+    assert.equal(diff.filter, false);
+    assert.equal(diff.general, false);
+
+    const next = PrefsStore.settings();
+    next.verticalLandscapeFsBtn = false;
+    PrefsStore.saveSettings(next);
+    assert.equal(AppStorage.get(StorageKeys.VERTICAL_LANDSCAPE_FS_BTN), false);
+
+    PrefsStore.saveSettings(defaultAppSettings());
+    assert.equal(AppStorage.get(StorageKeys.VERTICAL_LANDSCAPE_FS_BTN), true);
+  });
+
+  it('guards Story more-sheet landscape FS action, notice-safe Y reserve, and Player portrait FS overlay suppression', () => {
+    assert.equal(storyCanShowMoreLandscapeFsAction(true, 1920, 1080), true);
+    assert.equal(storyCanShowMoreLandscapeFsAction(true, 1440, 1080), true);
+    assert.equal(storyCanShowMoreLandscapeFsAction(true, 1080, 1080), false);
+    assert.equal(storyCanShowMoreLandscapeFsAction(true, 1080, 1920), false);
+    assert.equal(storyCanShowMoreLandscapeFsAction(false, 1920, 1080), false);
+
+    const fillNoNoticeY = storyComputeLandscapeFsBtnTopY({
+      stageW: 390, stageH: 844, renderH: 844, shiftUpVp: 0,
+      topInset: 44, bottomInset: 28, aspectMode: 'fill', vrActive: false,
+      compactViewport: false, ultraShortViewport: false, hasBottomNotice: false
+    });
+    const fillWithNoticeY = storyComputeLandscapeFsBtnTopY({
+      stageW: 390, stageH: 844, renderH: 844, shiftUpVp: 0,
+      topInset: 44, bottomInset: 28, aspectMode: 'fill', vrActive: false,
+      compactViewport: false, ultraShortViewport: false, hasBottomNotice: true
+    });
+    assert.equal(fillNoNoticeY - fillWithNoticeY, 24, 'bottom notice pill must reserve 24vp extra clearance in fill mode');
+
+    const basePortraitPill = {
+      switchEnabled: true, isFullscreen: true, isPortraitFullscreen: true, isLive: false,
+      audioOnlyMode: false, controlsVisible: true, screenLocked: false, canSwitchOrientation: true,
+      videoW: 1920, videoH: 1080
+    };
+    assert.equal(playerCanShowPortraitToLandscapePill(basePortraitPill), true);
+    assert.equal(playerCanShowPortraitToLandscapePill({ ...basePortraitPill, fsFloatingPanelOpen: true }), false);
+    assert.equal(playerCanShowPortraitToLandscapePill({ ...basePortraitPill, layoutAdjustOpen: true }), false);
+  });
+
+  it('verifies end-to-end wiring across StoryPage, StoryMoreSheet, PlayerPage, Toolbox, Settings & zero Emoji (#497)', () => {
+    const keysSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/StorageKeys.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+    const pillSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerFsOrientPill.ets'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerFsOrientSwitchRules.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const storyMoreSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryMoreSheet.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const playerMoreSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'), 'utf8');
+    const setPlayerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+    const regSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+
+    assert.equal(keysSrc.includes("VERTICAL_LANDSCAPE_FS_BTN: string = 'verticalLandscapeFsBtn'"), true);
+    assert.equal(prefsSrc.includes('verticalLandscapeFsBtn: true,'), true);
+    assert.equal(prefsSrc.includes("mergeBool('verticalLandscapeFsBtn'"), true);
+    assert.equal(prefsSrc.includes('StorageKeys.VERTICAL_LANDSCAPE_FS_BTN'), true);
+    assert.equal(backupSrc.includes("'verticalLandscapeFsBtn'"), true);
+
+    assert.equal(pillSrc.includes('export function playerToggleVerticalLandscapeFsSetting('), true);
+    assert.equal(storySrc.includes('StorageKeys.VERTICAL_LANDSCAPE_FS_BTN'), true);
+    assert.equal(storySrc.includes('switchEnabled: this.verticalLandscapeFsBtn'), true);
+    assert.equal(storySrc.includes('isLandscapeVideo: this.isCurrentStoryLandscapeVideo()'), true);
+    assert.equal(storySrc.includes('onOpenLandscapeFullscreen: () => { this.moreSheetOpen = false; this.openLandscapeFullscreenCurrent(); }'), true);
+
+    assert.equal(storyMoreSrc.includes(".id('story_more_landscape_fs_btn')"), true);
+    assert.equal(storyMoreSrc.includes(".id('story_more_vertical_fs_btn_toggle')"), true);
+    assert.equal(storyMoreSrc.includes('playerToggleVerticalLandscapeFsSetting()'), true);
+
+    assert.equal(playerSrc.includes('StorageKeys.VERTICAL_LANDSCAPE_FS_BTN'), true);
+    assert.equal(playerSrc.includes('switchEnabled: this.verticalLandscapeFsBtn'), true);
+    assert.equal(playerSrc.includes("fsFloatingPanelOpen: this.fsFloatingPanel !== ''"), true);
+    assert.equal(playerMoreSrc.includes(".id('player_more_vertical_fs_btn_toggle')"), true);
+
+    assert.equal(setPlayerSrc.includes(".id('settings_vertical_landscape_fs_btn')"), true);
+    assert.equal(setPlayerSrc.includes(".id('settings_vertical_landscape_fs_btn_simple')"), true);
+    assert.equal(regSrc.includes("id: 'sr_vertical_landscape_fs_btn'"), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    const files: Array<[string, string]> = [
+      ['StorageKeys.ets', keysSrc],
+      ['PrefsStore.ets', prefsSrc],
+      ['PrefsBackupHelper.ets', backupSrc],
+      ['PlayerFsOrientPill.ets', pillSrc],
+      ['PlayerFsOrientSwitchRules.ets', rulesSrc],
+      ['StoryPage.ets', storySrc],
+      ['StoryMoreSheet.ets', storyMoreSrc],
+      ['PlayerPage.ets', playerSrc],
+      ['PlayerMoreOptionsSheet.ets', playerMoreSrc],
+      ['SettingsPlayerPages.ets', setPlayerSrc],
+      ['SettingsRegistry.ets', regSrc]
     ];
     for (const [name, src] of files) {
       assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');

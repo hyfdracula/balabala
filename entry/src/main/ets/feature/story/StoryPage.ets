@@ -175,6 +175,7 @@ import {
 import { StoryCenterGestureHudOverlay, StorySpeedHudOverlay } from './StoryGestureOverlay';
 import { PlayerPortraitToLandscapeOverlay } from '../player/PlayerFsOrientPill';
 import {
+  storyCanShowMoreLandscapeFsAction,
   storyComputeLandscapeFsBtnTopY,
   StoryFsReturnBridge,
   StoryFsReturnPayload,
@@ -247,7 +248,7 @@ export struct StoryPage {
   @StorageLink('centerPlayBtn') centerPlayBtn: boolean = PrefsStore.settings().centerPlayBtn;
   @StorageLink('centerPlayBtnMinimal') centerPlayBtnMinimal: boolean = PrefsStore.settings().centerPlayBtnMinimal;
   @StorageLink(StorageKeys.PLAYER_QUICK_AUDIO_BTN) playerQuickAudioBtn: boolean = PrefsStore.settings().playerQuickAudioBtn;
-  @StorageLink(StorageKeys.PLAYER_FS_ORIENT_SWITCH_BTN) playerFsOrientSwitchBtn: boolean = PrefsStore.settings().playerFsOrientSwitchBtn;
+  @StorageLink(StorageKeys.VERTICAL_LANDSCAPE_FS_BTN) verticalLandscapeFsBtn: boolean = PrefsStore.settings().verticalLandscapeFsBtn;
   @StorageLink('authRefreshTick') @Watch('onAuthRefresh') authRefreshTick: number = 0;
 
   @State private items: VideoCardItem[] = [];
@@ -2618,6 +2619,16 @@ export struct StoryPage {
       void this.fetchSlideDetailOnce(item, bvid).then((d: VideoDetailModel | null) => {
         if (!this.pageActive || probeSeq !== probeSlot.loadSeq || this.slots.get(probeSlot.itemId) !== probeSlot) {
           return;
+        }
+        if (d !== null && d.width !== undefined && d.width > 0 && d.height !== undefined && d.height > 0 &&
+          (probeSlot.videoW <= 16 || probeSlot.videoH <= 16)) {
+          probeSlot.videoW = d.width;
+          probeSlot.videoH = d.height;
+          this.bumpSlotVisualRev();
+          if (this.activeSlotId === probeSlot.itemId) {
+            this.videoW = d.width;
+            this.videoH = d.height;
+          }
         }
         if (d !== null && d.is360 === true) {
           this.markSlotAsVr(probeSlot);
@@ -5189,14 +5200,25 @@ export struct StoryPage {
       aspectMode: this.resolveSlideAspectMode(item, rev),
       vrActive: this.isSlideVrActive(item.id, rev),
       compactViewport: this.isCompactStoryViewport(),
-      ultraShortViewport: this.isUltraShortStoryViewport()
+      ultraShortViewport: this.isUltraShortStoryViewport(),
+      hasBottomNotice: this.shouldShowStoryNotice(item, this.itemMetaRev) ||
+        (this.itemMetaRev >= 0 && this.chargeVideoRev >= 0 && ChargeContentLabel.isCardChargeOnly(item))
     });
+  }
+
+  private isCurrentStoryLandscapeVideo(): boolean {
+    const cur: VideoCardItem | null = this.currentItem();
+    if (cur === null) {
+      return false;
+    }
+    const dims: number[] = this.slideEffectiveDims(cur, this.slotVisualRev);
+    return storyCanShowMoreLandscapeFsAction(true, dims[0], dims[1]);
   }
 
   private shouldShowStoryLandscapeFsBtn(item: VideoCardItem, rev: number): boolean {
     const dims: number[] = this.slideEffectiveDims(item, rev);
     if (!storyShouldShowLandscapeFsBtn({
-      switchEnabled: this.playerFsOrientSwitchBtn,
+      switchEnabled: this.verticalLandscapeFsBtn,
       videoW: dims[0],
       videoH: dims[1],
       stageW: this.stageW,
@@ -6277,6 +6299,7 @@ export struct StoryPage {
       ownerMid: this.itemMetaRev >= 0 && this.currentItem() !== null ? (this.currentItem() as VideoCardItem).ownerMid : 0,
       zoneName: this.itemMetaRev >= 0 && this.currentItem() !== null ? (this.currentItem() as VideoCardItem).tname : '',
       hasValidVideo: this.currentItem() !== null,
+      isLandscapeVideo: this.isCurrentStoryLandscapeVideo(),
       alreadyMarked: this.isCurrentStoryDisliked(),
       autoNextEnabled: this.playbackRev >= 0 ? PrefsStore.settings().notInterestedAutoNext : true,
       subtitleActive: this.subModel.asrLoading || (this.subModel.subtitleOn && this.subModel.activeSubIdx >= 0 && this.subModel.tracks.length > 0),
@@ -6293,6 +6316,7 @@ export struct StoryPage {
         if (it !== null) { storyCopyVideoLink(this.resolveItemBvid(it)); }
       },
       onOpenDetail: () => { this.moreSheetOpen = false; this.openDetailCurrent(); },
+      onOpenLandscapeFullscreen: () => { this.moreSheetOpen = false; this.openLandscapeFullscreenCurrent(); },
       onOpenMusicPlayer: () => { this.moreSheetOpen = false; this.handoffCurrentToMusicPlayer(); },
       onOpenQuality: () => { this.moreSheetOpen = false; this.qualitySheetOpen = true; },
       onOpenSubtitle: () => { this.moreSheetOpen = false; this.subtitleSheetOpen = true; },
@@ -7340,7 +7364,7 @@ export struct StoryPage {
                 .opacity(this.commentChromeOpacity)
                 .hitTestBehavior(HitTestMode.Transparent)
 
-                // 横屏视频在竖屏 Story 容器内居中播放时的「全屏播放」快捷胶囊（受设置开关控制，默认关闭保持原界面）
+                // 横屏视频在竖屏 Story 容器内居中播放时的「全屏播放」快捷胶囊（受 verticalLandscapeFsBtn 控制，默认开启）
                 if (idx === this.currentIndex && this.shouldShowStoryLandscapeFsBtn(item, this.slotVisualRev)) {
                   PlayerPortraitToLandscapeOverlay({
                     btnId: 'story_landscape_fs_btn',
@@ -7735,6 +7759,9 @@ export struct StoryPage {
           : null;
         if (fsReturn !== null) {
           this.currentMs = fsReturn.posMs;
+          if (active !== null) {
+            active.currentMs = fsReturn.posMs;
+          }
           this.dmHitBridge.setTimeMs(fsReturn.posMs);
           this.subCtrl.syncAtMs(fsReturn.posMs);
           this.danmakuSeekRev += 1;

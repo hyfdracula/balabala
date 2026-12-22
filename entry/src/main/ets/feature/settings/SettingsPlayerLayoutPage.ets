@@ -123,7 +123,8 @@ const SPONSOR_SIDE_OPTS: PickOption[] = [
 
 const FS_STATUS_POS_OPTS: PickOption[] = [
   { id: 'auto', label: '自动' },
-  { id: 'top_inline', label: '顶栏行内' },
+  { id: 'top_inline', label: '顶栏行内右' },
+  { id: 'top_inline_left', label: '顶栏行内左' },
   { id: 'top_second_right', label: '顶栏二行右' },
   { id: 'top_second_left', label: '顶栏二行左' },
   { id: 'bottom_right', label: '底栏右上方' },
@@ -451,6 +452,10 @@ export struct SettingsPlayerLayoutPage {
             .border(this.isPreviewMinimal()
               ? { width: 0, color: Color.Transparent }
               : { width: 0.5, color: this.selectedZone === 'top' ? Tokens.accent : '#38FFFFFF' })
+
+            if (resolveFsStatusPlacement(true, this.cfg.playerControlBarStyle !== 'classic', this.layout()).topInlineLeft) {
+              this.previewMiniPill('12:00 85%')
+            }
 
             Text('示例视频标题')
               .fontSize(this.pDim(9.5, 7.5, 12))

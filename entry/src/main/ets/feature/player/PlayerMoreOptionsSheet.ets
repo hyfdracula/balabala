@@ -73,6 +73,7 @@ export struct PlayerMoreOptionsSheetView {
   @Prop isFullscreen: boolean = false;
   @Prop isPortraitFullscreen: boolean = false;
   @Prop canSwitchFsOrientation: boolean = false;
+  @Prop verticalLandscapeFsBtn: boolean = true;
   @Prop playerFsOrientSwitchBtn: boolean = false;
   @Prop currentQualityLabel: string = '1080P';
   @Prop isHdrActive: boolean = false;
@@ -122,6 +123,7 @@ export struct PlayerMoreOptionsSheetView {
   @Prop fullscreenClockShowTime: boolean = true;
   @Prop fullscreenClockShowBattery: boolean = false;
   @Prop fullscreenClockShowNetwork: boolean = false;
+  @Prop fullscreenStatusSide: string = 'top_right';
   @Prop playLoopMode: string = 'next';
   @Prop sleepRemainSec: number = 0;
   @Prop sleepModeMin: number = 0;
@@ -175,6 +177,7 @@ export struct PlayerMoreOptionsSheetView {
   onOpenCoverPreview: () => void = () => {};
   onOpenLayoutCustom: () => void = () => {};
   onSwitchFullscreenOrientation: () => void = () => {};
+  onToggleVerticalLandscapeFsBtn: () => void = () => {};
   onTogglePlayerFsOrientSwitchBtn: () => void = () => {};
   onOpenActionBarCustom: () => void = () => {};
   onStartTripleCharge: (holdMs: number) => void = () => {};
@@ -208,6 +211,7 @@ export struct PlayerMoreOptionsSheetView {
   onSetProgressBarMode: (pm: string) => void = () => {};
   onSetFullscreenClockMode: (cm: string) => void = () => {};
   onToggleFullscreenStatusItem: (item: 'time' | 'battery' | 'network') => void = () => {};
+  onSetFullscreenStatusSide: (side: 'top_right' | 'top_left') => void = () => {};
   onSetLoopMode: (lm: string) => void = () => {};
   onSelectSleepPreset: (sm: number) => void = () => {};
   onToggleSleepCustomEditor: () => void = () => {};
@@ -1219,6 +1223,27 @@ export struct PlayerMoreOptionsSheetView {
 
         if (!this.isLive) {
           Row({ space: 8 }) {
+            Text('竖屏横屏视频全屏按钮')
+              .fontSize(12)
+              .fontColor(Tokens.dim)
+            Blank()
+            Text(this.verticalLandscapeFsBtn ? '已开启（默认）' : '已隐藏')
+              .id('player_more_vertical_fs_btn_toggle')
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.verticalLandscapeFsBtn ? Tokens.accentInk : Tokens.fg)
+              .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.verticalLandscapeFsBtn ? Tokens.accent : Tokens.surface2)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                this.onToggleVerticalLandscapeFsBtn();
+              })
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          Row({ space: 8 }) {
             Text('横竖屏全屏切换按钮')
               .fontSize(12)
               .fontColor(Tokens.dim)
@@ -1427,6 +1452,48 @@ export struct PlayerMoreOptionsSheetView {
               .onClick(() => {
                 this.onToggleFullscreenStatusItem('network');
               })
+            }.width('100%')
+
+            Row() {
+              Text('显示位置')
+                .fontSize(11.5)
+                .fontColor(Tokens.dim)
+              Blank()
+              Text(this.fullscreenStatusSide === 'top_left'
+                ? '左上角'
+                : (this.fullscreenStatusSide === 'custom' ? '自定义位置' : '右上角（默认）'))
+                .fontSize(10.5)
+                .fontColor(this.fullscreenStatusSide === 'top_left' ? Tokens.accent : Tokens.dim2)
+            }.width('100%').margin({ top: 4 })
+
+            Flex({ wrap: FlexWrap.Wrap }) {
+              Text('右上角（默认）')
+                .id('more_fs_status_side_top_right')
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(this.fullscreenStatusSide === 'top_right' ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(this.fullscreenStatusSide === 'top_right' ? Tokens.accentInk : Tokens.fg)
+                .padding({ left: 11, right: 11, top: 6.5, bottom: 6.5 })
+                .margin({ right: 8, bottom: 6 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.fullscreenStatusSide === 'top_right' ? Tokens.accent : Tokens.surface2)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  this.onSetFullscreenStatusSide('top_right');
+                })
+
+              Text('左上角')
+                .id('more_fs_status_side_top_left')
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(this.fullscreenStatusSide === 'top_left' ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(this.fullscreenStatusSide === 'top_left' ? Tokens.accentInk : Tokens.fg)
+                .padding({ left: 11, right: 11, top: 6.5, bottom: 6.5 })
+                .margin({ right: 8, bottom: 6 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.fullscreenStatusSide === 'top_left' ? Tokens.accent : Tokens.surface2)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  this.onSetFullscreenStatusSide('top_left');
+                })
             }.width('100%')
           }.width('100%')
         }

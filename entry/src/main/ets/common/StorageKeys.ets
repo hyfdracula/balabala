@@ -98,6 +98,7 @@ export class StorageKeys {
   static readonly COMMENT_SUB_PREVIEW_COUNT: string = 'commentSubPreviewCount';
   static readonly COMMENT_CARD_SPACING: string = 'commentCardSpacing';
   static readonly COMMENT_COPY_MODE: string = 'commentCopyMode';
+  static readonly SUB_REPLY_INPUT_MODE: string = 'subReplyInputMode';
   static readonly SUB_REPLY_SORT_MODE: string = 'subReplySortMode';
   static readonly SUB_REPLY_TIME_ASC: string = 'subReplyTimeAsc';
   static readonly SHOW_AI_CONTENT_LABEL: string = 'showAiContentLabel';
@@ -129,6 +130,7 @@ export class StorageKeys {
   static readonly SEASON_FAV_TICK: string = 'seasonFavTick';
   static readonly SEASON_FAV_LAST_CHANGE: string = 'seasonFavLastChange';
   static readonly WATCH_LATER_REV: string = 'watchLaterRev';
+  static readonly VERTICAL_LANDSCAPE_FS_BTN: string = 'verticalLandscapeFsBtn';
   static readonly PLAYER_FS_ORIENT_SWITCH_BTN: string = 'playerFsOrientSwitchBtn';
   static readonly LANDSCAPE_FS_SWIPE_DOWN_PORTRAIT: string = 'landscapeFsSwipeDownPortrait';
   static readonly WATCH_PROGRESS_REV: string = 'watchProgressRev';
@@ -136,4 +138,5 @@ export class StorageKeys {
   static readonly STORY_COMPLETE_MODE: string = 'storyCompleteMode';
   static readonly KEEP_SCREEN_ON: string = 'keepScreenOn';
   static readonly PLAYER_TOAST_HINTS_ON: string = 'playerToastHintsOn';
+  static readonly SPONSOR_SHOW_BAR_SEGMENTS: string = 'sponsorShowBarSegments';
 }

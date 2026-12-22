@@ -270,22 +270,26 @@ export class StoryCommentSheetHostState {
 }
 
 export type StoryCommentBackStep =
-  'close_sub_emote' | 'close_sub_dialog' | 'close_sub_panel' | 'close_main_emote' | 'dismiss_sheet';
+  'close_sub_emote' | 'close_sub_composer' | 'close_sub_dialog' | 'close_sub_panel' | 'close_main_emote' | 'dismiss_sheet';
 
 /**
  * 裁定 Story 评论抽屉收到侧滑/系统返回手势时的分层退栈动作：
- * - 楼中楼表情栏 > 楼中楼查看对话 > 楼中楼面板 > 主评论表情栏 > 关闭整个抽屉；
- * - 保证在「查看对话」内返回时仅退回楼中楼列表，不会一步退穿关闭整个评论抽屉。
+ * - 楼中楼表情栏 > 楼中楼弹出回复栏 > 楼中楼查看对话 > 楼中楼面板 > 主评论表情栏 > 关闭整个抽屉；
+ * - 保证在弹出回复栏或「查看对话」内返回时逐层回退，不会一步退穿关闭整个评论抽屉。
  */
 export function storyResolveCommentBackStep(
   subPanelOpen: boolean,
   subEmoteOpen: boolean,
   subDialogOpen: boolean,
-  commentEmoteOpen: boolean
+  commentEmoteOpen: boolean,
+  subComposerOpen: boolean = false
 ): StoryCommentBackStep {
   if (subPanelOpen) {
     if (subEmoteOpen) {
       return 'close_sub_emote';
+    }
+    if (subComposerOpen) {
+      return 'close_sub_composer';
     }
     if (subDialogOpen) {
       return 'close_sub_dialog';

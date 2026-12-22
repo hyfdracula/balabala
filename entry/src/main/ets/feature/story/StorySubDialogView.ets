@@ -16,6 +16,7 @@ import {
   shouldEnableCommentTextSelection,
   shouldEnableWholeCommentLongPress
 } from '../../core/comment/CommentCopyPolicy';
+import { resolveSubReplyListBottomPadVp } from '../../core/comment/SubReplyInputPolicy';
 import {
   FlatCommentSpacingMetrics,
   resolveFlatCommentSpacing
@@ -68,6 +69,8 @@ export struct StorySubDialogView {
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
   @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
+  @StorageLink(StorageKeys.SUB_REPLY_INPUT_MODE) subReplyInputMode: string = PrefsStore.settings().subReplyInputMode;
+  @StorageLink(StorageKeys.BOTTOM_INSET) bottomInset: number = 20;
 
   private dialogSpacing(): FlatCommentSpacingMetrics {
     return resolveFlatCommentSpacing(this.commentCardSpacing, 16, 10, 4, 4, 30, 36, 7);
@@ -508,7 +511,7 @@ export struct StorySubDialogView {
         .layoutWeight(1)
         .width('100%')
         .cachedCount(6)
-        .padding({ bottom: this.compact ? 4 : 6 })
+        .padding({ bottom: resolveSubReplyListBottomPadVp(this.subReplyInputMode, this.compact, this.bottomInset) })
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
         .nestedScroll({

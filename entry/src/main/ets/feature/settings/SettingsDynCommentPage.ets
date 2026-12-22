@@ -38,6 +38,14 @@ import {
   commentCopyModeToastFeedback,
   normalizeCommentCopyMode
 } from '../../core/comment/CommentCopyPolicy';
+import {
+  normalizeSubReplyInputMode,
+  SUB_REPLY_INPUT_OPTIONS,
+  SubReplyInputMode,
+  subReplyInputModeShortLabel,
+  subReplyInputModeSubtitle,
+  subReplyInputModeToastFeedback
+} from '../../core/comment/SubReplyInputPolicy';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { CommentSpacingSheet } from './CommentSpacingSheet';
 import {
@@ -93,6 +101,12 @@ const COMMENT_COPY_MODE_OPTS: PickOption[] = COMMENT_COPY_OPTIONS.map((opt): Pic
   desc: opt.desc
 }));
 
+const SUB_REPLY_INPUT_MODE_OPTS: PickOption[] = SUB_REPLY_INPUT_OPTIONS.map((opt): PickOption => ({
+  id: opt.id,
+  label: opt.label,
+  desc: opt.desc
+}));
+
 const DYN_SWIPE_MODE_OPTS: PickOption[] = [
   {
     id: DYN_SWIPE_DIRECT,
@@ -141,7 +155,7 @@ export struct SettingsDynCommentPage {
 
   @State private cfg: AppSettings = PrefsStore.settings();
   @State private sheetOpen: boolean = false;
-  @State private sheetKind: string = ''; // 'dynSwipeMode' | 'dynKws' | 'replyKws' | 'minLevel' | 'subSort' | 'subPreview' | 'commentSpacing' | 'commentCopyMode' | 'cmtSort' | 'foldLines'
+  @State private sheetKind: string = ''; // 'dynSwipeMode' | 'dynKws' | 'replyKws' | 'minLevel' | 'subSort' | 'subPreview' | 'commentSpacing' | 'commentCopyMode' | 'subReplyInputMode' | 'cmtSort' | 'foldLines'
   @State private kwDraft: string = '';
   @State private entered: boolean = true;
   @State private highlightAnchor: string = '';
@@ -367,6 +381,19 @@ export struct SettingsDynCommentPage {
         }
       })
         .id('settings_comment_copy_mode_sheet')
+    } else if (this.sheetKind === 'subReplyInputMode') {
+      OptionSheetContent({
+        title: '楼中楼回复栏样式',
+        options: SUB_REPLY_INPUT_MODE_OPTS,
+        selectedId: normalizeSubReplyInputMode(this.cfg.subReplyInputMode),
+        onPick: (id: string) => {
+          const nextMode: SubReplyInputMode = normalizeSubReplyInputMode(id);
+          this.save((c: AppSettings) => { c.subReplyInputMode = nextMode; });
+          this.sheetOpen = false;
+          Toast.info(subReplyInputModeToastFeedback(nextMode));
+        }
+      })
+        .id('settings_sub_reply_input_mode_sheet')
     } else if (this.sheetKind === 'subSort') {
       OptionSheetContent({
         title: '楼中楼默认排序',
@@ -691,6 +718,18 @@ export struct SettingsDynCommentPage {
                   cardDelay: this.cardDelayOf('c_cmt_ui', 220),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.subReplyShowRoot = v; }); }
                 })
+                SettingsDivider()
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.square_and_pencil'),
+                  title: '楼中楼回复栏样式',
+                  subtitle: subReplyInputModeSubtitle(this.cfg.subReplyInputMode),
+                  valueText: subReplyInputModeShortLabel(this.cfg.subReplyInputMode),
+                  showArrow: true,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_cmt_ui', 220),
+                  onTap: () => { this.openSheet('subReplyInputMode'); }
+                })
+                  .id('settings_sub_reply_input_mode_row')
                 SettingsDivider()
                 SettingsToggleRow({
                   icon: $r('sys.symbol.hand_thumbsup'),

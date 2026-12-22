@@ -185,6 +185,11 @@ import {
   shouldEnableWholeCommentLongPress
 } from '../../core/comment/CommentCopyPolicy';
 import {
+  isSubReplyFabMode,
+  resolveSubReplyBackStep,
+  SubReplyBackStep
+} from '../../core/comment/SubReplyInputPolicy';
+import {
   appendUniqueId,
   buildCommentUpSpaceRoute,
   CommentJumpMatch,
@@ -302,6 +307,13 @@ import {
   VIDEO_SCALE_SNAP_EPS
 } from './PlayerModels';
 import { ChapterTrackMarkersView, HighEnergyWaveView } from './PlayerWidgets';
+import {
+  SponsorBarRenderSegment,
+  buildSponsorBarSegments,
+  findSponsorSegmentAtMs,
+  formatDragSponsorBadgeText
+} from './PlayerSponsorBarRules';
+import { SponsorTrackSegmentsView } from './SponsorTrackSegmentsView';
 import { PlayerSessionScope } from './PlayerSessionScope';
 import {
   BRIGHTNESS_HAPTIC_MAX,
@@ -390,10 +402,12 @@ import {
   PlayerControlLayoutConfig,
   PlayerControlMetrics,
   ResolvedPlayerControlSlots,
+  applyFsStatusQuickSide,
   resolveFsBottomPad,
   resolveFsBottomSidePad,
   resolveFsClockFloatEdgePad,
   resolveFsStatusPlacement,
+  resolveFsStatusQuickSide,
   resolveFsTopSidePad,
   resolveLockButtonVisibility,
   resolveOnlinePillPlacement,
@@ -405,7 +419,8 @@ import { PlayerLayoutQuickOverlay } from './PlayerLayoutQuickOverlay';
 import {
   PlayerFsOrientCtrlBtn,
   PlayerPortraitToLandscapeOverlay,
-  playerToggleFsOrientSwitchSetting
+  playerToggleFsOrientSwitchSetting,
+  playerToggleVerticalLandscapeFsSetting
 } from './PlayerFsOrientPill';
 import {
   playerCanShowControlBarOrientSwitch, playerCanShowPortraitToLandscapePill, playerCanSwitchFsOrientation,
@@ -581,6 +596,7 @@ export struct PlayerPage {
   @StorageLink('doubleTapSilentPause') doubleTapSilentPause: boolean = PrefsStore.settings().doubleTapSilentPause;
   @StorageLink('hiddenBottomProgress') hiddenBottomProgress: boolean = PrefsStore.settings().hiddenBottomProgress;
   @StorageLink('hidePlayerProgressBar') hidePlayerProgressBar: boolean = PrefsStore.settings().hidePlayerProgressBar;
+  @StorageLink(StorageKeys.SPONSOR_SHOW_BAR_SEGMENTS) sponsorShowBarSegments: boolean = PrefsStore.settings().sponsorShowBarSegments;
   @StorageLink('portraitFsProgressPos') portraitFsProgressPos: string = PrefsStore.settings().portraitFsProgressPos;
   @StorageLink('screenCornerBL') screenCornerBL: number = SafeArea.getBottomCornerRadiusVp(true);
   @StorageLink('screenCornerBR') screenCornerBR: number = SafeArea.getBottomCornerRadiusVp(false);
@@ -590,6 +606,7 @@ export struct PlayerPage {
   @StorageLink(StorageKeys.PLAYER_SUBTITLE_BTN_TAP_MODE) playerSubtitleBtnTapMode: string = PrefsStore.settings().playerSubtitleBtnTapMode;
   @StorageLink(StorageKeys.PLAYER_QUICK_AUDIO_BTN) playerQuickAudioBtn: boolean = PrefsStore.settings().playerQuickAudioBtn;
   @StorageLink(StorageKeys.PLAYER_AUDIO_QUICK_TARGET) playerAudioQuickTarget: string = PrefsStore.settings().playerAudioQuickTarget;
+  @StorageLink(StorageKeys.VERTICAL_LANDSCAPE_FS_BTN) verticalLandscapeFsBtn: boolean = PrefsStore.settings().verticalLandscapeFsBtn;
   @StorageLink(StorageKeys.PLAYER_FS_ORIENT_SWITCH_BTN) playerFsOrientSwitchBtn: boolean = PrefsStore.settings().playerFsOrientSwitchBtn;
   @StorageLink('fullscreenClockMode') @Watch('onFullscreenClockModeChange') fullscreenClockMode: string = PrefsStore.settings().fullscreenClockMode;
   @StorageLink('fullscreenClockShowTime') @Watch('onFullscreenClockModeChange') fullscreenClockShowTime: boolean = PrefsStore.settings().fullscreenClockShowTime;
@@ -866,6 +883,7 @@ export struct PlayerPage {
   private ownerCollectionsSeq: number = 0;
   @State private commentEmoteOpen: boolean = false;
   @State private subEmoteOpen: boolean = false;
+  @State private subComposerOpen: boolean = false;
   @State private viewPoints: VideoViewPoint[] = [];
   @State private chapterRatios: number[] = [];
   @State private activeChapterIdx: number = -1;
@@ -1223,6 +1241,7 @@ export struct PlayerPage {
       this.subSheetOpen = false;
     }
     this.subEmoteOpen = false;
+    this.subComposerOpen = false;
     if (clearDialog) {
       this.resetSubDialogState();
     }
@@ -5078,12 +5097,23 @@ export struct PlayerPage {
       return true;
     }
     if (this.subSheetOpen) {
-      if (this.subEmoteOpen) {
+      const step: SubReplyBackStep = resolveSubReplyBackStep(
+        this.subEmoteOpen,
+        this.subComposerOpen,
+        PrefsStore.settings().subReplyInputMode,
+        this.subDialogOpen
+      );
+      if (step === 'close_emote') {
         Haptics.tick();
         this.subEmoteOpen = false;
         return true;
       }
-      if (this.subDialogOpen) {
+      if (step === 'close_composer') {
+        Haptics.tick();
+        this.subComposerOpen = false;
+        return true;
+      }
+      if (step === 'close_dialog') {
         Haptics.tick();
         this.resetSubDialogState();
         return true;
@@ -6531,6 +6561,16 @@ export struct PlayerPage {
     PrefsStore.saveSettings(cfg);
     this.syncFsClockTimer(true);
     Toast.playerOk('已更新全屏显示：' + fullscreenStatusItemsSummary(nextTime, nextBat, nextNet));
+  }
+
+  private setFullscreenStatusSide(side: 'top_right' | 'top_left'): void {
+    Haptics.tick();
+    const cfg: AppSettings = PrefsStore.settings();
+    cfg.playerLayout = applyFsStatusQuickSide(cfg.playerLayout, side);
+    PrefsStore.saveSettings(cfg);
+    Toast.playerOk(side === 'top_left'
+      ? '已将全屏时间与状态切至左上角'
+      : '已恢复全屏时间与状态在右上角显示');
   }
 
   private clearSleepTimer(): void {
@@ -8243,6 +8283,7 @@ export struct PlayerPage {
     this.subReplyPics = [];
     this.subReplyUploading = false;
     this.subEmoteOpen = false;
+    this.subComposerOpen = false;
     this.subLoading = false;
     this.subLoadingMore = false;
     this.subHasMore = true;
@@ -8490,6 +8531,7 @@ export struct PlayerPage {
     const matchedIdx: number = match.matchedIdx;
     const matchedSub: CommentItem | null = match.matchedSub;
     this.subReplyTarget = (matchedSub !== null && jump.autoReply !== false) ? matchedSub : null;
+    this.subComposerOpen = this.subReplyTarget !== null && isSubReplyFabMode(PrefsStore.settings().subReplyInputMode);
     AvatarCache.prefetchComments([rootItem].concat(thread.replies), 24);
     this.clearSubSheetDismissFallbackTimer();
     this.subSheetDismissing = false;
@@ -8783,22 +8825,46 @@ export struct PlayerPage {
     return Math.max(0, Math.min(1, activeMs / this.durationMs));
   }
 
-  private sponsorBarStartPct(seg: SponsorSegment): string {
-    if (this.durationMs <= 0) {
-      return '0%';
+  private visibleSponsorBarSegments(): SponsorBarRenderSegment[] {
+    if (this.param.isLive === true || this.durationMs <= 0 || this.sponsorSegments.length === 0) {
+      return [];
     }
-    const pct: number = Math.max(0, Math.min(99.5, (seg.startSec * 1000 / this.durationMs) * 100));
-    return pct.toFixed(2) + '%';
+    const cfg: AppSettings = this.playbackRev >= 0 ? PrefsStore.settings() : PrefsStore.settings();
+    return buildSponsorBarSegments(
+      this.sponsorSegments,
+      this.durationMs,
+      cfg.sponsorActions,
+      this.sponsorShowBarSegments,
+      cfg.sponsorBlockOn
+    );
   }
 
-  private sponsorBarWidthPct(seg: SponsorSegment): string {
-    if (this.durationMs <= 0) {
-      return '0%';
+  private dragPreviewSponsorSegment(): SponsorSegment | null {
+    if (!this.isDraggingSlider || this.param.isLive === true || this.sponsorSegments.length === 0) {
+      return null;
     }
-    const startPct: number = Math.max(0, Math.min(99.5, (seg.startSec * 1000 / this.durationMs) * 100));
-    const rawW: number = ((seg.endSec - seg.startSec) * 1000 / this.durationMs) * 100;
-    const clampedW: number = Math.max(0.5, Math.min(100 - startPct, rawW));
-    return clampedW.toFixed(2) + '%';
+    const cfg: AppSettings = this.playbackRev >= 0 ? PrefsStore.settings() : PrefsStore.settings();
+    return findSponsorSegmentAtMs(
+      this.sponsorSegments,
+      this.dragPreviewMs,
+      cfg.sponsorActions,
+      this.sponsorShowBarSegments,
+      cfg.sponsorBlockOn
+    );
+  }
+
+  private dragSponsorBadgeText(): string {
+    const seg: SponsorSegment | null = this.dragPreviewSponsorSegment();
+    if (seg === null) {
+      return '';
+    }
+    const cfg: AppSettings = this.playbackRev >= 0 ? PrefsStore.settings() : PrefsStore.settings();
+    return formatDragSponsorBadgeText(seg, cfg.sponsorActions);
+  }
+
+  private dragSponsorBadgeColor(): string {
+    const seg: SponsorSegment | null = this.dragPreviewSponsorSegment();
+    return seg !== null ? seg.color : '';
   }
 
   private tryBuildLocalHighEnergy(): void {
@@ -13127,11 +13193,12 @@ export struct PlayerPage {
 
   private shouldShowPortraitToLandscapePill(): boolean {
     return playerCanShowPortraitToLandscapePill({
-      switchEnabled: this.playerFsOrientSwitchBtn, isFullscreen: this.isFullscreen,
+      switchEnabled: this.verticalLandscapeFsBtn, isFullscreen: this.isFullscreen,
       isPortraitFullscreen: this.isPortraitFullscreen(), isLive: this.param.isLive === true,
       audioOnlyMode: this.audioOnlyMode, controlsVisible: this.controlsVisible,
       screenLocked: this.screenLocked, canSwitchOrientation: this.canSwitchFsOrientationNow(),
-      videoW: this.videoW, videoH: this.videoH
+      videoW: this.videoW, videoH: this.videoH,
+      fsFloatingPanelOpen: this.fsFloatingPanel !== '', layoutAdjustOpen: this.layoutAdjustOpen
     });
   }
 
@@ -15744,6 +15811,7 @@ export struct PlayerPage {
     this.subReplyPics = [];
     this.subReplyUploading = false;
     this.subEmoteOpen = false;
+    this.subComposerOpen = false;
     this.subReplies = HomeFilterEngine.filterLocalBlockedComments(c.subReplies.slice());
     AvatarCache.prefetchComments([c].concat(this.subReplies), 16);
     if (!this.subSheetOpen) {
@@ -16339,6 +16407,7 @@ export struct PlayerPage {
       this.subReplyPics = [];
       this.subReplyTarget = null;
       this.subEmoteOpen = false;
+      this.subComposerOpen = false;
       this.adjustMainCommentReplyCount(root.rpid, 1, '', posted !== null && this.isUpComment(posted));
       this.commentCtrl.refreshSubRepliesAfterPost({
         root: root,
@@ -16445,6 +16514,8 @@ export struct PlayerPage {
       subReplyPics: this.subReplyPics,
       subReplyUploading: this.subReplyUploading,
       subEmoteOpen: this.subEmoteOpen,
+      subComposerOpen: this.subComposerOpen,
+      compactSheet: this.isShortCommentViewport(),
       expandedCommentIds: this.expandedCommentIds,
       unfoldedAiCommentIds: this.unfoldedAiCommentIds,
       subDialogOpen: this.subDialogOpen,
@@ -16568,6 +16639,13 @@ export struct PlayerPage {
       },
       onSubmit: () => {
         this.submitSubReply();
+      },
+      onOpenComposer: () => {
+        this.subComposerOpen = true;
+      },
+      onCloseComposer: () => {
+        this.subEmoteOpen = false;
+        this.subComposerOpen = false;
       }
     })
   }
@@ -16720,6 +16798,7 @@ export struct PlayerPage {
       this.subSheetDismissing = false;
       this.subSheetOpen = false;
       this.subEmoteOpen = false;
+      this.subComposerOpen = false;
       if (!this.reopenSubSheetOnReturn) {
         this.resetSubDialogState();
       }
@@ -16753,7 +16832,8 @@ export struct PlayerPage {
     opts.onWillSpringBackWhenDismiss = (springBackAction: SpringBackAction) => {
       // 注册 onWillDismiss 时系统默认在交互关闭松手前先回弹归位再触发 dismiss，导致下滑关闭瞬间向上抽搐；
       // 仅侧边抽屉处于表情栏/查看对话态（侧滑会被 onWillDismiss 拦截不关闭）时调用 springBack 归位
-      if (isSideSheet && (this.subEmoteOpen || this.subDialogOpen)) {
+      if (isSideSheet && (this.subEmoteOpen || this.subDialogOpen ||
+        (isSubReplyFabMode(PrefsStore.settings().subReplyInputMode) && this.subComposerOpen))) {
         springBackAction.springBack();
       }
     };
@@ -16765,15 +16845,28 @@ export struct PlayerPage {
     };
     opts.onWillDismiss = (action: DismissSheetAction) => {
       const isBackGesture: boolean = action.reason === DismissReason.PRESS_BACK || action.reason === DismissReason.SLIDE;
-      if (isBackGesture && this.subEmoteOpen) {
-        Haptics.tick();
-        this.subEmoteOpen = false;
-        return;
-      }
-      if (isBackGesture && this.subDialogOpen) {
-        Haptics.tick();
-        this.resetSubDialogState();
-        return;
+      if (isBackGesture) {
+        const step: SubReplyBackStep = resolveSubReplyBackStep(
+          this.subEmoteOpen,
+          this.subComposerOpen,
+          PrefsStore.settings().subReplyInputMode,
+          this.subDialogOpen
+        );
+        if (step === 'close_emote') {
+          Haptics.tick();
+          this.subEmoteOpen = false;
+          return;
+        }
+        if (step === 'close_composer') {
+          Haptics.tick();
+          this.subComposerOpen = false;
+          return;
+        }
+        if (step === 'close_dialog') {
+          Haptics.tick();
+          this.resetSubDialogState();
+          return;
+        }
       }
       // 在退场动画开始瞬间同步锁存关闭态与 isShow=false，避免 enableOutsideInteractive 期间
       // 折叠视频/状态刷新重求 bindSheet(true, newOpts) 导致已退场弹窗被二次拉起闪屏
@@ -16956,6 +17049,7 @@ export struct PlayerPage {
       isFullscreen: this.isFullscreen,
       isPortraitFullscreen: this.isPortraitFullscreen(),
       canSwitchFsOrientation: this.canSwitchFsOrientationNow(),
+      verticalLandscapeFsBtn: this.verticalLandscapeFsBtn,
       playerFsOrientSwitchBtn: this.playerFsOrientSwitchBtn,
       currentQualityLabel: this.audioOnlyMode ? '音频' : qualityBadgeText(this.currentQuality),
       isHdrActive: this.isHdrActive,
@@ -17007,6 +17101,7 @@ export struct PlayerPage {
       fullscreenClockShowTime: this.isFsStatusTimeEnabled(),
       fullscreenClockShowBattery: this.isFsStatusBatteryEnabled(),
       fullscreenClockShowNetwork: this.isFsStatusNetworkEnabled(),
+      fullscreenStatusSide: resolveFsStatusQuickSide(this.playerLayout()),
       playLoopMode: this.playLoopMode,
       sleepRemainSec: this.sleepRemainSec,
       sleepModeMin: this.sleepModeMin,
@@ -17152,6 +17247,7 @@ export struct PlayerPage {
         this.moreSheetOpen = false;
         this.switchFullscreenOrientation(this.isPortraitFullscreen() ? 'landscape' : 'portrait');
       },
+      onToggleVerticalLandscapeFsBtn: () => { playerToggleVerticalLandscapeFsSetting(); },
       onTogglePlayerFsOrientSwitchBtn: () => { playerToggleFsOrientSwitchSetting(); },
       onOpenActionBarCustom: () => {
         this.moreSheetOpen = false;
@@ -17261,6 +17357,9 @@ export struct PlayerPage {
       },
       onToggleFullscreenStatusItem: (item: 'time' | 'battery' | 'network') => {
         this.toggleFullscreenStatusItem(item);
+      },
+      onSetFullscreenStatusSide: (side: 'top_right' | 'top_left') => {
+        this.setFullscreenStatusSide(side);
       },
       onSetLoopMode: (lm: string) => {
         this.setLoopMode(lm);
@@ -17667,6 +17766,25 @@ export struct PlayerPage {
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
           .onClick(() => {
             this.handleBackHomeAction();
+          })
+        }
+
+        // 全屏状态胶囊（左上角模式：置于返回/首页键右侧、标题左侧；窄屏或经典拥挤顶栏自动回落二行左，同步极简态与缩放）
+        if (this.fsStatusPlacement().topInlineLeft) {
+          PlayerFsClockTopBarPill({
+            status: this.fsStatus,
+            showTime: this.isFsStatusTimeEnabled(),
+            showBattery: this.isFsStatusBatteryEnabled(),
+            showNetwork: this.isFsStatusNetworkEnabled(),
+            wideBar: this.isWideFullscreenBar(),
+            singleItemFont: this.ctrlTopPillFont(),
+            pillPadV: this.ctrlTopPillPadV(),
+            inScope: inScope,
+            immersiveActive: this.isPlayerControlsImmersiveActive(),
+            themeDark: this.themeDark,
+            materialQuality: this.materialQuality,
+            minimalChrome: this.isMinimalControlChrome(),
+            controlScale: this.ctrlMetrics().scale
           })
         }
 
@@ -20729,6 +20847,8 @@ export struct PlayerPage {
             previewShotBoxW: this.previewShotBoxW(),
             previewShotBoxH: this.previewShotBoxH(),
             viewPointBadgeText: this.isDraggingSlider ? this.viewPointBadgeAt(this.dragPreviewMs) : '',
+            sponsorBadgeText: this.isDraggingSlider ? this.dragSponsorBadgeText() : '',
+            sponsorBadgeColor: this.isDraggingSlider ? this.dragSponsorBadgeColor() : '',
             showSlideSeekCancelHint: this.dragMode === 'seek' && PrefsStore.settings().slideSeekCancelUp,
             useNativeGlass: this.useNativeVideoCtrlGlass(),
             immersiveActive: this.isPlayerControlsImmersiveActive(),
@@ -20939,13 +21059,19 @@ export struct PlayerPage {
                     centerX: 0,
                     centerY: 0
                   })
-                ForEach(this.sponsorSegments, (seg: SponsorSegment) => {
-                  Row()
-                    .width(this.sponsorBarWidthPct(seg))
+                if (this.visibleSponsorBarSegments().length > 0) {
+                  SponsorTrackSegmentsView({
+                    segments: this.visibleSponsorBarSegments(),
+                    progressRatio: 0,
+                    trackThickness: 2.5,
+                    thumbRadius: 0,
+                    avoidThumb: false,
+                    compactLine: true
+                  })
+                    .id('player_sponsor_track_mini')
+                    .width('100%')
                     .height(2.5)
-                    .backgroundColor(seg.color)
-                    .position({ x: this.sponsorBarStartPct(seg), y: 0 })
-                }, (seg: SponsorSegment) => seg.uuid)
+                }
               }
               .width('100%')
               .height(2.5)
@@ -21108,6 +21234,24 @@ export struct PlayerPage {
                             .onTouch((ev: TouchEvent) => {
                               this.handleSliderTouch(ev);
                             })
+
+                          if (this.visibleSponsorBarSegments().length > 0) {
+                            Row() {
+                              SponsorTrackSegmentsView({
+                                segments: this.visibleSponsorBarSegments(),
+                                progressRatio: this.currentProgressRatio(),
+                                trackThickness: this.ctrlMetrics().sliderTrackThickness,
+                                thumbRadius: this.ctrlMetrics().sliderBlockSize / 2,
+                                avoidThumb: true,
+                                compactLine: false
+                              })
+                            }
+                            .id('player_sponsor_track_two_row')
+                            .width('100%')
+                            .height(Math.max(12, this.ctrlMetrics().sliderBlockSize))
+                            .padding({ left: this.ctrlMetrics().sliderBlockSize / 2, right: this.ctrlMetrics().sliderBlockSize / 2 })
+                            .hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS)
+                          }
 
                           if (this.chapterRatios.length > 0) {
                             Row() {
@@ -21275,6 +21419,24 @@ export struct PlayerPage {
                               this.handleSliderTouch(ev);
                             })
 
+                          if (this.visibleSponsorBarSegments().length > 0) {
+                            Row() {
+                              SponsorTrackSegmentsView({
+                                segments: this.visibleSponsorBarSegments(),
+                                progressRatio: this.currentProgressRatio(),
+                                trackThickness: this.ctrlMetrics().sliderTrackThickness,
+                                thumbRadius: this.ctrlMetrics().sliderBlockSize / 2,
+                                avoidThumb: true,
+                                compactLine: false
+                              })
+                            }
+                            .id('player_sponsor_track_classic')
+                            .width('100%')
+                            .height(Math.max(12, this.ctrlMetrics().sliderBlockSize))
+                            .padding({ left: this.ctrlMetrics().sliderBlockSize / 2, right: this.ctrlMetrics().sliderBlockSize / 2 })
+                            .hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS)
+                          }
+
                           if (this.chapterRatios.length > 0) {
                             Row() {
                               ChapterTrackMarkersView({
@@ -21417,7 +21579,7 @@ export struct PlayerPage {
             .hitTestBehavior(HitTestMode.Transparent)
           }
 
-          // 竖屏全屏观看横屏视频时，在视频底边正下方呈现「横屏全屏」胶囊按钮（受设置开关控制，默认关闭保持原界面）
+          // 竖屏全屏观看横屏视频时，在视频底边正下方呈现「横屏全屏」胶囊按钮（受 verticalLandscapeFsBtn 控制，默认开启）
           if (this.shouldShowPortraitToLandscapePill() && this.portraitToLandscapePillTopY() >= 0) {
             PlayerPortraitToLandscapeOverlay({
               btnId: 'player_portrait_to_landscape_fs_btn',

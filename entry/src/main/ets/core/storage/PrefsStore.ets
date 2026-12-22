@@ -53,6 +53,11 @@ import {
   CommentCopyMode,
   normalizeCommentCopyMode
 } from '../comment/CommentCopyPolicy';
+import {
+  normalizeSubReplyInputMode,
+  SUB_REPLY_INPUT_DEFAULT,
+  SubReplyInputMode
+} from '../comment/SubReplyInputPolicy';
 import { normalizeAccountBlockSyncMode } from '../api/AccountBlacklistHelper';
 import {
   ALL_MINE_SHORTCUTS,
@@ -497,7 +502,8 @@ export interface AppSettings extends DockCustomSnapshot {
   autoSystemPipOnBackground: boolean; // 视频播放时退至后台自动触发系统画中画浮窗
   autoFullscreenOnEnter: boolean; // 进入视频页自动全屏
   fullscreenOrientation: string; // 'auto' | 'landscape' | 'portrait'
-  playerFsOrientSwitchBtn: boolean; // 在 Story 竖屏连刷横屏视频下方与播放页全屏时显示横/竖屏全屏切换按钮（默认关闭，保持原有界面）
+  verticalLandscapeFsBtn: boolean; // 在 Story 竖屏连刷与播放页竖屏全屏观看横屏视频时，于视频下方显示「全屏播放 / 横屏全屏」按钮（默认开启）
+  playerFsOrientSwitchBtn: boolean; // 在播放页全屏底栏显示横/竖屏全屏切换按钮（默认关闭，保持原有底栏布局）
   landscapeFsSwipeDownPortrait: boolean; // 横屏全屏中区下滑切换为竖屏全屏，再次下滑退出全屏（默认关闭，保持原下滑直接退出全屏）
   exitFullscreenOnComplete: boolean;
   defaultExpandDesc: boolean; // 默认展开视频简介
@@ -605,6 +611,7 @@ export interface AppSettings extends DockCustomSnapshot {
   // 空降助手
   sponsorBlockOn: boolean;
   sponsorAutoSkip: boolean;
+  sponsorShowBarSegments: boolean; // 自动跳过与手动跳过片段也默认在进度条上按分类颜色标注
   sponsorBlockServer: string;
   sponsorUserId: string;
   sponsorActions: Record<string, string>;
@@ -659,6 +666,7 @@ export interface AppSettings extends DockCustomSnapshot {
   commentSubPreviewCount: number; // 外层评论列表楼中楼预览条数（0 关闭仅显示入口 | 2 条默认 | 3 条）
   commentCardSpacing: CommentCardSpacingMode; // 评论信息框上下左右留白与卡片间距（tight 极紧凑 | compact 紧凑 | standard 标准默认 | relaxed 宽松）
   commentCopyMode: CommentCopyMode; // 评论长按复制方式（whole 整条快速复制默认 | select 自由选字复制漫游风格 | off 关闭）
+  subReplyInputMode: SubReplyInputMode; // 楼中楼回复栏样式（bar 底部常驻默认 | fab 悬浮按钮点击弹出）
   subReplyShowRoot: boolean; // 楼中楼弹窗是否显示楼主原消息（默认关闭）
   defaultCommentSort: number; // 3 按热度 | 2 按时间
   hideVideoComments: boolean; // 隐藏视频评论区
@@ -880,6 +888,7 @@ export function defaultAppSettings(): AppSettings {
     autoSystemPipOnBackground: false,
     autoFullscreenOnEnter: false,
     fullscreenOrientation: 'auto',
+    verticalLandscapeFsBtn: true,
     playerFsOrientSwitchBtn: false,
     landscapeFsSwipeDownPortrait: false,
     exitFullscreenOnComplete: false,
@@ -985,6 +994,7 @@ export function defaultAppSettings(): AppSettings {
 
     sponsorBlockOn: true,
     sponsorAutoSkip: true,
+    sponsorShowBarSegments: true,
     sponsorBlockServer: DEFAULT_SPONSOR_SERVER,
     sponsorUserId: '',
     sponsorActions: defaultSponsorActions(),
@@ -1037,6 +1047,7 @@ export function defaultAppSettings(): AppSettings {
     commentSubPreviewCount: COMMENT_SUB_PREVIEW_DEFAULT,
     commentCardSpacing: COMMENT_SPACING_DEFAULT,
     commentCopyMode: COMMENT_COPY_DEFAULT,
+    subReplyInputMode: SUB_REPLY_INPUT_DEFAULT,
     subReplyShowRoot: false,
     defaultCommentSort: 3,
     hideVideoComments: false,
@@ -1591,6 +1602,7 @@ export class PrefsStore {
         out.autoSystemPipOnBackground = mergeBool('autoSystemPipOnBackground', def.autoSystemPipOnBackground);
         out.autoFullscreenOnEnter = mergeBool('autoFullscreenOnEnter', def.autoFullscreenOnEnter);
         out.fullscreenOrientation = mergeStr('fullscreenOrientation', def.fullscreenOrientation);
+        out.verticalLandscapeFsBtn = mergeBool('verticalLandscapeFsBtn', def.verticalLandscapeFsBtn);
         out.playerFsOrientSwitchBtn = mergeBool('playerFsOrientSwitchBtn', def.playerFsOrientSwitchBtn);
         out.landscapeFsSwipeDownPortrait = mergeBool('landscapeFsSwipeDownPortrait', def.landscapeFsSwipeDownPortrait);
         out.exitFullscreenOnComplete = mergeBool('exitFullscreenOnComplete', def.exitFullscreenOnComplete);
@@ -1747,6 +1759,7 @@ export class PrefsStore {
 
         out.sponsorBlockOn = mergeBool('sponsorBlockOn', def.sponsorBlockOn);
         out.sponsorAutoSkip = mergeBool('sponsorAutoSkip', def.sponsorAutoSkip);
+        out.sponsorShowBarSegments = mergeBool('sponsorShowBarSegments', def.sponsorShowBarSegments);
         out.sponsorBlockServer = migrateLegacySponsorServer(mergeStr('sponsorBlockServer', def.sponsorBlockServer));
         out.sponsorUserId = mergeStr('sponsorUserId', def.sponsorUserId).trim();
         const rawSb = parsed['sponsorActions'];
@@ -1986,6 +1999,7 @@ export class PrefsStore {
         out.commentSubPreviewCount = normalizeCommentSubPreviewCount(mergeNum('commentSubPreviewCount', def.commentSubPreviewCount));
         out.commentCardSpacing = normalizeCommentCardSpacing(mergeStr('commentCardSpacing', def.commentCardSpacing));
         out.commentCopyMode = normalizeCommentCopyMode(mergeStr('commentCopyMode', def.commentCopyMode));
+        out.subReplyInputMode = normalizeSubReplyInputMode(mergeStr('subReplyInputMode', def.subReplyInputMode));
         out.subReplyShowRoot = mergeBool('subReplyShowRoot', def.subReplyShowRoot);
         out.defaultCommentSort = mergeNum('defaultCommentSort', def.defaultCommentSort);
         out.hideVideoComments = mergeBool('hideVideoComments', def.hideVideoComments);
@@ -2466,6 +2480,7 @@ export class PrefsStore {
     next.commentSubPreviewCount = normalizeCommentSubPreviewCount(next.commentSubPreviewCount);
     next.commentCardSpacing = normalizeCommentCardSpacing(next.commentCardSpacing);
     next.commentCopyMode = normalizeCommentCopyMode(next.commentCopyMode);
+    next.subReplyInputMode = normalizeSubReplyInputMode(next.subReplyInputMode);
     next.subReplySortMode = normalizeSubReplySortMode(next.subReplySortMode);
     next.mineShortcuts = normalizeMineShortcuts(next.mineShortcuts);
     next.mineModules = normalizeMineModules(next.mineModules);
@@ -2673,6 +2688,7 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.SHOW_VIDEO_BGM_ENTRY, cfg.showVideoBgmEntry);
     AppStorage.setOrCreate(StorageKeys.KEEP_SCREEN_ON, cfg.keepScreenOn);
     AppStorage.setOrCreate(StorageKeys.PLAYER_TOAST_HINTS_ON, normalizePlayerToastHintsOn(cfg.playerToastHintsOn));
+    AppStorage.setOrCreate(StorageKeys.SPONSOR_SHOW_BAR_SEGMENTS, cfg.sponsorShowBarSegments);
     AppStorage.setOrCreate('centerPlayBtn', cfg.centerPlayBtn);
     AppStorage.setOrCreate('centerPlayBtnMinimal', cfg.centerPlayBtnMinimal);
     AppStorage.setOrCreate('doubleTapSilentPause', cfg.doubleTapSilentPause);
@@ -2715,6 +2731,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('autoStoryForPortraitVideo', cfg.storyAutoVertical);
     AppStorage.setOrCreate('storyAutoVertical', cfg.storyAutoVertical);
     AppStorage.setOrCreate(StorageKeys.STORY_AUTO_ALL_VIDEOS, cfg.storyAutoAllVideos);
+    AppStorage.setOrCreate(StorageKeys.VERTICAL_LANDSCAPE_FS_BTN, cfg.verticalLandscapeFsBtn);
     AppStorage.setOrCreate(StorageKeys.PLAYER_FS_ORIENT_SWITCH_BTN, cfg.playerFsOrientSwitchBtn);
     AppStorage.setOrCreate(StorageKeys.LANDSCAPE_FS_SWIPE_DOWN_PORTRAIT, cfg.landscapeFsSwipeDownPortrait);
     DanmakuFontManager.ensureActiveFontLoaded(cfg.danmakuFontFamily, cfg.danmakuCustomFontPath);
@@ -2737,6 +2754,7 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.COMMENT_SUB_PREVIEW_COUNT, normalizeCommentSubPreviewCount(cfg.commentSubPreviewCount));
     AppStorage.setOrCreate(StorageKeys.COMMENT_CARD_SPACING, normalizeCommentCardSpacing(cfg.commentCardSpacing));
     AppStorage.setOrCreate(StorageKeys.COMMENT_COPY_MODE, normalizeCommentCopyMode(cfg.commentCopyMode));
+    AppStorage.setOrCreate(StorageKeys.SUB_REPLY_INPUT_MODE, normalizeSubReplyInputMode(cfg.subReplyInputMode));
     AppStorage.setOrCreate(StorageKeys.SUB_REPLY_SORT_MODE, normalizeSubReplySortMode(cfg.subReplySortMode));
     AppStorage.setOrCreate(StorageKeys.SUB_REPLY_TIME_ASC, cfg.subReplyTimeAsc);
     AppStorage.setOrCreate('guestFullComments', cfg.guestFullComments);

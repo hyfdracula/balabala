@@ -304,6 +304,7 @@ export struct SettingsLinkRow {
   @Prop title: string = '';
   @Prop subtitle: string = '';
   @Prop valueText: string = '';
+  @Prop valueDotColor: string = '';
   @Prop showArrow: boolean = true;
   @Prop disabled: boolean = false;
   @Prop danger: boolean = false;
@@ -354,7 +355,15 @@ export struct SettingsLinkRow {
       .constraintSize({ minWidth: 0 })
       .alignItems(HorizontalAlign.Start)
 
-      Row({ space: 4 }) {
+      Row({ space: 6 }) {
+        if (this.valueDotColor !== '') {
+          Row()
+            .width(8)
+            .height(8)
+            .borderRadius(4)
+            .backgroundColor(this.valueDotColor)
+            .flexShrink(0)
+        }
         if (this.valueText !== '') {
           Text(this.valueText)
             .fontSize(Tokens.fsFoot)

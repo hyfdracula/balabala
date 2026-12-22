@@ -93,15 +93,15 @@ import {
 } from '../player/PlayerFsStatus';
 import {
   computePlayerPanelMetrics,
-  FsClockFloatingInsets,
+  FsClockCornerEdges,
   geoDanmakuTopSafePad,
   geoEffectiveStageH,
   geoEffectiveStageW,
-  geoFsClockFloatingInsets,
   geoIsLandscapeFullscreen,
   geoIsPortraitFullscreen,
   geoIsPortraitVideo,
   geoIsWideSplitLayout,
+  geoLiveFsClockFloatingEdges,
   geoPortraitStageHeight,
   geoResolveSplitDragStep,
   geoSplitStageWidth,
@@ -111,13 +111,16 @@ import {
   PlayerViewport,
   SplitDragStepResult
 } from '../player/PlayerLayoutGeometry';
-import { aspectLabelOf } from '../player/PlayerModels';
+import { aspectLabelOf, fullscreenStatusItemsSummary, normalizeFullscreenClockMode } from '../player/PlayerModels';
 import { playerResolveDefaultAspectMode } from '../player/PlayerPureHelpers';
 import {
+  applyFsStatusQuickSide,
   LiveControlMetrics,
   PlayerControlLayoutConfig,
   resolveFsBottomPad,
   resolveFsBottomSidePad,
+  resolveFsClockFloatEdgePad,
+  resolveFsStatusQuickSide,
   resolveFsTopSidePad,
   resolveLiveControlMetrics,
   resolveLiveFsTopPad
@@ -740,21 +743,95 @@ export struct LivePlayerPage {
   }
 
   private fsClockFloatingPosition(): Edges {
-    const layout = this.playbackRev >= 0 ? PrefsStore.settings().playerLayout : PrefsStore.settings().playerLayout;
-    const baseSide: number = this.isLandscapeFullscreen() ? resolveFsTopSidePad(true, layout) : 12;
-    const insets: FsClockFloatingInsets = geoFsClockFloatingInsets({
+    const layout: PlayerControlLayoutConfig = this.playbackRev >= 0
+      ? PrefsStore.settings().playerLayout
+      : PrefsStore.settings().playerLayout;
+    const isLandscape: boolean = this.isLandscapeFullscreen();
+    const raw: FsClockCornerEdges = geoLiveFsClockFloatingEdges({
       vp: this.viewportSnapshot(),
       foldable: SafeArea.isFoldableDevice(),
       cutout: parseCutoutSnapshot(this.cutoutBoundsVp),
       itemCount: fsStatusItemCount(this.fsStatusFlags()),
-      wideBar: this.isLandscapeFullscreen(),
-      baseTopOverride: this.controlsVisible ? 56 : 12,
-      baseRightOverride: baseSide
+      wideBar: isLandscape,
+      corner: layout.fsClockFloatPos,
+      controlsVisible: this.controlsVisible,
+      liveTopPadVp: resolveLiveFsTopPad(true, isLandscape, this.topInset, layout),
+      edgePadVp: resolveFsClockFloatEdgePad(isLandscape, layout),
+      baseSideVp: isLandscape ? resolveFsTopSidePad(true, layout) : 12,
+      bottomInsetVp: this.bottomInset
     });
-    return {
-      right: insets.right,
-      top: insets.top
-    };
+    const out: Edges = {};
+    if (raw.top !== undefined) {
+      out.top = raw.top;
+    }
+    if (raw.bottom !== undefined) {
+      out.bottom = raw.bottom;
+    }
+    if (raw.left !== undefined) {
+      out.left = raw.left;
+    }
+    if (raw.right !== undefined) {
+      out.right = raw.right;
+    }
+    return out;
+  }
+
+  private setLiveFullscreenClockMode(mode: string): void {
+    const normalized: string = normalizeFullscreenClockMode(mode);
+    const cfg: AppSettings = PrefsStore.settings();
+    if (normalizeFullscreenClockMode(cfg.fullscreenClockMode) === normalized) {
+      return;
+    }
+    Haptics.tick();
+    cfg.fullscreenClockMode = normalized;
+    PrefsStore.saveSettings(cfg);
+    this.syncFsStatusTimer();
+    const flags: FsStatusItemFlags = this.fsStatusFlags();
+    const desc: string = fullscreenStatusItemsSummary(flags.time, flags.battery, flags.network);
+    if (normalized === 'always') {
+      Toast.playerOk('已开启全屏常驻显示（' + desc + '）');
+    } else if (normalized === 'controls_only') {
+      Toast.playerOk('已开启全屏控条显示（' + desc + '）');
+    } else {
+      Toast.playerOk('已关闭全屏状态信息显示');
+    }
+  }
+
+  private toggleLiveFullscreenStatusItem(item: 'time' | 'battery' | 'network'): void {
+    const flags: FsStatusItemFlags = this.fsStatusFlags();
+    let nextTime: boolean = flags.time;
+    let nextBat: boolean = flags.battery;
+    let nextNet: boolean = flags.network;
+    if (item === 'time') {
+      nextTime = !flags.time;
+    } else if (item === 'battery') {
+      nextBat = !flags.battery;
+    } else {
+      nextNet = !flags.network;
+    }
+    if (!nextTime && !nextBat && !nextNet) {
+      Haptics.tick();
+      Toast.info('至少保留一项显示内容，如需隐藏请选择「关闭」');
+      return;
+    }
+    Haptics.tick();
+    const cfg: AppSettings = PrefsStore.settings();
+    cfg.fullscreenClockShowTime = nextTime;
+    cfg.fullscreenClockShowBattery = nextBat;
+    cfg.fullscreenClockShowNetwork = nextNet;
+    PrefsStore.saveSettings(cfg);
+    this.syncFsStatusTimer();
+    Toast.playerOk('已更新全屏显示：' + fullscreenStatusItemsSummary(nextTime, nextBat, nextNet));
+  }
+
+  private setLiveFullscreenStatusSide(side: 'top_right' | 'top_left'): void {
+    Haptics.tick();
+    const cfg: AppSettings = PrefsStore.settings();
+    cfg.playerLayout = applyFsStatusQuickSide(cfg.playerLayout, side);
+    PrefsStore.saveSettings(cfg);
+    Toast.playerOk(side === 'top_left'
+      ? '已将全屏时间与状态切至左上角'
+      : '已恢复全屏时间与状态在右上角显示');
   }
 
   /** 直播弹幕画布安全顶距（平板横屏全屏 / 宽屏分栏 / 竖屏全屏避让状态栏与顶部摄像头刘海/挖孔） */
@@ -2305,6 +2382,11 @@ export struct LivePlayerPage {
       videoScale: this.videoScale,
       isCasting: this.castState.protocol !== 'none',
       videoMirrored: this.videoMirrored,
+      fullscreenClockMode: this.playbackRev >= 0 ? normalizeFullscreenClockMode(PrefsStore.settings().fullscreenClockMode) : 'off',
+      fullscreenClockShowTime: this.playbackRev >= 0 ? this.fsStatusFlags().time : true,
+      fullscreenClockShowBattery: this.playbackRev >= 0 ? this.fsStatusFlags().battery : false,
+      fullscreenClockShowNetwork: this.playbackRev >= 0 ? this.fsStatusFlags().network : false,
+      fullscreenStatusSide: this.playbackRev >= 0 ? resolveFsStatusQuickSide(PrefsStore.settings().playerLayout) : 'top_right',
       sleepRemainSec: this.sleepRemainSec,
       sleepModeMin: this.sleepModeMin,
       sleepCustomEditorOpen: this.sleepCustomEditorOpen,
@@ -2401,6 +2483,15 @@ export struct LivePlayerPage {
           Haptics.success();
           Toast.ok('已复制直播间链接');
         }
+      },
+      onSetFullscreenClockMode: (cm: string) => {
+        this.setLiveFullscreenClockMode(cm);
+      },
+      onToggleFullscreenStatusItem: (item: 'time' | 'battery' | 'network') => {
+        this.toggleLiveFullscreenStatusItem(item);
+      },
+      onSetFullscreenStatusSide: (side: 'top_right' | 'top_left') => {
+        this.setLiveFullscreenStatusSide(side);
       },
       onSelectSleepPreset: (sm: number) => {
         this.sleepCustomEditorOpen = false;

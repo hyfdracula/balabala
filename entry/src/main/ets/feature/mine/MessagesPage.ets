@@ -28,6 +28,16 @@ import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { SubReplyRootBlock } from '../../common/SubReplyRootBlock';
 import { SubReplySortBar } from '../../common/SubReplySortBar';
+import {
+  SubReplyComposerBackdrop,
+  SubReplyFloatingFab,
+  SubReplyPopupBarHeader,
+  subReplyFabPosition,
+  subReplyPopupCardBg,
+  subReplyPopupCardBorder,
+  subReplyPopupCardEffect,
+  subReplyPopupCardShadow
+} from '../../common/SubReplyComposerUi';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
@@ -64,6 +74,18 @@ import {
   shouldEnableCommentTextSelection,
   shouldEnableWholeCommentLongPress
 } from '../../core/comment/CommentCopyPolicy';
+import {
+  hasSubReplyPendingDraft,
+  isSubReplyFabMode,
+  resolveSubReplyBackStep,
+  resolveSubReplyEmptyHint,
+  resolveSubReplyFabAnchorLeft,
+  resolveSubReplyListBottomPadVp,
+  shouldShowSubReplyFab,
+  shouldShowSubReplyInlineBar,
+  shouldShowSubReplyPopupComposer,
+  SubReplyBackStep
+} from '../../core/comment/SubReplyInputPolicy';
 import { buildCommentUpSpaceRoute, SUB_REPLY_SORT_DEFAULT } from '../../core/comment/CommentThreadHelpers';
 import { HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
 import { BiliHttp } from '../../core/net/BiliHttp';
@@ -322,6 +344,11 @@ export struct MessagesPage {
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
   @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
+  @StorageLink(StorageKeys.SUB_REPLY_INPUT_MODE) subReplyInputMode: string = PrefsStore.settings().subReplyInputMode;
+  @StorageLink(StorageKeys.DOCK_GLASS_STRENGTH) glassStrength: number = 80;
+  @StorageLink(StorageKeys.SMART_GRIP_ON) smartGripOn: boolean = false;
+  @StorageLink(StorageKeys.SMART_GRIP_SIDE) smartGripSide: string = 'right';
+  @StorageLink(StorageKeys.WIN_HEIGHT_VP) winHeightVp: number = 844;
   @StorageLink('filterRev') @Watch('onFilterSettingsRev') filterRev: number = 0;
   @StorageLink('msgUnreadWhisper') unreadWhisper: number = 0;
   @StorageLink('msgUnreadReply') unreadReply: number = 0;
@@ -392,8 +419,55 @@ export struct MessagesPage {
   @State private threadPics: UploadedDynPic[] = [];
   @State private threadUploading: boolean = false;
   @State private threadEmoteOpen: boolean = false;
+  @State private threadComposerOpen: boolean = false;
   @State private threadSourceMsg: MessageFeedItem | null = null;
   private threadReqSeq: number = 0;
+  private threadComposerFocusTimer: number = -1;
+
+  private clearThreadComposerFocusTimer(): void {
+    if (this.threadComposerFocusTimer >= 0) {
+      clearTimeout(this.threadComposerFocusTimer);
+      this.threadComposerFocusTimer = -1;
+    }
+  }
+
+  private isThreadFabAnchoredLeft(): boolean {
+    return resolveSubReplyFabAnchorLeft(this.smartGripOn, this.smartGripSide);
+  }
+
+  private isThreadCompactViewport(): boolean {
+    return this.winHeightVp > 100 && this.winHeightVp <= 460;
+  }
+
+  private openThreadComposerAndFocus(): void {
+    if (isSubReplyFabMode(this.subReplyInputMode)) {
+      if (!this.threadComposerOpen) {
+        this.threadComposerOpen = true;
+      }
+      this.clearThreadComposerFocusTimer();
+      this.threadComposerFocusTimer = setTimeout(() => {
+        this.threadComposerFocusTimer = -1;
+        if (!this.pageDisposed && this.threadSheetOpen && this.threadComposerOpen) {
+          try {
+            focusControl.requestFocus('msg_thread_reply_input');
+          } catch (_e) {
+          }
+        }
+      }, 60);
+      return;
+    }
+    try {
+      focusControl.requestFocus('msg_thread_reply_input');
+    } catch (_e) {
+    }
+  }
+
+  private collapseThreadComposer(): void {
+    this.clearThreadComposerFocusTimer();
+    this.threadInputCtrl.stopEditing();
+    this.threadEmoteOpen = false;
+    this.threadComposerOpen = false;
+  }
   private threadScroller: Scroller = new Scroller();
   private readonly threadCtrl: CommentThreadController = new CommentThreadController('msg');
   private pageDisposed: boolean = false;
@@ -705,6 +779,7 @@ export struct MessagesPage {
     }
     this.clearProgrammaticTimer();
     this.clearDragGuardTimer();
+    this.clearThreadComposerFocusTimer();
     this.threadCtrl.dispose();
   }
 
@@ -1134,6 +1209,8 @@ export struct MessagesPage {
     this.threadPics = [];
     this.threadUploading = false;
     this.threadEmoteOpen = false;
+    this.threadComposerOpen = false;
+    this.clearThreadComposerFocusTimer();
     this.threadSheetOpen = true;
     void BiliVideoApi.fetchCommentThread(jump.oid, jump.type, jump.rootId, jump.targetRpid).then((tr: CommentThreadResult) => {
       if (this.pageDisposed || seq !== this.threadReqSeq) {
@@ -1160,6 +1237,7 @@ export struct MessagesPage {
         }
       }
       this.threadReplyTarget = (matchedSub !== null && jump.autoReply !== false) ? matchedSub : null;
+      this.threadComposerOpen = this.threadReplyTarget !== null && isSubReplyFabMode(this.subReplyInputMode);
       if (matchedIdx >= 0) {
         const targetIdx: number = matchedIdx + 1;
         setTimeout(() => {
@@ -1333,6 +1411,9 @@ export struct MessagesPage {
         this.threadPics = [];
         this.threadReplyTarget = null;
         this.threadEmoteOpen = false;
+        this.threadComposerOpen = false;
+        this.clearThreadComposerFocusTimer();
+        this.threadInputCtrl.stopEditing();
         Haptics.success();
         Toast.ok(pics.length > 0 ? '带图回复已发送' : '回复已发送');
         const posted: CommentItem | null = BiliVideoApi.lastPostedComment;
@@ -1430,6 +1511,8 @@ export struct MessagesPage {
         })
       }
 
+      Stack({ alignContent: Alignment.TopStart }) {
+        Column() {
       if (this.threadLoading) {
         Column({ space: 8 }) {
           LoadingProgress().width(28).height(28).color(Tokens.accent)
@@ -1476,6 +1559,7 @@ export struct MessagesPage {
               },
               onReplyRoot: (_rc: CommentItem) => {
                 this.threadReplyTarget = null;
+                this.openThreadComposerAndFocus();
               }
             })
           }
@@ -1492,7 +1576,7 @@ export struct MessagesPage {
           } else if (this.threadReplies.length === 0 && !this.threadSubLoading) {
             ListItem() {
               Column() {
-                Text('暂无其他回复，在下方直接回复该评论')
+                Text(resolveSubReplyEmptyHint(this.subReplyInputMode, this.isThreadFabAnchoredLeft()))
                   .fontSize(Tokens.fsFoot)
                   .fontColor(Tokens.dim2)
               }
@@ -1612,6 +1696,7 @@ export struct MessagesPage {
                     .onClick(() => {
                       Haptics.tap();
                       this.threadReplyTarget = c;
+                      this.openThreadComposerAndFocus();
                     })
 
                     if (BiliVideoApi.canDeleteComment(c, 0)) {
@@ -1706,7 +1791,10 @@ export struct MessagesPage {
         }
         .layoutWeight(1)
         .width('100%')
-        .padding({ top: 0, bottom: 8 })
+        .padding({
+          top: 0,
+          bottom: resolveSubReplyListBottomPadVp(this.subReplyInputMode, this.isThreadCompactViewport(), this.bottomInset)
+        })
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
         .nestedScroll({
@@ -1717,124 +1805,190 @@ export struct MessagesPage {
           void this.loadMoreThreadReplies();
         })
       }
-
-      if (this.threadRoot !== null) {
-        Column({ space: 6 }) {
-          if (this.threadReplyTarget !== null) {
-            Row({ space: 8 }) {
-              Text('正在回复 @' + PrefsStore.formatUpName(this.threadReplyTarget.mid, this.threadReplyTarget.uname))
-                .fontSize(11.5)
-                .fontColor(Tokens.accent)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .layoutWeight(1)
-              Text('取消')
-                .fontSize(11.5)
-                .fontColor(Tokens.dim2)
-                .padding({ left: 4, right: 4, top: 2, bottom: 2 })
-                .flexShrink(0)
-                .onClick(() => { this.threadReplyTarget = null; })
-            }
-            .width('100%')
-            .alignItems(VerticalAlign.Center)
-          }
-          CommentPicStrip({
-            pics: this.threadPics,
-            uploading: this.threadUploading,
-            onRemove: (idx: number) => {
-              const next: UploadedDynPic[] = this.threadPics.slice();
-              next.splice(idx, 1);
-              this.threadPics = next;
-            },
-            onAddMore: () => {
-              void this.pickThreadPics();
-            }
-          })
-          if (this.threadEmoteOpen) {
-            EmotePickerBar({
-              onPick: (tok: string) => {
-                this.threadInputCtrl.insertEmote(tok);
-              }
-            })
-          }
-          Row({ space: 8 }) {
-            Stack({ alignContent: Alignment.Center }) {
-              SymbolGlyph($r('sys.symbol.face_smiling'))
-                .fontSize(18)
-                .fontColor([this.threadEmoteOpen ? Tokens.accent : Tokens.dim])
-            }
-            .id('msg_thread_emote_btn')
-            .width(34)
-            .height(34)
-            .borderRadius(17)
-            .backgroundColor(Tokens.surface2)
-            .onClick(() => {
-              Haptics.tick();
-              if (!this.threadEmoteOpen) {
-                this.threadInputCtrl.stopEditing();
-              }
-              this.threadEmoteOpen = !this.threadEmoteOpen;
-            })
-
-            Stack({ alignContent: Alignment.Center }) {
-              SymbolGlyph($r('sys.symbol.picture_on_square'))
-                .fontSize(17)
-                .fontColor([(this.threadPics.length > 0 || this.threadUploading) ? Tokens.accent : Tokens.dim])
-            }
-            .width(34)
-            .height(34)
-            .borderRadius(17)
-            .backgroundColor(this.threadPics.length > 0 ? Tokens.accentSoft : Tokens.surface2)
-            .onClick(() => {
-              Haptics.tap();
-              void this.pickThreadPics();
-            })
-
-            EmoteRichInput({
-              text: this.threadDraft,
-              placeholder: this.threadReplyTarget !== null
-                ? ('回复 @' + PrefsStore.formatUpName(this.threadReplyTarget.mid, this.threadReplyTarget.uname) + '...')
-                : ('回复 @' + PrefsStore.formatUpName(this.threadRoot.mid, this.threadRoot.uname) + '...'),
-              inputId: 'msg_thread_reply_input',
-              minHeightVal: 36,
-              maxHeightVal: 108,
-              fontSizeVal: Tokens.fsBody,
-              borderRadiusVal: 18,
-              padLeft: 12,
-              padRight: 12,
-              padTop: 8,
-              padBottom: 8,
-              enterKey: this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE,
-              inputController: this.threadInputCtrl,
-              onDraftChange: (v: string) => { this.threadDraft = v; },
-              onSubmitInput: (enterKey: EnterKeyType) => {
-                if (this.commentEnterToSend && enterKey !== EnterKeyType.NEW_LINE) {
-                  this.submitThreadReply();
-                }
-              }
-            })
-              .layoutWeight(1)
-
-            Text('发送')
-              .fontSize(Tokens.fsCaption)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(Tokens.accentInk)
-              .padding({ left: 14, right: 14, top: 8, bottom: 8 })
-              .borderRadius(Tokens.rPill)
-              .backgroundColor(Tokens.accent)
-              .onClick(() => { this.submitThreadReply(); })
-          }
-          .width('100%')
-          .alignItems(VerticalAlign.Bottom)
         }
         .width('100%')
-        .padding({ left: 16, right: 16, top: 8, bottom: this.bottomInset + 14 })
-        .backgroundColor(Tokens.bg)
-        .border({ width: { top: 0.5 }, color: Tokens.lineSoft })
+        .height('100%')
+
+        if (shouldShowSubReplyFab(this.subReplyInputMode, this.threadComposerOpen, this.threadRoot !== null)) {
+          SubReplyFloatingFab({
+            btnId: 'msg_sub_reply_fab_btn',
+            compact: this.isThreadCompactViewport(),
+            hasDraft: hasSubReplyPendingDraft(this.threadDraft, this.threadPics.length),
+            onOpen: () => {
+              this.openThreadComposerAndFocus();
+            }
+          })
+            .position(subReplyFabPosition(this.isThreadFabAnchoredLeft(), 16, Math.max(18, this.bottomInset + 8)))
+        }
+
+        if (this.threadRoot !== null && shouldShowSubReplyPopupComposer(this.subReplyInputMode, this.threadComposerOpen)) {
+          Stack({ alignContent: Alignment.Bottom }) {
+            SubReplyComposerBackdrop({
+              scrimId: 'msg_sub_reply_scrim',
+              onDismiss: () => {
+                this.collapseThreadComposer();
+              }
+            })
+            this.msgThreadComposerBody(true)
+          }
+          .width('100%')
+          .height('100%')
+        }
+      }
+      .layoutWeight(1)
+      .width('100%')
+
+      if (this.threadRoot !== null && shouldShowSubReplyInlineBar(this.subReplyInputMode)) {
+        this.msgThreadComposerBody(false)
       }
     }
     .width('100%')
     .height('100%')
+  }
+
+  @Builder
+  private msgThreadComposerBody(popup: boolean) {
+    Column({ space: 6 }) {
+      if (popup) {
+        SubReplyPopupBarHeader({
+          hasReplyTarget: this.threadReplyTarget !== null,
+          replyTargetName: this.threadReplyTarget !== null
+            ? PrefsStore.formatUpName(this.threadReplyTarget.mid, this.threadReplyTarget.uname)
+            : '',
+          rootName: this.threadRoot !== null
+            ? PrefsStore.formatUpName(this.threadRoot.mid, this.threadRoot.uname)
+            : '',
+          closeBtnId: 'msg_sub_composer_close_btn',
+          onClearReplyTarget: () => {
+            this.threadReplyTarget = null;
+          },
+          onCollapse: () => {
+            this.collapseThreadComposer();
+          }
+        })
+      } else if (this.threadReplyTarget !== null) {
+        Row({ space: 8 }) {
+          Text('正在回复 @' + PrefsStore.formatUpName(this.threadReplyTarget.mid, this.threadReplyTarget.uname))
+            .fontSize(11.5)
+            .fontColor(Tokens.accent)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+          Text('取消')
+            .fontSize(11.5)
+            .fontColor(Tokens.dim2)
+            .padding({ left: 4, right: 4, top: 2, bottom: 2 })
+            .flexShrink(0)
+            .onClick(() => { this.threadReplyTarget = null; })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+      }
+      CommentPicStrip({
+        pics: this.threadPics,
+        uploading: this.threadUploading,
+        onRemove: (idx: number) => {
+          const next: UploadedDynPic[] = this.threadPics.slice();
+          next.splice(idx, 1);
+          this.threadPics = next;
+        },
+        onAddMore: () => {
+          void this.pickThreadPics();
+        }
+      })
+      if (this.threadEmoteOpen) {
+        EmotePickerBar({
+          onPick: (tok: string) => {
+            this.threadInputCtrl.insertEmote(tok);
+          }
+        })
+      }
+      Row({ space: 8 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.face_smiling'))
+            .fontSize(18)
+            .fontColor([this.threadEmoteOpen ? Tokens.accent : Tokens.dim])
+        }
+        .id('msg_thread_emote_btn')
+        .width(34)
+        .height(34)
+        .borderRadius(17)
+        .backgroundColor(Tokens.surface2)
+        .onClick(() => {
+          Haptics.tick();
+          if (!this.threadEmoteOpen) {
+            this.threadInputCtrl.stopEditing();
+          }
+          this.threadEmoteOpen = !this.threadEmoteOpen;
+        })
+
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.picture_on_square'))
+            .fontSize(17)
+            .fontColor([(this.threadPics.length > 0 || this.threadUploading) ? Tokens.accent : Tokens.dim])
+        }
+        .width(34)
+        .height(34)
+        .borderRadius(17)
+        .backgroundColor(this.threadPics.length > 0 ? Tokens.accentSoft : Tokens.surface2)
+        .onClick(() => {
+          Haptics.tap();
+          void this.pickThreadPics();
+        })
+
+        EmoteRichInput({
+          text: this.threadDraft,
+          placeholder: this.threadReplyTarget !== null
+            ? ('回复 @' + PrefsStore.formatUpName(this.threadReplyTarget.mid, this.threadReplyTarget.uname) + '...')
+            : (this.threadRoot !== null ? ('回复 @' + PrefsStore.formatUpName(this.threadRoot.mid, this.threadRoot.uname) + '...') : '发表回复...'),
+          inputId: 'msg_thread_reply_input',
+          minHeightVal: 36,
+          maxHeightVal: 108,
+          fontSizeVal: Tokens.fsBody,
+          borderRadiusVal: 18,
+          padLeft: 12,
+          padRight: 12,
+          padTop: 8,
+          padBottom: 8,
+          enterKey: this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE,
+          autoFocus: popup,
+          inputController: this.threadInputCtrl,
+          onDraftChange: (v: string) => { this.threadDraft = v; },
+          onSubmitInput: (enterKey: EnterKeyType) => {
+            if (this.commentEnterToSend && enterKey !== EnterKeyType.NEW_LINE) {
+              this.submitThreadReply();
+            }
+          }
+        })
+          .layoutWeight(1)
+
+        Text('发送')
+          .fontSize(Tokens.fsCaption)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.accentInk)
+          .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.accent)
+          .onClick(() => { this.submitThreadReply(); })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Bottom)
+    }
+    .width('100%')
+    .padding({
+      left: 16,
+      right: 16,
+      top: popup ? 12 : 8,
+      bottom: this.bottomInset + 14
+    })
+    .borderRadius(popup ? { topLeft: 20, topRight: 20, bottomLeft: 0, bottomRight: 0 } : 0)
+    .backgroundColor(popup ? subReplyPopupCardBg(this.hdsOn, this.materialQuality) : Tokens.bg)
+    .backgroundEffect(popup ? subReplyPopupCardEffect(this.hdsOn, this.themeDark, this.materialQuality, this.glassStrength) : undefined)
+    .border(popup ? subReplyPopupCardBorder(this.hdsOn, this.themeDark, this.materialQuality) : { width: { top: 0.5 }, color: Tokens.lineSoft })
+    .shadow(popup ? subReplyPopupCardShadow(this.themeDark) : undefined)
+    .clip(popup)
+    .onClick(() => {
+    })
   }
 
   private threadCommentSpacing(): FlatCommentSpacingMetrics {
@@ -3459,6 +3613,7 @@ export struct MessagesPage {
         Row().width(0).height(0)
           .bindSheet($$this.threadSheetOpen, this.quickCommentDrawer(), Mat.sheetOpts(this.hdsOn, '74%', () => {
             this.threadSheetOpen = false;
+            this.collapseThreadComposer();
           }))
       }
       .width('100%')
@@ -3498,6 +3653,25 @@ export struct MessagesPage {
       const openImg: string | undefined = AppStorage.get<string>('bigImg');
       if (openImg !== undefined && openImg !== '') {
         AppStorage.setOrCreate('bigImgCloseReq', Date.now());
+        return true;
+      }
+      if (this.threadSheetOpen) {
+        const step: SubReplyBackStep = resolveSubReplyBackStep(
+          this.threadEmoteOpen,
+          this.threadComposerOpen,
+          this.subReplyInputMode,
+          false
+        );
+        if (step === 'close_emote') {
+          this.threadEmoteOpen = false;
+          return true;
+        }
+        if (step === 'close_composer') {
+          this.collapseThreadComposer();
+          return true;
+        }
+        this.collapseThreadComposer();
+        this.threadSheetOpen = false;
         return true;
       }
       return false;

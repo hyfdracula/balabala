@@ -50,6 +50,9 @@ import { AppSettings, PrefsStore } from '../core/storage/PrefsStore';
 import { isResumePositionCompleted, isWatchProgressCompleted } from '../core/storage/WatchProgressHelper';
 import { WatchProgressSync } from '../core/storage/WatchProgressSync';
 import { PlayerPipSessionStore } from '../feature/player/PlayerPipSessionStore';
+import { playerBuildSponsorConfigSig } from '../feature/player/PlayerPureHelpers';
+import { SponsorBarRenderSegment, buildSponsorBarSegments } from '../feature/player/PlayerSponsorBarRules';
+import { SponsorTrackSegmentsView } from '../feature/player/SponsorTrackSegmentsView';
 
 export interface InAppPipSize {
   w: number;
@@ -342,6 +345,7 @@ export struct InAppPipOverlay {
   @StorageLink(StorageKeys.IN_APP_PIP_SHOW_SEEK_BTNS) showSeekBtns: boolean = PrefsStore.settings().inAppPipShowSeekBtns;
   @StorageLink(StorageKeys.IN_APP_PIP_SHOW_EPISODE_BTNS) showEpisodeBtns: boolean = PrefsStore.settings().inAppPipShowEpisodeBtns;
   @StorageLink(StorageKeys.IN_APP_PIP_SHOW_TIME_INFO) showTimeInfo: boolean = PrefsStore.settings().inAppPipShowTimeInfo;
+  @StorageLink(StorageKeys.SPONSOR_SHOW_BAR_SEGMENTS) sponsorShowBarSegments: boolean = PrefsStore.settings().sponsorShowBarSegments;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
 
   @State private posX: number = 180;
@@ -362,6 +366,7 @@ export struct InAppPipOverlay {
   @State private seekStepSec: number = resolvePipSeekStepSec(PrefsStore.settings().doubleTapSeekSec);
   @State private seekFeedbackLabel: string = '';
   @State private queueStatus: PipQueueStatus = resolvePipQueueStatus(undefined);
+  @State private sponsorSegs: SponsorSegment[] = [];
 
   private readonly wideGamutToken: string = SafeArea.newDarkToken('pip_hdr');
   private readonly keepScreenOnToken: string = SafeArea.newDarkToken('pip_kso');
@@ -374,7 +379,7 @@ export struct InAppPipOverlay {
   private dragStartX: number = 0;
   private dragStartY: number = 0;
   private pinchBaseScale: number = 1.0;
-  private sponsorSegs: SponsorSegment[] = [];
+  private sponsorLoadedSig: string = '';
   private activeKey: string = '';
   private playSeq: number = 0;
   private expanding: boolean = false;
@@ -633,6 +638,41 @@ export struct InAppPipOverlay {
     this.syncColorDisplayState();
     this.syncAutoSystemPiP();
     this.syncKeepScreenOnState(true);
+    this.syncPipSponsorSegmentsOnSettingsChange(cfg);
+  }
+
+  private syncPipSponsorSegmentsOnSettingsChange(cfg: AppSettings): void {
+    const p: InAppPipPayload | undefined = this.payload;
+    if (!cfg.sponsorBlockOn || p === undefined || p.isLive === true || p.bvid === '') {
+      this.sponsorSegs = [];
+      this.sponsorLoadedSig = '';
+      return;
+    }
+    const sig: string = p.bvid + '|' + p.cid + '|' + playerBuildSponsorConfigSig(cfg);
+    if (sig === this.sponsorLoadedSig) {
+      return;
+    }
+    this.sponsorLoadedSig = sig;
+    const seq: number = this.playSeq;
+    void SponsorBlockApi.fetchSegments(p.bvid, p.cid, cfg.sponsorActions, cfg.sponsorBlockServer).then((segs: SponsorSegment[]) => {
+      if (seq === this.playSeq) {
+        this.sponsorSegs = segs;
+      }
+    });
+  }
+
+  private visiblePipSponsorBarSegments(): SponsorBarRenderSegment[] {
+    if (this.payload === undefined || this.payload.isLive === true || this.durationMs <= 0 || this.sponsorSegs.length === 0) {
+      return [];
+    }
+    const cfg: AppSettings = this.playbackRev >= 0 ? PrefsStore.settings() : PrefsStore.settings();
+    return buildSponsorBarSegments(
+      this.sponsorSegs,
+      this.durationMs,
+      cfg.sponsorActions,
+      this.sponsorShowBarSegments,
+      cfg.sponsorBlockOn
+    );
   }
 
   private bindAvPipStateListener(ctrl: AvPlayerController, seq: number): void {
@@ -1254,6 +1294,7 @@ export struct InAppPipOverlay {
     const mediaKey: string = InAppPipManager.makeMediaKey(p.bvid, p.cid, p.roomId ?? 0, p.epId ?? 0);
     const adopted: InAppPipHandoff | null = allowAdopt ? InAppPipManager.claimOpenHandoff(mediaKey) : null;
     this.sponsorSegs = [];
+    this.sponsorLoadedSig = '';
     if (adopted !== null && !adopted.ctrl.isDisposed()) {
       if (this.avCtrl !== null) {
         await this.releasePlayer(false);
@@ -1296,11 +1337,14 @@ export struct InAppPipOverlay {
       this.scheduleReplenishRelated(p, seq);
       const cfgAdopt: AppSettings = PrefsStore.settings();
       if (cfgAdopt.sponsorBlockOn && p.bvid !== '' && !isLive) {
-        void SponsorBlockApi.fetchSegments(p.bvid, p.cid, cfgAdopt.sponsorActions).then((segs: SponsorSegment[]) => {
+        this.sponsorLoadedSig = p.bvid + '|' + p.cid + '|' + playerBuildSponsorConfigSig(cfgAdopt);
+        void SponsorBlockApi.fetchSegments(p.bvid, p.cid, cfgAdopt.sponsorActions, cfgAdopt.sponsorBlockServer).then((segs: SponsorSegment[]) => {
           if (seq === this.playSeq) {
             this.sponsorSegs = segs;
           }
         });
+      } else {
+        this.sponsorLoadedSig = '';
       }
       return;
     }
@@ -1362,11 +1406,14 @@ export struct InAppPipOverlay {
 
     const cfg: AppSettings = PrefsStore.settings();
     if (cfg.sponsorBlockOn && workP.bvid !== '' && workP.cid > 0) {
-      void SponsorBlockApi.fetchSegments(workP.bvid, workP.cid, cfg.sponsorActions).then((segs: SponsorSegment[]) => {
+      this.sponsorLoadedSig = workP.bvid + '|' + workP.cid + '|' + playerBuildSponsorConfigSig(cfg);
+      void SponsorBlockApi.fetchSegments(workP.bvid, workP.cid, cfg.sponsorActions, cfg.sponsorBlockServer).then((segs: SponsorSegment[]) => {
         if (seq === this.playSeq) {
           this.sponsorSegs = segs;
         }
       });
+    } else {
+      this.sponsorLoadedSig = '';
     }
 
     let bundle: PlayStreamBundle | null = null;
@@ -2283,7 +2330,7 @@ export struct InAppPipOverlay {
               .hitTestBehavior(HitTestMode.None)
             }
 
-            // 底部极细进度条
+            // 底部极细进度条（叠加空降助手彩色片段标记）
             if (this.payload.isLive !== true && this.durationMs > 0) {
               Stack({ alignContent: Alignment.Start }) {
                 Row().width('100%').height(2.5).backgroundColor('#4DFFFFFF')
@@ -2291,6 +2338,19 @@ export struct InAppPipOverlay {
                   .width(Math.min(100, Math.max(0, Math.round((this.currentMs / this.durationMs) * 100))) + '%')
                   .height(2.5)
                   .backgroundColor(Tokens.accent)
+                if (this.visiblePipSponsorBarSegments().length > 0) {
+                  SponsorTrackSegmentsView({
+                    segments: this.visiblePipSponsorBarSegments(),
+                    progressRatio: 0,
+                    trackThickness: 2.5,
+                    thumbRadius: 0,
+                    avoidThumb: false,
+                    compactLine: true
+                  })
+                    .id('pip_sponsor_track_mini')
+                    .width('100%')
+                    .height(2.5)
+                }
               }
               .width('100%')
               .height(2.5)

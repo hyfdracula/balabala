@@ -8,6 +8,16 @@ import { Haptics } from '../../common/Haptics';
 import { CommentTimestampBar, EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { SubReplyRootBlock } from '../../common/SubReplyRootBlock';
 import { SubReplySortBar } from '../../common/SubReplySortBar';
+import {
+  SubReplyComposerBackdrop,
+  SubReplyFloatingFab,
+  SubReplyPopupBarHeader,
+  subReplyFabPosition,
+  subReplyPopupCardBg,
+  subReplyPopupCardBorder,
+  subReplyPopupCardEffect,
+  subReplyPopupCardShadow
+} from '../../common/SubReplyComposerUi';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
@@ -24,6 +34,16 @@ import {
   shouldEnableWholeCommentLongPress
 } from '../../core/comment/CommentCopyPolicy';
 import { SUB_REPLY_SORT_DEFAULT } from '../../core/comment/CommentThreadHelpers';
+import {
+  hasSubReplyPendingDraft,
+  isSubReplyFabMode,
+  resolveSubReplyEmptyHint,
+  resolveSubReplyFabAnchorLeft,
+  resolveSubReplyListBottomPadVp,
+  shouldShowSubReplyFab,
+  shouldShowSubReplyInlineBar,
+  shouldShowSubReplyPopupComposer
+} from '../../core/comment/SubReplyInputPolicy';
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
@@ -47,6 +67,8 @@ export struct PlayerSubReplySheetView {
   @Prop subReplyPics: UploadedDynPic[] = [];
   @Prop subReplyUploading: boolean = false;
   @Prop subEmoteOpen: boolean = false;
+  @Prop @Watch('onSubComposerOpenChange') subComposerOpen: boolean = false;
+  @Prop compactSheet: boolean = false;
   @Prop expandedCommentIds: string[] = [];
   @Prop unfoldedAiCommentIds: string[] = [];
   @Prop subDialogOpen: boolean = false;
@@ -95,17 +117,88 @@ export struct PlayerSubReplySheetView {
   onPickEmote: (tok: string) => void = () => {};
   onDraftChange: (v: string) => void = () => {};
   onSubmit: () => void = () => {};
+  onOpenComposer: () => void = () => {};
+  onCloseComposer: () => void = () => {};
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink(StorageKeys.HDS_ON) hdsOn: boolean = true;
+  @StorageLink(StorageKeys.MATERIAL_QUALITY) materialQuality: string = 'exquisite';
+  @StorageLink(StorageKeys.DOCK_GLASS_STRENGTH) glassStrength: number = 80;
+  @StorageLink(StorageKeys.BOTTOM_INSET) bottomInset: number = 20;
+  @StorageLink(StorageKeys.SMART_GRIP_ON) smartGripOn: boolean = false;
+  @StorageLink(StorageKeys.SMART_GRIP_SIDE) smartGripSide: string = 'right';
   @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
   @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
+  @StorageLink(StorageKeys.SUB_REPLY_INPUT_MODE) subReplyInputMode: string = PrefsStore.settings().subReplyInputMode;
   @State private lastJumpedKey: string = '';
   @State private lastJumpedSec: number = -1;
   private readonly subInputCtrl: EmoteRichInputController = new EmoteRichInputController();
+  private composerFocusTimer: number = -1;
+  private disposed: boolean = false;
+
+  aboutToAppear(): void {
+    this.disposed = false;
+  }
+
+  aboutToDisappear(): void {
+    this.disposed = true;
+    this.clearComposerFocusTimer();
+  }
+
+  private clearComposerFocusTimer(): void {
+    if (this.composerFocusTimer >= 0) {
+      clearTimeout(this.composerFocusTimer);
+      this.composerFocusTimer = -1;
+    }
+  }
+
+  private isFabAnchoredLeft(): boolean {
+    return resolveSubReplyFabAnchorLeft(this.smartGripOn, this.smartGripSide);
+  }
+
+  private listBottomPad(): number {
+    return resolveSubReplyListBottomPadVp(this.subReplyInputMode, this.compactSheet, this.bottomInset);
+  }
+
+  private onSubComposerOpenChange(): void {
+    if (this.subComposerOpen && isSubReplyFabMode(this.subReplyInputMode)) {
+      this.scheduleFocusReplyInput();
+    } else if (!this.subComposerOpen) {
+      this.clearComposerFocusTimer();
+      this.subInputCtrl.stopEditing();
+    }
+  }
+
+  private scheduleFocusReplyInput(): void {
+    this.clearComposerFocusTimer();
+    this.composerFocusTimer = setTimeout(() => {
+      this.composerFocusTimer = -1;
+      if (!this.disposed && (!isSubReplyFabMode(this.subReplyInputMode) || this.subComposerOpen)) {
+        this.focusReplyInput();
+      }
+    }, 60);
+  }
+
+  private openComposerAndFocus(): void {
+    if (isSubReplyFabMode(this.subReplyInputMode)) {
+      if (!this.subComposerOpen) {
+        this.onOpenComposer();
+      }
+      this.scheduleFocusReplyInput();
+      return;
+    }
+    this.focusReplyInput();
+  }
+
+  private collapseComposer(): void {
+    this.clearComposerFocusTimer();
+    this.subInputCtrl.stopEditing();
+    this.onCloseComposer();
+  }
 
   private triggerTimestampJump(key: string, sec: number, label: string): void {
     this.lastJumpedKey = key;
@@ -306,7 +399,7 @@ export struct PlayerSubReplySheetView {
                 },
                 onReplyRoot: (_c: CommentItem) => {
                   this.onReplyRoot();
-                  this.focusReplyInput();
+                  this.openComposerAndFocus();
                 }
               })
             }
@@ -323,7 +416,7 @@ export struct PlayerSubReplySheetView {
           } else if (this.subReplies.length === 0 && !this.subLoading) {
             ListItem() {
               Column() {
-                Text('暂无其他回复，在下方直接回复该评论')
+                Text(resolveSubReplyEmptyHint(this.subReplyInputMode, this.isFabAnchoredLeft()))
                   .fontSize(Tokens.fsFoot)
                   .fontColor(Tokens.dim2)
               }
@@ -563,7 +656,7 @@ export struct PlayerSubReplySheetView {
                       .onClick(() => {
                         Haptics.tap();
                         this.onSelectReplyTarget(c);
-                        this.focusReplyInput();
+                        this.openComposerAndFocus();
                       })
 
                       if (this.hasSubRoot && canViewSubDialog(c, this.subRoot.rpid, this.subReplies)) {
@@ -690,7 +783,7 @@ export struct PlayerSubReplySheetView {
         .layoutWeight(1)
         .width('100%')
         .cachedCount(6)
-        .padding({ top: ((this.subForceShowRoot || PrefsStore.settings().subReplyShowRoot) && this.hasSubRoot) ? 0 : 10, bottom: 8 })
+        .padding({ top: ((this.subForceShowRoot || PrefsStore.settings().subReplyShowRoot) && this.hasSubRoot) ? 0 : 10, bottom: this.listBottomPad() })
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.None)
         .nestedScroll({
@@ -1007,7 +1100,7 @@ export struct PlayerSubReplySheetView {
                             .onClick(() => {
                               Haptics.tap();
                               this.onSelectReplyTarget(dc);
-                              this.focusReplyInput();
+                              this.openComposerAndFocus();
                             })
 
                             if ((dc.mid > 0 && dc.mid !== BiliHttp.cookieMid()) ||
@@ -1115,7 +1208,7 @@ export struct PlayerSubReplySheetView {
               .layoutWeight(1)
               .width('100%')
               .cachedCount(6)
-              .padding({ bottom: 8 })
+              .padding({ bottom: this.listBottomPad() })
               .scrollBar(BarState.Off)
               .edgeEffect(EdgeEffect.None)
               .nestedScroll({
@@ -1130,125 +1223,186 @@ export struct PlayerSubReplySheetView {
           .width('100%')
           .height('100%')
         }
+
+        if (shouldShowSubReplyFab(this.subReplyInputMode, this.subComposerOpen, this.hasSubRoot)) {
+          SubReplyFloatingFab({
+            btnId: 'player_sub_reply_fab_btn',
+            compact: this.compactSheet,
+            hasDraft: hasSubReplyPendingDraft(this.subReplyDraft, this.subReplyPics.length),
+            usePlayerGlassTier: true,
+            onOpen: () => {
+              this.openComposerAndFocus();
+            }
+          })
+            .position(subReplyFabPosition(this.isFabAnchoredLeft(), 16, Math.max(18, this.bottomInset + 8)))
+        }
+
+        if (shouldShowSubReplyPopupComposer(this.subReplyInputMode, this.subComposerOpen)) {
+          Stack({ alignContent: Alignment.Bottom }) {
+            SubReplyComposerBackdrop({
+              scrimId: 'player_sub_reply_scrim',
+              onDismiss: () => {
+                this.collapseComposer();
+              }
+            })
+            this.subReplyComposerBody(true)
+          }
+          .width('100%')
+          .height('100%')
+        }
       }
       .layoutWeight(1)
       .width('100%')
 
-      Column({ space: 6 }) {
-        if (this.hasReplyTarget) {
-          Row({ space: 8 }) {
-            Text('正在回复 @' + PrefsStore.formatUpName(this.subReplyTarget.mid, this.subReplyTarget.uname))
-              .fontSize(11.5)
-              .fontColor(Tokens.accent)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .layoutWeight(1)
-            Text('取消')
-              .fontSize(11.5)
-              .fontColor(Tokens.dim2)
-              .padding({ left: 4, right: 4, top: 2, bottom: 2 })
-              .flexShrink(0)
-              .onClick(() => {
-                this.onClearReplyTarget();
-              })
-          }
-          .width('100%')
-          .alignItems(VerticalAlign.Center)
-        }
-        CommentPicStrip({
-          pics: this.subReplyPics,
-          uploading: this.subReplyUploading,
-          onRemove: (idx: number) => {
-            this.onRemovePic(idx);
-          },
-          onAddMore: () => {
-            this.onPickPics();
-          }
-        })
-        if (this.subEmoteOpen) {
-          EmotePickerBar({
-            onPick: (tok: string) => {
-              this.subInputCtrl.insertEmote(tok);
-            }
-          })
-        }
-        Row({ space: 8 }) {
-          Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.face_smiling'))
-              .fontSize(18)
-              .fontColor([this.subEmoteOpen ? Tokens.accent : Tokens.dim])
-          }
-          .id('player_sub_reply_emote_btn')
-          .width(36)
-          .height(36)
-          .borderRadius(18)
-          .backgroundColor(Tokens.surface2)
-          .onClick(() => {
-            if (!this.subEmoteOpen) {
-              this.subInputCtrl.stopEditing();
-            }
-            this.onToggleEmote();
-          })
-
-          Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.picture_on_square'))
-              .fontSize(17)
-              .fontColor([(this.subReplyPics.length > 0 || this.subReplyUploading) ? Tokens.accent : Tokens.dim])
-          }
-          .width(36)
-          .height(36)
-          .borderRadius(18)
-          .backgroundColor(this.subReplyPics.length > 0 ? Tokens.accentSoft : Tokens.surface2)
-          .onClick(() => {
-            this.onPickPics();
-          })
-
-          EmoteRichInput({
-            text: this.subReplyDraft,
-            placeholder: this.hasReplyTarget
-              ? ('回复 @' + this.subReplyTarget.uname + '...')
-              : (this.hasSubRoot ? ('回复 @' + this.subRoot.uname + '...') : '发表回复...'),
-            inputId: 'player_sub_reply_input',
-            minHeightVal: 38,
-            maxHeightVal: 108,
-            fontSizeVal: Tokens.fsBody,
-            borderRadiusVal: 19,
-            padLeft: 14,
-            padRight: 14,
-            padTop: 9,
-            padBottom: 9,
-            enterKey: this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE,
-            inputController: this.subInputCtrl,
-            onDraftChange: (v: string) => {
-              this.onDraftChange(v);
-            },
-            onSubmitInput: (enterKey: EnterKeyType) => {
-              if (this.commentEnterToSend && enterKey !== EnterKeyType.NEW_LINE) {
-                this.onSubmit();
-              }
-            }
-          })
-            .layoutWeight(1)
-
-          Text('发送')
-            .fontSize(Tokens.fsFoot)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.accentInk)
-            .padding({ left: 14, right: 14, top: 9, bottom: 9 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.accent)
-            .onClick(() => {
-              this.onSubmit();
-            })
-        }
-        .width('100%')
-        .alignItems(VerticalAlign.Bottom)
+      if (shouldShowSubReplyInlineBar(this.subReplyInputMode)) {
+        this.subReplyComposerBody(false)
       }
-      .width('100%')
-      .padding({ left: 16, right: 16, top: 8, bottom: 20 })
-      .border({ width: { top: 0.5 }, color: Tokens.lineSoft })
     }
     .width('100%')
     .height('100%')
+  }
+
+  @Builder
+  private subReplyComposerBody(popup: boolean) {
+    Column({ space: 6 }) {
+      if (popup) {
+        SubReplyPopupBarHeader({
+          hasReplyTarget: this.hasReplyTarget,
+          replyTargetName: this.hasReplyTarget ? PrefsStore.formatUpName(this.subReplyTarget.mid, this.subReplyTarget.uname) : '',
+          rootName: this.hasSubRoot ? PrefsStore.formatUpName(this.subRoot.mid, this.subRoot.uname) : '',
+          closeBtnId: 'player_sub_composer_close_btn',
+          onClearReplyTarget: () => {
+            this.onClearReplyTarget();
+          },
+          onCollapse: () => {
+            this.collapseComposer();
+          }
+        })
+      } else if (this.hasReplyTarget) {
+        Row({ space: 8 }) {
+          Text('正在回复 @' + PrefsStore.formatUpName(this.subReplyTarget.mid, this.subReplyTarget.uname))
+            .fontSize(11.5)
+            .fontColor(Tokens.accent)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+          Text('取消')
+            .fontSize(11.5)
+            .fontColor(Tokens.dim2)
+            .padding({ left: 4, right: 4, top: 2, bottom: 2 })
+            .flexShrink(0)
+            .onClick(() => {
+              this.onClearReplyTarget();
+            })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+      }
+      CommentPicStrip({
+        pics: this.subReplyPics,
+        uploading: this.subReplyUploading,
+        onRemove: (idx: number) => {
+          this.onRemovePic(idx);
+        },
+        onAddMore: () => {
+          this.onPickPics();
+        }
+      })
+      if (this.subEmoteOpen) {
+        EmotePickerBar({
+          onPick: (tok: string) => {
+            this.subInputCtrl.insertEmote(tok);
+          }
+        })
+      }
+      Row({ space: 8 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.face_smiling'))
+            .fontSize(18)
+            .fontColor([this.subEmoteOpen ? Tokens.accent : Tokens.dim])
+        }
+        .id('player_sub_reply_emote_btn')
+        .width(36)
+        .height(36)
+        .borderRadius(18)
+        .backgroundColor(Tokens.surface2)
+        .onClick(() => {
+          if (!this.subEmoteOpen) {
+            this.subInputCtrl.stopEditing();
+          }
+          this.onToggleEmote();
+        })
+
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.picture_on_square'))
+            .fontSize(17)
+            .fontColor([(this.subReplyPics.length > 0 || this.subReplyUploading) ? Tokens.accent : Tokens.dim])
+        }
+        .width(36)
+        .height(36)
+        .borderRadius(18)
+        .backgroundColor(this.subReplyPics.length > 0 ? Tokens.accentSoft : Tokens.surface2)
+        .onClick(() => {
+          this.onPickPics();
+        })
+
+        EmoteRichInput({
+          text: this.subReplyDraft,
+          placeholder: this.hasReplyTarget
+            ? ('回复 @' + this.subReplyTarget.uname + '...')
+            : (this.hasSubRoot ? ('回复 @' + this.subRoot.uname + '...') : '发表回复...'),
+          inputId: 'player_sub_reply_input',
+          minHeightVal: 38,
+          maxHeightVal: 108,
+          fontSizeVal: Tokens.fsBody,
+          borderRadiusVal: 19,
+          padLeft: 14,
+          padRight: 14,
+          padTop: 9,
+          padBottom: 9,
+          enterKey: this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE,
+          autoFocus: popup,
+          inputController: this.subInputCtrl,
+          onDraftChange: (v: string) => {
+            this.onDraftChange(v);
+          },
+          onSubmitInput: (enterKey: EnterKeyType) => {
+            if (this.commentEnterToSend && enterKey !== EnterKeyType.NEW_LINE) {
+              this.onSubmit();
+            }
+          }
+        })
+          .layoutWeight(1)
+
+        Text('发送')
+          .fontSize(Tokens.fsFoot)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.accentInk)
+          .padding({ left: 14, right: 14, top: 9, bottom: 9 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.accent)
+          .onClick(() => {
+            this.onSubmit();
+          })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Bottom)
+    }
+    .width('100%')
+    .padding({
+      left: 16,
+      right: 16,
+      top: popup ? 12 : 8,
+      bottom: popup ? Math.max(20, this.bottomInset + 10) : 20
+    })
+    .borderRadius(popup ? { topLeft: 20, topRight: 20, bottomLeft: 0, bottomRight: 0 } : 0)
+    .backgroundColor(popup ? subReplyPopupCardBg(this.hdsOn, this.materialQuality) : Color.Transparent)
+    .backgroundEffect(popup ? subReplyPopupCardEffect(this.hdsOn, this.themeDark, this.materialQuality, this.glassStrength) : undefined)
+    .border(popup ? subReplyPopupCardBorder(this.hdsOn, this.themeDark, this.materialQuality) : { width: { top: 0.5 }, color: Tokens.lineSoft })
+    .shadow(popup ? subReplyPopupCardShadow(this.themeDark) : undefined)
+    .clip(popup)
+    .onClick(() => {
+      // 阻止点中弹出回复栏空白区域穿透触发底层遮罩收起
+    })
   }
 }

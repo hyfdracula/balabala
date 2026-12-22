@@ -12,8 +12,9 @@ export type DanmakuCountPlacement = 'auto' | 'top' | 'hidden';
 export type LockBtnSideMode = 'auto' | 'left' | 'right' | 'both';
 export type BottomRowOrderMode = 'progress_top' | 'actions_top';
 export type FsStatusPosMode =
-  'auto' | 'top_inline' | 'top_second_right' | 'top_second_left' | 'bottom_right' | 'bottom_left';
+  'auto' | 'top_inline' | 'top_inline_left' | 'top_second_right' | 'top_second_left' | 'bottom_right' | 'bottom_left';
 export type FsClockFloatCorner = 'top_right' | 'top_left' | 'bottom_right' | 'bottom_left';
+export type FsStatusQuickSide = 'top_right' | 'top_left' | 'custom';
 export type OnlinePillPosMode = 'auto' | 'top_inline' | 'top_second_left' | 'top_second_right' | 'hidden';
 export type HorizontalSide = 'left' | 'right';
 export type PlayerLayoutPresetId = 'default' | 'minimal' | 'compact_top' | 'one_hand' | 'classic_top' | 'custom';
@@ -221,8 +222,8 @@ function normalizeBottomOrder(raw: string | undefined): BottomRowOrderMode {
 }
 
 function normalizeFsStatusPos(raw: string | undefined): FsStatusPosMode {
-  if (raw === 'top_inline' || raw === 'top_second_right' || raw === 'top_second_left' ||
-    raw === 'bottom_right' || raw === 'bottom_left') {
+  if (raw === 'top_inline' || raw === 'top_inline_left' || raw === 'top_second_right' ||
+    raw === 'top_second_left' || raw === 'bottom_right' || raw === 'bottom_left') {
     return raw;
   }
   return 'auto';
@@ -574,6 +575,7 @@ export function resolveLiveFsTopPad(
 
 export interface FsStatusResolvedPlacement {
   topInline: boolean;
+  topInlineLeft: boolean;
   topSecondRight: boolean;
   topSecondLeft: boolean;
   bottomRight: boolean;
@@ -588,6 +590,7 @@ export function resolveFsStatusPlacement(
   if (!showStatusInControls) {
     return {
       topInline: false,
+      topInlineLeft: false,
       topSecondRight: false,
       topSecondLeft: false,
       bottomRight: false,
@@ -595,27 +598,81 @@ export function resolveFsStatusPlacement(
     };
   }
   if (layout.fsStatusPos === 'top_inline') {
-    return { topInline: true, topSecondRight: false, topSecondLeft: false, bottomRight: false, bottomLeft: false };
+    return { topInline: true, topInlineLeft: false, topSecondRight: false, topSecondLeft: false, bottomRight: false, bottomLeft: false };
+  }
+  if (layout.fsStatusPos === 'top_inline_left') {
+    return {
+      topInline: false,
+      topInlineLeft: autoInlineInTopBar,
+      topSecondRight: false,
+      topSecondLeft: !autoInlineInTopBar,
+      bottomRight: false,
+      bottomLeft: false
+    };
   }
   if (layout.fsStatusPos === 'top_second_right') {
-    return { topInline: false, topSecondRight: true, topSecondLeft: false, bottomRight: false, bottomLeft: false };
+    return { topInline: false, topInlineLeft: false, topSecondRight: true, topSecondLeft: false, bottomRight: false, bottomLeft: false };
   }
   if (layout.fsStatusPos === 'top_second_left') {
-    return { topInline: false, topSecondRight: false, topSecondLeft: true, bottomRight: false, bottomLeft: false };
+    return { topInline: false, topInlineLeft: false, topSecondRight: false, topSecondLeft: true, bottomRight: false, bottomLeft: false };
   }
   if (layout.fsStatusPos === 'bottom_right') {
-    return { topInline: false, topSecondRight: false, topSecondLeft: false, bottomRight: true, bottomLeft: false };
+    return { topInline: false, topInlineLeft: false, topSecondRight: false, topSecondLeft: false, bottomRight: true, bottomLeft: false };
   }
   if (layout.fsStatusPos === 'bottom_left') {
-    return { topInline: false, topSecondRight: false, topSecondLeft: false, bottomRight: false, bottomLeft: true };
+    return { topInline: false, topInlineLeft: false, topSecondRight: false, topSecondLeft: false, bottomRight: false, bottomLeft: true };
   }
   return {
     topInline: autoInlineInTopBar,
+    topInlineLeft: false,
     topSecondRight: !autoInlineInTopBar,
     topSecondLeft: false,
     bottomRight: false,
     bottomLeft: false
   };
+}
+
+/** 读取当前布局配置在简化「右上角 / 左上角 / 自定义」视角下的快捷方位。 */
+export function resolveFsStatusQuickSide(layout: PlayerControlLayoutConfig): FsStatusQuickSide {
+  const isRightControls: boolean = layout.fsStatusPos === 'auto' ||
+    layout.fsStatusPos === 'top_inline' ||
+    layout.fsStatusPos === 'top_second_right';
+  const isLeftControls: boolean = layout.fsStatusPos === 'top_inline_left' ||
+    layout.fsStatusPos === 'top_second_left';
+  if (isRightControls && layout.fsClockFloatPos === 'top_right') {
+    return 'top_right';
+  }
+  if (isLeftControls && layout.fsClockFloatPos === 'top_left') {
+    return 'top_left';
+  }
+  return 'custom';
+}
+
+/** 快捷方位简短文案（供设置项摘要与状态弹窗复用）。 */
+export function fsStatusQuickSideShortLabel(side: FsStatusQuickSide): string {
+  if (side === 'top_left') {
+    return '左上角';
+  }
+  if (side === 'custom') {
+    return '自定义';
+  }
+  return '右上角';
+}
+
+/** 原子应用「右上角（默认） / 左上角」快捷方位，同时联动控条态与常驻浮标角落。 */
+export function applyFsStatusQuickSide(
+  layout: PlayerControlLayoutConfig,
+  side: 'top_right' | 'top_left'
+): PlayerControlLayoutConfig {
+  const next: PlayerControlLayoutConfig = clonePlayerControlLayout(layout);
+  if (side === 'top_left') {
+    next.fsStatusPos = 'top_inline_left';
+    next.fsClockFloatPos = 'top_left';
+  } else {
+    next.fsStatusPos = 'auto';
+    next.fsClockFloatPos = 'top_right';
+  }
+  return next;
 }
 
 export interface OnlinePillResolvedPlacement {

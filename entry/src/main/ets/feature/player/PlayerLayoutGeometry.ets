@@ -814,6 +814,65 @@ export function geoFsClockFloatingCornerInsets(input: FsClockFloatingCornerInput
   return { top: curTop, left: curLeft, right: baseSide };
 }
 
+/** 直播间全屏状态胶囊四角停靠最终定位边（对齐 ArkUI Edges 语义，零 SDK 依赖可直接单测）。 */
+export interface FsClockCornerEdges {
+  top?: number;
+  bottom?: number;
+  left?: number;
+  right?: number;
+}
+
+export interface LiveFsClockFloatingEdgesInput {
+  vp: PlayerViewport;
+  foldable: boolean;
+  cutout: WindowCutoutSnapshot | null;
+  itemCount: number;
+  wideBar: boolean;
+  corner: FsClockFloatCorner;
+  controlsVisible: boolean;
+  liveTopPadVp: number;
+  edgePadVp: number;
+  baseSideVp: number;
+  bottomInsetVp: number;
+}
+
+/**
+ * 计算直播间全屏状态胶囊四角坐标（复用于 `LivePlayerPage`）：
+ * - 统一消费 `playerLayout.fsClockFloatPos`（默认 `top_right`，支持 `top_left` / `bottom_left` / `bottom_right`）；
+ * - 顶部四角复用 `geoFsClockFloatingCornerInsets` 完成折叠屏挖孔避让；控条显露时自动下移至顶栏返回/主播栏下方防遮挡；
+ * - 底部四角在控条显露时上移避让底栏，在竖屏全屏下同步避让底部导航条 `bottomInsetVp`。
+ */
+export function geoLiveFsClockFloatingEdges(input: LiveFsClockFloatingEdgesInput): FsClockCornerEdges {
+  const landscape: boolean = geoIsLandscapeFullscreen(input.vp);
+  const safeTopInset: number = Number.isFinite(input.vp.topInset) && input.vp.topInset > 0 ? input.vp.topInset : 0;
+  const safeBotInset: number = Number.isFinite(input.bottomInsetVp) && input.bottomInsetVp > 0 ? input.bottomInsetVp : 0;
+  const baseTop: number = input.controlsVisible
+    ? (input.liveTopPadVp + 42)
+    : ((landscape ? 0 : safeTopInset) + input.edgePadVp);
+  const insets: FsClockFloatingCornerInsets = geoFsClockFloatingCornerInsets({
+    vp: input.vp,
+    foldable: input.foldable,
+    cutout: input.cutout,
+    itemCount: input.itemCount,
+    wideBar: input.wideBar,
+    corner: input.corner,
+    baseTopOverride: baseTop,
+    baseSideOverride: input.baseSideVp
+  });
+  if (input.corner === 'top_left') {
+    return { left: insets.left, top: insets.top };
+  }
+  if (input.corner === 'bottom_left') {
+    const bot: number = (input.controlsVisible ? 74 : input.edgePadVp) + (landscape ? 0 : safeBotInset);
+    return { left: insets.left, bottom: bot };
+  }
+  if (input.corner === 'bottom_right') {
+    const bot: number = (input.controlsVisible ? 74 : input.edgePadVp) + (landscape ? 0 : safeBotInset);
+    return { right: insets.right, bottom: bot };
+  }
+  return { right: insets.right, top: insets.top };
+}
+
 /** 播放舞台顶部弹幕安全避让计算入参（融合状态栏安全区与物理摄像头刘海/挖孔实时坐标）。 */
 export interface DanmakuTopSafePadInput {
   vp: PlayerViewport;

@@ -6,7 +6,16 @@ import { Tokens } from '../../common/Tokens';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { VERTICAL_FS_PILL_HEIGHT_VP } from './PlayerFsOrientSwitchRules';
 
-/** 播放工具箱/设置快捷切换「横竖屏全屏切换按钮」持久化开关（立即热同步 Story 与播放页）。 */
+/** Story/播放工具箱快捷切换「竖屏横屏视频全屏按钮」持久化开关（立即热同步 Story 与播放页竖屏全屏）。 */
+export function playerToggleVerticalLandscapeFsSetting(): void {
+  const cfg: AppSettings = PrefsStore.settings();
+  cfg.verticalLandscapeFsBtn = !cfg.verticalLandscapeFsBtn;
+  PrefsStore.saveSettings(cfg);
+  Haptics.tick();
+  Toast.playerInfo(cfg.verticalLandscapeFsBtn ? '已开启竖屏横屏视频全屏按钮' : '已隐藏竖屏横屏视频全屏按钮');
+}
+
+/** 播放工具箱/设置快捷切换「横竖屏全屏切换按钮」持久化开关（立即热同步播放页全屏底栏）。 */
 export function playerToggleFsOrientSwitchSetting(): void {
   const cfg: AppSettings = PrefsStore.settings();
   cfg.playerFsOrientSwitchBtn = !cfg.playerFsOrientSwitchBtn;

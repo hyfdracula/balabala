@@ -19,6 +19,7 @@ import {
   sponsorActionLabel
 } from '../../core/api/SponsorBlockApi';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
+import { shouldShowSponsorSegmentOnBar } from '../player/PlayerSponsorBarRules';
 import {
   OptionSheetContent,
   PickOption,
@@ -32,9 +33,9 @@ import {
 } from './SettingsWidgets';
 
 const SPONSOR_ACTION_OPTS: PickOption[] = [
-  { id: 'auto', label: '自动跳过', desc: '播放进入片段时自动跳至结束点并提示' },
-  { id: 'manual', label: '手动跳过', desc: '播放进入片段时弹出悬浮「跳过」胶囊' },
-  { id: 'bar', label: '进度条展示', desc: '仅在进度条上以彩色区段标注，不打断播放' },
+  { id: 'auto', label: '自动跳过', desc: '进入片段时自动跳至结束点并提示，进度条默认以分类颜色标注' },
+  { id: 'manual', label: '手动跳过', desc: '进入片段时弹出悬浮「跳过」胶囊，进度条默认以分类颜色标注' },
+  { id: 'bar', label: '进度条展示', desc: '仅在进度条以分类颜色标注，不自动跳过也不弹窗' },
   { id: 'off', label: '不启用', desc: '忽略此类别空降片段' }
 ];
 
@@ -310,6 +311,18 @@ export struct SettingsSponsorPage {
                 cardDelay: this.cardDelayOf('c_main', 40),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.sponsorSeekAutoSkip = v; }); }
               })
+              SettingsDivider()
+              SettingsToggleRow({
+                icon: $r('sys.symbol.paintpalette'),
+                title: '进度条彩色标注跳过片段',
+                subtitle: '自动跳过与手动跳过片段也默认在进度条以分类颜色标出，一眼分辨广告与恰饭；关闭后仅「进度条展示」类别显示色段',
+                isOn: this.cfg.sponsorShowBarSegments,
+                disabled: !this.cfg.sponsorBlockOn,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_main', 40),
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.sponsorShowBarSegments = v; }); }
+              })
+                .id('settings_sponsor_show_bar_toggle')
 
               ForEach(SPONSOR_CATEGORIES, (cat: SponsorCategoryMeta) => {
                 SettingsDivider()
@@ -317,6 +330,9 @@ export struct SettingsSponsorPage {
                   icon: this.categoryIcon(cat.id),
                   title: cat.label,
                   valueText: sponsorActionLabel(this.currentAction(cat.id, cat.defaultAction)),
+                  valueDotColor: shouldShowSponsorSegmentOnBar(this.currentAction(cat.id, cat.defaultAction), this.cfg.sponsorShowBarSegments)
+                    ? cat.color
+                    : '',
                   showArrow: false,
                   disabled: !this.cfg.sponsorBlockOn,
                   entered: this.entered,

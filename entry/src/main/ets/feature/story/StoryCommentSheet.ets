@@ -18,6 +18,16 @@ import { CommentTimestampBar, EmotePickerBar, RichEmoteText } from '../../common
 import { SubReplyPreviewCard } from '../../common/SubReplyPreviewCard';
 import { SubReplyRootBlock } from '../../common/SubReplyRootBlock';
 import { SubReplySortBar } from '../../common/SubReplySortBar';
+import {
+  SubReplyComposerBackdrop,
+  SubReplyFloatingFab,
+  SubReplyPopupBarHeader,
+  subReplyFabPosition,
+  subReplyPopupCardBg,
+  subReplyPopupCardBorder,
+  subReplyPopupCardEffect,
+  subReplyPopupCardShadow
+} from '../../common/SubReplyComposerUi';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
@@ -54,6 +64,16 @@ import {
   shouldEnableCommentTextSelection,
   shouldEnableWholeCommentLongPress
 } from '../../core/comment/CommentCopyPolicy';
+import {
+  hasSubReplyPendingDraft,
+  isSubReplyFabMode,
+  resolveSubReplyEmptyHint,
+  resolveSubReplyFabAnchorLeft,
+  resolveSubReplyListBottomPadVp,
+  shouldShowSubReplyFab,
+  shouldShowSubReplyInlineBar,
+  shouldShowSubReplyPopupComposer
+} from '../../core/comment/SubReplyInputPolicy';
 import { CommentAiSyncResult, CommentThreadController } from '../../core/comment/CommentThreadController';
 import {
   adjustCommentReplyCountInList,
@@ -274,6 +294,12 @@ export struct StoryCommentSheetView {
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
   @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
+  @StorageLink(StorageKeys.SUB_REPLY_INPUT_MODE) subReplyInputMode: string = PrefsStore.settings().subReplyInputMode;
+  @StorageLink(StorageKeys.MATERIAL_QUALITY) materialQuality: string = 'exquisite';
+  @StorageLink(StorageKeys.DOCK_GLASS_STRENGTH) glassStrength: number = 80;
+  @StorageLink(StorageKeys.BOTTOM_INSET) bottomInset: number = 20;
+  @StorageLink(StorageKeys.SMART_GRIP_ON) smartGripOn: boolean = false;
+  @StorageLink(StorageKeys.SMART_GRIP_SIDE) smartGripSide: string = 'right';
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink(StorageKeys.PLAYER_WIN_WIDTH_VP) winWidthVp: number = Adaptive.currentWidthVp();
@@ -316,6 +342,7 @@ export struct StoryCommentSheetView {
   @State private subReplyPics: UploadedDynPic[] = [];
   @State private subReplyUploading: boolean = false;
   @State private subEmoteOpen: boolean = false;
+  @State private subComposerOpen: boolean = false;
   @State private subDialogOpen: boolean = false;
   @State private subDialogAnchorRpid: string = '';
   @State private subDialogReplies: CommentItem[] = [];
@@ -353,6 +380,7 @@ export struct StoryCommentSheetView {
   private subOpenedFromSortMode: number = STORY_COMMENT_SORT_HOT;
   private lastCommentLinkTapAt: number = 0;
   private commentScrollRestoreTimer: number = -1;
+  private subComposerFocusTimer: number = -1;
   private commentTextSelecting: boolean = false;
 
   private feedFor(mode: number): StoryCommentSortFeedModel {
@@ -490,7 +518,8 @@ export struct StoryCommentSheetView {
       this.subPanelOpen,
       this.subEmoteOpen,
       this.subDialogOpen,
-      this.commentEmoteOpen
+      this.commentEmoteOpen,
+      shouldShowSubReplyPopupComposer(this.subReplyInputMode, this.subComposerOpen)
     );
     if (step === 'dismiss_sheet') {
       return false;
@@ -502,6 +531,8 @@ export struct StoryCommentSheetView {
       this.animateReading(() => {
         this.subEmoteOpen = false;
       });
+    } else if (step === 'close_sub_composer') {
+      this.collapseSubComposer();
     } else if (step === 'close_sub_dialog') {
       this.closeSubDialog();
     } else if (step === 'close_sub_panel') {
@@ -543,6 +574,8 @@ export struct StoryCommentSheetView {
         this.subRoot = null;
         this.subReplyTarget = null;
         this.subEmoteOpen = false;
+        this.subComposerOpen = false;
+        this.clearSubComposerFocusTimer();
         this.commentEmoteOpen = false;
         this.hotFeed.savedScrollY = 0;
         this.timeFeed.savedScrollY = 0;
@@ -579,6 +612,7 @@ export struct StoryCommentSheetView {
     this.clearSubDialogScrollTimer();
     this.clearSheetEnterTimer();
     this.clearCommentScrollRestoreTimer();
+    this.clearSubComposerFocusTimer();
     this.resetSortSwipeTransientState();
     this.controller.detach(this.ctrlToken);
   }
@@ -1131,6 +1165,9 @@ export struct StoryCommentSheetView {
     this.subPanelOpen = false;
     this.subReplyTarget = null;
     this.subEmoteOpen = false;
+    this.subComposerOpen = false;
+    this.clearSubComposerFocusTimer();
+    this.subInputCtrl.stopEditing();
     const restoreSort: number = this.subOpenedFromSortMode;
     const targetY: number = this.feedFor(restoreSort).savedScrollY;
     const finalizeClose = (): void => {
@@ -1203,6 +1240,8 @@ export struct StoryCommentSheetView {
       this.subReplyPics = [];
       this.subReplyUploading = false;
       this.subEmoteOpen = false;
+      this.subComposerOpen = false;
+      this.clearSubComposerFocusTimer();
       this.subReplies = HomeFilterEngine.filterLocalBlockedComments(c.subReplies.slice());
       if (!wasOpen) {
         this.subSlideProgress = 0;
@@ -1333,11 +1372,50 @@ export struct StoryCommentSheetView {
     this.resetSubDialogState();
   }
 
+  private clearSubComposerFocusTimer(): void {
+    if (this.subComposerFocusTimer >= 0) {
+      clearTimeout(this.subComposerFocusTimer);
+      this.subComposerFocusTimer = -1;
+    }
+  }
+
+  private isSubFabAnchoredLeft(): boolean {
+    return resolveSubReplyFabAnchorLeft(this.smartGripOn, this.smartGripSide);
+  }
+
+  private subListBottomPad(): number {
+    return resolveSubReplyListBottomPadVp(this.subReplyInputMode, this.compact, this.bottomInset);
+  }
+
   private focusSubReplyInput(): void {
     try {
       focusControl.requestFocus('story_sub_input');
     } catch (_e) {
     }
+  }
+
+  private openSubComposerAndFocus(): void {
+    if (isSubReplyFabMode(this.subReplyInputMode)) {
+      if (!this.subComposerOpen) {
+        this.subComposerOpen = true;
+      }
+      this.clearSubComposerFocusTimer();
+      this.subComposerFocusTimer = setTimeout(() => {
+        this.subComposerFocusTimer = -1;
+        if (!this.disposed && this.subPanelOpen && this.subComposerOpen) {
+          this.focusSubReplyInput();
+        }
+      }, 60);
+      return;
+    }
+    this.focusSubReplyInput();
+  }
+
+  private collapseSubComposer(): void {
+    this.clearSubComposerFocusTimer();
+    this.subInputCtrl.stopEditing();
+    this.subEmoteOpen = false;
+    this.subComposerOpen = false;
   }
 
   private openSubReplyDialog(c: CommentItem): void {
@@ -1527,6 +1605,9 @@ export struct StoryCommentSheetView {
       this.subReplyPics = [];
       this.subReplyTarget = null;
       this.subEmoteOpen = false;
+      this.subComposerOpen = false;
+      this.clearSubComposerFocusTimer();
+      this.subInputCtrl.stopEditing();
       const nextSubTotal: number = Math.max(this.commentServerTotal, this.activeLoadedCount) + 1;
       this.commentServerTotal = nextSubTotal;
       this.notifyServerTotal(this.commentOid, nextSubTotal, false);
@@ -1876,6 +1957,7 @@ export struct StoryCommentSheetView {
                   },
                   onReplyRoot: (_rc: CommentItem) => {
                     this.subReplyTarget = null;
+                    this.openSubComposerAndFocus();
                   }
                 })
               }
@@ -1883,7 +1965,7 @@ export struct StoryCommentSheetView {
             if (this.subReplies.length === 0 && !this.subLoading) {
               ListItem() {
                 Column() {
-                  Text('暂无其他回复，在下方直接回复该评论')
+                  Text(resolveSubReplyEmptyHint(this.subReplyInputMode, this.isSubFabAnchoredLeft()))
                     .fontSize(Tokens.fsFoot)
                     .fontColor(this.dim2Color())
                 }
@@ -2072,7 +2154,7 @@ export struct StoryCommentSheetView {
                         .onClick(() => {
                           Haptics.tap();
                           this.subReplyTarget = sc;
-                          this.focusSubReplyInput();
+                          this.openSubComposerAndFocus();
                         })
 
                         if (this.subRoot !== null && canViewSubDialog(sc, this.subRoot.rpid, this.subReplies)) {
@@ -2201,7 +2283,7 @@ export struct StoryCommentSheetView {
           .width('100%')
           .padding({
             top: (PrefsStore.settings().subReplyShowRoot && this.subRoot !== null) ? 0 : (this.compact ? 6 : 10),
-            bottom: this.compact ? 4 : 6
+            bottom: this.subListBottomPad()
           })
           .scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring)
@@ -2271,7 +2353,7 @@ export struct StoryCommentSheetView {
               },
               onSelectReplyTarget: (dc: CommentItem) => {
                 this.subReplyTarget = dc;
-                this.focusSubReplyInput();
+                this.openSubComposerAndFocus();
               },
               onConfirmDelete: (dc: CommentItem) => {
                 this.confirmDeleteSubReply(dc);
@@ -2281,139 +2363,40 @@ export struct StoryCommentSheetView {
               }
             })
           }
+
+          if (shouldShowSubReplyFab(this.subReplyInputMode, this.subComposerOpen, this.subRoot !== null)) {
+            SubReplyFloatingFab({
+              btnId: 'story_sub_reply_fab_btn',
+              compact: this.compact,
+              hasDraft: hasSubReplyPendingDraft(this.subReplyDraft, this.subReplyPics.length),
+              usePlayerGlassTier: true,
+              onOpen: () => {
+                this.openSubComposerAndFocus();
+              }
+            })
+              .position(subReplyFabPosition(this.isSubFabAnchoredLeft(), 16, Math.max(16, this.bottomInset + 6)))
+          }
+
+          if (shouldShowSubReplyPopupComposer(this.subReplyInputMode, this.subComposerOpen)) {
+            Stack({ alignContent: Alignment.Bottom }) {
+              SubReplyComposerBackdrop({
+                scrimId: 'story_sub_reply_scrim',
+                onDismiss: () => {
+                  this.collapseSubComposer();
+                }
+              })
+              this.storySubReplyComposerBody(true)
+            }
+            .width('100%')
+            .height('100%')
+          }
         }
         .layoutWeight(1)
         .width('100%')
 
-        Column({ space: 6 }) {
-          if (this.subReplyTarget !== null) {
-            Row({ space: 8 }) {
-              Text('正在回复 @' + PrefsStore.formatUpName(this.subReplyTarget.mid, this.subReplyTarget.uname))
-                .fontSize(11.5)
-                .fontColor(Tokens.accent)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .layoutWeight(1)
-              Text('取消')
-                .fontSize(11.5)
-                .fontColor(this.dim2Color())
-                .padding({ left: 4, right: 4, top: 2, bottom: 2 })
-                .flexShrink(0)
-                .onClick(() => {
-                  this.animateReading(() => {
-                    this.subReplyTarget = null;
-                  });
-                })
-            }
-            .width('100%')
-            .alignItems(VerticalAlign.Center)
-            .transition(Motion.panelTransition(this.motionMode, this.animationSpeed))
-          }
-          CommentPicStrip({
-            pics: this.subReplyPics,
-            uploading: this.subReplyUploading,
-            onRemove: (idx: number) => {
-              const next: UploadedDynPic[] = this.subReplyPics.slice();
-              next.splice(idx, 1);
-              this.subReplyPics = next;
-            },
-            onAddMore: () => { void this.pickSubPics(); }
-          })
-          if (this.subEmoteOpen) {
-            Column() {
-              EmotePickerBar({
-                onPick: (token: string) => {
-                  this.subInputCtrl.insertEmote(token);
-                }
-              })
-            }
-            .width('100%')
-            .transition(Motion.panelTransition(this.motionMode, this.animationSpeed))
-          }
-          Row({ space: 8 }) {
-            Stack({ alignContent: Alignment.Center }) {
-              SymbolGlyph($r('sys.symbol.picture_on_square'))
-                .fontSize(17)
-                .fontColor([(this.subReplyPics.length > 0 || this.subReplyUploading) ? Tokens.accent : this.dimColor()])
-            }
-            .width(34)
-            .height(34)
-            .borderRadius(17)
-            .backgroundColor(this.subReplyPics.length > 0 ? Tokens.accentSoft : this.ctrlBg())
-            .border(this.subReplyPics.length > 0 ? { width: 0, color: Color.Transparent } : this.glassBorder())
-            .onClick(() => {
-              Haptics.tap();
-              void this.pickSubPics();
-            })
-
-            Stack({ alignContent: Alignment.Center }) {
-              SymbolGlyph($r('sys.symbol.face'))
-                .fontSize(17)
-                .fontColor([this.subEmoteOpen ? Tokens.accent : this.dimColor()])
-            }
-            .id('story_sub_emote_btn')
-            .width(34)
-            .height(34)
-            .borderRadius(17)
-            .backgroundColor(this.subEmoteOpen ? Tokens.accentSoft : this.ctrlBg())
-            .border(this.subEmoteOpen ? { width: 0, color: Color.Transparent } : this.glassBorder())
-            .onClick(() => {
-              Haptics.tick();
-              if (!this.subEmoteOpen) {
-                this.subInputCtrl.stopEditing();
-              }
-              this.animateReading(() => {
-                this.subEmoteOpen = !this.subEmoteOpen;
-              });
-            })
-
-            EmoteRichInput({
-              text: this.subReplyDraft,
-              placeholder: this.subReplyTarget !== null ? ('回复 @' + this.subReplyTarget.uname + '...') : '回复这条评论...',
-              inputId: 'story_sub_input',
-              minHeightVal: 38,
-              maxHeightVal: 108,
-              fontSizeVal: Tokens.fsBody,
-              fontColorVal: Tokens.fg,
-              placeholderColorVal: this.dim2Color(),
-              bgColorVal: this.ctrlBg(),
-              borderOpts: this.glassBorder(),
-              borderRadiusVal: 19,
-              padLeft: 14,
-              padRight: 14,
-              padTop: 9,
-              padBottom: 9,
-              enterKey: this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE,
-              inputController: this.subInputCtrl,
-              onDraftChange: (v: string) => { this.subReplyDraft = v; },
-              onSubmitInput: (enterKey: EnterKeyType) => {
-                if (this.commentEnterToSend && enterKey !== EnterKeyType.NEW_LINE) {
-                  this.submitSubReply();
-                }
-              }
-            })
-              .layoutWeight(1)
-            Text('发送')
-              .fontSize(Tokens.fsFoot)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(Tokens.accentInk)
-              .padding({ left: 14, right: 14, top: 9, bottom: 9 })
-              .borderRadius(Tokens.rPill)
-              .backgroundColor(Tokens.accent)
-              .id('story_sub_send_btn')
-              .onClick(() => { this.submitSubReply(); })
-          }
-          .width('100%')
-          .alignItems(VerticalAlign.Bottom)
+        if (shouldShowSubReplyInlineBar(this.subReplyInputMode)) {
+          this.storySubReplyComposerBody(false)
         }
-        .width('100%')
-        .padding({
-          left: this.compact ? 12 : 14,
-          right: this.compact ? 12 : 14,
-          top: 6,
-          bottom: this.compact ? 10 : 18
-        })
-        .border({ width: { top: 0.5 }, color: this.dividerColor() })
       }
     }
     .width('100%')
@@ -2427,6 +2410,165 @@ export struct StoryCommentSheetView {
     .opacity(this.subLayerStyle().subOpacity)
     .hitTestBehavior(this.subPanelOpen ? HitTestMode.Default : HitTestMode.None)
     .enabled(this.subPanelOpen)
+  }
+
+  @Builder
+  private storySubReplyComposerBody(popup: boolean) {
+    Column({ space: 6 }) {
+      if (popup) {
+        SubReplyPopupBarHeader({
+          hasReplyTarget: this.subReplyTarget !== null,
+          replyTargetName: this.subReplyTarget !== null
+            ? PrefsStore.formatUpName(this.subReplyTarget.mid, this.subReplyTarget.uname)
+            : '',
+          rootName: this.subRoot !== null ? PrefsStore.formatUpName(this.subRoot.mid, this.subRoot.uname) : '',
+          closeBtnId: 'story_sub_composer_close_btn',
+          forceGlassCtrl: this.hdsOn,
+          onClearReplyTarget: () => {
+            this.animateReading(() => {
+              this.subReplyTarget = null;
+            });
+          },
+          onCollapse: () => {
+            this.collapseSubComposer();
+          }
+        })
+      } else if (this.subReplyTarget !== null) {
+        Row({ space: 8 }) {
+          Text('正在回复 @' + PrefsStore.formatUpName(this.subReplyTarget.mid, this.subReplyTarget.uname))
+            .fontSize(11.5)
+            .fontColor(Tokens.accent)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+          Text('取消')
+            .fontSize(11.5)
+            .fontColor(this.dim2Color())
+            .padding({ left: 4, right: 4, top: 2, bottom: 2 })
+            .flexShrink(0)
+            .onClick(() => {
+              this.animateReading(() => {
+                this.subReplyTarget = null;
+              });
+            })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+        .transition(Motion.panelTransition(this.motionMode, this.animationSpeed))
+      }
+      CommentPicStrip({
+        pics: this.subReplyPics,
+        uploading: this.subReplyUploading,
+        onRemove: (idx: number) => {
+          const next: UploadedDynPic[] = this.subReplyPics.slice();
+          next.splice(idx, 1);
+          this.subReplyPics = next;
+        },
+        onAddMore: () => { void this.pickSubPics(); }
+      })
+      if (this.subEmoteOpen) {
+        Column() {
+          EmotePickerBar({
+            onPick: (token: string) => {
+              this.subInputCtrl.insertEmote(token);
+            }
+          })
+        }
+        .width('100%')
+        .transition(Motion.panelTransition(this.motionMode, this.animationSpeed))
+      }
+      Row({ space: 8 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.picture_on_square'))
+            .fontSize(17)
+            .fontColor([(this.subReplyPics.length > 0 || this.subReplyUploading) ? Tokens.accent : this.dimColor()])
+        }
+        .width(34)
+        .height(34)
+        .borderRadius(17)
+        .backgroundColor(this.subReplyPics.length > 0 ? Tokens.accentSoft : this.ctrlBg())
+        .border(this.subReplyPics.length > 0 ? { width: 0, color: Color.Transparent } : this.glassBorder())
+        .onClick(() => {
+          Haptics.tap();
+          void this.pickSubPics();
+        })
+
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.face'))
+            .fontSize(17)
+            .fontColor([this.subEmoteOpen ? Tokens.accent : this.dimColor()])
+        }
+        .id('story_sub_emote_btn')
+        .width(34)
+        .height(34)
+        .borderRadius(17)
+        .backgroundColor(this.subEmoteOpen ? Tokens.accentSoft : this.ctrlBg())
+        .border(this.subEmoteOpen ? { width: 0, color: Color.Transparent } : this.glassBorder())
+        .onClick(() => {
+          Haptics.tick();
+          if (!this.subEmoteOpen) {
+            this.subInputCtrl.stopEditing();
+          }
+          this.animateReading(() => {
+            this.subEmoteOpen = !this.subEmoteOpen;
+          });
+        })
+
+        EmoteRichInput({
+          text: this.subReplyDraft,
+          placeholder: this.subReplyTarget !== null ? ('回复 @' + this.subReplyTarget.uname + '...') : '回复这条评论...',
+          inputId: 'story_sub_input',
+          minHeightVal: 38,
+          maxHeightVal: 108,
+          fontSizeVal: Tokens.fsBody,
+          fontColorVal: Tokens.fg,
+          placeholderColorVal: this.dim2Color(),
+          bgColorVal: this.ctrlBg(),
+          borderOpts: this.glassBorder(),
+          borderRadiusVal: 19,
+          padLeft: 14,
+          padRight: 14,
+          padTop: 9,
+          padBottom: 9,
+          enterKey: this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE,
+          autoFocus: popup,
+          inputController: this.subInputCtrl,
+          onDraftChange: (v: string) => { this.subReplyDraft = v; },
+          onSubmitInput: (enterKey: EnterKeyType) => {
+            if (this.commentEnterToSend && enterKey !== EnterKeyType.NEW_LINE) {
+              this.submitSubReply();
+            }
+          }
+        })
+          .layoutWeight(1)
+        Text('发送')
+          .fontSize(Tokens.fsFoot)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.accentInk)
+          .padding({ left: 14, right: 14, top: 9, bottom: 9 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.accent)
+          .id('story_sub_send_btn')
+          .onClick(() => { this.submitSubReply(); })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Bottom)
+    }
+    .width('100%')
+    .padding({
+      left: this.compact ? 12 : 14,
+      right: this.compact ? 12 : 14,
+      top: popup ? 12 : 6,
+      bottom: popup ? Math.max(this.compact ? 12 : 18, this.bottomInset + 8) : (this.compact ? 10 : 18)
+    })
+    .borderRadius(popup ? { topLeft: 20, topRight: 20, bottomLeft: 0, bottomRight: 0 } : 0)
+    .backgroundColor(popup ? subReplyPopupCardBg(this.hdsOn, this.materialQuality) : Color.Transparent)
+    .backgroundEffect(popup ? subReplyPopupCardEffect(this.hdsOn, this.themeDark, this.materialQuality, this.glassStrength) : undefined)
+    .border(popup ? subReplyPopupCardBorder(this.hdsOn, this.themeDark, this.materialQuality) : { width: { top: 0.5 }, color: this.dividerColor() })
+    .shadow(popup ? subReplyPopupCardShadow(this.themeDark) : undefined)
+    .clip(popup)
+    .onClick(() => {
+    })
   }
 
   @Builder
