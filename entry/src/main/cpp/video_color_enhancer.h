@@ -62,7 +62,7 @@ class ColorSessionManager {
 public:
     static ColorSessionManager& Instance();
 
-    bool IsVpeSdr2HdrSupported();
+    bool IsVpeSdr2HdrSupported(bool forceRefresh = false);
     int32_t CreateSession(
         uint64_t displaySurfaceId,
         int32_t widthPx,

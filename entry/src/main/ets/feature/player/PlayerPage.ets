@@ -251,8 +251,13 @@ import {
   EffectiveColorPlan,
   formatSdrColorApplyToast,
   formatSdrColorFallbackToast,
+  getSdrColorCapabilities,
+  isSdrColorModeSelectable,
+  isVpeSdr2HdrHardwareSupported,
   normalizeSdrFullColorMode,
   SDR_FULL_COLOR_OFF,
+  SdrColorCapabilities,
+  sdrColorModeUnavailableReason,
   VideoColorStageHost
 } from '../../core/player/VideoColorController';
 import { VrSurfaceView } from '../../core/player/VrSurfaceView';
@@ -317,10 +322,7 @@ import {
   shouldPreservePendingRelatedOnSecondaryClear,
   shouldSkipRelatedFetchOnSecondaryLoad,
   SLEEP_MINUTES,
-  LONG_SLIDE_SPEEDS,
-  VIDEO_SCALE_MAX,
-  VIDEO_SCALE_MIN,
-  VIDEO_SCALE_SNAP_EPS
+  LONG_SLIDE_SPEEDS
 } from './PlayerModels';
 import { ChapterTrackMarkersView, HighEnergyWaveView } from './PlayerWidgets';
 import {
@@ -352,19 +354,31 @@ import {
   normalizeSpeedLockHintMode,
   PlayerGestureHudModel,
   PlayPauseControlsOutcome,
+  playerCanPinchZoom,
+  playerClampVideoPan,
   playerClassifyPanIntent,
   playerComputeBrightnessStep,
   playerComputeClampedVerticalStep,
   playerComputeLongPressSpeedStep,
   playerComputeLongPressVerticalArm,
+  playerComputePinchZoomStep,
   playerFindNearestLongSlideSpeedIdx,
+  playerFinishPinchZoom,
   playerIsInEdgeDeadzone,
+  playerIsVideoZoomed,
   playerResolveLongPressEndOutcome,
   playerResolveSlideSeekSpanMs,
+  playerResolveVideoScalePreset,
+  playerShouldShowZoomResetPill,
   resolvePlayPauseControlsOutcome,
   SeekHapticTracker,
   SPEED_LOCK_PILL_AUTO_HIDE_MS,
-  SpeedLockHintMode
+  SpeedLockHintMode,
+  VIDEO_ZOOM_POST_PINCH_GUARD_MS,
+  VideoPanPoint,
+  VideoPinchFinishResult,
+  VideoPinchStepResult,
+  VideoScalePresetResult
 } from './PlayerGestureEngine';
 import { PlayerCenterGestureHudOverlay, PlayerSpeedHudOverlay } from './PlayerGestureOverlay';
 import { PlayerVolumePanelHost, PlayerVolumePanelModel } from './PlayerVolumePanelHost';
@@ -4133,6 +4147,11 @@ export struct PlayerPage {
   private applySdrFullColorMode(mode: string): void {
     const normalized: string = normalizeSdrFullColorMode(mode);
     Haptics.tick();
+    const caps: SdrColorCapabilities = getSdrColorCapabilities();
+    if (!isSdrColorModeSelectable(normalized, caps)) {
+      Toast.playerInfo(sdrColorModeUnavailableReason(normalized, caps));
+      return;
+    }
     this.colorHost.resetFailures();
     const nextCfg: AppSettings = PrefsStore.settings();
     nextCfg.sdrFullColorMode = normalized;
@@ -4457,72 +4476,59 @@ export struct PlayerPage {
   }
 
   private isVideoZoomed(): boolean {
-    return Math.abs(this.videoScale - 1.0) > VIDEO_SCALE_SNAP_EPS;
-  }
-
-  private maxVideoPanX(scale: number): number {
-    if (Math.abs(scale - 1.0) <= VIDEO_SCALE_SNAP_EPS) {
-      return 0;
-    }
-    const box: VideoRenderBox = this.renderVideoBox();
-    return Math.abs(box.w * scale - this.effectiveStageW()) * 0.5;
-  }
-
-  private maxVideoPanY(scale: number): number {
-    if (Math.abs(scale - 1.0) <= VIDEO_SCALE_SNAP_EPS) {
-      return 0;
-    }
-    const box: VideoRenderBox = this.renderVideoBox();
-    return Math.abs(box.h * scale - this.effectiveStageH()) * 0.5;
+    return playerIsVideoZoomed(this.videoScale);
   }
 
   private clampVideoPan(scale: number = this.videoScale): void {
-    if (Math.abs(scale - 1.0) <= VIDEO_SCALE_SNAP_EPS) {
-      if (this.videoPanX !== 0 || this.videoPanY !== 0) {
-        this.videoPanX = 0;
-        this.videoPanY = 0;
-      }
-      return;
+    const box: VideoRenderBox = this.renderVideoBox();
+    const next: VideoPanPoint = playerClampVideoPan(
+      this.videoPanX,
+      this.videoPanY,
+      box.w,
+      box.h,
+      this.effectiveStageW(),
+      this.effectiveStageH(),
+      scale
+    );
+    if (next.x !== this.videoPanX) {
+      this.videoPanX = next.x;
     }
-    const maxX: number = this.maxVideoPanX(scale);
-    const maxY: number = this.maxVideoPanY(scale);
-    const nextX: number = Math.max(-maxX, Math.min(maxX, this.videoPanX));
-    const nextY: number = Math.max(-maxY, Math.min(maxY, this.videoPanY));
-    if (nextX !== this.videoPanX) {
-      this.videoPanX = nextX;
+    if (next.y !== this.videoPanY) {
+      this.videoPanY = next.y;
     }
-    if (nextY !== this.videoPanY) {
-      this.videoPanY = nextY;
-    }
-  }
-
-  private isScalePresetActive(preset: number): boolean {
-    return Math.abs(this.videoScale - preset) <= (preset < 1.0 ? 0.03 : 0.05);
   }
 
   private scalePresetLabel(preset: number): string { return playerScalePresetLabel(preset); }
 
   private applyVideoScalePreset(target: number): void {
-    const clamped: number = Math.max(VIDEO_SCALE_MIN, Math.min(VIDEO_SCALE_MAX, target));
-    if (Math.abs(clamped - 1.0) <= VIDEO_SCALE_SNAP_EPS) {
+    const box: VideoRenderBox = this.renderVideoBox();
+    const res: VideoScalePresetResult = playerResolveVideoScalePreset(
+      target,
+      this.videoScale,
+      this.videoPanX,
+      this.videoPanY,
+      box.w,
+      box.h,
+      this.effectiveStageW(),
+      this.effectiveStageH()
+    );
+    if (res.action === 'reset') {
       Haptics.soft();
       this.resetVideoZoom(true);
       Toast.playerInfo('已还原 1.0x 画面');
       return;
     }
-    const alreadyActive: boolean = this.isScalePresetActive(clamped);
     this.isPinching = false;
     this.isZoomInteracting = false;
-    this.videoScale = clamped;
-    if (alreadyActive && (Math.abs(this.videoPanX) > 1 || Math.abs(this.videoPanY) > 1)) {
-      this.videoPanX = 0;
-      this.videoPanY = 0;
+    this.videoScale = res.scale;
+    this.videoPanX = res.panX;
+    this.videoPanY = res.panY;
+    if (res.action === 'recenter') {
       Haptics.soft();
       Toast.playerInfo('已居中复位画面位置');
     } else {
-      this.clampVideoPan(clamped);
       Haptics.tick();
-      Toast.playerInfo('已缩放至 ' + this.scalePresetLabel(clamped) + '，可单指拖动平移');
+      Toast.playerInfo('已缩放至 ' + this.scalePresetLabel(res.scale) + '，可单指拖动平移');
     }
     this.gestureHud.showZoomHud(900);
   }
@@ -4736,16 +4742,22 @@ export struct PlayerPage {
     this.isPinching = false;
     this.isZoomInteracting = false;
     this.lastPinchEndMs = Date.now();
-    if (Math.abs(this.videoScale - 1.0) <= VIDEO_SCALE_SNAP_EPS) {
-      if (this.videoScale !== 1.0) {
-        Haptics.tick();
-      }
-      this.videoScale = 1.0;
-      this.videoPanX = 0;
-      this.videoPanY = 0;
-    } else {
-      this.clampVideoPan();
+    const box: VideoRenderBox = this.renderVideoBox();
+    const res: VideoPinchFinishResult = playerFinishPinchZoom(
+      this.videoScale,
+      this.videoPanX,
+      this.videoPanY,
+      box.w,
+      box.h,
+      this.effectiveStageW(),
+      this.effectiveStageH()
+    );
+    if (res.shouldTickHaptic) {
+      Haptics.tick();
     }
+    this.videoScale = res.scale;
+    this.videoPanX = res.panX;
+    this.videoPanY = res.panY;
     this.gestureHud.scheduleHideZoomHud();
   }
 
@@ -17787,6 +17799,8 @@ export struct PlayerPage {
       isHdrActive: this.isHdrActive,
       sdrFullColorMode: this.playbackRev >= 0 ? PrefsStore.settings().sdrFullColorMode : SDR_FULL_COLOR_OFF,
       sdrFullColorEffective: this.colorPlan.effectiveMode,
+      aiHdrSupported: SafeArea.isDisplayAiHdrSupported(),
+      vpeHardwareSupported: isVpeSdr2HdrHardwareSupported(),
       playbackSpeed: this.playbackSpeed,
       videoW: this.videoW,
       videoH: this.videoH,
@@ -20926,8 +20940,12 @@ export struct PlayerPage {
                   return GestureJudgeResult.REJECT;
                 }
               } else if (gType === GestureControl.GestureType.PINCH_GESTURE) {
-                if (this.screenLocked || this.audioOnlyMode || this.dataSaverHold || this.cellularConfirmHold ||
-                  (!this.vrModeActive && !PrefsStore.settings().pinchZoomOn)) {
+                if (!playerCanPinchZoom(
+                  this.screenLocked,
+                  this.audioOnlyMode,
+                  this.vrModeActive || PrefsStore.settings().pinchZoomOn,
+                  this.dataSaverHold || this.cellularConfirmHold
+                )) {
                   return GestureJudgeResult.REJECT;
                 }
               }
@@ -21148,7 +21166,7 @@ export struct PlayerPage {
                         return;
                       }
                       // 双指缩放刚松手短时间内抑制单指顺滑误触（避免先后抬指触发寻址/亮音）
-                      if (Date.now() - this.lastPinchEndMs < 150) {
+                      if (Date.now() - this.lastPinchEndMs < VIDEO_ZOOM_POST_PINCH_GUARD_MS) {
                         this.dragMode = '';
                         return;
                       }
@@ -21193,10 +21211,18 @@ export struct PlayerPage {
                         this.vrPanLastY = e.offsetY;
                         this.vrCtrl.onDragDelta(dx, dy, this.stageW, this.stageH, true);
                       } else if (this.dragMode === 'pan') {
-                        const maxX: number = this.maxVideoPanX(this.videoScale);
-                        const maxY: number = this.maxVideoPanY(this.videoScale);
-                        this.videoPanX = Math.max(-maxX, Math.min(maxX, this.panBaseX + (e.offsetX - this.panStartOffsetX)));
-                        this.videoPanY = Math.max(-maxY, Math.min(maxY, this.panBaseY + (e.offsetY - this.panStartOffsetY)));
+                        const box: VideoRenderBox = this.renderVideoBox();
+                        const clampedPan: VideoPanPoint = playerClampVideoPan(
+                          this.panBaseX + (e.offsetX - this.panStartOffsetX),
+                          this.panBaseY + (e.offsetY - this.panStartOffsetY),
+                          box.w,
+                          box.h,
+                          this.effectiveStageW(),
+                          this.effectiveStageH(),
+                          this.videoScale
+                        );
+                        this.videoPanX = clampedPan.x;
+                        this.videoPanY = clampedPan.y;
                       } else if (this.dragMode === 'fullscreen') {
                         const cfg: AppSettings = PrefsStore.settings();
                         const swRes: PlayerCenterFsSwipeOutcome = playerResolveCenterFsSwipeIntent({
@@ -21348,8 +21374,12 @@ export struct PlayerPage {
                       this.showVrFovHud(true);
                       return;
                     }
-                    if (this.screenLocked || !PrefsStore.settings().pinchZoomOn || this.audioOnlyMode ||
-                      this.dataSaverHold || this.cellularConfirmHold) {
+                    if (!playerCanPinchZoom(
+                      this.screenLocked,
+                      this.audioOnlyMode,
+                      PrefsStore.settings().pinchZoomOn,
+                      this.dataSaverHold || this.cellularConfirmHold
+                    )) {
                       this.isPinching = false;
                       return;
                     }
@@ -21373,44 +21403,33 @@ export struct PlayerPage {
                       this.showVrFovHud(true);
                       return;
                     }
-                    if (!this.isPinching || this.screenLocked || !PrefsStore.settings().pinchZoomOn || this.audioOnlyMode) {
+                    if (!this.isPinching || !playerCanPinchZoom(this.screenLocked, this.audioOnlyMode, PrefsStore.settings().pinchZoomOn)) {
                       return;
                     }
-                    if (!Number.isFinite(e.scale) || e.scale <= 0) {
+                    const box: VideoRenderBox = this.renderVideoBox();
+                    const step: VideoPinchStepResult = playerComputePinchZoomStep({
+                      baseScale: this.pinchBaseScale,
+                      basePanX: this.pinchBasePanX,
+                      basePanY: this.pinchBasePanY,
+                      gestureScale: e.scale,
+                      renderW: box.w,
+                      renderH: box.h,
+                      stageW: this.effectiveStageW(),
+                      stageH: this.effectiveStageH(),
+                      prevHitEdge: this.pinchHitEdge,
+                      prevSide: this.pinchLastSide
+                    });
+                    if (!step.valid) {
                       return;
                     }
-                    const rawS: number = this.pinchBaseScale * e.scale;
-                    const nextS: number = Math.max(VIDEO_SCALE_MIN, Math.min(VIDEO_SCALE_MAX, rawS));
-                    const atEdge: boolean = rawS <= VIDEO_SCALE_MIN || rawS >= VIDEO_SCALE_MAX;
-                    if (atEdge && !this.pinchHitEdge) {
-                      this.pinchHitEdge = true;
-                      Haptics.tick();
-                    } else if (!atEdge) {
-                      this.pinchHitEdge = false;
-                    }
-                    const nextSide: number = nextS < 1.0 ? -1 : (nextS > 1.0 ? 1 : 0);
-                    if (this.pinchLastSide !== 0 && nextSide !== this.pinchLastSide) {
+                    this.pinchHitEdge = step.hitEdge;
+                    this.pinchLastSide = step.nextSide;
+                    if (step.shouldTickHaptic) {
                       Haptics.tick();
                     }
-                    if (nextSide !== 0) {
-                      this.pinchLastSide = nextSide;
-                    }
-                    this.videoScale = nextS;
-                    if (Math.abs(nextS - 1.0) <= VIDEO_SCALE_SNAP_EPS) {
-                      this.videoPanX = 0;
-                      this.videoPanY = 0;
-                    } else {
-                      const maxX: number = this.maxVideoPanX(nextS);
-                      const maxY: number = this.maxVideoPanY(nextS);
-                      if (nextS < 1.0) {
-                        this.videoPanX = Math.max(-maxX, Math.min(maxX, this.pinchBasePanX));
-                        this.videoPanY = Math.max(-maxY, Math.min(maxY, this.pinchBasePanY));
-                      } else {
-                        const ratio: number = nextS / Math.max(VIDEO_SCALE_MIN, this.pinchBaseScale);
-                        this.videoPanX = Math.max(-maxX, Math.min(maxX, this.pinchBasePanX * ratio));
-                        this.videoPanY = Math.max(-maxY, Math.min(maxY, this.pinchBasePanY * ratio));
-                      }
-                    }
+                    this.videoScale = step.scale;
+                    this.videoPanX = step.panX;
+                    this.videoPanY = step.panY;
                     this.gestureHud.zoomHudVisible = true;
                   })
                   .onActionEnd(() => {
@@ -22592,8 +22611,15 @@ export struct PlayerPage {
           }
 
           // 双指缩放一键复位胶囊（支持缩小与放大双向复位；PiliPlus 模式常驻，自由模式随控制栏显隐）
-          if (this.isVideoZoomed() && !this.screenLocked && !this.audioOnlyMode && !this.isPinching &&
-            !this.longPressBoosting && (PrefsStore.settings().pinchZoomMode === 'piliplus' || this.controlsVisible)) {
+          if (playerShouldShowZoomResetPill(
+            this.videoScale,
+            this.screenLocked,
+            this.audioOnlyMode,
+            this.isPinching,
+            PrefsStore.settings().pinchZoomMode,
+            this.controlsVisible,
+            this.longPressBoosting
+          )) {
             Row() {
               if (this.useNativeVideoCtrlGlass()) {
                 WithTheme({ colorMode: ThemeColorMode.DARK }) {

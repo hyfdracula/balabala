@@ -12,11 +12,14 @@ import { SubtitleTrackMeta } from '../../common/Types';
 import { VideoNotInterestedPanel } from '../../common/VideoNotInterestedPanel';
 import { VideoNotInterestedReason } from '../../common/VideoNotInterestedPolicy';
 import {
+  isSdrColorModeSelectable,
   normalizeSdrFullColorMode,
   SDR_FULL_COLOR_MODES,
   SDR_FULL_COLOR_OFF,
+  SdrColorCapabilities,
   sdrFullColorShortLabel,
-  sdrFullColorStatusHint
+  sdrFullColorToolboxStatusHint,
+  shouldShowPlayerToolboxSdrColor
 } from '../../core/player/VideoColorRules';
 import {
   VR_PROJ_DUAL_EYE,
@@ -79,6 +82,8 @@ export struct PlayerMoreOptionsSheetView {
   @Prop isHdrActive: boolean = false;
   @Prop sdrFullColorMode: string = SDR_FULL_COLOR_OFF;
   @Prop sdrFullColorEffective: string = SDR_FULL_COLOR_OFF;
+  @Prop aiHdrSupported: boolean = false;
+  @Prop vpeHardwareSupported: boolean = false;
   @Prop playbackSpeed: number = 1.0;
   @Prop videoW: number = 0;
   @Prop videoH: number = 0;
@@ -268,6 +273,13 @@ export struct PlayerMoreOptionsSheetView {
 
   private isCustomSleepActive(): boolean {
     return this.sleepModeMin > 0 && SLEEP_MINUTES.indexOf(this.sleepModeMin) < 0;
+  }
+
+  private sdrColorCaps(): SdrColorCapabilities {
+    return {
+      aiHdrSupported: this.aiHdrSupported,
+      vpeHardwareSupported: this.vpeHardwareSupported
+    };
   }
 
   build() {
@@ -494,34 +506,50 @@ export struct PlayerMoreOptionsSheetView {
         }.width('100%')
       }.width('100%')
 
-      // 1.1 SDR 全彩增强快捷切换（默认关闭保持原生观感，支持播放中实时切换对比）
+      // 1.1 SDR 全彩增强快捷切换（仅在当前设备支持至少一项硬件管线，或存在跨设备同步的非关闭配置时显示）
       if (!this.audioOnlyMode && !this.vrModeActive) {
-        Column({ space: 8 }) {
-          Row() {
-            Text('SDR 全彩增强').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
-            Blank()
-            Text(sdrFullColorStatusHint(this.sdrFullColorMode, this.sdrFullColorEffective, this.isHdrActive))
-              .fontSize(11)
-              .fontColor(normalizeSdrFullColorMode(this.sdrFullColorMode) !== SDR_FULL_COLOR_OFF || this.isHdrActive ? Tokens.accent : Tokens.dim)
+        if (shouldShowPlayerToolboxSdrColor(this.sdrFullColorMode, this.sdrColorCaps())) {
+          Column({ space: 8 }) {
+            Row() {
+              Text('SDR 全彩增强').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
+              Blank()
+              Text(sdrFullColorToolboxStatusHint(
+                this.sdrFullColorMode,
+                this.sdrFullColorEffective,
+                this.isHdrActive,
+                this.sdrColorCaps(),
+                this.videoW,
+                this.videoH
+              ))
+                .fontSize(11)
+                .fontColor(normalizeSdrFullColorMode(this.sdrFullColorMode) !== SDR_FULL_COLOR_OFF || this.isHdrActive ? Tokens.accent : Tokens.dim)
+            }.width('100%')
+            Flex({ wrap: FlexWrap.Wrap }) {
+              ForEach(SDR_FULL_COLOR_MODES, (cm: string) => {
+                Text(isSdrColorModeSelectable(cm, this.sdrColorCaps())
+                  ? sdrFullColorShortLabel(cm)
+                  : (sdrFullColorShortLabel(cm) + ' · 不支持'))
+                  .id('player_more_sdr_color_' + cm)
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(normalizeSdrFullColorMode(this.sdrFullColorMode) === cm ? FontWeight.Bold : FontWeight.Normal)
+                  .fontColor(normalizeSdrFullColorMode(this.sdrFullColorMode) === cm
+                    ? (isSdrColorModeSelectable(cm, this.sdrColorCaps()) ? Tokens.accentInk : Tokens.fg)
+                    : (isSdrColorModeSelectable(cm, this.sdrColorCaps()) ? Tokens.fg : Tokens.dim2))
+                  .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+                  .margin({ right: 8, bottom: 8 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(normalizeSdrFullColorMode(this.sdrFullColorMode) === cm
+                    ? (isSdrColorModeSelectable(cm, this.sdrColorCaps()) ? Tokens.accent : Tokens.surface2)
+                    : Tokens.surface2)
+                  .opacity(isSdrColorModeSelectable(cm, this.sdrColorCaps()) ? 1.0 : 0.56)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    this.onSetSdrFullColorMode(cm);
+                  })
+              }, (cm: string) => 'sdrfc_' + cm)
+            }.width('100%')
           }.width('100%')
-          Flex({ wrap: FlexWrap.Wrap }) {
-            ForEach(SDR_FULL_COLOR_MODES, (cm: string) => {
-              Text(sdrFullColorShortLabel(cm))
-                .id('player_more_sdr_color_' + cm)
-                .fontSize(Tokens.fsCaption)
-                .fontWeight(normalizeSdrFullColorMode(this.sdrFullColorMode) === cm ? FontWeight.Bold : FontWeight.Normal)
-                .fontColor(normalizeSdrFullColorMode(this.sdrFullColorMode) === cm ? Tokens.accentInk : Tokens.fg)
-                .padding({ left: 12, right: 12, top: 7, bottom: 7 })
-                .margin({ right: 8, bottom: 8 })
-                .borderRadius(Tokens.rPill)
-                .backgroundColor(normalizeSdrFullColorMode(this.sdrFullColorMode) === cm ? Tokens.accent : Tokens.surface2)
-                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                .onClick(() => {
-                  this.onSetSdrFullColorMode(cm);
-                })
-            }, (cm: string) => 'sdrfc_' + cm)
-          }.width('100%')
-        }.width('100%')
+        }
 
         // 1.2 画面缩放（支持 0.25x 缩小至 4.0x 放大一键切换，缩放后均支持单指拖动平移）
         Column({ space: 8 }) {

@@ -1,6 +1,7 @@
 #include "video_color_enhancer.h"
 
 #include <hilog/log.h>
+#include <vector>
 
 namespace balabala_color {
 
@@ -9,29 +10,56 @@ namespace {
 constexpr unsigned int kColorLogDomain = 0xD00B;
 constexpr const char* kColorLogTag = "VideoColor";
 
-std::once_flag g_vpeInitOnce;
-std::mutex g_vpeSupportMu;
-bool g_vpeSupportChecked = false;
-bool g_vpeSdr2HdrSupported = false;
-OH_NativeBuffer_Format g_vpeOutPixelFormat = NATIVEBUFFER_PIXEL_FMT_YCBCR_P010;
+struct VpeSdr2HdrProfile {
+    bool supported = false;
+    OH_NativeBuffer_ColorSpace inColorSpace = OH_COLORSPACE_BT709_LIMIT;
+    OH_NativeBuffer_ColorSpace outColorSpace = OH_COLORSPACE_BT2020_HLG_LIMIT;
+    OH_NativeBuffer_MetadataType outMetadataType = OH_VIDEO_HDR_HLG;
+    std::vector<OH_NativeBuffer_Format> outFormats;
+};
 
-void EnsureVpeEnvInitialized() {
-    std::call_once(g_vpeInitOnce, []() {
-        VideoProcessing_ErrorCode ret = OH_VideoProcessing_InitializeEnvironment();
-        OH_LOG_Print(LOG_APP, LOG_INFO, kColorLogDomain, kColorLogTag,
-            "VPE InitializeEnvironment ret=%{public}d", static_cast<int32_t>(ret));
-    });
+std::mutex g_vpeSupportMu;
+bool g_vpeEnvInitialized = false;
+bool g_vpeSupportChecked = false;
+VpeSdr2HdrProfile g_vpeProfile{};
+
+bool EnsureVpeEnvInitializedLocked() {
+    if (g_vpeEnvInitialized) {
+        return true;
+    }
+    VideoProcessing_ErrorCode ret = OH_VideoProcessing_InitializeEnvironment();
+    OH_LOG_Print(LOG_APP, LOG_INFO, kColorLogDomain, kColorLogTag,
+        "VPE InitializeEnvironment ret=%{public}d", static_cast<int32_t>(ret));
+    if (ret == VIDEO_PROCESSING_SUCCESS) {
+        g_vpeEnvInitialized = true;
+        return true;
+    }
+    return false;
 }
 
-bool QueryVpeSdr2HdrFormat(OH_NativeBuffer_Format& outFmt) {
+bool QueryVpeSdr2HdrProfile(VpeSdr2HdrProfile& outProfile, bool forceRefresh = false) {
     std::lock_guard<std::mutex> lk(g_vpeSupportMu);
-    if (g_vpeSupportChecked) {
-        outFmt = g_vpeOutPixelFormat;
-        return g_vpeSdr2HdrSupported;
+    if (g_vpeSupportChecked && !forceRefresh) {
+        outProfile = g_vpeProfile;
+        return g_vpeProfile.supported;
     }
-    EnsureVpeEnvInitialized();
+    const bool envOk = EnsureVpeEnvInitializedLocked();
+    struct CandidatePair {
+        OH_NativeBuffer_ColorSpace inCs;
+        OH_NativeBuffer_ColorSpace outCs;
+        OH_NativeBuffer_MetadataType outMeta;
+    };
+    const CandidatePair pairCandidates[] = {
+        { OH_COLORSPACE_BT709_LIMIT, OH_COLORSPACE_BT2020_HLG_LIMIT, OH_VIDEO_HDR_HLG },
+        { OH_COLORSPACE_BT709_LIMIT, OH_COLORSPACE_BT2020_HLG_LIMIT, OH_VIDEO_HDR_VIVID },
+        { OH_COLORSPACE_BT709_LIMIT, OH_COLORSPACE_BT2020_PQ_LIMIT, OH_VIDEO_HDR_HDR10 },
+        { OH_COLORSPACE_BT709_LIMIT, OH_COLORSPACE_BT2020_PQ_LIMIT, OH_VIDEO_HDR_VIVID },
+        { OH_COLORSPACE_BT709_FULL, OH_COLORSPACE_BT2020_HLG_LIMIT, OH_VIDEO_HDR_HLG },
+        { OH_COLORSPACE_BT709_FULL, OH_COLORSPACE_BT2020_HLG_FULL, OH_VIDEO_HDR_HLG }
+    };
     const OH_NativeBuffer_Format inCandidates[] = {
         NATIVEBUFFER_PIXEL_FMT_YCBCR_420_SP,
+        NATIVEBUFFER_PIXEL_FMT_YCRCB_420_SP,
         NATIVEBUFFER_PIXEL_FMT_RGBA_8888
     };
     const OH_NativeBuffer_Format outCandidates[] = {
@@ -39,38 +67,60 @@ bool QueryVpeSdr2HdrFormat(OH_NativeBuffer_Format& outFmt) {
         NATIVEBUFFER_PIXEL_FMT_YCRCB_P010,
         NATIVEBUFFER_PIXEL_FMT_RGBA_1010102
     };
-    bool found = false;
-    OH_NativeBuffer_Format picked = NATIVEBUFFER_PIXEL_FMT_YCBCR_P010;
-    for (OH_NativeBuffer_Format inFmt : inCandidates) {
+
+    VpeSdr2HdrProfile matched{};
+    for (const CandidatePair& pair : pairCandidates) {
+        std::vector<OH_NativeBuffer_Format> supportedOuts;
         for (OH_NativeBuffer_Format candOut : outCandidates) {
-            VideoProcessing_ColorSpaceInfo inInfo{};
-            inInfo.metadataType = OH_VIDEO_NONE;
-            inInfo.colorSpace = OH_COLORSPACE_BT709_LIMIT;
-            inInfo.pixelFormat = inFmt;
+            bool outOk = false;
+            for (OH_NativeBuffer_Format inFmt : inCandidates) {
+                VideoProcessing_ColorSpaceInfo inInfo{};
+                inInfo.metadataType = OH_VIDEO_NONE;
+                inInfo.colorSpace = pair.inCs;
+                inInfo.pixelFormat = inFmt;
 
-            VideoProcessing_ColorSpaceInfo outInfo{};
-            outInfo.metadataType = OH_VIDEO_HDR_HLG;
-            outInfo.colorSpace = OH_COLORSPACE_BT2020_HLG_LIMIT;
-            outInfo.pixelFormat = candOut;
+                VideoProcessing_ColorSpaceInfo outInfo{};
+                outInfo.metadataType = pair.outMeta;
+                outInfo.colorSpace = pair.outCs;
+                outInfo.pixelFormat = candOut;
 
-            if (OH_VideoProcessing_IsColorSpaceConversionSupported(&inInfo, &outInfo)) {
-                found = true;
-                picked = candOut;
-                break;
+                if (OH_VideoProcessing_IsColorSpaceConversionSupported(&inInfo, &outInfo)) {
+                    outOk = true;
+                    break;
+                }
+            }
+            if (outOk) {
+                supportedOuts.push_back(candOut);
             }
         }
-        if (found) {
+        if (!supportedOuts.empty()) {
+            matched.supported = true;
+            matched.inColorSpace = pair.inCs;
+            matched.outColorSpace = pair.outCs;
+            matched.outMetadataType = pair.outMeta;
+            matched.outFormats = std::move(supportedOuts);
             break;
         }
     }
-    g_vpeSupportChecked = true;
-    g_vpeSdr2HdrSupported = found;
-    g_vpeOutPixelFormat = picked;
-    outFmt = picked;
+
+    if (envOk || matched.supported) {
+        g_vpeSupportChecked = true;
+        g_vpeProfile = matched;
+    }
+    outProfile = matched;
+    const int32_t firstFmt = matched.outFormats.empty()
+        ? static_cast<int32_t>(NATIVEBUFFER_PIXEL_FMT_YCBCR_P010)
+        : static_cast<int32_t>(matched.outFormats[0]);
     OH_LOG_Print(LOG_APP, LOG_INFO, kColorLogDomain, kColorLogTag,
-        "VPE SDR2HDR BT709->BT2020_HLG supported=%{public}d outFmt=%{public}d",
-        found ? 1 : 0, static_cast<int32_t>(picked));
-    return found;
+        "VPE SDR2HDR probe envOk=%{public}d supported=%{public}d inCs=%{public}d outCs=%{public}d outMeta=%{public}d fmtCnt=%{public}zu firstFmt=%{public}d",
+        envOk ? 1 : 0,
+        matched.supported ? 1 : 0,
+        static_cast<int32_t>(matched.inColorSpace),
+        static_cast<int32_t>(matched.outColorSpace),
+        static_cast<int32_t>(matched.outMetadataType),
+        matched.outFormats.size(),
+        firstFmt);
+    return matched.supported;
 }
 
 } // namespace
@@ -105,102 +155,118 @@ void VpeColorSession::OnStateStatic(
 
 bool VpeColorSession::Start(std::string& outVideoSurfaceId) {
     std::lock_guard<std::mutex> lk(mu_);
-    OH_NativeBuffer_Format outFmt = NATIVEBUFFER_PIXEL_FMT_YCBCR_P010;
-    if (!QueryVpeSdr2HdrFormat(outFmt)) {
+    VpeSdr2HdrProfile profile{};
+    if (!QueryVpeSdr2HdrProfile(profile, false) || profile.outFormats.empty()) {
         return false;
     }
 
-    int32_t wRet = OH_NativeWindow_CreateNativeWindowFromSurfaceId(displaySurfaceId_, &outWindow_);
-    if (wRet != 0 || outWindow_ == nullptr) {
-        OH_LOG_Print(LOG_APP, LOG_ERROR, kColorLogDomain, kColorLogTag,
-            "VPE CreateNativeWindowFromSurfaceId failed ret=%{public}d", wRet);
-        return false;
-    }
+    for (OH_NativeBuffer_Format outFmt : profile.outFormats) {
+        int32_t wRet = OH_NativeWindow_CreateNativeWindowFromSurfaceId(displaySurfaceId_, &outWindow_);
+        if (wRet != 0 || outWindow_ == nullptr) {
+            OH_LOG_Print(LOG_APP, LOG_ERROR, kColorLogDomain, kColorLogTag,
+                "VPE CreateNativeWindowFromSurfaceId failed ret=%{public}d", wRet);
+            return false;
+        }
 
-    uint8_t metadataType = static_cast<uint8_t>(OH_VIDEO_HDR_HLG);
-    int32_t metaRet = OH_NativeWindow_SetMetadataValue(
-        outWindow_, OH_HDR_METADATA_TYPE, sizeof(uint8_t), &metadataType);
-    int32_t fmtRet = OH_NativeWindow_NativeWindowHandleOpt(outWindow_, SET_FORMAT, outFmt);
-    int32_t csRet = OH_NativeWindow_SetColorSpace(outWindow_, OH_COLORSPACE_BT2020_HLG_LIMIT);
-    if (metaRet != 0 || fmtRet != 0 || csRet != 0) {
-        OH_LOG_Print(LOG_APP, LOG_ERROR, kColorLogDomain, kColorLogTag,
-            "VPE configure outWindow failed meta=%{public}d fmt=%{public}d cs=%{public}d",
-            metaRet, fmtRet, csRet);
-        OH_NativeWindow_DestroyNativeWindow(outWindow_);
-        outWindow_ = nullptr;
-        return false;
-    }
+        uint8_t metadataType = static_cast<uint8_t>(profile.outMetadataType);
+        int32_t metaRet = OH_NativeWindow_SetMetadataValue(
+            outWindow_, OH_HDR_METADATA_TYPE, sizeof(uint8_t), &metadataType);
+        int32_t fmtRet = OH_NativeWindow_NativeWindowHandleOpt(outWindow_, SET_FORMAT, outFmt);
+        int32_t csRet = OH_NativeWindow_SetColorSpace(outWindow_, profile.outColorSpace);
+        if (metaRet != 0 || fmtRet != 0 || csRet != 0) {
+            OH_LOG_Print(LOG_APP, LOG_WARN, kColorLogDomain, kColorLogTag,
+                "VPE configure outWindow failed fmt=%{public}d meta=%{public}d fmtRet=%{public}d csRet=%{public}d",
+                static_cast<int32_t>(outFmt), metaRet, fmtRet, csRet);
+            OH_NativeWindow_DestroyNativeWindow(outWindow_);
+            outWindow_ = nullptr;
+            continue;
+        }
 
-    VideoProcessing_ErrorCode ret = OH_VideoProcessing_Create(
-        &processor_, VIDEO_PROCESSING_TYPE_COLOR_SPACE_CONVERSION);
-    if (ret != VIDEO_PROCESSING_SUCCESS || processor_ == nullptr) {
-        OH_LOG_Print(LOG_APP, LOG_ERROR, kColorLogDomain, kColorLogTag,
-            "OH_VideoProcessing_Create failed ret=%{public}d", static_cast<int32_t>(ret));
-        OH_NativeWindow_DestroyNativeWindow(outWindow_);
-        outWindow_ = nullptr;
-        return false;
-    }
+        VideoProcessing_ErrorCode ret = OH_VideoProcessing_Create(
+            &processor_, VIDEO_PROCESSING_TYPE_COLOR_SPACE_CONVERSION);
+        if (ret != VIDEO_PROCESSING_SUCCESS || processor_ == nullptr) {
+            OH_LOG_Print(LOG_APP, LOG_ERROR, kColorLogDomain, kColorLogTag,
+                "OH_VideoProcessing_Create failed ret=%{public}d", static_cast<int32_t>(ret));
+            OH_NativeWindow_DestroyNativeWindow(outWindow_);
+            outWindow_ = nullptr;
+            return false;
+        }
 
-    ret = OH_VideoProcessingCallback_Create(&callback_);
-    if (ret == VIDEO_PROCESSING_SUCCESS && callback_ != nullptr) {
-        OH_VideoProcessingCallback_BindOnError(callback_, &VpeColorSession::OnErrorStatic);
-        OH_VideoProcessingCallback_BindOnState(callback_, &VpeColorSession::OnStateStatic);
-        // Intentionally do NOT bind OnNewOutputBuffer so VPE directly outputs converted buffers to outWindow_.
-        OH_VideoProcessing_RegisterCallback(processor_, callback_, this);
-    }
+        ret = OH_VideoProcessingCallback_Create(&callback_);
+        if (ret == VIDEO_PROCESSING_SUCCESS && callback_ != nullptr) {
+            OH_VideoProcessingCallback_BindOnError(callback_, &VpeColorSession::OnErrorStatic);
+            OH_VideoProcessingCallback_BindOnState(callback_, &VpeColorSession::OnStateStatic);
+            // Intentionally do NOT bind OnNewOutputBuffer so VPE directly outputs converted buffers to outWindow_.
+            OH_VideoProcessing_RegisterCallback(processor_, callback_, this);
+        }
 
-    uint64_t inSid = 0;
+        uint64_t inSid = 0;
+        bool attemptOk = true;
 
-    ret = OH_VideoProcessing_GetSurface(processor_, &inWindow_);
-    if (ret != VIDEO_PROCESSING_SUCCESS || inWindow_ == nullptr) {
-        OH_LOG_Print(LOG_APP, LOG_ERROR, kColorLogDomain, kColorLogTag,
-            "OH_VideoProcessing_GetSurface failed ret=%{public}d", static_cast<int32_t>(ret));
-        goto fail;
-    }
+        ret = OH_VideoProcessing_GetSurface(processor_, &inWindow_);
+        if (ret != VIDEO_PROCESSING_SUCCESS || inWindow_ == nullptr) {
+            OH_LOG_Print(LOG_APP, LOG_ERROR, kColorLogDomain, kColorLogTag,
+                "OH_VideoProcessing_GetSurface failed ret=%{public}d", static_cast<int32_t>(ret));
+            attemptOk = false;
+        }
 
-    if (OH_NativeWindow_GetSurfaceId(inWindow_, &inSid) != 0 || inSid == 0) {
-        OH_LOG_Print(LOG_APP, LOG_ERROR, kColorLogDomain, kColorLogTag,
-            "OH_NativeWindow_GetSurfaceId failed");
-        goto fail;
-    }
+        if (attemptOk) {
+            // Best-effort default SDR colorspace on input surface for videos missing VUI color primaries.
+            (void)OH_NativeWindow_SetColorSpace(inWindow_, profile.inColorSpace);
+            if (OH_NativeWindow_GetSurfaceId(inWindow_, &inSid) != 0 || inSid == 0) {
+                OH_LOG_Print(LOG_APP, LOG_ERROR, kColorLogDomain, kColorLogTag,
+                    "OH_NativeWindow_GetSurfaceId failed");
+                attemptOk = false;
+            }
+        }
 
-    ret = OH_VideoProcessing_SetSurface(processor_, outWindow_);
-    if (ret != VIDEO_PROCESSING_SUCCESS) {
-        OH_LOG_Print(LOG_APP, LOG_ERROR, kColorLogDomain, kColorLogTag,
-            "OH_VideoProcessing_SetSurface failed ret=%{public}d", static_cast<int32_t>(ret));
-        goto fail;
-    }
+        if (attemptOk) {
+            ret = OH_VideoProcessing_SetSurface(processor_, outWindow_);
+            if (ret != VIDEO_PROCESSING_SUCCESS) {
+                OH_LOG_Print(LOG_APP, LOG_WARN, kColorLogDomain, kColorLogTag,
+                    "OH_VideoProcessing_SetSurface failed fmt=%{public}d ret=%{public}d",
+                    static_cast<int32_t>(outFmt), static_cast<int32_t>(ret));
+                attemptOk = false;
+            }
+        }
 
-    ret = OH_VideoProcessing_Start(processor_);
-    if (ret != VIDEO_PROCESSING_SUCCESS) {
-        OH_LOG_Print(LOG_APP, LOG_ERROR, kColorLogDomain, kColorLogTag,
-            "OH_VideoProcessing_Start failed ret=%{public}d", static_cast<int32_t>(ret));
-        goto fail;
-    }
+        if (attemptOk) {
+            ret = OH_VideoProcessing_Start(processor_);
+            if (ret != VIDEO_PROCESSING_SUCCESS) {
+                OH_LOG_Print(LOG_APP, LOG_WARN, kColorLogDomain, kColorLogTag,
+                    "OH_VideoProcessing_Start failed fmt=%{public}d ret=%{public}d",
+                    static_cast<int32_t>(outFmt), static_cast<int32_t>(ret));
+                attemptOk = false;
+            }
+        }
 
-    started_ = true;
-    outVideoSurfaceId = std::to_string(inSid);
-    OH_LOG_Print(LOG_APP, LOG_INFO, kColorLogDomain, kColorLogTag,
-        "VPE SDR2HDR session started displaySid=%{public}llu videoSid=%{public}s",
-        static_cast<unsigned long long>(displaySurfaceId_), outVideoSurfaceId.c_str());
-    return true;
+        if (attemptOk) {
+            started_ = true;
+            outVideoSurfaceId = std::to_string(inSid);
+            OH_LOG_Print(LOG_APP, LOG_INFO, kColorLogDomain, kColorLogTag,
+                "VPE SDR2HDR session started fmt=%{public}d displaySid=%{public}llu videoSid=%{public}s",
+                static_cast<int32_t>(outFmt),
+                static_cast<unsigned long long>(displaySurfaceId_),
+                outVideoSurfaceId.c_str());
+            return true;
+        }
 
-fail:
-    if (processor_ != nullptr) {
-        OH_VideoProcessing_Destroy(processor_);
-        processor_ = nullptr;
-    }
-    if (callback_ != nullptr) {
-        OH_VideoProcessingCallback_Destroy(callback_);
-        callback_ = nullptr;
-    }
-    if (inWindow_ != nullptr) {
-        OH_NativeWindow_DestroyNativeWindow(inWindow_);
-        inWindow_ = nullptr;
-    }
-    if (outWindow_ != nullptr) {
-        OH_NativeWindow_DestroyNativeWindow(outWindow_);
-        outWindow_ = nullptr;
+        if (processor_ != nullptr) {
+            OH_VideoProcessing_Destroy(processor_);
+            processor_ = nullptr;
+        }
+        if (callback_ != nullptr) {
+            OH_VideoProcessingCallback_Destroy(callback_);
+            callback_ = nullptr;
+        }
+        if (inWindow_ != nullptr) {
+            OH_NativeWindow_DestroyNativeWindow(inWindow_);
+            inWindow_ = nullptr;
+        }
+        if (outWindow_ != nullptr) {
+            OH_NativeWindow_DestroyNativeWindow(outWindow_);
+            outWindow_ = nullptr;
+        }
     }
     return false;
 }
@@ -256,9 +322,9 @@ ColorSessionManager& ColorSessionManager::Instance() {
     return mgr;
 }
 
-bool ColorSessionManager::IsVpeSdr2HdrSupported() {
-    OH_NativeBuffer_Format unused = NATIVEBUFFER_PIXEL_FMT_YCBCR_P010;
-    return QueryVpeSdr2HdrFormat(unused);
+bool ColorSessionManager::IsVpeSdr2HdrSupported(bool forceRefresh) {
+    VpeSdr2HdrProfile unused{};
+    return QueryVpeSdr2HdrProfile(unused, forceRefresh);
 }
 
 int32_t ColorSessionManager::CreateSession(

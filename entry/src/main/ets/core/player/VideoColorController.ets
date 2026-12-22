@@ -7,6 +7,8 @@ import {
   ColorSurfaceKind,
   formatSdrColorApplyToast,
   formatSdrColorFallbackToast,
+  hasAnySdrColorHardwareSupport,
+  isSdrColorModeSelectable,
   isVpeResolutionEligible,
   normalizeSdrFullColorMode,
   PureColorPlan,
@@ -17,8 +19,14 @@ import {
   SDR_FULL_COLOR_MODES,
   SDR_FULL_COLOR_OFF,
   SDR_FULL_COLOR_VPE_BT2020,
+  SdrColorCapabilities,
+  sdrColorModeUnavailableReason,
+  sdrColorOptionBadge,
+  sdrFullColorSettingsValueText,
   sdrFullColorShortLabel,
   sdrFullColorStatusHint,
+  sdrFullColorToolboxStatusHint,
+  shouldShowPlayerToolboxSdrColor,
   VPE_SDR2HDR_MAX_EDGE,
   VPE_SDR2HDR_MIN_EDGE
 } from './VideoColorRules';
@@ -28,6 +36,8 @@ export {
   ColorSurfaceKind,
   formatSdrColorApplyToast,
   formatSdrColorFallbackToast,
+  hasAnySdrColorHardwareSupport,
+  isSdrColorModeSelectable,
   isVpeResolutionEligible,
   normalizeSdrFullColorMode,
   PureColorPlan,
@@ -38,8 +48,14 @@ export {
   SDR_FULL_COLOR_MODES,
   SDR_FULL_COLOR_OFF,
   SDR_FULL_COLOR_VPE_BT2020,
+  SdrColorCapabilities,
+  sdrColorModeUnavailableReason,
+  sdrColorOptionBadge,
+  sdrFullColorSettingsValueText,
   sdrFullColorShortLabel,
   sdrFullColorStatusHint,
+  sdrFullColorToolboxStatusHint,
+  shouldShowPlayerToolboxSdrColor,
   VPE_SDR2HDR_MAX_EDGE,
   VPE_SDR2HDR_MIN_EDGE
 } from './VideoColorRules';
@@ -93,19 +109,32 @@ export interface ColorStageSyncOutcome {
 let cachedVpeSupportChecked: boolean = false;
 let cachedVpeSupportResult: boolean = false;
 
-export function isVpeSdr2HdrHardwareSupported(): boolean {
-  if (cachedVpeSupportChecked) {
+export function isVpeSdr2HdrHardwareSupported(forceRefresh: boolean = false): boolean {
+  if (cachedVpeSupportChecked && !forceRefresh) {
     return cachedVpeSupportResult;
   }
-  cachedVpeSupportChecked = true;
+  let ok: boolean = false;
+  let probeCompleted: boolean = false;
   try {
-    cachedVpeSupportResult = vrRender.isVpeSdr2HdrSupported() === true;
+    ok = vrRender.isVpeSdr2HdrSupported(forceRefresh) === true;
+    probeCompleted = true;
   } catch (err) {
-    cachedVpeSupportResult = false;
+    ok = false;
     DiagLog.record('COLOR', 'probe VPE support err=' + String(err));
   }
-  DiagLog.record('COLOR', 'probe VPE SDR2HDR supported=' + (cachedVpeSupportResult ? '1' : '0'));
-  return cachedVpeSupportResult;
+  if (probeCompleted) {
+    cachedVpeSupportChecked = true;
+    cachedVpeSupportResult = ok;
+  }
+  DiagLog.record('COLOR', 'probe VPE SDR2HDR supported=' + (ok ? '1' : '0') + (forceRefresh ? ' refresh=1' : ''));
+  return ok;
+}
+
+export function getSdrColorCapabilities(forceRefreshVpe: boolean = false): SdrColorCapabilities {
+  return {
+    aiHdrSupported: SafeArea.isDisplayAiHdrSupported(),
+    vpeHardwareSupported: isVpeSdr2HdrHardwareSupported(forceRefreshVpe)
+  };
 }
 
 export function resolveEffectiveColorPlan(

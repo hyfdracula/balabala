@@ -139,8 +139,18 @@ napi_value DestroySessionNapi(napi_env env, napi_callback_info info) {
     return nullptr;
 }
 
-napi_value IsVpeSdr2HdrSupportedNapi(napi_env env, napi_callback_info /*info*/) {
-    const bool ok = balabala_color::ColorSessionManager::Instance().IsVpeSdr2HdrSupported();
+napi_value IsVpeSdr2HdrSupportedNapi(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1] = {nullptr};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    bool forceRefresh = false;
+    if (argc >= 1 && args[0] != nullptr) {
+        napi_valuetype vtype = napi_undefined;
+        if (napi_typeof(env, args[0], &vtype) == napi_ok && vtype == napi_boolean) {
+            napi_get_value_bool(env, args[0], &forceRefresh);
+        }
+    }
+    const bool ok = balabala_color::ColorSessionManager::Instance().IsVpeSdr2HdrSupported(forceRefresh);
     napi_value result = nullptr;
     napi_get_boolean(env, ok, &result);
     return result;

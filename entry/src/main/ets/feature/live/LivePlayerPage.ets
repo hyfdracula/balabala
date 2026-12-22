@@ -6,7 +6,7 @@ import { HeroTransition } from '../../common/HeroTransition';
 import { InAppPipHandoff, InAppPipManager } from '../../common/InAppPip';
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { GLASS_STRENGTH_DEFAULT, Mat, PLAYER_GLASS_TIER_DEFAULT, PlayerGlassTier } from '../../common/Mat';
-import { Motion } from '../../common/Motion';
+import { ANIM_SPEED_BALANCED, Motion } from '../../common/Motion';
 import { DeviceGravityOrient, parseCutoutSnapshot, SafeArea } from '../../common/SafeArea';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
@@ -75,8 +75,13 @@ import {
   EffectiveColorPlan,
   formatSdrColorApplyToast,
   formatSdrColorFallbackToast,
+  getSdrColorCapabilities,
+  isSdrColorModeSelectable,
+  isVpeSdr2HdrHardwareSupported,
   normalizeSdrFullColorMode,
   SDR_FULL_COLOR_OFF,
+  SdrColorCapabilities,
+  sdrColorModeUnavailableReason,
   VideoColorStageHost
 } from '../../core/player/VideoColorController';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
@@ -105,6 +110,7 @@ import {
   geoPortraitStageHeight,
   geoResolveSplitDragStep,
   geoSplitStageWidth,
+  geoZoomResetPillTopY,
   normalizeWideSplitRatio,
   PlayerPanelMetrics,
   playerPanelMetricsEqual,
@@ -114,6 +120,7 @@ import {
 import {
   aspectLabelOf,
   autoRotateModeLabel,
+  formatVideoScale,
   fullscreenStatusItemsSummary,
   normalizeFullscreenClockMode,
   resolveAutoRotateMode
@@ -134,7 +141,7 @@ import {
   resolvePlayerGravityAutoFullscreen,
   resolvePlayerWindowAutoFullscreen
 } from '../player/PlayerAutoRotateRules';
-import { playerResolveDefaultAspectMode } from '../player/PlayerPureHelpers';
+import { playerResolveDefaultAspectMode, playerScalePresetLabel } from '../player/PlayerPureHelpers';
 import {
   applyFsStatusQuickSide,
   LiveControlMetrics,
@@ -164,7 +171,22 @@ import {
   BRIGHTNESS_HAPTIC_MIN,
   BrightnessHapticTracker,
   ClampedVerticalDragStep,
-  playerComputeClampedVerticalStep
+  playerCanPinchZoom,
+  playerClampVideoPan,
+  playerComputeClampedVerticalStep,
+  playerComputePinchZoomStep,
+  playerComputeZoomHudMetrics,
+  playerFinishPinchZoom,
+  playerIsInEdgeDeadzone,
+  playerIsVideoZoomed,
+  playerResolveVideoScalePreset,
+  playerShouldShowZoomResetPill,
+  VIDEO_ZOOM_POST_PINCH_GUARD_MS,
+  VideoPanPoint,
+  VideoPinchFinishResult,
+  VideoPinchStepResult,
+  VideoScalePresetResult,
+  ZoomHudMetrics
 } from '../player/PlayerGestureEngine';
 import { VolumeHapticTracker } from '../player/PlayerVolumeRules';
 import {
@@ -207,6 +229,7 @@ export struct LivePlayerPage {
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink(StorageKeys.PLAYER_GLASS_TIER) playerGlassTier: PlayerGlassTier = PLAYER_GLASS_TIER_DEFAULT;
   @StorageLink('playerControlsImmersive') playerControlsImmersive: boolean = PrefsStore.settings().playerControlsImmersive;
@@ -255,6 +278,11 @@ export struct LivePlayerPage {
   @State private videoMirrored: boolean = false;
   @State private aspectMode: string = playerResolveDefaultAspectMode(false);
   @State private videoScale: number = 1.0;
+  @State private videoPanX: number = 0;
+  @State private videoPanY: number = 0;
+  @State private isPinching: boolean = false;
+  @State private isZoomInteracting: boolean = false;
+  @State private zoomHudVisible: boolean = false;
 
   // 弹幕状态
   @State private danmakuOn: boolean = PrefsStore.settings().danmakuOn;
@@ -367,6 +395,21 @@ export struct LivePlayerPage {
   private gestureStartX: number = 0;
   private gestureKind: string = '';
   private gestureBaseVal: number = 0.5;
+  private pinchBaseScale: number = 1.0;
+  private pinchBasePanX: number = 0;
+  private pinchBasePanY: number = 0;
+  private pinchHitEdge: boolean = false;
+  private pinchLastSide: number = 0;
+  private lastPinchEndMs: number = 0;
+  private panDownX: number = 0;
+  private panDownY: number = 0;
+  private panDownValid: boolean = false;
+  private panBaseX: number = 0;
+  private panBaseY: number = 0;
+  private panStartOffsetX: number = 0;
+  private panStartOffsetY: number = 0;
+  private panPendingStartX: number = 0;
+  private panPendingStartY: number = 0;
   private brightnessVal: number = 0.5;
   private readonly brightHaptics: BrightnessHapticTracker = new BrightnessHapticTracker();
   private readonly volHaptics: VolumeHapticTracker = new VolumeHapticTracker();
@@ -539,10 +582,201 @@ export struct LivePlayerPage {
     if (Math.abs(nextH - this.stageH) >= 1) {
       this.stageH = nextH;
     }
+    this.clampVideoPan();
   }
 
   private renderVideoBox(): VideoRenderBox {
     return computeVideoRenderBox(this.effectiveStageW(), this.effectiveStageH(), this.videoW, this.videoH, this.aspectMode);
+  }
+
+  private isVideoZoomed(): boolean {
+    return playerIsVideoZoomed(this.videoScale);
+  }
+
+  private zoomMetrics(): ZoomHudMetrics {
+    return playerComputeZoomHudMetrics(this.videoScale);
+  }
+
+  private clampVideoPan(scale: number = this.videoScale): void {
+    const box: VideoRenderBox = this.renderVideoBox();
+    const next: VideoPanPoint = playerClampVideoPan(
+      this.videoPanX,
+      this.videoPanY,
+      box.w,
+      box.h,
+      this.effectiveStageW(),
+      this.effectiveStageH(),
+      scale
+    );
+    if (next.x !== this.videoPanX) {
+      this.videoPanX = next.x;
+    }
+    if (next.y !== this.videoPanY) {
+      this.videoPanY = next.y;
+    }
+  }
+
+  private showZoomHud(autoHideDelayMs: number = 0): void {
+    this.sessionScope.cancelPage('live_hud');
+    this.hudVisible = false;
+    this.sessionScope.cancelPage('live_zoom_hud');
+    this.zoomHudVisible = true;
+    if (autoHideDelayMs > 0) {
+      this.scheduleHideZoomHud(autoHideDelayMs);
+    }
+  }
+
+  private scheduleHideZoomHud(delayMs: number = 850): void {
+    this.sessionScope.schedulePage('live_zoom_hud', delayMs, () => {
+      if (!this.pageDisposed) {
+        this.zoomHudVisible = false;
+      }
+    });
+  }
+
+  private hideZoomHudNow(): void {
+    this.sessionScope.cancelPage('live_zoom_hud');
+    this.zoomHudVisible = false;
+  }
+
+  private resetVideoZoom(flashHud: boolean = false): void {
+    this.isPinching = false;
+    this.isZoomInteracting = false;
+    this.videoScale = 1.0;
+    this.videoPanX = 0;
+    this.videoPanY = 0;
+    if (flashHud) {
+      this.showZoomHud(700);
+    } else {
+      this.hideZoomHudNow();
+    }
+  }
+
+  private applyVideoScalePreset(target: number): void {
+    const box: VideoRenderBox = this.renderVideoBox();
+    const res: VideoScalePresetResult = playerResolveVideoScalePreset(
+      target,
+      this.videoScale,
+      this.videoPanX,
+      this.videoPanY,
+      box.w,
+      box.h,
+      this.effectiveStageW(),
+      this.effectiveStageH()
+    );
+    if (res.action === 'reset') {
+      Haptics.soft();
+      this.resetVideoZoom(true);
+      Toast.playerInfo('已还原 1.0x 画面');
+      return;
+    }
+    this.isPinching = false;
+    this.isZoomInteracting = false;
+    this.videoScale = res.scale;
+    this.videoPanX = res.panX;
+    this.videoPanY = res.panY;
+    if (res.action === 'recenter') {
+      Haptics.soft();
+      Toast.playerInfo('已居中复位画面位置');
+    } else {
+      Haptics.tick();
+      Toast.playerInfo('已缩放至 ' + playerScalePresetLabel(res.scale) + '，可单指拖动平移');
+    }
+    this.showZoomHud(900);
+  }
+
+  private cancelDragForPinch(): void {
+    this.gestureKind = '';
+    this.brightHaptics.reset();
+    this.volHaptics.reset();
+    this.sessionScope.cancelPage('live_hud');
+    this.hudVisible = false;
+  }
+
+  private finishPinchZoom(): void {
+    if (!this.isPinching) {
+      return;
+    }
+    this.isPinching = false;
+    this.isZoomInteracting = false;
+    this.lastPinchEndMs = Date.now();
+    const box: VideoRenderBox = this.renderVideoBox();
+    const res: VideoPinchFinishResult = playerFinishPinchZoom(
+      this.videoScale,
+      this.videoPanX,
+      this.videoPanY,
+      box.w,
+      box.h,
+      this.effectiveStageW(),
+      this.effectiveStageH()
+    );
+    if (res.shouldTickHaptic) {
+      Haptics.tick();
+    }
+    this.videoScale = res.scale;
+    this.videoPanX = res.panX;
+    this.videoPanY = res.panY;
+    this.scheduleHideZoomHud();
+  }
+
+  /** 统一清理中断/旋转/切后台/锁屏残留的瞬态手势与缩放锁态，防止拖屏或双指缩放卡死 */
+  private resetTransientGestureState(): void {
+    this.cancelDragForPinch();
+    if (this.isPinching) {
+      this.isPinching = false;
+      this.isZoomInteracting = false;
+      this.clampVideoPan();
+      this.scheduleHideZoomHud();
+    } else if (this.isZoomInteracting) {
+      this.isZoomInteracting = false;
+    }
+    this.panDownValid = false;
+  }
+
+  private resolvePanStartPoint(ev: GestureEvent, curStageW: number, curStageH: number): number[] {
+    if (this.panDownValid && Number.isFinite(this.panDownX) && Number.isFinite(this.panDownY)) {
+      return [this.panDownX, this.panDownY];
+    }
+    if (ev.fingerList !== undefined) {
+      for (let i = 0; i < ev.fingerList.length; i++) {
+        const f: FingerInfo | undefined = ev.fingerList[i];
+        if (f !== undefined && Number.isFinite(f.localX) && Number.isFinite(f.localY)) {
+          return [f.localX, f.localY];
+        }
+      }
+    }
+    return [curStageW * 0.5, curStageH * 0.5];
+  }
+
+  private beginLiveVerticalGesture(startX: number, offsetY: number, curStageW: number): void {
+    this.gestureStartX = startX;
+    this.gestureStartY = offsetY;
+    this.gestureKind = startX < curStageW * 0.5 ? 'bright' : 'vol';
+    if (this.gestureKind === 'bright') {
+      this.brightnessVal = Math.max(
+        BRIGHTNESS_HAPTIC_MIN,
+        Math.min(BRIGHTNESS_HAPTIC_MAX, SafeArea.getScreenBrightness(this.brightnessVal))
+      );
+      this.gestureBaseVal = this.brightnessVal;
+      this.brightHaptics.begin(this.brightnessVal);
+    } else {
+      this.volumeVal = Math.max(0.0, Math.min(1.0, this.volumeVal));
+      this.gestureBaseVal = this.volumeVal;
+      this.volHaptics.begin(this.volumeVal);
+    }
+  }
+
+  private shouldShowZoomResetPill(): boolean {
+    const mode: string = this.playbackRev >= 0 ? PrefsStore.settings().pinchZoomMode : 'free';
+    return playerShouldShowZoomResetPill(
+      this.videoScale,
+      this.screenLocked,
+      this.audioOnlyMode,
+      this.isPinching,
+      mode,
+      this.controlsVisible,
+      false
+    );
   }
 
   private isControlsImmersiveActive(): boolean {
@@ -584,7 +818,7 @@ export struct LivePlayerPage {
       return;
     }
     if (this.windowRotating) {
-      this.gestureKind = '';
+      this.resetTransientGestureState();
       this.brightHaptics.reset();
       this.volHaptics.reset();
       this.beginOrientationTransition(480);
@@ -678,7 +912,7 @@ export struct LivePlayerPage {
     if (!this.pageActive || this.pageDisposed) {
       return;
     }
-    this.gestureKind = '';
+    this.resetTransientGestureState();
     if (this.avCtrl !== null) {
       const effectivePlaying: boolean = this.avCtrl.isEffectiveUiPlaying();
       this.isPlaying = effectivePlaying;
@@ -758,6 +992,11 @@ export struct LivePlayerPage {
   private applySdrFullColorMode(mode: string): void {
     const normalized: string = normalizeSdrFullColorMode(mode);
     Haptics.tick();
+    const caps: SdrColorCapabilities = getSdrColorCapabilities();
+    if (!isSdrColorModeSelectable(normalized, caps)) {
+      Toast.playerInfo(sdrColorModeUnavailableReason(normalized, caps));
+      return;
+    }
     this.colorHost.resetFailures();
     const nextCfg: AppSettings = PrefsStore.settings();
     nextCfg.sdrFullColorMode = normalized;
@@ -930,6 +1169,7 @@ export struct LivePlayerPage {
   }
 
   private showHudTip(text: string): void {
+    this.hideZoomHudNow();
     this.hudLabel = text;
     this.hudVisible = true;
     this.sessionScope.schedulePage('live_hud', 950, () => {
@@ -956,7 +1196,7 @@ export struct LivePlayerPage {
   }
 
   private toggleScreenLock(): void {
-    this.gestureKind = '';
+    this.resetTransientGestureState();
     this.brightHaptics.reset();
     this.volHaptics.reset();
     Haptics.toggle(!this.screenLocked);
@@ -1254,6 +1494,7 @@ export struct LivePlayerPage {
     }
     this.isFullscreen = false;
     this.screenLocked = false;
+    this.resetVideoZoom(false);
     this.syncStageDimensions();
     AppStorage.setOrCreate('playerFullscreenActive', false);
     this.refreshLivePanelMetrics(true);
@@ -1313,7 +1554,7 @@ export struct LivePlayerPage {
     if (this.isFullscreen === targetFullscreen) {
       return;
     }
-    this.gestureKind = '';
+    this.resetTransientGestureState();
     this.brightHaptics.reset();
     this.volHaptics.reset();
     if (this.splitDragStageW > 0) {
@@ -1378,6 +1619,7 @@ export struct LivePlayerPage {
     this.isFullscreen = targetFullscreen;
     if (!targetFullscreen) {
       this.screenLocked = false;
+      this.resetVideoZoom(false);
     }
     this.syncStageDimensions();
     AppStorage.setOrCreate('playerFullscreenActive', targetFullscreen);
@@ -2477,6 +2719,7 @@ export struct LivePlayerPage {
     this.exitingToMiniWindow = true;
     this.popCommitted = true;
     this.pageActive = false;
+    this.resetTransientGestureState();
     this.clearPendingFullscreenTimers();
     SafeArea.stopGravityRotationWatch(this.playerOrientToken);
     Haptics.tap();
@@ -2653,6 +2896,7 @@ export struct LivePlayerPage {
       }
     }
     this.syncColorDisplayState();
+    this.clampVideoPan();
     if (wasPortrait !== nowPortrait && this.pageActive && !this.pageDisposed && !this.popCommitted) {
       const cfg: AppSettings = PrefsStore.settings();
       void SafeArea.syncPlayerAutoRotatePolicy(cfg.autoRotatePlayer, this.isFullscreen, nowPortrait);
@@ -2763,7 +3007,7 @@ export struct LivePlayerPage {
     this.pageDisposed = true;
     this.pageActive = false;
     this.splitDragStageW = -1;
-    this.gestureKind = '';
+    this.resetTransientGestureState();
     this.brightHaptics.reset();
     this.volHaptics.reset();
     this.teardownLiveResources();
@@ -2911,6 +3155,8 @@ export struct LivePlayerPage {
       isHdrActive: false,
       sdrFullColorMode: this.playbackRev >= 0 ? PrefsStore.settings().sdrFullColorMode : SDR_FULL_COLOR_OFF,
       sdrFullColorEffective: this.colorPlan.effectiveMode,
+      aiHdrSupported: SafeArea.isDisplayAiHdrSupported(),
+      vpeHardwareSupported: isVpeSdr2HdrHardwareSupported(),
       playbackSpeed: 1.0,
       videoW: this.videoW,
       videoH: this.videoH,
@@ -2919,7 +3165,7 @@ export struct LivePlayerPage {
       screenLocked: this.screenLocked,
       keepScreenOn: this.playbackRev >= 0 ? PrefsStore.settings().keepScreenOn : true,
       vrModeActive: false,
-      isVideoZoomed: Math.abs(this.videoScale - 1.0) > 0.02,
+      isVideoZoomed: this.isVideoZoomed(),
       videoScale: this.videoScale,
       isCasting: this.castState.protocol !== 'none',
       videoMirrored: this.videoMirrored,
@@ -2954,7 +3200,7 @@ export struct LivePlayerPage {
         Haptics.tick();
         this.userOverrodeAspectInVideo = true;
         this.aspectMode = m;
-        this.videoScale = 1.0;
+        this.resetVideoZoom(false);
         const cfg: AppSettings = PrefsStore.settings();
         if (cfg.lockAspectRatio) {
           if (geoIsPortraitVideo(this.videoW, this.videoH)) {
@@ -2971,8 +3217,7 @@ export struct LivePlayerPage {
         this.applySdrFullColorMode(mode);
       },
       onApplyVideoScalePreset: (sc: number) => {
-        Haptics.tick();
-        this.videoScale = Math.max(0.25, Math.min(3.0, sc));
+        this.applyVideoScalePreset(sc);
       },
       onOpenCast: () => {
         this.moreSheetOpen = false;
@@ -2983,6 +3228,7 @@ export struct LivePlayerPage {
       onToggleAudioOnly: () => {
         Haptics.tap();
         this.moreSheetOpen = false;
+        this.resetTransientGestureState();
         this.audioOnlyMode = !this.audioOnlyMode;
         this.syncColorDisplayState();
         this.syncKeepScreenOn(false);
@@ -3324,6 +3570,90 @@ export struct LivePlayerPage {
     }
   }
 
+  @Builder
+  liveZoomHud() {
+    WithTheme({ colorMode: ThemeColorMode.DARK }) {
+      Row({ space: 10 }) {
+        SymbolGlyph($r('sys.symbol.magnifyingglass'))
+          .fontSize(16)
+          .fontColor(['#FFFFFF'])
+
+        Stack({ alignContent: Alignment.Center }) {
+          Row()
+            .width(104)
+            .height(4)
+            .borderRadius(2)
+            .backgroundColor('#6BFFFFFF')
+            .border({ width: 0.5, color: '#33000000' })
+          Row()
+            .width(1.5)
+            .height(8)
+            .borderRadius(1)
+            .backgroundColor('#C4FFFFFF')
+          if (this.zoomMetrics().barWidth > 0) {
+            Row()
+              .width(this.zoomMetrics().barWidth)
+              .height(4)
+              .borderRadius(2)
+              .backgroundColor(Tokens.accent)
+              .position({ x: this.zoomMetrics().barStartX, y: 2 })
+          }
+        }
+        .width(104)
+        .height(8)
+
+        Text(formatVideoScale(this.videoScale))
+          .fontSize(this.isFullscreen ? 14 : 13)
+          .maxFontScale(1.15)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(!this.isVideoZoomed() ? Tokens.accent : '#FFFFFF')
+          .textShadow({ radius: 2.5, color: '#CC000000', offsetX: 0, offsetY: 1 })
+          .width(46)
+          .textAlign(TextAlign.End)
+      }
+      .id('live_zoom_hud')
+      .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+      .borderRadius(Tokens.rPill)
+      .backgroundColor('#CC000000')
+      .border({ width: 0.5, color: '#38FFFFFF' })
+      .alignItems(VerticalAlign.Center)
+      .hitTestBehavior(HitTestMode.None)
+    }
+  }
+
+  @Builder
+  liveZoomResetPill() {
+    WithTheme({ colorMode: ThemeColorMode.DARK }) {
+      Row({ space: 5 }) {
+        SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+          .fontSize(12)
+          .maxFontScale(1.15)
+          .fontColor(['#FFFFFF'])
+        Text(formatVideoScale(this.videoScale) + ' · 还原')
+          .fontSize(11.5)
+          .maxFontScale(1.15)
+          .maxLines(1)
+          .fontWeight(FontWeight.Medium)
+          .fontColor('#FFFFFF')
+      }
+      .id('live_zoom_reset_pill')
+      .accessibilityText('还原画面缩放')
+      .padding({ left: 11, right: 12, top: 6, bottom: 6 })
+      .borderRadius(Tokens.rPill)
+      .backgroundColor('#B8000000')
+      .border({ width: 0.5, color: '#38FFFFFF' })
+      .alignItems(VerticalAlign.Center)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+      .onClick(() => {
+        Haptics.soft();
+        this.resetVideoZoom(true);
+        if (this.controlsVisible) {
+          this.scheduleHideControls();
+        }
+      })
+    }
+  }
+
   build() {
     NavDestination() {
       Stack({ alignContent: Alignment.TopStart }) {
@@ -3361,22 +3691,26 @@ export struct LivePlayerPage {
                   this.handleColorPipelineFallback(kind);
                 }
               })
+                .scale({ x: this.videoMirrored ? -this.videoScale : this.videoScale, y: this.videoScale })
+                .translate({ x: this.videoPanX, y: this.videoPanY })
+                .animation((this.isZoomInteracting || this.isOrientationTransitioning || this.windowRotating) ? null : Motion.flagshipSpring(0, this.animationSpeed))
                 .width(this.renderVideoBox().w)
                 .height(this.renderVideoBox().h)
-                .scale({ x: this.videoMirrored ? -this.videoScale : this.videoScale, y: this.videoScale })
             } else {
               XComponent({
                 id: 'live_video_surface',
                 type: XComponentType.SURFACE,
                 controller: this.xController
               })
-                .width(this.renderVideoBox().w)
-                .height(this.renderVideoBox().h)
-                .hdrBrightness(this.colorPlan.hdrBrightness, this.colorPlan.hdrType)
                 .scale({
                   x: this.videoMirrored ? -this.videoScale : this.videoScale,
                   y: this.videoScale
                 })
+                .translate({ x: this.videoPanX, y: this.videoPanY })
+                .animation((this.isZoomInteracting || this.isOrientationTransitioning || this.windowRotating) ? null : Motion.flagshipSpring(0, this.animationSpeed))
+                .width(this.renderVideoBox().w)
+                .height(this.renderVideoBox().h)
+                .hdrBrightness(this.colorPlan.hdrBrightness, this.colorPlan.hdrType)
                 .onLoad(() => {
                   this.surfaceId = this.xController.getXComponentSurfaceId();
                   if (this.colorPlan.surfaceKind === 'direct' && this.avCtrl !== null && !this.avCtrl.isDisposed() && this.surfaceId !== '') {
@@ -3471,85 +3805,239 @@ export struct LivePlayerPage {
             .padding({ top: this.danmakuTopSafePad() })
             .hitTestBehavior(HitTestMode.None)
 
-          // 触控与亮度/音量手势层
+          // 触控与双指缩放 / 缩放平移 / 亮度与音量手势层
           Column()
+            .id('live_stage_gesture_layer')
             .width('100%')
             .height('100%')
             .backgroundColor(Color.Transparent)
-            .onClick(() => {
-              this.toggleControls();
+            .onTouch((ev: TouchEvent) => {
+              if (ev.type === TouchType.Cancel) {
+                this.resetTransientGestureState();
+                return;
+              }
+              if (ev.touches.length === 0) {
+                if (ev.type === TouchType.Up) {
+                  if (this.isPinching) {
+                    this.finishPinchZoom();
+                  }
+                  this.panDownValid = false;
+                }
+                return;
+              }
+              const x: number = ev.touches[0].x;
+              const y: number = ev.touches[0].y;
+              if (ev.type === TouchType.Down) {
+                if (ev.touches.length === 1) {
+                  if (this.isPinching) {
+                    this.finishPinchZoom();
+                  }
+                  if (this.gestureKind !== '') {
+                    this.cancelDragForPinch();
+                  }
+                  this.panDownX = x;
+                  this.panDownY = y;
+                  this.panDownValid = Number.isFinite(x) && Number.isFinite(y);
+                } else {
+                  this.panDownValid = false;
+                }
+              } else if (ev.type === TouchType.Up) {
+                if (ev.touches.length <= 1) {
+                  if (this.isPinching) {
+                    this.finishPinchZoom();
+                  }
+                  this.panDownValid = false;
+                }
+              }
+            })
+            .onGestureRecognizerJudgeBegin((_event: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
+              const gType: GestureControl.GestureType = current.getType();
+              if (gType === GestureControl.GestureType.PINCH_GESTURE) {
+                if (!playerCanPinchZoom(this.screenLocked, this.audioOnlyMode, PrefsStore.settings().pinchZoomOn)) {
+                  return GestureJudgeResult.REJECT;
+                }
+              }
+              return GestureJudgeResult.CONTINUE;
             })
             .gesture(
               GestureGroup(GestureMode.Parallel,
-                TapGesture({ count: 2 }).onAction(() => {
-                  if (!this.screenLocked && this.avCtrl !== null) {
-                    Haptics.tick();
-                    this.handleLiveUserPlayPause();
-                  }
-                }),
-                PanGesture({ direction: PanDirection.Vertical, distance: 12 })
-                  .onActionStart((ev: GestureEvent) => {
-                    if (this.screenLocked) {
+                GestureGroup(GestureMode.Exclusive,
+                  TapGesture({ count: 2 }).onAction(() => {
+                    if (!this.isPinching && !this.screenLocked && this.avCtrl !== null) {
+                      Haptics.tick();
+                      this.handleLiveUserPlayPause();
+                    }
+                  }),
+                  TapGesture({ count: 1 }).onAction(() => {
+                    if (this.isPinching || (Date.now() - this.lastPinchEndMs) < VIDEO_ZOOM_POST_PINCH_GUARD_MS) {
                       return;
                     }
-                    this.gestureStartX = ev.fingerList.length > 0 ? ev.fingerList[0].localX : 0;
-                    this.gestureStartY = ev.offsetY;
-                    this.gestureKind = this.gestureStartX < this.effectiveStageW() * 0.5 ? 'bright' : 'vol';
-                    if (this.gestureKind === 'bright') {
-                      this.brightnessVal = Math.max(
-                        BRIGHTNESS_HAPTIC_MIN,
-                        Math.min(BRIGHTNESS_HAPTIC_MAX, SafeArea.getScreenBrightness(this.brightnessVal))
+                    this.toggleControls();
+                  }),
+                  PanGesture({ fingers: 1, direction: PanDirection.All, distance: 8 })
+                    .onActionStart((ev: GestureEvent) => {
+                      if (this.screenLocked || this.isPinching) {
+                        this.gestureKind = '';
+                        return;
+                      }
+                      const curStageW: number = this.effectiveStageW();
+                      const curStageH: number = this.effectiveStageH();
+                      const pt: number[] = this.resolvePanStartPoint(ev, curStageW, curStageH);
+                      const startX: number = pt[0];
+                      const startY: number = pt[1];
+                      // 无论缩小（如 0.25x）还是放大状态，单指拖动均可直接平移画面
+                      if (this.isVideoZoomed() && !this.audioOnlyMode) {
+                        this.gestureKind = 'pan';
+                        this.isZoomInteracting = true;
+                        this.panBaseX = this.videoPanX;
+                        this.panBaseY = this.videoPanY;
+                        this.panStartOffsetX = ev.offsetX;
+                        this.panStartOffsetY = ev.offsetY;
+                        return;
+                      }
+                      if ((Date.now() - this.lastPinchEndMs) < VIDEO_ZOOM_POST_PINCH_GUARD_MS) {
+                        this.gestureKind = '';
+                        return;
+                      }
+                      this.hideZoomHudNow();
+                      if (playerIsInEdgeDeadzone(startX, startY, curStageW, curStageH)) {
+                        this.gestureKind = '';
+                        return;
+                      }
+                      if (Math.abs(ev.offsetX) >= Math.abs(ev.offsetY) * 0.85) {
+                        this.gestureKind = 'pending';
+                        this.panPendingStartX = startX;
+                        this.panPendingStartY = startY;
+                        return;
+                      }
+                      this.beginLiveVerticalGesture(startX, ev.offsetY, curStageW);
+                    })
+                    .onActionUpdate((ev: GestureEvent) => {
+                      if (this.screenLocked || this.isPinching || this.gestureKind === '') {
+                        return;
+                      }
+                      if (this.gestureKind === 'pan') {
+                        const box: VideoRenderBox = this.renderVideoBox();
+                        const clamped: VideoPanPoint = playerClampVideoPan(
+                          this.panBaseX + (ev.offsetX - this.panStartOffsetX),
+                          this.panBaseY + (ev.offsetY - this.panStartOffsetY),
+                          box.w,
+                          box.h,
+                          this.effectiveStageW(),
+                          this.effectiveStageH(),
+                          this.videoScale
+                        );
+                        this.videoPanX = clamped.x;
+                        this.videoPanY = clamped.y;
+                        return;
+                      }
+                      if (this.gestureKind === 'pending') {
+                        if (Math.abs(ev.offsetX) >= 14 || Math.abs(ev.offsetY) >= 14) {
+                          if (Math.abs(ev.offsetX) < Math.abs(ev.offsetY) * 0.85) {
+                            this.beginLiveVerticalGesture(this.panPendingStartX, ev.offsetY, this.effectiveStageW());
+                          } else {
+                            this.gestureKind = '';
+                          }
+                        }
+                        return;
+                      }
+                      const minVal: number = this.gestureKind === 'bright' ? BRIGHTNESS_HAPTIC_MIN : 0.0;
+                      const step: ClampedVerticalDragStep = playerComputeClampedVerticalStep(
+                        this.gestureBaseVal,
+                        ev.offsetY,
+                        this.gestureStartY,
+                        Math.max(180, this.effectiveStageH() * 0.75),
+                        minVal,
+                        1.0
                       );
-                      this.gestureBaseVal = this.brightnessVal;
-                      this.brightHaptics.begin(this.brightnessVal);
-                    } else {
-                      this.volumeVal = Math.max(0.0, Math.min(1.0, this.volumeVal));
-                      this.gestureBaseVal = this.volumeVal;
-                      this.volHaptics.begin(this.volumeVal);
+                      this.gestureBaseVal = step.nextAnchorVal;
+                      this.gestureStartY = step.nextAnchorOffsetY;
+                      const nextVal: number = step.value;
+                      if (this.gestureKind === 'bright') {
+                        this.brightnessVal = nextVal;
+                        void SafeArea.setScreenBrightness(nextVal);
+                        const brightCfg: AppSettings = PrefsStore.settings();
+                        if (this.brightHaptics.update(nextVal, brightCfg.haptics, brightCfg.brightnessHaptics)) {
+                          Haptics.tick();
+                        }
+                        this.showHudTip('亮度 ' + Math.round(nextVal * 100) + '%');
+                      } else {
+                        this.volumeVal = nextVal;
+                        this.avCtrl?.setVolume(nextVal);
+                        if (this.volHaptics.update(nextVal, Date.now(), PrefsStore.settings().haptics)) {
+                          Haptics.tick();
+                        }
+                        this.showHudTip('音量 ' + Math.round(nextVal * 100) + '%');
+                      }
+                    })
+                    .onActionEnd(() => {
+                      if (this.gestureKind === 'pan' && !this.isPinching) {
+                        this.isZoomInteracting = false;
+                      }
+                      this.gestureKind = '';
+                      this.brightHaptics.reset();
+                      this.volHaptics.reset();
+                    })
+                    .onActionCancel(() => {
+                      if (this.gestureKind === 'pan' && !this.isPinching) {
+                        this.isZoomInteracting = false;
+                      }
+                      this.gestureKind = '';
+                      this.brightHaptics.reset();
+                      this.volHaptics.reset();
+                    })
+                ),
+                PinchGesture({ fingers: 2, distance: 12 })
+                  .onActionStart(() => {
+                    if (!playerCanPinchZoom(this.screenLocked, this.audioOnlyMode, PrefsStore.settings().pinchZoomOn)) {
+                      this.isPinching = false;
+                      return;
                     }
+                    this.cancelDragForPinch();
+                    this.isPinching = true;
+                    this.isZoomInteracting = true;
+                    this.pinchBaseScale = this.videoScale;
+                    this.pinchBasePanX = this.videoPanX;
+                    this.pinchBasePanY = this.videoPanY;
+                    this.pinchHitEdge = false;
+                    this.pinchLastSide = this.videoScale < 1.0 ? -1 : (this.videoScale > 1.0 ? 1 : 0);
+                    this.showZoomHud(0);
                   })
                   .onActionUpdate((ev: GestureEvent) => {
-                    if (this.screenLocked || this.gestureKind === '') {
+                    if (!this.isPinching || !playerCanPinchZoom(this.screenLocked, this.audioOnlyMode, PrefsStore.settings().pinchZoomOn)) {
                       return;
                     }
-                    const minVal: number = this.gestureKind === 'bright' ? BRIGHTNESS_HAPTIC_MIN : 0.0;
-                    const step: ClampedVerticalDragStep = playerComputeClampedVerticalStep(
-                      this.gestureBaseVal,
-                      ev.offsetY,
-                      this.gestureStartY,
-                      Math.max(180, this.effectiveStageH() * 0.75),
-                      minVal,
-                      1.0
-                    );
-                    this.gestureBaseVal = step.nextAnchorVal;
-                    this.gestureStartY = step.nextAnchorOffsetY;
-                    const nextVal: number = step.value;
-                    if (this.gestureKind === 'bright') {
-                      this.brightnessVal = nextVal;
-                      void SafeArea.setScreenBrightness(nextVal);
-                      const brightCfg: AppSettings = PrefsStore.settings();
-                      if (this.brightHaptics.update(nextVal, brightCfg.haptics, brightCfg.brightnessHaptics)) {
-                        Haptics.tick();
-                      }
-                      this.showHudTip('亮度 ' + Math.round(nextVal * 100) + '%');
-                    } else {
-                      this.volumeVal = nextVal;
-                      this.avCtrl?.setVolume(nextVal);
-                      if (this.volHaptics.update(nextVal, Date.now(), PrefsStore.settings().haptics)) {
-                        Haptics.tick();
-                      }
-                      this.showHudTip('音量 ' + Math.round(nextVal * 100) + '%');
+                    const box: VideoRenderBox = this.renderVideoBox();
+                    const step: VideoPinchStepResult = playerComputePinchZoomStep({
+                      baseScale: this.pinchBaseScale,
+                      basePanX: this.pinchBasePanX,
+                      basePanY: this.pinchBasePanY,
+                      gestureScale: ev.scale,
+                      renderW: box.w,
+                      renderH: box.h,
+                      stageW: this.effectiveStageW(),
+                      stageH: this.effectiveStageH(),
+                      prevHitEdge: this.pinchHitEdge,
+                      prevSide: this.pinchLastSide
+                    });
+                    if (!step.valid) {
+                      return;
                     }
+                    this.pinchHitEdge = step.hitEdge;
+                    this.pinchLastSide = step.nextSide;
+                    if (step.shouldTickHaptic) {
+                      Haptics.tick();
+                    }
+                    this.videoScale = step.scale;
+                    this.videoPanX = step.panX;
+                    this.videoPanY = step.panY;
+                    this.zoomHudVisible = true;
                   })
                   .onActionEnd(() => {
-                    this.gestureKind = '';
-                    this.brightHaptics.reset();
-                    this.volHaptics.reset();
+                    this.finishPinchZoom();
                   })
                   .onActionCancel(() => {
-                    this.gestureKind = '';
-                    this.brightHaptics.reset();
-                    this.volHaptics.reset();
+                    this.finishPinchZoom();
                   })
               )
             )
@@ -3601,6 +4089,11 @@ export struct LivePlayerPage {
               .backgroundColor('#BD000000')
               .border({ width: 0.5, color: '#38FFFFFF' })
               .hitTestBehavior(HitTestMode.None)
+          }
+
+          // 双指缩放倍率 HUD（0.25x <-> 1.0x <-> 4.0x 对数刻度）
+          if (this.zoomHudVisible && !this.hudVisible && !this.audioOnlyMode) {
+            this.liveZoomHud()
           }
 
           // 全屏常驻状态胶囊（时间 / 电量 / 网络）
@@ -3657,6 +4150,27 @@ export struct LivePlayerPage {
               this.toggleScreenLock();
             })
           }
+
+          // 双指缩放一键复位胶囊（支持缩小与放大双向复位；PiliPlus 模式常驻，自由模式随控制栏显隐）
+          if (this.shouldShowZoomResetPill()) {
+            Row() {
+              this.liveZoomResetPill()
+            }
+            .width('100%')
+            .justifyContent(FlexAlign.Center)
+            .position({
+              x: 0,
+              y: geoZoomResetPillTopY(
+                this.controlsVisible,
+                false,
+                this.isFullscreen,
+                this.isFullscreen,
+                resolveLiveFsTopPad(this.isFullscreen, this.isLandscapeFullscreen(), this.topInset, this.liveLayout()),
+                this.danmakuTopSafePad()
+              )
+            })
+            .hitTestBehavior(HitTestMode.Transparent)
+          }
         }
         .width(this.isWideSplitLayout() ? this.splitStageWidth() : '100%')
         .height((this.isFullscreen || this.isWideSplitLayout()) ? '100%' : this.portraitStageHeight())
@@ -3674,6 +4188,7 @@ export struct LivePlayerPage {
           if (Math.abs(nh - this.stageH) >= 1) {
             this.stageH = nh;
           }
+          this.clampVideoPan();
         })
 
         // 2. 下半区 / 右栏：实时弹幕聊天室、SC 栏、主播信息与发送条（全屏切换时以 Visibility.None 保活 + 冻结面板快照 + 零拷贝数据仓，消除旋转重建掉帧）
@@ -3945,6 +4460,7 @@ export struct LivePlayerPage {
               this.stageW = nextW;
             }
             this.refreshLivePanelMetrics(false);
+            this.clampVideoPan();
           },
           onResizeEnd: (finalRatio: number, snapped: boolean) => {
             this.commitSplitResize(finalRatio, snapped);
@@ -3956,6 +4472,7 @@ export struct LivePlayerPage {
               this.stageW = nextW;
             }
             this.refreshLivePanelMetrics(false);
+            this.clampVideoPan();
           },
           onResizeReset: () => {
             this.resetSplitResizeToDefault();
@@ -3975,7 +4492,7 @@ export struct LivePlayerPage {
     .backgroundColor(this.isFullscreen ? '#000000' : Tokens.bg)
     .onShown(() => {
       this.pageActive = true;
-      this.gestureKind = '';
+      this.resetTransientGestureState();
       if (this.avCtrl !== null) {
         const effectivePlaying: boolean = this.avCtrl.isEffectiveUiPlaying();
         this.isPlaying = effectivePlaying;
@@ -4011,12 +4528,12 @@ export struct LivePlayerPage {
     })
     .onHidden((reason?: VisibilityChangeReason) => {
       if (reason === VisibilityChangeReason.CONTENT_COVER) {
-        this.gestureKind = '';
+        this.resetTransientGestureState();
         this.brightHaptics.reset();
         this.volHaptics.reset();
         return;
       }
-      this.gestureKind = '';
+      this.resetTransientGestureState();
       this.brightHaptics.reset();
       this.volHaptics.reset();
       SafeArea.stopGravityRotationWatch(this.playerOrientToken);

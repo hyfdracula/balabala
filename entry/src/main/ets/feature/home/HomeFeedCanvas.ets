@@ -48,7 +48,7 @@ import {
   UpSpaceRouteParam,
   VideoCardItem
 } from '../../common/Types';
-import { BiliFeedApi, FeedResult } from '../../core/api/BiliFeedApi';
+import { BangumiFeedResult, BiliFeedApi, FeedResult } from '../../core/api/BiliFeedApi';
 import { BiliUpSpaceApi } from '../../core/api/BiliUpSpaceApi';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
@@ -70,6 +70,18 @@ import {
   setTopBarHidden,
   TopBarScrollTracker
 } from '../shell/ShellTopBar';
+import {
+  evaluatePagedLoadMoreStep,
+  FeedFooterState,
+  HOME_LOAD_MORE_ERROR_COOLDOWN_MS,
+  HOME_LOAD_MORE_MAX_AUTO_ADVANCE_PAGES,
+  isLoadMoreAutoCooldownActive,
+  PagedLoadMoreStepDecision,
+  resolveCachedPageNum,
+  resolveFeedFooterState,
+  shouldTriggerBottomLoadMore,
+  shouldTriggerFrameBeginLoadMore
+} from './HomeFeedLoadMoreRules';
 import {
   applyVideoNotInterested,
   CardRect,
@@ -238,6 +250,8 @@ export struct HomeFeedCanvas {
   @State private refreshing: boolean = false;
   @State private loadingMore: boolean = false;
   @State private followLiveHasMore: boolean = false;
+  @State private channelHasMore: boolean = true;
+  @State private loadMoreError: string = '';
   @State private errorMsg: string = '';
   @State private failedHeroCoverUrls: string[] = [];
   @State private windowStart: number = 0;
@@ -249,6 +263,7 @@ export struct HomeFeedCanvas {
   private heroCoverLatched: Map<string, string> = new Map<string, string>();
   private scrollViewportH: number = 720;
   private lastPrefetchLoadMoreAt: number = 0;
+  private loadMoreAutoCooldownUntil: number = 0;
   private hasLoadedOnce: boolean = false;
   private firstRcmdLoaded: boolean = false;
   private pageNum: number = 1;
@@ -554,6 +569,10 @@ export struct HomeFeedCanvas {
       const cachedBgm: BangumiCardItem[] | undefined = this.sharedBangumiCache.get(this.subIdNum);
       if (cachedBgm !== undefined && cachedBgm.length > 0) {
         this.bangumis = cachedBgm.slice();
+        this.pageNum = resolveCachedPageNum(cachedBgm.length, 21);
+        this.channelHasMore = true;
+        this.loadMoreError = '';
+        this.loadMoreAutoCooldownUntil = 0;
         this.loading = false;
         this.refreshing = false;
         if (triggerBloom) {
@@ -567,6 +586,11 @@ export struct HomeFeedCanvas {
 
     const cached: VideoCardItem[] | undefined = this.sharedItemsCache.get(this.currentCacheKey());
     if (cached !== undefined && cached.length > 0) {
+      const cachedPageSize: number = this.tabId === 'live' ? (this.subIdNum === -1 ? 29 : 24) : 20;
+      this.pageNum = resolveCachedPageNum(cached.length, cachedPageSize);
+      this.channelHasMore = true;
+      this.loadMoreError = '';
+      this.loadMoreAutoCooldownUntil = 0;
       this.setFeedItems(cached.slice(), false);
       if (triggerBloom) {
         this.triggerWaveReveal();
@@ -581,6 +605,9 @@ export struct HomeFeedCanvas {
   }
 
   private handleAuthRefresh(): void {
+    this.channelHasMore = true;
+    this.loadMoreError = '';
+    this.loadMoreAutoCooldownUntil = 0;
     if (this.tabId === 'live') {
       this.sharedItemsCache.delete('live_-1');
       if (this.subIdNum === -1 && this.hasLoadedOnce) {
@@ -1191,7 +1218,12 @@ export struct HomeFeedCanvas {
   }
 
   private maybePrefetchLoadMore(y: number, dy: number): void {
-    if (!this.isActive || dy <= 0 || this.loadingMore || this.loading || this.refreshing || !this.supportsLoadMore()) {
+    if (!this.isActive || dy <= 0 || this.loadingMore || this.loading || this.refreshing ||
+      !this.supportsLoadMore() || !this.channelHasMore) {
+      return;
+    }
+    const now: number = Date.now();
+    if (isLoadMoreAutoCooldownActive(now, this.loadMoreAutoCooldownUntil, false)) {
       return;
     }
     if (this.scrollContentH <= 120 || this.scrollViewportH <= 120) {
@@ -1205,7 +1237,6 @@ export struct HomeFeedCanvas {
     if (!hasData) {
       return;
     }
-    const now: number = Date.now();
     if ((now - this.lastPrefetchLoadMoreAt) < 420) {
       return;
     }
@@ -1256,14 +1287,14 @@ export struct HomeFeedCanvas {
 
   private maybeTriggerBottomLoadMore(y: number, forceShortList: boolean = false): void {
     const hasData: boolean = this.tabId === 'bangumi' ? this.bangumis.length > 0 : this.items.length > 0;
-    if (!this.isActive || this.loadingMore || this.loading || !hasData || !this.supportsLoadMore()) {
+    if (!this.isActive || this.loadingMore || this.loading || !hasData ||
+      !this.supportsLoadMore() || !this.channelHasMore) {
       return;
     }
-    if (this.scrollViewportH <= 100 || this.scrollContentH <= 100) {
+    if (isLoadMoreAutoCooldownActive(Date.now(), this.loadMoreAutoCooldownUntil, false)) {
       return;
     }
-    const remaining: number = this.scrollContentH - (y + this.scrollViewportH);
-    if (remaining <= 320 && (y > 4 || forceShortList)) {
+    if (shouldTriggerBottomLoadMore(y, this.scrollViewportH, this.scrollContentH, forceShortList)) {
       void this.loadChannel(false, false);
     }
   }
@@ -1279,7 +1310,10 @@ export struct HomeFeedCanvas {
     const keyNow: string = this.currentCacheKey();
     this.viewportFillTimer = setTimeout(() => {
       this.viewportFillTimer = -1;
-      if (!this.isActive || this.loadingMore || this.loading || !this.supportsLoadMore()) {
+      if (!this.isActive || this.loadingMore || this.loading || !this.supportsLoadMore() || !this.channelHasMore) {
+        return;
+      }
+      if (isLoadMoreAutoCooldownActive(Date.now(), this.loadMoreAutoCooldownUntil, false)) {
         return;
       }
       const hasData: boolean = this.tabId === 'bangumi' ? this.bangumis.length > 0 : this.items.length > 0;
@@ -1487,13 +1521,62 @@ export struct HomeFeedCanvas {
       || this.tabId === 'live';
   }
 
-  private async loadChannel(isRefresh: boolean, triggerBloom: boolean, silentPrefetch: boolean = false): Promise<void> {
+  private currentFooterState(isBangumi: boolean): FeedFooterState {
+    return resolveFeedFooterState({
+      supportsLoadMore: this.supportsLoadMore(),
+      hasItems: isBangumi ? this.bangumis.length > 0 : this.items.length > 0,
+      loadingMore: this.loadingMore,
+      hasMore: this.channelHasMore,
+      loadMoreError: this.loadMoreError,
+      isBangumi: isBangumi
+    });
+  }
+
+  private currentLoadMorePillId(): string {
+    if (this.tabId === 'bangumi') {
+      return 'home_feed_load_more_bangumi_' + String(this.subIdNum);
+    }
+    return 'home_feed_load_more_' + this.currentCacheKey();
+  }
+
+  private requestManualLoadMore(): void {
+    Haptics.tap();
+    this.loadMoreAutoCooldownUntil = 0;
+    this.loadMoreError = '';
+    void this.loadChannel(false, false, false, true);
+  }
+
+  private async fetchPagedVideoChannel(subAtStart: string, numAtStart: number, page: number): Promise<FeedResult> {
+    if (this.tabId === 'hot') {
+      if (subAtStart === 'weekly' || subAtStart === 'precious') {
+        return { items: [], error: '', rawCount: 0, noMore: true };
+      }
+      return await BiliFeedApi.fetchHot(page, 20);
+    }
+    if (this.tabId === 'live') {
+      if (numAtStart === -1) {
+        return await BiliFeedApi.fetchFollowingLive(page, 29);
+      }
+      return await BiliFeedApi.fetchLiveByArea(numAtStart, page, 24);
+    }
+    return { items: [], error: '', rawCount: 0, noMore: true };
+  }
+
+  private async loadChannel(
+    isRefresh: boolean,
+    triggerBloom: boolean,
+    silentPrefetch: boolean = false,
+    manualTrigger: boolean = false
+  ): Promise<void> {
     let seq: number = this.loadSeq;
     const wasEmpty: boolean = this.tabId === 'bangumi' ? this.bangumis.length === 0 : this.items.length === 0;
     if (isRefresh) {
       seq = ++this.loadSeq;
       this.clearRefreshFinishTimer();
       this.pageNum = 1;
+      this.channelHasMore = true;
+      this.loadMoreError = '';
+      this.loadMoreAutoCooldownUntil = 0;
       if (wasEmpty) {
         this.loading = true;
       } else {
@@ -1501,8 +1584,15 @@ export struct HomeFeedCanvas {
       }
       this.errorMsg = '';
     } else {
-      if (this.loadingMore || this.loading) {
+      if (this.loadingMore || this.loading || !this.supportsLoadMore() || !this.channelHasMore) {
         return;
+      }
+      if (isLoadMoreAutoCooldownActive(Date.now(), this.loadMoreAutoCooldownUntil, manualTrigger)) {
+        return;
+      }
+      if (manualTrigger) {
+        this.loadMoreAutoCooldownUntil = 0;
+        this.loadMoreError = '';
       }
       // 推荐流上滑加载优先无感命中本地预缓存池，避免触发无谓的 loadingMore 状态翻转与整页重绘
       if (this.tabId === 'rcmd') {
@@ -1517,6 +1607,8 @@ export struct HomeFeedCanvas {
           this.markRcmdDisplayed(pooledMore);
           this.pageNum += 1;
           this.errorMsg = '';
+          this.loadMoreError = '';
+          this.loadMoreAutoCooldownUntil = 0;
           HomeRcmdCache.scheduleRefill(this.recommendRefillPageSize(), this.items, false);
           return;
         }
@@ -1526,204 +1618,348 @@ export struct HomeFeedCanvas {
 
     const subAtStart: string = this.subIdStr;
     const numAtStart: number = this.subIdNum;
+    let keepRefreshingForSettle: boolean = false;
 
-    if (this.tabId === 'bangumi') {
-      const list: BangumiCardItem[] = await BiliFeedApi.fetchBangumiIndex(numAtStart, this.pageNum, 21);
-      if (seq !== this.loadSeq || this.subIdNum !== numAtStart) {
-        return;
-      }
-      this.loading = false;
-      const deferBgmRefreshEnd: boolean = isRefresh && triggerBloom && list.length > 0 && this.refreshing;
-      if (!deferBgmRefreshEnd) {
-        this.refreshing = false;
-      }
-      this.loadingMore = false;
-      if (list.length > 0) {
+    try {
+      if (this.tabId === 'bangumi') {
         if (isRefresh) {
-          this.bangumis = list;
-          if (triggerBloom) {
-            this.triggerWaveReveal();
+          const bgmRes: BangumiFeedResult = await BiliFeedApi.fetchBangumiIndexPage(numAtStart, this.pageNum, 21);
+          if (seq !== this.loadSeq || this.subIdNum !== numAtStart) {
+            return;
           }
-          if (deferBgmRefreshEnd) {
-            this.finishRefreshSmoothly();
+          const list: BangumiCardItem[] = bgmRes.items;
+          const deferBgmRefreshEnd: boolean = isRefresh && triggerBloom && list.length > 0 && this.refreshing;
+          keepRefreshingForSettle = deferBgmRefreshEnd;
+          this.channelHasMore = bgmRes.error !== '' ? true : bgmRes.hasNext;
+          if (list.length > 0) {
+            this.bangumis = list;
+            if (triggerBloom) {
+              this.triggerWaveReveal();
+            }
+            if (deferBgmRefreshEnd) {
+              this.finishRefreshSmoothly();
+            }
+            this.sharedBangumiCache.set(numAtStart, this.bangumis.slice());
+            this.pageNum = 2;
+            this.errorMsg = '';
+          } else if (this.bangumis.length === 0) {
+            this.errorMsg = bgmRes.error !== '' ? bgmRes.error : '暂时没有获取到番剧内容';
           }
-        } else {
-          const mergedBgm: BangumiCardItem[] = this.bangumis.slice();
-          for (let i = 0; i < list.length; i++) {
-            mergedBgm.push(list[i]);
-          }
-          this.bangumis = mergedBgm;
+          return;
         }
-        this.sharedBangumiCache.set(numAtStart, this.bangumis.slice());
-        this.pageNum += 1;
-        this.errorMsg = '';
-      } else if (isRefresh && this.bangumis.length === 0) {
-        this.errorMsg = '暂时没有获取到番剧内容';
-      }
-      return;
-    }
 
-    let res: FeedResult = { items: [], error: '' };
-
-    if (this.tabId === 'rcmd') {
-      const customRows: boolean = isRefresh && this.isCustomRefreshRowsActive();
-      const refreshBatchTarget: number = isRefresh ? this.recommendRefreshCount() : this.recommendPageSize();
-      if (isRefresh) {
-        const pooled: VideoCardItem[] | null = HomeRcmdCache.consumeNextSet(
-          this.buildDedupKeySet(this.items),
-          0,
-          customRows ? refreshBatchTarget : 0
-        );
-        if (pooled !== null && pooled.length > 0) {
-          if (!wasEmpty) {
-            await HomeRcmdCache.prefetchCoversForRefresh(pooled, 12, 600);
-            if (seq !== this.loadSeq || this.subIdStr !== subAtStart || this.subIdNum !== numAtStart) {
-              return;
+        // 番剧分页加载更多：支持去重、has_next 终点态与空页有界连翻
+        const existingSeasonIds: Set<number> = new Set<number>();
+        for (let i = 0; i < this.bangumis.length; i++) {
+          existingSeasonIds.add(this.bangumis[i].seasonId);
+        }
+        let consecutiveEmptyBgm: number = 0;
+        let stepPage: number = this.pageNum;
+        while (consecutiveEmptyBgm < HOME_LOAD_MORE_MAX_AUTO_ADVANCE_PAGES) {
+          const bgmRes: BangumiFeedResult = await BiliFeedApi.fetchBangumiIndexPage(numAtStart, stepPage, 21);
+          if (seq !== this.loadSeq || this.subIdNum !== numAtStart) {
+            return;
+          }
+          const addedBgm: BangumiCardItem[] = [];
+          for (let i = 0; i < bgmRes.items.length; i++) {
+            const bm: BangumiCardItem = bgmRes.items[i];
+            if (!existingSeasonIds.has(bm.seasonId)) {
+              existingSeasonIds.add(bm.seasonId);
+              addedBgm.push(bm);
             }
           }
-          this.loading = false;
-          this.loadingMore = false;
+          const decision: PagedLoadMoreStepDecision = evaluatePagedLoadMoreStep({
+            currentPageNum: stepPage,
+            rawCount: bgmRes.rawCount,
+            addedCount: addedBgm.length,
+            noMore: !bgmRes.hasNext,
+            error: bgmRes.error,
+            consecutiveEmptyPages: consecutiveEmptyBgm,
+            maxAutoAdvancePages: HOME_LOAD_MORE_MAX_AUTO_ADVANCE_PAGES
+          });
+          this.pageNum = decision.nextPageNum;
+          this.channelHasMore = decision.hasMore;
+          if (decision.action === 'appended') {
+            const mergedBgm: BangumiCardItem[] = this.bangumis.slice();
+            for (let i = 0; i < addedBgm.length; i++) {
+              mergedBgm.push(addedBgm[i]);
+            }
+            this.bangumis = mergedBgm;
+            this.sharedBangumiCache.set(numAtStart, this.bangumis.slice());
+            this.errorMsg = '';
+            this.loadMoreError = '';
+            this.loadMoreAutoCooldownUntil = 0;
+            break;
+          }
+          if (decision.action === 'advance_next_page') {
+            stepPage = decision.nextPageNum;
+            consecutiveEmptyBgm = decision.nextConsecutiveEmptyPages;
+            continue;
+          }
+          if (decision.action === 'exhausted') {
+            this.loadMoreError = '';
+            break;
+          }
+          this.loadMoreAutoCooldownUntil = Date.now() + HOME_LOAD_MORE_ERROR_COOLDOWN_MS;
+          this.loadMoreError = bgmRes.error !== '' ? '加载失败，点击重试' : '暂未获取到新番剧，点击继续加载';
+          if (!silentPrefetch && bgmRes.error !== '') {
+            Toast.info('加载更多失败：' + bgmRes.error);
+          }
+          break;
+        }
+        return;
+      }
+
+      if (!isRefresh && (this.tabId === 'hot' || this.tabId === 'live')) {
+        // 分页视频频道（综合热门 / 直播）：支持 no_more 终点态、去重与整页过滤/榜单漂移有界自动翻页
+        const existingKeys: Set<string> = this.buildDedupKeySet(this.items);
+        let consecutiveEmpty: number = 0;
+        let stepPage: number = this.pageNum;
+        while (consecutiveEmpty < HOME_LOAD_MORE_MAX_AUTO_ADVANCE_PAGES) {
+          const pageRes: FeedResult = await this.fetchPagedVideoChannel(subAtStart, numAtStart, stepPage);
+          if (seq !== this.loadSeq || this.subIdStr !== subAtStart || this.subIdNum !== numAtStart) {
+            return;
+          }
+          const added: VideoCardItem[] = [];
+          for (let i = 0; i < pageRes.items.length; i++) {
+            const it: VideoCardItem = pageRes.items[i];
+            const dk: string = BiliFeedApi.canonicalVideoKey(it);
+            if (!existingKeys.has(dk)) {
+              existingKeys.add(dk);
+              added.push(it);
+            }
+          }
+          const rawCnt: number = pageRes.rawCount !== undefined ? pageRes.rawCount : pageRes.items.length;
+          const decision: PagedLoadMoreStepDecision = evaluatePagedLoadMoreStep({
+            currentPageNum: stepPage,
+            rawCount: rawCnt,
+            addedCount: added.length,
+            noMore: pageRes.noMore === true,
+            error: pageRes.error,
+            consecutiveEmptyPages: consecutiveEmpty,
+            maxAutoAdvancePages: HOME_LOAD_MORE_MAX_AUTO_ADVANCE_PAGES
+          });
+          this.pageNum = decision.nextPageNum;
+          this.channelHasMore = decision.hasMore;
+          if (this.tabId === 'live' && numAtStart === -1) {
+            this.followLiveHasMore = decision.hasMore;
+          }
+          if (decision.action === 'appended') {
+            this.appendFeedItems(added, !silentPrefetch);
+            this.sharedItemsCache.set(this.currentCacheKey(), this.items.slice());
+            this.errorMsg = '';
+            this.loadMoreError = '';
+            this.loadMoreAutoCooldownUntil = 0;
+            LocalMpdServer.shared().preconnectCdn();
+            break;
+          }
+          if (decision.action === 'advance_next_page') {
+            stepPage = decision.nextPageNum;
+            consecutiveEmpty = decision.nextConsecutiveEmptyPages;
+            continue;
+          }
+          if (decision.action === 'exhausted') {
+            this.loadMoreError = '';
+            break;
+          }
+          this.loadMoreAutoCooldownUntil = Date.now() + HOME_LOAD_MORE_ERROR_COOLDOWN_MS;
+          this.loadMoreError = pageRes.error !== '' ? '加载失败，点击重试' : '当前页暂无新内容，点击继续加载';
+          if (!silentPrefetch && pageRes.error !== '') {
+            Toast.info('加载更多失败：' + pageRes.error);
+          }
+          break;
+        }
+        return;
+      }
+
+      let res: FeedResult = { items: [], error: '' };
+
+      if (this.tabId === 'rcmd') {
+        const customRows: boolean = isRefresh && this.isCustomRefreshRowsActive();
+        const refreshBatchTarget: number = isRefresh ? this.recommendRefreshCount() : this.recommendPageSize();
+        if (isRefresh) {
+          const pooled: VideoCardItem[] | null = HomeRcmdCache.consumeNextSet(
+            this.buildDedupKeySet(this.items),
+            0,
+            customRows ? refreshBatchTarget : 0
+          );
+          if (pooled !== null && pooled.length > 0) {
+            if (!wasEmpty) {
+              await HomeRcmdCache.prefetchCoversForRefresh(pooled, 12, 600);
+              if (seq !== this.loadSeq || this.subIdStr !== subAtStart || this.subIdNum !== numAtStart) {
+                return;
+              }
+            }
+            this.loading = false;
+            this.loadingMore = false;
+            const keepOld: boolean = PrefsStore.settings().keepOldRcmdOnRefresh;
+            if (this.items.length > 0 && (keepOld || (!triggerBloom && !this.firstRcmdLoaded))) {
+              this.applyKeepOldRcmdRefresh(pooled, triggerBloom, keepOld);
+            } else {
+              this.firstRcmdLoaded = true;
+              this.refreshDividerCount = 0;
+              this.setFeedItems(pooled, false, true);
+              if (triggerBloom) {
+                this.triggerWaveReveal();
+              }
+            }
+            PrefsStore.saveHomeSnapshot(this.items, HomeRcmdCache.snapshotContextKey());
+            HomeRcmdCache.setSessionItems(this.items, this.refreshDividerCount);
+            this.markRcmdDisplayed(pooled);
+            this.pageNum = 2;
+            this.errorMsg = '';
+            this.loadMoreError = '';
+            this.loadMoreAutoCooldownUntil = 0;
+            keepRefreshingForSettle = this.refreshing;
+            this.finishRefreshSmoothly();
+            LocalMpdServer.shared().preconnectCdn();
+            HomeRcmdCache.scheduleRefill(this.recommendRefillPageSize(), this.items);
+            this.scheduleViewportFillCheck();
+            return;
+          }
+        }
+        const idx: number = HomeRcmdCache.nextFreshIndex();
+        this.freshIdx = idx;
+        const rcmdExclude: Set<string> | undefined = this.items.length > 0 ? this.buildDedupKeySet(this.items) : undefined;
+        res = await BiliFeedApi.fetchRecommend(idx, refreshBatchTarget, isRefresh, rcmdExclude, customRows);
+      } else if (this.tabId === 'hot') {
+        if (subAtStart === 'weekly') {
+          res = isRefresh ? await BiliFeedApi.fetchWeeklyLatest() : { items: [], error: '' };
+        } else if (subAtStart === 'precious') {
+          res = isRefresh ? await BiliFeedApi.fetchPrecious() : { items: [], error: '' };
+        } else {
+          res = await BiliFeedApi.fetchHot(this.pageNum, 20);
+        }
+      } else if (this.tabId === 'rank') {
+        res = isRefresh ? await BiliFeedApi.fetchRanking(numAtStart) : { items: [], error: '' };
+      } else if (numAtStart === -1) {
+        res = await BiliFeedApi.fetchFollowingLive(this.pageNum, 29);
+      } else {
+        res = await BiliFeedApi.fetchLiveByArea(numAtStart, this.pageNum, 24);
+      }
+
+      if (seq !== this.loadSeq || this.subIdStr !== subAtStart || this.subIdNum !== numAtStart) {
+        return;
+      }
+
+      // 下拉刷新替换已有内容前，在 Refresh 指示器尚未收起时并发预热首屏前 12 张封面落盘，切卡瞬间零灰块零闪烁
+      if (isRefresh && !wasEmpty && res.items.length > 0) {
+        await HomeRcmdCache.prefetchCoversForRefresh(res.items, 12, 950);
+        if (seq !== this.loadSeq || this.subIdStr !== subAtStart || this.subIdNum !== numAtStart) {
+          return;
+        }
+      }
+
+      const deferRefreshEnd: boolean = isRefresh && triggerBloom && res.items.length > 0 && this.refreshing;
+      keepRefreshingForSettle = deferRefreshEnd;
+      if (this.tabId === 'live' && numAtStart === -1) {
+        const rawLiveCnt: number = res.rawCount !== undefined ? res.rawCount : res.items.length;
+        this.followLiveHasMore = res.noMore !== true && rawLiveCnt >= 20;
+        this.channelHasMore = this.followLiveHasMore;
+      } else if (isRefresh && (this.tabId === 'hot' || this.tabId === 'live')) {
+        this.channelHasMore = res.noMore !== true;
+      }
+
+      if (res.items.length > 0) {
+        if (isRefresh) {
           const keepOld: boolean = PrefsStore.settings().keepOldRcmdOnRefresh;
-          if (this.items.length > 0 && (keepOld || (!triggerBloom && !this.firstRcmdLoaded))) {
-            this.applyKeepOldRcmdRefresh(pooled, triggerBloom, keepOld);
+          if (this.tabId === 'rcmd' && this.items.length > 0 && (keepOld || (!triggerBloom && !this.firstRcmdLoaded))) {
+            this.applyKeepOldRcmdRefresh(res.items, triggerBloom, keepOld);
           } else {
-            this.firstRcmdLoaded = true;
-            this.refreshDividerCount = 0;
-            this.setFeedItems(pooled, false, true);
+            if (this.tabId === 'rcmd') {
+              this.firstRcmdLoaded = true;
+              this.refreshDividerCount = 0;
+            }
+            this.setFeedItems(res.items, false, true);
             if (triggerBloom) {
               this.triggerWaveReveal();
             }
           }
-          PrefsStore.saveHomeSnapshot(this.items, HomeRcmdCache.snapshotContextKey());
-          HomeRcmdCache.setSessionItems(this.items, this.refreshDividerCount);
-          this.markRcmdDisplayed(pooled);
-          this.pageNum = 2;
-          this.errorMsg = '';
-          this.finishRefreshSmoothly();
-          LocalMpdServer.shared().preconnectCdn();
-          HomeRcmdCache.scheduleRefill(this.recommendRefillPageSize(), this.items);
-          this.scheduleViewportFillCheck();
-          return;
-        }
-      }
-      const idx: number = HomeRcmdCache.nextFreshIndex();
-      this.freshIdx = idx;
-      const rcmdExclude: Set<string> | undefined = this.items.length > 0 ? this.buildDedupKeySet(this.items) : undefined;
-      res = await BiliFeedApi.fetchRecommend(idx, refreshBatchTarget, isRefresh, rcmdExclude, customRows);
-    } else if (this.tabId === 'hot') {
-      if (subAtStart === 'weekly') {
-        res = isRefresh ? await BiliFeedApi.fetchWeeklyLatest() : { items: [], error: '' };
-      } else if (subAtStart === 'precious') {
-        res = isRefresh ? await BiliFeedApi.fetchPrecious() : { items: [], error: '' };
-      } else {
-        res = await BiliFeedApi.fetchHot(this.pageNum, 20);
-      }
-    } else if (this.tabId === 'rank') {
-      res = isRefresh ? await BiliFeedApi.fetchRanking(numAtStart) : { items: [], error: '' };
-    } else if (numAtStart === -1) {
-      res = await BiliFeedApi.fetchFollowingLive(this.pageNum, 29);
-    } else {
-      res = await BiliFeedApi.fetchLiveByArea(numAtStart, this.pageNum, 24);
-    }
-
-    if (seq !== this.loadSeq || this.subIdStr !== subAtStart || this.subIdNum !== numAtStart) {
-      return;
-    }
-
-    // 下拉刷新替换已有内容前，在 Refresh 指示器尚未收起时并发预热首屏前 12 张封面落盘，切卡瞬间零灰块零闪烁
-    if (isRefresh && !wasEmpty && res.items.length > 0) {
-      await HomeRcmdCache.prefetchCoversForRefresh(res.items, 12, 950);
-      if (seq !== this.loadSeq || this.subIdStr !== subAtStart || this.subIdNum !== numAtStart) {
-        return;
-      }
-    }
-
-    this.loading = false;
-    const deferRefreshEnd: boolean = isRefresh && triggerBloom && res.items.length > 0 && this.refreshing;
-    if (!deferRefreshEnd) {
-      this.refreshing = false;
-    }
-    this.loadingMore = false;
-    if (this.tabId === 'live' && numAtStart === -1) {
-      this.followLiveHasMore = res.items.length >= 20;
-    }
-
-    if (res.items.length > 0) {
-      if (isRefresh) {
-        const keepOld: boolean = PrefsStore.settings().keepOldRcmdOnRefresh;
-        if (this.tabId === 'rcmd' && this.items.length > 0 && (keepOld || (!triggerBloom && !this.firstRcmdLoaded))) {
-          this.applyKeepOldRcmdRefresh(res.items, triggerBloom, keepOld);
-        } else {
+          if (deferRefreshEnd) {
+            this.finishRefreshSmoothly();
+          }
           if (this.tabId === 'rcmd') {
-            this.firstRcmdLoaded = true;
-            this.refreshDividerCount = 0;
-          }
-          this.setFeedItems(res.items, false, true);
-          if (triggerBloom) {
-            this.triggerWaveReveal();
-          }
-        }
-        if (deferRefreshEnd) {
-          this.finishRefreshSmoothly();
-        }
-        if (this.tabId === 'rcmd') {
-          if (res.degradedToGuest !== true) {
-            PrefsStore.saveHomeSnapshot(this.items, HomeRcmdCache.snapshotContextKey());
-            HomeRcmdCache.setSessionItems(this.items, this.refreshDividerCount);
-            this.markRcmdDisplayed(res.items);
-          }
-          HomeRcmdCache.cacheItemsCoversInBackground(res.items);
-          if (res.degradedToGuest !== true) {
-            HomeRcmdCache.scheduleRefill(this.recommendRefillPageSize(), this.items);
-          }
-        } else {
-          this.sharedItemsCache.set(this.currentCacheKey(), this.items.slice());
-        }
-        this.scheduleViewportFillCheck();
-      } else {
-        const prevLen: number = this.items.length;
-        const existingKeys: Set<string> = this.buildDedupKeySet(this.items);
-        const added: VideoCardItem[] = [];
-        for (let i = 0; i < res.items.length; i++) {
-          const it: VideoCardItem = res.items[i];
-          const dk: string = BiliFeedApi.canonicalVideoKey(it);
-          if (!existingKeys.has(dk)) {
-            existingKeys.add(dk);
-            added.push(it);
-          }
-        }
-        if (added.length > 0) {
-          this.appendFeedItems(added, !silentPrefetch);
-        }
-        if (this.tabId === 'rcmd') {
-          if (res.degradedToGuest !== true) {
-            if (prevLen < 24 && added.length > 0) {
+            if (res.degradedToGuest !== true) {
               PrefsStore.saveHomeSnapshot(this.items, HomeRcmdCache.snapshotContextKey());
+              HomeRcmdCache.setSessionItems(this.items, this.refreshDividerCount);
+              this.markRcmdDisplayed(res.items);
             }
-            HomeRcmdCache.setSessionItems(this.items, this.refreshDividerCount);
-            if (added.length > 0) {
-              this.markRcmdDisplayed(added);
+            HomeRcmdCache.cacheItemsCoversInBackground(res.items);
+            if (res.degradedToGuest !== true) {
+              HomeRcmdCache.scheduleRefill(this.recommendRefillPageSize(), this.items);
+            }
+          } else {
+            this.sharedItemsCache.set(this.currentCacheKey(), this.items.slice());
+          }
+          this.pageNum += 1;
+          this.errorMsg = '';
+          this.loadMoreError = '';
+          this.loadMoreAutoCooldownUntil = 0;
+          LocalMpdServer.shared().preconnectCdn();
+          this.scheduleViewportFillCheck();
+        } else {
+          const prevLen: number = this.items.length;
+          const existingKeys: Set<string> = this.buildDedupKeySet(this.items);
+          const added: VideoCardItem[] = [];
+          for (let i = 0; i < res.items.length; i++) {
+            const it: VideoCardItem = res.items[i];
+            const dk: string = BiliFeedApi.canonicalVideoKey(it);
+            if (!existingKeys.has(dk)) {
+              existingKeys.add(dk);
+              added.push(it);
             }
           }
           if (added.length > 0) {
-            HomeRcmdCache.cacheItemsCoversInBackground(added);
+            this.appendFeedItems(added, !silentPrefetch);
+            if (this.tabId === 'rcmd') {
+              if (res.degradedToGuest !== true) {
+                if (prevLen < 24) {
+                  PrefsStore.saveHomeSnapshot(this.items, HomeRcmdCache.snapshotContextKey());
+                }
+                HomeRcmdCache.setSessionItems(this.items, this.refreshDividerCount);
+                this.markRcmdDisplayed(added);
+              }
+              HomeRcmdCache.cacheItemsCoversInBackground(added);
+              if (res.degradedToGuest !== true) {
+                HomeRcmdCache.scheduleRefill(this.recommendRefillPageSize(), this.items, false);
+              }
+            } else {
+              this.sharedItemsCache.set(this.currentCacheKey(), this.items.slice());
+            }
+            this.pageNum += 1;
+            this.errorMsg = '';
+            this.loadMoreError = '';
+            this.loadMoreAutoCooldownUntil = 0;
+            LocalMpdServer.shared().preconnectCdn();
+          } else {
+            this.loadMoreAutoCooldownUntil = Date.now() + HOME_LOAD_MORE_ERROR_COOLDOWN_MS;
+            this.loadMoreError = '暂未获取到新视频，点击重试';
+            if (!silentPrefetch) {
+              Toast.info('暂未获取到新视频，请稍后重试');
+            }
           }
-          if (res.degradedToGuest !== true) {
-            HomeRcmdCache.scheduleRefill(this.recommendRefillPageSize(), this.items, false);
-          }
-        } else {
-          this.sharedItemsCache.set(this.currentCacheKey(), this.items.slice());
+        }
+      } else if (isRefresh) {
+        if (this.tabId === 'live' && numAtStart === -1) {
+          this.setFeedItems([], false);
+          this.errorMsg = res.error;
+        } else if (this.items.length === 0) {
+          this.errorMsg = res.error !== '' ? res.error : '暂时没有获取到内容';
+        }
+      } else {
+        this.loadMoreAutoCooldownUntil = Date.now() + HOME_LOAD_MORE_ERROR_COOLDOWN_MS;
+        this.loadMoreError = res.error !== '' ? '加载失败，点击重试' : '暂未获取到新视频，点击重试';
+        if (!silentPrefetch) {
+          Toast.info(res.error !== '' ? ('加载更多失败：' + res.error) : '暂未获取到新视频，请稍后重试');
         }
       }
-      this.pageNum += 1;
-      this.errorMsg = '';
-      LocalMpdServer.shared().preconnectCdn();
-    } else if (isRefresh) {
-      if (this.tabId === 'live' && numAtStart === -1) {
-        this.setFeedItems([], false);
-        this.errorMsg = res.error;
-      } else if (this.items.length === 0) {
-        this.errorMsg = res.error !== '' ? res.error : '暂时没有获取到内容';
+    } finally {
+      if (seq === this.loadSeq && this.subIdStr === subAtStart && this.subIdNum === numAtStart) {
+        this.loading = false;
+        if (!keepRefreshingForSettle) {
+          this.refreshing = false;
+        }
+        this.loadingMore = false;
       }
     }
   }
@@ -2486,12 +2722,12 @@ export struct HomeFeedCanvas {
               .padding({ left: this.pagePadVp(), right: this.pagePadVp() })
             }
 
-            if (this.supportsLoadMore() && this.items.length > 0) {
+            if (this.currentFooterState(false).kind !== 'hidden') {
               Row() {
-                if (this.loadingMore) {
+                if (this.currentFooterState(false).kind === 'loading') {
                   Row({ space: 8 }) {
                     LoadingProgress().width(16).height(16).color(Tokens.accent)
-                    Text('正在加载更多内容...')
+                    Text(this.currentFooterState(false).text)
                       .fontSize(Tokens.fsCaption)
                       .fontWeight(FontWeight.Medium)
                       .fontColor(Tokens.dim)
@@ -2501,8 +2737,33 @@ export struct HomeFeedCanvas {
                   .backgroundColor(Mat.cardBg(this.hdsOn))
                   .border(Mat.cardBorder(this.hdsOn))
                   .transition(Motion.pillFloatTransition(this.animationSpeed))
+                } else if (this.currentFooterState(false).kind === 'retry') {
+                  Row({ space: 6 }) {
+                    SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+                      .fontSize(13)
+                      .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
+                    Text(this.currentFooterState(false).text)
+                      .fontSize(Tokens.fsCaption)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                  }
+                  .id(this.currentLoadMorePillId())
+                  .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.accentRev >= 0 ? Tokens.accentSoft : Tokens.accentSoft)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                  .onClick(() => {
+                    this.requestManualLoadMore();
+                  })
+                } else if (this.currentFooterState(false).kind === 'exhausted') {
+                  Text(this.currentFooterState(false).text)
+                    .id(this.currentLoadMorePillId())
+                    .fontSize(Tokens.fsCaption)
+                    .fontColor(Tokens.dim2)
+                    .padding({ left: 16, right: 16, top: 8, bottom: 8 })
                 } else {
-                  Text('上滑触底自动加载更多')
+                  Text(this.currentFooterState(false).text)
+                    .id(this.currentLoadMorePillId())
                     .fontSize(Tokens.fsCaption)
                     .fontColor(Tokens.dim2)
                     .padding({ left: 16, right: 16, top: 8, bottom: 8 })
@@ -2510,8 +2771,7 @@ export struct HomeFeedCanvas {
                     .backgroundColor(Tokens.surface2)
                     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
                     .onClick(() => {
-                      Haptics.tap();
-                      void this.loadChannel(false, false);
+                      this.requestManualLoadMore();
                     })
                 }
               }
@@ -2521,13 +2781,38 @@ export struct HomeFeedCanvas {
             }
           }
 
-          if (this.tabId === 'bangumi' && this.bangumis.length > 0) {
+          if (this.tabId === 'bangumi' && this.currentFooterState(true).kind !== 'hidden') {
             Row({ space: 8 }) {
-              if (this.loadingMore) {
+              if (this.currentFooterState(true).kind === 'loading') {
                 LoadingProgress().width(18).height(18).color(Tokens.accent)
-                Text('正在加载更多...').fontSize(Tokens.fsCaption).fontColor(Tokens.dim2)
+                Text(this.currentFooterState(true).text).fontSize(Tokens.fsCaption).fontColor(Tokens.dim2)
+              } else if (this.currentFooterState(true).kind === 'retry') {
+                Row({ space: 6 }) {
+                  SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+                    .fontSize(13)
+                    .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
+                  Text(this.currentFooterState(true).text)
+                    .fontSize(Tokens.fsCaption)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                }
+                .id(this.currentLoadMorePillId())
+                .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.accentRev >= 0 ? Tokens.accentSoft : Tokens.accentSoft)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                .onClick(() => {
+                  this.requestManualLoadMore();
+                })
+              } else if (this.currentFooterState(true).kind === 'exhausted') {
+                Text(this.currentFooterState(true).text)
+                  .id(this.currentLoadMorePillId())
+                  .fontSize(Tokens.fsCaption)
+                  .fontColor(Tokens.dim2)
+                  .padding({ left: 16, right: 16, top: 8, bottom: 8 })
               } else {
-                Text('上滑触底自动加载更多番剧')
+                Text(this.currentFooterState(true).text)
+                  .id(this.currentLoadMorePillId())
                   .fontSize(Tokens.fsCaption)
                   .fontColor(Tokens.dim2)
                   .padding({ left: 16, right: 16, top: 8, bottom: 8 })
@@ -2535,8 +2820,7 @@ export struct HomeFeedCanvas {
                   .backgroundColor(Tokens.surface2)
                   .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
                   .onClick(() => {
-                    Haptics.tap();
-                    void this.loadChannel(false, false);
+                    this.requestManualLoadMore();
                   })
               }
             }
@@ -2570,13 +2854,8 @@ export struct HomeFeedCanvas {
         }
       })
       .onScrollFrameBegin((offset: number, _state: ScrollState): OnScrollFrameBeginHandlerResult => {
-        if (offset > 6) {
-          const curY: number = this.lastScrollY;
-          const shortOrBottom: boolean = this.scrollViewportH > 100 && this.scrollContentH > 100 &&
-            (this.scrollContentH <= this.scrollViewportH + 60 || (curY + this.scrollViewportH) >= (this.scrollContentH - 180));
-          if (shortOrBottom) {
-            this.maybeTriggerBottomLoadMore(curY, true);
-          }
+        if (shouldTriggerFrameBeginLoadMore(offset, this.lastScrollY, this.scrollViewportH, this.scrollContentH)) {
+          this.maybeTriggerBottomLoadMore(this.lastScrollY, true);
         }
         return { offsetRemain: offset };
       })
@@ -2674,7 +2953,9 @@ export struct HomeFeedCanvas {
           return;
         }
         const hasData: boolean = this.tabId === 'bangumi' ? this.bangumis.length > 0 : this.items.length > 0;
-        if (edge === Edge.Bottom && !this.loadingMore && !this.loading && hasData && this.supportsLoadMore()) {
+        if (edge === Edge.Bottom && !this.loadingMore && !this.loading && hasData &&
+          this.supportsLoadMore() && this.channelHasMore &&
+          !isLoadMoreAutoCooldownActive(Date.now(), this.loadMoreAutoCooldownUntil, false)) {
           void this.loadChannel(false, false);
         }
       })

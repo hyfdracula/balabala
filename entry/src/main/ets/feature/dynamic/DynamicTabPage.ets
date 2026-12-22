@@ -70,6 +70,12 @@ import { BlockUserCoordinator } from '../../core/filter/BlockUserCoordinator';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { setDockHidden, setShellTabScrolled, setTopBarHidden, TopBarScrollTracker } from '../shell/ShellTopBar';
+import {
+  HOME_LOAD_MORE_ERROR_COOLDOWN_MS,
+  isLoadMoreAutoCooldownActive,
+  shouldTriggerBottomLoadMore,
+  shouldTriggerFrameBeginLoadMore
+} from '../home/HomeFeedLoadMoreRules';
 import { DynBucketEntry, DynamicFeedCard, DynamicLayoutCalc, DynMasonryLayout } from './DynamicCardView';
 import { cloneDynamicItemWithStat, computeResolvedLikeCount, DynamicStatStore } from './DynamicStatStore';
 import { DynamicUnreadCoordinator } from './DynamicUnreadCoordinator';
@@ -250,6 +256,7 @@ export struct DynamicTabPage {
   private estMaxColH: number = 0;
   private nextOffset: string = '';
   private hasMore: boolean = false;
+  private loadMoreAutoCooldownUntil: number = 0;
   private pageNum: number = 1;
   private upHasMore: boolean = false;
   private upOffset: string = '';
@@ -1872,6 +1879,7 @@ export struct DynamicTabPage {
       this.pageNum = 1;
       reqPage = 1;
       this.errorMsg = '';
+      this.loadMoreAutoCooldownUntil = 0;
       this.loadingMore = false;
       if (this.items.length === 0) {
         this.loading = true;
@@ -1888,57 +1896,67 @@ export struct DynamicTabPage {
     const targetMid: number = this.selectedMid;
     const targetType: string = targetMid > 0 ? 'all' : this.filterType;
     const curUp: DynamicUpItem | null = targetMid > 0 ? this.selectedUpItem() : null;
-    const page: DynamicFeedPage = await BiliUserApi.fetchDynamicFeed(
-      targetMid,
-      targetType,
-      reset ? '' : this.nextOffset,
-      reqPage,
-      curUp !== null ? curUp.uname : '',
-      curUp !== null ? curUp.face : ''
-    );
-    if (this.pageDisposed || reqSeq !== this.feedReqSeq || this.selectedMid !== targetMid || (targetMid === 0 && this.filterType !== targetType)) {
-      return;
-    }
-    this.loading = false;
-    this.followLoadingSkeletonOn = false;
-    this.refreshing = false;
-    this.loadingMore = false;
-    const resolvedPageNum: number = (page.pageNum !== undefined && page.pageNum >= reqPage) ? page.pageNum : reqPage;
-    if (reset || page.error === '' || page.filteredAll === true) {
-      this.nextOffset = page.offset;
-      this.hasMore = page.hasMore;
-      this.pageNum = resolvedPageNum;
-    }
-    this.errorMsg = reset ? page.error : (page.filteredAll === true ? '' : page.error);
-    if (page.items.length > 0) {
-      DynamicStatStore.recordServerItems(page.items);
-    }
-    if (reset) {
-      this.setDynamicItems(page.items);
-      if (page.error === '') {
-        this.saveFeedToCache(targetMid, targetType, page.items, this.nextOffset, this.hasMore, this.pageNum);
+    try {
+      const page: DynamicFeedPage = await BiliUserApi.fetchDynamicFeed(
+        targetMid,
+        targetType,
+        reset ? '' : this.nextOffset,
+        reqPage,
+        curUp !== null ? curUp.uname : '',
+        curUp !== null ? curUp.face : ''
+      );
+      if (this.pageDisposed || reqSeq !== this.feedReqSeq || this.selectedMid !== targetMid || (targetMid === 0 && this.filterType !== targetType)) {
+        return;
       }
-      if (targetMid === 0 && targetType === 'all' && (page.error === '' || page.filteredAll === true)) {
-        const topBaseline: string = (page.updateBaseline !== undefined && page.updateBaseline !== '')
-          ? page.updateBaseline
-          : (page.items.length > 0 ? page.items[0].id : '');
-        DynamicUnreadCoordinator.recordFeedTopBaseline(topBaseline);
+      const resolvedPageNum: number = (page.pageNum !== undefined && page.pageNum >= reqPage) ? page.pageNum : reqPage;
+      if (reset || page.error === '' || page.filteredAll === true) {
+        this.nextOffset = page.offset;
+        this.hasMore = page.hasMore;
+        this.pageNum = resolvedPageNum;
       }
-      if (targetMid === 0 && this.upList.length === 0 && page.items.length > 0) {
-        this.seedUpsFromFeedIfEmpty(page.items);
+      this.errorMsg = reset ? page.error : (page.filteredAll === true ? '' : page.error);
+      if (!reset && page.error !== '') {
+        this.loadMoreAutoCooldownUntil = Date.now() + HOME_LOAD_MORE_ERROR_COOLDOWN_MS;
+      } else {
+        this.loadMoreAutoCooldownUntil = 0;
       }
-    } else {
-      const merged: DynamicFeedItem[] = this.items.slice();
-      for (let i = 0; i < page.items.length; i++) {
-        if (!this.itemById.has(page.items[i].id)) {
-          merged.push(page.items[i]);
+      if (page.items.length > 0) {
+        DynamicStatStore.recordServerItems(page.items);
+      }
+      if (reset) {
+        this.setDynamicItems(page.items);
+        if (page.error === '') {
+          this.saveFeedToCache(targetMid, targetType, page.items, this.nextOffset, this.hasMore, this.pageNum);
+        }
+        if (targetMid === 0 && targetType === 'all' && (page.error === '' || page.filteredAll === true)) {
+          const topBaseline: string = (page.updateBaseline !== undefined && page.updateBaseline !== '')
+            ? page.updateBaseline
+            : (page.items.length > 0 ? page.items[0].id : '');
+          DynamicUnreadCoordinator.recordFeedTopBaseline(topBaseline);
+        }
+        if (targetMid === 0 && this.upList.length === 0 && page.items.length > 0) {
+          this.seedUpsFromFeedIfEmpty(page.items);
+        }
+      } else {
+        const merged: DynamicFeedItem[] = this.items.slice();
+        for (let i = 0; i < page.items.length; i++) {
+          if (!this.itemById.has(page.items[i].id)) {
+            merged.push(page.items[i]);
+          }
+        }
+        if (merged.length !== this.items.length) {
+          this.setDynamicItems(merged);
+        }
+        if (page.error === '' || page.filteredAll === true) {
+          this.saveFeedToCache(targetMid, targetType, merged, this.nextOffset, this.hasMore, this.pageNum);
         }
       }
-      if (merged.length !== this.items.length) {
-        this.setDynamicItems(merged);
-      }
-      if (page.error === '' || page.filteredAll === true) {
-        this.saveFeedToCache(targetMid, targetType, merged, this.nextOffset, this.hasMore, this.pageNum);
+    } finally {
+      if (!this.pageDisposed && reqSeq === this.feedReqSeq && this.selectedMid === targetMid && (targetMid !== 0 || this.filterType === targetType)) {
+        this.loading = false;
+        this.followLoadingSkeletonOn = false;
+        this.refreshing = false;
+        this.loadingMore = false;
       }
     }
   }
@@ -4100,6 +4118,14 @@ export struct DynamicTabPage {
               this.topBarTracker.reset(y);
             }
           })
+          .onScrollFrameBegin((offset: number, _state: ScrollState): OnScrollFrameBeginHandlerResult => {
+            if (this.hasMore && !this.loading && !this.loadingMore && this.items.length > 0 &&
+              !isLoadMoreAutoCooldownActive(Date.now(), this.loadMoreAutoCooldownUntil, false) &&
+              shouldTriggerFrameBeginLoadMore(offset, this.lastWindowScrollY, this.scrollViewportH, this.scrollContentH)) {
+              void this.loadFeed(false);
+            }
+            return { offsetRemain: offset };
+          })
           .onScrollStop(() => {
             const y: number = this.scroller.currentOffset().yOffset;
             setShellTabScrolled('1', y > 10);
@@ -4107,6 +4133,11 @@ export struct DynamicTabPage {
             if (this.shellTab === 1 && y <= 20) {
               setTopBarHidden(false);
               setDockHidden(false);
+            }
+            if (this.hasMore && !this.loading && !this.loadingMore && this.items.length > 0 &&
+              !isLoadMoreAutoCooldownActive(Date.now(), this.loadMoreAutoCooldownUntil, false) &&
+              shouldTriggerBottomLoadMore(y, this.scrollViewportH, this.scrollContentH, false)) {
+              void this.loadFeed(false);
             }
           })
           .onScrollEdge((edge: Edge) => {
@@ -4117,7 +4148,8 @@ export struct DynamicTabPage {
               setShellTabScrolled('1', false);
               return;
             }
-            if (edge === Edge.Bottom && this.hasMore && !this.loading && !this.loadingMore && this.items.length > 0) {
+            if (edge === Edge.Bottom && this.hasMore && !this.loading && !this.loadingMore && this.items.length > 0 &&
+              !isLoadMoreAutoCooldownActive(Date.now(), this.loadMoreAutoCooldownUntil, false)) {
               void this.loadFeed(false);
             }
           })

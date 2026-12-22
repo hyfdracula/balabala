@@ -32,11 +32,17 @@ import {
 } from '../../core/net/NetUtil';
 import { AvPlayerController } from '../../core/player/AvPlayerController';
 import {
+  hasAnySdrColorHardwareSupport,
+  isSdrColorModeSelectable,
   isVpeSdr2HdrHardwareSupported,
   normalizeSdrFullColorMode,
   SDR_FULL_COLOR_AI_HDR,
   SDR_FULL_COLOR_OFF,
   SDR_FULL_COLOR_VPE_BT2020,
+  SdrColorCapabilities,
+  sdrColorModeUnavailableReason,
+  sdrColorOptionBadge,
+  sdrFullColorSettingsValueText,
   sdrFullColorShortLabel
 } from '../../core/player/VideoColorController';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
@@ -450,6 +456,7 @@ export struct SettingsPlayerPage {
   @State private fsPreviewBatCharging: boolean = false;
   @State private fsPreviewNetKind: CompactNetworkKind = 'wifi';
   @State private fsPreviewNetLabel: string = 'Wi-Fi';
+  @State private displayHdrLabels: string[] = SafeArea.getSupportedHdrFormatLabels();
   @State private aiHdrDisplaySupported: boolean = SafeArea.isDisplayAiHdrSupported();
   @State private vpeHardwareSupported: boolean = false;
   @State private sysAiHdrEnabled: boolean | null = null;
@@ -466,18 +473,14 @@ export struct SettingsPlayerPage {
   private highlightTimer: number = -1;
   private lastRev: number = -1;
   private pageDisposed: boolean = false;
+  private aiHdrSubscribed: boolean = false;
   private aiHdrUnsub: () => void = () => {};
 
   aboutToAppear(): void {
     this.pageDisposed = false;
     this.syncFromStore();
     this.refreshNetworkStatus();
-    this.refreshSdrColorCapabilities();
-    this.aiHdrUnsub = SafeArea.subscribeSystemAiHdrStatus((enabled: boolean) => {
-      if (!this.pageDisposed) {
-        this.sysAiHdrEnabled = enabled;
-      }
-    });
+    this.refreshSdrColorCapabilities(false);
     if (this.anchorId !== '') {
       this.highlightAnchor = this.anchorId;
       this.scheduleHighlightClear();
@@ -508,6 +511,7 @@ export struct SettingsPlayerPage {
     }
     this.aiHdrUnsub();
     this.aiHdrUnsub = () => {};
+    this.aiHdrSubscribed = false;
   }
 
   private useBloom(): boolean {
@@ -522,9 +526,29 @@ export struct SettingsPlayerPage {
     return Motion.bloomDelayByDistance(this.cardDist(key, fallback), Motion.BASE_DELAY_SECONDARY);
   }
 
-  private refreshSdrColorCapabilities(): void {
+  private currentSdrColorCaps(): SdrColorCapabilities {
+    return {
+      aiHdrSupported: this.aiHdrDisplaySupported,
+      vpeHardwareSupported: this.vpeHardwareSupported
+    };
+  }
+
+  private refreshSdrColorCapabilities(forceRefreshVpe: boolean = false): void {
+    this.displayHdrLabels = SafeArea.getSupportedHdrFormatLabels();
     this.aiHdrDisplaySupported = SafeArea.isDisplayAiHdrSupported();
-    this.vpeHardwareSupported = isVpeSdr2HdrHardwareSupported();
+    this.vpeHardwareSupported = isVpeSdr2HdrHardwareSupported(forceRefreshVpe);
+    if (!this.aiHdrDisplaySupported) {
+      this.sysAiHdrEnabled = null;
+      return;
+    }
+    if (!this.aiHdrSubscribed) {
+      this.aiHdrSubscribed = true;
+      this.aiHdrUnsub = SafeArea.subscribeSystemAiHdrStatus((enabled: boolean) => {
+        if (!this.pageDisposed) {
+          this.sysAiHdrEnabled = enabled;
+        }
+      });
+    }
     void SafeArea.querySystemAiHdrEnabled().then((enabled: boolean | null) => {
       if (!this.pageDisposed) {
         this.sysAiHdrEnabled = enabled;
@@ -534,8 +558,8 @@ export struct SettingsPlayerPage {
 
   private sdrColorHardwareSummary(): string {
     const parts: string[] = [];
-    parts.push('屏幕 AI-HDR：' + (this.aiHdrDisplaySupported ? '支持' : '未检测到'));
-    if (this.sysAiHdrEnabled !== null) {
+    parts.push('屏幕 AI-HDR：' + (this.aiHdrDisplaySupported ? '支持' : '不支持'));
+    if (this.aiHdrDisplaySupported && this.sysAiHdrEnabled !== null) {
       parts.push('系统全彩：' + (this.sysAiHdrEnabled ? '已开启' : '未开启'));
     }
     parts.push('VPE BT.2020：' + (this.vpeHardwareSupported ? '支持' : '不支持'));
@@ -543,14 +567,24 @@ export struct SettingsPlayerPage {
   }
 
   private sdrFullColorValueText(): string {
-    return sdrFullColorShortLabel(normalizeSdrFullColorMode(this.cfg.sdrFullColorMode));
+    return sdrFullColorSettingsValueText(this.cfg.sdrFullColorMode, this.currentSdrColorCaps());
   }
 
   private sdrFullColorRowSubtitle(): string {
     const mode: string = normalizeSdrFullColorMode(this.cfg.sdrFullColorMode);
+    const caps: SdrColorCapabilities = this.currentSdrColorCaps();
     const hw: string = this.sdrColorHardwareSummary();
+    if (!hasAnySdrColorHardwareSupport(caps)) {
+      if (mode !== SDR_FULL_COLOR_OFF) {
+        return '已同步「' + sdrFullColorShortLabel(mode) + '」，但当前设备不支持硬件全彩管线，已自动回退原生 SDR（原生 HDR 视频不受影响）；' + hw;
+      }
+      return '需屏幕支持 VIDEO_AIHDR 或系统开放 VPE SDR2HDR 硬件管线，当前设备暂不支持（原生 HDR 视频不受影响）；' + hw;
+    }
     if (mode === SDR_FULL_COLOR_OFF) {
       return '适配类全彩视频观感（可选系统 AI-HDR / 硬件 VPE BT.2020，默认关闭不改原画）；' + hw;
+    }
+    if (!isSdrColorModeSelectable(mode, caps)) {
+      return '已选「' + sdrFullColorShortLabel(mode) + '」但当前设备不支持该管线，播放时将自动回退；' + hw;
     }
     const scopes: string[] = ['播放页/直播'];
     if (this.cfg.sdrFullColorStory) {
@@ -2213,12 +2247,64 @@ export struct SettingsPlayerPage {
           Text(this.sdrFullColorValueText())
             .fontSize(12)
             .fontWeight(FontWeight.Medium)
-            .fontColor(normalizeSdrFullColorMode(this.cfg.sdrFullColorMode) === SDR_FULL_COLOR_OFF ? Tokens.dim : Tokens.accent)
+            .fontColor(normalizeSdrFullColorMode(this.cfg.sdrFullColorMode) === SDR_FULL_COLOR_OFF ||
+              !hasAnySdrColorHardwareSupport(this.currentSdrColorCaps()) ? Tokens.dim : Tokens.accent)
         }
         .width('100%')
 
         Scroll() {
           Column({ space: 12 }) {
+            // 当前设备无可用硬件全彩管线时，置顶给出清晰说明，杜绝误以为按钮损坏
+            if (!hasAnySdrColorHardwareSupport(this.currentSdrColorCaps())) {
+              Column({ space: 8 }) {
+                Row({ space: 6 }) {
+                  SymbolGlyph($r('sys.symbol.info_circle'))
+                    .fontSize(14)
+                    .fontColor([Tokens.accent])
+                  Text('当前设备暂不支持 SDR 硬件全彩增强')
+                    .fontSize(12.5)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.fg)
+                    .layoutWeight(1)
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
+                Text('系统 AI-HDR 需屏幕硬件上报 VIDEO_AIHDR（如 Mate 80 / Mate 90 系列等），VPE BT.2020 需系统开放 VPE SDR2HDR 硬件转换插件。普通原生 HDR / HDR Vivid 视频不受影响，仍通过上方「HDR 高动态范围播放」正常以原生 HDR 播放。')
+                  .fontSize(11.5)
+                  .fontColor(Tokens.dim2)
+                  .lineHeight(16.5)
+                  .width('100%')
+                if (normalizeSdrFullColorMode(this.cfg.sdrFullColorMode) !== SDR_FULL_COLOR_OFF) {
+                  Row({ space: 8 }) {
+                    Text('检测到跨设备同步的「' + sdrFullColorShortLabel(this.cfg.sdrFullColorMode) + '」配置，当前播放自动回退原生 SDR')
+                      .fontSize(11)
+                      .fontColor(Tokens.dim2)
+                      .layoutWeight(1)
+                    Text('恢复关闭')
+                      .fontSize(11)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.accent)
+                      .padding({ left: 10, right: 10, top: 4.5, bottom: 4.5 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(Tokens.accentSoft)
+                      .onClick(() => {
+                        Haptics.tick();
+                        this.save((c: AppSettings) => { c.sdrFullColorMode = SDR_FULL_COLOR_OFF; });
+                        Toast.ok('已恢复为关闭（原生 SDR）');
+                      })
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
+                }
+              }
+              .id('sdr_color_unsupported_banner')
+              .width('100%')
+              .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+              .borderRadius(Tokens.rMd)
+              .backgroundColor(Tokens.accentSoft)
+              .border({ width: 0.5, color: Tokens.accent })
+            }
+
             // 实时设备硬件与系统能力探测卡片
             Column({ space: 5 }) {
               Text('当前设备能力探测')
@@ -2226,17 +2312,25 @@ export struct SettingsPlayerPage {
                 .fontWeight(FontWeight.Medium)
                 .fontColor(Tokens.fg)
                 .width('100%')
-              Text('- 屏幕 AI-HDR（VIDEO_AIHDR）：' + (this.aiHdrDisplaySupported ? '支持，可触发原生 HdrType.AIHDR 提亮' : '当前屏幕未上报 VIDEO_AIHDR'))
+              Text('- 原生 HDR 屏幕能力：' + (this.displayHdrLabels.length > 0
+                ? this.displayHdrLabels.join(' / ')
+                : '当前屏幕未检测到硬件 HDR'))
+                .fontSize(11.5)
+                .fontColor(this.displayHdrLabels.length > 0 ? Tokens.ok : Tokens.dim2)
+                .width('100%')
+              Text('- 屏幕 AI-HDR（VIDEO_AIHDR）：' + (this.aiHdrDisplaySupported ? '支持，可触发原生 HdrType.AIHDR 提亮' : '当前屏幕不支持（需硬件支持 VIDEO_AIHDR）'))
                 .fontSize(11.5)
                 .fontColor(this.aiHdrDisplaySupported ? Tokens.ok : Tokens.dim2)
                 .width('100%')
-              Text('- 系统级 AI-HDR 开关：' + (this.sysAiHdrEnabled === null
-                ? '当前系统未开放该只读状态'
-                : (this.sysAiHdrEnabled ? '系统侧已开启' : '系统侧未开启')))
+              Text('- 系统级 AI-HDR 开关：' + (!this.aiHdrDisplaySupported
+                ? '当前设备不支持 AI-HDR 硬件管线'
+                : (this.sysAiHdrEnabled === null
+                  ? '当前系统未开放该只读状态'
+                  : (this.sysAiHdrEnabled ? '系统侧已开启' : '系统侧未开启（需在系统显示设置中开启）'))))
                 .fontSize(11.5)
-                .fontColor(this.sysAiHdrEnabled === true ? Tokens.ok : Tokens.dim2)
+                .fontColor(this.aiHdrDisplaySupported && this.sysAiHdrEnabled === true ? Tokens.ok : Tokens.dim2)
                 .width('100%')
-              Text('- 硬件 VPE 色彩空间转换（BT.709 到 BT.2020 HLG）：' + (this.vpeHardwareSupported ? '支持（≤3000×3000 生效，4K 自动回退）' : '当前设备不支持，选 VPE 将自动回退'))
+              Text('- 硬件 VPE 色彩空间转换（BT.709 到 BT.2020 HLG）：' + (this.vpeHardwareSupported ? '支持（≤3000×3000 生效，超 3000px 自动回退）' : '当前设备系统未开放 VPE SDR2HDR 管线'))
                 .fontSize(11.5)
                 .fontColor(this.vpeHardwareSupported ? Tokens.ok : Tokens.dim2)
                 .width('100%')
@@ -2263,16 +2357,10 @@ export struct SettingsPlayerPage {
                       Text(opt.label)
                         .fontSize(Tokens.fsBody)
                         .fontWeight(normalizeSdrFullColorMode(this.cfg.sdrFullColorMode) === opt.id ? FontWeight.Bold : FontWeight.Medium)
-                        .fontColor(normalizeSdrFullColorMode(this.cfg.sdrFullColorMode) === opt.id ? Tokens.accent : Tokens.fg)
-                      if (opt.id === SDR_FULL_COLOR_AI_HDR && !this.aiHdrDisplaySupported) {
-                        Text('屏幕未支持')
-                          .fontSize(10)
-                          .fontColor(Tokens.dim2)
-                          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                          .borderRadius(Tokens.rPill)
-                          .backgroundColor(Tokens.surface)
-                      } else if (opt.id === SDR_FULL_COLOR_VPE_BT2020 && !this.vpeHardwareSupported) {
-                        Text('自动回退')
+                        .fontColor(normalizeSdrFullColorMode(this.cfg.sdrFullColorMode) === opt.id &&
+                          isSdrColorModeSelectable(opt.id, this.currentSdrColorCaps()) ? Tokens.accent : Tokens.fg)
+                      if (sdrColorOptionBadge(opt.id, this.currentSdrColorCaps(), this.cfg.sdrFullColorMode) !== '') {
+                        Text(sdrColorOptionBadge(opt.id, this.currentSdrColorCaps(), this.cfg.sdrFullColorMode))
                           .fontSize(10)
                           .fontColor(Tokens.dim2)
                           .padding({ left: 6, right: 6, top: 2, bottom: 2 })
@@ -2296,7 +2384,7 @@ export struct SettingsPlayerPage {
                   if (normalizeSdrFullColorMode(this.cfg.sdrFullColorMode) === opt.id) {
                     SymbolGlyph($r('sys.symbol.checkmark_circle_fill'))
                       .fontSize(18)
-                      .fontColor([Tokens.accent])
+                      .fontColor([isSdrColorModeSelectable(opt.id, this.currentSdrColorCaps()) ? Tokens.accent : Tokens.dim2])
                   } else {
                     SymbolGlyph($r('sys.symbol.circle'))
                       .fontSize(18)
@@ -2307,14 +2395,23 @@ export struct SettingsPlayerPage {
                 .width('100%')
                 .padding({ left: 13, right: 13, top: 11, bottom: 11 })
                 .borderRadius(Tokens.rMd)
-                .backgroundColor(normalizeSdrFullColorMode(this.cfg.sdrFullColorMode) === opt.id ? Tokens.accentSoft : Tokens.surface2)
+                .backgroundColor(normalizeSdrFullColorMode(this.cfg.sdrFullColorMode) === opt.id &&
+                  isSdrColorModeSelectable(opt.id, this.currentSdrColorCaps()) ? Tokens.accentSoft : Tokens.surface2)
                 .border({
-                  width: normalizeSdrFullColorMode(this.cfg.sdrFullColorMode) === opt.id ? 1.2 : 0.5,
-                  color: normalizeSdrFullColorMode(this.cfg.sdrFullColorMode) === opt.id ? Tokens.accent : Tokens.lineSoft
+                  width: normalizeSdrFullColorMode(this.cfg.sdrFullColorMode) === opt.id &&
+                    isSdrColorModeSelectable(opt.id, this.currentSdrColorCaps()) ? 1.2 : 0.5,
+                  color: normalizeSdrFullColorMode(this.cfg.sdrFullColorMode) === opt.id &&
+                    isSdrColorModeSelectable(opt.id, this.currentSdrColorCaps()) ? Tokens.accent : Tokens.lineSoft
                 })
+                .opacity(isSdrColorModeSelectable(opt.id, this.currentSdrColorCaps()) ? 1.0 : 0.58)
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
                 .onClick(() => {
                   Haptics.tick();
+                  const caps: SdrColorCapabilities = this.currentSdrColorCaps();
+                  if (!isSdrColorModeSelectable(opt.id, caps)) {
+                    Toast.info(sdrColorModeUnavailableReason(opt.id, caps));
+                    return;
+                  }
                   this.save((c: AppSettings) => { c.sdrFullColorMode = opt.id; });
                 })
               }, (opt: PickOption) => opt.id)
@@ -2329,9 +2426,11 @@ export struct SettingsPlayerPage {
                   .fontWeight(FontWeight.Medium)
                   .fontColor(Tokens.dim)
                 Blank()
-                Text(normalizeSdrFullColorMode(this.cfg.sdrFullColorMode) === SDR_FULL_COLOR_OFF
-                  ? '启用方案后生效'
-                  : '点播与直播播放页始终生效')
+                Text(!hasAnySdrColorHardwareSupport(this.currentSdrColorCaps())
+                  ? '当前设备未开放硬件全彩管线'
+                  : (normalizeSdrFullColorMode(this.cfg.sdrFullColorMode) === SDR_FULL_COLOR_OFF
+                    ? '启用方案后生效'
+                    : '点播与直播播放页始终生效'))
                   .fontSize(11)
                   .fontColor(Tokens.dim2)
               }
@@ -2344,7 +2443,8 @@ export struct SettingsPlayerPage {
                   title: 'Story 竖屏连刷同步启用',
                   subtitle: '开启后在 Story 上下滑连刷页对当前活跃 SDR 视频同步应用所选全彩方案',
                   isOn: this.cfg.sdrFullColorStory,
-                  disabled: normalizeSdrFullColorMode(this.cfg.sdrFullColorMode) === SDR_FULL_COLOR_OFF,
+                  disabled: normalizeSdrFullColorMode(this.cfg.sdrFullColorMode) === SDR_FULL_COLOR_OFF ||
+                    !hasAnySdrColorHardwareSupport(this.currentSdrColorCaps()),
                   entered: this.entered,
                   cardDelay: 0,
                   onChanged: (v: boolean) => {
@@ -2358,7 +2458,8 @@ export struct SettingsPlayerPage {
                   title: '应用内悬浮小窗同步启用',
                   subtitle: '开启后切入应用内悬浮小窗时保持所选全彩增强（关闭可降低小窗功耗）',
                   isOn: this.cfg.sdrFullColorPip,
-                  disabled: normalizeSdrFullColorMode(this.cfg.sdrFullColorMode) === SDR_FULL_COLOR_OFF,
+                  disabled: normalizeSdrFullColorMode(this.cfg.sdrFullColorMode) === SDR_FULL_COLOR_OFF ||
+                    !hasAnySdrColorHardwareSupport(this.currentSdrColorCaps()),
                   entered: this.entered,
                   cardDelay: 0,
                   onChanged: (v: boolean) => {
@@ -4004,7 +4105,7 @@ export struct SettingsPlayerPage {
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_quality', 720),
                 onTap: () => {
-                  this.refreshSdrColorCapabilities();
+                  this.refreshSdrColorCapabilities(true);
                   this.openSheet('sdrFullColor');
                 }
               })

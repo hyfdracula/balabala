@@ -727,6 +727,8 @@ import { decodeDanmakuSegmentChunked } from '../entry/src/main/ets/core/danmaku/
 import {
   formatSdrColorApplyToast,
   formatSdrColorFallbackToast,
+  hasAnySdrColorHardwareSupport,
+  isSdrColorModeSelectable,
   isVpeResolutionEligible,
   normalizeSdrFullColorMode,
   pureColorPlanEqual,
@@ -736,8 +738,13 @@ import {
   SDR_FULL_COLOR_MODES,
   SDR_FULL_COLOR_OFF,
   SDR_FULL_COLOR_VPE_BT2020,
+  sdrColorModeUnavailableReason,
+  sdrColorOptionBadge,
+  sdrFullColorSettingsValueText,
   sdrFullColorShortLabel,
-  sdrFullColorStatusHint
+  sdrFullColorStatusHint,
+  sdrFullColorToolboxStatusHint,
+  shouldShowPlayerToolboxSdrColor
 } from '../entry/src/main/ets/core/player/VideoColorRules.ets';
 import {
   looksLikeAiSummaryJson,
@@ -930,27 +937,36 @@ import {
   BrightnessHapticTracker,
   normalizeSpeedLockHintMode,
   PlayerGestureHudModel,
+  playerCanPinchZoom,
+  playerClampVideoPan,
   playerClassifyPanIntent,
   playerComputeBrightnessStep,
   playerComputeClampedVerticalStep,
   playerComputeLongPressSpeedStep,
   playerComputeLongPressVerticalArm,
+  playerComputePinchZoomStep,
   playerComputeZoomHudMetrics,
   playerEdgeMarginVp,
   playerEvalBrightnessHaptic,
   playerEvalSeekHaptic,
+  playerFinishPinchZoom,
   playerIsInEdgeDeadzone,
+  playerIsVideoZoomed,
+  playerMaxVideoPanBounds,
   playerResolveBrightnessHapticStep,
   playerResolveLongPressEndOutcome,
   playerResolveSeekHapticEndBucket,
   playerResolveSeekHapticStep,
   playerResolveSeekHapticStepMs,
   playerResolveSlideSeekSpanMs,
+  playerResolveVideoScalePreset,
+  playerShouldShowZoomResetPill,
   resolvePlayPauseControlsOutcome,
   SEEK_HAPTIC_MIN_INTERVAL_MS,
   SeekHapticTracker,
   SPEED_LOCK_PILL_AUTO_HIDE_MS,
-  SpeedLockHintMode
+  SpeedLockHintMode,
+  VIDEO_ZOOM_POST_PINCH_GUARD_MS
 } from '../entry/src/main/ets/feature/player/PlayerGestureEngine.ets';
 import type { CommentItem, VideoCardItem, VideoDetailModel } from '../entry/src/main/ets/common/Types.ets';
 import { Format } from '../entry/src/main/ets/common/Format.ets';
@@ -1221,6 +1237,21 @@ import {
   sanitizeStoryTrackId,
   selectRcmdBackfill
 } from '../entry/src/main/ets/feature/story/StoryProtocolHelpers.ets';
+import {
+  HOME_LOAD_MORE_ERROR_COOLDOWN_MS,
+  HOME_LOAD_MORE_FRAME_MIN_OFFSET_VP,
+  HOME_LOAD_MORE_MAX_AUTO_ADVANCE_PAGES,
+  evaluatePagedLoadMoreStep,
+  isLoadMoreAutoCooldownActive,
+  resolveCachedPageNum,
+  resolveFeedFooterState,
+  resolveRcmdFallbackSource,
+  shouldAdoptWebMid0RetryResponse,
+  shouldContinueRcmdLoop,
+  shouldRecoverStagnantAppLoadMoreCursor,
+  shouldTriggerBottomLoadMore,
+  shouldTriggerFrameBeginLoadMore
+} from '../entry/src/main/ets/feature/home/HomeFeedLoadMoreRules.ets';
 import {
   findSingleDeletedKeyIndex,
   HISTORY_DELETE_GUARD_MS,
@@ -30009,5 +30040,525 @@ describe('Suite 162: Frame-Accurate SEEK_CLOSEST, Tight Seek In-Transit Gating &
     const storyPanBlock = storySrc.slice(storyPanIdx, storyPanIdx + 900);
     assert.equal(storyPanBlock.includes('activeSlotNow.currentMs'), true);
     assert.equal(storyPanBlock.includes('this.seekHaptics.begin(liveStartMs, this.durationMs, storyPanSeekSpanMs(this.durationMs))'), true);
+  });
+});
+
+// ============================================================================
+// Suite 163: Unified Pinch-to-Zoom, Pan & Reset SSOT Across LivePlayerPage & PlayerPage (#520)
+// ============================================================================
+describe('Suite 163: Unified Pinch-to-Zoom, Pan & Reset SSOT Across LivePlayerPage & PlayerPage (#520)', () => {
+  it('computes pinch zoom steps across 0.25x..4.0x with edge/cross-1x haptics and bounded pan', () => {
+    assert.equal(VIDEO_ZOOM_POST_PINCH_GUARD_MS, 150);
+    assert.equal(playerIsVideoZoomed(1.0), false);
+    assert.equal(playerIsVideoZoomed(1.04), false);
+    assert.equal(playerIsVideoZoomed(0.96), false);
+    assert.equal(playerIsVideoZoomed(1.06), true);
+    assert.equal(playerIsVideoZoomed(0.94), true);
+
+    // Invalid gesture scale must be rejected without mutating scale/pan
+    const bad = playerComputePinchZoomStep({
+      baseScale: 1.5,
+      basePanX: 40,
+      basePanY: -20,
+      gestureScale: 0,
+      renderW: 800,
+      renderH: 450,
+      stageW: 800,
+      stageH: 450,
+      prevHitEdge: false,
+      prevSide: 1
+    });
+    assert.equal(bad.valid, false);
+    assert.equal(bad.scale, 1.5);
+    assert.equal(bad.panX, 40);
+
+    // Zoom in from 1.0x -> 2.0x in landscape fullscreen (800x450)
+    const z2 = playerComputePinchZoomStep({
+      baseScale: 1.0,
+      basePanX: 0,
+      basePanY: 0,
+      gestureScale: 2.0,
+      renderW: 800,
+      renderH: 450,
+      stageW: 800,
+      stageH: 450,
+      prevHitEdge: false,
+      prevSide: 0
+    });
+    assert.equal(z2.valid, true);
+    assert.equal(z2.scale, 2.0);
+    assert.equal(z2.hitEdge, false);
+    assert.equal(z2.nextSide, 1);
+    assert.equal(z2.shouldTickHaptic, false);
+
+    // Clamping at 4.0x upper edge ticks once, sustained overshoot does not re-tick
+    const hitMax = playerComputePinchZoomStep({
+      baseScale: 2.0,
+      basePanX: 200,
+      basePanY: 100,
+      gestureScale: 2.5,
+      renderW: 800,
+      renderH: 450,
+      stageW: 800,
+      stageH: 450,
+      prevHitEdge: false,
+      prevSide: 1
+    });
+    assert.equal(hitMax.scale, 4.0);
+    assert.equal(hitMax.hitEdge, true);
+    assert.equal(hitMax.shouldTickHaptic, true);
+    assert.equal(hitMax.panX, 400);
+    assert.equal(hitMax.panY, 200);
+
+    const stayMax = playerComputePinchZoomStep({
+      baseScale: 2.0,
+      basePanX: 200,
+      basePanY: 100,
+      gestureScale: 3.0,
+      renderW: 800,
+      renderH: 450,
+      stageW: 800,
+      stageH: 450,
+      prevHitEdge: true,
+      prevSide: 1
+    });
+    assert.equal(stayMax.scale, 4.0);
+    assert.equal(stayMax.hitEdge, true);
+    assert.equal(stayMax.shouldTickHaptic, false);
+
+    // Crossing from >1.0x to <1.0x fires cross-1x detent tick and keeps pan inside shrunk bounds
+    const crossDown = playerComputePinchZoomStep({
+      baseScale: 1.5,
+      basePanX: 300,
+      basePanY: 200,
+      gestureScale: 0.4,
+      renderW: 800,
+      renderH: 450,
+      stageW: 800,
+      stageH: 450,
+      prevHitEdge: false,
+      prevSide: 1
+    });
+    assert.ok(Math.abs(crossDown.scale - 0.6) < 1e-6);
+    assert.equal(crossDown.nextSide, -1);
+    assert.equal(crossDown.shouldTickHaptic, true);
+    // At 0.6x: maxX = |800*0.6 - 800|*0.5 = 160, maxY = |450*0.6 - 450|*0.5 = 90
+    assert.ok(Math.abs(crossDown.panX - 160) < 1e-6);
+    assert.ok(Math.abs(crossDown.panY - 90) < 1e-6);
+
+    // Clamping at 0.25x lower edge ticks once
+    const hitMin = playerComputePinchZoomStep({
+      baseScale: 0.5,
+      basePanX: 0,
+      basePanY: 0,
+      gestureScale: 0.3,
+      renderW: 800,
+      renderH: 450,
+      stageW: 800,
+      stageH: 450,
+      prevHitEdge: false,
+      prevSide: -1
+    });
+    assert.equal(hitMin.scale, 0.25);
+    assert.equal(hitMin.hitEdge, true);
+    assert.equal(hitMin.shouldTickHaptic, true);
+  });
+
+  it('bounds single-finger pan for zoomed-in, zoomed-out, and letterboxed live stages and snaps release near 1.0x', () => {
+    // 16:9 live stream in 800x450 landscape fullscreen at 2.0x -> maxX=400, maxY=225
+    const bZoomIn = playerMaxVideoPanBounds(800, 450, 800, 450, 2.0);
+    assert.equal(bZoomIn.maxX, 400);
+    assert.equal(bZoomIn.maxY, 225);
+    assert.deepEqual(playerClampVideoPan(600, -400, 800, 450, 800, 450, 2.0), { x: 400, y: -225 });
+
+    // 9:16 portrait live stream in 800x450 landscape fullscreen (renderBox 253x450) at 1.5x
+    const bPort = playerMaxVideoPanBounds(253, 450, 800, 450, 1.5);
+    assert.ok(Math.abs(bPort.maxX - Math.abs(253 * 1.5 - 800) * 0.5) < 1e-6);
+    assert.ok(Math.abs(bPort.maxY - Math.abs(450 * 1.5 - 450) * 0.5) < 1e-6);
+
+    // Snap on release inside [0.95, 1.05]
+    const snapped = playerFinishPinchZoom(1.03, 12, -8, 800, 450, 800, 450);
+    assert.deepEqual(snapped, {
+      scale: 1.0,
+      panX: 0,
+      panY: 0,
+      snappedToDefault: true,
+      shouldTickHaptic: true
+    });
+    const alreadyOne = playerFinishPinchZoom(1.0, 0, 0, 800, 450, 800, 450);
+    assert.equal(alreadyOne.snappedToDefault, true);
+    assert.equal(alreadyOne.shouldTickHaptic, false);
+
+    // Release outside snap zone clamps pan cleanly
+    const kept = playerFinishPinchZoom(1.5, 500, -500, 800, 450, 800, 450);
+    assert.equal(kept.snappedToDefault, false);
+    assert.equal(kept.scale, 1.5);
+    assert.equal(kept.panX, 200);
+    assert.equal(kept.panY, -112.5);
+  });
+
+  it('resolves 0.25x..4.0x toolbox presets, recenter-on-repeat, pinch guards, and reset pill modes', () => {
+    // 4.0x preset must NOT be clipped at 3.0x (fixes legacy LivePlayerPage clamp bug)
+    const p4 = playerResolveVideoScalePreset(4.0, 1.0, 0, 0, 800, 450, 800, 450);
+    assert.deepEqual(p4, { scale: 4.0, panX: 0, panY: 0, action: 'scale' });
+
+    // Re-tapping active preset while panned recenters instead of no-op
+    const recenter = playerResolveVideoScalePreset(2.0, 2.0, 120, -60, 800, 450, 800, 450);
+    assert.deepEqual(recenter, { scale: 2.0, panX: 0, panY: 0, action: 'recenter' });
+
+    // 1.0x preset resets scale & pan
+    const reset = playerResolveVideoScalePreset(1.0, 2.0, 120, -60, 800, 450, 800, 450);
+    assert.deepEqual(reset, { scale: 1.0, panX: 0, panY: 0, action: 'reset' });
+
+    // Pinch guard respects lock, audio-only, and user pinchZoomOn preference
+    assert.equal(playerCanPinchZoom(false, false, true), true);
+    assert.equal(playerCanPinchZoom(true, false, true), false);
+    assert.equal(playerCanPinchZoom(false, true, true), false);
+    assert.equal(playerCanPinchZoom(false, false, false), false);
+
+    // Reset pill: PiliPlus mode stays visible when controls hidden; Free mode follows controlsVisible
+    assert.equal(playerShouldShowZoomResetPill(1.8, false, false, false, 'piliplus', false), true);
+    assert.equal(playerShouldShowZoomResetPill(1.8, false, false, false, 'free', false), false);
+    assert.equal(playerShouldShowZoomResetPill(1.8, false, false, false, 'free', true), true);
+    assert.equal(playerShouldShowZoomResetPill(1.8, false, false, true, 'piliplus', true), false);
+    assert.equal(playerShouldShowZoomResetPill(1.8, true, false, false, 'piliplus', true), false);
+    assert.equal(playerShouldShowZoomResetPill(1.8, false, true, false, 'piliplus', true), false);
+    assert.equal(playerShouldShowZoomResetPill(1.0, false, false, false, 'piliplus', true), false);
+  });
+
+  it('wires PinchGesture, zoomed pan, HUD, reset pill, lifecycle resets & shared SSOT across LivePlayerPage and PlayerPage (#520)', () => {
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const engineSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerGestureEngine.ets'), 'utf8');
+
+    // LivePlayerPage: PinchGesture + gesture judge + single-finger all-direction pan + self-healing onTouch
+    assert.equal(liveSrc.includes('PinchGesture({ fingers: 2, distance: 12 })'), true);
+    assert.equal(liveSrc.includes('.onGestureRecognizerJudgeBegin('), true);
+    assert.equal(liveSrc.includes('GestureControl.GestureType.PINCH_GESTURE'), true);
+    assert.equal(liveSrc.includes('PanGesture({ fingers: 1, direction: PanDirection.All, distance: 8 })'), true);
+    assert.equal(liveSrc.includes('playerCanPinchZoom(this.screenLocked, this.audioOnlyMode, PrefsStore.settings().pinchZoomOn)'), true);
+    assert.equal(liveSrc.includes('playerComputePinchZoomStep({'), true);
+    assert.equal(liveSrc.includes('playerIsInEdgeDeadzone(startX, startY, curStageW, curStageH)'), true);
+
+    // Both ColorSurfaceView and XComponent apply translate + spring animation + scale
+    assert.ok(liveSrc.split('.translate({ x: this.videoPanX, y: this.videoPanY })').length - 1 >= 2);
+    assert.ok(liveSrc.split('Motion.flagshipSpring(0, this.animationSpeed)').length - 1 >= 2);
+
+    // Zoom HUD, reset pill, QA IDs, and 0.25x..4.0x preset wiring (legacy 3.0 clamp removed)
+    assert.equal(liveSrc.includes(".id('live_stage_gesture_layer')"), true);
+    assert.equal(liveSrc.includes(".id('live_zoom_hud')"), true);
+    assert.equal(liveSrc.includes(".id('live_zoom_reset_pill')"), true);
+    assert.equal(liveSrc.includes('geoZoomResetPillTopY('), true);
+    assert.equal(liveSrc.includes('this.applyVideoScalePreset(sc);'), true);
+    assert.equal(liveSrc.includes('Math.min(3.0, sc)'), false, 'LivePlayerPage must not clip 4.0x scale preset to 3.0x');
+
+    // Fullscreen exit & aspect-mode auto-reset, transient gesture reset across lifecycle, zero raw timers
+    assert.ok(liveSrc.split('this.resetVideoZoom(false)').length - 1 >= 3, 'LivePlayerPage must reset zoom on fullscreen exit (direct + pending) and aspect switch');
+    assert.ok(liveSrc.split('this.resetTransientGestureState()').length - 1 >= 10, 'LivePlayerPage must reset transient gesture state across lifecycle transitions');
+    assert.ok(liveSrc.split('this.clampVideoPan()').length - 1 >= 5, 'LivePlayerPage must clamp pan on stage/video/split resize');
+    assert.equal(/\bset(?:Timeout|Interval)\s*\(/.test(liveSrc), false, 'LivePlayerPage must not use raw setTimeout/setInterval');
+
+    // Architectural elevation: PlayerPage.ets shares the exact same PlayerGestureEngine pinch/pan/preset/pill SSOT
+    assert.equal(playerSrc.includes('playerIsVideoZoomed(this.videoScale)'), true);
+    assert.equal(playerSrc.includes('playerCanPinchZoom(this.screenLocked, this.audioOnlyMode, PrefsStore.settings().pinchZoomOn)'), true);
+    assert.equal(playerSrc.includes('playerClampVideoPan('), true);
+    assert.equal(playerSrc.includes('playerComputePinchZoomStep({'), true);
+    assert.equal(playerSrc.includes('playerFinishPinchZoom('), true);
+    assert.equal(playerSrc.includes('playerResolveVideoScalePreset('), true);
+    assert.equal(playerSrc.includes('playerShouldShowZoomResetPill('), true);
+    assert.equal(playerSrc.includes('VIDEO_ZOOM_POST_PINCH_GUARD_MS'), true);
+    assert.equal(playerSrc.includes('private maxVideoPanX('), false, 'PlayerPage must not duplicate maxVideoPanX inline');
+    assert.equal(playerSrc.includes('private maxVideoPanY('), false, 'PlayerPage must not duplicate maxVideoPanY inline');
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(liveSrc), false, 'LivePlayerPage.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(playerSrc), false, 'PlayerPage.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(engineSrc), false, 'PlayerGestureEngine.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 164: Home & Dynamic Feed Bottom Load-More Resilience, Pagination Auto-Advance & Recommend Recovery (#522)
+// ============================================================================
+describe('Suite 164: HomeFeedLoadMoreRules & HomeFeedCanvas/DynamicTabPage/BiliFeedApi Load-More Resilience (#522)', () => {
+  it('detects 120Hz bottom drag & 5-column short-list triggers while gating auto retries with manual bypass', () => {
+    assert.equal(HOME_LOAD_MORE_FRAME_MIN_OFFSET_VP, 2);
+    // 120Hz tablet smooth drag (3.5vp/frame) at bottom must trigger
+    assert.equal(shouldTriggerFrameBeginLoadMore(3.5, 920, 760, 1680), true);
+    // Tiny jitter (<= 2vp) or far from bottom must not trigger
+    assert.equal(shouldTriggerFrameBeginLoadMore(1.5, 920, 760, 1680), false);
+    assert.equal(shouldTriggerFrameBeginLoadMore(5, 100, 760, 2000), false);
+    // Short 5-column tablet list (contentH <= viewportH + 60) must trigger even at y=0
+    assert.equal(shouldTriggerFrameBeginLoadMore(3, 0, 760, 780), true);
+    assert.equal(shouldTriggerBottomLoadMore(0, 760, 780, false), true);
+    assert.equal(shouldTriggerBottomLoadMore(0, 760, 1400, false), false);
+    assert.equal(shouldTriggerBottomLoadMore(620, 760, 1400, false), true);
+
+    const t0: number = 1_700_000_000_000;
+    const until: number = t0 + HOME_LOAD_MORE_ERROR_COOLDOWN_MS;
+    assert.equal(isLoadMoreAutoCooldownActive(t0 + 200, until, false), true);
+    assert.equal(isLoadMoreAutoCooldownActive(t0 + 200, until, true), false, 'manual pill click must bypass cooldown');
+    assert.equal(isLoadMoreAutoCooldownActive(until + 1, until, false), false);
+
+    assert.equal(resolveCachedPageNum(0, 20), 1);
+    assert.equal(resolveCachedPageNum(15, 20), 2);
+    assert.equal(resolveCachedPageNum(20, 20), 2);
+    assert.equal(resolveCachedPageNum(40, 20), 3);
+    assert.equal(resolveCachedPageNum(21, 21), 2);
+  });
+
+  it('prevents Web mid=0 retry clobber, premature rcmd loop breaks, App cursor stalls & enables symmetric fallback', () => {
+    // Web mid=0 retry must adopt when auth restored (retryMid > 0) or orig was empty, NEVER overwrite non-empty with still-degraded mid=0
+    assert.equal(shouldAdoptWebMid0RetryResponse(20, true, 12345, 20), true);
+    assert.equal(shouldAdoptWebMid0RetryResponse(20, true, 0, 20), false);
+    assert.equal(shouldAdoptWebMid0RetryResponse(0, true, 0, 18), true);
+    assert.equal(shouldAdoptWebMid0RetryResponse(0, false, 0, 0), false);
+
+    // App downward load-more cursor stall detection
+    assert.equal(shouldRecoverStagnantAppLoadMoreCursor(1797592800, 1797592790, 10, false), false);
+    assert.equal(shouldRecoverStagnantAppLoadMoreCursor(1797592800, 1797592800, 10, false), true);
+    assert.equal(shouldRecoverStagnantAppLoadMoreCursor(1797592800, 1797592810, 10, false), true);
+    assert.equal(shouldRecoverStagnantAppLoadMoreCursor(1797592800, 0, 0, false), true);
+    assert.equal(shouldRecoverStagnantAppLoadMoreCursor(1797592800, 1797592800, 0, true), false, 'refresh is upward');
+
+    // Recommend loop must NOT break at round 0 when filtered/excluded to 0 or degraded with 0 collected
+    assert.equal(shouldContinueRcmdLoop({
+      round: 0, maxRounds: 5, collectedCount: 0, targetCount: 20, minNeeded: 8,
+      emptyFreshStreak: 1, sawDegradedRound: false, hasPersonalizedRound: true, degradedRounds: 0
+    }), true);
+    assert.equal(shouldContinueRcmdLoop({
+      round: 2, maxRounds: 5, collectedCount: 0, targetCount: 20, minNeeded: 8,
+      emptyFreshStreak: 3, sawDegradedRound: false, hasPersonalizedRound: true, degradedRounds: 0
+    }), false);
+    assert.equal(shouldContinueRcmdLoop({
+      round: 0, maxRounds: 5, collectedCount: 0, targetCount: 20, minNeeded: 8,
+      emptyFreshStreak: 1, sawDegradedRound: true, hasPersonalizedRound: false, degradedRounds: 1
+    }), true);
+    assert.equal(shouldContinueRcmdLoop({
+      round: 0, maxRounds: 5, collectedCount: 10, targetCount: 20, minNeeded: 8,
+      emptyFreshStreak: 0, sawDegradedRound: true, hasPersonalizedRound: false, degradedRounds: 1
+    }), false);
+
+    // Symmetric cross-source fallback
+    assert.equal(resolveRcmdFallbackSource('web', 0, 0), 'app');
+    assert.equal(resolveRcmdFallbackSource('app', 0, 0), 'web');
+    assert.equal(resolveRcmdFallbackSource('merge', 0, 0), '');
+    assert.equal(resolveRcmdFallbackSource('web', 5, 0), '');
+    assert.equal(resolveRcmdFallbackSource('web', 0, 4), '');
+  });
+
+  it('auto-advances filtered/duplicate pages, honors noMore exhaustion & renders clear footer states', () => {
+    assert.equal(HOME_LOAD_MORE_MAX_AUTO_ADVANCE_PAGES, 3);
+
+    // Filtered/duplicate empty page with rawCount > 0 & !noMore must advance pageNum and auto-continue
+    const adv1 = evaluatePagedLoadMoreStep({
+      currentPageNum: 2, rawCount: 20, addedCount: 0, noMore: false, error: '', consecutiveEmptyPages: 0
+    });
+    assert.equal(adv1.action, 'advance_next_page');
+    assert.equal(adv1.nextPageNum, 3);
+    assert.equal(adv1.hasMore, true);
+    assert.equal(adv1.nextConsecutiveEmptyPages, 1);
+
+    // Hitting maxAutoAdvancePages yields retryable_empty while STILL advancing pageNum (zero deadlock)
+    const cap = evaluatePagedLoadMoreStep({
+      currentPageNum: 4, rawCount: 20, addedCount: 0, noMore: false, error: '', consecutiveEmptyPages: 2
+    });
+    assert.equal(cap.action, 'retryable_empty');
+    assert.equal(cap.nextPageNum, 5);
+    assert.equal(cap.hasMore, true);
+
+    // Popular no_more=true / empty raw list transitions to exhausted
+    const end = evaluatePagedLoadMoreStep({
+      currentPageNum: 33, rawCount: 0, addedCount: 0, noMore: true, error: '', consecutiveEmptyPages: 0
+    });
+    assert.equal(end.action, 'exhausted');
+    assert.equal(end.hasMore, false);
+
+    // Error keeps current pageNum for clean retry
+    const err = evaluatePagedLoadMoreStep({
+      currentPageNum: 5, rawCount: 0, addedCount: 0, noMore: false, error: '网络请求超时', consecutiveEmptyPages: 0
+    });
+    assert.equal(err.action, 'error');
+    assert.equal(err.nextPageNum, 5);
+    assert.equal(err.hasMore, true);
+
+    // Normal append resets empty streak and respects noMore on final partial page
+    const finalOk = evaluatePagedLoadMoreStep({
+      currentPageNum: 32, rawCount: 4, addedCount: 4, noMore: true, error: '', consecutiveEmptyPages: 1
+    });
+    assert.equal(finalOk.action, 'appended');
+    assert.equal(finalOk.nextPageNum, 33);
+    assert.equal(finalOk.hasMore, false);
+    assert.equal(finalOk.nextConsecutiveEmptyPages, 0);
+
+    // Footer states
+    assert.equal(resolveFeedFooterState({
+      supportsLoadMore: true, hasItems: true, loadingMore: true, hasMore: true, loadMoreError: '', isBangumi: false
+    }).kind, 'loading');
+    assert.equal(resolveFeedFooterState({
+      supportsLoadMore: true, hasItems: true, loadingMore: false, hasMore: false, loadMoreError: '', isBangumi: false
+    }).text, '已经到底啦');
+    assert.equal(resolveFeedFooterState({
+      supportsLoadMore: true, hasItems: true, loadingMore: false, hasMore: false, loadMoreError: '', isBangumi: true
+    }).text, '已展示全部番剧');
+    assert.equal(resolveFeedFooterState({
+      supportsLoadMore: true, hasItems: true, loadingMore: false, hasMore: true, loadMoreError: '加载失败，点击重试', isBangumi: false
+    }).kind, 'retry');
+    assert.equal(resolveFeedFooterState({
+      supportsLoadMore: true, hasItems: true, loadingMore: false, hasMore: true, loadMoreError: '', isBangumi: false
+    }).kind, 'idle');
+  });
+
+  it('wires #522 load-more state machine across HomeFeedCanvas, sibling DynamicTabPage & BiliFeedApi with try/finally and zero Emoji', () => {
+    const rulesSrc: string = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/HomeFeedLoadMoreRules.ets'), 'utf8');
+    const feedApiSrc: string = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliFeedApi.ets'), 'utf8');
+    const canvasSrc: string = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/HomeFeedCanvas.ets'), 'utf8');
+    const dynSrc: string = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets'), 'utf8');
+
+    assert.equal(feedApiSrc.includes('shouldAdoptWebMid0RetryResponse('), true);
+    assert.equal(feedApiSrc.includes('shouldRecoverStagnantAppLoadMoreCursor('), true);
+    assert.equal(feedApiSrc.includes('shouldContinueRcmdLoop('), true);
+    assert.equal(feedApiSrc.includes('resolveRcmdFallbackSource('), true);
+    assert.equal(feedApiSrc.includes('fetchBangumiIndexPage('), true);
+    assert.equal(feedApiSrc.includes("data['no_more']"), true);
+    assert.equal(feedApiSrc.includes('web_empty_rescued_by_app'), true);
+    assert.equal(feedApiSrc.includes('delete retryParams'), false, 'ArkTS strict mode bans delete operator');
+
+    assert.equal(canvasSrc.includes('shouldTriggerFrameBeginLoadMore('), true);
+    assert.equal(canvasSrc.includes('shouldTriggerBottomLoadMore('), true);
+    assert.equal(canvasSrc.includes('isLoadMoreAutoCooldownActive('), true);
+    assert.equal(canvasSrc.includes('evaluatePagedLoadMoreStep('), true);
+    assert.equal(canvasSrc.includes('resolveCachedPageNum('), true);
+    assert.equal(canvasSrc.includes('resolveFeedFooterState('), true);
+    assert.equal(canvasSrc.includes('home_feed_load_more_'), true);
+    assert.equal(canvasSrc.includes('} finally {'), true, 'loadChannel must protect loadingMore reset in finally');
+
+    // Sibling Scroll feed elevation: DynamicTabPage shares 120Hz bottom drag, cooldown & try/finally guard
+    assert.equal(dynSrc.includes('shouldTriggerFrameBeginLoadMore('), true);
+    assert.equal(dynSrc.includes('shouldTriggerBottomLoadMore('), true);
+    assert.equal(dynSrc.includes('isLoadMoreAutoCooldownActive('), true);
+    assert.equal(dynSrc.includes('HOME_LOAD_MORE_ERROR_COOLDOWN_MS'), true);
+    assert.equal(dynSrc.includes('} finally {'), true, 'DynamicTabPage.loadFeed must protect loading/loadingMore reset in finally');
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(rulesSrc), false, 'HomeFeedLoadMoreRules.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(feedApiSrc), false, 'BiliFeedApi.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(canvasSrc), false, 'HomeFeedCanvas.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(dynSrc), false, 'DynamicTabPage.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 165: SDR Full-Color Capability Gating, Multi-Profile VPE Hardening & Honest Fallback UX (#523)
+// ============================================================================
+describe('Suite 165: SDR Full-Color Capability Gating, Multi-Profile VPE Hardening & Honest Fallback UX (#523)', () => {
+  it('enforces capability-gated selectability, badges, toolbox visibility, and status hints across all 4 hardware states', () => {
+    const noneCaps = { aiHdrSupported: false, vpeHardwareSupported: false };
+    const aiOnlyCaps = { aiHdrSupported: true, vpeHardwareSupported: false };
+    const vpeOnlyCaps = { aiHdrSupported: false, vpeHardwareSupported: true };
+    const bothCaps = { aiHdrSupported: true, vpeHardwareSupported: true };
+
+    assert.equal(hasAnySdrColorHardwareSupport(noneCaps), false);
+    assert.equal(hasAnySdrColorHardwareSupport(aiOnlyCaps), true);
+    assert.equal(hasAnySdrColorHardwareSupport(vpeOnlyCaps), true);
+    assert.equal(hasAnySdrColorHardwareSupport(bothCaps), true);
+
+    // State 0: neither pipeline supported
+    assert.equal(isSdrColorModeSelectable(SDR_FULL_COLOR_OFF, noneCaps), true);
+    assert.equal(isSdrColorModeSelectable(SDR_FULL_COLOR_AI_HDR, noneCaps), false);
+    assert.equal(isSdrColorModeSelectable(SDR_FULL_COLOR_VPE_BT2020, noneCaps), false);
+    assert.ok(sdrColorModeUnavailableReason(SDR_FULL_COLOR_AI_HDR, noneCaps).includes('VIDEO_AIHDR'));
+    assert.ok(sdrColorModeUnavailableReason(SDR_FULL_COLOR_VPE_BT2020, noneCaps).includes('VPE'));
+    assert.equal(sdrColorOptionBadge(SDR_FULL_COLOR_OFF, noneCaps), '');
+    assert.equal(sdrColorOptionBadge(SDR_FULL_COLOR_AI_HDR, noneCaps), '屏幕未支持');
+    assert.equal(sdrColorOptionBadge(SDR_FULL_COLOR_VPE_BT2020, noneCaps), '设备不支持');
+    assert.equal(sdrColorOptionBadge(SDR_FULL_COLOR_VPE_BT2020, noneCaps, SDR_FULL_COLOR_VPE_BT2020), '已同步 · 设备不支持');
+    assert.equal(shouldShowPlayerToolboxSdrColor(SDR_FULL_COLOR_OFF, noneCaps), false);
+    assert.equal(shouldShowPlayerToolboxSdrColor(SDR_FULL_COLOR_VPE_BT2020, noneCaps), true);
+    assert.equal(sdrFullColorSettingsValueText(SDR_FULL_COLOR_OFF, noneCaps), '设备不支持');
+    assert.equal(sdrFullColorSettingsValueText(SDR_FULL_COLOR_AI_HDR, noneCaps), '不支持（已回退）');
+    assert.equal(sdrFullColorToolboxStatusHint(SDR_FULL_COLOR_OFF, SDR_FULL_COLOR_OFF, false, noneCaps, 1920, 1080), '当前设备不支持硬件全彩管线');
+    assert.equal(sdrFullColorToolboxStatusHint(SDR_FULL_COLOR_VPE_BT2020, SDR_FULL_COLOR_OFF, false, noneCaps, 1920, 1080), '当前设备不支持，已回退关闭');
+
+    // State 1: AI-HDR only
+    assert.equal(isSdrColorModeSelectable(SDR_FULL_COLOR_AI_HDR, aiOnlyCaps), true);
+    assert.equal(isSdrColorModeSelectable(SDR_FULL_COLOR_VPE_BT2020, aiOnlyCaps), false);
+    assert.ok(sdrColorModeUnavailableReason(SDR_FULL_COLOR_VPE_BT2020, aiOnlyCaps).includes('系统 AI-HDR'));
+    assert.equal(shouldShowPlayerToolboxSdrColor(SDR_FULL_COLOR_OFF, aiOnlyCaps), true);
+    assert.equal(sdrFullColorSettingsValueText(SDR_FULL_COLOR_VPE_BT2020, aiOnlyCaps), '回退 AI-HDR');
+    assert.equal(sdrFullColorSettingsValueText(SDR_FULL_COLOR_AI_HDR, aiOnlyCaps), '系统 AI-HDR');
+
+    // State 2: VPE only (including 4K > 3000px resolution guard hint)
+    assert.equal(isSdrColorModeSelectable(SDR_FULL_COLOR_AI_HDR, vpeOnlyCaps), false);
+    assert.equal(isSdrColorModeSelectable(SDR_FULL_COLOR_VPE_BT2020, vpeOnlyCaps), true);
+    assert.equal(sdrFullColorSettingsValueText(SDR_FULL_COLOR_VPE_BT2020, vpeOnlyCaps), 'VPE BT.2020');
+    assert.equal(sdrFullColorToolboxStatusHint(SDR_FULL_COLOR_VPE_BT2020, SDR_FULL_COLOR_OFF, false, vpeOnlyCaps, 3840, 2160), '超 3000px 暂停 VPE（≤3000px 生效）');
+    assert.equal(sdrFullColorToolboxStatusHint(SDR_FULL_COLOR_VPE_BT2020, SDR_FULL_COLOR_VPE_BT2020, false, vpeOnlyCaps, 1920, 1080), '已生效：VPE BT.2020');
+
+    // State 3: Both supported (4K VPE falls back to AI-HDR; native HDR wins priority)
+    assert.equal(isSdrColorModeSelectable(SDR_FULL_COLOR_AI_HDR, bothCaps), true);
+    assert.equal(isSdrColorModeSelectable(SDR_FULL_COLOR_VPE_BT2020, bothCaps), true);
+    assert.equal(sdrFullColorToolboxStatusHint(SDR_FULL_COLOR_VPE_BT2020, SDR_FULL_COLOR_AI_HDR, false, bothCaps, 3840, 2160), '超 3000px 自动回退 AI-HDR');
+    assert.equal(sdrFullColorToolboxStatusHint(SDR_FULL_COLOR_VPE_BT2020, 'native_hdr', true, bothCaps, 3840, 2160), '原生 HDR 优先生效中');
+  });
+
+  it('hardens C++ VPE multi-profile/NV21/retry probe, SafeArea AI-HDR IPC guard, foldable lazy subscription, and toolbox/settings selection guards (#523)', () => {
+    const cppSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/cpp/video_color_enhancer.cpp'), 'utf8');
+    const hppSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/cpp/video_color_enhancer.h'), 'utf8');
+    const napiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/cpp/napi_init.cpp'), 'utf8');
+    const dtsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/cpp/types/libvr_render/index.d.ts'), 'utf8');
+    const safeSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/SafeArea.ets'), 'utf8');
+    const ctrlSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/VideoColorController.ets'), 'utf8');
+    const moreSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const setSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+
+    // Native VPE probe & startup hardening
+    assert.equal(cppSrc.includes('NATIVEBUFFER_PIXEL_FMT_YCRCB_420_SP'), true, 'VPE probe must include NV21 (YCRCB_420_SP)');
+    assert.equal(cppSrc.includes('for (OH_NativeBuffer_Format outFmt : profile.outFormats)'), true, 'VpeColorSession::Start must iterate all supported output formats');
+    assert.equal(cppSrc.includes('OH_NativeWindow_SetColorSpace(inWindow_, profile.inColorSpace)'), true, 'VpeColorSession::Start must set default SDR input colorspace');
+    assert.equal(cppSrc.includes('if (envOk || matched.supported)'), true, 'VPE probe must not permanently cache failed init');
+    assert.equal(hppSrc.includes('IsVpeSdr2HdrSupported(bool forceRefresh = false)'), true);
+    assert.equal(napiSrc.includes('IsVpeSdr2HdrSupported(forceRefresh)'), true);
+    assert.equal(dtsSrc.includes('isVpeSdr2HdrSupported: (forceRefresh?: boolean) => boolean'), true);
+
+    // SafeArea AI-HDR guard prevents spurious VPE IPC errors & misleading "系统侧未开启" on unsupported devices
+    assert.equal(safeSrc.includes('fmt === hdrCapability.HDRFormat.VIDEO_AIHDR || Number(fmt) === 8'), true);
+    assert.ok(safeSrc.split('if (!SafeArea.isDisplayAiHdrSupported()) {').length - 1 >= 2, 'SafeArea must guard querySystemAiHdrEnabled and subscribeSystemAiHdrStatus');
+
+    // Unified capabilities helper & selection guards across PlayerPage, LivePlayerPage, PlayerMoreOptionsSheet, SettingsPlayerPages
+    assert.equal(ctrlSrc.includes('export function getSdrColorCapabilities('), true);
+    assert.equal(moreSrc.includes('shouldShowPlayerToolboxSdrColor('), true);
+    assert.equal(moreSrc.includes('sdrFullColorToolboxStatusHint('), true);
+    assert.equal(moreSrc.includes('@Prop aiHdrSupported: boolean = false;'), true);
+    assert.equal(moreSrc.includes('@Prop vpeHardwareSupported: boolean = false;'), true);
+    assert.equal(playerSrc.includes('if (!isSdrColorModeSelectable(normalized, caps)) {'), true);
+    assert.equal(playerSrc.includes('vpeHardwareSupported: isVpeSdr2HdrHardwareSupported(),'), true);
+    assert.equal(liveSrc.includes('if (!isSdrColorModeSelectable(normalized, caps)) {'), true);
+    assert.equal(liveSrc.includes('vpeHardwareSupported: isVpeSdr2HdrHardwareSupported(),'), true);
+    assert.equal(setSrc.includes(".id('sdr_color_unsupported_banner')"), true);
+    assert.equal(setSrc.includes('if (!isSdrColorModeSelectable(opt.id, caps)) {'), true);
+    assert.equal(setSrc.includes('sdrColorOptionBadge(opt.id,'), true);
+    assert.equal(setSrc.includes('sdrFullColorSettingsValueText('), true);
+    // Elevation: foldable outer->inner screen switch lazily subscribes system AI-HDR status
+    assert.equal(setSrc.includes('private aiHdrSubscribed: boolean = false;'), true);
+    assert.equal(setSrc.includes('if (!this.aiHdrSubscribed) {'), true);
+    assert.equal(setSrc.includes('this.aiHdrUnsub = SafeArea.subscribeSystemAiHdrStatus('), true);
+
+    // Zero literal Emoji across all modified files
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['video_color_enhancer.cpp', cppSrc],
+      ['video_color_enhancer.h', hppSrc],
+      ['napi_init.cpp', napiSrc],
+      ['index.d.ts', dtsSrc],
+      ['SafeArea.ets', safeSrc],
+      ['VideoColorController.ets', ctrlSrc],
+      ['PlayerMoreOptionsSheet.ets', moreSrc],
+      ['SettingsPlayerPages.ets', setSrc]
+    ]) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
   });
 });

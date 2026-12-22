@@ -41,6 +41,101 @@ export interface PureColorPlan {
   effectiveMode: string; // 'native_hdr' | 'ai_hdr' | 'vpe_bt2020' | 'off'
 }
 
+export interface SdrColorCapabilities {
+  aiHdrSupported: boolean;
+  vpeHardwareSupported: boolean;
+}
+
+export function hasAnySdrColorHardwareSupport(caps: SdrColorCapabilities): boolean {
+  return caps.aiHdrSupported || caps.vpeHardwareSupported;
+}
+
+export function isSdrColorModeSelectable(mode: string, caps: SdrColorCapabilities): boolean {
+  const m: string = normalizeSdrFullColorMode(mode);
+  if (m === SDR_FULL_COLOR_AI_HDR) {
+    return caps.aiHdrSupported;
+  }
+  if (m === SDR_FULL_COLOR_VPE_BT2020) {
+    return caps.vpeHardwareSupported;
+  }
+  return true;
+}
+
+export function sdrColorModeUnavailableReason(mode: string, caps: SdrColorCapabilities): string {
+  const m: string = normalizeSdrFullColorMode(mode);
+  if (isSdrColorModeSelectable(m, caps)) {
+    return '';
+  }
+  if (m === SDR_FULL_COLOR_AI_HDR) {
+    return '当前设备屏幕未支持系统 AI-HDR（需硬件与系统支持 VIDEO_AIHDR）';
+  }
+  if (m === SDR_FULL_COLOR_VPE_BT2020) {
+    return caps.aiHdrSupported
+      ? '当前设备不支持硬件 VPE 升转，请直接选择「系统 AI-HDR」'
+      : '当前设备系统未开放硬件 VPE SDR 转 BT.2020 管线';
+  }
+  return '';
+}
+
+export function sdrColorOptionBadge(
+  mode: string,
+  caps: SdrColorCapabilities,
+  selectedMode: string = SDR_FULL_COLOR_OFF
+): string {
+  const m: string = normalizeSdrFullColorMode(mode);
+  if (m === SDR_FULL_COLOR_OFF || isSdrColorModeSelectable(m, caps)) {
+    return '';
+  }
+  if (normalizeSdrFullColorMode(selectedMode) === m) {
+    return '已同步 · 设备不支持';
+  }
+  return m === SDR_FULL_COLOR_AI_HDR ? '屏幕未支持' : '设备不支持';
+}
+
+export function shouldShowPlayerToolboxSdrColor(
+  selectedMode: string,
+  caps: SdrColorCapabilities
+): boolean {
+  return hasAnySdrColorHardwareSupport(caps) || normalizeSdrFullColorMode(selectedMode) !== SDR_FULL_COLOR_OFF;
+}
+
+export function sdrFullColorSettingsValueText(
+  selectedMode: string,
+  caps: SdrColorCapabilities
+): string {
+  const sel: string = normalizeSdrFullColorMode(selectedMode);
+  if (!hasAnySdrColorHardwareSupport(caps)) {
+    return sel === SDR_FULL_COLOR_OFF ? '设备不支持' : '不支持（已回退）';
+  }
+  if (sel !== SDR_FULL_COLOR_OFF && !isSdrColorModeSelectable(sel, caps)) {
+    return sel === SDR_FULL_COLOR_VPE_BT2020 && caps.aiHdrSupported ? '回退 AI-HDR' : '不支持（已回退）';
+  }
+  return sdrFullColorShortLabel(sel);
+}
+
+export function sdrFullColorToolboxStatusHint(
+  selectedMode: string,
+  effectiveMode: string,
+  nativeHdrActive: boolean,
+  caps: SdrColorCapabilities,
+  videoW: number,
+  videoH: number
+): string {
+  if (nativeHdrActive) {
+    return '原生 HDR 优先生效中';
+  }
+  const sel: string = normalizeSdrFullColorMode(selectedMode);
+  if (!hasAnySdrColorHardwareSupport(caps)) {
+    return sel === SDR_FULL_COLOR_OFF ? '当前设备不支持硬件全彩管线' : '当前设备不支持，已回退关闭';
+  }
+  if (sel === SDR_FULL_COLOR_VPE_BT2020 && caps.vpeHardwareSupported && !isVpeResolutionEligible(videoW, videoH)) {
+    return effectiveMode === SDR_FULL_COLOR_AI_HDR
+      ? '超 3000px 自动回退 AI-HDR'
+      : '超 3000px 暂停 VPE（≤3000px 生效）';
+  }
+  return sdrFullColorStatusHint(selectedMode, effectiveMode, nativeHdrActive);
+}
+
 export function normalizeSdrFullColorMode(raw: string): string {
   if (raw === SDR_FULL_COLOR_AI_HDR || raw === SDR_FULL_COLOR_VPE_BT2020) {
     return raw;

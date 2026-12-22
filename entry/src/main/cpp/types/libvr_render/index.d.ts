@@ -17,7 +17,7 @@ export const setCamera: (
 export const setPaused: (sessionId: number, paused: boolean) => void;
 export const destroySession: (sessionId: number) => void;
 
-export const isVpeSdr2HdrSupported: () => boolean;
+export const isVpeSdr2HdrSupported: (forceRefresh?: boolean) => boolean;
 export const createColorSession: (
   displaySurfaceId: string,
   widthPx: number,

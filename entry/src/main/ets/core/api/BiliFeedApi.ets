@@ -42,6 +42,12 @@ import {
   selectRcmdBackfill
 } from '../../feature/story/StoryProtocolHelpers';
 import {
+  resolveRcmdFallbackSource,
+  shouldAdoptWebMid0RetryResponse,
+  shouldContinueRcmdLoop,
+  shouldRecoverStagnantAppLoadMoreCursor
+} from '../../feature/home/HomeFeedLoadMoreRules';
+import {
   resolveBiliUserSearchKeyword,
   sortSearchUpsByKeyword
 } from '../../feature/search/SearchFeaturedUpRules';
@@ -125,6 +131,15 @@ export interface FeedResult {
   sourceLabel?: string;
   degradedToGuest?: boolean;
   freshCount?: number;
+  noMore?: boolean;
+  rawCount?: number;
+}
+
+export interface BangumiFeedResult {
+  items: BangumiCardItem[];
+  hasNext: boolean;
+  rawCount: number;
+  error: string;
 }
 
 interface StoryBatchOutcome {
@@ -488,7 +503,8 @@ export class BiliFeedApi {
     freshIdx: number,
     guestOnly: boolean = false,
     isRefresh: boolean = false,
-    cursorOverride?: AppFeedCursorState
+    cursorOverride?: AppFeedCursorState,
+    allowStagnantRecovery: boolean = true
   ): Promise<VideoCardItem[]> {
     const wantsAuth: boolean = !guestOnly && BiliHttp.hasLoginCookie();
     let accessKey: string = wantsAuth ? await BiliAuthApi.ensureAppAccessKey() : '';
@@ -498,6 +514,7 @@ export class BiliFeedApi {
       return [];
     }
     const cursor: AppFeedCursorState = cursorOverride !== undefined ? cursorOverride : BiliFeedApi.homeAppCursor;
+    const prevBottomIdx: number = cursor.bottomIdx;
 
     const executeAppRequest = async (ak: string): Promise<HttpJsonResult> => {
       // 对齐官方 Android PegasusViewModel 双端游标规则：
@@ -573,6 +590,11 @@ export class BiliFeedApi {
     const data: Record<string, Object> | null = asObj(res.raw['data']);
     const rawList = data !== null ? data['items'] : undefined;
     if (!Array.isArray(rawList)) {
+      if (allowStagnantRecovery && shouldRecoverStagnantAppLoadMoreCursor(prevBottomIdx, 0, 0, isRefresh)) {
+        DiagLog.record('RCMD', 'app_bottom_cursor_recover_empty prev=' + String(prevBottomIdx));
+        cursor.bottomIdx = 0;
+        return await BiliFeedApi.fetchAppRecommendRaw(freshIdx + 1, guestOnly, true, cursor, false);
+      }
       return [];
     }
     const bounds: AppFeedIdxBounds = extractAppFeedIdxBounds(rawList as Object[]);
@@ -702,6 +724,14 @@ export class BiliFeedApi {
       });
     }
     advanceAppFeedCursor(cursor, bounds, isRefresh, out.length > 0);
+    if (allowStagnantRecovery && shouldRecoverStagnantAppLoadMoreCursor(prevBottomIdx, bounds.lastIdx, out.length, isRefresh)) {
+      // 下行 pull=false 游标触底或停滞（返回 0 视频或最小 idx 未减小）时，重置停滞底游标并切换上行拉取新鲜推荐，杜绝加载更多卡死原地
+      DiagLog.record('RCMD', 'app_bottom_cursor_stagnant prev=' + String(prevBottomIdx) + ' last=' + String(bounds.lastIdx));
+      cursor.bottomIdx = 0;
+      if (out.length === 0) {
+        return await BiliFeedApi.fetchAppRecommendRaw(freshIdx + 1, guestOnly, true, cursor, false);
+      }
+    }
     if (out.length > 0) {
       BiliFeedApi.rememberShownItems(out);
       if (wantsAuth) {
@@ -741,7 +771,7 @@ export class BiliFeedApi {
     BiliFeedApi.webFetchRow = fetchRowNow >= 9999 ? 1 : (fetchRowNow + 3);
     const isInitialColdRefresh: boolean = !BiliFeedApi.webFeedStarted && isRefresh;
 
-    const buildReqParams = (cleanBaseline: boolean = false): Record<string, string> => {
+    const buildReqParams = (cleanBaseline: boolean = false, omitShowlist: boolean = false): Record<string, string> => {
       const useColdType3: boolean = cleanBaseline || isInitialColdRefresh;
       const p: Record<string, string> = {
         'web_location': '1430650',
@@ -756,7 +786,7 @@ export class BiliFeedApi {
         'version': '1',
         'ps': String(safePs)
       };
-      if (!cleanBaseline && BiliFeedApi.recentShownAids.length > 0) {
+      if (!cleanBaseline && !omitShowlist && BiliFeedApi.recentShownAids.length > 0) {
         const tail: string[] = BiliFeedApi.recentShownAids.length > 30
           ? BiliFeedApi.recentShownAids.slice(BiliFeedApi.recentShownAids.length - 30)
           : BiliFeedApi.recentShownAids;
@@ -778,20 +808,30 @@ export class BiliFeedApi {
     let respMid: number = data !== null ? asNum(data['mid']) : 0;
 
     // 关键自愈：登录态下若 Web 推荐接口返回 code=0 但 data.mid=0（常见于跨日 WBI 签名过期或风控静默退化游客热门），
-    // 强制刷新 WBI 密钥与 buvid 后以干净基线参数重试一次，避免账号长期停留在无个性化热门流
+    // 刷新 WBI 密钥与 buvid 后重试一次；加载更多（!isRefresh）保持当前分页游标仅去掉 last_showlist，
+    // 且仅当重试真实恢复登录态或原响应无数据时才覆盖原响应，防止把新一页内容覆写成第 1 页重复卡
     if (wantsAuth && respMid <= 0) {
       DiagLog.record('RCMD', 'web_mid0_retry cookieMid=' + String(BiliHttp.cookieMid()));
+      const origRawList = data !== null ? data['item'] : undefined;
+      const origRawCount: number = Array.isArray(origRawList) ? origRawList.length : 0;
       await BiliHttp.ensureBuvid();
       await BiliHttp.getWbiMixinKey(true);
+      const retryParams: Record<string, string> = isRefresh ? buildReqParams(true, true) : buildReqParams(false, true);
       const retryRes: HttpJsonResult = await BiliHttp.getWbiJson(
         BILI_API_BASE + '/x/web-interface/wbi/index/top/feed/rcmd',
-        buildReqParams(true),
+        retryParams,
         extra
       );
-      if (retryRes.ok && retryRes.raw !== null) {
+      const retryData: Record<string, Object> | null = (retryRes.ok && retryRes.raw !== null)
+        ? asObj(retryRes.raw['data'])
+        : null;
+      const retryMid: number = retryData !== null ? asNum(retryData['mid']) : 0;
+      const retryRawList = retryData !== null ? retryData['item'] : undefined;
+      const retryRawCount: number = Array.isArray(retryRawList) ? retryRawList.length : 0;
+      if (shouldAdoptWebMid0RetryResponse(origRawCount, retryRes.ok && retryRes.raw !== null, retryMid, retryRawCount)) {
         res = retryRes;
-        data = asObj(retryRes.raw['data']);
-        respMid = data !== null ? asNum(data['mid']) : 0;
+        data = retryData;
+        respMid = retryMid;
       }
     }
 
@@ -820,9 +860,11 @@ export class BiliFeedApi {
         }
       }
     }
+    if (out.length > 0) {
+      BiliFeedApi.rememberShownItems(out);
+    }
     if (!degradedToGuest && out.length > 0) {
       BiliFeedApi.webFeedStarted = true;
-      BiliFeedApi.rememberShownItems(out);
       if (wantsAuth) {
         const authTag: string = BiliFeedApi.currentAuthIdentity();
         const posMids: number[] = [];
@@ -915,7 +957,20 @@ export class BiliFeedApi {
       }
     } else {
       const webRes: FeedResult = await BiliFeedApi.fetchWebRecommendRaw(freshIdx, ps, guestOnly, isRefresh);
-      if (webRes.degradedToGuest === true && !guestOnly && BiliHttp.hasLoginCookie()) {
+      if (webRes.items.length === 0) {
+        // 默认 Web 推荐源遇风控（-352/412）/网络抖动/空列表时，对称回退 App 推荐源（登录态严格要求校验通过的 access_key）
+        const appFallback: VideoCardItem[] = await BiliFeedApi.fetchAppRecommendRaw(freshIdx, guestOnly, isRefresh);
+        if (appFallback.length > 0) {
+          DiagLog.record('RCMD', 'web_empty_rescued_by_app items=' + String(appFallback.length));
+          rawItems = appFallback;
+          webErr = '';
+          degraded = false;
+        } else {
+          rawItems = webRes.items;
+          webErr = webRes.error;
+          degraded = webRes.degradedToGuest === true;
+        }
+      } else if (webRes.degradedToGuest === true && !guestOnly && BiliHttp.hasLoginCookie()) {
         // Web 推荐流在重试后仍退化为 mid=0 时，尝试用已鉴权 App access_key 流兜底恢复个性化
         const appRescue: VideoCardItem[] = await BiliFeedApi.fetchAppRecommendRaw(freshIdx, false, isRefresh);
         if (appRescue.length > 0) {
@@ -966,28 +1021,17 @@ export class BiliFeedApi {
     const reImpressionKeys: Set<string> = new Set<string>();
     const watchedPool: VideoCardItem[] = [];
     const watchedPoolKeys: Set<string> = new Set<string>();
+    const minNeeded: number = Math.min(8, targetCount);
     let lastErr: string = '';
     let hasPersonalizedRound: boolean = false;
     let sawDegradedRound: boolean = false;
+    let degradedRounds: number = 0;
     let emptyFreshStreak: number = 0;
 
-    for (let round = 0; round < maxRounds && collected.length < targetCount; round++) {
-      const batchIdx: number = freshIdx + round;
-      const passRes: FeedResult = await BiliFeedApi.fetchRecommendSinglePass(
-        batchIdx,
-        targetCount,
-        mode,
-        guestOnly,
-        isRefresh && round === 0
-      );
-      if (passRes.items.length === 0) {
-        if (passRes.error !== '') {
-          lastErr = passRes.error;
-        }
-        break;
-      }
+    const ingestPassItems = (passRes: FeedResult): RcmdPartitionResult<VideoCardItem> => {
       if (passRes.degradedToGuest === true) {
         sawDegradedRound = true;
+        degradedRounds += 1;
       } else {
         hasPersonalizedRound = true;
       }
@@ -1011,21 +1055,63 @@ export class BiliFeedApi {
       for (let i = 0; i < parted.watched.length; i++) {
         watchedPool.push(parted.watched[i]);
       }
-      if (sawDegradedRound && !hasPersonalizedRound) {
+      return parted;
+    };
+
+    for (let round = 0; round < maxRounds && collected.length < targetCount; round++) {
+      const batchIdx: number = freshIdx + round;
+      const passRes: FeedResult = await BiliFeedApi.fetchRecommendSinglePass(
+        batchIdx,
+        targetCount,
+        mode,
+        guestOnly,
+        isRefresh && round === 0
+      );
+      if (passRes.items.length === 0) {
+        if (passRes.error !== '') {
+          lastErr = passRes.error;
+        }
         break;
       }
+      const parted: RcmdPartitionResult<VideoCardItem> = ingestPassItems(passRes);
       if (parted.fresh.length === 0) {
         emptyFreshStreak += 1;
-        if ((parted.reImpression.length === 0 && parted.watched.length === 0) || emptyFreshStreak >= 2) {
-          break;
-        }
       } else {
         emptyFreshStreak = 0;
+      }
+      if (!shouldContinueRcmdLoop({
+        round: round,
+        maxRounds: maxRounds,
+        collectedCount: collected.length,
+        targetCount: targetCount,
+        minNeeded: minNeeded,
+        emptyFreshStreak: emptyFreshStreak,
+        sawDegradedRound: sawDegradedRound,
+        hasPersonalizedRound: hasPersonalizedRound,
+        degradedRounds: degradedRounds
+      })) {
+        break;
+      }
+    }
+
+    // 主源多轮后仍 0 有效新条与 0 曝光回补时，尝试跨源补拉一次（web <-> app），打破单源风控/高重复僵局
+    const altMode: 'app' | 'web' | '' = resolveRcmdFallbackSource(mode, collected.length, reImpressionPool.length);
+    if (altMode !== '') {
+      const altRes: FeedResult = await BiliFeedApi.fetchRecommendSinglePass(
+        freshIdx + maxRounds,
+        targetCount,
+        altMode,
+        guestOnly,
+        false
+      );
+      if (altRes.items.length > 0) {
+        ingestPassItems(altRes);
+      } else if (altRes.error !== '' && lastErr === '') {
+        lastErr = altRes.error;
       }
     }
 
     // 两级去重回补：仅用「曾滑过未点开（reImpression）」按最早曝光优先补齐，绝不把「已看过（watched）」混入非空推荐列表
-    const minNeeded: number = Math.min(8, targetCount);
     const capAfterFallback: number = Math.min(targetCount, 12);
     const backfilled: VideoCardItem[] = selectRcmdBackfill<VideoCardItem>(
       collected.length,
@@ -1035,7 +1121,7 @@ export class BiliFeedApi {
       watchedPool,
       (it: VideoCardItem) => BiliFeedApi.canonicalVideoKey(it),
       seenKeys,
-      (k: string) => PrefsStore.getWatchedTimestamp(authId, k),
+      (k: string) => PrefsStore.getCombinedSeenTimestamp(authId, k),
       6
     );
     for (let i = 0; i < backfilled.length; i++) {
@@ -2321,9 +2407,10 @@ export class BiliFeedApi {
       return { items: [], error: res.message !== '' ? res.message : '加载热门失败' };
     }
     const data: Record<string, Object> | null = asObj(res.raw['data']);
+    const noMoreFlag: boolean = data !== null && (data['no_more'] === true || asNum(data['no_more']) === 1);
     const rawList = data !== null ? data['list'] : undefined;
     if (!Array.isArray(rawList)) {
-      return { items: [], error: '' };
+      return { items: [], error: '', rawCount: 0, noMore: true };
     }
     const out: VideoCardItem[] = [];
     const seen: Set<string> = new Set<string>();
@@ -2338,7 +2425,12 @@ export class BiliFeedApi {
         out.push(item);
       }
     }
-    return { items: HomeFilterEngine.filterVideosForScope(out, 'hot'), error: '' };
+    return {
+      items: HomeFilterEngine.filterVideosForScope(out, 'hot'),
+      error: '',
+      rawCount: out.length,
+      noMore: noMoreFlag || out.length === 0
+    };
   }
 
   /** 每周必看（归位到「热门」子频道） */
@@ -2520,9 +2612,10 @@ export class BiliFeedApi {
       return { items: [], error: res.message !== '' ? res.message : '加载直播列表失败' };
     }
     const data: Record<string, Object> | null = asObj(res.raw['data']);
+    const totalCount: number = data !== null ? asNum(data['count']) : 0;
     const rawList = data !== null ? data['list'] : undefined;
     if (!Array.isArray(rawList)) {
-      return { items: [], error: '' };
+      return { items: [], error: '', rawCount: 0, noMore: true };
     }
     const out: VideoCardItem[] = [];
     const seenRooms: Set<number> = new Set<number>();
@@ -2560,7 +2653,13 @@ export class BiliFeedApi {
         progressSec: 0
       });
     }
-    return { items: HomeFilterEngine.filterVideosForScope(out, 'rcmd'), error: '' };
+    const noMoreLive: boolean = out.length === 0 || (totalCount > 0 && page * pageSize >= totalCount);
+    return {
+      items: HomeFilterEngine.filterVideosForScope(out, 'rcmd'),
+      error: '',
+      rawCount: out.length,
+      noMore: noMoreLive
+    };
   }
 
   /** 拉取我关注的正在开播 UP 主直播间列表（优先 /xlive/web-ucenter/user/following，首屏空时以动态 portal + 批量状态兜底） */
@@ -2627,7 +2726,20 @@ export class BiliFeedApi {
       }
     }
     if (out.length > 0 || page > 1) {
-      return { items: HomeFilterEngine.filterVideosForScope(out, 'rcmd'), error: '' };
+      if (!res.ok && out.length === 0) {
+        return {
+          items: [],
+          error: res.message !== '' ? res.message : '加载关注直播失败',
+          rawCount: 0,
+          noMore: false
+        };
+      }
+      return {
+        items: HomeFilterEngine.filterVideosForScope(out, 'rcmd'),
+        error: '',
+        rawCount: out.length,
+        noMore: out.length < Math.min(20, pageSize)
+      };
     }
 
     // 兜底：从动态 portal 的 live_users 拉取关注开播 UP，并用 get_status_info_by_uids 补全封面与分区
@@ -2721,11 +2833,20 @@ export class BiliFeedApi {
         progressSec: 0
       });
     }
-    return { items: HomeFilterEngine.filterVideosForScope(out, 'rcmd'), error: '' };
+    return {
+      items: HomeFilterEngine.filterVideosForScope(out, 'rcmd'),
+      error: '',
+      rawCount: out.length,
+      noMore: true
+    };
   }
 
-  /** 拉取番剧 / 国创 / 纪录片 / 电影 / 电视剧 PGC 索引列表（对齐 PiliPlus 番剧频道） */
-  static async fetchBangumiIndex(seasonType: number = 1, page: number = 1, pageSize: number = 21): Promise<BangumiCardItem[]> {
+  /** 拉取番剧 / 国创 / 纪录片 / 电影 / 电视剧 PGC 索引列表（携带 hasNext/error，供分页状态机消费） */
+  static async fetchBangumiIndexPage(
+    seasonType: number = 1,
+    page: number = 1,
+    pageSize: number = 21
+  ): Promise<BangumiFeedResult> {
     const res: HttpJsonResult = await BiliHttp.getJson(
       BILI_API_BASE + '/pgc/season/index/result',
       {
@@ -2739,12 +2860,18 @@ export class BiliFeedApi {
       }
     );
     if (!res.ok || res.raw === null) {
-      return [];
+      return {
+        items: [],
+        hasNext: true,
+        rawCount: 0,
+        error: res.message !== '' ? res.message : '加载番剧失败'
+      };
     }
     const data: Record<string, Object> | null = asObj(res.raw['data']);
+    const hasNextVal: number = data !== null ? asNum(data['has_next'], 0) : 0;
     const list = data !== null ? data['list'] : undefined;
     if (!Array.isArray(list)) {
-      return [];
+      return { items: [], hasNext: false, rawCount: 0, error: '' };
     }
     const out: BangumiCardItem[] = [];
     for (let i = 0; i < list.length; i++) {
@@ -2769,7 +2896,18 @@ export class BiliFeedApi {
         seasonTypeName: seasonType === 1 ? '番剧' : (seasonType === 4 ? '国创' : (seasonType === 3 ? '纪录片' : (seasonType === 2 ? '电影' : '电视剧')))
       });
     }
-    return out;
+    return {
+      items: out,
+      hasNext: hasNextVal === 1 && out.length > 0,
+      rawCount: out.length,
+      error: ''
+    };
+  }
+
+  /** 拉取番剧 / 国创 / 纪录片 / 电影 / 电视剧 PGC 索引列表（对齐 PiliPlus 番剧频道） */
+  static async fetchBangumiIndex(seasonType: number = 1, page: number = 1, pageSize: number = 21): Promise<BangumiCardItem[]> {
+    const res: BangumiFeedResult = await BiliFeedApi.fetchBangumiIndexPage(seasonType, page, pageSize);
+    return res.items;
   }
 
   /** 实时搜索联想词建议（对齐 PiliPlus） */

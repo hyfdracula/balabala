@@ -1,4 +1,4 @@
-import { LONG_SLIDE_SPEEDS, VIDEO_SCALE_MAX, VIDEO_SCALE_MIN } from './PlayerModels';
+import { LONG_SLIDE_SPEEDS, VIDEO_SCALE_MAX, VIDEO_SCALE_MIN, VIDEO_SCALE_SNAP_EPS } from './PlayerModels';
 
 export type PlayerDragMode = '' | 'pending' | 'seek' | 'fullscreen' | 'brightness' | 'volume' | 'pan' | 'vr_look';
 
@@ -697,6 +697,274 @@ export function playerComputeZoomHudMetrics(videoScale: number): ZoomHudMetrics 
   const barWidth: number = Math.round(Math.abs(norm) * 52);
   const barStartX: number = norm < 0 ? 52 - barWidth : 52;
   return { norm, barWidth, barStartX };
+}
+
+/** 双指缩放松手后的短时单指防误触窗口（毫秒，避免先后抬指误触发亮音/单击） */
+export const VIDEO_ZOOM_POST_PINCH_GUARD_MS: number = 150;
+
+export interface VideoPanBounds {
+  maxX: number;
+  maxY: number;
+}
+
+export interface VideoPanPoint {
+  x: number;
+  y: number;
+}
+
+export interface VideoPinchStepInput {
+  baseScale: number;
+  basePanX: number;
+  basePanY: number;
+  gestureScale: number;
+  renderW: number;
+  renderH: number;
+  stageW: number;
+  stageH: number;
+  prevHitEdge: boolean;
+  prevSide: number;
+}
+
+export interface VideoPinchStepResult {
+  valid: boolean;
+  scale: number;
+  panX: number;
+  panY: number;
+  hitEdge: boolean;
+  nextSide: number;
+  shouldTickHaptic: boolean;
+}
+
+export interface VideoPinchFinishResult {
+  scale: number;
+  panX: number;
+  panY: number;
+  snappedToDefault: boolean;
+  shouldTickHaptic: boolean;
+}
+
+export interface VideoScalePresetResult {
+  scale: number;
+  panX: number;
+  panY: number;
+  action: 'reset' | 'recenter' | 'scale';
+}
+
+export function playerIsVideoZoomed(scale: number): boolean {
+  return Number.isFinite(scale) && Math.abs(scale - 1.0) > VIDEO_SCALE_SNAP_EPS;
+}
+
+export function playerCanPinchZoom(
+  screenLocked: boolean,
+  audioOnlyMode: boolean,
+  pinchZoomOn: boolean,
+  blockedByHold: boolean = false
+): boolean {
+  return !screenLocked && !audioOnlyMode && !blockedByHold && pinchZoomOn;
+}
+
+/**
+ * 计算缩放后画面允许单指平移的最大半幅（vp）：
+ * - 放大（>1.0x）：允许平移至画面四边边缘不露黑边；
+ * - 缩小（<1.0x）：允许在舞台边界内自由移动缩小后的画面；
+ * - 接近 1.0x（吸附区内）：严格归零。
+ */
+export function playerMaxVideoPanBounds(
+  renderW: number,
+  renderH: number,
+  stageW: number,
+  stageH: number,
+  scale: number
+): VideoPanBounds {
+  if (!playerIsVideoZoomed(scale)) {
+    return { maxX: 0, maxY: 0 };
+  }
+  const safeScale: number = Math.max(VIDEO_SCALE_MIN, Math.min(VIDEO_SCALE_MAX, scale));
+  const safeRenderW: number = Number.isFinite(renderW) && renderW > 0 ? renderW : 0;
+  const safeRenderH: number = Number.isFinite(renderH) && renderH > 0 ? renderH : 0;
+  const safeStageW: number = Number.isFinite(stageW) && stageW > 0 ? stageW : 0;
+  const safeStageH: number = Number.isFinite(stageH) && stageH > 0 ? stageH : 0;
+  return {
+    maxX: Math.abs(safeRenderW * safeScale - safeStageW) * 0.5,
+    maxY: Math.abs(safeRenderH * safeScale - safeStageH) * 0.5
+  };
+}
+
+export function playerClampVideoPan(
+  panX: number,
+  panY: number,
+  renderW: number,
+  renderH: number,
+  stageW: number,
+  stageH: number,
+  scale: number
+): VideoPanPoint {
+  if (!playerIsVideoZoomed(scale)) {
+    return { x: 0, y: 0 };
+  }
+  const bounds: VideoPanBounds = playerMaxVideoPanBounds(renderW, renderH, stageW, stageH, scale);
+  const safeX: number = Number.isFinite(panX) ? panX : 0;
+  const safeY: number = Number.isFinite(panY) ? panY : 0;
+  return {
+    x: Math.max(-bounds.maxX, Math.min(bounds.maxX, safeX)),
+    y: Math.max(-bounds.maxY, Math.min(bounds.maxY, safeY))
+  };
+}
+
+/**
+ * 双指捏合帧步进计算（与点播页 PlayerPage 对齐，供直播间与点播页共享 SSOT）：
+ * - 支持 0.25x ~ 4.0x 全区间缩放、触边与跨越 1.0x 触感反馈、以及缩放过程中的平移同步收敛。
+ */
+export function playerComputePinchZoomStep(input: VideoPinchStepInput): VideoPinchStepResult {
+  const safeBaseScale: number = Number.isFinite(input.baseScale)
+    ? Math.max(VIDEO_SCALE_MIN, Math.min(VIDEO_SCALE_MAX, input.baseScale))
+    : 1.0;
+  const safeBasePanX: number = Number.isFinite(input.basePanX) ? input.basePanX : 0;
+  const safeBasePanY: number = Number.isFinite(input.basePanY) ? input.basePanY : 0;
+  if (!Number.isFinite(input.gestureScale) || input.gestureScale <= 0) {
+    return {
+      valid: false,
+      scale: safeBaseScale,
+      panX: safeBasePanX,
+      panY: safeBasePanY,
+      hitEdge: input.prevHitEdge,
+      nextSide: input.prevSide,
+      shouldTickHaptic: false
+    };
+  }
+  const rawS: number = safeBaseScale * input.gestureScale;
+  const nextS: number = Math.max(VIDEO_SCALE_MIN, Math.min(VIDEO_SCALE_MAX, rawS));
+  const atEdge: boolean = rawS <= VIDEO_SCALE_MIN || rawS >= VIDEO_SCALE_MAX;
+  let shouldTick: boolean = false;
+  let nextHitEdge: boolean = input.prevHitEdge;
+  if (atEdge && !input.prevHitEdge) {
+    nextHitEdge = true;
+    shouldTick = true;
+  } else if (!atEdge) {
+    nextHitEdge = false;
+  }
+  const curSide: number = nextS < 1.0 ? -1 : (nextS > 1.0 ? 1 : 0);
+  if (input.prevSide !== 0 && curSide !== input.prevSide) {
+    shouldTick = true;
+  }
+  const nextSide: number = curSide !== 0 ? curSide : input.prevSide;
+
+  let nextPanX: number = 0;
+  let nextPanY: number = 0;
+  if (playerIsVideoZoomed(nextS)) {
+    const rawPanX: number = nextS < 1.0
+      ? safeBasePanX
+      : safeBasePanX * (nextS / Math.max(VIDEO_SCALE_MIN, safeBaseScale));
+    const rawPanY: number = nextS < 1.0
+      ? safeBasePanY
+      : safeBasePanY * (nextS / Math.max(VIDEO_SCALE_MIN, safeBaseScale));
+    const clampedPan: VideoPanPoint = playerClampVideoPan(
+      rawPanX,
+      rawPanY,
+      input.renderW,
+      input.renderH,
+      input.stageW,
+      input.stageH,
+      nextS
+    );
+    nextPanX = clampedPan.x;
+    nextPanY = clampedPan.y;
+  }
+  return {
+    valid: true,
+    scale: nextS,
+    panX: nextPanX,
+    panY: nextPanY,
+    hitEdge: nextHitEdge,
+    nextSide: nextSide,
+    shouldTickHaptic: shouldTick
+  };
+}
+
+/** 双指捏合松手结算：处于 1.0x 吸附区内自动回正并清零平移，其余情况约束平移不越界。 */
+export function playerFinishPinchZoom(
+  scale: number,
+  panX: number,
+  panY: number,
+  renderW: number,
+  renderH: number,
+  stageW: number,
+  stageH: number
+): VideoPinchFinishResult {
+  const safeScale: number = Number.isFinite(scale)
+    ? Math.max(VIDEO_SCALE_MIN, Math.min(VIDEO_SCALE_MAX, scale))
+    : 1.0;
+  if (!playerIsVideoZoomed(safeScale)) {
+    return {
+      scale: 1.0,
+      panX: 0,
+      panY: 0,
+      snappedToDefault: true,
+      shouldTickHaptic: safeScale !== 1.0
+    };
+  }
+  const clamped: VideoPanPoint = playerClampVideoPan(panX, panY, renderW, renderH, stageW, stageH, safeScale);
+  return {
+    scale: safeScale,
+    panX: clamped.x,
+    panY: clamped.y,
+    snappedToDefault: false,
+    shouldTickHaptic: false
+  };
+}
+
+/** 工具箱画面缩放预设结算（0.25x ~ 4.0x）：点 1.0x 还原、重按已激活档位且已平移时居中复位、其余切换倍率并约束平移。 */
+export function playerResolveVideoScalePreset(
+  targetScale: number,
+  currentScale: number,
+  currentPanX: number,
+  currentPanY: number,
+  renderW: number,
+  renderH: number,
+  stageW: number,
+  stageH: number
+): VideoScalePresetResult {
+  const safeTarget: number = Number.isFinite(targetScale)
+    ? Math.max(VIDEO_SCALE_MIN, Math.min(VIDEO_SCALE_MAX, targetScale))
+    : 1.0;
+  if (!playerIsVideoZoomed(safeTarget)) {
+    return { scale: 1.0, panX: 0, panY: 0, action: 'reset' };
+  }
+  const tol: number = safeTarget < 1.0 ? 0.03 : 0.05;
+  const alreadyActive: boolean = Number.isFinite(currentScale) && Math.abs(currentScale - safeTarget) <= tol;
+  const safePanX: number = Number.isFinite(currentPanX) ? currentPanX : 0;
+  const safePanY: number = Number.isFinite(currentPanY) ? currentPanY : 0;
+  if (alreadyActive && (Math.abs(safePanX) > 1 || Math.abs(safePanY) > 1)) {
+    return { scale: safeTarget, panX: 0, panY: 0, action: 'recenter' };
+  }
+  const clamped: VideoPanPoint = playerClampVideoPan(
+    safePanX,
+    safePanY,
+    renderW,
+    renderH,
+    stageW,
+    stageH,
+    safeTarget
+  );
+  return { scale: safeTarget, panX: clamped.x, panY: clamped.y, action: 'scale' };
+}
+
+/** 一键还原缩放胶囊可见性判定：PiliPlus 模式常驻，自由模式随控制栏显隐。 */
+export function playerShouldShowZoomResetPill(
+  videoScale: number,
+  screenLocked: boolean,
+  audioOnlyMode: boolean,
+  isPinching: boolean,
+  pinchZoomMode: string,
+  controlsVisible: boolean,
+  longPressBoosting: boolean = false
+): boolean {
+  return playerIsVideoZoomed(videoScale) &&
+    !screenLocked &&
+    !audioOnlyMode &&
+    !isPinching &&
+    !longPressBoosting &&
+    (pinchZoomMode === 'piliplus' || controlsVisible);
 }
 
 export function playerFindNearestLongSlideSpeedIdx(

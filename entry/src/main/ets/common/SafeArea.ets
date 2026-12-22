@@ -492,7 +492,7 @@ export class SafeArea {
             hasHdr10 = true;
           } else if (fmt === hdrCapability.HDRFormat.VIDEO_HLG) {
             hasHlg = true;
-          } else if (fmt === hdrCapability.HDRFormat.VIDEO_AIHDR) {
+          } else if (fmt === hdrCapability.HDRFormat.VIDEO_AIHDR || Number(fmt) === 8) {
             hasAiHdr = true;
           }
         }
@@ -536,9 +536,13 @@ export class SafeArea {
 
   /**
    * 通过鸿蒙 API 26.0.0 MediaKit videoProcessing 只读探测系统级 AI-HDR 开关状态：
-   * 返回 true/false；设备不支持该能力（错误码 801）或异常时安全返回 null。
+   * 返回 true/false；屏幕不支持 VIDEO_AIHDR、设备不支持该能力（错误码 801）或异常时安全返回 null，
+   * 避免不支持 AI-HDR 的设备因底层返回 aiHdrEnabled=0 误报为「系统侧未开启」及产生无效 VPE 错误日志。
    */
   static async querySystemAiHdrEnabled(): Promise<boolean | null> {
+    if (!SafeArea.isDisplayAiHdrSupported()) {
+      return null;
+    }
     try {
       const proc: videoProcessing.VideoProcessor = videoProcessing.createVideoProcessor();
       if (proc === null || proc === undefined) {
@@ -553,8 +557,11 @@ export class SafeArea {
     return null;
   }
 
-  /** 订阅系统级 AI-HDR 状态变更（不支持的设备静默返回空注销函数） */
+  /** 订阅系统级 AI-HDR 状态变更（屏幕不支持 VIDEO_AIHDR 或系统不支持时静默返回空注销函数） */
   static subscribeSystemAiHdrStatus(cb: (enabled: boolean) => void): () => void {
+    if (!SafeArea.isDisplayAiHdrSupported()) {
+      return () => {};
+    }
     try {
       const proc: videoProcessing.VideoProcessor = videoProcessing.createVideoProcessor();
       if (proc === null || proc === undefined) {
