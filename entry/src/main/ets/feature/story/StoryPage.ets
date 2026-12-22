@@ -74,6 +74,11 @@ import {
 } from '../../core/player/AvPlayerController';
 import { PlayPreloadCache, WarmVideoEntry } from '../../core/player/PlayPreloadCache';
 import {
+  resolveAuthoritativeVideoCid,
+  shouldRetryStreamWithAuthoritativeCid,
+  VideoCidResolution
+} from '../../core/player/VideoCidRules';
+import {
   colorPlanEqual,
   ColorSurfaceKind,
   createDefaultColorPlan,
@@ -199,6 +204,15 @@ import {
   storyComputeTopBarHostHeight,
   storyResolveOnlineWatchingPlacement
 } from './StoryOnlineWatchingRules';
+import {
+  StoryPureDanmakuToggleResult,
+  storyComputeDanmakuBottomAvoidVp,
+  storyIsDanmakuOverlayEnabled,
+  storyIsPureDanmakuEffectivelyOn,
+  storyResolvePureDanmakuToggle,
+  storyShouldBlockBottomDanmaku,
+  storyShouldRenderDanmakuOverlay
+} from './StoryDanmakuRules';
 import { StoryOnlineWatchingController, StoryOnlineWatchingPill } from './StoryOnlineWatchingView';
 import { makeSettingsAnchorParam } from '../settings/SettingsRegistry';
 import { storyShouldShowTopSubtitlePill } from './StorySubtitleRules';
@@ -268,6 +282,7 @@ export struct StoryPage {
   @StorageLink('hidePlayerProgressBar') hidePlayerProgressBar: boolean = PrefsStore.settings().hidePlayerProgressBar;
   @StorageLink('storyTwoFingerImmersive') storyTwoFingerImmersive: boolean = PrefsStore.settings().storyTwoFingerImmersive;
   @StorageLink('storyHideImmersiveBtn') storyHideImmersiveBtn: boolean = PrefsStore.settings().storyHideImmersiveBtn;
+  @StorageLink(StorageKeys.STORY_PURE_SHOW_DANMAKU) storyPureShowDanmaku: boolean = PrefsStore.settings().storyPureShowDanmaku;
   @StorageLink('centerPlayBtn') centerPlayBtn: boolean = PrefsStore.settings().centerPlayBtn;
   @StorageLink('centerPlayBtnMinimal') centerPlayBtnMinimal: boolean = PrefsStore.settings().centerPlayBtnMinimal;
   @StorageLink(StorageKeys.PLAYER_QUICK_AUDIO_BTN) playerQuickAudioBtn: boolean = PrefsStore.settings().playerQuickAudioBtn;
@@ -904,8 +919,12 @@ export struct StoryPage {
     if (detail.bvid !== '' && item.bvid === '') {
       item.bvid = detail.bvid;
     }
-    if (detail.cid > 0 && item.cid <= 0) {
-      item.cid = detail.cid;
+    const itemCidRes: VideoCidResolution = resolveAuthoritativeVideoCid(detail, item.cid);
+    if (itemCidRes.cid > 0 && itemCidRes.cid !== item.cid) {
+      if (itemCidRes.replacedStaleCid && item.cid > 0 && (detail.bvid !== '' || item.bvid !== '')) {
+        PlayPreloadCache.recordStaleCidRedirect(detail.bvid !== '' ? detail.bvid : item.bvid, item.cid, itemCidRes.cid);
+      }
+      item.cid = itemCidRes.cid;
     }
     if (detail.ownerFace !== '' && item.ownerFace !== detail.ownerFace) {
       item.ownerFace = detail.ownerFace;
@@ -2798,7 +2817,7 @@ export struct StoryPage {
     const cfg: AppSettings = PrefsStore.settings();
     const storyQn: number = this.resolveStoryQuality();
     let bvid: string = slot.bvid !== '' ? slot.bvid : this.resolveItemBvid(item);
-    let cid: number = slot.cid > 0 ? slot.cid : item.cid;
+    let cid: number = PlayPreloadCache.resolveKnownCid(bvid, slot.cid > 0 ? slot.cid : item.cid);
 
     const warm: WarmVideoEntry | null = (!forceFresh && bvid !== '') ? PlayPreloadCache.take(bvid, cid) : null;
     let stream: PlayStreamBundle | null = null;
@@ -2932,10 +2951,54 @@ export struct StoryPage {
     }
 
     if (stream === null) {
+      const redirectedBeforeFetch: number = PlayPreloadCache.resolveKnownCid(bvid, cid);
+      if (redirectedBeforeFetch > 0 && redirectedBeforeFetch !== cid) {
+        cid = redirectedBeforeFetch;
+        slot.cid = cid;
+        item.cid = cid;
+        if (this.activeSlotId === slot.itemId) {
+          this.currentCid = cid;
+        }
+      }
       stream = await BiliVideoApi.fetchPlayUrl(bvid, cid, storyQn);
     }
     if (!this.pageActive || seq !== slot.loadSeq || this.slots.get(slot.itemId) !== slot) {
       return;
+    }
+    // 推荐流 / Story 卡片携带的 cid 可能因 UP 主换源失效返回 -404：先查权威详情纠偏 cid 再重试拉流
+    if (stream === null && prewarmedMp4 === '' && bvid !== '') {
+      const authDetail: VideoDetailModel | null = await this.fetchSlideDetailOnce(
+        item,
+        bvid,
+        warm !== null ? warm.detailTask : null
+      );
+      if (!this.pageActive || seq !== slot.loadSeq || this.slots.get(slot.itemId) !== slot) {
+        return;
+      }
+      const authCidRes: VideoCidResolution = resolveAuthoritativeVideoCid(authDetail, cid);
+      if (shouldRetryStreamWithAuthoritativeCid(cid, authCidRes)) {
+        const oldCid: number = cid;
+        cid = authCidRes.cid;
+        if (oldCid > 0) {
+          PlayPreloadCache.recordStaleCidRedirect(bvid, oldCid, cid);
+        }
+        DiagLog.record('STORY', 'stale_cid_recover bv=' + bvid + ' old=' + String(oldCid) + ' fresh=' + String(cid));
+        slot.cid = cid;
+        item.cid = cid;
+        if (this.activeSlotId === slot.itemId) {
+          this.currentCid = cid;
+          if (this.storyDanmakuOn) {
+            void this.loadDanmakuFor(cid, this.sessionSeq);
+          }
+          this.loadStorySubtitlesForActive(bvid, cid);
+          this.loadStorySponsorForActive(bvid, cid);
+          this.onlineCtrl.loadForActive(bvid, cid);
+        }
+        stream = await BiliVideoApi.fetchPlayUrl(bvid, cid, storyQn);
+        if (!this.pageActive || seq !== slot.loadSeq || this.slots.get(slot.itemId) !== slot) {
+          return;
+        }
+      }
     }
 
     // 优先采用 DASH 视频流真实宽高，确保横屏视频绝不被错误裁成 9:16 竖屏拉伸
@@ -3525,9 +3588,17 @@ export struct StoryPage {
   }
 
   private syncDanmakuFromPrefs(): void {
-    const nextPrefs: DanmakuPrefsSnapshot = danmakuPrefsFromSettings(PrefsStore.settings());
+    const cfg: AppSettings = PrefsStore.settings();
+    if (this.storyDanmakuOn !== cfg.storyDanmakuOn) {
+      this.storyDanmakuOn = cfg.storyDanmakuOn;
+    }
+    const nextPrefs: DanmakuPrefsSnapshot = danmakuPrefsFromSettings(cfg);
     if (!danmakuPrefsEqual(this.dmPrefs, nextPrefs)) {
       this.dmPrefs = nextPrefs;
+    }
+    if (this.storyDanmakuOn && (!this.pureImmersiveMode || cfg.storyPureShowDanmaku) &&
+      this.danmakus.length === 0 && this.currentCid > 0) {
+      this.ensureStoryDanmakuForMs(Math.max(0, this.currentMs), this.sessionSeq);
     }
   }
 
@@ -3790,6 +3861,24 @@ export struct StoryPage {
   private toggleStoryDanmaku(): void {
     Haptics.toggle(!this.storyDanmakuOn);
     this.setStoryDanmakuEnabled(!this.storyDanmakuOn);
+  }
+
+  private toggleStoryPureDanmaku(): void {
+    const res: StoryPureDanmakuToggleResult = storyResolvePureDanmakuToggle(
+      this.storyDanmakuOn,
+      this.storyPureShowDanmaku
+    );
+    Haptics.toggle(res.nextStoryPureShowDanmaku);
+    this.storyDanmakuOn = res.nextStoryDanmakuOn;
+    this.storyPureShowDanmaku = res.nextStoryPureShowDanmaku;
+    const cfg: AppSettings = PrefsStore.settings();
+    cfg.storyDanmakuOn = res.nextStoryDanmakuOn;
+    cfg.storyPureShowDanmaku = res.nextStoryPureShowDanmaku;
+    PrefsStore.saveSettings(cfg);
+    Toast.playerInfo(res.toastText);
+    if (res.shouldEnsureLoad && this.currentCid > 0) {
+      this.ensureStoryDanmakuForMs(Math.max(0, this.currentMs), this.sessionSeq);
+    }
   }
 
   private mergeStoryDanmakus(existing: DanmakuItem[], incoming: DanmakuItem[]): DanmakuItem[] { return storyMergeDanmakus(existing, incoming); }
@@ -6211,6 +6300,55 @@ export struct StoryPage {
         Blank()
 
         if (this.pureImmersiveMode) {
+          Row({ space: 0 }) {
+            Text(storyIsPureDanmakuEffectivelyOn(this.storyDanmakuOn, this.storyPureShowDanmaku) ? '弹' : '弹关')
+              .id('story_pure_dm_toggle_btn')
+              .fontSize(11)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(storyIsPureDanmakuEffectivelyOn(this.storyDanmakuOn, this.storyPureShowDanmaku)
+                ? Tokens.accent
+                : Mat.videoCtrlSubFg(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#CCFFFFFF'))
+              .maxLines(1)
+              .padding({ left: 9, right: 6, top: 4, bottom: 4 })
+              .onClick(() => {
+                this.toggleStoryPureDanmaku();
+              })
+              .gesture(
+                LongPressGesture({ repeat: false, duration: 350 })
+                  .onAction(() => {
+                    Haptics.tap();
+                    this.dmSettingsSheetOpen = true;
+                  })
+              )
+            Row()
+              .width(0.5)
+              .height(12)
+              .backgroundColor(Mat.videoCtrlDivider(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.gearshape'))
+                .fontSize(12.5)
+                .fontColor([Mat.videoCtrlIcon(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF')])
+            }
+            .width(26)
+            .height(30)
+            .padding({ right: 2 })
+            .id('story_pure_dm_settings_btn')
+            .accessibilityText('纯净模式弹幕设置')
+            .onClick(() => {
+              Haptics.tap();
+              this.dmSettingsSheetOpen = true;
+            })
+          }
+          .height(30)
+          .borderRadius(15)
+          .backgroundColor(Mat.videoCtrlBg(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#73000000'))
+          .backgroundEffect(Mat.videoCtrlEffect(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
+          .border(Mat.videoCtrlBorder(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, { width: 0.5, color: '#4DFFFFFF' }))
+          .shadow(Mat.videoCtrlShadow(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
+          .systemMaterial(Mat.videoCtrl(this.isStoryControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+          .alignItems(VerticalAlign.Center)
+          .flexShrink(0)
+
           Row({ space: 5 }) {
             SymbolGlyph($r('sys.symbol.arrow_down_right_and_arrow_up_left'))
               .fontSize(12)
@@ -6895,12 +7033,25 @@ export struct StoryPage {
                 .translate({ y: idx === this.currentIndex ? this.commentStageTy : 0 })
                 .backgroundColor('#000000')
 
-                // 竖屏 60Hz 原生弹幕叠加层（置于视频画面之上、手势与暂停/点赞/底部控条之下，确保按键始终位于弹幕上层不遮挡；弹幕列表/进度/倍速经 hitBridge 零拷贝直通）
-                if (idx === this.currentIndex && this.storyDanmakuOn && !this.pureImmersiveMode && !this.heroPopFrozen && this.danmakus.length > 0) {
+                // 竖屏 60Hz 原生弹幕叠加层（置于视频画面之上、手势与暂停/点赞/底部控条之下，确保按键始终位于弹幕上层不遮挡；纯净沉浸模式按 storyPureShowDanmaku 保留挂载与安全避让）
+                if (storyShouldRenderDanmakuOverlay({
+                  isCurrentSlide: idx === this.currentIndex,
+                  storyDanmakuOn: this.storyDanmakuOn,
+                  pureImmersiveMode: this.pureImmersiveMode,
+                  storyPureShowDanmaku: this.storyPureShowDanmaku,
+                  heroPopFrozen: this.heroPopFrozen,
+                  danmakuCount: this.danmakus.length
+                })) {
                   DanmakuOverlay({
                     isPlaying: this.isPlaying,
                     pausedForTransition: this.heroActive || this.windowRotating,
-                    dmEnabled: this.storyDanmakuOn && !this.isBuffering && this.playError === '',
+                    dmEnabled: storyIsDanmakuOverlayEnabled({
+                      storyDanmakuOn: this.storyDanmakuOn,
+                      pureImmersiveMode: this.pureImmersiveMode,
+                      storyPureShowDanmaku: this.storyPureShowDanmaku,
+                      isBuffering: this.isBuffering,
+                      playError: this.playError
+                    }),
                     seekRevision: this.danmakuSeekRev,
                     opacityLevel: this.dmPrefs.opacity,
                     fontScale: this.dmPrefs.fontScale,
@@ -6912,13 +7063,19 @@ export struct StoryPage {
                     fontWeightMode: this.dmPrefs.fontWeight,
                     fontFamily: this.dmPrefs.fontFamily,
                     topMargin: this.dmPrefs.topMargin,
+                    bottomAvoid: storyComputeDanmakuBottomAvoidVp(
+                      this.pureImmersiveMode,
+                      this.bottomInset,
+                      this.subModel.subtitleOn && this.subModel.activeSubIdx >= 0 && this.subModel.tracks.length > 0,
+                      this.dmPrefs.bottomAvoidSub
+                    ),
                     densityMode: this.dmPrefs.density,
                     minWeight: this.dmPrefs.minWeight,
                     adaptiveSize: this.dmPrefs.adaptiveSize,
                     uniformWhite: this.dmPrefs.uniformWhite,
                     blockScroll: this.dmPrefs.blockScroll,
                     blockTop: this.dmPrefs.blockTop,
-                    blockBottom: true,
+                    blockBottom: storyShouldBlockBottomDanmaku(this.pureImmersiveMode, this.dmPrefs.blockBottom),
                     blockColor: this.dmPrefs.blockColor,
                     mergeDup: this.dmPrefs.mergeDup,
                     mergeScaleOn: this.dmPrefs.mergeScaleOn,
@@ -6930,7 +7087,14 @@ export struct StoryPage {
                   })
                     .width('100%')
                     .height('100%')
-                    .padding({ top: storyComputeDanmakuTopPad(this.topInset, this.hasStoryOnlineSecondRow(), this.hasStoryVrRow()) })
+                    .padding({
+                      top: storyComputeDanmakuTopPad(
+                        this.topInset,
+                        this.hasStoryOnlineSecondRow(),
+                        this.hasStoryVrRow(),
+                        this.pureImmersiveMode || this.screenLocked
+                      )
+                    })
                     .opacity(this.commentChromeOpacity)
                     .hitTestBehavior(HitTestMode.None)
                 }
@@ -8121,6 +8285,7 @@ export struct StoryPage {
       }
       SafeArea.enterDarkSurface(this.darkBarToken);
       SafeArea.enterPlayerOrientationScope(this.storyOrientToken);
+      void SafeArea.syncLandscapeMultiWindow(false);
       if (this.pureImmersiveMode) {
         SafeArea.enterImmersiveBars(this.immersiveBarToken);
       }

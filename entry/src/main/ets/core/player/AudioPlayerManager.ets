@@ -23,7 +23,13 @@ import { PrefsStore } from '../storage/PrefsStore';
 import { isResumePositionCompleted, isWatchProgressCompleted } from '../storage/WatchProgressHelper';
 import { WatchProgressSync } from '../storage/WatchProgressSync';
 import { AvPlayerController, PlayerCallbacks } from './AvPlayerController';
+import { PlayPreloadCache } from './PlayPreloadCache';
 import { AudioToggleAction, decideAudioUiToggleIntent, shouldDispatchUiProgressUpdate } from './SystemMediaBridge';
+import {
+  resolveAuthoritativeVideoCid,
+  shouldRetryStreamWithAuthoritativeCid,
+  VideoCidResolution
+} from './VideoCidRules';
 
 interface CachedAudioBundle {
   bundle: PlayStreamBundle;
@@ -337,7 +343,10 @@ export class AudioPlayerManager {
       return;
     }
     try {
-      let cid: number = track.cid;
+      let cid: number = PlayPreloadCache.resolveKnownCid(track.bvid, track.cid);
+      if (cid > 0 && cid !== track.cid) {
+        track.cid = cid;
+      }
       if (cid <= 0) {
         const detail: VideoDetailModel | null = await BiliVideoApi.fetchDetail(track.bvid);
         if (detail !== null && detail.cid > 0) {
@@ -351,7 +360,17 @@ export class AudioPlayerManager {
       if (cid <= 0) {
         return;
       }
-      const bundle: PlayStreamBundle | null = await BiliVideoApi.fetchPlayUrl(track.bvid, cid, 80);
+      let bundle: PlayStreamBundle | null = await BiliVideoApi.fetchPlayUrl(track.bvid, cid, 80);
+      if (bundle === null || (bundle.dashAudios.length === 0 && bundle.durlFallbackUrl === '')) {
+        const authDetail: VideoDetailModel | null = await BiliVideoApi.fetchDetail(track.bvid);
+        const authCidRes: VideoCidResolution = resolveAuthoritativeVideoCid(authDetail, cid);
+        if (shouldRetryStreamWithAuthoritativeCid(cid, authCidRes)) {
+          PlayPreloadCache.recordStaleCidRedirect(track.bvid, cid, authCidRes.cid);
+          cid = authCidRes.cid;
+          track.cid = cid;
+          bundle = await BiliVideoApi.fetchPlayUrl(track.bvid, cid, 80);
+        }
+      }
       if (bundle !== null && (bundle.dashAudios.length > 0 || bundle.durlFallbackUrl !== '')) {
         this.streamCache.set(track.key, { bundle: bundle, fetchedAt: Date.now() });
       }
@@ -1176,9 +1195,31 @@ export class AudioPlayerManager {
     }
 
     if (bundle === null) {
+      const resolvedCid: number = PlayPreloadCache.resolveKnownCid(track.bvid, track.cid);
+      if (resolvedCid > 0 && resolvedCid !== track.cid) {
+        track.cid = resolvedCid;
+      }
       bundle = await BiliVideoApi.fetchPlayUrl(track.bvid, track.cid, 80);
       if (seq !== this.loadSeq) {
         return;
+      }
+      if (bundle === null || (bundle.dashAudios.length === 0 && bundle.durlFallbackUrl === '')) {
+        const authDetail: VideoDetailModel | null = await BiliVideoApi.fetchDetail(track.bvid);
+        if (seq !== this.loadSeq) {
+          return;
+        }
+        const authCidRes: VideoCidResolution = resolveAuthoritativeVideoCid(authDetail, track.cid);
+        if (shouldRetryStreamWithAuthoritativeCid(track.cid, authCidRes)) {
+          const oldCid: number = track.cid;
+          if (oldCid > 0) {
+            PlayPreloadCache.recordStaleCidRedirect(track.bvid, oldCid, authCidRes.cid);
+          }
+          track.cid = authCidRes.cid;
+          bundle = await BiliVideoApi.fetchPlayUrl(track.bvid, track.cid, 80);
+          if (seq !== this.loadSeq) {
+            return;
+          }
+        }
       }
       if (bundle !== null && (bundle.dashAudios.length > 0 || bundle.durlFallbackUrl !== '')) {
         this.streamCache.set(track.key, { bundle: bundle, fetchedAt: Date.now() });

@@ -9,6 +9,10 @@ import { AppCtx } from './AppCtx';
 import { DiagLog } from './DiagLog';
 import { DisplayScale } from './DisplayScale';
 import { KeepScreenOnCoordinator } from './KeepScreenOnGuard';
+import {
+  LandscapeMultiWindowCoordinator,
+  shouldEnableLandscapeMultiWindow
+} from './LandscapeMultiWindowGuard';
 import { StorageKeys } from './StorageKeys';
 
 const INSET_PREF_STORE: string = 'balabala_cfg';
@@ -154,6 +158,8 @@ export class SafeArea {
   private static wideGamutActive: boolean = false;
   private static wideGamutTokens: Set<string> = new Set<string>();
   private static readonly keepScreenOnCoord: KeepScreenOnCoordinator = new KeepScreenOnCoordinator();
+  private static readonly landscapeMultiWinCoord: LandscapeMultiWindowCoordinator =
+    new LandscapeMultiWindowCoordinator();
   private static fullscreenReqSeq: number = 0;
   private static forcedLandscapeFromLargePortrait: boolean = false;
   private static playerPortraitLocked: boolean = false;
@@ -1339,6 +1345,7 @@ export class SafeArea {
     }
     SafeArea.mainWin = win;
     SafeArea.keepScreenOnCoord.markWindowChanged();
+    SafeArea.landscapeMultiWinCoord.markWindowChanged();
     SafeArea.refreshInsets(win, true);
     if (!SafeArea.avoidBound) {
       try {
@@ -1368,6 +1375,9 @@ export class SafeArea {
     }
     if (SafeArea.keepScreenOnCoord.wantOn()) {
       void SafeArea.syncKeepScreenOnAsync(true);
+    }
+    if (SafeArea.landscapeMultiWinCoord.wantEnabled()) {
+      void SafeArea.syncLandscapeMultiWindowAsync(true);
     }
   }
 
@@ -1401,6 +1411,7 @@ export class SafeArea {
     AppStorage.setOrCreate('playerFullscreenActive', false);
     SafeArea.wideGamutActive = false;
     SafeArea.keepScreenOnCoord.reset();
+    SafeArea.landscapeMultiWinCoord.reset();
     SafeArea.forcedLandscapeFromLargePortrait = false;
     SafeArea.playerPortraitLocked = false;
     SafeArea.playerScreenLocked = false;
@@ -1469,8 +1480,13 @@ export class SafeArea {
     if (AppStorage.get<boolean>('playerRouteActive') !== activeNow) {
       AppStorage.setOrCreate('playerRouteActive', activeNow);
     }
-    if (!activeNow && SafeArea.onPlayerScopeEmptyHook !== null) {
-      SafeArea.onPlayerScopeEmptyHook();
+    if (!activeNow) {
+      if (SafeArea.landscapeMultiWinCoord.wantEnabled() || SafeArea.landscapeMultiWinCoord.isApplied()) {
+        void SafeArea.syncLandscapeMultiWindow(false);
+      }
+      if (SafeArea.onPlayerScopeEmptyHook !== null) {
+        SafeArea.onPlayerScopeEmptyHook();
+      }
     }
   }
 
@@ -1675,12 +1691,63 @@ export class SafeArea {
     }
   }
 
+  /**
+   * 同步鸿蒙智慧多窗横向小窗使能状态（需配合 module.json5 preferMultiWindowOrientation="landscape_auto"）：
+   * - 横屏视频点击全屏或横屏全屏播放时开启，系统可将竖向悬浮窗自动切换为 16:9 横向小窗，并在全屏上滑小窗时直接以横向呈现；
+   * - 退出全屏、竖屏视频全屏或离开播放页时立即关闭，恢复常规竖向小窗。
+   */
+  static async syncLandscapeMultiWindow(enable: boolean, force: boolean = false): Promise<void> {
+    SafeArea.landscapeMultiWinCoord.setDesired(enable);
+    await SafeArea.syncLandscapeMultiWindowAsync(force);
+  }
+
+  static async syncLandscapeMultiWindowForPlayer(
+    isFullscreen: boolean,
+    portraitFullscreen: boolean,
+    force: boolean = false
+  ): Promise<void> {
+    await SafeArea.syncLandscapeMultiWindow(
+      shouldEnableLandscapeMultiWindow(isFullscreen, portraitFullscreen),
+      force
+    );
+  }
+
+  private static async syncLandscapeMultiWindowAsync(force: boolean = false): Promise<void> {
+    if (SafeArea.mainWin === null) {
+      return;
+    }
+    await SafeArea.landscapeMultiWinCoord.sync(async (wantEnable: boolean): Promise<boolean> => {
+      const liveWin: window.Window | null = SafeArea.mainWin;
+      if (liveWin === null) {
+        return false;
+      }
+      try {
+        if (!canIUse('SystemCapability.Window.SessionManager')) {
+          return false;
+        }
+        if (wantEnable) {
+          await liveWin.enableLandscapeMultiWindow();
+        } else {
+          await liveWin.disableLandscapeMultiWindow();
+        }
+        DiagLog.record('MULTIWIN', wantEnable ? 'landscape=on' : 'landscape=off');
+        return true;
+      } catch (err) {
+        DiagLog.record('MULTIWIN', (wantEnable ? 'enable' : 'disable') + ' err=' + String(err));
+        return false;
+      }
+    }, force);
+  }
+
   /** 非播放页在折叠屏展开至内屏时清理可能残留的外屏临时方向策略 */
   static clearStaleOrientationOnFoldExpand(): void {
     if (SafeArea.mainWin === null || SafeArea.isPlayerOrientationManaged()) {
       return;
     }
     const win: window.Window = SafeArea.mainWin;
+    if (SafeArea.landscapeMultiWinCoord.wantEnabled() || SafeArea.landscapeMultiWinCoord.isApplied()) {
+      void SafeArea.syncLandscapeMultiWindow(false);
+    }
     let curOrient: window.Orientation = window.Orientation.UNSPECIFIED;
     try {
       curOrient = win.getPreferredOrientation();
@@ -1753,9 +1820,11 @@ export class SafeArea {
     SafeArea.playerScreenLocked = false;
     SafeArea.forcedLandscapeFromLargePortrait = false;
     if (SafeArea.mainWin === null) {
+      SafeArea.landscapeMultiWinCoord.setDesired(false);
       return;
     }
     const win: window.Window = SafeArea.mainWin;
+    await SafeArea.syncLandscapeMultiWindow(false);
     let hasStaleOrient: boolean = hadFlag;
     if (!hasStaleOrient) {
       try {
@@ -1868,6 +1937,7 @@ export class SafeArea {
     SafeArea.syncWindowBackground(isFullscreen ? '#000000' : SafeArea.appThemeBg, false);
     const foldTasks: Array<Promise<void>> = [
       SafeArea.applyOrientationIfNeeded(win, targetOrient, forceApply).catch(() => {}),
+      SafeArea.syncLandscapeMultiWindowForPlayer(isFullscreen, portraitVideo, true).catch(() => {}),
       SafeArea.setFullscreenSystemBars(win, isFullscreen, false).catch(() => {})
     ];
     await Promise.all(foldTasks);
@@ -2001,12 +2071,15 @@ export class SafeArea {
       SafeArea.markRotationStarted();
     }
 
-    // 优先派发窗口方向切换 IPC，再同步系统栏与 AppStorage 广播，避免首页宿主重排抢占旋转首帧
+    // 优先派发窗口方向切换与横向小窗使能 IPC，再同步系统栏与 AppStorage 广播，避免首页宿主重排抢占旋转首帧
     const hideBarsNow: boolean = fullscreen || SafeArea.immersiveBarTokens.size > 0;
     const fsTasks: Array<Promise<void>> = [];
     if (targetOrient !== null) {
       fsTasks.push(SafeArea.applyOrientationIfNeeded(win, targetOrient).catch(() => {}));
     }
+    fsTasks.push(
+      SafeArea.syncLandscapeMultiWindowForPlayer(fullscreen, portraitVideo).catch(() => {})
+    );
     fsTasks.push(
       SafeArea.setFullscreenSystemBars(win, hideBarsNow, !expectsRotation && !SafeArea.rotationInProgress).catch(() => {})
     );

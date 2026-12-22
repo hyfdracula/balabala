@@ -3035,6 +3035,9 @@ export struct LivePlayerPage {
     if (wasPortrait !== nowPortrait && this.pageActive && !this.pageDisposed && !this.popCommitted) {
       const cfg: AppSettings = PrefsStore.settings();
       void SafeArea.syncPlayerAutoRotatePolicy(cfg.autoRotatePlayer, this.isFullscreen, nowPortrait);
+      if (this.isFullscreen) {
+        void SafeArea.syncLandscapeMultiWindowForPlayer(true, this.resolveEffectivePortraitFs(false, true));
+      }
       this.syncGravitySensorWatch();
     }
   }
@@ -4680,6 +4683,10 @@ export struct LivePlayerPage {
         shownCfg.autoRotatePlayer,
         this.isFullscreen,
         geoIsPortraitVideo(this.videoW, this.videoH)
+      );
+      void SafeArea.syncLandscapeMultiWindowForPlayer(
+        this.isFullscreen,
+        this.resolveEffectivePortraitFs(false, this.isFullscreen)
       );
       this.syncAutoFullscreenFromWindow(true);
       this.syncGravitySensorWatch();

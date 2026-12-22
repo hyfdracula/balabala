@@ -72,6 +72,7 @@ import { ShareHelper } from '../../common/ShareHelper';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { SmartGrip } from '../../common/SmartGrip';
 import { StorageKeys } from '../../common/StorageKeys';
+import { FollowedUpLabel } from '../../common/FollowedUpLabel';
 import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
 import { ThemePalette, Tokens } from '../../common/Tokens';
@@ -104,6 +105,7 @@ import {
   VideoPagePart,
   VideoSeasonEpisode,
   VideoShotInfo,
+  VideoStaffMember,
   VideoViewPoint,
   WebRouteParam,
   WhisperSessionItem
@@ -115,6 +117,11 @@ import { AsrAudioSourceCandidate, formatAsrCompleteToast } from '../../core/api/
 import { normalizeAiSummaryItem } from '../../core/api/AiSummaryParser';
 import { normalizeOnlineWatchingText } from '../../core/api/BiliApiJson';
 import { BiliMusicApi, VideoBgmArtist, mergeVideoBgmTrackLists, shouldFetchVideoBgmList } from '../../core/api/BiliMusicApi';
+import {
+  extractStaffMids,
+  resolveEffectiveStaffList,
+  resolveStaffMemberFollowed
+} from '../../core/api/BiliStaffHelper';
 import { BlockUserCoordinator } from '../../core/filter/BlockUserCoordinator';
 import { resolveWhisperShareCardMeta, WhisperShareMetaResolved } from '../../core/api/BiliImGrpcCodec';
 import {
@@ -236,6 +243,11 @@ import {
   shouldSkipNetworkWarmupForRoute
 } from '../../core/player/OfflinePlaybackRules';
 import { PlayPreloadCache, WarmBangumiEntry, WarmVideoEntry } from '../../core/player/PlayPreloadCache';
+import {
+  resolveAuthoritativeVideoCid,
+  shouldRetryStreamWithAuthoritativeCid,
+  VideoCidResolution
+} from '../../core/player/VideoCidRules';
 import { shouldDispatchUiProgressUpdate } from '../../core/player/SystemMediaBridge';
 import {
   resolveVideoShotFrame,
@@ -584,6 +596,7 @@ import { PlayerScreenshotCtrlBtn } from './PlayerScreenshotBtn';
 import { PlayerCommentTabView } from './PlayerCommentTab';
 import { PlayerIntroTabView, PlayerRelatedTabView } from './PlayerIntroTab';
 import { PlayerMusicSheetHost } from './PlayerMusicSheet';
+import { PlayerStaffSheetHost } from './PlayerStaffStrip';
 import { PlayerAiTabView } from './PlayerAiTab';
 import { formatSpeedBadgeText, PlayerFsFloatingPanel } from './PlayerFsFloatingPanel';
 import { PlayerPickedDanmakuOverlay } from './PlayerPickedDanmakuOverlay';
@@ -703,6 +716,7 @@ export struct PlayerPage {
   @StorageLink('authRefreshTick') @Watch('onAuthRefresh') authRefreshTick: number = 0;
   @StorageLink('seasonFavTick') @Watch('onSeasonFavTick') seasonFavTick: number = 0;
   @StorageLink(StorageKeys.WATCH_LATER_REV) @Watch('onWatchLaterRevChange') watchLaterRev: number = 0;
+  @StorageLink(StorageKeys.FOLLOW_UP_REV) @Watch('onGlobalFollowRevChange') followUpRev: number = 0;
   @StorageLink('bigImg') bigImg: string = '';
   @StorageLink('kbdTextInputFocused') kbdTextInputFocused: boolean = false;
 
@@ -1104,6 +1118,9 @@ export struct PlayerPage {
   @State private bgmSheetOpen: boolean = false;
   private bgmSheetInitialId: string = '';
   private bgmLoadedCid: number = 0;
+  @State private staffSheetOpen: boolean = false;
+  @State private staffFollowPendingRev: number = 0;
+  private staffFollowPendingMids: Set<number> = new Set<number>();
   @State private fsFloatingPanel: string = ''; // '' | 'speed' | 'quality' | 'subtitle'
   @State private dmSheetOpen: boolean = false;
   @State private dmSettingsSheetOpen: boolean = false;
@@ -2202,7 +2219,7 @@ export struct PlayerPage {
       ? this.param.bvid
       : (this.param.aid > 0 ? avToBv(this.param.aid) : '');
     this.currentAid = this.param.aid > 0 ? Math.floor(this.param.aid) : bvToAv(this.currentBvid);
-    this.currentCid = this.param.cid;
+    this.currentCid = PlayPreloadCache.resolveKnownCid(this.currentBvid, this.param.cid);
     this.durationMs = this.param.duration * 1000;
     this.sessionPreferOffline = shouldSkipNetworkWarmupForRoute(this.param);
     this.sessionExplicitLocalPath = this.param.localFilePath !== undefined ? this.param.localFilePath.trim() : '';
@@ -2301,6 +2318,10 @@ export struct PlayerPage {
       } else {
         const warm: WarmVideoEntry | null = PlayPreloadCache.take(bvNow, this.currentCid);
         if (warm !== null) {
+          if (warm.cid > 0) {
+            this.prefetchedCid = warm.cid;
+            this.currentCid = warm.cid;
+          }
           this.prefetchedDetailTask = warm.detailTask !== null ? warm.detailTask : BiliVideoApi.fetchDetail(bvNow);
           this.prefetchedStreamTask = warm.streamTask;
           this.prefetchedMp4Task = warm.mp4Task;
@@ -2308,6 +2329,10 @@ export struct PlayerPage {
           const freshWarm: WarmVideoEntry | null = PlayPreloadCache.warmVideo(bvNow, this.currentCid, qnNow, true);
           const consumed: WarmVideoEntry | null = freshWarm !== null ? PlayPreloadCache.take(bvNow, this.currentCid) : null;
           if (consumed !== null) {
+            if (consumed.cid > 0) {
+              this.prefetchedCid = consumed.cid;
+              this.currentCid = consumed.cid;
+            }
             this.prefetchedDetailTask = consumed.detailTask !== null ? consumed.detailTask : BiliVideoApi.fetchDetail(bvNow);
             this.prefetchedStreamTask = consumed.streamTask;
             this.prefetchedMp4Task = consumed.mp4Task;
@@ -4043,7 +4068,7 @@ export struct PlayerPage {
       ? incoming.bvid
       : (incoming.aid > 0 ? avToBv(incoming.aid) : '');
     this.currentAid = incoming.aid > 0 ? Math.floor(incoming.aid) : bvToAv(this.currentBvid);
-    this.currentCid = incoming.cid;
+    this.currentCid = PlayPreloadCache.resolveKnownCid(this.currentBvid, incoming.cid);
     this.currentEpId = incoming.epId !== undefined ? incoming.epId : 0;
     this.activeLocalFilePath = '';
     this.activeOfflineQualityLabel = '';
@@ -4085,6 +4110,9 @@ export struct PlayerPage {
     this.videoBgmTracks = [];
     this.bgmLoadedCid = 0;
     this.bgmSheetOpen = false;
+    this.staffSheetOpen = false;
+    this.staffFollowPendingMids.clear();
+    this.staffFollowPendingRev += 1;
     this.viewPoints = [];
     this.hasOfficialViewPoints = false;
     this.chapterRatios = [];
@@ -5212,6 +5240,7 @@ export struct PlayerPage {
       this.actionBarSheetOpen ||
       this.subtitleSheetOpen ||
       this.bgmSheetOpen ||
+      this.staffSheetOpen ||
       this.noteSheetOpen ||
       this.dmSheetOpen ||
       this.favSheetOpen ||
@@ -5373,6 +5402,10 @@ export struct PlayerPage {
     }
     if (this.bgmSheetOpen) {
       this.bgmSheetOpen = false;
+      return true;
+    }
+    if (this.staffSheetOpen) {
+      this.staffSheetOpen = false;
       return true;
     }
     if (this.episodeSheetOpen) {
@@ -9209,6 +9242,111 @@ export struct PlayerPage {
     });
   }
 
+  private toggleStaffMemberFollow(member: VideoStaffMember): void {
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('请先登录 B 站账号');
+      return;
+    }
+    const mid: number = Number.isFinite(member.mid) ? Math.floor(member.mid) : 0;
+    if (mid <= 0) {
+      return;
+    }
+    const selfMid: number = BiliHttp.cookieMid();
+    if (selfMid > 0 && mid === selfMid) {
+      return;
+    }
+    if (this.staffFollowPendingMids.has(mid)) {
+      return;
+    }
+    const authTag: string = BiliHttp.authIdentityTag();
+    const ownerMid: number = this.resolvedCurrentOwnerProfile().mid;
+    const curFollowed: boolean = resolveStaffMemberFollowed(
+      mid,
+      ownerMid,
+      this.ownerFollowed,
+      true,
+      FollowedUpLabel.getCachedState(authTag, mid)
+    );
+    const next: boolean = !curFollowed;
+    const displayName: string = PrefsStore.formatUpName(mid, member.name);
+    this.staffFollowPendingMids.add(mid);
+    this.staffFollowPendingRev += 1;
+    void BiliUserApi.modifyRelationDetailed(mid, next ? 1 : 2, 14).then((res: RelationActionResult) => {
+      this.staffFollowPendingMids.delete(mid);
+      this.staffFollowPendingRev += 1;
+      if (this.pageDisposed) {
+        return;
+      }
+      if (res.ok) {
+        if (ownerMid > 0 && mid === ownerMid) {
+          this.ownerFollowed = next;
+          this.ownerFollowTouched = true;
+          if (this.ownerFans >= 0) {
+            this.ownerFans = Math.max(0, this.ownerFans + (next ? 1 : -1));
+          }
+        }
+        if (next) {
+          Haptics.success();
+          Toast.ok(displayName !== '' ? ('已关注 ' + displayName) : '已关注 UP 主');
+        } else {
+          Haptics.soft();
+          Toast.info(displayName !== '' ? ('已取消关注 ' + displayName) : '已取消关注');
+        }
+      } else {
+        Toast.err(res.message !== '' ? res.message : '操作失败');
+      }
+    });
+  }
+
+  private openUpSpaceProfile(mid: number, name: string, face: string): void {
+    const cleanMid: number = Number.isFinite(mid) ? Math.floor(mid) : 0;
+    if (cleanMid <= 0) {
+      return;
+    }
+    Haptics.tap();
+    if (this.isFullscreen) {
+      this.isFullscreen = false;
+      this.infoPanelMounted = true;
+      this.panelFsOpacity = 1;
+      void SafeArea.setFullscreenPlayer(false, false, false, true);
+    }
+    const p: UpSpaceRouteParam = {
+      mid: cleanMid,
+      name: name,
+      face: face
+    };
+    this.stack.pushPathByName('up_space', p);
+  }
+
+  private onGlobalFollowRevChange(): void {
+    if (this.pageDisposed || this.param.isLive === true) {
+      return;
+    }
+    if (!BiliHttp.hasLoginCookie()) {
+      this.ownerFollowed = false;
+      return;
+    }
+    const ownerMid: number = this.resolvedCurrentOwnerProfile().mid;
+    if (ownerMid <= 0) {
+      return;
+    }
+    const cached: boolean | undefined = FollowedUpLabel.getCachedState(BiliHttp.authIdentityTag(), ownerMid);
+    if (cached !== undefined && cached !== this.ownerFollowed) {
+      this.ownerFollowed = cached;
+      this.ownerFollowTouched = true;
+    }
+  }
+
+  private syncStaffFollowStates(staff: VideoStaffMember[]): void {
+    if (this.pageDisposed || this.param.isLive === true || staff.length < 2 || !BiliHttp.hasLoginCookie()) {
+      return;
+    }
+    const mids: number[] = extractStaffMids(staff);
+    if (mids.length > 0) {
+      void BiliUserApi.syncBatchFollowStates(mids, true);
+    }
+  }
+
   private currentEffectiveDurationSec(): number {
     if (this.durationMs > 0) {
       return this.durationMs / 1000;
@@ -10268,11 +10406,15 @@ export struct PlayerPage {
       sharedWatchLaterStore.syncAccountTag('');
       this.bangumiFollowed = false;
       this.bangumiFollowServerSyncedSid = 0;
+      this.ownerFollowed = false;
+      this.staffFollowPendingMids.clear();
+      this.staffFollowPendingRev += 1;
       this.resetSeasonSubscribeState();
       return;
     }
     const targetAid: number = this.currentAid > 0 ? this.currentAid : (this.detail !== null ? this.detail.aid : 0);
     this.syncVideoRelation(this.currentBvid, targetAid, this.videoSessionSeq);
+    this.syncStaffFollowStates(this.resolvedCurrentStaff());
     const activeSid: number = this.detail !== null && this.detail.isBangumi === true
       ? (this.detail.seasonId ?? 0)
       : (this.param.isBangumi === true ? (this.param.seasonId ?? 0) : 0);
@@ -10850,6 +10992,9 @@ export struct PlayerPage {
     this.ownerFollowed = snap.ownerFollowed; this.ownerFans = snap.ownerFans;
     this.ownerVideos = snap.ownerVideos; this.ownerStatsMid = snap.ownerStatsMid;
     this.ownerOfficialVerify = snap.ownerOfficialVerify ?? -1;
+    if (snap.detail !== null) {
+      this.syncStaffFollowStates(resolveEffectiveStaffList(snap.detail, snap.aid, snap.bvid));
+    }
     this.ownerCollections = snap.ownerCollections.slice(); this.ownerHasLiveReplay = snap.ownerHasLiveReplay;
     this.ownerCollectionsMid = snap.ownerCollectionsMid; this.matchedSeriesTitle = snap.matchedSeriesTitle;
     this.matchedSeriesEpisodes = snap.matchedSeriesEpisodes.slice(); this.matchedSeriesCollection = snap.matchedSeriesCollection;
@@ -11102,13 +11247,19 @@ export struct PlayerPage {
   ): Promise<void> {
     const prevBvid: string = this.currentBvid;
     const isVideoChanged: boolean = prevBvid !== '' && bvid !== prevBvid;
+    const effPreferredCid: number = PlayPreloadCache.resolveKnownCid(bvid, preferredCid);
+    const desiredPage: number = overridePageIndex > 1
+      ? Math.floor(overridePageIndex)
+      : (!isVideoChanged && this.param.pageIndex !== undefined && this.param.pageIndex > 1
+        ? Math.floor(this.param.pageIndex)
+        : 0);
     const adoptingLive: boolean = this.adoptedFromInAppPip && !isVideoChanged;
     this.adoptedFromInAppPip = false;
     const restoredSnap: PlayerPipSessionSnapshot | null = !isVideoChanged ? this.restoredPipSnapshot : null;
     this.restoredPipSnapshot = null;
     const hasRestoredSnap: boolean = restoredSnap !== null &&
       restoredSnap.bvid === bvid &&
-      (preferredCid <= 0 || restoredSnap.cid === preferredCid);
+      (effPreferredCid <= 0 || restoredSnap.cid === effPreferredCid);
     if (!adoptingLive) {
       this.ensureLiveAvCtrl();
       this.portraitQualityBeforeFs = 0;
@@ -11131,7 +11282,7 @@ export struct PlayerPage {
         : (bvid === this.param.bvid && this.param.aid > 0 ? Math.floor(this.param.aid) : bvToAv(bvid)));
     this.currentAid = resolvedAidInit;
     if (isVideoChanged) {
-      this.currentCid = preferredCid > 0 ? preferredCid : 0;
+      this.currentCid = effPreferredCid > 0 ? effPreferredCid : 0;
       this.resetVrForVideoSwitch();
       this.resetCommentStateForSwitch(true);
     } else if (this.comments.length === 0 && !this.commentClosed && (!hasRestoredSnap || this.loadedCommentOid === '')) {
@@ -11181,6 +11332,9 @@ export struct PlayerPage {
       this.videoBgmTracks = [];
       this.bgmLoadedCid = 0;
       this.bgmSheetOpen = false;
+      this.staffSheetOpen = false;
+      this.staffFollowPendingMids.clear();
+      this.staffFollowPendingRev += 1;
       this.aiSummaryReqSeq++;
       this.aiSummary = null;
       this.aiLoading = false;
@@ -11207,7 +11361,7 @@ export struct PlayerPage {
       explicitFilePath: this.sessionExplicitLocalPath,
       preferOffline: this.sessionPreferOffline,
       bvid: bvid,
-      cid: preferredCid > 0 ? preferredCid : this.currentCid,
+      cid: effPreferredCid > 0 ? effPreferredCid : this.currentCid,
       epId: this.currentEpId,
       caches: offlineCachesNow,
       isFileReady: (fp: string): boolean => VideoGalleryHelper.isLocalVideoReady(fp),
@@ -11219,7 +11373,7 @@ export struct PlayerPage {
         offlineDecision,
         offlineCachesNow,
         bvid,
-        preferredCid,
+        effPreferredCid,
         resolvedAidInit,
         forceStartZero,
         forceAutoPlay,
@@ -11255,6 +11409,7 @@ export struct PlayerPage {
     let detailTaskInFlight: Promise<VideoDetailModel | null> | null = null;
     let streamTask: Promise<PlayStreamBundle | null> | null = null;
     let mp4Task: Promise<string> | null = null;
+    let attemptedStreamCid: number = 0;
     const cfgPre: AppSettings = PrefsStore.settings();
     const preferFastDirect: boolean = cfgPre.playerEngine === 'direct_mp4' && !this.audioOnlyMode;
     if (detail !== null) {
@@ -11265,8 +11420,9 @@ export struct PlayerPage {
       this.prefetchedMp4Task = null;
     } else if (this.prefetchedBvid === bvid && this.prefetchedDetailTask !== null) {
       const dt: Promise<VideoDetailModel | null> = this.prefetchedDetailTask;
-      const cidMatched: boolean = (this.prefetchedCid > 0 && (preferredCid <= 0 || preferredCid === this.prefetchedCid)) ||
-        (preferredCid <= 0 && this.prefetchedStreamTask !== null);
+      const prefCidNow: number = this.prefetchedCid;
+      const cidMatched: boolean = (prefCidNow > 0 && (effPreferredCid <= 0 || effPreferredCid === prefCidNow)) ||
+        (effPreferredCid <= 0 && this.prefetchedStreamTask !== null);
       const st: Promise<PlayStreamBundle | null> | null = cidMatched ? this.prefetchedStreamTask : null;
       const mt: Promise<string> | null = cidMatched ? this.prefetchedMp4Task : null;
       this.prefetchedBvid = '';
@@ -11276,24 +11432,28 @@ export struct PlayerPage {
       this.prefetchedMp4Task = null;
       streamTask = st;
       mp4Task = mt;
-      const fastCid: number = preferredCid > 0 ? preferredCid : this.currentCid;
+      const fastCid: number = effPreferredCid > 0 ? effPreferredCid : (prefCidNow > 0 ? prefCidNow : this.currentCid);
+      if (streamTask !== null || mp4Task !== null) {
+        attemptedStreamCid = prefCidNow > 0 ? prefCidNow : fastCid;
+      }
       // 若 cid 已已知且流请求已在飞，或应用内小窗无缝还原时 cid 已知，直接并发应用 detail，严禁串行 await 阻塞次要加载
       if (streamTask !== null || mp4Task !== null || shouldParallelizeAdoptedDetailLoad(adoptingLive, false, fastCid)) {
         detailTaskInFlight = dt;
         if (fastCid > 0) {
           this.currentCid = fastCid;
         }
-        this.attachParallelDetailTask(dt, bvid, fastCid, sessionSeq);
+        this.attachParallelDetailTask(dt, bvid, fastCid, sessionSeq, desiredPage);
       } else {
         detail = await dt;
       }
     } else {
       // 页内切换相关视频 / 分 P / 播放列表时，优先消费手指按下瞬间或后台已预热的全局缓存任务
-      const warmHit: WarmVideoEntry | null = PlayPreloadCache.take(bvid, preferredCid);
+      const warmHit: WarmVideoEntry | null = PlayPreloadCache.take(bvid, effPreferredCid);
       if (warmHit !== null) {
         streamTask = warmHit.streamTask;
         mp4Task = warmHit.mp4Task;
-        const fastCid: number = preferredCid > 0 ? preferredCid : (warmHit.cid > 0 ? warmHit.cid : this.currentCid);
+        const fastCid: number = effPreferredCid > 0 ? effPreferredCid : (warmHit.cid > 0 ? warmHit.cid : this.currentCid);
+        attemptedStreamCid = warmHit.cid > 0 ? warmHit.cid : fastCid;
         if (fastCid > 0) {
           this.currentCid = fastCid;
         }
@@ -11301,23 +11461,24 @@ export struct PlayerPage {
           ? warmHit.detailTask
           : BiliVideoApi.fetchDetail(bvid);
         detailTaskInFlight = dtWarm;
-        this.attachParallelDetailTask(dtWarm, bvid, fastCid, sessionSeq);
-      } else if (preferredCid > 0) {
+        this.attachParallelDetailTask(dtWarm, bvid, fastCid, sessionSeq, desiredPage);
+      } else if (effPreferredCid > 0) {
         // cid 已知时，详情与播放流完全并行拉取，拿到流瞬间立即预热首段字节
         const reqQn: number = this.currentQuality;
-        streamTask = BiliVideoApi.fetchPlayUrl(bvid, preferredCid, reqQn).then((b: PlayStreamBundle | null) => {
+        attemptedStreamCid = effPreferredCid;
+        streamTask = BiliVideoApi.fetchPlayUrl(bvid, effPreferredCid, reqQn).then((b: PlayStreamBundle | null) => {
           if (!this.pageDisposed && sessionSeq === this.videoSessionSeq && this.currentBvid === bvid) {
             PlayPreloadCache.prewarmBundle(b, reqQn, true);
           }
           return b;
         });
         if (preferFastDirect) {
-          mp4Task = BiliVideoApi.fetchDirectMp4Url(bvid, preferredCid, Math.min(this.currentQuality, 64));
+          mp4Task = BiliVideoApi.fetchDirectMp4Url(bvid, effPreferredCid, Math.min(this.currentQuality, 64));
         }
         const dt: Promise<VideoDetailModel | null> = BiliVideoApi.fetchDetail(bvid);
         detailTaskInFlight = dt;
-        this.currentCid = preferredCid;
-        this.attachParallelDetailTask(dt, bvid, preferredCid, sessionSeq);
+        this.currentCid = effPreferredCid;
+        this.attachParallelDetailTask(dt, bvid, effPreferredCid, sessionSeq, desiredPage);
       } else {
         detail = await BiliVideoApi.fetchDetail(bvid);
       }
@@ -11328,30 +11489,12 @@ export struct PlayerPage {
     }
 
     if (detail !== null && !(hasRestoredSnap && restoredSnap !== null && restoredSnap.detail === detail)) {
-      let targetCid: number = preferredCid > 0 ? preferredCid : detail.cid;
-      const desiredPage: number = overridePageIndex > 1
-        ? Math.floor(overridePageIndex)
-        : (!isVideoChanged && this.param.pageIndex !== undefined && this.param.pageIndex > 1
-          ? Math.floor(this.param.pageIndex)
-          : 0);
-      if (preferredCid <= 0 && desiredPage > 1 && detail.pages.length > 0) {
-        const wantPage: number = desiredPage;
-        let matchedCid: number = 0;
-        for (let pi = 0; pi < detail.pages.length; pi++) {
-          if (detail.pages[pi].page === wantPage && detail.pages[pi].cid > 0) {
-            matchedCid = detail.pages[pi].cid;
-            break;
-          }
-        }
-        if (matchedCid <= 0 && wantPage >= 1 && wantPage <= detail.pages.length && detail.pages[wantPage - 1].cid > 0) {
-          matchedCid = detail.pages[wantPage - 1].cid;
-        }
-        if (matchedCid > 0) {
-          targetCid = matchedCid;
-        }
+      const syncCidRes: VideoCidResolution = resolveAuthoritativeVideoCid(detail, effPreferredCid, desiredPage);
+      if (syncCidRes.replacedStaleCid && effPreferredCid > 0) {
+        PlayPreloadCache.recordStaleCidRedirect(bvid, effPreferredCid, syncCidRes.cid);
       }
-      this.applyLoadedDetail(detail, targetCid);
-    } else if (preferredCid <= 0 && this.currentCid <= 0 && streamTask === null) {
+      this.applyLoadedDetail(detail, syncCidRes.cid);
+    } else if (effPreferredCid <= 0 && this.currentCid <= 0 && streamTask === null) {
       if (await this.tryStartOfflineFallback(
         bvid, 0, this.currentEpId, resolvedAidInit, forceStartZero, forceAutoPlay,
         overrideResumeMs, adoptingLive, hasRestoredSnap, restoredSnap, sessionSeq, true
@@ -11455,6 +11598,7 @@ export struct PlayerPage {
     // - 登录 1080P/4K 场景：直走零缓冲 Keep-Alive 本机反代 DASH 流，绝不阻塞等待兜底 MP4。
     if (streamTask === null) {
       const reqQn2: number = this.currentQuality;
+      attemptedStreamCid = activeCid;
       streamTask = BiliVideoApi.fetchPlayUrl(bvid, activeCid, reqQn2).then((b: PlayStreamBundle | null) => {
         if (!this.pageDisposed && sessionSeq === this.videoSessionSeq && this.currentBvid === bvid) {
           PlayPreloadCache.prewarmBundle(b, reqQn2, true);
@@ -11463,6 +11607,9 @@ export struct PlayerPage {
       });
     }
     if (preferFastDirect && mp4Task === null) {
+      if (attemptedStreamCid <= 0) {
+        attemptedStreamCid = activeCid;
+      }
       mp4Task = BiliVideoApi.fetchDirectMp4Url(bvid, activeCid, Math.min(this.currentQuality, 64));
     }
 
@@ -11503,8 +11650,123 @@ export struct PlayerPage {
       }
       this.streamBundle = stream;
       directMp4 = stream !== null ? stream.durlFallbackUrl : '';
+    }
+
+    // 推荐流 / 历史 / 收藏等快照卡片携带的 cid 可能因 UP 主换源（常见于合集修订）失效返回 -404：
+    // 在发兜底单流 MP4 或报「未能解析到可播放地址」前，先以权威 /x/web-interface/view 详情核验并自愈 cid。
+    if (stream === null && directMp4 === '') {
+      let authDetail: VideoDetailModel | null = resolveStoryHandoffDetail(
+        this.detail,
+        this.pendingDetailAfterHero,
+        this.pendingDetailSeqAfterHero,
+        bvid,
+        sessionSeq,
+        detail
+      );
+      if (authDetail === null && detailTaskInFlight !== null) {
+        authDetail = await detailTaskInFlight.catch(() => null);
+        if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || this.currentBvid !== bvid) {
+          return;
+        }
+      }
+      if (authDetail === null) {
+        authDetail = await BiliVideoApi.fetchDetail(bvid).catch(() => null);
+        if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || this.currentBvid !== bvid) {
+          return;
+        }
+      }
+      if (authDetail !== null) {
+        detail = authDetail;
+        const staleAttemptCid: number = attemptedStreamCid > 0 ? attemptedStreamCid : activeCid;
+        const authCidRes: VideoCidResolution = resolveAuthoritativeVideoCid(authDetail, staleAttemptCid, desiredPage);
+        if (this.detail === null || this.detail.bvid !== authDetail.bvid || authCidRes.replacedStaleCid) {
+          this.applyLoadedDetail(authDetail, authCidRes.cid);
+        }
+        if (authDetail.isBangumi === true &&
+          ((authDetail.seasonId ?? 0) > 0 || (authDetail.epId ?? 0) > 0 || this.currentEpId > 0)) {
+          const bgmSid: number = authDetail.seasonId ?? 0;
+          const bgmEp: number = this.currentEpId > 0 ? this.currentEpId : (authDetail.epId ?? 0);
+          void this.loadBangumiSession(bgmSid, bgmEp, authDetail.aid, forceAutoPlay);
+          return;
+        }
+        if (shouldRetryStreamWithAuthoritativeCid(staleAttemptCid, authCidRes)) {
+          const freshCid: number = authCidRes.cid;
+          if (staleAttemptCid > 0) {
+            PlayPreloadCache.recordStaleCidRedirect(bvid, staleAttemptCid, freshCid);
+          }
+          DiagLog.record('PLAYER', 'stale_cid_recover bv=' + bvid + ' old=' + String(staleAttemptCid) + ' fresh=' + String(freshCid));
+          this.currentCid = freshCid;
+          attemptedStreamCid = freshCid;
+          let freshDurMsEst: number = authDetail.duration > 0 ? authDetail.duration * 1000 : initDurMsEst;
+          for (let pi = 0; pi < authDetail.pages.length; pi++) {
+            if (authDetail.pages[pi].cid === freshCid && authDetail.pages[pi].duration > 0) {
+              freshDurMsEst = authDetail.pages[pi].duration * 1000;
+              break;
+            }
+          }
+          const freshResumeDecision: ResumeStartDecision = resolveInitialResumeDecision({
+            explicitStartMs: paramStart > 0 ? paramStart : undefined,
+            explicitIsAutoResume: matchesInitialParam && this.param.startMsIsAutoResume === true,
+            local: PrefsStore.loadProgressRecord(bvid, freshCid),
+            cloud: BiliHttp.hasLoginCookie()
+              ? sharedWatchProgressIndex.lookupCloud(BiliHttp.authIdentityTag(), bvid, freshCid, this.currentEpId, false)
+              : null,
+            durationMs: freshDurMsEst,
+            forceStartZero: forceStartZero,
+            overrideResumeMs: overrideResumeMs
+          });
+          resumeMs = freshResumeDecision.resumeMs;
+          resumeIsAuto = freshResumeDecision.isAutoResume;
+          if (freshResumeDecision.suppressCloudResume) {
+            this.suppressCloudResume = true;
+          }
+          this.sessionAppliedResumeMs = resumeMs > 0 ? resumeMs : (this.suppressCloudResume ? -1 : 0);
+          this.applySessionPos(resumeMs, forceStartZero || overrideResumeMs >= 0, sessionSeq);
+
+          const retryQn: number = this.currentQuality;
+          if (preferFastDirect) {
+            directMp4 = await BiliVideoApi.fetchDirectMp4Url(bvid, freshCid, Math.min(retryQn, 64));
+            if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || this.currentBvid !== bvid) {
+              return;
+            }
+            const bgRetryStream: Promise<PlayStreamBundle | null> = BiliVideoApi.fetchPlayUrl(bvid, freshCid, retryQn);
+            if (directMp4 !== '') {
+              void bgRetryStream.then((s: PlayStreamBundle | null) => {
+                if (!this.pageDisposed && sessionSeq === this.videoSessionSeq && this.currentBvid === bvid && s !== null) {
+                  this.streamBundle = s;
+                  if (s.durationMs > 0 && !this.hasPlayerDuration) {
+                    this.durationMs = s.durationMs;
+                    this.onDurationUpdated();
+                  }
+                }
+              });
+            } else {
+              stream = await bgRetryStream;
+              if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || this.currentBvid !== bvid) {
+                return;
+              }
+              this.streamBundle = stream;
+              directMp4 = stream !== null ? stream.durlFallbackUrl : '';
+            }
+          } else {
+            stream = await BiliVideoApi.fetchPlayUrl(bvid, freshCid, retryQn);
+            if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || this.currentBvid !== bvid) {
+              return;
+            }
+            if (stream !== null) {
+              PlayPreloadCache.prewarmBundle(stream, retryQn, true);
+              if (stream.durationMs > 0 && !this.hasPlayerDuration) {
+                this.durationMs = stream.durationMs;
+                this.onDurationUpdated();
+              }
+            }
+            this.streamBundle = stream;
+            directMp4 = stream !== null ? stream.durlFallbackUrl : '';
+          }
+        }
+      }
       const fallbackCid: number = this.currentCid > 0 ? this.currentCid : activeCid;
-      if (stream === null && fallbackCid > 0) {
+      if (stream === null && directMp4 === '' && fallbackCid > 0) {
         directMp4 = await BiliVideoApi.fetchDirectMp4Url(bvid, fallbackCid, 64);
         if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || this.currentBvid !== bvid) {
           return;
@@ -11693,14 +11955,19 @@ export struct PlayerPage {
     dt: Promise<VideoDetailModel | null>,
     bvid: string,
     fallbackCid: number,
-    sessionSeq: number
+    sessionSeq: number,
+    desiredPage: number = 0
   ): void {
     void dt.then((d: VideoDetailModel | null) => {
       if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || this.currentBvid !== bvid) {
         return;
       }
       if (d !== null) {
-        this.applyLoadedDetail(d, fallbackCid > 0 ? fallbackCid : d.cid);
+        const cidRes: VideoCidResolution = resolveAuthoritativeVideoCid(d, fallbackCid, desiredPage);
+        if (cidRes.replacedStaleCid && fallbackCid > 0) {
+          PlayPreloadCache.recordStaleCidRedirect(bvid, fallbackCid, cidRes.cid);
+        }
+        this.applyLoadedDetail(d, cidRes.cid);
         return;
       }
       // 并发预取 detail 偶发失败时静默补拉一次，避免简介页信息与合集组件永久空白
@@ -11708,7 +11975,11 @@ export struct PlayerPage {
         void BiliVideoApi.fetchDetail(bvid).then((retryDetail: VideoDetailModel | null) => {
           if (retryDetail !== null && !this.pageDisposed &&
             sessionSeq === this.videoSessionSeq && this.currentBvid === bvid) {
-            this.applyLoadedDetail(retryDetail, fallbackCid > 0 ? fallbackCid : retryDetail.cid);
+            const cidRes: VideoCidResolution = resolveAuthoritativeVideoCid(retryDetail, fallbackCid, desiredPage);
+            if (cidRes.replacedStaleCid && fallbackCid > 0) {
+              PlayPreloadCache.recordStaleCidRedirect(bvid, fallbackCid, cidRes.cid);
+            }
+            this.applyLoadedDetail(retryDetail, cidRes.cid);
           }
         }).catch(() => {});
       }
@@ -11718,7 +11989,11 @@ export struct PlayerPage {
         void BiliVideoApi.fetchDetail(bvid).then((retryDetail: VideoDetailModel | null) => {
           if (retryDetail !== null && !this.pageDisposed &&
             sessionSeq === this.videoSessionSeq && this.currentBvid === bvid) {
-            this.applyLoadedDetail(retryDetail, fallbackCid > 0 ? fallbackCid : retryDetail.cid);
+            const cidRes: VideoCidResolution = resolveAuthoritativeVideoCid(retryDetail, fallbackCid, desiredPage);
+            if (cidRes.replacedStaleCid && fallbackCid > 0) {
+              PlayPreloadCache.recordStaleCidRedirect(bvid, fallbackCid, cidRes.cid);
+            }
+            this.applyLoadedDetail(retryDetail, cidRes.cid);
           }
         }).catch(() => {});
       }
@@ -11726,12 +12001,26 @@ export struct PlayerPage {
   }
 
   private applyLoadedDetail(detail: VideoDetailModel, resolvedCid: number): void {
-    const nextCid: number = resolvedCid > 0 ? resolvedCid : (detail.cid > 0 ? detail.cid : this.currentCid);
+    const prevCid: number = this.currentCid;
+    const authCidRes: VideoCidResolution = resolveAuthoritativeVideoCid(detail, resolvedCid);
+    const nextCid: number = authCidRes.cid > 0 ? authCidRes.cid : prevCid;
+    const replacedPrevStaleCid: boolean = prevCid > 0 && prevCid !== nextCid &&
+      resolveAuthoritativeVideoCid(detail, prevCid).replacedStaleCid;
+    const replacedAnyStaleCid: boolean = authCidRes.replacedStaleCid || replacedPrevStaleCid;
+    if (authCidRes.replacedStaleCid && detail.bvid !== '' && resolvedCid > 0) {
+      PlayPreloadCache.recordStaleCidRedirect(detail.bvid, resolvedCid, nextCid);
+    } else if (replacedPrevStaleCid && detail.bvid !== '' && prevCid > 0) {
+      PlayPreloadCache.recordStaleCidRedirect(detail.bvid, prevCid, nextCid);
+    }
     if (detail.aid > 0 && detail.aid !== this.currentAid) {
       this.currentAid = detail.aid;
     }
     if (nextCid > 0 && nextCid !== this.currentCid) {
       this.currentCid = nextCid;
+    }
+    if (this.playError !== '' && detail.isBangumi !== true && detail.bvid === this.currentBvid &&
+      nextCid > 0 && nextCid !== prevCid && replacedAnyStaleCid) {
+      void this.loadVideoSession(this.currentBvid, nextCid, this.currentAid);
     }
     if (this.avCtrl !== null && this.param.isLive !== true) {
       this.avCtrl.setMetadata(detail.title !== '' ? detail.title : this.resolveAvSessionTitle(), detail.ownerName, detail.cover, this.durationMs);
@@ -11787,6 +12076,7 @@ export struct PlayerPage {
       this.clearOwnerCardStats();
     } else {
       this.requestOwnerCardStats(detail.ownerMid);
+      this.syncStaffFollowStates(resolveEffectiveStaffList(detail, this.currentAid, this.currentBvid));
       this.requestOwnerCollections(
         detail.ownerMid,
         detail.bvid,
@@ -11859,7 +12149,7 @@ export struct PlayerPage {
     if (detail.seasonEpisodes !== undefined && detail.seasonEpisodes.length > 0) {
       void WatchProgressSync.ensureCloudSyncedForEpisodes(detail.seasonEpisodes, detail.isBangumi === true);
     }
-    // 兜底：若次要加载已派发但当时缺少有效 aid/cid，拿到详情真实 aid/cid 后自动补刷评论区与进度条预览快照
+    // 兜底：若次要加载已派发但当时缺少有效 aid/cid 或刚从失效 cid 纠偏至权威 cid，自动补刷评论区、字幕/元数据与预览快照
     if (detail.bvid === this.currentBvid &&
       this.secondaryDispatchedSessionSeq === this.videoSessionSeq) {
       if (detail.aid > 0) {
@@ -11867,6 +12157,12 @@ export struct PlayerPage {
         if (this.loadedCommentOid !== detailOid && this.loadingCommentOid !== detailOid) {
           void this.loadVideoComments(detailOid, this.commentSortMode, this.videoSessionSeq);
         }
+      }
+      if (replacedAnyStaleCid && nextCid > 0 && nextCid !== prevCid) {
+        this.videoShot = null;
+        this.onlineTotal = '';
+        void this.loadAuxiliaryMeta(detail.bvid, this.currentCid, detail.aid, this.videoSessionSeq);
+        this.loadSponsorSegments(detail.bvid, this.currentCid, this.videoSessionSeq, true);
       }
       if (this.currentCid > 0 && this.videoShot === null) {
         this.requestVideoShotMeta(detail.bvid, this.currentCid, this.videoSessionSeq);
@@ -12731,6 +13027,9 @@ export struct PlayerPage {
     this.stopCoinCharge();
     this.coinSheetOpen = false;
     this.actionBarSheetOpen = false;
+    this.staffSheetOpen = false;
+    this.staffFollowPendingMids.clear();
+    this.staffFollowPendingRev += 1;
     this.descExpanded = PrefsStore.settings().defaultExpandDesc;
     this.detail = buildStubDetailForHistory(entry);
     this.likeCount = entry.detailSnapshot !== null ? entry.detailSnapshot.likeCount : entry.likeCount;
@@ -12741,6 +13040,9 @@ export struct PlayerPage {
       this.requestOwnerCardStats(entry.ownerMid);
     } else if (entry.ownerMid <= 0) {
       this.clearOwnerCardStats();
+    }
+    if (!entry.isBangumi && entry.detailSnapshot !== null) {
+      this.syncStaffFollowStates(resolveEffectiveStaffList(entry.detailSnapshot, entry.aid, entry.bvid));
     }
     this.currentQuality = this.resolvePreferredSessionQuality();
     this.hasPlayerDuration = false;
@@ -13123,6 +13425,9 @@ export struct PlayerPage {
     this.stopCoinCharge();
     this.coinSheetOpen = false;
     this.actionBarSheetOpen = false;
+    this.staffSheetOpen = false;
+    this.staffFollowPendingMids.clear();
+    this.staffFollowPendingRev += 1;
     this.descExpanded = PrefsStore.settings().defaultExpandDesc;
     this.currentEpId = item.epId ?? 0;
     this.activeLocalFilePath = '';
@@ -13452,6 +13757,9 @@ export struct PlayerPage {
     if (wasPortrait !== nowPortrait && this.pageActive && !this.pageDisposed && !this.popCommitted) {
       const cfg: AppSettings = PrefsStore.settings();
       void SafeArea.syncPlayerAutoRotatePolicy(cfg.autoRotatePlayer, this.isFullscreen, nowPortrait);
+      if (this.isFullscreen) {
+        void SafeArea.syncLandscapeMultiWindowForPlayer(true, this.resolveEffectivePortraitFs(false, true));
+      }
       this.syncGravitySensorWatch();
       if (!this.isFullscreen) {
         this.syncPanelViewportIfVisible();
@@ -13492,6 +13800,7 @@ export struct PlayerPage {
       this.actionBarSheetOpen ||
       this.subtitleSheetOpen ||
       this.bgmSheetOpen ||
+      this.staffSheetOpen ||
       this.episodeSheetOpen ||
       this.favSheetOpen;
   }
@@ -20184,6 +20493,10 @@ export struct PlayerPage {
     return resolvePlayerOwnerProfile(this.currentAid, this.currentBvid, this.detail, this.param);
   }
 
+  private resolvedCurrentStaff(): VideoStaffMember[] {
+    return resolveEffectiveStaffList(this.detail, this.currentAid, this.currentBvid);
+  }
+
   @Builder
   playerIntroTabContent(isDual: boolean) {
     PlayerIntroTabView({
@@ -20197,6 +20510,8 @@ export struct PlayerPage {
       ownerSubtitle: this.ownerSubtitleText(),
       ownerFollowed: this.ownerFollowed,
       bangumiFollowed: this.bangumiFollowed,
+      staffDataRev: this.panelData.syncStaff(this.resolvedCurrentStaff()),
+      staffFollowPendingRev: this.staffFollowPendingRev,
       title: this.detail !== null ? this.detail.title : this.param.title,
       desc: this.detail !== null ? this.detail.desc : '',
       argueMsg: this.detail !== null && this.detail.argueMsg !== undefined
@@ -20256,27 +20571,25 @@ export struct PlayerPage {
       contentTopPad: this.playerPanelContentTopPadFor('intro'),
       bottomInset: this.panelMetrics.bottomInset,
       panelData: this.panelData,
+      pendingStaffFollowMids: this.staffFollowPendingMids,
       scroller: this.introScroller,
       onOpenOwnerSpace: () => {
         const owner: PlayerOwnerProfileSnapshot = this.resolvedCurrentOwnerProfile();
-        if (owner.mid > 0) {
-          Haptics.tap();
-          if (this.isFullscreen) {
-            this.isFullscreen = false;
-            this.infoPanelMounted = true;
-            this.panelFsOpacity = 1;
-            void SafeArea.setFullscreenPlayer(false, false, false, true);
-          }
-          const p: UpSpaceRouteParam = {
-            mid: owner.mid,
-            name: owner.name,
-            face: owner.face
-          };
-          this.stack.pushPathByName('up_space', p);
-        }
+        this.openUpSpaceProfile(owner.mid, owner.name, owner.face);
       },
       onToggleOwnerFollow: () => {
         this.toggleOwnerFollow();
+      },
+      onOpenStaffSpace: (member: VideoStaffMember) => {
+        this.openUpSpaceProfile(member.mid, member.name, member.face);
+      },
+      onToggleStaffFollow: (member: VideoStaffMember) => {
+        this.toggleStaffMemberFollow(member);
+      },
+      onOpenAllStaff: () => {
+        if (this.resolvedCurrentStaff().length >= 2) {
+          this.staffSheetOpen = true;
+        }
       },
       onOpenDanmakuList: () => {
         this.openDanmakuListSheet();
@@ -23663,6 +23976,33 @@ export struct PlayerPage {
             this.mountedSheetsMask |= 524288;
           })
         }
+        if (this.staffSheetOpen || (this.mountedSheetsMask & 1048576) !== 0) {
+          PlayerStaffSheetHost({
+            open: $staffSheetOpen,
+            staffDataRev: this.panelData.syncStaff(this.resolvedCurrentStaff()),
+            ownerMid: this.resolvedCurrentOwnerProfile().mid,
+            ownerFollowed: this.ownerFollowed,
+            staffFollowPendingRev: this.staffFollowPendingRev,
+            bottomInset: this.bottomInset,
+            panelData: this.panelData,
+            pendingFollowMids: this.staffFollowPendingMids,
+            buildSheetOpts: (open: boolean) => this.cachedSheetOpts('staff', open, () => this.listSheetOpts(() => {
+              this.staffSheetOpen = false;
+            }, 0.56)),
+            onClose: () => {
+              this.staffSheetOpen = false;
+            },
+            onOpenStaffSpace: (member: VideoStaffMember) => {
+              this.staffSheetOpen = false;
+              this.openUpSpaceProfile(member.mid, member.name, member.face);
+            },
+            onToggleStaffFollow: (member: VideoStaffMember) => {
+              this.toggleStaffMemberFollow(member);
+            }
+          }).onAppear(() => {
+            this.mountedSheetsMask |= 1048576;
+          })
+        }
         // 专用零视觉侵入叶节点键盘焦点锚点（避免容器焦点被子级 onClick/Swiper/Slider 吞噬或触控后失焦）
         Text('')
           .id(this.keyAnchorId)
@@ -23922,6 +24262,10 @@ export struct PlayerPage {
         PrefsStore.settings().autoRotatePlayer,
         this.isFullscreen,
         this.isPortraitVideo()
+      );
+      void SafeArea.syncLandscapeMultiWindowForPlayer(
+        this.isFullscreen,
+        this.resolveEffectivePortraitFs(false, this.isFullscreen)
       );
       this.syncAutoFullscreenFromWindow(true);
       this.syncGravitySensorWatch();

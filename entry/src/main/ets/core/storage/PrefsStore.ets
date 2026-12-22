@@ -656,6 +656,7 @@ export interface AppSettings extends DockCustomSnapshot {
   audioQualityPref: number; // 0 跟随默认音质 | 30251 Hi-Res | 30250 杜比 | 30280 192K | 30232 132K | 30216 64K
   autoStoryForPortraitVideo: boolean; // 兼容旧字段（已与 storyAutoVertical 合并同步）
   storyDanmakuOn: boolean; // Story 竖屏连刷弹幕开关
+  storyPureShowDanmaku: boolean; // Story 竖屏纯净沉浸模式是否保留弹幕显示（默认关闭保持既有纯净体验）
   storySubtitleOn: boolean; // Story 竖屏连刷默认开启 CC / AI 字幕（默认跟随 subtitleOn）
   storyTwoFingerImmersive: boolean; // Story 模式双指长按切换纯净沉浸（默认关闭保持现有行为，开启后与顶部沉浸按钮并存）
   storyHideImmersiveBtn: boolean; // Story 模式隐藏右上角沉浸按钮（需开启双指长按切换沉浸后可用，默认保留原按钮）
@@ -1042,6 +1043,7 @@ export function defaultAppSettings(): AppSettings {
     audioQualityPref: 0,
     autoStoryForPortraitVideo: true,
     storyDanmakuOn: false,
+    storyPureShowDanmaku: false,
     storySubtitleOn: true,
     storyTwoFingerImmersive: false,
     storyHideImmersiveBtn: false,
@@ -1925,6 +1927,7 @@ export class PrefsStore {
         }
         out.autoStoryForPortraitVideo = out.storyAutoVertical;
         out.storyDanmakuOn = mergeBool('storyDanmakuOn', def.storyDanmakuOn);
+        out.storyPureShowDanmaku = mergeBool('storyPureShowDanmaku', def.storyPureShowDanmaku);
         out.storyTwoFingerImmersive = mergeBool('storyTwoFingerImmersive', def.storyTwoFingerImmersive);
         out.storyHideImmersiveBtn = out.storyTwoFingerImmersive
           ? mergeBool('storyHideImmersiveBtn', def.storyHideImmersiveBtn)
@@ -2605,6 +2608,16 @@ export class PrefsStore {
     PrefsStore.saveSettings(s);
   }
 
+  static setStoryPureShowDanmaku(enabled: boolean): void {
+    const s: AppSettings = PrefsStore.settings();
+    if (s.storyPureShowDanmaku === enabled) {
+      AppStorage.setOrCreate(StorageKeys.STORY_PURE_SHOW_DANMAKU, enabled);
+      return;
+    }
+    s.storyPureShowDanmaku = enabled;
+    PrefsStore.saveSettings(s);
+  }
+
   static setStorySubtitleOn(enabled: boolean): void {
     const s: AppSettings = PrefsStore.settings();
     if (s.storySubtitleOn === enabled) {
@@ -2815,6 +2828,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('storyTwoFingerImmersive', cfg.storyTwoFingerImmersive);
     AppStorage.setOrCreate('storyHideImmersiveBtn', cfg.storyTwoFingerImmersive && cfg.storyHideImmersiveBtn);
     AppStorage.setOrCreate('storyReportQuickSwipe', cfg.storyReportQuickSwipe);
+    AppStorage.setOrCreate(StorageKeys.STORY_PURE_SHOW_DANMAKU, cfg.storyPureShowDanmaku);
     AppStorage.setOrCreate(StorageKeys.STORY_SUBTITLE_ON, cfg.storySubtitleOn);
     AppStorage.setOrCreate(StorageKeys.STORY_COMPLETE_MODE, normalizeStoryCompleteMode(cfg.storyCompleteMode));
     AppStorage.setOrCreate('hideMessageEntry', cfg.hideMessageEntry);

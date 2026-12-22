@@ -17,6 +17,7 @@ import {
   VideoPagePart,
   VideoSeasonEpisode,
   VideoShotInfo,
+  VideoStaffMember,
   VideoStreamTrack,
   VideoViewPoint
 } from '../../common/Types';
@@ -37,6 +38,7 @@ import { BangumiUserStatus, BiliBangumiApi } from './BiliBangumiApi';
 import { BiliCommentApi, CommentDialogPage, CommentFetchMeta, CommentThreadResult } from './BiliCommentApi';
 import { BiliLiveApi } from './BiliLiveApi';
 import { parseBgmTrackFromPlayerV2 } from './BiliMusicHelpers';
+import { extractStaffMids, parseVideoStaffList } from './BiliStaffHelper';
 import {
   BiliVideoActionApi,
   DealFavoriteResult,
@@ -236,19 +238,15 @@ export class BiliVideoApi {
       }
     }
 
-    const staffMids: number[] = [];
-    const rawStaff = d['staff'];
-    if (Array.isArray(rawStaff)) {
-      for (let i = 0; i < rawStaff.length; i++) {
-        const stObj: Record<string, Object> | null = asObj(rawStaff[i] as Object);
-        if (stObj !== null) {
-          const smid: number = asNum(stObj['mid']);
-          if (smid > 0 && staffMids.indexOf(smid) < 0) {
-            staffMids.push(smid);
-          }
-        }
-      }
-    }
+    const ownerMidNum: number = owner !== null ? asNum(owner['mid']) : 0;
+    const ownerNameStr: string = owner !== null ? asStr(owner['name']) : '';
+    const ownerFaceStr: string = owner !== null ? Format.imgUrl(asStr(owner['face']), 120) : '';
+    const staffList: VideoStaffMember[] = parseVideoStaffList(
+      d['staff'],
+      { mid: ownerMidNum, name: ownerNameStr, face: ownerFaceStr },
+      (rawFace: string): string => Format.imgUrl(rawFace, 120)
+    );
+    const staffMids: number[] = extractStaffMids(staffList);
 
     const rights: Record<string, Object> | null = asObj(d['rights']);
     const is360Video: boolean =
@@ -321,9 +319,9 @@ export class BiliVideoApi {
       pubdate: asNum(d['pubdate']),
       tname: asStr(d['tname']) !== '' ? asStr(d['tname']) : asStr(d['tname_v2']),
       tid: asNum(d['tid']) > 0 ? asNum(d['tid']) : (asNum(d['tid_v2']) > 0 ? asNum(d['tid_v2']) : undefined),
-      ownerMid: owner !== null ? asNum(owner['mid']) : 0,
-      ownerName: owner !== null ? asStr(owner['name']) : '',
-      ownerFace: owner !== null ? Format.imgUrl(asStr(owner['face']), 120) : '',
+      ownerMid: ownerMidNum,
+      ownerName: ownerNameStr,
+      ownerFace: ownerFaceStr,
       viewCount: stat !== null ? asNum(stat['view']) : 0,
       danmakuCount: stat !== null ? asNum(stat['danmaku']) : 0,
       replyCount: stat !== null ? asNum(stat['reply']) : 0,
@@ -344,6 +342,7 @@ export class BiliVideoApi {
       bangumiFollowed: resolvedBangumiFollowed,
       redirectUrl: redirectUrl !== '' ? redirectUrl : undefined,
       staffMids: staffMids,
+      staff: staffList.length > 0 ? staffList : undefined,
       is360: is360Video,
       argueMsg: noticeInfo.msg !== '' ? noticeInfo.msg : undefined,
       argueLink: noticeInfo.link !== '' ? noticeInfo.link : undefined,

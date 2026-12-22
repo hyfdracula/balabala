@@ -879,6 +879,17 @@ export struct SettingsDanmakuPage {
                 cardDelay: this.cardDelayOf('c_dm_display', 200),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.danmakuClickEnabled = v; }); }
               })
+              SettingsDivider()
+              SettingsToggleRow({
+                icon: $r('sys.symbol.eye_slash'),
+                title: 'Story 纯净模式显示弹幕',
+                subtitle: '进入 Story 竖屏纯净沉浸模式时保留弹幕飘屏（需同时开启竖屏弹幕）',
+                isOn: this.cfg.storyPureShowDanmaku,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_dm_display', 200),
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.storyPureShowDanmaku = v; }); }
+              })
+                .id('settings_story_pure_show_danmaku_toggle')
               if (!this.simpleSettingsMode) {
                 SettingsDivider()
                 SettingsToggleRow({

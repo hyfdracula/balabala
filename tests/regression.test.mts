@@ -664,6 +664,10 @@ import {
   SafeArea,
   serializeCutoutSnapshot
 } from '../entry/src/main/ets/common/SafeArea.ets';
+import {
+  LandscapeMultiWindowCoordinator,
+  shouldEnableLandscapeMultiWindow
+} from '../entry/src/main/ets/common/LandscapeMultiWindowGuard.ets';
 import { StorageKeys } from '../entry/src/main/ets/common/StorageKeys.ets';
 import {
   buildLiveFeedbackCard,
@@ -789,6 +793,11 @@ import {
   shouldBypassVideoStageBlurForHdr,
   shouldShowPlayerToolboxSdrColor
 } from '../entry/src/main/ets/core/player/VideoColorRules.ets';
+import {
+  resolveAuthoritativeVideoCid,
+  shouldRetryStreamWithAuthoritativeCid,
+  StaleCidRedirectCache
+} from '../entry/src/main/ets/core/player/VideoCidRules.ets';
 import {
   looksLikeAiSummaryJson,
   normalizeAiSummaryItem,
@@ -1432,6 +1441,15 @@ import {
   storyTopBarFitsOnlinePillInline
 } from '../entry/src/main/ets/feature/story/StoryOnlineWatchingRules.ets';
 import {
+  STORY_PURE_SHOW_DANMAKU_DEFAULT,
+  storyComputeDanmakuBottomAvoidVp,
+  storyIsDanmakuOverlayEnabled,
+  storyIsPureDanmakuEffectivelyOn,
+  storyResolvePureDanmakuToggle,
+  storyShouldBlockBottomDanmaku,
+  storyShouldRenderDanmakuOverlay
+} from '../entry/src/main/ets/feature/story/StoryDanmakuRules.ets';
+import {
   extractAppFeedPubdate,
   formatCoverPubTimeText,
   resolveCoverPubTimePlan,
@@ -1490,6 +1508,19 @@ import {
   toggleMineShortcut
 } from '../entry/src/main/ets/feature/mine/MineShortcutsConfig.ets';
 import { LivePanelDataStore, PlayerPanelDataStore } from '../entry/src/main/ets/feature/player/PlayerPanelDataStore.ets';
+import {
+  canFollowStaffMember,
+  extractStaffMids,
+  formatCoCreationHeaderText,
+  formatStaffFollowerText,
+  isPrimaryStaffMember,
+  isStaffMemberVipAccent,
+  parseVideoStaffList,
+  resolveEffectiveStaffList,
+  resolveStaffMemberFollowed,
+  resolveStaffMemberRoleLabel,
+  shouldShowCoCreationStaff
+} from '../entry/src/main/ets/core/api/BiliStaffHelper.ets';
 import {
   buildBgmJumpUrl,
   buildBgmSearchKeyword,
@@ -32131,6 +32162,729 @@ describe('Suite 173: HDR Video Playback GPU Optimization, HWC Opaque Surface Har
       ['DanmakuOverlay.ets', dmOverlaySrc]
     ]) {
       assert.equal(emojiRe.test(src), false, `${name} must contain zero literal Emoji`);
+    }
+  });
+});
+
+// ============================================================================
+// Suite 174: Multi-UP Co-Creation (Joint Submission / Staff) Parsing, ThemePalette, OfficialVerify & UI Wiring (#543)
+// ============================================================================
+describe('Suite 174: Multi-UP Co-Creation (Joint Submission / Staff) Parsing, Follow Sync & UI Wiring (#543)', () => {
+  it('parses Bilibili data.staff with 16-digit mids, org/personal official verification, deduplication, owner fallback & malformed guards', () => {
+    const raw = [
+      {
+        mid: 219405122,
+        title: 'UP主',
+        name: '凌晨三点秋名山',
+        face: 'http://i2.hdslb.com/bfs/face/aaa.jpg',
+        follower: 31795,
+        official: { role: 0, title: '', desc: '', type: -1 },
+        vip: { type: 1, status: 0, nickname_color: '' },
+        label_style: 0
+      },
+      {
+        mid: 3747563154968468,
+        title: '视频制作',
+        name: '时命AIGC',
+        face: 'https://i2.hdslb.com/bfs/face/bbb.jpg',
+        follower: 79207,
+        official: { role: 1, title: '知名UP主', desc: '', type: 0 },
+        vip: { type: 2, status: 1, nickname_color: '#FB7299' },
+        label_style: 1
+      },
+      {
+        mid: 946974,
+        title: '联合出品',
+        name: '影视飓风',
+        face: 'https://i2.hdslb.com/bfs/face/ccc.jpg',
+        follower: 19353930,
+        official: { role: 3, title: '企业认证', desc: '', type: 0 },
+        vip: { type: 2, status: 1, nickname_color: '' },
+        label_style: 0
+      },
+      { mid: 3747563154968468, title: '重复项', name: 'IgnoredDup', face: '', follower: 1 },
+      { mid: 0, title: '非法', name: 'BadZero' },
+      null,
+      'invalid'
+    ];
+    const parsed = parseVideoStaffList(
+      raw as unknown as Object,
+      { mid: 219405122, name: '凌晨三点秋名山', face: 'https://fallback/owner.jpg' },
+      (u: string) => u.replace(/^http:\/\//, 'https://') + '@120w'
+    );
+    assert.equal(parsed.length, 3);
+    assert.equal(parsed[0].mid, 219405122);
+    assert.equal(parsed[0].title, 'UP主');
+    assert.equal(parsed[0].face, 'https://i2.hdslb.com/bfs/face/aaa.jpg@120w');
+    assert.equal(parsed[0].follower, 31795);
+    assert.equal(parsed[0].officialType, undefined);
+    assert.equal(isStaffMemberVipAccent(parsed[0]), false);
+
+    assert.equal(parsed[1].mid, 3747563154968468);
+    assert.equal(parsed[1].title, '视频制作');
+    assert.equal(parsed[1].name, '时命AIGC');
+    assert.equal(parsed[1].officialType, 0);
+    assert.equal(parsed[1].vipStatus, 1);
+    assert.equal(parsed[1].vipType, 2);
+    assert.equal(parsed[1].nicknameColor, '#FB7299');
+    assert.equal(parsed[1].labelStyle, 1);
+    assert.equal(isStaffMemberVipAccent(parsed[1]), true);
+
+    assert.equal(parsed[2].mid, 946974);
+    assert.equal(parsed[2].officialType, 1, 'org role=3 must normalize to blue org badge (officialType=1) via parseOfficialVerifyObject');
+    assert.deepEqual(extractStaffMids(parsed), [219405122, 3747563154968468, 946974]);
+
+    // When raw staff omits the primary uploader, prepend ownerFallback so uploader is never lost
+    const missingOwner = parseVideoStaffList(
+      [{ mid: 946974, title: '参演', name: '影视飓风', face: 'https://face/ysjf.jpg', follower: 19353930 }] as unknown as Object,
+      { mid: 407054668, name: '亿点点不一样', face: 'https://face/ydd.jpg' }
+    );
+    assert.equal(missingOwner.length, 2);
+    assert.equal(missingOwner[0].mid, 407054668);
+    assert.equal(missingOwner[0].title, 'UP主');
+    assert.equal(missingOwner[1].mid, 946974);
+    assert.equal(missingOwner[1].title, '参演');
+
+    // Empty / non-array returns []
+    assert.deepEqual(parseVideoStaffList(undefined), []);
+    assert.deepEqual(parseVideoStaffList(null), []);
+    assert.deepEqual(parseVideoStaffList([]), []);
+  });
+
+  it('arbitrates visibility, stale-video isolation, role labels, follower formatting, self-guard & follow state precedence', () => {
+    const staff = [
+      { mid: 407054668, title: 'UP主', name: '亿点点不一样', face: '', follower: 7024862 },
+      { mid: 946974, title: '', name: '影视飓风', face: '', follower: 19353930 }
+    ];
+    assert.equal(shouldShowCoCreationStaff(false, false, staff), true);
+    assert.equal(shouldShowCoCreationStaff(true, false, staff), false);
+    assert.equal(shouldShowCoCreationStaff(false, true, staff), false);
+    assert.equal(shouldShowCoCreationStaff(false, false, [staff[0]]), false);
+    assert.equal(shouldShowCoCreationStaff(false, false, []), false);
+
+    const detail = {
+      bvid: 'BV1dAUJzQEUs',
+      aid: 123456,
+      cid: 1,
+      title: 'Co-op',
+      desc: 'desc',
+      cover: '',
+      duration: 120,
+      pubdate: 0,
+      tname: '',
+      ownerMid: 407054668,
+      ownerName: '亿点点不一样',
+      ownerFace: '',
+      viewCount: 0,
+      danmakuCount: 0,
+      replyCount: 0,
+      favoriteCount: 0,
+      coinCount: 0,
+      shareCount: 0,
+      likeCount: 0,
+      pages: [],
+      staff: staff
+    } as VideoDetailModel;
+
+    assert.equal(resolveEffectiveStaffList(detail, 123456, 'BV1dAUJzQEUs').length, 2);
+    assert.equal(resolveEffectiveStaffList(detail, 123456, 'bv1daujzqeus').length, 2);
+    assert.equal(resolveEffectiveStaffList(detail, 999999, 'BV1otherVideo').length, 0, 'stale detail bvid must never leak staff to next video');
+    assert.equal(resolveEffectiveStaffList(detail, 999999, '').length, 0, 'stale detail aid must never leak staff');
+    assert.equal(resolveEffectiveStaffList(null, 123456, 'BV1dAUJzQEUs').length, 0);
+
+    assert.equal(resolveStaffMemberRoleLabel(staff[0], 407054668), 'UP主');
+    assert.equal(resolveStaffMemberRoleLabel(staff[1], 407054668), '联合投稿');
+    assert.equal(isPrimaryStaffMember(staff[0], 407054668, 0), true);
+    assert.equal(isPrimaryStaffMember(staff[1], 407054668, 1), false);
+
+    assert.equal(formatStaffFollowerText(0), '');
+    assert.equal(formatStaffFollowerText(865), '865粉丝');
+    assert.equal(formatStaffFollowerText(31795), '3.2万粉丝');
+    assert.equal(formatStaffFollowerText(120000000), '1.2亿粉丝');
+    assert.equal(formatCoCreationHeaderText(4), '联合投稿 · 4位创作者');
+
+    assert.equal(canFollowStaffMember(946974, 0), true);
+    assert.equal(canFollowStaffMember(946974, 10001), true);
+    assert.equal(canFollowStaffMember(10001, 10001), false, 'must hide follow button for self mid');
+    assert.equal(canFollowStaffMember(0, 10001), false);
+
+    // Follow resolution: logged out => false; global cache wins; primary UP falls back to ownerFollowed
+    assert.equal(resolveStaffMemberFollowed(407054668, 407054668, true, false, true), false);
+    assert.equal(resolveStaffMemberFollowed(946974, 407054668, true, true, true), true);
+    assert.equal(resolveStaffMemberFollowed(946974, 407054668, true, true, false), false);
+    assert.equal(resolveStaffMemberFollowed(946974, 407054668, true, true, undefined), false);
+    assert.equal(resolveStaffMemberFollowed(407054668, 407054668, true, true, undefined), true);
+    assert.equal(resolveStaffMemberFollowed(407054668, 407054668, true, true, false), false, 'explicit global false overrides stale ownerFollowed');
+
+    // PlayerPanelDataStore.syncStaff O(1) reuse & clear
+    const store = new PlayerPanelDataStore();
+    assert.equal(store.syncStaff([]), 0);
+    const rev1 = store.syncStaff(staff);
+    assert.equal(rev1, 1);
+    assert.equal(store.syncStaff(staff), 1, 'same reference must not bump staffDataRev');
+    store.clear();
+    assert.equal(store.staff.length, 0);
+  });
+
+  it('verifies end-to-end #543 wiring with #537 ThemePalette + #538 VerifiedAvatarView fusion & zero Emoji', () => {
+    const helperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliStaffHelper.ets'), 'utf8');
+    const videoApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliVideoApi.ets'), 'utf8');
+    const upApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliUpSpaceApi.ets'), 'utf8');
+    const userApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliUserApi.ets'), 'utf8');
+    const stripSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerStaffStrip.ets'), 'utf8');
+    const introSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerIntroTab.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const previewSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/VideoDetailPreviewHost.ets'), 'utf8');
+
+    assert.equal(helperSrc.includes('parseOfficialVerifyObject('), true, 'BiliStaffHelper must reuse OfficialVerifyRules.parseOfficialVerifyObject');
+    assert.equal(videoApiSrc.includes('parseVideoStaffList('), true);
+    assert.equal(videoApiSrc.includes('staff: staffList.length > 0 ? staffList : undefined'), true);
+    assert.equal(upApiSrc.includes('ignoreGuestRcmdMode: boolean = false'), true);
+    assert.equal(userApiSrc.includes('static async syncBatchFollowStates('), true);
+
+    assert.equal(stripSrc.includes(".id('player_staff_strip_root')"), true);
+    assert.equal(stripSrc.includes(".id('player_staff_all_btn')"), true);
+    assert.equal(stripSrc.includes(".id('player_staff_scroll')"), true);
+    assert.equal(stripSrc.includes(".id('player_staff_entry_' + String(member.mid))"), true);
+    assert.equal(stripSrc.includes(".id('player_staff_follow_' + String(member.mid))"), true);
+    assert.equal(stripSrc.includes(".id('player_staff_sheet_root')"), true);
+    assert.equal(stripSrc.includes("=> 'staff_' + String(member.mid)"), true, 'ForEach key must be stable pure mid');
+    assert.equal(stripSrc.includes('@StorageLink(StorageKeys.FOLLOW_UP_REV)'), true);
+    assert.equal(stripSrc.includes('@StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette()'), true, 'PlayerStaffStrip must bind reactive ThemePalette');
+    assert.equal(stripSrc.includes('VerifiedAvatarView({'), true, 'PlayerStaffStrip must render official verify badges via VerifiedAvatarView');
+
+    assert.equal(introSrc.includes('shouldShowCoCreationStaff(this.isLive, this.isBangumi, this.introStaff())'), true);
+    assert.equal(introSrc.includes('PlayerStaffStripView({'), true);
+    assert.equal(introSrc.includes(".id('player_intro_owner_entry')"), true, 'single-UP entry anchor must stay intact');
+    assert.equal(introSrc.includes(".id('player_follow_action_btn')"), true, 'single-UP follow anchor must stay intact');
+    assert.equal(introSrc.includes('VerifiedAvatarView({'), true, 'single-UP PlayerIntroTab must preserve #538 VerifiedAvatarView');
+    assert.equal(introSrc.includes("badgeId: 'player_intro_official_badge'"), true, 'single-UP PlayerIntroTab must preserve #538 official badge anchor');
+
+    assert.equal(playerSrc.includes('PlayerStaffSheetHost({'), true);
+    assert.equal(playerSrc.includes('BiliUserApi.syncBatchFollowStates(mids, true)'), true);
+    assert.equal(playerSrc.includes('toggleStaffMemberFollow(member: VideoStaffMember)'), true);
+    assert.equal(playerSrc.includes('@StorageLink(StorageKeys.FOLLOW_UP_REV) @Watch(\'onGlobalFollowRevChange\')'), true);
+    assert.equal(playerSrc.includes('this.panelData.syncStaff(this.resolvedCurrentStaff())'), true);
+
+    assert.equal(previewSrc.includes(".id('video_preview_staff_section')"), true);
+    assert.equal(previewSrc.includes('handleOpenStaffMember(member)'), true);
+    assert.equal(previewSrc.includes('@StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette()'), true, 'VideoDetailPreviewHost must bind reactive ThemePalette');
+    assert.equal(previewSrc.includes('VerifiedAvatarView({'), true, 'VideoDetailPreviewHost must render staff official verify badges via VerifiedAvatarView');
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['BiliStaffHelper.ets', helperSrc],
+      ['PlayerStaffStrip.ets', stripSrc],
+      ['PlayerIntroTab.ets', introSrc],
+      ['VideoDetailPreviewHost.ets', previewSrc],
+      ['BiliVideoApi.ets', videoApiSrc]
+    ]) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 175: Authoritative Video CID Validation & Stale Feed CID Recovery (#544)
+// ============================================================================
+describe('Suite 175: Authoritative Video CID Validation & Stale Feed CID Recovery (#544)', () => {
+  const makeDetail = (overrides: Record<string, unknown> = {}) => ({
+    bvid: 'BV1kemmz3E4n',
+    aid: 117795803110943,
+    cid: 44593777484,
+    title: '解剖完向日葵才懂',
+    desc: '',
+    cover: '',
+    duration: 270,
+    pubdate: 1797421620,
+    tname: '知识',
+    ownerMid: 1001,
+    ownerName: 'UP',
+    ownerFace: '',
+    viewCount: 126000,
+    danmakuCount: 86,
+    replyCount: 102,
+    favoriteCount: 1372,
+    coinCount: 265,
+    shareCount: 133,
+    likeCount: 3214,
+    pages: [{ cid: 44593777484, page: 1, part: 'EP02', duration: 270 }],
+    ...overrides
+  });
+
+  it('replaces stale feed/collection CIDs with authoritative view CID (reproducing BV16zmfzqERW & BV1kemmz3E4n)', () => {
+    const ep2Detail = makeDetail();
+    const resEp2 = resolveAuthoritativeVideoCid(ep2Detail as never, 44503073285);
+    assert.deepEqual(resEp2, { cid: 44593777484, replacedStaleCid: true });
+    assert.equal(shouldRetryStreamWithAuthoritativeCid(44503073285, resEp2), true);
+
+    const ep3Detail = makeDetail({
+      bvid: 'BV16zmfzqERW',
+      aid: 117801473873774,
+      cid: 44593842710,
+      pages: [{ cid: 44593842710, page: 1, part: 'EP03', duration: 279 }]
+    });
+    const resEp3 = resolveAuthoritativeVideoCid(ep3Detail as never, 44555044309);
+    assert.deepEqual(resEp3, { cid: 44593842710, replacedStaleCid: true });
+    assert.equal(shouldRetryStreamWithAuthoritativeCid(44555044309, resEp3), true);
+
+    // Valid matching CID must NOT trigger redundant retry
+    const validRes = resolveAuthoritativeVideoCid(ep3Detail as never, 44593842710);
+    assert.deepEqual(validRes, { cid: 44593842710, replacedStaleCid: false });
+    assert.equal(shouldRetryStreamWithAuthoritativeCid(44593842710, validRes), false);
+  });
+
+  it('preserves valid multi-part P2/P3 CIDs, honors desiredPageIndex, and handles Bangumi/null/empty-pages safely', () => {
+    const multiPart = makeDetail({
+      cid: 1001,
+      pages: [
+        { cid: 1001, page: 1, part: 'P1', duration: 100 },
+        { cid: 1002, page: 2, part: 'P2', duration: 120 },
+        { cid: 1003, page: 3, part: 'P3', duration: 140 }
+      ]
+    });
+    // Legitimate P2/P3 must never be overwritten back to P1
+    assert.deepEqual(resolveAuthoritativeVideoCid(multiPart as never, 1002), { cid: 1002, replacedStaleCid: false });
+    assert.deepEqual(resolveAuthoritativeVideoCid(multiPart as never, 1003), { cid: 1003, replacedStaleCid: false });
+    // Stale old P1 CID recovers to new P1 CID (or desiredPageIndex if requested)
+    assert.deepEqual(resolveAuthoritativeVideoCid(multiPart as never, 999), { cid: 1001, replacedStaleCid: true });
+    assert.deepEqual(resolveAuthoritativeVideoCid(multiPart as never, 999, 2), { cid: 1002, replacedStaleCid: true });
+    // Missing candidateCid uses desiredPageIndex without flagging replacedStaleCid
+    const missingP2 = resolveAuthoritativeVideoCid(multiPart as never, 0, 2);
+    assert.deepEqual(missingP2, { cid: 1002, replacedStaleCid: false });
+    assert.equal(shouldRetryStreamWithAuthoritativeCid(0, missingP2), true);
+
+    // Bangumi episodes list preserves valid non-first episode CIDs while replacing stale ones
+    const bangumi = makeDetail({
+      cid: 2001,
+      isBangumi: true,
+      pages: [],
+      seasonEpisodes: [
+        { bvid: 'BV1a', aid: 1, cid: 2001, epId: 11, title: '第1话', cover: '', duration: 1400, viewCount: 0 },
+        { bvid: 'BV1b', aid: 2, cid: 2002, epId: 12, title: '第2话', cover: '', duration: 1400, viewCount: 0 }
+      ]
+    });
+    assert.deepEqual(resolveAuthoritativeVideoCid(bangumi as never, 2002), { cid: 2002, replacedStaleCid: false });
+    assert.deepEqual(resolveAuthoritativeVideoCid(bangumi as never, 9999), { cid: 2001, replacedStaleCid: true });
+
+    // Null detail or empty pages fallback
+    assert.deepEqual(resolveAuthoritativeVideoCid(null, 44555044309), { cid: 44555044309, replacedStaleCid: false });
+    const emptyPages = makeDetail({ cid: 5555, pages: [] });
+    assert.deepEqual(resolveAuthoritativeVideoCid(emptyPages as never, 4444), { cid: 5555, replacedStaleCid: true });
+  });
+
+  it('tracks (bvid, staleCid) -> freshCid redirects with LRU bounds without interfering with valid multi-part CIDs', () => {
+    const cache = new StaleCidRedirectCache(4);
+    cache.record('BV16zmfzqERW', 44555044309, 44593842710);
+    assert.equal(cache.resolve('BV16zmfzqERW', 44555044309), 44593842710);
+    // Unrelated valid P2 CID on same bvid is untouched
+    assert.equal(cache.resolve('BV16zmfzqERW', 44593842711), 44593842711);
+    // Self-redirect or invalid values are ignored
+    cache.record('BV16zmfzqERW', 44593842710, 44593842710);
+    cache.record('', 100, 200);
+    cache.record('BV1x', 0, 200);
+    assert.equal(cache.size(), 1);
+
+    // LRU eviction respects maxEntries=4
+    cache.record('BV1a', 1, 101);
+    cache.record('BV1b', 2, 102);
+    cache.record('BV1c', 3, 103);
+    cache.record('BV1d', 4, 104);
+    assert.equal(cache.size(), 4);
+    assert.equal(cache.resolve('BV16zmfzqERW', 44555044309), 44555044309);
+    assert.equal(cache.resolve('BV1d', 4), 104);
+    cache.clear();
+    assert.equal(cache.size(), 0);
+  });
+
+  it('wires authoritative CID reconciliation & stale-cid recovery across PlayPreloadCache, PlayerPage, StoryPage, AudioPlayerManager, InAppPip & OfflineCacheManager with zero Emoji (#544)', () => {
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/VideoCidRules.ets'), 'utf8');
+    const preloadSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/PlayPreloadCache.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const audioSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AudioPlayerManager.ets'), 'utf8');
+    const pipSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/InAppPip.ets'), 'utf8');
+    const offlineSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/OfflineCacheManager.ets'), 'utf8');
+
+    assert.equal(preloadSrc.includes('static resolveKnownCid('), true);
+    assert.equal(preloadSrc.includes('static recordStaleCidRedirect('), true);
+    assert.equal(playerSrc.includes('resolveAuthoritativeVideoCid('), true);
+    assert.equal(playerSrc.includes('shouldRetryStreamWithAuthoritativeCid('), true);
+    assert.equal(playerSrc.includes("DiagLog.record('PLAYER', 'stale_cid_recover bv='"), true);
+    assert.equal(storySrc.includes('resolveAuthoritativeVideoCid('), true);
+    assert.equal(storySrc.includes('shouldRetryStreamWithAuthoritativeCid('), true);
+    assert.equal(storySrc.includes("DiagLog.record('STORY', 'stale_cid_recover bv='"), true);
+    assert.equal(audioSrc.includes('resolveAuthoritativeVideoCid('), true);
+    assert.equal(audioSrc.includes('shouldRetryStreamWithAuthoritativeCid('), true);
+    assert.equal(pipSrc.includes('resolveAuthoritativeVideoCid('), true);
+    assert.equal(pipSrc.includes('shouldRetryStreamWithAuthoritativeCid('), true);
+    assert.equal(offlineSrc.includes('PlayPreloadCache.resolveKnownCid('), true, 'OfflineCacheManager must resolve known redirected CID upfront');
+    assert.equal(offlineSrc.includes('resolveAuthoritativeVideoCid('), true, 'OfflineCacheManager must recover stale CID via fetchDetail on stream miss');
+    assert.equal(offlineSrc.includes('shouldRetryStreamWithAuthoritativeCid('), true, 'OfflineCacheManager must retry download when authoritative CID differs');
+    assert.equal(offlineSrc.includes('PlayPreloadCache.recordStaleCidRedirect('), true, 'OfflineCacheManager must record stale CID redirect globally');
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['VideoCidRules.ets', rulesSrc],
+      ['PlayPreloadCache.ets', preloadSrc],
+      ['PlayerPage.ets', playerSrc],
+      ['StoryPage.ets', storySrc],
+      ['AudioPlayerManager.ets', audioSrc],
+      ['InAppPip.ets', pipSrc],
+      ['OfflineCacheManager.ets', offlineSrc]
+    ]) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 176: Story Pure Immersive Mode Danmaku Support (#545)
+// ============================================================================
+describe('Suite 176: Story Pure Immersive Mode Danmaku Support (#545)', () => {
+  it('defaults to preserving legacy pure-mode hidden danmaku and enables seamless overlay when opted in', () => {
+    assert.equal(STORY_PURE_SHOW_DANMAKU_DEFAULT, false);
+    const def = defaultAppSettings();
+    assert.equal(def.storyPureShowDanmaku, false);
+
+    // Normal mode: renders when storyDanmakuOn && current slide && non-empty
+    assert.equal(storyShouldRenderDanmakuOverlay({
+      isCurrentSlide: true,
+      storyDanmakuOn: true,
+      pureImmersiveMode: false,
+      storyPureShowDanmaku: false,
+      heroPopFrozen: false,
+      danmakuCount: 12
+    }), true);
+
+    // Pure immersive mode + default false: hides danmaku (legacy behavior preserved)
+    assert.equal(storyShouldRenderDanmakuOverlay({
+      isCurrentSlide: true,
+      storyDanmakuOn: true,
+      pureImmersiveMode: true,
+      storyPureShowDanmaku: false,
+      heroPopFrozen: false,
+      danmakuCount: 12
+    }), false);
+    assert.equal(storyIsDanmakuOverlayEnabled({
+      storyDanmakuOn: true,
+      pureImmersiveMode: true,
+      storyPureShowDanmaku: false,
+      isBuffering: false,
+      playError: ''
+    }), false);
+
+    // Pure immersive mode + opted-in true: keeps DanmakuOverlay mounted and enabled
+    assert.equal(storyShouldRenderDanmakuOverlay({
+      isCurrentSlide: true,
+      storyDanmakuOn: true,
+      pureImmersiveMode: true,
+      storyPureShowDanmaku: true,
+      heroPopFrozen: false,
+      danmakuCount: 12
+    }), true);
+    assert.equal(storyIsDanmakuOverlayEnabled({
+      storyDanmakuOn: true,
+      pureImmersiveMode: true,
+      storyPureShowDanmaku: true,
+      isBuffering: false,
+      playError: ''
+    }), true);
+
+    // Master switch off / buffering / error / heroPopFrozen / non-current / empty still block rendering
+    assert.equal(storyShouldRenderDanmakuOverlay({
+      isCurrentSlide: true,
+      storyDanmakuOn: false,
+      pureImmersiveMode: true,
+      storyPureShowDanmaku: true,
+      heroPopFrozen: false,
+      danmakuCount: 12
+    }), false);
+    assert.equal(storyShouldRenderDanmakuOverlay({
+      isCurrentSlide: false,
+      storyDanmakuOn: true,
+      pureImmersiveMode: true,
+      storyPureShowDanmaku: true,
+      heroPopFrozen: false,
+      danmakuCount: 12
+    }), false);
+    assert.equal(storyShouldRenderDanmakuOverlay({
+      isCurrentSlide: true,
+      storyDanmakuOn: true,
+      pureImmersiveMode: true,
+      storyPureShowDanmaku: true,
+      heroPopFrozen: true,
+      danmakuCount: 12
+    }), false);
+    assert.equal(storyShouldRenderDanmakuOverlay({
+      isCurrentSlide: true,
+      storyDanmakuOn: true,
+      pureImmersiveMode: true,
+      storyPureShowDanmaku: true,
+      heroPopFrozen: false,
+      danmakuCount: 0
+    }), false);
+    assert.equal(storyIsDanmakuOverlayEnabled({
+      storyDanmakuOn: true,
+      pureImmersiveMode: true,
+      storyPureShowDanmaku: true,
+      isBuffering: true,
+      playError: ''
+    }), false);
+    assert.equal(storyIsDanmakuOverlayEnabled({
+      storyDanmakuOn: true,
+      pureImmersiveMode: true,
+      storyPureShowDanmaku: true,
+      isBuffering: false,
+      playError: 'network'
+    }), false);
+  });
+
+  it('resolves paused pure-mode danmaku quick-toggle without clobbering normal-mode Story danmaku state', () => {
+    assert.equal(storyIsPureDanmakuEffectivelyOn(false, false), false);
+    assert.equal(storyIsPureDanmakuEffectivelyOn(true, false), false);
+    assert.equal(storyIsPureDanmakuEffectivelyOn(false, true), false);
+    assert.equal(storyIsPureDanmakuEffectivelyOn(true, true), true);
+
+    const fromBothOff = storyResolvePureDanmakuToggle(false, false);
+    assert.equal(fromBothOff.nextStoryDanmakuOn, true);
+    assert.equal(fromBothOff.nextStoryPureShowDanmaku, true);
+    assert.equal(fromBothOff.shouldEnsureLoad, true);
+
+    const fromPureOff = storyResolvePureDanmakuToggle(true, false);
+    assert.equal(fromPureOff.nextStoryDanmakuOn, true);
+    assert.equal(fromPureOff.nextStoryPureShowDanmaku, true);
+    assert.equal(fromPureOff.shouldEnsureLoad, true);
+
+    const fromMasterOff = storyResolvePureDanmakuToggle(false, true);
+    assert.equal(fromMasterOff.nextStoryDanmakuOn, true);
+    assert.equal(fromMasterOff.nextStoryPureShowDanmaku, true);
+    assert.equal(fromMasterOff.shouldEnsureLoad, true);
+
+    const turnOff = storyResolvePureDanmakuToggle(true, true);
+    assert.equal(turnOff.nextStoryDanmakuOn, true);
+    assert.equal(turnOff.nextStoryPureShowDanmaku, false);
+    assert.equal(turnOff.shouldEnsureLoad, false);
+  });
+
+  it('adapts top safe padding, bottom-danmaku filter, and bottom subtitle avoidance in pure immersive mode', () => {
+    assert.equal(storyComputeDanmakuTopPad(40, false, false, false), 78);
+    assert.equal(storyComputeDanmakuTopPad(40, true, true, false), 138);
+    assert.equal(storyComputeDanmakuTopPad(40, true, true, true), 48);
+    assert.equal(storyComputeDanmakuTopPad(0, false, false, true), 8);
+    assert.equal(storyComputeDanmakuTopPad(-10, false, false, true), 8);
+
+    assert.equal(storyShouldBlockBottomDanmaku(false, false), true);
+    assert.equal(storyShouldBlockBottomDanmaku(false, true), true);
+    assert.equal(storyShouldBlockBottomDanmaku(true, false), false);
+    assert.equal(storyShouldBlockBottomDanmaku(true, true), true);
+
+    assert.equal(storyComputeDanmakuBottomAvoidVp(false, 20, true, true), 10);
+    assert.equal(storyComputeDanmakuBottomAvoidVp(true, 20, false, true), 36);
+    assert.equal(storyComputeDanmakuBottomAvoidVp(true, 20, true, true), 84);
+    assert.equal(storyComputeDanmakuBottomAvoidVp(true, 20, true, false), 36);
+    assert.equal(storyComputeDanmakuBottomAvoidVp(true, 100, true, true), 140);
+  });
+
+  it('isolates storyPureShowDanmaku into danmaku prefs domain, search index, backup keys, and full UI wiring (#545)', () => {
+    assert.equal(classifyPrefsFieldDomain('storyPureShowDanmaku'), 'danmaku');
+    const base = defaultAppSettings();
+    const diff = computeChangedPrefsDomains(base, Object.assign({}, base, { storyPureShowDanmaku: true }));
+    assert.deepEqual(diff, {
+      appearance: false,
+      danmaku: true,
+      playback: false,
+      filter: false,
+      general: false,
+      upRemarks: false,
+      any: true
+    });
+
+    const srItem = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_story_pure_danmaku');
+    assert.ok(srItem !== undefined, 'sr_story_pure_danmaku must exist in SettingsRegistry');
+    assert.equal(srItem!.route, 'settings_danmaku');
+    assert.equal(srItem!.anchorId, 'dm_display');
+    assert.ok(matchSettingsSearchRank(srItem!, '纯净模式 弹幕', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(srItem!, 'Story 纯净', true, true) > 0);
+
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryDanmakuRules.ets'), 'utf8');
+    const onlineSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryOnlineWatchingRules.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const panelSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/danmaku/DanmakuSettingsPanel.ets'), 'utf8');
+    const dmSetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsDanmakuPage.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const keysSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/StorageKeys.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+    const regSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+
+    assert.equal(keysSrc.includes("STORY_PURE_SHOW_DANMAKU: string = 'storyPureShowDanmaku'"), true);
+    assert.equal(prefsSrc.includes('storyPureShowDanmaku: boolean;'), true);
+    assert.equal(prefsSrc.includes('storyPureShowDanmaku: false,'), true);
+    assert.equal(prefsSrc.includes("mergeBool('storyPureShowDanmaku', def.storyPureShowDanmaku)"), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.STORY_PURE_SHOW_DANMAKU, cfg.storyPureShowDanmaku)'), true);
+    assert.equal(backupSrc.includes("'storyPureShowDanmaku'"), true);
+
+    assert.equal(storySrc.includes('@StorageLink(StorageKeys.STORY_PURE_SHOW_DANMAKU) storyPureShowDanmaku'), true);
+    assert.equal(storySrc.includes('storyShouldRenderDanmakuOverlay({'), true);
+    assert.equal(storySrc.includes('storyIsDanmakuOverlayEnabled({'), true);
+    assert.equal(storySrc.includes('storyShouldBlockBottomDanmaku(this.pureImmersiveMode, this.dmPrefs.blockBottom)'), true);
+    assert.equal(storySrc.includes('storyComputeDanmakuBottomAvoidVp('), true);
+    assert.equal(storySrc.includes(".id('story_pure_dm_toggle_btn')"), true);
+    assert.equal(storySrc.includes(".id('story_pure_dm_settings_btn')"), true);
+    assert.equal(panelSrc.includes(".id('story_dm_panel_pure_show_toggle')"), true);
+    assert.equal(dmSetSrc.includes(".id('settings_story_pure_show_danmaku_toggle')"), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['StoryDanmakuRules.ets', rulesSrc],
+      ['StoryOnlineWatchingRules.ets', onlineSrc],
+      ['StoryPage.ets', storySrc],
+      ['DanmakuSettingsPanel.ets', panelSrc],
+      ['SettingsDanmakuPage.ets', dmSetSrc],
+      ['PrefsStore.ets', prefsSrc],
+      ['StorageKeys.ets', keysSrc],
+      ['PrefsBackupHelper.ets', backupSrc],
+      ['SettingsRegistry.ets', regSrc]
+    ]) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 177: Floating Window Landscape Auto-Switch (LandscapeMultiWindowGuard & SafeArea) (#546)
+// ============================================================================
+describe('Suite 177: Floating Window Landscape Fullscreen Auto-Switch & Single-Flight Coordinator (#546)', () => {
+  it('enables landscape multi-window strictly for non-portrait fullscreen playback', () => {
+    assert.equal(shouldEnableLandscapeMultiWindow(true, false), true);
+    assert.equal(shouldEnableLandscapeMultiWindow(true, true), false);
+    assert.equal(shouldEnableLandscapeMultiWindow(false, false), false);
+    assert.equal(shouldEnableLandscapeMultiWindow(false, true), false);
+  });
+
+  it('coalesces rapid enable/disable bursts in-order, retries after failure, and isolates window reattach', async () => {
+    const coord = new LandscapeMultiWindowCoordinator();
+    const calls: boolean[] = [];
+
+    // Initial false matches applied=false -> zero IPC
+    await coord.sync(async (want) => {
+      calls.push(want);
+      return true;
+    });
+    assert.deepEqual(calls, []);
+    assert.equal(coord.wantEnabled(), false);
+    assert.equal(coord.isApplied(), false);
+
+    // Single-flight coalescing: enable in-flight -> disable => converges cleanly to false
+    let releaseFirst: (() => void) | null = null;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    coord.setDesired(true);
+    const p1 = coord.sync(async (want) => {
+      calls.push(want);
+      if (calls.length === 1) {
+        await firstGate;
+      }
+      return true;
+    });
+    coord.setDesired(false);
+    const p2 = coord.sync(async (want) => {
+      calls.push(want);
+      return true;
+    });
+    assert.equal(p1, p2, 'concurrent sync must coalesce onto active single-flight drain');
+    releaseFirst!();
+    await p1;
+    assert.deepEqual(calls, [true, false]);
+    assert.equal(coord.wantEnabled(), false);
+    assert.equal(coord.isApplied(), false);
+
+    // Failed IPC keeps applied unchanged so next sync retries cleanly
+    coord.setDesired(true);
+    await coord.sync(async (want) => {
+      calls.push(want);
+      return false;
+    });
+    assert.equal(coord.wantEnabled(), true);
+    assert.equal(coord.isApplied(), false);
+    await coord.sync(async (want) => {
+      calls.push(want);
+      return true;
+    });
+    assert.equal(coord.isApplied(), true);
+
+    // Redundant sync skips IPC unless force=true
+    const beforeSkip = calls.length;
+    await coord.sync(async (want) => {
+      calls.push(want);
+      return true;
+    });
+    assert.equal(calls.length, beforeSkip);
+    await coord.sync(async (want) => {
+      calls.push(want);
+      return true;
+    }, true);
+    assert.equal(calls.length, beforeSkip + 1);
+
+    // markWindowChanged resets applied while keeping desired for reattach resync
+    coord.markWindowChanged();
+    assert.equal(coord.wantEnabled(), true);
+    assert.equal(coord.isApplied(), false);
+
+    // reset clears both desired and applied
+    coord.reset();
+    assert.equal(coord.wantEnabled(), false);
+    assert.equal(coord.isApplied(), false);
+  });
+
+  it('locks module.json5 landscape_auto declaration and SafeArea/PlayerPage/LivePlayerPage/StoryPage wiring (#546)', () => {
+    const modJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/module.json5'), 'utf8'));
+    const entryAbility = (modJson.module.abilities ?? []).find((a: any) => a.name === 'EntryAbility');
+    assert.ok(entryAbility, 'EntryAbility must exist in module.json5');
+    assert.equal(
+      entryAbility.preferMultiWindowOrientation,
+      'landscape_auto',
+      'EntryAbility must declare preferMultiWindowOrientation=landscape_auto for dynamic horizontal floating window'
+    );
+
+    const guardSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/LandscapeMultiWindowGuard.ets'), 'utf8');
+    const safeSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/SafeArea.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+
+    assert.equal(safeSrc.includes('liveWin.enableLandscapeMultiWindow()'), true);
+    assert.equal(safeSrc.includes('liveWin.disableLandscapeMultiWindow()'), true);
+    assert.equal(safeSrc.includes("canIUse('SystemCapability.Window.SessionManager')"), true);
+    assert.ok(
+      safeSrc.split('SafeArea.syncLandscapeMultiWindowForPlayer(').length - 1 >= 2,
+      'SafeArea must sync landscape multi-window in both setFullscreenPlayer and reconcilePlayerOrientationOnFoldChange'
+    );
+    assert.ok(
+      safeSrc.split('SafeArea.syncLandscapeMultiWindow(false)').length - 1 >= 3,
+      'SafeArea must disable landscape multi-window in leavePlayerOrientationScope, clearStaleOrientationOnFoldExpand, and releasePlayerPortraitLock'
+    );
+    assert.ok(
+      playerSrc.split('SafeArea.syncLandscapeMultiWindowForPlayer(').length - 1 >= 2,
+      'PlayerPage must resync landscape multi-window on aspect change in fullscreen and onShown'
+    );
+    assert.ok(
+      liveSrc.split('SafeArea.syncLandscapeMultiWindowForPlayer(').length - 1 >= 2,
+      'LivePlayerPage must resync landscape multi-window on aspect change in fullscreen and onShown'
+    );
+    assert.equal(
+      storySrc.includes('SafeArea.syncLandscapeMultiWindow(false)'),
+      true,
+      'StoryPage must defensively converge landscape multi-window back to portrait onShown'
+    );
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['LandscapeMultiWindowGuard.ets', guardSrc],
+      ['SafeArea.ets', safeSrc]
+    ]) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
     }
   });
 });

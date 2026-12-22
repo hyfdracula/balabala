@@ -10,6 +10,7 @@ import {
   computeVideoPrewarmEnd,
   LocalMpdServer
 } from './DashMpdBuilder';
+import { StaleCidRedirectCache } from './VideoCidRules';
 
 export interface WarmVideoEntry {
   bvid: string;
@@ -281,6 +282,27 @@ export class PlayPreloadCache {
   private static order: string[] = [];
   private static bangumiEntries: Map<string, WarmBangumiEntry> = new Map<string, WarmBangumiEntry>();
   private static bangumiOrder: string[] = [];
+  private static readonly staleCidRedirects: StaleCidRedirectCache = new StaleCidRedirectCache();
+
+  /** 解析已知换源失效旧 cid 的权威重定向（未记录时原样返回，不干扰多分 P 有效 cid） */
+  static resolveKnownCid(bvid: string, cid: number): number {
+    return PlayPreloadCache.staleCidRedirects.resolve(bvid, cid);
+  }
+
+  /** 记录已由 /x/web-interface/view 证实失效的 (bvid, staleCid) -> freshCid 映射并驱逐对应旧缓存槽 */
+  static recordStaleCidRedirect(bvid: string, staleCid: number, freshCid: number): void {
+    const cleanBv: string = bvid.trim();
+    if (cleanBv === '' || staleCid <= 0 || freshCid <= 0 || staleCid === freshCid) {
+      return;
+    }
+    PlayPreloadCache.staleCidRedirects.record(cleanBv, staleCid, freshCid);
+    const staleKey: string = PlayPreloadCache.makeKey(cleanBv, staleCid);
+    PlayPreloadCache.entries.delete(staleKey);
+    const oldIdx: number = PlayPreloadCache.order.indexOf(staleKey);
+    if (oldIdx >= 0) {
+      PlayPreloadCache.order.splice(oldIdx, 1);
+    }
+  }
 
   private static makeKey(bvid: string, cid: number): string {
     return cid > 0 ? (bvid + '_' + cid) : bvid;
@@ -421,6 +443,7 @@ export class PlayPreloadCache {
     if (cleanBv === '') {
       return;
     }
+    const effectiveCid: number = PlayPreloadCache.resolveKnownCid(cleanBv, cid);
     const cfg: AppSettings = PrefsStore.settings();
     if (PlayPreloadCache.shouldSkipSpeculativePrewarm(cfg)) {
       return;
@@ -429,10 +452,10 @@ export class PlayPreloadCache {
     AvPlayerController.warmPool();
     const qn: number = resolveDefaultQuality(cfg, qualityOverride);
     const allowFast: boolean = qualityOverride === undefined || qualityOverride > 32;
-    const key: string = PlayPreloadCache.makeKey(cleanBv, cid);
+    const key: string = PlayPreloadCache.makeKey(cleanBv, effectiveCid);
     const now: number = Date.now();
     const existing: WarmVideoEntry | undefined = PlayPreloadCache.entries.get(key) ??
-      (cid > 0 ? PlayPreloadCache.entries.get(cleanBv) : undefined);
+      (effectiveCid > 0 ? PlayPreloadCache.entries.get(cleanBv) : undefined);
     if (existing !== undefined && (now - existing.createdAt) < CACHE_TTL_MS) {
       existing.touchCancelled = false;
       if (existing.prewarmUrls.length === 0) {
@@ -447,7 +470,7 @@ export class PlayPreloadCache {
 
     const entry: WarmVideoEntry = {
       bvid: cleanBv,
-      cid: cid,
+      cid: effectiveCid,
       qn: qn,
       createdAt: now,
       confirmed: false,
@@ -458,15 +481,15 @@ export class PlayPreloadCache {
       mp4Task: null
     };
 
-    if (cid > 0) {
-      entry.streamTask = BiliVideoApi.fetchPlayUrl(cleanBv, cid, qn).then((bundle: PlayStreamBundle | null) => {
+    if (effectiveCid > 0) {
+      entry.streamTask = BiliVideoApi.fetchPlayUrl(cleanBv, effectiveCid, qn).then((bundle: PlayStreamBundle | null) => {
         if (bundle !== null && !entry.touchCancelled) {
           entry.prewarmUrls = PlayPreloadCache.prewarmBundle(bundle, qn, allowFast, entry.confirmed);
         }
         return bundle;
       });
       if (cfg.playerEngine === 'direct_mp4') {
-        entry.mp4Task = BiliVideoApi.fetchDirectMp4Url(cleanBv, cid, Math.min(qn, 64));
+        entry.mp4Task = BiliVideoApi.fetchDirectMp4Url(cleanBv, effectiveCid, Math.min(qn, 64));
       }
     } else {
       entry.detailTask = BiliVideoApi.fetchDetail(cleanBv);
@@ -500,9 +523,10 @@ export class PlayPreloadCache {
     if (cleanBv === '') {
       return;
     }
-    const key: string = PlayPreloadCache.makeKey(cleanBv, cid);
+    const effectiveCid: number = PlayPreloadCache.resolveKnownCid(cleanBv, cid);
+    const key: string = PlayPreloadCache.makeKey(cleanBv, effectiveCid);
     const entry: WarmVideoEntry | undefined = PlayPreloadCache.entries.get(key) ??
-      (cid > 0 ? PlayPreloadCache.entries.get(cleanBv) : undefined);
+      (effectiveCid > 0 ? PlayPreloadCache.entries.get(cleanBv) : undefined);
     if (entry === undefined || entry.confirmed) {
       return;
     }
@@ -526,13 +550,14 @@ export class PlayPreloadCache {
     if (cleanBv === '') {
       return null;
     }
+    const effectiveCid: number = PlayPreloadCache.resolveKnownCid(cleanBv, cid);
     const cfg: AppSettings = PrefsStore.settings();
     const qn: number = resolveDefaultQuality(cfg, qualityOverride);
     const allowFast: boolean = qn > 32;
-    const key: string = PlayPreloadCache.makeKey(cleanBv, cid);
+    const key: string = PlayPreloadCache.makeKey(cleanBv, effectiveCid);
     const now: number = Date.now();
     const existing: WarmVideoEntry | undefined = PlayPreloadCache.entries.get(key) ??
-      (cid > 0 ? PlayPreloadCache.entries.get(cleanBv) : undefined);
+      (effectiveCid > 0 ? PlayPreloadCache.entries.get(cleanBv) : undefined);
 
     void LocalMpdServer.shared().warmUp();
     AvPlayerController.warmPool();
@@ -558,7 +583,7 @@ export class PlayPreloadCache {
 
     const entry: WarmVideoEntry = {
       bvid: cleanBv,
-      cid: cid,
+      cid: effectiveCid,
       qn: qn,
       createdAt: now,
       confirmed: pinned,
@@ -569,15 +594,15 @@ export class PlayPreloadCache {
       mp4Task: null
     };
 
-    if (cid > 0) {
-      entry.streamTask = BiliVideoApi.fetchPlayUrl(cleanBv, cid, qn).then((bundle: PlayStreamBundle | null) => {
+    if (effectiveCid > 0) {
+      entry.streamTask = BiliVideoApi.fetchPlayUrl(cleanBv, effectiveCid, qn).then((bundle: PlayStreamBundle | null) => {
         if (bundle !== null && !entry.touchCancelled) {
           entry.prewarmUrls = PlayPreloadCache.prewarmBundle(bundle, qn, allowFast, entry.confirmed);
         }
         return bundle;
       });
       if (cfg.playerEngine === 'direct_mp4') {
-        entry.mp4Task = BiliVideoApi.fetchDirectMp4Url(cleanBv, cid, Math.min(qn, 64));
+        entry.mp4Task = BiliVideoApi.fetchDirectMp4Url(cleanBv, effectiveCid, Math.min(qn, 64));
       }
     } else {
       if (entry.detailTask === null) {
@@ -768,15 +793,16 @@ export class PlayPreloadCache {
     if (cleanBv === '') {
       return null;
     }
+    const effectiveCid: number = PlayPreloadCache.resolveKnownCid(cleanBv, cid);
     const now: number = Date.now();
-    const exactKey: string = PlayPreloadCache.makeKey(cleanBv, cid);
+    const exactKey: string = PlayPreloadCache.makeKey(cleanBv, effectiveCid);
     let hit: WarmVideoEntry | undefined = PlayPreloadCache.entries.get(exactKey);
     let hitKey: string = exactKey;
-    if (hit === undefined && cid > 0) {
+    if (hit === undefined && effectiveCid > 0) {
       hit = PlayPreloadCache.entries.get(cleanBv);
       hitKey = cleanBv;
     }
-    if (hit === undefined && cid <= 0) {
+    if (hit === undefined && effectiveCid <= 0) {
       // 兼容仅传 bvid 取回按 bvid_cid 缓存的条目
       const prefix: string = cleanBv + '_';
       PlayPreloadCache.entries.forEach((v: WarmVideoEntry, k: string) => {

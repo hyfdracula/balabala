@@ -8,6 +8,7 @@ import {
   VideoCardItem,
   VideoPagePart,
   VideoSeasonEpisode,
+  VideoStaffMember,
   VideoViewPoint
 } from '../../common/Types';
 import { UpCollectionItem } from '../../core/api/BiliUserApi';
@@ -32,6 +33,7 @@ export class PlayerPanelDataStore {
   videoBgmTracks: VideoBgmTrack[] = [];
   aiSummaryOutline: AiOutlinePart[] = [];
   subtitleCues: SubtitleCue[] = [];
+  staff: VideoStaffMember[] = [];
 
   pagesDataRev: number = 0;
   seasonDataRev: number = 0;
@@ -39,6 +41,7 @@ export class PlayerPanelDataStore {
   commentsDataRev: number = 0;
   metaDataRev: number = 0;
   aiDataRev: number = 0;
+  staffDataRev: number = 0;
   seasonHasCover: boolean = false;
 
   private cidToPartIdx: Map<number, number> = new Map<number, number>();
@@ -201,6 +204,19 @@ export class PlayerPanelDataStore {
     return this.aiDataRev;
   }
 
+  syncStaff(next: VideoStaffMember[]): number {
+    if (this.staff === next) {
+      return this.staffDataRev;
+    }
+    if (this.staff.length === 0 && next.length === 0) {
+      this.staff = next;
+      return this.staffDataRev;
+    }
+    this.staff = next;
+    this.staffDataRev += 1;
+    return this.staffDataRev;
+  }
+
   /** 退出播放页时清空所有共享数组与索引 Map 引用，便于 ArkTS 及时回收重型视频详情/合集/推荐/评论快照 */
   clear(): void {
     this.pages = [];
@@ -215,6 +231,7 @@ export class PlayerPanelDataStore {
     this.videoBgmTracks = [];
     this.aiSummaryOutline = [];
     this.subtitleCues = [];
+    this.staff = [];
     this.seasonHasCover = false;
     this.cidToPartIdx.clear();
     this.seasonCidToIdx.clear();

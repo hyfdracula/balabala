@@ -88,7 +88,8 @@ const DANMAKU_FIELDS: Set<string> = new Set<string>([
   'danmakuGaussianCurve',
   'danmakuBlockedWords',
   'danmakuBlockedHashes',
-  'storyDanmakuOn'
+  'storyDanmakuOn',
+  'storyPureShowDanmaku'
 ]);
 
 const FILTER_FIELDS: Set<string> = new Set<string>([

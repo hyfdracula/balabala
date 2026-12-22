@@ -17,6 +17,12 @@ import {
 import { BiliVideoApi, CastStreamMeta, qualityLabelOf } from '../api/BiliVideoApi';
 import { BiliHttp, StreamDownloadResult } from '../net/BiliHttp';
 import { NetUtil } from '../net/NetUtil';
+import { PlayPreloadCache } from '../player/PlayPreloadCache';
+import {
+  resolveAuthoritativeVideoCid,
+  shouldRetryStreamWithAuthoritativeCid,
+  VideoCidResolution
+} from '../player/VideoCidRules';
 import { AppSettings, PrefsStore } from './PrefsStore';
 
 export interface OfflineDownloadRequest {
@@ -585,6 +591,15 @@ export class OfflineCacheManager {
     let durationSec: number = req.durationSec;
     let cover: string = req.cover;
 
+    if (epId <= 0 && bvid !== '' && cid > 0) {
+      const knownCid: number = PlayPreloadCache.resolveKnownCid(bvid, cid);
+      if (knownCid > 0 && knownCid !== cid) {
+        cid = knownCid;
+        req.cid = cid;
+        entry.key = OfflineCacheManager.keyOf(bvid, cid);
+      }
+    }
+
     if (cid <= 0 && bvid !== '') {
       const resolved: VideoDetailModel | null = await BiliVideoApi.fetchDetail(bvid);
       if (entry.cancelled) {
@@ -616,8 +631,8 @@ export class OfflineCacheManager {
     const rootDir: string = ctx.filesDir + '/offline';
     const targetDir: string = folderId !== '' ? (rootDir + '/' + folderId) : rootDir;
     const safeBvid: string = bvid !== '' ? bvid : ('ep' + String(epId));
-    const outPath: string = targetDir + '/' + safeBvid + '_' + String(cid) + '.mp4';
-    const partPath: string = outPath + '.part';
+    let outPath: string = targetDir + '/' + safeBvid + '_' + String(cid) + '.mp4';
+    let partPath: string = outPath + '.part';
     let openedFd: fileIo.File | null = null;
     try {
       try {
@@ -632,28 +647,63 @@ export class OfflineCacheManager {
       }
       openedFd = fileIo.openSync(partPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
       let lastPct: number = -1;
-      const dlRes: StreamDownloadResult = await OfflineCacheManager.downloadStreamToFd(
+      const reportProgress = (written: number, total: number): void => {
+        entry.writtenBytes = written;
+        entry.totalBytes = total;
+        const pct: number = total > 0 ? Math.max(0, Math.min(99, Math.floor((written * 100) / total))) : 0;
+        const changedEnough: boolean = Math.abs(pct - lastPct) >= 2 || lastPct < 0;
+        entry.progress = pct;
+        if (changedEnough) {
+          lastPct = pct;
+          OfflineCacheManager.notifyQueueChanged(false);
+        }
+      };
+      let dlRes: StreamDownloadResult = await OfflineCacheManager.downloadStreamToFd(
         bvid,
         cid,
         qn,
         epId,
         openedFd.fd,
         req.fallbackDurlUrl ?? '',
-        (written: number, total: number) => {
-          entry.writtenBytes = written;
-          entry.totalBytes = total;
-          const pct: number = total > 0 ? Math.max(0, Math.min(99, Math.floor((written * 100) / total))) : 0;
-          const changedEnough: boolean = Math.abs(pct - lastPct) >= 2 || lastPct < 0;
-          entry.progress = pct;
-          if (changedEnough) {
-            lastPct = pct;
-            OfflineCacheManager.notifyQueueChanged(false);
-          }
-        },
+        reportProgress,
         (): boolean => entry.cancelled
       );
       fileIo.closeSync(openedFd.fd);
       openedFd = null;
+
+      // 若推荐流/合集卡片携带的旧 cid 已失效导致拉流失败，先通过权威详情纠偏 cid 后重试下载
+      if (!entry.cancelled && !dlRes.ok && dlRes.statusCode === -1 && epId <= 0 && bvid !== '' && cid > 0) {
+        const authDetail: VideoDetailModel | null = await BiliVideoApi.fetchDetail(bvid);
+        if (!entry.cancelled) {
+          const authCidRes: VideoCidResolution = resolveAuthoritativeVideoCid(authDetail, cid);
+          if (shouldRetryStreamWithAuthoritativeCid(cid, authCidRes)) {
+            PlayPreloadCache.recordStaleCidRedirect(bvid, cid, authCidRes.cid);
+            try {
+              fileIo.unlinkSync(partPath);
+            } catch (_re) {
+            }
+            cid = authCidRes.cid;
+            req.cid = cid;
+            entry.key = OfflineCacheManager.keyOf(bvid, cid);
+            outPath = targetDir + '/' + safeBvid + '_' + String(cid) + '.mp4';
+            partPath = outPath + '.part';
+            lastPct = -1;
+            openedFd = fileIo.openSync(partPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+            dlRes = await OfflineCacheManager.downloadStreamToFd(
+              bvid,
+              cid,
+              qn,
+              epId,
+              openedFd.fd,
+              '',
+              reportProgress,
+              (): boolean => entry.cancelled
+            );
+            fileIo.closeSync(openedFd.fd);
+            openedFd = null;
+          }
+        }
+      }
 
       if (entry.cancelled || dlRes.statusCode === -2) {
         try {

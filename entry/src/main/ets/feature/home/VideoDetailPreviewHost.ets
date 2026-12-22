@@ -8,16 +8,25 @@ import { HeroTransition } from '../../common/HeroTransition';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { pushFreshPlayerRoute, pushFreshStoryRoute } from '../../common/NavRouteHelper';
+import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { StorageKeys } from '../../common/StorageKeys';
+import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
-import { Tokens } from '../../common/Tokens';
+import { ThemePalette, Tokens } from '../../common/Tokens';
 import {
   PlayerRouteParam,
   StoryRouteParam,
   UpSpaceRouteParam,
   VideoCardItem,
-  VideoDetailModel
+  VideoDetailModel,
+  VideoStaffMember
 } from '../../common/Types';
+import {
+  formatCoCreationHeaderText,
+  isPrimaryStaffMember,
+  resolveStaffMemberRoleLabel,
+  shouldShowCoCreationStaff
+} from '../../core/api/BiliStaffHelper';
 import { BiliUserApi } from '../../core/api/BiliUserApi';
 import { BiliVideoApi, WatchLaterActionResult } from '../../core/api/BiliVideoApi';
 import {
@@ -103,6 +112,7 @@ export struct VideoDetailPreviewModal {
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink(StorageKeys.WATCH_LATER_REV) watchLaterRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
@@ -131,6 +141,7 @@ export struct VideoDetailPreviewModal {
   @State private detailPubdate: number = 0;
   @State private detailTname: string = '';
   @State private detailOwnerFace: string = '';
+  @State private detailStaff: VideoStaffMember[] = [];
   @State private detailLoading: boolean = false;
   @State private whitelisted: boolean = false;
   @State private cardMeasuredH: number = 0;
@@ -152,6 +163,7 @@ export struct VideoDetailPreviewModal {
       this.detailPubdate = req.item.pubdate;
       this.detailTname = req.item.tname;
       this.detailOwnerFace = req.item.ownerFace;
+      this.detailStaff = [];
       this.whitelisted = req.item.ownerMid > 0 && PrefsStore.isWhitelistedUp(req.item.ownerMid);
       if (!req.item.isLive && req.item.bvid !== '') {
         this.loadExtraDetail(req.item.bvid);
@@ -213,6 +225,9 @@ export struct VideoDetailPreviewModal {
       }
       if (this.detailOwnerFace === '' && d.ownerFace !== '') {
         this.detailOwnerFace = d.ownerFace;
+      }
+      if (d.staff !== undefined && d.staff.length >= 2) {
+        this.detailStaff = d.staff;
       }
     }).catch(() => {
       if (seq === this.fetchSeq) {
@@ -443,6 +458,21 @@ export struct VideoDetailPreviewModal {
         mid: target.ownerMid,
         name: target.ownerName,
         face: target.ownerFace
+      };
+      this.stack.pushPathByName('up_space', up);
+    });
+  }
+
+  private handleOpenStaffMember(member: VideoStaffMember): void {
+    if (member.mid <= 0) {
+      return;
+    }
+    Haptics.tap();
+    this.dismissAnimated(() => {
+      const up: UpSpaceRouteParam = {
+        mid: member.mid,
+        name: member.name,
+        face: member.face
       };
       this.stack.pushPathByName('up_space', up);
     });
@@ -849,6 +879,81 @@ export struct VideoDetailPreviewModal {
             }
             .width('100%')
             .alignItems(VerticalAlign.Center)
+
+            // 联合投稿共创成员行（长按详情预览同步展示全部参与创作的 UP、官方认证徽标与分工，点击直达对应空间）
+            if (shouldShowCoCreationStaff(this.item.isLive, this.item.isBangumi === true, this.detailStaff)) {
+              Column({ space: 6 }) {
+                Row({ space: 5 }) {
+                  SymbolGlyph($r('sys.symbol.person_2'))
+                    .fontSize(12)
+                    .fontColor([this.pal.accent])
+                  Text(formatCoCreationHeaderText(this.detailStaff.length))
+                    .fontSize(11)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.pal.dim2)
+                }
+                .alignItems(VerticalAlign.Center)
+
+                Scroll() {
+                  Row({ space: 6 }) {
+                    ForEach(this.detailStaff, (member: VideoStaffMember, idx: number) => {
+                      Row({ space: 6 }) {
+                        if (member.face !== '') {
+                          VerifiedAvatarView({
+                            srcUrl: member.face,
+                            avatarSize: 24,
+                            officialVerify: member.officialType ?? -1
+                          })
+                        } else {
+                          Stack({ alignContent: Alignment.Center }) {
+                            SymbolGlyph($r('sys.symbol.person_fill'))
+                              .fontSize(12)
+                              .fontColor([this.pal.dim2])
+                          }
+                          .width(24)
+                          .height(24)
+                          .borderRadius(12)
+                          .backgroundColor(this.pal.surface2)
+                          .flexShrink(0)
+                        }
+                        Column({ space: 1 }) {
+                          Text(PrefsStore.formatUpName(member.mid, member.name))
+                            .fontSize(11.5)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(this.pal.fg)
+                            .maxLines(1)
+                            .textOverflow({ overflow: TextOverflow.Ellipsis })
+                            .constraintSize({ maxWidth: 96 })
+                          Text(resolveStaffMemberRoleLabel(member, this.item.ownerMid))
+                            .fontSize(9.5)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(isPrimaryStaffMember(member, this.item.ownerMid, idx) ? this.pal.accent : this.pal.dim2)
+                            .maxLines(1)
+                        }
+                        .alignItems(HorizontalAlign.Start)
+                      }
+                      .id('video_preview_staff_' + String(member.mid))
+                      .padding({ left: 7, right: 9, top: 5, bottom: 5 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(this.cardInnerSurfaceBg())
+                      .border({ width: 0.5, color: this.pal.lineSoft })
+                      .alignItems(VerticalAlign.Center)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                      .onClick(() => {
+                        this.handleOpenStaffMember(member);
+                      })
+                    }, (member: VideoStaffMember) => 'pv_staff_' + String(member.mid))
+                  }
+                }
+                .scrollable(ScrollDirection.Horizontal)
+                .align(Alignment.Start)
+                .scrollBar(BarState.Off)
+                .width('100%')
+              }
+              .id('video_preview_staff_section')
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
+            }
 
             // 标签与三连数据补充行
             if (AiContentLabel.hasCardAiTag(this.item) || this.detailCoin > 0 || this.detailFav > 0 ||

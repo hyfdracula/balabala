@@ -436,6 +436,19 @@ export interface SavedAccountEntry {
   updatedAt: number;
 }
 
+export interface VideoStaffMember {
+  mid: number;
+  title: string;
+  name: string;
+  face: string;
+  follower: number;
+  officialType?: number;
+  vipStatus?: number;
+  vipType?: number;
+  nicknameColor?: string;
+  labelStyle?: number;
+}
+
 export interface VideoDetailModel {
   bvid: string;
   aid: number;
@@ -471,6 +484,7 @@ export interface VideoDetailModel {
   bangumiFollowed?: boolean;
   redirectUrl?: string;
   staffMids?: number[];
+  staff?: VideoStaffMember[];
   is360?: boolean;
   argueMsg?: string;
   argueLink?: string;

@@ -649,6 +649,18 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     simpleId: 'danmaku'
   },
   {
+    id: 'sr_story_pure_danmaku',
+    title: 'Story 纯净模式显示弹幕（纯净沉浸保留弹幕飘屏）',
+    simpleTitle: 'Story 纯净模式显示弹幕',
+    subtitle: '播放与手势 → 弹幕与字幕 → 弹幕显示与排版',
+    keywords: 'Story story 竖屏 连刷 纯净 纯净模式 纯净沉浸 沉浸 弹幕 显示弹幕 保留弹幕 飘屏',
+    group: '播放与手势',
+    route: 'settings_danmaku',
+    anchorId: 'dm_display',
+    basic: true,
+    simpleId: 'danmaku'
+  },
+  {
     id: 'sr_danmaku_live_pakku',
     title: '直播弹幕、Pakku 重复合并与弹幕屏蔽词/正则',
     subtitle: '播放与手势 → 弹幕与字幕 → 直播与 Pakku',

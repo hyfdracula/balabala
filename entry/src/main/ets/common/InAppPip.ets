@@ -46,6 +46,12 @@ import {
   OfflinePlaybackDecision,
   resolveOfflinePlaybackCandidate
 } from '../core/player/OfflinePlaybackRules';
+import { PlayPreloadCache } from '../core/player/PlayPreloadCache';
+import {
+  resolveAuthoritativeVideoCid,
+  shouldRetryStreamWithAuthoritativeCid,
+  VideoCidResolution
+} from '../core/player/VideoCidRules';
 import { ColorSurfaceView } from '../core/player/ColorSurfaceView';
 import {
   applyOpaqueVideoSurfaceConfig,
@@ -1452,6 +1458,13 @@ export struct InAppPipOverlay {
       this.sponsorLoadedSig = '';
     }
 
+    if (workP.isBangumi !== true && workP.bvid !== '' && workP.cid > 0) {
+      const knownCid: number = PlayPreloadCache.resolveKnownCid(workP.bvid, workP.cid);
+      if (knownCid > 0 && knownCid !== workP.cid) {
+        workP.cid = knownCid;
+      }
+    }
+
     let bundle: PlayStreamBundle | null = null;
     if (workP.isBangumi === true && (workP.epId ?? 0) > 0 && workP.cid > 0) {
       bundle = await BiliVideoApi.fetchBangumiPlayUrl(workP.epId ?? 0, workP.cid, workP.quality);
@@ -1460,6 +1473,25 @@ export struct InAppPipOverlay {
     }
     if (seq !== this.playSeq || this.avCtrl !== ctrl) {
       return;
+    }
+    if (bundle === null && workP.isBangumi !== true && workP.bvid !== '' && workP.cid > 0) {
+      const authDetail: VideoDetailModel | null = await BiliVideoApi.fetchDetail(workP.bvid);
+      if (seq !== this.playSeq || this.avCtrl !== ctrl) {
+        return;
+      }
+      const authCidRes: VideoCidResolution = resolveAuthoritativeVideoCid(authDetail, workP.cid);
+      if (shouldRetryStreamWithAuthoritativeCid(workP.cid, authCidRes)) {
+        const oldCid: number = workP.cid;
+        PlayPreloadCache.recordStaleCidRedirect(workP.bvid, oldCid, authCidRes.cid);
+        workP.cid = authCidRes.cid;
+        if (this.payload !== null && this.payload.bvid === workP.bvid && this.payload.cid === oldCid) {
+          this.payload.cid = authCidRes.cid;
+        }
+        bundle = await BiliVideoApi.fetchPlayUrl(workP.bvid, workP.cid, workP.quality);
+        if (seq !== this.playSeq || this.avCtrl !== ctrl) {
+          return;
+        }
+      }
     }
     this.handoffBundle = bundle;
     if (bundle !== null) {

@@ -165,8 +165,8 @@ export class BiliUpSpaceApi {
    * - 仅在已登录且非游客推荐模式下执行；自动去重在途请求与 10 分钟内已校验项；
    * - 返回后同步更新 FollowedUpLabel 内存表（触发首页卡片原位刷新）与 PrefsStore 持久化关注缓存。
    */
-  static async syncBatchFollowStates(mids: number[]): Promise<boolean> {
-    if (mids.length === 0 || !BiliHttp.hasLoginCookie() || PrefsStore.settings().guestRcmdMode) {
+  static async syncBatchFollowStates(mids: number[], ignoreGuestRcmdMode: boolean = false): Promise<boolean> {
+    if (mids.length === 0 || !BiliHttp.hasLoginCookie() || (!ignoreGuestRcmdMode && PrefsStore.settings().guestRcmdMode)) {
       return false;
     }
     const now: number = Date.now();

@@ -529,6 +529,41 @@ export struct DanmakuQuickPanel {
         .backgroundColor(Tokens.surface2)
 
         if (this.activeTab === 'style') {
+          if (this.isStory) {
+            Row({ space: 10 }) {
+              Column({ space: 2 }) {
+                Text('纯净模式显示弹幕')
+                  .fontSize(Tokens.fsFoot)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.fg)
+                Text('进入 Story 纯净沉浸模式时仍保留弹幕飘屏（需开启竖屏弹幕）')
+                  .fontSize(11)
+                  .fontColor(Tokens.dim2)
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1)
+
+              Toggle({ type: ToggleType.Switch, isOn: this.cfg.storyPureShowDanmaku })
+                .id('story_dm_panel_pure_show_toggle')
+                .selectedColor(Tokens.accent)
+                .onChange((val: boolean) => {
+                  if (val === this.cfg.storyPureShowDanmaku) {
+                    return;
+                  }
+                  Haptics.toggle(val);
+                  this.mutate((c: AppSettings) => { c.storyPureShowDanmaku = val; });
+                  Toast.info(val
+                    ? (this.storyDanmakuOn ? '已开启 Story 纯净模式弹幕' : '已开启纯净模式弹幕（打开上方竖屏弹幕开关即生效）')
+                    : 'Story 纯净模式将隐藏弹幕');
+                })
+            }
+            .width('100%')
+            .padding({ left: 12, right: 10, top: 10, bottom: 10 })
+            .borderRadius(Tokens.rMd)
+            .backgroundColor(Tokens.surface2)
+            .alignItems(VerticalAlign.Center)
+          }
+
           // 1. 场景一键预设
           Column({ space: 6 }) {
             Text('一键风格预设').fontSize(Tokens.fsCaption).fontWeight(FontWeight.Medium).fontColor(Tokens.fg).width('100%')

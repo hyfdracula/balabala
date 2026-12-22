@@ -1023,6 +1023,10 @@ export class BiliUserApi {
     return await BiliUpSpaceApi.fetchOwnerCardStats(mid);
   }
 
+  static async syncBatchFollowStates(mids: number[], ignoreGuestRcmdMode: boolean = false): Promise<boolean> {
+    return await BiliUpSpaceApi.syncBatchFollowStates(mids, ignoreGuestRcmdMode);
+  }
+
   static async fetchUpSpaceInfo(mid: number): Promise<UpSpaceInfo | null> {
     return await BiliUpSpaceApi.fetchUpSpaceInfo(mid);
   }

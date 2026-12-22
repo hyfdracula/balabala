@@ -16,8 +16,10 @@ import {
   VideoCardItem,
   VideoPagePart,
   VideoSeasonEpisode,
+  VideoStaffMember,
   VideoViewPoint
 } from '../../common/Types';
+import { shouldShowCoCreationStaff } from '../../core/api/BiliStaffHelper';
 import {
   formatBgmEntryLabel,
   formatBgmEntrySubtitle,
@@ -40,6 +42,7 @@ import {
   shouldScrollToEpisodeLocate
 } from './PlayerEpisodeLocateHelpers';
 import { PlayerPanelDataStore } from './PlayerPanelDataStore';
+import { PlayerStaffStripView } from './PlayerStaffStrip';
 import {
   buildPlayerSeasonCompactViewModel,
   formatPlayerSeasonProgressText,
@@ -203,6 +206,8 @@ export struct PlayerIntroTabView {
   @Prop ownerSubtitle: string = '';
   @Prop ownerFollowed: boolean = false;
   @Prop bangumiFollowed: boolean = false;
+  @Prop staffDataRev: number = 0;
+  @Prop staffFollowPendingRev: number = 0;
 
   @Prop title: string = '';
   @Prop desc: string = '';
@@ -258,10 +263,14 @@ export struct PlayerIntroTabView {
   @Prop bottomInset: number = 0;
 
   panelData: PlayerPanelDataStore = new PlayerPanelDataStore();
+  pendingStaffFollowMids: Set<number> = new Set<number>();
   scroller: Scroller = new Scroller();
 
   onOpenOwnerSpace: () => void = () => {};
   onToggleOwnerFollow: () => void = () => {};
+  onOpenStaffSpace: (member: VideoStaffMember) => void = () => {};
+  onToggleStaffFollow: (member: VideoStaffMember) => void = () => {};
+  onOpenAllStaff: () => void = () => {};
   onOpenDanmakuList: () => void = () => {};
   onOpenNoticeLink: (url: string) => void = () => {};
   onOpenChargeQa: () => void = () => {};
@@ -580,80 +589,105 @@ export struct PlayerIntroTabView {
       s.startsWith('纪录片') || s.startsWith('综艺');
   }
 
+  private introStaff(): VideoStaffMember[] {
+    return this.staffDataRev >= 0 ? this.panelData.staff : this.panelData.staff;
+  }
+
   build() {
     List({ scroller: this.scroller, space: 10 }) {
       ListItem() {
         Column({ space: 12 }) {
-        // UP 主 / 番剧信息条（UP 主头像与昵称合并为统一可点击热区直达个人主页，右侧一键关注/追番）
-        Row({ space: 10 }) {
+        // UP 主 / 联合投稿 / 番剧信息条（联合投稿自动展示横向多 UP 共创条；单 UP 与番剧保持原有单行头栏零变动）
+        if (shouldShowCoCreationStaff(this.isLive, this.isBangumi, this.introStaff())) {
+          PlayerStaffStripView({
+            staffDataRev: this.staffDataRev,
+            ownerMid: this.ownerMid,
+            ownerFollowed: this.ownerFollowed,
+            staffFollowPendingRev: this.staffFollowPendingRev,
+            isCompactSplit: this.isCompactSplit,
+            panelData: this.panelData,
+            pendingFollowMids: this.pendingStaffFollowMids,
+            onOpenStaffSpace: (member: VideoStaffMember) => {
+              this.onOpenStaffSpace(member);
+            },
+            onToggleStaffFollow: (member: VideoStaffMember) => {
+              this.onToggleStaffFollow(member);
+            },
+            onOpenAllStaff: () => {
+              this.onOpenAllStaff();
+            }
+          })
+        } else {
           Row({ space: 10 }) {
-            VerifiedAvatarView({
-              srcUrl: this.ownerFace,
-              avatarSize: 40,
-              officialVerify: this.isBangumi ? -1 : this.ownerOfficialVerify,
-              badgeId: 'player_intro_official_badge'
-            })
-            Column({ space: 2 }) {
-              Text(PrefsStore.formatUpName(this.ownerMid, this.ownerName))
-                .fontSize(Tokens.fsBody)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(this.pal.fg)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .width('100%')
-              if (this.ownerSubtitle !== '') {
-                Text(this.ownerSubtitle)
-                  .fontSize(11.5)
-                  .fontColor(this.pal.dim2)
+            Row({ space: 10 }) {
+              VerifiedAvatarView({
+                srcUrl: this.ownerFace,
+                avatarSize: 40,
+                officialVerify: this.isBangumi ? -1 : this.ownerOfficialVerify,
+                badgeId: 'player_intro_official_badge'
+              })
+              Column({ space: 2 }) {
+                Text(PrefsStore.formatUpName(this.ownerMid, this.ownerName))
+                  .fontSize(Tokens.fsBody)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(this.pal.fg)
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                   .width('100%')
+                if (this.ownerSubtitle !== '') {
+                  Text(this.ownerSubtitle)
+                    .fontSize(11.5)
+                    .fontColor(this.pal.dim2)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .width('100%')
+                }
               }
+              .layoutWeight(1)
+              .constraintSize({ minWidth: 0 })
+              .alignItems(HorizontalAlign.Start)
             }
+            .id('player_intro_owner_entry')
+            .accessibilityText(this.ownerMid > 0 ? '进入 UP 主个人主页' : 'UP 主信息')
             .layoutWeight(1)
             .constraintSize({ minWidth: 0 })
-            .alignItems(HorizontalAlign.Start)
-          }
-          .id('player_intro_owner_entry')
-          .accessibilityText(this.ownerMid > 0 ? '进入 UP 主个人主页' : 'UP 主信息')
-          .layoutWeight(1)
-          .constraintSize({ minWidth: 0 })
-          .alignItems(VerticalAlign.Center)
-          .clickEffect(this.ownerMid > 0 ? { level: ClickEffectLevel.LIGHT, scale: 0.98 } : null)
-          .onClick(() => {
-            this.onOpenOwnerSpace();
-          })
-
-          Text(
-            this.isBangumi
-              ? (this.bangumiFollowed
-                ? (this.isCinemaSubtitle() ? '已追剧' : '已追番')
-                : (this.isCinemaSubtitle() ? '追剧' : '追番'))
-              : (this.ownerFollowed ? '已关注' : '关注')
-          )
-            .id('player_follow_action_btn')
-            .fontSize(Tokens.fsCaption)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(
-              (this.isBangumi ? this.bangumiFollowed : this.ownerFollowed)
-                ? this.pal.dim
-                : this.pal.accentInk
-            )
-            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor(
-              (this.isBangumi ? this.bangumiFollowed : this.ownerFollowed)
-                ? this.pal.surface2
-                : this.pal.accent
-            )
-            .flexShrink(0)
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .alignItems(VerticalAlign.Center)
+            .clickEffect(this.ownerMid > 0 ? { level: ClickEffectLevel.LIGHT, scale: 0.98 } : null)
             .onClick(() => {
-              this.onToggleOwnerFollow();
+              this.onOpenOwnerSpace();
             })
+
+            Text(
+              this.isBangumi
+                ? (this.bangumiFollowed
+                  ? (this.isCinemaSubtitle() ? '已追剧' : '已追番')
+                  : (this.isCinemaSubtitle() ? '追剧' : '追番'))
+                : (this.ownerFollowed ? '已关注' : '关注')
+            )
+              .id('player_follow_action_btn')
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(
+                (this.isBangumi ? this.bangumiFollowed : this.ownerFollowed)
+                  ? this.pal.dim
+                  : this.pal.accentInk
+              )
+              .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(
+                (this.isBangumi ? this.bangumiFollowed : this.ownerFollowed)
+                  ? this.pal.surface2
+                  : this.pal.accent
+              )
+              .flexShrink(0)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                this.onToggleOwnerFollow();
+              })
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
         }
-        .width('100%')
-        .alignItems(VerticalAlign.Center)
 
         // 标题、播放量/弹幕/独立发布日期行与可折叠简介（阅读型容器展开/收起采用无回弹 220ms Motion.std）
         Column({ space: 6 }) {

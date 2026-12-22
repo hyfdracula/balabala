@@ -149,13 +149,17 @@ export function storyComputeTopBarHostHeight(
   return baseH + onlineExtra + vrExtra;
 }
 
-/** 计算 Story 弹幕叠层顶部安全内边距（vp），避免首条弹幕穿过第二行在看人数胶囊或全景栏。 */
+/** 计算 Story 弹幕叠层顶部安全内边距（vp），正常态避让顶栏/第二行在看胶囊/全景栏，纯净沉浸或锁屏隐藏顶栏时仅保留安全区与呼吸边距。 */
 export function storyComputeDanmakuTopPad(
   topInset: number,
   hasOnlineSecondRow: boolean,
-  hasVrRow: boolean
+  hasVrRow: boolean,
+  chromeHidden: boolean = false
 ): number {
   const safeInset: number = Number.isFinite(topInset) && topInset > 0 ? topInset : 0;
+  if (chromeHidden) {
+    return safeInset + 8;
+  }
   const extra: number = (hasOnlineSecondRow ? 26 : 0) + (hasVrRow ? 34 : 0);
   return safeInset + 38 + extra;
 }
