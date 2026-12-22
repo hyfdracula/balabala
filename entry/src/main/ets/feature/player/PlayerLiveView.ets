@@ -5,6 +5,7 @@ import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { GLASS_STRENGTH_DEFAULT, Mat, PLAYER_GLASS_TIER_DEFAULT, PlayerGlassTier } from '../../common/Mat';
+import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
 import { LiveDanmakuMsg, LiveEmoteItem, LiveEmotePackage, LiveSuperChatMsg } from '../../common/Types';
@@ -216,6 +217,7 @@ export struct PlayerLivePanelView {
 
   @Prop anchorMid: number = 0;
   @Prop anchorFace: string = '';
+  @Prop anchorOfficialVerify: number = -1;
   @Prop anchorDisplayName: string = '';
   @Prop anchorSubtitle: string = '';
   @Prop ownerFollowed: boolean = false;
@@ -733,26 +735,11 @@ export struct PlayerLivePanelView {
       // 直播间主播信息条（点击头像或昵称直达主播个人主页，右侧提供关注开关；适配竖屏 / 宽屏分栏 / 紧凑外屏）
       Row({ space: this.isCompactSplit ? 8 : 10 }) {
         Row({ space: this.isCompactHeight ? 8 : 10 }) {
-          if (this.anchorFace !== '') {
-            Image(this.anchorFace)
-              .width(this.isCompactHeight ? 28 : 36)
-              .height(this.isCompactHeight ? 28 : 36)
-              .borderRadius(this.isCompactHeight ? 14 : 18)
-              .objectFit(ImageFit.Cover)
-              .backgroundColor(Tokens.surface2)
-              .flexShrink(0)
-          } else {
-            Stack({ alignContent: Alignment.Center }) {
-              SymbolGlyph($r('sys.symbol.person_fill'))
-                .fontSize(this.isCompactHeight ? 14 : 18)
-                .fontColor([Tokens.dim2])
-            }
-            .width(this.isCompactHeight ? 28 : 36)
-            .height(this.isCompactHeight ? 28 : 36)
-            .borderRadius(this.isCompactHeight ? 14 : 18)
-            .backgroundColor(Tokens.surface2)
-            .flexShrink(0)
-          }
+          VerifiedAvatarView({
+            srcUrl: this.anchorFace,
+            avatarSize: this.isCompactHeight ? 28 : 36,
+            officialVerify: this.anchorOfficialVerify
+          })
 
           Column({ space: 2 }) {
             Row({ space: 3 }) {

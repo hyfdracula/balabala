@@ -222,7 +222,8 @@ export function playerCountBottomExtraPills(slots: ResolvedPlayerControlSlots): 
     (slots.bottomSpeed ? 1 : 0) +
     (slots.bottomSubtitle ? 1 : 0) +
     (slots.bottomAspect ? 1 : 0) +
-    (slots.bottomCast ? 1 : 0);
+    (slots.bottomCast ? 1 : 0) +
+    (slots.bottomScreenshot ? 1 : 0);
 }
 
 /**

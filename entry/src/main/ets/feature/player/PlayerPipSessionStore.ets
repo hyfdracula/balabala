@@ -71,6 +71,7 @@ export interface PlayerPipSessionSnapshot {
   ownerFans: number;
   ownerVideos: number;
   ownerStatsMid: number;
+  ownerOfficialVerify?: number;
   ownerCollections: UpCollectionItem[];
   ownerHasLiveReplay: boolean;
   ownerCollectionsMid: number;

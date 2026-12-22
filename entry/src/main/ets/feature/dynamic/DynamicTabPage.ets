@@ -28,6 +28,7 @@ import { HeroTransition } from '../../common/HeroTransition';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
+import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
@@ -2824,17 +2825,16 @@ export struct DynamicTabPage {
                 .padding({ left: this.commentSheetSpacing().padH, right: this.commentSheetSpacing().padH, top: 2, bottom: 2 })
               } else {
               Row({ space: this.commentSheetSpacing().rowGap }) {
-                Image(c.avatar)
+                VerifiedAvatarView({
+                  srcUrl: c.avatar,
+                  avatarSize: this.commentSheetSpacing().avatarSize,
+                  officialVerify: c.officialVerify ?? -1,
+                  onTap: () => {
+                    this.openCommentSheetAuthorSpace(c);
+                  }
+                })
                   .id('dyntab_comment_avatar_' + c.rpid)
                   .accessibilityText('查看 ' + PrefsStore.formatUpName(c.mid, c.uname) + ' 的主页')
-                  .width(this.commentSheetSpacing().avatarSize)
-                  .height(this.commentSheetSpacing().avatarSize)
-                  .borderRadius(this.commentSheetSpacing().avatarSize / 2)
-                  .objectFit(ImageFit.Cover)
-                  .backgroundColor(Tokens.surface2)
-                  .onClick(() => {
-                    this.openCommentSheetAuthorSpace(c);
-                  })
                 Column({ space: this.commentSheetSpacing().contentGap }) {
                   Row({ space: 6 }) {
                     Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {

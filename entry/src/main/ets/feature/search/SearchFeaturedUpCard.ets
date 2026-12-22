@@ -1,4 +1,5 @@
 import { Format } from '../../common/Format';
+import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { Tokens } from '../../common/Tokens';
 import { SearchUpItem } from '../../common/Types';
 import { PrefsStore } from '../../core/storage/PrefsStore';
@@ -81,16 +82,12 @@ export struct SearchFeaturedUpCard {
     return this.up.isLive === true && (this.up.roomId ?? 0) > 0;
   }
 
-  private isOfficialVerified(): boolean {
-    const vt: number | undefined = this.up.officialVerifyType;
-    return vt !== undefined && (vt === 0 || vt === 1);
-  }
-
-  private verifyIconColor(): string {
-    if (this.up.officialVerifyType === 1) {
-      return this.themeDark ? '#60A5FA' : '#2F80ED';
+  private resolvedOfficialVerify(): number {
+    if (this.up.officialVerify !== undefined && (this.up.officialVerify === 0 || this.up.officialVerify === 1)) {
+      return this.up.officialVerify;
     }
-    return this.themeDark ? Tokens.gold : Tokens.gold;
+    const vt: number | undefined = this.up.officialVerifyType;
+    return (vt === 0 || vt === 1) ? vt : -1;
   }
 
   build() {
@@ -130,16 +127,13 @@ export struct SearchFeaturedUpCard {
         .alignItems(VerticalAlign.Center)
 
         Row({ space: 12 }) {
-          Image(this.up.face)
-            .width(52)
-            .height(52)
-            .borderRadius(26)
-            .objectFit(ImageFit.Cover)
-            .backgroundColor(this.surface2Color())
-            .border(this.isLiveNow()
-              ? { width: 1.5, color: this.accentColor() }
-              : { width: 0.5, color: this.lineSoftColor() })
-            .flexShrink(0)
+          VerifiedAvatarView({
+            srcUrl: this.up.face,
+            avatarSize: 52,
+            officialVerify: this.resolvedOfficialVerify(),
+            ringWidth: this.isLiveNow() ? 1.5 : 0.5,
+            ringColor: this.isLiveNow() ? this.accentColor() : this.lineSoftColor()
+          })
 
           Column({ space: 4 }) {
             Row({ space: 5 }) {
@@ -151,13 +145,6 @@ export struct SearchFeaturedUpCard {
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .flexShrink(1)
                 .constraintSize({ minWidth: 0 })
-
-              if (this.isOfficialVerified()) {
-                SymbolGlyph($r('sys.symbol.checkmark_circle_fill'))
-                  .fontSize(13.5)
-                  .fontColor([this.verifyIconColor()])
-                  .flexShrink(0)
-              }
 
               if (this.isLiveNow()) {
                 Row({ space: 3 }) {

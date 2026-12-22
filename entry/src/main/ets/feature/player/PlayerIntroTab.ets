@@ -6,6 +6,7 @@ import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
+import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
 import { CoverWatchProgressOverlay, WatchProgressInlineTag } from '../../common/WatchProgressBar';
@@ -197,6 +198,7 @@ export struct PlayerIntroTabView {
   @Prop ownerMid: number = 0;
   @Prop ownerName: string = '';
   @Prop ownerFace: string = '';
+  @Prop ownerOfficialVerify: number = -1;
   @Prop ownerSubtitle: string = '';
   @Prop ownerFollowed: boolean = false;
   @Prop bangumiFollowed: boolean = false;
@@ -583,13 +585,12 @@ export struct PlayerIntroTabView {
         // UP 主 / 番剧信息条（UP 主头像与昵称合并为统一可点击热区直达个人主页，右侧一键关注/追番）
         Row({ space: 10 }) {
           Row({ space: 10 }) {
-            Image(this.ownerFace)
-              .width(40)
-              .height(40)
-              .borderRadius(20)
-              .objectFit(ImageFit.Cover)
-              .backgroundColor(Tokens.surface2)
-              .flexShrink(0)
+            VerifiedAvatarView({
+              srcUrl: this.ownerFace,
+              avatarSize: 40,
+              officialVerify: this.isBangumi ? -1 : this.ownerOfficialVerify,
+              badgeId: 'player_intro_official_badge'
+            })
             Column({ space: 2 }) {
               Text(PrefsStore.formatUpName(this.ownerMid, this.ownerName))
                 .fontSize(Tokens.fsBody)

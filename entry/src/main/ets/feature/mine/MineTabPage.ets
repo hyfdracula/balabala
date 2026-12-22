@@ -14,6 +14,7 @@ import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
+import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
@@ -2072,11 +2073,11 @@ export struct MineTabPage {
     Column({ space: 14 }) {
       Row({ space: 12 }) {
         if (this.profile.face !== '') {
-          Image(this.profile.face)
-            .width(56)
-            .height(56)
-            .borderRadius(28)
-            .objectFit(ImageFit.Cover)
+          VerifiedAvatarView({
+            srcUrl: this.profile.face,
+            avatarSize: 56,
+            officialVerify: this.profile.officialVerify ?? -1
+          })
         }
         Column({ space: 4 }) {
           Row({ space: 6 }) {
@@ -2293,12 +2294,11 @@ export struct MineTabPage {
             if (this.isMineVisible('mine_profile')) {
             Row({ space: 12 }) {
               if (this.profile.isLogin && this.profile.face !== '') {
-                Image(this.profile.face)
-                  .width(48)
-                  .height(48)
-                  .borderRadius(24)
-                  .objectFit(ImageFit.Cover)
-                  .backgroundColor(Tokens.surface2)
+                VerifiedAvatarView({
+                  srcUrl: this.profile.face,
+                  avatarSize: 48,
+                  officialVerify: this.profile.officialVerify ?? -1
+                })
               } else {
                 Stack({ alignContent: Alignment.Center }) {
                   SymbolGlyph($r('sys.symbol.person_fill'))

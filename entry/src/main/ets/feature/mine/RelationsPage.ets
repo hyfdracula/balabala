@@ -2,6 +2,7 @@ import { resolveListColumns, resolvePagePad } from '../../common/Adaptive';
 import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
+import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
@@ -1144,13 +1145,11 @@ export struct RelationsPage {
               ForEach(this.displayedList(), (u: RelationUserItem) => {
                 ListItem() {
                   Row({ space: 10 }) {
-                    Image(u.face)
-                      .width(42)
-                      .height(42)
-                      .borderRadius(21)
-                      .objectFit(ImageFit.Cover)
-                      .backgroundColor(Tokens.surface2)
-                      .flexShrink(0)
+                    VerifiedAvatarView({
+                      srcUrl: u.face,
+                      avatarSize: 42,
+                      officialVerify: u.officialVerify ?? -1
+                    })
                     Column({ space: 3 }) {
                       Text(PrefsStore.formatUpName(u.mid, u.uname))
                         .fontSize(Tokens.fsBody)

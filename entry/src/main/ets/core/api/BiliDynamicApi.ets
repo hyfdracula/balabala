@@ -13,6 +13,7 @@ import {
 } from '../../common/DynamicUnreadPolicy';
 import { FollowedUpLabel } from '../../common/FollowedUpLabel';
 import { Format } from '../../common/Format';
+import { extractOfficialVerifyFromUserRaw } from '../../common/OfficialVerifyRules';
 import {
   CommentJumpLink,
   DynamicFeedItem,
@@ -600,6 +601,7 @@ function parseDynamicItem(raw: Record<string, Object>, depth: number = 0): Dynam
   const isPgcAuthor: boolean = authorType === 'AUTHOR_TYPE_PGC' ||
     (isPgcDynType && authorType !== 'AUTHOR_TYPE_NORMAL' && !isAuthorSpaceUrl);
   const authorMidVal: number = isPgcAuthor ? 0 : authorMidRaw;
+  const authorOfficialVerifyVal: number = !isPgcAuthor ? extractOfficialVerifyFromUserRaw(author).type : -1;
   const pubActionVal: string = author !== null ? asStr(author['pub_action']) : '';
   let videoBvid: string = '';
   let videoAid: number = 0;
@@ -1014,6 +1016,7 @@ function parseDynamicItem(raw: Record<string, Object>, depth: number = 0): Dynam
     authorMid: authorMidVal,
     authorName: authorNameVal,
     authorFace: authorFaceVal,
+    authorOfficialVerify: authorOfficialVerifyVal >= 0 ? authorOfficialVerifyVal : undefined,
     pubTime: author !== null ? asStr(author['pub_time']) : '',
     pubAction: pubActionVal,
     text: text,

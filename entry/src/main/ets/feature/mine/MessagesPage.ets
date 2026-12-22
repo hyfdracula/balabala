@@ -24,8 +24,10 @@ import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
+import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
+import { SubReplyLoadPrevBar } from '../../common/SubReplyLoadPrevBar';
 import { SubReplyRootBlock } from '../../common/SubReplyRootBlock';
 import { SubReplySortBar } from '../../common/SubReplySortBar';
 import {
@@ -86,7 +88,13 @@ import {
   shouldShowSubReplyPopupComposer,
   SubReplyBackStep
 } from '../../core/comment/SubReplyInputPolicy';
-import { buildCommentUpSpaceRoute, SUB_REPLY_SORT_DEFAULT } from '../../core/comment/CommentThreadHelpers';
+import {
+  buildCommentUpSpaceRoute,
+  CommentJumpMatch,
+  computeSubReplyTargetListIndex,
+  resolveCommentJumpMatch,
+  SUB_REPLY_SORT_DEFAULT
+} from '../../core/comment/CommentThreadHelpers';
 import { HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { avToBv, bvToAv } from '../../core/net/Md5';
@@ -411,6 +419,8 @@ export struct MessagesPage {
   @State private threadSubLoading: boolean = false;
   @State private threadLoadingMore: boolean = false;
   @State private threadHasMore: boolean = false;
+  @State private threadHasPrev: boolean = false;
+  @State private threadLoadingPrev: boolean = false;
   @State private threadSortMode: number = SUB_REPLY_SORT_DEFAULT;
   @State private threadHighlightRpid: string = '';
   @State private threadReplyTarget: CommentItem | null = null;
@@ -423,11 +433,19 @@ export struct MessagesPage {
   @State private threadSourceMsg: MessageFeedItem | null = null;
   private threadReqSeq: number = 0;
   private threadComposerFocusTimer: number = -1;
+  private threadScrollTimer: number = -1;
 
   private clearThreadComposerFocusTimer(): void {
     if (this.threadComposerFocusTimer >= 0) {
       clearTimeout(this.threadComposerFocusTimer);
       this.threadComposerFocusTimer = -1;
+    }
+  }
+
+  private clearThreadScrollTimer(): void {
+    if (this.threadScrollTimer >= 0) {
+      clearTimeout(this.threadScrollTimer);
+      this.threadScrollTimer = -1;
     }
   }
 
@@ -780,6 +798,7 @@ export struct MessagesPage {
     this.clearProgrammaticTimer();
     this.clearDragGuardTimer();
     this.clearThreadComposerFocusTimer();
+    this.clearThreadScrollTimer();
     this.threadCtrl.dispose();
   }
 
@@ -1202,6 +1221,9 @@ export struct MessagesPage {
     this.threadSubLoading = false;
     this.threadLoadingMore = false;
     this.threadHasMore = false;
+    this.threadHasPrev = false;
+    this.threadLoadingPrev = false;
+    this.clearThreadScrollTimer();
     this.threadSortMode = this.threadCtrl.bindExternalSubThread(SUB_REPLY_SORT_DEFAULT, 1);
     this.threadHighlightRpid = jump.targetRpid !== '' ? jump.targetRpid : jump.rootId;
     this.threadReplyTarget = null;
@@ -1224,26 +1246,23 @@ export struct MessagesPage {
       this.threadRoot = tr.root;
       this.threadReplies = tr.replies;
       this.threadHasMore = tr.hasMore;
+      this.threadHasPrev = tr.hasPrev === true;
+      this.threadLoadingPrev = false;
       this.threadSortMode = this.threadCtrl.bindExternalSubThread(SUB_REPLY_SORT_DEFAULT, 1);
-      let matchedIdx: number = -1;
-      let matchedSub: CommentItem | null = null;
-      if (this.threadHighlightRpid !== '' && this.threadHighlightRpid !== tr.root.rpid) {
-        for (let i = 0; i < tr.replies.length; i++) {
-          if (tr.replies[i].rpid === this.threadHighlightRpid) {
-            matchedIdx = i;
-            matchedSub = tr.replies[i];
-            break;
-          }
-        }
-      }
+      const match: CommentJumpMatch = resolveCommentJumpMatch(tr.replies, tr.root.rpid, this.threadHighlightRpid);
+      const matchedSub: CommentItem | null = match.matchedSub;
       this.threadReplyTarget = (matchedSub !== null && jump.autoReply !== false) ? matchedSub : null;
       this.threadComposerOpen = this.threadReplyTarget !== null && isSubReplyFabMode(this.subReplyInputMode);
-      if (matchedIdx >= 0) {
-        const targetIdx: number = matchedIdx + 1;
-        setTimeout(() => {
+      const targetIdx: number = computeSubReplyTargetListIndex(
+        tr.replies, tr.root.rpid, this.threadHighlightRpid, true, this.threadHasPrev && tr.replies.length > 0
+      );
+      if (targetIdx >= 0) {
+        this.clearThreadScrollTimer();
+        this.threadScrollTimer = setTimeout(() => {
+          this.threadScrollTimer = -1;
           if (!this.pageDisposed && this.threadSheetOpen) {
             try {
-              this.threadScroller.scrollToIndex(targetIdx, true, ScrollAlign.CENTER);
+              this.threadScroller.scrollToIndex(targetIdx, false, ScrollAlign.CENTER);
             } catch (_e) {
             }
           }
@@ -1256,14 +1275,18 @@ export struct MessagesPage {
     if (this.threadRoot === null) {
       return;
     }
+    this.clearThreadScrollTimer();
     this.threadCtrl.switchSubReplySort({
       root: this.threadRoot,
       nextMode: mode,
       fallbackUpMid: 0,
       getActiveRootRpid: (): string => this.threadRoot !== null ? this.threadRoot.rpid : '',
       onStart: (effectiveSort: number) => {
+        this.threadHighlightRpid = '';
         this.threadSortMode = effectiveSort;
         this.threadHasMore = true;
+        this.threadHasPrev = false;
+        this.threadLoadingPrev = false;
         this.threadLoadingMore = false;
         this.threadSubLoading = true;
         this.threadReplies = [];
@@ -1298,6 +1321,44 @@ export struct MessagesPage {
       },
       onFinish: () => {
         this.threadLoadingMore = false;
+      }
+    });
+  }
+
+  private loadPrevThreadReplies(): void {
+    if (this.threadRoot === null || this.threadLoading || this.threadSubLoading || this.threadLoadingPrev || !this.threadHasPrev) {
+      return;
+    }
+    const activeRootRpid: string = this.threadRoot.rpid;
+    void this.threadCtrl.loadPrevSubReplies({
+      root: this.threadRoot,
+      fallbackUpMid: 0,
+      getActiveRootRpid: (): string => this.threadRoot !== null ? this.threadRoot.rpid : '',
+      getCurrentList: (): CommentItem[] => this.threadReplies,
+      onStart: () => {
+        this.threadLoadingPrev = true;
+      },
+      onPrepended: (nextList: CommentItem[], _newlyFetched: CommentItem[], addedCount: number, hasPrev: boolean) => {
+        this.threadReplies = nextList;
+        this.threadHasPrev = hasPrev;
+        if (addedCount > 0) {
+          const leading: number = 1 + (hasPrev ? 1 : 0);
+          const boundaryIdx: number = leading + addedCount;
+          this.clearThreadScrollTimer();
+          this.threadScrollTimer = setTimeout(() => {
+            this.threadScrollTimer = -1;
+            if (!this.pageDisposed && this.threadSheetOpen &&
+              this.threadRoot !== null && this.threadRoot.rpid === activeRootRpid) {
+              try {
+                this.threadScroller.scrollToIndex(boundaryIdx, false, ScrollAlign.CENTER);
+              } catch (_e) {
+              }
+            }
+          }, 40);
+        }
+      },
+      onFinish: () => {
+        this.threadLoadingPrev = false;
       }
     });
   }
@@ -1427,6 +1488,8 @@ export struct MessagesPage {
             if (nextList.length > 0) {
               this.threadReplies = nextList;
               this.threadHasMore = hasMore;
+              this.threadHasPrev = false;
+              this.threadLoadingPrev = false;
             }
           }
         });
@@ -1586,20 +1649,31 @@ export struct MessagesPage {
             }
           }
 
+          if (this.threadHasPrev && this.threadReplies.length > 0) {
+            ListItem() {
+              SubReplyLoadPrevBar({
+                loading: this.threadLoadingPrev,
+                idPrefix: 'msg',
+                onLoadPrev: () => {
+                  this.loadPrevThreadReplies();
+                }
+              })
+            }
+          }
+
           ForEach(this.threadReplies, (c: CommentItem, idx: number) => {
             ListItem() {
               Row({ space: this.threadCommentSpacing().rowGap }) {
-                Image(c.avatar)
+                VerifiedAvatarView({
+                  srcUrl: c.avatar,
+                  avatarSize: this.threadCommentSpacing().avatarSize,
+                  officialVerify: c.officialVerify ?? -1,
+                  onTap: () => {
+                    this.openThreadCommentAuthorSpace(c);
+                  }
+                })
                   .id('msg_sub_avatar_' + c.rpid)
                   .accessibilityText('查看 ' + PrefsStore.formatUpName(c.mid, c.uname) + ' 的主页')
-                  .width(this.threadCommentSpacing().avatarSize)
-                  .height(this.threadCommentSpacing().avatarSize)
-                  .borderRadius(this.threadCommentSpacing().avatarSize / 2)
-                  .objectFit(ImageFit.Cover)
-                  .backgroundColor(Tokens.surface2)
-                  .onClick(() => {
-                    this.openThreadCommentAuthorSpace(c);
-                  })
                 Column({ space: this.threadCommentSpacing().contentGap }) {
                   Row({ space: 6 }) {
                     Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {

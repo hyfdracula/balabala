@@ -6,6 +6,7 @@ import { EmoteRichInput, EmoteRichInputController } from '../../common/EmoteRich
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { CommentTimestampBar, EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
+import { SubReplyLoadPrevBar } from '../../common/SubReplyLoadPrevBar';
 import { SubReplyRootBlock } from '../../common/SubReplyRootBlock';
 import { SubReplySortBar } from '../../common/SubReplySortBar';
 import {
@@ -67,6 +68,8 @@ export struct PlayerSubReplySheetView {
   @Prop subLoading: boolean = false;
   @Prop subLoadingMore: boolean = false;
   @Prop subHasMore: boolean = true;
+  @Prop subHasPrev: boolean = false;
+  @Prop subLoadingPrev: boolean = false;
   @Prop subSortMode: number = SUB_REPLY_SORT_DEFAULT;
   @Prop subForceShowRoot: boolean = false;
   @Prop highlightSubRpid: string = '';
@@ -113,6 +116,7 @@ export struct PlayerSubReplySheetView {
   onClearReplyTarget: () => void = () => {};
   onSelectSubSort: (mode: number) => void = () => {};
   onLoadMore: () => void = () => {};
+  onLoadPrev: () => void = () => {};
   onOpenDialog: (c: CommentItem) => void = () => {};
   onCloseDialog: () => void = () => {};
   onLoadMoreDialog: () => void = () => {};
@@ -433,6 +437,17 @@ export struct PlayerSubReplySheetView {
               .alignItems(HorizontalAlign.Center)
             }
           }
+          if (this.subHasPrev && this.subReplies.length > 0) {
+            ListItem() {
+              SubReplyLoadPrevBar({
+                loading: this.subLoadingPrev,
+                idPrefix: 'player',
+                onLoadPrev: () => {
+                  this.onLoadPrev();
+                }
+              })
+            }
+          }
           ForEach(this.subReplies, (c: CommentItem, sIdx: number) => {
             ListItem() {
               if (this.isAiFoldedFn(c, 'sub_' + c.rpid) && c.rpid !== this.highlightSubRpid) {
@@ -454,6 +469,7 @@ export struct PlayerSubReplySheetView {
                   CachedAvatarImage({
                     srcUrl: c.avatar,
                     avatarSize: this.subSpacing().avatarSize,
+                    officialVerify: c.officialVerify ?? -1,
                     onTap: () => {
                       this.onOpenUpSpace(c);
                     }
@@ -880,6 +896,7 @@ export struct PlayerSubReplySheetView {
                           CachedAvatarImage({
                             srcUrl: dc.avatar,
                             avatarSize: this.dialogSpacing().avatarSize,
+                            officialVerify: dc.officialVerify ?? -1,
                             onTap: () => {
                               this.onOpenUpSpace(dc);
                             }

@@ -15,7 +15,10 @@ import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { MainCommentEmptyStateView, MainCommentPaginationFooter } from '../../common/MainCommentStateViews';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
+import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
+import { extractOfficialVerifyFromUserRaw } from '../../common/OfficialVerifyRules';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
+import { SubReplyLoadPrevBar } from '../../common/SubReplyLoadPrevBar';
 import { SubReplyPreviewCard } from '../../common/SubReplyPreviewCard';
 import { SubReplyRootBlock } from '../../common/SubReplyRootBlock';
 import { SubReplySortBar } from '../../common/SubReplySortBar';
@@ -92,6 +95,8 @@ import {
   cloneCommentWithReplyDelta,
   cloneCommentWithUpdates,
   CommentJumpMatch,
+  computeSubReplyScrollDelayMs,
+  computeSubReplyTargetListIndex,
   formatSubReplyContent,
   hasOwnerReplied,
   MAIN_COMMENT_SCROLL_PRELOAD_VP,
@@ -203,6 +208,7 @@ export struct ArticleDetailPage {
   @State private authorName: string = '';
   @State private authorMid: number = 0;
   @State private authorFace: string = '';
+  @State private authorOfficialVerify: number = -1;
   @State private pubTimeText: string = '';
   @State private likeCount: number = 0;
   @State private liked: boolean = false;
@@ -235,6 +241,8 @@ export struct ArticleDetailPage {
   @State private subLoading: boolean = false;
   @State private subLoadingMore: boolean = false;
   @State private subHasMore: boolean = true;
+  @State private subHasPrev: boolean = false;
+  @State private subLoadingPrev: boolean = false;
   @State private subSortMode: number = SUB_REPLY_SORT_DEFAULT;
   @State private subReplyTarget: CommentItem | null = null;
   @State private subReplyDraft: string = '';
@@ -260,11 +268,19 @@ export struct ArticleDetailPage {
   private readonly subInputCtrl: EmoteRichInputController = new EmoteRichInputController();
   private lastCommentLinkTapAt: number = 0;
   private subComposerFocusTimer: number = -1;
+  private subScrollTimer: number = -1;
 
   private clearSubComposerFocusTimer(): void {
     if (this.subComposerFocusTimer >= 0) {
       clearTimeout(this.subComposerFocusTimer);
       this.subComposerFocusTimer = -1;
+    }
+  }
+
+  private clearSubScrollTimer(): void {
+    if (this.subScrollTimer >= 0) {
+      clearTimeout(this.subScrollTimer);
+      this.subScrollTimer = -1;
     }
   }
 
@@ -346,6 +362,7 @@ export struct ArticleDetailPage {
   aboutToDisappear(): void {
     this.pageDisposed = true;
     this.clearSubComposerFocusTimer();
+    this.clearSubScrollTimer();
     resetCommentTapGuard(this.copyTapGuard);
     KeyboardShortcuts.unregisterBackHandler(this.shortcutId);
     this.threadCtrl.dispose();
@@ -567,6 +584,8 @@ export struct ArticleDetailPage {
     this.subSortMode = this.threadCtrl.bindExternalSubThread(SUB_REPLY_SORT_DEFAULT, 1);
     this.subReplies = thread.replies;
     this.subHasMore = thread.hasMore;
+    this.subHasPrev = thread.hasPrev === true;
+    this.subLoadingPrev = false;
     this.subLoadingMore = false;
     this.subLoading = false;
     this.subReplyDraft = '';
@@ -574,17 +593,20 @@ export struct ArticleDetailPage {
     this.subReplyUploading = false;
     this.subEmoteOpen = false;
     const match: CommentJumpMatch = resolveCommentJumpMatch(thread.replies, rootItem.rpid, targetId);
-    const matchedIdx: number = match.matchedIdx;
     const matchedSub: CommentItem | null = match.matchedSub;
     this.subReplyTarget = (matchedSub !== null && jump.autoReply !== false) ? matchedSub : null;
     this.subComposerOpen = this.subReplyTarget !== null && isSubReplyFabMode(this.subReplyInputMode);
     this.subSheetOpen = true;
-    if (matchedIdx >= 0) {
-      const targetListIdx: number = matchedIdx + 1;
-      setTimeout(() => {
+    const targetListIdx: number = computeSubReplyTargetListIndex(
+      thread.replies, rootItem.rpid, targetId, true, this.subHasPrev
+    );
+    if (targetListIdx >= 0) {
+      this.clearSubScrollTimer();
+      this.subScrollTimer = setTimeout(() => {
+        this.subScrollTimer = -1;
         if (!this.pageDisposed && this.subSheetOpen) {
           try {
-            this.subListScroller.scrollToIndex(targetListIdx, true, ScrollAlign.CENTER);
+            this.subListScroller.scrollToIndex(targetListIdx, false, ScrollAlign.CENTER);
           } catch (_e) {
           }
         }
@@ -732,6 +754,7 @@ export struct ArticleDetailPage {
             this.authorName = asStr(ma['name']);
             this.authorMid = asNum(ma['mid']);
             this.authorFace = Format.imgUrl(asStr(ma['face']), 120);
+            this.authorOfficialVerify = extractOfficialVerifyFromUserRaw(ma).type;
             this.pubTimeText = asStr(ma['pub_time']);
           }
         } else if (mType === 'MODULE_TYPE_TOP') {
@@ -952,6 +975,10 @@ export struct ArticleDetailPage {
         if (af !== '') {
           this.authorFace = af;
         }
+        const ov: number = extractOfficialVerifyFromUserRaw(auth).type;
+        if (ov >= 0) {
+          this.authorOfficialVerify = ov;
+        }
       }
       const pubSec: number = asNum(viewData['publish_time']) || asNum(viewData['ctime']);
       if (pubSec > 0 && this.pubTimeText === '') {
@@ -1162,10 +1189,15 @@ export struct ArticleDetailPage {
     }
   }
 
-  private openSubReplies(c: CommentItem, preserveSort: boolean = false): void {
+  private openSubReplies(c: CommentItem, preserveSort: boolean = false, targetSub?: CommentItem): void {
     Haptics.tap();
+    this.clearSubScrollTimer();
+    const anchorRpid: string = (targetSub !== undefined && targetSub.rpid !== '' && targetSub.rpid !== c.rpid)
+      ? targetSub.rpid : '';
     this.subForceShowRoot = false;
-    this.highlightSubRpid = '';
+    this.highlightSubRpid = anchorRpid;
+    this.subHasPrev = false;
+    this.subLoadingPrev = false;
     this.subTarget = c;
     this.subReplyTarget = null;
     this.subReplyDraft = '';
@@ -1176,6 +1208,7 @@ export struct ArticleDetailPage {
     this.clearSubComposerFocusTimer();
     this.subReplies = HomeFilterEngine.filterLocalBlockedComments(c.subReplies.slice());
     const wasSubSheetOpen: boolean = this.subSheetOpen;
+    const openedAtMs: number = Date.now();
     this.subSheetOpen = true;
     if (wasSubSheetOpen) {
       try {
@@ -1187,19 +1220,45 @@ export struct ArticleDetailPage {
       root: c,
       fallbackUpMid: this.authorMid,
       preserveSort: preserveSort,
+      anchorRpid: anchorRpid,
       getActiveRootRpid: (): string => this.subTarget !== null ? this.subTarget.rpid : '',
       onStart: (effectiveSort: number) => {
         this.subSortMode = effectiveSort;
         this.subHasMore = true;
+        this.subHasPrev = false;
+        this.subLoadingPrev = false;
         this.subLoadingMore = false;
         this.subLoading = true;
       },
-      onResult: (list: CommentItem[], hasMore: boolean, _effectiveSort: number, fetchOk?: boolean) => {
+      onResult: (list: CommentItem[], hasMore: boolean, _effectiveSort: number, fetchOk?: boolean, hasPrev?: boolean) => {
         if (list.length > 0 || fetchOk === true) {
           this.subReplies = list;
         }
         this.subHasMore = hasMore;
+        this.subHasPrev = hasPrev === true;
         this.subLoading = false;
+        if (anchorRpid !== '') {
+          const showRoot: boolean = shouldShowSubReplyRoot(true, this.subForceShowRoot, this.subReplyShowRoot);
+          const targetIdx: number = computeSubReplyTargetListIndex(
+            this.subReplies, c.rpid, anchorRpid, showRoot, this.subHasPrev && this.subReplies.length > 0
+          );
+          if (targetIdx >= 0) {
+            this.clearSubScrollTimer();
+            const delayMs: number = computeSubReplyScrollDelayMs(wasSubSheetOpen, openedAtMs, Date.now());
+            this.subScrollTimer = setTimeout(() => {
+              this.subScrollTimer = -1;
+              if (!this.pageDisposed && this.subSheetOpen &&
+                this.subTarget !== null && this.subTarget.rpid === c.rpid) {
+                try {
+                  this.subListScroller.scrollToIndex(targetIdx, false, ScrollAlign.CENTER);
+                } catch (_e) {
+                }
+              }
+            }, delayMs);
+          } else {
+            this.highlightSubRpid = '';
+          }
+        }
       }
     });
   }
@@ -1208,14 +1267,18 @@ export struct ArticleDetailPage {
     if (this.subTarget === null) {
       return;
     }
+    this.clearSubScrollTimer();
     this.threadCtrl.switchSubReplySort({
       root: this.subTarget,
       nextMode: mode,
       fallbackUpMid: this.authorMid,
       getActiveRootRpid: (): string => this.subTarget !== null ? this.subTarget.rpid : '',
       onStart: (effectiveSort: number) => {
+        this.highlightSubRpid = '';
         this.subSortMode = effectiveSort;
         this.subHasMore = true;
+        this.subHasPrev = false;
+        this.subLoadingPrev = false;
         this.subLoadingMore = false;
         this.subLoading = true;
         this.subReplies = [];
@@ -1250,6 +1313,45 @@ export struct ArticleDetailPage {
       },
       onFinish: () => {
         this.subLoadingMore = false;
+      }
+    });
+  }
+
+  private loadPrevSubReplies(): void {
+    if (this.subTarget === null || this.subLoading || this.subLoadingPrev || !this.subHasPrev) {
+      return;
+    }
+    const activeRootRpid: string = this.subTarget.rpid;
+    void this.threadCtrl.loadPrevSubReplies({
+      root: this.subTarget,
+      fallbackUpMid: this.authorMid,
+      getActiveRootRpid: (): string => this.subTarget !== null ? this.subTarget.rpid : '',
+      getCurrentList: (): CommentItem[] => this.subReplies,
+      onStart: () => {
+        this.subLoadingPrev = true;
+      },
+      onPrepended: (nextList: CommentItem[], _newlyFetched: CommentItem[], addedCount: number, hasPrev: boolean) => {
+        this.subReplies = nextList;
+        this.subHasPrev = hasPrev;
+        if (addedCount > 0) {
+          const showRoot: boolean = shouldShowSubReplyRoot(true, this.subForceShowRoot, this.subReplyShowRoot);
+          const leading: number = (showRoot ? 1 : 0) + (hasPrev ? 1 : 0);
+          const boundaryIdx: number = leading + addedCount;
+          this.clearSubScrollTimer();
+          this.subScrollTimer = setTimeout(() => {
+            this.subScrollTimer = -1;
+            if (!this.pageDisposed && this.subSheetOpen &&
+              this.subTarget !== null && this.subTarget.rpid === activeRootRpid) {
+              try {
+                this.subListScroller.scrollToIndex(boundaryIdx, false, ScrollAlign.CENTER);
+              } catch (_e) {
+              }
+            }
+          }, 40);
+        }
+      },
+      onFinish: () => {
+        this.subLoadingPrev = false;
       }
     });
   }
@@ -1292,6 +1394,8 @@ export struct ArticleDetailPage {
           if (nextList.length > 0) {
             this.subReplies = nextList;
             this.subHasMore = hasMore;
+            this.subHasPrev = false;
+            this.subLoadingPrev = false;
           }
         }
       });
@@ -1504,20 +1608,30 @@ export struct ArticleDetailPage {
               .alignItems(HorizontalAlign.Center)
             }
           }
+          if (this.subHasPrev && this.subReplies.length > 0) {
+            ListItem() {
+              SubReplyLoadPrevBar({
+                loading: this.subLoadingPrev,
+                idPrefix: 'article',
+                onLoadPrev: () => {
+                  this.loadPrevSubReplies();
+                }
+              })
+            }
+          }
           ForEach(this.subReplies, (c: CommentItem, sIdx: number) => {
             ListItem() {
               Row({ space: this.subCommentSpacing().rowGap }) {
-                Image(c.avatar)
+                VerifiedAvatarView({
+                  srcUrl: c.avatar,
+                  avatarSize: this.subCommentSpacing().avatarSize,
+                  officialVerify: c.officialVerify ?? -1,
+                  onTap: () => {
+                    this.openCommentAuthorSpace(c, true);
+                  }
+                })
                   .id('article_sub_avatar_' + c.rpid)
                   .accessibilityText('查看 ' + PrefsStore.formatUpName(c.mid, c.uname) + ' 的主页')
-                  .width(this.subCommentSpacing().avatarSize)
-                  .height(this.subCommentSpacing().avatarSize)
-                  .borderRadius(this.subCommentSpacing().avatarSize / 2)
-                  .objectFit(ImageFit.Cover)
-                  .backgroundColor(Tokens.surface2)
-                  .onClick(() => {
-                    this.openCommentAuthorSpace(c, true);
-                  })
                 Column({ space: this.subCommentSpacing().contentGap }) {
                   Row({ space: 6 }) {
                     Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
@@ -1969,12 +2083,11 @@ export struct ArticleDetailPage {
               if (this.authorName !== '') {
                 Row({ space: 10 }) {
                   if (this.authorFace !== '') {
-                    Image(this.authorFace)
-                      .width(36)
-                      .height(36)
-                      .borderRadius(18)
-                      .objectFit(ImageFit.Cover)
-                      .backgroundColor(Tokens.surface2)
+                    VerifiedAvatarView({
+                      srcUrl: this.authorFace,
+                      avatarSize: 36,
+                      officialVerify: this.authorOfficialVerify
+                    })
                   }
                   Column({ space: 2 }) {
                     Text(PrefsStore.formatUpName(this.authorMid, this.authorName))
@@ -2180,17 +2293,16 @@ export struct ArticleDetailPage {
                       })
                     } else {
                     Row({ space: this.mainCommentSpacing().rowGap }) {
-                      Image(c.avatar)
+                      VerifiedAvatarView({
+                        srcUrl: c.avatar,
+                        avatarSize: this.mainCommentSpacing().avatarSize,
+                        officialVerify: c.officialVerify ?? -1,
+                        onTap: () => {
+                          this.openCommentAuthorSpace(c, false);
+                        }
+                      })
                         .id('article_comment_avatar_' + c.rpid)
                         .accessibilityText('查看 ' + PrefsStore.formatUpName(c.mid, c.uname) + ' 的主页')
-                        .width(this.mainCommentSpacing().avatarSize)
-                        .height(this.mainCommentSpacing().avatarSize)
-                        .borderRadius(this.mainCommentSpacing().avatarSize / 2)
-                        .objectFit(ImageFit.Cover)
-                        .backgroundColor(Tokens.surface2)
-                        .onClick(() => {
-                          this.openCommentAuthorSpace(c, false);
-                        })
                       Column({ space: this.mainCommentSpacing().contentGap }) {
                         Row({ space: 6 }) {
                           Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
@@ -2370,8 +2482,8 @@ export struct ArticleDetailPage {
                             upReplied: this.hasArticleUpReplied(c),
                             ownerMid: this.authorMid,
                             idPrefix: 'article_comment',
-                            onOpenSubReplies: () => {
-                              this.openSubReplies(c);
+                            onOpenSubReplies: (targetSub?: CommentItem) => {
+                              this.openSubReplies(c, false, targetSub);
                             }
                           })
                         }

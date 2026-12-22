@@ -1498,9 +1498,21 @@ export class BiliVideoApi {
     page: number = 1,
     fallbackUpMid: number = 0,
     extraUpMids?: number[],
+    sortOverride?: number,
+    anchorRpid: string = ''
+  ): Promise<CommentItem[]> {
+    return await BiliCommentApi.fetchSubComments(oid, type, rootRpid, page, fallbackUpMid, extraUpMids, sortOverride, anchorRpid);
+  }
+
+  static async fetchPrevSubComments(
+    oid: string,
+    type: number,
+    rootRpid: string,
+    fallbackUpMid: number = 0,
+    extraUpMids?: number[],
     sortOverride?: number
   ): Promise<CommentItem[]> {
-    return await BiliCommentApi.fetchSubComments(oid, type, rootRpid, page, fallbackUpMid, extraUpMids, sortOverride);
+    return await BiliCommentApi.fetchPrevSubComments(oid, type, rootRpid, fallbackUpMid, extraUpMids, sortOverride);
   }
 
   static getLastSubCommentsHasMore(
@@ -1510,6 +1522,15 @@ export class BiliVideoApi {
     sortOverride?: number
   ): boolean {
     return BiliCommentApi.getLastSubCommentsHasMore(oid, type, rootRpid, sortOverride);
+  }
+
+  static getLastSubCommentsHasPrev(
+    oid: string,
+    type: number,
+    rootRpid: string,
+    sortOverride?: number
+  ): boolean {
+    return BiliCommentApi.getLastSubCommentsHasPrev(oid, type, rootRpid, sortOverride);
   }
 
   static getLastSubCommentsOk(

@@ -22,6 +22,7 @@ import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { GLASS_STRENGTH_DEFAULT, Mat, PLAYER_GLASS_TIER_DEFAULT, PlayerGlassTier } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion } from '../../common/Motion';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
+import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { SafeArea } from '../../common/SafeArea';
 import { SmartGrip } from '../../common/SmartGrip';
 import { StorageKeys } from '../../common/StorageKeys';
@@ -215,6 +216,9 @@ import {
   StorySponsorSheetHost,
   StorySponsorTrackOverlay
 } from './StorySponsorView';
+import {
+  VideoFrameCaptureHelper
+} from '../../core/player/VideoFrameCaptureHelper';
 import {
   StoryActionCountStore,
   storyBuildActionAccessibility,
@@ -536,6 +540,10 @@ export struct StoryPage {
   private dataSource: StoryFeedDataSource = new StoryFeedDataSource();
   private slots: Map<string, StoryPlayerSlot> = new Map<string, StoryPlayerSlot>();
   private resolvedFaces: Map<string, string> = new Map<string, string>();
+  private resolvedOwnerOfficialVerify: Map<number, number> = new Map<number, number>();
+  private ownerOfficialFetchingMids: Set<number> = new Set<number>();
+  private capturingVideoFrame: boolean = false;
+  private captureSheetTimer: number = -1;
   private resolvedViews: Map<string, number> = new Map<string, number>();
   private actionCounts: StoryActionCountStore = new StoryActionCountStore();
   private detailFetchInFlight: Map<string, Promise<VideoDetailModel | null>> = new Map<string, Promise<VideoDetailModel | null>>();
@@ -678,6 +686,93 @@ export struct StoryPage {
       return '';
     }
     return this.avatarOrigFallbackIds.has(item.id) ? Format.origImgUrl(rawFace) : rawFace;
+  }
+
+  private ensureOwnerOfficialVerify(mid: number): void {
+    if (this.pageDisposed || mid <= 0) {
+      return;
+    }
+    const cleanMid: number = Math.floor(mid);
+    if (this.resolvedOwnerOfficialVerify.has(cleanMid) || this.ownerOfficialFetchingMids.has(cleanMid)) {
+      return;
+    }
+    this.ownerOfficialFetchingMids.add(cleanMid);
+    void BiliUserApi.fetchOwnerCardStats(cleanMid).then((stats: OwnerCardStats | null) => {
+      if (this.pageDisposed || stats === null) {
+        return;
+      }
+      const nextOv: number = stats.officialVerify ?? -1;
+      const prevOv: number = this.resolvedOwnerOfficialVerify.get(cleanMid) ?? -1;
+      this.resolvedOwnerOfficialVerify.set(cleanMid, nextOv);
+      if (nextOv !== prevOv) {
+        this.bumpItemMetaRev();
+      }
+    }).finally(() => {
+      this.ownerOfficialFetchingMids.delete(cleanMid);
+    });
+  }
+
+  private slideOwnerOfficialVerify(item: VideoCardItem, _rev: number): number {
+    if (_rev < 0 || item.ownerMid <= 0) {
+      return -1;
+    }
+    return this.resolvedOwnerOfficialVerify.get(item.ownerMid) ?? -1;
+  }
+
+  private clearCaptureSheetTimer(): void {
+    if (this.captureSheetTimer >= 0) {
+      clearTimeout(this.captureSheetTimer);
+      this.captureSheetTimer = -1;
+    }
+  }
+
+  private async captureCurrentStoryFrame(): Promise<void> {
+    const item: VideoCardItem | null = this.currentItem();
+    const slot: StoryPlayerSlot | null = this.activeSlot();
+    const primarySid: string = slot !== null ? slot.surfaceId : '';
+    const fallbackSid: string = slot !== null ? this.effectiveSlotSurfaceId(slot) : '';
+    const bvid: string = item !== null ? this.resolveItemBvid(item) : '';
+    await VideoFrameCaptureHelper.runCaptureFlow({
+      guard: {
+        pageDisposed: this.pageDisposed,
+        inFlight: this.capturingVideoFrame,
+        audioOnlyMode: false,
+        dataSaverHold: false,
+        cellularConfirmHold: false,
+        firstFrameReady: slot !== null && slot.firstFrameReady,
+        surfaceId: primarySid !== '' ? primarySid : fallbackSid
+      },
+      request: {
+        surfaceId: primarySid !== '' ? primarySid : fallbackSid,
+        fallbackSurfaceId: fallbackSid,
+        videoW: slot !== null ? slot.videoW : 0,
+        videoH: slot !== null ? slot.videoH : 0,
+        videoMirrored: false,
+        vrModeActive: slot !== null && slot.vrActive,
+        title: item !== null ? item.title : '',
+        mediaId: bvid !== '' ? bvid : (item !== null && item.aid > 0 ? ('av' + String(item.aid)) : ''),
+        positionMs: slot !== null ? slot.currentMs : this.currentMs
+      },
+      isPageDisposed: (): boolean => this.pageDisposed,
+      setInFlight: (busy: boolean) => {
+        this.capturingVideoFrame = busy;
+      },
+      emptyFrameMessage: this.isBuffering || !this.isPlaying
+        ? '画面正在切换或缓冲中，请出帧后重试'
+        : '截取当前视频帧失败，请稍后重试',
+      emptyFrameIsInfo: true,
+      dismissSheetBeforeSave: this.moreSheetOpen,
+      onDismissSheet: () => {
+        this.moreSheetOpen = false;
+      },
+      scheduleDelayedSave: (delayMs: number, run: () => void) => {
+        this.clearCaptureSheetTimer();
+        this.captureSheetTimer = setTimeout(() => {
+          this.captureSheetTimer = -1;
+          run();
+        }, delayMs);
+      }
+    });
   }
 
   private slideViewCount(item: VideoCardItem, _rev: number): number {
@@ -889,6 +984,7 @@ export struct StoryPage {
       } else if (BiliHttp.hasLoginCookie() && !this.ownerFollowSyncedMids.has(resolvedOwnerMidNow)) {
         this.syncOwnerFollowFallback(resolvedOwnerMidNow, false);
       }
+      this.ensureOwnerOfficialVerify(resolvedOwnerMidNow);
     }
   }
 
@@ -896,6 +992,9 @@ export struct StoryPage {
   private ensureSlideMeta(item: VideoCardItem | null, warmDetailTask: Promise<VideoDetailModel | null> | null = null): void {
     if (item === null || this.pageDisposed) {
       return;
+    }
+    if (item.ownerMid > 0) {
+      this.ensureOwnerOfficialVerify(item.ownerMid);
     }
     const hasFace: boolean = this.slideOwnerFace(item, this.itemMetaRev) !== '';
     const hasViews: boolean = this.slideViewCount(item, this.itemMetaRev) > 0;
@@ -936,9 +1035,14 @@ export struct StoryPage {
         }
         if (this.slideOwnerFace(item, this.itemMetaRev) === '' && item.ownerMid > 0) {
           const upInfo: UpSpaceInfo | null = await BiliUserApi.fetchUpSpaceInfo(item.ownerMid);
-          if (!this.pageDisposed && upInfo !== null && upInfo.face !== '') {
-            item.ownerFace = upInfo.face;
-            this.resolvedFaces.set(item.id, upInfo.face);
+          if (!this.pageDisposed && upInfo !== null) {
+            if (upInfo.officialVerify !== undefined && upInfo.officialVerify >= 0) {
+              this.resolvedOwnerOfficialVerify.set(item.ownerMid, upInfo.officialVerify);
+            }
+            if (upInfo.face !== '') {
+              item.ownerFace = upInfo.face;
+              this.resolvedFaces.set(item.id, upInfo.face);
+            }
             this.bumpItemMetaRev();
           }
         }
@@ -4580,6 +4684,8 @@ export struct StoryPage {
     PrefsStore.flushRecentSeenImmediate();
     this.pageActive = false;
     this.pageDisposed = true;
+    this.capturingVideoFrame = false;
+    this.clearCaptureSheetTimer();
     this.clearHeroTimers();
     this.releaseHeroPopSnap();
     if (this.navDestId !== '' || this.heroHandlerObj !== null) {
@@ -5120,6 +5226,13 @@ export struct StoryPage {
     void BiliUserApi.fetchOwnerCardStats(mid).then((stats: OwnerCardStats | null) => {
       if (this.pageDisposed || !BiliHttp.hasLoginCookie()) {
         return;
+      }
+      if (stats !== null && stats.officialVerify !== undefined) {
+        const prevOv: number = this.resolvedOwnerOfficialVerify.get(mid) ?? -1;
+        if (prevOv !== stats.officialVerify) {
+          this.resolvedOwnerOfficialVerify.set(mid, stats.officialVerify);
+          this.bumpItemMetaRev();
+        }
       }
       if (stats !== null && stats.hasFollowState) {
         if ((this.ownerFollowRev.get(mid) ?? 0) === reqRev && !this.isFollowPending(mid)) {
@@ -6547,6 +6660,7 @@ export struct StoryPage {
       onOpenDetail: () => { this.moreSheetOpen = false; this.openDetailCurrent(); },
       onOpenLandscapeFullscreen: () => { this.moreSheetOpen = false; this.openLandscapeFullscreenCurrent(); },
       onOpenMusicPlayer: () => { this.moreSheetOpen = false; this.handoffCurrentToMusicPlayer(); },
+      onCaptureVideoFrame: () => { void this.captureCurrentStoryFrame(); },
       onOpenQuality: () => { this.moreSheetOpen = false; this.qualitySheetOpen = true; },
       onOpenSubtitle: () => { this.moreSheetOpen = false; this.subtitleSheetOpen = true; },
       onOpenSponsor: () => { this.moreSheetOpen = false; this.sponsorSheetOpen = true; },
@@ -7392,30 +7506,20 @@ export struct StoryPage {
                     }
                     Row({ space: 8 }) {
                       Row({ space: 8 }) {
-                        if (this.slideOwnerFace(item, this.itemMetaRev) !== '') {
-                          Image(this.slideOwnerFace(item, this.itemMetaRev))
-                            .width(32)
-                            .height(32)
-                            .borderRadius(16)
-                            .objectFit(ImageFit.Cover)
-                            .backgroundColor('#33FFFFFF')
-                            .border({ width: 1.5, color: '#CCFFFFFF' })
-                            .flexShrink(0)
-                            .onError(() => {
-                              this.handleAvatarLoadError(item.id, this.slideOwnerFace(item, this.itemMetaRev));
-                            })
-                        } else if (this.slideOwnerName(item, this.itemMetaRev) !== '') {
-                          Stack({ alignContent: Alignment.Center }) {
-                            SymbolGlyph($r('sys.symbol.person_fill'))
-                              .fontSize(16)
-                              .fontColor(['#CCFFFFFF'])
-                          }
-                          .width(32)
-                          .height(32)
-                          .borderRadius(16)
-                          .backgroundColor('#33FFFFFF')
-                          .border({ width: 1.5, color: '#CCFFFFFF' })
-                          .flexShrink(0)
+                        if (this.slideOwnerFace(item, this.itemMetaRev) !== '' || this.slideOwnerName(item, this.itemMetaRev) !== '') {
+                          VerifiedAvatarView({
+                            srcUrl: this.slideOwnerFace(item, this.itemMetaRev),
+                            avatarSize: 32,
+                            officialVerify: this.slideOwnerOfficialVerify(item, this.itemMetaRev),
+                            ringWidth: 1.5,
+                            ringColor: '#CCFFFFFF',
+                            onDarkSurface: true,
+                            onImgError: () => {
+                              if (this.slideOwnerFace(item, this.itemMetaRev) !== '') {
+                                this.handleAvatarLoadError(item.id, this.slideOwnerFace(item, this.itemMetaRev));
+                              }
+                            }
+                          })
                         }
                         if (this.slideOwnerName(item, this.itemMetaRev) !== '') {
                           Text('@' + this.slideOwnerName(item, this.itemMetaRev))

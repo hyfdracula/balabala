@@ -96,6 +96,29 @@ export interface PlayerGravityAutoFsDecision {
   nextGravitySuppressedTarget: PlayerPendingManualOrient;
 }
 
+export interface PlayerModalCloseAutoFsInput {
+  winW: number;
+  winH: number;
+  nowMs: number;
+  isFullscreen: boolean;
+  screenLocked: boolean;
+  isLargeScreen: boolean;
+  canAutoRotate: boolean;
+  hasBlockingModal: boolean;
+  isPortraitFsPreferred: boolean;
+  modalBlockedOrientFlip: boolean;
+  lastWinLandscape: boolean;
+  pendingManualOrient: PlayerPendingManualOrient;
+  autoRotateSuppressUntil: number;
+  foldTransitionSuppressUntil: number;
+}
+
+export interface PlayerModalCloseAutoFsDecision {
+  action: PlayerWindowAutoFsAction;
+  nextLastWinLandscape: boolean;
+  clearModalBlockedFlip: boolean;
+}
+
 /** 判定当前播放会话是否具备横屏旋转自动全屏资格（竖屏流、多窗与大屏未开启开关时一律不自动抢切）。 */
 export function playerCanAutoRotateFullscreen(input: PlayerAutoRotateCapInput): boolean {
   if (!input.autoRotatePlayer || input.isPortraitVideo || input.isMultiWindow) {
@@ -332,5 +355,72 @@ export function resolvePlayerGravityAutoFullscreen(
     action: 'noop',
     landscapeInverted: false,
     nextGravitySuppressedTarget: nextSuppressed
+  };
+}
+
+/**
+ * 阻塞弹窗（清晰度 / 播放工具箱 / 弹幕设置 / 发送弹幕 / 粉丝牌 / 投屏等）关闭后的横竖屏全屏补同步决策：
+ * - 若弹窗关闭时仍有其他弹窗或弹窗切换过渡在途（`hasBlockingModal === true`），保留 `modalBlockedOrientFlip` 暂不触发；
+ * - 直板机/折叠外屏若已处于横屏且非全屏，关闭弹窗后立刻补进全屏，杜绝滞留在横屏非全屏挤扁聊天室/详情页；
+ * - 若弹窗打开期间窗口由横屏全屏旋回竖屏（`modalBlockedOrientFlip === true`），关闭弹窗后按未锁屏且非竖屏全屏偏好补退全屏，
+ *   避免直板机/大屏卡在竖屏全屏上下大黑边态。
+ */
+export function resolvePlayerAutoFullscreenAfterModalClose(
+  input: PlayerModalCloseAutoFsInput
+): PlayerModalCloseAutoFsDecision {
+  if (!Number.isFinite(input.winW) || !Number.isFinite(input.winH) || input.winW <= 0 || input.winH <= 0) {
+    return {
+      action: 'noop',
+      nextLastWinLandscape: input.lastWinLandscape,
+      clearModalBlockedFlip: false
+    };
+  }
+  if (input.hasBlockingModal) {
+    return {
+      action: 'noop',
+      nextLastWinLandscape: input.lastWinLandscape,
+      clearModalBlockedFlip: false
+    };
+  }
+  const isNowLandscape: boolean = input.winW > input.winH;
+  if (!input.canAutoRotate || input.nowMs < input.foldTransitionSuppressUntil) {
+    return {
+      action: 'noop',
+      nextLastWinLandscape: isNowLandscape,
+      clearModalBlockedFlip: true
+    };
+  }
+  if (input.pendingManualOrient !== '' && input.nowMs < input.autoRotateSuppressUntil) {
+    const manualInFlight: boolean =
+      (input.pendingManualOrient === 'landscape' && !isNowLandscape) ||
+      (input.pendingManualOrient === 'portrait' && isNowLandscape);
+    if (manualInFlight) {
+      return {
+        action: 'noop',
+        nextLastWinLandscape: isNowLandscape,
+        clearModalBlockedFlip: true
+      };
+    }
+  }
+  if (isNowLandscape && !input.isFullscreen) {
+    if (!input.isLargeScreen || input.modalBlockedOrientFlip) {
+      return {
+        action: 'enter',
+        nextLastWinLandscape: isNowLandscape,
+        clearModalBlockedFlip: true
+      };
+    }
+  } else if (!isNowLandscape && input.isFullscreen && !input.screenLocked &&
+    !input.isPortraitFsPreferred && input.modalBlockedOrientFlip) {
+    return {
+      action: 'exit',
+      nextLastWinLandscape: isNowLandscape,
+      clearModalBlockedFlip: true
+    };
+  }
+  return {
+    action: 'noop',
+    nextLastWinLandscape: isNowLandscape,
+    clearModalBlockedFlip: true
   };
 }

@@ -160,6 +160,7 @@ export class SafeArea {
   private static playerScreenLocked: boolean = false;
   private static playerOrientationTokens: Set<string> = new Set<string>();
   private static onPlayerScopeEmptyHook: (() => void) | null = null;
+  private static onRotationFinishedHook: (() => void) | null = null;
   private static gravityOwnerToken: string = '';
   private static gravityCallback: ((orient: DeviceGravityOrient) => void) | null = null;
   private static gravitySensorMode: string = 'none'; // 'none' | 'gravity' | 'accel'
@@ -829,10 +830,13 @@ export class SafeArea {
   private static markRotationFinished(): void {
     const wasRotating: boolean = SafeArea.rotationInProgress;
     SafeArea.rotationInProgress = false;
+    SafeArea.clearRotationGuardTimer();
+    if (wasRotating && SafeArea.onRotationFinishedHook !== null) {
+      SafeArea.onRotationFinishedHook();
+    }
     if (AppStorage.get<boolean>('windowRotating') !== false) {
       AppStorage.setOrCreate('windowRotating', false);
     }
-    SafeArea.clearRotationGuardTimer();
     const win: window.Window | null = SafeArea.mainWin;
     if (win === null) {
       SafeArea.pendingPostRotateExitRestore = false;
@@ -891,6 +895,10 @@ export class SafeArea {
 
   static setPlayerScopeEmptyHook(fn: (() => void) | null): void {
     SafeArea.onPlayerScopeEmptyHook = fn;
+  }
+
+  static setRotationFinishedHook(fn: (() => void) | null): void {
+    SafeArea.onRotationFinishedHook = fn;
   }
 
   private static readonly onAvoidChange: (opts: window.AvoidAreaOptions) => void =

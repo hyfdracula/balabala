@@ -664,6 +664,9 @@ export class Adaptive {
     SafeArea.setPlayerScopeEmptyHook(() => {
       Adaptive.flushDeferredBackgroundViewport();
     });
+    SafeArea.setRotationFinishedHook(() => {
+      Adaptive.refreshFromWindow(false);
+    });
     try {
       Adaptive.fold = display.isFoldable() ? foldStateOf(display.getFoldStatus() as number) : 'folded';
     } catch (_e) {
@@ -745,6 +748,7 @@ export class Adaptive {
       }
       Adaptive.displayChangeListening = false;
     }
+    SafeArea.setRotationFinishedHook(null);
     Adaptive.boundWin = null;
   }
 }

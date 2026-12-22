@@ -179,6 +179,8 @@ export interface AccountProfile {
   following: number;
   follower: number;
   dynamicCount: number;
+  officialVerify?: number;
+  officialTitle?: string;
 }
 
 export interface FavFolderItem {
@@ -253,6 +255,7 @@ export interface DynamicFeedItem {
   authorMid: number;
   authorName: string;
   authorFace: string;
+  authorOfficialVerify?: number;
   pubTime: string;
   pubAction: string;
   text: string;
@@ -421,6 +424,8 @@ export interface RelationUserItem {
   sign: string;
   isFollowed: boolean;
   isMutual?: boolean;
+  officialVerify?: number;
+  officialDesc?: string;
 }
 
 export interface SavedAccountEntry {
@@ -651,6 +656,8 @@ export interface SearchUpItem {
   sign: string;
   fans: number;
   videos: number;
+  officialVerify?: number;
+  officialDesc?: string;
   officialVerifyType?: number;
   officialVerifyDesc?: string;
   isLive?: boolean;

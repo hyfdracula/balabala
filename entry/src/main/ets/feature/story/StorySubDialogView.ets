@@ -210,6 +210,7 @@ export struct StorySubDialogView {
                     CachedAvatarImage({
                       srcUrl: dc.avatar,
                       avatarSize: this.dialogSpacing().avatarSize,
+                      officialVerify: dc.officialVerify ?? -1,
                       onTap: () => {
                         this.onOpenAuthorSpace(dc);
                       }

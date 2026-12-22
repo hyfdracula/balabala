@@ -17,6 +17,7 @@ import { HeroTransition } from '../../common/HeroTransition';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion } from '../../common/Motion';
+import { OfficialVerifyBadge, OfficialVerifyInlineRow, VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { RichEmoteText } from '../../common/RichEmoteText';
 import { SafeArea } from '../../common/SafeArea';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
@@ -3113,12 +3114,13 @@ export struct UpSpacePage {
             Column() {
               Column({ space: 8 }) {
                 Row({ space: 8 }) {
-                  Image(d.authorFace !== '' ? d.authorFace : this.upFaceUrl())
-                    .width(34)
-                    .height(34)
-                    .borderRadius(17)
-                    .objectFit(ImageFit.Cover)
-                    .backgroundColor(Tokens.surface2)
+                  VerifiedAvatarView({
+                    srcUrl: d.authorFace !== '' ? d.authorFace : this.upFaceUrl(),
+                    avatarSize: 34,
+                    officialVerify: d.authorOfficialVerify !== undefined
+                      ? d.authorOfficialVerify
+                      : (this.info !== null ? (this.info.officialVerify ?? -1) : -1)
+                  })
                   Column({ space: 2 }) {
                     Text(d.authorName !== '' ? d.authorName : this.param.name)
                       .fontSize(Tokens.fsFoot)
@@ -4355,16 +4357,32 @@ export struct UpSpacePage {
       Column({ space: 10 }) {
         Row({ space: 12 }) {
           Stack({ alignContent: Alignment.Bottom }) {
-            Image(this.upFaceUrl())
-              .width(56)
-              .height(56)
-              .borderRadius(28)
-              .objectFit(ImageFit.Cover)
-              .backgroundColor(Tokens.surface2)
-              .border({
-                width: (this.info !== null && this.info.liveStatus === 1 && (this.info.liveRoomId ?? 0) > 0) ? 2.2 : 0,
-                color: Tokens.accent
-              })
+            Stack({
+              alignContent: (this.info !== null && this.info.liveStatus === 1 && (this.info.liveRoomId ?? 0) > 0)
+                ? Alignment.TopEnd
+                : Alignment.BottomEnd
+            }) {
+              Image(this.upFaceUrl())
+                .width(56)
+                .height(56)
+                .borderRadius(28)
+                .objectFit(ImageFit.Cover)
+                .backgroundColor(Tokens.surface2)
+                .border({
+                  width: (this.info !== null && this.info.liveStatus === 1 && (this.info.liveRoomId ?? 0) > 0) ? 2.2 : 0,
+                  color: Tokens.accent
+                })
+              if (this.info !== null && (this.info.officialVerify === 0 || this.info.officialVerify === 1)) {
+                OfficialVerifyBadge({
+                  verifyType: this.info.officialVerify,
+                  avatarSize: 56,
+                  badgeId: 'up_space_official_badge'
+                })
+              }
+            }
+            .width(56)
+            .height(56)
+            .clip(false)
             if (this.info !== null && this.info.liveStatus === 1 && (this.info.liveRoomId ?? 0) > 0) {
               Text('直播中')
                 .fontSize(9)
@@ -4380,6 +4398,7 @@ export struct UpSpacePage {
           }
           .width(56)
           .height(60)
+          .clip(false)
           .flexShrink(0)
           .onClick(() => {
             if (this.info !== null && this.info.liveStatus === 1 && (this.info.liveRoomId ?? 0) > 0) {
@@ -4571,6 +4590,15 @@ export struct UpSpacePage {
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
           .onClick(() => {
             this.openUpLiveRoom();
+          })
+        }
+
+        if (this.info !== null && (this.info.officialVerify === 0 || this.info.officialVerify === 1)) {
+          OfficialVerifyInlineRow({
+            verifyType: this.info.officialVerify,
+            title: this.info.officialTitle ?? '',
+            desc: this.info.officialDesc ?? '',
+            rowId: 'up_space_official_info'
           })
         }
 

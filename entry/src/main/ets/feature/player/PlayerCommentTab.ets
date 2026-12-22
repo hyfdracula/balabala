@@ -278,7 +278,7 @@ export struct PlayerCommentTabView {
   onLikeComment: (c: CommentItem, cIdx: number) => void = () => {};
   onDislikeComment: (c: CommentItem, cIdx: number) => void = () => {};
   onDeleteComment: (c: CommentItem, cIdx: number) => void = () => {};
-  onOpenSubReplies: (c: CommentItem) => void = () => {};
+  onOpenSubReplies: (c: CommentItem, targetSub?: CommentItem) => void = () => {};
   onTapCommentCard: (c: CommentItem) => void = () => {};
   onLongPressCopyComment: (c: CommentItem) => void = () => {};
   onTextSelectionActiveChange: (active: boolean) => void = () => {};
@@ -566,6 +566,7 @@ export struct PlayerCommentTabView {
                   CachedAvatarImage({
                     srcUrl: row.item.avatar,
                     avatarSize: this.spacingMetrics().avatarSize,
+                    officialVerify: row.item.officialVerify ?? -1,
                     onTap: () => {
                       if (row.item.mid > 0) {
                         Haptics.tap();
@@ -862,8 +863,8 @@ export struct PlayerCommentTabView {
                         idPrefix: 'comment',
                         compact: this.isCompactSplit || this.isCompactHeight || this.isShortPanel,
                         isUpCommentFn: this.isUpCommentFn,
-                        onOpenSubReplies: () => {
-                          this.onOpenSubReplies(row.item);
+                        onOpenSubReplies: (targetSub?: CommentItem) => {
+                          this.onOpenSubReplies(row.item, targetSub);
                         }
                       })
                     }

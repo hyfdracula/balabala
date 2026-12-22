@@ -66,6 +66,8 @@ export interface PlayerControlLayoutConfig {
   aspectBtnPos: ControlSlotPlacement;
   /** 投屏按钮栏位（auto | top | bottom | hidden；投屏连接中仍常显提醒） */
   castBtnPos: ControlSlotPlacement;
+  /** 无弹幕视频截图按钮栏位（auto | top | bottom | hidden） */
+  screenshotBtnPos: ControlSlotPlacement;
   /** 顶栏弹幕数入口（auto | top | hidden） */
   danmakuCountPos: DanmakuCountPlacement;
 }
@@ -124,6 +126,7 @@ export function defaultPlayerControlLayout(): PlayerControlLayoutConfig {
     subtitleBtnPos: 'auto',
     aspectBtnPos: 'auto',
     castBtnPos: 'auto',
+    screenshotBtnPos: 'auto',
     danmakuCountPos: 'auto'
   };
 }
@@ -153,6 +156,7 @@ export function clonePlayerControlLayout(src: PlayerControlLayoutConfig): Player
     subtitleBtnPos: src.subtitleBtnPos,
     aspectBtnPos: src.aspectBtnPos,
     castBtnPos: src.castBtnPos,
+    screenshotBtnPos: src.screenshotBtnPos,
     danmakuCountPos: src.danmakuCountPos
   };
 }
@@ -288,6 +292,7 @@ export function normalizePlayerControlLayout(raw: Object | null | undefined): Pl
     subtitleBtnPos: normalizeSlot(readStr('subtitleBtnPos')),
     aspectBtnPos: normalizeSlot(readStr('aspectBtnPos')),
     castBtnPos: normalizeSlot(readStr('castBtnPos')),
+    screenshotBtnPos: normalizeSlot(readStr('screenshotBtnPos')),
     danmakuCountPos: normalizeDanmakuCountPos(readStr('danmakuCountPos'))
   };
 }
@@ -317,6 +322,7 @@ export function buildPlayerLayoutPreset(id: PlayerLayoutPresetId): PlayerLayoutP
     l.subtitleBtnPos = 'hidden';
     l.aspectBtnPos = 'hidden';
     l.castBtnPos = 'hidden';
+    l.screenshotBtnPos = 'hidden';
     l.danmakuCountPos = 'hidden';
     return {
       id: 'minimal',
@@ -362,6 +368,7 @@ export function buildPlayerLayoutPreset(id: PlayerLayoutPresetId): PlayerLayoutP
     l.qualityBtnPos = 'bottom';
     l.speedBtnPos = 'bottom';
     l.subtitleBtnPos = 'bottom';
+    l.screenshotBtnPos = 'bottom';
     return {
       id: 'one_hand',
       title: '单手低位',
@@ -419,6 +426,7 @@ export function playerLayoutsEqual(a: PlayerControlLayoutConfig, b: PlayerContro
     a.subtitleBtnPos === b.subtitleBtnPos &&
     a.aspectBtnPos === b.aspectBtnPos &&
     a.castBtnPos === b.castBtnPos &&
+    a.screenshotBtnPos === b.screenshotBtnPos &&
     a.danmakuCountPos === b.danmakuCountPos;
 }
 
@@ -729,6 +737,7 @@ export interface PlayerControlSlotContext {
   subtitleInTopDefault: boolean;
   vrModeActive: boolean;
   isCasting: boolean;
+  audioOnlyMode?: boolean;
   portraitTopCrowded?: boolean;
 }
 
@@ -740,6 +749,7 @@ export interface ResolvedPlayerControlSlots {
   topSubtitle: boolean;
   topAspect: boolean;
   topCast: boolean;
+  topScreenshot: boolean;
   bottomMergedDanmaku: boolean;
   bottomSendDmOnly: boolean;
   bottomQuality: boolean;
@@ -747,6 +757,7 @@ export interface ResolvedPlayerControlSlots {
   bottomSubtitle: boolean;
   bottomAspect: boolean;
   bottomCast: boolean;
+  bottomScreenshot: boolean;
   useTwoRowBottomBar: boolean;
 }
 
@@ -777,6 +788,21 @@ export function resolvePlayerControlSlots(
         halfTopSub = true;
       }
     }
+    const allowHalfShot: boolean = ctx.audioOnlyMode !== true;
+    let halfTopShot: boolean = false;
+    let halfBottomShot: boolean = false;
+    if (allowHalfShot) {
+      if (layout.screenshotBtnPos === 'hidden') {
+        halfTopShot = false;
+        halfBottomShot = false;
+      } else if (layout.screenshotBtnPos === 'bottom') {
+        halfBottomShot = !ctx.isLive;
+      } else if (layout.screenshotBtnPos === 'top') {
+        halfTopShot = true;
+      } else {
+        halfTopShot = true;
+      }
+    }
     return {
       topDanmakuCount: false,
       topDanmakuCtrl: true,
@@ -785,6 +811,7 @@ export function resolvePlayerControlSlots(
       topSubtitle: halfTopSub,
       topAspect: false,
       topCast: !ctx.isCleanStyle || ctx.isCasting,
+      topScreenshot: halfTopShot,
       bottomMergedDanmaku: false,
       bottomSendDmOnly: false,
       bottomQuality: false,
@@ -792,7 +819,8 @@ export function resolvePlayerControlSlots(
       bottomSubtitle: halfBottomSub,
       bottomAspect: false,
       bottomCast: false,
-      useTwoRowBottomBar: ctx.canSwitchEpisode || halfBottomSub
+      bottomScreenshot: halfBottomShot,
+      useTwoRowBottomBar: ctx.canSwitchEpisode || halfBottomSub || halfBottomShot
     };
   }
 
@@ -905,8 +933,27 @@ export function resolvePlayerControlSlots(
     topCast = !ctx.isCleanStyle || ctx.isCasting;
   }
 
+  // 8. 无弹幕视频帧截图按钮（纯音频态自动隐藏；默认置顶栏「更多」左侧不挤压底栏，支持自定义移至底栏或收纳）
+  let topScreenshot: boolean = false;
+  let bottomScreenshot: boolean = false;
+  if (ctx.audioOnlyMode !== true) {
+    if (layout.screenshotBtnPos === 'top') {
+      topScreenshot = true;
+    } else if (layout.screenshotBtnPos === 'bottom') {
+      bottomScreenshot = !ctx.isLive;
+      if (ctx.isLive) {
+        topScreenshot = true;
+      }
+    } else if (layout.screenshotBtnPos === 'hidden') {
+      topScreenshot = false;
+      bottomScreenshot = false;
+    } else {
+      topScreenshot = cleanTitleBar || ctx.stageW >= 440;
+    }
+  }
+
   const hasBottomExtra: boolean = bottomMergedDanmaku || bottomQuality || bottomSpeed ||
-    bottomSubtitle || bottomAspect || bottomCast;
+    bottomSubtitle || bottomAspect || bottomCast || bottomScreenshot;
   const useTwoRowBottomBar: boolean = ctx.canSwitchEpisode ||
     (ctx.isCleanStyle && fsOrSplit && !ctx.isLive) ||
     hasBottomExtra;
@@ -919,6 +966,7 @@ export function resolvePlayerControlSlots(
     topSubtitle: topSubtitle,
     topAspect: topAspect,
     topCast: topCast,
+    topScreenshot: topScreenshot,
     bottomMergedDanmaku: bottomMergedDanmaku,
     bottomSendDmOnly: bottomSendDmOnly,
     bottomQuality: bottomQuality,
@@ -926,6 +974,7 @@ export function resolvePlayerControlSlots(
     bottomSubtitle: bottomSubtitle,
     bottomAspect: bottomAspect,
     bottomCast: bottomCast,
+    bottomScreenshot: bottomScreenshot,
     useTwoRowBottomBar: useTwoRowBottomBar
   };
 }

@@ -834,20 +834,25 @@ export interface LiveFsClockFloatingEdgesInput {
   edgePadVp: number;
   baseSideVp: number;
   bottomInsetVp: number;
+  /** 可选：直播全屏顶栏主按钮行高（vp），用于在 115%~125% 大号按键缩放下动态让位防重叠 */
+  topBarHeightVp?: number;
 }
 
 /**
  * 计算直播间全屏状态胶囊四角坐标（复用于 `LivePlayerPage`）：
  * - 统一消费 `playerLayout.fsClockFloatPos`（默认 `top_right`，支持 `top_left` / `bottom_left` / `bottom_right`）；
- * - 顶部四角复用 `geoFsClockFloatingCornerInsets` 完成折叠屏挖孔避让；控条显露时自动下移至顶栏返回/主播栏下方防遮挡；
+ * - 顶部四角复用 `geoFsClockFloatingCornerInsets` 完成折叠屏挖孔避让；控条显露时按顶栏实际高度动态下移防重叠；
  * - 底部四角在控条显露时上移避让底栏，在竖屏全屏下同步避让底部导航条 `bottomInsetVp`。
  */
 export function geoLiveFsClockFloatingEdges(input: LiveFsClockFloatingEdgesInput): FsClockCornerEdges {
   const landscape: boolean = geoIsLandscapeFullscreen(input.vp);
   const safeTopInset: number = Number.isFinite(input.vp.topInset) && input.vp.topInset > 0 ? input.vp.topInset : 0;
   const safeBotInset: number = Number.isFinite(input.bottomInsetVp) && input.bottomInsetVp > 0 ? input.bottomInsetVp : 0;
+  const topRowClearance: number = (input.topBarHeightVp !== undefined && Number.isFinite(input.topBarHeightVp) && input.topBarHeightVp > 0)
+    ? Math.max(42, Math.ceil(input.topBarHeightVp) + 8)
+    : 42;
   const baseTop: number = input.controlsVisible
-    ? (input.liveTopPadVp + 42)
+    ? (input.liveTopPadVp + topRowClearance)
     : ((landscape ? 0 : safeTopInset) + input.edgePadVp);
   const insets: FsClockFloatingCornerInsets = geoFsClockFloatingCornerInsets({
     vp: input.vp,
@@ -1242,6 +1247,7 @@ export interface PlayerBottomRow2Input {
   hasSubtitle: boolean;
   hasAspect: boolean;
   hasCast: boolean;
+  hasScreenshot?: boolean;
   hasOrientSwitch: boolean;
   orientHasLabel: boolean;
   /** 可选：播放页按键大小缩放百分比（65..125，默认 100） */
@@ -1350,6 +1356,10 @@ function estimateBottomRow2Width(
     childCount += 1;
   }
   if (input.hasCast) {
+    width += epBtnSize;
+    childCount += 1;
+  }
+  if (input.hasScreenshot === true) {
     width += epBtnSize;
     childCount += 1;
   }

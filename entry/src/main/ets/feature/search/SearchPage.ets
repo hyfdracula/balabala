@@ -19,6 +19,7 @@ import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
+import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
@@ -1977,12 +1978,11 @@ export struct SearchPage {
           LazyForEach(this.upDataSource, (up: SearchUpItem) => {
             ListItem() {
               Row({ space: 12 }) {
-                Image(up.face)
-                  .width(48)
-                  .height(48)
-                  .borderRadius(24)
-                  .objectFit(ImageFit.Cover)
-                  .backgroundColor(Tokens.surface2)
+                VerifiedAvatarView({
+                  srcUrl: up.face,
+                  avatarSize: 48,
+                  officialVerify: up.officialVerify ?? -1
+                })
                 Column({ space: 4 }) {
                   Text(this.upRemarkRev >= 0 ? PrefsStore.formatUpName(up.mid, up.uname) : up.uname)
                     .fontSize(Tokens.fsSub)
@@ -3085,12 +3085,11 @@ export struct SearchPage {
                 LazyForEach(this.upDataSource, (up: SearchUpItem) => {
                   ListItem() {
                     Row({ space: 12 }) {
-                      Image(up.face)
-                        .width(48)
-                        .height(48)
-                        .borderRadius(24)
-                        .objectFit(ImageFit.Cover)
-                        .backgroundColor(Tokens.surface2)
+                      VerifiedAvatarView({
+                        srcUrl: up.face,
+                        avatarSize: 48,
+                        officialVerify: up.officialVerify ?? -1
+                      })
                       Column({ space: 4 }) {
                         Text(this.upRemarkRev >= 0 ? PrefsStore.formatUpName(up.mid, up.uname) : up.uname)
                           .fontSize(Tokens.fsSub)

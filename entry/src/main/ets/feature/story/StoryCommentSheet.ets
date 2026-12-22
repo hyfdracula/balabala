@@ -15,6 +15,7 @@ import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { CommentTimestampBar, EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
+import { SubReplyLoadPrevBar } from '../../common/SubReplyLoadPrevBar';
 import { SubReplyPreviewCard } from '../../common/SubReplyPreviewCard';
 import { SubReplyRootBlock } from '../../common/SubReplyRootBlock';
 import { SubReplySortBar } from '../../common/SubReplySortBar';
@@ -92,6 +93,8 @@ import {
   cloneCommentWithReplyDelta,
   CommentLikeMutation,
   CommentMergeResult,
+  computeSubReplyScrollDelayMs,
+  computeSubReplyTargetListIndex,
   findSubDialogAnchorScrollIndex,
   formatCommentHeaderTitle,
   formatSubDialogSubtitle,
@@ -344,6 +347,9 @@ export struct StoryCommentSheetView {
   @State private subLoading: boolean = false;
   @State private subLoadingMore: boolean = false;
   @State private subHasMore: boolean = true;
+  @State private subHasPrev: boolean = false;
+  @State private subLoadingPrev: boolean = false;
+  @State private highlightSubRpid: string = '';
   @State private subSortMode: number = SUB_REPLY_SORT_DEFAULT;
   @State private subReplyTarget: CommentItem | null = null;
   @State private subReplyDraft: string = '';
@@ -361,6 +367,7 @@ export struct StoryCommentSheetView {
   private commentOid: string = '';
   private subAnimSeq: number = 0;
   private subExitFallbackTimer: number = -1;
+  private subScrollTimer: number = -1;
   private sheetEnterTimer: number = -1;
   private subListScroller: Scroller = new Scroller();
   private readonly subDialogScroller: Scroller = new Scroller();
@@ -490,6 +497,13 @@ export struct StoryCommentSheetView {
     }
   }
 
+  private clearSubScrollTimer(): void {
+    if (this.subScrollTimer >= 0) {
+      clearTimeout(this.subScrollTimer);
+      this.subScrollTimer = -1;
+    }
+  }
+
   private clearSheetEnterTimer(): void {
     if (this.sheetEnterTimer >= 0) {
       clearTimeout(this.sheetEnterTimer);
@@ -573,6 +587,7 @@ export struct StoryCommentSheetView {
       resetOnDismiss: (): void => {
         this.subAnimSeq += 1;
         this.clearSubExitFallbackTimer();
+        this.clearSubScrollTimer();
         this.clearSheetEnterTimer();
         this.resetSortSwipeTransientState();
         this.resetSubDialogState();
@@ -580,6 +595,9 @@ export struct StoryCommentSheetView {
         this.subSlideProgress = 0;
         this.commentTextSelecting = false;
         this.subRoot = null;
+        this.highlightSubRpid = '';
+        this.subHasPrev = false;
+        this.subLoadingPrev = false;
         this.subReplyTarget = null;
         this.subEmoteOpen = false;
         this.subComposerOpen = false;
@@ -617,6 +635,7 @@ export struct StoryCommentSheetView {
     this.commentTextSelecting = false;
     this.threadCtrl.dispose();
     this.clearSubExitFallbackTimer();
+    this.clearSubScrollTimer();
     this.clearSubDialogScrollTimer();
     this.clearSheetEnterTimer();
     this.clearCommentScrollRestoreTimer();
@@ -1168,9 +1187,13 @@ export struct StoryCommentSheetView {
     const seq: number = this.subAnimSeq;
     this.subDialogReqSeq += 1;
     this.clearSubDialogScrollTimer();
+    this.clearSubScrollTimer();
     this.clearSubExitFallbackTimer();
     this.threadCtrl.invalidateSubSession();
     this.subPanelOpen = false;
+    this.highlightSubRpid = '';
+    this.subHasPrev = false;
+    this.subLoadingPrev = false;
     this.subReplyTarget = null;
     this.subEmoteOpen = false;
     this.subComposerOpen = false;
@@ -1221,13 +1244,17 @@ export struct StoryCommentSheetView {
     }
   }
 
-  private openSubReplies(c: CommentItem, preserveSort: boolean = false): void {
+  private openSubReplies(c: CommentItem, preserveSort: boolean = false, targetSub?: CommentItem): void {
     Haptics.tap();
     this.clearCommentScrollRestoreTimer();
     this.clearSubExitFallbackTimer();
+    this.clearSubScrollTimer();
     this.resetSortSwipeTransientState();
     this.subAnimSeq += 1;
+    const anchorRpid: string = (targetSub !== undefined && targetSub.rpid !== '' && targetSub.rpid !== c.rpid)
+      ? targetSub.rpid : '';
     const wasOpen: boolean = this.subPanelOpen;
+    const openedAtMs: number = Date.now();
     if (!wasOpen) {
       const curSort: number = this.commentSortMode;
       this.subOpenedFromSortMode = curSort;
@@ -1242,6 +1269,9 @@ export struct StoryCommentSheetView {
     const prepareSubData = (): void => {
       this.resetSubDialogState();
       this.subRoot = c;
+      this.highlightSubRpid = anchorRpid;
+      this.subHasPrev = false;
+      this.subLoadingPrev = false;
       this.subPanelOpen = true;
       this.subReplyTarget = null;
       this.subReplyDraft = '';
@@ -1277,14 +1307,17 @@ export struct StoryCommentSheetView {
       root: c,
       fallbackUpMid: this.ownerMid,
       preserveSort: preserveSort,
+      anchorRpid: anchorRpid,
       getActiveRootRpid: (): string => (this.subPanelOpen && this.subRoot !== null) ? this.subRoot.rpid : '',
       onStart: (effectiveSort: number) => {
         this.subSortMode = effectiveSort;
         this.subHasMore = true;
+        this.subHasPrev = false;
+        this.subLoadingPrev = false;
         this.subLoadingMore = false;
         this.subLoading = true;
       },
-      onResult: (list: CommentItem[], hasMore: boolean, _effectiveSort: number, fetchOk?: boolean) => {
+      onResult: (list: CommentItem[], hasMore: boolean, _effectiveSort: number, fetchOk?: boolean, hasPrev?: boolean) => {
         if (list.length > 0 || fetchOk === true) {
           this.subReplies = list;
           if (list.length > 0) {
@@ -1293,7 +1326,30 @@ export struct StoryCommentSheetView {
           }
         }
         this.subHasMore = hasMore;
+        this.subHasPrev = hasPrev === true;
         this.subLoading = false;
+        if (anchorRpid !== '') {
+          const showRoot: boolean = shouldShowSubReplyRoot(true, false, this.subReplyShowRoot);
+          const targetIdx: number = computeSubReplyTargetListIndex(
+            this.subReplies, c.rpid, anchorRpid, showRoot, this.subHasPrev && this.subReplies.length > 0
+          );
+          if (targetIdx >= 0) {
+            this.clearSubScrollTimer();
+            const delayMs: number = computeSubReplyScrollDelayMs(wasOpen, openedAtMs, Date.now());
+            this.subScrollTimer = setTimeout(() => {
+              this.subScrollTimer = -1;
+              if (!this.disposed && this.subPanelOpen && !this.subDialogOpen &&
+                this.subRoot !== null && this.subRoot.rpid === c.rpid) {
+                try {
+                  this.subListScroller.scrollToIndex(targetIdx, false, ScrollAlign.CENTER);
+                } catch (_e) {
+                }
+              }
+            }, delayMs);
+          } else {
+            this.highlightSubRpid = '';
+          }
+        }
       }
     });
   }
@@ -1302,14 +1358,18 @@ export struct StoryCommentSheetView {
     if (!this.subPanelOpen || this.subRoot === null) {
       return;
     }
+    this.clearSubScrollTimer();
     this.threadCtrl.switchSubReplySort({
       root: this.subRoot,
       nextMode: mode,
       fallbackUpMid: this.ownerMid,
       getActiveRootRpid: (): string => (this.subPanelOpen && this.subRoot !== null) ? this.subRoot.rpid : '',
       onStart: (effectiveSort: number) => {
+        this.highlightSubRpid = '';
         this.subSortMode = effectiveSort;
         this.subHasMore = true;
+        this.subHasPrev = false;
+        this.subLoadingPrev = false;
         this.subLoadingMore = false;
         this.subLoading = true;
         this.subReplies = [];
@@ -1352,6 +1412,49 @@ export struct StoryCommentSheetView {
       },
       onFinish: () => {
         this.subLoadingMore = false;
+      }
+    });
+  }
+
+  private loadPrevSubReplies(): void {
+    if (!this.subPanelOpen || this.subRoot === null || this.subLoading || this.subLoadingPrev || !this.subHasPrev) {
+      return;
+    }
+    const activeRootRpid: string = this.subRoot.rpid;
+    void this.threadCtrl.loadPrevSubReplies({
+      root: this.subRoot,
+      fallbackUpMid: this.ownerMid,
+      getActiveRootRpid: (): string => (this.subPanelOpen && this.subRoot !== null) ? this.subRoot.rpid : '',
+      getCurrentList: (): CommentItem[] => this.subReplies,
+      onStart: () => {
+        this.subLoadingPrev = true;
+      },
+      onPrepended: (nextList: CommentItem[], newlyFetched: CommentItem[], addedCount: number, hasPrev: boolean) => {
+        this.subReplies = nextList;
+        this.subHasPrev = hasPrev;
+        if (newlyFetched.length > 0) {
+          AvatarCache.prefetchComments(newlyFetched, 20);
+          this.scheduleSubAvatarScan(newlyFetched, false);
+        }
+        if (addedCount > 0) {
+          const showRoot: boolean = shouldShowSubReplyRoot(true, false, this.subReplyShowRoot);
+          const leading: number = (showRoot ? 1 : 0) + (hasPrev ? 1 : 0);
+          const boundaryIdx: number = leading + addedCount;
+          this.clearSubScrollTimer();
+          this.subScrollTimer = setTimeout(() => {
+            this.subScrollTimer = -1;
+            if (!this.disposed && this.subPanelOpen && !this.subDialogOpen &&
+              this.subRoot !== null && this.subRoot.rpid === activeRootRpid) {
+              try {
+                this.subListScroller.scrollToIndex(boundaryIdx, false, ScrollAlign.CENTER);
+              } catch (_e) {
+              }
+            }
+          }, 40);
+        }
+      },
+      onFinish: () => {
+        this.subLoadingPrev = false;
       }
     });
   }
@@ -1632,6 +1735,8 @@ export struct StoryCommentSheetView {
         onResult: (nextList: CommentItem[], hasMore: boolean) => {
           this.subReplies = nextList;
           this.subHasMore = hasMore;
+          this.subHasPrev = false;
+          this.subLoadingPrev = false;
           this.scheduleSubAvatarScan(nextList, true);
         }
       });
@@ -1996,9 +2101,23 @@ export struct StoryCommentSheetView {
               }
             }
 
+            if (this.subHasPrev && this.subReplies.length > 0) {
+              ListItem() {
+                SubReplyLoadPrevBar({
+                  loading: this.subLoadingPrev,
+                  idPrefix: 'story',
+                  forceGlass: this.hdsOn,
+                  glassDark: this.themeDark,
+                  onLoadPrev: () => {
+                    this.loadPrevSubReplies();
+                  }
+                })
+              }
+            }
+
             ForEach(this.subReplies, (sc: CommentItem, sIdx: number) => {
               ListItem() {
-                if (this.isAiFolded(sc, 'ssub_' + sc.rpid)) {
+                if (this.isAiFolded(sc, 'ssub_' + sc.rpid) && sc.rpid !== this.highlightSubRpid) {
                   Row() {
                     AiCommentFoldBar({
                       reason: sc.aiBotReason ?? '',
@@ -2017,6 +2136,7 @@ export struct StoryCommentSheetView {
                     CachedAvatarImage({
                       srcUrl: sc.avatar,
                       avatarSize: this.subSpacing().avatarSize,
+                      officialVerify: sc.officialVerify ?? -1,
                       onTap: () => {
                         this.openCommentAuthorSpace(sc);
                       }
@@ -2071,6 +2191,17 @@ export struct StoryCommentSheetView {
                               score: sc.aiBotScore ?? 0,
                               isRuleHit: sc.aiBotRuleHit === true
                             })
+                          }
+                          if (this.highlightSubRpid !== '' && sc.rpid === this.highlightSubRpid) {
+                            Text('定位回复')
+                              .fontSize(9.5)
+                              .fontWeight(FontWeight.Medium)
+                              .fontColor(Tokens.accent)
+                              .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                              .borderRadius(4)
+                              .backgroundColor(Tokens.accentSoft)
+                              .margin({ left: 5 })
+                              .flexShrink(0)
                           }
                         }
                         .layoutWeight(1)
@@ -2260,6 +2391,7 @@ export struct StoryCommentSheetView {
                     top: this.subSpacing().padTop,
                     bottom: this.subSpacing().padBottom
                   })
+                  .backgroundColor(this.highlightSubRpid !== '' && sc.rpid === this.highlightSubRpid ? Tokens.accentSoft : Color.Transparent)
                   .alignItems(VerticalAlign.Top)
                   .onGestureRecognizerJudgeBegin((_ev: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
                     if (!current.isBuiltIn() && current.getType() === GestureControl.GestureType.LONG_PRESS_GESTURE) {
@@ -2283,7 +2415,7 @@ export struct StoryCommentSheetView {
                   )
                 }
               }
-            }, (sc: CommentItem) => sc.rpid + '_' + (sc.isLiked ? '1' : '0') + '_' + sc.likeCount + '_' + (this.isCommentExpanded('ssub_' + sc.rpid) ? 'e' : 'c') + '_' + (this.isUpComment(sc) ? 'u' : '') + (sc.upLiked === true ? 'l' : '') + '_' + (this.subRoot !== null && canViewSubDialog(sc, this.subRoot.rpid, this.subReplies) ? 'd' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(sc, 'ssub_' + sc.rpid) ? ('af' + (sc.aiBotRuleHit === true ? 'r' : '') + (sc.aiBotScore ?? 0) + (sc.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(sc, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (sc.aiBotRuleHit === true ? 'r' : '') + (sc.aiBotScore ?? 0)) : 'an')))
+            }, (sc: CommentItem) => sc.rpid + '_' + (sc.isLiked ? '1' : '0') + '_' + sc.likeCount + '_' + (this.isCommentExpanded('ssub_' + sc.rpid) ? 'e' : 'c') + '_' + (this.isUpComment(sc) ? 'u' : '') + (sc.upLiked === true ? 'l' : '') + '_' + (this.highlightSubRpid === sc.rpid ? 'hl' : '') + '_' + (this.subRoot !== null && canViewSubDialog(sc, this.subRoot.rpid, this.subReplies) ? 'd' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(sc, 'ssub_' + sc.rpid) ? ('af' + (sc.aiBotRuleHit === true ? 'r' : '') + (sc.aiBotScore ?? 0) + (sc.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(sc, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (sc.aiBotRuleHit === true ? 'r' : '') + (sc.aiBotScore ?? 0)) : 'an')))
 
             ListItem() {
               Row() {
@@ -2755,7 +2887,7 @@ export struct StoryCommentSheetView {
           onBlockAiCommentUser: (c: CommentItem, forceAsk: boolean) => { this.blockAiCommentUser(c, forceAsk); },
           onToggleCommentExpanded: (key: string) => { this.toggleCommentExpanded(key); },
           onToggleCommentLike: (c: CommentItem) => { this.toggleCommentLike(c); },
-          onOpenSubReplies: (c: CommentItem) => { this.openSubReplies(c); },
+          onOpenSubReplies: (c: CommentItem, targetSub?: CommentItem) => { this.openSubReplies(c, false, targetSub); },
           onConfirmDeleteMainComment: (c: CommentItem) => { this.confirmDeleteMainComment(c); },
           onRequestClose: () => { this.onRequestClose(); },
           onTriggerTimestampJump: (key: string, sec: number, label: string) => { this.triggerTimestampJump(key, sec, label); },
@@ -2791,7 +2923,7 @@ export struct StoryCommentSheetView {
           onBlockAiCommentUser: (c: CommentItem, forceAsk: boolean) => { this.blockAiCommentUser(c, forceAsk); },
           onToggleCommentExpanded: (key: string) => { this.toggleCommentExpanded(key); },
           onToggleCommentLike: (c: CommentItem) => { this.toggleCommentLike(c); },
-          onOpenSubReplies: (c: CommentItem) => { this.openSubReplies(c); },
+          onOpenSubReplies: (c: CommentItem, targetSub?: CommentItem) => { this.openSubReplies(c, false, targetSub); },
           onConfirmDeleteMainComment: (c: CommentItem) => { this.confirmDeleteMainComment(c); },
           onRequestClose: () => { this.onRequestClose(); },
           onTriggerTimestampJump: (key: string, sec: number, label: string) => { this.triggerTimestampJump(key, sec, label); },
@@ -3087,7 +3219,7 @@ struct StoryCommentSortPane {
   onBlockAiCommentUser: (c: CommentItem, forceAsk: boolean) => void = () => {};
   onToggleCommentExpanded: (key: string) => void = () => {};
   onToggleCommentLike: (c: CommentItem) => void = () => {};
-  onOpenSubReplies: (c: CommentItem) => void = () => {};
+  onOpenSubReplies: (c: CommentItem, targetSub?: CommentItem) => void = () => {};
   onConfirmDeleteMainComment: (c: CommentItem) => void = () => {};
   onRequestClose: () => void = () => {};
   onTriggerTimestampJump: (key: string, sec: number, label: string) => void = () => {};
@@ -3276,6 +3408,7 @@ struct StoryCommentSortPane {
                   CachedAvatarImage({
                     srcUrl: c.avatar,
                     avatarSize: this.mainSpacing().avatarSize,
+                    officialVerify: c.officialVerify ?? -1,
                     onTap: () => {
                       this.openMainCommentAuthorSpace(c);
                     }
@@ -3510,9 +3643,9 @@ struct StoryCommentSortPane {
                         compact: this.compact,
                         forceGlass: this.hdsOn,
                         glassDark: this.themeDark,
-                        onOpenSubReplies: () => {
+                        onOpenSubReplies: (targetSub?: CommentItem) => {
                           if (!this.isSwipeClickBlocked()) {
-                            this.onOpenSubReplies(c);
+                            this.onOpenSubReplies(c, targetSub);
                           }
                         }
                       })

@@ -489,6 +489,9 @@ export struct SettingsPlayerLayoutPage {
             if (this.previewSlots().topCast) {
               this.previewMiniPill('TV')
             }
+            if (this.previewSlots().topScreenshot) {
+              this.previewMiniPill('截图')
+            }
             if (resolveFsStatusPlacement(true, this.cfg.playerControlBarStyle !== 'classic', this.layout()).topInline) {
               this.previewMiniPill('12:00 85%')
             }
@@ -881,6 +884,9 @@ export struct SettingsPlayerLayoutPage {
       }
       if (this.previewSlots().bottomCast) {
         this.previewMiniPill('TV')
+      }
+      if (this.previewSlots().bottomScreenshot) {
+        this.previewMiniPill('截图')
       }
       SymbolGlyph($r('sys.symbol.arrow_down_right_and_arrow_up_left')).fontSize(this.pDim(10, 7.5, 13)).fontColor(['#FFFFFF'])
     }
@@ -1614,6 +1620,20 @@ export struct SettingsPlayerLayoutPage {
                 cardDelay: this.cardDelayOf('c_slots', 380),
                 onPick: (id: string) => {
                   this.mutateLayout((l: PlayerControlLayoutConfig) => { l.castBtnPos = id as ControlSlotPlacement; });
+                }
+              })
+              SettingsDivider()
+              SettingsChipSelectorRow({
+                icon: $r('sys.symbol.camera'),
+                title: '无弹幕视频截图按钮',
+                subtitle: '一键截取当前无弹幕原始比例视频帧并保存至相册，选「收纳」仅保留在更多工具箱',
+                options: SLOT_4_OPTS,
+                selectedId: this.layout().screenshotBtnPos,
+                idPrefix: 'pl_slot_shot',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_slots', 380),
+                onPick: (id: string) => {
+                  this.mutateLayout((l: PlayerControlLayoutConfig) => { l.screenshotBtnPos = id as ControlSlotPlacement; });
                 }
               })
               SettingsDivider()

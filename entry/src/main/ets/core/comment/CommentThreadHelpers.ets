@@ -103,6 +103,30 @@ export function mergeUniqueComments(existing: CommentItem[], incoming: CommentIt
   return { merged, added };
 }
 
+/**
+ * Prepend earlier chronological sub-replies ahead of an anchored window while deduplicating by rpid
+ * and preserving the server chronological order of newly prepended items.
+ */
+export function prependUniqueComments(existing: CommentItem[], earlier: CommentItem[]): CommentMergeResult {
+  const seenExisting: Set<string> = new Set<string>();
+  for (let i = 0; i < existing.length; i++) {
+    seenExisting.add(existing[i].rpid);
+  }
+  const fresh: CommentItem[] = [];
+  const seenEarlier: Set<string> = new Set<string>();
+  for (let i = 0; i < earlier.length; i++) {
+    const item: CommentItem = earlier[i];
+    if (!seenExisting.has(item.rpid) && !seenEarlier.has(item.rpid)) {
+      seenEarlier.add(item.rpid);
+      fresh.push(item);
+    }
+  }
+  if (fresh.length === 0) {
+    return { merged: existing, added: 0 };
+  }
+  return { merged: fresh.concat(existing), added: fresh.length };
+}
+
 /** Apply an optimistic like toggle to a comment list (also clears dislike when liking). */
 export function applyOptimisticCommentLike(list: CommentItem[], rpid: string): CommentLikeMutation {
   for (let i = 0; i < list.length; i++) {
@@ -295,6 +319,51 @@ export function resolveCommentJumpMatch(
 }
 
 /**
+ * 计算目标楼中楼子回复在 `List` 容器中的精确滚动索引：
+ * - 严格计入可选顶部「楼主原评论块」（`showRootBlock`）与可选「查看更早回复」横条（`showLoadPrevBar`），
+ *   避免关闭「评论详情显示楼主原评论」开关或处于中段锚定态时发生 1~2 位错位；
+ * - 未命中目标或目标为根评论自身时返回 -1。
+ */
+export function computeSubReplyTargetListIndex(
+  replies: CommentItem[],
+  rootRpid: string,
+  targetRpid: string,
+  showRootBlock: boolean,
+  showLoadPrevBar: boolean = false
+): number {
+  const match: CommentJumpMatch = resolveCommentJumpMatch(replies, rootRpid, targetRpid);
+  if (match.matchedIdx < 0) {
+    return -1;
+  }
+  const leading: number = (showRootBlock ? 1 : 0) + (showLoadPrevBar ? 1 : 0);
+  return leading + match.matchedIdx;
+}
+
+/**
+ * 解析点击外层楼中楼摘要子回复进入锚定定位时应采用的楼中楼排序模式：
+ * - B 站 `/x/v2/reply/detail?rpid=...` 与 gRPC `DetailList(rpid=...)` 仅在 `mode=2`（时间正序/默认）
+ *   下生效锚定窗口，在热度（`mode=3`）与倒序尾页模式下服务端会忽略 `rpid`；
+ * - 因此若用户默认排序本身为「按时间升序」则保留 `SUB_REPLY_SORT_TIME_ASC`，其余回退 `SUB_REPLY_SORT_DEFAULT`，
+ *   确保排序胶囊高亮与列表实际顺序一致且目标回复必然命中锚定窗口。
+ */
+export function resolveAnchoredSubReplySort(storedMode: number, subReplyTimeAsc: boolean): number {
+  const baseSort: number = resolveEffectiveSubReplySort(storedMode, subReplyTimeAsc);
+  if (baseSort === SUB_REPLY_SORT_TIME_ASC) {
+    return SUB_REPLY_SORT_TIME_ASC;
+  }
+  return SUB_REPLY_SORT_DEFAULT;
+}
+
+/** 计算锚定定位结果到达后应延迟多少毫秒再调用 `scrollToIndex`，兼顾抽屉首帧挂载与已有面板即时跳转。 */
+export function computeSubReplyScrollDelayMs(wasSheetOpen: boolean, openedAtMs: number, nowMs: number): number {
+  if (wasSheetOpen) {
+    return 60;
+  }
+  const elapsed: number = Math.max(0, nowMs - openedAtMs);
+  return Math.max(80, 180 - elapsed);
+}
+
+/**
  * Ensure all LazyForEach row keys in a batch are strictly unique without altering already-unique keys,
  * preventing ArkUI `AceLazyForEach: Use repeat key` warnings and broken item recycling.
  */
@@ -474,6 +543,13 @@ export interface SubReplyLoadMoreOutcome {
   nextEmptyStreak: number;
 }
 
+export interface SubReplyLoadPrevOutcome {
+  merged: CommentItem[];
+  added: number;
+  hasPrev: boolean;
+  nextEmptyStreak: number;
+}
+
 interface IndexedSubReply {
   item: CommentItem;
   index: number;
@@ -642,6 +718,48 @@ export function resolveSubReplyLoadMoreOutcome(
     added: 0,
     advancePage: false,
     hasMore: false,
+    nextEmptyStreak: nextStreak
+  };
+}
+
+/**
+ * 结算锚定楼中楼向上回拉「更早回复」的单次结果：
+ * - 按时间正序去重前插至当前列表头部；
+ * - 若整页被本地屏蔽/大肥鱼隐藏过滤为 0 条但服务端仍标明 `apiHasPrev === true`，
+ *   在连续空页上限内保留 `hasPrev = true` 允许继续向前翻找，防止误断。
+ */
+export function resolveSubReplyLoadPrevOutcome(
+  existing: CommentItem[],
+  fetched: CommentItem[],
+  apiHasPrev: boolean,
+  prevEmptyStreak: number = 0,
+  maxEmptyStreak: number = MAX_CONSECUTIVE_EMPTY_SUB_PAGES
+): SubReplyLoadPrevOutcome {
+  if (fetched.length > 0) {
+    const prepended: CommentMergeResult = prependUniqueComments(existing, fetched);
+    if (prepended.added > 0) {
+      return {
+        merged: prepended.merged,
+        added: prepended.added,
+        hasPrev: apiHasPrev,
+        nextEmptyStreak: 0
+      };
+    }
+  }
+  const safeMax: number = Math.max(1, Math.floor(maxEmptyStreak));
+  const nextStreak: number = Math.max(0, Math.floor(prevEmptyStreak)) + 1;
+  if (apiHasPrev && nextStreak <= safeMax) {
+    return {
+      merged: existing,
+      added: 0,
+      hasPrev: true,
+      nextEmptyStreak: nextStreak
+    };
+  }
+  return {
+    merged: existing,
+    added: 0,
+    hasPrev: false,
     nextEmptyStreak: nextStreak
   };
 }

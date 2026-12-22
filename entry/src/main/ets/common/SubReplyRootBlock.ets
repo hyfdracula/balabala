@@ -131,6 +131,7 @@ export struct SubReplyRootBlock {
           CachedAvatarImage({
             srcUrl: this.root.avatar,
             avatarSize: this.spacingMetrics().avatarSize,
+            officialVerify: this.root.officialVerify ?? -1,
             onTap: () => {
               if (this.root.mid > 0 && this.onOpenUpSpace !== undefined) {
                 this.onOpenUpSpace(this.root);

@@ -6,6 +6,7 @@ import {
   parseBatchRelationsData
 } from '../../common/FollowedUpLabel';
 import { Format } from '../../common/Format';
+import { extractOfficialVerifyFromUserRaw, OfficialVerifyInfo } from '../../common/OfficialVerifyRules';
 import { FollowGroupItem, RelationUserItem, VideoCardItem } from '../../common/Types';
 import { BILI_API_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
 import { PrefsStore } from '../storage/PrefsStore';
@@ -47,6 +48,10 @@ export interface UpSpaceInfo {
   following: number;
   follower: number;
   vipLabel: string;
+  officialVerify?: number;
+  officialTitle?: string;
+  officialDesc?: string;
+  officialRole?: number;
   liveStatus?: number;
   liveRoomId?: number;
   liveTitle?: string;
@@ -131,6 +136,8 @@ export interface OwnerCardStats {
   hasFollowState: boolean;
   name?: string;
   face?: string;
+  officialVerify?: number;
+  officialTitle?: string;
 }
 
 export interface RelationsPageResult {
@@ -451,6 +458,7 @@ export class BiliUpSpaceApi {
     let hasFollowState: boolean = false;
     let name: string = '';
     let face: string = '';
+    let officialInfo: OfficialVerifyInfo = { type: -1, role: 0, title: '', desc: '' };
 
     const cardRes: HttpJsonResult = await BiliHttp.getJson(
       BILI_API_BASE + '/x/web-interface/card',
@@ -464,6 +472,7 @@ export class BiliUpSpaceApi {
         if (cardObj !== null) {
           name = asStr(cardObj['name']);
           face = Format.imgUrl(asStr(cardObj['face']), 100);
+          officialInfo = extractOfficialVerifyFromUserRaw(cardObj);
         }
         if (d['follower'] !== undefined && d['follower'] !== null) {
           fans = Math.max(0, Math.floor(asNum(d['follower'], -1)));
@@ -524,7 +533,9 @@ export class BiliUpSpaceApi {
       following: following,
       hasFollowState: hasFollowState,
       name: name !== '' ? name : undefined,
-      face: face !== '' ? face : undefined
+      face: face !== '' ? face : undefined,
+      officialVerify: officialInfo.type,
+      officialTitle: officialInfo.title !== '' ? officialInfo.title : undefined
     };
   }
 
@@ -557,6 +568,7 @@ export class BiliUpSpaceApi {
           const vipObj: Record<string, Object> | null = asObj(card['vip']);
           const vipLab: Record<string, Object> | null = vipObj !== null ? asObj(vipObj['label']) : null;
           const liveObj: Record<string, Object> | null = ad !== null ? asObj(ad['live']) : null;
+          const appOfficial: OfficialVerifyInfo = extractOfficialVerifyFromUserRaw(card);
           const appFollowed: boolean = asNum(card['relation']) === 2 || asNum(card['relation']) === 6;
           if (BiliHttp.hasLoginCookie()) {
             const authTag: string = BiliHttp.authIdentityTag();
@@ -573,6 +585,10 @@ export class BiliUpSpaceApi {
             following: s !== null ? asNum(s['following']) : asNum(card['attention']),
             follower: s !== null ? asNum(s['follower']) : asNum(card['fans']),
             vipLabel: vipLab !== null ? asStr(vipLab['text']) : '',
+            officialVerify: appOfficial.type,
+            officialTitle: appOfficial.title !== '' ? appOfficial.title : undefined,
+            officialDesc: appOfficial.desc !== '' ? appOfficial.desc : undefined,
+            officialRole: appOfficial.role > 0 ? appOfficial.role : undefined,
             liveStatus: liveObj !== null ? asNum(liveObj['liveStatus']) : 0,
             liveRoomId: liveObj !== null ? asNum(liveObj['roomid']) : 0,
             liveTitle: liveObj !== null ? Format.stripHtml(asStr(liveObj['title'])) : '',
@@ -587,6 +603,7 @@ export class BiliUpSpaceApi {
     const vip: Record<string, Object> | null = d !== null ? asObj(d['vip']) : null;
     const vipLabel: Record<string, Object> | null = vip !== null ? asObj(vip['label']) : null;
     const liveRoom: Record<string, Object> | null = d !== null ? asObj(d['live_room']) : null;
+    const webOfficial: OfficialVerifyInfo = extractOfficialVerifyFromUserRaw(d);
     const webFollowed: boolean = d !== null && d['is_followed'] === true;
     if (d !== null && BiliHttp.hasLoginCookie()) {
       const authTag: string = BiliHttp.authIdentityTag();
@@ -603,6 +620,10 @@ export class BiliUpSpaceApi {
       following: s !== null ? asNum(s['following']) : 0,
       follower: s !== null ? asNum(s['follower']) : 0,
       vipLabel: vipLabel !== null ? asStr(vipLabel['text']) : '',
+      officialVerify: webOfficial.type,
+      officialTitle: webOfficial.title !== '' ? webOfficial.title : undefined,
+      officialDesc: webOfficial.desc !== '' ? webOfficial.desc : undefined,
+      officialRole: webOfficial.role > 0 ? webOfficial.role : undefined,
       liveStatus: liveRoom !== null ? asNum(liveRoom['liveStatus']) : 0,
       liveRoomId: liveRoom !== null ? asNum(liveRoom['roomid']) : 0,
       liveTitle: liveRoom !== null ? Format.stripHtml(asStr(liveRoom['title'])) : '',
@@ -1766,13 +1787,16 @@ export class BiliUpSpaceApi {
       }
       const attr: number = asNum(o['attribute']);
       const isMutual: boolean = attr === 6;
+      const ov: OfficialVerifyInfo = extractOfficialVerifyFromUserRaw(o);
       out.push({
         mid: mid,
         uname: asStr(o['uname']),
         face: Format.imgUrl(asStr(o['face']), 120),
         sign: asStr(o['sign']),
         isFollowed: (mode === 'following' && isSelf) || attr === 2 || attr === 6,
-        isMutual: isMutual
+        isMutual: isMutual,
+        officialVerify: ov.type >= 0 ? ov.type : undefined,
+        officialDesc: ov.title !== '' ? ov.title : undefined
       });
     }
     if (isSelf && mode === 'following' && out.length > 0) {
@@ -1886,13 +1910,16 @@ export class BiliUpSpaceApi {
         continue;
       }
       const attr: number = asNum(o['attribute']);
+      const ov: OfficialVerifyInfo = extractOfficialVerifyFromUserRaw(o);
       out.push({
         mid: mid,
         uname: asStr(o['uname']),
         face: Format.imgUrl(asStr(o['face']), 120),
         sign: asStr(o['sign']),
         isFollowed: isSelf || attr === 2 || attr === 6,
-        isMutual: attr === 6
+        isMutual: attr === 6,
+        officialVerify: ov.type >= 0 ? ov.type : undefined,
+        officialDesc: ov.title !== '' ? ov.title : undefined
       });
     }
     if (isSelf && out.length > 0) {

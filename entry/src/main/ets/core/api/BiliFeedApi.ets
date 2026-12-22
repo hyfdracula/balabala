@@ -9,6 +9,7 @@ import {
   RawFollowReasonExtraction
 } from '../../common/FollowedUpLabel';
 import { Format } from '../../common/Format';
+import { extractOfficialVerifyFromUserRaw, OfficialVerifyInfo } from '../../common/OfficialVerifyRules';
 import { BangumiCardItem, SearchUpItem, VideoCardItem } from '../../common/Types';
 import { HomeFilterEngine } from '../filter/HomeFilterEngine';
 import { BILI_API_BASE, BILI_LIVE_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
@@ -3017,9 +3018,8 @@ export class BiliFeedApi {
             if (mid <= 0) {
               continue;
             }
-            const verifyObj: Record<string, Object> | null = asObj(uObj['official_verify']);
-            const verifyType: number = verifyObj !== null ? Math.floor(asNum(verifyObj['type'], -1)) : -1;
-            const verifyDesc: string = verifyObj !== null ? Format.stripHtml(asStr(verifyObj['desc'])).trim() : '';
+            const ov: OfficialVerifyInfo = extractOfficialVerifyFromUserRaw(uObj);
+            const verifyDesc: string = Format.stripHtml(ov.title).trim();
             const rawLive: Object | undefined = uObj['is_live'];
             const isLive: boolean = rawLive === true || Math.floor(asNum(rawLive, 0)) === 1;
             const roomId: number = Math.max(0, Math.floor(asNum(uObj['room_id'], 0)));
@@ -3033,7 +3033,9 @@ export class BiliFeedApi {
               sign: asStr(uObj['usign']),
               fans: Math.max(0, Math.floor(asNum(uObj['fans']))),
               videos: Math.max(0, Math.floor(asNum(uObj['videos']))),
-              officialVerifyType: verifyType,
+              officialVerify: ov.type >= 0 ? ov.type : undefined,
+              officialDesc: verifyDesc !== '' ? verifyDesc : undefined,
+              officialVerifyType: ov.type,
               officialVerifyDesc: verifyDesc,
               isLive: isLive && roomId > 0,
               roomId: roomId,

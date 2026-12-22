@@ -113,6 +113,7 @@ export struct StoryMoreSheetView {
   onOpenSubtitle: () => void = () => {};
   onOpenSponsor: () => void = () => {};
   onOpenMusicPlayer: () => void = () => {};
+  onCaptureVideoFrame: () => void = () => {};
   onToggleScreenLock: () => void = () => {};
   onToggleAutoNext: (enabled: boolean) => void = () => {};
   onSelectNotInterested: (reason: VideoNotInterestedReason) => void = () => {};
@@ -342,6 +343,41 @@ export struct StoryMoreSheetView {
           .onClick(() => {
             Haptics.tap();
             this.onOpenSponsor();
+          })
+
+          Row({ space: 10 }) {
+            SymbolGlyph($r('sys.symbol.camera'))
+              .fontSize(17)
+              .fontColor([Tokens.accent])
+            Column({ space: 1 }) {
+              Text('无弹幕视频截图')
+                .fontSize(Tokens.fsFoot)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.fg)
+              Text('直接捕获当前纯净视频帧，按原始比例保存至相册')
+                .fontSize(11)
+                .fontColor(Tokens.dim2)
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+            Text('截取当前帧')
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.accent)
+              .padding({ left: 11, right: 11, top: 5, bottom: 5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accentSoft)
+          }
+          .id('story_more_screenshot_btn')
+          .width('100%')
+          .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(Tokens.surface2)
+          .alignItems(VerticalAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+          .onClick(() => {
+            Haptics.tap();
+            this.onCaptureVideoFrame();
           })
 
           Row({ space: 10 }) {

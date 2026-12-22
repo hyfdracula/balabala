@@ -117,7 +117,8 @@ export function playerShouldOverflowPortraitTopSubtitle(
   hasPortraitStoryPill: boolean,
   hasVrPill: boolean,
   hasCastBtn: boolean,
-  hasAudioBtn: boolean = false
+  hasAudioBtn: boolean = false,
+  hasScreenshotBtn: boolean = false
 ): boolean {
   const w: number = Number.isFinite(stageW) && stageW > 0 ? stageW : 390;
   const usableW: number = Math.max(0, w - 20);
@@ -141,6 +142,10 @@ export function playerShouldOverflowPortraitTopSubtitle(
     estW += (w < 360 ? 28 : 30);
   }
   if (hasAudioBtn) {
+    itemCount += 1;
+    estW += (w < 360 ? 28 : 30);
+  }
+  if (hasScreenshotBtn) {
     itemCount += 1;
     estW += (w < 360 ? 28 : 30);
   }

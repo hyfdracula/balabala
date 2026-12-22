@@ -1,4 +1,6 @@
 import { AvatarCache } from '../core/storage/AvatarCache';
+import { OfficialVerifyBadge } from './OfficialVerifyBadge';
+import { normalizeOfficialVerifyType } from './OfficialVerifyRules';
 import { Tokens } from './Tokens';
 
 /**
@@ -10,6 +12,7 @@ import { Tokens } from './Tokens';
 export struct CachedAvatarImage {
   @Prop @Watch('onSrcUrlChange') srcUrl: string = '';
   @Prop avatarSize: number = 34;
+  @Prop officialVerify: number = -1;
   onTap?: () => void = undefined;
 
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -84,8 +87,52 @@ export struct CachedAvatarImage {
     });
   }
 
+  private normalizedVerify(): number {
+    return normalizeOfficialVerifyType(this.officialVerify);
+  }
+
   build() {
-    if (this.displaySrc !== '') {
+    if (this.normalizedVerify() >= 0) {
+      Stack({ alignContent: Alignment.BottomEnd }) {
+        if (this.displaySrc !== '') {
+          Image(this.displaySrc)
+            .width(this.avatarSize)
+            .height(this.avatarSize)
+            .borderRadius(this.avatarSize / 2)
+            .objectFit(ImageFit.Cover)
+            .backgroundColor(Tokens.surface2)
+            .syncLoad(this.isLocalUri)
+            .sourceSize({ width: 96, height: 96 })
+            .onError(() => {
+              if (this.isLocalUri && !this.localFailed && this.srcUrl !== '') {
+                this.localFailed = true;
+                AvatarCache.invalidate(this.srcUrl);
+                this.isLocalUri = false;
+                this.displaySrc = this.srcUrl;
+              }
+            })
+        } else {
+          Row()
+            .width(this.avatarSize)
+            .height(this.avatarSize)
+            .borderRadius(this.avatarSize / 2)
+            .backgroundColor(Tokens.surface2)
+        }
+        OfficialVerifyBadge({
+          verifyType: this.normalizedVerify(),
+          avatarSize: this.avatarSize
+        })
+      }
+      .width(this.avatarSize)
+      .height(this.avatarSize)
+      .clip(false)
+      .flexShrink(0)
+      .onClick(() => {
+        if (this.onTap !== undefined) {
+          this.onTap();
+        }
+      })
+    } else if (this.displaySrc !== '') {
       Image(this.displaySrc)
         .width(this.avatarSize)
         .height(this.avatarSize)

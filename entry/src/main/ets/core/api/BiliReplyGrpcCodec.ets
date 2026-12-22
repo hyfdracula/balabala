@@ -99,8 +99,11 @@ export interface GrpcDetailListDecoded {
   upMid: number;
   upMidStr: string;
   isEnd: boolean;
+  isBegin: boolean;
   nextCursor: number;
+  prevCursor: number;
   nextOffset: string;
+  prevOffset: string;
   mode: number;
 }
 
@@ -169,7 +172,14 @@ interface ReplyControlDecoded {
 
 interface CursorDecoded {
   next: number;
+  prev: number;
+  isBegin: boolean;
   isEnd: boolean;
+}
+
+interface FeedPaginationDecoded {
+  nextOffset: string;
+  prevOffset: string;
 }
 
 interface SubjectControlDecoded {
@@ -1150,6 +1160,9 @@ export function encodeDialogListReq(
 
 function decodeCursorReply(buf: Uint8Array, start: number, end: number): CursorDecoded {
   let next: number = 0;
+  let prev: number = 0;
+  let isBegin: boolean = false;
+  let hasIsBeginField: boolean = false;
   let isEnd: boolean = false;
   let pos: number = start;
   while (pos < end) {
@@ -1164,6 +1177,15 @@ function decodeCursorReply(buf: Uint8Array, start: number, end: number): CursorD
       const v: VarintReadResult = readVarint(buf, pos, end);
       next = Math.max(0, toSafeNumber(v.val));
       pos = v.nextPos;
+    } else if (fnum === 2 && wire === 0) {
+      const v: VarintReadResult = readVarint(buf, pos, end);
+      prev = Math.max(0, toSafeNumber(v.val));
+      pos = v.nextPos;
+    } else if (fnum === 3 && wire === 0) {
+      const v: VarintReadResult = readVarint(buf, pos, end);
+      isBegin = v.val !== 0n;
+      hasIsBeginField = true;
+      pos = v.nextPos;
     } else if (fnum === 4 && wire === 0) {
       const v: VarintReadResult = readVarint(buf, pos, end);
       isEnd = v.val !== 0n;
@@ -1172,11 +1194,13 @@ function decodeCursorReply(buf: Uint8Array, start: number, end: number): CursorD
       pos = skipWireField(buf, pos, wire, end);
     }
   }
-  return { next: next, isEnd: isEnd };
+  const effectiveIsBegin: boolean = hasIsBeginField ? isBegin : (prev <= 0);
+  return { next: next, prev: prev, isBegin: effectiveIsBegin, isEnd: isEnd };
 }
 
-function decodeFeedPaginationReply(buf: Uint8Array, start: number, end: number): string {
+function decodeFeedPaginationFull(buf: Uint8Array, start: number, end: number): FeedPaginationDecoded {
   let nextOffset: string = '';
+  let prevOffset: string = '';
   let pos: number = start;
   while (pos < end) {
     const tagRes: VarintReadResult = readVarint(buf, pos, end);
@@ -1192,11 +1216,21 @@ function decodeFeedPaginationReply(buf: Uint8Array, start: number, end: number):
         nextOffset = decodeUtf8Pure(buf, sl.start, sl.end);
       }
       pos = sl.nextPos;
+    } else if (fnum === 2 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      if (sl.ok) {
+        prevOffset = decodeUtf8Pure(buf, sl.start, sl.end);
+      }
+      pos = sl.nextPos;
     } else {
       pos = skipWireField(buf, pos, wire, end);
     }
   }
-  return nextOffset;
+  return { nextOffset: nextOffset, prevOffset: prevOffset };
+}
+
+function decodeFeedPaginationReply(buf: Uint8Array, start: number, end: number): string {
+  return decodeFeedPaginationFull(buf, start, end).nextOffset;
 }
 
 function decodeSubjectControl(buf: Uint8Array, start: number, end: number): SubjectControlDecoded {
@@ -1980,7 +2014,7 @@ function decodeReplyInfo(
 export function decodeMainListReply(buf: Uint8Array): GrpcMainListDecoded {
   const replies: GrpcReplyRaw[] = [];
   const topReplies: GrpcReplyRaw[] = [];
-  let cursor: CursorDecoded = { next: 0, isEnd: false };
+  let cursor: CursorDecoded = { next: 0, prev: 0, isBegin: true, isEnd: false };
   let subj: SubjectControlDecoded = { upMid: 0, upMidStr: '', count: 0 };
   let nextOffset: string = '';
 
@@ -2050,10 +2084,11 @@ export function decodeMainListReply(buf: Uint8Array): GrpcMainListDecoded {
 
 /** 解码 `DetailListReply`（楼中楼子回复列表与根评论） */
 export function decodeDetailListReply(buf: Uint8Array): GrpcDetailListDecoded {
-  let cursor: CursorDecoded = { next: 0, isEnd: false };
+  let cursor: CursorDecoded = { next: 0, prev: 0, isBegin: true, isEnd: false };
   let subj: SubjectControlDecoded = { upMid: 0, upMidStr: '', count: 0 };
   let root: GrpcReplyRaw | null = null;
   let nextOffset: string = '';
+  let prevOffset: string = '';
   let mode: number = 0;
 
   let pos: number = 0;
@@ -2093,7 +2128,9 @@ export function decodeDetailListReply(buf: Uint8Array): GrpcDetailListDecoded {
       const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
       pos = sl.nextPos;
       if (sl.ok) {
-        nextOffset = decodeFeedPaginationReply(buf, sl.start, sl.end);
+        const pag: FeedPaginationDecoded = decodeFeedPaginationFull(buf, sl.start, sl.end);
+        nextOffset = pag.nextOffset;
+        prevOffset = pag.prevOffset;
       }
     } else {
       pos = skipWireField(buf, pos, wire, end);
@@ -2106,8 +2143,11 @@ export function decodeDetailListReply(buf: Uint8Array): GrpcDetailListDecoded {
     upMid: subj.upMid,
     upMidStr: subj.upMidStr,
     isEnd: cursor.isEnd,
+    isBegin: cursor.isBegin,
     nextCursor: cursor.next,
+    prevCursor: cursor.prev,
     nextOffset: nextOffset,
+    prevOffset: prevOffset,
     mode: mode
   };
 }
@@ -2115,7 +2155,7 @@ export function decodeDetailListReply(buf: Uint8Array): GrpcDetailListDecoded {
 /** 解码 `DialogListReply`（楼中楼对话链） */
 export function decodeDialogListReply(buf: Uint8Array): GrpcDialogListDecoded {
   const replies: GrpcReplyRaw[] = [];
-  let cursor: CursorDecoded = { next: 0, isEnd: false };
+  let cursor: CursorDecoded = { next: 0, prev: 0, isBegin: true, isEnd: false };
   let subj: SubjectControlDecoded = { upMid: 0, upMidStr: '', count: 0 };
   let nextOffset: string = '';
 

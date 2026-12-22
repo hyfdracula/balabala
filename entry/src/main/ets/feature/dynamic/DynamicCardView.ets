@@ -6,6 +6,7 @@ import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
+import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { RichEmoteText } from '../../common/RichEmoteText';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
@@ -985,12 +986,11 @@ export struct DynamicFeedCard {
     Column({ space: 8 }) {
       // 紧凑作者头
       Row({ space: 7 }) {
-        Image(item.authorFace)
-          .width(22)
-          .height(22)
-          .borderRadius(11)
-          .objectFit(ImageFit.Cover)
-          .backgroundColor(Tokens.surface2)
+        VerifiedAvatarView({
+          srcUrl: item.authorFace,
+          avatarSize: 22,
+          officialVerify: item.authorOfficialVerify ?? -1
+        })
         Text(this.authorDisplayName(item))
           .fontSize(12.5)
           .fontWeight(FontWeight.Bold)
@@ -1484,12 +1484,11 @@ export struct DynamicFeedCard {
     Column({ space: dense ? 6 : (compact ? 8 : 10) }) {
       // 作者行
       Row({ space: dense ? 6 : (compact ? 8 : 10) }) {
-        Image(item.authorFace)
-          .width(dense ? 22 : (compact ? 28 : (isLarge ? 38 : 32)))
-          .height(dense ? 22 : (compact ? 28 : (isLarge ? 38 : 32)))
-          .borderRadius(dense ? 11 : (compact ? 14 : (isLarge ? 19 : 16)))
-          .objectFit(ImageFit.Cover)
-          .backgroundColor(Tokens.surface2)
+        VerifiedAvatarView({
+          srcUrl: item.authorFace,
+          avatarSize: dense ? 22 : (compact ? 28 : (isLarge ? 38 : 32)),
+          officialVerify: item.authorOfficialVerify ?? -1
+        })
         Column({ space: dense ? 0 : 2 }) {
           Text(this.authorDisplayName(item))
             .fontSize(dense ? 11.5 : (compact ? 12.5 : (isLarge ? Tokens.fsBody : 13.5)))

@@ -1,5 +1,6 @@
 import { DynamicUpdateParseResult } from '../../common/DynamicUnreadPolicy';
 import { Format } from '../../common/Format';
+import { extractOfficialVerifyFromUserRaw } from '../../common/OfficialVerifyRules';
 import {
   DynamicFeedItem,
   DynamicLiveUpItem,
@@ -129,6 +130,7 @@ export interface LiveRoomBrief {
   ownerName: string;
   ownerMid: number;
   ownerFace: string;
+  ownerOfficialVerify?: number;
   areaName: string;
   liveStatus: number;
   shortId?: number;
@@ -206,6 +208,7 @@ export class BiliUserApi {
     const rawCover: string = asStr(roomInfo['cover']) !== ''
       ? asStr(roomInfo['cover'])
       : asStr(roomInfo['keyframe']);
+    const anchorOfficialVerify: number = extractOfficialVerifyFromUserRaw(baseInfo).type;
     return {
       roomId: realId > 0 ? realId : roomId,
       title: asStr(roomInfo['title']),
@@ -213,6 +216,7 @@ export class BiliUserApi {
       ownerName: baseInfo !== null ? asStr(baseInfo['uname']) : '',
       ownerMid: asNum(roomInfo['uid']),
       ownerFace: baseInfo !== null ? Format.imgUrl(asStr(baseInfo['face']), 100) : '',
+      ownerOfficialVerify: anchorOfficialVerify >= 0 ? anchorOfficialVerify : undefined,
       areaName: asStr(roomInfo['area_name']) !== '' ? asStr(roomInfo['area_name']) : asStr(roomInfo['parent_area_name']),
       liveStatus: asNum(roomInfo['live_status'], 0)
     };

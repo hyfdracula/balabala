@@ -1,6 +1,7 @@
 import { webview } from '@kit.ArkWeb';
 import { DiagLog } from '../../common/DiagLog';
 import { Format } from '../../common/Format';
+import { extractOfficialVerifyFromUserRaw, OfficialVerifyInfo } from '../../common/OfficialVerifyRules';
 import { AccountProfile } from '../../common/Types';
 import { BILI_API_BASE, BILI_PASS_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
 import { md5Hex } from '../net/Md5';
@@ -1000,6 +1001,9 @@ export class BiliAuthApi {
     if (vipLabelObj !== undefined) {
       profile.vipLabel = String(vipLabelObj['text'] ?? '');
     }
+    const navOfficial: OfficialVerifyInfo = extractOfficialVerifyFromUserRaw(data);
+    profile.officialVerify = navOfficial.type;
+    profile.officialTitle = navOfficial.title !== '' ? navOfficial.title : undefined;
     const lvObj = data['level_info'] as Record<string, Object> | undefined;
     if (lvObj !== undefined) {
       profile.level = Number(lvObj['current_level'] ?? 0);

@@ -180,6 +180,7 @@ export struct PlayerMoreOptionsSheetView {
   onOpenShareSheet: () => void = () => {};
   onCopyLink: () => void = () => {};
   onOpenCoverPreview: () => void = () => {};
+  onCaptureVideoFrame: () => void = () => {};
   onOpenLayoutCustom: () => void = () => {};
   onSwitchFullscreenOrientation: () => void = () => {};
   onToggleVerticalLandscapeFsBtn: () => void = () => {};
@@ -628,6 +629,17 @@ export struct PlayerMoreOptionsSheetView {
               this.onToggleMirror();
             }
           })
+          if (!this.audioOnlyMode) {
+            PlayerMoreToolTile({
+              sym: $r('sys.symbol.camera'),
+              label: '无弹幕截图',
+              active: false,
+              onTap: () => {
+                this.onCaptureVideoFrame();
+              }
+            })
+            .id(this.isLive ? 'live_more_screenshot_tile' : 'player_more_screenshot_tile')
+          }
           PlayerMoreToolTile({
             sym: this.screenLocked ? $r('sys.symbol.lock_fill') : $r('sys.symbol.lock_open'),
             label: this.screenLocked ? '解除锁屏' : '锁定屏幕',

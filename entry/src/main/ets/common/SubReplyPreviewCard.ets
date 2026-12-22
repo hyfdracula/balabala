@@ -37,7 +37,7 @@ export struct SubReplyPreviewCard {
   @Prop forceGlass: boolean = false;
   @Prop glassDark: boolean = false;
   isUpCommentFn?: (c: CommentItem) => boolean;
-  onOpenSubReplies: () => void = () => {};
+  onOpenSubReplies: (targetSub?: CommentItem) => void = () => {};
 
   @StorageLink(StorageKeys.COMMENT_SUB_PREVIEW_COUNT) previewLimit: number = PrefsStore.settings().commentSubPreviewCount;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
@@ -169,9 +169,9 @@ export struct SubReplyPreviewCard {
     return this.themeDark ? '#2BF5B83D' : '#1FE59500';
   }
 
-  private triggerOpen(): void {
+  private triggerOpen(targetSub?: CommentItem): void {
     Haptics.tap();
-    this.onOpenSubReplies();
+    this.onOpenSubReplies(targetSub);
   }
 
   private spacingMetrics(): SubReplyPreviewSpacingMetrics {
@@ -186,11 +186,19 @@ export struct SubReplyPreviewCard {
             ForEach(this.resolvePlan().previewItems, (sr: CommentItem) => {
               if (shouldFoldSubReplyPreview(sr, this.aiCommentFilterMode, this.aiCommentThreshold)) {
                 Text(formatSubReplyAiFoldText(sr))
+                  .id(this.idPrefix + '_sub_preview_item_' + this.rootRpid + '_' + sr.rpid)
+                  .accessibilityText('展开并定位到该回复')
                   .fontSize(this.compact ? 11 : 11.5)
                   .fontColor(this.mutedColor())
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                   .width('100%')
+                  .padding({ top: 1, bottom: 1 })
+                  .borderRadius(4)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.985 })
+                  .onClick(() => {
+                    this.triggerOpen(sr);
+                  })
               } else {
                 Row({ space: 4 }) {
                   if (this.isSubUp(sr) || shouldTagSubReplyPreview(sr, this.aiCommentFilterMode, this.aiCommentThreshold)) {
@@ -239,8 +247,16 @@ export struct SubReplyPreviewCard {
                   .layoutWeight(1)
                   .alignItems(HorizontalAlign.Start)
                 }
+                .id(this.idPrefix + '_sub_preview_item_' + this.rootRpid + '_' + sr.rpid)
+                .accessibilityText('定位到 ' + PrefsStore.formatUpName(sr.mid, sr.uname) + ' 的回复')
                 .width('100%')
+                .padding({ top: 1, bottom: 1 })
+                .borderRadius(4)
                 .alignItems(VerticalAlign.Top)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.985 })
+                .onClick(() => {
+                  this.triggerOpen(sr);
+                })
               }
             }, (sr: CommentItem) => this.idPrefix + '_sr_' + sr.rpid + '_' +
               (this.isSubUp(sr) ? 'u' : '') + '_' +
@@ -270,8 +286,15 @@ export struct SubReplyPreviewCard {
                   .flexShrink(0)
               }
               .id(this.idPrefix + '_sub_entry_' + this.rootRpid)
-              .padding({ top: 1 })
+              .accessibilityText(this.resolvePlan().entryLabel + '，点击从头查看全部楼中楼回复')
+              .width('100%')
+              .padding({ top: 2, bottom: 1 })
+              .borderRadius(4)
               .alignItems(VerticalAlign.Center)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.985 })
+              .onClick(() => {
+                this.triggerOpen();
+              })
             }
           }
           .id(this.idPrefix + '_sub_preview_' + this.rootRpid)
@@ -288,7 +311,6 @@ export struct SubReplyPreviewCard {
           .backgroundColor(this.cardBgColor())
           .border(this.cardBorderStyle())
           .alignItems(HorizontalAlign.Start)
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
           .onClick(() => {
             this.triggerOpen();
           })
