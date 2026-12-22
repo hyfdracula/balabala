@@ -31,8 +31,18 @@ import {
   mapSeasonSubscribeErrorMessage,
   sharedSeasonSubscribeCache
 } from './SeasonSubscribeHelper';
+import {
+  API_PATH_FAV_FOLDER_ADD,
+  API_PATH_FAV_FOLDER_DEL,
+  API_PATH_FAV_FOLDER_EDIT,
+  FavFolderActionResult,
+  isFavFolderDeleteIdempotent,
+  mapFavFolderDeleteErrorMessage,
+  sharedDeletedFavFolderGuard
+} from './FavFolderHelper';
 
 export { CollectedFolderItem, CollectedFoldersPageResult } from './SeasonSubscribeHelper';
+export { FavFolderActionResult } from './FavFolderHelper';
 
 export interface FavSeasonDetailPageResult {
   items: VideoCardItem[];
@@ -67,6 +77,9 @@ export interface FavFolderPageResult {
   items: VideoCardItem[];
   hasMore: boolean;
   totalCount: number;
+  folderTitle?: string;
+  folderIntro?: string;
+  folderAttr?: number;
 }
 
 export interface BangumiFollowPageResult {
@@ -81,6 +94,7 @@ export interface BangumiFollowPageResult {
 interface FavCreatedFolderMeta {
   cover: string;
   intro: string;
+  attr?: number;
 }
 
 export interface FavFoldersResult {
@@ -469,6 +483,10 @@ export class BiliFavoriteApi {
       if (obj === null) {
         continue;
       }
+      const rawAttr: Object | undefined = obj['attr'];
+      const parsedAttr: number | undefined = (rawAttr !== undefined && rawAttr !== null)
+        ? Math.floor(asNum(rawAttr, -1))
+        : undefined;
       folders.push({
         id: asNum(obj['id']),
         fid: asNum(obj['fid']),
@@ -477,10 +495,15 @@ export class BiliFavoriteApi {
         mediaCount: asNum(obj['media_count']),
         cover: '',
         intro: '',
+        attr: (parsedAttr !== undefined && parsedAttr >= 0) ? parsedAttr : undefined,
         favState: cleanRid > 0 ? asNum(obj['fav_state']) : undefined
       });
     }
-    return { ok: true, folders: folders, message: '' };
+    const myMid: number = BiliHttp.cookieMid();
+    const filtered: FavFolderItem[] = (myMid > 0 && myMid === cleanMid)
+      ? sharedDeletedFavFolderGuard.filterFolders(BiliHttp.authIdentityTag(), folders)
+      : folders;
+    return { ok: true, folders: filtered, message: '' };
   }
 
   /**
@@ -535,7 +558,15 @@ export class BiliFavoriteApi {
         }
         const cov: string = Format.imgUrl(asStr(obj['cover']), 480);
         const intro: string = asStr(obj['intro']);
-        map.set(id, { cover: cov, intro: intro });
+        const rawAttr: Object | undefined = obj['attr'];
+        const parsedAttr: number | undefined = (rawAttr !== undefined && rawAttr !== null)
+          ? Math.floor(asNum(rawAttr, -1))
+          : undefined;
+        map.set(id, {
+          cover: cov,
+          intro: intro,
+          attr: (parsedAttr !== undefined && parsedAttr >= 0) ? parsedAttr : undefined
+        });
       }
       const hasMoreFlag: boolean = data !== null && data['has_more'] === true;
       const totalCnt: number = data !== null ? asNum(data['count']) : 0;
@@ -570,6 +601,7 @@ export class BiliFavoriteApi {
         mediaCount: src.mediaCount,
         cover: src.cover,
         intro: src.intro,
+        attr: src.attr,
         favState: src.favState
       });
     }
@@ -599,6 +631,9 @@ export class BiliFavoriteApi {
           }
           if (f.intro === '' && meta.intro !== '') {
             f.intro = meta.intro;
+          }
+          if (f.attr === undefined && meta.attr !== undefined) {
+            f.attr = meta.attr;
           }
         }
       }
@@ -727,10 +762,24 @@ export class BiliFavoriteApi {
     const data: Record<string, Object> | null = asObj(res.raw['data']);
     const info: Record<string, Object> | null = data !== null ? asObj(data['info']) : null;
     const totalCount: number = info !== null ? asNum(info['media_count']) : 0;
+    const folderTitle: string = info !== null ? asStr(info['title']).trim() : '';
+    const folderIntro: string | undefined = info !== null && info['intro'] !== undefined ? asStr(info['intro']) : undefined;
+    const rawInfoAttr: Object | undefined = info !== null ? info['attr'] : undefined;
+    const parsedInfoAttr: number | undefined = (rawInfoAttr !== undefined && rawInfoAttr !== null)
+      ? Math.floor(asNum(rawInfoAttr, -1))
+      : undefined;
+    const folderAttr: number | undefined = (parsedInfoAttr !== undefined && parsedInfoAttr >= 0) ? parsedInfoAttr : undefined;
     const hasMoreFlag: boolean = data !== null && data['has_more'] === true;
     const medias = data !== null ? data['medias'] : undefined;
     if (!Array.isArray(medias)) {
-      return { items: [], hasMore: false, totalCount: totalCount };
+      return {
+        items: [],
+        hasMore: false,
+        totalCount: totalCount,
+        folderTitle: folderTitle !== '' ? folderTitle : undefined,
+        folderIntro: folderIntro,
+        folderAttr: folderAttr
+      };
     }
     const out: VideoCardItem[] = [];
     for (let i = 0; i < medias.length; i++) {
@@ -778,7 +827,10 @@ export class BiliFavoriteApi {
     return {
       items: out,
       hasMore: hasMoreFlag || (medias.length >= pageSize && (totalCount <= 0 || page * pageSize < totalCount)),
-      totalCount: totalCount
+      totalCount: totalCount,
+      folderTitle: folderTitle !== '' ? folderTitle : undefined,
+      folderIntro: folderIntro,
+      folderAttr: folderAttr
     };
   }
 
@@ -906,6 +958,14 @@ export class BiliFavoriteApi {
     return res.ok;
   }
 
+  private static favSpaceWriteHeaders(): Record<string, string> {
+    const mid: number = BiliHttp.cookieMid();
+    return {
+      'origin': 'https://space.bilibili.com',
+      'referer': mid > 0 ? ('https://space.bilibili.com/' + String(mid) + '/favlist') : 'https://space.bilibili.com/'
+    };
+  }
+
   /** 新建收藏夹（对齐 PiliPlus 收藏夹管理） */
   static async createFavFolder(title: string, intro: string = '', isPrivate: boolean = false): Promise<boolean> {
     const csrf: string = BiliHttp.csrfToken();
@@ -913,28 +973,70 @@ export class BiliFavoriteApi {
     if (csrf === '' || clean === '') {
       return false;
     }
+    await BiliHttp.ensureBuvid();
     const res: HttpJsonResult = await BiliHttp.postFormJson(
-      BILI_API_BASE + '/x/v3/fav/folder/add',
+      BILI_API_BASE + API_PATH_FAV_FOLDER_ADD,
       {
         'title': clean,
         'intro': intro.trim(),
         'privacy': isPrivate ? '1' : '0',
         'csrf': csrf
-      }
+      },
+      undefined,
+      BiliFavoriteApi.favSpaceWriteHeaders()
     );
     return res.ok;
   }
 
-  /** 删除收藏夹 */
-  static async deleteFavFolder(mediaId: number): Promise<boolean> {
-    const csrf: string = BiliHttp.csrfToken();
-    if (csrf === '' || mediaId <= 0) {
-      return false;
+  /** 删除自建收藏夹（返回详细结果与中文失败提示，支持幂等与短时防回弹抑制） */
+  static async deleteFavFolderDetailed(mediaId: number): Promise<FavFolderActionResult> {
+    if (!BiliHttp.hasLoginCookie()) {
+      return { ok: false, code: -101, alreadyDeleted: false, message: '请先登录 B 站账号后再操作' };
     }
+    const csrf: string = BiliHttp.csrfToken();
+    if (csrf === '') {
+      return { ok: false, code: -111, alreadyDeleted: false, message: '登录校验失效，请重新登录' };
+    }
+    const cleanId: number = Number.isFinite(mediaId) ? Math.floor(mediaId) : 0;
+    if (cleanId <= 0) {
+      return { ok: false, code: -400, alreadyDeleted: false, message: '无效的收藏夹 ID' };
+    }
+    await BiliHttp.ensureBuvid();
     const res: HttpJsonResult = await BiliHttp.postFormJson(
-      BILI_API_BASE + '/x/v3/fav/folder/del',
-      { 'media_ids': String(mediaId), 'csrf': csrf }
+      BILI_API_BASE + API_PATH_FAV_FOLDER_DEL,
+      {
+        'media_ids': String(cleanId),
+        'platform': 'web',
+        'csrf': csrf
+      },
+      undefined,
+      BiliFavoriteApi.favSpaceWriteHeaders()
     );
+    const idempotent: boolean = !res.ok && isFavFolderDeleteIdempotent(res.code, res.message);
+    if (res.ok || idempotent) {
+      sharedDeletedFavFolderGuard.markDeleted(BiliHttp.authIdentityTag(), cleanId);
+      AppStorage.setOrCreate(StorageKeys.MINE_ASSETS_TICK, Date.now());
+      return {
+        ok: true,
+        code: res.ok ? 0 : res.code,
+        alreadyDeleted: idempotent,
+        message: ''
+      };
+    }
+    const errMsg: string = mapFavFolderDeleteErrorMessage(res.code, res.statusCode, res.message);
+    DiagLog.record('FAV', 'deleteFavFolder fail id=' + String(cleanId) +
+      ' code=' + String(res.code) + ' http=' + String(res.statusCode) + ' msg=' + errMsg);
+    return {
+      ok: false,
+      code: res.code,
+      alreadyDeleted: false,
+      message: errMsg
+    };
+  }
+
+  /** 删除收藏夹（布尔返回值兼容包装） */
+  static async deleteFavFolder(mediaId: number): Promise<boolean> {
+    const res: FavFolderActionResult = await BiliFavoriteApi.deleteFavFolderDetailed(mediaId);
     return res.ok;
   }
 
@@ -958,15 +1060,18 @@ export class BiliFavoriteApi {
     if (csrf === '' || mediaId <= 0 || clean === '') {
       return false;
     }
+    await BiliHttp.ensureBuvid();
     const res: HttpJsonResult = await BiliHttp.postFormJson(
-      BILI_API_BASE + '/x/v3/fav/folder/edit',
+      BILI_API_BASE + API_PATH_FAV_FOLDER_EDIT,
       {
         'media_id': String(mediaId),
         'title': clean,
         'intro': intro.trim(),
         'privacy': isPrivate ? '1' : '0',
         'csrf': csrf
-      }
+      },
+      undefined,
+      BiliFavoriteApi.favSpaceWriteHeaders()
     );
     return res.ok;
   }

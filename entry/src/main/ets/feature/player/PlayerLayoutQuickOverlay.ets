@@ -3,6 +3,9 @@ import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import {
+  CTRL_SCALE_PCT_DEFAULT,
+  CTRL_SCALE_PCT_MAX,
+  CTRL_SCALE_PCT_MIN,
   FS_BOTTOM_PAD_MAX,
   FS_BOTTOM_PAD_MIN,
   FS_SIDE_PAD_MAX,
@@ -21,7 +24,7 @@ import {
   detectPlayerLayoutPreset
 } from './PlayerControlLayout';
 
-const QUICK_PRESETS: PlayerLayoutPresetId[] = ['default', 'compact_top', 'one_hand', 'classic_top'];
+const QUICK_PRESETS: PlayerLayoutPresetId[] = ['default', 'minimal', 'compact_top', 'one_hand', 'classic_top'];
 
 /**
  * 全屏 / 宽屏播放画面内实时悬浮位置微调卡：
@@ -77,11 +80,30 @@ export struct PlayerLayoutQuickOverlay {
   }
 
   private cardWidth(): number {
-    return Math.max(276, Math.min(368, this.stageW - 96));
+    return Math.max(284, Math.min(384, this.stageW - 80));
   }
 
   private cardMaxHeight(): number {
-    return Math.max(216, Math.min(286, this.stageH - 100));
+    return Math.max(226, Math.min(316, this.stageH - 84));
+  }
+
+  private quickPresetLabel(pid: PlayerLayoutPresetId): string {
+    if (this.cardWidth() >= 340) {
+      return buildPlayerLayoutPreset(pid).title;
+    }
+    if (pid === 'minimal') {
+      return '极简';
+    }
+    if (pid === 'compact_top') {
+      return '贴顶';
+    }
+    if (pid === 'one_hand') {
+      return '单手';
+    }
+    if (pid === 'classic_top') {
+      return '经典';
+    }
+    return '默认';
   }
 
   build() {
@@ -89,7 +111,7 @@ export struct PlayerLayoutQuickOverlay {
       Stack({ alignContent: Alignment.Center }) {
         Column({ space: 8 }) {
           Row({ space: 6 }) {
-            Text('控件位置实时微调')
+            Text('按键大小与位置微调')
               .fontSize(13)
               .fontWeight(FontWeight.Bold)
               .fontColor('#FFFFFF')
@@ -120,7 +142,7 @@ export struct PlayerLayoutQuickOverlay {
                   c.playerControlBarStyle = 'clean';
                   c.playerLayout = defaultPlayerControlLayout();
                 });
-                Toast.playerInfo('已恢复默认控件位置');
+                Toast.playerInfo('已恢复默认按键大小与位置');
               })
             Text('完成')
               .id('player_layout_quick_done_btn')
@@ -138,12 +160,12 @@ export struct PlayerLayoutQuickOverlay {
           .width('100%')
           .alignItems(VerticalAlign.Center)
 
-          // 4 套一键预设行
-          Row({ space: 6 }) {
+          // 5 套一键预设行（新增「极简播放」一键去底框+缩小+精简顶底栏）
+          Row({ space: 5 }) {
             ForEach(QUICK_PRESETS, (pid: PlayerLayoutPresetId) => {
-              Text(buildPlayerLayoutPreset(pid).title)
+              Text(this.quickPresetLabel(pid))
                 .id('player_layout_quick_preset_' + pid)
-                .fontSize(11)
+                .fontSize(10.5)
                 .fontWeight(detectPlayerLayoutPreset(this.layout(), this.currentCfg().playerControlBarStyle) === pid
                   ? FontWeight.Bold : FontWeight.Medium)
                 .fontColor(detectPlayerLayoutPreset(this.layout(), this.currentCfg().playerControlBarStyle) === pid
@@ -165,6 +187,78 @@ export struct PlayerLayoutQuickOverlay {
 
           Scroll() {
             Column({ space: 2 }) {
+              // 0. 按键大小实时缩放（65%~125%，点右侧数值在 80% 与 100% 间快切）
+              Row({ space: 6 }) {
+                Text('按键大小')
+                  .fontSize(11.5)
+                  .fontColor('#E6FFFFFF')
+                  .width(54)
+                  .flexShrink(0)
+                Slider({
+                  value: this.layout().controlScalePct,
+                  min: CTRL_SCALE_PCT_MIN,
+                  max: CTRL_SCALE_PCT_MAX,
+                  step: 1
+                })
+                  .id('player_layout_quick_scale_slider')
+                  .layoutWeight(1)
+                  .height(30)
+                  .selectedColor(Tokens.accent)
+                  .trackColor('#40FFFFFF')
+                  .blockColor('#FFFFFF')
+                  .onChange((v: number) => {
+                    this.save((c: AppSettings) => { c.playerLayout.controlScalePct = Math.round(v); });
+                  })
+                Text(this.layout().controlScalePct + '%')
+                  .id('player_layout_quick_scale_reset_btn')
+                  .fontSize(10.5)
+                  .fontColor(Tokens.accent)
+                  .width(36)
+                  .textAlign(TextAlign.End)
+                  .onClick(() => {
+                    Haptics.tick();
+                    this.save((c: AppSettings) => {
+                      c.playerLayout.controlScalePct = c.playerLayout.controlScalePct === CTRL_SCALE_PCT_DEFAULT
+                        ? 80
+                        : CTRL_SCALE_PCT_DEFAULT;
+                    });
+                  })
+              }
+              .width('100%')
+              .height(32)
+              .alignItems(VerticalAlign.Center)
+
+              // 0.5 按键底框样式（胶囊底框 / 无底框极简）
+              Row({ space: 6 }) {
+                Text('按键外观')
+                  .fontSize(11.5)
+                  .fontColor('#E6FFFFFF')
+                  .width(54)
+                  .flexShrink(0)
+                Text(this.layout().controlChromeStyle === 'minimal' ? '无底框极简（减少遮挡）' : '胶囊底框（默认）')
+                  .fontSize(11)
+                  .fontColor('#B3FFFFFF')
+                  .layoutWeight(1)
+                  .maxLines(1)
+                Text(this.layout().controlChromeStyle === 'minimal' ? '切回底框' : '无底框极简')
+                  .id('player_layout_quick_chrome_toggle')
+                  .fontSize(10.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.layout().controlChromeStyle === 'minimal' ? '#FFFFFF' : Tokens.accent)
+                  .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.layout().controlChromeStyle === 'minimal' ? Tokens.accent : '#29FB7299')
+                  .onClick(() => {
+                    Haptics.tick();
+                    this.save((c: AppSettings) => {
+                      c.playerLayout.controlChromeStyle = c.playerLayout.controlChromeStyle === 'minimal' ? 'pill' : 'minimal';
+                    });
+                  })
+              }
+              .width('100%')
+              .height(30)
+              .alignItems(VerticalAlign.Center)
+
               // 1. 顶栏距顶
               Row({ space: 6 }) {
                 Text('顶栏距顶')

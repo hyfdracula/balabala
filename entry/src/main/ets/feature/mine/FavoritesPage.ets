@@ -3,6 +3,7 @@ import {
   resolveListColumns,
   resolvePagePad
 } from '../../common/Adaptive';
+import { AppCtx } from '../../common/AppCtx';
 import {
   EmptyStateView,
   FloatingBarSpec,
@@ -34,8 +35,14 @@ import {
   BiliUserApi,
   CollectedFolderItem,
   CollectedFoldersPageResult,
+  FavFolderActionResult,
   SeasonSubscribeResult
 } from '../../core/api/BiliUserApi';
+import {
+  buildDeleteFavFolderConfirmMessage,
+  canDeleteFavFolderItem,
+  removeFavFolderById
+} from '../../core/api/FavFolderHelper';
 import {
   COLLECTED_FOLDER_TYPE,
   COLLECTED_UGC_SEASON_TYPE,
@@ -101,12 +108,15 @@ export struct FavoritesPage {
   @State private cinemaLoadingMore: boolean = false;
   @State private loading: boolean = true;
   @State private createSheetOpen: boolean = false;
+  @State private creatingFolder: boolean = false;
+  @State private deletingFolderId: number = 0;
   @State private newFolderTitle: string = '';
   @State private newFolderIntro: string = '';
   @State private newFolderPrivate: boolean = false;
   @State private hdrEntered: boolean = true;
   @StorageLink('bangumiFollowTick') @Watch('onBangumiFollowTick') bangumiFollowTick: number = 0;
   @StorageLink(StorageKeys.SEASON_FAV_TICK) @Watch('onSeasonFavTick') seasonFavTick: number = 0;
+  @StorageLink(StorageKeys.MINE_ASSETS_TICK) @Watch('onMineAssetsTick') mineAssetsTick: number = 0;
   private pageDisposed: boolean = false;
   private sweepTimer: number = -1;
   private tabSwiperCtrl: SwiperController = new SwiperController();
@@ -119,7 +129,10 @@ export struct FavoritesPage {
   private gestureSwipeActive: boolean = false;
   private lastSwipeEndAt: number = 0;
   private lastDragProg: number = -1;
+  private lastFolderLongPressAt: number = 0;
+  private selfAssetsRefreshAt: number = 0;
   private loadSeq: number = 0;
+  private folderRefreshSeq: number = 0;
   private lastCollectedMoreErrAt: number = 0;
   private lastBangumiMoreErrAt: number = 0;
   private lastCinemaMoreErrAt: number = 0;
@@ -724,22 +737,138 @@ export struct FavoritesPage {
     .alignItems(VerticalAlign.Center)
   }
 
+  private onMineAssetsTick(): void {
+    if (this.pageDisposed || !BiliHttp.hasLoginCookie()) {
+      return;
+    }
+    if (this.selfAssetsRefreshAt > 0 && (Date.now() - this.selfAssetsRefreshAt) < 800) {
+      return;
+    }
+    void this.refreshFoldersQuietly();
+  }
+
+  private async refreshFoldersQuietly(): Promise<void> {
+    const mid: number = BiliHttp.cookieMid();
+    if (mid <= 0 || this.pageDisposed) {
+      return;
+    }
+    const seq: number = ++this.folderRefreshSeq;
+    const prevCovers: Map<number, string> = new Map<number, string>();
+    for (let i = 0; i < this.folders.length; i++) {
+      if (this.folders[i].cover !== '') {
+        prevCovers.set(this.folders[i].id, this.folders[i].cover);
+      }
+    }
+    const detail = await BiliUserApi.fetchFavFoldersDetailed(mid);
+    if (this.pageDisposed || seq !== this.folderRefreshSeq || !detail.ok) {
+      return;
+    }
+    const merged: FavFolderItem[] = [];
+    for (let i = 0; i < detail.folders.length; i++) {
+      const f: FavFolderItem = detail.folders[i];
+      const existingCover: string = prevCovers.get(f.id) ?? '';
+      merged.push({
+        id: f.id,
+        fid: f.fid,
+        mid: f.mid,
+        title: f.title,
+        mediaCount: f.mediaCount,
+        cover: f.cover !== '' ? f.cover : existingCover,
+        intro: f.intro,
+        attr: f.attr,
+        favState: f.favState
+      });
+    }
+    this.folders = merged;
+    let needCovers: boolean = false;
+    for (let i = 0; i < merged.length; i++) {
+      if (merged[i].mediaCount > 0 && merged[i].cover === '') {
+        needCovers = true;
+        break;
+      }
+    }
+    if (needCovers) {
+      const filled: FavFolderItem[] = await BiliUserApi.fillFavFolderCovers(merged, 0, mid);
+      if (!this.pageDisposed && seq === this.folderRefreshSeq) {
+        this.folders = filled;
+      }
+    }
+  }
+
+  private liveFolderById(folderId: number, fallback: FavFolderItem): FavFolderItem {
+    for (let i = 0; i < this.folders.length; i++) {
+      if (this.folders[i].id === folderId) {
+        return this.folders[i];
+      }
+    }
+    return fallback;
+  }
+
+  private confirmDeleteFolder(folder: FavFolderItem): void {
+    if (this.deletingFolderId > 0) {
+      return;
+    }
+    if (!canDeleteFavFolderItem(folder)) {
+      Toast.info('默认收藏夹不支持删除');
+      return;
+    }
+    Haptics.warn();
+    AppCtx.confirm(
+      '删除收藏夹',
+      buildDeleteFavFolderConfirmMessage(folder.title, folder.mediaCount),
+      '删除',
+      () => {
+        if (this.pageDisposed || this.deletingFolderId > 0) {
+          return;
+        }
+        this.deletingFolderId = folder.id;
+        this.selfAssetsRefreshAt = Date.now();
+        void BiliUserApi.deleteFavFolderDetailed(folder.id).then((res: FavFolderActionResult) => {
+          if (this.deletingFolderId === folder.id) {
+            this.deletingFolderId = 0;
+          }
+          if (this.pageDisposed) {
+            return;
+          }
+          if (res.ok) {
+            this.selfAssetsRefreshAt = Date.now();
+            this.folders = removeFavFolderById(this.folders, folder.id);
+            Haptics.success();
+            Toast.ok('已删除收藏夹');
+          } else {
+            Toast.err(res.message !== '' ? res.message : '删除收藏夹失败，请稍后重试');
+          }
+        });
+      },
+      true
+    );
+  }
+
   private submitCreateFolder(): void {
+    if (this.creatingFolder) {
+      return;
+    }
     const title: string = this.newFolderTitle.trim();
     if (title === '') {
       Toast.info('请输入收藏夹名称');
       return;
     }
+    this.creatingFolder = true;
     Haptics.confirm();
     void BiliUserApi.createFavFolder(title, this.newFolderIntro, this.newFolderPrivate).then((ok: boolean) => {
+      this.creatingFolder = false;
+      if (this.pageDisposed) {
+        return;
+      }
       if (ok) {
         this.createSheetOpen = false;
         this.newFolderTitle = '';
         this.newFolderIntro = '';
         this.newFolderPrivate = false;
         Toast.ok('已新建收藏夹');
+        this.selfAssetsRefreshAt = Date.now();
         AppStorage.setOrCreate('mineAssetsTick', Date.now());
-        void this.loadAll();
+        void this.refreshFoldersQuietly();
       } else {
         Toast.err('创建失败，请检查登录状态');
       }
@@ -756,6 +885,7 @@ export struct FavoritesPage {
         .width('100%')
 
       TextInput({ text: this.newFolderTitle, placeholder: '收藏夹标题（必填）' })
+        .id('fav_create_folder_title_input')
         .width('100%')
         .height(40)
         .fontSize(Tokens.fsBody)
@@ -786,7 +916,8 @@ export struct FavoritesPage {
       }
       .width('100%')
 
-      Text('确认创建')
+      Text(this.creatingFolder ? '创建中...' : '确认创建')
+        .id('fav_create_folder_submit')
         .fontSize(Tokens.fsBody)
         .fontWeight(FontWeight.Medium)
         .fontColor(Tokens.accentInk)
@@ -795,6 +926,8 @@ export struct FavoritesPage {
         .padding({ top: 11, bottom: 11 })
         .borderRadius(Tokens.rPill)
         .backgroundColor(Tokens.accent)
+        .opacity(this.creatingFolder ? 0.65 : 1)
+        .enabled(!this.creatingFolder)
         .onClick(() => { this.submitCreateFolder(); })
     }
     .width('100%')
@@ -942,8 +1075,8 @@ export struct FavoritesPage {
             ListItem() {
               Column({ space: 6 }) {
                 Stack({ alignContent: Alignment.BottomEnd }) {
-                  if (f.cover !== '' && this.failedFolderCoverIds.indexOf(f.id) < 0) {
-                    Image(f.cover)
+                  if (this.liveFolderById(f.id, f).cover !== '' && this.failedFolderCoverIds.indexOf(f.id) < 0) {
+                    Image(this.liveFolderById(f.id, f).cover)
                       .width('100%')
                       .aspectRatio(1.65)
                       .borderRadius(Tokens.rMd)
@@ -963,7 +1096,7 @@ export struct FavoritesPage {
                     .borderRadius(Tokens.rMd)
                     .backgroundColor(Tokens.surface2)
                   }
-                  Text(f.mediaCount + ' 个视频')
+                  Text(this.liveFolderById(f.id, f).mediaCount + ' 个视频')
                     .fontSize(10.5)
                     .fontColor('#FFFFFF')
                     .padding({ left: 6, right: 6, top: 2, bottom: 2 })
@@ -973,14 +1106,50 @@ export struct FavoritesPage {
                 }
                 .width('100%')
 
-                Text(f.title)
-                  .fontSize(Tokens.fsBody)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.fg)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .width('100%')
-                  .padding({ left: 4, right: 4, bottom: 4 })
+                Row({ space: 4 }) {
+                  Text(this.liveFolderById(f.id, f).title)
+                    .fontSize(Tokens.fsBody)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.fg)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .constraintSize({ minWidth: 0 })
+                    .layoutWeight(1)
+
+                  if (canDeleteFavFolderItem(this.liveFolderById(f.id, f))) {
+                    Stack({ alignContent: Alignment.Center }) {
+                      if (this.deletingFolderId === f.id) {
+                        LoadingProgress()
+                          .width(13)
+                          .height(13)
+                          .color(Tokens.err)
+                      } else {
+                        SymbolGlyph($r('sys.symbol.trash'))
+                          .fontSize(13.5)
+                          .maxFontScale(1.15)
+                          .fontColor([Tokens.dim2])
+                      }
+                    }
+                    .id('fav_folder_del_' + String(f.id))
+                    .width(26)
+                    .height(26)
+                    .borderRadius(13)
+                    .backgroundColor(Tokens.surface2)
+                    .flexShrink(0)
+                    .enabled(this.deletingFolderId <= 0)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+                    .onClick(() => {
+                      if (this.isSwipeClickBlocked()) {
+                        return;
+                      }
+                      this.confirmDeleteFolder(this.liveFolderById(f.id, f));
+                    })
+                  }
+                }
+                .width('100%')
+                .height(28)
+                .alignItems(VerticalAlign.Center)
+                .padding({ left: 4, right: 2, bottom: 2 })
               }
               .width('100%')
               .alignItems(HorizontalAlign.Start)
@@ -989,16 +1158,26 @@ export struct FavoritesPage {
               .backgroundColor(Mat.cardBg(this.hdsOn))
               .border(Mat.cardBorder(this.hdsOn))
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+              .gesture(
+                LongPressGesture({ repeat: false, duration: 420 })
+                  .onAction(() => {
+                    this.lastFolderLongPressAt = Date.now();
+                    this.confirmDeleteFolder(this.liveFolderById(f.id, f));
+                  })
+              )
               .onClick(() => {
-                if (this.isSwipeClickBlocked()) {
+                if (this.isSwipeClickBlocked() || (Date.now() - this.lastFolderLongPressAt) < 450) {
                   return;
                 }
                 Haptics.tap();
+                const live: FavFolderItem = this.liveFolderById(f.id, f);
                 const p: FavDetailRouteParam = {
-                  mediaId: f.id,
-                  title: f.title,
-                  cover: f.cover,
-                  mediaCount: f.mediaCount
+                  mediaId: live.id,
+                  title: live.title,
+                  cover: live.cover,
+                  mediaCount: live.mediaCount,
+                  intro: live.intro,
+                  attr: live.attr
                 };
                 this.stack.pushPathByName('fav_detail', p);
               })

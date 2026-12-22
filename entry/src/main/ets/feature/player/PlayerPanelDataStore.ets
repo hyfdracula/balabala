@@ -4,6 +4,7 @@ import {
   LiveDanmakuMsg,
   LiveSuperChatMsg,
   SubtitleCue,
+  VideoBgmTrack,
   VideoCardItem,
   VideoPagePart,
   VideoSeasonEpisode,
@@ -28,6 +29,7 @@ export class PlayerPanelDataStore {
   viewPoints: VideoViewPoint[] = [];
   ownerCollections: UpCollectionItem[] = [];
   videoTags: string[] = [];
+  videoBgmTracks: VideoBgmTrack[] = [];
   aiSummaryOutline: AiOutlinePart[] = [];
   subtitleCues: SubtitleCue[] = [];
 
@@ -159,7 +161,8 @@ export class PlayerPanelDataStore {
   syncMeta(
     nextViewPoints: VideoViewPoint[],
     nextCollections: UpCollectionItem[],
-    nextTags: string[]
+    nextTags: string[],
+    nextBgmTracks?: VideoBgmTrack[]
   ): number {
     const sameVp: boolean = this.viewPoints === nextViewPoints ||
       (this.viewPoints.length === 0 && nextViewPoints.length === 0);
@@ -167,10 +170,14 @@ export class PlayerPanelDataStore {
       (this.ownerCollections.length === 0 && nextCollections.length === 0);
     const sameTags: boolean = this.videoTags === nextTags ||
       (this.videoTags.length === 0 && nextTags.length === 0);
+    const resolvedBgm: VideoBgmTrack[] = nextBgmTracks !== undefined ? nextBgmTracks : this.videoBgmTracks;
+    const sameBgm: boolean = this.videoBgmTracks === resolvedBgm ||
+      (this.videoBgmTracks.length === 0 && resolvedBgm.length === 0);
     this.viewPoints = nextViewPoints;
     this.ownerCollections = nextCollections;
     this.videoTags = nextTags;
-    if (sameVp && sameCol && sameTags) {
+    this.videoBgmTracks = resolvedBgm;
+    if (sameVp && sameCol && sameTags && sameBgm) {
       return this.metaDataRev;
     }
     this.metaDataRev += 1;
@@ -205,6 +212,7 @@ export class PlayerPanelDataStore {
     this.viewPoints = [];
     this.ownerCollections = [];
     this.videoTags = [];
+    this.videoBgmTracks = [];
     this.aiSummaryOutline = [];
     this.subtitleCues = [];
     this.seasonHasCover = false;

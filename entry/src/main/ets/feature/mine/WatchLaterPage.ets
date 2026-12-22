@@ -350,6 +350,7 @@ export struct WatchLaterPage {
                       entered: true,
                       hideWatchLater: true,
                       showWatchProgress: true,
+                      allowCoverPubTime: false,
                       onOpen: (v: VideoCardItem) => {
                         const list: VideoCardItem[] = this.visibleItems();
                         pushVideoFromCard(this.stack, v, list, idx);

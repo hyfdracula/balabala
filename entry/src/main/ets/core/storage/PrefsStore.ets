@@ -121,6 +121,7 @@ import {
   ExitConfirmMode,
   normalizeExitConfirmMode
 } from '../../common/ExitConfirmPolicy';
+import { SHOW_COVER_PUB_TIME_DEFAULT } from '../../common/CoverPubTimePolicy';
 import {
   HOME_REFRESH_ROWS_DEFAULT,
   normalizeHomeRefreshRows
@@ -501,6 +502,7 @@ export interface AppSettings extends DockCustomSnapshot {
   exitFullscreenOnComplete: boolean;
   defaultExpandDesc: boolean; // 默认展开视频简介
   playerSeasonShowPreview: boolean; // 视频详情页合集列表直接显示横向视频预览（默认开启；关闭后改为官方精简单行横条）
+  showVideoBgmEntry: boolean; // 视频详情页显示「发现视频音乐」入口（默认关闭，保持原有简洁简介页）
   showRelatedVideos: boolean; // 视频页显示相关推荐
   keepScreenOn: boolean; // 视频/竖屏/直播/小窗播放期间保持屏幕常亮不息屏（默认开启）
   playerToastHintsOn: boolean; // 播放期间显示续播、连播、空降跳过、倍速、画质、字幕与手势等轻提示（默认开启）
@@ -611,6 +613,7 @@ export interface AppSettings extends DockCustomSnapshot {
   useAppRcmd: boolean;
   rcmdSourceMode: string; // 'web' | 'app' | 'merge' (PiliNara App+Web 混合推荐)
   showRcmdReason: boolean; // 显示视频推荐理由角标
+  showCoverPubTime: boolean; // 在视频封面右上角显示视频发布时间（默认关闭保持现有样式）
   showAiContentLabel: boolean; // 显示 AI 内容辨识标签（官方含AI生成标识 + 卡片/动态/竖屏标签）
   rcmdUseSearchHistory: boolean;
   enterAutoRefresh: boolean;
@@ -882,6 +885,7 @@ export function defaultAppSettings(): AppSettings {
     exitFullscreenOnComplete: false,
     defaultExpandDesc: false,
     playerSeasonShowPreview: true,
+    showVideoBgmEntry: false,
     showRelatedVideos: true,
     keepScreenOn: true,
     playerToastHintsOn: PLAYER_TOAST_HINTS_DEFAULT,
@@ -988,6 +992,7 @@ export function defaultAppSettings(): AppSettings {
     useAppRcmd: false,
     rcmdSourceMode: 'web',
     showRcmdReason: true,
+    showCoverPubTime: SHOW_COVER_PUB_TIME_DEFAULT,
     showAiContentLabel: true,
     rcmdUseSearchHistory: true,
     enterAutoRefresh: false,
@@ -1591,6 +1596,7 @@ export class PrefsStore {
         out.exitFullscreenOnComplete = mergeBool('exitFullscreenOnComplete', def.exitFullscreenOnComplete);
         out.defaultExpandDesc = mergeBool('defaultExpandDesc', def.defaultExpandDesc);
         out.playerSeasonShowPreview = mergeBool('playerSeasonShowPreview', def.playerSeasonShowPreview);
+        out.showVideoBgmEntry = mergeBool('showVideoBgmEntry', def.showVideoBgmEntry);
         out.showRelatedVideos = mergeBool('showRelatedVideos', def.showRelatedVideos);
         out.keepScreenOn = mergeBool('keepScreenOn', def.keepScreenOn);
         out.playerToastHintsOn = normalizePlayerToastHintsOn(mergeBool('playerToastHintsOn', def.playerToastHintsOn));
@@ -1765,6 +1771,7 @@ export class PrefsStore {
         }
         out.useAppRcmd = out.rcmdSourceMode === 'app';
         out.showRcmdReason = mergeBool('showRcmdReason', def.showRcmdReason);
+        out.showCoverPubTime = mergeBool('showCoverPubTime', def.showCoverPubTime);
         out.showAiContentLabel = mergeBool('showAiContentLabel', def.showAiContentLabel);
         out.rcmdUseSearchHistory = mergeBool('rcmdUseSearchHistory', def.rcmdUseSearchHistory);
         out.enterAutoRefresh = mergeBool('enterAutoRefresh', def.enterAutoRefresh);
@@ -2501,6 +2508,16 @@ export class PrefsStore {
     PrefsStore.saveSettings(s);
   }
 
+  static setShowVideoBgmEntry(showBgm: boolean): void {
+    const s: AppSettings = PrefsStore.settings();
+    if (s.showVideoBgmEntry === showBgm) {
+      AppStorage.setOrCreate(StorageKeys.SHOW_VIDEO_BGM_ENTRY, showBgm);
+      return;
+    }
+    s.showVideoBgmEntry = showBgm;
+    PrefsStore.saveSettings(s);
+  }
+
   static setSubtitleOn(enabled: boolean): void {
     const s: AppSettings = PrefsStore.settings();
     if (s.subtitleOn === enabled) {
@@ -2634,6 +2651,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('simpleMineShowMessage', cfg.simpleMineVisibleIds.indexOf('mine_message') >= 0);
     AppStorage.setOrCreate(StorageKeys.MINE_SHORTCUTS_KEY, normalizeMineShortcuts(cfg.mineShortcuts).join(','));
     AppStorage.setOrCreate('showRcmdReason', cfg.showRcmdReason);
+    AppStorage.setOrCreate(StorageKeys.SHOW_COVER_PUB_TIME, cfg.showCoverPubTime);
     AppStorage.setOrCreate(StorageKeys.GUEST_RCMD_MODE, cfg.guestRcmdMode);
     AppStorage.setOrCreate('showAiContentLabel', cfg.showAiContentLabel);
     AppStorage.setOrCreate('pureBlackDark', cfg.pureBlackDark);
@@ -2652,6 +2670,7 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.PLAYER_SPLIT_DRAG_RESIZE_ON, cfg.playerSplitDragResizeOn);
     AppStorage.setOrCreate(StorageKeys.PLAYER_DUAL_SPLIT_RATIO, normalizeDualSplitRatio(cfg.playerDualSplitRatio));
     AppStorage.setOrCreate(StorageKeys.PLAYER_SEASON_SHOW_PREVIEW, cfg.playerSeasonShowPreview);
+    AppStorage.setOrCreate(StorageKeys.SHOW_VIDEO_BGM_ENTRY, cfg.showVideoBgmEntry);
     AppStorage.setOrCreate(StorageKeys.KEEP_SCREEN_ON, cfg.keepScreenOn);
     AppStorage.setOrCreate(StorageKeys.PLAYER_TOAST_HINTS_ON, normalizePlayerToastHintsOn(cfg.playerToastHintsOn));
     AppStorage.setOrCreate('centerPlayBtn', cfg.centerPlayBtn);

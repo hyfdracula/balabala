@@ -5,6 +5,12 @@ import {
 } from '../../common/Adaptive';
 import { computeVariableViewportWindow, ViewportWindowSlice } from '../../common/ArrayDataSource';
 import { ChargeContentLabel, ChargeCoverBadge } from '../../common/ChargeContentLabel';
+import {
+  CoverPubTimeBadge,
+  CoverPubTimePlan,
+  resolveCoverPubTimePlan,
+  SHOW_COVER_PUB_TIME_DEFAULT
+} from '../../common/CoverPubTimePolicy';
 import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
 import { DiagLog } from '../../common/DiagLog';
 import { DOCK_BOTTOM_OFFSET_DEFAULT, resolveDockContentReserveVp } from '../../common/DockConfig';
@@ -210,6 +216,7 @@ export struct HomeFeedCanvas {
   @StorageLink(StorageKeys.FOLLOW_UP_REV) followUpRev: number = 0;
   @StorageLink(StorageKeys.GUEST_RCMD_MODE) guestRcmdMode: boolean = false;
   @StorageLink('showRcmdReason') showRcmdReason: boolean = true;
+  @StorageLink(StorageKeys.SHOW_COVER_PUB_TIME) showCoverPubTime: boolean = SHOW_COVER_PUB_TIME_DEFAULT;
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
   @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT;
   @StorageLink('effectiveFontScale') effectiveFontScale: number = 1.0;
@@ -1035,6 +1042,18 @@ export struct HomeFeedCanvas {
       compactGrid: false,
       isCompactCover: false,
       coverWidthVp: this.feedWidthVp
+    });
+  }
+
+  private heroCoverPubTimePlan(hero: VideoCardItem): CoverPubTimePlan {
+    return resolveCoverPubTimePlan({
+      enabled: this.showCoverPubTime,
+      pubdate: hero.pubdate,
+      isLive: hero.isLive,
+      allowCoverPubTime: true,
+      coverWidthVp: this.feedWidthVp,
+      compactGrid: false,
+      isCompactCover: false
     });
   }
 
@@ -2268,41 +2287,57 @@ export struct HomeFeedCanvas {
                         colors: [['#00000000', 0.0], ['#BF000000', 1.0]]
                       })
                       if (this.heroTopLeftPlan(hero).showCharge || this.heroTopLeftPlan(hero).showFollow ||
-                        this.heroTopLeftPlan(hero).secondaryBadgeText !== '') {
-                        Row({ space: 5 }) {
-                          if (this.heroTopLeftPlan(hero).showCharge) {
-                            ChargeCoverBadge({ compact: false })
+                        this.heroTopLeftPlan(hero).secondaryBadgeText !== '' ||
+                        this.heroCoverPubTimePlan(hero).showOnCover) {
+                        Row({ space: 6 }) {
+                          Row({ space: 5 }) {
+                            if (this.heroTopLeftPlan(hero).showCharge) {
+                              ChargeCoverBadge({ compact: false })
+                            }
+                            if (this.heroTopLeftPlan(hero).showFollow) {
+                              Text('已关注')
+                                .fontSize(10)
+                                .maxFontScale(1.15)
+                                .fontWeight(FontWeight.Medium)
+                                .fontColor('#FFFFFF')
+                                .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
+                                .borderRadius(6)
+                                .backgroundColor('#CCFB7299')
+                                .maxLines(1)
+                                .flexShrink(0)
+                            }
+                            if (this.heroTopLeftPlan(hero).secondaryBadgeText !== '') {
+                              Text(this.heroTopLeftPlan(hero).secondaryBadgeText)
+                                .fontSize(10)
+                                .maxFontScale(1.15)
+                                .fontWeight(FontWeight.Medium)
+                                .fontColor('#FFFFFF')
+                                .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
+                                .borderRadius(6)
+                                .backgroundColor(this.heroTopLeftPlan(hero).showFollow ? '#B3181A20' : '#CCFB7299')
+                                .maxLines(1)
+                                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                                .constraintSize({ minWidth: 0 })
+                                .flexShrink(1)
+                            }
                           }
-                          if (this.heroTopLeftPlan(hero).showFollow) {
-                            Text('已关注')
-                              .fontSize(10)
-                              .maxFontScale(1.15)
-                              .fontWeight(FontWeight.Medium)
-                              .fontColor('#FFFFFF')
-                              .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
-                              .borderRadius(6)
-                              .backgroundColor('#CCFB7299')
-                              .maxLines(1)
-                              .flexShrink(0)
-                          }
-                          if (this.heroTopLeftPlan(hero).secondaryBadgeText !== '') {
-                            Text(this.heroTopLeftPlan(hero).secondaryBadgeText)
-                              .fontSize(10)
-                              .maxFontScale(1.15)
-                              .fontWeight(FontWeight.Medium)
-                              .fontColor('#FFFFFF')
-                              .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
-                              .borderRadius(6)
-                              .backgroundColor(this.heroTopLeftPlan(hero).showFollow ? '#B3181A20' : '#CCFB7299')
-                              .maxLines(1)
-                              .textOverflow({ overflow: TextOverflow.Ellipsis })
-                              .constraintSize({ minWidth: 0 })
-                              .flexShrink(1)
+                          .layoutWeight(1)
+                          .constraintSize({ minWidth: 0 })
+                          .alignItems(VerticalAlign.Center)
+                          .clip(true)
+
+                          if (this.heroCoverPubTimePlan(hero).showOnCover) {
+                            CoverPubTimeBadge({
+                              text: this.heroCoverPubTimePlan(hero).text,
+                              compact: false,
+                              largeHero: true
+                            })
                           }
                         }
-                        .constraintSize({ maxWidth: Math.max(120, this.feedWidthVp - 28) })
+                        .width('100%')
+                        .padding({ left: 10, right: 10, top: 10 })
                         .alignItems(VerticalAlign.Center)
-                        .position({ x: 10, y: 10 })
+                        .position({ x: 0, y: 0 })
                         .hitTestBehavior(HitTestMode.None)
                       }
                     }

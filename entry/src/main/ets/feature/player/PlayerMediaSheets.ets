@@ -285,6 +285,7 @@ export function mergeFavFolderCovers(incoming: FavFolderItem[], cached: FavFolde
       mediaCount: src.mediaCount,
       cover: cover,
       intro: src.intro,
+      attr: src.attr,
       favState: src.favState
     });
   }
@@ -316,6 +317,7 @@ export function applyFavDeltaToFolders(
       mediaCount: count,
       cover: src.cover,
       intro: src.intro,
+      attr: src.attr,
       favState: state
     });
   }

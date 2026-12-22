@@ -1,4 +1,5 @@
 import { resolveListColumns, resolvePagePad } from '../../common/Adaptive';
+import { AppCtx } from '../../common/AppCtx';
 import {
   EmptyStateView,
   FloatingBarSpec,
@@ -20,10 +21,18 @@ import { Tokens } from '../../common/Tokens';
 import { FavDetailRouteParam, FavFolderItem, UpSpaceRouteParam, VideoCardItem } from '../../common/Types';
 import {
   BiliUserApi,
+  FavFolderActionResult,
   FavFolderPageResult,
   FavSeasonDetailPageResult,
   SeasonSubscribeResult
 } from '../../core/api/BiliUserApi';
+import {
+  applyFavFolderPrivacyBit,
+  buildDeleteFavFolderConfirmMessage,
+  canDeleteFavFolder,
+  isDefaultFavFolder,
+  isPrivateFavFolderAttr
+} from '../../core/api/FavFolderHelper';
 import {
   COLLECTED_FOLDER_TYPE,
   COLLECTED_UGC_SEASON_TYPE,
@@ -69,6 +78,8 @@ export struct FavDetailPage {
   @StorageLink('audioMiniRightMode') audioMiniRightMode: boolean = false;
 
   @State private folderTitle: string = '';
+  @State private folderIntro: string = '';
+  @State private folderAttr: number = -1;
   @State private items: VideoCardItem[] = [];
   @State private keyword: string = '';
   @State private sortOrder: string = 'mtime';
@@ -83,6 +94,7 @@ export struct FavDetailPage {
   @State private editTitleDraft: string = '';
   @State private editIntroDraft: string = '';
   @State private editPrivate: boolean = false;
+  @State private deletingFolder: boolean = false;
   @State private moveSheetOpen: boolean = false;
   @State private targetFolders: FavFolderItem[] = [];
   @State private subActive: boolean = true;
@@ -97,6 +109,7 @@ export struct FavDetailPage {
   private pageAlive: boolean = true;
   private loadSeq: number = 0;
   private sweepTimer: number = -1;
+  private popTimer: number = -1;
 
   private isReadOnlyCollection(): boolean {
     return this.param.readOnly === true;
@@ -108,6 +121,67 @@ export struct FavDetailPage {
 
   private effectiveCollectionType(): number {
     return this.param.collectionType === COLLECTED_UGC_SEASON_TYPE ? COLLECTED_UGC_SEASON_TYPE : COLLECTED_FOLDER_TYPE;
+  }
+
+  private isDefaultCurrentFolder(): boolean {
+    return isDefaultFavFolder(
+      this.folderAttr >= 0 ? this.folderAttr : undefined,
+      this.folderTitle
+    );
+  }
+
+  private canDeleteCurrentFolder(): boolean {
+    return canDeleteFavFolder(
+      this.param.mediaId,
+      this.folderAttr >= 0 ? this.folderAttr : undefined,
+      this.folderTitle,
+      this.isReadOnlyCollection()
+    );
+  }
+
+  private confirmDeleteCurrentFolder(): void {
+    if (this.deletingFolder) {
+      return;
+    }
+    if (!this.canDeleteCurrentFolder()) {
+      Toast.info('默认收藏夹不支持删除');
+      return;
+    }
+    Haptics.warn();
+    AppCtx.confirm(
+      '删除收藏夹',
+      buildDeleteFavFolderConfirmMessage(this.folderTitle, Math.max(this.totalCount, this.items.length)),
+      '删除',
+      () => {
+        if (!this.pageAlive || this.deletingFolder) {
+          return;
+        }
+        this.deletingFolder = true;
+        void BiliUserApi.deleteFavFolderDetailed(this.param.mediaId).then((res: FavFolderActionResult) => {
+          this.deletingFolder = false;
+          if (!this.pageAlive) {
+            return;
+          }
+          if (res.ok) {
+            this.editSheetOpen = false;
+            Haptics.success();
+            Toast.ok('已删除收藏夹');
+            if (this.popTimer >= 0) {
+              clearTimeout(this.popTimer);
+            }
+            this.popTimer = setTimeout(() => {
+              this.popTimer = -1;
+              if (this.pageAlive) {
+                this.stack.pop();
+              }
+            }, 120);
+          } else {
+            Toast.err(res.message !== '' ? res.message : '删除收藏夹失败，请稍后重试');
+          }
+        });
+      },
+      true
+    );
   }
 
   private onSeasonFavTick(): void {
@@ -168,7 +242,13 @@ export struct FavDetailPage {
   aboutToAppear(): void {
     this.pageAlive = true;
     this.folderTitle = this.param.title !== '' ? this.param.title : (this.isSubscribedSeason() ? '视频合集' : '收藏夹');
+    this.folderIntro = this.param.intro ?? '';
+    this.folderAttr = (this.param.attr !== undefined && Number.isFinite(this.param.attr) && this.param.attr >= 0)
+      ? Math.floor(this.param.attr)
+      : -1;
     this.editTitleDraft = this.folderTitle;
+    this.editIntroDraft = this.folderIntro;
+    this.editPrivate = this.folderAttr >= 0 ? isPrivateFavFolderAttr(this.folderAttr) : false;
     this.totalCount = this.param.mediaCount;
     this.upperMid = this.param.upperMid ?? 0;
     this.upperName = this.param.upperName ?? '';
@@ -192,6 +272,10 @@ export struct FavDetailPage {
     if (this.sweepTimer >= 0) {
       clearTimeout(this.sweepTimer);
       this.sweepTimer = -1;
+    }
+    if (this.popTimer >= 0) {
+      clearTimeout(this.popTimer);
+      this.popTimer = -1;
     }
   }
 
@@ -284,6 +368,15 @@ export struct FavDetailPage {
     }
     if (res.totalCount > 0) {
       this.totalCount = res.totalCount;
+    }
+    if (res.folderTitle !== undefined && res.folderTitle !== '') {
+      this.folderTitle = res.folderTitle;
+    }
+    if (res.folderIntro !== undefined) {
+      this.folderIntro = res.folderIntro;
+    }
+    if (res.folderAttr !== undefined && res.folderAttr >= 0) {
+      this.folderAttr = res.folderAttr;
     }
     if (reset) {
       this.items = res.items;
@@ -430,17 +523,29 @@ export struct FavDetailPage {
         .padding({ top: 11, bottom: 11 })
         .borderRadius(Tokens.rPill)
         .backgroundColor(Tokens.accent)
+        .opacity(this.deletingFolder ? 0.55 : 1)
+        .enabled(!this.deletingFolder)
         .onClick(() => {
           const t: string = this.editTitleDraft.trim();
           if (t === '') {
             Toast.info('名称不能为空');
             return;
           }
-          void BiliUserApi.editFavFolder(this.param.mediaId, t, this.editIntroDraft, this.editPrivate).then((ok: boolean) => {
+          const nextIntro: string = this.editIntroDraft.trim();
+          const nextPrivate: boolean = this.editPrivate;
+          void BiliUserApi.editFavFolder(this.param.mediaId, t, nextIntro, nextPrivate).then((ok: boolean) => {
+            if (!this.pageAlive) {
+              return;
+            }
             if (ok) {
               this.folderTitle = t;
+              this.folderIntro = nextIntro;
+              this.folderAttr = applyFavFolderPrivacyBit(
+                this.folderAttr >= 0 ? this.folderAttr : undefined,
+                nextPrivate
+              );
               this.editSheetOpen = false;
-              AppStorage.setOrCreate('mineAssetsTick', Date.now());
+              AppStorage.setOrCreate(StorageKeys.MINE_ASSETS_TICK, Date.now());
               Haptics.success();
               Toast.ok('收藏夹信息已更新');
             } else {
@@ -448,6 +553,49 @@ export struct FavDetailPage {
             }
           });
         })
+
+      if (!this.isReadOnlyCollection()) {
+        if (this.canDeleteCurrentFolder()) {
+          Row({ space: 6 }) {
+            if (this.deletingFolder) {
+              LoadingProgress()
+                .width(15)
+                .height(15)
+                .color(Tokens.err)
+            } else {
+              SymbolGlyph($r('sys.symbol.trash'))
+                .fontSize(15)
+                .maxFontScale(1.15)
+                .fontColor([Tokens.err])
+            }
+            Text(this.deletingFolder ? '删除中...' : '删除收藏夹')
+              .fontSize(Tokens.fsBody)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.err)
+          }
+          .id('fav_detail_delete_folder_btn')
+          .width('100%')
+          .justifyContent(FlexAlign.Center)
+          .alignItems(VerticalAlign.Center)
+          .padding({ top: 11, bottom: 11 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(this.themeDark ? '#26FF5C6C' : '#14E53945')
+          .border({ width: 0.8, color: this.themeDark ? '#59FF5C6C' : '#3DE53945' })
+          .opacity(this.deletingFolder ? 0.65 : 1)
+          .enabled(!this.deletingFolder)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+          .onClick(() => {
+            this.confirmDeleteCurrentFolder();
+          })
+        } else if (this.isDefaultCurrentFolder()) {
+          Text('默认收藏夹不支持重命名与删除')
+            .fontSize(Tokens.fsCaption)
+            .fontColor(Tokens.dim2)
+            .textAlign(TextAlign.Center)
+            .width('100%')
+            .padding({ top: 2 })
+        }
+      }
     }
     .width('100%')
     .padding({ left: 18, right: 18, top: 10, bottom: 26 })
@@ -802,12 +950,17 @@ export struct FavDetailPage {
             .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
             .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
             .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+            .id('fav_detail_edit_btn')
             .alignItems(VerticalAlign.Center)
             .flexShrink(0)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
             .onClick(() => {
               Haptics.tap();
               this.editTitleDraft = this.folderTitle;
+              this.editIntroDraft = this.folderIntro;
+              if (this.folderAttr >= 0) {
+                this.editPrivate = isPrivateFavFolderAttr(this.folderAttr);
+              }
               this.editSheetOpen = true;
             })
           }
@@ -944,6 +1097,7 @@ export struct FavDetailPage {
                         narrowList: this.winWidthVp < 500 || (this.winWidthVp >= 860 && this.winWidthVp < 980),
                         entered: true,
                         showWatchProgress: this.isSubscribedSeason(),
+                        allowCoverPubTime: this.isSubscribedSeason(),
                         onOpen: (v: VideoCardItem) => {
                           if (this.batchMode) {
                             this.toggleSelectAid(v.aid);

@@ -2952,8 +2952,8 @@ export struct SettingsPlayerPage {
                 SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.slider_horizontal_2'),
-                  title: '播放界面控件位置自定义',
-                  subtitle: '自由拖拽调节横屏顶栏距顶、底栏、锁屏键、状态胶囊与按钮栏位（含贴顶紧凑预设）',
+                  title: '播放界面按键大小与位置',
+                  subtitle: '自定义功能按键大小（65%~125%）、无底框极简播放、顶底栏贴边、锁屏键与按钮栏位',
                   valueText: playerLayoutSummaryText(this.cfg.playerLayout, this.cfg.playerControlBarStyle),
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_behavior', 40),
@@ -3003,6 +3003,20 @@ export struct SettingsPlayerPage {
                   }
                 })
                 .id('settings_player_season_preview_toggle_simple')
+                SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.music_fill'),
+                  title: '详情页显示「发现视频音乐」',
+                  subtitle: '默认关闭保持简洁简介页；开启后在合集与标签之间展示识别配乐入口，支持查看曲目详情与同款配乐视频',
+                  isOn: this.cfg.showVideoBgmEntry,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.showVideoBgmEntry = v; });
+                    Toast.ok(v ? '已开启详情页「发现视频音乐」' : '已关闭详情页「发现视频音乐」');
+                  }
+                })
+                .id('settings_show_video_bgm_entry_toggle_simple')
                 SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.AI_subtitles'),
@@ -3072,6 +3086,7 @@ export struct SettingsPlayerPage {
                 this.highlightAnchor === 'story_quick_swipe' ||
                 (this.simpleSettingsMode && (this.highlightAnchor === 'action_bar' ||
                   this.highlightAnchor === 'season_preview' ||
+                  this.highlightAnchor === 'video_bgm' ||
                   this.highlightAnchor === 'screen_panel'))
             ))
             .clip(true)
@@ -3098,6 +3113,7 @@ export struct SettingsPlayerPage {
               if (this.simpleSettingsMode) {
                 this.recordAnchor('action_bar', n);
                 this.recordAnchor('season_preview', n);
+                this.recordAnchor('video_bgm', n);
                 this.recordAnchor('screen_panel', n);
               }
             })
@@ -3241,8 +3257,8 @@ export struct SettingsPlayerPage {
                 SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.slider_horizontal_2'),
-                  title: '播放界面控件位置自定义',
-                  subtitle: '自由拖拽调节顶栏距顶（可上移贴顶）、底栏、锁屏键、状态浮标与各按钮顶/底分配',
+                  title: '播放界面按键大小与位置',
+                  subtitle: '自定义功能按键大小（65%~125%）、无底框极简播放、顶栏上移、底栏、锁屏键与按钮分配',
                   valueText: playerLayoutSummaryText(this.cfg.playerLayout, this.cfg.playerControlBarStyle),
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_screen', 240),
@@ -3557,6 +3573,20 @@ export struct SettingsPlayerPage {
                   .id('settings_player_season_preview_toggle')
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.music_fill'),
+                  title: '详情页显示「发现视频音乐」',
+                  subtitle: '默认关闭保持简洁简介页；开启后在合集与标签之间展示识别配乐入口，点击查看曲目详情、搜索原曲与同款配乐视频',
+                  isOn: this.cfg.showVideoBgmEntry,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_panel', 400),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.showVideoBgmEntry = v; });
+                    Toast.ok(v ? '已开启详情页「发现视频音乐」' : '已关闭详情页「发现视频音乐」');
+                  }
+                })
+                  .id('settings_show_video_bgm_entry_toggle')
+                SettingsDivider()
+                SettingsToggleRow({
                   icon: $r('sys.symbol.square_grid_2x2'),
                   title: '视频页显示相关推荐',
                   subtitle: '关闭后隐藏简介页底部的相关视频列表，专注当前内容',
@@ -3582,7 +3612,8 @@ export struct SettingsPlayerPage {
                 this.hdsOn,
                 this.highlightAnchor === 'panel_tabs' ||
                   this.highlightAnchor === 'action_bar' ||
-                  this.highlightAnchor === 'season_preview'
+                  this.highlightAnchor === 'season_preview' ||
+                  this.highlightAnchor === 'video_bgm'
               ))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
@@ -3602,6 +3633,7 @@ export struct SettingsPlayerPage {
                 this.recordAnchor('panel_tabs', n);
                 this.recordAnchor('action_bar', n);
                 this.recordAnchor('season_preview', n);
+                this.recordAnchor('video_bgm', n);
               })
             }
 

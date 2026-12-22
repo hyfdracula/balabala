@@ -1360,6 +1360,7 @@ export struct PlayerSubtitleCtrlPill {
   @Prop inScope: boolean = false;
   @Prop themeDark: boolean = false;
   @Prop materialQuality: string = 'exquisite';
+  @Prop minimalChrome: boolean = false;
   @StorageLink(StorageKeys.PLAYER_GLASS_TIER) playerGlassTier: PlayerGlassTier = PLAYER_GLASS_TIER_DEFAULT;
 
   onTap: () => void = () => {};
@@ -1377,7 +1378,10 @@ export struct PlayerSubtitleCtrlPill {
       .fontWeight(this.active ? FontWeight.Bold : (this.boldInactive ? FontWeight.Medium : FontWeight.Normal))
       .fontColor(this.active
         ? Tokens.accent
-        : Mat.videoCtrlFg(this.immersive, this.inScope, this.materialQuality, this.available ? '#FFFFFF' : '#CCFFFFFF', undefined, this.playerGlassTier))
+        : (this.minimalChrome
+          ? (this.available ? '#FFFFFF' : '#CCFFFFFF')
+          : Mat.videoCtrlFg(this.immersive, this.inScope, this.materialQuality, this.available ? '#FFFFFF' : '#CCFFFFFF', undefined, this.playerGlassTier)))
+      .textShadow(this.minimalChrome ? Mat.videoMinimalTextShadow() : Mat.videoNoShadow())
       .maxLines(1)
       .textAlign(TextAlign.Center)
       .height(this.pillHeight > 0 ? this.pillHeight : 'auto')
@@ -1385,13 +1389,15 @@ export struct PlayerSubtitleCtrlPill {
         ? { left: this.padH, right: this.padH }
         : { left: this.padH, right: this.padH, top: this.padV, bottom: this.padV })
       .borderRadius(this.pillHeight > 0 ? (this.pillHeight / 2) : Tokens.rPill)
-      .backgroundColor(Mat.videoCtrlBg(this.immersive, this.inScope, this.materialQuality, '#66000000'))
-      .backgroundEffect(Mat.videoCtrlEffect(this.immersive, this.inScope, this.materialQuality, undefined, false, this.playerGlassTier))
-      .border(this.active
-        ? { width: 0.8, color: Tokens.accent }
-        : Mat.videoCtrlBorder(this.immersive, this.inScope, this.materialQuality))
-      .shadow(Mat.videoCtrlShadow(this.immersive, this.inScope, this.materialQuality))
-      .systemMaterial(Mat.videoCtrl(this.immersive, true, this.inScope, this.themeDark, this.materialQuality, undefined, this.playerGlassTier))
+      .backgroundColor(this.minimalChrome ? Color.Transparent : Mat.videoCtrlBg(this.immersive, this.inScope, this.materialQuality, '#66000000'))
+      .backgroundEffect(this.minimalChrome ? undefined : Mat.videoCtrlEffect(this.immersive, this.inScope, this.materialQuality, undefined, false, this.playerGlassTier))
+      .border(this.minimalChrome
+        ? { width: 0, color: Color.Transparent }
+        : (this.active
+          ? { width: 0.8, color: Tokens.accent }
+          : Mat.videoCtrlBorder(this.immersive, this.inScope, this.materialQuality)))
+      .shadow(this.minimalChrome ? undefined : Mat.videoCtrlShadow(this.immersive, this.inScope, this.materialQuality))
+      .systemMaterial(this.minimalChrome ? Mat.empty() : Mat.videoCtrl(this.immersive, true, this.inScope, this.themeDark, this.materialQuality, undefined, this.playerGlassTier))
       .flexShrink(0)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.93 })
       .onAreaChange((_o: Area, n: Area) => {

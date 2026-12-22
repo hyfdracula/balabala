@@ -112,6 +112,7 @@ export class StorageKeys {
   static readonly IN_APP_PIP_SHOW_TIME_INFO: string = 'inAppPipShowTimeInfo';
   static readonly HOME_REFRESH_ROWS: string = 'homeRefreshRows';
   static readonly HOME_REFRESH_DIVIDER: string = 'homeRefreshDivider';
+  static readonly SHOW_COVER_PUB_TIME: string = 'showCoverPubTime';
   static readonly MINE_SHORTCUTS_KEY: string = 'mineShortcutsKey';
   static readonly BRIGHTNESS_HAPTICS: string = 'brightnessHaptics';
   static readonly SPEED_LOCK_HINT_MODE: string = 'speedLockHintMode';
@@ -124,6 +125,7 @@ export class StorageKeys {
   static readonly PLAYER_SPLIT_DRAG_RESIZE_ON: string = 'playerSplitDragResizeOn';
   static readonly PLAYER_DUAL_SPLIT_RATIO: string = 'playerDualSplitRatio';
   static readonly PLAYER_SEASON_SHOW_PREVIEW: string = 'playerSeasonShowPreview';
+  static readonly SHOW_VIDEO_BGM_ENTRY: string = 'showVideoBgmEntry';
   static readonly SEASON_FAV_TICK: string = 'seasonFavTick';
   static readonly SEASON_FAV_LAST_CHANGE: string = 'seasonFavLastChange';
   static readonly WATCH_LATER_REV: string = 'watchLaterRev';

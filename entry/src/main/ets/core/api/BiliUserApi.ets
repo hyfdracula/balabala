@@ -37,6 +37,7 @@ import {
   BiliFavoriteApi,
   CollectedFolderItem,
   CollectedFoldersPageResult,
+  FavFolderActionResult,
   FavFolderPageResult,
   FavFoldersResult,
   FavSeasonDetailPageResult,
@@ -85,6 +86,7 @@ export {
   BiliFavoriteApi,
   CollectedFolderItem,
   CollectedFoldersPageResult,
+  FavFolderActionResult,
   FavFolderPageResult,
   FavFoldersResult,
   FavSeasonDetailPageResult,
@@ -748,6 +750,10 @@ export class BiliUserApi {
 
   static async createFavFolder(title: string, intro: string = '', isPrivate: boolean = false): Promise<boolean> {
     return await BiliFavoriteApi.createFavFolder(title, intro, isPrivate);
+  }
+
+  static async deleteFavFolderDetailed(mediaId: number): Promise<FavFolderActionResult> {
+    return await BiliFavoriteApi.deleteFavFolderDetailed(mediaId);
   }
 
   static async deleteFavFolder(mediaId: number): Promise<boolean> {

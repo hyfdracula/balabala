@@ -10,11 +10,17 @@ import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
 import { CoverWatchProgressOverlay, WatchProgressInlineTag } from '../../common/WatchProgressBar';
 import {
+  VideoBgmTrack,
   VideoCardItem,
   VideoPagePart,
   VideoSeasonEpisode,
   VideoViewPoint
 } from '../../common/Types';
+import {
+  formatBgmEntryLabel,
+  formatBgmEntrySubtitle,
+  shouldShowVideoBgmEntry
+} from '../../core/api/BiliMusicHelpers';
 import { UpCollectionItem } from '../../core/api/BiliUserApi';
 import {
   formatSeasonSubscribeLabel,
@@ -277,6 +283,7 @@ export struct PlayerIntroTabView {
   onOpenOwnerCollection: (col: UpCollectionItem | null) => void = () => {};
   onOpenSeasonFullList: () => void = () => {};
   onToggleSeasonSubscribe: () => void = () => {};
+  onOpenBgmSheet: (musicId: string) => void = () => {};
   onOpenTagSearch: (tag: string) => void = () => {};
   onOpenRelatedVideo: (v: VideoCardItem) => void = () => {};
   onBlockRelatedUp: (v: VideoCardItem) => void = () => {};
@@ -289,6 +296,8 @@ export struct PlayerIntroTabView {
   @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
   @StorageLink(StorageKeys.PLAYER_SEASON_SHOW_PREVIEW) @Watch('onSeasonShowPreviewChange') playerSeasonShowPreview: boolean =
     PrefsStore.settings().playerSeasonShowPreview;
+  @StorageLink(StorageKeys.SHOW_VIDEO_BGM_ENTRY) showVideoBgmEntry: boolean =
+    PrefsStore.settings().showVideoBgmEntry;
 
   private relatedSource: RelatedRowDataSource = new RelatedRowDataSource('intro_rel_');
   private seasonEpSource: ArrayDataSource<SeasonEpCarouselItem> = new ArrayDataSource<SeasonEpCarouselItem>();
@@ -529,6 +538,10 @@ export struct PlayerIntroTabView {
 
   private introVideoTags(): string[] {
     return this.metaDataRev >= 0 ? this.panelData.videoTags : this.panelData.videoTags;
+  }
+
+  private introVideoBgmTracks(): VideoBgmTrack[] {
+    return this.metaDataRev >= 0 ? this.panelData.videoBgmTracks : this.panelData.videoBgmTracks;
   }
 
   private introRelated(): VideoCardItem[] {
@@ -1691,6 +1704,105 @@ export struct PlayerIntroTabView {
           .align(Alignment.Start)
           .scrollBar(BarState.Off)
           .width('100%')
+        }
+
+        // 发现视频音乐（默认由设置开关关闭保留原有简介页；开启后位于合集/系列与标签、相关推荐之间，单行防左滑切评论误触）
+        if (shouldShowVideoBgmEntry(this.showVideoBgmEntry, this.isLive, this.introVideoBgmTracks())) {
+          Row({ space: this.isCompactSplit ? 8 : 10 }) {
+            if (this.introVideoBgmTracks()[0].coverUrl !== '') {
+              Stack({ alignContent: Alignment.BottomEnd }) {
+                Image(this.introVideoBgmTracks()[0].coverUrl)
+                  .width('100%')
+                  .height('100%')
+                  .borderRadius(8)
+                  .objectFit(ImageFit.Cover)
+                  .backgroundColor(Tokens.surface3)
+                Stack({ alignContent: Alignment.Center }) {
+                  SymbolGlyph($r('sys.symbol.music_fill'))
+                    .fontSize(8.5)
+                    .fontColor([Tokens.accentInk])
+                }
+                .width(14)
+                .height(14)
+                .borderRadius(7)
+                .backgroundColor(Tokens.accent)
+                .border({ width: 1, color: Tokens.surface2 })
+              }
+              .width(this.isCompactSplit ? 30 : 34)
+              .height(this.isCompactSplit ? 30 : 34)
+              .flexShrink(0)
+            } else {
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph($r('sys.symbol.music_fill'))
+                  .fontSize(this.isCompactSplit ? 14 : 15)
+                  .fontColor([Tokens.accent])
+              }
+              .width(this.isCompactSplit ? 30 : 34)
+              .height(this.isCompactSplit ? 30 : 34)
+              .borderRadius(8)
+              .backgroundColor(Tokens.accentSoft)
+              .flexShrink(0)
+            }
+
+            Column({ space: 2 }) {
+              Text(formatBgmEntryLabel(this.introVideoBgmTracks()))
+                .fontSize(this.isCompactSplit ? 12.5 : Tokens.fsCaption)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.fg)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .width('100%')
+              Text(formatBgmEntrySubtitle(this.introVideoBgmTracks()))
+                .fontSize(11)
+                .fontColor(Tokens.dim2)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .width('100%')
+            }
+            .layoutWeight(1)
+            .constraintSize({ minWidth: 0 })
+            .alignItems(HorizontalAlign.Start)
+
+            Row({ space: 2 }) {
+              Text(this.introVideoBgmTracks().length > 1
+                ? ('全部 ' + String(this.introVideoBgmTracks().length) + ' 首')
+                : (this.isCompactSplit ? '详情' : '音乐详情'))
+                .fontSize(11)
+                .maxFontScale(1.15)
+                .maxLines(1)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.accent)
+              SymbolGlyph($r('sys.symbol.chevron_right'))
+                .fontSize(11)
+                .fontColor([Tokens.accent])
+            }
+            .padding({ left: 7, right: 6, top: 3.5, bottom: 3.5 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.accentSoft)
+            .alignItems(VerticalAlign.Center)
+            .flexShrink(0)
+          }
+          .id('player_bgm_entry_bar')
+          .accessibilityText(formatBgmEntryLabel(this.introVideoBgmTracks()))
+          .width('100%')
+          .padding({
+            left: this.isCompactSplit ? 8 : 10,
+            right: this.isCompactSplit ? 8 : 10,
+            top: 8,
+            bottom: 8
+          })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(Tokens.surface2)
+          .border({ width: 0.5, color: Tokens.lineSoft })
+          .alignItems(VerticalAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.985 })
+          .onClick(() => {
+            const list: VideoBgmTrack[] = this.introVideoBgmTracks();
+            if (list.length > 0) {
+              Haptics.tap();
+              this.onOpenBgmSheet(list[0].musicId);
+            }
+          })
         }
 
         // 视频标签（独立中性灰描边胶囊，与上方强调色合集卡片形成清晰视觉层级）

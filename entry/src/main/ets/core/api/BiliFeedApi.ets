@@ -1,5 +1,6 @@
 import { AiContentLabel, ContentNoticeInfo } from '../../common/AiContentLabel';
 import { ChargeContentLabel } from '../../common/ChargeContentLabel';
+import { extractAppFeedPubdate } from '../../common/CoverPubTimePolicy';
 import { DiagLog } from '../../common/DiagLog';
 import {
   extractAppFollowAndBadge,
@@ -679,7 +680,7 @@ export class BiliFeedApi {
         replyCount: appReply,
         favoriteCount: appFavorite,
         duration: parseDurationText(durTxt),
-        pubdate: 0,
+        pubdate: extractAppFeedPubdate(obj, args, playerArgs),
         tname: args !== null ? asStr(args['tname']) : '',
         badgeText: appFollowExt.cleanBadgeText,
         isLive: false,
@@ -858,23 +859,45 @@ export class BiliFeedApi {
       const webList: VideoCardItem[] = (appList.length > 0 && webRes.degradedToGuest === true) ? [] : webRes.items;
       webErr = webRes.error;
       degraded = appList.length === 0 && webRes.degradedToGuest === true;
-      const seenBv: Set<string> = new Set<string>();
+      const byKey: Map<string, VideoCardItem> = new Map<string, VideoCardItem>();
       const maxLen: number = Math.max(appList.length, webList.length);
       for (let i = 0; i < maxLen; i++) {
         if (i < webList.length) {
           const w: VideoCardItem = webList[i];
           const wk: string = w.bvid !== '' ? w.bvid : String(w.aid);
-          if (!seenBv.has(wk)) {
-            seenBv.add(wk);
+          const existingW: VideoCardItem | undefined = byKey.get(wk);
+          if (existingW === undefined) {
+            byKey.set(wk, w);
             rawItems.push(w);
+          } else {
+            if (existingW.pubdate <= 0 && w.pubdate > 0) {
+              existingW.pubdate = w.pubdate;
+            }
+            if (existingW.danmakuCount <= 0 && w.danmakuCount > 0) {
+              existingW.danmakuCount = w.danmakuCount;
+            }
+            if (existingW.likeCount <= 0 && w.likeCount > 0) {
+              existingW.likeCount = w.likeCount;
+            }
           }
         }
         if (i < appList.length) {
           const a: VideoCardItem = appList[i];
           const ak: string = a.bvid !== '' ? a.bvid : String(a.aid);
-          if (!seenBv.has(ak)) {
-            seenBv.add(ak);
+          const existingA: VideoCardItem | undefined = byKey.get(ak);
+          if (existingA === undefined) {
+            byKey.set(ak, a);
             rawItems.push(a);
+          } else {
+            if (existingA.pubdate <= 0 && a.pubdate > 0) {
+              existingA.pubdate = a.pubdate;
+            }
+            if (existingA.danmakuCount <= 0 && a.danmakuCount > 0) {
+              existingA.danmakuCount = a.danmakuCount;
+            }
+            if (existingA.likeCount <= 0 && a.likeCount > 0) {
+              existingA.likeCount = a.likeCount;
+            }
           }
         }
       }

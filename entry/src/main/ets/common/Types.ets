@@ -90,6 +90,8 @@ export interface FavDetailRouteParam {
   title: string;
   cover: string;
   mediaCount: number;
+  intro?: string;
+  attr?: number;
   readOnly?: boolean;
   collectionType?: number;
   upperMid?: number;
@@ -181,6 +183,7 @@ export interface FavFolderItem {
   mediaCount: number;
   cover: string;
   intro: string;
+  attr?: number;
   favState?: number;
 }
 
@@ -357,6 +360,16 @@ export interface VideoViewPoint {
   toSec: number;
   content: string;
   imgUrl: string;
+}
+
+/** 视频识别背景音乐（发现视频音乐）条目 */
+export interface VideoBgmTrack {
+  musicId: string;
+  title: string;
+  displayTitle: string;
+  actor: string;
+  coverUrl: string;
+  jumpUrl: string;
 }
 
 export interface SubtitleTrackMeta {

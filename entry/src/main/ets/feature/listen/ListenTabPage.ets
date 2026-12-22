@@ -68,6 +68,7 @@ export struct ListenTabPage {
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
   @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT;
   @StorageLink('authRev') @Watch('onAuthRev') authRev: number = 0;
+  @StorageLink(StorageKeys.MINE_ASSETS_TICK) @Watch('onMineAssetsTick') mineAssetsTick: number = 0;
   @StorageLink('shellTab') @Watch('onShellTabChanged') shellTab: number = 0;
   @StorageLink('tabReselectTick') @Watch('onTabReselect') tabReselectTick: string = '';
 
@@ -136,6 +137,7 @@ export struct ListenTabPage {
   private scrollContentH: number = 0;
   private musicLoadedRid: number = -1;
   private favLoadedOnce: boolean = false;
+  private favFoldersLoadSeq: number = 0;
   private wlLoadedOnce: boolean = false;
   private radioLoadedOnce: boolean = false;
 
@@ -192,11 +194,22 @@ export struct ListenTabPage {
 
   private onAuthRev(): void {
     this.isLoggedIn = BiliHttp.hasLoginCookie();
+    this.favFoldersLoadSeq += 1;
     this.favLoadedOnce = false;
     this.wlLoadedOnce = false;
     this.selectedFavFolder = null;
     if (this.shellTab === 3) {
       this.ensureActiveSubLoaded(true);
+    }
+  }
+
+  private onMineAssetsTick(): void {
+    if (!this.isLoggedIn) {
+      return;
+    }
+    this.favLoadedOnce = false;
+    if (this.isListenForegroundVisible() && this.listenActiveSub === 'playlist') {
+      void this.loadFavFolders();
     }
   }
 
@@ -305,14 +318,34 @@ export struct ListenTabPage {
     if (!this.isLoggedIn || mid <= 0) {
       return;
     }
+    const seq: number = ++this.favFoldersLoadSeq;
     this.favFoldersLoading = true;
     try {
       const list: FavFolderItem[] = await BiliUserApi.fetchFavFoldersWithFirstCovers(mid);
+      if (seq !== this.favFoldersLoadSeq || !this.isLoggedIn || BiliHttp.cookieMid() !== mid) {
+        return;
+      }
       this.favFolders = list;
       this.favLoadedOnce = true;
+      if (this.selectedFavFolder !== null) {
+        const selId: number = this.selectedFavFolder.id;
+        let matched: FavFolderItem | null = null;
+        for (let i = 0; i < list.length; i++) {
+          if (list[i].id === selId) {
+            matched = list[i];
+            break;
+          }
+        }
+        this.selectedFavFolder = matched;
+        if (matched === null) {
+          this.favFolderTracks = [];
+        }
+      }
     } catch (_e) {
     } finally {
-      this.favFoldersLoading = false;
+      if (seq === this.favFoldersLoadSeq) {
+        this.favFoldersLoading = false;
+      }
     }
   }
 

@@ -114,9 +114,12 @@ import {
 import { aspectLabelOf } from '../player/PlayerModels';
 import { playerResolveDefaultAspectMode } from '../player/PlayerPureHelpers';
 import {
+  LiveControlMetrics,
+  PlayerControlLayoutConfig,
   resolveFsBottomPad,
   resolveFsBottomSidePad,
   resolveFsTopSidePad,
+  resolveLiveControlMetrics,
   resolveLiveFsTopPad
 } from '../player/PlayerControlLayout';
 import { PlayerSplitResizeHandle } from '../player/PlayerSplitDivider';
@@ -714,6 +717,26 @@ export struct LivePlayerPage {
   private fsStatusFlags(): FsStatusItemFlags {
     const cfg: AppSettings = PrefsStore.settings();
     return fsStatusResolveFlags(cfg.fullscreenClockShowTime, cfg.fullscreenClockShowBattery, cfg.fullscreenClockShowNetwork);
+  }
+
+  private liveLayout(): PlayerControlLayoutConfig {
+    return this.playbackRev >= 0 ? PrefsStore.settings().playerLayout : PrefsStore.settings().playerLayout;
+  }
+
+  private lm(): LiveControlMetrics {
+    return resolveLiveControlMetrics(this.liveLayout());
+  }
+
+  private lBg(legacyBg: string = '#66000000'): ResourceColor {
+    return this.lm().minimalChrome ? Color.Transparent : legacyBg;
+  }
+
+  private lSymSh(): ShadowOptions {
+    return this.lm().minimalChrome ? Mat.videoMinimalSymbolShadow() : Mat.videoNoShadow();
+  }
+
+  private lTxtSh(): ShadowOptions {
+    return this.lm().minimalChrome ? Mat.videoMinimalTextShadow() : Mat.videoNoShadow();
   }
 
   private fsClockFloatingPosition(): Edges {
@@ -2489,76 +2512,46 @@ export struct LivePlayerPage {
       Stack({ alignContent: Alignment.Top }) {
         // 底部控制栏（独立锚定舞台底边，防高界面缩放或自定义边距下被顶栏向下挤出裁切；保留宽屏/竖屏全屏底部安全区避让）
         Stack({ alignContent: Alignment.Bottom }) {
-          Row({ space: 10 }) {
+          Row({ space: this.lm().botRowSpace }) {
             Stack({ alignContent: Alignment.Center }) {
               SymbolGlyph(this.isPlaying ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
-                .fontSize(18)
-                .fontColor(['#FFFFFF'])
+                .fontSize(this.lm().playIcon).fontColor(['#FFFFFF']).symbolShadow(this.lSymSh())
                 .symbolEffect(Motion.replaceEffect(), this.isPlaying ? 1 : 0)
             }
-            .id('live_play_pause_btn')
-            .accessibilityText(this.isPlaying ? '暂停' : '播放')
-            .width(34)
-            .height(34)
-            .borderRadius(17)
-            .backgroundColor('#66000000')
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.88 })
-            .responseRegion({ x: -6, y: -6, width: 46, height: 46 })
-            .onClick(() => {
-              Haptics.tap();
-              this.handleLiveUserPlayPause();
-            })
+            .id('live_play_pause_btn').accessibilityText(this.isPlaying ? '暂停' : '播放')
+            .width(this.lm().btnSize).height(this.lm().btnSize).borderRadius(this.lm().btnSize / 2)
+            .backgroundColor(this.lBg()).clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.88 })
+            .responseRegion({ x: -6, y: -6, width: this.lm().btnSize + 12, height: this.lm().btnSize + 12 })
+            .onClick(() => { Haptics.tap(); this.handleLiveUserPlayPause(); })
 
             Stack({ alignContent: Alignment.Center }) {
-              SymbolGlyph($r('sys.symbol.arrow_clockwise'))
-                .fontSize(16)
-                .fontColor(['#FFFFFF'])
+              SymbolGlyph($r('sys.symbol.arrow_clockwise')).fontSize(this.lm().refreshIcon).fontColor(['#FFFFFF']).symbolShadow(this.lSymSh())
             }
-            .id('live_refresh_btn')
-            .accessibilityText('刷新直播流')
-            .width(32)
-            .height(32)
-            .borderRadius(16)
-            .backgroundColor('#66000000')
+            .id('live_refresh_btn').accessibilityText('刷新直播流')
+            .width(this.lm().refreshSize).height(this.lm().refreshSize).borderRadius(this.lm().refreshSize / 2)
+            .backgroundColor(this.lBg())
             .onClick(() => {
               Haptics.tap();
               const rid: number = this.currentRoomId();
-              if (rid > 0) {
-                void this.startLivePlayback(rid, true, true);
-              }
+              if (rid > 0) { void this.startLivePlayback(rid, true, true); }
             })
 
             Row({ space: 5 }) {
               Row().width(6).height(6).borderRadius(3).backgroundColor(this.liveWsConnected ? '#22C55E' : '#F59E0B')
               Text(this.livePopularity > 0 ? ('LIVE · ' + Format.count(this.livePopularity) + '人气') : 'LIVE')
-                .fontSize(11.5)
-                .fontWeight(FontWeight.Medium)
-                .fontColor('#FFFFFF')
-                .maxLines(1)
+                .fontSize(this.lm().liveBadgeFont).fontWeight(FontWeight.Medium).fontColor('#FFFFFF').textShadow(this.lTxtSh()).maxLines(1)
             }
-            .padding({ left: 8, right: 9, top: 4, bottom: 4 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor('#66000000')
-            .alignItems(VerticalAlign.Center)
+            .padding({ left: this.lm().pillPadH, right: this.lm().pillPadH, top: this.lm().pillPadV, bottom: this.lm().pillPadV })
+            .borderRadius(Tokens.rPill).backgroundColor(this.lBg()).alignItems(VerticalAlign.Center)
 
             if (this.isFullscreen) {
               Row({ space: 6 }) {
-                Text('发个友善的直播弹幕...')
-                  .fontSize(12)
-                  .fontColor('#CCFFFFFF')
-                  .maxLines(1)
+                Text('发个友善的直播弹幕...').fontSize(this.lm().pillFont).fontColor('#CCFFFFFF').textShadow(this.lTxtSh()).maxLines(1)
               }
-              .id('live_fs_dm_compose_btn')
-              .height(32)
-              .padding({ left: 12, right: 12 })
-              .borderRadius(16)
-              .backgroundColor('#59000000')
-              .layoutWeight(1)
-              .alignItems(VerticalAlign.Center)
-              .onClick(() => {
-                Haptics.tap();
-                this.dmComposeSheetOpen = true;
-              })
+              .id('live_fs_dm_compose_btn').height(this.lm().dmInputHeight).padding({ left: 12, right: 12 })
+              .borderRadius(this.lm().dmInputHeight / 2).backgroundColor(this.lm().minimalChrome ? '#33000000' : '#59000000')
+              .layoutWeight(1).alignItems(VerticalAlign.Center)
+              .onClick(() => { Haptics.tap(); this.dmComposeSheetOpen = true; })
             } else {
               Blank()
             }
@@ -2566,48 +2559,32 @@ export struct LivePlayerPage {
             if (this.isFullscreen) {
               Stack({ alignContent: Alignment.Center }) {
                 SymbolGlyph(this.screenLocked ? $r('sys.symbol.lock_fill') : $r('sys.symbol.lock_open'))
-                  .fontSize(16)
-                  .fontColor(['#FFFFFF'])
+                  .fontSize(this.lm().lockIcon).fontColor(['#FFFFFF']).symbolShadow(this.lSymSh())
               }
-              .id('live_lock_btn')
-              .accessibilityText(this.screenLocked ? '解锁屏幕' : '锁定屏幕')
-              .width(34)
-              .height(34)
-              .borderRadius(17)
-              .backgroundColor('#66000000')
-              .onClick(() => {
-                this.toggleScreenLock();
-              })
+              .id('live_lock_btn').accessibilityText(this.screenLocked ? '解锁屏幕' : '锁定屏幕')
+              .width(this.lm().btnSize).height(this.lm().btnSize).borderRadius(this.lm().btnSize / 2)
+              .backgroundColor(this.lBg())
+              .onClick(() => { this.toggleScreenLock(); })
             }
 
             Stack({ alignContent: Alignment.Center }) {
               SymbolGlyph(this.isFullscreen ? $r('sys.symbol.arrow_down_right_and_arrow_up_left') : $r('sys.symbol.arrow_up_left_and_arrow_down_right'))
-                .fontSize(17)
-                .fontColor(['#FFFFFF'])
+                .fontSize(this.lm().fsIcon).fontColor(['#FFFFFF']).symbolShadow(this.lSymSh())
             }
-            .id('player_fs_toggle_btn_live')
-            .accessibilityText(this.isFullscreen ? '退出全屏' : '进入全屏')
-            .width(34)
-            .height(34)
-            .borderRadius(17)
-            .backgroundColor('#66000000')
+            .id('player_fs_toggle_btn_live').accessibilityText(this.isFullscreen ? '退出全屏' : '进入全屏')
+            .width(this.lm().btnSize).height(this.lm().btnSize).borderRadius(this.lm().btnSize / 2)
+            .backgroundColor(this.lBg())
+            .responseRegion({ x: -6, y: -6, width: this.lm().btnSize + 12, height: this.lm().btnSize + 12 })
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-            .onClick(() => {
-              this.toggleFullscreen();
-            })
+            .onClick(() => { this.toggleFullscreen(); })
           }
           .width('100%')
           .padding({
-            left: resolveFsBottomSidePad(this.isFullscreen, this.isLandscapeFullscreen(), SafeArea.isCurrentMultiWindow(), 0, this.playbackRev >= 0 ? PrefsStore.settings().playerLayout : PrefsStore.settings().playerLayout),
-            right: resolveFsBottomSidePad(this.isFullscreen, this.isLandscapeFullscreen(), SafeArea.isCurrentMultiWindow(), 0, this.playbackRev >= 0 ? PrefsStore.settings().playerLayout : PrefsStore.settings().playerLayout),
+            left: resolveFsBottomSidePad(this.isFullscreen, this.isLandscapeFullscreen(), SafeArea.isCurrentMultiWindow(), 0, this.liveLayout()),
+            right: resolveFsBottomSidePad(this.isFullscreen, this.isLandscapeFullscreen(), SafeArea.isCurrentMultiWindow(), 0, this.liveLayout()),
             top: 8,
             bottom: (this.isFullscreen || this.isWideSplitLayout())
-              ? resolveFsBottomPad(
-                this.isPortraitFullscreen() || this.isWideSplitLayout(),
-                this.isLandscapeFullscreen(),
-                this.bottomInset,
-                this.playbackRev >= 0 ? PrefsStore.settings().playerLayout : PrefsStore.settings().playerLayout
-              )
+              ? resolveFsBottomPad(this.isPortraitFullscreen() || this.isWideSplitLayout(), this.isLandscapeFullscreen(), this.bottomInset, this.liveLayout())
               : 10
           })
           .linearGradient({
@@ -2622,122 +2599,70 @@ export struct LivePlayerPage {
         .hitTestBehavior(HitTestMode.Transparent)
 
         // 顶部控制栏（独立锚定舞台顶边且居于顶层）
-        Row({ space: 8 }) {
+        Row({ space: this.lm().topRowSpace }) {
           Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.chevron_left'))
-              .fontSize(20)
-              .fontColor(['#FFFFFF'])
+            SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(this.lm().backIcon).fontColor(['#FFFFFF']).symbolShadow(this.lSymSh())
           }
-          .id('live_player_back_btn')
-          .accessibilityText('返回')
-          .width(34)
-          .height(34)
-          .borderRadius(17)
-          .backgroundColor('#66000000')
+          .id('live_player_back_btn').accessibilityText('返回')
+          .width(this.lm().btnSize).height(this.lm().btnSize).borderRadius(this.lm().btnSize / 2)
+          .backgroundColor(this.lBg())
+          .responseRegion({ x: -6, y: -6, width: this.lm().btnSize + 12, height: this.lm().btnSize + 12 })
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-          .onClick(() => {
-            this.handleBackAction();
-          })
+          .onClick(() => { this.handleBackAction(); })
 
           if (this.isFullscreen) {
             Text(this.resolvedRoomTitle() !== '' ? this.resolvedRoomTitle() : ('直播间 ' + this.currentRoomId()))
-              .fontSize(14)
-              .fontWeight(FontWeight.Medium)
-              .fontColor('#FFFFFF')
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .layoutWeight(1)
+              .fontSize(this.lm().titleFont).fontWeight(FontWeight.Medium).fontColor('#FFFFFF').textShadow(this.lTxtSh())
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
 
             Row({ space: 5 }) {
               if (this.resolvedAnchorFace() !== '') {
-                Image(this.resolvedAnchorFace())
-                  .width(18)
-                  .height(18)
-                  .borderRadius(9)
-                  .objectFit(ImageFit.Cover)
+                Image(this.resolvedAnchorFace()).width(18).height(18).borderRadius(9).objectFit(ImageFit.Cover)
               }
               Text(this.resolvedAnchorName())
-                .fontSize(11.5)
-                .fontWeight(FontWeight.Medium)
-                .fontColor('#FFFFFF')
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .constraintSize({ maxWidth: 110 })
-              SymbolGlyph($r('sys.symbol.chevron_right'))
-                .fontSize(11)
-                .fontColor(['#CCFFFFFF'])
+                .fontSize(this.lm().liveBadgeFont).fontWeight(FontWeight.Medium).fontColor('#FFFFFF').textShadow(this.lTxtSh())
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: 110 })
+              SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(11).fontColor(['#CCFFFFFF']).symbolShadow(this.lSymSh())
             }
-            .id('live_fs_anchor_pill')
-            .accessibilityText('进入主播个人主页')
-            .padding({ left: 6, right: 8, top: 4, bottom: 4 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor('#66000000')
-            .alignItems(VerticalAlign.Center)
+            .id('live_fs_anchor_pill').accessibilityText('进入主播个人主页')
+            .padding({ left: 6, right: this.lm().pillPadH, top: this.lm().pillPadV, bottom: this.lm().pillPadV })
+            .borderRadius(Tokens.rPill).backgroundColor(this.lBg()).alignItems(VerticalAlign.Center)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-            .onClick(() => {
-              this.openAnchorSpace(false);
-            })
+            .onClick(() => { this.openAnchorSpace(false); })
           } else {
             Blank()
           }
 
           Row({ space: 0 }) {
             Text(this.danmakuOn ? '弹' : '弹关')
-              .id('live_top_dm_toggle_btn')
-              .fontSize(12)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.danmakuOn ? Tokens.accent : '#CCFFFFFF')
-              .padding({ left: 9, right: 6, top: 5, bottom: 5 })
-              .onClick(() => {
-                this.toggleDanmakuQuick();
-              })
+              .id('live_top_dm_toggle_btn').fontSize(this.lm().pillFont).fontWeight(FontWeight.Medium)
+              .fontColor(this.danmakuOn ? Tokens.accent : '#CCFFFFFF').textShadow(this.lTxtSh())
+              .padding({ left: this.lm().pillPadH, right: Math.max(4, this.lm().pillPadH - 3), top: this.lm().pillPadV, bottom: this.lm().pillPadV })
+              .onClick(() => { this.toggleDanmakuQuick(); })
             Row().width(0.5).height(12).backgroundColor('#4DFFFFFF')
             Stack({ alignContent: Alignment.Center }) {
-              SymbolGlyph($r('sys.symbol.gearshape'))
-                .fontSize(13)
-                .fontColor(['#E6FFFFFF'])
+              SymbolGlyph($r('sys.symbol.gearshape')).fontSize(this.lm().dmGearIcon).fontColor(['#E6FFFFFF']).symbolShadow(this.lSymSh())
             }
-            .id('live_top_dm_settings_btn')
-            .width(26)
-            .height(26)
-            .onClick(() => {
-              Haptics.tap();
-              this.dmSettingsSheetOpen = true;
-            })
+            .id('live_top_dm_settings_btn').width(this.lm().dmGearSize).height(this.lm().dmGearSize)
+            .onClick(() => { Haptics.tap(); this.dmSettingsSheetOpen = true; })
           }
-          .borderRadius(Tokens.rPill)
-          .backgroundColor('#66000000')
-          .alignItems(VerticalAlign.Center)
+          .borderRadius(Tokens.rPill).backgroundColor(this.lBg()).alignItems(VerticalAlign.Center)
 
           Text(resolveLiveQualityBadge(this.liveQualities, this.currentLiveQn))
-            .id('live_quality_btn')
-            .fontSize(12)
-            .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
-            .padding({ left: 9, right: 9, top: 5, bottom: 5 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor('#66000000')
-            .onClick(() => {
-              Haptics.tap();
-              this.qualitySheetOpen = true;
-            })
+            .id('live_quality_btn').fontSize(this.lm().pillFont).fontWeight(FontWeight.Medium).fontColor('#FFFFFF').textShadow(this.lTxtSh())
+            .padding({ left: this.lm().pillPadH, right: this.lm().pillPadH, top: this.lm().pillPadV, bottom: this.lm().pillPadV })
+            .borderRadius(Tokens.rPill).backgroundColor(this.lBg())
+            .onClick(() => { Haptics.tap(); this.qualitySheetOpen = true; })
 
           Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.dot_grid_2x2'))
-              .fontSize(17)
-              .fontColor(['#FFFFFF'])
+            SymbolGlyph($r('sys.symbol.dot_grid_2x2')).fontSize(this.lm().moreIcon).fontColor(['#FFFFFF']).symbolShadow(this.lSymSh())
           }
-          .id('live_player_more_btn')
-          .accessibilityText('更多工具箱')
-          .width(34)
-          .height(34)
-          .borderRadius(17)
-          .backgroundColor('#66000000')
+          .id('live_player_more_btn').accessibilityText('更多工具箱')
+          .width(this.lm().btnSize).height(this.lm().btnSize).borderRadius(this.lm().btnSize / 2)
+          .backgroundColor(this.lBg())
+          .responseRegion({ x: -6, y: -6, width: this.lm().btnSize + 12, height: this.lm().btnSize + 12 })
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-          .onClick(() => {
-            Haptics.tap();
-            this.moreSheetOpen = true;
-          })
+          .onClick(() => { Haptics.tap(); this.moreSheetOpen = true; })
         }
         .width('100%')
         .padding({

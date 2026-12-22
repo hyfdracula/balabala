@@ -101,7 +101,7 @@ export struct BiliWebPage {
       clean = 'https://' + clean;
     }
     const parsed: ParsedBiliLink | null = parseBiliLink(clean);
-    if (parsed !== null && (parsed.kind === 'upower_qa' || parsed.kind === 'upower') &&
+    if (parsed !== null && (parsed.kind === 'upower_qa' || parsed.kind === 'upower' || parsed.kind === 'music_detail') &&
       parsed.webUrl !== undefined && parsed.webUrl !== '') {
       return parsed.webUrl;
     }
@@ -126,6 +126,9 @@ export struct BiliWebPage {
     if (low.indexOf('/upower/') >= 0 || low.indexOf('/charge/h5/') >= 0) {
       return '充电专属';
     }
+    if (low.indexOf('music.bilibili.com/h5/music-detail') >= 0) {
+      return '音乐详情';
+    }
     return '哔哩哔哩网页';
   }
 
@@ -145,7 +148,8 @@ export struct BiliWebPage {
       'https://www.bilibili.com',
       'https://api.bilibili.com',
       'https://m.bilibili.com',
-      'https://member.bilibili.com'
+      'https://member.bilibili.com',
+      'https://music.bilibili.com'
     ];
     try {
       webview.WebCookieManager.clearAllCookiesSync(false);
@@ -280,7 +284,7 @@ export struct BiliWebPage {
       low.indexOf('d.bilibili.com/download_app') >= 0) {
       const parsed: ParsedBiliLink | null = parseBiliLink(clean);
       if (parsed !== null) {
-        if ((parsed.kind === 'upower_qa' || parsed.kind === 'upower') &&
+        if ((parsed.kind === 'upower_qa' || parsed.kind === 'upower' || parsed.kind === 'music_detail') &&
           parsed.webUrl !== undefined && parsed.webUrl !== '') {
           if (this.controllerAttached && parsed.webUrl !== this.currentUrl) {
             this.currentUrl = parsed.webUrl;

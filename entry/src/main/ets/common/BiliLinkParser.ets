@@ -2,7 +2,7 @@ import { Want } from '@kit.AbilityKit';
 import { avToBv, bvToAv } from '../core/net/Md5';
 
 export interface ParsedBiliLink {
-  kind: string; // 'video' | 'bangumi' | 'live' | 'space' | 'article' | 'opus' | 'dynamic' | 'upower_qa' | 'upower' | 'shortlink'
+  kind: string; // 'video' | 'bangumi' | 'live' | 'space' | 'article' | 'opus' | 'dynamic' | 'upower_qa' | 'upower' | 'music_detail' | 'shortlink'
   bvid: string;
   aid: number;
   cid: number;
@@ -539,6 +539,19 @@ export function parseBiliLink(rawInput: string, depth: number = 0): ParsedBiliLi
     }
     const out: ParsedBiliLink = makeEmptyLink('upower', clean);
     out.mid = upMid;
+    out.webUrl = normalizedUrl;
+    return out;
+  }
+
+  // 6.6 发现视频音乐详情页（music.bilibili.com/h5/music-detail?music_id=MA...）
+  if (lowerBase.indexOf('music.bilibili.com/h5/music-detail') >= 0) {
+    let normalizedUrl: string = clean;
+    if (/^http:\/\//i.test(normalizedUrl)) {
+      normalizedUrl = 'https://' + normalizedUrl.substring(7);
+    } else if (!/^https?:\/\//i.test(normalizedUrl)) {
+      normalizedUrl = 'https://' + normalizedUrl;
+    }
+    const out: ParsedBiliLink = makeEmptyLink('music_detail', clean);
     out.webUrl = normalizedUrl;
     return out;
   }

@@ -1,5 +1,11 @@
 import { AiCardBadge, AiContentLabel } from '../../common/AiContentLabel';
 import { ChargeContentLabel, ChargeCoverBadge } from '../../common/ChargeContentLabel';
+import {
+  CoverPubTimeBadge,
+  CoverPubTimePlan,
+  resolveCoverPubTimePlan,
+  SHOW_COVER_PUB_TIME_DEFAULT
+} from '../../common/CoverPubTimePolicy';
 import { isFollowBadgeText } from '../../common/FollowedUpLabel';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
@@ -52,6 +58,7 @@ export struct VideoCardView {
   @Prop enableBloom: boolean = false;
   @Prop hideWatchLater: boolean = false;
   @Prop showWatchProgress: boolean = false;
+  @Prop allowCoverPubTime: boolean = true;
   onOpen: (item: VideoCardItem, geoId: string) => void = () => {};
   onWatchLater: ((item: VideoCardItem) => void) | null = null;
   onOpenUp: ((item: VideoCardItem) => void) | null = null;
@@ -66,6 +73,7 @@ export struct VideoCardView {
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('itemEnterAnim') itemEnterAnim: string = 'scale';
   @StorageLink('showRcmdReason') showRcmdReason: boolean = true;
+  @StorageLink(StorageKeys.SHOW_COVER_PUB_TIME) showCoverPubTime: boolean = SHOW_COVER_PUB_TIME_DEFAULT;
   @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
   @StorageLink('aiNoticeRev') aiNoticeRev: number = 0;
   @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
@@ -126,6 +134,8 @@ export struct VideoCardView {
     }
     const nextShowWatchProgress: boolean | undefined = params['showWatchProgress'] as boolean | undefined;
     this.showWatchProgress = nextShowWatchProgress === true;
+    const nextAllowCoverPubTime: boolean | undefined = params['allowCoverPubTime'] as boolean | undefined;
+    this.allowCoverPubTime = nextAllowCoverPubTime !== false;
     const nextOnOpen: ((item: VideoCardItem, geoId: string) => void) | undefined =
       params['onOpen'] as ((item: VideoCardItem, geoId: string) => void) | undefined;
     if (nextOnOpen !== undefined) {
@@ -287,6 +297,21 @@ export struct VideoCardView {
     return this.columns === 1 && (this.compactList || this.narrowList || this.winWidthVp < 350);
   }
 
+  private coverPubTimePlan(): CoverPubTimePlan {
+    const coverW: number = this.columns === 1
+      ? this.listCoverW()
+      : (this.largeCover ? this.winWidthVp : Math.floor(this.winWidthVp / Math.max(1, this.columns)));
+    return resolveCoverPubTimePlan({
+      enabled: this.showCoverPubTime,
+      pubdate: this.item.pubdate,
+      isLive: this.item.isLive,
+      allowCoverPubTime: this.allowCoverPubTime,
+      coverWidthVp: coverW,
+      compactGrid: this.columns >= 3,
+      isCompactCover: this.isCompactListCoverOverlay()
+    });
+  }
+
   private showCoverDanmaku(): boolean {
     if (this.item.isLive || this.item.danmakuCount <= 0) {
       return false;
@@ -327,7 +352,7 @@ export struct VideoCardView {
           parts.push(prog.label);
         }
       }
-      if (this.item.pubdate > 0) {
+      if (this.item.pubdate > 0 && !this.coverPubTimePlan().hideBottomDuplicate) {
         parts.push(Format.relativeTime(this.item.pubdate));
       }
       if (this.item.danmakuCount > 0) {
@@ -865,32 +890,51 @@ export struct VideoCardView {
         })
       }
 
-      if (this.isChargeCard() || (this.showBadgeChip() && this.columns < 3)) {
+      if (this.isChargeCard() || (this.showBadgeChip() && this.columns < 3) || this.coverPubTimePlan().showOnCover) {
         Row({ space: 4 }) {
-          if (this.isChargeCard()) {
-            ChargeCoverBadge({
-              compact: this.columns >= 3 || this.compactList || this.narrowList ||
-                (this.columns === 1 && this.showBadgeChip())
+          Row({ space: 4 }) {
+            if (this.isChargeCard()) {
+              ChargeCoverBadge({
+                compact: this.columns >= 3 || this.compactList || this.narrowList ||
+                  (this.columns === 1 && this.showBadgeChip())
+              })
+            }
+            if (this.showBadgeChip() && this.columns < 3 &&
+              !(this.isChargeCard() && (this.compactList || this.narrowList))) {
+              Text(this.item.badgeText)
+                .fontSize(9.5)
+                .maxFontScale(1.15)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#FFFFFF')
+                .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                .borderRadius(6)
+                .backgroundColor('#CCFB7299')
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .constraintSize({ minWidth: 0 })
+                .flexShrink(1)
+            }
+          }
+          .layoutWeight(1)
+          .constraintSize({ minWidth: 0 })
+          .alignItems(VerticalAlign.Center)
+          .clip(true)
+
+          if (this.coverPubTimePlan().showOnCover) {
+            CoverPubTimeBadge({
+              text: this.coverPubTimePlan().text,
+              compact: this.coverPubTimePlan().compact
             })
           }
-          if (this.showBadgeChip() && this.columns < 3 &&
-            !(this.isChargeCard() && (this.compactList || this.narrowList))) {
-            Text(this.item.badgeText)
-              .fontSize(9.5)
-              .maxFontScale(1.15)
-              .fontWeight(FontWeight.Medium)
-              .fontColor('#FFFFFF')
-              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-              .borderRadius(6)
-              .backgroundColor('#CCFB7299')
-              .maxLines(1)
-          }
         }
-        .alignItems(VerticalAlign.Center)
-        .position({
-          x: (this.columns >= 3 || this.compactList) ? 4 : 6,
-          y: (this.columns >= 3 || this.compactList) ? 4 : 6
+        .width('100%')
+        .padding({
+          left: (this.columns >= 3 || this.compactList) ? 4 : 6,
+          right: (this.columns >= 3 || this.compactList) ? 4 : 6,
+          top: (this.columns >= 3 || this.compactList) ? 4 : 6
         })
+        .alignItems(VerticalAlign.Center)
+        .position({ x: 0, y: 0 })
         .hitTestBehavior(HitTestMode.None)
       }
     }
@@ -961,7 +1005,9 @@ export struct VideoCardView {
                 this.ownerDisplayName()
                   + (this.item.viewCount > 0 ? (' · ' + Format.count(this.item.viewCount) + '播放') : '')
                   + (!this.item.isLive && this.item.danmakuCount > 0 ? (' · ' + Format.count(this.item.danmakuCount) + '弹幕') : '')
-                  + (!this.item.isLive && this.item.pubdate > 0 ? (' · ' + Format.relativeTime(this.item.pubdate)) : '')
+                  + (!this.item.isLive && this.item.pubdate > 0 && !this.coverPubTimePlan().hideBottomDuplicate
+                    ? (' · ' + Format.relativeTime(this.item.pubdate))
+                    : '')
               )
                 .fontSize(Tokens.fsCaption)
                 .fontColor(Tokens.dim2)

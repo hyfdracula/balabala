@@ -9,6 +9,11 @@ import { Tokens } from '../../common/Tokens';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import {
   BottomRowOrderMode,
+  CTRL_SCALE_PCT_DEFAULT,
+  CTRL_SCALE_PCT_MAX,
+  CTRL_SCALE_PCT_MIN,
+  CTRL_SCALE_QUICK_STEPS,
+  ControlChromeStyle,
   ControlSlotPlacement,
   DanmakuCountPlacement,
   FLOAT_CLOCK_EDGE_AUTO,
@@ -41,8 +46,10 @@ import {
   SPONSOR_POS_Y_MIN,
   buildPlayerLayoutPreset,
   clonePlayerControlLayout,
+  controlScaleQuickLabel,
   defaultPlayerControlLayout,
   detectPlayerLayoutPreset,
+  normalizeControlScalePct,
   resolveFsStatusPlacement,
   resolveLockButtonVisibility,
   resolveOnlinePillPlacement,
@@ -66,13 +73,18 @@ import {
 } from './SettingsWidgets';
 
 const SECTION_TABS: SegmentOption[] = [
-  { id: 'bars', label: '顶底栏' },
+  { id: 'bars', label: '大小顶底' },
   { id: 'slots', label: '按钮栏位' },
   { id: 'side', label: '锁屏浮标' },
   { id: 'status', label: '状态人数' }
 ];
 
-const PRESET_IDS: PlayerLayoutPresetId[] = ['default', 'compact_top', 'one_hand', 'classic_top'];
+const PRESET_IDS: PlayerLayoutPresetId[] = ['minimal', 'default', 'compact_top', 'one_hand', 'classic_top'];
+
+const CHROME_STYLE_OPTS: PickOption[] = [
+  { id: 'pill', label: '胶囊底框（默认）' },
+  { id: 'minimal', label: '无底框极简' }
+];
 
 const SLOT_4_OPTS: PickOption[] = [
   { id: 'auto', label: '自动' },
@@ -218,6 +230,9 @@ export struct SettingsPlayerLayoutPage {
   }
 
   private presetIcon(pid: PlayerLayoutPresetId): Resource {
+    if (pid === 'minimal') {
+      return $r('sys.symbol.eye');
+    }
     if (pid === 'compact_top') {
       return $r('sys.symbol.adapt_window_height');
     }
@@ -228,6 +243,19 @@ export struct SettingsPlayerLayoutPage {
       return $r('sys.symbol.rectangle_split_2x1');
     }
     return $r('sys.symbol.square_grid_2x2');
+  }
+
+  private previewCtrlScale(): number {
+    return normalizeControlScalePct(this.layout().controlScalePct) / 100;
+  }
+
+  private isPreviewMinimal(): boolean {
+    return this.layout().controlChromeStyle === 'minimal';
+  }
+
+  private pDim(base: number, minVal: number, maxVal: number): number {
+    const v: number = Math.round(base * this.previewCtrlScale() * 2) / 2;
+    return Math.max(minVal, Math.min(maxVal, v));
   }
 
   private syncFromStore(): void {
@@ -329,14 +357,21 @@ export struct SettingsPlayerLayoutPage {
   @Builder
   previewMiniPill(label: string, accent: boolean = false) {
     Text(label)
-      .fontSize(8.5)
+      .fontSize(this.pDim(8.5, 6.5, 11))
       .fontWeight(FontWeight.Medium)
       .fontColor(accent ? Tokens.accent : '#EBFFFFFF')
       .maxLines(1)
-      .padding({ left: 5, right: 5, top: 2, bottom: 2 })
+      .padding({
+        left: this.isPreviewMinimal() ? this.pDim(3, 2, 4.5) : this.pDim(5, 3.5, 7),
+        right: this.isPreviewMinimal() ? this.pDim(3, 2, 4.5) : this.pDim(5, 3.5, 7),
+        top: this.isPreviewMinimal() ? this.pDim(1, 0.5, 2) : this.pDim(2, 1, 3.5),
+        bottom: this.isPreviewMinimal() ? this.pDim(1, 0.5, 2) : this.pDim(2, 1, 3.5)
+      })
       .borderRadius(99)
-      .backgroundColor('#7A000000')
-      .border({ width: 0.5, color: accent ? Tokens.accent : '#38FFFFFF' })
+      .backgroundColor(this.isPreviewMinimal() ? Color.Transparent : '#7A000000')
+      .border(this.isPreviewMinimal()
+        ? { width: 0, color: Color.Transparent }
+        : { width: 0.5, color: accent ? Tokens.accent : '#38FFFFFF' })
       .flexShrink(0)
   }
 
@@ -406,17 +441,19 @@ export struct SettingsPlayerLayoutPage {
           Row({ space: 4 }) {
             Stack({ alignContent: Alignment.Center }) {
               SymbolGlyph($r('sys.symbol.chevron_left'))
-                .fontSize(10)
+                .fontSize(this.pDim(10, 7.5, 13))
                 .fontColor(['#FFFFFF'])
             }
-            .width(18)
-            .height(18)
-            .borderRadius(9)
-            .backgroundColor('#73000000')
-            .border({ width: 0.5, color: this.selectedZone === 'top' ? Tokens.accent : '#38FFFFFF' })
+            .width(this.pDim(this.isPreviewMinimal() ? 15 : 18, 12, 23))
+            .height(this.pDim(this.isPreviewMinimal() ? 15 : 18, 12, 23))
+            .borderRadius(12)
+            .backgroundColor(this.isPreviewMinimal() ? Color.Transparent : '#73000000')
+            .border(this.isPreviewMinimal()
+              ? { width: 0, color: Color.Transparent }
+              : { width: 0.5, color: this.selectedZone === 'top' ? Tokens.accent : '#38FFFFFF' })
 
             Text('示例视频标题')
-              .fontSize(9.5)
+              .fontSize(this.pDim(9.5, 7.5, 12))
               .fontWeight(FontWeight.Medium)
               .fontColor('#FFFFFF')
               .maxLines(1)
@@ -453,14 +490,16 @@ export struct SettingsPlayerLayoutPage {
 
             Stack({ alignContent: Alignment.Center }) {
               SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
-                .fontSize(9.5)
+                .fontSize(this.pDim(9.5, 7, 12.5))
                 .fontColor(['#FFFFFF'])
             }
-            .width(18)
-            .height(18)
-            .borderRadius(9)
-            .backgroundColor('#73000000')
-            .border({ width: 0.5, color: this.selectedZone === 'top' ? Tokens.accent : '#38FFFFFF' })
+            .width(this.pDim(this.isPreviewMinimal() ? 15 : 18, 12, 23))
+            .height(this.pDim(this.isPreviewMinimal() ? 15 : 18, 12, 23))
+            .borderRadius(12)
+            .backgroundColor(this.isPreviewMinimal() ? Color.Transparent : '#73000000')
+            .border(this.isPreviewMinimal()
+              ? { width: 0, color: Color.Transparent }
+              : { width: 0.5, color: this.selectedZone === 'top' ? Tokens.accent : '#38FFFFFF' })
           }
           .width('100%')
           .alignItems(VerticalAlign.Center)
@@ -531,20 +570,20 @@ export struct SettingsPlayerLayoutPage {
         if (resolveLockButtonVisibility(this.cfg.showFullscreenLockBtn, this.cfg.fullscreenRightLock, this.layout().lockBtnSide).showLeft) {
           Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph($r('sys.symbol.lock_open'))
-              .fontSize(10.5)
+              .fontSize(this.pDim(10.5, 7.5, 13.5))
               .fontColor(['#FFFFFF'])
           }
           .id('player_layout_preview_lock_left')
-          .width(22)
-          .height(22)
-          .borderRadius(11)
-          .backgroundColor('#80000000')
-          .border({ width: this.selectedZone === 'lock' ? 1.2 : 0.6, color: this.selectedZone === 'lock' ? Tokens.accent : '#4DFFFFFF' })
+          .width(this.pDim(this.isPreviewMinimal() ? 19 : 22, 14, 28))
+          .height(this.pDim(this.isPreviewMinimal() ? 19 : 22, 14, 28))
+          .borderRadius(14)
+          .backgroundColor(this.isPreviewMinimal() ? '#40000000' : '#80000000')
+          .border({ width: this.selectedZone === 'lock' ? 1.2 : (this.isPreviewMinimal() ? 0 : 0.6), color: this.selectedZone === 'lock' ? Tokens.accent : '#4DFFFFFF' })
           .position({
             x: Math.max(3, Math.round(this.layout().lockBtnEdgePadVp * this.previewScaleX())),
             y: this.layout().lockBtnPosY + '%'
           })
-          .translate({ y: -11 })
+          .translate({ y: -(this.pDim(this.isPreviewMinimal() ? 19 : 22, 14, 28) / 2) })
           .onClick(() => {
             this.selectedZone = 'lock';
             this.activeTab = 'side';
@@ -573,22 +612,22 @@ export struct SettingsPlayerLayoutPage {
         if (resolveLockButtonVisibility(this.cfg.showFullscreenLockBtn, this.cfg.fullscreenRightLock, this.layout().lockBtnSide).showRight) {
           Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph($r('sys.symbol.lock_open'))
-              .fontSize(10.5)
+              .fontSize(this.pDim(10.5, 7.5, 13.5))
               .fontColor(['#FFFFFF'])
           }
           .id('player_layout_preview_lock_right')
-          .width(22)
-          .height(22)
-          .borderRadius(11)
-          .backgroundColor('#80000000')
-          .border({ width: this.selectedZone === 'lock' ? 1.2 : 0.6, color: this.selectedZone === 'lock' ? Tokens.accent : '#4DFFFFFF' })
+          .width(this.pDim(this.isPreviewMinimal() ? 19 : 22, 14, 28))
+          .height(this.pDim(this.isPreviewMinimal() ? 19 : 22, 14, 28))
+          .borderRadius(14)
+          .backgroundColor(this.isPreviewMinimal() ? '#40000000' : '#80000000')
+          .border({ width: this.selectedZone === 'lock' ? 1.2 : (this.isPreviewMinimal() ? 0 : 0.6), color: this.selectedZone === 'lock' ? Tokens.accent : '#4DFFFFFF' })
           .position({
             x: '100%',
             y: this.layout().lockBtnPosY + '%'
           })
           .translate({
-            x: -(22 + Math.max(3, Math.round(this.layout().lockBtnEdgePadVp * this.previewScaleX()))),
-            y: -11
+            x: -(this.pDim(this.isPreviewMinimal() ? 19 : 22, 14, 28) + Math.max(3, Math.round(this.layout().lockBtnEdgePadVp * this.previewScaleX()))),
+            y: -(this.pDim(this.isPreviewMinimal() ? 19 : 22, 14, 28) / 2)
           })
           .onClick(() => {
             this.selectedZone = 'lock';
@@ -740,6 +779,15 @@ export struct SettingsPlayerLayoutPage {
 
       // 实时数值状态条
       Row({ space: 6 }) {
+        Text('按键 ' + this.layout().controlScalePct + '%')
+          .fontSize(11)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.layout().controlScalePct !== CTRL_SCALE_PCT_DEFAULT ? Tokens.accent : Tokens.dim)
+          .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(this.layout().controlScalePct !== CTRL_SCALE_PCT_DEFAULT ? Tokens.accentSoft : Tokens.surface2)
+          .onClick(() => { this.activeTab = 'bars'; })
+
         Text('顶栏 ' + (this.layout().fsTopBarPadVp < 0 ? ('自动 ' + this.autoLandscapeTopVp() + 'vp') : (this.layout().fsTopBarPadVp + 'vp')))
           .fontSize(11)
           .fontWeight(FontWeight.Medium)
@@ -758,20 +806,11 @@ export struct SettingsPlayerLayoutPage {
           .backgroundColor(this.selectedZone === 'bottom' ? Tokens.accentSoft : Tokens.surface2)
           .onClick(() => { this.selectedZone = 'bottom'; this.activeTab = 'bars'; })
 
-        Text('锁屏 ' + this.layout().lockBtnPosY + '%')
-          .fontSize(11)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.selectedZone === 'lock' ? Tokens.accent : Tokens.dim)
-          .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(this.selectedZone === 'lock' ? Tokens.accentSoft : Tokens.surface2)
-          .onClick(() => { this.selectedZone = 'lock'; this.activeTab = 'side'; })
-
         Blank()
 
-        Text(this.cfg.playerControlBarStyle === 'classic' ? '经典顶栏' : '简洁顶栏')
+        Text(this.isPreviewMinimal() ? '无底框' : '胶囊框')
           .fontSize(11)
-          .fontColor(Tokens.dim2)
+          .fontColor(this.isPreviewMinimal() ? Tokens.accent : Tokens.dim2)
       }
       .width('100%')
       .alignItems(VerticalAlign.Center)
@@ -816,7 +855,7 @@ export struct SettingsPlayerLayoutPage {
   @Builder
   previewBottomActionRow() {
     Row({ space: 4 }) {
-      SymbolGlyph($r('sys.symbol.pause_fill')).fontSize(10).fontColor(['#FFFFFF'])
+      SymbolGlyph($r('sys.symbol.pause_fill')).fontSize(this.pDim(10, 7.5, 13)).fontColor(['#FFFFFF'])
       if (this.previewSlots().bottomMergedDanmaku) {
         this.previewMiniPill('弹|设|发', true)
       } else if (this.previewSlots().bottomSendDmOnly) {
@@ -838,7 +877,7 @@ export struct SettingsPlayerLayoutPage {
       if (this.previewSlots().bottomCast) {
         this.previewMiniPill('TV')
       }
-      SymbolGlyph($r('sys.symbol.arrow_down_right_and_arrow_up_left')).fontSize(10).fontColor(['#FFFFFF'])
+      SymbolGlyph($r('sys.symbol.arrow_down_right_and_arrow_up_left')).fontSize(this.pDim(10, 7.5, 13)).fontColor(['#FFFFFF'])
     }
     .width('100%')
     .alignItems(VerticalAlign.Center)
@@ -889,7 +928,7 @@ export struct SettingsPlayerLayoutPage {
               .width('100%')
           }
           .id('player_layout_preset_' + pid)
-          .width('48.5%')
+          .width(pid === 'minimal' ? '100%' : '48.5%')
           .padding({ left: 11, right: 11, top: 9, bottom: 9 })
           .margin({ bottom: 8 })
           .borderRadius(Tokens.rMd)
@@ -961,6 +1000,134 @@ export struct SettingsPlayerLayoutPage {
           .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_seg', n); })
 
           if (this.activeTab === 'bars') {
+            SettingsGroupTitle({
+              label: '按键大小与极简外观',
+              entered: this.entered,
+              distanceVp: this.cardDist('g_size_chrome', 320)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_size_chrome', n); })
+
+            Column() {
+              Column({ space: 8 }) {
+                Row({ space: 10 }) {
+                  VividSpinIcon({
+                    symbol: $r('sys.symbol.enlarge_window'),
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_size_chrome', 350),
+                    glyphSize: 20,
+                    slotSize: 22
+                  })
+                  Column({ space: 2 }) {
+                    Text('播放页按键大小')
+                      .fontSize(Tokens.fsBody)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.fg)
+                    Text(this.layout().controlScalePct === CTRL_SCALE_PCT_DEFAULT
+                      ? '当前 100% 标准大小；缩小可解决阔折叠/小屏按键偏大占屏，放大更易大屏单手点击'
+                      : ('已缩放至 ' + this.layout().controlScalePct + '%（同步作用于视频与直播播放页全部控制按键）'))
+                      .fontSize(11.5)
+                      .fontColor(Tokens.dim2)
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start)
+
+                  Text(this.layout().controlScalePct === CTRL_SCALE_PCT_DEFAULT ? '默认 100%' : (this.layout().controlScalePct + '%'))
+                    .id('player_layout_scale_reset_btn')
+                    .fontSize(12)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.layout().controlScalePct === CTRL_SCALE_PCT_DEFAULT ? Tokens.accentInk : Tokens.accent)
+                    .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(this.layout().controlScalePct === CTRL_SCALE_PCT_DEFAULT ? Tokens.accent : Tokens.accentSoft)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                    .onClick(() => {
+                      Haptics.tick();
+                      this.mutateLayout((l: PlayerControlLayoutConfig) => {
+                        l.controlScalePct = l.controlScalePct === CTRL_SCALE_PCT_DEFAULT ? 80 : CTRL_SCALE_PCT_DEFAULT;
+                      });
+                    })
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
+
+                Slider({
+                  value: this.layout().controlScalePct,
+                  min: CTRL_SCALE_PCT_MIN,
+                  max: CTRL_SCALE_PCT_MAX,
+                  step: 1
+                })
+                  .id('player_layout_scale_slider')
+                  .selectedColor(Tokens.accent)
+                  .onChange((v: number) => {
+                    this.mutateLayout((l: PlayerControlLayoutConfig) => {
+                      l.controlScalePct = Math.round(v);
+                    });
+                  })
+
+                Row({ space: 6 }) {
+                  ForEach(CTRL_SCALE_QUICK_STEPS, (pct: number) => {
+                    Text(controlScaleQuickLabel(pct))
+                      .id('player_layout_scale_chip_' + pct)
+                      .fontSize(11)
+                      .fontWeight(this.layout().controlScalePct === pct ? FontWeight.Bold : FontWeight.Medium)
+                      .fontColor(this.layout().controlScalePct === pct ? Tokens.accentInk : Tokens.dim)
+                      .textAlign(TextAlign.Center)
+                      .maxLines(1)
+                      .layoutWeight(1)
+                      .padding({ top: 5, bottom: 5 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(this.layout().controlScalePct === pct ? Tokens.accent : Tokens.surface2)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                      .onClick(() => {
+                        Haptics.tick();
+                        this.mutateLayout((l: PlayerControlLayoutConfig) => {
+                          l.controlScalePct = pct;
+                        });
+                      })
+                  }, (pct: number) => 'plsc_' + pct)
+                }
+                .width('100%')
+              }
+              .width('100%')
+              .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+
+              SettingsDivider()
+
+              SettingsChipSelectorRow({
+                icon: $r('sys.symbol.circle_lefthalf_inset_filled'),
+                title: '按键底框外观样式',
+                subtitle: '选「无底框极简」去除圆形与胶囊厚底框，仅保留高对比图标与文字，减少观影画面遮挡',
+                options: CHROME_STYLE_OPTS,
+                selectedId: this.layout().controlChromeStyle,
+                idPrefix: 'pl_chrome_style',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_size_chrome', 350),
+                onPick: (id: string) => {
+                  this.mutateLayout((l: PlayerControlLayoutConfig) => {
+                    l.controlChromeStyle = (id === 'minimal' ? 'minimal' : 'pill') as ControlChromeStyle;
+                  });
+                }
+              })
+            }
+            .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(settingsCardBorder(this.hdsOn, false))
+            .clip(true)
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_size_chrome', 350), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              centerY: this.wave.scaleCenterY('c_size_chrome')
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('c_size_chrome', 350), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_size_chrome', n); })
+
             SettingsGroupTitle({
               label: '顶栏空间位置',
               entered: this.entered,
@@ -1945,7 +2112,7 @@ export struct SettingsPlayerLayoutPage {
   @Builder
   titleBarBuilder() {
     SettingsHeader({
-      title: '播放界面控件位置自定义',
+      title: '播放界面按键大小与位置',
       onBack: () => {
         this.stack.pop();
       }

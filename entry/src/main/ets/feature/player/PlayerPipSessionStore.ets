@@ -8,6 +8,7 @@ import {
   SponsorSegment,
   SubtitleCue,
   SubtitleTrackMeta,
+  VideoBgmTrack,
   VideoCardItem,
   VideoDetailModel,
   VideoHighEnergy,
@@ -77,6 +78,7 @@ export interface PlayerPipSessionSnapshot {
   matchedSeriesEpisodes: VideoSeasonEpisode[];
   matchedSeriesCollection: UpCollectionItem | null;
   videoTags: string[];
+  videoBgmTracks?: VideoBgmTrack[];
   onlineTotal: string;
   viewPoints: VideoViewPoint[];
   hasOfficialViewPoints: boolean;

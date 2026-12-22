@@ -1077,6 +1077,31 @@ export class Mat {
     return s;
   }
 
+  /**
+   * 极简无底框视频文字控件（如 1080P / 1.0x / 字幕 / 发弹幕）的文字描边阴影，专供 `Text.textShadow(...)` 消费，
+   * 确保去除黑底/玻璃胶囊后在纯白高亮视频画面上依然清晰可读。
+   */
+  static videoMinimalTextShadow(): ShadowOptions {
+    const s: ShadowOptions = {
+      radius: 4,
+      color: '#A6000000',
+      offsetX: 0,
+      offsetY: 1
+    };
+    return s;
+  }
+
+  /** 无阴影占位对象，安全传给 `Text.textShadow(...)` / `SymbolGlyph.symbolShadow(...)`。 */
+  static videoNoShadow(): ShadowOptions {
+    const none: ShadowOptions = {
+      radius: 0,
+      color: '#00000000',
+      offsetX: 0,
+      offsetY: 0
+    };
+    return none;
+  }
+
   static overlay(glass: boolean, dark: boolean = Tokens.isDark, quality: string = '', strength?: number): uiMaterial.Material {
     if (!Mat.useNativeGlass(glass, true, quality)) {
       return uiMaterial.Material.empty;

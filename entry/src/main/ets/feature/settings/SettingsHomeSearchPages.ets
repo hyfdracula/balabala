@@ -57,6 +57,9 @@ export function summarizeHomeFeed(cfg: AppSettings): string {
   if (cfg.guestRcmdMode) {
     parts.push('游客态');
   }
+  if (cfg.showCoverPubTime) {
+    parts.push('封面时间');
+  }
   const rows: number = normalizeHomeRefreshRows(cfg.homeRefreshRows);
   if (rows > 0) {
     parts.push('刷新' + rows + '行');
@@ -317,6 +320,19 @@ export struct SettingsHomeFeedPage {
                     this.save((c: AppSettings) => { c.showRcmdReason = v; });
                   }
                 })
+                SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.clock'),
+                  title: '视频封面显示发布时间',
+                  subtitle: '开启后在视频封面右上角显示发布时间（如「2天前」「11-24」），多列与长 UP 名下也能直观查看',
+                  isOn: this.cfg.showCoverPubTime,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_rcmd', 40),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.showCoverPubTime = v; });
+                  }
+                })
+                  .id('settings_home_cover_pub_time_toggle')
                 SettingsDivider()
                 SettingsToggleRow({
                   icon: $r('sys.symbol.person_2'),

@@ -1,4 +1,5 @@
 import { BREAKPOINT_SM_END, resolvePagePad } from '../../common/Adaptive';
+import { AppCtx } from '../../common/AppCtx';
 import { ChargeContentLabel, ChargeCoverBadge } from '../../common/ChargeContentLabel';
 import { FloatingBarSpec } from '../../common/Chrome';
 import { DOCK_BOTTOM_OFFSET_DEFAULT, resolveDockContentReserveVp } from '../../common/DockConfig';
@@ -26,7 +27,12 @@ import {
   VideoNoteItem
 } from '../../common/Types';
 import { BiliAuthApi, ProfileFetchResult, emptyAccountProfile } from '../../core/api/BiliAuthApi';
-import { BangumiFollowPageResult, BiliUserApi, HistoryPageResult, WatchLaterPageResult } from '../../core/api/BiliUserApi';
+import { BangumiFollowPageResult, BiliUserApi, FavFolderActionResult, HistoryPageResult, WatchLaterPageResult } from '../../core/api/BiliUserApi';
+import {
+  buildDeleteFavFolderConfirmMessage,
+  canDeleteFavFolderItem,
+  removeFavFolderById
+} from '../../core/api/FavFolderHelper';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
@@ -151,6 +157,8 @@ export struct MineTabPage {
   private pendingBangumiReload: boolean = false;
   private pendingWinWidthSync: boolean = false;
   private lastWlLongPressAt: number = 0;
+  private lastFavLongPressAt: number = 0;
+  private deletingFavFolderId: number = 0;
 
   private isMineForegroundVisible(): boolean {
     return !this.playerRouteActive && this.navStackDepth === 0 && this.shellTab === 2;
@@ -689,6 +697,7 @@ export struct MineTabPage {
         mediaCount: f.mediaCount,
         cover: f.cover !== '' ? f.cover : existingCover,
         intro: f.intro,
+        attr: f.attr,
         favState: f.favState
       });
     }
@@ -963,9 +972,49 @@ export struct MineTabPage {
       mediaId: folder.id,
       title: folder.title,
       cover: folder.cover,
-      mediaCount: folder.mediaCount
+      mediaCount: folder.mediaCount,
+      intro: folder.intro,
+      attr: folder.attr
     };
     this.stack.pushPathByName('fav_detail', p);
+  }
+
+  private confirmDeleteFavFolder(folder: FavFolderItem): void {
+    if (this.deletingFavFolderId > 0) {
+      return;
+    }
+    if (!canDeleteFavFolderItem(folder)) {
+      Toast.info('默认收藏夹不支持删除');
+      return;
+    }
+    Haptics.warn();
+    AppCtx.confirm(
+      '删除收藏夹',
+      buildDeleteFavFolderConfirmMessage(folder.title, folder.mediaCount),
+      '删除',
+      () => {
+        if (this.pageDisposed || this.deletingFavFolderId > 0) {
+          return;
+        }
+        this.deletingFavFolderId = folder.id;
+        void BiliUserApi.deleteFavFolderDetailed(folder.id).then((res: FavFolderActionResult) => {
+          if (this.deletingFavFolderId === folder.id) {
+            this.deletingFavFolderId = 0;
+          }
+          if (this.pageDisposed) {
+            return;
+          }
+          if (res.ok) {
+            this.applyFavFolders(removeFavFolderById(this.favFolders, folder.id));
+            Haptics.success();
+            Toast.ok('已删除收藏夹');
+          } else {
+            Toast.err(res.message !== '' ? res.message : '删除收藏夹失败，请稍后重试');
+          }
+        });
+      },
+      true
+    );
   }
 
   private openSelfSpace(): void {
@@ -1342,7 +1391,17 @@ export struct MineTabPage {
               }
               .alignItems(HorizontalAlign.Start)
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+              .gesture(
+                LongPressGesture({ repeat: false, duration: 420 })
+                  .onAction(() => {
+                    this.lastFavLongPressAt = Date.now();
+                    this.confirmDeleteFavFolder(folder);
+                  })
+              )
               .onClick(() => {
+                if ((Date.now() - this.lastFavLongPressAt) < 450) {
+                  return;
+                }
                 Haptics.tap();
                 this.openFolder(folder);
               })

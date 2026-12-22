@@ -81,7 +81,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
   {
     title: '播放与手势',
     items: [
-      { id: 'play_settings', title: '播放设置', subtitle: '后台播放、屏幕常亮、锁屏、仅音频/听音乐、自动播放、控件位置、大屏分栏与评论区调节、Story 连刷、小窗播控、画质与线路' },
+      { id: 'play_settings', title: '播放设置', subtitle: '后台播放、屏幕常亮、锁屏、仅音频/听音乐、自动播放、按键大小与控件位置、大屏分栏与评论区调节、发现视频音乐、Story 连刷、小窗播控、画质与线路' },
       { id: 'danmaku', title: '弹幕与字幕', subtitle: '弹幕外观、高能进度条、Pakku、屏蔽词与双语字幕' },
       { id: 'gesture', title: '手势操控', subtitle: '9 套预设、双击/滑动/亮度震感/长按倍速、双指缩放、Story 双指长按沉浸与智感握姿' },
       { id: 'sponsor', title: '空降助手', subtitle: '9 大类别跳过策略、自主提交与服务器状态' }
@@ -90,7 +90,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
   {
     title: '首页与动态',
     items: [
-      { id: 'home_feed', title: '首页与推荐', subtitle: '推荐源、刷新行数与隔断、沉浸封面、Story 入口与底部独立「听」' },
+      { id: 'home_feed', title: '首页与推荐', subtitle: '推荐源、封面发布时间、刷新行数与隔断、沉浸封面、Story 入口与底部独立「听」' },
       { id: 'dyn_comment', title: '动态与评论', subtitle: '动态左右滑切 UP（含卡片跟手）、带货与口令软广过滤、隐藏直播通知、未登录全量评论、评论长按复制、评论信息框间距、楼中楼预览、排序与升序、评论折叠与通用豁免' },
       { id: 'search_prefs', title: '搜索与发现', subtitle: '搜索发现/热搜开关、搜索直达、历史记录与联想建议' }
     ]
@@ -432,9 +432,22 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_player_layout_custom',
-    title: '播放界面控件位置自定义（顶栏距顶上移 / 底栏 / 锁屏键 / 状态胶囊 / 按钮顶底分配）',
-    subtitle: '播放与手势 → 播放设置 → 播放界面控件位置自定义',
-    keywords: '控件位置 界面位置 空间位置 自定义 顶栏上移 顶栏偏低 顶栏距顶 横屏顶栏 简洁顶栏 经典顶栏 底栏距底 左右边距 锁屏位置 锁屏高度 状态胶囊位置 在看人数位置 空降位置 贴顶紧凑 单手低位 按钮栏位 控制栏布局',
+    title: '播放界面按键大小与位置自定义（按键缩放 65%~125% / 无底框极简播放 / 顶栏上移 / 按钮栏位）',
+    simpleTitle: '播放界面按键大小与位置',
+    subtitle: '播放与手势 → 播放设置 → 播放界面按键大小与位置',
+    keywords: '按键大小 按钮大小 控件大小 按键缩放 按钮缩放 偏大 偏小 占屏 阔折叠 简化播放页 精简播放 极简播放 无底框 控件位置 界面位置 空间位置 自定义 顶栏上移 顶栏偏低 顶栏距顶 横屏顶栏 简洁顶栏 经典顶栏 底栏距底 左右边距 锁屏位置 锁屏高度 状态胶囊位置 在看人数位置 空降位置 贴顶紧凑 单手低位 按钮栏位 控制栏布局',
+    group: '播放与手势',
+    route: 'settings_player_layout',
+    anchorId: 'bars',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
+    id: 'sr_player_control_size',
+    title: '自定义播放页按键大小与极简无底框样式（65%~125% 缩小/放大 + 一键极简播放）',
+    simpleTitle: '播放页按键大小与极简播放',
+    subtitle: '播放与手势 → 播放设置 → 播放界面按键大小与位置',
+    keywords: '按键大小 按钮大小 控件大小 按键缩放 缩小 放大 偏大 偏小 占屏 阔折叠 折叠屏 简化播放页 极简播放 无底框 去底框 透明按键 进度条偏高',
     group: '播放与手势',
     route: 'settings_player_layout',
     anchorId: 'bars',
@@ -501,7 +514,7 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     id: 'sr_player_panel_tabs',
     title: '信息面板标签页、左右滑动调节评论区大小、大屏分栏与下方双栏布局',
     subtitle: '播放与手势 → 播放设置 → 详情页与信息面板',
-    keywords: '默认页面 标签页 信息面板 信息面板标签页 顶栏标签 面板标签 AI总结 AI 总结 AI总结标签 评论标签 推荐标签 排序 双栏 下方双栏 下方双栏比例 折叠屏 三折叠 三折叠屏 平板分栏 分栏比例 评论区占比 评论区宽度 评论区大小 左右滑动 滑动调节 调节评论区 拖拽调节 拖拽手柄 恢复默认 视频区比例 拖动调节 左简介右评论 展开简介 合集 合集预览 精简横条 相关推荐 在看人数',
+    keywords: '默认页面 标签页 信息面板 信息面板标签页 顶栏标签 面板标签 AI总结 AI 总结 AI总结标签 评论标签 推荐标签 排序 双栏 下方双栏 下方双栏比例 折叠屏 三折叠 三折叠屏 平板分栏 分栏比例 评论区占比 评论区宽度 评论区大小 左右滑动 滑动调节 调节评论区 拖拽调节 拖拽手柄 恢复默认 视频区比例 拖动调节 左简介右评论 展开简介 合集 合集预览 精简横条 发现视频音乐 视频音乐 配乐 BGM 相关推荐 在看人数',
     group: '播放与手势',
     route: 'settings_player',
     anchorId: 'panel_tabs',
@@ -517,6 +530,18 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     group: '播放与手势',
     route: 'settings_player',
     anchorId: 'season_preview',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
+    id: 'sr_player_video_bgm',
+    title: '详情页显示「发现视频音乐」（默认关闭）',
+    simpleTitle: '详情页「发现视频音乐」入口',
+    subtitle: '播放与手势 → 播放设置 → 详情页与信息面板',
+    keywords: '发现视频音乐 视频音乐 发现音乐 背景音乐 BGM bgm 配乐 歌名 曲名 听歌识曲 原曲 同款音乐 同款配乐 音乐详情 简介页 详情页',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'video_bgm',
     basic: true,
     simpleId: 'play_settings'
   },
@@ -726,13 +751,24 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   // ===== 3. 首页与动态 =====
   {
     id: 'sr_home_feed',
-    title: '首页与推荐（推荐源 / 推荐理由 / 游客推荐 / 刷新行数与隔断 / 沉浸封面）',
+    title: '首页与推荐（推荐源 / 推荐理由 / 封面发布时间 / 游客推荐 / 刷新行数与隔断 / 沉浸封面）',
     subtitle: '首页与动态 → 首页与推荐',
-    keywords: '首页 推荐 推荐源 Web App 混合推荐 推荐理由 角标 游客推荐 搜索历史 自动刷新 进入刷新 保留上次推荐 刷新行数 加载行数 刷新数量 隔断 分隔条 刚刚看到这里 重复点击 回顶 沉浸封面 自动轮播',
+    keywords: '首页 推荐 推荐源 Web App 混合推荐 推荐理由 角标 封面 发布时间 视频封面 游客推荐 搜索历史 自动刷新 进入刷新 保留上次推荐 刷新行数 加载行数 刷新数量 隔断 分隔条 刚刚看到这里 重复点击 回顶 沉浸封面 自动轮播',
     group: '首页与动态',
     route: 'settings_home_feed',
     anchorId: 'rcmd',
     basic: false,
+    simpleId: 'home_feed'
+  },
+  {
+    id: 'sr_cover_pub_time',
+    title: '视频封面显示发布时间（如「2天前」「11-24」）',
+    subtitle: '首页与动态 → 首页与推荐 → 推荐源与内容策略',
+    keywords: '视频封面 封面 发布时间 视频发布时间 封面发布时间 封面时间 投稿时间 投稿日期 日期 时间 角标 右上角 几天前 首页 推荐 卡片 PiliNara pilinara',
+    group: '首页与动态',
+    route: 'settings_home_feed',
+    anchorId: 'rcmd',
+    basic: true,
     simpleId: 'home_feed'
   },
   {

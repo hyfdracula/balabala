@@ -163,6 +163,7 @@ const PLAYBACK_FIELDS: Set<string> = new Set<string>([
   'exitFullscreenOnComplete',
   'defaultExpandDesc',
   'playerSeasonShowPreview',
+  'showVideoBgmEntry',
   'showRelatedVideos',
   'keepScreenOn',
   'playerToastHintsOn',

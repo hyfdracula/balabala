@@ -334,6 +334,8 @@ export struct PlayerFsClockTopBarPill {
   @Prop immersiveActive: boolean = false;
   @Prop themeDark: boolean = true;
   @Prop materialQuality: string = '';
+  @Prop minimalChrome: boolean = false;
+  @Prop controlScale: number = 1.0;
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink(StorageKeys.PLAYER_GLASS_TIER) playerGlassTier: PlayerGlassTier = PLAYER_GLASS_TIER_DEFAULT;
 
@@ -341,22 +343,34 @@ export struct PlayerFsClockTopBarPill {
     return { time: this.showTime, battery: this.showBattery, network: this.showNetwork };
   }
 
+  private scaledDim(base: number, minVal: number, maxVal: number): number {
+    if (!Number.isFinite(this.controlScale) || Math.abs(this.controlScale - 1.0) < 0.001) {
+      return base;
+    }
+    const v: number = Math.round(base * this.controlScale * 2) / 2;
+    return Math.max(minVal, Math.min(maxVal, v));
+  }
+
   private itemFont(): number {
-    return fsStatusItemCount(this.flags()) > 1 ? (this.wideBar ? 13 : 12) : this.singleItemFont;
+    return fsStatusItemCount(this.flags()) > 1
+      ? this.scaledDim(this.wideBar ? 13 : 12, 9.5, 16)
+      : this.singleItemFont;
   }
 
   build() {
-    Row({ space: this.wideBar ? 6 : 5 }) {
+    Row({ space: this.scaledDim(this.wideBar ? 6 : 5, 3, 8) }) {
       if (this.showTime) {
         Row({ space: 3.5 }) {
           SymbolGlyph($r('sys.symbol.clock'))
-            .fontSize(this.wideBar ? 13 : 12)
-            .fontColor([Mat.videoCtrlSubIcon(this.immersiveActive, this.inScope, this.materialQuality, '#D9FFFFFF', this.glassStrength, this.playerGlassTier, true)])
+            .fontSize(this.scaledDim(this.wideBar ? 13 : 12, 9.5, 16))
+            .fontColor([this.minimalChrome ? '#E6FFFFFF' : Mat.videoCtrlSubIcon(this.immersiveActive, this.inScope, this.materialQuality, '#D9FFFFFF', this.glassStrength, this.playerGlassTier, true)])
+            .symbolShadow(this.minimalChrome ? Mat.videoMinimalSymbolShadow() : Mat.videoNoShadow())
             .flexShrink(0)
           Text(this.status.timeText !== '' ? this.status.timeText : formatNowClockText())
             .fontSize(this.itemFont())
             .fontWeight(FontWeight.Medium)
-            .fontColor(Mat.videoCtrlFg(this.immersiveActive, this.inScope, this.materialQuality, '#FFFFFF', this.glassStrength, this.playerGlassTier, true))
+            .fontColor(this.minimalChrome ? '#FFFFFF' : Mat.videoCtrlFg(this.immersiveActive, this.inScope, this.materialQuality, '#FFFFFF', this.glassStrength, this.playerGlassTier, true))
+            .textShadow(this.minimalChrome ? Mat.videoMinimalTextShadow() : Mat.videoNoShadow())
             .maxLines(1)
         }
         .alignItems(VerticalAlign.Center)
@@ -366,7 +380,7 @@ export struct PlayerFsClockTopBarPill {
       if (this.showTime && (this.showNetwork || this.showBattery)) {
         Row()
           .width(1)
-          .height(this.wideBar ? 11 : 9.5)
+          .height(this.scaledDim(this.wideBar ? 11 : 9.5, 8, 14))
           .borderRadius(0.5)
           .backgroundColor(Mat.videoCtrlDivider(this.immersiveActive, this.inScope, this.materialQuality))
           .flexShrink(0)
@@ -375,15 +389,17 @@ export struct PlayerFsClockTopBarPill {
       if (this.showNetwork) {
         Row({ space: 3 }) {
           SymbolGlyph(networkSymbolOf(this.status.networkKind))
-            .fontSize(this.wideBar ? 13 : 12)
+            .fontSize(this.scaledDim(this.wideBar ? 13 : 12, 9.5, 16))
             .fontColor([this.status.networkKind === 'none'
               ? '#FBBF24'
-              : Mat.videoCtrlSubIcon(this.immersiveActive, this.inScope, this.materialQuality, '#D9FFFFFF', this.glassStrength, this.playerGlassTier, true)])
+              : (this.minimalChrome ? '#E6FFFFFF' : Mat.videoCtrlSubIcon(this.immersiveActive, this.inScope, this.materialQuality, '#D9FFFFFF', this.glassStrength, this.playerGlassTier, true))])
+            .symbolShadow(this.minimalChrome ? Mat.videoMinimalSymbolShadow() : Mat.videoNoShadow())
             .flexShrink(0)
           Text(this.status.networkLabel !== '' ? this.status.networkLabel : '网络')
             .fontSize(this.itemFont())
             .fontWeight(FontWeight.Medium)
-            .fontColor(Mat.videoCtrlFg(this.immersiveActive, this.inScope, this.materialQuality, '#FFFFFF', this.glassStrength, this.playerGlassTier, true))
+            .fontColor(this.minimalChrome ? '#FFFFFF' : Mat.videoCtrlFg(this.immersiveActive, this.inScope, this.materialQuality, '#FFFFFF', this.glassStrength, this.playerGlassTier, true))
+            .textShadow(this.minimalChrome ? Mat.videoMinimalTextShadow() : Mat.videoNoShadow())
             .maxLines(1)
         }
         .alignItems(VerticalAlign.Center)
@@ -393,7 +409,7 @@ export struct PlayerFsClockTopBarPill {
       if (this.showNetwork && this.showBattery) {
         Row()
           .width(1)
-          .height(this.wideBar ? 11 : 9.5)
+          .height(this.scaledDim(this.wideBar ? 11 : 9.5, 8, 14))
           .borderRadius(0.5)
           .backgroundColor(Mat.videoCtrlDivider(this.immersiveActive, this.inScope, this.materialQuality))
           .flexShrink(0)
@@ -402,17 +418,19 @@ export struct PlayerFsClockTopBarPill {
       if (this.showBattery) {
         Row({ space: 3 }) {
           SymbolGlyph(batterySymbolOf(this.status.batteryAvailable, this.status.batterySoc, this.status.batteryCharging))
-            .fontSize(this.wideBar ? 14 : 13)
+            .fontSize(this.scaledDim(this.wideBar ? 14 : 13, 10, 17))
             .fontColor([this.status.batteryCharging
               ? '#34D399'
               : ((this.status.batteryAvailable && this.status.batterySoc <= 20)
                 ? '#FF6B6B'
-                : Mat.videoCtrlSubIcon(this.immersiveActive, this.inScope, this.materialQuality, '#D9FFFFFF', this.glassStrength, this.playerGlassTier, true))])
+                : (this.minimalChrome ? '#E6FFFFFF' : Mat.videoCtrlSubIcon(this.immersiveActive, this.inScope, this.materialQuality, '#D9FFFFFF', this.glassStrength, this.playerGlassTier, true)))])
+            .symbolShadow(this.minimalChrome ? Mat.videoMinimalSymbolShadow() : Mat.videoNoShadow())
             .flexShrink(0)
           Text(this.status.batteryAvailable ? (this.status.batterySoc + '%') : '--%')
             .fontSize(this.itemFont())
             .fontWeight(FontWeight.Medium)
-            .fontColor(Mat.videoCtrlFg(this.immersiveActive, this.inScope, this.materialQuality, '#FFFFFF', this.glassStrength, this.playerGlassTier, true))
+            .fontColor(this.minimalChrome ? '#FFFFFF' : Mat.videoCtrlFg(this.immersiveActive, this.inScope, this.materialQuality, '#FFFFFF', this.glassStrength, this.playerGlassTier, true))
+            .textShadow(this.minimalChrome ? Mat.videoMinimalTextShadow() : Mat.videoNoShadow())
             .maxLines(1)
         }
         .alignItems(VerticalAlign.Center)
@@ -422,17 +440,17 @@ export struct PlayerFsClockTopBarPill {
     .id('player_fs_clock_topbar')
     .accessibilityText(this.status.accessibilityText(this.flags()))
     .padding({
-      left: this.wideBar ? 10 : 8.5,
-      right: this.wideBar ? 10 : 8.5,
+      left: this.minimalChrome ? this.scaledDim(4, 2.5, 6) : this.scaledDim(this.wideBar ? 10 : 8.5, 6, 13),
+      right: this.minimalChrome ? this.scaledDim(4, 2.5, 6) : this.scaledDim(this.wideBar ? 10 : 8.5, 6, 13),
       top: this.pillPadV,
       bottom: this.pillPadV
     })
     .borderRadius(Tokens.rPill)
-    .backgroundColor(Mat.videoCtrlBg(this.immersiveActive, this.inScope, this.materialQuality, '#55000000'))
-    .backgroundEffect(Mat.videoCtrlEffect(this.immersiveActive, this.inScope, this.materialQuality, this.glassStrength, true, this.playerGlassTier))
-    .border(Mat.videoCtrlBorder(this.immersiveActive, this.inScope, this.materialQuality, undefined, this.glassStrength))
-    .shadow(Mat.videoCtrlShadow(this.immersiveActive, this.inScope, this.materialQuality))
-    .systemMaterial(Mat.videoCtrl(this.immersiveActive, false, this.inScope, this.themeDark, this.materialQuality, this.glassStrength, this.playerGlassTier))
+    .backgroundColor(this.minimalChrome ? Color.Transparent : Mat.videoCtrlBg(this.immersiveActive, this.inScope, this.materialQuality, '#55000000'))
+    .backgroundEffect(this.minimalChrome ? undefined : Mat.videoCtrlEffect(this.immersiveActive, this.inScope, this.materialQuality, this.glassStrength, true, this.playerGlassTier))
+    .border(this.minimalChrome ? { width: 0, color: Color.Transparent } : Mat.videoCtrlBorder(this.immersiveActive, this.inScope, this.materialQuality, undefined, this.glassStrength))
+    .shadow(this.minimalChrome ? undefined : Mat.videoCtrlShadow(this.immersiveActive, this.inScope, this.materialQuality))
+    .systemMaterial(this.minimalChrome ? Mat.empty() : Mat.videoCtrl(this.immersiveActive, false, this.inScope, this.themeDark, this.materialQuality, this.glassStrength, this.playerGlassTier))
     .alignItems(VerticalAlign.Center)
     .flexShrink(0)
     .hitTestBehavior(HitTestMode.None)

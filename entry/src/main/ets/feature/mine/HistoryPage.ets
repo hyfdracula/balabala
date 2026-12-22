@@ -1050,6 +1050,7 @@ export struct HistoryPage {
           compactList: this.winWidthVp >= 720 && this.winWidthVp < 860,
           narrowList: this.winWidthVp < 500 || (this.winWidthVp >= 860 && this.winWidthVp < 980),
           entered: true,
+          allowCoverPubTime: false,
           onOpen: (v: VideoCardItem) => {
             pushVideoFromCard(this.stack, v);
           }

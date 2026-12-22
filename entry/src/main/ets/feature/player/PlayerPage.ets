@@ -1,4 +1,5 @@
 import { LengthMetrics } from '@kit.ArkUI';
+import uiMaterial from '@ohos.arkui.uiMaterial';
 import { audio } from '@kit.AudioKit';
 import { avSession } from '@kit.AVSessionKit';
 import { BusinessError, commonEventManager } from '@kit.BasicServicesKit';
@@ -92,6 +93,7 @@ import {
   SubtitleTrackMeta,
   UpSpaceRouteParam,
   UploadedDynPic,
+  VideoBgmTrack,
   VideoCardItem,
   VideoDetailModel,
   VideoHighEnergy,
@@ -100,11 +102,13 @@ import {
   VideoSeasonEpisode,
   VideoShotInfo,
   VideoViewPoint,
+  WebRouteParam,
   WhisperSessionItem
 } from '../../common/Types';
 import { AiClientApi, ASR_LOCAL_TRACK_ID, AsrCachedSubtitleRecord, AsrTranscribeResult } from '../../core/api/AiClientApi';
 import { AsrAudioSourceCandidate, formatAsrCompleteToast } from '../../core/api/AsrAudioPolicy';
 import { normalizeAiSummaryItem } from '../../core/api/AiSummaryParser';
+import { BiliMusicApi, VideoBgmArtist, mergeVideoBgmTrackLists, shouldFetchVideoBgmList } from '../../core/api/BiliMusicApi';
 import { BlockUserCoordinator } from '../../core/filter/BlockUserCoordinator';
 import {
   BiliUserApi,
@@ -384,6 +388,7 @@ import {
   LockButtonVisibility,
   OnlinePillResolvedPlacement,
   PlayerControlLayoutConfig,
+  PlayerControlMetrics,
   ResolvedPlayerControlSlots,
   resolveFsBottomPad,
   resolveFsBottomSidePad,
@@ -392,7 +397,9 @@ import {
   resolveFsTopSidePad,
   resolveLockButtonVisibility,
   resolveOnlinePillPlacement,
-  resolvePlayerControlSlots
+  resolvePlayerControlMetrics,
+  resolvePlayerControlSlots,
+  scaleControlDim
 } from './PlayerControlLayout';
 import { PlayerLayoutQuickOverlay } from './PlayerLayoutQuickOverlay';
 import {
@@ -492,6 +499,7 @@ import { PlayerActionBarSheetHost } from './PlayerActionBar';
 import { PlayerMoreOptionsSheetView } from './PlayerMoreOptionsSheet';
 import { PlayerCommentTabView } from './PlayerCommentTab';
 import { PlayerIntroTabView, PlayerRelatedTabView } from './PlayerIntroTab';
+import { PlayerMusicSheetHost } from './PlayerMusicSheet';
 import { PlayerAiTabView } from './PlayerAiTab';
 import { formatSpeedBadgeText, PlayerFsFloatingPanel } from './PlayerFsFloatingPanel';
 import { PlayerPickedDanmakuOverlay } from './PlayerPickedDanmakuOverlay';
@@ -567,6 +575,7 @@ export struct PlayerPage {
   @StorageLink('playerWideSplitRatio') @Watch('onWideSplitRatioChange') playerWideSplitRatio: number = PrefsStore.settings().playerWideSplitRatio;
   @StorageLink(StorageKeys.PLAYER_SPLIT_DRAG_RESIZE_ON) @Watch('onSplitDragResizeSettingChange') playerSplitDragResizeOn: boolean = PrefsStore.settings().playerSplitDragResizeOn;
   @StorageLink(StorageKeys.PLAYER_DUAL_SPLIT_RATIO) @Watch('onDualSplitRatioChange') playerDualSplitRatio: number = PrefsStore.settings().playerDualSplitRatio;
+  @StorageLink(StorageKeys.SHOW_VIDEO_BGM_ENTRY) @Watch('onShowVideoBgmEntryChange') showVideoBgmEntry: boolean = PrefsStore.settings().showVideoBgmEntry;
   @StorageLink('centerPlayBtn') centerPlayBtn: boolean = PrefsStore.settings().centerPlayBtn;
   @StorageLink('centerPlayBtnMinimal') centerPlayBtnMinimal: boolean = PrefsStore.settings().centerPlayBtnMinimal;
   @StorageLink('doubleTapSilentPause') doubleTapSilentPause: boolean = PrefsStore.settings().doubleTapSilentPause;
@@ -873,6 +882,7 @@ export struct PlayerPage {
   private lastPreviewFrameKey: string = '';
   @State private onlineTotal: string = '';
   @State private videoTags: string[] = [];
+  @State private videoBgmTracks: VideoBgmTrack[] = [];
   @State private ownerFollowed: boolean = false;
   @State private ownerFans: number = -1;
   @State private ownerVideos: number = -1;
@@ -989,6 +999,9 @@ export struct PlayerPage {
   @State private actionBarSheetOpen: boolean = false;
   @State private subtitleSheetOpen: boolean = false;
   private subtitleSheetInitialTab: string = 'tracks';
+  @State private bgmSheetOpen: boolean = false;
+  private bgmSheetInitialId: string = '';
+  private bgmLoadedCid: number = 0;
   @State private fsFloatingPanel: string = ''; // '' | 'speed' | 'quality' | 'subtitle'
   @State private dmSheetOpen: boolean = false;
   @State private dmSettingsSheetOpen: boolean = false;
@@ -3855,6 +3868,9 @@ export struct PlayerPage {
     this.shareCount = 0;
     this.onlineTotal = '';
     this.videoTags = [];
+    this.videoBgmTracks = [];
+    this.bgmLoadedCid = 0;
+    this.bgmSheetOpen = false;
     this.viewPoints = [];
     this.hasOfficialViewPoints = false;
     this.chapterRatios = [];
@@ -4960,6 +4976,7 @@ export struct PlayerPage {
       this.coinSheetOpen ||
       this.actionBarSheetOpen ||
       this.subtitleSheetOpen ||
+      this.bgmSheetOpen ||
       this.noteSheetOpen ||
       this.dmSheetOpen ||
       this.favSheetOpen ||
@@ -5106,6 +5123,10 @@ export struct PlayerPage {
     }
     if (this.subtitleSheetOpen) {
       this.subtitleSheetOpen = false;
+      return true;
+    }
+    if (this.bgmSheetOpen) {
+      this.bgmSheetOpen = false;
       return true;
     }
     if (this.episodeSheetOpen) {
@@ -5693,85 +5714,105 @@ export struct PlayerPage {
     return this.isFullscreen && this.stageW >= 520;
   }
 
-  private ctrlTopBackSize(): number {
-    return this.isWideFullscreenBar() ? 42 : (this.isFullscreen ? 36 : 32);
+  private isMinimalControlChrome(): boolean {
+    return this.playerLayout().controlChromeStyle === 'minimal';
   }
 
-  private ctrlTopBackIcon(): number {
-    return this.isWideFullscreenBar() ? 23 : (this.isFullscreen ? 21 : 19);
+  private ctrlMetrics(): PlayerControlMetrics {
+    const layout: PlayerControlLayoutConfig = this.playerLayout();
+    return resolvePlayerControlMetrics({
+      isFullscreen: this.isFullscreen,
+      isWideFullscreenBar: this.isWideFullscreenBar(),
+      stageW: this.effectiveStageW(),
+      controlScalePct: layout.controlScalePct,
+      controlChromeStyle: layout.controlChromeStyle
+    });
   }
 
-  private ctrlTopActionSize(): number {
-    return this.isWideFullscreenBar() ? 40 : (this.isFullscreen ? 35 : 30);
+  private ctrlBg(inScope: boolean, legacyBg: string = '#66000000'): ResourceColor {
+    return this.isMinimalControlChrome()
+      ? Color.Transparent
+      : Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, legacyBg);
   }
 
-  private ctrlTopTitleFont(): number {
-    return this.isWideFullscreenBar() ? 16 : (this.isFullscreen ? 14.5 : Tokens.fsFoot);
+  private ctrlEffect(inScope: boolean, isHud: boolean = false): BackgroundEffectOptions | undefined {
+    if (this.isMinimalControlChrome()) {
+      return undefined;
+    }
+    if (isHud) {
+      return Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, this.glassStrength, true, this.playerGlassTier);
+    }
+    return Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, this.glassStrength, false, this.playerGlassTier);
   }
 
-  private ctrlTopPillFont(): number {
-    return this.isWideFullscreenBar() ? 14 : (this.isFullscreen ? 13 : 11);
+  private ctrlBorder(inScope: boolean, legacyBorder?: BorderOptions): BorderOptions {
+    return this.isMinimalControlChrome()
+      ? { width: 0, color: Color.Transparent }
+      : Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, legacyBorder);
   }
 
-  private ctrlTopPillPadH(): number {
-    return this.isWideFullscreenBar() ? 11 : (this.isFullscreen ? 9 : 7);
+  private ctrlShadow(inScope: boolean): ShadowOptions | undefined {
+    return this.isMinimalControlChrome()
+      ? undefined
+      : Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality);
   }
 
-  private ctrlTopPillPadV(): number {
-    return this.isWideFullscreenBar() ? 7 : (this.isFullscreen ? 5.5 : 4);
+  private ctrlMaterial(interactive: boolean, inScope: boolean): uiMaterial.Material {
+    if (this.isMinimalControlChrome()) {
+      return Mat.empty();
+    }
+    if (!interactive) {
+      return Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), false, inScope, this.themeDark, this.materialQuality, this.glassStrength, this.playerGlassTier);
+    }
+    return Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality, this.glassStrength, this.playerGlassTier);
   }
 
-  private ctrlTopGearSize(): number {
-    return this.isWideFullscreenBar() ? 34 : (this.isFullscreen ? 28 : 24);
+  private ctrlFg(inScope: boolean, fallback: string = '#FFFFFF', isHud: boolean = false): ResourceColor {
+    return this.isMinimalControlChrome()
+      ? fallback
+      : Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, fallback, this.glassStrength, this.playerGlassTier, isHud);
   }
 
-  private ctrlTopGearIcon(): number {
-    return this.isWideFullscreenBar() ? 16 : (this.isFullscreen ? 14 : 12.5);
+  private ctrlSubFg(inScope: boolean, fallback: string = '#CCFFFFFF'): ResourceColor {
+    return this.isMinimalControlChrome()
+      ? fallback
+      : Mat.videoCtrlSubFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, fallback);
   }
 
-  private ctrlBotTimeFont(): number {
-    return this.isWideFullscreenBar() ? 14 : (this.isFullscreen ? 13 : 11);
+  private ctrlIconColor(inScope: boolean, fallback: string = '#FFFFFF'): ResourceColor {
+    return this.isMinimalControlChrome()
+      ? fallback
+      : Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, fallback);
   }
 
-  private ctrlBotPlaySize(): number {
-    return this.isWideFullscreenBar() ? 44 : (this.isFullscreen ? 40 : 32);
+  private ctrlMinTextShadow(): ShadowOptions {
+    return this.isMinimalControlChrome() ? Mat.videoMinimalTextShadow() : Mat.videoNoShadow();
   }
 
-  private ctrlBotPlayIcon(): number {
-    return this.isWideFullscreenBar() ? 25 : (this.isFullscreen ? 23 : 19);
+  private ctrlMinSymbolShadow(): ShadowOptions {
+    return this.isMinimalControlChrome() ? Mat.videoMinimalSymbolShadow() : Mat.videoNoShadow();
   }
 
-  private ctrlBotEpBtnSize(): number {
-    return this.isWideFullscreenBar() ? 40 : (this.isFullscreen ? 36 : 30);
-  }
-
-  private ctrlBotEpIcon(): number {
-    return this.isWideFullscreenBar() ? 20 : (this.isFullscreen ? 18 : 16);
-  }
-
-  private ctrlBotFsSize(): number {
-    return this.isWideFullscreenBar() ? 44 : (this.isFullscreen ? 42 : 40);
-  }
-
-  private ctrlBotFsIcon(): number {
-    return this.isWideFullscreenBar() ? 23 : (this.isFullscreen ? 21 : 18);
-  }
-
-  private ctrlBotPillFont(): number {
-    return this.isWideFullscreenBar() ? 14 : (this.isFullscreen ? 13 : 11);
-  }
-
-  private ctrlBotPillIcon(): number {
-    return this.isWideFullscreenBar() ? 16 : (this.isFullscreen ? 14.5 : 12);
-  }
-
-  private ctrlBotPillPadH(): number {
-    return this.isWideFullscreenBar() ? 13 : (this.isFullscreen ? 10 : 8);
-  }
-
-  private ctrlBotPillPadV(): number {
-    return this.isWideFullscreenBar() ? 7.5 : (this.isFullscreen ? 6.5 : 5);
-  }
+  private ctrlTopBackSize(): number { return this.ctrlMetrics().topBackSize; }
+  private ctrlTopBackIcon(): number { return this.ctrlMetrics().topBackIcon; }
+  private ctrlTopActionSize(): number { return this.ctrlMetrics().topActionSize; }
+  private ctrlTopTitleFont(): number { return this.ctrlMetrics().topTitleFont; }
+  private ctrlTopPillFont(): number { return this.ctrlMetrics().topPillFont; }
+  private ctrlTopPillPadH(): number { return this.ctrlMetrics().topPillPadH; }
+  private ctrlTopPillPadV(): number { return this.ctrlMetrics().topPillPadV; }
+  private ctrlTopGearSize(): number { return this.ctrlMetrics().topGearSize; }
+  private ctrlTopGearIcon(): number { return this.ctrlMetrics().topGearIcon; }
+  private ctrlBotTimeFont(): number { return this.ctrlMetrics().botTimeFont; }
+  private ctrlBotPlaySize(): number { return this.ctrlMetrics().botPlaySize; }
+  private ctrlBotPlayIcon(): number { return this.ctrlMetrics().botPlayIcon; }
+  private ctrlBotEpBtnSize(): number { return this.ctrlMetrics().botEpBtnSize; }
+  private ctrlBotEpIcon(): number { return this.ctrlMetrics().botEpIcon; }
+  private ctrlBotFsSize(): number { return this.ctrlMetrics().botFsSize; }
+  private ctrlBotFsIcon(): number { return this.ctrlMetrics().botFsIcon; }
+  private ctrlBotPillFont(): number { return this.ctrlMetrics().botPillFont; }
+  private ctrlBotPillIcon(): number { return this.ctrlMetrics().botPillIcon; }
+  private ctrlBotPillPadH(): number { return this.ctrlMetrics().botPillPadH; }
+  private ctrlBotPillPadV(): number { return this.ctrlMetrics().botPillPadV; }
 
   /**
    * 滑动快进/快退低加速度平滑映射：
@@ -9841,6 +9882,35 @@ export struct PlayerPage {
     });
   }
 
+  private fetchCurrentVideoBgmIfEnabled(bvid: string, cid: number, aid: number, sessionSeq: number): void {
+    const resolvedAid: number = aid > 0 ? aid : (this.currentAid > 0 ? this.currentAid : bvToAv(bvid));
+    if (!shouldFetchVideoBgmList(this.showVideoBgmEntry, this.param.isLive === true, resolvedAid, cid)) {
+      return;
+    }
+    this.bgmLoadedCid = cid;
+    void BiliMusicApi.fetchVideoBgmList(resolvedAid, cid).then((tracks: VideoBgmTrack[]) => {
+      if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || cid !== this.currentCid || (bvid !== '' && bvid !== this.currentBvid)) {
+        return;
+      }
+      if (tracks.length > 0) {
+        this.videoBgmTracks = mergeVideoBgmTrackLists(tracks, this.videoBgmTracks);
+      }
+    });
+  }
+
+  private onShowVideoBgmEntryChange(): void {
+    if (!this.showVideoBgmEntry) {
+      this.bgmSheetOpen = false;
+      return;
+    }
+    if (this.pageDisposed || this.param.isLive === true || this.currentCid <= 0) {
+      return;
+    }
+    if (this.bgmLoadedCid !== this.currentCid) {
+      this.fetchCurrentVideoBgmIfEnabled(this.currentBvid, this.currentCid, this.currentAid, this.videoSessionSeq);
+    }
+  }
+
   private async loadAuxiliaryMeta(bvid: string, cid: number, aid: number = 0, sessionSeq: number = this.videoSessionSeq): Promise<void> {
     this.syncVideoRelation(bvid, aid, sessionSeq);
     if (this.detail !== null && this.detail.isBangumi !== true && this.detail.ownerMid > 0) {
@@ -9858,6 +9928,8 @@ export struct PlayerPage {
         this.videoTags = tags;
       }
     });
+    const bgmAid: number = aid > 0 ? aid : (this.currentAid > 0 ? this.currentAid : bvToAv(bvid));
+    this.fetchCurrentVideoBgmIfEnabled(bvid, cid, bgmAid, sessionSeq);
     const heMode: string = PrefsStore.settings().danmakuHighEnergyMode;
     if (heMode === 'gaussian') {
       this.tryBuildLocalHighEnergy();
@@ -9870,6 +9942,9 @@ export struct PlayerPage {
         return;
       }
       this.playerV2MetaLoadedCid = cid;
+      if (meta.bgmInfo !== undefined) {
+        this.videoBgmTracks = mergeVideoBgmTrackLists(this.videoBgmTracks, [meta.bgmInfo]);
+      }
       if (meta.viewPoints.length > 0) {
         this.hasOfficialViewPoints = true;
         this.viewPoints = meta.viewPoints;
@@ -10210,7 +10285,7 @@ export struct PlayerPage {
       ownerCollections: this.ownerCollections.slice(), ownerHasLiveReplay: this.ownerHasLiveReplay,
       ownerCollectionsMid: this.ownerCollectionsMid, matchedSeriesTitle: this.matchedSeriesTitle,
       matchedSeriesEpisodes: this.matchedSeriesEpisodes.slice(), matchedSeriesCollection: this.matchedSeriesCollection,
-      videoTags: this.videoTags.slice(), onlineTotal: this.onlineTotal,
+      videoTags: this.videoTags.slice(), videoBgmTracks: this.videoBgmTracks.slice(), onlineTotal: this.onlineTotal,
       viewPoints: this.viewPoints.slice(), hasOfficialViewPoints: this.hasOfficialViewPoints,
       highEnergy: this.highEnergy, videoShot: this.videoShot, danmakus: this.danmakus.slice(), loadedDmSegments: segs,
       sponsorSegments: this.sponsorSegments.slice(), sponsorLoadedKey: this.sponsorLoadedKey,
@@ -10260,7 +10335,7 @@ export struct PlayerPage {
     this.ownerCollections = snap.ownerCollections.slice(); this.ownerHasLiveReplay = snap.ownerHasLiveReplay;
     this.ownerCollectionsMid = snap.ownerCollectionsMid; this.matchedSeriesTitle = snap.matchedSeriesTitle;
     this.matchedSeriesEpisodes = snap.matchedSeriesEpisodes.slice(); this.matchedSeriesCollection = snap.matchedSeriesCollection;
-    this.videoTags = snap.videoTags.slice(); this.onlineTotal = snap.onlineTotal;
+    this.videoTags = snap.videoTags.slice(); this.videoBgmTracks = snap.videoBgmTracks !== undefined ? snap.videoBgmTracks.slice() : []; this.bgmLoadedCid = this.videoBgmTracks.length > 0 ? snap.cid : 0; this.onlineTotal = snap.onlineTotal;
     this.viewPoints = snap.viewPoints.slice(); this.hasOfficialViewPoints = snap.hasOfficialViewPoints;
     if (this.viewPoints.length > 0) { this.rebuildChapterMarkerRatios(); }
     this.highEnergy = snap.highEnergy;
@@ -10443,6 +10518,9 @@ export struct PlayerPage {
       this.resetPreviewShotState(false);
       this.onlineTotal = '';
       this.videoTags = [];
+      this.videoBgmTracks = [];
+      this.bgmLoadedCid = 0;
+      this.bgmSheetOpen = false;
       this.aiSummaryReqSeq++;
       this.aiSummary = null;
       this.aiLoading = false;
@@ -12641,6 +12719,7 @@ export struct PlayerPage {
       this.coinSheetOpen ||
       this.actionBarSheetOpen ||
       this.subtitleSheetOpen ||
+      this.bgmSheetOpen ||
       this.episodeSheetOpen ||
       this.favSheetOpen;
   }
@@ -16317,7 +16396,7 @@ export struct PlayerPage {
       activeChapterIdx: this.activeChapterIdx,
       pagesDataRev: this.panelData.syncPages(this.detail !== null ? this.detail.pages : []),
       seasonDataRev: this.panelData.syncSeasonEpisodes(this.effectiveSeasonEpisodes()),
-      metaDataRev: this.panelData.syncMeta(this.viewPoints, this.ownerCollections, this.videoTags),
+      metaDataRev: this.panelData.syncMeta(this.viewPoints, this.ownerCollections, this.videoTags, this.videoBgmTracks),
       episodeSortDesc: this.episodeSortDesc,
       panelData: this.panelData,
       chapterRangeLabelFn: (vp: VideoViewPoint, idx: number): string => this.chapterRangeLabel(vp, idx),
@@ -17226,13 +17305,14 @@ export struct PlayerPage {
 
   /** 是否在视频画面控制区域挂载 API 26 原生 ImmersiveMaterial TabBar 作用域 */
   private useNativeVideoCtrlGlass(): boolean {
-    return this.isPlayerControlsImmersiveActive() && Mat.useNativeGlass(this.hdsOn, true, this.materialQuality);
+    return !this.isMinimalControlChrome() && this.isPlayerControlsImmersiveActive() && Mat.useNativeGlass(this.hdsOn, true, this.materialQuality);
   }
 
   private ctrlBottomRow2Layout(): PlayerBottomRow2Layout {
     const slots: ResolvedPlayerControlSlots = this.resolvedControlSlots();
     const canEp: boolean = this.canSwitchEpisodeList();
     const qualityTxt: string = this.audioOnlyMode ? '音频' : qualityBadgeText(this.currentQuality);
+    const layout: PlayerControlLayoutConfig = this.playerLayout();
     return geoPlayerBottomRow2Layout({
       stageW: this.effectiveStageW(),
       sidePadLeft: this.controlsBottomHorizontalPad(true),
@@ -17250,7 +17330,9 @@ export struct PlayerPage {
       hasAspect: this.param.isLive !== true && slots.bottomAspect,
       hasCast: this.param.isLive !== true && slots.bottomCast,
       hasOrientSwitch: this.shouldShowControlBarOrientSwitch(),
-      orientHasLabel: this.shouldShowControlBarOrientLabel()
+      orientHasLabel: this.shouldShowControlBarOrientLabel(),
+      controlScalePct: layout.controlScalePct,
+      minimalChrome: layout.controlChromeStyle === 'minimal'
     });
   }
 
@@ -17260,6 +17342,7 @@ export struct PlayerPage {
       this.showFsClockInSecondRow();
     const twoRow: boolean = this.useTwoRowBottomBar();
     const row2: PlayerBottomRow2Layout = this.ctrlBottomRow2Layout();
+    const layout: PlayerControlLayoutConfig = this.playerLayout();
     return geoPlayerControlVerticalMetrics({
       stageH: this.effectiveStageH(),
       isFullscreen: this.isFullscreen,
@@ -17275,7 +17358,9 @@ export struct PlayerPage {
       hideProgressBar: this.hidePlayerProgressBar,
       useNativeGlass: this.useNativeVideoCtrlGlass(),
       ctrlBotPlaySize: twoRow ? row2.playSize : this.ctrlBotPlaySize(),
-      ctrlBotFsHeight: twoRow ? row2.fsBtnHeight : this.ctrlBotFsSize()
+      ctrlBotFsHeight: twoRow ? row2.fsBtnHeight : this.ctrlBotFsSize(),
+      controlScalePct: layout.controlScalePct,
+      minimalChrome: layout.controlChromeStyle === 'minimal'
     });
   }
 
@@ -17291,35 +17376,36 @@ export struct PlayerPage {
   onlineWatchingPill(allowShrink: boolean, inScope: boolean = false) {
     Row({ space: this.isWideFullscreenBar() ? 5 : 4 }) {
       Row()
-        .width(this.isWideFullscreenBar() ? 6 : 5)
-        .height(this.isWideFullscreenBar() ? 6 : 5)
-        .borderRadius(this.isWideFullscreenBar() ? 3 : 2.5)
+        .width(this.ctrlMetrics().onlineDotSize)
+        .height(this.ctrlMetrics().onlineDotSize)
+        .borderRadius(this.ctrlMetrics().onlineDotSize / 2)
         .backgroundColor('#34D399')
         .flexShrink(0)
       Text(this.onlineTotal.trim() + '人在看')
-        .fontSize(this.isWideFullscreenBar() ? 13 : (this.isFullscreen ? 12 : 10.5))
+        .fontSize(this.ctrlMetrics().onlineFont)
         .maxFontScale(1.15)
         .fontWeight(FontWeight.Medium)
-        .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF', this.glassStrength, this.playerGlassTier, true))
+        .fontColor(this.ctrlFg(inScope, '#E6FFFFFF', true))
+        .textShadow(this.ctrlMinTextShadow())
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .constraintSize({ minWidth: 0 })
         .flexShrink(allowShrink ? 1 : 0)
     }
     .padding({
-      left: this.isWideFullscreenBar() ? 10 : 7,
-      right: this.isWideFullscreenBar() ? 10 : 7,
-      top: this.isWideFullscreenBar() ? 5 : 3,
-      bottom: this.isWideFullscreenBar() ? 5 : 3
+      left: this.ctrlMetrics().onlinePadH,
+      right: this.ctrlMetrics().onlinePadH,
+      top: this.ctrlMetrics().onlinePadV,
+      bottom: this.ctrlMetrics().onlinePadV
     })
     .borderRadius(Tokens.rPill)
-    .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#55000000'))
-    .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, this.glassStrength, true, this.playerGlassTier))
-    .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-    .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-    .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), false, inScope, this.themeDark, this.materialQuality, this.glassStrength, this.playerGlassTier))
+    .backgroundColor(this.ctrlBg(inScope, '#55000000'))
+    .backgroundEffect(this.ctrlEffect(inScope, true))
+    .border(this.ctrlBorder(inScope))
+    .shadow(this.ctrlShadow(inScope))
+    .systemMaterial(this.ctrlMaterial(false, inScope))
     .alignItems(VerticalAlign.Center)
-    .constraintSize({ minWidth: 0, maxWidth: this.isWideFullscreenBar() ? 152 : 112 })
+    .constraintSize({ minWidth: 0, maxWidth: this.ctrlMetrics().onlineMaxWidth })
     .flexShrink(allowShrink ? 1 : 0)
   }
 
@@ -17331,9 +17417,8 @@ export struct PlayerPage {
         .fontSize(this.ctrlBottomRow2Layout().pillFont)
         .maxFontScale(1.15)
         .fontWeight(FontWeight.Medium)
-        .fontColor(this.danmakuOn
-          ? Tokens.accent
-          : Mat.videoCtrlSubFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#CCFFFFFF'))
+        .fontColor(this.danmakuOn ? Tokens.accent : this.ctrlSubFg(inScope, '#CCFFFFFF'))
+        .textShadow(this.ctrlMinTextShadow())
         .maxLines(1)
         .padding({
           left: this.ctrlBottomRow2Layout().mergedDmPadLeft,
@@ -17360,12 +17445,13 @@ export struct PlayerPage {
 
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.gearshape'))
-            .fontSize(this.ctrlBottomRow2Layout().compactTier >= 3 ? 13 : this.ctrlTopGearIcon())
+            .fontSize(this.ctrlBottomRow2Layout().compactTier >= 3 ? Math.min(13, this.ctrlTopGearIcon()) : this.ctrlTopGearIcon())
             .maxFontScale(1.15)
-            .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF')])
+            .fontColor([this.ctrlIconColor(inScope, '#E6FFFFFF')])
+            .symbolShadow(this.ctrlMinSymbolShadow())
         }
         .width(this.ctrlBottomRow2Layout().mergedDmGearSize)
-        .height(this.ctrlBottomRow2Layout().compactTier >= 3 ? 24 : (this.isWideFullscreenBar() ? 34 : 28))
+        .height(this.ctrlBottomRow2Layout().mergedDmGearHeight)
         .accessibilityText('弹幕设置')
         .onClick(() => {
           Haptics.tap();
@@ -17382,13 +17468,15 @@ export struct PlayerPage {
         SymbolGlyph($r('sys.symbol.message'))
           .fontSize(this.ctrlBottomRow2Layout().pillIcon)
           .maxFontScale(1.15)
-          .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF')])
+          .fontColor([this.ctrlIconColor(inScope, '#E6FFFFFF')])
+          .symbolShadow(this.ctrlMinSymbolShadow())
         if (this.ctrlBottomRow2Layout().showSendDmLabel) {
           Text('发弹幕')
             .fontSize(this.ctrlBottomRow2Layout().pillFont)
             .maxFontScale(1.15)
             .fontWeight(FontWeight.Medium)
-            .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF'))
+            .fontColor(this.ctrlFg(inScope, '#E6FFFFFF'))
+            .textShadow(this.ctrlMinTextShadow())
             .maxLines(1)
         }
       }
@@ -17406,11 +17494,11 @@ export struct PlayerPage {
       })
     }
     .borderRadius(Tokens.rPill)
-    .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#66000000'))
-    .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-    .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, { width: 0.5, color: '#29FFFFFF' }))
-    .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-    .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+    .backgroundColor(this.ctrlBg(inScope, '#66000000'))
+    .backgroundEffect(this.ctrlEffect(inScope))
+    .border(this.ctrlBorder(inScope, { width: 0.5, color: '#29FFFFFF' }))
+    .shadow(this.ctrlShadow(inScope))
+    .systemMaterial(this.ctrlMaterial(true, inScope))
     .alignItems(VerticalAlign.Center)
     .flexShrink(0)
   }
@@ -17423,18 +17511,18 @@ export struct PlayerPage {
 
   @Builder
   playerCenterPlayOrb(inScope: boolean) {
-    if (this.centerPlayBtnMinimal) {
+    if (this.centerPlayBtnMinimal || this.isMinimalControlChrome()) {
       Stack({ alignContent: Alignment.Center }) {
         SymbolGlyph($r('sys.symbol.play_fill'))
-          .fontSize(42)
+          .fontSize(this.ctrlMetrics().centerPlayMinimalIcon)
           .maxFontScale(1.15)
           .fontColor(['#F2FFFFFF'])
           .symbolShadow(Mat.videoMinimalSymbolShadow())
       }
       .id('player_center_play_minimal')
       .accessibilityText('播放')
-      .width(62)
-      .height(62)
+      .width(this.ctrlMetrics().centerPlayOrbSize)
+      .height(this.ctrlMetrics().centerPlayOrbSize)
       .clip(false)
       .backgroundColor(Color.Transparent)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.88 })
@@ -17446,15 +17534,15 @@ export struct PlayerPage {
     } else {
       Stack({ alignContent: Alignment.Center }) {
         SymbolGlyph($r('sys.symbol.play_fill'))
-          .fontSize(30)
+          .fontSize(this.ctrlMetrics().centerPlayOrbIcon)
           .maxFontScale(1.15)
           .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#F2FFFFFF')])
       }
       .id('player_center_play_orb')
       .accessibilityText('播放')
-      .width(62)
-      .height(62)
-      .borderRadius(31)
+      .width(this.ctrlMetrics().centerPlayOrbSize)
+      .height(this.ctrlMetrics().centerPlayOrbSize)
+      .borderRadius(this.ctrlMetrics().centerPlayOrbSize / 2)
       .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#73000000'))
       .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
       .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, { width: 1, color: '#40FFFFFF' }))
@@ -17488,22 +17576,26 @@ export struct PlayerPage {
   playerLockOrb(inScope: boolean, side: 'left' | 'right') {
     Stack({ alignContent: Alignment.Center }) {
       SymbolGlyph(this.screenLocked ? $r('sys.symbol.lock_fill') : $r('sys.symbol.lock_open'))
-        .fontSize(22)
+        .fontSize(this.ctrlMetrics().lockOrbIcon)
         .maxFontScale(1.15)
         .fontColor([this.screenLocked
           ? Tokens.accent
-          : Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
+          : this.ctrlIconColor(inScope, '#FFFFFF')])
+        .symbolShadow(this.ctrlMinSymbolShadow())
     }
     .id(side === 'right' ? 'player_lock_btn_right' : 'player_lock_btn_left')
     .accessibilityText(this.screenLocked ? '解锁屏幕' : '锁定屏幕')
-    .width(46)
-    .height(46)
-    .borderRadius(23)
-    .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#73000000'))
-    .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-    .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-    .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-    .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+    .width(this.ctrlMetrics().lockOrbSize)
+    .height(this.ctrlMetrics().lockOrbSize)
+    .borderRadius(this.ctrlMetrics().lockOrbSize / 2)
+    .backgroundColor(this.isMinimalControlChrome()
+      ? '#40000000'
+      : Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#73000000'))
+    .backgroundEffect(this.ctrlEffect(inScope))
+    .border(this.ctrlBorder(inScope))
+    .shadow(this.ctrlShadow(inScope))
+    .systemMaterial(this.ctrlMaterial(true, inScope))
+    .responseRegion({ x: -6, y: -6, width: this.ctrlMetrics().lockOrbSize + 12, height: this.ctrlMetrics().lockOrbSize + 12 })
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
     .onClick(() => {
       this.toggleScreenLock();
@@ -17528,23 +17620,25 @@ export struct PlayerPage {
   @Builder
   playerTopOverlayInner(inScope: boolean) {
     Column({ space: this.ctrlVerticalMetrics().topColumnSpace }) {
-      Row({ space: this.isWideFullscreenBar() ? 10 : (this.isFullscreen ? 6 : (this.stageW < 360 ? 3 : (this.stageW < 420 ? 4 : 6))) }) {
+      Row({ space: this.ctrlMetrics().topRowSpace }) {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.chevron_left'))
             .fontSize(this.ctrlTopBackIcon())
             .maxFontScale(1.15)
-            .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
+            .fontColor([this.ctrlIconColor(inScope, '#FFFFFF')])
+            .symbolShadow(this.ctrlMinSymbolShadow())
         }
         .id('player_back_btn')
         .accessibilityText('返回上一页')
         .width(this.ctrlTopBackSize())
         .height(this.ctrlTopBackSize())
         .borderRadius(this.ctrlTopBackSize() / 2)
-        .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#55000000'))
-        .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-        .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-        .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-        .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+        .backgroundColor(this.ctrlBg(inScope, '#55000000'))
+        .backgroundEffect(this.ctrlEffect(inScope))
+        .border(this.ctrlBorder(inScope))
+        .shadow(this.ctrlShadow(inScope))
+        .systemMaterial(this.ctrlMaterial(true, inScope))
+        .responseRegion({ x: -6, y: -6, width: this.ctrlTopBackSize() + 12, height: this.ctrlTopBackSize() + 12 })
         .flexShrink(0)
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
         .onClick(() => {
@@ -17554,20 +17648,21 @@ export struct PlayerPage {
         if (this.shouldShowHomeButton()) {
           Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph($r('sys.symbol.house'))
-              .fontSize(16)
+              .fontSize(this.ctrlMetrics().topHomeIcon)
               .maxFontScale(1.15)
-              .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
+              .fontColor([this.ctrlIconColor(inScope, '#FFFFFF')])
+              .symbolShadow(this.ctrlMinSymbolShadow())
           }
           .id('player_back_home_btn')
           .accessibilityText('返回首页')
-          .width(32)
-          .height(32)
-          .borderRadius(16)
-          .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#55000000'))
-          .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-          .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-          .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-          .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+          .width(this.ctrlMetrics().topHomeSize)
+          .height(this.ctrlMetrics().topHomeSize)
+          .borderRadius(this.ctrlMetrics().topHomeSize / 2)
+          .backgroundColor(this.ctrlBg(inScope, '#55000000'))
+          .backgroundEffect(this.ctrlEffect(inScope))
+          .border(this.ctrlBorder(inScope))
+          .shadow(this.ctrlShadow(inScope))
+          .systemMaterial(this.ctrlMaterial(true, inScope))
           .flexShrink(0)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
           .onClick(() => {
@@ -17581,6 +17676,7 @@ export struct PlayerPage {
             .maxFontScale(1.18)
             .fontWeight(this.isFullscreen ? FontWeight.Bold : FontWeight.Medium)
             .fontColor('#FFFFFF')
+            .textShadow(this.ctrlMinTextShadow())
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .constraintSize({ minWidth: 0 })
@@ -17597,17 +17693,18 @@ export struct PlayerPage {
 
         if (this.resolvedControlSlots().topDanmakuCount) {
           Text(Format.count(this.danmakus.length) + ' 弹幕')
-            .fontSize(13)
+            .fontSize(this.ctrlMetrics().topDanmakuCountFont)
             .maxFontScale(1.15)
-            .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF'))
+            .fontColor(this.ctrlFg(inScope, '#E6FFFFFF'))
+            .textShadow(this.ctrlMinTextShadow())
             .maxLines(1)
-            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+            .padding({ left: this.ctrlMetrics().topDanmakuCountPadH, right: this.ctrlMetrics().topDanmakuCountPadH, top: this.ctrlMetrics().topDanmakuCountPadV, bottom: this.ctrlMetrics().topDanmakuCountPadV })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#55000000'))
-            .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-            .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-            .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-            .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+            .backgroundColor(this.ctrlBg(inScope, '#55000000'))
+            .backgroundEffect(this.ctrlEffect(inScope))
+            .border(this.ctrlBorder(inScope))
+            .shadow(this.ctrlShadow(inScope))
+            .systemMaterial(this.ctrlMaterial(true, inScope))
             .flexShrink(0)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.93 })
             .onClick(() => {
@@ -17617,18 +17714,19 @@ export struct PlayerPage {
 
         if (this.param.isLive !== true && this.isPortraitVideo() && !this.isFullscreen) {
           Text('竖屏刷')
-            .fontSize(11)
+            .fontSize(this.ctrlTopPillFont())
             .maxFontScale(1.15)
             .fontWeight(FontWeight.Medium)
             .fontColor(Tokens.accent)
+            .textShadow(this.ctrlMinTextShadow())
             .maxLines(1)
-            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+            .padding({ left: this.ctrlTopPillPadH(), right: this.ctrlTopPillPadH(), top: this.ctrlTopPillPadV(), bottom: this.ctrlTopPillPadV() })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#73000000'))
-            .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-            .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-            .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-            .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+            .backgroundColor(this.ctrlBg(inScope, '#73000000'))
+            .backgroundEffect(this.ctrlEffect(inScope))
+            .border(this.ctrlBorder(inScope))
+            .shadow(this.ctrlShadow(inScope))
+            .systemMaterial(this.ctrlMaterial(true, inScope))
             .flexShrink(0)
             .onClick(() => {
               this.openCurrentInStory();
@@ -17643,13 +17741,12 @@ export struct PlayerPage {
               .fontSize(this.ctrlTopPillFont())
               .maxFontScale(1.15)
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.danmakuOn
-                ? Tokens.accent
-                : Mat.videoCtrlSubFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#CCFFFFFF'))
+              .fontColor(this.danmakuOn ? Tokens.accent : this.ctrlSubFg(inScope, '#CCFFFFFF'))
+              .textShadow(this.ctrlMinTextShadow())
               .maxLines(1)
               .padding({
                 left: this.ctrlTopPillPadH() + 1,
-                right: this.isWideFullscreenBar() ? 9 : 6,
+                right: this.isWideFullscreenBar() ? Math.min(9, this.ctrlTopPillPadH()) : Math.min(6, this.ctrlTopPillPadH()),
                 top: this.ctrlTopPillPadV(),
                 bottom: this.ctrlTopPillPadV()
               })
@@ -17671,7 +17768,8 @@ export struct PlayerPage {
               SymbolGlyph($r('sys.symbol.gearshape'))
                 .fontSize(this.ctrlTopGearIcon())
                 .maxFontScale(1.15)
-                .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF')])
+                .fontColor([this.ctrlIconColor(inScope, '#E6FFFFFF')])
+                .symbolShadow(this.ctrlMinSymbolShadow())
             }
             .id('player_top_dm_settings_btn')
             .width(this.ctrlTopGearSize())
@@ -17683,11 +17781,11 @@ export struct PlayerPage {
             })
           }
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#66000000'))
-          .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-          .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-          .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-          .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+          .backgroundColor(this.ctrlBg(inScope, '#66000000'))
+          .backgroundEffect(this.ctrlEffect(inScope))
+          .border(this.ctrlBorder(inScope))
+          .shadow(this.ctrlShadow(inScope))
+          .systemMaterial(this.ctrlMaterial(true, inScope))
           .alignItems(VerticalAlign.Center)
           .flexShrink(0)
         }
@@ -17697,19 +17795,16 @@ export struct PlayerPage {
               .fontSize(this.ctrlTopPillFont())
               .maxFontScale(1.15)
               .fontWeight(this.vrModeActive ? FontWeight.Bold : (this.isFullscreen ? FontWeight.Medium : FontWeight.Normal))
-              .fontColor(this.vrModeActive
-                ? '#FFFFFF'
-                : Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
+              .fontColor(this.vrModeActive ? '#FFFFFF' : this.ctrlFg(inScope, '#FFFFFF'))
+              .textShadow(this.vrModeActive ? Mat.videoNoShadow() : this.ctrlMinTextShadow())
               .maxLines(1)
               .padding({ left: this.ctrlTopPillPadH(), right: this.ctrlTopPillPadH(), top: this.ctrlTopPillPadV(), bottom: this.ctrlTopPillPadV() })
               .borderRadius(Tokens.rPill)
-              .backgroundColor(this.vrModeActive
-                ? '#CCFB7299'
-                : Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#66000000'))
-              .backgroundEffect(this.vrModeActive ? undefined : Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-              .border(this.vrModeActive ? { width: 0, color: Color.Transparent } : Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-              .shadow(this.vrModeActive ? undefined : Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-              .systemMaterial(this.vrModeActive ? Mat.empty() : Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+              .backgroundColor(this.vrModeActive ? '#CCFB7299' : this.ctrlBg(inScope, '#66000000'))
+              .backgroundEffect(this.vrModeActive ? undefined : this.ctrlEffect(inScope))
+              .border(this.vrModeActive ? { width: 0, color: Color.Transparent } : this.ctrlBorder(inScope))
+              .shadow(this.vrModeActive ? undefined : this.ctrlShadow(inScope))
+              .systemMaterial(this.vrModeActive ? Mat.empty() : this.ctrlMaterial(true, inScope))
               .flexShrink(0)
               .onClick(() => {
                 this.toggleVrMode();
@@ -17722,22 +17817,21 @@ export struct PlayerPage {
               .fontSize(this.ctrlTopPillFont())
               .maxFontScale(1.15)
               .fontWeight(this.isHdrActive ? FontWeight.Bold : (this.isFullscreen ? FontWeight.Medium : FontWeight.Normal))
-              .fontColor(this.isHdrActive
-                ? '#FFD666'
-                : Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
+              .fontColor(this.isHdrActive ? '#FFD666' : this.ctrlFg(inScope, '#FFFFFF'))
+              .textShadow(this.ctrlMinTextShadow())
               .maxLines(1)
               .padding({
-                left: (!this.isFullscreen && this.stageW < 360) ? 5.5 : this.ctrlTopPillPadH(),
-                right: (!this.isFullscreen && this.stageW < 360) ? 5.5 : this.ctrlTopPillPadH(),
+                left: this.ctrlTopPillPadH(),
+                right: this.ctrlTopPillPadH(),
                 top: this.ctrlTopPillPadV(),
                 bottom: this.ctrlTopPillPadV()
               })
               .borderRadius(Tokens.rPill)
-              .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#66000000'))
-              .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-              .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-              .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-              .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+              .backgroundColor(this.ctrlBg(inScope, '#66000000'))
+              .backgroundEffect(this.ctrlEffect(inScope))
+              .border(this.ctrlBorder(inScope))
+              .shadow(this.ctrlShadow(inScope))
+              .systemMaterial(this.ctrlMaterial(true, inScope))
               .flexShrink(0)
               .onClick(() => {
                 this.fsQualityAnchorX = 0;
@@ -17751,20 +17845,21 @@ export struct PlayerPage {
               .fontSize(this.ctrlTopPillFont())
               .maxFontScale(1.15)
               .fontWeight(this.isFullscreen ? FontWeight.Medium : FontWeight.Normal)
-              .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
+              .fontColor(this.ctrlFg(inScope, '#FFFFFF'))
+              .textShadow(this.ctrlMinTextShadow())
               .maxLines(1)
               .padding({
-                left: (!this.isFullscreen && this.stageW < 360) ? 5.5 : this.ctrlTopPillPadH(),
-                right: (!this.isFullscreen && this.stageW < 360) ? 5.5 : this.ctrlTopPillPadH(),
+                left: this.ctrlTopPillPadH(),
+                right: this.ctrlTopPillPadH(),
                 top: this.ctrlTopPillPadV(),
                 bottom: this.ctrlTopPillPadV()
               })
               .borderRadius(Tokens.rPill)
-              .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#66000000'))
-              .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-              .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-              .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-              .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+              .backgroundColor(this.ctrlBg(inScope, '#66000000'))
+              .backgroundEffect(this.ctrlEffect(inScope))
+              .border(this.ctrlBorder(inScope))
+              .shadow(this.ctrlShadow(inScope))
+              .systemMaterial(this.ctrlMaterial(true, inScope))
               .flexShrink(0)
               .onClick(() => {
                 this.fsSpeedAnchorX = 0;
@@ -17780,10 +17875,11 @@ export struct PlayerPage {
                 available: this.hasSubtitleOrAsrAvailable(),
                 boldInactive: this.isFullscreen,
                 fontSize: this.ctrlTopPillFont(),
-                padH: (!this.isFullscreen && this.stageW < 360) ? 5.5 : this.ctrlTopPillPadH(),
+                padH: this.ctrlTopPillPadH(),
                 padV: this.ctrlTopPillPadV(),
                 immersive: this.isPlayerControlsImmersiveActive(),
                 inScope: inScope, themeDark: this.themeDark, materialQuality: this.materialQuality,
+                minimalChrome: this.isMinimalControlChrome(),
                 onTap: () => { this.handleSubtitleCtrlBtnTrigger('tap', true); },
                 onLongTap: () => { this.handleSubtitleCtrlBtnTrigger('long_press', true); }
               })
@@ -17794,15 +17890,16 @@ export struct PlayerPage {
                 .fontSize(this.ctrlTopPillFont())
                 .maxFontScale(1.15)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
+                .fontColor(this.ctrlFg(inScope, '#FFFFFF'))
+                .textShadow(this.ctrlMinTextShadow())
                 .maxLines(1)
                 .padding({ left: this.ctrlTopPillPadH(), right: this.ctrlTopPillPadH(), top: this.ctrlTopPillPadV(), bottom: this.ctrlTopPillPadV() })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#66000000'))
-                .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-                .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-                .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-                .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+                .backgroundColor(this.ctrlBg(inScope, '#66000000'))
+                .backgroundEffect(this.ctrlEffect(inScope))
+                .border(this.ctrlBorder(inScope))
+                .shadow(this.ctrlShadow(inScope))
+                .systemMaterial(this.ctrlMaterial(true, inScope))
                 .flexShrink(0)
                 .onClick(() => {
                   this.cycleAspectRatio();
@@ -17813,23 +17910,20 @@ export struct PlayerPage {
         if (this.resolvedControlSlots().topCast) {
           Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph($r('sys.symbol.TV_tv'))
-              .fontSize(this.isWideFullscreenBar() ? 20 : (this.isFullscreen ? 17 : (this.stageW < 360 ? 14 : 15)))
+              .fontSize(this.ctrlMetrics().topActionIcon)
               .maxFontScale(1.15)
-              .fontColor([this.castState.protocol !== 'none'
-                ? Tokens.accent
-                : Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
+              .fontColor([this.castState.protocol !== 'none' ? Tokens.accent : this.ctrlIconColor(inScope, '#FFFFFF')])
+              .symbolShadow(this.ctrlMinSymbolShadow())
           }
           .id('player_top_cast_btn')
-          .width((!this.isFullscreen && this.stageW < 360) ? 28 : this.ctrlTopActionSize())
-          .height((!this.isFullscreen && this.stageW < 360) ? 28 : this.ctrlTopActionSize())
-          .borderRadius(((!this.isFullscreen && this.stageW < 360) ? 28 : this.ctrlTopActionSize()) / 2)
-          .backgroundColor(this.castState.protocol !== 'none'
-            ? '#801F0F16'
-            : Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#55000000'))
-          .backgroundEffect(this.castState.protocol !== 'none' ? undefined : Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-          .border(this.castState.protocol !== 'none' ? { width: 0, color: Color.Transparent } : Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-          .shadow(this.castState.protocol !== 'none' ? undefined : Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-          .systemMaterial(this.castState.protocol !== 'none' ? Mat.empty() : Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+          .width(this.ctrlTopActionSize())
+          .height(this.ctrlTopActionSize())
+          .borderRadius(this.ctrlTopActionSize() / 2)
+          .backgroundColor(this.castState.protocol !== 'none' ? '#801F0F16' : this.ctrlBg(inScope, '#55000000'))
+          .backgroundEffect(this.castState.protocol !== 'none' ? undefined : this.ctrlEffect(inScope))
+          .border(this.castState.protocol !== 'none' ? { width: 0, color: Color.Transparent } : this.ctrlBorder(inScope))
+          .shadow(this.castState.protocol !== 'none' ? undefined : this.ctrlShadow(inScope))
+          .systemMaterial(this.castState.protocol !== 'none' ? Mat.empty() : this.ctrlMaterial(true, inScope))
           .flexShrink(0)
           .onClick(() => {
             this.openCastSheet();
@@ -17849,7 +17943,9 @@ export struct PlayerPage {
             inScope: inScope,
             immersiveActive: this.isPlayerControlsImmersiveActive(),
             themeDark: this.themeDark,
-            materialQuality: this.materialQuality
+            materialQuality: this.materialQuality,
+            minimalChrome: this.isMinimalControlChrome(),
+            controlScale: this.ctrlMetrics().scale
           })
         }
 
@@ -17857,26 +17953,23 @@ export struct PlayerPage {
         if (playerShouldShowQuickAudioBtn(this.param.isLive === true, this.playerQuickAudioBtn)) {
           Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph(this.audioOnlyMode ? $r('sys.symbol.headphones_fill') : $r('sys.symbol.headphones'))
-              .fontSize(this.isWideFullscreenBar() ? 20 : (this.isFullscreen ? 17 : (this.stageW < 360 ? 14 : 15)))
+              .fontSize(this.ctrlMetrics().topActionIcon)
               .maxFontScale(1.15)
-              .fontColor([this.audioOnlyMode
-                ? Tokens.accent
-                : Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
+              .fontColor([this.audioOnlyMode ? Tokens.accent : this.ctrlIconColor(inScope, '#FFFFFF')])
+              .symbolShadow(this.ctrlMinSymbolShadow())
           }
           .id('player_top_audio_btn')
           .accessibilityText(this.audioOnlyMode
             ? '返回视频画面'
             : (this.playerAudioQuickTarget === 'music_page' ? '转为听音乐模式' : '切换听视频纯音频'))
-          .width((!this.isFullscreen && this.stageW < 360) ? 28 : this.ctrlTopActionSize())
-          .height((!this.isFullscreen && this.stageW < 360) ? 28 : this.ctrlTopActionSize())
-          .borderRadius(((!this.isFullscreen && this.stageW < 360) ? 28 : this.ctrlTopActionSize()) / 2)
-          .backgroundColor(this.audioOnlyMode
-            ? '#801F0F16'
-            : Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#55000000'))
-          .backgroundEffect(this.audioOnlyMode ? undefined : Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-          .border(this.audioOnlyMode ? { width: 0, color: Color.Transparent } : Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-          .shadow(this.audioOnlyMode ? undefined : Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-          .systemMaterial(this.audioOnlyMode ? Mat.empty() : Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+          .width(this.ctrlTopActionSize())
+          .height(this.ctrlTopActionSize())
+          .borderRadius(this.ctrlTopActionSize() / 2)
+          .backgroundColor(this.audioOnlyMode ? '#801F0F16' : this.ctrlBg(inScope, '#55000000'))
+          .backgroundEffect(this.audioOnlyMode ? undefined : this.ctrlEffect(inScope))
+          .border(this.audioOnlyMode ? { width: 0, color: Color.Transparent } : this.ctrlBorder(inScope))
+          .shadow(this.audioOnlyMode ? undefined : this.ctrlShadow(inScope))
+          .systemMaterial(this.audioOnlyMode ? Mat.empty() : this.ctrlMaterial(true, inScope))
           .flexShrink(0)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
           .onClick(() => {
@@ -17893,20 +17986,22 @@ export struct PlayerPage {
         // 播放器「更多工具箱」
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
-            .fontSize(this.isWideFullscreenBar() ? 21 : (this.isFullscreen ? 18 : (this.stageW < 360 ? 15 : 16)))
+            .fontSize(this.ctrlMetrics().topMoreIcon)
             .maxFontScale(1.15)
-            .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
+            .fontColor([this.ctrlIconColor(inScope, '#FFFFFF')])
+            .symbolShadow(this.ctrlMinSymbolShadow())
         }
         .id('player_more_btn')
         .accessibilityText('更多播放选项')
-        .width((!this.isFullscreen && this.stageW < 360) ? 28 : this.ctrlTopActionSize())
-        .height((!this.isFullscreen && this.stageW < 360) ? 28 : this.ctrlTopActionSize())
-        .borderRadius(((!this.isFullscreen && this.stageW < 360) ? 28 : this.ctrlTopActionSize()) / 2)
-        .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#55000000'))
-        .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-        .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-        .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-        .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+        .width(this.ctrlTopActionSize())
+        .height(this.ctrlTopActionSize())
+        .borderRadius(this.ctrlTopActionSize() / 2)
+        .backgroundColor(this.ctrlBg(inScope, '#55000000'))
+        .backgroundEffect(this.ctrlEffect(inScope))
+        .border(this.ctrlBorder(inScope))
+        .shadow(this.ctrlShadow(inScope))
+        .systemMaterial(this.ctrlMaterial(true, inScope))
+        .responseRegion({ x: -6, y: -6, width: this.ctrlTopActionSize() + 12, height: this.ctrlTopActionSize() + 12 })
         .flexShrink(0)
         .onClick(() => {
           Haptics.tap();
@@ -17924,14 +18019,14 @@ export struct PlayerPage {
             this.onlineWatchingPill(false, inScope)
           }
           if (this.fsStatusPlacement().topSecondLeft && this.pickedDanmaku === null) {
-            PlayerFsClockTopBarPill({ status: this.fsStatus, showTime: this.isFsStatusTimeEnabled(), showBattery: this.isFsStatusBatteryEnabled(), showNetwork: this.isFsStatusNetworkEnabled(), wideBar: this.isWideFullscreenBar(), singleItemFont: this.ctrlTopPillFont(), pillPadV: this.ctrlTopPillPadV(), inScope: inScope, immersiveActive: this.isPlayerControlsImmersiveActive(), themeDark: this.themeDark, materialQuality: this.materialQuality })
+            PlayerFsClockTopBarPill({ status: this.fsStatus, showTime: this.isFsStatusTimeEnabled(), showBattery: this.isFsStatusBatteryEnabled(), showNetwork: this.isFsStatusNetworkEnabled(), wideBar: this.isWideFullscreenBar(), singleItemFont: this.ctrlTopPillFont(), pillPadV: this.ctrlTopPillPadV(), inScope: inScope, immersiveActive: this.isPlayerControlsImmersiveActive(), themeDark: this.themeDark, materialQuality: this.materialQuality, minimalChrome: this.isMinimalControlChrome(), controlScale: this.ctrlMetrics().scale })
           }
           Blank()
           if (this.onlinePillPlacement().topSecondRight) {
             this.onlineWatchingPill(false, inScope)
           }
           if (this.fsStatusPlacement().topSecondRight && this.pickedDanmaku === null) {
-            PlayerFsClockTopBarPill({ status: this.fsStatus, showTime: this.isFsStatusTimeEnabled(), showBattery: this.isFsStatusBatteryEnabled(), showNetwork: this.isFsStatusNetworkEnabled(), wideBar: this.isWideFullscreenBar(), singleItemFont: this.ctrlTopPillFont(), pillPadV: this.ctrlTopPillPadV(), inScope: inScope, immersiveActive: this.isPlayerControlsImmersiveActive(), themeDark: this.themeDark, materialQuality: this.materialQuality })
+            PlayerFsClockTopBarPill({ status: this.fsStatus, showTime: this.isFsStatusTimeEnabled(), showBattery: this.isFsStatusBatteryEnabled(), showNetwork: this.isFsStatusNetworkEnabled(), wideBar: this.isWideFullscreenBar(), singleItemFont: this.ctrlTopPillFont(), pillPadV: this.ctrlTopPillPadV(), inScope: inScope, immersiveActive: this.isPlayerControlsImmersiveActive(), themeDark: this.themeDark, materialQuality: this.materialQuality, minimalChrome: this.isMinimalControlChrome(), controlScale: this.ctrlMetrics().scale })
           }
         }
         .width('100%')
@@ -17939,7 +18034,7 @@ export struct PlayerPage {
         .hitTestBehavior(HitTestMode.Transparent)
         .padding({
           left: (this.onlinePillPlacement().topSecondLeft && this.isCleanTitleBarMode())
-            ? (this.ctrlTopBackSize() + (this.shouldShowHomeButton() ? 38 : 0) + (this.isWideFullscreenBar() ? 10 : 6))
+            ? (this.ctrlTopBackSize() + (this.shouldShowHomeButton() ? (this.ctrlMetrics().topHomeSize + this.ctrlMetrics().topRowSpace) : 0) + this.ctrlMetrics().topRowSpace)
             : 0
         })
       }
@@ -18040,26 +18135,29 @@ export struct PlayerPage {
     Row({ space: 6 }) {
       Row({ space: 5 }) {
         SymbolGlyph($r('sys.symbol.list_bullet'))
-          .fontSize(11.5)
+          .fontSize(this.ctrlMetrics().chapterIcon)
           .fontColor([Tokens.accent])
+          .symbolShadow(this.ctrlMinSymbolShadow())
         Text(this.activeChapterPillLabel())
-          .fontSize(11)
+          .fontSize(this.ctrlMetrics().chapterFont)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
+          .fontColor(this.ctrlFg(inScope, '#FFFFFF'))
+          .textShadow(this.ctrlMinTextShadow())
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .constraintSize({ maxWidth: this.isFullscreen ? 320 : 210 })
         SymbolGlyph($r('sys.symbol.chevron_right'))
-          .fontSize(11)
-          .fontColor([Mat.videoCtrlSubIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#B3FFFFFF')])
+          .fontSize(this.ctrlMetrics().chapterFont)
+          .fontColor([this.isMinimalControlChrome() ? '#CCFFFFFF' : Mat.videoCtrlSubIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#B3FFFFFF')])
+          .symbolShadow(this.ctrlMinSymbolShadow())
       }
-      .padding({ left: 9, right: 8, top: 4, bottom: 4 })
+      .padding({ left: this.ctrlMetrics().chapterPadH, right: Math.max(4, this.ctrlMetrics().chapterPadH - 1), top: this.ctrlMetrics().chapterPadV, bottom: this.ctrlMetrics().chapterPadV })
       .borderRadius(Tokens.rPill)
-      .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#73000000'))
-      .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-      .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, { width: 0.5, color: '#33FFFFFF' }))
-      .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-      .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+      .backgroundColor(this.ctrlBg(inScope, '#73000000'))
+      .backgroundEffect(this.ctrlEffect(inScope))
+      .border(this.ctrlBorder(inScope, { width: 0.5, color: '#33FFFFFF' }))
+      .shadow(this.ctrlShadow(inScope))
+      .systemMaterial(this.ctrlMaterial(true, inScope))
       .alignItems(VerticalAlign.Center)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
       .onClick(() => {
@@ -18069,35 +18167,37 @@ export struct PlayerPage {
       if (this.viewPoints.length > 1 && this.stageW >= 440) {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.chevron_left'))
-            .fontSize(12)
-            .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
+            .fontSize(this.ctrlMetrics().chapterIcon)
+            .fontColor([this.ctrlIconColor(inScope, '#FFFFFF')])
+            .symbolShadow(this.ctrlMinSymbolShadow())
             .opacity(this.activeChapterIdx > 0 ? 1 : 0.38)
         }
-        .width(24)
-        .height(24)
-        .borderRadius(12)
-        .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#59000000'))
-        .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-        .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, { width: 0.5, color: '#29FFFFFF' }))
-        .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-        .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+        .width(this.ctrlMetrics().chapterNavSize)
+        .height(this.ctrlMetrics().chapterNavSize)
+        .borderRadius(this.ctrlMetrics().chapterNavSize / 2)
+        .backgroundColor(this.ctrlBg(inScope, '#59000000'))
+        .backgroundEffect(this.ctrlEffect(inScope))
+        .border(this.ctrlBorder(inScope, { width: 0.5, color: '#29FFFFFF' }))
+        .shadow(this.ctrlShadow(inScope))
+        .systemMaterial(this.ctrlMaterial(true, inScope))
         .onClick(() => {
           this.jumpRelativeChapter(-1);
         })
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.chevron_right'))
-            .fontSize(12)
-            .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
+            .fontSize(this.ctrlMetrics().chapterIcon)
+            .fontColor([this.ctrlIconColor(inScope, '#FFFFFF')])
+            .symbolShadow(this.ctrlMinSymbolShadow())
             .opacity((this.activeChapterIdx < this.viewPoints.length - 1) ? 1 : 0.38)
         }
-        .width(24)
-        .height(24)
-        .borderRadius(12)
-        .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#59000000'))
-        .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-        .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, { width: 0.5, color: '#29FFFFFF' }))
-        .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-        .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+        .width(this.ctrlMetrics().chapterNavSize)
+        .height(this.ctrlMetrics().chapterNavSize)
+        .borderRadius(this.ctrlMetrics().chapterNavSize / 2)
+        .backgroundColor(this.ctrlBg(inScope, '#59000000'))
+        .backgroundEffect(this.ctrlEffect(inScope))
+        .border(this.ctrlBorder(inScope, { width: 0.5, color: '#29FFFFFF' }))
+        .shadow(this.ctrlShadow(inScope))
+        .systemMaterial(this.ctrlMaterial(true, inScope))
         .onClick(() => {
           this.jumpRelativeChapter(1);
         })
@@ -18128,23 +18228,25 @@ export struct PlayerPage {
       SymbolGlyph($r('sys.symbol.message'))
         .fontSize(this.ctrlBotPillIcon())
         .maxFontScale(1.15)
-        .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF')])
+        .fontColor([this.ctrlIconColor(inScope, '#E6FFFFFF')])
+        .symbolShadow(this.ctrlMinSymbolShadow())
       if (this.stageW >= 520) {
         Text('发弹幕')
           .fontSize(this.ctrlBotPillFont())
           .maxFontScale(1.15)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF'))
+          .fontColor(this.ctrlFg(inScope, '#E6FFFFFF'))
+          .textShadow(this.ctrlMinTextShadow())
           .maxLines(1)
       }
     }
     .padding({ left: this.ctrlBotPillPadH(), right: this.ctrlBotPillPadH(), top: this.ctrlBotPillPadV(), bottom: this.ctrlBotPillPadV() })
     .borderRadius(Tokens.rPill)
-    .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#55000000'))
-    .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-    .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-    .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-    .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+    .backgroundColor(this.ctrlBg(inScope, '#55000000'))
+    .backgroundEffect(this.ctrlEffect(inScope))
+    .border(this.ctrlBorder(inScope))
+    .shadow(this.ctrlShadow(inScope))
+    .systemMaterial(this.ctrlMaterial(true, inScope))
     .flexShrink(0)
     .onClick(() => {
       Haptics.tap();
@@ -18173,6 +18275,7 @@ export struct PlayerPage {
           .fontSize(this.ctrlBottomRow2Layout().playIcon)
           .maxFontScale(1.15)
           .fontColor(['#FFFFFF'])
+          .symbolShadow(this.ctrlMinSymbolShadow())
           .symbolEffect(Motion.replaceEffect(), this.isUiPlaying() ? 1 : 0)
       }
       .id('player_bottom_play_pause_btn')
@@ -18193,17 +18296,18 @@ export struct PlayerPage {
           SymbolGlyph($r('sys.symbol.backward_end_fill'))
             .fontSize(this.ctrlBottomRow2Layout().epIcon)
             .maxFontScale(1.15)
-            .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
+            .fontColor([this.ctrlIconColor(inScope, '#FFFFFF')])
+            .symbolShadow(this.ctrlMinSymbolShadow())
             .opacity(this.hasPrevPartOrEp() ? 1 : 0.36)
         }
         .width(this.ctrlBottomRow2Layout().epBtnSize)
         .height(this.ctrlBottomRow2Layout().epBtnSize)
         .borderRadius(this.ctrlBottomRow2Layout().epBtnSize / 2)
-        .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#38000000'))
-        .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-        .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-        .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-        .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+        .backgroundColor(this.ctrlBg(inScope, '#38000000'))
+        .backgroundEffect(this.ctrlEffect(inScope))
+        .border(this.ctrlBorder(inScope))
+        .shadow(this.ctrlShadow(inScope))
+        .systemMaterial(this.ctrlMaterial(true, inScope))
         .flexShrink(0)
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.90 })
         .onClick(() => {
@@ -18214,17 +18318,18 @@ export struct PlayerPage {
           SymbolGlyph($r('sys.symbol.forward_end_fill'))
             .fontSize(this.ctrlBottomRow2Layout().epIcon)
             .maxFontScale(1.15)
-            .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
+            .fontColor([this.ctrlIconColor(inScope, '#FFFFFF')])
+            .symbolShadow(this.ctrlMinSymbolShadow())
             .opacity(this.hasNextPartOrEp() ? 1 : 0.36)
         }
         .width(this.ctrlBottomRow2Layout().epBtnSize)
         .height(this.ctrlBottomRow2Layout().epBtnSize)
         .borderRadius(this.ctrlBottomRow2Layout().epBtnSize / 2)
-        .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#38000000'))
-        .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-        .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-        .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-        .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+        .backgroundColor(this.ctrlBg(inScope, '#38000000'))
+        .backgroundEffect(this.ctrlEffect(inScope))
+        .border(this.ctrlBorder(inScope))
+        .shadow(this.ctrlShadow(inScope))
+        .systemMaterial(this.ctrlMaterial(true, inScope))
         .flexShrink(0)
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.90 })
         .onClick(() => {
@@ -18245,21 +18350,23 @@ export struct PlayerPage {
           SymbolGlyph($r('sys.symbol.rectangle_stack'))
             .fontSize(this.ctrlBottomRow2Layout().pillIcon)
             .maxFontScale(1.15)
-            .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
+            .fontColor([this.ctrlIconColor(inScope, '#FFFFFF')])
+            .symbolShadow(this.ctrlMinSymbolShadow())
           Text(this.ctrlBottomRow2Layout().compactEpisodeLabel ? '选集' : this.episodePickerBadgeText())
             .fontSize(this.ctrlBottomRow2Layout().pillFont)
             .maxFontScale(1.15)
             .fontWeight(FontWeight.Medium)
-            .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
+            .fontColor(this.ctrlFg(inScope, '#FFFFFF'))
+            .textShadow(this.ctrlMinTextShadow())
             .maxLines(1)
         }
         .padding({ left: this.ctrlBottomRow2Layout().pillPadH, right: this.ctrlBottomRow2Layout().pillPadH, top: this.ctrlBottomRow2Layout().pillPadV, bottom: this.ctrlBottomRow2Layout().pillPadV })
         .borderRadius(Tokens.rPill)
-        .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#66000000'))
-        .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-        .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, { width: 0.5, color: '#33FFFFFF' }))
-        .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-        .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+        .backgroundColor(this.ctrlBg(inScope, '#66000000'))
+        .backgroundEffect(this.ctrlEffect(inScope))
+        .border(this.ctrlBorder(inScope, { width: 0.5, color: '#33FFFFFF' }))
+        .shadow(this.ctrlShadow(inScope))
+        .systemMaterial(this.ctrlMaterial(true, inScope))
         .flexShrink(0)
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.93 })
         .onClick(() => {
@@ -18276,9 +18383,8 @@ export struct PlayerPage {
             .fontWeight(this.isHdrActive || this.fsFloatingPanel === 'quality' ? FontWeight.Bold : FontWeight.Medium)
             .fontColor(this.isHdrActive
               ? '#FFD666'
-              : (this.fsFloatingPanel === 'quality'
-                ? Tokens.accent
-                : Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')))
+              : (this.fsFloatingPanel === 'quality' ? Tokens.accent : this.ctrlFg(inScope, '#FFFFFF')))
+            .textShadow(this.ctrlMinTextShadow())
             .maxLines(1)
             .padding({
               left: this.ctrlBottomRow2Layout().pillPadH,
@@ -18287,13 +18393,15 @@ export struct PlayerPage {
               bottom: this.ctrlBottomRow2Layout().pillPadV
             })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#66000000'))
-            .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-            .border(this.fsFloatingPanel === 'quality'
-              ? { width: 0.8, color: Tokens.accent }
-              : Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-            .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-            .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+            .backgroundColor(this.ctrlBg(inScope, '#66000000'))
+            .backgroundEffect(this.ctrlEffect(inScope))
+            .border(this.isMinimalControlChrome()
+              ? { width: 0, color: Color.Transparent }
+              : (this.fsFloatingPanel === 'quality'
+                ? { width: 0.8, color: Tokens.accent }
+                : this.ctrlBorder(inScope)))
+            .shadow(this.ctrlShadow(inScope))
+            .systemMaterial(this.ctrlMaterial(true, inScope))
             .flexShrink(0)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.93 })
             .onAreaChange((_o: Area, n: Area) => {
@@ -18316,7 +18424,8 @@ export struct PlayerPage {
           .fontWeight(Math.abs(this.playbackSpeed - 1.0) > 0.01 || this.fsFloatingPanel === 'speed' ? FontWeight.Bold : FontWeight.Medium)
           .fontColor((Math.abs(this.playbackSpeed - 1.0) > 0.01 || this.fsFloatingPanel === 'speed')
             ? Tokens.accent
-            : Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
+            : this.ctrlFg(inScope, '#FFFFFF'))
+          .textShadow(this.ctrlMinTextShadow())
           .maxLines(1)
           .padding({
             left: this.ctrlBottomRow2Layout().pillPadH,
@@ -18325,13 +18434,15 @@ export struct PlayerPage {
             bottom: this.ctrlBottomRow2Layout().pillPadV
           })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#66000000'))
-          .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-          .border(this.fsFloatingPanel === 'speed'
-            ? { width: 0.8, color: Tokens.accent }
-            : Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-          .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-          .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+          .backgroundColor(this.ctrlBg(inScope, '#66000000'))
+          .backgroundEffect(this.ctrlEffect(inScope))
+          .border(this.isMinimalControlChrome()
+            ? { width: 0, color: Color.Transparent }
+            : (this.fsFloatingPanel === 'speed'
+              ? { width: 0.8, color: Tokens.accent }
+              : this.ctrlBorder(inScope)))
+          .shadow(this.ctrlShadow(inScope))
+          .systemMaterial(this.ctrlMaterial(true, inScope))
           .flexShrink(0)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.93 })
           .onAreaChange((_o: Area, n: Area) => {
@@ -18360,6 +18471,7 @@ export struct PlayerPage {
             padV: this.ctrlBottomRow2Layout().pillPadV,
             immersive: this.isPlayerControlsImmersiveActive(),
             inScope: inScope, themeDark: this.themeDark, materialQuality: this.materialQuality,
+            minimalChrome: this.isMinimalControlChrome(),
             onMeasureX: (x: number, w: number) => { this.fsSubtitleAnchorX = this.controlsBottomHorizontalPad(true) + x + w / 2; },
             onTap: () => { this.handleSubtitleCtrlBtnTrigger('tap', false); },
             onLongTap: () => { this.handleSubtitleCtrlBtnTrigger('long_press', false); }
@@ -18372,15 +18484,16 @@ export struct PlayerPage {
             .fontSize(this.ctrlBottomRow2Layout().pillFont)
             .maxFontScale(1.15)
             .fontWeight(FontWeight.Medium)
-            .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
+            .fontColor(this.ctrlFg(inScope, '#FFFFFF'))
+            .textShadow(this.ctrlMinTextShadow())
             .maxLines(1)
             .padding({ left: this.ctrlBottomRow2Layout().pillPadH, right: this.ctrlBottomRow2Layout().pillPadH, top: this.ctrlBottomRow2Layout().pillPadV, bottom: this.ctrlBottomRow2Layout().pillPadV })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#66000000'))
-            .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-            .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-            .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-            .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+            .backgroundColor(this.ctrlBg(inScope, '#66000000'))
+            .backgroundEffect(this.ctrlEffect(inScope))
+            .border(this.ctrlBorder(inScope))
+            .shadow(this.ctrlShadow(inScope))
+            .systemMaterial(this.ctrlMaterial(true, inScope))
             .flexShrink(0)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.93 })
             .onClick(() => { this.cycleAspectRatio(); })
@@ -18390,17 +18503,18 @@ export struct PlayerPage {
           Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph($r('sys.symbol.TV_tv'))
               .fontSize(this.ctrlBottomRow2Layout().pillIcon)
-              .fontColor([this.castState.protocol !== 'none' ? Tokens.accent : Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
+              .fontColor([this.castState.protocol !== 'none' ? Tokens.accent : this.ctrlIconColor(inScope, '#FFFFFF')])
+              .symbolShadow(this.ctrlMinSymbolShadow())
           }
           .id('player_fs_cast_btn')
           .width(this.ctrlBottomRow2Layout().epBtnSize)
           .height(this.ctrlBottomRow2Layout().epBtnSize)
           .borderRadius(this.ctrlBottomRow2Layout().epBtnSize / 2)
-          .backgroundColor(this.castState.protocol !== 'none' ? '#801F0F16' : Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#66000000'))
-          .backgroundEffect(this.castState.protocol !== 'none' ? undefined : Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-          .border(this.castState.protocol !== 'none' ? { width: 0, color: Color.Transparent } : Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-          .shadow(this.castState.protocol !== 'none' ? undefined : Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-          .systemMaterial(this.castState.protocol !== 'none' ? Mat.empty() : Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+          .backgroundColor(this.castState.protocol !== 'none' ? '#801F0F16' : this.ctrlBg(inScope, '#66000000'))
+          .backgroundEffect(this.castState.protocol !== 'none' ? undefined : this.ctrlEffect(inScope))
+          .border(this.castState.protocol !== 'none' ? { width: 0, color: Color.Transparent } : this.ctrlBorder(inScope))
+          .shadow(this.castState.protocol !== 'none' ? undefined : this.ctrlShadow(inScope))
+          .systemMaterial(this.castState.protocol !== 'none' ? Mat.empty() : this.ctrlMaterial(true, inScope))
           .flexShrink(0)
           .onClick(() => { this.openCastSheet(); })
         }
@@ -18415,6 +18529,7 @@ export struct PlayerPage {
           padH: this.ctrlBottomRow2Layout().pillPadH, padV: this.ctrlBottomRow2Layout().pillPadV,
           immersive: this.isPlayerControlsImmersiveActive(), inScope: inScope,
           themeDark: this.themeDark, materialQuality: this.materialQuality,
+          minimalChrome: this.isMinimalControlChrome(),
           onTap: () => { this.switchFullscreenOrientation(this.isPortraitFullscreen() ? 'landscape' : 'portrait'); }
         })
       }
@@ -18426,11 +18541,13 @@ export struct PlayerPage {
           .fontSize(this.ctrlBottomRow2Layout().fsIcon)
           .maxFontScale(1.15)
           .fontColor(['#FFFFFF'])
+          .symbolShadow(this.ctrlMinSymbolShadow())
       }
       .id('player_fs_toggle_btn')
       .width(this.ctrlBottomRow2Layout().fsBtnWidth)
       .height(this.ctrlBottomRow2Layout().fsBtnHeight)
       .borderRadius(this.ctrlBottomRow2Layout().fsBtnHeight / 2)
+      .responseRegion({ x: -6, y: -6, width: this.ctrlBottomRow2Layout().fsBtnWidth + 12, height: this.ctrlBottomRow2Layout().fsBtnHeight + 12 })
       .flexShrink(0)
       .onClick(() => {
         this.toggleFullscreen();
@@ -18952,7 +19069,7 @@ export struct PlayerPage {
       currentQuality: this.currentQuality,
       pagesDataRev: this.panelData.syncPages(this.detail !== null ? this.detail.pages : []),
       currentPartIdx: this.currentPartIndex(),
-      metaDataRev: this.panelData.syncMeta(this.viewPoints, this.ownerCollections, this.videoTags),
+      metaDataRev: this.panelData.syncMeta(this.viewPoints, this.ownerCollections, this.videoTags, this.videoBgmTracks),
       activeChapterIdx: this.activeChapterIdx,
       seasonTitle: this.effectiveSeasonTitle(),
       seasonBadgeText: this.effectiveSeasonBadgeText(),
@@ -19078,6 +19195,13 @@ export struct PlayerPage {
       },
       onToggleSeasonSubscribe: () => {
         this.toggleSeasonSubscribe();
+      },
+      onOpenBgmSheet: (musicId: string) => {
+        if (!this.showVideoBgmEntry || this.videoBgmTracks.length === 0) {
+          return;
+        }
+        this.bgmSheetInitialId = musicId;
+        this.bgmSheetOpen = true;
       },
       onOpenTagSearch: (tag: string) => {
         HeroTransition.clearPendingSearchSource();
@@ -20476,7 +20600,7 @@ export struct PlayerPage {
 
           // 暂停时的中央大播放按钮（受「手势操控 / 中央播放按钮 / 仅保留三角」及「双击暂停不呼出控制栏」控制；听视频模式隐藏以免遮挡专辑封面）
           if (this.shouldShowCenterPlayOrb()) {
-            if (!this.centerPlayBtnMinimal && this.useNativeVideoCtrlGlass()) {
+            if (!this.centerPlayBtnMinimal && !this.isMinimalControlChrome() && this.useNativeVideoCtrlGlass()) {
               WithTheme({ colorMode: ThemeColorMode.DARK }) {
                 Tabs({ barPosition: BarPosition.End }) {
                   TabContent() {
@@ -20496,8 +20620,8 @@ export struct PlayerPage {
                 .barWidth('100%')
                 .barHeight('100%')
                 .divider(null)
-                .width(86)
-                .height(86)
+                .width(this.ctrlMetrics().centerPlayOrbSize + 24)
+                .height(this.ctrlMetrics().centerPlayOrbSize + 24)
                 .clip(false)
                 .backgroundColor(Color.Transparent)
                 .hitTestBehavior(HitTestMode.Transparent)
@@ -20638,15 +20762,15 @@ export struct PlayerPage {
                   .barWidth('100%')
                   .barHeight('100%')
                   .divider(null)
-                  .width(70)
-                  .height(70)
+                  .width(this.ctrlMetrics().lockOrbSize + 24)
+                  .height(this.ctrlMetrics().lockOrbSize + 24)
                   .clip(false)
                   .backgroundColor(Color.Transparent)
                   .position({
                     x: Math.max(0, this.playerLayout().lockBtnEdgePadVp - 12),
                     y: this.isFullscreen ? (this.playerLayout().lockBtnPosY + '%') : '50%'
                   })
-                  .translate({ y: this.isFullscreen ? -12 : -35 })
+                  .translate({ y: this.isFullscreen ? -12 : -(this.ctrlMetrics().lockOrbSize / 2 + 12) })
                   .hitTestBehavior(HitTestMode.Transparent)
                 }
               }
@@ -20671,15 +20795,15 @@ export struct PlayerPage {
                   .barWidth('100%')
                   .barHeight('100%')
                   .divider(null)
-                  .width(70)
-                  .height(70)
+                  .width(this.ctrlMetrics().lockOrbSize + 24)
+                  .height(this.ctrlMetrics().lockOrbSize + 24)
                   .clip(false)
                   .backgroundColor(Color.Transparent)
                   .position({
                     x: '100%',
                     y: this.isFullscreen ? (this.playerLayout().lockBtnPosY + '%') : '50%'
                   })
-                  .translate({ x: -(58 + this.playerLayout().lockBtnEdgePadVp), y: this.isFullscreen ? -12 : -35 })
+                  .translate({ x: -(this.ctrlMetrics().lockOrbSize + 12 + this.playerLayout().lockBtnEdgePadVp), y: this.isFullscreen ? -12 : -(this.ctrlMetrics().lockOrbSize / 2 + 12) })
                   .hitTestBehavior(HitTestMode.Transparent)
                 }
               }
@@ -20692,7 +20816,7 @@ export struct PlayerPage {
                   x: this.playerLayout().lockBtnEdgePadVp,
                   y: this.isFullscreen ? (this.playerLayout().lockBtnPosY + '%') : '50%'
                 })
-                .translate({ y: this.isFullscreen ? 0 : -23 })
+                .translate({ y: this.isFullscreen ? 0 : -(this.ctrlMetrics().lockOrbSize / 2) })
               }
 
               if (this.lockBtnVisibility().showRight) {
@@ -20703,7 +20827,7 @@ export struct PlayerPage {
                   x: '100%',
                   y: this.isFullscreen ? (this.playerLayout().lockBtnPosY + '%') : '50%'
                 })
-                .translate({ x: -(46 + this.playerLayout().lockBtnEdgePadVp), y: this.isFullscreen ? 0 : -23 })
+                .translate({ x: -(this.ctrlMetrics().lockOrbSize + this.playerLayout().lockBtnEdgePadVp), y: this.isFullscreen ? 0 : -(this.ctrlMetrics().lockOrbSize / 2) })
               }
             }
           }
@@ -20871,11 +20995,11 @@ export struct PlayerPage {
                   if ((this.fsStatusPlacement().bottomLeft || this.fsStatusPlacement().bottomRight) && this.pickedDanmaku === null) {
                     Row() {
                       if (this.fsStatusPlacement().bottomLeft) {
-                        PlayerFsClockTopBarPill({ status: this.fsStatus, showTime: this.isFsStatusTimeEnabled(), showBattery: this.isFsStatusBatteryEnabled(), showNetwork: this.isFsStatusNetworkEnabled(), wideBar: this.isWideFullscreenBar(), singleItemFont: this.ctrlTopPillFont(), pillPadV: this.ctrlTopPillPadV(), inScope: false, immersiveActive: this.isPlayerControlsImmersiveActive(), themeDark: this.themeDark, materialQuality: this.materialQuality })
+                        PlayerFsClockTopBarPill({ status: this.fsStatus, showTime: this.isFsStatusTimeEnabled(), showBattery: this.isFsStatusBatteryEnabled(), showNetwork: this.isFsStatusNetworkEnabled(), wideBar: this.isWideFullscreenBar(), singleItemFont: this.ctrlTopPillFont(), pillPadV: this.ctrlTopPillPadV(), inScope: false, immersiveActive: this.isPlayerControlsImmersiveActive(), themeDark: this.themeDark, materialQuality: this.materialQuality, minimalChrome: this.isMinimalControlChrome(), controlScale: this.ctrlMetrics().scale })
                       }
                       Blank()
                       if (this.fsStatusPlacement().bottomRight) {
-                        PlayerFsClockTopBarPill({ status: this.fsStatus, showTime: this.isFsStatusTimeEnabled(), showBattery: this.isFsStatusBatteryEnabled(), showNetwork: this.isFsStatusNetworkEnabled(), wideBar: this.isWideFullscreenBar(), singleItemFont: this.ctrlTopPillFont(), pillPadV: this.ctrlTopPillPadV(), inScope: false, immersiveActive: this.isPlayerControlsImmersiveActive(), themeDark: this.themeDark, materialQuality: this.materialQuality })
+                        PlayerFsClockTopBarPill({ status: this.fsStatus, showTime: this.isFsStatusTimeEnabled(), showBattery: this.isFsStatusBatteryEnabled(), showNetwork: this.isFsStatusNetworkEnabled(), wideBar: this.isWideFullscreenBar(), singleItemFont: this.ctrlTopPillFont(), pillPadV: this.ctrlTopPillPadV(), inScope: false, immersiveActive: this.isPlayerControlsImmersiveActive(), themeDark: this.themeDark, materialQuality: this.materialQuality, minimalChrome: this.isMinimalControlChrome(), controlScale: this.ctrlMetrics().scale })
                       }
                     }
                     .width('100%').padding({ bottom: 4 }).hitTestBehavior(HitTestMode.Transparent)
@@ -20976,8 +21100,8 @@ export struct PlayerPage {
                             .trackColor('#59FFFFFF')
                             .selectedColor(Tokens.accent)
                             .blockColor('#FFFFFF')
-                            .trackThickness(this.isFullscreen ? 4 : 3)
-                            .blockSize(this.isFullscreen ? { width: 16, height: 16 } : { width: 12, height: 12 })
+                            .trackThickness(this.ctrlMetrics().sliderTrackThickness)
+                            .blockSize({ width: this.ctrlMetrics().sliderBlockSize, height: this.ctrlMetrics().sliderBlockSize })
                             .onChange((val: number, mode: SliderChangeMode) => {
                               this.handleSliderChange(val, mode);
                             })
@@ -21057,6 +21181,7 @@ export struct PlayerPage {
                           .fontSize(this.ctrlBotPlayIcon())
                           .maxFontScale(1.15)
                           .fontColor(['#FFFFFF'])
+                          .symbolShadow(this.ctrlMinSymbolShadow())
                           .symbolEffect(Motion.replaceEffect(), this.isUiPlaying() ? 1 : 0)
                       }
                       .id('player_classic_play_pause_btn')
@@ -21093,8 +21218,8 @@ export struct PlayerPage {
                             .barWidth('100%')
                             .barHeight('100%')
                             .divider(null)
-                            .width(this.stageW >= 520 ? (this.isWideFullscreenBar() ? 104 : 92) : 44)
-                            .height(this.isWideFullscreenBar() ? 44 : 38)
+                            .width(scaleControlDim(this.stageW >= 520 ? (this.isWideFullscreenBar() ? 104 : 92) : 44, this.ctrlMetrics().scale, 32, 134))
+                            .height(scaleControlDim(this.isWideFullscreenBar() ? 44 : 38, this.ctrlMetrics().scale, 28, 56))
                             .clip(false)
                             .flexShrink(0)
                             .backgroundColor(Color.Transparent)
@@ -21141,8 +21266,8 @@ export struct PlayerPage {
                             .trackColor('#59FFFFFF')
                             .selectedColor(Tokens.accent)
                             .blockColor('#FFFFFF')
-                            .trackThickness(this.isFullscreen ? 4 : 3)
-                            .blockSize(this.isFullscreen ? { width: 16, height: 16 } : { width: 12, height: 12 })
+                            .trackThickness(this.ctrlMetrics().sliderTrackThickness)
+                            .blockSize({ width: this.ctrlMetrics().sliderBlockSize, height: this.ctrlMetrics().sliderBlockSize })
                             .onChange((val: number, mode: SliderChangeMode) => {
                               this.handleSliderChange(val, mode);
                             })
@@ -21188,6 +21313,7 @@ export struct PlayerPage {
                           btnSize: this.ctrlBotFsSize(), iconSize: this.ctrlBotPillIcon(), fontSize: this.ctrlBotPillFont(),
                           padH: 8, padV: 5, immersive: this.isPlayerControlsImmersiveActive(), inScope: false,
                           themeDark: this.themeDark, materialQuality: this.materialQuality,
+                          minimalChrome: this.isMinimalControlChrome(),
                           onTap: () => { this.switchFullscreenOrientation(this.isPortraitFullscreen() ? 'landscape' : 'portrait'); }
                         })
                       }
@@ -21199,11 +21325,13 @@ export struct PlayerPage {
                           .fontSize(this.ctrlBotFsIcon())
                           .maxFontScale(1.15)
                           .fontColor(['#FFFFFF'])
+                          .symbolShadow(this.ctrlMinSymbolShadow())
                       }
                       .id('player_fs_toggle_btn_classic')
                       .width(this.ctrlBotFsSize())
                       .height(this.ctrlBotFsSize())
                       .borderRadius(this.ctrlBotFsSize() / 2)
+                      .responseRegion({ x: -6, y: -6, width: this.ctrlBotFsSize() + 12, height: this.ctrlBotFsSize() + 12 })
                       .flexShrink(0)
                       .onClick(() => {
                         this.toggleFullscreen();
@@ -21222,7 +21350,7 @@ export struct PlayerPage {
                 })
                 .linearGradient({
                   angle: 180,
-                  colors: [['#00000000', 0.0], [this.isPlayerControlsImmersiveActive() ? '#59000000' : '#B8000000', 1.0]]
+                  colors: [['#00000000', 0.0], [(this.isPlayerControlsImmersiveActive() && !this.isMinimalControlChrome()) ? '#59000000' : '#B8000000', 1.0]]
                 })
                 .hitTestBehavior(HitTestMode.Transparent)
               }
@@ -21278,7 +21406,7 @@ export struct PlayerPage {
                 .width('100%')
                 .linearGradient({
                   angle: 180,
-                  colors: [[this.isPlayerControlsImmersiveActive() ? '#4D000000' : '#A6000000', 0.0], ['#00000000', 1.0]]
+                  colors: [[(this.isPlayerControlsImmersiveActive() && !this.isMinimalControlChrome()) ? '#4D000000' : '#A6000000', 0.0], ['#00000000', 1.0]]
                 })
                 .hitTestBehavior(HitTestMode.Transparent)
               }
@@ -22167,6 +22295,54 @@ export struct PlayerPage {
             }
           }).onAppear(() => {
             this.mountedSheetsMask |= 262144;
+          })
+        }
+        if (this.bgmSheetOpen || (this.mountedSheetsMask & 524288) !== 0) {
+          PlayerMusicSheetHost({
+            open: $bgmSheetOpen,
+            initialMusicId: this.bgmSheetInitialId,
+            metaDataRev: this.panelData.syncMeta(this.viewPoints, this.ownerCollections, this.videoTags, this.videoBgmTracks),
+            bottomInset: this.bottomInset,
+            panelData: this.panelData,
+            buildSheetOpts: (open: boolean) => this.cachedSheetOpts('bgm', open, () => this.listSheetOpts(() => {
+              this.bgmSheetOpen = false;
+            }, 0.78)),
+            onClose: () => {
+              this.bgmSheetOpen = false;
+            },
+            onOpenVideo: (v: VideoCardItem) => {
+              this.bgmSheetOpen = false;
+              this.switchToVideo(v);
+            },
+            onListenVideo: (v: VideoCardItem) => {
+              this.bgmSheetOpen = false;
+              AudioPlayerManager.shared().openVideoCardInMusicPlayer(v, '发现视频音乐', 0);
+              Toast.ok('已在「听音乐」中播放');
+            },
+            onSearchMusic: (keyword: string) => {
+              this.bgmSheetOpen = false;
+              HeroTransition.clearPendingSearchSource();
+              const sp: SearchRouteParam = { initialKeyword: keyword };
+              this.stack.pushPathByName('search', sp);
+            },
+            onOpenArtistSpace: (artist: VideoBgmArtist) => {
+              this.bgmSheetOpen = false;
+              if (artist.mid > 0) {
+                const upParam: UpSpaceRouteParam = {
+                  mid: artist.mid,
+                  name: artist.name,
+                  face: artist.face
+                };
+                this.stack.pushPathByName('up_space', upParam);
+              }
+            },
+            onOpenWebDetail: (url: string, title: string) => {
+              this.bgmSheetOpen = false;
+              const wp: WebRouteParam = { url: url, title: title };
+              this.stack.pushPathByName('web_view', wp);
+            }
+          }).onAppear(() => {
+            this.mountedSheetsMask |= 524288;
           })
         }
         // 专用零视觉侵入叶节点键盘焦点锚点（避免容器焦点被子级 onClick/Swiper/Slider 吞噬或触控后失焦）

@@ -20,6 +20,22 @@ import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 
 import {
+  API_PATH_FAV_FOLDER_DEL,
+  applyFavFolderPrivacyBit,
+  buildDeleteFavFolderConfirmMessage,
+  canDeleteFavFolder,
+  canDeleteFavFolderItem,
+  DeletedFavFolderGuard,
+  FAV_FOLDER_DELETE_GUARD_MS,
+  isDefaultFavFolder,
+  isDefaultFavFolderAttr,
+  isFavFolderDeleteIdempotent,
+  isPrivateFavFolderAttr,
+  mapFavFolderDeleteErrorMessage,
+  removeFavFolderById
+} from '../entry/src/main/ets/core/api/FavFolderHelper.ets';
+
+import {
   aes128CbcDecryptPkcs7,
   aes128CbcEncryptPkcs7,
   appendNirvanaUriMarker,
@@ -844,9 +860,14 @@ import {
 } from '../entry/src/main/ets/feature/player/PlayerLayoutGeometry.ets';
 import {
   buildPlayerLayoutPreset,
+  CTRL_SCALE_PCT_DEFAULT,
+  CTRL_SCALE_PCT_MAX,
+  CTRL_SCALE_PCT_MIN,
   defaultPlayerControlLayout,
   detectPlayerLayoutPreset,
   isPlayerControlLayoutDefault,
+  normalizeControlChromeStyle,
+  normalizeControlScalePct,
   normalizePlayerControlLayout,
   playerLayoutSummaryText,
   resolveFsBottomPad,
@@ -854,9 +875,11 @@ import {
   resolveFsClockFloatEdgePad,
   resolveFsStatusPlacement,
   resolveFsTopSidePad,
+  resolveLiveControlMetrics,
   resolveLiveFsTopPad,
   resolveLockButtonVisibility,
   resolveOnlinePillPlacement,
+  resolvePlayerControlMetrics,
   resolvePlayerControlSlots
 } from '../entry/src/main/ets/feature/player/PlayerControlLayout.ets';
 import {
@@ -1105,6 +1128,12 @@ import {
 } from '../entry/src/main/ets/common/ExitConfirmPolicy.ets';
 import { matchSettingsSearchRank, SETTINGS_SEARCH_INDEX } from '../entry/src/main/ets/feature/settings/SettingsRegistry.ets';
 import {
+  extractAppFeedPubdate,
+  formatCoverPubTimeText,
+  resolveCoverPubTimePlan,
+  SHOW_COVER_PUB_TIME_DEFAULT
+} from '../entry/src/main/ets/common/CoverPubTimePolicy.ets';
+import {
   ALL_MINE_MODULES,
   DEFAULT_MINE_MODULES,
   formatMineHistoryDurationBadge,
@@ -1157,6 +1186,24 @@ import {
   toggleMineShortcut
 } from '../entry/src/main/ets/feature/mine/MineShortcutsConfig.ets';
 import { LivePanelDataStore, PlayerPanelDataStore } from '../entry/src/main/ets/feature/player/PlayerPanelDataStore.ets';
+import {
+  buildBgmJumpUrl,
+  buildBgmSearchKeyword,
+  formatBgmCopyText,
+  formatBgmDisplayTitle,
+  formatBgmEntryLabel,
+  formatBgmEntrySubtitle,
+  mergeVideoBgmTrackLists,
+  normalizeBgmImgUrl,
+  normalizeBgmTitle,
+  parseBgmDetailPayload,
+  parseBgmMultipleTracks,
+  parseBgmRecommendVideos,
+  parseBgmTrackFromPlayerV2,
+  resolveBgmInitialTrackIndex,
+  shouldFetchVideoBgmList,
+  shouldShowVideoBgmEntry
+} from '../entry/src/main/ets/core/api/BiliMusicHelpers.ets';
 import {
   computePlayerPanelMetrics,
   playerPanelMetricsEqual
@@ -2516,7 +2563,6 @@ const STALE_ASYNC_ALLOWLIST: Set<string> = new Set<string>([
   'settings/SettingsWebDavPage.ets::runDownload',
   'settings/SettingsWebDavPage.ets::runTest',
   // Single non-overlapping loaders (fire once per page appear / fixed target; no reset-vs-more race).
-  'listen/ListenTabPage.ets::loadFavFolders',
   'listen/ListenTabPage.ets::loadRadioLives',
   'listen/ListenTabPage.ets::loadWatchLater',
   'mine/FavDetailPage.ets::loadAllRemaining',
@@ -16974,7 +17020,11 @@ describe('Suite 93: Minimal Center Play Button Glyph-Contour Shadow & Zero Box-S
     assert.equal(pMinimalBlock.includes('.clip(false)'), true);
     assert.equal(pMinimalBlock.includes("'player_center_play_minimal'"), true);
     assert.equal(pOrbBlock.includes("'player_center_play_orb'"), true);
-    assert.equal(pOrbBlock.includes('.borderRadius(31)'), true, 'PlayerPage default orb must remain circular');
+    assert.equal(
+      pOrbBlock.includes('.borderRadius(31)') || pOrbBlock.includes('.borderRadius(this.ctrlMetrics().centerPlayOrbSize / 2)'),
+      true,
+      'PlayerPage default orb must remain circular'
+    );
 
     const sStart = storySrc.indexOf('storyCenterPlayOrb(inScope: boolean)');
     const sEnd = storySrc.indexOf('storyCenterPlayTabBar()', sStart);
@@ -24488,5 +24538,767 @@ describe('Suite 134: Outer Sub-Reply Preview Footer Visibility When All Replies 
     const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
     assert.equal(emojiRe.test(cardSrc), false, 'SubReplyPreviewCard.ets must contain zero literal Emoji');
     assert.equal(emojiRe.test(helpersSrc), false, 'CommentThreadHelpers.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 135: Discover Video Music, Opt-In Toggle & Whole-Repo Link Routing (#448)
+// ============================================================================
+describe('Suite 135: Discover Video Music, Opt-In Toggle & Whole-Repo Link Routing (#448)', () => {
+  it('normalizes titles, cover URLs, jump URLs, search keywords, and copy strings', () => {
+    assert.equal(normalizeBgmTitle('发现《归零》'), '归零');
+    assert.equal(normalizeBgmTitle('发现《竈門炭治郎のうた (灶门炭治郎之歌)》'), '竈門炭治郎のうた (灶门炭治郎之歌)');
+    assert.equal(normalizeBgmTitle('发现视频音乐：归零'), '归零');
+    assert.equal(normalizeBgmTitle('《A》与《B》'), '《A》与《B》');
+    assert.equal(normalizeBgmTitle('  葡萄成熟时  '), '葡萄成熟时');
+    assert.equal(formatBgmDisplayTitle('发现《归零》'), '发现《归零》');
+    assert.equal(formatBgmDisplayTitle('归零'), '发现《归零》');
+
+    assert.equal(
+      normalizeBgmImgUrl('http://i0.hdslb.com/bfs/station_src/music_metadata/abc.jpg', 240),
+      'https://i0.hdslb.com/bfs/station_src/music_metadata/abc.jpg@240w.webp'
+    );
+    assert.equal(
+      normalizeBgmImgUrl('//i0.hdslb.com/bfs/station_src/music_metadata/abc.jpg@120w.webp', 240),
+      'https://i0.hdslb.com/bfs/station_src/music_metadata/abc.jpg@120w.webp'
+    );
+    assert.equal(normalizeBgmImgUrl(''), '');
+
+    assert.equal(
+      buildBgmJumpUrl('MA471265943482274588', 117818016334068, 44612519282),
+      'https://music.bilibili.com/h5/music-detail?music_id=MA471265943482274588&cid=44612519282&aid=117818016334068&na_close_hide=1'
+    );
+    assert.equal(
+      buildBgmJumpUrl('MA1', 10, 20, 'http://music.bilibili.com/h5/music-detail?music_id=MA1'),
+      'https://music.bilibili.com/h5/music-detail?music_id=MA1'
+    );
+
+    assert.equal(buildBgmSearchKeyword('归零', '魔鬼花园'), '归零 魔鬼花园');
+    assert.equal(buildBgmSearchKeyword('发现《伯虎说 (feat.唐伯虎Annie)》', '伯爵Johnny,唐伯虎Annie'), '伯虎说 (feat.唐伯虎Annie) 伯爵Johnny');
+    assert.equal(buildBgmSearchKeyword('陈奕迅 - 葡萄成熟时', '陈奕迅'), '陈奕迅 - 葡萄成熟时');
+    assert.equal(formatBgmCopyText('发现《葡萄成熟时》', '陈奕迅'), '葡萄成熟时 - 陈奕迅');
+    assert.equal(formatBgmCopyText('Infinite', ''), 'Infinite');
+  });
+
+  it('parses player/v2 bgm_info and multiple/music payloads, merges order-independently, and honors opt-in toggle gating', () => {
+    const v2Track = parseBgmTrackFromPlayerV2({
+      music_id: 'MA471265943482274588',
+      music_title: '发现《归零》',
+      jump_url: 'https://music.bilibili.com/h5/music-detail?music_id=MA471265943482274588&cid=44612519282&aid=117818016334068&na_close_hide=1'
+    }, 117818016334068, 44612519282);
+    assert.ok(v2Track !== null);
+    assert.equal(v2Track!.musicId, 'MA471265943482274588');
+    assert.equal(v2Track!.title, '归零');
+    assert.equal(v2Track!.displayTitle, '发现《归零》');
+    assert.equal(parseBgmTrackFromPlayerV2(null, 1, 2), null);
+
+    const multi = parseBgmMultipleTracks({
+      code: 0,
+      data: {
+        list: [
+          {
+            music_id: 'MA471265943482274588',
+            music_title: '归零',
+            actor: '魔鬼花园',
+            cover_url: 'http://i0.hdslb.com/bfs/station_src/music_metadata/a.jpg'
+          },
+          {
+            music_id: 'MA635048168370791766',
+            music_title: '慢品人间烟火气 (微醺版)',
+            actor: '涂一乐',
+            cover_url: 'https://i0.hdslb.com/bfs/station_src/music_metadata/b.jpg'
+          },
+          {
+            music_id: 'MA471265943482274588',
+            music_title: '归零',
+            actor: 'duplicate'
+          }
+        ]
+      }
+    }, 117818016334068, 44612519282);
+    assert.equal(multi.length, 2);
+    assert.equal(multi[0].actor, '魔鬼花园');
+    assert.equal(multi[0].coverUrl, 'https://i0.hdslb.com/bfs/station_src/music_metadata/a.jpg@240w.webp');
+
+    const mergedA = mergeVideoBgmTrackLists(multi, [v2Track!]);
+    assert.equal(mergedA.length, 2);
+    assert.equal(mergedA[0].actor, '魔鬼花园');
+    assert.equal(mergedA[0].coverUrl.startsWith('https://'), true);
+    assert.equal(mergedA[1].musicId, 'MA635048168370791766');
+
+    const mergedB = mergeVideoBgmTrackLists(mergedA, [v2Track!]);
+    assert.equal(mergedB.length, 2);
+    assert.equal(mergedB[0].musicId, 'MA471265943482274588');
+
+    // Opt-in toggle gating: default OFF hides entry and skips extra multiple/music fetch
+    assert.equal(shouldShowVideoBgmEntry(false, false, mergedA), false);
+    assert.equal(shouldShowVideoBgmEntry(true, false, mergedA), true);
+    assert.equal(shouldShowVideoBgmEntry(true, true, mergedA), false);
+    assert.equal(shouldShowVideoBgmEntry(true, false, []), false);
+
+    assert.equal(shouldFetchVideoBgmList(false, false, 123, 456), false);
+    assert.equal(shouldFetchVideoBgmList(true, true, 123, 456), false);
+    assert.equal(shouldFetchVideoBgmList(true, false, 0, 456), false);
+    assert.equal(shouldFetchVideoBgmList(true, false, 123, 0), false);
+    assert.equal(shouldFetchVideoBgmList(true, false, 123, 456), true);
+
+    assert.equal(formatBgmEntryLabel([mergedA[0]]), '发现《归零》');
+    assert.equal(formatBgmEntryLabel(mergedA), '发现《归零》 等 2 首');
+    assert.equal(formatBgmEntrySubtitle([mergedA[0]]), '发现视频音乐 · 魔鬼花园');
+    assert.equal(formatBgmEntrySubtitle(mergedA), '发现视频音乐 · 归零 / 慢品人间烟火气 (微醺版)');
+    assert.equal(resolveBgmInitialTrackIndex(mergedA, 'MA635048168370791766'), 1);
+    assert.equal(resolveBgmInitialTrackIndex(mergedA, 'UNKNOWN'), 0);
+  });
+
+  it('parses bgm/detail, bgm/recommend_list, music_detail links, and PlayerPanelDataStore syncMeta', () => {
+    const detail = parseBgmDetailPayload({
+      code: 0,
+      data: {
+        music_title: '归零',
+        origin_artist: '魔鬼花园',
+        album: '随便写写',
+        mv_aid: 123,
+        mv_cid: 456,
+        mv_bvid: 'BV1xx411c7m9',
+        mv_cover: 'http://i0.hdslb.com/bfs/station_src/music_metadata/cover.jpg',
+        listen_pv: 822082234,
+        music_relation: 7326,
+        wish_count: 5797,
+        music_rank: '热歌榜NO.18',
+        recreation_rank: '二创榜NO.5',
+        music_source: '原创单曲',
+        music_publish: '2022-09-19',
+        artists: [
+          { mid: 511454091, name: '魔鬼花园', face: 'http://i0.hdslb.com/bfs/face/x.jpg', identity: '演唱者' },
+          { mid: 511454091, name: '魔鬼花园', face: '', identity: '重复' }
+        ],
+        music_comment: { oid: 884541, nums: 434 }
+      }
+    }, 'MA471265943482274588');
+    assert.ok(detail !== null);
+    assert.equal(detail!.title, '归零');
+    assert.equal(detail!.originArtist, '魔鬼花园');
+    assert.equal(detail!.album, '随便写写');
+    assert.equal(detail!.mvBvid, 'BV1xx411c7m9');
+    assert.equal(detail!.musicRank, '热歌榜NO.18');
+    assert.equal(detail!.recreationRank, '二创榜NO.5');
+    assert.equal(detail!.artists.length, 1);
+    assert.equal(detail!.artists[0].mid, 511454091);
+    assert.equal(detail!.artists[0].face.startsWith('https://'), true);
+
+    const recs = parseBgmRecommendVideos({
+      code: 0,
+      data: {
+        list: [
+          {
+            aid: 245292648,
+            bvid: 'BV1tv411r7Jf',
+            cid: 403996857,
+            cover: 'http://i2.hdslb.com/bfs/archive/8107.jpg',
+            title: '【4K60FPS】陈奕迅《葡萄成熟时》',
+            mid: 229733301,
+            up_nick_name: '音乐私藏馆',
+            play: 10457203,
+            danmu: 14727,
+            duration: 273,
+            label: '人气飙升',
+            sub_tag_name: '音乐现场',
+            cover_mark: { name: '精选', value: 'select' },
+            tid: 3
+          },
+          {
+            aid: 245292648,
+            bvid: 'BV1tv411r7Jf',
+            cid: 403996857,
+            title: 'dup'
+          }
+        ]
+      }
+    }, 10);
+    assert.equal(recs.length, 1);
+    assert.equal(recs[0].bvid, 'BV1tv411r7Jf');
+    assert.equal(recs[0].cover, 'https://i2.hdslb.com/bfs/archive/8107.jpg@480w.webp');
+    assert.equal(recs[0].badgeText, '精选');
+
+    const parsedLink = parseBiliLink('https://music.bilibili.com/h5/music-detail?music_id=MA471265943482274588&cid=44612519282');
+    assert.ok(parsedLink !== null);
+    assert.equal(parsedLink!.kind, 'music_detail');
+    assert.equal(parsedLink!.webUrl, 'https://music.bilibili.com/h5/music-detail?music_id=MA471265943482274588&cid=44612519282');
+
+    const store = new PlayerPanelDataStore();
+    const r0 = store.syncMeta([], [], ['音乐']);
+    assert.equal(r0, 1);
+    const bgmArr = [{
+      musicId: 'MA1',
+      title: '归零',
+      displayTitle: '发现《归零》',
+      actor: '魔鬼花园',
+      coverUrl: '',
+      jumpUrl: ''
+    }];
+    const r1 = store.syncMeta([], [], store.videoTags, bgmArr);
+    assert.equal(r1, 2);
+    assert.equal(store.videoBgmTracks.length, 1);
+    assert.equal(store.syncMeta([], [], store.videoTags, bgmArr), 2);
+    assert.equal(store.syncMeta([], [], store.videoTags), 2);
+    store.clear();
+    assert.equal(store.videoBgmTracks.length, 0);
+  });
+
+  it('verifies full opt-in settings persistence closed loop, player wiring, whole-repo music_detail routing, and zero Emoji (#448)', () => {
+    const keysSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/StorageKeys.ets'), 'utf8');
+    const domainsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsDomains.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const settingsPlayerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+    const registrySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+    const helpersSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliMusicHelpers.ets'), 'utf8');
+    const apiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliMusicApi.ets'), 'utf8');
+    const videoApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliVideoApi.ets'), 'utf8');
+    const introSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerIntroTab.ets'), 'utf8');
+    const sheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerMusicSheet.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const webSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/web/BiliWebPage.ets'), 'utf8');
+    const indexSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/pages/Index.ets'), 'utf8');
+    const richSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/RichEmoteText.ets'), 'utf8');
+
+    // Full settings persistence closed loop: default OFF
+    assert.equal(keysSrc.includes("SHOW_VIDEO_BGM_ENTRY: string = 'showVideoBgmEntry'"), true);
+    assert.equal(domainsSrc.includes("'showVideoBgmEntry'"), true);
+    assert.equal(backupSrc.includes("'showVideoBgmEntry'"), true);
+    assert.equal(prefsSrc.includes('showVideoBgmEntry: boolean;'), true);
+    assert.equal(prefsSrc.includes('showVideoBgmEntry: false,'), true);
+    assert.equal(prefsSrc.includes("out.showVideoBgmEntry = mergeBool('showVideoBgmEntry', def.showVideoBgmEntry);"), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.SHOW_VIDEO_BGM_ENTRY, cfg.showVideoBgmEntry);'), true);
+
+    // Settings UI (both simple & full modes) + search registry
+    assert.equal(settingsPlayerSrc.includes("id('settings_show_video_bgm_entry_toggle_simple')"), true);
+    assert.equal(settingsPlayerSrc.includes("id('settings_show_video_bgm_entry_toggle')"), true);
+    assert.equal(settingsPlayerSrc.includes("this.recordAnchor('video_bgm', n)"), true);
+    assert.equal(registrySrc.includes("id: 'sr_player_video_bgm'"), true);
+    assert.equal(registrySrc.includes("anchorId: 'video_bgm'"), true);
+
+    // Business consumer wiring
+    assert.equal(videoApiSrc.includes('parseBgmTrackFromPlayerV2('), true);
+    assert.equal(introSrc.includes('@StorageLink(StorageKeys.SHOW_VIDEO_BGM_ENTRY) showVideoBgmEntry: boolean'), true);
+    assert.equal(introSrc.includes("id('player_bgm_entry_bar')"), true);
+    assert.equal(introSrc.includes('shouldShowVideoBgmEntry(this.showVideoBgmEntry, this.isLive, this.introVideoBgmTracks())'), true);
+    assert.equal(sheetSrc.includes('export struct PlayerMusicSheetHost'), true);
+    assert.equal(sheetSrc.includes("id('player_bgm_sheet_root')"), true);
+    assert.equal(playerSrc.includes("@StorageLink(StorageKeys.SHOW_VIDEO_BGM_ENTRY) @Watch('onShowVideoBgmEntryChange') showVideoBgmEntry: boolean"), true);
+    assert.equal(playerSrc.includes('shouldFetchVideoBgmList('), true);
+    assert.equal(playerSrc.includes('PlayerMusicSheetHost('), true);
+
+    // Whole-repo music_detail elevation: BiliWebPage cookie/unwrap, Index external Want, RichEmoteText icon
+    assert.equal(webSrc.includes('https://music.bilibili.com'), true);
+    assert.equal(webSrc.includes("parsed.kind === 'music_detail'"), true);
+    assert.equal(indexSrc.includes("link.kind === 'music_detail'"), true);
+    assert.equal(richSrc.includes("if (kind === 'music_detail')"), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['BiliMusicHelpers.ets', helpersSrc],
+      ['BiliMusicApi.ets', apiSrc],
+      ['PlayerMusicSheet.ets', sheetSrc],
+      ['PlayerIntroTab.ets', introSrc],
+      ['SettingsPlayerPages.ets', settingsPlayerSrc],
+      ['SettingsRegistry.ets', registrySrc],
+      ['BiliWebPage.ets', webSrc],
+      ['RichEmoteText.ets', richSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, `${name} must contain zero literal Emoji`);
+    }
+  });
+});
+
+// ============================================================================
+// Suite 136: Player Control Button Scale (65%-125%), Minimal Chrome & Simplified Preset (#482)
+// ============================================================================
+describe('Suite 136: Player Control Button Scale (65%-125%), Minimal Chrome & Simplified Preset (#482)', () => {
+  it('normalizes controlScalePct & controlChromeStyle, migrates legacy payloads, and round-trips minimal preset', () => {
+    assert.equal(normalizeControlScalePct(NaN), CTRL_SCALE_PCT_DEFAULT);
+    assert.equal(normalizeControlScalePct(40), CTRL_SCALE_PCT_MIN);
+    assert.equal(normalizeControlScalePct(180), CTRL_SCALE_PCT_MAX);
+    assert.equal(normalizeControlScalePct(80.4), 80);
+    assert.equal(normalizeControlChromeStyle(undefined), 'pill');
+    assert.equal(normalizeControlChromeStyle('minimal'), 'minimal');
+    assert.equal(normalizeControlChromeStyle('invalid'), 'pill');
+
+    // Legacy persisted payload lacking new fields migrates cleanly to 100% + pill
+    const migrated = normalizePlayerControlLayout({ fsTopBarPadVp: 12 });
+    assert.equal(migrated.controlScalePct, 100);
+    assert.equal(migrated.controlChromeStyle, 'pill');
+    assert.equal(migrated.fsTopBarPadVp, 12);
+
+    const minimalSpec = buildPlayerLayoutPreset('minimal');
+    assert.equal(minimalSpec.id, 'minimal');
+    assert.equal(minimalSpec.controlBarStyle, 'clean');
+    assert.equal(minimalSpec.layout.controlScalePct, 80);
+    assert.equal(minimalSpec.layout.controlChromeStyle, 'minimal');
+    assert.equal(minimalSpec.layout.fsTopBarPadVp, 8);
+    assert.equal(minimalSpec.layout.fsBottomPadVp, 6);
+    assert.equal(minimalSpec.layout.onlinePillPos, 'hidden');
+    assert.equal(minimalSpec.layout.subtitleBtnPos, 'hidden');
+    assert.equal(detectPlayerLayoutPreset(minimalSpec.layout, minimalSpec.controlBarStyle), 'minimal');
+    assert.equal(playerLayoutSummaryText(minimalSpec.layout, minimalSpec.controlBarStyle), '极简播放 · 80%');
+
+    // Narrow playback domain routing
+    const base = defaultAppSettings();
+    const scaled = defaultAppSettings();
+    scaled.playerLayout.controlScalePct = 75;
+    scaled.playerLayout.controlChromeStyle = 'minimal';
+    assert.equal(playerLayoutSummaryText(scaled.playerLayout, scaled.playerControlBarStyle), '自定义 · 按键 75% / 无底框');
+    const diff = computeChangedPrefsDomains(base, scaled);
+    assert.deepEqual(diff, {
+      appearance: false, danmaku: false, playback: true, filter: false, general: false, upRemarks: false, any: true
+    });
+  });
+
+  it('preserves exact default dimensions at 100% pill and scales VOD + Live controls monotonically across 65%-125%', () => {
+    const defWide = resolvePlayerControlMetrics({
+      isFullscreen: true, isWideFullscreenBar: true, stageW: 680, controlScalePct: 100, controlChromeStyle: 'pill'
+    });
+    assert.equal(defWide.topBackSize, 42);
+    assert.equal(defWide.topActionSize, 40);
+    assert.equal(defWide.topTitleFont, 16);
+    assert.equal(defWide.topPillFont, 14);
+    assert.equal(defWide.lockOrbSize, 46);
+    assert.equal(defWide.centerPlayOrbSize, 62);
+    assert.equal(defWide.botPlaySize, 44);
+    assert.equal(defWide.botFsSize, 44);
+    assert.equal(defWide.sliderTrackThickness, 4);
+    assert.equal(defWide.sliderBlockSize, 16);
+
+    const smallWide = resolvePlayerControlMetrics({
+      isFullscreen: true, isWideFullscreenBar: true, stageW: 680, controlScalePct: 75, controlChromeStyle: 'pill'
+    });
+    const minWide = resolvePlayerControlMetrics({
+      isFullscreen: true, isWideFullscreenBar: true, stageW: 680, controlScalePct: 80, controlChromeStyle: 'minimal'
+    });
+    const largeWide = resolvePlayerControlMetrics({
+      isFullscreen: true, isWideFullscreenBar: true, stageW: 680, controlScalePct: 120, controlChromeStyle: 'pill'
+    });
+
+    assert.ok(smallWide.topBackSize < defWide.topBackSize && defWide.topBackSize < largeWide.topBackSize);
+    assert.ok(smallWide.lockOrbSize < defWide.lockOrbSize && defWide.lockOrbSize < largeWide.lockOrbSize);
+    assert.ok(smallWide.botPlaySize < defWide.botPlaySize && defWide.botPlaySize < largeWide.botPlaySize);
+    assert.ok(minWide.minimalChrome === true && minWide.topPillPadV < smallWide.topPillPadV);
+    assert.ok(minWide.topBackSize < defWide.topBackSize && minWide.botFsSize < defWide.botFsSize);
+
+    // Live brother metrics sync
+    const liveDef = resolveLiveControlMetrics(defaultPlayerControlLayout());
+    const liveMin = resolveLiveControlMetrics(buildPlayerLayoutPreset('minimal').layout);
+    const liveBigLayout = defaultPlayerControlLayout();
+    liveBigLayout.controlScalePct = 120;
+    const liveBig = resolveLiveControlMetrics(liveBigLayout);
+    assert.equal(liveDef.btnSize, 34);
+    assert.equal(liveDef.minimalChrome, false);
+    assert.equal(liveMin.minimalChrome, true);
+    assert.ok(liveMin.btnSize < liveDef.btnSize && liveDef.btnSize < liveBig.btnSize);
+  });
+
+  it('substantially shrinks vertical chrome on wide-fold (Pura X 680x430) in minimal preset and never clips Row 2 at 125% scale', () => {
+    const defMetrics = resolvePlayerControlMetrics({
+      isFullscreen: true, isWideFullscreenBar: true, stageW: 680, controlScalePct: 100, controlChromeStyle: 'pill'
+    });
+    const defRow2 = geoPlayerBottomRow2Layout({
+      stageW: 680, sidePadLeft: 22, sidePadRight: 22, isFullscreen: true, isWideFullscreenBar: true,
+      canSwitchEpisode: false, episodeBadgeLen: 0, hasMergedDanmaku: true, hasSendDmOnly: false,
+      hasQuality: true, qualityBadgeLen: 5, hasSpeed: true, hasSubtitle: true, hasAspect: false,
+      hasCast: false, hasOrientSwitch: false, orientHasLabel: false,
+      controlScalePct: 100, minimalChrome: false
+    });
+    const defVert = geoPlayerControlVerticalMetrics({
+      stageH: 430, isFullscreen: true, isWideFullscreenBar: true, topPadVp: 44, bottomPadVp: 14,
+      ctrlTopRowH: defMetrics.topBackSize, hasTopSecondRow: true, hasVrRow: false, hasChapters: false,
+      hasHighEnergy: false, useTwoRowBottomBar: true, hideProgressBar: false, useNativeGlass: false,
+      ctrlBotPlaySize: defRow2.playSize, ctrlBotFsHeight: defRow2.fsBtnHeight,
+      controlScalePct: 100, minimalChrome: false
+    });
+
+    const minPreset = buildPlayerLayoutPreset('minimal').layout;
+    const minMetrics = resolvePlayerControlMetrics({
+      isFullscreen: true, isWideFullscreenBar: true, stageW: 680,
+      controlScalePct: minPreset.controlScalePct, controlChromeStyle: minPreset.controlChromeStyle
+    });
+    const minRow2 = geoPlayerBottomRow2Layout({
+      stageW: 680, sidePadLeft: 14, sidePadRight: 14, isFullscreen: true, isWideFullscreenBar: true,
+      canSwitchEpisode: false, episodeBadgeLen: 0, hasMergedDanmaku: true, hasSendDmOnly: false,
+      hasQuality: true, qualityBadgeLen: 5, hasSpeed: true, hasSubtitle: false, hasAspect: false,
+      hasCast: false, hasOrientSwitch: false, orientHasLabel: false,
+      controlScalePct: minPreset.controlScalePct, minimalChrome: true
+    });
+    const minVert = geoPlayerControlVerticalMetrics({
+      stageH: 430, isFullscreen: true, isWideFullscreenBar: true,
+      topPadVp: minPreset.fsTopBarPadVp, bottomPadVp: minPreset.fsBottomPadVp,
+      ctrlTopRowH: minMetrics.topBackSize, hasTopSecondRow: false, hasVrRow: false, hasChapters: false,
+      hasHighEnergy: false, useTwoRowBottomBar: true, hideProgressBar: false, useNativeGlass: false,
+      ctrlBotPlaySize: minRow2.playSize, ctrlBotFsHeight: minRow2.fsBtnHeight,
+      controlScalePct: minPreset.controlScalePct, minimalChrome: true
+    });
+
+    assert.ok(
+      minVert.estimatedTotalHeight <= defVert.estimatedTotalHeight - 90,
+      `minimal preset total vertical chrome (${minVert.estimatedTotalHeight}vp) must save >= 90vp vs default (${defVert.estimatedTotalHeight}vp) on Pura X 680x430`
+    );
+    assert.ok(minVert.sliderRowHeight < defVert.sliderRowHeight, 'minimal preset must slim slider row height');
+
+    // Extreme 125% enlarged scale must still fit narrow screens without clipping fs toggle button
+    for (const cfg of [
+      { stageW: 680, sidePad: 22, wide: true, canEp: true },
+      { stageW: 640, sidePad: 22, wide: true, canEp: true },
+      { stageW: 327, sidePad: 10, wide: false, canEp: true },
+      { stageW: 288, sidePad: 10, wide: false, canEp: true }
+    ]) {
+      const m = geoPlayerBottomRow2Layout({
+        stageW: cfg.stageW, sidePadLeft: cfg.sidePad, sidePadRight: cfg.sidePad,
+        isFullscreen: true, isWideFullscreenBar: cfg.wide,
+        canSwitchEpisode: cfg.canEp, episodeBadgeLen: '选集 1/52'.length,
+        hasMergedDanmaku: true, hasSendDmOnly: false,
+        hasQuality: cfg.wide, qualityBadgeLen: '4K HDR'.length,
+        hasSpeed: true, hasSubtitle: true, hasAspect: false, hasCast: false,
+        hasOrientSwitch: false, orientHasLabel: false,
+        controlScalePct: 125, minimalChrome: false
+      });
+      assert.ok(m.fsBtnWidth >= 26, `stageW=${cfg.stageW} at 125% must retain clickable fs toggle`);
+      assert.ok(m.estimatedWidth <= m.usableWidth, `stageW=${cfg.stageW} at 125% (${m.estimatedWidth}vp) must fit usable (${m.usableWidth}vp)`);
+    }
+  });
+
+  it('wires search entries, QA anchors, PlayerPage/LivePlayerPage/Settings surfaces & stays Emoji-free (#482)', () => {
+    const sizeEntry = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_player_control_size');
+    assert.ok(sizeEntry !== undefined, 'sr_player_control_size must exist in SettingsRegistry');
+    assert.equal(sizeEntry!.route, 'settings_player_layout');
+    assert.ok(matchSettingsSearchRank(sizeEntry!, '按键大小', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(sizeEntry!, '简化播放页', false, false) > 0);
+
+    const files = [
+      'entry/src/main/ets/feature/player/PlayerControlLayout.ets',
+      'entry/src/main/ets/feature/player/PlayerLayoutGeometry.ets',
+      'entry/src/main/ets/feature/player/PlayerLayoutQuickOverlay.ets',
+      'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets',
+      'entry/src/main/ets/feature/player/PlayerPage.ets',
+      'entry/src/main/ets/feature/player/PlayerSubtitleSheet.ets',
+      'entry/src/main/ets/feature/player/PlayerFsOrientPill.ets',
+      'entry/src/main/ets/feature/player/PlayerFsStatus.ets',
+      'entry/src/main/ets/feature/live/LivePlayerPage.ets',
+      'entry/src/main/ets/feature/settings/SettingsPlayerLayoutPage.ets',
+      'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets',
+      'entry/src/main/ets/feature/settings/SettingsRegistry.ets',
+      'entry/src/main/ets/common/Mat.ets'
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const rel of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, `${rel} must contain zero literal Emoji`);
+    }
+
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const studioSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerLayoutPage.ets'), 'utf8');
+    const quickSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerLayoutQuickOverlay.ets'), 'utf8');
+    const moreSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'), 'utf8');
+
+    assert.equal(playerSrc.includes('resolvePlayerControlMetrics('), true);
+    assert.equal(liveSrc.includes('resolveLiveControlMetrics('), true);
+    assert.equal(studioSrc.includes("'player_layout_scale_slider'"), true);
+    assert.equal(studioSrc.includes("'pl_chrome_style'"), true);
+    assert.equal(quickSrc.includes("'player_layout_quick_scale_slider'"), true);
+    assert.equal(quickSrc.includes("'player_layout_quick_chrome_toggle'"), true);
+    assert.equal(moreSrc.includes("'player_more_minimal_preset_btn'"), true);
+    assert.equal(moreSrc.includes("'player_more_ctrl_chrome_toggle'"), true);
+  });
+});
+
+// ============================================================================
+// Suite 137: Video Cover Publish-Time Badge Policy, Toggle & Wiring (#504)
+// ============================================================================
+describe('Suite 137: Video Cover Publish-Time Badge Policy, Toggle & Wiring (#504)', () => {
+  it('formats cover publish-time labels cleanly across relative ranges, same-year, cross-year, ms & invalid inputs', () => {
+    const nowMs = new Date(2026, 11, 18, 21, 0, 0).getTime();
+    const nowSec = Math.floor(nowMs / 1000);
+
+    assert.equal(formatCoverPubTimeText(0, nowMs), '');
+    assert.equal(formatCoverPubTimeText(-100, nowMs), '');
+    assert.equal(formatCoverPubTimeText(Number.NaN, nowMs), '');
+    assert.equal(formatCoverPubTimeText(Number.POSITIVE_INFINITY, nowMs), '');
+
+    assert.equal(formatCoverPubTimeText(nowSec + 20, nowMs), '刚刚', 'slight future clock skew must render cleanly');
+    assert.equal(formatCoverPubTimeText(nowSec - 45, nowMs), '刚刚');
+    assert.equal(formatCoverPubTimeText(nowSec - 15 * 60, nowMs), '15分钟前');
+    assert.equal(formatCoverPubTimeText(nowSec - 5 * 3600, nowMs), '5小时前');
+    assert.equal(formatCoverPubTimeText(nowSec - 2 * 86400, nowMs), '2天前');
+
+    const sameYearSec = Math.floor(new Date(2026, 10, 24, 10, 30, 0).getTime() / 1000);
+    assert.equal(formatCoverPubTimeText(sameYearSec, nowMs), '11-24');
+
+    const prevYearSec = Math.floor(new Date(2025, 0, 9, 8, 0, 0).getTime() / 1000);
+    assert.equal(formatCoverPubTimeText(prevYearSec, nowMs), '2025-01-09');
+
+    assert.equal(formatCoverPubTimeText(sameYearSec * 1000, nowMs), '11-24');
+  });
+
+  it('resolves cover publish-time display plan, default-off preservation, non-publish guards & compact sizing', () => {
+    const nowMs = new Date(2026, 11, 18, 21, 0, 0).getTime();
+    const twoDaysAgo = Math.floor(nowMs / 1000) - 2 * 86400;
+
+    assert.equal(SHOW_COVER_PUB_TIME_DEFAULT, false, 'default must preserve existing cover behavior');
+    assert.equal(defaultAppSettings().showCoverPubTime, false);
+
+    assert.deepEqual(
+      resolveCoverPubTimePlan({ enabled: false, pubdate: twoDaysAgo, isLive: false, nowMs }),
+      { showOnCover: false, text: '', compact: false, hideBottomDuplicate: false }
+    );
+    assert.deepEqual(
+      resolveCoverPubTimePlan({ enabled: true, pubdate: twoDaysAgo, isLive: true, nowMs }),
+      { showOnCover: false, text: '', compact: false, hideBottomDuplicate: false }
+    );
+    assert.deepEqual(
+      resolveCoverPubTimePlan({ enabled: true, pubdate: twoDaysAgo, isLive: false, allowCoverPubTime: false, nowMs }),
+      { showOnCover: false, text: '', compact: false, hideBottomDuplicate: false }
+    );
+    assert.deepEqual(
+      resolveCoverPubTimePlan({ enabled: true, pubdate: 0, isLive: false, nowMs }),
+      { showOnCover: false, text: '', compact: false, hideBottomDuplicate: false }
+    );
+    assert.deepEqual(
+      resolveCoverPubTimePlan({ enabled: true, pubdate: twoDaysAgo, isLive: false, coverWidthVp: 180, nowMs }),
+      { showOnCover: true, text: '2天前', compact: false, hideBottomDuplicate: true }
+    );
+    assert.deepEqual(
+      resolveCoverPubTimePlan({ enabled: true, pubdate: twoDaysAgo, isLive: false, compactGrid: true, coverWidthVp: 210, nowMs }),
+      { showOnCover: true, text: '2天前', compact: true, hideBottomDuplicate: true }
+    );
+    assert.deepEqual(
+      resolveCoverPubTimePlan({ enabled: true, pubdate: twoDaysAgo, isLive: false, coverWidthVp: 124, nowMs }),
+      { showOnCover: true, text: '2天前', compact: true, hideBottomDuplicate: true }
+    );
+  });
+
+  it('extracts App feed pubdate defensively without fabricating timestamps', () => {
+    assert.equal(extractAppFeedPubdate(null, null, null), 0);
+    assert.equal(extractAppFeedPubdate({ pubdate: 0, ctime: '' }, { pubdate: -5 }, { ctime: 123 }), 0);
+    assert.equal(extractAppFeedPubdate({ pubdate: 1765000000 }, null, null), 1765000000);
+    assert.equal(extractAppFeedPubdate({ ctime: '1765000123' }, null, null), 1765000123);
+    assert.equal(extractAppFeedPubdate({}, { pubdate: 1765000456 }, null), 1765000456);
+    assert.equal(extractAppFeedPubdate({}, {}, { ctime: 1765000789000 }), 1765000789);
+  });
+
+  it('routes showCoverPubTime to general prefs domain, registers SettingsRegistry search, and enforces whole-repo wiring (#504)', () => {
+    assert.equal(classifyPrefsFieldDomain('showCoverPubTime'), 'general');
+    const base = defaultAppSettings();
+    const next = defaultAppSettings();
+    next.showCoverPubTime = true;
+    const diff = computeChangedPrefsDomains(base, next);
+    assert.deepEqual(diff, {
+      appearance: false,
+      danmaku: false,
+      playback: false,
+      filter: false,
+      general: true,
+      upRemarks: false,
+      any: true
+    });
+
+    const srItem = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_cover_pub_time');
+    assert.ok(srItem !== undefined, 'SettingsRegistry must register sr_cover_pub_time');
+    assert.equal(srItem!.route, 'settings_home_feed');
+    assert.equal(srItem!.anchorId, 'rcmd');
+    assert.equal(srItem!.basic, true);
+    for (const q of ['发布时间', '视频封面', '封面时间', 'pilinara']) {
+      assert.ok(matchSettingsSearchRank(srItem!, q, false, false) > 0, `query ${q} must hit sr_cover_pub_time`);
+    }
+
+    const policySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/CoverPubTimePolicy.ets'), 'utf8');
+    const keysSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/StorageKeys.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+    const homeSetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsHomeSearchPages.ets'), 'utf8');
+    const morphSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/MorphVideoCard.ets'), 'utf8');
+    const cardSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/VideoCardView.ets'), 'utf8');
+    const canvasSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/HomeFeedCanvas.ets'), 'utf8');
+    const histSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/HistoryPage.ets'), 'utf8');
+    const wlSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/WatchLaterPage.ets'), 'utf8');
+    const favSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/FavDetailPage.ets'), 'utf8');
+    const feedApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliFeedApi.ets'), 'utf8');
+
+    assert.equal(keysSrc.includes("SHOW_COVER_PUB_TIME: string = 'showCoverPubTime'"), true);
+    assert.equal(prefsSrc.includes('showCoverPubTime: boolean;'), true);
+    assert.equal(prefsSrc.includes('showCoverPubTime: SHOW_COVER_PUB_TIME_DEFAULT'), true);
+    assert.equal(prefsSrc.includes("out.showCoverPubTime = mergeBool('showCoverPubTime', def.showCoverPubTime);"), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.SHOW_COVER_PUB_TIME, cfg.showCoverPubTime);'), true);
+    assert.equal(backupSrc.includes("'showCoverPubTime'"), true);
+
+    assert.equal(homeSetSrc.includes("title: '视频封面显示发布时间'"), true);
+    assert.equal(homeSetSrc.includes(".id('settings_home_cover_pub_time_toggle')"), true);
+    assert.equal(homeSetSrc.includes('c.showCoverPubTime = v;'), true);
+
+    assert.equal(morphSrc.includes('StorageKeys.SHOW_COVER_PUB_TIME'), true);
+    assert.equal(morphSrc.includes('CoverPubTimeBadge({'), true);
+    assert.equal(morphSrc.includes('this.showBottomPubdateText()'), true);
+
+    assert.equal(cardSrc.includes('StorageKeys.SHOW_COVER_PUB_TIME'), true);
+    assert.equal(cardSrc.includes('@Prop allowCoverPubTime: boolean = true;'), true);
+    assert.equal(cardSrc.includes("params['allowCoverPubTime']"), true, 'VideoCardView @Reusable must restore allowCoverPubTime in aboutToReuse');
+    assert.equal(cardSrc.includes('CoverPubTimeBadge({'), true);
+
+    assert.equal(canvasSrc.includes('StorageKeys.SHOW_COVER_PUB_TIME'), true);
+    assert.equal(canvasSrc.includes('heroCoverPubTimePlan(hero)'), true);
+
+    assert.equal(histSrc.includes('allowCoverPubTime: false'), true);
+    assert.equal(wlSrc.includes('allowCoverPubTime: false'), true);
+    assert.equal(favSrc.includes('allowCoverPubTime: this.isSubscribedSeason()'), true);
+
+    assert.equal(feedApiSrc.includes('extractAppFeedPubdate(obj, args, playerArgs)'), true);
+    assert.equal(feedApiSrc.includes('existingW.pubdate <= 0 && w.pubdate > 0'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(policySrc), false, 'CoverPubTimePolicy.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 138: FavFolderHelper, Created Folder Deletion & Cross-Tab Listen Sync (#514)
+// ============================================================================
+describe('Suite 138: FavFolderHelper, Created Favorite Folder Deletion & Cross-Tab Listen Sync (#514)', () => {
+  it('parses Bilibili folder attr bitmask for default vs custom and public vs private folders', () => {
+    assert.equal(isDefaultFavFolderAttr(0), true);
+    assert.equal(isPrivateFavFolderAttr(0), false);
+    assert.equal(isDefaultFavFolderAttr(1), true);
+    assert.equal(isPrivateFavFolderAttr(1), true);
+    assert.equal(isDefaultFavFolderAttr(2), false);
+    assert.equal(isPrivateFavFolderAttr(2), false);
+    assert.equal(isDefaultFavFolderAttr(22), false);
+    assert.equal(isPrivateFavFolderAttr(22), false);
+    assert.equal(isDefaultFavFolderAttr(23), false);
+    assert.equal(isPrivateFavFolderAttr(23), true);
+
+    assert.equal(isDefaultFavFolder(1, '默认收藏夹'), true);
+    assert.equal(canDeleteFavFolder(10001, 1, '默认收藏夹'), false);
+    assert.equal(canDeleteFavFolder(20002, 22, '自建收藏夹'), true);
+    assert.equal(canDeleteFavFolder(20003, 23, '私密收藏夹'), true);
+    assert.equal(canDeleteFavFolder(20002, 22, '他人收藏夹', true), false);
+    assert.equal(canDeleteFavFolder(0, 22, '无效ID'), false);
+    assert.equal(canDeleteFavFolderItem({
+      id: 20002, fid: 2, mid: 888, title: '自建收藏夹', mediaCount: 0, cover: '', intro: '', attr: 22
+    }), true);
+    assert.equal(canDeleteFavFolderItem({
+      id: 10001, fid: 1, mid: 888, title: '默认收藏夹', mediaCount: 3, cover: '', intro: '', attr: 1
+    }), false);
+
+    assert.equal(isDefaultFavFolder(undefined, '默认收藏夹'), true);
+    assert.equal(canDeleteFavFolder(10001, undefined, '默认收藏夹'), false);
+    assert.equal(isDefaultFavFolder(undefined, '我的测试夹'), false);
+    assert.equal(canDeleteFavFolder(20004, undefined, '我的测试夹'), true);
+
+    assert.equal(applyFavFolderPrivacyBit(22, true), 23);
+    assert.equal(applyFavFolderPrivacyBit(23, false), 22);
+    assert.equal(applyFavFolderPrivacyBit(0, true), 1);
+    assert.equal(applyFavFolderPrivacyBit(1, false), 0);
+    assert.equal(applyFavFolderPrivacyBit(undefined, true), 23);
+    assert.equal(applyFavFolderPrivacyBit(undefined, false), 22);
+  });
+
+  it('classifies delete idempotency and error messages without false positives', () => {
+    assert.equal(API_PATH_FAV_FOLDER_DEL, '/x/v3/fav/folder/del');
+    assert.equal(isFavFolderDeleteIdempotent(11010, 'media not found'), true);
+    assert.equal(isFavFolderDeleteIdempotent(-404, '收藏夹不存在'), true);
+    assert.equal(isFavFolderDeleteIdempotent(11000, '收藏夹已被删除'), true);
+
+    assert.equal(isFavFolderDeleteIdempotent(-101, '账号未登录'), false);
+    assert.equal(isFavFolderDeleteIdempotent(-111, 'csrf 校验失败'), false);
+    assert.equal(isFavFolderDeleteIdempotent(-412, '请求被拦截'), false);
+    assert.equal(isFavFolderDeleteIdempotent(-352, '风控'), false);
+    assert.equal(isFavFolderDeleteIdempotent(11005, '默认收藏夹不可删除'), false);
+
+    assert.equal(mapFavFolderDeleteErrorMessage(-101, 200, ''), '登录状态已过期，请重新登录');
+    assert.equal(mapFavFolderDeleteErrorMessage(-111, 200, ''), '登录校验失效，请重新登录');
+    assert.equal(mapFavFolderDeleteErrorMessage(-412, 412, ''), '请求触发风控校验，请稍后重试');
+    assert.equal(mapFavFolderDeleteErrorMessage(11005, 200, ''), '默认收藏夹不支持删除');
+    assert.equal(mapFavFolderDeleteErrorMessage(-400, 200, '参数错误'), '参数错误');
+    assert.equal(mapFavFolderDeleteErrorMessage(-1, 0, ''), '删除收藏夹失败，请稍后重试');
+  });
+
+  it('suppresses recently deleted folders per account during TTL window and updates local lists cleanly', () => {
+    const guard = new DeletedFavFolderGuard(FAV_FOLDER_DELETE_GUARD_MS);
+    const folders = [
+      { id: 101, fid: 1, mid: 888, title: '默认收藏夹', mediaCount: 5, cover: '', intro: '', attr: 0 },
+      { id: 202, fid: 2, mid: 888, title: '临时测试夹', mediaCount: 0, cover: '', intro: '', attr: 22 },
+      { id: 303, fid: 3, mid: 888, title: '私密夹', mediaCount: 2, cover: '', intro: '', attr: 23 }
+    ];
+    const t0 = 1_700_000_000_000;
+    guard.markDeleted('u_888', 202, t0);
+
+    const filteredA = guard.filterFolders('u_888', folders, t0 + 3000);
+    assert.deepEqual(filteredA.map((f) => f.id), [101, 303]);
+    const filteredOther = guard.filterFolders('u_999', folders, t0 + 3000);
+    assert.deepEqual(filteredOther.map((f) => f.id), [101, 202, 303]);
+
+    const afterTtl = guard.filterFolders('u_888', folders, t0 + FAV_FOLDER_DELETE_GUARD_MS + 1);
+    assert.deepEqual(afterTtl.map((f) => f.id), [101, 202, 303]);
+
+    const removed = removeFavFolderById(folders, 202);
+    assert.deepEqual(removed.map((f) => f.id), [101, 303]);
+    assert.equal(
+      buildDeleteFavFolderConfirmMessage('临时测试夹', 0),
+      '确定要删除「临时测试夹」吗？删除后无法恢复。'
+    );
+    assert.equal(
+      buildDeleteFavFolderConfirmMessage('私密夹', 2),
+      '确定要删除「私密夹」吗？夹内 2 个收藏记录将一并移除且无法恢复。'
+    );
+  });
+
+  it('verifies end-to-end favorite folder deletion wiring across API, Mine/Favorites/Detail, ListenTabPage & zero Emoji (#514)', () => {
+    const helperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/FavFolderHelper.ets'), 'utf8');
+    const apiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliFavoriteApi.ets'), 'utf8');
+    const userApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliUserApi.ets'), 'utf8');
+    const favPageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/FavoritesPage.ets'), 'utf8');
+    const detailPageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/FavDetailPage.ets'), 'utf8');
+    const mineSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/MineTabPage.ets'), 'utf8');
+    const listenSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/listen/ListenTabPage.ets'), 'utf8');
+    const mediaSheetsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerMediaSheets.ets'), 'utf8');
+
+    assert.equal(apiSrc.includes('static async deleteFavFolderDetailed('), true);
+    assert.equal(apiSrc.includes('sharedDeletedFavFolderGuard.markDeleted('), true);
+    assert.equal(apiSrc.includes('sharedDeletedFavFolderGuard.filterFolders('), true);
+    assert.equal(apiSrc.includes('API_PATH_FAV_FOLDER_DEL'), true);
+    assert.equal(apiSrc.includes('StorageKeys.MINE_ASSETS_TICK'), true);
+    assert.equal(userApiSrc.includes('static async deleteFavFolderDetailed('), true);
+
+    assert.equal(favPageSrc.includes('StorageKeys.MINE_ASSETS_TICK'), true);
+    assert.equal(favPageSrc.includes("id('fav_folder_del_' + String(f.id))"), true);
+    assert.equal(favPageSrc.includes('BiliUserApi.deleteFavFolderDetailed('), true);
+    assert.equal(favPageSrc.includes('canDeleteFavFolderItem('), true);
+
+    assert.equal(detailPageSrc.includes("id('fav_detail_edit_btn')"), true);
+    assert.equal(detailPageSrc.includes("id('fav_detail_delete_folder_btn')"), true);
+    assert.equal(detailPageSrc.includes('BiliUserApi.deleteFavFolderDetailed('), true);
+    assert.equal(detailPageSrc.includes('canDeleteFavFolder('), true);
+    assert.equal(detailPageSrc.includes('isPrivateFavFolderAttr('), true);
+
+    assert.equal(mineSrc.includes('confirmDeleteFavFolder('), true);
+    assert.equal(mineSrc.includes('BiliUserApi.deleteFavFolderDetailed('), true);
+    assert.equal(mediaSheetsSrc.includes('attr: src.attr'), true);
+
+    // Whole-repo brother consumer elevation: ListenTabPage syncs MINE_ASSETS_TICK & drops deleted selectedFavFolder
+    assert.equal(listenSrc.includes("StorageKeys.MINE_ASSETS_TICK) @Watch('onMineAssetsTick')"), true);
+    assert.equal(listenSrc.includes('this.favLoadedOnce = false;'), true);
+    assert.equal(listenSrc.includes('this.selectedFavFolder = null;'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    const files: Array<[string, string]> = [
+      ['FavFolderHelper.ets', helperSrc],
+      ['BiliFavoriteApi.ets', apiSrc],
+      ['BiliUserApi.ets', userApiSrc],
+      ['FavoritesPage.ets', favPageSrc],
+      ['FavDetailPage.ets', detailPageSrc],
+      ['MineTabPage.ets', mineSrc],
+      ['ListenTabPage.ets', listenSrc],
+      ['PlayerMediaSheets.ets', mediaSheetsSrc]
+    ];
+    for (const [name, src] of files) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
   });
 });

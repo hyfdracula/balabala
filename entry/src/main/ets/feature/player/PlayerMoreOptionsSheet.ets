@@ -24,9 +24,20 @@ import {
   VR_PROJ_SPHERE,
   vrProjectionLabel
 } from '../../core/player/VrController';
-import { PrefsStore } from '../../core/storage/PrefsStore';
+import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { PlayerActionBarView } from './PlayerActionBar';
 import { normalizePlayerActionBarConfig } from './PlayerActionBarConfig';
+import {
+  CTRL_SCALE_PCT_DEFAULT,
+  CTRL_SCALE_QUICK_STEPS,
+  PlayerControlLayoutConfig,
+  PlayerLayoutPresetSpec,
+  buildPlayerLayoutPreset,
+  clonePlayerControlLayout,
+  controlScaleQuickLabel,
+  defaultPlayerControlLayout,
+  detectPlayerLayoutPreset
+} from './PlayerControlLayout';
 import {
   ASPECT_MODES,
   AUTO_ROTATE_MODES,
@@ -208,9 +219,28 @@ export struct PlayerMoreOptionsSheetView {
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('playbackRev') playbackRev: number = 0;
   @StorageLink(StorageKeys.PLAYER_ACTION_BAR_KEY) actionBarKey: string = '';
   @StorageLink(StorageKeys.PLAYER_TOAST_HINTS_ON) playerToastHintsOn: boolean = PLAYER_TOAST_HINTS_DEFAULT;
   @State private notInterestedOpen: boolean = false;
+
+  private currentPlayerLayout(): PlayerControlLayoutConfig {
+    const revGuard: number = this.playbackRev;
+    return revGuard >= 0 ? PrefsStore.settings().playerLayout : PrefsStore.settings().playerLayout;
+  }
+
+  private isMinimalPresetActive(): boolean {
+    const revGuard: number = this.playbackRev;
+    const cfg: AppSettings = revGuard >= 0 ? PrefsStore.settings() : PrefsStore.settings();
+    return detectPlayerLayoutPreset(cfg.playerLayout, cfg.playerControlBarStyle) === 'minimal';
+  }
+
+  private mutatePlayerLayout(mutator: (c: AppSettings) => void): void {
+    const next: AppSettings = PrefsStore.settings();
+    next.playerLayout = clonePlayerControlLayout(next.playerLayout);
+    mutator(next);
+    PrefsStore.saveSettings(next);
+  }
 
   private onCurrentVideoKeyChange(): void {
     this.notInterestedOpen = false;
@@ -586,8 +616,9 @@ export struct PlayerMoreOptionsSheetView {
           if (!this.isLive) {
             PlayerMoreToolTile({
               sym: $r('sys.symbol.slider_horizontal_2'),
-              label: '界面位置',
-              active: false,
+              label: '大小与位置',
+              active: this.currentPlayerLayout().controlScalePct !== CTRL_SCALE_PCT_DEFAULT ||
+                this.currentPlayerLayout().controlChromeStyle === 'minimal',
               onTap: () => {
                 this.onOpenLayoutCustom();
               }
@@ -971,12 +1002,99 @@ export struct PlayerMoreOptionsSheetView {
         }.width('100%')
       }
 
-      // 3.5 播放控件自定义（AI 字幕按钮显示范围 + 暂停中央图标开关）
+      // 3.5 播放控件自定义（按键大小/无底框极简 + AI 字幕按钮显示范围 + 暂停中央图标开关）
       Column({ space: 8 }) {
         Row() {
           Text('播放控件显示').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
           Blank()
           Text('即时生效').fontSize(11).fontColor(Tokens.dim)
+        }.width('100%')
+
+        // 播放按键大小与极简无底框快调（点播与直播通用，实时缩放不占屏）
+        Column({ space: 6 }) {
+          Row() {
+            Text('播放按键大小与外观')
+              .fontSize(11.5)
+              .fontColor(Tokens.dim)
+            Blank()
+            Text(this.currentPlayerLayout().controlScalePct + '%' +
+              (this.currentPlayerLayout().controlChromeStyle === 'minimal' ? ' · 无底框极简' : ' · 胶囊底框'))
+              .fontSize(11)
+              .fontColor((this.currentPlayerLayout().controlScalePct !== CTRL_SCALE_PCT_DEFAULT ||
+                this.currentPlayerLayout().controlChromeStyle === 'minimal') ? Tokens.accent : Tokens.dim)
+          }.width('100%')
+
+          Flex({ wrap: FlexWrap.Wrap }) {
+            ForEach(CTRL_SCALE_QUICK_STEPS, (pct: number) => {
+              Text(controlScaleQuickLabel(pct))
+                .id((this.isLive ? 'live_more_ctrl_scale_' : 'player_more_ctrl_scale_') + pct)
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(this.currentPlayerLayout().controlScalePct === pct ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(this.currentPlayerLayout().controlScalePct === pct ? Tokens.accentInk : Tokens.fg)
+                .padding({ left: 11, right: 11, top: 6, bottom: 6 })
+                .margin({ right: 8, bottom: 6 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.currentPlayerLayout().controlScalePct === pct ? Tokens.accent : Tokens.surface2)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  Haptics.tick();
+                  this.mutatePlayerLayout((c: AppSettings) => {
+                    c.playerLayout.controlScalePct = pct;
+                  });
+                  Toast.playerInfo('播放按键大小已设为 ' + pct + '%');
+                })
+            }, (pct: number) => 'mctrlsc_' + pct)
+
+            Text(this.currentPlayerLayout().controlChromeStyle === 'minimal' ? '无底框极简：开' : '无底框极简')
+              .id(this.isLive ? 'live_more_ctrl_chrome_toggle' : 'player_more_ctrl_chrome_toggle')
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(this.currentPlayerLayout().controlChromeStyle === 'minimal' ? FontWeight.Bold : FontWeight.Normal)
+              .fontColor(this.currentPlayerLayout().controlChromeStyle === 'minimal' ? Tokens.accentInk : Tokens.fg)
+              .padding({ left: 11, right: 11, top: 6, bottom: 6 })
+              .margin({ right: 8, bottom: 6 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.currentPlayerLayout().controlChromeStyle === 'minimal' ? Tokens.accent : Tokens.surface2)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                const nextMinimal: boolean = this.currentPlayerLayout().controlChromeStyle !== 'minimal';
+                Haptics.toggle(nextMinimal);
+                this.mutatePlayerLayout((c: AppSettings) => {
+                  c.playerLayout.controlChromeStyle = nextMinimal ? 'minimal' : 'pill';
+                });
+                Toast.playerInfo(nextMinimal ? '已切换无底框极简按键' : '已恢复胶囊底框按键');
+              })
+
+            if (!this.isLive) {
+              Text(this.isMinimalPresetActive() ? '极简播放页：开' : '一键极简播放')
+                .id('player_more_minimal_preset_btn')
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(this.isMinimalPresetActive() ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(this.isMinimalPresetActive() ? Tokens.accentInk : Tokens.fg)
+                .padding({ left: 11, right: 11, top: 6, bottom: 6 })
+                .margin({ right: 8, bottom: 6 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.isMinimalPresetActive() ? Tokens.accent : Tokens.surface2)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  const turnOn: boolean = !this.isMinimalPresetActive();
+                  Haptics.toggle(turnOn);
+                  if (turnOn) {
+                    const spec: PlayerLayoutPresetSpec = buildPlayerLayoutPreset('minimal');
+                    this.mutatePlayerLayout((c: AppSettings) => {
+                      c.playerControlBarStyle = spec.controlBarStyle;
+                      c.playerLayout = clonePlayerControlLayout(spec.layout);
+                    });
+                    Toast.playerOk('已切换「极简播放」：80% 无底框轻量按键并精简顶底栏');
+                  } else {
+                    this.mutatePlayerLayout((c: AppSettings) => {
+                      c.playerControlBarStyle = 'clean';
+                      c.playerLayout = defaultPlayerControlLayout();
+                    });
+                    Toast.playerInfo('已恢复默认均衡播放布局');
+                  }
+                })
+            }
+          }.width('100%')
         }.width('100%')
 
         if (!this.isLive) {

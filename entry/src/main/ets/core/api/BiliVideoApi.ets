@@ -10,6 +10,7 @@ import {
   SubtitleCue,
   SubtitleTrackMeta,
   UploadedDynPic,
+  VideoBgmTrack,
   VideoCardItem,
   VideoDetailModel,
   VideoHighEnergy,
@@ -34,6 +35,7 @@ import {
 import { BangumiUserStatus, BiliBangumiApi } from './BiliBangumiApi';
 import { BiliCommentApi, CommentDialogPage, CommentFetchMeta, CommentThreadResult } from './BiliCommentApi';
 import { BiliLiveApi } from './BiliLiveApi';
+import { parseBgmTrackFromPlayerV2 } from './BiliMusicHelpers';
 import {
   BiliVideoActionApi,
   DealFavoriteResult,
@@ -83,6 +85,7 @@ export {
 export interface PlayerV2Meta {
   subtitles: SubtitleTrackMeta[];
   viewPoints: VideoViewPoint[];
+  bgmInfo?: VideoBgmTrack;
   lastPlayTimeMs?: number;
   lastPlayCid?: number;
   lastPlayCompleted?: boolean;
@@ -955,15 +958,18 @@ export class BiliVideoApi {
     const lastPlayCid: number = asNum(d['last_play_cid']);
     const opts: Record<string, Object> | null = asObj(d['options']);
     const is360Opt: boolean = opts !== null && (opts['is_360'] === true || asNum(opts['is_360']) === 1);
+    const parsedBgm: VideoBgmTrack | null = parseBgmTrackFromPlayerV2(d['bgm_info'], asNum(d['aid']), cid);
     const subLans: string[] = [];
     for (let i = 0; i < subs.length; i++) {
       subLans.push(subs[i].lan + '(' + subs[i].lanDoc + ')');
     }
     DiagLog.record('PLAYER', 'v2 meta bvid=' + bvid + ' cid=' + String(cid) + ' subs=' + String(subs.length) +
-      (subLans.length > 0 ? ('[' + subLans.join(',') + ']') : '') + ' vps=' + String(vps.length));
+      (subLans.length > 0 ? ('[' + subLans.join(',') + ']') : '') + ' vps=' + String(vps.length) +
+      (parsedBgm !== null ? (' bgm=' + parsedBgm.musicId) : ''));
     return {
       subtitles: subs,
       viewPoints: vps,
+      bgmInfo: parsedBgm !== null ? parsedBgm : undefined,
       lastPlayTimeMs: lastPlayTimeMs > 0 ? lastPlayTimeMs : 0,
       lastPlayCid: lastPlayCid > 0 ? lastPlayCid : 0,
       lastPlayCompleted: lastPlayCompleted ? true : undefined,

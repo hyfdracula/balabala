@@ -80,6 +80,9 @@ export struct RichEmoteText {
     if (kind === 'upower_qa' || kind === 'upower') {
       return $r('sys.symbol.bolt_fill');
     }
+    if (kind === 'music_detail') {
+      return $r('sys.symbol.music_fill');
+    }
     return $r('sys.symbol.link');
   }
 

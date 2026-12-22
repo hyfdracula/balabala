@@ -1,5 +1,11 @@
 import { AiCardBadge, AiContentLabel } from '../../common/AiContentLabel';
 import { ChargeContentLabel, ChargeCoverBadge } from '../../common/ChargeContentLabel';
+import {
+  CoverPubTimeBadge,
+  CoverPubTimePlan,
+  resolveCoverPubTimePlan,
+  SHOW_COVER_PUB_TIME_DEFAULT
+} from '../../common/CoverPubTimePolicy';
 import { FollowedUpLabel, TopLeftBadgePlan } from '../../common/FollowedUpLabel';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
@@ -70,6 +76,7 @@ export struct MorphVideoCard {
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('itemEnterAnim') itemEnterAnim: string = 'scale';
   @StorageLink('showRcmdReason') showRcmdReason: boolean = true;
+  @StorageLink(StorageKeys.SHOW_COVER_PUB_TIME) showCoverPubTime: boolean = SHOW_COVER_PUB_TIME_DEFAULT;
   @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
   @StorageLink('aiNoticeRev') aiNoticeRev: number = 0;
   @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
@@ -381,6 +388,22 @@ export struct MorphVideoCard {
 
   private secondaryBadgeText(): string {
     return this.topLeftBadgePlan().secondaryBadgeText;
+  }
+
+  private coverPubTimePlan(): CoverPubTimePlan {
+    return resolveCoverPubTimePlan({
+      enabled: this.showCoverPubTime,
+      pubdate: this.item.pubdate,
+      isLive: this.item.isLive,
+      allowCoverPubTime: true,
+      coverWidthVp: this.coverWidthVp(),
+      compactGrid: this.layoutMode === 'grid3',
+      isCompactCover: this.isCompactCoverOverlay()
+    });
+  }
+
+  private showBottomPubdateText(): boolean {
+    return !this.item.isLive && this.item.pubdate > 0 && !this.coverPubTimePlan().hideBottomDuplicate;
   }
 
   private isPortraitCard(): boolean {
@@ -1016,48 +1039,63 @@ export struct MorphVideoCard {
           .alignItems(VerticalAlign.Center)
           .hitTestBehavior(HitTestMode.None)
 
-          if (this.hasTopLeftOverlay()) {
+          if (this.hasTopLeftOverlay() || this.coverPubTimePlan().showOnCover) {
             Row({ space: this.layoutMode === 'grid3' ? 3 : 4 }) {
-              if (this.isChargeCard()) {
-                ChargeCoverBadge({
-                  compact: this.chargeChipCompact()
+              Row({ space: this.layoutMode === 'grid3' ? 3 : 4 }) {
+                if (this.isChargeCard()) {
+                  ChargeCoverBadge({
+                    compact: this.chargeChipCompact()
+                  })
+                }
+                if (this.showFollowChip()) {
+                  Text('已关注')
+                    .fontSize(this.followChipCompact() ? 8.5 : 9.5)
+                    .maxFontScale(1.15)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor('#FFFFFF')
+                    .padding(this.followChipCompact()
+                      ? { left: 4.5, right: 4.5, top: 1.5, bottom: 1.5 }
+                      : { left: 6, right: 6, top: 2, bottom: 2 })
+                    .borderRadius(this.followChipCompact() ? 4 : 6)
+                    .backgroundColor('#CCFB7299')
+                    .maxLines(1)
+                    .flexShrink(0)
+                }
+                if (this.secondaryBadgeText() !== '') {
+                  Text(this.secondaryBadgeText())
+                    .fontSize(9.5)
+                    .maxFontScale(1.18)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor('#FFFFFF')
+                    .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                    .borderRadius(6)
+                    .backgroundColor(this.showFollowChip() ? '#B3181A20' : '#CCFB7299')
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .constraintSize({ minWidth: 0 })
+                    .flexShrink(1)
+                }
+              }
+              .layoutWeight(1)
+              .constraintSize({ minWidth: 0 })
+              .alignItems(VerticalAlign.Center)
+              .clip(true)
+
+              if (this.coverPubTimePlan().showOnCover) {
+                CoverPubTimeBadge({
+                  text: this.coverPubTimePlan().text,
+                  compact: this.coverPubTimePlan().compact
                 })
               }
-              if (this.showFollowChip()) {
-                Text('已关注')
-                  .fontSize(this.followChipCompact() ? 8.5 : 9.5)
-                  .maxFontScale(1.15)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor('#FFFFFF')
-                  .padding(this.followChipCompact()
-                    ? { left: 4.5, right: 4.5, top: 1.5, bottom: 1.5 }
-                    : { left: 6, right: 6, top: 2, bottom: 2 })
-                  .borderRadius(this.followChipCompact() ? 4 : 6)
-                  .backgroundColor('#CCFB7299')
-                  .maxLines(1)
-                  .flexShrink(0)
-              }
-              if (this.secondaryBadgeText() !== '') {
-                Text(this.secondaryBadgeText())
-                  .fontSize(9.5)
-                  .maxFontScale(1.18)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor('#FFFFFF')
-                  .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                  .borderRadius(6)
-                  .backgroundColor(this.showFollowChip() ? '#B3181A20' : '#CCFB7299')
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .constraintSize({ minWidth: 0 })
-                  .flexShrink(1)
-              }
             }
-            .constraintSize({ maxWidth: Math.max(56, this.coverWidthVp() - (this.layoutMode === 'grid3' ? 8 : 12)) })
-            .alignItems(VerticalAlign.Center)
-            .position({
-              x: this.layoutMode === 'grid3' ? 4 : 6,
-              y: this.layoutMode === 'grid3' ? 4 : 6
+            .width('100%')
+            .padding({
+              left: this.layoutMode === 'grid3' ? 4 : 6,
+              right: this.layoutMode === 'grid3' ? 4 : 6,
+              top: this.layoutMode === 'grid3' ? 4 : 6
             })
+            .alignItems(VerticalAlign.Center)
+            .position({ x: 0, y: 0 })
             .hitTestBehavior(HitTestMode.None)
           }
         }
@@ -1134,8 +1172,8 @@ export struct MorphVideoCard {
                   ? (this.ownerDisplayName()
                     + (this.item.viewCount > 0 ? (' · ' + Format.count(this.item.viewCount) + '播放') : '')
                     + (!this.item.isLive && this.item.danmakuCount > 0 ? (' · ' + Format.count(this.item.danmakuCount) + '弹幕') : '')
-                    + (!this.item.isLive && this.item.pubdate > 0 ? (' · ' + Format.relativeTime(this.item.pubdate)) : ''))
-                  : (this.layoutMode === 'grid2' && !this.item.isLive && this.item.pubdate > 0
+                    + (this.showBottomPubdateText() ? (' · ' + Format.relativeTime(this.item.pubdate)) : ''))
+                  : (this.layoutMode === 'grid2' && this.showBottomPubdateText()
                     ? (this.ownerDisplayName() + ' · ' + Format.relativeTime(this.item.pubdate))
                     : this.ownerDisplayName())
               )
@@ -1145,7 +1183,7 @@ export struct MorphVideoCard {
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .layoutWeight(1)
 
-              if (this.layoutMode === 'list' && !this.item.isLive && this.item.viewCount <= 0 && this.item.danmakuCount <= 0 && this.item.pubdate > 0) {
+              if (this.layoutMode === 'list' && this.item.viewCount <= 0 && this.item.danmakuCount <= 0 && this.showBottomPubdateText()) {
                 Text(Format.relativeTime(this.item.pubdate))
                   .fontSize(11)
                   .fontColor(Tokens.dim2)
@@ -1190,7 +1228,7 @@ export struct MorphVideoCard {
                   .alignItems(VerticalAlign.Center)
                   .flexShrink(0)
                 }
-                if (this.item.pubdate > 0) {
+                if (this.showBottomPubdateText()) {
                   Text(Format.relativeTime(this.item.pubdate))
                     .fontSize(11)
                     .maxFontScale(1.18)

@@ -134,6 +134,7 @@ export struct PlayerFsOrientCtrlBtn {
   @Prop inScope: boolean = false;
   @Prop themeDark: boolean = false;
   @Prop materialQuality: string = 'exquisite';
+  @Prop minimalChrome: boolean = false;
   @StorageLink(StorageKeys.PLAYER_GLASS_TIER) playerGlassTier: PlayerGlassTier = PLAYER_GLASS_TIER_DEFAULT;
 
   onTap: () => void = () => {};
@@ -144,23 +145,25 @@ export struct PlayerFsOrientCtrlBtn {
         SymbolGlyph($r('sys.symbol.rectangle_portrait_rotate'))
           .fontSize(this.iconSize)
           .maxFontScale(1.15)
-          .fontColor([Mat.videoCtrlIcon(this.immersive, this.inScope, this.materialQuality, '#FFFFFF', undefined, this.playerGlassTier)])
+          .fontColor([this.minimalChrome ? '#FFFFFF' : Mat.videoCtrlIcon(this.immersive, this.inScope, this.materialQuality, '#FFFFFF', undefined, this.playerGlassTier)])
+          .symbolShadow(this.minimalChrome ? Mat.videoMinimalSymbolShadow() : Mat.videoNoShadow())
         Text(this.targetPortrait ? '竖屏' : '横屏')
           .fontSize(this.fontSize)
           .maxFontScale(1.15)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Mat.videoCtrlFg(this.immersive, this.inScope, this.materialQuality, '#FFFFFF', undefined, this.playerGlassTier))
+          .fontColor(this.minimalChrome ? '#FFFFFF' : Mat.videoCtrlFg(this.immersive, this.inScope, this.materialQuality, '#FFFFFF', undefined, this.playerGlassTier))
+          .textShadow(this.minimalChrome ? Mat.videoMinimalTextShadow() : Mat.videoNoShadow())
           .maxLines(1)
       }
       .id(this.btnId)
       .accessibilityText(this.targetPortrait ? '切换竖屏全屏' : '切换横屏全屏')
       .padding({ left: this.padH, right: this.padH, top: this.padV, bottom: this.padV })
       .borderRadius(Tokens.rPill)
-      .backgroundColor(Mat.videoCtrlBg(this.immersive, this.inScope, this.materialQuality, '#66000000'))
-      .backgroundEffect(Mat.videoCtrlEffect(this.immersive, this.inScope, this.materialQuality, undefined, false, this.playerGlassTier))
-      .border(Mat.videoCtrlBorder(this.immersive, this.inScope, this.materialQuality))
-      .shadow(Mat.videoCtrlShadow(this.immersive, this.inScope, this.materialQuality))
-      .systemMaterial(Mat.videoCtrl(this.immersive, true, this.inScope, this.themeDark, this.materialQuality, undefined, this.playerGlassTier))
+      .backgroundColor(this.minimalChrome ? Color.Transparent : Mat.videoCtrlBg(this.immersive, this.inScope, this.materialQuality, '#66000000'))
+      .backgroundEffect(this.minimalChrome ? undefined : Mat.videoCtrlEffect(this.immersive, this.inScope, this.materialQuality, undefined, false, this.playerGlassTier))
+      .border(this.minimalChrome ? { width: 0, color: Color.Transparent } : Mat.videoCtrlBorder(this.immersive, this.inScope, this.materialQuality))
+      .shadow(this.minimalChrome ? undefined : Mat.videoCtrlShadow(this.immersive, this.inScope, this.materialQuality))
+      .systemMaterial(this.minimalChrome ? Mat.empty() : Mat.videoCtrl(this.immersive, true, this.inScope, this.themeDark, this.materialQuality, undefined, this.playerGlassTier))
       .alignItems(VerticalAlign.Center)
       .flexShrink(0)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.93 })
@@ -172,18 +175,19 @@ export struct PlayerFsOrientCtrlBtn {
         SymbolGlyph($r('sys.symbol.rectangle_portrait_rotate'))
           .fontSize(this.iconSize)
           .maxFontScale(1.15)
-          .fontColor([Mat.videoCtrlIcon(this.immersive, this.inScope, this.materialQuality, '#FFFFFF', undefined, this.playerGlassTier)])
+          .fontColor([this.minimalChrome ? '#FFFFFF' : Mat.videoCtrlIcon(this.immersive, this.inScope, this.materialQuality, '#FFFFFF', undefined, this.playerGlassTier)])
+          .symbolShadow(this.minimalChrome ? Mat.videoMinimalSymbolShadow() : Mat.videoNoShadow())
       }
       .id(this.btnId)
       .accessibilityText(this.targetPortrait ? '切换竖屏全屏' : '切换横屏全屏')
       .width(this.btnSize)
       .height(this.btnSize)
       .borderRadius(this.btnSize / 2)
-      .backgroundColor(Mat.videoCtrlBg(this.immersive, this.inScope, this.materialQuality, '#66000000'))
-      .backgroundEffect(Mat.videoCtrlEffect(this.immersive, this.inScope, this.materialQuality, undefined, false, this.playerGlassTier))
-      .border(Mat.videoCtrlBorder(this.immersive, this.inScope, this.materialQuality))
-      .shadow(Mat.videoCtrlShadow(this.immersive, this.inScope, this.materialQuality))
-      .systemMaterial(Mat.videoCtrl(this.immersive, true, this.inScope, this.themeDark, this.materialQuality, undefined, this.playerGlassTier))
+      .backgroundColor(this.minimalChrome ? Color.Transparent : Mat.videoCtrlBg(this.immersive, this.inScope, this.materialQuality, '#66000000'))
+      .backgroundEffect(this.minimalChrome ? undefined : Mat.videoCtrlEffect(this.immersive, this.inScope, this.materialQuality, undefined, false, this.playerGlassTier))
+      .border(this.minimalChrome ? { width: 0, color: Color.Transparent } : Mat.videoCtrlBorder(this.immersive, this.inScope, this.materialQuality))
+      .shadow(this.minimalChrome ? undefined : Mat.videoCtrlShadow(this.immersive, this.inScope, this.materialQuality))
+      .systemMaterial(this.minimalChrome ? Mat.empty() : Mat.videoCtrl(this.immersive, true, this.inScope, this.themeDark, this.materialQuality, undefined, this.playerGlassTier))
       .flexShrink(0)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
       .onClick(() => {

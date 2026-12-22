@@ -1411,15 +1411,17 @@ struct Index {
         item: BiliLinkNavigator.buildSeedDynamic(link.dynamicId ?? '', '')
       };
       this.stack.pushPathByName('dynamic_detail', dynParam);
-    } else if (link.kind === 'upower_qa' || link.kind === 'upower') {
+    } else if (link.kind === 'upower_qa' || link.kind === 'upower' || link.kind === 'music_detail') {
       const targetUrl: string = (link.webUrl !== undefined && link.webUrl !== '') ? link.webUrl : link.sourceUri;
       if (targetUrl !== '') {
-        const qaTitle: string = link.kind === 'upower_qa'
-          ? ((link.qaId !== undefined && link.qaId !== '') ? '充电专属问答详情' : '充电专属问答')
-          : '充电专属';
+        const webTitle: string = link.kind === 'music_detail'
+          ? '音乐详情'
+          : (link.kind === 'upower_qa'
+            ? ((link.qaId !== undefined && link.qaId !== '') ? '充电专属问答详情' : '充电专属问答')
+            : '充电专属');
         const webParam: WebRouteParam = {
           url: targetUrl,
-          title: qaTitle,
+          title: webTitle,
           upMid: link.mid > 0 ? Math.floor(link.mid) : undefined,
           qaId: (link.qaId !== undefined && link.qaId !== '') ? link.qaId : undefined
         };
