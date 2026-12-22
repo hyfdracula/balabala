@@ -393,7 +393,14 @@ import {
   subReplySortStatusLabel,
   toggleIdInList,
   toggleSubReplyTimeSort,
-  buildCommentUpSpaceRoute
+  buildCommentUpSpaceRoute,
+  cloneCommentWithReplyDelta,
+  adjustCommentReplyCountInList,
+  buildSubDialogLocalSeed,
+  resolveSubDialogFirstPageOutcome,
+  mergeSubDialogRepliesPage,
+  findSubDialogAnchorScrollIndex,
+  formatSubDialogSubtitle
 } from '../entry/src/main/ets/core/comment/CommentThreadHelpers.ets';
 import {
   filterRelationUsersLocal,
@@ -436,6 +443,32 @@ import {
   resolveSubReplyPreviewSpacing,
   resolveSubReplyRootSpacing
 } from '../entry/src/main/ets/core/comment/CommentSpacingPolicy.ets';
+import {
+  COMMENT_COPY_DEFAULT,
+  COMMENT_COPY_OFF,
+  COMMENT_COPY_OPTIONS,
+  COMMENT_COPY_SELECT,
+  COMMENT_COPY_WHOLE,
+  COMMENT_LONG_PRESS_DURATION_MS,
+  COMMENT_TAP_GUARD_COOLDOWN_MS,
+  commentCopyModeLabel,
+  commentCopyModeShortLabel,
+  commentCopyModeSubtitle,
+  commentCopyModeToastFeedback,
+  createCommentTapGuardState,
+  markCommentCardTouchDown,
+  markCommentCardTouchFinish,
+  markCommentLongPressEnd,
+  markCommentLongPressStart,
+  markCommentTextCopied,
+  markCommentTextSelectionChange,
+  normalizeCommentCopyMode,
+  resetCommentTapGuard,
+  resolveCommentCopyToastText,
+  shouldBlockCommentCardTap,
+  shouldEnableCommentTextSelection,
+  shouldEnableWholeCommentLongPress
+} from '../entry/src/main/ets/core/comment/CommentCopyPolicy.ets';
 import { CommentThreadController } from '../entry/src/main/ets/core/comment/CommentThreadController.ets';
 import {
   computeLiveAnchorSubtitle,
@@ -990,6 +1023,7 @@ import {
   StoryCommentSheetHostState,
   storyComputeCommentStagePose,
   storyComputeSubReplyLayerStyle,
+  storyResolveCommentBackStep,
   storySheetBodyStartOffsetVp,
   storySheetBodyStartOpacity
 } from '../entry/src/main/ets/feature/story/StoryCommentMotion.ets';
@@ -23951,5 +23985,508 @@ describe('Suite 131: Sub-Reply Sheet Dismiss Anti-Reopen, Drag-Click Guard & Sto
     assert.equal(emojiRe.test(rulesSrc), false, 'PlayerWatchRules.ets must contain zero literal Emoji');
     assert.equal(emojiRe.test(playerSrc), false, 'PlayerPage.ets must contain zero literal Emoji');
     assert.equal(emojiRe.test(storyMotionSrc), false, 'StoryCommentMotion.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 132: Story Vertical Comments Sub-Reply Dialog ("查看对话"), Back-Step Stacking & Cross-Ticket Copy Fusion (#476 x #478)
+// ============================================================================
+describe('Suite 132: Story Vertical Comments Sub-Reply Dialog ("查看对话"), Back-Step Stacking & Cross-List Sync (#476)', () => {
+  const mkSub = (
+    rpid: string,
+    ctime: number,
+    parentRpid?: string,
+    dialogRpid?: string,
+    replyCount: number = 0
+  ) => ({
+    rpid,
+    oid: '10001',
+    type: 1,
+    mid: Number(rpid) || 1,
+    uname: 'user_' + rpid,
+    avatar: '',
+    level: 4,
+    content: 'msg_' + rpid,
+    likeCount: 0,
+    replyCount,
+    isLiked: false,
+    ctime,
+    location: '',
+    isTop: false,
+    isUpOwner: false,
+    subReplies: [],
+    isGoods: false,
+    rootRpid: '9000',
+    parentRpid,
+    dialogRpid
+  });
+
+  it('builds deterministic chronological local seeds and evaluates canViewSubDialog parity (#476)', () => {
+    const a = mkSub('101', 200, '9000', '101', 0);
+    const b = mkSub('102', 300, '101', '101', 0);
+    const c = mkSub('103', 150, '9000', '103', 0);
+    const d = mkSub('104', 250, '102', '101', 0);
+    const subs = [b, c, d, a];
+
+    assert.equal(canViewSubDialog(a, '9000', subs), true);
+    assert.equal(canViewSubDialog(b, '9000', subs), true);
+    assert.equal(canViewSubDialog(d, '9000', subs), true);
+    assert.equal(canViewSubDialog(c, '9000', subs), false);
+
+    const dlgId = resolveCommentDialogId(d, '9000');
+    assert.equal(dlgId, '101');
+
+    const seed = buildSubDialogLocalSeed(subs, d, dlgId);
+    assert.deepEqual(seed.map((x) => x.rpid), ['101', '104', '102']);
+
+    const remoteTarget = mkSub('105', 220, '101', '101', 0);
+    const seedWithRemote = buildSubDialogLocalSeed([b, a], remoteTarget, '101');
+    assert.deepEqual(seedWithRemote.map((x) => x.rpid), ['101', '105', '102']);
+  });
+
+  it('resolves first-page fallback, pagination merge, anchor scroll index & subtitle accurately (#476)', () => {
+    const t0 = mkSub('201', 100, '9000', '201');
+    const t1 = mkSub('202', 200, '201', '201');
+    const t2 = mkSub('203', 300, '202', '201');
+    const t3 = mkSub('204', 400, '203', '201');
+    const t4 = mkSub('205', 500, '204', '201');
+
+    const okRes = resolveSubDialogFirstPageOutcome([t0], [t0, t1, t2], true, t1, false);
+    assert.equal(okRes.useServerMeta, true);
+    assert.deepEqual(okRes.items.map((x) => x.rpid), ['201', '202', '203']);
+
+    const failWithSeed = resolveSubDialogFirstPageOutcome([t0, t1], [], false, t1, false);
+    assert.equal(failWithSeed.useServerMeta, false);
+    assert.deepEqual(failWithSeed.items.map((x) => x.rpid), ['201', '202']);
+
+    const failNoSeed = resolveSubDialogFirstPageOutcome([], [], false, t1, false);
+    assert.deepEqual(failNoSeed.items.map((x) => x.rpid), ['202']);
+    const failBlocked = resolveSubDialogFirstPageOutcome([], [], false, t1, true);
+    assert.deepEqual(failBlocked.items, []);
+
+    const m1 = mergeSubDialogRepliesPage([t0, t1], [t1, t2, t3], 2, 4, 'off_4', true);
+    assert.deepEqual(m1.merged.map((x) => x.rpid), ['201', '202', '203', '204']);
+    assert.equal(m1.added, 2);
+    assert.equal(m1.nextMinFloor, 4);
+    assert.equal(m1.nextOffset, 'off_4');
+    assert.equal(m1.hasMore, true);
+
+    const mDup = mergeSubDialogRepliesPage(m1.merged, [t2, t3], 4, 3, 'off_dup', true);
+    assert.equal(mDup.added, 0);
+    assert.equal(mDup.nextMinFloor, 4);
+    assert.equal(mDup.hasMore, false);
+
+    const mEmpty = mergeSubDialogRepliesPage(m1.merged, [], 4, 5, '', true);
+    assert.equal(mEmpty.hasMore, false);
+
+    assert.equal(findSubDialogAnchorScrollIndex([t0, t1, t2, t3, t4], '203', 1, 3), -1);
+    assert.equal(findSubDialogAnchorScrollIndex([t0, t1, t2, t3, t4], '204', 1, 3), 4);
+    assert.equal(findSubDialogAnchorScrollIndex([t0, t1, t2, t3, t4], '205', 1, 3), 5);
+    assert.equal(findSubDialogAnchorScrollIndex([t0, t1, t2, t3, t4], '999', 1, 3), -1);
+
+    assert.equal(formatSubDialogSubtitle(0, false), '楼中楼完整对话');
+    assert.equal(formatSubDialogSubtitle(6, false), '共 6 条对话 · 按时间正序');
+    assert.equal(formatSubDialogSubtitle(20, true), '共 20+ 条对话 · 按时间正序');
+  });
+
+  it('layers Story comment back-step strictly as subEmote > subDialog > subPanel > mainEmote > dismiss (#476)', () => {
+    assert.equal(storyResolveCommentBackStep(true, true, true, true), 'close_sub_emote');
+    assert.equal(storyResolveCommentBackStep(true, false, true, true), 'close_sub_dialog');
+    assert.equal(storyResolveCommentBackStep(true, false, false, true), 'close_sub_panel');
+    assert.equal(storyResolveCommentBackStep(false, false, false, true), 'close_main_emote');
+    assert.equal(storyResolveCommentBackStep(false, false, false, false), 'dismiss_sheet');
+  });
+
+  it('guards StoryCommentSheet & StorySubDialogView wiring, #478 CommentCopyPolicy fusion, cleanup hooks, and zero Emoji (#476 x #478)', () => {
+    const sheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryCommentSheet.ets'), 'utf8');
+    const dialogSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StorySubDialogView.ets'), 'utf8');
+    const helpersSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/comment/CommentThreadHelpers.ets'), 'utf8');
+    const motionSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryCommentMotion.ets'), 'utf8');
+
+    assert.equal(sheetSrc.includes('canViewSubDialog('), true);
+    assert.equal(sheetSrc.includes('resolveCommentDialogId('), true);
+    assert.equal(sheetSrc.includes('BiliVideoApi.fetchSubCommentDialog('), true);
+    assert.equal(sheetSrc.includes('story_sub_view_dialog_btn_'), true);
+    assert.equal(sheetSrc.includes("'story_sub_dialog_back_btn'"), true);
+    assert.equal(sheetSrc.includes('StorySubDialogView({'), true);
+    assert.equal(sheetSrc.includes('storyResolveCommentBackStep('), true);
+    assert.equal(sheetSrc.includes('clearSubDialogScrollTimer()'), true);
+    assert.equal(sheetSrc.includes('resetSubDialogState()'), true);
+    assert.equal(sheetSrc.includes('toggleSubOrDialogLike('), true);
+
+    assert.equal(dialogSrc.includes("id('story_sub_dialog_list')"), true);
+    assert.equal(dialogSrc.includes("id('story_dlg_like_btn_' + dc.rpid)"), true);
+    assert.equal(dialogSrc.includes("id('story_dlg_reply_btn_' + dc.rpid)"), true);
+    assert.equal(dialogSrc.includes("id('story_dlg_block_btn_' + dc.rpid)"), true);
+    assert.equal(dialogSrc.includes("id('story_dlg_delete_btn_' + dc.rpid)"), true);
+    // Cross-ticket #476 x #478 fusion: StorySubDialogView must honor CommentCopyPolicy instead of hardcoded long-press
+    assert.equal(dialogSrc.includes('StorageKeys.COMMENT_COPY_MODE'), true);
+    assert.equal(dialogSrc.includes('shouldEnableCommentTextSelection(this.commentCopyMode)'), true);
+    assert.equal(dialogSrc.includes('shouldEnableWholeCommentLongPress(this.commentCopyMode)'), true);
+    assert.equal(dialogSrc.includes('GestureControl.GestureType.LONG_PRESS_GESTURE'), true);
+    assert.equal(dialogSrc.includes("resolveCommentCopyToastText('dialog')"), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(sheetSrc), false, 'StoryCommentSheet.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(dialogSrc), false, 'StorySubDialogView.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(helpersSrc), false, 'CommentThreadHelpers.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(motionSrc), false, 'StoryCommentMotion.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 133: Comment Long-Press Copy & Roaming-Style Free Text Selection (#478)
+// ============================================================================
+describe('Suite 133: Comment Long-Press Copy & Roaming-Style Free Text Selection (#478)', () => {
+  it('normalizes comment copy modes, enforces default backward compatibility, and maps mutually exclusive gesture/selection flags', () => {
+    assert.equal(COMMENT_COPY_DEFAULT, COMMENT_COPY_WHOLE);
+    assert.equal(COMMENT_COPY_OPTIONS.length, 3);
+    assert.equal(COMMENT_LONG_PRESS_DURATION_MS, 420);
+
+    assert.equal(normalizeCommentCopyMode(undefined), COMMENT_COPY_WHOLE);
+    assert.equal(normalizeCommentCopyMode(null), COMMENT_COPY_WHOLE);
+    assert.equal(normalizeCommentCopyMode(''), COMMENT_COPY_WHOLE);
+    assert.equal(normalizeCommentCopyMode('invalid_mode'), COMMENT_COPY_WHOLE);
+    assert.equal(normalizeCommentCopyMode('whole'), COMMENT_COPY_WHOLE);
+    assert.equal(normalizeCommentCopyMode('select'), COMMENT_COPY_SELECT);
+    assert.equal(normalizeCommentCopyMode('off'), COMMENT_COPY_OFF);
+
+    assert.equal(shouldEnableWholeCommentLongPress('whole'), true);
+    assert.equal(shouldEnableCommentTextSelection('whole'), false);
+    assert.equal(commentCopyModeShortLabel('whole'), '整条复制');
+    assert.equal(commentCopyModeLabel('whole').includes('整条快速复制'), true);
+    assert.equal(commentCopyModeSubtitle('whole').includes('自由选字'), true);
+    assert.equal(commentCopyModeToastFeedback('whole').includes('整条快速复制'), true);
+
+    assert.equal(shouldEnableWholeCommentLongPress('select'), false);
+    assert.equal(shouldEnableCommentTextSelection('select'), true);
+    assert.equal(commentCopyModeShortLabel('select'), '自由选字');
+    assert.equal(commentCopyModeLabel('select').includes('漫游'), true);
+    assert.equal(commentCopyModeSubtitle('select').includes('自由选字'), true);
+    assert.equal(commentCopyModeToastFeedback('select').includes('自由选字'), true);
+
+    assert.equal(shouldEnableWholeCommentLongPress('off'), false);
+    assert.equal(shouldEnableCommentTextSelection('off'), false);
+    assert.equal(commentCopyModeShortLabel('off'), '关闭');
+    assert.equal(commentCopyModeLabel('off'), '关闭');
+    assert.equal(commentCopyModeSubtitle('off').includes('已关闭'), true);
+    assert.equal(commentCopyModeToastFeedback('off').includes('已关闭'), true);
+
+    assert.equal(resolveCommentCopyToastText('main'), '已复制评论内容');
+    assert.equal(resolveCommentCopyToastText('sub'), '已复制回复内容');
+    assert.equal(resolveCommentCopyToastText('dialog'), '已复制对话内容');
+    assert.equal(resolveCommentCopyToastText('root'), '已复制楼主评论');
+  });
+
+  it('prevents accidental sub-reply tap-through on >1s long-press holds and during/after free text selection (#478)', () => {
+    const g = createCommentTapGuardState();
+    assert.equal(shouldBlockCommentCardTap(g, 1000), false);
+
+    markCommentCardTouchDown(g);
+    markCommentLongPressStart(g, 1420);
+    assert.equal(shouldBlockCommentCardTap(g, 2000), true);
+    assert.equal(shouldBlockCommentCardTap(g, 2499), true);
+    markCommentCardTouchFinish(g, 2500);
+    assert.equal(shouldBlockCommentCardTap(g, 2503), true);
+    assert.equal(shouldBlockCommentCardTap(g, 2500 + COMMENT_TAP_GUARD_COOLDOWN_MS - 1), true);
+    assert.equal(shouldBlockCommentCardTap(g, 2500 + COMMENT_TAP_GUARD_COOLDOWN_MS), false);
+
+    markCommentCardTouchDown(g);
+    markCommentCardTouchFinish(g, 3200);
+    assert.equal(shouldBlockCommentCardTap(g, 3203), false);
+
+    markCommentLongPressStart(g, 4000);
+    markCommentLongPressEnd(g, 4100);
+    assert.equal(shouldBlockCommentCardTap(g, 4120), true);
+    assert.equal(shouldBlockCommentCardTap(g, 4100 + COMMENT_TAP_GUARD_COOLDOWN_MS), false);
+
+    markCommentTextSelectionChange(g, true, 5000);
+    assert.equal(shouldBlockCommentCardTap(g, 9000), true);
+    markCommentTextSelectionChange(g, false, 9500);
+    assert.equal(shouldBlockCommentCardTap(g, 9520), true);
+    assert.equal(shouldBlockCommentCardTap(g, 9500 + COMMENT_TAP_GUARD_COOLDOWN_MS), false);
+
+    markCommentTextSelectionChange(g, true, 11000);
+    markCommentTextCopied(g, 12000);
+    assert.equal(g.textSelecting, false);
+    assert.equal(shouldBlockCommentCardTap(g, 12100), true);
+    assert.equal(shouldBlockCommentCardTap(g, 12000 + COMMENT_TAP_GUARD_COOLDOWN_MS), false);
+
+    markCommentLongPressStart(g, 15000);
+    markCommentTextSelectionChange(g, true, 15000);
+    resetCommentTapGuard(g);
+    assert.equal(shouldBlockCommentCardTap(g, 15010), false);
+
+    assert.equal(playerShouldRejectPanelSwipeGesture({
+      subSheetOpen: false,
+      subSheetDismissing: false,
+      anySheetOpen: false,
+      commentTextSelecting: true
+    }), true);
+    assert.equal(playerShouldRejectPanelSwipeGesture({
+      subSheetOpen: false,
+      subSheetDismissing: false,
+      anySheetOpen: false,
+      commentTextSelecting: false
+    }), false);
+  });
+
+  it('classifies commentCopyMode strictly in filter domain and registers searchable SettingsRegistry entry (#478)', () => {
+    assert.equal(classifyPrefsFieldDomain('commentCopyMode'), 'filter');
+    const changed = computeChangedPrefsDomains(
+      { commentCopyMode: 'whole' },
+      { commentCopyMode: 'select' }
+    );
+    assert.equal(changed.filter, true);
+    assert.equal(changed.appearance, false);
+    assert.equal(changed.danmaku, false);
+    assert.equal(changed.playback, false);
+    assert.equal(changed.general, false);
+    assert.equal(changed.upRemarks, false);
+
+    const item = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_comment_copy_mode');
+    assert.ok(item !== undefined, 'sr_comment_copy_mode must be registered in SettingsRegistry');
+    assert.equal(item!.route, 'settings_dyn_comment');
+    assert.equal(item!.anchorId, 'comment_ui');
+    assert.ok(matchSettingsSearchRank(item!, '长按复制', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(item!, '自由复制', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(item!, '漫游', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(item!, '评论复制', false, false) > 0);
+  });
+
+  it('enforces full PrefsStore closed-loop, 6-surface + StorySubDialog wiring, gesture arbitration, and zero Emoji (#478)', () => {
+    const readRepo = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+
+    const policySrc = readRepo('entry/src/main/ets/core/comment/CommentCopyPolicy.ets');
+    const keysSrc = readRepo('entry/src/main/ets/common/StorageKeys.ets');
+    const prefsSrc = readRepo('entry/src/main/ets/core/storage/PrefsStore.ets');
+    const backupSrc = readRepo('entry/src/main/ets/core/storage/PrefsBackupHelper.ets');
+    const settingsSrc = readRepo('entry/src/main/ets/feature/settings/SettingsDynCommentPage.ets');
+    const richSrc = readRepo('entry/src/main/ets/common/RichEmoteText.ets');
+    const previewSrc = readRepo('entry/src/main/ets/common/SubReplyPreviewCard.ets');
+    const rootSrc = readRepo('entry/src/main/ets/common/SubReplyRootBlock.ets');
+    const playerTabSrc = readRepo('entry/src/main/ets/feature/player/PlayerCommentTab.ets');
+    const playerPageSrc = readRepo('entry/src/main/ets/feature/player/PlayerPage.ets');
+    const playerSubSrc = readRepo('entry/src/main/ets/feature/player/PlayerSubReplySheet.ets');
+    const storySrc = readRepo('entry/src/main/ets/feature/story/StoryCommentSheet.ets');
+    const storyDlgSrc = readRepo('entry/src/main/ets/feature/story/StorySubDialogView.ets');
+    const dynDetailSrc = readRepo('entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets');
+    const dynTabSrc = readRepo('entry/src/main/ets/feature/dynamic/DynamicTabPage.ets');
+    const articleSrc = readRepo('entry/src/main/ets/feature/article/ArticleDetailPage.ets');
+    const msgSrc = readRepo('entry/src/main/ets/feature/mine/MessagesPage.ets');
+
+    assert.equal(keysSrc.includes("COMMENT_COPY_MODE: string = 'commentCopyMode'"), true);
+    assert.equal(prefsSrc.includes('commentCopyMode: CommentCopyMode;'), true);
+    assert.equal(prefsSrc.includes('commentCopyMode: COMMENT_COPY_DEFAULT,'), true);
+    assert.equal(prefsSrc.includes("out.commentCopyMode = normalizeCommentCopyMode(mergeStr('commentCopyMode', def.commentCopyMode));"), true);
+    assert.equal(prefsSrc.includes('next.commentCopyMode = normalizeCommentCopyMode(next.commentCopyMode);'), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.COMMENT_COPY_MODE, normalizeCommentCopyMode(cfg.commentCopyMode));'), true);
+    assert.equal(backupSrc.includes("'commentCopyMode'"), true);
+    assert.equal(settingsSrc.includes("'settings_comment_copy_mode_row'"), true);
+    assert.equal(settingsSrc.includes("'settings_comment_copy_mode_sheet'"), true);
+
+    assert.equal(richSrc.includes('@Prop copyable: boolean = false;'), true);
+    assert.equal(richSrc.includes('CopyOptions.LocalDevice : CopyOptions.None'), true);
+    assert.equal(richSrc.includes('TextSelectableMode.SELECTABLE_UNFOCUSABLE'), true);
+    assert.equal(richSrc.includes('.draggable(false)'), true);
+    assert.equal(richSrc.includes('.onTextSelectionChange('), true);
+    assert.equal(richSrc.includes('.onCopy('), true);
+    assert.equal(previewSrc.includes('copyable:'), false, 'SubReplyPreviewCard compact summary must stay non-copyable');
+
+    for (const [label, src] of [
+      ['SubReplyRootBlock', rootSrc],
+      ['PlayerCommentTab', playerTabSrc],
+      ['PlayerSubReplySheet', playerSubSrc],
+      ['StoryCommentSheet', storySrc],
+      ['StorySubDialogView', storyDlgSrc],
+      ['DynamicDetailPage', dynDetailSrc],
+      ['DynamicTabPage', dynTabSrc],
+      ['ArticleDetailPage', articleSrc],
+      ['MessagesPage', msgSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(src.includes('StorageKeys.COMMENT_COPY_MODE'), true, `${label} must subscribe StorageKeys.COMMENT_COPY_MODE`);
+      assert.equal(src.includes('shouldEnableCommentTextSelection(this.commentCopyMode)'), true, `${label} must bind RichEmoteText copyable to policy`);
+      assert.equal(src.includes('shouldEnableWholeCommentLongPress(this.commentCopyMode)'), true, `${label} must gate whole-comment long-press via policy`);
+      assert.equal(src.includes('GestureControl.GestureType.LONG_PRESS_GESTURE'), true, `${label} must reject non-builtin LongPressGesture when not in whole mode`);
+    }
+
+    for (const [label, src] of [
+      ['PlayerCommentTab', playerTabSrc],
+      ['StoryCommentSheet', storySrc],
+      ['DynamicDetailPage', dynDetailSrc],
+      ['ArticleDetailPage', articleSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(src.includes('shouldBlockCommentCardTap(this.copyTapGuard'), true, `${label} must guard card click against long-press/selection`);
+      assert.equal(src.includes('markCommentCardTouchFinish(this.copyTapGuard'), true, `${label} must settle longPressActive on TouchType.Up/Cancel instead of premature LongPressGesture.onActionEnd`);
+    }
+
+    assert.equal(playerPageSrc.includes('commentTextSelecting: this.commentTextSelecting'), true);
+    const resetSelMatches = playerPageSrc.match(/this\.commentTextSelecting = false;/g) ?? [];
+    assert.ok(resetSelMatches.length >= 3, 'PlayerPage must reset commentTextSelecting on disappear, transient gesture reset, and comment reload');
+    assert.equal(storySrc.includes('this.commentTextSelecting'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [label, src] of [
+      ['CommentCopyPolicy', policySrc],
+      ['RichEmoteText', richSrc],
+      ['SubReplyRootBlock', rootSrc],
+      ['PlayerCommentTab', playerTabSrc],
+      ['PlayerSubReplySheet', playerSubSrc],
+      ['StoryCommentSheet', storySrc],
+      ['StorySubDialogView', storyDlgSrc],
+      ['SettingsDynCommentPage', settingsSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, `${label} must contain zero literal Emoji`);
+    }
+  });
+});
+
+// ============================================================================
+// Suite 134: Outer Sub-Reply Preview Footer Visibility & Cross-Host Delete Sync (#489)
+// ============================================================================
+describe('Suite 134: Outer Sub-Reply Preview Footer Visibility When All Replies Already Shown & Delete Sync (#489)', () => {
+  const mkSub = (rpid: string, content: string, extra: Partial<CommentItem> = {}): CommentItem => ({
+    rpid,
+    oid: '489001',
+    type: 1,
+    mid: 2000 + Number(rpid),
+    uname: '用户' + rpid,
+    avatar: '',
+    level: 4,
+    content,
+    likeCount: 0,
+    replyCount: 0,
+    isLiked: false,
+    ctime: 1730000000,
+    location: '广东',
+    isTop: false,
+    isUpOwner: false,
+    subReplies: [],
+    ...extra
+  });
+
+  it('hides redundant footer entry link when all replies are already shown in previewItems and preserves it when more replies remain (#489)', () => {
+    const s1 = mkSub('1', '你只是怕了');
+    const s2 = mkSub('2', '@依古尤 @辞安91136767 @贺贺贺贺');
+    const s2Dup = mkSub('2', '重复项');
+    const s3 = mkSub('3', '第三条回复');
+    const sUp = mkSub('4', 'UP主回复', { mid: 777, isUpOwner: true });
+
+    const pEmpty = resolveSubReplyPreviewPlan([], 0, 2, false, 777);
+    assert.equal(pEmpty.visible, false);
+    assert.equal(pEmpty.showEntryLink, false);
+
+    const p1of1 = resolveSubReplyPreviewPlan([s1], 1, 2, false, 777);
+    assert.equal(p1of1.visible, true);
+    assert.equal(p1of1.hasPreviewItems, true);
+    assert.equal(p1of1.previewItems.length, 1);
+    assert.equal(p1of1.showEntryLink, false);
+    assert.equal(p1of1.entryLabel, '共 1 条回复');
+
+    const p2of2 = resolveSubReplyPreviewPlan([s1, s2], 2, 2, false, 777);
+    assert.equal(p2of2.visible, true);
+    assert.equal(p2of2.hasPreviewItems, true);
+    assert.equal(p2of2.previewItems.length, 2);
+    assert.equal(p2of2.showEntryLink, false);
+    assert.equal(p2of2.entryLabel, '共 2 条回复');
+
+    const p2of2Up = resolveSubReplyPreviewPlan([s1, sUp], 2, 2, true, 777);
+    assert.equal(p2of2Up.showEntryLink, false);
+    assert.equal(p2of2Up.upReplied, true);
+    assert.equal(p2of2Up.entryLabel, 'UP主等人共 2 条回复');
+
+    const p2of3 = resolveSubReplyPreviewPlan([s1, s2, s3], 3, 2, false, 777);
+    assert.equal(p2of3.previewItems.length, 2);
+    assert.equal(p2of3.totalCount, 3);
+    assert.equal(p2of3.showEntryLink, true);
+    assert.equal(p2of3.entryLabel, '共 3 条回复');
+
+    const p3of3 = resolveSubReplyPreviewPlan([s1, s2, s3], 3, 3, false, 777);
+    assert.equal(p3of3.previewItems.length, 3);
+    assert.equal(p3of3.showEntryLink, false);
+
+    const p3of4 = resolveSubReplyPreviewPlan([s1, s2, s3], 4, 3, false, 777);
+    assert.equal(p3of4.previewItems.length, 3);
+    assert.equal(p3of4.showEntryLink, true);
+
+    const p1of2 = resolveSubReplyPreviewPlan([s1], 2, 2, false, 777);
+    assert.equal(p1of2.previewItems.length, 1);
+    assert.equal(p1of2.showEntryLink, true);
+
+    const pDedup1of2 = resolveSubReplyPreviewPlan([s2, s2Dup], 2, 2, false, 777);
+    assert.equal(pDedup1of2.previewItems.length, 1);
+    assert.equal(pDedup1of2.showEntryLink, true);
+
+    const pOff = resolveSubReplyPreviewPlan([s1, s2], 2, 0, false, 777);
+    assert.equal(pOff.visible, true);
+    assert.equal(pOff.hasPreviewItems, false);
+    assert.equal(pOff.showEntryLink, true);
+    assert.equal(pOff.entryLabel, '共 2 条回复');
+
+    const pNoSubs = resolveSubReplyPreviewPlan([], 2, 2, false, 777);
+    assert.equal(pNoSubs.visible, true);
+    assert.equal(pNoSubs.hasPreviewItems, false);
+    assert.equal(pNoSubs.showEntryLink, true);
+
+    const pLag2 = resolveSubReplyPreviewPlan([s1, s2], 0, 2, false, 777);
+    assert.equal(pLag2.totalCount, 2);
+    assert.equal(pLag2.previewItems.length, 2);
+    assert.equal(pLag2.showEntryLink, false);
+  });
+
+  it('decrements outer replyCount and prunes deleted subReply across hosts so showEntryLink stays live (#489 elevation)', () => {
+    const s1 = mkSub('10', '回复一');
+    const s2 = mkSub('11', '回复二');
+    const s3 = mkSub('12', '回复三');
+    const root = mkSub('900', '主评论', { replyCount: 3, subReplies: [s1, s2, s3] });
+    const other = mkSub('901', '另一条', { replyCount: 0, subReplies: [] });
+
+    const beforePlan = resolveSubReplyPreviewPlan(root.subReplies, root.replyCount, 2, false, 0);
+    assert.equal(beforePlan.showEntryLink, true);
+
+    // Deleting s3 drops replyCount 3 -> 2 and prunes s3 from subReplies -> all 2 remaining replies now fit in preview -> footer hides!
+    const updatedList = adjustCommentReplyCountInList([root, other], '900', -1, '12');
+    assert.notEqual(updatedList, [root, other]);
+    assert.equal(updatedList[0].replyCount, 2);
+    assert.deepEqual(updatedList[0].subReplies.map((x) => x.rpid), ['10', '11']);
+    const afterPlan = resolveSubReplyPreviewPlan(updatedList[0].subReplies, updatedList[0].replyCount, 2, false, 0);
+    assert.equal(afterPlan.showEntryLink, false);
+
+    // Unmatched rootRpid returns same list reference without cloning
+    const untouched = adjustCommentReplyCountInList(updatedList, 'missing', -1, '10');
+    assert.equal(untouched, updatedList);
+    // Floor at 0
+    const floored = cloneCommentWithReplyDelta(other, -5, '');
+    assert.equal(floored.replyCount, 0);
+  });
+
+  it('guards SubReplyPreviewCard footer rendering and cross-host sub-reply delete sync with zero Emoji (#489)', () => {
+    const cardSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/SubReplyPreviewCard.ets'), 'utf8');
+    const helpersSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/comment/CommentThreadHelpers.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryCommentSheet.ets'), 'utf8');
+    const dynSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets'), 'utf8');
+    const artSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/article/ArticleDetailPage.ets'), 'utf8');
+    const playerHelpersSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPureHelpers.ets'), 'utf8');
+
+    assert.equal(helpersSrc.includes('showEntryLink: boolean;'), true, 'SubReplyPreviewPlan must expose showEntryLink');
+    assert.equal(helpersSrc.includes('const showEntryLink: boolean = totalCount > previewItems.length;'), true,
+      'showEntryLink must be computed from totalCount > previewItems.length');
+    assert.equal(cardSrc.includes('if (this.resolvePlan().showEntryLink) {'), true,
+      'SubReplyPreviewCard must guard footer entry row on showEntryLink');
+    assert.equal(cardSrc.includes("this.idPrefix + '_sub_entry_' + this.rootRpid"), true,
+      'SubReplyPreviewCard footer entry row must carry stable scoped id');
+    assert.equal(cardSrc.includes('this.triggerOpen();'), true,
+      'SubReplyPreviewCard container must remain clickable to open full sub-reply sheet');
+
+    // Cross-host delete sync elevation
+    assert.equal(storySrc.includes('adjustCommentReplyCountInList(this.hotFeed.comments'), true);
+    assert.equal(storySrc.includes('adjustCommentReplyCountInList(this.timeFeed.comments'), true);
+    assert.equal(dynSrc.includes('adjustCommentReplyCountInList(this.comments, root.rpid, -1, c.rpid)'), true);
+    assert.equal(artSrc.includes('adjustCommentReplyCountInList(this.comments, root.rpid, -1, c.rpid)'), true);
+    assert.equal(playerHelpersSrc.includes('cloneCommentWithReplyDelta(cur, delta, removeSubRpid, markUpReplied)'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(cardSrc), false, 'SubReplyPreviewCard.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(helpersSrc), false, 'CommentThreadHelpers.ets must contain zero literal Emoji');
   });
 });

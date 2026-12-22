@@ -58,6 +58,12 @@ import {
   FlatCommentSpacingMetrics,
   resolveFlatCommentSpacing
 } from '../../core/comment/CommentSpacingPolicy';
+import {
+  COMMENT_LONG_PRESS_DURATION_MS,
+  resolveCommentCopyToastText,
+  shouldEnableCommentTextSelection,
+  shouldEnableWholeCommentLongPress
+} from '../../core/comment/CommentCopyPolicy';
 import { buildCommentUpSpaceRoute, SUB_REPLY_SORT_DEFAULT } from '../../core/comment/CommentThreadHelpers';
 import { HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
 import { BiliHttp } from '../../core/net/BiliHttp';
@@ -315,6 +321,7 @@ export struct MessagesPage {
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
+  @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
   @StorageLink('filterRev') @Watch('onFilterSettingsRev') filterRev: number = 0;
   @StorageLink('msgUnreadWhisper') unreadWhisper: number = 0;
   @StorageLink('msgUnreadReply') unreadReply: number = 0;
@@ -1549,6 +1556,7 @@ export struct MessagesPage {
                     lineHeightVal: 20,
                     enableLinks: true,
                     jumpLinks: c.jumpLinks ?? [],
+                    copyable: shouldEnableCommentTextSelection(this.commentCopyMode),
                     onLinkClick: (link: CommentJumpLink) => {
                       void BiliLinkNavigator.open({
                         stack: this.stack,
@@ -1658,6 +1666,26 @@ export struct MessagesPage {
               })
               .backgroundColor(this.threadHighlightRpid !== '' && c.rpid === this.threadHighlightRpid ? Tokens.accentSoft : Color.Transparent)
               .alignItems(VerticalAlign.Top)
+              .onGestureRecognizerJudgeBegin((_ev: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
+                if (!current.isBuiltIn() && current.getType() === GestureControl.GestureType.LONG_PRESS_GESTURE) {
+                  return shouldEnableWholeCommentLongPress(this.commentCopyMode)
+                    ? GestureJudgeResult.CONTINUE
+                    : GestureJudgeResult.REJECT;
+                }
+                return GestureJudgeResult.CONTINUE;
+              })
+              .parallelGesture(
+                LongPressGesture({ repeat: false, duration: COMMENT_LONG_PRESS_DURATION_MS })
+                  .onAction(() => {
+                    if (!shouldEnableWholeCommentLongPress(this.commentCopyMode)) {
+                      return;
+                    }
+                    if (Format.copyText(c.content)) {
+                      Haptics.success();
+                      Toast.ok(resolveCommentCopyToastText('sub'));
+                    }
+                  })
+              )
             }
           }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.threadHighlightRpid === c.rpid ? 'hl' : ''))
 

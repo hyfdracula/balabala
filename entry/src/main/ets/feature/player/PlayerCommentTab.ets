@@ -17,6 +17,21 @@ import {
   PlayerCommentSpacingMetrics,
   resolvePlayerCommentSpacing
 } from '../../core/comment/CommentSpacingPolicy';
+import {
+  COMMENT_LONG_PRESS_DURATION_MS,
+  CommentTapGuardState,
+  createCommentTapGuardState,
+  markCommentCardTouchDown,
+  markCommentCardTouchFinish,
+  markCommentLongPressEnd,
+  markCommentLongPressStart,
+  markCommentTextCopied,
+  markCommentTextSelectionChange,
+  resetCommentTapGuard,
+  shouldBlockCommentCardTap,
+  shouldEnableCommentTextSelection,
+  shouldEnableWholeCommentLongPress
+} from '../../core/comment/CommentCopyPolicy';
 import { buildSubReplyPreviewStateSig, deduplicateRowKeys } from '../../core/comment/CommentThreadHelpers';
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { BiliHttp } from '../../core/net/BiliHttp';
@@ -266,6 +281,7 @@ export struct PlayerCommentTabView {
   onOpenSubReplies: (c: CommentItem) => void = () => {};
   onTapCommentCard: (c: CommentItem) => void = () => {};
   onLongPressCopyComment: (c: CommentItem) => void = () => {};
+  onTextSelectionActiveChange: (active: boolean) => void = () => {};
   onListTouch: (ev: TouchEvent) => void = () => {};
   onListWillScroll: (scrollOffset: number, scrollSource: ScrollSource) => void = () => {};
   onListReachStart: () => void = () => {};
@@ -275,9 +291,11 @@ export struct PlayerCommentTabView {
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
+  @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
   @State private lastJumpedRpid: string = '';
   @State private lastJumpedSec: number = -1;
   private commentSource: ArrayDataSource<PlayerCommentRow> = new ArrayDataSource<PlayerCommentRow>();
+  private readonly copyTapGuard: CommentTapGuardState = createCommentTapGuardState();
 
   private spacingMetrics(): PlayerCommentSpacingMetrics {
     return resolvePlayerCommentSpacing(
@@ -289,7 +307,13 @@ export struct PlayerCommentTabView {
   }
 
   aboutToAppear(): void {
+    resetCommentTapGuard(this.copyTapGuard);
     this.syncCommentsSource();
+  }
+
+  aboutToDisappear(): void {
+    resetCommentTapGuard(this.copyTapGuard);
+    this.onTextSelectionActiveChange(false);
   }
 
   private commentsList(): CommentItem[] {
@@ -647,6 +671,15 @@ export struct PlayerCommentTabView {
                       jumpLinks: row.item.jumpLinks ?? [],
                       enableTimestamps: !this.isLive,
                       maxTimestampSec: this.videoDurationSec,
+                      copyable: shouldEnableCommentTextSelection(this.commentCopyMode),
+                      onSelectionActiveChange: (active: boolean) => {
+                        markCommentTextSelectionChange(this.copyTapGuard, active, Date.now());
+                        this.onTextSelectionActiveChange(active);
+                      },
+                      onCopyText: (_copied: string) => {
+                        markCommentTextCopied(this.copyTapGuard, Date.now());
+                        this.onTextSelectionActiveChange(false);
+                      },
                       onLinkClick: (link: CommentJumpLink) => {
                         this.onOpenCommentLink(link);
                       },
@@ -851,13 +884,38 @@ export struct PlayerCommentTabView {
                 .border(this.highlightMainRpid !== '' && row.item.rpid === this.highlightMainRpid
                   ? { width: 1.2, color: Tokens.accent }
                   : Mat.cardBorder(this.hdsOn))
+                .onTouch((ev: TouchEvent) => {
+                  if (ev.type === TouchType.Down) {
+                    markCommentCardTouchDown(this.copyTapGuard);
+                  } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+                    markCommentCardTouchFinish(this.copyTapGuard, Date.now());
+                  }
+                })
                 .onClick(() => {
+                  if (shouldBlockCommentCardTap(this.copyTapGuard, Date.now())) {
+                    return;
+                  }
                   this.onTapCommentCard(row.item);
                 })
+                .onGestureRecognizerJudgeBegin((_ev: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
+                  if (!current.isBuiltIn() && current.getType() === GestureControl.GestureType.LONG_PRESS_GESTURE) {
+                    return shouldEnableWholeCommentLongPress(this.commentCopyMode)
+                      ? GestureJudgeResult.CONTINUE
+                      : GestureJudgeResult.REJECT;
+                  }
+                  return GestureJudgeResult.CONTINUE;
+                })
                 .parallelGesture(
-                  LongPressGesture({ repeat: false, duration: 420 })
+                  LongPressGesture({ repeat: false, duration: COMMENT_LONG_PRESS_DURATION_MS })
                     .onAction(() => {
+                      if (!shouldEnableWholeCommentLongPress(this.commentCopyMode)) {
+                        return;
+                      }
+                      markCommentLongPressStart(this.copyTapGuard, Date.now());
                       this.onLongPressCopyComment(row.item);
+                    })
+                    .onActionCancel(() => {
+                      markCommentLongPressEnd(this.copyTapGuard, Date.now());
                     })
                 )
               }

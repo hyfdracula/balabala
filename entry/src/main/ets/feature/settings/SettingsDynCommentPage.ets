@@ -30,6 +30,14 @@ import {
   commentCardSpacingLabel,
   normalizeCommentCardSpacing
 } from '../../core/comment/CommentSpacingPolicy';
+import {
+  COMMENT_COPY_OPTIONS,
+  CommentCopyMode,
+  commentCopyModeShortLabel,
+  commentCopyModeSubtitle,
+  commentCopyModeToastFeedback,
+  normalizeCommentCopyMode
+} from '../../core/comment/CommentCopyPolicy';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { CommentSpacingSheet } from './CommentSpacingSheet';
 import {
@@ -79,6 +87,12 @@ const COMMENT_SUB_PREVIEW_OPTS: PickOption[] = [
   { id: '3', label: '预览 3 条', desc: '在外层评论列表最多预览 3 条楼中楼摘要，展示更多讨论上下文' }
 ];
 
+const COMMENT_COPY_MODE_OPTS: PickOption[] = COMMENT_COPY_OPTIONS.map((opt): PickOption => ({
+  id: opt.id,
+  label: opt.label,
+  desc: opt.desc
+}));
+
 const DYN_SWIPE_MODE_OPTS: PickOption[] = [
   {
     id: DYN_SWIPE_DIRECT,
@@ -127,7 +141,7 @@ export struct SettingsDynCommentPage {
 
   @State private cfg: AppSettings = PrefsStore.settings();
   @State private sheetOpen: boolean = false;
-  @State private sheetKind: string = ''; // 'dynSwipeMode' | 'dynKws' | 'replyKws' | 'minLevel' | 'subSort' | 'subPreview' | 'commentSpacing' | 'cmtSort' | 'foldLines'
+  @State private sheetKind: string = ''; // 'dynSwipeMode' | 'dynKws' | 'replyKws' | 'minLevel' | 'subSort' | 'subPreview' | 'commentSpacing' | 'commentCopyMode' | 'cmtSort' | 'foldLines'
   @State private kwDraft: string = '';
   @State private entered: boolean = true;
   @State private highlightAnchor: string = '';
@@ -340,6 +354,19 @@ export struct SettingsDynCommentPage {
           this.save((c: AppSettings) => { c.commentCardSpacing = normalized; });
         }
       })
+    } else if (this.sheetKind === 'commentCopyMode') {
+      OptionSheetContent({
+        title: '评论长按复制',
+        options: COMMENT_COPY_MODE_OPTS,
+        selectedId: normalizeCommentCopyMode(this.cfg.commentCopyMode),
+        onPick: (id: string) => {
+          const nextMode: CommentCopyMode = normalizeCommentCopyMode(id);
+          this.save((c: AppSettings) => { c.commentCopyMode = nextMode; });
+          this.sheetOpen = false;
+          Toast.info(commentCopyModeToastFeedback(nextMode));
+        }
+      })
+        .id('settings_comment_copy_mode_sheet')
     } else if (this.sheetKind === 'subSort') {
       OptionSheetContent({
         title: '楼中楼默认排序',
@@ -589,6 +616,18 @@ export struct SettingsDynCommentPage {
                   onTap: () => { this.openSheet('commentSpacing'); }
                 })
                   .id('settings_comment_card_spacing_row')
+                SettingsDivider()
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.doc_text'),
+                  title: '评论长按复制',
+                  subtitle: commentCopyModeSubtitle(this.cfg.commentCopyMode),
+                  valueText: commentCopyModeShortLabel(this.cfg.commentCopyMode),
+                  showArrow: true,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_cmt_ui', 220),
+                  onTap: () => { this.openSheet('commentCopyMode'); }
+                })
+                  .id('settings_comment_copy_mode_row')
                 SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.message_on_message'),

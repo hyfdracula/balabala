@@ -97,6 +97,7 @@ export class StorageKeys {
   static readonly COMMENT_ENTER_TO_SEND: string = 'commentEnterToSend';
   static readonly COMMENT_SUB_PREVIEW_COUNT: string = 'commentSubPreviewCount';
   static readonly COMMENT_CARD_SPACING: string = 'commentCardSpacing';
+  static readonly COMMENT_COPY_MODE: string = 'commentCopyMode';
   static readonly SUB_REPLY_SORT_MODE: string = 'subReplySortMode';
   static readonly SUB_REPLY_TIME_ASC: string = 'subReplyTimeAsc';
   static readonly SHOW_AI_CONTENT_LABEL: string = 'showAiContentLabel';

@@ -27,26 +27,60 @@ import {
   UpSpaceRouteParam,
   UploadedDynPic
 } from '../../common/Types';
-import { BiliVideoApi, CommentFetchMeta } from '../../core/api/BiliVideoApi';
+import {
+  BiliVideoApi,
+  canViewSubDialog,
+  CommentDialogPage,
+  CommentFetchMeta,
+  resolveCommentDialogId
+} from '../../core/api/BiliVideoApi';
 import {
   FlatCommentSpacingMetrics,
   resolveFlatCommentSpacing
 } from '../../core/comment/CommentSpacingPolicy';
+import {
+  COMMENT_LONG_PRESS_DURATION_MS,
+  CommentTapGuardState,
+  createCommentTapGuardState,
+  markCommentCardTouchDown,
+  markCommentCardTouchFinish,
+  markCommentLongPressEnd,
+  markCommentLongPressStart,
+  markCommentTextCopied,
+  markCommentTextSelectionChange,
+  resetCommentTapGuard,
+  resolveCommentCopyToastText,
+  shouldBlockCommentCardTap,
+  shouldEnableCommentTextSelection,
+  shouldEnableWholeCommentLongPress
+} from '../../core/comment/CommentCopyPolicy';
 import { CommentAiSyncResult, CommentThreadController } from '../../core/comment/CommentThreadController';
 import {
+  adjustCommentReplyCountInList,
   appendUniqueId,
+  applyOptimisticCommentLike,
   buildCommentUpSpaceRoute,
+  buildSubDialogLocalSeed,
   buildSubReplyPreviewStateSig,
+  cloneCommentWithReplyDelta,
+  CommentLikeMutation,
   CommentMergeResult,
+  findSubDialogAnchorScrollIndex,
   formatCommentHeaderTitle,
+  formatSubDialogSubtitle,
   formatSubReplyContent,
   hasOwnerReplied,
   isCommentByOwner,
   isLongCommentText,
+  mergeSubDialogRepliesPage,
   mergeUniqueComments,
   removeCommentByRpid,
+  resolveSubDialogFirstPageOutcome,
+  revertOptimisticCommentLike,
   shouldReloadCommentsOnFilterChange,
   SUB_REPLY_SORT_DEFAULT,
+  SubDialogFirstPageOutcome,
+  SubDialogMergeOutcome,
   toggleIdInList
 } from '../../core/comment/CommentThreadHelpers';
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
@@ -56,11 +90,14 @@ import { AvatarCache } from '../../core/storage/AvatarCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { storyResolveCommentSheetTotal } from './StoryActionCountRules';
 import {
+  StoryCommentBackStep,
   storyComputeSubReplyLayerStyle,
+  storyResolveCommentBackStep,
   storySheetBodyStartOffsetVp,
   storySheetBodyStartOpacity,
   StorySubReplyLayerStyle
 } from './StoryCommentMotion';
+import { StorySubDialogView } from './StorySubDialogView';
 import {
   computeStoryCommentSortDragProgress,
   computeStorySortPillRect,
@@ -236,6 +273,7 @@ export struct StoryCommentSheetView {
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
+  @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink(StorageKeys.PLAYER_WIN_WIDTH_VP) winWidthVp: number = Adaptive.currentWidthVp();
@@ -278,12 +316,24 @@ export struct StoryCommentSheetView {
   @State private subReplyPics: UploadedDynPic[] = [];
   @State private subReplyUploading: boolean = false;
   @State private subEmoteOpen: boolean = false;
+  @State private subDialogOpen: boolean = false;
+  @State private subDialogAnchorRpid: string = '';
+  @State private subDialogReplies: CommentItem[] = [];
+  @State private subDialogLoading: boolean = false;
+  @State private subDialogLoadingMore: boolean = false;
+  @State private subDialogHasMore: boolean = false;
 
   private commentOid: string = '';
   private subAnimSeq: number = 0;
   private subExitFallbackTimer: number = -1;
   private sheetEnterTimer: number = -1;
   private subListScroller: Scroller = new Scroller();
+  private readonly subDialogScroller: Scroller = new Scroller();
+  private subDialogId: string = '';
+  private subDialogNextMinFloor: number = 0;
+  private subDialogNextOffset: string = '';
+  private subDialogReqSeq: number = 0;
+  private subDialogScrollTimer: number = -1;
   private disposed: boolean = false;
   private ctrlToken: number = 0;
   private readonly threadCtrl: CommentThreadController = new CommentThreadController('story');
@@ -303,6 +353,7 @@ export struct StoryCommentSheetView {
   private subOpenedFromSortMode: number = STORY_COMMENT_SORT_HOT;
   private lastCommentLinkTapAt: number = 0;
   private commentScrollRestoreTimer: number = -1;
+  private commentTextSelecting: boolean = false;
 
   private feedFor(mode: number): StoryCommentSortFeedModel {
     return mode === STORY_COMMENT_SORT_TIME ? this.timeFeed : this.hotFeed;
@@ -434,6 +485,35 @@ export struct StoryCommentSheetView {
     return resolveFlatCommentSpacing(this.commentCardSpacing, 16, 12, 2, 2, 30, 36, 7);
   }
 
+  private handleCommentBackStep(withHaptics: boolean): boolean {
+    const step: StoryCommentBackStep = storyResolveCommentBackStep(
+      this.subPanelOpen,
+      this.subEmoteOpen,
+      this.subDialogOpen,
+      this.commentEmoteOpen
+    );
+    if (step === 'dismiss_sheet') {
+      return false;
+    }
+    if (withHaptics) {
+      Haptics.tick();
+    }
+    if (step === 'close_sub_emote') {
+      this.animateReading(() => {
+        this.subEmoteOpen = false;
+      });
+    } else if (step === 'close_sub_dialog') {
+      this.closeSubDialog();
+    } else if (step === 'close_sub_panel') {
+      this.closeSubReplies();
+    } else if (step === 'close_main_emote') {
+      this.animateReading(() => {
+        this.commentEmoteOpen = false;
+      });
+    }
+    return true;
+  }
+
   aboutToAppear(): void {
     this.disposed = false;
     const initSort: number = storyNormalizeCommentSortMode(this.controller.sortMode);
@@ -443,43 +523,23 @@ export struct StoryCommentSheetView {
     this.sheetBodyEntered = false;
     const hooks: StoryCommentSheetHooks = {
       hasSubOrEmote: (): boolean => {
-        return this.subPanelOpen || this.commentEmoteOpen;
+        return this.subPanelOpen || this.subDialogOpen || this.commentEmoteOpen;
       },
       handleDismissBackGesture: (): boolean => {
-        if (this.subPanelOpen) {
-          Haptics.tick();
-          if (this.subEmoteOpen) {
-            this.animateReading(() => {
-              this.subEmoteOpen = false;
-            });
-          } else {
-            this.closeSubReplies();
-          }
-          return true;
-        }
-        if (this.commentEmoteOpen) {
-          Haptics.tick();
-          this.animateReading(() => {
-            this.commentEmoteOpen = false;
-          });
-          return true;
-        }
-        return false;
+        return this.handleCommentBackStep(true);
       },
       handleBackPress: (): boolean => {
-        if (this.subPanelOpen) {
-          this.closeSubReplies();
-          return true;
-        }
-        return false;
+        return this.handleCommentBackStep(false);
       },
       resetOnDismiss: (): void => {
         this.subAnimSeq += 1;
         this.clearSubExitFallbackTimer();
         this.clearSheetEnterTimer();
         this.resetSortSwipeTransientState();
+        this.resetSubDialogState();
         this.subPanelOpen = false;
         this.subSlideProgress = 0;
+        this.commentTextSelecting = false;
         this.subRoot = null;
         this.subReplyTarget = null;
         this.subEmoteOpen = false;
@@ -512,8 +572,11 @@ export struct StoryCommentSheetView {
     this.hotFeed.reqSeq += 1;
     this.timeFeed.reqSeq += 1;
     this.subAnimSeq += 1;
+    this.subDialogReqSeq += 1;
+    this.commentTextSelecting = false;
     this.threadCtrl.dispose();
     this.clearSubExitFallbackTimer();
+    this.clearSubDialogScrollTimer();
     this.clearSheetEnterTimer();
     this.clearCommentScrollRestoreTimer();
     this.resetSortSwipeTransientState();
@@ -557,8 +620,10 @@ export struct StoryCommentSheetView {
     this.clearCommentScrollRestoreTimer();
     this.subAnimSeq += 1;
     this.clearSubExitFallbackTimer();
+    this.resetSubDialogState();
     this.subPanelOpen = false;
     this.subSlideProgress = 0;
+    this.commentTextSelecting = false;
     this.subRoot = null;
     this.subReplies = [];
     this.subReplyTarget = null;
@@ -635,6 +700,14 @@ export struct StoryCommentSheetView {
         this.scheduleSubAvatarScan(this.subReplies, true);
       }
     }
+    if (res.subRootBlocked !== true && this.subDialogReplies.length > 0) {
+      if (blockOnly) {
+        this.subDialogReplies = HomeFilterEngine.filterLocalBlockedComments(this.subDialogReplies);
+      } else {
+        this.subDialogReplies = HomeFilterEngine.reapplyCommentFilter(this.subDialogReplies, this.ownerMid, true);
+        this.scheduleSubDialogAvatarScan(this.subDialogReplies, this.subDialogReqSeq);
+      }
+    }
   }
 
   private sheetBg(): ResourceColor {
@@ -703,6 +776,7 @@ export struct StoryCommentSheetView {
       this.hotFeed.comments = AiCommentGuard.removeMidFromList(this.hotFeed.comments, mid);
       this.timeFeed.comments = AiCommentGuard.removeMidFromList(this.timeFeed.comments, mid);
       this.subReplies = AiCommentGuard.removeMidFromList(this.subReplies, mid);
+      this.subDialogReplies = AiCommentGuard.removeMidFromList(this.subDialogReplies, mid);
       if (this.subRoot !== null && this.subRoot.mid > 0 && this.subRoot.mid === mid) {
         this.closeSubReplies();
       }
@@ -717,6 +791,7 @@ export struct StoryCommentSheetView {
     this.hotFeed.comments = AiCommentGuard.removeMidsFromList(this.hotFeed.comments, mids);
     this.timeFeed.comments = AiCommentGuard.removeMidsFromList(this.timeFeed.comments, mids);
     this.subReplies = AiCommentGuard.removeMidsFromList(this.subReplies, mids);
+    this.subDialogReplies = AiCommentGuard.removeMidsFromList(this.subDialogReplies, mids);
     this.syncActiveLoadedCount();
   }
 
@@ -739,6 +814,17 @@ export struct StoryCommentSheetView {
   private scheduleSubAvatarScan(list: CommentItem[], resetScope: boolean): void {
     this.threadCtrl.scheduleSubAvatarScan(
       list, this.ownerMid, () => this.subReplies, (next: CommentItem[]) => { this.subReplies = next; }, resetScope
+    );
+  }
+
+  private scheduleSubDialogAvatarScan(list: CommentItem[], expectedSeq: number): void {
+    this.threadCtrl.scheduleSubAvatarScan(
+      list,
+      this.ownerMid,
+      () => this.subDialogReplies,
+      (next: CommentItem[]) => { this.subDialogReplies = next; },
+      false,
+      () => !this.disposed && this.subDialogOpen && this.subDialogReqSeq === expectedSeq
     );
   }
 
@@ -1038,6 +1124,8 @@ export struct StoryCommentSheetView {
     }
     this.subAnimSeq += 1;
     const seq: number = this.subAnimSeq;
+    this.subDialogReqSeq += 1;
+    this.clearSubDialogScrollTimer();
     this.clearSubExitFallbackTimer();
     this.threadCtrl.invalidateSubSession();
     this.subPanelOpen = false;
@@ -1050,6 +1138,7 @@ export struct StoryCommentSheetView {
       if (this.disposed || seq !== this.subAnimSeq || this.subPanelOpen) {
         return;
       }
+      this.resetSubDialogState();
       this.subRoot = null;
       this.subSlideProgress = 0;
       if (targetY > 1) {
@@ -1106,6 +1195,7 @@ export struct StoryCommentSheetView {
       }
     }
     const prepareSubData = (): void => {
+      this.resetSubDialogState();
       this.subRoot = c;
       this.subPanelOpen = true;
       this.subReplyTarget = null;
@@ -1215,8 +1305,195 @@ export struct StoryCommentSheetView {
     });
   }
 
+  private clearSubDialogScrollTimer(): void {
+    if (this.subDialogScrollTimer >= 0) {
+      clearTimeout(this.subDialogScrollTimer);
+      this.subDialogScrollTimer = -1;
+    }
+  }
+
+  private resetSubDialogState(): void {
+    this.subDialogReqSeq += 1;
+    this.clearSubDialogScrollTimer();
+    this.subDialogOpen = false;
+    this.subDialogId = '';
+    this.subDialogAnchorRpid = '';
+    this.subDialogReplies = [];
+    this.subDialogLoading = false;
+    this.subDialogLoadingMore = false;
+    this.subDialogHasMore = false;
+    this.subDialogNextMinFloor = 0;
+    this.subDialogNextOffset = '';
+  }
+
+  private closeSubDialog(): void {
+    if (!this.subDialogOpen) {
+      return;
+    }
+    this.resetSubDialogState();
+  }
+
+  private focusSubReplyInput(): void {
+    try {
+      focusControl.requestFocus('story_sub_input');
+    } catch (_e) {
+    }
+  }
+
+  private openSubReplyDialog(c: CommentItem): void {
+    if (this.subRoot === null) {
+      return;
+    }
+    const root: CommentItem = this.subRoot;
+    const dlgId: string = resolveCommentDialogId(c, root.rpid);
+    if (dlgId === '') {
+      Toast.info('该回复暂无关联对话');
+      return;
+    }
+    const localSeed: CommentItem[] = HomeFilterEngine.filterLocalBlockedComments(
+      buildSubDialogLocalSeed(this.subReplies, c, dlgId)
+    );
+    const seq: number = ++this.subDialogReqSeq;
+    this.clearSubDialogScrollTimer();
+    this.subDialogOpen = true;
+    this.subDialogId = dlgId;
+    this.subDialogAnchorRpid = c.rpid;
+    this.subDialogReplies = localSeed;
+    this.subDialogLoading = true;
+    this.subDialogLoadingMore = false;
+    this.subDialogHasMore = false;
+    this.subDialogNextMinFloor = 0;
+    this.subDialogNextOffset = '';
+
+    void BiliVideoApi.fetchSubCommentDialog(
+      root.oid, root.type, root.rpid, dlgId, 0, 20, this.ownerMid
+    ).then((page: CommentDialogPage) => {
+      if (this.disposed || seq !== this.subDialogReqSeq || !this.subDialogOpen ||
+        this.subRoot === null || this.subRoot.rpid !== root.rpid) {
+        return;
+      }
+      const outcome: SubDialogFirstPageOutcome = resolveSubDialogFirstPageOutcome(
+        this.subDialogReplies,
+        page.items,
+        page.ok,
+        c,
+        HomeFilterEngine.isCommentBlockedByLocalUser(c)
+      );
+      this.subDialogReplies = outcome.items;
+      if (outcome.useServerMeta) {
+        this.subDialogNextMinFloor = page.nextMinFloor;
+        this.subDialogNextOffset = page.nextOffset;
+        this.subDialogHasMore = page.hasMore;
+        if (page.items.length > 0) {
+          AvatarCache.prefetchComments(page.items, 20);
+          this.scheduleSubDialogAvatarScan(page.items, seq);
+        }
+        const targetIdx: number = findSubDialogAnchorScrollIndex(page.items, c.rpid, 1, 3);
+        if (targetIdx >= 0) {
+          this.clearSubDialogScrollTimer();
+          this.subDialogScrollTimer = setTimeout(() => {
+            this.subDialogScrollTimer = -1;
+            if (!this.disposed && this.subPanelOpen && this.subDialogOpen && seq === this.subDialogReqSeq) {
+              try {
+                this.subDialogScroller.scrollToIndex(targetIdx, true, ScrollAlign.CENTER);
+              } catch (_se) {
+              }
+            }
+          }, 120);
+        }
+      }
+      this.subDialogLoading = false;
+    });
+  }
+
+  private async loadMoreSubReplyDialog(): Promise<void> {
+    if (this.subRoot === null || !this.subDialogOpen || this.subDialogId === '' ||
+      this.subDialogLoading || this.subDialogLoadingMore || !this.subDialogHasMore) {
+      return;
+    }
+    const root: CommentItem = this.subRoot;
+    const dlgId: string = this.subDialogId;
+    const seq: number = this.subDialogReqSeq;
+    this.subDialogLoadingMore = true;
+    try {
+      const page: CommentDialogPage = await BiliVideoApi.fetchSubCommentDialog(
+        root.oid,
+        root.type,
+        root.rpid,
+        dlgId,
+        this.subDialogNextMinFloor,
+        20,
+        this.ownerMid,
+        undefined,
+        this.subDialogNextOffset
+      );
+      if (!this.disposed && seq === this.subDialogReqSeq && this.subDialogOpen &&
+        this.subRoot !== null && this.subRoot.rpid === root.rpid) {
+        const merged: SubDialogMergeOutcome = mergeSubDialogRepliesPage(
+          this.subDialogReplies,
+          page.items,
+          this.subDialogNextMinFloor,
+          page.nextMinFloor,
+          page.nextOffset,
+          page.hasMore
+        );
+        this.subDialogReplies = merged.merged;
+        this.subDialogNextMinFloor = merged.nextMinFloor;
+        this.subDialogNextOffset = merged.nextOffset;
+        this.subDialogHasMore = merged.hasMore;
+        if (page.items.length > 0) {
+          AvatarCache.prefetchComments(page.items, 20);
+          this.scheduleSubDialogAvatarScan(page.items, seq);
+        }
+      }
+    } finally {
+      if (!this.disposed && seq === this.subDialogReqSeq) {
+        this.subDialogLoadingMore = false;
+      }
+    }
+  }
+
+  private toggleSubOrDialogLike(c: CommentItem): void {
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('登录后即可点赞评论');
+      return;
+    }
+    const subMut: CommentLikeMutation = applyOptimisticCommentLike(this.subReplies, c.rpid);
+    const dlgMut: CommentLikeMutation = applyOptimisticCommentLike(this.subDialogReplies, c.rpid);
+    if (!subMut.found && !dlgMut.found) {
+      return;
+    }
+    Haptics.tick();
+    const nextLiked: boolean = dlgMut.found ? dlgMut.nextLiked : subMut.nextLiked;
+    if (subMut.found) {
+      this.subReplies = subMut.list;
+    }
+    if (dlgMut.found) {
+      this.subDialogReplies = dlgMut.list;
+    }
+    void BiliVideoApi.likeComment(c.oid, c.type, c.rpid, nextLiked).then((ok: boolean) => {
+      if (!ok && !this.disposed) {
+        if (subMut.found) {
+          this.subReplies = revertOptimisticCommentLike(
+            this.subReplies, c.rpid, subMut.prevLiked, subMut.prevLikeCount, subMut.prevDisliked
+          );
+        }
+        if (dlgMut.found) {
+          this.subDialogReplies = revertOptimisticCommentLike(
+            this.subDialogReplies, c.rpid, dlgMut.prevLiked, dlgMut.prevLikeCount, dlgMut.prevDisliked
+          );
+        }
+        Toast.err(BiliVideoApi.lastCommentError !== '' ? BiliVideoApi.lastCommentError : '点赞失败，请稍后重试');
+      }
+    });
+  }
+
   private toggleSubReplyLike(c: CommentItem, _sIdx: number): void {
-    this.threadCtrl.toggleLikeInList(c, () => this.subReplies, (next: CommentItem[]) => { this.subReplies = next; });
+    this.toggleSubOrDialogLike(c);
+  }
+
+  private toggleSubDialogLike(c: CommentItem, _dIdx: number): void {
+    this.toggleSubOrDialogLike(c);
   }
 
   private submitSubReply(): void {
@@ -1265,6 +1542,22 @@ export struct StoryCommentSheetView {
           this.scheduleSubAvatarScan(nextList, true);
         }
       });
+      if (this.subDialogOpen && this.subDialogId !== '') {
+        const activeDlgId: string = this.subDialogId;
+        const activeSeq: number = this.subDialogReqSeq;
+        void BiliVideoApi.fetchSubCommentDialog(
+          root.oid, root.type, root.rpid, activeDlgId, 0, 20, this.ownerMid
+        ).then((page: CommentDialogPage) => {
+          if (!this.disposed && this.subDialogOpen && activeSeq === this.subDialogReqSeq &&
+            this.subRoot !== null && this.subRoot.rpid === root.rpid && page.items.length > 0) {
+            this.subDialogReplies = page.items;
+            this.subDialogNextMinFloor = page.nextMinFloor;
+            this.subDialogNextOffset = page.nextOffset;
+            this.subDialogHasMore = page.hasMore;
+            this.scheduleSubDialogAvatarScan(page.items, activeSeq);
+          }
+        });
+      }
     });
   }
 
@@ -1283,6 +1576,9 @@ export struct StoryCommentSheetView {
           this.notifyServerTotal(this.commentOid, this.commentServerTotal, false);
         }
         if (this.subRoot !== null && this.subRoot.rpid === c.rpid) {
+          this.resetSubDialogState();
+          this.subPanelOpen = false;
+          this.subSlideProgress = 0;
           this.subRoot = null;
           this.subReplies = [];
           this.subReplyTarget = null;
@@ -1302,6 +1598,14 @@ export struct StoryCommentSheetView {
       const fallbackType: number = root !== null && root.type > 0 ? root.type : 1;
       this.threadCtrl.deleteComment(sc, fallbackOid, fallbackType, () => {
         this.subReplies = removeCommentByRpid(this.subReplies, sc.rpid);
+        this.subDialogReplies = removeCommentByRpid(this.subDialogReplies, sc.rpid);
+        if (root !== null) {
+          if (this.subRoot !== null && this.subRoot.rpid === root.rpid) {
+            this.subRoot = cloneCommentWithReplyDelta(this.subRoot, -1, sc.rpid);
+          }
+          this.hotFeed.comments = adjustCommentReplyCountInList(this.hotFeed.comments, root.rpid, -1, sc.rpid);
+          this.timeFeed.comments = adjustCommentReplyCountInList(this.timeFeed.comments, root.rpid, -1, sc.rpid);
+        }
         if (this.subReplyTarget !== null && this.subReplyTarget.rpid === sc.rpid) {
           this.subReplyTarget = null;
         }
@@ -1363,39 +1667,74 @@ export struct StoryCommentSheetView {
   private subReplyView() {
     Column({ space: 0 }) {
       if (this.subRoot !== null) {
-        // 楼中楼全部回复视图（支持无限加载、按设置隐藏楼主原消息、点赞、带图/表情回复）
+        // 楼中楼全部回复 / 查看对话视图（支持无限加载、按设置隐藏楼主原消息、查看对话链、点赞、带图/表情回复）
         Row({ space: 8 }) {
-          Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.chevron_left'))
-              .fontSize(16)
-              .fontColor([Tokens.fg])
+          if (this.subDialogOpen) {
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.chevron_left'))
+                .fontSize(16)
+                .fontColor([Tokens.fg])
+            }
+            .width(32)
+            .height(32)
+            .borderRadius(16)
+            .backgroundColor(this.ctrlBg())
+            .border(this.glassBorder())
+            .id('story_sub_dialog_back_btn')
+            .accessibilityText('返回楼中楼')
+            .onClick(() => {
+              Haptics.tick();
+              this.closeSubDialog();
+            })
+          } else {
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.chevron_left'))
+                .fontSize(16)
+                .fontColor([Tokens.fg])
+            }
+            .width(32)
+            .height(32)
+            .borderRadius(16)
+            .backgroundColor(this.ctrlBg())
+            .border(this.glassBorder())
+            .id('story_sub_back_btn')
+            .accessibilityText('返回主评论')
+            .onClick(() => {
+              Haptics.tick();
+              this.closeSubReplies();
+            })
           }
-          .width(32)
-          .height(32)
-          .borderRadius(16)
-          .backgroundColor(this.ctrlBg())
-          .border(this.glassBorder())
-          .id('story_sub_back_btn')
-          .onClick(() => {
-            Haptics.tick();
-            this.closeSubReplies();
-          })
 
           Column({ space: 2 }) {
-            Text('回复 @' + PrefsStore.formatUpName(this.subRoot.mid, this.subRoot.uname))
-              .fontSize(Tokens.fsSection)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(Tokens.fg)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-            Text('共 ' + Math.max(this.subRoot.replyCount, this.subReplies.length) + ' 条回复')
-              .fontSize(11.5)
-              .fontColor(this.dim2Color())
+            if (this.subDialogOpen) {
+              Text('查看对话')
+                .fontSize(Tokens.fsSection)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(Tokens.fg)
+                .maxLines(1)
+                .onClick(() => {
+                  Haptics.tick();
+                  this.closeSubDialog();
+                })
+              Text(formatSubDialogSubtitle(this.subDialogReplies.length, this.subDialogHasMore))
+                .fontSize(11.5)
+                .fontColor(this.dim2Color())
+            } else {
+              Text('回复 @' + PrefsStore.formatUpName(this.subRoot.mid, this.subRoot.uname))
+                .fontSize(Tokens.fsSection)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(Tokens.fg)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text('共 ' + Math.max(this.subRoot.replyCount, this.subReplies.length) + ' 条回复')
+                .fontSize(11.5)
+                .fontColor(this.dim2Color())
+            }
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start)
 
-          if (!PrefsStore.settings().subReplyShowRoot) {
+          if (!this.subDialogOpen && !PrefsStore.settings().subReplyShowRoot) {
             Row({ space: 4 }) {
               SymbolGlyph(this.subRoot.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
                 .fontSize(14)
@@ -1450,7 +1789,7 @@ export struct StoryCommentSheetView {
           .border(this.glassBorder())
           .id('story_sub_close_btn')
           .onClick(() => {
-            // 关闭整个评论抽屉时保留当前楼中楼画面随抽屉整体滑出，不提前清空 subRoot 闪回主评论；真正复位由宿主 onDisappear -> resetOnDismiss 接管
+            // 关闭整个评论抽屉时保留当前楼中楼/查看对话画面随抽屉整体滑出，不提前清空状态闪回主评论；真正复位由宿主 onDisappear -> resetOnDismiss 接管
             this.hotFeed.savedScrollY = 0;
             this.timeFeed.savedScrollY = 0;
             this.clearCommentScrollRestoreTimer();
@@ -1466,18 +1805,22 @@ export struct StoryCommentSheetView {
         })
         .border({ width: { bottom: 0.5 }, color: this.dividerColor() })
 
-        SubReplySortBar({
-          sortMode: this.subSortMode,
-          idPrefix: 'story',
-          horizontalPad: this.compact ? 14 : 16,
-          forceGlass: this.hdsOn,
-          glassDark: this.themeDark,
-          onSelectSort: (mode: number) => {
-            this.switchSubReplySort(mode);
-          }
-        })
+        if (!this.subDialogOpen) {
+          SubReplySortBar({
+            sortMode: this.subSortMode,
+            idPrefix: 'story',
+            horizontalPad: this.compact ? 14 : 16,
+            forceGlass: this.hdsOn,
+            glassDark: this.themeDark,
+            onSelectSort: (mode: number) => {
+              this.switchSubReplySort(mode);
+            }
+          })
+        }
 
-        if (this.subLoading && this.subReplies.length === 0) {
+        Stack({ alignContent: Alignment.TopStart }) {
+          Column() {
+            if (this.subLoading && this.subReplies.length === 0) {
           Column() {
             LoadingProgress().width(28).height(28).color(Tokens.accent)
           }
@@ -1628,7 +1971,7 @@ export struct StoryCommentSheetView {
                           }
                         }
                         .layoutWeight(1)
-                        Text(Format.relativeTime(sc.ctime))
+                        Text(Format.relativeTime(sc.ctime) + (sc.location !== '' ? (' · ' + sc.location.replace('IP属地：', '')) : ''))
                           .fontSize(10.5)
                           .fontColor(this.dim2Color())
                           .maxLines(1)
@@ -1648,6 +1991,7 @@ export struct StoryCommentSheetView {
                         jumpLinks: sc.jumpLinks ?? [],
                         enableTimestamps: true,
                         maxTimestampSec: this.maxTimestampSec,
+                        copyable: shouldEnableCommentTextSelection(this.commentCopyMode),
                         onLinkClick: (link: CommentJumpLink) => {
                           this.lastCommentLinkTapAt = Date.now();
                           void BiliLinkNavigator.open({
@@ -1728,16 +2072,35 @@ export struct StoryCommentSheetView {
                         .onClick(() => {
                           Haptics.tap();
                           this.subReplyTarget = sc;
+                          this.focusSubReplyInput();
                         })
 
-                        if (sc.location !== '') {
-                          Text(sc.location.replace('IP属地：', ''))
-                            .fontSize(10.5)
-                            .fontColor(this.dim2Color())
-                            .maxLines(1)
-                            .textOverflow({ overflow: TextOverflow.Ellipsis })
-                            .layoutWeight(1)
-                        } else if ((sc.mid > 0 && sc.mid !== BiliHttp.cookieMid()) ||
+                        if (this.subRoot !== null && canViewSubDialog(sc, this.subRoot.rpid, this.subReplies)) {
+                          Row({ space: 3 }) {
+                            SymbolGlyph($r('sys.symbol.message'))
+                              .fontSize(12)
+                              .fontColor([Tokens.accent])
+                            Text('查看对话')
+                              .fontSize(11.5)
+                              .fontWeight(FontWeight.Medium)
+                              .fontColor(Tokens.accent)
+                          }
+                          .id('story_sub_view_dialog_btn_' + sc.rpid)
+                          .accessibilityText('查看回复对话')
+                          .constraintSize({ minHeight: 32 })
+                          .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+                          .borderRadius(Tokens.rPill)
+                          .backgroundColor(Tokens.accentSoft)
+                          .alignItems(VerticalAlign.Center)
+                          .flexShrink(0)
+                          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                          .onClick(() => {
+                            Haptics.tap();
+                            this.openSubReplyDialog(sc);
+                          })
+                        }
+
+                        if ((sc.mid > 0 && sc.mid !== BiliHttp.cookieMid()) ||
                           BiliVideoApi.canDeleteComment(sc, this.ownerMid)) {
                           Blank()
                         }
@@ -1795,9 +2158,29 @@ export struct StoryCommentSheetView {
                     bottom: this.subSpacing().padBottom
                   })
                   .alignItems(VerticalAlign.Top)
+                  .onGestureRecognizerJudgeBegin((_ev: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
+                    if (!current.isBuiltIn() && current.getType() === GestureControl.GestureType.LONG_PRESS_GESTURE) {
+                      return shouldEnableWholeCommentLongPress(this.commentCopyMode)
+                        ? GestureJudgeResult.CONTINUE
+                        : GestureJudgeResult.REJECT;
+                    }
+                    return GestureJudgeResult.CONTINUE;
+                  })
+                  .parallelGesture(
+                    LongPressGesture({ repeat: false, duration: COMMENT_LONG_PRESS_DURATION_MS })
+                      .onAction(() => {
+                        if (!shouldEnableWholeCommentLongPress(this.commentCopyMode)) {
+                          return;
+                        }
+                        if (Format.copyText(sc.content)) {
+                          Haptics.success();
+                          Toast.ok(resolveCommentCopyToastText('sub'));
+                        }
+                      })
+                  )
                 }
               }
-            }, (sc: CommentItem) => sc.rpid + '_' + (sc.isLiked ? '1' : '0') + '_' + sc.likeCount + '_' + (this.isCommentExpanded('ssub_' + sc.rpid) ? 'e' : 'c') + '_' + (this.isUpComment(sc) ? 'u' : '') + (sc.upLiked === true ? 'l' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(sc, 'ssub_' + sc.rpid) ? ('af' + (sc.aiBotRuleHit === true ? 'r' : '') + (sc.aiBotScore ?? 0) + (sc.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(sc, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (sc.aiBotRuleHit === true ? 'r' : '') + (sc.aiBotScore ?? 0)) : 'an')))
+            }, (sc: CommentItem) => sc.rpid + '_' + (sc.isLiked ? '1' : '0') + '_' + sc.likeCount + '_' + (this.isCommentExpanded('ssub_' + sc.rpid) ? 'e' : 'c') + '_' + (this.isUpComment(sc) ? 'u' : '') + (sc.upLiked === true ? 'l' : '') + '_' + (this.subRoot !== null && canViewSubDialog(sc, this.subRoot.rpid, this.subReplies) ? 'd' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(sc, 'ssub_' + sc.rpid) ? ('af' + (sc.aiBotRuleHit === true ? 'r' : '') + (sc.aiBotScore ?? 0) + (sc.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(sc, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (sc.aiBotRuleHit === true ? 'r' : '') + (sc.aiBotScore ?? 0)) : 'an')))
 
             ListItem() {
               Row() {
@@ -1829,7 +2212,78 @@ export struct StoryCommentSheetView {
           .onReachEnd(() => {
             void this.loadMoreSubReplies();
           })
+            }
+          }
+          .width('100%')
+          .height('100%')
+          .visibility(this.subDialogOpen ? Visibility.None : Visibility.Visible)
+
+          if (this.subDialogOpen) {
+            StorySubDialogView({
+              hasSubRoot: this.subRoot !== null,
+              subRootMid: this.subRoot !== null ? this.subRoot.mid : 0,
+              subRootUname: this.subRoot !== null ? this.subRoot.uname : '',
+              oid: this.oid,
+              ownerMid: this.ownerMid,
+              maxTimestampSec: this.maxTimestampSec,
+              compact: this.compact,
+              hdsOn: this.hdsOn,
+              themeDark: this.themeDark,
+              subDialogAnchorRpid: this.subDialogAnchorRpid,
+              subDialogReplies: this.subDialogReplies,
+              subDialogLoading: this.subDialogLoading,
+              subDialogLoadingMore: this.subDialogLoadingMore,
+              subDialogHasMore: this.subDialogHasMore,
+              expandedCommentIds: this.expandedCommentIds,
+              unfoldedAiCommentIds: this.unfoldedAiCommentIds,
+              lastJumpedKey: this.lastJumpedKey,
+              lastJumpedSec: this.lastJumpedSec,
+              scroller: this.subDialogScroller,
+              onOpenAuthorSpace: (dc: CommentItem) => {
+                this.openCommentAuthorSpace(dc);
+              },
+              onOpenLink: (link: CommentJumpLink) => {
+                this.lastCommentLinkTapAt = Date.now();
+                void BiliLinkNavigator.open({
+                  stack: this.getStack(),
+                  rawUrl: link.url !== '' ? link.url : link.key,
+                  titleHint: link.title,
+                  isPlayerOrStoryTop: true,
+                  onBeforeNavigate: () => {
+                    this.onRequestClose();
+                  }
+                });
+              },
+              onTriggerTimestampJump: (key: string, sec: number, label: string) => {
+                this.triggerTimestampJump(key, sec, label);
+              },
+              onToggleExpanded: (key: string) => {
+                this.toggleCommentExpanded(key);
+              },
+              onUnfoldAi: (key: string) => {
+                this.unfoldAiComment(key);
+              },
+              onBlockAiUser: (dc: CommentItem, forceAsk: boolean) => {
+                this.blockAiCommentUser(dc, forceAsk);
+              },
+              onToggleLike: (dc: CommentItem, dIdx: number) => {
+                this.toggleSubDialogLike(dc, dIdx);
+              },
+              onSelectReplyTarget: (dc: CommentItem) => {
+                this.subReplyTarget = dc;
+                this.focusSubReplyInput();
+              },
+              onConfirmDelete: (dc: CommentItem) => {
+                this.confirmDeleteSubReply(dc);
+              },
+              onLoadMore: () => {
+                void this.loadMoreSubReplyDialog();
+              }
+            })
+          }
         }
+        .layoutWeight(1)
+        .width('100%')
 
         Column({ space: 6 }) {
           if (this.subReplyTarget !== null) {
@@ -2141,7 +2595,8 @@ export struct StoryCommentSheetView {
           onOpenSubReplies: (c: CommentItem) => { this.openSubReplies(c); },
           onConfirmDeleteMainComment: (c: CommentItem) => { this.confirmDeleteMainComment(c); },
           onRequestClose: () => { this.onRequestClose(); },
-          onTriggerTimestampJump: (key: string, sec: number, label: string) => { this.triggerTimestampJump(key, sec, label); }
+          onTriggerTimestampJump: (key: string, sec: number, label: string) => { this.triggerTimestampJump(key, sec, label); },
+          onTextSelectionActiveChange: (active: boolean) => { this.commentTextSelecting = active; }
         })
 
         StoryCommentSortPane({
@@ -2176,7 +2631,8 @@ export struct StoryCommentSheetView {
           onOpenSubReplies: (c: CommentItem) => { this.openSubReplies(c); },
           onConfirmDeleteMainComment: (c: CommentItem) => { this.confirmDeleteMainComment(c); },
           onRequestClose: () => { this.onRequestClose(); },
-          onTriggerTimestampJump: (key: string, sec: number, label: string) => { this.triggerTimestampJump(key, sec, label); }
+          onTriggerTimestampJump: (key: string, sec: number, label: string) => { this.triggerTimestampJump(key, sec, label); },
+          onTextSelectionActiveChange: (active: boolean) => { this.commentTextSelecting = active; }
         })
       }
       .id('story_cmt_sort_swiper')
@@ -2207,7 +2663,7 @@ export struct StoryCommentSheetView {
             panEvt.offsetY,
             panEvt.velocityX,
             panEvt.velocityY,
-            this.subPanelOpen || this.subRoot !== null || this.subSlideProgress > 0.01
+            this.subPanelOpen || this.subRoot !== null || this.subSlideProgress > 0.01 || this.commentTextSelecting
           )) {
             return GestureJudgeResult.REJECT;
           }
@@ -2472,10 +2928,19 @@ struct StoryCommentSortPane {
   onConfirmDeleteMainComment: (c: CommentItem) => void = () => {};
   onRequestClose: () => void = () => {};
   onTriggerTimestampJump: (key: string, sec: number, label: string) => void = () => {};
+  onTextSelectionActiveChange: (active: boolean) => void = () => {};
 
   @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
+  @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
+
+  private readonly copyTapGuard: CommentTapGuardState = createCommentTapGuardState();
+
+  aboutToDisappear(): void {
+    resetCommentTapGuard(this.copyTapGuard);
+    this.onTextSelectionActiveChange(false);
+  }
 
   private mainSpacing(): FlatCommentSpacingMetrics {
     return resolveFlatCommentSpacing(this.commentCardSpacing, 16, 14, 2, 2, 32, 36, 7);
@@ -2735,6 +3200,15 @@ struct StoryCommentSortPane {
                       jumpLinks: c.jumpLinks ?? [],
                       enableTimestamps: true,
                       maxTimestampSec: this.maxTimestampSec,
+                      copyable: shouldEnableCommentTextSelection(this.commentCopyMode),
+                      onSelectionActiveChange: (active: boolean) => {
+                        markCommentTextSelectionChange(this.copyTapGuard, active, Date.now());
+                        this.onTextSelectionActiveChange(active);
+                      },
+                      onCopyText: (_copied: string) => {
+                        markCommentTextCopied(this.copyTapGuard, Date.now());
+                        this.onTextSelectionActiveChange(false);
+                      },
                       onLinkClick: (link: CommentJumpLink) => {
                         this.onMarkLinkTap();
                         void BiliLinkNavigator.open({
@@ -2892,12 +3366,43 @@ struct StoryCommentSortPane {
                   bottom: this.mainSpacing().padBottom
                 })
                 .alignItems(VerticalAlign.Top)
+                .onTouch((ev: TouchEvent) => {
+                  if (ev.type === TouchType.Down) {
+                    markCommentCardTouchDown(this.copyTapGuard);
+                  } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+                    markCommentCardTouchFinish(this.copyTapGuard, Date.now());
+                  }
+                })
                 .onClick(() => {
-                  if (this.isSwipeClickBlocked() || this.isLinkTapRecent()) {
+                  if (this.isSwipeClickBlocked() || this.isLinkTapRecent() || shouldBlockCommentCardTap(this.copyTapGuard, Date.now())) {
                     return;
                   }
                   this.onOpenSubReplies(c);
                 })
+                .onGestureRecognizerJudgeBegin((_ev: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
+                  if (!current.isBuiltIn() && current.getType() === GestureControl.GestureType.LONG_PRESS_GESTURE) {
+                    return shouldEnableWholeCommentLongPress(this.commentCopyMode)
+                      ? GestureJudgeResult.CONTINUE
+                      : GestureJudgeResult.REJECT;
+                  }
+                  return GestureJudgeResult.CONTINUE;
+                })
+                .parallelGesture(
+                  LongPressGesture({ repeat: false, duration: COMMENT_LONG_PRESS_DURATION_MS })
+                    .onAction(() => {
+                      if (this.isSwipeClickBlocked() || !shouldEnableWholeCommentLongPress(this.commentCopyMode)) {
+                        return;
+                      }
+                      markCommentLongPressStart(this.copyTapGuard, Date.now());
+                      if (Format.copyText(c.content)) {
+                        Haptics.success();
+                        Toast.ok(resolveCommentCopyToastText('main'));
+                      }
+                    })
+                    .onActionCancel(() => {
+                      markCommentLongPressEnd(this.copyTapGuard, Date.now());
+                    })
+                )
               }
             }
           }, (c: CommentItem) => c.oid + '_' + c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isCommentExpanded('sm_' + c.rpid) ? 'e' : 'c') + '_' + (this.isUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + (this.hasUpReplied(c) ? 'r' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(c, 'sm_' + c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')) + '_' + buildSubReplyPreviewStateSig(c.subReplies, this.aiCommentFilterMode, this.aiCommentThreshold))

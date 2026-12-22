@@ -113,6 +113,7 @@ const FILTER_FIELDS: Set<string> = new Set<string>([
   'commentFoldLines',
   'commentSubPreviewCount',
   'commentCardSpacing',
+  'commentCopyMode',
   'subReplyShowRoot',
   'defaultCommentSort',
   'swapCommentLikeDislike',

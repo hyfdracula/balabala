@@ -3,6 +3,12 @@ import {
   resolveSubReplyRootSpacing,
   SubReplyRootSpacingMetrics
 } from '../core/comment/CommentSpacingPolicy';
+import {
+  COMMENT_LONG_PRESS_DURATION_MS,
+  resolveCommentCopyToastText,
+  shouldEnableCommentTextSelection,
+  shouldEnableWholeCommentLongPress
+} from '../core/comment/CommentCopyPolicy';
 import { PrefsStore } from '../core/storage/PrefsStore';
 import { StorageKeys } from './StorageKeys';
 import { AiCommentTagBadge } from './AiContentLabel';
@@ -68,6 +74,7 @@ export struct SubReplyRootBlock {
   @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
+  @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
 
   private spacingMetrics(): SubReplyRootSpacingMetrics {
     return resolveSubReplyRootSpacing(this.commentCardSpacing, this.horizontalPad);
@@ -236,6 +243,7 @@ export struct SubReplyRootBlock {
             jumpLinks: this.root.jumpLinks ?? [],
             enableTimestamps: this.enableTimestamps,
             maxTimestampSec: this.maxTimestampSec,
+            copyable: shouldEnableCommentTextSelection(this.commentCopyMode),
             onLinkClick: this.onOpenLink,
             onTimestampClick: this.onJumpTimestamp !== undefined ? (sec: number, label: string) => {
               if (this.onJumpTimestamp !== undefined) {
@@ -424,12 +432,23 @@ export struct SubReplyRootBlock {
       })
       .backgroundColor(this.isHighlighted ? this.accentSoftColor() : Color.Transparent)
       .alignItems(VerticalAlign.Top)
+      .onGestureRecognizerJudgeBegin((_ev: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
+        if (!current.isBuiltIn() && current.getType() === GestureControl.GestureType.LONG_PRESS_GESTURE) {
+          return shouldEnableWholeCommentLongPress(this.commentCopyMode)
+            ? GestureJudgeResult.CONTINUE
+            : GestureJudgeResult.REJECT;
+        }
+        return GestureJudgeResult.CONTINUE;
+      })
       .parallelGesture(
-        LongPressGesture({ repeat: false, duration: 420 })
+        LongPressGesture({ repeat: false, duration: COMMENT_LONG_PRESS_DURATION_MS })
           .onAction(() => {
+            if (!shouldEnableWholeCommentLongPress(this.commentCopyMode)) {
+              return;
+            }
             if (Format.copyText(this.root.content)) {
               Haptics.success();
-              Toast.ok('已复制楼主评论');
+              Toast.ok(resolveCommentCopyToastText('root'));
             }
           })
       )

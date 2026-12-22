@@ -177,6 +177,10 @@ import { DanmakuQuickPanel, danmakuColorHexOf } from '../../core/danmaku/Danmaku
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { CommentAiSyncResult, CommentThreadController } from '../../core/comment/CommentThreadController';
 import {
+  resolveCommentCopyToastText,
+  shouldEnableWholeCommentLongPress
+} from '../../core/comment/CommentCopyPolicy';
+import {
   appendUniqueId,
   buildCommentUpSpaceRoute,
   CommentJumpMatch,
@@ -1073,6 +1077,7 @@ export struct PlayerPage {
   private lastLiveProgressSyncTs: number = 0;
   private lastCommentLinkTapAt: number = 0;
   private lastCommentLongPressAt: number = 0;
+  private commentTextSelecting: boolean = false;
   private readonly shortcutId: string = KeyboardShortcuts.allocId('player');
   private readonly keyAnchorId: string = KeyboardShortcuts.allocId('player_key_anchor');
   private lastHandledKeyTs: number = -1;
@@ -2428,6 +2433,7 @@ export struct PlayerPage {
     this.clearPendingFullscreenTimers();
     this.clearOrientationTransitionTimer();
     this.subSheetDismissing = false;
+    this.commentTextSelecting = false;
     resetPlayerCommentSubReplyTapGuard(this.commentSubTapGuard);
     this.resumeOnNavReturn = false;
     this.reopenSubSheetOnReturn = false;
@@ -4466,6 +4472,7 @@ export struct PlayerPage {
       this.refreshPanelMetrics(false);
     }
     if (this.dualDragLeftW > 0) { this.dualDragLeftW = -1; }
+    this.commentTextSelecting = false;
     resetPlayerCommentSubReplyTapGuard(this.commentSubTapGuard);
   }
 
@@ -4979,7 +4986,8 @@ export struct PlayerPage {
     return playerShouldRejectPanelSwipeGesture({
       subSheetOpen: this.subSheetOpen,
       subSheetDismissing: this.subSheetDismissing,
-      anySheetOpen: this.hasAnySheetOpen()
+      anySheetOpen: this.hasAnySheetOpen(),
+      commentTextSelecting: this.commentTextSelecting
     });
   }
 
@@ -8180,6 +8188,7 @@ export struct PlayerPage {
     this.unfoldedAiCommentIds = [];
     this.clearSubSheetDismissFallbackTimer();
     this.subSheetDismissing = false;
+    this.commentTextSelecting = false;
     resetPlayerCommentSubReplyTapGuard(this.commentSubTapGuard);
     this.subSheetSessionGen++;
     this.subSheetOpen = false;
@@ -19200,11 +19209,17 @@ export struct PlayerPage {
         this.openSubReplies(c);
       },
       onLongPressCopyComment: (c: CommentItem) => {
+        if (!shouldEnableWholeCommentLongPress(PrefsStore.settings().commentCopyMode)) {
+          return;
+        }
         this.lastCommentLongPressAt = Date.now();
         if (Format.copyText(c.content)) {
           Haptics.success();
-          Toast.ok('已复制评论内容');
+          Toast.ok(resolveCommentCopyToastText('main'));
         }
+      },
+      onTextSelectionActiveChange: (active: boolean) => {
+        this.commentTextSelecting = active;
       },
       onListTouch: (ev: TouchEvent) => {
         this.handleCommentTouch(ev);

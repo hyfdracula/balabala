@@ -91,7 +91,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
     title: '首页与动态',
     items: [
       { id: 'home_feed', title: '首页与推荐', subtitle: '推荐源、刷新行数与隔断、沉浸封面、Story 入口与底部独立「听」' },
-      { id: 'dyn_comment', title: '动态与评论', subtitle: '动态左右滑切 UP（含卡片跟手）、带货与口令软广过滤、隐藏直播通知、未登录全量评论、评论信息框间距、楼中楼预览、排序与升序、评论折叠与通用豁免' },
+      { id: 'dyn_comment', title: '动态与评论', subtitle: '动态左右滑切 UP（含卡片跟手）、带货与口令软广过滤、隐藏直播通知、未登录全量评论、评论长按复制、评论信息框间距、楼中楼预览、排序与升序、评论折叠与通用豁免' },
       { id: 'search_prefs', title: '搜索与发现', subtitle: '搜索发现/热搜开关、搜索直达、历史记录与联想建议' }
     ]
   },
@@ -770,9 +770,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_dyn_comment',
-    title: '动态与评论（UP 列表 / 左右滑切 UP 与卡片跟手 / 隐藏直播通知 / 带货与软广过滤 / 未登录全量评论 / 评论信息框间距 / 楼中楼预览与排序 / 折叠 / 通用豁免）',
+    title: '动态与评论（UP 列表 / 左右滑切 UP 与卡片跟手 / 隐藏直播通知 / 带货与软广过滤 / 未登录全量评论 / 评论长按复制 / 评论信息框间距 / 楼中楼预览与排序 / 折叠 / 通用豁免）',
     subtitle: '首页与动态 → 动态与评论',
-    keywords: '动态 评论 UP列表 左右滑 横滑 滑动 阻尼 阻尼预览 松手切换 直接切换 卡片跟手 卡片接续 跟手滑动 官方风格 回弹吸附 直播 直播通知 开播通知 不显示直播通知 隐藏直播通知 关闭直播通知 带货 软广 广告 口令 淘口令 密令 外卖 闪购 商业短链 置顶广告 充电 动态视频 排序 评论间距 评论信息框间距 信息框 留白 内边距 外边距 紧凑 极紧凑 宽松 密度 楼中楼 楼中楼预览 外层预览 回复预览 楼中楼排序 升序 降序 正序 倒序 最早置顶 最早回复 未登录 游客 全部评论 完整评论 gRPC 折叠 行数 楼主 点赞点踩互换 回车 回车键 回车换行 回车发送 评论换行 隐藏评论 番剧评论 纯@ 等级 LV 正则 评论屏蔽词 豁免 置顶',
+    keywords: '动态 评论 UP列表 左右滑 横滑 滑动 阻尼 阻尼预览 松手切换 直接切换 卡片跟手 卡片接续 跟手滑动 官方风格 回弹吸附 直播 直播通知 开播通知 不显示直播通知 隐藏直播通知 关闭直播通知 带货 软广 广告 口令 淘口令 密令 外卖 闪购 商业短链 置顶广告 充电 动态视频 排序 评论长按复制 长按复制 复制评论 自由复制 漫游 选字复制 评论间距 评论信息框间距 信息框 留白 内边距 外边距 紧凑 极紧凑 宽松 密度 楼中楼 楼中楼预览 外层预览 回复预览 楼中楼排序 升序 降序 正序 倒序 最早置顶 最早回复 未登录 游客 全部评论 完整评论 gRPC 折叠 行数 楼主 点赞点踩互换 回车 回车键 回车换行 回车发送 评论换行 隐藏评论 番剧评论 纯@ 等级 LV 正则 评论屏蔽词 豁免 置顶',
     group: '首页与动态',
     route: 'settings_dyn_comment',
     anchorId: 'dyn_filter',
@@ -843,6 +843,17 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     route: 'settings_dyn_comment',
     anchorId: 'comment_ui',
     basic: false,
+    simpleId: 'dyn_comment'
+  },
+  {
+    id: 'sr_comment_copy_mode',
+    title: '评论长按复制（整条快速复制 / 漫游风格自由选字复制 / 关闭）',
+    subtitle: '首页与动态 → 动态与评论 → 评论区显示与交互',
+    keywords: '评论 评论区 复制 评论复制 复制评论 长按复制 长按 自由复制 漫游 选字 选字复制 自由选字 复制文本 文本选择 剪贴板 开关 拖选 部分复制 视频评论 竖屏评论 动态评论 专栏评论 楼中楼',
+    group: '首页与动态',
+    route: 'settings_dyn_comment',
+    anchorId: 'comment_ui',
+    basic: true,
     simpleId: 'dyn_comment'
   },
   {

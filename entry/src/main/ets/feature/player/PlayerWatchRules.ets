@@ -74,6 +74,7 @@ export interface PanelSwipeGestureRejectInput {
   subSheetOpen: boolean;
   subSheetDismissing: boolean;
   anySheetOpen: boolean;
+  commentTextSelecting?: boolean;
 }
 
 export interface InfoPanelHitTestBlockInput {
@@ -256,7 +257,7 @@ export function playerShouldDisablePanelSwipe(input: PanelSwipeDisableInput): bo
  * 实时回调在每次触摸触发，可安全叠加非 `@State` 的 `subSheetDismissing`，覆盖楼中楼退场过渡帧。
  */
 export function playerShouldRejectPanelSwipeGesture(input: PanelSwipeGestureRejectInput): boolean {
-  return input.subSheetOpen || input.subSheetDismissing || input.anySheetOpen;
+  return input.subSheetOpen || input.subSheetDismissing || input.anySheetOpen || input.commentTextSelecting === true;
 }
 
 /**

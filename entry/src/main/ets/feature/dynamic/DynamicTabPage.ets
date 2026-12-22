@@ -46,6 +46,12 @@ import {
   resolveFlatCommentSpacing
 } from '../../core/comment/CommentSpacingPolicy';
 import {
+  COMMENT_LONG_PRESS_DURATION_MS,
+  resolveCommentCopyToastText,
+  shouldEnableCommentTextSelection,
+  shouldEnableWholeCommentLongPress
+} from '../../core/comment/CommentCopyPolicy';
+import {
   buildCommentUpSpaceRoute,
   buildLocalBlocklistSnapshot,
   diffLocalBlocklistSnapshots,
@@ -138,6 +144,7 @@ export struct DynamicTabPage {
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
   @StorageLink('aiCommentAvatarScan') aiCommentAvatarScan: boolean = PrefsStore.settings().aiCommentAvatarScan;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
+  @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
 
   @Provide('dynLayoutMode') layoutMode: string = 'large';
   @Provide('dynCardWidthVp') cardWidthVp: number = 362;
@@ -2881,6 +2888,7 @@ export struct DynamicTabPage {
                     lineHeightVal: 20,
                     enableLinks: true,
                     jumpLinks: c.jumpLinks ?? [],
+                    copyable: shouldEnableCommentTextSelection(this.commentCopyMode),
                     onLinkClick: (link: CommentJumpLink) => {
                       void BiliLinkNavigator.open({
                         stack: this.stack,
@@ -2964,6 +2972,26 @@ export struct DynamicTabPage {
                 top: this.commentSheetSpacing().padTop,
                 bottom: this.commentSheetSpacing().padBottom
               })
+              .onGestureRecognizerJudgeBegin((_ev: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
+                if (!current.isBuiltIn() && current.getType() === GestureControl.GestureType.LONG_PRESS_GESTURE) {
+                  return shouldEnableWholeCommentLongPress(this.commentCopyMode)
+                    ? GestureJudgeResult.CONTINUE
+                    : GestureJudgeResult.REJECT;
+                }
+                return GestureJudgeResult.CONTINUE;
+              })
+              .parallelGesture(
+                LongPressGesture({ repeat: false, duration: COMMENT_LONG_PRESS_DURATION_MS })
+                  .onAction(() => {
+                    if (!shouldEnableWholeCommentLongPress(this.commentCopyMode)) {
+                      return;
+                    }
+                    if (Format.copyText(c.content)) {
+                      Haptics.success();
+                      Toast.ok(resolveCommentCopyToastText('main'));
+                    }
+                  })
+              )
               }
             }
           }, (c: CommentItem) => c.rpid + '_' + (this.isDynTabUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.isAiFolded(c) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : 'an'))

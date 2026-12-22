@@ -703,6 +703,7 @@ export interface SubReplyPreviewPlan {
   previewLimit: number;
   previewItems: CommentItem[];
   hasPreviewItems: boolean;
+  showEntryLink: boolean;
   upReplied: boolean;
   entryLabel: string;
 }
@@ -787,6 +788,8 @@ export function formatSubReplyAiFoldText(sr: CommentItem): string {
  * 结算外层评论卡片的楼中楼预览渲染计划：
  * - `totalCount === 0`（无回复且无预览子项）时隐藏整个预览区域；
  * - 按 `commentSubPreviewCount`（0 / 2 / 3）截取并按 rpid 去重前 N 条服务端精选预览；
+ * - 仅当 `totalCount > previewItems.length`（仍有未展示的更多回复，或处于降级单行入口态）时展示
+ *   底部「共 N 条回复」入口提示，避免全部楼中楼已直接展示时仍残留冗余提示；
  * - 当设置关闭（0）或 `subReplies` 为空但 `replyCount > 0` 时，平滑降级为单行回复入口，避免空盒。
  */
 export function resolveSubReplyPreviewPlan(
@@ -820,6 +823,7 @@ export function resolveSubReplyPreviewPlan(
       previewLimit: normLimit,
       previewItems: [],
       hasPreviewItems: false,
+      showEntryLink: false,
       upReplied: false,
       entryLabel: ''
     };
@@ -827,12 +831,14 @@ export function resolveSubReplyPreviewPlan(
   const previewItems: CommentItem[] = (normLimit > 0 && uniqueSubs.length > 0)
     ? uniqueSubs.slice(0, normLimit)
     : [];
+  const showEntryLink: boolean = totalCount > previewItems.length;
   return {
     visible: true,
     totalCount: totalCount,
     previewLimit: normLimit,
     previewItems: previewItems,
     hasPreviewItems: previewItems.length > 0,
+    showEntryLink: showEntryLink,
     upReplied: upReplied,
     entryLabel: formatSubReplyEntryLabel(totalCount, upReplied)
   };
@@ -1082,4 +1088,209 @@ export function buildCommentUpSpaceRoute(
     name: c.uname,
     face: c.avatar
   };
+}
+
+/**
+ * 克隆主评论并同步变更其楼中楼回复计数与外层预览子项（供播放页、Story、动态、专栏四端共享）：
+ * - 删除子回复时同步扣减 `replyCount` 并从 `subReplies` 摘除已删 `rpid`，确保外层 `SubReplyPreviewCard`
+ *   的 `showEntryLink`（`totalCount > previewItems.length`）与预览内容实时准确。
+ */
+export function cloneCommentWithReplyDelta(
+  cur: CommentItem,
+  delta: number,
+  removeSubRpid: string = '',
+  markUpReplied: boolean = false
+): CommentItem {
+  const nextSubs: CommentItem[] = removeSubRpid !== ''
+    ? cur.subReplies.filter((sr: CommentItem) => sr.rpid !== removeSubRpid)
+    : cur.subReplies;
+  const nextCount: number = Math.max(0, cur.replyCount + delta);
+  return {
+    rpid: cur.rpid,
+    oid: cur.oid,
+    type: cur.type,
+    mid: cur.mid,
+    uname: cur.uname,
+    avatar: cur.avatar,
+    level: cur.level,
+    content: cur.content,
+    likeCount: cur.likeCount,
+    replyCount: nextCount,
+    isLiked: cur.isLiked,
+    isDisliked: cur.isDisliked,
+    ctime: cur.ctime,
+    location: cur.location,
+    isTop: cur.isTop,
+    isUpOwner: cur.isUpOwner,
+    subReplies: nextSubs,
+    isGoods: cur.isGoods,
+    images: cur.images,
+    jumpLinks: cur.jumpLinks,
+    upLiked: cur.upLiked,
+    upReplied: markUpReplied ? true : cur.upReplied,
+    sign: cur.sign,
+    vipStatus: cur.vipStatus,
+    officialVerify: cur.officialVerify,
+    aiBotScore: cur.aiBotScore,
+    aiBotReason: cur.aiBotReason,
+    aiBotRuleHit: cur.aiBotRuleHit,
+    rootRpid: cur.rootRpid,
+    parentRpid: cur.parentRpid,
+    dialogRpid: cur.dialogRpid
+  };
+}
+
+/** 按 rootRpid 更新主评论列表中对应项的楼中楼计数与外层预览（未命中时原样返回以规避无意义重绘）。 */
+export function adjustCommentReplyCountInList(
+  list: CommentItem[],
+  rootRpid: string,
+  delta: number,
+  removeSubRpid: string = '',
+  markUpReplied: boolean = false
+): CommentItem[] {
+  if (rootRpid === '' || list.length === 0) {
+    return list;
+  }
+  for (let i = 0; i < list.length; i++) {
+    if (list[i].rpid === rootRpid) {
+      const next: CommentItem[] = list.slice();
+      next[i] = cloneCommentWithReplyDelta(list[i], delta, removeSubRpid, markUpReplied);
+      return next;
+    }
+  }
+  return list;
+}
+
+export interface SubDialogFirstPageOutcome {
+  items: CommentItem[];
+  useServerMeta: boolean;
+}
+
+export interface SubDialogMergeOutcome {
+  merged: CommentItem[];
+  added: number;
+  nextMinFloor: number;
+  nextOffset: string;
+  hasMore: boolean;
+}
+
+/**
+ * 基于当前已加载楼中楼列表构造「查看对话」本地乐观首屏种子（按时间正序、去重且始终包含锚点回复），
+ * 让用户点击「查看对话」瞬间即有内容过渡，无需白屏等待接口返回。
+ */
+export function buildSubDialogLocalSeed(
+  subReplies: CommentItem[],
+  target: CommentItem,
+  dialogId: string
+): CommentItem[] {
+  const cleanDlg: string = dialogId.trim();
+  const seed: CommentItem[] = [];
+  const seen: Set<string> = new Set<string>();
+  if (cleanDlg !== '') {
+    for (let i = 0; i < subReplies.length; i++) {
+      const it: CommentItem = subReplies[i];
+      if (it.rpid === cleanDlg || (it.dialogRpid ?? '') === cleanDlg || (it.parentRpid ?? '') === cleanDlg) {
+        if (!seen.has(it.rpid)) {
+          seen.add(it.rpid);
+          seed.push(it);
+        }
+      }
+    }
+  }
+  if (target.rpid !== '' && !seen.has(target.rpid)) {
+    seen.add(target.rpid);
+    seed.push(target);
+  }
+  seed.sort((a: CommentItem, b: CommentItem) => {
+    if (a.ctime !== b.ctime) {
+      return a.ctime - b.ctime;
+    }
+    return a.rpid < b.rpid ? -1 : (a.rpid > b.rpid ? 1 : 0);
+  });
+  return seed;
+}
+
+/**
+ * 结算楼中楼「查看对话」首屏拉取结果：
+ * - 服务端成功返回（或有数据）时采用服务端结果与游标；
+ * - 弱网失败时保留已展示的本地乐观种子，若种子为空且锚点未被拉黑则兜底保留锚点本身。
+ */
+export function resolveSubDialogFirstPageOutcome(
+  localSeed: CommentItem[],
+  pageItems: CommentItem[],
+  pageOk: boolean | undefined,
+  target: CommentItem,
+  isTargetBlocked: boolean
+): SubDialogFirstPageOutcome {
+  if (pageItems.length > 0 || pageOk === true) {
+    return { items: pageItems, useServerMeta: true };
+  }
+  if (localSeed.length > 0) {
+    return { items: localSeed, useServerMeta: false };
+  }
+  if (!isTargetBlocked && target.rpid !== '') {
+    return { items: [target], useServerMeta: false };
+  }
+  return { items: [], useServerMeta: false };
+}
+
+/** 合并楼中楼「查看对话」下一页分页结果（按 rpid 去重保序、防 minFloor 倒退、防零新增死循环）。 */
+export function mergeSubDialogRepliesPage(
+  existing: CommentItem[],
+  incoming: CommentItem[],
+  prevMinFloor: number,
+  pageNextMinFloor: number,
+  pageNextOffset: string,
+  pageHasMore: boolean
+): SubDialogMergeOutcome {
+  if (incoming.length === 0) {
+    return {
+      merged: existing,
+      added: 0,
+      nextMinFloor: prevMinFloor,
+      nextOffset: pageNextOffset,
+      hasMore: false
+    };
+  }
+  const res: CommentMergeResult = mergeUniqueComments(existing, incoming);
+  const nextMinFloor: number = pageNextMinFloor > prevMinFloor ? pageNextMinFloor : prevMinFloor;
+  return {
+    merged: res.merged,
+    added: res.added,
+    nextMinFloor: nextMinFloor,
+    nextOffset: pageNextOffset,
+    hasMore: res.added > 0 && pageHasMore
+  };
+}
+
+/**
+ * 计算「查看对话」首屏加载完成后是否需要自动滚动定位到用户点击的锚点回复：
+ * - 当锚点位于列表第 minScrollIdx（默认 3）条及以后时，返回加上头部横幅偏移（headerOffset）后的目标 List 索引；
+ * - 否则已在首屏可见区域内，返回 -1 不做额外跳动。
+ */
+export function findSubDialogAnchorScrollIndex(
+  items: CommentItem[],
+  anchorRpid: string,
+  headerOffset: number = 1,
+  minScrollIdx: number = 3
+): number {
+  const cleanAnchor: string = anchorRpid.trim();
+  if (cleanAnchor === '') {
+    return -1;
+  }
+  for (let i = 0; i < items.length; i++) {
+    if (items[i].rpid === cleanAnchor) {
+      return i >= minScrollIdx ? (i + Math.max(0, Math.floor(headerOffset))) : -1;
+    }
+  }
+  return -1;
+}
+
+/** 格式化「查看对话」标题栏副标题文案。 */
+export function formatSubDialogSubtitle(count: number, hasMore: boolean): string {
+  const safeCount: number = Math.max(0, Math.floor(Number.isFinite(count) ? count : 0));
+  if (safeCount > 0) {
+    return '共 ' + safeCount + (hasMore ? '+' : '') + ' 条对话 · 按时间正序';
+  }
+  return '楼中楼完整对话';
 }

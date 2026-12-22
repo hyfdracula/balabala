@@ -48,6 +48,11 @@ import {
   CommentCardSpacingMode,
   normalizeCommentCardSpacing
 } from '../comment/CommentSpacingPolicy';
+import {
+  COMMENT_COPY_DEFAULT,
+  CommentCopyMode,
+  normalizeCommentCopyMode
+} from '../comment/CommentCopyPolicy';
 import { normalizeAccountBlockSyncMode } from '../api/AccountBlacklistHelper';
 import {
   ALL_MINE_SHORTCUTS,
@@ -650,6 +655,7 @@ export interface AppSettings extends DockCustomSnapshot {
   commentFoldLines: number; // 评论默认折叠行数（0 不折叠 | 4 | 6 | 8 | 10）
   commentSubPreviewCount: number; // 外层评论列表楼中楼预览条数（0 关闭仅显示入口 | 2 条默认 | 3 条）
   commentCardSpacing: CommentCardSpacingMode; // 评论信息框上下左右留白与卡片间距（tight 极紧凑 | compact 紧凑 | standard 标准默认 | relaxed 宽松）
+  commentCopyMode: CommentCopyMode; // 评论长按复制方式（whole 整条快速复制默认 | select 自由选字复制漫游风格 | off 关闭）
   subReplyShowRoot: boolean; // 楼中楼弹窗是否显示楼主原消息（默认关闭）
   defaultCommentSort: number; // 3 按热度 | 2 按时间
   hideVideoComments: boolean; // 隐藏视频评论区
@@ -1025,6 +1031,7 @@ export function defaultAppSettings(): AppSettings {
     commentFoldLines: 6,
     commentSubPreviewCount: COMMENT_SUB_PREVIEW_DEFAULT,
     commentCardSpacing: COMMENT_SPACING_DEFAULT,
+    commentCopyMode: COMMENT_COPY_DEFAULT,
     subReplyShowRoot: false,
     defaultCommentSort: 3,
     hideVideoComments: false,
@@ -1971,6 +1978,7 @@ export class PrefsStore {
         out.commentFoldLines = Math.max(0, Math.min(20, Math.floor(mergeNum('commentFoldLines', def.commentFoldLines))));
         out.commentSubPreviewCount = normalizeCommentSubPreviewCount(mergeNum('commentSubPreviewCount', def.commentSubPreviewCount));
         out.commentCardSpacing = normalizeCommentCardSpacing(mergeStr('commentCardSpacing', def.commentCardSpacing));
+        out.commentCopyMode = normalizeCommentCopyMode(mergeStr('commentCopyMode', def.commentCopyMode));
         out.subReplyShowRoot = mergeBool('subReplyShowRoot', def.subReplyShowRoot);
         out.defaultCommentSort = mergeNum('defaultCommentSort', def.defaultCommentSort);
         out.hideVideoComments = mergeBool('hideVideoComments', def.hideVideoComments);
@@ -2450,6 +2458,7 @@ export class PrefsStore {
     }
     next.commentSubPreviewCount = normalizeCommentSubPreviewCount(next.commentSubPreviewCount);
     next.commentCardSpacing = normalizeCommentCardSpacing(next.commentCardSpacing);
+    next.commentCopyMode = normalizeCommentCopyMode(next.commentCopyMode);
     next.subReplySortMode = normalizeSubReplySortMode(next.subReplySortMode);
     next.mineShortcuts = normalizeMineShortcuts(next.mineShortcuts);
     next.mineModules = normalizeMineModules(next.mineModules);
@@ -2708,6 +2717,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('commentEnterToSend', cfg.commentEnterToSend);
     AppStorage.setOrCreate(StorageKeys.COMMENT_SUB_PREVIEW_COUNT, normalizeCommentSubPreviewCount(cfg.commentSubPreviewCount));
     AppStorage.setOrCreate(StorageKeys.COMMENT_CARD_SPACING, normalizeCommentCardSpacing(cfg.commentCardSpacing));
+    AppStorage.setOrCreate(StorageKeys.COMMENT_COPY_MODE, normalizeCommentCopyMode(cfg.commentCopyMode));
     AppStorage.setOrCreate(StorageKeys.SUB_REPLY_SORT_MODE, normalizeSubReplySortMode(cfg.subReplySortMode));
     AppStorage.setOrCreate(StorageKeys.SUB_REPLY_TIME_ASC, cfg.subReplyTimeAsc);
     AppStorage.setOrCreate('guestFullComments', cfg.guestFullComments);

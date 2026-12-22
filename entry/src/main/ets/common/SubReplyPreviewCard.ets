@@ -254,22 +254,25 @@ export struct SubReplyPreviewCard {
               (this.pureBlackDark ? 'p' : 's') + '_' +
               String(this.accentRev))
 
-            Row({ space: 2 }) {
-              Text(this.resolvePlan().entryLabel)
-                .fontSize(11.5)
-                .maxFontScale(1.2)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.accentColor())
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .flexShrink(1)
-              SymbolGlyph($r('sys.symbol.chevron_right'))
-                .fontSize(11)
-                .fontColor([this.accentColor()])
-                .flexShrink(0)
+            if (this.resolvePlan().showEntryLink) {
+              Row({ space: 2 }) {
+                Text(this.resolvePlan().entryLabel)
+                  .fontSize(11.5)
+                  .maxFontScale(1.2)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.accentColor())
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .flexShrink(1)
+                SymbolGlyph($r('sys.symbol.chevron_right'))
+                  .fontSize(11)
+                  .fontColor([this.accentColor()])
+                  .flexShrink(0)
+              }
+              .id(this.idPrefix + '_sub_entry_' + this.rootRpid)
+              .padding({ top: 1 })
+              .alignItems(VerticalAlign.Center)
             }
-            .padding({ top: 1 })
-            .alignItems(VerticalAlign.Center)
           }
           .id(this.idPrefix + '_sub_preview_' + this.rootRpid)
           .accessibilityText(this.resolvePlan().entryLabel + '，点击查看全部楼中楼回复')

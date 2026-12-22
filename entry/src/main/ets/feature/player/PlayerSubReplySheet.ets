@@ -17,6 +17,12 @@ import {
   FlatCommentSpacingMetrics,
   resolveFlatCommentSpacing
 } from '../../core/comment/CommentSpacingPolicy';
+import {
+  COMMENT_LONG_PRESS_DURATION_MS,
+  resolveCommentCopyToastText,
+  shouldEnableCommentTextSelection,
+  shouldEnableWholeCommentLongPress
+} from '../../core/comment/CommentCopyPolicy';
 import { SUB_REPLY_SORT_DEFAULT } from '../../core/comment/CommentThreadHelpers';
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { BiliHttp } from '../../core/net/BiliHttp';
@@ -96,6 +102,7 @@ export struct PlayerSubReplySheetView {
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
+  @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
   @State private lastJumpedKey: string = '';
   @State private lastJumpedSec: number = -1;
   private readonly subInputCtrl: EmoteRichInputController = new EmoteRichInputController();
@@ -436,6 +443,7 @@ export struct PlayerSubReplySheetView {
                       jumpLinks: c.jumpLinks ?? [],
                       enableTimestamps: this.enableTimestamps,
                       maxTimestampSec: this.videoDurationSec,
+                      copyable: shouldEnableCommentTextSelection(this.commentCopyMode),
                       onLinkClick: (link: CommentJumpLink) => {
                         this.onOpenLink(link);
                       },
@@ -642,12 +650,23 @@ export struct PlayerSubReplySheetView {
                 })
                 .backgroundColor(this.highlightSubRpid !== '' && c.rpid === this.highlightSubRpid ? Tokens.accentSoft : Color.Transparent)
                 .alignItems(VerticalAlign.Top)
+                .onGestureRecognizerJudgeBegin((_ev: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
+                  if (!current.isBuiltIn() && current.getType() === GestureControl.GestureType.LONG_PRESS_GESTURE) {
+                    return shouldEnableWholeCommentLongPress(this.commentCopyMode)
+                      ? GestureJudgeResult.CONTINUE
+                      : GestureJudgeResult.REJECT;
+                  }
+                  return GestureJudgeResult.CONTINUE;
+                })
                 .parallelGesture(
-                  LongPressGesture({ repeat: false, duration: 420 })
+                  LongPressGesture({ repeat: false, duration: COMMENT_LONG_PRESS_DURATION_MS })
                     .onAction(() => {
+                      if (!shouldEnableWholeCommentLongPress(this.commentCopyMode)) {
+                        return;
+                      }
                       if (Format.copyText(c.content)) {
                         Haptics.success();
-                        Toast.ok('已复制回复内容');
+                        Toast.ok(resolveCommentCopyToastText('sub'));
                       }
                     })
                 )
@@ -868,6 +887,7 @@ export struct PlayerSubReplySheetView {
                             jumpLinks: dc.jumpLinks ?? [],
                             enableTimestamps: this.enableTimestamps,
                             maxTimestampSec: this.videoDurationSec,
+                            copyable: shouldEnableCommentTextSelection(this.commentCopyMode),
                             onLinkClick: (link: CommentJumpLink) => {
                               this.onOpenLink(link);
                             },
@@ -1051,12 +1071,23 @@ export struct PlayerSubReplySheetView {
                       })
                       .backgroundColor(this.subDialogAnchorRpid !== '' && dc.rpid === this.subDialogAnchorRpid ? Tokens.accentSoft : Color.Transparent)
                       .alignItems(VerticalAlign.Top)
+                      .onGestureRecognizerJudgeBegin((_ev: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
+                        if (!current.isBuiltIn() && current.getType() === GestureControl.GestureType.LONG_PRESS_GESTURE) {
+                          return shouldEnableWholeCommentLongPress(this.commentCopyMode)
+                            ? GestureJudgeResult.CONTINUE
+                            : GestureJudgeResult.REJECT;
+                        }
+                        return GestureJudgeResult.CONTINUE;
+                      })
                       .parallelGesture(
-                        LongPressGesture({ repeat: false, duration: 420 })
+                        LongPressGesture({ repeat: false, duration: COMMENT_LONG_PRESS_DURATION_MS })
                           .onAction(() => {
+                            if (!shouldEnableWholeCommentLongPress(this.commentCopyMode)) {
+                              return;
+                            }
                             if (Format.copyText(dc.content)) {
                               Haptics.success();
-                              Toast.ok('已复制对话内容');
+                              Toast.ok(resolveCommentCopyToastText('dialog'));
                             }
                           })
                       )

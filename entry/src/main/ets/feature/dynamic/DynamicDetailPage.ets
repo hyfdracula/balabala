@@ -49,9 +49,27 @@ import {
   resolveFlatCommentSpacing
 } from '../../core/comment/CommentSpacingPolicy';
 import {
+  COMMENT_LONG_PRESS_DURATION_MS,
+  CommentTapGuardState,
+  createCommentTapGuardState,
+  markCommentCardTouchDown,
+  markCommentCardTouchFinish,
+  markCommentLongPressEnd,
+  markCommentLongPressStart,
+  markCommentTextCopied,
+  markCommentTextSelectionChange,
+  resetCommentTapGuard,
+  resolveCommentCopyToastText,
+  shouldBlockCommentCardTap,
+  shouldEnableCommentTextSelection,
+  shouldEnableWholeCommentLongPress
+} from '../../core/comment/CommentCopyPolicy';
+import {
+  adjustCommentReplyCountInList,
   appendUniqueId,
   buildCommentUpSpaceRoute,
   buildSubReplyPreviewStateSig,
+  cloneCommentWithReplyDelta,
   cloneCommentWithUpdates,
   CommentJumpMatch,
   formatSubReplyContent,
@@ -119,7 +137,10 @@ export struct DynamicDetailPage {
   @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
+  @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
   @StorageLink(StorageKeys.DYN_STAT_REV) @Watch('onDynStatRevChange') dynStatRev: number = 0;
+
+  private readonly copyTapGuard: CommentTapGuardState = createCommentTapGuardState();
 
   private mainCommentSpacing(): CardCommentSpacingMetrics {
     return resolveCardCommentSpacing(this.commentCardSpacing, 12, 10, 34, 4);
@@ -254,6 +275,7 @@ export struct DynamicDetailPage {
 
   aboutToDisappear(): void {
     this.pageDisposed = true;
+    resetCommentTapGuard(this.copyTapGuard);
     KeyboardShortcuts.unregisterBackHandler(this.shortcutId);
     this.threadCtrl.dispose();
   }
@@ -1127,6 +1149,12 @@ export struct DynamicDetailPage {
       const fallbackType: number = root !== null && root.type > 0 ? root.type : this.dyn.commentType;
       this.threadCtrl.deleteComment(c, fallbackOid, fallbackType, () => {
         this.subReplies = removeCommentByRpid(this.subReplies, c.rpid);
+        if (root !== null) {
+          if (this.subTarget !== null && this.subTarget.rpid === root.rpid) {
+            this.subTarget = cloneCommentWithReplyDelta(this.subTarget, -1, c.rpid);
+          }
+          this.comments = adjustCommentReplyCountInList(this.comments, root.rpid, -1, c.rpid);
+        }
         if (this.dyn.id !== '') {
           DynamicStatStore.recordCommentDelta(this.dyn.id, -1, this.dyn);
           this.dyn = DynamicStatStore.applyToItem(this.dyn);
@@ -1494,6 +1522,7 @@ export struct DynamicDetailPage {
                       ? PrefsStore.settings().commentFoldLines : 0,
                     enableLinks: true,
                     jumpLinks: c.jumpLinks ?? [],
+                    copyable: shouldEnableCommentTextSelection(this.commentCopyMode),
                     onLinkClick: (link: CommentJumpLink) => {
                       this.openCommentLink(link, true);
                     }
@@ -1612,6 +1641,26 @@ export struct DynamicDetailPage {
               })
               .backgroundColor(this.highlightSubRpid !== '' && c.rpid === this.highlightSubRpid ? Tokens.accentSoft : Color.Transparent)
               .alignItems(VerticalAlign.Top)
+              .onGestureRecognizerJudgeBegin((_ev: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
+                if (!current.isBuiltIn() && current.getType() === GestureControl.GestureType.LONG_PRESS_GESTURE) {
+                  return shouldEnableWholeCommentLongPress(this.commentCopyMode)
+                    ? GestureJudgeResult.CONTINUE
+                    : GestureJudgeResult.REJECT;
+                }
+                return GestureJudgeResult.CONTINUE;
+              })
+              .parallelGesture(
+                LongPressGesture({ repeat: false, duration: COMMENT_LONG_PRESS_DURATION_MS })
+                  .onAction(() => {
+                    if (!shouldEnableWholeCommentLongPress(this.commentCopyMode)) {
+                      return;
+                    }
+                    if (Format.copyText(c.content)) {
+                      Haptics.success();
+                      Toast.ok(resolveCommentCopyToastText('sub'));
+                    }
+                  })
+              )
               }
             }
           }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('dsub_' + c.rpid) ? 'e' : 'c') + '_' + (this.isDynUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.highlightSubRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(c, 'dsub_' + c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')))
@@ -3034,6 +3083,13 @@ export struct DynamicDetailPage {
                               ? PrefsStore.settings().commentFoldLines : 0,
                             enableLinks: true,
                             jumpLinks: c.jumpLinks ?? [],
+                            copyable: shouldEnableCommentTextSelection(this.commentCopyMode),
+                            onSelectionActiveChange: (active: boolean) => {
+                              markCommentTextSelectionChange(this.copyTapGuard, active, Date.now());
+                            },
+                            onCopyText: (_copied: string) => {
+                              markCommentTextCopied(this.copyTapGuard, Date.now());
+                            },
                             onLinkClick: (link: CommentJumpLink) => {
                               this.openCommentLink(link, false);
                             }
@@ -3154,12 +3210,43 @@ export struct DynamicDetailPage {
                     .border(this.highlightMainRpid !== '' && c.rpid === this.highlightMainRpid
                       ? { width: 1.2, color: Tokens.accent }
                       : Mat.cardBorder(this.hdsOn))
+                    .onTouch((ev: TouchEvent) => {
+                      if (ev.type === TouchType.Down) {
+                        markCommentCardTouchDown(this.copyTapGuard);
+                      } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+                        markCommentCardTouchFinish(this.copyTapGuard, Date.now());
+                      }
+                    })
                     .onClick(() => {
-                      if ((Date.now() - this.lastCommentLinkTapAt) < 280) {
+                      if ((Date.now() - this.lastCommentLinkTapAt) < 280 || shouldBlockCommentCardTap(this.copyTapGuard, Date.now())) {
                         return;
                       }
                       this.openSubReplies(c);
                     })
+                    .onGestureRecognizerJudgeBegin((_ev: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
+                      if (!current.isBuiltIn() && current.getType() === GestureControl.GestureType.LONG_PRESS_GESTURE) {
+                        return shouldEnableWholeCommentLongPress(this.commentCopyMode)
+                          ? GestureJudgeResult.CONTINUE
+                          : GestureJudgeResult.REJECT;
+                      }
+                      return GestureJudgeResult.CONTINUE;
+                    })
+                    .parallelGesture(
+                      LongPressGesture({ repeat: false, duration: COMMENT_LONG_PRESS_DURATION_MS })
+                        .onAction(() => {
+                          if (!shouldEnableWholeCommentLongPress(this.commentCopyMode)) {
+                            return;
+                          }
+                          markCommentLongPressStart(this.copyTapGuard, Date.now());
+                          if (Format.copyText(c.content)) {
+                            Haptics.success();
+                            Toast.ok(resolveCommentCopyToastText('main'));
+                          }
+                        })
+                        .onActionCancel(() => {
+                          markCommentLongPressEnd(this.copyTapGuard, Date.now());
+                        })
+                    )
                     }
                   }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isCommentExpanded(c.rpid) ? 'e' : 'c') + '_' + (this.isDynUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + (this.hasDynUpReplied(c) ? 'r' : '') + '_' + (this.highlightMainRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(c, c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')) + '_' + buildSubReplyPreviewStateSig(c.subReplies, this.aiCommentFilterMode, this.aiCommentThreshold))
                 }

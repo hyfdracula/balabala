@@ -16,6 +16,7 @@ import {
 } from '../../common/Types';
 import { AsrAudioSourceCandidate, isSpecialAsrAudioTrack } from '../../core/api/AsrAudioPolicy';
 import { isDolbyVisionQuality } from '../../core/api/BiliVideoApi';
+import { cloneCommentWithReplyDelta } from '../../core/comment/CommentThreadHelpers';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { NetUtil } from '../../core/net/NetUtil';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
@@ -275,21 +276,7 @@ export function playerCloneCommentWithReplyDelta(
   removeSubRpid: string = '',
   markUpReplied: boolean = false
 ): CommentItem {
-  const nextSubs: CommentItem[] = removeSubRpid !== ''
-    ? cur.subReplies.filter((sr: CommentItem) => sr.rpid !== removeSubRpid)
-    : cur.subReplies;
-  return {
-    rpid: cur.rpid, oid: cur.oid, type: cur.type, mid: cur.mid, uname: cur.uname,
-    avatar: cur.avatar, level: cur.level, content: cur.content,
-    likeCount: cur.likeCount,
-    replyCount: Math.max(0, cur.replyCount + delta), isLiked: cur.isLiked, isDisliked: cur.isDisliked, ctime: cur.ctime,
-    location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
-    subReplies: nextSubs, isGoods: cur.isGoods, images: cur.images, jumpLinks: cur.jumpLinks,
-    upLiked: cur.upLiked, upReplied: markUpReplied ? true : cur.upReplied,
-    sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
-    aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason, aiBotRuleHit: cur.aiBotRuleHit,
-    rootRpid: cur.rootRpid, parentRpid: cur.parentRpid, dialogRpid: cur.dialogRpid
-  };
+  return cloneCommentWithReplyDelta(cur, delta, removeSubRpid, markUpReplied);
 }
 
 function estimateAsrTrackSortBitrate(tr: VideoStreamTrack): number {

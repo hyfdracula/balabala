@@ -31,8 +31,11 @@ export struct RichEmoteText {
   @Prop jumpLinks: CommentJumpLink[] = [];
   @Prop enableTimestamps: boolean = false;
   @Prop maxTimestampSec: number = 0;
+  @Prop copyable: boolean = false;
   onLinkClick?: (link: CommentJumpLink) => void;
   onTimestampClick?: (sec: number, label: string) => void;
+  onSelectionActiveChange?: (active: boolean) => void;
+  onCopyText?: (copied: string) => void;
   @StorageLink('emoteMapRev') emoteMapRev: number = 0;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -163,6 +166,27 @@ export struct RichEmoteText {
     .wordBreak(WordBreak.BREAK_WORD)
     .width(this.fillWidth ? '100%' : undefined)
     .constraintSize(this.maxWidthVal > 0 ? { maxWidth: this.maxWidthVal } : {})
+    .copyOption(this.copyable ? CopyOptions.LocalDevice : CopyOptions.None)
+    .textSelectable(this.copyable ? TextSelectableMode.SELECTABLE_UNFOCUSABLE : TextSelectableMode.UNSELECTABLE)
+    .draggable(false)
+    .onTextSelectionChange((selectionStart: number, selectionEnd: number) => {
+      if (!this.copyable) {
+        return;
+      }
+      const active: boolean = selectionStart >= 0 && selectionEnd > selectionStart;
+      if (this.onSelectionActiveChange !== undefined) {
+        this.onSelectionActiveChange(active);
+      }
+    })
+    .onCopy((copied: string) => {
+      if (!this.copyable) {
+        return;
+      }
+      Haptics.soft();
+      if (this.onCopyText !== undefined) {
+        this.onCopyText(copied);
+      }
+    })
   }
 }
 
