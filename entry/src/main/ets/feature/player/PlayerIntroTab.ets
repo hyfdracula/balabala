@@ -24,6 +24,13 @@ import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCardView, VideoNotInterestedReason } from '../home/VideoCardView';
 import { PlayerActionBarView } from './PlayerActionBar';
+import {
+  buildEpisodeLocateSig,
+  resolveActivePartIndex,
+  resolveEpisodeDisplayIndex,
+  resolveEpisodeInitialIndex,
+  shouldScrollToEpisodeLocate
+} from './PlayerEpisodeLocateHelpers';
 import { PlayerPanelDataStore } from './PlayerPanelDataStore';
 import {
   buildPlayerSeasonCompactViewModel,
@@ -213,11 +220,11 @@ export struct PlayerIntroTabView {
   @Prop favoriteCount: number = 0;
   @Prop shareCount: number = 0;
 
-  @Prop @Watch('syncSeasonSource') currentBvid: string = '';
+  @Prop @Watch('onSeasonTrackChange') currentBvid: string = '';
   @Prop @Watch('onCurrentCidChange') currentCid: number = 0;
   @Prop currentQuality: number = 80;
-  @Prop @Watch('syncPagesSource') pagesDataRev: number = 0;
-  @Prop currentPartIdx: number = 0;
+  @Prop @Watch('onPagesTrackChange') pagesDataRev: number = 0;
+  @Prop @Watch('onPagesTrackChange') currentPartIdx: number = 0;
   @Prop metaDataRev: number = 0;
   @Prop activeChapterIdx: number = -1;
   @Prop seasonTitle: string = '';
@@ -227,10 +234,10 @@ export struct PlayerIntroTabView {
   @Prop seasonSubscribed: boolean = false;
   @Prop seasonSubPending: boolean = false;
   @Prop seasonFavCount: number = 0;
-  @Prop @Watch('syncSeasonSource') seasonDataRev: number = 0;
-  @Prop currentSeasonEpIdx: number = 0;
+  @Prop @Watch('onSeasonTrackChange') seasonDataRev: number = 0;
+  @Prop @Watch('onSeasonTrackChange') currentSeasonEpIdx: number = 0;
   @Prop @Watch('syncSeasonSource') seasonHasCover: boolean = false;
-  @Prop @Watch('syncSeasonSource') episodeSortDesc: boolean = false;
+  @Prop @Watch('onSeasonSortOrderChange') episodeSortDesc: boolean = false;
 
   @Prop @Watch('syncRelatedSource') relatedDataRev: number = 0;
   @Prop @Watch('syncRelatedSource') relatedCols: number = 1;
@@ -287,17 +294,97 @@ export struct PlayerIntroTabView {
   private seasonEpSource: ArrayDataSource<SeasonEpCarouselItem> = new ArrayDataSource<SeasonEpCarouselItem>();
   private lastSeasonItems: SeasonEpCarouselItem[] = [];
   private pagesSource: ArrayDataSource<MultiPartCarouselItem> = new ArrayDataSource<MultiPartCarouselItem>();
+  private partsListScroller: ListScroller = new ListScroller();
   private seasonListScroller: ListScroller = new ListScroller();
+  private disposed: boolean = false;
+  private partsListReady: boolean = false;
+  private seasonListReady: boolean = false;
+  private lastLocatedPartSig: string = '';
+  private lastLocatedSeasonSig: string = '';
+  private partsLocateTimer: number = -1;
+  private seasonLocateTimer: number = -1;
 
   aboutToAppear(): void {
+    this.disposed = false;
     this.syncRelatedSource();
     this.syncSeasonSource();
     this.syncPagesSource();
   }
 
+  aboutToDisappear(): void {
+    this.disposed = true;
+    this.clearPartsLocateTimer();
+    this.clearSeasonLocateTimer();
+    this.partsListReady = false;
+    this.seasonListReady = false;
+    this.lastLocatedPartSig = '';
+    this.lastLocatedSeasonSig = '';
+  }
+
+  private clearPartsLocateTimer(): void {
+    if (this.partsLocateTimer >= 0) {
+      clearTimeout(this.partsLocateTimer);
+      this.partsLocateTimer = -1;
+    }
+  }
+
+  private clearSeasonLocateTimer(): void {
+    if (this.seasonLocateTimer >= 0) {
+      clearTimeout(this.seasonLocateTimer);
+      this.seasonLocateTimer = -1;
+    }
+  }
+
   private onCurrentCidChange(): void {
     this.syncSeasonSource();
     this.syncPagesSource();
+    this.schedulePartsLocate(true);
+    this.scheduleSeasonLocate(true);
+  }
+
+  private onPagesTrackChange(): void {
+    this.syncPagesSource();
+    this.schedulePartsLocate(true);
+  }
+
+  private onSeasonTrackChange(): void {
+    this.syncSeasonSource();
+    this.scheduleSeasonLocate(true);
+  }
+
+  private onSeasonSortOrderChange(): void {
+    this.syncSeasonSource();
+    const total: number = this.panelData.seasonEpisodes.length;
+    const displayIdx: number = resolveEpisodeDisplayIndex(this.currentSeasonEpIdx, total, this.episodeSortDesc);
+    this.lastLocatedSeasonSig = buildEpisodeLocateSig(
+      this.currentBvid,
+      this.currentCid,
+      this.seasonDataRev,
+      displayIdx,
+      total
+    );
+    if (this.seasonListReady) {
+      try {
+        this.seasonListScroller.scrollToIndex(0, false);
+      } catch (_e) {
+      }
+    }
+  }
+
+  private schedulePartsLocate(smooth: boolean): void {
+    this.clearPartsLocateTimer();
+    this.partsLocateTimer = setTimeout(() => {
+      this.partsLocateTimer = -1;
+      this.locatePartsCarousel(smooth);
+    }, 16);
+  }
+
+  private scheduleSeasonLocate(smooth: boolean): void {
+    this.clearSeasonLocateTimer();
+    this.seasonLocateTimer = setTimeout(() => {
+      this.seasonLocateTimer = -1;
+      this.locateSeasonCarousel(smooth);
+    }, 16);
   }
 
   private onSeasonShowPreviewChange(): void {
@@ -308,12 +395,71 @@ export struct PlayerIntroTabView {
     this.relatedSource.replace(this.panelData.related, this.relatedCols);
   }
 
+  private activePartIdx(): number {
+    return resolveActivePartIndex(this.panelData.pages, this.currentCid, this.currentPartIdx);
+  }
+
+  private partsCarouselInitialIndex(): number {
+    return resolveEpisodeInitialIndex(this.activePartIdx(), this.panelData.pages.length, false, 1);
+  }
+
+  private locatePartsCarousel(smooth: boolean): void {
+    if (this.disposed || !this.partsListReady) {
+      return;
+    }
+    const total: number = this.panelData.pages.length;
+    const displayIdx: number = resolveEpisodeDisplayIndex(this.activePartIdx(), total, false);
+    if (displayIdx < 0) {
+      return;
+    }
+    const sig: string = buildEpisodeLocateSig(this.currentBvid, this.currentCid, this.pagesDataRev, displayIdx, total);
+    if (!shouldScrollToEpisodeLocate(sig, this.lastLocatedPartSig, displayIdx, total)) {
+      this.lastLocatedPartSig = sig;
+      return;
+    }
+    try {
+      this.partsListScroller.scrollToIndex(
+        displayIdx,
+        smooth,
+        displayIdx === 0 ? ScrollAlign.START : ScrollAlign.CENTER
+      );
+      this.lastLocatedPartSig = sig;
+    } catch (_e) {
+    }
+  }
+
+  private locateSeasonCarousel(smooth: boolean): void {
+    if (this.disposed || !this.seasonListReady) {
+      return;
+    }
+    const total: number = this.panelData.seasonEpisodes.length;
+    const displayIdx: number = resolveEpisodeDisplayIndex(this.currentSeasonEpIdx, total, this.episodeSortDesc);
+    if (displayIdx < 0) {
+      return;
+    }
+    const sig: string = buildEpisodeLocateSig(this.currentBvid, this.currentCid, this.seasonDataRev, displayIdx, total);
+    if (!shouldScrollToEpisodeLocate(sig, this.lastLocatedSeasonSig, displayIdx, total)) {
+      this.lastLocatedSeasonSig = sig;
+      return;
+    }
+    try {
+      this.seasonListScroller.scrollToIndex(
+        displayIdx,
+        smooth,
+        displayIdx === 0 ? ScrollAlign.START : ScrollAlign.CENTER
+      );
+      this.lastLocatedSeasonSig = sig;
+    } catch (_e) {
+    }
+  }
+
   private syncPagesSource(): void {
     const pages: VideoPagePart[] = this.panelData.pages;
+    const activePart: number = resolveActivePartIndex(pages, this.currentCid, this.currentPartIdx);
     const out: MultiPartCarouselItem[] = [];
     for (let i = 0; i < pages.length; i++) {
       const pt: VideoPagePart = pages[i];
-      const active: boolean = pt.cid === this.currentCid;
+      const active: boolean = i === activePart;
       out.push({
         pt: pt,
         idx: i,
@@ -357,14 +503,12 @@ export struct PlayerIntroTabView {
   }
 
   private seasonCarouselInitialIndex(): number {
-    const total: number = this.panelData.seasonEpisodes.length;
-    if (total <= 1) {
-      return 0;
-    }
-    const displayIdx: number = this.episodeSortDesc
-      ? Math.max(0, total - 1 - this.currentSeasonEpIdx)
-      : Math.max(0, this.currentSeasonEpIdx);
-    return Math.max(0, displayIdx - 1);
+    return resolveEpisodeInitialIndex(
+      this.currentSeasonEpIdx,
+      this.panelData.seasonEpisodes.length,
+      this.episodeSortDesc,
+      1
+    );
   }
 
   private introPages(): VideoPagePart[] {
@@ -699,7 +843,7 @@ export struct PlayerIntroTabView {
                 .fontColor(Tokens.fg)
               Blank()
               Row({ space: 2 }) {
-                Text('P' + (this.currentPartIdx + 1) + '/' + this.introPages().length + ' 全部')
+                Text('P' + (Math.max(0, this.activePartIdx()) + 1) + '/' + this.introPages().length + ' 全部')
                   .fontSize(11.5)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(Tokens.accent)
@@ -716,7 +860,7 @@ export struct PlayerIntroTabView {
             }
             .width('100%')
             .alignItems(VerticalAlign.Center)
-            List({ space: 8, initialIndex: Math.max(0, this.currentPartIdx - 1) }) {
+            List({ space: 8, initialIndex: this.partsCarouselInitialIndex(), scroller: this.partsListScroller }) {
               LazyForEach(this.pagesSource, (item: MultiPartCarouselItem) => {
                 ListItem() {
                   Text('P' + item.pt.page + ' ' + item.pt.part)
@@ -754,6 +898,17 @@ export struct PlayerIntroTabView {
             .cachedCount(6)
             .width('100%')
             .height(40)
+            .onAreaChange((_oldArea: Area, newArea: Area) => {
+              const w: number = Number(newArea.width);
+              if (Number.isFinite(w) && w > 0) {
+                this.partsListReady = true;
+                this.locatePartsCarousel(false);
+              }
+            })
+            .onDisAppear(() => {
+              this.partsListReady = false;
+              this.lastLocatedPartSig = '';
+            })
           }
           .width('100%')
           .alignItems(HorizontalAlign.Start)
@@ -1283,6 +1438,17 @@ export struct PlayerIntroTabView {
             .cachedCount(6)
             .width('100%')
             .height(this.seasonHasCover ? 128 : 40)
+            .onAreaChange((_oldArea: Area, newArea: Area) => {
+              const w: number = Number(newArea.width);
+              if (Number.isFinite(w) && w > 0) {
+                this.seasonListReady = true;
+                this.locateSeasonCarousel(false);
+              }
+            })
+            .onDisAppear(() => {
+              this.seasonListReady = false;
+              this.lastLocatedSeasonSig = '';
+            })
           }
           .id('player_season_preview_card')
           .width('100%')

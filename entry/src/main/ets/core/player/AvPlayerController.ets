@@ -53,6 +53,7 @@ import {
   ForegroundReturnDecision,
   isSameMediaMetadata,
   resolveAvSessionSkipIntervalMs,
+  SessionReleaseReason,
   SystemMediaBridge,
   SystemMediaHost
 } from './SystemMediaBridge';
@@ -287,6 +288,7 @@ export class AvPlayerController implements SystemMediaHost {
         }
       } else {
         AvPlayerController.releaseBackgroundTask(true);
+        void SystemMediaBridge.releaseSessionIfIdle('app_background_idle');
       }
       return;
     }
@@ -834,7 +836,7 @@ export class AvPlayerController implements SystemMediaHost {
   setAvSessionEnabled(enabled: boolean): void {
     this.avSessionEnabled = enabled;
     if (!enabled) {
-      void this.deactivateAvSessionIfOwner();
+      void this.deactivateAvSessionIfOwner(this.disposed ? 'host_disposed' : 'session_disabled');
     } else if (!this.disposed && this.currentState === 'playing' && AvPlayerController.activeOwner === this) {
       if (this.canPlayInBackground() || this.remoteCastActive) {
         this.flushDeferredAvSession(this.loadGen);
@@ -2368,6 +2370,7 @@ export class AvPlayerController implements SystemMediaHost {
   }
 
   private claimAudioFocus(): void {
+    SystemMediaBridge.cancelPendingSessionDestroy();
     const prev: AvPlayerController | null = AvPlayerController.activeOwner;
     if (prev !== null && prev !== this) {
       prev.silenceAndPauseNow(false);
@@ -2425,6 +2428,10 @@ export class AvPlayerController implements SystemMediaHost {
     this.clearUpgradeTimer();
     this.clearStartupWatchdog();
     this.clearMetadataSyncTimer();
+    if (this.deferredSessionTimer >= 0) {
+      clearTimeout(this.deferredSessionTimer);
+      this.deferredSessionTimer = -1;
+    }
     this.clearPendingPlayPauseIntent();
     this.resetBufferingTracking();
     this.pendingUpgradeTarget = null;
@@ -2511,6 +2518,10 @@ export class AvPlayerController implements SystemMediaHost {
     this.clearUpgradeTimer();
     this.clearStartupWatchdog();
     this.clearMetadataSyncTimer();
+    if (this.deferredSessionTimer >= 0) {
+      clearTimeout(this.deferredSessionTimer);
+      this.deferredSessionTimer = -1;
+    }
     this.clearPendingPlayPauseIntent();
     this.resetBufferingTracking();
     this.pendingUpgradeTarget = null;
@@ -5774,8 +5785,8 @@ export class AvPlayerController implements SystemMediaHost {
     return SystemMediaBridge.switchSessionToAudioForBackground(this);
   }
 
-  private deactivateAvSessionIfOwner(): Promise<void> {
-    return SystemMediaBridge.deactivateSessionIfOwner(this);
+  private deactivateAvSessionIfOwner(reason: SessionReleaseReason = 'host_disposed'): Promise<void> {
+    return SystemMediaBridge.deactivateSessionIfOwner(this, reason);
   }
 
   private async ensureAvSession(requireVideoForCast: boolean = false): Promise<void> {
@@ -6218,7 +6229,7 @@ export class AvPlayerController implements SystemMediaHost {
       await this.stopPiP();
       this.pipCtrl = null;
       AvPlayerController.releaseBackgroundTask(true);
-      await this.deactivateAvSessionIfOwner();
+      await this.deactivateAvSessionIfOwner('host_disposed');
     })();
     const recycleTask: Promise<void> = this.enqueueOp(async () => {
       if (this.player !== null) {

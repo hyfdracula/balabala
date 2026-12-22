@@ -437,19 +437,27 @@ import {
 } from './PlayerPipSessionStore';
 import {
   BottomFabKind,
+  createPlayerCommentSubReplyTapGuard,
   PanelTabDisplayResult,
+  PLAYER_SUB_SHEET_DISMISS_FALLBACK_MS,
   playerBottomFabKind,
   playerBuildPanelTabDisplay,
+  PlayerCommentSubReplyTapGuard,
   playerCommentTabLabel,
   playerEffectiveDualRightTab,
   playerPanelTabDisplayChanged,
   playerShouldBlockInfoPanelHitTest,
   playerShouldDisablePanelSwipe,
+  playerShouldIgnoreCommentSubReplyOpen,
   playerShouldKeepScreenOn,
   playerShouldRejectPanelSwipeGesture,
   playerShouldShowDualSplitResizeHandle,
   playerShouldShowSplitResizeHandle,
-  playerTabIndexOf
+  playerTabIndexOf,
+  recordPlayerCommentTouchDown,
+  recordPlayerCommentTouchEnd,
+  recordPlayerCommentTouchMove,
+  resetPlayerCommentSubReplyTapGuard
 } from './PlayerWatchRules';
 import { PlayerCastSheetView } from './PlayerCastSheet';
 import {
@@ -512,7 +520,15 @@ import {
   resolveDeferredTimeSyncMs,
   shouldAcceptPlayerSliderCommit
 } from './PlayerSliderClockRules';
-import { IDLE_SHEET_OPTS, FlyerTransform, CommentTimestampJumpPlan, playerComputeFlyerTransform, playerScalePresetLabel, playerComputeSlideSeekDeltaMs, playerResolveDefaultAspectMode, playerExportSubtitles, playerChapterIndexAtMs, playerBuildSponsorConfigSig, playerMergeDanmakuItems, playerResolveFullscreenTargetQuality, playerPickAsrAudioCandidates, playerResolveCurrentUserMid, playerCloneCommentWithVote, playerCloneCommentWithReplyDelta, playerPlanCommentTimestampJump } from './PlayerPureHelpers';
+import { IDLE_SHEET_OPTS, FlyerTransform, CommentTimestampJumpPlan, playerComputeFlyerTransform, playerScalePresetLabel, playerComputeSlideSeekDeltaMs, playerResolveDefaultAspectMode, playerExportSubtitles, playerChapterIndexAtMs, playerBuildSponsorConfigSig, playerMergeDanmakuItems, playerPickAsrAudioCandidates, playerResolveCurrentUserMid, playerCloneCommentWithVote, playerCloneCommentWithReplyDelta, playerPlanCommentTimestampJump } from './PlayerPureHelpers';
+import {
+  evaluateSwitchQualityNoOp,
+  FullscreenQualitySwitchPlan,
+  planFullscreenQualitySwitch,
+  resolveEffectiveTrackQualityFromBundle,
+  resolveSessionPreferredQuality,
+  SwitchQualityNoOpDecision
+} from './PlayerQualitySwitchRules';
 
 /**
  * 旗舰原生播放页（AVPlayer DASH+MP4 / TaskPool+DisplaySync 弹幕 / 空降助手 / 画中画 / AI 总结 / 笔记）：
@@ -1072,6 +1088,7 @@ export struct PlayerPage {
   private commentTouchStartY: number = 0;
   private commentTouchStartFromTop: number = 0;
   private commentTouchActioned: boolean = false;
+  private commentSubTapGuard: PlayerCommentSubReplyTapGuard = createPlayerCommentSubReplyTapGuard();
   private preMuteVolRatio: number = 0.6;
   private isKeyboardMuted: boolean = false;
   private loadedDmSegments: Set<number> = new Set<number>();
@@ -1137,7 +1154,6 @@ export struct PlayerPage {
   private reopenSubSheetOnReturn: boolean = false;
   private subSheetDismissing: boolean = false;
   private subSheetSessionGen: number = 0;
-  private pendingSubReplyComment: CommentItem | null = null;
   private ownStackIndex: number = -1;
   private pageDisposed: boolean = false;
   private enteringPip: boolean = false;
@@ -1170,27 +1186,20 @@ export struct PlayerPage {
     this.sessionScope.cancelPage('subSheet.dismissFallback');
   }
 
-  private clearSubSheetReopenPendingTimer(): void {
-    this.sessionScope.cancelPage('subSheet.reopenPending');
-  }
-
   private beginSubSheetDismiss(): void {
     this.subSheetDismissing = true;
     const expectedGen: number = this.subSheetSessionGen;
-    this.sessionScope.schedulePage('subSheet.dismissFallback', 850, () => {
+    this.sessionScope.schedulePage('subSheet.dismissFallback', PLAYER_SUB_SHEET_DISMISS_FALLBACK_MS, () => {
       if (this.pageDisposed || expectedGen !== this.subSheetSessionGen) {
         return;
       }
       if (this.subSheetDismissing) {
         this.subSheetDismissing = false;
-        this.flushPendingSubReplyOpen();
       }
     });
   }
 
   private closeSubReplySheet(clearDialog: boolean = true): void {
-    this.pendingSubReplyComment = null;
-    this.clearSubSheetReopenPendingTimer();
     if (this.subSheetOpen) {
       this.beginSubSheetDismiss();
       this.subSheetOpen = false;
@@ -1199,20 +1208,6 @@ export struct PlayerPage {
     if (clearDialog) {
       this.resetSubDialogState();
     }
-  }
-
-  private flushPendingSubReplyOpen(): void {
-    const queued: CommentItem | null = this.pendingSubReplyComment;
-    this.pendingSubReplyComment = null;
-    if (queued === null || this.pageDisposed || !this.pageActive || this.popCommitted || this.isFullscreen) {
-      return;
-    }
-    this.sessionScope.schedulePage('subSheet.reopenPending', 24, () => {
-      if (!this.pageDisposed && this.pageActive && !this.popCommitted && !this.isFullscreen &&
-        !this.subSheetOpen && !this.subSheetDismissing) {
-        this.openSubReplies(queued);
-      }
-    });
   }
 
   private canBackgroundPlay(): boolean {
@@ -1934,12 +1929,6 @@ export struct PlayerPage {
     this.restoredPipSnapshot = null;
     this.playerV2MetaLoadedCid = 0;
     const cfg: AppSettings = PrefsStore.settings();
-    const isCellInit: boolean = NetUtil.isCellular();
-    let initQn: number = isCellInit ? cfg.cellularQuality : cfg.wifiQuality;
-    if (!isCellInit && cfg.hdrPlayEnabled && SafeArea.isDisplayHdrSupported() && initQn === 120) {
-      initQn = 125;
-    }
-    this.currentQuality = initQn;
     this.syncDanmakuStateFromPrefs();
     this.playbackSpeed = cfg.defaultPlaybackSpeed > 0 ? cfg.defaultPlaybackSpeed : 1.0;
     this.dmHitBridge.setPlaybackSpeed(this.playbackSpeed);
@@ -2071,6 +2060,8 @@ export struct PlayerPage {
     } else {
       this.infoPanelMounted = true;
     }
+    this.currentQuality = this.resolvePreferredSessionQuality();
+    this.portraitQualityBeforeFs = 0;
     this.panelFsOpacity = this.isFullscreen ? 0 : 1;
     this.stageW = this.effectiveStageW();
     this.stageH = this.effectiveStageH();
@@ -2436,8 +2427,8 @@ export struct PlayerPage {
     this.heroPopDeferTeardown = false;
     this.clearPendingFullscreenTimers();
     this.clearOrientationTransitionTimer();
-    this.pendingSubReplyComment = null;
     this.subSheetDismissing = false;
+    resetPlayerCommentSubReplyTapGuard(this.commentSubTapGuard);
     this.resumeOnNavReturn = false;
     this.reopenSubSheetOnReturn = false;
     this.releaseHeroPopSnap();
@@ -3841,6 +3832,8 @@ export struct PlayerPage {
     this.detail = null;
     this.related = [];
     this.streamBundle = null;
+    this.portraitQualityBeforeFs = 0;
+    this.sessionScope.cancelPage('fs.deferredQuality');
     this.liked = false;
     this.coined = false;
     this.coinedCount = 0;
@@ -4473,6 +4466,7 @@ export struct PlayerPage {
       this.refreshPanelMetrics(false);
     }
     if (this.dualDragLeftW > 0) { this.dualDragLeftW = -1; }
+    resetPlayerCommentSubReplyTapGuard(this.commentSubTapGuard);
   }
 
   private resolvePanStartPoint(e: GestureEvent, curStageW: number, curStageH: number): number[] {
@@ -4842,7 +4836,13 @@ export struct PlayerPage {
   }
 
   private handleCommentTouch(ev: TouchEvent): void {
-    if (ev.touches === undefined || ev.touches.length === 0) {
+    const hasTouch: boolean = ev.touches !== undefined && ev.touches.length > 0;
+    if (!hasTouch) {
+      if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+        this.commentTouchActioned = false;
+        recordPlayerCommentTouchEnd(this.commentSubTapGuard, this.commentSubTapGuard.startX, this.commentSubTapGuard.startY, Date.now());
+        this.ensureAutoHideArmedIfNeeded();
+      }
       return;
     }
     const tx: number = ev.touches[0].windowX;
@@ -4852,12 +4852,17 @@ export struct PlayerPage {
       this.commentTouchStartY = ty;
       this.commentTouchStartFromTop = this.commentListScrolledFromTop();
       this.commentTouchActioned = false;
+      recordPlayerCommentTouchDown(this.commentSubTapGuard, tx, ty, this.subSheetOpen || this.subSheetDismissing);
       return;
     }
     if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
       this.commentTouchActioned = false;
+      recordPlayerCommentTouchEnd(this.commentSubTapGuard, tx, ty, Date.now());
       this.ensureAutoHideArmedIfNeeded();
       return;
+    }
+    if (ev.type === TouchType.Move) {
+      recordPlayerCommentTouchMove(this.commentSubTapGuard, tx, ty);
     }
     if (ev.type !== TouchType.Move || this.commentTouchActioned) {
       return;
@@ -8173,10 +8178,9 @@ export struct PlayerPage {
     this.commentsLoading = startLoading;
     this.expandedCommentIds = [];
     this.unfoldedAiCommentIds = [];
-    this.pendingSubReplyComment = null;
     this.clearSubSheetDismissFallbackTimer();
-    this.clearSubSheetReopenPendingTimer();
     this.subSheetDismissing = false;
+    resetPlayerCommentSubReplyTapGuard(this.commentSubTapGuard);
     this.subSheetSessionGen++;
     this.subSheetOpen = false;
     this.reopenSubSheetOnReturn = false;
@@ -8437,10 +8441,9 @@ export struct PlayerPage {
     const matchedSub: CommentItem | null = match.matchedSub;
     this.subReplyTarget = (matchedSub !== null && jump.autoReply !== false) ? matchedSub : null;
     AvatarCache.prefetchComments([rootItem].concat(thread.replies), 24);
-    this.pendingSubReplyComment = null;
     this.clearSubSheetDismissFallbackTimer();
-    this.clearSubSheetReopenPendingTimer();
     this.subSheetDismissing = false;
+    resetPlayerCommentSubReplyTapGuard(this.commentSubTapGuard);
     if (!this.subSheetOpen) {
       this.subSheetSessionGen++;
     }
@@ -9395,14 +9398,17 @@ export struct PlayerPage {
 
   private resolvePreferredSessionQuality(): number {
     const cfg: AppSettings = PrefsStore.settings();
-    const isCell: boolean = NetUtil.isCellular();
-    let qn: number = isCell ? cfg.cellularQuality : cfg.wifiQuality;
-    if (this.isFullscreen && cfg.fullscreenQuality > 0) {
-      qn = cfg.fullscreenQuality;
-    } else if (!isCell && cfg.hdrPlayEnabled && SafeArea.isDisplayHdrSupported() && qn === 120) {
-      qn = 125;
-    }
-    return qn;
+    return resolveSessionPreferredQuality({
+      isFullscreen: this.isFullscreen,
+      isCellular: NetUtil.isCellular(),
+      wifiQuality: cfg.wifiQuality,
+      cellularQuality: cfg.cellularQuality,
+      fullscreenQuality: cfg.fullscreenQuality,
+      hdrPlayEnabled: cfg.hdrPlayEnabled,
+      dvSupported: SafeArea.isDisplayDolbyVisionSupported(),
+      hdrSupported: SafeArea.isDisplayHdrSupported(),
+      smoothPriority: cfg.smoothPriority
+    });
   }
 
   private async loadBangumiSession(
@@ -9424,6 +9430,11 @@ export struct PlayerPage {
       (restoredSnap.epId === epId || (epId <= 0 && restoredSnap.cid === this.currentCid));
     if (!adoptingLive) {
       this.ensureLiveAvCtrl();
+      this.portraitQualityBeforeFs = 0;
+      this.sessionScope.cancelPage('fs.deferredQuality');
+      if (!hasRestoredSnap) {
+        this.streamBundle = null;
+      }
     }
     this.clearPendingSecondaryLoads();
     if (!hasRestoredSnap) {
@@ -9625,7 +9636,7 @@ export struct PlayerPage {
           }
           this.sessionAppliedResumeMs = startPosMs > 0 ? startPosMs : (this.suppressCloudResume ? -1 : 0);
           this.applySessionPos(startPosMs, false, sessionSeq);
-          const bgmReqQn: number = this.currentQuality;
+          const bgmReqQn: number = this.reconcileInitialFullscreenQuality(stream, this.currentQuality);
           this.avCtrl.setNextStartAutoResume(startPosMs > 0 && bgmDecision.isAutoResume);
           const picked = await this.avCtrl.playBundle(stream, bgmReqQn, stream.durlFallbackUrl, startPosMs, allowAutoPlay, this.audioOnlyMode);
           if (this.pageDisposed || sessionSeq !== this.videoSessionSeq) {
@@ -10357,6 +10368,11 @@ export struct PlayerPage {
       (preferredCid <= 0 || restoredSnap.cid === preferredCid);
     if (!adoptingLive) {
       this.ensureLiveAvCtrl();
+      this.portraitQualityBeforeFs = 0;
+      this.sessionScope.cancelPage('fs.deferredQuality');
+      if (!hasRestoredSnap) {
+        this.streamBundle = null;
+      }
     }
     this.suppressCloudResume = forceStartZero || overrideResumeMs >= 0;
     const sessionSeq: number = this.sessionScope.nextSession();
@@ -10814,7 +10830,7 @@ export struct PlayerPage {
         this.avCtrl.setNextStartAutoResume(resumeIsAuto);
         await this.avCtrl.loadDirectUrl(directMp4, resumeMs, allowAutoPlay, false, this.audioOnlyMode);
       } else if (stream !== null) {
-        const reqQn: number = this.currentQuality;
+        const reqQn: number = this.reconcileInitialFullscreenQuality(stream, this.currentQuality);
         const fallbackQn: number = Math.min(reqQn, 64);
         const mp4Resolver = (): Promise<string> => BiliVideoApi.fetchDirectMp4Url(bvid, resolvedCidNow, fallbackQn);
         this.avCtrl.setNextStartAutoResume(resumeIsAuto);
@@ -12316,25 +12332,38 @@ export struct PlayerPage {
     void this.loadVideoSession(this.currentBvid, part.cid, this.currentAid, true, forceAutoPlay);
   }
 
-  private async switchQuality(qn: number): Promise<void> {
-    this.qualitySheetOpen = false;
-    const forceResync: boolean = qn === this.currentQuality;
+  private async switchQuality(
+    qn: number,
+    autoFromFullscreen: boolean = false,
+    expectedFullscreen?: boolean
+  ): Promise<void> {
+    if (!autoFromFullscreen) {
+      this.qualitySheetOpen = false;
+      // 用户在全屏下手动指定清晰度后，退出全屏不再回切覆盖用户的显式选择
+      if (this.isFullscreen) {
+        this.portraitQualityBeforeFs = 0;
+      }
+    }
+    const prevQuality: number = this.currentQuality;
+    const prevPlayError: string = this.playError;
+    const forceResync: boolean = !autoFromFullscreen && qn === prevQuality;
     if (forceResync && this.avCtrl !== null && this.avCtrl.isActualResolutionMatched(qn) &&
-      !this.isBuffering && this.playError === '') {
+      !this.isBuffering && prevPlayError === '') {
       return;
     }
-    Haptics.tick();
+    if (autoFromFullscreen && qn === prevQuality) {
+      return;
+    }
+    const cfg: AppSettings = PrefsStore.settings();
+    const dvSupported: boolean = SafeArea.isDisplayDolbyVisionSupported();
+    const hdrSupported: boolean = SafeArea.isDisplayHdrSupported();
+    const allowAutoHdr: boolean = autoFromFullscreen && !NetUtil.isCellular() &&
+      cfg.hdrPlayEnabled && hdrSupported && cfg.smoothPriority !== 'on';
     const switchSeq: number = ++this.qualitySwitchSeq;
     const sessionSeq: number = this.videoSessionSeq;
-    this.currentQuality = qn;
-    this.playError = '';
-    this.isBuffering = true;
 
     const isBangumi: boolean = (this.detail !== null && this.detail.isBangumi === true) ||
       (this.detail === null && !this.switchedInPlace && this.param.isBangumi === true);
-    if (forceResync) {
-      LocalMpdServer.shared().recycleMediaSession();
-    }
     let stream: PlayStreamBundle | null = forceResync ? null : this.streamBundle;
     let hasTrack: boolean = false;
     if (stream !== null) {
@@ -12345,7 +12374,9 @@ export struct PlayerPage {
         }
       }
     }
-    if (!hasTrack) {
+    // 自动全屏切换时，已有含 DASH 轨道的 streamBundle 即可直接判定真实可播档位，严禁因片源/账号无高画质反复重拉 playurl
+    const needFetchStream: boolean = stream === null || (!hasTrack && (!autoFromFullscreen || stream.dashVideos.length === 0));
+    if (needFetchStream) {
       if (isBangumi && (this.currentEpId > 0 || this.currentCid > 0)) {
         stream = await BiliVideoApi.fetchBangumiPlayUrl(this.currentEpId, this.currentCid, qn);
       } else {
@@ -12354,29 +12385,85 @@ export struct PlayerPage {
       if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || switchSeq !== this.qualitySwitchSeq) {
         return;
       }
+      if (expectedFullscreen !== undefined && this.isFullscreen !== expectedFullscreen) {
+        return;
+      }
       if (stream !== null) {
         this.streamBundle = stream;
       }
     }
     if (stream === null || this.avCtrl === null) {
-      if (!this.pageDisposed && sessionSeq === this.videoSessionSeq && switchSeq === this.qualitySwitchSeq) {
+      if (!this.pageDisposed && sessionSeq === this.videoSessionSeq && switchSeq === this.qualitySwitchSeq && !autoFromFullscreen) {
         this.isBuffering = false;
         Toast.err('切换清晰度失败，请稍后重试');
       }
       return;
     }
+
+    // 底层无变更免重建闸门：预测最终轨道与当前在播清晰度完全一致且解码正常时，严禁重建 AVPlayer 引发卡顿与转圈
+    const matchedNow: boolean = autoFromFullscreen
+      ? (this.avCtrl.getActiveQualityId() === prevQuality)
+      : this.avCtrl.isActualResolutionMatched(prevQuality);
+    const noOpDecision: SwitchQualityNoOpDecision = evaluateSwitchQualityNoOp({
+      requestedQn: qn,
+      currentQuality: prevQuality,
+      audioOnlyMode: this.audioOnlyMode,
+      forceResync: forceResync,
+      actualResolutionMatched: matchedNow,
+      hasPlayError: prevPlayError !== '',
+      bundle: stream,
+      preferVideoCodec: cfg.preferVideoCodec,
+      allowAutoHdr: allowAutoHdr,
+      hdrPlayEnabled: cfg.hdrPlayEnabled,
+      dvSupported: dvSupported,
+      hdrSupported: hdrSupported,
+      exactQuality: !autoFromFullscreen
+    });
+    if (noOpDecision.skipRebuild) {
+      if (autoFromFullscreen) {
+        if (expectedFullscreen === true && this.portraitQualityBeforeFs === prevQuality) {
+          this.portraitQualityBeforeFs = 0;
+        }
+        return;
+      }
+      Haptics.tick();
+      if (isDolbyVisionQuality(qn) && !dvSupported) {
+        const no125: boolean = noOpDecision.resolvedQn !== 125 && cfg.hdrPlayEnabled &&
+          hdrSupported && !this.hasTrackForQuality(125);
+        Toast.playerInfo(this.hasTrackForQuality(126)
+          ? (no125
+            ? ('当前设备暂不支持杜比视界且该片源无 HDR 真彩轨，当前为 ' + qualityLabelOf(noOpDecision.resolvedQn))
+            : ('当前设备暂不支持杜比视界色彩映射，当前为 ' + qualityLabelOf(noOpDecision.resolvedQn)))
+          : ('当前设备暂不支持杜比视界，当前为 ' + qualityLabelOf(noOpDecision.resolvedQn)));
+      } else if (noOpDecision.resolvedQn !== qn) {
+        Toast.playerInfo('当前账号或片源暂不支持 ' + qualityLabelOf(qn) + '，当前为 ' + qualityLabelOf(noOpDecision.resolvedQn));
+      }
+      return;
+    }
+
+    const effectivePlayQn: number = autoFromFullscreen ? noOpDecision.resolvedQn : qn;
+    if (!autoFromFullscreen) {
+      Haptics.tick();
+    }
+    if (forceResync) {
+      LocalMpdServer.shared().recycleMediaSession();
+    }
+    this.currentQuality = effectivePlayQn;
+    this.playError = '';
+    this.isBuffering = true;
+
     const livePos: number = this.avCtrl.getCurrentPosMs();
     const pos: number = livePos > 0 ? livePos : this.currentMs;
     const bvidNow: string = this.currentBvid;
     const cidNow: number = this.currentCid;
-    const fallbackQn: number = Math.min(qn, 64);
+    const fallbackQn: number = Math.min(effectivePlayQn, 64);
     const mp4Resolver = (!isBangumi && bvidNow !== '' && cidNow > 0)
       ? (): Promise<string> => BiliVideoApi.fetchDirectMp4Url(bvidNow, cidNow, fallbackQn)
       : undefined;
     // 采用单轨精确清晰度 + 热池干净重建（forceRebuild=true），确保 1080P 立即生效且彻底规避 SwitchMode.SMOOTH 低清滞留与 reset 残留卡顿
     const picked = await this.avCtrl.playBundle(
       stream,
-      qn,
+      effectivePlayQn,
       stream.durlFallbackUrl,
       pos,
       true,
@@ -12392,13 +12479,13 @@ export struct PlayerPage {
     }
     if (picked !== null && !this.audioOnlyMode && picked.id > 0 && picked.id < 30000) {
       this.currentQuality = picked.id;
-      if (picked.id === qn) {
-        if (isHdrQuality(qn) && !SafeArea.isDisplayHdrSupported()) {
-          Toast.playerOk('已切换至 ' + qualityLabelOf(qn) + '（当前屏幕以 SDR 映射显示）');
+      if (picked.id === effectivePlayQn) {
+        if (isHdrQuality(effectivePlayQn) && !SafeArea.isDisplayHdrSupported()) {
+          Toast.playerOk('已切换至 ' + qualityLabelOf(effectivePlayQn) + '（当前屏幕以 SDR 映射显示）');
         } else {
-          Toast.playerOk('已切换至 ' + qualityLabelOf(qn));
+          Toast.playerOk('已切换至 ' + qualityLabelOf(effectivePlayQn));
         }
-      } else if (isDolbyVisionQuality(qn) && !SafeArea.isDisplayDolbyVisionSupported()) {
+      } else if (isDolbyVisionQuality(effectivePlayQn) && !SafeArea.isDisplayDolbyVisionSupported()) {
         const no125: boolean = picked.id !== 125 && PrefsStore.settings().hdrPlayEnabled &&
           SafeArea.isDisplayHdrSupported() && !this.hasTrackForQuality(125);
         Toast.playerInfo(this.hasTrackForQuality(126)
@@ -12406,13 +12493,15 @@ export struct PlayerPage {
             ? ('当前设备暂不支持杜比视界且该片源无 HDR 真彩轨，已自动降级至 ' + qualityLabelOf(picked.id))
             : ('当前设备暂不支持杜比视界色彩映射，已自动降级至 ' + qualityLabelOf(picked.id)))
           : ('当前设备暂不支持杜比视界，已自动播放 ' + qualityLabelOf(picked.id)));
-      } else {
-        Toast.playerInfo('当前账号或片源暂不支持 ' + qualityLabelOf(qn) + '，当前为 ' + qualityLabelOf(picked.id));
+      } else if (!autoFromFullscreen) {
+        Toast.playerInfo('当前账号或片源暂不支持 ' + qualityLabelOf(effectivePlayQn) + '，当前为 ' + qualityLabelOf(picked.id));
+      } else if (picked.id !== prevQuality) {
+        Toast.playerOk('已切换至 ' + qualityLabelOf(picked.id));
       }
-    } else if (isDolbyVisionQuality(qn) && !SafeArea.isDisplayDolbyVisionSupported()) {
+    } else if (isDolbyVisionQuality(effectivePlayQn) && !SafeArea.isDisplayDolbyVisionSupported()) {
       Toast.playerInfo('当前设备暂不支持杜比视界色彩映射，已自动降级播放');
     } else {
-      Toast.playerOk('已切换至 ' + qualityLabelOf(qn));
+      Toast.playerOk('已切换至 ' + qualityLabelOf(effectivePlayQn));
     }
   }
 
@@ -12793,15 +12882,115 @@ export struct PlayerPage {
     });
   }
 
+  private buildFullscreenQualityPlan(
+    enteringFullscreen: boolean,
+    bundleOverride?: PlayStreamBundle | null
+  ): FullscreenQualitySwitchPlan {
+    const cfg: AppSettings = PrefsStore.settings();
+    const isBangumiNow: boolean = (this.detail !== null && this.detail.isBangumi === true) ||
+      (this.detail === null && !this.switchedInPlace && this.param.isBangumi === true);
+    const hasActiveMedia: boolean = this.currentBvid !== '' ||
+      (isBangumiNow && (this.currentEpId > 0 || this.currentCid > 0));
+    const activeBundle: PlayStreamBundle | null = bundleOverride !== undefined ? bundleOverride : this.streamBundle;
+    return planFullscreenQualitySwitch({
+      enteringFullscreen: enteringFullscreen,
+      isLive: this.param.isLive === true,
+      audioOnlyMode: this.audioOnlyMode,
+      hasActiveMedia: hasActiveMedia,
+      currentQuality: this.currentQuality,
+      portraitQualityBeforeFs: this.portraitQualityBeforeFs,
+      fullscreenQualitySetting: cfg.fullscreenQuality,
+      bundle: activeBundle,
+      preferVideoCodec: cfg.preferVideoCodec,
+      hdrPlayEnabled: cfg.hdrPlayEnabled,
+      dvSupported: SafeArea.isDisplayDolbyVisionSupported(),
+      hdrSupported: SafeArea.isDisplayHdrSupported(),
+      isCellular: NetUtil.isCellular(),
+      smoothPriority: cfg.smoothPriority
+    });
+  }
+
+  private reconcileInitialFullscreenQuality(stream: PlayStreamBundle, baseReqQn: number): number {
+    if (!this.isFullscreen || this.audioOnlyMode || this.param.isLive === true) {
+      return baseReqQn;
+    }
+    const plan: FullscreenQualitySwitchPlan = this.buildFullscreenQualityPlan(true, stream);
+    this.sessionScope.cancelPage('fs.deferredQuality');
+    if (plan.shouldSwitch && plan.targetQn > 0) {
+      if (this.portraitQualityBeforeFs <= 0 && baseReqQn > 0 && baseReqQn !== plan.targetQn) {
+        this.portraitQualityBeforeFs = baseReqQn;
+      }
+      return plan.targetQn;
+    }
+    if (plan.skippedBecauseMatched) {
+      this.portraitQualityBeforeFs = 0;
+    }
+    return baseReqQn;
+  }
+
+  private triggerFullscreenQualityTransition(enteringFullscreen: boolean): void {
+    const plan: FullscreenQualitySwitchPlan = this.buildFullscreenQualityPlan(enteringFullscreen);
+    if (enteringFullscreen) {
+      if (plan.shouldSwitch && plan.targetQn > 0) {
+        this.portraitQualityBeforeFs = plan.rememberPortraitQn;
+        this.scheduleDeferredFullscreenQualitySwitch(plan.targetQn, true);
+      } else if (plan.skippedBecauseMatched) {
+        this.portraitQualityBeforeFs = 0;
+      }
+    } else {
+      const restoreSource: number = this.portraitQualityBeforeFs;
+      this.portraitQualityBeforeFs = 0;
+      if (plan.shouldSwitch && plan.targetQn > 0 && restoreSource > 0) {
+        this.scheduleDeferredFullscreenQualitySwitch(plan.targetQn, false);
+      }
+    }
+  }
+
   private scheduleDeferredFullscreenQualitySwitch(targetQn: number, expectedFullscreen: boolean): void {
     const bvAtReq: string = this.currentBvid;
+    const cidAtReq: number = this.currentCid;
+    const epAtReq: number = this.currentEpId;
+    const sessionAtReq: number = this.videoSessionSeq;
     this.sessionScope.schedulePage('fs.deferredQuality', 320, () => {
-      if (this.pageDisposed || !this.pageActive || this.param.isLive === true ||
-        this.currentBvid !== bvAtReq || this.isFullscreen !== expectedFullscreen ||
-        targetQn <= 0 || targetQn === this.currentQuality) {
+      if (this.pageDisposed || !this.pageActive || this.param.isLive === true || this.audioOnlyMode ||
+        sessionAtReq !== this.videoSessionSeq || this.currentBvid !== bvAtReq ||
+        this.currentCid !== cidAtReq || this.currentEpId !== epAtReq ||
+        this.isFullscreen !== expectedFullscreen || targetQn <= 0) {
         return;
       }
-      void this.switchQuality(targetQn);
+      // 初始拉流尚未就绪时不并发双拉流，交由 loadVideoSession/loadBangumiSession 首播对齐全屏画质
+      if (this.streamBundle === null && !this.firstFrameReady && this.avCtrl !== null &&
+        this.avCtrl.getActiveStreamBundle() === null && this.avCtrl.getState() === 'idle') {
+        return;
+      }
+      let finalTargetQn: number = targetQn;
+      if (expectedFullscreen) {
+        const livePlan: FullscreenQualitySwitchPlan = this.buildFullscreenQualityPlan(true);
+        if (!livePlan.shouldSwitch || livePlan.targetQn <= 0) {
+          if (livePlan.skippedBecauseMatched) {
+            this.portraitQualityBeforeFs = 0;
+          }
+          return;
+        }
+        finalTargetQn = livePlan.targetQn;
+      } else if (this.streamBundle !== null) {
+        const cfg: AppSettings = PrefsStore.settings();
+        const effRestore: number = resolveEffectiveTrackQualityFromBundle(this.streamBundle, targetQn, {
+          preferVideoCodec: cfg.preferVideoCodec,
+          allowAutoHdr: false,
+          hdrPlayEnabled: cfg.hdrPlayEnabled,
+          dvSupported: SafeArea.isDisplayDolbyVisionSupported(),
+          hdrSupported: SafeArea.isDisplayHdrSupported(),
+          exactQuality: true
+        });
+        if (effRestore > 0) {
+          finalTargetQn = effRestore;
+        }
+      }
+      if (finalTargetQn === this.currentQuality) {
+        return;
+      }
+      void this.switchQuality(finalTargetQn, true, expectedFullscreen);
     });
   }
 
@@ -12828,10 +13017,6 @@ export struct PlayerPage {
     } else if (!this.popCommitted) {
       this.settleHeroImmediate();
     }
-  }
-
-  private resolveFullscreenTargetQuality(rawQn: number, cfg: AppSettings): number {
-    return playerResolveFullscreenTargetQuality(rawQn, cfg);
   }
 
   private resolveEffectivePortraitFs(fromRotation: boolean, targetFullscreen: boolean): boolean {
@@ -12970,18 +13155,13 @@ export struct PlayerPage {
   }
 
   private commitEnterFullscreenUi(): void {
-    const cfg: AppSettings = PrefsStore.settings();
     this.resetTransientGestureState();
     this.dismissPickedDanmaku();
     this.panelFsOpacity = 0;
     this.isFullscreen = true;
     this.stageW = this.effectiveStageW();
     this.stageH = this.effectiveStageH();
-    const fsTargetQn: number = this.resolveFullscreenTargetQuality(cfg.fullscreenQuality, cfg);
-    if (fsTargetQn > 0 && fsTargetQn !== this.currentQuality && this.param.isLive !== true && this.currentBvid !== '') {
-      this.portraitQualityBeforeFs = this.currentQuality;
-      this.scheduleDeferredFullscreenQualitySwitch(fsTargetQn, true);
-    }
+    this.triggerFullscreenQualityTransition(true);
     this.clearHideTimer();
     this.controlsVisible = false;
   }
@@ -13032,13 +13212,7 @@ export struct PlayerPage {
       this.panelFsOpacity = 1;
     }
     this.schedulePostFullscreenFlush(deferControlsMs > 0 ? Math.max(240, deferControlsMs + 40) : 220);
-    if (this.portraitQualityBeforeFs > 0 && this.portraitQualityBeforeFs !== this.currentQuality && this.param.isLive !== true && this.currentBvid !== '') {
-      const restoreQn: number = this.portraitQualityBeforeFs;
-      this.portraitQualityBeforeFs = 0;
-      this.scheduleDeferredFullscreenQualitySwitch(restoreQn, false);
-    } else {
-      this.portraitQualityBeforeFs = 0;
-    }
+    this.triggerFullscreenQualityTransition(false);
     if (deferControlsMs > 0) {
       this.controlsVisible = false;
       this.scheduleFsControlsReveal(deferControlsMs);
@@ -13225,7 +13399,7 @@ export struct PlayerPage {
       this.videoCollapsed = false;
       this.videoCollapsedKeepWhilePlaying = false;
     }
-    if (targetFullscreen && (this.subSheetOpen || this.pendingSubReplyComment !== null)) {
+    if (targetFullscreen && this.subSheetOpen) {
       this.reopenSubSheetOnReturn = false;
       this.closeSubReplySheet(true);
     }
@@ -13306,11 +13480,7 @@ export struct PlayerPage {
       commitLayout();
     }
     if (this.isFullscreen) {
-      const fsTargetQn: number = this.resolveFullscreenTargetQuality(cfg.fullscreenQuality, cfg);
-      if (fsTargetQn > 0 && fsTargetQn !== this.currentQuality && this.param.isLive !== true && this.currentBvid !== '') {
-        this.portraitQualityBeforeFs = this.currentQuality;
-        this.scheduleDeferredFullscreenQualitySwitch(fsTargetQn, true);
-      }
+      this.triggerFullscreenQualityTransition(true);
     } else {
       this.screenLocked = false;
       this.resetVideoZoom(false);
@@ -13319,13 +13489,7 @@ export struct PlayerPage {
       }
       // 错峰至全屏过渡动画完全落定后再释放次要请求与直播弹幕批量刷新，消除切出瞬间丢帧
       this.schedulePostFullscreenFlush(fsAnimDur + 40);
-      if (this.portraitQualityBeforeFs > 0 && this.portraitQualityBeforeFs !== this.currentQuality && this.param.isLive !== true && this.currentBvid !== '') {
-        const restoreQn: number = this.portraitQualityBeforeFs;
-        this.portraitQualityBeforeFs = 0;
-        this.scheduleDeferredFullscreenQualitySwitch(restoreQn, false);
-      } else {
-        this.portraitQualityBeforeFs = 0;
-      }
+      this.triggerFullscreenQualityTransition(false);
     }
     if (!fromRotation) {
       Haptics.soft();
@@ -13429,11 +13593,6 @@ export struct PlayerPage {
       return;
     }
     if (this.subSheetOpen && this.closeTopOpenSheet()) {
-      return;
-    }
-    if (this.subSheetDismissing && this.pendingSubReplyComment !== null) {
-      this.pendingSubReplyComment = null;
-      this.clearSubSheetReopenPendingTimer();
       return;
     }
     if (this.popVideoHistory()) {
@@ -15480,8 +15639,6 @@ export struct PlayerPage {
 
   private openSubReplies(c: CommentItem, forceReload: boolean = false, preserveSort: boolean = false): void {
     if (this.subSheetDismissing) {
-      Haptics.tap();
-      this.pendingSubReplyComment = c;
       return;
     }
     if (!forceReload && this.subSheetOpen && this.subRoot !== null && this.subRoot.rpid === c.rpid &&
@@ -15489,8 +15646,6 @@ export struct PlayerPage {
       return;
     }
     Haptics.tap();
-    this.pendingSubReplyComment = null;
-    this.clearSubSheetReopenPendingTimer();
     this.resetSubDialogState();
     this.reopenSubSheetOnReturn = false;
     this.subForceShowRoot = false;
@@ -16480,7 +16635,6 @@ export struct PlayerPage {
       if (!this.reopenSubSheetOnReturn) {
         this.resetSubDialogState();
       }
-      this.flushPendingSubReplyOpen();
     };
     const w: number = this.sheetViewportWidthVp();
     const h: number = this.sheetViewportHeightVp();
@@ -19032,11 +19186,15 @@ export struct PlayerPage {
         this.confirmDeleteMainComment(c);
       },
       onOpenSubReplies: (c: CommentItem) => {
+        if (playerShouldIgnoreCommentSubReplyOpen(this.commentSubTapGuard, this.subSheetDismissing, Date.now())) {
+          return;
+        }
         this.openSubReplies(c);
       },
       onTapCommentCard: (c: CommentItem) => {
         const now: number = Date.now();
-        if ((now - this.lastCommentLinkTapAt) < 280 || (now - this.lastCommentLongPressAt) < 450) {
+        if ((now - this.lastCommentLinkTapAt) < 280 || (now - this.lastCommentLongPressAt) < 450 ||
+          playerShouldIgnoreCommentSubReplyOpen(this.commentSubTapGuard, this.subSheetDismissing, now)) {
           return;
         }
         this.openSubReplies(c);
@@ -22194,10 +22352,9 @@ export struct PlayerPage {
       if (restoringSubSheet) {
         this.sessionScope.schedulePage('subSheet.reopen', 80, () => {
           if (!this.pageDisposed && this.pageActive && !this.popCommitted && this.subRoot !== null) {
-            this.pendingSubReplyComment = null;
             this.clearSubSheetDismissFallbackTimer();
-            this.clearSubSheetReopenPendingTimer();
             this.subSheetDismissing = false;
+            resetPlayerCommentSubReplyTapGuard(this.commentSubTapGuard);
             if (!this.subSheetOpen) {
               this.subSheetSessionGen++;
             }

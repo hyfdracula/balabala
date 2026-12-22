@@ -307,3 +307,119 @@ export function playerShouldShowDualSplitResizeHandle(input: DualSplitResizeHand
     !input.orientationTransitioning &&
     !input.subSheetOpen;
 }
+
+/**
+ * 楼中楼半模态退场兜底超时（ms）：
+ * 实测 HarmonyOS API 26 bindSheet 弹簧退场拖尾至 onDisappear 可达 650~1050ms，
+ * 1400ms 既能在极端系统漏发 onDisappear 时自动解锁，又绝不抢跑撞车导致新旧弹窗代次冲突。
+ */
+export const PLAYER_SUB_SHEET_DISMISS_FALLBACK_MS: number = 1400;
+
+/** 评论区单次触控位移超过该阈值（vp）即判定为滑动/拖拽，拦截 Swiper 拒滑后退化触发的 .onClick() */
+export const PLAYER_COMMENT_TAP_SLOP_VP: number = 12;
+
+/** 单次触控 Up -> .onClick() 的异步派发拦截窗（ms，实测 2~10ms；下一次 Down 立即清零不拖慢正常连点） */
+export const PLAYER_COMMENT_TOUCH_GUARD_MS: number = 180;
+
+/** 评论区触控与楼中楼退场防误触守卫状态（纯数据对象，零 SDK 依赖，可单测） */
+export interface PlayerCommentSubReplyTapGuard {
+  startX: number;
+  startY: number;
+  moved: boolean;
+  startedWhileSubActiveOrDismissing: boolean;
+  lastDragUpAt: number;
+  lastSubDismissTouchUpAt: number;
+}
+
+export function createPlayerCommentSubReplyTapGuard(): PlayerCommentSubReplyTapGuard {
+  return {
+    startX: 0,
+    startY: 0,
+    moved: false,
+    startedWhileSubActiveOrDismissing: false,
+    lastDragUpAt: 0,
+    lastSubDismissTouchUpAt: 0
+  };
+}
+
+export function resetPlayerCommentSubReplyTapGuard(guard: PlayerCommentSubReplyTapGuard): void {
+  guard.startX = 0;
+  guard.startY = 0;
+  guard.moved = false;
+  guard.startedWhileSubActiveOrDismissing = false;
+  guard.lastDragUpAt = 0;
+  guard.lastSubDismissTouchUpAt = 0;
+}
+
+export function playerIsCommentTouchDrag(startX: number, startY: number, x: number, y: number): boolean {
+  const dx: number = Math.abs(x - startX);
+  const dy: number = Math.abs(y - startY);
+  return dx >= PLAYER_COMMENT_TAP_SLOP_VP || dy >= PLAYER_COMMENT_TAP_SLOP_VP;
+}
+
+export function recordPlayerCommentTouchDown(
+  guard: PlayerCommentSubReplyTapGuard,
+  x: number,
+  y: number,
+  subSheetOpenOrDismissing: boolean
+): void {
+  guard.startX = x;
+  guard.startY = y;
+  guard.moved = false;
+  guard.startedWhileSubActiveOrDismissing = subSheetOpenOrDismissing;
+  guard.lastDragUpAt = 0;
+  guard.lastSubDismissTouchUpAt = 0;
+}
+
+export function recordPlayerCommentTouchMove(
+  guard: PlayerCommentSubReplyTapGuard,
+  x: number,
+  y: number
+): void {
+  if (!guard.moved && playerIsCommentTouchDrag(guard.startX, guard.startY, x, y)) {
+    guard.moved = true;
+  }
+}
+
+export function recordPlayerCommentTouchEnd(
+  guard: PlayerCommentSubReplyTapGuard,
+  x: number,
+  y: number,
+  nowMs: number
+): void {
+  const dragged: boolean = guard.moved || playerIsCommentTouchDrag(guard.startX, guard.startY, x, y);
+  if (dragged) {
+    guard.lastDragUpAt = nowMs;
+  }
+  if (guard.startedWhileSubActiveOrDismissing) {
+    guard.lastSubDismissTouchUpAt = nowMs;
+  }
+  guard.moved = false;
+  guard.startedWhileSubActiveOrDismissing = false;
+}
+
+/**
+ * 评论区卡片/回复入口点击是否应忽略拉起楼中楼：
+ * - 楼中楼退场动画未结束（`subSheetDismissing`）期间直接忽略，绝不排队滞后重弹；
+ * - 触控起点落在楼中楼仍打开/退场阶段、抬手恰好跨过 `onDisappear` 时同样忽略，杜绝尾帧竞态；
+ * - 本次触控发生明显位移（>=12vp）时忽略，彻底防止横滑被 Swiper 拒绝后退化为底层 `.onClick()` 误弹详情。
+ */
+export function playerShouldIgnoreCommentSubReplyOpen(
+  guard: PlayerCommentSubReplyTapGuard,
+  subSheetDismissing: boolean,
+  nowMs: number
+): boolean {
+  if (subSheetDismissing) {
+    return true;
+  }
+  if (guard.startedWhileSubActiveOrDismissing || guard.moved) {
+    return true;
+  }
+  if (guard.lastSubDismissTouchUpAt > 0 && (nowMs - guard.lastSubDismissTouchUpAt) < PLAYER_COMMENT_TOUCH_GUARD_MS) {
+    return true;
+  }
+  if (guard.lastDragUpAt > 0 && (nowMs - guard.lastDragUpAt) < PLAYER_COMMENT_TOUCH_GUARD_MS) {
+    return true;
+  }
+  return false;
+}

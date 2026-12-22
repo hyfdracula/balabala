@@ -513,13 +513,17 @@ import {
 } from '../entry/src/main/ets/core/player/PlayPauseTransition.ets';
 import {
   computeAvSessionCommandMask,
+  computeSessionRecreateSettleDelayMs,
   decideAudioUiToggleIntent,
   decideAvSessionInitType,
   decideBgTask9800005Recovery,
   decideForegroundReturn,
+  decideIdleSessionTeardown,
+  IDLE_SESSION_DESTROY_DELAY_MS,
   isSameMediaMetadata,
   resolveAvSessionCoverUrl,
   resolveAvSessionSkipIntervalMs,
+  SESSION_RECREATE_SETTLE_MS,
   shouldDispatchUiProgressUpdate,
   shouldDowngradeSessionToAudio,
   shouldRebuildSessionForCast
@@ -848,20 +852,30 @@ import {
 } from '../entry/src/main/ets/feature/player/PlayerPanelHeader.ets';
 import { FloatingBarSpec } from '../entry/src/main/ets/common/Chrome.ets';
 import {
+  createPlayerCommentSubReplyTapGuard,
+  PLAYER_COMMENT_TAP_SLOP_VP,
+  PLAYER_COMMENT_TOUCH_GUARD_MS,
+  PLAYER_SUB_SHEET_DISMISS_FALLBACK_MS,
   playerBottomFabKind,
   playerBuildPanelTabDisplay,
   playerCommentTabCount,
   playerCommentTabLabel,
   playerEffectiveDualRightTab,
+  playerIsCommentTouchDrag,
   liveShouldKeepScreenOn,
   playerPanelTabDisplayChanged,
   playerShouldBlockInfoPanelHitTest,
   playerShouldDisablePanelSwipe,
+  playerShouldIgnoreCommentSubReplyOpen,
   playerShouldKeepScreenOn,
   playerShouldRejectPanelSwipeGesture,
   playerShouldShowDualSplitResizeHandle,
   playerShouldShowSplitResizeHandle,
-  playerTabIndexOf
+  playerTabIndexOf,
+  recordPlayerCommentTouchDown,
+  recordPlayerCommentTouchEnd,
+  recordPlayerCommentTouchMove,
+  resetPlayerCommentSubReplyTapGuard
 } from '../entry/src/main/ets/feature/player/PlayerWatchRules.ets';
 import {
   PLAYER_AUDIO_QUICK_TARGET_IN_PLAYER,
@@ -972,6 +986,7 @@ import {
 import {
   STORY_COMMENT_DETENT_HALF,
   STORY_COMMENT_HALF_RATIO,
+  STORY_COMMENT_SHEET_DISMISS_FALLBACK_MS,
   StoryCommentSheetHostState,
   storyComputeCommentStagePose,
   storyComputeSubReplyLayerStyle,
@@ -1260,6 +1275,20 @@ import {
   resolvePlayerSeasonDisplayTitle,
   shouldBuildSeasonCarouselItems
 } from '../entry/src/main/ets/feature/player/PlayerSeasonCardHelpers.ets';
+import {
+  evaluateSwitchQualityNoOp,
+  planFullscreenQualitySwitch,
+  resolveEffectiveTrackQualityFromBundle,
+  resolveFullscreenDesiredQuality,
+  resolveSessionPreferredQuality
+} from '../entry/src/main/ets/feature/player/PlayerQualitySwitchRules.ets';
+import {
+  buildEpisodeLocateSig,
+  resolveActivePartIndex,
+  resolveEpisodeDisplayIndex,
+  resolveEpisodeInitialIndex,
+  shouldScrollToEpisodeLocate
+} from '../entry/src/main/ets/feature/player/PlayerEpisodeLocateHelpers.ets';
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 
@@ -23242,5 +23271,685 @@ describe('Suite 127: DASH Rolling Read-Ahead Cache, Seek Waterline, CDN Guard & 
     assert.equal(emojiRe.test(policySrc), false, 'DashStreamCachePolicy.ets must contain zero literal Emoji');
     assert.equal(emojiRe.test(mpdSrc), false, 'DashMpdBuilder.ets must contain zero literal Emoji');
     assert.equal(emojiRe.test(avSrc), false, 'AvPlayerController.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 128: Fullscreen Quality Switch No-Op Guard, Effective Track Pre-Resolution & HDR Alignment (#472)
+// ============================================================================
+describe('Suite 128: Fullscreen Quality Switch No-Op Guard, Effective Track Pre-Resolution & HDR Alignment (#472)', () => {
+  const mkTrack = (id: number, codecs: string = 'avc1.640032', w: number = 1280, h: number = 720): any => ({
+    id,
+    label: String(id),
+    baseUrl: `https://cdn.example/${id}_${codecs}.m4s`,
+    backupUrls: [],
+    bandwidth: id * 10000,
+    mimeType: 'video/mp4',
+    codecs,
+    width: w,
+    height: h,
+    frameRate: '30',
+    initRange: '0-100',
+    indexRange: '101-200'
+  });
+
+  const mkBundle = (dashVideos: any[], acceptQuality: number[] = []): any => ({
+    quality: dashVideos.length > 0 ? dashVideos[0].id : (acceptQuality[0] ?? 64),
+    acceptQuality,
+    acceptDescription: [],
+    durationMs: 600000,
+    dashVideos,
+    dashAudios: [],
+    durlFallbackUrl: ''
+  });
+
+  it('skips fullscreen quality switch completely when source/account max playable track equals current quality (#472)', () => {
+    const bundle720Only = mkBundle(
+      [mkTrack(64, 'avc1.64001f', 1280, 720), mkTrack(32, 'avc1.64001e', 852, 480)],
+      [120, 80, 64, 32]
+    );
+    const enter720 = planFullscreenQualitySwitch({
+      enteringFullscreen: true,
+      isLive: false,
+      audioOnlyMode: false,
+      hasActiveMedia: true,
+      currentQuality: 64,
+      portraitQualityBeforeFs: 0,
+      fullscreenQualitySetting: 120,
+      bundle: bundle720Only,
+      preferVideoCodec: 'auto',
+      hdrPlayEnabled: true,
+      dvSupported: false,
+      hdrSupported: true,
+      isCellular: false,
+      smoothPriority: 'auto'
+    });
+    assert.equal(enter720.shouldSwitch, false, 'must NOT trigger reload when 4K setting caps at playable 720P');
+    assert.equal(enter720.skippedBecauseMatched, true);
+    assert.equal(enter720.rememberPortraitQn, 0);
+
+    const bundleNonVip = mkBundle(
+      [mkTrack(80, 'avc1.640032', 1920, 1080), mkTrack(64, 'avc1.64001f', 1280, 720)],
+      [120, 116, 112, 80, 64, 32]
+    );
+    const enterNonVip = planFullscreenQualitySwitch({
+      enteringFullscreen: true,
+      isLive: false,
+      audioOnlyMode: false,
+      hasActiveMedia: true,
+      currentQuality: 80,
+      portraitQualityBeforeFs: 0,
+      fullscreenQualitySetting: 120,
+      bundle: bundleNonVip,
+      preferVideoCodec: 'auto',
+      hdrPlayEnabled: true,
+      dvSupported: false,
+      hdrSupported: true,
+      isCellular: false,
+      smoothPriority: 'auto'
+    });
+    assert.equal(enterNonVip.shouldSwitch, false, 'must evaluate real dashVideos instead of VIP-locked acceptQuality');
+    assert.equal(enterNonVip.skippedBecauseMatched, true);
+  });
+
+  it('upgrades smoothly to highest playable track below fullscreen cap and restores cleanly on exit (#472)', () => {
+    const bundle1080Max = mkBundle(
+      [mkTrack(80, 'avc1.640032', 1920, 1080), mkTrack(64, 'avc1.64001f', 1280, 720)],
+      [120, 80, 64, 32]
+    );
+    const enterPlan = planFullscreenQualitySwitch({
+      enteringFullscreen: true,
+      isLive: false,
+      audioOnlyMode: false,
+      hasActiveMedia: true,
+      currentQuality: 64,
+      portraitQualityBeforeFs: 0,
+      fullscreenQualitySetting: 120,
+      bundle: bundle1080Max,
+      preferVideoCodec: 'auto',
+      hdrPlayEnabled: true,
+      dvSupported: false,
+      hdrSupported: true,
+      isCellular: false,
+      smoothPriority: 'auto'
+    });
+    assert.equal(enterPlan.shouldSwitch, true);
+    assert.equal(enterPlan.targetQn, 80, 'resolves directly to playable 1080P track without redundant playurl fetch or 4K error toast');
+    assert.equal(enterPlan.rememberPortraitQn, 64);
+
+    const exitPlan = planFullscreenQualitySwitch({
+      enteringFullscreen: false,
+      isLive: false,
+      audioOnlyMode: false,
+      hasActiveMedia: true,
+      currentQuality: 80,
+      portraitQualityBeforeFs: 64,
+      fullscreenQualitySetting: 120,
+      bundle: bundle1080Max,
+      preferVideoCodec: 'auto',
+      hdrPlayEnabled: true,
+      dvSupported: false,
+      hdrSupported: true,
+      isCellular: false,
+      smoothPriority: 'auto'
+    });
+    assert.equal(exitPlan.shouldSwitch, true);
+    assert.equal(exitPlan.targetQn, 64);
+
+    const exitManual = planFullscreenQualitySwitch({
+      enteringFullscreen: false,
+      isLive: false,
+      audioOnlyMode: false,
+      hasActiveMedia: true,
+      currentQuality: 32,
+      portraitQualityBeforeFs: 0,
+      fullscreenQualitySetting: 120,
+      bundle: bundle1080Max,
+      preferVideoCodec: 'auto',
+      hdrPlayEnabled: true,
+      dvSupported: false,
+      hdrSupported: true,
+      isCellular: false,
+      smoothPriority: 'auto'
+    });
+    assert.equal(exitManual.shouldSwitch, false);
+  });
+
+  it('prevents HDR 125 -> 120 SDR downgrade and preserves strict 126 -> 125 -> 120 Dolby Vision fallback on fullscreen (#472)', () => {
+    const bundleHdr = mkBundle([
+      mkTrack(126, 'dvh1.05.06', 3840, 2160),
+      mkTrack(125, 'hev1.2.4.L153.90', 3840, 2160),
+      mkTrack(120, 'hev1.1.6.L150.90', 3840, 2160),
+      mkTrack(80, 'avc1.640032', 1920, 1080)
+    ]);
+    const enterHdr = planFullscreenQualitySwitch({
+      enteringFullscreen: true,
+      isLive: false,
+      audioOnlyMode: false,
+      hasActiveMedia: true,
+      currentQuality: 125,
+      portraitQualityBeforeFs: 0,
+      fullscreenQualitySetting: 120,
+      bundle: bundleHdr,
+      preferVideoCodec: 'auto',
+      hdrPlayEnabled: true,
+      dvSupported: false,
+      hdrSupported: true,
+      isCellular: false,
+      smoothPriority: 'auto'
+    });
+    assert.equal(enterHdr.shouldSwitch, false, 'fullscreen 4K on HDR screen must stay on 125 HDR without SDR downgrade');
+    assert.equal(enterHdr.skippedBecauseMatched, true);
+
+    assert.equal(resolveFullscreenDesiredQuality(126, true, false, true, false, 'auto'), 125);
+    assert.equal(resolveFullscreenDesiredQuality(126, true, false, false, false, 'auto'), 120);
+    const bundleNo125 = mkBundle([
+      mkTrack(126, 'dvh1.05.06', 3840, 2160),
+      mkTrack(120, 'hev1.1.6.L150.90', 3840, 2160),
+      mkTrack(80, 'avc1.640032', 1920, 1080)
+    ]);
+    const enterDvFallback = planFullscreenQualitySwitch({
+      enteringFullscreen: true,
+      isLive: false,
+      audioOnlyMode: false,
+      hasActiveMedia: true,
+      currentQuality: 120,
+      portraitQualityBeforeFs: 0,
+      fullscreenQualitySetting: 126,
+      bundle: bundleNo125,
+      preferVideoCodec: 'auto',
+      hdrPlayEnabled: true,
+      dvSupported: false,
+      hdrSupported: true,
+      isCellular: false,
+      smoothPriority: 'auto'
+    });
+    assert.equal(enterDvFallback.shouldSwitch, false);
+    assert.equal(enterDvFallback.skippedBecauseMatched, true);
+
+    assert.equal(resolveSessionPreferredQuality({
+      isFullscreen: true, isCellular: false, wifiQuality: 64, cellularQuality: 32, fullscreenQuality: 120,
+      hdrPlayEnabled: true, dvSupported: false, hdrSupported: true, smoothPriority: 'auto'
+    }), 125);
+    assert.equal(resolveSessionPreferredQuality({
+      isFullscreen: true, isCellular: false, wifiQuality: 64, cellularQuality: 32, fullscreenQuality: 126,
+      hdrPlayEnabled: true, dvSupported: false, hdrSupported: true, smoothPriority: 'auto'
+    }), 126);
+    assert.equal(resolveSessionPreferredQuality({
+      isFullscreen: false, isCellular: true, wifiQuality: 120, cellularQuality: 64, fullscreenQuality: 120,
+      hdrPlayEnabled: true, dvSupported: false, hdrSupported: true, smoothPriority: 'auto'
+    }), 64);
+  });
+
+  it('enforces switchQuality no-op rebuild guard, audio/live exclusions, and legacy non-DASH fallback (#472)', () => {
+    const bundle720Only = mkBundle(
+      [mkTrack(64, 'avc1.64001f', 1280, 720), mkTrack(32, 'avc1.64001e', 852, 480)],
+      [120, 80, 64, 32]
+    );
+    const noOp = evaluateSwitchQualityNoOp({
+      requestedQn: 120,
+      currentQuality: 64,
+      audioOnlyMode: false,
+      forceResync: false,
+      actualResolutionMatched: true,
+      hasPlayError: false,
+      bundle: bundle720Only,
+      preferVideoCodec: 'auto',
+      allowAutoHdr: false,
+      hdrPlayEnabled: true,
+      dvSupported: false,
+      hdrSupported: true,
+      exactQuality: true
+    });
+    assert.equal(noOp.skipRebuild, true);
+    assert.equal(noOp.resolvedQn, 64);
+
+    assert.equal(evaluateSwitchQualityNoOp({
+      requestedQn: 64, currentQuality: 64, audioOnlyMode: false, forceResync: true,
+      actualResolutionMatched: false, hasPlayError: false, bundle: bundle720Only,
+      preferVideoCodec: 'auto', allowAutoHdr: false, hdrPlayEnabled: true,
+      dvSupported: false, hdrSupported: true, exactQuality: true
+    }).skipRebuild, false);
+    assert.equal(evaluateSwitchQualityNoOp({
+      requestedQn: 32, currentQuality: 64, audioOnlyMode: false, forceResync: false,
+      actualResolutionMatched: true, hasPlayError: false, bundle: bundle720Only,
+      preferVideoCodec: 'auto', allowAutoHdr: false, hdrPlayEnabled: true,
+      dvSupported: false, hdrSupported: true, exactQuality: true
+    }).skipRebuild, false);
+    assert.equal(evaluateSwitchQualityNoOp({
+      requestedQn: 120, currentQuality: 64, audioOnlyMode: false, forceResync: false,
+      actualResolutionMatched: true, hasPlayError: true, bundle: bundle720Only,
+      preferVideoCodec: 'auto', allowAutoHdr: false, hdrPlayEnabled: true,
+      dvSupported: false, hdrSupported: true, exactQuality: true
+    }).skipRebuild, false);
+
+    const legacyBundle = mkBundle([], [64, 32, 16]);
+    assert.equal(resolveEffectiveTrackQualityFromBundle(legacyBundle, 120, {
+      preferVideoCodec: 'auto', allowAutoHdr: false, hdrPlayEnabled: true,
+      dvSupported: false, hdrSupported: false, exactQuality: false
+    }), 64);
+
+    assert.equal(planFullscreenQualitySwitch({
+      enteringFullscreen: true, isLive: false, audioOnlyMode: true, hasActiveMedia: true,
+      currentQuality: 64, portraitQualityBeforeFs: 0, fullscreenQualitySetting: 120,
+      bundle: null, preferVideoCodec: 'auto', hdrPlayEnabled: true,
+      dvSupported: false, hdrSupported: true, isCellular: false, smoothPriority: 'auto'
+    }).shouldSwitch, false);
+    assert.equal(planFullscreenQualitySwitch({
+      enteringFullscreen: true, isLive: true, audioOnlyMode: false, hasActiveMedia: true,
+      currentQuality: 64, portraitQualityBeforeFs: 0, fullscreenQualitySetting: 120,
+      bundle: null, preferVideoCodec: 'auto', hdrPlayEnabled: true,
+      dvSupported: false, hdrSupported: true, isCellular: false, smoothPriority: 'auto'
+    }).shouldSwitch, false);
+  });
+
+  it('locks down PlayerPage & PlayerPureHelpers wiring for fullscreen quality pre-resolution and zero Emoji (#472)', () => {
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerQualitySwitchRules.ets'), 'utf8');
+    const helpersSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPureHelpers.ets'), 'utf8');
+
+    assert.equal(playerSrc.includes('planFullscreenQualitySwitch('), true);
+    assert.equal(playerSrc.includes('evaluateSwitchQualityNoOp('), true);
+    assert.equal(playerSrc.includes('triggerFullscreenQualityTransition(true)'), true);
+    assert.equal(playerSrc.includes('triggerFullscreenQualityTransition(false)'), true);
+    assert.equal(playerSrc.includes('reconcileInitialFullscreenQuality(stream, this.currentQuality)'), true);
+    assert.equal(playerSrc.includes('resolveSessionPreferredQuality('), true);
+    assert.equal(helpersSrc.includes('resolveFullscreenDesiredQuality('), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(rulesSrc), false, 'PlayerQualitySwitchRules.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(helpersSrc), false, 'PlayerPureHelpers.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 129: AVSession Idle Teardown, Notification Card Cleanup & Recreate Settle (#496)
+// ============================================================================
+describe('Suite 129: AVSession Idle Teardown, Notification Card Cleanup & Recreate Settle (#496)', () => {
+  it('decides idle AVSession teardown across normal exit, app background, Story swipe, cast & handoff boundaries', () => {
+    assert.deepEqual(
+      decideIdleSessionTeardown({
+        hasSharedSession: false,
+        hasActiveOwner: false,
+        hasLiveBackgroundOwner: false,
+        hasExternalKeepAlive: false,
+        callerMatchesSessionOwner: true,
+        reason: 'host_disposed',
+        appInBackground: false
+      }),
+      { mode: 'keep', delayMs: 0 }
+    );
+
+    assert.deepEqual(
+      decideIdleSessionTeardown({
+        hasSharedSession: true,
+        hasActiveOwner: false,
+        hasLiveBackgroundOwner: false,
+        hasExternalKeepAlive: false,
+        callerMatchesSessionOwner: true,
+        reason: 'host_disposed',
+        appInBackground: false
+      }),
+      { mode: 'schedule_destroy', delayMs: IDLE_SESSION_DESTROY_DELAY_MS }
+    );
+
+    assert.deepEqual(
+      decideIdleSessionTeardown({
+        hasSharedSession: true,
+        hasActiveOwner: false,
+        hasLiveBackgroundOwner: false,
+        hasExternalKeepAlive: false,
+        callerMatchesSessionOwner: true,
+        reason: 'host_disposed',
+        appInBackground: true
+      }),
+      { mode: 'destroy_now', delayMs: 0 }
+    );
+
+    assert.deepEqual(
+      decideIdleSessionTeardown({
+        hasSharedSession: true,
+        hasActiveOwner: false,
+        hasLiveBackgroundOwner: false,
+        hasExternalKeepAlive: false,
+        callerMatchesSessionOwner: false,
+        reason: 'app_background_idle',
+        appInBackground: true
+      }),
+      { mode: 'destroy_now', delayMs: 0 }
+    );
+
+    assert.deepEqual(
+      decideIdleSessionTeardown({
+        hasSharedSession: true,
+        hasActiveOwner: false,
+        hasLiveBackgroundOwner: false,
+        hasExternalKeepAlive: false,
+        callerMatchesSessionOwner: true,
+        reason: 'session_disabled',
+        appInBackground: false
+      }),
+      { mode: 'deactivate_only', delayMs: 0 }
+    );
+
+    assert.deepEqual(
+      decideIdleSessionTeardown({
+        hasSharedSession: true,
+        hasActiveOwner: true,
+        hasLiveBackgroundOwner: false,
+        hasExternalKeepAlive: false,
+        callerMatchesSessionOwner: true,
+        reason: 'host_disposed',
+        appInBackground: false
+      }),
+      { mode: 'keep', delayMs: 0 }
+    );
+    assert.deepEqual(
+      decideIdleSessionTeardown({
+        hasSharedSession: true,
+        hasActiveOwner: false,
+        hasLiveBackgroundOwner: true,
+        hasExternalKeepAlive: false,
+        callerMatchesSessionOwner: true,
+        reason: 'app_background_idle',
+        appInBackground: true
+      }),
+      { mode: 'keep', delayMs: 0 }
+    );
+    assert.deepEqual(
+      decideIdleSessionTeardown({
+        hasSharedSession: true,
+        hasActiveOwner: false,
+        hasLiveBackgroundOwner: false,
+        hasExternalKeepAlive: true,
+        callerMatchesSessionOwner: true,
+        reason: 'host_disposed',
+        appInBackground: false
+      }),
+      { mode: 'keep', delayMs: 0 }
+    );
+
+    assert.deepEqual(
+      decideIdleSessionTeardown({
+        hasSharedSession: true,
+        hasActiveOwner: false,
+        hasLiveBackgroundOwner: false,
+        hasExternalKeepAlive: false,
+        callerMatchesSessionOwner: false,
+        reason: 'host_disposed',
+        appInBackground: false
+      }),
+      { mode: 'keep', delayMs: 0 }
+    );
+
+    assert.deepEqual(
+      decideIdleSessionTeardown({
+        hasSharedSession: true,
+        hasActiveOwner: false,
+        hasLiveBackgroundOwner: false,
+        hasExternalKeepAlive: false,
+        callerMatchesSessionOwner: false,
+        reason: 'cast_ended_idle',
+        appInBackground: false
+      }),
+      { mode: 'destroy_now', delayMs: 0 }
+    );
+
+    assert.deepEqual(
+      decideIdleSessionTeardown({
+        hasSharedSession: true,
+        hasActiveOwner: true,
+        hasLiveBackgroundOwner: true,
+        hasExternalKeepAlive: true,
+        callerMatchesSessionOwner: false,
+        reason: 'ability_destroy',
+        appInBackground: true
+      }),
+      { mode: 'destroy_now', delayMs: 0 }
+    );
+  });
+
+  it('computes safe AVSession post-destroy recreate settle delay across elapsed/edge inputs', () => {
+    assert.equal(computeSessionRecreateSettleDelayMs(0, 1000), 0);
+    assert.equal(computeSessionRecreateSettleDelayMs(-1, 1000), 0);
+    assert.equal(computeSessionRecreateSettleDelayMs(1000, 1000), SESSION_RECREATE_SETTLE_MS);
+    assert.equal(computeSessionRecreateSettleDelayMs(1000, 1035), SESSION_RECREATE_SETTLE_MS - 35);
+    assert.equal(computeSessionRecreateSettleDelayMs(1000, 1000 + SESSION_RECREATE_SETTLE_MS), 0);
+    assert.equal(computeSessionRecreateSettleDelayMs(1000, 2000), 0);
+    assert.equal(computeSessionRecreateSettleDelayMs(1200, 1000), 0);
+    assert.equal(computeSessionRecreateSettleDelayMs(1000, 1010, 0), 0);
+  });
+
+  it('guards SystemMediaBridge, AvPlayerController & CastManager AVSession destroy wiring and zero Emoji (#496)', () => {
+    const bridgeSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/SystemMediaBridge.ets'), 'utf8');
+    const avSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AvPlayerController.ets'), 'utf8');
+    const castSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/cast/CastManager.ets'), 'utf8');
+
+    assert.equal(bridgeSrc.includes('decideIdleSessionTeardown('), true);
+    assert.equal(bridgeSrc.includes('computeSessionRecreateSettleDelayMs('), true);
+    assert.equal(bridgeSrc.includes('detachAndDestroySession('), true);
+    assert.equal(bridgeSrc.includes('releaseSessionIfIdle('), true);
+    assert.equal(bridgeSrc.includes('cancelPendingSessionDestroy('), true);
+    assert.equal(bridgeSrc.includes('setSystemCastConnected('), true);
+    assert.equal(bridgeSrc.includes('PLAYBACK_STATE_STOP'), true);
+    assert.equal(bridgeSrc.includes("s.off('play')"), true);
+    assert.equal(bridgeSrc.includes("s.off('outputDeviceChange')"), true);
+    assert.equal(bridgeSrc.includes('await s.destroy()'), true);
+
+    assert.equal(avSrc.includes("SystemMediaBridge.releaseSessionIfIdle('app_background_idle')"), true);
+    assert.equal(avSrc.includes('SystemMediaBridge.cancelPendingSessionDestroy()'), true);
+    assert.equal(avSrc.includes("this.deactivateAvSessionIfOwner('host_disposed')"), true);
+    assert.equal(avSrc.includes("this.disposed ? 'host_disposed' : 'session_disabled'"), true);
+
+    assert.equal(castSrc.includes('SystemMediaBridge.setSystemCastConnected(true)'), true);
+    assert.equal(castSrc.includes('SystemMediaBridge.setSystemCastConnected(false)'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(bridgeSrc), false, 'SystemMediaBridge.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(avSrc), false, 'AvPlayerController.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(castSrc), false, 'CastManager.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 130: Player Episode / Multi-P / Download & Audio Queue Auto-Locate (#506)
+// ============================================================================
+describe('Suite 130: Player Episode / Multi-P / Download & Audio Queue Auto-Locate (#506)', () => {
+  it('resolves active part index by cid first with strict bounds clamping', () => {
+    const pages = Array.from({ length: 50 }, (_, i) => ({
+      cid: 10000 + i,
+      page: i + 1,
+      part: 'P' + (i + 1) + ' 标题',
+      duration: 180
+    }));
+
+    assert.equal(resolveActivePartIndex([], 10000, 0), -1);
+    assert.equal(resolveActivePartIndex(pages, 10024, 0), 24);
+    assert.equal(resolveActivePartIndex(pages, 10049, 3), 49);
+    assert.equal(resolveActivePartIndex(pages, 0, 18), 18);
+    assert.equal(resolveActivePartIndex(pages, 99999, 120), 49);
+    assert.equal(resolveActivePartIndex(pages, 0, -5), 0);
+    assert.equal(resolveActivePartIndex(pages, 0, Number.NaN), 0);
+  });
+
+  it('maps display and initialIndex cleanly across ascending, descending, boundary, and invalid indices', () => {
+    assert.equal(resolveEpisodeDisplayIndex(0, 50, false), 0);
+    assert.equal(resolveEpisodeDisplayIndex(24, 50, false), 24);
+    assert.equal(resolveEpisodeDisplayIndex(49, 50, false), 49);
+    assert.equal(resolveEpisodeDisplayIndex(80, 50, false), 49);
+    assert.equal(resolveEpisodeDisplayIndex(-1, 50, false), -1);
+    assert.equal(resolveEpisodeDisplayIndex(-1, 50, true), -1);
+    assert.equal(resolveEpisodeDisplayIndex(Number.NaN, 50, true), -1);
+    assert.equal(resolveEpisodeDisplayIndex(0, 0, false), -1);
+
+    assert.equal(resolveEpisodeDisplayIndex(0, 50, true), 49);
+    assert.equal(resolveEpisodeDisplayIndex(49, 50, true), 0);
+    assert.equal(resolveEpisodeDisplayIndex(29, 50, true), 20);
+
+    assert.equal(resolveEpisodeInitialIndex(0, 50, false, 1), 0);
+    assert.equal(resolveEpisodeInitialIndex(1, 50, false, 1), 0);
+    assert.equal(resolveEpisodeInitialIndex(24, 50, false, 1), 23);
+    assert.equal(resolveEpisodeInitialIndex(49, 50, false, 1), 48);
+    assert.equal(resolveEpisodeInitialIndex(29, 50, true, 1), 19);
+    assert.equal(resolveEpisodeInitialIndex(49, 50, true, 1), 0);
+    assert.equal(resolveEpisodeInitialIndex(-1, 50, true, 1), 0);
+    assert.equal(resolveEpisodeInitialIndex(24, 50, false, 0), 24);
+  });
+
+  it('deduplicates scroll signatures without hijacking manual browsing while still scrolling back to P1 on switch', () => {
+    const sigP1 = buildEpisodeLocateSig('BV1multiP', 10000, 1, 0, 50);
+    const sigP25 = buildEpisodeLocateSig('BV1multiP', 10024, 1, 24, 50);
+    const sigP50 = buildEpisodeLocateSig('BV1multiP', 10049, 1, 49, 50);
+
+    assert.equal(shouldScrollToEpisodeLocate(sigP1, '', 0, 50), false);
+    assert.equal(shouldScrollToEpisodeLocate(sigP25, '', 24, 50), true);
+    assert.equal(shouldScrollToEpisodeLocate(sigP50, '', 49, 50), true);
+    assert.equal(shouldScrollToEpisodeLocate(sigP25, sigP25, 24, 50), false);
+    assert.equal(shouldScrollToEpisodeLocate(sigP1, sigP25, 0, 50), true);
+    assert.equal(shouldScrollToEpisodeLocate(sigP1, '', 0, 1), false);
+    assert.equal(shouldScrollToEpisodeLocate(sigP25, '', -1, 50), false);
+    assert.equal(shouldScrollToEpisodeLocate(sigP25, '', 50, 50), false);
+  });
+
+  it('verifies PlayerEpisodeShareSheets, PlayerIntroTab, PlayerDownloadSheet & AudioPlayerPage auto-locate wiring and zero Emoji (#506)', () => {
+    const helperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerEpisodeLocateHelpers.ets'), 'utf8');
+    const epSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerEpisodeShareSheets.ets'), 'utf8');
+    const introSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerIntroTab.ets'), 'utf8');
+    const dlSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerDownloadSheet.ets'), 'utf8');
+    const audioSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/listen/AudioPlayerPage.ets'), 'utf8');
+
+    assert.equal(epSrc.includes('List({ space: 8, initialIndex: this.partsInitialIndex(), scroller: this.partsListScroller })'), true);
+    assert.equal(epSrc.includes('List({ space: 8, initialIndex: this.seasonInitialIndex(), scroller: this.seasonListScroller })'), true);
+    assert.equal(epSrc.includes('List({ space: 8, initialIndex: this.chaptersInitialIndex(), scroller: this.chapterListScroller })'), true);
+    assert.equal(epSrc.includes('this.partsListScroller.scrollToIndex('), true);
+    assert.equal(epSrc.includes('this.locateParts(false)'), true);
+    assert.equal(epSrc.includes('aboutToDisappear(): void'), true);
+    assert.equal(epSrc.includes('this.clearLocateTimer()'), true);
+    assert.equal(epSrc.includes('resolveActivePartIndex('), true);
+
+    assert.equal(introSrc.includes('List({ space: 8, initialIndex: this.partsCarouselInitialIndex(), scroller: this.partsListScroller })'), true);
+    assert.equal(introSrc.includes('List({ space: 8, initialIndex: this.seasonCarouselInitialIndex(), scroller: this.seasonListScroller })'), true);
+    assert.equal(introSrc.includes('this.partsListScroller.scrollToIndex('), true);
+    assert.equal(introSrc.includes('this.seasonListScroller.scrollToIndex('), true);
+    assert.equal(introSrc.includes('aboutToDisappear(): void'), true);
+    assert.equal(introSrc.includes('this.clearPartsLocateTimer()'), true);
+    assert.equal(introSrc.includes('this.clearSeasonLocateTimer()'), true);
+
+    // Sibling elevations: PlayerDownloadSheet (parts + season) & AudioPlayerPage (queue list)
+    assert.equal(dlSrc.includes('List({ space: 8, initialIndex: this.partsInitialIndex(), scroller: this.partsListScroller })'), true);
+    assert.equal(dlSrc.includes('List({ space: 8, initialIndex: this.seasonInitialIndex(), scroller: this.seasonListScroller })'), true);
+    assert.equal(dlSrc.includes('this.partsListScroller.scrollToIndex('), true);
+    assert.equal(dlSrc.includes('this.seasonListScroller.scrollToIndex('), true);
+    assert.equal(dlSrc.includes('aboutToDisappear(): void'), true);
+    assert.equal(dlSrc.includes('this.clearLocateTimer()'), true);
+    assert.equal(dlSrc.includes('resolveActivePartIndex('), true);
+
+    assert.equal(audioSrc.includes('List({ space: 6, initialIndex: this.queueInitialIndex(), scroller: this.queueListScroller })'), true);
+    assert.equal(audioSrc.includes('this.queueListScroller.scrollToIndex('), true);
+    assert.equal(audioSrc.includes('this.clearQueueLocateTimer()'), true);
+    assert.equal(audioSrc.includes('resolveEpisodeInitialIndex('), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(helperSrc), false, 'PlayerEpisodeLocateHelpers.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(epSrc), false, 'PlayerEpisodeShareSheets.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(introSrc), false, 'PlayerIntroTab.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(dlSrc), false, 'PlayerDownloadSheet.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(audioSrc), false, 'AudioPlayerPage.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 131: Sub-Reply Sheet Dismiss Anti-Reopen, Drag-Click Guard & Story Fallback Alignment (#509)
+// ============================================================================
+describe('Suite 131: Sub-Reply Sheet Dismiss Anti-Reopen, Drag-Click Guard & Story Fallback Alignment (#509)', () => {
+  it('ignores taps while sub-reply sheet is dismissing and blocks tail-crossing Down->onDisappear->Up clicks', () => {
+    assert.ok(PLAYER_SUB_SHEET_DISMISS_FALLBACK_MS >= 1200,
+      'fallback timer must exceed API 26 spring-tail onDisappear latency (~650-1050ms)');
+    assert.ok(STORY_COMMENT_SHEET_DISMISS_FALLBACK_MS >= 1200,
+      'Story comment sheet fallback timer must also exceed API 26 spring-tail latency');
+    assert.ok(PLAYER_COMMENT_TAP_SLOP_VP >= 10 && PLAYER_COMMENT_TAP_SLOP_VP <= 20);
+    assert.ok(PLAYER_COMMENT_TOUCH_GUARD_MS >= 100 && PLAYER_COMMENT_TOUCH_GUARD_MS <= 260);
+
+    const guard = createPlayerCommentSubReplyTapGuard();
+    recordPlayerCommentTouchDown(guard, 220, 480, false);
+    recordPlayerCommentTouchMove(guard, 224, 483);
+    recordPlayerCommentTouchEnd(guard, 224, 483, 1000);
+    assert.equal(playerShouldIgnoreCommentSubReplyOpen(guard, false, 1005), false);
+
+    recordPlayerCommentTouchDown(guard, 220, 480, true);
+    recordPlayerCommentTouchEnd(guard, 220, 480, 1200);
+    assert.equal(playerShouldIgnoreCommentSubReplyOpen(guard, true, 1205), true);
+
+    recordPlayerCommentTouchDown(guard, 220, 480, true);
+    assert.equal(playerShouldIgnoreCommentSubReplyOpen(guard, false, 1500), true);
+    recordPlayerCommentTouchEnd(guard, 220, 480, 1520);
+    assert.equal(playerShouldIgnoreCommentSubReplyOpen(guard, false, 1525), true);
+    assert.equal(playerShouldIgnoreCommentSubReplyOpen(guard, false, 1520 + PLAYER_COMMENT_TOUCH_GUARD_MS), false);
+
+    recordPlayerCommentTouchDown(guard, 220, 480, false);
+    recordPlayerCommentTouchEnd(guard, 220, 480, 1560);
+    assert.equal(playerShouldIgnoreCommentSubReplyOpen(guard, false, 1565), false);
+  });
+
+  it('blocks spurious .onClick() after horizontal/vertical drags (e.g. rejected Swiper pan) without delaying next real tap', () => {
+    const guard = createPlayerCommentSubReplyTapGuard();
+    assert.equal(playerIsCommentTouchDrag(100, 200, 111, 211), false);
+    assert.equal(playerIsCommentTouchDrag(100, 200, 112, 200), true);
+    assert.equal(playerIsCommentTouchDrag(100, 200, 100, 212), true);
+
+    recordPlayerCommentTouchDown(guard, 120, 500, false);
+    recordPlayerCommentTouchMove(guard, 280, 502);
+    assert.equal(playerShouldIgnoreCommentSubReplyOpen(guard, false, 2000), true);
+    recordPlayerCommentTouchEnd(guard, 280, 502, 2050);
+    assert.equal(playerShouldIgnoreCommentSubReplyOpen(guard, false, 2055), true);
+
+    recordPlayerCommentTouchDown(guard, 120, 500, false);
+    recordPlayerCommentTouchMove(guard, 200, 500);
+    recordPlayerCommentTouchMove(guard, 122, 500);
+    recordPlayerCommentTouchEnd(guard, 122, 500, 2300);
+    assert.equal(playerShouldIgnoreCommentSubReplyOpen(guard, false, 2305), true);
+
+    recordPlayerCommentTouchDown(guard, 150, 520, false);
+    recordPlayerCommentTouchEnd(guard, 150, 520, 2350);
+    assert.equal(playerShouldIgnoreCommentSubReplyOpen(guard, false, 2355), false);
+
+    recordPlayerCommentTouchDown(guard, 100, 100, true);
+    recordPlayerCommentTouchMove(guard, 200, 100);
+    resetPlayerCommentSubReplyTapGuard(guard);
+    assert.equal(playerShouldIgnoreCommentSubReplyOpen(guard, false, 2400), false);
+  });
+
+  it('verifies PlayerPage removes ghost pendingSubReplyComment reopen queue, wires touch/dismiss guard, aligns Story fallback & stays Emoji-free (#509)', () => {
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerWatchRules.ets'), 'utf8');
+    const storyMotionSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryCommentMotion.ets'), 'utf8');
+
+    assert.equal(playerSrc.includes('pendingSubReplyComment'), false,
+      'PlayerPage must not queue pendingSubReplyComment during subSheetDismissing');
+    assert.equal(playerSrc.includes('flushPendingSubReplyOpen'), false,
+      'PlayerPage must not auto-reopen sub-reply sheet in onDisappear');
+    assert.equal(playerSrc.includes('subSheet.reopenPending'), false);
+    assert.equal(playerSrc.includes('PLAYER_SUB_SHEET_DISMISS_FALLBACK_MS'), true);
+    assert.equal(playerSrc.includes('createPlayerCommentSubReplyTapGuard()'), true);
+    assert.equal(playerSrc.includes('recordPlayerCommentTouchDown('), true);
+    assert.equal(playerSrc.includes('recordPlayerCommentTouchMove('), true);
+    assert.equal(playerSrc.includes('recordPlayerCommentTouchEnd('), true);
+    assert.equal(playerSrc.includes('resetPlayerCommentSubReplyTapGuard('), true);
+
+    const openSubIdx = playerSrc.indexOf('private openSubReplies(');
+    assert.ok(openSubIdx > 0);
+    const openSubHead = playerSrc.slice(openSubIdx, openSubIdx + 260);
+    assert.equal(openSubHead.includes('if (this.subSheetDismissing) {\r\n      return;\r\n    }') ||
+      openSubHead.includes('if (this.subSheetDismissing) {\n      return;\n    }'), true,
+      'openSubReplies must immediately return without haptics or queueing while subSheetDismissing is true');
+
+    const cbMatches = playerSrc.match(/playerShouldIgnoreCommentSubReplyOpen\(/g) ?? [];
+    assert.ok(cbMatches.length >= 2, 'Both onOpenSubReplies and onTapCommentCard must invoke playerShouldIgnoreCommentSubReplyOpen');
+    assert.equal(storyMotionSrc.includes('fallbackMs: number = STORY_COMMENT_SHEET_DISMISS_FALLBACK_MS'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(rulesSrc), false, 'PlayerWatchRules.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(playerSrc), false, 'PlayerPage.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(storyMotionSrc), false, 'StoryCommentMotion.ets must contain zero literal Emoji');
   });
 });

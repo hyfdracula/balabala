@@ -254,6 +254,93 @@ export function resolveAvSessionSkipIntervalMs(rawTime: number | undefined, doub
   return resolveAvSessionSkipIntervalSec(doubleTapSeekSec) * 1000;
 }
 
+export const IDLE_SESSION_DESTROY_DELAY_MS: number = 220;
+export const SESSION_RECREATE_SETTLE_MS: number = 90;
+
+export type SessionReleaseReason =
+  | 'host_disposed'
+  | 'session_disabled'
+  | 'app_background_idle'
+  | 'cast_ended_idle'
+  | 'ability_destroy';
+
+export type IdleSessionTeardownMode =
+  | 'keep'
+  | 'deactivate_only'
+  | 'schedule_destroy'
+  | 'destroy_now';
+
+export interface IdleSessionTeardownInput {
+  hasSharedSession: boolean;
+  hasActiveOwner: boolean;
+  hasLiveBackgroundOwner: boolean;
+  hasExternalKeepAlive: boolean;
+  callerMatchesSessionOwner: boolean;
+  reason: SessionReleaseReason;
+  appInBackground: boolean;
+}
+
+export interface IdleSessionTeardownDecision {
+  mode: IdleSessionTeardownMode;
+  delayMs: number;
+}
+
+/**
+ * 进程级共享 AVSession 的空闲回收决策机（根治 #496 退出视频/退后台后通知中心残留播控卡片）：
+ * - HarmonyOS 中仅调用 deactivate() + PLAYBACK_STATE_PAUSE 不会立即移除通知栏/锁屏播控卡片（系统会保留至多 10 分钟），
+ *   必须在无任何活跃播放与投屏保活时执行 off + deactivate + destroy；
+ * - 前台正常退出播放页/直播/Story/小窗/听单 (`host_disposed`) 走极短防抖窗口（220ms），吸收同进程非无缝交接并秒级清空卡片；
+ * - Story 切槽 (`session_disabled`) 仅 deactivate 不销毁，避免高频划动触发 destroy/create 竞态；
+ * - 退后台空闲 (`app_background_idle`)、远端系统投播结束空闲 (`cast_ended_idle`)、Ability 销毁 (`ability_destroy`) 或后台释放时 0ms 立即销毁，避免后台定时器被冻结。
+ */
+export function decideIdleSessionTeardown(input: IdleSessionTeardownInput): IdleSessionTeardownDecision {
+  if (!input.hasSharedSession) {
+    return { mode: 'keep', delayMs: 0 };
+  }
+  if (input.reason === 'ability_destroy') {
+    return { mode: 'destroy_now', delayMs: 0 };
+  }
+  if (input.hasActiveOwner || input.hasLiveBackgroundOwner || input.hasExternalKeepAlive) {
+    return { mode: 'keep', delayMs: 0 };
+  }
+  if (input.reason === 'app_background_idle' || input.reason === 'cast_ended_idle') {
+    return { mode: 'destroy_now', delayMs: 0 };
+  }
+  if (!input.callerMatchesSessionOwner) {
+    return { mode: 'keep', delayMs: 0 };
+  }
+  if (input.reason === 'session_disabled') {
+    return { mode: 'deactivate_only', delayMs: 0 };
+  }
+  if (input.appInBackground) {
+    return { mode: 'destroy_now', delayMs: 0 };
+  }
+  return { mode: 'schedule_destroy', delayMs: IDLE_SESSION_DESTROY_DELAY_MS };
+}
+
+/**
+ * 计算 AVSession 销毁后重新 createAVSession 所需的最小安全落定等待时长：
+ * - 遵循 HarmonyOS 官方 AVSession FAQ，避免旧会话异步销毁尚未完全落定时立即重建触发创建失败。
+ */
+export function computeSessionRecreateSettleDelayMs(
+  lastDestroyedAtMs: number,
+  nowMs: number,
+  settleWindowMs: number = SESSION_RECREATE_SETTLE_MS
+): number {
+  if (!Number.isFinite(lastDestroyedAtMs) || lastDestroyedAtMs <= 0 || !Number.isFinite(nowMs)) {
+    return 0;
+  }
+  const safeWindow: number = Number.isFinite(settleWindowMs) && settleWindowMs > 0 ? Math.floor(settleWindowMs) : 0;
+  if (safeWindow <= 0) {
+    return 0;
+  }
+  const elapsed: number = nowMs - lastDestroyedAtMs;
+  if (elapsed < 0 || elapsed >= safeWindow) {
+    return 0;
+  }
+  return Math.ceil(safeWindow - elapsed);
+}
+
 // =========================================================================
 // System Media Bridge (Process-wide AVSession + AUDIO_PLAYBACK Background Task)
 // =========================================================================
@@ -307,6 +394,10 @@ export class SystemMediaBridge {
   private static sharedSessionCastExtrasSet: boolean = false;
   private static bgPlayModeUnsupported: boolean = false;
   private static ensureSessionTicket: number = 0;
+  private static idleDestroyTimer: number = -1;
+  private static idleDestroyTicket: number = 0;
+  private static lastSessionDestroyedAt: number = 0;
+  private static systemCastConnected: boolean = false;
 
   // UIAbility 级全局后台长时任务状态
   private static bgTaskRunning: boolean = false;
@@ -352,6 +443,141 @@ export class SystemMediaBridge {
     if (SystemMediaBridge.sharedSessionOwner === prev) {
       SystemMediaBridge.sharedSessionOwner = next;
     }
+  }
+
+  private static clearIdleDestroyTimer(): void {
+    SystemMediaBridge.idleDestroyTicket += 1;
+    if (SystemMediaBridge.idleDestroyTimer >= 0) {
+      clearTimeout(SystemMediaBridge.idleDestroyTimer);
+      SystemMediaBridge.idleDestroyTimer = -1;
+    }
+  }
+
+  static cancelPendingSessionDestroy(): void {
+    SystemMediaBridge.clearIdleDestroyTimer();
+  }
+
+  static setSystemCastConnected(connected: boolean): void {
+    const wasConnected: boolean = SystemMediaBridge.systemCastConnected;
+    SystemMediaBridge.systemCastConnected = connected;
+    if (connected) {
+      SystemMediaBridge.clearIdleDestroyTimer();
+    } else if (wasConnected) {
+      void SystemMediaBridge.releaseSessionIfIdle('cast_ended_idle');
+    }
+  }
+
+  private static hasLiveActiveOwner(): boolean {
+    const active: SystemMediaHost | null = SystemMediaBridge.activeOwnerProvider();
+    return active !== null && !active.isDisposed();
+  }
+
+  private static hasExternalKeepAlive(): boolean {
+    return SystemMediaBridge.systemCastConnected;
+  }
+
+  private static clearSharedSessionRefs(): void {
+    SystemMediaBridge.sharedSession = null;
+    SystemMediaBridge.sharedSessionActivated = false;
+    SystemMediaBridge.sharedSessionListenersBound = false;
+    SystemMediaBridge.sharedSessionOwner = null;
+    SystemMediaBridge.sharedSessionBgMode = -1;
+    SystemMediaBridge.sharedSessionCmdMask = -1;
+    SystemMediaBridge.sharedSessionCastExtrasSet = false;
+  }
+
+  private static async detachAndDestroySession(s: avSession.AVSession, reason: string): Promise<void> {
+    try {
+      await s.setAVPlaybackState({
+        state: avSession.PlaybackState.PLAYBACK_STATE_STOP,
+        position: { elapsedTime: 0, updateTime: Date.now() },
+        speed: 1.0
+      });
+    } catch (_st) {
+    }
+    try {
+      await s.setBackgroundPlayMode(avSession.BackgroundPlayMode.DISABLE_BACKGROUND_PLAY);
+    } catch (_bm) {
+    }
+    try {
+      s.off('play');
+    } catch (_o1) {
+    }
+    try {
+      s.off('pause');
+    } catch (_o2) {
+    }
+    try {
+      s.off('stop');
+    } catch (_o3) {
+    }
+    try {
+      s.off('seek');
+    } catch (_o4) {
+    }
+    try {
+      s.off('fastForward');
+    } catch (_o5) {
+    }
+    try {
+      s.off('rewind');
+    } catch (_o6) {
+    }
+    try {
+      s.off('playPrevious');
+    } catch (_o7) {
+    }
+    try {
+      s.off('playNext');
+    } catch (_o8) {
+    }
+    try {
+      s.off('outputDeviceChange');
+    } catch (_o9) {
+    }
+    try {
+      await s.deactivate();
+    } catch (_de) {
+    }
+    try {
+      await s.destroy();
+    } catch (_ds) {
+    }
+    SystemMediaBridge.lastSessionDestroyedAt = Date.now();
+    DiagLog.record('AVS', 'destroySession ok reason=' + reason);
+  }
+
+  private static scheduleIdleSessionDestroy(delayMs: number, reason: SessionReleaseReason): void {
+    SystemMediaBridge.clearIdleDestroyTimer();
+    const ticket: number = SystemMediaBridge.idleDestroyTicket;
+    const safeDelay: number = Math.max(0, Math.floor(delayMs));
+    SystemMediaBridge.idleDestroyTimer = setTimeout(() => {
+      SystemMediaBridge.idleDestroyTimer = -1;
+      if (ticket !== SystemMediaBridge.idleDestroyTicket) {
+        return;
+      }
+      void SystemMediaBridge.enqueueSessionOp(async () => {
+        if (ticket !== SystemMediaBridge.idleDestroyTicket) {
+          return;
+        }
+        const s: avSession.AVSession | null = SystemMediaBridge.sharedSession;
+        const owner: SystemMediaHost | null = SystemMediaBridge.sharedSessionOwner;
+        const decision: IdleSessionTeardownDecision = decideIdleSessionTeardown({
+          hasSharedSession: s !== null,
+          hasActiveOwner: SystemMediaBridge.hasLiveActiveOwner(),
+          hasLiveBackgroundOwner: SystemMediaBridge.hasLiveBackgroundOwner(),
+          hasExternalKeepAlive: SystemMediaBridge.hasExternalKeepAlive(),
+          callerMatchesSessionOwner: owner === null || owner.isDisposed(),
+          reason: reason,
+          appInBackground: true
+        });
+        if (s === null || decision.mode !== 'destroy_now') {
+          return;
+        }
+        SystemMediaBridge.clearSharedSessionRefs();
+        await SystemMediaBridge.detachAndDestroySession(s, reason + '_timer');
+      });
+    }, safeDelay);
   }
 
   static isBgTaskHealthy(): boolean {
@@ -640,6 +866,8 @@ export class SystemMediaBridge {
 
   static teardownAll(): void {
     SystemMediaBridge.clearBgTaskStopTimer();
+    SystemMediaBridge.clearIdleDestroyTimer();
+    SystemMediaBridge.systemCastConnected = false;
     if (SystemMediaBridge.bgTaskListenersBound) {
       SystemMediaBridge.bgTaskListenersBound = false;
       try {
@@ -666,21 +894,9 @@ export class SystemMediaBridge {
     }
     if (SystemMediaBridge.sharedSession !== null) {
       const deadSess: avSession.AVSession = SystemMediaBridge.sharedSession;
-      SystemMediaBridge.sharedSession = null;
-      SystemMediaBridge.sharedSessionActivated = false;
-      SystemMediaBridge.sharedSessionListenersBound = false;
-      SystemMediaBridge.sharedSessionOwner = null;
-      SystemMediaBridge.sharedSessionCmdMask = -1;
-      SystemMediaBridge.sharedSessionCastExtrasSet = false;
+      SystemMediaBridge.clearSharedSessionRefs();
       void SystemMediaBridge.enqueueSessionOp(async () => {
-        try {
-          await deadSess.deactivate();
-        } catch (_de) {
-        }
-        try {
-          await deadSess.destroy();
-        } catch (_ds) {
-        }
+        await SystemMediaBridge.detachAndDestroySession(deadSess, 'ability_destroy');
       });
     }
     const ctx = AppCtx.abilityOrNull();
@@ -881,6 +1097,20 @@ export class SystemMediaBridge {
         }
       });
       s.on('outputDeviceChange', (state: avSession.ConnectionState, device: avSession.OutputDeviceInfo) => {
+        const devs = device.devices;
+        const hasDev: boolean = devs !== undefined && devs.length > 0;
+        const isRemote: boolean = hasDev && devs[0].castCategory === avSession.AVCastCategory.CATEGORY_REMOTE;
+        const isLocal: boolean = hasDev && devs[0].castCategory === avSession.AVCastCategory.CATEGORY_LOCAL;
+        if (state === avSession.ConnectionState.STATE_CONNECTED && isRemote) {
+          SystemMediaBridge.systemCastConnected = true;
+          SystemMediaBridge.clearIdleDestroyTimer();
+        } else if (state === avSession.ConnectionState.STATE_DISCONNECTED || isLocal) {
+          const wasCast: boolean = SystemMediaBridge.systemCastConnected;
+          SystemMediaBridge.systemCastConnected = false;
+          if (wasCast && !SystemMediaBridge.hasLiveActiveOwner() && !SystemMediaBridge.hasLiveBackgroundOwner()) {
+            void SystemMediaBridge.releaseSessionIfIdle('cast_ended_idle');
+          }
+        }
         const active: SystemMediaHost | null = SystemMediaBridge.activeOwnerProvider();
         const shared: SystemMediaHost | null = SystemMediaBridge.sharedSessionOwner;
         const target: SystemMediaHost | null = (active !== null && !active.isDisposed())
@@ -889,10 +1119,6 @@ export class SystemMediaBridge {
         if (target === null) {
           return;
         }
-        const devs = device.devices;
-        const hasDev: boolean = devs !== undefined && devs.length > 0;
-        const isRemote: boolean = hasDev && devs[0].castCategory === avSession.AVCastCategory.CATEGORY_REMOTE;
-        const isLocal: boolean = hasDev && devs[0].castCategory === avSession.AVCastCategory.CATEGORY_LOCAL;
         if (state === avSession.ConnectionState.STATE_CONNECTED && isRemote) {
           target.setRemoteCastActiveFromBridge(true);
           void SystemMediaBridge.acquireBackgroundTask(true);
@@ -910,33 +1136,54 @@ export class SystemMediaBridge {
     ctx: common.UIAbilityContext,
     desiredType: avSession.AVSessionType
   ): Promise<avSession.AVSession | null> {
+    const settleDelay: number = computeSessionRecreateSettleDelayMs(
+      SystemMediaBridge.lastSessionDestroyedAt,
+      Date.now(),
+      SESSION_RECREATE_SETTLE_MS
+    );
+    if (settleDelay > 0) {
+      await new Promise<void>((resolve: () => void) => {
+        setTimeout(resolve, settleDelay);
+      });
+    }
     let created: avSession.AVSession | null = null;
     try {
       created = await avSession.createAVSession(ctx, 'BalaBalaPlayer', desiredType);
     } catch (createErr) {
       const cbe: BusinessError = createErr as BusinessError;
       DiagLog.record('AVS', 'createAVSession(' + desiredType + ') err=' + String(cbe.code ?? '') + ' ' + String(cbe.message ?? createErr));
+      let existing: avSession.AVSession | null = null;
       try {
-        const existing: avSession.AVSession = await avSession.getAVSession(ctx);
+        existing = await avSession.getAVSession(ctx);
+      } catch (_getErr) {
+        existing = null;
+      }
+      if (existing !== null) {
         if (desiredType === 'video') {
           created = existing;
         } else {
-          try {
-            await existing.deactivate();
-          } catch (_de) {
-          }
-          try {
-            await existing.destroy();
-          } catch (_ds) {
-          }
+          await SystemMediaBridge.detachAndDestroySession(existing, 'adopt_replace');
           await new Promise<void>((resolve: () => void) => {
-            setTimeout(resolve, 80);
+            setTimeout(resolve, SESSION_RECREATE_SETTLE_MS);
           });
-          created = await avSession.createAVSession(ctx, 'BalaBalaPlayer', desiredType);
+          try {
+            created = await avSession.createAVSession(ctx, 'BalaBalaPlayer', desiredType);
+          } catch (retryErr) {
+            DiagLog.record('AVS', 'createAVSession(' + desiredType + ') retry fail=' + String(retryErr));
+            return null;
+          }
         }
-      } catch (retryErr) {
-        DiagLog.record('AVS', 'createAVSession(' + desiredType + ') retry fail=' + String(retryErr));
-        return null;
+      } else {
+        // 旧会话异步销毁尾声时 getAVSession 可能为空但首次 createAVSession 刚碰撞，退避 100ms 重试一次
+        await new Promise<void>((resolve: () => void) => {
+          setTimeout(resolve, 100);
+        });
+        try {
+          created = await avSession.createAVSession(ctx, 'BalaBalaPlayer', desiredType);
+        } catch (retryErr2) {
+          DiagLog.record('AVS', 'createAVSession(' + desiredType + ') settle retry fail=' + String(retryErr2));
+          return null;
+        }
       }
     }
     if (created === null) {
@@ -1037,23 +1284,9 @@ export class SystemMediaBridge {
     host.setSessionRebuildingUntil(Date.now() + 1800);
     DiagLog.record('AVS', 'fallback video -> audio session for background play');
     const oldSess: avSession.AVSession | null = SystemMediaBridge.sharedSession;
-    SystemMediaBridge.sharedSession = null;
-    SystemMediaBridge.sharedSessionActivated = false;
-    SystemMediaBridge.sharedSessionListenersBound = false;
-    SystemMediaBridge.sharedSessionBgMode = -1;
-    SystemMediaBridge.sharedSessionCmdMask = -1;
+    SystemMediaBridge.clearSharedSessionRefs();
     if (oldSess !== null) {
-      try {
-        await oldSess.deactivate();
-      } catch (_de) {
-      }
-      try {
-        await oldSess.destroy();
-      } catch (_ds) {
-      }
-      await new Promise<void>((resolve: () => void) => {
-        setTimeout(resolve, 80);
-      });
+      await SystemMediaBridge.detachAndDestroySession(oldSess, 'fallback_audio');
     }
     const audioSess: avSession.AVSession | null = await SystemMediaBridge.createOrAdoptSharedSession(ctx, 'audio');
     if (audioSess !== null) {
@@ -1145,7 +1378,10 @@ export class SystemMediaBridge {
     }
   }
 
-  static deactivateSessionIfOwner(host: SystemMediaHost): Promise<void> {
+  static deactivateSessionIfOwner(
+    host: SystemMediaHost,
+    reason: SessionReleaseReason = 'host_disposed'
+  ): Promise<void> {
     if (SystemMediaBridge.sharedSession === null) {
       return Promise.resolve();
     }
@@ -1154,11 +1390,37 @@ export class SystemMediaBridge {
       if (s === null) {
         return;
       }
-      if (SystemMediaBridge.sharedSessionOwner !== host || SystemMediaBridge.activeOwnerProvider() !== null ||
-        SystemMediaBridge.hasLiveBackgroundOwner()) {
+      const decision: IdleSessionTeardownDecision = decideIdleSessionTeardown({
+        hasSharedSession: true,
+        hasActiveOwner: SystemMediaBridge.hasLiveActiveOwner(),
+        hasLiveBackgroundOwner: SystemMediaBridge.hasLiveBackgroundOwner(),
+        hasExternalKeepAlive: SystemMediaBridge.hasExternalKeepAlive(),
+        callerMatchesSessionOwner: SystemMediaBridge.sharedSessionOwner === host ||
+          SystemMediaBridge.sharedSessionOwner === null,
+        reason: reason,
+        appInBackground: SystemMediaBridge.appInBackground
+      });
+      if (decision.mode === 'keep') {
         return;
       }
-      await SystemMediaBridge.writePlaybackState(s, false, host.getBestResumePosMs(), host.getCurrentSpeed());
+      if (decision.mode === 'destroy_now') {
+        SystemMediaBridge.clearIdleDestroyTimer();
+        SystemMediaBridge.clearSharedSessionRefs();
+        await SystemMediaBridge.detachAndDestroySession(s, reason);
+        return;
+      }
+      if (decision.mode === 'schedule_destroy') {
+        try {
+          await s.setAVPlaybackState({
+            state: avSession.PlaybackState.PLAYBACK_STATE_STOP,
+            position: { elapsedTime: 0, updateTime: Date.now() },
+            speed: 1.0
+          });
+        } catch (_st) {
+        }
+      } else {
+        await SystemMediaBridge.writePlaybackState(s, false, host.getBestResumePosMs(), host.getCurrentSpeed());
+      }
       try {
         await s.setBackgroundPlayMode(avSession.BackgroundPlayMode.DISABLE_BACKGROUND_PLAY);
         SystemMediaBridge.sharedSessionBgMode = 0;
@@ -1173,6 +1435,41 @@ export class SystemMediaBridge {
         SystemMediaBridge.sharedSessionActivated = false;
       }
       SystemMediaBridge.sharedSessionOwner = null;
+      if (decision.mode === 'schedule_destroy') {
+        SystemMediaBridge.scheduleIdleSessionDestroy(decision.delayMs, reason);
+      }
+    });
+  }
+
+  /** 应用退后台或系统投播断开且无活跃播放时立即彻底销毁残留 AVSession，杜绝通知中心/锁屏残留已退出视频卡片 */
+  static releaseSessionIfIdle(reason: SessionReleaseReason = 'app_background_idle'): Promise<void> {
+    if (reason === 'app_background_idle' || reason === 'cast_ended_idle' || reason === 'ability_destroy') {
+      SystemMediaBridge.clearIdleDestroyTimer();
+    }
+    if (SystemMediaBridge.sharedSession === null) {
+      return Promise.resolve();
+    }
+    return SystemMediaBridge.enqueueSessionOp(async () => {
+      const s: avSession.AVSession | null = SystemMediaBridge.sharedSession;
+      if (s === null) {
+        return;
+      }
+      const decision: IdleSessionTeardownDecision = decideIdleSessionTeardown({
+        hasSharedSession: true,
+        hasActiveOwner: SystemMediaBridge.hasLiveActiveOwner(),
+        hasLiveBackgroundOwner: SystemMediaBridge.hasLiveBackgroundOwner(),
+        hasExternalKeepAlive: SystemMediaBridge.hasExternalKeepAlive(),
+        callerMatchesSessionOwner: true,
+        reason: reason,
+        appInBackground: SystemMediaBridge.appInBackground
+      });
+      if (decision.mode === 'destroy_now') {
+        SystemMediaBridge.clearIdleDestroyTimer();
+        SystemMediaBridge.clearSharedSessionRefs();
+        await SystemMediaBridge.detachAndDestroySession(s, reason);
+      } else if (decision.mode === 'schedule_destroy') {
+        SystemMediaBridge.scheduleIdleSessionDestroy(decision.delayMs, reason);
+      }
     });
   }
 
@@ -1184,11 +1481,13 @@ export class SystemMediaBridge {
     if (ctx === null) {
       return;
     }
+    SystemMediaBridge.clearIdleDestroyTimer();
     const ticket: number = ++SystemMediaBridge.ensureSessionTicket;
     await SystemMediaBridge.enqueueSessionOp(async () => {
       if (host.isDisposed() || !host.isAvSessionEnabled()) {
         return;
       }
+      SystemMediaBridge.clearIdleDestroyTimer();
       if (!requireVideoForCast && ticket !== SystemMediaBridge.ensureSessionTicket &&
         SystemMediaBridge.sharedSession !== null && SystemMediaBridge.sharedSessionActivated &&
         SystemMediaBridge.sharedSessionOwner === host) {
@@ -1204,22 +1503,8 @@ export class SystemMediaBridge {
           requireVideoForCast, host.isRemoteCastActive(), SystemMediaBridge.sharedSessionType as ('audio' | 'video')
         )) {
           const oldSess: avSession.AVSession = SystemMediaBridge.sharedSession;
-          SystemMediaBridge.sharedSession = null;
-          SystemMediaBridge.sharedSessionActivated = false;
-          SystemMediaBridge.sharedSessionListenersBound = false;
-          SystemMediaBridge.sharedSessionBgMode = -1;
-          SystemMediaBridge.sharedSessionCastExtrasSet = false;
-          try {
-            await oldSess.deactivate();
-          } catch (_de) {
-          }
-          try {
-            await oldSess.destroy();
-          } catch (_ds) {
-          }
-          await new Promise<void>((resolve: () => void) => {
-            setTimeout(resolve, 80);
-          });
+          SystemMediaBridge.clearSharedSessionRefs();
+          await SystemMediaBridge.detachAndDestroySession(oldSess, 'rebuild_cast_video');
         }
         if (SystemMediaBridge.sharedSession === null) {
           const initType: 'audio' | 'video' = decideAvSessionInitType(
@@ -1235,6 +1520,13 @@ export class SystemMediaBridge {
           await SystemMediaBridge.fallbackSessionToAudioMode(host, false);
         }
         if (host.isDisposed() || !host.isAvSessionEnabled() || SystemMediaBridge.sharedSession === null) {
+          if (SystemMediaBridge.sharedSession !== null && SystemMediaBridge.sharedSessionOwner === null &&
+            !SystemMediaBridge.hasLiveActiveOwner() && !SystemMediaBridge.hasLiveBackgroundOwner() &&
+            !SystemMediaBridge.hasExternalKeepAlive()) {
+            const orphanSess: avSession.AVSession = SystemMediaBridge.sharedSession;
+            SystemMediaBridge.clearSharedSessionRefs();
+            await SystemMediaBridge.detachAndDestroySession(orphanSess, 'ensure_aborted_orphan');
+          }
           return;
         }
         const ownerSwitched: boolean = SystemMediaBridge.sharedSessionOwner !== host;
@@ -1297,6 +1589,7 @@ export class SystemMediaBridge {
         return;
       }
       if (playing && !SystemMediaBridge.sharedSessionActivated) {
+        SystemMediaBridge.clearIdleDestroyTimer();
         try {
           await s.activate();
           SystemMediaBridge.sharedSessionActivated = true;

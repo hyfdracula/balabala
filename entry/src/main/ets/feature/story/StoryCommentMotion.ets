@@ -8,6 +8,8 @@
 export const STORY_COMMENT_HALF_RATIO: number = 0.74;
 export const STORY_COMMENT_DETENT_HALF: string = '74%';
 export const STORY_COMMENT_TOP_PREVIEW_MIN_H_VP: number = 84;
+/** 对齐 HarmonyOS API 26 bindSheet 弹簧退场实测拖尾（650~1050ms），避免 750ms 兜底提前清锁引发新旧代次碰撞 */
+export const STORY_COMMENT_SHEET_DISMISS_FALLBACK_MS: number = 1400;
 
 export type StoryCommentStageMode = 'idle' | 'top_preview' | 'recessed';
 
@@ -152,7 +154,7 @@ export function storySheetBodyStartOpacity(isFlagshipMotion: boolean): number {
 /**
  * 评论抽屉宿主退场锁态与连点重开队列控制器（零 SDK 依赖，可单测）：
  * - 规避鸿蒙 bindSheet 弹簧退场拖尾期间再次点击评论按钮被吞掉或触发半模态闪屏；
- * - 统一管理 sessionGen 代次、750ms 退场兜底定时与 24ms 重开防抖定时，防止离页残留。
+ * - 统一管理 sessionGen 代次、1400ms 退场兜底定时与 24ms 重开防抖定时，防止离页残留。
  */
 export class StoryCommentSheetHostState {
   dismissing: boolean = false;
@@ -196,7 +198,7 @@ export class StoryCommentSheetHostState {
   beginDismiss(
     isDisposed: () => boolean,
     onFallbackFinalize: () => void,
-    fallbackMs: number = 750
+    fallbackMs: number = STORY_COMMENT_SHEET_DISMISS_FALLBACK_MS
   ): boolean {
     const firstDismiss: boolean = !this.dismissing;
     this.dismissing = true;

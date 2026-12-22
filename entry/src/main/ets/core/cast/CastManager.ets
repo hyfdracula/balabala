@@ -14,6 +14,7 @@ import {
 import { BiliNvaCastClient, BiliNvaOneShotResult, BiliNvaResult, NvaPushEvent } from './BiliNvaCastClient';
 import { CastDevice, DlnaCastClient, DlnaPositionInfo, DlnaSetMediaResult } from './DlnaCastClient';
 import { LanStreamProxy } from './LanStreamProxy';
+import { SystemMediaBridge } from '../player/SystemMediaBridge';
 
 export interface CastMediaRequest {
   bvid: string;
@@ -1001,6 +1002,7 @@ export class CastManager {
         };
         this.activeRequest = req;
         this.protocol = 'system';
+        SystemMediaBridge.setSystemCastConnected(true);
         this.playing = true;
         this.durationSec = req.durationSec;
         this.positionSec = req.startSec;
@@ -1015,12 +1017,14 @@ export class CastManager {
     } else if ((state === avSession.ConnectionState.STATE_DISCONNECTED || isLocal) && this.protocol === 'system') {
       this.addLog('华为系统投播已断开或切回本机');
       await this.releaseSystemCastController();
+      this.systemSession = null;
       this.activeDevice = null;
       this.activeRequest = null;
       this.protocol = 'none';
       this.playing = false;
       this.statusText = '已断开系统投播';
       this.emit();
+      SystemMediaBridge.setSystemCastConnected(false);
     }
   }
 
@@ -1270,7 +1274,9 @@ export class CastManager {
           await this.systemSession.stopCasting();
         } catch (_se) {
         }
+        this.systemSession = null;
       }
+      SystemMediaBridge.setSystemCastConnected(false);
     }
     this.activeDevice = null;
     this.activeRequest = null;

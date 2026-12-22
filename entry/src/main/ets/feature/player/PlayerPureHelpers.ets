@@ -17,8 +17,10 @@ import {
 import { AsrAudioSourceCandidate, isSpecialAsrAudioTrack } from '../../core/api/AsrAudioPolicy';
 import { isDolbyVisionQuality } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
+import { NetUtil } from '../../core/net/NetUtil';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { ASPECT_MODES, formatSubStamp, formatVideoScale } from './PlayerModels';
+import { resolveFullscreenDesiredQuality } from './PlayerQualitySwitchRules';
 
 export const IDLE_SHEET_OPTS: SheetOptions = {
   preferType: SheetType.BOTTOM,
@@ -225,10 +227,14 @@ export function playerMergeDanmakuItems(existing: DanmakuItem[], incoming: Danma
 }
 
 export function playerResolveFullscreenTargetQuality(rawQn: number, cfg: AppSettings): number {
-  if (isDolbyVisionQuality(rawQn) && !SafeArea.isDisplayDolbyVisionSupported()) {
-    return (cfg.hdrPlayEnabled && SafeArea.isDisplayHdrSupported()) ? 125 : 120;
-  }
-  return rawQn;
+  return resolveFullscreenDesiredQuality(
+    rawQn,
+    cfg.hdrPlayEnabled,
+    SafeArea.isDisplayDolbyVisionSupported(),
+    SafeArea.isDisplayHdrSupported(),
+    NetUtil.isCellular(),
+    cfg.smoothPriority
+  );
 }
 
 export function playerResolveCurrentUserMid(): number {

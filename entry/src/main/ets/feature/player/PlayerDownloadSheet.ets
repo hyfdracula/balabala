@@ -12,6 +12,13 @@ import {
 } from '../../common/Types';
 import { OfflineCacheManager, OfflineQueueTaskSnapshot } from '../../core/storage/OfflineCacheManager';
 import { PrefsStore } from '../../core/storage/PrefsStore';
+import {
+  buildEpisodeLocateSig,
+  resolveActivePartIndex,
+  resolveEpisodeDisplayIndex,
+  resolveEpisodeInitialIndex,
+  shouldScrollToEpisodeLocate
+} from './PlayerEpisodeLocateHelpers';
 import { PlayerPanelDataStore } from './PlayerPanelDataStore';
 
 interface DownloadPartRow {
@@ -40,12 +47,12 @@ export struct PlayerDownloadSheetView {
   @Prop videoCover: string = '';
   @Prop videoDurationSec: number = 0;
   @Prop seasonTitle: string = '';
-  @Prop currentBvid: string = '';
-  @Prop currentCid: number = 0;
-  @Prop currentPartIdx: number = 0;
-  @Prop currentSeasonEpIdx: number = 0;
-  @Prop @Watch('syncDownloadSources') pagesDataRev: number = 0;
-  @Prop @Watch('syncDownloadSources') seasonDataRev: number = 0;
+  @Prop @Watch('onTrackOrSourceChange') currentBvid: string = '';
+  @Prop @Watch('onTrackOrSourceChange') currentCid: number = 0;
+  @Prop @Watch('onTrackOrSourceChange') currentPartIdx: number = 0;
+  @Prop @Watch('onTrackOrSourceChange') currentSeasonEpIdx: number = 0;
+  @Prop @Watch('onTrackOrSourceChange') pagesDataRev: number = 0;
+  @Prop @Watch('onTrackOrSourceChange') seasonDataRev: number = 0;
 
   panelData: PlayerPanelDataStore = new PlayerPanelDataStore();
   isCurrentSeasonEpFn: (ep: VideoSeasonEpisode) => boolean = () => false;
@@ -76,10 +83,118 @@ export struct PlayerDownloadSheetView {
   @State private queueTasks: OfflineQueueTaskSnapshot[] = [];
   private partsSource: ArrayDataSource<DownloadPartRow> = new ArrayDataSource<DownloadPartRow>();
   private seasonSource: ArrayDataSource<DownloadSeasonEpRow> = new ArrayDataSource<DownloadSeasonEpRow>();
+  private partsListScroller: ListScroller = new ListScroller();
+  private seasonListScroller: ListScroller = new ListScroller();
+  private disposed: boolean = false;
+  private partsListReady: boolean = false;
+  private seasonListReady: boolean = false;
+  private lastLocatedPartSig: string = '';
+  private lastLocatedSeasonSig: string = '';
+  private locateTimer: number = -1;
 
   aboutToAppear(): void {
+    this.disposed = false;
     this.syncCacheState();
     this.syncDownloadSources();
+  }
+
+  aboutToDisappear(): void {
+    this.disposed = true;
+    this.clearLocateTimer();
+    this.partsListReady = false;
+    this.seasonListReady = false;
+    this.lastLocatedPartSig = '';
+    this.lastLocatedSeasonSig = '';
+  }
+
+  private clearLocateTimer(): void {
+    if (this.locateTimer >= 0) {
+      clearTimeout(this.locateTimer);
+      this.locateTimer = -1;
+    }
+  }
+
+  private onTrackOrSourceChange(): void {
+    this.syncDownloadSources();
+    this.scheduleLocateActive(true);
+  }
+
+  private scheduleLocateActive(smooth: boolean): void {
+    this.clearLocateTimer();
+    this.locateTimer = setTimeout(() => {
+      this.locateTimer = -1;
+      if (this.disposed) {
+        return;
+      }
+      const kind: string = this.resolvedKind();
+      if (kind === 'parts') {
+        this.locateParts(smooth);
+      } else if (kind === 'season') {
+        this.locateSeason(smooth);
+      }
+    }, 16);
+  }
+
+  private activePartIdx(): number {
+    return resolveActivePartIndex(this.panelData.pages, this.currentCid, this.currentPartIdx);
+  }
+
+  private partsInitialIndex(): number {
+    return resolveEpisodeInitialIndex(this.activePartIdx(), this.panelData.pages.length, false, 1);
+  }
+
+  private seasonInitialIndex(): number {
+    return resolveEpisodeInitialIndex(this.currentSeasonEpIdx, this.panelData.seasonEpisodes.length, false, 1);
+  }
+
+  private locateParts(smooth: boolean): void {
+    if (this.disposed || !this.partsListReady) {
+      return;
+    }
+    const total: number = this.panelData.pages.length;
+    const displayIdx: number = resolveEpisodeDisplayIndex(this.activePartIdx(), total, false);
+    if (displayIdx < 0) {
+      return;
+    }
+    const sig: string = buildEpisodeLocateSig(this.currentBvid, this.currentCid, this.pagesDataRev, displayIdx, total);
+    if (!shouldScrollToEpisodeLocate(sig, this.lastLocatedPartSig, displayIdx, total)) {
+      this.lastLocatedPartSig = sig;
+      return;
+    }
+    try {
+      this.partsListScroller.scrollToIndex(
+        displayIdx,
+        smooth,
+        displayIdx === 0 ? ScrollAlign.START : ScrollAlign.CENTER
+      );
+      this.lastLocatedPartSig = sig;
+    } catch (_e) {
+    }
+  }
+
+  private locateSeason(smooth: boolean): void {
+    if (this.disposed || !this.seasonListReady) {
+      return;
+    }
+    const total: number = this.panelData.seasonEpisodes.length;
+    const displayIdx: number = resolveEpisodeDisplayIndex(this.currentSeasonEpIdx, total, false);
+    if (displayIdx < 0) {
+      return;
+    }
+    const sig: string = buildEpisodeLocateSig(this.currentBvid, this.currentCid, this.seasonDataRev, displayIdx, total);
+    if (!shouldScrollToEpisodeLocate(sig, this.lastLocatedSeasonSig, displayIdx, total)) {
+      this.lastLocatedSeasonSig = sig;
+      return;
+    }
+    try {
+      this.seasonListScroller.scrollToIndex(
+        displayIdx,
+        smooth,
+        displayIdx === 0 ? ScrollAlign.START : ScrollAlign.CENTER
+      );
+      this.lastLocatedSeasonSig = sig;
+    } catch (_e) {
+    }
   }
 
   private dlPages(): VideoPagePart[] {
@@ -574,7 +689,7 @@ export struct PlayerDownloadSheetView {
 
       // 2. 主内容区：多 P 列表 / 合集剧集列表 / 单 P 详情与文件夹（List + LazyForEach 按需虚拟化）
       if (this.resolvedKind() === 'parts' && this.dlPages().length > 0) {
-        List({ space: 8, initialIndex: Math.max(0, this.currentPartIdx - 1) }) {
+        List({ space: 8, initialIndex: this.partsInitialIndex(), scroller: this.partsListScroller }) {
           LazyForEach(this.partsSource, (row: DownloadPartRow) => {
             ListItem() {
               Column({ space: 0 }) {
@@ -770,8 +885,19 @@ export struct PlayerDownloadSheetView {
           scrollForward: NestedScrollMode.SELF_FIRST,
           scrollBackward: NestedScrollMode.SELF_FIRST
         })
+        .onAreaChange((_oldArea: Area, newArea: Area) => {
+          const h: number = Number(newArea.height);
+          if (Number.isFinite(h) && h > 0) {
+            this.partsListReady = true;
+            this.locateParts(false);
+          }
+        })
+        .onDisAppear(() => {
+          this.partsListReady = false;
+          this.lastLocatedPartSig = '';
+        })
       } else if (this.resolvedKind() === 'season' && this.dlSeasonEpisodes().length > 0) {
-        List({ space: 8, initialIndex: Math.max(0, this.currentSeasonEpIdx - 1) }) {
+        List({ space: 8, initialIndex: this.seasonInitialIndex(), scroller: this.seasonListScroller }) {
           LazyForEach(this.seasonSource, (row: DownloadSeasonEpRow) => {
             ListItem() {
               Column({ space: 0 }) {
@@ -983,6 +1109,17 @@ export struct PlayerDownloadSheetView {
         .nestedScroll({
           scrollForward: NestedScrollMode.SELF_FIRST,
           scrollBackward: NestedScrollMode.SELF_FIRST
+        })
+        .onAreaChange((_oldArea: Area, newArea: Area) => {
+          const h: number = Number(newArea.height);
+          if (Number.isFinite(h) && h > 0) {
+            this.seasonListReady = true;
+            this.locateSeason(false);
+          }
+        })
+        .onDisAppear(() => {
+          this.seasonListReady = false;
+          this.lastLocatedSeasonSig = '';
         })
       } else {
         // 单 P 视频：展示当前视频状态卡片 + 离线文件夹选择列表

@@ -24,6 +24,12 @@ import { AudioPlayerManager, audioQualityShortLabel } from '../../core/player/Au
 import { AvPlayerController } from '../../core/player/AvPlayerController';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { DynamicStatStore } from '../dynamic/DynamicStatStore';
+import {
+  buildEpisodeLocateSig,
+  resolveEpisodeDisplayIndex,
+  resolveEpisodeInitialIndex,
+  shouldScrollToEpisodeLocate
+} from '../player/PlayerEpisodeLocateHelpers';
 import { playerClampSliderValueMs, shouldAcceptSimpleSliderEnd } from '../player/PlayerSliderClockRules';
 
 const PHONE_VIEW_TABS: SegmentOption[] = [
@@ -117,6 +123,10 @@ export struct AudioPlayerPage {
   @State private newPlaylistDraft: string = '';
 
   private lyricScroller: Scroller = new Scroller();
+  private queueListScroller: ListScroller = new ListScroller();
+  private queueListReady: boolean = false;
+  private lastLocatedQueueSig: string = '';
+  private queueLocateTimer: number = -1;
   private readonly topBarModifier: CommonModifier = new CommonModifier().clip(false);
   private readonly segBarModifier: CommonModifier = new CommonModifier().clip(false);
   private readonly transportRowModifier: CommonModifier = new CommonModifier().clip(false);
@@ -154,16 +164,66 @@ export struct AudioPlayerPage {
 
   aboutToAppear(): void {
     this.pageDisposed = false;
+    this.queueListReady = false;
+    this.lastLocatedQueueSig = '';
     this.syncManagerData();
     this.localPlaylists = PrefsStore.loadLocalAudioPlaylists();
   }
 
   aboutToDisappear(): void {
     this.pageDisposed = true;
+    this.clearQueueLocateTimer();
+    this.queueListReady = false;
+    this.lastLocatedQueueSig = '';
+  }
+
+  private clearQueueLocateTimer(): void {
+    if (this.queueLocateTimer >= 0) {
+      clearTimeout(this.queueLocateTimer);
+      this.queueLocateTimer = -1;
+    }
+  }
+
+  private queueInitialIndex(): number {
+    return resolveEpisodeInitialIndex(this.currentIdx, this.queueList.length, false, 1);
+  }
+
+  private scheduleQueueLocate(smooth: boolean): void {
+    this.clearQueueLocateTimer();
+    this.queueLocateTimer = setTimeout(() => {
+      this.queueLocateTimer = -1;
+      this.locateQueue(smooth);
+    }, 16);
+  }
+
+  private locateQueue(smooth: boolean): void {
+    if (this.pageDisposed || !this.queueListReady) {
+      return;
+    }
+    const total: number = this.queueList.length;
+    const displayIdx: number = resolveEpisodeDisplayIndex(this.currentIdx, total, false);
+    if (displayIdx < 0) {
+      return;
+    }
+    const sig: string = buildEpisodeLocateSig(this.audioTrackKey, this.currentIdx, this.audioQueueRev, displayIdx, total);
+    if (!shouldScrollToEpisodeLocate(sig, this.lastLocatedQueueSig, displayIdx, total)) {
+      this.lastLocatedQueueSig = sig;
+      return;
+    }
+    try {
+      this.queueListScroller.scrollToIndex(
+        displayIdx,
+        smooth,
+        displayIdx === 0 ? ScrollAlign.START : ScrollAlign.CENTER
+      );
+      this.lastLocatedQueueSig = sig;
+    } catch (_e) {
+    }
   }
 
   private onAudioTrackKeyChange(): void {
     this.syncTrackLikeRelation(false);
+    this.scheduleQueueLocate(true);
   }
 
   private onAuthRefresh(): void {
@@ -216,6 +276,7 @@ export struct AudioPlayerPage {
     this.audioTracks = mgr.getAvailableAudioTracks();
     this.updateActiveLyricIndex();
     this.syncTrackLikeRelation(false);
+    this.scheduleQueueLocate(true);
   }
 
   private onAppForegroundResume(): void {
@@ -829,7 +890,7 @@ export struct AudioPlayerPage {
       }
       .width('100%')
 
-      List({ space: 6 }) {
+      List({ space: 6, initialIndex: this.queueInitialIndex(), scroller: this.queueListScroller }) {
         ForEach(this.queueList, (tr: AudioTrackItem, idx: number) => {
           ListItem() {
             Row({ space: 10 }) {
@@ -893,6 +954,17 @@ export struct AudioPlayerPage {
       .layoutWeight(1)
       .scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.Spring)
+      .onAreaChange((_oldArea: Area, newArea: Area) => {
+        const h: number = Number(newArea.height);
+        if (Number.isFinite(h) && h > 0) {
+          this.queueListReady = true;
+          this.locateQueue(false);
+        }
+      })
+      .onDisAppear(() => {
+        this.queueListReady = false;
+        this.lastLocatedQueueSig = '';
+      })
     }
     .width('100%')
     .height('100%')

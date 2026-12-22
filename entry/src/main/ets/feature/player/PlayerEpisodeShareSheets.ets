@@ -20,6 +20,13 @@ import { PrefsStore } from '../../core/storage/PrefsStore';
 import { WatchProgressSummary, formatSeasonWatchedHeader } from '../../core/storage/WatchProgressHelper';
 import { WatchProgressSync } from '../../core/storage/WatchProgressSync';
 import { PlayerPanelDataStore } from './PlayerPanelDataStore';
+import {
+  buildEpisodeLocateSig,
+  resolveActivePartIndex,
+  resolveEpisodeDisplayIndex,
+  resolveEpisodeInitialIndex,
+  shouldScrollToEpisodeLocate
+} from './PlayerEpisodeLocateHelpers';
 import { formatPlayerSeasonPreviewToggleLabel } from './PlayerSeasonCardHelpers';
 
 interface OrderedSeasonEpisode {
@@ -51,14 +58,14 @@ export struct PlayerEpisodeListSheetView {
   @Prop seasonFavCount: number = 0;
   @Prop videoTitle: string = '';
   @Prop seasonTitle: string = '';
-  @Prop @Watch('syncEpisodeSources') currentBvid: string = '';
-  @Prop @Watch('syncEpisodeSources') currentCid: number = 0;
+  @Prop @Watch('onEpisodeSourceChange') currentBvid: string = '';
+  @Prop @Watch('onEpisodeSourceChange') currentCid: number = 0;
   @Prop currentQuality: number = 80;
-  @Prop currentPartIdx: number = 0;
-  @Prop currentSeasonEpIdx: number = 0;
+  @Prop @Watch('onEpisodeSourceChange') currentPartIdx: number = 0;
+  @Prop @Watch('onEpisodeSourceChange') currentSeasonEpIdx: number = 0;
   @Prop activeChapterIdx: number = -1;
-  @Prop @Watch('syncEpisodeSources') pagesDataRev: number = 0;
-  @Prop @Watch('syncEpisodeSources') seasonDataRev: number = 0;
+  @Prop @Watch('onEpisodeSourceChange') pagesDataRev: number = 0;
+  @Prop @Watch('onEpisodeSourceChange') seasonDataRev: number = 0;
   @Prop metaDataRev: number = 0;
   @Prop @Watch('onSortOrderChange') episodeSortDesc: boolean = false;
 
@@ -81,16 +88,74 @@ export struct PlayerEpisodeListSheetView {
   @StorageLink(StorageKeys.PLAYER_SEASON_SHOW_PREVIEW) playerSeasonShowPreview: boolean =
     PrefsStore.settings().playerSeasonShowPreview;
 
+  private partsListScroller: ListScroller = new ListScroller();
   private seasonListScroller: ListScroller = new ListScroller();
+  private chapterListScroller: ListScroller = new ListScroller();
   private seasonEpSource: ArrayDataSource<OrderedSeasonEpisode> = new ArrayDataSource<OrderedSeasonEpisode>();
   private pagesSource: ArrayDataSource<IndexedPagePart> = new ArrayDataSource<IndexedPagePart>();
+  private disposed: boolean = false;
+  private partsListReady: boolean = false;
+  private seasonListReady: boolean = false;
+  private chapterListReady: boolean = false;
+  private lastLocatedPartSig: string = '';
+  private lastLocatedSeasonSig: string = '';
+  private lastLocatedChapterSig: string = '';
+  private locateTimer: number = -1;
 
   aboutToAppear(): void {
+    this.disposed = false;
     this.syncEpisodeSources();
+  }
+
+  aboutToDisappear(): void {
+    this.disposed = true;
+    this.clearLocateTimer();
+    this.partsListReady = false;
+    this.seasonListReady = false;
+    this.chapterListReady = false;
+    this.lastLocatedPartSig = '';
+    this.lastLocatedSeasonSig = '';
+    this.lastLocatedChapterSig = '';
+  }
+
+  private clearLocateTimer(): void {
+    if (this.locateTimer >= 0) {
+      clearTimeout(this.locateTimer);
+      this.locateTimer = -1;
+    }
+  }
+
+  private onEpisodeSourceChange(): void {
+    this.syncEpisodeSources();
+    this.scheduleLocateActive(true);
+  }
+
+  private scheduleLocateActive(smooth: boolean): void {
+    this.clearLocateTimer();
+    this.locateTimer = setTimeout(() => {
+      this.locateTimer = -1;
+      if (this.disposed) {
+        return;
+      }
+      if (this.activeKind === 'parts') {
+        this.locateParts(smooth);
+      } else if (this.activeKind === 'season') {
+        this.locateSeason(smooth);
+      }
+    }, 16);
   }
 
   private onSortOrderChange(): void {
     this.syncEpisodeSources();
+    const total: number = this.panelData.seasonEpisodes.length;
+    const displayIdx: number = resolveEpisodeDisplayIndex(this.currentSeasonEpIdx, total, this.episodeSortDesc);
+    this.lastLocatedSeasonSig = buildEpisodeLocateSig(
+      this.currentBvid,
+      this.currentCid,
+      this.seasonDataRev,
+      displayIdx,
+      total
+    );
     try {
       this.seasonListScroller.scrollToIndex(0, false);
     } catch (_e) {
@@ -153,10 +218,11 @@ export struct PlayerEpisodeListSheetView {
     );
 
     const pts: VideoPagePart[] = this.panelData.pages;
+    const activePart: number = resolveActivePartIndex(pts, this.currentCid, this.currentPartIdx);
     const outPts: IndexedPagePart[] = [];
     for (let i = 0; i < pts.length; i++) {
       const pt: VideoPagePart = pts[i];
-      const active: boolean = pt.cid === this.currentCid;
+      const active: boolean = i === activePart;
       outPts.push({
         pt: pt,
         idx: i,
@@ -171,15 +237,100 @@ export struct PlayerEpisodeListSheetView {
     );
   }
 
+  private activePartIdx(): number {
+    return resolveActivePartIndex(this.panelData.pages, this.currentCid, this.currentPartIdx);
+  }
+
+  private partsInitialIndex(): number {
+    return resolveEpisodeInitialIndex(this.activePartIdx(), this.panelData.pages.length, false, 1);
+  }
+
   private seasonInitialIndex(): number {
-    const total: number = this.panelData.seasonEpisodes.length;
-    if (total <= 1) {
-      return 0;
+    return resolveEpisodeInitialIndex(
+      this.currentSeasonEpIdx,
+      this.panelData.seasonEpisodes.length,
+      this.episodeSortDesc,
+      1
+    );
+  }
+
+  private chaptersInitialIndex(): number {
+    return resolveEpisodeInitialIndex(this.activeChapterIdx, this.panelData.viewPoints.length, false, 1);
+  }
+
+  private locateParts(smooth: boolean): void {
+    if (this.disposed || !this.partsListReady) {
+      return;
     }
-    const displayIdx: number = this.episodeSortDesc
-      ? Math.max(0, total - 1 - this.currentSeasonEpIdx)
-      : Math.max(0, this.currentSeasonEpIdx);
-    return Math.max(0, displayIdx - 1);
+    const total: number = this.panelData.pages.length;
+    const displayIdx: number = resolveEpisodeDisplayIndex(this.activePartIdx(), total, false);
+    if (displayIdx < 0) {
+      return;
+    }
+    const sig: string = buildEpisodeLocateSig(this.currentBvid, this.currentCid, this.pagesDataRev, displayIdx, total);
+    if (!shouldScrollToEpisodeLocate(sig, this.lastLocatedPartSig, displayIdx, total)) {
+      this.lastLocatedPartSig = sig;
+      return;
+    }
+    try {
+      this.partsListScroller.scrollToIndex(
+        displayIdx,
+        smooth,
+        displayIdx === 0 ? ScrollAlign.START : ScrollAlign.CENTER
+      );
+      this.lastLocatedPartSig = sig;
+    } catch (_e) {
+    }
+  }
+
+  private locateSeason(smooth: boolean): void {
+    if (this.disposed || !this.seasonListReady) {
+      return;
+    }
+    const total: number = this.panelData.seasonEpisodes.length;
+    const displayIdx: number = resolveEpisodeDisplayIndex(this.currentSeasonEpIdx, total, this.episodeSortDesc);
+    if (displayIdx < 0) {
+      return;
+    }
+    const sig: string = buildEpisodeLocateSig(this.currentBvid, this.currentCid, this.seasonDataRev, displayIdx, total);
+    if (!shouldScrollToEpisodeLocate(sig, this.lastLocatedSeasonSig, displayIdx, total)) {
+      this.lastLocatedSeasonSig = sig;
+      return;
+    }
+    try {
+      this.seasonListScroller.scrollToIndex(
+        displayIdx,
+        smooth,
+        displayIdx === 0 ? ScrollAlign.START : ScrollAlign.CENTER
+      );
+      this.lastLocatedSeasonSig = sig;
+    } catch (_e) {
+    }
+  }
+
+  private locateChapters(smooth: boolean): void {
+    if (this.disposed || !this.chapterListReady) {
+      return;
+    }
+    const total: number = this.panelData.viewPoints.length;
+    const displayIdx: number = resolveEpisodeDisplayIndex(this.activeChapterIdx, total, false);
+    if (displayIdx < 0) {
+      return;
+    }
+    const sig: string = buildEpisodeLocateSig(this.currentBvid, this.currentCid, this.metaDataRev, displayIdx, total);
+    if (!shouldScrollToEpisodeLocate(sig, this.lastLocatedChapterSig, displayIdx, total)) {
+      this.lastLocatedChapterSig = sig;
+      return;
+    }
+    try {
+      this.chapterListScroller.scrollToIndex(
+        displayIdx,
+        smooth,
+        displayIdx === 0 ? ScrollAlign.START : ScrollAlign.CENTER
+      );
+      this.lastLocatedChapterSig = sig;
+    } catch (_e) {
+    }
   }
 
   build() {
@@ -218,7 +369,7 @@ export struct PlayerEpisodeListSheetView {
               .fontSize(11.5)
               .fontColor(Tokens.dim2)
           } else if (this.activeKind === 'parts' && this.sheetPages().length > 0) {
-            Text('当前播放 P' + (this.currentPartIdx + 1) + ' / ' + this.sheetPages().length + ' · 切 P 从头起播')
+            Text('当前播放 P' + (Math.max(0, this.activePartIdx()) + 1) + ' / ' + this.sheetPages().length + ' · 切 P 从头起播')
               .fontSize(11.5)
               .fontColor(Tokens.dim2)
           } else if (this.sheetSeasonEpisodes().length > 0) {
@@ -419,7 +570,7 @@ export struct PlayerEpisodeListSheetView {
       }
 
       if (this.activeKind === 'chapters' && this.sheetViewPoints().length > 0) {
-        List({ space: 8 }) {
+        List({ space: 8, initialIndex: this.chaptersInitialIndex(), scroller: this.chapterListScroller }) {
           ForEach(this.sheetViewPoints(), (vp: VideoViewPoint, vIdx: number) => {
             ListItem() {
               Row({ space: 10 }) {
@@ -503,8 +654,19 @@ export struct PlayerEpisodeListSheetView {
           scrollForward: NestedScrollMode.SELF_FIRST,
           scrollBackward: NestedScrollMode.SELF_FIRST
         })
+        .onAreaChange((_oldArea: Area, newArea: Area) => {
+          const h: number = Number(newArea.height);
+          if (Number.isFinite(h) && h > 0) {
+            this.chapterListReady = true;
+            this.locateChapters(false);
+          }
+        })
+        .onDisAppear(() => {
+          this.chapterListReady = false;
+          this.lastLocatedChapterSig = '';
+        })
       } else if (this.activeKind === 'parts' && this.sheetPages().length > 0) {
-        List({ space: 8 }) {
+        List({ space: 8, initialIndex: this.partsInitialIndex(), scroller: this.partsListScroller }) {
           LazyForEach(this.pagesSource, (entry: IndexedPagePart) => {
             ListItem() {
               Row({ space: 10 }) {
@@ -585,6 +747,17 @@ export struct PlayerEpisodeListSheetView {
         .nestedScroll({
           scrollForward: NestedScrollMode.SELF_FIRST,
           scrollBackward: NestedScrollMode.SELF_FIRST
+        })
+        .onAreaChange((_oldArea: Area, newArea: Area) => {
+          const h: number = Number(newArea.height);
+          if (Number.isFinite(h) && h > 0) {
+            this.partsListReady = true;
+            this.locateParts(false);
+          }
+        })
+        .onDisAppear(() => {
+          this.partsListReady = false;
+          this.lastLocatedPartSig = '';
         })
       } else if (this.sheetSeasonEpisodes().length > 0) {
         List({ space: 8, initialIndex: this.seasonInitialIndex(), scroller: this.seasonListScroller }) {
@@ -762,6 +935,17 @@ export struct PlayerEpisodeListSheetView {
         .nestedScroll({
           scrollForward: NestedScrollMode.SELF_FIRST,
           scrollBackward: NestedScrollMode.SELF_FIRST
+        })
+        .onAreaChange((_oldArea: Area, newArea: Area) => {
+          const h: number = Number(newArea.height);
+          if (Number.isFinite(h) && h > 0) {
+            this.seasonListReady = true;
+            this.locateSeason(false);
+          }
+        })
+        .onDisAppear(() => {
+          this.seasonListReady = false;
+          this.lastLocatedSeasonSig = '';
         })
       }
     }
