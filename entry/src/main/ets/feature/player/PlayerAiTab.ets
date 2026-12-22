@@ -4,7 +4,9 @@ import { extractFirstTimestampSec, MarkdownTextView, stripLeadingTimestamp } fro
 import { Mat } from '../../common/Mat';
 import { AiFlowGlow } from '../../common/MotionWidgets';
 import { SlidingSegment } from '../../common/SlidingSegment';
-import { Tokens } from '../../common/Tokens';
+import { StorageKeys } from '../../common/StorageKeys';
+import { currentThemePalette } from '../../common/ThemeAppearance';
+import { ThemePalette, Tokens } from '../../common/Tokens';
 import { AiOutlinePart, AiOutlinePoint, AiSummaryItem, SubtitleCue } from '../../common/Types';
 import { looksLikeAiSummaryJson, normalizeAiSummaryItem } from '../../core/api/AiSummaryParser';
 import { AiSubtitleChatView } from '../ai/AiChatSheet';
@@ -145,6 +147,7 @@ export struct PlayerAiTabView {
   onForceAsrTranscript: (forceRefresh: boolean) => Promise<SubtitleCue[]> = async () => [];
 
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
 
@@ -298,10 +301,10 @@ export struct PlayerAiTabView {
           if (this.aiSubMode === 'summary' && this.hasAiSummary && !this.aiLoading) {
             Text('重新总结')
               .fontSize(11)
-              .fontColor(Tokens.accent)
+              .fontColor(this.pal.accent)
               .padding({ left: 10, right: 10, top: 4, bottom: 4 })
               .borderRadius(Tokens.rPill)
-              .backgroundColor(Tokens.accentSoft)
+              .backgroundColor(this.pal.accentSoft)
               .onClick(() => {
                 Haptics.tap();
                 this.onLoadAiSummary();
@@ -352,10 +355,10 @@ export struct PlayerAiTabView {
               Stack({ alignContent: Alignment.Center }) {
                 AiFlowGlow({ radius: Tokens.rCard })
                 Column({ space: 10 }) {
-                  LoadingProgress().width(30).height(30).color(Tokens.accent)
+                  LoadingProgress().width(30).height(30).color(this.pal.accent)
                   Text(this.aiLoadingHint !== '' ? this.aiLoadingHint : '正在获取视频 AI 总结与章节要点...')
                     .fontSize(Tokens.fsCaption)
-                    .fontColor(Tokens.dim)
+                    .fontColor(this.pal.dim)
                 }
                 .width('100%')
                 .padding(this.isCompactHeight
@@ -365,37 +368,37 @@ export struct PlayerAiTabView {
               }
               .width('100%')
               .borderRadius(Tokens.rCard)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(Mat.cardBorder(this.hdsOn))
+              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+              .border(Mat.cardBorder(this.hdsOn, this.pal))
               .clip(true)
             } else if (this.hasAiSummary) {
               Column({ space: 8 }) {
                 Row({ space: 6 }) {
                   SymbolGlyph($r('sys.symbol.wand_and_stars'))
                     .fontSize(17)
-                    .fontColor([Tokens.accent])
+                    .fontColor([this.pal.accent])
                   Text('一句话核心结论')
                     .fontSize(Tokens.fsSub)
                     .fontWeight(FontWeight.Bold)
-                    .fontColor(Tokens.fg)
+                    .fontColor(this.pal.fg)
                   if (this.aiSummarySource === 'official' || this.aiSummarySource === 'custom') {
                     Text(this.aiSummarySource === 'official' ? 'B站官方' : '自定义模型')
                       .fontSize(10.5)
                       .fontWeight(FontWeight.Medium)
-                      .fontColor(Tokens.accent)
+                      .fontColor(this.pal.accent)
                       .padding({ left: 7, right: 7, top: 2, bottom: 2 })
                       .borderRadius(Tokens.rPill)
-                      .backgroundColor(Tokens.accentSoft)
+                      .backgroundColor(this.pal.accentSoft)
                   }
                   Blank()
                   if (this.aiSummarySource === 'official' && this.hasCustomAiApi) {
                     Text('改用 API')
                       .fontSize(11)
                       .fontWeight(FontWeight.Medium)
-                      .fontColor(Tokens.dim)
+                      .fontColor(this.pal.dim)
                       .padding({ left: 8, right: 8, top: 3, bottom: 3 })
                       .borderRadius(Tokens.rPill)
-                      .backgroundColor(Tokens.surface2)
+                      .backgroundColor(this.pal.surface2)
                       .onClick(() => {
                         Haptics.tap();
                         this.onUseCustomAiSummary();
@@ -408,7 +411,7 @@ export struct PlayerAiTabView {
                   content: this.effectiveSummaryView().text,
                   fontSize: Tokens.fsBody,
                   lineHeight: 22,
-                  textColor: Tokens.fg,
+                  textColor: this.pal.fg,
                   enableTimestamps: true,
                   copyable: true,
                   onTimestampClick: (sec: number) => {
@@ -420,8 +423,8 @@ export struct PlayerAiTabView {
               .width('100%')
               .padding(14)
               .borderRadius(Tokens.rCard)
-              .backgroundColor(Tokens.accentTintCard)
-              .border({ width: 1, color: Tokens.accentTintBorder })
+              .backgroundColor(this.pal.accentTintCard)
+              .border({ width: 1, color: this.pal.accentTintBorder })
               .alignItems(HorizontalAlign.Start)
 
               ForEach(this.effectiveSummaryView().outline, (part: AiOutlinePart, idx: number) => {
@@ -430,15 +433,15 @@ export struct PlayerAiTabView {
                     Text(Format.duration(part.timestamp))
                       .fontSize(11.5)
                       .fontWeight(FontWeight.Bold)
-                      .fontColor(Tokens.accent)
+                      .fontColor(this.pal.accent)
                       .padding({ left: 8, right: 8, top: 3, bottom: 3 })
                       .borderRadius(Tokens.rPill)
-                      .backgroundColor(Tokens.accentSoft)
+                      .backgroundColor(this.pal.accentSoft)
                       .flexShrink(0)
                     Text(part.title)
                       .fontSize(Tokens.fsBody)
                       .fontWeight(FontWeight.Bold)
-                      .fontColor(Tokens.fg)
+                      .fontColor(this.pal.fg)
                       .layoutWeight(1)
                   }
                   .width('100%')
@@ -455,10 +458,10 @@ export struct PlayerAiTabView {
                         Text(Format.duration(pt.timestamp))
                           .fontSize(11)
                           .fontWeight(FontWeight.Medium)
-                          .fontColor(Tokens.accent)
+                          .fontColor(this.pal.accent)
                           .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
                           .borderRadius(Tokens.rSm)
-                          .backgroundColor(Tokens.accentSoft)
+                          .backgroundColor(this.pal.accentSoft)
                           .margin({ top: 1 })
                           .flexShrink(0)
                       } else {
@@ -466,7 +469,7 @@ export struct PlayerAiTabView {
                           .width(4.5)
                           .height(4.5)
                           .borderRadius(2.25)
-                          .backgroundColor(Tokens.accent)
+                          .backgroundColor(this.pal.accent)
                           .margin({ top: 8, left: 3, right: 3 })
                           .flexShrink(0)
                       }
@@ -475,7 +478,7 @@ export struct PlayerAiTabView {
                           content: pt.text,
                           fontSize: Tokens.fsFoot,
                           lineHeight: 20,
-                          textColor: Tokens.dim,
+                          textColor: this.pal.dim,
                           enableTimestamps: true,
                           copyable: false,
                           onTimestampClick: (sec: number) => {
@@ -486,7 +489,7 @@ export struct PlayerAiTabView {
                         if (pt.subtitleSnippet !== '' && pt.subtitleSnippet !== pt.text) {
                           Text('「' + pt.subtitleSnippet + '」')
                             .fontSize(11)
-                            .fontColor(Tokens.dim2)
+                            .fontColor(this.pal.dim2)
                             .maxLines(1)
                             .textOverflow({ overflow: TextOverflow.Ellipsis })
                             .width('100%')
@@ -510,8 +513,8 @@ export struct PlayerAiTabView {
                 .width('100%')
                 .padding(14)
                 .borderRadius(Tokens.rCard)
-                .backgroundColor(Mat.cardBg(this.hdsOn))
-                .border(Mat.cardBorder(this.hdsOn))
+                .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+                .border(Mat.cardBorder(this.hdsOn, this.pal))
                 .alignItems(HorizontalAlign.Start)
               }, (part: AiOutlinePart, idx: number) => part.title + '_' + idx + '_' + this.aiSubtitleList().length)
             } else if (!this.aiSummaryEnabled) {
@@ -520,22 +523,22 @@ export struct PlayerAiTabView {
                   Stack({ alignContent: Alignment.Center }) {
                     SymbolGlyph($r('sys.symbol.wand_and_stars'))
                       .fontSize(16)
-                      .fontColor([Tokens.dim2])
+                      .fontColor([this.pal.dim2])
                   }
                   .width(34)
                   .height(34)
                   .borderRadius(17)
-                  .backgroundColor(Tokens.surface2)
+                  .backgroundColor(this.pal.surface2)
 
                   Column({ space: 2 }) {
                     Text('AI 总结已关闭')
                       .fontSize(Tokens.fsSub)
                       .fontWeight(FontWeight.Bold)
-                      .fontColor(Tokens.fg)
+                      .fontColor(this.pal.fg)
                       .maxLines(1)
                     Text('可在设置中随时重新开启')
                       .fontSize(Tokens.fsCaption)
-                      .fontColor(Tokens.dim2)
+                      .fontColor(this.pal.dim2)
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
                   }
@@ -547,7 +550,7 @@ export struct PlayerAiTabView {
 
                 Text('已在「设置 / AI 总结」中关闭，当前不会读取字幕或调用模型。')
                   .fontSize(Tokens.fsFoot)
-                  .fontColor(Tokens.dim)
+                  .fontColor(this.pal.dim)
                   .lineHeight(20)
                   .width('100%')
 
@@ -555,10 +558,10 @@ export struct PlayerAiTabView {
                   Text('前往 AI 设置')
                     .fontSize(Tokens.fsFoot)
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(Tokens.accentInk)
+                    .fontColor(this.pal.accentInk)
                     .padding({ left: 18, right: 18, top: 9, bottom: 9 })
                     .borderRadius(Tokens.rPill)
-                    .backgroundColor(Tokens.accent)
+                    .backgroundColor(this.pal.accent)
                     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                     .onClick(() => {
                       Haptics.tap();
@@ -570,8 +573,8 @@ export struct PlayerAiTabView {
               .width('100%')
               .padding(this.isCompactHeight ? 14 : 16)
               .borderRadius(Tokens.rCard)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(Mat.cardBorder(this.hdsOn))
+              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+              .border(Mat.cardBorder(this.hdsOn, this.pal))
               .alignItems(HorizontalAlign.Start)
             } else {
               Column({ space: 12 }) {
@@ -579,22 +582,22 @@ export struct PlayerAiTabView {
                   Stack({ alignContent: Alignment.Center }) {
                     SymbolGlyph($r('sys.symbol.wand_and_stars'))
                       .fontSize(16)
-                      .fontColor([Tokens.accent])
+                      .fontColor([this.pal.accent])
                   }
                   .width(34)
                   .height(34)
                   .borderRadius(17)
-                  .backgroundColor(Tokens.accentSoft)
+                  .backgroundColor(this.pal.accentSoft)
 
                   Column({ space: 2 }) {
                     Text(this.aiError !== '' ? 'AI 总结未完成' : 'AI 视频总结')
                       .fontSize(Tokens.fsSub)
                       .fontWeight(FontWeight.Bold)
-                      .fontColor(Tokens.fg)
+                      .fontColor(this.pal.fg)
                       .maxLines(1)
                     Text(this.aiSourceSummaryLabel())
                       .fontSize(Tokens.fsCaption)
-                      .fontColor(Tokens.dim2)
+                      .fontColor(this.pal.dim2)
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
                   }
@@ -604,12 +607,12 @@ export struct PlayerAiTabView {
                   Stack({ alignContent: Alignment.Center }) {
                     SymbolGlyph($r('sys.symbol.gearshape'))
                       .fontSize(15)
-                      .fontColor([Tokens.dim])
+                      .fontColor([this.pal.dim])
                   }
                   .width(32)
                   .height(32)
                   .borderRadius(16)
-                  .backgroundColor(Tokens.surface2)
+                  .backgroundColor(this.pal.surface2)
                   .accessibilityText('AI 总结设置')
                   .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                   .onClick(() => {
@@ -623,7 +626,7 @@ export struct PlayerAiTabView {
                 Row()
                   .width('100%')
                   .height(0.5)
-                  .backgroundColor(Tokens.lineSoft)
+                  .backgroundColor(this.pal.lineSoft)
 
                 Text(this.aiError !== ''
                   ? this.aiError
@@ -631,7 +634,7 @@ export struct PlayerAiTabView {
                     ? '默认手动触发，进入本页不会自动调用模型或消耗 Token。确认需要后再点击下方按钮生成核心摘要与章节时间轴。'
                     : '默认手动触发，进入本页不会自动发起请求。点击下方按钮获取该视频的 AI 核心摘要与章节时间轴。'))
                   .fontSize(Tokens.fsFoot)
-                  .fontColor(Tokens.dim)
+                  .fontColor(this.pal.dim)
                   .lineHeight(20)
                   .width('100%')
 
@@ -641,8 +644,8 @@ export struct PlayerAiTabView {
                     .height(6)
                     .borderRadius(3)
                     .backgroundColor((this.aiSubtitleList().length > 0 || this.asrAvailable || (this.hasOfficialSubtitleTracks && this.subtitleAllowedForAi))
-                      ? Tokens.ok
-                      : Tokens.dim2)
+                      ? this.pal.ok
+                      : this.pal.dim2)
                   Text(this.aiSubtitleList().length > 0
                     ? (this.aiTranscriptSource === 'asr'
                       ? ('已就绪 ' + this.aiSubtitleList().length + ' 段语音转写文稿')
@@ -654,8 +657,8 @@ export struct PlayerAiTabView {
                         : '生成时按需读取官方总结或字幕')))
                     .fontSize(Tokens.fsCaption)
                     .fontColor((this.aiSubtitleList().length > 0 || this.asrAvailable || (this.hasOfficialSubtitleTracks && this.subtitleAllowedForAi))
-                      ? Tokens.ok
-                      : Tokens.dim2)
+                      ? this.pal.ok
+                      : this.pal.dim2)
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                     .layoutWeight(1)
@@ -663,10 +666,10 @@ export struct PlayerAiTabView {
                     Text(this.aiTranscriptSource === 'asr' && this.aiSubtitleList().length > 0 ? '重新转写' : '改用语音转写')
                       .fontSize(11)
                       .fontWeight(FontWeight.Medium)
-                      .fontColor(Tokens.accent)
+                      .fontColor(this.pal.accent)
                       .padding({ left: 8, right: 8, top: 3, bottom: 3 })
                       .borderRadius(Tokens.rPill)
-                      .backgroundColor(Tokens.accentSoft)
+                      .backgroundColor(this.pal.accentSoft)
                       .flexShrink(0)
                       .onClick(() => {
                         Haptics.tap();
@@ -682,16 +685,16 @@ export struct PlayerAiTabView {
                   Row({ space: 6 }) {
                     SymbolGlyph($r('sys.symbol.wand_and_stars'))
                       .fontSize(14)
-                      .fontColor([Tokens.accentInk])
+                      .fontColor([this.pal.accentInk])
                     Text(this.aiError !== '' ? '重新生成总结' : '生成总结')
                       .fontSize(Tokens.fsBody)
                       .fontWeight(FontWeight.Medium)
-                      .fontColor(Tokens.accentInk)
+                      .fontColor(this.pal.accentInk)
                       .maxLines(1)
                   }
                   .padding({ left: 18, right: 18, top: 10, bottom: 10 })
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.accent)
+                  .backgroundColor(this.pal.accent)
                   .alignItems(VerticalAlign.Center)
                   .flexShrink(0)
                   .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
@@ -704,10 +707,10 @@ export struct PlayerAiTabView {
                     Text(this.hasCustomAiApi ? '前往 AI 总结设置' : '配置模型')
                       .fontSize(Tokens.fsFoot)
                       .fontWeight(FontWeight.Medium)
-                      .fontColor(Tokens.fg)
+                      .fontColor(this.pal.fg)
                       .padding({ left: 14, right: 14, top: 10, bottom: 10 })
                       .borderRadius(Tokens.rPill)
-                      .backgroundColor(Tokens.surface2)
+                      .backgroundColor(this.pal.surface2)
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
                       .flexShrink(1)
@@ -724,8 +727,8 @@ export struct PlayerAiTabView {
               .width('100%')
               .padding(this.isCompactHeight ? 14 : 16)
               .borderRadius(Tokens.rCard)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(Mat.cardBorder(this.hdsOn))
+              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+              .border(Mat.cardBorder(this.hdsOn, this.pal))
               .alignItems(HorizontalAlign.Start)
             }
             // 可折叠原文静音/CC 字幕时间节点列表（点击任意字幕行直接空降视频位置，便于核对原文）
@@ -734,22 +737,22 @@ export struct PlayerAiTabView {
                 Row({ space: 8 }) {
                   SymbolGlyph($r('sys.symbol.list_bullet'))
                     .fontSize(15)
-                    .fontColor([Tokens.accent])
+                    .fontColor([this.pal.accent])
                   Text('字幕时间节点')
                     .fontSize(Tokens.fsFoot)
                     .fontWeight(FontWeight.Bold)
-                    .fontColor(Tokens.fg)
+                    .fontColor(this.pal.fg)
                   Text(this.aiSubtitleList().length > 0
                     ? ('共 ' + this.aiSubtitleList().length + ' 条 · 点击跳转')
                     : ('发现 ' + this.subtitleTrackCount + ' 条字幕轨 · 点击加载'))
                     .fontSize(11)
-                    .fontColor(Tokens.dim2)
+                    .fontColor(this.pal.dim2)
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                     .layoutWeight(1)
                   SymbolGlyph(this.subtitleTimelineExpanded ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
                     .fontSize(13)
-                    .fontColor([Tokens.dim2])
+                    .fontColor([this.pal.dim2])
                 }
                 .width('100%')
                 .alignItems(VerticalAlign.Center)
@@ -770,14 +773,14 @@ export struct PlayerAiTabView {
                         Text(Format.duration(Math.max(0, Math.floor(cue.fromSec))))
                           .fontSize(11)
                           .fontWeight(FontWeight.Medium)
-                          .fontColor(Tokens.accent)
+                          .fontColor(this.pal.accent)
                           .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                           .borderRadius(Tokens.rSm)
-                          .backgroundColor(Tokens.accentSoft)
+                          .backgroundColor(this.pal.accentSoft)
                           .flexShrink(0)
                         Text(cue.content)
                           .fontSize(Tokens.fsFoot)
-                          .fontColor(Tokens.dim)
+                          .fontColor(this.pal.dim)
                           .lineHeight(19)
                           .layoutWeight(1)
                       }
@@ -797,10 +800,10 @@ export struct PlayerAiTabView {
                         Text('展开更多字幕（剩余 ' + (this.aiSubtitleList().length - this.subtitleVisibleLimit) + ' 条）')
                           .fontSize(11.5)
                           .fontWeight(FontWeight.Medium)
-                          .fontColor(Tokens.accent)
+                          .fontColor(this.pal.accent)
                           .padding({ left: 12, right: 12, top: 6, bottom: 6 })
                           .borderRadius(Tokens.rPill)
-                          .backgroundColor(Tokens.accentSoft)
+                          .backgroundColor(this.pal.accentSoft)
                           .onClick(() => {
                             Haptics.tick();
                             this.subtitleVisibleLimit += 80;
@@ -817,8 +820,8 @@ export struct PlayerAiTabView {
               .width('100%')
               .padding(14)
               .borderRadius(Tokens.rCard)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(Mat.cardBorder(this.hdsOn))
+              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+              .border(Mat.cardBorder(this.hdsOn, this.pal))
               .alignItems(HorizontalAlign.Start)
             }
 

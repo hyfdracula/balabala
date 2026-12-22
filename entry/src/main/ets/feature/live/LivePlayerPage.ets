@@ -10,8 +10,9 @@ import { ANIM_SPEED_BALANCED, Motion } from '../../common/Motion';
 import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { DeviceGravityOrient, parseCutoutSnapshot, SafeArea } from '../../common/SafeArea';
 import { StorageKeys } from '../../common/StorageKeys';
+import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
-import { Tokens } from '../../common/Tokens';
+import { ThemePalette, Tokens } from '../../common/Tokens';
 import {
   DanmakuItem,
   FansMedalItem,
@@ -71,6 +72,7 @@ import { BiliHttp } from '../../core/net/BiliHttp';
 import { AvPlayerController, computeVideoRenderBox, PlayerCallbacks, VideoRenderBox } from '../../core/player/AvPlayerController';
 import { ColorSurfaceView } from '../../core/player/ColorSurfaceView';
 import {
+  applyOpaqueVideoSurfaceConfig,
   ColorStageSyncOutcome,
   createDefaultColorPlan,
   EffectiveColorPlan,
@@ -83,6 +85,7 @@ import {
   SDR_FULL_COLOR_OFF,
   SdrColorCapabilities,
   sdrColorModeUnavailableReason,
+  shouldBypassVideoStageBlurForHdr,
   VideoColorStageHost
 } from '../../core/player/VideoColorController';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
@@ -230,6 +233,7 @@ export struct LivePlayerPage {
   @StorageLink('bottomInset') @Watch('onSystemInsetsChange') bottomInset: number = 20;
   @StorageLink(StorageKeys.CUTOUT_BOUNDS_VP) cutoutBoundsVp: string = SafeArea.getCutoutBoundsVp();
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
@@ -787,6 +791,9 @@ export struct LivePlayerPage {
   }
 
   private isControlsImmersiveActive(): boolean {
+    if (shouldBypassVideoStageBlurForHdr(false, this.colorPlan.effectiveMode)) {
+      return false;
+    }
     return this.glassStrength >= 0 && this.playerGlassTier.length > 0 && this.playerControlsImmersive && this.hdsOn && this.materialQuality !== 'smooth';
   }
 
@@ -3655,7 +3662,7 @@ export struct LivePlayerPage {
           Row({ space: 0 }) {
             Text(this.danmakuOn ? '弹' : '弹关')
               .id('live_top_dm_toggle_btn').fontSize(this.lm().pillFont).fontWeight(FontWeight.Medium)
-              .fontColor(this.danmakuOn ? Tokens.accent : '#CCFFFFFF').textShadow(this.lTxtSh())
+              .fontColor(this.danmakuOn ? this.pal.accent : '#CCFFFFFF').textShadow(this.lTxtSh())
               .padding({ left: this.lm().pillPadH, right: Math.max(4, this.lm().pillPadH - 3), top: this.lm().pillPadV, bottom: this.lm().pillPadV })
               .onClick(() => { this.toggleDanmakuQuick(); })
             Row().width(0.5).height(12).backgroundColor('#4DFFFFFF')
@@ -3740,7 +3747,7 @@ export struct LivePlayerPage {
               .width(this.zoomMetrics().barWidth)
               .height(4)
               .borderRadius(2)
-              .backgroundColor(Tokens.accent)
+              .backgroundColor(this.pal.accent)
               .position({ x: this.zoomMetrics().barStartX, y: 2 })
           }
         }
@@ -3751,7 +3758,7 @@ export struct LivePlayerPage {
           .fontSize(this.isFullscreen ? 14 : 13)
           .maxFontScale(1.15)
           .fontWeight(FontWeight.Bold)
-          .fontColor(!this.isVideoZoomed() ? Tokens.accent : '#FFFFFF')
+          .fontColor(!this.isVideoZoomed() ? this.pal.accent : '#FFFFFF')
           .textShadow({ radius: 2.5, color: '#CC000000', offsetX: 0, offsetY: 1 })
           .width(46)
           .textAlign(TextAlign.End)
@@ -3855,8 +3862,10 @@ export struct LivePlayerPage {
                 .animation((this.isZoomInteracting || this.isOrientationTransitioning || this.windowRotating) ? null : Motion.flagshipSpring(0, this.animationSpeed))
                 .width(this.renderVideoBox().w)
                 .height(this.renderVideoBox().h)
+                .backgroundColor('#000000')
                 .hdrBrightness(this.colorPlan.hdrBrightness, this.colorPlan.hdrType)
                 .onLoad(() => {
+                  applyOpaqueVideoSurfaceConfig(this.xController);
                   this.surfaceId = this.xController.getXComponentSurfaceId();
                   if (this.colorPlan.surfaceKind === 'direct' && this.avCtrl !== null && !this.avCtrl.isDisposed() && this.surfaceId !== '') {
                     this.avCtrl.updateSurface(this.surfaceId, true);
@@ -3886,7 +3895,7 @@ export struct LivePlayerPage {
                 .fontColor('#E6FFFFFF')
               Text('恢复画面')
                 .fontSize(12)
-                .fontColor(Tokens.accent)
+                .fontColor(this.pal.accent)
                 .padding({ left: 14, right: 14, top: 6, bottom: 6 })
                 .borderRadius(Tokens.rPill)
                 .backgroundColor('#26FFFFFF')
@@ -3915,45 +3924,47 @@ export struct LivePlayerPage {
               .hitTestBehavior(HitTestMode.None)
           }
 
-          // 原生 60Hz 直播飘屏弹幕画布
-          DanmakuOverlay({
-            isLive: true,
-            isPlaying: this.isPlaying || this.liveWsConnected,
-            pausedForTransition: this.isOrientationTransitioning || this.windowRotating,
-            dmEnabled: this.danmakuOn && !this.audioOnlyMode,
-            seekRevision: 0,
-            opacityLevel: this.dmPrefs.opacity,
-            fontScale: this.dmPrefs.fontScale,
-            displayArea: danmakuEffectiveArea(this.dmPrefs, true),
-            speedScale: this.dmPrefs.speed,
-            lineHeightScale: this.dmPrefs.lineHeight,
-            strokeStyle: this.dmPrefs.strokeStyle,
-            strokeWidth: this.dmPrefs.strokeWidth,
-            fontWeightMode: this.dmPrefs.fontWeight,
-            fontFamily: this.dmPrefs.fontFamily,
-            topMargin: this.dmPrefs.topMargin,
-            bottomAvoid: 0,
-            densityMode: this.dmPrefs.density,
-            minWeight: this.dmPrefs.minWeight,
-            adaptiveSize: this.dmPrefs.adaptiveSize,
-            uniformWhite: this.dmPrefs.uniformWhite,
-            liveShowUser: this.dmPrefs.liveShowUser,
-            blockScroll: this.dmPrefs.blockScroll,
-            blockTop: this.dmPrefs.blockTop,
-            blockBottom: this.dmPrefs.blockBottom,
-            blockColor: this.dmPrefs.blockColor,
-            mergeDup: this.dmPrefs.mergeDup,
-            mergeScaleOn: this.dmPrefs.mergeScaleOn,
-            mergeThreshold: this.dmPrefs.mergeThreshold,
-            mergeRate: this.dmPrefs.mergeRate,
-            blockedWords: this.dmPrefs.blockedWords,
-            blockedHashes: this.dmPrefs.blockedHashes,
-            hitBridge: this.dmHitBridge
-          })
-            .width('100%')
-            .height('100%')
-            .padding({ top: this.danmakuTopSafePad() })
-            .hitTestBehavior(HitTestMode.None)
+          // 原生 60Hz 直播飘屏弹幕画布（关闭弹幕或纯音频听直播时卸载 Canvas 图层，减少 GPU 合成负载）
+          if (this.danmakuOn && !this.audioOnlyMode) {
+            DanmakuOverlay({
+              isLive: true,
+              isPlaying: this.isPlaying || this.liveWsConnected,
+              pausedForTransition: this.isOrientationTransitioning || this.windowRotating,
+              dmEnabled: this.danmakuOn && !this.audioOnlyMode,
+              seekRevision: 0,
+              opacityLevel: this.dmPrefs.opacity,
+              fontScale: this.dmPrefs.fontScale,
+              displayArea: danmakuEffectiveArea(this.dmPrefs, true),
+              speedScale: this.dmPrefs.speed,
+              lineHeightScale: this.dmPrefs.lineHeight,
+              strokeStyle: this.dmPrefs.strokeStyle,
+              strokeWidth: this.dmPrefs.strokeWidth,
+              fontWeightMode: this.dmPrefs.fontWeight,
+              fontFamily: this.dmPrefs.fontFamily,
+              topMargin: this.dmPrefs.topMargin,
+              bottomAvoid: 0,
+              densityMode: this.dmPrefs.density,
+              minWeight: this.dmPrefs.minWeight,
+              adaptiveSize: this.dmPrefs.adaptiveSize,
+              uniformWhite: this.dmPrefs.uniformWhite,
+              liveShowUser: this.dmPrefs.liveShowUser,
+              blockScroll: this.dmPrefs.blockScroll,
+              blockTop: this.dmPrefs.blockTop,
+              blockBottom: this.dmPrefs.blockBottom,
+              blockColor: this.dmPrefs.blockColor,
+              mergeDup: this.dmPrefs.mergeDup,
+              mergeScaleOn: this.dmPrefs.mergeScaleOn,
+              mergeThreshold: this.dmPrefs.mergeThreshold,
+              mergeRate: this.dmPrefs.mergeRate,
+              blockedWords: this.dmPrefs.blockedWords,
+              blockedHashes: this.dmPrefs.blockedHashes,
+              hitBridge: this.dmHitBridge
+            })
+              .width('100%')
+              .height('100%')
+              .padding({ top: this.danmakuTopSafePad() })
+              .hitTestBehavior(HitTestMode.None)
+          }
 
           // 触控与双指缩放 / 缩放平移 / 亮度与音量手势层
           Column()
@@ -4213,7 +4224,7 @@ export struct LivePlayerPage {
                 .fontColor('#FFFFFF')
                 .padding({ left: 16, right: 16, top: 7, bottom: 7 })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(Tokens.accent)
+                .backgroundColor(this.pal.accent)
                 .onClick(() => {
                   const rid: number = this.currentRoomId();
                   if (rid > 0) {
@@ -4550,8 +4561,8 @@ export struct LivePlayerPage {
           .layoutWeight(1)
           .width('100%')
           .height(this.livePanelMetrics.wideSplit ? '100%' : undefined)
-          .backgroundColor(Tokens.bg)
-          .border({ width: { left: this.livePanelMetrics.wideSplit ? 0.5 : 0 }, color: Tokens.lineSoft })
+          .backgroundColor(this.pal.bg)
+          .border({ width: { left: this.livePanelMetrics.wideSplit ? 0.5 : 0 }, color: this.pal.lineSoft })
           .visibility(this.isFullscreen ? Visibility.None : Visibility.Visible)
 
         // 3. 独立 0x0 半模态锚点（避免多 bindSheet 冲突，强制 SheetType.BOTTOM）
@@ -4589,11 +4600,11 @@ export struct LivePlayerPage {
         }
         .layoutWeight(1)
         .width('100%')
-        .backgroundColor(this.isFullscreen ? '#000000' : Tokens.bg)
+        .backgroundColor(this.isFullscreen ? '#000000' : this.pal.bg)
       }
       .width('100%')
       .height('100%')
-      .backgroundColor(this.isFullscreen ? '#000000' : Tokens.bg)
+      .backgroundColor(this.isFullscreen ? '#000000' : this.pal.bg)
       .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM, SafeAreaEdge.START, SafeAreaEdge.END])
 
       if (this.shouldShowSplitResizeHandle()) {
@@ -4646,7 +4657,7 @@ export struct LivePlayerPage {
       [LayoutSafeAreaType.SYSTEM],
       [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM, LayoutSafeAreaEdge.START, LayoutSafeAreaEdge.END]
     )
-    .backgroundColor(this.isFullscreen ? '#000000' : Tokens.bg)
+    .backgroundColor(this.isFullscreen ? '#000000' : this.pal.bg)
     .onShown(() => {
       this.pageActive = true;
       this.resetTransientGestureState();

@@ -1,7 +1,8 @@
 import { Haptics } from './Haptics';
 import { RichEmoteText } from './RichEmoteText';
 import { StorageKeys } from './StorageKeys';
-import { Tokens } from './Tokens';
+import { currentThemePalette } from './ThemeAppearance';
+import { ThemePalette, Tokens } from './Tokens';
 import { CommentItem } from './Types';
 import {
   formatSubReplyAiFoldText,
@@ -48,6 +49,7 @@ export struct SubReplyPreviewCard {
   @StorageLink(StorageKeys.PURE_BLACK_DARK) pureBlackDark: boolean = false;
   @StorageLink(StorageKeys.HDS_ON) hdsOn: boolean = true;
   @StorageLink(StorageKeys.ACCENT_REV) accentRev: number = 0;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
 
   private isSubUp(sr: CommentItem): boolean {
     if (this.isUpCommentFn !== undefined) {
@@ -84,34 +86,18 @@ export struct SubReplyPreviewCard {
   }
 
   private accentColor(): string {
-    const _d: boolean = this.themeDark;
-    const _a: number = this.accentRev;
-    if (_a < 0 && _d) {
-      return Tokens.accent;
-    }
-    return Tokens.accent;
+    return this.pal.accent;
   }
 
   private accentSoftColor(): string {
-    const _d: boolean = this.themeDark;
-    const _a: number = this.accentRev;
-    if (_a < 0 && _d) {
-      return Tokens.accentSoft;
-    }
-    return Tokens.accentSoft;
+    return this.pal.accentSoft;
   }
 
   private cardBgColor(): ResourceColor {
-    const _d: boolean = this.themeDark;
-    const _p: boolean = this.pureBlackDark;
-    const _h: boolean = this.hdsOn;
     if (this.forceGlass) {
       return this.glassDark ? '#1AFFFFFF' : '#85FFFFFF';
     }
-    if (_d && _p && !_h) {
-      return Tokens.surface2;
-    }
-    return Tokens.surface2;
+    return this.pal.surface2;
   }
 
   private cardBorderStyle(): BorderOptions {
@@ -124,7 +110,7 @@ export struct SubReplyPreviewCard {
     if (this.themeDark && this.pureBlackDark) {
       return {
         width: 0.5,
-        color: Tokens.line
+        color: this.pal.line
       };
     }
     return {
@@ -134,35 +120,24 @@ export struct SubReplyPreviewCard {
   }
 
   private authorColor(): string {
-    const _d: boolean = this.themeDark;
-    const _p: boolean = this.pureBlackDark;
     if (this.forceGlass) {
       return this.glassDark ? '#D5DCE8' : '#454C59';
     }
-    if (_p && !_d) {
-      return Tokens.dim;
-    }
-    return Tokens.dim;
+    return this.pal.dim;
   }
 
   private bodyColor(): string {
-    const _d: boolean = this.themeDark;
-    const _p: boolean = this.pureBlackDark;
     if (this.forceGlass) {
       return this.glassDark ? '#F2F4F8' : '#18191C';
     }
-    if (_p && !_d) {
-      return Tokens.fg;
-    }
-    return Tokens.fg;
+    return this.pal.fg;
   }
 
   private mutedColor(): string {
-    const _d: boolean = this.themeDark;
     if (this.forceGlass) {
       return this.glassDark ? '#B0BCCE' : '#555D6C';
     }
-    return _d ? Tokens.dim2 : Tokens.dim2;
+    return this.pal.dim2;
   }
 
   private warnTagBg(): string {
@@ -217,7 +192,7 @@ export struct SubReplyPreviewCard {
                         Text(sr.aiBotRuleHit === true ? '大肥鱼' : '疑似AI')
                           .fontSize(8.5)
                           .fontWeight(FontWeight.Medium)
-                          .fontColor(Tokens.warn)
+                          .fontColor(this.pal.warn)
                           .padding({ left: 4, right: 4, top: 1, bottom: 1 })
                           .borderRadius(3)
                           .backgroundColor(this.warnTagBg())

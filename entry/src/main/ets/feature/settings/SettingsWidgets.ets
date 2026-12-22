@@ -17,7 +17,9 @@ import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { VividSpinIcon } from '../../common/MotionWidgets';
-import { Tokens } from '../../common/Tokens';
+import { StorageKeys } from '../../common/StorageKeys';
+import { currentThemePalette } from '../../common/ThemeAppearance';
+import { ThemePalette, Tokens } from '../../common/Tokens';
 
 export { VividSpinIcon };
 
@@ -55,6 +57,7 @@ export struct SettingsHeader {
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
   @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -163,7 +166,7 @@ export struct SettingsHeader {
           SymbolGlyph($r('sys.symbol.magnifyingglass'))
             .fontSize(15)
             .maxFontScale(1.15)
-            .fontColor([Tokens.accent])
+            .fontColor([this.pal.accent])
           TextInput({
             text: this.searchQuery,
             placeholder: '搜索设置项，如 动效、4K、空降、AI、底栏...',
@@ -290,6 +293,7 @@ export struct SettingsGroupTitle {
   @Prop baseDelay: number = Motion.BASE_DELAY_SECONDARY;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
 
   private useBloom(): boolean {
     return this.distanceVp >= 0 && Motion.isFlagship(this.motionMode);
@@ -299,7 +303,7 @@ export struct SettingsGroupTitle {
     Text(this.label)
       .fontSize(Tokens.fsCaption)
       .fontWeight(FontWeight.Medium)
-      .fontColor(Tokens.dim2)
+      .fontColor(this.pal.dim2)
       .width('100%')
       .padding({ left: 6, top: 6, bottom: 2 })
       .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
@@ -318,11 +322,13 @@ export struct SettingsGroupTitle {
 
 @Component
 export struct SettingsDivider {
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
+
   build() {
     Row()
       .width('100%')
       .height(0.5)
-      .backgroundColor(Tokens.lineSoft)
+      .backgroundColor(this.pal.lineSoft)
   }
 }
 
@@ -345,6 +351,7 @@ export struct SettingsLinkRow {
   onTap: () => void = () => {};
 
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
 
@@ -375,11 +382,11 @@ export struct SettingsLinkRow {
         Text(this.title)
           .fontSize(Tokens.fsBody)
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.danger ? Tokens.err : Tokens.fg)
+          .fontColor(this.danger ? this.pal.err : this.pal.fg)
         if (this.subtitle !== '') {
           Text(this.subtitle)
             .fontSize(11.5)
-            .fontColor(Tokens.dim2)
+            .fontColor(this.pal.dim2)
             .lineHeight(16)
         }
       }
@@ -400,7 +407,7 @@ export struct SettingsLinkRow {
           Text(this.valueText)
             .fontSize(Tokens.fsFoot)
             .maxFontScale(1.25)
-            .fontColor(Tokens.dim2)
+            .fontColor(this.pal.dim2)
             .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .textAlign(TextAlign.End)
@@ -410,7 +417,7 @@ export struct SettingsLinkRow {
           SymbolGlyph($r('sys.symbol.chevron_right'))
             .fontSize(13)
             .maxFontScale(1.15)
-            .fontColor([Tokens.dim2])
+            .fontColor([this.pal.dim2])
         }
       }
       .flexShrink(0)
@@ -442,11 +449,12 @@ export struct SettingsSwitch {
   onChanged: (on: boolean) => void = () => {};
 
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
 
   build() {
     Toggle({ type: ToggleType.Switch, isOn: this.isOn })
-      .selectedColor(Tokens.accent)
+      .selectedColor(this.pal.accent)
       .enabled(!this.disabled)
       .onChange((val: boolean) => {
         if (this.disabled || val === this.isOn) {
@@ -471,6 +479,7 @@ export struct SettingsToggleRow {
   onChanged: (on: boolean) => void = () => {};
 
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
 
   build() {
@@ -491,11 +500,11 @@ export struct SettingsToggleRow {
         Text(this.title)
           .fontSize(Tokens.fsBody)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.fg)
+          .fontColor(this.pal.fg)
         if (this.subtitle !== '') {
           Text(this.subtitle)
             .fontSize(11.5)
-            .fontColor(Tokens.dim2)
+            .fontColor(this.pal.dim2)
             .lineHeight(16)
         }
       }
@@ -531,6 +540,7 @@ export struct SettingsSplitToggleRow {
   onChanged: (on: boolean) => void = () => {};
 
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
 
   build() {
@@ -551,11 +561,11 @@ export struct SettingsSplitToggleRow {
           Text(this.title)
             .fontSize(Tokens.fsBody)
             .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.fg)
+            .fontColor(this.pal.fg)
           if (this.subtitle !== '') {
             Text(this.subtitle)
               .fontSize(11.5)
-              .fontColor(Tokens.dim2)
+              .fontColor(this.pal.dim2)
               .lineHeight(16)
           }
         }
@@ -565,7 +575,7 @@ export struct SettingsSplitToggleRow {
         SymbolGlyph($r('sys.symbol.chevron_right'))
           .fontSize(13)
           .maxFontScale(1.15)
-          .fontColor([Tokens.dim2])
+          .fontColor([this.pal.dim2])
       }
       .layoutWeight(1)
       .padding({ left: 14, right: 10, top: 13, bottom: 13 })
@@ -583,7 +593,7 @@ export struct SettingsSplitToggleRow {
       Row()
         .width(0.8)
         .height(26)
-        .backgroundColor(Tokens.line)
+        .backgroundColor(this.pal.line)
         .opacity(this.disabled ? 0.45 : 1.0)
 
       Row() {
@@ -625,6 +635,7 @@ export struct SettingsReorderToggleRow {
   onChanged: (on: boolean) => void = () => {};
 
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
 
   build() {
@@ -645,11 +656,11 @@ export struct SettingsReorderToggleRow {
         Text(this.title)
           .fontSize(Tokens.fsBody)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.fg)
+          .fontColor(this.pal.fg)
         if (this.subtitle !== '') {
           Text(this.subtitle)
             .fontSize(11.5)
-            .fontColor(Tokens.dim2)
+            .fontColor(this.pal.dim2)
             .lineHeight(16)
         }
       }
@@ -661,7 +672,7 @@ export struct SettingsReorderToggleRow {
         SymbolGlyph($r('sys.symbol.chevron_up'))
           .fontSize(16)
           .maxFontScale(1.15)
-          .fontColor([this.canMoveUp ? Tokens.dim : Tokens.line])
+          .fontColor([this.canMoveUp ? this.pal.dim : this.pal.line])
           .padding(6)
           .opacity(this.disabled ? 0.45 : 1.0)
           .onClick(() => {
@@ -673,7 +684,7 @@ export struct SettingsReorderToggleRow {
         SymbolGlyph($r('sys.symbol.chevron_down'))
           .fontSize(16)
           .maxFontScale(1.15)
-          .fontColor([this.canMoveDown ? Tokens.dim : Tokens.line])
+          .fontColor([this.canMoveDown ? this.pal.dim : this.pal.line])
           .padding(6)
           .opacity(this.disabled ? 0.45 : 1.0)
           .onClick(() => {
@@ -697,7 +708,7 @@ export struct SettingsReorderToggleRow {
       ? { left: 14, right: 12, top: 9, bottom: 9 }
       : { left: 14, right: 14, top: 11, bottom: 11 })
     .borderRadius(this.pillSurface ? Tokens.rMd : 0)
-    .backgroundColor(this.pillSurface ? Tokens.surface2 : Color.Transparent)
+    .backgroundColor(this.pillSurface ? this.pal.surface2 : Color.Transparent)
     .alignItems(VerticalAlign.Center)
   }
 }
@@ -718,6 +729,7 @@ export struct SettingsBannerCard {
 
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
 
@@ -743,7 +755,7 @@ export struct SettingsBannerCard {
         cardDelay: this.resolvedCardDelay(),
         glyphSize: 20,
         slotSize: 22,
-        customColor: this.warn ? Tokens.warn : ''
+        customColor: this.warn ? this.pal.warn : ''
       })
 
       Column({ space: 3 }) {
@@ -751,12 +763,12 @@ export struct SettingsBannerCard {
           Text(this.title)
             .fontSize(Tokens.fsFoot)
             .fontWeight(FontWeight.Bold)
-            .fontColor(Tokens.fg)
+            .fontColor(this.pal.fg)
         }
         if (this.subtitle !== '') {
           Text(this.subtitle)
             .fontSize(11.5)
-            .fontColor(Tokens.dim2)
+            .fontColor(this.pal.dim2)
             .lineHeight(16.5)
         }
       }
@@ -769,10 +781,10 @@ export struct SettingsBannerCard {
           .maxFontScale(1.2)
           .maxLines(1)
           .fontWeight(FontWeight.Bold)
-          .fontColor(Tokens.accentInk)
+          .fontColor(this.pal.accentInk)
           .padding({ left: 11, right: 11, top: 6, bottom: 6 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(this.warn ? Tokens.warn : Tokens.accent)
+          .backgroundColor(this.warn ? this.pal.warn : this.pal.accent)
           .flexShrink(0)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
           .onClick(() => {
@@ -784,9 +796,9 @@ export struct SettingsBannerCard {
     .width('100%')
     .padding({ left: 14, right: 14, top: 11, bottom: 11 })
     .borderRadius(Tokens.rLg)
-    .backgroundColor(Mat.cardBg(this.hdsOn))
-    .border(this.warn ? { width: 1, color: Tokens.warn } : Mat.cardBorder(this.hdsOn))
-    .shadow(Mat.cardShadow(this.hdsOn))
+    .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+    .border(this.warn ? { width: 1, color: this.pal.warn } : Mat.cardBorder(this.hdsOn, this.pal))
+    .shadow(Mat.cardShadow(this.hdsOn, this.pal))
     .alignItems(VerticalAlign.Center)
     .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
     .animation(this.useBloom() && this.entered
@@ -1211,14 +1223,14 @@ export function qualityShortName(qn: number): string {
   return '不指定';
 }
 
-export function cardContainerBg(hdsOn: boolean): string {
-  return Mat.cardBg(hdsOn);
+export function cardContainerBg(hdsOn: boolean, pal?: ThemePalette): string {
+  return Mat.cardBg(hdsOn, pal);
 }
 
 /** 搜索定位高亮卡片边框（命中锚点时突出品牌色轮廓，未命中时回落标准卡片描边） */
-export function settingsCardBorder(hdsOn: boolean, highlighted: boolean): BorderOptions {
+export function settingsCardBorder(hdsOn: boolean, highlighted: boolean, pal?: ThemePalette): BorderOptions {
   if (highlighted) {
-    return { width: 1.5, color: Tokens.accent };
+    return { width: 1.5, color: pal !== undefined ? pal.accent : Tokens.accent };
   }
-  return Mat.cardBorder(hdsOn);
+  return Mat.cardBorder(hdsOn, pal);
 }

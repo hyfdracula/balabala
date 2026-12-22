@@ -26,6 +26,7 @@ import {
   sdrFullColorShortLabel,
   sdrFullColorStatusHint,
   sdrFullColorToolboxStatusHint,
+  shouldBypassVideoStageBlurForHdr,
   shouldShowPlayerToolboxSdrColor,
   VPE_SDR2HDR_MAX_EDGE,
   VPE_SDR2HDR_MIN_EDGE
@@ -55,10 +56,24 @@ export {
   sdrFullColorShortLabel,
   sdrFullColorStatusHint,
   sdrFullColorToolboxStatusHint,
+  shouldBypassVideoStageBlurForHdr,
   shouldShowPlayerToolboxSdrColor,
   VPE_SDR2HDR_MAX_EDGE,
   VPE_SDR2HDR_MIN_EDGE
 } from './VideoColorRules';
+
+/**
+ * 将视频自绘制 XComponent(SURFACE) 显式标记为不透明图层（HarmonyOS API 22+ `setXComponentSurfaceConfig({ isOpaque: true })`）：
+ * - 配合 XComponent 自身 `.backgroundColor('#000000')`，在 HDR 播放关闭 SolidLayer 向上溯源时同时满足
+ *   `RSUniHwcVisitor::IsSurfaceOpaque()` 与 `ProcessSolidLayerDisabled()` 纯黑不透明放行条件，
+ *   防止触发 `DISABLED_BY_BACKGROUND_ALPHA` 导致 4K/60fps HDR 视频退出 HWC 回退 GPU 合成。
+ */
+export function applyOpaqueVideoSurfaceConfig(ctrl: XComponentController): void {
+  try {
+    ctrl.setXComponentSurfaceConfig({ isOpaque: true });
+  } catch (_e) {
+  }
+}
 
 const NATIVE_COLOR_MODE_VPE: number = 1;
 

@@ -8,7 +8,8 @@ import { Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
 import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { StorageKeys } from '../../common/StorageKeys';
-import { Tokens } from '../../common/Tokens';
+import { currentThemePalette } from '../../common/ThemeAppearance';
+import { ThemePalette, Tokens } from '../../common/Tokens';
 import { CoverWatchProgressOverlay, WatchProgressInlineTag } from '../../common/WatchProgressBar';
 import {
   VideoBgmTrack,
@@ -293,6 +294,7 @@ export struct PlayerIntroTabView {
   onIntroScroll: (yOffset: number) => void = () => {};
 
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
@@ -595,14 +597,14 @@ export struct PlayerIntroTabView {
               Text(PrefsStore.formatUpName(this.ownerMid, this.ownerName))
                 .fontSize(Tokens.fsBody)
                 .fontWeight(FontWeight.Bold)
-                .fontColor(Tokens.fg)
+                .fontColor(this.pal.fg)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .width('100%')
               if (this.ownerSubtitle !== '') {
                 Text(this.ownerSubtitle)
                   .fontSize(11.5)
-                  .fontColor(Tokens.dim2)
+                  .fontColor(this.pal.dim2)
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                   .width('100%')
@@ -634,15 +636,15 @@ export struct PlayerIntroTabView {
             .fontWeight(FontWeight.Medium)
             .fontColor(
               (this.isBangumi ? this.bangumiFollowed : this.ownerFollowed)
-                ? Tokens.dim
-                : Tokens.accentInk
+                ? this.pal.dim
+                : this.pal.accentInk
             )
             .padding({ left: 12, right: 12, top: 6, bottom: 6 })
             .borderRadius(Tokens.rPill)
             .backgroundColor(
               (this.isBangumi ? this.bangumiFollowed : this.ownerFollowed)
-                ? Tokens.surface2
-                : Tokens.accent
+                ? this.pal.surface2
+                : this.pal.accent
             )
             .flexShrink(0)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
@@ -659,14 +661,14 @@ export struct PlayerIntroTabView {
             Text(this.title)
               .fontSize(this.isCompactSplit ? 15.5 : Tokens.fsSection)
               .fontWeight(FontWeight.Bold)
-              .fontColor(Tokens.fg)
+              .fontColor(this.pal.fg)
               .lineHeight(this.isCompactSplit ? 21 : 23)
               .maxLines(this.descExpanded ? 6 : 2)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1)
             SymbolGlyph(this.descExpanded ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
               .fontSize(13)
-              .fontColor([Tokens.dim2])
+              .fontColor([this.pal.dim2])
               .margin({ top: 4 })
           }
           .width('100%')
@@ -679,10 +681,10 @@ export struct PlayerIntroTabView {
                   Row({ space: 3 }) {
                     SymbolGlyph($r('sys.symbol.play_circle'))
                       .fontSize(12.5)
-                      .fontColor([Tokens.dim2])
+                      .fontColor([this.pal.dim2])
                     Text(Format.count(this.viewCount) + '播放')
                       .fontSize(12)
-                      .fontColor(Tokens.dim2)
+                      .fontColor(this.pal.dim2)
                       .maxLines(1)
                   }
                   .alignItems(VerticalAlign.Center)
@@ -690,18 +692,18 @@ export struct PlayerIntroTabView {
                   Row({ space: 3 }) {
                     SymbolGlyph($r('sys.symbol.message'))
                       .fontSize(12)
-                      .fontColor([Tokens.accent])
+                      .fontColor([this.pal.accent])
                     Text(Format.count(this.danmakuCount) + '弹幕')
                       .fontSize(12)
-                      .fontColor(Tokens.accent)
+                      .fontColor(this.pal.accent)
                       .maxLines(1)
                     SymbolGlyph($r('sys.symbol.chevron_right'))
                       .fontSize(10)
-                      .fontColor([Tokens.accent])
+                      .fontColor([this.pal.accent])
                   }
                   .padding({ left: 7, right: 6, top: 2, bottom: 2 })
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.accentSoft)
+                  .backgroundColor(this.pal.accentSoft)
                   .alignItems(VerticalAlign.Center)
                   .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                   .onClick(() => {
@@ -755,10 +757,10 @@ export struct PlayerIntroTabView {
                     Row({ space: 4 }) {
                       SymbolGlyph($r('sys.symbol.clock'))
                         .fontSize(11.5)
-                        .fontColor([Tokens.dim2])
+                        .fontColor([this.pal.dim2])
                       Text(Format.pubDateTime(this.pubdate))
                         .fontSize(11.5)
-                        .fontColor(Tokens.dim2)
+                        .fontColor(this.pal.dim2)
                         .maxLines(1)
                     }
                     .alignItems(VerticalAlign.Center)
@@ -788,7 +790,7 @@ export struct PlayerIntroTabView {
           if (this.hasDetail && this.desc !== '') {
             Text(this.desc)
               .fontSize(Tokens.fsCaption)
-              .fontColor(Tokens.dim)
+              .fontColor(this.pal.dim)
               .lineHeight(19)
               .maxLines(this.descExpanded ? 30 : 2)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -861,20 +863,20 @@ export struct PlayerIntroTabView {
               Text('选集（共 ' + this.introPages().length + ' P）')
                 .fontSize(Tokens.fsFoot)
                 .fontWeight(FontWeight.Bold)
-                .fontColor(Tokens.fg)
+                .fontColor(this.pal.fg)
               Blank()
               Row({ space: 2 }) {
                 Text('P' + (Math.max(0, this.activePartIdx()) + 1) + '/' + this.introPages().length + ' 全部')
                   .fontSize(11.5)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.accent)
+                  .fontColor(this.pal.accent)
                 SymbolGlyph($r('sys.symbol.chevron_right'))
                   .fontSize(12.5)
-                  .fontColor([Tokens.accent])
+                  .fontColor([this.pal.accent])
               }
               .padding({ left: 8, right: 6, top: 3, bottom: 3 })
               .borderRadius(Tokens.rPill)
-              .backgroundColor(Tokens.accentSoft)
+              .backgroundColor(this.pal.accentSoft)
               .onClick(() => {
                 this.onOpenEpisodePicker('parts');
               })
@@ -887,13 +889,13 @@ export struct PlayerIntroTabView {
                   Text('P' + item.pt.page + ' ' + item.pt.part)
                     .fontSize(Tokens.fsCaption)
                     .fontWeight(item.active ? FontWeight.Bold : FontWeight.Normal)
-                    .fontColor(item.active ? Tokens.accent : Tokens.fg)
+                    .fontColor(item.active ? this.pal.accent : this.pal.fg)
                     .padding({ left: 12, right: 12, top: 8, bottom: 8 })
                     .borderRadius(Tokens.rMd)
-                    .backgroundColor(item.active ? Tokens.accentSoft : Tokens.surface2)
+                    .backgroundColor(item.active ? this.pal.accentSoft : this.pal.surface2)
                     .border({
                       width: item.active ? 1 : 0,
-                      color: Tokens.accent
+                      color: this.pal.accent
                     })
                     .constraintSize({ maxWidth: 180 })
                     .maxLines(1)
@@ -941,7 +943,7 @@ export struct PlayerIntroTabView {
             Text('视频分段（' + this.introViewPoints().length + ' 节）')
               .fontSize(Tokens.fsFoot)
               .fontWeight(FontWeight.Bold)
-              .fontColor(Tokens.fg)
+              .fontColor(this.pal.fg)
             Scroll() {
               Row({ space: 8 }) {
                 ForEach(this.introViewPoints(), (vp: VideoViewPoint, vIdx: number) => {
@@ -949,17 +951,17 @@ export struct PlayerIntroTabView {
                     Text(Format.duration(vp.fromSec))
                       .fontSize(11)
                       .fontWeight(FontWeight.Bold)
-                      .fontColor(Tokens.accent)
+                      .fontColor(this.pal.accent)
                     Text(vp.content)
                       .fontSize(Tokens.fsCaption)
-                      .fontColor(Tokens.fg)
+                      .fontColor(this.pal.fg)
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
                       .constraintSize({ maxWidth: 160 })
                   }
                   .padding({ left: 10, right: 10, top: 7, bottom: 7 })
                   .borderRadius(Tokens.rMd)
-                  .backgroundColor(Tokens.surface2)
+                  .backgroundColor(this.pal.surface2)
                   .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
                   .onClick(() => {
                     this.onJumpViewPoint(vp);
@@ -982,11 +984,11 @@ export struct PlayerIntroTabView {
             Row({ space: 6 }) {
               SymbolGlyph($r('sys.symbol.list_bullet'))
                 .fontSize(14)
-                .fontColor([Tokens.accent])
+                .fontColor([this.pal.accent])
               Text('视频章节（' + this.introViewPoints().length + ' 节）')
                 .fontSize(Tokens.fsFoot)
                 .fontWeight(FontWeight.Bold)
-                .fontColor(Tokens.fg)
+                .fontColor(this.pal.fg)
               Blank()
               Row({ space: 2 }) {
                 Text(this.activeChapterIdx >= 0
@@ -994,10 +996,10 @@ export struct PlayerIntroTabView {
                   : '全部章节')
                   .fontSize(11.5)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.accent)
+                  .fontColor(this.pal.accent)
                 SymbolGlyph($r('sys.symbol.chevron_right'))
                   .fontSize(12)
-                  .fontColor([Tokens.accent])
+                  .fontColor([this.pal.accent])
               }
               .onClick(() => {
                 this.onOpenEpisodePicker('chapters');
@@ -1017,7 +1019,7 @@ export struct PlayerIntroTabView {
                           .height(66)
                           .borderRadius(Tokens.rSm)
                           .objectFit(ImageFit.Cover)
-                          .backgroundColor(Tokens.surface3)
+                          .backgroundColor(this.pal.surface3)
                         Row({ space: 4 }) {
                           Text(Format.duration(vp.fromSec))
                             .fontSize(10)
@@ -1025,7 +1027,7 @@ export struct PlayerIntroTabView {
                             .fontColor('#FFFFFF')
                             .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
                             .borderRadius(4)
-                            .backgroundColor(vIdx === this.activeChapterIdx ? Tokens.accent : '#B3000000')
+                            .backgroundColor(vIdx === this.activeChapterIdx ? this.pal.accent : '#B3000000')
                           if (vIdx === this.activeChapterIdx) {
                             Text('播放中')
                               .fontSize(9.5)
@@ -1044,15 +1046,15 @@ export struct PlayerIntroTabView {
                       Text(vp.content)
                         .fontSize(11.5)
                         .fontWeight(vIdx === this.activeChapterIdx ? FontWeight.Bold : FontWeight.Normal)
-                        .fontColor(vIdx === this.activeChapterIdx ? Tokens.accent : Tokens.fg)
+                        .fontColor(vIdx === this.activeChapterIdx ? this.pal.accent : this.pal.fg)
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
                         .width(120)
                     }
                     .padding(6)
                     .borderRadius(Tokens.rMd)
-                    .backgroundColor(vIdx === this.activeChapterIdx ? Tokens.accentTintCard : Tokens.surface2)
-                    .border({ width: vIdx === this.activeChapterIdx ? 1 : 0, color: Tokens.accentTintBorder })
+                    .backgroundColor(vIdx === this.activeChapterIdx ? this.pal.accentTintCard : this.pal.surface2)
+                    .border({ width: vIdx === this.activeChapterIdx ? 1 : 0, color: this.pal.accentTintBorder })
                     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                     .onClick(() => {
                       this.onSeekToChapter(vp);
@@ -1062,22 +1064,22 @@ export struct PlayerIntroTabView {
                       Text(Format.duration(vp.fromSec))
                         .fontSize(11)
                         .fontWeight(FontWeight.Bold)
-                        .fontColor(vIdx === this.activeChapterIdx ? Tokens.accentInk : Tokens.accent)
+                        .fontColor(vIdx === this.activeChapterIdx ? this.pal.accentInk : this.pal.accent)
                         .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                         .borderRadius(5)
-                        .backgroundColor(vIdx === this.activeChapterIdx ? Tokens.accent : Tokens.accentSoft)
+                        .backgroundColor(vIdx === this.activeChapterIdx ? this.pal.accent : this.pal.accentSoft)
                       Text(vp.content)
                         .fontSize(Tokens.fsCaption)
                         .fontWeight(vIdx === this.activeChapterIdx ? FontWeight.Bold : FontWeight.Normal)
-                        .fontColor(vIdx === this.activeChapterIdx ? Tokens.accent : Tokens.fg)
+                        .fontColor(vIdx === this.activeChapterIdx ? this.pal.accent : this.pal.fg)
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
                         .constraintSize({ maxWidth: 164 })
                     }
                     .padding({ left: 9, right: 10, top: 7, bottom: 7 })
                     .borderRadius(Tokens.rMd)
-                    .backgroundColor(vIdx === this.activeChapterIdx ? Tokens.accentTintCard : Tokens.surface2)
-                    .border({ width: vIdx === this.activeChapterIdx ? 1 : 0, color: Tokens.accentTintBorder })
+                    .backgroundColor(vIdx === this.activeChapterIdx ? this.pal.accentTintCard : this.pal.surface2)
+                    .border({ width: vIdx === this.activeChapterIdx ? 1 : 0, color: this.pal.accentTintBorder })
                     .alignItems(VerticalAlign.Center)
                     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                     .onClick(() => {
@@ -1104,19 +1106,19 @@ export struct PlayerIntroTabView {
             Row({ space: 8 }) {
               SymbolGlyph($r('sys.symbol.rectangle_stack'))
                 .fontSize(15)
-                .fontColor([Tokens.accent])
+                .fontColor([this.pal.accent])
               Text(this.seasonBadgeText !== '' ? this.seasonBadgeText : (this.isBangumi ? '正片' : '合集'))
                 .fontSize(10)
                 .fontWeight(FontWeight.Bold)
-                .fontColor(Tokens.accentInk)
+                .fontColor(this.pal.accentInk)
                 .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                 .borderRadius(5)
-                .backgroundColor(Tokens.accent)
+                .backgroundColor(this.pal.accent)
                 .flexShrink(0)
               Text(this.seasonTitle !== '' ? this.seasonTitle : '视频合集')
                 .fontSize(Tokens.fsFoot)
                 .fontWeight(FontWeight.Bold)
-                .fontColor(Tokens.fg)
+                .fontColor(this.pal.fg)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .layoutWeight(1)
@@ -1125,17 +1127,17 @@ export struct PlayerIntroTabView {
                   SymbolGlyph(this.episodeSortDesc ? $r('sys.symbol.text_and_arrow_up') : $r('sys.symbol.text_and_arrow_down'))
                     .fontSize(11)
                     .maxFontScale(1.15)
-                    .fontColor([this.episodeSortDesc ? Tokens.accent : Tokens.dim])
+                    .fontColor([this.episodeSortDesc ? this.pal.accent : this.pal.dim])
                   Text(this.episodeSortDesc ? '倒序' : '正序')
                     .fontSize(11)
                     .maxFontScale(1.15)
                     .maxLines(1)
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(this.episodeSortDesc ? Tokens.accent : Tokens.dim)
+                    .fontColor(this.episodeSortDesc ? this.pal.accent : this.pal.dim)
                 }
                 .padding({ left: 7, right: 8, top: 3, bottom: 3 })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(this.episodeSortDesc ? Tokens.accentSoft : Tokens.surface2)
+                .backgroundColor(this.episodeSortDesc ? this.pal.accentSoft : this.pal.surface2)
                 .alignItems(VerticalAlign.Center)
                 .flexShrink(0)
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
@@ -1148,14 +1150,14 @@ export struct PlayerIntroTabView {
                   Text('全部')
                     .fontSize(11)
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(Tokens.accent)
+                    .fontColor(this.pal.accent)
                   SymbolGlyph($r('sys.symbol.chevron_right'))
                     .fontSize(11)
-                    .fontColor([Tokens.accent])
+                    .fontColor([this.pal.accent])
                 }
                 .padding({ left: 7, right: 6, top: 3, bottom: 3 })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(Tokens.accentSoft)
+                .backgroundColor(this.pal.accentSoft)
                 .alignItems(VerticalAlign.Center)
                 .flexShrink(0)
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
@@ -1168,10 +1170,10 @@ export struct PlayerIntroTabView {
                   Text((this.currentSeasonEpIdx + 1) + '/' + this.introSeasonEpisodes().length)
                     .fontSize(11.5)
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(Tokens.accent)
+                    .fontColor(this.pal.accent)
                   SymbolGlyph($r('sys.symbol.chevron_right'))
                     .fontSize(13)
-                    .fontColor([Tokens.accent])
+                    .fontColor([this.pal.accent])
                 }
                 .padding({ left: 2, top: 3, bottom: 3 })
                 .flexShrink(0)
@@ -1181,7 +1183,7 @@ export struct PlayerIntroTabView {
               } else {
                 Text('共 ' + String(this.introSeasonEpisodes().length) + ' 集')
                   .fontSize(11)
-                  .fontColor(Tokens.dim2)
+                  .fontColor(this.pal.dim2)
                   .flexShrink(0)
               }
             }
@@ -1203,28 +1205,28 @@ export struct PlayerIntroTabView {
                     LoadingProgress()
                       .width(12)
                       .height(12)
-                      .color(this.seasonSubscribed ? Tokens.dim : Tokens.accentInk)
+                      .color(this.seasonSubscribed ? this.pal.dim : this.pal.accentInk)
                   } else {
                     SymbolGlyph(this.seasonSubscribed ? $r('sys.symbol.checkmark') : $r('sys.symbol.plus'))
                       .fontSize(11.5)
                       .maxFontScale(1.15)
-                      .fontColor([this.seasonSubscribed ? Tokens.dim : Tokens.accentInk])
+                      .fontColor([this.seasonSubscribed ? this.pal.dim : this.pal.accentInk])
                   }
                   Text(formatSeasonSubscribeLabel(this.seasonSubscribed, this.isCompactSplit))
                     .fontSize(11.5)
                     .maxFontScale(1.15)
                     .maxLines(1)
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(this.seasonSubscribed ? Tokens.dim : Tokens.accentInk)
+                    .fontColor(this.seasonSubscribed ? this.pal.dim : this.pal.accentInk)
                 }
                 .id('player_season_subscribe_btn')
                 .accessibilityText(this.seasonSubscribed ? '取消订阅合集' : '订阅关注合集')
                 .padding({ left: 9, right: 10, top: 4.5, bottom: 4.5 })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(this.seasonSubscribed ? Tokens.surface2 : Tokens.accent)
+                .backgroundColor(this.seasonSubscribed ? this.pal.surface2 : this.pal.accent)
                 .border({
                   width: this.seasonSubscribed ? 0.5 : 0,
-                  color: Tokens.line
+                  color: this.pal.line
                 })
                 .alignItems(VerticalAlign.Center)
                 .flexShrink(0)
@@ -1238,7 +1240,7 @@ export struct PlayerIntroTabView {
                   Text(Format.count(this.seasonFavCount) + '人订阅')
                     .fontSize(11)
                     .maxFontScale(1.15)
-                    .fontColor(Tokens.dim2)
+                    .fontColor(this.pal.dim2)
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                     .flexShrink(1)
@@ -1251,17 +1253,17 @@ export struct PlayerIntroTabView {
                     SymbolGlyph(this.episodeSortDesc ? $r('sys.symbol.text_and_arrow_up') : $r('sys.symbol.text_and_arrow_down'))
                       .fontSize(11)
                       .maxFontScale(1.15)
-                      .fontColor([this.episodeSortDesc ? Tokens.accent : Tokens.dim])
+                      .fontColor([this.episodeSortDesc ? this.pal.accent : this.pal.dim])
                     Text(this.episodeSortDesc ? '倒序' : '正序')
                       .fontSize(11)
                       .maxFontScale(1.15)
                       .maxLines(1)
                       .fontWeight(FontWeight.Medium)
-                      .fontColor(this.episodeSortDesc ? Tokens.accent : Tokens.dim)
+                      .fontColor(this.episodeSortDesc ? this.pal.accent : this.pal.dim)
                   }
                   .padding({ left: 7, right: 8, top: 4, bottom: 4 })
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(this.episodeSortDesc ? Tokens.accentSoft : Tokens.surface2)
+                  .backgroundColor(this.episodeSortDesc ? this.pal.accentSoft : this.pal.surface2)
                   .alignItems(VerticalAlign.Center)
                   .flexShrink(0)
                   .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
@@ -1286,16 +1288,16 @@ export struct PlayerIntroTabView {
                             .width('100%')
                             .height('100%')
                             .objectFit(ImageFit.Cover)
-                            .backgroundColor(Tokens.surface2)
+                            .backgroundColor(this.pal.surface2)
                         } else {
                           Stack({ alignContent: Alignment.Center }) {
                             SymbolGlyph($r('sys.symbol.play_square'))
                               .fontSize(22)
-                              .fontColor([Tokens.dim2])
+                              .fontColor([this.pal.dim2])
                           }
                           .width('100%')
                           .height('100%')
-                          .backgroundColor(Tokens.surface2)
+                          .backgroundColor(this.pal.surface2)
                         }
 
                         Row()
@@ -1313,12 +1315,12 @@ export struct PlayerIntroTabView {
                           .maxFontScale(1.15)
                           .maxLines(1)
                           .fontWeight(FontWeight.Bold)
-                          .fontColor(item.active ? Tokens.accentInk : '#FFFFFF')
+                          .fontColor(item.active ? this.pal.accentInk : '#FFFFFF')
                           .textAlign(TextAlign.Center)
                           .constraintSize({ minWidth: 18 })
                           .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
                           .borderRadius(6)
-                          .backgroundColor(item.active ? Tokens.accent : '#A6000000')
+                          .backgroundColor(item.active ? this.pal.accent : '#A6000000')
                           .margin({ left: 5, top: 5 })
 
                         if (ChargeContentLabel.isEpisodeChargeOnly(item.ep)) {
@@ -1333,7 +1335,7 @@ export struct PlayerIntroTabView {
                             .fontColor('#FFFFFF')
                             .padding({ left: 4, right: 4, top: 1, bottom: 1 })
                             .borderRadius(4)
-                            .backgroundColor(Tokens.accent)
+                            .backgroundColor(this.pal.accent)
                             .position({ right: 5, top: 5 })
                         }
 
@@ -1368,7 +1370,7 @@ export struct PlayerIntroTabView {
                         Text(item.ep.title)
                           .fontSize(11.5)
                           .fontWeight(item.active ? FontWeight.Bold : FontWeight.Normal)
-                          .fontColor(item.active ? Tokens.accent : Tokens.fg)
+                          .fontColor(item.active ? this.pal.accent : this.pal.fg)
                           .maxLines(2)
                           .lineHeight(15.5)
                           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -1383,10 +1385,10 @@ export struct PlayerIntroTabView {
                     .width(138)
                     .borderRadius(Tokens.rMd)
                     .clip(true)
-                    .backgroundColor(item.active ? Tokens.accentSoft : Mat.cardBg(this.hdsOn))
+                    .backgroundColor(item.active ? this.pal.accentSoft : Mat.cardBg(this.hdsOn, this.pal))
                     .border({
                       width: item.active ? 1.5 : 0.5,
-                      color: item.active ? Tokens.accent : Tokens.lineSoft
+                      color: item.active ? this.pal.accent : this.pal.lineSoft
                     })
                     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
                     .onClick(() => {
@@ -1400,17 +1402,17 @@ export struct PlayerIntroTabView {
                           .maxFontScale(1.15)
                           .maxLines(1)
                           .fontWeight(FontWeight.Bold)
-                          .fontColor(item.active ? Tokens.accentInk : Tokens.dim)
+                          .fontColor(item.active ? this.pal.accentInk : this.pal.dim)
                           .textAlign(TextAlign.Center)
                           .constraintSize({ minWidth: 20, minHeight: 20 })
                           .padding({ left: 4, right: 4, top: 2, bottom: 2 })
                           .borderRadius(Tokens.rPill)
-                          .backgroundColor(item.active ? Tokens.accent : Tokens.surface2)
+                          .backgroundColor(item.active ? this.pal.accent : this.pal.surface2)
                           .flexShrink(0)
                         Text(item.ep.title)
                           .fontSize(Tokens.fsCaption)
                           .fontWeight(item.active ? FontWeight.Bold : FontWeight.Normal)
-                          .fontColor(item.active ? Tokens.accent : Tokens.fg)
+                          .fontColor(item.active ? this.pal.accent : this.pal.fg)
                           .maxLines(1)
                           .textOverflow({ overflow: TextOverflow.Ellipsis })
                           .constraintSize({ maxWidth: 168 })
@@ -1424,7 +1426,7 @@ export struct PlayerIntroTabView {
                             .fontColor('#FFFFFF')
                             .padding({ left: 4, right: 4, top: 1, bottom: 1 })
                             .borderRadius(4)
-                            .backgroundColor(Tokens.accent)
+                            .backgroundColor(this.pal.accent)
                             .flexShrink(0)
                         }
                       }
@@ -1440,10 +1442,10 @@ export struct PlayerIntroTabView {
                     }
                     .padding({ left: 8, right: 10, top: 7, bottom: 7 })
                     .borderRadius(Tokens.rSm)
-                    .backgroundColor(item.active ? Tokens.accentSoft : Mat.cardBg(this.hdsOn))
+                    .backgroundColor(item.active ? this.pal.accentSoft : Mat.cardBg(this.hdsOn, this.pal))
                     .border({
                       width: item.active ? 1 : 0.5,
-                      color: item.active ? Tokens.accent : Tokens.lineSoft
+                      color: item.active ? this.pal.accent : this.pal.lineSoft
                     })
                     .alignItems(VerticalAlign.Center)
                     .onClick(() => {
@@ -1475,30 +1477,30 @@ export struct PlayerIntroTabView {
           .width('100%')
           .padding(12)
           .borderRadius(Tokens.rCard)
-          .backgroundColor(Tokens.accentTintCard)
-          .border({ width: 1, color: Tokens.accentTintBorder })
+          .backgroundColor(this.pal.accentTintCard)
+          .border({ width: 1, color: this.pal.accentTintBorder })
           .alignItems(HorizontalAlign.Start)
           } else {
             // 官方精简单行合集横条：不挂载内层横向预览 List，避免左滑进入评论区时误滑合集视频
             Row({ space: this.isCompactSplit ? 6 : 8 }) {
               SymbolGlyph($r('sys.symbol.rectangle_stack'))
                 .fontSize(14.5)
-                .fontColor([Tokens.accent])
+                .fontColor([this.pal.accent])
                 .flexShrink(0)
               Text(resolvePlayerSeasonBadgeText(this.seasonBadgeText, this.isBangumi))
                 .fontSize(10)
                 .maxFontScale(1.15)
                 .maxLines(1)
                 .fontWeight(FontWeight.Bold)
-                .fontColor(Tokens.accentInk)
+                .fontColor(this.pal.accentInk)
                 .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                 .borderRadius(5)
-                .backgroundColor(Tokens.accent)
+                .backgroundColor(this.pal.accent)
                 .flexShrink(0)
               Text(resolvePlayerSeasonDisplayTitle(this.seasonTitle, this.isBangumi))
                 .fontSize(Tokens.fsFoot)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.fg)
+                .fontColor(this.pal.fg)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .layoutWeight(1)
@@ -1515,15 +1517,15 @@ export struct PlayerIntroTabView {
                     .maxFontScale(1.15)
                     .maxLines(1)
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(Tokens.accent)
+                    .fontColor(this.pal.accent)
                   SymbolGlyph($r('sys.symbol.chevron_right'))
                     .fontSize(11)
-                    .fontColor([Tokens.accent])
+                    .fontColor([this.pal.accent])
                 }
                 .id('player_season_compact_all_btn')
                 .padding({ left: 7, right: 6, top: 3, bottom: 3 })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(Tokens.accentSoft)
+                .backgroundColor(this.pal.accentSoft)
                 .alignItems(VerticalAlign.Center)
                 .flexShrink(0)
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
@@ -1541,17 +1543,17 @@ export struct PlayerIntroTabView {
                     SymbolGlyph($r('sys.symbol.list_bullet'))
                       .fontSize(11.5)
                       .maxFontScale(1.15)
-                      .fontColor([Tokens.accent])
+                      .fontColor([this.pal.accent])
                   }
                   Text(formatPlayerSeasonProgressText(this.currentSeasonEpIdx, this.introSeasonEpisodes().length))
                     .fontSize(12)
                     .maxFontScale(1.15)
                     .maxLines(1)
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(Tokens.accent)
+                    .fontColor(this.pal.accent)
                   SymbolGlyph($r('sys.symbol.chevron_right'))
                     .fontSize(12.5)
-                    .fontColor([Tokens.accent])
+                    .fontColor([this.pal.accent])
                 }
                 .alignItems(VerticalAlign.Center)
                 .flexShrink(0)
@@ -1565,28 +1567,28 @@ export struct PlayerIntroTabView {
                     LoadingProgress()
                       .width(12)
                       .height(12)
-                      .color(this.seasonSubscribed ? Tokens.dim : Tokens.accentInk)
+                      .color(this.seasonSubscribed ? this.pal.dim : this.pal.accentInk)
                   } else {
                     SymbolGlyph(this.seasonSubscribed ? $r('sys.symbol.checkmark') : $r('sys.symbol.plus'))
                       .fontSize(11.5)
                       .maxFontScale(1.15)
-                      .fontColor([this.seasonSubscribed ? Tokens.dim : Tokens.accentInk])
+                      .fontColor([this.seasonSubscribed ? this.pal.dim : this.pal.accentInk])
                   }
                   Text(formatSeasonSubscribeLabel(this.seasonSubscribed, true))
                     .fontSize(11.5)
                     .maxFontScale(1.15)
                     .maxLines(1)
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(this.seasonSubscribed ? Tokens.dim : Tokens.accentInk)
+                    .fontColor(this.seasonSubscribed ? this.pal.dim : this.pal.accentInk)
                 }
                 .id('player_season_compact_subscribe_btn')
                 .accessibilityText(this.seasonSubscribed ? '取消订阅合集' : '订阅关注合集')
                 .padding({ left: 8, right: 9, top: 4, bottom: 4 })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(this.seasonSubscribed ? Tokens.surface2 : Tokens.accent)
+                .backgroundColor(this.seasonSubscribed ? this.pal.surface2 : this.pal.accent)
                 .border({
                   width: this.seasonSubscribed ? 0.5 : 0,
-                  color: Tokens.line
+                  color: this.pal.line
                 })
                 .alignItems(VerticalAlign.Center)
                 .flexShrink(0)
@@ -1600,7 +1602,7 @@ export struct PlayerIntroTabView {
                   .fontSize(11.5)
                   .maxFontScale(1.15)
                   .maxLines(1)
-                  .fontColor(Tokens.dim2)
+                  .fontColor(this.pal.dim2)
                   .flexShrink(0)
               }
             }
@@ -1622,8 +1624,8 @@ export struct PlayerIntroTabView {
               bottom: 10
             })
             .borderRadius(Tokens.rMd)
-            .backgroundColor(Tokens.accentTintCard)
-            .border({ width: 0.5, color: Tokens.accentTintBorder })
+            .backgroundColor(this.pal.accentTintCard)
+            .border({ width: 0.5, color: this.pal.accentTintBorder })
             .alignItems(VerticalAlign.Center)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.985 })
             .onClick(() => {
@@ -1649,17 +1651,17 @@ export struct PlayerIntroTabView {
               Row({ space: 4 }) {
                 SymbolGlyph($r('sys.symbol.rectangle_stack'))
                   .fontSize(11.5)
-                  .fontColor([Tokens.accent])
+                  .fontColor([this.pal.accent])
                 Text('合集·系列')
                   .fontSize(11.5)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.accent)
+                  .fontColor(this.pal.accent)
                   .maxLines(1)
               }
               .id('player_up_collections_all_btn')
               .padding({ left: 9, right: 9, top: 5.5, bottom: 5.5 })
               .borderRadius(Tokens.rPill)
-              .backgroundColor(Tokens.accentSoft)
+              .backgroundColor(this.pal.accentSoft)
               .alignItems(VerticalAlign.Center)
               .flexShrink(0)
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
@@ -1673,30 +1675,30 @@ export struct PlayerIntroTabView {
                   if (col.isLiveReplay === true || (col.kind === 'series' && col.title.indexOf('直播回放') >= 0)) {
                     SymbolGlyph($r('sys.symbol.play_video'))
                       .fontSize(11)
-                      .fontColor([Tokens.accent])
+                      .fontColor([this.pal.accent])
                       .flexShrink(0)
                   }
                   Text(col.title)
                     .fontSize(11.5)
                     .fontWeight(col.isLiveReplay === true ? FontWeight.Medium : FontWeight.Normal)
-                    .fontColor(col.isLiveReplay === true ? Tokens.accent : Tokens.fg)
+                    .fontColor(col.isLiveReplay === true ? this.pal.accent : this.pal.fg)
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                     .constraintSize({ maxWidth: 138 })
                   if (col.total > 0) {
                     Text(String(col.total))
                       .fontSize(10)
-                      .fontColor(Tokens.dim2)
+                      .fontColor(this.pal.dim2)
                       .flexShrink(0)
                   }
                 }
                 .id('player_up_col_chip_' + col.kind + '_' + col.id)
                 .padding({ left: 9, right: 9, top: 5.5, bottom: 5.5 })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(col.isLiveReplay === true ? Tokens.accentSoft : Tokens.surface2)
+                .backgroundColor(col.isLiveReplay === true ? this.pal.accentSoft : this.pal.surface2)
                 .border({
                   width: 0.5,
-                  color: col.isLiveReplay === true ? Tokens.accentTintBorder : Tokens.lineSoft
+                  color: col.isLiveReplay === true ? this.pal.accentTintBorder : this.pal.lineSoft
                 })
                 .alignItems(VerticalAlign.Center)
                 .flexShrink(0)
@@ -1724,17 +1726,17 @@ export struct PlayerIntroTabView {
                   .height('100%')
                   .borderRadius(8)
                   .objectFit(ImageFit.Cover)
-                  .backgroundColor(Tokens.surface3)
+                  .backgroundColor(this.pal.surface3)
                 Stack({ alignContent: Alignment.Center }) {
                   SymbolGlyph($r('sys.symbol.music_fill'))
                     .fontSize(8.5)
-                    .fontColor([Tokens.accentInk])
+                    .fontColor([this.pal.accentInk])
                 }
                 .width(14)
                 .height(14)
                 .borderRadius(7)
-                .backgroundColor(Tokens.accent)
-                .border({ width: 1, color: Tokens.surface2 })
+                .backgroundColor(this.pal.accent)
+                .border({ width: 1, color: this.pal.surface2 })
               }
               .width(this.isCompactSplit ? 30 : 34)
               .height(this.isCompactSplit ? 30 : 34)
@@ -1743,12 +1745,12 @@ export struct PlayerIntroTabView {
               Stack({ alignContent: Alignment.Center }) {
                 SymbolGlyph($r('sys.symbol.music_fill'))
                   .fontSize(this.isCompactSplit ? 14 : 15)
-                  .fontColor([Tokens.accent])
+                  .fontColor([this.pal.accent])
               }
               .width(this.isCompactSplit ? 30 : 34)
               .height(this.isCompactSplit ? 30 : 34)
               .borderRadius(8)
-              .backgroundColor(Tokens.accentSoft)
+              .backgroundColor(this.pal.accentSoft)
               .flexShrink(0)
             }
 
@@ -1756,13 +1758,13 @@ export struct PlayerIntroTabView {
               Text(formatBgmEntryLabel(this.introVideoBgmTracks()))
                 .fontSize(this.isCompactSplit ? 12.5 : Tokens.fsCaption)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.fg)
+                .fontColor(this.pal.fg)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .width('100%')
               Text(formatBgmEntrySubtitle(this.introVideoBgmTracks()))
                 .fontSize(11)
-                .fontColor(Tokens.dim2)
+                .fontColor(this.pal.dim2)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .width('100%')
@@ -1779,14 +1781,14 @@ export struct PlayerIntroTabView {
                 .maxFontScale(1.15)
                 .maxLines(1)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.accent)
+                .fontColor(this.pal.accent)
               SymbolGlyph($r('sys.symbol.chevron_right'))
                 .fontSize(11)
-                .fontColor([Tokens.accent])
+                .fontColor([this.pal.accent])
             }
             .padding({ left: 7, right: 6, top: 3.5, bottom: 3.5 })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.accentSoft)
+            .backgroundColor(this.pal.accentSoft)
             .alignItems(VerticalAlign.Center)
             .flexShrink(0)
           }
@@ -1800,8 +1802,8 @@ export struct PlayerIntroTabView {
             bottom: 8
           })
           .borderRadius(Tokens.rMd)
-          .backgroundColor(Tokens.surface2)
-          .border({ width: 0.5, color: Tokens.lineSoft })
+          .backgroundColor(this.pal.surface2)
+          .border({ width: 0.5, color: this.pal.lineSoft })
           .alignItems(VerticalAlign.Center)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.985 })
           .onClick(() => {
@@ -1820,11 +1822,11 @@ export struct PlayerIntroTabView {
               ForEach(this.introVideoTags(), (tag: string) => {
                 Text('# ' + tag)
                   .fontSize(11)
-                  .fontColor(Tokens.dim2)
+                  .fontColor(this.pal.dim2)
                   .padding({ left: 10, right: 10, top: 4, bottom: 4 })
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.surface2)
-                  .border({ width: 0.5, color: Tokens.lineSoft })
+                  .backgroundColor(this.pal.surface2)
+                  .border({ width: 0.5, color: this.pal.lineSoft })
                   .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                   .onClick(() => {
                     Haptics.tap();
@@ -1844,7 +1846,7 @@ export struct PlayerIntroTabView {
           Text('相关推荐')
             .fontSize(Tokens.fsSub)
             .fontWeight(FontWeight.Bold)
-            .fontColor(Tokens.fg)
+            .fontColor(this.pal.fg)
             .width('100%')
             .padding({ top: 4, bottom: 2 })
         }
@@ -1952,6 +1954,7 @@ export struct PlayerRelatedTabView {
   onRelatedScroll: (yOffset: number) => void = () => {};
 
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
 
   private relatedSource: RelatedRowDataSource = new RelatedRowDataSource('rtab_rel_');

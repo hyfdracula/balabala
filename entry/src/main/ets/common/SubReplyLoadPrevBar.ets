@@ -1,6 +1,7 @@
 import { Haptics } from './Haptics';
 import { StorageKeys } from './StorageKeys';
-import { Tokens } from './Tokens';
+import { currentThemePalette } from './ThemeAppearance';
+import { ThemePalette, Tokens } from './Tokens';
 
 /**
  * 锚定楼中楼顶部「查看更早回复」加载横条（复用于播放页、Story、动态详情、专栏详情、消息通知五端）：
@@ -16,23 +17,18 @@ export struct SubReplyLoadPrevBar {
   onLoadPrev: () => void = () => {};
 
   @StorageLink(StorageKeys.THEME_DARK) themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink(StorageKeys.ACCENT_REV) accentRev: number = 0;
 
   private accentColor(): string {
-    const _d: boolean = this.themeDark;
-    const _a: number = this.accentRev;
-    if (_a < 0 && _d) {
-      return Tokens.accent;
-    }
-    return Tokens.accent;
+    return this.pal.accent;
   }
 
   private pillBgColor(): ResourceColor {
-    const _d: boolean = this.themeDark;
     if (this.forceGlass) {
       return this.glassDark ? '#24FFFFFF' : '#99FFFFFF';
     }
-    return _d ? Tokens.accentSoft : Tokens.accentSoft;
+    return this.pal.accentSoft;
   }
 
   private pillBorder(): BorderOptions {

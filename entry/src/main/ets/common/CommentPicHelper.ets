@@ -2,8 +2,10 @@ import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { Format } from './Format';
 import { Haptics } from './Haptics';
 import { HeroTransition } from './HeroTransition';
+import { StorageKeys } from './StorageKeys';
+import { currentThemePalette } from './ThemeAppearance';
 import { Toast } from './Toast';
-import { Tokens } from './Tokens';
+import { ThemePalette } from './Tokens';
 import { UploadedDynPic } from './Types';
 import { BiliUserApi } from '../core/api/BiliUserApi';
 import { BiliHttp } from '../core/net/BiliHttp';
@@ -75,6 +77,7 @@ export struct CommentPicStrip {
   @Prop maxTotal: number = 9;
   onRemove: (idx: number) => void = () => {};
   onAddMore: () => void = () => {};
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
 
   build() {
     if (this.pics.length > 0 || this.uploading) {
@@ -88,7 +91,7 @@ export struct CommentPicStrip {
                 .borderRadius(8)
                 .objectFit(ImageFit.Cover)
                 .orientation(Format.imageOrientation(pic.imgSrc))
-                .backgroundColor(Tokens.surface2)
+                .backgroundColor(this.pal.surface2)
                 .draggable(false)
               Stack({ alignContent: Alignment.Center }) {
                 SymbolGlyph($r('sys.symbol.xmark'))
@@ -111,29 +114,29 @@ export struct CommentPicStrip {
 
           if (this.uploading) {
             Column({ space: 3 }) {
-              LoadingProgress().width(18).height(18).color(Tokens.accent)
-              Text('上传中').fontSize(9.5).fontColor(Tokens.dim2)
+              LoadingProgress().width(18).height(18).color(this.pal.accent)
+              Text('上传中').fontSize(9.5).fontColor(this.pal.dim2)
             }
             .width(60)
             .height(60)
             .borderRadius(8)
-            .backgroundColor(Tokens.surface2)
+            .backgroundColor(this.pal.surface2)
             .justifyContent(FlexAlign.Center)
             .alignItems(HorizontalAlign.Center)
           } else if (this.pics.length < this.maxTotal) {
             Column({ space: 2 }) {
               SymbolGlyph($r('sys.symbol.plus'))
                 .fontSize(16)
-                .fontColor([Tokens.dim])
+                .fontColor([this.pal.dim])
               Text(this.pics.length + '/' + this.maxTotal)
                 .fontSize(9.5)
-                .fontColor(Tokens.dim2)
+                .fontColor(this.pal.dim2)
             }
             .width(60)
             .height(60)
             .borderRadius(8)
-            .backgroundColor(Tokens.surface2)
-            .border({ width: 0.5, color: Tokens.line })
+            .backgroundColor(this.pal.surface2)
+            .border({ width: 0.5, color: this.pal.line })
             .justifyContent(FlexAlign.Center)
             .alignItems(HorizontalAlign.Center)
             .onClick(() => {
@@ -164,6 +167,7 @@ export struct CommentImageStrip {
   @Prop images: string[] = [];
   @Prop thumbSize: number = 76;
   @Prop keyPrefix: string = 'cimg';
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
 
   private readonly heroPrefix: string = HeroTransition.allocId('cimg');
   private readonly stripScroller: Scroller = new Scroller();
@@ -247,7 +251,7 @@ export struct CommentImageStrip {
               .borderRadius(8)
               .objectFit(ImageFit.Cover)
               .orientation(Format.imageOrientation(imgUrl))
-              .backgroundColor(Tokens.surface2)
+              .backgroundColor(this.pal.surface2)
               .draggable(false)
               .onComplete((ev) => {
                 if (ev !== undefined && ev.width > 0 && ev.height > 0) {

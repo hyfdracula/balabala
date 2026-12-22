@@ -31,7 +31,8 @@ import {
 } from '../../common/SubReplyComposerUi';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
-import { Tokens } from '../../common/Tokens';
+import { currentThemePalette } from '../../common/ThemeAppearance';
+import { ThemePalette, Tokens } from '../../common/Tokens';
 import {
   CommentItem,
   CommentJumpLink,
@@ -397,6 +398,7 @@ export struct StoryCommentSheetView {
   private commentScrollRestoreTimer: number = -1;
   private subComposerFocusTimer: number = -1;
   private commentTextSelecting: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
 
   private feedFor(mode: number): StoryCommentSortFeedModel {
     return mode === STORY_COMMENT_SORT_TIME ? this.timeFeed : this.hotFeed;
@@ -773,7 +775,7 @@ export struct StoryCommentSheetView {
 
   private sheetBg(): ResourceColor {
     if (!this.hdsOn) {
-      return Tokens.bg;
+      return this.pal.bg;
     }
     // 叠加于原生 ImmersiveMaterial / Rosen 玻璃之上的校色薄纱：
     // 浅色下防止纯黑视频舞台将玻璃压灰导致深字对比度不足；深色下防止高亮视频画面冲淡次级信息，同时保留动态光感透射。
@@ -782,28 +784,28 @@ export struct StoryCommentSheetView {
 
   private dimColor(): string {
     if (!this.hdsOn) {
-      return Tokens.dim;
+      return this.pal.dim;
     }
     return this.themeDark ? '#C8D0DE' : '#454C59';
   }
 
   private dim2Color(): string {
     if (!this.hdsOn) {
-      return Tokens.dim2;
+      return this.pal.dim2;
     }
     return this.themeDark ? '#B0BCCE' : '#555D6C';
   }
 
   private ctrlBg(): ResourceColor {
     if (!this.hdsOn) {
-      return Tokens.surface2;
+      return this.pal.surface2;
     }
     return this.themeDark ? '#24FFFFFF' : '#9EFFFFFF';
   }
 
   private dividerColor(): ResourceColor {
     if (!this.hdsOn) {
-      return Tokens.lineSoft;
+      return this.pal.lineSoft;
     }
     return this.themeDark ? '#26FFFFFF' : '#240F172A';
   }
@@ -1871,7 +1873,7 @@ export struct StoryCommentSheetView {
             Stack({ alignContent: Alignment.Center }) {
               SymbolGlyph($r('sys.symbol.chevron_left'))
                 .fontSize(16)
-                .fontColor([Tokens.fg])
+                .fontColor([this.pal.fg])
             }
             .width(32)
             .height(32)
@@ -1888,7 +1890,7 @@ export struct StoryCommentSheetView {
             Stack({ alignContent: Alignment.Center }) {
               SymbolGlyph($r('sys.symbol.chevron_left'))
                 .fontSize(16)
-                .fontColor([Tokens.fg])
+                .fontColor([this.pal.fg])
             }
             .width(32)
             .height(32)
@@ -1908,7 +1910,7 @@ export struct StoryCommentSheetView {
               Text('查看对话')
                 .fontSize(Tokens.fsSection)
                 .fontWeight(FontWeight.Bold)
-                .fontColor(Tokens.fg)
+                .fontColor(this.pal.fg)
                 .maxLines(1)
                 .onClick(() => {
                   Haptics.tick();
@@ -1921,7 +1923,7 @@ export struct StoryCommentSheetView {
               Text('回复 @' + PrefsStore.formatUpName(this.subRoot.mid, this.subRoot.uname))
                 .fontSize(Tokens.fsSection)
                 .fontWeight(FontWeight.Bold)
-                .fontColor(Tokens.fg)
+                .fontColor(this.pal.fg)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
               Text('共 ' + Math.max(this.subRoot.replyCount, this.subReplies.length) + ' 条回复')
@@ -1936,11 +1938,11 @@ export struct StoryCommentSheetView {
             Row({ space: 4 }) {
               SymbolGlyph(this.subRoot.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
                 .fontSize(14)
-                .fontColor([this.subRoot.isLiked ? Tokens.accent : this.dimColor()])
+                .fontColor([this.subRoot.isLiked ? this.pal.accent : this.dimColor()])
               Text(this.subRoot.likeCount > 0 ? Format.count(this.subRoot.likeCount) : '赞楼主')
                 .fontSize(11.5)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.subRoot.isLiked ? Tokens.accent : this.dimColor())
+                .fontColor(this.subRoot.isLiked ? this.pal.accent : this.dimColor())
                 .maxLines(1)
             }
             .id('story_sub_header_root_like_btn')
@@ -1948,7 +1950,7 @@ export struct StoryCommentSheetView {
             .height(32)
             .padding({ left: 10, right: 11 })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(this.subRoot.isLiked ? Tokens.accentSoft : this.ctrlBg())
+            .backgroundColor(this.subRoot.isLiked ? this.pal.accentSoft : this.ctrlBg())
             .border(this.subRoot.isLiked ? { width: 0, color: Color.Transparent } : this.glassBorder())
             .alignItems(VerticalAlign.Center)
             .flexShrink(0)
@@ -1963,12 +1965,12 @@ export struct StoryCommentSheetView {
               ? $r('sys.symbol.arrow_down_right_and_arrow_up_left')
               : $r('sys.symbol.arrow_up_left_and_arrow_down_right'))
               .fontSize(14.5)
-              .fontColor([this.expanded ? Tokens.accent : this.dimColor()])
+              .fontColor([this.expanded ? this.pal.accent : this.dimColor()])
           }
           .width(32)
           .height(32)
           .borderRadius(16)
-          .backgroundColor(this.expanded ? Tokens.accentSoft : this.ctrlBg())
+          .backgroundColor(this.expanded ? this.pal.accentSoft : this.ctrlBg())
           .border(this.expanded ? { width: 0, color: Color.Transparent } : this.glassBorder())
           .accessibilityText(this.expanded ? '还原评论区' : '铺满评论区')
           .onClick(() => {
@@ -2020,7 +2022,7 @@ export struct StoryCommentSheetView {
           Column() {
             if (shouldShowSubReplyFullLoading(this.subLoading, this.subReplies.length, this.subRoot !== null, false, this.subReplyShowRoot)) {
           Column() {
-            LoadingProgress().width(28).height(28).color(Tokens.accent)
+            LoadingProgress().width(28).height(28).color(this.pal.accent)
           }
           .layoutWeight(1)
           .width('100%')
@@ -2082,7 +2084,7 @@ export struct StoryCommentSheetView {
             if (this.subReplies.length === 0 && this.subLoading) {
               ListItem() {
                 Column() {
-                  LoadingProgress().width(24).height(24).color(Tokens.accent)
+                  LoadingProgress().width(24).height(24).color(this.pal.accent)
                 }
                 .width('100%')
                 .padding({ top: 28, bottom: 20 })
@@ -2161,7 +2163,7 @@ export struct StoryCommentSheetView {
                               .fontColor('#FFFFFF')
                               .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
                               .borderRadius(4)
-                              .backgroundColor(Tokens.accent)
+                              .backgroundColor(this.pal.accent)
                               .margin({ left: 5 })
                               .flexShrink(0)
                           }
@@ -2171,17 +2173,17 @@ export struct StoryCommentSheetView {
                               .fontColor('#FFFFFF')
                               .padding({ left: 4, right: 4, top: 1, bottom: 1 })
                               .borderRadius(4)
-                              .backgroundColor(Tokens.levelBg)
+                              .backgroundColor(this.pal.levelBg)
                               .margin({ left: 5 })
                               .flexShrink(0)
                           }
                           if (sc.upLiked === true) {
                             Text('UP赞过')
                               .fontSize(9.5)
-                              .fontColor(Tokens.accent)
+                              .fontColor(this.pal.accent)
                               .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                               .borderRadius(4)
-                              .backgroundColor(Tokens.accentSoft)
+                              .backgroundColor(this.pal.accentSoft)
                               .margin({ left: 5 })
                               .flexShrink(0)
                           }
@@ -2196,10 +2198,10 @@ export struct StoryCommentSheetView {
                             Text('定位回复')
                               .fontSize(9.5)
                               .fontWeight(FontWeight.Medium)
-                              .fontColor(Tokens.accent)
+                              .fontColor(this.pal.accent)
                               .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                               .borderRadius(4)
-                              .backgroundColor(Tokens.accentSoft)
+                              .backgroundColor(this.pal.accentSoft)
                               .margin({ left: 5 })
                               .flexShrink(0)
                           }
@@ -2217,7 +2219,7 @@ export struct StoryCommentSheetView {
                       RichEmoteText({
                         content: sc.content,
                         fontSizeVal: Tokens.fsBody,
-                        fontColorVal: Tokens.fg,
+                        fontColorVal: this.pal.fg,
                         lineHeightVal: 20,
                         maxLinesVal: PrefsStore.settings().commentFoldLines > 0 && this.isLongCommentText(sc.content) && !this.isCommentExpanded('ssub_' + sc.rpid)
                           ? PrefsStore.settings().commentFoldLines : 0,
@@ -2247,7 +2249,7 @@ export struct StoryCommentSheetView {
                         Text(this.isCommentExpanded('ssub_' + sc.rpid) ? '收起' : '展开全文')
                           .fontSize(11.5)
                           .fontWeight(FontWeight.Medium)
-                          .fontColor(Tokens.accent)
+                          .fontColor(this.pal.accent)
                           .onClick(() => { this.toggleCommentExpanded('ssub_' + sc.rpid); })
                       }
 
@@ -2275,11 +2277,11 @@ export struct StoryCommentSheetView {
                         Row({ space: 4 }) {
                           SymbolGlyph(sc.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
                             .fontSize(15)
-                            .fontColor([sc.isLiked ? Tokens.accent : this.dim2Color()])
+                            .fontColor([sc.isLiked ? this.pal.accent : this.dim2Color()])
                           Text(sc.likeCount > 0 ? Format.count(sc.likeCount) : '赞')
                             .fontSize(12)
                             .fontWeight(sc.isLiked ? FontWeight.Medium : FontWeight.Normal)
-                            .fontColor(sc.isLiked ? Tokens.accent : this.dim2Color())
+                            .fontColor(sc.isLiked ? this.pal.accent : this.dim2Color())
                         }
                         .constraintSize({ minWidth: 50, minHeight: this.subSpacing().actionMinHeight })
                         .padding({ top: this.subSpacing().actionPadV, bottom: this.subSpacing().actionPadV, left: 8, right: 12 })
@@ -2313,18 +2315,18 @@ export struct StoryCommentSheetView {
                           Row({ space: 3 }) {
                             SymbolGlyph($r('sys.symbol.message'))
                               .fontSize(12)
-                              .fontColor([Tokens.accent])
+                              .fontColor([this.pal.accent])
                             Text('查看对话')
                               .fontSize(11.5)
                               .fontWeight(FontWeight.Medium)
-                              .fontColor(Tokens.accent)
+                              .fontColor(this.pal.accent)
                           }
                           .id('story_sub_view_dialog_btn_' + sc.rpid)
                           .accessibilityText('查看回复对话')
                           .constraintSize({ minHeight: 32 })
                           .padding({ left: 9, right: 9, top: 5, bottom: 5 })
                           .borderRadius(Tokens.rPill)
-                          .backgroundColor(Tokens.accentSoft)
+                          .backgroundColor(this.pal.accentSoft)
                           .alignItems(VerticalAlign.Center)
                           .flexShrink(0)
                           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
@@ -2391,7 +2393,7 @@ export struct StoryCommentSheetView {
                     top: this.subSpacing().padTop,
                     bottom: this.subSpacing().padBottom
                   })
-                  .backgroundColor(this.highlightSubRpid !== '' && sc.rpid === this.highlightSubRpid ? Tokens.accentSoft : Color.Transparent)
+                  .backgroundColor(this.highlightSubRpid !== '' && sc.rpid === this.highlightSubRpid ? this.pal.accentSoft : Color.Transparent)
                   .alignItems(VerticalAlign.Top)
                   .onGestureRecognizerJudgeBegin((_ev: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
                     if (!current.isBuiltIn() && current.getType() === GestureControl.GestureType.LONG_PRESS_GESTURE) {
@@ -2420,7 +2422,7 @@ export struct StoryCommentSheetView {
             ListItem() {
               Row() {
                 if (this.subLoadingMore) {
-                  LoadingProgress().width(18).height(18).color(Tokens.accent)
+                  LoadingProgress().width(18).height(18).color(this.pal.accent)
                 } else if (!this.subHasMore) {
                   Text('已显示全部回复').fontSize(11).fontColor(this.dim2Color())
                 } else {
@@ -2554,7 +2556,7 @@ export struct StoryCommentSheetView {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.bg)
+    .backgroundColor(this.hdsOn ? Color.Transparent : this.pal.bg)
     .border({
       width: { left: this.subLayerStyle().showDividerRim ? 0.5 : 0 },
       color: this.dividerColor()
@@ -2590,7 +2592,7 @@ export struct StoryCommentSheetView {
         Row({ space: 8 }) {
           Text('正在回复 @' + PrefsStore.formatUpName(this.subReplyTarget.mid, this.subReplyTarget.uname))
             .fontSize(11.5)
-            .fontColor(Tokens.accent)
+            .fontColor(this.pal.accent)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1)
@@ -2634,12 +2636,12 @@ export struct StoryCommentSheetView {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.picture_on_square'))
             .fontSize(17)
-            .fontColor([(this.subReplyPics.length > 0 || this.subReplyUploading) ? Tokens.accent : this.dimColor()])
+            .fontColor([(this.subReplyPics.length > 0 || this.subReplyUploading) ? this.pal.accent : this.dimColor()])
         }
         .width(34)
         .height(34)
         .borderRadius(17)
-        .backgroundColor(this.subReplyPics.length > 0 ? Tokens.accentSoft : this.ctrlBg())
+        .backgroundColor(this.subReplyPics.length > 0 ? this.pal.accentSoft : this.ctrlBg())
         .border(this.subReplyPics.length > 0 ? { width: 0, color: Color.Transparent } : this.glassBorder())
         .onClick(() => {
           Haptics.tap();
@@ -2649,13 +2651,13 @@ export struct StoryCommentSheetView {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.face'))
             .fontSize(17)
-            .fontColor([this.subEmoteOpen ? Tokens.accent : this.dimColor()])
+            .fontColor([this.subEmoteOpen ? this.pal.accent : this.dimColor()])
         }
         .id('story_sub_emote_btn')
         .width(34)
         .height(34)
         .borderRadius(17)
-        .backgroundColor(this.subEmoteOpen ? Tokens.accentSoft : this.ctrlBg())
+        .backgroundColor(this.subEmoteOpen ? this.pal.accentSoft : this.ctrlBg())
         .border(this.subEmoteOpen ? { width: 0, color: Color.Transparent } : this.glassBorder())
         .onClick(() => {
           Haptics.tick();
@@ -2674,7 +2676,7 @@ export struct StoryCommentSheetView {
           minHeightVal: 38,
           maxHeightVal: 108,
           fontSizeVal: Tokens.fsBody,
-          fontColorVal: Tokens.fg,
+          fontColorVal: this.pal.fg,
           placeholderColorVal: this.dim2Color(),
           bgColorVal: this.ctrlBg(),
           borderOpts: this.glassBorder(),
@@ -2697,10 +2699,10 @@ export struct StoryCommentSheetView {
         Text('发送')
           .fontSize(Tokens.fsFoot)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.accentInk)
+          .fontColor(this.pal.accentInk)
           .padding({ left: 14, right: 14, top: 9, bottom: 9 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.accent)
+          .backgroundColor(this.pal.accent)
           .id('story_sub_send_btn')
           .onClick(() => { this.submitSubReply(); })
       }
@@ -2732,7 +2734,7 @@ export struct StoryCommentSheetView {
         Text(storyFormatCommentHeaderTitle(this.commentServerTotal, this.activeLoadedCount))
           .fontSize(Tokens.fsSection)
           .fontWeight(FontWeight.Bold)
-          .fontColor(Tokens.fg)
+          .fontColor(this.pal.fg)
 
         Stack({ alignContent: Alignment.Start }) {
           if (this.sortPillMeasured()) {
@@ -2740,7 +2742,7 @@ export struct StoryCommentSheetView {
               .width(this.currentSortPillRect().w)
               .height(this.currentSortPillRect().h)
               .borderRadius(Tokens.rPill)
-              .backgroundColor(Tokens.accentSoft)
+              .backgroundColor(this.pal.accentSoft)
               .translate({ x: this.currentSortPillRect().x })
               .animation(this.sortDragProgress >= 0
                 ? null
@@ -2756,11 +2758,11 @@ export struct StoryCommentSheetView {
               .accessibilityText('按热度排序，支持左右滑动评论区切换')
               .fontSize(11.5)
               .fontWeight(this.visualSortMode() === STORY_COMMENT_SORT_HOT ? FontWeight.Bold : FontWeight.Normal)
-              .fontColor(this.visualSortMode() === STORY_COMMENT_SORT_HOT ? Tokens.accent : this.dim2Color())
+              .fontColor(this.visualSortMode() === STORY_COMMENT_SORT_HOT ? this.pal.accent : this.dim2Color())
               .padding({ left: 8, right: 8, top: 4, bottom: 4 })
               .borderRadius(Tokens.rPill)
               .backgroundColor(!this.sortPillMeasured() && this.visualSortMode() === STORY_COMMENT_SORT_HOT
-                ? Tokens.accentSoft : Color.Transparent)
+                ? this.pal.accentSoft : Color.Transparent)
               .onAreaChange((_o: Area, n: Area) => {
                 const x: number = Number(n.position.x);
                 const w: number = Number(n.width);
@@ -2778,11 +2780,11 @@ export struct StoryCommentSheetView {
               .accessibilityText('按时间排序，支持左右滑动评论区切换')
               .fontSize(11.5)
               .fontWeight(this.visualSortMode() === STORY_COMMENT_SORT_TIME ? FontWeight.Bold : FontWeight.Normal)
-              .fontColor(this.visualSortMode() === STORY_COMMENT_SORT_TIME ? Tokens.accent : this.dim2Color())
+              .fontColor(this.visualSortMode() === STORY_COMMENT_SORT_TIME ? this.pal.accent : this.dim2Color())
               .padding({ left: 8, right: 8, top: 4, bottom: 4 })
               .borderRadius(Tokens.rPill)
               .backgroundColor(!this.sortPillMeasured() && this.visualSortMode() === STORY_COMMENT_SORT_TIME
-                ? Tokens.accentSoft : Color.Transparent)
+                ? this.pal.accentSoft : Color.Transparent)
               .onAreaChange((_o: Area, n: Area) => {
                 const x: number = Number(n.position.x);
                 const w: number = Number(n.width);
@@ -2804,12 +2806,12 @@ export struct StoryCommentSheetView {
             ? $r('sys.symbol.arrow_down_right_and_arrow_up_left')
             : $r('sys.symbol.arrow_up_left_and_arrow_down_right'))
             .fontSize(14.5)
-            .fontColor([this.expanded ? Tokens.accent : this.dimColor()])
+            .fontColor([this.expanded ? this.pal.accent : this.dimColor()])
         }
         .width(32)
         .height(32)
         .borderRadius(16)
-        .backgroundColor(this.expanded ? Tokens.accentSoft : this.ctrlBg())
+        .backgroundColor(this.expanded ? this.pal.accentSoft : this.ctrlBg())
         .border(this.expanded ? { width: 0, color: Color.Transparent } : this.glassBorder())
         .accessibilityText(this.expanded ? '还原评论区' : '铺满评论区')
         .id('story_cmt_expand_btn')
@@ -3060,12 +3062,12 @@ export struct StoryCommentSheetView {
           Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph($r('sys.symbol.picture_on_square'))
               .fontSize(17)
-              .fontColor([(this.commentPics.length > 0 || this.commentUploading) ? Tokens.accent : this.dimColor()])
+              .fontColor([(this.commentPics.length > 0 || this.commentUploading) ? this.pal.accent : this.dimColor()])
           }
           .width(34)
           .height(34)
           .borderRadius(17)
-          .backgroundColor(this.commentPics.length > 0 ? Tokens.accentSoft : this.ctrlBg())
+          .backgroundColor(this.commentPics.length > 0 ? this.pal.accentSoft : this.ctrlBg())
           .border(this.commentPics.length > 0 ? { width: 0, color: Color.Transparent } : this.glassBorder())
           .onClick(() => {
             Haptics.tap();
@@ -3075,13 +3077,13 @@ export struct StoryCommentSheetView {
           Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph($r('sys.symbol.face'))
               .fontSize(17)
-              .fontColor([this.commentEmoteOpen ? Tokens.accent : this.dimColor()])
+              .fontColor([this.commentEmoteOpen ? this.pal.accent : this.dimColor()])
           }
           .id('story_cmt_emote_btn')
           .width(34)
           .height(34)
           .borderRadius(17)
-          .backgroundColor(this.commentEmoteOpen ? Tokens.accentSoft : this.ctrlBg())
+          .backgroundColor(this.commentEmoteOpen ? this.pal.accentSoft : this.ctrlBg())
           .border(this.commentEmoteOpen ? { width: 0, color: Color.Transparent } : this.glassBorder())
           .onClick(() => {
             Haptics.tick();
@@ -3100,7 +3102,7 @@ export struct StoryCommentSheetView {
             minHeightVal: 38,
             maxHeightVal: 108,
             fontSizeVal: Tokens.fsBody,
-            fontColorVal: Tokens.fg,
+            fontColorVal: this.pal.fg,
             placeholderColorVal: this.dim2Color(),
             bgColorVal: this.ctrlBg(),
             borderOpts: this.glassBorder(),
@@ -3122,10 +3124,10 @@ export struct StoryCommentSheetView {
           Text('发送')
             .fontSize(Tokens.fsFoot)
             .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.accentInk)
+            .fontColor(this.pal.accentInk)
             .padding({ left: 14, right: 14, top: 9, bottom: 9 })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.accent)
+            .backgroundColor(this.pal.accent)
             .id('story_cmt_send_btn')
             .onClick(() => { this.submitComment(); })
         }
@@ -3231,6 +3233,7 @@ struct StoryCommentSortPane {
   @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
 
   private readonly copyTapGuard: CommentTapGuardState = createCommentTapGuardState();
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
 
   aboutToDisappear(): void {
     resetCommentTapGuard(this.copyTapGuard);
@@ -3243,14 +3246,14 @@ struct StoryCommentSortPane {
 
   private dimColor(): string {
     if (!this.hdsOn) {
-      return Tokens.dim;
+      return this.pal.dim;
     }
     return this.themeDark ? '#C8D0DE' : '#454C59';
   }
 
   private dim2Color(): string {
     if (!this.hdsOn) {
-      return Tokens.dim2;
+      return this.pal.dim2;
     }
     return this.themeDark ? '#B0BCCE' : '#555D6C';
   }
@@ -3303,7 +3306,7 @@ struct StoryCommentSortPane {
     Column({ space: 0 }) {
       if (this.isPendingInitialLoad()) {
         Column() {
-          LoadingProgress().width(28).height(28).color(Tokens.accent)
+          LoadingProgress().width(28).height(28).color(this.pal.accent)
         }
         .layoutWeight(1)
         .width('100%')
@@ -3321,10 +3324,10 @@ struct StoryCommentSortPane {
             Text('重新加载')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
-              .fontColor(Tokens.accentInk)
+              .fontColor(this.pal.accentInk)
               .padding({ left: 16, right: 16, top: 7, bottom: 7 })
               .borderRadius(Tokens.rPill)
-              .backgroundColor(Tokens.accent)
+              .backgroundColor(this.pal.accent)
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
               .onClick(() => {
                 Haptics.tap();
@@ -3341,10 +3344,10 @@ struct StoryCommentSortPane {
                 Text(this.feed.loadingMore ? '加载中...' : '加载下一页')
                   .fontSize(12)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.accentInk)
+                  .fontColor(this.pal.accentInk)
                   .padding({ left: 14, right: 14, top: 7, bottom: 7 })
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.accent)
+                  .backgroundColor(this.pal.accent)
                   .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                   .onClick(() => {
                     Haptics.tap();
@@ -3354,10 +3357,10 @@ struct StoryCommentSortPane {
               Text('调整筛选')
                 .fontSize(12)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.accent)
+                .fontColor(this.pal.accent)
                 .padding({ left: 14, right: 14, top: 7, bottom: 7 })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(Tokens.accentSoft)
+                .backgroundColor(this.pal.accentSoft)
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                 .onClick(() => {
                   Haptics.tap();
@@ -3370,10 +3373,10 @@ struct StoryCommentSortPane {
               Text('刷新评论')
                 .fontSize(12)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.accent)
+                .fontColor(this.pal.accent)
                 .padding({ left: 14, right: 14, top: 6, bottom: 6 })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(Tokens.accentSoft)
+                .backgroundColor(this.pal.accentSoft)
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                 .onClick(() => {
                   Haptics.tap();
@@ -3433,7 +3436,7 @@ struct StoryCommentSortPane {
                             .fontColor('#FFFFFF')
                             .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
                             .borderRadius(4)
-                            .backgroundColor(Tokens.accent)
+                            .backgroundColor(this.pal.accent)
                             .margin({ left: 5 })
                             .flexShrink(0)
                         }
@@ -3443,27 +3446,27 @@ struct StoryCommentSortPane {
                             .fontColor('#FFFFFF')
                             .padding({ left: 4, right: 4, top: 1, bottom: 1 })
                             .borderRadius(4)
-                            .backgroundColor(Tokens.levelBg)
+                            .backgroundColor(this.pal.levelBg)
                             .margin({ left: 5 })
                             .flexShrink(0)
                         }
                         if (c.isTop) {
                           Text('置顶')
                             .fontSize(9.5)
-                            .fontColor(Tokens.accent)
+                            .fontColor(this.pal.accent)
                             .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                             .borderRadius(4)
-                            .backgroundColor(Tokens.accentSoft)
+                            .backgroundColor(this.pal.accentSoft)
                             .margin({ left: 5 })
                             .flexShrink(0)
                         }
                         if (c.upLiked === true) {
                           Text('UP赞过')
                             .fontSize(9.5)
-                            .fontColor(Tokens.accent)
+                            .fontColor(this.pal.accent)
                             .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                             .borderRadius(4)
-                            .backgroundColor(Tokens.accentSoft)
+                            .backgroundColor(this.pal.accentSoft)
                             .margin({ left: 5 })
                             .flexShrink(0)
                         }
@@ -3488,7 +3491,7 @@ struct StoryCommentSortPane {
                     RichEmoteText({
                       content: c.content,
                       fontSizeVal: Tokens.fsBody,
-                      fontColorVal: Tokens.fg,
+                      fontColorVal: this.pal.fg,
                       lineHeightVal: 20,
                       maxLinesVal: PrefsStore.settings().commentFoldLines > 0 && isLongCommentText(c.content) && !this.isCommentExpanded('sm_' + c.rpid)
                         ? PrefsStore.settings().commentFoldLines : 0,
@@ -3526,7 +3529,7 @@ struct StoryCommentSortPane {
                       Text(this.isCommentExpanded('sm_' + c.rpid) ? '收起' : '展开全文')
                         .fontSize(11.5)
                         .fontWeight(FontWeight.Medium)
-                        .fontColor(Tokens.accent)
+                        .fontColor(this.pal.accent)
                         .onClick(() => { this.onToggleCommentExpanded('sm_' + c.rpid); })
                     }
 
@@ -3553,10 +3556,10 @@ struct StoryCommentSortPane {
                       Row({ space: 4 }) {
                         SymbolGlyph(c.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
                           .fontSize(13.5)
-                          .fontColor([c.isLiked ? Tokens.accent : this.dim2Color()])
+                          .fontColor([c.isLiked ? this.pal.accent : this.dim2Color()])
                         Text(c.likeCount > 0 ? Format.count(c.likeCount) : '赞')
                           .fontSize(11)
-                          .fontColor(c.isLiked ? Tokens.accent : this.dim2Color())
+                          .fontColor(c.isLiked ? this.pal.accent : this.dim2Color())
                       }
                       .padding({ top: 3, bottom: 3, right: 6 })
                       .onClick(() => {
@@ -3706,7 +3709,7 @@ struct StoryCommentSortPane {
           ListItem() {
             Row() {
               if (this.feed.loadingMore) {
-                LoadingProgress().width(18).height(18).color(Tokens.accent)
+                LoadingProgress().width(18).height(18).color(this.pal.accent)
               } else if (!this.feed.hasMore) {
                 Text(!BiliHttp.hasLoginCookie() && this.feed.comments.length <= 5 && this.commentServerTotal > this.feed.comments.length
                   ? '登录后可查看更多评论'

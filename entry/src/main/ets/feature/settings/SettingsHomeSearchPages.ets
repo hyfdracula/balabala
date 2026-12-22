@@ -22,6 +22,10 @@ import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { HomeLayoutCalc } from '../home/VideoCardLayoutHelper';
 import {
+  isDefaultSearchLandingOrder,
+  summarizeSearchLandingOrder
+} from '../search/SearchLandingConfig';
+import {
   OptionSheetContent,
   PickOption,
   SettingsDivider,
@@ -74,15 +78,18 @@ export function summarizeHomeFeed(cfg: AppSettings): string {
 }
 
 export function summarizeSearchPrefs(cfg: AppSettings): string {
-  const hidden: string[] = [];
+  const parts: string[] = [];
+  if (!isDefaultSearchLandingOrder(cfg.searchLandingOrder)) {
+    parts.push(summarizeSearchLandingOrder(cfg.searchLandingOrder));
+  }
   if (cfg.hideSearchDiscover) {
-    hidden.push('关发现');
+    parts.push('关发现');
   }
   if (cfg.hideSearchHot) {
-    hidden.push('关热搜');
+    parts.push('关热搜');
   }
-  if (hidden.length > 0) {
-    return hidden.join(' · ');
+  if (parts.length > 0) {
+    return parts.join(' · ');
   }
   return cfg.searchBtnDirect ? '直达搜索' : '默认';
 }

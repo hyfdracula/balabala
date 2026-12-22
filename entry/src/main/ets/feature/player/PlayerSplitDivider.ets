@@ -1,8 +1,9 @@
 import { Haptics } from '../../common/Haptics';
 import { ANIM_SPEED_BALANCED, Motion } from '../../common/Motion';
 import { StorageKeys } from '../../common/StorageKeys';
+import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
-import { Tokens } from '../../common/Tokens';
+import { ThemePalette, Tokens } from '../../common/Tokens';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import {
   SplitDragStepResult,
@@ -46,6 +47,7 @@ export struct PlayerSplitResizeHandle {
   @Prop hintText: string = '';
   @Prop a11yText: string = '';
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
 
   resolveDragStep: (startStageW: number, deltaX: number, hasLeftDefaultDetent: boolean) => SplitDragStepResult =
     (startStageW: number, _deltaX: number, hasLeftDefaultDetent: boolean): SplitDragStepResult => {
@@ -173,7 +175,7 @@ export struct PlayerSplitResizeHandle {
         Row()
           .width(2)
           .height('100%')
-          .backgroundColor(Tokens.accent)
+          .backgroundColor(this.pal.accent)
           .opacity(this.dragging ? 0.85 : 0.55)
           .position({ x: Math.max(0, Math.round(this.stageWidth) - 1), y: 0 })
           .hitTestBehavior(HitTestMode.None)
@@ -192,7 +194,7 @@ export struct PlayerSplitResizeHandle {
               Text('默认')
                 .fontSize(10.5)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.accent)
+                .fontColor(this.pal.accent)
                 .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                 .borderRadius(Tokens.rPill)
                 .backgroundColor('#29FFFFFF')
@@ -225,7 +227,7 @@ export struct PlayerSplitResizeHandle {
             .width(this.isActiveVisual() ? 3.5 : 3)
             .height(this.isActiveVisual() ? 24 : 18)
             .borderRadius(2)
-            .backgroundColor(this.isActiveVisual() ? Tokens.accent : '#E6FFFFFF')
+            .backgroundColor(this.isActiveVisual() ? this.pal.accent : '#E6FFFFFF')
         }
         .width(this.isActiveVisual() ? 18 : 14)
         .height(this.isActiveVisual() ? 62 : 50)
@@ -236,7 +238,7 @@ export struct PlayerSplitResizeHandle {
         .border({
           width: this.isActiveVisual() ? 1.25 : 0.75,
           color: this.isActiveVisual()
-            ? Tokens.accent
+            ? this.pal.accent
             : (this.themeDark ? '#42FFFFFF' : '#2EFFFFFF')
         })
         .shadow({

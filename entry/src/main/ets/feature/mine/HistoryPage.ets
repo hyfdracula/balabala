@@ -15,8 +15,9 @@ import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { StorageKeys } from '../../common/StorageKeys';
+import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
-import { Tokens } from '../../common/Tokens';
+import { ThemePalette, Tokens } from '../../common/Tokens';
 import { VideoCardItem } from '../../common/Types';
 import {
   BiliUserApi,
@@ -36,14 +37,19 @@ import {
   HISTORY_LOCAL_MERGE_WINDOW_SEC,
   HistoryEmptyActionKind,
   HistoryEmptyGuide,
+  HistoryMutationPlan,
+  historyEffectiveWatchTs,
   historyItemKey,
   HistoryReturnSyncAction,
   HistoryReturnSyncPlan,
   historyRowStableKey,
   mergeCloudHistoryWithRecentLocal,
   resolveHistoryEmptyGuide,
+  resolveHistoryMutationPlan,
   resolveHistoryReturnSyncPlan,
-  resolveHistoryVisibleTickAction
+  resolveHistoryVisibleTickAction,
+  selectLocalHistoryForTab,
+  shouldUseLocalHistorySource
 } from './HistoryHelpers';
 import { mergeLocalWatchProgressCards, pushVideoFromCard } from './MineNavHelper';
 
@@ -78,6 +84,7 @@ export struct HistoryPage {
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
@@ -114,6 +121,7 @@ export struct HistoryPage {
   @State private hdrEntered: boolean = true;
   @State private incognitoMode: boolean = PrefsStore.settings().incognitoMode;
   @State private loggedIn: boolean = BiliHttp.hasLoginCookie();
+  @State private localOnly: boolean = PrefsStore.loadHistoryLocalOnly();
 
   private allItems: VideoCardItem[] = [];
   private archiveItems: VideoCardItem[] = [];
@@ -164,6 +172,7 @@ export struct HistoryPage {
     this.pageVisible = true;
     this.incognitoMode = PrefsStore.settings().incognitoMode;
     this.loggedIn = BiliHttp.hasLoginCookie();
+    this.localOnly = PrefsStore.loadHistoryLocalOnly();
     this.searchRowVisible = PrefsStore.loadLocalHistory().length > 0;
     if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
       this.hdrEntered = false;
@@ -591,19 +600,59 @@ export struct HistoryPage {
     }
   }
 
+  private mutationPlan(): HistoryMutationPlan {
+    return resolveHistoryMutationPlan(this.loggedIn, this.localOnly);
+  }
+
+  private setLocalOnlyMode(next: boolean, showToast: boolean = true): void {
+    if (next === this.localOnly) {
+      return;
+    }
+    this.localOnly = next;
+    PrefsStore.saveHistoryLocalOnly(next);
+    this.liveStatusRefreshSeq += 1;
+    this.liveStatusRefreshing = false;
+    this.lastLiveStatusRefreshMs = 0;
+    for (let i = 0; i < HISTORY_FILTER_TABS.length; i++) {
+      const id: string = HISTORY_FILTER_TABS[i].id;
+      this.tabLoadSeq[id] = (this.tabLoadSeq[id] ?? 0) + 1;
+      this.tabLoaded[id] = false;
+      this.tabNextMax[id] = 0;
+      this.tabNextViewAt[id] = 0;
+      this.tabNextBusiness[id] = '';
+      this.tabLastAutoLoadMs[id] = 0;
+      this.setItemsOf(id, []);
+      this.setHasMoreOf(id, false);
+      this.setLoadingMoreOf(id, false);
+      this.setLoadingOf(id, false);
+    }
+    this.syncSearchRowVisible();
+    if (showToast) {
+      Haptics.tick();
+      if (next) {
+        Toast.info(this.loggedIn ? '已切换为仅查看本机记录' : '已固定仅查看本机记录');
+      } else {
+        Toast.info(this.loggedIn ? '已切换为全部历史（云端与本机）' : '已切回全部历史（登录后可同步云端）');
+      }
+    }
+    void this.loadTab(this.historyTab, true, next && this.historyTab !== 'live');
+  }
+
   private historyKeyOf(it: VideoCardItem): string {
     return historyItemKey(it);
   }
 
-  private localHistoryForTab(tab: string): VideoCardItem[] {
-    const allLocal: VideoCardItem[] = PrefsStore.loadLocalHistory();
-    if (tab === 'live') {
-      return allLocal.filter((v: VideoCardItem) => v.isLive);
+  private localHistoryForTab(tab: string, applyDeleteGuard: boolean = false): VideoCardItem[] {
+    if (applyDeleteGuard) {
+      const nowMs: number = Date.now();
+      return selectLocalHistoryForTab(
+        PrefsStore.loadLocalHistory(),
+        tab,
+        this.activeDeletedKeys(nowMs),
+        nowMs < this.clearedAllUntilMs
+      );
     }
-    if (tab === 'archive') {
-      return allLocal.filter((v: VideoCardItem) => !v.isLive);
-    }
-    return allLocal;
+    return selectLocalHistoryForTab(PrefsStore.loadLocalHistory(), tab);
   }
 
   private mergeFirstPageWithLocal(cloudItems: VideoCardItem[], tab: string, cloudOk: boolean): VideoCardItem[] {
@@ -654,7 +703,7 @@ export struct HistoryPage {
       if (aLive !== bLive) {
         return bLive - aLive;
       }
-      const timeDiff: number = (b.item.pubdate ?? 0) - (a.item.pubdate ?? 0);
+      const timeDiff: number = historyEffectiveWatchTs(b.item) - historyEffectiveWatchTs(a.item);
       if (timeDiff !== 0) {
         return timeDiff;
       }
@@ -714,7 +763,8 @@ export struct HistoryPage {
             width: cur.width, height: cur.height,
             isChargeOnly: cur.isChargeOnly,
             historyBusiness: cur.historyBusiness,
-            liveStatus: fallbackStatus
+            liveStatus: fallbackStatus,
+            localWatchedAtSec: cur.localWatchedAtSec
           });
         }
         continue;
@@ -756,7 +806,8 @@ export struct HistoryPage {
         height: cur.height,
         isChargeOnly: cur.isChargeOnly,
         historyBusiness: cur.historyBusiness !== undefined && cur.historyBusiness !== '' ? cur.historyBusiness : 'live',
-        liveStatus: st
+        liveStatus: st,
+        localWatchedAtSec: cur.localWatchedAtSec
       });
     }
     return out;
@@ -870,7 +921,8 @@ export struct HistoryPage {
       this.setLoadingMoreOf(tab, true);
     }
     let nextItems: VideoCardItem[] = [];
-    if (BiliHttp.hasLoginCookie()) {
+    const useLocalOnlySource: boolean = shouldUseLocalHistorySource(BiliHttp.hasLoginCookie(), this.localOnly);
+    if (!useLocalOnlySource) {
       const merged: VideoCardItem[] = reset ? [] : this.itemsOf(tab).slice();
       const seen: Set<string> = new Set<string>();
       for (let i = 0; i < merged.length; i++) {
@@ -916,11 +968,7 @@ export struct HistoryPage {
       this.setHasMoreOf(tab, hasMoreNow);
       nextItems = reset ? this.mergeFirstPageWithLocal(merged, tab, anyCloudOk) : merged;
     } else {
-      const nowMs: number = Date.now();
-      const deletedSet: Set<string> = this.activeDeletedKeys(nowMs);
-      nextItems = nowMs < this.clearedAllUntilMs
-        ? []
-        : this.localHistoryForTab(tab).filter((v: VideoCardItem) => !deletedSet.has(this.historyKeyOf(v)));
+      nextItems = this.localHistoryForTab(tab, !this.localOnly);
       this.setHasMoreOf(tab, false);
     }
 
@@ -981,11 +1029,16 @@ export struct HistoryPage {
   }
 
   private deleteOne(item: VideoCardItem): void {
+    const plan: HistoryMutationPlan = this.mutationPlan();
     Haptics.soft();
     const targetKey: string = this.historyKeyOf(item);
-    this.deletedKeyUntilMs.set(targetKey, Date.now() + HISTORY_DELETE_GUARD_MS);
+    if (plan.useCloudGuard) {
+      this.deletedKeyUntilMs.set(targetKey, Date.now() + HISTORY_DELETE_GUARD_MS);
+    }
     PrefsStore.deleteLocalHistoryEntry(item);
-    WatchProgressSync.onHistoryItemDeleted(item.bvid, item.epId ?? 0);
+    if (plan.useCloudGuard) {
+      WatchProgressSync.onHistoryItemDeleted(item.bvid, item.epId ?? 0);
+    }
     this.setItemsOf('all', this.allItems.filter((v: VideoCardItem) => this.historyKeyOf(v) !== targetKey));
     this.setItemsOf('archive', this.archiveItems.filter((v: VideoCardItem) => this.historyKeyOf(v) !== targetKey));
     this.setItemsOf('live', this.liveItems.filter((v: VideoCardItem) => this.historyKeyOf(v) !== targetKey));
@@ -997,15 +1050,16 @@ export struct HistoryPage {
       ? (item.roomId > 0 ? item.roomId : item.aid)
       : (biz === 'pgc' && (item.seasonId ?? 0) > 0 ? (item.seasonId ?? item.aid) : item.aid);
     this.emitSelfHistoryTick();
-    if (BiliHttp.hasLoginCookie() && oid > 0) {
+    if (plan.affectCloud && oid > 0) {
       void BiliUserApi.deleteHistoryItem(oid, biz).then(() => {
         this.emitSelfHistoryTick();
       });
     }
-    Toast.ok('已删除该条历史');
+    Toast.ok(plan.deleteToast);
   }
 
   private clearAll(): void {
+    const plan: HistoryMutationPlan = this.mutationPlan();
     Haptics.warn();
     this.cancelSearchDebounce();
     this.imeComposing = false;
@@ -1020,10 +1074,14 @@ export struct HistoryPage {
     this.tabLoadSeq['all'] = (this.tabLoadSeq['all'] ?? 0) + 1;
     this.tabLoadSeq['archive'] = (this.tabLoadSeq['archive'] ?? 0) + 1;
     this.tabLoadSeq['live'] = (this.tabLoadSeq['live'] ?? 0) + 1;
-    this.clearedAllUntilMs = Date.now() + HISTORY_DELETE_GUARD_MS;
-    this.deletedKeyUntilMs.clear();
+    if (plan.useCloudGuard) {
+      this.clearedAllUntilMs = Date.now() + HISTORY_DELETE_GUARD_MS;
+      this.deletedKeyUntilMs.clear();
+    }
     PrefsStore.clearLocalHistory();
-    WatchProgressSync.onHistoryCleared();
+    if (plan.useCloudGuard) {
+      WatchProgressSync.onHistoryCleared();
+    }
     this.setItemsOf('all', []);
     this.setItemsOf('archive', []);
     this.setItemsOf('live', []);
@@ -1035,12 +1093,12 @@ export struct HistoryPage {
     this.liveLoadingMore = false;
     this.syncSearchRowVisible();
     this.emitSelfHistoryTick();
-    if (BiliHttp.hasLoginCookie()) {
+    if (plan.affectCloud) {
       void BiliUserApi.clearHistory().then(() => {
         this.emitSelfHistoryTick();
       });
     }
-    Toast.ok('已清空观看历史');
+    Toast.ok(plan.clearToast);
   }
 
   private emptyGuideOf(tab: string): HistoryEmptyGuide {
@@ -1049,7 +1107,8 @@ export struct HistoryPage {
       this.totalCountOf(tab),
       this.appliedKeyword.trim() !== '',
       this.incognitoMode,
-      this.loggedIn
+      this.loggedIn,
+      this.localOnly
     );
   }
 
@@ -1080,6 +1139,10 @@ export struct HistoryPage {
     }
     if (kind === 'open_login') {
       this.stack.pushPathByName('login', null);
+      return;
+    }
+    if (kind === 'disable_local_only') {
+      this.setLocalOnlyMode(false, true);
       return;
     }
     if (kind === 'open_story_settings') {
@@ -1176,7 +1239,7 @@ export struct HistoryPage {
   }
 
   private historyTitlePillMaxW(): number {
-    const rightReserve: number = this.hasAnyItems() ? 92 : 12;
+    const rightReserve: number = this.hasAnyItems() ? (this.localOnly ? 116 : 92) : 12;
     const pad: number = resolvePagePad(this.winWidthVp);
     return Math.max(132, this.winWidthVp - pad * 2 - 40 - 10 - rightReserve);
   }
@@ -1185,26 +1248,28 @@ export struct HistoryPage {
   historyLoadMoreFooter(tab: string) {
     Row({ space: 8 }) {
       if (this.loadingMoreOf(tab)) {
-        LoadingProgress().width(18).height(18).color(Tokens.accent)
+        LoadingProgress().width(18).height(18).color(this.pal.accent)
         Text('正在加载更早记录...')
           .fontSize(Tokens.fsCaption)
-          .fontColor(Tokens.dim2)
+          .fontColor(this.pal.dim2)
       } else if (this.hasMoreOf(tab)) {
         Text(this.appliedKeyword !== '' ? '加载更早记录继续筛选' : '加载更早记录')
           .fontSize(Tokens.fsCaption)
-          .fontColor(Tokens.dim)
+          .fontColor(this.pal.dim)
           .padding({ left: 16, right: 16, top: 8, bottom: 8 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.surface2)
+          .backgroundColor(this.pal.surface2)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
           .onClick(() => {
             Haptics.tap();
             void this.loadTab(tab, false);
           })
       } else if (this.visibleCountOf(tab) > 0) {
-        Text('已展示全部 ' + this.visibleCountOf(tab) + ' 条记录')
+        Text(this.localOnly
+          ? ('已展示全部 ' + this.visibleCountOf(tab) + ' 条本机记录')
+          : ('已展示全部 ' + this.visibleCountOf(tab) + ' 条记录'))
           .fontSize(Tokens.fsCaption)
-          .fontColor(Tokens.dim2)
+          .fontColor(this.pal.dim2)
       }
     }
     .width('100%')
@@ -1220,7 +1285,7 @@ export struct HistoryPage {
         .width(6)
         .height(6)
         .borderRadius(3)
-        .backgroundColor(this.liveNowVisibleCount > 0 ? Tokens.accent : Tokens.dim2)
+        .backgroundColor(this.liveNowVisibleCount > 0 ? this.pal.accent : this.pal.dim2)
       Text(
         this.liveNowVisibleCount > 0
           ? ('正在直播 ' + this.liveNowVisibleCount + ' · 已置顶排列')
@@ -1228,7 +1293,7 @@ export struct HistoryPage {
       )
         .fontSize(11.5)
         .fontWeight(FontWeight.Medium)
-        .fontColor(this.liveNowVisibleCount > 0 ? Tokens.fg : Tokens.dim2)
+        .fontColor(this.liveNowVisibleCount > 0 ? this.pal.fg : this.pal.dim2)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .layoutWeight(1)
@@ -1236,15 +1301,15 @@ export struct HistoryPage {
       Row({ space: 4 }) {
         SymbolGlyph($r('sys.symbol.arrow_clockwise'))
           .fontSize(11.5)
-          .fontColor([this.liveStatusRefreshing ? Tokens.dim2 : Tokens.accent])
+          .fontColor([this.liveStatusRefreshing ? this.pal.dim2 : this.pal.accent])
         Text(this.liveStatusRefreshing ? '刷新中' : '刷新状态')
           .fontSize(11)
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.liveStatusRefreshing ? Tokens.dim2 : Tokens.accent)
+          .fontColor(this.liveStatusRefreshing ? this.pal.dim2 : this.pal.accent)
       }
       .padding({ left: 8, right: 8, top: 4, bottom: 4 })
       .borderRadius(Tokens.rPill)
-      .backgroundColor(Tokens.accentSoft)
+      .backgroundColor(this.pal.accentSoft)
       .flexShrink(0)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
       .onClick(() => {
@@ -1264,7 +1329,7 @@ export struct HistoryPage {
     Column() {
       if (this.loadingOf(tab)) {
         Column() {
-          LoadingProgress().width(32).height(32).color(Tokens.accent)
+          LoadingProgress().width(32).height(32).color(this.pal.accent)
         }
         .width('100%')
         .height('100%')
@@ -1288,15 +1353,15 @@ export struct HistoryPage {
               Text(this.emptyGuideOf(tab).secondaryLabel)
                 .fontSize(Tokens.fsCaption)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.accent)
+                .fontColor(this.pal.accent)
               SymbolGlyph($r('sys.symbol.chevron_right'))
                 .fontSize(12)
-                .fontColor([Tokens.accent])
+                .fontColor([this.pal.accent])
             }
             .id('history_empty_secondary_' + tab)
             .padding({ left: 14, right: 12, top: 7, bottom: 7 })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.accentSoft)
+            .backgroundColor(this.pal.accentSoft)
             .margin({ top: -46 })
             .alignItems(VerticalAlign.Center)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
@@ -1385,6 +1450,52 @@ export struct HistoryPage {
   }
 
   @Builder
+  localOnlyFilterPill() {
+    Row({ space: 4 }) {
+      SymbolGlyph(this.localOnly ? $r('sys.symbol.checkmark_circle_fill') : $r('sys.symbol.funnel'))
+        .fontSize(this.localOnly ? 13 : 12.5)
+        .maxFontScale(1.15)
+        .fontColor([this.localOnly
+          ? this.pal.accentInk
+          : Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+      Text('仅本机')
+        .fontSize(Tokens.fsCaption)
+        .maxFontScale(1.15)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.localOnly
+          ? this.pal.accentInk
+          : Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+        .maxLines(1)
+    }
+    .id('history_local_only_btn')
+    .height(36)
+    .padding({ left: this.localOnly ? 10 : 11, right: 12 })
+    .borderRadius(Tokens.rPill)
+    .backgroundColor(this.localOnly
+      ? this.pal.accent
+      : Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+    .backgroundEffect(this.localOnly
+      ? undefined
+      : Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+    .border(this.localOnly
+      ? { width: 0, color: Color.Transparent }
+      : Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+    .shadow(this.localOnly
+      ? (Motion.isFlagship(this.motionMode)
+        ? { radius: 10, color: this.pal.accentGlow, offsetY: 2 }
+        : Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+      : Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+    .systemMaterial(Mat.capsule(this.localOnly ? false : this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+    .alignItems(VerticalAlign.Center)
+    .flexShrink(0)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+    .accessibilityText(this.localOnly ? '仅查看本机记录，已开启，点击切回全部历史' : '仅查看本机记录，点击开启')
+    .onClick(() => {
+      this.setLocalOnlyMode(!this.localOnly, true);
+    })
+  }
+
+  @Builder
   pageTopBar() {
     Stack({ alignContent: Alignment.Top }) {
       if (this.topBarMaskStyle !== 'none') {
@@ -1419,7 +1530,8 @@ export struct HistoryPage {
           Row() {
             FloatingTitlePill({
               title: '观看历史',
-              subtitle: '',
+              subtitle: this.localOnly ? '仅本机记录' : '',
+              dotColor: this.localOnly ? this.pal.accent : '',
               maxWidthVp: this.historyTitlePillMaxW()
             })
           }
@@ -1437,14 +1549,15 @@ export struct HistoryPage {
                 SymbolGlyph($r('sys.symbol.trash'))
                   .fontSize(13)
                   .maxFontScale(1.15)
-                  .fontColor([Tokens.err])
-                Text('清空')
+                  .fontColor([this.pal.err])
+                Text(this.mutationPlan().clearButtonLabel)
                   .fontSize(Tokens.fsFoot)
                   .maxFontScale(1.15)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.err)
+                  .fontColor(this.pal.err)
                   .maxLines(1)
               }
+              .id('history_clear_btn')
               .height(40)
               .padding({ left: 13, right: 14 })
               .borderRadius(Tokens.rPill)
@@ -1455,7 +1568,7 @@ export struct HistoryPage {
               .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
               .alignItems(VerticalAlign.Center)
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-              .accessibilityText('清空观看历史')
+              .accessibilityText(this.mutationPlan().clearAccessibilityText)
               .onClick(() => {
                 this.clearAll();
               })
@@ -1470,8 +1583,8 @@ export struct HistoryPage {
         .hitTestBehavior(HitTestMode.Transparent)
         .alignItems(VerticalAlign.Center)
 
-        // 第二行：全部 / 视频 / 直播 悬浮液态玻璃分段胶囊（对齐首页与搜索页原生沉浸光感）
-        Row() {
+        // 第二行：左侧全部/视频/直播悬浮液态玻璃分段胶囊 + 右侧「仅本机」来源筛选胶囊（正交组合，零额外顶栏高度）
+        Row({ space: 8 }) {
           SlidingSegment({
             options: HISTORY_FILTER_TABS,
             selected: this.historyTab,
@@ -1483,8 +1596,14 @@ export struct HistoryPage {
               this.selectTabById(id);
             }
           })
+
+          Blank()
+            .hitTestBehavior(HitTestMode.None)
+
+          this.localOnlyFilterPill()
         }
         .width('100%')
+        .alignItems(VerticalAlign.Center)
         .hitTestBehavior(HitTestMode.Transparent)
 
         // 第三行：悬浮液态玻璃历史搜索胶囊
@@ -1542,10 +1661,10 @@ export struct HistoryPage {
               Text('搜索')
                 .fontSize(Tokens.fsCaption)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                .fontColor(this.pal.accent)
                 .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(this.accentRev >= 0 ? Tokens.accentSoft : Tokens.accentSoft)
+                .backgroundColor(this.pal.accentSoft)
                 .flexShrink(0)
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                 .onClick(() => {
@@ -1665,7 +1784,7 @@ export struct HistoryPage {
       })
       .width('100%')
       .height('100%')
-      .backgroundColor(Tokens.bg)
+      .backgroundColor(this.pal.bg)
     }
     .title(
       { builder: () => { this.pageTopBar(); }, height: this.historyTitleH() },
@@ -1673,7 +1792,7 @@ export struct HistoryPage {
     )
     .hideBackButton(true)
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
-    .backgroundColor(Tokens.bg)
+    .backgroundColor(this.pal.bg)
     .onShown(() => {
       this.pageVisible = true;
       this.incognitoMode = PrefsStore.settings().incognitoMode;

@@ -227,13 +227,39 @@ export function isVpeResolutionEligible(videoW: number, videoH: number): boolean
     videoH <= VPE_SDR2HDR_MAX_EDGE;
 }
 
+/**
+ * 判断当前视频舞台是否处于活跃 HDR / 广色域升转输出态，需绕开视频上方实时模糊与 ImmersiveMaterial：
+ * - OpenHarmony RenderService 的 `RSUniHwcVisitor::IsHveBlurFilterEnabled()` 对任意非 `NO_HDR` 视频图层直接返回 false；
+ *   一旦视频上方叠加 `backgroundEffect` 或 `systemMaterial(ImmersiveMaterial)` 即触发 `DISABLED_BY_FLITER_RECT`，
+ *   迫使 4K/60fps HDR 视频退出 HWC 硬件直通并退化为全帧 GPU UniRender 色彩转换合成；
+ * - 仅在活跃 HDR / AI-HDR / VPE BT.2020 输出期回退为高对比半透暗底（零模糊采样），SDR 播放保持原有沉浸光感视觉不变。
+ */
+export function shouldBypassVideoStageBlurForHdr(
+  nativeHdrActive: boolean,
+  effectiveColorMode: string
+): boolean {
+  return nativeHdrActive ||
+    effectiveColorMode === 'native_hdr' ||
+    effectiveColorMode === SDR_FULL_COLOR_AI_HDR ||
+    effectiveColorMode === SDR_FULL_COLOR_VPE_BT2020;
+}
+
+/**
+ * 决策当前视频舞台的色彩增强与 HDR 亮度方案：
+ * - 自绘制 `XComponent(SURFACE)`（AVPlayer 硬解 / 硬件 VPE）由 RenderService 直接从视频 SurfaceBuffer 读取
+ *   BT.2020 PQ/HLG 色彩空间与 HDR 元数据走 HWC 硬件直通（`UpdateColorSpaceWithMetadata`），无需将 App 主窗口提升为
+ *   `window.ColorSpace.WIDE_GAMUT`；
+ * - 历史对主窗口调用 `WIDE_GAMUT`（DISPLAY_P3）会触发 RenderService `EnablescRGBForP3AndUiFirst` / `NeedBackToFP16`，
+ *   导致每次弹幕/进度条等 UI 重绘均强制分配全屏 64-bit `RGBA_F16` 离屏缓冲并执行双 Pass GPU 合成，使 HDR 播放 GPU 占用翻倍；
+ * - 因此所有自绘制视频舞台路径统一返回 `wantWideGamut: false`，同时完整保留 `hdrBrightness(1.0, hdrType)` 峰值提亮与原生广色域输出。
+ */
 export function resolvePureColorPlan(input: PureColorPlanInput): PureColorPlan {
   if (input.audioOnly || input.vrActive) {
     return {
       surfaceKind: 'direct',
       hdrBrightness: input.nativeHdrActive ? 1.0 : 0.0,
       hdrKind: 'default',
-      wantWideGamut: input.nativeHdrActive,
+      wantWideGamut: false,
       effectiveMode: input.nativeHdrActive ? 'native_hdr' : SDR_FULL_COLOR_OFF
     };
   }
@@ -242,7 +268,7 @@ export function resolvePureColorPlan(input: PureColorPlanInput): PureColorPlan {
       surfaceKind: 'direct',
       hdrBrightness: 1.0,
       hdrKind: 'default',
-      wantWideGamut: true,
+      wantWideGamut: false,
       effectiveMode: 'native_hdr'
     };
   }
@@ -255,7 +281,7 @@ export function resolvePureColorPlan(input: PureColorPlanInput): PureColorPlan {
         surfaceKind: 'direct',
         hdrBrightness: 1.0,
         hdrKind: 'aihdr',
-        wantWideGamut: true,
+        wantWideGamut: false,
         effectiveMode: SDR_FULL_COLOR_AI_HDR
       };
     }
@@ -274,7 +300,7 @@ export function resolvePureColorPlan(input: PureColorPlanInput): PureColorPlan {
         surfaceKind: 'vpe',
         hdrBrightness: 1.0,
         hdrKind: 'default',
-        wantWideGamut: true,
+        wantWideGamut: false,
         effectiveMode: SDR_FULL_COLOR_VPE_BT2020
       };
     }
@@ -283,7 +309,7 @@ export function resolvePureColorPlan(input: PureColorPlanInput): PureColorPlan {
         surfaceKind: 'direct',
         hdrBrightness: 1.0,
         hdrKind: 'aihdr',
-        wantWideGamut: true,
+        wantWideGamut: false,
         effectiveMode: SDR_FULL_COLOR_AI_HDR
       };
     }

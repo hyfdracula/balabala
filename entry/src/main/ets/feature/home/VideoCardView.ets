@@ -15,7 +15,8 @@ import { ANIM_SPEED_BALANCED, ENTER_ANIM_GLOW, Motion, MOTION_VIVID } from '../.
 import { pushFreshStoryRoute } from '../../common/NavRouteHelper';
 import { Toast } from '../../common/Toast';
 import { StorageKeys } from '../../common/StorageKeys';
-import { Tokens } from '../../common/Tokens';
+import { currentThemePalette } from '../../common/ThemeAppearance';
+import { ThemePalette, Tokens } from '../../common/Tokens';
 import { CoverWatchProgressOverlay } from '../../common/WatchProgressBar';
 import { StoryRouteParam, UpSpaceRouteParam, VideoCardItem } from '../../common/Types';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
@@ -70,6 +71,7 @@ export struct VideoCardView {
   @Consume('stack') stack: NavPathStack;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
@@ -531,7 +533,7 @@ export struct VideoCardView {
       SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
         .fontSize(compact ? 11.5 : 13.5)
         .maxFontScale(1.15)
-        .fontColor([Tokens.dim2])
+        .fontColor([this.pal.dim2])
     }
     .width(compact ? 20 : 24)
     .height(compact ? 20 : 22)
@@ -572,15 +574,15 @@ export struct VideoCardView {
         Row({ space: 6 }) {
           SymbolGlyph($r('sys.symbol.chevron_left'))
             .fontSize(14)
-            .fontColor([Tokens.dim])
+            .fontColor([this.pal.dim])
           Column({ space: 1 }) {
             Text('不感兴趣')
               .fontSize(Tokens.fsFoot)
               .fontWeight(FontWeight.Bold)
-              .fontColor(Tokens.fg)
+              .fontColor(this.pal.fg)
             Text('选择后将隐藏并减少推荐')
               .fontSize(10.5)
-              .fontColor(Tokens.dim2)
+              .fontColor(this.pal.dim2)
           }
           .alignItems(HorizontalAlign.Start)
           .layoutWeight(1)
@@ -596,26 +598,26 @@ export struct VideoCardView {
 
         Divider()
           .strokeWidth(0.5)
-          .color(Tokens.lineSoft)
+          .color(this.pal.lineSoft)
           .margin({ left: 8, right: 8, top: 2, bottom: 2 })
 
         this.menuActionRow(
           $r('sys.symbol.hand_thumbsdown'),
           this.item.isLive ? '不感兴趣该直播' : '不感兴趣该内容',
-          Tokens.fg,
+          this.pal.fg,
           () => {
             this.triggerNotInterested('content');
           }
         )
         if (!this.item.isLive) {
-          this.menuActionRow($r('sys.symbol.checkmark_circle_fill'), '看过了 / 重复推荐', Tokens.fg, () => {
+          this.menuActionRow($r('sys.symbol.checkmark_circle_fill'), '看过了 / 重复推荐', this.pal.fg, () => {
             this.triggerNotInterested('watched');
           })
           if (this.item.tname.trim() !== '' && this.item.tname.trim() !== '竖屏') {
             this.menuActionRow(
               $r('sys.symbol.funnel'),
               '减少「' + this.item.tname.trim() + '」推荐',
-              Tokens.fg,
+              this.pal.fg,
               () => {
                 this.triggerNotInterested('zone');
               }
@@ -626,7 +628,7 @@ export struct VideoCardView {
           this.menuActionRow(
             $r('sys.symbol.eye_slash'),
             this.item.isLive ? '不想看该主播' : '不想看该 UP 主',
-            Tokens.err,
+            this.pal.err,
             () => {
               this.triggerNotInterested('up');
             }
@@ -635,7 +637,7 @@ export struct VideoCardView {
       } else {
         if (this.canShowRemoveWatchLater()) {
           Row() {
-            this.menuActionRow($r('sys.symbol.trash'), WATCH_LATER_REMOVE_MENU_LABEL, Tokens.err, () => {
+            this.menuActionRow($r('sys.symbol.trash'), WATCH_LATER_REMOVE_MENU_LABEL, this.pal.err, () => {
               this.menuOpen = false;
               this.triggerRemoveWatchLater();
             })
@@ -643,25 +645,25 @@ export struct VideoCardView {
           .id('video_card_remove_watch_later')
           .width('100%')
         } else if (!this.hideWatchLater && !this.item.isLive && this.item.bvid !== '') {
-          this.menuActionRow($r('sys.symbol.clock'), '加入稍后再看', Tokens.fg, () => {
+          this.menuActionRow($r('sys.symbol.clock'), '加入稍后再看', this.pal.fg, () => {
             this.menuOpen = false;
             this.triggerWatchLater();
           })
         }
         if (!this.item.isLive && this.item.bvid !== '') {
-          this.menuActionRow($r('sys.symbol.play_circle_fill'), '竖屏沉浸连刷', Tokens.fg, () => {
+          this.menuActionRow($r('sys.symbol.play_circle_fill'), '竖屏沉浸连刷', this.pal.fg, () => {
             this.menuOpen = false;
             HeroTransition.clearPendingStorySource();
             this.captureCoverForPlayer(this.columns >= 3 ? Tokens.rSm : Tokens.rMd);
             const sp: StoryRouteParam = { initialItems: [this.item], startIndex: 0 };
             pushFreshStoryRoute(this.stack, sp);
           })
-          this.menuActionRow($r('sys.symbol.headphones'), '用听音乐播放', Tokens.fg, () => {
+          this.menuActionRow($r('sys.symbol.headphones'), '用听音乐播放', this.pal.fg, () => {
             this.menuOpen = false;
             AudioPlayerManager.shared().openVideoCardInMusicPlayer(this.item, '视频卡片', 0);
             Toast.ok('已在「听音乐」中播放');
           })
-          this.menuActionRow($r('sys.symbol.link'), '复制视频链接', Tokens.fg, () => {
+          this.menuActionRow($r('sys.symbol.link'), '复制视频链接', this.pal.fg, () => {
             this.menuOpen = false;
             if (Format.copyText('https://www.bilibili.com/video/' + this.item.bvid)) {
               Haptics.success();
@@ -670,14 +672,14 @@ export struct VideoCardView {
           })
         }
         if (this.item.ownerMid > 0) {
-          this.menuActionRow($r('sys.symbol.person'), '进入 UP 主空间', Tokens.fg, () => {
+          this.menuActionRow($r('sys.symbol.person'), '进入 UP 主空间', this.pal.fg, () => {
             this.menuOpen = false;
             this.triggerOpenUp();
           })
           this.menuActionRow(
             $r('sys.symbol.star_fill'),
             PrefsStore.isWhitelistedUp(this.item.ownerMid) ? '移出白名单' : '加入白名单',
-            Tokens.accent,
+            this.pal.accent,
             () => {
               this.menuOpen = false;
               const added: boolean = PrefsStore.toggleWhitelistUp(this.item.ownerMid, this.item.ownerName);
@@ -689,16 +691,16 @@ export struct VideoCardView {
           (this.onNotInterested !== null || this.item.ownerMid > 0)) {
           Divider()
             .strokeWidth(0.5)
-            .color(Tokens.lineSoft)
+            .color(this.pal.lineSoft)
             .margin({ left: 8, right: 8, top: 2, bottom: 2 })
         }
         if (this.onNotInterested !== null) {
-          this.menuActionRow($r('sys.symbol.hand_thumbsdown'), '不感兴趣', Tokens.fg, () => {
+          this.menuActionRow($r('sys.symbol.hand_thumbsdown'), '不感兴趣', this.pal.fg, () => {
             this.dislikeMenuOpen = true;
           }, true)
         }
         if (this.item.ownerMid > 0) {
-          this.menuActionRow($r('sys.symbol.eye_slash'), '屏蔽该 UP 主', Tokens.err, () => {
+          this.menuActionRow($r('sys.symbol.eye_slash'), '屏蔽该 UP 主', this.pal.err, () => {
             this.menuOpen = false;
             this.triggerBlockUp();
           })
@@ -725,7 +727,7 @@ export struct VideoCardView {
       if (showChevron) {
         SymbolGlyph($r('sys.symbol.chevron_right'))
           .fontSize(12)
-          .fontColor([Tokens.dim2])
+          .fontColor([this.pal.dim2])
       }
     }
     .width('100%')
@@ -748,7 +750,7 @@ export struct VideoCardView {
         .objectFit(ImageFit.Cover)
         .autoResize(true)
         .draggable(false)
-        .backgroundColor(Tokens.surface2)
+        .backgroundColor(this.pal.surface2)
         .borderRadius(radius)
         .onError(() => {
           this.handleCoverLoadError();
@@ -777,8 +779,8 @@ export struct VideoCardView {
             .linearGradient({
               angle: 90,
               colors: this.themeDark
-                ? [['#00FFFFFF', 0.0], ['#4DFFFFFF', 0.24], ['#CCFFFFFF', 0.48], [Tokens.accentSoft, 0.72], ['#00FFFFFF', 1.0]]
-                : [['#00FFFFFF', 0.0], [Tokens.accentSoft, 0.22], ['#E6FFFFFF', 0.48], [Tokens.accentTintBorder, 0.72], ['#00FFFFFF', 1.0]]
+                ? [['#00FFFFFF', 0.0], ['#4DFFFFFF', 0.24], ['#CCFFFFFF', 0.48], [this.pal.accentSoft, 0.72], ['#00FFFFFF', 1.0]]
+                : [['#00FFFFFF', 0.0], [this.pal.accentSoft, 0.22], ['#E6FFFFFF', 0.48], [this.pal.accentTintBorder, 0.72], ['#00FFFFFF', 1.0]]
             })
             .opacity(this.entered ? 0 : 0.96)
             .animation(this.entered
@@ -837,7 +839,7 @@ export struct VideoCardView {
             }
             .padding({ left: 6, right: 6, top: 2, bottom: 2 })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.accent)
+            .backgroundColor(this.pal.accent)
           }
           Blank()
         } else {
@@ -992,7 +994,7 @@ export struct VideoCardView {
               .objectFit(ImageFit.Cover)
               .autoResize(true)
               .draggable(false)
-              .backgroundColor(Tokens.surface2)
+              .backgroundColor(this.pal.surface2)
               .onError(() => {
                 this.handleFaceLoadError();
               })
@@ -1001,7 +1003,7 @@ export struct VideoCardView {
             Text(this.item.title)
               .fontSize(Tokens.fsSub)
               .fontWeight(FontWeight.Medium)
-              .fontColor(Tokens.fg)
+              .fontColor(this.pal.fg)
               .maxLines(2)
               .lineHeight(20)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -1020,10 +1022,10 @@ export struct VideoCardView {
                   .fontSize(10)
                   .maxFontScale(1.15)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.accent)
+                  .fontColor(this.pal.accent)
                   .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                   .borderRadius(4)
-                  .backgroundColor(Tokens.accentSoft)
+                  .backgroundColor(this.pal.accentSoft)
                   .flexShrink(0)
               }
               Text(
@@ -1035,7 +1037,7 @@ export struct VideoCardView {
                     : '')
               )
                 .fontSize(Tokens.fsCaption)
-                .fontColor(Tokens.dim2)
+                .fontColor(this.pal.dim2)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .layoutWeight(1)
@@ -1054,9 +1056,9 @@ export struct VideoCardView {
       }
       .width('100%')
       .borderRadius(Tokens.rLg)
-      .backgroundColor(Mat.cardBg(this.hdsOn))
-      .border(Mat.cardBorder(this.hdsOn))
-      .shadow(Mat.feedCardShadow(this.hdsOn))
+      .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+      .border(Mat.cardBorder(this.hdsOn, this.pal))
+      .shadow(Mat.feedCardShadow(this.hdsOn, this.pal))
       .clip(true)
       .opacity(this.shouldUseBloom() ? (this.entered ? 1 : 0) : 1)
       .animation(this.shouldUseBloom() && this.entered
@@ -1105,7 +1107,7 @@ export struct VideoCardView {
           Text(this.item.title)
             .fontSize(this.compactList ? 13 : (this.narrowList ? 13.5 : Tokens.fsBody))
             .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.fg)
+            .fontColor(this.pal.fg)
             .maxLines(2)
             .lineHeight(this.compactList ? 17.5 : (this.narrowList ? 18.5 : 19.5))
             .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -1114,7 +1116,7 @@ export struct VideoCardView {
           Column({ space: this.compactList ? 2 : 3 }) {
             Text(this.ownerDisplayName())
               .fontSize(this.compactList ? 11 : (this.narrowList ? 11.5 : Tokens.fsCaption))
-              .fontColor(Tokens.dim2)
+              .fontColor(this.pal.dim2)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .width('100%')
@@ -1127,16 +1129,16 @@ export struct VideoCardView {
                       .width(5)
                       .height(5)
                       .borderRadius(2.5)
-                      .backgroundColor(Tokens.accent)
+                      .backgroundColor(this.pal.accent)
                     Text('直播中')
                       .fontSize(9.5)
                       .maxFontScale(1.15)
                       .fontWeight(FontWeight.Medium)
-                      .fontColor(Tokens.accent)
+                      .fontColor(this.pal.accent)
                   }
                   .padding({ left: 5, right: 6, top: 1.5, bottom: 1.5 })
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.accentSoft)
+                  .backgroundColor(this.pal.accentSoft)
                   .alignItems(VerticalAlign.Center)
                   .flexShrink(0)
                 } else {
@@ -1144,10 +1146,10 @@ export struct VideoCardView {
                     .fontSize(9.5)
                     .maxFontScale(1.15)
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(this.item.liveStatus === 2 ? Tokens.warn : Tokens.dim2)
+                    .fontColor(this.item.liveStatus === 2 ? this.pal.warn : this.pal.dim2)
                     .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
                     .borderRadius(Tokens.rPill)
-                    .backgroundColor(Tokens.surface2)
+                    .backgroundColor(this.pal.surface2)
                     .flexShrink(0)
                 }
               }
@@ -1163,16 +1165,16 @@ export struct VideoCardView {
                   .fontSize(9.5)
                   .maxFontScale(1.15)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.accent)
+                  .fontColor(this.pal.accent)
                   .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                   .borderRadius(4)
-                  .backgroundColor(Tokens.accentSoft)
+                  .backgroundColor(this.pal.accentSoft)
                   .flexShrink(0)
               }
               if (this.listMetaText() !== '') {
                 Text(this.listMetaText())
                   .fontSize(this.compactList || this.narrowList ? 10.5 : 11)
-                  .fontColor(Tokens.dim2)
+                  .fontColor(this.pal.dim2)
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                   .constraintSize({ minWidth: 0 })
@@ -1197,9 +1199,9 @@ export struct VideoCardView {
       .alignItems(VerticalAlign.Center)
       .padding(this.compactList ? 8 : (this.narrowList ? 9 : 10))
       .borderRadius(Tokens.rCard)
-      .backgroundColor(Mat.cardBg(this.hdsOn))
-      .border(Mat.cardBorder(this.hdsOn))
-      .shadow(Mat.feedCardShadow(this.hdsOn))
+      .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+      .border(Mat.cardBorder(this.hdsOn, this.pal))
+      .shadow(Mat.feedCardShadow(this.hdsOn, this.pal))
       .clip(true)
       .opacity(this.shouldUseBloom() ? (this.entered ? 1 : 0) : 1)
       .animation(this.shouldUseBloom() && this.entered
@@ -1244,7 +1246,7 @@ export struct VideoCardView {
           Text(this.item.title)
             .fontSize(this.columns >= 3 ? 12 : 13.5)
             .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.fg)
+            .fontColor(this.pal.fg)
             .maxLines(2)
             .lineHeight(this.columns >= 3 ? 16.5 : 18.5)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -1266,7 +1268,7 @@ export struct VideoCardView {
                 .fontSize(this.columns >= 3 ? 9 : 10)
                 .maxFontScale(1.15)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.accent)
+                .fontColor(this.pal.accent)
                 .padding({
                   left: this.columns >= 3 ? 4 : 5,
                   right: this.columns >= 3 ? 4 : 5,
@@ -1274,12 +1276,12 @@ export struct VideoCardView {
                   bottom: 1
                 })
                 .borderRadius(4)
-                .backgroundColor(Tokens.accentSoft)
+                .backgroundColor(this.pal.accentSoft)
                 .flexShrink(0)
             }
             Text(this.ownerDisplayName())
               .fontSize(this.columns >= 3 ? 10.5 : 11.5)
-              .fontColor(Tokens.dim2)
+              .fontColor(this.pal.dim2)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1)
@@ -1300,9 +1302,9 @@ export struct VideoCardView {
       }
       .width('100%')
       .borderRadius(this.columns >= 3 ? Tokens.rMd : Tokens.rCard)
-      .backgroundColor(Mat.cardBg(this.hdsOn))
-      .border(Mat.cardBorder(this.hdsOn))
-      .shadow(Mat.feedCardShadow(this.hdsOn))
+      .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+      .border(Mat.cardBorder(this.hdsOn, this.pal))
+      .shadow(Mat.feedCardShadow(this.hdsOn, this.pal))
       .clip(true)
       .opacity(this.shouldUseBloom() ? (this.entered ? 1 : 0) : 1)
       .animation(this.shouldUseBloom() && this.entered

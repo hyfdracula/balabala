@@ -22,8 +22,9 @@ import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { StorageKeys } from '../../common/StorageKeys';
+import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
-import { Tokens } from '../../common/Tokens';
+import { ThemePalette, Tokens } from '../../common/Tokens';
 import {
   ArticleDetailRouteParam,
   BangumiCardItem,
@@ -62,6 +63,18 @@ import {
   shouldSuppressHistoryTapAfterLongPress
 } from './SearchHistoryHelpers';
 import { SearchHistorySheetContent } from './SearchHistorySheet';
+import {
+  DEFAULT_SEARCH_LANDING_ORDER,
+  DEFAULT_SEARCH_LANDING_ORDER_KEY,
+  normalizeSearchLandingOrder,
+  parseSearchLandingOrderKey,
+  resolveVisibleSearchLandingSections,
+  SEARCH_SECTION_DISCOVER,
+  SEARCH_SECTION_HISTORY,
+  SEARCH_SECTION_HOT,
+  SearchLandingSectionId
+} from './SearchLandingConfig';
+import { SearchLandingOrderSheetContent } from './SearchLandingOrderSheet';
 import { SearchFeaturedUpCard } from './SearchFeaturedUpCard';
 import {
   EMPTY_FEATURED_UP_DECISION,
@@ -114,9 +127,12 @@ export struct SearchPage {
   @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
   @StorageLink('hideSearchDiscover') @Watch('onSearchDisplayPrefChange') hideDiscover: boolean = false;
   @StorageLink('hideSearchHot') @Watch('onSearchDisplayPrefChange') hideHot: boolean = false;
+  @StorageLink(StorageKeys.SEARCH_LANDING_ORDER_KEY) @Watch('onSearchLandingOrderKeyChange') searchLandingOrderKey: string =
+    DEFAULT_SEARCH_LANDING_ORDER_KEY;
   @StorageLink('themeBg') themeBg: string = Tokens.bg;
   @StorageLink('searchResultImmersive') searchResultImmersive: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
@@ -140,6 +156,8 @@ export struct SearchPage {
   @State private historyEditMode: boolean = false;
   @State private historyActionSheetOpen: boolean = false;
   @State private actionHistoryTarget: string = '';
+  @State private landingOrder: SearchLandingSectionId[] = DEFAULT_SEARCH_LANDING_ORDER.slice();
+  @State private orderSheetOpen: boolean = false;
   @State @Watch('syncVideoDataSource') private videos: VideoCardItem[] = [];
   @State @Watch('syncBangumiDataSource') private bangumis: BangumiCardItem[] = [];
   @State @Watch('syncLiveDataSource') private lives: VideoCardItem[] = [];
@@ -205,6 +223,7 @@ export struct SearchPage {
   private fillFocusTimer: number = -1;
   private lastHistoryLongPressAt: number = 0;
   private closedHistorySheetOpts: SheetOptions | null = null;
+  private closedOrderSheetOpts: SheetOptions | null = null;
   private readonly videoDataSource: ArrayDataSource<VideoCardItem> = new ArrayDataSource<VideoCardItem>();
   private readonly bangumiDataSource: ArrayDataSource<BangumiCardItem> = new ArrayDataSource<BangumiCardItem>();
   private readonly liveDataSource: ArrayDataSource<VideoCardItem> = new ArrayDataSource<VideoCardItem>();
@@ -232,6 +251,7 @@ export struct SearchPage {
     const cfg = PrefsStore.settings();
     this.hideDiscover = cfg.hideSearchDiscover;
     this.hideHot = cfg.hideSearchHot;
+    this.landingOrder = normalizeSearchLandingOrder(cfg.searchLandingOrder);
     this.armHeroPushIfAvailable();
     // 点击搜索默认自动聚焦输入框并拉起系统输入法（带初始关键词直搜，或一镜到底展开期延后至展开落地，避免键盘抢跑顶起布局）
     this.autoFocusInput = this.initialKeyword === '' && !this.heroActive;
@@ -252,6 +272,7 @@ export struct SearchPage {
     this.pageDisposed = true;
     this.tabPopupOpen = false;
     this.historyActionSheetOpen = false;
+    this.orderSheetOpen = false;
     this.historyEditMode = false;
     KeyboardShortcuts.unregisterBackHandler(this.shortcutId);
     KeyboardShortcuts.unregisterSearchFocusHandler(this.shortcutId);
@@ -297,6 +318,7 @@ export struct SearchPage {
   private currentBackState(): SearchBackState {
     return {
       historyActionSheetOpen: this.historyActionSheetOpen,
+      orderSheetOpen: this.orderSheetOpen,
       historyEditMode: this.historyEditMode,
       tabPopupOpen: this.tabPopupOpen,
       searched: this.searched,
@@ -372,6 +394,11 @@ export struct SearchPage {
     const action: SearchBackAction = resolveSearchBackAction(this.currentBackState());
     if (action === 'close_history_sheet') {
       this.historyActionSheetOpen = false;
+      Haptics.soft();
+      return true;
+    }
+    if (action === 'close_order_sheet') {
+      this.orderSheetOpen = false;
       Haptics.soft();
       return true;
     }
@@ -773,7 +800,7 @@ export struct SearchPage {
     this.clearFocusTimers();
     const requestOnce = (): void => {
       if (this.searched || this.initialKeyword !== '' || this.heroActive ||
-        this.historyEditMode || this.historyActionSheetOpen) {
+        this.historyEditMode || this.historyActionSheetOpen || this.orderSheetOpen) {
         return;
       }
       try {
@@ -798,6 +825,55 @@ export struct SearchPage {
     if (!this.hideHot && this.hotWords.length === 0) {
       void this.loadHotWords();
     }
+  }
+
+  private onSearchLandingOrderKeyChange(): void {
+    this.landingOrder = parseSearchLandingOrderKey(this.searchLandingOrderKey);
+  }
+
+  private visibleLandingSections(): SearchLandingSectionId[] {
+    return resolveVisibleSearchLandingSections(
+      this.landingOrder,
+      this.history.length > 0,
+      this.hideDiscover,
+      this.discoverWords.length > 0,
+      this.hideHot,
+      this.hotWords.length > 0
+    );
+  }
+
+  private isFirstVisibleLandingSection(secId: SearchLandingSectionId): boolean {
+    const visible: SearchLandingSectionId[] = this.visibleLandingSections();
+    return visible.length > 0 && visible[0] === secId;
+  }
+
+  private openOrderSheet(): void {
+    Haptics.tick();
+    this.blurSearchInput();
+    this.historyEditMode = false;
+    this.orderSheetOpen = true;
+  }
+
+  private orderSheetOptions(): SheetOptions {
+    if (!this.orderSheetOpen && this.closedOrderSheetOpts !== null) {
+      return this.closedOrderSheetOpts;
+    }
+    const opts: SheetOptions = Mat.sheetOpts(
+      this.hdsOn,
+      SheetSize.FIT_CONTENT,
+      () => {
+        this.orderSheetOpen = false;
+      },
+      false,
+      true,
+      false,
+      this.glassStrength
+    );
+    opts.preferType = SheetType.BOTTOM;
+    if (!this.orderSheetOpen) {
+      this.closedOrderSheetOpts = opts;
+    }
+    return opts;
   }
 
   private setHideDiscover(hidden: boolean): void {
@@ -1065,6 +1141,7 @@ export struct SearchPage {
     this.tabPopupOpen = false;
     this.historyEditMode = false;
     this.historyActionSheetOpen = false;
+    this.orderSheetOpen = false;
     this.searched = true;
     this.loading = true;
     this.errorMsg = '';
@@ -1253,6 +1330,395 @@ export struct SearchPage {
         this.historyActionSheetOpen = false;
       }
     })
+  }
+
+  @Builder
+  orderSheetBuilder() {
+    SearchLandingOrderSheetContent({
+      bottomInset: this.bottomInset,
+      historyCount: this.history.length,
+      onOpenMoreSettings: () => {
+        this.orderSheetOpen = false;
+        this.stack.pushPathByName('settings_search', null);
+      },
+      onClose: () => {
+        this.orderSheetOpen = false;
+      }
+    })
+  }
+
+  @Builder
+  quickSortActionPill() {
+    Row({ space: 2 }) {
+      Row({ space: 3 }) {
+        SymbolGlyph($r('sys.symbol.slider_horizontal_2'))
+          .fontSize(12)
+          .fontColor([this.pal.dim])
+        if (this.winWidthVp >= 360) {
+          Text('排序')
+            .fontSize(Tokens.fsCaption)
+            .fontColor(this.pal.dim)
+            .maxLines(1)
+        }
+      }
+      .id('search_landing_quick_sort_btn')
+      .accessibilityText('自定义搜索页板块排序')
+      .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+      .borderRadius(Tokens.rPill)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+      .onClick(() => {
+        this.openOrderSheet();
+      })
+
+      Row()
+        .width(0.5)
+        .height(10)
+        .backgroundColor(this.pal.line)
+    }
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  searchHistorySection() {
+    Column({ space: 10 }) {
+      Row({ space: 6 }) {
+        SymbolGlyph($r('sys.symbol.clock'))
+          .fontSize(15.5)
+          .fontColor([this.pal.accent])
+        Text('搜索历史')
+          .fontSize(Tokens.fsSub)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.pal.fg)
+        Blank()
+        if (this.historyEditMode) {
+          Row({ space: 2 }) {
+            Row({ space: 3 }) {
+              SymbolGlyph($r('sys.symbol.trash'))
+                .fontSize(12)
+                .fontColor([this.pal.err])
+              Text('清空全部')
+                .fontSize(Tokens.fsCaption)
+                .fontColor(this.pal.err)
+            }
+            .id('search_history_edit_clear_btn')
+            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+            .borderRadius(Tokens.rPill)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .onClick(() => {
+              this.clearAllHistory();
+            })
+
+            Row()
+              .width(0.5)
+              .height(10)
+              .backgroundColor(this.pal.line)
+
+            Row({ space: 3 }) {
+              SymbolGlyph($r('sys.symbol.checkmark'))
+                .fontSize(12)
+                .fontColor([this.pal.accent])
+              Text('完成')
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.pal.accent)
+            }
+            .id('search_history_done_btn')
+            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+            .borderRadius(Tokens.rPill)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .onClick(() => {
+              this.exitHistoryEditMode();
+            })
+          }
+          .alignItems(VerticalAlign.Center)
+        } else {
+          Row({ space: 2 }) {
+            if (this.isFirstVisibleLandingSection(SEARCH_SECTION_HISTORY)) {
+              this.quickSortActionPill()
+            }
+
+            Row({ space: 3 }) {
+              SymbolGlyph($r('sys.symbol.square_and_pencil'))
+                .fontSize(12)
+                .fontColor([this.pal.dim])
+              Text('编辑')
+                .fontSize(Tokens.fsCaption)
+                .fontColor(this.pal.dim)
+            }
+            .id('search_history_edit_btn')
+            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+            .borderRadius(Tokens.rPill)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .onClick(() => {
+              this.enterHistoryEditMode();
+            })
+
+            Row()
+              .width(0.5)
+              .height(10)
+              .backgroundColor(this.pal.line)
+
+            Row({ space: 3 }) {
+              SymbolGlyph($r('sys.symbol.trash'))
+                .fontSize(12)
+                .fontColor([this.pal.dim2])
+              Text('清空')
+                .fontSize(Tokens.fsCaption)
+                .fontColor(this.pal.dim2)
+            }
+            .id('search_history_clear_btn')
+            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+            .borderRadius(Tokens.rPill)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .onClick(() => {
+              this.clearAllHistory();
+            })
+          }
+          .alignItems(VerticalAlign.Center)
+        }
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      if (this.historyEditMode) {
+        Text('点按单条即可删除，长按可修改或填入搜索框')
+          .id('search_history_edit_hint')
+          .fontSize(11.5)
+          .fontColor(this.pal.dim2)
+          .width('100%')
+          .margin({ top: -4 })
+      }
+
+      Flex({ wrap: FlexWrap.Wrap }) {
+        ForEach(this.history, (kw: string) => {
+          Row({ space: 6 }) {
+            Text(kw)
+              .fontSize(Tokens.fsFoot)
+              .fontColor(this.pal.fg)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .constraintSize({
+                maxWidth: computeSearchHistoryTextMaxWidth(
+                  this.winWidthVp,
+                  resolvePagePad(this.winWidthVp),
+                  this.historyEditMode
+                )
+              })
+            if (this.historyEditMode) {
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph($r('sys.symbol.xmark'))
+                  .fontSize(9.5)
+                  .fontColor([this.pal.dim])
+              }
+              .width(16)
+              .height(16)
+              .borderRadius(8)
+              .backgroundColor(this.themeDark ? '#29FFFFFF' : '#14000000')
+              .flexShrink(0)
+            }
+          }
+          .id('search_history_chip_' + kw)
+          .accessibilityText(this.historyEditMode ? ('删除搜索历史 ' + kw) : ('搜索 ' + kw))
+          .constraintSize({ maxWidth: '100%' })
+          .padding(this.historyEditMode
+            ? { left: 12, right: 8, top: 6.5, bottom: 6.5 }
+            : { left: 13, right: 13, top: 7, bottom: 7 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+          .border(this.historyEditMode
+            ? { width: 1, color: this.pal.accentTintBorder }
+            : Mat.cardBorder(this.hdsOn, this.pal))
+          .margin({ right: 8, bottom: 8 })
+          .alignItems(VerticalAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+          .gesture(
+            LongPressGesture({ repeat: false, duration: 420 })
+              .onAction(() => {
+                this.openHistoryActionSheet(kw);
+              })
+          )
+          .onClick(() => {
+            if (shouldSuppressHistoryTapAfterLongPress(this.lastHistoryLongPressAt, Date.now())) {
+              return;
+            }
+            if (this.historyEditMode) {
+              Haptics.soft();
+              this.deleteSingleHistory(kw, false);
+            } else {
+              Haptics.tap();
+              void this.doSearch(kw, true);
+            }
+          })
+        }, (kw: string) => kw)
+      }
+      .width('100%')
+    }
+    .id('search_history_section')
+    .width('100%')
+  }
+
+  @Builder
+  searchDiscoverSection() {
+    Column({ space: 10 }) {
+      Row({ space: 6 }) {
+        SymbolGlyph($r('sys.symbol.wand_and_stars'))
+          .fontSize(16)
+          .fontColor([this.pal.accent])
+        Text('搜索发现')
+          .fontSize(Tokens.fsSub)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.pal.fg)
+        Blank()
+        Row({ space: 2 }) {
+          if (this.isFirstVisibleLandingSection(SEARCH_SECTION_DISCOVER)) {
+            this.quickSortActionPill()
+          }
+
+          Row({ space: 3 }) {
+            SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+              .fontSize(12)
+              .fontColor([this.discoverRefreshing ? this.pal.accent : this.pal.dim])
+              .rotate({ angle: this.discoverSpinAngle })
+              .animation({ duration: Motion.scaleDuration(420, this.animationSpeed, 160), curve: Curve.EaseOut })
+            Text(this.discoverRefreshing ? '刷新中' : '换一换')
+              .fontSize(Tokens.fsCaption)
+              .fontColor(this.discoverRefreshing ? this.pal.accent : this.pal.dim)
+          }
+          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+          .borderRadius(Tokens.rPill)
+          .enabled(!this.discoverRefreshing)
+          .opacity(this.discoverRefreshing ? 0.8 : 1)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+          .onClick(() => {
+            Haptics.tick();
+            void this.loadDiscoverWords(true);
+          })
+
+          Row()
+            .width(0.5)
+            .height(10)
+            .backgroundColor(this.pal.line)
+
+          Row({ space: 3 }) {
+            SymbolGlyph($r('sys.symbol.eye_slash'))
+              .fontSize(12)
+              .fontColor([this.pal.dim2])
+            Text('隐藏')
+              .fontSize(Tokens.fsCaption)
+              .fontColor(this.pal.dim2)
+          }
+          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+          .borderRadius(Tokens.rPill)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+          .onClick(() => {
+            Haptics.soft();
+            this.setHideDiscover(true);
+          })
+        }
+        .alignItems(VerticalAlign.Center)
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      Flex({ wrap: FlexWrap.Wrap }) {
+        ForEach(this.discoverWords, (kw: string) => {
+          Text(kw)
+            .fontSize(Tokens.fsFoot)
+            .fontColor(this.pal.fg)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .constraintSize({ maxWidth: '100%' })
+            .padding({ left: 13, right: 13, top: 7, bottom: 7 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+            .border(Mat.cardBorder(this.hdsOn, this.pal))
+            .margin({ right: 8, bottom: 8 })
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .onClick(() => {
+              Haptics.tap();
+              void this.doSearch(kw, true);
+            })
+        }, (kw: string, idx: number) => 'disc_' + idx + '_' + kw)
+      }
+      .width('100%')
+    }
+    .id('search_discover_section')
+    .width('100%')
+  }
+
+  @Builder
+  searchHotSection() {
+    Column({ space: 10 }) {
+      Row({ space: 6 }) {
+        SymbolGlyph($r('sys.symbol.flame_fill'))
+          .fontSize(17)
+          .fontColor([this.pal.accent])
+        Text('B 站热搜')
+          .fontSize(Tokens.fsSub)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.pal.fg)
+        Blank()
+        Row({ space: 2 }) {
+          if (this.isFirstVisibleLandingSection(SEARCH_SECTION_HOT)) {
+            this.quickSortActionPill()
+          }
+
+          Row({ space: 3 }) {
+            SymbolGlyph($r('sys.symbol.eye_slash'))
+              .fontSize(12)
+              .fontColor([this.pal.dim2])
+            Text('隐藏')
+              .fontSize(Tokens.fsCaption)
+              .fontColor(this.pal.dim2)
+          }
+          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+          .borderRadius(Tokens.rPill)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+          .onClick(() => {
+            Haptics.soft();
+            this.setHideHot(true);
+          })
+        }
+        .alignItems(VerticalAlign.Center)
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
+        ForEach(this.hotWords, (kw: string, idx: number) => {
+          Row({ space: 12 }) {
+            Text(String(idx + 1))
+              .fontSize(Tokens.fsFoot)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(idx < 3 ? this.pal.accent : this.pal.dim2)
+              .width(20)
+              .textAlign(TextAlign.Center)
+            Text(kw)
+              .fontSize(Tokens.fsBody)
+              .fontColor(this.pal.fg)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+          }
+          .id('search_hot_item_' + idx)
+          .width(this.winWidthVp >= 640 ? '50%' : '100%')
+          .padding({ left: 12, right: 12, top: 11, bottom: 11 })
+          .borderRadius(Tokens.rMd)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+          .onClick(() => {
+            Haptics.tap();
+            void this.doSearch(kw, true);
+          })
+        }, (kw: string, idx: number) => kw + '_' + idx)
+      }
+      .width('100%')
+      .padding(6)
+      .borderRadius(Tokens.rCard)
+      .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+      .border(Mat.cardBorder(this.hdsOn, this.pal))
+    }
+    .id('search_hot_section')
+    .width('100%')
   }
 
   private handleSearchNotInterested(item: VideoCardItem, reason: VideoNotInterestedReason): void {
@@ -2272,6 +2738,9 @@ export struct SearchPage {
               if (isEditing && this.tabPopupOpen) {
                 this.tabPopupOpen = false;
               }
+              if (isEditing && this.orderSheetOpen) {
+                this.orderSheetOpen = false;
+              }
               if (isEditing && this.historyEditMode) {
                 this.historyEditMode = false;
               }
@@ -2574,10 +3043,10 @@ export struct SearchPage {
                   Row({ space: 10 }) {
                     SymbolGlyph($r('sys.symbol.magnifyingglass'))
                       .fontSize(15)
-                      .fontColor([Tokens.dim2])
+                      .fontColor([this.pal.dim2])
                     Text(sg)
                       .fontSize(Tokens.fsBody)
-                      .fontColor(Tokens.fg)
+                      .fontColor(this.pal.fg)
                       .layoutWeight(1)
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -2599,333 +3068,35 @@ export struct SearchPage {
             Scroll() {
               Column({ space: 18 }) {
                 Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
-                if (this.history.length > 0) {
-                  Column({ space: 10 }) {
-                    Row({ space: 6 }) {
-                      SymbolGlyph($r('sys.symbol.clock'))
-                        .fontSize(15.5)
-                        .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
-                      Text('搜索历史')
-                        .fontSize(Tokens.fsSub)
-                        .fontWeight(FontWeight.Bold)
-                        .fontColor(Tokens.fg)
-                      Blank()
-                      if (this.historyEditMode) {
-                        Row({ space: 2 }) {
-                          Row({ space: 3 }) {
-                            SymbolGlyph($r('sys.symbol.trash'))
-                              .fontSize(12)
-                              .fontColor([this.themeDark ? Tokens.err : Tokens.err])
-                            Text('清空全部')
-                              .fontSize(Tokens.fsCaption)
-                              .fontColor(this.themeDark ? Tokens.err : Tokens.err)
-                          }
-                          .id('search_history_edit_clear_btn')
-                          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                          .borderRadius(Tokens.rPill)
-                          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                          .onClick(() => {
-                            this.clearAllHistory();
-                          })
-
-                          Row()
-                            .width(0.5)
-                            .height(10)
-                            .backgroundColor(this.themeDark ? Tokens.line : Tokens.line)
-
-                          Row({ space: 3 }) {
-                            SymbolGlyph($r('sys.symbol.checkmark'))
-                              .fontSize(12)
-                              .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
-                            Text('完成')
-                              .fontSize(Tokens.fsCaption)
-                              .fontWeight(FontWeight.Medium)
-                              .fontColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-                          }
-                          .id('search_history_done_btn')
-                          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                          .borderRadius(Tokens.rPill)
-                          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                          .onClick(() => {
-                            this.exitHistoryEditMode();
-                          })
-                        }
-                        .alignItems(VerticalAlign.Center)
-                      } else {
-                        Row({ space: 2 }) {
-                          Row({ space: 3 }) {
-                            SymbolGlyph($r('sys.symbol.square_and_pencil'))
-                              .fontSize(12)
-                              .fontColor([this.themeDark ? Tokens.dim : Tokens.dim])
-                            Text('编辑')
-                              .fontSize(Tokens.fsCaption)
-                              .fontColor(this.themeDark ? Tokens.dim : Tokens.dim)
-                          }
-                          .id('search_history_edit_btn')
-                          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                          .borderRadius(Tokens.rPill)
-                          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                          .onClick(() => {
-                            this.enterHistoryEditMode();
-                          })
-
-                          Row()
-                            .width(0.5)
-                            .height(10)
-                            .backgroundColor(this.themeDark ? Tokens.line : Tokens.line)
-
-                          Row({ space: 3 }) {
-                            SymbolGlyph($r('sys.symbol.trash'))
-                              .fontSize(12)
-                              .fontColor([this.themeDark ? Tokens.dim2 : Tokens.dim2])
-                            Text('清空')
-                              .fontSize(Tokens.fsCaption)
-                              .fontColor(this.themeDark ? Tokens.dim2 : Tokens.dim2)
-                          }
-                          .id('search_history_clear_btn')
-                          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                          .borderRadius(Tokens.rPill)
-                          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                          .onClick(() => {
-                            this.clearAllHistory();
-                          })
-                        }
-                        .alignItems(VerticalAlign.Center)
-                      }
-                    }
-                    .width('100%')
-                    .alignItems(VerticalAlign.Center)
-
-                    if (this.historyEditMode) {
-                      Text('点按单条即可删除，长按可修改或填入搜索框')
-                        .id('search_history_edit_hint')
-                        .fontSize(11.5)
-                        .fontColor(this.themeDark ? Tokens.dim2 : Tokens.dim2)
-                        .width('100%')
-                        .margin({ top: -4 })
-                    }
-
-                    Flex({ wrap: FlexWrap.Wrap }) {
-                      ForEach(this.history, (kw: string) => {
-                        Row({ space: 6 }) {
-                          Text(kw)
-                            .fontSize(Tokens.fsFoot)
-                            .fontColor(Tokens.fg)
-                            .maxLines(1)
-                            .textOverflow({ overflow: TextOverflow.Ellipsis })
-                            .constraintSize({
-                              maxWidth: computeSearchHistoryTextMaxWidth(
-                                this.winWidthVp,
-                                resolvePagePad(this.winWidthVp),
-                                this.historyEditMode
-                              )
-                            })
-                          if (this.historyEditMode) {
-                            Stack({ alignContent: Alignment.Center }) {
-                              SymbolGlyph($r('sys.symbol.xmark'))
-                                .fontSize(9.5)
-                                .fontColor([this.themeDark ? Tokens.dim : Tokens.dim])
-                            }
-                            .width(16)
-                            .height(16)
-                            .borderRadius(8)
-                            .backgroundColor(this.themeDark ? '#29FFFFFF' : '#14000000')
-                            .flexShrink(0)
-                          }
-                        }
-                        .id('search_history_chip_' + kw)
-                        .accessibilityText(this.historyEditMode ? ('删除搜索历史 ' + kw) : ('搜索 ' + kw))
-                        .constraintSize({ maxWidth: '100%' })
-                        .padding(this.historyEditMode
-                          ? { left: 12, right: 8, top: 6.5, bottom: 6.5 }
-                          : { left: 13, right: 13, top: 7, bottom: 7 })
-                        .borderRadius(Tokens.rPill)
-                        .backgroundColor(Mat.cardBg(this.hdsOn))
-                        .border(this.historyEditMode
-                          ? { width: 1, color: this.accentRev >= 0 ? Tokens.accentTintBorder : Tokens.accentTintBorder }
-                          : Mat.cardBorder(this.hdsOn))
-                        .margin({ right: 8, bottom: 8 })
-                        .alignItems(VerticalAlign.Center)
-                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                        .gesture(
-                          LongPressGesture({ repeat: false, duration: 420 })
-                            .onAction(() => {
-                              this.openHistoryActionSheet(kw);
-                            })
-                        )
-                        .onClick(() => {
-                          if (shouldSuppressHistoryTapAfterLongPress(this.lastHistoryLongPressAt, Date.now())) {
-                            return;
-                          }
-                          if (this.historyEditMode) {
-                            Haptics.soft();
-                            this.deleteSingleHistory(kw, false);
-                          } else {
-                            Haptics.tap();
-                            void this.doSearch(kw, true);
-                          }
-                        })
-                      }, (kw: string) => kw)
-                    }
-                    .width('100%')
+                ForEach(this.visibleLandingSections(), (secId: SearchLandingSectionId) => {
+                  if (secId === SEARCH_SECTION_HISTORY) {
+                    this.searchHistorySection()
+                  } else if (secId === SEARCH_SECTION_DISCOVER) {
+                    this.searchDiscoverSection()
+                  } else if (secId === SEARCH_SECTION_HOT) {
+                    this.searchHotSection()
                   }
-                  .id('search_history_section')
-                  .width('100%')
-                }
+                }, (secId: SearchLandingSectionId) => 'search_landing_' + secId)
 
-                if (!this.hideDiscover && this.discoverWords.length > 0) {
-                  Column({ space: 10 }) {
-                    Row({ space: 6 }) {
-                      SymbolGlyph($r('sys.symbol.wand_and_stars'))
-                        .fontSize(16)
-                        .fontColor([Tokens.accent])
-                      Text('搜索发现')
-                        .fontSize(Tokens.fsSub)
-                        .fontWeight(FontWeight.Bold)
-                        .fontColor(Tokens.fg)
-                      Blank()
-                      Row({ space: 2 }) {
-                        Row({ space: 3 }) {
-                          SymbolGlyph($r('sys.symbol.arrow_clockwise'))
-                            .fontSize(12)
-                            .fontColor([this.discoverRefreshing
-                              ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-                              : (this.themeDark ? Tokens.dim : Tokens.dim)])
-                            .rotate({ angle: this.discoverSpinAngle })
-                            .animation({ duration: Motion.scaleDuration(420, this.animationSpeed, 160), curve: Curve.EaseOut })
-                          Text(this.discoverRefreshing ? '刷新中' : '换一换')
-                            .fontSize(Tokens.fsCaption)
-                            .fontColor(this.discoverRefreshing
-                              ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-                              : (this.themeDark ? Tokens.dim : Tokens.dim))
-                        }
-                        .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                        .borderRadius(Tokens.rPill)
-                        .enabled(!this.discoverRefreshing)
-                        .opacity(this.discoverRefreshing ? 0.8 : 1)
-                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                        .onClick(() => {
-                          Haptics.tick();
-                          void this.loadDiscoverWords(true);
-                        })
-
-                        Row()
-                          .width(0.5)
-                          .height(10)
-                          .backgroundColor(this.themeDark ? Tokens.line : Tokens.line)
-
-                        Row({ space: 3 }) {
-                          SymbolGlyph($r('sys.symbol.eye_slash'))
-                            .fontSize(12)
-                            .fontColor([this.themeDark ? Tokens.dim2 : Tokens.dim2])
-                          Text('隐藏')
-                            .fontSize(Tokens.fsCaption)
-                            .fontColor(this.themeDark ? Tokens.dim2 : Tokens.dim2)
-                        }
-                        .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                        .borderRadius(Tokens.rPill)
-                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                        .onClick(() => {
-                          Haptics.soft();
-                          this.setHideDiscover(true);
-                        })
-                      }
-                      .alignItems(VerticalAlign.Center)
-                    }
-                    .width('100%')
-                    .alignItems(VerticalAlign.Center)
-
-                    Flex({ wrap: FlexWrap.Wrap }) {
-                      ForEach(this.discoverWords, (kw: string) => {
-                        Text(kw)
-                          .fontSize(Tokens.fsFoot)
-                          .fontColor(Tokens.fg)
-                          .maxLines(1)
-                          .textOverflow({ overflow: TextOverflow.Ellipsis })
-                          .constraintSize({ maxWidth: '100%' })
-                          .padding({ left: 13, right: 13, top: 7, bottom: 7 })
-                          .borderRadius(Tokens.rPill)
-                          .backgroundColor(Mat.cardBg(this.hdsOn))
-                          .border(Mat.cardBorder(this.hdsOn))
-                          .margin({ right: 8, bottom: 8 })
-                          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                          .onClick(() => {
-                            Haptics.tap();
-                            void this.doSearch(kw, true);
-                          })
-                      }, (kw: string, idx: number) => 'disc_' + idx + '_' + kw)
-                    }
-                    .width('100%')
+                if (this.visibleLandingSections().length === 0 && (this.hideDiscover || this.hideHot)) {
+                  Row({ space: 6 }) {
+                    SymbolGlyph($r('sys.symbol.slider_horizontal_2'))
+                      .fontSize(13)
+                      .fontColor([this.pal.dim])
+                    Text('自定义板块排序与显示')
+                      .fontSize(Tokens.fsCaption)
+                      .fontColor(this.pal.dim)
                   }
-                  .id('search_discover_section')
-                  .width('100%')
-                }
-
-                if (!this.hideHot && this.hotWords.length > 0) {
-                  Column({ space: 10 }) {
-                    Row({ space: 6 }) {
-                      SymbolGlyph($r('sys.symbol.flame_fill'))
-                        .fontSize(17)
-                        .fontColor([Tokens.accent])
-                      Text('B 站热搜')
-                        .fontSize(Tokens.fsSub)
-                        .fontWeight(FontWeight.Bold)
-                        .fontColor(Tokens.fg)
-                      Blank()
-                      Row({ space: 3 }) {
-                        SymbolGlyph($r('sys.symbol.eye_slash'))
-                          .fontSize(12)
-                          .fontColor([Tokens.dim2])
-                        Text('隐藏')
-                          .fontSize(Tokens.fsCaption)
-                          .fontColor(Tokens.dim2)
-                      }
-                      .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                      .borderRadius(Tokens.rPill)
-                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                      .onClick(() => {
-                        Haptics.soft();
-                        this.setHideHot(true);
-                      })
-                    }
-                    .width('100%')
-                    .alignItems(VerticalAlign.Center)
-
-                    Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
-                      ForEach(this.hotWords, (kw: string, idx: number) => {
-                        Row({ space: 12 }) {
-                          Text(String(idx + 1))
-                            .fontSize(Tokens.fsFoot)
-                            .fontWeight(FontWeight.Bold)
-                            .fontColor(idx < 3 ? Tokens.accent : Tokens.dim2)
-                            .width(20)
-                            .textAlign(TextAlign.Center)
-                          Text(kw)
-                            .fontSize(Tokens.fsBody)
-                            .fontColor(Tokens.fg)
-                            .maxLines(1)
-                            .textOverflow({ overflow: TextOverflow.Ellipsis })
-                            .layoutWeight(1)
-                        }
-                        .id('search_hot_item_' + idx)
-                        .width(this.winWidthVp >= 640 ? '50%' : '100%')
-                        .padding({ left: 12, right: 12, top: 11, bottom: 11 })
-                        .borderRadius(Tokens.rMd)
-                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
-                        .onClick(() => {
-                          Haptics.tap();
-                          void this.doSearch(kw, true);
-                        })
-                      }, (kw: string, idx: number) => kw + '_' + idx)
-                    }
-                    .width('100%')
-                    .padding(6)
-                    .borderRadius(Tokens.rCard)
-                    .backgroundColor(Mat.cardBg(this.hdsOn))
-                    .border(Mat.cardBorder(this.hdsOn))
-                  }
-                  .id('search_hot_section')
-                  .width('100%')
+                  .id('search_landing_empty_manage_btn')
+                  .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+                  .border(Mat.cardBorder(this.hdsOn, this.pal))
+                  .alignItems(VerticalAlign.Center)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                  .onClick(() => {
+                    this.openOrderSheet();
+                  })
                 }
               }
               .width('100%')
@@ -2938,7 +3109,7 @@ export struct SearchPage {
         } else {
           if (this.loading && this.videos.length === 0 && this.ups.length === 0 && this.bangumis.length === 0) {
             Column() {
-              LoadingProgress().width(32).height(32).color(Tokens.accent)
+              LoadingProgress().width(32).height(32).color(this.pal.accent)
             }
             .width('100%')
             .layoutWeight(1)
@@ -3094,14 +3265,14 @@ export struct SearchPage {
                         Text(this.upRemarkRev >= 0 ? PrefsStore.formatUpName(up.mid, up.uname) : up.uname)
                           .fontSize(Tokens.fsSub)
                           .fontWeight(FontWeight.Medium)
-                          .fontColor(Tokens.fg)
+                          .fontColor(this.pal.fg)
                         Text('粉丝 ' + Format.count(up.fans) + ' · 投稿 ' + up.videos)
                           .fontSize(Tokens.fsCaption)
-                          .fontColor(Tokens.dim2)
+                          .fontColor(this.pal.dim2)
                         if (up.sign !== '') {
                           Text(up.sign)
                             .fontSize(Tokens.fsCaption)
-                            .fontColor(Tokens.dim)
+                            .fontColor(this.pal.dim)
                             .maxLines(1)
                             .textOverflow({ overflow: TextOverflow.Ellipsis })
                         }
@@ -3111,13 +3282,13 @@ export struct SearchPage {
 
                       SymbolGlyph($r('sys.symbol.chevron_right'))
                         .fontSize(16)
-                        .fontColor([Tokens.dim2])
+                        .fontColor([this.pal.dim2])
                     }
                     .width('100%')
                     .padding(14)
                     .borderRadius(Tokens.rCard)
-                    .backgroundColor(Mat.cardBg(this.hdsOn))
-                    .border(Mat.cardBorder(this.hdsOn))
+                    .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+                    .border(Mat.cardBorder(this.hdsOn, this.pal))
                     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
                     .onClick(() => {
                       Haptics.tap();
@@ -3189,6 +3360,16 @@ export struct SearchPage {
             this.historyActionSheetBuilder(),
             this.historyActionSheetOptions()
           )
+
+        Row()
+          .width(0)
+          .height(0)
+          .hitTestBehavior(HitTestMode.None)
+          .bindSheet(
+            $$this.orderSheetOpen,
+            this.orderSheetBuilder(),
+            this.orderSheetOptions()
+          )
       }
       .width('100%')
       .height('100%')
@@ -3234,6 +3415,7 @@ export struct SearchPage {
       this.pendingBackPop = false;
       this.tabPopupOpen = false;
       this.historyActionSheetOpen = false;
+      this.orderSheetOpen = false;
       this.historyEditMode = false;
       this.clearBackPopTimer();
     })
@@ -3242,10 +3424,12 @@ export struct SearchPage {
       KeyboardShortcuts.unregisterSearchFocusHandler(this.shortcutId);
       this.tabPopupOpen = false;
       this.historyActionSheetOpen = false;
+      this.orderSheetOpen = false;
       this.historyEditMode = false;
     })
     .onShown(() => {
       this.pageShown = true;
+      this.landingOrder = normalizeSearchLandingOrder(PrefsStore.settings().searchLandingOrder);
       if (!this.historyActionSheetOpen) {
         const latestHistory: string[] = PrefsStore.loadSearchHistory();
         this.history = latestHistory;
@@ -3256,6 +3440,9 @@ export struct SearchPage {
         return true;
       });
       KeyboardShortcuts.registerSearchFocusHandler(this.shortcutId, (): boolean => {
+        if (this.orderSheetOpen) {
+          this.orderSheetOpen = false;
+        }
         try {
           this.getUIContext().getFocusController().requestFocus('balabala_search_input');
         } catch (_e) {
@@ -3268,7 +3455,7 @@ export struct SearchPage {
         this.settleHeroImmediate();
       }
       if (this.initialKeyword === '' && !this.searched && this.query === '' &&
-        !this.historyEditMode && !this.historyActionSheetOpen) {
+        !this.historyEditMode && !this.historyActionSheetOpen && !this.orderSheetOpen) {
         if (this.heroActive || this.heroPushRunning) {
           this.focusAfterHero = true;
         } else {

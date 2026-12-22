@@ -247,7 +247,7 @@ const FALLBACK_KNOWN_SETTING_KEYS: string[] = [
   'blockSoftAdDyn', 'blockSoftAdComment', 'commentCardSpacing', 'commentCopyMode', 'subReplyInputMode', 'subReplyShowRoot', 'aiSummaryOn', 'danmakuOn',
   'danmakuOpacity', 'danmakuFontScale', 'subtitleOn', 'storySubtitleOn', 'webDavUrl', 'webDavRemoteDir',
   'simpleSettingsMode', 'exitConfirmMode', 'upRemarks', 'playerLayout', 'playerActionBar',
-  'mineModules', 'audioOnlyMode', 'verticalLandscapeFsBtn', 'playerFsOrientSwitchBtn', 'landscapeFsSwipeDownPortrait',
+  'mineModules', 'searchLandingOrder', 'audioOnlyMode', 'verticalLandscapeFsBtn', 'playerFsOrientSwitchBtn', 'landscapeFsSwipeDownPortrait',
   'playerSeasonShowPreview', 'showVideoBgmEntry', 'keepScreenOn', 'playerToastHintsOn', 'storyCompleteMode', 'showCoverPubTime', 'autoSaveCacheToGallery'
 ];
 

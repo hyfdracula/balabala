@@ -4,7 +4,9 @@ import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { MarkdownTextView } from '../../common/MarkdownText';
 import { Mat } from '../../common/Mat';
 import { Toast } from '../../common/Toast';
-import { Tokens } from '../../common/Tokens';
+import { StorageKeys } from '../../common/StorageKeys';
+import { currentThemePalette } from '../../common/ThemeAppearance';
+import { ThemePalette, Tokens } from '../../common/Tokens';
 import { AiChatMessage, SubtitleCue } from '../../common/Types';
 import { AiClientApi, AiChatReplyResult } from '../../core/api/AiClientApi';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
@@ -81,6 +83,7 @@ export struct AiSubtitleChatView {
 
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
 
   @State private messages: AiChatMessage[] = [];
@@ -386,10 +389,10 @@ export struct AiSubtitleChatView {
           Row({ space: 6 }) {
             Text(this.transcriptStatusLabel())
               .fontSize(11)
-              .fontColor(this.isStatusHighlighted() ? Tokens.accent : Tokens.dim2)
+              .fontColor(this.isStatusHighlighted() ? this.pal.accent : this.pal.dim2)
               .padding({ left: 8, right: 8, top: 4, bottom: 4 })
               .borderRadius(Tokens.rPill)
-              .backgroundColor(this.isStatusHighlighted() ? Tokens.accentSoft : Tokens.surface2)
+              .backgroundColor(this.isStatusHighlighted() ? this.pal.accentSoft : this.pal.surface2)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1)
@@ -406,10 +409,10 @@ export struct AiSubtitleChatView {
                 : (this.subtitleCues.length > 0 || this.hasOfficialSubtitleTracks ? '改用语音转写' : '语音转写'))
                 .fontSize(11)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.accent)
+                .fontColor(this.pal.accent)
                 .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(Tokens.accentSoft)
+                .backgroundColor(this.pal.accentSoft)
                 .onClick(() => {
                   const force: boolean = this.transcriptSource === 'asr' && this.subtitleCues.length > 0;
                   void this.triggerManualAsr(force);
@@ -418,19 +421,19 @@ export struct AiSubtitleChatView {
 
             Text(effortLabel(this.thinkingEffort))
               .fontSize(11)
-              .fontColor(Tokens.dim)
+              .fontColor(this.pal.dim)
               .padding({ left: 8, right: 8, top: 4, bottom: 4 })
               .borderRadius(Tokens.rPill)
-              .backgroundColor(Tokens.surface2)
+              .backgroundColor(this.pal.surface2)
               .onClick(() => { this.cycleThinkingEffort(); })
 
             if (this.messages.length > 0) {
               Text('清空')
                 .fontSize(11)
-                .fontColor(Tokens.err)
+                .fontColor(this.pal.err)
                 .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(Tokens.surface2)
+                .backgroundColor(this.pal.surface2)
                 .onClick(() => { this.clearHistory(); })
             }
           }
@@ -441,23 +444,23 @@ export struct AiSubtitleChatView {
             Column({ space: 6 }) {
               Text('试试直接提问')
                 .fontSize(11.5)
-                .fontColor(Tokens.dim2)
+                .fontColor(this.pal.dim2)
                 .width('100%')
               ForEach(this.presets, (pr: string, idx: number) => {
                 Row({ space: 8 }) {
                   SymbolGlyph($r('sys.symbol.wand_and_stars'))
                     .fontSize(13)
-                    .fontColor([Tokens.accent])
+                    .fontColor([this.pal.accent])
                   Text(pr)
                     .fontSize(Tokens.fsFoot)
-                    .fontColor(Tokens.fg)
+                    .fontColor(this.pal.fg)
                     .layoutWeight(1)
                 }
                 .width('100%')
                 .padding({ left: 12, right: 12, top: 9, bottom: 9 })
                 .borderRadius(Tokens.rMd)
-                .backgroundColor(Mat.cardBg(this.hdsOn))
-                .border(Mat.cardBorder(this.hdsOn))
+                .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+                .border(Mat.cardBorder(this.hdsOn, this.pal))
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
                 .onClick(() => { void this.sendMessage(pr); })
               }, (pr: string, idx: number) => 'pr_' + idx)
@@ -472,20 +475,20 @@ export struct AiSubtitleChatView {
                 Text(m.role === 'user' ? '你' : 'AI 伴读助手')
                   .fontSize(11)
                   .fontWeight(FontWeight.Bold)
-                  .fontColor(m.role === 'user' ? Tokens.accent : Tokens.dim2)
+                  .fontColor(m.role === 'user' ? this.pal.accent : this.pal.dim2)
                 if (m.extractedFromReasoning === true) {
                   Text('思考过程提取')
                     .fontSize(10)
-                    .fontColor(Tokens.accent)
+                    .fontColor(this.pal.accent)
                     .padding({ left: 6, right: 6, top: 1, bottom: 1 })
                     .borderRadius(Tokens.rPill)
-                    .backgroundColor(Tokens.accentSoft)
+                    .backgroundColor(this.pal.accentSoft)
                     .margin({ left: 6 })
                 }
                 Blank()
                 Text(this.isFallbackMessage(m) && m.reasoning !== undefined && m.reasoning !== '' ? '复制思考' : '复制')
                   .fontSize(10.5)
-                  .fontColor(Tokens.dim2)
+                  .fontColor(this.pal.dim2)
                   .onClick(() => {
                     const copySrc: string = (this.isFallbackMessage(m) && m.reasoning !== undefined && m.reasoning !== '')
                       ? m.reasoning
@@ -505,10 +508,10 @@ export struct AiSubtitleChatView {
                     Text(this.isReasoningExpanded(m.id) ? '收起思考过程' : '查看思考过程')
                       .fontSize(11)
                       .fontWeight(FontWeight.Medium)
-                      .fontColor(Tokens.accent)
+                      .fontColor(this.pal.accent)
                     Text('（' + m.reasoning.length + ' 字）')
                       .fontSize(10.5)
-                      .fontColor(Tokens.dim2)
+                      .fontColor(this.pal.dim2)
                   }
                   .width('100%')
                   .onClick(() => { this.toggleReasoning(m.id); })
@@ -518,7 +521,7 @@ export struct AiSubtitleChatView {
                       content: m.reasoning,
                       fontSize: 12,
                       lineHeight: 18,
-                      textColor: Tokens.dim2,
+                      textColor: this.pal.dim2,
                       enableTimestamps: false,
                       copyable: true
                     })
@@ -528,7 +531,7 @@ export struct AiSubtitleChatView {
                 .width('100%')
                 .padding(9)
                 .borderRadius(Tokens.rSm)
-                .backgroundColor(Tokens.surface2)
+                .backgroundColor(this.pal.surface2)
               }
 
               if (m.role === 'assistant' && !this.isFallbackMessage(m)) {
@@ -536,7 +539,7 @@ export struct AiSubtitleChatView {
                   content: m.content,
                   fontSize: Tokens.fsBody,
                   lineHeight: 22,
-                  textColor: Tokens.fg,
+                  textColor: this.pal.fg,
                   enableTimestamps: true,
                   copyable: true,
                   onTimestampClick: (sec: number) => {
@@ -547,7 +550,7 @@ export struct AiSubtitleChatView {
               } else {
                 Text(m.content)
                   .fontSize(this.isFallbackMessage(m) ? Tokens.fsFoot : Tokens.fsBody)
-                  .fontColor(this.isFallbackMessage(m) ? Tokens.dim : Tokens.fg)
+                  .fontColor(this.isFallbackMessage(m) ? this.pal.dim : this.pal.fg)
                   .lineHeight(this.isFallbackMessage(m) ? 19 : 21)
                   .width('100%')
                   .copyOption(CopyOptions.LocalDevice)
@@ -558,19 +561,19 @@ export struct AiSubtitleChatView {
                   Text('重新生成')
                     .fontSize(11.5)
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(Tokens.accentInk)
+                    .fontColor(this.pal.accentInk)
                     .padding({ left: 12, right: 12, top: 6, bottom: 6 })
                     .borderRadius(Tokens.rPill)
-                    .backgroundColor(Tokens.accent)
+                    .backgroundColor(this.pal.accent)
                     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
                     .onClick(() => { void this.retryAssistantMessage(m.id); })
 
                   Text('切换思考强度（' + effortLabel(this.thinkingEffort) + '）')
                     .fontSize(11.5)
-                    .fontColor(Tokens.fg)
+                    .fontColor(this.pal.fg)
                     .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                     .borderRadius(Tokens.rPill)
-                    .backgroundColor(Tokens.surface2)
+                    .backgroundColor(this.pal.surface2)
                     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
                     .onClick(() => { this.cycleThinkingEffort(); })
                 }
@@ -585,10 +588,10 @@ export struct AiSubtitleChatView {
                     Text('空降 ' + chip.label)
                       .fontSize(11)
                       .fontWeight(FontWeight.Medium)
-                      .fontColor(Tokens.accent)
+                      .fontColor(this.pal.accent)
                       .padding({ left: 8, right: 8, top: 3, bottom: 3 })
                       .borderRadius(Tokens.rPill)
-                      .backgroundColor(Tokens.accentSoft)
+                      .backgroundColor(this.pal.accentSoft)
                       .margin({ right: 6, top: 4 })
                       .onClick(() => {
                         Haptics.tick();
@@ -603,8 +606,8 @@ export struct AiSubtitleChatView {
             .width('100%')
             .padding(12)
             .borderRadius(Tokens.rCard)
-            .backgroundColor(m.role === 'user' ? Tokens.accentTintCard : Mat.cardBg(this.hdsOn))
-            .border(m.role === 'user' ? { width: 1, color: Tokens.accentTintBorder } : Mat.cardBorder(this.hdsOn))
+            .backgroundColor(m.role === 'user' ? this.pal.accentTintCard : Mat.cardBg(this.hdsOn, this.pal))
+            .border(m.role === 'user' ? { width: 1, color: this.pal.accentTintBorder } : Mat.cardBorder(this.hdsOn, this.pal))
             .alignItems(HorizontalAlign.Start)
           }, (m: AiChatMessage) => m.id)
 
@@ -612,14 +615,14 @@ export struct AiSubtitleChatView {
           if (this.streaming || this.preparingTranscript) {
             Column({ space: 6 }) {
               Row({ space: 6 }) {
-                LoadingProgress().width(14).height(14).color(Tokens.accent)
+                LoadingProgress().width(14).height(14).color(this.pal.accent)
                 Text(this.preparingTranscript
                   ? (this.asrStatusHint !== '' ? this.asrStatusHint : '正在获取视频字幕 / 语音转写...')
                   : (this.streamStatusHint !== ''
                     ? this.streamStatusHint
                     : (this.streamContent === '' && this.streamReasoning !== '' ? 'AI 正在深度思考...' : 'AI 正在回复...')))
                   .fontSize(11)
-                  .fontColor(Tokens.accent)
+                  .fontColor(this.pal.accent)
                   .layoutWeight(1)
                   .maxLines(2)
               }
@@ -627,21 +630,21 @@ export struct AiSubtitleChatView {
               if (this.streamReasoning !== '') {
                 Text(this.streamReasoning)
                   .fontSize(11.5)
-                  .fontColor(Tokens.dim2)
+                  .fontColor(this.pal.dim2)
                   .lineHeight(17)
                   .maxLines(5)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                   .width('100%')
                   .padding(8)
                   .borderRadius(Tokens.rSm)
-                  .backgroundColor(Tokens.surface2)
+                  .backgroundColor(this.pal.surface2)
               }
               if (this.streamContent !== '') {
                 MarkdownTextView({
                   content: this.streamContent,
                   fontSize: Tokens.fsBody,
                   lineHeight: 22,
-                  textColor: Tokens.fg,
+                  textColor: this.pal.fg,
                   enableTimestamps: true,
                   copyable: false,
                   onTimestampClick: (sec: number) => {
@@ -654,8 +657,8 @@ export struct AiSubtitleChatView {
             .width('100%')
             .padding(12)
             .borderRadius(Tokens.rCard)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
+            .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+            .border(Mat.cardBorder(this.hdsOn, this.pal))
             .alignItems(HorizontalAlign.Start)
           }
 
@@ -690,15 +693,15 @@ export struct AiSubtitleChatView {
         Row()
           .width('100%')
           .height(0.5)
-          .backgroundColor(Tokens.lineSoft)
+          .backgroundColor(this.pal.lineSoft)
         Row({ space: 8 }) {
           TextInput({ text: this.draft, placeholder: '针对本视频内容向 AI 提问...' })
             .layoutWeight(1)
             .height(40)
             .fontSize(Tokens.fsFoot)
-            .fontColor(Tokens.fg)
-            .placeholderColor(Tokens.dim2)
-            .backgroundColor(Tokens.surface2)
+            .fontColor(this.pal.fg)
+            .placeholderColor(this.pal.dim2)
+            .backgroundColor(this.pal.surface2)
             .borderRadius(Tokens.rPill)
             .padding({ left: 14, right: 14 })
             .onChange((v: string) => { this.draft = v; })
@@ -709,10 +712,10 @@ export struct AiSubtitleChatView {
           Text(this.streaming || this.preparingTranscript ? '...' : '发送')
             .fontSize(Tokens.fsFoot)
             .fontWeight(FontWeight.Bold)
-            .fontColor(Tokens.accentInk)
+            .fontColor(this.pal.accentInk)
             .padding({ left: 16, right: 16, top: 10, bottom: 10 })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(this.streaming || this.preparingTranscript ? Tokens.dim2 : Tokens.accent)
+            .backgroundColor(this.streaming || this.preparingTranscript ? this.pal.dim2 : this.pal.accent)
             .onClick(() => { void this.sendMessage(this.draft); })
         }
         .width('100%')
@@ -724,7 +727,7 @@ export struct AiSubtitleChatView {
         })
       }
       .width('100%')
-      .backgroundColor(Tokens.bg)
+      .backgroundColor(this.pal.bg)
     }
     .width('100%')
     .height('100%')

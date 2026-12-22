@@ -45,7 +45,9 @@ import {
   MOTION_VIVID
 } from '../../common/Motion';
 import { Toast } from '../../common/Toast';
-import { Tokens } from '../../common/Tokens';
+import { StorageKeys } from '../../common/StorageKeys';
+import { currentThemePalette } from '../../common/ThemeAppearance';
+import { ThemePalette, Tokens } from '../../common/Tokens';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import {
   AnchorPopupOptions,
@@ -145,6 +147,7 @@ export struct SettingsAdvancedVisualPage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
@@ -484,12 +487,12 @@ export struct SettingsAdvancedVisualPage {
 
   private topMaskPowerFg(tone: 'low' | 'mid' | 'high'): string {
     if (tone === 'low') {
-      return Tokens.ok;
+      return this.pal.ok;
     }
     if (tone === 'high') {
-      return Tokens.warn;
+      return this.pal.warn;
     }
-    return Tokens.dim;
+    return this.pal.dim;
   }
 
   private topMaskPowerBg(tone: 'low' | 'mid' | 'high'): string {
@@ -588,10 +591,10 @@ export struct SettingsAdvancedVisualPage {
             Text('动画速度')
               .fontSize(Tokens.fsSection)
               .fontWeight(FontWeight.Bold)
-              .fontColor(Tokens.fg)
+              .fontColor(this.pal.fg)
             Text('全站转场、页签滑动与物理弹簧立即按新速率生效')
               .fontSize(11.5)
-              .fontColor(Tokens.dim2)
+              .fontColor(this.pal.dim2)
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start)
@@ -600,10 +603,10 @@ export struct SettingsAdvancedVisualPage {
             .id('anim_speed_preview_replay')
             .fontSize(Tokens.fsCaption)
             .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.accent)
+            .fontColor(this.pal.accent)
             .padding({ left: 10, right: 10, top: 5, bottom: 5 })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.accentSoft)
+            .backgroundColor(this.pal.accentSoft)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
             .onClick(() => {
               Haptics.soft();
@@ -620,12 +623,12 @@ export struct SettingsAdvancedVisualPage {
               .id('anim_speed_preview_label')
               .fontSize(11.5)
               .fontWeight(FontWeight.Medium)
-              .fontColor(Tokens.accent)
+              .fontColor(this.pal.accent)
             Blank()
             Text('转场 ' + HeroTransition.playerOpenDuration(this.cfg.animationSpeed) + 'ms · 切页 ' + Motion.swiperDuration(260, this.cfg.animationSpeed) + 'ms')
               .id('anim_speed_preview_metrics')
               .fontSize(11)
-              .fontColor(Tokens.dim2)
+              .fontColor(this.pal.dim2)
           }
           .width('100%')
           .alignItems(VerticalAlign.Center)
@@ -641,7 +644,7 @@ export struct SettingsAdvancedVisualPage {
               .width(this.speedPreviewActive ? '100%' : '18%')
               .height(8)
               .borderRadius(4)
-              .backgroundColor(Tokens.accent)
+              .backgroundColor(this.pal.accent)
               .animation(this.speedPreviewActive
                 ? {
                   duration: HeroTransition.playerOpenDuration(this.cfg.animationSpeed),
@@ -661,7 +664,7 @@ export struct SettingsAdvancedVisualPage {
                   .width(28)
                   .height(28)
                   .borderRadius(Tokens.rSm)
-                  .backgroundColor(idx === 0 ? Tokens.accentSoft : (this.themeDark ? '#26FFFFFF' : '#180F172A'))
+                  .backgroundColor(idx === 0 ? this.pal.accentSoft : (this.themeDark ? '#26FFFFFF' : '#180F172A'))
                 Column({ space: 4 }) {
                   Row()
                     .width('78%')
@@ -680,8 +683,8 @@ export struct SettingsAdvancedVisualPage {
               .layoutWeight(1)
               .padding({ left: 8, right: 8, top: 8, bottom: 8 })
               .borderRadius(Tokens.rMd)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(Mat.cardBorder(this.hdsOn))
+              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+              .border(Mat.cardBorder(this.hdsOn, this.pal))
               .alignItems(VerticalAlign.Center)
               .opacity(this.speedPreviewActive ? 1 : 0.15)
               .scale({
@@ -699,7 +702,7 @@ export struct SettingsAdvancedVisualPage {
         .width('100%')
         .padding({ left: 12, right: 12, top: 10, bottom: 10 })
         .borderRadius(Tokens.rCard)
-        .backgroundColor(Tokens.surface2)
+        .backgroundColor(this.pal.surface2)
         .clip(true)
 
         Column({ space: 8 }) {
@@ -710,14 +713,14 @@ export struct SettingsAdvancedVisualPage {
                   Text(opt.label)
                     .fontSize(Tokens.fsBody)
                     .fontWeight(Motion.normalizeAnimSpeed(this.cfg.animationSpeed) === opt.id ? FontWeight.Bold : FontWeight.Medium)
-                    .fontColor(Motion.normalizeAnimSpeed(this.cfg.animationSpeed) === opt.id ? Tokens.accent : Tokens.fg)
+                    .fontColor(Motion.normalizeAnimSpeed(this.cfg.animationSpeed) === opt.id ? this.pal.accent : this.pal.fg)
                   Text(Motion.animSpeedBadgeText(opt.id))
                     .fontSize(10.5)
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(Motion.normalizeAnimSpeed(this.cfg.animationSpeed) === opt.id ? Tokens.accent : Tokens.dim)
+                    .fontColor(Motion.normalizeAnimSpeed(this.cfg.animationSpeed) === opt.id ? this.pal.accent : this.pal.dim)
                     .padding({ left: 7, right: 7, top: 2, bottom: 2 })
                     .borderRadius(Tokens.rPill)
-                    .backgroundColor(Motion.normalizeAnimSpeed(this.cfg.animationSpeed) === opt.id ? Tokens.accentSoft : Tokens.surface)
+                    .backgroundColor(Motion.normalizeAnimSpeed(this.cfg.animationSpeed) === opt.id ? this.pal.accentSoft : this.pal.surface)
                 }
                 .alignItems(VerticalAlign.Center)
 
@@ -725,7 +728,7 @@ export struct SettingsAdvancedVisualPage {
                   Text(opt.desc)
                     .fontSize(11.5)
                     .lineHeight(16)
-                    .fontColor(Tokens.dim2)
+                    .fontColor(this.pal.dim2)
                 }
               }
               .layoutWeight(1)
@@ -734,7 +737,7 @@ export struct SettingsAdvancedVisualPage {
               if (Motion.normalizeAnimSpeed(this.cfg.animationSpeed) === opt.id) {
                 SymbolGlyph($r('sys.symbol.checkmark'))
                   .fontSize(17)
-                  .fontColor([Tokens.accent])
+                  .fontColor([this.pal.accent])
                   .symbolEffect(Motion.bounceEffect(EffectDirection.UP), true)
               }
             }
@@ -742,10 +745,10 @@ export struct SettingsAdvancedVisualPage {
             .width('100%')
             .padding({ left: 14, right: 14, top: 11, bottom: 11 })
             .borderRadius(Tokens.rMd)
-            .backgroundColor(Motion.normalizeAnimSpeed(this.cfg.animationSpeed) === opt.id ? Tokens.accentSoft : Tokens.surface2)
+            .backgroundColor(Motion.normalizeAnimSpeed(this.cfg.animationSpeed) === opt.id ? this.pal.accentSoft : this.pal.surface2)
             .border({
               width: Motion.normalizeAnimSpeed(this.cfg.animationSpeed) === opt.id ? 1 : 0,
-              color: Motion.normalizeAnimSpeed(this.cfg.animationSpeed) === opt.id ? Tokens.accent : Color.Transparent
+              color: Motion.normalizeAnimSpeed(this.cfg.animationSpeed) === opt.id ? this.pal.accent : Color.Transparent
             })
             .alignItems(VerticalAlign.Center)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
@@ -782,11 +785,11 @@ export struct SettingsAdvancedVisualPage {
           Text('顶部栏遮罩样式')
             .fontSize(Tokens.fsSection)
             .fontWeight(FontWeight.Bold)
-            .fontColor(Tokens.fg)
+            .fontColor(this.pal.fg)
           Text('6 种风格切换即时生效，全站顶栏、播放页信息区与二级页统一适配深浅色及纯黑模式')
             .fontSize(11.5)
             .lineHeight(16)
-            .fontColor(Tokens.dim2)
+            .fontColor(this.pal.dim2)
         }
         .width('100%')
         .padding({ left: 4, bottom: 2 })
@@ -801,7 +804,7 @@ export struct SettingsAdvancedVisualPage {
                     Text(opt.label)
                       .fontSize(Tokens.fsBody)
                       .fontWeight(this.cfg.topBarMaskStyle === opt.id ? FontWeight.Bold : FontWeight.Medium)
-                      .fontColor(this.cfg.topBarMaskStyle === opt.id ? Tokens.accent : Tokens.fg)
+                      .fontColor(this.cfg.topBarMaskStyle === opt.id ? this.pal.accent : this.pal.fg)
                     Text(opt.powerTag)
                       .fontSize(10.5)
                       .fontWeight(FontWeight.Medium)
@@ -815,7 +818,7 @@ export struct SettingsAdvancedVisualPage {
                   Text(opt.desc)
                     .fontSize(11.5)
                     .lineHeight(16)
-                    .fontColor(Tokens.dim2)
+                    .fontColor(this.pal.dim2)
                 }
                 .layoutWeight(1)
                 .alignItems(HorizontalAlign.Start)
@@ -823,17 +826,17 @@ export struct SettingsAdvancedVisualPage {
                 if (this.cfg.topBarMaskStyle === opt.id) {
                   SymbolGlyph($r('sys.symbol.checkmark'))
                     .fontSize(17)
-                    .fontColor([Tokens.accent])
+                    .fontColor([this.pal.accent])
                     .symbolEffect(Motion.bounceEffect(EffectDirection.UP), true)
                 }
               }
               .width('100%')
               .padding({ left: 14, right: 14, top: 11, bottom: 11 })
               .borderRadius(Tokens.rMd)
-              .backgroundColor(this.cfg.topBarMaskStyle === opt.id ? Tokens.accentSoft : Tokens.surface2)
+              .backgroundColor(this.cfg.topBarMaskStyle === opt.id ? this.pal.accentSoft : this.pal.surface2)
               .border({
                 width: this.cfg.topBarMaskStyle === opt.id ? 1 : 0,
-                color: this.cfg.topBarMaskStyle === opt.id ? Tokens.accent : Color.Transparent
+                color: this.cfg.topBarMaskStyle === opt.id ? this.pal.accent : Color.Transparent
               })
               .alignItems(VerticalAlign.Center)
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
@@ -868,12 +871,12 @@ export struct SettingsAdvancedVisualPage {
               Text('播放页光感通透与反色档次')
                 .fontSize(Tokens.fsSection)
                 .fontWeight(FontWeight.Bold)
-                .fontColor(Tokens.fg)
+                .fontColor(this.pal.fg)
                 .maxFontScale(1.15)
               Text('调节播放画面控制按钮、竖屏连刷圆钮与信息区悬浮胶囊的通透程度及自动反色策略')
                 .fontSize(11.5)
                 .lineHeight(16)
-                .fontColor(Tokens.dim2)
+                .fontColor(this.pal.dim2)
                 .maxFontScale(1.15)
             }
             .layoutWeight(1)
@@ -884,11 +887,11 @@ export struct SettingsAdvancedVisualPage {
                 .id('player_glass_tier_reset_btn')
                 .fontSize(Tokens.fsCaption)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.accent)
+                .fontColor(this.pal.accent)
                 .maxFontScale(1.15)
                 .padding({ left: 10, right: 10, top: 5, bottom: 5 })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(Tokens.accentSoft)
+                .backgroundColor(this.pal.accentSoft)
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                 .onClick(() => {
                   Haptics.tick();
@@ -933,10 +936,10 @@ export struct SettingsAdvancedVisualPage {
                 Text('简介')
                   .fontSize(10.5)
                   .fontWeight(FontWeight.Bold)
-                  .fontColor(Tokens.accentInk)
+                  .fontColor(this.pal.accentInk)
                   .padding({ left: 8, right: 8, top: 3.5, bottom: 3.5 })
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.accent)
+                  .backgroundColor(this.pal.accent)
                 Text('评论')
                   .fontSize(10.5)
                   .fontWeight(FontWeight.Medium)
@@ -954,7 +957,7 @@ export struct SettingsAdvancedVisualPage {
             .layoutWeight(1)
             .height(104)
             .borderRadius(Tokens.rCard)
-            .border({ width: 0.5, color: Tokens.line })
+            .border({ width: 0.5, color: this.pal.line })
             .clip(true)
 
             Stack({ alignContent: Alignment.Bottom }) {
@@ -1006,7 +1009,7 @@ export struct SettingsAdvancedVisualPage {
             .layoutWeight(1)
             .height(104)
             .borderRadius(Tokens.rCard)
-            .border({ width: 0.5, color: Tokens.line })
+            .border({ width: 0.5, color: this.pal.line })
             .clip(true)
           }
           .width('100%')
@@ -1016,15 +1019,15 @@ export struct SettingsAdvancedVisualPage {
               Text('当前为经典实色 / 流畅档，切回「沉浸光感」皮肤后即时生效。')
                 .fontSize(11.5)
                 .lineHeight(16)
-                .fontColor(Tokens.warn)
+                .fontColor(this.pal.warn)
                 .layoutWeight(1)
               Text('立即启用')
                 .fontSize(11.5)
                 .fontWeight(FontWeight.Bold)
-                .fontColor(Tokens.accentInk)
+                .fontColor(this.pal.accentInk)
                 .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(Tokens.accent)
+                .backgroundColor(this.pal.accent)
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                 .onClick(() => {
                   Haptics.tick();
@@ -1039,22 +1042,22 @@ export struct SettingsAdvancedVisualPage {
             .width('100%')
             .padding({ left: 12, right: 12, top: 10, bottom: 10 })
             .borderRadius(Tokens.rMd)
-            .backgroundColor(Tokens.surface2)
+            .backgroundColor(this.pal.surface2)
             .alignItems(VerticalAlign.Center)
           } else if (this.currentPlayerGlassTier() !== PLAYER_GLASS_TIER_STABLE && this.cfg.dockGlassStrength < GLASS_INVERT_THRESHOLD) {
             Row({ space: 10 }) {
               Text('当前全局沉浸光感强度为 ' + String(this.cfg.dockGlassStrength) + '%，调至 60% 以上可触发原生自动反色。')
                 .fontSize(11.5)
                 .lineHeight(16)
-                .fontColor(Tokens.warn)
+                .fontColor(this.pal.warn)
                 .layoutWeight(1)
               Text('调至 80%')
                 .fontSize(11.5)
                 .fontWeight(FontWeight.Bold)
-                .fontColor(Tokens.accentInk)
+                .fontColor(this.pal.accentInk)
                 .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(Tokens.accent)
+                .backgroundColor(this.pal.accent)
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                 .onClick(() => {
                   Haptics.tick();
@@ -1064,7 +1067,7 @@ export struct SettingsAdvancedVisualPage {
             .width('100%')
             .padding({ left: 12, right: 12, top: 10, bottom: 10 })
             .borderRadius(Tokens.rMd)
-            .backgroundColor(Tokens.surface2)
+            .backgroundColor(this.pal.surface2)
             .alignItems(VerticalAlign.Center)
           }
 
@@ -1076,21 +1079,21 @@ export struct SettingsAdvancedVisualPage {
                     Text(opt.label)
                       .fontSize(Tokens.fsBody)
                       .fontWeight(this.currentPlayerGlassTier() === opt.id ? FontWeight.Bold : FontWeight.Medium)
-                      .fontColor(this.currentPlayerGlassTier() === opt.id ? Tokens.accent : Tokens.fg)
+                      .fontColor(this.currentPlayerGlassTier() === opt.id ? this.pal.accent : this.pal.fg)
                     Text(opt.badge)
                       .fontSize(10.5)
                       .fontWeight(FontWeight.Medium)
-                      .fontColor(this.currentPlayerGlassTier() === opt.id ? Tokens.accent : Tokens.dim)
+                      .fontColor(this.currentPlayerGlassTier() === opt.id ? this.pal.accent : this.pal.dim)
                       .padding({ left: 7, right: 7, top: 2, bottom: 2 })
                       .borderRadius(Tokens.rPill)
-                      .backgroundColor(this.currentPlayerGlassTier() === opt.id ? Tokens.accentSoft : Tokens.surface)
+                      .backgroundColor(this.currentPlayerGlassTier() === opt.id ? this.pal.accentSoft : this.pal.surface)
                   }
                   .alignItems(VerticalAlign.Center)
 
                   Text(opt.desc)
                     .fontSize(11.5)
                     .lineHeight(16.5)
-                    .fontColor(Tokens.dim2)
+                    .fontColor(this.pal.dim2)
                 }
                 .layoutWeight(1)
                 .alignItems(HorizontalAlign.Start)
@@ -1098,7 +1101,7 @@ export struct SettingsAdvancedVisualPage {
                 if (this.currentPlayerGlassTier() === opt.id) {
                   SymbolGlyph($r('sys.symbol.checkmark'))
                     .fontSize(17)
-                    .fontColor([Tokens.accent])
+                    .fontColor([this.pal.accent])
                     .symbolEffect(Motion.bounceEffect(EffectDirection.UP), true)
                 }
               }
@@ -1106,10 +1109,10 @@ export struct SettingsAdvancedVisualPage {
               .width('100%')
               .padding({ left: 14, right: 14, top: 11, bottom: 11 })
               .borderRadius(Tokens.rMd)
-              .backgroundColor(this.currentPlayerGlassTier() === opt.id ? Tokens.accentSoft : Tokens.surface2)
+              .backgroundColor(this.currentPlayerGlassTier() === opt.id ? this.pal.accentSoft : this.pal.surface2)
               .border({
                 width: this.currentPlayerGlassTier() === opt.id ? 1 : 0,
-                color: this.currentPlayerGlassTier() === opt.id ? Tokens.accent : Color.Transparent
+                color: this.currentPlayerGlassTier() === opt.id ? this.pal.accent : Color.Transparent
               })
               .alignItems(VerticalAlign.Center)
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
@@ -1130,7 +1133,7 @@ export struct SettingsAdvancedVisualPage {
           Text('提示：对竖屏连刷互动圆钮即时生效；开启「播放画面控制按钮样式 -> 沉浸光感」或「播放页信息区按钮沉浸光感」后，点播播放页同步按该档次生效。')
             .fontSize(11)
             .lineHeight(16)
-            .fontColor(Tokens.dim2)
+            .fontColor(this.pal.dim2)
             .width('100%')
         }
         .width('100%')
@@ -1147,18 +1150,18 @@ export struct SettingsAdvancedVisualPage {
             Text('全局沉浸光感强度')
               .fontSize(Tokens.fsSection)
               .fontWeight(FontWeight.Bold)
-              .fontColor(Tokens.fg)
+              .fontColor(this.pal.fg)
               .maxFontScale(1.15)
             Blank()
             if (this.dockGlowSlider !== GLASS_STRENGTH_DEFAULT) {
               Text('恢复默认')
                 .fontSize(Tokens.fsCaption)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.accent)
+                .fontColor(this.pal.accent)
                 .maxFontScale(1.15)
                 .padding({ left: 10, right: 10, top: 5, bottom: 5 })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(Tokens.accentSoft)
+                .backgroundColor(this.pal.accentSoft)
                 .margin({ right: 8 })
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                 .onClick(() => {
@@ -1169,11 +1172,11 @@ export struct SettingsAdvancedVisualPage {
             Text(glassStrengthTierLabel(this.dockGlowSlider) + ' · ' + String(this.dockGlowSlider) + '%')
               .fontSize(Tokens.fsCaption)
               .fontWeight(FontWeight.Bold)
-              .fontColor(Tokens.accent)
+              .fontColor(this.pal.accent)
               .maxFontScale(1.15)
               .padding({ left: 10, right: 10, top: 5, bottom: 5 })
               .borderRadius(Tokens.rPill)
-              .backgroundColor(Tokens.surface2)
+              .backgroundColor(this.pal.surface2)
           }
           .width('100%')
           .alignItems(VerticalAlign.Center)
@@ -1228,11 +1231,11 @@ export struct SettingsAdvancedVisualPage {
                 Text('推荐')
                   .fontSize(10)
                   .fontWeight(FontWeight.Bold)
-                  .fontColor(Tokens.accentInk)
+                  .fontColor(this.pal.accentInk)
                   .maxFontScale(1.1)
                   .padding({ left: 8, right: 8, top: 3, bottom: 3 })
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.accent)
+                  .backgroundColor(this.pal.accent)
                 Text('热门')
                   .fontSize(10)
                   .fontWeight(FontWeight.Medium)
@@ -1267,13 +1270,13 @@ export struct SettingsAdvancedVisualPage {
             Row({ space: 8 }) {
               Row() {
                 Column({ space: 2 }) {
-                  SymbolGlyph($r('sys.symbol.house_fill')).fontSize(15).maxFontScale(1.1).fontColor([Tokens.accent])
-                  Text('首页').fontSize(9.5).maxFontScale(1.1).fontWeight(FontWeight.Bold).fontColor(Tokens.accent)
+                  SymbolGlyph($r('sys.symbol.house_fill')).fontSize(15).maxFontScale(1.1).fontColor([this.pal.accent])
+                  Text('首页').fontSize(9.5).maxFontScale(1.1).fontWeight(FontWeight.Bold).fontColor(this.pal.accent)
                 }
                 .layoutWeight(1)
                 .height('100%')
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(shouldShowDockActiveBg(true, this.cfg.dockActiveBg) ? Tokens.accentSoft : Color.Transparent)
+                .backgroundColor(shouldShowDockActiveBg(true, this.cfg.dockActiveBg) ? this.pal.accentSoft : Color.Transparent)
                 .justifyContent(FlexAlign.Center)
                 .alignItems(HorizontalAlign.Center)
 
@@ -1326,13 +1329,13 @@ export struct SettingsAdvancedVisualPage {
           .width('100%')
           .height(142)
           .borderRadius(Tokens.rCard)
-          .border({ width: 0.5, color: Tokens.line })
+          .border({ width: 0.5, color: this.pal.line })
           .clip(true)
 
           Text(this.dockGlowDescOf(this.dockGlowSlider))
             .fontSize(11.5)
             .lineHeight(17)
-            .fontColor(Tokens.dim)
+            .fontColor(this.pal.dim)
             .maxFontScale(1.15)
             .width('100%')
 
@@ -1341,17 +1344,17 @@ export struct SettingsAdvancedVisualPage {
               Text('当前为经典实色 / 流畅档，切换为「沉浸光感」皮肤后即时生效。')
                 .fontSize(11.5)
                 .lineHeight(16)
-                .fontColor(Tokens.warn)
+                .fontColor(this.pal.warn)
                 .maxFontScale(1.15)
                 .layoutWeight(1)
               Text('立即启用')
                 .fontSize(11.5)
                 .fontWeight(FontWeight.Bold)
-                .fontColor(Tokens.accentInk)
+                .fontColor(this.pal.accentInk)
                 .maxFontScale(1.15)
                 .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(Tokens.accent)
+                .backgroundColor(this.pal.accent)
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                 .onClick(() => {
                   Haptics.tick();
@@ -1366,19 +1369,19 @@ export struct SettingsAdvancedVisualPage {
             .width('100%')
             .padding({ left: 12, right: 12, top: 10, bottom: 10 })
             .borderRadius(Tokens.rMd)
-            .backgroundColor(Tokens.surface2)
+            .backgroundColor(this.pal.surface2)
             .alignItems(VerticalAlign.Center)
           }
 
           Column({ space: 6 }) {
             Row({ space: 8 }) {
               Stack({ alignContent: Alignment.Center }) {
-                SymbolGlyph($r('sys.symbol.minus')).fontSize(15).maxFontScale(1.1).fontColor([Tokens.fg])
+                SymbolGlyph($r('sys.symbol.minus')).fontSize(15).maxFontScale(1.1).fontColor([this.pal.fg])
               }
               .width(34)
               .height(34)
               .borderRadius(17)
-              .backgroundColor(Tokens.surface2)
+              .backgroundColor(this.pal.surface2)
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
               .onClick(() => {
                 Haptics.tick();
@@ -1394,9 +1397,9 @@ export struct SettingsAdvancedVisualPage {
                 style: SliderStyle.OutSet
               })
                 .layoutWeight(1)
-                .selectedColor(Tokens.accent)
+                .selectedColor(this.pal.accent)
                 .blockColor('#FFFFFF')
-                .trackColor(Tokens.surface3)
+                .trackColor(this.pal.surface3)
                 .onChange((v: number, mode: SliderChangeMode) => {
                   const snapped: number = Math.max(
                     GLASS_STRENGTH_MIN,
@@ -1416,12 +1419,12 @@ export struct SettingsAdvancedVisualPage {
                 })
 
               Stack({ alignContent: Alignment.Center }) {
-                SymbolGlyph($r('sys.symbol.plus')).fontSize(15).maxFontScale(1.1).fontColor([Tokens.fg])
+                SymbolGlyph($r('sys.symbol.plus')).fontSize(15).maxFontScale(1.1).fontColor([this.pal.fg])
               }
               .width(34)
               .height(34)
               .borderRadius(17)
-              .backgroundColor(Tokens.surface2)
+              .backgroundColor(this.pal.surface2)
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
               .onClick(() => {
                 Haptics.tick();
@@ -1433,14 +1436,14 @@ export struct SettingsAdvancedVisualPage {
             .alignItems(VerticalAlign.Center)
 
             Row() {
-              Text('0% 磨砂').fontSize(11).fontColor(Tokens.dim2).maxFontScale(1.1)
+              Text('0% 磨砂').fontSize(11).fontColor(this.pal.dim2).maxFontScale(1.1)
               Blank()
               Text('60% 开启自动反色')
                 .fontSize(11)
-                .fontColor(this.dockGlowSlider >= GLASS_INVERT_THRESHOLD ? Tokens.accent : Tokens.dim2)
+                .fontColor(this.dockGlowSlider >= GLASS_INVERT_THRESHOLD ? this.pal.accent : this.pal.dim2)
                 .maxFontScale(1.1)
               Blank()
-              Text('100% 极致').fontSize(11).fontColor(Tokens.dim2).maxFontScale(1.1)
+              Text('100% 极致').fontSize(11).fontColor(this.pal.dim2).maxFontScale(1.1)
             }
             .width('100%')
             .padding({ left: 42, right: 42 })
@@ -1511,12 +1514,12 @@ export struct SettingsAdvancedVisualPage {
                 Text('功耗与渲染说明')
                   .fontSize(Tokens.fsFoot)
                   .fontWeight(FontWeight.Bold)
-                  .fontColor(Tokens.fg)
+                  .fontColor(this.pal.fg)
                 Text('本页集中管理实时液态玻璃折射、顶部栏遮罩与高帧动效等影响功耗的视觉特性，当前已开 ' +
                   countPowerVisualSwitches(this.cfg) + ' / 6 项高耗模糊与光感。')
                   .fontSize(11.5)
                   .lineHeight(16.5)
-                  .fontColor(Tokens.dim2)
+                  .fontColor(this.pal.dim2)
               }
               .layoutWeight(1)
               .alignItems(HorizontalAlign.Start)
@@ -1525,10 +1528,10 @@ export struct SettingsAdvancedVisualPage {
                 Text('一键省电')
                   .fontSize(11.5)
                   .fontWeight(FontWeight.Bold)
-                  .fontColor(Tokens.accentInk)
+                  .fontColor(this.pal.accentInk)
                   .padding({ left: 11, right: 11, top: 7, bottom: 7 })
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.accent)
+                  .backgroundColor(this.pal.accent)
                   .flexShrink(0)
                   .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                   .onClick(() => {
@@ -1538,19 +1541,19 @@ export struct SettingsAdvancedVisualPage {
                 Text('省电推荐')
                   .fontSize(11)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.accent)
+                  .fontColor(this.pal.accent)
                   .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.accentSoft)
+                  .backgroundColor(this.pal.accentSoft)
                   .flexShrink(0)
               }
             }
             .width('100%')
             .padding({ left: 14, right: 14, top: 12, bottom: 12 })
             .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
-            .shadow(Mat.cardShadow(this.hdsOn))
+            .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+            .border(Mat.cardBorder(this.hdsOn, this.pal))
+            .shadow(Mat.cardShadow(this.hdsOn, this.pal))
             .alignItems(VerticalAlign.Center)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -1624,9 +1627,9 @@ export struct SettingsAdvancedVisualPage {
             }
             .width('100%')
             .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'skin'))
-            .shadow(Mat.cardShadow(this.hdsOn))
+            .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'skin', this.pal))
+            .shadow(Mat.cardShadow(this.hdsOn, this.pal))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -1703,9 +1706,9 @@ export struct SettingsAdvancedVisualPage {
             }
             .width('100%')
             .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'blur'))
-            .shadow(Mat.cardShadow(this.hdsOn))
+            .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'blur', this.pal))
+            .shadow(Mat.cardShadow(this.hdsOn, this.pal))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -1821,9 +1824,9 @@ export struct SettingsAdvancedVisualPage {
             }
             .width('100%')
             .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'player_glass'))
-            .shadow(Mat.cardShadow(this.hdsOn))
+            .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'player_glass', this.pal))
+            .shadow(Mat.cardShadow(this.hdsOn, this.pal))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -1912,9 +1915,9 @@ export struct SettingsAdvancedVisualPage {
             }
             .width('100%')
             .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'motion'))
-            .shadow(Mat.cardShadow(this.hdsOn))
+            .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'motion', this.pal))
+            .shadow(Mat.cardShadow(this.hdsOn, this.pal))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -1958,7 +1961,7 @@ export struct SettingsAdvancedVisualPage {
       }
       .width('100%')
       .height('100%')
-      .backgroundColor(Tokens.bg)
+      .backgroundColor(this.pal.bg)
     }
     .title(
       { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
@@ -1969,6 +1972,6 @@ export struct SettingsAdvancedVisualPage {
       this.syncFromStore();
     })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
-    .backgroundColor(Tokens.bg)
+    .backgroundColor(this.pal.bg)
   }
 }

@@ -1,7 +1,9 @@
 import { RichTextSegment, tokenizeRichText } from './CommentLinkHelper';
 import { CommentTimestampPoint, Format } from './Format';
 import { Haptics } from './Haptics';
-import { Tokens } from './Tokens';
+import { StorageKeys } from './StorageKeys';
+import { currentThemePalette } from './ThemeAppearance';
+import { ThemePalette, Tokens } from './Tokens';
 import { CommentJumpLink, EmoteItem, EmotePackage } from './Types';
 import { BiliEmoteApi } from '../core/api/BiliEmoteApi';
 import { EmoteImageCache } from '../core/storage/EmoteImageCache';
@@ -38,6 +40,7 @@ export struct RichEmoteText {
   onCopyText?: (copied: string) => void;
   @StorageLink('emoteMapRev') emoteMapRev: number = 0;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
 
   aboutToAppear(): void {
@@ -53,15 +56,10 @@ export struct RichEmoteText {
   }
 
   private linkAccentColor(): string {
-    const _d: boolean = this.themeDark;
-    const _a: number = this.accentRev;
     if (this.linkColorVal !== '') {
       return this.linkColorVal;
     }
-    if (_a < 0 && _d) {
-      return Tokens.accent;
-    }
-    return Tokens.accent;
+    return this.pal.accent;
   }
 
   private linkSymbolOf(kind: string): Resource {
@@ -200,6 +198,7 @@ export struct RichEmoteText {
 export struct EmotePickerBar {
   onPick: (token: string) => void = () => {};
   @StorageLink('emoteMapRev') @Watch('onEmoteRevChange') emoteMapRev: number = 0;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @State private packages: EmotePackage[] = BiliEmoteApi.getPackages();
   @State private activePkgIdx: number = 0;
 
@@ -240,10 +239,10 @@ export struct EmotePickerBar {
             Text(pkg.name)
               .fontSize(11)
               .fontWeight(this.activePkgIdx === idx ? FontWeight.Bold : FontWeight.Normal)
-              .fontColor(this.activePkgIdx === idx ? Tokens.accentInk : Tokens.dim)
+              .fontColor(this.activePkgIdx === idx ? this.pal.accentInk : this.pal.dim)
               .padding({ left: 10, right: 10, top: 4, bottom: 4 })
               .borderRadius(Tokens.rPill)
-              .backgroundColor(this.activePkgIdx === idx ? Tokens.accent : Tokens.surface2)
+              .backgroundColor(this.activePkgIdx === idx ? this.pal.accent : this.pal.surface2)
               .onClick(() => {
                 Haptics.tick();
                 this.activePkgIdx = idx;
@@ -287,7 +286,7 @@ export struct EmotePickerBar {
     .width('100%')
     .padding(10)
     .borderRadius(Tokens.rMd)
-    .backgroundColor(Tokens.surface2)
+    .backgroundColor(this.pal.surface2)
   }
 }
 
@@ -308,6 +307,7 @@ export struct CommentTimestampBar {
   @State private barViewportW: number = 0;
   @State private barContentW: number = 0;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   private readonly barScroller: Scroller = new Scroller();
 
@@ -430,7 +430,7 @@ export struct CommentTimestampBar {
             Text('空降 ' + this.points().length)
               .fontSize(this.compact ? 10 : 10.5)
               .fontWeight(FontWeight.Medium)
-              .fontColor(Tokens.dim)
+              .fontColor(this.pal.dim)
               .maxLines(1)
           }
           .alignItems(VerticalAlign.Center)
@@ -449,7 +449,7 @@ export struct CommentTimestampBar {
                     Text(pt.label)
                       .fontSize(this.compact ? 10 : 10.5)
                       .fontWeight(FontWeight.Medium)
-                      .fontColor(this.lastJumpedSec === pt.sec ? Tokens.accentInk : Tokens.fg)
+                      .fontColor(this.lastJumpedSec === pt.sec ? this.pal.accentInk : this.pal.fg)
                       .opacity(this.lastJumpedSec === pt.sec ? 0.96 : 0.85)
                       .maxLines(1)
                   }

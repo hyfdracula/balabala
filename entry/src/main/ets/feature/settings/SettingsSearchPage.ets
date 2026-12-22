@@ -1,10 +1,25 @@
 import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { FloatingBarSpec } from '../../common/Chrome';
+import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
+import { StorageKeys } from '../../common/StorageKeys';
+import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
-import { Tokens } from '../../common/Tokens';
+import { ThemePalette, Tokens } from '../../common/Tokens';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
+import {
+  DEFAULT_SEARCH_LANDING_ORDER,
+  isDefaultSearchLandingOrder,
+  moveSearchLandingSection,
+  normalizeSearchLandingOrder,
+  SEARCH_SECTION_DISCOVER,
+  SEARCH_SECTION_HOT,
+  SearchLandingSectionId,
+  searchLandingSectionDesc,
+  searchLandingSectionTitle
+} from '../search/SearchLandingConfig';
+import { SearchLandingOrderRow, searchLandingSectionIcon } from '../search/SearchLandingOrderSheet';
 import { makeSettingsAnchorParam } from './SettingsRegistry';
 import {
   SettingsDivider,
@@ -30,6 +45,7 @@ export struct SettingsSearchPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
 
@@ -126,6 +142,52 @@ export struct SettingsSearchPage {
     }
   }
 
+  private currentLandingOrder(): SearchLandingSectionId[] {
+    return normalizeSearchLandingOrder(this.cfg.searchLandingOrder);
+  }
+
+  private landingOrderIndexOf(secId: SearchLandingSectionId): number {
+    return this.currentLandingOrder().indexOf(secId);
+  }
+
+  private isLandingSectionHidden(secId: SearchLandingSectionId): boolean {
+    if (secId === SEARCH_SECTION_DISCOVER) {
+      return this.cfg.hideSearchDiscover;
+    }
+    if (secId === SEARCH_SECTION_HOT) {
+      return this.cfg.hideSearchHot;
+    }
+    return false;
+  }
+
+  private landingOrderSubtitle(secId: SearchLandingSectionId): string {
+    if (secId === SEARCH_SECTION_DISCOVER && this.cfg.hideSearchDiscover) {
+      return '当前已隐藏，关闭下方「关闭搜索『搜索发现』」后按此位置展示';
+    }
+    if (secId === SEARCH_SECTION_HOT && this.cfg.hideSearchHot) {
+      return '当前已隐藏，关闭下方「关闭搜索『B 站热搜』」后按此位置展示';
+    }
+    return searchLandingSectionDesc(secId);
+  }
+
+  private moveLandingSection(secId: SearchLandingSectionId, delta: number): void {
+    this.save((c: AppSettings) => {
+      c.searchLandingOrder = moveSearchLandingSection(c.searchLandingOrder, secId, delta);
+    });
+  }
+
+  private resetLandingOrder(): void {
+    Haptics.tick();
+    if (isDefaultSearchLandingOrder(this.cfg.searchLandingOrder)) {
+      Toast.info('当前已是默认板块顺序');
+      return;
+    }
+    this.save((c: AppSettings) => {
+      c.searchLandingOrder = DEFAULT_SEARCH_LANDING_ORDER.slice();
+    });
+    Toast.ok('已恢复默认搜索页板块顺序');
+  }
+
   @Builder
   pageTopBar() {
     SettingsHeader({
@@ -142,10 +204,91 @@ export struct SettingsSearchPage {
           Column({ space: 10 }) {
             Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
+            Column({ space: 10 }) {
+              Row() {
+                SettingsGroupTitle({
+                  label: '搜索主页板块排序',
+                  entered: this.entered,
+                  distanceVp: this.cardDist('g_s_order', 0)
+                })
+                  .layoutWeight(1)
+                  .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_s_order', n); })
+
+                Text('恢复默认')
+                  .id('settings_search_order_reset_btn')
+                  .fontSize(Tokens.fsCaption)
+                  .fontColor(this.pal.accent)
+                  .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.pal.accentSoft)
+                  .opacity((this.useBloom() ? (this.entered ? 1 : 0) : 1) *
+                    (isDefaultSearchLandingOrder(this.cfg.searchLandingOrder) ? 0.52 : 1.0))
+                  .animation(this.useBloom() && this.entered
+                    ? Motion.bloomOpacityAnimByDist(this.cardDist('g_s_order', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                    : null)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    this.resetLandingOrder();
+                  })
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+
+              Column() {
+                ForEach(this.currentLandingOrder(), (secId: SearchLandingSectionId) => {
+                  if (this.landingOrderIndexOf(secId) > 0) {
+                    SettingsDivider()
+                  }
+                  SearchLandingOrderRow({
+                    icon: searchLandingSectionIcon(secId),
+                    title: searchLandingSectionTitle(secId),
+                    subtitle: this.landingOrderSubtitle(secId),
+                    rank: this.landingOrderIndexOf(secId) + 1,
+                    hiddenTag: this.isLandingSectionHidden(secId),
+                    canMoveUp: this.landingOrderIndexOf(secId) > 0,
+                    canMoveDown: this.landingOrderIndexOf(secId) >= 0 &&
+                      this.landingOrderIndexOf(secId) < this.currentLandingOrder().length - 1,
+                    upBtnId: 'settings_search_order_up_' + secId,
+                    downBtnId: 'settings_search_order_down_' + secId,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_s_order', 40),
+                    onMoveUp: () => {
+                      this.moveLandingSection(secId, -1);
+                    },
+                    onMoveDown: () => {
+                      this.moveLandingSection(secId, 1);
+                    }
+                  })
+                    .id('settings_search_order_row_' + secId)
+                }, (secId: SearchLandingSectionId) => 'sso_stable_' + secId)
+              }
+              .width('100%')
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'search_order', this.pal))
+              .shadow(Mat.cardShadow(this.hdsOn, this.pal))
+              .clip(true)
+              .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomOpacityAnimByDist(this.cardDist('c_s_order', 40), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .scale({
+                x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                centerY: this.wave.scaleCenterY('c_s_order')
+              })
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomTransformAnimByDist(this.cardDist('c_s_order', 40), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_s_order', n); })
+            }
+            .width('100%')
+            .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('search_order', n); })
+
             SettingsGroupTitle({
               label: '搜索主页净化',
               entered: this.entered,
-              distanceVp: this.cardDist('g_s_disp', 0)
+              distanceVp: this.cardDist('g_s_disp', 220)
             })
               .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_s_disp', n); })
             Column() {
@@ -155,7 +298,7 @@ export struct SettingsSearchPage {
                 subtitle: '开启后搜索主页不再展示「搜索发现」推荐词',
                 isOn: this.cfg.hideSearchDiscover,
                 entered: this.entered,
-                cardDelay: this.cardDelayOf('c_s_disp', 40),
+                cardDelay: this.cardDelayOf('c_s_disp', 260),
                 onChanged: (v: boolean) => {
                   this.save((c: AppSettings) => { c.hideSearchDiscover = v; });
                   Toast.ok(v ? '已关闭搜索发现' : '已开启搜索发现');
@@ -168,7 +311,7 @@ export struct SettingsSearchPage {
                 subtitle: '开启后搜索主页不再展示「B 站热搜」榜单',
                 isOn: this.cfg.hideSearchHot,
                 entered: this.entered,
-                cardDelay: this.cardDelayOf('c_s_disp', 40),
+                cardDelay: this.cardDelayOf('c_s_disp', 260),
                 onChanged: (v: boolean) => {
                   this.save((c: AppSettings) => { c.hideSearchHot = v; });
                   Toast.ok(v ? '已关闭 B 站热搜' : '已开启 B 站热搜');
@@ -177,13 +320,13 @@ export struct SettingsSearchPage {
             }
             .width('100%')
             .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'search_display'))
-            .shadow(Mat.cardShadow(this.hdsOn))
+            .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'search_display', this.pal))
+            .shadow(Mat.cardShadow(this.hdsOn, this.pal))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
-              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_s_disp', 40), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_s_disp', 260), this.motionMode, Motion.BASE_DELAY_SECONDARY)
               : null)
             .scale({
               x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
@@ -191,7 +334,7 @@ export struct SettingsSearchPage {
               centerY: this.wave.scaleCenterY('c_s_disp')
             })
             .animation(this.useBloom() && this.entered
-              ? Motion.bloomTransformAnimByDist(this.cardDist('c_s_disp', 40), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              ? Motion.bloomTransformAnimByDist(this.cardDist('c_s_disp', 260), this.motionMode, Motion.BASE_DELAY_SECONDARY)
               : null)
             .onAreaChange((_o: Area, n: Area) => {
               this.wave.record('c_s_disp', n);
@@ -201,7 +344,7 @@ export struct SettingsSearchPage {
             SettingsGroupTitle({
               label: '搜索交互与记录',
               entered: this.entered,
-              distanceVp: this.cardDist('g_s_behav', 160)
+              distanceVp: this.cardDist('g_s_behav', 420)
             })
               .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_s_behav', n); })
             Column() {
@@ -211,7 +354,7 @@ export struct SettingsSearchPage {
                 subtitle: '点击底部悬浮搜索钮时直接跳转独立搜索页',
                 isOn: this.cfg.searchBtnDirect,
                 entered: this.entered,
-                cardDelay: this.cardDelayOf('c_s_behav', 200),
+                cardDelay: this.cardDelayOf('c_s_behav', 460),
                 onChanged: (v: boolean) => {
                   this.save((c: AppSettings) => { c.searchBtnDirect = v; });
                 }
@@ -223,7 +366,7 @@ export struct SettingsSearchPage {
                 subtitle: '关闭后执行搜索不再将关键词写入本机搜索记录',
                 isOn: this.cfg.recordSearchHistory,
                 entered: this.entered,
-                cardDelay: this.cardDelayOf('c_s_behav', 200),
+                cardDelay: this.cardDelayOf('c_s_behav', 460),
                 onChanged: (v: boolean) => {
                   this.save((c: AppSettings) => { c.recordSearchHistory = v; });
                 }
@@ -235,7 +378,7 @@ export struct SettingsSearchPage {
                 subtitle: '输入关键词时实时展示 B 站联想词补全列表',
                 isOn: this.cfg.showSearchSuggest,
                 entered: this.entered,
-                cardDelay: this.cardDelayOf('c_s_behav', 200),
+                cardDelay: this.cardDelayOf('c_s_behav', 460),
                 onChanged: (v: boolean) => {
                   this.save((c: AppSettings) => { c.showSearchSuggest = v; });
                 }
@@ -243,13 +386,13 @@ export struct SettingsSearchPage {
             }
             .width('100%')
             .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'search_behavior'))
-            .shadow(Mat.cardShadow(this.hdsOn))
+            .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'search_behavior', this.pal))
+            .shadow(Mat.cardShadow(this.hdsOn, this.pal))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
-              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_s_behav', 200), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_s_behav', 460), this.motionMode, Motion.BASE_DELAY_SECONDARY)
               : null)
             .scale({
               x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
@@ -257,7 +400,7 @@ export struct SettingsSearchPage {
               centerY: this.wave.scaleCenterY('c_s_behav')
             })
             .animation(this.useBloom() && this.entered
-              ? Motion.bloomTransformAnimByDist(this.cardDist('c_s_behav', 200), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              ? Motion.bloomTransformAnimByDist(this.cardDist('c_s_behav', 460), this.motionMode, Motion.BASE_DELAY_SECONDARY)
               : null)
             .onAreaChange((_o: Area, n: Area) => {
               this.wave.record('c_s_behav', n);
@@ -267,7 +410,7 @@ export struct SettingsSearchPage {
             SettingsGroupTitle({
               label: '相关设置',
               entered: this.entered,
-              distanceVp: this.cardDist('g_s_rel', 320)
+              distanceVp: this.cardDist('g_s_rel', 620)
             })
               .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_s_rel', n); })
             Column() {
@@ -277,7 +420,7 @@ export struct SettingsSearchPage {
                 subtitle: '功耗相关视觉选项已统一收纳至「高级视觉与光感」',
                 valueText: this.cfg.searchResultImmersive ? '已开启' : '已关闭',
                 entered: this.entered,
-                cardDelay: this.cardDelayOf('c_s_rel', 360),
+                cardDelay: this.cardDelayOf('c_s_rel', 660),
                 onTap: () => {
                   this.stack.pushPathByName('settings_advanced_visual', makeSettingsAnchorParam('blur'));
                 }
@@ -285,13 +428,13 @@ export struct SettingsSearchPage {
             }
             .width('100%')
             .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
-            .shadow(Mat.cardShadow(this.hdsOn))
+            .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+            .border(Mat.cardBorder(this.hdsOn, this.pal))
+            .shadow(Mat.cardShadow(this.hdsOn, this.pal))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
-              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_s_rel', 360), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_s_rel', 660), this.motionMode, Motion.BASE_DELAY_SECONDARY)
               : null)
             .scale({
               x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
@@ -299,7 +442,7 @@ export struct SettingsSearchPage {
               centerY: this.wave.scaleCenterY('c_s_rel')
             })
             .animation(this.useBloom() && this.entered
-              ? Motion.bloomTransformAnimByDist(this.cardDist('c_s_rel', 360), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              ? Motion.bloomTransformAnimByDist(this.cardDist('c_s_rel', 660), this.motionMode, Motion.BASE_DELAY_SECONDARY)
               : null)
             .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_s_rel', n); })
 
@@ -315,7 +458,7 @@ export struct SettingsSearchPage {
       .width('100%')
       .height('100%')
       .align(Alignment.Top)
-      .backgroundColor(Tokens.bg)
+      .backgroundColor(this.pal.bg)
       .scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.Spring)
     }
@@ -328,6 +471,6 @@ export struct SettingsSearchPage {
       this.syncFromStore();
     })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
-    .backgroundColor(Tokens.bg)
+    .backgroundColor(this.pal.bg)
   }
 }

@@ -220,10 +220,102 @@ const LIGHT: Palette = {
   scrim: '#380F172A'
 };
 
+export interface ThemePalette {
+  isDark: boolean;
+  pureBlackDark: boolean;
+  accentId: string;
+  bg: string;
+  bgEl: string;
+  surface: string;
+  surface2: string;
+  surface3: string;
+  line: string;
+  lineSoft: string;
+  fg: string;
+  dim: string;
+  dim2: string;
+  accent: string;
+  accentStrong: string;
+  accentInk: string;
+  accentSoft: string;
+  accentGlow: string;
+  accentTintCard: string;
+  accentTintBorder: string;
+  ok: string;
+  warn: string;
+  err: string;
+  gold: string;
+  goldBg: string;
+  levelBg: string;
+  glassStrong: string;
+  glassLine: string;
+  pillEdge: string;
+  glassBar: string;
+  popBg: string;
+  popShadow: string;
+  scrim: string;
+}
+
+export function resolveThemePalette(isDark: boolean, pureBlackDark: boolean, accentId: string): ThemePalette {
+  const p: Palette = isDark ? DARK : LIGHT;
+  const pure: boolean = isDark && pureBlackDark;
+  const preset: AccentPreset = Tokens.presetOf(accentId);
+  return {
+    isDark: isDark,
+    pureBlackDark: pureBlackDark,
+    accentId: preset.id,
+    bg: pure ? '#000000' : p.bg,
+    bgEl: pure ? '#06070A' : p.bgEl,
+    surface: pure ? '#0E1016' : p.surface,
+    surface2: pure ? '#161A22' : p.surface2,
+    surface3: pure ? '#1E2430' : p.surface3,
+    line: p.line,
+    lineSoft: pure ? '#151922' : p.lineSoft,
+    fg: p.fg,
+    dim: p.dim,
+    dim2: p.dim2,
+    accent: isDark ? preset.dark : preset.light,
+    accentStrong: preset.strong,
+    accentInk: '#FFFFFF',
+    accentSoft: isDark ? preset.softDark : preset.softLight,
+    accentGlow: isDark ? preset.glowDark : preset.glowLight,
+    accentTintCard: isDark ? preset.tintCardDark : preset.tintCardLight,
+    accentTintBorder: isDark ? preset.tintBorderDark : preset.tintBorderLight,
+    ok: p.ok,
+    warn: p.warn,
+    err: p.err,
+    gold: p.gold,
+    goldBg: p.goldBg,
+    levelBg: p.levelBg,
+    glassStrong: p.glassStrong,
+    glassLine: p.glassLine,
+    pillEdge: p.pillEdge,
+    glassBar: p.glassBar,
+    popBg: p.popBg,
+    popShadow: p.popShadow,
+    scrim: p.scrim
+  };
+}
+
+export function themePaletteEqual(a: ThemePalette | null, b: ThemePalette | null): boolean {
+  if (a === null || b === null) {
+    return a === b;
+  }
+  return a.isDark === b.isDark &&
+    a.pureBlackDark === b.pureBlackDark &&
+    a.accentId === b.accentId &&
+    a.bg === b.bg &&
+    a.accent === b.accent;
+}
+
 export class Tokens {
   static isDark: boolean = false;
   static pureBlackDark: boolean = false;
   static accentId: string = 'pink';
+
+  static currentPalette(): ThemePalette {
+    return resolveThemePalette(Tokens.isDark, Tokens.pureBlackDark, Tokens.accentId);
+  }
 
   // 颜色令牌
   static bg: string = LIGHT.bg;

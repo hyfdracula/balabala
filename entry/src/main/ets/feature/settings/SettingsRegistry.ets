@@ -92,7 +92,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
     items: [
       { id: 'home_feed', title: '首页与推荐', subtitle: '推荐源、封面发布时间、刷新行数与隔断、沉浸封面、Story 入口与底部独立「听」' },
       { id: 'dyn_comment', title: '动态与评论', subtitle: '动态左右滑切 UP（含卡片跟手）、带货与口令软广过滤、隐藏直播通知、未登录全量评论、评论长按复制、评论信息框间距、楼中楼预览、评论详情显示楼主原评论、回复栏样式与排序、评论折叠与通用豁免' },
-      { id: 'search_prefs', title: '搜索与发现', subtitle: '搜索发现/热搜开关、搜索直达、历史记录与联想建议' }
+      { id: 'search_prefs', title: '搜索与发现', subtitle: '热搜/搜索发现/搜索历史上下排序、关闭发现或热搜、搜索直达与联想建议' }
     ]
   },
   {
@@ -983,12 +983,24 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_search_prefs',
-    title: '搜索与发现（关闭搜索发现 / 关闭热搜 / 直达搜索 / 历史与联想建议）',
+    title: '搜索与发现（板块排序 / 关闭搜索发现 / 关闭热搜 / 直达搜索 / 历史与联想建议）',
     subtitle: '首页与动态 → 搜索与发现',
-    keywords: '搜索 搜索发现 发现 B站热搜 热搜 榜单 关闭 隐藏 搜索历史 历史 建议 联想 直达 搜索按钮',
+    keywords: '搜索 搜索发现 发现 B站热搜 热搜 榜单 关闭 隐藏 搜索历史 历史 建议 联想 直达 搜索按钮 排序 板块排序 上下排序 顺序',
     group: '首页与动态',
     route: 'settings_search',
     anchorId: 'search_display',
+    basic: true,
+    simpleId: 'search_prefs'
+  },
+  {
+    id: 'sr_search_landing_order',
+    title: '搜索主页板块排序（自定义热搜 / 搜索发现 / 搜索历史上下位置）',
+    simpleTitle: '搜索页板块排序（热搜 / 搜索发现 / 搜索历史）',
+    subtitle: '首页与动态 → 搜索与发现 → 搜索主页板块排序',
+    keywords: '搜索页 板块排序 排序 上下排序 自定义排序 顺序 位置 调整顺序 热搜置顶 搜索历史置顶 搜索发现置顶 热搜 搜索发现 搜索历史 B站热搜',
+    group: '首页与动态',
+    route: 'settings_search',
+    anchorId: 'search_order',
     basic: true,
     simpleId: 'search_prefs'
   },

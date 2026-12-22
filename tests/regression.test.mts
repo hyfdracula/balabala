@@ -20,6 +20,24 @@ import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 
 import {
+  DEFAULT_SEARCH_LANDING_ORDER,
+  DEFAULT_SEARCH_LANDING_ORDER_KEY,
+  isDefaultSearchLandingOrder,
+  isSearchLandingSectionId,
+  moveSearchLandingSection,
+  normalizeSearchLandingOrder,
+  parseSearchLandingOrderKey,
+  resolveVisibleSearchLandingSections,
+  SEARCH_SECTION_DISCOVER,
+  SEARCH_SECTION_HISTORY,
+  SEARCH_SECTION_HOT,
+  searchLandingSectionDesc,
+  searchLandingSectionShortTitle,
+  searchLandingSectionTitle,
+  serializeSearchLandingOrder,
+  summarizeSearchLandingOrder
+} from '../entry/src/main/ets/feature/search/SearchLandingConfig.ets';
+import {
   TABLET_NAV_MIN_WIDTH_VP,
   TABLET_NAV_MODE_BOTTOM,
   TABLET_NAV_MODE_DEFAULT,
@@ -669,10 +687,16 @@ import {
 import {
   buildThemeAppearanceSnapshot,
   currentThemeAppearanceSnapshot,
+  currentThemePalette,
+  decideThemeSwitchAction,
   publishThemeAppearancePatch,
   resetThemeAppearanceCacheForTest,
   themeAppearanceEqual
 } from '../entry/src/main/ets/common/ThemeAppearance.ets';
+import {
+  resolveThemePalette,
+  themePaletteEqual
+} from '../entry/src/main/ets/common/Tokens.ets';
 import { classifyPrefsFieldDomain, computeChangedPrefsDomains } from '../entry/src/main/ets/core/storage/PrefsDomains.ets';
 import { defaultAppSettings } from '../entry/src/main/ets/core/storage/PrefsStore.ets';
 import {
@@ -762,6 +786,7 @@ import {
   sdrFullColorShortLabel,
   sdrFullColorStatusHint,
   sdrFullColorToolboxStatusHint,
+  shouldBypassVideoStageBlurForHdr,
   shouldShowPlayerToolboxSdrColor
 } from '../entry/src/main/ets/core/player/VideoColorRules.ets';
 import {
@@ -1276,14 +1301,18 @@ import {
   HISTORY_DELETE_GUARD_MS,
   HISTORY_LIVE_AUTO_REFRESH_COOLDOWN_MS,
   HISTORY_LOCAL_MERGE_WINDOW_SEC,
+  LOCAL_HISTORY_MAX_ITEMS,
   historyEffectiveWatchTs,
   historyItemKey,
   historyRowStableKey,
   mergeCloudHistoryWithRecentLocal,
   resolveHistoryEmptyGuide,
+  resolveHistoryMutationPlan,
   resolveHistoryReturnSyncPlan,
   resolveHistoryVisibleTickAction,
-  sameHistoryCardRenderFields
+  sameHistoryCardRenderFields,
+  selectLocalHistoryForTab,
+  shouldUseLocalHistorySource
 } from '../entry/src/main/ets/feature/mine/HistoryHelpers.ets';
 import { STORY_SPEEDS } from '../entry/src/main/ets/feature/story/StorySlideAndHelpers.ets';
 import {
@@ -1355,6 +1384,7 @@ import {
   isActiveDanmakuPinned,
   PICKED_DANMAKU_ANCHOR_GAP,
   PICKED_DANMAKU_CARET_HEIGHT,
+  shouldRunDanmakuDisplaySync,
   stepDanmakuMotion
 } from '../entry/src/main/ets/core/danmaku/DanmakuPinRules.ets';
 import { shouldDeferBackgroundViewport } from '../entry/src/main/ets/common/Adaptive.ets';
@@ -6976,7 +7006,7 @@ describe('Suite 40: SDR Full-Color Video Enhancement Rules, Unified Stage Host &
 
     const aiOk = resolvePureColorPlan({ ...base, rawMode: SDR_FULL_COLOR_AI_HDR, aiHdrSupported: true });
     assert.deepEqual(aiOk, {
-      surfaceKind: 'direct', hdrBrightness: 1.0, hdrKind: 'aihdr', wantWideGamut: true, effectiveMode: 'ai_hdr'
+      surfaceKind: 'direct', hdrBrightness: 1.0, hdrKind: 'aihdr', wantWideGamut: false, effectiveMode: 'ai_hdr'
     });
     assert.equal(pureColorPlanEqual(offPlan, aiOk), false);
     const aiNo = resolvePureColorPlan({ ...base, rawMode: SDR_FULL_COLOR_AI_HDR, aiHdrSupported: false });
@@ -6987,7 +7017,7 @@ describe('Suite 40: SDR Full-Color Video Enhancement Rules, Unified Stage Host &
 
     const vpe1080 = resolvePureColorPlan({ ...base, rawMode: SDR_FULL_COLOR_VPE_BT2020 });
     assert.deepEqual(vpe1080, {
-      surfaceKind: 'vpe', hdrBrightness: 1.0, hdrKind: 'default', wantWideGamut: true, effectiveMode: 'vpe_bt2020'
+      surfaceKind: 'vpe', hdrBrightness: 1.0, hdrKind: 'default', wantWideGamut: false, effectiveMode: 'vpe_bt2020'
     });
     const vpe4kFallbackAi = resolvePureColorPlan({ ...base, rawMode: SDR_FULL_COLOR_VPE_BT2020, videoW: 3840, videoH: 2160 });
     assert.equal(vpe4kFallbackAi.surfaceKind, 'direct');
@@ -7010,7 +7040,7 @@ describe('Suite 40: SDR Full-Color Video Enhancement Rules, Unified Stage Host &
 
     const nativeWin = resolvePureColorPlan({ ...base, rawMode: SDR_FULL_COLOR_VPE_BT2020, nativeHdrActive: true });
     assert.deepEqual(nativeWin, {
-      surfaceKind: 'direct', hdrBrightness: 1.0, hdrKind: 'default', wantWideGamut: true, effectiveMode: 'native_hdr'
+      surfaceKind: 'direct', hdrBrightness: 1.0, hdrKind: 'default', wantWideGamut: false, effectiveMode: 'native_hdr'
     });
     const vrIso = resolvePureColorPlan({ ...base, rawMode: SDR_FULL_COLOR_VPE_BT2020, vrActive: true });
     assert.equal(vrIso.surfaceKind, 'direct');
@@ -22895,8 +22925,8 @@ describe('Suite 123: Player & Sibling Watch-Later Active Highlight, Toggle & Cro
 
     assert.equal(actionBarSrc.includes('@Prop watchLater: boolean = false;'), true);
     assert.equal(actionBarSrc.includes("this.watchLater ? $r('sys.symbol.clock_fill') : $r('sys.symbol.clock')"), true);
-    assert.equal(actionBarSrc.includes('this.watchLater ? Tokens.accent : Tokens.fg'), true);
-    assert.equal(actionBarSrc.includes('this.watchLater ? Tokens.accent : Tokens.dim'), true);
+    assert.equal(actionBarSrc.includes('this.watchLater ? this.pal.accent : this.pal.fg'), true);
+    assert.equal(actionBarSrc.includes('this.watchLater ? this.pal.accent : this.pal.dim'), true);
     assert.equal(actionBarSrc.includes('formatWatchLaterActionLabel(this.watchLater,'), true);
 
     assert.equal(introSrc.includes('@Prop watchLater: boolean = false;'), true);
@@ -31437,6 +31467,670 @@ describe('Suite 169: Clean Video Frame Screenshot Rules, Slot Layout, Shared Orc
     ];
     for (const [name, src] of files) {
       assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 170: Reactive ThemePalette, Live Dark/Light Switch Sync & Whole-Repo Component Wiring (#537)
+// ============================================================================
+describe('Suite 170: Reactive ThemePalette, Live Dark/Light Switch Sync & Whole-Repo Component Wiring (#537)', () => {
+  it('resolves exact ThemePalette tokens across light, dark, AMOLED pure-black, and accent presets', () => {
+    const lightPink = resolveThemePalette(false, false, 'pink');
+    assert.equal(lightPink.isDark, false);
+    assert.equal(lightPink.bg, '#F4F6F9');
+    assert.equal(lightPink.surface, '#FFFFFF');
+    assert.equal(lightPink.surface2, '#F1F3F7');
+    assert.equal(lightPink.fg, '#18191C');
+    assert.equal(lightPink.dim, '#61666D');
+    assert.equal(lightPink.accent, '#FB7299');
+    assert.equal(lightPink.glassStrong, '#EAFFFFFF');
+
+    const darkPink = resolveThemePalette(true, false, 'pink');
+    assert.equal(darkPink.isDark, true);
+    assert.equal(darkPink.bg, '#0B0D12');
+    assert.equal(darkPink.surface, '#171B24');
+    assert.equal(darkPink.surface2, '#1F2532');
+    assert.equal(darkPink.fg, '#F2F4F8');
+    assert.equal(darkPink.accent, '#FF80A6');
+    assert.equal(darkPink.glassStrong, '#E6171B24');
+
+    const amoledBlue = resolveThemePalette(true, true, 'blue');
+    assert.equal(amoledBlue.isDark, true);
+    assert.equal(amoledBlue.pureBlackDark, true);
+    assert.equal(amoledBlue.bg, '#000000');
+    assert.equal(amoledBlue.surface, '#0E1016');
+    assert.equal(amoledBlue.surface2, '#161A22');
+    assert.equal(amoledBlue.lineSoft, '#151922');
+    assert.equal(amoledBlue.accent, '#5B8CFF');
+
+    // Light mode ignores pureBlackDark surface override
+    const lightPureFlag = resolveThemePalette(false, true, 'pink');
+    assert.equal(lightPureFlag.bg, '#F4F6F9');
+    assert.equal(lightPureFlag.surface, '#FFFFFF');
+
+    assert.equal(themePaletteEqual(lightPink, resolveThemePalette(false, false, 'pink')), true);
+    assert.equal(themePaletteEqual(lightPink, darkPink), false);
+    assert.equal(themePaletteEqual(darkPink, amoledBlue), false);
+    assert.equal(themePaletteEqual(null, null), true);
+    assert.equal(themePaletteEqual(lightPink, null), false);
+  });
+
+  it('publishes ThemePalette atomically to AppStorage on dark<->light, pureBlack, and accent changes without no-op churn', () => {
+    resetThemeAppearanceCacheForTest();
+    assert.equal(publishThemeAppearancePatch({ themeMode: 'auto', themeDark: true, pureBlackDark: false, accentId: 'pink' }), true);
+    const pDark = AppStorage.get(StorageKeys.THEME_PALETTE);
+    assert.ok(pDark);
+    assert.equal(pDark.isDark, true);
+    assert.equal(pDark.bg, '#0B0D12');
+    assert.equal(pDark.fg, '#F2F4F8');
+    assert.equal(currentThemePalette().bg, '#0B0D12');
+
+    // No-op patch preserves identical reference
+    assert.equal(publishThemeAppearancePatch({ themeMode: 'auto', themeDark: true, pureBlackDark: false, accentId: 'pink' }), false);
+    assert.strictEqual(AppStorage.get(StorageKeys.THEME_PALETTE), pDark);
+
+    // Timed dark -> light switch updates palette atomically
+    assert.equal(publishThemeAppearancePatch({ themeMode: 'auto', themeDark: false }), true);
+    const pLight = AppStorage.get(StorageKeys.THEME_PALETTE);
+    assert.notStrictEqual(pLight, pDark);
+    assert.equal(pLight.isDark, false);
+    assert.equal(pLight.bg, '#F4F6F9');
+    assert.equal(pLight.fg, '#18191C');
+    assert.equal(pLight.surface2, '#F1F3F7');
+
+    // Light -> AMOLED dark + accent switch
+    assert.equal(publishThemeAppearancePatch({ themeDark: true, pureBlackDark: true, accentId: 'emerald' }), true);
+    const pAmoled = AppStorage.get(StorageKeys.THEME_PALETTE);
+    assert.equal(pAmoled.bg, '#000000');
+    assert.equal(pAmoled.accent, '#34D399');
+  });
+
+  it('deduplicates in-flight foreground dissolves and applies background system switches immediately without stale veil', () => {
+    assert.equal(decideThemeSwitchAction(false, false, false, false, '', false, 'auto'), 'noop_apply');
+    assert.equal(decideThemeSwitchAction(false, false, false, true, 'auto', true, 'auto'), 'noop_apply');
+    assert.equal(decideThemeSwitchAction(true, true, true, false, '', false, 'dark'), 'noop_apply');
+
+    assert.equal(decideThemeSwitchAction(false, true, true, false, '', false, 'auto'), 'apply_immediate');
+    assert.equal(decideThemeSwitchAction(true, false, true, true, 'auto', false, 'auto'), 'apply_immediate');
+
+    assert.equal(decideThemeSwitchAction(false, true, false, false, '', false, 'auto'), 'dissolve');
+    assert.equal(decideThemeSwitchAction(false, true, false, true, 'auto', true, 'auto'), 'skip_inflight');
+
+    assert.equal(decideThemeSwitchAction(false, true, false, true, 'auto', true, 'dark'), 'dissolve');
+    assert.equal(decideThemeSwitchAction(true, false, false, true, 'auto', true, 'auto'), 'dissolve');
+  });
+
+  it('guards #537 reactive ThemePalette wiring across playback, settings, shared comment/badge/motion siblings & zero Emoji', () => {
+    const entrySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/entryability/EntryAbility.ets'), 'utf8');
+    const indexSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/pages/Index.ets'), 'utf8');
+    const themeSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/Theme.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const commentTabSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerCommentTab.ets'), 'utf8');
+    const panelHeaderSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPanelHeader.ets'), 'utf8');
+    const introTabSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerIntroTab.ets'), 'utf8');
+    const aiTabSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerAiTab.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const storyCommentSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryCommentSheet.ets'), 'utf8');
+    const cardSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/VideoCardView.ets'), 'utf8');
+    const settingsAppSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsAppearancePages.ets'), 'utf8');
+    const settingsPageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPage.ets'), 'utf8');
+    // Whole-repo elevated shared & cross-ticket siblings
+    const motionWidgetsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/MotionWidgets.ets'), 'utf8');
+    const verifyBadgeSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/OfficialVerifyBadge.ets'), 'utf8');
+    const subLoadPrevSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/SubReplyLoadPrevBar.ets'), 'utf8');
+    const subSortBarSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/SubReplySortBar.ets'), 'utf8');
+    const subPreviewSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/SubReplyPreviewCard.ets'), 'utf8');
+    const featuredUpSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/search/SearchFeaturedUpCard.ets'), 'utf8');
+
+    // EntryAbility & Index system colorMode sync hardening + publish-before-themeDark invariant
+    assert.equal(entrySrc.includes('resolveAppearanceThemeBg(isDark, pureBlack)'), true);
+    assert.equal(entrySrc.includes("AppStorage.setOrCreate('sysConfigTick', Math.max(Date.now(), prevTick + 1))"), true);
+    assert.equal(indexSrc.includes("@Watch('onAppForegroundResumeTick') appForegroundResumeTick"), true);
+    assert.equal(indexSrc.includes("normalizeThemeMode(AppStorage.get<string>('themeMode') ?? this.themeMode)"), true);
+    assert.equal(indexSrc.includes('decideThemeSwitchAction('), true);
+    assert.ok(
+      themeSrc.indexOf('publishThemeAppearancePatch({') < themeSrc.indexOf("AppStorage.setOrCreate('themeDark', dark)"),
+      'Theme.applyTheme must publish THEME_PALETTE before setting themeDark'
+    );
+
+    for (const [label, src] of [
+      ['PlayerPage', playerSrc],
+      ['PlayerCommentTab', commentTabSrc],
+      ['PlayerPanelHeader', panelHeaderSrc],
+      ['PlayerIntroTab', introTabSrc],
+      ['PlayerAiTab', aiTabSrc],
+      ['LivePlayerPage', liveSrc],
+      ['StoryCommentSheet', storyCommentSrc],
+      ['VideoCardView', cardSrc],
+      ['SettingsAppearancePages', settingsAppSrc],
+      ['SettingsPage', settingsPageSrc],
+      ['MotionWidgets', motionWidgetsSrc],
+      ['OfficialVerifyBadge', verifyBadgeSrc],
+      ['SubReplyLoadPrevBar', subLoadPrevSrc],
+      ['SubReplySortBar', subSortBarSrc],
+      ['SubReplyPreviewCard', subPreviewSrc],
+      ['SearchFeaturedUpCard', featuredUpSrc]
+    ]) {
+      assert.equal(src.includes('StorageKeys.THEME_PALETTE'), true, `${label} must bind StorageKeys.THEME_PALETTE`);
+    }
+
+    // PlayerCommentTab must have zero static Tokens color or un-paletted Mat.cardBg/cardBorder calls
+    assert.equal(/Mat\.cardBg\(this\.hdsOn\)/.test(commentTabSrc), false);
+    assert.equal(/Mat\.cardBorder\(this\.hdsOn\)/.test(commentTabSrc), false);
+    assert.equal(/Tokens\.(bg|surface|surface2|fg|dim|dim2|accent|accentSoft)\b/.test(commentTabSrc), false);
+
+    // PlayerPage bottom FAB non-immersive branch & LivePlayerPage zoom HUD use reactive palette
+    assert.equal(playerSrc.includes('Mat.glassFloatShadow(this.hdsOn, this.themeDark)'), true);
+    assert.equal(playerSrc.includes(': this.pal.fg)'), true);
+    assert.equal(playerSrc.includes('this.hdsOn ? Color.Transparent : this.pal.surface'), true);
+    assert.equal(liveSrc.includes('.fontColor(!this.isVideoZoomed() ? this.pal.accent : \'#FFFFFF\')'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const rel of [
+      'entry/src/main/ets/common/Tokens.ets',
+      'entry/src/main/ets/common/ThemeAppearance.ets',
+      'entry/src/main/ets/common/Theme.ets',
+      'entry/src/main/ets/common/Mat.ets',
+      'entry/src/main/ets/common/MotionWidgets.ets',
+      'entry/src/main/ets/entryability/EntryAbility.ets',
+      'entry/src/main/ets/feature/player/PlayerCommentTab.ets'
+    ]) {
+      const content = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(content), false, `Zero Emoji violated in ${rel}`);
+    }
+  });
+});
+
+// ============================================================================
+// Suite 171: History Local-Only Filter, Safe Mutation Scope, Offline Metadata Preservation & Persistence (#539)
+// ============================================================================
+describe('Suite 171: History Local-Only Filter, Safe Mutation Scope, Offline Metadata Preservation & Persistence (#539)', () => {
+  it('routes source loading exclusively to local storage when localOnly is enabled or logged out', () => {
+    assert.equal(shouldUseLocalHistorySource(true, false), false);
+    assert.equal(shouldUseLocalHistorySource(true, true), true);
+    assert.equal(shouldUseLocalHistorySource(false, false), true);
+    assert.equal(shouldUseLocalHistorySource(false, true), true);
+    assert.equal(LOCAL_HISTORY_MAX_ITEMS, 200);
+  });
+
+  it('filters, deduplicates, stably orders local history, and preserves offline cache metadata across tabs', () => {
+    const makeLocalCard = (patch: Partial<VideoCardItem>): VideoCardItem => ({
+      id: patch.id ?? 'lh_default',
+      bvid: patch.bvid ?? '',
+      aid: patch.aid ?? 0,
+      cid: patch.cid ?? 0,
+      title: patch.title ?? 'title',
+      cover: patch.cover ?? '',
+      ownerName: patch.ownerName ?? 'up',
+      ownerMid: patch.ownerMid ?? 1,
+      ownerFace: patch.ownerFace ?? '',
+      viewCount: patch.viewCount ?? 0,
+      danmakuCount: patch.danmakuCount ?? 0,
+      likeCount: patch.likeCount ?? 0,
+      duration: patch.duration ?? 60,
+      pubdate: patch.pubdate ?? 0,
+      tname: patch.tname ?? '',
+      badgeText: patch.badgeText ?? '',
+      isLive: patch.isLive ?? false,
+      roomId: patch.roomId ?? 0,
+      progressSec: patch.progressSec ?? 0,
+      isBangumi: patch.isBangumi,
+      seasonId: patch.seasonId,
+      epId: patch.epId,
+      localWatchedAtSec: patch.localWatchedAtSec,
+      localFilePath: patch.localFilePath,
+      preferOffline: patch.preferOffline,
+      offlineQualityLabel: patch.offlineQualityLabel
+    });
+    const vodOlderWatched = makeLocalCard({
+      id: 'lh_BV1Older',
+      bvid: 'BV1Older',
+      pubdate: 1730009999,
+      localWatchedAtSec: 1730001000
+    });
+    const vodNewerWatchedOldUpload = makeLocalCard({
+      id: 'lh_BV1Newer',
+      bvid: 'BV1Newer',
+      pubdate: 1580000000,
+      localWatchedAtSec: 1730002000,
+      localFilePath: 'offline_cache/BV1Newer_20001.mp4',
+      preferOffline: true,
+      offlineQualityLabel: '1080P'
+    });
+    const vodLowerDup = makeLocalCard({
+      id: 'lh_bv1newer_dup',
+      bvid: 'bv1Newer',
+      pubdate: 1580000000,
+      localWatchedAtSec: 1730001500
+    });
+    const liveItem = makeLocalCard({
+      id: 'local_live_777',
+      bvid: '',
+      aid: 777,
+      roomId: 777,
+      isLive: true,
+      pubdate: 1730001800,
+      localWatchedAtSec: 1730001800,
+      badgeText: '直播中'
+    });
+    const legacyNoLocalTs = makeLocalCard({
+      id: 'lh_BV1Legacy',
+      bvid: 'BV1Legacy',
+      pubdate: 1730099999
+    });
+    const pgcItem = makeLocalCard({
+      id: 'lh_bgm_9001',
+      bvid: '',
+      aid: 123,
+      isBangumi: true,
+      seasonId: 9001,
+      epId: 900101,
+      pubdate: 1730001200,
+      localWatchedAtSec: 1730001200
+    });
+
+    const source = [vodOlderWatched, vodNewerWatchedOldUpload, vodLowerDup, liveItem, legacyNoLocalTs, pgcItem];
+
+    const allOut = selectLocalHistoryForTab(source, 'all');
+    assert.deepEqual(
+      allOut.map((v) => historyItemKey(v)),
+      ['v_BV1Newer', 'live_777', 'pgc_9001', 'v_BV1Older', 'v_BV1Legacy']
+    );
+    // Projects localWatchedAtSec onto pubdate without mutating input, and preserves offline cache metadata
+    assert.equal(allOut[0].pubdate, 1730002000);
+    assert.equal(vodNewerWatchedOldUpload.pubdate, 1580000000);
+    assert.equal(allOut[0].localFilePath, 'offline_cache/BV1Newer_20001.mp4');
+    assert.equal(allOut[0].preferOffline, true);
+    assert.equal(allOut[0].offlineQualityLabel, '1080P');
+    assert.equal(allOut[4].pubdate, 1730099999);
+
+    const archiveOut = selectLocalHistoryForTab(source, 'archive');
+    assert.deepEqual(
+      archiveOut.map((v) => historyItemKey(v)),
+      ['v_BV1Newer', 'pgc_9001', 'v_BV1Older', 'v_BV1Legacy']
+    );
+
+    const liveOut = selectLocalHistoryForTab(source, 'live');
+    assert.deepEqual(liveOut.map((v) => historyItemKey(v)), ['live_777']);
+
+    const withDeleted = selectLocalHistoryForTab(source, 'all', new Set<string>(['v_BV1Newer', 'live_777']));
+    assert.deepEqual(withDeleted.map((v) => historyItemKey(v)), ['pgc_9001', 'v_BV1Older', 'v_BV1Legacy']);
+
+    assert.equal(selectLocalHistoryForTab(source, 'all', undefined, true).length, 0);
+  });
+
+  it('isolates delete and clear operations in local-only mode so cloud history is never wiped', () => {
+    const localLoggedIn = resolveHistoryMutationPlan(true, true);
+    assert.equal(localLoggedIn.affectCloud, false);
+    assert.equal(localLoggedIn.useCloudGuard, false);
+    assert.equal(localLoggedIn.clearButtonLabel, '清空本机');
+    assert.equal(localLoggedIn.deleteToast, '已删除该条本机记录');
+    assert.equal(localLoggedIn.clearToast, '已清空本机观看记录');
+
+    const localGuest = resolveHistoryMutationPlan(false, true);
+    assert.equal(localGuest.affectCloud, false);
+    assert.equal(localGuest.useCloudGuard, false);
+    assert.equal(localGuest.clearButtonLabel, '清空本机');
+
+    const normalLoggedIn = resolveHistoryMutationPlan(true, false);
+    assert.equal(normalLoggedIn.affectCloud, true);
+    assert.equal(normalLoggedIn.useCloudGuard, true);
+    assert.equal(normalLoggedIn.clearButtonLabel, '清空');
+    assert.equal(normalLoggedIn.deleteToast, '已删除该条历史');
+    assert.equal(normalLoggedIn.clearToast, '已清空观看历史');
+
+    const normalGuest = resolveHistoryMutationPlan(false, false);
+    assert.equal(normalGuest.affectCloud, false);
+    assert.equal(normalGuest.useCloudGuard, true);
+    assert.equal(normalGuest.clearButtonLabel, '清空');
+  });
+
+  it('provides actionable local-only empty guides with one-tap return to cloud history', () => {
+    const localSearchLoggedIn = resolveHistoryEmptyGuide('all', 4, true, false, true, true);
+    assert.equal(localSearchLoggedIn.title, '没有匹配的本机记录');
+    assert.equal(localSearchLoggedIn.actionKind, 'clear_search');
+    assert.equal(localSearchLoggedIn.secondaryKind, 'disable_local_only');
+    assert.equal(localSearchLoggedIn.secondaryLabel, '在全部历史中搜索');
+
+    const localSearchGuest = resolveHistoryEmptyGuide('all', 4, true, false, false, true);
+    assert.equal(localSearchGuest.actionKind, 'clear_search');
+    assert.equal(localSearchGuest.secondaryKind, 'none');
+
+    const localEmptyLoggedIn = resolveHistoryEmptyGuide('archive', 0, false, false, true, true);
+    assert.equal(localEmptyLoggedIn.title, '暂无本机视频记录');
+    assert.equal(localEmptyLoggedIn.actionKind, 'disable_local_only');
+    assert.equal(localEmptyLoggedIn.actionLabel, '查看云端全部历史');
+    assert.equal(localEmptyLoggedIn.secondaryKind, 'open_story_settings');
+
+    const localLiveEmptyLoggedIn = resolveHistoryEmptyGuide('live', 0, false, false, true, true);
+    assert.equal(localLiveEmptyLoggedIn.title, '暂无本机直播记录');
+    assert.equal(localLiveEmptyLoggedIn.actionKind, 'disable_local_only');
+
+    const localIncogLoggedIn = resolveHistoryEmptyGuide('all', 0, false, true, true, true);
+    assert.equal(localIncogLoggedIn.actionKind, 'disable_incognito');
+    assert.equal(localIncogLoggedIn.secondaryKind, 'disable_local_only');
+
+    const localGuestEmpty = resolveHistoryEmptyGuide('all', 0, false, false, false, true);
+    assert.equal(localGuestEmpty.actionKind, 'open_login');
+    assert.equal(localGuestEmpty.secondaryKind, 'open_story_settings');
+  });
+
+  it('locks down #539 wiring across HistoryPage, HistoryHelpers, PrefsStore & MineNavHelper with #537 ThemePalette & zero Emoji', () => {
+    const histSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/HistoryPage.ets'), 'utf8');
+    const helperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/HistoryHelpers.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const navSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/MineNavHelper.ets'), 'utf8');
+
+    assert.equal(prefsSrc.includes('static loadHistoryLocalOnly(): boolean'), true);
+    assert.equal(prefsSrc.includes('static saveHistoryLocalOnly(enabled: boolean): void'), true);
+    assert.equal(prefsSrc.includes("'history_local_only_v1'"), true);
+    assert.equal(prefsSrc.includes('LOCAL_HISTORY_MAX_ITEMS: number = 200'), true);
+    assert.equal(prefsSrc.includes('const aBv: string = normalizeWatchBvid(a.bvid);'), true);
+
+    assert.equal(navSrc.includes('localWatchedAtSec: cur.localWatchedAtSec'), true);
+    assert.equal(navSrc.includes('localFilePath: cur.localFilePath'), true);
+    assert.equal(navSrc.includes('preferOffline: cur.preferOffline'), true);
+    assert.equal(navSrc.includes('offlineQualityLabel: cur.offlineQualityLabel'), true);
+
+    assert.equal(histSrc.includes('StorageKeys.THEME_PALETTE'), true);
+    assert.equal(histSrc.includes('PrefsStore.loadHistoryLocalOnly()'), true);
+    assert.equal(histSrc.includes('PrefsStore.saveHistoryLocalOnly(next)'), true);
+    assert.equal(histSrc.includes('shouldUseLocalHistorySource('), true);
+    assert.equal(histSrc.includes('selectLocalHistoryForTab('), true);
+    assert.equal(histSrc.includes('resolveHistoryMutationPlan('), true);
+    assert.equal(histSrc.includes(".id('history_local_only_btn')"), true);
+    assert.equal(histSrc.includes(".id('history_clear_btn')"), true);
+    assert.equal(histSrc.includes("if (kind === 'disable_local_only')"), true);
+    assert.equal(histSrc.includes("subtitle: this.localOnly ? '仅本机记录' : ''"), true);
+    assert.equal(histSrc.includes('if (plan.affectCloud && oid > 0)'), true);
+    assert.equal(histSrc.includes('if (plan.affectCloud)'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(histSrc), false, 'HistoryPage.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(helperSrc), false, 'HistoryHelpers.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 172: Search Landing Section Custom Ordering (Hot / Discover / History) (#541)
+// ============================================================================
+describe('Suite 172: Search Landing Section Custom Ordering (Hot / Discover / History) (#541)', () => {
+  it('preserves default order and normalizes malformed, partial, duplicate, or invalid persisted values', () => {
+    assert.deepEqual(DEFAULT_SEARCH_LANDING_ORDER, ['history', 'discover', 'hot']);
+    assert.equal(DEFAULT_SEARCH_LANDING_ORDER_KEY, 'history,discover,hot');
+    assert.equal(isDefaultSearchLandingOrder(undefined), true);
+    assert.equal(isDefaultSearchLandingOrder(['history', 'discover', 'hot']), true);
+    assert.equal(isDefaultSearchLandingOrder(['hot', 'discover', 'history']), false);
+
+    assert.deepEqual(normalizeSearchLandingOrder(null), ['history', 'discover', 'hot']);
+    assert.deepEqual(normalizeSearchLandingOrder(undefined), ['history', 'discover', 'hot']);
+    assert.deepEqual(normalizeSearchLandingOrder('hot,history'), ['history', 'discover', 'hot']);
+    assert.deepEqual(normalizeSearchLandingOrder([]), ['history', 'discover', 'hot']);
+    assert.deepEqual(normalizeSearchLandingOrder(['hot']), ['hot', 'history', 'discover']);
+    assert.deepEqual(
+      normalizeSearchLandingOrder([' hot ', 'unknown', 'discover', 'hot', '']),
+      ['hot', 'discover', 'history']
+    );
+
+    assert.equal(serializeSearchLandingOrder(['hot', 'history', 'discover']), 'hot,history,discover');
+    assert.deepEqual(parseSearchLandingOrderKey('hot,history,discover'), ['hot', 'history', 'discover']);
+    assert.deepEqual(parseSearchLandingOrderKey(''), ['history', 'discover', 'hot']);
+    assert.deepEqual(parseSearchLandingOrderKey('discover,invalid'), ['discover', 'history', 'hot']);
+  });
+
+  it('moves sections up and down safely across all boundaries without mutating input arrays', () => {
+    const start = ['history', 'discover', 'hot'];
+    const step1 = moveSearchLandingSection(start, SEARCH_SECTION_HOT, -1);
+    assert.deepEqual(start, ['history', 'discover', 'hot']);
+    assert.deepEqual(step1, ['history', 'hot', 'discover']);
+
+    const step2 = moveSearchLandingSection(step1, SEARCH_SECTION_HOT, -1);
+    assert.deepEqual(step2, ['hot', 'history', 'discover']);
+
+    assert.deepEqual(moveSearchLandingSection(step2, SEARCH_SECTION_HOT, -1), ['hot', 'history', 'discover']);
+    assert.deepEqual(moveSearchLandingSection(step2, SEARCH_SECTION_DISCOVER, 1), ['hot', 'history', 'discover']);
+    assert.deepEqual(moveSearchLandingSection(step2, SEARCH_SECTION_HOT, 1), ['history', 'hot', 'discover']);
+    assert.deepEqual(moveSearchLandingSection(step2, SEARCH_SECTION_HISTORY, 0), ['hot', 'history', 'discover']);
+    assert.deepEqual(moveSearchLandingSection(step2, SEARCH_SECTION_HISTORY, Number.NaN), ['hot', 'history', 'discover']);
+    assert.deepEqual(moveSearchLandingSection(step2, 'bogus', -1), ['hot', 'history', 'discover']);
+  });
+
+  it('resolves visible landing sections orthogonally to hide switches and empty data while keeping custom slots', () => {
+    const customOrder = ['hot', 'history', 'discover'];
+    assert.deepEqual(
+      resolveVisibleSearchLandingSections(customOrder, true, false, true, false, true),
+      ['hot', 'history', 'discover']
+    );
+    assert.deepEqual(
+      resolveVisibleSearchLandingSections(customOrder, false, false, true, false, true),
+      ['hot', 'discover']
+    );
+    assert.deepEqual(
+      resolveVisibleSearchLandingSections(customOrder, true, false, true, true, true),
+      ['history', 'discover']
+    );
+    assert.deepEqual(
+      resolveVisibleSearchLandingSections(customOrder, true, true, true, true, true),
+      ['history']
+    );
+    assert.deepEqual(
+      resolveVisibleSearchLandingSections(customOrder, false, true, true, true, true),
+      []
+    );
+    assert.equal(isSearchLandingSectionId('hot'), true);
+    assert.equal(isSearchLandingSectionId('other'), false);
+    assert.equal(searchLandingSectionTitle('history'), '搜索历史');
+    assert.equal(searchLandingSectionTitle('discover'), '搜索发现');
+    assert.equal(searchLandingSectionTitle('hot'), 'B 站热搜');
+    assert.equal(searchLandingSectionShortTitle('hot'), '热搜');
+    assert.ok(searchLandingSectionDesc('discover').length > 0);
+    assert.equal(summarizeSearchLandingOrder(['hot', 'history', 'discover']), '热搜 / 历史 / 发现');
+  });
+
+  it('arbitrates orderSheetOpen back-press priority cleanly and routes searchLandingOrder to general PrefsDomain', () => {
+    assert.equal(
+      resolveSearchBackAction({
+        historyActionSheetOpen: false,
+        orderSheetOpen: true,
+        historyEditMode: true,
+        tabPopupOpen: false,
+        searched: false,
+        enteredFromLanding: true
+      }),
+      'close_order_sheet'
+    );
+    assert.equal(shouldConsumeSearchBackAction('close_order_sheet'), true);
+    assert.equal(
+      resolveSearchBackAction({
+        historyActionSheetOpen: true,
+        orderSheetOpen: true,
+        historyEditMode: false,
+        tabPopupOpen: false,
+        searched: false,
+        enteredFromLanding: true
+      }),
+      'close_history_sheet'
+    );
+    assert.equal(classifyPrefsFieldDomain('searchLandingOrder'), 'general');
+    const diff = computeChangedPrefsDomains(
+      { searchLandingOrder: ['history', 'discover', 'hot'], danmakuOn: true },
+      { searchLandingOrder: ['hot', 'history', 'discover'], danmakuOn: true }
+    );
+    assert.equal(diff.general, true);
+    assert.equal(diff.appearance, false);
+    assert.equal(diff.danmaku, false);
+    assert.equal(diff.playback, false);
+    assert.equal(diff.filter, false);
+    assert.equal(diff.upRemarks, false);
+  });
+
+  it('wires searchLandingOrder closed loop, #537 ThemePalette fusion, stable ForEach keys, independent 0x0 sheet anchor, registry search, and zero Emoji (#541)', () => {
+    const files = [
+      'entry/src/main/ets/feature/search/SearchLandingConfig.ets',
+      'entry/src/main/ets/feature/search/SearchLandingOrderSheet.ets',
+      'entry/src/main/ets/feature/search/SearchBackRules.ets',
+      'entry/src/main/ets/feature/search/SearchPage.ets',
+      'entry/src/main/ets/feature/settings/SettingsSearchPage.ets',
+      'entry/src/main/ets/feature/settings/SettingsHomeSearchPages.ets',
+      'entry/src/main/ets/feature/settings/SettingsPage.ets',
+      'entry/src/main/ets/feature/settings/SettingsRegistry.ets',
+      'entry/src/main/ets/common/StorageKeys.ets',
+      'entry/src/main/ets/core/storage/PrefsStore.ets',
+      'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const rel of files) {
+      const text = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(text), false, `Forbidden literal Emoji/symbol in ${rel}`);
+    }
+
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const keysSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/StorageKeys.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+    const searchSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/search/SearchPage.ets'), 'utf8');
+    const sheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/search/SearchLandingOrderSheet.ets'), 'utf8');
+    const settingsSearchSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsSearchPage.ets'), 'utf8');
+    const registrySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+
+    assert.equal(keysSrc.includes("SEARCH_LANDING_ORDER_KEY: string = 'searchLandingOrderKey'"), true);
+    assert.equal(prefsSrc.includes('searchLandingOrder: string[];'), true);
+    assert.equal(prefsSrc.includes('searchLandingOrder: DEFAULT_SEARCH_LANDING_ORDER.slice(),'), true);
+    assert.equal(prefsSrc.includes("out.searchLandingOrder = normalizeSearchLandingOrder(parsed['searchLandingOrder']);"), true);
+    assert.equal(prefsSrc.includes('next.searchLandingOrder = normalizeSearchLandingOrder(next.searchLandingOrder);'), true);
+    assert.equal(prefsSrc.includes('StorageKeys.SEARCH_LANDING_ORDER_KEY'), true);
+    assert.equal(backupSrc.includes("'searchLandingOrder'"), true);
+
+    assert.equal(searchSrc.includes('StorageKeys.SEARCH_LANDING_ORDER_KEY'), true);
+    assert.equal(searchSrc.includes('StorageKeys.THEME_PALETTE'), true);
+    assert.equal(searchSrc.includes("(secId: SearchLandingSectionId) => 'search_landing_' + secId"), true);
+    assert.equal(searchSrc.includes('$$this.orderSheetOpen'), true);
+    assert.equal(searchSrc.includes('opts.preferType = SheetType.BOTTOM;'), true);
+    assert.equal(searchSrc.includes(".id('search_landing_quick_sort_btn')"), true);
+    assert.equal(searchSrc.includes(".id('search_landing_empty_manage_btn')"), true);
+
+    assert.equal(sheetSrc.includes('StorageKeys.THEME_PALETTE'), true);
+    assert.equal(sheetSrc.includes("(secId: SearchLandingSectionId) => 'slo_sheet_' + secId"), true);
+    assert.equal(sheetSrc.includes("upBtnId: 'search_order_sheet_up_' + secId"), true);
+    assert.equal(sheetSrc.includes("downBtnId: 'search_order_sheet_down_' + secId"), true);
+    assert.equal(sheetSrc.includes(".id('search_order_sheet_reset_btn')"), true);
+
+    assert.equal(settingsSearchSrc.includes('StorageKeys.THEME_PALETTE'), true);
+    assert.equal(settingsSearchSrc.includes("(secId: SearchLandingSectionId) => 'sso_stable_' + secId"), true);
+    assert.equal(settingsSearchSrc.includes("this.recordAnchor('search_order', n)"), true);
+    assert.equal(settingsSearchSrc.includes("upBtnId: 'settings_search_order_up_' + secId"), true);
+    assert.equal(settingsSearchSrc.includes("downBtnId: 'settings_search_order_down_' + secId"), true);
+    assert.equal(settingsSearchSrc.includes(".id('settings_search_order_reset_btn')"), true);
+
+    assert.equal(registrySrc.includes("id: 'sr_search_landing_order'"), true);
+    assert.equal(registrySrc.includes("anchorId: 'search_order'"), true);
+  });
+});
+
+// ============================================================================
+// Suite 173: HDR Video Playback GPU Optimization, HWC Opaque Surface Hardening,
+// HDR Video-Stage Blur Bypass & Danmaku Idle DisplaySync (#542)
+// ============================================================================
+describe('Suite 173: HDR Video Playback GPU Optimization, HWC Opaque Surface Hardening & Danmaku Idle DisplaySync (#542)', () => {
+  it('keeps MainWindow out of WIDE_GAMUT FP16 offscreen path while preserving native HDR/AI-HDR/VPE brightness and HDR blur-bypass rules', () => {
+    const scenarios = [
+      { rawMode: SDR_FULL_COLOR_OFF, nativeHdrActive: true, vrActive: false, audioOnly: false, videoW: 3840, videoH: 2160, aiHdrSupported: true, vpeHardwareSupported: true, vpeRuntimeFailed: false },
+      { rawMode: SDR_FULL_COLOR_OFF, nativeHdrActive: true, vrActive: true, audioOnly: false, videoW: 3840, videoH: 2160, aiHdrSupported: true, vpeHardwareSupported: true, vpeRuntimeFailed: false },
+      { rawMode: SDR_FULL_COLOR_OFF, nativeHdrActive: true, vrActive: false, audioOnly: true, videoW: 1920, videoH: 1080, aiHdrSupported: true, vpeHardwareSupported: true, vpeRuntimeFailed: false },
+      { rawMode: SDR_FULL_COLOR_AI_HDR, nativeHdrActive: false, vrActive: false, audioOnly: false, videoW: 1920, videoH: 1080, aiHdrSupported: true, vpeHardwareSupported: true, vpeRuntimeFailed: false },
+      { rawMode: SDR_FULL_COLOR_VPE_BT2020, nativeHdrActive: false, vrActive: false, audioOnly: false, videoW: 1920, videoH: 1080, aiHdrSupported: true, vpeHardwareSupported: true, vpeRuntimeFailed: false },
+      { rawMode: SDR_FULL_COLOR_VPE_BT2020, nativeHdrActive: false, vrActive: false, audioOnly: false, videoW: 3840, videoH: 2160, aiHdrSupported: true, vpeHardwareSupported: true, vpeRuntimeFailed: false }
+    ];
+    for (const sc of scenarios) {
+      const plan = resolvePureColorPlan(sc);
+      assert.equal(plan.wantWideGamut, false, `Self-drawing XComponent plan (${plan.effectiveMode}) must not force MainWindow WIDE_GAMUT FP16 offscreen`);
+      assert.equal(plan.hdrBrightness, 1.0, `HDR/full-color plan (${plan.effectiveMode}) must preserve hdrBrightness=1.0`);
+    }
+
+    assert.equal(shouldBypassVideoStageBlurForHdr(false, SDR_FULL_COLOR_OFF), false);
+    assert.equal(shouldBypassVideoStageBlurForHdr(false, ''), false);
+    assert.equal(shouldBypassVideoStageBlurForHdr(true, SDR_FULL_COLOR_OFF), true);
+    assert.equal(shouldBypassVideoStageBlurForHdr(true, 'native_hdr'), true);
+    assert.equal(shouldBypassVideoStageBlurForHdr(false, 'native_hdr'), true);
+    assert.equal(shouldBypassVideoStageBlurForHdr(false, SDR_FULL_COLOR_AI_HDR), true);
+    assert.equal(shouldBypassVideoStageBlurForHdr(false, SDR_FULL_COLOR_VPE_BT2020), true);
+  });
+
+  it('pauses DanmakuOverlay DisplaySync when idle and wakes immediately when items, live queue, active items, or dirty canvas exist', () => {
+    assert.equal(shouldRunDanmakuDisplaySync(false, true, false, false, 100, 5, 3, true), false);
+    assert.equal(shouldRunDanmakuDisplaySync(true, false, false, false, 100, 5, 3, true), false);
+    assert.equal(shouldRunDanmakuDisplaySync(true, true, true, false, 100, 5, 3, true), false);
+
+    assert.equal(shouldRunDanmakuDisplaySync(true, true, false, false, 0, 0, 0, false), false);
+    assert.equal(shouldRunDanmakuDisplaySync(true, true, false, false, 12, 0, 0, false), true);
+    assert.equal(shouldRunDanmakuDisplaySync(true, true, false, false, 0, 0, 1, false), true);
+    assert.equal(shouldRunDanmakuDisplaySync(true, true, false, false, 0, 0, 0, true), true);
+
+    assert.equal(shouldRunDanmakuDisplaySync(true, true, false, true, 50, 0, 0, false), false);
+    assert.equal(shouldRunDanmakuDisplaySync(true, true, false, true, 0, 1, 0, false), true);
+    assert.equal(shouldRunDanmakuDisplaySync(true, true, false, true, 0, 0, 1, false), true);
+    assert.equal(shouldRunDanmakuDisplaySync(true, true, false, true, 0, 0, 0, true), true);
+  });
+
+  it('enforces opaque HWC surface config across all 6 video XComponents, removes leaked HDR WIDE_GAMUT calls, wires HDR blur bypass across all 4 playback hosts & unmounts disabled DanmakuOverlay', () => {
+    const colorRulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/VideoColorRules.ets'), 'utf8');
+    const colorCtrlSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/VideoColorController.ets'), 'utf8');
+    const colorViewSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/ColorSurfaceView.ets'), 'utf8');
+    const vrViewSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/VrSurfaceView.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const slideSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StorySlideAndHelpers.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const pipSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/InAppPip.ets'), 'utf8');
+    const dmOverlaySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/danmaku/DanmakuOverlay.ets'), 'utf8');
+    const dmPinSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/danmaku/DanmakuPinRules.ets'), 'utf8');
+
+    assert.equal(playerSrc.includes('this.isHdrActive || this.colorHost.wantWideGamut()'), false);
+    assert.equal(storySrc.includes('this.isHdrActive || this.colorPlan.wantWideGamut'), false);
+
+    assert.equal(colorCtrlSrc.includes('export function applyOpaqueVideoSurfaceConfig('), true);
+    assert.equal(colorCtrlSrc.includes('ctrl.setXComponentSurfaceConfig({ isOpaque: true })'), true);
+
+    for (const [label, src, marker] of [
+      ['PlayerPage', playerSrc, "id: 'balabala_video_surface'"],
+      ['StorySlideSurface', slideSrc, "id: 'story_xc_' + this.itemId"],
+      ['LivePlayerPage', liveSrc, "id: 'live_video_surface'"],
+      ['InAppPip', pipSrc, "id: 'balabala_inapp_pip_surface'"],
+      ['ColorSurfaceView', colorViewSrc, 'id: this.surfaceKey'],
+      ['VrSurfaceView', vrViewSrc, 'id: this.surfaceKey']
+    ]) {
+      assert.equal(src.includes('applyOpaqueVideoSurfaceConfig('), true, `${label} must invoke applyOpaqueVideoSurfaceConfig`);
+      const idx = src.indexOf(marker);
+      assert.ok(idx > 0, `${label} XComponent marker not found`);
+      const block = src.slice(idx, idx + 900);
+      assert.equal(block.includes(".backgroundColor('#000000')"), true, `${label} XComponent must set explicit opaque black backgroundColor for HDR HWC pass-through`);
+    }
+
+    assert.equal(playerSrc.includes('shouldBypassVideoStageBlurForHdr(this.isHdrActive, this.colorPlan.effectiveMode)'), true);
+    assert.equal(storySrc.includes('shouldBypassVideoStageBlurForHdr(this.isHdrActive, this.colorPlan.effectiveMode)'), true);
+    assert.equal(storySrc.includes('private isStoryRailGlassActive(): boolean'), true);
+    assert.equal(storySrc.includes('Mat.storyOrb(this.isStoryRailGlassActive(),'), true);
+    assert.equal(storySrc.includes('Mat.storyOrbEffect(this.isStoryRailGlassActive(),'), true);
+    assert.equal(storySrc.includes('Mat.storyOrb(this.hdsOn,'), false, 'StoryPage action rail orbs must route through isStoryRailGlassActive()');
+    assert.equal(liveSrc.includes('shouldBypassVideoStageBlurForHdr(false, this.colorPlan.effectiveMode)'), true);
+    assert.equal(pipSrc.includes('shouldBypassVideoStageBlurForHdr(this.isHdrActive, this.colorPlan.effectiveMode)'), true);
+
+    assert.equal(playerSrc.includes('if (this.heroDanmakuMounted && this.danmakuOn && !this.audioOnlyMode && !this.dataSaverHold && !this.isVideoCollapsedActive())'), true);
+    assert.equal(liveSrc.includes('if (this.danmakuOn && !this.audioOnlyMode) {'), true);
+    assert.equal(dmOverlaySrc.includes('shouldRunDanmakuDisplaySync('), true);
+    assert.equal(dmOverlaySrc.includes('private syncRunning: boolean = false;'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['VideoColorRules.ets', colorRulesSrc],
+      ['VideoColorController.ets', colorCtrlSrc],
+      ['ColorSurfaceView.ets', colorViewSrc],
+      ['VrSurfaceView.ets', vrViewSrc],
+      ['StorySlideAndHelpers.ets', slideSrc],
+      ['DanmakuPinRules.ets', dmPinSrc],
+      ['DanmakuOverlay.ets', dmOverlaySrc]
+    ]) {
+      assert.equal(emojiRe.test(src), false, `${name} must contain zero literal Emoji`);
     }
   });
 });

@@ -1,5 +1,6 @@
 import { StorageKeys } from './StorageKeys';
-import { Tokens } from './Tokens';
+import { currentThemePalette } from './ThemeAppearance';
+import { ThemePalette, Tokens } from './Tokens';
 import {
   EMPTY_WATCH_PROGRESS_DISPLAY,
   WatchProgressDisplay,
@@ -28,6 +29,7 @@ export struct CoverWatchProgressOverlay {
 
   @StorageLink(StorageKeys.WATCH_PROGRESS_REV) watchProgressRev: number = 0;
   @StorageLink(StorageKeys.ACCENT_REV) accentRev: number = 0;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
 
   private resolvedDisplay(): WatchProgressDisplay {
     const rev: number = this.watchProgressRev;
@@ -56,7 +58,7 @@ export struct CoverWatchProgressOverlay {
         Row()
           .width(formatWatchProgressPercentWidth(this.resolvedDisplay().barRatio))
           .height(this.barHeight)
-          .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+          .backgroundColor(this.pal.accent)
       }
     }
     .width('100%')
@@ -90,6 +92,7 @@ export struct WatchProgressInlineTag {
   @StorageLink(StorageKeys.WATCH_PROGRESS_REV) watchProgressRev: number = 0;
   @StorageLink(StorageKeys.THEME_DARK) themeDark: boolean = false;
   @StorageLink(StorageKeys.ACCENT_REV) accentRev: number = 0;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
 
   private resolvedDisplay(): WatchProgressDisplay {
     const rev: number = this.watchProgressRev;
@@ -116,7 +119,7 @@ export struct WatchProgressInlineTag {
             .fontSize(this.compact ? 9.5 : 10)
             .maxFontScale(1.15)
             .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.dim)
+            .fontColor(this.pal.dim)
             .maxLines(1)
             .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
             .borderRadius(4)
@@ -127,7 +130,7 @@ export struct WatchProgressInlineTag {
             .fontSize(this.compact ? 10 : 10.5)
             .maxFontScale(1.15)
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.accentRev >= 0 ? Tokens.dim : Tokens.dim)
+            .fontColor(this.pal.dim)
             .maxLines(1)
             .margin({ left: this.leadingGap })
         }

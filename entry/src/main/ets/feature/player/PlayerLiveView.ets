@@ -7,7 +7,8 @@ import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { GLASS_STRENGTH_DEFAULT, Mat, PLAYER_GLASS_TIER_DEFAULT, PlayerGlassTier } from '../../common/Mat';
 import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { StorageKeys } from '../../common/StorageKeys';
-import { Tokens } from '../../common/Tokens';
+import { currentThemePalette } from '../../common/ThemeAppearance';
+import { ThemePalette, Tokens } from '../../common/Tokens';
 import { LiveDanmakuMsg, LiveEmoteItem, LiveEmotePackage, LiveSuperChatMsg } from '../../common/Types';
 import { LiveEmoteApi } from '../../core/live/LiveEmoteApi';
 import { PrefsStore } from '../../core/storage/PrefsStore';
@@ -285,6 +286,7 @@ export struct PlayerLivePanelView {
   onSendDanmaku: () => void = () => {};
 
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
@@ -349,7 +351,7 @@ export struct PlayerLivePanelView {
     if (this.isLiveComposeGlassActive()) {
       return this.themeDark ? '#5C0D121C' : '#90FFFFFF';
     }
-    return Tokens.surface2;
+    return this.pal.surface2;
   }
 
   private liveComposeFieldBorder(): BorderOptions {
@@ -366,36 +368,36 @@ export struct PlayerLivePanelView {
 
   private liveComposeChipFg(selected: boolean): ResourceColor {
     if (selected) {
-      return Tokens.accentInk;
+      return this.pal.accentInk;
     }
     if (this.isLiveComposeGlassActive()) {
       return this.themeDark ? '#F0F3F8' : '#181B22';
     }
-    return Tokens.fg;
+    return this.pal.fg;
   }
 
   private liveComposeChipBg(selected: boolean): ResourceColor {
     if (selected) {
-      return Tokens.accent;
+      return this.pal.accent;
     }
     if (this.isLiveComposeGlassActive()) {
       return this.themeDark ? '#4D0F141F' : '#85FFFFFF';
     }
-    return Tokens.surface2;
+    return this.pal.surface2;
   }
 
   private liveComposeInputFg(): ResourceColor {
     if (this.isLiveComposeGlassActive()) {
       return this.themeDark ? '#F5F7FA' : '#12151C';
     }
-    return Tokens.fg;
+    return this.pal.fg;
   }
 
   private liveComposePlaceholderFg(): ResourceColor {
     if (this.isLiveComposeGlassActive()) {
       return this.themeDark ? '#B0BAC9' : '#4B5260';
     }
-    return Tokens.dim2;
+    return this.pal.dim2;
   }
 
   @Builder
@@ -415,22 +417,22 @@ export struct PlayerLivePanelView {
       Column({ space: 8 }) {
         Text(this.liveWsConnected ? '实时弹幕已就绪，等待观众互动...' : this.liveWsStatus)
           .fontSize(Tokens.fsFoot)
-          .fontColor(Tokens.dim2)
+          .fontColor(this.pal.dim2)
         if (!this.liveWsConnected) {
           Text('重新连接弹幕')
             .fontSize(Tokens.fsCaption)
             .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.accent)
+            .fontColor(this.pal.accent)
             .padding({ left: 12, right: 12, top: 5, bottom: 5 })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.accentSoft)
+            .backgroundColor(this.pal.accentSoft)
             .onClick(() => {
               this.onReconnectWs();
             })
         } else {
           Text('点击下方输入框即可发送实时弹幕与表情')
             .fontSize(11.5)
-            .fontColor(Tokens.dim2)
+            .fontColor(this.pal.dim2)
         }
       }
       .width('100%')
@@ -451,12 +453,12 @@ export struct PlayerLivePanelView {
                       .lineHeight(this.liveChatMetrics().medalHeight)
                       .halfLeading(true)
                       .fontWeight(FontWeight.Bold)
-                      .fontColor(Tokens.accent)
+                      .fontColor(this.pal.accent)
                       .maxLines(1)
                       .height(String(this.liveChatMetrics().medalHeight) + 'fp')
                       .padding({ left: this.liveChatMetrics().medalPadH, right: this.liveChatMetrics().medalPadH })
                       .borderRadius(4)
-                      .backgroundColor(Tokens.accentSoft)
+                      .backgroundColor(this.pal.accentSoft)
                       .textAlign(TextAlign.Center)
                   }
                   .height(String(this.liveChatMetrics().lineHeight) + 'fp')
@@ -494,7 +496,7 @@ export struct PlayerLivePanelView {
               })
               .borderRadius(Tokens.rSm)
               .backgroundColor(this.hasPickedMsg && this.pickedMsgId === row.dm.id
-                ? Tokens.accentSoft : Mat.cardBg(this.hdsOn))
+                ? this.pal.accentSoft : Mat.cardBg(this.hdsOn, this.pal))
               .alignItems(VerticalAlign.Top)
               .onClick(() => {
                 Haptics.tick();
@@ -532,16 +534,16 @@ export struct PlayerLivePanelView {
           Row({ space: 4 }) {
             SymbolGlyph($r('sys.symbol.chevron_down'))
               .fontSize(12)
-              .fontColor([Tokens.accentInk])
+              .fontColor([this.pal.accentInk])
             Text(this.liveChatUnread > 0 ? (this.liveChatUnread + ' 条新弹幕') : '回到底部')
               .fontSize(11.5)
               .fontWeight(FontWeight.Medium)
-              .fontColor(Tokens.accentInk)
+              .fontColor(this.pal.accentInk)
           }
           .padding({ left: 12, right: 12, top: 6, bottom: 6 })
           .margin({ bottom: glassOverlap ? (this.resolvedLiveInputBarHeight() + 10) : 10 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.accent)
+          .backgroundColor(this.pal.accent)
           .shadow({ radius: 10, color: '#33000000', offsetX: 0, offsetY: 3 })
           .onClick(() => {
             Haptics.tick();
@@ -594,8 +596,8 @@ export struct PlayerLivePanelView {
                 .border({
                   width: this.dmSendColorDec === clr.dec ? 2 : 0.8,
                   color: this.dmSendColorDec === clr.dec
-                    ? Tokens.accent
-                    : (this.isLiveComposeGlassActive() ? (this.themeDark ? '#70FFFFFF' : '#380F172A') : Tokens.line)
+                    ? this.pal.accent
+                    : (this.isLiveComposeGlassActive() ? (this.themeDark ? '#70FFFFFF' : '#380F172A') : this.pal.line)
                 })
                 .onClick(() => {
                   Haptics.tick();
@@ -632,7 +634,7 @@ export struct PlayerLivePanelView {
             .height(16)
             .borderRadius(8)
             .backgroundColor(danmakuColorHexOf(this.dmSendColorDec))
-            .border({ width: 1.5, color: this.liveColorBarOpen ? Tokens.accent : (this.isLiveComposeGlassActive() ? (this.themeDark ? '#B0BAC9' : '#4B5260') : Tokens.dim2) })
+            .border({ width: 1.5, color: this.liveColorBarOpen ? this.pal.accent : (this.isLiveComposeGlassActive() ? (this.themeDark ? '#B0BAC9' : '#4B5260') : this.pal.dim2) })
         }
         .width(32)
         .height(32)
@@ -647,7 +649,7 @@ export struct PlayerLivePanelView {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.face_smiling'))
             .fontSize(17)
-            .fontColor([this.liveEmoteOpen ? Tokens.accent : (this.isLiveComposeGlassActive() ? (this.themeDark ? '#D8E0EC' : '#3A404D') : Tokens.dim)])
+            .fontColor([this.liveEmoteOpen ? this.pal.accent : (this.isLiveComposeGlassActive() ? (this.themeDark ? '#D8E0EC' : '#3A404D') : this.pal.dim)])
         }
         .id('live_chat_emote_btn')
         .accessibilityText('直播间表情')
@@ -702,10 +704,10 @@ export struct PlayerLivePanelView {
           .id('live_chat_send_btn')
           .fontSize(Tokens.fsCaption)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.accentInk)
+          .fontColor(this.pal.accentInk)
           .padding({ left: 14, right: 14, top: 8, bottom: 8 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.accent)
+          .backgroundColor(this.pal.accent)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
           .onClick(() => {
             this.onSendDanmaku();
@@ -729,7 +731,7 @@ export struct PlayerLivePanelView {
           .width('100%')
           .height(this.topInset)
           .linearGradient(this.themeDark
-            ? { direction: GradientDirection.Bottom, colors: [[Tokens.bg, 0.0], [Tokens.bg, 1.0]] }
+            ? { direction: GradientDirection.Bottom, colors: [[this.pal.bg, 0.0], [this.pal.bg, 1.0]] }
             : { direction: GradientDirection.Bottom, colors: [['#38000000', 0.0], ['#00000000', 1.0]] })
       }
       // 直播间主播信息条（点击头像或昵称直达主播个人主页，右侧提供关注开关；适配竖屏 / 宽屏分栏 / 紧凑外屏）
@@ -746,14 +748,14 @@ export struct PlayerLivePanelView {
               Text(this.anchorDisplayName)
                 .fontSize(this.isCompactHeight ? Tokens.fsFoot : Tokens.fsBody)
                 .fontWeight(FontWeight.Bold)
-                .fontColor(Tokens.fg)
+                .fontColor(this.pal.fg)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .constraintSize({ minWidth: 0 })
                 .flexShrink(1)
               SymbolGlyph($r('sys.symbol.chevron_right'))
                 .fontSize(12)
-                .fontColor([Tokens.dim2])
+                .fontColor([this.pal.dim2])
                 .flexShrink(0)
             }
             .constraintSize({ maxWidth: '100%' })
@@ -762,7 +764,7 @@ export struct PlayerLivePanelView {
             if (!this.isCompactHeight && this.anchorSubtitle !== '') {
               Text(this.anchorSubtitle)
                 .fontSize(11.5)
-                .fontColor(Tokens.dim2)
+                .fontColor(this.pal.dim2)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .width('100%')
@@ -786,11 +788,11 @@ export struct PlayerLivePanelView {
               Row({ space: 3 }) {
                 SymbolGlyph($r('sys.symbol.play_video'))
                   .fontSize(11.5)
-                  .fontColor([Tokens.accent])
+                  .fontColor([this.pal.accent])
                 Text('回放')
                   .fontSize(this.isCompactHeight ? 11 : 11.5)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.accent)
+                  .fontColor(this.pal.accent)
                   .maxLines(1)
               }
               .id('live_anchor_replay_btn')
@@ -802,7 +804,7 @@ export struct PlayerLivePanelView {
                 bottom: this.isCompactHeight ? 4.5 : 6
               })
               .borderRadius(Tokens.rPill)
-              .backgroundColor(Tokens.accentSoft)
+              .backgroundColor(this.pal.accentSoft)
               .alignItems(VerticalAlign.Center)
               .flexShrink(0)
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
@@ -816,7 +818,7 @@ export struct PlayerLivePanelView {
               .id('live_anchor_follow_btn')
               .fontSize(this.isCompactHeight ? 11.5 : Tokens.fsCaption)
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.ownerFollowed ? Tokens.dim : Tokens.accentInk)
+              .fontColor(this.ownerFollowed ? this.pal.dim : this.pal.accentInk)
               .padding({
                 left: this.isCompactSplit ? 10 : 12,
                 right: this.isCompactSplit ? 10 : 12,
@@ -824,7 +826,7 @@ export struct PlayerLivePanelView {
                 bottom: this.isCompactHeight ? 4.5 : 6
               })
               .borderRadius(Tokens.rPill)
-              .backgroundColor(this.ownerFollowed ? Tokens.surface2 : Tokens.accent)
+              .backgroundColor(this.ownerFollowed ? this.pal.surface2 : this.pal.accent)
               .flexShrink(0)
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
               .onClick(() => {
@@ -843,7 +845,7 @@ export struct PlayerLivePanelView {
         bottom: this.isCompactHeight ? 5 : 8
       })
       .alignItems(VerticalAlign.Center)
-      .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
+      .border({ width: { bottom: 0.5 }, color: this.pal.lineSoft })
 
       // 直播间顶部状态与快捷栏（人气 / 连接态 / 弹幕设置 / 粉丝牌 / 应用内小窗）
       Row({ space: this.isCompactSplit ? 4 : 6 }) {
@@ -852,19 +854,19 @@ export struct PlayerLivePanelView {
             .width(7)
             .height(7)
             .borderRadius(3.5)
-            .backgroundColor(this.liveWsConnected ? '#10B981' : Tokens.dim2)
+            .backgroundColor(this.liveWsConnected ? '#10B981' : this.pal.dim2)
           Text(this.liveWsConnected && this.livePopularity > 0
             ? (Format.count(this.livePopularity) + ' 人气')
             : this.liveWsStatus)
             .fontSize(11.5)
             .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.fg)
+            .fontColor(this.pal.fg)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
         .padding({ left: this.isCompactSplit ? 8 : 10, right: this.isCompactSplit ? 8 : 10, top: 5, bottom: 5 })
         .borderRadius(Tokens.rPill)
-        .backgroundColor(Tokens.surface2)
+        .backgroundColor(this.pal.surface2)
         .constraintSize({ maxWidth: this.isCompactSplit ? 112 : 160 })
         .onClick(() => {
           if (!this.liveWsConnected) {
@@ -877,15 +879,15 @@ export struct PlayerLivePanelView {
         Row({ space: 4 }) {
           SymbolGlyph($r('sys.symbol.gearshape'))
             .fontSize(12)
-            .fontColor([Tokens.accent])
+            .fontColor([this.pal.accent])
           Text(this.isCompactSplit ? '弹幕' : '弹幕设置')
             .fontSize(11.5)
             .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.accent)
+            .fontColor(this.pal.accent)
         }
         .padding({ left: this.isCompactSplit ? 7 : 9, right: this.isCompactSplit ? 7 : 9, top: 5, bottom: 5 })
         .borderRadius(Tokens.rPill)
-        .backgroundColor(Tokens.accentSoft)
+        .backgroundColor(this.pal.accentSoft)
         .flexShrink(0)
         .onClick(() => {
           Haptics.tap();
@@ -895,10 +897,10 @@ export struct PlayerLivePanelView {
         Text('粉丝牌')
           .fontSize(11.5)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.fg)
+          .fontColor(this.pal.fg)
           .padding({ left: this.isCompactSplit ? 7 : 9, right: this.isCompactSplit ? 7 : 9, top: 5, bottom: 5 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.surface2)
+          .backgroundColor(this.pal.surface2)
           .flexShrink(0)
           .onClick(() => {
             this.onOpenFansMedal();
@@ -908,10 +910,10 @@ export struct PlayerLivePanelView {
           Text('小窗')
             .fontSize(11.5)
             .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.fg)
+            .fontColor(this.pal.fg)
             .padding({ left: this.isCompactSplit ? 7 : 9, right: this.isCompactSplit ? 7 : 9, top: 5, bottom: 5 })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.surface2)
+            .backgroundColor(this.pal.surface2)
             .flexShrink(0)
             .onClick(() => {
               this.onOpenMiniWindow();
@@ -925,7 +927,7 @@ export struct PlayerLivePanelView {
         top: this.isCompactHeight ? 5 : 7,
         bottom: this.isCompactHeight ? 5 : 7
       })
-      .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
+      .border({ width: { bottom: 0.5 }, color: this.pal.lineSoft })
 
       // 醒目留言 (SuperChat) 横滑条（显式高度防止与上方状态栏/下方弹幕流重叠，自带单条关闭钮并与全屏关闭态同步）
       if (this.liveSuperChatList().length > 0) {
@@ -1010,8 +1012,8 @@ export struct PlayerLivePanelView {
         .id('live_portrait_sc_strip')
         .width('100%')
         .padding({ top: 7, bottom: 7 })
-        .backgroundColor(Tokens.bg)
-        .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
+        .backgroundColor(this.pal.bg)
+        .border({ width: { bottom: 0.5 }, color: this.pal.lineSoft })
         .flexShrink(0)
       }
 
@@ -1020,17 +1022,17 @@ export struct PlayerLivePanelView {
         Row({ space: 6 }) {
           Text(this.pickedMsgUname + ': ' + this.pickedMsgContent)
             .fontSize(11.5)
-            .fontColor(Tokens.fg)
+            .fontColor(this.pal.fg)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1)
           Text('复制')
             .fontSize(11)
             .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.fg)
+            .fontColor(this.pal.fg)
             .padding({ left: 8, right: 8, top: 4, bottom: 4 })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.surface2)
+            .backgroundColor(this.pal.surface2)
             .onClick(() => {
               this.onCopyPickedMsg();
             })
@@ -1059,7 +1061,7 @@ export struct PlayerLivePanelView {
           Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph($r('sys.symbol.xmark'))
               .fontSize(12)
-              .fontColor([Tokens.dim2])
+              .fontColor([this.pal.dim2])
           }
           .width(24)
           .height(24)
@@ -1069,8 +1071,8 @@ export struct PlayerLivePanelView {
         }
         .width('100%')
         .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 6, bottom: 6 })
-        .backgroundColor(Tokens.surface)
-        .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
+        .backgroundColor(this.pal.surface)
+        .border({ width: { bottom: 0.5 }, color: this.pal.lineSoft })
         .alignItems(VerticalAlign.Center)
       }
 
@@ -1134,8 +1136,8 @@ export struct PlayerLivePanelView {
           this.liveComposerBody()
         }
         .width('100%')
-        .backgroundColor(Tokens.bg)
-        .border({ width: { top: 0.5 }, color: Tokens.lineSoft })
+        .backgroundColor(this.pal.bg)
+        .border({ width: { top: 0.5 }, color: this.pal.lineSoft })
       }
     }
     .width('100%')

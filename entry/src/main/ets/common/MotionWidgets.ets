@@ -1,5 +1,7 @@
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from './Motion';
-import { Tokens } from './Tokens';
+import { StorageKeys } from './StorageKeys';
+import { currentThemePalette } from './ThemeAppearance';
+import { ThemePalette, Tokens } from './Tokens';
 
 let aiGlowRoundCounter: number = 0;
 
@@ -24,12 +26,13 @@ export struct VividSpinIcon {
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
 
   private tintColor(): string {
     if (this.customColor !== '') {
       return this.customColor;
     }
-    return this.danger ? Tokens.err : Tokens.accent;
+    return this.danger ? this.pal.err : this.pal.accent;
   }
 
   build() {
@@ -69,6 +72,7 @@ export struct AiFlowGlow {
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
 
   @State private variant: number = 0;
   @State private phase: number = 0;
@@ -124,7 +128,7 @@ export struct AiFlowGlow {
           .width('100%')
           .height('100%')
           .borderRadius(this.radius)
-          .border({ width: 1.5, color: Tokens.accent })
+          .border({ width: 1.5, color: this.pal.accent })
           .opacity(this.phase % 2 === 0 ? 0.22 : 0.52)
           .animation({ duration: 860, curve: Motion.std })
       } else if (this.variant === 1) {
@@ -136,7 +140,7 @@ export struct AiFlowGlow {
           .translate({ x: this.waveShiftX() })
           .linearGradient({
             angle: 90,
-            colors: [['#00000000', 0.0], [Tokens.accentSoft, 0.5], ['#00000000', 1.0]]
+            colors: [['#00000000', 0.0], [this.pal.accentSoft, 0.5], ['#00000000', 1.0]]
           })
           .opacity(0.85)
           .animation({ duration: 880, curve: Motion.std })
@@ -147,7 +151,7 @@ export struct AiFlowGlow {
             .width(120)
             .height(120)
             .borderRadius(60)
-            .border({ width: 1.5, color: Tokens.accent })
+            .border({ width: 1.5, color: this.pal.accent })
             .scale({ x: this.ringScale(0), y: this.ringScale(0) })
             .opacity(this.ringOpacity(0))
             .animation({ duration: 880, curve: Motion.std })
@@ -155,7 +159,7 @@ export struct AiFlowGlow {
             .width(120)
             .height(120)
             .borderRadius(60)
-            .border({ width: 1.5, color: Tokens.accent })
+            .border({ width: 1.5, color: this.pal.accent })
             .scale({ x: this.ringScale(1), y: this.ringScale(1) })
             .opacity(this.ringOpacity(1))
             .animation({ duration: 880, curve: Motion.std })
@@ -163,7 +167,7 @@ export struct AiFlowGlow {
             .width(120)
             .height(120)
             .borderRadius(60)
-            .border({ width: 1.5, color: Tokens.accent })
+            .border({ width: 1.5, color: this.pal.accent })
             .scale({ x: this.ringScale(2), y: this.ringScale(2) })
             .opacity(this.ringOpacity(2))
             .animation({ duration: 880, curve: Motion.std })
@@ -176,7 +180,7 @@ export struct AiFlowGlow {
           .width('84%')
           .height('84%')
           .borderRadius(999)
-          .backgroundColor(Tokens.accentSoft)
+          .backgroundColor(this.pal.accentSoft)
           .scale({
             x: this.phase % 2 === 0 ? 0.92 : 1.12,
             y: this.phase % 2 === 0 ? 0.92 : 1.12
@@ -190,7 +194,7 @@ export struct AiFlowGlow {
             .width(110)
             .height(110)
             .borderRadius(55)
-            .backgroundColor(Tokens.accentSoft)
+            .backgroundColor(this.pal.accentSoft)
             .translate({
               x: this.phase % 2 === 0 ? -48 : 48,
               y: this.phase % 2 === 0 ? -16 : 16
@@ -201,7 +205,7 @@ export struct AiFlowGlow {
             .width(88)
             .height(88)
             .borderRadius(44)
-            .backgroundColor(Tokens.accentTintBorder)
+            .backgroundColor(this.pal.accentTintBorder)
             .translate({
               x: this.phase % 2 === 0 ? 46 : -46,
               y: this.phase % 2 === 0 ? 18 : -18

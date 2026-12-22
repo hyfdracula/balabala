@@ -28,7 +28,8 @@ import { HeroTransition } from '../../common/HeroTransition';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { StorageKeys } from '../../common/StorageKeys';
-import { Tokens } from '../../common/Tokens';
+import { currentThemePalette } from '../../common/ThemeAppearance';
+import { ThemePalette, Tokens } from '../../common/Tokens';
 import { StoryRouteParam } from '../../common/Types';
 import { DynamicUnreadCoordinator } from '../dynamic/DynamicUnreadCoordinator';
 
@@ -240,6 +241,7 @@ export struct ShellTopBar {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
   @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
   @StorageLink('shellTopBarScrolled') shellTopBarScrolled: boolean = false;
@@ -926,7 +928,7 @@ export struct ShellTopBar {
         FloatingTitlePill({
           title: this.dynSelectedMid > 0 && this.dynSelectedUpName !== '' ? this.dynSelectedUpName : '动态',
           subtitle: this.dynSelectedMid > 0 ? '返回全部' : '',
-          dotColor: this.dynLoggedIn ? Tokens.accent : Tokens.dim2,
+          dotColor: this.dynLoggedIn ? this.pal.accent : this.pal.dim2,
           maxWidthVp: this.dynTitleMaxWidth(),
           clickable: this.dynSelectedMid > 0,
           onTap: () => {
@@ -1033,7 +1035,7 @@ export struct ShellTopBar {
         FloatingTitlePill({
           title: '我的',
           subtitle: '',
-          dotColor: this.mineLoggedIn ? '#10B981' : Tokens.dim2,
+          dotColor: this.mineLoggedIn ? '#10B981' : this.pal.dim2,
           maxWidthVp: 112,
           clickable: true,
           onTap: () => {

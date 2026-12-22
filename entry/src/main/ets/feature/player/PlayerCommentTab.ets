@@ -10,7 +10,8 @@ import { Motion } from '../../common/Motion';
 import { CommentTimestampBar, RichEmoteText } from '../../common/RichEmoteText';
 import { SubReplyPreviewCard } from '../../common/SubReplyPreviewCard';
 import { StorageKeys } from '../../common/StorageKeys';
-import { Tokens } from '../../common/Tokens';
+import { currentThemePalette } from '../../common/ThemeAppearance';
+import { ThemePalette, Tokens } from '../../common/Tokens';
 import { CommentItem, CommentJumpLink } from '../../common/Types';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import {
@@ -63,6 +64,7 @@ export struct PlayerCommentSortBarView {
   onToggleVideoCollapse: () => void = () => {};
 
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
 
@@ -83,10 +85,10 @@ export struct PlayerCommentSortBarView {
           .maxFontScale(1.15)
           .maxLines(1)
           .fontWeight(this.commentSortMode === 3 ? FontWeight.Bold : FontWeight.Normal)
-          .fontColor(this.commentSortMode === 3 ? Tokens.accent : Tokens.dim2)
+          .fontColor(this.commentSortMode === 3 ? this.pal.accent : this.pal.dim2)
           .padding({ left: this.isCompactSplit ? 8 : 10, right: this.isCompactSplit ? 8 : 10, top: 4, bottom: 4 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(this.commentSortMode === 3 ? Tokens.accentSoft : Tokens.surface2)
+          .backgroundColor(this.commentSortMode === 3 ? this.pal.accentSoft : this.pal.surface2)
           .flexShrink(0)
           .onClick(() => {
             if (this.commentSortMode !== 3) {
@@ -99,10 +101,10 @@ export struct PlayerCommentSortBarView {
           .maxFontScale(1.15)
           .maxLines(1)
           .fontWeight(this.commentSortMode === 2 ? FontWeight.Bold : FontWeight.Normal)
-          .fontColor(this.commentSortMode === 2 ? Tokens.accent : Tokens.dim2)
+          .fontColor(this.commentSortMode === 2 ? this.pal.accent : this.pal.dim2)
           .padding({ left: this.isCompactSplit ? 8 : 10, right: this.isCompactSplit ? 8 : 10, top: 4, bottom: 4 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(this.commentSortMode === 2 ? Tokens.accentSoft : Tokens.surface2)
+          .backgroundColor(this.commentSortMode === 2 ? this.pal.accentSoft : this.pal.surface2)
           .flexShrink(0)
           .onClick(() => {
             if (this.commentSortMode !== 2) {
@@ -123,13 +125,13 @@ export struct PlayerCommentSortBarView {
               SymbolGlyph(this.videoCollapsed ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_up'))
                 .fontSize(this.isCompactSplit ? 11.5 : 12)
                 .maxFontScale(1.15)
-                .fontColor([(this.videoCollapsed || this.isShortPanel) ? Tokens.accent : Tokens.dim])
+                .fontColor([(this.videoCollapsed || this.isShortPanel) ? this.pal.accent : this.pal.dim])
               if (!this.isCompactSplit) {
                 Text(this.videoCollapsed ? '展开视频' : '收起视频')
                   .fontSize((this.isCompactHeight || this.isShortPanel) ? 11 : 11.5)
                   .maxFontScale(1.15)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor((this.videoCollapsed || this.isShortPanel) ? Tokens.accent : Tokens.dim)
+                  .fontColor((this.videoCollapsed || this.isShortPanel) ? this.pal.accent : this.pal.dim)
                   .maxLines(1)
               }
             }
@@ -142,7 +144,7 @@ export struct PlayerCommentSortBarView {
               ? 0
               : { left: 8, right: 9, top: 4, bottom: 4 })
             .borderRadius(Tokens.rPill)
-            .backgroundColor((this.videoCollapsed || this.isShortPanel) ? Tokens.accentSoft : Tokens.surface2)
+            .backgroundColor((this.videoCollapsed || this.isShortPanel) ? this.pal.accentSoft : this.pal.surface2)
             .flexShrink(0)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
             .accessibilityText(this.videoCollapsed ? '展开视频窗口' : '收起视频增大评论区')
@@ -157,13 +159,13 @@ export struct PlayerCommentSortBarView {
               SymbolGlyph($r('sys.symbol.square_and_pencil'))
                 .fontSize(this.isCompactSplit ? 11.5 : 12)
                 .maxFontScale(1.15)
-                .fontColor([Tokens.accent])
+                .fontColor([this.pal.accent])
               if (!this.isCompactSplit) {
                 Text('记笔记')
                   .fontSize((this.isCompactHeight || this.isShortPanel) ? 11 : 11.5)
                   .maxFontScale(1.15)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.accent)
+                  .fontColor(this.pal.accent)
                   .maxLines(1)
               }
             }
@@ -175,7 +177,7 @@ export struct PlayerCommentSortBarView {
               ? 0
               : { left: 8, right: 9, top: 4, bottom: 4 })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.accentSoft)
+            .backgroundColor(this.pal.accentSoft)
             .flexShrink(0)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
             .accessibilityText('记笔记')
@@ -190,17 +192,17 @@ export struct PlayerCommentSortBarView {
               SymbolGlyph($r('sys.symbol.square_and_pencil'))
                 .fontSize(11.5)
                 .maxFontScale(1.15)
-                .fontColor([Tokens.accent])
+                .fontColor([this.pal.accent])
               Text('写评论')
                 .fontSize(11)
                 .maxFontScale(1.15)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.accent)
+                .fontColor(this.pal.accent)
                 .maxLines(1)
             }
             .padding({ left: 8, right: 8, top: 4, bottom: 4 })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.accentSoft)
+            .backgroundColor(this.pal.accentSoft)
             .flexShrink(0)
             .alignItems(VerticalAlign.Center)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
@@ -288,6 +290,7 @@ export struct PlayerCommentTabView {
   onListScrollStop: () => void = () => {};
 
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
@@ -426,7 +429,7 @@ export struct PlayerCommentTabView {
 
       if (this.commentsLoading) {
         Column() {
-          LoadingProgress().width(28).height(28).color(Tokens.accent)
+          LoadingProgress().width(28).height(28).color(this.pal.accent)
         }
         .layoutWeight(1)
         .width('100%')
@@ -437,20 +440,20 @@ export struct PlayerCommentTabView {
           if (this.commentClosed) {
             Text('该视频已关闭评论区')
               .fontSize(Tokens.fsFoot)
-              .fontColor(Tokens.dim2)
+              .fontColor(this.pal.dim2)
           } else if (this.commentLoadError !== '') {
             Text('评论加载失败：' + this.commentLoadError)
               .fontSize(Tokens.fsFoot)
-              .fontColor(Tokens.dim)
+              .fontColor(this.pal.dim)
               .textAlign(TextAlign.Center)
               .padding({ left: 24, right: 24 })
             Text('重新加载')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
-              .fontColor(Tokens.accentInk)
+              .fontColor(this.pal.accentInk)
               .padding({ left: 16, right: 16, top: 7, bottom: 7 })
               .borderRadius(Tokens.rPill)
-              .backgroundColor(Tokens.accent)
+              .backgroundColor(this.pal.accent)
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
               .onClick(() => {
                 Haptics.tap();
@@ -459,7 +462,7 @@ export struct PlayerCommentTabView {
           } else if (this.commentFilteredOutCount > 0) {
             Text('当前页 ' + this.commentFilteredOutCount + ' 条评论已被筛选规则隐藏')
               .fontSize(Tokens.fsFoot)
-              .fontColor(Tokens.dim)
+              .fontColor(this.pal.dim)
               .textAlign(TextAlign.Center)
               .padding({ left: 24, right: 24 })
             Row({ space: 10 }) {
@@ -467,10 +470,10 @@ export struct PlayerCommentTabView {
                 Text(this.commentLoadingMore ? '加载中...' : '加载下一页')
                   .fontSize(12)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.accentInk)
+                  .fontColor(this.pal.accentInk)
                   .padding({ left: 14, right: 14, top: 7, bottom: 7 })
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.accent)
+                  .backgroundColor(this.pal.accent)
                   .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                   .onClick(() => {
                     Haptics.tap();
@@ -480,10 +483,10 @@ export struct PlayerCommentTabView {
               Text('调整筛选')
                 .fontSize(12)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.accent)
+                .fontColor(this.pal.accent)
                 .padding({ left: 14, right: 14, top: 7, bottom: 7 })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(Tokens.accentSoft)
+                .backgroundColor(this.pal.accentSoft)
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                 .onClick(() => {
                   Haptics.tap();
@@ -493,15 +496,15 @@ export struct PlayerCommentTabView {
           } else {
             Text('暂无评论，来抢个沙发')
               .fontSize(Tokens.fsFoot)
-              .fontColor(Tokens.dim2)
+              .fontColor(this.pal.dim2)
             if (this.detailReplyCount > 0) {
               Text('刷新评论')
                 .fontSize(12)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.accent)
+                .fontColor(this.pal.accent)
                 .padding({ left: 14, right: 14, top: 6, bottom: 6 })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(Tokens.accentSoft)
+                .backgroundColor(this.pal.accentSoft)
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                 .onClick(() => {
                   Haptics.tap();
@@ -580,7 +583,7 @@ export struct PlayerCommentTabView {
                         Text(PrefsStore.formatUpName(row.item.mid, row.item.uname))
                           .fontSize(Tokens.fsCaption)
                           .fontWeight(FontWeight.Medium)
-                          .fontColor(Tokens.dim)
+                          .fontColor(this.pal.dim)
                           .maxLines(1)
                           .textOverflow({ overflow: TextOverflow.Ellipsis })
                           .flexShrink(1)
@@ -597,7 +600,7 @@ export struct PlayerCommentTabView {
                             .fontColor('#FFFFFF')
                             .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
                             .borderRadius(4)
-                            .backgroundColor(Tokens.accent)
+                            .backgroundColor(this.pal.accent)
                             .margin({ left: 5 })
                             .flexShrink(0)
                         }
@@ -608,27 +611,27 @@ export struct PlayerCommentTabView {
                             .fontColor('#FFFFFF')
                             .padding({ left: 4, right: 4, top: 1, bottom: 1 })
                             .borderRadius(4)
-                            .backgroundColor(Tokens.levelBg)
+                            .backgroundColor(this.pal.levelBg)
                             .margin({ left: 5 })
                             .flexShrink(0)
                         }
                         if (row.item.isTop) {
                           Text('置顶')
                             .fontSize(9.5)
-                            .fontColor(Tokens.accent)
+                            .fontColor(this.pal.accent)
                             .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                             .borderRadius(4)
-                            .backgroundColor(Tokens.accentSoft)
+                            .backgroundColor(this.pal.accentSoft)
                             .margin({ left: 5 })
                             .flexShrink(0)
                         }
                         if (row.item.upLiked === true) {
                           Text('UP赞过')
                             .fontSize(9.5)
-                            .fontColor(Tokens.accent)
+                            .fontColor(this.pal.accent)
                             .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                             .borderRadius(4)
-                            .backgroundColor(Tokens.accentSoft)
+                            .backgroundColor(this.pal.accentSoft)
                             .margin({ left: 5 })
                             .flexShrink(0)
                         }
@@ -636,10 +639,10 @@ export struct PlayerCommentTabView {
                           Text('定位评论')
                             .fontSize(9.5)
                             .fontWeight(FontWeight.Medium)
-                            .fontColor(Tokens.accent)
+                            .fontColor(this.pal.accent)
                             .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                             .borderRadius(4)
-                            .backgroundColor(Tokens.accentSoft)
+                            .backgroundColor(this.pal.accentSoft)
                             .margin({ left: 5 })
                             .flexShrink(0)
                         }
@@ -654,7 +657,7 @@ export struct PlayerCommentTabView {
                       .layoutWeight(1)
                       Text(Format.relativeTime(row.item.ctime) + (row.item.location !== '' ? (' · ' + row.item.location.replace('IP属地：', '')) : ''))
                         .fontSize(10.5)
-                        .fontColor(Tokens.dim2)
+                        .fontColor(this.pal.dim2)
                         .maxLines(1)
                         .flexShrink(0)
                     }
@@ -664,7 +667,7 @@ export struct PlayerCommentTabView {
                     RichEmoteText({
                       content: row.item.content,
                       fontSizeVal: Tokens.fsBody,
-                      fontColorVal: Tokens.fg,
+                      fontColorVal: this.pal.fg,
                       lineHeightVal: 20,
                       maxLinesVal: PrefsStore.settings().commentFoldLines > 0 && isLongCommentText(row.item.content) && !this.isExpanded(row.item.rpid)
                         ? PrefsStore.settings().commentFoldLines : 0,
@@ -695,7 +698,7 @@ export struct PlayerCommentTabView {
                       Text(this.isExpanded(row.item.rpid) ? '收起' : '展开全文')
                         .fontSize(11.5)
                         .fontWeight(FontWeight.Medium)
-                        .fontColor(Tokens.accent)
+                        .fontColor(this.pal.accent)
                         .padding({ top: 2, bottom: 2 })
                         .onClick(() => {
                           this.onToggleCommentExpanded(row.item.rpid);
@@ -728,7 +731,7 @@ export struct PlayerCommentTabView {
                         Row() {
                           SymbolGlyph(row.item.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
                             .fontSize(15.5)
-                            .fontColor([row.item.isDisliked === true ? Tokens.accent : Tokens.dim2])
+                            .fontColor([row.item.isDisliked === true ? this.pal.accent : this.pal.dim2])
                         }
                         .id('comment_dislike_btn_' + row.item.rpid)
                         .accessibilityText(row.item.isDisliked === true ? '取消点踩' : '点踩评论')
@@ -747,11 +750,11 @@ export struct PlayerCommentTabView {
                       Row({ space: 4 }) {
                         SymbolGlyph(row.item.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
                           .fontSize(15.5)
-                          .fontColor([row.item.isLiked ? Tokens.accent : Tokens.dim2])
+                          .fontColor([row.item.isLiked ? this.pal.accent : this.pal.dim2])
                         Text(row.item.likeCount > 0 ? Format.count(row.item.likeCount) : '赞')
                           .fontSize(12)
                           .fontWeight(row.item.isLiked ? FontWeight.Medium : FontWeight.Normal)
-                          .fontColor(row.item.isLiked ? Tokens.accent : Tokens.dim2)
+                          .fontColor(row.item.isLiked ? this.pal.accent : this.pal.dim2)
                           .contentTransition(Motion.numTransitionIfPos(row.item.likeCount))
                       }
                       .id('comment_like_btn_' + row.item.rpid)
@@ -770,7 +773,7 @@ export struct PlayerCommentTabView {
                         Row() {
                           SymbolGlyph(row.item.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
                             .fontSize(15.5)
-                            .fontColor([row.item.isDisliked === true ? Tokens.accent : Tokens.dim2])
+                            .fontColor([row.item.isDisliked === true ? this.pal.accent : this.pal.dim2])
                         }
                         .id('comment_dislike_btn_' + row.item.rpid)
                         .accessibilityText(row.item.isDisliked === true ? '取消点踩' : '点踩评论')
@@ -788,10 +791,10 @@ export struct PlayerCommentTabView {
                       Row({ space: 4 }) {
                         SymbolGlyph($r('sys.symbol.message'))
                           .fontSize(14)
-                          .fontColor([Tokens.dim2])
+                          .fontColor([this.pal.dim2])
                         Text('回复')
                           .fontSize(12)
-                          .fontColor(Tokens.dim2)
+                          .fontColor(this.pal.dim2)
                       }
                       .id('comment_reply_btn_' + row.item.rpid)
                       .accessibilityText('回复该评论')
@@ -814,7 +817,7 @@ export struct PlayerCommentTabView {
                         Stack({ alignContent: Alignment.Center }) {
                           SymbolGlyph($r('sys.symbol.nosign'))
                             .fontSize(13.5)
-                            .fontColor([Tokens.dim2])
+                            .fontColor([this.pal.dim2])
                         }
                         .id('comment_block_btn_' + row.item.rpid)
                         .accessibilityText('拉黑该用户')
@@ -833,10 +836,10 @@ export struct PlayerCommentTabView {
                         Row({ space: 3 }) {
                           SymbolGlyph($r('sys.symbol.trash'))
                             .fontSize(13)
-                            .fontColor([Tokens.dim2])
+                            .fontColor([this.pal.dim2])
                           Text('删除')
                             .fontSize(11.5)
-                            .fontColor(Tokens.dim2)
+                            .fontColor(this.pal.dim2)
                         }
                         .id('comment_delete_btn_' + row.item.rpid)
                         .constraintSize({ minHeight: this.spacingMetrics().actionMinHeight })
@@ -881,10 +884,10 @@ export struct PlayerCommentTabView {
                   bottom: this.spacingMetrics().cardPadBottom
                 })
                 .borderRadius(this.spacingMetrics().cardRadius)
-                .backgroundColor(Mat.cardBg(this.hdsOn))
+                .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
                 .border(this.highlightMainRpid !== '' && row.item.rpid === this.highlightMainRpid
-                  ? { width: 1.2, color: Tokens.accent }
-                  : Mat.cardBorder(this.hdsOn))
+                  ? { width: 1.2, color: this.pal.accent }
+                  : Mat.cardBorder(this.hdsOn, this.pal))
                 .onTouch((ev: TouchEvent) => {
                   if (ev.type === TouchType.Down) {
                     markCommentCardTouchDown(this.copyTapGuard);
@@ -925,18 +928,18 @@ export struct PlayerCommentTabView {
           ListItem() {
             Column({ space: 6 }) {
               if (this.commentLoadingMore) {
-                LoadingProgress().width(20).height(20).color(Tokens.accent)
+                LoadingProgress().width(20).height(20).color(this.pal.accent)
               } else if (!this.commentHasMore && this.commentsList().length > 0) {
                 Text(!BiliHttp.hasLoginCookie() && this.commentsList().length <= 5 &&
                   (this.commentServerTotal > this.commentsList().length || this.detailReplyCount > this.commentsList().length)
                   ? '登录后可查看更多评论'
                   : '已加载全部评论')
                   .fontSize(11)
-                  .fontColor(Tokens.dim2)
+                  .fontColor(this.pal.dim2)
               } else if (this.commentHasMore && this.commentsList().length > 0) {
                 Text('上拉或点击加载更多')
                   .fontSize(11)
-                  .fontColor(Tokens.dim2)
+                  .fontColor(this.pal.dim2)
                   .padding({ left: 12, right: 12, top: 4, bottom: 4 })
                   .onClick(() => {
                     this.onLoadMoreComments();

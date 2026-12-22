@@ -41,6 +41,31 @@ export const PICKED_DANMAKU_ANCHOR_GAP: number = 10;
 const PICKED_DANMAKU_ARROW_MIN_INSET: number = 24;
 
 /**
+ * 判定弹幕 DisplaySync 60Hz 帧循环是否需要保持运行：
+ * - 暂停、关闭弹幕或处于转场/旋转过渡期时一律停表；
+ * - 无活跃弹幕且画布已清空时：直播仅在有待消费弹幕时运行，点播仅在已载入弹幕列表时运行，
+ *   避免 0 弹幕 HDR 视频或静默直播间持续 60Hz 空转唤醒主线程与 VSync 合成。
+ */
+export function shouldRunDanmakuDisplaySync(
+  isPlaying: boolean,
+  dmEnabled: boolean,
+  pausedForTransition: boolean,
+  isLive: boolean,
+  liveItemsCount: number,
+  pendingLiveCount: number,
+  activeCount: number,
+  canvasDirty: boolean
+): boolean {
+  if (!isPlaying || !dmEnabled || pausedForTransition) {
+    return false;
+  }
+  if (activeCount > 0 || canvasDirty) {
+    return true;
+  }
+  return isLive ? pendingLiveCount > 0 : liveItemsCount > 0;
+}
+
+/**
  * 判断画布上某条活跃弹幕是否处于被点选冻结状态：
  * - 优先使用运行时唯一 activeUid 精确匹配，杜绝空 id 或重复文案误冻其它弹幕；
  * - 兜底仅在未解析到 activeUid 时按非空 itemId 匹配。

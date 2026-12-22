@@ -85,6 +85,11 @@ import {
   SearchHistoryUpdateResult,
   updateSearchHistoryItem
 } from '../../feature/search/SearchHistoryHelpers';
+import {
+  DEFAULT_SEARCH_LANDING_ORDER,
+  normalizeSearchLandingOrder,
+  serializeSearchLandingOrder
+} from '../../feature/search/SearchLandingConfig';
 import { mergeRestoredWebDavConfig, WebDavRestoredConfig } from '../net/WebDavPathHelper';
 import { publishThemeAppearancePatch } from '../../common/ThemeAppearance';
 import { computeChangedPrefsDomains, PrefsDomainChanges } from './PrefsDomains';
@@ -724,6 +729,7 @@ export interface AppSettings extends DockCustomSnapshot {
   mineModules: string[]; // subset & order of ALL_MINE_MODULES（默认 ['history', 'watch_later', 'favorites']）
 
   // 搜索与过滤
+  searchLandingOrder: string[]; // 搜索主页板块上下排序（['history', 'discover', 'hot'] 的完整排列）
   hideSearchDiscover: boolean;
   hideSearchHot: boolean;
   searchBtnDirect: boolean;
@@ -1104,6 +1110,7 @@ export function defaultAppSettings(): AppSettings {
     mineShortcuts: DEFAULT_MINE_SHORTCUTS.slice(),
     mineModules: DEFAULT_MINE_MODULES.slice(),
 
+    searchLandingOrder: DEFAULT_SEARCH_LANDING_ORDER.slice(),
     hideSearchDiscover: false,
     hideSearchHot: false,
     searchBtnDirect: false,
@@ -2147,6 +2154,7 @@ export class PrefsStore {
           out.mineModules = normalizeMineModules(rawMineModules);
         }
 
+        out.searchLandingOrder = normalizeSearchLandingOrder(parsed['searchLandingOrder']);
         out.hideSearchDiscover = mergeBool('hideSearchDiscover', def.hideSearchDiscover);
         out.hideSearchHot = mergeBool('hideSearchHot', def.hideSearchHot);
         out.searchBtnDirect = mergeBool('searchBtnDirect', def.searchBtnDirect);
@@ -2526,6 +2534,7 @@ export class PrefsStore {
     next.subReplySortMode = normalizeSubReplySortMode(next.subReplySortMode);
     next.mineShortcuts = normalizeMineShortcuts(next.mineShortcuts);
     next.mineModules = normalizeMineModules(next.mineModules);
+    next.searchLandingOrder = normalizeSearchLandingOrder(next.searchLandingOrder);
     next.audioMiniRightYRatio = Number.isFinite(next.audioMiniRightYRatio)
       ? Math.max(0, Math.min(1, Math.round(next.audioMiniRightYRatio * 1000) / 1000))
       : 0.12;
@@ -2790,6 +2799,10 @@ export class PrefsStore {
     AppStorage.setOrCreate('fullscreenClockShowTime', fsShowTime);
     AppStorage.setOrCreate('fullscreenClockShowBattery', cfg.fullscreenClockShowBattery);
     AppStorage.setOrCreate('fullscreenClockShowNetwork', cfg.fullscreenClockShowNetwork);
+    AppStorage.setOrCreate(
+      StorageKeys.SEARCH_LANDING_ORDER_KEY,
+      serializeSearchLandingOrder(cfg.searchLandingOrder)
+    );
     AppStorage.setOrCreate('hideSearchDiscover', cfg.hideSearchDiscover);
     AppStorage.setOrCreate('hideSearchHot', cfg.hideSearchHot);
     AppStorage.setOrCreate('autoStoryForPortraitVideo', cfg.storyAutoVertical);
@@ -4200,7 +4213,24 @@ export class PrefsStore {
     PrefsStore.flushPrefSync();
   }
 
-  // ===================== 本地观看历史兜底（游客模式也有继续观看） =====================
+  private static historyLocalOnlyFallback: boolean = false;
+
+  static loadHistoryLocalOnly(): boolean {
+    if (PrefsStore.pref === null) {
+      return PrefsStore.historyLocalOnlyFallback;
+    }
+    return PrefsStore.getBool('history_local_only_v1', false);
+  }
+
+  static saveHistoryLocalOnly(enabled: boolean): void {
+    PrefsStore.historyLocalOnlyFallback = enabled;
+    PrefsStore.putBool('history_local_only_v1', enabled);
+    PrefsStore.flushPrefSync();
+  }
+
+  // ===================== 本地观看历史（游客兜底与「仅查看本机记录」） =====================
+
+  private static readonly LOCAL_HISTORY_MAX_ITEMS: number = 200;
 
   static loadLocalHistory(): VideoCardItem[] {
     return PrefsStore.getLocalHistoryCache().slice();
@@ -4208,7 +4238,9 @@ export class PrefsStore {
 
   private static sameHistoryIdentity(a: VideoCardItem, b: VideoCardItem): boolean {
     if (a.isLive || b.isLive) {
-      return a.isLive === b.isLive && a.roomId > 0 && a.roomId === b.roomId;
+      const aRid: number = a.roomId > 0 ? a.roomId : a.aid;
+      const bRid: number = b.roomId > 0 ? b.roomId : b.aid;
+      return a.isLive === b.isLive && aRid > 0 && aRid === bRid;
     }
     if (a.isBangumi === true && b.isBangumi === true) {
       const aSid: number = a.seasonId ?? 0;
@@ -4222,7 +4254,9 @@ export class PrefsStore {
         return aEp === bEp;
       }
     }
-    return a.bvid !== '' && a.bvid === b.bvid;
+    const aBv: string = normalizeWatchBvid(a.bvid);
+    const bBv: string = normalizeWatchBvid(b.bvid);
+    return aBv !== '' && aBv === bBv;
   }
 
   static pushLocalHistory(item: VideoCardItem): void {
@@ -4241,7 +4275,7 @@ export class PrefsStore {
     }
     const list: VideoCardItem[] = PrefsStore.getLocalHistoryCache();
     const next: VideoCardItem[] = [item];
-    for (let i = 0; i < list.length && next.length < 60; i++) {
+    for (let i = 0; i < list.length && next.length < PrefsStore.LOCAL_HISTORY_MAX_ITEMS; i++) {
       if (!PrefsStore.sameHistoryIdentity(list[i], item)) {
         next.push(list[i]);
       }

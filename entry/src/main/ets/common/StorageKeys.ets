@@ -21,6 +21,7 @@ export class StorageKeys {
   static readonly SYS_FONT_SCALE: string = 'sysFontScale';
   static readonly APPEARANCE_SNAP: string = 'appearanceSnap';
   static readonly APPEARANCE_REV: string = 'appearanceRev';
+  static readonly THEME_PALETTE: string = 'themePalette';
 
   // ===================== 窗口尺寸、安全区与导航壳层 =====================
   static readonly TOP_INSET: string = 'topInset';
@@ -118,6 +119,7 @@ export class StorageKeys {
   static readonly HOME_REFRESH_DIVIDER: string = 'homeRefreshDivider';
   static readonly SHOW_COVER_PUB_TIME: string = 'showCoverPubTime';
   static readonly MINE_SHORTCUTS_KEY: string = 'mineShortcutsKey';
+  static readonly SEARCH_LANDING_ORDER_KEY: string = 'searchLandingOrderKey';
   static readonly BRIGHTNESS_HAPTICS: string = 'brightnessHaptics';
   static readonly SEEK_HAPTICS: string = 'seekHaptics';
   static readonly SPEED_LOCK_HINT_MODE: string = 'speedLockHintMode';

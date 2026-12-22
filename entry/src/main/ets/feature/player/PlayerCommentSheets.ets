@@ -1,7 +1,9 @@
 import { CommentPicStrip } from '../../common/CommentPicHelper';
 import { EmoteRichInput, EmoteRichInputController } from '../../common/EmoteRichInput';
 import { EmotePickerBar } from '../../common/RichEmoteText';
-import { Tokens } from '../../common/Tokens';
+import { StorageKeys } from '../../common/StorageKeys';
+import { currentThemePalette } from '../../common/ThemeAppearance';
+import { ThemePalette, Tokens } from '../../common/Tokens';
 import { UploadedDynPic } from '../../common/Types';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 
@@ -24,6 +26,7 @@ export struct PlayerCommentComposeSheetView {
 
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
 
@@ -35,17 +38,17 @@ export struct PlayerCommentComposeSheetView {
         Text('发表评论')
           .fontSize(Tokens.fsSection)
           .fontWeight(FontWeight.Bold)
-          .fontColor(Tokens.fg)
+          .fontColor(this.pal.fg)
         Blank()
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.xmark'))
             .fontSize(15)
-            .fontColor([Tokens.dim])
+            .fontColor([this.pal.dim])
         }
         .width(30)
         .height(30)
         .borderRadius(15)
-        .backgroundColor(Tokens.surface2)
+        .backgroundColor(this.pal.surface2)
         .onClick(() => {
           this.onClose();
         })
@@ -76,13 +79,13 @@ export struct PlayerCommentComposeSheetView {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.face_smiling'))
             .fontSize(19)
-            .fontColor([this.commentEmoteOpen ? Tokens.accent : Tokens.dim])
+            .fontColor([this.commentEmoteOpen ? this.pal.accent : this.pal.dim])
         }
         .id('player_comment_emote_btn')
         .width(38)
         .height(38)
         .borderRadius(19)
-        .backgroundColor(Tokens.surface2)
+        .backgroundColor(this.pal.surface2)
         .onClick(() => {
           if (!this.commentEmoteOpen) {
             this.composeInputCtrl.stopEditing();
@@ -93,12 +96,12 @@ export struct PlayerCommentComposeSheetView {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.picture_on_square'))
             .fontSize(18)
-            .fontColor([(this.commentPics.length > 0 || this.commentUploading) ? Tokens.accent : Tokens.dim])
+            .fontColor([(this.commentPics.length > 0 || this.commentUploading) ? this.pal.accent : this.pal.dim])
         }
         .width(38)
         .height(38)
         .borderRadius(19)
-        .backgroundColor(this.commentPics.length > 0 ? Tokens.accentSoft : Tokens.surface2)
+        .backgroundColor(this.commentPics.length > 0 ? this.pal.accentSoft : this.pal.surface2)
         .onClick(() => {
           this.onPickPics();
         })
@@ -132,10 +135,10 @@ export struct PlayerCommentComposeSheetView {
         Text('发送')
           .fontSize(Tokens.fsFoot)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.accentInk)
+          .fontColor(this.pal.accentInk)
           .padding({ left: 16, right: 16, top: 10, bottom: 10 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.accent)
+          .backgroundColor(this.pal.accent)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
           .onClick(() => {
             this.onSubmit();

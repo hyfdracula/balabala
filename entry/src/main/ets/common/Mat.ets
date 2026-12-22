@@ -30,7 +30,7 @@ import {
   VideoSymbolShadowSpec
 } from './GlassPolicy';
 import { StorageKeys } from './StorageKeys';
-import { Tokens } from './Tokens';
+import { ThemePalette, Tokens } from './Tokens';
 
 export {
   darkFloatingGlassTintAlpha,
@@ -1591,30 +1591,40 @@ export class Mat {
     return Mat.floatShadow(false, dark);
   }
 
-  static cardBg(glass: boolean): string {
+  static cardBg(glass: boolean, pal?: ThemePalette): string {
+    if (pal !== undefined) {
+      return glass ? pal.glassStrong : pal.surface;
+    }
     return glass ? Tokens.glassStrong : Tokens.surface;
   }
 
-  static cardBorderColor(glass: boolean): string {
+  static cardBorderColor(glass: boolean, pal?: ThemePalette): string {
+    if (pal !== undefined) {
+      if (glass) {
+        return pal.isDark ? '#2BFFFFFF' : '#BAFFFFFF';
+      }
+      return pal.line;
+    }
     if (glass) {
       return Tokens.isDark ? '#2BFFFFFF' : '#BAFFFFFF';
     }
     return Tokens.line;
   }
 
-  static cardBorder(glass: boolean): BorderOptions {
+  static cardBorder(glass: boolean, pal?: ThemePalette): BorderOptions {
     const b: BorderOptions = {
       width: 1,
-      color: Mat.cardBorderColor(glass)
+      color: Mat.cardBorderColor(glass, pal)
     };
     return b;
   }
 
-  static cardShadow(glass: boolean): ShadowOptions {
+  static cardShadow(glass: boolean, pal?: ThemePalette): ShadowOptions {
     if (glass) {
+      const dark: boolean = pal !== undefined ? pal.isDark : Tokens.isDark;
       const s: ShadowOptions = {
         radius: 16,
-        color: Tokens.isDark ? '#38000000' : '#141C2C4D',
+        color: dark ? '#38000000' : '#141C2C4D',
         offsetX: 0,
         offsetY: 5
       };
@@ -1625,11 +1635,12 @@ export class Mat {
   }
 
   /** 高密度滚动视频流卡片轻量化阴影：缩减高斯阴影采样半径 75%，兼顾层次感与 120Hz 滚动帧率 */
-  static feedCardShadow(glass: boolean): ShadowOptions {
+  static feedCardShadow(glass: boolean, pal?: ThemePalette): ShadowOptions {
     if (glass) {
+      const dark: boolean = pal !== undefined ? pal.isDark : Tokens.isDark;
       const s: ShadowOptions = {
         radius: 8,
-        color: Tokens.isDark ? '#30000000' : '#121C2C4D',
+        color: dark ? '#30000000' : '#121C2C4D',
         offsetX: 0,
         offsetY: 2.5
       };
@@ -1658,7 +1669,13 @@ export class Mat {
     return flat;
   }
 
-  static floatBorderColor(glass: boolean): string {
+  static floatBorderColor(glass: boolean, pal?: ThemePalette): string {
+    if (pal !== undefined) {
+      if (glass) {
+        return pal.isDark ? '#47FFFFFF' : '#B8FFFFFF';
+      }
+      return pal.line;
+    }
     if (glass) {
       return Tokens.isDark ? '#47FFFFFF' : '#B8FFFFFF';
     }

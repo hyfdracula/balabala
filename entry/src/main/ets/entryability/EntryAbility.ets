@@ -26,6 +26,7 @@ import {
   syncStartWindowBackgroundForTheme,
   THEME_AUTO
 } from '../common/Theme';
+import { resolveAppearanceThemeBg } from '../common/ThemeAppearance';
 import { Tokens } from '../common/Tokens';
 import { ActiveContinuePayload } from '../common/Types';
 import { BiliHttp } from '../core/net/BiliHttp';
@@ -122,6 +123,21 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate(StorageKeys.APP_IN_BACKGROUND, false);
     AppStorage.setOrCreate('appForegroundResumeTick', Date.now());
     OfflineCacheManager.scheduleForegroundGalleryFlush();
+    if (this.context.config !== undefined) {
+      const fgMode: string = AppStorage.get<string>('themeMode') ?? THEME_AUTO;
+      if (fgMode === THEME_AUTO && (
+        this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK ||
+        this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT
+      )) {
+        const fgDark: boolean = this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+        const prevSysDark: boolean | undefined = AppStorage.get<boolean>('sysDark');
+        AppStorage.setOrCreate('sysDark', fgDark);
+        if (prevSysDark !== fgDark || fgDark !== Tokens.isDark) {
+          const prevTick: number = AppStorage.get<number>('sysConfigTick') ?? 0;
+          AppStorage.setOrCreate('sysConfigTick', Math.max(Date.now(), prevTick + 1));
+        }
+      }
+    }
     SafeArea.syncWindowBackground(Tokens.bg, true);
     if (SafeArea.shouldHideSystemBars() || SafeArea.isInDarkSurface()) {
       SafeArea.syncWindowBackground('#000000', false);
@@ -190,10 +206,14 @@ export default class EntryAbility extends UIAbility {
     if (newConfig.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK ||
       newConfig.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT) {
       const isDark: boolean = newConfig.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+      const pureBlack: boolean = AppStorage.get<boolean>('pureBlackDark') === true;
+      const targetBg: string = resolveAppearanceThemeBg(isDark, pureBlack);
+      const prevTick: number = AppStorage.get<number>('sysConfigTick') ?? 0;
+      const nextTick: number = Math.max(Date.now(), prevTick + 1);
       AppStorage.setOrCreate('sysDark', isDark);
-      AppStorage.setOrCreate('sysConfigTick', Date.now());
-      SafeArea.syncSystemBar(isDark, Tokens.bg, true);
-      syncStartWindowBackgroundForTheme(mode, isDark, AppStorage.get<boolean>('pureBlackDark') === true);
+      AppStorage.setOrCreate('sysConfigTick', nextTick);
+      SafeArea.syncSystemBar(isDark, targetBg, true);
+      syncStartWindowBackgroundForTheme(mode, isDark, pureBlack);
     }
   }
 

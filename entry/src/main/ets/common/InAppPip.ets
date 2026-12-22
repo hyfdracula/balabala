@@ -48,10 +48,12 @@ import {
 } from '../core/player/OfflinePlaybackRules';
 import { ColorSurfaceView } from '../core/player/ColorSurfaceView';
 import {
+  applyOpaqueVideoSurfaceConfig,
   ColorStageSyncOutcome,
   createDefaultColorPlan,
   EffectiveColorPlan,
   resolveScopedSdrColorMode,
+  shouldBypassVideoStageBlurForHdr,
   VideoColorStageHost
 } from '../core/player/VideoColorController';
 import { AppSettings, PrefsStore } from '../core/storage/PrefsStore';
@@ -1597,6 +1599,9 @@ export struct InAppPipOverlay {
   }
 
   private isPipCtrlImmersiveActive(): boolean {
+    if (shouldBypassVideoStageBlurForHdr(this.isHdrActive, this.colorPlan.effectiveMode)) {
+      return false;
+    }
     return this.glassStrength >= 0 && this.playerGlassTier.length > 0 && this.playerControlsImmersive && this.hdsOn && this.materialQuality !== 'smooth';
   }
 
@@ -2244,8 +2249,10 @@ export struct InAppPipOverlay {
             })
               .width(this.renderVideoBox().w)
               .height(this.renderVideoBox().h)
+              .backgroundColor('#000000')
               .hdrBrightness(this.colorPlan.hdrBrightness, this.colorPlan.hdrType)
               .onLoad(() => {
+                applyOpaqueVideoSurfaceConfig(this.xController);
                 this.surfaceId = this.xController.getXComponentSurfaceId();
                 if (this.colorPlan.surfaceKind === 'direct') {
                   this.handleSurfaceAttached(this.surfaceId);

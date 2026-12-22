@@ -72,8 +72,9 @@ import { ShareHelper } from '../../common/ShareHelper';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { SmartGrip } from '../../common/SmartGrip';
 import { StorageKeys } from '../../common/StorageKeys';
+import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
-import { Tokens } from '../../common/Tokens';
+import { ThemePalette, Tokens } from '../../common/Tokens';
 import {
   ActiveContinuePayload,
   AiSummaryItem,
@@ -253,6 +254,7 @@ import {
   ColorStageSyncOutcome,
   createDefaultColorPlan,
   EffectiveColorPlan,
+  applyOpaqueVideoSurfaceConfig,
   formatSdrColorApplyToast,
   formatSdrColorFallbackToast,
   getSdrColorCapabilities,
@@ -262,6 +264,7 @@ import {
   SDR_FULL_COLOR_OFF,
   SdrColorCapabilities,
   sdrColorModeUnavailableReason,
+  shouldBypassVideoStageBlurForHdr,
   VideoColorStageHost
 } from '../../core/player/VideoColorController';
 import { VrSurfaceView } from '../../core/player/VrSurfaceView';
@@ -679,6 +682,7 @@ export struct PlayerPage {
   @StorageLink('fullscreenClockShowBattery') @Watch('onFullscreenClockModeChange') fullscreenClockShowBattery: boolean = PrefsStore.settings().fullscreenClockShowBattery;
   @StorageLink('fullscreenClockShowNetwork') @Watch('onFullscreenClockModeChange') fullscreenClockShowNetwork: boolean = PrefsStore.settings().fullscreenClockShowNetwork;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('darkCoverDim') darkCoverDim: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
@@ -3320,7 +3324,7 @@ export struct PlayerPage {
     }
     if (this.pendingWideGamutAfterHero) {
       this.pendingWideGamutAfterHero = false;
-      if ((this.isHdrActive || this.colorHost.wantWideGamut()) && !this.appBackgrounded) {
+      if (this.colorHost.wantWideGamut() && !this.appBackgrounded) {
         SafeArea.enterWideGamut(this.wideGamutToken);
       }
     }
@@ -18383,8 +18387,11 @@ export struct PlayerPage {
     })
   }
 
-  /** 是否启用播放画面悬浮控制按钮沉浸光感（默认关闭保留原始黑色模糊，需外观皮肤为沉浸光感且非流畅档） */
+  /** 是否启用播放画面悬浮控制按钮沉浸光感（默认关闭保留原始黑色模糊，需外观皮肤为沉浸光感且非流畅档；HDR/全彩活跃期绕开视频上方模糊以保持 HWC 硬件直通） */
   private isPlayerControlsImmersiveActive(): boolean {
+    if (shouldBypassVideoStageBlurForHdr(this.isHdrActive, this.colorPlan.effectiveMode)) {
+      return false;
+    }
     return this.glassStrength >= 0 && this.playerGlassTier.length > 0 && this.playerControlsImmersive && this.hdsOn && this.materialQuality !== 'smooth';
   }
 
@@ -20106,15 +20113,15 @@ export struct PlayerPage {
         .fontColor([this.fabOrbKind === 'compose'
           ? (immersive
             ? Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength, true, this.playerGlassTier)
-            : Tokens.fg)
-          : (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)])
+            : this.pal.fg)
+          : this.pal.accent])
     }
     .width(this.playerBottomFabOrbSize())
     .height(this.playerBottomFabOrbSize())
     .borderRadius(this.playerBottomFabOrbSize() / 2)
     .backgroundColor(immersive
       ? Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality)
-      : (this.hdsOn ? Color.Transparent : Tokens.surface))
+      : (this.hdsOn ? Color.Transparent : this.pal.surface))
     .backgroundEffect(immersive
       ? Mat.floatingEffect(this.hdsOn, true, true, this.themeDark, this.materialQuality, this.glassStrength)
       : Mat.glassEffect(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
@@ -20123,7 +20130,7 @@ export struct PlayerPage {
       : Mat.glassRimBorder(this.hdsOn, this.themeDark, this.glassStrength))
     .shadow(immersive
       ? Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality)
-      : Mat.glassFloatShadow(this.hdsOn))
+      : Mat.glassFloatShadow(this.hdsOn, this.themeDark))
     .systemMaterial(immersive
       ? Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength, true, this.playerGlassTier)
       : Mat.empty())
@@ -20719,7 +20726,7 @@ export struct PlayerPage {
       Row()
         .width(0.5)
         .height('100%')
-        .backgroundColor(Tokens.lineSoft)
+        .backgroundColor(this.pal.lineSoft)
 
       Stack({ alignContent: Alignment.Top }) {
         if (this.dualRightTabDisplay.length <= 1) {
@@ -20993,8 +21000,10 @@ export struct PlayerPage {
                 .animation((this.isZoomInteracting || this.isOrientationTransitioning || this.windowRotating) ? null : Motion.flagshipSpring(0, this.animationSpeed))
                 .width(this.renderVideoBox().w)
                 .height(this.renderVideoBox().h)
+                .backgroundColor('#000000')
                 .hdrBrightness(this.colorPlan.hdrBrightness, this.colorPlan.hdrType)
                 .onLoad(() => {
+                  applyOpaqueVideoSurfaceConfig(this.xController);
                   const sid: string = this.xController.getXComponentSurfaceId();
                   void this.onSurfaceReady(sid);
                 })
@@ -21047,8 +21056,8 @@ export struct PlayerPage {
               .opacity(this.heroPopSnapOpacity)
           }
 
-          // 原生 60Hz 弹幕画布层（一镜到底进场首帧延后至落定后分阶段挂载，避免动画前与落定首帧同步构建画布）
-          if (this.heroDanmakuMounted) {
+          // 原生 60Hz 弹幕画布层（一镜到底进场首帧延后至落定后分阶段挂载，关闭弹幕时直接卸载全屏 Canvas 图层节省 GPU 合成与显存开销）
+          if (this.heroDanmakuMounted && this.danmakuOn && !this.audioOnlyMode && !this.dataSaverHold && !this.isVideoCollapsedActive()) {
             DanmakuOverlay({
               isLive: false,
               isPlaying: this.isPlaying,
@@ -23104,7 +23113,7 @@ export struct PlayerPage {
               }
               .width('100%')
               .height('100%')
-              .backgroundColor(Tokens.bg)
+              .backgroundColor(this.pal.bg)
               .clip(true)
 
               // 独立角标尺寸 Tabs 承载沉浸光感发评论圆钮：保留 API 26 原生 TabBar 材质作用域，
@@ -23141,7 +23150,7 @@ export struct PlayerPage {
             .layoutWeight(1)
             .width('100%')
             .height(this.panelMetrics.wideSplit ? '100%' : undefined)
-            .border({ width: { left: this.panelMetrics.wideSplit ? 0.5 : 0 }, color: Tokens.lineSoft })
+            .border({ width: { left: this.panelMetrics.wideSplit ? 0.5 : 0 }, color: this.pal.lineSoft })
             .opacity(this.switchPanelOpacity * this.panelFsOpacity)
             .translate({ x: this.switchPanelTx, y: this.switchPanelTy })
             .hitTestBehavior(this.shouldBlockInfoPanelHitTest() ? HitTestMode.BLOCK_DESCENDANTS : HitTestMode.Default)
@@ -23158,8 +23167,8 @@ export struct PlayerPage {
                   Row()
                     .width('100%')
                     .height(this.panelMetrics.topInset)
-                    .linearGradient(this.themeDark
-                      ? { direction: GradientDirection.Bottom, colors: [[Tokens.bg, 0.0], [Tokens.bg, 1.0]] }
+                    .linearGradient(this.pal.isDark
+                      ? { direction: GradientDirection.Bottom, colors: [[this.pal.bg, 0.0], [this.pal.bg, 1.0]] }
                       : { direction: GradientDirection.Bottom, colors: [['#1A000000', 0.0], ['#00000000', 1.0]] })
                 }
                 if (this.isBottomDualColumnPanel()) {
@@ -23185,17 +23194,17 @@ export struct PlayerPage {
                       Row({ space: 6 }) {
                         Stack({ alignContent: Alignment.Center }) {
                           if (this.cachingOffline || this.offlineCacheBusy) {
-                            LoadingProgress().width(14).height(14).color(Tokens.accent)
+                            LoadingProgress().width(14).height(14).color(this.pal.accent)
                           } else {
                             SymbolGlyph($r('sys.symbol.arrow_down_circle'))
                               .fontSize(15)
-                              .fontColor([Tokens.accent])
+                              .fontColor([this.pal.accent])
                           }
                         }
                         .width(28)
                         .height(28)
                         .borderRadius(14)
-                        .backgroundColor(Tokens.accentSoft)
+                        .backgroundColor(this.pal.accentSoft)
                         .accessibilityText('离线缓存')
                         .onClick(() => {
                           this.openDownloadSheet();
@@ -23204,12 +23213,12 @@ export struct PlayerPage {
                         Row({ space: 4 }) {
                           SymbolGlyph($r('sys.symbol.message'))
                             .fontSize(14)
-                            .fontColor([Tokens.accent])
+                            .fontColor([this.pal.accent])
                           if (!this.shouldCollapseSinglePanelDanmakuLabel()) {
                             Text('发弹幕')
                               .fontSize(Tokens.fsCaption)
                               .fontWeight(FontWeight.Medium)
-                              .fontColor(Tokens.accent)
+                              .fontColor(this.pal.accent)
                               .maxLines(1)
                           }
                         }
@@ -23221,7 +23230,7 @@ export struct PlayerPage {
                           ? { left: 0, right: 0, top: 0, bottom: 0 }
                           : { left: 10, right: 10, top: 6, bottom: 6 })
                         .borderRadius(Tokens.rPill)
-                        .backgroundColor(Tokens.accentSoft)
+                        .backgroundColor(this.pal.accentSoft)
                         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                         .accessibilityText('发送弹幕')
                         .onClick(() => {
@@ -23239,14 +23248,14 @@ export struct PlayerPage {
                     top: (this.isCompactPanelHeight() || this.isShortCommentViewport()) ? 6 : 10,
                     bottom: (this.isCompactPanelHeight() || this.isShortCommentViewport()) ? 5 : 8
                   })
-                  .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
+                  .border({ width: { bottom: 0.5 }, color: this.pal.lineSoft })
 
                   this.playerPanelSwiper(false)
                 }
               }
               .width('100%')
               .height('100%')
-              .backgroundColor(Tokens.bg)
+              .backgroundColor(this.pal.bg)
 
               // 评论页：悬浮液态玻璃圆形发评论键（固定锚点容器 + 原位淡入缩放，彻底杜绝切页退场塌缩或漂移至左上角）
               if (this.fabHostMounted) {
@@ -23266,7 +23275,7 @@ export struct PlayerPage {
             .layoutWeight(1)
             .width('100%')
             .height(this.panelMetrics.wideSplit ? '100%' : undefined)
-            .border({ width: { left: this.panelMetrics.wideSplit ? 0.5 : 0 }, color: Tokens.lineSoft })
+            .border({ width: { left: this.panelMetrics.wideSplit ? 0.5 : 0 }, color: this.pal.lineSoft })
             .opacity(this.switchPanelOpacity * this.panelFsOpacity)
             .translate({ x: this.switchPanelTx, y: this.switchPanelTy })
             .hitTestBehavior(this.shouldBlockInfoPanelHitTest() ? HitTestMode.BLOCK_DESCENDANTS : HitTestMode.Default)
@@ -23284,7 +23293,7 @@ export struct PlayerPage {
         }
         .width('100%')
         .height('100%')
-        .backgroundColor(this.isFullscreen ? '#000000' : Tokens.bg)
+        .backgroundColor(this.isFullscreen ? '#000000' : this.pal.bg)
 
         if (this.shouldShowSplitResizeHandle()) {
           PlayerSplitResizeHandle({
@@ -23696,7 +23705,7 @@ export struct PlayerPage {
       .focusable(true)
       .onKeyPreIme((ev: KeyEvent): boolean => this.handlePlayerPreImeKeyEvent(ev))
       .onKeyEvent((ev: KeyEvent): boolean => this.handlePlayerKeyEvent(ev))
-      .backgroundColor(this.heroActive ? Color.Transparent : (this.isFullscreen ? '#000000' : Tokens.bg))
+      .backgroundColor(this.heroActive ? Color.Transparent : (this.isFullscreen ? '#000000' : this.pal.bg))
       .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM, SafeAreaEdge.START, SafeAreaEdge.END])
       .onAreaChange((_o: Area, n: Area) => {
         const w: number = Number(n.width);
@@ -23715,7 +23724,7 @@ export struct PlayerPage {
       [LayoutSafeAreaType.SYSTEM],
       [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM, LayoutSafeAreaEdge.START, LayoutSafeAreaEdge.END]
     )
-    .backgroundColor(this.heroActive ? Color.Transparent : (this.isFullscreen ? '#000000' : Tokens.bg))
+    .backgroundColor(this.heroActive ? Color.Transparent : (this.isFullscreen ? '#000000' : this.pal.bg))
     .onReady((ctx: NavDestinationContext) => {
       this.navDestCtx = ctx;
       const sz: number = this.stack.size();
@@ -23799,7 +23808,7 @@ export struct PlayerPage {
       }
       SafeArea.scheduleSettledInsetsRefresh();
       SafeArea.enterDarkSurface(this.darkBarToken);
-      if (this.isHdrActive || this.colorHost.wantWideGamut()) {
+      if (this.colorHost.wantWideGamut()) {
         SafeArea.enterWideGamut(this.wideGamutToken);
       }
       if (this.vrModeActive) {

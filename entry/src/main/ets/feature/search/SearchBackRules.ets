@@ -7,6 +7,7 @@
 
 export type SearchBackAction =
   | 'close_history_sheet'
+  | 'close_order_sheet'
   | 'exit_history_edit'
   | 'close_tab_popup'
   | 'return_to_landing'
@@ -14,6 +15,7 @@ export type SearchBackAction =
 
 export interface SearchBackState {
   historyActionSheetOpen: boolean;
+  orderSheetOpen?: boolean;
   historyEditMode: boolean;
   tabPopupOpen: boolean;
   searched: boolean;
@@ -50,7 +52,7 @@ export function resolveInitialSearchLandingVisited(initialKeyword: string): bool
 
 /**
  * 搜索页返回动作统一仲裁：
- * 1. 关闭历史长按半模态；
+ * 1. 关闭历史长按半模态 / 板块排序半模态；
  * 2. 退出搜索历史批量编辑态；
  * 3. 收起搜索结果分类下拉浮层；
  * 4. 位于搜索结果态且经由搜索主页进入 -> 退回搜索主页（历史/发现/热搜），不直接退出到首页；
@@ -59,6 +61,9 @@ export function resolveInitialSearchLandingVisited(initialKeyword: string): bool
 export function resolveSearchBackAction(state: SearchBackState): SearchBackAction {
   if (state.historyActionSheetOpen) {
     return 'close_history_sheet';
+  }
+  if (state.orderSheetOpen === true) {
+    return 'close_order_sheet';
   }
   if (state.historyEditMode) {
     return 'exit_history_edit';

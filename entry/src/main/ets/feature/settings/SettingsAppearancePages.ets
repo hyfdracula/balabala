@@ -62,7 +62,9 @@ import {
 } from '../../common/Motion';
 import { THEME_AUTO, THEME_DARK, THEME_LIGHT, applyAccentColor, applyPureBlackDark } from '../../common/Theme';
 import { Toast } from '../../common/Toast';
-import { ACCENT_PRESETS, AccentPreset, Tokens } from '../../common/Tokens';
+import { StorageKeys } from '../../common/StorageKeys';
+import { currentThemePalette } from '../../common/ThemeAppearance';
+import { ACCENT_PRESETS, AccentPreset, ThemePalette, Tokens } from '../../common/Tokens';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import {
   SettingsAdvancedVisualPage,
@@ -195,6 +197,7 @@ export struct SettingsAppearancePage {
   @StorageLink('winHeightVp') winHeightVp: number = 844;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
@@ -471,7 +474,7 @@ export struct SettingsAppearancePage {
         Text('主题色')
           .fontSize(Tokens.fsSection)
           .fontWeight(FontWeight.Bold)
-          .fontColor(Tokens.fg)
+          .fontColor(this.pal.fg)
           .width('100%')
 
         Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
@@ -502,7 +505,7 @@ export struct SettingsAppearancePage {
                 .maxFontScale(1.15)
                 .maxLines(1)
                 .fontWeight(this.cfg.accentId === p.id ? FontWeight.Bold : FontWeight.Normal)
-                .fontColor(this.cfg.accentId === p.id ? Tokens.accent : Tokens.dim)
+                .fontColor(this.cfg.accentId === p.id ? this.pal.accent : this.pal.dim)
             }
             .width('24%')
             .margin({ bottom: 12 })
@@ -529,7 +532,7 @@ export struct SettingsAppearancePage {
               .minFontSize(13)
               .maxFontSize(Tokens.fsSection)
               .fontWeight(FontWeight.Bold)
-              .fontColor(Tokens.fg)
+              .fontColor(this.pal.fg)
               .maxFontScale(1.12)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -539,12 +542,12 @@ export struct SettingsAppearancePage {
               Text('恢复标准')
                 .fontSize(Tokens.fsCaption)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.accent)
+                .fontColor(this.pal.accent)
                 .maxFontScale(1.1)
                 .maxLines(1)
                 .padding({ left: this.winWidthVp < 350 ? 8 : 10, right: this.winWidthVp < 350 ? 8 : 10, top: 5, bottom: 5 })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(Tokens.accentSoft)
+                .backgroundColor(this.pal.accentSoft)
                 .flexShrink(0)
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                 .onClick(() => {
@@ -555,12 +558,12 @@ export struct SettingsAppearancePage {
             Text(this.fontBadgeText())
               .fontSize(Tokens.fsCaption)
               .fontWeight(FontWeight.Bold)
-              .fontColor(Tokens.accent)
+              .fontColor(this.pal.accent)
               .maxFontScale(1.1)
               .maxLines(1)
               .padding({ left: this.winWidthVp < 350 ? 8 : 10, right: this.winWidthVp < 350 ? 8 : 10, top: 5, bottom: 5 })
               .borderRadius(Tokens.rPill)
-              .backgroundColor(Tokens.surface2)
+              .backgroundColor(this.pal.surface2)
               .flexShrink(0)
           }
           .width('100%')
@@ -570,27 +573,27 @@ export struct SettingsAppearancePage {
           Column({ space: 6 }) {
             Text('实时字号预览')
               .fontSize(11)
-              .fontColor(Tokens.dim2)
+              .fontColor(this.pal.dim2)
               .maxFontScale(1.1)
               .width('100%')
             Text('【4K】鸿蒙原生体验分享：更舒适清晰的追番与刷视频字号')
               .fontSize(Tokens.fsBody * this.fontPreviewMultiplier())
               .lineHeight(20 * this.fontPreviewMultiplier())
               .fontWeight(FontWeight.Medium)
-              .fontColor(Tokens.fg)
+              .fontColor(this.pal.fg)
               .maxLines(2)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .width('100%')
             Text('BalaBala 频道 · 12.8万播放 · 刚刚')
               .fontSize(Tokens.fsCaption * this.fontPreviewMultiplier())
-              .fontColor(Tokens.dim2)
+              .fontColor(this.pal.dim2)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .width('100%')
             Text('评论预览：字号放大后，评论区长文、动态与专栏阅读都会同步变得更清晰省眼。')
               .fontSize(Tokens.fsFoot * this.fontPreviewMultiplier())
               .lineHeight(19 * this.fontPreviewMultiplier())
-              .fontColor(Tokens.dim)
+              .fontColor(this.pal.dim)
               .maxLines(2)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .width('100%')
@@ -598,8 +601,8 @@ export struct SettingsAppearancePage {
           .width('100%')
           .padding({ left: 14, right: 14, top: 12, bottom: 12 })
           .borderRadius(Tokens.rCard)
-          .backgroundColor(Tokens.surface2)
-          .border({ width: 0.5, color: Tokens.line })
+          .backgroundColor(this.pal.surface2)
+          .border({ width: 0.5, color: this.pal.line })
 
           // 跟随系统字体开关
           Row({ space: 10 }) {
@@ -607,11 +610,11 @@ export struct SettingsAppearancePage {
               Text('跟随系统字体')
                 .fontSize(Tokens.fsBody)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.fg)
+                .fontColor(this.pal.fg)
                 .maxFontScale(1.15)
               Text('开启后自动同步鸿蒙系统字体大小（当前系统 ' + Math.round(this.sysFontScale * 100) + '%）')
                 .fontSize(11.5)
-                .fontColor(Tokens.dim2)
+                .fontColor(this.pal.dim2)
                 .maxFontScale(1.15)
             }
             .layoutWeight(1)
@@ -632,7 +635,7 @@ export struct SettingsAppearancePage {
           .width('100%')
           .padding({ left: 14, right: 14, top: 10, bottom: 10 })
           .borderRadius(Tokens.rMd)
-          .backgroundColor(Tokens.surface2)
+          .backgroundColor(this.pal.surface2)
           .alignItems(VerticalAlign.Center)
 
           // 精细滑动调节条 + 步进按钮
@@ -642,12 +645,12 @@ export struct SettingsAppearancePage {
                 SymbolGlyph($r('sys.symbol.minus'))
                   .fontSize(15)
                   .maxFontScale(1.1)
-                  .fontColor([Tokens.fg])
+                  .fontColor([this.pal.fg])
               }
               .width(34)
               .height(34)
               .borderRadius(17)
-              .backgroundColor(Tokens.surface2)
+              .backgroundColor(this.pal.surface2)
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
               .onClick(() => {
                 Haptics.tick();
@@ -663,9 +666,9 @@ export struct SettingsAppearancePage {
                 style: SliderStyle.OutSet
               })
                 .layoutWeight(1)
-                .selectedColor(Tokens.accent)
+                .selectedColor(this.pal.accent)
                 .blockColor('#FFFFFF')
-                .trackColor(Tokens.surface3)
+                .trackColor(this.pal.surface3)
                 .onChange((v: number, mode: SliderChangeMode) => {
                   const snapped: number = Math.max(80, Math.min(150, Math.round(v / 5) * 5));
                   this.fontSliderPct = snapped;
@@ -681,12 +684,12 @@ export struct SettingsAppearancePage {
                 SymbolGlyph($r('sys.symbol.plus'))
                   .fontSize(15)
                   .maxFontScale(1.1)
-                  .fontColor([Tokens.fg])
+                  .fontColor([this.pal.fg])
               }
               .width(34)
               .height(34)
               .borderRadius(17)
-              .backgroundColor(Tokens.surface2)
+              .backgroundColor(this.pal.surface2)
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
               .onClick(() => {
                 Haptics.tick();
@@ -700,19 +703,19 @@ export struct SettingsAppearancePage {
             Row() {
               Text('80% 小')
                 .fontSize(11)
-                .fontColor(Tokens.dim2)
+                .fontColor(this.pal.dim2)
                 .maxFontScale(1.1)
                 .maxLines(1)
               Blank()
               Text('100% 标准')
                 .fontSize(11)
-                .fontColor(Tokens.dim2)
+                .fontColor(this.pal.dim2)
                 .maxFontScale(1.1)
                 .maxLines(1)
               Blank()
               Text('150% 特大')
                 .fontSize(11)
-                .fontColor(Tokens.dim2)
+                .fontColor(this.pal.dim2)
                 .maxFontScale(1.1)
                 .maxLines(1)
             }
@@ -762,7 +765,7 @@ export struct SettingsAppearancePage {
               .minFontSize(13)
               .maxFontSize(Tokens.fsSection)
               .fontWeight(FontWeight.Bold)
-              .fontColor(Tokens.fg)
+              .fontColor(this.pal.fg)
               .maxFontScale(1.12)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -772,12 +775,12 @@ export struct SettingsAppearancePage {
               Text(this.winWidthVp < 360 ? '恢复默认' : '恢复跟随系统')
                 .fontSize(Tokens.fsCaption)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.accent)
+                .fontColor(this.pal.accent)
                 .maxFontScale(1.1)
                 .maxLines(1)
                 .padding({ left: this.winWidthVp < 350 ? 8 : 10, right: this.winWidthVp < 350 ? 8 : 10, top: 5, bottom: 5 })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(Tokens.accentSoft)
+                .backgroundColor(this.pal.accentSoft)
                 .flexShrink(0)
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                 .onClick(() => {
@@ -788,12 +791,12 @@ export struct SettingsAppearancePage {
             Text(this.uiBadgeText())
               .fontSize(Tokens.fsCaption)
               .fontWeight(FontWeight.Bold)
-              .fontColor(Tokens.accent)
+              .fontColor(this.pal.accent)
               .maxFontScale(1.1)
               .maxLines(1)
               .padding({ left: this.winWidthVp < 350 ? 8 : 10, right: this.winWidthVp < 350 ? 8 : 10, top: 5, bottom: 5 })
               .borderRadius(Tokens.rPill)
-              .backgroundColor(Tokens.surface2)
+              .backgroundColor(this.pal.surface2)
               .flexShrink(0)
           }
           .width('100%')
@@ -805,11 +808,11 @@ export struct SettingsAppearancePage {
               SymbolGlyph($r('sys.symbol.aspectratio'))
                 .fontSize(16)
                 .maxFontScale(1.15)
-                .fontColor([Tokens.accent])
+                .fontColor([this.pal.accent])
               Text('当前逻辑视口宽度 ' + this.winWidthVp + ' vp · 生效比例 ' + Math.round(this.effectiveUiScale * 100) + '%')
                 .fontSize(Tokens.fsFoot)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.fg)
+                .fontColor(this.pal.fg)
                 .maxFontScale(1.15)
                 .layoutWeight(1)
             }
@@ -819,7 +822,7 @@ export struct SettingsAppearancePage {
             Text('整体调节卡片、按钮、图标与文字的显示比例：缩小可一屏展示更多视频与评论，放大让页面更清晰易点，不影响视频播放画质。')
               .fontSize(11.5)
               .lineHeight(17)
-              .fontColor(Tokens.dim)
+              .fontColor(this.pal.dim)
               .maxFontScale(1.15)
               .width('100%')
 
@@ -827,7 +830,7 @@ export struct SettingsAppearancePage {
               Text('提示：当前屏幕密度已达系统允许上限，已自动按最高可用缩放比例生效。')
                 .fontSize(11)
                 .lineHeight(16)
-                .fontColor(Tokens.warn)
+                .fontColor(this.pal.warn)
                 .maxFontScale(1.15)
                 .width('100%')
             }
@@ -835,7 +838,7 @@ export struct SettingsAppearancePage {
               Text('提示：当前设备形态或窗口模式暂不支持自定义窗口缩放，已保持系统默认比例。')
                 .fontSize(11)
                 .lineHeight(16)
-                .fontColor(Tokens.warn)
+                .fontColor(this.pal.warn)
                 .maxFontScale(1.15)
                 .width('100%')
             }
@@ -843,8 +846,8 @@ export struct SettingsAppearancePage {
           .width('100%')
           .padding({ left: 14, right: 14, top: 12, bottom: 12 })
           .borderRadius(Tokens.rCard)
-          .backgroundColor(Tokens.surface2)
-          .border({ width: 0.5, color: Tokens.line })
+          .backgroundColor(this.pal.surface2)
+          .border({ width: 0.5, color: this.pal.line })
 
           // 跟随系统显示大小开关
           Row({ space: 10 }) {
@@ -852,11 +855,11 @@ export struct SettingsAppearancePage {
               Text('跟随系统显示大小')
                 .fontSize(Tokens.fsBody)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.fg)
+                .fontColor(this.pal.fg)
                 .maxFontScale(1.15)
               Text('关闭后可为 BalaBala 单独设定全局界面缩放比例')
                 .fontSize(11.5)
-                .fontColor(Tokens.dim2)
+                .fontColor(this.pal.dim2)
                 .maxFontScale(1.15)
             }
             .layoutWeight(1)
@@ -877,7 +880,7 @@ export struct SettingsAppearancePage {
           .width('100%')
           .padding({ left: 14, right: 14, top: 10, bottom: 10 })
           .borderRadius(Tokens.rMd)
-          .backgroundColor(Tokens.surface2)
+          .backgroundColor(this.pal.surface2)
           .alignItems(VerticalAlign.Center)
 
           // 精细滑动调节条 + 步进按钮
@@ -887,12 +890,12 @@ export struct SettingsAppearancePage {
                 SymbolGlyph($r('sys.symbol.minus'))
                   .fontSize(15)
                   .maxFontScale(1.1)
-                  .fontColor([Tokens.fg])
+                  .fontColor([this.pal.fg])
               }
               .width(34)
               .height(34)
               .borderRadius(17)
-              .backgroundColor(Tokens.surface2)
+              .backgroundColor(this.pal.surface2)
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
               .onClick(() => {
                 Haptics.tick();
@@ -908,9 +911,9 @@ export struct SettingsAppearancePage {
                 style: SliderStyle.OutSet
               })
                 .layoutWeight(1)
-                .selectedColor(Tokens.accent)
+                .selectedColor(this.pal.accent)
                 .blockColor('#FFFFFF')
-                .trackColor(Tokens.surface3)
+                .trackColor(this.pal.surface3)
                 .onChange((v: number, mode: SliderChangeMode) => {
                   const snapped: number = Math.max(75, Math.min(125, Math.round(v / 5) * 5));
                   this.uiSliderPct = snapped;
@@ -926,12 +929,12 @@ export struct SettingsAppearancePage {
                 SymbolGlyph($r('sys.symbol.plus'))
                   .fontSize(15)
                   .maxFontScale(1.1)
-                  .fontColor([Tokens.fg])
+                  .fontColor([this.pal.fg])
               }
               .width(34)
               .height(34)
               .borderRadius(17)
-              .backgroundColor(Tokens.surface2)
+              .backgroundColor(this.pal.surface2)
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
               .onClick(() => {
                 Haptics.tick();
@@ -945,19 +948,19 @@ export struct SettingsAppearancePage {
             Row() {
               Text('75% 极紧凑')
                 .fontSize(11)
-                .fontColor(Tokens.dim2)
+                .fontColor(this.pal.dim2)
                 .maxFontScale(1.1)
                 .maxLines(1)
               Blank()
               Text('100% 标准')
                 .fontSize(11)
-                .fontColor(Tokens.dim2)
+                .fontColor(this.pal.dim2)
                 .maxFontScale(1.1)
                 .maxLines(1)
               Blank()
               Text('125% 放大')
                 .fontSize(11)
-                .fontColor(Tokens.dim2)
+                .fontColor(this.pal.dim2)
                 .maxFontScale(1.1)
                 .maxLines(1)
             }
@@ -1037,16 +1040,16 @@ export struct SettingsAppearancePage {
           Text('条目入场动效')
             .fontSize(Tokens.fsSection)
             .fontWeight(FontWeight.Bold)
-            .fontColor(Tokens.fg)
+            .fontColor(this.pal.fg)
             .layoutWeight(1)
           if (this.cfg.itemEnterAnim !== ENTER_ANIM_OFF) {
             Text('重播预览')
               .fontSize(11.5)
               .fontWeight(FontWeight.Medium)
-              .fontColor(Tokens.accent)
+              .fontColor(this.pal.accent)
               .padding({ left: 10, right: 10, top: 5, bottom: 5 })
               .borderRadius(Tokens.rPill)
-              .backgroundColor(Tokens.accentSoft)
+              .backgroundColor(this.pal.accentSoft)
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
               .onClick(() => {
                 Haptics.tick();
@@ -1056,10 +1059,10 @@ export struct SettingsAppearancePage {
           Text('完成')
             .fontSize(12)
             .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.accentInk)
+            .fontColor(this.pal.accentInk)
             .padding({ left: 12, right: 12, top: 5, bottom: 5 })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.accent)
+            .backgroundColor(this.pal.accent)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
             .onClick(() => {
               this.sheetOpen = false;
@@ -1081,8 +1084,8 @@ export struct SettingsAppearancePage {
                     .linearGradient({
                       angle: 135,
                       colors: idx === 0
-                        ? [[Tokens.accentSoft, 0.0], [Tokens.surface2, 1.0]]
-                        : [[Tokens.surface2, 0.0], [Tokens.accentSoft, 1.0]]
+                        ? [[this.pal.accentSoft, 0.0], [this.pal.surface2, 1.0]]
+                        : [[this.pal.surface2, 0.0], [this.pal.accentSoft, 1.0]]
                     })
                   Column({ space: 4 }) {
                     Row()
@@ -1116,8 +1119,8 @@ export struct SettingsAppearancePage {
                     .linearGradient({
                       angle: 90,
                       colors: this.themeDark
-                        ? [['#00FFFFFF', 0.0], ['#55FFFFFF', 0.24], ['#D9FFFFFF', 0.48], [Tokens.accentSoft, 0.72], ['#00FFFFFF', 1.0]]
-                        : [['#00FFFFFF', 0.0], [Tokens.accentSoft, 0.20], ['#F0FFFFFF', 0.48], [Tokens.accentTintBorder, 0.74], ['#00FFFFFF', 1.0]]
+                        ? [['#00FFFFFF', 0.0], ['#55FFFFFF', 0.24], ['#D9FFFFFF', 0.48], [this.pal.accentSoft, 0.72], ['#00FFFFFF', 1.0]]
+                        : [['#00FFFFFF', 0.0], [this.pal.accentSoft, 0.20], ['#F0FFFFFF', 0.48], [this.pal.accentTintBorder, 0.74], ['#00FFFFFF', 1.0]]
                     })
                     .opacity(this.animPreviewEntered ? 0 : 0.96)
                     .animation(this.animPreviewEntered
@@ -1129,8 +1132,8 @@ export struct SettingsAppearancePage {
               .layoutWeight(1)
               .height(102)
               .borderRadius(Tokens.rMd)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(Mat.cardBorder(this.hdsOn))
+              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+              .border(Mat.cardBorder(this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.animPreviewEntered ? 1 : 0)
               .animation(this.animPreviewEntered
@@ -1151,12 +1154,12 @@ export struct SettingsAppearancePage {
           .width('100%')
           .padding({ left: 10, right: 10, top: 12, bottom: 12 })
           .borderRadius(Tokens.rCard)
-          .backgroundColor(Tokens.surface2)
+          .backgroundColor(this.pal.surface2)
           .clip(true)
 
           Text('生效场景：首页刷新/切换频道及播放页相关推荐卡片入场')
             .fontSize(11)
-            .fontColor(Tokens.dim2)
+            .fontColor(this.pal.dim2)
             .width('100%')
         }
         .width('100%')
@@ -1168,11 +1171,11 @@ export struct SettingsAppearancePage {
                 Text(opt.label)
                   .fontSize(Tokens.fsBody)
                   .fontWeight(this.cfg.itemEnterAnim === opt.id ? FontWeight.Bold : FontWeight.Normal)
-                  .fontColor(this.cfg.itemEnterAnim === opt.id ? Tokens.accent : Tokens.fg)
+                  .fontColor(this.cfg.itemEnterAnim === opt.id ? this.pal.accent : this.pal.fg)
                 if (opt.desc !== undefined && opt.desc !== '') {
                   Text(opt.desc)
                     .fontSize(11.5)
-                    .fontColor(Tokens.dim2)
+                    .fontColor(this.pal.dim2)
                 }
               }
               .layoutWeight(1)
@@ -1181,14 +1184,14 @@ export struct SettingsAppearancePage {
               if (this.cfg.itemEnterAnim === opt.id) {
                 SymbolGlyph($r('sys.symbol.checkmark'))
                   .fontSize(17)
-                  .fontColor([Tokens.accent])
+                  .fontColor([this.pal.accent])
                   .symbolEffect(Motion.bounceEffect(EffectDirection.UP), true)
               }
             }
             .width('100%')
             .padding({ left: 14, right: 14, top: 11, bottom: 11 })
             .borderRadius(Tokens.rMd)
-            .backgroundColor(this.cfg.itemEnterAnim === opt.id ? Tokens.accentSoft : Tokens.surface2)
+            .backgroundColor(this.cfg.itemEnterAnim === opt.id ? this.pal.accentSoft : this.pal.surface2)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
             .onClick(() => {
               Haptics.tick();
@@ -1232,7 +1235,7 @@ export struct SettingsAppearancePage {
               .minFontSize(13)
               .maxFontSize(Tokens.fsSection)
               .fontWeight(FontWeight.Bold)
-              .fontColor(Tokens.fg)
+              .fontColor(this.pal.fg)
               .maxFontScale(1.12)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -1243,12 +1246,12 @@ export struct SettingsAppearancePage {
                 .id('dock_offset_sheet_reset_btn')
                 .fontSize(Tokens.fsCaption)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.accent)
+                .fontColor(this.pal.accent)
                 .maxFontScale(1.1)
                 .maxLines(1)
                 .padding({ left: this.winWidthVp < 350 ? 8 : 10, right: this.winWidthVp < 350 ? 8 : 10, top: 5, bottom: 5 })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(Tokens.accentSoft)
+                .backgroundColor(this.pal.accentSoft)
                 .flexShrink(0)
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                 .onClick(() => {
@@ -1259,12 +1262,12 @@ export struct SettingsAppearancePage {
             Text(dockBottomOffsetBadge(this.dockOffsetSlider))
               .fontSize(Tokens.fsCaption)
               .fontWeight(FontWeight.Bold)
-              .fontColor(Tokens.accent)
+              .fontColor(this.pal.accent)
               .maxFontScale(1.1)
               .maxLines(1)
               .padding({ left: this.winWidthVp < 350 ? 8 : 10, right: this.winWidthVp < 350 ? 8 : 10, top: 5, bottom: 5 })
               .borderRadius(Tokens.rPill)
-              .backgroundColor(Tokens.surface2)
+              .backgroundColor(this.pal.surface2)
               .flexShrink(0)
           }
           .width('100%')
@@ -1276,13 +1279,13 @@ export struct SettingsAppearancePage {
               Text('实时屏底预览')
                 .fontSize(11)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.dim)
+                .fontColor(this.pal.dim)
                 .maxFontScale(1.1)
               Blank()
               Text('距屏底 ' + String(resolveDockBottomMarginVp(this.bottomInset, false, this.dockOffsetSlider)) +
                 ' vp · 安全区 ' + String(this.bottomInset) + ' vp')
                 .fontSize(10.5)
-                .fontColor(Tokens.dim2)
+                .fontColor(this.pal.dim2)
                 .maxFontScale(1.1)
                 .maxLines(1)
             }
@@ -1344,19 +1347,19 @@ export struct SettingsAppearancePage {
                   Row() {
                     SymbolGlyph($r('sys.symbol.house_fill'))
                       .fontSize(15)
-                      .fontColor([Tokens.accent])
+                      .fontColor([this.pal.accent])
                   }
                   .width(42)
                   .height(34)
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(shouldShowDockActiveBg(true, this.cfg.dockActiveBg) ? Tokens.accentSoft : Color.Transparent)
+                  .backgroundColor(shouldShowDockActiveBg(true, this.cfg.dockActiveBg) ? this.pal.accentSoft : Color.Transparent)
                   .justifyContent(FlexAlign.Center)
 
                   Row() {
                     Stack({ alignContent: Alignment.TopEnd }) {
                       SymbolGlyph($r('sys.symbol.bolt'))
                         .fontSize(15)
-                        .fontColor([Tokens.dim])
+                        .fontColor([this.pal.dim])
                       DockDynamicPreviewBadge({ mode: this.cfg.dockDynamicBadgeMode })
                     }
                     .clip(false)
@@ -1368,7 +1371,7 @@ export struct SettingsAppearancePage {
                   Row() {
                     SymbolGlyph($r('sys.symbol.person'))
                       .fontSize(15)
-                      .fontColor([Tokens.dim])
+                      .fontColor([this.pal.dim])
                   }
                   .width(38)
                   .height(34)
@@ -1377,21 +1380,21 @@ export struct SettingsAppearancePage {
                 .height(42)
                 .padding({ left: 5, right: 5 })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(Mat.cardBg(this.hdsOn))
-                .border({ width: 0.8, color: Tokens.line })
+                .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+                .border({ width: 0.8, color: this.pal.line })
                 .shadow({ radius: 10, color: this.themeDark ? '#55000000' : '#180F172A', offsetX: 0, offsetY: 3 })
                 .alignItems(VerticalAlign.Center)
 
                 Stack({ alignContent: Alignment.Center }) {
                   SymbolGlyph($r('sys.symbol.magnifyingglass'))
                     .fontSize(15)
-                    .fontColor([Tokens.fg])
+                    .fontColor([this.pal.fg])
                 }
                 .width(42)
                 .height(42)
                 .borderRadius(21)
-                .backgroundColor(Mat.cardBg(this.hdsOn))
-                .border({ width: 0.8, color: Tokens.line })
+                .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+                .border({ width: 0.8, color: this.pal.line })
                 .shadow({ radius: 10, color: this.themeDark ? '#55000000' : '#180F172A', offsetX: 0, offsetY: 3 })
               }
               .margin({
@@ -1412,22 +1415,22 @@ export struct SettingsAppearancePage {
             .width('100%')
             .height(152)
             .borderRadius(Tokens.rMd)
-            .backgroundColor(Tokens.bg)
-            .border({ width: 0.6, color: Tokens.line })
+            .backgroundColor(this.pal.bg)
+            .border({ width: 0.6, color: this.pal.line })
             .clip(true)
 
             Text(this.dockOffsetDescOf(this.dockOffsetSlider))
               .fontSize(11.5)
               .lineHeight(17)
-              .fontColor(Tokens.dim2)
+              .fontColor(this.pal.dim2)
               .maxFontScale(1.15)
               .width('100%')
           }
           .width('100%')
           .padding({ left: 12, right: 12, top: 10, bottom: 10 })
           .borderRadius(Tokens.rCard)
-          .backgroundColor(Tokens.surface2)
-          .border({ width: 0.5, color: Tokens.line })
+          .backgroundColor(this.pal.surface2)
+          .border({ width: 0.5, color: this.pal.line })
 
           // 精细滑动调节条 + 步进按钮
           Column({ space: 6 }) {
@@ -1436,13 +1439,13 @@ export struct SettingsAppearancePage {
                 SymbolGlyph($r('sys.symbol.minus'))
                   .fontSize(15)
                   .maxFontScale(1.1)
-                  .fontColor([Tokens.fg])
+                  .fontColor([this.pal.fg])
               }
               .id('dock_offset_sheet_minus_btn')
               .width(34)
               .height(34)
               .borderRadius(17)
-              .backgroundColor(Tokens.surface2)
+              .backgroundColor(this.pal.surface2)
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
               .onClick(() => {
                 Haptics.tick();
@@ -1458,9 +1461,9 @@ export struct SettingsAppearancePage {
               })
                 .id('dock_offset_sheet_slider')
                 .layoutWeight(1)
-                .selectedColor(Tokens.accent)
+                .selectedColor(this.pal.accent)
                 .blockColor('#FFFFFF')
-                .trackColor(Tokens.surface3)
+                .trackColor(this.pal.surface3)
                 .onChange((v: number, mode: SliderChangeMode) => {
                   const snapped: number = normalizeDockBottomOffset(v);
                   this.dockOffsetSlider = snapped;
@@ -1476,13 +1479,13 @@ export struct SettingsAppearancePage {
                 SymbolGlyph($r('sys.symbol.plus'))
                   .fontSize(15)
                   .maxFontScale(1.1)
-                  .fontColor([Tokens.fg])
+                  .fontColor([this.pal.fg])
               }
               .id('dock_offset_sheet_plus_btn')
               .width(34)
               .height(34)
               .borderRadius(17)
-              .backgroundColor(Tokens.surface2)
+              .backgroundColor(this.pal.surface2)
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
               .onClick(() => {
                 Haptics.tick();
@@ -1495,19 +1498,19 @@ export struct SettingsAppearancePage {
             Row() {
               Text(String(DOCK_BOTTOM_OFFSET_MIN) + ' vp 贴底')
                 .fontSize(11)
-                .fontColor(Tokens.dim2)
+                .fontColor(this.pal.dim2)
                 .maxFontScale(1.1)
                 .maxLines(1)
               Blank()
               Text('0 vp 默认')
                 .fontSize(11)
-                .fontColor(Tokens.dim2)
+                .fontColor(this.pal.dim2)
                 .maxFontScale(1.1)
                 .maxLines(1)
               Blank()
               Text('+' + String(DOCK_BOTTOM_OFFSET_MAX) + ' vp 抬高')
                 .fontSize(11)
-                .fontColor(Tokens.dim2)
+                .fontColor(this.pal.dim2)
                 .maxFontScale(1.1)
                 .maxLines(1)
             }
@@ -1597,7 +1600,7 @@ export struct SettingsAppearancePage {
             Text('平板 / 大屏导航栏形态')
               .fontSize(Tokens.fsSection)
               .fontWeight(FontWeight.Bold)
-              .fontColor(Tokens.fg)
+              .fontColor(this.pal.fg)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .constraintSize({ minWidth: 0 })
@@ -1605,10 +1608,10 @@ export struct SettingsAppearancePage {
             Text(tabletNavModeShortLabel(this.cfg.tabletNavMode))
               .fontSize(Tokens.fsCaption)
               .fontWeight(FontWeight.Bold)
-              .fontColor(Tokens.accent)
+              .fontColor(this.pal.accent)
               .padding({ left: 10, right: 10, top: 5, bottom: 5 })
               .borderRadius(Tokens.rPill)
-              .backgroundColor(Tokens.accentSoft)
+              .backgroundColor(this.pal.accentSoft)
               .flexShrink(0)
           }
           .width('100%')
@@ -1620,16 +1623,16 @@ export struct SettingsAppearancePage {
               Text('平板宽屏预览')
                 .fontSize(11)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.dim)
+                .fontColor(this.pal.dim)
               Blank()
               if (normalizeTabletNavMode(this.cfg.tabletNavMode) !== TABLET_NAV_MODE_BOTTOM) {
                 Text(this.tabletPreviewCollapsed ? '点击边缘拉手展开' : '点击箭头可一键收起')
                   .fontSize(10.5)
-                  .fontColor(Tokens.accent)
+                  .fontColor(this.pal.accent)
               } else {
                 Text('默认底部悬浮 · 不强制左侧栏')
                   .fontSize(10.5)
-                  .fontColor(Tokens.dim2)
+                  .fontColor(this.pal.dim2)
               }
             }
             .width('100%')
@@ -1676,27 +1679,27 @@ export struct SettingsAppearancePage {
               if (normalizeTabletNavMode(this.cfg.tabletNavMode) === TABLET_NAV_MODE_BOTTOM) {
                 Row({ space: 6 }) {
                   Row({ space: 6 }) {
-                    SymbolGlyph($r('sys.symbol.house_fill')).fontSize(12).fontColor([Tokens.accent])
-                    SymbolGlyph($r('sys.symbol.bolt')).fontSize(12).fontColor([Tokens.dim])
-                    SymbolGlyph($r('sys.symbol.headphones')).fontSize(12).fontColor([Tokens.dim])
-                    SymbolGlyph($r('sys.symbol.person')).fontSize(12).fontColor([Tokens.dim])
+                    SymbolGlyph($r('sys.symbol.house_fill')).fontSize(12).fontColor([this.pal.accent])
+                    SymbolGlyph($r('sys.symbol.bolt')).fontSize(12).fontColor([this.pal.dim])
+                    SymbolGlyph($r('sys.symbol.headphones')).fontSize(12).fontColor([this.pal.dim])
+                    SymbolGlyph($r('sys.symbol.person')).fontSize(12).fontColor([this.pal.dim])
                   }
                   .height(28)
                   .padding({ left: 10, right: 10 })
                   .borderRadius(14)
-                  .backgroundColor(Mat.cardBg(this.hdsOn))
-                  .border({ width: 0.8, color: Tokens.line })
+                  .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+                  .border({ width: 0.8, color: this.pal.line })
                   .shadow({ radius: 8, color: this.themeDark ? '#55000000' : '#1A0F172A', offsetX: 0, offsetY: 2 })
                   .alignItems(VerticalAlign.Center)
 
                   Stack({ alignContent: Alignment.Center }) {
-                    SymbolGlyph($r('sys.symbol.magnifyingglass')).fontSize(12).fontColor([Tokens.fg])
+                    SymbolGlyph($r('sys.symbol.magnifyingglass')).fontSize(12).fontColor([this.pal.fg])
                   }
                   .width(28)
                   .height(28)
                   .borderRadius(14)
-                  .backgroundColor(Mat.cardBg(this.hdsOn))
-                  .border({ width: 0.8, color: Tokens.line })
+                  .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+                  .border({ width: 0.8, color: this.pal.line })
                   .shadow({ radius: 8, color: this.themeDark ? '#55000000' : '#1A0F172A', offsetX: 0, offsetY: 2 })
                 }
                 .position({ x: 0, y: 98 })
@@ -1710,22 +1713,22 @@ export struct SettingsAppearancePage {
                   }
                   if (!this.tabletPreviewCollapsed) {
                     Column({ space: 5 }) {
-                      SymbolGlyph($r('sys.symbol.house_fill')).fontSize(12).fontColor([Tokens.accent])
-                      SymbolGlyph($r('sys.symbol.bolt')).fontSize(12).fontColor([Tokens.dim])
-                      SymbolGlyph($r('sys.symbol.person')).fontSize(12).fontColor([Tokens.dim])
-                      Row().width(16).height(0.6).backgroundColor(Tokens.line)
+                      SymbolGlyph($r('sys.symbol.house_fill')).fontSize(12).fontColor([this.pal.accent])
+                      SymbolGlyph($r('sys.symbol.bolt')).fontSize(12).fontColor([this.pal.dim])
+                      SymbolGlyph($r('sys.symbol.person')).fontSize(12).fontColor([this.pal.dim])
+                      Row().width(16).height(0.6).backgroundColor(this.pal.line)
                       SymbolGlyph(normalizeTabletNavMode(this.cfg.tabletNavMode) === TABLET_NAV_MODE_SIDE_RIGHT
                         ? $r('sys.symbol.chevron_right')
                         : $r('sys.symbol.chevron_left'))
                         .fontSize(11)
-                        .fontColor([Tokens.fg])
+                        .fontColor([this.pal.fg])
                     }
                     .id('tablet_nav_preview_rail')
                     .width(30)
                     .padding({ top: 7, bottom: 7 })
                     .borderRadius(15)
-                    .backgroundColor(Mat.cardBg(this.hdsOn))
-                    .border({ width: 0.8, color: Tokens.accent })
+                    .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+                    .border({ width: 0.8, color: this.pal.accent })
                     .shadow({ radius: 8, color: this.themeDark ? '#55000000' : '#1A0F172A', offsetX: 0, offsetY: 2 })
                     .alignItems(HorizontalAlign.Center)
                     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
@@ -1739,14 +1742,14 @@ export struct SettingsAppearancePage {
                         ? $r('sys.symbol.chevron_left')
                         : $r('sys.symbol.chevron_right'))
                         .fontSize(11)
-                        .fontColor([Tokens.accent])
+                        .fontColor([this.pal.accent])
                     }
                     .id('tablet_nav_preview_handle')
                     .width(18)
                     .height(40)
                     .borderRadius(9)
-                    .backgroundColor(Mat.cardBg(this.hdsOn))
-                    .border({ width: 0.8, color: Tokens.accent })
+                    .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+                    .border({ width: 0.8, color: this.pal.accent })
                     .shadow({ radius: 6, color: this.themeDark ? '#55000000' : '#1A0F172A', offsetX: 0, offsetY: 2 })
                     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                     .onClick(() => {
@@ -1764,21 +1767,21 @@ export struct SettingsAppearancePage {
             .width('100%')
             .height(136)
             .borderRadius(Tokens.rMd)
-            .backgroundColor(Tokens.bg)
-            .border({ width: 0.6, color: Tokens.line })
+            .backgroundColor(this.pal.bg)
+            .border({ width: 0.6, color: this.pal.line })
             .clip(true)
 
             Text('仅在宽屏（>= 600vp，平板 / 2in1 / 折叠屏展开态）生效，直板手机与窄分屏自动保持底部悬浮栏。')
               .fontSize(11.5)
               .lineHeight(17)
-              .fontColor(Tokens.dim2)
+              .fontColor(this.pal.dim2)
               .width('100%')
           }
           .width('100%')
           .padding({ left: 12, right: 12, top: 10, bottom: 10 })
           .borderRadius(Tokens.rCard)
-          .backgroundColor(Tokens.surface2)
-          .border({ width: 0.5, color: Tokens.line })
+          .backgroundColor(this.pal.surface2)
+          .border({ width: 0.5, color: this.pal.line })
 
           Column({ space: 8 }) {
             ForEach(TABLET_NAV_MODE_OPTIONS, (opt: PickOption) => {
@@ -1787,12 +1790,12 @@ export struct SettingsAppearancePage {
                   Text(opt.label)
                     .fontSize(Tokens.fsBody)
                     .fontWeight(normalizeTabletNavMode(this.cfg.tabletNavMode) === opt.id ? FontWeight.Bold : FontWeight.Medium)
-                    .fontColor(normalizeTabletNavMode(this.cfg.tabletNavMode) === opt.id ? Tokens.accent : Tokens.fg)
+                    .fontColor(normalizeTabletNavMode(this.cfg.tabletNavMode) === opt.id ? this.pal.accent : this.pal.fg)
                   if (opt.desc !== undefined && opt.desc !== '') {
                     Text(opt.desc)
                       .fontSize(11.5)
                       .lineHeight(16.5)
-                      .fontColor(Tokens.dim2)
+                      .fontColor(this.pal.dim2)
                   }
                 }
                 .layoutWeight(1)
@@ -1801,7 +1804,7 @@ export struct SettingsAppearancePage {
                 if (normalizeTabletNavMode(this.cfg.tabletNavMode) === opt.id) {
                   SymbolGlyph($r('sys.symbol.checkmark'))
                     .fontSize(17)
-                    .fontColor([Tokens.accent])
+                    .fontColor([this.pal.accent])
                     .symbolEffect(Motion.bounceEffect(EffectDirection.UP), true)
                 }
               }
@@ -1809,10 +1812,10 @@ export struct SettingsAppearancePage {
               .width('100%')
               .padding({ left: 14, right: 14, top: 11, bottom: 11 })
               .borderRadius(Tokens.rMd)
-              .backgroundColor(normalizeTabletNavMode(this.cfg.tabletNavMode) === opt.id ? Tokens.accentSoft : Tokens.surface2)
+              .backgroundColor(normalizeTabletNavMode(this.cfg.tabletNavMode) === opt.id ? this.pal.accentSoft : this.pal.surface2)
               .border({
                 width: normalizeTabletNavMode(this.cfg.tabletNavMode) === opt.id ? 0.8 : 0.4,
-                color: normalizeTabletNavMode(this.cfg.tabletNavMode) === opt.id ? Tokens.accent : Tokens.line
+                color: normalizeTabletNavMode(this.cfg.tabletNavMode) === opt.id ? this.pal.accent : this.pal.line
               })
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
               .onClick(() => {
@@ -1956,9 +1959,9 @@ export struct SettingsAppearancePage {
               }
               .width('100%')
               .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'theme'))
-              .shadow(Mat.cardShadow(this.hdsOn))
+              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'theme', this.pal))
+              .shadow(Mat.cardShadow(this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -2009,9 +2012,9 @@ export struct SettingsAppearancePage {
               }
               .width('100%')
               .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'scale'))
-              .shadow(Mat.cardShadow(this.hdsOn))
+              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'scale', this.pal))
+              .shadow(Mat.cardShadow(this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -2052,9 +2055,9 @@ export struct SettingsAppearancePage {
               }
               .width('100%')
               .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(Mat.cardBorder(this.hdsOn))
-              .shadow(Mat.cardShadow(this.hdsOn))
+              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+              .border(Mat.cardBorder(this.hdsOn, this.pal))
+              .shadow(Mat.cardShadow(this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -2104,9 +2107,9 @@ export struct SettingsAppearancePage {
               }
               .width('100%')
               .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'layout'))
-              .shadow(Mat.cardShadow(this.hdsOn))
+              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'layout', this.pal))
+              .shadow(Mat.cardShadow(this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -2336,9 +2339,9 @@ export struct SettingsAppearancePage {
                 }
                 .width('100%')
                 .borderRadius(Tokens.rLg)
-                .backgroundColor(Mat.cardBg(this.hdsOn))
-                .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'dock'))
-                .shadow(Mat.cardShadow(this.hdsOn))
+                .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+                .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'dock', this.pal))
+                .shadow(Mat.cardShadow(this.hdsOn, this.pal))
                 .clip(true)
                 .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
                 .animation(this.useBloom() && this.entered
@@ -2444,9 +2447,9 @@ export struct SettingsAppearancePage {
               }
               .width('100%')
               .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'haptics'))
-              .shadow(Mat.cardShadow(this.hdsOn))
+              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'haptics', this.pal))
+              .shadow(Mat.cardShadow(this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -2468,7 +2471,7 @@ export struct SettingsAppearancePage {
               if (this.simpleSettingsMode) {
                 Text('当前处于简洁模式，已隐藏进阶外观与顶栏/底栏自定义项；可在设置底部关闭「简洁模式」查看全部。')
                   .fontSize(11.5)
-                  .fontColor(Tokens.dim2)
+                  .fontColor(this.pal.dim2)
                   .lineHeight(17)
                   .width('100%')
                   .padding({ left: 6, right: 6, top: 2 })
@@ -2499,7 +2502,7 @@ export struct SettingsAppearancePage {
       }
       .width('100%')
       .height('100%')
-      .backgroundColor(Tokens.bg)
+      .backgroundColor(this.pal.bg)
     }
     .title(
       { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
@@ -2510,6 +2513,6 @@ export struct SettingsAppearancePage {
       this.syncFromStore();
     })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
-    .backgroundColor(Tokens.bg)
+    .backgroundColor(this.pal.bg)
   }
 }

@@ -1,5 +1,7 @@
 import { Haptics } from './Haptics';
-import { Tokens } from './Tokens';
+import { StorageKeys } from './StorageKeys';
+import { currentThemePalette } from './ThemeAppearance';
+import { ThemePalette, Tokens } from './Tokens';
 
 /**
  * 疑似 AI / 大肥鱼评论单行低干扰折叠灰条：
@@ -19,6 +21,7 @@ export struct AiCommentFoldBar {
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
 
   private labelText(): string {
     const r: string = this.reason !== '' ? this.reason : (this.isRuleHit ? '命中大肥鱼规则' : '疑似AI特征');
@@ -33,7 +36,7 @@ export struct AiCommentFoldBar {
     Row({ space: 8 }) {
       Text(this.labelText())
         .fontSize(this.compact ? 11.5 : 12)
-        .fontColor(Tokens.dim2)
+        .fontColor(this.pal.dim2)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .layoutWeight(1)
@@ -41,10 +44,10 @@ export struct AiCommentFoldBar {
       Text('展开')
         .fontSize(11.5)
         .fontWeight(FontWeight.Medium)
-        .fontColor(Tokens.accent)
+        .fontColor(this.pal.accent)
         .padding({ left: 8, right: 8, top: 4, bottom: 4 })
         .borderRadius(Tokens.rPill)
-        .backgroundColor(Tokens.accentSoft)
+        .backgroundColor(this.pal.accentSoft)
         .flexShrink(0)
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
         .onClick(() => {
@@ -56,10 +59,10 @@ export struct AiCommentFoldBar {
         Text('拉黑')
           .fontSize(11.5)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.err)
+          .fontColor(this.pal.err)
           .padding({ left: 8, right: 8, top: 4, bottom: 4 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.surface3)
+          .backgroundColor(this.pal.surface3)
           .flexShrink(0)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
           .onClick(() => {
@@ -76,8 +79,8 @@ export struct AiCommentFoldBar {
       bottom: this.compact ? 7 : 9
     })
     .borderRadius(this.compact ? Tokens.rMd : Tokens.rCard)
-    .backgroundColor(Tokens.surface2)
-    .border({ width: 0.5, color: Tokens.lineSoft })
+    .backgroundColor(this.pal.surface2)
+    .border({ width: 0.5, color: this.pal.lineSoft })
     .alignItems(VerticalAlign.Center)
   }
 }

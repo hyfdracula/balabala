@@ -1,6 +1,7 @@
 import { Haptics } from './Haptics';
 import { StorageKeys } from './StorageKeys';
-import { Tokens } from './Tokens';
+import { currentThemePalette } from './ThemeAppearance';
+import { ThemePalette, Tokens } from './Tokens';
 import {
   SUB_REPLY_SORT_DEFAULT,
   SUB_REPLY_SORT_HOT,
@@ -29,6 +30,7 @@ export struct SubReplySortBar {
   onSelectSort: (nextMode: number) => void = () => {};
 
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink(StorageKeys.SUB_REPLY_TIME_ASC) subReplyTimeAsc: boolean = PrefsStore.settings().subReplyTimeAsc;
@@ -73,37 +75,31 @@ export struct SubReplySortBar {
   }
 
   private chipInactiveBg(): ResourceColor {
-    const _d: boolean = this.themeDark;
-    const _p: boolean = this.pureBlackDark;
-    const _a: number = this.accentRev;
-    if (_a < 0 && _d && _p) {
-      return Tokens.surface2;
-    }
     if (this.forceGlass) {
       return this.glassDark ? '#24FFFFFF' : '#9EFFFFFF';
     }
-    return Tokens.surface2;
+    return this.pal.surface2;
   }
 
   private chipInactiveFg(): string {
     if (this.forceGlass) {
       return this.glassDark ? '#C8D0DE' : '#454C59';
     }
-    return Tokens.dim;
+    return this.pal.dim;
   }
 
   private statusFg(): string {
     if (this.forceGlass) {
       return this.glassDark ? '#B0BCCE' : '#555D6C';
     }
-    return Tokens.dim2;
+    return this.pal.dim2;
   }
 
   private bottomDividerColor(): ResourceColor {
     if (this.forceGlass) {
       return this.glassDark ? '#26FFFFFF' : '#240F172A';
     }
-    return Tokens.lineSoft;
+    return this.pal.lineSoft;
   }
 
   build() {
@@ -124,10 +120,10 @@ export struct SubReplySortBar {
           .fontSize(11.5)
           .maxFontScale(1.2)
           .fontWeight(this.sortMode === SUB_REPLY_SORT_DEFAULT ? FontWeight.Bold : FontWeight.Medium)
-          .fontColor(this.sortMode === SUB_REPLY_SORT_DEFAULT ? Tokens.accent : this.chipInactiveFg())
+          .fontColor(this.sortMode === SUB_REPLY_SORT_DEFAULT ? this.pal.accent : this.chipInactiveFg())
           .padding({ left: 10, right: 10, top: 5, bottom: 5 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(this.sortMode === SUB_REPLY_SORT_DEFAULT ? Tokens.accentSoft : this.chipInactiveBg())
+          .backgroundColor(this.sortMode === SUB_REPLY_SORT_DEFAULT ? this.pal.accentSoft : this.chipInactiveBg())
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
           .onClick(() => {
             if (this.sortMode !== SUB_REPLY_SORT_DEFAULT) {
@@ -142,10 +138,10 @@ export struct SubReplySortBar {
           .fontSize(11.5)
           .maxFontScale(1.2)
           .fontWeight(this.sortMode === SUB_REPLY_SORT_HOT ? FontWeight.Bold : FontWeight.Medium)
-          .fontColor(this.sortMode === SUB_REPLY_SORT_HOT ? Tokens.accent : this.chipInactiveFg())
+          .fontColor(this.sortMode === SUB_REPLY_SORT_HOT ? this.pal.accent : this.chipInactiveFg())
           .padding({ left: 10, right: 10, top: 5, bottom: 5 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(this.sortMode === SUB_REPLY_SORT_HOT ? Tokens.accentSoft : this.chipInactiveBg())
+          .backgroundColor(this.sortMode === SUB_REPLY_SORT_HOT ? this.pal.accentSoft : this.chipInactiveBg())
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
           .onClick(() => {
             if (this.sortMode !== SUB_REPLY_SORT_HOT) {
@@ -159,18 +155,18 @@ export struct SubReplySortBar {
             .fontSize(11.5)
             .maxFontScale(1.2)
             .fontWeight(this.isTimeMode() ? FontWeight.Bold : FontWeight.Medium)
-            .fontColor(this.isTimeMode() ? Tokens.accent : this.chipInactiveFg())
+            .fontColor(this.isTimeMode() ? this.pal.accent : this.chipInactiveFg())
             .maxLines(1)
           SymbolGlyph(this.isTimeAscVisual() ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
             .fontSize(11)
             .maxFontScale(1.15)
-            .fontColor([this.isTimeMode() ? Tokens.accent : this.chipInactiveFg()])
+            .fontColor([this.isTimeMode() ? this.pal.accent : this.chipInactiveFg()])
         }
         .id(this.idPrefix + '_sub_sort_time')
         .accessibilityText(this.timePillA11y())
         .padding({ left: 10, right: 9, top: 5, bottom: 5 })
         .borderRadius(Tokens.rPill)
-        .backgroundColor(this.isTimeMode() ? Tokens.accentSoft : this.chipInactiveBg())
+        .backgroundColor(this.isTimeMode() ? this.pal.accentSoft : this.chipInactiveBg())
         .alignItems(VerticalAlign.Center)
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
         .onClick(() => {

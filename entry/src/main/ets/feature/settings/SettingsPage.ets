@@ -23,7 +23,9 @@ import { LegalSheet } from '../../common/LegalSheet';
 import { Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { Toast } from '../../common/Toast';
-import { Tokens } from '../../common/Tokens';
+import { StorageKeys } from '../../common/StorageKeys';
+import { currentThemePalette } from '../../common/ThemeAppearance';
+import { ThemePalette, Tokens } from '../../common/Tokens';
 import { BiliAuthApi } from '../../core/api/BiliAuthApi';
 import { DafeiyuRuleEngine } from '../../core/filter/DafeiyuRuleEngine';
 import { BiliHttp } from '../../core/net/BiliHttp';
@@ -106,6 +108,7 @@ export struct SettingsPage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
@@ -554,21 +557,21 @@ export struct SettingsPage {
       Text(num)
         .fontSize(11.5)
         .fontWeight(FontWeight.Bold)
-        .fontColor(Tokens.accentInk)
+        .fontColor(this.pal.accentInk)
         .width(22)
         .height(22)
         .textAlign(TextAlign.Center)
         .borderRadius(11)
-        .backgroundColor(Tokens.accent)
+        .backgroundColor(this.pal.accent)
       Column({ space: 2 }) {
         Text(title)
           .fontSize(Tokens.fsFoot)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.fg)
+          .fontColor(this.pal.fg)
           .width('100%')
         Text(desc)
           .fontSize(Tokens.fsCaption)
-          .fontColor(Tokens.dim)
+          .fontColor(this.pal.dim)
           .lineHeight(17)
           .width('100%')
       }
@@ -585,12 +588,12 @@ export struct SettingsPage {
       Text('微信、QQ 与外部 B 站链接唤起引导')
         .fontSize(Tokens.fsSection)
         .fontWeight(FontWeight.Bold)
-        .fontColor(Tokens.fg)
+        .fontColor(this.pal.fg)
         .width('100%')
 
       Text('BalaBala 已注册 bilibili://、bili://、b23.tv、d.bilibili.com 与 bilibili.com 网页链接（Deep Linking）以及鸿蒙系统分享接收通道。因 App Linking 域名校验归 B 站官方托管且微信内嵌页仅放行官方开放标签，从微信/QQ 跳转可按以下方式直达：')
         .fontSize(Tokens.fsCaption)
-        .fontColor(Tokens.dim)
+        .fontColor(this.pal.dim)
         .lineHeight(18)
         .width('100%')
 
@@ -614,25 +617,25 @@ export struct SettingsPage {
       .width('100%')
       .padding({ left: 12, right: 12, top: 12, bottom: 12 })
       .borderRadius(Tokens.rCard)
-      .backgroundColor(Tokens.surface2)
+      .backgroundColor(this.pal.surface2)
 
       Row({ space: 10 }) {
         Row({ space: 6 }) {
           SymbolGlyph($r('sys.symbol.gearshape'))
             .fontSize(15)
-            .fontColor([Tokens.fg])
+            .fontColor([this.pal.fg])
           Text('前往系统应用设置')
             .fontSize(Tokens.fsFoot)
             .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.fg)
+            .fontColor(this.pal.fg)
             .maxLines(1)
         }
         .height(40)
         .layoutWeight(1)
         .justifyContent(FlexAlign.Center)
         .borderRadius(Tokens.rPill)
-        .backgroundColor(Tokens.surface2)
-        .border({ width: 0.75, color: Tokens.line })
+        .backgroundColor(this.pal.surface2)
+        .border({ width: 0.75, color: this.pal.line })
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
         .onClick(() => {
           Haptics.tap();
@@ -652,9 +655,9 @@ export struct SettingsPage {
           .iconSize(15)
           .fontSize(13.5)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.accentInk)
-          .iconColor(Tokens.accentInk)
-          .backgroundColor(Tokens.accent)
+          .fontColor(this.pal.accentInk)
+          .iconColor(this.pal.accentInk)
+          .backgroundColor(this.pal.accent)
           .textIconSpace(6)
           .padding({ left: 18, right: 18, top: 8, bottom: 8 })
           .onClick((_event: ClickEvent, result: PasteButtonOnClickResult) => {
@@ -675,33 +678,33 @@ export struct SettingsPage {
       Text('关于 BalaBala')
         .fontSize(Tokens.fsSection)
         .fontWeight(FontWeight.Bold)
-        .fontColor(Tokens.fg)
+        .fontColor(this.pal.fg)
         .width('100%')
 
       Text('BalaBala v1.8.3')
         .fontSize(Tokens.fsBody)
         .fontWeight(FontWeight.Medium)
-        .fontColor(Tokens.fg)
+        .fontColor(this.pal.fg)
         .width('100%')
 
       Text('开源的鸿蒙原生哔哩哔哩第三方客户端，遵循 GPL-3.0 协议。')
         .fontSize(Tokens.fsFoot)
-        .fontColor(Tokens.dim)
+        .fontColor(this.pal.dim)
         .lineHeight(20)
         .width('100%')
 
       Row({ space: 10 }) {
         SymbolGlyph($r('sys.symbol.person_2'))
           .fontSize(17)
-          .fontColor([Tokens.accent])
+          .fontColor([this.pal.accent])
         Column({ space: 2 }) {
           Text('QQ 交流群')
             .fontSize(Tokens.fsCaption)
-            .fontColor(Tokens.dim2)
+            .fontColor(this.pal.dim2)
           Text('1131519744')
             .fontSize(Tokens.fsBody)
             .fontWeight(FontWeight.Bold)
-            .fontColor(Tokens.fg)
+            .fontColor(this.pal.fg)
         }
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1)
@@ -709,15 +712,15 @@ export struct SettingsPage {
         Text('复制群号')
           .fontSize(Tokens.fsCaption)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.accent)
+          .fontColor(this.pal.accent)
           .padding({ left: 12, right: 12, top: 6, bottom: 6 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.accentSoft)
+          .backgroundColor(this.pal.accentSoft)
       }
       .width('100%')
       .padding({ left: 14, right: 12, top: 10, bottom: 10 })
       .borderRadius(Tokens.rCard)
-      .backgroundColor(Tokens.surface2)
+      .backgroundColor(this.pal.surface2)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
       .onClick(() => {
         if (Format.copyText('1131519744')) {
@@ -728,7 +731,7 @@ export struct SettingsPage {
 
       Text('协议参考与致谢：PiliPlus、小电视空降助手（bsbsb.top）。所有账号凭据、筛选规则与 API 密钥均仅保存在当前设备本地，绝不上传至任何第三方服务器。')
         .fontSize(Tokens.fsCaption)
-        .fontColor(Tokens.dim2)
+        .fontColor(this.pal.dim2)
         .lineHeight(18)
         .width('100%')
 
@@ -736,10 +739,10 @@ export struct SettingsPage {
         Text('隐私政策')
           .fontSize(Tokens.fsCaption)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.accent)
+          .fontColor(this.pal.accent)
           .padding({ left: 12, right: 12, top: 7, bottom: 7 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.accentSoft)
+          .backgroundColor(this.pal.accentSoft)
           .onClick(() => {
             Haptics.tap();
             this.aboutSheetOpen = false;
@@ -749,10 +752,10 @@ export struct SettingsPage {
         Text('用户协议')
           .fontSize(Tokens.fsCaption)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.accent)
+          .fontColor(this.pal.accent)
           .padding({ left: 12, right: 12, top: 7, bottom: 7 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.accentSoft)
+          .backgroundColor(this.pal.accentSoft)
           .onClick(() => {
             Haptics.tap();
             this.aboutSheetOpen = false;
@@ -762,10 +765,10 @@ export struct SettingsPage {
         Text('开源许可')
           .fontSize(Tokens.fsCaption)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.accent)
+          .fontColor(this.pal.accent)
           .padding({ left: 12, right: 12, top: 7, bottom: 7 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.accentSoft)
+          .backgroundColor(this.pal.accentSoft)
           .onClick(() => {
             Haptics.tap();
             this.aboutSheetOpen = false;
@@ -924,24 +927,24 @@ export struct SettingsPage {
                 }
                 .width('100%')
                 .borderRadius(Tokens.rLg)
-                .backgroundColor(Mat.cardBg(this.hdsOn))
-                .border(Mat.cardBorder(this.hdsOn))
+                .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+                .border(Mat.cardBorder(this.hdsOn, this.pal))
                 .clip(true)
               } else if (this.hasHiddenAdvancedSearchMatches()) {
                 Column({ space: 10 }) {
                   Text('「' + this.searchQuery.trim() + '」属于进阶设置项，当前简洁模式已隐藏')
                     .fontSize(Tokens.fsFoot)
-                    .fontColor(Tokens.dim)
+                    .fontColor(this.pal.dim)
                     .lineHeight(20)
                     .textAlign(TextAlign.Center)
                     .width('100%')
                   Text('关闭简洁模式并查看')
                     .fontSize(Tokens.fsBody)
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(Tokens.accentInk)
+                    .fontColor(this.pal.accentInk)
                     .padding({ left: 18, right: 18, top: 9, bottom: 9 })
                     .borderRadius(Tokens.rPill)
-                    .backgroundColor(Tokens.accent)
+                    .backgroundColor(this.pal.accent)
                     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                     .onClick(() => {
                       Haptics.tap();
@@ -951,13 +954,13 @@ export struct SettingsPage {
                 .width('100%')
                 .padding({ left: 18, right: 18, top: 20, bottom: 20 })
                 .borderRadius(Tokens.rLg)
-                .backgroundColor(Mat.cardBg(this.hdsOn))
-                .border(Mat.cardBorder(this.hdsOn))
+                .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+                .border(Mat.cardBorder(this.hdsOn, this.pal))
                 .alignItems(HorizontalAlign.Center)
               } else {
                 Text('未找到匹配的设置项')
                   .fontSize(Tokens.fsFoot)
-                  .fontColor(Tokens.dim2)
+                  .fontColor(this.pal.dim2)
                   .textAlign(TextAlign.Center)
                   .width('100%')
                   .padding({ top: 28, bottom: 28 })
@@ -1032,9 +1035,9 @@ export struct SettingsPage {
                 }
                 .width('100%')
                 .borderRadius(Tokens.rLg)
-                .backgroundColor(Mat.cardBg(this.hdsOn))
-                .border(Mat.cardBorder(this.hdsOn))
-                .shadow(Mat.cardShadow(this.hdsOn))
+                .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+                .border(Mat.cardBorder(this.hdsOn, this.pal))
+                .shadow(Mat.cardShadow(this.hdsOn, this.pal))
                 .clip(true)
                 .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
                 .animation(this.useBloom() && this.entered
@@ -1129,9 +1132,9 @@ export struct SettingsPage {
                 }
                 .width('100%')
                 .borderRadius(Tokens.rLg)
-                .backgroundColor(Mat.cardBg(this.hdsOn))
-                .border(Mat.cardBorder(this.hdsOn))
-                .shadow(Mat.cardShadow(this.hdsOn))
+                .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+                .border(Mat.cardBorder(this.hdsOn, this.pal))
+                .shadow(Mat.cardShadow(this.hdsOn, this.pal))
                 .clip(true)
                 .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
                 .animation(this.useBloom() && this.entered
@@ -1194,7 +1197,7 @@ export struct SettingsPage {
                     SettingsLinkRow({
                       icon: $r('sys.symbol.magnifyingglass'),
                       title: '搜索与发现',
-                      subtitle: '关闭搜索发现 / B 站热搜、直达搜索页、历史与联想建议',
+                      subtitle: '热搜/发现/历史板块排序、关闭搜索发现或热搜、直达搜索页、历史与联想建议',
                       valueText: summarizeSearchPrefs(this.cfg),
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_home', 480),
@@ -1206,9 +1209,9 @@ export struct SettingsPage {
                 }
                 .width('100%')
                 .borderRadius(Tokens.rLg)
-                .backgroundColor(Mat.cardBg(this.hdsOn))
-                .border(Mat.cardBorder(this.hdsOn))
-                .shadow(Mat.cardShadow(this.hdsOn))
+                .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+                .border(Mat.cardBorder(this.hdsOn, this.pal))
+                .shadow(Mat.cardShadow(this.hdsOn, this.pal))
                 .clip(true)
                 .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
                 .animation(this.useBloom() && this.entered
@@ -1273,9 +1276,9 @@ export struct SettingsPage {
                 }
                 .width('100%')
                 .borderRadius(Tokens.rLg)
-                .backgroundColor(Mat.cardBg(this.hdsOn))
-                .border(Mat.cardBorder(this.hdsOn))
-                .shadow(Mat.cardShadow(this.hdsOn))
+                .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+                .border(Mat.cardBorder(this.hdsOn, this.pal))
+                .shadow(Mat.cardShadow(this.hdsOn, this.pal))
                 .clip(true)
                 .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
                 .animation(this.useBloom() && this.entered
@@ -1349,9 +1352,9 @@ export struct SettingsPage {
                 }
                 .width('100%')
                 .borderRadius(Tokens.rLg)
-                .backgroundColor(Mat.cardBg(this.hdsOn))
-                .border(Mat.cardBorder(this.hdsOn))
-                .shadow(Mat.cardShadow(this.hdsOn))
+                .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+                .border(Mat.cardBorder(this.hdsOn, this.pal))
+                .shadow(Mat.cardShadow(this.hdsOn, this.pal))
                 .clip(true)
                 .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
                 .animation(this.useBloom() && this.entered
@@ -1560,9 +1563,9 @@ export struct SettingsPage {
                 }
                 .width('100%')
                 .borderRadius(Tokens.rLg)
-                .backgroundColor(Mat.cardBg(this.hdsOn))
-                .border(Mat.cardBorder(this.hdsOn))
-                .shadow(Mat.cardShadow(this.hdsOn))
+                .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+                .border(Mat.cardBorder(this.hdsOn, this.pal))
+                .shadow(Mat.cardShadow(this.hdsOn, this.pal))
                 .clip(true)
                 .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
                 .animation(this.useBloom() && this.entered
@@ -1653,9 +1656,9 @@ export struct SettingsPage {
                 }
                 .width('100%')
                 .borderRadius(Tokens.rLg)
-                .backgroundColor(Mat.cardBg(this.hdsOn))
-                .border(Mat.cardBorder(this.hdsOn))
-                .shadow(Mat.cardShadow(this.hdsOn))
+                .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+                .border(Mat.cardBorder(this.hdsOn, this.pal))
+                .shadow(Mat.cardShadow(this.hdsOn, this.pal))
                 .clip(true)
                 .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
                 .animation(this.useBloom() && this.entered
@@ -1700,9 +1703,9 @@ export struct SettingsPage {
               }
               .width('100%')
               .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(Mat.cardBorder(this.hdsOn))
-              .shadow(Mat.cardShadow(this.hdsOn))
+              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+              .border(Mat.cardBorder(this.hdsOn, this.pal))
+              .shadow(Mat.cardShadow(this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -1720,7 +1723,7 @@ export struct SettingsPage {
 
               Text('设置仅保存在本机。关闭「用 BalaBala 打开哔哩哔哩链接」后，系统列表仍保留本应用入口，但进入后停留在首页。')
                 .fontSize(11.5)
-                .fontColor(Tokens.dim2)
+                .fontColor(this.pal.dim2)
                 .lineHeight(17)
                 .width('100%')
                 .padding({ left: 6, right: 6, top: 2 })
@@ -1729,7 +1732,7 @@ export struct SettingsPage {
                 Text('退出登录')
                   .fontSize(Tokens.fsBody)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.err)
+                  .fontColor(this.pal.err)
                   .textAlign(TextAlign.Center)
                   .width('100%')
                   .padding({ top: 14, bottom: 10 })
@@ -1746,7 +1749,7 @@ export struct SettingsPage {
 
               Text('数据仅存本机')
                 .fontSize(11.5)
-                .fontColor(Tokens.dim2)
+                .fontColor(this.pal.dim2)
                 .width('100%')
                 .textAlign(TextAlign.Center)
                 .padding({ top: 4, bottom: 6 })
@@ -1802,7 +1805,7 @@ export struct SettingsPage {
       }
       .width('100%')
       .height('100%')
-      .backgroundColor(Tokens.bg)
+      .backgroundColor(this.pal.bg)
     }
     .title(
       { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
@@ -1827,6 +1830,6 @@ export struct SettingsPage {
       return this.tryConsumeInPageBack();
     })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
-    .backgroundColor(Tokens.bg)
+    .backgroundColor(this.pal.bg)
   }
 }

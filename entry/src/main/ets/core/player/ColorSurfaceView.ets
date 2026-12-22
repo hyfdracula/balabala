@@ -1,4 +1,4 @@
-import { VideoColorController } from './VideoColorController';
+import { applyOpaqueVideoSurfaceConfig, VideoColorController } from './VideoColorController';
 
 class ColorNativeXController extends XComponentController {
   private onCreatedFn: (sid: string) => void;
@@ -64,6 +64,7 @@ export struct ColorSurfaceView {
     if (displaySid === '') {
       return;
     }
+    applyOpaqueVideoSurfaceConfig(this.xCtrl);
     this.destroyedNotified = false;
     let initW: number = this.latestWidthPx;
     let initH: number = this.latestHeightPx;
@@ -121,6 +122,7 @@ export struct ColorSurfaceView {
     })
       .width('100%')
       .height('100%')
+      .backgroundColor('#000000')
       .hdrBrightness(this.hdrBrightnessVal, this.hdrTypeVal)
       .onAreaChange((_o: Area, n: Area) => {
         const wVp: number = Number(n.width);

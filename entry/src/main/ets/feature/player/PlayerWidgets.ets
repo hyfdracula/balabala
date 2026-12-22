@@ -1,4 +1,6 @@
-import { Tokens } from '../../common/Tokens';
+import { StorageKeys } from '../../common/StorageKeys';
+import { currentThemePalette } from '../../common/ThemeAppearance';
+import { ThemePalette, Tokens } from '../../common/Tokens';
 
 function sameNumberArrayContent(a: number[], b: number[]): boolean {
   if (a === b) {
@@ -333,6 +335,7 @@ export struct PlayerMoreToolTile {
   onTap: () => void = () => {};
 
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
 
   build() {
@@ -340,16 +343,16 @@ export struct PlayerMoreToolTile {
       Stack({ alignContent: Alignment.Center }) {
         SymbolGlyph(this.sym)
           .fontSize(20)
-          .fontColor([this.active ? Tokens.accentInk : Tokens.fg])
+          .fontColor([this.active ? this.pal.accentInk : this.pal.fg])
       }
       .width(42)
       .height(42)
       .borderRadius(21)
-      .backgroundColor(this.active ? Tokens.accent : Tokens.surface2)
+      .backgroundColor(this.active ? this.pal.accent : this.pal.surface2)
       Text(this.label)
         .fontSize(11)
         .fontWeight(this.active ? FontWeight.Medium : FontWeight.Normal)
-        .fontColor(this.active ? Tokens.accent : Tokens.fg)
+        .fontColor(this.active ? this.pal.accent : this.pal.fg)
         .maxLines(1)
     }
     .width('25%')
@@ -366,6 +369,7 @@ export struct PlayerMoreToolTile {
 @Component
 export struct SystemCastPickerCardView {
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
 
   build() {
@@ -373,23 +377,23 @@ export struct SystemCastPickerCardView {
       Stack({ alignContent: Alignment.Center }) {
         SymbolGlyph($r('sys.symbol.TV_tv'))
           .fontSize(18)
-          .fontColor([Tokens.accent])
+          .fontColor([this.pal.accent])
       }
       .width(34)
       .height(34)
       .borderRadius(17)
-      .backgroundColor(Tokens.accentSoft)
+      .backgroundColor(this.pal.accentSoft)
 
       Column({ space: 2 }) {
         Text('系统投播（Cast+ / 智慧屏 / DLNA）')
           .fontSize(Tokens.fsBody)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.fg)
+          .fontColor(this.pal.fg)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
         Text('系统 Cast+ / 智慧屏通用投播（不含 B 站弹幕）')
           .fontSize(11)
-          .fontColor(Tokens.dim2)
+          .fontColor(this.pal.dim2)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
@@ -398,13 +402,13 @@ export struct SystemCastPickerCardView {
 
       SymbolGlyph($r('sys.symbol.chevron_right'))
         .fontSize(14)
-        .fontColor([Tokens.dim2])
+        .fontColor([this.pal.dim2])
     }
     .width('100%')
     .height('100%')
     .padding({ left: 12, right: 12 })
     .borderRadius(Tokens.rCard)
-    .backgroundColor(Tokens.surface2)
+    .backgroundColor(this.pal.surface2)
     .alignItems(VerticalAlign.Center)
   }
 }

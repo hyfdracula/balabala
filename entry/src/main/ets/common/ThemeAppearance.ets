@@ -10,7 +10,7 @@ import {
   normalizeTopBarMaskStyle
 } from './Mat';
 import { StorageKeys } from './StorageKeys';
-import { Tokens } from './Tokens';
+import { ThemePalette, Tokens, resolveThemePalette, themePaletteEqual } from './Tokens';
 
 /**
  * 全局主题与外观派生状态单一事实源（原子快照）：
@@ -164,6 +164,7 @@ export function themeAppearanceEqual(a: ThemeAppearanceSnapshot | null, b: Theme
 }
 
 let cachedAppearanceSnap: ThemeAppearanceSnapshot | null = null;
+let cachedThemePalette: ThemePalette | null = null;
 
 export function currentThemeAppearanceSnapshot(): ThemeAppearanceSnapshot {
   if (cachedAppearanceSnap !== null) {
@@ -178,8 +179,21 @@ export function currentThemeAppearanceSnapshot(): ThemeAppearanceSnapshot {
   return buildThemeAppearanceSnapshot(null, {});
 }
 
+export function currentThemePalette(): ThemePalette {
+  if (cachedThemePalette !== null) {
+    return cachedThemePalette;
+  }
+  const stored: ThemePalette | undefined =
+    AppStorage.get<ThemePalette>(StorageKeys.THEME_PALETTE);
+  if (stored !== undefined) {
+    cachedThemePalette = stored;
+    return stored;
+  }
+  return Tokens.currentPalette();
+}
+
 /**
- * 将外观补丁原子合并至全局单一快照，并同步兼容旧 AppStorage 外观键与 Mat 材质缓存。
+ * 将外观补丁原子合并至全局单一快照，并同步兼容旧 AppStorage 外观键、响应式 ThemePalette 与 Mat 材质缓存。
  * 返回值表示外观派生快照是否发生实际变化。
  */
 export function publishThemeAppearancePatch(patch: ThemeAppearanceInput): boolean {
@@ -189,6 +203,12 @@ export function publishThemeAppearancePatch(patch: ThemeAppearanceInput): boolea
   cachedAppearanceSnap = next;
 
   AppStorage.setOrCreate(StorageKeys.APPEARANCE_SNAP, next);
+  const nextPalette: ThemePalette = resolveThemePalette(next.themeDark, next.pureBlackDark, next.accentId);
+  const storedPalette: ThemePalette | undefined = AppStorage.get<ThemePalette>(StorageKeys.THEME_PALETTE);
+  if (cachedThemePalette === null || !themePaletteEqual(cachedThemePalette, nextPalette) || storedPalette === undefined) {
+    cachedThemePalette = nextPalette;
+    AppStorage.setOrCreate(StorageKeys.THEME_PALETTE, nextPalette);
+  }
   if (changed) {
     if (prev !== null && (
       prev.themeDark !== next.themeDark ||
@@ -206,6 +226,39 @@ export function publishThemeAppearancePatch(patch: ThemeAppearanceInput): boolea
   return changed;
 }
 
+export type ThemeSwitchAction = 'noop_apply' | 'skip_inflight' | 'apply_immediate' | 'dissolve';
+
+/**
+ * 主题切换调度决策（纯函数）：
+ * - 当目标明暗与当前一致时直接走无幕布同步（若存在反向在途切换则会取消）；
+ * - 前台同目标切换在途时直接去重跳过，避免 onConfigurationUpdate / onPageShow / onForeground 连环触发反复取消 t1 与重复截屏卡顿；
+ * - 应用处于后台时立即无幕布应用，避免在后台阻塞 getComponentSnapshot 并在回前台后滞留旧主题残影幕布；
+ * - 应用在前台切换新明暗时执行单次 GPU 快照平滑溶解。
+ */
+export function decideThemeSwitchAction(
+  prevDark: boolean,
+  nextDark: boolean,
+  inBackground: boolean,
+  pendingSwap: boolean,
+  pendingTargetMode: string,
+  pendingTargetDark: boolean,
+  nextMode: string
+): ThemeSwitchAction {
+  const normNextMode: string = normalizeAppearanceThemeMode(nextMode);
+  const normPendingMode: string = normalizeAppearanceThemeMode(pendingTargetMode);
+  if (nextDark === prevDark) {
+    return 'noop_apply';
+  }
+  if (inBackground) {
+    return 'apply_immediate';
+  }
+  if (pendingSwap && pendingTargetDark === nextDark && normPendingMode === normNextMode) {
+    return 'skip_inflight';
+  }
+  return 'dissolve';
+}
+
 export function resetThemeAppearanceCacheForTest(): void {
   cachedAppearanceSnap = null;
+  cachedThemePalette = null;
 }

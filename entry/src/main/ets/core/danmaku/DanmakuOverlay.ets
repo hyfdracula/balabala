@@ -15,6 +15,7 @@ import {
   computePickedDanmakuFixedElapsedMs,
   DanmakuMotionStepResult,
   isActiveDanmakuPinned,
+  shouldRunDanmakuDisplaySync,
   stepDanmakuMotion
 } from './DanmakuPinRules';
 
@@ -362,6 +363,7 @@ export struct DanmakuOverlay {
   private pendingLive: DanmakuItem[] = [];
   private canvasDirty: boolean = false;
   private mounted: boolean = false;
+  private syncRunning: boolean = false;
   private needsRelayoutAfterTransition: boolean = false;
   private lastStyleFingerprint: string = '';
   private boundHitTest: ((x: number, y: number) => DanmakuItem | null) | null = null;
@@ -585,6 +587,7 @@ export struct DanmakuOverlay {
         if (this.pendingLive.length > 80) {
           this.pendingLive.splice(0, this.pendingLive.length - 80);
         }
+        this.updateLoopState();
       };
       this.hitBridge.pushLocal = (item: DanmakuItem): void => {
         if (!this.mounted || !this.dmEnabled) {
@@ -596,6 +599,7 @@ export struct DanmakuOverlay {
         if (this.canvasW <= 0 || this.canvasH <= 0) {
           if (this.isLive) {
             this.pendingLive.push(item);
+            this.updateLoopState();
           }
           return;
         }
@@ -605,6 +609,7 @@ export struct DanmakuOverlay {
         const maxLanes: number = this.currentMaxLanes(lineHeight);
         this.spawnSingleDanmaku(item, nowMs, baseFont, lineHeight, maxLanes, true);
         this.renderCurrentFrame();
+        this.updateLoopState();
       };
       this.hitBridge.clearLive = (): void => {
         this.pendingLive = [];
@@ -616,6 +621,7 @@ export struct DanmakuOverlay {
         this.liveClockMs = 0;
         this.clearEmoteCache(false);
         this.clearCanvas();
+        this.updateLoopState();
       };
       this.hitBridge.bindOverlay(
         (items: DanmakuItem[]) => {
@@ -640,13 +646,12 @@ export struct DanmakuOverlay {
     this.sync.on('frame', (info: displaySync.IntervalInfo) => {
       this.onFrame(info.timestamp);
     });
-    if (this.isPlaying && this.dmEnabled && !this.pausedForTransition) {
-      this.sync.start();
-    }
+    this.updateLoopState();
   }
 
   aboutToDisappear(): void {
     this.mounted = false;
+    this.syncRunning = false;
     if (this.hitBridge !== null && this.boundHitTest !== null && this.hitBridge.hitTest === this.boundHitTest) {
       this.hitBridge.unbindOverlay();
       this.hitBridge.hitTest = () => null;
@@ -859,9 +864,11 @@ export struct DanmakuOverlay {
     }
     if (this.liveItems.length === 0) {
       this.cursorIdx = 0;
+      this.updateLoopState();
       return;
     }
     this.cursorIdx = this.findStartIndex(Math.max(0, this.effectiveCurrentMs() - 150));
+    this.updateLoopState();
   }
 
   private onBridgeSpeedChange(speed: number): void {
@@ -891,6 +898,7 @@ export struct DanmakuOverlay {
       return;
     }
     if (this.pausedForTransition) {
+      this.syncRunning = false;
       if (this.sync !== null) {
         try {
           this.sync.stop();
@@ -932,6 +940,7 @@ export struct DanmakuOverlay {
     this.cursorIdx = this.findStartIndex(curMs);
     this.lastVideoMs = curMs;
     this.clearCanvas();
+    this.updateLoopState();
   }
 
   private onStyleChanged(): void {
@@ -1008,14 +1017,32 @@ export struct DanmakuOverlay {
     this.active = kept;
   }
 
+  private shouldRunSyncNow(): boolean {
+    return shouldRunDanmakuDisplaySync(
+      this.isPlaying,
+      this.dmEnabled,
+      this.pausedForTransition,
+      this.isLive,
+      this.liveItems.length,
+      this.pendingLive.length,
+      this.active.length,
+      this.canvasDirty
+    );
+  }
+
   private updateLoopState(): void {
     if (this.sync === null || !this.mounted) {
       return;
     }
-    if (this.isPlaying && this.dmEnabled && !this.pausedForTransition) {
-      this.lastFrameNs = 0;
-      this.sync.start();
-    } else {
+    const wantRun: boolean = this.shouldRunSyncNow();
+    if (wantRun) {
+      if (!this.syncRunning) {
+        this.lastFrameNs = 0;
+        this.syncRunning = true;
+        this.sync.start();
+      }
+    } else if (this.syncRunning) {
+      this.syncRunning = false;
       this.sync.stop();
     }
   }
@@ -1097,10 +1124,14 @@ export struct DanmakuOverlay {
     if (this.isLive) {
       this.liveClockMs += dtSec * 1000;
       if (this.pendingLive.length === 0 && this.active.length === 0 && !this.canvasDirty) {
+        this.updateLoopState();
         return;
       }
       this.spawnPendingLive(this.liveClockMs);
       this.stepAndRender(dtSec, this.liveClockMs);
+      if (this.pendingLive.length === 0 && this.active.length === 0 && !this.canvasDirty) {
+        this.updateLoopState();
+      }
       return;
     }
 
@@ -1120,6 +1151,9 @@ export struct DanmakuOverlay {
 
     this.spawnDueDanmakus(curMs);
     this.stepAndRender(dtSec, curMs);
+    if (this.liveItems.length === 0 && this.active.length === 0 && !this.canvasDirty) {
+      this.updateLoopState();
+    }
   }
 
   private spawnPendingLive(nowMs: number): void {

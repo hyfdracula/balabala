@@ -37,7 +37,8 @@ import { pushFreshPlayerRoute } from '../common/NavRouteHelper';
 import { SafeArea } from '../common/SafeArea';
 import { SmartGrip } from '../common/SmartGrip';
 import { StorageKeys } from '../common/StorageKeys';
-import { applyTheme, bumpThemeRevNow, markThemeTransition, resolveDark, THEME_AUTO } from '../common/Theme';
+import { applyTheme, bumpThemeRevNow, markThemeTransition, normalizeThemeMode, resolveDark, THEME_AUTO } from '../common/Theme';
+import { decideThemeSwitchAction, ThemeSwitchAction } from '../common/ThemeAppearance';
 import { Toast } from '../common/Toast';
 import { Tokens } from '../common/Tokens';
 import {
@@ -154,6 +155,7 @@ struct Index {
   @StorageLink('bigImgOpenTick') @Watch('onBigImgOpenTick') bigImgOpenTick: number = 0;
   @StorageLink('bigImgCloseReq') @Watch('onBigImgCloseReq') bigImgCloseReq: number = 0;
   @StorageLink('sysConfigTick') @Watch('onSysConfigTick') sysConfigTick: number = 0;
+  @StorageLink('appForegroundResumeTick') @Watch('onAppForegroundResumeTick') appForegroundResumeTick: number = 0;
   @StorageLink('themeReq') @Watch('onThemeReq') themeReq: string = '';
   @StorageLink('incomingLinkReq') @Watch('onIncomingLink') incomingLinkReq: string = '';
   @StorageLink('audioPlayerSheetOpen') audioPlayerSheetOpen: boolean = false;
@@ -213,6 +215,9 @@ struct Index {
 
   private themeSwapSeq: number = 0;
   private themeSwapTimers: number[] = [];
+  private themeSwapPending: boolean = false;
+  private themeSwapTargetMode: string = '';
+  private themeSwapTargetDark: boolean = false;
   private bigImgSource: BigImageOpenSnapshot | null = null;
   private bigImgSwiperCtrl: SwiperController = new SwiperController();
   private bigImgNatSizes: Map<number, BigImgNaturalSize> = new Map<number, BigImgNaturalSize>();
@@ -1149,6 +1154,8 @@ struct Index {
       clearTimeout(this.themeSwapTimers[i]);
     }
     this.themeSwapTimers = [];
+    this.themeSwapPending = false;
+    this.themeSwapTargetMode = '';
   }
 
   private releaseThemeSnap(): void {
@@ -1168,7 +1175,27 @@ struct Index {
     const prevDark: boolean = Tokens.isDark;
     const prevBg: string = Tokens.bg;
     const nextDark: boolean = resolveDark(mode, sysDark);
-    if (nextDark === prevDark) {
+    const inBackground: boolean = AppStorage.get<boolean>(StorageKeys.APP_IN_BACKGROUND) === true;
+    const action: ThemeSwitchAction = decideThemeSwitchAction(
+      prevDark,
+      nextDark,
+      inBackground,
+      this.themeSwapPending,
+      this.themeSwapTargetMode,
+      this.themeSwapTargetDark,
+      mode
+    );
+    if (action === 'skip_inflight') {
+      return;
+    }
+    if (action === 'noop_apply' || action === 'apply_immediate') {
+      if (this.themeSwapPending || this.themeVeilOn || this.themeSwapTimers.length > 0) {
+        this.themeSwapSeq += 1;
+        this.clearThemeSwapTimers();
+        this.themeVeilOn = false;
+        this.themeVeilOpacity = 0;
+        this.releaseThemeSnap();
+      }
       applyTheme(mode, sysDark, trustSysDark, false);
       return;
     }
@@ -1176,6 +1203,9 @@ struct Index {
     const seq: number = this.themeSwapSeq;
     this.clearThemeSwapTimers();
     this.releaseThemeSnap();
+    this.themeSwapPending = true;
+    this.themeSwapTargetMode = mode;
+    this.themeSwapTargetDark = nextDark;
     this.themeVeilBg = prevBg;
     try {
       this.themeVeilSnap = this.getUIContext().getComponentSnapshot().getSync('balabala_theme_root', {
@@ -1223,6 +1253,8 @@ struct Index {
       if (seq !== this.themeSwapSeq) {
         return;
       }
+      this.themeSwapPending = false;
+      this.themeSwapTargetMode = '';
       this.themeVeilOn = false;
       this.themeVeilOpacity = 0;
       this.releaseThemeSnap();
@@ -1232,17 +1264,29 @@ struct Index {
   }
 
   private onSysConfigTick(): void {
-    if (this.themeMode !== THEME_AUTO) {
-      return;
+    const curMode: string = normalizeThemeMode(AppStorage.get<string>('themeMode') ?? this.themeMode);
+    if (this.themeMode !== curMode) {
+      this.themeMode = curMode;
     }
     const sysDarkNow: boolean = this.systemDark();
-    if (resolveDark(this.themeMode, sysDarkNow) !== Tokens.isDark) {
-      this.performThemeSwitch(this.themeMode, sysDarkNow, true);
+    if (curMode !== THEME_AUTO) {
+      return;
+    }
+    if (resolveDark(curMode, sysDarkNow) !== Tokens.isDark || this.themeSwapPending) {
+      this.performThemeSwitch(curMode, sysDarkNow, true);
     }
   }
 
+  private onAppForegroundResumeTick(): void {
+    this.reconcileSystemTheme();
+  }
+
   private reconcileSystemTheme(): void {
-    if (this.themeMode !== THEME_AUTO) {
+    const curMode: string = normalizeThemeMode(AppStorage.get<string>('themeMode') ?? this.themeMode);
+    if (this.themeMode !== curMode) {
+      this.themeMode = curMode;
+    }
+    if (curMode !== THEME_AUTO) {
       return;
     }
     try {
@@ -1251,8 +1295,8 @@ struct Index {
         cfg.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT) {
         const isDark: boolean = cfg.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
         AppStorage.setOrCreate('sysDark', isDark);
-        if (isDark !== Tokens.isDark) {
-          this.performThemeSwitch(this.themeMode, isDark, true);
+        if (isDark !== Tokens.isDark || this.themeSwapPending) {
+          this.performThemeSwitch(curMode, isDark, true);
         }
       }
     } catch (_e) {

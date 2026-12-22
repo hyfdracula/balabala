@@ -10,7 +10,7 @@ import { avToBv } from '../../core/net/Md5';
 import { NetUtil } from '../../core/net/NetUtil';
 import { AvPlayerController } from '../../core/player/AvPlayerController';
 import { ColorSurfaceView } from '../../core/player/ColorSurfaceView';
-import { ColorSurfaceKind, VideoColorController } from '../../core/player/VideoColorController';
+import { applyOpaqueVideoSurfaceConfig, ColorSurfaceKind, VideoColorController } from '../../core/player/VideoColorController';
 import { VrController } from '../../core/player/VrController';
 import { VrSurfaceView } from '../../core/player/VrSurfaceView';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
@@ -241,8 +241,10 @@ export struct StorySlideSurface {
       })
         .width(this.renderW)
         .height(this.renderH)
+        .backgroundColor('#000000')
         .hdrBrightness(this.hdrBrightnessVal, this.hdrTypeVal)
         .onLoad(() => {
+          applyOpaqueVideoSurfaceConfig(this.xCtrl);
           this.disappearedNotified = false;
           const sid: string = this.xCtrl.getXComponentSurfaceId();
           this.lastNormalSid = sid;

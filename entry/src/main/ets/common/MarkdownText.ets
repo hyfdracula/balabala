@@ -1,5 +1,7 @@
 import { Haptics } from './Haptics';
-import { Tokens } from './Tokens';
+import { StorageKeys } from './StorageKeys';
+import { currentThemePalette } from './ThemeAppearance';
+import { ThemePalette, Tokens } from './Tokens';
 
 export interface MdInlineSpan {
   kind: string; // 'text' | 'bold' | 'italic' | 'bold_italic' | 'strike' | 'code' | 'link' | 'timestamp'
@@ -470,6 +472,7 @@ export struct MarkdownTextView {
   onTimestampClick: (sec: number) => void = () => {};
 
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
 
   @Builder
@@ -480,8 +483,8 @@ export struct MarkdownTextView {
           Span(sp.text)
             .fontSize(baseSize)
             .fontWeight(FontWeight.Bold)
-            .fontColor(Tokens.accent)
-            .decoration({ type: TextDecorationType.Underline, color: Tokens.accent })
+            .fontColor(this.pal.accent)
+            .decoration({ type: TextDecorationType.Underline, color: this.pal.accent })
             .onClick(() => {
               if (sp.sec >= 0) {
                 Haptics.tick();
@@ -493,12 +496,12 @@ export struct MarkdownTextView {
             .fontSize(baseSize)
             .fontWeight(FontWeight.Bold)
             .fontStyle(FontStyle.Italic)
-            .fontColor(Tokens.fg)
+            .fontColor(this.pal.fg)
         } else if (sp.kind === 'bold') {
           Span(sp.text)
             .fontSize(baseSize)
             .fontWeight(FontWeight.Bold)
-            .fontColor(Tokens.fg)
+            .fontColor(this.pal.fg)
         } else if (sp.kind === 'italic') {
           Span(sp.text)
             .fontSize(baseSize)
@@ -507,18 +510,18 @@ export struct MarkdownTextView {
         } else if (sp.kind === 'strike') {
           Span(sp.text)
             .fontSize(baseSize)
-            .fontColor(Tokens.dim2)
-            .decoration({ type: TextDecorationType.LineThrough, color: Tokens.dim2 })
+            .fontColor(this.pal.dim2)
+            .decoration({ type: TextDecorationType.LineThrough, color: this.pal.dim2 })
         } else if (sp.kind === 'code') {
           Span(' ' + sp.text + ' ')
             .fontSize(Math.max(11, baseSize - 1))
             .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.accent)
+            .fontColor(this.pal.accent)
         } else if (sp.kind === 'link') {
           Span(sp.text)
             .fontSize(baseSize)
-            .fontColor(Tokens.accent)
-            .decoration({ type: TextDecorationType.Underline, color: Tokens.accent })
+            .fontColor(this.pal.accent)
+            .decoration({ type: TextDecorationType.Underline, color: this.pal.accent })
         } else {
           Span(sp.text)
             .fontSize(baseSize)
@@ -550,7 +553,7 @@ export struct MarkdownTextView {
       ForEach(parseMarkdownBlocks(this.content, this.enableTimestamps), (blk: MdBlock, bIdx: number) => {
         if (blk.kind === 'heading') {
           Column() {
-            this.renderSpans(blk.spans, this.headingFontSize(blk.level), this.lineHeight + 3, true, Tokens.fg)
+            this.renderSpans(blk.spans, this.headingFontSize(blk.level), this.lineHeight + 3, true, this.pal.fg)
           }
           .width('100%')
           .padding({ top: bIdx > 0 ? 4 : 0 })
@@ -558,7 +561,7 @@ export struct MarkdownTextView {
           Row()
             .width('100%')
             .height(0.5)
-            .backgroundColor(Tokens.lineSoft)
+            .backgroundColor(this.pal.lineSoft)
             .margin({ top: 3, bottom: 3 })
         } else if (blk.kind === 'code') {
           Column({ space: 4 }) {
@@ -566,11 +569,11 @@ export struct MarkdownTextView {
               Text(blk.marker)
                 .fontSize(10.5)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.dim2)
+                .fontColor(this.pal.dim2)
             }
             Text(blk.text)
               .fontSize(Math.max(11.5, this.fontSize - 1.5))
-              .fontColor(Tokens.fg)
+              .fontColor(this.pal.fg)
               .lineHeight(18)
               .width('100%')
               .copyOption(this.copyable ? CopyOptions.LocalDevice : CopyOptions.None)
@@ -578,25 +581,25 @@ export struct MarkdownTextView {
           .width('100%')
           .padding({ left: 10, right: 10, top: 8, bottom: 8 })
           .borderRadius(Tokens.rSm)
-          .backgroundColor(Tokens.surface2)
-          .border({ width: 0.5, color: Tokens.lineSoft })
+          .backgroundColor(this.pal.surface2)
+          .border({ width: 0.5, color: this.pal.lineSoft })
           .alignItems(HorizontalAlign.Start)
         } else if (blk.kind === 'quote') {
           Row({ space: 8 }) {
             Row()
               .width(3)
               .borderRadius(1.5)
-              .backgroundColor(Tokens.accent)
+              .backgroundColor(this.pal.accent)
               .alignSelf(ItemAlign.Stretch)
             Column() {
-              this.renderSpans(blk.spans, Math.max(12, this.fontSize - 0.5), this.lineHeight - 1, false, Tokens.dim)
+              this.renderSpans(blk.spans, Math.max(12, this.fontSize - 0.5), this.lineHeight - 1, false, this.pal.dim)
             }
             .layoutWeight(1)
           }
           .width('100%')
           .padding({ left: 6, right: 8, top: 5, bottom: 5 })
           .borderRadius(Tokens.rSm)
-          .backgroundColor(Tokens.surface2)
+          .backgroundColor(this.pal.surface2)
           .alignItems(VerticalAlign.Top)
         } else if (blk.kind === 'ul') {
           Row({ space: 7 }) {
@@ -604,7 +607,7 @@ export struct MarkdownTextView {
               .width(5)
               .height(5)
               .borderRadius(2.5)
-              .backgroundColor(blk.level === 0 ? Tokens.accent : Tokens.dim2)
+              .backgroundColor(blk.level === 0 ? this.pal.accent : this.pal.dim2)
               .margin({ top: Math.round(this.lineHeight / 2 - 2.5) })
               .flexShrink(0)
             Column() {
@@ -620,7 +623,7 @@ export struct MarkdownTextView {
             Text(blk.marker)
               .fontSize(this.fontSize)
               .fontWeight(FontWeight.Medium)
-              .fontColor(Tokens.accent)
+              .fontColor(this.pal.accent)
               .lineHeight(this.lineHeight)
               .flexShrink(0)
             Column() {
@@ -639,17 +642,17 @@ export struct MarkdownTextView {
                   Text(cell)
                     .fontSize(Math.max(11.5, this.fontSize - 1.5))
                     .fontWeight(FontWeight.Bold)
-                    .fontColor(Tokens.fg)
+                    .fontColor(this.pal.fg)
                     .layoutWeight(1)
                     .padding({ left: 6, right: 6, top: 6, bottom: 6 })
                 }, (cell: string, cIdx: number) => 'th_' + bIdx + '_' + cIdx)
               }
               .width('100%')
-              .backgroundColor(Tokens.surface2)
+              .backgroundColor(this.pal.surface2)
             }
             ForEach(blk.tableRows, (row: string[], rIdx: number) => {
               Column() {
-                Row().width('100%').height(0.5).backgroundColor(Tokens.lineSoft)
+                Row().width('100%').height(0.5).backgroundColor(this.pal.lineSoft)
                 Row() {
                   ForEach(row, (cell: string, cIdx: number) => {
                     Text(cell)
@@ -666,7 +669,7 @@ export struct MarkdownTextView {
           }
           .width('100%')
           .borderRadius(Tokens.rSm)
-          .border({ width: 0.5, color: Tokens.lineSoft })
+          .border({ width: 0.5, color: this.pal.lineSoft })
           .clip(true)
         } else {
           this.renderSpans(blk.spans, this.fontSize, this.lineHeight, false, this.textColor)

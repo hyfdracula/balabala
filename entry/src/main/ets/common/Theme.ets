@@ -189,7 +189,7 @@ export function applyPureBlackDark(enable: boolean): void {
       themeBg: Tokens.bg
     });
     SafeArea.syncWindowBackground(Tokens.bg, true);
-    if (SafeArea.isFullscreenActive()) {
+    if (SafeArea.isFullscreenActive() || SafeArea.shouldHideSystemBars() || SafeArea.isInDarkSurface()) {
       SafeArea.syncWindowBackground('#000000', false);
     }
     const curMode: string = AppStorage.get<string>('themeMode') ?? THEME_AUTO;
@@ -260,9 +260,7 @@ export function applyTheme(
   Tokens.applyDark(dark);
   Mat.invalidate();
   SafeArea.syncSystemBar(dark, Tokens.bg, true);
-  AppStorage.setOrCreate('themeBg', Tokens.bg);
-  AppStorage.setOrCreate('themeDark', dark);
-  AppStorage.setOrCreate('accentColor', Tokens.accent);
+  // 先发布 THEME_PALETTE 与 APPEARANCE_SNAP，确保任何 @Watch('themeDark') 回调读到的是同步后的新调色板
   publishThemeAppearancePatch({
     themeMode: mode,
     themeDark: dark,
@@ -271,8 +269,11 @@ export function applyTheme(
     accentHex: Tokens.accent,
     themeBg: Tokens.bg
   });
+  AppStorage.setOrCreate('themeBg', Tokens.bg);
+  AppStorage.setOrCreate('themeDark', dark);
+  AppStorage.setOrCreate('accentColor', Tokens.accent);
   SafeArea.syncWindowBackground(Tokens.bg, true);
-  if (SafeArea.isFullscreenActive()) {
+  if (SafeArea.isFullscreenActive() || SafeArea.shouldHideSystemBars() || SafeArea.isInDarkSurface()) {
     SafeArea.syncWindowBackground('#000000', false);
   }
   syncStartWindowBackgroundForTheme(mode, dark, Tokens.pureBlackDark);

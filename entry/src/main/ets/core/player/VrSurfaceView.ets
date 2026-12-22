@@ -1,3 +1,4 @@
+import { applyOpaqueVideoSurfaceConfig } from './VideoColorController';
 import { VrController } from './VrController';
 
 class VrNativeXController extends XComponentController {
@@ -62,6 +63,7 @@ export struct VrSurfaceView {
     if (displaySid === '') {
       return;
     }
+    applyOpaqueVideoSurfaceConfig(this.xCtrl);
     this.destroyedNotified = false;
     let initW: number = this.latestWidthPx;
     let initH: number = this.latestHeightPx;
@@ -119,6 +121,7 @@ export struct VrSurfaceView {
     })
       .width('100%')
       .height('100%')
+      .backgroundColor('#000000')
       .hdrBrightness(this.hdrActive ? 1.0 : 0.0)
       .onAreaChange((_o: Area, n: Area) => {
         const wVp: number = Number(n.width);

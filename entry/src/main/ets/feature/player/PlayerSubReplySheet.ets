@@ -21,7 +21,8 @@ import {
 } from '../../common/SubReplyComposerUi';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
-import { Tokens } from '../../common/Tokens';
+import { currentThemePalette } from '../../common/ThemeAppearance';
+import { ThemePalette, Tokens } from '../../common/Tokens';
 import { CommentItem, CommentJumpLink, UploadedDynPic } from '../../common/Types';
 import { BiliVideoApi, canViewSubDialog } from '../../core/api/BiliVideoApi';
 import {
@@ -132,6 +133,7 @@ export struct PlayerSubReplySheetView {
   onCloseComposer: () => void = () => {};
 
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink(StorageKeys.HDS_ON) hdsOn: boolean = true;
   @StorageLink(StorageKeys.MATERIAL_QUALITY) materialQuality: string = 'exquisite';
@@ -253,14 +255,14 @@ export struct PlayerSubReplySheetView {
           Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph($r('sys.symbol.chevron_left'))
               .fontSize(17)
-              .fontColor([Tokens.fg])
+              .fontColor([this.pal.fg])
           }
           .id('sub_dialog_back_btn')
           .accessibilityText('返回楼中楼')
           .width(32)
           .height(32)
           .borderRadius(16)
-          .backgroundColor(Tokens.surface2)
+          .backgroundColor(this.pal.surface2)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
           .onClick(() => {
             Haptics.tap();
@@ -273,7 +275,7 @@ export struct PlayerSubReplySheetView {
             Text('查看对话')
               .fontSize(Tokens.fsSection)
               .fontWeight(FontWeight.Bold)
-              .fontColor(Tokens.fg)
+              .fontColor(this.pal.fg)
               .maxLines(1)
               .onClick(() => {
                 Haptics.tap();
@@ -283,18 +285,18 @@ export struct PlayerSubReplySheetView {
               ? ('共 ' + this.subDialogReplies.length + (this.subDialogHasMore ? '+' : '') + ' 条对话 · 按时间正序')
               : '楼中楼完整对话')
               .fontSize(11.5)
-              .fontColor(Tokens.dim2)
+              .fontColor(this.pal.dim2)
           } else {
             Text(this.hasSubRoot ? ('回复 @' + PrefsStore.formatUpName(this.subRoot.mid, this.subRoot.uname)) : '全部回复')
               .fontSize(Tokens.fsSection)
               .fontWeight(FontWeight.Bold)
-              .fontColor(Tokens.fg)
+              .fontColor(this.pal.fg)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
             if (this.hasSubRoot) {
               Text('共 ' + Math.max(this.subRoot.replyCount, this.subReplies.length) + ' 条回复')
                 .fontSize(11.5)
-                .fontColor(Tokens.dim2)
+                .fontColor(this.pal.dim2)
             }
           }
         }
@@ -305,11 +307,11 @@ export struct PlayerSubReplySheetView {
           Row({ space: 4 }) {
             SymbolGlyph(this.subRoot.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
               .fontSize(14.5)
-              .fontColor([this.subRoot.isLiked ? Tokens.accent : Tokens.dim])
+              .fontColor([this.subRoot.isLiked ? this.pal.accent : this.pal.dim])
             Text(this.subRoot.likeCount > 0 ? Format.count(this.subRoot.likeCount) : '赞楼主')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.subRoot.isLiked ? Tokens.accent : Tokens.dim)
+              .fontColor(this.subRoot.isLiked ? this.pal.accent : this.pal.dim)
               .maxLines(1)
           }
           .id('sub_header_root_like_btn')
@@ -317,7 +319,7 @@ export struct PlayerSubReplySheetView {
           .height(34)
           .padding({ left: 11, right: 12 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(this.subRoot.isLiked ? Tokens.accentSoft : Tokens.surface2)
+          .backgroundColor(this.subRoot.isLiked ? this.pal.accentSoft : this.pal.surface2)
           .alignItems(VerticalAlign.Center)
           .flexShrink(0)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
@@ -329,12 +331,12 @@ export struct PlayerSubReplySheetView {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.xmark'))
             .fontSize(15)
-            .fontColor([Tokens.dim])
+            .fontColor([this.pal.dim])
         }
         .width(32)
         .height(32)
         .borderRadius(16)
-        .backgroundColor(Tokens.surface2)
+        .backgroundColor(this.pal.surface2)
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
         .onClick(() => {
           this.onClose();
@@ -343,7 +345,7 @@ export struct PlayerSubReplySheetView {
       .width('100%')
       .padding({ left: this.subDialogOpen ? 14 : 18, right: 16, top: 20, bottom: 12 })
       .alignItems(VerticalAlign.Center)
-      .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
+      .border({ width: { bottom: 0.5 }, color: this.pal.lineSoft })
 
       if (!this.subDialogOpen && this.hasSubRoot) {
         SubReplySortBar({
@@ -360,7 +362,7 @@ export struct PlayerSubReplySheetView {
         Column() {
       if (shouldShowSubReplyFullLoading(this.subLoading, this.subReplies.length, this.hasSubRoot, this.subForceShowRoot, this.subReplyShowRoot)) {
         Column() {
-          LoadingProgress().width(28).height(28).color(Tokens.accent)
+          LoadingProgress().width(28).height(28).color(this.pal.accent)
         }
         .layoutWeight(1)
         .width('100%')
@@ -369,7 +371,7 @@ export struct PlayerSubReplySheetView {
         Column() {
           Text('暂无回复，快来抢沙发吧')
             .fontSize(Tokens.fsFoot)
-            .fontColor(Tokens.dim2)
+            .fontColor(this.pal.dim2)
         }
         .layoutWeight(1)
         .width('100%')
@@ -419,7 +421,7 @@ export struct PlayerSubReplySheetView {
           if (this.subReplies.length === 0 && this.subLoading) {
             ListItem() {
               Column() {
-                LoadingProgress().width(24).height(24).color(Tokens.accent)
+                LoadingProgress().width(24).height(24).color(this.pal.accent)
               }
               .width('100%')
               .padding({ top: 32, bottom: 24 })
@@ -430,7 +432,7 @@ export struct PlayerSubReplySheetView {
               Column() {
                 Text(resolveSubReplyEmptyHint(this.subReplyInputMode, this.isFabAnchoredLeft()))
                   .fontSize(Tokens.fsFoot)
-                  .fontColor(Tokens.dim2)
+                  .fontColor(this.pal.dim2)
               }
               .width('100%')
               .padding({ top: 32, bottom: 24 })
@@ -480,7 +482,7 @@ export struct PlayerSubReplySheetView {
                         Text(PrefsStore.formatUpName(c.mid, c.uname))
                           .fontSize(Tokens.fsCaption)
                           .fontWeight(FontWeight.Medium)
-                          .fontColor(Tokens.dim)
+                          .fontColor(this.pal.dim)
                           .maxLines(1)
                           .textOverflow({ overflow: TextOverflow.Ellipsis })
                           .flexShrink(1)
@@ -496,7 +498,7 @@ export struct PlayerSubReplySheetView {
                             .fontColor('#FFFFFF')
                             .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
                             .borderRadius(4)
-                            .backgroundColor(Tokens.accent)
+                            .backgroundColor(this.pal.accent)
                             .margin({ left: 5 })
                             .flexShrink(0)
                         }
@@ -506,17 +508,17 @@ export struct PlayerSubReplySheetView {
                             .fontColor('#FFFFFF')
                             .padding({ left: 4, right: 4, top: 1, bottom: 1 })
                             .borderRadius(4)
-                            .backgroundColor(Tokens.levelBg)
+                            .backgroundColor(this.pal.levelBg)
                             .margin({ left: 5 })
                             .flexShrink(0)
                         }
                         if (c.upLiked === true) {
                           Text('UP赞过')
                             .fontSize(9.5)
-                            .fontColor(Tokens.accent)
+                            .fontColor(this.pal.accent)
                             .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                             .borderRadius(4)
-                            .backgroundColor(Tokens.accentSoft)
+                            .backgroundColor(this.pal.accentSoft)
                             .margin({ left: 5 })
                             .flexShrink(0)
                         }
@@ -531,10 +533,10 @@ export struct PlayerSubReplySheetView {
                           Text('定位回复')
                             .fontSize(9.5)
                             .fontWeight(FontWeight.Medium)
-                            .fontColor(Tokens.accent)
+                            .fontColor(this.pal.accent)
                             .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                             .borderRadius(4)
-                            .backgroundColor(Tokens.accentSoft)
+                            .backgroundColor(this.pal.accentSoft)
                             .margin({ left: 5 })
                             .flexShrink(0)
                         }
@@ -542,7 +544,7 @@ export struct PlayerSubReplySheetView {
                       .layoutWeight(1)
                       Text(Format.relativeTime(c.ctime) + (c.location !== '' ? (' · ' + c.location.replace('IP属地：', '')) : ''))
                         .fontSize(10.5)
-                        .fontColor(Tokens.dim2)
+                        .fontColor(this.pal.dim2)
                         .maxLines(1)
                         .flexShrink(0)
                     }
@@ -552,7 +554,7 @@ export struct PlayerSubReplySheetView {
                     RichEmoteText({
                       content: c.content,
                       fontSizeVal: Tokens.fsBody,
-                      fontColorVal: Tokens.fg,
+                      fontColorVal: this.pal.fg,
                       lineHeightVal: 20,
                       maxLinesVal: PrefsStore.settings().commentFoldLines > 0 && isLongCommentText(c.content) && !this.isExpanded('sub_' + c.rpid)
                         ? PrefsStore.settings().commentFoldLines : 0,
@@ -573,7 +575,7 @@ export struct PlayerSubReplySheetView {
                       Text(this.isExpanded('sub_' + c.rpid) ? '收起' : '展开全文')
                         .fontSize(11.5)
                         .fontWeight(FontWeight.Medium)
-                        .fontColor(Tokens.accent)
+                        .fontColor(this.pal.accent)
                         .padding({ top: 2, bottom: 2 })
                         .onClick(() => {
                           this.onToggleExpanded('sub_' + c.rpid);
@@ -605,7 +607,7 @@ export struct PlayerSubReplySheetView {
                         Row() {
                           SymbolGlyph(c.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
                             .fontSize(15.5)
-                            .fontColor([c.isDisliked === true ? Tokens.accent : Tokens.dim2])
+                            .fontColor([c.isDisliked === true ? this.pal.accent : this.pal.dim2])
                         }
                         .id('sub_dislike_btn_' + c.rpid)
                         .accessibilityText(c.isDisliked === true ? '取消点踩' : '点踩回复')
@@ -624,11 +626,11 @@ export struct PlayerSubReplySheetView {
                       Row({ space: 4 }) {
                         SymbolGlyph(c.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
                           .fontSize(15.5)
-                          .fontColor([c.isLiked ? Tokens.accent : Tokens.dim2])
+                          .fontColor([c.isLiked ? this.pal.accent : this.pal.dim2])
                         Text(c.likeCount > 0 ? Format.count(c.likeCount) : '赞')
                           .fontSize(12)
                           .fontWeight(c.isLiked ? FontWeight.Medium : FontWeight.Normal)
-                          .fontColor(c.isLiked ? Tokens.accent : Tokens.dim2)
+                          .fontColor(c.isLiked ? this.pal.accent : this.pal.dim2)
                       }
                       .id('sub_like_btn_' + c.rpid)
                       .accessibilityText(c.isLiked ? '取消点赞' : '点赞回复')
@@ -646,7 +648,7 @@ export struct PlayerSubReplySheetView {
                         Row() {
                           SymbolGlyph(c.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
                             .fontSize(15.5)
-                            .fontColor([c.isDisliked === true ? Tokens.accent : Tokens.dim2])
+                            .fontColor([c.isDisliked === true ? this.pal.accent : this.pal.dim2])
                         }
                         .id('sub_dislike_btn_' + c.rpid)
                         .accessibilityText(c.isDisliked === true ? '取消点踩' : '点踩回复')
@@ -664,10 +666,10 @@ export struct PlayerSubReplySheetView {
                       Row({ space: 4 }) {
                         SymbolGlyph($r('sys.symbol.message'))
                           .fontSize(14)
-                          .fontColor([Tokens.dim2])
+                          .fontColor([this.pal.dim2])
                         Text('回复')
                           .fontSize(12)
-                          .fontColor(Tokens.dim2)
+                          .fontColor(this.pal.dim2)
                       }
                       .id('sub_reply_btn_' + c.rpid)
                       .accessibilityText('回复该评论')
@@ -687,17 +689,17 @@ export struct PlayerSubReplySheetView {
                         Row({ space: 3 }) {
                           SymbolGlyph($r('sys.symbol.message'))
                             .fontSize(12)
-                            .fontColor([Tokens.accent])
+                            .fontColor([this.pal.accent])
                           Text('查看对话')
                             .fontSize(11.5)
                             .fontWeight(FontWeight.Medium)
-                            .fontColor(Tokens.accent)
+                            .fontColor(this.pal.accent)
                         }
                         .id('sub_view_dialog_btn_' + c.rpid)
                         .constraintSize({ minHeight: 32 })
                         .padding({ left: 9, right: 9, top: 5, bottom: 5 })
                         .borderRadius(Tokens.rPill)
-                        .backgroundColor(Tokens.accentSoft)
+                        .backgroundColor(this.pal.accentSoft)
                         .alignItems(VerticalAlign.Center)
                         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                         .onClick(() => {
@@ -715,7 +717,7 @@ export struct PlayerSubReplySheetView {
                         Stack({ alignContent: Alignment.Center }) {
                           SymbolGlyph($r('sys.symbol.nosign'))
                             .fontSize(13.5)
-                            .fontColor([Tokens.dim2])
+                            .fontColor([this.pal.dim2])
                         }
                         .id('sub_comment_block_btn_' + c.rpid)
                         .accessibilityText('拉黑该用户')
@@ -734,10 +736,10 @@ export struct PlayerSubReplySheetView {
                         Row({ space: 3 }) {
                           SymbolGlyph($r('sys.symbol.trash'))
                             .fontSize(13)
-                            .fontColor([Tokens.dim2])
+                            .fontColor([this.pal.dim2])
                           Text('删除')
                             .fontSize(11.5)
-                            .fontColor(Tokens.dim2)
+                            .fontColor(this.pal.dim2)
                         }
                         .id('sub_comment_delete_btn_' + c.rpid)
                         .constraintSize({ minHeight: this.subSpacing().secondaryActionMinHeight })
@@ -765,7 +767,7 @@ export struct PlayerSubReplySheetView {
                   top: this.subSpacing().padTop,
                   bottom: this.subSpacing().padBottom
                 })
-                .backgroundColor(this.highlightSubRpid !== '' && c.rpid === this.highlightSubRpid ? Tokens.accentSoft : Color.Transparent)
+                .backgroundColor(this.highlightSubRpid !== '' && c.rpid === this.highlightSubRpid ? this.pal.accentSoft : Color.Transparent)
                 .alignItems(VerticalAlign.Top)
                 .onGestureRecognizerJudgeBegin((_ev: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
                   if (!current.isBuiltIn() && current.getType() === GestureControl.GestureType.LONG_PRESS_GESTURE) {
@@ -794,9 +796,9 @@ export struct PlayerSubReplySheetView {
           ListItem() {
             Row() {
               if (this.subLoadingMore) {
-                LoadingProgress().width(18).height(18).color(Tokens.accent)
+                LoadingProgress().width(18).height(18).color(this.pal.accent)
               } else if (!this.subHasMore) {
-                Text('已显示全部回复').fontSize(11).fontColor(Tokens.dim2)
+                Text('已显示全部回复').fontSize(11).fontColor(this.pal.dim2)
               }
             }
             .width('100%')
@@ -830,7 +832,7 @@ export struct PlayerSubReplySheetView {
           Column() {
             if (this.subDialogLoading && this.subDialogReplies.length === 0) {
               Column() {
-                LoadingProgress().width(28).height(28).color(Tokens.accent)
+                LoadingProgress().width(28).height(28).color(this.pal.accent)
               }
               .layoutWeight(1)
               .width('100%')
@@ -839,7 +841,7 @@ export struct PlayerSubReplySheetView {
               Column({ space: 8 }) {
                 Text('暂未找到相关对话')
                   .fontSize(Tokens.fsFoot)
-                  .fontColor(Tokens.dim2)
+                  .fontColor(this.pal.dim2)
               }
               .layoutWeight(1)
               .width('100%')
@@ -852,21 +854,21 @@ export struct PlayerSubReplySheetView {
                       Row({ space: 6 }) {
                         SymbolGlyph($r('sys.symbol.message'))
                           .fontSize(12)
-                          .fontColor([Tokens.accent])
+                          .fontColor([this.pal.accent])
                         Text('所属楼层：@' + PrefsStore.formatUpName(this.subRoot.mid, this.subRoot.uname))
                           .fontSize(11.5)
-                          .fontColor(Tokens.dim)
+                          .fontColor(this.pal.dim)
                           .maxLines(1)
                           .textOverflow({ overflow: TextOverflow.Ellipsis })
                           .layoutWeight(1)
                         if (this.subDialogLoading) {
-                          LoadingProgress().width(14).height(14).color(Tokens.accent)
+                          LoadingProgress().width(14).height(14).color(this.pal.accent)
                         }
                       }
                       .width('100%')
                       .padding({ left: 12, right: 12, top: 8, bottom: 8 })
                       .borderRadius(Tokens.rMd)
-                      .backgroundColor(Tokens.surface2)
+                      .backgroundColor(this.pal.surface2)
                       .alignItems(VerticalAlign.Center)
                     }
                     .width('100%')
@@ -906,7 +908,7 @@ export struct PlayerSubReplySheetView {
                               .width(2)
                               .height(22)
                               .borderRadius(1)
-                              .backgroundColor(Tokens.lineSoft)
+                              .backgroundColor(this.pal.lineSoft)
                           }
                         }
                         .alignItems(HorizontalAlign.Center)
@@ -917,7 +919,7 @@ export struct PlayerSubReplySheetView {
                               Text(PrefsStore.formatUpName(dc.mid, dc.uname))
                                 .fontSize(Tokens.fsCaption)
                                 .fontWeight(FontWeight.Medium)
-                                .fontColor(Tokens.dim)
+                                .fontColor(this.pal.dim)
                                 .maxLines(1)
                                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                                 .flexShrink(1)
@@ -930,10 +932,10 @@ export struct PlayerSubReplySheetView {
                                 Text('楼主')
                                   .fontSize(9.5)
                                   .fontWeight(FontWeight.Bold)
-                                  .fontColor(Tokens.accent)
+                                  .fontColor(this.pal.accent)
                                   .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
                                   .borderRadius(4)
-                                  .backgroundColor(Tokens.accentSoft)
+                                  .backgroundColor(this.pal.accentSoft)
                                   .margin({ left: 5 })
                                   .flexShrink(0)
                               }
@@ -944,7 +946,7 @@ export struct PlayerSubReplySheetView {
                                   .fontColor('#FFFFFF')
                                   .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
                                   .borderRadius(4)
-                                  .backgroundColor(Tokens.accent)
+                                  .backgroundColor(this.pal.accent)
                                   .margin({ left: 5 })
                                   .flexShrink(0)
                               }
@@ -954,17 +956,17 @@ export struct PlayerSubReplySheetView {
                                   .fontColor('#FFFFFF')
                                   .padding({ left: 4, right: 4, top: 1, bottom: 1 })
                                   .borderRadius(4)
-                                  .backgroundColor(Tokens.levelBg)
+                                  .backgroundColor(this.pal.levelBg)
                                   .margin({ left: 5 })
                                   .flexShrink(0)
                               }
                               if (dc.upLiked === true) {
                                 Text('UP赞过')
                                   .fontSize(9.5)
-                                  .fontColor(Tokens.accent)
+                                  .fontColor(this.pal.accent)
                                   .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                                   .borderRadius(4)
-                                  .backgroundColor(Tokens.accentSoft)
+                                  .backgroundColor(this.pal.accentSoft)
                                   .margin({ left: 5 })
                                   .flexShrink(0)
                               }
@@ -979,10 +981,10 @@ export struct PlayerSubReplySheetView {
                                 Text('当前')
                                   .fontSize(9.5)
                                   .fontWeight(FontWeight.Medium)
-                                  .fontColor(Tokens.accent)
+                                  .fontColor(this.pal.accent)
                                   .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                                   .borderRadius(4)
-                                  .backgroundColor(Tokens.accentSoft)
+                                  .backgroundColor(this.pal.accentSoft)
                                   .margin({ left: 5 })
                                   .flexShrink(0)
                               }
@@ -990,7 +992,7 @@ export struct PlayerSubReplySheetView {
                             .layoutWeight(1)
                             Text(Format.relativeTime(dc.ctime) + (dc.location !== '' ? (' · ' + dc.location.replace('IP属地：', '')) : ''))
                               .fontSize(10.5)
-                              .fontColor(Tokens.dim2)
+                              .fontColor(this.pal.dim2)
                               .maxLines(1)
                               .flexShrink(0)
                           }
@@ -1000,7 +1002,7 @@ export struct PlayerSubReplySheetView {
                           RichEmoteText({
                             content: dc.content,
                             fontSizeVal: Tokens.fsBody,
-                            fontColorVal: Tokens.fg,
+                            fontColorVal: this.pal.fg,
                             lineHeightVal: 20,
                             maxLinesVal: PrefsStore.settings().commentFoldLines > 0 && isLongCommentText(dc.content) && !this.isExpanded('dlg_' + dc.rpid)
                               ? PrefsStore.settings().commentFoldLines : 0,
@@ -1033,7 +1035,7 @@ export struct PlayerSubReplySheetView {
                             Text(this.isExpanded('dlg_' + dc.rpid) ? '收起' : '展开全文')
                               .fontSize(11.5)
                               .fontWeight(FontWeight.Medium)
-                              .fontColor(Tokens.accent)
+                              .fontColor(this.pal.accent)
                               .padding({ top: 2, bottom: 2 })
                               .onClick(() => {
                                 this.onToggleExpanded('dlg_' + dc.rpid);
@@ -1053,7 +1055,7 @@ export struct PlayerSubReplySheetView {
                               Row() {
                                 SymbolGlyph(dc.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
                                   .fontSize(15.5)
-                                  .fontColor([dc.isDisliked === true ? Tokens.accent : Tokens.dim2])
+                                  .fontColor([dc.isDisliked === true ? this.pal.accent : this.pal.dim2])
                               }
                               .id('dlg_dislike_btn_' + dc.rpid)
                               .accessibilityText(dc.isDisliked === true ? '取消点踩' : '点踩对话')
@@ -1072,11 +1074,11 @@ export struct PlayerSubReplySheetView {
                             Row({ space: 4 }) {
                               SymbolGlyph(dc.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
                                 .fontSize(15.5)
-                                .fontColor([dc.isLiked ? Tokens.accent : Tokens.dim2])
+                                .fontColor([dc.isLiked ? this.pal.accent : this.pal.dim2])
                               Text(dc.likeCount > 0 ? Format.count(dc.likeCount) : '赞')
                                 .fontSize(12)
                                 .fontWeight(dc.isLiked ? FontWeight.Medium : FontWeight.Normal)
-                                .fontColor(dc.isLiked ? Tokens.accent : Tokens.dim2)
+                                .fontColor(dc.isLiked ? this.pal.accent : this.pal.dim2)
                             }
                             .id('dlg_like_btn_' + dc.rpid)
                             .accessibilityText(dc.isLiked ? '取消点赞' : '点赞对话')
@@ -1094,7 +1096,7 @@ export struct PlayerSubReplySheetView {
                               Row() {
                                 SymbolGlyph(dc.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
                                   .fontSize(15.5)
-                                  .fontColor([dc.isDisliked === true ? Tokens.accent : Tokens.dim2])
+                                  .fontColor([dc.isDisliked === true ? this.pal.accent : this.pal.dim2])
                               }
                               .id('dlg_dislike_btn_' + dc.rpid)
                               .accessibilityText(dc.isDisliked === true ? '取消点踩' : '点踩对话')
@@ -1112,10 +1114,10 @@ export struct PlayerSubReplySheetView {
                             Row({ space: 4 }) {
                               SymbolGlyph($r('sys.symbol.message'))
                                 .fontSize(14)
-                                .fontColor([Tokens.dim2])
+                                .fontColor([this.pal.dim2])
                               Text('回复')
                                 .fontSize(12)
-                                .fontColor(Tokens.dim2)
+                                .fontColor(this.pal.dim2)
                             }
                             .id('dlg_reply_btn_' + dc.rpid)
                             .accessibilityText('回复该对话')
@@ -1140,7 +1142,7 @@ export struct PlayerSubReplySheetView {
                               Stack({ alignContent: Alignment.Center }) {
                                 SymbolGlyph($r('sys.symbol.nosign'))
                                   .fontSize(13.5)
-                                  .fontColor([Tokens.dim2])
+                                  .fontColor([this.pal.dim2])
                               }
                               .id('dlg_comment_block_btn_' + dc.rpid)
                               .accessibilityText('拉黑该用户')
@@ -1159,10 +1161,10 @@ export struct PlayerSubReplySheetView {
                               Row({ space: 3 }) {
                                 SymbolGlyph($r('sys.symbol.trash'))
                                   .fontSize(13)
-                                  .fontColor([Tokens.dim2])
+                                  .fontColor([this.pal.dim2])
                                 Text('删除')
                                   .fontSize(11.5)
-                                  .fontColor(Tokens.dim2)
+                                  .fontColor(this.pal.dim2)
                               }
                               .id('dlg_comment_delete_btn_' + dc.rpid)
                               .constraintSize({ minHeight: this.dialogSpacing().secondaryActionMinHeight })
@@ -1190,7 +1192,7 @@ export struct PlayerSubReplySheetView {
                         top: this.dialogSpacing().padTop,
                         bottom: this.dialogSpacing().padBottom
                       })
-                      .backgroundColor(this.subDialogAnchorRpid !== '' && dc.rpid === this.subDialogAnchorRpid ? Tokens.accentSoft : Color.Transparent)
+                      .backgroundColor(this.subDialogAnchorRpid !== '' && dc.rpid === this.subDialogAnchorRpid ? this.pal.accentSoft : Color.Transparent)
                       .alignItems(VerticalAlign.Top)
                       .onGestureRecognizerJudgeBegin((_ev: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
                         if (!current.isBuiltIn() && current.getType() === GestureControl.GestureType.LONG_PRESS_GESTURE) {
@@ -1219,13 +1221,13 @@ export struct PlayerSubReplySheetView {
                 ListItem() {
                   Row() {
                     if (this.subDialogLoadingMore) {
-                      LoadingProgress().width(18).height(18).color(Tokens.accent)
+                      LoadingProgress().width(18).height(18).color(this.pal.accent)
                     } else if (!this.subDialogHasMore) {
                       Text(!BiliHttp.hasLoginCookie() && !PrefsStore.settings().guestFullComments && this.subDialogReplies.length >= 20
                         ? '登录后可加载更多历史对话'
                         : '已显示全部对话')
                         .fontSize(11)
-                        .fontColor(Tokens.dim2)
+                        .fontColor(this.pal.dim2)
                     }
                   }
                   .width('100%')
@@ -1310,13 +1312,13 @@ export struct PlayerSubReplySheetView {
         Row({ space: 8 }) {
           Text('正在回复 @' + PrefsStore.formatUpName(this.subReplyTarget.mid, this.subReplyTarget.uname))
             .fontSize(11.5)
-            .fontColor(Tokens.accent)
+            .fontColor(this.pal.accent)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1)
           Text('取消')
             .fontSize(11.5)
-            .fontColor(Tokens.dim2)
+            .fontColor(this.pal.dim2)
             .padding({ left: 4, right: 4, top: 2, bottom: 2 })
             .flexShrink(0)
             .onClick(() => {
@@ -1347,13 +1349,13 @@ export struct PlayerSubReplySheetView {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.face_smiling'))
             .fontSize(18)
-            .fontColor([this.subEmoteOpen ? Tokens.accent : Tokens.dim])
+            .fontColor([this.subEmoteOpen ? this.pal.accent : this.pal.dim])
         }
         .id('player_sub_reply_emote_btn')
         .width(36)
         .height(36)
         .borderRadius(18)
-        .backgroundColor(Tokens.surface2)
+        .backgroundColor(this.pal.surface2)
         .onClick(() => {
           if (!this.subEmoteOpen) {
             this.subInputCtrl.stopEditing();
@@ -1364,12 +1366,12 @@ export struct PlayerSubReplySheetView {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.picture_on_square'))
             .fontSize(17)
-            .fontColor([(this.subReplyPics.length > 0 || this.subReplyUploading) ? Tokens.accent : Tokens.dim])
+            .fontColor([(this.subReplyPics.length > 0 || this.subReplyUploading) ? this.pal.accent : this.pal.dim])
         }
         .width(36)
         .height(36)
         .borderRadius(18)
-        .backgroundColor(this.subReplyPics.length > 0 ? Tokens.accentSoft : Tokens.surface2)
+        .backgroundColor(this.subReplyPics.length > 0 ? this.pal.accentSoft : this.pal.surface2)
         .onClick(() => {
           this.onPickPics();
         })
@@ -1405,10 +1407,10 @@ export struct PlayerSubReplySheetView {
         Text('发送')
           .fontSize(Tokens.fsFoot)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.accentInk)
+          .fontColor(this.pal.accentInk)
           .padding({ left: 14, right: 14, top: 9, bottom: 9 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.accent)
+          .backgroundColor(this.pal.accent)
           .onClick(() => {
             this.onSubmit();
           })
@@ -1426,7 +1428,7 @@ export struct PlayerSubReplySheetView {
     .borderRadius(popup ? { topLeft: 20, topRight: 20, bottomLeft: 0, bottomRight: 0 } : 0)
     .backgroundColor(popup ? subReplyPopupCardBg(this.hdsOn, this.materialQuality) : Color.Transparent)
     .backgroundEffect(popup ? subReplyPopupCardEffect(this.hdsOn, this.themeDark, this.materialQuality, this.glassStrength) : undefined)
-    .border(popup ? subReplyPopupCardBorder(this.hdsOn, this.themeDark, this.materialQuality) : { width: { top: 0.5 }, color: Tokens.lineSoft })
+    .border(popup ? subReplyPopupCardBorder(this.hdsOn, this.themeDark, this.materialQuality) : { width: { top: 0.5 }, color: this.pal.lineSoft })
     .shadow(popup ? subReplyPopupCardShadow(this.themeDark) : undefined)
     .clip(popup)
     .onClick(() => {

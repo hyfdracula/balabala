@@ -1,7 +1,9 @@
 import { AvatarCache } from '../core/storage/AvatarCache';
 import { OfficialVerifyBadge } from './OfficialVerifyBadge';
 import { normalizeOfficialVerifyType } from './OfficialVerifyRules';
-import { Tokens } from './Tokens';
+import { StorageKeys } from './StorageKeys';
+import { currentThemePalette } from './ThemeAppearance';
+import { ThemePalette, Tokens } from './Tokens';
 
 /**
  * 带本地预取缓存加速的圆形头像组件：
@@ -16,6 +18,7 @@ export struct CachedAvatarImage {
   onTap?: () => void = undefined;
 
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @State private displaySrc: string = '';
   @State private isLocalUri: boolean = false;
   private reqSeq: number = 0;
@@ -100,7 +103,7 @@ export struct CachedAvatarImage {
             .height(this.avatarSize)
             .borderRadius(this.avatarSize / 2)
             .objectFit(ImageFit.Cover)
-            .backgroundColor(Tokens.surface2)
+            .backgroundColor(this.pal.surface2)
             .syncLoad(this.isLocalUri)
             .sourceSize({ width: 96, height: 96 })
             .onError(() => {
@@ -116,7 +119,7 @@ export struct CachedAvatarImage {
             .width(this.avatarSize)
             .height(this.avatarSize)
             .borderRadius(this.avatarSize / 2)
-            .backgroundColor(Tokens.surface2)
+            .backgroundColor(this.pal.surface2)
         }
         OfficialVerifyBadge({
           verifyType: this.normalizedVerify(),
@@ -138,7 +141,7 @@ export struct CachedAvatarImage {
         .height(this.avatarSize)
         .borderRadius(this.avatarSize / 2)
         .objectFit(ImageFit.Cover)
-        .backgroundColor(Tokens.surface2)
+        .backgroundColor(this.pal.surface2)
         .syncLoad(this.isLocalUri)
         .sourceSize({ width: 96, height: 96 })
         .flexShrink(0)
@@ -160,7 +163,7 @@ export struct CachedAvatarImage {
         .width(this.avatarSize)
         .height(this.avatarSize)
         .borderRadius(this.avatarSize / 2)
-        .backgroundColor(Tokens.surface2)
+        .backgroundColor(this.pal.surface2)
         .flexShrink(0)
         .onClick(() => {
           if (this.onTap !== undefined) {

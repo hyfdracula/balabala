@@ -17,8 +17,9 @@ import { CommentImageStrip } from './CommentPicHelper';
 import { Format } from './Format';
 import { Haptics } from './Haptics';
 import { CommentTimestampBar, RichEmoteText } from './RichEmoteText';
+import { currentThemePalette } from './ThemeAppearance';
 import { Toast } from './Toast';
-import { Tokens } from './Tokens';
+import { ThemePalette, Tokens } from './Tokens';
 import { CommentItem, CommentJumpLink } from './Types';
 
 const DEFAULT_EMPTY_ROOT: CommentItem = {
@@ -69,6 +70,7 @@ export struct SubReplyRootBlock {
   onReplyRoot?: (c: CommentItem) => void;
 
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('hdsGlass') hdsOn: boolean = true;
   @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
@@ -104,23 +106,23 @@ export struct SubReplyRootBlock {
 
   private dividerBandColor(): string {
     if (this.isGlassSurface()) {
-      return this.themeDark ? '#42000000' : '#140F172A';
+      return this.pal.isDark ? '#42000000' : '#140F172A';
     }
-    return this.themeDark ? Tokens.bg : Tokens.bgEl;
+    return this.pal.isDark ? this.pal.bg : this.pal.bgEl;
   }
 
   private dividerHairlineColor(): string {
     if (this.isGlassSurface()) {
-      return this.themeDark ? '#24FFFFFF' : '#1A0F172A';
+      return this.pal.isDark ? '#24FFFFFF' : '#1A0F172A';
     }
-    return Tokens.line;
+    return this.pal.line;
   }
 
   private sectionSoftLineColor(): string {
     if (this.isGlassSurface()) {
-      return this.themeDark ? '#1FFFFFFF' : '#140F172A';
+      return this.pal.isDark ? '#1FFFFFFF' : '#140F172A';
     }
-    return Tokens.lineSoft;
+    return this.pal.lineSoft;
   }
 
   build() {
@@ -142,12 +144,12 @@ export struct SubReplyRootBlock {
           Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph($r('sys.symbol.person_fill'))
               .fontSize(16)
-              .fontColor([Tokens.dim2])
+              .fontColor([this.pal.dim2])
           }
           .width(this.spacingMetrics().avatarSize)
           .height(this.spacingMetrics().avatarSize)
           .borderRadius(this.spacingMetrics().avatarSize / 2)
-          .backgroundColor(Tokens.surface2)
+          .backgroundColor(this.pal.surface2)
           .onClick(() => {
             if (this.root.mid > 0 && this.onOpenUpSpace !== undefined) {
               this.onOpenUpSpace(this.root);
@@ -161,7 +163,7 @@ export struct SubReplyRootBlock {
               Text(PrefsStore.formatUpName(this.root.mid, this.root.uname))
                 .fontSize(Tokens.fsCaption)
                 .fontWeight(FontWeight.Bold)
-                .fontColor(Tokens.fg)
+                .fontColor(this.pal.fg)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .flexShrink(1)
@@ -197,7 +199,7 @@ export struct SubReplyRootBlock {
                   .fontColor('#FFFFFF')
                   .padding({ left: 4, right: 4, top: 1, bottom: 1 })
                   .borderRadius(4)
-                  .backgroundColor(Tokens.levelBg)
+                  .backgroundColor(this.pal.levelBg)
                   .margin({ left: 5 })
                   .flexShrink(0)
               }
@@ -227,7 +229,7 @@ export struct SubReplyRootBlock {
                 (this.root.ctime > 0 && this.root.location !== '' ? ' · ' : '') +
                 (this.root.location !== '' ? this.root.location.replace('IP属地：', '') : ''))
                 .fontSize(10.5)
-                .fontColor(Tokens.dim2)
+                .fontColor(this.pal.dim2)
                 .maxLines(1)
                 .flexShrink(0)
             }
@@ -238,7 +240,7 @@ export struct SubReplyRootBlock {
           RichEmoteText({
             content: this.root.content,
             fontSizeVal: Tokens.fsBody,
-            fontColorVal: Tokens.fg,
+            fontColorVal: this.pal.fg,
             lineHeightVal: 20,
             maxLinesVal: 0,
             enableLinks: true,
@@ -282,7 +284,7 @@ export struct SubReplyRootBlock {
                 Row() {
                   SymbolGlyph(this.root.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
                     .fontSize(15.5)
-                    .fontColor([this.root.isDisliked === true ? this.accentColor() : Tokens.dim2])
+                    .fontColor([this.root.isDisliked === true ? this.accentColor() : this.pal.dim2])
                 }
                 .id('sub_root_dislike_btn')
                 .accessibilityText(this.root.isDisliked === true ? '取消点踩楼主评论' : '点踩楼主评论')
@@ -304,11 +306,11 @@ export struct SubReplyRootBlock {
                 Row({ space: 4 }) {
                   SymbolGlyph(this.root.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
                     .fontSize(15.5)
-                    .fontColor([this.root.isLiked ? this.accentColor() : Tokens.dim2])
+                    .fontColor([this.root.isLiked ? this.accentColor() : this.pal.dim2])
                   Text(this.root.likeCount > 0 ? Format.count(this.root.likeCount) : '赞')
                     .fontSize(12)
                     .fontWeight(this.root.isLiked ? FontWeight.Medium : FontWeight.Normal)
-                    .fontColor(this.root.isLiked ? this.accentColor() : Tokens.dim2)
+                    .fontColor(this.root.isLiked ? this.accentColor() : this.pal.dim2)
                     .maxLines(1)
                 }
                 .id('sub_root_like_btn')
@@ -328,10 +330,10 @@ export struct SubReplyRootBlock {
                 Row({ space: 3 }) {
                   SymbolGlyph(this.root.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
                     .fontSize(13)
-                    .fontColor([this.root.isLiked ? this.accentColor() : Tokens.dim2])
+                    .fontColor([this.root.isLiked ? this.accentColor() : this.pal.dim2])
                   Text(Format.count(this.root.likeCount))
                     .fontSize(11.5)
-                    .fontColor(this.root.isLiked ? this.accentColor() : Tokens.dim2)
+                    .fontColor(this.root.isLiked ? this.accentColor() : this.pal.dim2)
                 }
                 .alignItems(VerticalAlign.Center)
               }
@@ -340,7 +342,7 @@ export struct SubReplyRootBlock {
                 Row() {
                   SymbolGlyph(this.root.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
                     .fontSize(15.5)
-                    .fontColor([this.root.isDisliked === true ? this.accentColor() : Tokens.dim2])
+                    .fontColor([this.root.isDisliked === true ? this.accentColor() : this.pal.dim2])
                 }
                 .id('sub_root_dislike_btn')
                 .accessibilityText(this.root.isDisliked === true ? '取消点踩楼主评论' : '点踩楼主评论')
@@ -361,10 +363,10 @@ export struct SubReplyRootBlock {
                 Row({ space: 4 }) {
                   SymbolGlyph($r('sys.symbol.message'))
                     .fontSize(14)
-                    .fontColor([Tokens.dim2])
+                    .fontColor([this.pal.dim2])
                   Text('回复')
                     .fontSize(12)
-                    .fontColor(Tokens.dim2)
+                    .fontColor(this.pal.dim2)
                 }
                 .id('sub_root_reply_btn')
                 .accessibilityText('回复楼主评论')
@@ -398,10 +400,10 @@ export struct SubReplyRootBlock {
                 Row({ space: 3 }) {
                   SymbolGlyph($r('sys.symbol.trash'))
                     .fontSize(13)
-                    .fontColor([Tokens.dim2])
+                    .fontColor([this.pal.dim2])
                   Text('删除')
                     .fontSize(11.5)
-                    .fontColor(Tokens.dim2)
+                    .fontColor(this.pal.dim2)
                 }
                 .id('sub_root_delete_btn')
                 .constraintSize({ minHeight: this.spacingMetrics().deleteMinHeight })
@@ -475,7 +477,7 @@ export struct SubReplyRootBlock {
         Text(this.replyCount > 0 ? ('相关回复共 ' + this.replyCount + ' 条') : '相关回复')
           .fontSize(12.5)
           .fontWeight(FontWeight.Bold)
-          .fontColor(Tokens.fg)
+          .fontColor(this.pal.fg)
       }
       .width('100%')
       .padding({

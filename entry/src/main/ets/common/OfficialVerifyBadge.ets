@@ -7,7 +7,9 @@ import {
   officialVerifyA11yLabel,
   resolveOfficialBadgeMetrics
 } from './OfficialVerifyRules';
-import { Tokens } from './Tokens';
+import { StorageKeys } from './StorageKeys';
+import { currentThemePalette } from './ThemeAppearance';
+import { ThemePalette, Tokens } from './Tokens';
 
 /**
  * B 站官方认证头像角标（黄闪电=个人认证，蓝闪电=机构认证）：
@@ -76,6 +78,7 @@ export struct VerifiedAvatarView {
   onImgError?: () => void = undefined;
 
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
 
   private normalizedVerify(): number {
     return normalizeOfficialVerifyType(this.officialVerify);
@@ -90,7 +93,7 @@ export struct VerifiedAvatarView {
           .height(this.avatarSize)
           .borderRadius(this.avatarSize / 2)
           .objectFit(ImageFit.Cover)
-          .backgroundColor(this.onDarkSurface ? '#33FFFFFF' : Tokens.surface2)
+          .backgroundColor(this.onDarkSurface ? '#33FFFFFF' : this.pal.surface2)
           .border(this.ringWidth > 0 ? { width: this.ringWidth, color: this.ringColor !== '' ? this.ringColor : '#CCFFFFFF' } : { width: 0 })
           .onError(() => {
             if (this.onImgError !== undefined) {
@@ -101,12 +104,12 @@ export struct VerifiedAvatarView {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.person_fill'))
             .fontSize(Math.max(12, Math.round(this.avatarSize * 0.48)))
-            .fontColor([this.onDarkSurface ? '#CCFFFFFF' : Tokens.dim2])
+            .fontColor([this.onDarkSurface ? '#CCFFFFFF' : this.pal.dim2])
         }
         .width(this.avatarSize)
         .height(this.avatarSize)
         .borderRadius(this.avatarSize / 2)
-        .backgroundColor(this.onDarkSurface ? '#33FFFFFF' : Tokens.surface2)
+        .backgroundColor(this.onDarkSurface ? '#33FFFFFF' : this.pal.surface2)
         .border(this.ringWidth > 0 ? { width: this.ringWidth, color: this.ringColor !== '' ? this.ringColor : '#CCFFFFFF' } : { width: 0 })
       }
 
@@ -156,6 +159,7 @@ export struct OfficialVerifyInlineRow {
   @Prop rowId: string = '';
 
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
 
   private displayText(): string {
     return formatOfficialVerifyLine(this.verifyType, this.title, this.desc);
@@ -181,7 +185,7 @@ export struct OfficialVerifyInlineRow {
           .fontSize(Tokens.fsCaption)
           .maxFontScale(1.2)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.fg)
+          .fontColor(this.pal.fg)
           .lineHeight(18)
           .maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })

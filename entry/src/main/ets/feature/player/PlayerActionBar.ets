@@ -4,7 +4,8 @@ import { Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
-import { Tokens } from '../../common/Tokens';
+import { currentThemePalette } from '../../common/ThemeAppearance';
+import { ThemePalette, Tokens } from '../../common/Tokens';
 import {
   formatWatchLaterAccessibility,
   formatWatchLaterActionLabel
@@ -103,6 +104,7 @@ export struct PlayerActionBarView {
   onAddWatchLater: () => void = () => {};
 
   @StorageLink(StorageKeys.THEME_DARK) themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink(StorageKeys.ACCENT_REV) accentRev: number = 0;
   @StorageLink(StorageKeys.HDS_ON) hdsOn: boolean = true;
   @StorageLink(StorageKeys.PLAYER_ACTION_BAR_KEY) actionBarKey: string = '';
@@ -151,20 +153,20 @@ export struct PlayerActionBarView {
 
   private tileBg(charging: boolean, plan: PlayerActionBarLayoutPlan): ResourceColor {
     if (charging) {
-      return Tokens.accentSoft;
+      return this.pal.accentSoft;
     }
     if (plan.distinctTileBg) {
-      return this.embeddedInSheet ? Tokens.surface : Tokens.surface2;
+      return this.embeddedInSheet ? this.pal.surface : this.pal.surface2;
     }
     return Color.Transparent;
   }
 
   private tileBorder(charging: boolean, plan: PlayerActionBarLayoutPlan): BorderOptions {
     if (charging) {
-      return { width: 0.8, color: Tokens.accent };
+      return { width: 0.8, color: this.pal.accent };
     }
     if (plan.distinctTileBg) {
-      return { width: 0.5, color: Tokens.lineSoft };
+      return { width: 0.5, color: this.pal.lineSoft };
     }
     return { width: 0, color: Color.Transparent };
   }
@@ -204,20 +206,20 @@ export struct PlayerActionBarView {
       SymbolGlyph(this.liked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
         .fontSize(this.activePlan().iconSizeVp)
         .maxFontScale(1.15)
-        .fontColor([(this.liked || this.isLikeCharging()) ? Tokens.accent : Tokens.fg])
+        .fontColor([(this.liked || this.isLikeCharging()) ? this.pal.accent : this.pal.fg])
         .symbolEffect(Motion.replaceEffect(), this.liked ? 1 : 0)
       Text(this.isLikeCharging() ? '三连充能...' : (this.likeCount > 0 ? Format.count(this.likeCount) : '点赞'))
         .fontSize(this.activePlan().labelFontVp)
         .maxFontScale(1.15)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .fontColor((this.liked || this.isLikeCharging()) ? Tokens.accent : Tokens.dim)
+        .fontColor((this.liked || this.isLikeCharging()) ? this.pal.accent : this.pal.dim)
         .contentTransition((this.isLikeCharging() || this.previewMode) ? undefined : Motion.numTransitionIfPos(this.likeCount))
     } else if (id === ACTION_BAR_COIN) {
       SymbolGlyph($r('sys.symbol.coins_circle'))
         .fontSize(this.activePlan().iconSizeVp)
         .maxFontScale(1.15)
-        .fontColor([(this.coined || this.coinCharging) ? Tokens.accent : Tokens.fg])
+        .fontColor([(this.coined || this.coinCharging) ? this.pal.accent : this.pal.fg])
         .symbolEffect(Motion.replaceEffect(), this.coined ? 1 : 0)
       Text(this.coinCharging
         ? '长按投币...'
@@ -228,53 +230,53 @@ export struct PlayerActionBarView {
         .maxFontScale(1.15)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .fontColor((this.coined || this.coinCharging) ? Tokens.accent : Tokens.dim)
+        .fontColor((this.coined || this.coinCharging) ? this.pal.accent : this.pal.dim)
     } else if (id === ACTION_BAR_FAV) {
       SymbolGlyph(this.faved ? $r('sys.symbol.star_fill') : $r('sys.symbol.star'))
         .fontSize(this.activePlan().iconSizeVp)
         .maxFontScale(1.15)
-        .fontColor([this.faved ? Tokens.accent : Tokens.fg])
+        .fontColor([this.faved ? this.pal.accent : this.pal.fg])
         .symbolEffect(Motion.replaceEffect(), this.faved ? 1 : 0)
       Text(this.faved ? '已收藏' : (this.favoriteCount > 0 ? Format.count(this.favoriteCount) : '收藏'))
         .fontSize(this.activePlan().labelFontVp)
         .maxFontScale(1.15)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .fontColor(this.faved ? Tokens.accent : Tokens.dim)
+        .fontColor(this.faved ? this.pal.accent : this.pal.dim)
     } else if (id === ACTION_BAR_TRIPLE) {
       SymbolGlyph($r('sys.symbol.bolt_fill'))
         .fontSize(this.activePlan().iconSizeVp)
         .maxFontScale(1.15)
-        .fontColor([(this.isTripleBtnCharging() || (this.liked && this.coined && this.faved)) ? Tokens.accent : Tokens.fg])
+        .fontColor([(this.isTripleBtnCharging() || (this.liked && this.coined && this.faved)) ? this.pal.accent : this.pal.fg])
       Text(this.isTripleBtnCharging()
         ? '长按三连...'
         : (this.activeConfig().tripleLongPressOnly ? '长按三连' : '三连'))
         .fontSize(this.activePlan().labelFontVp)
         .maxFontScale(1.15)
-        .fontColor((this.isTripleBtnCharging() || (this.liked && this.coined && this.faved)) ? Tokens.accent : Tokens.dim)
+        .fontColor((this.isTripleBtnCharging() || (this.liked && this.coined && this.faved)) ? this.pal.accent : this.pal.dim)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
     } else if (id === ACTION_BAR_SHARE) {
       SymbolGlyph($r('sys.symbol.arrowshape_turn_up_right'))
         .fontSize(this.activePlan().iconSizeVp)
         .maxFontScale(1.15)
-        .fontColor([Tokens.fg])
+        .fontColor([this.pal.fg])
       Text(this.shareCount > 0 ? Format.count(this.shareCount) : '转发')
         .fontSize(this.activePlan().labelFontVp)
         .maxFontScale(1.15)
-        .fontColor(Tokens.dim)
+        .fontColor(this.pal.dim)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
     } else {
       SymbolGlyph(this.watchLater ? $r('sys.symbol.clock_fill') : $r('sys.symbol.clock'))
         .fontSize(this.activePlan().iconSizeVp)
         .maxFontScale(1.15)
-        .fontColor([this.watchLater ? Tokens.accent : Tokens.fg])
+        .fontColor([this.watchLater ? this.pal.accent : this.pal.fg])
         .symbolEffect(Motion.replaceEffect(), this.watchLater ? 1 : 0)
       Text(formatWatchLaterActionLabel(this.watchLater, this.activePlan().useShortLabels))
         .fontSize(this.activePlan().labelFontVp)
         .maxFontScale(1.15)
-        .fontColor(this.watchLater ? Tokens.accent : Tokens.dim)
+        .fontColor(this.watchLater ? this.pal.accent : this.pal.dim)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
     }
@@ -454,8 +456,8 @@ export struct PlayerActionBarView {
         bottom: this.activePlan().outerPadVVp
       })
       .borderRadius(Tokens.rCard)
-      .backgroundColor(this.embeddedInSheet ? Tokens.surface2 : Mat.cardBg(this.hdsOn))
-      .border(this.embeddedInSheet ? { width: 0.5, color: Tokens.lineSoft } : Mat.cardBorder(this.hdsOn))
+      .backgroundColor(this.embeddedInSheet ? this.pal.surface2 : Mat.cardBg(this.hdsOn, this.pal))
+      .border(this.embeddedInSheet ? { width: 0.5, color: this.pal.lineSoft } : Mat.cardBorder(this.hdsOn, this.pal))
       .onAreaChange((_oldArea: Area, newArea: Area) => {
         if (this.previewMode) {
           return;
@@ -482,6 +484,7 @@ export struct PlayerActionBarCustomizeContent {
   onOpenMoreSettings: () => void = () => {};
 
   @StorageLink(StorageKeys.THEME_DARK) themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink(StorageKeys.ACCENT_REV) accentRev: number = 0;
   @StorageLink(StorageKeys.WIN_HEIGHT_VP) winHeightVp: number = 800;
   @StorageLink(StorageKeys.PLAYER_ACTION_BAR_KEY) @Watch('syncFromStore') actionBarKey: string = '';
@@ -598,13 +601,13 @@ export struct PlayerActionBarCustomizeContent {
         Text('实时效果预览')
           .fontSize(Tokens.fsCaption)
           .fontWeight(FontWeight.Bold)
-          .fontColor(Tokens.fg)
+          .fontColor(this.pal.fg)
         Text(this.cfg.items.length > 0
           ? ('单键约 ' + Math.round(this.previewPlan().estimatedItemWidthVp) + 'vp · 间隔 ' + this.previewPlan().colGapVp + 'vp' +
             (this.previewPlan().autoWrapped ? '（窄屏已自动双行）' : ''))
           : '当前已隐藏全部互动按钮')
           .fontSize(10.5)
-          .fontColor(Tokens.dim2)
+          .fontColor(this.pal.dim2)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
@@ -613,10 +616,10 @@ export struct PlayerActionBarCustomizeContent {
           .id('action_bar_preview_width_toggle')
           .fontSize(10.5)
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.previewNarrowMode ? Tokens.accent : Tokens.dim)
+          .fontColor(this.previewNarrowMode ? this.pal.accent : this.pal.dim)
           .padding({ left: 8, right: 8, top: 3, bottom: 3 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(this.previewNarrowMode ? Tokens.accentSoft : Tokens.surface2)
+          .backgroundColor(this.previewNarrowMode ? this.pal.accentSoft : this.pal.surface2)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
           .onClick(() => {
             Haptics.tick();
@@ -630,16 +633,16 @@ export struct PlayerActionBarCustomizeContent {
         Row({ space: 6 }) {
           SymbolGlyph($r('sys.symbol.eye_slash'))
             .fontSize(15)
-            .fontColor([Tokens.dim2])
+            .fontColor([this.pal.dim2])
           Text('已隐藏全部按钮，详情页将收起此横栏；可在下方随时重新开启')
             .fontSize(11.5)
-            .fontColor(Tokens.dim2)
+            .fontColor(this.pal.dim2)
             .layoutWeight(1)
         }
         .width('100%')
         .padding({ left: 12, right: 12, top: 14, bottom: 14 })
         .borderRadius(Tokens.rCard)
-        .backgroundColor(Tokens.surface2)
+        .backgroundColor(this.pal.surface2)
         .alignItems(VerticalAlign.Center)
       } else {
         Row() {
@@ -670,8 +673,8 @@ export struct PlayerActionBarCustomizeContent {
     .width('100%')
     .padding({ left: 12, right: 12, top: 10, bottom: 10 })
     .borderRadius(Tokens.rLg)
-    .backgroundColor(Mat.cardBg(this.hdsOn))
-    .border(Mat.cardBorder(this.hdsOn))
+    .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+    .border(Mat.cardBorder(this.hdsOn, this.pal))
   }
 
   @Builder
@@ -682,7 +685,7 @@ export struct PlayerActionBarCustomizeContent {
         Text('一键三连防误触')
           .fontSize(Tokens.fsCaption)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.dim2)
+          .fontColor(this.pal.dim2)
           .padding({ left: 2 })
 
         Column() {
@@ -716,8 +719,8 @@ export struct PlayerActionBarCustomizeContent {
         }
         .width('100%')
         .borderRadius(Tokens.rLg)
-        .backgroundColor(Mat.cardBg(this.hdsOn))
-        .border(Mat.cardBorder(this.hdsOn))
+        .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+        .border(Mat.cardBorder(this.hdsOn, this.pal))
         .clip(true)
       }
       .width('100%')
@@ -728,7 +731,7 @@ export struct PlayerActionBarCustomizeContent {
         Text('快捷防误触方案')
           .fontSize(Tokens.fsCaption)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.dim2)
+          .fontColor(this.pal.dim2)
           .padding({ left: 2 })
 
         Column({ space: 8 }) {
@@ -753,7 +756,7 @@ export struct PlayerActionBarCustomizeContent {
         Text('布局间距与排布')
           .fontSize(Tokens.fsCaption)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.dim2)
+          .fontColor(this.pal.dim2)
           .padding({ left: 2 })
 
         Column({ space: 8 }) {
@@ -763,11 +766,11 @@ export struct PlayerActionBarCustomizeContent {
                 .id('action_bar_spacing_' + mode)
                 .fontSize(12)
                 .fontWeight(this.cfg.spacing === mode ? FontWeight.Bold : FontWeight.Medium)
-                .fontColor(this.cfg.spacing === mode ? Tokens.accentInk : Tokens.fg)
+                .fontColor(this.cfg.spacing === mode ? this.pal.accentInk : this.pal.fg)
                 .padding({ left: 12, right: 12, top: 6.5, bottom: 6.5 })
                 .margin({ right: 8, bottom: 6 })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(this.cfg.spacing === mode ? Tokens.accent : Tokens.surface2)
+                .backgroundColor(this.cfg.spacing === mode ? this.pal.accent : this.pal.surface2)
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                 .onClick(() => {
                   Haptics.tick();
@@ -781,15 +784,15 @@ export struct PlayerActionBarCustomizeContent {
 
           Text(playerActionBarSpacingDesc(this.cfg.spacing))
             .fontSize(11.5)
-            .fontColor(Tokens.dim2)
+            .fontColor(this.pal.dim2)
             .lineHeight(16.5)
             .width('100%')
         }
         .width('100%')
         .padding({ left: 12, right: 12, top: 10, bottom: 10 })
         .borderRadius(Tokens.rLg)
-        .backgroundColor(Mat.cardBg(this.hdsOn))
-        .border(Mat.cardBorder(this.hdsOn))
+        .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+        .border(Mat.cardBorder(this.hdsOn, this.pal))
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start)
@@ -800,12 +803,12 @@ export struct PlayerActionBarCustomizeContent {
           Text('按钮显示项与顺序')
             .fontSize(Tokens.fsCaption)
             .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.dim2)
+            .fontColor(this.pal.dim2)
             .padding({ left: 2 })
           Blank()
           Text('已启用 ' + this.cfg.items.length + ' / ' + ALL_PLAYER_ACTION_BAR_ITEMS.length)
             .fontSize(11)
-            .fontColor(Tokens.dim2)
+            .fontColor(this.pal.dim2)
         }
         .width('100%')
 
@@ -838,8 +841,8 @@ export struct PlayerActionBarCustomizeContent {
         }
         .width('100%')
         .borderRadius(Tokens.rLg)
-        .backgroundColor(Mat.cardBg(this.hdsOn))
-        .border(Mat.cardBorder(this.hdsOn))
+        .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+        .border(Mat.cardBorder(this.hdsOn, this.pal))
         .clip(true)
       }
       .width('100%')
@@ -849,20 +852,20 @@ export struct PlayerActionBarCustomizeContent {
         Row({ space: 6 }) {
           SymbolGlyph($r('sys.symbol.slider_horizontal_2'))
             .fontSize(15)
-            .fontColor([Tokens.dim])
+            .fontColor([this.pal.dim])
           Text('前往「播放设置」查看更多详情页与信息面板配置')
             .fontSize(Tokens.fsCaption)
-            .fontColor(Tokens.dim)
+            .fontColor(this.pal.dim)
             .layoutWeight(1)
           SymbolGlyph($r('sys.symbol.chevron_right'))
             .fontSize(13)
-            .fontColor([Tokens.dim2])
+            .fontColor([this.pal.dim2])
         }
         .id('action_bar_custom_more_settings_btn')
         .width('100%')
         .padding({ left: 14, right: 12, top: 12, bottom: 12 })
         .borderRadius(Tokens.rCard)
-        .backgroundColor(Tokens.surface2)
+        .backgroundColor(this.pal.surface2)
         .alignItems(VerticalAlign.Center)
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
         .onClick(() => {
@@ -883,13 +886,13 @@ export struct PlayerActionBarCustomizeContent {
         Text(buildPlayerActionBarPreset(pid).title)
           .fontSize(12.5)
           .fontWeight(detectPlayerActionBarPreset(this.cfg) === pid ? FontWeight.Bold : FontWeight.Medium)
-          .fontColor(detectPlayerActionBarPreset(this.cfg) === pid ? Tokens.accent : Tokens.fg)
+          .fontColor(detectPlayerActionBarPreset(this.cfg) === pid ? this.pal.accent : this.pal.fg)
           .maxLines(1)
           .layoutWeight(1)
         if (detectPlayerActionBarPreset(this.cfg) === pid) {
           SymbolGlyph($r('sys.symbol.checkmark'))
             .fontSize(12.5)
-            .fontColor([Tokens.accent])
+            .fontColor([this.pal.accent])
         }
       }
       .width('100%')
@@ -897,7 +900,7 @@ export struct PlayerActionBarCustomizeContent {
 
       Text(buildPlayerActionBarPreset(pid).desc)
         .fontSize(10.5)
-        .fontColor(Tokens.dim2)
+        .fontColor(this.pal.dim2)
         .lineHeight(14.5)
         .maxLines(2)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -907,10 +910,10 @@ export struct PlayerActionBarCustomizeContent {
     .layoutWeight(1)
     .padding({ left: 11, right: 10, top: 9, bottom: 9 })
     .borderRadius(Tokens.rMd)
-    .backgroundColor(detectPlayerActionBarPreset(this.cfg) === pid ? Tokens.accentSoft : Mat.cardBg(this.hdsOn))
+    .backgroundColor(detectPlayerActionBarPreset(this.cfg) === pid ? this.pal.accentSoft : Mat.cardBg(this.hdsOn, this.pal))
     .border({
       width: detectPlayerActionBarPreset(this.cfg) === pid ? 1 : 0.5,
-      color: detectPlayerActionBarPreset(this.cfg) === pid ? Tokens.accent : Tokens.lineSoft
+      color: detectPlayerActionBarPreset(this.cfg) === pid ? this.pal.accent : this.pal.lineSoft
     })
     .alignItems(HorizontalAlign.Start)
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
@@ -926,10 +929,10 @@ export struct PlayerActionBarCustomizeContent {
           Text('自定义三连互动栏')
             .fontSize(Tokens.fsTitle)
             .fontWeight(FontWeight.Bold)
-            .fontColor(Tokens.fg)
+            .fontColor(this.pal.fg)
           Text('增减按钮、调整顺序与间距，支持竖屏、小窗、分栏与工具箱同步生效')
             .fontSize(11)
-            .fontColor(Tokens.dim2)
+            .fontColor(this.pal.dim2)
             .maxLines(2)
         }
         .alignItems(HorizontalAlign.Start)
@@ -939,10 +942,10 @@ export struct PlayerActionBarCustomizeContent {
           .id('action_bar_custom_reset_btn')
           .fontSize(Tokens.fsCaption)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.accent)
+          .fontColor(this.pal.accent)
           .padding({ left: 10, right: 10, top: 6, bottom: 6 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.accentSoft)
+          .backgroundColor(this.pal.accentSoft)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
           .onClick(() => {
             this.resetDefault();

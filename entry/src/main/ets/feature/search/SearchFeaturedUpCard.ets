@@ -1,6 +1,8 @@
 import { Format } from '../../common/Format';
 import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
-import { Tokens } from '../../common/Tokens';
+import { StorageKeys } from '../../common/StorageKeys';
+import { currentThemePalette } from '../../common/ThemeAppearance';
+import { ThemePalette, Tokens } from '../../common/Tokens';
 import { SearchUpItem } from '../../common/Types';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { resolveFeaturedUpSubtitle } from './SearchFeaturedUpRules';
@@ -34,44 +36,43 @@ export struct SearchFeaturedUpCard {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
 
   private accentColor(): string {
-    return (this.themeDark || this.accentRev >= 0) ? Tokens.accent : Tokens.accent;
+    return this.pal.accent;
   }
 
   private accentSoftColor(): string {
-    return (this.themeDark || this.accentRev >= 0) ? Tokens.accentSoft : Tokens.accentSoft;
+    return this.pal.accentSoft;
   }
 
   private cardBgColor(): string {
-    return (this.themeDark || this.pureBlackDark || this.accentRev >= 0)
-      ? Tokens.accentTintCard
-      : Tokens.accentTintCard;
+    return this.pal.accentTintCard;
   }
 
   private cardBorderColor(): string {
-    return (this.themeDark || this.accentRev >= 0) ? Tokens.accentTintBorder : Tokens.accentTintBorder;
+    return this.pal.accentTintBorder;
   }
 
   private fgColor(): string {
-    return (this.themeDark || this.pureBlackDark) ? Tokens.fg : Tokens.fg;
+    return this.pal.fg;
   }
 
   private dimColor(): string {
-    return (this.themeDark || this.pureBlackDark) ? Tokens.dim : Tokens.dim;
+    return this.pal.dim;
   }
 
   private dim2Color(): string {
-    return (this.themeDark || this.pureBlackDark) ? Tokens.dim2 : Tokens.dim2;
+    return this.pal.dim2;
   }
 
   private surface2Color(): string {
-    return (this.themeDark || this.pureBlackDark) ? Tokens.surface2 : Tokens.surface2;
+    return this.pal.surface2;
   }
 
   private lineSoftColor(): string {
-    return (this.themeDark || this.pureBlackDark) ? Tokens.lineSoft : Tokens.lineSoft;
+    return this.pal.lineSoft;
   }
 
   private displayUpName(): string {
@@ -204,7 +205,7 @@ export struct SearchFeaturedUpCard {
               .maxFontScale(1.15)
               .maxLines(1)
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.isFollowed ? this.dimColor() : Tokens.accentInk)
+              .fontColor(this.isFollowed ? this.dimColor() : this.pal.accentInk)
               .padding({ left: 12, right: 12, top: 6.5, bottom: 6.5 })
               .borderRadius(Tokens.rPill)
               .backgroundColor(this.isFollowed ? this.surface2Color() : this.accentColor())

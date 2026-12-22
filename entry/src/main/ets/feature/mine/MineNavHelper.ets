@@ -67,7 +67,11 @@ export function mergeLocalWatchProgressCards(list: VideoCardItem[]): VideoCardIt
           epId: cur.epId,
           argueMsg: cur.argueMsg,
           argueLink: cur.argueLink,
-          isAigc: cur.isAigc
+          isAigc: cur.isAigc,
+          localWatchedAtSec: cur.localWatchedAtSec,
+          localFilePath: cur.localFilePath,
+          preferOffline: cur.preferOffline,
+          offlineQualityLabel: cur.offlineQualityLabel
         });
         changed = true;
         continue;

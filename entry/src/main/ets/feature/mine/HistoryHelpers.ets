@@ -6,6 +6,8 @@ export const HISTORY_LOCAL_MERGE_WINDOW_SEC: number = 300;
 export const HISTORY_DELETE_GUARD_MS: number = 20000;
 /** 直播历史分栏返回页面时自动原地刷新开播状态的最小冷却间隔（15 秒）。 */
 export const HISTORY_LIVE_AUTO_REFRESH_COOLDOWN_MS: number = 15000;
+/** 本机观看历史持久化上限（条数），供「仅查看本机记录」保留足够本地观看上下文。 */
+export const LOCAL_HISTORY_MAX_ITEMS: number = 200;
 
 export type HistoryReturnSyncAction = 'full_reload' | 'in_place_progress';
 
@@ -27,7 +29,23 @@ export interface HistoryReturnSyncPlan {
 }
 
 export type HistoryEmptyActionKind =
-  'none' | 'clear_search' | 'disable_incognito' | 'open_login' | 'open_story_settings';
+  'none' | 'clear_search' | 'disable_incognito' | 'open_login' | 'open_story_settings' | 'disable_local_only';
+
+export interface HistoryMutationPlan {
+  affectCloud: boolean;
+  useCloudGuard: boolean;
+  clearButtonLabel: string;
+  clearAccessibilityText: string;
+  deleteToast: string;
+  clearToast: string;
+}
+
+interface IndexedLocalHistoryEntry {
+  item: VideoCardItem;
+  index: number;
+  hasExplicitWatchTs: boolean;
+  watchTs: number;
+}
 
 export interface HistoryEmptyGuide {
   title: string;
@@ -86,6 +104,141 @@ function localWatchRecencyTs(it: VideoCardItem): number {
     return Math.floor(it.localWatchedAtSec);
   }
   return Number.isFinite(it.pubdate) && it.pubdate > 0 ? Math.floor(it.pubdate) : 0;
+}
+
+/** 判定观看历史页当前是否应仅从本机历史加载（开启「仅查看本机记录」或未登录时均不拉取云端历史）。 */
+export function shouldUseLocalHistorySource(loggedIn: boolean, localOnly: boolean): boolean {
+  return localOnly || !loggedIn;
+}
+
+/** 判定观看历史页单条删除与一键清空的作用域，确保「仅本机」模式绝不误删 B 站云端历史或污染云端保护窗。 */
+export function resolveHistoryMutationPlan(loggedIn: boolean, localOnly: boolean): HistoryMutationPlan {
+  if (localOnly) {
+    return {
+      affectCloud: false,
+      useCloudGuard: false,
+      clearButtonLabel: '清空本机',
+      clearAccessibilityText: '清空本机观看记录',
+      deleteToast: '已删除该条本机记录',
+      clearToast: '已清空本机观看记录'
+    };
+  }
+  return {
+    affectCloud: loggedIn,
+    useCloudGuard: true,
+    clearButtonLabel: '清空',
+    clearAccessibilityText: '清空观看历史',
+    deleteToast: '已删除该条历史',
+    clearToast: '已清空观看历史'
+  };
+}
+
+/**
+ * 按分栏（all / archive / live）筛选、去重并稳定排序本机观看历史：
+ * - 具备显式本机观看时间戳 localWatchedAtSec 的条目优先按最近观看时间倒序排列（解决进度原地更新后顺序滞后）；
+ * - 兼容早期未写 localWatchedAtSec 的遗留条目，按原 MRU 顺序紧随其后，不按视频投稿时间误排；
+ * - 投影展示副本时完整保留离线缓存播放元数据（localFilePath / preferOffline / offlineQualityLabel），防止离线历史退化。
+ */
+export function selectLocalHistoryForTab(
+  localItems: VideoCardItem[],
+  tab: string,
+  deletedKeys?: Set<string>,
+  clearedAllActive: boolean = false
+): VideoCardItem[] {
+  if (clearedAllActive || localItems.length === 0) {
+    return [];
+  }
+  const hasDeleted: boolean = deletedKeys !== undefined && deletedKeys.size > 0;
+  const seen: Set<string> = new Set<string>();
+  const indexed: IndexedLocalHistoryEntry[] = [];
+  for (let i = 0; i < localItems.length; i++) {
+    const item: VideoCardItem = localItems[i];
+    if (tab === 'live' && !item.isLive) {
+      continue;
+    }
+    if (tab === 'archive' && item.isLive) {
+      continue;
+    }
+    const key: string = historyItemKey(item);
+    if (seen.has(key) || (hasDeleted && deletedKeys !== undefined && deletedKeys.has(key))) {
+      continue;
+    }
+    seen.add(key);
+    const explicitTs: number = item.localWatchedAtSec !== undefined &&
+      Number.isFinite(item.localWatchedAtSec) &&
+      item.localWatchedAtSec > 0
+      ? Math.floor(item.localWatchedAtSec)
+      : 0;
+    indexed.push({
+      item: item,
+      index: i,
+      hasExplicitWatchTs: explicitTs > 0,
+      watchTs: explicitTs
+    });
+  }
+  if (indexed.length > 1) {
+    indexed.sort((a: IndexedLocalHistoryEntry, b: IndexedLocalHistoryEntry) => {
+      if (a.hasExplicitWatchTs !== b.hasExplicitWatchTs) {
+        return a.hasExplicitWatchTs ? -1 : 1;
+      }
+      if (a.hasExplicitWatchTs && b.hasExplicitWatchTs && a.watchTs !== b.watchTs) {
+        return b.watchTs - a.watchTs;
+      }
+      return a.index - b.index;
+    });
+  }
+  const out: VideoCardItem[] = [];
+  for (let i = 0; i < indexed.length; i++) {
+    const entry: IndexedLocalHistoryEntry = indexed[i];
+    const cur: VideoCardItem = entry.item;
+    if (entry.hasExplicitWatchTs && cur.pubdate !== entry.watchTs) {
+      out.push({
+        id: cur.id,
+        bvid: cur.bvid,
+        aid: cur.aid,
+        cid: cur.cid,
+        title: cur.title,
+        cover: cur.cover,
+        ownerName: cur.ownerName,
+        ownerMid: cur.ownerMid,
+        ownerFace: cur.ownerFace,
+        viewCount: cur.viewCount,
+        danmakuCount: cur.danmakuCount,
+        likeCount: cur.likeCount,
+        replyCount: cur.replyCount,
+        favoriteCount: cur.favoriteCount,
+        duration: cur.duration,
+        pubdate: entry.watchTs,
+        tname: cur.tname,
+        badgeText: cur.badgeText,
+        isLive: cur.isLive,
+        roomId: cur.roomId,
+        progressSec: cur.progressSec,
+        width: cur.width,
+        height: cur.height,
+        isChargeOnly: cur.isChargeOnly,
+        historyBusiness: cur.historyBusiness,
+        liveStatus: cur.liveStatus,
+        isBangumi: cur.isBangumi,
+        seasonId: cur.seasonId,
+        epId: cur.epId,
+        tid: cur.tid,
+        trackId: cur.trackId,
+        is360: cur.is360,
+        argueMsg: cur.argueMsg,
+        argueLink: cur.argueLink,
+        isAigc: cur.isAigc,
+        isFollowed: cur.isFollowed,
+        localWatchedAtSec: cur.localWatchedAtSec,
+        localFilePath: cur.localFilePath,
+        preferOffline: cur.preferOffline,
+        offlineQualityLabel: cur.offlineQualityLabel
+      });
+    } else {
+      out.push(cur);
+    }
+  }
+  return out;
 }
 
 /**
@@ -174,23 +327,65 @@ export function mergeCloudHistoryWithRecentLocal(
   return combined;
 }
 
-/** 按当前分栏、搜索词、无痕状态与登录态计算观看历史空态引导文案与直达动作。 */
+/** 按当前分栏、搜索词、无痕状态、登录态与仅本机筛选计算观看历史空态引导文案与直达动作。 */
 export function resolveHistoryEmptyGuide(
   tab: string,
   totalCount: number,
   hasSearchQuery: boolean,
   incognitoMode: boolean,
-  loggedIn: boolean
+  loggedIn: boolean,
+  localOnly: boolean = false
 ): HistoryEmptyGuide {
   if (totalCount > 0 && hasSearchQuery) {
     return {
-      title: '没有匹配的历史记录',
+      title: localOnly ? '没有匹配的本机记录' : '没有匹配的历史记录',
       desc: '换个标题或 UP 主关键词试试',
       actionLabel: '清空搜索',
       actionKind: 'clear_search',
-      secondaryLabel: '',
-      secondaryKind: 'none',
+      secondaryLabel: localOnly && loggedIn ? '在全部历史中搜索' : '',
+      secondaryKind: localOnly && loggedIn ? 'disable_local_only' : 'none',
       iconKind: 'search'
+    };
+  }
+
+  if (localOnly) {
+    const localEmptyTitle: string = tab === 'live'
+      ? '暂无本机直播记录'
+      : (tab === 'archive' ? '暂无本机视频记录' : '暂无本机观看记录');
+    if (incognitoMode) {
+      return {
+        title: localEmptyTitle,
+        desc: '当前已开启「无痕观看模式」，不会保存本机观看记录',
+        actionLabel: '关闭无痕模式',
+        actionKind: 'disable_incognito',
+        secondaryLabel: loggedIn ? '查看云端全部历史' : '查看竖向流历史设置',
+        secondaryKind: loggedIn ? 'disable_local_only' : 'open_story_settings',
+        iconKind: 'incognito'
+      };
+    }
+    if (loggedIn) {
+      return {
+        title: localEmptyTitle,
+        desc: tab === 'live'
+          ? '当前仅展示在本设备看过的直播；可切回查看账号云端全部历史'
+          : '当前仅展示在本设备观看过的记录（普通视频与竖向流满 1 秒会自动保存）；可切回查看账号云端全部历史',
+        actionLabel: '查看云端全部历史',
+        actionKind: 'disable_local_only',
+        secondaryLabel: '查看竖向流历史设置',
+        secondaryKind: 'open_story_settings',
+        iconKind: 'play'
+      };
+    }
+    return {
+      title: localEmptyTitle,
+      desc: tab === 'live'
+        ? '当前未登录且暂无本机直播记录；观看直播后会自动保存在本机'
+        : '当前未登录且暂无本机观看记录（普通视频与竖向流满 1 秒会自动保存）；登录后可同步 B 站云端历史',
+      actionLabel: '登录 B 站账号',
+      actionKind: 'open_login',
+      secondaryLabel: '查看竖向流历史设置',
+      secondaryKind: 'open_story_settings',
+      iconKind: 'play'
     };
   }
 

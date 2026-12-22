@@ -9,7 +9,9 @@ import {
   normalizeTopBarMaskStyle
 } from './Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from './Motion';
-import { Tokens } from './Tokens';
+import { StorageKeys } from './StorageKeys';
+import { currentThemePalette } from './ThemeAppearance';
+import { ThemePalette, Tokens } from './Tokens';
 
 export { TopBarMaskStyle, TOP_BAR_MASK_DEFAULT, normalizeTopBarMaskStyle } from './Mat';
 
@@ -677,6 +679,7 @@ export struct GlassSymbolButton {
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
 
@@ -722,7 +725,7 @@ export struct GlassSymbolButton {
     if (this.pressing && Motion.isFlagship(this.motionMode) && this.hdsOn) {
       const lit: BorderOptions = {
         width: 1.2,
-        color: this.accentRev >= 0 ? Tokens.accent : Tokens.accent
+        color: this.pal.accent
       };
       return lit;
     }
@@ -737,7 +740,7 @@ export struct GlassSymbolButton {
             .fontSize(this.iconSize)
             .maxFontScale(1.15)
             .fontColor([this.accentTint
-              ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+              ? this.pal.accent
               : Mat.floatingIcon(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength)])
             .symbolEffect(Motion.replaceEffect(), this.replaceTrigger)
             .rotate({ z: 1, angle: this.spinAngle })
@@ -747,7 +750,7 @@ export struct GlassSymbolButton {
             .fontSize(this.iconSize)
             .maxFontScale(1.15)
             .fontColor([this.accentTint
-              ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+              ? this.pal.accent
               : Mat.floatingIcon(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength)])
             .rotate({ z: 1, angle: this.spinAngle })
             .animation(Motion.iconTapSpinAnim(this.motionMode, this.animationSpeed))
@@ -904,6 +907,7 @@ export struct FloatingTextPill {
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
 
   build() {
     Row({ space: 4 }) {
@@ -912,7 +916,7 @@ export struct FloatingTextPill {
           .fontSize(13)
           .maxFontScale(1.15)
           .fontColor([this.accentText
-            ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+            ? this.pal.accent
             : Mat.floatingIcon(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength)])
       }
       Text(this.label)
@@ -920,7 +924,7 @@ export struct FloatingTextPill {
         .maxFontScale(1.15)
         .fontWeight(FontWeight.Medium)
         .fontColor(this.accentText
-          ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+          ? this.pal.accent
           : Mat.floatingFg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength))
         .maxLines(1)
     }
@@ -1114,28 +1118,29 @@ export struct EmptyStateView {
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
 
   build() {
     Column({ space: 10 }) {
       Stack({ alignContent: Alignment.Center }) {
         SymbolGlyph(this.symbol)
           .fontSize(30)
-          .fontColor([Tokens.accent])
+          .fontColor([this.pal.accent])
       }
       .width(64)
       .height(64)
       .borderRadius(Tokens.rPill)
-      .backgroundColor(Tokens.accentSoft)
+      .backgroundColor(this.pal.accentSoft)
 
       Text(this.title)
         .fontSize(Tokens.fsSub)
         .fontWeight(FontWeight.Medium)
-        .fontColor(Tokens.fg)
+        .fontColor(this.pal.fg)
 
       if (this.desc !== '') {
         Text(this.desc)
           .fontSize(Tokens.fsFoot)
-          .fontColor(Tokens.dim2)
+          .fontColor(this.pal.dim2)
           .textAlign(TextAlign.Center)
           .constraintSize({ maxWidth: 260 })
       }
@@ -1144,10 +1149,10 @@ export struct EmptyStateView {
         Text(this.actionLabel)
           .fontSize(Tokens.fsBody)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.accentInk)
+          .fontColor(this.pal.accentInk)
           .padding({ left: 20, right: 20, top: 9, bottom: 9 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.accent)
+          .backgroundColor(this.pal.accent)
           .margin({ top: 4 })
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
           .onClick(() => {

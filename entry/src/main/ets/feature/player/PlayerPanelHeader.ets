@@ -9,7 +9,8 @@ import {
 import { ANIM_SPEED_BALANCED, Motion } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { StorageKeys } from '../../common/StorageKeys';
-import { Tokens } from '../../common/Tokens';
+import { currentThemePalette } from '../../common/ThemeAppearance';
+import { ThemePalette, Tokens } from '../../common/Tokens';
 import { AI_SUB_TABS, COMMENT_SORT_TABS } from './PlayerModels';
 
 /** 单栏沉浸评论区顶栏滑动隐显纯状态机常量与规则（零 UI 依赖，供单测直接验证） */
@@ -352,6 +353,7 @@ export struct PlayerPanelFloatingHeader {
   @StorageLink('windowRotating') windowRotating: boolean = false;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink(StorageKeys.PLAYER_GLASS_TIER) playerGlassTier: PlayerGlassTier = PLAYER_GLASS_TIER_DEFAULT;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @State private capsuleOpacity: number = 1;
   @State private capsuleScale: number = 1;
 
@@ -444,7 +446,7 @@ export struct PlayerPanelFloatingHeader {
         }
       }) {
         if (this.caching) {
-          LoadingProgress().width(15).height(15).color(Tokens.accent)
+          LoadingProgress().width(15).height(15).color(this.pal.accent)
         } else {
           SymbolGlyph($r('sys.symbol.arrow_down_circle'))
             .fontSize(17)
@@ -514,7 +516,7 @@ export struct PlayerPanelFloatingHeader {
           .width(3)
           .height(12)
           .borderRadius(1.5)
-          .backgroundColor(Tokens.accent)
+          .backgroundColor(this.pal.accent)
         Text('简介')
           .fontSize(Tokens.fsCaption)
           .maxFontScale(1.15)
@@ -525,7 +527,7 @@ export struct PlayerPanelFloatingHeader {
           Text('· 推荐')
             .fontSize(11)
             .maxFontScale(1.15)
-            .fontColor(Tokens.dim2)
+            .fontColor(this.pal.dim2)
             .maxLines(1)
         }
       }
@@ -684,13 +686,13 @@ export struct PlayerPanelFloatingHeader {
             SymbolGlyph(this.collapsedActive ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_up'))
               .fontSize(13)
               .maxFontScale(1.15)
-              .fontColor([this.collapsedActive ? Tokens.accent : this.icon()])
+              .fontColor([this.collapsedActive ? this.pal.accent : this.icon()])
             if (!this.compactActionLabels) {
               Text(this.collapsedActive ? '展开视频' : '收起视频')
                 .fontSize(Tokens.fsCaption)
                 .maxFontScale(1.15)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.collapsedActive ? Tokens.accent : this.fg())
+                .fontColor(this.collapsedActive ? this.pal.accent : this.fg())
                 .maxLines(1)
             }
           }
@@ -960,6 +962,8 @@ export struct PlayerDualBottomHeader {
   onDownload: () => void = () => {};
   onSendDanmaku: () => void = () => {};
 
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
+
   build() {
     Row() {
       Row({ space: 6 }) {
@@ -968,22 +972,22 @@ export struct PlayerDualBottomHeader {
             .width(3)
             .height(12)
             .borderRadius(1.5)
-            .backgroundColor(Tokens.accent)
+            .backgroundColor(this.pal.accent)
           Text('简介')
             .fontSize(Tokens.fsCaption)
             .fontWeight(FontWeight.Bold)
-            .fontColor(Tokens.fg)
+            .fontColor(this.pal.fg)
             .maxLines(1)
           if (this.showRelatedHint) {
             Text('· 相关推荐')
               .fontSize(11)
-              .fontColor(Tokens.dim2)
+              .fontColor(this.pal.dim2)
               .maxLines(1)
           }
         }
         .padding({ left: 10, right: 10, top: 5.5, bottom: 5.5 })
         .borderRadius(Tokens.rPill)
-        .backgroundColor(Tokens.surface2)
+        .backgroundColor(this.pal.surface2)
         .alignItems(VerticalAlign.Center)
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
         .onClick(() => {
@@ -1005,7 +1009,7 @@ export struct PlayerDualBottomHeader {
       Row()
         .width(0.5)
         .height(22)
-        .backgroundColor(Tokens.lineSoft)
+        .backgroundColor(this.pal.lineSoft)
 
       Row({ space: 6 }) {
         Row() {
@@ -1026,17 +1030,17 @@ export struct PlayerDualBottomHeader {
         Row({ space: 6 }) {
           Stack({ alignContent: Alignment.Center }) {
             if (this.caching) {
-              LoadingProgress().width(14).height(14).color(Tokens.accent)
+              LoadingProgress().width(14).height(14).color(this.pal.accent)
             } else {
               SymbolGlyph($r('sys.symbol.arrow_down_circle'))
                 .fontSize(15)
-                .fontColor([Tokens.accent])
+                .fontColor([this.pal.accent])
             }
           }
           .width(28)
           .height(28)
           .borderRadius(14)
-          .backgroundColor(Tokens.accentSoft)
+          .backgroundColor(this.pal.accentSoft)
           .accessibilityText('离线缓存')
           .onClick(() => {
             this.onDownload();
@@ -1045,12 +1049,12 @@ export struct PlayerDualBottomHeader {
           Row({ space: 4 }) {
             SymbolGlyph($r('sys.symbol.message'))
               .fontSize(14)
-              .fontColor([Tokens.accent])
+              .fontColor([this.pal.accent])
             if (this.showDanmakuLabel) {
               Text('发弹幕')
                 .fontSize(Tokens.fsCaption)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.accent)
+                .fontColor(this.pal.accent)
                 .maxLines(1)
             }
           }
@@ -1062,7 +1066,7 @@ export struct PlayerDualBottomHeader {
             ? { left: 10, right: 10, top: 6, bottom: 6 }
             : { left: 0, right: 0, top: 0, bottom: 0 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.accentSoft)
+          .backgroundColor(this.pal.accentSoft)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
           .accessibilityText('发送弹幕')
           .onClick(() => {
@@ -1085,6 +1089,6 @@ export struct PlayerDualBottomHeader {
     .id('player_dual_bottom_header')
     .width('100%')
     .alignItems(VerticalAlign.Center)
-    .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
+    .border({ width: { bottom: 0.5 }, color: this.pal.lineSoft })
   }
 }
